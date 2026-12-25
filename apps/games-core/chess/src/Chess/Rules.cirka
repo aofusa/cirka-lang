@@ -3,6 +3,7 @@ module Chess.Rules;
 -- The rules of chess (FEAT-0322): attacks, moves, check, mate and perft.
 -- Every function is pure; a position is never changed, a move makes a new one.
 import Chess.Board;
+import Chess.Text (bytesOf);
 import Data.Array.Unboxed (UArray, (!));
 
 -- ---- pseudo-legal moves ----

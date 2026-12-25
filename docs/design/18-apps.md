@@ -118,7 +118,7 @@ FEAT-0322。ADR-307 (パッケージの分け方)・ADR-308 (表現・合法手�
 | `apps/games-core/chess/` | ライブラリ `chess` (名前空間 `Chess`)。規則と状態だけで、入出力はない。`test` ブロックのテストを持つ |
 | `apps/games-core/chess/src/Chess/Board.cirka` | 局面の型、駒・マス・手の表現、利きの判定、FEN の読み書きと検査、盤の文字列 |
 | `apps/games-core/chess/src/Chess/Text.cirka` | 文字コードのリストの補助 (`bytesOf`・`splitFields`・`parseNumber` など)。CUI と FEN の読み込み用で、GUI は使わない |
-| `apps/games-core/chess/src/Chess/Rules.cirka` | 利き、手の生成、指す、合法手、勝敗の判定、perft |
+| `apps/games-core/chess/src/Chess/Rules.cirka` | 手の生成、指す、合法手、勝敗の判定、perft (利きの判定は `Board.cirka`) |
 | `apps/games-core/chess/src/Chess/Search.cirka` | 評価とネガマックス (アルファ・ベータ) |
 | `apps/games-core/chess/src/Chess/Game.cirka` | 局面と履歴 (`Game`)、プレイヤーの手 (`playerMove`)・AI の答え (`engineReply`・`engineTurn`)・アンドゥ (`undo`) |
 | `apps/games-core/chess/cui/` | app `chess-cui` (`chess = { path = ".." }` に依存)。`src/Main.cirka` とケース `tests/cases/` |
