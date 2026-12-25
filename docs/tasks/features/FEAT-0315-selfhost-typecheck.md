@@ -36,6 +36,11 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   - テスト: `check_basic` (`--types` の出力)、誤りの `check_err_{mismatch,occurs,compare,erased,arity,cond,do,undecided}`、`check_lib` (`Std.Process` を含むライブラリ全体)、
     `check_self` (`src/Main.cirka` から全モジュールに届く。valgrind なし)、`check_no_file`。期待する出力はすべて手で書いた。
   - ライブラリの直しは要らなかった (読んだ範囲で、比較はすべて `Int`・`Char`・`String`、`erased` は `Cap` の引数だけ)。自己検査が CI で落ちたら直す。
+- 2026-12-25 (2 回目、独立のレビューの指摘): `main` の型の検査 (E1200 と同じ。`main` のない場合は `requireMain` で作るコマンドだけが誤りにする)、
+  `Cap` の値は実行時に `()` で `erased` の印だけで消す (ADR-342、ADR-296 を改めた。`erased` の実行時の使用の誤りのテストを足した)、
+  仮引数などが同じ名前の型変数を隠す規則、新しいメタ変数を古いものに束縛 (鎖を短くする)、内部の誤りの終了コード 3、再帰の深さの限度を §8.1 に書いた。
+  テスト: `check_cap_values`、`check_err_{erased_field,erased_arg,erased_partial,main_type,main_param,shadow_tvar}`、`Types`・`Diag` の単体テスト。
+- 後の改善: `ConInfo` には型から構築子の一覧を引く表がない (網羅性の検査は構築子の表を走査することになる)。FEAT-0316 で要れば足す。
 - 残り: CI での確認 (自己検査・出力の一致・`cirka fmt --check` と `cirka lint`)。網羅性の検査は FEAT-0316。
 
 

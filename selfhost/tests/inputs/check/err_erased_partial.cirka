@@ -1,0 +1,5 @@
+module Main;
+
+fn g(erased c : Cap FileSystem, x : Int) -> Int { x }
+
+fn h() -> Cap FileSystem -> Int -> Int { g }
