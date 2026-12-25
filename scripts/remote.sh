@@ -35,10 +35,14 @@
 # the host lets them (/tmp included): do not run tests that write outside the
 # work directory on the hosts. The default shell of the Windows OpenSSH server may be
 # cmd.exe or PowerShell (`check` prints the registry value; empty means
-# cmd.exe): every Windows line is `cmd /c "<line>"` and is built to mean the
-# same under both, so arguments are limited to letters, digits and
-# `. _ / : = , + @ \ -`. What needs quotes there is in two batch files that
-# sync writes to _remote/ (cirka-sync.cmd, cirka-toolchain.cmd). cmd.exe's own
+# cmd.exe): every Windows line is `cmd /d /v:off /c "<line>"` (no AutoRun of
+# the registry, no delayed expansion) and is built to mean the same under both,
+# so arguments are limited to letters, digits and `. _ / : = , + @ \ -`. What
+# needs quotes there is in two batch files that sync writes to _remote/
+# (cirka-sync.cmd, cirka-toolchain.cmd; both turn delayed expansion off). Every
+# macOS script that enters the work directory first points TMPDIR at
+# _remote/tmp, because the remote /bin/sh (bash 3.2) writes each here-document
+# to a file there; `check` has no here-document and creates nothing. cmd.exe's own
 # messages arrive in the code page of the host; they are passed through
 # unchanged. Windows `build` and `run` print their log only when the command
 # ends. Test overrides (never needed otherwise):
@@ -79,8 +83,16 @@ RR_WIN_PATH='%PATH:\.cargo\bin=\.cargo\bin\cirka-remote-unused%'
 # check runs in the home directory, where no toolchain file applies: it must never install one.
 RR_WIN_CHECK_PRELUDE="set RUSTUP_AUTO_INSTALL=0&& set PATH=$RR_WIN_PATH&& "
 RR_MAC_CHECK_PRELUDE='RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL'
-# The last line of the list of paths that macOS sync sends in a here-document.
-RR_LIST_END=CIRKA_SYNCED_LIST_END
+# The first lines of every macOS script that enters the work directory, right after its `cd`.
+# The remote /bin/sh of macOS is bash 3.2, which writes every here-document to a file under
+# $TMPDIR (else /tmp); this keeps those files, and those of every program after them, inside the
+# work directory (BUG-0177). No macOS script has a here-document before these lines, and `check`
+# (which runs in the home directory and creates nothing) has none at all.
+RR_MAC_TMP='mkdir -p _remote/tmp
+TMPDIR="$PWD/_remote/tmp"; export TMPDIR'
+# Every Windows line: cmd.exe without the AutoRun commands of the registry (/d) and with delayed
+# expansion off (/v:off), whatever the registry says, so `!` and `^` mean nothing more.
+RR_WIN_CMD='cmd /d /v:off /c'
 RR_DRY=0
 RR_TMP=""
 
@@ -162,7 +174,7 @@ rr_sq() {
   printf "'%s'" "${s//$q/$esc}"
 }
 
-# A word for the Windows command line, or return 1. The line is `cmd /c "<line>"`, run by the
+# A word for the Windows command line, or return 1. The line is `cmd /d /v:off /c "<line>"`, run by the
 # SSH default shell, which is cmd.exe or PowerShell (PowerShell expands `$x` and `$(...)` inside
 # the outer quotes, treats a backtick as an escape and ends the string at an inner quote; the
 # outer cmd.exe flips its quote state at every quote, so `& | < > ( )` would act there). So an
@@ -221,7 +233,11 @@ rr_existing_only() {
 # only when it is relative, has no empty, `.` or `..` component, no backslash and no control
 # character, does not start with `-`, and is not under _remote/, target/, _build/, docs/artifacts/
 # or .git/ (compared without case: the file systems of both hosts ignore it). For Windows it also
-# has none of `: * ? " < > |`, only ASCII, and no component that ends in a dot or a space.
+# has none of `: * ? " < > |` (not names there) and none of `! % ^` (cmd.exe could expand them:
+# `%` at parse time, `!` and `^` under delayed expansion, which the batch file turns off anyway),
+# only ASCII, and no component that ends in a dot or a space. `&` and the parentheses are allowed:
+# the batch file reads each path into a FOR variable, which cmd.exe expands after it has parsed
+# the line, so they are plain characters there.
 rr_remove_path_problem() {
   local side="$1" p="$2" rest comp
   if [ -z "$p" ]; then echo "is empty"; return 1; fi
@@ -240,6 +256,7 @@ rr_remove_path_problem() {
   if [ "$side" = win ]; then
     case "$p" in
       *[*?:\"\<\>\|]*) echo "has a character that Windows does not allow in a name"; return 1 ;;
+      *[%^!]*) echo "has ! % or ^, which cmd.exe could expand"; return 1 ;;
       *[!\ -~]*) echo "is not ASCII"; return 1 ;;
     esac
   fi
@@ -335,10 +352,10 @@ rr_ssh_sh() {
   fi
 }
 
-# Runs one command line of cmd.exe on the Windows host, through an explicit `cmd /c`
+# Runs one command line of cmd.exe on the Windows host, through an explicit `cmd /d /v:off /c`
 # (the default shell of OpenSSH there may be cmd.exe or PowerShell).
 rr_ssh_cmd() {
-  rr_exec ssh "${RR_SSH_OPTS[@]}" "$RR_HOST" "cmd /c \"$1\""
+  rr_exec ssh "${RR_SSH_OPTS[@]}" "$RR_HOST" "$RR_WIN_CMD \"$1\""
 }
 
 rr_cleanup() {
@@ -447,7 +464,7 @@ rr_win_sync_cmd() {
 @echo off
 rem Written by scripts/remote.sh (sync); run there after the files are unpacked. BUG-0178.
 rem Removes the files of the previous sync that this one did not send, then keeps the new list.
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 for /f "usebackq eol=| delims=" %%p in ("_remote\sync-remove.lst") do (
   if exist "%%p\" (
     echo sync: kept %%p, it is a directory now
@@ -472,7 +489,7 @@ rr_win_toolchain_cmd() {
 @echo off
 rem Written by scripts/remote.sh (sync); called by build and run when the toolchain is missing.
 rem Installs a private rustup and the pinned toolchain under _remote. BUG-0176.
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 set "CH=%~1"
 set "T=x86_64-pc-windows-msvc"
 set "U=https://static.rust-lang.org/rustup/dist/%T%/rustup-init.exe"
@@ -520,7 +537,9 @@ rr_sync_read_old() {
     script="$(
       printf 'W=%s\n' "$(rr_sq "$RR_REL")"
       echo 'mkdir -p "$W"'
-      echo 'if [ -f "$W/_remote/synced.lst" ]; then echo "cirka-synced-list: present"; cat "$W/_remote/synced.lst"; else echo "cirka-synced-list: none"; fi'
+      echo 'cd "$W"'
+      printf '%s\n' "$RR_MAC_TMP"
+      echo 'if [ -f _remote/synced.lst ]; then echo "cirka-synced-list: present"; cat _remote/synced.lst; else echo "cirka-synced-list: none"; fi'
     )"
     if [ "$RR_DRY" = 1 ]; then
       printf '%s\n' "$script" | rr_ssh_sh
@@ -567,6 +586,24 @@ rr_sync_report_old() {
   esac
 }
 
+# The function of the macOS removal script (POSIX sh; tests/remote_script.rs runs it): removes one
+# old path, a file or a link, and nothing else. It keeps a directory, and a path whose parent (or
+# any ancestor) is a link, which could point outside the work directory. A failed `rm` stops the
+# script (`set -e`), so the old list is kept.
+rr_mac_rm_fn() {
+  cat <<'EOS'
+rr_rm() {
+  d="$1"
+  while :; do
+    case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
+    if [ -L "$d" ]; then printf 'sync: kept %s, a parent directory is a link\n' "$1"; return 0; fi
+  done
+  if [ -d "$1" ] && [ ! -L "$1" ]; then printf 'sync: kept %s, it is a directory now\n' "$1"; return 0; fi
+  if [ -e "$1" ] || [ -L "$1" ]; then rm -f -- "$1"; printf 'sync: removed %s\n' "$1"; fi
+}
+EOS
+}
+
 # Copies the tracked files, then removes those of the previous sync that are not sent now (files
 # only, each path checked by rr_remove_path_problem; nothing is removed when one fails), and keeps
 # the list of the files sent as _remote/synced.lst for the next sync (BUG-0178).
@@ -581,40 +618,25 @@ rr_sync() {
   rr_sync_read_old
   rr_sync_report_old
   if [ "$RR_SIDE" = mac ]; then
-    if grep -qx -- "$RR_LIST_END" "$stage/$RR_LOG_DIR/synced.new" 2>/dev/null; then
-      rr_die "refusing to sync: a tracked path is named $RR_LIST_END"
-    fi
     if [ "$RR_DRY" = 1 ]; then
       rr_show rsync -a --files-from=- --from0 -e "$RR_RSH" ./ "$RR_HOST:$RR_REL/"
       echo "  (the list of $RR_COUNT files is read from stdin)"
     else
       rsync -a --files-from=- --from0 -e "$RR_RSH" ./ "$RR_HOST:$RR_REL/" <"$RR_TMP/files.lst"
     fi
+    # The new list goes as a file too (a here-document would be a temporary file of the remote
+    # shell, outside the work directory before TMPDIR is set). rr_sync_read_old made _remote/.
+    rr_exec rsync -t -e "$RR_RSH" "$stage/$RR_LOG_DIR/synced.new" \
+      "$RR_HOST:$RR_REL/$RR_LOG_DIR/synced.new"
     {
       printf 'W=%s\n' "$(rr_sq "$RR_REL")"
-      cat <<'EOS'
-set -e
-cd "$W"
-mkdir -p _remote
-rr_rm() {
-  d="$1"
-  while :; do
-    case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
-    if [ -L "$d" ]; then printf 'sync: kept %s, a parent directory is a link\n' "$1"; return 0; fi
-  done
-  if [ -d "$1" ] && [ ! -L "$1" ]; then printf 'sync: kept %s, it is a directory now\n' "$1"; return 0; fi
-  if [ -e "$1" ] || [ -L "$1" ]; then rm -f -- "$1"; printf 'sync: removed %s\n' "$1"; fi
-}
-EOS
+      echo 'set -e'
+      echo 'cd "$W"'
+      printf '%s\n' "$RR_MAC_TMP"
+      rr_mac_rm_fn
       local p
       while IFS= read -r p; do printf 'rr_rm %s\n' "$(rr_sq "$p")"; done <"$RR_TMP/remove.lst"
-      printf "cat > _remote/synced.new <<'%s'\n" "$RR_LIST_END"
-      if [ "$RR_DRY" = 1 ]; then
-        echo "(the $RR_COUNT paths that are sent, one per line)"
-      else
-        cat "$stage/$RR_LOG_DIR/synced.new"
-      fi
-      printf '%s\n' "$RR_LIST_END"
+      echo 'if [ ! -f _remote/synced.new ]; then echo "sync: _remote/synced.new is missing, so the old list is kept" >&2; exit 1; fi'
       echo 'mv -f _remote/synced.new _remote/synced.lst'
     } | rr_ssh_sh
   else
@@ -697,11 +719,12 @@ rr_logged() {
       cat <<'EOS'
 set -e
 cd "$W"
-mkdir -p _remote/tmp
+EOS
+      printf '%s\n' "$RR_MAC_TMP"
+      cat <<'EOS'
 RUSTUP_HOME="$PWD/_remote/rustup"; CARGO_HOME="$PWD/_remote/cargo"
 export RUSTUP_HOME CARGO_HOME
 RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL
-TMPDIR="$PWD/_remote/tmp"; export TMPDIR
 EOS
       if [ -n "$ch" ]; then
         printf 'CH=%s\n' "$(rr_sq "$ch")"

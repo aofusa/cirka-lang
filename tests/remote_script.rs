@@ -16,7 +16,9 @@ const STAMP: &str = "20260101T000000Z";
 /// The fake `ssh`, `rsync` and `scp`: record the call, then imitate the files that a real
 /// transfer would leave (the tar that `scp` was given, the files that a fetch brings) and what
 /// the host prints when sync reads the list of the previous sync (`$FAKE_DIR/synced.lst`, after a
-/// line that a shell startup file could print; Windows lines end in CR LF).
+/// line that a shell startup file could print; Windows lines end in CR LF). `rsync` keeps a copy
+/// of the list that macOS sync sends (`$FAKE_DIR/sent-synced.new`). `FAKE_RSYNC_FAIL=all` fails
+/// every `rsync`, `=list` only the one that sends that list; `FAKE_SCP_FAIL` fails every `scp`.
 const FAKE: &str = r#"#!/bin/bash
 name="$(basename "$0")"
 { printf 'CALL\t%s' "$name"; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$FAKE_LOG"
@@ -36,7 +38,7 @@ case "$name" in
         echo "cirka-synced-list: present"; cat "$FAKE_DIR/synced.lst"
       else
         echo "cirka-synced-list: none"
-      fi | if [[ "$*" == *"cmd /c"* ]]; then sed 's/$/\r/'; else cat; fi
+      fi | if [[ "$*" == *"cmd /d /v:off /c"* ]]; then sed 's/$/\r/'; else cat; fi
     fi
     ;;
 esac
@@ -68,6 +70,10 @@ case "$name" in
     esac
     ;;
   rsync)
+    case "${FAKE_RSYNC_FAIL:-}:$last" in all:* | list:*synced.new) exit 1 ;; esac
+    for a in "$@"; do
+      case "$a" in */synced.new) if [ -f "$a" ]; then cp "$a" "$FAKE_DIR/sent-synced.new"; fi ;; esac
+    done
     case "$last" in *:*) ;; *) echo log > "${last}x.log" ;; esac
     ;;
 esac
@@ -558,7 +564,7 @@ fn mac_sync_sends_tracked_files_only() {
     let out = sb.run(&["mac", "sync"]);
     assert!(ok(&out), "{}", text(&out.stderr));
     let calls = sb.calls();
-    assert_eq!(names(&calls), ["ssh", "rsync", "ssh"]);
+    assert_eq!(names(&calls), ["ssh", "rsync", "rsync", "ssh"]);
     assert!(
         text(&out.stdout).contains("the first sync of this work directory"),
         "{}",
@@ -572,7 +578,7 @@ fn mac_sync_sends_tracked_files_only() {
         calls[0]
             .stdin
             .iter()
-            .any(|l| l.contains("cat \"$W/_remote/synced.lst\"")),
+            .any(|l| l.contains("cat _remote/synced.lst")),
         "{:?}",
         calls[0].stdin
     );
@@ -581,7 +587,9 @@ fn mac_sync_sends_tracked_files_only() {
         "{:?}",
         calls[0].stdin
     );
-    assert!(calls[0].stdin.contains(&"mkdir -p \"$W\"".to_string()));
+    let mk = calls[0].stdin.iter().position(|l| l == "mkdir -p \"$W\"");
+    let cd = calls[0].stdin.iter().position(|l| l == "cd \"$W\"");
+    assert!(mk.is_some() && mk < cd, "{:?}", calls[0].stdin);
 
     let rsync = &calls[1];
     assert!(calls[0].args.iter().any(|a| a == "ServerAliveInterval=30"));
@@ -612,41 +620,61 @@ fn mac_sync_sends_tracked_files_only() {
         assert!(!sent.contains(never), "{never} is not sent");
     }
     // The first sync removes nothing and keeps the list of the files it sent.
-    let (removed, listed) = mac_removal(&calls[2]);
+    let (removed, listed) = mac_removal(&sb, &calls);
     assert!(removed.is_empty(), "{removed:?}");
     assert_eq!(listed, tracked());
     assert_eq!(sb.leftovers(), 0);
 }
 
-/// The paths that the removal script of macOS sync removes, and the list that it keeps.
-fn mac_removal(call: &Call) -> (Vec<String>, BTreeSet<String>) {
+/// The paths that the removal script of macOS sync removes, and the list that it keeps. The
+/// calls are those of one sync: read the old list, send the files, send the new list (as a file,
+/// into `_remote/`), and run the removal script.
+fn mac_removal(sb: &Sandbox, calls: &[Call]) -> (Vec<String>, BTreeSet<String>) {
+    assert_eq!(names(calls), ["ssh", "rsync", "rsync", "ssh"]);
+    let list = &calls[2];
+    let n = list.args.len();
+    assert!(list.args.iter().any(|a| a == "-t"), "{:?}", list.args);
+    assert!(
+        list.args[n - 2].ends_with("/sync/_remote/synced.new"),
+        "{:?}",
+        list.args
+    );
+    assert_eq!(
+        list.args[n - 1],
+        "fake-mac-host:work/proj/_remote/synced.new"
+    );
+    let call = &calls[3];
     let lines = &call.stdin;
     assert_eq!(call.args.last().map(String::as_str), Some("-s"));
     assert!(lines.contains(&"W='work/proj'".to_string()), "{lines:?}");
     let cd = lines.iter().position(|l| l == "cd \"$W\"").unwrap();
     assert!(lines[..cd].contains(&"set -e".to_string()), "{lines:?}");
+    assert_eq!(lines[cd + 1], "mkdir -p _remote/tmp", "{lines:?}");
+    assert_eq!(
+        lines[cd + 2],
+        "TMPDIR=\"$PWD/_remote/tmp\"; export TMPDIR",
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("<<")), "{lines:?}");
     let removed: Vec<String> = lines
         .iter()
         .filter_map(|l| l.strip_prefix("rr_rm '"))
         .map(|l| l.strip_suffix('\'').unwrap().to_string())
         .collect();
-    let start = lines
-        .iter()
-        .position(|l| l == "cat > _remote/synced.new <<'CIRKA_SYNCED_LIST_END'")
-        .unwrap_or_else(|| panic!("{lines:?}"));
-    let end = start
-        + 1
-        + lines[start + 1..]
-            .iter()
-            .position(|l| l == "CIRKA_SYNCED_LIST_END")
-            .unwrap();
+    let n = lines.len();
     assert_eq!(
-        lines[end + 1..],
-        ["mv -f _remote/synced.new _remote/synced.lst".to_string()]
+        lines[n - 2..],
+        [
+            "if [ ! -f _remote/synced.new ]; then echo \"sync: _remote/synced.new is missing, so the old list is kept\" >&2; exit 1; fi".to_string(),
+            "mv -f _remote/synced.new _remote/synced.lst".to_string(),
+        ]
     );
-    let last_rm = lines.iter().rposition(|l| l.starts_with("rr_rm '"));
-    assert!(last_rm.is_none_or(|i| i < start), "{lines:?}");
-    (removed, lines[start + 1..end].iter().cloned().collect())
+    let listed = fs::read_to_string(sb.fake.join("sent-synced.new"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (removed, listed)
 }
 
 #[test]
@@ -690,9 +718,9 @@ fn win_sync_builds_a_tar_of_the_tracked_files() {
 }
 
 /// The command that makes the Windows work directory and prints the previous sync's list.
-const WIN_READ_LIST: &str = "cmd /c \"(if not exist work\\proj\\ mkdir work\\proj) && (if exist work\\proj\\_remote\\synced.lst (echo cirka-synced-list: present& type work\\proj\\_remote\\synced.lst) else (echo cirka-synced-list: none))\"";
+const WIN_READ_LIST: &str = "cmd /d /v:off /c \"(if not exist work\\proj\\ mkdir work\\proj) && (if exist work\\proj\\_remote\\synced.lst (echo cirka-synced-list: present& type work\\proj\\_remote\\synced.lst) else (echo cirka-synced-list: none))\"";
 /// The command that unpacks the Windows tar and removes the files of the previous sync.
-const WIN_UNPACK: &str = "cmd /c \"cd /d work\\proj && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\\cirka-sync.cmd\"";
+const WIN_UNPACK: &str = "cmd /d /v:off /c \"cd /d work\\proj && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\\cirka-sync.cmd\"";
 /// The files that Windows sync adds to its tar, besides the tracked ones.
 const WIN_SYNC_FILES: [&str; 4] = [
     "_remote/synced.new",
@@ -849,7 +877,7 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(names(&calls), ["ssh", "scp", "ssh"], "{side}");
             assert_eq!(
                 args.last().unwrap(),
-                "cmd /c \"cd /d work\\proj && tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo --exclude=./tmp .\""
+                "cmd /d /v:off /c \"cd /d work\\proj && tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo --exclude=./tmp .\""
             );
             let scp = &calls[1].args;
             assert!(!scp.iter().any(|a| a == "-r"), "{scp:?}");
@@ -859,7 +887,7 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             );
             assert_eq!(
                 calls[2].args.last().unwrap(),
-                "cmd /c \"cd /d work\\proj && del cirka-fetch.tar\""
+                "cmd /d /v:off /c \"cd /d work\\proj && del cirka-fetch.tar\""
             );
         }
         assert_eq!(sb.leftovers(), 0, "{side}");
@@ -1051,7 +1079,7 @@ fn a_failed_fetch_removes_the_partial_archive_on_the_host() {
         assert_eq!(names(&calls), expected, "{var}");
         assert_eq!(
             calls.last().unwrap().args.last().unwrap(),
-            "cmd /c \"cd /d work\\proj && del cirka-fetch.tar\"",
+            "cmd /d /v:off /c \"cd /d work\\proj && del cirka-fetch.tar\"",
             "{var}"
         );
         assert_eq!(sb.tree(), before, "{var}");
@@ -1087,7 +1115,7 @@ fn rust_state_stays_in_the_work_directory() {
     assert!(pos(mac_check, "\"$R\"").is_none());
     let win_check = calls[4].args.last().unwrap();
     assert!(
-        win_check.starts_with("cmd /c \"set RUSTUP_AUTO_INSTALL=0&& set PATH="),
+        win_check.starts_with("cmd /d /v:off /c \"set RUSTUP_AUTO_INSTALL=0&& set PATH="),
         "{win_check}"
     );
     assert!(!win_check.contains("RUSTUP_HOME") && !win_check.contains("CARGO_HOME"));
@@ -1153,7 +1181,7 @@ fn rust_state_stays_in_the_work_directory() {
     }
     let state = "%USERPROFILE%\\work\\proj\\_remote";
     let want_start = format!(
-        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set TEMP={state}\\tmp&& set TMP={state}\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;{state}\\cargo\\bin;{WIN_PATH_REST}&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"
+        "cmd /d /v:off /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set TEMP={state}\\tmp&& set TMP={state}\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;{state}\\cargo\\bin;{WIN_PATH_REST}&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"
     );
     for (i, installs) in [(5, true), (6, false), (7, true)] {
         let line = calls[i].args.last().unwrap();
@@ -1205,7 +1233,7 @@ fn check_changes_nothing() {
         );
     }
     let win = calls[1].args.last().unwrap();
-    assert!(win.starts_with("cmd /c \""), "{win}");
+    assert!(win.starts_with("cmd /d /v:off /c \""), "{win}");
     for tool in [
         "ver",
         "(if exist work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe (work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe --version & work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\rustc.exe --version) else (echo cargo and rustc: no toolchain under _remote yet))",
@@ -1292,7 +1320,7 @@ fn build_and_run_log_inside_the_work_directory() {
         "{build2:?}"
     );
 
-    // Windows: one cmd.exe command line, through an explicit `cmd /c`.
+    // Windows: one cmd.exe command line, through an explicit `cmd /d /v:off /c`.
     let sb = Sandbox::new("run_win");
     let out = sb.run(&["win", "run", "cargo", "test", "x=y"]);
     assert!(ok(&out), "{}", text(&out.stderr));
@@ -1300,7 +1328,7 @@ fn build_and_run_log_inside_the_work_directory() {
     assert_eq!(names(&calls), ["ssh"]);
     let line = calls[0].args.last().unwrap();
     assert!(
-        line.starts_with("cmd /c \"") && line.ends_with('"'),
+        line.starts_with("cmd /d /v:off /c \"") && line.ends_with('"'),
         "{line}"
     );
     assert!(line.contains("cd /d work\\proj"), "{line}");
@@ -1341,15 +1369,15 @@ fn build_and_run_log_inside_the_work_directory() {
     assert!(sb.calls().is_empty());
 }
 
-/// Every command line that goes to the Windows host is `cmd /c "<line>"`, whose meaning must be
+/// Every command line that goes to the Windows host is `cmd /d /v:off /c "<line>"`, whose meaning must be
 /// the same under cmd.exe and PowerShell 7 (the sshd default shell is one of them): ASCII only,
 /// no inner quote, no `$` and no backtick (PowerShell would expand or escape).
 fn assert_same_under_both_shells(line: &str) {
     assert!(
-        line.starts_with("cmd /c \"") && line.ends_with('"'),
-        "not a cmd /c line: {line}"
+        line.starts_with("cmd /d /v:off /c \"") && line.ends_with('"'),
+        "not a cmd /d /v:off /c line: {line}"
     );
-    let inner = &line["cmd /c \"".len()..line.len() - 1];
+    let inner = &line["cmd /d /v:off /c \"".len()..line.len() - 1];
     for bad in ['"', '$', '`', '\'', '\n', '\r'] {
         assert!(!inner.contains(bad), "{bad:?} in: {line}");
     }
@@ -1490,7 +1518,7 @@ fn put_copies_files_into_the_inputs_directory() {
     assert_eq!(names(&calls), ["ssh", "scp"]);
     assert_eq!(
         calls[0].args.last().unwrap(),
-        "cmd /c \"if not exist work\\proj\\_remote\\in\\ mkdir work\\proj\\_remote\\in\""
+        "cmd /d /v:off /c \"if not exist work\\proj\\_remote\\in\\ mkdir work\\proj\\_remote\\in\""
     );
     let args = &calls[1].args;
     assert_eq!(args[args.len() - 1], "fake-win-host:work/proj/_remote/in/");
@@ -1625,6 +1653,12 @@ fn remove_path_guard() {
         "d./x",
         "x ",
         "\u{e9}.txt",
+        "a!b",
+        "!USERPROFILE!\\notes.txt",
+        "!USERPROFILE!/notes.txt",
+        "a%b",
+        "%USERPROFILE%/x",
+        "a^b",
     ] {
         assert_eq!(
             guard("rr_remove_path_problem", &["win", p]).0,
@@ -1632,7 +1666,7 @@ fn remove_path_guard() {
             "{p:?}"
         );
     }
-    for p in ["a:b", "a*b", "x.", "\u{e9}.txt"] {
+    for p in ["a:b", "a*b", "x.", "\u{e9}.txt", "a!b", "a%b", "a^b"] {
         assert_eq!(
             guard("rr_remove_path_problem", &["mac", p]).0,
             Some(0),
@@ -1670,8 +1704,7 @@ fn sync_removes_what_the_previous_sync_copied() {
         text(&out.stdout)
     );
     let calls = sb.calls();
-    assert_eq!(names(&calls), ["ssh", "rsync", "ssh"]);
-    let (removed, listed) = mac_removal(&calls[2]);
+    let (removed, listed) = mac_removal(&sb, &calls);
     assert_eq!(
         removed,
         ["old/gone.rs", "docs/x (1).md", "it'\\''s.txt"],
@@ -1679,7 +1712,7 @@ fn sync_removes_what_the_previous_sync_copied() {
     );
     assert_eq!(listed, tracked());
     // A removal is a file only: a directory, or a path under a link, is kept.
-    let script = calls[2].stdin.join("\n");
+    let script = calls[3].stdin.join("\n");
     for want in [
         "if [ -L \"$d\" ]; then",
         "if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then",
@@ -1699,7 +1732,7 @@ fn sync_removes_what_the_previous_sync_copied() {
     let out = sb.run(&["mac", "sync"]);
     assert!(ok(&out), "{}", text(&out.stderr));
     assert!(text(&out.stdout).contains("sync: no file of the previous sync is to be removed"));
-    assert!(mac_removal(&sb.calls()[2]).0.is_empty());
+    assert!(mac_removal(&sb, &sb.calls()).0.is_empty());
 
     // Windows: the paths go in the tar, with backslashes and CR LF, for the batch file that the
     // unpacking command calls. The old list arrives with CR LF too.
@@ -1987,6 +2020,56 @@ fn temporary_files_stay_in_the_work_directory() {
     // check changes nothing, not even the temporary directory.
     assert!(!calls[4].stdin.join("\n").contains("TMPDIR"));
     assert!(!calls[5].args.last().unwrap().contains("TEMP"));
+}
+
+/// The remote /bin/sh of macOS (bash 3.2) writes every here-document to a file under $TMPDIR,
+/// else /tmp. So every macOS script that enters the work directory points TMPDIR inside it right
+/// after its `cd`, no script has a `<<` before that, and `check` has none at all (BUG-0177).
+#[test]
+fn mac_scripts_write_no_temporary_file_outside_the_work_directory() {
+    let sb = Sandbox::new("mac_tmpdir_scan");
+    let files = put_files(&sb, &["tool"]);
+    assert!(ok(&sb.run(&["mac", "check"])));
+    let n_check = sb.calls().len();
+    old_list(&sb, &["old/gone.rs"]);
+    for args in [
+        &["mac", "sync"][..],
+        &["mac", "build"],
+        &["mac", "build", "--release"],
+        &["mac", "run", "echo", "x"],
+        &["mac", "run", "cargo", "--version"],
+        &["mac", "fetch"],
+        &["mac", "put", files[0].as_str()],
+    ] {
+        let out = sb.run(args);
+        assert!(ok(&out), "{args:?}: {}", text(&out.stderr));
+    }
+    let calls = sb.calls();
+    let scripts: Vec<(usize, &Vec<String>)> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.name == "ssh" && c.args.last().map(String::as_str) == Some("-s"))
+        .map(|(i, c)| (i, &c.stdin))
+        .collect();
+    // check; sync (read, remove); build twice; run twice; put.
+    assert_eq!(scripts.len(), 8, "{:?}", names(&calls));
+    let tmp = "TMPDIR=\"$PWD/_remote/tmp\"; export TMPDIR";
+    for (i, lines) in scripts {
+        let here = lines.iter().position(|l| l.contains("<<"));
+        if i < n_check {
+            assert!(here.is_none(), "a here-document in check: {lines:?}");
+            assert!(!lines.iter().any(|l| l.contains("TMPDIR")), "{lines:?}");
+            continue;
+        }
+        let at = lines.iter().position(|l| l == tmp);
+        if let Some(h) = here {
+            assert!(at.is_some_and(|t| t < h), "a `<<` before TMPDIR: {lines:?}");
+        }
+        if let Some(cd) = lines.iter().position(|l| l == "cd \"$W\"") {
+            assert_eq!(lines[cd + 1], "mkdir -p _remote/tmp", "{lines:?}");
+            assert_eq!(at, Some(cd + 2), "{lines:?}");
+        }
+    }
 }
 
 #[test]
