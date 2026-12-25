@@ -11,7 +11,8 @@
 //! names what the runtime needs, and each OS module implements it:
 //! [`errno_location`], [`linux_errno`] / [`os_errno`], [`random_bytes`],
 //! [`pipe_cloexec`], [`socket_nonblock`], [`accept_nonblock`],
-//! [`advise_hugepage`], [`environ_ptr`] and [`stack_size`]; the signal
+//! [`advise_hugepage`], [`environ_ptr`], [`stack_size`] and
+//! [`fd_closing`] (before the runtime closes a descriptor); the signal
 //! sets through `sigset_t::{EMPTY, FULL, from_mask, add, remove,
 //! contains}` and the actions through `sigaction_t::new`. What an OS does
 //! not have yet ends the program with "... is not supported on macOS yet"

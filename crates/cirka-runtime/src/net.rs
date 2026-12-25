@@ -459,6 +459,7 @@ const CLOSED: usize = usize::MAX;
 extern "C" fn handle_finalize(w: usize) {
     if w != CLOSED {
         forget((w & 0xffff_ffff) as i64, (w >> 32) as u32);
+        sys::fd_closing((w & 0xffff_ffff) as c_int);
         // SAFETY: the object owned the descriptor.
         unsafe { sys::close((w & 0xffff_ffff) as c_int) };
     }
@@ -551,6 +552,7 @@ pub unsafe extern "C" fn cirka_handle_close(h: Obj) -> i64 {
         }
         *w = CLOSED;
         forget((fd & 0xffff_ffff) as i64, (fd >> 32) as u32);
+        sys::fd_closing((fd & 0xffff_ffff) as c_int);
         if sys::close((fd & 0xffff_ffff) as c_int) < 0 && errno() != EINTR {
             return neg_errno();
         }

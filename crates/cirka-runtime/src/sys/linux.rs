@@ -659,6 +659,11 @@ pub unsafe fn advise_hugepage(p: *mut c_void, len: size_t) {
     unsafe { super::madvise(p, len, MADV_HUGEPAGE) };
 }
 
+/// Called before the runtime closes the descriptor `fd`: nothing on Linux,
+/// whose signal descriptors need no clean-up (macOS ends their watches).
+#[inline(always)]
+pub fn fd_closing(_fd: c_int) {}
+
 /// The environment of the process (`environ`).
 pub fn environ_ptr() -> *const *const c_char {
     // SAFETY: the C library's variable, read once.

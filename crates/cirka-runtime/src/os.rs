@@ -1212,6 +1212,107 @@ mod tests {
         assert_eq!(cirka_os_signal_mask(1, usr2), 0);
     }
 
+    /// Two sends of a signal before a read are one report, as on Linux,
+    /// and a send after a read is reported again: macOS keeps the signal's
+    /// `EVFILT_SIGNAL` knote, and its read takes the pending instances
+    /// without waiting (minor 2 of round 2a-4, ADR-276).
+    #[test]
+    fn a_signal_sent_twice_is_read_once_and_again_after_the_read() {
+        let _g = crate::test_lock();
+        let usr2 = 1i64 << (USR2 - 1);
+        let fd = cirka_os_signalfd(usr2);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        // SAFETY: a live descriptor object, dropped at the end.
+        unsafe {
+            send_usr2();
+            send_usr2();
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            send_usr2();
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            usr2_read();
+            cirka_drop(h);
+        }
+        assert_eq!(
+            cirka_os_signal_wait(usr2, 0),
+            -i64::from(EAGAIN),
+            "none left"
+        );
+        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+    }
+
+    /// A signal pending at the start is read, and a send after that read is
+    /// read again: on macOS the read of the pending signal no longer
+    /// removes the signal's knote, which lost a later send (minor 2 of
+    /// round 2a-4). The kqueue is made before the look at the pending
+    /// signals (minor 1).
+    #[test]
+    fn a_signal_pending_at_the_start_then_sent_is_read_twice() {
+        let _g = crate::test_lock();
+        let usr2 = 1i64 << (USR2 - 1);
+        assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+        assert_eq!(cirka_os_raise(USR2), 0);
+        let fd = cirka_os_signalfd(usr2);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        // SAFETY: a live descriptor object, dropped at the end.
+        unsafe {
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            send_usr2();
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            usr2_read();
+            cirka_drop(h);
+        }
+        assert_eq!(
+            cirka_os_signal_wait(usr2, 0),
+            -i64::from(EAGAIN),
+            "none left"
+        );
+        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+    }
+
+    /// A blocked signal ignored by default (SIGWINCH, 28 on Linux and
+    /// macOS) stays pending while a signal descriptor watches it, as on
+    /// Linux: XNU discards such a signal under `SIG_DFL` even while it is
+    /// blocked, so macOS installs a no-op handler for the watch, and puts
+    /// `SIG_DFL` back when the descriptor is closed (minor 4 of round 2a-4,
+    /// ADR-276).
+    #[test]
+    fn a_watched_signal_ignored_by_default_stays_pending() {
+        const WINCH: i64 = 28;
+        let _g = crate::test_lock();
+        let winch = 1i64 << (WINCH - 1);
+        let handler = || {
+            // SAFETY: `old` is written by sigaction; no action is set.
+            unsafe {
+                let mut old: sys::sigaction_t = core::mem::zeroed();
+                assert_eq!(
+                    sys::sigaction(WINCH as c_int, core::ptr::null(), &mut old),
+                    0
+                );
+                old.sa_sigaction
+            }
+        };
+        assert_eq!(handler(), 0, "SIG_DFL before");
+        let fd = cirka_os_signalfd(winch);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        assert_eq!(handler() != 0, cfg!(target_os = "macos"));
+        assert_eq!(cirka_os_raise(WINCH), 0);
+        assert_eq!(cirka_os_signal_wait(winch, 1000), WINCH, "kept pending");
+        // SAFETY: a live descriptor object, dropped here.
+        unsafe {
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            cirka_drop(h);
+        }
+        assert_eq!(handler(), 0, "SIG_DFL again");
+        assert_eq!(cirka_os_signal_mask(1, winch), 0);
+    }
+
     /// A thread other than the sender waits for a signal sent to the
     /// process (`kill(getpid(), s)`). XNU keeps pending signals per thread
     /// and its `sigpending` shows only the caller's, so the wait must not
