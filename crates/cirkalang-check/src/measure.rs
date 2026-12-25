@@ -135,12 +135,14 @@ impl<'a> Tr<'a> {
     /// The key of the value `v` in the maps of the translation (opaque
     /// values, calls, records, stand-ins): `v` read back as it is
     /// ([`Ev::quote_structural`], which uses no fuel), without its marks.
-    /// `None` when the read back holds `Error` (BUG-0250, round 5): two
-    /// different values would share the key, and so one SMT term (`f a - f
-    /// b == 0` proved). Such a value is never shared.
+    /// `None` when the read back holds `Error` where a value is
+    /// ([`error_in_value`], BUG-0250, rounds 5 and 6): two different values
+    /// would share the key, and so one SMT term (`f a - f b == 0` proved).
+    /// Such a value is never shared. The read back is deterministic: it
+    /// uses no fuel, so the key of a value is the same wherever it is.
     fn key(&self, v: &Val) -> Option<String> {
         let t = strip_refine(&self.ev.quote_structural(100_000, v), &self.prog.builtins);
-        (!term_any(&t, &mut |t| matches!(t, Term::Error))).then(|| format!("{t:?}"))
+        (!error_in_value(&t)).then(|| format!("{t:?}"))
     }
 
     /// An opaque value, shown in counterexamples as `shown` when given. A
@@ -1000,6 +1002,41 @@ const STAND_IN_LEVEL: u32 = 90_000;
 /// variable's name ([`smt_names`]) has: a variable `t` bound again at
 /// level 3 is `t$3`, which was the name of the fourth opaque value too.
 const INTERNAL: &str = "~";
+
+/// Whether the term `t` holds `Error` where a value is ([`Tr::key`]): not in
+/// the annotations, which do not change what the term computes (the return
+/// type and the field types of a match, the binder type of a lambda, the
+/// type of a `let`). The projections of the translation ([`projection`])
+/// have `Error` there, and every value with a field read back so had no key
+/// (BUG-0250, round 6): each occurrence of `width w` or of `length v` was a
+/// new unknown, and the invariants of the fields did not reach them. Two
+/// keys that are equal are equal in their annotations too, so leaving them
+/// out of the check conflates no two values.
+fn error_in_value(t: &Term) -> bool {
+    match t {
+        Term::Error => true,
+        Term::Pi(_, _, _, a, b) | Term::App(a, b, _) => error_in_value(a) || error_in_value(b),
+        Term::Lam(_, _, _, _, b) => error_in_value(b),
+        Term::Let(_, _, _, v, b) => error_in_value(v) || error_in_value(b),
+        Term::Case(c) => {
+            error_in_value(&c.scrut)
+                || c.default.as_ref().is_some_and(error_in_value)
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con { refine, body, .. } => {
+                        refine.iter().any(|(_, t)| error_in_value(t)) || error_in_value(body)
+                    }
+                    Alt::Lit { body, .. } => error_in_value(body),
+                })
+        }
+        Term::Var(_)
+        | Term::Global(_)
+        | Term::Type
+        | Term::LType
+        | Term::Lit(_)
+        | Term::Meta(_)
+        | Term::InsertedMeta(..) => false,
+    }
+}
 
 /// Field `i` of `n` of a value of a one-constructor type, as a stuck match
 /// on it (the same value wherever it is built, so the same SMT variable).

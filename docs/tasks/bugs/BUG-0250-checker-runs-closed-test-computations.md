@@ -130,3 +130,11 @@ cirka build apps/games-core/dungeon/cui # 通る
   - `normalize`・`normalize_folded` の読み戻しの前提条件の定義域も `Unfold::Conv` (書かれたまま、止まった閉じた場合分けは選ぶ) にした。
   - テスト: `cirkalang-check` の `values_with_errors_share_no_smt_term`、`tests/cirkalang/verify/fail/out_of_fuel_keys.cirka` (v2。期待出力は
     bless で作る)。
+- 第 6 回 (CI run 51856581740、第 5 回で検証できなくなった 4 件: record_views・sample_parser・string_views): 第 5 回の (b) は鍵の読み戻しに
+  `Error` がどこかにあれば鍵なしにしたが、検査器が作る射影 (`measure.rs` の `projection`。欄の読み出しを、戻りの型と欄の型が `Error` の場合分け
+  として作る) は必ず `Error` を持つ。欄を含む値 (`width w` の展開、`length v`、`index src pos` の `src` の欄) はどれも鍵を失い、出現ごとに新しい
+  未知数になって、不変条件の仮定・代わりの変数・同じ呼び出しの共有が効かなかった。
+  - 修正: `Tr::key` は、値の位置 (注釈を除く所) に `Error` があるときだけ鍵なしにする (`error_in_value`)。読み戻しは構造のまま (燃料を使わず決定的)。
+    健全性: 鍵の等しい二つの項は注釈も等しいので、別々の値を同じ項にしない。
+  - テスト: `cirkalang-check` の `fields_share_their_smt_terms` (定義を通した欄と直接の欄、同じ呼び出しの二つの出現が一つの項になる)。
+    verify/fail の `out_of_fuel_keys.cirka` の期待出力は、verify の pass が通ってから bless で作る。
