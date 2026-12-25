@@ -1,0 +1,36 @@
+-- A CirkaLang program that calls the C library geom.c (FEAT-1041,
+-- 08-ffi.md §6, §7.3). The declarations in Geom.cirka are the output of
+-- `cirka bindgen geom.h` (see build.sh): structs by value, a pure function
+-- on them, and a C function that calls back a CirkaLang function through a
+-- pointer made by the "wrapper" function `wrap_Visitor`, with a context.
+module Main;
+
+import Foreign;
+import Geom;
+
+fn showVec(v : Vec2) -> String {
+  show (fromCDouble (Vec2.x v)) ++ " " ++ show (fromCDouble (Vec2.y v))
+}
+
+-- The callback: adds the x of each point to the double that `ctx` points to.
+fn accumulate(ctx : Ptr (), p : Vec2) -> IO () do {
+  let acc = (castPtr ctx : Ptr CDouble);
+  total <- peek acc;
+  poke acc (MkCDouble (fromCDouble total + fromCDouble (Vec2.x p)))
+}
+
+fn main() -> IO () do {
+  let a = MkVec2 1.0 2.0;
+  let b = MkVec2 3.0 (-0.5);
+  let c = vec2_add a b;
+  putStrLn ("vec2_add = " ++ showVec c);
+  putStrLn ("vec2_dot = " ++ show (fromCDouble (vec2_dot a b)));
+  putStrLn ("vec2_scale = " ++ showVec (vec2_scale a 3.0));
+  cb <- wrap_Visitor accumulate;
+  total <- withArray [a, b, c] (\pts => withValue (MkCDouble 0.0) (\acc => do {
+    geom_each pts 3 cb (castPtr acc);
+    peek acc
+  }));
+  freeFunPtr cb;
+  putStrLn ("geom_each: the x of the points add up to " ++ show (fromCDouble total))
+}

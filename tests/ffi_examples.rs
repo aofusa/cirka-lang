@@ -43,6 +43,7 @@ fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), S
         .current_dir(out)
         .env("CIRKA", cirka)
         .env("CC", &cfg.clang)
+        .env("AR", &cfg.ar)
         .env(
             "CIRKA_INCLUDE",
             repo_root().join("crates/cirka-runtime/include"),
@@ -72,6 +73,10 @@ fn run_program(mut cmd: Command, what: &str) -> Result<RunOutput, String> {
 fn expect_clean(r: &RunOutput, what: &str, expected: &Path) -> Result<(), String> {
     if r.code != 0 || !r.stderr.is_empty() {
         return Err(format!("{what}: exit {}\n{}{}", r.code, r.stdout, r.stderr));
+    }
+    // A bless run writes the file, also the first one of an example.
+    if let Some(dir) = expected.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
     check_expect(expected, &r.stdout).map_err(|e| format!("{what}: {e}"))
 }
@@ -148,6 +153,23 @@ fn c_to_cirka_valgrind() -> CaseResult {
     Ok(None)
 }
 
+/// `examples/ffi/cirka_to_c`: a CirkaLang program calls a C library through
+/// the declarations of `cirka bindgen`. The committed `Geom.cirka` is what
+/// bindgen writes now (a changed header or generator shows as a diff), and
+/// the program runs without a leak.
+fn cirka_to_c() -> CaseResult {
+    let out = work("cirka_to_c");
+    build_example("cirka_to_c", &out, &[])?;
+    let dir = example_dir("cirka_to_c");
+    let generated = std::fs::read_to_string(out.join("Geom.cirka"))
+        .map_err(|e| format!("cirka bindgen wrote no Geom.cirka: {e}"))?;
+    check_expect(&dir.join("Geom.cirka"), &generated)
+        .map_err(|e| format!("Geom.cirka is not what `cirka bindgen geom.h` writes: {e}"))?;
+    let r = run_program(Command::new(out.join("cirka_to_c")), "cirka_to_c")?;
+    expect_clean(&r, "cirka_to_c", &dir.join("expected/main.stdout"))?;
+    Ok(None)
+}
+
 #[test]
 fn ffi_examples() {
     cirka_testkit::init();
@@ -155,7 +177,7 @@ fn ffi_examples() {
     cirka_driver::native::ensure_pic_runtime_built().unwrap();
     // Built once here, not by the first case that needs it.
     let _ = cirka_integration::cli_bins();
-    let names = ["c_to_cirka", "c_to_cirka_valgrind"];
+    let names = ["c_to_cirka", "c_to_cirka_valgrind", "cirka_to_c"];
     let cases: Vec<Case> = names
         .iter()
         .map(|n| Case {
@@ -168,6 +190,7 @@ fn ffi_examples() {
         let r = match c.name.as_str() {
             "c_to_cirka" => c_to_cirka(),
             "c_to_cirka_valgrind" => c_to_cirka_valgrind(),
+            "cirka_to_c" => cirka_to_c(),
             other => Err(format!("unknown case {other}")),
         };
         match r {
