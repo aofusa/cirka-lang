@@ -1218,56 +1218,57 @@ mod tests {
         });
     }
 
-    /// Sends `SIGUSR2` so that the descriptor of `cirka_os_signalfd` sees
-    /// it. Linux's reads the signals pending for the thread, so `raise`
-    /// does. macOS's kqueue sees only those sent to the process (ADR-269),
-    /// which may go to any thread of the test harness: they are ignored
-    /// until the read ([`usr2_read`]), and `EVFILT_SIGNAL` still reports
-    /// them; the read takes no pending instance of an ignored signal
-    /// (ADR-273).
+    /// Sends `SIGUSR2` to the process (`kill(getpid(), s)`), as macOS's
+    /// kqueue sees only those (ADR-269). Called in a child of
+    /// [`in_child`], where the signal stays blocked and pending until a
+    /// read takes it: it is not ignored meanwhile, which left the read
+    /// nothing to take (finding 3 of round 2a-5 of FEAT-0053).
     fn send_usr2() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(cirka_os_signal_action(USR2, 1), 0);
-            assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
-        } else {
-            assert_eq!(cirka_os_raise(USR2), 0);
-        }
+        assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
     }
 
-    /// After the read of what [`send_usr2`] sent: the default action again.
-    fn usr2_read() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(cirka_os_signal_action(USR2, 0), 0);
+    /// Whether `sig` is pending for the calling thread (`sigpending`;
+    /// XNU shows only the caller's, BUG-0181).
+    fn pending_here(sig: i64) -> bool {
+        unsafe extern "C" {
+            fn sigpending(set: *mut sys::sigset_t) -> i32;
         }
+        let mut set = sys::sigset_t::EMPTY;
+        // SAFETY: a valid out pointer.
+        assert_eq!(unsafe { sigpending(&mut set) }, 0);
+        set.contains(sig as c_int)
     }
 
     #[test]
     fn signals_waited_for_and_read_from_a_descriptor() {
         let _g = crate::test_lock();
-        let usr1 = 1i64 << (USR1 - 1);
-        let usr2 = 1i64 << (USR2 - 1);
-        assert_eq!(cirka_os_signal_mask(0, usr1), 0);
-        assert_eq!(cirka_os_signal_wait(usr1, 0), -i64::from(EAGAIN));
-        assert_eq!(cirka_os_raise(USR1), 0);
-        assert_eq!(cirka_os_signal_wait(usr1, 1000), USR1);
-        assert_eq!(cirka_os_signal_wait(usr1, 30), -i64::from(EAGAIN));
-        assert_eq!(cirka_os_signal_mask(1, usr1), 0);
-        let fd = cirka_os_signalfd(usr2);
-        assert!(fd >= 0);
-        let h = crate::net::cirka_fd_handle(fd);
-        // SAFETY: a live descriptor object, dropped at the end.
-        unsafe {
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            send_usr2();
-            assert_eq!(cirka_os_signalfd_read(h), USR2);
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            usr2_read();
-            cirka_drop(h);
-        }
-        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
-        assert_eq!(cirka_os_signal_action(11, 1), -i64::from(EINVAL));
-        assert_eq!(cirka_os_signal_action(13, 1), 0);
-        assert_eq!(cirka_os_signal_action(13, 0), 0);
+        in_child("signals", || {
+            let usr1 = 1i64 << (USR1 - 1);
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr1), 0);
+            assert_eq!(cirka_os_signal_wait(usr1, 0), -i64::from(EAGAIN));
+            assert_eq!(cirka_os_raise(USR1), 0);
+            assert_eq!(cirka_os_signal_wait(usr1, 1000), USR1);
+            assert_eq!(cirka_os_signal_wait(usr1, 30), -i64::from(EAGAIN));
+            assert_eq!(cirka_os_signal_mask(1, usr1), 0);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert!(pending_here(USR2), "blocked and pending");
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the read");
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+            assert_eq!(cirka_os_signal_action(11, 1), -i64::from(EINVAL));
+            assert_eq!(cirka_os_signal_action(13, 1), 0);
+            assert_eq!(cirka_os_signal_action(13, 0), 0);
+        });
     }
 
     /// A signal pending on this thread when the descriptor starts is read
@@ -1300,32 +1301,36 @@ mod tests {
     /// Two sends of a signal before a read are one report, as on Linux,
     /// and a send after a read is reported again: macOS keeps the signal's
     /// `EVFILT_SIGNAL` knote, and its read takes the pending instances
-    /// without waiting (minor 2 of round 2a-4, ADR-276).
+    /// without waiting (minor 2 of round 2a-4, ADR-276). The signal stays
+    /// blocked and pending until the read (finding 3 of round 2a-5).
     #[test]
     fn a_signal_sent_twice_is_read_once_and_again_after_the_read() {
         let _g = crate::test_lock();
-        let usr2 = 1i64 << (USR2 - 1);
-        let fd = cirka_os_signalfd(usr2);
-        assert!(fd >= 0);
-        let h = crate::net::cirka_fd_handle(fd);
-        // SAFETY: a live descriptor object, dropped at the end.
-        unsafe {
-            send_usr2();
-            send_usr2();
-            assert_eq!(cirka_os_signalfd_read(h), USR2);
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            send_usr2();
-            assert_eq!(cirka_os_signalfd_read(h), USR2);
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            usr2_read();
-            cirka_drop(h);
-        }
-        assert_eq!(
-            cirka_os_signal_wait(usr2, 0),
-            -i64::from(EAGAIN),
-            "none left"
-        );
-        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        in_child("two sends", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                send_usr2();
+                send_usr2();
+                assert!(pending_here(USR2), "blocked and pending");
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the read");
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(
+                cirka_os_signal_wait(usr2, 0),
+                -i64::from(EAGAIN),
+                "none left"
+            );
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
     }
 
     /// A signal pending at the start is read, and a send after that read is
@@ -1336,28 +1341,114 @@ mod tests {
     #[test]
     fn a_signal_pending_at_the_start_then_sent_is_read_twice() {
         let _g = crate::test_lock();
-        let usr2 = 1i64 << (USR2 - 1);
-        assert_eq!(cirka_os_signal_mask(0, usr2), 0);
-        assert_eq!(cirka_os_raise(USR2), 0);
-        let fd = cirka_os_signalfd(usr2);
-        assert!(fd >= 0);
-        let h = crate::net::cirka_fd_handle(fd);
-        // SAFETY: a live descriptor object, dropped at the end.
-        unsafe {
-            assert_eq!(cirka_os_signalfd_read(h), USR2);
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+        in_child("pending, read, then sent", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+            assert_eq!(cirka_os_raise(USR2), 0);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(
+                cirka_os_signal_wait(usr2, 0),
+                -i64::from(EAGAIN),
+                "none left"
+            );
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
+    }
+
+    /// How many times [`record`] ran.
+    static RECORDED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    /// A handler that counts the signals that act.
+    extern "C" fn record(_sig: c_int) {
+        RECORDED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A signal pending at the start and sent again before the first read:
+    /// the first read takes both, so nothing acts once the signal is
+    /// unblocked, as on Linux, where the two are one pending signal. On
+    /// macOS the read of the report of the pending signal took nothing,
+    /// and the second instance ran the program's action (finding 2 of
+    /// round 2a-5). macOS may report the send once more (ADR-276).
+    #[test]
+    fn a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let _g = crate::test_lock();
+        in_child("pending, sent, then read", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+            let act = sys::sigaction_t::new(record as *const () as usize, 0);
+            // SAFETY: a handler that only counts.
+            let r = unsafe { sys::sigaction(USR2 as c_int, &act, core::ptr::null_mut()) };
+            assert_eq!(r, 0);
             send_usr2();
-            assert_eq!(cirka_os_signalfd_read(h), USR2);
-            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            usr2_read();
-            cirka_drop(h);
-        }
-        assert_eq!(
-            cirka_os_signal_wait(usr2, 0),
-            -i64::from(EAGAIN),
-            "none left"
-        );
-        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            send_usr2();
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the first read");
+                assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+                assert_eq!(RECORDED.load(Relaxed), 0, "nothing left to act");
+                let again = cirka_os_signalfd_read(h);
+                assert!(
+                    again == -i64::from(EAGAIN) || (cfg!(target_os = "macos") && again == USR2),
+                    "the second read gave {again}"
+                );
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(RECORDED.load(Relaxed), 0);
+        });
+    }
+
+    /// A signal sent to the process while every thread blocks it stays
+    /// pending until a read on another thread takes it; afterwards no
+    /// thread shows it pending. XNU keeps it pending on the sender, the
+    /// only thread then (BUG-0181), and the take clears it on every thread
+    /// (finding 3 of round 2a-5).
+    #[test]
+    fn a_read_takes_a_signal_pending_on_another_thread() {
+        let _g = crate::test_lock();
+        in_child("another thread", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            send_usr2();
+            let here_before = pending_here(USR2);
+            let addr = h as usize;
+            // The reader starts with the signal blocked, as this thread.
+            let reader = std::thread::spawn(move || {
+                let there_before = pending_here(USR2);
+                // SAFETY: the descriptor object outlives the thread.
+                let got = unsafe { cirka_os_signalfd_read(addr as Obj) };
+                (there_before, got, pending_here(USR2))
+            });
+            let (there_before, got, there_after) = reader.join().expect("the reader");
+            assert!(here_before || there_before, "pending on a thread");
+            assert_eq!(got, USR2);
+            assert!(!there_after, "not pending on the reader");
+            assert!(!pending_here(USR2), "not pending on the sender");
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
     }
 
     /// A blocked signal ignored by default (SIGWINCH, 28 on Linux and

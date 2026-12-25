@@ -1135,15 +1135,17 @@ pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_in
 
 /// Takes one signal that the kqueue `kq` of [`signalfd`] reported, without
 /// waiting: the signal, or `-1` with `errno` (`EAGAIN` when there is
-/// none). A report of a send takes the signal's pending instances
+/// none). Every read takes the signal's pending instances
 /// ([`take_reported`]), as a read of Linux's descriptor takes its pending
-/// signal; the one of a signal pending at the start was taken by
-/// [`signalfd`]. Sends of a signal before a read are one report, as on
-/// Linux (`EV_CLEAR`). The signal's `EVFILT_SIGNAL` knote is never
-/// removed, so no later send loses its report. The read of a send drops
-/// the unread report of the same signal pending at the start, which it
-/// accounts for: on Linux that pending signal and the sends before the
-/// read are one.
+/// signal: also the read of the report of a signal pending at the start,
+/// which [`signalfd`] took then, since a send after the start may have
+/// left another instance pending (round 2a-5). Sends of a signal before a
+/// read are one report, as on Linux (`EV_CLEAR`). The signal's
+/// `EVFILT_SIGNAL` knote is never removed, so no later send loses its
+/// report. The read of a send drops the unread report of the same signal
+/// pending at the start, which it accounts for: on Linux that pending
+/// signal and the sends before the read are one. Read in the other order,
+/// the two are two reads, where Linux has one (ADR-276).
 ///
 /// # Safety
 /// `kq` must be a kqueue of [`signalfd`].
@@ -1171,8 +1173,8 @@ pub unsafe fn signalfd_read(kq: c_int) -> c_int {
             *errno_location() = 35; // EAGAIN
             return -1;
         }
+        take_reported(sig);
         if ev.filter == EVFILT_SIGNAL {
-            take_reported(sig);
             let mut ch = [kevent_t::new(
                 PENDING_IDENT + sig as usize,
                 EVFILT_USER,
