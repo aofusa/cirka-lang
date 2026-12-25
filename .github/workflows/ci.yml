@@ -19,7 +19,7 @@
 #   ci-shards: a,b | all | none
 #                            run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
-#                            cirkalang-rest, misc (scripts/ci-plan.py --list);
+#                            cirkalang-rest, misc, apps (scripts/ci-plan.py --list);
 #                            none runs no test job, no image, no lint (only
 #                            with ci-cross)
 #   ci-parallel: <1-6>       test jobs at once (default: 3 on a lane branch,

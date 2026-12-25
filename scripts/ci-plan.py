@@ -52,6 +52,11 @@ makes the formatting patch). `tests=0` when no test job is left (only lint
 was selected); the matrix then holds a placeholder, since GitHub refuses an
 empty one.
 
+The shard `apps` (FEAT-0326) runs `tests/apps.rs`: the build, the formatting,
+the Linter and the cases of the projects under `apps/` and `selfhost/`, and
+the self-test of that harness. A run that wants only these says
+`ci-shards: apps`.
+
 Every test function of an integration binary runs in exactly one shard:
 a binary split by test names has a last shard that runs "all the others"
 with `--skip`; the report job checks the totals against `scripts/ci.sh list`.
@@ -115,6 +120,10 @@ SHARDS = {
             "test ir_hashes",
         ],
     ),
+    # The tests of apps/ and selfhost/ (FEAT-0326, 18-apps.md §1.2): the
+    # harness of the Phase 3 projects, with its self-test. Its own shard, so
+    # that a unit of Phase 3 can run `ci-shards: apps` alone.
+    "apps": (60, [CHECKS, "test apps"]),
 }
 # Nothing to bless in these.
 NO_BLESS = {"runtime"}
