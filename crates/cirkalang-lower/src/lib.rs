@@ -2610,6 +2610,19 @@ impl<'a> Lower<'a> {
                 _ => {}
             }
         }
+        // The functions exported to C (08-ffi.md §10).
+        for x in &self.p.exports {
+            match self.export_fn(x) {
+                Some((bind, export)) => {
+                    prog.binds.push(bind);
+                    prog.exports.push(export);
+                }
+                None => self
+                    .errs
+                    .borrow_mut()
+                    .push(format!("the export `{}` does not cross to C", x.symbol)),
+            }
+        }
         if let (Some(m), Some(unit)) = (self.p.main, self.p.builtins.unit) {
             let r = self.id("r");
             // The capabilities that `main` receives (spec-v0.0.7.md §1.2).

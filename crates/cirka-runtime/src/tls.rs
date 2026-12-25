@@ -80,8 +80,13 @@ pub struct Tls {
     /// 1 on a thread the runtime started (the thread running `main`, a
     /// `spawn` thread, a pool worker), 0 on a host's thread (a library's
     /// `cirka_rt_init` and `cirka_rt_shutdown` refuse such threads,
-    /// ADR-238). Last: the generated code does not read it.
+    /// ADR-238). The generated code does not read it.
     pub runtime_thread: u64,
+    /// The symbol (a C string) of the innermost exported function this
+    /// thread runs, null when none (`export.rs`, ADR-248): the fatal paths
+    /// end the process without returning into C. Last: the generated code
+    /// does not read it.
+    pub export: *const u8,
 }
 
 const TLS_SIZE: usize = core::mem::size_of::<Tls>();

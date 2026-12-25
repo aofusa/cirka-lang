@@ -682,6 +682,19 @@ impl CTy {
     }
 }
 
+/// A top-level function exported to C (08-ffi.md §10, ADR-248): the
+/// backend defines the C function `symbol` of signature `c_sig`, which
+/// converts its arguments as a callback's trampoline does and calls
+/// `handler`, of type `[Int# (the address of an aggregate result)] ->
+/// the representations of the parameters -> the representation of the
+/// result` (`Unit#` for `void` and an aggregate).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Export {
+    pub symbol: String,
+    pub handler: String,
+    pub c_sig: CSig,
+}
+
 /// A top-level binding.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopBind {
@@ -718,6 +731,10 @@ pub struct Program {
     /// keeps it only while what `main` reaches can raise. Set by the
     /// frontend; not part of the text form.
     pub uncaught_hook: Option<String>,
+    /// The functions exported to C (08-ffi.md §10). Their handlers are
+    /// live and keep their signatures, as those of callbacks. Set by the
+    /// frontend; not part of the text form.
+    pub exports: Vec<Export>,
 }
 
 impl Program {
@@ -744,13 +761,16 @@ impl Program {
         CTypes(&self.caggs)
     }
 
-    /// The top-level functions called from C through callbacks: they are
-    /// used as values, with every signature as declared.
+    /// The top-level functions called from C through callbacks and
+    /// exports: they are used as values, with every signature as declared.
     pub fn callback_handlers(&self) -> impl Iterator<Item = &str> {
-        self.externs.iter().filter_map(|e| match &e.kind {
-            ExternKind::Callback(h) => Some(h.as_str()),
-            _ => None,
-        })
+        self.externs
+            .iter()
+            .filter_map(|e| match &e.kind {
+                ExternKind::Callback(h) => Some(h.as_str()),
+                _ => None,
+            })
+            .chain(self.exports.iter().map(|x| x.handler.as_str()))
     }
 
     /// Largest variable number used (for generating fresh ids).

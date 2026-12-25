@@ -913,6 +913,127 @@ fn run_cmd(mut cmd: Command, what: &str) -> cirka_testkit::RunOutput {
     out
 }
 
+/// Functions exported to C (FEAT-0313, ADR-248, ADR-249): a CirkaLang
+/// library with `export "C" fn`, built as a `staticlib` and a `cdylib`
+/// with the release and the debug runtime, linked with a C host
+/// (`tests/driver/exports/host.c`). The `cdylib`'s dynamic symbols are the
+/// runtime's API and the exports. The host calls the exports (integers,
+/// `CInt`, `Float`, an action that allocates) from two threads with the
+/// leak check on, and nothing is written to stderr. An export called
+/// before `cirka_rt_init`, and one that panics, abort with their messages
+/// instead of running Cirka code on an uninitialized runtime or returning
+/// into C.
+#[test]
+fn exports_are_called_from_a_c_host() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/exports");
+    let src = dir.join("exports.cirka");
+    let include = format!(
+        "-I{}",
+        repo_root().join("crates/cirka-runtime/include").display()
+    );
+    let linker_defined = ["_init", "_fini", "_edata", "_end", "__bss_start"];
+    for rt in ["release", "debug"] {
+        let work = cirka_testkit::work_dir("driver-exports", rt);
+        let build = |emit: &str, out: &Path| {
+            let mut cmd = Command::new(cirka);
+            cmd.current_dir(&work)
+                .arg("build")
+                .arg(format!("--emit={emit}"))
+                .arg(format!("--runtime={rt}"))
+                .arg(format!("--build-dir={}", work.join(emit).display()))
+                .arg("-o")
+                .arg(out)
+                .arg(&src);
+            run_cmd(cmd, &format!("cirka build --emit={emit} --runtime={rt}"));
+        };
+        let archive = work.join("libexports.a");
+        let so_dir = work.join("so");
+        std::fs::create_dir_all(&so_dir).unwrap();
+        let shared = so_dir.join("libexports.so");
+        build("staticlib", &archive);
+        build("cdylib", &shared);
+        let mut dynamic = defined_symbols(&cfg, &shared, true);
+        dynamic.retain(|s| !linker_defined.contains(&s.as_str()));
+        dynamic.sort();
+        assert_eq!(
+            dynamic,
+            [
+                "add",
+                "boom",
+                "cirka_rt_init",
+                "cirka_rt_shutdown",
+                "half",
+                "sum_squares",
+                "twice"
+            ],
+            "{rt}"
+        );
+        let link = |name: &str, inputs: &[String]| {
+            let exe = work.join(name);
+            let mut cmd = Command::new(&cfg.clang);
+            cmd.args(["-O2", "-Wall", "-Werror"])
+                .arg(&include)
+                .arg(dir.join("host.c"))
+                .args(inputs)
+                .args(["-lm", "-lpthread", "-o"])
+                .arg(&exe);
+            run_cmd(cmd, &format!("{rt}: linking {name}"));
+            exe
+        };
+        let hosts = [
+            link(
+                "host-staticlib",
+                &["-lm".to_string(), archive.display().to_string()],
+            ),
+            link(
+                "host-cdylib",
+                &[
+                    format!("-L{}", so_dir.display()),
+                    "-lexports".to_string(),
+                    format!("-Wl,-rpath,{}", so_dir.display()),
+                ],
+            ),
+        ];
+        for exe in hosts {
+            let name = exe.display().to_string();
+            let mut cmd = Command::new(&exe);
+            cmd.env_remove("CIRKA_STATS");
+            let out = run_cmd(cmd, &format!("{rt}: {name}"));
+            assert_eq!(out.stdout, "ok\n", "{rt}: {name}");
+            assert_eq!(out.stderr, "", "{rt}: {name}");
+            for (arg, msg) in [
+                ("uninit", "cirka: add was called before cirka_rt_init\n"),
+                (
+                    "boom",
+                    "cirka: uncaught exception in exported function boom: boom\n",
+                ),
+            ] {
+                let mut cmd = Command::new(&exe);
+                cmd.arg(arg).env("CIRKA_LEAK_CHECK", "1");
+                let out = cirka_testkit::run_with_stdin(cmd, None)
+                    .unwrap_or_else(|e| panic!("cannot run {name} {arg}: {e}"));
+                // Aborted (SIGABRT), not an exit code of the program.
+                assert!(
+                    out.code != 0 && out.code != 1,
+                    "{rt}: {name} {arg}: {} {}",
+                    out.code,
+                    out.stderr
+                );
+                assert_eq!(out.stdout, "", "{rt}: {name} {arg}");
+                assert!(
+                    out.stderr.ends_with(msg),
+                    "{rt}: {name} {arg}: {}",
+                    out.stderr
+                );
+            }
+        }
+    }
+}
+
 /// Library outputs (FEAT-1040, ADR-236..238): `build --emit=obj`,
 /// `staticlib` and `cdylib` of a CirkaLang and an aCHC program, with the
 /// release and the debug runtime. The object has the module's hidden

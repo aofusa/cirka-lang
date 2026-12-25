@@ -1,0 +1,20 @@
+-- syntax: v2
+-- Functions exported to C (FEAT-0313, spec-v0.1.1.md, tests/driver.rs):
+-- built as a library, called by `host.c` from two threads; `boom` panics,
+-- which must abort with the export's message instead of returning to C.
+module Main;
+
+import Foreign;
+
+export "C" fn add(a : Int, b : Int) -> Int { a + b }
+
+export "C" fn twice(x : CInt) -> CInt { MkCInt (fromCInt x * 2) }
+
+export "C" fn half(x : Float) -> Float { x / 2.0 }
+
+-- An action that allocates: run at each call, on the caller's thread.
+export "C" = "sum_squares" fn sumSquares(n : Int) -> IO Int { pure (sum [n * n, n + 1, 2]) }
+
+export "C" fn boom(x : Int) -> Int { panic "boom" }
+
+fn main() -> IO () { printInt (add 1 2) }

@@ -281,6 +281,46 @@ impl<'p> Linter<'p> {
             }
             None => {}
         }
+        // The C entry of an export calls its handler with the C arguments
+        // as Core representations (08-ffi.md §10).
+        let rep = |c: &CType| match c {
+            CType::Scalar(s) if s.is_float() => Type::double(),
+            CType::Scalar(CTy::Void) => Type::unit(),
+            _ => Type::int(),
+        };
+        for x in &p.exports {
+            let ct = p.ctypes();
+            let msg = match (
+                p.bind(&x.handler),
+                ct.check_sig(&x.c_sig, &ExternKind::Call),
+            ) {
+                (_, Err(e)) => Some(e),
+                _ if x.c_sig.variadic.is_some() => Some("an export cannot be variadic".into()),
+                (None, _) => Some(format!("`{}` is not a top-level binding", x.handler)),
+                (Some(b), _) => {
+                    let agg_ret = x.c_sig.ret.is_agg();
+                    let mut want: Vec<Type> = Vec::new();
+                    if agg_ret {
+                        want.push(Type::int());
+                    }
+                    want.extend(x.c_sig.params.iter().map(rep));
+                    let ret = if agg_ret {
+                        Type::unit()
+                    } else {
+                        rep(&x.c_sig.ret)
+                    };
+                    let t = want
+                        .iter()
+                        .rev()
+                        .fold(ret, |t, a| Type::fun(Mult::Many, a.clone(), t));
+                    (!b.ty.alpha_eq(&t))
+                        .then(|| format!("`{}` must have type {t}, not {}", x.handler, b.ty))
+                }
+            };
+            if let Some(m) = msg {
+                self.error(&format!("export `{}`", x.symbol), m);
+            }
+        }
         // The runtime calls the uncaught-exception hook with an exception
         // and ends the program with its result (06-ir.md §1.8).
         if let Some(h) = &p.uncaught_hook {

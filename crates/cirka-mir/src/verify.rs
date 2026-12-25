@@ -61,6 +61,48 @@ pub fn verify_module(m: &Module) -> Vec<Diagnostic> {
     for (what, msg) in cirka_core::ctype::check_links(&uses) {
         errs.push(Diagnostic::error(format!("{what}: {msg}")).with_code("M0102"));
     }
+    // The C entry of an export calls its handler with the C arguments
+    // (08-ffi.md §10), as a callback's trampoline does without the
+    // environment.
+    for x in &m.exports {
+        use cirka_core::{CTy, CType, ExternKind};
+        let rep = |c: &CType| match c {
+            CType::Scalar(s) if s.is_float() => Ty::F64,
+            _ => Ty::I64,
+        };
+        let sig = &x.c_sig;
+        let agg_ret = sig.ret.is_agg();
+        let mut params = Vec::new();
+        if agg_ret {
+            params.push(Ty::I64);
+        }
+        params.extend(sig.params.iter().map(rep));
+        let res = match &sig.ret {
+            CType::Scalar(CTy::Void) => Ty::I64,
+            _ if agg_ret => Ty::I64,
+            r => rep(r),
+        };
+        let ok = m.ctypes().check_sig(sig, &ExternKind::Call).is_ok()
+            && sig.variadic.is_none()
+            && sigs
+                .get(x.handler.as_str())
+                .is_some_and(|f| f.param_tys() == params && f.results() == [res]);
+        if !ok {
+            errs.push(
+                Diagnostic::error(format!(
+                    "export `{}`: handler `{}` must take ({}) and return {res}",
+                    x.symbol,
+                    x.handler,
+                    params
+                        .iter()
+                        .map(|t| t.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .with_code("M0103"),
+            );
+        }
+    }
     if let Some(h) = &m.uncaught_hook {
         // The runtime calls it with an exception and ends the program
         // with its result (05-runtime.md §6.5).

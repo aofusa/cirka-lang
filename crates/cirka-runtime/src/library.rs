@@ -163,6 +163,8 @@ fn setup() {
     // SAFETY: the generated set-up only registers the module's hook and
     // modes with the runtime.
     unsafe { cirka_module_init() };
+    // The host's threads may call exported functions (ADR-249).
+    crate::export::set_ready(true);
 }
 
 /// The tear-down of the last shutdown: the end of an executable
@@ -171,6 +173,7 @@ fn setup() {
 /// runs, the pool and the leak report are left alone.
 #[cfg(cirka_lib)]
 fn teardown() -> c_int {
+    crate::export::set_ready(false);
     crate::thread::wait_finishing();
     let idle = crate::thread::running() == 0;
     if idle {

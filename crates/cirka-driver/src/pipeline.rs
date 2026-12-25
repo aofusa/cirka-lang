@@ -368,7 +368,16 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     };
     timed(opts, "LLVM and linking", || {
         if opts.emit.is_library() {
-            crate::native::link_library(cfg, &out.llvm, &opts.build_dir, exe, opts.emit, &nopts)
+            let exports: Vec<String> = out.mir.exports.iter().map(|x| x.symbol.clone()).collect();
+            crate::native::link_library(
+                cfg,
+                &out.llvm,
+                &opts.build_dir,
+                exe,
+                opts.emit,
+                &nopts,
+                &exports,
+            )
         } else {
             link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
         }

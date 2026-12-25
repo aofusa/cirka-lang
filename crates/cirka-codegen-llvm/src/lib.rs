@@ -311,6 +311,13 @@ const UNWIND_DECLS: &[&str] = &[
 /// §6.1).
 const ABORT_DECLS: &[&str] = &["void @cirka_raise_abort(ptr) cold noreturn nounwind"];
 
+/// The runtime's entries that the C entries of exports call (ADR-248).
+const EXPORT_DECLS: &[&str] = &[
+    "ptr @cirka_export_enter(ptr) nounwind",
+    "void @cirka_export_leave(ptr) nounwind",
+    "void @cirka_export_uncaught(ptr, ptr) cold noreturn nounwind",
+];
+
 struct Gen<'m> {
     m: &'m Module,
     opts: Options,
@@ -412,17 +419,35 @@ pub fn emit(m: &Module, opts: Options) -> String {
             let hf = g.funcs[h.as_str()];
             let (t, words) = ffi::trampoline(
                 m.ctypes(),
-                &e.name,
+                ffi::Entry::Callback {
+                    name: &e.name,
+                    dup_env: hf.params[0].own == Own::Owned,
+                },
                 sig,
                 &mangle(h),
                 llty(hf.ret),
-                hf.params[0].own == Own::Owned,
                 g.raising.contains(h.as_str()),
                 g.unwinding,
             );
             g.xargs = g.xargs.max(words);
             g.out.push_str(&t);
         }
+    }
+    // The C entries of the exports (08-ffi.md §10, ADR-248).
+    for x in &m.exports {
+        let hf = g.funcs[x.handler.as_str()];
+        let (t, words) = ffi::trampoline(
+            m.ctypes(),
+            ffi::Entry::Export { symbol: &x.symbol },
+            &x.c_sig,
+            &mangle(&x.handler),
+            llty(hf.ret),
+            g.raising.contains(x.handler.as_str()),
+            g.unwinding,
+        );
+        g.xargs = g.xargs.max(words);
+        g.out.push_str(&t);
+        g.globals.push_str(&ffi::export_name(&x.symbol));
     }
     for gl in &m.globals {
         if !g.static_globals.contains_key(&gl.name) {
@@ -455,6 +480,12 @@ pub fn emit(m: &Module, opts: Options) -> String {
     };
     for d in exc {
         let _ = writeln!(s, "declare {d}");
+    }
+    // Only with exports: a program without them keeps its IR (ADR-248).
+    if !m.exports.is_empty() {
+        for d in EXPORT_DECLS {
+            let _ = writeln!(s, "declare {d}");
+        }
     }
     for d in g.externs.values() {
         let _ = writeln!(s, "{d}");

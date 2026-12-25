@@ -161,6 +161,26 @@ pub fn fatal(msg: &[u8], code: i32) -> ! {
     unsafe { sys::_exit(code) }
 }
 
+/// Prints `parts` and a newline to stderr (after flushing stdout, as
+/// [`fatal`]) and aborts the process (`SIGABRT`): the misuse of an
+/// exported function and an exception that would leave one into C
+/// (`export.rs`, ADR-248), where ending with an exit code would let the
+/// host take the failure for a result.
+pub fn fatal_abort(parts: &[&[u8]]) -> ! {
+    if !crate::sync::is_mt() {
+        flush();
+    } else if let Some(_g) = STDOUT_LOCK.try_lock() {
+        // SAFETY: the lock is held.
+        flush_buf(unsafe { STDOUT.get() });
+    }
+    for p in parts {
+        write_all(2, p);
+    }
+    write_all(2, b"\n");
+    // SAFETY: terminating the process.
+    unsafe { sys::abort() }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_write_i64(n: i64) {
     let mut buf = [0u8; 20];
