@@ -1,0 +1,10 @@
+error[E1007]: unknown calling convention `Rust`
+ --> tests/cirkalang/fail/type/export_form.cirka:6:8
+  |
+6 | export "Rust" fn f(x : CInt) -> CInt { x }
+  |        ^^^^^^ a function is exported with "C"
+error[E1274]: only a top-level function can be exported
+ --> tests/cirkalang/fail/type/export_form.cirka:9:3
+  |
+9 |   export "C" fn g(x : CInt) -> CInt { x }
+  |   ^^^^^^^^^^ not at the top level of the module
