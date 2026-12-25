@@ -19,7 +19,8 @@ pub struct Config {
     /// `CIRKA_OBJCOPY`: `llvm-objcopy`, which makes the runtime's symbols
     /// of a `--emit=staticlib` local (ADR-289).
     pub objcopy: String,
-    /// `CIRKA_NM`: LLVM `nm` (the symbols of libraries, in tests).
+    /// `CIRKA_NM`: LLVM `nm`: lists the runtime's weak C math functions for
+    /// `--emit=staticlib` (ADR-289), and the symbols of libraries in tests.
     pub nm: String,
     /// `CIRKA_TARGET`: target triple.
     pub target: String,

@@ -136,13 +136,13 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o 
 # staticlib: モジュールとランタイムを 1 つのオブジェクトにまとめ、C API と書き出した関数だけを大域にする (ADR-289)
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.module.o
 $CIRKA_NM --defined-only --extern-only <runtime-pic>/libcirka_rt.a      # 弱い定義のうち C の数学関数の名前を拾う (floor・fma ...)
-$CIRKA_OBJCOPY --localize-symbols=<work>/weak.txt <runtime-pic>/libcirka_rt.a <work>/runtime-local.a
+$CIRKA_OBJCOPY --localize-symbols=<work>/lib<stem>.weak.txt <runtime-pic>/libcirka_rt.a <work>/lib<stem>.runtime-local.a
 $CIRKA_CLANG --target=$CIRKA_TARGET -Wno-override-module -nostdlib -r -Wl,--force-group-allocation \
     -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown \
-    <work>/lib<stem>.module.o <work>/runtime-local.a -o <work>/lib<stem>.combined.o
-$CIRKA_OBJCOPY --keep-global-symbols=<work>/keep.txt --remove-section=.llvm_addrsig \
-    <work>/lib<stem>.combined.o <work>/final/lib<stem>.o
-$CIRKA_AR qs lib<stem>.a <work>/final/lib<stem>.o
+    <work>/lib<stem>.module.o <work>/lib<stem>.runtime-local.a -o <work>/lib<stem>.combined.o
+$CIRKA_OBJCOPY --keep-global-symbols=<work>/lib<stem>.keep.txt --remove-section=.llvm_addrsig \
+    <work>/lib<stem>.combined.o <work>/lib<stem>.final/lib<stem>.o
+$CIRKA_AR qs lib<stem>.a <work>/lib<stem>.final/lib<stem>.o
 # cdylib: ランタイムの C API だけを動的な記号にする
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.ll -lm <runtime-pic>/libcirka_rt.a \
     -lm -lpthread -Wl,--gc-sections -Wl,--version-script=<work>/exports.map \

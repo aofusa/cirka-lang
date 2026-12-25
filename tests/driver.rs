@@ -988,8 +988,15 @@ fn elf_section_types(obj: &[u8]) -> Vec<u32> {
     );
     let u16_at = |o: usize| u16::from_le_bytes(obj[o..o + 2].try_into().unwrap()) as usize;
     let u32_at = |o: usize| u32::from_le_bytes(obj[o..o + 4].try_into().unwrap());
-    let shoff = u64::from_le_bytes(obj[0x28..0x30].try_into().unwrap()) as usize;
-    let (entsize, num) = (u16_at(0x3a), u16_at(0x3c));
+    let u64_at = |o: usize| u64::from_le_bytes(obj[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, entsize) = (u64_at(0x28), u16_at(0x3a));
+    // From 0xff00 sections on, `e_shnum` is 0 and the count is the
+    // `sh_size` of section 0 (ELF's extended numbering).
+    let num = match u16_at(0x3c) {
+        0 if shoff != 0 => u64_at(shoff + 0x20),
+        n => n,
+    };
+    assert!(num > 0, "the object has no section headers");
     (0..num).map(|i| u32_at(shoff + i * entsize + 4)).collect()
 }
 

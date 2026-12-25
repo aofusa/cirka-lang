@@ -793,8 +793,8 @@ fn tool_stdout(mut cmd: Command, tool: &str) -> Result<String, String> {
 
 /// The names that stay global in a `staticlib` (ADR-289), one per line: the
 /// runtime's C API and the C symbols of the exported functions. It is the
-/// file of `llvm-objcopy --keep-global-symbols`, and the symbols of a
-/// `cdylib`'s version script ([`version_script`]).
+/// file of `llvm-objcopy --keep-global-symbols`: the same names as the
+/// global symbols of a `cdylib`'s version script ([`version_script`]).
 pub fn kept_global_symbols(exports: &[String]) -> String {
     LIBRARY_API
         .iter()
@@ -997,13 +997,13 @@ fn link_staticlib(
     let runtime_copy = if weak.is_empty() {
         runtime.to_path_buf()
     } else {
-        let list = work.join("weak.txt");
+        let list = work.join(format!("{stem}.weak.txt"));
         step(
             1,
             "writing the list of weak symbols",
             write(&list, &weak.join("\n")),
         )?;
-        let copy = work.join("runtime-local.a");
+        let copy = work.join(format!("{stem}.runtime-local.a"));
         let mut cmd = Command::new(&cfg.objcopy);
         cmd.args(localize_args(&list, runtime, &copy));
         step(
@@ -1019,13 +1019,15 @@ fn link_staticlib(
     cmd.args(relocatable_link_args(cfg, module, &runtime_copy, &combined));
     step(2, "clang -r", run_tool(cmd, &cfg.clang))?;
     // 3. Only the C API and the exports stay global.
-    let keep = work.join("keep.txt");
+    let keep = work.join(format!("{stem}.keep.txt"));
     step(
         3,
         "writing the kept symbols",
         write(&keep, &kept_global_symbols(exports)),
     )?;
-    let final_dir = work.join("final");
+    // Its own directory: the member is named `<stem>.o`, and the files
+    // of two outputs in one build directory do not meet.
+    let final_dir = work.join(format!("{stem}.final"));
     std::fs::create_dir_all(&final_dir)
         .map_err(|e| format!("cannot create {}: {e}", final_dir.display()))?;
     // The member's name: that of the archive.
