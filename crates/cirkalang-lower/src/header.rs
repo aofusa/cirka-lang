@@ -371,8 +371,9 @@ impl Lower<'_> {
             sp.at = x.span;
             // Unreachable for a program that elaborated: `check_exports`
             // only keeps exports whose types C can spell, function pointer
-            // types and the fields of the structs they reach included
-            // (E1270, E1277).
+            // types and the fields of the structs they reach included, and
+            // nested no deeper than `spell` goes (E1270, E1277,
+            // `EXPORT_TYPE_DEPTH`).
             match self.prototype(x, &mut sp) {
                 Some(line) => protos.push(line),
                 None => self.ice(format!("no C prototype for the export `{}`", x.symbol)),
@@ -616,7 +617,7 @@ impl Lower<'_> {
             }
             // `None` is an internal error: `check_c_records` gives every
             // field a C type, and `check_exports` the function pointer types
-            // among them (E1272, E1277).
+            // among them, within the depth `spell` goes (E1272, E1277).
             match self.spell(&t, &format!("{tag}_{name}"), sp, 0) {
                 Some(s) => lines.push(format!("{}{dims}", declarator(&s, name))),
                 None => self.ice(format!("no C type for the field `{tag}.{name}`")),
@@ -666,7 +667,9 @@ impl Lower<'_> {
 
     /// The explicit parameters (name and C type) and the C result of the
     /// function type `v`: `IO R` is `R`, `()` is `void`. A function pointer
-    /// type among them is named `{base}_arg{i}_fn` (`{base}_ret_fn`).
+    /// type among them is named `{base}_arg{i}_fn` (`{base}_ret_fn`). They
+    /// are spelled at `depth`: the function pointer that `v` is the type
+    /// of, if any, counted the level.
     #[allow(clippy::type_complexity)]
     fn signature(
         &self,
@@ -675,9 +678,6 @@ impl Lower<'_> {
         sp: &mut Spelled,
         depth: u32,
     ) -> Option<(Vec<(Option<String>, String)>, String)> {
-        if depth > 16 {
-            return None;
-        }
         let mut params = Vec::new();
         let mut v = v.clone();
         let mut l = 0;
@@ -685,7 +685,7 @@ impl Lower<'_> {
             match self.whnf(&v) {
                 Val::Pi(name, _, Icit::Expl, a, clo) => {
                     let hint = format!("{base}_arg{}", params.len());
-                    let t = self.spell(&a, &hint, sp, depth + 1)?;
+                    let t = self.spell(&a, &hint, sp, depth)?;
                     params.push((Some(name.to_string()), t));
                     v = self.ev().inst(&clo, Val::var(l));
                     l += 1;
@@ -712,7 +712,7 @@ impl Lower<'_> {
         let ret = if unit {
             "void".to_string()
         } else {
-            self.spell(&result, &format!("{base}_ret"), sp, depth + 1)?
+            self.spell(&result, &format!("{base}_ret"), sp, depth)?
         };
         Some((params, ret))
     }
@@ -720,8 +720,16 @@ impl Lower<'_> {
     /// The C spelling of a type that crosses the boundary (as
     /// `extern_pass` passes it); a function pointer type becomes the
     /// `typedef` `{hint}_fn`.
+    ///
+    /// `depth` counts the levels as `check_exports` does (E1277): one for
+    /// each function pointer, pointer and type wrapping one value, from 0
+    /// at a parameter, a result or a field (a struct is spelled by its tag,
+    /// its fields on their own). The check accepts no type deeper than
+    /// [`EXPORT_TYPE_DEPTH`], so this never gives up on an export's type,
+    /// but on a type behind a pointer that holds itself, which `pointee`
+    /// spells `void`.
     fn spell(&self, v: &Val, hint: &str, sp: &mut Spelled, depth: u32) -> Option<String> {
-        if depth > 16 {
+        if depth > EXPORT_TYPE_DEPTH {
             return None;
         }
         match self.whnf(v) {

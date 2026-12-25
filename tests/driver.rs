@@ -1413,8 +1413,11 @@ fn emit_header_errors_are_diagnostics() {
 
 /// The names of the C header (FEAT-0313, spec-v0.1.1.md §3): a name that C
 /// cannot read is E1278 (`header_names.cirka`, and export symbols in
-/// `header_symbols.cirka`), two different function
-/// pointer types or two structs of the same C name are E1279
+/// `header_symbols.cirka`), a function pointer type that C cannot spell
+/// or a type nested deeper than the export check looks is E1277
+/// (`header_deep_chain.cirka`, never an internal error), function pointers
+/// nested 8 levels deep are spelled (`header_deep.cirka`), two different
+/// function pointer types or two structs of the same C name are E1279
 /// (`header_typedef_clash.cirka`, `clash/`), and no header is written. The
 /// same function pointer type made twice is declared once, and `CLong`
 /// makes the header check the size of `long` (`header_typedefs.cirka`).
@@ -1489,6 +1492,21 @@ fn emit_header_names_and_clashes() {
         "E1279",
         1,
         &["`Pt`"],
+    );
+    fails(
+        "deep-chain",
+        &dir.join("header_deep_chain.cirka"),
+        "E1277",
+        1,
+        &["nested more than 16 levels deep", "`S0.s`"],
+    );
+    let (r, header) = build("deep", &dir.join("header_deep.cirka"));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let header = header.expect("the header of header_deep.cirka");
+    let inner = format!("deep_arg0{}_fn", "_arg0".repeat(7));
+    assert!(
+        header.contains(&format!("typedef int (*{inner})(int);")),
+        "{header}"
     );
     let (r, header) = build("typedefs", &dir.join("header_typedefs.cirka"));
     assert_eq!(r.code, 0, "{}", r.stderr);

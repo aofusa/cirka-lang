@@ -885,6 +885,13 @@ pub struct Program {
     pub exports: Vec<ExportInfo>,
 }
 
+/// How deep the type of a parameter or the result of an exported function
+/// may nest (E1277, `check_exports`): one level for each function pointer,
+/// struct or union, pointer, array and type wrapping one value. The C
+/// header (`cirkalang-lower`, `header.rs`) spells the types of exports with
+/// the same limit, so it can spell every type the check accepts.
+pub const EXPORT_TYPE_DEPTH: u32 = 16;
+
 /// A function exported to C (spec-v0.1.1.md §1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportInfo {
