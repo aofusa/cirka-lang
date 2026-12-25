@@ -1291,27 +1291,33 @@ impl<'a> Ev<'a> {
     }
 
     /// A match that evaluation left stuck on a call of a definition or a
-    /// primitive ([`Ev::case_in_eval`]) selected: the call is reduced to
-    /// weak head normal form, and the eliminations from the first match on
-    /// are applied to it under demand. That is the value that evaluation
-    /// gave before matches were left stuck (BUG-0250): the scrutinee was
-    /// reduced, and the alternative was not reduced further. Any other
-    /// value is returned as it is.
+    /// primitive ([`Ev::case_in_eval`]) selected: [`Ev::select_closed`],
+    /// or `v` as it is.
     fn select_stuck(&self, v: Val) -> Val {
-        match v {
-            Val::Neutral(Head::Global(g), mut sp) if has_case(&sp) => {
-                let n = sp
-                    .iter()
-                    .position(|e| matches!(e, Elim::Case(..)))
-                    .unwrap_or(sp.len());
-                let rest = sp.split_off(n);
-                self.demanded(|| {
-                    let s = self.whnf(Val::Neutral(Head::Global(g), sp));
-                    self.apply_elims(s, rest)
-                })
-            }
-            v => v,
-        }
+        self.select_closed(&v).unwrap_or(v)
+    }
+
+    /// A match that evaluation left stuck on a call of a definition or a
+    /// primitive ([`Ev::case_in_eval`]) selected, when the call reduces: the
+    /// call is reduced to weak head normal form, and the eliminations from
+    /// the first match on are applied to it under demand, so only the
+    /// alternative selected is evaluated. That is the value that evaluation
+    /// gave before matches were left stuck (BUG-0250): the scrutinee was
+    /// reduced, and the alternative was not reduced further. `None` when
+    /// `v` has no such match, or the call does not reduce (a primitive on a
+    /// variable, `primEqInt n 0`): the match is stuck on a variable, as it
+    /// was before.
+    fn select_closed(&self, v: &Val) -> Option<Val> {
+        let Val::Neutral(Head::Global(g), sp) = v else {
+            return None;
+        };
+        let n = sp.iter().position(|e| matches!(e, Elim::Case(..)))?;
+        let (args, rest) = sp.split_at(n);
+        self.demanded(|| {
+            let u = self.unfold(&Val::Neutral(Head::Global(*g), args.to_vec()))?;
+            let s = self.whnf(u);
+            Some(self.apply_elims(s, rest.to_vec()))
+        })
     }
 
     /// Unfolds definitions one at a time, stopping before an unfolding that
@@ -1804,6 +1810,26 @@ impl<'a> Ev<'a> {
     pub fn unify(&self, lvl: u32, a: &Val, b: &Val) -> Result<(), UnifyError> {
         let a = self.force_ref(a);
         let b = self.force_ref(b);
+        // Two calls of one definition or primitive with a match left stuck
+        // on them (BUG-0250): a match stuck only because its scrutinee is a
+        // closed call is selected first ([`Ev::select_closed`]), as it was
+        // when evaluation selected it. Only matches stuck on a variable
+        // compare their alternatives ([`Ev::unify_spines`]): compared so,
+        // the alternative that the closed call does not select would be
+        // evaluated (E1220 or long, where it was never evaluated before).
+        // Against anything else, the lazy unfolding below selects it.
+        if let (Val::Neutral(Head::Global(g1), s1), Val::Neutral(Head::Global(g2), s2)) =
+            (a.as_ref(), b.as_ref())
+            && g1 == g2
+            && (has_case(s1) || has_case(s2))
+        {
+            let (sa, sb) = (self.select_closed(&a), self.select_closed(&b));
+            if sa.is_some() || sb.is_some() {
+                let x = sa.unwrap_or_else(|| a.as_ref().clone());
+                let y = sb.unwrap_or_else(|| b.as_ref().clone());
+                return self.unify(lvl, &x, &y);
+            }
+        }
         match self.unify_shallow(lvl, &a, &b) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -1958,6 +1984,8 @@ impl<'a> Ev<'a> {
                 // The alternatives are read back as they read before
                 // matches were left stuck (BUG-0250): demanded, with the
                 // matches stuck on closed calls selected ([`Unfold::Conv`]).
+                // The match itself is stuck on a variable: one stuck on a
+                // closed call was selected before ([`Ev::unify`]).
                 // Read with no unfolding, `if b then (if primEqInt 1 1 then
                 // 5 else 6) else 0` kept its inner match and was not
                 // `if b then 5 else 0`.
