@@ -1757,7 +1757,7 @@ pub unsafe fn startup() -> (c_int, *const *const c_char) {
     // SAFETY: plain calls at start-up.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        _set_invalid_parameter_handler(Some(ignore_invalid_parameter));
+        _set_invalid_parameter_handler(Some(ignore_invalid_parameter as InvalidParameterHandler));
         for fd in 0..3 {
             _setmode(fd, O_BINARY);
         }
@@ -1867,6 +1867,12 @@ pub unsafe fn sigtimedwait(
 /// # Safety
 /// None: ends the program.
 pub unsafe fn signalfd(_fd: c_int, _mask: *const sigset_t, _flags: c_int) -> c_int {
+    super::unsupported("a signal descriptor")
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn signalfd_read(_fd: c_int) -> c_int {
     super::unsupported("a signal descriptor")
 }
 
@@ -2152,4 +2158,287 @@ pub unsafe fn getaddrinfo(
 /// None: ends the program.
 pub unsafe fn freeaddrinfo(_res: *mut addrinfo) {
     super::unsupported(SOCKETS)
+}
+
+// The shims on Windows itself: they first run on the remote Windows host
+// (round 2b-2, FEAT-0054). Each name starts with `windows_`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::{CStr, CString};
+
+    /// A fresh path in the temporary directory, as a C string.
+    fn temp(name: &str) -> CString {
+        let p = std::env::temp_dir().join(format!("cirka-rt-{}-{name}", std::process::id()));
+        CString::new(p.to_str().unwrap()).unwrap()
+    }
+
+    extern "C" fn add_one(arg: *mut c_void) -> *mut c_void {
+        (arg as usize + 1) as *mut c_void
+    }
+
+    #[test]
+    fn windows_threads_give_their_results_to_join() {
+        // SAFETY: a joinable thread joined once.
+        unsafe {
+            let mut a: pthread_attr_t = core::mem::zeroed();
+            pthread_attr_init(&mut a);
+            pthread_attr_setstacksize(&mut a, stack_size(1 << 20));
+            let mut t: pthread_t = 0;
+            assert_eq!(pthread_create(&mut t, &a, add_one, 41 as *mut c_void), 0);
+            assert_ne!(t, 0);
+            let mut r = null_mut();
+            assert_eq!(pthread_join(t, &mut r), 0);
+            assert_eq!(r as usize, 42);
+        }
+    }
+
+    struct Shared {
+        m: pthread_mutex_t,
+        c: pthread_cond_t,
+        n: usize,
+    }
+
+    extern "C" fn bump(arg: *mut c_void) -> *mut c_void {
+        let s = arg as *mut Shared;
+        // SAFETY: the test's state, under its lock.
+        unsafe {
+            pthread_mutex_lock(&raw mut (*s).m);
+            (*s).n += 1;
+            pthread_cond_broadcast(&raw mut (*s).c);
+            pthread_mutex_unlock(&raw mut (*s).m);
+        }
+        null_mut()
+    }
+
+    #[test]
+    fn windows_mutex_and_condition_variable() {
+        let mut s = Shared {
+            m: pthread_mutex_t::INIT,
+            c: pthread_cond_t::INIT,
+            n: 0,
+        };
+        let p = &raw mut s;
+        // SAFETY: detached threads that use `s` only under its lock, before
+        // the wait below sees all of them.
+        unsafe {
+            let mut a: pthread_attr_t = core::mem::zeroed();
+            pthread_attr_init(&mut a);
+            pthread_attr_setdetachstate(&mut a, PTHREAD_CREATE_DETACHED);
+            for _ in 0..8 {
+                let mut t: pthread_t = 1;
+                assert_eq!(pthread_create(&mut t, &a, bump, p as *mut c_void), 0);
+                assert_eq!(t, 0, "a detached thread has no handle");
+            }
+            pthread_mutex_lock(&raw mut (*p).m);
+            while (*p).n < 8 {
+                pthread_cond_wait(&raw mut (*p).c, &raw mut (*p).m);
+            }
+            assert_ne!(pthread_mutex_trylock(&raw mut (*p).m), 0, "held");
+            pthread_mutex_unlock(&raw mut (*p).m);
+            assert_eq!(pthread_mutex_trylock(&raw mut (*p).m), 0);
+            pthread_mutex_unlock(&raw mut (*p).m);
+        }
+    }
+
+    #[test]
+    fn windows_files_write_read_and_stat() {
+        let path = temp("file");
+        // SAFETY: plain calls on the test's own file.
+        unsafe {
+            let fd = open(path.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+            assert!(fd >= 0);
+            assert_eq!(isatty(fd), 0, "a file is no console");
+            let text = b"line\nnext\r\n";
+            assert_eq!(
+                write(fd, text.as_ptr() as *const c_void, text.len()),
+                text.len() as isize
+            );
+            assert_eq!(close(fd), 0);
+            let mut st: stat_t = core::mem::zeroed();
+            assert_eq!(stat(path.as_ptr(), &mut st), 0);
+            assert_eq!(st.st_mode & S_IFMT, S_IFREG);
+            assert_eq!(st.st_size, text.len() as i64, "binary: no CR added");
+            let fd = open(path.as_ptr(), O_RDONLY | O_CLOEXEC, 0);
+            let mut buf = [0u8; 32];
+            assert_eq!(
+                read(fd, buf.as_mut_ptr() as *mut c_void, 32),
+                text.len() as isize
+            );
+            assert_eq!(&buf[..text.len()], text);
+            close(fd);
+            assert_eq!(unlink(path.as_ptr()), 0);
+            assert_eq!(stat(path.as_ptr(), &mut st), -1);
+            assert_eq!(linux_errno(*errno_location()), 2, "ENOENT");
+            // A closed descriptor is EBADF, not the end of the process.
+            assert_eq!(close(fd), -1);
+            assert_eq!(linux_errno(*errno_location()), 9);
+        }
+    }
+
+    #[test]
+    fn windows_rename_replaces_the_target() {
+        let (a, b) = (temp("ren-a"), temp("ren-b"));
+        // SAFETY: plain calls on the test's own files.
+        unsafe {
+            for (p, s) in [(&a, b"a"), (&b, b"b")] {
+                let fd = open(p.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+                write(fd, s.as_ptr() as *const c_void, 1);
+                close(fd);
+            }
+            assert_eq!(rename(a.as_ptr(), b.as_ptr()), 0);
+            let fd = open(b.as_ptr(), O_RDONLY, 0);
+            let mut c = [0u8; 1];
+            assert_eq!(read(fd, c.as_mut_ptr() as *mut c_void, 1), 1);
+            close(fd);
+            assert_eq!(&c, b"a");
+            assert_eq!(rename(a.as_ptr(), b.as_ptr()), -1);
+            assert_eq!(linux_errno(*errno_location()), 2);
+            unlink(b.as_ptr());
+        }
+    }
+
+    #[test]
+    fn windows_directories_list_their_entries() {
+        let dir = temp("dir-é");
+        // SAFETY: plain calls on the test's own directory.
+        unsafe {
+            assert_eq!(mkdir(dir.as_ptr(), 0o777), 0);
+            let file = CString::new(format!("{}\\日本.txt", dir.to_str().unwrap())).unwrap();
+            let fd = open(file.as_ptr(), O_WRONLY | O_CREAT, 0o666);
+            close(fd);
+            let d = opendir(dir.as_ptr());
+            assert!(!d.is_null());
+            let mut names = Vec::new();
+            loop {
+                let e = readdir(d);
+                if e.is_null() {
+                    break;
+                }
+                names.push(
+                    CStr::from_ptr((*e).d_name.as_ptr())
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+            closedir(d);
+            names.sort();
+            assert_eq!(names, [".", "..", "日本.txt"]);
+            assert!(opendir(file.as_ptr()).is_null());
+            assert_eq!(linux_errno(*errno_location()), 20, "ENOTDIR");
+            assert_eq!(rmdir(dir.as_ptr()), -1, "not empty");
+            unlink(file.as_ptr());
+            assert_eq!(rmdir(dir.as_ptr()), 0);
+            // Ill-formed UTF-8 in a path is EILSEQ.
+            assert_eq!(mkdir(c"bad\xff".as_ptr(), 0o777), -1);
+            assert_eq!(linux_errno(*errno_location()), 84);
+        }
+    }
+
+    #[test]
+    fn windows_clocks() {
+        let mut a = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let mut b = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: valid out pointers.
+        unsafe {
+            assert_eq!(clock_gettime(CLOCK_MONOTONIC, &mut a), 0);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(clock_gettime(CLOCK_MONOTONIC, &mut b), 0);
+        }
+        let ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1_000_000;
+        assert!((15..2000).contains(&ms), "{ms}");
+        assert!((0..1_000_000_000).contains(&b.tv_nsec));
+        let mut r = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid out pointer.
+        assert_eq!(unsafe { clock_gettime(CLOCK_REALTIME, &mut r) }, 0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!((r.tv_sec - now).abs() <= 2, "{} {now}", r.tv_sec);
+    }
+
+    #[test]
+    fn windows_random_bytes_and_processors() {
+        let mut buf = [0u8; 4096];
+        // SAFETY: a buffer of its length.
+        assert_eq!(
+            unsafe { random_bytes(buf.as_mut_ptr() as *mut c_void, buf.len()) },
+            4096
+        );
+        assert!(buf.iter().any(|&b| b != 0));
+        // SAFETY: no preconditions.
+        assert!(unsafe { sysconf(SC_NPROCESSORS_ONLN) } >= 1);
+    }
+
+    #[test]
+    fn windows_memory_mappings() {
+        // SAFETY: the test's own mappings.
+        unsafe {
+            let p = mmap(
+                null_mut(),
+                1 << 20,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(p, MAP_FAILED);
+            assert_eq!(p as usize % (64 << 10), 0, "the allocation granularity");
+            *(p as *mut u8).add((1 << 20) - 1) = 7;
+            assert_eq!(mprotect(p, 64 << 10, PROT_NONE), 0);
+            assert_eq!(munmap(p, 1 << 20), 0);
+            let big = mmap(
+                null_mut(),
+                NORESERVE_LIMIT + 1,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                -1,
+                0,
+            );
+            assert_eq!(big, MAP_FAILED);
+            assert_eq!(linux_errno(*errno_location()), 12, "ENOMEM");
+        }
+    }
+
+    #[test]
+    fn windows_environment_and_errno() {
+        // SAFETY: the process's environment table.
+        unsafe {
+            let path = getenv(c"pAtH".as_ptr());
+            assert!(!path.is_null(), "names compare without regard to case");
+            assert!(getenv(c"CIRKA_NO_SUCH_VARIABLE_HERE".as_ptr()).is_null());
+            let mut e = environ_ptr();
+            let mut n = 0;
+            while !(*e).is_null() {
+                assert!(CStr::from_ptr(*e).to_bytes().contains(&b'='));
+                e = e.add(1);
+                n += 1;
+            }
+            assert!(n > 0);
+        }
+        for v in [0, 2, 11, 35, 84, 95, 110, 9999] {
+            // SAFETY: this thread's errno.
+            unsafe { *errno_location() = os_errno(v) };
+            // SAFETY: as above.
+            assert_eq!(linux_errno(unsafe { *errno_location() }), v);
+        }
+    }
+
+    #[test]
+    fn windows_stack_size_rounds_to_the_granularity() {
+        assert_eq!(stack_size(1), 64 << 10);
+        assert_eq!(stack_size(64 << 10), 64 << 10);
+        assert_eq!(stack_size(512 << 20), 512 << 20);
+    }
 }

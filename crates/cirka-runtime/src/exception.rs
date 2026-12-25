@@ -392,7 +392,7 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
     // register the block does not declare clobbered), and is restored
     // before the block ends; the call is aligned as the convention wants
     // (`top`).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
     unsafe {
         core::arch::asm!(
             "mov r12, rsp",
@@ -403,6 +403,39 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
             f = in(reg) f,
             in("rdi") arg,
             out("r12") _,
+            lateout("rax") r,
+            clobber_abi("C"),
+        );
+    }
+    // SAFETY (x86-64 Windows, the Microsoft x64 convention): guaranteed by
+    // the caller. The argument is in rcx; the call leaves 32 bytes of
+    // shadow space below `top` and is 16-byte aligned (`top` is). The old
+    // stack pointer stays in r12, and the TEB's StackBase (`gs:[0x08]`) and
+    // StackLimit (`gs:[0x10]`) in r13 and r14, all callee-saved: while `f`
+    // runs they name the new stack (its low end is the thread's
+    // `stack_lo`, which `call_hook` set), as the OS's stack probes and
+    // exception dispatch expect, and they are restored after.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    unsafe {
+        let lo = (*tls::tls()).stack_lo;
+        core::arch::asm!(
+            "mov r12, rsp",
+            "mov r13, qword ptr gs:[0x08]",
+            "mov r14, qword ptr gs:[0x10]",
+            "mov qword ptr gs:[0x08], {top}",
+            "mov qword ptr gs:[0x10], {lo}",
+            "lea rsp, [{top} - 32]",
+            "call {f}",
+            "mov rsp, r12",
+            "mov qword ptr gs:[0x08], r13",
+            "mov qword ptr gs:[0x10], r14",
+            top = in(reg) top,
+            lo = in(reg) lo,
+            f = in(reg) f,
+            in("rcx") arg,
+            out("r12") _,
+            out("r13") _,
+            out("r14") _,
             lateout("rax") r,
             clobber_abi("C"),
         );
@@ -520,8 +553,10 @@ pub unsafe extern "C" fn cirka_thunk_reraise(t: Obj) -> Obj {
 
 // ---- the personality routine ----------------------------------------------
 
+#[cfg(not(windows))]
 type Context = c_void;
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn _Unwind_GetLanguageSpecificData(ctx: *mut Context) -> *const u8;
     fn _Unwind_GetIPInfo(ctx: *mut Context, before: *mut i32) -> usize;
@@ -531,17 +566,26 @@ unsafe extern "C" {
 }
 
 /// Actions (`_UA_*`) and results (`_URC_*`) of a personality routine.
+#[cfg(not(windows))]
 const UA_SEARCH_PHASE: i32 = 1;
+#[cfg(not(windows))]
 const UA_FORCE_UNWIND: i32 = 8;
+#[cfg(not(windows))]
 const URC_FATAL_PHASE2_ERROR: i32 = 2;
+#[cfg(not(windows))]
 const URC_FATAL_PHASE1_ERROR: i32 = 3;
+#[cfg(not(windows))]
 const URC_HANDLER_FOUND: i32 = 6;
+#[cfg(not(windows))]
 const URC_INSTALL_CONTEXT: i32 = 7;
+#[cfg(not(windows))]
 const URC_CONTINUE_UNWIND: i32 = 8;
 
 /// A reader of the language-specific data area (`.gcc_except_table`).
+#[cfg(not(windows))]
 struct Reader(*const u8);
 
+#[cfg(not(windows))]
 impl Reader {
     unsafe fn u8(&mut self) -> u8 {
         // SAFETY: guaranteed by the caller (inside the LSDA).
@@ -632,6 +676,7 @@ impl Reader {
 }
 
 /// What a frame does with an exception at its call site.
+#[cfg(not(windows))]
 enum Action {
     /// Nothing: no landing pad for the call.
     None,
@@ -650,6 +695,7 @@ enum Action {
 ///
 /// # Safety
 /// `ctx` must be an unwinder context.
+#[cfg(not(windows))]
 unsafe fn find_action(ctx: *mut Context) -> Action {
     // SAFETY: the unwinder's context and the LSDA it points to.
     unsafe {
@@ -716,6 +762,7 @@ unsafe fn find_action(ctx: *mut Context) -> Action {
 ///
 /// # Safety
 /// Called by the unwinder only.
+#[cfg(not(windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_personality(
     version: i32,
@@ -752,6 +799,23 @@ pub unsafe extern "C" fn cirka_personality(
         _Unwind_SetIP(ctx, lpad);
         URC_INSTALL_CONTEXT
     }
+}
+
+/// Windows: the generated code does not catch exceptions there yet
+/// (ADR-244), so nothing names this routine; a call ends the program.
+///
+/// # Safety
+/// None: ends the program.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_personality(
+    _version: i32,
+    _actions: i32,
+    _class: u64,
+    _ue: *mut UnwindException,
+    _ctx: *mut c_void,
+) -> i32 {
+    sys::unsupported("catching an exception")
 }
 
 // Linux only until the macOS port covers what they use (FEAT-0053).

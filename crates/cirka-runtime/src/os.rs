@@ -609,8 +609,9 @@ pub unsafe extern "C" fn cirka_os_signalfd_read(h: Obj) -> i64 {
         if !budget_left() {
             return -i64::from(EAGAIN);
         }
-        // macOS: the descriptor is a kqueue of signals (ADR-269).
-        #[cfg(target_os = "macos")]
+        // macOS: the descriptor is a kqueue of signals (ADR-269); Windows:
+        // not ported, `signalfd_read` ends the program (FEAT-1043).
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let sig = sys::signalfd_read(fd as c_int);
             if sig < 0 {
@@ -700,7 +701,7 @@ pub unsafe extern "C" fn cirka_os_map_file(path: Obj) -> Obj {
                 return obj;
             }
         };
-        let fd = sys::open(p.0, sys::O_RDONLY | sys::O_CLOEXEC);
+        let fd = sys::open(p.0, sys::O_RDONLY | sys::O_CLOEXEC, 0);
         if fd < 0 {
             return obj;
         }

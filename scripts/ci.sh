@@ -88,13 +88,13 @@ st_build_runtime() {
     scripts/build-runtime.sh
 }
 
-# The runtime compiled for the macOS targets (FEAT-0053, ADR-262): clippy
-# with warnings as errors, then the release and debug flavours
-# (scripts/build-runtime.sh --target). Nothing links them here; the
-# remote host runs them (15-gpu-and-remote.md §3.2).
+# The runtime compiled for the macOS and Windows targets (FEAT-0053,
+# FEAT-0054, ADR-262): clippy with warnings as errors, then the release
+# and debug flavours (scripts/build-runtime.sh --target). Nothing links
+# them here; the remote hosts run them (15-gpu-and-remote.md §3.2).
 st_runtime_targets() {
     local t start
-    for t in x86_64-apple-darwin aarch64-apple-darwin; do
+    for t in x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc; do
         stage "runtime for $t (clippy, release, debug)"
         start=$SECONDS
         # rust-toolchain.toml lists only the host target (ADR-262); the
