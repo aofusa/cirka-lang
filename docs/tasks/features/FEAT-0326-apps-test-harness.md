@@ -1,6 +1,6 @@
 # FEAT-0326: `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P0
@@ -21,8 +21,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の共�
 
 ## 受け入れ条件
 
-- [ ] ハーネスのテスト (成功と、各種の失敗の検出) が CI で通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] ハーネスのテスト (成功と、各種の失敗の検出) が CI で通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -51,3 +51,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の共�
   - `${CLANG}` はハーネスの `PATH` から探した絶対パス。見つからなければ、使うケースだけが明確なメッセージで失敗する。
   - valgrind は `-q` なしで動かし、`ERROR SUMMARY: N errors` を読む (警告の続きの行で失敗しない)。
   - bless の実行で、`ok` の見本の期待のファイルも書く。
+- 完了 (2026-12-25): GitHub CI の全シャードの実行 51818932415 (修正の回 1 の a685c37b) と、修正の回 2 (bdd40ad9。`tests/apps.rs`・文書・チケットだけを変える) の lint・apps・misc の実行 51819901603 がともに成功。自己テスト (`apps_harness_units`・`apps_harness_selftest`・`apps_harness_machinery`) は成功と各種の失敗 (出力の違い・リーク・整形・Linter・異常終了・valgrind) の判定を確かめた。`feat/phase3` へ統合した。

@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 27 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 9 / 27 |
 
 ## 共通基盤
 
@@ -397,7 +397,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0323](features/FEAT-0323-games-mahjong.md) | 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3) | todo | P1 | 0326 |
 | [FEAT-0324](features/FEAT-0324-games-solitaire.md) | ソリティア (クロンダイク) のコア (`apps/games-core/solitaire/`) (Phase 3B-3) | todo | P1 | 0326 |
 | [FEAT-0325](features/FEAT-0325-games-dungeon.md) | 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3) | todo | P1 | 0326 |
-| [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | in-progress | P0 | 1036, 0310, 0307 |
+| [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | done | P0 | 1036, 0310, 0307 |
 | [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | todo | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 
 ## バグチケット
