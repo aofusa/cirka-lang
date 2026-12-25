@@ -145,8 +145,8 @@ fn ratMod(x : Rat, y : Rat) -> Maybe Rat {
   }
 }
 
--- `x` to the power `n` (`n >= 0`), or `Nothing` if the result would have
--- more than 600 limbs. The power of a fraction in lowest terms is in lowest
+-- `x` to the power `n` (`n >= 0`), or `Nothing` if the numerator or the
+-- denominator of the result would have more than 600 limbs. The power of a fraction in lowest terms is in lowest
 -- terms, so it is built from the powers of the numerator and the
 -- denominator, after the size is known.
 fn ratPowInt(x : Rat, n : Int) -> Maybe Rat {
@@ -159,9 +159,10 @@ fn ratPowInt(x : Rat, n : Int) -> Maybe Rat {
   }
 }
 
--- The number of limbs of `a ^ n` or more (about `n log10 a / 9`, plus 2).
+-- The number of limbs of `a ^ n`: `floor (n log10 a / 9) + 1`, exact for the
+-- limit of 600 limbs up to the rounding of `log10` (a power of ten is exact).
 fn powLimbs(a : List Int, n : Int) -> Int {
-  if (natIsZero a) { 1 } else { truncate (toFloat n *. natLog10 a /. 9.0) + 2 }
+  if (natIsZero a) { 1 } else { truncate (toFloat n *. natLog10 a /. 9.0) + 1 }
 }
 
 -- The value of a whole number below 10^18 in `Int`, if it is one.

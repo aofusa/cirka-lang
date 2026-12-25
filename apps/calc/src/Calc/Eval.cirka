@@ -43,14 +43,20 @@ fn showVal(v : Val) -> String {
   }
 }
 
--- A Float as text: the shortest digits that read back (`showFloat`) for a
--- number from 1e-10 to 1e21 and for 0; else 15 significant digits in the
+-- A Float as text: `0` for zero (also `-0.0`); the shortest digits that read
+-- back (`showFloat`) for a number from 1e-10 to 1e21; else 15 significant digits in the
 -- exponent form (`7.22597376812575e86`). `showFloat` cuts a number whose
 -- written form is longer than 64 bytes (BUG-0220), so it is not used for
 -- those.
 fn showApprox(x : Float) -> String {
   let ax = if (x < 0.0) { negateF x } else { x };
-  if (ax == 0.0 || (ax >= 1.0e-10 && ax < 1.0e21)) { showFloat x } else { exponentText x ax }
+  if (ax == 0.0) {
+    "0"
+  } else if (ax >= 1.0e-10 && ax < 1.0e21) {
+    showFloat x
+  } else {
+    exponentText x ax
+  }
 }
 
 -- `ax` divided by 10^e (in two steps when 10^e is not a Float).
