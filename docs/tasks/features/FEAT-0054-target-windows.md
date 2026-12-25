@@ -88,5 +88,23 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
   (ADR-260 のとおり生成コードが定義する)、TLS のディレクトリは MSVC の CRT が与える。`fcntl` は C の可変長引数の宣言にし、
   記号を `global_asm!` の跳び先 (`unsupported`) に向けた (Rust は可変長引数の関数を定義できない)。
 - ランタイムにビルドスクリプトはなく、C を Windows 向けにコンパイルするものはない。
-- 残り (第 2 段の 2): ドライバのリンク (lld-link と P2C-3 の CRT・SDK、kernel32.lib・bcrypt.lib)、遠隔での実行、Unix の API を使う
-  ランタイムの単体テストを Windows 向けのビルドから外すこと、`sys/windows.rs` の `windows_*` のテストを遠隔で回すこと。
+- 残り (第 2 段の 2): ドライバのリンク (lld-link と P2C-3 の CRT・SDK、kernel32.lib・bcrypt.lib)、遠隔での実行、
+  `windows_*` のテストを遠隔で回すこと。
+
+### 第 2 段の 1b: 独立したレビューの指摘 (2026-12-25、P2C-2 の 2b-1b 回目)
+
+- 重大 1 件・軽微 4 件・細かい点 4 件をすべて直した。設計は 05-runtime.md §12.1、ADR-282。
+- テストのハーネスでは不正な引数のハンドラがなく、記述子を 2 度閉じるテストがテストのバイナリごと落ちていた。プロセスの設定を
+  `sys::process_setup` (一度だけ) に分け、`windows_*` のテストが最初に呼び、記述子を使うものは `test_lock` を取る。
+- 例外のフックは Windows ではファイバーで走る (ADR-282)。Windows の `call_on_stack` は消した。
+- `open` は `CreateFileW` (読み・書き・削除を共有) と `_open_osfhandle` にし、開いたファイルと写したファイルの `unlink`・`rename` が
+  成功する。標準出力・標準エラーがコンソールかどうかは最初の使用で一度だけ決める。コンソールの標準入力の `\r\n` は限界として
+  書き、FEAT-1043 に足した。
+- `opendir` は `calloc`、`getcwd`・`gethostname` は呼び手のバッファを先に 0 にする。Windows ではシグナルのスタックを取らない。
+  プロセッサの数はアフィニティのマスクのビットの数 (`GetSystemInfo` に縮退)。
+- Unix の API を使う単体テストのモジュール (`tests.rs` と `guard`、`io`・`os`・`poller`・`net`・`evloop`) を `cfg(all(test, unix))` で
+  Windows のテストのビルドから外し、CI に `--tests` を付けた Windows の clippy を足した。
+- 割り当て器が Windows で `malloc` に落ちることを性能の限界として書き、FEAT-1044 (予約して伸びるにつれてコミットする領域) を起票した。
+- 第 2 段の 2 の最初の遠隔の実行で見るテスト: `windows_process_setup_is_idempotent_and_keeps_bad_descriptors_errors`、
+  `windows_files_write_read_and_stat`、`windows_open_and_mapped_files_can_be_renamed_and_removed`、
+  `windows_a_raise_near_the_end_of_the_stack_reports_through_the_hook` (`exception.rs`)。

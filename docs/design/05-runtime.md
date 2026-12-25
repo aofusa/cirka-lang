@@ -861,7 +861,8 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
   - メモリ: 匿名の `mmap` は `VirtualAlloc(MEM_RESERVE|MEM_COMMIT)` (保護は `PROT_*` から。`PROT_NONE` は `PAGE_NOACCESS`)、`mprotect` は
     `VirtualProtect`、`munmap` は `VirtualFree(MEM_RELEASE)` (ファイルのビューは `UnmapViewOfFile`)。割り当ての粒度は 64 KiB。Windows は
     過剰コミットしないので、`MAP_NORESERVE` で 256 MiB (`NORESERVE_LIMIT`) を超えるものは `ENOMEM` で断る。使っているところ:
-    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
+    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる。性能の限界:
+    大きさのクラスと 1 回の比較の領域の判定が使えない。予約して伸びるにつれてコミットする形は FEAT-1044)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
     遅延コミットは設計していない (FEAT-1043 の先の課題)。`advise_hugepage` は何もしない。
   - スレッド: `CreateThread` (スタックの大きさは `STACK_SIZE_PARAM_IS_A_RESERVATION`、64 KiB に切り上げ)。小さな箱の入口が
     `SetThreadStackGuarantee(64 KiB)` を呼んでから関数を呼び、結果を `pthread_join` (`WaitForSingleObject`・`CloseHandle`) まで持つ。
@@ -934,7 +935,11 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
   拒む、ADR-244)。`sys/windows.rs` が POSIX の名前と型の代わりの関数を持ち、呼ばれると「… is not supported on Windows yet」と
   終了コード 2 で終える。シグナルの動作 (`sigaction`)・マスク (`pthread_sigmask`)・`sigaltstack` は受け付けて何もしない (起動とスレッドが
   どのプログラムでも呼ぶ)。`raise`・`kill` は終える。
-- ランタイムのほかのモジュールの単体テストは Unix の API を使うので、Windows 向けのテストのビルドは第 2 段の 2 で分ける。
-  `sys/windows.rs` の `windows_*` のテスト (スレッドと結果、ロックと条件変数、ファイル、置き換える `rename`、`readdir`、時計、乱数、
-  メモリ、環境と errno) は Windows の遠隔ホストで初めて走る。
+- 単体テスト: Unix の API (パイプ・ソケット・epoll と kqueue・プロセス・シグナル・`dup2`) を使うモジュールのテスト (`tests.rs` と
+  `guard`、`io`・`os`・`poller`・`net`・`evloop`) は `cfg(all(test, unix))` で Windows 向けのテストのビルドから外す (Linux と macOS の
+  テストは減らない)。CI は Windows のターゲットに `--tests` を付けた clippy も回す。テストのハーネスの下では `start::main` が走らない
+  ので、`windows_*` のテストは最初にプロセスの設定 (`sys::process_setup`、一度だけ: 不正な引数のハンドラ・バイナリのモード・
+  エラーモード) を呼び、記述子を開け閉めするものは `test_lock` を取る。`sys/windows.rs` と `exception.rs` の `windows_*` のテスト
+  (スレッドと結果、ロックと条件変数、ファイル、共有して消せる開いたファイルと写したファイル、置き換える `rename`、`readdir`、時計、
+  乱数、メモリ、環境と errno、スタックの終わり近くの例外のフック) は Windows の遠隔ホストで初めて走る。
 
