@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mir/err_no_main.cirka:1:1: error: module `Main` has no `main`
