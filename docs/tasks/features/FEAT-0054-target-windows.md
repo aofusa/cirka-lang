@@ -57,6 +57,8 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
   コールバックのトランポリンはすべて同じ経路 (`pass_args`・`take_params`・`split_args`) を通る。macOS の 2 つのターゲットでは
   落ちたものはなかった。
 - すべての関数に `uwtable` を付けた (葉でない関数には .pdata・.xdata が要る。clang と同じ)。
+  → CI (run 51690872572) で aCHC の 15 のプログラムのサンクの入口が clang-23 で `Missing .seh_endepilogue` と止まったので、当面外した
+  (BUG-0159、07-backend.md §6)。
 - リンクの段 (P2C-3) に残す制限:
   - C のデータの `extern` (`@sym = external global`) に `dllimport` を付けていない。MSVC の link.exe は DLL のデータを自動では
     取り込めない。DLL のデータを使うには `dllimport` (`__imp_` 経由) が要る。

@@ -534,17 +534,20 @@ fn target_lines(t: &Target) -> String {
 }
 
 /// The attributes a target needs on every function, each with a leading
-/// space: unwind tables (`uwtable`) on Microsoft x64, which needs them
-/// for every function that is not a leaf (clang adds them too), and a
-/// frame record in X29 (`"frame-pointer"="non-leaf"`) on Apple's AArch64,
-/// whose ABI requires it. Both empty on the other targets, whose text is
-/// unchanged.
+/// space: unwind tables (`uwtable`), and a frame record in X29
+/// (`"frame-pointer"="non-leaf"`) on Apple's AArch64, whose ABI requires
+/// it. Empty on the other targets, whose text is unchanged.
+///
+/// No `uwtable` on Microsoft x64 for now (BUG-0159, ADR-243): with it,
+/// clang-23 fails on some thunk stubs (`f$thk`, a C call of a `tailcc`
+/// function that it turns into a tail jump) with "Missing
+/// .seh_endepilogue". Without it, the `nounwind` functions get no SEH
+/// unwind data: a debugger or a crash dump cannot walk through their
+/// frames, and an SEH exception (an access violation, the stack's guard
+/// page) cannot be dispatched through them to a handler, so the process
+/// ends without one. The Windows runtime (FEAT-0054) restores it.
 fn target_fn_attrs(t: &Target) -> (&'static str, &'static str) {
-    let uw = if t.os == target::Os::Windows {
-        " uwtable"
-    } else {
-        ""
-    };
+    let uw = "";
     let fp = if t.c_abi == target::CAbi::DarwinAarch64 {
         " \"frame-pointer\"=\"non-leaf\""
     } else {

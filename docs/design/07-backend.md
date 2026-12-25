@@ -196,9 +196,11 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
     いつも。Microsoft x64 の LLVM は、戻りアドレスを動かす保証付きの末尾呼び出し (呼び出し元より多くのスタック引数を取る関数への
     `musttail`) を生成できない (`Can't handle guaranteed tail call under win64 yet`)。領域を使えば、どの `tailcc` 関数もスタック引数を
     取らない (32 バイトのシャドウ領域だけ)。
-  - 関数の属性: Microsoft x64 では、葉でない関数にアンワインドの表 (.pdata・.xdata) が要るので、すべての関数に `uwtable` を付ける。
-    Apple の AArch64 では、ABI が X29 のフレームレコードを求めるので `"frame-pointer"="non-leaf"` を付ける (どちらも clang と同じ)。
-    ほかのターゲットには付けない。
+  - 関数の属性: Apple の AArch64 では、ABI が X29 のフレームレコードを求めるので `"frame-pointer"="non-leaf"` を付ける (clang と同じ)。
+    Microsoft x64 では葉でない関数にアンワインドの表 (.pdata・.xdata) が要るが、当面 `uwtable` を付けない (BUG-0159): 付けると clang-23 が
+    一部のサンクの入口 (`f$thk`) で `Missing .seh_endepilogue` と止まる。付けないと `nounwind` の関数には SEH のアンワインドの情報がなく、
+    デバッガとクラッシュダンプはそのフレームをたどれず、SEH の例外 (アクセス違反・スタックのガードページ) はそこを越えてハンドラに届かない
+    (プロセスはハンドラなしで終わる)。Windows のランタイム (FEAT-0054 の第 2 段) で戻す。ほかのターゲットには付けない。
   - C の小さな整数 (`i8`・`i16`): System V と Apple の AArch64 は `signext`/`zeroext` を付ける。Microsoft x64 では付けない
     (呼ばれた側の結果の上位ビットは不定。結果は生成コードが自分で拡張する)。
 - まだ正しく生成できない機能は、誤ったコードにせずに、ターゲットと機能を名指す診断で止める (`check_target`、ADR-244):

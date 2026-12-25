@@ -419,17 +419,17 @@ fn target_function_attributes() {
     assert!(linux.contains("attributes #0 = { nounwind }\n"), "{linux}");
     assert!(!linux.contains("attributes #8"), "{linux}");
     assert!(linux.contains("define i64 @cirka_main() {"), "{linux}");
+    // No unwind tables on Microsoft x64 for now (BUG-0159): its text has
+    // Linux's groups.
     let win = emit_for(&m, Options::default(), target("x86_64-pc-windows-msvc")).unwrap();
+    assert!(win.contains("attributes #0 = { nounwind }\n"), "{win}");
     assert!(
-        win.contains("attributes #0 = { nounwind uwtable }\n"),
+        win.contains("attributes #2 = { cold noinline nounwind }\n"),
         "{win}"
     );
-    assert!(
-        win.contains("attributes #2 = { cold noinline nounwind uwtable }\n"),
-        "{win}"
-    );
-    assert!(win.contains("attributes #8 = { uwtable }\n"), "{win}");
-    assert!(win.contains("define i64 @cirka_main() #8 {"), "{win}");
+    assert!(!win.contains("nounwind uwtable"), "{win}");
+    assert!(!win.contains("attributes #8"), "{win}");
+    assert!(win.contains("define i64 @cirka_main() {"), "{win}");
     let arm = emit_for(&m, Options::default(), target("aarch64-apple-darwin")).unwrap();
     assert!(
         arm.contains("attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" }\n"),
