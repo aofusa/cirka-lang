@@ -163,8 +163,20 @@ fn other_targets_name_their_layout_and_triple() {
     }
 }
 
+/// The IR without the runtime's thread block, which the module defines
+/// outside Linux (ADR-260), and with the default TLS model.
+fn without_tls_block(ir: &str) -> String {
+    ir.replace(TLS_ADDR_FN, "")
+        .lines()
+        .filter(|l| !l.starts_with("@cirka_tls_block = "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("thread_local(localexec)", "thread_local")
+}
+
 /// x86_64-apple-darwin has the C convention and the registers of
-/// x86_64-unknown-linux-gnu: only the lines of the target differ.
+/// x86_64-unknown-linux-gnu: only the lines of the target and the thread
+/// block (ADR-260) differ.
 #[test]
 fn intel_macos_code_is_that_of_linux() {
     let mac = target("x86_64-apple-darwin");
@@ -172,7 +184,55 @@ fn intel_macos_code_is_that_of_linux() {
         let m = module(src);
         let linux = emit(&m, Options::default());
         let ir = emit_for(&m, Options::default(), mac).unwrap();
-        assert_eq!(body(&ir), body(&linux), "{src}");
+        assert_eq!(
+            without_tls_block(body(&ir)),
+            without_tls_block(body(&linux)),
+            "{src}"
+        );
+    }
+}
+
+/// Outside Linux an executable's module defines the runtime's thread
+/// block, of the runtime's size, with the target's default TLS model, and
+/// `cirka_tls_addr`, through which the runtime reads it (ADR-260); on
+/// Linux the runtime defines it. A library outside Linux is refused.
+#[test]
+fn the_module_defines_the_thread_block_outside_linux() {
+    let def = format!(
+        "@cirka_tls_block = hidden thread_local global [{TLS_BLOCK_SIZE} x i8] \
+         zeroinitializer, align 64\n"
+    );
+    for src in [LIST, NARROW, EIGHT] {
+        let m = module(src);
+        for t in &TARGETS {
+            for unwind in [false, true] {
+                let opts = Options {
+                    unwind,
+                    ..Options::default()
+                };
+                let Ok(ir) = emit_for(&m, opts, t) else {
+                    continue;
+                };
+                let linux = t.os == target::Os::Linux;
+                assert_eq!(ir.contains(&def), !linux, "{}:\n{ir}", t.triple);
+                assert_eq!(ir.matches(TLS_ADDR_FN).count(), usize::from(!linux), "{ir}");
+                assert!(ir.matches("@cirka_tls_block = ").count() <= 1, "{ir}");
+                if !linux {
+                    assert!(!ir.contains("thread_local(local"), "{}:\n{ir}", t.triple);
+                }
+            }
+        }
+        let lib = Options {
+            library: true,
+            ..Options::default()
+        };
+        for t in TARGETS.iter().filter(|t| t.os != target::Os::Linux) {
+            let e = emit_for(&m, lib, t).unwrap_err();
+            assert!(
+                e.iter().any(|u| u.feature.starts_with("a library")),
+                "{e:?}"
+            );
+        }
     }
 }
 
