@@ -34,7 +34,7 @@ fn initialShell(erased fs : Cap FileSystem, zero : String, params : List String)
 fn envVars(env : List (String, String)) -> List Var {
   match env {
     [] => [];
-    (n, v) :: rest => MkVar n v True :: envVars rest;
+    (n, v) :: rest => MkVar n v 1 :: envVars rest;
   }
 }
 

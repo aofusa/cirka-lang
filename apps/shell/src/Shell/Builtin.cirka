@@ -19,15 +19,7 @@ data Out deriving (Eq, Show) { MkOut Int String String; }
 -- Whether the command is run by the shell itself. `env` with arguments
 -- runs a program (`env NAME=value command`), so it is not a builtin then.
 fn isBuiltin(name : String, args : List String) -> Bool {
-  name == "echo"
-    || name == "pwd"
-    || name == "cd"
-    || name == "exit"
-    || name == "export"
-    || name == "unset"
-    || name == "true"
-    || name == "false"
-    || name == ":"
+  memberStr name ["echo", "pwd", "cd", "exit", "export", "unset", "true", "false", ":"]
     || (name == "env" && length args == 0)
 }
 
@@ -135,8 +127,10 @@ fn exportBuiltin(sh : Sh, args : List String) -> (Sh, Out) {
 fn exportList(vars : List Var) -> String {
   match vars {
     [] => "";
-    MkVar n v e :: rest => if (e) {
+    MkVar n v e :: rest => if (e == 1) {
       "export " ++ n ++ "=\"" ++ v ++ "\"\n" ++ exportList rest
+    } else if (e == 2) {
+      "export " ++ n ++ "\n" ++ exportList rest
     } else {
       exportList rest
     };

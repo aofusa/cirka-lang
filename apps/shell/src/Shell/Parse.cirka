@@ -47,7 +47,9 @@ fn lexFrom(s : String, i : Int, acc : List Token) -> Result ParseError (List Tok
     Ok (reverse acc)
   } else if (c == 32 || c == 9 || c == 13) {
     lexFrom s (i + 1) acc
-  } else if (c == 10 || c == 59) {
+  } else if (c == 10) {
+    lexFrom s (i + 1) (if (continuesLine acc) { acc } else { TSemi :: acc })
+  } else if (c == 59) {
     lexFrom s (i + 1) (TSemi :: acc)
   } else if (c == 35) {
     lexFrom s (endOfLine s i) acc
@@ -73,6 +75,17 @@ fn lexFrom(s : String, i : Int, acc : List Token) -> Result ParseError (List Tok
     lexDigitRedirect s i (c - 48) acc
   } else {
     lexWord s i acc
+  }
+}
+
+-- Whether a line break after the tokens is only white space: the last token
+-- is `|`, `&&` or `||`, which the next line completes.
+fn continuesLine(acc : List Token) -> Bool {
+  match acc {
+    TPipe :: _ => True;
+    TAnd :: _ => True;
+    TOr :: _ => True;
+    _ => False;
   }
 }
 
@@ -118,19 +131,7 @@ fn lexWord(s : String, i : Int, acc : List Token) -> Result ParseError (List Tok
 }
 
 -- Whether the byte ends an unquoted word.
-fn endsWord(c : Int) -> Bool {
-  c == 32
-    || c == 9
-    || c == 10
-    || c == 13
-    || c == 124
-    || c == 38
-    || c == 59
-    || c == 60
-    || c == 62
-    || c == 40
-    || c == 41
-}
+fn endsWord(c : Int) -> Bool { findByte " \t\n\r|&;<>()" c 0 >= 0 }
 
 -- The text `[a, b)` as a literal piece; a quoted one is kept even when it is
 -- empty (`""` is a word).
@@ -428,6 +429,10 @@ test "the lexer splits words and operators" {
 
 test "the parser reads lists" {
   assert (itemCount (parseText "a | b && c; d\n\n e") == 3) "items"
+}
+
+test "a line break after an operator continues the line" {
+  assert (itemCount (parseText "a &&\n b |\n\n c ||\n d") == 1) "continued"
 }
 
 test "an unterminated quote can be completed" {

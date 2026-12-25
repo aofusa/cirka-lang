@@ -6,8 +6,10 @@ import Shell.Ast;
 import Shell.Text;
 import Data.String as S;
 
--- A variable: its name, its value and whether children get it.
-data Var { MkVar String String Bool; }
+-- A variable: its name, its value and its export state: 0 is not exported,
+-- 1 is exported, 2 is exported but has no value (`export NAME` of a name that
+-- is not set: it is not in the environment of children).
+data Var { MkVar String String Int; }
 
 -- The variables (in the order they were set), the status of the last
 -- command (`$?`) and the status to exit with, once `exit` ran.
@@ -62,7 +64,11 @@ fn exitCode(sh : Sh) -> Int {
 fn lookupVar(vars : List Var, name : String) -> Maybe String {
   match vars {
     [] => Nothing;
-    MkVar n v _ :: rest => if (n == name) { Just v } else { lookupVar rest name };
+    MkVar n v e :: rest => if (n == name) {
+      if (e == 2) { Nothing } else { Just v }
+    } else {
+      lookupVar rest name
+    };
   }
 }
 
@@ -74,9 +80,9 @@ fn valueOf(sh : Sh, name : String) -> String {
 -- Sets a variable; a new one is not exported, an old one keeps its state.
 fn assignVar(vars : List Var, name : String, value : String) -> List Var {
   match vars {
-    [] => [MkVar name value False];
+    [] => [MkVar name value 0];
     MkVar n v e :: rest => if (n == name) {
-      MkVar n value e :: rest
+      MkVar n value (if (e == 2) { 1 } else { e }) :: rest
     } else {
       MkVar n v e :: assignVar rest name value
     };
@@ -86,12 +92,21 @@ fn assignVar(vars : List Var, name : String, value : String) -> List Var {
 -- Exports a variable, and sets it if there is a value.
 fn exportVar(vars : List Var, name : String, value : Maybe String) -> List Var {
   match vars {
-    [] => [MkVar name (fromMaybe "" value) True];
+    [] => [MkVar name (fromMaybe "" value) (exportState value 2)];
     MkVar n v e :: rest => if (n == name) {
-      MkVar n (fromMaybe v value) True :: rest
+      MkVar n (fromMaybe v value) (exportState value e) :: rest
     } else {
       MkVar n v e :: exportVar rest name value
     };
+  }
+}
+
+-- The export state after `export NAME[=value]` of a variable in the state `e`
+-- (2 for a name that is not set).
+fn exportState(value : Maybe String, e : Int) -> Int {
+  match value {
+    Just _ => 1;
+    Nothing => if (e == 2) { 2 } else { 1 };
   }
 }
 
@@ -106,7 +121,7 @@ fn unsetVar(vars : List Var, name : String) -> List Var {
 fn envStrings(vars : List Var) -> List String {
   match vars {
     [] => [];
-    MkVar n v e :: rest => if (e) { (n ++ "=" ++ v) :: envStrings rest } else { envStrings rest };
+    MkVar n v e :: rest => if (e == 1) { (n ++ "=" ++ v) :: envStrings rest } else { envStrings rest };
   }
 }
 
@@ -226,13 +241,13 @@ fn joinWords(
 
 test "an unquoted variable is split into fields" {
   assert
-    (length (expandWord (MkSh [MkVar "x" " a  b " False] 0 Nothing) [Param "x" False]) == 2)
+    (length (expandWord (MkSh [MkVar "x" " a  b " 0] 0 Nothing) [Param "x" False]) == 2)
     "fields"
 }
 
 test "a quoted variable is one field" {
   assert
-    (expandWord (MkSh [MkVar "x" " a  b " False] 0 Nothing) [Param "x" True] == [" a  b "])
+    (expandWord (MkSh [MkVar "x" " a  b " 0] 0 Nothing) [Param "x" True] == [" a  b "])
     "one field"
 }
 

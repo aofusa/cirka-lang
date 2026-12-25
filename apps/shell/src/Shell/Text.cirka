@@ -57,3 +57,19 @@ fn validName(s : String) -> Bool {
 
 -- The text of a number that fits in an `Int`, if it is one.
 fn parseNumber(s : String) -> Maybe Int { S.toInt (S.toStr s) }
+
+-- Whether the string is one of the strings.
+fn memberStr(x : String, xs : List String) -> Bool {
+  match xs {
+    [] => False;
+    y :: rest => if (x == y) { True } else { memberStr x rest };
+  }
+}
+
+-- Whether the number is one of the numbers.
+fn memberInt(x : Int, xs : List Int) -> Bool {
+  match xs {
+    [] => False;
+    y :: rest => if (x == y) { True } else { memberInt x rest };
+  }
+}

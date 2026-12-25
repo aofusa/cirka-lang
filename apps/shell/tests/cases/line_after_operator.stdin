@@ -1,0 +1,8 @@
+true &&
+echo yes
+false ||
+
+# c
+echo no
+echo a |
+cat

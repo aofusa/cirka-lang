@@ -16,6 +16,7 @@ import Shell.State;
 import Shell.Sys;
 import Shell.Text;
 import Std.IO (MkIOError, message, ePutStr, flush);
+import Std.Fs (fileStatus, fileKind, Directory);
 import Data.String as S;
 
 -- A redirection done by the shell: descriptor `to` of the command becomes
@@ -111,7 +112,7 @@ fn pipeLoop(
     [] => pure (sh, reverse acc);
     c :: rest => match rest {
       [] => do {
-        (sh2, st) <- runCommand fs sh c inFd (0 - 1) persist;
+        (sh2, st) <- runCommand fs sh c inFd (0 - 1) (0 - 1) persist;
         closeFd inFd;
         pure (sh2, reverse (st :: acc))
       };
@@ -124,7 +125,7 @@ fn pipeLoop(
             pure (sh, reverse (Finished 1 :: acc))
           };
           Just (rd, wr) => do {
-            (sh2, st) <- runCommand fs sh c inFd wr persist;
+            (sh2, st) <- runCommand fs sh c inFd wr rd persist;
             closeFd wr;
             closeFd inFd;
             pipeLoop fs sh2 rest rd persist (st :: acc)
@@ -161,18 +162,19 @@ fn runCommand(
   cmd : Command,
   inFd : Int,
   outFd : Int,
+  spill : Int,
   persist : Bool
 ) -> IO (Sh, Stage) {
   match cmd {
     MkCommand assigns words redirs => do {
-      r <- openRedirs sh redirs [] [];
+      r <- openRedirs sh redirs [] [] [];
       match r {
         Err msg => do {
           ePutStr ("cirka-sh: " ++ msg ++ "\n");
           pure (sh, Finished 1)
         };
         Ok (res, opened) => do {
-          (sh2, st) <- dispatchCommand fs sh assigns (expandWords sh words) res inFd outFd persist;
+          (sh2, st) <- dispatchCommand fs sh assigns (expandWords sh words) res inFd outFd spill persist;
           closeAll opened;
           pure (sh2, st)
         };
@@ -194,16 +196,17 @@ fn dispatchCommand(
   res : List Res,
   inFd : Int,
   outFd : Int,
+  spill : Int,
   persist : Bool
 ) -> IO (Sh, Stage) {
   match argv {
     [] => pure (keep persist sh (assignAll sh assigns False), Finished 0);
     name :: args => if (isBuiltin name args) do {
       (sh2, out) <- builtinResult fs sh (assignAll sh assigns True) name args persist;
-      sendOut out res outFd;
+      sendOut out res outFd spill;
       pure (keep persist sh sh2, Finished (statusOfOut out))
     } else {
-      runExternal sh assigns name args res inFd outFd
+      runExternal fs sh assigns name args res inFd outFd
     };
   }
 }
@@ -234,33 +237,60 @@ fn builtinResult(
   }
 }
 
--- Writes what a builtin gave where its output and error go.
-fn sendOut(out : Out, res : List Res, outFd : Int) -> IO () {
+-- Writes what a builtin gave where its output and error go. Output for the
+-- pipe to the next stage that is too big for the pipe (it would block, as no
+-- reader runs yet) goes through a temporary file that takes the place of the
+-- pipe's read end `spill`.
+fn sendOut(out : Out, res : List Res, outFd : Int, spill : Int) -> IO () {
   match out {
-    MkOut _ text err => match destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 {
-      (d1, d2) => do {
-        emit d1 text;
-        emit d2 err
-      };
+    MkOut _ text err => sendTo (destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 []) outFd spill text err;
+  }
+}
+
+fn sendTo(dests : (Int, Int), outFd : Int, spill : Int, text : String, err : String) -> IO () {
+  match dests {
+    (d1, d2) => do {
+      spilled <- trySpill d1 outFd spill text;
+      if (spilled) { pure () } else { emit d1 text };
+      emit d2 err
     };
   }
 }
 
+fn trySpill(d1 : Int, outFd : Int, spill : Int, text : String) -> IO Bool {
+  if (d1 == outFd && outFd >= 0 && spill >= 0 && strLength text > 32768) {
+    spillInto spill text
+  } else {
+    pure False
+  }
+}
+
 -- Where descriptors 1 and 2 lead after the redirections: 1 and 2 are the
--- shell's own output and error, other numbers are descriptors.
-fn destinations(res : List Res, d1 : Int, d2 : Int) -> (Int, Int) {
+-- shell's own output and error, other numbers are descriptors. `others`
+-- are the descriptors above 2 that the redirections made (`3>file`), as
+-- pairs (number in the command, descriptor of the shell).
+fn destinations(res : List Res, d1 : Int, d2 : Int, others : List (Int, Int)) -> (Int, Int) {
   match res {
     [] => (d1, d2);
     MkRes to from :: rest => {
-      let d = if (from == 1) { d1 } else if (from == 2) { d2 } else { from };
+      let d = if (from == 1) { d1 } else if (from == 2) { d2 } else { lookupFd from others };
       if (to == 1) {
-        destinations rest d d2
+        destinations rest d d2 others
       } else if (to == 2) {
-        destinations rest d1 d
+        destinations rest d1 d others
       } else {
-        destinations rest d1 d2
+        destinations rest d1 d2 ((to, d) :: others)
       }
     };
+  }
+}
+
+-- The descriptor of the shell for a descriptor of the command (itself if no
+-- redirection made it).
+fn lookupFd(fd : Int, others : List (Int, Int)) -> Int {
+  match others {
+    [] => fd;
+    (n, d) :: rest => if (n == fd) { d } else { lookupFd fd rest };
   }
 }
 
@@ -290,17 +320,28 @@ fn openFlags(kind : RedirKind) -> Int {
 
 -- Opens the files of the redirections, in order. The result is the
 -- redirections to do and the descriptors to close afterwards, or the
--- message of the first file that cannot be opened (the others are closed).
+-- message of the first redirection that cannot be done (the files opened
+-- are closed). `known` are the descriptors the earlier redirections define:
+-- `n>&m` needs `m` to be one of them, a standard descriptor or open.
 fn openRedirs(
   sh : Sh,
   redirs : List Redir,
   acc : List Res,
-  opened : List Int
+  opened : List Int,
+  known : List Int
 ) -> IO (Result String (List Res, List Int)) {
   match redirs {
     [] => pure (Ok (reverse acc, opened));
     rd :: rest => match rd {
-      Dup a b => openRedirs sh rest (MkRes a b :: acc) opened;
+      Dup a b => do {
+        ok <- isDefined b known;
+        if (ok) {
+          openRedirs sh rest (MkRes a b :: acc) opened (a :: known)
+        } else do {
+          closeAll opened;
+          pure (Err (showInt b ++ ": Bad file descriptor"))
+        }
+      };
       ToFile fd kind parts => do {
         let path = expandOne sh parts;
         f <- openFile path (openFlags kind) 438;
@@ -308,16 +349,21 @@ fn openRedirs(
           closeAll opened;
           pure (Err (path ++ ": " ++ message (MkIOError (0 - f))))
         } else {
-          openRedirs sh rest (MkRes fd f :: acc) (f :: opened)
+          openRedirs sh rest (MkRes fd f :: acc) (f :: opened) (fd :: known)
         }
       };
     };
   }
 }
 
+fn isDefined(fd : Int, known : List Int) -> IO Bool {
+  if (fd <= 2 || memberInt fd known) { pure True } else { isFdOpen fd }
+}
+
 -- ---- programs ----
 
 fn runExternal(
+  erased fs : Cap FileSystem,
   sh : Sh,
   assigns : List Assign,
   name : String,
@@ -327,20 +373,29 @@ fn runExternal(
   outFd : Int
 ) -> IO (Sh, Stage) do {
   let childSh = assignAll sh assigns True;
-  path <- findCommand childSh name;
-  if (strLength path == 0) do {
-    ePutStr ("cirka-sh: " ++ name ++ ": command not found\n");
-    pure (sh, Finished 127)
-  } else do {
-    flush;
-    let acts = append (pipeActions inFd outFd) (map resPair res);
-    pid <- spawnProcess path (name :: args) (envStrings (varsOf childSh)) acts;
-    if (pid < 0) do {
-      ePutStr ("cirka-sh: " ++ name ++ ": " ++ message (MkIOError (0 - pid)) ++ "\n");
-      pure (sh, Finished 126)
-    } else {
-      pure (sh, Spawned pid)
-    }
+  look <- findCommand fs childSh name;
+  match look {
+    Fails code why => do {
+      ePutStr ("cirka-sh: " ++ name ++ ": " ++ why ++ "\n");
+      pure (sh, Finished code)
+    };
+    Runs path => do {
+      flush;
+      let acts = append (pipeActions inFd outFd) (map resPair res);
+      let envv = envStrings (varsOf childSh);
+      pid <- spawnProcess path (name :: args) envv acts;
+      pid2 <- if (pid == 0 - 8) {
+        spawnProcess "/bin/sh" ("sh" :: path :: args) envv acts
+      } else {
+        pure pid
+      };
+      if (pid2 < 0) do {
+        ePutStr ("cirka-sh: " ++ name ++ ": " ++ message (MkIOError (0 - pid2)) ++ "\n");
+        pure (sh, Finished 126)
+      } else {
+        pure (sh, Spawned pid2)
+      }
+    };
   }
 }
 
@@ -355,16 +410,38 @@ fn resPair(r : Res) -> (Int, Int) {
   }
 }
 
--- The file to run for a command name: the name itself if it has a `/`,
--- else the first executable file of that name in the directories of
--- `PATH`; empty if there is none.
-fn findCommand(sh : Sh, name : String) -> IO String {
+-- What a command name stands for: a file to run, or a status and a reason
+-- why there is none.
+data Lookup {
+  Runs String;
+  Fails Int String;
+}
+
+-- The file to run for a command name: the name itself if it has a `/`
+-- (126 if it is a directory or not executable, 127 if there is no such
+-- file), else the first executable file (not a directory) of that name in
+-- the directories of `PATH` (127 `command not found` if there is none).
+fn findCommand(erased fs : Cap FileSystem, sh : Sh, name : String) -> IO Lookup {
   if (strLength name == 0) {
-    pure ""
+    pure (Fails 127 "command not found")
   } else if (findByte name 47 0 >= 0) {
-    ifExecutable name
-  } else {
-    searchPath (pathDirs sh) name
+    pathLookup fs name
+  } else do {
+    found <- searchPath fs (pathDirs sh) name;
+    pure (if (strLength found == 0) { Fails 127 "command not found" } else { Runs found })
+  }
+}
+
+fn pathLookup(erased fs : Cap FileSystem, path : String) -> IO Lookup do {
+  st <- fileStatus fs path;
+  match st {
+    Err e => pure (Fails 127 (message e));
+    Ok info => if (fileKind info == Directory) {
+      pure (Fails 126 "Is a directory")
+    } else do {
+      ok <- isExecutable path;
+      pure (if (ok) { Runs path } else { Fails 126 "Permission denied" })
+    };
   }
 }
 
@@ -375,17 +452,22 @@ fn pathDirs(sh : Sh) -> List String {
   }
 }
 
-fn ifExecutable(path : String) -> IO String do {
-  ok <- isExecutable path;
-  pure (if (ok) { path } else { "" })
+-- Whether the path is an executable file that is not a directory.
+fn isRunnable(erased fs : Cap FileSystem, path : String) -> IO Bool do {
+  st <- fileStatus fs path;
+  match st {
+    Err _ => pure False;
+    Ok info => if (fileKind info == Directory) { pure False } else { isExecutable path };
+  }
 }
 
-fn searchPath(dirs : List String, name : String) -> IO String {
+fn searchPath(erased fs : Cap FileSystem, dirs : List String, name : String) -> IO String {
   match dirs {
     [] => pure "";
     d :: rest => do {
-      found <- ifExecutable ((if (strLength d == 0) { "." } else { d }) ++ "/" ++ name);
-      if (strLength found == 0) { searchPath rest name } else { pure found }
+      let path = (if (strLength d == 0) { "." } else { d }) ++ "/" ++ name;
+      ok <- isRunnable fs path;
+      if (ok) { pure path } else { searchPath fs rest name }
     };
   }
 }
