@@ -492,5 +492,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0147](bugs/BUG-0147-verifier-accepts-partly-defined-variables-at-joins.md) | MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す | todo | major | FEAT-1035 |
 | [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
 | [BUG-0154](bugs/BUG-0154-staticlib-math-from-compiler-builtins.md) | `--emit=obj\|staticlib` の静的なリンクで、数学関数が compiler-builtins の弱い記号に解決されうる | todo | minor | FEAT-1040, BUG-0028 |
+| [BUG-0159](bugs/BUG-0159-win64-seh-epilogue-thunk-stubs.md) | Microsoft x64 で uwtable を付けるとサンクの入口が clang-23 で止まる | todo | minor | FEAT-0054, ADR-243 |
+| [BUG-0160](bugs/BUG-0160-macos-signal-numbers.md) | macOS ではプログラムが見るシグナルの番号が Linux と違う | todo | minor | FEAT-0053, ADR-259 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

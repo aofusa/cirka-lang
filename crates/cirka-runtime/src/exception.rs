@@ -387,10 +387,11 @@ unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
 /// of the new stack end with it).
 unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
     let r: i64;
-    // SAFETY: guaranteed by the caller. The old stack pointer stays in r12,
-    // which `f` preserves (the C calling convention, as every register
-    // the block does not declare clobbered), and is restored before the
-    // block ends; the call is aligned as the convention wants (`top`).
+    // SAFETY (x86-64): guaranteed by the caller. The old stack pointer
+    // stays in r12, which `f` preserves (the C calling convention, as every
+    // register the block does not declare clobbered), and is restored
+    // before the block ends; the call is aligned as the convention wants
+    // (`top`).
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!(
@@ -406,8 +407,14 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
             clobber_abi("C"),
         );
     }
-    // AArch64 (ADR-261): the old stack pointer in x20, callee-saved (x19
-    // is LLVM's own); the argument and the result in x0.
+    // SAFETY (AArch64, ADR-261): guaranteed by the caller. The old stack
+    // pointer stays in x20, which `f` preserves (callee-saved in AAPCS64;
+    // x19 is LLVM's own), and is restored before the block ends; `top` is
+    // 16-byte aligned as AAPCS64 wants of `sp`; the argument and the result
+    // are in x0, and `blr` overwrites x30, which `clobber_abi("C")`
+    // declares. The block writes no frame record and no CFI: an unwinder
+    // cannot walk from the new stack back to the old one, so `f` must not
+    // unwind (the caller's contract).
     #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!(

@@ -413,8 +413,17 @@ pub extern "C" fn cirka_fd_set_nonblocking(fd: i64, on: i64) -> i64 {
     0
 }
 
+/// The soft limit of open descriptors that `cirka_fd_limit_raise` asks
+/// for: the hard limit `hard`, at most 2^20 and at most `cap`. macOS
+/// rejects a limit above `OPEN_MAX` with `EINVAL` even when the hard limit
+/// is `RLIM_INFINITY`, its usual value, so `cap` is `sys::FD_LIMIT_CAP`
+/// (ADR-268).
+pub(crate) fn fd_limit_target(hard: u64, cap: u64) -> u64 {
+    hard.min(1 << 20).min(cap)
+}
+
 /// Raises the soft limit of open descriptors to the hard limit (at most
-/// 2^20): the new limit, or `-errno`.
+/// 2^20, and at most `OPEN_MAX` on macOS): the new limit, or `-errno`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_fd_limit_raise() -> i64 {
     // SAFETY: valid in/out pointers.
@@ -426,7 +435,7 @@ pub extern "C" fn cirka_fd_limit_raise() -> i64 {
         if sys::getrlimit(sys::RLIMIT_NOFILE, &mut rl) < 0 {
             return neg_errno();
         }
-        let want = rl.rlim_max.min(1 << 20);
+        let want = fd_limit_target(rl.rlim_max, sys::FD_LIMIT_CAP);
         if rl.rlim_cur < want {
             rl.rlim_cur = want;
             if sys::setrlimit(sys::RLIMIT_NOFILE, &rl) < 0 {
@@ -929,6 +938,31 @@ pub extern "C" fn cirka_net_peer_port() -> i64 {
         }
         let a = &raw const (*t).peer as *const sys::sockaddr_in;
         i64::from(u16::from_be((*a).sin_port))
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::fd_limit_target;
+
+    /// The soft limit asked for is the hard limit, at most 2^20 and at
+    /// most the OS's cap (macOS's `OPEN_MAX`, ADR-268).
+    #[test]
+    fn fd_limit_is_clamped() {
+        const OPEN_MAX: u64 = 10240;
+        let infinity = u64::MAX >> 1; // RLIM_INFINITY of macOS
+        assert_eq!(fd_limit_target(4096, u64::MAX), 4096);
+        assert_eq!(fd_limit_target(u64::MAX, u64::MAX), 1 << 20);
+        assert_eq!(fd_limit_target(infinity, OPEN_MAX), OPEN_MAX);
+        assert_eq!(fd_limit_target(u64::MAX, OPEN_MAX), OPEN_MAX);
+        assert_eq!(fd_limit_target(2048, OPEN_MAX), 2048);
+        assert_eq!(fd_limit_target(0, OPEN_MAX), 0);
+        let cap = crate::sys::FD_LIMIT_CAP;
+        if cfg!(target_os = "macos") {
+            assert_eq!(cap, OPEN_MAX);
+        } else {
+            assert_eq!(cap, u64::MAX);
+        }
     }
 }
 

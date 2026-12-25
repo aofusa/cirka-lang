@@ -220,9 +220,18 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
         let mut pipe = sys::sigset_t::EMPTY;
         pipe.add(SIGPIPE);
         sys::posix_spawnattr_setsigdefault(&mut attr, &pipe);
+        // On macOS the descriptors of `pipe_cloexec`, `socket_nonblock` and
+        // `accept_nonblock` become close-on-exec only after they exist: a
+        // spawn on another thread in between would pass them on, and a
+        // parent waiting for the end of a pipe would never see it. So the
+        // child gets only what the file actions name (ADR-268).
+        #[cfg(target_os = "macos")]
+        let only_named = sys::POSIX_SPAWN_CLOEXEC_DEFAULT;
+        #[cfg(not(target_os = "macos"))]
+        let only_named = 0;
         sys::posix_spawnattr_setflags(
             &mut attr,
-            sys::POSIX_SPAWN_SETSIGMASK | sys::POSIX_SPAWN_SETSIGDEF,
+            sys::POSIX_SPAWN_SETSIGMASK | sys::POSIX_SPAWN_SETSIGDEF | only_named,
         );
         let mut parent = [-1 as c_int; 3];
         let mut child = [-1 as c_int; 3];
@@ -256,7 +265,12 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
                         0,
                     );
                 }
-                INHERIT => {}
+                INHERIT => {
+                    // With `POSIX_SPAWN_CLOEXEC_DEFAULT` the child keeps
+                    // only the descriptors the file actions name.
+                    #[cfg(target_os = "macos")]
+                    sys::posix_spawn_file_actions_addinherit_np(&mut fa, i as c_int);
+                }
                 _ => failed = EINVAL,
             }
         }
@@ -368,6 +382,13 @@ pub unsafe extern "C" fn cirka_os_communicate(inp: i64, out: i64, err: i64, inpu
                 nonblocking(fd);
             }
         }
+        // macOS: a write to the input of a child that stopped reading fails
+        // with EPIPE and raises no SIGPIPE, so there is none to take after
+        // the loop (ADR-269).
+        #[cfg(target_os = "macos")]
+        if fds[0] >= 0 {
+            sys::fcntl(fds[0], sys::F_SETNOSIGPIPE, 1);
+        }
         let mut pipe = sys::sigset_t::EMPTY;
         pipe.add(SIGPIPE);
         let mut old = sys::sigset_t::EMPTY;
@@ -424,11 +445,12 @@ pub unsafe extern "C" fn cirka_os_communicate(inp: i64, out: i64, err: i64, inpu
         }
         // Takes the SIGPIPE of a write to a child that stopped reading,
         // unless one was already pending before.
-        let zero = sys::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
+        #[cfg(target_os = "linux")]
         if !old.contains(SIGPIPE) {
+            let zero = sys::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
             let mut info: sys::siginfo_t = core::mem::zeroed();
             while sys::sigtimedwait(&pipe, &mut info, &zero) == SIGPIPE {}
         }

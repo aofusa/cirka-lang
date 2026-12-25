@@ -117,6 +117,8 @@ pub const F_GETFL: c_int = 3;
 pub const F_SETFL: c_int = 4;
 pub const O_NONBLOCK: c_int = 0o4000;
 pub const RLIMIT_NOFILE: c_int = 7;
+/// No cap below the hard limit for the soft limit of descriptors.
+pub const FD_LIMIT_CAP: u64 = u64::MAX;
 
 /// Large enough for any socket address (`struct sockaddr_storage`).
 #[repr(C, align(8))]

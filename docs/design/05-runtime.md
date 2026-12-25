@@ -785,11 +785,16 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   ソケットのアドレスの `sa_len`、`addrinfo` の `ai_canonname` が `ai_addr` の前、`pthread_mutex_t` (64)・`pthread_cond_t` (48、
   初期値に署名がある)・`pthread_attr_t` (64)、ポインタの `posix_spawn*_t`、64 ビットの inode の `stat`・`dirent`
   (x86-64 では `stat$INODE64` などの記号)、`MSG_NOSIGNAL` の代わりにソケットの `SO_NOSIGPIPE`。`sigtimedwait` はないので、
-  時間 0 の待ちを `sigpending` と `sigwait` で作る (時間の限りのある待ちはまだ)。Windows (FEAT-0054) は `sys/windows.rs` を足す。
+  集合のシグナルを `EVFILT_SIGNAL` で見る kqueue を作ってから、`sigpending` に出たものを `sigwait` で取り、なければ残りの時間だけ kqueue で待つ
+  (ADR-269。時間 0 も同じ。同じシグナルを待つ別のスレッドが間に取ったときだけ、次のシグナルまで待ちうる)。`communicate` は入力のパイプに
+  `F_SETNOSIGPIPE` を付ける。子プロセスは `POSIX_SPAWN_CLOEXEC_DEFAULT` で起こし、渡す記述子だけを名指す (`pipe` などの後の `fcntl` までに
+  別のスレッドが起こした子へ記述子が漏れないように。ADR-268)。`cirka_fd_limit_raise` は `OPEN_MAX` (10240) まで。Windows (FEAT-0054) は `sys/windows.rs` を足す。
 - errno の番号 (ADR-259): ランタイムとプログラムが見る errno は、どの OS でも Linux の番号にする。`tls::errno()`・`set_errno` と、
   errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
   11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。`errno_text.rs` (Linux の文) とライブラリの
-  errno の定数はそのまま使える。生成コードが `TLS_ERRNO_AT` から直接読む C の errno (FFI) は OS の番号のまま。
+  errno の定数はそのまま使える。生成コードが `cirka_errno` を `TLS_ERRNO_AT` から直接読むのは Linux だけで、ほかの OS では呼ぶ (ADR-268)。
+  だからプログラムが `cirka_errno` で見る errno は、C の関数 (FFI) を呼んだ後でもどの OS でも Linux の番号になる。OS の番号のままなのは、
+  C のコードが自分で読む `errno` だけ。
 - シグナルの番号は OS のもの (macOS の SIGUSR1 は 30、SIGCHLD は 20)。プログラムが Linux の番号を書いていると macOS では別のシグナルになる
   (BUG-0160)。`ends_process` は OS ごとの既定の動作の表を持つ。
 - スレッドのブロック: §9.2 (ADR-260)。コールバックのスタブ (ADR-261): x86-64 の macOS は同じスタブを Mach-O の指示で置く (C の記号の先頭の `_`)。

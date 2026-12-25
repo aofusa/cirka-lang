@@ -1258,8 +1258,13 @@ impl<'m> Gen<'m> {
     /// thread through its address, which the runtime keeps in its thread
     /// block from the first system call that set it (FEAT-1021); the call
     /// when the address is not known yet. `false` for any other extern.
+    ///
+    /// Only on Linux: elsewhere the C library's numbers differ from
+    /// Linux's, which `cirka_errno` returns on every OS (ADR-259), so the
+    /// call is kept (ADR-268).
     fn errno_op(&mut self, c: &mut FnCtx<'_>, dst: &str, d: &cirka_mir::ExternDecl) -> bool {
         if d.symbol() != "cirka_errno"
+            || self.target.os != target::Os::Linux
             || self.opts.debug_rt
             || d.kind != ExternKind::Call
             || d.c_sig.is_some()

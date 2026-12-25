@@ -172,6 +172,19 @@ pub fn tsan_usable(cfg: &Config) -> bool {
 /// whose own calls and statics need no GOT (FEAT-1026).
 const RUNTIME_RUSTFLAGS: &str = "-C relocation-model=pie";
 
+/// The `RUSTFLAGS` of the runtime off Linux (a native build on macOS): the
+/// target's default code model (ADR-262), as `plain` in the build script.
+const PLAIN_RUSTFLAGS: &str = "";
+
+/// The `RUSTFLAGS` of the release and debug flavours on this host, those
+/// of `scripts/build-runtime.sh` on the same OS: cargo rebuilds the
+/// runtime whenever the two alternate (ADR-268).
+const HOST_RUSTFLAGS: &str = if cfg!(target_os = "linux") {
+    RUNTIME_RUSTFLAGS
+} else {
+    PLAIN_RUSTFLAGS
+};
+
 /// The further `RUSTFLAGS` of the ThreadSanitizer flavour: stable Rust has
 /// no sanitizers (built with `RUSTC_BOOTSTRAP=1`), `core` (not
 /// instrumented) is accepted with `-Cunsafe-allow-abi-mismatch=sanitizer`
@@ -195,10 +208,10 @@ fn build_runtime(kind: RuntimeKind) -> Result<(), String> {
     ]);
     match kind {
         RuntimeKind::Release => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS);
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS);
         }
         RuntimeKind::Debug => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS)
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS)
                 .args(["--features", "debug-rt"]);
         }
         RuntimeKind::Tsan => {
@@ -618,8 +631,8 @@ pub fn link_library(
 #[cfg(test)]
 mod tests {
     use super::{
-        Emit, PIC_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS, llvm_opt_args, llvm_opt_level,
-        version_script, workspace_root,
+        Emit, HOST_RUSTFLAGS, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS,
+        llvm_opt_args, llvm_opt_level, version_script, workspace_root,
     };
 
     /// The driver builds the runtime with the flags of
@@ -649,6 +662,22 @@ mod tests {
             script.contains("--features debug-rt --target-dir target/rt-pic-debug\n"),
             "{script}"
         );
+        // Off Linux, natively and with `--target` (ADR-262, ADR-268).
+        assert!(
+            script.contains(&format!("plain=\"{PLAIN_RUSTFLAGS}\"")),
+            "{script}"
+        );
+        assert_eq!(
+            script.matches("RUSTFLAGS=\"$plain\"").count(),
+            4,
+            "{script}"
+        );
+        let host = if cfg!(target_os = "linux") {
+            RUNTIME_RUSTFLAGS
+        } else {
+            PLAIN_RUSTFLAGS
+        };
+        assert_eq!(HOST_RUSTFLAGS, host);
     }
 
     /// The outputs of `--emit=` and their names without `-o` (ADR-236).

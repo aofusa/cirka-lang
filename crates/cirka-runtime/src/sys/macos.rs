@@ -170,6 +170,9 @@ pub const O_CREAT: c_int = 0x0200;
 pub const O_TRUNC: c_int = 0x0400;
 pub const O_CLOEXEC: c_int = 0x0100_0000;
 pub const RLIMIT_NOFILE: c_int = 8;
+/// `OPEN_MAX` (`sys/syslimits.h`): `setrlimit(RLIMIT_NOFILE)` rejects a
+/// larger soft limit with `EINVAL`.
+pub const FD_LIMIT_CAP: u64 = 10240;
 
 /// `struct sockaddr_storage` (128 bytes): the length byte, the family
 /// byte, then the rest.
@@ -225,6 +228,9 @@ pub struct addrinfo {
 pub const WNOHANG: c_int = 1;
 pub const POSIX_SPAWN_SETSIGDEF: i16 = 0x04;
 pub const POSIX_SPAWN_SETSIGMASK: i16 = 0x08;
+/// The child keeps only the descriptors the file actions name (`spawn.h`,
+/// Apple's extension).
+pub const POSIX_SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000;
 pub const POLLIN: i16 = 0x001;
 pub const POLLOUT: i16 = 0x004;
 pub const POLLERR: i16 = 0x008;
@@ -353,6 +359,12 @@ unsafe extern "C" {
         len: *mut u32,
     ) -> ssize_t;
     pub fn poll(fds: *mut pollfd, n: c_uint, timeout: c_int) -> c_int;
+    /// Names `fd` for a child of `POSIX_SPAWN_CLOEXEC_DEFAULT`, which then
+    /// keeps it as it is (`spawn.h`).
+    pub fn posix_spawn_file_actions_addinherit_np(
+        a: *mut posix_spawn_file_actions_t,
+        fd: c_int,
+    ) -> c_int;
 }
 
 // The functions of `struct stat` and `struct dirent`: on x86-64 the
@@ -523,8 +535,10 @@ unsafe fn set_flags(fd: c_int, nonblock: bool) -> c_int {
 }
 
 /// A pipe whose two ends are close-on-exec (`pipe`, then `fcntl`: macOS
-/// has no `pipe2`). The runtime starts processes with `posix_spawn`, so
-/// no `fork` runs between the two calls in another thread of the runtime.
+/// has no `pipe2`). A process spawned by another thread between the two
+/// calls would inherit the ends, but the runtime spawns with
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT` (`os.rs`, ADR-268): its children keep only
+/// the descriptors they are given. (C code that forks may still see them.)
 ///
 /// # Safety
 /// `fds` must be writable for two descriptors.
@@ -614,10 +628,227 @@ pub const fn stack_size(size: usize) -> usize {
     (size + 0x3fff) & !0x3fff
 }
 
-/// `sigtimedwait` for what the runtime asks of it, from `sigpending` and
-/// `sigwait` (macOS has no `sigtimedwait`): with a zero timeout, takes a
-/// pending signal of `set` or fails with `EAGAIN`; with none, waits. A
-/// wait with a time limit is not supported yet. `info` gets the number.
+// ---- sys/event.h: kqueue ----
+pub const EVFILT_READ: i16 = -1;
+pub const EVFILT_WRITE: i16 = -2;
+pub const EVFILT_SIGNAL: i16 = -6;
+pub const EVFILT_USER: i16 = -10;
+pub const EV_ADD: u16 = 0x0001;
+pub const EV_DELETE: u16 = 0x0002;
+pub const EV_CLEAR: u16 = 0x0020;
+pub const EV_RECEIPT: u16 = 0x0040;
+pub const EV_OOBAND: u16 = 0x2000;
+pub const EV_ERROR: u16 = 0x4000;
+pub const EV_EOF: u16 = 0x8000;
+/// `EVFILT_USER`: trigger the event.
+pub const NOTE_TRIGGER: u32 = 0x0100_0000;
+/// `fcntl`: no `SIGPIPE` on a write to this pipe whose reader is gone
+/// (`fcntl.h`), `EPIPE` instead.
+pub const F_SETNOSIGPIPE: c_int = 73;
+
+/// `struct kevent` (`sys/event.h`, LP64: 32 bytes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct kevent_t {
+    pub ident: usize,
+    pub filter: i16,
+    pub flags: u16,
+    pub fflags: u32,
+    pub data: isize,
+    pub udata: u64,
+}
+
+impl kevent_t {
+    /// An entry of a change list.
+    pub const fn new(ident: usize, filter: i16, flags: u16, fflags: u32, udata: u64) -> kevent_t {
+        kevent_t {
+            ident,
+            filter,
+            flags,
+            fflags,
+            data: 0,
+            udata,
+        }
+    }
+
+    /// An empty entry of an event list.
+    pub const EMPTY: kevent_t = kevent_t::new(0, 0, 0, 0, 0);
+}
+
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(size_of::<kevent_t>() == 32);
+    assert!(offset_of!(kevent_t, fflags) == 12);
+    assert!(offset_of!(kevent_t, udata) == 24);
+};
+
+unsafe extern "C" {
+    pub fn kqueue() -> c_int;
+    pub fn kevent(
+        kq: c_int,
+        changes: *const kevent_t,
+        nchanges: c_int,
+        events: *mut kevent_t,
+        nevents: c_int,
+        timeout: *const timespec,
+    ) -> c_int;
+}
+
+/// A new kqueue, close-on-exec: the descriptor, or `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn kqueue_cloexec() -> c_int {
+    // SAFETY: plain system calls on the new descriptor.
+    unsafe {
+        let kq = kqueue();
+        if kq >= 0 && set_flags(kq, false) < 0 {
+            let e = *errno_location();
+            super::close(kq);
+            *errno_location() = e;
+            return -1;
+        }
+        kq
+    }
+}
+
+/// Applies the changes `ch` to the kqueue `kq` with a receipt for each
+/// (`EV_RECEIPT`), so that no pending event is taken and nothing waits:
+/// the result of each change goes to `out` (`data` 0, or its `errno`).
+/// 0, or `-1` with `errno` when the call itself failed.
+///
+/// # Safety
+/// `kq` must be a kqueue; `out` as long as `ch`.
+pub unsafe fn kevent_apply(kq: c_int, ch: &mut [kevent_t], out: &mut [kevent_t]) -> c_int {
+    for c in ch.iter_mut() {
+        c.flags |= EV_RECEIPT;
+    }
+    let zero = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: valid lists of their lengths; a zero timeout.
+    let n = unsafe {
+        kevent(
+            kq,
+            ch.as_ptr(),
+            ch.len() as c_int,
+            out.as_mut_ptr(),
+            out.len() as c_int,
+            &zero,
+        )
+    };
+    if n < 0 { -1 } else { 0 }
+}
+
+/// The signal of `set` that `sigpending` shows for the calling thread, if
+/// any (the lowest).
+fn pending_of(set: &sigset_t) -> Option<c_int> {
+    let mut pending = sigset_t::EMPTY;
+    // SAFETY: a valid out pointer.
+    if unsafe { sigpending(&mut pending) } < 0 {
+        return None;
+    }
+    let both = pending.bits & set.bits;
+    if both == 0 {
+        None
+    } else {
+        Some(both.trailing_zeros() as c_int + 1)
+    }
+}
+
+/// Takes one signal of `set` with `sigwait`: the signal, or `-1` with
+/// `errno`.
+///
+/// # Safety
+/// The signals of `set` blocked in the calling thread.
+pub unsafe fn sigwait_one(set: &sigset_t) -> c_int {
+    let mut sig: c_int = 0;
+    // SAFETY: valid pointers.
+    let r = unsafe { sigwait(set, &mut sig) };
+    if r != 0 {
+        // SAFETY: this thread's errno.
+        unsafe { *errno_location() = r };
+        return -1;
+    }
+    sig
+}
+
+/// Takes the signal of `set` pending for the calling thread, if any,
+/// without waiting: the signal, or 0 when none is pending. `sigwait`
+/// returns at once for a signal `sigpending` showed; it would wait only
+/// if another thread took that signal in between, which only another
+/// waiter for the same signal does (05-runtime.md §12, ADR-269).
+///
+/// # Safety
+/// The signals of `set` blocked in the calling thread.
+pub unsafe fn take_pending(set: &sigset_t) -> c_int {
+    match pending_of(set) {
+        // SAFETY: guaranteed by the caller.
+        Some(_) => unsafe { sigwait_one(set) },
+        None => 0,
+    }
+}
+
+/// Nanoseconds of the monotonic clock.
+fn now_ns() -> i64 {
+    let mut ts = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: a valid out pointer.
+    unsafe { super::clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+}
+
+/// A kqueue that reports every signal of `set` sent to the process from
+/// now on (`EVFILT_SIGNAL`, also for a blocked signal): the descriptor,
+/// or `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn signal_kqueue(set: &sigset_t) -> c_int {
+    // SAFETY: the new kqueue; one change at a time.
+    unsafe {
+        let kq = kqueue_cloexec();
+        if kq < 0 {
+            return -1;
+        }
+        for sig in 1..32 {
+            if !set.contains(sig) {
+                continue;
+            }
+            let mut ch = [kevent_t::new(
+                sig as usize,
+                EVFILT_SIGNAL,
+                EV_ADD | EV_CLEAR,
+                0,
+                0,
+            )];
+            let mut out = [kevent_t::EMPTY];
+            let failed = if kevent_apply(kq, &mut ch, &mut out) < 0 {
+                *errno_location()
+            } else {
+                out[0].data as c_int
+            };
+            if failed != 0 {
+                super::close(kq);
+                *errno_location() = failed;
+                return -1;
+            }
+        }
+        kq
+    }
+}
+
+/// `sigtimedwait` for what the runtime asks of it (macOS has none):
+/// takes a signal of `set` and returns its number (`info` gets it), or
+/// fails with `EAGAIN` once `timeout` passed (null: waits for ever).
+///
+/// With a time limit, a kqueue reports the signals of `set` from before
+/// the first look at the pending ones, so that none sent meanwhile is
+/// missed; a pending signal is taken with `sigwait` (`take_pending`). No
+/// wait without a time limit stands in for one with it (ADR-269).
 ///
 /// # Safety
 /// Valid pointers; the signals of `set` blocked in the calling thread.
@@ -628,29 +859,63 @@ pub unsafe fn sigtimedwait(
 ) -> c_int {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        if !timeout.is_null() {
-            if (*timeout).tv_sec != 0 || (*timeout).tv_nsec != 0 {
-                super::unsupported("waiting for a signal with a time limit");
-            }
-            let mut pending = sigset_t::EMPTY;
-            if sigpending(&mut pending) < 0 {
-                return -1;
-            }
-            if pending.bits & (*set).bits == 0 {
-                *errno_location() = 35; // EAGAIN
-                return -1;
-            }
-        }
-        let mut sig: c_int = 0;
-        let r = sigwait(set, &mut sig);
-        if r != 0 {
-            *errno_location() = r;
-            return -1;
-        }
-        if !info.is_null() {
+        let set = &*set;
+        let sig = if timeout.is_null() {
+            sigwait_one(set)
+        } else {
+            timed_wait(set, &*timeout)
+        };
+        if sig > 0 && !info.is_null() {
             (*info).si_signo = sig;
         }
         sig
+    }
+}
+
+/// The wait of `sigtimedwait` with a time limit.
+///
+/// # Safety
+/// As for `sigtimedwait`.
+unsafe fn timed_wait(set: &sigset_t, timeout: &timespec) -> c_int {
+    // SAFETY: the kqueue is ours and closed before returning.
+    unsafe {
+        let kq = signal_kqueue(set);
+        if kq < 0 {
+            return -1;
+        }
+        let deadline = now_ns()
+            .saturating_add(timeout.tv_sec.saturating_mul(1_000_000_000))
+            .saturating_add(timeout.tv_nsec);
+        let r = loop {
+            let sig = take_pending(set);
+            if sig != 0 {
+                break sig;
+            }
+            let left = deadline - now_ns();
+            if left <= 0 {
+                *errno_location() = 35; // EAGAIN
+                break -1;
+            }
+            let ts = timespec {
+                tv_sec: left / 1_000_000_000,
+                tv_nsec: left % 1_000_000_000,
+            };
+            let mut ev = kevent_t::EMPTY;
+            let n = kevent(kq, core::ptr::null(), 0, &mut ev, 1, &ts);
+            if n < 0 {
+                break -1;
+            }
+            if n == 0 {
+                *errno_location() = 35; // EAGAIN
+                break -1;
+            }
+            // A signal of `set` was sent: it is pending now, unless the
+            // process ignores it or another thread took it.
+        };
+        let e = *errno_location();
+        super::close(kq);
+        *errno_location() = e;
+        r
     }
 }
 

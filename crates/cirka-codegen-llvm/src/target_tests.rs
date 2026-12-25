@@ -511,3 +511,34 @@ fn linux_ir_matches_the_golden_files() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+/// `cirka_errno` is read inline only on Linux (ADR-268): elsewhere the C
+/// library's `errno` has the OS's numbers, and the runtime's call returns
+/// Linux's (ADR-259), so every target but Linux keeps the call.
+#[test]
+fn errno_is_read_inline_only_on_linux() {
+    let m = module(
+        "extern fn cirka_errno() -> i64
+
+fn main() -> i64 {
+entry:
+  let e = extern cirka_errno()
+  ret e
+}
+",
+    );
+    let gep = format!(", i64 {TLS_ERRNO_AT}\n");
+    let linux = emit(&m, Options::default());
+    assert!(linux.contains(&gep), "{linux}");
+    assert!(linux.contains("= load i32, ptr"), "{linux}");
+    for t in TARGETS.iter().filter(|t| !t.is_default()) {
+        let ir = emit_for(&m, Options::default(), t).unwrap();
+        assert!(!ir.contains(&gep), "{}:\n{ir}", t.triple);
+        assert_eq!(
+            ir.matches("call i64 @cirka_errno()").count(),
+            1,
+            "{}:\n{ir}",
+            t.triple
+        );
+    }
+}
