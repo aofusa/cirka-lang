@@ -36,4 +36,6 @@ C と Cirka の間の呼び出しの費用を計測し、不要なヒープの�
 
 - 2 回目 (2026-12-25、主セッション): bless の実行 51724155280・51728057442 で直したこと。`cirka_to_c` の変数名 `total` は予約語 (全域性の修飾子) だった。`rust_to_cirka` は nightly だけの `-as-needed` の修飾子を使っていた。さらに、静的なアーカイブのランタイムの記号が Rust の std とぶつかるので、共有ライブラリをリンクするように変えた (BUG-0195 を起票)。`python_to_cirka` と `ffi_bench_allocations` はケースの一覧から漏れていて動いていなかった。確保の検査は、C のドライバが N = 1000 と 2000 でどちらも 0 回、CirkaLang のプログラムがどちらも 60 回で、呼び出しごとの確保はない。
 
+- 3 回目 (2026-12-25、独立レビューの指摘): 直したこと。(1) 各 `build.sh` は、自分のディレクトリへ移る前に `CIRKA`・`CC`・`AR`・`CARGO` (`/` を含む相対パスだけ) と `CIRKA_INCLUDE` を絶対パスにする。valgrind のケースが `/` から相対パスでビルドして確かめる。(2) `checksum` の行を N から計算した値と比べる (`driver.c` の集計は `^=` から `+=` に変えた。`^=` では C 側と CirkaLang 側が打ち消し合って常に 0 だった)。(3) `RUNTIME` をテストが明示する (例は debug、bench と valgrind は release)。(4) `clean_cargo_env` に `RUSTFLAGS`・`CARGO_BUILD_*`・`CARGO_TARGET_*` などを足し、`vars_os` を使う。`rust_to_cirka` は `--locked`。(5) valgrind のケースはリリース用のランタイムで動かす (リーク検査はデバッグ用だけ)。(6) 既定の N (10000000) でも 1 回動かす。(7) README の細かい直し。期待出力のファイルは変えていない。
+
 - 2026-12-24 に Phase 2B の指示 (P2B-3) で起票した。

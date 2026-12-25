@@ -111,6 +111,8 @@ fn copyBytes(src : Ptr CChar, dst : Ptr CChar, i : Int, limit : Int) -> IO Int d
 
 export "C" fn demo_greet(name : Ptr CChar, out : Ptr CChar, cap : CSize) -> IO CInt do {
   s <- peekCString name;
+  -- A cap of 0 leaves no room for the terminating 0. A cap above 2^63 also
+  -- gives a negative room (fromCSize wraps), and nothing is written.
   let room = fromCSize cap - 1;
   if (room < 0) do {
     pure (MkCInt 0)
