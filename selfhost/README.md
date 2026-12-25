@@ -14,7 +14,7 @@ CirkaLang の v2 構文 (v0.1.0) の部分集合で書いたコンパイラ `cir
 | 字句解析 (`lex`) | できた |
 | 構文解析 (`parse`) | できた (最初の誤りで止まる) |
 | 名前解決 (`resolve`) | できた (最初の誤りで止まる) |
-| 型検査 (`check`) | FEAT-0315 |
+| 型検査 (`check`) | できた (最初の誤りで止まる。`--types` で型を出す) |
 | Core・MIR・Perceus (`emit-mir`) | FEAT-0316 |
 | LLVM IR・リンク (`emit-ll`・`build`・`run`) | FEAT-0317 |
 | ブートストラップ (`bootstrap/build.sh`) | FEAT-0318 |
@@ -29,6 +29,7 @@ cirka build selfhost -o cirkas        # Stage 0 でビルドする
 ./cirkas lex --check selfhost/src/*.cirka   # 誤りだけを調べる
 ./cirkas parse src/Main.cirka         # 構文木を S 式で出す
 ./cirkas resolve --lib lib src/Main.cirka   # 名前解決した木を出す
+./cirkas check --types --lib lib src/Main.cirka   # 型検査して関数と let の型を出す
 ./cirkas help
 ```
 
@@ -43,6 +44,8 @@ cirka build selfhost -o cirkas        # Stage 0 でビルドする
 | `src/Ast.cirka` | 構文木とその出力 |
 | `src/Parser.cirka` | 構文解析 |
 | `src/Resolve.cirka` | 名前解決 (モジュールの読み込み・演算子の結合) |
+| `src/Types.cirka` | 型の項・単一化・型の表示 |
+| `src/Typecheck.cirka` | 型検査 (降ろす段に渡す表を作る) |
 | `src/Map.cirka` | 文字列をキーにする平衡木 |
 | `src/Diag.cirka` | 診断の形 |
 | `src/Text.cirka` | 文字列の部品 |

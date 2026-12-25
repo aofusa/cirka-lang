@@ -11,7 +11,7 @@ Rust のコンパイラ `cirka` を **Stage 0** と呼ぶ。Stage 0 が `selfhos
 セルフホストは Stage 0 を置き換えない。v2 の部分集合だけを受け付け、検証 (依存型・洗練型・全域性) はしない。
 目的は、言語とライブラリと共通基盤 (ランタイム・MIR の形式) を、大きな実用のプログラムで試すことである。
 
-設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299 と ADR-313・ADR-314。
+設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314 と ADR-323〜ADR-326。
 
 ## 1. 受け付ける言語 (ADR-293)
 
@@ -117,6 +117,27 @@ apat        = LName | "_" | QUName | literal | "-" Int
 - `do` は `IO` だけ。`pure`・`>>=`・`>>` も `IO` だけの関数である。
 - 型変数はすべて `[implicit a : Type]` で宣言する (v2 の規則のまま)。型の注釈の中の `_` は書けない。
 - `erased` の仮引数は型検査の後に消す。実行時の位置 (消去されない引数・構築子のフィールド・結果) には使えない。
+  使えるのは、`erased` の仮引数を持つ大域の関数の、その仮引数に当たる引数の中だけである (ADR-325)。
+
+型検査 (FEAT-0315、`Types.cirka`・`Typecheck.cirka`) で決めた規則:
+
+- **検査の順。** すべてのモジュールの型と構築子を先に集め、次にすべての関数・`prim`・`extern "cirka"` の型を作り、最後に本体を
+  依存の順に検査する (ライブラリの本体も検査する)。本体は署名の型に対して双方向に検査し、局所の型は単一化で推論する。
+  大域の名前を使うたびに `[implicit a : Type]` を新しいメタ変数で置き換える。
+- **型の注釈。** `()` は `Unit` と同じ型。組は 2 個と 3 個だけ。型の構築子の引数の数は宣言と同じでなければならない (`List` だけは誤り)。
+  型変数を引数に適用できない (高階の種はない)。`Cap` の引数は `Capability` の構築子 1 つ。`prim T : Type -> Type` の形の `prim` は型の宣言である。
+- **トップレベルの定義の終わり** (ADR-323)。本体を検査し終えた後で、(1) 比較の演算子を使う所ごとに引数の型が `Int`・`Char`・`String` の
+  どれかでなければならない (型変数・メタ変数・ほかの型は「cannot compare values of type …」)。(2) 解けないメタ変数が残れば誤り
+  (既定の型は入れない。Stage 0 の E1210 と同じ範囲)。位置はそのメタ変数を作った所 (大域の名前の使用・注釈のないラムダの束縛子・
+  リストのリテラル・`do` の文) で、作った順に最初のものを報告する。
+- **関数の適用。** `erased` の仮引数を持つ大域の関数は、最後の `erased` の仮引数までの引数を必ず直接与える (関数の値として渡せない。
+  Stage 0 より厳しい)。だから降ろす段は、適用の頭の名前だけを見て消す引数を決められる (ADR-325)。
+- **`do`。** 型は `IO r` でなければならない (「a `do` block must have an `IO` type」)。途中の文 `e` と `x <- e` の `e` は `IO a`、
+  最後の文は式で `IO r`。
+- **パターン。** 構築子のパターンの引数の数は構築子のフィールドの数と同じ。1 つのパターンで同じ変数を 2 回束縛できない。
+  網羅性は FEAT-0316 が調べる。
+- **診断。** 型の食い違いは `path:line:col: error: type mismatch` と ``  note: expected `T`, found `U` `` の 2 行 (`if` の条件は
+  「the condition of `if` must be a `Bool`」)。メタ変数は `?a`・`?b`… と、その診断の中で現れた順に名前を付ける (§8.1)。
 
 ### 1.4 比較の演算子
 
@@ -222,7 +243,7 @@ edition = "0.1.0"
 | `parser.cirka` | `Ast.cirka`・`Parser.cirka` | AST・構文解析 (最初の誤りで止まる)・AST の出力 | 150 + 1100 | 0314 |
 | — | `Map.cirka` | 文字列をキーにする平衡木 (AVL) と単体テスト | 150 (作った: 約 255) | 0314 |
 | `resolve.cirka` | `Resolve.cirka` | モジュールの読み込み・名前解決・演算子の結合・Prelude の名前との重なりの検査 | 750 (作った: 約 1,280 (テスト約 70 を含む)) | 0314 |
-| `typecheck.cirka` | `Types.cirka`・`Typecheck.cirka` | 型の項と単一化・型検査 | 350 + 1000 | 0315 |
+| `typecheck.cirka` | `Types.cirka`・`Typecheck.cirka` | 型の項と単一化・型検査 | 350 + 1000 (作った: 約 340 (テスト約 70 を含む) + 約 1,260) | 0315 |
 | `lower.cirka` | `ToMir.cirka` | 型付きの木から MIR へ (パターンの照合の翻訳と網羅の検査・クロージャ変換) | 900 | 0316 |
 | (同) | `Mir.cirka`・`Perceus.cirka`・`MirCheck.cirka` | MIR とその出力・dup/drop・検証器 | 300 + 450 + 250 | 0316 |
 | `codegen.cirka` | `Codegen.cirka`・`Link.cirka` | LLVM IR のテキスト・clang の呼び出し | 1100 + 100 | 0317 |
@@ -302,6 +323,11 @@ CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
   (覆われない場合は誤り、§1.3)、ラムダを持ち上げてクロージャにし、`do` を世界のトークンを渡す直線のコードにする。
 - **MIR**: 06-ir.md §2 の MIR の部分集合 (`let`・`alloc`・`proj`・`call`・`apply`・`mkclosure`・`prim`・`extern`・`dup`/`drop`・
   `switch`・`jump`・`ret`・`tailcall`・`panic`)。サンク (`mkthunk`・`force`)・再利用・例外は使わない。
+- **型検査が降ろす段に渡すもの** (ADR-324、`Typecheck.Checked`)。型付きの木は作らず、名前解決した木 (`Resolved` のリスト) をそのまま渡し、
+  次の表を添える。値の表現が一様 (§4.1) なので、降ろす段が型を要るのは比較の演算子だけである。
+  - 比較の演算子を使う所ごとの型 (`Int`・`Char`・`String`)。キーは `モジュール:行:列` (演算子の名前の位置。`comparisonAt`)。
+  - 構築子ごとのデータ型・タグ (宣言の順の番号、0 から)・フィールドの数。キーは修飾した名前 (`Prelude.Just`。`constructorOf`)。
+  - `erased` の仮引数を持つ関数ごとの、仮引数が消えるかどうかの列 (`erasedParams`)。適用の頭がその関数なら、その位置の引数を捨てる。
 - `emit-mir` は MIR を **06-ir.md §2.1 のテキストの形式** で出す。Perceus の前 (`dup`/`drop` なし) と後 (`--perceus`) を選べる。
 
 Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキストをそのまま読める。テストではこれを **独立した判定役** に使う:
@@ -359,7 +385,7 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 ## 9. コマンド (ADR-295)
 
 ```
-cirkas check    [--lib DIR] FILE|DIR
+cirkas check    [--types] --lib DIR FILE|DIR...    (型検査。--types は型の出力)
 cirkas build    [--lib DIR] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
 cirkas run      [--lib DIR] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
 cirkas emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR
@@ -375,6 +401,9 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
 - トークンの出力は 1 行に 1 つ: `line:col 種類 値`。種類は `lower` `upper` `op` (修飾は `A.B.x` の形で値に含める)・`int` (10 進)・
   `float` (書かれた数字、`_` を除く)・`char` (符号点の 10 進)・`str` (`"` で囲み、`\"` `\\` `\n` `\t` `\r` と制御文字を `\xHH` に逃がす)・
   `hole`・`kw`・`sym`、最後に `eof`。
+- `check` は `resolve` と同じく入力ごとに独立に検査し、誤りだけを報告する。`--types` を付けると、ライブラリを除くモジュールごとに
+  `module M` の行、関数ごとに `名前 : 型` の行 (多相なら `[a, b] 型`、演算子は `(+)`)、その下にその関数の局所の `let` ごとに
+  `  let x : 型` の行 (現れた順) を出す (ADR-326)。`do` の `x <- e` とラムダの束縛子は出さない。
 - `run` は `--build-dir` (既定は今のディレクトリ) に実行ファイル `<名前>` と `<名前>.ll` を作って動かし、その終了コードで終わる。
 
 ## 10. テストとブートストラップ (ADR-299)

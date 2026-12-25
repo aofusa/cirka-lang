@@ -14,8 +14,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## 作業内容
 
-- [ ] `typecheck.cirka`: 型の推論と検査・位置付きの診断
-- [ ] 17-selfhost.md の型の節と ADR
+- [x] `typecheck.cirka`: 型の推論と検査・位置付きの診断 (`Types.cirka`・`Typecheck.cirka`、`cirkas check [--types]`)
+- [x] 17-selfhost.md の型の節と ADR (§1.3・§5・§9、ADR-323〜ADR-326)
 
 ## 受け入れ条件
 
@@ -25,5 +25,17 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
+
+- 2026-12-25 (Phase 3A-2a): 型検査を作った。CI での確認はまだ (この単位では何もビルドしていない)。
+  - `selfhost/src/Types.cirka` (約 340 行、単体テスト約 70 行): 型の項 `Ty`・メタ変数・出現検査つきの単一化 (解は `Map` に持つ)・型の表示 (メタ変数は現れた順に `?a`, `?b`, …)。
+    型の型の名前は `Type` (組込みの名前) と重ならないように `Ty` にした。
+  - `selfhost/src/Typecheck.cirka` (約 1,260 行): 型と構築子の宣言 → 署名 → 本体の 3 段。本体は署名に対して双方向に検査し、局所は単一化で推論する。
+    定義の終わりに比較の型を決め、解けないメタ変数を誤りにする (ADR-323)。`erased` の規則は ADR-325。降ろす段に渡す表は ADR-324 (`Checked`)。
+  - `Resolve.Resolved` にモジュールのパスを足した (型の誤りの位置に要る)。
+  - コマンド: `cirkas check [--types] --lib DIR FILE|DIR...` (ADR-326)。`usage_not_built` は `emit-mir` で確かめるようにした。
+  - テスト: `check_basic` (`--types` の出力)、誤りの `check_err_{mismatch,occurs,compare,erased,arity,cond,do,undecided}`、`check_lib` (`Std.Process` を含むライブラリ全体)、
+    `check_self` (`src/Main.cirka` から全モジュールに届く。valgrind なし)、`check_no_file`。期待する出力はすべて手で書いた。
+  - ライブラリの直しは要らなかった (読んだ範囲で、比較はすべて `Int`・`Char`・`String`、`erased` は `Cap` の引数だけ)。自己検査が CI で落ちたら直す。
+- 残り: CI での確認 (自己検査・出力の一致・`cirka fmt --check` と `cirka lint`)。網羅性の検査は FEAT-0316。
 
 
