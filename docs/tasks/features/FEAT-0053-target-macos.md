@@ -119,3 +119,19 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - `rust-toolchain.toml` の `targets` はホストの x86_64-unknown-linux-gnu だけにした (ADR-262)。rustup は tree の中で cargo を
   動かすたびに書かれたターゲットを入れるので、`cargo fmt` だけで 3 つの標準ライブラリ (約 410 MB) を落としていた。ほかのトリプル向けの
   コンパイルは自分で `rustup target add` する: Docker の像、`scripts/ci.sh runtime-targets`、`scripts/build-runtime.sh --target`。
+- errno (ADR-273、BUG-0170・0171): 写しをすべての値の置換にした。前の逆写しは 0 を 67 にしたので、成功の後の errno が 1067 になり、
+  std_stdin と、errno 0 で終わりや空を示す net_tcp (止まる)・net_recv_empty (空のデータグラムが誤り) が落ちたと考える。テストの
+  コールバックの表明は `crate::guard` で記録し、テストの終わりに落とす (バイナリを止めない)。
+- Apple の clang (ADR-274、BUG-0172): `-Xclang -fno-split-cold-code` を Apple の clang だけに付ける。macOS のトリプルは
+  `arm64-apple-macosx11.0.0`・`x86_64-apple-macosx11.0.0` (`Target::llvm_triple`、展開先 macOS 11.0)。
+- kqueue の写し (ADR-275、BUG-0180): 記述子の種類で epoll と同じものを出す。通常のファイルは `EPERM`。レビューの C・D・F と
+  待ちの 8 KiB の初期化をなくすこと、シグナルの登録を 1 回の `kevent` にまとめることも直した。kqueue の寿命 (受け箱の最後の参照で閉じる) は
+  Linux の eventfd と同じなので変えていない。
+- シグナル (ADR-273、BUG-0181): `sigpending` で決めず、報告された `s` を `{s}` の `sigwait` で取る (xnu の kern_sig.c で `__sigwait` が
+  すべてのスレッドの保留を取ることを確かめた)。開始時の保留は `EVFILT_USER` で報告する (E)。限界は 05 §12 (G を含む)。
+- libm_link と run 1 のランタイムのテスト 3 つ (BUG-0182): libm_link の期待の出力は bless が要る。
+- Mac で見るテスト: `evloop::tests::{a_watch_runs_once_per_readiness, a_pipe_without_readers_fails_its_writer,
+  a_socket_shut_down_for_writing_stays_writable, a_socket_whose_peer_ended_is_readable, a_regular_file_cannot_be_watched,
+  dev_null_is_refused_or_ready_at_once}`、`os::tests::{a_signal_sent_to_the_process_reaches_a_waiting_thread,
+  a_signal_pending_at_the_start_is_read_once, a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
+  `tls::tests::errno_reads_back_what_was_set`、実行テストの v002/std_stdin・v002/vec・v005/net_tcp・v007/net_recv_empty・v006/libm_link。

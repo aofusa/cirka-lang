@@ -767,7 +767,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
 
-## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262・ADR-268〜270)
+## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262・ADR-268〜270・ADR-273〜275)
 
 ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
 
@@ -786,13 +786,15 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   ソケットのアドレスの `sa_len`、`addrinfo` の `ai_canonname` が `ai_addr` の前、`pthread_mutex_t` (64)・`pthread_cond_t` (48、
   初期値に署名がある)・`pthread_attr_t` (64)、ポインタの `posix_spawn*_t`、64 ビットの inode の `stat`・`dirent`
   (x86-64 では `stat$INODE64` などの記号)、`MSG_NOSIGNAL` の代わりにソケットの `SO_NOSIGPIPE`。`sigtimedwait` はないので、
-  集合のシグナルを `EVFILT_SIGNAL` で見る kqueue を作ってから、`sigpending` に出たものを `sigwait` で取り、なければ残りの時間だけ kqueue で待つ
-  (ADR-269。時間 0 も同じ。同じシグナルを待つ別のスレッドが間に取ったときだけ、次のシグナルまで待ちうる)。`communicate` は入力のパイプに
+  集合のシグナルを `EVFILT_SIGNAL` で見る kqueue を作り、呼んだスレッドに保留のもの (`raise`・`pthread_kill`) があれば `sigwait` で取り、
+  なければ残りの時間だけ kqueue で待って、報告されたシグナルを下の「シグナル」の規則で取る (ADR-269・ADR-273。時間 0 も同じ)。`communicate` は入力のパイプに
   `F_SETNOSIGPIPE` を付ける。子プロセスは `POSIX_SPAWN_CLOEXEC_DEFAULT` で起こし、渡す記述子だけを名指す (`pipe` などの後の `fcntl` までに
   別のスレッドが起こした子へ記述子が漏れないように。ADR-268)。`cirka_fd_limit_raise` は `OPEN_MAX` (10240) まで。Windows (FEAT-0054) は `sys/windows.rs` を足す。
 - errno の番号 (ADR-259): ランタイムとプログラムが見る errno は、どの OS でも Linux の番号にする。`tls::errno()`・`set_errno` と、
   errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
-  11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。`errno_text.rs` (Linux の文) とライブラリの
+  11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。写しはすべての値の置換 (`sys/darwin_errno.rs`、ADR-273) で、
+  `set_errno(v)` の後の `errno()` はどの値でも `v` になる (OS にない値や 9999 のような番兵も)。一対一にするため、Linux の 95 は macOS の
+  `EOPNOTSUPP` (102)、61 は `ENODATA` (96) に当て、`ENOTSUP` (45)・`ENOATTR` (93) は `1045`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
   errno の定数はそのまま使える。生成コードが `cirka_errno` を `TLS_ERRNO_AT` から直接読むのは Linux だけで、ほかの OS では呼ぶ (ADR-268)。
   だからプログラムが `cirka_errno` で見る errno は、C の関数 (FFI) を呼んだ後でもどの OS でも Linux の番号になる。OS の番号のままなのは、
   C のコードが自分で読む `errno` だけ。
@@ -812,18 +814,32 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   記述子にないフィルタ (kqueue の `EVFILT_WRITE`、パイプの逆の端) はそれだけ失敗する: 待つ向きなら待ちを errno で失敗させ、
   そうでなければその向きを準備済みとして扱う (後でその向きを待つと問い直して失敗する)。起こしは同じ kqueue の `EVFILT_USER`
   (`EV_CLEAR`、`NOTE_TRIGGER` で起こす) で、kqueue は受け箱が持ち、最後の参照で閉じる (リモートが残っていても起こせる)。
-  イベントの写し (`poller::kevent_bits`): `EVFILT_READ` は `IN`、`EV_EOF` 付きなら相手がストリームを終えた `RDHUP`、`EV_OOBAND` は `PRI`。
-  `EVFILT_WRITE` は `OUT`、`EV_EOF` 付きならもう書けない `HUP` (相手が閉じた・リセット・パイプの読み手が閉じた: epoll が `EPOLLHUP` か
-  `EPOLLERR` を出す場面)。`EV_EOF` の `fflags` (ソケットの `so_error`) が 0 でなければ `ERR`、`EV_ERROR` (`data` が errno) も `ERR`。
-  `dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、`RDHUP`・`PRI` は `sticky` だけ) はそのまま。
-  違い: パイプの書き手が閉じたとき、Linux は読む端に `EPOLLHUP` (`EV_ERROR` 付き) を出すが、macOS は `RDHUP` (読めるだけ) になる。
-  読みは 0 を返すので終わりは同じに分かる。kqueue は記述子を閉じるとそのフィルタを消す (epoll と同じ)。番号の再利用は
+  イベントの写し (`poller::kevent_bits`、ADR-275): macOS は同じ場面で Linux の epoll が出すものを出す。kqueue は終わりをどの記述子でも
+  `EV_EOF` で出すので、登録のときに `fstat` で記述子の種類 (`poller::Kind`) を調べて `Slot::kind` に持ち、それで写す。
+  `EVFILT_READ` は `IN`、`EVFILT_WRITE` は `OUT`、読みの `EV_OOBAND` は `PRI`、`EV_ERROR` (`data` が errno) は `ERR`。
+  パイプ・FIFO・端末 (`S_IFIFO`・`S_IFCHR`、`pipe_poll`): 書き手がいなくなった読む端は `HUP` (読める)、読み手がいなくなった書く端は `ERR`。
+  ソケット (`S_IFSOCK`、`tcp_poll`): 相手の FIN は `RDHUP` (読める)、自分の `shutdown(SHUT_WR)` は何も変えない (epoll は `OUT` を出し続ける)、
+  両方の向きが終わったら `HUP` (フィルタは自分の向きしか出さないので、見た終わりを `kind` に覚える。書きのフィルタを先に登録するのは、
+  登録の時点で両方が終わっていれば書きの終わりが先に報告されるようにするため)、`EV_EOF` の `fflags` (`so_error`: リセット・接続の拒否) は `ERR`。
+  通常のファイルとディレクトリは epoll と同じく `EPERM` で断る。`/dev/null` は Linux では `EPERM`、macOS では Mac の結果で決める (テスト
+  `dev_null_is_refused_or_ready_at_once`)。`dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、
+  `RDHUP`・`PRI` は `sticky` だけ) はそのまま。起こしの `NOTE_TRIGGER` は受け箱の `data` を載せる (`EV_ADD` なしの変更も `udata` を書くため)。kqueue は記述子を閉じるとそのフィルタを消す (epoll と同じ)。番号の再利用は
   登録の番号 (`Slot::ident`) が見分ける (前のまま)。
 - シグナル (ADR-269): `cirka_os_signalfd` は集合のシグナルを `EVFILT_SIGNAL` で報告する kqueue を返す (`sys::signalfd`)。シグナルは
   Linux と同じくブロックしたままで、動作 (disposition) は変えない。だから子は既定のマスクと動作で始まる (`POSIX_SPAWN_SETSIGMASK`)。
   `EVFILT_SIGNAL` はブロックされたシグナルの送信も記録する。読み (`sys::signalfd_read`) は報告を 1 つ待たずに取り (なければ EAGAIN)、
-  `sigpending` に出ていればその保留を `sigwait` で取る (Linux の読みが保留を取るのと同じ。外さないとブロックを外したときに動く)。
-  作る前から保留のシグナルは、自分のプロセスへ送り直して報告させる。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
+  その保留を取る (Linux の読みが保留を取るのと同じ。外さないとブロックを外したときに動く)。XNU は保留のシグナルをスレッドごとに持ち、
+  `sigpending` は呼んだスレッドのものしか見せない (BUG-0181) ので、`sigpending` では決めない。XNU の `sigwait` はプロセスのどのスレッドの
+  保留も取る (bsd/kern/kern_sig.c の `__sigwait` が `p_uthlist` をたどる) ので、報告されたシグナル `s` は `{s}` の `sigwait` で取る
+  (ADR-273)。ただし送られたときに XNU が捨てたもの (`SIG_IGN`、既定で無視する SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO の `SIG_DFL`)
+  は保留にないので取らない (`EVFILT_SIGNAL` は捨てたものも報告する)。作る前から呼んだスレッドに保留のシグナルは、一度だけの `EVFILT_USER`
+  の事象で報告させる (送り直すと別のスレッドに 2 つ目が保留になりうる)。その事象と後の送信の報告が同じ 1 つの保留に重なったときは、
+  読みがもう一方の報告を消す。
+  限界 (Linux と違うところ): (1) 同じシグナルを別のスレッドの `sigwait` が間に取ると、報告を読んだ `sigwait` は次の送信まで待つ。
+  (2) 送ったときに無視していて、読むまでに無視をやめたシグナルは保留にないので、読みの `sigwait` は次の送信まで待つ。
+  (3) 待ちや記述子を始める前にプロセスへ送られ、別のスレッドに保留のシグナルは見えない (呼んだスレッドのものだけを見る)。
+  どれも XNU の `sigpending` が呼んだスレッドのものしか見せず、待たずに保留を確かめる方法がないため。専用のシグナルのスレッドで
+  (3) は消せるが、プロセスへのシグナルは XNU がブロックしていない最初のスレッドへ配るので、すべてのスレッドが同じマスクを持つことが要る。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
   違い: kqueue はプロセスへ送られたシグナルだけを報告する (スレッドへの `raise`・`pthread_kill` は報告しない)。子の待ちは `waitpid` のまま
   (`cirka_os_wait`。kqueue は要らない)。
 - macOS のソケット: `MSG_NOSIGNAL` がないので、ランタイムが作るソケットに `SO_NOSIGPIPE` を付け、`cirka_fd_handle` もソケットに付ける

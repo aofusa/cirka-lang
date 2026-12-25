@@ -220,6 +220,9 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   (`target::host_target`、表の OS と CPU が `cfg!` と合うもの) を使う。リンクできるのはそのターゲットだけで、ほかへのリンク (クロスリンク) は
   誤りのまま。macOS のリンク行は `clang -O<n> --target=<t> -Wno-override-module out.ll -lm <libcirka_rt.a> <リンクの引数> -lm -lpthread
   -Wl,-dead_strip -o <exe>` (ld64 の `-dead_strip` が GNU ld の `--gc-sections` にあたる。`-lm`・`-lpthread` は libSystem)。Linux の行は変えない。
+  macOS の `<t>` とモジュールの `target triple` は `Target::llvm_triple` (`arm64-apple-macosx11.0.0`・`x86_64-apple-macosx11.0.0`: 展開先 macOS 11.0
+  を含む clang の計算するトリプル) で、clang がモジュールのトリプルを上書きしない。C コンパイラが Apple の clang なら
+  `-Xclang -fno-split-cold-code` を足す (Apple の clang だけが既定で行う hot/cold の分割が `musttail` を壊すため。ADR-274、BUG-0172)。
   `default_target` (x86_64-unknown-linux-gnu) は IR の基準の文 (データレイアウトの行を出さない) とライブラリの対象のままで、ホストによらない。
 - Linux 以外では、モジュールがランタイムのスレッドのブロックと `cirka_tls_addr` を定義する (ADR-260、05-runtime.md §9.2)。
   モジュール自身の `@cirka.xargs` もターゲットの既定の TLS のモデルにする。
