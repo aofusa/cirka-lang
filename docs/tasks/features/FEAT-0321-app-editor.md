@@ -28,7 +28,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 - 設計は [18-apps.md](../../design/18-apps.md) §4 と ADR-304〜306。モジュールは `Gap`・`Model`・`Undo`・`Motion`・`Keys`・`Screen`・`Term`・`Main` (`apps/editor/src/`)。
 - バッファは線形な `Gap` (`Unique (UArray Int)` のギャップバッファ)。純粋な `Keys.step` が `Gap` と非線形の状態 `Ed` を受け取って返し、ファイルへの書き込みは `Ed` の要求 (`ReqWrite`) として `Main` のループが行う。取り消しは変更ごとの逆の操作の群の積み。
-- ヘッドレスは標準入力が端末でないとき (または `--headless`) に入り、キーは標準入力のバイト (Esc `0x1b`、Enter `0x0d`/`0x0a`、Backspace `0x7f`/`0x08`)。`--size=列x行`・`--dump-screen` で最後の画面を平文で出す。ケースは 87 (`tests/cases/`)。
+- ヘッドレスは標準入力が端末でないとき (または `--headless`) に入り、キーは標準入力のバイト (Esc `0x1b`、Enter `0x0d`/`0x0a`、Backspace `0x7f`/`0x08`)。`--size=列x行`・`--dump-screen` で最後の画面を平文で出す。ケースは 105 (`tests/cases/`)。
 - **ビルドは未確認**: この単位は手元でビルドもテストもしていない (GitHub CI が初回)。受け入れ条件の 3 つ (CI のケースとリーク 0・`cirka fmt --check`/`lint`・`scripts/ci.sh`) は CI の結果で確かめる。`cirka fmt --check` は書式の細部 (長い行の折り返しなど) で落ちる見込みなので、bless のパッチで直す。
 - 期待の出力 (`.stdout`・`.files/`) はすべて、`Keys`・`Motion`・`Screen` の規則を写した Python のモデルで作った手書きで、実行結果からは作っていない。CI で食い違えば、まず実装とモデルのどちらが誤りかを見てから bless する。
 - 限界は 18-apps.md §4.7 (バイト単位・矢印キーなし・やり直しなし・Linux の端末だけ ほか)。
+- 修正の 1 回目 (独立したレビュー): 矢印・Delete・PgUp を読み飛ばす、行を先に消す、数と `p` の上限とループ化、`Gddu` のカーソル、`2d3d`・`:x`・`w!`・標準出力が端末でないとき・長いキー列のケース。
