@@ -38,9 +38,35 @@ Core から MIR への変換が、式の大きさにほぼ比例する時間と�
 
 ## 修正
 
-- [ ] 回帰テストを追加 (深い `case` の鎖と、要素が関数のリストのリテラルの仕事を数えるテスト。BUG-0129 の `lower_program_counted` を使う)
-- [ ] 修正
+- [x] 回帰テストを追加 (深い `case` の鎖と、要素が関数のリストのリテラルの仕事を数えるテスト。BUG-0129 の `lower_program_counted` を使う)
+- [x] 修正
 
 ## メモ
 
 - BUG-0129 で `Lowerer::work` に `case`・`join_case`・`catch` の `Env` の写しを数えるようにした。
+- 修正 (各場所が今どうするか):
+  - `Env` は `HashMap` の型の別名から構造体になった。`scope` で取り消しの記録 (undo log) を始め、その間の `insert` と
+    書き換え (`update`。`whnf` が `force` した変数と、`letrec` の `Known` の `fvs`) を、キーと前の値の組で記録する。
+    `restore` が記録を逆順に戻す。`scope` は入れ子にでき、記録の 1 件は内側の `restore` が 1 回だけ戻す。
+  - `Lowerer::case` (切り替えのある選択肢ごと)・`join_case` (枝の全体)・`catch` (ハンドラ) は、写しの代わりに
+    `scope` と `restore` で挟む。挟む呼び出し (`emit_alt`・`join_into`・`lazy`) は途中で抜ける道がないので、
+    `restore` はいつも通る。戻した件数を `Lowerer::work` に数える。切り替えのない `case` は、前と同じく外へ漏らす。
+  - 合流のブロックに前任があるかは、`Fb` が持つブロックごとの入る枝の数で答える。`Fb::term` が終端命令を
+    置くたびに、古い終端命令の行き先を引き、新しいものの行き先を足す。`Function::predecessors` と同じ答えになる。
+  - `Env` は `Known` のキーの集合 (`BTreeSet`) も持ち、`map` を変える 3 つの道 (`insert`・`update`・`restore`) で
+    保つ。`lifted_env` はこの集合だけを歩く。写した先は `HashMap` なので、歩く順序は出力に届かない (前も届いていない)。
+  - `ww::RetWalk::ret` は、選択肢ごとに集合を写す代わりに、足した変数を選択肢の後で取り除く (`CallWalk` と同じ)。
+    仕事を数え、`whnf_results_counted` が `Lowerer::work` に足す。
+- テスト (`crates/cirka-mir/src/tests.rs` の末尾):
+  - `case_chains_lower_in_linear_work`: 値の位置の `case` の鎖・`join_case` の鎖・`catch` の鎖を 1,000 段と
+    2,000 段で比べ、仕事が 2.2 倍以下。修正の前は約 4 倍 (段 k で約 k 要素を写した)。
+  - `function_list_literals_lower_in_linear_work`: 要素が `\x -> x` のリストのリテラル (2,000 と 4,000 要素)。
+    正格の形は修正の前に約 4 倍。遅延の形は前から線形で、見張りとして置く。
+  - `tuple_returning_case_chains_take_linear_work`: unboxed のタプルを返す `case` の鎖。変換の全体と
+    `whnf_results_counted` だけの両方を比べる。
+  - `value_case_chain_has_a_join_per_level`: 40 段の鎖で、ブロックの数 (3n + 1)・合流のブロックの数・その引数と前任。
+  - `forced_variables_stay_in_their_alternative`: 選択肢の中で `force` した変数は、その選択肢の中では評価済みで、
+    合流の後では評価済みでない (`force` が 2 回)。
+- テストが出す仕事の数: (CI の実行で記入する)
+- IR は変わらない: CI の IR の関門で、すべての実行テストの IR のハッシュが基準と一致すること (CI と関門の実行の ID は
+  統合のときに記入する)。
