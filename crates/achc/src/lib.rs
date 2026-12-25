@@ -283,6 +283,9 @@ pub fn frontend(
         compile(sm, &main_file, &roots, opts, &name).map(|c| FrontendOutput {
             program: c.core,
             warnings: c.warnings,
+            // aCHC programs export no functions to C (`--emit-header` is
+            // refused by the driver).
+            header: None,
         }),
     )
 }

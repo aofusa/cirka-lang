@@ -489,6 +489,7 @@ mod tests {
                 .map(|program| FrontendOutput {
                     program,
                     warnings: Vec::new(),
+                    header: None,
                 })
                 .map_err(|d| vec![d]),
         )

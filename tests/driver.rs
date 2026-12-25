@@ -1252,6 +1252,153 @@ fn exports_pass_structs_and_unions_by_value() {
     }
 }
 
+/// The C header of the exports (`build --emit-header`, FEAT-0313,
+/// spec-v0.1.1.md §3, 08-ffi.md §10.3). `tests/driver/exports/header.cirka`
+/// is built as a `staticlib` with its header, which:
+/// - matches the golden file `header_api.h` (blessed with `CIRKA_BLESS=1`);
+/// - is the same, byte for byte, in a second build, and for
+///   `header_reordered.cirka`, the same program in another order;
+/// - compiles as C11 and as C++17 with every warning an error;
+/// - lets `header_host.c` call an export of each kind (scalars, a pointer,
+///   a struct and a union by value, a function pointer, `void`), linked
+///   with the library, with the leak check of the debug runtime on.
+#[test]
+fn emitted_header_compiles_and_links() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/exports");
+    let include = format!(
+        "-I{}",
+        repo_root().join("crates/cirka-runtime/include").display()
+    );
+    let work = cirka_testkit::work_dir("driver-exports-header", "debug");
+    // Builds `src` in its own directory; returns the header and the archive.
+    let build = |case: &str, src: &str| {
+        let out = work.join(case);
+        std::fs::create_dir_all(&out).unwrap();
+        let header = out.join("api.h");
+        let archive = out.join("libheader.a");
+        let _ = std::fs::remove_file(&header);
+        let mut cmd = Command::new(cirka);
+        cmd.current_dir(&out)
+            .arg("build")
+            .arg("--emit=staticlib")
+            .arg("--runtime=debug")
+            .arg(format!("--build-dir={}", out.join("build").display()))
+            .arg("--emit-header")
+            .arg(&header)
+            .arg("-o")
+            .arg(&archive)
+            .arg(dir.join(src));
+        let r = run_cmd(cmd, &format!("cirka build --emit-header ({case})"));
+        assert_eq!(r.stderr, "", "{case}");
+        let text = std::fs::read_to_string(&header)
+            .unwrap_or_else(|e| panic!("{case}: {}: {e}", header.display()));
+        (text, out, archive)
+    };
+    let (first, out, archive) = build("first", "header.cirka");
+    cirka_testkit::check_expect(&dir.join("header_api.h"), &first).unwrap();
+    let (second, _, _) = build("second", "header.cirka");
+    assert_eq!(first, second, "the header differs between two builds");
+    let (reordered, _, _) = build("reordered", "header_reordered.cirka");
+    assert_eq!(
+        first, reordered,
+        "the header depends on the order of the declarations"
+    );
+    // The header alone, as C and as C++.
+    let header = out.join("api.h");
+    for (lang, std) in [("c", "-std=c11"), ("c++", "-std=c++17")] {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(["-x", lang, std, "-Wall", "-Wextra", "-Werror", "-pedantic"])
+            .arg("-fsyntax-only")
+            .arg(&include)
+            .arg(&header);
+        run_cmd(cmd, &format!("compiling the header as {lang}"));
+    }
+    // A host that includes it.
+    let exe = out.join("host");
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args([
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pedantic",
+    ])
+    .arg(&include)
+    .arg(format!("-I{}", out.display()))
+    .arg(dir.join("header_host.c"))
+    .arg("-lm")
+    .arg(&archive)
+    .args(["-lm", "-lpthread", "-o"])
+    .arg(&exe);
+    run_cmd(cmd, "linking header_host.c");
+    let mut cmd = Command::new(&exe);
+    cmd.env_remove("CIRKA_STATS");
+    let r = run_cmd(cmd, "header_host");
+    assert_eq!(r.stdout, "ok\n");
+    assert_eq!(r.stderr, "");
+}
+
+/// `--emit-header` errors are diagnostics, never panics (FEAT-0313): a
+/// header that cannot be written (its directory does not exist), the
+/// option outside `build`, and a front end that exports nothing to C
+/// (aCHC, a Core file).
+#[test]
+fn emit_header_errors_are_diagnostics() {
+    cirka_testkit::init();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver");
+    let work = cirka_testkit::work_dir("driver-exports-header", "errors");
+    let run = |bin: &Path, args: &[&str], src: &Path| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&work)
+            .args(args)
+            .arg(format!("--build-dir={}", work.join("build").display()))
+            .arg(src);
+        let out = cirka_testkit::run_with_stdin(cmd, None).unwrap();
+        assert!(
+            !out.stderr.contains("panicked") && !out.stderr.contains("internal compiler error"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        out
+    };
+    let src = dir.join("exports/header.cirka");
+    let missing = work.join("no-such-dir").join("api.h");
+    let missing = missing.display().to_string();
+    let out = run(
+        cirka,
+        &["build", "--emit=staticlib", "--emit-header", &missing],
+        &src,
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains(&format!("cannot write the C header {missing}: ")),
+        "{}",
+        out.stderr
+    );
+    let out = run(cirka, &["check", "--emit-header", "api.h"], &src);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("option of `build`"), "{}", out.stderr);
+    let out = run(
+        achc,
+        &["build", "--emit=staticlib", "--emit-header", "api.h"],
+        &dir.join("library/Answer.hs"),
+    );
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("achc writes no C header"),
+        "{}",
+        out.stderr
+    );
+    assert!(!work.join("api.h").exists());
+}
+
 /// An executable runs exported functions on its own threads only (FEAT-0313,
 /// ADR-249): `tests/driver/exports/exe.cirka` calls C
 /// (`tests/driver/exports/exe_host.c`, linked with `-Wl,`), which calls the

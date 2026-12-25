@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod externs;
+mod header;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +39,14 @@ pub fn lower(p: &Program) -> Result<c::Program, Vec<Diagnostic>> {
 /// after `Core cleanups`, FEAT-0309, ADR-214) or lints it with [`lint`].
 pub fn lower_unlinted(p: &Program) -> Result<c::Program, Vec<Diagnostic>> {
     Lower::new(p).program()
+}
+
+/// The C header of the functions that `p` exports (`export "C" fn`), for a
+/// file named `file` (its include guard): `cirka build --emit-header`
+/// (spec-v0.1.1.md §3, 08-ffi.md §10.3, FEAT-0313). It depends on the
+/// declarations of the program, not on their order.
+pub fn c_header(p: &Program, file: &str) -> Result<String, Vec<Diagnostic>> {
+    Lower::new(p).header(file)
 }
 
 /// Core Lint of a lowered program; a failure is an internal error.

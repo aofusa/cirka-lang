@@ -117,6 +117,9 @@ pub struct Compiled {
     pub core: Program,
     /// Warnings (the program has no errors).
     pub warnings: Vec<Diagnostic>,
+    /// With `--emit-header`: the C header of the program's exports
+    /// (`cirkalang_lower::c_header`, FEAT-0313).
+    pub header: Option<String>,
 }
 
 fn resolve_options(opts: &Options, syntax: Syntax) -> cirkalang_resolve::Options {
@@ -502,6 +505,17 @@ fn compile_resolved(
     let core = timed(opts, "lower to Core", || {
         cirkalang_lower::lower_unlinted(&tt)
     })?;
+    // The C header of the exports (`--emit-header`), named by its file.
+    let header = match &opts.emit_header {
+        Some(path) => {
+            let file = path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or("exports.h");
+            Some(cirkalang_lower::c_header(&tt, file)?)
+        }
+        None => None,
+    };
     // The whole program, libraries included, is linted in debug builds;
     // every build lints what runs, after `Core cleanups` (ADR-214).
     if cirka_driver::pipeline::build_frontend_lints().whole_program {
@@ -509,7 +523,11 @@ fn compile_resolved(
             cirkalang_lower::lint(&core)
         })?;
     }
-    Ok(Compiled { core, warnings })
+    Ok(Compiled {
+        core,
+        warnings,
+        header,
+    })
 }
 
 /// What the driver's in-process cache of compiles needs of this front end
@@ -563,6 +581,7 @@ pub fn frontend(
     Some(compiled.map(|c| FrontendOutput {
         program: c.core,
         warnings: c.warnings,
+        header: c.header,
     }))
 }
 

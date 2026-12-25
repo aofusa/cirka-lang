@@ -24,6 +24,8 @@ const USAGE: &str =
        the commands)
   build --emit=obj|staticlib|cdylib makes a library for C (FILE.o, libFILE.a, libFILE.so) with the
        runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime
+  build --emit-header FILE.h also writes the C header of the functions the program exports
+       (`export \"C\" fn`: their structs, unions and prototypes), with any --emit
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
        not with build, check, -o, --emit=llvm|obj|staticlib|cdylib, -l, -L, -Wl, --runtime= or

@@ -1,0 +1,47 @@
+-- syntax: v2
+-- The C header of exported functions (FEAT-0313, spec-v0.1.1.md §3,
+-- tests/driver.rs): `cirka build --emit-header` writes it, and the C host
+-- `header_host.c` includes it and calls an export of each kind (scalars, a
+-- pointer, a struct and a union by value, a function pointer, `void`). A
+-- struct holds another by value and an array; `header_reordered.cirka` is
+-- the same program in another order and gives the same header.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Pt { x : CInt; y : CInt }
+  struct Seg { a : Pt; b : Pt; tag : CArray 4 CChar }
+  union Bits { i : CInt; f : CFloat }
+  fn callInt(FunPtr (CInt -> CInt), CInt) -> CInt = "dynamic";
+}
+
+export "C" fn mix(n : CInt, k : CSize, m : Int) -> Int { fromCInt n * fromCSize k + m }
+
+export "C" fn halve(x : Float) -> CDouble { MkCDouble (x / 2.0) }
+
+export "C" fn seg_len(s : Ptr Seg) -> IO CInt {
+  do {
+    v <- peek s;
+    pure (MkCInt (fromCInt (Pt.x (Seg.a v)) + fromCInt (Pt.y (Seg.a v)) + fromCInt (Pt.x (Seg.b v)) + fromCInt (Pt.y (Seg.b v))));
+  }
+}
+
+export "C" fn seg_swap(s : Seg) -> Seg { MkSeg (Seg.b s) (Seg.a s) (Seg.tag s) }
+
+export "C" fn pt_reset(p : Ptr Pt) -> IO () { poke p (MkPt (MkCInt 0) (MkCInt 0)) }
+
+export "C" fn bits_int(u : Bits) -> IO CInt { withValue u (\q => peek (Bits.i q)) }
+
+export "C" fn bits_echo(u : Bits) -> Bits { u }
+
+export "C" fn first_char(s : Ptr CChar) -> IO CInt {
+  do {
+    b <- peekByte s 0;
+    pure (MkCInt b);
+  }
+}
+
+export "C" fn apply_twice(f : FunPtr (CInt -> CInt), x : CInt) -> CInt { callInt f (callInt f x) }
+
+fn main() -> IO () { pure () }

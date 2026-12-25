@@ -145,7 +145,7 @@ impl Lower<'_> {
 
     /// The constructor and only run-time field of the data type `d`
     /// applied to `args`, if it has one constructor with one such field.
-    fn single_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<(GName, Val)> {
+    pub(crate) fn single_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<(GName, Val)> {
         let Global::Data { cons, nparams, .. } = self.p.get(d).clone() else {
             return None;
         };
@@ -216,7 +216,7 @@ impl Lower<'_> {
 
     /// The field types of a struct, or the member types of a union (from
     /// `U.m : Ptr U -> Ptr M`).
-    fn c_record_field_tys(&self, g: GName, r: &CRecord) -> Vec<Val> {
+    pub(crate) fn c_record_field_tys(&self, g: GName, r: &CRecord) -> Vec<Val> {
         if r.union {
             return r
                 .members
