@@ -1787,7 +1787,9 @@ pub unsafe fn readdir(dir: *mut c_void) -> *mut dirent {
             (&raw mut (*d).ent.d_name) as *mut u8,
             core::mem::size_of::<dirent>(),
         );
-        let k = util::utf16_to_utf8(&name[..n], &mut out[..out.len() - 1]);
+        // The last byte is kept for the NUL.
+        let cap = out.len() - 1;
+        let k = util::utf16_to_utf8(&name[..n], &mut out[..cap]);
         out[k] = 0;
         &raw mut (*d).ent
     }
