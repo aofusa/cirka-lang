@@ -778,7 +778,9 @@ static KEEP_INSTALLED: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 /// The no-op handler that stands in for `SIG_DFL` of a watched signal
 /// ignored by default: XNU discards such a signal when it is sent, even
 /// while it is blocked (`p_sigignore`), where Linux keeps a blocked one
-/// pending. It never runs: the watched signals stay blocked.
+/// pending. It runs on a thread that does not block the signal (one made
+/// before the watch, for one), and then does nothing; a wait it ends with
+/// EINTR is made again (round 2a-5).
 extern "C" fn keep_pending(_sig: c_int) {}
 
 /// Starts a watch of the signals of `set`, so that XNU keeps those ignored

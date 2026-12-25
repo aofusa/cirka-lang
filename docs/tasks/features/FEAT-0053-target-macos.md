@@ -170,3 +170,20 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read, a_read_takes_a_signal_pending_on_another_thread,
   signal_waits_go_on_while_a_handler_runs, signals_waited_for_and_read_from_a_descriptor,
   a_signal_sent_twice_is_read_once_and_again_after_the_read, a_signal_pending_at_the_start_then_sent_is_read_twice}`。
+
+### 第 6 段 (2026-12-25、P2C-2 の 2a-6 回目): macOS の clippy と追いのレビューの小と細
+
+- clippy: 使っていない `getpid` の宣言を消した (x86_64-apple-darwin の `-D warnings` が dead code で止まった)。ほかに macOS だけの
+  コードで使われない項目はない。
+- 小: fork した子のテストは、ランタイムの錠を持ったまま fork する (`fork_with_runtime_locks`)。順はシグナルの動作の錠 (`ACTIONS`、macOS)、
+  デバッグランタイムの一覧の錠 (`LOCK`、`debug-rt`)、ヒープの錠 (`HEAP_LOCK`)。どれもほかの錠の中では取らないので、決まった順で
+  止まらない。親と子がそれぞれ外す。前はテストの錠を取らないテストのスレッドがヒープの錠を持つ間に fork すると、子が `alarm` まで回った。
+  子が panic したら、その文を記述子 2 に直接書いて `_exit(1)` する (前はハーネスの捕まえた出力と一緒に失われた)。
+  `a_closed_standard_stream_is_not_inherited` と `a_signal_sent_to_the_process_reaches_a_waiting_thread` も同じ fork にした。
+- 小: Linux だけのテスト `a_signal_raised_after_the_start_is_read_on_linux` を戻した (開始の後に `raise` したスレッドへのシグナルを
+  記述子で読む。どのテストも fork した子で `kill` するようになって、これを試すものがなくなっていた)。
+- 小・細: 読みの取りが別のスレッドへの `raise`・`pthread_kill` の保留も消すこと、`SIG_IGN` でブロックされた SIGCONT が XNU で保留に
+  残ることを 05 §12 の限界に書いた。SIGCHLD のテストは読み手のスレッドが休まず読む間に 10 回 32 個の子を終わらせ、`true` と `false` の
+  状態をそれぞれの `waitpid` で見る。`keep_pending` の古い注釈 (「動かない」) を直した。
+- ランタイムの Linux の道は変えていない。変えた Linux のテスト: `children_watched_through_sigchld_are_all_waited_for` (書き直し)、
+  `a_closed_standard_stream_is_not_inherited` と `in_child` を使うテスト (fork の仕方)、`a_signal_raised_after_the_start_is_read_on_linux` (新規)。

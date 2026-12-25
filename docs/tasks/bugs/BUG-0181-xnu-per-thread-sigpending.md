@@ -31,6 +31,10 @@ XNU は保留のシグナルをスレッドごとに持ち、`sigpending` は呼
   テスト: `os::tests::{children_watched_through_sigchld_are_all_waited_for,
   a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read, a_read_takes_a_signal_pending_on_another_thread,
   signal_waits_go_on_while_a_handler_runs}`。
+- [x] round 2a-6 (ADR-276 は変えない、追いのレビューの小と細): 読みの取りが別のスレッドへの `raise`・`pthread_kill` の保留も消すこと、
+  もう `SIG_IGN` でブロックされた SIGCONT が XNU で保留に残ることを 05 §12 の限界 (4)・(5) に書いた (コードは変えない)。
+  SIGCHLD のテストは、読み手のスレッドが休まず読む間に多くの子を終わらせ、どの `waitpid` も自分の子の状態を得ることを見る
+  (取りの一瞬に終わる子を捕まえる見込みは高いが、その一瞬が安全なことの証明にはならない)。
 
 ## メモ
 

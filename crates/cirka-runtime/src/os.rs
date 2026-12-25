@@ -1217,47 +1217,70 @@ mod tests {
         }
     }
 
-    /// Children watched through `SIGCHLD` on a signal descriptor, whose
-    /// reports are read while the children end: every `waitpid` gets its
-    /// child's status. On macOS the read takes the signal with `SIG_DFL`
-    /// for a moment: `SIG_IGN` on `SIGCHLD` makes XNU reap a child that
-    /// ends meanwhile, and its wait failed with ECHILD (round 2a-5 of
-    /// FEAT-0053, ADR-276).
+    /// Children watched through `SIGCHLD` on a signal descriptor, which a
+    /// second thread reads without a pause while the children end: every
+    /// `waitpid` gets its own child's status (`true` 0, `false` 1). On
+    /// macOS each read that finds a report takes the signal, and for a
+    /// moment sets its action to `SIG_DFL`. The first form set `SIG_IGN`,
+    /// which makes XNU reap a child that ends in that moment, and its wait
+    /// failed with ECHILD (round 2a-5 of FEAT-0053, ADR-276). The test
+    /// makes many such moments meet many exits (rounds of children ended
+    /// at once, a reader that never sleeps), so it catches that mistake
+    /// with a good chance. It cannot prove the moment safe: the moment is
+    /// a few microseconds, and a run where no exit falls into it passes
+    /// either way. On Linux it checks that the descriptor leaves the waits
+    /// alone.
     #[test]
     fn children_watched_through_sigchld_are_all_waited_for() {
         let _g = crate::test_lock();
         in_child("sigchld", || {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
             let chld = 1i64 << (CHLD - 1);
             let fd = cirka_os_signalfd(chld);
             assert!(fd >= 0);
             let h = crate::net::cirka_fd_handle(fd);
-            for round in 0..20 {
-                let mut pids = [0i64; 8];
-                for p in &mut pids {
+            let addr = h as usize;
+            let stop = Arc::new(AtomicBool::new(false));
+            // The reader starts with SIGCHLD blocked, as this thread.
+            let reader = {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut reports = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        // SAFETY: the descriptor object outlives the thread.
+                        let got = unsafe { cirka_os_signalfd_read(addr as Obj) };
+                        assert!(got == CHLD || got == -i64::from(EAGAIN), "read {got}");
+                        if got == CHLD {
+                            reports += 1;
+                        }
+                    }
+                    reports
+                })
+            };
+            for round in 0..10 {
+                let mut pids = [0i64; 32];
+                for (i, p) in pids.iter_mut().enumerate() {
+                    let prog: &[u8] = if i % 2 == 0 { b"true" } else { b"false" };
                     // SAFETY: a string made here.
-                    *p = with_str(b"false", |a| unsafe { cirka_os_spawn(a, 0) });
+                    *p = with_str(prog, |a| unsafe { cirka_os_spawn(a, 0) });
                     assert!(*p > 0, "spawn {}", *p);
                 }
-                let mut left = pids.len();
-                while left > 0 {
-                    // SAFETY: a live descriptor object.
-                    let got = unsafe { cirka_os_signalfd_read(h) };
-                    assert!(got == CHLD || got == -i64::from(EAGAIN), "read {got}");
-                    for p in &mut pids {
-                        if *p == 0 {
-                            continue;
-                        }
-                        let r = cirka_os_wait(*p, 1);
-                        if r == 1 {
-                            continue;
-                        }
-                        assert_eq!(r, 0, "round {round}: the wait of {} gave {r}", *p);
-                        assert_eq!(cirka_os_result(0), 1, "the status of `false`");
-                        *p = 0;
-                        left -= 1;
-                    }
+                for (i, &p) in pids.iter().enumerate() {
+                    let r = cirka_os_wait(p, 0);
+                    assert_eq!(r, 0, "round {round}: the wait of child {i} gave {r}");
+                    assert_eq!(
+                        cirka_os_result(0),
+                        (i % 2) as i64,
+                        "round {round}: the status of child {i}"
+                    );
                 }
             }
+            stop.store(true, Ordering::Relaxed);
+            let reports = reader.join().expect("the reader");
+            // SAFETY: a live descriptor object, dropped here.
+            let last = unsafe { cirka_os_signalfd_read(h) };
+            assert!(reports > 0 || last == CHLD, "SIGCHLD reported");
             // SAFETY: a live descriptor object, dropped here.
             unsafe { cirka_drop(h) };
         });
