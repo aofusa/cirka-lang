@@ -1,0 +1,5 @@
+running 2 tests
+test Main "closed calls in a let, a match and an if" ... ok
+test Main "closed conditions" ... ok
+
+test result: ok. 2 passed; 0 failed; 0 filtered out
