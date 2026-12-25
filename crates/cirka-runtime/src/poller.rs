@@ -56,35 +56,87 @@ const _: () = {
     assert!(kq::EV_EOF == sys::EV_EOF);
 };
 
-/// The bits of a kqueue event (`filter`, `flags`, `fflags`) in the terms
-/// of epoll that `evloop::dispatch` reads (ADR-270):
+/// What a watched descriptor is, as far as its events need: kept with the
+/// watch (`evloop::Slot`), found once per registration ([`fd_kind`]). Only
+/// macOS uses it: kqueue reports an end of stream the same way for every
+/// kind of descriptor, where epoll reports what the kind's `poll` does.
+pub(crate) type Kind = u8;
+
+/// A socket (`S_IFSOCK`): `tcp_poll`'s events.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const KIND_SOCKET: Kind = 1;
+/// A pipe or FIFO (`S_IFIFO`) or a character device (`S_IFCHR`, a
+/// terminal): `pipe_poll`'s events.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const KIND_PIPE: Kind = 2;
+/// A regular file or directory, which epoll refuses (`EPERM`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const KIND_FILE: Kind = 3;
+/// Anything else (a kqueue): read as a socket.
+pub(crate) const KIND_OTHER: Kind = 0;
+/// A socket's end of the peer's stream was reported (`EV_EOF` on
+/// `EVFILT_READ`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SEEN_READ_EOF: Kind = 0x10;
+/// A socket's sending side was shut down (`EV_EOF` on `EVFILT_WRITE`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SEEN_WRITE_EOF: Kind = 0x20;
+
+/// The kind of a file mode (`st_mode`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mode_kind(mode: u32) -> Kind {
+    match mode & 0o170000 {
+        0o140000 => KIND_SOCKET,
+        0o010000 | 0o020000 => KIND_PIPE,
+        0o100000 | 0o040000 => KIND_FILE,
+        _ => KIND_OTHER,
+    }
+}
+
+/// The bits of a kqueue event (`filter`, `flags`, `fflags`) of a descriptor
+/// of kind `kind` in the terms of epoll that `evloop::dispatch` reads:
+/// what Linux's epoll reports in the same situation (ADR-270, ADR-275).
 ///
-/// - `EVFILT_READ` is [`IN`]; with `EV_EOF` the peer ended its stream
-///   ([`RDHUP`], as `EPOLLRDHUP`); `EV_OOBAND` is urgent data ([`PRI`]).
-/// - `EVFILT_WRITE` is [`OUT`]; with `EV_EOF` nothing more can be written
-///   (the peer is gone or reset the connection, a pipe's reader closed):
-///   [`HUP`], which epoll reports in these cases with or without
-///   `EPOLLERR`.
-/// - With `EV_EOF`, a non-zero `fflags` is the socket's pending error
-///   (`so_error`): [`ERR`], as `EPOLLERR`.
-/// - `EV_ERROR` (`data` holds the errno) is [`ERR`].
+/// - `EVFILT_READ` is [`IN`], `EVFILT_WRITE` [`OUT`]; `EV_OOBAND` on a read
+///   is urgent data ([`PRI`]); `EV_ERROR` (`data` holds the errno) is
+///   [`ERR`].
+/// - A pipe, FIFO or terminal (`pipe_poll`): the end of the input (the
+///   writers are gone) is [`HUP`] with readable; a write end whose readers
+///   are gone is [`ERR`].
+/// - A socket (`tcp_poll`): the peer's end of stream is [`RDHUP`] with
+///   readable; our own `shutdown(SHUT_WR)` changes nothing (epoll still
+///   reports [`OUT`]); both directions ended is [`HUP`] (remembered in
+///   `kind`, as each filter reports its own); a pending error (`fflags`
+///   with `EV_EOF`: a reset, a refused connection) is [`ERR`].
 /// - Any other filter (the wake-up's `EVFILT_USER`) is [`IN`]: only its
 ///   data matters.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn kevent_bits(filter: i16, flags: u16, fflags: u32) -> u32 {
+pub(crate) fn kevent_bits(filter: i16, flags: u16, fflags: u32, kind: &mut Kind) -> u32 {
     let write = filter == kq::EVFILT_WRITE;
     let mut e = if write { OUT } else { IN };
     if flags & kq::EV_ERROR != 0 {
         return e | ERR;
     }
-    if flags & kq::EV_EOF != 0 {
-        e |= if write { HUP } else { RDHUP };
-        if fflags != 0 {
-            e |= ERR;
-        }
-    }
     if filter == kq::EVFILT_READ && flags & kq::EV_OOBAND != 0 {
         e |= PRI;
+    }
+    if flags & kq::EV_EOF == 0 {
+        return e;
+    }
+    if *kind & 0x0f == KIND_PIPE {
+        return e | if write { ERR } else { HUP };
+    }
+    if write {
+        *kind |= SEEN_WRITE_EOF;
+    } else {
+        *kind |= SEEN_READ_EOF;
+        e |= RDHUP;
+    }
+    if *kind & (SEEN_READ_EOF | SEEN_WRITE_EOF) == SEEN_READ_EOF | SEEN_WRITE_EOF {
+        e |= HUP;
+    }
+    if fflags != 0 {
+        e |= ERR;
     }
     e
 }
@@ -96,7 +148,7 @@ pub(crate) use macos::*;
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::BATCH;
+    use super::{BATCH, Kind};
     use crate::{io, sys};
     use core::ffi::c_void;
 
@@ -215,7 +267,14 @@ mod linux {
     /// # Safety
     /// `p` from `poller_new`.
     #[inline(always)]
-    pub(crate) unsafe fn watch(p: i32, fd: i32, data: u64, registered: bool, _want: u8) -> i32 {
+    pub(crate) unsafe fn watch(
+        p: i32,
+        fd: i32,
+        data: u64,
+        registered: bool,
+        _want: u8,
+        _kind: Kind,
+    ) -> i32 {
         let mut ev = sys::epoll_event {
             events: WATCH_MASK,
             data,
@@ -252,6 +311,21 @@ mod linux {
         unsafe { sys::epoll_ctl(p, sys::EPOLL_CTL_DEL, fd, core::ptr::null_mut()) };
     }
 
+    /// Nothing: epoll's events need no kind.
+    ///
+    /// # Safety
+    /// None.
+    #[inline(always)]
+    pub(crate) unsafe fn fd_kind(_fd: i32) -> Kind {
+        super::KIND_OTHER
+    }
+
+    /// The events of `ev` in epoll's bits: its own.
+    #[inline(always)]
+    pub(crate) fn event_bits(ev: &Event, _kind: &mut Kind) -> u32 {
+        ev.events
+    }
+
     /// Waits at most `timeout` milliseconds (for ever if negative) for
     /// events of the set: their number, or `-1` with `errno`.
     ///
@@ -266,25 +340,58 @@ mod linux {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{BATCH, kevent_bits};
+    use super::{BATCH, KIND_FILE, Kind, kevent_bits, mode_kind};
     use crate::sys::kevent_t;
     use crate::{io, sys};
 
-    /// An event as the wait returns it, translated into epoll's bits.
+    /// An event as the wait returns it: the kevent's filter and flags,
+    /// translated into epoll's bits by [`event_bits`] with the watch's kind.
     #[derive(Clone, Copy)]
     pub(crate) struct Event {
-        pub events: u32,
+        pub filter: i16,
+        pub flags: u16,
+        pub fflags: u32,
         pub data: u64,
     }
 
     /// An empty event (the wait's buffer).
-    pub(crate) const NO_EVENT: Event = Event { events: 0, data: 0 };
+    pub(crate) const NO_EVENT: Event = Event {
+        filter: 0,
+        flags: 0,
+        fflags: 0,
+        data: 0,
+    };
+
+    /// The events of `ev` in epoll's bits, for a descriptor of kind `kind`
+    /// (which remembers a socket's ends: `kevent_bits`).
+    #[inline]
+    pub(crate) fn event_bits(ev: &Event, kind: &mut Kind) -> u32 {
+        kevent_bits(ev.filter, ev.flags, ev.fflags, kind)
+    }
+
+    /// The kind of `fd` (`fstat`): what its end of stream means.
+    ///
+    /// # Safety
+    /// A plain system call.
+    pub(crate) unsafe fn fd_kind(fd: i32) -> Kind {
+        // SAFETY: `st` is written by fstat.
+        unsafe {
+            let mut st: sys::stat_t = core::mem::zeroed();
+            if sys::fstat(fd, &mut st) < 0 {
+                return super::KIND_OTHER;
+            }
+            mode_kind(u32::from(st.st_mode))
+        }
+    }
 
     /// The message of a wait that failed.
     pub(crate) const WAIT_FAILED: &[u8] = b"kevent failed";
 
     /// The identifier of the wake-up's `EVFILT_USER` event.
     const WAKE_IDENT: usize = 0;
+
+    /// The data of the wake-up's events: `evloop`'s `INBOX_DATA`.
+    const WAKE_DATA: u64 = u64::MAX;
 
     /// A new set of descriptors to wait on (a kqueue). It is also the
     /// loop's wake-up (`waker_new`), which the inbox owns and closes.
@@ -323,6 +430,7 @@ mod macos {
     /// `p` from `poller_new`, `w` the same.
     pub(crate) unsafe fn poller_add_waker(p: i32, w: i32, data: u64) {
         debug_assert_eq!(p, w);
+        debug_assert_eq!(data, WAKE_DATA);
         let mut ch = [kevent_t::new(
             WAKE_IDENT,
             sys::EVFILT_USER,
@@ -351,7 +459,15 @@ mod macos {
     /// # Safety
     /// `w` from `waker_new`, still open.
     pub(crate) unsafe fn wake(w: i32) {
-        let ch = kevent_t::new(WAKE_IDENT, sys::EVFILT_USER, 0, sys::NOTE_TRIGGER, 0);
+        // The trigger carries the wake-up's data: a change without
+        // `EV_ADD` sets the event's `udata` too (review item C).
+        let ch = kevent_t::new(
+            WAKE_IDENT,
+            sys::EVFILT_USER,
+            0,
+            sys::NOTE_TRIGGER,
+            WAKE_DATA,
+        );
         // SAFETY: guaranteed by the caller; no event list: nothing waits.
         unsafe { sys::kevent(w, &ch, 1, core::ptr::null_mut(), 0, core::ptr::null()) };
     }
@@ -379,11 +495,29 @@ mod macos {
     ///
     /// # Safety
     /// `p` from `poller_new`.
-    pub(crate) unsafe fn watch(p: i32, fd: i32, data: u64, _registered: bool, want: u8) -> i32 {
+    pub(crate) unsafe fn watch(
+        p: i32,
+        fd: i32,
+        data: u64,
+        _registered: bool,
+        want: u8,
+        kind: Kind,
+    ) -> i32 {
+        if kind == KIND_FILE {
+            // epoll refuses regular files and directories (they are always
+            // ready); kqueue would watch them.
+            // SAFETY: this thread's errno.
+            unsafe { *sys::errno_location() = 1 }; // EPERM
+            return -1;
+        }
         let flags = sys::EV_ADD | sys::EV_CLEAR;
+        // The write filter first: the kqueue reports filters that are ready
+        // when added in this order, so that a socket whose sending side
+        // was shut down has that noted (`kind`) before the read filter
+        // reports the peer's end, which together are a hang-up.
         let mut ch = [
-            kevent_t::new(fd as usize, sys::EVFILT_READ, flags, 0, data),
             kevent_t::new(fd as usize, sys::EVFILT_WRITE, flags, 0, data),
+            kevent_t::new(fd as usize, sys::EVFILT_READ, flags, 0, data),
         ];
         let mut out = [kevent_t::EMPTY; 2];
         // SAFETY: guaranteed by the caller.
@@ -428,7 +562,8 @@ mod macos {
     /// # Safety
     /// `p` from `poller_new`.
     pub(crate) unsafe fn wait(p: i32, evs: &mut [Event; BATCH], timeout: i32) -> i32 {
-        let mut kevs = [kevent_t::EMPTY; BATCH];
+        // Not zeroed: the kernel writes the first `n` (8 KiB a turn).
+        let mut kevs = core::mem::MaybeUninit::<[kevent_t; BATCH]>::uninit();
         let ts = sys::timespec {
             tv_sec: i64::from(timeout.max(0) / 1000),
             tv_nsec: i64::from(timeout.max(0) % 1000) * 1_000_000,
@@ -440,14 +575,19 @@ mod macos {
                 p,
                 core::ptr::null(),
                 0,
-                kevs.as_mut_ptr(),
+                kevs.as_mut_ptr() as *mut kevent_t,
                 BATCH as i32,
                 limit,
             )
         };
-        for (e, k) in evs.iter_mut().zip(&kevs[..n.max(0) as usize]) {
+        let base = kevs.as_ptr() as *const kevent_t;
+        for (i, e) in evs.iter_mut().enumerate().take(n.max(0) as usize) {
+            // SAFETY: the kernel wrote the first `n` entries.
+            let k = unsafe { &*base.add(i) };
             *e = Event {
-                events: kevent_bits(k.filter, k.flags, k.fflags),
+                filter: k.filter,
+                flags: k.flags,
+                fflags: k.fflags,
                 data: k.udata,
             };
         }
@@ -459,28 +599,67 @@ mod macos {
 mod tests {
     use super::*;
 
-    /// The kqueue events in epoll's bits (ADR-270), checked on every OS.
+    fn bits(filter: i16, flags: u16, fflags: u32, kind: Kind) -> u32 {
+        let mut k = kind;
+        kevent_bits(filter, flags, fflags, &mut k)
+    }
+
+    /// The kqueue events in epoll's bits (ADR-270, ADR-275), checked on
+    /// every OS.
     #[test]
     fn kevent_bits_follow_epoll() {
         let (r, w) = (kq::EVFILT_READ, kq::EVFILT_WRITE);
-        assert_eq!(kevent_bits(r, 0, 0), IN);
-        assert_eq!(kevent_bits(w, 0, 0), OUT);
-        // The peer ended its stream: sticky, still readable.
-        assert_eq!(kevent_bits(r, kq::EV_EOF, 0), IN | RDHUP);
-        // With the socket's error (a reset): an error too.
-        assert_eq!(kevent_bits(r, kq::EV_EOF, 54), IN | RDHUP | ERR);
-        // Nothing more can be written: a hang-up, with the error if any
-        // (a refused connection).
-        assert_eq!(kevent_bits(w, kq::EV_EOF, 0), OUT | HUP);
-        assert_eq!(kevent_bits(w, kq::EV_EOF, 61), OUT | HUP | ERR);
-        // Urgent data.
-        assert_eq!(kevent_bits(r, kq::EV_OOBAND, 0), IN | PRI);
-        assert_eq!(kevent_bits(w, kq::EV_OOBAND, 0), OUT);
-        // A failed event.
-        assert_eq!(kevent_bits(r, kq::EV_ERROR, 0), IN | ERR);
-        assert_eq!(kevent_bits(w, kq::EV_ERROR | kq::EV_EOF, 0), OUT | ERR);
-        // The wake-up (EVFILT_USER, -10).
-        assert_eq!(kevent_bits(-10, 0, 0), IN);
+        for kind in [KIND_SOCKET, KIND_PIPE, KIND_OTHER] {
+            assert_eq!(bits(r, 0, 0, kind), IN);
+            assert_eq!(bits(w, 0, 0, kind), OUT);
+            // Urgent data.
+            assert_eq!(bits(r, kq::EV_OOBAND, 0, kind), IN | PRI);
+            assert_eq!(bits(w, kq::EV_OOBAND, 0, kind), OUT);
+            // A failed event.
+            assert_eq!(bits(r, kq::EV_ERROR, 0, kind), IN | ERR);
+            assert_eq!(bits(w, kq::EV_ERROR | kq::EV_EOF, 0, kind), OUT | ERR);
+            // The wake-up (EVFILT_USER, -10).
+            assert_eq!(bits(-10, 0, 0, kind), IN);
+        }
+        // pipe_poll: the writers are gone, a hang-up with readable; the
+        // readers are gone, an error.
+        assert_eq!(bits(r, kq::EV_EOF, 0, KIND_PIPE), IN | HUP);
+        assert_eq!(bits(w, kq::EV_EOF, 0, KIND_PIPE), OUT | ERR);
+        // tcp_poll: the peer ended its stream, still readable.
+        assert_eq!(bits(r, kq::EV_EOF, 0, KIND_SOCKET), IN | RDHUP);
+        // Our own shutdown(SHUT_WR): still writable, nothing else
+        // (review item F).
+        assert_eq!(bits(w, kq::EV_EOF, 0, KIND_SOCKET), OUT);
+        // With the socket's error (a reset, a refused connection).
+        assert_eq!(bits(r, kq::EV_EOF, 54, KIND_SOCKET), IN | RDHUP | ERR);
+        assert_eq!(bits(w, kq::EV_EOF, 61, KIND_SOCKET), OUT | ERR);
+    }
+
+    /// A socket hangs up when both directions ended, whichever filter
+    /// reports its end first; a new registration starts afresh.
+    #[test]
+    fn a_socket_hangs_up_when_both_directions_ended() {
+        let (r, w) = (kq::EVFILT_READ, kq::EVFILT_WRITE);
+        let mut k = KIND_SOCKET;
+        assert_eq!(kevent_bits(w, kq::EV_EOF, 0, &mut k), OUT);
+        assert_eq!(kevent_bits(r, kq::EV_EOF, 0, &mut k), IN | RDHUP | HUP);
+        assert_eq!(kevent_bits(w, kq::EV_EOF, 0, &mut k), OUT | HUP);
+        let mut k = KIND_SOCKET;
+        assert_eq!(kevent_bits(r, kq::EV_EOF, 0, &mut k), IN | RDHUP);
+        assert_eq!(kevent_bits(r, 0, 0, &mut k), IN, "no end in this event");
+        assert_eq!(kevent_bits(w, kq::EV_EOF, 0, &mut k), OUT | HUP);
+    }
+
+    /// The kinds of the file modes (`S_IF*` are the same on Linux and
+    /// macOS).
+    #[test]
+    fn file_modes_give_kinds() {
+        assert_eq!(mode_kind(0o140777), KIND_SOCKET);
+        assert_eq!(mode_kind(0o010600), KIND_PIPE);
+        assert_eq!(mode_kind(0o020620), KIND_PIPE);
+        assert_eq!(mode_kind(0o100644), KIND_FILE);
+        assert_eq!(mode_kind(0o040755), KIND_FILE);
+        assert_eq!(mode_kind(0), KIND_OTHER);
     }
 
     /// What `evloop::dispatch` derives from the bits: an error or hang-up
@@ -490,11 +669,13 @@ mod tests {
     fn kevent_bits_keep_the_dispatch_invariants() {
         let failed = |e: u32| e & (ERR | HUP) != 0;
         let sticky = |e: u32| failed(e) || e & (RDHUP | PRI) != 0;
-        let half_closed = kevent_bits(kq::EVFILT_READ, kq::EV_EOF, 0);
+        let half_closed = bits(kq::EVFILT_READ, kq::EV_EOF, 0, KIND_SOCKET);
         assert!(!failed(half_closed) && sticky(half_closed));
-        let reset = kevent_bits(kq::EVFILT_WRITE, kq::EV_EOF, 0);
-        assert!(failed(reset) && sticky(reset));
-        let plain = kevent_bits(kq::EVFILT_READ, 0, 0);
+        let pipe_end = bits(kq::EVFILT_READ, kq::EV_EOF, 0, KIND_PIPE);
+        assert!(failed(pipe_end) && sticky(pipe_end));
+        let own_shutdown = bits(kq::EVFILT_WRITE, kq::EV_EOF, 0, KIND_SOCKET);
+        assert!(!failed(own_shutdown) && !sticky(own_shutdown));
+        let plain = bits(kq::EVFILT_READ, 0, 0, KIND_SOCKET);
         assert!(!failed(plain) && !sticky(plain));
     }
 }

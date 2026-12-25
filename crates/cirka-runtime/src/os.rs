@@ -267,9 +267,13 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
                 }
                 INHERIT => {
                     // With `POSIX_SPAWN_CLOEXEC_DEFAULT` the child keeps
-                    // only the descriptors the file actions name.
+                    // only the descriptors the file actions name. A closed
+                    // descriptor is not named (macOS would fail the spawn
+                    // with EBADF): the child lacks it, as on Linux.
                     #[cfg(target_os = "macos")]
-                    sys::posix_spawn_file_actions_addinherit_np(&mut fa, i as c_int);
+                    if sys::fcntl(i as c_int, sys::F_GETFD) >= 0 {
+                        sys::posix_spawn_file_actions_addinherit_np(&mut fa, i as c_int);
+                    }
                 }
                 _ => failed = EINVAL,
             }
@@ -1098,6 +1102,30 @@ mod tests {
             cirka_drop(r);
             assert_eq!(cirka_os_wait(pid, 0), 0);
             assert_eq!(cirka_os_result(0), 0);
+        }
+    }
+
+    /// A standard stream the parent has closed, inherited: the spawn
+    /// succeeds and the child lacks it, as on Linux (macOS's
+    /// `posix_spawn_file_actions_addinherit_np` on a closed descriptor
+    /// would fail the spawn with EBADF; review item D of FEAT-0053).
+    #[test]
+    fn a_closed_standard_stream_is_not_inherited() {
+        unsafe extern "C" {
+            fn dup(fd: i32) -> i32;
+            fn dup2(fd: i32, to: i32) -> i32;
+        }
+        let _g = crate::test_lock();
+        // SAFETY: descriptor 0 is put back before the lock is released.
+        unsafe {
+            let saved = dup(0);
+            assert!(saved > 0);
+            sys::close(0);
+            let pid = with_str(b"true", |a| cirka_os_spawn(a, 0));
+            assert_eq!(dup2(saved, 0), 0);
+            sys::close(saved);
+            assert!(pid > 0, "spawn: {pid}");
+            assert_eq!(cirka_os_wait(pid, 0), 0);
         }
     }
 

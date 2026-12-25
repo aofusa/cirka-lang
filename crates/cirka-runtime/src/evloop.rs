@@ -152,6 +152,9 @@ pub(crate) struct Slot {
     sticky: bool,
     /// The timer of the watch's timeout (`NO_TIMER` if it has none).
     timer: u32,
+    /// What the descriptor is, for the backend's events (`poller::Kind`:
+    /// macOS only), found when it is registered.
+    kind: poller::Kind,
 }
 
 /// Numbers of registrations, shared by the serials of descriptor objects
@@ -594,6 +597,7 @@ unsafe fn watch_slow(l: &mut Loop, fd: i64, ident: u32, events: i64, ms: i64, cb
                 ready: 0,
                 sticky: false,
                 timer: NO_TIMER,
+                kind: poller::KIND_OTHER,
             });
         }
         let epfd = l.epfd;
@@ -610,7 +614,10 @@ unsafe fn watch_slow(l: &mut Loop, fd: i64, ident: u32, events: i64, ms: i64, cb
             let data = (u64::from(id) << 32) | fd as u64;
             #[cfg(test)]
             WATCH_CTLS.fetch_add(1, Ordering::Relaxed);
-            let r = poller::watch(epfd, fd as i32, data, slot.registered, want);
+            if fresh {
+                slot.kind = poller::fd_kind(fd as i32);
+            }
+            let r = poller::watch(epfd, fd as i32, data, slot.registered, want, slot.kind);
             if r < 0 {
                 slot.registered = false;
                 return -i64::from(errno());
@@ -1138,7 +1145,7 @@ unsafe fn dispatch(l: *mut Loop, ev: poller::Event) {
             // closed or watched again by number since it was fetched).
             return;
         }
-        let e = ev.events;
+        let e = poller::event_bits(&ev, &mut slot.kind);
         let mut got = 0u8;
         if e & (poller::IN | poller::PRI) != 0 {
             got |= EV_READ as u8;
@@ -2383,5 +2390,119 @@ mod tests {
             cirka_drop(h);
         }
         assert_eq!(balance(), b0);
+    }
+
+    /// Records the events of the running callback of `cirka_loop_run`.
+    extern "C" fn record_loop(t: Obj) -> Obj {
+        crate::guard(t, |t| {
+            // SAFETY: the running loop.
+            let e = with_loop(|l| unsafe { cirka_loop_events(l) });
+            EVENTS.lock().unwrap().push(e);
+            t
+        })
+    }
+
+    /// Watches `fd` for `events` on a new loop and runs it: the events the
+    /// callback saw.
+    fn watch_once(fd: i64, events: i64) -> Vec<i64> {
+        take_events();
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            assert_eq!(cirka_loop_watch(l, fd, events, cb), 0);
+            assert_eq!(cirka_loop_run(l), 0);
+            cirka_drop(cb);
+            cirka_drop(l);
+        }
+        take_events()
+    }
+
+    /// The write end of a pipe whose reader is gone fails, as Linux's
+    /// `pipe_poll` reports it (EPOLLERR); on macOS too (ADR-275).
+    #[test]
+    fn a_pipe_without_readers_fails_its_writer() {
+        let _g = crate::test_lock();
+        let (r, w) = pipe_fds();
+        crate::stdio::cirka_fd_close(r);
+        assert_eq!(watch_once(w, EV_WRITE), [EV_WRITE | EV_ERROR]);
+        crate::stdio::cirka_fd_close(w);
+    }
+
+    /// A socket's own `shutdown(SHUT_WR)` leaves it writable and is no
+    /// failure (`tcp_poll`/`unix_poll` keep EPOLLOUT; review item F);
+    /// when the peer ends its stream as well, both directions have ended:
+    /// a hang-up (EPOLLHUP), reported as a failure (ADR-275).
+    #[test]
+    fn a_socket_shut_down_for_writing_stays_writable() {
+        let _g = crate::test_lock();
+        let (a, b) = stream_pair();
+        assert_eq!(crate::net::cirka_net_shutdown(a, 1), 0);
+        assert_eq!(watch_once(a, EV_WRITE), [EV_WRITE]);
+        assert_eq!(crate::net::cirka_net_shutdown(b, 1), 0);
+        assert_eq!(watch_once(a, EV_READ), [EV_READ | EV_ERROR]);
+        crate::stdio::cirka_fd_close(a);
+        crate::stdio::cirka_fd_close(b);
+    }
+
+    /// The peer's end of stream alone is readable and no failure (EPOLLIN
+    /// with EPOLLRDHUP).
+    #[test]
+    fn a_socket_whose_peer_ended_is_readable() {
+        let _g = crate::test_lock();
+        let (a, b) = stream_pair();
+        assert_eq!(crate::net::cirka_net_shutdown(b, 1), 0);
+        assert_eq!(watch_once(a, EV_READ), [EV_READ]);
+        crate::stdio::cirka_fd_close(a);
+        crate::stdio::cirka_fd_close(b);
+    }
+
+    /// A regular file cannot be watched: epoll refuses it with EPERM, and
+    /// macOS does the same instead of watching it with kqueue (ADR-275).
+    #[test]
+    fn a_regular_file_cannot_be_watched() {
+        let _g = crate::test_lock();
+        let exe = std::env::current_exe().unwrap();
+        let file = std::fs::File::open(exe).unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            assert_eq!(cirka_loop_watch(l, i64::from(fd), EV_READ, cb), -1, "EPERM");
+            assert_eq!(cirka_loop_run(l), 0, "nothing is watched");
+            cirka_drop(cb);
+            cirka_drop(l);
+        }
+    }
+
+    /// `/dev/null`: epoll refuses it (EPERM). On macOS kqueue may watch a
+    /// character device: then it is readable at once (the end of the
+    /// input), and the loop does not wait for ever. The Mac run shows
+    /// which (FEAT-0053).
+    #[test]
+    fn dev_null_is_refused_or_ready_at_once() {
+        let _g = crate::test_lock();
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(&file));
+        take_events();
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            let r = cirka_loop_watch(l, fd, EV_READ, cb);
+            if cfg!(target_os = "linux") {
+                assert_eq!(r, -1, "EPERM");
+            }
+            assert!(r == 0 || r == -1, "{r}");
+            assert_eq!(cirka_loop_run(l), 0);
+            cirka_drop(cb);
+            cirka_drop(l);
+            let seen = take_events();
+            if r == 0 {
+                assert_eq!(seen.len(), 1, "{seen:?}");
+                assert_ne!(seen[0] & EV_READ, 0, "{seen:?}");
+            }
+        }
     }
 }
