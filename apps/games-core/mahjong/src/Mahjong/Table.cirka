@@ -933,7 +933,13 @@ fn riichiThen(t : Table, p : Player, tile : Int) -> Result String Table {
 
 -- ---- text ----
 
-fn discardsText(p : Player) -> String { tilesText (reverse (pDiscards p)) }
+-- The discards after `discards:`: a blank and the tiles, or nothing (so no line ends in a blank).
+fn discardsText(p : Player) -> String {
+  match pDiscards p {
+    Nil => "";
+    _ => " " ++ tilesText (reverse (pDiscards p));
+  }
+}
 
 fn playerLine(t : Table, seat : Int) -> String {
   let p = playerAt t seat;
@@ -944,7 +950,7 @@ fn playerLine(t : Table, seat : Int) -> String {
     ++ showInt (pPoints p)
     ++ riichi
     ++ melds
-    ++ "\n    discards: "
+    ++ "\n    discards:"
     ++ discardsText p
     ++ "\n"
 }
@@ -1405,7 +1411,7 @@ tests {
     assert (strLength (renderTable t) > 0) "renders";
     assertEq
       (handText t)
-      "Hand: 1m 2m 2m 3m 2p 6p 7p 1s 3s 5s 5s 6s  E  E\nPos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14\nDrawn: 2p\n"
+      "Hand: 2m 3m 4m 7m 7m 1p 4p 4p 8p 2s 4s 8s 8s  S\nPos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14\nDrawn: 7m\n"
   }
 
   test "whole hands from seeds 1 and 11 end" do {
@@ -1421,16 +1427,21 @@ tests {
     assert (xPointsConserved c) "seed 11 dealer 0 points"
   }
 
-  -- Shanten numbers of dealt hands, from a brute-force search over all splits (a Python script
-  -- that agrees with the tests of `Mahjong.Hand`). Dealer 0: seat 0 holds 14 tiles, seat 1 holds 13.
+  -- Shanten numbers of dealt hands (dealer 0: seat 0 holds 14 tiles, seat 1 holds 13). The values
+  -- come from a brute-force search over all splits and from a port of the suit tables, both in
+  -- Python on a port of the wall that reproduces the hands in the `seed` and `quit` CUI cases.
   test "the shanten number of dealt hands" do {
     assertEqInt (xShantenOf 1 0) 2;
-    assertEqInt (xShantenOf 1 1) 3;
-    assertEqInt (xShantenOf 5 0) 4;
-    assertEqInt (xShantenOf 5 1) 4;
-    assertEqInt (xShantenOf 11 0) 3;
-    assertEqInt (xShantenOf 11 1) 4;
+    assertEqInt (xShantenOf 1 1) 4;
     assertEqInt (xShantenOf 2 0) 3;
-    assertEqInt (xShantenOf 3 0) 3
+    assertEqInt (xShantenOf 2 1) 5;
+    assertEqInt (xShantenOf 3 0) 3;
+    assertEqInt (xShantenOf 3 1) 3;
+    assertEqInt (xShantenOf 5 0) 3;
+    assertEqInt (xShantenOf 5 1) 3;
+    assertEqInt (xShantenOf 7 0) 4;
+    assertEqInt (xShantenOf 7 1) 3;
+    assertEqInt (xShantenOf 11 0) 2;
+    assertEqInt (xShantenOf 11 1) 5
   }
 }
