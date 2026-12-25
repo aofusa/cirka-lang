@@ -4097,7 +4097,9 @@ fn cpr_shape_cycle_settles_in_the_monotone_iteration() {
     // The first iteration does not settle (it never did: the pass did not
     // end); the monotone one does, at the greatest fixed point: all three
     // return `Nothing` or `Just` as the index and the `Int#`.
-    assert_eq!(rounds.free, cpr::Limits::default().free, "{rounds:?}");
+    // Each function calls one candidate: 8 + 4 walks.
+    let lim = cpr::Limits::default();
+    assert_eq!(rounds.free, lim.free + lim.per_callee, "{rounds:?}");
     assert!(rounds.monotone == 3 && !rounds.capped, "{rounds:?}");
     assert_eq!(rounds.fell_back, 0, "{rounds:?}");
     assert_eq!(n, 3, "{all}");
@@ -4124,7 +4126,11 @@ fn cpr_shape_cap_gives_no_worker_to_the_changing_functions() {
     let mut p = parse_program(FileId(0), &src).unwrap();
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     let mut next = p.max_id() + 1;
-    let lim = cpr::Limits { free: 2, cap: 2 };
+    let lim = cpr::Limits {
+        free: 2,
+        cap: 2,
+        per_callee: 0,
+    };
     let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, Some(lim));
     let all = print_program(&p);
     assert_eq!(
@@ -4284,10 +4290,10 @@ fn cpr_shape_iteration_is_bounded_on_a_large_program() {
     let mut next = p.max_id() + 1;
     let (n, rounds) = cpr::product_results_counted(&mut p, &mut next);
     let lim = cpr::Limits::default();
-    assert_eq!(rounds.free, lim.free, "{rounds:?}");
+    assert_eq!(rounds.free, lim.free + lim.per_callee, "{rounds:?}");
     assert!(rounds.monotone == 3 && !rounds.capped, "{rounds:?}");
     assert!(
-        rounds.walked > 0 && rounds.walked <= (lim.free + lim.cap) * 3 * 198,
+        rounds.walked > 0 && rounds.walked <= (lim.free + lim.cap + 2 * lim.per_callee) * 3 * 198,
         "{rounds:?}"
     );
     assert_eq!(n, 198);
@@ -4309,33 +4315,84 @@ fn cpr_linear_search_is_polynomial() {
     );
     let p = parse_program(FileId(0), &src).unwrap();
     let mut steps = 0;
-    assert!(!cpr::linear_counted(
-        &p,
-        &Type::con("T"),
-        &[],
-        0,
-        &mut steps
-    ));
+    let t = Type::con("T");
+    assert_eq!(cpr::linear_counted(&p, &t, &[], 0, &mut steps), Some(false));
     assert!(steps <= 400, "{steps}");
     let mut steps = 0;
-    assert!(cpr::linear_counted(&p, &Type::con("U"), &[], 0, &mut steps));
+    let u = Type::con("U");
+    assert_eq!(cpr::linear_counted(&p, &u, &[], 0, &mut steps), Some(true));
     assert!(steps <= 400, "{steps}");
     // Through a type argument, and not deeper than 8 fields.
     let list = |t: Type| Type::Con("List".into(), vec![t]);
-    assert!(cpr::linear_counted(
-        &p,
-        &list(Type::con("Lin")),
-        &[],
-        0,
-        &mut 0
-    ));
-    assert!(!cpr::linear_counted(
-        &p,
-        &list(Type::con("T")),
-        &[],
-        0,
-        &mut 0
-    ));
-    assert!(!cpr::linear_counted(&p, &Type::con("U"), &[], 8, &mut 0));
-    assert!(cpr::linear_counted(&p, &Type::con("U"), &[], 7, &mut 0));
+    let lin = list(Type::con("Lin"));
+    assert_eq!(cpr::linear_counted(&p, &lin, &[], 0, &mut 0), Some(true));
+    assert_eq!(
+        cpr::linear_counted(&p, &list(t), &[], 0, &mut 0),
+        Some(false)
+    );
+    assert_eq!(cpr::linear_counted(&p, &u, &[], 8, &mut 0), Some(false));
+    assert_eq!(cpr::linear_counted(&p, &u, &[], 7, &mut 0), Some(true));
+}
+
+#[test]
+fn cpr_linear_search_of_a_nested_type_is_bounded() {
+    // `N a` has fields `N (Box a)`, `N (Pair a a)`, ...: every path of
+    // fields meets a new type, so remembering types does not help. The
+    // search stops after `LINEAR_STEPS` steps and answers that it does not
+    // know (the sound side: such a leaf gets no worker).
+    let src = format!(
+        "{PRELUDE}(data Box (a) (MkBox a))
+         (data N (a)
+           (N1 (N (Box a))) (N2 (N (Pair a a))) (N3 (N (Pair a Int)))
+           (N4 (N (Pair Int a))) (N5 (N (Box (Pair a a))))
+           (N6 (N (Pair a (Box a)))) (N7 (N (Pair (Box a) a))) (N8 a))
+         (def main Int# 0)"
+    );
+    let p = parse_program(FileId(0), &src).unwrap();
+    let mut steps = 0;
+    let n = Type::Con("N".into(), vec![Type::con("Int")]);
+    assert_eq!(cpr::linear_counted(&p, &n, &[], 0, &mut steps), None);
+    assert!(steps <= cpr::LINEAR_STEPS + 1, "{steps}");
+}
+
+#[test]
+fn cpr_long_chain_keeps_every_worker() {
+    // `f1` ... `f40` in this order: each returns `Just` or a tail call of
+    // the next, and `f40` returns `Nothing` or `Just`. The shape of `f40`
+    // moves back one function per round (40 rounds), but each function is
+    // walked only when its callee changed: at most 4 times.
+    let mut src = format!("{PRELUDE}(data Maybe (a) (Nothing) (Just a))\n");
+    for i in 1..40 {
+        let next = i + 1;
+        src.push_str(&format!(
+            "(def f{i} (-> Int# (Maybe Int))
+               (lam ((x Int#))
+                 (case (prim ge x 10) (c Int#) (Maybe Int)
+                   (0 (f{next} (prim add x 1)))
+                   (_ (con Just (Int) (con I# () x))))))\n"
+        ));
+    }
+    src.push_str(
+        "(def f40 (-> Int# (Maybe Int))
+           (lam ((x Int#))
+             (case (prim ge x 10) (c Int#) (Maybe Int)
+               (0 (con Nothing (Int)))
+               (_ (con Just (Int) (con I# () x))))))
+         (def main Int# 0)",
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let mut next = p.max_id() + 1;
+    let (n, rounds) = cpr::product_results_counted(&mut p, &mut next);
+    assert_eq!(
+        (rounds.free, rounds.monotone, rounds.capped),
+        (40, 0, false),
+        "{rounds:?}"
+    );
+    assert!(rounds.walked <= 4 * 3 * 40, "{rounds:?}");
+    assert_eq!(n, 40);
+    for i in 1..=40 {
+        assert!(p.bind(&format!("f{i}$c")).is_some(), "f{i}");
+    }
+    assert!(lint::lint_program(&p).is_empty());
 }
