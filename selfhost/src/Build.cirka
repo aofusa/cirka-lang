@@ -10,7 +10,7 @@
 module Build;
 
 import Data.String as S;
-import Std.Fs (readFile, writeFile);
+import Std.Fs (readFile, removeFile, writeFile);
 import Std.IO (ePutStr, message);
 import Codegen (InternalError, UserError, emitModule);
 import Diag (Diag, MkDiag, isInternal, render);
@@ -109,8 +109,42 @@ private fn findOpt(name : String, opts : List (String, String)) -> Maybe String 
 
 private fn hasOpt(name : String, o : Opts) -> Bool { isJust (optValue name o) }
 
--- What is missing from the command line of `cmd`.
+-- What is wrong with the command line of `cmd`: an option that it does
+-- not take, options that do not go together, or a missing one.
 private fn optionProblem(cmd : String, o : Opts) -> Maybe String {
+  match o {
+    MkOpts opts _ after => match filter (notAllowed cmd) (reverse opts) {
+      (k, _) :: _ => Just ("`" ++ cmd ++ "` does not take `" ++ k ++ "`");
+      Nil => if (hasOpt "--lib" o && hasOpt "--mir" o) {
+        Just "`--lib` (a source program) and `--mir` (MIR input) do not go together"
+      } else if (cmd /= "emit-mir" && hasOpt "--perceus" o && not (hasOpt "--mir" o)) {
+        Just "`--perceus` goes with `--mir` (a source program always gets Perceus)"
+      } else if (cmd /= "run" && length after > 0) {
+        Just ("`" ++ cmd ++ "` takes no arguments after `--`")
+      } else {
+        missingOpt cmd o
+      };
+    };
+  }
+}
+
+private fn notAllowed(cmd : String, kv : (String, String)) -> Bool {
+  not (memberStr (fst kv) (allowedOpts cmd))
+}
+
+-- The options that `cmd` takes (`--runtime` stands for `--runtime=…`).
+private fn allowedOpts(cmd : String) -> List String {
+  if (cmd == "emit-mir" || cmd == "emit-ll") {
+    ["-o", "--lib", "--mir", "--perceus"]
+  } else if (cmd == "run") {
+    ["--lib", "--mir", "--perceus", "--runtime-dir", "--runtime", "--clang", "--build-dir"]
+  } else {
+    ["-o", "--lib", "--mir", "--perceus", "--runtime-dir", "--runtime", "--clang", "--build-dir"]
+  }
+}
+
+-- The option that `build` or `run` needs and does not have.
+private fn missingOpt(cmd : String, o : Opts) -> Maybe String {
   if (cmd == "emit-ll" || cmd == "emit-mir") {
     Nothing
   } else if (not (hasOpt "--runtime-dir" o)) {
@@ -351,7 +385,7 @@ private fn afterEmit(
     "emit-ll" => output fs ll o;
     "build" => match optValue "-o" o {
       Nothing => usage "`build` needs `-o OUT`";
-      Just out => if (out == path || llPath o out == path) {
+      Just out => if (samePath out path || samePath (llPath o out) path) {
         usage ("`build` would overwrite its input `" ++ path ++ "`")
       } else {
         buildTo fs p ll (llPath o out) out o
@@ -382,7 +416,8 @@ private fn llPath(o : Opts, out : String) -> String {
   }
 }
 
--- Writes the LLVM IR `ll` to `llFile` and links it into `out`.
+-- Writes the LLVM IR `ll` to `llFile` and links it into `out`. When the
+-- link fails, `llFile` is removed, so a failed command leaves no output.
 private fn buildTo(
   erased fs : Cap FileSystem,
   erased p : Cap Process,
@@ -394,13 +429,15 @@ private fn buildTo(
   w <- writeOut fs llFile ll;
   if (w /= 0) {
     pure w
-  } else {
-    linkTo
-      p
-      llFile
-      (runtimeLib (fromMaybe "." (optValue "--runtime-dir" o)) (isDebug o))
-      out
-      (clangOf o)
+  } else do {
+    let lib = runtimeLib (fromMaybe "." (optValue "--runtime-dir" o)) (isDebug o);
+    c <- linkTo p llFile lib out (clangOf o);
+    if (c == 0) {
+      pure 0
+    } else do {
+      _gone <- removeFile fs llFile;
+      pure c
+    }
   }
 }
 
@@ -441,6 +478,29 @@ private fn runExe(erased p : Cap Process, exe : String, xs : List String) -> IO 
 }
 
 -- ---- paths ----
+
+-- Whether `a` and `b` name the same path, up to `.` parts and repeated
+-- `/` (`./prog.mir` and `prog.mir`, `dir//a` and `dir/a`).
+private fn samePath(a : String, b : String) -> Bool { normPath a == normPath b }
+
+-- `path` without its `.` parts and empty parts.
+private fn normPath(path : String) -> String {
+  let parts = filter (\x => x /= "" && x /= ".") (splitSlash path (strLength path) 0 0 Nil);
+  let body = S.intercalate "/" parts;
+  if (strLength path > 0 && byteAt path 0 == 47) { "/" ++ body } else { body }
+}
+
+-- The parts of `s` between its `/`; `acc` holds those before `start`, the
+-- last first.
+private fn splitSlash(s : String, n : Int, start : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    reverse (substr s start n :: acc)
+  } else if (byteAt s k == 47) {
+    splitSlash s n (k + 1) (k + 1) (substr s start k :: acc)
+  } else {
+    splitSlash s n start (k + 1) acc
+  }
+}
 
 -- The last part of a path (after the last `/`).
 private fn baseName(path : String) -> String {

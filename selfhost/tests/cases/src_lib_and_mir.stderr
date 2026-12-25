@@ -1,0 +1,2 @@
+cirkas: `--lib` (a source program) and `--mir` (MIR input) do not go together
+run `cirkas help` for the usage
