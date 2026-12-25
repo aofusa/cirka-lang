@@ -85,3 +85,10 @@ VM の回帰テストは `vm.rs` の `switch_default_into_a_block_with_parameter
     `switch_default_targets_have_no_parameters`。
   - VM の回帰テスト (`vm.rs` の 3 つと `bytecode.rs` の 1 つ) は、検証器が拒むことを確かめてから、これまでどおり実行する
     (`same_run_rejected`)。VM の `bytecode::maybe_undefined` は多重の防御として残す。
+- CI: bless の実行 51711003116 (cargo 1207/0/8、ハーネス 2621/0/20)。新しい 4 つの期待の stderr と、`branch_mismatch.stderr` の
+  2 つの文の順 (逆後順の処理で、合流の食い違いが先、それが起こすリークが後。文は変わらない) を取り込んだ。
+- レビュー (2026-12-25、独立、読むだけ): 健全で、作業の列は止まり (状態は狭まるだけ)、フロントエンドが下ろす MIR を誤って拒む例は
+  見つからなかった。`case` の選択肢はブロックの引数で合流し、Perceus の辺のブロックと `bounds`・`uniq` の `switch` の行き先は
+  引数を取らない。残した細かい点 (直していない):
+  - `verify.rs` の `switch` を訪れるたびに `f.predecessors()` を計算し直す (前からあった。処理し直しでその回数が増える)。
+  - 診断のための `partial` の表が、辺ごとに写される。
