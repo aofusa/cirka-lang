@@ -492,7 +492,7 @@ tests {
     assert (allConnected f) "connected"
   }
 
-  test "a disconnected map is detected" do {
+  test "a disconnected map is detected" {
     assert (not (allConnected (floorFromText ["#####", "#@#.#", "#####"]))) "two parts"
   }
 }

@@ -54,7 +54,7 @@ tests {
     assert (not (isScenario "nothing")) "unknown"
   }
 
-  test "the arena has a slug beside the hero" do {
+  test "the arena has a slug beside the hero" {
     match scenarioGame "arena" 1 2 True {
       Nothing => panic "no arena";
       Just g => do {
