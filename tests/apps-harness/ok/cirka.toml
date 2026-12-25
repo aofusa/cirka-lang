@@ -1,0 +1,4 @@
+# A fixture of the self-test of tests/apps.rs (FEAT-0326).
+[package]
+name = "harness-ok"
+edition = "0.1.0"
