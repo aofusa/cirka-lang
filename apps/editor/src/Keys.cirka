@@ -17,12 +17,65 @@ import Undo;
 -- Handles one key, then keeps the cursor on the text and on the screen
 -- (`rows` x `cols`).
 fn step(lin g : Gap, e : Ed, rows : Int, cols : Int, key : Int) -> (Gap, Ed) {
-  match dispatch g e key {
-    (g2, e2) => match clampCursor g2 e2 {
-      (g3, e3) => scrollFix g3 e3 rows cols;
+  match escKey e key {
+    (e1, k) => match dispatchKey g e1 k {
+      (g2, e2) => match clampCursor g2 e2 {
+        (g3, e3) => scrollFix g3 e3 rows cols;
+      };
     };
   }
 }
+
+-- Runs the key `k` (nothing when it is negative: the byte was part of an
+-- escape sequence). An Esc leaves the editor ready to see a `[`.
+private fn dispatchKey(lin g : Gap, e : Ed, k : Int) -> (Gap, Ed) {
+  if (k < 0) {
+    (g, e)
+  } else {
+    match dispatch g e k {
+      (g2, e2) => (g2, if (k == 27) { setEsc e2 1 } else { e2 });
+    }
+  }
+}
+
+-- Escape sequences of a terminal (the arrows, Delete, PgUp, ...): Esc `[`,
+-- parameter bytes `0x20 .. 0x3f`, then a fin byte `0x40 .. 0x7e`. They are
+-- recognised after any Esc, so an Esc typed by hand and then `[` is lost with
+-- the byte after it. The fin byte of an arrow is turned into `k j l h`; the
+-- other sequences do nothing. Gives the new state and the key to run (-1 for
+-- none).
+private fn escKey(e : Ed, key : Int) -> (Ed, Int) {
+  if (eEsc e == 1) {
+    if (key == 91) { (setEsc e 2, 0 - 1) } else { (setEsc e 0, key) }
+  } else if (eEsc e == 2) {
+    if (key >= 64 && key <= 126) {
+      (setEsc e 0, arrowKey key)
+    } else if (key >= 32 && key < 64) {
+      (e, 0 - 1)
+    } else {
+      (setEsc e 0, 0 - 1)
+    }
+  } else {
+    (e, key)
+  }
+}
+
+private fn arrowKey(fin : Int) -> Int {
+  if (fin == 65) {
+    107
+  } else if (fin == 66) {
+    106
+  } else if (fin == 67) {
+    108
+  } else if (fin == 68) {
+    104
+  } else {
+    0 - 1
+  }
+}
+
+-- The largest count: a larger one is cut to it.
+private fn maxCount() -> Int { 10000 }
 
 private fn dispatch(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
   match eMode e {
@@ -43,11 +96,11 @@ private fn commitNormal(e : Ed) -> Ed { if (eMode e == Normal) { commit e } else
 
 private fn normalKey(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
   if (key == 27 || key == 3) {
-    (g, setPend (setCount e 0) 0)
+    (g, setPend (setCnt2 (setCount e 0) 0) 0)
   } else if (key >= 49 && key <= 57) {
-    (g, setCount e (eCount e * 10 + key - 48))
-  } else if (key == 48 && eCount e > 0) {
-    (g, setCount e (eCount e * 10))
+    (g, addDigit e (key - 48))
+  } else if (key == 48 && typedCount e > 0) {
+    (g, addDigit e 0)
   } else if (ePend e /= 0) {
     pendingKey g e key
   } else {
@@ -55,13 +108,31 @@ private fn normalKey(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
   }
 }
 
+-- The count typed so far: after an operator (`d`) the count of the second
+-- part, else the first.
+private fn typedCount(e : Ed) -> Int { if (ePend e /= 0) { eCnt2 e } else { eCount e } }
+
+-- Adds a digit to the count being typed, up to `maxCount`.
+private fn addDigit(e : Ed, d : Int) -> Ed {
+  if (ePend e /= 0) {
+    setCnt2 e (min maxCount (eCnt2 e * 10 + d))
+  } else {
+    setCount e (min maxCount (eCount e * 10 + d))
+  }
+}
+
 -- The count typed before the command, or 1.
 private fn countOf(e : Ed) -> Int { if (eCount e > 0) { eCount e } else { 1 } }
 
+-- The count of an operator: the two counts typed multiply (`2d3d` is 6).
+private fn opCount(e : Ed) -> Int {
+  min maxCount (countOf e * (if (eCnt2 e > 0) { eCnt2 e } else { 1 }))
+}
+
 -- The second key of `dd`, `yy` and `gg` (any other key cancels).
 private fn pendingKey(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
-  let n = countOf e;
-  let e1 = setPend (setCount e 0) 0;
+  let n = opCount e;
+  let e1 = setPend (setCnt2 (setCount e 0) 0) 0;
   if (ePend e == 100 && key == 100) {
     deleteLines g e1 n
   } else if (ePend e == 121 && key == 121) {
@@ -256,24 +327,41 @@ private fn putReg(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
     MkReg whole bs => match bs {
       Nil => (g, setMsg e "E353: Nothing in register");
       _ => if (whole) {
-        putLines g e (repeatBytes n bs)
+        putLines g e (repeatBytes (putCount n bs) bs)
       } else {
-        putChars g e (repeatBytes n bs)
+        putChars g e (repeatBytes (putCount n bs) bs)
       };
     };
   }
 }
 
-private fn repeatBytes(n : Int, bs : List Int) -> List Int {
-  if (n <= 0) { Nil } else { append bs (repeatBytes (n - 1) bs) }
+-- How many copies of the register one `p` puts: the count, but not more than
+-- about a million bytes.
+private fn putCount(n : Int, bs : List Int) -> Int {
+  min n (max 1 (1000000 / max 1 (length bs)))
+}
+
+-- `n` copies of `bs` in a row, made by loops (no recursion as deep as the
+-- result is long).
+private fn repeatBytes(n : Int, bs : List Int) -> List Int { copies n (reverse bs) Nil }
+
+-- `bs` in front of `acc`, `n` times, given the bytes in reverse order.
+private fn copies(n : Int, rbs : List Int, acc : List Int) -> List Int {
+  if (n <= 0) { acc } else { copies (n - 1) rbs (pushAll rbs acc) }
+}
+
+private fn pushAll(rbs : List Int, acc : List Int) -> List Int {
+  match rbs {
+    Nil => acc;
+    x :: rest => pushAll rest (x :: acc);
+  }
 }
 
 -- The list without its last element.
 private fn initOf(xs : List Int) -> List Int {
-  match xs {
+  match reverse xs {
     Nil => Nil;
-    _ :: Nil => Nil;
-    x :: rest => x :: initOf rest;
+    _ :: rest => reverse rest;
   }
 }
 
@@ -374,7 +462,8 @@ private fn snoc(s : String, b : Int) -> String {
 
 private fn dropLast(s : String) -> String { S.fromStr (S.slice (S.toStr s) 0 (strLength s - 1)) }
 
--- `:w`, `:w FILE`, `:wq`, `:x`, `:q`, `:q!`.
+-- `:w`, `:w FILE`, `:wq`, `:x` (writes only a changed buffer), `:q`, `:q!` (and
+-- `:w!`, `:wq!`).
 private fn runCommand(lin g : Gap, e : Ed, text : String) -> (Gap, Ed) {
   match S.words (S.toStr text) {
     Nil => (g, e);
@@ -390,10 +479,12 @@ private fn firstArg(xs : List S.Str) -> Maybe String {
 }
 
 private fn exCommand(lin g : Gap, e : Ed, cmd : String, arg : Maybe String, text : String) -> (Gap, Ed) {
-  if (cmd == "w") {
+  if (cmd == "w" || cmd == "w!") {
     (g, writeReq e arg False)
-  } else if (cmd == "wq" || cmd == "x") {
+  } else if (cmd == "wq" || cmd == "wq!") {
     (g, writeReq e arg True)
+  } else if (cmd == "x") {
+    if (eDirty e) { (g, writeReq e arg True) } else { (g, setDone e True) }
   } else if (cmd == "q") {
     if (eDirty e) {
       (g, setMsg e "E37: No write since last change (add ! to override)")

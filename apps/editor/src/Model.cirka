@@ -21,205 +21,231 @@ data Req { ReqNone; ReqWrite String Bool; }
 -- The editor: mode, cursor (a byte position), top line, left column, count
 -- typed, pending operator (0, `d`, `y`, `g`), text of the `:` or `/` line,
 -- message, undo stack (groups, the latest first), the group being made,
--- register, modified flag, quit flag, last search, request, file name.
+-- register, modified flag, quit flag, last search, request, file name, the
+-- state of an escape sequence (0 none, 1 after Esc, 2 inside `Esc [ ...`), and
+-- the count typed after the operator (`d3d`).
 data Ed {
-  MkEd Mode Int Int Int Int Int String String (List (List Edit)) (List Edit) Reg Bool Bool String Req String;
+  MkEd Mode Int Int Int Int Int String String (List (List Edit)) (List Edit) Reg Bool Bool String Req String Int Int;
 }
 
 -- A new editor for the file `name` (empty for none), with the message shown first.
 fn newEd(name : String, msg : String) -> Ed {
-  MkEd Normal 0 0 0 0 0 "" msg Nil Nil (MkReg False Nil) False False "" ReqNone name
+  MkEd Normal 0 0 0 0 0 "" msg Nil Nil (MkReg False Nil) False False "" ReqNone name 0 0
 }
 
 fn eMode(e : Ed) -> Mode {
   match e {
-    MkEd m _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => m;
+    MkEd m _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => m;
   }
 }
 
 fn eCur(e : Ed) -> Int {
   match e {
-    MkEd _ c _ _ _ _ _ _ _ _ _ _ _ _ _ _ => c;
+    MkEd _ c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => c;
   }
 }
 
 fn eTop(e : Ed) -> Int {
   match e {
-    MkEd _ _ t _ _ _ _ _ _ _ _ _ _ _ _ _ => t;
+    MkEd _ _ t _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => t;
   }
 }
 
 fn eLeft(e : Ed) -> Int {
   match e {
-    MkEd _ _ _ l _ _ _ _ _ _ _ _ _ _ _ _ => l;
+    MkEd _ _ _ l _ _ _ _ _ _ _ _ _ _ _ _ _ _ => l;
   }
 }
 
 fn eCount(e : Ed) -> Int {
   match e {
-    MkEd _ _ _ _ n _ _ _ _ _ _ _ _ _ _ _ => n;
+    MkEd _ _ _ _ n _ _ _ _ _ _ _ _ _ _ _ _ _ => n;
   }
 }
 
 fn ePend(e : Ed) -> Int {
   match e {
-    MkEd _ _ _ _ _ p _ _ _ _ _ _ _ _ _ _ => p;
+    MkEd _ _ _ _ _ p _ _ _ _ _ _ _ _ _ _ _ _ => p;
   }
 }
 
 fn eLine(e : Ed) -> String {
   match e {
-    MkEd _ _ _ _ _ _ ln _ _ _ _ _ _ _ _ _ => ln;
+    MkEd _ _ _ _ _ _ ln _ _ _ _ _ _ _ _ _ _ _ => ln;
   }
 }
 
 fn eMsg(e : Ed) -> String {
   match e {
-    MkEd _ _ _ _ _ _ _ ms _ _ _ _ _ _ _ _ => ms;
+    MkEd _ _ _ _ _ _ _ ms _ _ _ _ _ _ _ _ _ _ => ms;
   }
 }
 
 fn eUndo(e : Ed) -> List (List Edit) {
   match e {
-    MkEd _ _ _ _ _ _ _ _ u _ _ _ _ _ _ _ => u;
+    MkEd _ _ _ _ _ _ _ _ u _ _ _ _ _ _ _ _ _ => u;
   }
 }
 
 fn eGroup(e : Ed) -> List Edit {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ gr _ _ _ _ _ _ => gr;
+    MkEd _ _ _ _ _ _ _ _ _ gr _ _ _ _ _ _ _ _ => gr;
   }
 }
 
 fn eReg(e : Ed) -> Reg {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ rg _ _ _ _ _ => rg;
+    MkEd _ _ _ _ _ _ _ _ _ _ rg _ _ _ _ _ _ _ => rg;
   }
 }
 
 fn eDirty(e : Ed) -> Bool {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ _ d _ _ _ _ => d;
+    MkEd _ _ _ _ _ _ _ _ _ _ _ d _ _ _ _ _ _ => d;
   }
 }
 
 fn eDone(e : Ed) -> Bool {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ _ _ dn _ _ _ => dn;
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ dn _ _ _ _ _ => dn;
   }
 }
 
 fn eSearch(e : Ed) -> String {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ s _ _ => s;
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ s _ _ _ _ => s;
   }
 }
 
 fn eReq(e : Ed) -> Req {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ rq _ => rq;
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ rq _ _ _ => rq;
   }
 }
 
 fn eName(e : Ed) -> String {
   match e {
-    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ nm => nm;
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ nm _ _ => nm;
+  }
+}
+
+fn eEsc(e : Ed) -> Int {
+  match e {
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ es _ => es;
+  }
+}
+
+fn eCnt2(e : Ed) -> Int {
+  match e {
+    MkEd _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c2 => c2;
   }
 }
 
 fn setMode(e : Ed, x : Mode) -> Ed {
   match e {
-    MkEd _ c t l n p ln ms u gr rg d dn s rq nm => MkEd x c t l n p ln ms u gr rg d dn s rq nm;
+    MkEd _ c t l n p ln ms u gr rg d dn s rq nm es c2 => MkEd x c t l n p ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setCur(e : Ed, x : Int) -> Ed {
   match e {
-    MkEd m _ t l n p ln ms u gr rg d dn s rq nm => MkEd m x t l n p ln ms u gr rg d dn s rq nm;
+    MkEd m _ t l n p ln ms u gr rg d dn s rq nm es c2 => MkEd m x t l n p ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setTop(e : Ed, x : Int) -> Ed {
   match e {
-    MkEd m c _ l n p ln ms u gr rg d dn s rq nm => MkEd m c x l n p ln ms u gr rg d dn s rq nm;
+    MkEd m c _ l n p ln ms u gr rg d dn s rq nm es c2 => MkEd m c x l n p ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setLeft(e : Ed, x : Int) -> Ed {
   match e {
-    MkEd m c t _ n p ln ms u gr rg d dn s rq nm => MkEd m c t x n p ln ms u gr rg d dn s rq nm;
+    MkEd m c t _ n p ln ms u gr rg d dn s rq nm es c2 => MkEd m c t x n p ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setCount(e : Ed, x : Int) -> Ed {
   match e {
-    MkEd m c t l _ p ln ms u gr rg d dn s rq nm => MkEd m c t l x p ln ms u gr rg d dn s rq nm;
+    MkEd m c t l _ p ln ms u gr rg d dn s rq nm es c2 => MkEd m c t l x p ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setPend(e : Ed, x : Int) -> Ed {
   match e {
-    MkEd m c t l n _ ln ms u gr rg d dn s rq nm => MkEd m c t l n x ln ms u gr rg d dn s rq nm;
+    MkEd m c t l n _ ln ms u gr rg d dn s rq nm es c2 => MkEd m c t l n x ln ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setLine(e : Ed, x : String) -> Ed {
   match e {
-    MkEd m c t l n p _ ms u gr rg d dn s rq nm => MkEd m c t l n p x ms u gr rg d dn s rq nm;
+    MkEd m c t l n p _ ms u gr rg d dn s rq nm es c2 => MkEd m c t l n p x ms u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setMsg(e : Ed, x : String) -> Ed {
   match e {
-    MkEd m c t l n p ln _ u gr rg d dn s rq nm => MkEd m c t l n p ln x u gr rg d dn s rq nm;
+    MkEd m c t l n p ln _ u gr rg d dn s rq nm es c2 => MkEd m c t l n p ln x u gr rg d dn s rq nm es c2;
   }
 }
 
 fn setUndo(e : Ed, x : List (List Edit)) -> Ed {
   match e {
-    MkEd m c t l n p ln ms _ gr rg d dn s rq nm => MkEd m c t l n p ln ms x gr rg d dn s rq nm;
+    MkEd m c t l n p ln ms _ gr rg d dn s rq nm es c2 => MkEd m c t l n p ln ms x gr rg d dn s rq nm es c2;
   }
 }
 
 fn setGroup(e : Ed, x : List Edit) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u _ rg d dn s rq nm => MkEd m c t l n p ln ms u x rg d dn s rq nm;
+    MkEd m c t l n p ln ms u _ rg d dn s rq nm es c2 => MkEd m c t l n p ln ms u x rg d dn s rq nm es c2;
   }
 }
 
 fn setReg(e : Ed, x : Reg) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr _ d dn s rq nm => MkEd m c t l n p ln ms u gr x d dn s rq nm;
+    MkEd m c t l n p ln ms u gr _ d dn s rq nm es c2 => MkEd m c t l n p ln ms u gr x d dn s rq nm es c2;
   }
 }
 
 fn setDirty(e : Ed, x : Bool) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr rg _ dn s rq nm => MkEd m c t l n p ln ms u gr rg x dn s rq nm;
+    MkEd m c t l n p ln ms u gr rg _ dn s rq nm es c2 => MkEd m c t l n p ln ms u gr rg x dn s rq nm es c2;
   }
 }
 
 fn setDone(e : Ed, x : Bool) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr rg d _ s rq nm => MkEd m c t l n p ln ms u gr rg d x s rq nm;
+    MkEd m c t l n p ln ms u gr rg d _ s rq nm es c2 => MkEd m c t l n p ln ms u gr rg d x s rq nm es c2;
   }
 }
 
 fn setSearch(e : Ed, x : String) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr rg d dn _ rq nm => MkEd m c t l n p ln ms u gr rg d dn x rq nm;
+    MkEd m c t l n p ln ms u gr rg d dn _ rq nm es c2 => MkEd m c t l n p ln ms u gr rg d dn x rq nm es c2;
   }
 }
 
 fn setReq(e : Ed, x : Req) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr rg d dn s _ nm => MkEd m c t l n p ln ms u gr rg d dn s x nm;
+    MkEd m c t l n p ln ms u gr rg d dn s _ nm es c2 => MkEd m c t l n p ln ms u gr rg d dn s x nm es c2;
   }
 }
 
 fn setName(e : Ed, x : String) -> Ed {
   match e {
-    MkEd m c t l n p ln ms u gr rg d dn s rq _ => MkEd m c t l n p ln ms u gr rg d dn s rq x;
+    MkEd m c t l n p ln ms u gr rg d dn s rq _ es c2 => MkEd m c t l n p ln ms u gr rg d dn s rq x es c2;
+  }
+}
+
+fn setEsc(e : Ed, x : Int) -> Ed {
+  match e {
+    MkEd m c t l n p ln ms u gr rg d dn s rq nm _ c2 => MkEd m c t l n p ln ms u gr rg d dn s rq nm x c2;
+  }
+}
+
+fn setCnt2(e : Ed, x : Int) -> Ed {
+  match e {
+    MkEd m c t l n p ln ms u gr rg d dn s rq nm es _ => MkEd m c t l n p ln ms u gr rg d dn s rq nm es x;
   }
 }
 
