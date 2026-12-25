@@ -1,0 +1,201 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+Runs the Windows test binaries of `scripts/build-cross.sh windows --tests`
+on a Windows host (FEAT-0054, ADR-284, docs/design/15-gpu-and-remote.md
+section 3.3). CI does not run it.
+
+.DESCRIPTION
+    pwsh -NoProfile -File scripts/win-run-tests.ps1 -Dir <tests-win>
+        [-TimeoutSec 60] [-UnitTimeoutSec 600] [-Filter <substring>]
+
+For each line of <tests-win>/manifest.tsv (name, executable, expected
+stdout file, expected exit code, stdin file, arguments; `-` for none) it
+runs the executable:
+
+- in a fresh working directory <tests-win>/runs/<name>, with TEMP, TMP and
+  TMPDIR set to a fresh <tests-win>/tmp/<name>, and CIRKA_LEAK_CHECK=1 and
+  CIRKA_STATS=1 as the run harness sets them;
+- with stdin from the stdin file (else an empty file), and stdout and
+  stderr redirected by the process to files, so they are raw bytes
+  (PowerShell's pipeline would decode them with the console's code page,
+  CP932 on the host);
+- with a time limit (TimeoutSec; UnitTimeoutSec for the runtime's test
+  executables, whose names start with `runtime-`).
+
+It writes <tests-win>/results/<name>.stdout, .stderr and .exit, and
+<tests-win>/results/summary.tsv (name, exit code, pass/fail/skip, reason).
+A program passes when its stdout is byte for byte the expected file and
+its exit code is the expected one. A program that ends with the runtime's
+"... is not supported on Windows yet" (exit code 2, FEAT-1043) is a skip.
+A runtime test executable passes with exit code 0; its `test result:`
+line is the reason. The totals are printed last; the exit code is 1 when
+something failed, else 0.
+
+It reads and writes only inside <tests-win>, and installs nothing.
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Dir,
+    [int]$TimeoutSec = 60,
+    [int]$UnitTimeoutSec = 600,
+    [string]$Filter = ''
+)
+
+Set-StrictMode -Version 3
+$ErrorActionPreference = 'Stop'
+
+$root = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\', '/')
+$sep = [System.IO.Path]::DirectorySeparatorChar
+
+# A path of the manifest, resolved inside the directory (never outside).
+function Inside([string]$rel) {
+    $full = [System.IO.Path]::GetFullPath((Join-Path $root ($rel -replace '/', $sep)))
+    if (-not $full.StartsWith($root + $sep, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "manifest path outside ${root}: $rel"
+    }
+    return $full
+}
+
+# A fresh directory inside the given one.
+function Fresh([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $path | Out-Null
+    return $path
+}
+
+function SameBytes([string]$a, [string]$b) {
+    $x = [System.IO.File]::ReadAllBytes($a)
+    $y = [System.IO.File]::ReadAllBytes($b)
+    return [System.Linq.Enumerable]::SequenceEqual([byte[]]$x, [byte[]]$y)
+}
+
+$manifest = Join-Path $root 'manifest.tsv'
+if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+    Write-Host "win-run-tests: no manifest.tsv in $root"
+    exit 2
+}
+$results = Fresh (Join-Path $root 'results')
+$runs = Fresh (Join-Path $root 'runs')
+$tmp = Fresh (Join-Path $root 'tmp')
+$empty = Join-Path $tmp 'empty.stdin'
+[System.IO.File]::WriteAllBytes($empty, [byte[]]@())
+
+# The environment of the programs: this process's, which they inherit, for
+# this run only.
+$saved = @{}
+foreach ($k in 'TEMP', 'TMP', 'TMPDIR', 'CIRKA_LEAK_CHECK', 'CIRKA_STATS') {
+    $saved[$k] = [System.Environment]::GetEnvironmentVariable($k)
+}
+$env:CIRKA_LEAK_CHECK = '1'
+$env:CIRKA_STATS = '1'
+
+$summary = [System.Collections.Generic.List[string]]::new()
+$summary.Add("name`texit`tresult`treason")
+$counts = @{ pass = 0; fail = 0; skip = 0 }
+
+try {
+    $lines = [System.IO.File]::ReadAllLines($manifest)
+    foreach ($line in $lines) {
+        if ($line.Trim() -eq '' -or $line.StartsWith('#')) { continue }
+        $cols = $line.Split("`t")
+        if ($cols.Count -ne 6) {
+            throw "manifest line with $($cols.Count) columns: $line"
+        }
+        $name, $exeRel, $stdoutRel, $codeText, $stdinRel, $argText = $cols
+        if ($name -notmatch '^[A-Za-z0-9_.-]+$') { throw "bad test name: $name" }
+        if ($Filter -ne '' -and -not $name.Contains($Filter)) { continue }
+        $unit = $name.StartsWith('runtime-')
+        $exe = Inside $exeRel
+        $stdin = if ($stdinRel -eq '-') { $empty } else { Inside $stdinRel }
+        $out = Join-Path $results "$name.stdout"
+        $err = Join-Path $results "$name.stderr"
+        $work = Fresh (Join-Path $runs $name)
+        $temp = Fresh (Join-Path $tmp $name)
+        $env:TEMP = $temp
+        $env:TMP = $temp
+        $env:TMPDIR = $temp
+        $start = @{
+            FilePath               = $exe
+            WorkingDirectory       = $work
+            RedirectStandardInput  = $stdin
+            RedirectStandardOutput = $out
+            RedirectStandardError  = $err
+            NoNewWindow            = $true
+            PassThru               = $true
+        }
+        if ($argText -ne '-' -and $argText.Trim() -ne '') {
+            $start.ArgumentList = $argText.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)
+        }
+        $limit = if ($unit) { $UnitTimeoutSec } else { $TimeoutSec }
+        $code = ''
+        $result = 'fail'
+        $reason = ''
+        try {
+            $p = Start-Process @start
+            # The handle is kept, so that ExitCode is there after the wait.
+            $null = $p.Handle
+            if (-not $p.WaitForExit($limit * 1000)) {
+                $p.Kill($true)
+                $p.WaitForExit()
+                $reason = "timed out after $limit s"
+                $code = 'timeout'
+            } else {
+                $p.WaitForExit()
+                $code = [string]$p.ExitCode
+            }
+        } catch {
+            $reason = "cannot run: $($_.Exception.Message)"
+            $code = 'none'
+        }
+        [System.IO.File]::WriteAllText((Join-Path $results "$name.exit"), "$code`n")
+        if ($reason -eq '') {
+            $stderrText = ''
+            if (Test-Path -LiteralPath $err) {
+                $stderrText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($err))
+            }
+            $stdoutText = ''
+            if (Test-Path -LiteralPath $out) {
+                $stdoutText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($out))
+            }
+            if ($unit) {
+                $m = [regex]::Matches($stdoutText, '(?m)^test result: .*$')
+                $tally = if ($m.Count -gt 0) { $m[$m.Count - 1].Value.Trim() } else { 'no test result line' }
+                if ($code -eq '0') { $result = 'pass' }
+                $reason = $tally
+            } elseif ($code -eq '2' -and $stderrText -match 'is not supported on Windows yet') {
+                $result = 'skip'
+                $first = ($stderrText -split "`r?`n" | Where-Object { $_ -match 'is not supported on Windows yet' } | Select-Object -First 1)
+                $reason = "unsupported (FEAT-1043): $first".Trim()
+            } else {
+                $want = 0
+                if (-not [int]::TryParse($codeText, [ref]$want)) { throw "bad exit code for ${name}: $codeText" }
+                $expected = Inside $stdoutRel
+                $sameOut = (Test-Path -LiteralPath $out) -and (SameBytes $out $expected)
+                if (-not $sameOut) {
+                    $reason = 'stdout differs from ' + $stdoutRel
+                }
+                if ($code -ne [string]$want) {
+                    $why = "exit code $code (expected $want)"
+                    $reason = if ($reason -eq '') { $why } else { "$reason; $why" }
+                }
+                if ($reason -eq '') { $result = 'pass' }
+            }
+        }
+        $counts[$result]++
+        $reason = $reason -replace "[`t`r`n]", ' '
+        $summary.Add("$name`t$code`t$result`t$reason")
+        Write-Host ("{0,-5} {1} ({2}){3}" -f $result, $name, $code, $(if ($reason) { ": $reason" } else { '' }))
+    }
+} finally {
+    foreach ($k in $saved.Keys) {
+        [System.Environment]::SetEnvironmentVariable($k, $saved[$k])
+    }
+    [System.IO.File]::WriteAllLines((Join-Path $results 'summary.tsv'), $summary)
+}
+
+$total = $counts.pass + $counts.fail + $counts.skip
+Write-Host "win-run-tests: $total run: $($counts.pass) passed, $($counts.fail) failed, $($counts.skip) skipped (results in $results)"
+if ($counts.fail -gt 0) { exit 1 }
+exit 0

@@ -1104,3 +1104,59 @@ fn the_checker_checks_the_windows_test_binaries() {
     let (code, _) = check("macos", &d, &["--tests"]);
     assert_eq!(code, 2);
 }
+
+// ---- scripts/win-run-tests.ps1 ----
+
+/// The runner of the Windows test binaries (ADR-284) cannot run here (no
+/// PowerShell on the CI image): its text is checked. It reads the six
+/// columns of build-win-tests.sh's manifest, redirects the process's
+/// standard streams to files (raw bytes, not PowerShell's pipeline, which
+/// decodes with the console's code page), keeps TEMP inside the
+/// directory, skips the runtime's "not supported" exit (whose words come
+/// from `sys::unsupported`), and writes nothing outside the directory.
+#[test]
+fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
+    let ps = read("scripts/win-run-tests.ps1");
+    for want in [
+        "#Requires -Version 7",
+        "RedirectStandardInput",
+        "RedirectStandardOutput",
+        "RedirectStandardError",
+        "$env:TEMP = $temp",
+        "$env:TMP = $temp",
+        "$env:TMPDIR = $temp",
+        "$env:CIRKA_LEAK_CHECK = '1'",
+        "[int]$TimeoutSec = 60",
+        "$cols.Count -ne 6",
+        "summary.tsv",
+        "SequenceEqual",
+        "is not supported on Windows yet",
+        "test result: ",
+        "StartsWith($root + $sep",
+    ] {
+        assert!(ps.contains(want), "win-run-tests.ps1 lacks {want:?}");
+    }
+    for refused in [
+        "Out-File",
+        "Set-Content",
+        "Add-Content",
+        "Install-",
+        "Invoke-WebRequest",
+        "Invoke-Expression",
+        "$env:USERPROFILE",
+        "C:\\",
+    ] {
+        assert!(!ps.contains(refused), "win-run-tests.ps1 uses {refused:?}");
+    }
+    // The skip matches the runtime's message on Windows.
+    let sys = read("crates/cirka-runtime/src/sys/mod.rs");
+    assert!(
+        sys.contains("b\" is not supported on \""),
+        "sys::unsupported changed"
+    );
+    assert!(sys.contains("pub const OS_NAME: &str = \"Windows\";"));
+    assert!(sys.contains("b\" yet\""));
+    // The manifest's columns are the ones build-win-tests.sh writes.
+    let build = read("scripts/build-win-tests.sh");
+    assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
+}

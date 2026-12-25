@@ -121,3 +121,28 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - 第 2 段の 2 の最初の遠隔の実行で見るテスト: `windows_process_setup_is_idempotent_and_keeps_bad_descriptors_errors`、
   `windows_files_write_read_and_stat`、`windows_open_and_mapped_files_can_be_renamed_and_removed`、
   `windows_a_raise_near_the_end_of_the_stack_reports_through_the_hook` (`exception.rs`)。
+
+### 第 2 段の 2a: Docker でのリンクとテストのバイナリ (2026-12-25、P2C-2 の 2b-2a 回目)
+
+- ドライバのリンク (07-backend.md §4.2、ADR-283): `CIRKA_WINDOWS_SDK_DIR` (xwin の配置の CRT と SDK) があれば、Linux の上で
+  `clang --target=x86_64-pc-windows-msvc -fuse-ld=lld` (lld-link) でリンクする。ランタイムは `$CIRKA_RUNTIME_DIR/x86_64-pc-windows-msvc/{,debug/}cirka_rt.lib`。
+  `--runtime=tsan` は診断。Linux の行と IR は変えていない。
+- CRT: 静的な CRT (libcmt・libvcruntime・libucrt) だけ。ランタイムは no_std の staticlib なので、rustc は `+crt-static` のあるなしに
+  かかわらず CRT の `/DEFAULTLIB` を書かない。リンクの行が CRT を名指し、DLL 版とデバッグ版の CRT を `/nodefaultlib:` で断るので、
+  LNK4098 も 2 つ目の CRT も起きない。ランタイムはイメージの `+crt-static` で作る。
+- ライブラリの順序: lld-link は先にあるライブラリから記号を取るので、UCRT をランタイムより前に置き、compiler-builtins の数学関数ではなく
+  UCRT のものを使う (BUG-0028 と同じ考え)。CI で `v006/libm_link` の出力が glibc と違えば `libm_link.windows.stdout` を足す。
+- スタック: `/stack:` は既定 (1 MiB) のまま。プログラムはランタイムが `CreateThread` で作るスレッド (`CIRKA_STACK_SIZE`、512 MiB の予約) で走り、
+  最初のスレッドは待つだけ。例外のフックのファイバー (ADR-282) もスレッドのスタックの大きさから予約する。
+- 出力の名前: `-o` がなければ `<stem>.exe`、`-o` はそのまま。`run`・`test` は Linux の上の Windows のターゲットを誤りにする。
+- FFI の引数はそのまま clang に渡し (`-l` は `.lib`、`-L` は `-libpath:`)、Linux の `-lm`・`-lpthread`・`-ldl`・`-lc` は落とす。
+- `docker/Dockerfile.windows`: ランタイムのステージを有効にし (release と debug)、`check-cross-artifacts.py` が `.lib` の COFF の
+  オブジェクトの machine を見る。`tests` のステージ (`build-cross.sh windows --tests`) が、LLVM 23 の clang・lld を apt.llvm.org から入れ、
+  Linux の `cirka` で `tests/cirkalang/windows-smoke.txt` の 30 のプログラムを release と debug でリンクし、`cargo xwin test --no-run` の
+  ランタイムの単体テストと合わせて `tests-win/` に置く (ADR-284)。CI の制御行は `ci-cross: windows-tests` (成果物 `cross-windows-tests`)。
+- `scripts/win-run-tests.ps1` (PowerShell 7): `tests-win/` の中だけで動かし、出力をファイルのリダイレクトでバイトのまま比べ、
+  `unsupported` (FEAT-1043) は skip にする。手順は 15-gpu-and-remote.md §3.3。
+- 確かめていないこと (CI のクロスのジョブで見る): lld-link の引数 (`-l` の `.lib` への変換、`/nodefaultlib`)、xwin の配置
+  (`crt/lib/x86_64` などの名前と大文字小文字)、ベースイメージでの apt.llvm.org (codename と LLVM 23 の版の有無)。
+  作業内容の「リンク」は、CI がプログラムをリンクしてから印を付ける。
+- 残り: 遠隔での実行 (P2C-4)。`tests-win/` を Windows のホストで動かし、結果をこのメモに書く。

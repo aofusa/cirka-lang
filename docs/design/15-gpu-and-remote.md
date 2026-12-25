@@ -77,6 +77,8 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
      環境・シグナルとスタック・errno・例外) と kqueue は済んだ (FEAT-0053)。CI は macOS の 2 つのターゲット向けにランタイムをコンパイルする (ADR-262)。
      Mac ではネイティブにビルドしてリンクできる (ホストのターゲットだけがリンクする)。
   3. **Docker でのツールチェーンのクロスビルド** (P2C-3): §3.2.1・§3.2.2。Windows のプログラムのリンクも Docker で行う (FEAT-0054)。
+     ドライバは `CIRKA_WINDOWS_SDK_DIR` (xwin の CRT と SDK) があれば Linux の上で Windows の実行ファイルをリンクする
+     ([07-backend.md](07-backend.md) §4.2、ADR-283)。テストのバイナリは §3.2.4 で作る。
   4. **遠隔ホストでの実行の確認** (P2C-4、`scripts/remote.sh`): クロスビルドした実行ファイルを送って動かす。
 - 遠隔ホストに必要なもの: Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。Rust と clang/LLVM は、クロスビルドが揃うまでの
   確認に使う場合だけ要る。
@@ -93,16 +95,17 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
 - ネイティブコードを作る (`cirka run` / `build` の既定の経路) には、遠隔ホストに clang とランタイムが要る。ランタイム (`libcirka_rt.a`・`cirka_rt.lib`) の移植 (FEAT-0053 / 0054、P2C-2 の 2 回目) が終わるまでは、遠隔ホストで動かせるのは、clang もランタイムも使わない次のものだけである。
   - `cirka --version`、`cirka check <ファイル>`、`cirka run --interp <ファイル>` (バイトコード VM)。`achc` も同じ。
   - 標準出力・算術・データ型・文字列だけを使うプログラム。ディレクトリ・子プロセス・C の関数の呼び出しは、下の表のとおり動かない。
-- ランタイムのステージは同じ Dockerfile の中にあるが、`BUILD_RUNTIME` が既定で 0 のため無効である。ランタイムが各ターゲットでビルドできるようになったら `scripts/build-cross.sh <os> --runtime` で有効にする。
+- ランタイムのステージは同じ Dockerfile の中にあり、`scripts/build-cross.sh <os> --runtime` (`BUILD_RUNTIME=1`) のときだけ動く。Windows では
+  release と debug の `cirka_rt.lib` を `rt/x86_64-pc-windows-msvc/` と `rt/x86_64-pc-windows-msvc/debug/` に作る (`CIRKA_RUNTIME_DIR` の配置、ADR-283)。
 
 #### 3.2.2 Docker ファイルと成果物
 
 | ファイル | 内容 |
 |----------|------|
-| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` |
+| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `tests` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` (`--runtime` で `rt/`、`--tests` で `tests-win/`、§3.2.4) |
 | `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` |
-| `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
-| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること |
+| `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime] [--tests]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること。`.lib` は x86-64 の COFF のオブジェクトだけを持つこと。`--tests` で `tests-win/` のマニフェストと各 `.exe` (デバッグの CRT の DLL も断る) |
 
 - Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
 - ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
@@ -139,6 +142,31 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
 - macOS (APFS) と Windows (NTFS) のファイルシステムは、既定で大文字と小文字を区別しない。両フロントエンドはモジュールのファイルを
   大文字と小文字まで完全に一致する名前でだけ探す (`read_dir` の一覧と比べる) ので、`prelude.hs` や `linalg.cirka` が隣にあっても
   `Prelude`・`Linalg` を隠さない。Linux の CI では起きないので、`cirka_diagnostics::exact_case::FoldCaseFs` で模して試験する。
+
+#### 3.2.4 Windows のテストのバイナリ (FEAT-0054、ADR-284)
+
+Windows のホストには MSVC も LLVM もないので、テストのプログラムも Docker の中でリンクし、1 つのディレクトリにまとめて送る。
+
+```sh
+scripts/build-cross.sh windows --tests     # --runtime を含む。出力は docs/artifacts/cross/windows/tests-win/
+```
+
+- `docker/Dockerfile.windows` の `tests` のステージ (`BUILD_TESTS=1`) が、開発イメージの LLVM (`./Dockerfile` の `ARG LLVM_VERSION`。
+  `build-cross.sh` が読んで `LLVM_VERSION` で渡す) の clang・lld を apt.llvm.org (ベースイメージの `/etc/os-release` の codename) から入れ、
+  Linux の `cirka` をビルドし、`scripts/build-win-tests.sh` を動かす。`CIRKA_WINDOWS_SDK_DIR` は `XWIN_CACHE_DIR` の下の
+  `crt/lib/x86_64/libcmt.lib` を持つディレクトリ、`CIRKA_RUNTIME_DIR` は前のステージの `rt/`。ログに clang・lld-link・rustc の版と、
+  `find "$XWIN_CACHE_DIR" -maxdepth 4 -type d` を出す (パスが違うときに CI のログで分かる)。
+- `tests-win/` の中身:
+  - `bin/<name>.exe` (release のランタイム) と `bin/<name>-debug.exe` (debug のランタイム): `tests/cirkalang/windows-smoke.txt` の
+    プログラム (run テストから 15〜30。移植していないもの・`/tmp` を使うもの・Z3 などを外し、分類をファイルに書く)。名前は
+    `v001/fib` なら `v001_fib`。
+  - `bin/runtime-cirka_rt.exe`: cirka-runtime の単体テスト (`cargo xwin test --no-run --release`、`+crt-static`)。
+  - `expected/<name>.stdout` (run のハーネスと同じく `<name>.windows.stdout` があればそれ)、`stdin/<name>.stdin`。
+  - `manifest.tsv`: 名前・実行ファイル・期待する標準出力・終了コード・標準入力・引数 (タブ区切り、ないものは `-`、`#` で始まる行は注釈)。
+    run のハーネスと同じく引数は渡さない。単体テストの引数は `--test-threads=1`。
+- CI: 先頭コミットに `ci-cross: windows-tests` を書くと、クロスのジョブが `--tests` で作り、`check-cross-artifacts.py --tests` で検査して
+  (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない)、成果物
+  `cross-windows-tests` に置く ([10-testing.md](10-testing.md) §6.3)。CI は動かさない。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
@@ -286,6 +314,32 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
   基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
   macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
+
+#### Windows でテストのバイナリを動かす (ADR-284)
+
+§3.2.4 の `tests-win/` を送り、`scripts/win-run-tests.ps1` (PowerShell 7) で動かして、結果を回収する。接続先は `.env` の
+`CIRKA_REMOTE_WIN_HOST`・`CIRKA_REMOTE_WIN_WORKDIR` だけで決まる。
+
+```sh
+tar -cf docs/artifacts/cross/windows/tests-win.tar -C docs/artifacts/cross/windows tests-win   # または CI の cross-windows-tests
+scripts/remote.sh win sync                                   # scripts/win-run-tests.ps1 を含む追跡されたファイル
+scripts/remote.sh win put docs/artifacts/cross/windows/tests-win.tar   # _remote/in/ へ
+scripts/remote.sh win run tar -xf _remote/in/tests-win.tar -C _remote
+scripts/remote.sh win run pwsh -NoProfile -NonInteractive -File scripts/win-run-tests.ps1 -Dir _remote/tests-win
+scripts/remote.sh win fetch                                  # docs/artifacts/remote/win/tests-win/results/
+```
+
+- `put` はファイルしか送らないので、ディレクトリは tar にまとめる。展開先は `_remote/` の直下 (`fetch` は `_remote/in/` を戻さない)。
+- ランナーは `manifest.tsv` の行ごとに、`<dir>/runs/<name>` の新しい作業ディレクトリで、`TEMP`・`TMP`・`TMPDIR` を `<dir>/tmp/<name>` にし、
+  run のハーネスと同じく `CIRKA_LEAK_CHECK=1`・`CIRKA_STATS=1` で動かす。標準入力はファイルから (なければ空のファイル)、
+  標準出力と標準エラーはプロセスのファイルへのリダイレクト (`Start-Process -Redirect…`) でバイトのまま取る。PowerShell のパイプラインは
+  コンソールのコードページ (ホストは CP932) で文字に直すので使わない。時間の上限は 60 秒 (`-TimeoutSec`)、単体テストは 600 秒 (`-UnitTimeoutSec`)。
+- 結果: `<dir>/results/<name>.stdout`・`.stderr`・`.exit` と `summary.tsv` (名前・終了コード・pass/fail/skip・理由)。標準出力は期待する
+  ファイルとバイトごとに比べる。ランタイムの「… is not supported on Windows yet」(終了コード 2、FEAT-1043) で終わったものは skip。
+  単体テストは終了コード 0 で pass で、`test result:` の行を理由に書く。最後に合計を出し、失敗があれば終了コード 1。
+- ランナーは与えられたディレクトリの外を読み書きせず、何も入れない。`pwsh` の起動は、ログインシェルの起動と同じ副作用
+  (`%LOCALAPPDATA%` の PowerShell のキャッシュ) を持つ (上の「スクリプトでは防げない副作用」)。`-NoProfile` でプロファイルは読まない。
+  プログラム自身が作業ディレクトリの外 (`/tmp` など) に書くものはリストから外してある。
 
 #### テスト
 
