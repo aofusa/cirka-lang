@@ -1,4 +1,11 @@
 [toolchain]
 channel = "1.99.1"
 components = ["rustfmt", "clippy"]
-targets = ["x86_64-unknown-linux-gnu"]
+# The macOS targets compile the runtime in CI (ADR-262); Windows is for
+# FEAT-0054. Only x86_64-unknown-linux-gnu links in the container.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
