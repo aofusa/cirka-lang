@@ -1,6 +1,6 @@
 # BUG-0194: 書き出す関数の型の検査とヘッダの、細かい残り (深さの数え方・型引数のある自己参照・名前)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0313 の 6 回目の独立レビュー (2026-12-25、5bfaba7f)
 - 関連: FEAT-0313
@@ -33,5 +33,18 @@
 
 ## 修正
 
-- [ ] 回帰テストを追加 (1・2 の入力が通ること、3 の綴り、5 の名前)
-- [ ] 修正
+- [x] 回帰テストを追加 (1・2 の入力が通ること、3 の綴り、5 の名前)
+  - `cirkalang-lower` の単体テスト: 16 段の `FunPtr` (葉は `CInt`) が通りヘッダが書け、17 段が E1277 (`export_depth_limit_counts_c_types_as_leaves`)。
+    `Node CInt` の自己参照が通り、仮引数・欄・関数の型の中で `void *` と綴る (`header_spells_self_pointing_wrappers`)。
+    引数が変わりつづける型は E1277 (`export_polymorphic_recursion_fails_closed`)。
+  - `cirkalang-elab` の `pair_named` の単体テスト (前の欄が落ちても名前がずれない)、`header.rs` の予約名のテストに 2 つの名前。
+- [x] 修正
+  1. `foreign_c_name` の表を `cirkalang-elab` の `tt.rs` に移し、E1277 の検査はその型を葉として段を数えない。ヘッダは同じ表を使う。
+  2. 循環は、ポインタを通って同じデータ型に同じ引数 (評価したあとの正規形、`Ev::data_key`) で戻ったときに飛ばす。
+  3. `spell` は同じ循環の最初の繰り返しで `None` を返し、`pointee` がそこを `void` にする (`void *`)。
+  4. 欄の名前と型を一緒に持ち運ぶ (`pair_named`・`c_record_named_fields`・`c_record_named_field_tys`)。
+  5. `RESERVED_NAMES` に `unreachable` と `nullptr_t` を足した。
+
+## メモ
+
+- 1 と 2 の規則を 08-ffi.md §10.2 と spec-v0.1.1.md §1 に書いた (ADR は変えない)。E1277 の深さの注に「`Foreign` の C の型は数えない」を足した。
