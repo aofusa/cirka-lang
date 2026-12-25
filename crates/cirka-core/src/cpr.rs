@@ -18,6 +18,19 @@
 //! `I#` above). The shapes of mutually recursive functions are a greatest
 //! fixed point: a tail call of another such function contributes its shape.
 //!
+//! The first iteration (BUG-0255) judges each shape on what is known so
+//! far: a call of a function whose shape is not known yet is skipped, and
+//! a shape not worth a worker becomes a plain leaf. A function can then
+//! rise from a leaf once a later function's shape is known, and in a cycle
+//! of three or more tail calls such a leaf can circle forever (`f` builds
+//! only `Nothing` and calls `g`, `g` calls `h`, `h` calls `f`, and `g` and
+//! `h` build `Just`). When the first iteration has not settled after
+//! [`Limits::free`] rounds, a second one starts again from "anything"
+//! with a monotone step: each new shape is met with the old one, and
+//! shapes not worth a worker stay as they are until the end. Every change
+//! is then a step down in a lattice of finite height. Both are capped; the
+//! functions still changing at the cap get no worker.
+//!
 //! A function whose every return builds a constructor of one *sum* type
 //! (FEAT-1008) returns the index of the constructor and the leaves of
 //! every constructor it builds, zeros for those of the others:
@@ -67,6 +80,42 @@ use std::collections::{HashMap, HashSet};
 
 /// Constructors nested deeper than this are not flattened.
 const MAX_DEPTH: usize = 3;
+
+/// The bounds of the shape iteration (BUG-0255).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Rounds of the first iteration, whose step may let a shape rise.
+    /// Programs it settles within them keep the plans they always had.
+    pub free: usize,
+    /// Rounds of the monotone iteration that follows when the first one
+    /// has not settled.
+    pub cap: usize,
+}
+
+impl Limits {
+    /// The bounds for `n` candidates. A chain of `n` functions settles in
+    /// about `n` rounds of the first iteration. In the monotone one every
+    /// round with a change lowers a shape, and the shapes are shallow.
+    pub fn of(n: usize) -> Limits {
+        Limits {
+            free: 2 * n + 8,
+            cap: 8 * n + 64,
+        }
+    }
+}
+
+/// What the shape iteration did (BUG-0255).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rounds {
+    /// Rounds of the first iteration.
+    pub free: usize,
+    /// Rounds of the monotone iteration (0 when the first one settled).
+    pub monotone: usize,
+    /// Whether the monotone iteration reached its cap.
+    pub capped: bool,
+    /// The candidates still changing at the cap, given no worker.
+    pub fell_back: usize,
+}
 /// At most this many results.
 const MAX_LEAVES: usize = 8;
 
@@ -802,6 +851,8 @@ fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<
                 wanted.extend(g);
             });
         }
+        // A function enters `work` only when it enters `wanted`: at most
+        // once each.
         let mut work: Vec<String> = wanted.iter().cloned().collect();
         while let Some(f) = work.pop() {
             for g in return_calls(p, &f, cands) {
@@ -812,7 +863,9 @@ fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<
         }
         plans.retain(|f, s| !boxed_sum(s) || wanted.contains(f));
     }
-    loop {
+    // Every round but the last removes a plan: at most one more round than
+    // there are plans (BUG-0255: every fixed point here is bounded).
+    for _ in 0..=plans.len() {
         let gone: Vec<String> = plans
             .keys()
             .filter(|f| {
@@ -829,6 +882,8 @@ fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<
             plans.remove(&f);
         }
     }
+    // Not reached (no plan is left by then); the safe answer.
+    plans.clear();
 }
 
 /// The candidates that `f` calls in return position.
@@ -853,8 +908,123 @@ fn return_calls(p: &Program, f: &str, cands: &HashMap<String, Cand>) -> Vec<Stri
     out
 }
 
+/// One run of the shape iteration from "anything" (`None`), at most `cap`
+/// rounds.
+struct Run {
+    shapes: HashMap<String, Option<Shape>>,
+    rounds: usize,
+    /// Whether a round changed nothing.
+    settled: bool,
+    /// The candidates the last round changed (when not settled).
+    changing: Vec<String>,
+}
+
+/// The shapes of the candidates, a greatest fixed point (see the module
+/// documentation, BUG-0255). The first step (`monotone` false) judges each
+/// shape on what is known so far and makes one not worth a worker a leaf;
+/// it may let a shape rise. The monotone step meets the new shape with the
+/// old one and leaves acceptability to the end, so every change lowers a
+/// shape.
+fn iterate(
+    p: &Program,
+    cands: &HashMap<String, Cand>,
+    spec: &crate::ww::Spec<'_>,
+    params: &HashMap<String, Vec<bool>>,
+    monotone: bool,
+    cap: usize,
+) -> Run {
+    let mut shapes: HashMap<String, Option<Shape>> =
+        cands.keys().map(|k| (k.clone(), None)).collect();
+    let mut rounds = 0;
+    let mut changing: Vec<String> = Vec::new();
+    while rounds < cap {
+        rounds += 1;
+        changing.clear();
+        for b in &p.binds {
+            let Some(c) = cands.get(&b.name) else {
+                continue;
+            };
+            let (_, xs, body) = split_fun(&b.expr);
+            // The parameters that every call passes evaluated.
+            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
+            let mut ev: HashSet<u32> = xs
+                .iter()
+                .enumerate()
+                .filter(|(i, x)| x.ty.is_unboxed() || pv.is_some_and(|v| v[*i]))
+                .map(|(_, x)| x.id.id)
+                .collect();
+            let mut acc = None;
+            let walk = Rets {
+                p,
+                spec,
+                me: &b.name,
+                res: &c.res,
+                cands,
+                shapes: &shapes,
+            };
+            walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
+            let old = &shapes[&b.name];
+            let new = if monotone {
+                match (old, acc) {
+                    (Some(o), Some(s)) => Some(o.clone().meet(&s)),
+                    // Only divergence and calls of functions not known
+                    // yet: the meet with "anything".
+                    (Some(o), None) => Some(o.clone()),
+                    (None, s) => s,
+                }
+            } else {
+                match acc {
+                    Some(s) if acceptable(p, &c.tvs, &s) => Some(s),
+                    Some(_) => Some(Shape::Leaf(c.res.clone(), true)),
+                    // Only divergence and calls of functions not known yet.
+                    None => None,
+                }
+            };
+            let same = match (old, &new) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same(b),
+                _ => false,
+            };
+            if !same {
+                shapes.insert(b.name.clone(), new);
+                changing.push(b.name.clone());
+            }
+        }
+        if changing.is_empty() {
+            return Run {
+                shapes,
+                rounds,
+                settled: true,
+                changing,
+            };
+        }
+    }
+    Run {
+        shapes,
+        rounds,
+        settled: false,
+        changing,
+    }
+}
+
 /// Splits the functions with constructed product results; returns how many.
 pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
+    let (n, rounds) = product_results_limited(p, next, None);
+    debug_assert!(
+        !rounds.capped,
+        "BUG-0255: the CPR shape iteration reached its cap: {rounds:?}"
+    );
+    n
+}
+
+/// [`product_results`] with the bounds of the shape iteration (`None`:
+/// [`Limits::of`] the number of candidates), also reporting its rounds.
+pub fn product_results_limited(
+    p: &mut Program,
+    next: &mut u32,
+    limits: Option<Limits>,
+) -> (usize, Rounds) {
+    let mut rounds = Rounds::default();
     let mut cands = HashMap::new();
     for b in &p.binds {
         // Workers already split, and wrappers (they only call a worker).
@@ -903,57 +1073,31 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         );
     }
     if cands.is_empty() {
-        return 0;
+        return (0, rounds);
     }
     // Greatest fixed point: start from "anything" (None) and weaken.
-    let mut shapes: HashMap<String, Option<Shape>> =
-        cands.keys().map(|k| (k.clone(), None)).collect();
+    let lim = limits.unwrap_or_else(|| Limits::of(cands.len()));
     let spec = crate::ww::Spec::new(p);
     let params = crate::ww::whnf_params(p);
-    loop {
-        let mut changed = false;
-        for b in &p.binds {
-            let Some(c) = cands.get(&b.name) else {
-                continue;
-            };
-            let (_, xs, body) = split_fun(&b.expr);
-            // The parameters that every call passes evaluated.
-            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
-            let mut ev: HashSet<u32> = xs
-                .iter()
-                .enumerate()
-                .filter(|(i, x)| x.ty.is_unboxed() || pv.is_some_and(|v| v[*i]))
-                .map(|(_, x)| x.id.id)
-                .collect();
-            let mut acc = None;
-            let walk = Rets {
-                p,
-                spec: &spec,
-                me: &b.name,
-                res: &c.res,
-                cands: &cands,
-                shapes: &shapes,
-            };
-            walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
-            let new = match acc {
-                Some(s) if acceptable(p, &c.tvs, &s) => Some(s),
-                Some(_) => Some(Shape::Leaf(c.res.clone(), true)),
-                // Only divergence and calls of functions not known yet.
-                None => None,
-            };
-            let old = &shapes[&b.name];
-            let same = match (old, &new) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.same(b),
-                _ => false,
-            };
-            if !same {
-                shapes.insert(b.name.clone(), new);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
+    let first = iterate(p, &cands, &spec, &params, false, lim.free);
+    rounds.free = first.rounds;
+    let run = if first.settled {
+        first
+    } else {
+        // The first step is not monotone (BUG-0255): start again with the
+        // monotone one.
+        let run = iterate(p, &cands, &spec, &params, true, lim.cap);
+        rounds.monotone = run.rounds;
+        run
+    };
+    let mut shapes = run.shapes;
+    if !run.settled {
+        // The safe answer for the shapes still changing: no worker. The
+        // functions returning their calls lose theirs in `keep_wanted`.
+        rounds.capped = true;
+        rounds.fell_back = run.changing.len();
+        for f in run.changing {
+            shapes.insert(f, None);
         }
     }
     let mut plans: HashMap<String, Shape> = shapes
@@ -966,7 +1110,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
     keep_wanted(p, &mut plans, &cands);
 
     if plans.is_empty() {
-        return 0;
+        return (0, rounds);
     }
     let mut workers = HashMap::new();
     let names: HashSet<String> = p.binds.iter().map(|b| b.name.clone()).collect();
@@ -1075,7 +1219,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         n += 1;
         i += 2;
     }
-    n
+    (n, rounds)
 }
 
 /// Whether values of type `t` are linear (kind `LType`).
