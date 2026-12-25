@@ -543,5 +543,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
 | [BUG-0220](bugs/BUG-0220-show-float-cut-at-64-bytes.md) | `show` と `print` の `Float` は、位取りの形が 64 バイトを越えると黙って切れる | done | major | FEAT-0320 |
 | [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
+| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | todo | major | FEAT-0314 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
