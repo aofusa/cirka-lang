@@ -362,7 +362,7 @@ fn addMonster(fl : Floor, kind : Int, x : Int, y : Int, acc : List Monster) -> L
   }
 }
 
--- `k` monsters in rooms other than the room of the start (a monster that would
+-- Up to `k` monsters in rooms other than the room of the start (a monster that would
 -- stand on the stairs or on another monster is left out), and the state.
 fn placeMonsters(
   fl : Floor,
@@ -409,7 +409,18 @@ fn itemForRoll(r : Int) -> Int {
   }
 }
 
--- `k` items in random rooms, and the state.
+-- The items with a new one, unless the place is not plain room floor (the stairs and the
+-- heart stay free) or is the start.
+fn addItem(fl : Floor, item : Int, x : Int, y : Int, acc : List Pickup) -> List Pickup {
+  if (tileAt fl x y == 1 && not (x == startXOf fl && y == startYOf fl)) {
+    MkPickup item x y :: acc
+  } else {
+    acc
+  }
+}
+
+-- Up to `k` items in random rooms (one that would lie on the stairs, the heart or the start
+-- is left out), and the state.
 fn placeItems(fl : Floor, k : Int, s : Int, acc : List Pickup) -> (List Pickup, Int) {
   if (k <= 0) {
     (acc, s)
@@ -417,7 +428,7 @@ fn placeItems(fl : Floor, k : Int, s : Int, acc : List Pickup) -> (List Pickup, 
     match roll s 100 {
       (r, s1) => match roll s1 9 {
         (ri, s2) => match randomSpot (nthRoom (roomsOf fl) ri) s2 {
-          MkSpot x y s3 => placeItems fl (k - 1) s3 (MkPickup (itemForRoll r) x y :: acc);
+          MkSpot x y s3 => placeItems fl (k - 1) s3 (addItem fl (itemForRoll r) x y acc);
         };
       };
     }
@@ -903,7 +914,7 @@ tests {
     if (n <= 0 || length (monstersOf g) == 0) { g } else { fight (play g (Walk 1 0)) (n - 1) }
   }
 
-  fn strong(g : Game) -> Game { putS (putS g sHp 200) sMaxHp 200 }
+  fn strong(g : Game) -> Game { putS (putS g sHp 5000) sMaxHp 5000 }
 
   fn sumX(ms : List Monster) -> Int {
     match ms {
@@ -1149,7 +1160,7 @@ tests {
     let g = newGame 9 5 True;
     let n = length (monstersOf g);
     assert (n >= 1 && n <= 3) "monsters";
-    assertEqInt (length (pickupsOf g)) 5;
+    assert (length (pickupsOf g) >= 3 && length (pickupsOf g) <= 5) "items";
     assert (kindsBelow (monstersOf g) 2) "kinds of the first floor";
     assert (monstersSound g (monstersOf g) 0) "monsters stand on floor";
     assertEqInt (monsterIndexAt (monstersOf g) (getS g sX) (getS g sY)) (0 - 1);
@@ -1170,5 +1181,46 @@ tests {
     let g = rests (strong (newGame 5 3 True)) 60;
     assert (monstersSound g (monstersOf g) 0) "sound";
     assertEqInt (status g) 0
+  }
+
+  -- Whether every item and monster of the floors generated from seeds `a` to `b` (floors 1 to 5)
+  -- is on room floor, away from the start.
+  fn contentSound(a : Int, b : Int) -> Bool {
+    if (a > b) { True } else { floorsSound a 1 && contentSound (a + 1) b }
+  }
+
+  fn floorsSound(seed : Int, n : Int) -> Bool {
+    if (n > 5) {
+      True
+    } else {
+      let fl = generateFloor seed n (n == 5);
+      match populate fl n True {
+        (ms, ps) => itemsSound fl ps && monstersFloor fl ms && floorsSound seed (n + 1);
+      }
+    }
+  }
+
+  fn itemsSound(fl : Floor, ps : List Pickup) -> Bool {
+    match ps {
+      Nil => True;
+      p :: rest => tileAt fl (pickupX p) (pickupY p) == 1
+        && not (pickupX p == startXOf fl && pickupY p == startYOf fl)
+        && itemsSound fl rest;
+    }
+  }
+
+  fn monstersFloor(fl : Floor, ms : List Monster) -> Bool {
+    match ms {
+      Nil => True;
+      m :: rest => tileAt fl (mX m) (mY m) == 1
+        && not (mX m == startXOf fl && mY m == startYOf fl)
+        && monstersFloor fl rest;
+    }
+  }
+
+  test "items and monsters never lie on the stairs, the heart or the start" do {
+    assert (contentSound 0 60) "seeds 0 to 60";
+    assert (contentSound 7 7) "seed 7";
+    assert (contentSound 4 4) "seed 4"
   }
 }

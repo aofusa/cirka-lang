@@ -7,6 +7,7 @@ module Main;
 --
 -- Options: `--seed N`, `--floors N`, `--no-monsters`, `--scenario NAME` and
 -- `--dump-screen` (print only the final screen).
+import Data.String as S;
 import Dungeon.Game;
 import Dungeon.Keys;
 import Dungeon.Scenario;
@@ -102,6 +103,11 @@ fn startGame(seed : Int, floors : Int, armed : Bool, scen : String) -> Game {
 
 -- ---- one line ----
 
+-- A line holds at most this many keys; the rest of a longer line is dropped.
+fn maxKeys() -> Int { 2000 }
+
+fn tooLong() -> String { "The line is too long: only its first 2000 keys are used." }
+
 fn isWord(cs : List Int, text : String) -> Bool { sameBytes cs (bytesOf text) }
 
 -- One line of input. With `dump` the messages pile up (the last twelve are kept)
@@ -116,7 +122,9 @@ fn step(g : Game, line : String, dump : Bool) -> Reply {
     match cs {
       Nil => MkReply g "" True;
       _ => {
-        let g1 = runKeys (if (dump) { g } else { clearLog g }) cs;
+        let base = if (dump) { g } else { clearLog g };
+        let g2 = runKeys base (takeN maxKeys cs);
+        let g1 = if (length cs > maxKeys) { say g2 tooLong } else { g2 };
         MkReply g1 (if (dump) { "" } else { screenText g1 }) (status g1 == 0)
       };
     }
@@ -205,6 +213,24 @@ tests {
         assertEqInt (getS g sX) 3;
         assert (out == screenText g) "screen"
       };
+    }
+  }
+
+  test "a long line is cut" do {
+    match step (startGame 1 5 False "cell") (S.fromChars (map chr (fill 2500 120))) False {
+      MkReply g out more => do {
+        assert more "goes on";
+        assertEqInt (length (logOf g)) 12;
+        assert (out == screenText g) "screen";
+        assert (head1 (logOf g) == tooLong) "last message"
+      };
+    }
+  }
+
+  fn head1(ms : List String) -> String {
+    match ms {
+      Nil => "";
+      m :: _ => m;
     }
   }
 
