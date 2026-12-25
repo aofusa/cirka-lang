@@ -185,7 +185,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1043](features/FEAT-1043-windows-io-layer.md) | Windows の I/O 層 (ソケット・イベントループ・プロセス・シグナル) | todo | P2 | 0054 |
 | [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
-| [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | in-progress | P1 | 1036, 1042 |
+| [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
 
 
 ## aCHC
@@ -520,6 +520,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
 | [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | done | major | FEAT-0053 |
 | [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | todo | minor | FEAT-0053, BUG-0203 |
+| [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
 | [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
 | [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
 
