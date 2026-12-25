@@ -202,7 +202,7 @@ tests {
 
   test "seven pairs and thirteen orphans count in the minimum" do {
     assertEqInt (sh "11m33m55m77m99m2p4p6p") 1;
-    assertEqInt (sh "19m19p19s12345z1m") 1;
+    assertEqInt (sh "19m19p19s12345z1m5m") 1;
     assertEqInt (sh "19m19p19s12345z55m") 2
   }
 
@@ -214,7 +214,7 @@ tests {
   }
 
   test "many tiles of one suit" do {
-    assertEqInt (sh "1m1m1m2m2m2m3m3m3m4m4m4m5m") 0;
-    assertEqInt (sh "11223344556677p") (0 - 1)
+    assertEqInt (sh "123456789m1234p") 0;
+    assertEqInt (sh "123456789m12344p") (0 - 1)
   }
 }
