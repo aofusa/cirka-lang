@@ -409,6 +409,13 @@ pub(crate) fn compile_and_run(
         }
         return ExitCode::SUCCESS;
     }
+    // A Windows executable linked here does not run here (ADR-283).
+    if matches!(args.command, Command::Run | Command::Test)
+        && let Err(e) = args.opts.target().and_then(pipeline::check_runnable)
+    {
+        em.emit(&Diagnostic::error(e), &sm);
+        return ExitCode::from(1);
+    }
     let cfg = Config::from_env();
     let exe = match (&args.output, args.command) {
         (Some(o), _) => o.clone(),
@@ -660,16 +667,44 @@ mod tests {
         use cirka_codegen_llvm::target::{TARGETS, host_target};
         // Only the machine's own target links (ADR-262).
         let host = host_target().map(|h| h.triple);
+        let none = Config::default();
+        let sdk = Config {
+            windows_sdk_dir: Some(PathBuf::from("/xwin")),
+            ..Config::default()
+        };
         for t in &TARGETS {
-            let r = pipeline::check_linkable(t);
+            let r = pipeline::check_linkable(&none, t);
+            assert_eq!(pipeline::linkable(&none, t), r.is_ok(), "{t}");
+            // Windows links from any machine with the SDK (ADR-283); the
+            // variable changes nothing for the other targets.
+            let windows = t.triple == "x86_64-pc-windows-msvc";
+            assert_eq!(
+                pipeline::linkable(&sdk, t),
+                windows || Some(t.triple) == host,
+                "{t}"
+            );
+            assert_eq!(
+                pipeline::check_runnable(t).is_ok(),
+                Some(t.triple) == host,
+                "{t}"
+            );
             if Some(t.triple) == host {
                 assert_eq!(r, Ok(()));
                 continue;
             }
-            let e = r.unwrap_err();
+            let e = r.clone().unwrap_err();
             assert!(e.contains(&format!("`{}`", t.triple)), "{e}");
             assert!(e.contains("only for the target of this machine"), "{e}");
             assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
+            assert_eq!(e.contains("CIRKA_WINDOWS_SDK_DIR"), windows, "{e}");
+            if !windows {
+                assert_eq!(pipeline::check_linkable(&sdk, t), r);
+            }
+            let e = pipeline::check_runnable(t).unwrap_err();
+            assert!(
+                e.contains(&format!("`{}` do not run on this machine", t.triple)),
+                "{e}"
+            );
         }
         let cfg = |t: &str| Config {
             target: t.to_string(),
@@ -693,10 +728,11 @@ mod tests {
         use cirka_codegen_llvm::target::{TARGETS, default_target};
         for t in &TARGETS {
             for e in Emit::ALL {
-                let r = pipeline::check_emit(t, e);
+                let cfg = Config::default();
+                let r = pipeline::check_emit(&cfg, t, e);
                 match e {
                     Emit::Llvm | Emit::Obj => assert_eq!(r, Ok(()), "{t} {e:?}"),
-                    Emit::Exe => assert_eq!(r, pipeline::check_linkable(t), "{t} {e:?}"),
+                    Emit::Exe => assert_eq!(r, pipeline::check_linkable(&cfg, t), "{t} {e:?}"),
                     Emit::Staticlib | Emit::Cdylib if t.is_default() => {
                         assert_eq!(r, Ok(()), "{t} {e:?}")
                     }
@@ -727,6 +763,17 @@ mod tests {
         assert_eq!(
             pipeline::default_output(&a.opts, "Main"),
             PathBuf::from("Main.o")
+        );
+        // A Windows executable is `<stem>.exe` without `-o` (ADR-283).
+        let a = args("build --target=x86_64-pc-windows-msvc Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.exe")
+        );
+        let a = args("build --target=aarch64-apple-darwin Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main")
         );
         for e in Emit::ALL {
             let mut o = Options::new("x");

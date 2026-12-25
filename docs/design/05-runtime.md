@@ -876,7 +876,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 x86-64 の Windows (`x86_64-pc-windows-msvc`) では、`sys/windows.rs` が Universal CRT (UCRT) と文書化された Win32 の関数 (kernel32・bcrypt)
 を手で宣言し、ランタイムの使う `sys::` の名前と型を POSIX の形で出す (ADR-278)。クレートは足さない。移植したものはプログラムに見える
 動作を Linux に合わせる: errno は Linux の番号、出力のバイト、終了コード。リンク (lld-link と MSVC の CRT・SDK) は第 2 段の 2 で、
-CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
+CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す (静的な CRT だけ、07-backend.md §4.2、ADR-283)。
 
 - 移植したもの:
   - メモリ: 匿名の `mmap` は `VirtualAlloc(MEM_RESERVE|MEM_COMMIT)` (保護は `PROT_*` から。`PROT_NONE` は `PAGE_NOACCESS`)、`mprotect` は

@@ -78,7 +78,17 @@ impl NativeOptions {
 /// then the workspace build directories produced by
 /// `scripts/build-runtime.sh` (`target/rt/release`, `target/rt-debug/release`)
 /// found from the executable's location or the source tree.
+/// For x86_64-pc-windows-msvc (the target of `cfg`), the runtime of
+/// [`windows_runtime_path`] instead.
 pub fn find_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    if is_windows(&cfg.target) {
+        let p = windows_runtime_path(cfg.runtime_dir.as_deref(), kind)?;
+        return if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!("runtime library not found: {}", p.display()))
+        };
+    }
     let (target, sub) = kind.dirs();
     if let Some(dir) = &cfg.runtime_dir {
         let p = dir.join(sub).join("libcirka_rt.a");
@@ -311,6 +321,159 @@ pub fn clang_target_args(clang: &str, target: &str) -> Vec<String> {
     args
 }
 
+/// The triple of Windows, the one target that links from another machine
+/// (with `CIRKA_WINDOWS_SDK_DIR`, ADR-283).
+pub const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+/// Whether `target` (a triple of the table, or an alias) is Windows.
+pub fn is_windows(target: &str) -> bool {
+    cirka_codegen_llvm::target::lookup(target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::Windows)
+}
+
+/// The runtime of Windows in the directory `dir` (`CIRKA_RUNTIME_DIR`,
+/// ADR-283): `<dir>/x86_64-pc-windows-msvc/cirka_rt.lib` and
+/// `<dir>/x86_64-pc-windows-msvc/debug/cirka_rt.lib`, the layout that
+/// `scripts/build-cross.sh windows --runtime` writes (its `rt/`). There is
+/// no ThreadSanitizer runtime for Windows, and no default directory.
+pub fn windows_runtime_path(dir: Option<&Path>, kind: RuntimeKind) -> Result<PathBuf, String> {
+    let sub = match kind {
+        RuntimeKind::Release => None,
+        RuntimeKind::Debug => Some("debug"),
+        RuntimeKind::Tsan => {
+            return Err(format!(
+                "`--runtime=tsan` is not available for target `{WINDOWS_TRIPLE}`: \
+                 ThreadSanitizer runs on Linux only (05-runtime.md §9.7)"
+            ));
+        }
+    };
+    let dir = dir.ok_or_else(|| {
+        format!(
+            "the runtime for target `{WINDOWS_TRIPLE}` is not found: set CIRKA_RUNTIME_DIR \
+             to the directory `rt` of `scripts/build-cross.sh windows --runtime` (it holds \
+             `{WINDOWS_TRIPLE}/cirka_rt.lib`)"
+        )
+    })?;
+    let mut p = dir.join(WINDOWS_TRIPLE);
+    if let Some(sub) = sub {
+        p.push(sub);
+    }
+    p.push("cirka_rt.lib");
+    Ok(p)
+}
+
+/// The library directories of the MSVC CRT and the Windows SDK in xwin's
+/// layout under `sdk` (`CIRKA_WINDOWS_SDK_DIR`, ADR-283): `crt/lib/<arch>`,
+/// `sdk/lib/um/<arch>` and `sdk/lib/ucrt/<arch>`, where `<arch>` is xwin's
+/// `x86_64`, or Microsoft's `x64` (xwin's `--preserve-ms-arch-notation`)
+/// when only that exists.
+pub fn windows_lib_dirs(sdk: &Path) -> Vec<PathBuf> {
+    let arch = if !sdk.join("crt/lib/x86_64").exists() && sdk.join("crt/lib/x64").exists() {
+        "x64"
+    } else {
+        "x86_64"
+    };
+    ["crt/lib", "sdk/lib/um", "sdk/lib/ucrt"]
+        .iter()
+        .map(|d| sdk.join(d).join(arch))
+        .collect()
+}
+
+/// The C runtime of a Windows executable (ADR-283): the static CRT
+/// (`/MT`: libcmt, libvcruntime, libucrt), so that the program runs on a
+/// Windows without the Visual C++ redistributable, as cirka.exe does with
+/// `+crt-static`. clang's `-l<name>` is lld-link's `<name>.lib`.
+const WINDOWS_CRT: [&str; 3] = ["-llibucrt", "-llibvcruntime", "-llibcmt"];
+
+/// The system libraries of the runtime on Windows: those of the `#[link]`
+/// blocks of `cirka-runtime/src/sys/windows.rs` (ADR-278).
+const WINDOWS_SYSTEM_LIBS: [&str; 2] = ["-lkernel32", "-lbcrypt"];
+
+/// The C runtimes a Windows executable never takes besides the static one
+/// (ADR-283): the DLL CRT (`/MD`) and the debug CRTs. A library that asks
+/// for one (`/DEFAULTLIB`) does not bring a second CRT into the program.
+const WINDOWS_OTHER_CRTS: [&str; 9] = [
+    "msvcrt.lib",
+    "msvcrtd.lib",
+    "vcruntime.lib",
+    "vcruntimed.lib",
+    "ucrt.lib",
+    "ucrtd.lib",
+    "libcmtd.lib",
+    "libvcruntimed.lib",
+    "libucrtd.lib",
+];
+
+/// The libraries of Linux's C library that are the UCRT's and kernel32's
+/// on Windows: an FFI `-lm` (`extern "C" link "m"`), `-lpthread`, `-ldl`
+/// or `-lc` is dropped for Windows, where no such library exists.
+const POSIX_LIBS: [&str; 4] = ["-lm", "-lpthread", "-ldl", "-lc"];
+
+/// The FFI link arguments (`-l`, `-L`, `-Wl,` and the program's C
+/// libraries) for Windows: as given, which clang passes to lld-link in its
+/// form (`-l<lib>` is `<lib>.lib`, `-L<dir>` is `-libpath:<dir>`, `-Wl,`
+/// must hold lld-link's options), less the C library's [`POSIX_LIBS`].
+pub fn windows_ffi_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|a| !POSIX_LIBS.contains(&a.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The arguments of `clang` that link the IR file `ll` with the runtime
+/// `rt` into the Windows executable `exe` (ADR-283, 07-backend.md §4.2):
+///
+/// - clang runs lld-link (`-fuse-ld=lld`) for `--target=x86_64-pc-windows-msvc`;
+/// - the static CRT comes before the runtime: `cirka_rt.lib` holds Rust's
+///   compiler-builtins, and lld-link takes a symbol from the first library
+///   on the command line that defines it, so the program's math functions
+///   are the UCRT's (as `-lm` before the runtime on Linux, BUG-0028);
+/// - the SDK's library directories (`/libpath:`) when `sdk` is given (else
+///   clang's own search, as on a Windows machine with Visual Studio);
+/// - `/subsystem:console`, `/opt:ref` (GNU ld's `--gc-sections`), and no
+///   other CRT ([`WINDOWS_OTHER_CRTS`]);
+/// - the PE stack reserve stays the default (1 MiB): the program runs on a
+///   thread of its own with `CIRKA_STACK_SIZE` (05-runtime.md §12.1), and
+///   the first thread only starts it.
+pub fn windows_link_args(
+    clang: &str,
+    ll: &Path,
+    rt: &Path,
+    sdk: Option<&Path>,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Vec<String> {
+    let mut args = llvm_opt_args(opts.opt_level);
+    args.extend(clang_target_args(clang, WINDOWS_TRIPLE));
+    args.push("-fuse-ld=lld".to_string());
+    args.push(ll.display().to_string());
+    args.extend(WINDOWS_CRT.iter().map(|s| s.to_string()));
+    args.push(rt.display().to_string());
+    args.extend(WINDOWS_SYSTEM_LIBS.iter().map(|s| s.to_string()));
+    args.extend(windows_ffi_args(&opts.link_args));
+    let mut linker: Vec<String> = Vec::new();
+    if let Some(sdk) = sdk {
+        linker.extend(
+            windows_lib_dirs(sdk)
+                .iter()
+                .map(|d| format!("/libpath:{}", d.display())),
+        );
+    }
+    linker.extend(["/subsystem:console".to_string(), "/opt:ref".to_string()]);
+    linker.extend(
+        WINDOWS_OTHER_CRTS
+            .iter()
+            .map(|l| format!("/nodefaultlib:{l}")),
+    );
+    for a in linker {
+        args.push("-Xlinker".to_string());
+        args.push(a);
+    }
+    args.push("-o".to_string());
+    args.push(exe.display().to_string());
+    args
+}
+
 /// Compiles LLVM IR text into an executable.
 pub fn link_ir(
     cfg: &Config,
@@ -323,6 +486,18 @@ pub fn link_ir(
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     let rt = find_runtime(cfg, opts.runtime)?;
+    if is_windows(&cfg.target) {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(windows_link_args(
+            &cfg.clang,
+            &ll,
+            &rt,
+            cfg.windows_sdk_dir.as_deref(),
+            opts,
+            exe,
+        ));
+        return run_tool(cmd, &cfg.clang);
+    }
     let mut cmd = Command::new(&cfg.clang);
     cmd.args(llvm_opt_args(opts.opt_level))
         .args(clang_target_args(&cfg.clang, &cfg.target));
@@ -682,10 +857,202 @@ pub fn link_library(
 #[cfg(test)]
 mod tests {
     use super::{
-        Emit, HOST_RUSTFLAGS, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS,
-        apple_clang_args, clang_target_args, is_apple_clang_version, llvm_opt_args, llvm_opt_level,
-        version_script, workspace_root,
+        Emit, HOST_RUSTFLAGS, NativeOptions, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS,
+        RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args, clang_target_args, find_runtime,
+        is_apple_clang_version, is_windows, llvm_opt_args, llvm_opt_level, version_script,
+        windows_ffi_args, windows_lib_dirs, windows_link_args, windows_runtime_path,
+        workspace_root,
     };
+    use std::path::{Path, PathBuf};
+
+    /// The Windows link (ADR-283): clang with lld-link, the static CRT
+    /// before the runtime, the system libraries of sys/windows.rs, the
+    /// SDK's directories, a console program, `/opt:ref`, no other CRT.
+    /// The paths are Unix paths: the link is made on Linux.
+    #[cfg(unix)]
+    #[test]
+    fn windows_link_command_line() {
+        let opts = NativeOptions {
+            link_args: vec![
+                "-lm".to_string(),
+                "-lz".to_string(),
+                "-L/opt/z/lib".to_string(),
+                "-lpthread".to_string(),
+            ],
+            ..NativeOptions::default()
+        };
+        let none = "/nonexistent/cirka-test-clang";
+        let args = windows_link_args(
+            none,
+            Path::new("/b/out.ll"),
+            Path::new("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"),
+            Some(Path::new("/xwin")),
+            &opts,
+            Path::new("/o/fib.exe"),
+        );
+        let want: Vec<String> = [
+            "-O3",
+            "-mllvm",
+            "-force-ordered-reductions",
+            "--target=x86_64-pc-windows-msvc",
+            "-Wno-override-module",
+            "-fuse-ld=lld",
+            "/b/out.ll",
+            "-llibucrt",
+            "-llibvcruntime",
+            "-llibcmt",
+            "/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
+            "-lkernel32",
+            "-lbcrypt",
+            "-lz",
+            "-L/opt/z/lib",
+            "-Xlinker",
+            "/libpath:/xwin/crt/lib/x86_64",
+            "-Xlinker",
+            "/libpath:/xwin/sdk/lib/um/x86_64",
+            "-Xlinker",
+            "/libpath:/xwin/sdk/lib/ucrt/x86_64",
+            "-Xlinker",
+            "/subsystem:console",
+            "-Xlinker",
+            "/opt:ref",
+            "-Xlinker",
+            "/nodefaultlib:msvcrt.lib",
+            "-Xlinker",
+            "/nodefaultlib:msvcrtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:vcruntime.lib",
+            "-Xlinker",
+            "/nodefaultlib:vcruntimed.lib",
+            "-Xlinker",
+            "/nodefaultlib:ucrt.lib",
+            "-Xlinker",
+            "/nodefaultlib:ucrtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:libcmtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:libvcruntimed.lib",
+            "-Xlinker",
+            "/nodefaultlib:libucrtd.lib",
+            "-o",
+            "/o/fib.exe",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(args, want);
+        // No Linux flag reaches lld-link.
+        for linux in ["-lm", "-lpthread", "-Wl,--gc-sections", "-Wl,-dead_strip"] {
+            assert!(!args.iter().any(|a| a == linux), "{linux}");
+        }
+        // Without the SDK, clang's own search (a Windows machine with
+        // Visual Studio): no `/libpath:`.
+        let opts = NativeOptions {
+            opt_level: 0,
+            ..NativeOptions::default()
+        };
+        let args = windows_link_args(
+            none,
+            Path::new("out.ll"),
+            Path::new("cirka_rt.lib"),
+            None,
+            &opts,
+            Path::new("a.exe"),
+        );
+        assert_eq!(args[0], "-O0");
+        assert!(!args.iter().any(|a| a.starts_with("/libpath:")), "{args:?}");
+        assert_eq!(args[args.len() - 2..], ["-o", "a.exe"]);
+    }
+
+    /// The FFI arguments for Windows: as given, less Linux's C library.
+    #[test]
+    fn windows_ffi_arguments() {
+        let given: Vec<String> = [
+            "-lm",
+            "-lc",
+            "-ldl",
+            "-lpthread",
+            "-lfoo",
+            "-L/x",
+            "-Wl,/stack:4194304",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            windows_ffi_args(&given),
+            ["-lfoo", "-L/x", "-Wl,/stack:4194304"]
+        );
+    }
+
+    /// xwin's directories: `x86_64`, or `x64` when only that exists.
+    #[test]
+    fn windows_sdk_directories() {
+        let dirs = windows_lib_dirs(Path::new("/nonexistent/xwin"));
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/nonexistent/xwin/crt/lib/x86_64"),
+                PathBuf::from("/nonexistent/xwin/sdk/lib/um/x86_64"),
+                PathBuf::from("/nonexistent/xwin/sdk/lib/ucrt/x86_64"),
+            ]
+        );
+        let root = std::env::temp_dir().join(format!("cirka-xwin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crt/lib/x64")).unwrap();
+        let dirs = windows_lib_dirs(&root);
+        assert_eq!(dirs[0], root.join("crt/lib/x64"));
+        assert_eq!(dirs[2], root.join("sdk/lib/ucrt/x64"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The runtime of Windows is in `CIRKA_RUNTIME_DIR/<triple>/` (the
+    /// layout of `build-cross.sh --runtime`); TSan is a diagnostic, and
+    /// without the directory the error says what to set. The host's
+    /// lookup does not change.
+    #[test]
+    fn windows_runtime_paths() {
+        let dir = Path::new("/rt");
+        assert_eq!(
+            windows_runtime_path(Some(dir), RuntimeKind::Release),
+            Ok(PathBuf::from("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"))
+        );
+        assert_eq!(
+            windows_runtime_path(Some(dir), RuntimeKind::Debug),
+            Ok(PathBuf::from(
+                "/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib"
+            ))
+        );
+        let e = windows_runtime_path(Some(dir), RuntimeKind::Tsan).unwrap_err();
+        assert!(e.contains("`--runtime=tsan` is not available"), "{e}");
+        let e = windows_runtime_path(None, RuntimeKind::Release).unwrap_err();
+        assert!(e.contains("CIRKA_RUNTIME_DIR"), "{e}");
+        assert!(e.contains("build-cross.sh windows --runtime"), "{e}");
+        assert!(is_windows("x86_64-pc-windows-msvc"));
+        for t in [
+            "x86_64-unknown-linux-gnu",
+            "x86_64-linux-gnu",
+            "aarch64-apple-darwin",
+            "bogus",
+        ] {
+            assert!(!is_windows(t), "{t}");
+        }
+        let cfg = |target: &str| crate::Config {
+            target: target.to_string(),
+            runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
+            ..crate::Config::default()
+        };
+        let rt = PathBuf::from("/nonexistent/cirka-rt");
+        let e = find_runtime(&cfg("x86_64-pc-windows-msvc"), RuntimeKind::Debug).unwrap_err();
+        let want = rt
+            .join("x86_64-pc-windows-msvc")
+            .join("debug")
+            .join("cirka_rt.lib");
+        assert_eq!(e, format!("runtime library not found: {}", want.display()));
+        let e = find_runtime(&cfg("x86_64-unknown-linux-gnu"), RuntimeKind::Debug).unwrap_err();
+        let want = rt.join("debug").join("libcirka_rt.a");
+        assert_eq!(e, format!("runtime library not found: {}", want.display()));
+    }
 
     /// The driver builds the runtime with the flags of
     /// scripts/build-runtime.sh: otherwise each would rebuild the runtime

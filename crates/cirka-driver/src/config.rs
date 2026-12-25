@@ -23,6 +23,11 @@ pub struct Config {
     /// `CIRKA_RUNTIME_DIR`: directory containing `libcirka_rt.a`
     /// (release) and `debug/libcirka_rt.a`; empty = auto-detect.
     pub runtime_dir: Option<PathBuf>,
+    /// `CIRKA_WINDOWS_SDK_DIR`: the MSVC CRT and Windows SDK libraries in
+    /// the layout of xwin (`crt/lib/x86_64`, `sdk/lib/{um,ucrt}/x86_64`),
+    /// with which programs link for x86_64-pc-windows-msvc from another
+    /// machine (ADR-283); empty = no cross-linking for Windows.
+    pub windows_sdk_dir: Option<PathBuf>,
     /// `CIRKA_Z3`: SMT solver; `None` disables verification.
     pub z3: Option<String>,
     /// `CIRKA_VERIFY_TIMEOUT`: per-query wall-clock limit in milliseconds
@@ -48,6 +53,7 @@ impl Default for Config {
                 .map_or("x86_64-unknown-linux-gnu", |t| t.triple)
                 .into(),
             runtime_dir: None,
+            windows_sdk_dir: None,
             z3: None,
             verify_timeout_ms: 60_000,
             verify_rlimit: 500_000,
@@ -74,6 +80,9 @@ impl Config {
             nm: s("CIRKA_NM", d.nm),
             target: s("CIRKA_TARGET", d.target),
             runtime_dir: get("CIRKA_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            windows_sdk_dir: get("CIRKA_WINDOWS_SDK_DIR")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             z3: get("CIRKA_Z3").filter(|v| !v.is_empty()),
@@ -128,6 +137,7 @@ mod tests {
             ("CIRKA_Z3", ""),
             ("CIRKA_VERIFY_TIMEOUT", "500"),
             ("CIRKA_RUNTIME_DIR", "/rt"),
+            ("CIRKA_WINDOWS_SDK_DIR", ""),
         ]
         .into_iter()
         .collect();
@@ -140,6 +150,11 @@ mod tests {
         assert_eq!(c.verify_rlimit, 500_000);
         assert_eq!(c.runtime_dir, Some(PathBuf::from("/rt")));
         assert_eq!(c.target, "x86_64-unknown-linux-gnu");
+        // Empty: no cross-linking for Windows (ADR-283).
+        assert_eq!(c.windows_sdk_dir, None);
+        let c =
+            Config::from_lookup(|k| (k == "CIRKA_WINDOWS_SDK_DIR").then_some("/xwin".to_string()));
+        assert_eq!(c.windows_sdk_dir, Some(PathBuf::from("/xwin")));
     }
 
     /// A checkout is found from a file or directory inside it, the

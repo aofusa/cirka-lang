@@ -158,6 +158,51 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   解決されうる (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。`-lm` を前に置けば避けられる。
 - 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
 
+### 4.2 Windows へのリンク (FEAT-0054、ADR-283)
+
+`x86_64-pc-windows-msvc` の実行ファイルは、Linux の上で clang と lld-link でリンクする (Windows のホストには MSVC も LLVM もない)。
+`CIRKA_WINDOWS_SDK_DIR` が MSVC の CRT と Windows SDK のライブラリ (xwin の配置: `crt/lib/x86_64`・`sdk/lib/um/x86_64`・`sdk/lib/ucrt/x86_64`。
+`x86_64` がなく `x64` だけあればそれ) を指すときだけ、このターゲットはリンクできる (`pipeline::linkable`)。空なら、これまでどおり
+ターゲットを名指す誤りで、誤りは変数の名前を言う。ライブラリ (`staticlib`・`cdylib`) は Linux だけのまま (`check_emit`)。
+
+```
+$CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msvc -Wno-override-module -fuse-ld=lld out.ll \
+    -llibucrt -llibvcruntime -llibcmt <rt>/x86_64-pc-windows-msvc/cirka_rt.lib -lkernel32 -lbcrypt <FFI の引数> \
+    -Xlinker /libpath:<sdk>/crt/lib/x86_64 -Xlinker /libpath:<sdk>/sdk/lib/um/x86_64 -Xlinker /libpath:<sdk>/sdk/lib/ucrt/x86_64 \
+    -Xlinker /subsystem:console -Xlinker /opt:ref -Xlinker /nodefaultlib:msvcrt.lib … -o <exe>
+```
+
+- clang は `-fuse-ld=lld` で lld-link を動かす。`-l<名前>` は lld-link の `<名前>.lib` に、`-L<dir>` は `-libpath:<dir>` になる。
+  clang は自分で `-defaultlib:libcmt`・`-defaultlib:oldnames` も足す。
+- ランタイム: `$CIRKA_RUNTIME_DIR/x86_64-pc-windows-msvc/cirka_rt.lib` (release) と `…/debug/cirka_rt.lib` (debug)。
+  `scripts/build-cross.sh windows --runtime` の `rt/` の配置。ホストのランタイムの探し方は変えない。`--runtime=tsan` は診断にする。
+  既定の場所はない (`CIRKA_RUNTIME_DIR` が要る)。
+- CRT (ADR-283): 静的な CRT (`/MT`: libcmt・libvcruntime・libucrt) だけを使う。プログラムは Visual C++ の再頒布パッケージのない
+  素の Windows 10・11 で動く (cirka.exe の `+crt-static` と同じ)。ランタイムのアーカイブは no_std なので、rustc は
+  `+crt-static` のあるなしにかかわらず CRT の `/DEFAULTLIB` を書かない (CRT を選ぶのは std の `libc` クレートで、core と
+  compiler-builtins は名指さない)。リンクの行が CRT を名指し、ほかの CRT (DLL 版の msvcrt・vcruntime・ucrt と、デバッグ版の
+  `*d.lib`) は `/nodefaultlib:` で断るので、LNK4098 (defaultlib の衝突) も 2 つ目の CRT も起きない。ランタイムは Docker の
+  イメージの `+crt-static` で作り、`cfg(target_feature = "crt-static")` も実行ファイルと合わせる。
+- ライブラリの順序: lld-link は、未定義の記号を、コマンド行で先にあるライブラリのうちそれを定義するものから取る (GNU ld のように
+  後ろ向きの参照を断らないが、順序は効く)。`cirka_rt.lib` には Rust の compiler-builtins が入っているので、CRT (UCRT) を
+  ランタイムより前に置き、プログラムの数学関数を UCRT のものにする (Linux で `-lm` を前に置くのと同じ、BUG-0028)。
+- システムのライブラリ: `sys/windows.rs` の `#[link]` の kernel32・bcrypt。UCRT の関数はリンクの行の CRT が与える。
+  `-lm`・`-lpthread` は渡さない (UCRT が数学関数を持つ)。
+- `/subsystem:console` (入口は CRT の `mainCRTStartup`、ランタイムの C の `main` を呼ぶ)、`/opt:ref` (`--gc-sections` の代わり)。
+- スタック: PE のスタックの予約 (`/stack:`) は既定 (1 MiB) のまま。プログラムはランタイムが `CreateThread` で作る自分のスレッド
+  (`CIRKA_STACK_SIZE`、既定 512 MiB の予約) で走り、最初のスレッドは起動して待つだけ (05-runtime.md §12.1)。例外のフックの
+  ファイバー (ADR-282) もスレッドのスタックの大きさから予約する。
+- 出力の名前: `-o` がなければ `<stem>.exe` (表の `exe_suffix`)。`-o` の名前はそのまま使う (`.exe` を足さない)。
+- `run`・`test` は、この機械で動かないターゲット (Linux の上の Windows) では誤りにする (`pipeline::check_runnable`)。`build` で作り、
+  Windows のホストで動かす ([15-gpu-and-remote.md](15-gpu-and-remote.md) §3.3)。
+- FFI の引数: `-l`・`-L`・`-Wl,` とプログラムの C のライブラリはそのまま clang に渡す (clang が lld-link の形にする。`-Wl,` には
+  lld-link のオプションを書く)。Linux の C ライブラリの `-lm`・`-lpthread`・`-ldl`・`-lc` は Windows にはないので落とす。
+  Linux の行は変えない。
+- 確かめ方: `tests/targets.rs` の `windows_executables_link_on_linux` が、変数とランタイムがあるとき `fib` を release と debug で
+  リンクし、PE のヘッダ (`MZ`・`PE\0\0`・機械 0x8664・PE32+・コンソール) を見る。なければ飛ばす (CI のテストのイメージには
+  どちらもない)。CI のクロスビルドのジョブ (`docker/Dockerfile.windows` の `tests` のステージ) が、xwin の CRT と SDK で
+  テストのプログラムをリンクする。
+
 ## 5. デバッグ情報
 
 第一段階後半で DWARF の行情報を出力する (`-g`)。MIR の各命令は Core/ソースの `Span` を保持しているため、それを `!dbg` に変換する。
@@ -212,6 +257,7 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   - Windows での例外の捕捉 (アンワインドのモード: `catch`、または `--unwind`)。ランタイムは Itanium の ABI
     (`_Unwind_RaiseException`) で巻き戻し、SEH には対応していない。捕捉しない例外 (中断) はそのまま使える。
 - リンク: 既定のターゲット以外のリンクは、ランタイムが移植されるまで、ターゲットを名指す誤りにする (`pipeline::check_linkable`)。
+  Windows は `CIRKA_WINDOWS_SDK_DIR` があればリンクする (§4.2、ADR-283)。
   `--emit=llvm` は IR を書き、`--emit=obj` はそれを `clang --target=<triple> -c` でオブジェクトにする (ランタイムもリンクもなし。
   ライブラリ様式にはせず、既定の名前は表の接尾辞、Windows では `.obj`)。ライブラリ (`staticlib`・`cdylib`、ADR-236) は Phase 2C では
   既定のターゲットだけで、ほかのターゲットでは専用の誤りにする (`pipeline::check_emit`)。CI (`tests/targets.rs`) は、`tests/cirkalang/run`・
