@@ -5071,3 +5071,119 @@ fn records_the_binders_of_one_file_only() {
     assert!(!other.is_empty());
     assert!(other.iter().all(|b| b.span.file == prelude), "{other:?}");
 }
+
+/// `src` (the module `Main`, in the v2 syntax) elaborated with the core
+/// libraries of `lib/cirkalang/core` (`Foreign`), as a program that
+/// exports to C is.
+fn elab_core_v2(src: &str) -> Elaborated {
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::V2,
+        ..Default::default()
+    };
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang/core");
+    let mut loader = cirkalang_resolve::FsLoader::new(vec![core], 0);
+    match resolve_program(&mut sm, id, src, &mut loader, &opts) {
+        Ok(p) => elaborate(&p),
+        Err(e) => panic!(
+            "resolve errors: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        ),
+    }
+}
+
+/// The aliases of BUG-0199: `f0` is `CInt`, and each `f{i}` a function
+/// pointer type with 4 parameters of type `f{i-1}`, up to `f{levels}`;
+/// then the export `e` with one parameter of type `cb`.
+fn alias_tower_src(levels: usize, cb: &str) -> String {
+    let mut s = String::from("module Main;\n\nimport Foreign;\n\nfn f0() -> Type { CInt }\n");
+    for i in 1..=levels {
+        let p = format!("f{}", i - 1);
+        s.push_str(&format!(
+            "fn f{i}() -> Type {{ FunPtr ({p} -> {p} -> {p} -> {p} -> CInt) }}\n"
+        ));
+    }
+    s.push_str(&format!(
+        "\nexport \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n"
+    ));
+    s
+}
+
+/// Whether `e` reports E1277 for a type nested too deep.
+fn too_deep_for_export(e: &Elaborated) -> bool {
+    e.diags.iter().any(|d| {
+        d.code.as_deref() == Some("E1277") && d.message.contains("nested more than 16 levels deep")
+    })
+}
+
+/// The check of the types of exports (E1277) walks each function pointer
+/// type once per depth (BUG-0199): 16 nested aliases of function pointer
+/// types with 4 parameters each used to take about 4^16 steps (and ran
+/// out of fuel); now the export is accepted at once. The innermost `CInt`
+/// is at level 16, within the limit.
+#[test]
+fn export_check_walks_nested_aliases_once() {
+    let e = elab_core_v2(&alias_tower_src(16, "f16"));
+    // No error: E1220 (out of fuel) would leave no program either.
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// The memo of the check keeps its depth (BUG-0199): the parameter `f15`
+/// passes at level 1 and leaves `f15`, `f14`, ... remembered at levels
+/// 1, 2, ...; `f16` at level 1 meets them one level deeper, puts the
+/// innermost `CInt` at level 17, and is still E1277. The same tower one
+/// level higher (`f17` at level 0) is E1277 too.
+#[test]
+fn export_check_memo_fails_closed_one_level_deeper() {
+    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (f15 -> f15 -> CInt)"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (f15 -> f16 -> CInt)"));
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+    let e = elab_core_v2(&alias_tower_src(17, "f17"));
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+}
+
+/// A pass that a skipped cycle got from a frame outside the walk of a
+/// function pointer type is not remembered (BUG-0199). `F` is
+/// `FunPtr (W -> CInt)`, and `W` wraps a pointer to `F`. In the first
+/// parameter, `F` is at level 13 behind `W` (at 11), so its parameter `W`
+/// (at 14) is the cycle back to that `W`, and `F` passes. In the second,
+/// `F` is at level 13 with no `W` outside: its `W` at 14 is walked, and
+/// the `F` inside it, at 16, has its parameter at 17: E1277. Had the first
+/// pass been remembered, the second `F` would have passed at once.
+#[test]
+fn export_check_memo_ignores_passes_from_outer_cycles() {
+    let ptrs = |n: usize, t: &str| {
+        let mut s = t.to_string();
+        for _ in 0..n {
+            s = format!("Ptr ({s})");
+        }
+        s
+    };
+    let f = "FunPtr (W -> CInt)";
+    let src = format!(
+        "module Main;\n\nimport Foreign;\n\n\
+         data W {{ MkW (Ptr ({f})); }}\n\n\
+         export \"C\" fn e(cb : FunPtr ({} -> {} -> CInt)) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n",
+        ptrs(10, "W"),
+        ptrs(12, f),
+    );
+    let e = elab_core_v2(&src);
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+    // Each parameter alone: the first passes, the second does not.
+    let alone = |t: &str| {
+        elab_core_v2(&format!(
+            "module Main;\n\nimport Foreign;\n\n\
+             data W {{ MkW (Ptr ({f})); }}\n\n\
+             export \"C\" fn e(cb : FunPtr ({t} -> CInt)) -> CInt {{ MkCInt 0 }}\n\n\
+             fn main() -> IO () {{ pure () }}\n"
+        ))
+    };
+    let e = alone(&ptrs(10, "W"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    let e = alone(&ptrs(12, f));
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+}
