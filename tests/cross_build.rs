@@ -943,7 +943,7 @@ fn bench_args_small_and_wall_are_smaller_runs_of_args() {
     assert!(seen >= 10, "{seen} programs have args.small");
 }
 
-fn write_all(dir: &Path, files: &[(&str, String)]) {
+fn write_texts(dir: &Path, files: &[(&str, String)]) {
     std::fs::create_dir_all(dir).unwrap();
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
@@ -984,7 +984,7 @@ fn bench_results(res: &Path) {
             } else {
                 files.push(("cg", "timeout".to_string()));
             }
-            write_all(&res.join(format!("{name}.{impl_}")), &files);
+            write_texts(&res.join(format!("{name}.{impl_}")), &files);
         };
     // Slower in both passes, and more instructions.
     timed(
@@ -1006,7 +1006,7 @@ fn bench_results(res: &Path) {
     );
     // Faster; the callgrind run timed out.
     timed("fast", "achc-own", 0.100, 0.090, 0.091, None);
-    write_all(
+    write_texts(
         &res.join("no-base.cirka"),
         &[
             ("state", "no-base".into()),
@@ -1085,7 +1085,7 @@ fn the_bench_report_flags_slowdowns_and_never_fails_on_them() {
             ],
         ),
     ] {
-        write_all(&res.join("bad.cirka"), &files);
+        write_texts(&res.join("bad.cirka"), &files);
         let r = run();
         assert_eq!(r.status.code(), Some(1), "{state}");
         std::fs::remove_dir_all(res.join("bad.cirka")).unwrap();
