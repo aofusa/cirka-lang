@@ -151,13 +151,17 @@ private fn oneFile(erased fs : Cap FileSystem, job : Job, path : String) -> IO I
 
 private fn source(job : Job, path : String, src : String) -> IO Int {
   match job {
-    MkJob mode check many => match lex src {
+    MkJob mode check several => match lex src {
       (toks, errs) => match mode {
         Tokens => do {
-          if (check) { pure () } else { putStr (header many path ++ showTokens toks) };
+          if (check) { pure () } else { putStr (header several path ++ showTokens toks) };
           reportAll path errs
         };
-        Tree => if (isNil errs) { parseTokens check many path toks } else { reportAll path errs };
+        Tree => if (isNil errs) {
+          parseTokens check several path toks
+        } else {
+          reportAll path errs
+        };
       };
     };
   }
@@ -172,19 +176,19 @@ private fn isNil(errs : List Diag) -> Bool {
 
 -- The tree of the tokens (which have no lexical errors), or its first
 -- error.
-private fn parseTokens(check : Bool, many : Bool, path : String, toks : List Token) -> IO Int {
+private fn parseTokens(check : Bool, several : Bool, path : String, toks : List Token) -> IO Int {
   match parseResult (parseModule toks) {
     Err d => reportAll path [d];
     Ok m => do {
-      if (check) { pure () } else { putStr (header many path ++ showModule m) };
+      if (check) { pure () } else { putStr (header several path ++ showModule m) };
       pure 0
     };
   }
 }
 
 -- With several files, each dump starts with the line `-- path`.
-private fn header(many : Bool, path : String) -> String {
-  if (many) { "-- " ++ path ++ "\n" } else { "" }
+private fn header(several : Bool, path : String) -> String {
+  if (several) { "-- " ++ path ++ "\n" } else { "" }
 }
 
 -- ---- reports ----

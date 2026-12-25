@@ -162,7 +162,7 @@ private fn showAssoc(a : Assoc) -> String {
 
 private fn showParam(p : Param) -> String {
   match p {
-    MkParam _ erased x t => list [if (erased) { "erased " ++ x } else { x }, showExpr t];
+    MkParam _ er x t => list [if (er) { "erased " ++ x } else { x }, showExpr t];
   }
 }
 
