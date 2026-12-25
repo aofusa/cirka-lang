@@ -14,7 +14,7 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## 作業内容
 
-- [ ] 17-selfhost.md: セルフホストが受け付ける v2 の部分集合 (自分自身をその範囲で書く)・各段 (字句・構文・名前解決・型検査・Core と MIR と Perceus・LLVM IR)・値の表現とランタイムの ABI・決定的な出力・Stage 0〜3 の手順。ADR を書く
+- [x] 17-selfhost.md: セルフホストが受け付ける v2 の部分集合 (自分自身をその範囲で書く)・各段 (字句・構文・名前解決・型検査・Core と MIR と Perceus・LLVM IR)・値の表現とランタイムの ABI・決定的な出力・Stage 0〜3 の手順。ADR を書く
 - [ ] `selfhost/` の骨格: `cirka.toml`・`src/main.cirka` (サブコマンド `check` / `build` / `run` / `emit-mir` / `emit-ll` の入口)・`README.md`
 - [ ] `lexer.cirka`: v2 の字句 (位置付きのトークン・誤りの診断)
 - [ ] `parser.cirka`: 部分集合の構文解析・AST・AST の出力
