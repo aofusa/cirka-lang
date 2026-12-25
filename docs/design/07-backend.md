@@ -216,5 +216,12 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   ライブラリ様式にはせず、既定の名前は表の接尾辞、Windows では `.obj`)。ライブラリ (`staticlib`・`cdylib`、ADR-236) は Phase 2C では
   既定のターゲットだけで、ほかのターゲットでは専用の誤りにする (`pipeline::check_emit`)。CI (`tests/targets.rs`) は、`tests/cirkalang/run`・
   `tests/achc/run`・`tests/core/run` のプログラムを各ターゲットの IR にし、オブジェクトにして、ヘッダの形式と CPU を確かめる。
+- 既定のターゲットとリンク (ADR-262): `--target` も `CIRKA_TARGET` もなければ、コンパイラの動くマシンのターゲット
+  (`target::host_target`、表の OS と CPU が `cfg!` と合うもの) を使う。リンクできるのはそのターゲットだけで、ほかへのリンク (クロスリンク) は
+  誤りのまま。macOS のリンク行は `clang -O<n> --target=<t> -Wno-override-module out.ll -lm <libcirka_rt.a> <リンクの引数> -lm -lpthread
+  -Wl,-dead_strip -o <exe>` (ld64 の `-dead_strip` が GNU ld の `--gc-sections` にあたる。`-lm`・`-lpthread` は libSystem)。Linux の行は変えない。
+  `default_target` (x86_64-unknown-linux-gnu) は IR の基準の文 (データレイアウトの行を出さない) とライブラリの対象のままで、ホストによらない。
+- Linux 以外では、モジュールがランタイムのスレッドのブロックと `cirka_tls_addr` を定義する (ADR-260、05-runtime.md §9.2)。
+  モジュール自身の `@cirka.xargs` もターゲットの既定の TLS のモデルにする。
 - 移植は 3 段階で進める ([15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2): (1) Linux 上でのオブジェクトのクロスコンパイル (本節)、
   (2) ランタイムの OS 層 (`sys/{linux,macos,windows}`) と Docker でのツールチェーンのクロスビルド、(3) 遠隔ホストでの実行の確認。

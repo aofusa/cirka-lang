@@ -1,4 +1,4 @@
-//! The platform layer (05-runtime.md §14, ADR-258): the only part of the
+//! The platform layer (05-runtime.md §12, ADR-258): the only part of the
 //! runtime that knows the OS. The runtime depends only on the C library.
 //!
 //! - `posix.rs`: the functions Linux and macOS share at the same ABI.
@@ -37,7 +37,7 @@ pub use posix::*;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!(
-    "cirka-runtime: the platform layer supports Linux and macOS only (05-runtime.md §14)"
+    "cirka-runtime: the platform layer supports Linux and macOS only (05-runtime.md §12)"
 );
 
 /// Ends the program because the runtime does not support `what` on this

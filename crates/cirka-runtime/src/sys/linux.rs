@@ -1,4 +1,4 @@
-//! The platform layer on x86-64 Linux with glibc (05-runtime.md §14):
+//! The platform layer on x86-64 Linux with glibc (05-runtime.md §12):
 //! glibc's constants and structure layouts, the functions only Linux has,
 //! the raw system calls of the I/O path, and the portable functions of
 //! `sys` (`mod.rs`) in their Linux form.

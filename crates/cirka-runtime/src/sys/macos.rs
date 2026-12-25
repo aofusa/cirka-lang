@@ -1,5 +1,5 @@
 //! The platform layer on macOS, x86-64 and arm64, with libSystem
-//! (05-runtime.md §14, ADR-258): its constants and structure layouts, the
+//! (05-runtime.md §12, ADR-258): its constants and structure layouts, the
 //! functions only it has, and the portable functions of `sys` (`mod.rs`)
 //! in their macOS form. Both architectures are LP64 and share every value
 //! below. The values come from the SDK's headers, named at each group

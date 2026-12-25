@@ -1,5 +1,5 @@
 //! The C library's functions that Linux (glibc) and macOS (libSystem)
-//! both have with the same signature (05-runtime.md §14). Their types and
+//! both have with the same signature (05-runtime.md §12). Their types and
 //! constants are each OS's (`linux.rs`, `macos.rs`): a declaration here
 //! names a structure, and the OS module gives its layout.
 

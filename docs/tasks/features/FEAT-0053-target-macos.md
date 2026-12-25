@@ -19,8 +19,14 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - [x] IR の `target datalayout` と `target triple` (既定のターゲットの IR は変えない)
 - [x] Mach-O のオブジェクトのクロスコンパイル (x86-64・AArch64) と CI でのヘッダの確認 (`tests/targets.rs`)
 - [x] AArch64 の `tailcc` の引数のレジスタ (ADR-243)、生成できない機能の診断 (ADR-244)
-- [ ] ランタイムの OS 抽象化層 (`sys/{linux,macos,windows}`、第 2 段)
-- [ ] kqueue
+- [x] ランタイムのプラットフォーム層 (`sys/{mod,posix,linux,macos}.rs`、ADR-258) と macOS の核: メモリ・スレッドとロック・TLS
+  (モジュールが定義、ADR-260)・I/O・時計・乱数・環境と引数・終了・シグナルとスタック・errno (Linux の番号、ADR-259)・例外と
+  `call_on_stack`・コールバックのスタブ (x86-64、ADR-261)
+- [x] 既定のターゲットをホストのものにし、ホストのターゲットへのネイティブのリンク (macOS は `-dead_strip`、ADR-262)
+- [x] CI で macOS の 2 つのターゲット向けにランタイムをコンパイル (clippy・release・debug、`scripts/ci.sh runtime-targets`)
+- [ ] kqueue のバックエンド (イベントループの登録・再武装・待ち・スレッド間の起こし。`EVFILT_USER`、`EV_CLEAR`)
+- [ ] signalfd の代わり (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait`、子の待ち (`EVFILT_PROC` か `SIGCHLD`)
+- [ ] macOS での単体テストの全体 (今は epoll などを使うモジュールのテストを Linux だけにしている)
 - [ ] Docker でのツールチェーンのクロスビルドとリンク (P2C-3)
 - [ ] 遠隔でのテスト実行 (P2C-4)
 
@@ -67,3 +73,25 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - 掃引は、aarch64-apple-darwin でデバッグのランタイムとアンワインドのモード (`--runtime=debug --unwind`) の IR もオブジェクトにする。
 - `Unsupported` の診断は、プログラムの誤りではなくこのターゲットでのコード生成の制限だと明記する (MIR には位置がない)。
   `addr` (アドレスだけ) の `extern` は、集成体の署名でも拒まない (呼び出しを作らない)。
+
+### 第 2 段 (2026-12-25、P2C-2 の 2a 回目): プラットフォーム層と macOS の核
+
+- 構成と方針は 05-runtime.md §12 と ADR-258〜262 に書いた。Linux の振る舞いは変えない (生のシステムコール・glibc の配置・リンク行・IR)。
+- macOS の値は SDK のヘッダの値を記憶から書いた。ヘッダと突き合わせられなかったもの (遠隔の確認で見る):
+  `pthread_mutex_t`・`pthread_cond_t` の初期値の署名 (0x32AAABA7・0x3CB0B1BB)、`SO_NOSIGPIPE` (0x1022)、`SO_ERROR` (0x1007)、
+  `SO_REUSEPORT` (0x200)、`MSG_DONTWAIT` (0x80)、`_SC_NPROCESSORS_ONLN` (58)、`CLOCK_MONOTONIC` (6)、`RLIMIT_NOFILE` (8)、
+  `SS_DISABLE` (4)、`siginfo_t` の配置 (104 バイト)、`stat` (144) と `dirent` (1048、名前は 21 バイト目) の配置、errno の表 (36〜106)。
+  構造体の大きさとオフセットは `const` の検査で固めたが、検査の数そのものも同じ記憶による。
+- 判断 (brief の外): errno を Linux の番号に写す (ADR-259。brief は macOS の文の表を挙げていた)。シグナルの番号は OS のままにし、
+  プログラムの見え方の違いを BUG-0160 に起票した。`sigtimedwait` は時間 0 と無限の待ちだけを `sigpending`・`sigwait` で作った。
+- 単体テスト: `tls::tests::block_size` (624、コード生成の `TLS_BLOCK_SIZE` と同じ)、コード生成の
+  `the_module_defines_the_thread_block_outside_linux`、`target::host_tests::host_target_is_the_machines`、ドライバの
+  `other_targets_do_not_link_yet` をホストに相対にした。macOS の構造体は `const` の検査。
+- Apple の clang 17 (LLVM 19 系) で読めない IR の構文を生成器から探した (`captures(`・`samesign`・`initializes(`・GEP と `trunc` の
+  `nuw`/`nusw`・`range(`・`nneg`・`disjoint`・`memory(`・`nofpclass`・`dead_on_unwind`・`writable`・`noalias.addrspace` など): どれも出していない。
+  出すのは不透明なポインタ (LLVM 15)・`llvm.threadlocal.address` (16)・`tailcc`/`musttail`・`hot`/`cold`・`"frame-pointer"`・`!prof`
+  など LLVM 17 以前のものだけ。データレイアウトの `Fn32` と `i128:128` は新しい clang の値で、LLVM 19 は読めるが自分の値で上書きする
+  (`-Wno-override-module`)。この回では何も変えず、遠隔の確認で実際に見る。
+- 遠隔の確認の手順 (Mac、`scripts/remote.sh`): ツールチェーンのネイティブのビルド、`scripts/build-runtime.sh`、`cargo test -p cirka-runtime`、
+  `cirka run` で 2〜3 のプログラム (CirkaLang の fib・adt、aCHC の fact)。`CIRKA_CLANG=clang` (Apple の clang)。
+

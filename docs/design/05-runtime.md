@@ -448,6 +448,13 @@ OS のスレッド (pthread) を 1 対 1 で使う。グリーンスレッドは
   さらに `__tls_get_addr` を通る (local-dynamic)。`heap()`・`thread_id()`・`errno_ptr()`・`call_1()`・評価中のサンクの持ち主の印が
   これを使う。第 2 ラウンドで Cirka のコードを呼べるようになったら測る。`cdylib` のモジュールを `-mtls-dialect=gnu2` (TLSDESC) で
   コンパイルするのが、測る候補 (今は足さない)。
+- Linux 以外 (macOS、のちに Windows。ADR-260): 生成コードのモジュールがブロックを定義する
+  (`@cirka_tls_block = hidden thread_local global [624 x i8] zeroinitializer, align 64`、ターゲットの既定の TLS のモデル:
+  Mach-O の TLV、COFF の TLS) と `cirka_tls_addr` も定義し、ランタイムはブロックをそれだけで読む
+  (`cfg(any(cirka_lib, not(target_os = "linux")))`)。大きさ 624 はコード生成の `TLS_BLOCK_SIZE` とランタイムの単体テスト
+  `tls::tests::block_size` が同じ数を持つ (64 ビットのどのターゲットでも同じ)。費用: Darwin の TLV の参照は毎回の関数の呼び出し
+  (TLV の記述子の関数) になり、その上に `cirka_tls_addr` の呼び出しが載る。macOS の単体テストでは、標準ライブラリの
+  `thread_local!` が代わりを務める。
 - フリーリストはスレッドごと。別のスレッドが解放したオブジェクトは解放したスレッドのフリーリストに入る。スレッドの終了時に
   フリーリストを大域のプールへ返し、ページを切り出す前にプールから取る。ページの切り出しは大域のスピンロックの中で行う。
   確保の高速経路 (フリーリストから 1 つ取る) はレジスタを退避しない葉の関数で、初期化・補充・大きなオブジェクトは別の関数に置く
@@ -758,3 +765,43 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   ホスト名。ヘッダ `cirka_rt.h` がライブラリ用のモジュールの公開する関数をすべて宣言していることも調べる。
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
+
+## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262)
+
+ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
+
+- `sys/mod.rs`: 移植できる面。ほかのモジュールは、意味がどの OS でも同じ `sys::` の名前を使う。Linux にしかない呼び出しの代わりに、
+  ランタイムが要るものを名指す関数を置き、OS ごとのモジュールが実装する: `errno_location` (`__errno_location`・`__error`)、
+  `linux_errno`/`os_errno` (下記)、`random_bytes` (`getrandom`・256 バイトずつの `getentropy`)、`pipe_cloexec` (`pipe2`・`pipe` と `fcntl`)、
+  `socket_nonblock`・`accept_nonblock` (`SOCK_NONBLOCK|SOCK_CLOEXEC`・`fcntl` と `SO_NOSIGPIPE`)、`advise_hugepage`
+  (`madvise(MADV_HUGEPAGE)`・何もしない)、`environ_ptr` (`environ`・`_NSGetEnviron()`)、`stack_size` (glibc はそのまま、macOS は 16 KiB の倍数)、
+  シグナルの集合 (`sigset_t::{EMPTY, FULL, from_mask, add, remove, contains}`) と動作 (`sigaction_t::new`)、時計・`open`・`MSG_*` の定数。
+  まだ移植していないものは `sys::unsupported` で「… is not supported on macOS yet」と終える (未定義の動作にしない)。
+- `sys/posix.rs`: Linux と macOS が同じ ABI で持つ関数の宣言。型と定数は OS ごとのモジュールのもの。
+- `sys/linux.rs`: glibc の x86-64 の定数と構造体、Linux だけの関数、I/O の生のシステムコール (`raw`)。前と同じ。
+- `sys/macos.rs`: x86-64 と arm64 の macOS (どちらも LP64 で値は同じ)。値は SDK のヘッダ (xnu の `bsd/sys/*.h`、Libc、libpthread) から取り、
+  構造体の大きさとオフセットを `const` の検査で固定する。違いの主なもの: `O_*`・`MAP_ANON` (0x1000)・`SA_*`・シグナルの番号、32 ビットの
+  `sigset_t` と 16 バイトの `sigaction`、`si_addr` が 24 バイト目の `siginfo_t`、`SOL_SOCKET` (0xffff) と `SO_*`、`AF_INET6` (30)、
+  ソケットのアドレスの `sa_len`、`addrinfo` の `ai_canonname` が `ai_addr` の前、`pthread_mutex_t` (64)・`pthread_cond_t` (48、
+  初期値に署名がある)・`pthread_attr_t` (64)、ポインタの `posix_spawn*_t`、64 ビットの inode の `stat`・`dirent`
+  (x86-64 では `stat$INODE64` などの記号)、`MSG_NOSIGNAL` の代わりにソケットの `SO_NOSIGPIPE`。`sigtimedwait` はないので、
+  時間 0 の待ちを `sigpending` と `sigwait` で作る (時間の限りのある待ちはまだ)。Windows (FEAT-0054) は `sys/windows.rs` を足す。
+- errno の番号 (ADR-259): ランタイムとプログラムが見る errno は、どの OS でも Linux の番号にする。`tls::errno()`・`set_errno` と、
+  errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
+  11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。`errno_text.rs` (Linux の文) とライブラリの
+  errno の定数はそのまま使える。生成コードが `TLS_ERRNO_AT` から直接読む C の errno (FFI) は OS の番号のまま。
+- シグナルの番号は OS のもの (macOS の SIGUSR1 は 30、SIGCHLD は 20)。プログラムが Linux の番号を書いていると macOS では別のシグナルになる
+  (BUG-0160)。`ends_process` は OS ごとの既定の動作の表を持つ。
+- スレッドのブロック: §9.2 (ADR-260)。コールバックのスタブ (ADR-261): x86-64 の macOS は同じスタブを Mach-O の指示で置く (C の記号の先頭の `_`)。
+  AArch64 ではコンパイラがコールバックを拒む (ADR-244) ので、スタブの表を置かず、`cirka_callback_new` は誤りで終える。
+  `call_on_stack` は AArch64 の形を持つ (古いスタックポインタを callee-saved の x20 に。x19 は LLVM のもの)。
+- 例外: macOS の libSystem は Itanium の `_Unwind_*` を持つので、アンワインドの様式はそのまま使える。例外のレジスタ 0・1 は
+  x86-64 の rax・rdx、arm64 の x0・x1 で、DWARF の番号は同じ。
+- `.text.hot.*` の `link_section` は ELF の名前なので Linux だけに付ける (Mach-O の節は `segment,section`)。
+- まだのもの (FEAT-0053 の作業内容): イベントループの kqueue のバックエンド (epoll・eventfd の代わり)、signalfd の代わり
+  (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait`。これらを使うプログラム (`Std.Net`・`Std.Async`・ループ・シグナルの待ち) は
+  macOS では「not supported on macOS yet」で終わる。
+- ビルド (ADR-262): `scripts/build-runtime.sh` は Linux 以外では release と debug の 2 つの様式だけを作り (tsan とライブラリの様式は Linux だけ)、
+  `--target <triple>` で別のターゲット向けにコンパイルだけする (`target/rt-<triple>/`・`target/rt-debug-<triple>/`)。CI は clippy の
+  ジョブで 2 つの macOS のターゲットに clippy と両方の様式のビルドをかける (`scripts/ci.sh runtime-targets`)。
+
