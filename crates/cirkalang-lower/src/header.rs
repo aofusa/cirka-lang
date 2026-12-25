@@ -226,14 +226,77 @@ fn record_order(
     order.push(g);
 }
 
+/// The error for a name that the header cannot write (E1278): `what` says
+/// what it names (a field of `Pt`).
+fn name_error(what: &str, name: &str, span: Span) -> Diagnostic {
+    let why = if RESERVED_NAMES.contains(&name) {
+        "it is a keyword or a standard name of C or C++"
+    } else if name.starts_with('_') {
+        "C reserves the names that start with `_`"
+    } else {
+        "it is not a C identifier"
+    };
+    Diagnostic::error(format!(
+        "the C header cannot use `{name}` as the name of {what}: {why}"
+    ))
+    .with_code("E1278")
+    .with_label(span, "")
+    .with_note(
+        "the header writes the names of the structs, unions and fields that cross to C, \
+         and names its function pointer types after them",
+    )
+    .with_help("rename it, or leave out `--emit-header`")
+}
+
 /// What spelling the signatures gathers.
 #[derive(Default)]
 struct Spelled {
     /// The structs and unions met.
     records: BTreeSet<GName>,
     /// The function pointer types, as `typedef` declarations, inner ones
-    /// first.
+    /// first, each once.
     typedefs: Vec<String>,
+    /// The name of each function pointer type: its declaration, and the
+    /// declaration of the program it was first made for.
+    typedef_names: BTreeMap<String, (String, Span)>,
+    /// The declaration being spelled (the symbol of an export, a field).
+    at: Span,
+    /// Whether `CLong` or `CULong` was spelled: `long` is 64 bits on LP64
+    /// only, and the header checks it.
+    long: bool,
+    /// Two different function pointer types of the same name (E1279).
+    errs: Vec<Diagnostic>,
+}
+
+impl Spelled {
+    /// Declares the function pointer type `name` as `decl`: once for the
+    /// same type, an error (E1279) for another type of the same name.
+    fn typedef(&mut self, name: &str, decl: String) {
+        match self.typedef_names.get(name) {
+            Some((d, _)) if *d == decl => {}
+            Some((_, first)) => {
+                let first = *first;
+                self.errs.push(
+                    Diagnostic::error(format!(
+                        "two different function pointer types of the C header are named `{name}`"
+                    ))
+                    .with_code("E1279")
+                    .with_label(self.at, "this declaration's type")
+                    .with_secondary(first, "clashes with this declaration's type")
+                    .with_note(
+                        "the header names a function pointer type after the export, or the \
+                         struct and field, and its place in them (`f_arg0_fn`)",
+                    )
+                    .with_help("rename one of the two declarations"),
+                );
+            }
+            None => {
+                self.typedef_names
+                    .insert(name.to_string(), (decl.clone(), self.at));
+                self.typedefs.push(decl);
+            }
+        }
+    }
 }
 
 impl Lower<'_> {
@@ -246,6 +309,7 @@ impl Lower<'_> {
         exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut protos = Vec::new();
         for x in exports {
+            sp.at = x.span;
             // Unreachable for a program that elaborated: `check_exports`
             // only keeps exports whose types C can spell, function pointer
             // types and the fields of the structs they reach included
@@ -278,26 +342,19 @@ impl Lower<'_> {
         }
         let mut by_name: Vec<GName> = fields.keys().copied().collect();
         by_name.sort_by(|a, b| self.p.short_name(*a).cmp(self.p.short_name(*b)));
-        if let Some(w) = by_name
-            .windows(2)
-            .find(|w| self.p.short_name(w[0]) == self.p.short_name(w[1]))
-        {
-            return Err(vec![
-                Diagnostic::error(format!(
-                    "two structs or unions named `{}` cross to C: the header cannot declare both",
-                    self.p.short_name(w[0])
-                ))
-                .with_help("rename one of them, or leave out `--emit-header`"),
-            ]);
+        let mut errs = self.header_name_errors(&by_name, &sp);
+        errs.append(&mut sp.errs);
+        if !errs.is_empty() {
+            return Err(errs);
         }
         let mut order = Vec::new();
         let mut done = BTreeSet::new();
         for g in &by_name {
             record_order(*g, &deps, &mut done, &mut order);
         }
-        let errs: Vec<String> = self.errs.borrow().clone();
-        if !errs.is_empty() {
-            return Err(errs
+        let ices: Vec<String> = self.errs.borrow().clone();
+        if !ices.is_empty() {
+            return Err(ices
                 .iter()
                 .map(|e| Diagnostic::ice(format!("C header: {e}")))
                 .collect());
@@ -338,9 +395,19 @@ impl Lower<'_> {
             }
             h.push_str("};\n");
         }
-        if !order.is_empty() {
-            let checks: Vec<String> = order.iter().filter_map(|g| self.layout_check(*g)).collect();
-            h.push_str("\n/* The layouts that the Cirka code uses. */\n#ifdef __cplusplus\n");
+        let mut checks = Vec::new();
+        if sp.long {
+            checks.push(
+                "sizeof(long) == 8 && sizeof(unsigned long) == 8, \
+                 \"the Cirka code passes long and unsigned long in 64 bits (LP64)\""
+                    .to_string(),
+            );
+        }
+        checks.extend(order.iter().filter_map(|g| self.layout_check(*g)));
+        if !checks.is_empty() {
+            h.push_str(
+                "\n/* The sizes and layouts that the Cirka code uses. */\n#ifdef __cplusplus\n",
+            );
             for c in &checks {
                 let _ = writeln!(h, "static_assert({c});");
             }
@@ -361,6 +428,80 @@ impl Lower<'_> {
         Ok(h)
     }
 
+    /// The names that the header would write and C cannot read (E1278),
+    /// and the structs and unions of the same C name (E1279): the records
+    /// `by_name` (in the order of their names) and their fields, then the
+    /// function pointer types, named after them and the exports.
+    fn header_name_errors(&self, by_name: &[GName], sp: &Spelled) -> Vec<Diagnostic> {
+        let mut errs = Vec::new();
+        for w in by_name.windows(2) {
+            let name = self.p.short_name(w[1]);
+            if self.p.short_name(w[0]) != name {
+                continue;
+            }
+            let (Some(first), Some(second)) =
+                (self.p.c_records.get(&w[0]), self.p.c_records.get(&w[1]))
+            else {
+                continue;
+            };
+            errs.push(
+                Diagnostic::error(format!(
+                    "two structs or unions named `{name}` cross to C: the header cannot \
+                     declare both"
+                ))
+                .with_code("E1279")
+                .with_label(second.span, "")
+                .with_secondary(first.span, "the other one")
+                .with_help("rename one of them, or leave out `--emit-header`"),
+            );
+        }
+        for g in by_name {
+            let Some(r) = self.p.c_records.get(g) else {
+                continue;
+            };
+            let sname = self.p.short_name(*g);
+            let (kind, member) = if r.union {
+                ("union", "member")
+            } else {
+                ("struct", "field")
+            };
+            if !usable_name(sname) {
+                errs.push(name_error(&format!("a {kind}"), sname, r.span));
+            }
+            for (f, fsp) in &r.fields {
+                if !usable_name(f) {
+                    errs.push(name_error(&format!("a {member} of `{sname}`"), f, *fsp));
+                }
+            }
+        }
+        if !errs.is_empty() {
+            // The function pointer types are named after those.
+            return errs;
+        }
+        let symbols: BTreeSet<&str> = self.p.exports.iter().map(|x| x.symbol.as_str()).collect();
+        let tags: BTreeSet<&str> = by_name.iter().map(|g| self.p.short_name(*g)).collect();
+        for (name, (_, span)) in &sp.typedef_names {
+            if !usable_name(name) {
+                errs.push(name_error("a function pointer type", name, *span));
+            } else if symbols.contains(name.as_str()) || tags.contains(name.as_str()) {
+                errs.push(
+                    Diagnostic::error(format!(
+                        "the C header names a function pointer type `{name}`, which is also \
+                         the name of an export or of a struct or union"
+                    ))
+                    .with_code("E1279")
+                    .with_label(*span, "the function pointer type is made here")
+                    .with_note(
+                        "the header names a function pointer type after the export, or the \
+                         struct and field, and its place in them (`f_arg0_fn`)",
+                    )
+                    .with_help("rename one of the two declarations"),
+                );
+            }
+        }
+        errs
+    }
+
     /// `struct T` or `union T`.
     fn record_tag(&self, g: GName) -> String {
         let union = self.p.c_records.get(&g).is_some_and(|r| r.union);
@@ -379,7 +520,8 @@ impl Lower<'_> {
         let tag = self.p.short_name(g).to_string();
         let mut lines = Vec::new();
         let mut by_value = Vec::new();
-        for ((name, _), ty) in r.fields.iter().zip(&tys) {
+        for ((name, fsp), ty) in r.fields.iter().zip(&tys) {
+            sp.at = *fsp;
             // `CArray n a`: the dimensions after the name.
             let mut dims = String::new();
             let mut t = ty.clone();
@@ -547,13 +689,17 @@ impl Lower<'_> {
                         let (ps, r) = self.signature(&args[0].0, hint, sp, depth + 1)?;
                         let name = format!("{hint}_fn");
                         let ps: Vec<String> = ps.into_iter().map(|(_, t)| t).collect();
-                        sp.typedefs.push(format!(
+                        let decl = format!(
                             "typedef {};",
                             declarator(&r, &format!("(*{name})({})", param_list(&ps)))
-                        ));
+                        );
+                        sp.typedef(&name, decl);
                         return Some(name);
                     }
                     Some(n) => {
+                        if matches!(n, "CLong" | "CULong") {
+                            sp.long = true;
+                        }
                         if let Some(t) = foreign_c_name(n) {
                             return Some(t.to_string());
                         }

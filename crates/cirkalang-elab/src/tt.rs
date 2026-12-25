@@ -893,6 +893,8 @@ pub struct ExportInfo {
     pub def: GName,
     /// The C symbol.
     pub symbol: String,
+    /// Where the symbol is written (`export "C" fn f`, `= "sym"`).
+    pub span: Span,
 }
 
 /// A place where a value must satisfy a refinement.

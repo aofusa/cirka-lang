@@ -1,0 +1,13 @@
+-- syntax: v2
+-- Two structs of the same C name in the C header (FEAT-0313, E1279,
+-- tests/driver.rs): `A.Pt` and `B.Pt` both cross to C as `struct Pt`.
+-- `--emit-header` reports it at the second and writes no header.
+module Main;
+
+import Foreign;
+import A as A;
+import B as B;
+
+export "C" fn both(p : Ptr A.Pt, q : Ptr B.Pt) -> IO () { pure () }
+
+fn main() -> IO () { pure () }

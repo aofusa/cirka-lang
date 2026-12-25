@@ -6510,6 +6510,7 @@ impl<'r> Elab<'r> {
                 self.prog.exports.push(ExportInfo {
                     def: e.def,
                     symbol: e.symbol.clone(),
+                    span: e.symbol_span,
                 });
             }
         }

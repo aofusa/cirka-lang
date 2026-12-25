@@ -1,0 +1,7 @@
+module A;
+
+import Foreign;
+
+extern "C" {
+  struct Pt { x : CInt }
+}

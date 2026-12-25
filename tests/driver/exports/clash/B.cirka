@@ -1,0 +1,7 @@
+module B;
+
+import Foreign;
+
+extern "C" {
+  struct Pt { y : CDouble }
+}

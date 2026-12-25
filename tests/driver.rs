@@ -1404,6 +1404,95 @@ fn emit_header_errors_are_diagnostics() {
     assert!(!work.join("api.h").exists());
 }
 
+/// The names of the C header (FEAT-0313, spec-v0.1.1.md §3): a name that C
+/// cannot read is E1278 (`header_names.cirka`), two different function
+/// pointer types or two structs of the same C name are E1279
+/// (`header_typedef_clash.cirka`, `clash/`), and no header is written. The
+/// same function pointer type made twice is declared once, and `CLong`
+/// makes the header check the size of `long` (`header_typedefs.cirka`).
+#[test]
+fn emit_header_names_and_clashes() {
+    cirka_testkit::init();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/exports");
+    let work = cirka_testkit::work_dir("driver-exports-header", "names");
+    // Builds `src` to LLVM IR with `--emit-header`: the run and the header.
+    let build = |case: &str, src: &Path| {
+        let out = work.join(case);
+        std::fs::create_dir_all(&out).unwrap();
+        let header = out.join("api.h");
+        let _ = std::fs::remove_file(&header);
+        let mut cmd = Command::new(cirka);
+        cmd.current_dir(&out)
+            .arg("build")
+            .arg("--emit=llvm")
+            .arg(format!("--build-dir={}", out.join("build").display()))
+            .arg("--emit-header")
+            .arg(&header)
+            .arg("-o")
+            .arg(out.join("out.ll"))
+            .arg(src);
+        let r = cirka_testkit::run_with_stdin(cmd, None).unwrap();
+        assert!(
+            !r.stderr.contains("panicked") && !r.stderr.contains("internal compiler error"),
+            "{case}: {}",
+            r.stderr
+        );
+        (r, std::fs::read_to_string(&header).ok())
+    };
+    let fails = |case: &str, src: &Path, code: &str, count: usize, names: &[&str]| {
+        let (r, header) = build(case, src);
+        assert_eq!(r.code, 1, "{case}: {}", r.stderr);
+        assert_eq!(
+            r.stderr.matches(&format!("error[{code}]")).count(),
+            count,
+            "{case}: {}",
+            r.stderr
+        );
+        for n in names {
+            assert!(r.stderr.contains(n), "{case}: no `{n}` in {}", r.stderr);
+        }
+        assert!(header.is_none(), "{case}: a header was written");
+    };
+    fails(
+        "names",
+        &dir.join("header_names.cirka"),
+        "E1278",
+        2,
+        &["`class`", "`x'`"],
+    );
+    fails(
+        "typedef-clash",
+        &dir.join("header_typedef_clash.cirka"),
+        "E1279",
+        2,
+        &["`g_arg0_arg0_fn`", "`Cb_arg0_fn`"],
+    );
+    fails(
+        "record-clash",
+        &dir.join("clash/Main.cirka"),
+        "E1279",
+        1,
+        &["`Pt`"],
+    );
+    let (r, header) = build("typedefs", &dir.join("header_typedefs.cirka"));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let header = header.expect("the header of header_typedefs.cirka");
+    assert_eq!(
+        header
+            .matches("typedef int (*f_arg0_arg0_fn)(int);")
+            .count(),
+        1,
+        "{header}"
+    );
+    assert!(
+        header.contains("typedef int (*f_arg0_fn)(f_arg0_arg0_fn);"),
+        "{header}"
+    );
+    assert!(header.contains("sizeof(long) == 8"), "{header}");
+    assert!(header.contains("#ifndef CIRKA_API_H"), "{header}");
+}
+
 /// An executable runs exported functions on its own threads only (FEAT-0313,
 /// ADR-249): `tests/driver/exports/exe.cirka` calls C
 /// (`tests/driver/exports/exe_host.c`, linked with `-Wl,`), which calls the
