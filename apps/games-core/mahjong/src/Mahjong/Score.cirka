@@ -187,7 +187,7 @@ fn roundUp100(x : Int) -> Int { (x + 99) / 100 * 100 }
 
 -- What the loser of a ron pays.
 fn ronPay(basic : Int, winnerDealer : Bool) -> Int {
-  roundUp100 (basic * (if (winnerDealer) { 6 } else { 4 }))
+  roundUp100 (basic * if (winnerDealer) { 6 } else { 4 })
 }
 
 -- What one player pays for a tsumo: twice the basic points when the winner
@@ -447,9 +447,8 @@ fn maybeToList(m : Maybe Score) -> List Score {
 }
 
 fn wayScore(d : Decomp, melds : List Meld, ctx : Ctx, w : Wait) -> List Score {
-  let gs = append
-    (groupsFor (decompCodes d) 0 (waitIndex w) (not (ctxTsumo ctx)))
-    (map meldGrp melds);
+  let gs =
+    append (groupsFor (decompCodes d) 0 (waitIndex w) (not (ctxTsumo ctx))) (map meldGrp melds);
   maybeToList (evalWin gs (decompPair d) (isMenzen melds) w ctx)
 }
 
@@ -461,13 +460,14 @@ fn decompScores(d : Decomp, melds : List Meld, win : Int, ctx : Ctx) -> List Sco
 fn chiitoiScore(cs : List Int, ctx : Ctx) -> List Score {
   if (isChiitoi cs) {
     let kinds = filter (\k => nthOr cs k 0 > 0) (range 0 33);
-    let ys = concat
-      (single (ctxRiichi ctx) "Riichi" 1
-        :: single (ctxTsumo ctx) "Menzen tsumo" 1
-        :: single (foldl (\ok, k => ok && isSimple k) True kinds) "Tanyao" 1
-        :: single True "Chiitoitsu" 2
-        :: flushYaku kinds True
-        :: Nil);
+    let ys =
+      concat
+        (single (ctxRiichi ctx) "Riichi" 1
+          :: single (ctxTsumo ctx) "Menzen tsumo" 1
+          :: single (foldl (\ok, k => ok && isSimple k) True kinds) "Tanyao" 1
+          :: single True "Chiitoitsu" 2
+          :: flushYaku kinds True
+          :: Nil);
     let dora = doraYaku ctx;
     MkScore (sumHan ys + sumHan dora) 25 0 (append ys dora) :: Nil
   } else {

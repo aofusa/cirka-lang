@@ -145,7 +145,7 @@ fn countKinds(cs : List Int, least : Int) -> Int {
 
 fn chiitoiShanten(cs : List Int) -> Int {
   let kinds = countKinds cs 1;
-  6 - countKinds cs 2 + (if (kinds < 7) { 7 - kinds } else { 0 })
+  6 - countKinds cs 2 + if (kinds < 7) { 7 - kinds } else { 0 }
 }
 
 fn orphanKinds() -> List Int { filter isOrphan (range 0 33) }
@@ -153,7 +153,7 @@ fn orphanKinds() -> List Int { filter isOrphan (range 0 33) }
 fn kokushiShanten(cs : List Int) -> Int {
   let kinds = foldl (\n, k => if (nthOr cs k 0 >= 1) { n + 1 } else { n }) 0 orphanKinds;
   let pair = foldl (\found, k => found || nthOr cs k 0 >= 2) False orphanKinds;
-  13 - kinds - (if (pair) { 1 } else { 0 })
+  13 - kinds - if (pair) { 1 } else { 0 }
 }
 
 -- ---- the shanten number of a hand ----

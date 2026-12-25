@@ -267,15 +267,16 @@ fn dealPlayers(wall : List Int, dealer : Int) -> List Player {
 fn newTable(wall : List Int, dealer : Int, round : Int) -> Table {
   let rest = dropN 52 wall;
   let liveCount = length rest - 14;
-  let t = MkTable
-    dealer
-    (27 + round)
-    (dealPlayers wall dealer)
-    (takeN liveCount rest)
-    (dropN liveCount rest)
-    0
-    (Acting dealer)
-    Nil;
+  let t =
+    MkTable
+      dealer
+      (27 + round)
+      (dealPlayers wall dealer)
+      (takeN liveCount rest)
+      (dropN liveCount rest)
+      0
+      (Acting dealer)
+      Nil;
   settle (drawTile t dealer)
 }
 
@@ -435,13 +436,14 @@ fn settleWin(t : Table, winner : Int, loser : Int, tile : Int, sc : Score) -> Ta
   let bonus = 1000 * riichiCount t;
   let deltas = map (\s => deltaFor t winner loser basic bonus s) (range 0 3);
   let kind = if (loser >= 0) { 2 } else { 1 };
-  let lines = winHeader winner loser tile
-    :: ("  Hand: " ++ winHandText t winner loser tile)
-    :: ("  " ++ indicatorsText t winner)
-    :: ("  Yaku: " ++ yakuListText (scoreYaku sc))
-    :: ("  " ++ scoreSummary sc)
-    :: ("  Points: " ++ deltaFrom deltas 0)
-    :: Nil;
+  let lines =
+    winHeader winner loser tile
+      :: ("  Hand: " ++ winHandText t winner loser tile)
+      :: ("  " ++ indicatorsText t winner)
+      :: ("  Yaku: " ++ yakuListText (scoreYaku sc))
+      :: ("  " ++ scoreSummary sc)
+      :: ("  Points: " ++ deltaFrom deltas 0)
+      :: Nil;
   let paid = setPlayers t (applyDeltas (tPlayers t) deltas);
   setPhase (foldl say paid lines) (Over kind winner loser)
 }
@@ -508,7 +510,8 @@ fn exhaustiveDraw(t : Table) -> Table {
   let tenpai = length (tenpaiNames t 0);
   let deltas = map (\s => drawDelta tenpai (isTenpai t s)) (range 0 3);
   let who = tenpaiText (tenpaiNames t 0);
-  let lines = "Exhaustive draw. Tenpai: " ++ who ++ "." :: ("  Points: " ++ deltaFrom deltas 0) :: Nil;
+  let lines =
+    "Exhaustive draw. Tenpai: " ++ who ++ "." :: ("  Points: " ++ deltaFrom deltas 0) :: Nil;
   let paid = setPlayers t (applyDeltas (tPlayers t) deltas);
   setPhase (foldl say paid lines) (Over 0 (0 - 1) (0 - 1))
 }
@@ -516,7 +519,7 @@ fn exhaustiveDraw(t : Table) -> Table {
 -- ---- after a discard ----
 
 fn riichiLine(seat : Int) -> String {
-  seatName seat ++ (if (seat == 0) { " declare riichi." } else { " declares riichi." })
+  seatName seat ++ if (seat == 0) { " declare riichi." } else { " declares riichi." }
 }
 
 fn discardLine(seat : Int, tile : Int) -> String {
@@ -758,7 +761,8 @@ fn humanChi(t : Table, start : Int) -> Result String Table {
     Offering d tile stage => if (stage == 1 && chiOk t d tile start) {
       Ok (takeChi t d tile start)
     } else {
-      Err "You cannot chi that way (only the discard of the player before you, with two tiles of your hand)."
+      Err
+        "You cannot chi that way (only the discard of the player before you, with two tiles of your hand)."
     };
     _ => Err (offerError t);
   }
@@ -901,7 +905,14 @@ fn playerLine(t : Table, seat : Int) -> String {
   let p = playerAt t seat;
   let riichi = if (pRiichi p) { " riichi" } else { "" };
   let melds = if (length (pMelds p) == 0) { "" } else { "  melds: " ++ meldsText (pMelds p) };
-  seatLabel t seat ++ " " ++ showInt (pPoints p) ++ riichi ++ melds ++ "\n    discards: " ++ discardsText p ++ "\n"
+  seatLabel t seat
+    ++ " "
+    ++ showInt (pPoints p)
+    ++ riichi
+    ++ melds
+    ++ "\n    discards: "
+    ++ discardsText p
+    ++ "\n"
 }
 
 fn paddedTiles(ks : List Int) -> String {
@@ -925,8 +936,15 @@ fn handText(t : Table) -> String {
 
 -- The table as text: the round, the wall, the dora indicators, every player and your hand.
 fn renderTable(t : Table) -> String {
-  "Round " ++ tileName (tRound t) ++ ", dealer " ++ seatName (tDealer t) ++ ", wall " ++ showInt (length (tLive t))
-    ++ ", dora indicators: " ++ tilesText (doraIndicators t) ++ "\n"
+  "Round "
+    ++ tileName (tRound t)
+    ++ ", dealer "
+    ++ seatName (tDealer t)
+    ++ ", wall "
+    ++ showInt (length (tLive t))
+    ++ ", dora indicators: "
+    ++ tilesText (doraIndicators t)
+    ++ "\n"
     ++ playerLine t 1
     ++ playerLine t 2
     ++ playerLine t 3
@@ -937,8 +955,14 @@ fn renderTable(t : Table) -> String {
 -- The points of the four seats.
 fn pointsText(t : Table) -> String {
   let ps = tPlayers t;
-  "Points: You " ++ showInt (pPoints (nthPlayer ps 0)) ++ ", P1 " ++ showInt (pPoints (nthPlayer ps 1))
-    ++ ", P2 " ++ showInt (pPoints (nthPlayer ps 2)) ++ ", P3 " ++ showInt (pPoints (nthPlayer ps 3))
+  "Points: You "
+    ++ showInt (pPoints (nthPlayer ps 0))
+    ++ ", P1 "
+    ++ showInt (pPoints (nthPlayer ps 1))
+    ++ ", P2 "
+    ++ showInt (pPoints (nthPlayer ps 2))
+    ++ ", P3 "
+    ++ showInt (pPoints (nthPlayer ps 3))
 }
 
 -- The tile of a position (1 to the number of tiles) in the human player's hand, or -1.
@@ -1059,7 +1083,8 @@ tests {
     assert (sameInts (pHand (playerAt t 0)) (sortInts first)) "the dealer's tiles";
     assert (sameInts (tLive t) (takeN 69 (dropN 53 w))) "the live wall";
     assert (sameInts (tDead t) (dropN 122 w)) "the dead wall";
-    let second = append (takeN 4 (dropN 4 w)) (append (takeN 4 (dropN 20 w)) (takeN 4 (dropN 36 w)));
+    let second =
+      append (takeN 4 (dropN 4 w)) (append (takeN 4 (dropN 20 w)) (takeN 4 (dropN 36 w)));
     let seat1 = sortInts (append second (nthOr w 49 0 :: Nil));
     assert (sameInts (pHand (playerAt t 1)) seat1) "the next seat's tiles"
   }
@@ -1196,7 +1221,8 @@ tests {
     let r = xOk (humanDiscard t 30 True) t;
     assert (pRiichi (playerAt r 0)) "in riichi";
     assertEqInt (xPoints r 0) 24000;
-    let opened = xMelds (xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0)) (MkMeld 1 13 :: Nil);
+    let opened =
+      xMelds (xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0)) (MkMeld 1 13 :: Nil);
     assert (xRefused (humanDiscard opened 30 True)) "an open hand";
     let thin = xTable "123m456m789m12p55s4z" "999s" 0 (Acting 0);
     assert (xRefused (humanDiscard thin 30 True)) "a short wall"

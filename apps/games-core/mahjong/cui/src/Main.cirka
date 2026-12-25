@@ -76,11 +76,19 @@ fn parseOpt(a : String, rest : List String, o : Opts) -> Parsed {
 }
 
 fn seedThen(n : Int, more : List String, o : Opts) -> Parsed {
-  if (n < 0) { Bad "--seed needs a number (0 or more)" } else { parseOpts more (MkOpts n (prefixOf o) (dealerOf o)) }
+  if (n < 0) {
+    Bad "--seed needs a number (0 or more)"
+  } else {
+    parseOpts more (MkOpts n (prefixOf o) (dealerOf o))
+  }
 }
 
 fn dealerThen(n : Int, more : List String, o : Opts) -> Parsed {
-  if (n < 0 || n > 3) { Bad "--dealer needs a seat from 0 to 3" } else { parseOpts more (MkOpts (seedOf o) (prefixOf o) n) }
+  if (n < 0 || n > 3) {
+    Bad "--dealer needs a seat from 0 to 3"
+  } else {
+    parseOpts more (MkOpts (seedOf o) (prefixOf o) n)
+  }
 }
 
 fn wallThen(tiles : Maybe (List Int), more : List String, o : Opts) -> Parsed {
@@ -137,8 +145,16 @@ fn turnText(t : Table) -> String {
   let p = playerAt t 0;
   let riichiTiles = filter (\k => strLength (riichiProblem t p k) == 0) (dedupe (pHand p));
   let tsumo = if (canTsumo t 0) { "tsumo" :: Nil } else { Nil };
-  let riichi = if (length riichiTiles == 0) { Nil } else { ("riichi " ++ tilesText riichiTiles) :: Nil };
-  let kan = if (length (kanTiles t) == 0) { Nil } else { ("kan " ++ tilesText (kanTiles t)) :: Nil };
+  let riichi = if (length riichiTiles == 0) {
+    Nil
+  } else {
+    ("riichi " ++ tilesText riichiTiles) :: Nil
+  };
+  let kan = if (length (kanTiles t) == 0) {
+    Nil
+  } else {
+    ("kan " ++ tilesText (kanTiles t)) :: Nil
+  };
   "Your turn. Options: d X" ++ extras (append tsumo (append riichi kan)) ++ "\n"
 }
 
@@ -156,7 +172,12 @@ fn offerText(t : Table, d : Int, tile : Int, stage : Int) -> String {
     let pon = if (ponOk t tile) { "pon" :: Nil } else { Nil };
     let chi = map (\s => "chi " ++ tileName s) (chiStarts t d tile);
     let kan = if (kanOk t tile) { "kan" :: Nil } else { Nil };
-    seatName d ++ " discarded " ++ tileName tile ++ ". You can: " ++ optionsText (append pon (append chi (append kan ("pass" :: Nil)))) ++ ".\n"
+    seatName d
+      ++ " discarded "
+      ++ tileName tile
+      ++ ". You can: "
+      ++ optionsText (append pon (append chi (append kan ("pass" :: Nil))))
+      ++ ".\n"
   }
 }
 
@@ -194,7 +215,9 @@ fn tileOfWord(t : Table, w : List Int) -> Int {
   if (n >= 0) { tileAtPosition t n } else { parseTile w }
 }
 
-fn tileHelp() -> String { "Not a tile or a position. Tiles: 1m..9m 1p..9p 1s..9s E S W N Wh Gr Rd.\n" }
+fn tileHelp() -> String {
+  "Not a tile or a position. Tiles: 1m..9m 1p..9p 1s..9s E S W N Wh Gr Rd.\n"
+}
 
 fn discardWith(t : Table, k : Int, riichi : Bool) -> Reply {
   if (k < 0) { MkReply t tileHelp True } else { moved t (humanDiscard t k riichi) }
@@ -321,13 +344,18 @@ fn loop(t : Table) -> IO () do {
 -- ---- the program ----
 
 fn banner(o : Opts) -> String {
-  "Mahjong: type help for the commands. Seed " ++ showInt (seedOf o) ++ ", dealer " ++ seatName (dealerOf o) ++ ".\n"
+  "Mahjong: type help for the commands. Seed "
+    ++ showInt (seedOf o)
+    ++ ", dealer "
+    ++ seatName (dealerOf o)
+    ++ ".\n"
 }
 
 fn play(o : Opts) -> IO Int {
   match wallWithPrefix (seedOf o) (prefixOf o) {
     Nothing => do {
-      IO.ePutStrLn "mahjong: the --wall tiles are not possible (a tile is used more than four times)";
+      IO.ePutStrLn
+        "mahjong: the --wall tiles are not possible (a tile is used more than four times)";
       pure 2
     };
     Just wall => do {
