@@ -1,0 +1,46 @@
+Chess: type help for the commands.
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+Position set.
+8 . . . . . . k .
+7 . . . . . p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 . . . . . P P P
+1 R . . . . . K .
+  a b c d e f g h
+White to move.
+AI: a1a8
+8 R . . . . . k .
+7 . . . . . p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 . . . . . P P P
+1 . . . . . . K .
+  a b c d e f g h
+Checkmate. White wins.
+Undone.
+8 . . . . . . k .
+7 . . . . . p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 . . . . . P P P
+1 R . . . . . K .
+  a b c d e f g h
+White to move.
+Nothing to undo.
+Bye.

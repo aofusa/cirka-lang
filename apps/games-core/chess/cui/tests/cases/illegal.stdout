@@ -1,0 +1,16 @@
+Chess: type help for the commands.
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+Illegal move: e2e5
+Not a move: zzz. Moves look like e2e4 or e7e8q; type help.
+Illegal move: e1e2
+Not a move: e2e4x. Moves look like e2e4 or e7e8q; type help.
+Bye.
