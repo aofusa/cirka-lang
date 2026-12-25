@@ -57,3 +57,15 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
   - テスト: `tests/driver.rs` の `emitted_header_compiles_and_links` (黄金のファイル `tests/driver/exports/header_api.h` は CI の bless で作る、
     2 回のビルドと順を変えたプログラムで同じバイト列、C11 と C++17 の `-Wall -Wextra -Werror -pedantic`、各種の書き出しを呼ぶ C のホストを
     リークチェック付きで)、`emit_header_errors_are_diagnostics`、ドライバの引数の単体テスト、ヘッダの補助関数の単体テスト。
+- 2026-12-25 (P2B-2 第 4 回): 独立したレビューの指摘を直した。
+  - 内部エラーの修正: `FunPtr f` の `f` を書き出しでは確かめておらず、`FunPtr (String -> IO ())` の仮引数や、`Ptr` でたどれる構造体の
+    そのような欄が推敲を通って `--emit-header` で ICE になった。書き出しの型 (欄・ポインタの先・包む型・関数型の中も) の `f` が、
+    取り込みの `"dynamic"`・`"wrapper"` と同じ述語 (`extern_call_bad`) で C の関数型でなければ E1277 にする。取り込みは変えない。
+  - ヘッダの名前: 構造体・共用体・欄・typedef の名前を記号と同じ規則で確かめる (E1278。予約の一覧に標準の型の名前と C++20 の
+    キーワードを足した)。同じ C の名前の構造体 (位置付きに)、違う型の同じ typedef の名前、記号か構造体と同じ typedef の名前は E1279。
+    同じ型の typedef は 1 度だけ書く。`CLong`・`CULong` を使うヘッダは `sizeof(long) == 8` を確かめる (LLP64 は FEAT-0054)。
+  - インクルードガードは `CIRKA_<名前>_H`。`record_order` を自由な関数にした (clippy の `only_used_in_recursion`)。
+  - テスト: `fail/type/export_funptr` (仮引数と、`Ptr` でたどれる構造体の欄)、`tests/driver.rs` の `emit_header_names_and_clashes`
+    (`class` と `x'` の欄、2 種の typedef の衝突、2 つのモジュールの `struct Pt`、共有される typedef と `long` の検査)、ヘッダの単体テスト
+    `header_spells_records_and_scalars` (packed・`FunPtr` の欄・入れ子の配列・`CBool`・符号なしの型)。`header.cirka` に名前の順と依存の順が
+    違う構造体 (`Frame` が後の `Size` を持つ) を足した。`export_funptr.stderr` と `header_api.h` は CI の bless で作る。

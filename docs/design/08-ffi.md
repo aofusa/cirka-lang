@@ -471,7 +471,7 @@ export "C" fn add(a : CInt, b : CInt) -> CInt { a + b }
 export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO Unit { … }
 ```
 
-- 構文・型・診断 (E1274〜E1276) は spec-v0.1.1.md §1。仮引数と結果は extern の関数と同じ境界の型。
+- 構文・型・診断 (E1274〜E1277) は spec-v0.1.1.md §1。仮引数と結果は extern の関数と同じ境界の型。
 - **記号**: C の識別子で、`cirka_` で始まるもの・`main`・`_` で始まるもの (C11 §7.1.3)・C のキーワード・C の標準ライブラリの名前
   (C11 附属書 B)・ランタイムが呼ぶ POSIX の関数・生成コードが宣言か定義する記号は使えない (E1274)。ライブラリが `write`・`abort`・
   `malloc` などを定義すると、プロセス全体で C ライブラリの関数を置き換え、ランタイム自身の呼び出しも変わるからである。ほかにホストが
@@ -502,7 +502,7 @@ struct Pt {
     int y;
 };
 
-/* The layouts that the Cirka code uses. */
+/* The sizes and layouts that the Cirka code uses. */
 #ifdef __cplusplus
 static_assert(sizeof(struct Pt) == 8 && alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
 #else
@@ -531,7 +531,15 @@ void pt_reset(struct Pt *p);
 - **構造体と共用体**: 書き出しの型が値かポインタで使うものと、その欄からたどれるもの。全部を前方宣言し、typedef の後に、名前の順で
   (値で持つ構造体を先に) 定義する。配列の欄は `char tag[4]`、`packed` は `__attribute__((packed))`。続けて、コード生成と同じレイアウトの
   計算 (`c_aggs`) の大きさ・整列・欄の位置を `static_assert` (C は `_Static_assert`) で確かめる。違うコンパイラや設定で食い違えば、
-  ヘッダのコンパイルが止まる。別のモジュールの同じ名前の構造体が 2 つ現れたときは誤り (ヘッダが両方を宣言できない)。
+  ヘッダのコンパイルが止まる。`CLong`・`CULong` を使うヘッダは、`long`・`unsigned long` が 8 バイト (コード生成の対応、LP64) で
+  あることも確かめる。
+- **名前**: ヘッダに書く名前 (構造体・共用体・欄・typedef) は、記号と同じ規則で確かめる。C の識別子でないもの (`x'`)、`_` で始まるもの、
+  C か C++20 のキーワード (`class`・`new`・`requires` など) とヘッダが使う標準の型の名前 (`size_t`・`intN_t`・`bool` など) は E1278。
+  別のモジュールの同じ名前の構造体・共用体が 2 つ現れること (ヘッダが両方を宣言できない)、違う関数型に同じ typedef の名前が付くこと
+  (書き出し `f` の入れ子の `FunPtr` と書き出し `f_arg0` の `FunPtr` はどちらも `f_arg0_arg0_fn`)、typedef の名前が書き出しの記号か
+  構造体の名前と同じことは E1279。同じ名前で同じ型の typedef は 1 度だけ書く。ヘッダは誤りがあれば書かない。
+- **関数ポインタ**: 書き出しの型に現れる `FunPtr f` (仮引数・結果、値かポインタでたどれる構造体・共用体の欄、関数型の中) の `f` は、
+  `"dynamic"`・`"wrapper"` の取り込みと同じ C の関数型でなければならない (推敲で E1277)。C で書けない型がヘッダに届くことはない。
 - **プロトタイプ**: 書き出しごとに 1 つ、記号の順。仮引数の名前は CirkaLang の名前 (C か C++ の予約語、`_` で始まるもの、重なるものは `p{i}`)。
 - **決定性**: 中身は宣言の順によらず、パスも時刻も版も含まないので、同じプログラムからは同じバイト列になる。
 - **作る所**: 推敲済みの型からフロントエンドが作り (`cirkalang_lower::c_header`。Core の C シグネチャには `CInt` と `Int32` の区別も

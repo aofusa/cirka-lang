@@ -138,3 +138,77 @@ main = do
     );
     assert!(p.bind("main").is_some());
 }
+
+/// The C header (`c_header`, FEAT-0313) of `src`, a program in the v2
+/// syntax, with the core libraries of `lib/cirkalang/core` (`Foreign`).
+fn header_of(src: &str) -> String {
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        syntax: Syntax::V2,
+        ..Default::default()
+    };
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang/core");
+    let mut loader = cirkalang_resolve::FsLoader {
+        roots: vec![core],
+        own_roots: 0,
+    };
+    let rp = resolve_program(&mut sm, id, src, &mut loader, &opts).unwrap_or_else(|e| {
+        panic!(
+            "resolve: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    let el = cirkalang_elab::elaborate(&rp);
+    let p = el.program.unwrap_or_else(|| {
+        panic!(
+            "elab: {:?}",
+            el.diags
+                .iter()
+                .map(|d| format!("{:?} {}", d.code, d.message))
+                .collect::<Vec<_>>()
+        )
+    });
+    c_header(&p, "t.h").unwrap_or_else(|e| {
+        panic!(
+            "header: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    })
+}
+
+/// The header spells a packed struct, a function pointer field, nested
+/// arrays, `CBool` and the unsigned types (FEAT-0313, 08-ffi.md §10.3).
+#[test]
+fn header_spells_records_and_scalars() {
+    let h = header_of(
+        r#"module Main;
+
+import Foreign;
+
+extern "C" {
+  packed struct Pk { a : CChar; b : CInt }
+  struct Hd { cb : FunPtr (CInt -> CInt); ok : CBool; m : CArray 2 (CArray 3 CUInt) }
+}
+
+export "C" fn pk_b(p : Pk) -> CInt { Pk.b p }
+
+export "C" fn hd_ok(h : Ptr Hd, n : CUInt, w : CULong, u : UInt, f : CBool) -> IO CBool { pure f }
+
+fn main() -> IO () { pure () }
+"#,
+    );
+    for line in [
+        "#ifndef CIRKA_T_H",
+        "struct __attribute__((packed)) Pk {\n    char a;\n    int b;\n};",
+        "sizeof(struct Pk) == 5 && alignof(struct Pk) == 1",
+        "offsetof(struct Pk, b) == 1",
+        "typedef int (*Hd_cb_fn)(int);",
+        "    Hd_cb_fn cb;\n    uint8_t ok;\n    unsigned int m[2][3];\n",
+        "sizeof(long) == 8 && sizeof(unsigned long) == 8",
+        "int pk_b(struct Pk p);",
+        "uint8_t hd_ok(struct Hd *h, unsigned int n, unsigned long w, uint64_t u, uint8_t f);",
+    ] {
+        assert!(h.contains(line), "no `{line}` in:\n{h}");
+    }
+}

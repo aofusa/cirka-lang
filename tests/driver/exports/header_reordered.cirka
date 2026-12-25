@@ -8,8 +8,11 @@ import Foreign;
 
 extern "C" {
   union Bits { i : CInt; f : CFloat }
+  struct Size { w : CInt; h : CInt }
   fn callInt(FunPtr (CInt -> CInt), CInt) -> CInt = "dynamic";
 }
+
+export "C" fn frame_area(f : Frame) -> CInt { MkCInt (fromCInt (Size.w (Frame.size f)) * fromCInt (Size.h (Frame.size f))) }
 
 export "C" fn apply_twice(f : FunPtr (CInt -> CInt), x : CInt) -> CInt { callInt f (callInt f x) }
 
@@ -27,6 +30,7 @@ export "C" fn bits_int(u : Bits) -> IO CInt { withValue u (\q => peek (Bits.i q)
 extern "C" {
   struct Pt { x : CInt; y : CInt }
   struct Seg { a : Pt; b : Pt; tag : CArray 4 CChar }
+  struct Frame { size : Size; depth : CInt }
 }
 
 export "C" fn pt_reset(p : Ptr Pt) -> IO () { poke p (MkPt (MkCInt 0) (MkCInt 0)) }

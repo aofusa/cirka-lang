@@ -3,8 +3,10 @@
 -- tests/driver.rs): `cirka build --emit-header` writes it, and the C host
 -- `header_host.c` includes it and calls an export of each kind (scalars, a
 -- pointer, a struct and a union by value, a function pointer, `void`). A
--- struct holds another by value and an array; `header_reordered.cirka` is
--- the same program in another order and gives the same header.
+-- struct holds another by value and an array; `Frame` holds `Size`, which
+-- comes after it by name and is declared after it, so the header puts it
+-- first. `header_reordered.cirka` is the same program in another order and
+-- gives the same header.
 module Main;
 
 import Foreign;
@@ -13,6 +15,8 @@ extern "C" {
   struct Pt { x : CInt; y : CInt }
   struct Seg { a : Pt; b : Pt; tag : CArray 4 CChar }
   union Bits { i : CInt; f : CFloat }
+  struct Frame { size : Size; depth : CInt }
+  struct Size { w : CInt; h : CInt }
   fn callInt(FunPtr (CInt -> CInt), CInt) -> CInt = "dynamic";
 }
 
@@ -43,5 +47,7 @@ export "C" fn first_char(s : Ptr CChar) -> IO CInt {
 }
 
 export "C" fn apply_twice(f : FunPtr (CInt -> CInt), x : CInt) -> CInt { callInt f (callInt f x) }
+
+export "C" fn frame_area(f : Frame) -> CInt { MkCInt (fromCInt (Size.w (Frame.size f)) * fromCInt (Size.h (Frame.size f))) }
 
 fn main() -> IO () { pure () }
