@@ -15,8 +15,12 @@
 //! sets through `sigset_t::{EMPTY, FULL, from_mask, add, remove,
 //! contains}` and the actions through `sigaction_t::new`. What an OS does
 //! not have yet ends the program with "... is not supported on macOS yet"
-//! ([`unsupported`]), never with undefined behaviour. Windows (FEAT-0054)
-//! adds `windows.rs` beside them.
+//! ([`unsupported`]), never with undefined behaviour.
+//! - `windows.rs` (x86-64 Windows, the Universal CRT and Win32,
+//!   FEAT-0054): the same names over the UCRT and kernel32 (ADR-278); the
+//!   pure parts (errors, UTF-8 and UTF-16, the command line, the clocks)
+//!   are in `windows_errno.rs` and `windows_util.rs`, compiled everywhere
+//!   so that their unit tests run on Linux.
 
 #![allow(non_camel_case_types)]
 
@@ -39,9 +43,19 @@ mod posix;
 #[cfg(unix)]
 pub use posix::*;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::*;
+
+// The pure parts of the Windows layer: compiled everywhere, as
+// `darwin_errno`, so that the unit tests check them on Linux too.
+mod windows_errno;
+mod windows_util;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 compile_error!(
-    "cirka-runtime: the platform layer supports Linux and macOS only (05-runtime.md §12)"
+    "cirka-runtime: the platform layer supports Linux, macOS and Windows only (05-runtime.md §12)"
 );
 
 /// Ends the program because the runtime does not support `what` on this
@@ -74,6 +88,8 @@ pub fn unsupported(what: &str) -> ! {
 pub const OS_NAME: &str = "Linux";
 #[cfg(target_os = "macos")]
 pub const OS_NAME: &str = "macOS";
+#[cfg(target_os = "windows")]
+pub const OS_NAME: &str = "Windows";
 
 /// Reads an environment variable as a byte slice (without the NUL).
 pub fn env(name: &core::ffi::CStr) -> Option<&'static [u8]> {
