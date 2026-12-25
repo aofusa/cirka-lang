@@ -23,10 +23,8 @@ fn doDelete(lin g : Gap, e : Ed, pos : Int, k : Int) -> (Gap, Ed) { doDeleteBack
 -- first restored line when what went was the line break before the last lines).
 fn doDeleteBack(lin g : Gap, e : Ed, pos : Int, k : Int, back : Int) -> (Gap, Ed) {
   match bytesOf g pos (pos + k) {
-    (g2, bs) => (
-      deleteRange g2 pos (length bs),
-      setGroup (setDirty e True) (Del pos bs back :: eGroup e)
-    );
+    (g2, bs) =>
+      (deleteRange g2 pos (length bs), setGroup (setDirty e True) (Del pos bs back :: eGroup e));
   }
 }
 

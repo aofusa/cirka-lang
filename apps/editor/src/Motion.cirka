@@ -33,7 +33,8 @@ fn lastCol(ls : Int, le : Int) -> Int { if (le > ls) { le - 1 } else { ls } }
 fn clampCursor(lin g : Gap, e : Ed) -> (Gap, Ed) {
   match textSize g {
     (g2, n) => match spanOf g2 (max 0 (min (eCur e) n)) {
-      (g3, MkSpan ls le) => (g3, setCur e (clampTo (eMode e == Insert) ls le (max 0 (min (eCur e) n))));
+      (g3, MkSpan ls le) =>
+        (g3, setCur e (clampTo (eMode e == Insert) ls le (max 0 (min (eCur e) n))));
     };
   }
 }
@@ -47,12 +48,13 @@ private fn clampTo(inserting : Bool, ls : Int, le : Int, c : Int) -> Int {
 fn scrollFix(lin g : Gap, e : Ed, rows : Int, cols : Int) -> (Gap, Ed) {
   match lineNo g (eCur e) {
     (g2, ln) => match spanOf g2 (eCur e) {
-      (g3, MkSpan ls _le) => (
-        g3,
-        setLeft
-          (setTop e (scrollTop ln (eTop e) (rows - 2)))
-          (scrollLeft (eCur e - ls) (eLeft e) cols)
-      );
+      (g3, MkSpan ls _le) =>
+        (
+          g3,
+          setLeft
+            (setTop e (scrollTop ln (eTop e) (rows - 2)))
+            (scrollLeft (eCur e - ls) (eLeft e) cols)
+        );
     };
   }
 }

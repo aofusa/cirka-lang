@@ -141,7 +141,7 @@ private fn start(
 -- The text of the file and the message to show first: the size of the file,
 -- `[New]` for a file that is not there, or why it could not be read (the
 -- buffer is empty then).
-private fn readInitial(erased fs : Cap FileSystem, name : String) -> IO (String, String) do {
+private fn readInitial(erased fs : Cap FileSystem, name : String) -> IO (String, String) {
   if (strLength name == 0) {
     pure ("", "")
   } else do {
