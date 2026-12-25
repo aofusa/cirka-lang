@@ -4277,6 +4277,101 @@ out:
     assert_eq!((r.exit_code, r.leaked), (0, 0));
 }
 
+// ---- BUG-0272: the owned result of `let _` ----
+
+/// Perceus names the owned results that `let _` discards and drops them
+/// right after: a call returning a (static) `Unit`, a call returning a
+/// boxed integer. The void externs stay `let _`.
+#[test]
+fn perceus_drops_the_owned_result_of_let_discard() {
+    let src = "type Unit { MkUnit = 0 {} }
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+fn u() -> ptr {
+entry:
+  let x = alloc Unit.MkUnit()
+  ret x
+}
+fn make(n: i64) -> ptr {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  let b = alloc Int.I(n)
+  ret b
+}
+fn main() -> i64 {
+entry:
+  let _ = call u()
+  let _ = call make(7)
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::perceus::run(&mut m);
+    let printed = print_module(&m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(
+        errs.is_empty(),
+        "{}\n{printed}",
+        crate::verify::render_errors(&errs)
+    );
+    assert!(!printed.contains("let _ = call"), "{printed}");
+    assert!(
+        printed.contains("let _ = extern cirka_write_i64(n)"),
+        "{printed}"
+    );
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!(r.stdout, "7\n");
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}
+
+#[test]
+fn let_discard_of_an_owned_result_is_a_leak() {
+    let e = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+fn make(n: i64) -> ptr {
+entry:
+  let b = alloc Int.I(n)
+  ret b
+}
+fn main() -> i64 {
+entry:
+  let _ = call make(7)
+  ret 0
+}
+",
+    );
+    assert_eq!(
+        e,
+        "error[M0100]: in function `main`, block `entry`: `let _` discards an owned result, which is never dropped (missing drop / leak)\n"
+    );
+    // Results that are not counted may be discarded: integers, static
+    // objects and borrowed projections.
+    let ok = verify_errors(
+        "type Unit { MkUnit = 0 {} }
+type Box { B = 0 { x: ptr } }
+extern fn cirka_write_i64(i64) -> void
+fn one(n: i64) -> i64 {
+entry:
+  ret n
+}
+fn main() -> i64 {
+entry:
+  let _ = call one(1)
+  let _ = alloc Unit.MkUnit()
+  let _ = extern cirka_write_i64(1)
+  let u = alloc Unit.MkUnit()
+  let b = alloc Box.B(u)
+  let _ = proj b Box.B.x
+  drop b
+  ret 0
+}
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as

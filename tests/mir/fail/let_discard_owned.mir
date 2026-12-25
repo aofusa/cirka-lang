@@ -1,0 +1,12 @@
+// BUG-0272: `let _` discards the owned result of `make`; nothing can drop it.
+type Int { I = 0 { v: i64 } }
+fn make(n: i64) -> ptr {
+entry:
+  let b = alloc Int.I(n)
+  ret b
+}
+fn main() -> i64 {
+entry:
+  let _ = call make(7)
+  ret 0
+}
