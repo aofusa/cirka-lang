@@ -10,7 +10,7 @@
 //! interpreter of `cirka-mir`; both must give the expected output.
 
 use cirka_diagnostics::FileId;
-use cirka_testkit::repo_root;
+use cirka_testkit::{RunOutput, repo_root};
 use cirkalang_syntax::ast::{DeclKind, Module};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -718,16 +718,16 @@ fn common_programs() -> Vec<PathBuf> {
     programs
 }
 
-/// `cirkas run --runtime=debug` of the program `src` with the leak check:
-/// the standard output and the exit code that `exp` says, and no leak.
-/// The executable goes to `build_dir`.
-fn run_native(
+/// `cirkas run --runtime=debug` of the program `src` with the leak check,
+/// the executable in `build_dir`: what it printed and returned, or an error
+/// when it could not run or leaked.
+fn cirkas_run(
     cirkas: &Path,
     src: &Path,
     exp: &Expected,
     build_dir: &Path,
     limit: Duration,
-) -> Result<(), String> {
+) -> Result<RunOutput, String> {
     std::fs::create_dir_all(build_dir)
         .map_err(|e| format!("cannot create {}: {e}", build_dir.display()))?;
     let mut cmd = Command::new(cirkas);
@@ -751,6 +751,43 @@ fn run_native(
     if r.stderr.contains("objects leaked") {
         return Err(format!("the program leaks:\n{}", r.stderr));
     }
+    Ok(r)
+}
+
+/// Stage 0's own native build and run of `src` (17-selfhost.md §10.1):
+/// `cirka run --runtime=debug` with the leak check, the executable in
+/// `build_dir` (not the shared `_build/<name>`, which another test may be
+/// writing).
+fn cirka_run(
+    src: &Path,
+    exp: &Expected,
+    build_dir: &Path,
+    limit: Duration,
+) -> Result<RunOutput, String> {
+    std::fs::create_dir_all(build_dir)
+        .map_err(|e| format!("cannot create {}: {e}", build_dir.display()))?;
+    let (_, cirka) = cirka_integration::cli_bins();
+    let mut cmd = Command::new(cirka);
+    cmd.current_dir(repo_root())
+        .env("CIRKA_LEAK_CHECK", "1")
+        .env("NO_COLOR", "1")
+        .arg("run")
+        .arg("--runtime=debug")
+        .arg(format!("--build-dir={}", build_dir.display()))
+        .arg(src)
+        .arg("--")
+        .args(&exp.args);
+    let r = cirka_testkit::run_group_with_timeout(cmd, Some(&exp.stdin), limit)
+        .map_err(|e| format!("cannot run cirka: {e}"))?;
+    if r.stderr.contains("objects leaked") {
+        return Err(format!("Stage 0's program leaks:\n{}", r.stderr));
+    }
+    Ok(r)
+}
+
+/// The run `r` printed the standard output and returned the exit code that
+/// `exp` says.
+fn check_expected(r: &RunOutput, exp: &Expected) -> Result<(), String> {
     if r.stdout != exp.stdout || r.code != exp.code {
         return Err(format!(
             "exited with {} (expected {}):\n{}\nstderr:\n{}",
@@ -761,6 +798,34 @@ fn run_native(
         ));
     }
     Ok(())
+}
+
+/// Stage 0 and Stage 1 agree on a program: the same standard output and the
+/// same exit code.
+fn same_run(stage0: &RunOutput, stage1: &RunOutput) -> Result<(), String> {
+    if stage0.stdout == stage1.stdout && stage0.code == stage1.code {
+        return Ok(());
+    }
+    Err(format!(
+        "Stage 0 exited with {} and Stage 1 with {}; the standard output of Stage 0 (-) and Stage 1 (+):\n{}",
+        stage0.code,
+        stage1.code,
+        cirka_testkit::line_diff(&stage0.stdout, &stage1.stdout)
+    ))
+}
+
+/// `cirkas run --runtime=debug` of the program `src` with the leak check:
+/// the standard output and the exit code that `exp` says, and no leak.
+/// The executable goes to `build_dir`.
+fn run_native(
+    cirkas: &Path,
+    src: &Path,
+    exp: &Expected,
+    build_dir: &Path,
+    limit: Duration,
+) -> Result<(), String> {
+    let r = cirkas_run(cirkas, src, exp, build_dir, limit)?;
+    check_expected(&r, exp)
 }
 
 /// Runs every program of the common tests with `cirkas` (`stage` names it
@@ -792,7 +857,10 @@ fn remaining(deadline: Instant) -> Option<Duration> {
 /// Stage 1 (the selfhost built by Stage 0) runs the common tests natively
 /// (17-selfhost.md §10.1): `cirkas run` with the debug runtime and the leak
 /// check gives each program's expected output and exit code, without
-/// leaks. Stage 0's side is checked by
+/// leaks. And Stage 0 and Stage 1 agree (FEAT-0318): Stage 0's own native
+/// build (`cirka run --runtime=debug`, leak 0) of each program gives the
+/// same standard output and exit code as Stage 1's. Stage 0 against the
+/// expected output is checked by
 /// `selfhost_mir_runs_the_common_tests_as_stage0`.
 #[test]
 fn stage1_runs_the_common_tests() {
@@ -802,7 +870,27 @@ fn stage1_runs_the_common_tests() {
         return;
     }
     let cirkas = build_selfhost();
-    let failures = run_common_tests(&cirkas, "stage1", Instant::now() + STAGE_LIMIT);
+    let deadline = Instant::now() + STAGE_LIMIT;
+    let mut failures = Vec::new();
+    for src in common_programs() {
+        let name = src.file_stem().unwrap().to_string_lossy().into_owned();
+        let Some(limit) = remaining(deadline) else {
+            failures.push(format!("{name}: no time left"));
+            continue;
+        };
+        let r = expected_of(&src).and_then(|exp| {
+            let stage1_dir = cirka_testkit::work_dir("selfhost-stage1", &name);
+            let stage1 = cirkas_run(&cirkas, &src, &exp, &stage1_dir, limit)?;
+            check_expected(&stage1, &exp)?;
+            let limit = remaining(deadline).ok_or("no time left for Stage 0")?;
+            let stage0_dir = cirka_testkit::work_dir("selfhost-stage0", &name);
+            let stage0 = cirka_run(&src, &exp, &stage0_dir, limit)?;
+            same_run(&stage0, &stage1)
+        });
+        if let Err(e) = r {
+            failures.push(format!("stage1 {name}: {e}"));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
