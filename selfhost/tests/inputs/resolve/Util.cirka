@@ -1,0 +1,5 @@
+module Util;
+
+fn double(x : Int) -> Int { x * 2 }
+
+private fn hidden(x : Int) -> Int { x }

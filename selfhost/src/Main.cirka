@@ -13,6 +13,7 @@ import Diag (Diag, render);
 import Ast (showModule);
 import Lexer (Token, lex, showTokens);
 import Parser (parseModule, parseResult);
+import Resolve (MkProblem, resolveProgram, showProgram);
 import Text (memberStr);
 
 fn main(fs : Cap FileSystem) -> IO () do {
@@ -33,6 +34,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
   match cmd {
     "lex" => fileCommand fs Tokens rest;
     "parse" => fileCommand fs Tree rest;
+    "resolve" => resolveCommand fs rest;
     "help" => help;
     "--help" => help;
     _ => other cmd;
@@ -41,7 +43,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
 
 -- A command of the plan that is not built yet, or an unknown one.
 private fn other(cmd : String) -> IO Int {
-  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll", "resolve"]) {
+  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll"]) {
     notBuilt cmd
   } else {
     usageError ("unknown command `" ++ cmd ++ "`")
@@ -69,7 +71,7 @@ private fn help() -> IO Int do {
   putStrLn "  emit-ll  [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  lex      [--check] FILE...         print the tokens";
   putStrLn "  parse    [--check] FILE...         print the syntax tree";
-  putStrLn "  resolve  [--lib DIR] FILE|DIR      print the resolved names";
+  putStrLn "  resolve  [--check] --lib DIR FILE|DIR...  print the resolved names";
   putStrLn "  help                               print this text";
   pure 0
 }
@@ -189,6 +191,85 @@ private fn parseTokens(check : Bool, several : Bool, path : String, toks : List 
 -- With several files, each dump starts with the line `-- path`.
 private fn header(several : Bool, path : String) -> String {
   if (several) { "-- " ++ path ++ "\n" } else { "" }
+}
+
+-- ---- resolve ----
+
+-- The options of `resolve`: whether to print only the errors, the
+-- library's directory, and the inputs (last first while they are read).
+data ResolveArgs { MkResolveArgs Bool (Maybe String) (List String); }
+
+-- `resolve [--check] --lib DIR FILE|DIR...`: the names of each program
+-- resolved, or its first error.
+private fn resolveCommand(erased fs : Cap FileSystem, rest : List String) -> IO Int {
+  match resolveArgs rest False Nothing Nil {
+    Err msg => usageError msg;
+    Ok (MkResolveArgs check lib inputs) => match lib {
+      Nothing => usageError "`resolve` needs `--lib DIR`";
+      Just dir => match inputs {
+        Nil => usageError "`resolve` needs a file";
+        _ => resolveEach fs dir check (length inputs > 1) inputs 0;
+      };
+    };
+  }
+}
+
+private fn resolveArgs(
+  items : List String,
+  check : Bool,
+  lib : Maybe String,
+  inputs : List String
+) -> Result String ResolveArgs {
+  match items {
+    Nil => Ok (MkResolveArgs check lib (reverse inputs));
+    a :: rest => if (a == "--check") {
+      resolveArgs rest True lib inputs
+    } else if (a == "--lib") {
+      match rest {
+        Nil => Err "`--lib` needs a directory";
+        dir :: more => resolveArgs more check (Just dir) inputs;
+      }
+    } else if (isOption a) {
+      Err ("unknown option `" ++ a ++ "`")
+    } else {
+      resolveArgs rest check lib (a :: inputs)
+    };
+  }
+}
+
+-- Resolves each input in turn; `code` is the largest exit code so far.
+private fn resolveEach(
+  erased fs : Cap FileSystem,
+  lib : String,
+  check : Bool,
+  several : Bool,
+  inputs : List String,
+  code : Int
+) -> IO Int {
+  match inputs {
+    Nil => pure code;
+    f :: more => do {
+      c <- resolveInput fs lib check several f;
+      resolveEach fs lib check several more (if (c > code) { c } else { code })
+    };
+  }
+}
+
+private fn resolveInput(
+  erased fs : Cap FileSystem,
+  lib : String,
+  check : Bool,
+  several : Bool,
+  input : String
+) -> IO Int do {
+  r <- resolveProgram fs lib input;
+  match r {
+    Err (MkProblem path errs) => reportAll path errs;
+    Ok rs => do {
+      if (check) { pure () } else { putStr (header several input ++ showProgram rs) };
+      pure 0
+    };
+  }
 }
 
 -- ---- reports ----

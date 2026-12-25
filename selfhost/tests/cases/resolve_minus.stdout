@@ -1,0 +1,2 @@
+(module Main)
+(fn g () ((a Prelude.Int) (b Prelude.Int)) Prelude.Int (block (app Prelude.+ (app Prelude.negate (app Prelude.* a b)) 2)))

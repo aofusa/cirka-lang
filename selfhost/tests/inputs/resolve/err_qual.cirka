@@ -1,0 +1,3 @@
+module Main;
+
+fn f() -> Int { Foo.bar }

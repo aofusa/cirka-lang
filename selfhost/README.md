@@ -13,7 +13,7 @@ CirkaLang の v2 構文 (v0.1.0) の部分集合で書いたコンパイラ `cir
 |----|------|
 | 字句解析 (`lex`) | できた |
 | 構文解析 (`parse`) | できた (最初の誤りで止まる) |
-| 名前解決 (`resolve`) | FEAT-0314 の続き |
+| 名前解決 (`resolve`) | できた (最初の誤りで止まる) |
 | 型検査 (`check`) | FEAT-0315 |
 | Core・MIR・Perceus (`emit-mir`) | FEAT-0316 |
 | LLVM IR・リンク (`emit-ll`・`build`・`run`) | FEAT-0317 |
@@ -28,6 +28,7 @@ cirka build selfhost -o cirkas        # Stage 0 でビルドする
 ./cirkas lex src/Main.cirka           # トークンを 1 行に 1 つ出す
 ./cirkas lex --check selfhost/src/*.cirka   # 誤りだけを調べる
 ./cirkas parse src/Main.cirka         # 構文木を S 式で出す
+./cirkas resolve --lib lib src/Main.cirka   # 名前解決した木を出す
 ./cirkas help
 ```
 
@@ -41,7 +42,10 @@ cirka build selfhost -o cirkas        # Stage 0 でビルドする
 | `src/Lexer.cirka` | 字句解析とトークンの出力 |
 | `src/Ast.cirka` | 構文木とその出力 |
 | `src/Parser.cirka` | 構文解析 |
+| `src/Resolve.cirka` | 名前解決 (モジュールの読み込み・演算子の結合) |
+| `src/Map.cirka` | 文字列をキーにする平衡木 |
 | `src/Diag.cirka` | 診断の形 |
 | `src/Text.cirka` | 文字列の部品 |
+| `lib/` | セルフホストのライブラリ (`Prelude`・`Data.String`・`Std.*`) と `Prelude.names` |
 | `tests/cases/` | テスト (`docs/design/18-apps.md` §1.2 の形式) |
 | `tests/inputs/` | テストの入力 (整形と lint の対象外) |

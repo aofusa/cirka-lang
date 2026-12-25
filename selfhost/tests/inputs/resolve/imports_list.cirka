@@ -1,0 +1,5 @@
+module Main;
+
+import Util (double);
+
+fn k(x : Int) -> Int { double x }

@@ -1,0 +1,14 @@
+module Main;
+
+data Shape(a) {
+  Circle Int;
+  Pair a (List a);
+}
+
+fn size(s : Shape Int, map : Int) -> Int {
+  match s {
+    Circle r => r + map;
+    Pair y (z :: _) => y + z;
+    Pair _ _ => 0;
+  }
+}

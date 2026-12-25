@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_prelude.cirka:3:1: error: `map` is a name of the Prelude, which the selfhost compiler does not let a program define

@@ -8,5 +8,5 @@ commands:
   emit-ll  [--lib DIR] [-o OUT] FILE|DIR
   lex      [--check] FILE...         print the tokens
   parse    [--check] FILE...         print the syntax tree
-  resolve  [--lib DIR] FILE|DIR      print the resolved names
+  resolve  [--check] --lib DIR FILE|DIR...  print the resolved names
   help                               print this text

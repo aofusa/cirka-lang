@@ -1,0 +1,3 @@
+module Main;
+
+fn g(a : Int, b : Int) -> Int { -a * b + 2 }

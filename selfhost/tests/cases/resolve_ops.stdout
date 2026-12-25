@@ -1,0 +1,2 @@
+(module Main)
+(fn f () ((a Prelude.Int) (b Prelude.Int) (c Prelude.Int)) Prelude.Bool (block (app Prelude.== (app Prelude.- (app Prelude.+ a (app Prelude.* b c)) 1) a)))
