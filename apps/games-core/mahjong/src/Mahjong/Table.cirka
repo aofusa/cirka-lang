@@ -27,81 +27,94 @@ import Mahjong.Win;
 -- A player: the closed tiles (sorted, with the drawn tile), the called
 -- melds, the discards (the latest first), whether the player is in riichi,
 -- the points and the drawn tile (-1 when none, as after a call).
-data Player { MkPlayer (List Int) (List Meld) (List Int) Bool Int Int; }
+data Player { MkPlayer (List Int) (List Meld) (List Int) Bool Int Int (List Int); }
 
 fn pHand(p : Player) -> List Int {
   match p {
-    MkPlayer h _ _ _ _ _ => h;
+    MkPlayer h _ _ _ _ _ _ => h;
   }
 }
 
 fn pMelds(p : Player) -> List Meld {
   match p {
-    MkPlayer _ m _ _ _ _ => m;
+    MkPlayer _ m _ _ _ _ _ => m;
   }
 }
 
 fn pDiscards(p : Player) -> List Int {
   match p {
-    MkPlayer _ _ d _ _ _ => d;
+    MkPlayer _ _ d _ _ _ _ => d;
   }
 }
 
 fn pRiichi(p : Player) -> Bool {
   match p {
-    MkPlayer _ _ _ r _ _ => r;
+    MkPlayer _ _ _ r _ _ _ => r;
   }
 }
 
 fn pPoints(p : Player) -> Int {
   match p {
-    MkPlayer _ _ _ _ s _ => s;
+    MkPlayer _ _ _ _ s _ _ => s;
   }
 }
 
 fn pDrawn(p : Player) -> Int {
   match p {
-    MkPlayer _ _ _ _ _ w => w;
+    MkPlayer _ _ _ _ _ w _ => w;
+  }
+}
+
+-- The discards of the player that other players called away (they still count for furiten).
+fn pCalled(p : Player) -> List Int {
+  match p {
+    MkPlayer _ _ _ _ _ _ c => c;
+  }
+}
+
+fn setCalled(p : Player, c : List Int) -> Player {
+  match p {
+    MkPlayer h m d r s w _ => MkPlayer h m d r s w c;
   }
 }
 
 fn setHand(p : Player, h : List Int) -> Player {
   match p {
-    MkPlayer _ m d r s w => MkPlayer h m d r s w;
+    MkPlayer _ m d r s w c => MkPlayer h m d r s w c;
   }
 }
 
 fn setMelds(p : Player, m : List Meld) -> Player {
   match p {
-    MkPlayer h _ d r s w => MkPlayer h m d r s w;
+    MkPlayer h _ d r s w c => MkPlayer h m d r s w c;
   }
 }
 
 fn setDiscards(p : Player, d : List Int) -> Player {
   match p {
-    MkPlayer h m _ r s w => MkPlayer h m d r s w;
+    MkPlayer h m _ r s w c => MkPlayer h m d r s w c;
   }
 }
 
 fn setRiichi(p : Player, r : Bool) -> Player {
   match p {
-    MkPlayer h m d _ s w => MkPlayer h m d r s w;
+    MkPlayer h m d _ s w c => MkPlayer h m d r s w c;
   }
 }
 
 fn setPoints(p : Player, s : Int) -> Player {
   match p {
-    MkPlayer h m d r _ w => MkPlayer h m d r s w;
+    MkPlayer h m d r _ w c => MkPlayer h m d r s w c;
   }
 }
 
 fn setDrawn(p : Player, w : Int) -> Player {
   match p {
-    MkPlayer h m d r s _ => MkPlayer h m d r s w;
+    MkPlayer h m d r s _ c => MkPlayer h m d r s w c;
   }
 }
 
-fn newPlayer(hand : List Int) -> Player { MkPlayer (sortInts hand) Nil Nil False 25000 (0 - 1) }
+fn newPlayer(hand : List Int) -> Player { MkPlayer (sortInts hand) Nil Nil False 25000 (0 - 1) Nil }
 
 fn emptyPlayer() -> Player { newPlayer Nil }
 
@@ -338,11 +351,12 @@ fn canTsumo(t : Table, seat : Int) -> Bool {
   if (drawn < 0) { False } else { isJust (scoreFor t seat drawn True) }
 }
 
--- Whether a tile that completes the hand is among the player's own discards.
+-- Whether a tile that completes the hand is among the player's own discards (also the ones
+-- other players called away).
 fn isFuriten(t : Table, seat : Int) -> Bool {
   let p = playerAt t seat;
   let ws = waitsOf (pHand p) (length (pMelds p));
-  foldl (\hit, k => hit || countOf k (pDiscards p) > 0) False ws
+  foldl (\hit, k => hit || countOf k (pDiscards p) > 0 || countOf k (pCalled p) > 0) False ws
 }
 
 -- Whether `seat` may win by ron on a discard: a yaku and no furiten.
@@ -729,7 +743,8 @@ fn takeMeld(t : Table, hand : List Int, meld : Meld, said : String, d : Int, til
   let melded = setDrawn (setMelds (setHand p hand) (append (pMelds p) (meld :: Nil))) (0 - 1);
   let taken = putPlayer t 0 melded;
   let src = playerAt taken d;
-  let river = putPlayer taken d (setDiscards src (removeOne tile (pDiscards src)));
+  let gone = setCalled (setDiscards src (removeOne tile (pDiscards src))) (tile :: pCalled src);
+  let river = putPlayer taken d gone;
   setPhase (say river said) (Acting 0)
 }
 
@@ -1206,7 +1221,23 @@ tests {
     assertEqInt (tileTotal t - tileTotal base) 1;
     let p = xOk (humanPon t) t;
     assertEqInt (length (pDiscards (playerAt p 2))) 0;
+    assertEqInt (length (pCalled (playerAt p 2))) 1;
     assertEqInt (tileTotal p) (tileTotal t)
+  }
+
+  test "a tile that was called away still counts for furiten" do {
+    let hand = "234m567m678s66p67p";
+    let base = xTable "5p5p123m456m789m11z" "9999s" 0 (Offering 2 13 1);
+    let p2 = newPlayer (tilesOf hand);
+    let free = putPlayer base 2 p2;
+    assert (canRon free 2 13) "the wait is open";
+    let discarded = putPlayer base 2 (setDiscards p2 (13 :: Nil));
+    assert (not (canRon discarded 2 13)) "furiten by the discard";
+    let called = xOk (humanPon discarded) discarded;
+    assertEqInt (length (pDiscards (playerAt called 2))) 0;
+    assert (isFuriten called 2) "furiten after the call";
+    assert (not (canRon called 2 13)) "no ron on 5p";
+    assert (not (canRon called 2 16)) "no ron on 8p"
   }
 
   test "no kan right after a call, and no call on the last tile" do {
@@ -1214,6 +1245,11 @@ tests {
     let p = xOk (humanPon t) t;
     assertEqInt (length (kanTiles p)) 0;
     assert (xRefused (humanKan p 13)) "no kan before the discard";
+    let three = xTable "5p5p5p123m456m789m1z" "9999s" 0 (Offering 2 13 1);
+    let q = xOk (humanPon three) three;
+    assertEqInt (length (kanTiles q)) 0;
+    assert (xRefused (humanKan q 13)) "an added kan needs a drawn tile";
+    assert (sameInts (kanTiles (xDrawn q 27)) (13 :: Nil)) "it would be possible with one";
     let empty = xTable "5p5p123m456m789m11z" "" 0 (Acting 2);
     let last = scanCalls empty 2 13;
     assert (isOver last) "the wall is empty: no pon, the hand ends";
@@ -1227,8 +1263,8 @@ tests {
     let r = xOk (humanDiscard t 13 True) t;
     assertEqInt (xKind r) 2;
     assert (not (pRiichi (playerAt r 0))) "the riichi is void";
-    assertEqInt (xPoints r 0) 23100;
-    assertEqInt (xPoints r 1) 26900
+    assertEqInt (xPoints r 0) 23000;
+    assertEqInt (xPoints r 1) 27000
   }
 
   test "an AI riichi discard that you ron does not stand" do {
