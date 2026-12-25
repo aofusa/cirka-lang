@@ -1746,22 +1746,52 @@ unsafe extern "C" fn ignore_invalid_parameter(
 ) {
 }
 
-/// The start-up of the process on Windows (`start::main`): no dialog on a
-/// crash or a missing drive (a remote test would hang on it), UCRT errors
-/// as return values, binary standard streams, and the arguments from the
-/// UTF-16 command line (the CRT's `argv` is in the ANSI code page).
+/// The set-up of the process that the shims depend on: 0 not done, 1
+/// being done, 2 done ([`process_setup`]).
+static SETUP_STATE: AtomicU8 = AtomicU8::new(0);
+
+/// The process-wide set-up of the Windows layer, done once however often
+/// it is called: no dialog on a crash or a missing drive (a remote test
+/// would hang on it), UCRT errors as return values (the invalid-parameter
+/// handler: without it a closed descriptor ends the process), and binary
+/// standard streams. [`startup`] calls it; so do the unit tests, where
+/// `start::main` does not run.
+pub fn process_setup() {
+    loop {
+        match SETUP_STATE.load(Ordering::Acquire) {
+            2 => return,
+            0 if SETUP_STATE
+                .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok() =>
+            {
+                // SAFETY: plain calls; each sets process-wide state that
+                // nothing else in the runtime changes.
+                unsafe {
+                    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+                    _set_invalid_parameter_handler(Some(
+                        ignore_invalid_parameter as InvalidParameterHandler,
+                    ));
+                    for fd in 0..3 {
+                        _setmode(fd, O_BINARY);
+                    }
+                }
+                SETUP_STATE.store(2, Ordering::Release);
+                return;
+            }
+            _ => core::hint::spin_loop(),
+        }
+    }
+}
+
+/// The start-up of the process on Windows (`start::main`): the
+/// process-wide set-up ([`process_setup`]), the main thread's stack
+/// guarantee, and the arguments from the UTF-16 command line (the CRT's
+/// `argv` is in the ANSI code page).
 ///
 /// # Safety
 /// Once, at start-up, before any other thread.
 pub unsafe fn startup() -> (c_int, *const *const c_char) {
-    // SAFETY: plain calls at start-up.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        _set_invalid_parameter_handler(Some(ignore_invalid_parameter as InvalidParameterHandler));
-        for fd in 0..3 {
-            _setmode(fd, O_BINARY);
-        }
-    }
+    process_setup();
     guarantee_stack();
     environ_ptr();
     args()
@@ -2173,12 +2203,21 @@ mod tests {
         CString::new(p.to_str().unwrap()).unwrap()
     }
 
+    /// What `start::main` would have done (it does not run under the test
+    /// harness): above all the invalid-parameter handler, without which
+    /// the UCRT ends the whole test binary on a closed descriptor. Every
+    /// `windows_*` test calls it first.
+    fn setup() {
+        process_setup();
+    }
+
     extern "C" fn add_one(arg: *mut c_void) -> *mut c_void {
         (arg as usize + 1) as *mut c_void
     }
 
     #[test]
     fn windows_threads_give_their_results_to_join() {
+        setup();
         // SAFETY: a joinable thread joined once.
         unsafe {
             let mut a: pthread_attr_t = core::mem::zeroed();
@@ -2213,6 +2252,7 @@ mod tests {
 
     #[test]
     fn windows_mutex_and_condition_variable() {
+        setup();
         let mut s = Shared {
             m: pthread_mutex_t::INIT,
             c: pthread_cond_t::INIT,
@@ -2243,6 +2283,10 @@ mod tests {
 
     #[test]
     fn windows_files_write_read_and_stat() {
+        setup();
+        // Descriptors: the number of a closed one may be given to another
+        // test at once.
+        let _g = crate::test_lock();
         let path = temp("file");
         // SAFETY: plain calls on the test's own file.
         unsafe {
@@ -2277,7 +2321,24 @@ mod tests {
     }
 
     #[test]
+    fn windows_process_setup_is_idempotent_and_keeps_bad_descriptors_errors() {
+        setup();
+        setup();
+        let _g = crate::test_lock();
+        // SAFETY: a descriptor number the test harness never opens.
+        unsafe {
+            assert_eq!(close(4000), -1);
+            assert_eq!(linux_errno(*errno_location()), 9, "EBADF");
+            assert_eq!(isatty(4000), 0);
+        }
+    }
+
+    #[test]
     fn windows_rename_replaces_the_target() {
+        setup();
+        // Descriptors: the number of a closed one may be given to another
+        // test at once.
+        let _g = crate::test_lock();
         let (a, b) = (temp("ren-a"), temp("ren-b"));
         // SAFETY: plain calls on the test's own files.
         unsafe {
@@ -2300,6 +2361,10 @@ mod tests {
 
     #[test]
     fn windows_directories_list_their_entries() {
+        setup();
+        // Descriptors: the number of a closed one may be given to another
+        // test at once.
+        let _g = crate::test_lock();
         let dir = temp("dir-é");
         // SAFETY: plain calls on the test's own directory.
         unsafe {
@@ -2338,6 +2403,7 @@ mod tests {
 
     #[test]
     fn windows_clocks() {
+        setup();
         let mut a = timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -2370,6 +2436,7 @@ mod tests {
 
     #[test]
     fn windows_random_bytes_and_processors() {
+        setup();
         let mut buf = [0u8; 4096];
         // SAFETY: a buffer of its length.
         assert_eq!(
@@ -2383,6 +2450,7 @@ mod tests {
 
     #[test]
     fn windows_memory_mappings() {
+        setup();
         // SAFETY: the test's own mappings.
         unsafe {
             let p = mmap(
@@ -2413,6 +2481,7 @@ mod tests {
 
     #[test]
     fn windows_environment_and_errno() {
+        setup();
         // SAFETY: the process's environment table.
         unsafe {
             let path = getenv(c"pAtH".as_ptr());
@@ -2437,6 +2506,7 @@ mod tests {
 
     #[test]
     fn windows_stack_size_rounds_to_the_granularity() {
+        setup();
         assert_eq!(stack_size(1), 64 << 10);
         assert_eq!(stack_size(64 << 10), 64 << 10);
         assert_eq!(stack_size(512 << 20), 512 << 20);
