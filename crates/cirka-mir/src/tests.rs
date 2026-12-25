@@ -4077,3 +4077,29 @@ entry:
     );
     assert!(ok.is_empty(), "{ok}");
 }
+
+/// A `switch`'s default target must not have block parameters either:
+/// only `jump` passes block arguments (BUG-0147).
+#[test]
+fn switch_default_targets_have_no_parameters() {
+    let e = verify_errors(
+        "fn f(n: i64) -> i64 {
+entry:
+  switch n { 0 => a, default => j }
+a:
+  jump j(n)
+j(x: i64):
+  ret x
+}
+fn main() -> i64 { entry: ret 0 }
+",
+    );
+    assert!(
+        e.contains("block `entry`: switch targets must not have block parameters"),
+        "{e}"
+    );
+    assert!(
+        e.contains("use of `x`, which is not defined on every path into block `j`"),
+        "{e}"
+    );
+}

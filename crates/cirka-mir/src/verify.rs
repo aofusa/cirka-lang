@@ -420,6 +420,8 @@ impl<'a> FnVerifier<'a> {
         // (a back edge), which happens a bounded number of times.
         let rank = reverse_post_order(f);
         let mut states: Vec<Option<State>> = vec![None; n];
+        // The predecessor whose path first reached each block.
+        let mut first = vec![0usize; n];
         states[0] = Some(entry);
         let mut work: BTreeSet<(usize, usize)> = BTreeSet::new();
         work.insert((rank[0], 0));
@@ -439,10 +441,11 @@ impl<'a> FnVerifier<'a> {
                 match states[si].take() {
                     None => {
                         states[si] = Some(out);
+                        first[si] = bi;
                         work.insert((rank[si], si));
                     }
                     Some(mut prev) => {
-                        if self.join(&mut prev, &out, bi, si) {
+                        if self.join(&mut prev, &out, bi, si, first[si]) {
                             work.insert((rank[si], si));
                         }
                         states[si] = Some(prev);
@@ -456,8 +459,15 @@ impl<'a> FnVerifier<'a> {
     /// the entry state `prev` of `to`. Owned counts must agree; a variable
     /// that `out` does not define is no longer defined at `to` (BUG-0147).
     /// Returns whether `prev` narrowed, so that `to` must be processed
-    /// again.
-    fn join(&mut self, prev: &mut State, out: &State, from: usize, to: usize) -> bool {
+    /// again. `first` is the predecessor whose path first reached `to`.
+    fn join(
+        &mut self,
+        prev: &mut State,
+        out: &State,
+        from: usize,
+        to: usize,
+        first: usize,
+    ) -> bool {
         let label = self.f.blocks[to].label.clone();
         if prev.vars != out.vars {
             let mut diffs = Vec::new();
@@ -500,6 +510,14 @@ impl<'a> FnVerifier<'a> {
         for (v, w) in &out.partial {
             if !prev.vars.contains_key(v) {
                 prev.partial.entry(*v).or_insert(*w);
+            }
+        }
+        // A variable that `from` defines but `to` never had: missing since
+        // the first path. Recorded for the diagnostic only; the state does
+        // not change.
+        for v in out.vars.keys() {
+            if !prev.vars.contains_key(v) {
+                prev.partial.entry(*v).or_insert((to, first));
             }
         }
         changed
@@ -1139,6 +1157,14 @@ impl<'a> FnVerifier<'a> {
                     outs.push((*b, out));
                 }
                 if let Some(d) = default {
+                    // Only `jump` passes block arguments (BUG-0147).
+                    if !f
+                        .blocks
+                        .get(d.0 as usize)
+                        .is_some_and(|x| x.params.is_empty())
+                    {
+                        self.error("switch targets must not have block parameters");
+                    }
                     let mut out = st.clone();
                     out.known.clear();
                     outs.push((*d, out));
