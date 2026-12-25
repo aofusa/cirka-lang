@@ -221,11 +221,11 @@ fn interp_is_a_usage_error_outside_run() {
         ),
         (
             vec!["run", "--interp", "-o", "out", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["run", "--interp", "--emit=llvm", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["run", "--interp=turbo", file],

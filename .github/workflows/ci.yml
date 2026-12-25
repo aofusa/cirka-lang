@@ -36,7 +36,7 @@
 #                            also cross-build the toolchain (cirka, achc) in
 #                            Docker for Windows (cargo-xwin) and/or macOS
 #                            (cargo-zigbuild), check the files and upload
-#                            them (FEAT-0053/0054, 10-testing.md §6.2). Only
+#                            them (FEAT-0053/0054, 10-testing.md §6.3). Only
 #                            when asked: a run without this line has no
 #                            cross job. One cross build runs at a time, and
 #                            the test matrix gets one job less (unless

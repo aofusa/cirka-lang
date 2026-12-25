@@ -1622,6 +1622,8 @@ fn start_pool() {
     // of the program, even one that blocked it to receive it
     // (05-runtime.md §11.3).
     let old = crate::os::block_async_signals();
+    #[cfg(cirka_lib)]
+    POOL_WORKERS.fetch_add(n, Ordering::AcqRel);
     for _ in 0..n {
         let id = tls::new_id();
         // SAFETY: the worker only reads its number from the argument.
@@ -1635,13 +1637,20 @@ extern "C" fn worker_main(arg: *mut c_void) -> *mut c_void {
     // SAFETY: a new runtime thread; jobs are taken under POOL_LOCK and
     // their values are shared.
     unsafe {
-        crate::thread::enter_thread(arg as u64, crate::thread::thread_stack_size(), &local);
+        let _alt =
+            crate::thread::enter_thread(arg as u64, crate::thread::thread_stack_size(), &local);
         loop {
             let j = {
                 let _g = POOL_LOCK.lock();
                 loop {
                     if let Some(j) = POOL_JOBS.get().pop() {
                         break j;
+                    }
+                    #[cfg(cirka_lib)]
+                    if *POOL_STOP.get() {
+                        drop(_g);
+                        worker_exit(_alt);
+                        return core::ptr::null_mut();
                     }
                     sys::pthread_cond_wait(POOL_COND.ptr(), POOL_LOCK.raw());
                 }
@@ -1661,6 +1670,57 @@ extern "C" fn worker_main(arg: *mut c_void) -> *mut c_void {
             alloc::flush_stats();
             crate::thread::job_end();
         }
+    }
+}
+
+/// Under POOL_LOCK: the pool's threads are to exit once the queue is
+/// empty (a library's last `cirka_rt_shutdown`, ADR-238).
+#[cfg(cirka_lib)]
+static POOL_STOP: Global<bool> = Global::new(false);
+
+/// The pool's threads that have not exited (library flavours).
+#[cfg(cirka_lib)]
+static POOL_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// The exit of a pool thread in a library's runtime: what a thread of
+/// `spawn` does when it ends (`thread::thread_main`).
+///
+/// # Safety
+/// Called once, last, on a pool thread; `alt` is its signal stack.
+#[cfg(cirka_lib)]
+unsafe fn worker_exit(alt: *mut c_void) {
+    crate::start::remove_alt_stack(alt);
+    crate::net::thread_exit();
+    alloc::thread_exit();
+    POOL_WORKERS.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Stops the thread pool (a library's last `cirka_rt_shutdown`, ADR-238):
+/// its threads finish the queued jobs, exit, and are waited for; a later
+/// job starts the pool again. The caller has waited for the jobs
+/// (`thread::running` is 0).
+#[cfg(cirka_lib)]
+pub(crate) fn stop_pool() {
+    {
+        let _g = POOL_LOCK.lock();
+        // SAFETY: the pool's state under POOL_LOCK.
+        unsafe {
+            if !*POOL_STARTED.get() {
+                return;
+            }
+            *POOL_STOP.get() = true;
+            sys::pthread_cond_broadcast(POOL_COND.ptr());
+        }
+    }
+    let mut spins = 0;
+    while POOL_WORKERS.load(Ordering::Acquire) > 0 {
+        crate::sync::backoff(&mut spins);
+    }
+    let _g = POOL_LOCK.lock();
+    // SAFETY: as above.
+    unsafe {
+        *POOL_STOP.get() = false;
+        *POOL_STARTED.get() = false;
     }
 }
 

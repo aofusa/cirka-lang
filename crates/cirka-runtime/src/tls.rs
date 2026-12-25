@@ -5,7 +5,9 @@
 //! link-time offset). Stable Rust without `std` has no `#[thread_local]`,
 //! so the block is defined with `global_asm!` and addressed with `asm!`.
 //! The runtime is linked statically into the executable, which local-exec
-//! requires.
+//! requires. The library flavours (`--cfg cirka_lib`, ADR-237) keep the
+//! definition but ask the generated module for the address instead
+//! (`cirka_tls_addr`), as local-exec does not link into a shared object.
 //!
 //! The block holds the thread's allocator state (free lists, statistics):
 //! an allocation finds it with one load of the thread pointer, and needs
@@ -75,6 +77,11 @@ pub struct Tls {
     pub os: [i64; 6],
     /// The exception being raised and the pending one (FEAT-0040).
     pub exc: crate::exception::ExcState,
+    /// 1 on a thread the runtime started (the thread running `main`, a
+    /// `spawn` thread, a pool worker), 0 on a host's thread (a library's
+    /// `cirka_rt_init` and `cirka_rt_shutdown` refuse such threads,
+    /// ADR-238). Last: the generated code does not read it.
+    pub runtime_thread: u64,
 }
 
 const TLS_SIZE: usize = core::mem::size_of::<Tls>();
@@ -94,6 +101,7 @@ core::arch::global_asm!(
 
 /// This thread's block. The address is constant for the lifetime of the
 /// thread; the block is zero when the thread starts.
+#[cfg(not(cirka_lib))]
 #[inline(always)]
 pub fn tls() -> *mut Tls {
     let p: *mut Tls;
@@ -112,6 +120,26 @@ pub fn tls() -> *mut Tls {
         );
     }
     p
+}
+
+#[cfg(cirka_lib)]
+unsafe extern "C" {
+    /// Generated in library mode (`cirka-codegen-llvm`): the address of the
+    /// calling thread's block, which the module reads with a TLS model that
+    /// a shared object allows (ADR-237, 05-runtime.md §9.2).
+    fn cirka_tls_addr() -> *mut Tls;
+}
+
+/// This thread's block in a library's runtime (`--cfg cirka_lib`): the
+/// local-exec sequence above does not link into a shared object, so the
+/// generated module computes the address (ADR-237). The block is still
+/// defined here, in `.tbss`.
+#[cfg(cirka_lib)]
+#[inline(always)]
+pub fn tls() -> *mut Tls {
+    // SAFETY: the generated function only computes the address of the
+    // calling thread's block (`llvm.threadlocal.address`).
+    unsafe { cirka_tls_addr() }
 }
 
 /// The allocator state of the calling thread.

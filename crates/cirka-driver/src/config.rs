@@ -14,6 +14,10 @@ pub struct Config {
     pub opt: String,
     /// `CIRKA_LLC`: LLVM `llc`.
     pub llc: String,
+    /// `CIRKA_AR`: the archiver of `--emit=staticlib` (`llvm-ar`, ADR-236).
+    pub ar: String,
+    /// `CIRKA_NM`: LLVM `nm` (the symbols of libraries, in tests).
+    pub nm: String,
     /// `CIRKA_TARGET`: target triple.
     pub target: String,
     /// `CIRKA_RUNTIME_DIR`: directory containing `libcirka_rt.a`
@@ -37,6 +41,8 @@ impl Default for Config {
             clang: "clang".into(),
             opt: "opt".into(),
             llc: "llc".into(),
+            ar: "llvm-ar".into(),
+            nm: "llvm-nm".into(),
             target: "x86_64-unknown-linux-gnu".into(),
             runtime_dir: None,
             z3: None,
@@ -61,6 +67,8 @@ impl Config {
             clang: s("CIRKA_CLANG", d.clang),
             opt: s("CIRKA_OPT", d.opt),
             llc: s("CIRKA_LLC", d.llc),
+            ar: s("CIRKA_AR", d.ar),
+            nm: s("CIRKA_NM", d.nm),
             target: s("CIRKA_TARGET", d.target),
             runtime_dir: get("CIRKA_RUNTIME_DIR")
                 .filter(|v| !v.is_empty())
@@ -123,6 +131,7 @@ mod tests {
         let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()));
         assert_eq!(c.clang, "clang-23");
         assert_eq!(c.opt, "opt");
+        assert_eq!((c.ar.as_str(), c.nm.as_str()), ("llvm-ar", "llvm-nm"));
         assert_eq!(c.z3, None);
         assert_eq!(c.verify_timeout_ms, 500);
         assert_eq!(c.verify_rlimit, 500_000);

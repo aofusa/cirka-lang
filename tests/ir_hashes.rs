@@ -1,0 +1,635 @@
+//! The LLVM IR identity gate (FEAT-1042, ADR-257).
+//!
+//! `ir_hashes` compiles the executables below the way the suite or the
+//! script that builds them does, and prints one line with the hash of the
+//! LLVM IR text that the executable build passes to `clang`. Run on two
+//! builds of the compiler (before and after a merge), the lines differ
+//! exactly where the generated code changed:
+//!
+//! ```text
+//! IRHASH <repo-relative path>[#variant] <bytes> <fnv-1a 64>
+//! IRHASH-SKIP <label> <reason>
+//! IRHASH-TOTAL <programs> <skipped> <hash of all the lines above>
+//! ```
+//!
+//! The output starts with a newline: with `--nocapture` libtest has already
+//! printed `test ir_hashes ... ` on the line, and `grep -a -o 'IRHASH.*'`
+//! finds every line either way.
+//!
+//! The test is `#[ignore]` (it is a measuring tool, not a check). CI runs it
+//! with `ci-shards: misc` and `ci-filter: --release -- --ignored
+//! --test-threads=1 ir_hashes` (10-testing.md §6.2).
+//!
+//! The groups (what each is compiled like):
+//!
+//! - `tests/cirkalang/run/**`: `cirkalang_run` (the syntax header, -O2);
+//! - `tests/achc/run/**`: `achc_run` (`-- flags:`, `-- opt-levels:`,
+//!   default levels 0 and 2, every level when `-- skip-backend: interp`);
+//! - `tests/achc/diff/**`: `achc_diff` (the same, default level 2 only);
+//! - `tests/cirkalang/packages/<case>`: `cirkalang_packages`
+//!   (`compile_package` of `<case>/app`, -O2; the cases that must be
+//!   rejected give an `IRHASH-SKIP`);
+//! - `bench/*/{main,direct,server}.cirka`, `bench/*/{own.chs,plain.hs}`: what
+//!   `bench/run.sh` builds (`cirka build -O2`, `achc build -O2`: the CLI's
+//!   front end options, the file stem as the name, the release runtime).
+//!   `bench/http-server/server.cirka` is the exception: bench/run.sh does
+//!   not build it, tests/bench.rs builds it with the debug runtime, and the
+//!   gate hashes it like the others (release, -O2).
+//!
+//! A suite program has the labels `<path>` (the release runtime at its last
+//! level), `<path>#debug` (the debug runtime), `<path>#tsan` (with the
+//! header `tsan: 1`) and `<path>#O<n>` (an earlier level, built natively too
+//! when the interpreter cannot run the program). Not covered: hand-written
+//! MIR (`tests/mir`, `bench/*/mir*`), the other options of the CLIs
+//! (`--unwind`, `--emit=lib`), `cirkalang_packages_in_two_syntaxes` and what
+//! is not IR: the `clang` command line, the link and the runtime.
+//!
+//! Normalisation: the repository's absolute path (`<root>/`) is removed from
+//! the text, so that two checkouts in different directories agree. Nothing
+//! else is changed; the hash is FNV-1a 64 over the exact bytes. The test
+//! fails when the normalised text still holds the root or the temporary
+//! directory (unless the program's own source names it).
+//!
+//! Determinism: every variant is compiled twice, the second time with the
+//! programs and the variants in the reverse order (so that a dependence on
+//! the order, on the scheduling of the threads or on a counter of the
+//! process shows). The test fails and names every label whose two IR texts
+//! differ, with the first differing line.
+
+use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+use cirka_driver::native::RuntimeKind;
+use cirka_driver::pipeline::{Options, SourceTests, compile_core};
+use cirka_testkit::{Case, Header, Outcome, discover, fnv64, repo_root, run_cases, work_dir};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The IR of each variant of a program (or why it has none), by label.
+type Irs = Vec<(String, Result<String, String>)>;
+
+/// The groups of programs (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    CirkaRun,
+    AchcRun,
+    AchcDiff,
+    Package,
+    BenchCirka,
+    BenchAchc,
+}
+
+/// One IR to hash: a label (the path and the variant), the optimization
+/// level and the runtime it is built for.
+struct Variant {
+    label: String,
+    level: u8,
+    runtime: RuntimeKind,
+}
+
+fn kind_of(c: &Case) -> Kind {
+    let n = c.name.as_str();
+    if n.starts_with("tests/cirkalang/packages/") {
+        Kind::Package
+    } else if n.starts_with("tests/cirkalang/") {
+        Kind::CirkaRun
+    } else if n.starts_with("tests/achc/diff/") {
+        Kind::AchcDiff
+    } else if n.starts_with("tests/achc/") {
+        Kind::AchcRun
+    } else if n.ends_with(".cirka") {
+        Kind::BenchCirka
+    } else {
+        Kind::BenchAchc
+    }
+}
+
+/// The repository-relative path of `p`, with `/`.
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The programs of all groups, named by their repository-relative path and
+/// sorted by it. In tests/achc the files of `run` and `diff` are programs,
+/// but a directory with a `Main.hs` (or `Main.chs`) is one program
+/// (`run_programs` of tests/achc.rs).
+fn programs() -> Vec<Case> {
+    let root = repo_root();
+    let mut out = Vec::new();
+    let mut versions: Vec<_> = std::fs::read_dir(root.join("tests/cirkalang/run"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    versions.sort();
+    for v in versions {
+        for mut c in discover(&v, &["cirka"]) {
+            c.name = rel(&root, &c.path);
+            out.push(c);
+        }
+    }
+    let is_main = |p: &Path| {
+        p.file_name()
+            .is_some_and(|n| n == "Main.hs" || n == "Main.chs")
+    };
+    for sub in ["run", "diff"] {
+        for mut c in discover(&root.join("tests/achc").join(sub), &["hs", "chs"]) {
+            let own_program = is_main(&c.path)
+                || !c
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|d| !d.ends_with(sub))
+                    .any(|d| d.join("Main.hs").exists() || d.join("Main.chs").exists());
+            if own_program {
+                c.name = rel(&root, &c.path);
+                out.push(c);
+            }
+        }
+    }
+    // The projects of tests/cirkalang/packages/<case>/app.
+    let pkgs = root.join("tests/cirkalang/packages");
+    for e in std::fs::read_dir(&pkgs).unwrap().flatten() {
+        if e.path().is_dir() {
+            out.push(Case {
+                path: e.path().join("app"),
+                name: rel(&root, &e.path()),
+                header: Header::default(),
+            });
+        }
+    }
+    // The implementations that bench/run.sh builds with the CLIs.
+    let mut benches: Vec<_> = std::fs::read_dir(root.join("bench"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    benches.sort();
+    for b in benches {
+        for f in [
+            "main.cirka",
+            "direct.cirka",
+            "server.cirka",
+            "own.chs",
+            "plain.hs",
+        ] {
+            let path = b.join(f);
+            if path.is_file() {
+                let header = Header::parse(&std::fs::read_to_string(&path).unwrap_or_default());
+                out.push(Case {
+                    name: rel(&root, &path),
+                    path,
+                    header,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// The IR texts to hash for `c`: the last level of the suite's levels
+/// (every level when the interpreter cannot run the program) with the
+/// debug and the release runtime, and ThreadSanitizer with `-- tsan: 1`;
+/// the programs of the benchmarks are built by the scripts at -O2 with the
+/// release runtime only.
+fn variants(c: &Case) -> Result<Vec<Variant>, String> {
+    let kind = kind_of(c);
+    let (levels, every_level) = match kind {
+        Kind::AchcRun | Kind::AchcDiff => {
+            let default: &[u8] = if kind == Kind::AchcRun { &[0, 2] } else { &[2] };
+            let levels: Vec<u8> = match c.header.get("opt-levels") {
+                Some(l) => l
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect(),
+                None => default.to_vec(),
+            };
+            (levels, c.header.get("skip-backend") == Some("interp"))
+        }
+        _ => (vec![2], false),
+    };
+    let Some(&last) = levels.last() else {
+        return Err("`opt-levels` names no level".into());
+    };
+    let native: Vec<u8> = if every_level { levels } else { vec![last] };
+    let mut runtimes = vec![("", RuntimeKind::Release)];
+    if !matches!(kind, Kind::BenchCirka | Kind::BenchAchc) {
+        runtimes.push(("#debug", RuntimeKind::Debug));
+    }
+    if matches!(kind, Kind::CirkaRun | Kind::AchcRun | Kind::AchcDiff)
+        && c.header.get("tsan") == Some("1")
+    {
+        runtimes.push(("#tsan", RuntimeKind::Tsan));
+    }
+    let mut out = Vec::new();
+    for level in native {
+        for (suffix, runtime) in &runtimes {
+            let at = if level == last {
+                String::new()
+            } else {
+                format!("#O{level}")
+            };
+            out.push(Variant {
+                label: format!("{}{at}{suffix}", c.name),
+                level,
+                runtime: *runtime,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn render_all(sm: &SourceMap, ds: &[Diagnostic]) -> String {
+    ds.iter().map(|d| render(d, sm, Style::Plain)).collect()
+}
+
+/// The Core of a program, compiled by its front end like its suite or
+/// script does.
+fn core_of(c: &Case) -> Result<cirka_core::Program, String> {
+    let mut sm = SourceMap::new();
+    let stem = c
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string();
+    match kind_of(c) {
+        Kind::CirkaRun => cirka_integration::compile_cirka_with(&c.path, SourceTests::Strip, &[])
+            .map(|(core, _warnings)| core),
+        Kind::Package => {
+            let opts = Options::new("test");
+            match cirka::compile_package(&mut sm, &c.path, &opts) {
+                Ok(compiled) => Ok(compiled.core),
+                Err(ds) => Err(render_all(&sm, &ds)),
+            }
+        }
+        Kind::BenchCirka => {
+            // `cirka build -O2 FILE`: the file's stem, the library roots.
+            let opts = Options::new(&stem);
+            match cirka::compile(&mut sm, &c.path, &cirka::lib_roots(), &opts, &stem) {
+                Ok(compiled) => Ok(compiled.core),
+                Err(ds) => Err(render_all(&sm, &ds)),
+            }
+        }
+        Kind::AchcRun | Kind::AchcDiff | Kind::BenchAchc => {
+            let (opts, name) = if kind_of(c) == Kind::BenchAchc {
+                // `achc build -O2 FILE`: no front end options.
+                (Options::new(&stem), stem)
+            } else {
+                // `-- flags: --ownership=…` are front end options.
+                let mut opts = Options::new(&c.name);
+                opts.frontend_flags = c.header.flags();
+                (opts, "test".to_string())
+            };
+            let roots = vec![c.path.parent().unwrap().to_path_buf(), achc::lib_dir()];
+            match achc::compile(&mut sm, &c.path, &roots, &opts, &name) {
+                Ok(compiled) => Ok(compiled.core),
+                Err(ds) => Err(render_all(&sm, &ds)),
+            }
+        }
+    }
+}
+
+/// The normalised LLVM IR of `core` for a variant.
+fn ir_of(c: &Case, core: &cirka_core::Program, v: &Variant, root: &str) -> Result<String, String> {
+    let mut opts = Options::new(&c.name);
+    opts.opt_level = v.level;
+    opts.runtime = v.runtime;
+    opts.build_dir = work_dir("ir-hashes", &c.name);
+    compile_core(core.clone(), &c.name, &opts, false)
+        .map(|out| out.llvm.replace(root, ""))
+        .map_err(|ds| {
+            ds.iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+}
+
+/// Compiles the program once: the label and the IR (or the reason it has
+/// none) of each variant, in the order of `variants` (reversed with
+/// `reverse`). A program that does not compile has one entry.
+fn compile_all(c: &Case, root: &str, reverse: bool) -> Irs {
+    let mut vs = match variants(c) {
+        Ok(vs) => vs,
+        Err(e) => return vec![(c.name.clone(), Err(e))],
+    };
+    if reverse {
+        vs.reverse();
+    }
+    let core = match core_of(c) {
+        Ok(core) => core,
+        Err(e) => return vec![(c.name.clone(), Err(e.replace(root, "")))],
+    };
+    vs.iter()
+        .map(|v| (v.label.clone(), ir_of(c, &core, v, root)))
+        .collect()
+}
+
+/// A line cut at 160 characters.
+fn clip(s: Option<&str>) -> String {
+    match s {
+        Some(s) if s.chars().count() > 160 => s.chars().take(160).collect::<String>() + "...",
+        Some(s) => s.to_string(),
+        None => "<end of the text>".into(),
+    }
+}
+
+/// The index of the first line in which `a` and `b` differ (the number of
+/// lines of the shorter when one is a prefix of the other).
+fn first_difference_line(a: &str, b: &str) -> usize {
+    a.lines()
+        .zip(b.lines())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| a.lines().count().min(b.lines().count()))
+}
+
+/// What a compilation gave, in a few words.
+fn outcome_text(r: &Result<String, String>) -> String {
+    match r {
+        Ok(x) => format!("{} bytes of IR", x.len()),
+        Err(e) => clip(Some(e.as_str())),
+    }
+}
+
+/// What differs between the two compilations of a variant (`None` when
+/// nothing does), in a few lines.
+fn describe_difference(
+    label: &str,
+    a: &Result<String, String>,
+    b: &Result<String, String>,
+) -> Option<String> {
+    if a == b {
+        return None;
+    }
+    Some(match (a, b) {
+        (Ok(x), Ok(y)) => {
+            let n = first_difference_line(x, y);
+            format!(
+                "{label}: IR differs between the two compilations ({} and {} bytes); first \
+                 difference at line {}:\n    pass 1: {}\n    pass 2: {}",
+                x.len(),
+                y.len(),
+                n + 1,
+                clip(x.lines().nth(n)),
+                clip(y.lines().nth(n))
+            )
+        }
+        _ => format!(
+            "{label}: the two compilations differ in the result:\n    pass 1: {}\n    pass 2: {}",
+            outcome_text(a),
+            outcome_text(b)
+        ),
+    })
+}
+
+/// The differences between the first and the second compilation of a
+/// program, by label.
+fn differences(first: &Irs, second: &Irs) -> Vec<String> {
+    let mut out = Vec::new();
+    for (label, a) in first {
+        match second.iter().find(|(l, _)| l == label) {
+            Some((_, b)) => out.extend(describe_difference(label, a, b)),
+            None => out.push(format!("{label}: missing from the second compilation")),
+        }
+    }
+    for (label, _) in second {
+        if !first.iter().any(|(l, _)| l == label) {
+            out.push(format!("{label}: missing from the first compilation"));
+        }
+    }
+    out
+}
+
+/// A reason on one line, not too long.
+fn one_line(reason: &str) -> String {
+    let flat: String = reason
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    if flat.is_empty() {
+        "no reason".into()
+    } else {
+        flat
+    }
+}
+
+/// The hash lines of the programs of all groups (see the module
+/// documentation). `-- --ignored` runs it; CIRKA_TEST_FILTER=<part of a
+/// path> limits it to some programs (and then the TOTAL is of those).
+#[test]
+#[ignore = "prints the IR hashes; run by `ci-filter: ... --ignored ... ir_hashes` (10-testing.md)"]
+fn ir_hashes() {
+    cirka_testkit::init();
+    let cases = programs();
+    for kind in [
+        Kind::CirkaRun,
+        Kind::AchcRun,
+        Kind::AchcDiff,
+        Kind::Package,
+        Kind::BenchCirka,
+        Kind::BenchAchc,
+    ] {
+        assert!(
+            cases.iter().any(|c| kind_of(c) == kind),
+            "no program of the group {kind:?}"
+        );
+    }
+    let root = format!("{}/", repo_root().display());
+    let leaks = [
+        ("the repository root", repo_root().display().to_string()),
+        (
+            "the temporary directory",
+            std::env::temp_dir().display().to_string(),
+        ),
+    ];
+    let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let filter = std::env::var("CIRKA_TEST_FILTER").ok();
+    let count = cases
+        .iter()
+        .filter(|c| filter.as_deref().is_none_or(|p| c.name.contains(p)))
+        .count();
+
+    // Pass 1, in the order of the paths.
+    let firsts: Mutex<HashMap<String, Irs>> = Mutex::new(HashMap::new());
+    let rep1 = run_cases(&cases, |c| {
+        let irs = compile_all(c, &root, false);
+        // The program's own text may name such a path itself.
+        let source = std::fs::read_to_string(&c.path).unwrap_or_default();
+        for (label, ir) in &irs {
+            let Ok(ir) = ir else { continue };
+            for (what, needle) in &leaks {
+                if !needle.is_empty()
+                    && ir.contains(needle.as_str())
+                    && !source.contains(needle.as_str())
+                {
+                    problems
+                        .lock()
+                        .unwrap()
+                        .push(format!("{label}: the IR holds {what} `{needle}`"));
+                }
+            }
+        }
+        firsts.lock().unwrap().insert(c.name.clone(), irs);
+        Outcome::Pass
+    });
+    let firsts = firsts.into_inner().unwrap();
+
+    // Pass 2, in the reverse order, the variants too.
+    let reversed: Vec<Case> = cases.iter().rev().cloned().collect();
+    let rep2 = run_cases(&reversed, |c| {
+        let second = compile_all(c, &root, true);
+        let Some(first) = firsts.get(&c.name) else {
+            return Outcome::Fail("no result of the first compilation".into());
+        };
+        let diffs = differences(first, &second);
+        if !diffs.is_empty() {
+            problems
+                .lock()
+                .unwrap()
+                .extend(diffs.into_iter().map(|d| format!("not deterministic: {d}")));
+        }
+        Outcome::Pass
+    });
+
+    // (label, line)
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for irs in firsts.values() {
+        for (label, ir) in irs {
+            let line = match ir {
+                Ok(ir) => format!("IRHASH {label} {} {:016x}", ir.len(), fnv64(ir.as_bytes())),
+                Err(e) => format!("IRHASH-SKIP {label} {}", one_line(e)),
+            };
+            lines.push((label.clone(), line));
+        }
+    }
+    lines.sort();
+    let skipped = lines
+        .iter()
+        .filter(|(_, l)| l.starts_with("IRHASH-SKIP "))
+        .count();
+    let all = lines.iter().fold(String::new(), |mut all, (_, l)| {
+        all.push_str(l);
+        all.push('\n');
+        all
+    });
+    // One write, after a newline: the lines are read from a log, where the
+    // first one would follow libtest's `test ir_hashes ... `.
+    println!(
+        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}",
+        fnv64(all.as_bytes())
+    );
+    let mut problems = problems.into_inner().unwrap();
+    problems.sort();
+    for rep in [&rep1, &rep2] {
+        problems.extend(rep.failed.iter().map(|(n, m)| format!("{n}: {m}")));
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(name: &str, header: &str) -> Case {
+        Case {
+            path: std::path::PathBuf::from(name),
+            name: name.to_string(),
+            header: Header::parse(header),
+        }
+    }
+
+    fn labels(c: &Case) -> Vec<String> {
+        variants(c).unwrap().into_iter().map(|v| v.label).collect()
+    }
+
+    #[test]
+    fn first_difference_finds_the_line() {
+        assert_eq!(first_difference_line("a\nb\nc", "a\nx\nc"), 1);
+        assert_eq!(first_difference_line("a\nb", "a\nb\nc"), 2);
+        assert_eq!(first_difference_line("", ""), 0);
+    }
+
+    #[test]
+    fn differences_name_every_label() {
+        let ok = |s: &str| Ok(s.to_string());
+        let first: Irs = vec![
+            ("a".into(), ok("x\ny")),
+            ("b".into(), ok("same")),
+            ("c".into(), ok("p\nq")),
+        ];
+        let second: Irs = vec![
+            ("c".into(), ok("p\nr")),
+            ("b".into(), ok("same")),
+            ("a".into(), ok("x\nz")),
+        ];
+        let d = differences(&first, &second);
+        assert_eq!(d.len(), 2);
+        assert!(d[0].starts_with("a: ") && d[0].contains("line 2"));
+        assert!(d[1].starts_with("c: ") && d[1].contains("pass 2: r"));
+        assert!(differences(&first, &first).is_empty());
+    }
+
+    #[test]
+    fn reasons_are_one_short_line() {
+        assert_eq!(one_line("a\n  b\tc"), "a b c");
+        assert_eq!(one_line(""), "no reason");
+        assert_eq!(one_line(&"x".repeat(500)).len(), 200);
+    }
+
+    #[test]
+    fn groups_follow_the_paths() {
+        let kind = |n: &str| kind_of(&case(n, ""));
+        assert_eq!(kind("tests/cirkalang/run/v001/a.cirka"), Kind::CirkaRun);
+        assert_eq!(kind("tests/cirkalang/packages/abstract"), Kind::Package);
+        assert_eq!(kind("tests/achc/run/h1/a.hs"), Kind::AchcRun);
+        assert_eq!(kind("tests/achc/diff/a.hs"), Kind::AchcDiff);
+        assert_eq!(kind("bench/n-body/main.cirka"), Kind::BenchCirka);
+        assert_eq!(kind("bench/n-body/own.chs"), Kind::BenchAchc);
+    }
+
+    #[test]
+    fn variants_follow_the_headers() {
+        let plain = case("tests/cirkalang/run/v001/a.cirka", "");
+        assert_eq!(
+            labels(&plain),
+            [plain.name.clone(), format!("{}#debug", plain.name)]
+        );
+        let tsan = case("tests/cirkalang/run/v005/a.cirka", "-- tsan: 1\n");
+        assert_eq!(labels(&tsan).len(), 3);
+        let c = case("tests/achc/run/h1/a.hs", "-- skip-backend: interp\n");
+        assert_eq!(
+            labels(&c),
+            [
+                "tests/achc/run/h1/a.hs#O0",
+                "tests/achc/run/h1/a.hs#O0#debug",
+                "tests/achc/run/h1/a.hs",
+                "tests/achc/run/h1/a.hs#debug",
+            ]
+        );
+        let two = case("tests/achc/run/h1/b.hs", "-- opt-levels: 2\n");
+        assert_eq!(labels(&two).len(), 2);
+        let none = case("tests/achc/run/h1/c.hs", "-- opt-levels: x\n");
+        assert!(variants(&none).is_err());
+        // The diff suite builds at -O2 only; a benchmark has the release
+        // runtime only.
+        let diff = case("tests/achc/diff/d.hs", "-- skip-backend: interp\n");
+        assert_eq!(labels(&diff).len(), 2);
+        let bench = case("bench/n-body/main.cirka", "");
+        assert_eq!(labels(&bench), ["bench/n-body/main.cirka"]);
+    }
+}

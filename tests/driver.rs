@@ -2,7 +2,7 @@
 //! Core input through the same pipeline and give the same results.
 
 use cirka_testkit::{Case, Outcome, discover, repo_root, run_suite};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn run(bin: &PathBuf, args: &[&str], cwd: &std::path::Path) -> cirka_testkit::RunOutput {
@@ -874,4 +874,215 @@ fn frontend_cache_achc() {
             },
         )
     });
+}
+
+/// The defined symbols of an object, an archive or (with `-D`) the dynamic
+/// symbols of a shared object, as `$CIRKA_NM --defined-only` lists them.
+fn defined_symbols(cfg: &cirka_driver::Config, path: &Path, dynamic: bool) -> Vec<String> {
+    let mut cmd = Command::new(&cfg.nm);
+    if dynamic {
+        cmd.arg("-D");
+    }
+    let out = cmd
+        .arg("--defined-only")
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run {}: {e}", cfg.nm));
+    assert!(
+        out.status.success(),
+        "{} {}: {}",
+        cfg.nm,
+        path.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.len() == 3).then(|| w[2].to_string())
+        })
+        .collect()
+}
+
+/// Runs `cmd` (a compiler or a host program) and returns its output.
+fn run_cmd(mut cmd: Command, what: &str) -> cirka_testkit::RunOutput {
+    cmd.env("CIRKA_LEAK_CHECK", "1");
+    let out = cirka_testkit::run_with_stdin(cmd, None)
+        .unwrap_or_else(|e| panic!("cannot run {what}: {e}"));
+    assert_eq!(out.code, 0, "{what}: {}{}", out.stdout, out.stderr);
+    out
+}
+
+/// Library outputs (FEAT-1040, ADR-236..238): `build --emit=obj`,
+/// `staticlib` and `cdylib` of a CirkaLang and an aCHC program, with the
+/// release and the debug runtime. The object has the module's hidden
+/// entries and no `main` or `cirka_main`; the archive also the runtime's C
+/// API; the shared object exports that API only. A C host
+/// (`tests/driver/library/host.c`) linked with each of them (the object
+/// with the library flavour of the runtime, the shared object through an
+/// rpath) initializes and shuts the runtime down several times, also from
+/// a second thread, with nothing on stderr. The static links also allocate
+/// and release objects and read the thread block (`cirka_tls_addr`) on
+/// both threads, `CIRKA_STATS=1` counts their allocations, and an object
+/// kept on purpose is reported by the debug runtime's leak check. (The
+/// shared object's thread block is reached only through exports, in round
+/// 2.)
+#[test]
+fn library_outputs_link_into_a_c_host() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/library");
+    let host = dir.join("host.c");
+    let include = format!(
+        "-I{}",
+        repo_root().join("crates/cirka-runtime/include").display()
+    );
+    // What a `cdylib` may export besides the API: symbols the linker
+    // defines for every shared object.
+    let linker_defined = ["_init", "_fini", "_edata", "_end", "__bss_start"];
+    for (tool, bin, src) in [
+        ("cirka", cirka, "answer.cirka"),
+        ("achc", achc, "Answer.hs"),
+    ] {
+        for (rt, kind) in [
+            ("release", cirka_driver::native::RuntimeKind::Release),
+            ("debug", cirka_driver::native::RuntimeKind::Debug),
+        ] {
+            let work = cirka_testkit::work_dir("driver-library", &format!("{tool}-{rt}"));
+            let build = |emit: &str, out: &Path| {
+                let mut cmd = Command::new(bin);
+                cmd.current_dir(&work)
+                    .arg("build")
+                    .arg(format!("--emit={emit}"))
+                    .arg(format!("--runtime={rt}"))
+                    .arg(format!("--build-dir={}", work.join(emit).display()))
+                    .arg("-o")
+                    .arg(out)
+                    // In the syntax of its header (FEAT-0307).
+                    .args(cirka_integration::syntax_flag(&dir.join(src)))
+                    .arg(dir.join(src));
+                run_cmd(cmd, &format!("{tool} build --emit={emit} --runtime={rt}"));
+            };
+            let what = format!("{tool} --runtime={rt}");
+            let obj = work.join("answer.o");
+            let archive = work.join("libanswer.a");
+            // Alone in its directory: `-lanswer` finds it, not the archive.
+            let so_dir = work.join("so");
+            std::fs::create_dir_all(&so_dir).unwrap();
+            let shared = so_dir.join("libanswer.so");
+            build("obj", &obj);
+            build("staticlib", &archive);
+            build("cdylib", &shared);
+
+            let syms = defined_symbols(&cfg, &obj, false);
+            for s in ["cirka_module_init", "cirka_tls_addr", "cirka_call_1"] {
+                assert!(syms.iter().any(|x| x == s), "{what}: {s} in {syms:?}");
+            }
+            for s in ["main", "cirka_main", "cirka_rt_init"] {
+                assert!(!syms.iter().any(|x| x == s), "{what}: {s} in {syms:?}");
+            }
+            let syms = defined_symbols(&cfg, &archive, false);
+            for s in [
+                "cirka_rt_init",
+                "cirka_rt_shutdown",
+                "cirka_module_init",
+                "cirka_tls_block",
+                "cirka_alloc",
+            ] {
+                assert!(syms.iter().any(|x| x == s), "{what}: {s} in the archive");
+            }
+            for s in ["main", "cirka_main"] {
+                assert!(!syms.iter().any(|x| x == s), "{what}: {s} in the archive");
+            }
+            let mut dynamic = defined_symbols(&cfg, &shared, true);
+            dynamic.retain(|s| !linker_defined.contains(&s.as_str()));
+            dynamic.sort();
+            assert_eq!(dynamic, ["cirka_rt_init", "cirka_rt_shutdown"], "{what}");
+
+            // The C host, linked three ways; libm before the Cirka object
+            // or archive (BUG-0154). The static links also use the thread
+            // block from both threads (`-DCIRKA_STATIC`).
+            let pic_rt = cirka_driver::native::find_pic_runtime(&cfg, kind).unwrap();
+            let link = |name: &str, static_link: bool, inputs: &[String]| {
+                let exe = work.join(name);
+                let mut cmd = Command::new(&cfg.clang);
+                cmd.args(["-O2", "-Wall", "-Werror"])
+                    .arg(&include)
+                    .args(static_link.then_some("-DCIRKA_STATIC"))
+                    .arg(&host)
+                    .args(inputs)
+                    .args(["-lm", "-lpthread", "-o"])
+                    .arg(&exe);
+                run_cmd(cmd, &format!("{what}: linking {name}"));
+                (exe, static_link)
+            };
+            let s = |p: &Path| p.display().to_string();
+            let lm = || "-lm".to_string();
+            let hosts = [
+                link("host-obj", true, &[lm(), s(&obj), s(&pic_rt)]),
+                link("host-staticlib", true, &[lm(), s(&archive)]),
+                link(
+                    "host-cdylib",
+                    false,
+                    &[
+                        format!("-L{}", so_dir.display()),
+                        "-lanswer".to_string(),
+                        format!("-Wl,-rpath,{}", so_dir.display()),
+                    ],
+                ),
+            ];
+            let run_host = |exe: &Path, args: &[&str], stats: bool| {
+                let mut cmd = Command::new(exe);
+                cmd.args(args);
+                // Only the runs that ask for statistics print them, whatever
+                // the environment of the test.
+                if stats {
+                    cmd.env("CIRKA_STATS", "1");
+                } else {
+                    cmd.env_remove("CIRKA_STATS");
+                }
+                let out = run_cmd(cmd, &format!("{what}: {} {args:?}", exe.display()));
+                assert_eq!(out.stdout, "ok\n", "{what}: {}", exe.display());
+                out
+            };
+            for (exe, static_link) in hosts {
+                let name = exe.display();
+                // The leak check (debug runtime) finds nothing, and nothing
+                // else is written.
+                let out = run_host(&exe, &[], false);
+                assert_eq!(out.stderr, "", "{what}: {name}");
+                // Each last shutdown prints the statistics; the static
+                // hosts allocated.
+                let out = run_host(&exe, &[], true);
+                let allocs: Vec<u64> = out
+                    .stderr
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("cirka-stats: allocs="))
+                    .map(|l| l.split(' ').next().unwrap().parse().unwrap())
+                    .collect();
+                assert!(!allocs.is_empty(), "{what}: {name}: {}", out.stderr);
+                if static_link {
+                    assert!(
+                        allocs.iter().any(|&n| n > 0),
+                        "{what}: {name}: {}",
+                        out.stderr
+                    );
+                    // An object kept on purpose: the debug runtime's leak
+                    // report sees it, so the check above is live.
+                    let out = run_host(&exe, &["leak"], false);
+                    if kind == cirka_driver::native::RuntimeKind::Debug {
+                        assert!(
+                            out.stderr.contains("cirka: 1 objects leaked\n"),
+                            "{what}: {name}: {}",
+                            out.stderr
+                        );
+                    } else {
+                        assert_eq!(out.stderr, "", "{what}: {name}");
+                    }
+                }
+            }
+        }
+    }
 }

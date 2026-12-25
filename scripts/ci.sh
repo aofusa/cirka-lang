@@ -10,7 +10,7 @@
 #   scripts/ci.sh fmt | clippy
 #   scripts/ci.sh fmt-fix                 cargo fmt (the lint job of a bless
 #                                         run, whose patch carries it)
-#   scripts/ci.sh build-runtime           the three flavours of libcirka_rt.a
+#   scripts/ci.sh build-runtime           the five flavours of libcirka_rt.a
 #   scripts/ci.sh env-checks              TSan, Vulkan, BLAS (never skipped)
 #   scripts/ci.sh tsan | vulkan-headers | vulkan-compute | blas
 #   scripts/ci.sh tests                   cargo test --workspace
@@ -81,7 +81,7 @@ st_clippy() {
 }
 
 st_build_runtime() {
-    stage "build runtime (release + debug + tsan)"
+    stage "build runtime (release + debug + tsan + pic + pic-debug)"
     scripts/build-runtime.sh
 }
 

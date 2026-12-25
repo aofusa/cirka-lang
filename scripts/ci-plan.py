@@ -14,7 +14,7 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              `--exact`), or `<cargo args> -- <libtest args>`
     ci-cross: a,b | all      also cross-build the toolchain in Docker for
                              `windows` and/or `macos` (FEAT-0053/0054,
-                             10-testing.md §6.2); never without this line
+                             10-testing.md §6.3); never without this line
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `matrix` (the JSON of `strategy.matrix`), `cross` (the requested systems,
@@ -88,6 +88,10 @@ SHARDS = {
             "test bench",
             "test bindgen",
             "test cross_build",
+            "test remote_script",
+            # An ignored test: it only runs with the control lines of
+            # 10-testing.md §6.2 (FEAT-1042).
+            "test ir_hashes",
         ],
     ),
 }

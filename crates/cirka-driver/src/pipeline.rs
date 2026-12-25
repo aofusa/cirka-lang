@@ -101,6 +101,9 @@ pub struct Options {
     /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
     /// (FEAT-0309).
     pub skip_llvm: bool,
+    /// `--emit=`: what `build` makes. A library (`obj`, `staticlib`,
+    /// `cdylib`) is compiled in library mode (ADR-236).
+    pub emit: crate::native::Emit,
 }
 
 impl Options {
@@ -119,6 +122,7 @@ impl Options {
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
+            emit: crate::native::Emit::Exe,
         }
     }
 }
@@ -338,6 +342,7 @@ pub fn compile_core(
                 &m,
                 cirka_codegen_llvm::Options {
                     unwind: opts.unwind,
+                    library: opts.emit.is_library(),
                     ..opts.runtime.codegen_options()
                 },
             )
@@ -347,7 +352,8 @@ pub fn compile_core(
     Ok(Output { mir: m, llvm })
 }
 
-/// Links the LLVM IR of `out` into `exe`.
+/// Links the LLVM IR of `out` into `exe`, or into the library of
+/// `opts.emit` (ADR-236).
 pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
     let nopts = NativeOptions {
         opt_level: opts.opt_level.min(3),
@@ -361,9 +367,40 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
         unwind: opts.unwind,
     };
     timed(opts, "LLVM and linking", || {
-        link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
+        if opts.emit.is_library() {
+            crate::native::link_library(cfg, &out.llvm, &opts.build_dir, exe, opts.emit, &nopts)
+        } else {
+            link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
+        }
     })
     .map_err(|e| vec![Diagnostic::error(e)])
+}
+
+/// What the link of a C host needs besides the library (ADR-236,
+/// 08-ffi.md §10): `--emit=obj` and `staticlib` do not link the program's
+/// C libraries or the linker arguments (a `cdylib` does), and libm comes
+/// before the Cirka object or archive too (BUG-0154). `None` for the other
+/// outputs.
+pub fn host_link_note(cfg: &Config, out: &Output, opts: &Options, lib: &Path) -> Option<String> {
+    let mut flags = vec!["-lm".to_string(), lib.display().to_string()];
+    match opts.emit {
+        crate::native::Emit::Obj => flags.push(
+            crate::native::find_pic_runtime(cfg, opts.runtime)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| {
+                    // Not built yet: where `scripts/build-runtime.sh` puts
+                    // the flavour (the debug one for `--runtime=debug`).
+                    let (target, _) = opts.runtime.pic_dirs().unwrap_or(("target/rt-pic", "pic"));
+                    format!("<{target}/release/libcirka_rt.a>")
+                }),
+        ),
+        crate::native::Emit::Staticlib => {}
+        _ => return None,
+    }
+    flags.extend(opts.link_args.iter().cloned());
+    flags.extend(crate::native::lib_args(&out.mir.libs));
+    flags.extend(["-lm".to_string(), "-lpthread".to_string()]);
+    Some(format!("link the host with: {}", flags.join(" ")))
 }
 
 #[cfg(test)]
@@ -402,6 +439,48 @@ mod tests {
         assert!(t.take().is_empty());
         report_time(&opts, "elsewhere", 0.5);
         assert_eq!(t.take(), [("elsewhere".to_string(), 0.5)]);
+    }
+
+    /// The note of `--emit=staticlib` names what the host's link needs:
+    /// libm first, the archive, the program's linker arguments, libm and
+    /// pthread (ADR-236, BUG-0154); that of `obj` also the runtime of its
+    /// flavour; none for the other outputs.
+    #[test]
+    fn host_link_note_of_a_staticlib() {
+        let p =
+            cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)").unwrap();
+        let mut opts = Options::new("note");
+        opts.skip_llvm = true;
+        let out = compile_core(p, "note", &opts, true).unwrap();
+        opts.link_args = vec!["-L/opt/z".into(), "-lz".into()];
+        let cfg = Config::default();
+        let lib = Path::new("libnote.a");
+        for e in [
+            crate::native::Emit::Exe,
+            crate::native::Emit::Llvm,
+            crate::native::Emit::Cdylib,
+        ] {
+            opts.emit = e;
+            assert_eq!(host_link_note(&cfg, &out, &opts, lib), None, "{e:?}");
+        }
+        opts.emit = crate::native::Emit::Staticlib;
+        assert_eq!(
+            host_link_note(&cfg, &out, &opts, lib).as_deref(),
+            Some("link the host with: -lm libnote.a -L/opt/z -lz -lm -lpthread")
+        );
+        // `obj` also names the runtime's library flavour of `--runtime=`,
+        // built or not.
+        opts.emit = crate::native::Emit::Obj;
+        for (kind, debug) in [(RuntimeKind::Release, false), (RuntimeKind::Debug, true)] {
+            opts.runtime = kind;
+            let note = host_link_note(&cfg, &out, &opts, lib).unwrap();
+            assert!(
+                note.starts_with("link the host with: -lm libnote.a "),
+                "{note}"
+            );
+            assert_eq!(note.contains("pic-debug"), debug, "{note}");
+            assert!(note.ends_with(" -L/opt/z -lz -lm -lpthread"), "{note}");
+        }
     }
 
     /// ADR-214: a debug build lints the front end's whole Core and what

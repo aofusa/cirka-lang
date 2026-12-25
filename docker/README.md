@@ -29,5 +29,5 @@ Dockerfile (FEAT-0053、FEAT-0054、ADR-252)。開発用コンテナ (`compose.y
 - Windows のリンクは `/ignore:4099` を付ける (CRT のライブラリに PDB がなく、`lld-link` が LNK4099 を大量に出して本物の警告を埋めるため)。
 - 成果物の検査 (`scripts/check-cross-artifacts.py`): macOS の arm64 のスライスにはコード署名 (`LC_CODE_SIGNATURE`) が要る。コンテキストは `.dockerignore` (`target/`・`_build/`・`docs/artifacts/`・`.env`・`.git/` を除く)。
 - Docker のあるホストで動かす (開発用コンテナの中ではない)。出力は `docs/artifacts/cross/<os>/` (git 管理外)。
-- CI では `ci-cross:` の制御行があるときだけ動く ([10-testing.md](../docs/design/10-testing.md) §6.2)。
+- CI では `ci-cross:` の制御行があるときだけ動く ([10-testing.md](../docs/design/10-testing.md) §6.3)。
 - 詳細とライセンス (Microsoft の CRT・SDK、Apple の SDK) は [15-gpu-and-remote.md](../docs/design/15-gpu-and-remote.md) §3.2。
