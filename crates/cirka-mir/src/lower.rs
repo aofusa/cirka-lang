@@ -1693,9 +1693,12 @@ impl<'p> Lowerer<'p> {
         }
         let mut new_env = new_env;
         for (b, _) in bs {
-            if let Some(bd) = env.get(&b.id.id) {
-                new_env.insert(b.id.id, bd.clone());
-            }
+            // Bound above: a missing binder is an internal error, as the
+            // old indexing (`env[&id]`) reported it.
+            let bd = env
+                .get(&b.id.id)
+                .expect("internal compiler error: a letrec binder is not in scope");
+            new_env.insert(b.id.id, bd.clone());
         }
         for ((b, rhs), name) in bs.iter().zip(names) {
             let (params, body) = lam_chain(rhs);
