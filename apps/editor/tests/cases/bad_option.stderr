@@ -1,0 +1,2 @@
+cirka-vim: unknown option: --bogus
+usage: cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]
