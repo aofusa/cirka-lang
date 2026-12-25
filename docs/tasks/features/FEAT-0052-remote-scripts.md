@@ -82,4 +82,4 @@
   - 検査に外れた古いパス (`aux.rs`・`a!b`・`p%q` など) は `sync` を止めず、報告して新しい一覧に残す。`docs/artifacts/` は大文字小文字を区別せずに比べる。
   - Windows の `curl.exe` は `--ssl-no-revoke`、`build`・`run` は `CARGO_HTTP_CHECK_REVOKE=false` (CryptnetUrlCache を避ける。完全性は SHA-256 と `Cargo.lock` が守る)。
   - スクリプトでは防げない副作用 (ログインシェルの起動・trustd・ウイルス対策・xcrun のキャッシュ) を 15 §3.3 に書いた。確かめる前後のコマンドもそこにある。
-  - 実機の確認 (主セッション) は未了。
+  - 実機の確認 (2026-12-25、主セッション): 15 §3.3 の「実機での確認」のとおり。BUG-0176〜0178 を done にした。

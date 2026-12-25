@@ -1,6 +1,6 @@
 # BUG-0176: remote.sh の初回のインストールで利用者自身の rustup が動く
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0052 の実機の確認 (2026-12-25、`scripts/remote.sh` の 999c4ac)
 - 関連: FEAT-0052, BUG-0177, BUG-0178
@@ -62,4 +62,5 @@ scripts/remote.sh mac run cargo --version
   Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書く。これは作業ディレクトリの外で、利用者自身の rustup の項目を上書きする。
   rustup は実行ファイルの名前で動作を決める (名前が `rustup` なら rustup の CLI) ので、コピーで足りる。macOS も同じ手順にそろえた。
 - `check` の Windows の空きは PowerShell で出していたが、3 回目で cmd.exe の `dir /-c /a:d` の出力をそのまま出すことにした (PowerShell を起動しない)。
-- 残り: CI と、実機での確認 (利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻を、強制した初回のインストールの前後で比べる。FEAT-0052 のラウンド 6)。
+- CI: `misc` の区画が 25a2c35e で成功した (テスト `remote_script` は 44 件すべて成功)。
+- 2026-12-25 (実機の確認、主セッション): 15 §3.3 の「実機での確認」のとおり。 macOS と Windows で、強制した初回のインストール (`_remote/rustup` と `_remote/cargo` を消してから) の前後で、利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の中身は変わらなかった。

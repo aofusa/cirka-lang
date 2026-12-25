@@ -1,6 +1,6 @@
 # BUG-0177: remote.sh の build・run が作業ディレクトリの外に一時ファイルを作る
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0052 の実機の確認 (2026-12-25、`scripts/remote.sh` の 999c4ac)
 - 関連: FEAT-0052, BUG-0176, BUG-0178
@@ -50,4 +50,5 @@ scripts/remote.sh --dry-run win build    # TEMP・TMP を設定していない
 ## メモ
 
 - 利用者が `run` で起動するプログラム自身の書き込みは、この修正では防げない (`TMPDIR` を使わずに `/tmp` に直接書くものなど)。
-- 残り: CI と、実機で `TMPDIR` を設定したビルドを確かめること (FEAT-0052 のラウンド 6)。
+- CI: `misc` の区画が 25a2c35e で成功した。
+- 2026-12-25 (実機の確認、主セッション): 15 §3.3 の「実機での確認」のとおり。 macOS の `build` (リンクを含む) の後、`_remote/tmp` の外の利用者の一時・キャッシュのディレクトリに、`remote.sh` による変化はなかった (OS の常駐プロセスの変化だけ)。

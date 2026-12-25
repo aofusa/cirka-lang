@@ -200,12 +200,18 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   `for /f ... in ('dir')` もコマンドを読むために `/d` なしの cmd.exe を起動するので使わない。
   cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と `dir` が必ず動くようにする。
 - **スクリプトでは防げない副作用** (作業ディレクトリの外への書き込みで、`remote.sh` の行の外で起きるもの。実機の前後の一覧の比較で確かめる):
-  - ログインシェル自身の起動。Windows の既定のシェルが PowerShell 7 なら、sshd がそのシェルを起動するときにプロファイルとキャッシュが動く。既定のシェルが cmd.exe なら、`cmd /d` の前の外側の cmd.exe にレジストリの AutoRun が効く (`check` が表示する `DefaultShell` の値で分かる)。macOS の `sh -s` も、`ssh` が使うユーザーのログインシェルの起動ファイルの後に動く。
+  - ログインシェル自身の起動。Windows の既定のシェルが PowerShell 7 なら、sshd がそのシェルを起動するときにプロファイルとキャッシュが動く。既定のシェルが cmd.exe なら、`cmd /d` の前の外側の cmd.exe にレジストリの AutoRun が効く (`check` が表示する `DefaultShell` の値で分かる)。実機の PowerShell 7 は、接続のたびに `%LOCALAPPDATA%\Microsoft\PowerShell\StartupProfileData-NonInteractive` を更新する。macOS の `sh -s` も、`ssh` が使うユーザーのログインシェルの起動ファイルの後に動く。
   - Apple の trustd・OCSP のキャッシュ (macOS で `curl` や `rsync` の TLS の確認が書く。`/var/db/` や `~/Library/Caches/` の下で、作業ディレクトリの外)。
   - ウイルス対策ソフトのスキャン (Windows Defender などがファイルを読み、履歴やキャッシュを書く)。
-  - xcrun のキャッシュ (macOS の `build`・`run` が `clang` などの `/usr/bin` のシムを呼ぶと `xcrun_db` が `getconf DARWIN_USER_CACHE_DIR`・`getconf DARWIN_USER_TEMP_DIR` に書きうる。`check` はシムを呼ばないが、`build` と `run` はまだ呼ぶ。実機の測定で書くと分かれば、次のラウンドで直す)。
+  - xcrun のキャッシュ (macOS の `build`・`run` が `clang` などの `/usr/bin` のシムを呼ぶと `xcrun_db` が `getconf DARWIN_USER_CACHE_DIR`・`getconf DARWIN_USER_TEMP_DIR` に書きうる。`check` はシムを呼ばない。2026-12-25 の実機 (arm64) では、`build` のリンク (`cc` のシム) の後も、この 2 つに `xcrun_db` は書かれなかった)。
+  - Windows の初回のツールチェーンの導入。rustup の取得の TLS と、新しい実行ファイルの署名の確認で、OS が証明書の失効の情報を `%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` に書く。`curl.exe` は `--ssl-no-revoke`、`cargo` は `CARGO_HTTP_CHECK_REVOKE=false` で避けるが、rustup の失効の確認は止められない。導入は作業ディレクトリごとに 1 回だけで、実機でも初回の導入のときだけ `MetaData` が更新され、後の `check`・`run` では変わらなかった。
   スクリプトにはこれらを止められない。確かめるには、`build` の前後で次を取って比べる: macOS は `stat` の時刻 (`stat -f '%N %Sm %Sc' -t %FT%T <ディレクトリ>`) を `~/.cargo`・`~/.cargo/bin`・`~/.rustup`・`$TMPDIR` (`getconf DARWIN_USER_TEMP_DIR`)・`getconf DARWIN_USER_CACHE_DIR` について、
-  Windows は `dir /a /t:w` と `dir /a /t:c` を `%USERPROFILE%\.cargo`・`%USERPROFILE%\.cargo\bin`・`%USERPROFILE%\.rustup`・`%LOCALAPPDATA%\Microsoft\Windows\PowerShell`・`%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` について取る。
+  Windows は `dir /a /t:w` と `dir /a /t:c` を `%USERPROFILE%\.cargo`・`%USERPROFILE%\.cargo\bin`・`%USERPROFILE%\.rustup`・`%LOCALAPPDATA%\Microsoft\Windows\PowerShell`・`%LOCALAPPDATA%\Microsoft\PowerShell` (PowerShell 7)・`%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` について取る。
+  `dir` の時刻は分までなので、秒まで要るときは `forfiles /P <ディレクトリ> /M <名前> /C "cmd /d /c echo @fdate @ftime"` を使う。
+- **実機での確認** (2026-12-25、BUG-0176〜0178): macOS (arm64、Darwin 24.5) と Windows (10.0.26300、既定のシェルは PowerShell 7) で、`check`・名前を変えたファイルを挟んだ 3 回の `sync`・強制した初回のツールチェーンの導入・macOS の `build` (リンクを含む)・Windows の `cargo --version` の前後を、上の方法で比べた。
+  - 利用者の `~/.cargo`・`~/.cargo/bin`・`~/.rustup` (Windows は `%USERPROFILE%` の下) の中身は、両方で変わらなかった。名前を変えた 2 つのファイルは、それぞれ次の `sync` で消えた。
+  - macOS の利用者の一時・キャッシュのディレクトリの変化は OS の常駐プロセスのもの (何も動かしていない間にも変わる) で、`remote.sh` の段ごとに取り直した測定では一度も起きなかった。
+  - Windows で変わったのは、上の PowerShell 7 の起動データと、初回の導入のときの `CryptnetUrlCache` だけだった。利用者の `%USERPROFILE%\.cargo\.global-cache` の更新も見えたが、`remote.sh` が何も動かしていない時刻にも起き、その後の 20 分の `check`・`run cargo --version`・`put`・`sync` と秒まで取った確認では一度も変わらなかったので、ホストのほかのプロセスのものと判断した。
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
   基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
   macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
