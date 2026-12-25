@@ -168,7 +168,7 @@ fn powLimbs(a : List Int, n : Int) -> Int {
 fn ratToInt(x : Rat) -> Maybe Int {
   match x {
     MkRat n a b => if (natIsOne b) {
-      match natToInt a {
+      match limbsToInt a {
         Nothing => Nothing;
         Just m => Just (if (n) { 0 - m } else { m });
       }

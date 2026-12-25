@@ -49,7 +49,7 @@ fn natFromInt(n : Int) -> List Int {
 }
 
 -- The value as an `Int`, if it is below 10^18.
-fn natToInt(a : List Int) -> Maybe Int {
+fn limbsToInt(a : List Int) -> Maybe Int {
   match a {
     [] => Just 0;
     [x] => Just x;
