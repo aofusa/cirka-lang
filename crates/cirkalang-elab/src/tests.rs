@@ -5459,3 +5459,67 @@ fn folded_normal_forms_select_stuck_closed_matches() {
         _ => panic!("{t:?}"),
     }
 }
+
+/// Two equal types with a match left stuck on one closed call are compared
+/// by selecting it (BUG-0250, round 3): the alternative that the call does
+/// not select is not evaluated, as it was not before matches were left
+/// stuck. Here that alternative runs `sumN` on 2^32 (`p2 (p2 5)`), or
+/// never ends (`loopB`); compared by their alternatives, the two types
+/// were E1220.
+#[test]
+fn unselected_alternatives_are_not_evaluated() {
+    let inner = [
+        "if primEqInt (sumN (p2 (p2 (S (S (S (S (S Z)))))))) 0 then Int else Bool",
+        "if loopB True then Int else Bool",
+    ];
+    for inner in inner {
+        let src = format!(
+            "module Main\n\
+             dbl : Nat -> Nat\n\
+             dbl Z = Z\n\
+             dbl (S k) = S (S (dbl k))\n\
+             p2 : Nat -> Nat\n\
+             p2 Z = S Z\n\
+             p2 (S k) = dbl (p2 k)\n\
+             sumN : Nat -> Int\n\
+             sumN Z = 0\n\
+             sumN (S k) = primAddInt 1 (sumN k)\n\
+             loopB : Bool -> Bool\n\
+             loopB b = loopB b\n\
+             xs : List (List (if primEqInt 1 1 then Int else ({inner})))\n\
+             xs = Nil\n\
+             f : List (List (if primEqInt 1 1 then Int else ({inner}))) -> Int\n\
+             f ys = 0\n\
+             use : Int\n\
+             use = f xs\n"
+        );
+        let cs = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let (e, _) = elab(&src);
+                codes(&e)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(cs.is_empty(), "{inner}: {cs:?}");
+    }
+}
+
+/// A meta solved with a value that holds a match left stuck on a closed
+/// call is solved with the alternative selected (BUG-0250, round 2): the
+/// implicit `n` of `fixed`, outside the binder `x`, takes `MkPair 5 0`.
+/// Read back with the match, the alternative not selected mentions `x`,
+/// which `n` cannot, and `n` was not solved.
+#[test]
+fn meta_solutions_select_stuck_closed_matches() {
+    let (e, _) = elab_with(
+        &conversion_prelude(),
+        "module Main\n\
+         fixed : {n : Pair Int Int} -> ((x : Int) -> Equal n (MkPair (if primEqInt 1 1 then 5 else x) 0)) -> Int\n\
+         fixed p = 0\n\
+         useFixed : Int\n\
+         useFixed = fixed (\\x => Refl)\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
