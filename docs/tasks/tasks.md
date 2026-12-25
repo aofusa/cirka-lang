@@ -492,6 +492,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0147](bugs/BUG-0147-verifier-accepts-partly-defined-variables-at-joins.md) | MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す | todo | major | FEAT-1035 |
 | [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
 | [BUG-0154](bugs/BUG-0154-staticlib-math-from-compiler-builtins.md) | `--emit=obj\|staticlib` の静的なリンクで、数学関数が compiler-builtins の弱い記号に解決されうる | todo | minor | FEAT-1040, BUG-0028 |
-| [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | todo | minor | FEAT-0313 |
+| [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | done | minor | FEAT-0313 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
