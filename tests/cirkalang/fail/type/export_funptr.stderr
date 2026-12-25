@@ -1,16 +1,54 @@
 error[E1277]: an exported function cannot pass `FunPtr (String -> IO Unit)`: its function type is not a C function type
-  --> tests/cirkalang/fail/type/export_funptr.cirka:13:15
+  --> tests/cirkalang/fail/type/export_funptr.cirka:17:15
    |
-13 | export "C" fn reg(cb : FunPtr (String -> IO ())) -> IO () { pure () }
+17 | export "C" fn reg(cb : FunPtr (String -> IO ())) -> IO () { pure () }
    |               ^^^
-   |               --- the function
    = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
    = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
 error[E1277]: an exported function cannot pass `FunPtr (CInt -> String)`: its function type is not a C function type
-  --> tests/cirkalang/fail/type/export_funptr.cirka:15:15
+  --> tests/cirkalang/fail/type/export_funptr.cirka:19:15
    |
-15 | export "C" fn reg_all(r : Ptr Reg) -> IO CInt { pure (MkCInt 0) }
+12 |   struct Reg { cb : FunPtr (CInt -> String); n : CInt }
+   |                -- this field's function pointer
+...
+19 | export "C" fn reg_all(r : Ptr Reg) -> IO CInt { pure (MkCInt 0) }
    |               ^^^^^^^
-   |               ------- the function
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = note: reached through `Reg.cb`
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
+error[E1277]: an exported function cannot pass `FunPtr (String -> CInt)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:21:15
+   |
+21 | export "C" fn reg_ret(x : CInt) -> FunPtr (String -> CInt) { MkFunPtr 0 }
+   |               ^^^^^^^
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
+error[E1277]: an exported function cannot pass `FunPtr (String -> CInt)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:23:15
+   |
+13 |   union Slot { cb : FunPtr (String -> CInt); n : CInt }
+   |                -- this field's function pointer
+...
+23 | export "C" fn reg_slot(s : Ptr Slot) -> CInt { MkCInt 0 }
+   |               ^^^^^^^^
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = note: reached through `Slot.cb`
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
+error[E1277]: an exported function cannot pass `FunPtr (CInt -> String)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:25:15
+   |
+14 |   struct Tab { cbs : CArray 2 (FunPtr (CInt -> String)) }
+   |                --- this field's function pointer
+...
+25 | export "C" fn reg_tab(t : Ptr Tab) -> CInt { MkCInt 0 }
+   |               ^^^^^^^
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = note: reached through `Tab.cbs`
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
+error[E1277]: an exported function cannot pass `FunPtr (String -> CInt)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:27:15
+   |
+27 | export "C" fn reg_nested(cb : FunPtr (FunPtr (String -> CInt) -> CInt)) -> CInt { MkCInt 0 }
+   |               ^^^^^^^^^^
    = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
    = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)

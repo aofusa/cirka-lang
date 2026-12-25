@@ -5,7 +5,6 @@
 module Main;
 
 import Foreign;
--- Plain imports: `import A as A;` is refused at the use (BUG-0192).
 import A;
 import B;
 

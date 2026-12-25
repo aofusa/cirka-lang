@@ -1020,10 +1020,15 @@ impl<'s> Resolver<'s> {
             if let Some(t) = self.st.loaded[&self.cur].aliases.get(&m) {
                 m = t.clone();
             }
+            // Imported when the qualifier is an alias (`import A.B as C;`
+            // then `C.x`, also when the alias is the module's own name,
+            // BUG-0192) or the path of a module imported without one;
+            // `A.B.y` stays hidden behind the alias.
             let imported = m == self.cur
                 || self.st.loaded[&self.cur].qualified.contains(&m)
-                || self.st.loaded[&self.cur].aliases.values().any(|t| *t == m)
-                    && q.module.join(".") != m;
+                || self.st.loaded[&self.cur]
+                    .aliases
+                    .contains_key(&q.module.join("."));
             if !imported && let Some(g) = self.member_of_type(q) {
                 return Some(g);
             }

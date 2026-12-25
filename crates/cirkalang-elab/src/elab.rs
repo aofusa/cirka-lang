@@ -76,6 +76,31 @@ struct ExternShape {
     lvl: u32,
 }
 
+/// What [`Elab::export_bad_fun_ptr`] found in the type of an exported
+/// function (E1277).
+struct BadFunPtr {
+    /// The `FunPtr f` whose `f` is not a C function type, or the type that
+    /// is nested too deep, and its level.
+    ty: Val,
+    lvl: u32,
+    /// Whether `ty` is nested more than [`EXPORT_TYPE_DEPTH`] levels deep.
+    too_deep: bool,
+    /// The fields of structs and unions that lead to it, outermost first:
+    /// the record, the field's name and its place.
+    fields: Vec<(GName, String, Span)>,
+}
+
+/// The state of [`Elab::export_bad_fun_ptr`].
+#[derive(Default)]
+struct ExportWalk {
+    /// The structs and unions already checked.
+    records: Vec<GName>,
+    /// The steps on the way to the type being checked: a data type
+    /// without arguments that wraps one value (`Some`), or a pointer
+    /// (`None`).
+    stack: Vec<Option<GName>>,
+}
+
 /// The C type of a value (spec-v0.0.6.md §1.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CVal {
@@ -6477,11 +6502,30 @@ impl<'r> Elab<'r> {
                     .map(|(a, l)| (a, *l))
                     .chain(std::iter::once((&shape.result, shape.lvl)));
                 for (a, l) in tys {
-                    let Some((bad, bl)) = self.export_bad_fun_ptr(a, l, &mut Vec::new(), 0) else {
+                    let Some(bad) = self.export_bad_fun_ptr(a, l, &mut ExportWalk::default(), 0)
+                    else {
                         continue;
                     };
-                    let t = self.show_val(e.symbol_span, bl, &bad);
-                    self.report(
+                    let t = self.show_val(e.symbol_span, bad.lvl, &bad.ty);
+                    let mut d = if bad.too_deep {
+                        self.error(
+                            "E1277",
+                            e.symbol_span,
+                            format!(
+                                "an exported function cannot pass a type nested more than \
+                                 {EXPORT_TYPE_DEPTH} levels deep (here `{t}`)"
+                            ),
+                        )
+                        .with_note(
+                            "each function pointer, struct or union, pointer, array and type \
+                             wrapping one value counts as one level, and the C header spells \
+                             the types of an export up to that depth",
+                        )
+                        .with_help(
+                            "make the type shallower, or pass the deep part behind an untyped \
+                             pointer (`Ptr ()`)",
+                        )
+                    } else {
                         self.error(
                             "E1277",
                             e.symbol_span,
@@ -6490,7 +6534,6 @@ impl<'r> Elab<'r> {
                                  not a C function type"
                             ),
                         )
-                        .with_secondary(self.rp.info(e.def).span, "the function")
                         .with_note(
                             "a function pointer that crosses to C, also in a field of a struct \
                              or union or behind a pointer, has parameters and a result that C \
@@ -6500,8 +6543,23 @@ impl<'r> Elab<'r> {
                             "give the function type parameters and a result that C can pass: \
                              numbers, `Bool`, the C types of `Foreign`, pointers and structs \
                              (`Ptr CChar` for a string)",
-                        ),
-                    );
+                        )
+                    };
+                    if let Some((_, _, fspan)) = bad.fields.last() {
+                        let label = if bad.too_deep {
+                            "this field's type is too deep"
+                        } else {
+                            "this field's function pointer"
+                        };
+                        d = d.with_secondary(*fspan, label);
+                        let path: Vec<String> = bad
+                            .fields
+                            .iter()
+                            .map(|(g, f, _)| format!("`{}.{f}`", self.prog.short_name(*g)))
+                            .collect();
+                        d = d.with_note(format!("reached through {}", path.join(", then ")));
+                    }
+                    self.report(d);
                     valid = false;
                     break;
                 }
@@ -6665,51 +6723,90 @@ impl<'r> Elab<'r> {
     /// types wrapping one value, the fields of structs and unions, and the
     /// parameters and results of function pointer types (E1277). C has no
     /// spelling for it, so the C header could not declare the export.
+    ///
+    /// The check fails closed: a type nested more than
+    /// [`EXPORT_TYPE_DEPTH`] levels deep is also reported. Each function
+    /// pointer, struct or union, pointer, array and wrapping type is one
+    /// level, as the C header counts them (`cirkalang-lower`'s `spell`,
+    /// which starts again at each struct). So the header can spell every
+    /// type this accepts.
     fn export_bad_fun_ptr(
         &self,
         ty: &Val,
         lvl: u32,
-        seen: &mut Vec<GName>,
+        walk: &mut ExportWalk,
         depth: u32,
-    ) -> Option<(Val, u32)> {
-        if depth > 16 {
-            return None;
+    ) -> Option<BadFunPtr> {
+        let found = |too_deep: bool| BadFunPtr {
+            ty: ty.clone(),
+            lvl,
+            too_deep,
+            fields: Vec::new(),
+        };
+        if depth > EXPORT_TYPE_DEPTH {
+            return Some(found(true));
         }
         let Val::Data(d, args) = self.whnf(ty) else {
             return None;
         };
-        if self.prog.c_records.contains_key(&d) {
-            if seen.contains(&d) {
+        if let Some(r) = self.prog.c_records.get(&d) {
+            if walk.records.contains(&d) {
                 return None;
             }
-            seen.push(d);
-            return self
-                .c_record_fields(d)
-                .iter()
-                .find_map(|t| self.export_bad_fun_ptr(t, 0, seen, depth + 1));
+            walk.records.push(d);
+            let names = r.fields.clone();
+            let tys = self.c_record_fields(d);
+            for ((name, fspan), t) in names.into_iter().zip(&tys) {
+                if let Some(mut bad) = self.export_bad_fun_ptr(t, 0, walk, depth + 1) {
+                    bad.fields.insert(0, (d, name, fspan));
+                    return Some(bad);
+                }
+            }
+            return None;
         }
         match self.prog.name(d) {
             "Foreign.FunPtr" if args.len() == 1 => {
                 let f = &args[0].0;
                 if !self.c_fun_type(f) {
-                    return Some((ty.clone(), lvl));
+                    return Some(found(false));
                 }
                 let shape = self.extern_shape(f);
                 shape
                     .params
                     .iter()
-                    .find_map(|(a, l)| self.export_bad_fun_ptr(a, *l, seen, depth + 1))
-                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, seen, depth + 1))
+                    .find_map(|(a, l)| self.export_bad_fun_ptr(a, *l, walk, depth + 1))
+                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, walk, depth + 1))
             }
             "Foreign.Ptr" | "Foreign.OwnedPtr" if args.len() == 1 => {
-                self.export_bad_fun_ptr(&args[0].0, lvl, seen, depth + 1)
+                walk.stack.push(None);
+                let bad = self.export_bad_fun_ptr(&args[0].0, lvl, walk, depth + 1);
+                walk.stack.pop();
+                bad
             }
             "Foreign.CArray" if args.len() == 2 => {
-                self.export_bad_fun_ptr(&args[1].0, lvl, seen, depth + 1)
+                self.export_bad_fun_ptr(&args[1].0, lvl, walk, depth + 1)
             }
             _ => {
                 let field = self.wrapped_field(d, &args)?;
-                self.export_bad_fun_ptr(&field, lvl, seen, depth + 1)
+                if !args.is_empty() {
+                    return self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
+                }
+                // A type that holds a pointer to itself (`data L { MkL (Ptr
+                // L); }`) is checked where it was first met. Only through a
+                // pointer: the header spells a pointer to a type nested too
+                // deep as `void *`, but not a function pointer.
+                let cycle = walk
+                    .stack
+                    .iter()
+                    .position(|s| *s == Some(d))
+                    .is_some_and(|i| walk.stack[i..].contains(&None));
+                if cycle {
+                    return None;
+                }
+                walk.stack.push(Some(d));
+                let bad = self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
+                walk.stack.pop();
+                bad
             }
         }
     }

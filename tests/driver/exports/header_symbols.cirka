@@ -1,0 +1,16 @@
+-- syntax: v2
+-- Export symbols that the C header cannot write (FEAT-0313, E1278,
+-- tests/driver.rs): a C++ keyword and a type name of `<stddef.h>`. C can
+-- link them (E1274 accepts both), but a header that declares them does not
+-- compile. `--emit-header` reports both and writes no header.
+module Main;
+
+import Foreign;
+
+export "C" = "class" fn f(x : CInt) -> CInt { x }
+
+export "C" = "size_t" fn g(x : CInt) -> CInt { x }
+
+export "C" fn ok(x : CInt) -> CInt { x }
+
+fn main() -> IO () { pure () }
