@@ -456,10 +456,21 @@ fn winByTsumo(t : Table, seat : Int) -> Table {
   }
 }
 
+-- The riichi of a player whose declaring discard is ronned is void: the 1000 points come back.
+fn refundRiichi(t : Table, seat : Int) -> Table {
+  let p = playerAt t seat;
+  if (pDrawn p == 0 - 2) {
+    putPlayer t seat (setPoints (setRiichi (setDrawn p (0 - 1)) False) (pPoints p + 1000))
+  } else {
+    t
+  }
+}
+
 fn winByRon(t : Table, seat : Int, discarder : Int, tile : Int) -> Table {
-  match scoreFor t seat tile False {
-    Nothing => setPhase t (Over 0 (0 - 1) (0 - 1));
-    Just sc => settleWin t seat discarder tile sc;
+  let fresh = refundRiichi t discarder;
+  match scoreFor fresh seat tile False {
+    Nothing => setPhase fresh (Over 0 (0 - 1) (0 - 1));
+    Just sc => settleWin fresh seat discarder tile sc;
   }
 }
 
@@ -526,11 +537,14 @@ fn discardLine(seat : Int, tile : Int) -> String {
   seatName seat ++ (if (seat == 0) { " discard " } else { " discards " }) ++ tileName tile ++ "."
 }
 
--- A seat discards: the tile leaves the hand (`riichi` declares riichi, 1000 points go to the table).
+-- A seat discards: the tile leaves the hand (`riichi` declares riichi, 1000 points go to the
+-- table). The drawn tile of a player that just declared riichi is -2 until the next draw: if
+-- that discard is ronned the riichi does not stand (`refundRiichi`).
 fn discardTile(t : Table, seat : Int, tile : Int, riichi : Bool) -> Table {
   let p = playerAt t seat;
   let hand = removeOne tile (pHand p);
-  let kept = setDiscards (setDrawn (setHand p hand) (0 - 1)) (tile :: pDiscards p);
+  let marker = if (riichi) { 0 - 2 } else { 0 - 1 };
+  let kept = setDiscards (setDrawn (setHand p hand) marker) (tile :: pDiscards p);
   let paid = if (riichi) { setPoints (setRiichi kept True) (pPoints kept - 1000) } else { kept };
   let said = if (riichi) {
     riichiLine seat :: discardLine seat tile :: Nil
@@ -562,10 +576,10 @@ fn scanRon(t : Table, discarder : Int, tile : Int, k : Int) -> Table {
   }
 }
 
--- The human player may call a discard of another player; the computer
--- players never call.
+-- The human player may call a discard of another player (not the last tile of the wall); the
+-- computer players never call.
 fn scanCalls(t : Table, discarder : Int, tile : Int) -> Table {
-  if (discarder /= 0 && hasCall t discarder tile) {
+  if (discarder /= 0 && length (tLive t) > 0 && hasCall t discarder tile) {
     setPhase t (Offering discarder tile 1)
   } else {
     drawTile t ((discarder + 1) % 4)
@@ -710,10 +724,13 @@ fn chiStarts(t : Table, discarder : Int, tile : Int) -> List Int {
 fn removeTwo(tile : Int, hand : List Int) -> List Int { removeOne tile (removeOne tile hand) }
 
 -- The human player takes a meld and has to discard.
-fn takeMeld(t : Table, hand : List Int, meld : Meld, said : String) -> Table {
+fn takeMeld(t : Table, hand : List Int, meld : Meld, said : String, d : Int, tile : Int) -> Table {
   let p = playerAt t 0;
   let melded = setDrawn (setMelds (setHand p hand) (append (pMelds p) (meld :: Nil))) (0 - 1);
-  setPhase (say (putPlayer t 0 melded) said) (Acting 0)
+  let taken = putPlayer t 0 melded;
+  let src = playerAt taken d;
+  let river = putPlayer taken d (setDiscards src (removeOne tile (pDiscards src)));
+  setPhase (say river said) (Acting 0)
 }
 
 -- The hand without the two tiles of the run that are not the discarded tile.
@@ -728,7 +745,7 @@ fn takeChi(t : Table, discarder : Int, tile : Int, start : Int) -> Table {
   let hand = removeOthers (handOf0 t) tile start;
   let run = tilesText (meldTiles (MkMeld 0 start));
   let said = "You chi " ++ run ++ " from " ++ seatName discarder ++ ".";
-  takeMeld t hand (MkMeld 0 start) said
+  takeMeld t hand (MkMeld 0 start) said discarder tile
 }
 
 fn offerError(t : Table) -> String {
@@ -747,7 +764,7 @@ fn humanPon(t : Table) -> Result String Table {
   match tPhase t {
     Offering d tile stage => if (stage == 1 && ponOk t tile) {
       let said = "You pon " ++ tileName tile ++ " from " ++ seatName d ++ ".";
-      Ok (takeMeld t (removeTwo tile (handOf0 t)) (MkMeld 1 tile) said)
+      Ok (takeMeld t (removeTwo tile (handOf0 t)) (MkMeld 1 tile) said d tile)
     } else {
       Err (offerError t)
     };
@@ -774,7 +791,7 @@ fn humanOpenKan(t : Table) -> Result String Table {
     Offering d tile stage => if (stage == 1 && kanOk t tile) {
       let said = "You kan " ++ tileName tile ++ " from " ++ seatName d ++ ".";
       let hand = removeOne tile (removeTwo tile (handOf0 t));
-      Ok (replacementDraw (takeMeld t hand (MkMeld 2 tile) said) 0)
+      Ok (replacementDraw (takeMeld t hand (MkMeld 2 tile) said d tile) 0)
     } else {
       Err (offerError t)
     };
@@ -818,7 +835,7 @@ fn upgradeMeld(tile : Int, m : Meld) -> Meld {
 -- The tiles the human player can kan on this turn: four in the hand, or the fourth of a pon.
 fn kanTiles(t : Table) -> List Int {
   let p = playerAt t 0;
-  if (isActing t 0 && not (pRiichi p) && kanLeft t) {
+  if (isActing t 0 && pDrawn p >= 0 && not (pRiichi p) && kanLeft t) {
     filter (\k => countOf k (pHand p) == 4 || (hasPon p k && countOf k (pHand p) > 0)) (range 0 33)
   } else {
     Nil
@@ -831,6 +848,8 @@ fn humanKan(t : Table, tile : Int) -> Result String Table {
   let hand = pHand p;
   if (not (isActing t 0)) {
     Err "It is not your turn."
+  } else if (pDrawn p < 0) {
+    Err "You cannot kan before you discard (after a call, discard first)."
   } else if (pRiichi p) {
     Err "You cannot kan after riichi."
   } else if (not (kanLeft t)) {
@@ -1181,6 +1200,48 @@ tests {
     assert (not (isOver q)) "passing goes on"
   }
 
+  test "a called tile leaves the discarder's discards" do {
+    let base = xTable "5p5p123m456m789m11z" "9999s" 0 (Offering 2 13 1);
+    let t = putPlayer base 2 (setDiscards (playerAt base 2) (13 :: Nil));
+    assertEqInt (tileTotal t - tileTotal base) 1;
+    let p = xOk (humanPon t) t;
+    assertEqInt (length (pDiscards (playerAt p 2))) 0;
+    assertEqInt (tileTotal p) (tileTotal t)
+  }
+
+  test "no kan right after a call, and no call on the last tile" do {
+    let t = xTable "5p5p123m456m789m11z" "9999s" 0 (Offering 2 13 1);
+    let p = xOk (humanPon t) t;
+    assertEqInt (length (kanTiles p)) 0;
+    assert (xRefused (humanKan p 13)) "no kan before the discard";
+    let empty = xTable "5p5p123m456m789m11z" "" 0 (Acting 2);
+    let last = scanCalls empty 2 13;
+    assert (isOver last) "the wall is empty: no pon, the hand ends";
+    assertEqInt (xKind last) 0
+  }
+
+  test "a riichi discard that is ronned does not stand" do {
+    let p1 = newPlayer (tilesOf "234m567m345p678s5p");
+    let base = xTable "123m456m789m12p55s5p" "9999999999s" 0 (Acting 0);
+    let t = putPlayer base 1 p1;
+    let r = xOk (humanDiscard t 13 True) t;
+    assertEqInt (xKind r) 2;
+    assert (not (pRiichi (playerAt r 0))) "the riichi is void";
+    assertEqInt (xPoints r 0) 23100;
+    assertEqInt (xPoints r 1) 26900
+  }
+
+  test "an AI riichi discard that you ron does not stand" do {
+    let base = xRiichi (xTable "123m456m789m12p55s" "" 1 (Offering 1 11 0));
+    let declared = setPoints (setRiichi (setDrawn (playerAt base 1) (0 - 2)) True) 24000;
+    let t = putPlayer base 1 declared;
+    let won = xOk (humanRon t) t;
+    assertEqInt (xKind won) 2;
+    assert (not (pRiichi (playerAt won 1))) "the riichi is void";
+    assertEqInt (xPoints won 1) 23700;
+    assertEqInt (xPoints won 0) 27300
+  }
+
   test "open kan takes a replacement tile" do {
     let t = xTable "5p5p5p123m456m789m1z" "9999s" 0 (Offering 2 13 1);
     assert (kanOk t 13) "three tiles";
@@ -1194,14 +1255,15 @@ tests {
   }
 
   test "closed kan and added kan" do {
-    let t = xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0);
+    let t = xDrawn (xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0)) 27;
     assert (sameInts (kanTiles t) (13 :: Nil)) "the four tiles";
     let k = xOk (humanKan t 13) t;
     assertEqInt (tKans k) 1;
     assertEqInt (meldKind (xFirstMeld (pMelds (playerAt k 0)))) 3;
     assertEqInt (xHand k) 11;
     assert (xRefused (humanKan t 0)) "no such kan";
-    let u = xMelds (xTable "5p123m456m789m1z" "9999s" 0 (Acting 0)) (MkMeld 1 13 :: Nil);
+    let base = xDrawn (xTable "5p123m456m789m1z" "9999s" 0 (Acting 0)) 27;
+    let u = xMelds base (MkMeld 1 13 :: Nil);
     assert (sameInts (kanTiles u) (13 :: Nil)) "the fourth tile of a pon";
     let a = xOk (humanKan u 13) u;
     assertEqInt (meldKind (xFirstMeld (pMelds (playerAt a 0)))) 4;
@@ -1209,7 +1271,7 @@ tests {
   }
 
   test "a fifth kan is refused" do {
-    let t = xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0);
+    let t = xDrawn (xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0)) 27;
     let full = setKans t 4;
     assert (xRefused (humanKan full 13)) "four kans are the most";
     assertEqInt (length (kanTiles full)) 0
