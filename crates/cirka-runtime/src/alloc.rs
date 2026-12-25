@@ -224,6 +224,40 @@ pub fn flush_stats() {
     }
 }
 
+/// The statistics of the threads that exited (tests).
+#[cfg(test)]
+pub(crate) fn exited_stats() -> Stats {
+    let _g = HEAP_LOCK.lock();
+    // SAFETY: TOTALS under HEAP_LOCK.
+    unsafe { *TOTALS.get() }
+}
+
+/// Whether the region of small objects is in use (mode 1; tests).
+#[cfg(test)]
+pub(crate) fn region_in_use() -> bool {
+    let _g = HEAP_LOCK.lock();
+    // SAFETY: the mode under HEAP_LOCK, which `init` writes under it.
+    unsafe { REGION_STATE.get().mode == 1 }
+}
+
+/// Whether the pool's free list of `class` holds the object at `p` (tests).
+#[cfg(test)]
+pub(crate) fn pool_holds(class: usize, p: *mut u8) -> bool {
+    let _g = HEAP_LOCK.lock();
+    // SAFETY: POOL under HEAP_LOCK; its lists link dead objects of the
+    // region through their first word.
+    unsafe {
+        let mut q = POOL.get()[class];
+        while !q.is_null() {
+            if q == p {
+                return true;
+            }
+            q = *(q as *mut *mut u8);
+        }
+    }
+    false
+}
+
 #[cfg_attr(feature = "debug-rt", allow(dead_code))]
 #[cold]
 #[inline(never)]

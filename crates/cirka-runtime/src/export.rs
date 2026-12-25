@@ -16,8 +16,8 @@
 //!   ([`current`]). Both print `cirka: uncaught exception in exported
 //!   function <sym>: <text>` and abort ([`abort_uncaught`]).
 //! - In a library, a host thread needs no set-up of its own: its thread
-//!   block starts at zero and gets its number on first use (05-runtime.md
-//!   §7.1). It has no stack bounds and no alternate signal stack, though,
+//!   block starts at zero and gets its number on its first call, which
+//!   registers the end of the thread (05-runtime.md §7.1). It has no stack bounds and no alternate signal stack, though,
 //!   so a stack overflow there is the host's crash, not the runtime's
 //!   report. In an executable, only the runtime's threads run exported
 //!   functions: `cirka_export_enter` aborts with a message on another
@@ -62,6 +62,10 @@ unsafe fn c_bytes<'a>(s: *const u8) -> &'a [u8] {
 /// `sym` must be a NUL-terminated string that lives as long as the module.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_export_enter(sym: *const u8) -> *const u8 {
+    // In a library, a host thread is numbered on its first call, which
+    // registers the end of the thread (`tls::assign_id`, ADR-238).
+    #[cfg(cirka_lib)]
+    tls::thread_id();
     // SAFETY: the calling thread's own block.
     let t = unsafe { &mut *tls::tls() };
     if t.runtime_thread == 0 && !READY.load(Ordering::Acquire) {

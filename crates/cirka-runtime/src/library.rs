@@ -25,6 +25,12 @@
 //!   since those threads use any object, and it returns
 //!   [`THREADS_RUNNING`]. The heap, the evaluated CAFs and the TLS blocks
 //!   stay for the next init.
+//! - A host thread is numbered on its first use of its block (an init, a
+//!   shutdown or an export, `tls::assign_id`), which registers the end of
+//!   the thread with glibc ([`watch_host_thread`], Linux): when the thread
+//!   ends, [`host_thread_end`] gives its free lists to the pool and its
+//!   statistics to the totals, as a thread the runtime started does
+//!   (`alloc::thread_exit`).
 //! - No signal handler is installed and no thread with a big stack is
 //!   started: Cirka code runs on the caller's stack. The fatal paths
 //!   (`io::fatal`, a panic of the runtime, an uncaught Cirka exception)
@@ -33,6 +39,8 @@
 use crate::Global;
 use crate::sync::Mutex;
 use core::ffi::c_int;
+#[cfg(target_os = "linux")]
+use core::ffi::c_void;
 
 /// The results of `cirka_rt_init` and `cirka_rt_shutdown`
 /// (`include/cirka_lib.h`: `CIRKA_RT_*`).
@@ -146,11 +154,70 @@ pub extern "C" fn cirka_rt_shutdown() -> c_int {
 
 /// Whether the calling thread is one the runtime started (`spawn`, the
 /// thread pool): `Tls::runtime_thread`, which a host thread's block
-/// leaves at 0.
+/// leaves at 0. A host thread is numbered here on its first init or
+/// shutdown, which registers the end of the thread (`tls::assign_id`).
 #[cfg(cirka_lib)]
 fn on_runtime_thread() -> bool {
+    crate::tls::thread_id();
     // SAFETY: the calling thread's own block.
     unsafe { (*crate::tls::tls()).runtime_thread != 0 }
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    /// glibc's registration of a destructor of the calling thread (since
+    /// 2.18; Rust's std and C++'s `thread_local` use it): `dtor(arg)` runs
+    /// when the thread ends, or calls `exit`, before glibc frees the
+    /// thread's TLS (static and dynamic) and before the `pthread_key`
+    /// destructors. While one is pending, the object that `dso_symbol`
+    /// names stays loaded: a `dlclose` of the library defers its unmapping
+    /// until the destructor ran. Returns 0, or -1 when out of memory.
+    fn __cxa_thread_atexit_impl(
+        dtor: unsafe extern "C" fn(*mut c_void),
+        arg: *mut c_void,
+        dso_symbol: *mut c_void,
+    ) -> c_int;
+    /// The handle of the object this code is linked into: the shared
+    /// library, or the host's executable for a static link. The C
+    /// compiler's `crtbegin*.o` defines it (hidden) in every link.
+    static __dso_handle: u8;
+}
+
+/// Registers [`host_thread_end`] for the calling thread, a host thread on
+/// its first use of its block (`tls::assign_id`, once per thread; never on
+/// a thread the runtime started, which exits through `thread::thread_main`
+/// or the pool's worker). If glibc runs out of memory, the thread keeps its
+/// free lists and statistics at its end, as before the hook.
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_host_thread() {
+    // SAFETY: registers a destructor of this thread with glibc; the handle
+    // is only passed by address.
+    unsafe {
+        __cxa_thread_atexit_impl(
+            host_thread_end,
+            core::ptr::null_mut(),
+            (&raw const __dso_handle).cast_mut().cast::<c_void>(),
+        );
+    }
+}
+
+/// The end of a host thread (glibc runs it, [`watch_host_thread`]): what
+/// a thread the runtime started does before it exits. Its free lists go
+/// to the pool and its statistics to the totals (`alloc::thread_exit`),
+/// and its receive buffer is freed (`net::thread_exit`). It runs no Cirka
+/// code and allocates nothing; the thread's block is still there (glibc
+/// frees the TLS after these destructors). It may run at any time: also
+/// after the last `cirka_rt_shutdown`, since the heap and the pool stay
+/// from one cycle to the next, and on the host's main thread inside
+/// `exit`.
+///
+/// # Safety
+/// Called by glibc on the ending thread, after the thread ran its last
+/// Cirka code.
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn host_thread_end(_: *mut c_void) {
+    crate::net::thread_exit();
+    crate::alloc::thread_exit();
 }
 
 /// The set-up of the first init: multithreaded from the start (a host
@@ -359,6 +426,42 @@ mod tests {
         assert!(!UP.load(Ordering::SeqCst));
         assert_eq!(UPS.load(Ordering::SeqCst), DOWNS.load(Ordering::SeqCst));
         assert!(UPS.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// The end of a host thread (ADR-238, 05-runtime.md §7.1): a thread
+    /// that registered the hook gives its statistics to the totals and its
+    /// free lists to the pool when it ends, before `join` returns, without
+    /// calling `alloc::thread_exit` itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_threads_end_returns_its_lists_and_counts() {
+        use crate::alloc;
+        let _g = crate::test_lock();
+        let before = alloc::exited_stats();
+        // The class of 248-byte objects (30), which other tests leave alone.
+        let last = std::thread::spawn(|| {
+            super::watch_host_thread();
+            // SAFETY: test of allocator internals; every object is freed
+            // on this thread, as `release` frees one (counted, then given
+            // back).
+            unsafe {
+                let objs: Vec<usize> = (0..100).map(|_| alloc::cirka_alloc(248) as usize).collect();
+                for &o in &objs {
+                    alloc::stat_free();
+                    alloc::dealloc(o as crate::object::Obj);
+                }
+                objs[99]
+            }
+        })
+        .join()
+        .unwrap();
+        let after = alloc::exited_stats();
+        assert!(after.allocs - before.allocs >= 100, "allocations counted");
+        assert!(after.frees - before.frees >= 100, "frees counted");
+        if alloc::region_in_use() {
+            // The last object freed headed the thread's list of the class.
+            assert!(alloc::pool_holds(30, last as *mut u8), "lists pooled");
+        }
     }
 
     /// The C header declares the functions of this module (ADR-238).
