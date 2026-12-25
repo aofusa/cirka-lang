@@ -96,5 +96,9 @@ name = "ffi_examples"
 path = "ffi_examples.rs"
 
 [[test]]
+name = "apps"
+path = "apps.rs"
+
+[[test]]
 name = "selfhost"
 path = "selfhost.rs"

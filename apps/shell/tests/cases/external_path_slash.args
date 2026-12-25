@@ -1,0 +1,2 @@
+-c
+/bin/echo x; ./nope; echo $?

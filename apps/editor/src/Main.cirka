@@ -1,0 +1,319 @@
+-- cirka-vim (FEAT-0321): a vi-like text editor.
+--
+--   cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]
+--
+-- On a terminal (standard input and output both) the editor draws the screen with escape sequences. When
+-- standard input or output is not a terminal, or with `--headless`, it reads the keys
+-- as bytes from standard input and draws nothing: `--dump-screen` prints the
+-- final screen as plain text when the keys end, `--size` sets its size
+-- (80x24 by default). The same key handling (`Keys.step`) runs in both modes.
+--
+-- The loop is here: it draws, reads a key, calls the pure `step`, and carries
+-- out the writes that `step` asked for. The text is a `Gap` buffer, a linear
+-- value that goes from one call to the next and is never copied.
+module Main;
+
+import Data.String as S;
+import Std.Env (args);
+import Std.Fs (readFile, writeFile);
+import Std.IO (ePutStrLn, errorCode, message);
+import Std.Os (isTerminal);
+import Std.Process (exitWith);
+import Gap;
+import Keys;
+import Model;
+import Screen;
+import Term;
+
+-- What the command line asked for: headless, dump the screen, rows, columns,
+-- the file (empty for none).
+data Opts { MkOpts Bool Bool Int Int String; }
+
+-- How the loop talks to the outside: whether it is a terminal, whether to dump
+-- the screen at the end, and the fixed size of the screen when it is not.
+data Io { MkIo Bool Bool Int Int; }
+
+fn main(fs : Cap FileSystem) -> IO () do {
+  xs <- args;
+  match parseArgs xs False False 24 80 "" {
+    Err m => usage m;
+    Ok o => run fs o;
+  }
+}
+
+private fn usage(m : String) -> IO () do {
+  ePutStrLn ("cirka-vim: " ++ m);
+  ePutStrLn "usage: cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]";
+  exitWith 2
+}
+
+-- ---- the command line ----
+
+private fn parseArgs(
+  xs : List String,
+  headless : Bool,
+  dump : Bool,
+  rows : Int,
+  cols : Int,
+  file : String
+) -> Result String Opts {
+  match xs {
+    Nil => Ok (MkOpts headless dump rows cols file);
+    a :: rest => if (a == "--headless") {
+      parseArgs rest True dump rows cols file
+    } else if (a == "--dump-screen") {
+      parseArgs rest headless True rows cols file
+    } else if (a == "--size") {
+      match rest {
+        Nil => Err "--size needs COLSxROWS";
+        v :: more => withSize more v headless dump file;
+      }
+    } else if (S.startsWith (S.toStr a) "--size=") {
+      withSize rest (S.fromStr (S.drop 7 (S.toStr a))) headless dump file
+    } else if (S.startsWith (S.toStr a) "-") {
+      Err ("unknown option: " ++ a)
+    } else if (strLength file > 0) {
+      Err "only one file can be edited"
+    } else {
+      parseArgs rest headless dump rows cols a
+    };
+  }
+}
+
+private fn withSize(
+  rest : List String,
+  v : String,
+  headless : Bool,
+  dump : Bool,
+  file : String
+) -> Result String Opts {
+  match parseSize v {
+    Nothing => Err ("bad size (want COLSxROWS, at least 10x3): " ++ v);
+    Just (cc, rr) => parseArgs rest headless dump rr cc file;
+  }
+}
+
+private fn parseSize(v : String) -> Maybe (Int, Int) {
+  match S.splitOn "x" (S.toStr v) {
+    c :: r :: Nil => sizeFrom (S.toInt c) (S.toInt r);
+    _ => Nothing;
+  }
+}
+
+private fn sizeFrom(c : Maybe Int, r : Maybe Int) -> Maybe (Int, Int) {
+  match c {
+    Just cc => match r {
+      Just rr => if (cc >= 10 && rr >= 3) { Just (cc, rr) } else { Nothing };
+      Nothing => Nothing;
+    };
+    Nothing => Nothing;
+  }
+}
+
+-- ---- starting ----
+
+private fn run(erased fs : Cap FileSystem, o : Opts) -> IO () {
+  match o {
+    MkOpts headless dump rows cols file => start fs headless dump rows cols file;
+  }
+}
+
+private fn start(
+  erased fs : Cap FileSystem,
+  headless : Bool,
+  dump : Bool,
+  rows : Int,
+  cols : Int,
+  file : String
+) -> IO () do {
+  term <- isTerminal 0;
+  outTty <- isTerminal 1;
+  loaded <- readInitial fs file;
+  match loaded {
+    (text, msg) => if (term && outTty && not headless) {
+      runTty fs file text msg
+    } else {
+      serve fs (MkIo False dump rows cols) (fromString text) (newEd file msg)
+    };
+  }
+}
+
+-- The text of the file and the message to show first: the size of the file,
+-- `[New]` for a file that is not there, or why it could not be read (the
+-- buffer is empty then).
+private fn readInitial(erased fs : Cap FileSystem, name : String) -> IO (String, String) {
+  if (strLength name == 0) {
+    pure ("", "")
+  } else do {
+    r <- readFile fs name;
+    match r {
+      Ok s =>
+        pure (
+          s,
+          quoted name
+            ++ showInt (length (S.lines (S.toStr s)))
+            ++ "L, "
+            ++ showInt (strLength s)
+            ++ "B"
+        );
+      Err er => if (errorCode er == 2) {
+        pure ("", quoted name ++ "[New]")
+      } else {
+        pure ("", "E484: Can't open file " ++ name ++ ": " ++ message er)
+      };
+    }
+  }
+}
+
+private fn quoted(name : String) -> String { "\"" ++ name ++ "\" " }
+
+-- Runs on the terminal: raw mode and the alternate screen for the loop, and
+-- both given back when it ends.
+private fn runTty(
+  erased fs : Cap FileSystem,
+  file : String,
+  text : String,
+  msg : String
+) -> IO () do {
+  saved <- enterRaw ();
+  match saved {
+    Nothing => do {
+      ePutStrLn "cirka-vim: cannot set up the terminal (use --headless without one)";
+      exitWith 1
+    };
+    Just p => do {
+      enterScreen ();
+      serve fs (MkIo True False 24 80) (fromString text) (newEd file msg);
+      leaveScreen ();
+      leaveRaw p
+    };
+  }
+}
+
+-- ---- the loop ----
+
+-- Draws, reads a key, handles it, and goes round again until the editor is
+-- done or the keys end.
+private fn serve(erased fs : Cap FileSystem, io : Io, lin g : Gap, e : Ed) -> IO () do {
+  dim <- sizeOf io;
+  match dim {
+    (rows, cols) => match shown g e io rows cols {
+      (g2, out) => do {
+        emitIf out;
+        k <- readKey;
+        if (k < 0) {
+          finish io g2 e
+        } else {
+          after fs io (step g2 e rows cols k)
+        }
+      };
+    };
+  }
+}
+
+private fn sizeOf(io : Io) -> IO (Int, Int) {
+  match io {
+    MkIo tty _dump rows cols => if (tty) { windowSize () } else { pure (rows, cols) };
+  }
+}
+
+-- What to send to the terminal to draw the editor; nothing when headless.
+private fn shown(lin g : Gap, e : Ed, io : Io, rows : Int, cols : Int) -> (Gap, String) {
+  match io {
+    MkIo tty _dump _rows _cols => if (tty) {
+      match frame g e rows cols {
+        (g2, scr) => (g2, termText scr rows cols);
+      }
+    } else {
+      (g, "")
+    };
+  }
+}
+
+private fn emitIf(out : String) -> IO () {
+  if (strLength out > 0) { emit out } else { pure () }
+}
+
+-- Carries out what the key asked for.
+private fn after(erased fs : Cap FileSystem, io : Io, lin st : (Gap, Ed)) -> IO () {
+  match st {
+    (g, e) => match eReq e {
+      ReqNone => if (eDone e) { finish io g e } else { serve fs io g e };
+      ReqWrite name quit => save fs io g (setReq e ReqNone) name quit;
+    };
+  }
+}
+
+-- The end: the final screen as plain text when it was asked for.
+private fn finish(io : Io, lin g : Gap, e : Ed) -> IO () {
+  match io {
+    MkIo _tty dump rows cols => if (dump) { dumpScreen g e rows cols } else { pure () };
+  }
+}
+
+private fn dumpScreen(lin g : Gap, e : Ed, rows : Int, cols : Int) -> IO () {
+  match frame g e rows cols {
+    (_g2, scr) => putStr (plainText scr);
+  }
+}
+
+-- ---- writing ----
+
+-- Writes the text of the buffer, with a line break at its end unless it is
+-- empty, to the file `name`.
+private fn save(
+  erased fs : Cap FileSystem,
+  io : Io,
+  lin g : Gap,
+  e : Ed,
+  name : String,
+  quit : Bool
+) -> IO () {
+  match wholeText g {
+    (g2, text) => match lineTotal g2 {
+      (g3, nl) =>
+        writeOut fs io g3 e name quit (bodyOf text) (if (strLength text == 0) { 0 } else { nl });
+    };
+  }
+}
+
+private fn bodyOf(text : String) -> String { if (strLength text == 0) { "" } else { text ++ "\n" } }
+
+-- On an error the buffer stays as it is and the message says why; when the
+-- write was meant to be followed by quitting, the editor stays too.
+private fn writeOut(
+  erased fs : Cap FileSystem,
+  io : Io,
+  lin g : Gap,
+  e : Ed,
+  name : String,
+  quit : Bool,
+  body : String,
+  nl : Int
+) -> IO () do {
+  r <- writeFile fs name body;
+  match r {
+    Err er => serve fs io g (setMsg e ("E212: Can't open file for writing: " ++ message er));
+    Ok _ => if (quit) {
+      finish io g (savedAs e name nl (strLength body))
+    } else {
+      serve fs io g (savedAs e name nl (strLength body))
+    };
+  }
+}
+
+-- The state after the buffer was written to `name`: the buffer is saved when
+-- that is its file (a buffer without a name gets this one).
+private fn savedAs(e : Ed, name : String, nl : Int, bytes : Int) -> Ed {
+  setMsg
+    (markSaved (nameOr e name) name)
+    (quoted name ++ showInt nl ++ "L, " ++ showInt bytes ++ "B written")
+}
+
+private fn nameOr(e : Ed, name : String) -> Ed {
+  if (strLength (eName e) == 0) { setName e name } else { e }
+}
+
+private fn markSaved(e : Ed, name : String) -> Ed {
+  if (eName e == name) { setDirty e False } else { e }
+}

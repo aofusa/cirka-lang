@@ -1,0 +1,2 @@
+-c
+echo x > nodir/f; echo $?

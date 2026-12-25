@@ -127,11 +127,21 @@ impl ArgRegs {
     }
 }
 
-/// Whether LLVM returns a value of the LLVM type `ret` in memory, at an
-/// address it passes as a hidden first argument (in RDI): a struct of more
-/// results than its return registers hold. Counted conservatively (two
-/// integer and two floating-point registers): a parameter that needlessly
-/// goes to the overflow area is only slower.
+/// Whether LLVM may return a value of the LLVM type `ret` in memory, at an
+/// address it passes as a hidden first argument (in RDI), which takes an
+/// argument register. Counted conservatively (more than two integer or two
+/// floating-point results), so that both sides of a call place the
+/// arguments alike: a parameter that needlessly goes to the overflow area
+/// is only slower. Since BUG-0213 no generated function is in fact returned
+/// in memory by LLVM: a result that the return registers cannot hold goes
+/// through an explicit `sret` parameter ([`needs_sret`]), whose function
+/// returns `void` and whose pointer is counted as an ordinary argument.
+/// The count does not depend on the target, so what it still counts are
+/// structs that LLVM returns in registers: on x86-64 one of three integer
+/// results (`{ i64, i64, i64 }`, in RAX, RDX and RCX), on AArch64 any of
+/// three to eight integer or floating-point results (X0–7, V0–7). Each
+/// costs its function one argument register in the overflow mode, which
+/// is harmless.
 fn returns_in_memory(ret: &str) -> bool {
     let Some(fields) = ret.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
         return false;
@@ -140,6 +150,34 @@ fn returns_in_memory(ret: &str) -> bool {
     let ints = fields.split(',').count() - fps;
     ints > 2 || fps > 2
 }
+
+/// The return registers of the C convention of the target `t`, which
+/// LLVM's `tailcc` also returns a struct in: (integer and pointer,
+/// floating-point). x86-64 (System V and Microsoft x64 alike,
+/// `RetCC_X86_64_C`) has RAX, RDX, RCX and XMM0, XMM1; AAPCS64 has X0–7
+/// and V0–7 (`RetCC_AArch64_AAPCS`).
+fn ret_regs(t: &Target) -> (usize, usize) {
+    match t.c_abi {
+        target::CAbi::SysV64 | target::CAbi::Win64 => (3, 2),
+        target::CAbi::DarwinAarch64 => (8, 8),
+    }
+}
+
+/// Whether a function with the multiple results `rets` returns them
+/// through an explicit `sret` pointer on the target `t` (BUG-0213,
+/// ADR-320): a struct of more integer and pointer results, or more
+/// floating-point ones, than the return registers hold. LLVM would
+/// otherwise demote the result to a hidden pointer itself, and cannot
+/// lower a `musttail` call of such a function.
+fn needs_sret(t: &Target, rets: &[Ty]) -> bool {
+    let (gprs, fprs) = ret_regs(t);
+    let fps = rets.iter().filter(|r| **r == Ty::F64).count();
+    rets.len() - fps > gprs || fps > fprs
+}
+
+/// The incoming result pointer of a function that returns its results
+/// through `sret` ([`needs_sret`]).
+const SRET: &str = "%sret";
 
 /// Where the arguments of the LLVM types `tys` of a `tailcc` function
 /// returning `ret` are passed in the unwinding mode (BUG-0065): `None` in a
@@ -901,6 +939,10 @@ struct FnCtx<'a> {
     /// Whether the function has a landing pad (it then names the
     /// personality routine).
     has_pad: bool,
+    /// The stack slots (`alloca` in the entry block) that calls of
+    /// functions returning through `sret` write their results to: (struct
+    /// type, name), one per type (BUG-0213).
+    sret_slots: Vec<(String, String)>,
 }
 
 impl FnCtx<'_> {
@@ -919,7 +961,28 @@ impl FnCtx<'_> {
             pos: (usize::MAX, 0),
             pads: Vec::new(),
             has_pad: false,
+            sret_slots: Vec::new(),
         }
+    }
+
+    /// The stack slot for the results of a call returning the struct `st`
+    /// through `sret`. Calls share the slot of their type: the results are
+    /// loaded right after each call.
+    fn sret_slot(&mut self, st: &str) -> String {
+        if let Some((_, s)) = self.sret_slots.iter().find(|(t, _)| t == st) {
+            return s.clone();
+        }
+        let s = format!("%sret.slot{}", self.sret_slots.len());
+        self.sret_slots.push((st.to_string(), s.clone()));
+        s
+    }
+
+    /// The `alloca`s of the stack slots, as lines of the entry block.
+    fn sret_allocas(&self) -> String {
+        self.sret_slots
+            .iter()
+            .map(|(t, s)| format!("  {s} = alloca {t}\n"))
+            .collect()
     }
 
     /// What the frame holds where the instruction being emitted may raise
@@ -1052,6 +1115,47 @@ impl<'m> Gen<'m> {
             parts.push(format!("{} {}", llty(t), self.operand(a)));
         }
         parts
+    }
+
+    /// The struct type of the results of `g` when it returns them through
+    /// an explicit `sret` pointer ([`needs_sret`], BUG-0213).
+    fn sret_ty(&self, g: &Function) -> Option<String> {
+        (g.is_multi() && needs_sret(self.target, &g.rets)).then(|| ret_llty(g))
+    }
+
+    /// The LLVM result type of the definition and the calls of `g`: `void`
+    /// when it returns through `sret`, else [`ret_llty`].
+    fn ret_ty(&self, g: &Function) -> String {
+        if self.sret_ty(g).is_some() {
+            "void".to_string()
+        } else {
+            ret_llty(g)
+        }
+    }
+
+    /// A `musttail` call of the function `func` with the same results as
+    /// the function being emitted, and the return of its results. A
+    /// function returning through `sret` passes its own result pointer on
+    /// (LangRef allows `sret` in a `musttail` call of `tailcc`).
+    fn musttail_call(&mut self, c: &mut FnCtx<'_>, func: &str, args: &[Operand]) {
+        let g = self.funcs[func];
+        let tys = g.param_tys();
+        let rt = self.ret_ty(g);
+        let mut a = Vec::new();
+        if let Some(st) = self.sret_ty(g) {
+            a.push(format!("ptr sret({st}) {SRET}"));
+        }
+        a.extend(self.typed_arg_list(c.f, args, Some(&tys)));
+        let a = self.pass_args(c, &a, &rt);
+        let callee = mangle(func);
+        if rt == "void" {
+            c.line(&format!("musttail call tailcc void {callee}({a})"));
+            c.line("ret void");
+        } else {
+            let r = c.t();
+            c.line(&format!("{r} = musttail call tailcc {rt} {callee}({a})"));
+            c.line(&format!("ret {rt} {r}"));
+        }
     }
 
     /// The arguments (`"ty value"`) of a `tailcc` call of a function
@@ -2006,12 +2110,21 @@ impl<'m> Gen<'m> {
         let pads = self.landing_pads(&mut c);
         let looped = !c.self_tail.is_empty();
         let in_suffix = if looped { ".in" } else { "" };
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{} {}{in_suffix}", llty(f.ty(p.var)), var(p.var)))
+        // A function returning through `sret` takes the result pointer
+        // first (BUG-0213); it is the same in every iteration of a loop.
+        let mut params: Vec<String> = self
+            .sret_ty(f)
+            .map(|st| format!("ptr noalias sret({st}) {SRET}"))
+            .into_iter()
             .collect();
-        let (params, loads) = self.take_params(&params, &ret_llty(f));
+        params.extend(
+            f.params
+                .iter()
+                .map(|p| format!("{} {}{in_suffix}", llty(f.ty(p.var)), var(p.var))),
+        );
+        let rt = self.ret_ty(f);
+        let (params, loads) = self.take_params(&params, &rt);
+        let loads = format!("{}{loads}", c.sret_allocas());
         // LLVM 18's tail recursion elimination turns `ret` into `ret acc +
         // x` in a function that adds to the result of a call of itself,
         // also after a `musttail` call of another function, which breaks
@@ -2033,8 +2146,7 @@ impl<'m> Gen<'m> {
             };
         let _ = writeln!(
             self.out,
-            "define internal tailcc {} {}({params}) #{attrs}{} {{",
-            ret_llty(f),
+            "define internal tailcc {rt} {}({params}) #{attrs}{} {{",
             mangle(&f.name),
             personality(c.has_pad)
         );
@@ -2308,16 +2420,7 @@ impl<'m> Gen<'m> {
                 if g.is_multi() != f.is_multi() || g.results() != f.results() {
                     return false;
                 }
-                let tys = g.param_tys();
-                let rt = ret_llty(g);
-                let a = self.typed_arg_list(f, args, Some(&tys));
-                let a = self.pass_args(c, &a, &rt);
-                let r = c.t();
-                c.line(&format!(
-                    "{r} = musttail call tailcc {rt} {}({a})",
-                    mangle(func)
-                ));
-                c.line(&format!("ret {rt} {r}"));
+                self.musttail_call(c, func, args);
                 true
             }
             Rhs::Apply { clo, args } if f.ret == Ty::Ptr => {
@@ -2397,11 +2500,27 @@ impl<'m> Gen<'m> {
                     panic!("ICE: call to unknown function {func}");
                 };
                 let tys = g.param_tys();
+                let raises = self.raising.contains(func.as_str());
+                if let Some(st) = self.sret_ty(g) {
+                    // Through a stack slot of the caller (BUG-0213).
+                    let slot = c.sret_slot(&st);
+                    let mut a = vec![format!("ptr sret({st}) {slot}")];
+                    a.extend(self.typed_arg_list(c.f, args, Some(&tys)));
+                    let a = self.pass_args(c, &a, "void");
+                    self.emit_call(c, "", &format!("tailcc void {}({a})", mangle(func)), raises);
+                    for (i, (v, t)) in vars.iter().zip(&g.rets).enumerate() {
+                        let p = c.t();
+                        c.line(&format!(
+                            "{p} = getelementptr inbounds {st}, ptr {slot}, i32 0, i32 {i}"
+                        ));
+                        c.line(&format!("{} = load {}, ptr {p}", var(*v), llty(*t)));
+                    }
+                    return;
+                }
                 let rt = ret_llty(g);
                 let a = self.typed_arg_list(c.f, args, Some(&tys));
                 let a = self.pass_args(c, &a, &rt);
                 let r = c.t();
-                let raises = self.raising.contains(func.as_str());
                 self.emit_call(
                     c,
                     &format!("{r} = "),
@@ -2965,6 +3084,19 @@ impl<'m> Gen<'m> {
                 let v = self.operand(o);
                 c.line(&format!("ret {} {v}", llty(f.ret)));
             }
+            Terminator::RetMulti(os) if self.sret_ty(f).is_some() => {
+                // Through the result pointer (BUG-0213).
+                let rt = ret_llty(f);
+                for (i, (o, t)) in os.iter().zip(&f.rets).enumerate() {
+                    let v = self.operand(o);
+                    let p = c.t();
+                    c.line(&format!(
+                        "{p} = getelementptr inbounds {rt}, ptr {SRET}, i32 0, i32 {i}"
+                    ));
+                    c.line(&format!("store {} {v}, ptr {p}", llty(*t)));
+                }
+                c.line("ret void");
+            }
             Terminator::RetMulti(os) => {
                 let rt = ret_llty(f);
                 let mut agg = "poison".to_string();
@@ -3048,19 +3180,7 @@ impl<'m> Gen<'m> {
                 c.self_tail.push((vals, c.cur.clone()));
                 c.line("br label %tailrec");
             }
-            Terminator::TailCall { func, args } => {
-                let g = self.funcs[func.as_str()];
-                let tys = g.param_tys();
-                let rt = ret_llty(g);
-                let a = self.typed_arg_list(f, args, Some(&tys));
-                let a = self.pass_args(c, &a, &rt);
-                let r = c.t();
-                c.line(&format!(
-                    "{r} = musttail call tailcc {rt} {}({a})",
-                    mangle(func)
-                ));
-                c.line(&format!("ret {rt} {r}"));
-            }
+            Terminator::TailCall { func, args } => self.musttail_call(c, func, args),
             Terminator::Panic(msg) if self.unwinding => {
                 let s = self.string_obj(msg.as_bytes());
                 c.line(&format!("call void @cirka.raise(ptr {s})"));
@@ -4353,6 +4473,117 @@ entry:
         );
         assert!(ir.contains("%v1 = extractvalue { ptr, i64 } %t"), "{ir}");
         assert!(ir.contains("%v2 = extractvalue { ptr, i64 } %t"), "{ir}");
+    }
+
+    /// Multiple results that the return registers cannot hold go through
+    /// an explicit `sret` pointer (BUG-0213): the function returns `void`
+    /// and stores them, a caller passes a stack slot of its entry block and
+    /// loads them, and a tail call between two such functions stays
+    /// `musttail` and passes the caller's own result pointer on.
+    #[test]
+    fn wide_results_go_through_sret() {
+        let src = "fn quad(n: i64) -> (i64, i64, i64, i64) {
+entry:
+  ret (n, n, n, n)
+}
+
+fn fwd(n: i64) -> (i64, i64, i64, i64) {
+entry:
+  tailcall quad(n)
+}
+
+fn fwd2(n: i64) -> (i64, i64, i64, i64) {
+entry:
+  let (a, b, c, d) = call quad(n)
+  ret (a, b, c, d)
+}
+
+fn three(n: i64) -> (i64, i64, i64) {
+entry:
+  ret (n, n, n)
+}
+
+fn main() -> i64 {
+entry:
+  let (a, b, c, d) = call fwd2(5)
+  let (e, f, g) = call three(a)
+  let s = prim add(d, g)
+  ret s
+}
+";
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        assert!(cirka_mir::verify::verify_module(&m).is_empty());
+        let ir = emit(&m, Options::default());
+        let st = "{ i64, i64, i64, i64 }";
+        assert!(
+            ir.contains(&format!(
+                "define internal tailcc void @\"_C4quad\"(ptr noalias sret({st}) %sret, i64 %v0) #0 {{"
+            )),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(&format!(
+                "= getelementptr inbounds {st}, ptr %sret, i32 0, i32 3\n  store i64 %v0, ptr %t"
+            )),
+            "{ir}"
+        );
+        // `tailcall` and `let (..) = call; ret (..)` alike.
+        assert_eq!(
+            ir.matches(&format!(
+                "  musttail call tailcc void @\"_C4quad\"(ptr sret({st}) %sret, i64 %v0)\n  ret void\n"
+            ))
+            .count(),
+            2,
+            "{ir}"
+        );
+        assert!(
+            ir.contains(&format!("bb0:\n  %sret.slot0 = alloca {st}\n")),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(&format!(
+                "  call tailcc void @\"_C4fwd2\"(ptr sret({st}) %sret.slot0, i64 5)\n"
+            )),
+            "{ir}"
+        );
+        assert!(ir.contains("%v3 = load i64, ptr %t"), "{ir}");
+        // Three integers still fit in RAX, RDX and RCX.
+        assert!(
+            ir.contains("define internal tailcc { i64, i64, i64 } @\"_C5three\"(i64 %v0) #0 {"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("= call tailcc { i64, i64, i64 } @\"_C5three\"(i64 %v0)"),
+            "{ir}"
+        );
+        assert!(!ir.contains("ret { i64, i64, i64, i64 }"), "{ir}");
+    }
+
+    /// The results that the return registers hold (BUG-0213): three
+    /// integers or pointers and two floating-point values on x86-64, eight
+    /// of each on AArch64.
+    #[test]
+    fn sret_past_the_return_registers() {
+        let x86 = target::default_target();
+        let arm = target::TARGETS
+            .iter()
+            .find(|t| t.c_abi == target::CAbi::DarwinAarch64)
+            .unwrap();
+        let win = target::TARGETS
+            .iter()
+            .find(|t| t.c_abi == target::CAbi::Win64)
+            .unwrap();
+        let (p, i, f) = (Ty::Ptr, Ty::I64, Ty::F64);
+        for t in [x86, win] {
+            assert!(!needs_sret(t, &[p, i, p]));
+            assert!(!needs_sret(t, &[p, f, i, f, Ty::I8]));
+            assert!(needs_sret(t, &[p, i, p, Ty::I32]));
+            assert!(needs_sret(t, &[f, f, f]));
+            assert!(needs_sret(t, &[p, f, i, f, Ty::I8, f]));
+        }
+        assert!(!needs_sret(arm, &[i; 8]));
+        assert!(!needs_sret(arm, &[f; 8]));
+        assert!(needs_sret(arm, &[p; 9]));
     }
 
     /// A function adding to its own result that also tail-calls another

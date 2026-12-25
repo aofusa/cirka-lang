@@ -1,0 +1,101 @@
+-- `cirka-calc`: a calculator with exact arithmetic (FEAT-0320).
+--
+--   cirka-calc EXPRESSION...   prints the value of the expression
+--   cirka-calc                 reads one line at a time from standard input
+--                              (a prompt on a terminal; `quit` ends it)
+--
+-- A line is an expression (`1/3 + 1/6`, `2 ^ 100`, `sqrt(2) * pi`) or an
+-- assignment (`x = 2 * 3`); the last result is `ans`. The status is 1 if
+-- some line was an error, else 0; it is passed up to `main`, which ends
+-- the program with it as its last action.
+module Main;
+
+import Std.Env (args);
+import Std.IO (getLine, ePutStrLn, flush);
+import Std.Os (isTerminal);
+import Std.Process (exitWith);
+import Data.String as S;
+import Calc.Eval;
+
+fn usage() -> String {
+  "usage: cirka-calc [EXPRESSION...]\nfunctions: sqrt sin cos tan log exp abs floor ceil round min max pow; constants: pi e; last result: ans\n"
+}
+
+-- Evaluates one expression from the command line.
+fn runOnce(text : String) -> IO Int {
+  match step [] text {
+    Shown _ out => do {
+      putStrLn out;
+      pure 0
+    };
+    Quiet => pure 0;
+    Failed m => do {
+      ePutStrLn ("cirka-calc: " ++ m);
+      pure 1
+    };
+  }
+}
+
+-- Reads and evaluates lines until the end of the input or `quit`; `code` is
+-- 1 once a line has failed.
+fn repl(env : List (String, Val), tty : Bool, code : Int) -> IO Int do {
+  if (tty) do {
+    putStr "> ";
+    flush
+  } else {
+    pure ()
+  };
+  line <- getLine;
+  match line {
+    Nothing => pure code;
+    Just text => if (isQuit text) { pure code } else { replStep env tty code (step env text) };
+  }
+}
+
+fn isQuit(text : String) -> Bool {
+  let word = S.fromStr (S.trim (S.toStr text));
+  word == "quit" || word == "exit"
+}
+
+fn replStep(env : List (String, Val), tty : Bool, code : Int, out : Outcome) -> IO Int {
+  match out {
+    Shown env2 text => do {
+      putStrLn text;
+      repl env2 tty code
+    };
+    Quiet => repl env tty code;
+    Failed m => do {
+      ePutStrLn ("cirka-calc: " ++ m);
+      repl env tty 1
+    };
+  }
+}
+
+fn dispatch(argv : List String) -> IO Int {
+  match argv {
+    [] => do {
+      tty <- isTerminal 0;
+      repl [] tty 0
+    };
+    "-h" :: _ => do {
+      putStr usage;
+      pure 0
+    };
+    "--help" :: _ => do {
+      putStr usage;
+      pure 0
+    };
+    _ => runOnce (S.unwords argv);
+  }
+}
+
+-- Ends the program with the status, unless it is 0.
+fn finish(code : Int) -> IO () {
+  if (code == 0) { pure () } else { exitWith code }
+}
+
+fn main() -> IO () do {
+  argv <- args;
+  code <- dispatch argv;
+  finish code
+}

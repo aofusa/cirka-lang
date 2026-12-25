@@ -1,0 +1,93 @@
+-- The terminal of the editor (FEAT-0321): raw mode, the size of the window and
+-- the keys, through the C library (`termios`, `ioctl`) and the runtime.
+--
+-- These calls are for Linux: the layout of `struct termios` and the number of
+-- `TIOCGWINSZ` below are those of Linux (x86-64, glibc). Nothing here runs in
+-- the headless mode.
+module Term;
+
+import Foreign (
+  CInt,
+  MkCInt,
+  CULong,
+  MkCULong,
+  Ptr,
+  CChar,
+  mallocBytes,
+  freeBytes,
+  peekByte,
+  fromCInt
+);
+import Std.IO (flush);
+
+extern "C" {
+  fn tcgetattr(CInt, Ptr CChar) -> IO CInt;
+  fn tcsetattr(CInt, CInt, Ptr CChar) -> IO CInt;
+  fn cfmakeraw(Ptr CChar) -> IO ();
+  fn ioctl(CInt, CULong, ..., Ptr CChar) -> IO CInt;
+}
+
+-- `cirka_read_byte` reads the next byte of standard input, through the buffer
+-- that the rest of the library shares; -1 at the end of the input.
+private extern "cirka" {
+  fn cirka_read_byte() -> IO Int;
+}
+
+-- The next byte of standard input, or -1 at its end.
+fn readKey() -> IO Int { cirka_read_byte }
+
+-- Writes the text and sends it to the terminal at once (one flush a frame).
+fn emit(s : String) -> IO () do {
+  putStr s;
+  flush
+}
+
+-- Puts the terminal in raw mode: no echo, no line editing, no signals from
+-- the keys, the bytes read one at a time. The saved state to give back to
+-- `leaveRaw` is the result, or `Nothing` when standard input is not a
+-- terminal that can be set.
+fn enterRaw(_u : ()) -> IO (Maybe (Ptr CChar)) do {
+  saved <- mallocBytes 256;
+  r <- tcgetattr (MkCInt 0) saved;
+  if (fromCInt r /= 0) do {
+    freeBytes saved;
+    pure Nothing
+  } else do {
+    raw <- mallocBytes 256;
+    _got <- tcgetattr (MkCInt 0) raw;
+    cfmakeraw raw;
+    -- 2 is TCSAFLUSH: set the mode after the output is written, drop the input.
+    _set <- tcsetattr (MkCInt 0) (MkCInt 2) raw;
+    freeBytes raw;
+    pure (Just saved)
+  }
+}
+
+-- Gives the terminal back as `enterRaw` found it.
+fn leaveRaw(saved : Ptr CChar) -> IO () do {
+  _set <- tcsetattr (MkCInt 0) (MkCInt 2) saved;
+  freeBytes saved
+}
+
+-- The size of the terminal on standard output as (rows, columns); 24 x 80
+-- when it cannot be asked or is too small for the editor.
+fn windowSize(_u : ()) -> IO (Int, Int) do {
+  buf <- mallocBytes 16;
+  -- 21523 is TIOCGWINSZ; the result is four 16-bit numbers, the rows first.
+  r <- ioctl (MkCInt 1) (MkCULong 21523) buf;
+  rows <- word buf 0;
+  cols <- word buf 2;
+  freeBytes buf;
+  if (fromCInt r /= 0 || rows < 3 || cols < 10) { pure (24, 80) } else { pure (rows, cols) }
+}
+
+private fn word(p : Ptr CChar, i : Int) -> IO Int do {
+  lo <- peekByte p i;
+  hi <- peekByte p (i + 1);
+  pure (lo + hi * 256)
+}
+
+-- Switches to the alternate screen, so that the shell's screen comes back.
+fn enterScreen(_u : ()) -> IO () { emit "\x1b[?1049h" }
+
+fn leaveScreen(_u : ()) -> IO () { emit "\x1b[?1049l" }

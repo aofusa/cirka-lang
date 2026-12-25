@@ -1,0 +1,2 @@
+-c
+X="p q  r"; echo $X; echo "$X"

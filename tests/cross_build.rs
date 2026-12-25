@@ -642,7 +642,7 @@ fn a_run_without_ci_cross_is_unchanged() {
     assert_eq!(p["parallel"], "3");
     assert_eq!(p["tests"], "1");
     assert_eq!(p["early"], "1");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(plan("x", "ci/run").unwrap()["parallel"], "6");
     // Naming no system is no request.
     assert_eq!(plan("ci-cross: none", "ci/run").unwrap()["cross"], "");
@@ -657,7 +657,7 @@ fn ci_cross_asks_for_the_job_and_gives_up_one_test_job() {
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows"]);
     assert_eq!(
         matrix_names(&p["matrix"], "name").len(),
-        8,
+        9,
         "every shard still runs"
     );
     let p = plan("ci-cross: macos,windows", "ci/run").unwrap();
@@ -801,7 +801,7 @@ fn a_run_without_ci_bench_is_unchanged() {
     let p = plan("test commit", "ci/lane-x").unwrap();
     assert_eq!(p["bench"], "");
     assert_eq!(p["full"], "true");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(plan("ci-bench: none", "ci/run").unwrap()["bench"], "");
     assert_eq!(plan("ci-bench:", "ci/run").unwrap()["bench"], "");
 }
@@ -857,7 +857,7 @@ fn ci_bench_with_shards_gives_up_one_test_job() {
         "ci/lane-x",
     )
     .unwrap();
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(p["parallel"], "2");
 }
 

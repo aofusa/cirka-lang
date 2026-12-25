@@ -19,7 +19,7 @@
 #   ci-shards: a,b | all | none
 #                            run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
-#                            cirkalang-rest, misc (scripts/ci-plan.py --list);
+#                            cirkalang-rest, misc, apps (scripts/ci-plan.py --list);
 #                            none runs no test job, no image, no lint (only
 #                            with ci-cross)
 #   ci-parallel: <1-6>       test jobs at once (default: 3 on a lane branch,
@@ -118,6 +118,9 @@ defaults:
 env:
   # The image tag of compose.yaml / .env.sample.
   CIRKA_DOCKER_IMAGE: achc-dev
+  # The memory cap of the test containers (scripts/ci-docker.sh, BUG-0214):
+  # the runner's memory but 2 GiB, so a runaway test cannot kill the runner.
+  CIRKA_DOCKER_MEMORY: auto
 
 jobs:
   plan:
@@ -472,7 +475,8 @@ jobs:
           log="$RUNNER_TEMP/ci-logs/$SHARD.log"
           [ -f "$log" ] || exit 0
           # The configurations CI requires must not be skipped by the harness.
-          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3'
+          # `memcheck skipped`: the apps harness runs valgrind (tests/apps.rs).
+          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3|memcheck skipped'
           rc=0
           python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
             --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \

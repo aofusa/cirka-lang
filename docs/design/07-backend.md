@@ -16,7 +16,7 @@
 | `tailcall` | `musttail call tailcc ...` + `ret` (末尾呼び出し保証) |
 | 自己末尾呼び出し (`tailcall f` を `f` の中で) | 引数を phi に持つループの先頭 `tailrec` への `br` (入口 `entry` → `tailrec` → `bb0`、引数は `%vN.in`)。LLVM のループ最適化が効く (FEAT-0066)。呼び出しが 2 つ以上なら、どれも 1 つのラッチ `tailrec.latch` (引数を phi で合わせて `tailrec` へ) に飛ぶ (FEAT-1005): C や Rust のループの本体の終わりと同じ形。呼び出しごとに後ろ向きの辺があると、LLVM のループの正規化は引数を変えずに渡す呼び出しを内側のループとして切り出し、1 反復に分岐が 2 回成立する配置になる (bench/array-sort の分割のループ) |
 | `call` (非末尾) | `call tailcc` |
-| 複数の結果を返す関数 (`-> (ptr, i64)`、FEAT-0065) | 構造体を返す `define tailcc { ptr, i64 }`。`ret (a, b)` は `insertvalue`、`let (a, b) = call` は `call` と `extractvalue` |
+| 複数の結果を返す関数 (`-> (ptr, i64)`、FEAT-0065) | 構造体を返す `define tailcc { ptr, i64 }`。`ret (a, b)` は `insertvalue`、`let (a, b) = call` は `call` と `extractvalue`。結果が返却のレジスタに入りきらない関数 (x86-64 では整数とポインタが 4 個以上か浮動小数点が 3 個以上、AArch64 ではどちらかが 9 個以上) は、明示の `sret` の引数で返す (BUG-0213、ADR-320): `define tailcc void @f(ptr noalias sret({ … }) %sret, …)`。`ret (a, …)` は `%sret` の各欄への `store` と `ret void`。`let (a, …) = call` は入口のブロックの `alloca` (型ごとに 1 つを呼び出しで共有) を渡して呼び、直後に欄を `load` する。同じ結果の関数への末尾呼び出しは `musttail call tailcc void @g(ptr sret({ … }) %sret, …)` + `ret void` で、呼び出し元の `%sret` をそのまま渡す |
 | `extern f(...)` | `call ccc` (C ABI。構造体の値渡しは `clang` の ABI 規則に従って展開)。C シグネチャ付きなら引数を C の型へ (`trunc`/`inttoptr`/`fptrunc`)、結果を `i64`/`double` へ (`sext`/`zext`/`ptrtoint`/`fpext`) 変換する |
 | `dup x` | インライン: `rc = load i32`、`rc == 0 → 何もしない` (不死の静的なオブジェクト)、`rc > 0 → store rc+1`、`rc < 0 → call @cirka_dup` (共有。冷たいブロック)。RC 0 は速い経路の前に調べ、同じ線の中で前へ飛ぶだけにする (FEAT-1017。速い経路の後に調べると、引数やランタイムの結果として届く静的なオブジェクト (空文字列・IO トークン・`noTimeout` のような静的な構築子) は関数の末尾の冷たいブロックへ飛んで戻り、使わないキャッシュラインに触れる)。RC 0 の検査には分岐の重みを付けない (FEAT-1031: 静的なオブジェクトは珍しくなく、起こりにくい重みを付けると LLVM はその後のコードを静的なオブジェクトの場合のために複製して離れた所に置き、HTTP サーバでは 1 要求で実行するコードのキャッシュラインが 1 割増えた) |
 | `drop x` | インライン: `rc == 0 → 何もしない` (同上。重みなし)、`rc > 1 → store rc-1`、`rc == 1 → call @cirka_free_object`、`rc < 0 → call @cirka_dec_ref_slow` (後の 2 つは冷たいブロック) |
@@ -33,6 +33,12 @@
 - LLVM の末尾再帰の除去 (TailCallElim。LLVM 18 で確認) は、自分自身の呼び出しの結果に足す関数を累積引数のループにするとき、別の関数への `musttail` の後の `ret` も書き換えて
   モジュールを壊す。そのような関数 (自分自身の非末尾呼び出しと、他の関数への `musttail` を両方含むもの) には `"disable-tail-calls"="true"` を付けて除外する
   (`musttail` は保証されたまま。FEAT-0065: unboxed の結果でこの形が増えた)。
+- 構造体の結果が返却のレジスタ (x86-64 の C の規約と `tailcc` では RAX・RDX・RCX と XMM0・XMM1、AArch64 では X0–7 と V0–7) に入りきらないと、
+  LLVM はバックエンドでその結果を隠れたポインタ (sret) に降格する。降格した呼び出しは末尾呼び出しにできず、`musttail` の呼び出しでは
+  「failed to perform tail call elimination on a call site marked musttail」で止まる (LangRef: musttail の戻り値の型は sret への自動の変換を受けてはならない)。
+  そこで、そのような関数はコード生成が明示の `sret` の引数で返す (BUG-0213、ADR-320)。`tailcc` の `musttail` は `sret` の属性を許すので、
+  同じ結果の関数どうしの末尾呼び出しは呼び出し元の結果のポインタを渡して保証されたままになる。非末尾の呼び出しでは、LLVM が自分で降格したときと同じく
+  呼び出し元のスタックの領域に書かれる。クロージャ・サンク・C の入口は複数の結果の関数を呼ばない (MIR の検証器が禁じる) ので変わらない。
 - 名前マングリング: `_C<モジュール長><モジュール名><名前長><名前>`(Rust v0 風。`achc` / `cirka` の両方で `--demangle` を用意)。
 - 呼び出し規約 `tailcc` はすべて x86_64 で `musttail` を保証する。aCHC / CirkaLang から生成した関数どうしの呼び出しはすべて `tailcc`。
 - 例外 (FEAT-0040、05-runtime.md §6、06-ir.md §2.5): 中止の様式 (`catch apply` のないプログラム) では段階1と同じコードを作る

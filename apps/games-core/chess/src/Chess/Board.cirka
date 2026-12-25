@@ -1,0 +1,635 @@
+module Chess.Board;
+
+-- The state of a chess game and its text forms (FEAT-0322): no rules and
+-- no input or output here, so that a GUI can call the whole library.
+--
+-- Squares are numbered `rank * 8 + file`: a1 is 0, h1 is 7, a8 is 56 and
+-- h8 is 63. A piece is an `Int`: 0 is an empty square, 1 to 6 are the white
+-- pawn, knight, bishop, rook, queen and king, and 7 to 12 are the black
+-- pieces (the white code plus 6). A move is an `Int` too:
+-- `from + 64 * to + 4096 * promotion`, where the promotion is 0 or the type
+-- of the new piece (2 to 5).
+import Data.Array.Unboxed as U;
+import Data.Array.Unboxed (UArray, (!));
+import Chess.Text;
+
+-- The board, the side to move (0 white, 1 black), the castling rights
+-- (bits 1 white king side, 2 white queen side, 4 black king side, 8 black
+-- queen side), the en passant target square (-1 for none), the half-move
+-- clock and the full-move number.
+data Position { MkPosition (UArray Int) Int Int Int Int Int; }
+
+fn boardOf(pos : Position) -> UArray Int {
+  match pos {
+    MkPosition b _ _ _ _ _ => b;
+  }
+}
+
+fn sideOf(pos : Position) -> Int {
+  match pos {
+    MkPosition _ s _ _ _ _ => s;
+  }
+}
+
+fn rightsOf(pos : Position) -> Int {
+  match pos {
+    MkPosition _ _ r _ _ _ => r;
+  }
+}
+
+fn epOf(pos : Position) -> Int {
+  match pos {
+    MkPosition _ _ _ e _ _ => e;
+  }
+}
+
+fn halfOf(pos : Position) -> Int {
+  match pos {
+    MkPosition _ _ _ _ h _ => h;
+  }
+}
+
+fn fullOf(pos : Position) -> Int {
+  match pos {
+    MkPosition _ _ _ _ _ n => n;
+  }
+}
+
+-- "No square": the en passant square of a position without one.
+fn noSquare() -> Int { -1 }
+
+-- ---- pieces and moves ----
+
+-- The colour (0 white, 1 black) of a piece; 0 for an empty square.
+fn pieceColor(p : Int) -> Int { if (p > 6) { 1 } else { 0 } }
+
+-- The type of a piece: 1 pawn, 2 knight, 3 bishop, 4 rook, 5 queen, 6 king.
+fn pieceType(p : Int) -> Int { if (p > 6) { p - 6 } else { p } }
+
+fn makePiece(color : Int, kind : Int) -> Int { kind + 6 * color }
+
+fn mkMove(from : Int, to : Int, promo : Int) -> Int { from + 64 * to + 4096 * promo }
+
+fn moveFrom(m : Int) -> Int { m % 64 }
+
+fn moveTo(m : Int) -> Int { m / 64 % 64 }
+
+fn movePromo(m : Int) -> Int { m / 4096 }
+
+fn hasRight(rights : Int, bit : Int) -> Bool { rights / bit % 2 == 1 }
+
+-- The letter of a piece code (upper case for white), or "." for an empty square.
+fn pieceLetter(p : Int) -> String {
+  if (p == 0) { "." } else { showChar (chr (primStrIndex "PNBRQKpnbrqk" (p - 1))) }
+}
+
+-- The piece of a FEN letter (its code), or 0 for a letter that is no piece.
+fn pieceOfCode(c : Int) -> Int {
+  match c {
+    80 => 1;
+    78 => 2;
+    66 => 3;
+    82 => 4;
+    81 => 5;
+    75 => 6;
+    112 => 7;
+    110 => 8;
+    98 => 9;
+    114 => 10;
+    113 => 11;
+    107 => 12;
+    _ => 0;
+  }
+}
+
+-- ---- squares and moves as text ----
+
+fn squareName(sq : Int) -> String { showChar (chr (97 + sq % 8)) ++ showInt (sq / 8 + 1) }
+
+fn promoSuffix(kind : Int) -> String {
+  match kind {
+    2 => "n";
+    3 => "b";
+    4 => "r";
+    5 => "q";
+    _ => "";
+  }
+}
+
+-- A move in coordinate notation: `e2e4`, `e7e8q`.
+fn moveString(m : Int) -> String {
+  squareName (moveFrom m) ++ squareName (moveTo m) ++ promoSuffix (movePromo m)
+}
+
+-- The square of a file letter and a rank digit (their character codes), or -1.
+fn squareOfCodes(file : Int, rank : Int) -> Int {
+  if (file >= 97 && file <= 104 && rank >= 49 && rank <= 56) {
+    (rank - 49) * 8 + file - 97
+  } else {
+    noSquare
+  }
+}
+
+fn promoOfCode(c : Int) -> Int {
+  match c {
+    110 => 2;
+    98 => 3;
+    114 => 4;
+    113 => 5;
+    _ => -1;
+  }
+}
+
+-- The move written in coordinate notation (character codes), or -1 when the
+-- text is not of that form. Whether the move is legal is not checked here.
+fn parseMove(cs : List Int) -> Int {
+  let n = length cs;
+  if (n /= 4 && n /= 5) {
+    -1
+  } else {
+    let from = squareOfCodes (codeAt cs 0) (codeAt cs 1);
+    let to = squareOfCodes (codeAt cs 2) (codeAt cs 3);
+    let promo = if (n == 5) { promoOfCode (codeAt cs 4) } else { 0 };
+    if (from < 0 || to < 0 || promo < 0) { -1 } else { mkMove from to promo }
+  }
+}
+
+-- The `i`-th element of a list, or 0 past its end.
+fn codeAt(cs : List Int, i : Int) -> Int {
+  match cs {
+    Nil => 0;
+    c :: rest => if (i == 0) { c } else { codeAt rest (i - 1) };
+  }
+}
+
+-- ---- boards ----
+
+-- The writes `(square, piece)` applied in order to a copy of the board.
+fn setSquares(b : UArray Int, ws : List (Int, Int)) -> UArray Int {
+  freeze (writeAll (U.thaw b) ws)
+}
+
+fn writeAll(lin u : Unique (UArray Int), ws : List (Int, Int)) -> Unique (UArray Int) {
+  match ws {
+    Nil => u;
+    (i, v) :: rest => writeAll (U.write u i v) rest;
+  }
+}
+
+-- The first square at or after `sq` that holds `piece`, or -1.
+fn findPiece(b : UArray Int, piece : Int, sq : Int) -> Int {
+  if (sq >= 64) {
+    noSquare
+  } else if (b ! sq == piece) {
+    sq
+  } else {
+    findPiece b piece (sq + 1)
+  }
+}
+
+-- ---- attacks ----
+
+fn knightSteps() -> List (Int, Int) {
+  [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+}
+
+fn kingSteps() -> List (Int, Int) {
+  [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+}
+
+fn diagDirs() -> List (Int, Int) { [(1, 1), (-1, 1), (-1, -1), (1, -1)] }
+
+fn orthoDirs() -> List (Int, Int) { [(1, 0), (0, 1), (-1, 0), (0, -1)] }
+
+fn onBoard(f : Int, r : Int) -> Bool { f >= 0 && f < 8 && r >= 0 && r < 8 }
+
+-- Whether the square `(f, r)` is on the board and holds `piece`.
+fn holds(b : UArray Int, f : Int, r : Int, piece : Int) -> Bool {
+  if (onBoard f r) { b ! (r * 8 + f) == piece } else { False }
+}
+
+fn stepHits(b : UArray Int, f : Int, r : Int, steps : List (Int, Int), piece : Int) -> Bool {
+  match steps {
+    Nil => False;
+    (df, dr) :: rest => if (holds b (f + df) (r + dr) piece) {
+      True
+    } else {
+      stepHits b f r rest piece
+    };
+  }
+}
+
+-- Whether walking from `(f, r)` in the direction `(df, dr)` meets `p1` or
+-- `p2` before any other piece.
+fn rayHit(b : UArray Int, f : Int, r : Int, df : Int, dr : Int, p1 : Int, p2 : Int) -> Bool {
+  if (onBoard f r) {
+    let p = b ! (r * 8 + f);
+    if (p == 0) { rayHit b (f + df) (r + dr) df dr p1 p2 } else { p == p1 || p == p2 }
+  } else {
+    False
+  }
+}
+
+fn rayHits(b : UArray Int, f : Int, r : Int, dirs : List (Int, Int), p1 : Int, p2 : Int) -> Bool {
+  match dirs {
+    Nil => False;
+    (df, dr) :: rest => if (rayHit b (f + df) (r + dr) df dr p1 p2) {
+      True
+    } else {
+      rayHits b f r rest p1 p2
+    };
+  }
+}
+
+-- Whether a piece of colour `c` attacks the square `sq`.
+fn attacked(b : UArray Int, sq : Int, c : Int) -> Bool {
+  let f = sq % 8;
+  let r = sq / 8;
+  let pr = if (c == 0) { r - 1 } else { r + 1 };
+  holds b (f - 1) pr (makePiece c 1)
+    || holds b (f + 1) pr (makePiece c 1)
+    || stepHits b f r knightSteps (makePiece c 2)
+    || stepHits b f r kingSteps (makePiece c 6)
+    || rayHits b f r diagDirs (makePiece c 3) (makePiece c 5)
+    || rayHits b f r orthoDirs (makePiece c 4) (makePiece c 5)
+}
+
+-- Whether the king of colour `c` is attacked (False when it is missing).
+fn kingInCheck(b : UArray Int, c : Int) -> Bool {
+  let k = findPiece b (makePiece c 6) 0;
+  if (k < 0) { False } else { attacked b k (1 - c) }
+}
+
+fn inCheck(pos : Position) -> Bool { kingInCheck (boardOf pos) (sideOf pos) }
+
+-- ---- FEN ----
+
+fn startFen() -> String { "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
+
+fn startPosition() -> Position {
+  match parseFen startFen {
+    Just p => p;
+    Nothing => panic "the start position does not parse";
+  }
+}
+
+-- The position of a FEN string, or `Nothing` when the text is not a FEN
+-- of a position with a king of each colour. The half-move clock and the
+-- move number may be left out.
+fn parseFen(s : String) -> Maybe Position { parseFenCodes (bytesOf s) }
+
+fn parseFenCodes(cs : List Int) -> Maybe Position {
+  match splitFields cs {
+    Nil => Nothing;
+    place :: more1 => match more1 {
+      Nil => Nothing;
+      side :: more2 => match more2 {
+        Nil => Nothing;
+        castle :: more3 => match more3 {
+          Nil => Nothing;
+          ep :: counters => buildPosition place side castle ep counters;
+        };
+      };
+    };
+  }
+}
+
+fn buildPosition(
+  place : List Int,
+  side : List Int,
+  castle : List Int,
+  ep : List Int,
+  counters : List (List Int)
+) -> Maybe Position {
+  match parsePlacement place 0 7 Nil {
+    Nothing => Nothing;
+    Just ws => buildFrom (freeze (writeAll (U.zeros 64) ws)) side castle ep counters;
+  }
+}
+
+-- The pieces of the first FEN field as writes, from rank 8 down. `f` is
+-- the next file and `r` the current rank.
+fn parsePlacement(
+  cs : List Int,
+  f : Int,
+  r : Int,
+  acc : List (Int, Int)
+) -> Maybe (List (Int, Int)) {
+  match cs {
+    Nil => if (r == 0 && f == 8) { Just acc } else { Nothing };
+    c :: rest => if (c == 47) {
+      if (f == 8 && r > 0) { parsePlacement rest 0 (r - 1) acc } else { Nothing }
+    } else if (c >= 49 && c <= 56) {
+      if (f + c - 48 <= 8) { parsePlacement rest (f + c - 48) r acc } else { Nothing }
+    } else {
+      let p = pieceOfCode c;
+      if (p == 0 || f >= 8) {
+        Nothing
+      } else {
+        parsePlacement rest (f + 1) r ((r * 8 + f, p) :: acc)
+      }
+    };
+  }
+}
+
+fn buildFrom(
+  b : UArray Int,
+  side : List Int,
+  castle : List Int,
+  ep : List Int,
+  counters : List (List Int)
+) -> Maybe Position {
+  match buildCandidate b side castle ep counters {
+    Nothing => Nothing;
+    Just p => if (positionOk p) { Just p } else { Nothing };
+  }
+}
+
+fn buildCandidate(
+  b : UArray Int,
+  side : List Int,
+  castle : List Int,
+  ep : List Int,
+  counters : List (List Int)
+) -> Maybe Position {
+  let color = parseSide side;
+  let rights = parseRights castle 0;
+  let epSq = parseEp ep;
+  let ok = color >= 0 && rights >= 0 && epSq + 1 >= 0;
+  let kings = findPiece b 6 0 >= 0 && findPiece b 12 0 >= 0;
+  if (ok && kings) {
+    match counters {
+      Nil => Just (MkPosition b color rights epSq 0 1);
+      h :: more => match more {
+        Nil => Nothing;
+        n :: Nil => finishCounters b color rights epSq (parseNumber h) (parseNumber n);
+        _ => Nothing;
+      };
+    }
+  } else {
+    Nothing
+  }
+}
+
+fn finishCounters(
+  b : UArray Int,
+  color : Int,
+  rights : Int,
+  epSq : Int,
+  half : Int,
+  full : Int
+) -> Maybe Position {
+  if (half < 0 || full < 0) { Nothing } else { Just (MkPosition b color rights epSq half full) }
+}
+
+-- Whether a position can occur: one king of each colour, no pawn on the first or last
+-- rank, an en passant square that a pawn has just made (an empty square behind a
+-- pawn of the side that did not move, with the square it came from empty too),
+-- and the side that is not to move not in check.
+fn positionOk(pos : Position) -> Bool {
+  let b = boardOf pos;
+  countPiece b 6 0
+    == 1
+    && countPiece b 12 0
+    == 1
+    && noEdgePawns b 0
+    && epOk b (sideOf pos) (epOf pos)
+    && not (kingInCheck b (1 - sideOf pos))
+}
+
+fn countPiece(b : UArray Int, piece : Int, sq : Int) -> Int {
+  if (sq >= 64) {
+    0
+  } else if (b ! sq == piece) {
+    1 + countPiece b piece (sq + 1)
+  } else {
+    countPiece b piece (sq + 1)
+  }
+}
+
+fn noEdgePawns(b : UArray Int, sq : Int) -> Bool {
+  if (sq >= 64) {
+    True
+  } else {
+    let p = b ! sq;
+    if ((p == 1 || p == 7) && (sq < 8 || sq >= 56)) { False } else { noEdgePawns b (sq + 1) }
+  }
+}
+
+fn epOk(b : UArray Int, side : Int, ep : Int) -> Bool {
+  if (ep < 0) {
+    True
+  } else if (side == 0) {
+    if (ep / 8 == 5) { b ! ep == 0 && b ! (ep + 8) == 0 && b ! (ep - 8) == 7 } else { False }
+  } else if (ep / 8 == 2) {
+    b ! ep == 0 && b ! (ep - 8) == 0 && b ! (ep + 8) == 1
+  } else {
+    False
+  }
+}
+
+fn parseSide(cs : List Int) -> Int {
+  match cs {
+    c :: Nil => if (c == 119) { 0 } else if (c == 98) { 1 } else { -1 };
+    _ => -1;
+  }
+}
+
+-- The castling field: `-` or some of `KQkq` (each at most once), as the bits of
+-- the rights, or -1.
+fn parseRights(cs : List Int, acc : Int) -> Int {
+  match cs {
+    Nil => acc;
+    c :: rest => if (c == 45) {
+      match rest {
+        Nil => if (acc == 0) { 0 } else { -1 };
+        _ => -1;
+      }
+    } else {
+      let bit = rightBit c;
+      if (bit == 0 || hasRight acc bit) { -1 } else { parseRights rest (acc + bit) }
+    };
+  }
+}
+
+fn rightBit(c : Int) -> Int {
+  match c {
+    75 => 1;
+    81 => 2;
+    107 => 4;
+    113 => 8;
+    _ => 0;
+  }
+}
+
+-- The en passant field: `-` is -1, a square on rank 3 or 6 is its number, anything else is -2.
+fn parseEp(cs : List Int) -> Int {
+  match cs {
+    c :: Nil => if (c == 45) { -1 } else { -2 };
+    file :: more => match more {
+      rank :: Nil => if (rank == 51 || rank == 54) { epSquare file rank } else { -2 };
+      _ => -2;
+    };
+    Nil => -2;
+  }
+}
+
+fn epSquare(file : Int, rank : Int) -> Int {
+  let sq = squareOfCodes file rank;
+  if (sq < 0) { -2 } else { sq }
+}
+
+fn toFen(pos : Position) -> String {
+  placementFen (boardOf pos) 7
+    ++ " "
+    ++ (if (sideOf pos == 0) { "w" } else { "b" })
+    ++ " "
+    ++ rightsFen (rightsOf pos)
+    ++ " "
+    ++ epFen (epOf pos)
+    ++ " "
+    ++ showInt (halfOf pos)
+    ++ " "
+    ++ showInt (fullOf pos)
+}
+
+fn placementFen(b : UArray Int, r : Int) -> String {
+  if (r == 0) { rankFen b r 0 0 } else { rankFen b r 0 0 ++ "/" ++ placementFen b (r - 1) }
+}
+
+fn rankFen(b : UArray Int, r : Int, f : Int, blanks : Int) -> String {
+  if (f >= 8) {
+    blanksFen blanks
+  } else {
+    let p = b ! (r * 8 + f);
+    if (p == 0) {
+      rankFen b r (f + 1) (blanks + 1)
+    } else {
+      blanksFen blanks ++ pieceLetter p ++ rankFen b r (f + 1) 0
+    }
+  }
+}
+
+fn blanksFen(n : Int) -> String { if (n > 0) { showInt n } else { "" } }
+
+fn rightsFen(rights : Int) -> String {
+  if (rights == 0) {
+    "-"
+  } else {
+    rightLetter rights 1 "K"
+      ++ rightLetter rights 2 "Q"
+      ++ rightLetter rights 4 "k"
+      ++ rightLetter rights 8 "q"
+  }
+}
+
+fn rightLetter(rights : Int, bit : Int, letter : String) -> String {
+  if (hasRight rights bit) { letter } else { "" }
+}
+
+fn epFen(ep : Int) -> String { if (ep < 0) { "-" } else { squareName ep } }
+
+-- ---- the board as text ----
+
+-- The board with rank 8 on top, a letter per piece and a dot per empty
+-- square, then the file letters.
+fn renderBoard(b : UArray Int) -> String { renderRank b 7 ++ "  a b c d e f g h\n" }
+
+fn renderRank(b : UArray Int, r : Int) -> String {
+  if (r < 0) { "" } else { showInt (r + 1) ++ renderFiles b r 0 ++ "\n" ++ renderRank b (r - 1) }
+}
+
+fn renderFiles(b : UArray Int, r : Int, f : Int) -> String {
+  if (f >= 8) { "" } else { " " ++ pieceLetter (b ! (r * 8 + f)) ++ renderFiles b r (f + 1) }
+}
+
+tests {
+  fn roundTrip(fen : String) -> IO () {
+    match parseFen fen {
+      Just p => assertEq (toFen p) fen;
+      Nothing => panic ("the FEN does not parse: " ++ fen);
+    }
+  }
+
+  test "the start position is written back as the same FEN" { roundTrip startFen }
+
+  test "FENs of other positions are written back as they are" do {
+    roundTrip "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+    roundTrip "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    roundTrip "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
+    roundTrip "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1";
+    roundTrip "4k3/8/8/8/8/8/8/4K3 b - - 37 90"
+  }
+
+  test "a FEN without the counters gets 0 and 1" {
+    match parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -" {
+      Just p => assertEq (toFen p) startFen;
+      Nothing => panic "the FEN does not parse";
+    }
+  }
+
+  test "text that is not a FEN is refused" do {
+    assert (isNothing (parseFen "")) "empty";
+    assert (isNothing (parseFen "hello world")) "words";
+    assert (isNothing (parseFen "8/8/8/8/8/8/8/8 w - - 0 1")) "no kings";
+    assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1")) "side";
+    assert (isNothing (parseFen "rnbqkbnr/pppppppp/9/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")) "nine";
+    assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")) "ranks";
+    assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e5 0 1")) "ep";
+    assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0")) "count"
+  }
+
+  test "positions that cannot occur are refused" do {
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1"))
+      "the side that moved left its king in check";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K1K1 w - - 0 1")) "two white kings";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/8 w - - 0 1")) "no white king";
+    assert (isNothing (parseFen "4k2k/8/8/8/8/8/8/4K3 w - - 0 1")) "two black kings";
+    assert (isNothing (parseFen "P3k3/8/8/8/8/8/8/4K3 w - - 0 1")) "a pawn on rank 8";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/p3K3 w - - 0 1")) "a pawn on rank 1";
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/3PP3/4K3 w - e3 0 1"))
+      "en passant for the wrong side";
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 b - e3 0 1"))
+      "en passant without a pawn on e4";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 w - e6 0 1")) "en passant without a pawn";
+    assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w K- - 0 1")) "rights after the dash";
+    assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1")) "a right twice";
+    assert (isJust (parseFen "4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1")) "a pawn on e4 can have just moved"
+  }
+
+  test "squares and moves are written in coordinate notation" do {
+    assertEq (squareName 0) "a1";
+    assertEq (squareName 63) "h8";
+    assertEq (moveString (mkMove 12 28 0)) "e2e4";
+    assertEq (moveString (mkMove 52 60 5)) "e7e8q";
+    assertEq (moveString (mkMove 48 56 2)) "a7a8n"
+  }
+
+  test "moves in coordinate notation are read" do {
+    assertEqInt (parseMove (bytesOf "e2e4")) (mkMove 12 28 0);
+    assertEqInt (parseMove (bytesOf "e7e8q")) (mkMove 52 60 5);
+    assertEqInt (parseMove (bytesOf "a2a1r")) (mkMove 8 0 4);
+    assert (parseMove (bytesOf "e2e9") < 0) "rank";
+    assert (parseMove (bytesOf "i2e4") < 0) "file";
+    assert (parseMove (bytesOf "e2e4x") < 0) "piece";
+    assert (parseMove (bytesOf "e2") < 0) "short";
+    assert (parseMove (bytesOf "") < 0) "empty"
+  }
+
+  test "the board is drawn with rank 8 on top" {
+    assertEq
+      (renderBoard (boardOf startPosition))
+      "8 r n b q k b n r\n7 p p p p p p p p\n6 . . . . . . . .\n5 . . . . . . . .\n4 . . . . . . . .\n3 . . . . . . . .\n2 P P P P P P P P\n1 R N B Q K B N R\n  a b c d e f g h\n"
+  }
+
+  test "words are split at blanks" do {
+    assertEqInt (length (splitFields (bytesOf "  a  bc d "))) 3;
+    assert (sameCodes (bytesOf "bc") (bytesOf "bc")) "same";
+    assert (not (sameCodes (bytesOf "bc") (bytesOf "b"))) "different";
+    assertEqInt (parseNumber (bytesOf "123")) 123;
+    assert (parseNumber (bytesOf "12a") < 0) "not a number"
+  }
+}

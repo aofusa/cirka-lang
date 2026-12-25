@@ -1,0 +1,19 @@
+Solitaire: type help for the commands.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS
+The waste is empty.
+The waste is empty.
+There is no such pile.
+That is the same pile.
+That pile does not have that many face-up cards.
+There is no such foundation: the suits are C, D, H and S.
+Unknown command: foo. Type help.
+Nothing to undo.
+Bye.

@@ -1,0 +1,2 @@
+cirka-vim: bad size (want COLSxROWS, at least 10x3): 5x2
+usage: cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]

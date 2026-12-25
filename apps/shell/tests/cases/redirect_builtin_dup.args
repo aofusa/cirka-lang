@@ -1,0 +1,2 @@
+-c
+echo to-err >&2 2> e.txt; cat e.txt

@@ -1,0 +1,8 @@
+deck AC 2C
+new x
+new 1 2
+new 1 3 4
+wt
+tt 1
+
+quit

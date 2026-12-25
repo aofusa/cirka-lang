@@ -1,0 +1,2 @@
+cirka-sh: -c needs the commands to run
+usage: cirka-sh [-c COMMANDS [NAME [ARG...]] | SCRIPT [ARG...]]

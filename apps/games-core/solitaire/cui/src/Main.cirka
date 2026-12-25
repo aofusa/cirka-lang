@@ -1,0 +1,275 @@
+module Main;
+
+-- A text game of Klondike solitaire (FEAT-0324): commands on standard
+-- input, one per line. The rules are the `Solitaire` library; this file
+-- reads lines and prints text. `step` is pure: a line goes in, the new
+-- session and the text to print come out.
+import Solitaire.Cards;
+import Solitaire.Game;
+import Solitaire.Text;
+import Std.IO as IO;
+
+-- The session, the text to print and whether to go on reading.
+data Reply { MkReply Session String Bool; }
+
+-- What a command line means.
+data Parsed { Mv Move; Usage String; Unknown; }
+
+fn defaultSeed() -> Int { 1 }
+
+fn helpText() -> String {
+  "Commands (piles are numbered 1 to 7, suits are C D H S):\n"
+    ++ "  draw (d)     turn over cards from the stock (or turn the waste over)\n"
+    ++ "  wf           waste to a foundation\n"
+    ++ "  wt N         waste to pile N\n"
+    ++ "  tf N         top card of pile N to a foundation\n"
+    ++ "  tt A B [K]   the top K cards (default 1) of pile A onto pile B\n"
+    ++ "  ft S N       top card of the foundation of suit S onto pile N\n"
+    ++ "  undo         take back the last move\n"
+    ++ "  new [SEED [1|3]]  deal a new game (draw one or three cards)\n"
+    ++ "  deck CARDS   deal the 52 cards in the order given (AC 2C ... KS)\n"
+    ++ "  show         show the game\n"
+    ++ "  help         this text\n"
+    ++ "  quit         leave\n"
+}
+
+-- ---- showing the game ----
+
+fn joinWords(ws : List String) -> String {
+  match ws {
+    Nil => "";
+    w :: Nil => w;
+    w :: rest => w ++ " " ++ joinWords rest;
+  }
+}
+
+fn hidden(n : Int) -> List String { if (n <= 0) { Nil } else { "##" :: hidden (n - 1) } }
+
+fn names(cs : List Int) -> List String {
+  match cs {
+    Nil => Nil;
+    c :: rest => cardName c :: names rest;
+  }
+}
+
+fn pileText(p : Pile) -> String {
+  match p {
+    MkPile down up => match append (hidden (length down)) (names (reverse up)) {
+      Nil => "..";
+      ws => joinWords ws;
+    };
+  }
+}
+
+fn tableauText(ps : List Pile, n : Int) -> String {
+  match ps {
+    Nil => "";
+    p :: rest => showInt n ++ ": " ++ pileText p ++ "\n" ++ tableauText rest (n + 1);
+  }
+}
+
+fn foundationText(fs : List Int, suit : Int) -> String {
+  if (suit >= 4) {
+    ""
+  } else {
+    let h = nthOr fs suit;
+    let top = if (h == 0) { ".." } else { cardName (mkCard suit h) };
+    suitName suit
+      ++ "="
+      ++ top
+      ++ (if (suit == 3) { "" } else { "  " })
+      ++ foundationText fs (suit + 1)
+  }
+}
+
+fn wasteText(w : List Int) -> String {
+  match w {
+    Nil => "..";
+    c :: _ => cardName c ++ " (" ++ showInt (length w) ++ ")";
+  }
+}
+
+fn render(g : Game) -> String {
+  "Stock: "
+    ++ showInt (length (stockOf g))
+    ++ "  Waste: "
+    ++ wasteText (wasteOf g)
+    ++ "\nFoundations: "
+    ++ foundationText (foundationsOf g) 0
+    ++ "\n"
+    ++ tableauText (tableauOf g) 1
+}
+
+fn winText(s : Session) -> String {
+  if (won (currentOf s)) { "You won in " ++ showInt (movesMade s) ++ " moves!\n" } else { "" }
+}
+
+fn showSession(s : Session) -> String { render (currentOf s) ++ winText s }
+
+-- ---- reading commands ----
+
+fn isWord(w : List Int, text : String) -> Bool { sameInts w (bytesOf text) }
+
+-- The pile of a number from 1 to 7 as the index of the library, else -1.
+fn pileIndex(w : List Int) -> Int {
+  let n = parseNumber w;
+  if (n >= 1 && n <= 7) { n - 1 } else { -1 }
+}
+
+fn suitIndex(w : List Int) -> Int {
+  match w {
+    c :: Nil => parseSuit c;
+    _ => -1;
+  }
+}
+
+fn parseCommand(w : List Int, args : List (List Int)) -> Parsed {
+  if (isWord w "draw" || isWord w "d") {
+    match args {
+      Nil => Mv DrawStock;
+      _ => Usage "Usage: draw";
+    }
+  } else if (isWord w "wf") {
+    match args {
+      Nil => Mv WasteToFoundation;
+      _ => Usage "Usage: wf";
+    }
+  } else if (isWord w "wt") {
+    match args {
+      a :: Nil => Mv (WasteToTableau (pileIndex a));
+      _ => Usage "Usage: wt N";
+    }
+  } else if (isWord w "tf") {
+    match args {
+      a :: Nil => Mv (TableauToFoundation (pileIndex a));
+      _ => Usage "Usage: tf N";
+    }
+  } else if (isWord w "tt") {
+    parseTableauMove args
+  } else if (isWord w "ft") {
+    match args {
+      a :: b :: Nil => Mv (FoundationToTableau (suitIndex a) (pileIndex b));
+      _ => Usage "Usage: ft S N (S is C, D, H or S)";
+    }
+  } else {
+    Unknown
+  }
+}
+
+fn parseTableauMove(args : List (List Int)) -> Parsed {
+  match args {
+    a :: b :: Nil => Mv (TableauToTableau (pileIndex a) (pileIndex b) 1);
+    a :: b :: k :: Nil => Mv (TableauToTableau (pileIndex a) (pileIndex b) (parseNumber k));
+    _ => Usage "Usage: tt A B [K]";
+  }
+}
+
+-- ---- one command ----
+
+fn doMove(s : Session, m : Move) -> Reply {
+  match play s m {
+    Blocked why => MkReply s (why ++ "\n") True;
+    Stepped s2 => MkReply s2 (showSession s2) True;
+  }
+}
+
+fn undo(s : Session) -> Reply {
+  match undoMove s {
+    Nothing => MkReply s "Nothing to undo.\n" True;
+    Just s2 => MkReply s2 (showSession s2) True;
+  }
+}
+
+-- `new`, with a seed and a draw count if they are given.
+fn newGame(s : Session, args : List (List Int)) -> Reply {
+  match args {
+    Nil => dealt (dealSeed defaultSeed (drawOf (currentOf s))) defaultSeed;
+    a :: Nil => seeded s (parseNumber a) (drawOf (currentOf s));
+    a :: b :: Nil => seeded s (parseNumber a) (parseNumber b);
+    _ => MkReply s "Usage: new [SEED [1|3]]\n" True;
+  }
+}
+
+fn seeded(s : Session, seed : Int, draw : Int) -> Reply {
+  if (seed < 0 || (draw /= 1 && draw /= 3)) {
+    MkReply s "Usage: new [SEED [1|3]]\n" True
+  } else {
+    dealt (dealSeed seed draw) seed
+  }
+}
+
+fn dealt(g : Game, seed : Int) -> Reply {
+  let s = newSession g;
+  MkReply
+    s
+    ("New game (seed "
+      ++ showInt seed
+      ++ ", draw "
+      ++ showInt (drawOf g)
+      ++ ").\n"
+      ++ showSession s)
+    True
+}
+
+-- `deck` and the cards after it.
+fn loadDeck(s : Session, args : List (List Int)) -> Reply {
+  match parseCards args {
+    Nothing =>
+      MkReply s "Not a deck: give the 52 cards once each, for example AC 2C ... KS.\n" True;
+    Just cards => if (isDeck cards) {
+      let s2 = newSession (dealDeck cards (drawOf (currentOf s)));
+      MkReply s2 ("Deck dealt.\n" ++ showSession s2) True
+    } else {
+      MkReply s "Not a deck: give the 52 cards once each, for example AC 2C ... KS.\n" True
+    };
+  }
+}
+
+fn command(s : Session, w : List Int, args : List (List Int)) -> Reply {
+  if (isWord w "quit" || isWord w "exit") {
+    MkReply s "Bye.\n" False
+  } else if (isWord w "help") {
+    MkReply s helpText True
+  } else if (isWord w "show") {
+    MkReply s (showSession s) True
+  } else if (isWord w "undo") {
+    undo s
+  } else if (isWord w "new") {
+    newGame s args
+  } else if (isWord w "deck") {
+    loadDeck s args
+  } else {
+    match parseCommand w args {
+      Mv m => doMove s m;
+      Usage u => MkReply s (u ++ "\n") True;
+      Unknown => MkReply s ("Unknown command: " ++ shortWord w ++ ". Type help.\n") True;
+    }
+  }
+}
+
+-- One line of input.
+fn step(s : Session, line : String) -> Reply {
+  match splitFields (bytesOf line) {
+    Nil => MkReply s "" True;
+    w :: args => command s w args;
+  }
+}
+
+fn loop(s : Session) -> IO () do {
+  line <- IO.getLine;
+  match line {
+    Nothing => pure ();
+    Just text => match step s text {
+      MkReply s2 out more => do {
+        putStr out;
+        if (more) { loop s2 } else { pure () }
+      };
+    };
+  }
+}
+
+fn main() -> IO () do {
+  let s = newSession (dealSeed defaultSeed 1);
+  putStr ("Solitaire: type help for the commands.\n" ++ showSession s);
+  loop s
+}
