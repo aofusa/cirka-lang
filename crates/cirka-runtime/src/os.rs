@@ -1554,9 +1554,11 @@ mod tests {
     #[test]
     fn signal_waits_go_on_while_a_handler_runs() {
         const WINCH: i64 = 28;
+        // The same signature as the declaration in exception.rs: clippy
+        // refuses two declarations of one C function that differ.
         unsafe extern "C" {
-            fn pthread_self() -> usize;
-            fn pthread_kill(t: usize, sig: i32) -> i32;
+            fn pthread_self() -> crate::sys::pthread_t;
+            fn pthread_kill(t: crate::sys::pthread_t, sig: i32) -> i32;
         }
         let _g = crate::test_lock();
         in_child("waits and a handler", || {
