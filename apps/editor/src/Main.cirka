@@ -2,8 +2,8 @@
 --
 --   cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]
 --
--- On a terminal the editor draws the screen with escape sequences. When
--- standard input is not a terminal, or with `--headless`, it reads the keys
+-- On a terminal (standard input and output both) the editor draws the screen with escape sequences. When
+-- standard input or output is not a terminal, or with `--headless`, it reads the keys
 -- as bytes from standard input and draws nothing: `--dump-screen` prints the
 -- final screen as plain text when the keys end, `--size` sets its size
 -- (80x24 by default). The same key handling (`Keys.step`) runs in both modes.
@@ -127,9 +127,10 @@ private fn start(
   file : String
 ) -> IO () do {
   term <- isTerminal 0;
+  outTty <- isTerminal 1;
   loaded <- readInitial fs file;
   match loaded {
-    (text, msg) => if (term && not headless) {
+    (text, msg) => if (term && outTty && not headless) {
       runTty fs file text msg
     } else {
       serve fs (MkIo False dump rows cols) (fromString text) (newEd file msg)

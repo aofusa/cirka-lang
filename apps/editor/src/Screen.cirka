@@ -117,7 +117,8 @@ fn plainText(s : Screen) -> String {
 }
 
 -- The rows with the escape sequences that draw them on a terminal of `rows` x
--- `cols`: the cursor hidden and moved home, each row cleared to its end, the
+-- `cols`: the cursor hidden and moved home, each row cleared before its text is written (so a row as wide as the
+-- screen is not cleared after its last byte), the
 -- status row in reverse video, then the cursor placed and shown.
 fn termText(s : Screen, rows : Int, cols : Int) -> String {
   match s {
@@ -136,7 +137,7 @@ private fn drawRow(x : String, status : Bool, cols : Int) -> String {
   if (status) {
     "\x1b[7m" ++ x ++ S.replicate (max 0 (cols - strLength x)) " " ++ "\x1b[0m"
   } else {
-    x ++ "\x1b[K"
+    "\x1b[K" ++ x
   }
 }
 
@@ -156,6 +157,12 @@ tests {
         assertEqInt c 0
       };
     }
+  }
+
+  test "a row is cleared before it is written, the status row is reversed" {
+    assertEq
+      (termText (MkScreen ("ab" :: "st" :: "msg" :: Nil) 0 0) 3 4)
+      "\x1b[?25l\x1b[H\x1b[Kab\r\n\x1b[7mst  \x1b[0m\r\n\x1b[Kmsg\x1b[1;1H\x1b[?25h"
   }
 
   test "a long line is cut at the left column and the width" {
