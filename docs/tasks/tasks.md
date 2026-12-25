@@ -546,5 +546,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0213](bugs/BUG-0213-musttail-wide-results.md) | 結果が多い関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する | todo | major | FEAT-0065, FEAT-0319 |
 | [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | in-progress | major | FEAT-0325 |
 | [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
+| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | todo | major | FEAT-0314 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

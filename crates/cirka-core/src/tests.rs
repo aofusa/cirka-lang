@@ -4059,3 +4059,200 @@ fn any_stands_for_a_type_of_any_kind() {
                ((MkBox d v) (con MkBox () d ((@ fmap Any Int Int) d inc v))))))";
     assert_eq!(lint_text(src), "");
 }
+
+// ---- BUG-0255: the CPR shape iteration always ends ----
+
+/// `f` builds only `Nothing` and calls `g`, `g` calls `h`, `h` calls `f`;
+/// `g` and `h` build `Just (I# _)`. In the first iteration `f` is a leaf
+/// until `g` is known (one leaf is not worth a worker), and that leaf
+/// circles the cycle forever: `f` and `h` are sums in even rounds and
+/// leaves in odd ones, `g` the other way round.
+const CPR_CYCLE: &str = "(data Maybe (a) (Nothing) (Just a))
+ (def f (-> Int# (Maybe Int))
+   (lam ((i Int#))
+     (case (prim ge i 10) (c1 Int#) (Maybe Int)
+       (0 (g (prim add i 1)))
+       (_ (con Nothing (Int))))))
+ (def g (-> Int# (Maybe Int))
+   (lam ((j Int#))
+     (case (prim ge j 20) (c2 Int#) (Maybe Int)
+       (0 (h (prim add j 1)))
+       (_ (con Just (Int) (con I# () j))))))
+ (def h (-> Int# (Maybe Int))
+   (lam ((n Int#))
+     (case (prim ge n 30) (c3 Int#) (Maybe Int)
+       (0 (f (prim add n 1)))
+       (_ (con Just (Int) (con I# () n))))))
+ EXTRA
+ (def main Int# 0)";
+
+#[test]
+fn cpr_shape_cycle_settles_in_the_monotone_iteration() {
+    let src = format!("{PRELUDE}{}", CPR_CYCLE.replace("EXTRA", ""));
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, None);
+    let all = print_program(&p);
+    // The first iteration does not settle (it never did: the pass did not
+    // end); the monotone one does, at the greatest fixed point: all three
+    // return `Nothing` or `Just` as the index and the `Int#`.
+    let lim = cpr::Limits::of(3);
+    assert_eq!(rounds.free, lim.free, "{rounds:?}");
+    assert!(
+        (1..=4).contains(&rounds.monotone) && !rounds.capped,
+        "{rounds:?}"
+    );
+    assert_eq!(rounds.fell_back, 0, "{rounds:?}");
+    assert_eq!(n, 3, "{all}");
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    for f in ["f$c", "g$c", "h$c"] {
+        let w = p.bind(f).unwrap_or_else(|| panic!("{f}\n{all}"));
+        assert!(w.ty.to_string().contains("UTup2 Int# Int#"), "{all}");
+    }
+    let fw = print::print_expr(&p.bind("f$c").unwrap().expr);
+    assert!(fw.contains("(g$c (prim add i 1))"), "{fw}");
+}
+
+#[test]
+fn cpr_shape_cap_gives_no_worker_to_the_changing_functions() {
+    // `k` (a pair from a loop) settles in the first round; `f` and `g`
+    // still change at the cap, and `h` returns a call of `f`.
+    let k = "(def k (-> Int# (Pair Int Int))
+       (lam ((m Int#))
+         (case (prim ge m 5) (c4 Int#) (Pair Int Int)
+           (0 (k (prim add m 1)))
+           (_ (con P (Int Int) (con I# () m) (con I# () m))))))";
+    let src = format!("{PRELUDE}{}", CPR_CYCLE.replace("EXTRA", k));
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    let lim = cpr::Limits { free: 2, cap: 2 };
+    let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, Some(lim));
+    let all = print_program(&p);
+    assert_eq!(
+        rounds,
+        cpr::Rounds {
+            free: 2,
+            monotone: 2,
+            capped: true,
+            fell_back: 2,
+        },
+        "{all}"
+    );
+    assert_eq!(n, 1, "{all}");
+    assert!(p.bind("k$c").is_some(), "{all}");
+    for f in ["f$c", "g$c", "h$c"] {
+        assert!(p.bind(f).is_none(), "{f}\n{all}");
+    }
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+}
+
+#[test]
+fn cpr_shape_may_rise_in_the_first_iteration() {
+    // `f` builds only `Nothing` and returns a call of `g`, defined after
+    // it: `f` is a leaf until `g` is known, then a sum. The first
+    // iteration settles with both workers, as it always did; a step met
+    // with the old shape from the start would leave `f` a leaf.
+    let src = format!(
+        "{PRELUDE}(data Maybe (a) (Nothing) (Just a))
+         (def f (-> Int# (Maybe Int))
+           (lam ((i Int#))
+             (case (prim ge i 10) (c1 Int#) (Maybe Int)
+               (0 (g (prim add i 1)))
+               (_ (con Nothing (Int))))))
+         (def g (-> Int# (Maybe Int))
+           (lam ((j Int#))
+             (case (prim ge j 20) (c2 Int#) (Maybe Int)
+               (0 (g (prim add j 2)))
+               (_ (con Just (Int) (con I# () j))))))
+         (def main Int# 0)"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, None);
+    let all = print_program(&p);
+    assert_eq!(
+        rounds,
+        cpr::Rounds {
+            free: 3,
+            ..Default::default()
+        },
+        "{all}"
+    );
+    assert_eq!(n, 2, "{all}");
+    assert!(p.bind("f$c").is_some() && p.bind("g$c").is_some(), "{all}");
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+}
+
+#[test]
+fn opt_cpr_shape_cycle_of_large_functions() {
+    // The cycle of `CPR_CYCLE` through the whole optimizer: each function
+    // is larger than `INLINE_SIZE` and called from `main` too, so none is
+    // inlined and the cycle reaches the CPR stage in the order `f`, `g`,
+    // `h`, where the first iteration does not settle.
+    let src = format!(
+        "{PRELUDE}(data Maybe (a) (Nothing) (Just a))
+         (extern arg () Int#)
+         (def f (-> Int# (Maybe Int))
+           (lam ((i Int#))
+             (case (prim ge i 1000) (ci Int#) (Maybe Int)
+               (0 (case (prim rem i 8) (di Int#) (Maybe Int)
+              (0 (g (prim add (prim add i 1) (prim rem i 2))))
+              (1 (g (prim add (prim add i 2) (prim rem i 3))))
+              (2 (g (prim add (prim add i 3) (prim rem i 4))))
+              (3 (g (prim add (prim add i 4) (prim rem i 5))))
+              (4 (g (prim add (prim add i 5) (prim rem i 6))))
+              (5 (g (prim add (prim add i 6) (prim rem i 7))))
+              (6 (g (prim add (prim add i 7) (prim rem i 8))))
+              (_ (g (prim add (prim add i 8) (prim rem i 9))))))
+               (_ (con Nothing (Int))))))
+         (def g (-> Int# (Maybe Int))
+           (lam ((j Int#))
+             (case (prim ge j 2000) (cj Int#) (Maybe Int)
+               (0 (case (prim rem j 8) (dj Int#) (Maybe Int)
+              (0 (h (prim add (prim add j 1) (prim rem j 2))))
+              (1 (h (prim add (prim add j 2) (prim rem j 3))))
+              (2 (h (prim add (prim add j 3) (prim rem j 4))))
+              (3 (h (prim add (prim add j 4) (prim rem j 5))))
+              (4 (h (prim add (prim add j 5) (prim rem j 6))))
+              (5 (h (prim add (prim add j 6) (prim rem j 7))))
+              (6 (h (prim add (prim add j 7) (prim rem j 8))))
+              (_ (h (prim add (prim add j 8) (prim rem j 9))))))
+               (_ (con Just (Int) (con I# () (prim add j 1)))))))
+         (def h (-> Int# (Maybe Int))
+           (lam ((n Int#))
+             (case (prim ge n 3000) (cn Int#) (Maybe Int)
+               (0 (case (prim rem n 8) (dn Int#) (Maybe Int)
+              (0 (f (prim add (prim add n 1) (prim rem n 2))))
+              (1 (f (prim add (prim add n 2) (prim rem n 3))))
+              (2 (f (prim add (prim add n 3) (prim rem n 4))))
+              (3 (f (prim add (prim add n 4) (prim rem n 5))))
+              (4 (f (prim add (prim add n 5) (prim rem n 6))))
+              (5 (f (prim add (prim add n 6) (prim rem n 7))))
+              (6 (f (prim add (prim add n 7) (prim rem n 8))))
+              (_ (f (prim add (prim add n 8) (prim rem n 9))))))
+               (_ (con Just (Int) (con I# () (prim add n 2)))))))
+         (def main Int#
+           (case (f (extern arg)) (r1 (Maybe Int)) Int#
+             ((Nothing) (case (g (extern arg)) (r2 (Maybe Int)) Int#
+               ((Nothing) (case (h (extern arg)) (r3 (Maybe Int)) Int#
+                 ((Nothing) 0)
+                 ((Just z) 3)))
+               ((Just y) 2)))
+             ((Just x) 1)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    for f in ["f", "g", "h"] {
+        let s = opt::size(&p.bind(f).unwrap().expr);
+        assert!(s > opt::INLINE_SIZE + 20, "{f}: {s}");
+    }
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let r = st.cpr_rounds;
+    assert!(r.free > 0 && r.monotone > 0 && !r.capped, "{st:?}\n{all}");
+    assert_eq!(st.product_results, 3, "{st:?}\n{all}");
+}
