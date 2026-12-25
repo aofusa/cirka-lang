@@ -718,20 +718,19 @@ fn wide_result_tail_calls_lower_on_every_target() {
         let ll = work.join("wide.ll");
         std::fs::write(&ll, &ir).unwrap();
         let obj = work.join(t.obj_name("wide"));
-        let out = match Command::new(&cfg.llc)
+        let out = Command::new(&cfg.llc)
             .arg(format!("-mtriple={}", t.llvm_triple))
             .arg("-filetype=obj")
             .arg("-o")
             .arg(&obj)
             .arg(&ll)
             .output()
-        {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("skipped: cannot run {}: {e}", cfg.llc);
-                return;
-            }
-        };
+            .unwrap_or_else(|e| {
+                panic!(
+                    "cannot run {} (CIRKA_LLC): {e}; this check is never skipped",
+                    cfg.llc
+                )
+            });
         assert!(
             out.status.success(),
             "{} -mtriple={} {} failed:\n{}",

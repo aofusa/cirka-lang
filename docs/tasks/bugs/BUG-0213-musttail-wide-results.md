@@ -81,4 +81,4 @@ clang-23: error: clang frontend command failed with exit code 70
 - `tests/mir/run/wide_result_cycles.mir`: 整数 4 個・浮動小数点 3 個・整数 9 個の結果の 2 つの関数の相互の末尾呼び出し (手書きの MIR なので最適化で混ざらない) を、1 MiB のスタックで 20 万回と 7 回。
   インタプリタ・VM・ネイティブ (デバッグとリリース) が手計算の出力を出す。
 - `tests/targets.rs`: `wide_result_tail_calls_lower_on_every_target` (上の MIR を対象ごとに生成し、`llc` (`CIRKA_LLC`) で IR の最適化を通さずに目的ファイルにする。
-  `musttail` と渡した `sret` を各対象の LLVM のバックエンドが受け付けることを確かめる。`llc` を実行できなければ飛ばす)。
+  `musttail` と渡した `sret` を各対象の LLVM のバックエンドが受け付けることを確かめる。`llc` を実行できなければ失敗にし、飛ばさない)。
