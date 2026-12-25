@@ -50,7 +50,12 @@ fn numbered(vars : List Var, i : Int, params : List String) -> List Var {
 }
 
 -- Runs a text of commands as a whole; the status the shell ends with.
-fn runWhole(erased fs : Cap FileSystem, zero : String, params : List String, text : String) -> IO Int do {
+fn runWhole(
+  erased fs : Cap FileSystem,
+  zero : String,
+  params : List String,
+  text : String
+) -> IO Int do {
   sh <- initialShell fs zero params;
   sh2 <- runText fs sh text;
   pure (exitCode sh2)

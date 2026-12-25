@@ -174,7 +174,8 @@ fn runCommand(
           pure (sh, Finished 1)
         };
         Ok (res, opened) => do {
-          (sh2, st) <- dispatchCommand fs sh assigns (expandWords sh words) res inFd outFd spill persist;
+          (sh2, st) <-
+            dispatchCommand fs sh assigns (expandWords sh words) res inFd outFd spill persist;
           closeAll opened;
           pure (sh2, st)
         };
@@ -243,7 +244,8 @@ fn builtinResult(
 -- pipe's read end `spill`.
 fn sendOut(out : Out, res : List Res, outFd : Int, spill : Int) -> IO () {
   match out {
-    MkOut _ text err => sendTo (destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 []) outFd spill text err;
+    MkOut _ text err =>
+      sendTo (destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 []) outFd spill text err;
   }
 }
 

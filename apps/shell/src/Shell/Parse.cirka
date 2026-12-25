@@ -98,8 +98,17 @@ fn endOfLine(s : String, i : Int) -> Int {
 fn isRedirectByte(b : Int) -> Bool { b == 60 || b == 62 }
 
 -- `n<` or `n>` where the byte at `i` is the digit `n`.
-fn lexDigitRedirect(s : String, i : Int, fd : Int, acc : List Token) -> Result ParseError (List Token) {
-  if (byteAt s (i + 1) == 60) { lexFrom s (i + 2) (TRead fd :: acc) } else { lexOut s (i + 2) fd acc }
+fn lexDigitRedirect(
+  s : String,
+  i : Int,
+  fd : Int,
+  acc : List Token
+) -> Result ParseError (List Token) {
+  if (byteAt s (i + 1) == 60) {
+    lexFrom s (i + 2) (TRead fd :: acc)
+  } else {
+    lexOut s (i + 2) fd acc
+  }
 }
 
 -- After `>` (at index `j - 1`): `>>`, `>&n` or a plain `>`.
@@ -141,7 +150,12 @@ fn addLit(s : String, a : Int, b : Int, quoted : Bool, acc : List Part) -> List 
 
 -- Reads an unquoted word from `i`; the text from `start` is not yet added
 -- to `acc`. The result is the index after the word and its pieces.
-fn wordFrom(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+fn wordFrom(
+  s : String,
+  i : Int,
+  start : Int,
+  acc : List Part
+) -> Result ParseError (Int, List Part) {
   let c = byteAt s i;
   if (c < 0 || endsWord c) {
     Ok (i, reverse (addLit s start i False acc))
@@ -162,7 +176,12 @@ fn wordFrom(s : String, i : Int, start : Int, acc : List Part) -> Result ParseEr
   }
 }
 
-fn singleQuoted(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+fn singleQuoted(
+  s : String,
+  i : Int,
+  start : Int,
+  acc : List Part
+) -> Result ParseError (Int, List Part) {
   let j = findByte s 39 (i + 1);
   if (j < 0) {
     Err (Incomplete "unterminated single quote")
@@ -173,7 +192,12 @@ fn singleQuoted(s : String, i : Int, start : Int, acc : List Part) -> Result Par
 
 -- A backslash outside quotes: it quotes the next character, and a line
 -- break after it is removed.
-fn backslash(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+fn backslash(
+  s : String,
+  i : Int,
+  start : Int,
+  acc : List Part
+) -> Result ParseError (Int, List Part) {
   let n = byteAt s (i + 1);
   if (n < 0) {
     wordFrom s (i + 1) start acc
@@ -186,7 +210,12 @@ fn backslash(s : String, i : Int, start : Int, acc : List Part) -> Result ParseE
 }
 
 -- Reads inside double quotes from `i`.
-fn doubleFrom(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+fn doubleFrom(
+  s : String,
+  i : Int,
+  start : Int,
+  acc : List Part
+) -> Result ParseError (Int, List Part) {
   let c = byteAt s i;
   if (c < 0) {
     Err (Incomplete "unterminated double quote")
@@ -209,7 +238,12 @@ fn doubleFrom(s : String, i : Int, start : Int, acc : List Part) -> Result Parse
 
 -- A backslash in double quotes quotes only `$`, `"`, `\` and the backtick;
 -- before a line break it is removed; else it stays.
-fn doubleBackslash(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+fn doubleBackslash(
+  s : String,
+  i : Int,
+  start : Int,
+  acc : List Part
+) -> Result ParseError (Int, List Part) {
   let n = byteAt s (i + 1);
   if (n == 36 || n == 34 || n == 92 || n == 96) {
     doubleFrom s (i + 2) (i + 2) (Lit (sub s (i + 1) (i + 2)) True :: addLit s start i True acc)
@@ -255,8 +289,10 @@ fn bracedParam(s : String, i : Int) -> Result ParseError (Maybe (String, Int)) {
 
 fn validParam(name : String) -> Bool {
   validName name
-    || name == "?"
-    || name == "#"
+    || name
+    == "?"
+    || name
+    == "#"
     || (strLength name == 1 && isDigit (primStrIndex name 0))
 }
 
@@ -291,7 +327,11 @@ fn parseLinks(ts : List Token, acc : List Link) -> Result ParseError (List Link,
   }
 }
 
-fn parseLink(isAnd : Bool, ts : List Token, acc : List Link) -> Result ParseError (List Link, List Token) {
+fn parseLink(
+  isAnd : Bool,
+  ts : List Token,
+  acc : List Link
+) -> Result ParseError (List Link, List Token) {
   match ts {
     [] => Err (Incomplete "a command is expected after `&&` or `||`");
     _ => match parsePipeline ts {

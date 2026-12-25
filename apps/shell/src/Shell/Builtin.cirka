@@ -111,7 +111,8 @@ fn exitBuiltin(sh : Sh, args : List String) -> (Sh, Out) {
     [] => (withQuit sh (statusOf sh), MkOut (statusOf sh) "" "");
     a :: _ => match parseNumber a {
       Just n => (withQuit sh (wrap256 n), MkOut (wrap256 n) "" "");
-      Nothing => (withQuit sh 2, MkOut 2 "" ("cirka-sh: exit: " ++ a ++ ": a number is expected\n"));
+      Nothing =>
+        (withQuit sh 2, MkOut 2 "" ("cirka-sh: exit: " ++ a ++ ": a number is expected\n"));
     };
   }
 }

@@ -302,18 +302,30 @@ fn lineKind(r : Result String Line) -> Int {
 
 test "lines are read" {
   assert
-    (lineKind (parseText "") == 0
-      && lineKind (parseText "1 + 2 * 3") == 1
-      && lineKind (parseText "x = 2 ^ 3 ^ 2") == 2
-      && lineKind (parseText "max(1, 2) % 3") == 1)
+    (lineKind (parseText "")
+      == 0
+      && lineKind (parseText "1 + 2 * 3")
+      == 1
+      && lineKind (parseText "x = 2 ^ 3 ^ 2")
+      == 2
+      && lineKind (parseText "max(1, 2) % 3")
+      == 1)
     "kinds"
 }
 
 test "errors are reported" {
   assert
-    (lineKind (parseText "1 +") == 0 - 1
-      && lineKind (parseText "(1") == 0 - 1
-      && lineKind (parseText "1 2") == 0 - 1
-      && lineKind (parseText "1 $ 2") == 0 - 1)
+    (lineKind (parseText "1 +")
+      == 0
+      - 1
+      && lineKind (parseText "(1")
+      == 0
+      - 1
+      && lineKind (parseText "1 2")
+      == 0
+      - 1
+      && lineKind (parseText "1 $ 2")
+      == 0
+      - 1)
     "errors"
 }

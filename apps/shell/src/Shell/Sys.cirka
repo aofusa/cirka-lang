@@ -165,13 +165,14 @@ fn spawnProcess(
   fa <- (mallocBytes 256 : IO (Ptr CChar));
   _i <- posix_spawn_file_actions_init fa;
   addActions fa acts;
-  pid <- withCString
-    path
-    (\(pp : Ptr CChar) =>
-      withCString
-        (nulJoin argv)
-        (\(ab : Ptr CChar) =>
-          withCString (nulJoin envv) (\(eb : Ptr CChar) => launch fa pp ab argv eb envv)));
+  pid <-
+    withCString
+      path
+      (\(pp : Ptr CChar) =>
+        withCString
+          (nulJoin argv)
+          (\(ab : Ptr CChar) =>
+            withCString (nulJoin envv) (\(eb : Ptr CChar) => launch fa pp ab argv eb envv)));
   _d <- posix_spawn_file_actions_destroy fa;
   freeBytes fa;
   pure pid

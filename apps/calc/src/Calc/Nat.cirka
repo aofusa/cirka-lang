@@ -136,7 +136,7 @@ fn mulCarry(a : List Int, k : Int, carry : Int) -> List Int {
 fn natMul(a : List Int, b : List Int) -> List Int {
   match b {
     [] => [];
-    y :: ys => natAdd (natMulSmall a y) (shiftLimb (natMul a ys))
+    y :: ys => natAdd (natMulSmall a y) (shiftLimb (natMul a ys));
   }
 }
 
@@ -174,12 +174,7 @@ fn natDivMod(a : List Int, b : List Int) -> (List Int, List Int) {
   if (isNil b) { ([], []) } else { divLoop (reverse a) b [] [] }
 }
 
-fn divLoop(
-  digits : List Int,
-  b : List Int,
-  r : List Int,
-  acc : List Int
-) -> (List Int, List Int) {
+fn divLoop(digits : List Int, b : List Int, r : List Int, acc : List Int) -> (List Int, List Int) {
   match digits {
     [] => (natTrim acc, r);
     x :: xs => {
@@ -303,16 +298,24 @@ fn floatFrom(digits : List Int, acc : Float) -> Float {
 
 test "limbs are added, subtracted and multiplied" {
   assert
-    (natToString (natMul (natOfDigits "123456789012345678901") (natOfDigits "987654321098765432109"))
+    (natToString
+      (natMul (natOfDigits "123456789012345678901") (natOfDigits "987654321098765432109"))
       == "121932631137021795225845145533336229232209")
     "product"
 }
 
 test "division gives quotient and remainder" {
   assert
-    (natToString (natQuot (natOfDigits "121932631137021795225845145533336229232210") (natOfDigits "987654321098765432109"))
+    (natToString
+      (natQuot
+        (natOfDigits "121932631137021795225845145533336229232210")
+        (natOfDigits "987654321098765432109"))
       == "123456789012345678901"
-      && natToString (natRem (natOfDigits "121932631137021795225845145533336229232210") (natOfDigits "987654321098765432109")) == "1")
+      && natToString
+        (natRem
+          (natOfDigits "121932631137021795225845145533336229232210")
+          (natOfDigits "987654321098765432109"))
+      == "1")
     "quotient"
 }
 

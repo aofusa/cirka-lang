@@ -121,7 +121,11 @@ fn unsetVar(vars : List Var, name : String) -> List Var {
 fn envStrings(vars : List Var) -> List String {
   match vars {
     [] => [];
-    MkVar n v e :: rest => if (e == 1) { (n ++ "=" ++ v) :: envStrings rest } else { envStrings rest };
+    MkVar n v e :: rest => if (e == 1) {
+      (n ++ "=" ++ v) :: envStrings rest
+    } else {
+      envStrings rest
+    };
   }
 }
 
