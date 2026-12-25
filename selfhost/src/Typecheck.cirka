@@ -172,7 +172,7 @@ private fn quoted(s : String) -> String { "`" ++ s ++ "`" }
 
 -- The program checked: the types and constructors of every module are
 -- declared first, then the signatures, then the bodies, module by module
--- in the order of their dependencies.
+-- in the order of their dependencies, and last the type of `main`.
 fn checkProgram(rs : List Resolved) -> Result Problem Checked {
   let tb0 = declareTypes rs (MkTables Leaf Leaf Leaf);
   andThen
@@ -180,7 +180,96 @@ fn checkProgram(rs : List Resolved) -> Result Problem Checked {
     (\tb =>
       andThen2
         (checkModules tb rs Leaf Nil)
-        (\cmps, mods => Ok (MkChecked rs (consOf tb) cmps (erasedTable tb) mods)))
+        (\cmps, mods =>
+          andThen
+            (checkMain tb (lastOf rs))
+            (\_ => Ok (MkChecked rs (consOf tb) cmps (erasedTable tb) mods))))
+}
+
+private fn lastOf[implicit a : Type](xs : List a) -> Maybe a {
+  match xs {
+    Nil => Nothing;
+    x :: rest => match rest {
+      Nil => Just x;
+      _ => lastOf rest;
+    };
+  }
+}
+
+-- `main`, if the program's module (the last one) defines it, has the type
+-- `Cap k1 -> ... -> Cap kn -> IO ()` (as in Stage 0, E1200).
+private fn checkMain(tb : Tables, root : Maybe Resolved) -> Result Problem () {
+  match root {
+    Nothing => Ok ();
+    Just (MkResolved name path _ m) => match mainLoc (declsOf m) {
+      Nothing => Ok ();
+      Just loc => match M.lookup (name ++ ".main") (globalsOf tb) {
+        Nothing => Ok ();
+        Just (MkGlobal vs t _) => if (isMainType vs t) {
+          Ok ()
+        } else {
+          located path (errAt loc (badMain vs t))
+        };
+      };
+    };
+  }
+}
+
+private fn badMain(vs : List String, t : Ty) -> String {
+  "`main` must have type `IO ()`, after the capabilities it receives\n  note: its type is "
+    ++ quoted (showScheme vs t)
+}
+
+-- The position of the function `main` among the declarations.
+private fn mainLoc(ds : List Decl) -> Maybe Loc {
+  match ds {
+    Nil => Nothing;
+    DFn loc _ name _ _ _ _ :: rest => if (name == "main") { Just loc } else { mainLoc rest };
+    _ :: rest => mainLoc rest;
+  }
+}
+
+private fn isMainType(vs : List String, t : Ty) -> Bool {
+  match vs {
+    Nil => isIOUnit (afterCaps t);
+    _ => False;
+  }
+}
+
+-- The type after the leading parameters of type `Cap k`.
+private fn afterCaps(t : Ty) -> Ty {
+  match t {
+    TFun a b => match a {
+      TCon c _ => if (c == "Prelude.Cap") { afterCaps b } else { t };
+      _ => t;
+    };
+    _ => t;
+  }
+}
+
+private fn isIOUnit(t : Ty) -> Bool {
+  match t {
+    TCon c args => match args {
+      [TCon u Nil] => c == "Prelude.IO" && u == "Prelude.Unit";
+      _ => False;
+    };
+    _ => False;
+  }
+}
+
+-- For the commands that build a program (FEAT-0316, FEAT-0317): the
+-- program's module must define `main` (as in Stage 0, E1107; `check`
+-- accepts a module without one).
+fn requireMain(c : Checked) -> Result Problem () {
+  match c {
+    MkChecked rs _ _ _ _ => match lastOf rs {
+      Nothing => Ok ();
+      Just (MkResolved name path _ m) => match mainLoc (declsOf m) {
+        Just _ => Ok ();
+        Nothing => located path (errAt (MkLoc 1 1) ("module " ++ quoted name ++ " has no `main`"));
+      };
+    };
+  }
 }
 
 private fn declsOf(m : Module) -> List Decl {
@@ -305,7 +394,8 @@ private fn paramErased(p : Param) -> Bool {
   }
 }
 
--- The type of a function: its parameters' types, then its result's.
+-- The type of a function: its parameters' types, then its result's. A
+-- parameter hides a type variable of its name from the types after it.
 private fn signature(
   tb : Tables,
   tvs : List String,
@@ -313,13 +403,33 @@ private fn signature(
   res : Expr
 ) -> Result Diag Ty {
   andThen
-    (mapR (paramType tb tvs) ps)
-    (\pts => andThen (toType tb tvs res) (\rt => Ok (funOf pts rt)))
+    (paramTypes tb tvs ps Nil)
+    (\pts => andThen (toType tb (hideParams ps tvs) res) (\rt => Ok (funOf pts rt)))
 }
 
-private fn paramType(tb : Tables, tvs : List String, p : Param) -> Result Diag Ty {
+private fn paramTypes(
+  tb : Tables,
+  tvs : List String,
+  ps : List Param,
+  acc : List Ty
+) -> Result Diag (List Ty) {
+  match ps {
+    Nil => Ok (reverse acc);
+    MkParam _ _ x t :: rest =>
+      andThen (toType tb tvs t) (\ty => paramTypes tb (hide x tvs) rest (ty :: acc));
+  }
+}
+
+-- The type variables `vs` without `x`: a local of that name hides it.
+private fn hide(x : String, vs : List String) -> List String { filter (\v => v /= x) vs }
+
+private fn hideParams(ps : List Param, vs : List String) -> List String {
+  foldl (\acc, p => hide (paramName p) acc) vs ps
+}
+
+private fn paramName(p : Param) -> String {
   match p {
-    MkParam _ _ _ t => toType tb tvs t;
+    MkParam _ _ x _ => x;
   }
 }
 
@@ -513,7 +623,7 @@ private fn bindLocal(x : String, t : Ty, env : Env) -> Env {
     MkEnv tb tvs locals er => if (x == "_") {
       env
     } else {
-      MkEnv tb tvs (M.insert x (MkLocal t False) locals) er
+      MkEnv tb (hide x tvs) (M.insert x (MkLocal t False) locals) er
     };
   }
 }
@@ -522,7 +632,11 @@ private fn bindLocal(x : String, t : Ty, env : Env) -> Env {
 private fn withLocals(binds : Map Local, env : Env) -> Env {
   match env {
     MkEnv tb tvs locals er =>
-      MkEnv tb tvs (M.fold (\k, v, acc => M.insert k v acc) locals binds) er;
+      MkEnv
+        tb
+        (M.fold (\k, _, vs => hide k vs) tvs binds)
+        (M.fold (\k, v, acc => M.insert k v acc) locals binds)
+        er;
   }
 }
 
@@ -663,10 +777,10 @@ private fn checkFn(
             (signature tb tvs ps res)
             (\t =>
               andThen
-                (toType tb tvs res)
+                (toType tb (hideParams ps tvs) res)
                 (\rt =>
                   andThen
-                    (check (MkEnv tb tvs locals False) startSt body rt)
+                    (check (MkEnv tb (hideParams ps tvs) locals False) startSt body rt)
                     (\st => finishFn mname (MkDefTypes name tvs t Nil) cmps st))));
   }
 }
@@ -683,7 +797,7 @@ private fn paramLocals(
       andThen
         (toType tb tvs t)
         (\ty =>
-          paramLocals tb tvs rest (if (x == "_") {
+          paramLocals tb (hide x tvs) rest (if (x == "_") {
             locals
           } else {
             M.insert x (MkLocal ty er) locals

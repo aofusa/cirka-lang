@@ -134,10 +134,18 @@ private fn unifyWalked(s : Subst, a : Ty, b : Ty) -> Result UnifyError Subst {
   }
 }
 
--- `?n := t`, unless `t` contains `?n`.
+-- `?n := t`, unless `t` contains `?n`. Of two unsolved metavariables the
+-- newer is bound to the older, so the roots stay the old ones and the
+-- chains that `walk` follows stay short.
 private fn bindMeta(s : Subst, n : Int, t : Ty) -> Result UnifyError Subst {
   match t {
-    TMeta m => if (m == n) { Ok s } else { Ok (solve s n t) };
+    TMeta m => if (m == n) {
+      Ok s
+    } else if (m > n) {
+      Ok (solve s m (TMeta n))
+    } else {
+      Ok (solve s n t)
+    };
     _ => if (occurs s n t) { Err (Infinite n t) } else { Ok (solve s n t) };
   }
 }
@@ -309,6 +317,20 @@ tests {
     assert (failsWith (unify twoMetas (TMeta 0) (tList (TMeta 0))) == "infinite") "occurs"
   }
 
+  -- The root that the metavariable `n` leads to, or -1.
+  fn rootOf(s : Subst, n : Int) -> Int {
+    match walk s (TMeta n) {
+      TMeta k => k;
+      _ => 0 - 1;
+    }
+  }
+
+  test "the newer metavariable is bound to the older" {
+    let s1 = solved (unify (MkSubst 3 Leaf) (TMeta 0) (TMeta 2));
+    let s2 = solved (unify s1 (TMeta 1) (TMeta 2));
+    assert (rootOf s2 2 == 0 && rootOf s2 1 == 0 && rootOf s2 0 == 0) "roots"
+  }
+
   test "a metavariable unifies with itself" {
     assert (failsWith (unify twoMetas (TMeta 1) (TMeta 1)) == "ok") "itself"
   }
@@ -329,10 +351,14 @@ tests {
   }
 
   test "arrows and arguments get parentheses where they need them" do {
-    assert (showType (TFun (TFun tInt tInt) (tList (tList tChar))) == "(Int -> Int) -> List (List Char)") "nested";
+    assert
+      (showType (TFun (TFun tInt tInt) (tList (tList tChar))) == "(Int -> Int) -> List (List Char)")
+      "nested";
     assert (showType (tIO tUnit) == "IO ()") "unit";
     assert (showType (TCon "Data.String.Str" Nil) == "Str") "short name";
-    assert (showType (TCon "(,,)" [tInt, TFun tInt tInt, tString]) == "(Int, Int -> Int, String)") "triple"
+    assert
+      (showType (TCon "(,,)" [tInt, TFun tInt tInt, tString]) == "(Int, Int -> Int, String)")
+      "triple"
   }
 
   test "a scheme shows its variables" {

@@ -2,14 +2,14 @@
 -- command line.
 --
 -- Exit codes (17-selfhost.md §8.2): 0 success, 1 errors in the input, 2 a
--- wrong command line or a stage that is not built yet.
+-- wrong command line or a stage that is not built yet, 3 an internal error.
 module Main;
 
 import Data.String as S;
 import Std.Env (args);
 import Std.Fs (readFile, writeFile);
 import Std.IO (IOError, ePutStr, message);
-import Diag (Diag, render);
+import Diag (Diag, isInternal, render);
 import Ast (showModule);
 import Lexer (Token, lex, showTokens);
 import Parser (parseModule, parseResult);
@@ -403,13 +403,13 @@ private fn cannotWrite(path : String, e : IOError) -> IO Int do {
 -- ---- reports ----
 
 -- Writes the errors to standard error; the exit code is 1 if there are
--- any.
+-- any, 3 if one is an internal error.
 private fn reportAll(path : String, errs : List Diag) -> IO Int {
   match errs {
     Nil => pure 0;
     _ => do {
       ePutStr (S.unlines (map (render path) errs));
-      pure 1
+      pure (if (isNil (filter isInternal errs)) { 1 } else { 3 })
     };
   }
 }
