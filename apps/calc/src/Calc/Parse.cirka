@@ -287,7 +287,7 @@ fn parseArgs(name : String, acc : List Expr, ts : List Tok) -> Result String (Ex
 fn parseText(text : String) -> Result String Line {
   match lexAll text 0 [] {
     Err m => Err m;
-    Ok ts => parseLine ts;
+    Ok ts => if (length ts > 5000) { Err "the expression is too long" } else { parseLine ts };
   }
 }
 

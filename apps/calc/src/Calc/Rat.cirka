@@ -7,6 +7,7 @@ module Calc.Rat;
 
 import Calc.Nat;
 import Data.String as S;
+import Std.Math as M;
 
 data Rat deriving (Eq, Show) { MkRat Bool (List Int) (List Int); }
 
@@ -144,30 +145,23 @@ fn ratMod(x : Rat, y : Rat) -> Maybe Rat {
   }
 }
 
--- The number of limbs of the numerator and the denominator.
-fn ratSize(x : Rat) -> Int {
+-- `x` to the power `n` (`n >= 0`), or `Nothing` if the result would have
+-- more than 600 limbs. The power of a fraction in lowest terms is in lowest
+-- terms, so it is built from the powers of the numerator and the
+-- denominator, after the size is known.
+fn ratPowInt(x : Rat, n : Int) -> Maybe Rat {
   match x {
-    MkRat _ a b => length a + length b;
+    MkRat neg a b => if (powLimbs a n > 600 || powLimbs b n > 600) {
+      Nothing
+    } else {
+      Just (MkRat (neg && n % 2 == 1) (natPow a n) (natPow b n))
+    };
   }
 }
 
-fn capped(x : Rat) -> Maybe Rat { if (ratSize x > 600) { Nothing } else { Just x } }
-
--- `x` to the power `n` (`n >= 0`), or `Nothing` if the result is huge.
-fn ratPowInt(x : Rat, n : Int) -> Maybe Rat {
-  if (n <= 0) {
-    Just (ratOfInt 1)
-  } else if (n % 2 == 0) {
-    match ratPowInt x (n / 2) {
-      Nothing => Nothing;
-      Just h => capped (ratMul h h);
-    }
-  } else {
-    match ratPowInt x (n - 1) {
-      Nothing => Nothing;
-      Just h => capped (ratMul x h);
-    }
-  }
+-- The number of limbs of `a ^ n` or more (about `n log10 a / 9`, plus 2).
+fn powLimbs(a : List Int, n : Int) -> Int {
+  if (natIsZero a) { 1 } else { truncate (toFloat n *. natLog10 a /. 9.0) + 2 }
 }
 
 -- The value of a whole number below 10^18 in `Int`, if it is one.
@@ -184,12 +178,53 @@ fn ratToInt(x : Rat) -> Maybe Int {
   }
 }
 
+-- The top three limbs of a number as a Float, and the number of limbs
+-- below them: the number is about that Float times 10^(9 * that).
+fn topFloat(a : List Int) -> (Float, Int) {
+  let n = length a;
+  if (n <= 3) { (natToFloat a, 0) } else { (natToFloat (dropLimbs a (n - 3)), n - 3) }
+}
+
+-- The number as a Float, also when the numerator and the denominator are
+-- both too large for one (their top limbs are divided, then scaled).
 fn ratToFloat(x : Rat) -> Float {
   match x {
     MkRat n a b => {
-      let f = natToFloat a /. natToFloat b;
+      let f = scaleLimbs (topFloat a) (topFloat b);
       if (n) { negateF f } else { f }
     };
+  }
+}
+
+fn scaleLimbs(fa : (Float, Int), fb : (Float, Int)) -> Float {
+  match fa {
+    (x, ea) => match fb {
+      (y, eb) => {
+        let d = ea - eb;
+        x /. y *. M.pow 1000000000.0 (toFloat (d / 2)) *. M.pow 1000000000.0 (toFloat (d - d / 2))
+      };
+    };
+  }
+}
+
+-- The base 10 logarithm of a positive number.
+fn natLog10(a : List Int) -> Float {
+  match topFloat a {
+    (x, e) => M.log10 x +. toFloat e *. 9.0;
+  }
+}
+
+-- The natural logarithm of a positive number, also for a huge one.
+fn natLog(a : List Int) -> Float {
+  match topFloat a {
+    (x, e) => M.log x +. toFloat e *. M.log 1000000000.0;
+  }
+}
+
+-- The natural logarithm of a positive rational number.
+fn ratLog(x : Rat) -> Float {
+  match x {
+    MkRat _ a b => natLog a -. natLog b;
   }
 }
 

@@ -279,6 +279,18 @@ fn limbsOf(s : String, end : Int) -> List Int {
   }
 }
 
+-- The number without its `k` lowest limbs (divided by 10^(9k), rounded down).
+fn dropLimbs(a : List Int, k : Int) -> List Int {
+  if (k <= 0) {
+    a
+  } else {
+    match a {
+      [] => [];
+      _ :: rest => dropLimbs rest (k - 1);
+    }
+  }
+}
+
 -- The number as a Float (infinity if it is too large).
 fn natToFloat(a : List Int) -> Float { floatFrom (reverse a) 0.0 }
 

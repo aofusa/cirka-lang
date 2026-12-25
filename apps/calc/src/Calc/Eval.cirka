@@ -39,8 +39,54 @@ fn finite(x : Float) -> Result String Val {
 fn showVal(v : Val) -> String {
   match v {
     Exact r => ratText r;
-    Approx x => showFloat x;
+    Approx x => showApprox x;
   }
+}
+
+-- A Float as text: the shortest digits that read back (`showFloat`) for a
+-- number from 1e-10 to 1e21 and for 0; else 15 significant digits in the
+-- exponent form (`7.22597376812575e86`). `showFloat` cuts a number whose
+-- written form is longer than 64 bytes (BUG-0220), so it is not used for
+-- those.
+fn showApprox(x : Float) -> String {
+  let ax = if (x < 0.0) { negateF x } else { x };
+  if (ax == 0.0 || (ax >= 1.0e-10 && ax < 1.0e21)) { showFloat x } else { exponentText x ax }
+}
+
+-- `ax` divided by 10^e (in two steps when 10^e is not a Float).
+fn scaleDown(ax : Float, e : Int) -> Float {
+  if (e < 0 - 300) {
+    (ax *. 1.0e300) /. M.pow 10.0 (toFloat (e + 300))
+  } else {
+    ax /. M.pow 10.0 (toFloat e)
+  }
+}
+
+-- `x` (with the absolute value `ax`, not 0) as `d.ddd...e<exponent>`.
+fn exponentText(x : Float, ax : Float) -> String {
+  let e0 = truncate (M.floor (M.log10 ax));
+  let m0 = scaleDown ax e0;
+  let up = m0 >= 10.0;
+  let down = m0 < 1.0;
+  let e1 = if (up) { e0 + 1 } else if (down) { e0 - 1 } else { e0 };
+  let m1 = if (up) { m0 /. 10.0 } else if (down) { m0 *. 10.0 } else { m0 };
+  let d = truncate (M.round (m1 *. 100000000000000.0));
+  let carry = d >= 1000000000000000;
+  let digits = if (carry) { 100000000000000 } else { d };
+  let e2 = if (carry) { e1 + 1 } else { e1 };
+  (if (x < 0.0) { "-" } else { "" }) ++ mantissaText digits ++ "e" ++ showInt e2
+}
+
+-- The 15 digits of a mantissa as `d.ddd` without the zeros at the end.
+fn mantissaText(d : Int) -> String {
+  let s = showInt d;
+  let frac = stripZeros (cut s 1 (strLength s));
+  if (strLength frac == 0) { cut s 0 1 } else { cut s 0 1 ++ "." ++ frac }
+}
+
+fn stripZeros(s : String) -> String {
+  let n = strLength s;
+  if (n > 0 && byteAt s (n - 1) == 48) { stripZeros (cut s 0 (n - 1)) } else { s }
 }
 
 fn negVal(v : Val) -> Val {
@@ -210,16 +256,14 @@ fn arity(f : String) -> Int {
 }
 
 fn isOneArgument(f : String) -> Bool {
-  f == "sqrt"
-    || f == "sin"
-    || f == "cos"
-    || f == "tan"
-    || f == "log"
-    || f == "exp"
-    || f == "abs"
-    || f == "floor"
-    || f == "ceil"
-    || f == "round"
+  memberStr f ["sqrt", "sin", "cos", "tan", "log", "exp", "abs", "floor", "ceil", "round"]
+}
+
+fn memberStr(x : String, xs : List String) -> Bool {
+  match xs {
+    [] => False;
+    y :: rest => if (x == y) { True } else { memberStr x rest };
+  }
 }
 
 fn callFunction(f : String, vs : List Val) -> Result String Val {
@@ -255,7 +299,7 @@ fn callOne(f : String, a : Val) -> Result String Val {
   } else if (f == "sqrt") {
     squareRoot a
   } else if (f == "log") {
-    logarithm (valFloat a)
+    logarithm a
   } else if (f == "sin") {
     finite (M.sin (valFloat a))
   } else if (f == "cos") {
@@ -293,8 +337,11 @@ fn rounded(f : String, v : Val) -> Result String Val {
   }
 }
 
-fn logarithm(x : Float) -> Result String Val {
-  if (x > 0.0) { finite (M.log x) } else { Err "log needs a positive number" }
+fn logarithm(v : Val) -> Result String Val {
+  match v {
+    Exact r => if (ratIsNeg r || ratIsZero r) { Err "log needs a positive number" } else { finite (ratLog r) };
+    Approx x => if (x > 0.0) { finite (M.log x) } else { Err "log needs a positive number" };
+  }
 }
 
 fn squareRoot(v : Val) -> Result String Val {
@@ -462,6 +509,22 @@ test "functions" {
       && answer "round(2.5)" == "3"
       && answer "abs(-1/2)" == "0.5")
     "functions"
+}
+
+test "large and small floats are written in the exponent form" {
+  assert
+    (answer "exp(200)" == "7.22597376812575e86"
+      && answer "exp(-200)" == "1.38389652673674e-87"
+      && answer "sqrt(10 ^ 50)" == "1e25"
+      && answer "-sqrt(10 ^ 50)" == "-1e25")
+    "exponent form"
+}
+
+test "huge numbers convert to floats" {
+  assert
+    (answer "round(1000 * sin((2 ^ 1100 + 1) / 2 ^ 1099))" == "909"
+      && answer "round(log(10 ^ 400))" == "921")
+    "huge"
 }
 
 test "errors" {
