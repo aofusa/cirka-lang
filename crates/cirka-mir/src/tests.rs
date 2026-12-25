@@ -4212,3 +4212,291 @@ fn long_list_literal_lowers() {
     // A thunk for every tail but the last (`Nil` is a value).
     assert_eq!(funcs, N + 1);
 }
+
+// ---- BUG-0193: Core to MIR on deep `case` chains ----
+
+/// Parses the Core program `src` and lowers it on a large stack (the
+/// parser and the lowering recurse with the depth): the MIR and the work
+/// counted.
+fn lower_deep(src: String) -> (Module, u64) {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let p = cirka_core::parse_program(FileId(0), &src).unwrap();
+            let (m, work) = lower::lower_program_counted(&p);
+            (m.unwrap_or_else(|e| panic!("{}", e[0].message)), work)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Asserts that twice the depth took at most 2.2 times the work.
+fn assert_linear_work(what: &str, n: usize, small: u64, large: u64) {
+    eprintln!(
+        "Core to MIR of {what}: work {small} at depth {n}, {large} at depth {}",
+        2 * n
+    );
+    assert!(
+        large * 10 <= small * 22,
+        "{what}: work {small} at depth {n}, {large} at depth {}",
+        2 * n
+    );
+}
+
+/// `f n`: a chain of `depth` nested `case`s in a value position (the
+/// right-hand side of a `let!`), the `else if` chain of an `if`. Level `k`
+/// tests `n` against `k` and has the next level in its default
+/// alternative; each level has a join block.
+fn value_case_chain(depth: usize) -> String {
+    let mut body = String::new();
+    for k in 1..=depth {
+        body.push_str(&format!("(case n (c Int#) Int# ({k} {k}) (_ "));
+    }
+    body.push('0');
+    for _ in 0..depth {
+        body.push_str("))");
+    }
+    format!(
+        "(def f (-> Int# Int#) (lam ((n Int#)) (let! (r Int# {body}) r)))
+         (def main Int# (f 0))"
+    )
+}
+
+/// `f n`: a chain of `depth` nested `case`s that take apart an unboxed
+/// tuple built by branches (`join_case`, FEAT-1009); the fields of every
+/// level stay in scope for the next.
+fn tuple_case_chain(depth: usize) -> String {
+    let mut body = String::new();
+    for _ in 0..depth {
+        body.push_str(
+            "(case (case n (c Int#) (UTup2 Int# Int#)
+                     (0 (con UTup2 (Int# Int#) 1 2))
+                     (_ (con UTup2 (Int# Int#) 3 4)))
+                   (u (UTup2 Int# Int#)) Int#
+               ((UTup2 a b) ",
+        );
+    }
+    body.push_str("(prim add a b)");
+    for _ in 0..depth {
+        body.push_str("))");
+    }
+    format!(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (def f (-> Int# Int#) (lam ((n Int#)) {body}))
+         (def main Int# (f 0))"
+    )
+}
+
+/// `f w`: a chain of `depth` strict bindings of `catch`es, each one's
+/// result in scope for the next.
+fn catch_chain(depth: usize) -> String {
+    let mut body = String::new();
+    for _ in 0..depth {
+        body.push_str("(let! (r Int (prim catch (Int) act h w)) ");
+    }
+    body.push('r');
+    for _ in 0..depth {
+        body.push(')');
+    }
+    format!(
+        "(data Int () (I# Int#))
+         (def act (-> Unit# Int) (lam ((w1 Unit#)) (con I# () 1)))
+         (def h (-> Any Unit# Int) (lam ((e Any) (w2 Unit#)) (con I# () 2)))
+         (def f (-> Unit# Int) (lam ((w Unit#)) {body}))
+         (def main Int# (case (f unit) (s Int) Int# ((I# v) v)))"
+    )
+}
+
+/// Lowering a chain of nested `case`s takes work in proportion to its
+/// depth (BUG-0193). Every alternative of a `case` with a switch, the
+/// branches of a `join_case` and the handler of a `catch` lowered in a
+/// copy of the environment, which holds the binders of every level
+/// around: twice the depth took about four times the work. The value
+/// chain also asks at every level whether its join block is reached
+/// (`Function::predecessors` walked every block; not counted then).
+#[test]
+fn case_chains_lower_in_linear_work() {
+    const N: usize = 1000;
+    let chains: [(&str, fn(usize) -> String); 3] = [
+        ("a value `case` chain", value_case_chain),
+        ("a `join_case` chain", tuple_case_chain),
+        ("a `catch` chain", catch_chain),
+    ];
+    for (what, chain) in chains {
+        let (_, small) = lower_deep(chain(N));
+        let (_, large) = lower_deep(chain(2 * N));
+        assert_linear_work(what, N, small, large);
+    }
+}
+
+/// The MIR of a value `case` chain: per level two alternatives and a
+/// join block with one parameter, reached from the alternative that
+/// returns and from the join block of the next level (or the last
+/// default alternative).
+#[test]
+fn value_case_chain_has_a_join_per_level() {
+    const D: usize = 40;
+    let (m, _) = lower_deep(value_case_chain(D));
+    let f = m.func("f").unwrap();
+    assert_eq!(f.blocks.len(), 3 * D + 1, "{}", print_module(&m));
+    let preds = f.predecessors();
+    let joins: Vec<usize> = (0..f.blocks.len())
+        .filter(|&i| f.blocks[i].label.starts_with("join"))
+        .collect();
+    assert_eq!(joins.len(), D);
+    for i in joins {
+        assert_eq!(f.blocks[i].params.len(), 1, "{}", f.blocks[i].label);
+        assert_eq!(preds[i].len(), 2, "{}", f.blocks[i].label);
+    }
+}
+
+/// A variable that an alternative forces is evaluated for the rest of
+/// that alternative and unevaluated again after the join (BUG-0193: the
+/// rewrite of `whnf` is undone with the alternative's scope). `x` is a
+/// thunk: forced once in the first alternative (its second `case` sees
+/// the value) and once more after the join. A rewrite that leaked would
+/// leave one `force`; one lost inside the alternative would make three.
+#[test]
+fn forced_variables_stay_in_their_alternative() {
+    let src = "(data Int () (I# Int#))
+         (def g (-> Int# Int) (lam ((m Int#)) (con I# () m)))
+         (def f (-> Int# Int#)
+           (lam ((n Int#))
+             (let ((x Int (g n)))
+               (let! (r Int# (case n (c Int#) Int#
+                               (0 (case x (y Int) Int#
+                                    ((I# v) (case x (z Int) Int# ((I# w) (prim add v w))))))
+                               (_ 1)))
+                 (case x (y2 Int) Int# ((I# u) (prim add r u)))))))
+         (def main Int# (f 0))";
+    let (m, _) = lower_deep(src.to_string());
+    let f = m.func("f").unwrap();
+    let forced: Vec<&str> = f
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.instrs
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i,
+                        Instr::Let {
+                            rhs: Rhs::Force(_),
+                            ..
+                        }
+                    )
+                })
+                .map(move |_| b.label.as_str())
+        })
+        .collect();
+    assert_eq!(forced.len(), 2, "{}", print_module(&m));
+    // In the first alternative, and in the join block after the `case`.
+    assert!(forced.iter().any(|l| l.starts_with("alt")), "{forced:?}");
+    assert!(forced.iter().any(|l| l.starts_with("join")), "{forced:?}");
+}
+
+/// The Core of a list literal of `n` functions `\x -> x`, strict or lazy
+/// as [`list_literal`]: every element is a closure built where it is
+/// bound.
+fn fun_list_literal(n: usize, strict: bool) -> String {
+    let (open, close) = if strict {
+        (
+            "(let! (h (-> Int Int) (lam ((x Int)) x)) (let! (t (List (-> Int Int)) ",
+            ") (con Cons ((-> Int Int)) h t)))",
+        )
+    } else {
+        (
+            "(let ((h (-> Int Int) (lam ((x Int)) x))) (let ((t (List (-> Int Int)) ",
+            ")) (con Cons ((-> Int Int)) h t)))",
+        )
+    };
+    let mut body = open.repeat(n);
+    body.push_str("(con Nil ((-> Int Int)))");
+    body.push_str(&close.repeat(n));
+    format!(
+        "(data Int () (I# Int#))
+         (data List (a) (Nil) (Cons a (List a)))
+         (def xs (List (-> Int Int)) {body})
+         (def main Int# 0)"
+    )
+}
+
+/// Lowering a list literal of functions takes work in proportion to its
+/// length (BUG-0193). Every closure is lifted out with `lifted_env`, which
+/// walked every variable in scope to copy the known functions; in the
+/// strict literal the heads of every level around are in scope: twice
+/// the elements took about four times the work. (In the lazy literal
+/// every tail is a thunk with a small environment of its own: linear
+/// already, kept as a guard.)
+#[test]
+fn function_list_literals_lower_in_linear_work() {
+    const N: usize = 2000;
+    for strict in [true, false] {
+        let (m, small) = lower_deep(fun_list_literal(N, strict));
+        // A function per closure.
+        assert!(m.funcs.len() > N, "strict = {strict}: {}", m.funcs.len());
+        let (_, large) = lower_deep(fun_list_literal(2 * N, strict));
+        let what = if strict {
+            "a strict list literal of functions"
+        } else {
+            "a lazy list literal of functions"
+        };
+        assert_linear_work(what, N, small, large);
+    }
+}
+
+/// `pair n`, which returns an unboxed tuple from a chain of `depth`
+/// nested `case`s, every return a literal; `main` takes the call apart.
+fn tuple_return_chain(depth: usize) -> String {
+    let mut body = String::new();
+    for k in 1..=depth {
+        body.push_str(&format!(
+            "(case n (c Int#) (UTup2 Int# Bytes) ({k} (con UTup2 (Int# Bytes) {k} \"\")) (_ "
+        ));
+    }
+    body.push_str("(con UTup2 (Int# Bytes) 0 \"\")");
+    for _ in 0..depth {
+        body.push_str("))");
+    }
+    format!(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (def pair (-> Int# (UTup2 Int# Bytes)) (lam ((n Int#)) {body}))
+         (def main Int# (case (pair 0) (u (UTup2 Int# Bytes)) Int# ((UTup2 k s) k)))"
+    )
+}
+
+/// The evaluated results of a function returning an unboxed tuple
+/// (`ww::whnf_results`, FEAT-1012) take work in proportion to the depth
+/// of its `case`s (BUG-0193): `RetWalk` copied its set of evaluated
+/// variables, which holds the case binders of every level around, at
+/// every alternative (about four times the work for twice the depth; it
+/// was not counted then). Its work is now part of the lowering's, and
+/// lowering the chain was quadratic too (the copies of `Lowerer::case`).
+#[test]
+fn tuple_returning_case_chains_take_linear_work() {
+    const N: usize = 1000;
+    let (_, small) = lower_deep(tuple_return_chain(N));
+    let (_, large) = lower_deep(tuple_return_chain(2 * N));
+    assert_linear_work("a case chain returning an unboxed tuple", N, small, large);
+    let results = |depth: usize| {
+        let src = tuple_return_chain(depth);
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let p = cirka_core::parse_program(FileId(0), &src).unwrap();
+                let params = cirka_core::ww::whnf_params(&p);
+                let mut work = 0;
+                let res = cirka_core::ww::whnf_results_counted(&p, &params, &mut work);
+                (res, work)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let (res, small) = results(N);
+    // Every return gives the string as a literal.
+    assert_eq!(res["pair"], vec![true, true]);
+    let (_, large) = results(2 * N);
+    assert_linear_work("`whnf_results` of the chain", N, small, large);
+}

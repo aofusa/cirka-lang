@@ -1012,6 +1012,17 @@ pub fn whnf_results_with(
     p: &Program,
     params: &HashMap<String, Vec<bool>>,
 ) -> HashMap<String, Vec<bool>> {
+    whnf_results_counted(p, params, &mut 0)
+}
+
+/// [`whnf_results_with`], adding to `work` the nodes its walk visited and
+/// the variables it added to its set of evaluated variables (BUG-0193:
+/// Core to MIR counts its work in tests).
+pub fn whnf_results_counted(
+    p: &Program,
+    params: &HashMap<String, Vec<bool>>,
+    work: &mut u64,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let mut res: HashMap<String, Vec<bool>> = HashMap::new();
     for b in &p.binds {
@@ -1040,12 +1051,14 @@ pub fn whnf_results_with(
                 }
             }
             let mut flags = cur.clone();
-            RetWalk {
+            let mut w = RetWalk {
                 p,
                 spec: &spec,
                 res: &res,
-            }
-            .ret(body, &mut env, &mut flags);
+                work: 0,
+            };
+            w.ret(body, &mut env, &mut flags);
+            *work += w.work;
             if flags != cur {
                 res.insert(b.name.clone(), flags);
                 changed = true;
@@ -1062,6 +1075,8 @@ struct RetWalk<'a> {
     p: &'a Program,
     spec: &'a Spec<'a>,
     res: &'a HashMap<String, Vec<bool>>,
+    /// Nodes visited and variables added to `env` (BUG-0193).
+    work: u64,
 }
 
 impl RetWalk<'_> {
@@ -1083,40 +1098,64 @@ impl RetWalk<'_> {
             .flatten()
     }
 
-    fn ret(&self, e: &Expr, env: &mut HashSet<u32>, flags: &mut [bool]) {
+    /// Walks `e` with `x` added to `env`, then takes `x` out again unless
+    /// it was there before (as `CallWalk::expr_with`).
+    fn ret_with(&mut self, e: &Expr, env: &mut HashSet<u32>, x: u32, flags: &mut [bool]) {
+        self.work += 1;
+        let added = env.insert(x);
+        self.ret(e, env, flags);
+        if added {
+            env.remove(&x);
+        }
+    }
+
+    /// Walks the returns of `e`; `env` (the evaluated variables in scope)
+    /// is the same afterwards. The alternatives of a `case` add their
+    /// fields and take them out again instead of copying the set, which a
+    /// chain of `n` nested `case`s did `n` times (BUG-0193).
+    fn ret(&mut self, e: &Expr, env: &mut HashSet<u32>, flags: &mut [bool]) {
+        self.work += 1;
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 // Lowered as a value in a lazy position, not a thunk.
                 if (is_value(self.p, r, env) && !matches!(&**r, Expr::Lam(..))) || b.ty.is_unboxed()
                 {
-                    env.insert(b.id.id);
+                    self.ret_with(body, env, b.id.id, flags);
+                } else {
+                    self.ret(body, env, flags);
                 }
-                self.ret(body, env, flags);
             }
             Expr::Let(Bind::Rec(_), body) => self.ret(body, env, flags),
-            Expr::LetStrict(b, _, body) => {
-                env.insert(b.id.id);
-                self.ret(body, env, flags);
-            }
+            Expr::LetStrict(b, _, body) => self.ret_with(body, env, b.id.id, flags),
             Expr::Case(s, cb, _, alts) => {
-                env.insert(cb.id.id);
+                let scrut_added = env.insert(cb.id.id);
                 let taken = self.call(s).cloned();
                 for a in alts {
-                    let mut env = env.clone();
+                    let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
                         if crate::cpr::is_utup(c) {
                             for (i, f) in fs.iter().enumerate() {
                                 let known = taken.as_ref().is_some_and(|t| t.get(i) == Some(&true));
-                                if known || f.ty.is_unboxed() {
-                                    env.insert(f.id.id);
+                                if (known || f.ty.is_unboxed()) && env.insert(f.id.id) {
+                                    added.push(f.id.id);
                                 }
                             }
                         } else {
-                            let values = self.spec.evaluated_binders(c, fs);
-                            env.extend(values.into_iter().map(|f| f.id.id));
+                            for f in self.spec.evaluated_binders(c, fs) {
+                                if env.insert(f.id.id) {
+                                    added.push(f.id.id);
+                                }
+                            }
                         }
                     }
-                    self.ret(&a.rhs, &mut env, flags);
+                    self.work += added.len() as u64;
+                    self.ret(&a.rhs, env, flags);
+                    for x in added {
+                        env.remove(&x);
+                    }
+                }
+                if scrut_added {
+                    env.remove(&cb.id.id);
                 }
             }
             Expr::Panic(..) => {}
