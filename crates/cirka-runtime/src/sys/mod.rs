@@ -30,6 +30,10 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+// Darwin's error numbers in Linux's numbering: compiled everywhere so
+// that the unit tests check the mapping on Linux too.
+mod darwin_errno;
+
 #[cfg(unix)]
 mod posix;
 #[cfg(unix)]

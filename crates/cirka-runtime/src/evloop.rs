@@ -1776,47 +1776,59 @@ mod tests {
     }
 
     extern "C" fn tick_a(t: Obj) -> Obj {
-        log(b'a');
-        t
+        crate::guard(t, |t| {
+            log(b'a');
+            t
+        })
     }
 
     extern "C" fn tick_b(t: Obj) -> Obj {
-        log(b'b');
-        t
+        crate::guard(t, |t| {
+            log(b'b');
+            t
+        })
     }
 
     extern "C" fn tick_c(t: Obj) -> Obj {
-        log(b'c');
-        // A timer added by a callback runs in a later turn.
-        with_loop(|l| {
-            let d = closure(tick_d);
-            // SAFETY: the running loop; `d` is borrowed by the call.
-            unsafe {
-                cirka_loop_timer(l, 0, d);
-                cirka_drop(d);
-            }
-        });
-        t
+        crate::guard(t, |t| {
+            log(b'c');
+            // A timer added by a callback runs in a later turn.
+            with_loop(|l| {
+                let d = closure(tick_d);
+                // SAFETY: the running loop; `d` is borrowed by the call.
+                unsafe {
+                    cirka_loop_timer(l, 0, d);
+                    cirka_drop(d);
+                }
+            });
+            t
+        })
     }
 
     extern "C" fn tick_d(t: Obj) -> Obj {
-        log(b'd');
-        t
+        crate::guard(t, |t| {
+            log(b'd');
+            t
+        })
     }
 
     extern "C" fn tick_x(t: Obj) -> Obj {
-        log(b'x');
-        t
+        crate::guard(t, |t| {
+            log(b'x');
+            t
+        })
     }
 
     static TOKEN_RC: AtomicI64 = AtomicI64::new(-1);
 
     extern "C" fn tick_token(t: Obj) -> Obj {
-        // SAFETY: the token is a live object.
-        TOKEN_RC.store(i64::from(unsafe { (*t).rc }), Ordering::Relaxed);
-        let ok = t == crate::thread::io_token();
-        log(if ok { b't' } else { b'?' });
-        t
+        crate::guard(t, |t| {
+            // SAFETY: the token is a live object.
+            TOKEN_RC.store(i64::from(unsafe { (*t).rc }), Ordering::Relaxed);
+            let ok = t == crate::thread::io_token();
+            log(if ok { b't' } else { b'?' });
+            t
+        })
     }
 
     #[test]
@@ -1888,10 +1900,12 @@ mod tests {
     }
 
     extern "C" fn stop_it(t: Obj) -> Obj {
-        // SAFETY: the running loop.
-        with_loop(|l| unsafe { cirka_loop_stop(l) });
-        log(b's');
-        t
+        crate::guard(t, |t| {
+            // SAFETY: the running loop.
+            with_loop(|l| unsafe { cirka_loop_stop(l) });
+            log(b's');
+            t
+        })
     }
 
     #[test]
@@ -1923,48 +1937,52 @@ mod tests {
     }
 
     extern "C" fn on_readable(t: Obj) -> Obj {
-        with_loop(|l| {
-            // SAFETY: the running loop; the read result is dropped.
-            unsafe {
-                let ev = cirka_loop_events(l);
-                if ev & EV_READ == 0 {
-                    log(b'?');
+        crate::guard(t, |t| {
+            with_loop(|l| {
+                // SAFETY: the running loop; the read result is dropped.
+                unsafe {
+                    let ev = cirka_loop_events(l);
+                    if ev & EV_READ == 0 {
+                        log(b'?');
+                    }
+                    if ev & EV_ERROR != 0 {
+                        // The writer closed the pipe.
+                        log(b'h');
+                    }
+                    let fd = FD.load(Ordering::Relaxed);
+                    let d = crate::stdio::cirka_fd_read(fd, 3);
+                    let bytes = io::bytes_of(d).to_vec();
+                    cirka_drop(d);
+                    if bytes.is_empty() {
+                        log(b'.');
+                    } else {
+                        LOG.lock().unwrap().extend_from_slice(&bytes);
+                        let cb = closure(on_readable);
+                        assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), 0);
+                        cirka_drop(cb);
+                    }
                 }
-                if ev & EV_ERROR != 0 {
-                    // The writer closed the pipe.
-                    log(b'h');
-                }
-                let fd = FD.load(Ordering::Relaxed);
-                let d = crate::stdio::cirka_fd_read(fd, 3);
-                let bytes = io::bytes_of(d).to_vec();
-                cirka_drop(d);
-                if bytes.is_empty() {
-                    log(b'.');
-                } else {
-                    LOG.lock().unwrap().extend_from_slice(&bytes);
-                    let cb = closure(on_readable);
-                    assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), 0);
-                    cirka_drop(cb);
-                }
-            }
-        });
-        t
+            });
+            t
+        })
     }
 
     extern "C" fn write_and_close(t: Obj) -> Obj {
-        let w = WFD.load(Ordering::Relaxed);
-        // SAFETY: a fresh string, released after the write.
-        unsafe {
-            let d = crate::cirka_bytes_from(b"hello".as_ptr(), 5);
-            if crate::net::cirka_fd_write_from(w, d, 0) != 5
-                || crate::net::cirka_fd_write_from(w, d, 5) != 0
-            {
-                log(b'!');
+        crate::guard(t, |t| {
+            let w = WFD.load(Ordering::Relaxed);
+            // SAFETY: a fresh string, released after the write.
+            unsafe {
+                let d = crate::cirka_bytes_from(b"hello".as_ptr(), 5);
+                if crate::net::cirka_fd_write_from(w, d, 0) != 5
+                    || crate::net::cirka_fd_write_from(w, d, 5) != 0
+                {
+                    log(b'!');
+                }
+                cirka_drop(d);
             }
-            cirka_drop(d);
-        }
-        crate::stdio::cirka_fd_close(w);
-        t
+            crate::stdio::cirka_fd_close(w);
+            t
+        })
     }
 
     #[test]
@@ -2035,9 +2053,11 @@ mod tests {
     }
 
     extern "C" fn posted(t: Obj) -> Obj {
-        let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
-        log(if mine { b'p' } else { b'P' });
-        t
+        crate::guard(t, |t| {
+            let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
+            log(if mine { b'p' } else { b'P' });
+            t
+        })
     }
 
     #[test]
@@ -2082,24 +2102,30 @@ mod tests {
     }
 
     extern "C" fn work(t: Obj) -> Obj {
-        // SAFETY: the token is owned.
-        unsafe { cirka_drop(t) };
-        int(crate::tls::thread_id() as usize)
+        crate::guard(t, |t| {
+            // SAFETY: the token is owned.
+            unsafe { cirka_drop(t) };
+            int(crate::tls::thread_id() as usize)
+        })
     }
 
     extern "C" fn done(r: Obj) -> Obj {
-        // SAFETY: the result is owned.
-        unsafe {
-            WORKER.store(*word(r, 0) as u64, Ordering::Relaxed);
-            cirka_drop(r);
-        }
-        closure(after_done)
+        crate::guard(r, |r| {
+            // SAFETY: the result is owned.
+            unsafe {
+                WORKER.store(*word(r, 0) as u64, Ordering::Relaxed);
+                cirka_drop(r);
+            }
+            closure(after_done)
+        })
     }
 
     extern "C" fn after_done(t: Obj) -> Obj {
-        let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
-        log(if mine { b'd' } else { b'D' });
-        t
+        crate::guard(t, |t| {
+            let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
+            log(if mine { b'd' } else { b'D' });
+            t
+        })
     }
 
     #[test]
@@ -2171,13 +2197,15 @@ mod tests {
     #[test]
     fn the_current_loop_is_the_innermost_running_one() {
         extern "C" fn check(t: Obj) -> Obj {
-            let me = OWNER.load(Ordering::Relaxed) as usize;
-            log(if with_loop(|l| l as usize) == me {
-                b'1'
-            } else {
-                b'0'
-            });
-            t
+            crate::guard(t, |t| {
+                let me = OWNER.load(Ordering::Relaxed) as usize;
+                log(if with_loop(|l| l as usize) == me {
+                    b'1'
+                } else {
+                    b'0'
+                });
+                t
+            })
         }
         let _g = crate::test_lock();
         // SAFETY: a loop of this thread and a live closure.
@@ -2199,8 +2227,10 @@ mod tests {
 
     /// Records the events of the running callback.
     extern "C" fn record(t: Obj) -> Obj {
-        EVENTS.lock().unwrap().push(cirka_async_events());
-        t
+        crate::guard(t, |t| {
+            EVENTS.lock().unwrap().push(cirka_async_events());
+            t
+        })
     }
 
     fn take_events() -> Vec<i64> {
@@ -2210,23 +2240,25 @@ mod tests {
     /// Watches the pipe in `FD` (as a descriptor object) for reading with
     /// a timeout of 20 ms, and the write end in `WFD` with none.
     extern "C" fn watch_with_timeouts(t: Obj) -> Obj {
-        // SAFETY: descriptor objects and closures, released after the
-        // watches took their references.
-        unsafe {
-            let r = crate::net::cirka_fd_handle(FD.load(Ordering::Relaxed));
-            let w = crate::net::cirka_fd_handle(WFD.load(Ordering::Relaxed));
-            let cb = closure(record);
-            assert_eq!(cirka_async_watch(r, EV_READ, 20, cb), 0);
-            // Writable at once: the timeout of a minute must not keep the
-            // loop running.
-            assert_eq!(cirka_async_watch(w, EV_WRITE, 60_000, cb), 0);
-            cirka_drop(cb);
-            // The loop is done with the descriptors before they are
-            // closed by the test.
-            HANDLE.store(r as u64, Ordering::Relaxed);
-            WORKER.store(w as u64, Ordering::Relaxed);
-        }
-        t
+        crate::guard(t, |t| {
+            // SAFETY: descriptor objects and closures, released after the
+            // watches took their references.
+            unsafe {
+                let r = crate::net::cirka_fd_handle(FD.load(Ordering::Relaxed));
+                let w = crate::net::cirka_fd_handle(WFD.load(Ordering::Relaxed));
+                let cb = closure(record);
+                assert_eq!(cirka_async_watch(r, EV_READ, 20, cb), 0);
+                // Writable at once: the timeout of a minute must not keep the
+                // loop running.
+                assert_eq!(cirka_async_watch(w, EV_WRITE, 60_000, cb), 0);
+                cirka_drop(cb);
+                // The loop is done with the descriptors before they are
+                // closed by the test.
+                HANDLE.store(r as u64, Ordering::Relaxed);
+                WORKER.store(w as u64, Ordering::Relaxed);
+            }
+            t
+        })
     }
 
     #[test]
@@ -2257,26 +2289,28 @@ mod tests {
     /// Watches a closed descriptor object, then runs a timer: the watch
     /// fails, and its callback still runs, in the next turn.
     extern "C" fn watch_closed(t: Obj) -> Obj {
-        // SAFETY: a descriptor object and closures, released at the end.
-        unsafe {
-            let (r, w) = pipe_fds();
-            crate::stdio::cirka_fd_close(w);
-            let h = crate::net::cirka_fd_handle(r);
-            assert_eq!(crate::net::cirka_handle_close(h), 0);
-            assert_eq!(crate::net::cirka_handle_close(h), -EBADF, "closed once");
-            assert_eq!(crate::net::cirka_handle_fd(h), -1);
-            let cb = closure(record);
-            assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), -EBADF);
-            assert!(take_events().is_empty(), "not called at once");
-            let a = closure(tick_a);
-            let id = cirka_async_timer(0, a);
-            assert_eq!(cirka_async_cancel(id), 1);
-            assert_eq!(cirka_async_cancel(id), 0);
-            cirka_drop(a);
-            cirka_drop(cb);
-            cirka_drop(h);
-        }
-        t
+        crate::guard(t, |t| {
+            // SAFETY: a descriptor object and closures, released at the end.
+            unsafe {
+                let (r, w) = pipe_fds();
+                crate::stdio::cirka_fd_close(w);
+                let h = crate::net::cirka_fd_handle(r);
+                assert_eq!(crate::net::cirka_handle_close(h), 0);
+                assert_eq!(crate::net::cirka_handle_close(h), -EBADF, "closed once");
+                assert_eq!(crate::net::cirka_handle_fd(h), -1);
+                let cb = closure(record);
+                assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), -EBADF);
+                assert!(take_events().is_empty(), "not called at once");
+                let a = closure(tick_a);
+                let id = cirka_async_timer(0, a);
+                assert_eq!(cirka_async_cancel(id), 1);
+                assert_eq!(cirka_async_cancel(id), 0);
+                cirka_drop(a);
+                cirka_drop(cb);
+                cirka_drop(h);
+            }
+            t
+        })
     }
 
     #[test]
@@ -2297,30 +2331,32 @@ mod tests {
     /// Reads the stream socket in `HANDLE` one byte at a time as long as
     /// reads complete at once, logging the bytes, then waits for it.
     extern "C" fn drain_pipe(t: Obj) -> Obj {
-        // SAFETY: the descriptor object in `HANDLE`, strings released.
-        unsafe {
-            let h = HANDLE.load(Ordering::Relaxed) as Obj;
-            let mut n = 0;
-            loop {
-                let d = crate::net::cirka_sock_recv(h, 1);
-                let e = crate::stdio::cirka_errno();
-                let empty = io::bytes_of(d).is_empty();
-                cirka_drop(d);
-                if empty {
-                    if e == 11 {
-                        // EAGAIN: the budget is spent (or the socket empty).
-                        log(b'|');
-                        let cb = closure(drain_pipe);
-                        assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
-                        cirka_drop(cb);
+        crate::guard(t, |t| {
+            // SAFETY: the descriptor object in `HANDLE`, strings released.
+            unsafe {
+                let h = HANDLE.load(Ordering::Relaxed) as Obj;
+                let mut n = 0;
+                loop {
+                    let d = crate::net::cirka_sock_recv(h, 1);
+                    let e = crate::stdio::cirka_errno();
+                    let empty = io::bytes_of(d).is_empty();
+                    cirka_drop(d);
+                    if empty {
+                        if e == 11 {
+                            // EAGAIN: the budget is spent (or the socket empty).
+                            log(b'|');
+                            let cb = closure(drain_pipe);
+                            assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
+                            cirka_drop(cb);
+                        }
+                        break;
                     }
-                    break;
+                    n += 1;
                 }
-                n += 1;
+                EVENTS.lock().unwrap().push(n);
             }
-            EVENTS.lock().unwrap().push(n);
-        }
-        t
+            t
+        })
     }
 
     #[test]

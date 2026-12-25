@@ -443,57 +443,18 @@ pub fn errno_location() -> *mut c_int {
     unsafe { __error() }
 }
 
-/// Linux's error numbers of macOS's 36 to 106 (`sys/errno.h` of xnu and
-/// `asm-generic/errno*.h` of Linux); 0 where Linux has no such error.
-const MAC_TO_LINUX: [u8; 71] = [
-    115, 114, 88, 89, 90, 91, 92, 93, 94, 95, // 36 EINPROGRESS .. 45 ENOTSUP
-    96, 97, 98, 99, 100, 101, 102, 103, 104, 105, // 46 EPFNOSUPPORT .. 55 ENOBUFS
-    106, 107, 108, 109, 110, 111, 40, 36, 112, 113, // 56 EISCONN .. 65 EHOSTUNREACH
-    39, 0, 87, 122, 116, 66, 0, 0, 0, 0, // 66 ENOTEMPTY .. 75 EPROGMISMATCH
-    0, 37, 38, 0, 0, 0, 0, 0, 75, 0, // 76 EPROCUNAVAIL .. 85 EBADEXEC
-    0, 0, 0, 125, 43, 42, 84, 61, 74, 72, // 86 EBADARCH .. 95 EMULTIHOP
-    61, 67, 63, 60, 71, 62, 95, 0, 131, 130, // 96 ENODATA .. 105 EOWNERDEAD
-    0,   // 106 EQFULL
-];
-
-/// Where a macOS error number without a Linux one goes: above Linux's.
-const UNMAPPED: c_int = 1000;
-
 /// The error number `e` of macOS in the numbering the runtime and the
-/// programs use, Linux's (ADR-259): 1 to 34 are the same but 11, which
-/// swaps with 35 (`EDEADLK`, `EAGAIN`); 36 to 106 by the table; an error
-/// Linux does not have becomes `1000 + e`.
+/// programs use, Linux's (ADR-259): a permutation of all values
+/// (`darwin_errno.rs`, ADR-273), so that [`os_errno`] undoes it exactly.
 #[inline]
-pub const fn linux_errno(e: c_int) -> c_int {
-    match e {
-        11 => 35,
-        35 => 11,
-        36..=106 => match MAC_TO_LINUX[(e - 36) as usize] {
-            0 => UNMAPPED + e,
-            l => l as c_int,
-        },
-        _ => e,
-    }
+pub fn linux_errno(e: c_int) -> c_int {
+    super::darwin_errno::to_linux(e)
 }
 
 /// The inverse of [`linux_errno`]: a Linux error number as macOS's.
-pub const fn os_errno(e: c_int) -> c_int {
-    match e {
-        11 => 35,
-        35 => 11,
-        1..=34 => e,
-        _ if e > UNMAPPED => e - UNMAPPED,
-        _ => {
-            let mut i = 0;
-            while i < MAC_TO_LINUX.len() {
-                if MAC_TO_LINUX[i] as c_int == e {
-                    return 36 + i as c_int;
-                }
-                i += 1;
-            }
-            e
-        }
-    }
+#[inline]
+pub fn os_errno(e: c_int) -> c_int {
+    super::darwin_errno::to_darwin(e)
 }
 
 /// Fills `n` bytes at `buf` from the kernel's generator (`getentropy`,

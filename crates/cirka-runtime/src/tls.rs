@@ -313,6 +313,29 @@ mod tests {
         assert_eq!(errno_ptr(), crate::sys::errno_location());
     }
 
+    /// Setting `errno` and reading it back gives the value set, for every
+    /// value: errors the OS has, errors it does not have (`1000 + e` on
+    /// macOS) and sentinels no call gives (BUG-0170, ADR-273).
+    #[test]
+    fn errno_reads_back_what_was_set() {
+        let saved = errno();
+        let special = [9999, 8999, 65535, -1, i32::MAX, i32::MIN];
+        for v in (-3..1300).chain(special) {
+            set_errno(v);
+            assert_eq!(errno(), v, "{v}");
+        }
+        // And the OS's own numbers come back unchanged through both maps.
+        for e in 0..1300 {
+            // SAFETY: this thread's errno location.
+            unsafe { *crate::sys::errno_location() = e };
+            let v = errno();
+            set_errno(v);
+            // SAFETY: as above.
+            assert_eq!(unsafe { *crate::sys::errno_location() }, e, "{e}");
+        }
+        set_errno(saved);
+    }
+
     /// The generated code reads the block at fixed offsets (FEAT-1027,
     /// `cirka-codegen-llvm`: `TLS_ALLOCS` .. `TLS_ERRNO_AT`, `MAX_SMALL`):
     /// the free list of the class of `n` bytes at `8 * (max(n, 8) / 8 - 1)`
