@@ -209,3 +209,147 @@ fn codegen_cases_agree_with_the_rust_mir_tools() {
     }
     assert!(checked >= 6, "only {checked} codegen cases were checked");
 }
+
+/// The `run` cases (with `--runtime-dir`) whose names start with `prefix`:
+/// for each, the `.args` file, the `.mir` input (with `${PROJECT}`
+/// replaced) and the program's arguments (after `--`).
+fn mir_run_cases(prefix: &str) -> Vec<(PathBuf, PathBuf, Vec<String>)> {
+    let project = repo_root().join("selfhost");
+    let project_text = project.to_str().unwrap().to_string();
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(project.join("tests/cases"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "args")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(prefix))
+        })
+        .collect();
+    cases.sort();
+    let mut out = Vec::new();
+    for case in cases {
+        let text = std::fs::read_to_string(&case).unwrap();
+        let args: Vec<&str> = text.lines().collect();
+        // A usage-error case (no `--runtime-dir`) runs no program.
+        if args.first() != Some(&"run") || !args.contains(&"--runtime-dir") {
+            continue;
+        }
+        let (options, program_args) = match args.iter().position(|a| *a == "--") {
+            Some(i) => (&args[..i], &args[i + 1..]),
+            None => (&args[..], &[][..]),
+        };
+        let Some(input) = options.iter().find(|a| a.ends_with(".mir")) else {
+            panic!("{}: no `.mir` input", case.display());
+        };
+        let path = PathBuf::from(input.replace("${PROJECT}", &project_text));
+        let program_args = program_args.iter().map(|a| a.to_string()).collect();
+        out.push((case, path, program_args));
+    }
+    out
+}
+
+/// Runs `m` on the Rust interpreter and checks the standard output and the
+/// exit code that the case `case` expects, and that nothing leaks when the
+/// program returns. `what` names the MIR in the messages.
+fn interp_agrees(m: &cirka_mir::Module, case: &Path, args: &[String], what: &str) {
+    let r = cirka_mir::interp::run_with_args(m, args, b"", u64::MAX)
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+    let expected = |ext: &str| std::fs::read_to_string(case.with_extension(ext)).ok();
+    assert_eq!(
+        r.stdout,
+        expected("stdout").unwrap_or_default(),
+        "{what}: the standard output of `cirka-mir interp`"
+    );
+    let code: i32 = expected("exitcode")
+        .map(|c| c.trim().parse().unwrap())
+        .unwrap_or(0);
+    assert_eq!(
+        r.exit_code, code,
+        "{what}: the exit code of `cirka-mir interp`"
+    );
+    assert!(
+        !r.orderly || r.leaked == 0,
+        "{what}: `cirka-mir interp` leaked {} objects",
+        r.leaked
+    );
+}
+
+/// The selfhost compiler built by Stage 0 (`cirka build`). It is built at
+/// `-O0` until the fix of BUG-0255 (a bug of the compiler) is merged.
+fn build_selfhost() -> PathBuf {
+    let (_, cirka) = cirka_integration::cli_bins();
+    let out = cirka_testkit::work_dir("selfhost-perceus", "build");
+    let exe = out.join("cirkas");
+    let _ = std::fs::remove_file(&exe);
+    let r = std::process::Command::new(cirka)
+        .current_dir(repo_root())
+        .arg("build")
+        .arg("-O0")
+        .arg(format!("--build-dir={}", out.join("obj").display()))
+        .arg("-o")
+        .arg(&exe)
+        .arg(repo_root().join("selfhost"))
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success() && exe.is_file(),
+        "cirka build selfhost failed:\n{}{}",
+        String::from_utf8_lossy(&r.stdout),
+        String::from_utf8_lossy(&r.stderr)
+    );
+    exe
+}
+
+/// The oracle of the selfhost's Perceus (FEAT-0316, 17-selfhost.md §6):
+/// for every MIR input without `dup`/`drop` that a `perceus_*` case runs,
+/// (a) the Rust pipeline (`cirka-mir`'s Perceus, then its interpreter)
+/// prints the case's expected standard output, so the expectations are
+/// right independently of the selfhost compiler; (b) the MIR that the
+/// selfhost prints after its own Perceus (`emit-mir --mir --perceus`)
+/// passes the Rust ownership verifier, and the Rust interpreter runs it
+/// with the same output and no leak. So the selfhost's Perceus is checked
+/// independently of its own checker.
+#[test]
+fn perceus_cases_agree_with_the_rust_mir_tools() {
+    let cases = mir_run_cases("perceus_");
+    assert!(
+        cases.len() >= 7,
+        "only {} perceus run cases were found",
+        cases.len()
+    );
+    let cirkas = build_selfhost();
+    for (case, path, args) in &cases {
+        let src =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // (a) The Rust pipeline.
+        let mut m = cirka_mir::parse(FileId(0), &src)
+            .unwrap_or_else(|d| panic!("{}: {}", path.display(), d.message));
+        cirka_mir::perceus::run(&mut m);
+        let what = format!("{} after the Rust Perceus", path.display());
+        interp_agrees(&m, case, args, &what);
+        // (b) The selfhost's Perceus.
+        let r = std::process::Command::new(&cirkas)
+            .args(["emit-mir", "--mir", "--perceus"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+        assert!(
+            r.status.success(),
+            "cirkas emit-mir --mir --perceus {} failed:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&r.stderr)
+        );
+        let what = format!("{} after the selfhost's Perceus", path.display());
+        let m = cirka_mir::parse(FileId(0), &stdout)
+            .unwrap_or_else(|d| panic!("{what}: {}\n{stdout}", d.message));
+        let errs = cirka_mir::verify::verify_module(&m);
+        let messages: Vec<&str> = errs.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            errs.is_empty(),
+            "{what} fails `cirka-mir check`: {messages:?}\n{stdout}"
+        );
+        interp_agrees(&m, case, args, &what);
+    }
+}

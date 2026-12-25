@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mircheck/proj.mir:4:4: error: in `first`, block `entry`: borrowed variable `h` is consumed without `dup`

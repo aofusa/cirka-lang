@@ -1,0 +1,12 @@
+// MirCheck (17-selfhost.md §6): `a` is consumed twice, as both fields of
+// a constructor, without a `dup`.
+type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }
+
+fn main() -> i64 {
+entry:
+  let n = alloc List.Nil()
+  let a = alloc List.Cons(n, n)
+  let p = alloc List.Cons(a, a)
+  drop p
+  ret 0
+}

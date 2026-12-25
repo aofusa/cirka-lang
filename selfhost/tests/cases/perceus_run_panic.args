@@ -1,0 +1,9 @@
+run
+--mir
+--perceus
+--runtime-dir
+${RUNTIME_DIR}
+--runtime=debug
+--clang
+${CLANG}
+${PROJECT}/tests/inputs/perceus/panic.mir

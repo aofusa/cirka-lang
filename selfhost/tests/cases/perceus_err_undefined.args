@@ -1,0 +1,3 @@
+emit-ll
+--mir
+${PROJECT}/tests/inputs/mircheck/undefined.mir
