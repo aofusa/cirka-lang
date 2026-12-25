@@ -605,9 +605,37 @@ pub unsafe extern "C" fn cirka_os_signalfd_read(h: Obj) -> i64 {
         if !budget_left() {
             return -i64::from(EAGAIN);
         }
+        // macOS: the descriptor is a kqueue of signals (ADR-269).
+        #[cfg(target_os = "macos")]
+        {
+            let sig = sys::signalfd_read(fd as c_int);
+            if sig < 0 {
+                return neg_errno();
+            }
+            spend();
+            i64::from(sig)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            signalfd_read_linux(fd as c_int)
+        }
+    }
+}
+
+/// Reads one record of the signal descriptor `fd`: the signal, or
+/// `-errno`.
+///
+/// # Safety
+/// `fd` must be a signal descriptor.
+#[cfg(target_os = "linux")]
+#[inline(always)]
+unsafe fn signalfd_read_linux(fd: c_int) -> i64 {
+    // SAFETY: guaranteed by the caller; reads one record into a buffer of
+    // its size.
+    unsafe {
         let mut info: sys::signalfd_siginfo = core::mem::zeroed();
         let n = sys::read(
-            fd as c_int,
+            fd,
             &mut info as *mut _ as *mut c_void,
             size_of::<sys::signalfd_siginfo>(),
         );

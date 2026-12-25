@@ -5,10 +5,8 @@
 //! below. The values come from the SDK's headers, named at each group
 //! (xnu `bsd/sys/*.h`, Libc and libpthread headers).
 //!
-//! What macOS does not have, and the runtime has not ported yet (signalfd:
-//! FEAT-0053), keeps its Linux name
-//! here so that the rest of the runtime compiles, and ends the program
-//! with "... is not supported on macOS yet" ([`super::unsupported`]).
+//! What macOS does not have keeps its Linux name where the runtime asks
+//! the same of it (`sigtimedwait`, `signalfd`: in kqueue's terms, ADR-269).
 
 use core::ffi::{c_char, c_int, c_uint, c_void};
 
@@ -338,6 +336,7 @@ unsafe extern "C" {
     fn pipe(fds: *mut c_int) -> c_int;
     fn accept(fd: c_int, addr: *mut sockaddr_storage, len: *mut u32) -> c_int;
     fn sigpending(set: *mut sigset_t) -> c_int;
+    fn getpid() -> c_int;
     fn sigwait(set: *const sigset_t, sig: *mut c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, n: size_t) -> ssize_t;
     pub fn write(fd: c_int, buf: *const c_void, n: size_t) -> ssize_t;
@@ -919,20 +918,67 @@ unsafe fn timed_wait(set: &sigset_t, timeout: &timespec) -> c_int {
     }
 }
 
-// ---- the Linux calls not ported yet (FEAT-0053): clear failures ----
+// ---- signalfd in kqueue's terms (ADR-269) ----
 
+/// No flags: the descriptor of [`signalfd`] is always close-on-exec, and
+/// its reads never wait.
 pub const SFD_NONBLOCK: c_int = 0;
 pub const SFD_CLOEXEC: c_int = 0;
 
-/// Linux's `struct signalfd_siginfo` (128 bytes).
-#[repr(C)]
-pub struct signalfd_siginfo {
-    pub ssi_signo: u32,
-    _rest: [u8; 124],
+/// Linux's `signalfd` for what the runtime asks of it (`os.rs`): a kqueue
+/// that reports the signals of `mask` sent to the process
+/// ([`signal_kqueue`]), read with [`signalfd_read`]. The signals stay
+/// blocked, as with Linux's; a signal already pending when it starts is
+/// sent again to the process so that the kqueue reports it too. The
+/// descriptor, or `-1` with `errno`.
+///
+/// # Safety
+/// `mask` must be valid; its signals blocked in the calling thread.
+pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_int {
+    // SAFETY: guaranteed by the caller; the new kqueue is ours.
+    unsafe {
+        let set = &*mask;
+        let kq = signal_kqueue(set);
+        let mut pending = sigset_t::EMPTY;
+        if kq >= 0 && sigpending(&mut pending) == 0 {
+            for sig in 1..32 {
+                if set.contains(sig) && pending.contains(sig) {
+                    super::kill(getpid(), sig);
+                }
+            }
+        }
+        kq
+    }
 }
 
+/// Takes one signal that the kqueue `kq` of [`signalfd`] reported, without
+/// waiting: the signal, or `-1` with `errno` (`EAGAIN` when there is
+/// none). Its pending instance is taken too ([`take_pending`]), as a read
+/// of Linux's descriptor takes it, so that it does not act once unblocked.
+/// Two sends of the same signal before a read are one, as on Linux.
+///
 /// # Safety
-/// None: ends the program.
-pub unsafe fn signalfd(_fd: c_int, _mask: *const sigset_t, _flags: c_int) -> c_int {
-    super::unsupported("reading signals from a descriptor (signalfd)")
+/// `kq` must be a kqueue of [`signalfd`].
+pub unsafe fn signalfd_read(kq: c_int) -> c_int {
+    let zero = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let mut ev = kevent_t::EMPTY;
+    // SAFETY: guaranteed by the caller; room for one event, no wait.
+    unsafe {
+        let n = kevent(kq, core::ptr::null(), 0, &mut ev, 1, &zero);
+        if n < 0 {
+            return -1;
+        }
+        if n == 0 || ev.filter != EVFILT_SIGNAL {
+            *errno_location() = 35; // EAGAIN
+            return -1;
+        }
+        let sig = ev.ident as c_int;
+        let mut one = sigset_t::EMPTY;
+        one.add(sig);
+        take_pending(&one);
+        sig
+    }
 }
