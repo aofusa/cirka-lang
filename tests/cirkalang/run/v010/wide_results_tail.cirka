@@ -6,11 +6,13 @@
 -- more than two floating-point values on x86-64) go through an explicit
 -- `sret` pointer. The program has calls that take the result apart, a tail
 -- call from a function that is not recursive, a call and a tail call in one
--- function, and tail calls between two functions. The optimizer turns a
--- small mutually recursive function into a loop of the other, so `tick7`
--- and `tock7` are larger than the inlining limit and called from `main`
--- too. Their cycle of 200000 tail calls runs on a stack of 1 MiB, which a
--- stack frame per call would overflow.
+-- function, and tail calls between two functions. Before the results are
+-- unboxed, the optimizer inlines the smaller of two small mutually
+-- recursive functions into the other, which becomes a loop of tail calls
+-- of itself; `tick7` and `tock7` are larger than the inlining limit and
+-- called from `main` too, so their cycle stays one between two functions.
+-- Every cycle makes 200000 tail calls on a stack of 1 MiB, which a stack
+-- frame per call would overflow.
 module Main;
 
 data R3 { MkR3 Int String Float; }
@@ -140,14 +142,14 @@ fn show7(r : R7) -> String {
 }
 
 fn main() -> IO () do {
-  putStrLn (show3 (ping3 1000 0 "three" 0.0));
+  putStrLn (show3 (ping3 200000 0 "three" 0.0));
   putStrLn (show3 (ping3 7 0 "three" 0.0));
-  putStrLn (show4 (start4 1000));
+  putStrLn (show4 (start4 200000));
   putStrLn (show4 (start4 7));
   putStrLn (show4 (again4 7));
-  putStrLn (show5 (ping5 1000 0 0.0 0.0 0.0 "five"));
+  putStrLn (show5 (ping5 200000 0 0.0 0.0 0.0 "five"));
   putStrLn (show5 (ping5 7 0 0.0 0.0 0.0 "five"));
-  putStrLn (show8 (start8 1000));
+  putStrLn (show8 (start8 200000));
   putStrLn (show8 (start8 7));
   putStrLn (show7 (tick7 200000 0 0 "seven" [3] 0.0 0.0 0.0));
   putStrLn (show7 (tock7 9 0 0 "seven" [3] 0.0 0.0 0.0));
