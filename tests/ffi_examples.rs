@@ -33,13 +33,18 @@ fn work(case: &str) -> PathBuf {
     cirka_testkit::work_dir("ffi-examples", case)
 }
 
-/// Runs `build.sh` of the example `name` with `OUT` set to `out` (and the
-/// `extra` variables). The script prints nothing the test needs.
-fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), String> {
+/// Runs `build.sh` of the example `name` with `OUT` set to `out`.
+fn build_example(name: &str, out: &Path) -> Result<(), String> {
+    build_in(&example_dir(name), name, out)
+}
+
+/// Runs the `build.sh` in `dir` with `OUT` set to `out`, and the variables
+/// that its header comment lists.
+fn build_in(dir: &Path, what: &str, out: &Path) -> Result<(), String> {
     let cfg = cirka_driver::Config::from_env();
     let (_, cirka) = cirka_integration::cli_bins();
     let mut cmd = Command::new("sh");
-    cmd.arg(example_dir(name).join("build.sh"))
+    cmd.arg(dir.join("build.sh"))
         .current_dir(out)
         .env("CIRKA", cirka)
         .env("CC", &cfg.clang)
@@ -49,14 +54,11 @@ fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), S
             repo_root().join("crates/cirka-runtime/include"),
         )
         .env("OUT", out);
-    for (k, v) in extra {
-        cmd.env(k, v);
-    }
     clean_cargo_env(&mut cmd);
-    let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {name}/build.sh: {e}"))?;
+    let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {what}/build.sh: {e}"))?;
     if r.code != 0 {
         return Err(format!(
-            "{name}/build.sh exited with {}:\n{}{}",
+            "{what}/build.sh exited with {}:\n{}{}",
             r.code, r.stdout, r.stderr
         ));
     }
@@ -151,7 +153,7 @@ fn valgrind_bin() -> String {
 /// the panic program aborts with the export's message.
 fn c_to_cirka() -> CaseResult {
     let out = work("c_to_cirka");
-    build_example("c_to_cirka", &out, &[])?;
+    build_example("c_to_cirka", &out)?;
     let expected = example_dir("c_to_cirka").join("expected/main.stdout");
     for exe in ["main_static", "main_shared"] {
         let r = run_program(Command::new(out.join(exe)), exe)?;
@@ -170,7 +172,7 @@ fn c_to_cirka_valgrind() -> CaseResult {
         return Ok(Some(format!("{bin} (CIRKA_VALGRIND_BIN) is not installed")));
     }
     let out = work("c_to_cirka_valgrind");
-    build_example("c_to_cirka", &out, &[])?;
+    build_example("c_to_cirka", &out)?;
     let mut cmd = valgrind_command(&out.join("main_static"));
     cmd.env("CIRKA_ALLOC", "system");
     let r = run_program(cmd, "valgrind main_static")?;
@@ -188,7 +190,7 @@ fn c_to_cirka_valgrind() -> CaseResult {
 /// the program runs without a leak.
 fn cirka_to_c() -> CaseResult {
     let out = work("cirka_to_c");
-    build_example("cirka_to_c", &out, &[])?;
+    build_example("cirka_to_c", &out)?;
     let dir = example_dir("cirka_to_c");
     let generated = std::fs::read_to_string(out.join("Geom.cirka"))
         .map_err(|e| format!("cirka bindgen wrote no Geom.cirka: {e}"))?;
@@ -205,7 +207,7 @@ fn cirka_to_c() -> CaseResult {
 /// its `#[repr(C)]` struct against the layout in the generated header.
 fn rust_to_cirka() -> CaseResult {
     let out = work("rust_to_cirka");
-    build_example("rust_to_cirka", &out, &[])?;
+    build_example("rust_to_cirka", &out)?;
     let exe = out.join("target/release/rust_to_cirka");
     let r = run_program(Command::new(&exe), "rust_to_cirka")?;
     let expected = example_dir("rust_to_cirka").join("expected/main.stdout");
@@ -222,7 +224,7 @@ fn python_to_cirka() -> CaseResult {
         return Ok(Some("python3 is not installed".into()));
     }
     let out = work("python_to_cirka");
-    build_example("python_to_cirka", &out, &[])?;
+    build_example("python_to_cirka", &out)?;
     let dir = example_dir("python_to_cirka");
     let mut cmd = Command::new("python3");
     cmd.arg("-I")
@@ -232,6 +234,47 @@ fn python_to_cirka() -> CaseResult {
         .env("CIRKA_DEMO_HEADER", out.join("demo.h"));
     let r = run_program(cmd, "python3 -I demo.py")?;
     expect_clean(&r, "python3 -I demo.py", &dir.join("expected/main.stdout"))?;
+    Ok(None)
+}
+
+/// The call-cost benchmark of `bench/ffi/` (FEAT-1041): the C driver (C
+/// calls CirkaLang exports) and the CirkaLang program (CirkaLang calls C
+/// through `extern`) run with `CIRKA_STATS=1` for N and for 2N calls per run.
+/// Their allocation counts must be equal: nothing is allocated per call. The
+/// times (ns per call) are for `bench/ffi/run.sh`; they are not checked.
+fn ffi_bench_allocations() -> CaseResult {
+    let out = work("ffi_bench");
+    build_in(&repo_root().join("bench/ffi"), "bench/ffi", &out)?;
+    for prog in ["driver", "cirka_to_c"] {
+        let mut counts = Vec::new();
+        for n in ["1000", "2000"] {
+            let mut cmd = Command::new(out.join(prog));
+            cmd.arg(n)
+                .env("CIRKA_STATS", "1")
+                .env_remove("CIRKA_LEAK_CHECK");
+            let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {prog} {n}: {e}"))?;
+            if r.code != 0 || !r.stdout.contains("ns/call") {
+                return Err(format!(
+                    "{prog} {n}: exit {}\n{}{}",
+                    r.code, r.stdout, r.stderr
+                ));
+            }
+            let allocs = cirka_integration::stat(&r.stderr, "allocs")
+                .ok_or_else(|| format!("{prog} {n}: no statistics:\n{}", r.stderr))?;
+            counts.push(allocs);
+        }
+        eprintln!(
+            "[ffi-examples] bench/ffi {prog}: {} allocations at N = 1000, {} at N = 2000",
+            counts[0], counts[1]
+        );
+        if counts[0] != counts[1] {
+            return Err(format!(
+                "{prog}: {} allocations for 5 runs of 1000 calls, {} for 5 runs of 2000: \
+                 something is allocated per call",
+                counts[0], counts[1]
+            ));
+        }
+    }
     Ok(None)
 }
 
@@ -263,6 +306,7 @@ fn ffi_examples() {
             "cirka_to_c" => cirka_to_c(),
             "rust_to_cirka" => rust_to_cirka(),
             "python_to_cirka" => python_to_cirka(),
+            "ffi_bench_allocations" => ffi_bench_allocations(),
             other => Err(format!("unknown case {other}")),
         };
         match r {

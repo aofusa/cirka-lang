@@ -1,0 +1,23 @@
+-- The CirkaLang side of the C -> CirkaLang half of bench/ffi (FEAT-1041):
+-- three exports of the shapes that C calls most. driver.c times them.
+--   ffi_noop      one integer in, the same out (the cost of the crossing)
+--   ffi_add       two int64_t in, one out
+--   ffi_pair_sum  a struct by pointer (read from C memory)
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Pair { a : CLong; b : CLong }
+}
+
+export "C" fn ffi_noop(x : Int) -> Int { x }
+
+export "C" fn ffi_add(a : Int, b : Int) -> Int { a + b }
+
+export "C" fn ffi_pair_sum(p : Ptr Pair) -> IO Int do {
+  v <- peek p;
+  pure (fromCLong (Pair.a v) + fromCLong (Pair.b v))
+}
+
+fn main() -> IO () { pure () }
