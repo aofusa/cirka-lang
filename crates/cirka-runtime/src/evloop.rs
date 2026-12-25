@@ -5,7 +5,8 @@
 //! when other threads post to its inbox. Callbacks stored in a loop are
 //! not marked shared: the loop object must stay on its thread. Other
 //! threads reach the loop through a remote (its inbox: a mutex-protected
-//! queue and an eventfd), which is reference counted on its own. Blocking
+//! queue and a wake-up: an eventfd on Linux, the loop's kqueue on macOS;
+//! `poller.rs`), which is reference counted on its own. Blocking
 //! work runs on the runtime's thread pool and its result comes back
 //! through the inbox.
 //!
@@ -16,6 +17,7 @@
 //! continuation always runs exactly once.
 
 use crate::object::{FOREIGN, Obj, cirka_drop, cirka_dup, cirka_mark_shared, word};
+use crate::poller::{self, BATCH};
 use crate::sync::Mutex;
 use crate::thread::{cirka_call_1, io_token};
 use crate::{Global, alloc, io, sys, tls};
@@ -36,16 +38,11 @@ pub const BUDGET: u32 = 64;
 
 const EINTR: i32 = 4;
 const EBADF: i64 = 9;
-const ENOENT: i32 = 2;
-const EEXIST: i32 = 17;
 const EINVAL: i64 = 22;
 const EPIPE: i64 = 32;
 
-/// The epoll data of the inbox's eventfd (watches use fd | ident << 32).
+/// The data of the inbox's wake-up (watches use fd | ident << 32).
 const INBOX_DATA: u64 = u64::MAX;
-
-/// Events fetched by one `epoll_wait`.
-const BATCH: usize = 256;
 
 fn errno() -> i32 {
     crate::tls::errno()
@@ -156,12 +153,6 @@ pub(crate) struct Slot {
     /// The timer of the watch's timeout (`NO_TIMER` if it has none).
     timer: u32,
 }
-
-/// The events of the epoll registration of a watched descriptor: both
-/// directions, edge-triggered, with the end of the peer's stream and urgent
-/// data (`Slot::sticky`).
-const WATCH_MASK: u32 =
-    sys::EPOLLIN | sys::EPOLLOUT | sys::EPOLLRDHUP | sys::EPOLLPRI | sys::EPOLLET;
 
 /// Numbers of registrations, shared by the serials of descriptor objects
 /// (`net.rs`) and the watches by descriptor number; never 0.
@@ -352,14 +343,12 @@ pub(crate) fn foreign(p: *mut c_void, fin: extern "C" fn(usize)) -> Obj {
     }
 }
 
-fn new_inbox() -> *mut Inbox {
+/// A new inbox whose wake-up belongs to the set `epfd` (`poller`).
+fn new_inbox(epfd: i32) -> *mut Inbox {
     // SAFETY: a fresh allocation, initialized before use; an all-zero
     // pthread mutex is unlocked.
     unsafe {
-        let efd = sys::eventfd(0, sys::EFD_NONBLOCK | sys::EFD_CLOEXEC);
-        if efd < 0 {
-            io::fatal(b"cannot create an eventfd", 2);
-        }
+        let efd = poller::waker_new(epfd);
         let b = sys::malloc(size_of::<Inbox>()) as *mut Inbox;
         if b.is_null() {
             oom();
@@ -387,7 +376,7 @@ unsafe fn inbox_release(b: *mut Inbox) {
     // one, and the inbox was closed and emptied by its loop.
     unsafe {
         if (*b).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-            sys::close((*b).efd);
+            poller::waker_close((*b).efd);
             (*b).items.free();
             sys::free(b as *mut c_void);
         }
@@ -399,9 +388,8 @@ unsafe fn inbox_release(b: *mut Inbox) {
 /// # Safety
 /// `b` must be a live inbox the caller holds a reference to.
 unsafe fn wake(b: *mut Inbox) {
-    let one: u64 = 1;
-    // SAFETY: the eventfd stays open while the caller's reference lives.
-    unsafe { sys::write((*b).efd, &one as *const u64 as *const c_void, 8) };
+    // SAFETY: the wake-up stays open while the caller's reference lives.
+    unsafe { poller::wake((*b).efd) };
 }
 
 /// Queues `cb` (with `arg`, or null) on the inbox and wakes the loop. With
@@ -435,20 +423,11 @@ unsafe fn inbox_push(b: *mut Inbox, cb: Obj, arg: Obj, job: bool) -> bool {
 /// A new event loop owned by the calling thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_loop_new() -> Obj {
-    // SAFETY: fresh allocations; the eventfd joins the epoll set.
+    // SAFETY: fresh allocations; the inbox's wake-up joins the set.
     unsafe {
-        let epfd = sys::epoll_create1(sys::EPOLL_CLOEXEC);
-        if epfd < 0 {
-            io::fatal(b"cannot create an epoll instance", 2);
-        }
-        let inbox = new_inbox();
-        let mut ev = sys::epoll_event {
-            events: sys::EPOLLIN,
-            data: INBOX_DATA,
-        };
-        if sys::epoll_ctl(epfd, sys::EPOLL_CTL_ADD, (*inbox).efd, &mut ev) < 0 {
-            io::fatal(b"cannot watch the eventfd", 2);
-        }
+        let epfd = poller::poller_new();
+        let inbox = new_inbox(epfd);
+        poller::poller_add_waker(epfd, (*inbox).efd, INBOX_DATA);
         let l = sys::malloc(size_of::<Loop>()) as *mut Loop;
         if l.is_null() {
             oom();
@@ -495,7 +474,7 @@ extern "C" fn loop_finalize(p: usize) {
         (*l).slots.free();
         (*l).timers.free();
         (*l).heap.free();
-        sys::close((*l).epfd);
+        poller::poller_close((*l).epfd);
         let b = (*l).inbox;
         let mut items = {
             let _g = (*b).lock.lock();
@@ -628,39 +607,25 @@ unsafe fn watch_slow(l: &mut Loop, fd: i64, ident: u32, events: i64, ms: i64, cb
             } else {
                 slot.ident
             };
-            let mut ev = sys::epoll_event {
-                events: WATCH_MASK,
-                data: (u64::from(id) << 32) | fd as u64,
-            };
-            let op = if slot.registered {
-                sys::EPOLL_CTL_MOD
-            } else {
-                sys::EPOLL_CTL_ADD
-            };
+            let data = (u64::from(id) << 32) | fd as u64;
             #[cfg(test)]
             WATCH_CTLS.fetch_add(1, Ordering::Relaxed);
-            let mut r = sys::epoll_ctl(epfd, op, fd as i32, &mut ev);
-            if r < 0 {
-                // The descriptor was closed and its number reused, or was
-                // added by an earlier watch that failed half-way.
-                let e = errno();
-                if op == sys::EPOLL_CTL_MOD && e == ENOENT {
-                    r = sys::epoll_ctl(epfd, sys::EPOLL_CTL_ADD, fd as i32, &mut ev);
-                } else if op == sys::EPOLL_CTL_ADD && e == EEXIST {
-                    r = sys::epoll_ctl(epfd, sys::EPOLL_CTL_MOD, fd as i32, &mut ev);
-                }
-            }
+            let r = poller::watch(epfd, fd as i32, data, slot.registered, want);
             if r < 0 {
                 slot.registered = false;
                 return -i64::from(errno());
             }
+            // The directions the backend could not register (macOS only,
+            // never one of `want`) count as ready: a later watch for one
+            // asks again and fails (ADR-270).
+            let missing = r as u8;
             if fresh {
                 slot.registered = true;
                 slot.ident = id;
-                slot.ready = 0;
+                slot.ready = missing;
                 slot.sticky = false;
             } else {
-                slot.ready &= !want;
+                slot.ready = (slot.ready & !want) | missing;
             }
         }
         slot.want = want;
@@ -797,7 +762,7 @@ pub unsafe extern "C" fn cirka_loop_unwatch(o: Obj, fd: i64) -> i64 {
         let epfd = l.epfd;
         let slot = l.slots.at(fd as usize);
         if slot.registered {
-            sys::epoll_ctl(epfd, sys::EPOLL_CTL_DEL, fd as i32, core::ptr::null_mut());
+            poller::unwatch(epfd, fd as i32);
             slot.registered = false;
         }
         let cb = slot.cb;
@@ -1134,10 +1099,7 @@ unsafe fn inbox_state_locked(b: *mut Inbox) -> (bool, bool) {
 #[inline(never)]
 unsafe fn inbox_woken(l: *mut Loop) {
     // SAFETY: the loop's own inbox.
-    unsafe {
-        let mut n: u64 = 0;
-        sys::read((*(*l).inbox).efd, &mut n as *mut u64 as *mut c_void, 8);
-    }
+    unsafe { poller::waker_drain((*(*l).inbox).efd) }
 }
 
 /// Frees the timeout `timer` of the watch of `slot`, which is ready
@@ -1157,7 +1119,7 @@ unsafe fn drop_timer(l: *mut Loop, slot: &mut Slot, timer: u32) {
 ///
 /// # Safety
 /// On the loop's thread.
-unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
+unsafe fn dispatch(l: *mut Loop, ev: poller::Event) {
     // SAFETY: the loop's own state.
     unsafe {
         let data = ev.data;
@@ -1178,19 +1140,19 @@ unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
         }
         let e = ev.events;
         let mut got = 0u8;
-        if e & (sys::EPOLLIN | sys::EPOLLPRI) != 0 {
+        if e & (poller::IN | poller::PRI) != 0 {
             got |= EV_READ as u8;
         }
-        if e & sys::EPOLLOUT != 0 {
+        if e & poller::OUT != 0 {
             got |= EV_WRITE as u8;
         }
-        let failed = e & (sys::EPOLLERR | sys::EPOLLHUP) != 0;
+        let failed = e & (poller::ERR | poller::HUP) != 0;
         if failed {
             // The read or write the callback waits for now fails or sees
             // the end: report it as ready too.
             got |= (EV_READ | EV_WRITE) as u8;
         }
-        if failed || e & (sys::EPOLLRDHUP | sys::EPOLLPRI) != 0 {
+        if failed || e & (poller::RDHUP | poller::PRI) != 0 {
             slot.sticky = true;
         }
         slot.ready |= got;
@@ -1238,7 +1200,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
         let t = tls::tls();
         let outer = (*t).cur_loop;
         (*t).cur_loop = o;
-        let mut evs = [sys::epoll_event { events: 0, data: 0 }; BATCH];
+        let mut evs = [poller::NO_EVENT; BATCH];
         let result = loop {
             run_inbox(l);
             // The clock is read only when there are timers (FEAT-1024).
@@ -1256,7 +1218,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
                 break 0;
             }
             let timeout = if queued { 0 } else { timeout_ms(&mut *l) };
-            let n = sys::epoll_wait((*l).epfd, evs.as_mut_ptr(), BATCH as i32, timeout);
+            let n = poller::wait((*l).epfd, &mut evs, timeout);
             if n < 0 {
                 wait_failed();
                 continue;
@@ -1280,7 +1242,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
 #[inline(never)]
 fn wait_failed() {
     if errno() != EINTR {
-        io::fatal(b"epoll_wait failed", 2);
+        io::fatal(poller::WAIT_FAILED, 2);
     }
 }
 

@@ -5,8 +5,8 @@
 //! below. The values come from the SDK's headers, named at each group
 //! (xnu `bsd/sys/*.h`, Libc and libpthread headers).
 //!
-//! What macOS does not have, and the runtime has not ported yet (the event
-//! loop's epoll and eventfd, signalfd: FEAT-0053), keeps its Linux name
+//! What macOS does not have, and the runtime has not ported yet (signalfd:
+//! FEAT-0053), keeps its Linux name
 //! here so that the rest of the runtime compiles, and ends the program
 //! with "... is not supported on macOS yet" ([`super::unsupported`]).
 
@@ -921,61 +921,14 @@ unsafe fn timed_wait(set: &sigset_t, timeout: &timespec) -> c_int {
 
 // ---- the Linux calls not ported yet (FEAT-0053): clear failures ----
 
-pub const EPOLL_CLOEXEC: c_int = 0;
-pub const EPOLL_CTL_ADD: c_int = 1;
-pub const EPOLL_CTL_DEL: c_int = 2;
-pub const EPOLL_CTL_MOD: c_int = 3;
-pub const EPOLLIN: u32 = 0x001;
-pub const EPOLLPRI: u32 = 0x002;
-pub const EPOLLOUT: u32 = 0x004;
-pub const EPOLLERR: u32 = 0x008;
-pub const EPOLLHUP: u32 = 0x010;
-pub const EPOLLRDHUP: u32 = 0x2000;
-pub const EPOLLONESHOT: u32 = 1 << 30;
-pub const EPOLLET: u32 = 1 << 31;
-pub const EFD_CLOEXEC: c_int = 0;
-pub const EFD_NONBLOCK: c_int = 0;
 pub const SFD_NONBLOCK: c_int = 0;
 pub const SFD_CLOEXEC: c_int = 0;
-
-/// Linux's `struct epoll_event`, for the event loop until its kqueue
-/// backend exists.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct epoll_event {
-    pub events: u32,
-    pub data: u64,
-}
 
 /// Linux's `struct signalfd_siginfo` (128 bytes).
 #[repr(C)]
 pub struct signalfd_siginfo {
     pub ssi_signo: u32,
     _rest: [u8; 124],
-}
-
-/// # Safety
-/// None: ends the program.
-pub unsafe fn epoll_create1(_flags: c_int) -> c_int {
-    super::unsupported("the event loop (epoll)")
-}
-
-/// # Safety
-/// None: ends the program.
-pub unsafe fn epoll_ctl(_epfd: c_int, _op: c_int, _fd: c_int, _ev: *mut epoll_event) -> c_int {
-    super::unsupported("the event loop (epoll)")
-}
-
-/// # Safety
-/// None: ends the program.
-pub unsafe fn epoll_wait(_epfd: c_int, _evs: *mut epoll_event, _max: c_int, _t: c_int) -> c_int {
-    super::unsupported("the event loop (epoll)")
-}
-
-/// # Safety
-/// None: ends the program.
-pub unsafe fn eventfd(_init: u32, _flags: c_int) -> c_int {
-    super::unsupported("the event loop's wake-up (eventfd)")
 }
 
 /// # Safety
