@@ -199,7 +199,7 @@ fn main() -> IO () { pure () }
 "#,
     );
     for line in [
-        "#ifndef CIRKA_T_H",
+        "#ifndef CIRKA_EXPORT_T_H",
         "struct __attribute__((packed)) Pk {\n    char a;\n    int b;\n};",
         "sizeof(struct Pk) == 5 && alignof(struct Pk) == 1",
         "offsetof(struct Pk, b) == 1",
