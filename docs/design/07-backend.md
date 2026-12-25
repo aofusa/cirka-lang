@@ -135,7 +135,7 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <stem>.o
 # staticlib: モジュールとランタイムを 1 つのオブジェクトにまとめ、C API と書き出した関数だけを大域にする (ADR-289)
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.module.o
-$CIRKA_NM --defined-only --extern-only <runtime-pic>/libcirka_rt.a      # 弱い定義のうち `_` で始まらない名前を拾う (floor・fma ...)
+$CIRKA_NM --defined-only --extern-only <runtime-pic>/libcirka_rt.a      # 弱い定義のうち C の数学関数の名前を拾う (floor・fma ...)
 $CIRKA_OBJCOPY --localize-symbols=<work>/weak.txt <runtime-pic>/libcirka_rt.a <work>/runtime-local.a
 $CIRKA_CLANG --target=$CIRKA_TARGET -Wno-override-module -nostdlib -r -Wl,--force-group-allocation \
     -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown \
@@ -161,9 +161,10 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
     `.init_array`・TLS (local-dynamic)・`.eh_frame` は同じオブジェクトの中の参照なので、記号が局所になっても変わらない。
   - セクショングループ (COMDAT) は `--force-group-allocation` で残さない。残すと、ホストのリンカが同じ署名のグループ
     (Rust のホストの `DW.ref.rust_eh_personality`) と 1 つにまとめ、こちらの参照が捨てられたセクションを指す。
-  - 弱い大域の定義のうち `_` で始まらないもの (compiler-builtins の `floor`・`fma`・`fmod` ...) は、`-r` の前にランタイムの写しで局所にする。
-    モジュールとランタイムの呼び出しは未定義のまま残り、ホストの `-lm` が解決する (BUG-0154)。`__udivti3` などの `_` で始まる名前は残す
-    (libgcc にないものがある)。
+  - 弱い大域の定義のうち C の数学関数の名前 (C11 §7.12 と、compiler-builtins が定義し glibc にもある C23 の関数。接尾辞なし・`f`・`l`・`f128`:
+    compiler-builtins の `floor`・`fma`・`fmodf` ...) は、`-r` の前にランタイムの写しで局所にする。モジュールとランタイムの呼び出しは
+    未定義のまま残り、ホストの `-lm` が解決する (BUG-0154)。libm が必ず定義する名前だけを局所にするので、ホストのリンクで未定義のまま
+    残ることはない。ほかの弱い名前は残す: `__udivti3` など (libgcc にないものがある) と、C ライブラリにない `f16` の関数。
   - `.llvm_addrsig` は削る。`-r` のあとでは記号の番号が合わず、残るとホストの lld が、番地を取った関数を畳み込む。
 - `obj` と `staticlib` は、プログラムの C のライブラリ (`extern` の `link`・`achc.toml` の `[link]`) と、コマンド行の `-l`・`-L`・`-Wl,`
   をリンクしない (ホストのリンクで渡す)。`build` は、ホストのリンクに要る引数を注意 (`note: link the host with: ...`) として出す

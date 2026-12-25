@@ -53,7 +53,7 @@ cc main.c libm_user.a -lm -lpthread -Wl,-Map,out.map
 ## メモ
 
 - 2026-12-24 に FEAT-1040 の作業中に起票した。
-- 2026-12-25 (BUG-0195、ADR-289): `staticlib` では起きなくなる。アーカイブを作るときに、ランタイムの写しで弱い大域の定義のうち `_` で始まらない名前
+- 2026-12-25 (BUG-0195、ADR-289): `staticlib` では起きなくなる。アーカイブを作るときに、ランタイムの写しで弱い大域の定義のうち C の数学関数の名前
   (`floor`・`fma` ...) を `llvm-objcopy --localize-symbols` で局所にしてから、モジュールと 1 つのオブジェクトにまとめる (`clang -r`)。
   モジュールとランタイムの数学関数の呼び出しは未定義のまま残り、ホストの `-lm` が解決する。ホスト自身の呼び出しも、アーカイブの記号に
   取られない (アーカイブは数学関数を大域に持たない)。`tests/driver.rs` の `staticlib_keeps_only_the_api_and_the_exports_global` が、

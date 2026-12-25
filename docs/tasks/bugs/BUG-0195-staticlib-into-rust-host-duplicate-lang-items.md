@@ -46,7 +46,7 @@ C のホストと同じく、Rust のホストも静的なアーカイブをリ�
   - `--emit=staticlib` のアーカイブは、モジュールとランタイムを 1 つの再配置可能なオブジェクトにまとめ、大域の定義を
     `cirka_rt_init`・`cirka_rt_shutdown` と書き出した関数だけにして、そのオブジェクト 1 つ (`lib<stem>.o`) を持つ。
   - 道具は新しい設定 `CIRKA_OBJCOPY` (`llvm-objcopy`、`.env.sample`) と、既存の `CIRKA_CLANG`・`CIRKA_NM`・`CIRKA_AR`。
-  - 段 (`native::link_staticlib`): (1) ランタイムのアーカイブの写しで、弱い大域の定義のうち `_` で始まらないもの (`floor`・`fma` ...、BUG-0154) を
+  - 段 (`native::link_staticlib`): (1) ランタイムのアーカイブの写しで、弱い大域の定義のうち C の数学関数の名前 (`floor`・`fma` ...、BUG-0154) を
     `llvm-objcopy --localize-symbols` で局所にする。(2) `clang -nostdlib -r -Wl,--force-group-allocation -Wl,--undefined=<C API>` で
     モジュールの `.o` と写しを 1 つにする。(3) `llvm-objcopy --keep-global-symbols=<C API と書き出した関数> --remove-section=.llvm_addrsig` で、
     ほかの大域の定義を局所にする。(4) `llvm-ar qs` で新しいアーカイブにする。各段の誤りは段の番号と名前を言う。
@@ -61,5 +61,6 @@ C のホストと同じく、Rust のホストも静的なアーカイブをリ�
     (b) `llvm-objcopy` がアーカイブを書き換え、`--keep-global-symbols` が弱い定義も局所にすること、
     (c) `.init_array`・TLS・`.eh_frame` の入った 1 つのオブジェクトを C と Rust のホストがリンクして動かせること、
     (d) `rust_to_cirka` の `cargo build` (`-lm`・`-lpthread` の順序)。
-  - 残る限界: 弱い定義で `_` で始まらず libm・libc にもない名前 (compiler-builtins の f16・f128 の関数など) を、ランタイムの別のメンバが参照すると、
-    未定義のまま残ってホストのリンクが失敗する。出たら、局所にする名前を libm の名前に絞る。
+  - 局所にする名前は C の数学関数の名前 (`native::C_MATH_FUNCTIONS`、接尾辞なし・`f`・`l`・`f128`) に絞った (主セッション)。
+    `_` で始まらない弱い名前をすべて局所にすると、libm・libc にない名前 (compiler-builtins の `f16` の関数など) をランタイムの別のメンバが
+    参照したとき、未定義のまま残ってホストのリンクが失敗しうる。libm が必ず定義する名前だけなら、その心配はない。

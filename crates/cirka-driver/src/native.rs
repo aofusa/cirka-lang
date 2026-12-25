@@ -804,19 +804,104 @@ pub fn kept_global_symbols(exports: &[String]) -> String {
         .collect()
 }
 
+/// The C library's math functions (C11 §7.12, and the C23 functions that
+/// compiler-builtins defines and glibc has), without the `f`, `l` and
+/// `f128` suffixes: the names whose weak compiler-builtins definitions the
+/// C library must win (BUG-0154).
+const C_MATH_FUNCTIONS: &[&str] = &[
+    "acos",
+    "acosh",
+    "asin",
+    "asinh",
+    "atan",
+    "atan2",
+    "atanh",
+    "cbrt",
+    "ceil",
+    "copysign",
+    "cos",
+    "cosh",
+    "erf",
+    "erfc",
+    "exp",
+    "exp10",
+    "exp2",
+    "expm1",
+    "fabs",
+    "fdim",
+    "floor",
+    "fma",
+    "fmax",
+    "fmaximum",
+    "fmaximum_num",
+    "fmin",
+    "fminimum",
+    "fminimum_num",
+    "fmod",
+    "frexp",
+    "hypot",
+    "ilogb",
+    "ldexp",
+    "lgamma",
+    "llrint",
+    "llround",
+    "log",
+    "log10",
+    "log1p",
+    "log2",
+    "logb",
+    "lrint",
+    "lround",
+    "modf",
+    "nan",
+    "nearbyint",
+    "nextafter",
+    "nexttoward",
+    "pow",
+    "remainder",
+    "remquo",
+    "rint",
+    "round",
+    "roundeven",
+    "scalbln",
+    "scalbn",
+    "sin",
+    "sinh",
+    "sqrt",
+    "tan",
+    "tanh",
+    "tgamma",
+    "trunc",
+];
+
+/// Whether `name` is one of [`C_MATH_FUNCTIONS`], also with the `f`, `l` or
+/// `f128` suffix (`floorf`, `ceill`, `fmaf128`). Not with `f16`: glibc has
+/// no `_Float16` functions, so a reference to one must stay inside the
+/// archive.
+fn is_c_math_function(name: &str) -> bool {
+    C_MATH_FUNCTIONS.contains(&name)
+        || ["f128", "f", "l"].iter().any(|s| {
+            name.strip_suffix(s)
+                .is_some_and(|base| C_MATH_FUNCTIONS.contains(&base))
+        })
+}
+
 /// The weak global definitions of the runtime's archive that the C library
 /// must win (BUG-0154), from the output of `nm --defined-only
-/// --extern-only` on it: the names that do not start with `_` and that
-/// compiler-builtins defines as weak symbols (`floor`, `fma`, `fmod`,
-/// ...), sorted, once each. The names with a leading `_` are the
-/// compiler-builtins' own (`__udivti3`, ...), which libgcc may lack.
+/// --extern-only` on it: those of the C math functions
+/// ([`is_c_math_function`]: `floor`, `fma`, `fmodf` ...) that
+/// compiler-builtins defines as weak symbols, sorted, once each. libm
+/// defines every one of them, so a call that stays undefined in the
+/// object is always resolved by the host's `-lm`. Other weak names stay:
+/// compiler-builtins' `__udivti3` (libgcc may lack some), and its `f16`
+/// functions, which no C library has.
 pub fn weak_symbols_to_localize(nm_output: &str) -> Vec<String> {
     let mut names: Vec<String> = nm_output
         .lines()
         .filter_map(|l| {
             let w: Vec<&str> = l.split_whitespace().collect();
             // `<value> <type> <name>`; `W` and `V` are weak definitions.
-            (w.len() == 3 && matches!(w[1], "W" | "V") && !w[2].starts_with('_'))
+            (w.len() == 3 && matches!(w[1], "W" | "V") && is_c_math_function(w[2]))
                 .then(|| w[2].to_string())
         })
         .collect();
@@ -1043,10 +1128,10 @@ mod tests {
     use super::{
         Emit, HOST_RUSTFLAGS, NativeOptions, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS,
         RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args, clang_target_args, find_runtime,
-        is_apple_clang_version, is_windows, keep_global_args, kept_global_symbols, llvm_opt_args,
-        llvm_opt_level, localize_args, relocatable_link_args, version_script,
-        weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs, windows_link_args,
-        windows_runtime_path, workspace_root,
+        is_apple_clang_version, is_c_math_function, is_windows, keep_global_args,
+        kept_global_symbols, llvm_opt_args, llvm_opt_level, localize_args, relocatable_link_args,
+        version_script, weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs,
+        windows_link_args, windows_runtime_path, workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -1323,14 +1408,44 @@ mod tests {
             target: "x86_64-unknown-linux-gnu".into(),
             ..crate::Config::default()
         };
-        // The weak math functions are local in a copy of the archive; the
-        // `_` names (compiler-builtins' `__udivti3`, ...) stay.
+        // The weak C math functions are local in a copy of the archive;
+        // other weak names (compiler-builtins' `__udivti3`, its `f16`
+        // functions, which no C library has, a weak name of the runtime)
+        // stay, and so do strong definitions.
         let nm = "libcirka_rt.a:\nfloor.o:\n0000000000000000 W floor\n\
                   0000000000000010 W fma\n0000000000000020 V cbrt\n\
                   0000000000000030 W __udivti3\n0000000000000040 T cirka_rt_init\n\
                   0000000000000050 W fma\n                 U sqrt\n\
-                  0000000000000060 w weakundef\n0000000000000070 D data\n";
-        assert_eq!(weak_symbols_to_localize(nm), ["cbrt", "floor", "fma"]);
+                  0000000000000060 w weakundef\n0000000000000070 D data\n\
+                  0000000000000080 W floorf\n0000000000000090 W fmaf128\n\
+                  00000000000000a0 W fmaf16\n00000000000000b0 W cirka_hook\n\
+                  00000000000000c0 T ceil\n";
+        assert_eq!(
+            weak_symbols_to_localize(nm),
+            ["cbrt", "floor", "floorf", "fma", "fmaf128"]
+        );
+        for name in [
+            "ceil",
+            "ceill",
+            "modf",
+            "modff",
+            "erfl",
+            "logl",
+            "roundevenf128",
+        ] {
+            assert!(is_c_math_function(name), "{name}");
+        }
+        for name in [
+            "fmaf16",
+            "cirka_hook",
+            "__udivti3",
+            "f",
+            "l",
+            "flo",
+            "floorx",
+        ] {
+            assert!(!is_c_math_function(name), "{name}");
+        }
         assert_eq!(weak_symbols_to_localize("floor.o:\n"), Vec::<String>::new());
         assert_eq!(
             localize_args(
