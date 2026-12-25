@@ -32,7 +32,13 @@ fn clangArgs(ll : String, lib : String, out : String) -> List String {
 
 -- Links `ll` with `lib` into `out` with the clang command `clang`; the
 -- result is the error, if any.
-fn link(erased p : Cap Process, clang : String, ll : String, lib : String, out : String) -> IO (Maybe String) do {
+fn link(
+  erased p : Cap Process,
+  clang : String,
+  ll : String,
+  lib : String,
+  out : String
+) -> IO (Maybe String) do {
   r <- run p (command clang (clangArgs ll lib out));
   pure (linkError clang r)
 }

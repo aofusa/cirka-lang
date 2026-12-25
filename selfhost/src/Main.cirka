@@ -32,7 +32,12 @@ fn command(erased fs : Cap FileSystem, erased p : Cap Process, argv : List Strin
   }
 }
 
-private fn dispatch(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, rest : List String) -> IO Int {
+private fn dispatch(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  rest : List String
+) -> IO Int {
   match cmd {
     "lex" => fileCommand fs Tokens rest;
     "parse" => fileCommand fs Tree rest;
@@ -71,8 +76,10 @@ private fn help() -> IO Int do {
   putStrLn "";
   putStrLn "commands:";
   putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
-  putStrLn "  build    --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE";
-  putStrLn "  run      --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE [-- ARGS...]";
+  putStrLn
+    "  build    --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE";
+  putStrLn
+    "  run      --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE [-- ARGS...]";
   putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
   putStrLn "  emit-ll  --mir [-o OUT] FILE";
   putStrLn "  lex      [--check] FILE...         print the tokens";
