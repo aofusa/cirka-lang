@@ -373,8 +373,13 @@ impl Ds {
         // (BUG-0200). Every import is recorded, as every one is declared.
         if let Some((ty, kind)) = model_int_in(&f.ty, datas, &mut HashSet::new(), 0) {
             let name = f.name.rsplit('.').next().unwrap_or(&f.name);
+            let what = if f.ext {
+                format!("extern `{name}`")
+            } else {
+                format!("foreign import `{name}`")
+            };
             out.c_long_uses.push(c::CLongUse {
-                what: format!("foreign import `{name}`"),
+                what,
                 ty: ty.to_string(),
                 c: kind,
             });
