@@ -329,10 +329,14 @@ tests {
   }
 
   test "arrows and arguments get parentheses where they need them" do {
-    assert (showType (TFun (TFun tInt tInt) (tList (tList tChar))) == "(Int -> Int) -> List (List Char)") "nested";
+    assert
+      (showType (TFun (TFun tInt tInt) (tList (tList tChar))) == "(Int -> Int) -> List (List Char)")
+      "nested";
     assert (showType (tIO tUnit) == "IO ()") "unit";
     assert (showType (TCon "Data.String.Str" Nil) == "Str") "short name";
-    assert (showType (TCon "(,,)" [tInt, TFun tInt tInt, tString]) == "(Int, Int -> Int, String)") "triple"
+    assert
+      (showType (TCon "(,,)" [tInt, TFun tInt tInt, tString]) == "(Int, Int -> Int, String)")
+      "triple"
   }
 
   test "a scheme shows its variables" {
