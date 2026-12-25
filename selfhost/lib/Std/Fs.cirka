@@ -12,6 +12,7 @@ private extern "cirka" {
   fn cirka_fd_read(Int, Int) -> IO String;
   fn cirka_fd_write(Int, String) -> IO Int;
   fn cirka_fd_close(Int) -> IO Int;
+  fn cirka_fs_remove(String) -> IO Int;
 }
 
 -- The contents of the file at `path`.
@@ -41,4 +42,10 @@ private fn writeClose(fd : Int, s : String) -> IO (Result IOError ()) do {
   r <- cirka_fd_write fd s;
   c <- cirka_fd_close fd;
   pure (if (r < 0) { checked r } else { checked c })
+}
+
+-- Removes the file at `path`.
+fn removeFile(erased fs : Cap FileSystem, path : String) -> IO (Result IOError ()) do {
+  r <- cirka_fs_remove path;
+  pure (checked r)
 }
