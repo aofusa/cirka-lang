@@ -7,7 +7,7 @@ module Main;
 
 import Data.String as S;
 import Std.Env (args);
-import Std.Fs (readFile);
+import Std.Fs (readFile, writeFile);
 import Std.IO (IOError, ePutStr, message);
 import Diag (Diag, render);
 import Ast (showModule);
@@ -15,6 +15,8 @@ import Lexer (Token, lex, showTokens);
 import Parser (parseModule, parseResult);
 import Resolve (MkProblem, Resolved, resolveProgram, showProgram);
 import Text (memberStr);
+import Mir (printModule);
+import ToMir (toMir);
 import Typecheck (checkProgram, showChecked);
 
 fn main(fs : Cap FileSystem) -> IO () do {
@@ -37,6 +39,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
     "parse" => fileCommand fs Tree rest;
     "resolve" => programCommand fs Resolving rest;
     "check" => programCommand fs Checking rest;
+    "emit-mir" => emitMir fs rest;
     "help" => help;
     "--help" => help;
     _ => other cmd;
@@ -45,7 +48,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
 
 -- A command of the plan that is not built yet, or an unknown one.
 private fn other(cmd : String) -> IO Int {
-  if (memberStr cmd ["build", "run", "emit-mir", "emit-ll"]) {
+  if (memberStr cmd ["build", "run", "emit-ll"]) {
     notBuilt cmd
   } else {
     usageError ("unknown command `" ++ cmd ++ "`")
@@ -69,7 +72,7 @@ private fn help() -> IO Int do {
   putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
   putStrLn "  build    [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  run      [--lib DIR] FILE|DIR [-- ARGS...]";
-  putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
+  putStrLn "  emit-mir --lib DIR [-o OUT] FILE|DIR  print the MIR before Perceus";
   putStrLn "  emit-ll  [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  lex      [--check] FILE...         print the tokens";
   putStrLn "  parse    [--check] FILE...         print the syntax tree";
@@ -315,6 +318,86 @@ private fn checked(types : Bool, prefix : String, rs : List Resolved) -> IO Int 
 private fn printed(text : String) -> IO Int do {
   putStr text;
   pure 0
+}
+
+-- ---- emit-mir ----
+
+-- The options of `emit-mir`: the library's directory, the output file,
+-- whether `--perceus` is given, and the inputs (last first while they are
+-- read).
+data EmitArgs { MkEmitArgs (Maybe String) (Maybe String) Bool (List String); }
+
+-- `emit-mir --lib DIR [-o OUT] FILE|DIR`: the MIR of the program before
+-- Perceus (17-selfhost.md §5, §9).
+private fn emitMir(erased fs : Cap FileSystem, rest : List String) -> IO Int {
+  match emitArgs rest (MkEmitArgs Nothing Nothing False Nil) {
+    Err msg => usageError msg;
+    Ok (MkEmitArgs lib out perceus inputs) => if (perceus) {
+      notBuilt "emit-mir --perceus"
+    } else {
+      match lib {
+        Nothing => usageError "`emit-mir` needs `--lib DIR`";
+        Just dir => match inputs {
+          [input] => emitProgram fs dir out input;
+          Nil => usageError "`emit-mir` needs a file";
+          _ => usageError "`emit-mir` takes one input";
+        };
+      }
+    };
+  }
+}
+
+private fn emitArgs(items : List String, acc : EmitArgs) -> Result String EmitArgs {
+  match acc {
+    MkEmitArgs lib out perceus inputs => match items {
+      Nil => Ok (MkEmitArgs lib out perceus (reverse inputs));
+      a :: rest => if (a == "--perceus") {
+        emitArgs rest (MkEmitArgs lib out True inputs)
+      } else if (a == "--lib" || a == "-o") {
+        match rest {
+          Nil => Err ("`" ++ a ++ "` needs a value");
+          v :: more => emitArgs more (if (a == "-o") { MkEmitArgs lib (Just v) perceus inputs } else { MkEmitArgs (Just v) out perceus inputs });
+        }
+      } else if (isOption a) {
+        Err ("unknown option `" ++ a ++ "`")
+      } else {
+        emitArgs rest (MkEmitArgs lib out perceus (a :: inputs))
+      };
+    };
+  }
+}
+
+private fn emitProgram(erased fs : Cap FileSystem, lib : String, out : Maybe String, input : String) -> IO Int do {
+  r <- resolveProgram fs lib input;
+  match r {
+    Err (MkProblem path errs) => reportAll path errs;
+    Ok rs => match checkProgram rs {
+      Err (MkProblem path errs) => reportAll path errs;
+      Ok c => match toMir c {
+        Err (MkProblem path errs) => reportAll path errs;
+        Ok m => output fs out (printModule m);
+      };
+    };
+  }
+}
+
+-- Writes `text` to the file `out`, or to standard output.
+private fn output(erased fs : Cap FileSystem, out : Maybe String, text : String) -> IO Int {
+  match out {
+    Nothing => printed text;
+    Just path => do {
+      r <- writeFile fs path text;
+      match r {
+        Err e => cannotWrite path e;
+        Ok _ => pure 0;
+      }
+    };
+  }
+}
+
+private fn cannotWrite(path : String, e : IOError) -> IO Int do {
+  ePutStr (path ++ ": error: cannot write the file: " ++ message e ++ "\n");
+  pure 1
 }
 
 -- ---- reports ----
