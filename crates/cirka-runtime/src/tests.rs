@@ -904,3 +904,29 @@ fn text_chunks_end_with_whole_characters() {
     assert!(c[0].ends_with(b"\xF0"));
     std::fs::remove_file(&path).unwrap();
 }
+
+/// A read that reaches the end of the input leaves `errno` 0, whatever it
+/// was before, so that `getContents` after the last line gives `Ok ""`
+/// (BUG-0171: on macOS, setting 0 wrote Darwin's 67).
+#[test]
+fn a_read_at_the_end_of_the_input_sets_errno_to_zero() {
+    use crate::stdio::{cirka_errno, cirka_fd_read};
+    use crate::sys;
+    let _g = crate::test_lock();
+    // SAFETY: descriptors made here; the strings are released.
+    unsafe {
+        let mut p = [0i32; 2];
+        assert_eq!(sys::pipe_cloexec(p.as_mut_ptr()), 0);
+        sys::close(p[1]);
+        for max in [16, -1] {
+            crate::tls::set_errno(9999);
+            let d = cirka_fd_read(i64::from(p[0]), max);
+            assert!(crate::io::bytes_of(d).is_empty());
+            assert_eq!(cirka_errno(), 0, "max {max}");
+            // SAFETY: this thread's errno location.
+            assert_eq!(*sys::errno_location(), 0, "the OS's errno too");
+            cirka_drop(d);
+        }
+        sys::close(p[0]);
+    }
+}

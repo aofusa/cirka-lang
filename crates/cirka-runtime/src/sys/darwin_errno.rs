@@ -178,6 +178,10 @@ mod tests {
     #[test]
     fn darwins_common_errors_are_linuxs() {
         for (darwin, linux) in [
+            // No error: the old inverse found 0 in the table's gaps and
+            // gave 67 (EPROCLIM), so every success that set errno to 0
+            // read back as error 1067 (BUG-0171, std_stdin).
+            (0, 0),
             (1, 1),     // EPERM
             (2, 2),     // ENOENT
             (9, 9),     // EBADF
