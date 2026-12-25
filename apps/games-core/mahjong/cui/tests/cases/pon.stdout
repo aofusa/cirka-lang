@@ -1,0 +1,59 @@
+Mahjong: type help for the commands. Seed 1, dealer P1.
+P1 discards 4m.
+Round E, dealer P1, wall 69, dora indicators: 8m
+P1 (E) 25000
+    discards: 4m
+P2 (S) 25000
+    discards: 
+P3 (W) 25000
+    discards: 
+You (N) 25000
+    discards: 
+Hand: 4m 4m 1p 2p 3p 4p 5p 6p 7s 8s 9s Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13
+P1 discarded 4m. You can: pon, pass.
+You cannot ron that tile.
+You cannot chi that tile.
+You pon 4m from P1.
+Round E, dealer P1, wall 69, dora indicators: 8m
+P1 (E) 25000
+    discards: 
+P2 (S) 25000
+    discards: 
+P3 (W) 25000
+    discards: 
+You (N) 25000  melds: pon 4m
+    discards: 
+Hand: 1p 2p 3p 4p 5p 6p 7s 8s 9s Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11
+Your turn. Options: d X
+Round E, dealer P1, wall 69, dora indicators: 8m
+P1 (E) 25000
+    discards: 
+P2 (S) 25000
+    discards: 
+P3 (W) 25000
+    discards: 
+You (N) 25000  melds: pon 4m
+    discards: 
+Hand: 1p 2p 3p 4p 5p 6p 7s 8s 9s Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11
+Your turn. Options: d X
+You discard 1p.
+P1 discards 2p.
+P2 discards E.
+P3 discards E.
+Round E, dealer P1, wall 65, dora indicators: 8m
+P1 (E) 25000
+    discards: 2p
+P2 (S) 25000
+    discards: E
+P3 (W) 25000
+    discards: E
+You (N) 25000  melds: pon 4m
+    discards: 1p
+Hand: 2p 3p 4p 5p 5p 6p 7s 8s 9s Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11
+Drawn: 5p
+Your turn. Options: d X
+Bye.

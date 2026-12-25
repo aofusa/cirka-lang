@@ -1,0 +1,48 @@
+Mahjong: type help for the commands. Seed 1, dealer You.
+Round E, dealer You, wall 69, dora indicators: 2p
+P1 (S) 25000
+    discards: 
+P2 (W) 25000
+    discards: 
+P3 (N) 25000
+    discards: 
+You (E) 25000
+    discards: 
+Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 5s 5s  N
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: N
+Your turn. Options: d X, riichi N
+That discard does not leave a tenpai hand.
+You declare riichi.
+You discard N.
+P1 discards E.
+P2 discards E.
+P3 discards E.
+Round E, dealer You, wall 65, dora indicators: 2p
+P1 (S) 25000
+    discards: E
+P2 (W) 25000
+    discards: E
+P3 (N) 25000
+    discards: E
+You (E) 24000 riichi
+    discards: N
+Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 6p 5s 5s
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6p
+Your turn. Options: d X
+Round E, dealer You, wall 65, dora indicators: 2p
+P1 (S) 25000
+    discards: E
+P2 (W) 25000
+    discards: E
+P3 (N) 25000
+    discards: E
+You (E) 24000 riichi
+    discards: N
+Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 6p 5s 5s
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6p
+Your turn. Options: d X
+After riichi you can only discard the tile you drew.
+Bye.
