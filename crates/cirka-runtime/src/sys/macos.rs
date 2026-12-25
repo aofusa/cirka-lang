@@ -338,7 +338,6 @@ unsafe extern "C" {
     fn pipe(fds: *mut c_int) -> c_int;
     fn accept(fd: c_int, addr: *mut sockaddr_storage, len: *mut u32) -> c_int;
     fn sigpending(set: *mut sigset_t) -> c_int;
-    fn getpid() -> c_int;
     fn sigwait(set: *const sigset_t, sig: *mut c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, n: size_t) -> ssize_t;
     pub fn write(fd: c_int, buf: *const c_void, n: size_t) -> ssize_t;
