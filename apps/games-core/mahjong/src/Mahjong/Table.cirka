@@ -1367,4 +1367,70 @@ tests {
     assert (isOver c) "seed 3 ends";
     assert (xPointsConserved c) "seed 3 points"
   }
+
+  -- A table is fit for display when it renders and still holds all 136 tiles.
+  fn xSeededOk(seed : Int, dealer : Int) -> Bool {
+    let t = newTable (wallForSeed seed) dealer 0;
+    tileTotal t == 136 && strLength (renderTable t) > 0
+  }
+
+  fn xShantenOf(seed : Int, seat : Int) -> Int {
+    shantenOf (pHand (playerAt (newTable (wallForSeed seed) 0 0) seat)) 0
+  }
+
+  test "the hand text pads every tile and position to three columns" do {
+    let t = xTable "12m6z" "" 0 (Acting 0);
+    assertEq (handText t) "Hand: 1m 2m Gr\nPos:   1  2  3\n";
+    let u = xTable "1m2m3m4m5m6m7m8m9m1z2z3z4z" "" 0 (Acting 0);
+    assertEq
+      (handText u)
+      "Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m  E  S  W  N\nPos:   1  2  3  4  5  6  7  8  9 10 11 12 13\n"
+  }
+
+  test "tables from seeds render for every dealer" do {
+    assert (xSeededOk 1 0) "seed 1 dealer 0";
+    assert (xSeededOk 1 1) "seed 1 dealer 1";
+    assert (xSeededOk 1 2) "seed 1 dealer 2";
+    assert (xSeededOk 1 3) "seed 1 dealer 3";
+    assert (xSeededOk 5 0) "seed 5 dealer 0";
+    assert (xSeededOk 11 0) "seed 11 dealer 0";
+    assert (xSeededOk 11 1) "seed 11 dealer 1";
+    assert (xSeededOk 11 2) "seed 11 dealer 2";
+    assert (xSeededOk 11 3) "seed 11 dealer 3"
+  }
+
+  test "a rendered table shows your hand and the wall" do {
+    let t = newTable (wallForSeed 1) 0 0;
+    assertEqInt (length (pHand (playerAt t 0))) 14;
+    assert (strLength (renderTable t) > 0) "renders";
+    assertEq
+      (handText t)
+      "Hand: 1m 2m 2m 3m 2p 6p 7p 1s 3s 5s 5s 6s  E  E\nPos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14\nDrawn: 2p\n"
+  }
+
+  test "whole hands from seeds 1 and 11 end" do {
+    let a = xPlayFull 1 0;
+    assert (isOver a) "seed 1 dealer 0 ends";
+    assertEqInt (tileTotal a) 136;
+    let b = xPlayFull 11 1;
+    assert (isOver b) "seed 11 dealer 1 ends";
+    assertEqInt (tileTotal b) 136;
+    assert (xPointsConserved b) "seed 11 points";
+    let c = xPlayFull 11 0;
+    assert (isOver c) "seed 11 dealer 0 ends";
+    assert (xPointsConserved c) "seed 11 dealer 0 points"
+  }
+
+  -- Shanten numbers of dealt hands, from a brute-force search over all splits (a Python script
+  -- that agrees with the tests of `Mahjong.Hand`). Dealer 0: seat 0 holds 14 tiles, seat 1 holds 13.
+  test "the shanten number of dealt hands" do {
+    assertEqInt (xShantenOf 1 0) 2;
+    assertEqInt (xShantenOf 1 1) 3;
+    assertEqInt (xShantenOf 5 0) 4;
+    assertEqInt (xShantenOf 5 1) 4;
+    assertEqInt (xShantenOf 11 0) 3;
+    assertEqInt (xShantenOf 11 1) 4;
+    assertEqInt (xShantenOf 2 0) 3;
+    assertEqInt (xShantenOf 3 0) 3
+  }
 }

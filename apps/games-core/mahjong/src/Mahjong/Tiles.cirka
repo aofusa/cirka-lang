@@ -160,8 +160,9 @@ fn tilesText(ks : List Int) -> String {
   }
 }
 
--- A name padded with blanks on the left to three columns.
-fn pad3(s : String) -> String { if (strLength s >= 3) { s } else { " " ++ pad3 s } }
+-- A name padded with blanks on the left to three columns (a loop: each step adds one blank
+-- to the text it passes on, so it ends after at most three steps).
+fn pad3(s : String) -> String { if (strLength s >= 3) { s } else { pad3 (" " ++ s) } }
 
 -- ---- lists ----
 
@@ -439,6 +440,14 @@ tests {
     assert (isNothing (compactTiles "0m")) "no zero";
     assert (isNothing (compactTiles "1q")) "bad suit";
     assertEqInt (length (tilesOf "")) 0
+  }
+
+  test "names are padded to three columns" do {
+    assertEq (pad3 "E") "  E";
+    assertEq (pad3 "5m") " 5m";
+    assertEq (pad3 "") "   ";
+    assertEq (pad3 "Wh ") "Wh ";
+    assertEq (pad3 "abcd") "abcd"
   }
 
   test "words are read as tiles" do {
