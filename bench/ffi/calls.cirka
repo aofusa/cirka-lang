@@ -8,7 +8,7 @@ module Main;
 import Foreign;
 
 extern "C" {
-  struct Pair { a : CLong; b : CLong }
+  struct Pair { a : CLong; b : CLong; }
 }
 
 export "C" fn ffi_noop(x : Int) -> Int { x }

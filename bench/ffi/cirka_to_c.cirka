@@ -11,7 +11,7 @@ import Foreign;
 import Std.Time as T;
 
 extern "C" link "callee" {
-  struct Pair { a : CLong; b : CLong }
+  struct Pair { a : CLong; b : CLong; }
   fn ffi_c_noop(Int) -> IO Int;
   fn ffi_c_add(Int, Int) -> IO Int;
   fn ffi_c_pair_sum(Ptr Pair) -> IO Int;
@@ -23,21 +23,27 @@ fn loopBase(i : Int, n : Int, acc : Int) -> IO Int {
 }
 
 fn loopNoop(i : Int, n : Int, acc : Int) -> IO Int {
-  if (i >= n) { pure acc } else do {
+  if (i >= n) {
+    pure acc
+  } else do {
     r <- ffi_c_noop (acc + i);
     loopNoop (i + 1) n r
   }
 }
 
 fn loopAdd(i : Int, n : Int, acc : Int) -> IO Int {
-  if (i >= n) { pure acc } else do {
+  if (i >= n) {
+    pure acc
+  } else do {
     r <- ffi_c_add acc i;
     loopAdd (i + 1) n r
   }
 }
 
 fn loopPair(p : Ptr Pair, i : Int, n : Int, acc : Int) -> IO Int {
-  if (i >= n) { pure acc } else do {
+  if (i >= n) {
+    pure acc
+  } else do {
     r <- ffi_c_pair_sum p;
     loopPair p (i + 1) n (r + acc)
   }
@@ -52,8 +58,8 @@ fn bestOf(
   body : Int -> IO Int,
   best : Float,
   sink : Int
-) -> IO (Float, Int) do {
-  if (reps <= 0) do {
+) -> IO (Float, Int) {
+  if (reps <= 0) {
     pure (best, sink)
   } else do {
     t0 <- T.monotonic clk;
@@ -77,6 +83,9 @@ fn main(clk : Cap Clock) -> IO () do {
   s0 <- report clk "cirka loop, no call" n (\m => loopBase 0 m 0);
   s1 <- report clk "cirka -> c noop" n (\m => loopNoop 0 m 0);
   s2 <- report clk "cirka -> c add" n (\m => loopAdd 0 m 0);
-  s3 <- withValue (MkPair (MkCLong 1) (MkCLong 2)) (\p => report clk "cirka -> c pair_sum(ptr)" n (\m => loopPair p 0 m 0));
+  s3 <-
+    withValue
+      (MkPair (MkCLong 1) (MkCLong 2))
+      (\p => report clk "cirka -> c pair_sum(ptr)" n (\m => loopPair p 0 m 0));
   putStrLn ("checksum " ++ show (s0 + s1 + s2 + s3))
 }
