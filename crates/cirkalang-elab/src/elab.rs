@@ -6517,10 +6517,11 @@ impl<'r> Elab<'r> {
                             ),
                         )
                         .with_note(
-                            "each function pointer, struct or union, pointer, array and type \
-                             wrapping one value counts as one level (the C types of `Foreign`, \
-                             such as `CInt`, count none), and the C header spells the types \
-                             of an export up to that depth",
+                            "each function pointer, pointer, array and type wrapping one value \
+                             counts as one level (the C types of `Foreign`, such as `CInt`, \
+                             count none, and the fields of a struct or union start again at \
+                             0), and the C header spells the types of an export up to that \
+                             depth",
                         )
                         .with_help(
                             "make the type shallower, or pass the deep part behind an untyped \
@@ -6727,11 +6728,12 @@ impl<'r> Elab<'r> {
     ///
     /// The check fails closed: a type nested more than
     /// [`EXPORT_TYPE_DEPTH`] levels deep is also reported. Each function
-    /// pointer, struct or union, pointer, array and wrapping type is one
-    /// level, and a C type of `Foreign` that [`foreign_c_name`] spells
-    /// (`CInt`) is a leaf that spends none, as the C header counts them
-    /// (`cirkalang-lower`'s `spell`, which starts again at each struct). So
-    /// the header can spell every type this accepts.
+    /// pointer, pointer, array and wrapping type is one level, the fields
+    /// of a struct or union start again at level 0, and a C type of
+    /// `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf that
+    /// spends none, as the C header counts them (`cirkalang-lower`'s
+    /// `spell`, which starts again at each struct). So the header can spell
+    /// every type this accepts.
     fn export_bad_fun_ptr(
         &self,
         ty: &Val,
@@ -6755,14 +6757,28 @@ impl<'r> Elab<'r> {
             if walk.records.contains(&d) {
                 return None;
             }
+            // The fields are judged as the C header spells them: it writes
+            // each struct or union once, by itself, and spells every field
+            // from depth 0 with no outer cycle (`record_fields`). So the
+            // fields start again at depth 0, with none of the cycle frames
+            // from outside the record (a frame from outside could skip a
+            // cycle that the header spells again in full, deeper than this
+            // measured). Each record is checked once (`walk.records`): the
+            // header spells a record met again, also one that reaches
+            // itself (`struct Node { next : Ptr Node; }`), by its tag
+            // without going into it, so this ends.
             walk.records.push(d);
+            let outer = std::mem::take(&mut walk.stack);
+            let mut found = None;
             for (name, fspan, t) in self.c_record_named_fields(d) {
-                if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, depth + 1) {
+                if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, 0) {
                     bad.fields.insert(0, (d, name, fspan));
-                    return Some(bad);
+                    found = Some(bad);
+                    break;
                 }
             }
-            return None;
+            walk.stack = outer;
+            return found;
         }
         match self.prog.name(d) {
             "Foreign.FunPtr" if args.len() == 1 => {

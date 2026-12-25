@@ -1498,7 +1498,11 @@ fn emit_header_names_and_clashes() {
         &dir.join("header_deep_chain.cirka"),
         "E1277",
         1,
-        &["nested more than 16 levels deep", "`S0.s`"],
+        &[
+            "its function type is not a C function type",
+            "`S0.s`",
+            "`S17.cb`",
+        ],
     );
     let (r, header) = build("deep", &dir.join("header_deep.cirka"));
     assert_eq!(r.code, 0, "{}", r.stderr);

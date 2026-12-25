@@ -331,3 +331,94 @@ fn main() -> IO () { pure () }
         "{errs:?}"
     );
 }
+
+/// The source of the review's input (BUG-0194, item 6): a wrapper `X` of a
+/// function pointer whose parameter points to a struct `R`, whose field
+/// holds `X` again (through `W`), and whose result is `levels` nested
+/// function pointers.
+fn record_cycle_src(levels: usize) -> String {
+    format!(
+        "module Main;\n\nimport Foreign;\n\n\
+         data X {{ MkX (FunPtr (Ptr R -> {})); }}\n\n\
+         data W {{ MkW X; }}\n\n\
+         extern \"C\" {{\n  struct R {{ f : W }}\n}}\n\n\
+         export \"C\" fn e(x : X) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n",
+        nested_fun_ptr(levels)
+    )
+}
+
+/// The fields of a struct are judged as the C header spells them (BUG-0194,
+/// item 6): from level 0, with no cycle frame from outside the struct. The
+/// header spells `R.f` by itself: `W` at level 0, `X` at 1, its function
+/// pointer at 2, and that function pointer's parameter and result at 3. So
+/// a result of 13 nested function pointers puts its innermost `CInt` at
+/// level 3 + 13 = 16: accepted, and the header is written. With 14 it is at
+/// 17: E1277, not an internal error ("no C type for the field `R.f`"). The
+/// check used to keep the frame of `X` from the parameter, skip `X` inside
+/// `R.f` as a cycle, and so measure only the parameter's path.
+#[test]
+fn export_record_fields_start_again_at_level_zero() {
+    let h = header_of(&record_cycle_src(13));
+    assert!(h.contains("struct R {\n    R_f_fn f;\n};"), "{h}");
+    assert!(h.contains("int e(e_arg0_fn x);"), "{h}");
+    let errs = elab_errors(&record_cycle_src(14));
+    assert!(
+        errs.iter()
+            .any(|(c, m)| c.as_deref() == Some("E1277")
+                && m.contains("nested more than 16 levels deep")),
+        "{errs:?}"
+    );
+}
+
+/// A struct that points to itself is accepted and the check ends (BUG-0194,
+/// item 6): each struct's fields are checked once, and a struct met again
+/// is not entered, as the header spells it by its tag.
+#[test]
+fn export_self_pointing_struct_is_accepted() {
+    let h = header_of(
+        r#"module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Node { next : Ptr Node; v : CInt }
+}
+
+export "C" fn f(n : Ptr Node) -> CInt { MkCInt 0 }
+
+fn main() -> IO () { pure () }
+"#,
+    );
+    assert!(
+        h.contains("struct Node {\n    struct Node *next;\n    int v;\n};"),
+        "{h}"
+    );
+    assert!(h.contains("int f(struct Node *n);"), "{h}");
+}
+
+/// A struct reached deep in a parameter, with shallow fields (BUG-0194,
+/// item 6): 15 nested function pointers put the innermost `Ptr R` at level
+/// 15 and `R` at 16, within the limit. The fields of `R` start again at
+/// level 0, as the header spells them, so its function pointer field (the
+/// field at 0, its parameter and result at 1) is accepted although it lies
+/// "below" level 16 on the parameter's path.
+#[test]
+fn export_deep_record_with_shallow_fields_is_accepted() {
+    let mut t = "Ptr R".to_string();
+    for _ in 0..15 {
+        t = format!("FunPtr ({t} -> CInt)");
+    }
+    let h = header_of(&format!(
+        "module Main;\n\nimport Foreign;\n\n\
+         extern \"C\" {{\n  struct R {{ cb : FunPtr (CInt -> CInt); n : CInt }}\n}}\n\n\
+         export \"C\" fn deep(cb : {t}) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n"
+    ));
+    let inner = format!("deep_arg0{}_fn", "_arg0".repeat(14));
+    assert!(
+        h.contains(&format!("typedef int (*{inner})(struct R *);")),
+        "{h}"
+    );
+    assert!(h.contains("typedef int (*R_cb_fn)(int);"), "{h}");
+}

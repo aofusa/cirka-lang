@@ -887,7 +887,9 @@ pub struct Program {
 
 /// How deep the type of a parameter or the result of an exported function
 /// may nest (E1277, `check_exports`): one level for each function pointer,
-/// struct or union, pointer, array and type wrapping one value. A C type
+/// pointer, array and type wrapping one value; the fields of a struct or
+/// union start again at level 0, as the header spells each record once,
+/// by itself. A C type
 /// of `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf and
 /// spends no level. The C header (`cirkalang-lower`, `header.rs`) spells
 /// the types of exports with the same limit, counted the same way, so it
