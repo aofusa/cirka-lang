@@ -1006,7 +1006,7 @@ fn projection(scrut: &Val, con: GName, n: usize, i: usize) -> Val {
     match scrut {
         Val::Neutral(h, sp) => {
             let mut sp2 = sp.clone();
-            sp2.push(Elim::Case(Vec::new(), proj));
+            sp2.push(Elim::Case(Rc::new(Vec::new()), proj));
             Val::Neutral(h.clone(), sp2)
         }
         v => v.clone(),

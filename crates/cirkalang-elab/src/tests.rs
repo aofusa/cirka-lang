@@ -4261,7 +4261,7 @@ fn base_only_reference(ev: &eval::Ev<'_>, lvl: u32, v: &tt::Val, out: &mut HashS
                 match e {
                     Elim::App(a, _) => base_only_reference(ev, lvl, a, out),
                     Elim::Case(env, c) => {
-                        for a in env {
+                        for a in env.iter() {
                             base_only_reference(ev, lvl, a, out);
                         }
                         tt::term_any(&Term::Case(c.clone()), &mut |t| {
@@ -5263,4 +5263,104 @@ fn export_check_reuses_a_stacked_pass_only_at_its_stack() {
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
     let e = elab_core_v2(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
     assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A loop that counts `n` down to 0, in the legacy syntax with
+/// [`PRELUDE`] (BUG-0250).
+const SPIN: &str = "spin : Int -> Int -> Int\n\
+                    spin n acc = if n == 0 then acc else spin (n - 1) (acc + 1)\n";
+
+/// The checker runs no computation that no type depends on (BUG-0250): a
+/// loop of 10^7 steps applied to closed arguments in a `let`, in the
+/// scrutinee of a match and in the condition of an `if`, in `main` and in
+/// other definitions, is checked as quickly as with open arguments.
+/// Before, evaluating the value of the `let` reduced the match on the
+/// call until the fuel ran out (E1220), and the tests of a game ran the
+/// game until the memory ran out. Evaluating such a definition now leaves
+/// the match stuck and uses no fuel; `whnf` still reduces it.
+#[test]
+fn closed_calls_are_not_run_by_the_checker() {
+    let p = ok(&format!(
+        "module Main\n\
+         {SPIN}\
+         inLet : Int\n\
+         inLet = let a = spin 10000000 0 in let b = (if spin 10000000 0 == a then 1 else 2) in a + b\n\
+         inMatch : IO ()\n\
+         inMatch = case spin 10000000 0 == 0 of\n\
+         \x20 True => printInt inLet\n\
+         \x20 False => printInt 0\n\
+         main : IO ()\n\
+         main = if spin 10000000 0 == 0 then printInt 1 else inMatch\n\
+         small : Int\n\
+         small = if spin 3 0 == 3 then 1 else 2\n"
+    ));
+    let body = |name: &str| {
+        let g = p.names.iter().position(|n| n == name).expect(name);
+        match p.get(tt::GName(g as u32)) {
+            tt::Global::Def { body: Some(b), .. } => b.clone(),
+            _ => panic!("{name} is not a definition"),
+        }
+    };
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    for name in ["Main.inLet", "Main.inMatch", "Main.main", "Main.small"] {
+        let v = ev.eval(&[], &body(name));
+        assert!(matches!(v, tt::Val::Neutral(..)), "{name}: {v:?}");
+        assert_eq!(fuel.get(), eval::FUEL, "{name} was run");
+    }
+    // Demanded, the match stuck on a closed call is reduced.
+    let v = ev.whnf(ev.eval(&[], &body("Main.small")));
+    assert!(matches!(v, tt::Val::Lit(tt::Lit::Int(1))), "{v:?}");
+    assert!(fuel.get() < eval::FUEL);
+    assert!(!out_of_fuel.get());
+}
+
+/// A type that depends on a closed computation is still computed where
+/// it is checked (BUG-0250): about 2,000 unfoldings here, through a
+/// function on types and through a match in the type itself. A refinement
+/// that such a match chooses is still found, so the value is marked for
+/// the verifier. A type whose computation does not end is still E1220,
+/// also through a match in the type.
+#[test]
+fn closed_computations_in_types_are_computed() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        &format!(
+            "module Main\n\
+             {SPIN}\
+             sel : Bool -> Type\n\
+             sel True = Int\n\
+             sel False = Bool\n\
+             x : sel (spin 60 0 == 60)\n\
+             x = 5\n\
+             y : (if spin 60 0 == 60 then Int else Bool)\n\
+             y = 7\n\
+             small : (if spin 3 0 == 3 then {{d : Int | primLeInt d 9}} else Bool)\n\
+             small = 5\n"
+        ),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    assert!(
+        p.refine_sites.iter().any(|s| s.def == "Main.small"),
+        "the refinement of `small` was not found"
+    );
+    let src = "module Main\n\
+               loopB : Bool -> Bool\n\
+               loopB b = loopB b\n\
+               w : (if loopB True then Int else Bool)\n\
+               w = 5\n";
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let (e, _) = elab(src);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }

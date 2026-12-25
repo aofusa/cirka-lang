@@ -137,6 +137,13 @@ pub struct Ev<'a> {
     /// lowering and the checker, which see elaborated programs, where
     /// `subsetOf a p` is `a`.
     pub strict_refinements: bool,
+    /// How many unfoldings ([`Ev::unfold`]) are under way: the reduction
+    /// that a consumer demanded (BUG-0250). Inside one, a match whose
+    /// scrutinee is headed by a definition or a primitive reduces the
+    /// scrutinee first, as before; outside, evaluation leaves such a
+    /// match stuck ([`Ev::case_in_eval`]), and [`Ev::whnf`] reduces it
+    /// when something asks for it.
+    demand: Cell<u32>,
 }
 
 #[derive(Debug)]
@@ -159,6 +166,7 @@ impl<'a> Ev<'a> {
             fuel,
             out_of_fuel,
             strict_refinements: false,
+            demand: Cell::new(0),
         }
     }
 
@@ -227,7 +235,7 @@ impl<'a> Ev<'a> {
             }
             Term::Case(c) => {
                 let s = self.eval(env, &c.scrut);
-                self.case(s, env, c)
+                self.case_in_eval(s, env, c)
             }
             Term::Meta(m) => match self.metas.get(*m) {
                 Some(v) => v,
@@ -320,12 +328,35 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// Selects a case alternative, or gets stuck.
+    /// Selects a case alternative, or gets stuck. A scrutinee headed by a
+    /// definition or a primitive is reduced first (`not (primEqInt 2 0)`):
+    /// the caller demands the selection (the checker's translation of a
+    /// match on a known constructor).
     pub fn case(&self, s: Val, env: &[Val], c: &Rc<Case>) -> Val {
-        // A scrutinee headed by a definition or a primitive may reduce
-        // (`not (primEqInt 2 0)`).
+        self.select(s, env, c, true)
+    }
+
+    /// The match that evaluation meets (BUG-0250). Under an unfolding (a
+    /// reduction that a consumer demanded: [`Ev::whnf`], conversion, the
+    /// search for a refinement) it is [`Ev::case`], as before. Outside,
+    /// a scrutinee headed by a definition or a primitive is not reduced:
+    /// the match is left stuck on it (`Elim::Case` in its spine), and
+    /// [`Ev::unfold`] reduces it when a type depends on it. The elaborator
+    /// evaluates the values of `let`s, the scrutinees of matches and the
+    /// arguments of dependent functions, and TT Lint every argument: a
+    /// match on a closed call there (`if (play g 400 == g)` in a test, `a
+    /// && b` on closed values) would run the program during checking,
+    /// without a bound on its memory (the fuel counts unfoldings, not the
+    /// size of the values built).
+    fn case_in_eval(&self, s: Val, env: &[Val], c: &Rc<Case>) -> Val {
+        self.select(s, env, c, self.demand.get() > 0)
+    }
+
+    /// [`Ev::case`], reducing a scrutinee headed by a global only with
+    /// `reduce`.
+    fn select(&self, s: Val, env: &[Val], c: &Rc<Case>, reduce: bool) -> Val {
         let s = match self.force(s) {
-            v @ Val::Neutral(Head::Global(_), _) => self.whnf(v),
+            v @ Val::Neutral(Head::Global(_), _) if reduce => self.whnf(v),
             v => v,
         };
         match s {
@@ -362,7 +393,7 @@ impl<'a> Ev<'a> {
                 }
             }
             Val::Neutral(h, mut sp) => {
-                sp.push(Elim::Case(env.to_vec(), c.clone()));
+                sp.push(Elim::Case(Rc::new(env.to_vec()), c.clone()));
                 Val::Neutral(h, sp)
             }
             _ => Val::Error,
@@ -378,7 +409,7 @@ impl<'a> Ev<'a> {
                     if !apps.is_empty() {
                         v = self.apply_all(v, std::mem::take(&mut apps));
                     }
-                    v = self.case(v, &env, &c);
+                    v = self.case_in_eval(v, &env, &c);
                 }
             }
         }
@@ -403,22 +434,30 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// Unfolds one definition or reduces one primitive at the head.
+    /// Unfolds one definition or reduces one primitive at the head, and
+    /// applies the eliminations of the spine to the result: also the
+    /// matches that evaluation left stuck on the head ([`Ev::case_in_eval`]).
+    /// The reduction is demanded (BUG-0250): the matches that the
+    /// evaluation of the body meets reduce their scrutinees.
     pub fn unfold(&self, v: &Val) -> Option<Val> {
         let Val::Neutral(Head::Global(g), sp) = v else {
             return None;
         };
-        match self.prog.get(*g) {
+        self.demand.set(self.demand.get() + 1);
+        let r = match self.prog.get(*g) {
             Global::Def { body: Some(b), .. } => {
-                if !self.tick() {
-                    return Some(Val::Error);
+                if self.tick() {
+                    let f = self.eval(&Vec::new(), b);
+                    Some(self.apply_elims(f, sp.clone()))
+                } else {
+                    Some(Val::Error)
                 }
-                let f = self.eval(&Vec::new(), b);
-                Some(self.apply_elims(f, sp.clone()))
             }
             Global::Prim { prim, .. } => self.prim_reduce(*prim, sp),
             _ => None,
-        }
+        };
+        self.demand.set(self.demand.get() - 1);
+        r
     }
 
     /// Weak head normal form: forces metas and unfolds definitions.
@@ -472,6 +511,14 @@ impl<'a> Ev<'a> {
                 _ => None,
             };
         }
+        // A match that evaluation left stuck on the primitive
+        // ([`Ev::case_in_eval`]) is applied to what the primitive reduces
+        // to: the arguments are those before it.
+        let n = sp
+            .iter()
+            .position(|e| matches!(e, Elim::Case(..)))
+            .unwrap_or(sp.len());
+        let (sp, rest) = sp.split_at(n);
         // Only these primitives reduce. The others stay stuck whatever
         // their arguments, which are then not evaluated: evaluating them
         // can be long (the loop that fills a unique array whose size a
@@ -523,7 +570,11 @@ impl<'a> Ev<'a> {
             (Prim::Subset, 2) => args[0].clone(),
             _ => return None,
         };
-        Some(r)
+        if rest.is_empty() {
+            Some(r)
+        } else {
+            Some(self.apply_elims(r, rest.to_vec()))
+        }
     }
 
     fn prog_builtins(&self) -> Option<(GName, GName)> {
@@ -584,6 +635,9 @@ impl<'a> Ev<'a> {
     /// unfolded ([`Ev::is_alias`]) until something else is there: a
     /// refinement (`subsetOf a p`), a data type, a primitive type, a
     /// function type, a variable, or a computation stuck on a variable.
+    /// A match that evaluation left stuck on a global (`if (n > 0) {
+    /// refined(d : Int | d > n) } else { Int }` with `n` known,
+    /// [`Ev::case_in_eval`]) is reduced too: it may give a refinement.
     /// Bounded by the fuel, as `whnf` is: an alias that does not end
     /// (`t : Type; t = t`) runs out of it (E1220). A value whose head is
     /// not an alias is not copied.
@@ -591,7 +645,9 @@ impl<'a> Ev<'a> {
         let mut v = self.force_ref(v);
         loop {
             let u = match v.as_ref() {
-                Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp) => self.unfold(&v),
+                Val::Neutral(Head::Global(g), sp) if self.reduces_as_type(*g, sp) => {
+                    self.unfold(&v)
+                }
                 _ => None,
             };
             match u {
@@ -599,6 +655,13 @@ impl<'a> Ev<'a> {
                 None => return v,
             }
         }
+    }
+
+    /// Whether [`Ev::unalias`] unfolds `g` applied to `sp`: a type alias
+    /// ([`Ev::is_alias`]), or a match that evaluation left stuck on `g`
+    /// ([`Ev::case_in_eval`]).
+    fn reduces_as_type(&self, g: GName, sp: &[Elim]) -> bool {
+        has_case(sp) || self.is_alias(g, sp)
     }
 
     /// Whether `g` applied to `sp` is a type alias: a definition with a
@@ -692,7 +755,7 @@ impl<'a> Ev<'a> {
                     match e {
                         Elim::App(a, _) => self.mark_base_only(lvl, a),
                         Elim::Case(env, c) => {
-                            for a in env {
+                            for a in env.iter() {
                                 self.mark_base_only(lvl, a);
                             }
                             // The metas in the alternatives of the match.
@@ -1455,10 +1518,10 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// Whether `v` is a type alias applied to its arguments
-    /// ([`Ev::is_alias`]).
+    /// Whether `v` is a type alias applied to its arguments, or a match
+    /// left stuck on a global ([`Ev::reduces_as_type`]).
     fn aliased(&self, v: &Val) -> bool {
-        matches!(v, Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp))
+        matches!(v, Val::Neutral(Head::Global(g), sp) if self.reduces_as_type(*g, sp))
     }
 
     /// Whether `v` is a type whose shape [`Ev::sub`] compares: a sort, a
@@ -2234,6 +2297,13 @@ impl<'a> Ev<'a> {
 
 /// Whether the spine `sp` applies its head to arguments: not empty, and
 /// with no `case` on it (`?m (List nz)`, not a computation stuck on `?m`).
+/// Whether the spine has a match: on a neutral headed by a global, one
+/// that evaluation left stuck ([`Ev::case_in_eval`]) or one stuck on a
+/// primitive whose arguments do not reduce.
+fn has_case(sp: &[Elim]) -> bool {
+    sp.iter().any(|e| matches!(e, Elim::Case(..)))
+}
+
 fn applied(sp: &[Elim]) -> bool {
     !sp.is_empty() && sp.iter().all(|e| matches!(e, Elim::App(..)))
 }
