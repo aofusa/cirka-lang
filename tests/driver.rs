@@ -1055,7 +1055,9 @@ fn exports_are_called_from_a_c_host() {
 /// program) with nothing on stdout and stderr ending with `msg`.
 fn expect_abort(exe: &Path, arg: Option<&str>, msg: &str) {
     let mut cmd = Command::new(exe);
-    cmd.args(arg).env("CIRKA_LEAK_CHECK", "1");
+    cmd.args(arg)
+        .env("CIRKA_LEAK_CHECK", "1")
+        .env_remove("CIRKA_STATS");
     let what = format!("{} {}", exe.display(), arg.unwrap_or(""));
     let out = cirka_testkit::run_with_stdin(cmd, None)
         .unwrap_or_else(|e| panic!("cannot run {what}: {e}"));
@@ -1173,7 +1175,9 @@ fn raising_exports_abort_instead_of_unwinding_into_c() {
             .args(["-lm", "-lpthread", "-o"])
             .arg(&exe);
         run_cmd(cmd, &format!("{mode}: linking the host"));
-        let out = run_cmd(Command::new(&exe), &format!("{mode}: host"));
+        let mut cmd = Command::new(&exe);
+        cmd.env_remove("CIRKA_STATS");
+        let out = run_cmd(cmd, &format!("{mode}: host"));
         assert_eq!(out.stdout, "ok\n", "{mode}");
         assert_eq!(out.stderr, "", "{mode}");
         expect_abort(
@@ -1188,6 +1192,63 @@ fn raising_exports_abort_instead_of_unwinding_into_c() {
                 "cirka: uncaught exception in exported function guard_h: uncaught exception\n",
             );
         }
+    }
+}
+
+/// Builds `tests/driver/exports/<src>` with `cirka build --emit=staticlib`
+/// and the runtime `rt` (with `extra` arguments), links the C host `host`
+/// with it (with `cflags`), and returns the host.
+fn export_host(src: &str, host: &str, rt: &str, extra: &[String], cflags: &[&str]) -> PathBuf {
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/exports");
+    let stem = src.trim_end_matches(".cirka");
+    let work = cirka_testkit::work_dir(&format!("driver-exports-{stem}"), &format!("{host}-{rt}"));
+    let archive = work.join(format!("lib{stem}.a"));
+    let mut cmd = Command::new(cirka);
+    cmd.current_dir(&work)
+        .arg("build")
+        .arg("--emit=staticlib")
+        .arg(format!("--runtime={rt}"))
+        .arg(format!("--build-dir={}", work.join("build").display()))
+        .args(extra)
+        .arg("-o")
+        .arg(&archive)
+        .arg(dir.join(src));
+    run_cmd(cmd, &format!("cirka build {src} --runtime={rt}"));
+    let exe = work.join("host");
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args(["-O2", "-Wall", "-Werror"])
+        .args(cflags)
+        .arg(format!(
+            "-I{}",
+            repo_root().join("crates/cirka-runtime/include").display()
+        ))
+        .arg(dir.join(host))
+        .arg("-lm")
+        .arg(&archive)
+        .args(["-lm", "-lpthread", "-o"])
+        .arg(&exe);
+    run_cmd(cmd, &format!("{rt}: linking {host}"));
+    exe
+}
+
+/// Structs and unions by value through exports (FEAT-0313, 08-ffi.md
+/// §10.2): `tests/driver/exports/structs.cirka` takes and returns one
+/// struct in each System V class (registers, mixed, memory), a pointer to a
+/// struct and a union, called by `structs_host.c` with the leak check on,
+/// with the release and the debug runtime.
+#[test]
+fn exports_pass_structs_and_unions_by_value() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    for rt in ["release", "debug"] {
+        let exe = export_host("structs.cirka", "structs_host.c", rt, &[], &[]);
+        let mut cmd = Command::new(&exe);
+        cmd.env_remove("CIRKA_STATS");
+        let out = run_cmd(cmd, &format!("{rt}: structs_host"));
+        assert_eq!(out.stdout, "ok\n", "{rt}");
+        assert_eq!(out.stderr, "", "{rt}");
     }
 }
 
