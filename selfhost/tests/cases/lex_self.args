@@ -1,0 +1,6 @@
+lex
+--check
+${PROJECT}/src/Diag.cirka
+${PROJECT}/src/Lexer.cirka
+${PROJECT}/src/Main.cirka
+${PROJECT}/src/Text.cirka

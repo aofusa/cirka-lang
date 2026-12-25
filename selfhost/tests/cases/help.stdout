@@ -1,0 +1,12 @@
+usage: cirkas <command> [options] <input>
+
+commands:
+  check    [--lib DIR] FILE|DIR      check a program
+  build    [--lib DIR] [-o OUT] FILE|DIR
+  run      [--lib DIR] FILE|DIR [-- ARGS...]
+  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR
+  emit-ll  [--lib DIR] [-o OUT] FILE|DIR
+  lex      [--check] FILE...         print the tokens
+  parse    [--check] FILE...         print the syntax tree
+  resolve  [--lib DIR] FILE|DIR      print the resolved names
+  help                               print this text

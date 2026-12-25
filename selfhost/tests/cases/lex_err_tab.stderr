@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/lex/err_tab.cirka:2:1: error: tabs are not allowed in the v2 syntax

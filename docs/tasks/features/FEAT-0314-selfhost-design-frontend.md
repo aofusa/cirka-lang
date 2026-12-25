@@ -15,8 +15,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 ## 作業内容
 
 - [x] 17-selfhost.md: セルフホストが受け付ける v2 の部分集合 (自分自身をその範囲で書く)・各段 (字句・構文・名前解決・型検査・Core と MIR と Perceus・LLVM IR)・値の表現とランタイムの ABI・決定的な出力・Stage 0〜3 の手順。ADR を書く
-- [ ] `selfhost/` の骨格: `cirka.toml`・`src/main.cirka` (サブコマンド `check` / `build` / `run` / `emit-mir` / `emit-ll` の入口)・`README.md`
-- [ ] `lexer.cirka`: v2 の字句 (位置付きのトークン・誤りの診断)
+- [x] `selfhost/` の骨格: `cirka.toml`・`src/main.cirka` (サブコマンド `check` / `build` / `run` / `emit-mir` / `emit-ll` の入口)・`README.md`
+- [x] `lexer.cirka`: v2 の字句 (位置付きのトークン・誤りの診断)
 - [ ] `parser.cirka`: 部分集合の構文解析・AST・AST の出力
 - [ ] `resolve.cirka`: 名前解決 (モジュール・import・局所の束縛) と診断
 
@@ -29,4 +29,10 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## メモ
 
-
+- 2026-12-25 (P3A-1 の 1 単位目): 設計 (17-selfhost.md、ADR-293〜299)・骨格・字句解析を作った。手元ではビルドしていない (CI で確かめる)。
+  - モジュールは言語の規則に合わせて `src/Main.cirka`・`src/Lexer.cirka`・`src/Diag.cirka`・`src/Text.cirka` (指示書の `main.cirka`・`lexer.cirka` との対応は 17-selfhost.md §3)。
+  - `cirkas lex [--check] FILE...` がトークンを出す。字句は spec §2 の全体を読む。ブロックコメントは字句では見ない
+    (`/*` `*/` は予約の演算子の誤り、`{-` 〜 `-}` は構文の誤りになる)。
+  - テスト: `selfhost/tests/cases/` の 19 ケース (トークンの出力 3・各字句の誤り 7・2 ファイル・自分自身の全ファイル・ないファイル・使い方と help 6)。
+    期待の出力は、字句の規則を Python で書き直した模型で作った。CI で差があれば、どちらが規則に合うかを見て直す。
+  - 残り: 構文解析 (`Ast`・`Parser`・AST の出力)・名前解決 (`Resolve`・`Map`)・`selfhost/lib/` を次の単位で作る。

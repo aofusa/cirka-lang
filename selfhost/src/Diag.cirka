@@ -1,0 +1,35 @@
+-- Diagnostics of the selfhost compiler (17-selfhost.md §8.2): one line
+-- `path:line:col: error: message` for each error.
+module Diag;
+
+-- `MkDiag offset line col message`: an error at the byte `offset` of a
+-- file, on the 1-based `line` and `col` (`col` counts characters).
+data Diag { MkDiag Int Int Int String; }
+
+-- The byte offset of the error.
+fn offset(d : Diag) -> Int {
+  match d {
+    MkDiag k _ _ _ => k;
+  }
+}
+
+-- The line `path:line:col: error: message`.
+fn render(path : String, d : Diag) -> String {
+  match d {
+    MkDiag _ line col msg => place path line col ++ ": error: " ++ msg;
+  }
+}
+
+-- `path:line:col`.
+fn place(path : String, line : Int, col : Int) -> String {
+  path ++ ":" ++ showInt line ++ ":" ++ showInt col
+}
+
+-- `d` put into `ds`, which are in the order of their offsets: after the
+-- errors at the same offset.
+fn insert(d : Diag, ds : List Diag) -> List Diag {
+  match ds {
+    Nil => [d];
+    e :: rest => if (offset d < offset e) { d :: ds } else { e :: insert d rest };
+  }
+}

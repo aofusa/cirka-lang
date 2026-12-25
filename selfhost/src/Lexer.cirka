@@ -1,0 +1,863 @@
+-- The lexer of the selfhost compiler: the tokens of the v2 syntax
+-- (spec-v0.1.0.md §2, 17-selfhost.md §1.2) with their positions.
+--
+-- The whole lexical syntax is read; forms outside the subset are reported
+-- by the later stages. Errors are recovered from: the lexer reports each
+-- one and goes on. The time is linear in the length of the source: each
+-- byte is looked at a bounded number of times, and text is cut out of the
+-- source with `substr`, never built up by repeated concatenation.
+module Lexer;
+
+import Data.String as S;
+import Diag (Diag, MkDiag, insert);
+import Text (byteAt, charCount, escapeStr, hasByte, joinRev, memberStr, substr);
+
+-- ---- tokens ----
+
+-- A token. Names and operators carry their qualifier (`A.B` in `A.B.x`,
+-- `""` when there is none). Keywords and reserved symbols are kept as
+-- their text.
+data Tok {
+  TLower String String;
+  TUpper String String;
+  TOp String String;
+  TInt Int;
+  TFloat String;
+  TChar Int;
+  TStr String;
+  THole String;
+  TKw String;
+  TSym String;
+  TEof;
+}
+
+-- `MkToken tok start end line col`: a token, its bytes `[start, end)` and
+-- the 1-based line and column (in characters) of its first character.
+data Token { MkToken Tok Int Int Int Int; }
+
+-- A position in the source: byte offset, line and column.
+data Pos { MkPos Int Int Int; }
+
+-- The tokens and errors found so far, last first.
+data Acc { MkAcc (List Token) (List Diag); }
+
+-- ---- the lexer ----
+
+-- The tokens of `src` (the last one is `TEof`) and its errors, both in
+-- the order of the source.
+fn lex(src : String) -> (List Token, List Diag) {
+  let n = strLength src;
+  match go src n 0 1 1 (MkAcc Nil Nil) {
+    MkAcc ts es => (reverse ts, withTabs src n (reverse es));
+  }
+}
+
+private fn go(src : String, n : Int, i : Int, line : Int, col : Int, acc : Acc) -> Acc {
+  if (i >= n) {
+    push acc (MkToken TEof n n line col)
+  } else {
+    let b = byteAt src i;
+    if (b == 10) {
+      go src n (i + 1) (line + 1) 1 acc
+    } else if (isBlank b) {
+      go src n (i + 1) line (col + 1) acc
+    } else {
+      let j = tokenEnd src n i b;
+      go src n j line (col + charCount src i j) (token src n j (MkPos i line col) acc)
+    }
+  }
+}
+
+private fn push(acc : Acc, t : Token) -> Acc {
+  match acc {
+    MkAcc ts es => MkAcc (t :: ts) es;
+  }
+}
+
+private fn report(acc : Acc, d : Diag) -> Acc {
+  match acc {
+    MkAcc ts es => MkAcc ts (d :: es);
+  }
+}
+
+-- The token of `tok` at `p` that ends at `j`.
+private fn tokenAt(tok : Tok, p : Pos, j : Int) -> Token {
+  match p {
+    MkPos i line col => MkToken tok i j line col;
+  }
+}
+
+-- The error `msg` at `p`.
+private fn errorAt(p : Pos, msg : String) -> Diag {
+  match p {
+    MkPos i line col => MkDiag i line col msg;
+  }
+}
+
+-- The error `msg` at the byte `k` of the token at `p` (on its line).
+private fn errorIn(src : String, p : Pos, k : Int, msg : String) -> Diag {
+  match p {
+    MkPos i line col => MkDiag k line (col + charCount src i k) msg;
+  }
+}
+
+-- ---- tabs ----
+
+-- The source has no tabs, also in comments and literals (spec §2): one
+-- error, at the first tab, put among the others. The lexer reads tabs as
+-- spaces.
+private fn withTabs(src : String, n : Int, es : List Diag) -> List Diag {
+  match firstTab src n 0 1 1 {
+    Nothing => es;
+    Just d => insert d es;
+  }
+}
+
+private fn firstTab(src : String, n : Int, i : Int, line : Int, col : Int) -> Maybe Diag {
+  if (i >= n) {
+    Nothing
+  } else {
+    let b = byteAt src i;
+    if (b == 9) {
+      Just (MkDiag i line col "tabs are not allowed in the v2 syntax")
+    } else if (b == 10) {
+      firstTab src n (i + 1) (line + 1) 1
+    } else if (b >= 128 && b < 192) {
+      firstTab src n (i + 1) line col
+    } else {
+      firstTab src n (i + 1) line (col + 1)
+    }
+  }
+}
+
+-- ---- classes of bytes ----
+
+-- A blank: space, tab, carriage return, vertical tab, form feed.
+private fn isBlank(b : Int) -> Bool { b == 32 || b == 9 || b == 13 || b == 11 || b == 12 }
+
+private fn isUpper(b : Int) -> Bool { b >= 65 && b <= 90 }
+
+private fn isLower(b : Int) -> Bool { b >= 97 && b <= 122 }
+
+private fn isIdentStart(b : Int) -> Bool { isUpper b || isLower b || b == 95 }
+
+private fn isIdentChar(b : Int) -> Bool { isIdentStart b || isDigit b || b == 39 }
+
+-- The characters of operators (spec §2).
+private fn isSymbol(b : Int) -> Bool { hasByte "!#$%&*+./<=>?@\\^|-~:" b }
+
+-- The reserved symbols of one character that never join an operator.
+private fn isPunct(b : Int) -> Bool { hasByte "()[]{},;`" b }
+
+private fn isHexDigit(b : Int) -> Bool {
+  isDigit b || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+-- Whether `b` is a digit in the radix `r` (2, 8, 10 or 16).
+private fn isDigitIn(b : Int, r : Int) -> Bool {
+  if (r == 16) {
+    isHexDigit b
+  } else if (r == 10) {
+    isDigit b
+  } else {
+    b >= 48 && b < 48 + r
+  }
+}
+
+-- The value of the hexadecimal digit `b`.
+private fn hexValue(b : Int) -> Int {
+  if (b <= 57) {
+    b - 48
+  } else if (b >= 97) {
+    b - 87
+  } else {
+    b - 55
+  }
+}
+
+-- The number of bytes of the UTF-8 sequence that starts at `k` (cut at
+-- `n`). A byte that does not start a sequence counts as one.
+private fn utf8Len(src : String, n : Int, k : Int) -> Int {
+  let b = byteAt src k;
+  let len = if (b < 192) { 1 } else if (b < 224) { 2 } else if (b < 240) { 3 } else { 4 };
+  if (k + len > n) { n - k } else { len }
+}
+
+-- The code point of the `len` bytes at `k` (a UTF-8 sequence).
+private fn utf8Decode(src : String, k : Int, len : Int) -> Int {
+  if (len == 1) {
+    byteAt src k
+  } else if (len == 2) {
+    byteAt src k % 32 * 64 + cont src (k + 1)
+  } else if (len == 3) {
+    (byteAt src k % 16 * 64 + cont src (k + 1)) * 64 + cont src (k + 2)
+  } else {
+    ((byteAt src k % 8 * 64 + cont src (k + 1)) * 64 + cont src (k + 2)) * 64 + cont src (k + 3)
+  }
+}
+
+-- The 6 bits of the continuation byte at `k`.
+private fn cont(src : String, k : Int) -> Int { byteAt src k % 64 }
+
+-- ---- where a token ends ----
+
+-- The end of the token (or comment) that starts at `i` with the byte `b`.
+private fn tokenEnd(src : String, n : Int, i : Int, b : Int) -> Int {
+  if (isDigit b) {
+    numberEnd src n i
+  } else if (isIdentStart b) {
+    identEnd src n i
+  } else if (b == 34 || b == 39) {
+    closeEnd src n (litEnd src n (i + 1) b) b
+  } else if (isPunct b) {
+    i + 1
+  } else if (isSymbol b) {
+    symbolTokenEnd src n i
+  } else {
+    i + utf8Len src n i
+  }
+}
+
+-- The end of the run of bytes from `k` that satisfy `p`.
+private fn runEnd(p : Int -> Bool, src : String, n : Int, k : Int) -> Int {
+  if (k >= n) {
+    k
+  } else if (p (byteAt src k)) {
+    runEnd p src n (k + 1)
+  } else {
+    k
+  }
+}
+
+private fn wordEnd(src : String, n : Int, k : Int) -> Int { runEnd isIdentChar src n k }
+
+private fn symbolEnd(src : String, n : Int, k : Int) -> Int { runEnd isSymbol src n k }
+
+-- The end of the line that `k` is on (the index of its line break).
+private fn lineEnd(src : String, n : Int, k : Int) -> Int { runEnd (\c => c /= 10) src n k }
+
+-- A name, possibly qualified: `x`, `A.B.x`, `A.B.C`, `A.+`. Only an
+-- upper-case part (a module) followed by `.` and a name or an operator
+-- continues.
+private fn identEnd(src : String, n : Int, i : Int) -> Int {
+  let k = wordEnd src n i;
+  if (isUpper (byteAt src i)) { qualEnd src n k } else { k }
+}
+
+private fn qualEnd(src : String, n : Int, k : Int) -> Int {
+  if (k + 1 >= n) {
+    k
+  } else if (byteAt src k /= 46) {
+    k
+  } else {
+    let c = byteAt src (k + 1);
+    if (isIdentStart c) {
+      identEnd src n (k + 1)
+    } else if (isSymbol c && c /= 46) {
+      symbolEnd src n (k + 1)
+    } else {
+      k
+    }
+  }
+}
+
+-- A number: `123`, `1_000`, `0xFF`, `0b1010`, `0o17`, `1.5`, `2e10`,
+-- `1.0e-3`. Letters right after it belong to it (an error).
+private fn numberEnd(src : String, n : Int, i : Int) -> Int {
+  let r = radixAt src n i;
+  if (r == 10) {
+    junkEnd src n (expEnd src n (fracEnd src n (digitsEnd src n i 10)))
+  } else {
+    junkEnd src n (digitsEnd src n (i + 2) r)
+  }
+}
+
+-- The radix that the prefix at `i` gives (`0x`, `0b`, `0o`), else 10.
+private fn radixAt(src : String, n : Int, i : Int) -> Int {
+  if (i + 1 >= n) {
+    10
+  } else if (byteAt src i /= 48) {
+    10
+  } else {
+    radixOf (byteAt src (i + 1))
+  }
+}
+
+private fn radixOf(c : Int) -> Int {
+  match chr c {
+    'x' => 16;
+    'X' => 16;
+    'b' => 2;
+    'B' => 2;
+    'o' => 8;
+    'O' => 8;
+    _ => 10;
+  }
+}
+
+-- The end of the digits of radix `r` and `_` from `k`.
+private fn digitsEnd(src : String, n : Int, k : Int, r : Int) -> Int {
+  runEnd (\c => isDigitIn c r || c == 95) src n k
+}
+
+-- After the integer part: a `.` and a digit start a fraction.
+private fn fracEnd(src : String, n : Int, k : Int) -> Int {
+  if (k + 1 >= n) {
+    k
+  } else if (byteAt src k == 46 && isDigit (byteAt src (k + 1))) {
+    digitsEnd src n (k + 1) 10
+  } else {
+    k
+  }
+}
+
+-- An exponent: `e` or `E`, an optional sign, digits.
+private fn expEnd(src : String, n : Int, k : Int) -> Int {
+  if (k + 1 >= n) {
+    k
+  } else if (byteAt src k /= 101 && byteAt src k /= 69) {
+    k
+  } else if (isDigit (byteAt src (k + 1))) {
+    runEnd isDigit src n (k + 1)
+  } else if (k + 2 >= n) {
+    k
+  } else if (isSign (byteAt src (k + 1)) && isDigit (byteAt src (k + 2))) {
+    runEnd isDigit src n (k + 2)
+  } else {
+    k
+  }
+}
+
+private fn isSign(c : Int) -> Bool { c == 43 || c == 45 }
+
+-- Letters, digits or `_` right after a number.
+private fn junkEnd(src : String, n : Int, k : Int) -> Int {
+  if (k >= n) {
+    k
+  } else if (isIdentStart (byteAt src k) || isDigit (byteAt src k)) {
+    wordEnd src n k
+  } else {
+    k
+  }
+}
+
+-- The end of the contents of a literal quoted with `q` from `k`: the
+-- closing quote, or the line break or the end of the source where the
+-- literal is cut. A backslash escapes the next byte.
+private fn litEnd(src : String, n : Int, k : Int, q : Int) -> Int {
+  if (k >= n) {
+    k
+  } else {
+    let c = byteAt src k;
+    if (c == q || c == 10) {
+      k
+    } else if (c == 92) {
+      escEnd src n k q
+    } else {
+      litEnd src n (k + 1) q
+    }
+  }
+}
+
+private fn escEnd(src : String, n : Int, k : Int, q : Int) -> Int {
+  if (k + 1 >= n) {
+    n
+  } else if (byteAt src (k + 1) == 10) {
+    k + 1
+  } else {
+    litEnd src n (k + 2) q
+  }
+}
+
+-- Whether the contents that end at `p` end at a closing quote `q`.
+private fn isClosed(src : String, n : Int, p : Int, q : Int) -> Bool {
+  if (p < n) { byteAt src p == q } else { False }
+}
+
+private fn closeEnd(src : String, n : Int, p : Int, q : Int) -> Int {
+  if (isClosed src n p q) { p + 1 } else { p }
+}
+
+-- Operators, holes (`?name`) and comments (`--` and more `-` only, to the
+-- end of the line; `-->` is an operator).
+private fn symbolTokenEnd(src : String, n : Int, i : Int) -> Int {
+  if (isHoleAt src n i) {
+    wordEnd src n (i + 1)
+  } else if (isCommentAt src n i) {
+    lineEnd src n i
+  } else {
+    symbolEnd src n i
+  }
+}
+
+private fn isHoleAt(src : String, n : Int, i : Int) -> Bool {
+  if (i + 1 >= n) {
+    False
+  } else if (byteAt src i /= 63) {
+    False
+  } else {
+    isLower (byteAt src (i + 1)) || byteAt src (i + 1) == 95
+  }
+}
+
+private fn isCommentAt(src : String, n : Int, i : Int) -> Bool {
+  let k = symbolEnd src n i;
+  k - i >= 2 && runEnd (\c => c == 45) src k i == k
+}
+
+-- ---- what a token is ----
+
+-- The token (or the errors) of the bytes from `p` to `j`.
+private fn token(src : String, n : Int, j : Int, p : Pos, acc : Acc) -> Acc {
+  match p {
+    MkPos i _ _ => tokenFrom src n j p (byteAt src i) acc;
+  }
+}
+
+private fn tokenFrom(src : String, n : Int, j : Int, p : Pos, b : Int, acc : Acc) -> Acc {
+  if (isDigit b) {
+    numberToken src n j p acc
+  } else if (isIdentStart b) {
+    withOp (tokenAt (identToken src (start p) j) p j) acc
+  } else if (b == 34) {
+    stringToken src n j p acc
+  } else if (b == 39) {
+    charToken src n j p acc
+  } else if (isPunct b) {
+    push acc (tokenAt (TSym (substr src (start p) j)) p j)
+  } else if (isSymbol b) {
+    symbolToken src n j p acc
+  } else {
+    report acc (errorAt p (unexpected src (start p) j))
+  }
+}
+
+private fn start(p : Pos) -> Int {
+  match p {
+    MkPos i _ _ => i;
+  }
+}
+
+private fn unexpected(src : String, i : Int, j : Int) -> String {
+  if (byteAt src i >= 128) {
+    "unexpected character `" ++ substr src i j ++ "`"
+  } else {
+    "unexpected control character (code " ++ showInt (byteAt src i) ++ ")"
+  }
+}
+
+-- ---- names ----
+
+-- The name in the bytes `[i, j)`, which `identEnd` found.
+private fn identToken(src : String, i : Int, j : Int) -> Tok {
+  let k = nameStart src i j;
+  let q = if (k == i) { "" } else { substr src i (k - 1) };
+  if (isIdentStart (byteAt src k)) {
+    wordToken q (substr src k j) (isUpper (byteAt src k))
+  } else {
+    TOp q (substr src k j)
+  }
+}
+
+-- The start of the last part of the qualified name `[i, j)`.
+private fn nameStart(src : String, i : Int, j : Int) -> Int {
+  let k = wordEnd src j i;
+  if (k >= j) {
+    i
+  } else if (isIdentStart (byteAt src (k + 1))) {
+    nameStart src (k + 1) j
+  } else {
+    k + 1
+  }
+}
+
+private fn wordToken(q : String, name : String, upper : Bool) -> Tok {
+  if (upper) {
+    TUpper q name
+  } else if (q /= "") {
+    TLower q name
+  } else if (name == "_") {
+    TSym "_"
+  } else if (isKeyword name) {
+    TKw name
+  } else {
+    TLower q name
+  }
+}
+
+-- The reserved words of the v2 syntax (spec §2.1).
+fn isKeyword(w : String) -> Bool { memberStr w (keywordsAt (byteAt w 0)) }
+
+private fn keywordsAt(b : Int) -> List String {
+  match chr b {
+    'b' => ["borrow", "borrowIO"];
+    'c' => ["case", "covering"];
+    'd' => ["data", "do", "deriving", "decreasing"];
+    'e' => ["else", "ensures", "erased", "effect", "extern", "enum"];
+    'f' => ["fn"];
+    'i' => keywordsI;
+    'l' => ["let", "lin"];
+    'm' => ["module", "mutual", "match", "many"];
+    'o' => ["of"];
+    'p' => ["private", "prim", "partial"];
+    'r' => ["rewrite", "requires", "refined"];
+    's' => ["struct"];
+    't' => ["then", "total", "trusted", "trait"];
+    'u' => ["union"];
+    'w' => ["where", "with"];
+    _ => [];
+  }
+}
+
+private fn keywordsI() -> List String {
+  ["import", "in", "if", "infix", "infixl", "infixr", "impl", "invariant", "implicit"]
+}
+
+-- ---- operators, holes and comments ----
+
+private fn symbolToken(src : String, n : Int, j : Int, p : Pos, acc : Acc) -> Acc {
+  let i = start p;
+  if (isHoleAt src n i) {
+    push acc (tokenAt (THole (substr src (i + 1) j)) p j)
+  } else if (isCommentAt src n i) {
+    acc
+  } else {
+    withOp (tokenAt (symbolTok (substr src i j)) p j) acc
+  }
+}
+
+private fn symbolTok(op : String) -> Tok {
+  if (memberStr op [":", "=", "=>", "->", "\\", "|", "<-", "@", "?", "==="]) {
+    TSym op
+  } else {
+    TOp "" op
+  }
+}
+
+-- Pushes `t`; an operator that holds `/*` or `*/` is also an error (the
+-- v2 syntax reserves them, ADR-164).
+private fn withOp(t : Token, acc : Acc) -> Acc {
+  match t {
+    MkToken (TOp _ name) i _ line col => push (reserved name (MkPos i line col) acc) t;
+    _ => push acc t;
+  }
+}
+
+private fn reserved(name : String, p : Pos, acc : Acc) -> Acc {
+  if (hasPair name 47 42 0) {
+    report acc (errorAt p (reservedMessage name "/*"))
+  } else if (hasPair name 42 47 0) {
+    report acc (errorAt p (reservedMessage name "*/"))
+  } else {
+    acc
+  }
+}
+
+private fn reservedMessage(name : String, part : String) -> String {
+  if (name == part) {
+    "`" ++ part ++ "` is reserved in the v2 syntax"
+  } else {
+    "the operator `" ++ name ++ "` contains `" ++ part ++ "`, which the v2 syntax reserves"
+  }
+}
+
+-- Whether the bytes `a` and `b` follow each other in `s` from `k` on.
+private fn hasPair(s : String, a : Int, b : Int, k : Int) -> Bool {
+  if (k + 1 >= strLength s) {
+    False
+  } else if (byteAt s k == a && byteAt s (k + 1) == b) {
+    True
+  } else {
+    hasPair s a b (k + 1)
+  }
+}
+
+-- ---- numbers ----
+
+private fn numberToken(src : String, n : Int, j : Int, p : Pos, acc : Acc) -> Acc {
+  let i = start p;
+  let r = radixAt src n i;
+  let from = if (r == 10) { i } else { i + 2 };
+  let d = digitsEnd src j from r;
+  let e = if (r == 10) { expEnd src j (fracEnd src j d) } else { d };
+  if (e < j) {
+    push (report acc (errorAt p "invalid number literal")) (tokenAt (TInt 0) p j)
+  } else if (d == from) {
+    push (report acc (errorAt p "number literal without digits")) (tokenAt (TInt 0) p j)
+  } else if (e > d) {
+    push acc (tokenAt (TFloat (withoutUnderscores src i e)) p j)
+  } else {
+    intToken src from d r p acc
+  }
+}
+
+private fn intToken(src : String, from : Int, d : Int, r : Int, p : Pos, acc : Acc) -> Acc {
+  let v = digitsValue src from d r 0;
+  if (v < 0) {
+    push (report acc (errorAt p "integer literal is too large")) (tokenAt (TInt 0) p d)
+  } else {
+    push acc (tokenAt (TInt v) p d)
+  }
+}
+
+-- The value of the digits of radix `r` in `[k, d)` (skipping `_`), or -1
+-- when it is larger than the largest `Int`.
+private fn digitsValue(src : String, k : Int, d : Int, r : Int, acc : Int) -> Int {
+  if (k >= d) {
+    acc
+  } else {
+    let c = byteAt src k;
+    if (c == 95) {
+      digitsValue src (k + 1) d r acc
+    } else if (acc > (9223372036854775807 - hexValue c) / r) {
+      -1
+    } else {
+      digitsValue src (k + 1) d r (acc * r + hexValue c)
+    }
+  }
+}
+
+-- The bytes `[i, j)` without the `_`.
+private fn withoutUnderscores(src : String, i : Int, j : Int) -> String {
+  joinRev (partsWithout src i i j Nil)
+}
+
+-- The parts of `[r, j)` between the `_`, last first, after `ps`; `[r, k)`
+-- has no `_`.
+private fn partsWithout(src : String, r : Int, k : Int, j : Int, ps : List String) -> List String {
+  if (k >= j) {
+    substr src r k :: ps
+  } else if (byteAt src k == 95) {
+    partsWithout src (k + 1) (k + 1) j (substr src r k :: ps)
+  } else {
+    partsWithout src r (k + 1) j ps
+  }
+}
+
+-- ---- strings and characters ----
+
+private fn stringToken(src : String, n : Int, j : Int, p : Pos, acc : Acc) -> Acc {
+  let i = start p;
+  let e = litEnd src n (i + 1) 34;
+  let checked = if (isClosed src n e 34) {
+    acc
+  } else {
+    report acc (errorAt p "unterminated string literal")
+  };
+  match decode src (i + 1) e p Nil checked {
+    (s, acc2) => push acc2 (tokenAt (TStr s) p j);
+  }
+}
+
+-- The text of the contents `[k, e)` of the literal at `p`, with the
+-- escapes replaced, and the errors of the escapes. `parts` is the text
+-- decoded so far, last first.
+private fn decode(
+  src : String,
+  k : Int,
+  e : Int,
+  p : Pos,
+  parts : List String,
+  acc : Acc
+) -> (String, Acc) {
+  let r = runEnd (\c => c /= 92) src e k;
+  let more = if (r > k) { substr src k r :: parts } else { parts };
+  if (r >= e) {
+    (joinRev more, acc)
+  } else {
+    match escape src r e {
+      (code, next) => if (code >= 0) {
+        decode src next e p (showChar (chr code) :: more) acc
+      } else {
+        decode src next e p more (escapeError src r code p acc)
+      };
+    }
+  }
+}
+
+-- The error of the escape at `k` that gave `code` (negative). A backslash
+-- at the end of a literal that is not closed adds nothing to the error
+-- of the literal.
+private fn escapeError(src : String, k : Int, code : Int, p : Pos, acc : Acc) -> Acc {
+  if (code == (-4)) {
+    acc
+  } else {
+    report acc (errorIn src p k (escapeMessage src k code))
+  }
+}
+
+private fn escapeMessage(src : String, k : Int, code : Int) -> String {
+  if (code == (-2)) {
+    "invalid `\\x` escape: expected two hexadecimal digits"
+  } else if (code == (-3)) {
+    "invalid `\\u{...}` escape: not a Unicode scalar value"
+  } else {
+    "unknown escape `\\" ++ substr src (k + 1) (k + 1 + utf8Len src (strLength src) (k + 1)) ++ "`"
+  }
+}
+
+-- The escape that starts with the backslash at `k`, in contents that end
+-- at `e`: its code point and the index after it. The code is negative
+-- for an error: -1 an unknown escape, -2 a bad `\x`, -3 a bad `\u{...}`,
+-- -4 nothing after the backslash.
+private fn escape(src : String, k : Int, e : Int) -> (Int, Int) {
+  if (k + 1 >= e) {
+    (-4, e)
+  } else {
+    let c = byteAt src (k + 1);
+    if (c == 120) {
+      hexEscape src (k + 2) e
+    } else if (c == 117) {
+      unicodeEscape src (k + 2) e
+    } else {
+      (simpleEscape c, k + 1 + utf8Len src e (k + 1))
+    }
+  }
+}
+
+private fn simpleEscape(c : Int) -> Int {
+  match chr c {
+    'n' => 10;
+    't' => 9;
+    'r' => 13;
+    '0' => 0;
+    '\\' => 92;
+    '\'' => 39;
+    '"' => 34;
+    _ => -1;
+  }
+}
+
+-- `\x41`: exactly two hexadecimal digits.
+private fn hexEscape(src : String, k : Int, e : Int) -> (Int, Int) {
+  let h = hexEnd src k (if (k + 2 < e) { k + 2 } else { e });
+  if (h == k + 2) {
+    (hexValue (byteAt src k) * 16 + hexValue (byteAt src (k + 1)), h)
+  } else {
+    (-2, h)
+  }
+}
+
+-- The end of the hexadecimal digits from `k` before `e`.
+private fn hexEnd(src : String, k : Int, e : Int) -> Int { runEnd isHexDigit src e k }
+
+-- `\u{3042}`: one to six hexadecimal digits, a Unicode scalar value.
+private fn unicodeEscape(src : String, k : Int, e : Int) -> (Int, Int) {
+  if (k >= e) {
+    (-3, k)
+  } else if (byteAt src k /= 123) {
+    (-3, k)
+  } else {
+    unicodeDigits src (k + 1) (hexEnd src (k + 1) e) e
+  }
+}
+
+-- The digits `[k, h)` of `\u{...}`, then the closing `}`.
+private fn unicodeDigits(src : String, k : Int, h : Int, e : Int) -> (Int, Int) {
+  let closed = isClosed src e h 125;
+  let next = if (closed) { h + 1 } else { h };
+  if (closed && h > k && h - k <= 6) {
+    (scalar (hexDigits src k h 0), next)
+  } else {
+    (-3, next)
+  }
+}
+
+-- The value of the hexadecimal digits `[k, h)` (at most six).
+private fn hexDigits(src : String, k : Int, h : Int, acc : Int) -> Int {
+  if (k >= h) { acc } else { hexDigits src (k + 1) h (acc * 16 + hexValue (byteAt src k)) }
+}
+
+-- `c` if it is a Unicode scalar value, else -3.
+private fn scalar(c : Int) -> Int {
+  if (c > 1114111) {
+    -3
+  } else if (c >= 55296 && c <= 57343) {
+    -3
+  } else {
+    c
+  }
+}
+
+private fn charToken(src : String, n : Int, j : Int, p : Pos, acc : Acc) -> Acc {
+  let i = start p;
+  let e = litEnd src n (i + 1) 39;
+  if (isClosed src n e 39) {
+    closedChar src (i + 1) e p j acc
+  } else {
+    push (report acc (errorAt p "unterminated character literal")) (tokenAt (TChar 0) p j)
+  }
+}
+
+-- A character literal with the contents `[k, e)`: one character.
+private fn closedChar(src : String, k : Int, e : Int, p : Pos, j : Int, acc : Acc) -> Acc {
+  if (k >= e) {
+    push (report acc (errorAt p "empty character literal")) (tokenAt (TChar 0) p j)
+  } else {
+    match charAt src k e {
+      (code, next) => push (charCheck src k e code next p acc) (tokenAt (TChar (orZero code)) p j);
+    }
+  }
+}
+
+private fn charCheck(
+  src : String,
+  k : Int,
+  e : Int,
+  code : Int,
+  next : Int,
+  p : Pos,
+  acc : Acc
+) -> Acc {
+  if (code < 0) {
+    escapeError src k code p acc
+  } else if (next < e) {
+    report acc (errorAt p "a character literal holds one character")
+  } else {
+    acc
+  }
+}
+
+-- `c`, or 0 for an error code.
+private fn orZero(c : Int) -> Int { if (c < 0) { 0 } else { c } }
+
+-- The character at `k` of contents that end at `e`, escaped or not, and
+-- the index after it.
+private fn charAt(src : String, k : Int, e : Int) -> (Int, Int) {
+  if (byteAt src k == 92) {
+    escape src k e
+  } else {
+    let len = utf8Len src e k;
+    (utf8Decode src k len, k + len)
+  }
+}
+
+-- ---- the token dump (17-selfhost.md §9) ----
+
+-- The tokens, one per line: `line:col kind value`.
+fn showTokens(ts : List Token) -> String { S.unlines (map showToken ts) }
+
+fn showToken(t : Token) -> String {
+  match t {
+    MkToken tok _ _ line col => showInt line ++ ":" ++ showInt col ++ " " ++ showTok tok;
+  }
+}
+
+fn showTok(t : Tok) -> String {
+  match t {
+    TLower q x => "lower " ++ qualified q x;
+    TUpper q x => "upper " ++ qualified q x;
+    TOp q x => "op " ++ qualified q x;
+    TInt v => "int " ++ showInt v;
+    TFloat x => "float " ++ x;
+    TChar c => "char " ++ showInt c;
+    TStr s => "str " ++ escapeStr s;
+    THole x => "hole " ++ x;
+    TKw w => "kw " ++ w;
+    TSym x => "sym " ++ x;
+    TEof => "eof";
+  }
+}
+
+-- `q.x`, or `x` when there is no qualifier.
+fn qualified(q : String, x : String) -> String { if (q == "") { x } else { q ++ "." ++ x } }

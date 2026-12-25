@@ -1,0 +1,163 @@
+-- `cirkas`, the selfhost compiler of CirkaLang (17-selfhost.md): the
+-- command line.
+--
+-- Exit codes (17-selfhost.md §8.2): 0 success, 1 errors in the input, 2 a
+-- wrong command line or a stage that is not built yet.
+module Main;
+
+import Data.String as S;
+import Std.Env (args);
+import Std.Fs (readFile);
+import Std.IO (IOError, ePutStr, message);
+import Diag (Diag, render);
+import Lexer (lex, showTokens);
+import Text (memberStr);
+
+fn main(fs : Cap FileSystem) -> IO () do {
+  argv <- args;
+  code <- command fs argv;
+  if (code == 0) { pure () } else { exit code }
+}
+
+-- Runs the command line `argv` and gives the exit code.
+fn command(erased fs : Cap FileSystem, argv : List String) -> IO Int {
+  match argv {
+    Nil => usageError "no command given";
+    cmd :: rest => dispatch fs cmd rest;
+  }
+}
+
+private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String) -> IO Int {
+  match cmd {
+    "lex" => lexCommand fs rest;
+    "help" => help;
+    "--help" => help;
+    _ => other cmd;
+  }
+}
+
+-- A command of the plan that is not built yet, or an unknown one.
+private fn other(cmd : String) -> IO Int {
+  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll", "parse", "resolve"]) {
+    notBuilt cmd
+  } else {
+    usageError ("unknown command `" ++ cmd ++ "`")
+  }
+}
+
+private fn notBuilt(cmd : String) -> IO Int do {
+  ePutStr ("cirkas: the command `" ++ cmd ++ "` is not implemented yet\n");
+  pure 2
+}
+
+private fn usageError(msg : String) -> IO Int do {
+  ePutStr ("cirkas: " ++ msg ++ "\n" ++ "run `cirkas help` for the usage\n");
+  pure 2
+}
+
+private fn help() -> IO Int do {
+  putStrLn "usage: cirkas <command> [options] <input>";
+  putStrLn "";
+  putStrLn "commands:";
+  putStrLn "  check    [--lib DIR] FILE|DIR      check a program";
+  putStrLn "  build    [--lib DIR] [-o OUT] FILE|DIR";
+  putStrLn "  run      [--lib DIR] FILE|DIR [-- ARGS...]";
+  putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
+  putStrLn "  emit-ll  [--lib DIR] [-o OUT] FILE|DIR";
+  putStrLn "  lex      [--check] FILE...         print the tokens";
+  putStrLn "  parse    [--check] FILE...         print the syntax tree";
+  putStrLn "  resolve  [--lib DIR] FILE|DIR      print the resolved names";
+  putStrLn "  help                               print this text";
+  pure 0
+}
+
+-- ---- lex ----
+
+-- `lex [--check] FILE...`: the tokens of each file, or with `--check` only
+-- its errors.
+private fn lexCommand(erased fs : Cap FileSystem, rest : List String) -> IO Int {
+  match rest {
+    Nil => usageError "`lex` needs a file";
+    first :: files => if (first == "--check") {
+      lexAll fs True files
+    } else {
+      lexAll fs False rest
+    };
+  }
+}
+
+private fn lexAll(erased fs : Cap FileSystem, check : Bool, files : List String) -> IO Int {
+  match filter isOption files {
+    Nil => if (length files == 0) {
+      usageError "`lex` needs a file"
+    } else {
+      lexFiles fs check (length files > 1) files 0
+    };
+    opt :: _ => usageError ("unknown option `" ++ opt ++ "`");
+  }
+}
+
+private fn isOption(arg : String) -> Bool { S.startsWith (S.toStr arg) "-" }
+
+-- Lexes each of `files` in turn; `code` is the largest exit code so far.
+private fn lexFiles(
+  erased fs : Cap FileSystem,
+  check : Bool,
+  many : Bool,
+  files : List String,
+  code : Int
+) -> IO Int {
+  match files {
+    Nil => pure code;
+    f :: more => do {
+      c <- lexFile fs check many f;
+      lexFiles fs check many more (if (c > code) { c } else { code })
+    };
+  }
+}
+
+private fn lexFile(
+  erased fs : Cap FileSystem,
+  check : Bool,
+  many : Bool,
+  path : String
+) -> IO Int do {
+  r <- readFile fs path;
+  match r {
+    Err e => cannotRead path e;
+    Ok src => lexSource check many path src;
+  }
+}
+
+private fn lexSource(check : Bool, many : Bool, path : String, src : String) -> IO Int {
+  match lex src {
+    (toks, errs) => do {
+      if (check) { pure () } else { putStr (header many path ++ showTokens toks) };
+      reportAll path errs
+    };
+  }
+}
+
+-- With several files, each dump starts with the line `-- path`.
+private fn header(many : Bool, path : String) -> String {
+  if (many) { "-- " ++ path ++ "\n" } else { "" }
+}
+
+-- ---- reports ----
+
+-- Writes the errors to standard error; the exit code is 1 if there are
+-- any.
+private fn reportAll(path : String, errs : List Diag) -> IO Int {
+  match errs {
+    Nil => pure 0;
+    _ => do {
+      ePutStr (S.unlines (map (render path) errs));
+      pure 1
+    };
+  }
+}
+
+private fn cannotRead(path : String, e : IOError) -> IO Int do {
+  ePutStr (path ++ ": error: cannot read the file: " ++ message e ++ "\n");
+  pure 1
+}

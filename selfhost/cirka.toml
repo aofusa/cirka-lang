@@ -1,0 +1,5 @@
+# The selfhost compiler of CirkaLang (docs/design/17-selfhost.md).
+[package]
+name = "selfhost"
+version = "0.1.0"
+edition = "0.1.0"

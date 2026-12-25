@@ -1,0 +1,6 @@
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:2: error: unknown escape `\q`
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:8: error: invalid `\x` escape: expected two hexadecimal digits
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:14: error: invalid `\u{...}` escape: not a Unicode scalar value
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:27: error: invalid `\u{...}` escape: not a Unicode scalar value
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:38: error: invalid `\u{...}` escape: not a Unicode scalar value
+${PROJECT}/tests/inputs/lex/err_escape.cirka:1:45: error: unknown escape `\z`
