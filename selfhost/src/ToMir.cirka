@@ -19,6 +19,7 @@
 module ToMir;
 
 import Ast;
+import Diag (Diag);
 import MatchTree (ArmBlock, CtorType, MkArmBlock, MkCtorType, NCon, NChar, NInt, NPat, NStr, NVar, NWild, compileMatch);
 import Map as M (Map, Leaf);
 import Mir;
@@ -114,8 +115,8 @@ private fn withLocal(x : String, v : Operand, cx : Cx) -> Cx {
 
 -- ---- the program ----
 
--- The MIR of the checked program, or the first error (a `match` that does
--- not cover every value).
+-- The MIR of the checked program, or its errors (a `match` that does not
+-- cover every value): the first of each top-level function.
 fn toMir(c : Checked) -> Result Problem Mir.Module {
   match c {
     MkChecked rs _ _ _ _ => {
@@ -291,27 +292,37 @@ private fn moreAliases(key : String) -> Maybe String {
 
 -- ---- modules and functions ----
 
+-- The functions of the modules; at the first module with errors, the first
+-- error of each of its top-level functions (17-selfhost.md §9).
 private fn lowerModules(g : Globals, rs : List Resolved, acc : List (List Function)) -> Result Problem (List Function) {
   match rs {
     Nil => Ok (flatten (reverse acc));
-    MkResolved mname path _ m :: rest => match lowerDecls g mname (declsOf m) Nil {
-      Err d => Err (MkProblem path [d]);
-      Ok fs => lowerModules g rest (fs :: acc);
+    MkResolved mname path _ m :: rest => match lowerDecls g mname (declsOf m) Nil Nil {
+      (fs, errs) => match errs {
+        Nil => lowerModules g rest (fs :: acc);
+        _ => Err (MkProblem path errs);
+      };
     };
   }
 }
 
 private fn flatten[implicit a : Type](xss : List (List a)) -> List a { foldr append Nil xss }
 
-private fn lowerDecls(g : Globals, mname : String, ds : List Decl, acc : List (List Function)) -> Result Diag (List Function) {
+private fn lowerDecls(
+  g : Globals,
+  mname : String,
+  ds : List Decl,
+  acc : List (List Function),
+  errs : List Diag
+) -> (List Function, List Diag) {
   match ds {
-    Nil => Ok (flatten (reverse acc));
+    Nil => (flatten (reverse acc), reverse errs);
     d :: rest => match d {
       DFn _ _ name _ ps res body => match lowerFn g mname name ps res body {
-        Err e => Err e;
-        Ok fs => lowerDecls g mname rest (fs :: acc);
+        Err e => lowerDecls g mname rest acc (e :: errs);
+        Ok fs => lowerDecls g mname rest (fs :: acc) errs;
       };
-      _ => lowerDecls g mname rest acc;
+      _ => lowerDecls g mname rest acc errs;
     };
   }
 }
