@@ -37,6 +37,8 @@ The cross job and the bench job count toward the 6 jobs at a time of the
 repository: each runs one at a time, and while they run the test matrix gets
 one job less for each (unless `ci-parallel` says otherwise). `ci-shards: misc`
 or `ci-shards: none` with `ci-cross` or `ci-bench` keeps the total small.
+`ci-bench` and `ci-cross` are refused together: both jobs run beside the
+lint and the build, which would make four jobs at a time on a lane.
 
 Lint first (FEAT-1037): in test mode a selected `lint` leaves the matrix
 (`early=1`) and runs as the jobs `fmt`, first (when it fails nothing else
@@ -229,6 +231,13 @@ def main():
         flt = " ".join(t for t in flt.split() if t != NOCAPTURE)
     if bench and mode == "bless":
         fail("ci-bench compares speed: it has no bless mode")
+    if bench and cross:
+        # The bench job starts after fmt and the cross jobs after the plan:
+        # beside clippy and the build they make more than JOBS_PER_LANE.
+        fail(
+            "ci-bench and ci-cross in one run would take more than "
+            f"{JOBS_PER_LANE} jobs at a time on a lane: ask for them in separate runs"
+        )
     # What else the run does besides the tests: `ci-shards: none` is for it.
     extra = bool(cross or bench)
     if shards and shards.lower() == "none":

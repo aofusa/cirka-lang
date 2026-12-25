@@ -704,6 +704,23 @@ fn the_workflow_gates_the_cross_job_on_the_plan() {
 
 const BENCH_SHA: &str = "7e5b8180d1e2a0a9a3b6e3c0d7d5f3b4a9c8e7f6";
 
+/// `ci-bench` and `ci-cross` are refused together: the bench job (after
+/// `fmt`) and the cross jobs (after the plan) both run beside `clippy` and
+/// the build, more than 3 jobs at a time on a lane (FEAT-1046's review).
+#[test]
+fn ci_bench_and_ci_cross_are_refused_together() {
+    for cross in ["windows", "macos", "all", "windows-tests"] {
+        for shards in ["", "\nci-shards: misc", "\nci-shards: none"] {
+            let msg = format!("ci-bench: {BENCH_SHA}\nci-cross: {cross}{shards}");
+            let e = plan(&msg, "ci/lane-s").unwrap_err();
+            assert!(e.contains("ci-bench and ci-cross"), "{msg}: {e}");
+        }
+    }
+    // Each alone still plans.
+    assert!(plan(&format!("ci-bench: {BENCH_SHA}"), "ci/lane-s").is_ok());
+    assert!(plan("ci-cross: all", "ci/lane-s").is_ok());
+}
+
 /// `ci-bench` is only asked for: a run without it has no `bench` output, and
 /// the line `none` is no request.
 #[test]
@@ -737,8 +754,8 @@ fn ci_bench_alone_runs_the_lint_and_the_bench_job() {
 }
 
 /// With shards the bench job takes one job of the lane: the test matrix runs
-/// one job fewer, and two fewer beside a cross build (an explicit
-/// ci-parallel stays as it is).
+/// one job fewer (an explicit ci-parallel stays as it is). A cross build
+/// beside it is refused (`ci_bench_and_ci_cross_are_refused_together`).
 #[test]
 fn ci_bench_with_shards_gives_up_one_test_job() {
     let msg = format!("ci-bench: {BENCH_SHA}\nci-shards: misc");
@@ -749,8 +766,8 @@ fn ci_bench_with_shards_gives_up_one_test_job() {
     assert_eq!(p["parallel"], "2");
     assert_eq!(plan(&msg, "ci/run").unwrap()["parallel"], "5");
     let both = format!("{msg}\nci-cross: macos");
-    assert_eq!(plan(&both, "ci/lane-x").unwrap()["parallel"], "1");
-    assert_eq!(plan(&both, "ci/run").unwrap()["parallel"], "4");
+    assert!(plan(&both, "ci/lane-x").is_err());
+    assert!(plan(&both, "ci/run").is_err());
     let own = format!("{msg}\nci-parallel: 3");
     assert_eq!(plan(&own, "ci/lane-x").unwrap()["parallel"], "3");
     // The lint stays in front of the tests when it is asked for.

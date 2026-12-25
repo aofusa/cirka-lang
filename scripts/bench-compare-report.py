@@ -197,6 +197,9 @@ def markdown(entries, base, head, wall_flag, ir_flag):
         f"above it in the pooled median only (`noisy`); instructions ratio above {ir_flag:.2f}",
         "- ratio = head / base; above 1 is slower. For `http-server` the time is "
         "microseconds per request (1 / requests per second).",
+        "- instructions (Ir): callgrind on `args.small` with the system allocator "
+        "(`CIRKA_ALLOC=system`); the head is the commit CI ran (on a lane branch, a "
+        "commit with the same tree as the branch's head).",
         "",
         "| program | arguments | base | head | ratio | spread | base Ir | head Ir | Ir ratio | flag |",
         "|---|---|---:|---:|---:|---|---:|---:|---:|---|",
