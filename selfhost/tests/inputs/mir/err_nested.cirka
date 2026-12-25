@@ -1,0 +1,9 @@
+-- The value that no pattern covers is a list of two or more.
+fn short(xs : List Int) -> Int {
+  match xs {
+    Nil => 0;
+    [_] => 1;
+  }
+}
+
+fn main() -> IO () { printInt (short [1]) }

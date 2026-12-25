@@ -517,8 +517,55 @@ fn run_selfhost_mir(cirkas: &Path, src: &Path, exp: &Expected) -> Result<(), Str
             run.stderr
         ));
     }
-    if run.orderly && run.leaked != 0 {
+    // Also after `exit`: the selfhost's `main` calls it once, as its last
+    // action, after everything else is dropped (17-selfhost.md §4.2,
+    // ADR-336), so nothing is alive then but statics. (A program that
+    // stops with `panic` would leak its live values; the common tests have
+    // none.)
+    if run.leaked != 0 {
         return Err(format!("the MIR of cirkas leaks {} objects", run.leaked));
+    }
+    Ok(())
+}
+
+/// `cirkas emit-mir` of the selfhost compiler itself, read by `cirka-mir`
+/// and checked by its Perceus and ownership verifier (Stage 0's tools).
+fn check_selfhost_own_mir(cirkas: &Path) -> Result<(), String> {
+    let out = cirka_testkit::work_dir("selfhost", "own-mir").join("self.mir");
+    let _ = std::fs::remove_file(&out);
+    let mut cmd = Command::new(cirkas);
+    cmd.current_dir(repo_root())
+        .arg("emit-mir")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg("-o")
+        .arg(&out)
+        .arg(repo_root().join("selfhost"));
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT)
+        .map_err(|e| format!("cannot run cirkas: {e}"))?;
+    if r.code != 0 || !r.stdout.is_empty() {
+        return Err(format!(
+            "cirkas emit-mir of itself exited with {}:\n{}{}",
+            r.code, r.stdout, r.stderr
+        ));
+    }
+    let text =
+        std::fs::read_to_string(&out).map_err(|e| format!("cannot read {}: {e}", out.display()))?;
+    let mut m = cirka_mir::parse(FileId(0), &text).map_err(|d| {
+        format!(
+            "cirka-mir cannot read the selfhost's own MIR ({}): {}",
+            out.display(),
+            d.message
+        )
+    })?;
+    cirka_mir::perceus::run(&mut m);
+    let errs = cirka_mir::verify::verify_module(&m);
+    if !errs.is_empty() {
+        let msgs: Vec<&str> = errs.iter().take(20).map(|d| d.message.as_str()).collect();
+        return Err(format!(
+            "the selfhost's own MIR does not verify ({} errors): {msgs:?}",
+            errs.len()
+        ));
     }
     Ok(())
 }
@@ -533,7 +580,7 @@ fn numbered(text: &str) -> String {
 
 /// The common tests (17-selfhost.md §10.1): Stage 0 and the MIR of the
 /// selfhost compiler give the expected output of each program, without
-/// leaks.
+/// leaks; and the selfhost's own MIR passes Stage 0's Perceus and verifier.
 #[test]
 fn selfhost_mir_runs_the_common_tests_as_stage0() {
     cirka_testkit::init();
@@ -564,6 +611,9 @@ fn selfhost_mir_runs_the_common_tests_as_stage0() {
         if let Err(e) = r {
             failures.push(format!("{name}: {e}"));
         }
+    }
+    if let Err(e) = check_selfhost_own_mir(&cirkas) {
+        failures.push(format!("the selfhost itself: {e}"));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

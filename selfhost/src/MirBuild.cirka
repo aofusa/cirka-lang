@@ -131,6 +131,17 @@ fn buildFunction(name : String, ps : List (String, Ty), result : Ty, body : St -
   }
 }
 
+-- Runs `body` for its errors only: the blocks and lifted functions it
+-- writes are dropped (an alternative that no path reaches is still
+-- checked, as Stage 0 checks it).
+fn checkOnly(body : St -> St, st : St) -> St {
+  match st {
+    MkSt _ _ fb fs _ => match body st {
+      MkSt n1 k1 _ _ err1 => MkSt n1 k1 fb fs err1;
+    };
+  }
+}
+
 -- ---- values ----
 
 -- The operand as a variable (a constant is bound first).

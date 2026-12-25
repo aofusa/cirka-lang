@@ -372,8 +372,10 @@ CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
 - **パターン** (ADR-334)。`match` の腕を行とする行列を、左の列から分ける (構築子は `switch` の木、`Int`・`Char` のリテラルは箱から出した
   `i64` の `switch`、文字列のリテラルは `cirka$bytes_eq` の比較の鎖)。構築子が 1 つの型は `switch` を作らない。腕の本体は、その腕で束縛した
   変数を引数に取るブロックで、葉はそこへ `jump` する (腕の本体を写さない)。どの行も合わない値が残れば、`match` の位置で
-  ``this `match` does not cover every value`` (``note: no pattern matches `C _` `` または `` `_` ``) の誤りにする。誤りのない
+  ``this `match` does not cover every value`` の誤りにする。`note` には覆われない値を Stage 0 (E1230) と同じ形で書く
+  (フィールドのある構築子は括弧に入れ、入れ子も書く。``no pattern matches `(:: _ (:: _ _))` ``)。誤りのない
   プログラムでは、その葉は `panic "non-exhaustive match"` になる (到達しない)。
+  どの経路も届かない腕の本体も、Stage 0 と同じく検査する (誤りを見るためだけに降ろし、書いたブロックは捨てる)。
 - **関数と呼び出し** (ADR-335)。トップレベルの関数 `M.f` は、`erased` の仮引数を除いた仮引数を取る。結果が `IO` の関数は最後に世界の
   トークン `world%` を取る。飽和した既知の呼び出しは `call` (末尾の位置なら `tailcall`)、足りない既知の呼び出しと構築子・プリミティブ・
   `extern` の値は、それを包む関数 (`M.C`・`Prelude.==$Int` など) の `mkclosure`、未知の関数は `apply`。ラムダは自由変数を前に置いた
@@ -396,6 +398,8 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
    FEAT-0316 の判定役 (`tests/selfhost.rs`) は同じことを `cirka-mir` のライブラリで行う: `selfhost/tests/run/` の各プログラムを
    Stage 0 (`cirka run --runtime=debug`、リークの検査) で動かし、`cirkas emit-mir` の MIR を読んで Rust の Perceus と所有権の検証器を通し、
    参照のインタプリタ (安全な実行、標準入力と引数を渡す) で動かす。両方の出力と終了コードが期待するものと一致し、リークがないこと。
+   リークは `exit` で終わる実行でも数える (`exit` は最後の動作で、そのとき生きている値は静的なものだけ、§4.2)。
+   また、セルフホスト自身の `emit-mir` の出力を同じ Perceus と検証器に通す。
 2. セルフホストの Perceus の後の MIR を `cirka-mir check` (所有権の検証器) に通す。
 
 セルフホストのビルドの道 (`build`) は、Rust の道具を使わず、自分の Perceus と自分の LLVM IR の生成を通る。
@@ -550,8 +554,9 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
 - `emit-ll`・`build`・`run` の `--mir` に `--perceus` を付けると、LLVM IR の生成の前に入力に Perceus をかける。付けなければ入力は
   `dup`/`drop` を持つ MIR で、`MirCheck` の違反は入力の誤りになる (§6)。
 - `emit-mir` は `--lib` を必須とし (ないときは使い方の誤り)、入力を 1 つ取る。名前解決と型検査と `main` の有無の確認を通してから降ろし、`-o` があれば
-  そのファイルに、なければ標準出力に出す。降ろす段の誤り (覆われない `match`) は §8.2 の形で、トップレベルの関数ごとに最初のものを
-  報告して終了コード 1。`--perceus` を付けると、降ろした MIR に Perceus をかけ、`MirCheck` を通してから出す (`--mir` の入力と同じ)。
+  そのファイルに、なければ標準出力に出す。降ろす段の誤り (覆われない `match`) は §8.2 の形で、最初に誤りのあるモジュールの
+  トップレベルの関数ごとに最初のものを、書かれた順に報告して終了コード 1。`--perceus` を付けると、降ろした MIR に Perceus をかけ、
+  `MirCheck` を通してから出す (`--mir` の入力と同じ)。
 
 ## 10. テストとブートストラップ (ADR-299)
 
