@@ -5093,22 +5093,33 @@ fn elab_core_v2(src: &str) -> Elaborated {
     }
 }
 
-/// The aliases of BUG-0199: `f0` is `CInt`, and each `f{i}` a function
-/// pointer type with 4 parameters of type `f{i-1}`, up to `f{levels}`;
-/// then the export `e` with one parameter of type `cb`.
-fn alias_tower_src(levels: usize, cb: &str) -> String {
-    let mut s = String::from("module Main;\n\nimport Foreign;\n\nfn f0() -> Type { CInt }\n");
+/// The extern block of BUG-0199: `F0` is `CInt`, and each `F{i}` a function
+/// pointer type with 4 parameters of type `F{i-1}`, up to `F{levels}`.
+/// Type aliases of an extern block, which the elaborator knows before the
+/// types of exports: a function `fn f0() -> Type` has no body yet when the
+/// exports are checked (its body comes after every type), so the boundary
+/// check refuses it as a parameter before E1277 is reached.
+fn alias_tower(levels: usize, f0: &str) -> String {
+    let mut s = format!("extern \"C\" {{\n  type F0 = {f0};\n");
     for i in 1..=levels {
-        let p = format!("f{}", i - 1);
+        let p = format!("F{}", i - 1);
         s.push_str(&format!(
-            "fn f{i}() -> Type {{ FunPtr ({p} -> {p} -> {p} -> {p} -> CInt) }}\n"
+            "  type F{i} = FunPtr ({p} -> {p} -> {p} -> {p} -> CInt);\n"
         ));
     }
-    s.push_str(&format!(
-        "\nexport \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
-         fn main() -> IO () {{ pure () }}\n"
-    ));
+    s.push_str("}\n");
     s
+}
+
+/// The program of BUG-0199: [`alias_tower`] of `CInt`, and the export `e`
+/// with one parameter of type `cb`.
+fn alias_tower_src(levels: usize, cb: &str) -> String {
+    format!(
+        "module Main;\n\nimport Foreign;\n\n{}\n\
+         export \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n",
+        alias_tower(levels, "CInt")
+    )
 }
 
 /// Whether `e` reports E1277 for a type nested too deep.
@@ -5118,30 +5129,40 @@ fn too_deep_for_export(e: &Elaborated) -> bool {
     })
 }
 
-/// The check of the types of exports (E1277) walks each function pointer
-/// type once per depth (BUG-0199): 16 nested aliases of function pointer
-/// types with 4 parameters each used to take about 4^16 steps (and ran
-/// out of fuel); now the export is accepted at once. The innermost `CInt`
-/// is at level 16, within the limit.
-#[test]
-fn export_check_walks_nested_aliases_once() {
-    let e = elab_core_v2(&alias_tower_src(16, "f16"));
-    // No error: E1220 (out of fuel) would leave no program either.
-    assert!(e.program.is_some(), "{:?}", codes(&e));
+/// `src` elaborated, and the number of types that the check of the types
+/// of exports visited (the calls of `export_bad_fun_ptr`).
+fn elab_core_v2_visits(src: &str) -> (Elaborated, u64) {
+    let before = crate::elab::export_walk_visits();
+    let e = elab_core_v2(src);
+    (e, crate::elab::export_walk_visits() - before)
 }
 
-/// The memo of the check keeps its depth (BUG-0199): the parameter `f15`
-/// passes at level 1 and leaves `f15`, `f14`, ... remembered at levels
-/// 1, 2, ...; `f16` at level 1 meets them one level deeper, puts the
+/// The check of the types of exports (E1277) walks each function pointer
+/// type once per depth (BUG-0199): 16 nested aliases of function pointer
+/// types with 4 parameters each used to take about 4^16 visits; now each
+/// level is walked once (its 4 parameters and its result, the 3 parameters
+/// after the first remembered), about 16 * 5 visits. The innermost `CInt`
+/// is at level 16, within the limit, so the export is accepted.
+#[test]
+fn export_check_walks_nested_aliases_once() {
+    let (e, visits) = elab_core_v2_visits(&alias_tower_src(16, "F16"));
+    // No error: E1220 (out of fuel) would leave no program either.
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    assert!((16..1000).contains(&visits), "{visits} visits");
+}
+
+/// The memo of the check keeps its depth (BUG-0199): the parameter `F15`
+/// passes at level 1 and leaves `F15`, `F14`, ... remembered at levels
+/// 1, 2, ...; `F16` at level 1 meets them one level deeper, puts the
 /// innermost `CInt` at level 17, and is still E1277. The same tower one
-/// level higher (`f17` at level 0) is E1277 too.
+/// level higher (`F17` at level 0) is E1277 too.
 #[test]
 fn export_check_memo_fails_closed_one_level_deeper() {
-    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (f15 -> f15 -> CInt)"));
+    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (F15 -> F15 -> CInt)"));
     assert!(e.program.is_some(), "{:?}", codes(&e));
-    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (f15 -> f16 -> CInt)"));
+    let e = elab_core_v2(&alias_tower_src(16, "FunPtr (F15 -> F16 -> CInt)"));
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
-    let e = elab_core_v2(&alias_tower_src(17, "f17"));
+    let e = elab_core_v2(&alias_tower_src(17, "F17"));
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
 }
 
@@ -5152,7 +5173,9 @@ fn export_check_memo_fails_closed_one_level_deeper() {
 /// (at 14) is the cycle back to that `W`, and `F` passes. In the second,
 /// `F` is at level 13 with no `W` outside: its `W` at 14 is walked, and
 /// the `F` inside it, at 16, has its parameter at 17: E1277. Had the first
-/// pass been remembered, the second `F` would have passed at once.
+/// pass been remembered for any place, the second `F` would have passed at
+/// once; it is remembered only with its stack, which the second does not
+/// have.
 #[test]
 fn export_check_memo_ignores_passes_from_outer_cycles() {
     let ptrs = |n: usize, t: &str| {
@@ -5188,54 +5211,47 @@ fn export_check_memo_ignores_passes_from_outer_cycles() {
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
 }
 
-/// The review's input of BUG-0199 (round 2): `W` wraps a pointer to `f12`,
-/// each `f{i}` takes 4 parameters of type `f{i-1}`, and `f0` is
-/// `FunPtr (W -> CInt)`, whose `W` is the cycle back to the `W` outside
-/// the tower. The export takes `cb`.
+/// The second review's input of BUG-0199, written validly: `W` wraps a
+/// pointer to `F12`, each `F{i}` takes 4 parameters of type `F{i-1}`, and
+/// `F0` is `FunPtr (W -> CInt)`, whose `W` is the cycle back to the `W`
+/// outside the tower. The aliases of the extern block are elaborated with
+/// the data types, after the type of `W` and before its constructor, so
+/// `F0` can name `W` and `MkW` can name `F12`. The export takes `cb`.
 fn outer_cycle_tower_src(cb: &str) -> String {
-    let mut s = String::from(
+    format!(
         "module Main;\n\nimport Foreign;\n\n\
-         data W { MkW (Ptr (f12)); }\n\n\
-         fn f0() -> Type { FunPtr (W -> CInt) }\n",
-    );
-    for i in 1..=12 {
-        let p = format!("f{}", i - 1);
-        s.push_str(&format!(
-            "fn f{i}() -> Type {{ FunPtr ({p} -> {p} -> {p} -> {p} -> CInt) }}\n"
-        ));
-    }
-    s.push_str(&format!(
-        "\nexport \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
-         fn main() -> IO () {{ pure () }}\n"
-    ));
-    s
+         data W {{ MkW (Ptr F12); }}\n\n{}\n\
+         export \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n",
+        alias_tower(12, "FunPtr (W -> CInt)")
+    )
 }
 
 /// Passes that a skip back to a frame outside helped are remembered with
-/// the stack (BUG-0199, round 2). In the review's input every `f0` skips
-/// back to the `W` at the bottom of the stack, so no type of the tower
-/// passes on its own, and the walk used to go through all of it, about
-/// 4^12 times. The stack is the same at every place of the tower, so each
-/// type is walked once and the export is accepted at once: `W` at level
-/// 1, its pointer at 2, `f12` at 3, ..., `f0` at 15, and its `W` at 16 is
-/// the cycle.
+/// the stack (BUG-0199, round 2). Every `F0` skips back to the `W` at the
+/// bottom of the stack, so no type of the tower passes on its own, and
+/// the walk used to visit about 4^12 types. The stack is the same at every
+/// place of the tower, so each type is walked once (about 12 * 5 visits)
+/// and the export is accepted: `W` at level 1, its pointer at 2, `F12` at
+/// 3, ..., `F0` at 15, and its `W` at 16 is the cycle.
 #[test]
 fn export_check_remembers_passes_at_their_stack() {
-    let e = elab_core_v2(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
-    // No error: E1220 (out of fuel) would leave no program either.
+    let (e, visits) = elab_core_v2_visits(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
     assert!(e.program.is_some(), "{:?}", codes(&e));
+    assert!((12..1000).contains(&visits), "{visits} visits");
 }
 
 /// A pass remembered with a stack is not reused at another stack
-/// (BUG-0199, round 2). The first parameter leaves `f0` remembered at
-/// level 15 with the stack of `W` and its pointer. The second reaches `f0`
+/// (BUG-0199, round 2). The first parameter leaves `F0` remembered at
+/// level 15 with the stack of `W` and its pointer. The second reaches `F0`
 /// at level 15 behind 14 pointers, with no `W` below: its `W` at 16 is not
 /// a cycle there, and the pointer inside `W` is at 17, so the old check
 /// refuses it (E1277), alone and after the first parameter. Reused, the
-/// remembered pass would have let it through.
+/// remembered pass would have let it through. The first parameter alone
+/// passes.
 #[test]
 fn export_check_reuses_a_stacked_pass_only_at_its_stack() {
-    let mut deep = "f0".to_string();
+    let mut deep = "F0".to_string();
     for _ in 0..14 {
         deep = format!("Ptr ({deep})");
     }
@@ -5245,4 +5261,6 @@ fn export_check_reuses_a_stacked_pass_only_at_its_stack() {
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
     let e = elab_core_v2(&outer_cycle_tower_src(&format!("FunPtr ({deep} -> CInt)")));
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+    let e = elab_core_v2(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
 }

@@ -90,6 +90,19 @@ struct BadFunPtr {
     fields: Vec<(GName, String, Span)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`Elab::export_bad_fun_ptr`] on this thread: the tests
+    /// of its memo bound how many types it visits (BUG-0199).
+    static EXPORT_WALK_VISITS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The calls of [`Elab::export_bad_fun_ptr`] on this thread so far.
+#[cfg(test)]
+pub(crate) fn export_walk_visits() -> u64 {
+    EXPORT_WALK_VISITS.with(Cell::get)
+}
+
 /// The state of [`Elab::export_bad_fun_ptr`].
 #[derive(Default)]
 struct ExportWalk {
@@ -6768,18 +6781,23 @@ impl<'r> Elab<'r> {
     /// first.
     ///
     /// So each function pointer type is walked once per depth and per
-    /// stack of frames at which a skip back outside helped it. The walk
-    /// took time exponential in the nesting of the types (an alias of a
-    /// function type with 4 parameters of the alias below it, 16 times),
-    /// also when every innermost type skips back to one wrapping type
-    /// outside (`data W { MkW (Ptr f12); }` with `f0` a function pointer
-    /// type taking `W`): there the stack is the same at every place, and
-    /// each type is walked once. What can still multiply the walks is the
-    /// number of distinct stacks at which a type that skips back outside is
-    /// met; each frame of a stack spends one of the [`EXPORT_TYPE_DEPTH`]
-    /// levels, so that number is bounded by the paths of wrapping types and
-    /// pointers within the limit. The keys of the frames themselves
-    /// normalize the arguments of wrapping types (BUG-0210).
+    /// stack of frames at which a skip back outside helped it. With the
+    /// type aliases of an extern block (`type F1 = FunPtr (F0 -> F0 -> F0
+    /// -> F0 -> CInt);`, and so on up to `F16`), the walk visited about
+    /// 4^16 types and now visits about 16 * 5: each level once, its 3
+    /// parameters after the first remembered. Also when every innermost
+    /// type skips back to one wrapping type outside (`data W { MkW (Ptr
+    /// F12); }` with `type F0 = FunPtr (W -> CInt);`): there the stack is
+    /// the same at every place, and each type is walked once (about 4^12
+    /// visits before, about 12 * 5 now). What stays:
+    /// - The walks multiply with the number of distinct stacks at which a
+    ///   type that skips back outside is met, as the whole stack is the key
+    ///   (BUG-0211: distinct wrapping types on each level make every stack
+    ///   distinct). Each frame spends one of the [`EXPORT_TYPE_DEPTH`]
+    ///   levels, which bounds the stacks, but not small.
+    /// - The keys of the frames normalize the arguments of wrapping types
+    ///   (`Ev::data_key`), whose size grows exponentially with the nesting
+    ///   of aliases in them (BUG-0210).
     ///
     /// A remembered pass is what this walk would answer there, for the walk
     /// only ever turns into a pass where it went through the type before:
@@ -6814,6 +6832,8 @@ impl<'r> Elab<'r> {
         walk: &mut ExportWalk,
         depth: u32,
     ) -> Option<BadFunPtr> {
+        #[cfg(test)]
+        EXPORT_WALK_VISITS.with(|c| c.set(c.get() + 1));
         let found = |too_deep: bool| BadFunPtr {
             ty: ty.clone(),
             lvl,

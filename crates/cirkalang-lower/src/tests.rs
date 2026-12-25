@@ -425,19 +425,22 @@ fn export_deep_record_with_shallow_fields_is_accepted() {
     assert!(h.contains("typedef int (*R_cb_fn)(int);"), "{h}");
 }
 
-/// The aliases of BUG-0199: `f0` is `CInt`, and each `f{i}` a function
-/// pointer type with 4 parameters of type `f{i-1}`, up to `f16`; the
-/// export `e` takes an `f16`.
+/// The program of BUG-0199: type aliases of an extern block, `F0` is
+/// `CInt` and each `F{i}` a function pointer type with 4 parameters of
+/// type `F{i-1}`, up to `F16`; the export `e` takes an `F16`. (A function
+/// `fn f0() -> Type` would not do: it has no body when the exports are
+/// checked, and the boundary check refuses it.)
 fn alias_tower_src() -> String {
-    let mut s = String::from("module Main;\n\nimport Foreign;\n\nfn f0() -> Type { CInt }\n");
+    let mut s =
+        String::from("module Main;\n\nimport Foreign;\n\nextern \"C\" {\n  type F0 = CInt;\n");
     for i in 1..=16 {
-        let p = format!("f{}", i - 1);
+        let p = format!("F{}", i - 1);
         s.push_str(&format!(
-            "fn f{i}() -> Type {{ FunPtr ({p} -> {p} -> {p} -> {p} -> CInt) }}\n"
+            "  type F{i} = FunPtr ({p} -> {p} -> {p} -> {p} -> CInt);\n"
         ));
     }
     s.push_str(
-        "\nexport \"C\" fn e(cb : f16) -> CInt { MkCInt 0 }\n\n\
+        "}\n\nexport \"C\" fn e(cb : F16) -> CInt { MkCInt 0 }\n\n\
          fn main() -> IO () { pure () }\n",
     );
     s
