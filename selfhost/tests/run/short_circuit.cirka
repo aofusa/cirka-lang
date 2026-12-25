@@ -1,0 +1,31 @@
+-- `&&` and `||` evaluate the second argument only when it decides the
+-- value, and a call there is in tail position.
+fn safe(n : Int) -> Bool { n /= 0 && 100 / n > 3 }
+
+fn loops(x : Int) -> Bool { x > 0 || loops x }
+
+fn anyAbove(k : Int, xs : List Int) -> Bool {
+  match xs {
+    Nil => False;
+    x :: rest => x > k || anyAbove k rest;
+  }
+}
+
+fn allBelow(k : Int, xs : List Int) -> Bool {
+  match xs {
+    Nil => True;
+    x :: rest => x < k && allBelow k rest;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "y" } else { "n" } }
+
+fn main() -> IO () do {
+  putStrLn (yes (safe 0) ++ yes (safe 10) ++ yes (safe 50));
+  putStrLn (yes (loops 1));
+  let big = range 1 200000;
+  putStrLn (yes (anyAbove 199999 big) ++ yes (anyAbove 200000 big));
+  putStrLn (yes (allBelow 200001 big) ++ yes (allBelow 5 big));
+  if (safe 0 || loops 2) { putStrLn "or" } else { putStrLn "neither" };
+  if (safe 20 && loops 3) { putStrLn "and" } else { putStrLn "not both" }
+}

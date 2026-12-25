@@ -14,9 +14,9 @@ MIR には検証器を用意し、各パスの後に走らせる (AGENTS.md §8)
 
 ## 作業内容
 
-- [ ] `lower.cirka`: Core・MIR への降下 (パターン照合のコンパイルを含む)
+- [x] `lower.cirka`: Core・MIR への降下 (パターン照合のコンパイルを含む) — `ToMir.cirka` ほか 4 つのモジュール (別の Core は作らない、ADR-297)
 - [x] Perceus: dup / drop の挿入。リークがないことの根拠を設計書に書く
-- [x] MIR の検証器と `emit-mir` (`--mir` の入力。ソースの入力は `ToMir` の後)
+- [x] MIR の検証器と `emit-mir` (ソースと `--mir` の入力、`--perceus`)
 
 ## 受け入れ条件
 
@@ -25,6 +25,18 @@ MIR には検証器を用意し、各パスの後に走らせる (AGENTS.md §8)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
+
+### 第 1 の単位 (2026-12-25、`feat/p3a-lower`)
+
+- 降ろす段 (17-selfhost.md §5.1、ADR-333〜336): `MirBuild.cirka` 190 行 (状態)、`MatchTree.cirka` 596 行 (パターンの `switch` の木と網羅性)、
+  `MirSupport.cirka` 257 行 (文字列・整数の表示などの補助の MIR 関数)、`ToMir.cirka` 1752 行 (式・クロージャ・`IO`・プリミティブ・`main`)。
+  `Main.cirka` に `emit-mir` (+90 行)。
+- テスト: 共通のテスト `selfhost/tests/run/` 20 本 (再帰・末尾呼び出し・リスト・文字列・クロージャと部分適用・入れ子のパターン・
+  `Maybe`/`Result`・木・`IO`・引数・標準入力・終了コード)。判定役 `tests/selfhost.rs` の `selfhost_mir_runs_the_common_tests_as_stage0`
+  (セルフホストを `-O0` でビルド (BUG-0255)、各プログラムを Stage 0 と、`cirkas emit-mir` → Rust の Perceus・検証器・インタプリタで動かして比べる)。
+  ケース `selfhost/tests/cases/mir_*` (MIR の出力 4 本は CI の bless で期待する出力を作る、覆われない `match` 2 本、使い方の誤り 2 本、`mir_self`)。
+- この単位では、ビルドとテストを CI だけで行う (コンパイラを手元で動かしていない)。
+- 残り: Perceus (`--perceus`)、MIR の検証器 (`MirCheck`)、リークのない理由の設計書への記述。
 
 ### 2 番目の単位: Perceus と検証器 (feat/p3a-perceus)
 

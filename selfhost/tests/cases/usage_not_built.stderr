@@ -1,1 +1,1 @@
-cirkas: `emit-mir` of a source program needs the lowering to MIR, which is not implemented yet (give MIR with `--mir`)
+cirkas: `emit-ll` of a source program needs the lowering to MIR, which is not implemented yet (give MIR with `--mir`)

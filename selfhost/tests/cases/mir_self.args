@@ -1,0 +1,6 @@
+emit-mir
+--lib
+${PROJECT}/lib
+-o
+${WORK}/self.mir
+${PROJECT}

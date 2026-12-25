@@ -3,12 +3,20 @@
 //! names, and the modules of `selfhost/lib/` only define names that the real
 //! library defines too. The MIR inputs of the code generator's cases
 //! (FEAT-0317) agree with the Rust MIR tools.
+//!
+//! The oracle of the lowering to MIR (FEAT-0316, 17-selfhost.md §5, §10.1):
+//! each program of `selfhost/tests/run/` runs on Stage 0 (`cirka run`) and,
+//! lowered by the selfhost compiler (`cirkas emit-mir`), on the MIR
+//! interpreter of `cirka-mir`; both must give the expected output.
 
 use cirka_diagnostics::FileId;
 use cirka_testkit::repo_root;
 use cirkalang_syntax::ast::{DeclKind, Module};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 /// The public names a module defines: functions, primitives, types,
 /// constructors, traits and their methods.
@@ -288,28 +296,41 @@ fn interp_agrees(m: &cirka_mir::Module, case: &Path, args: &[String], what: &str
     );
 }
 
-/// The selfhost compiler built by Stage 0 (`cirka build`). It is built at
-/// `-O0` until the fix of BUG-0255 (a bug of the compiler) is merged.
+/// How long one command of the oracle may run.
+const COMMAND_LIMIT: Duration = Duration::from_secs(600);
+
+/// `cirka build` of the selfhost compiler: the executable `cirkas`. It is
+/// built once per test binary, since the tests run in parallel and share
+/// the executable.
 fn build_selfhost() -> PathBuf {
+    static CIRKAS: OnceLock<PathBuf> = OnceLock::new();
+    CIRKAS.get_or_init(build_selfhost_once).clone()
+}
+
+fn build_selfhost_once() -> PathBuf {
+    cirka_driver::native::ensure_runtime_built().unwrap();
     let (_, cirka) = cirka_integration::cli_bins();
-    let out = cirka_testkit::work_dir("selfhost-perceus", "build");
+    let out = cirka_testkit::work_dir("selfhost", "build");
     let exe = out.join("cirkas");
     let _ = std::fs::remove_file(&exe);
-    let r = std::process::Command::new(cirka)
-        .current_dir(repo_root())
+    let mut cmd = Command::new(cirka);
+    // -O0 until BUG-0255 (Stage 0's CPR stage takes too long on the
+    // selfhost at -O2) is merged.
+    cmd.current_dir(repo_root())
         .arg("build")
         .arg("-O0")
+        .arg("--runtime=release")
         .arg(format!("--build-dir={}", out.join("obj").display()))
         .arg("-o")
         .arg(&exe)
-        .arg(repo_root().join("selfhost"))
-        .output()
-        .unwrap();
+        .arg(repo_root().join("selfhost"));
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT).unwrap();
     assert!(
-        r.status.success() && exe.is_file(),
-        "cirka build selfhost failed:\n{}{}",
-        String::from_utf8_lossy(&r.stdout),
-        String::from_utf8_lossy(&r.stderr)
+        r.code == 0 && exe.is_file(),
+        "cirka build selfhost exited with {}:\n{}{}",
+        r.code,
+        r.stdout,
+        r.stderr
     );
     exe
 }
@@ -365,4 +386,184 @@ fn perceus_cases_agree_with_the_rust_mir_tools() {
         );
         interp_agrees(&m, case, args, &what);
     }
+}
+
+/// The file next to `src` with the extension `ext`, if there is one.
+fn sibling(src: &Path, ext: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = src.with_extension(ext);
+    match std::fs::read(&path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// What a program of the common tests is given and must give.
+struct Expected {
+    stdin: Vec<u8>,
+    args: Vec<String>,
+    stdout: String,
+    code: i32,
+}
+
+fn expected_of(src: &Path) -> Result<Expected, String> {
+    let text = |b: Option<Vec<u8>>| String::from_utf8_lossy(&b.unwrap_or_default()).into_owned();
+    let code = text(sibling(src, "exitcode")?);
+    let code = if code.trim().is_empty() {
+        0
+    } else {
+        code.trim()
+            .parse()
+            .map_err(|e| format!("bad .exitcode `{}`: {e}", code.trim()))?
+    };
+    Ok(Expected {
+        stdin: sibling(src, "stdin")?.unwrap_or_default(),
+        args: text(sibling(src, "args")?)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        stdout: text(sibling(src, "stdout")?),
+        code,
+    })
+}
+
+/// Stage 0: `cirka run --runtime=debug` with the leak check. With
+/// `CIRKA_BLESS=1` its output becomes the expected one.
+fn run_stage0(src: &Path, exp: &mut Expected) -> Result<(), String> {
+    let (_, cirka) = cirka_integration::cli_bins();
+    let mut cmd = Command::new(cirka);
+    cmd.current_dir(repo_root())
+        .env("CIRKA_LEAK_CHECK", "1")
+        .env("NO_COLOR", "1")
+        .arg("run")
+        .arg("--runtime=debug")
+        .arg(src)
+        .arg("--")
+        .args(&exp.args);
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, Some(&exp.stdin), COMMAND_LIMIT)
+        .map_err(|e| format!("cannot run cirka: {e}"))?;
+    if r.stderr.contains("objects leaked") {
+        return Err(format!("Stage 0 leaks:\n{}", r.stderr));
+    }
+    if cirka_testkit::bless() {
+        std::fs::write(src.with_extension("stdout"), &r.stdout).unwrap();
+        let code = src.with_extension("exitcode");
+        if r.code == 0 {
+            let _ = std::fs::remove_file(&code);
+        } else {
+            std::fs::write(&code, format!("{}\n", r.code)).unwrap();
+        }
+        exp.stdout = r.stdout;
+        exp.code = r.code;
+        return Ok(());
+    }
+    if r.stdout != exp.stdout || r.code != exp.code {
+        return Err(format!(
+            "Stage 0 exited with {} (expected {}):\n{}\nstderr:\n{}",
+            r.code,
+            exp.code,
+            cirka_testkit::line_diff(&exp.stdout, &r.stdout),
+            r.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// The selfhost compiler: `cirkas emit-mir`, then the MIR with Perceus,
+/// checked by the ownership verifier and run by the reference interpreter
+/// (which counts the leaks).
+fn run_selfhost_mir(cirkas: &Path, src: &Path, exp: &Expected) -> Result<(), String> {
+    let mut cmd = Command::new(cirkas);
+    cmd.current_dir(repo_root())
+        .arg("emit-mir")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg(src);
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT)
+        .map_err(|e| format!("cannot run cirkas: {e}"))?;
+    if r.code != 0 {
+        return Err(format!(
+            "cirkas emit-mir exited with {}:\n{}",
+            r.code, r.stderr
+        ));
+    }
+    let mut m = cirka_mir::parse(FileId(0), &r.stdout).map_err(|d| {
+        format!(
+            "cirka-mir cannot read the MIR of cirkas: {}\n{}",
+            d.message,
+            numbered(&r.stdout)
+        )
+    })?;
+    cirka_mir::perceus::run(&mut m);
+    let errs = cirka_mir::verify::verify_module(&m);
+    if !errs.is_empty() {
+        let msgs: Vec<&str> = errs.iter().map(|d| d.message.as_str()).collect();
+        return Err(format!("the MIR of cirkas does not verify: {msgs:?}"));
+    }
+    let run = cirka_mir::execute(
+        &m,
+        cirka_mir::RunMode::Safe,
+        exp.args.as_slice(),
+        cirka_mir::Io::Captured(&exp.stdin),
+        u64::MAX,
+    )
+    .map_err(|e| format!("the MIR of cirkas failed to run: {e}"))?;
+    if run.stdout != exp.stdout || run.exit_code != exp.code {
+        return Err(format!(
+            "the MIR of cirkas exited with {} (expected {}):\n{}\nstderr:\n{}",
+            run.exit_code,
+            exp.code,
+            cirka_testkit::line_diff(&exp.stdout, &run.stdout),
+            run.stderr
+        ));
+    }
+    if run.orderly && run.leaked != 0 {
+        return Err(format!("the MIR of cirkas leaks {} objects", run.leaked));
+    }
+    Ok(())
+}
+
+/// The text with line numbers, for a message about a line of it.
+fn numbered(text: &str) -> String {
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| format!("{:5} {l}\n", i + 1))
+        .collect()
+}
+
+/// The common tests (17-selfhost.md §10.1): Stage 0 and the MIR of the
+/// selfhost compiler give the expected output of each program, without
+/// leaks.
+#[test]
+fn selfhost_mir_runs_the_common_tests_as_stage0() {
+    cirka_testkit::init();
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: the selfhost compiler is built and run on Linux only");
+        return;
+    }
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cirkas = build_selfhost();
+    let dir = repo_root().join("selfhost/tests/run");
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "cirka"))
+        .collect();
+    programs.sort();
+    assert!(
+        programs.len() >= 15,
+        "the common tests are missing: {programs:?}"
+    );
+    let mut failures = Vec::new();
+    for src in &programs {
+        let name = src.file_stem().unwrap().to_string_lossy().into_owned();
+        let r = expected_of(src).and_then(|mut exp| {
+            run_stage0(src, &mut exp)?;
+            run_selfhost_mir(&cirkas, src, &exp)
+        });
+        if let Err(e) = r {
+            failures.push(format!("{name}: {e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

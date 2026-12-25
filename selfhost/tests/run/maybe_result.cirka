@@ -1,0 +1,26 @@
+-- Maybe, Result and pairs.
+fn safeDiv(a : Int, b : Int) -> Result String Int { if (b == 0) { Err "division by zero" } else { Ok (a / b) } }
+
+fn showResult(r : Result String Int) -> String {
+  match r {
+    Err e => "error: " ++ e;
+    Ok v => "ok: " ++ showInt v;
+  }
+}
+
+fn lookupKey(k : String, xs : List (String, Int)) -> Maybe Int {
+  match xs {
+    Nil => Nothing;
+    (k2, v) :: rest => if (k == k2) { Just v } else { lookupKey k rest };
+  }
+}
+
+fn main() -> IO () do {
+  putStrLn (showResult (safeDiv 7 2));
+  putStrLn (showResult (safeDiv 7 0));
+  let table = [("a", 1), ("b", 2)];
+  printInt (fromMaybe 0 (lookupKey "b" table));
+  printInt (fromMaybe 0 (lookupKey "z" table));
+  if (isJust (lookupKey "a" table) && isNothing (lookupKey "q" table)) { putStrLn "found" } else { putStrLn "missing" };
+  printInt (fst (3, 4) + snd (3, 4))
+}

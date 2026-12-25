@@ -1,0 +1,21 @@
+-- Local names: `let` that hides an earlier one, lambdas that capture,
+-- and `if` and `match` in the middle of expressions.
+fn calc(x : Int) -> Int {
+  let y = x + 1;
+  let y = y * 2;
+  let f = \z => z + y + x;
+  100 + (if (y > 10) { f 1 } else { f 2 })
+}
+
+fn main() -> IO () do {
+  printInt (calc 3);
+  printInt (calc 10);
+  let m = Just 5;
+  printInt (1 + match m {
+    Just v => v;
+    Nothing => 0;
+  });
+  let k = 3;
+  let g = \a => \b => a * 100 + b * 10 + k;
+  printInt (g 1 2)
+}

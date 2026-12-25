@@ -1,0 +1,10 @@
+-- Recursion that is not in tail position.
+fn fact(n : Int) -> Int { if (n <= 1) { 1 } else { n * fact (n - 1) } }
+
+fn fib(n : Int) -> Int { if (n < 2) { n } else { fib (n - 1) + fib (n - 2) } }
+
+fn main() -> IO () do {
+  printInt (fact 10);
+  printInt (fib 20);
+  printInt (fact 20)
+}

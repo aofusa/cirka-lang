@@ -1,0 +1,9 @@
+-- Arithmetic on boxed `Int`, a comparison as a condition, a known call.
+fn sq(x : Int) -> Int { x * x }
+
+fn pick(b : Bool, x : Int) -> Int { if (b) { sq x } else { 0 - x } }
+
+fn main() -> IO () do {
+  printInt (pick True 3);
+  printInt (pick (3 < 2) 4)
+}
