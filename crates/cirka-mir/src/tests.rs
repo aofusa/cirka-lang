@@ -4120,6 +4120,163 @@ fn main() -> i64 { entry: ret 0 }
     );
 }
 
+// ---- BUG-0271: a `jump` that redefines an owned block parameter ----
+
+/// A loop whose body never consumes the old block parameter: the `jump`
+/// redefines `p` while it is still owned, so the reference leaks.
+const BUG_0271_LEAKING_LOOP: &str = "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  let q = alloc Int.I(0)
+  jump head(q)
+out:
+  drop p
+  ret 0
+}
+";
+
+#[test]
+fn jump_must_not_redefine_an_owned_block_parameter() {
+    let e = verify_errors(BUG_0271_LEAKING_LOOP);
+    assert_eq!(
+        e,
+        "error[M0100]: in function `main`, block `body`: `jump head` redefines `p` while it is still owned (it could never be dropped)\n"
+    );
+    // A `dup` before passing the parameter on keeps a second reference
+    // that nothing drops either.
+    let e = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  dup p
+  jump head(p)
+out:
+  drop p
+  ret 0
+}
+",
+    );
+    assert!(
+        e.contains("block `body`: `jump head` redefines `p` while it is still owned"),
+        "{e}"
+    );
+}
+
+/// Loops that pass the old parameter on, drop it before the jump, or
+/// carry only uncounted values (integers, static objects) still verify.
+#[test]
+fn loops_that_consume_their_block_parameters_verify() {
+    let ok = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+type Bool { False = 0 {}, True = 1 {} }
+fn pass_on(n: i64) -> i64 {
+entry:
+  let a = alloc Int.I(n)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  jump head(p)
+out:
+  drop p
+  ret 0
+}
+fn drop_first(n: i64) -> i64 {
+entry:
+  let a = alloc Int.I(n)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  drop p
+  let x1 = prim sub(x, 1)
+  let q = alloc Int.I(x1)
+  jump head(q)
+out:
+  drop p
+  ret 0
+}
+fn count(n: i64) -> i64 {
+entry:
+  jump head(n, 0)
+head(i: i64, acc: i64):
+  switch i { 0 => out, default => body }
+body:
+  let i1 = prim sub(i, 1)
+  let acc1 = prim add(acc, i)
+  jump head(i1, acc1)
+out:
+  ret acc
+}
+fn flags(n: i64) -> i64 {
+entry:
+  let f0 = alloc Bool.False()
+  jump head(f0, n)
+head(fl: ptr, i: i64):
+  switch i { 0 => out, default => body }
+body:
+  let t = alloc Bool.True()
+  let i1 = prim sub(i, 1)
+  jump head(t, i1)
+out:
+  switch fl { Bool.False => no, Bool.True => yes }
+no:
+  ret 0
+yes:
+  ret 1
+}
+fn main() -> i64 { entry: ret 0 }
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}
+
+/// Perceus drops the old block parameter of a loop before the `jump`
+/// redefines it, so its output passes the stricter check (BUG-0271).
+#[test]
+fn perceus_drops_the_old_block_parameter_of_a_loop() {
+    let src = "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  let q = alloc Int.I(0)
+  jump head(q)
+out:
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(
+        errs.is_empty(),
+        "{}\n{}",
+        crate::verify::render_errors(&errs),
+        print_module(&m)
+    );
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as
