@@ -1293,7 +1293,14 @@ fn emitted_header_compiles_and_links() {
             .arg(&archive)
             .arg(dir.join(src));
         let r = run_cmd(cmd, &format!("cirka build --emit-header ({case})"));
-        assert_eq!(r.stderr, "", "{case}");
+        // `--emit=staticlib` prints how to link the host (FEAT-1040); nothing else.
+        assert!(
+            r.stderr
+                .lines()
+                .all(|l| l.starts_with("note: link the host with: ")),
+            "{case}: {}",
+            r.stderr
+        );
         let text = std::fs::read_to_string(&header)
             .unwrap_or_else(|e| panic!("{case}: {}: {e}", header.display()));
         (text, out, archive)

@@ -1,0 +1,16 @@
+error[E1277]: an exported function cannot pass `FunPtr (String -> IO Unit)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:13:15
+   |
+13 | export "C" fn reg(cb : FunPtr (String -> IO ())) -> IO () { pure () }
+   |               ^^^
+   |               --- the function
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
+error[E1277]: an exported function cannot pass `FunPtr (CInt -> String)`: its function type is not a C function type
+  --> tests/cirkalang/fail/type/export_funptr.cirka:15:15
+   |
+15 | export "C" fn reg_all(r : Ptr Reg) -> IO CInt { pure (MkCInt 0) }
+   |               ^^^^^^^
+   |               ------- the function
+   = note: a function pointer that crosses to C, also in a field of a struct or union or behind a pointer, has parameters and a result that C can pass, as those of `"dynamic"` and `"wrapper"` functions
+   = help: give the function type parameters and a result that C can pass: numbers, `Bool`, the C types of `Foreign`, pointers and structs (`Ptr CChar` for a string)
