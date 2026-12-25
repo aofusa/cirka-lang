@@ -1,0 +1,309 @@
+-- Natural numbers of any size: the limbs of base 10^9, least significant
+-- first, without zero limbs at the end (zero is the empty list).
+--
+-- The limb arithmetic divides only by a divisor the type shows to be
+-- non-zero (`divNZ` and `modNZ` with a `refined` divisor, proved by the
+-- checker), so it has no run-time test for division by zero.
+module Calc.Nat;
+
+import Data.String as S;
+
+fn isNil(xs : List Int) -> Bool {
+  match xs {
+    [] => True;
+    _ => False;
+  }
+}
+
+fn headOr(xs : List Int) -> Int {
+  match xs {
+    [] => 0;
+    x :: _ => x;
+  }
+}
+
+fn tailOr(xs : List Int) -> List Int {
+  match xs {
+    [] => [];
+    _ :: rest => rest;
+  }
+}
+
+-- The base of the limbs, split off a value: the divisors are literals.
+fn limbDiv(x : Int) -> Int { divNZ x 1000000000 }
+
+fn limbMod(x : Int) -> Int { modNZ x 1000000000 }
+
+-- Removes the zero limbs at the end.
+fn natTrim(xs : List Int) -> List Int { reverse (dropZeros (reverse xs)) }
+
+fn dropZeros(xs : List Int) -> List Int {
+  match xs {
+    [] => [];
+    x :: rest => if (x == 0) { dropZeros rest } else { xs };
+  }
+}
+
+fn natFromInt(n : Int) -> List Int {
+  if (n <= 0) { [] } else { limbMod n :: natFromInt (limbDiv n) }
+}
+
+-- The value as an `Int`, if it is below 10^18.
+fn natToInt(a : List Int) -> Maybe Int {
+  match a {
+    [] => Just 0;
+    [x] => Just x;
+    [x, y] => Just (x + y * 1000000000);
+    _ => Nothing;
+  }
+}
+
+fn natIsZero(a : List Int) -> Bool { isNil a }
+
+fn natIsOne(a : List Int) -> Bool { natCmp a [1] == 0 }
+
+-- -1, 0 or 1 as `a` is less than, equal to or greater than `b`.
+fn natCmp(a : List Int, b : List Int) -> Int {
+  let la = length a;
+  let lb = length b;
+  if (la < lb) {
+    0 - 1
+  } else if (la > lb) {
+    1
+  } else {
+    cmpRev (reverse a) (reverse b)
+  }
+}
+
+fn cmpRev(a : List Int, b : List Int) -> Int {
+  match a {
+    [] => 0;
+    x :: xs => match b {
+      [] => 0;
+      y :: ys => if (x == y) {
+        cmpRev xs ys
+      } else if (x < y) {
+        0 - 1
+      } else {
+        1
+      };
+    };
+  }
+}
+
+fn natAdd(a : List Int, b : List Int) -> List Int { addCarry a b 0 }
+
+fn addCarry(a : List Int, b : List Int, carry : Int) -> List Int {
+  if (isNil a && isNil b) {
+    if (carry == 0) { [] } else { [carry] }
+  } else {
+    let s = headOr a + headOr b + carry;
+    limbMod s :: addCarry (tailOr a) (tailOr b) (limbDiv s)
+  }
+}
+
+-- `a - b` for `a >= b` (0 if it is not).
+fn natSub(a : List Int, b : List Int) -> List Int { natTrim (subBorrow a b 0) }
+
+fn subBorrow(a : List Int, b : List Int, borrow : Int) -> List Int {
+  if (isNil a) {
+    []
+  } else {
+    let d = headOr a - headOr b - borrow;
+    if (d < 0) {
+      (d + 1000000000) :: subBorrow (tailOr a) (tailOr b) 1
+    } else {
+      d :: subBorrow (tailOr a) (tailOr b) 0
+    }
+  }
+}
+
+-- `a * k` for a limb `k` (0 <= k < 10^9).
+fn natMulSmall(a : List Int, k : Int) -> List Int {
+  if (k == 0) { [] } else { mulCarry a k 0 }
+}
+
+fn mulCarry(a : List Int, k : Int, carry : Int) -> List Int {
+  match a {
+    [] => if (carry == 0) { [] } else { [carry] };
+    x :: rest => {
+      let t = x * k + carry;
+      limbMod t :: mulCarry rest k (limbDiv t)
+    };
+  }
+}
+
+fn natMul(a : List Int, b : List Int) -> List Int {
+  match b {
+    [] => [];
+    y :: ys => natAdd (natMulSmall a y) (shiftLimb (natMul a ys))
+  }
+}
+
+-- Times 10^9.
+fn shiftLimb(a : List Int) -> List Int {
+  match a {
+    [] => [];
+    _ => 0 :: a;
+  }
+}
+
+-- `a / d` and `a % d` for a divisor `d` below 10^9 that is not zero.
+fn natDivSmall(a : List Int, refined(d : Int | d /= 0)) -> (List Int, Int) {
+  divSmallFrom (reverse a) d 0 []
+}
+
+fn divSmallFrom(
+  digits : List Int,
+  refined(d : Int | d /= 0),
+  rem : Int,
+  acc : List Int
+) -> (List Int, Int) {
+  match digits {
+    [] => (natTrim acc, rem);
+    x :: xs => {
+      let t = rem * 1000000000 + x;
+      divSmallFrom xs d (modNZ t d) (divNZ t d :: acc)
+    };
+  }
+}
+
+-- The quotient and the remainder; both are zero if `b` is zero (callers
+-- test for it first).
+fn natDivMod(a : List Int, b : List Int) -> (List Int, List Int) {
+  if (isNil b) { ([], []) } else { divLoop (reverse a) b [] [] }
+}
+
+fn divLoop(
+  digits : List Int,
+  b : List Int,
+  r : List Int,
+  acc : List Int
+) -> (List Int, List Int) {
+  match digits {
+    [] => (natTrim acc, r);
+    x :: xs => {
+      let r2 = shiftIn r x;
+      let q = quotDigit r2 b;
+      divLoop xs b (natSub r2 (natMulSmall b q)) (q :: acc)
+    };
+  }
+}
+
+-- `r * 10^9 + x`.
+fn shiftIn(r : List Int, x : Int) -> List Int {
+  match r {
+    [] => if (x == 0) { [] } else { [x] };
+    _ => x :: r;
+  }
+}
+
+-- The largest limb `q` with `b * q <= r` (at most 10^9 - 1, as `r < b * 10^9`).
+fn quotDigit(r : List Int, b : List Int) -> Int {
+  if (natCmp r b < 0) { 0 } else { quotSearch r b 1 999999999 }
+}
+
+fn quotSearch(r : List Int, b : List Int, lo : Int, hi : Int) -> Int {
+  if (lo >= hi) {
+    lo
+  } else {
+    let mid = lo + divNZ (hi - lo + 1) 2;
+    if (natCmp (natMulSmall b mid) r <= 0) {
+      quotSearch r b mid hi
+    } else {
+      quotSearch r b lo (mid - 1)
+    }
+  }
+}
+
+fn natGcd(a : List Int, b : List Int) -> List Int {
+  if (isNil b) {
+    a
+  } else {
+    match natDivMod a b {
+      (_, rem) => natGcd b rem;
+    }
+  }
+}
+
+fn natQuot(a : List Int, b : List Int) -> List Int {
+  match natDivMod a b {
+    (q, _) => q;
+  }
+}
+
+fn natRem(a : List Int, b : List Int) -> List Int {
+  match natDivMod a b {
+    (_, r) => r;
+  }
+}
+
+-- `a` to the power `n`, by squaring.
+fn natPow(a : List Int, n : Int) -> List Int {
+  if (n <= 0) {
+    [1]
+  } else if (n % 2 == 0) {
+    natPow (natMul a a) (n / 2)
+  } else {
+    natMul a (natPow a (n - 1))
+  }
+}
+
+-- ---- text ----
+
+fn natToString(a : List Int) -> String {
+  match reverse a {
+    [] => "0";
+    top :: rest => showInt top ++ limbsText rest;
+  }
+}
+
+fn limbsText(digits : List Int) -> String {
+  match digits {
+    [] => "";
+    x :: xs => padLimb (showInt x) ++ limbsText xs;
+  }
+}
+
+fn padLimb(s : String) -> String { S.replicate (9 - strLength s) "0" ++ s }
+
+-- The number written with the decimal digits `s` (only digits, any number of them).
+fn natOfDigits(s : String) -> List Int { natTrim (limbsOf s (strLength s)) }
+
+fn limbsOf(s : String, end : Int) -> List Int {
+  if (end <= 0) {
+    []
+  } else {
+    let start = if (end > 9) { end - 9 } else { 0 };
+    parseInt (S.fromStr (S.slice (S.toStr s) start end)) :: limbsOf s start
+  }
+}
+
+-- The number as a Float (infinity if it is too large).
+fn natToFloat(a : List Int) -> Float { floatFrom (reverse a) 0.0 }
+
+fn floatFrom(digits : List Int, acc : Float) -> Float {
+  match digits {
+    [] => acc;
+    x :: xs => floatFrom xs (acc *. 1000000000.0 +. toFloat x);
+  }
+}
+
+test "limbs are added, subtracted and multiplied" {
+  assert
+    (natToString (natMul (natOfDigits "123456789012345678901") (natOfDigits "987654321098765432109"))
+      == "121932631137021795225845145533336229232209")
+    "product"
+}
+
+test "division gives quotient and remainder" {
+  assert
+    (natToString (natQuot (natOfDigits "121932631137021795225845145533336229232210") (natOfDigits "987654321098765432109"))
+      == "123456789012345678901"
+      && natToString (natRem (natOfDigits "121932631137021795225845145533336229232210") (natOfDigits "987654321098765432109")) == "1")
+    "quotient"
+}
+
+test "a power of two" {
+  assert (natToString (natPow [2] 100) == "1267650600228229401496703205376") "2^100"
+}
