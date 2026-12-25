@@ -597,6 +597,7 @@ pub const EVFILT_SIGNAL: i16 = -6;
 pub const EVFILT_USER: i16 = -10;
 pub const EV_ADD: u16 = 0x0001;
 pub const EV_DELETE: u16 = 0x0002;
+pub const EV_ONESHOT: u16 = 0x0010;
 pub const EV_CLEAR: u16 = 0x0020;
 pub const EV_RECEIPT: u16 = 0x0040;
 pub const EV_OOBAND: u16 = 0x2000;
@@ -704,7 +705,9 @@ pub unsafe fn kevent_apply(kq: c_int, ch: &mut [kevent_t], out: &mut [kevent_t])
 }
 
 /// The signal of `set` that `sigpending` shows for the calling thread, if
-/// any (the lowest).
+/// any (the lowest). XNU keeps pending signals per thread and `sigpending`
+/// shows only the caller's: a signal sent to the process may be pending on
+/// another thread (BUG-0181), so this only finds what is surely there.
 fn pending_of(set: &sigset_t) -> Option<c_int> {
     let mut pending = sigset_t::EMPTY;
     // SAFETY: a valid out pointer.
@@ -720,7 +723,9 @@ fn pending_of(set: &sigset_t) -> Option<c_int> {
 }
 
 /// Takes one signal of `set` with `sigwait`: the signal, or `-1` with
-/// `errno`.
+/// `errno`. XNU's `sigwait` takes a signal of `set` pending on any thread
+/// of the process (`__sigwait` in bsd/kern/kern_sig.c scans `p_uthlist`),
+/// and waits only if none is.
 ///
 /// # Safety
 /// The signals of `set` blocked in the calling thread.
@@ -736,20 +741,45 @@ pub unsafe fn sigwait_one(set: &sigset_t) -> c_int {
     sig
 }
 
-/// Takes the signal of `set` pending for the calling thread, if any,
-/// without waiting: the signal, or 0 when none is pending. `sigwait`
-/// returns at once for a signal `sigpending` showed; it would wait only
-/// if another thread took that signal in between, which only another
-/// waiter for the same signal does (05-runtime.md §12, ADR-269).
+/// Darwin's signals whose default action is to ignore them (`sigprop` of
+/// kern_sig.c: SIGURG, SIGCHLD, SIGIO, SIGWINCH, SIGINFO; not SIGCONT,
+/// which XNU keeps pending).
+const DEFAULT_IGNORED: u32 = (1 << 15) | (1 << 19) | (1 << 22) | (1 << 27) | (1 << 28);
+
+/// Whether XNU discards `sig` when it is sent, instead of keeping it
+/// pending: its action is `SIG_IGN`, or `SIG_DFL` for a signal ignored by
+/// default (`p_sigignore`). `EVFILT_SIGNAL` reports it all the same.
+fn discarded(sig: c_int) -> bool {
+    // SAFETY: `old` is written by sigaction; no action is set.
+    let handler = unsafe {
+        let mut old: sigaction_t = core::mem::zeroed();
+        if super::sigaction(sig, core::ptr::null(), &mut old) < 0 {
+            return false;
+        }
+        old.sa_sigaction
+    };
+    handler == 1
+        || (handler == 0 && (1..32).contains(&sig) && DEFAULT_IGNORED & (1 << (sig - 1)) != 0)
+}
+
+/// Takes the pending instance of `sig`, which a kqueue reported as sent to
+/// the process (`EVFILT_SIGNAL`), so that it does not act once unblocked,
+/// as a read of Linux's signal descriptor takes it: with `sigwait` on
+/// `{sig}`, which finds it on whichever thread holds it, unless XNU
+/// discarded it ([`discarded`]). The decision never rests on `sigpending`
+/// (BUG-0181, ADR-273). It waits only if another thread took the signal in
+/// between, which only another waiter for it does (05-runtime.md §12).
 ///
 /// # Safety
-/// The signals of `set` blocked in the calling thread.
-pub unsafe fn take_pending(set: &sigset_t) -> c_int {
-    match pending_of(set) {
-        // SAFETY: guaranteed by the caller.
-        Some(_) => unsafe { sigwait_one(set) },
-        None => 0,
+/// `sig` blocked in the calling thread.
+unsafe fn take_reported(sig: c_int) {
+    if discarded(sig) {
+        return;
     }
+    let mut one = sigset_t::EMPTY;
+    one.add(sig);
+    // SAFETY: guaranteed by the caller.
+    unsafe { sigwait_one(&one) };
 }
 
 /// Nanoseconds of the monotonic clock.
@@ -765,39 +795,36 @@ fn now_ns() -> i64 {
 
 /// A kqueue that reports every signal of `set` sent to the process from
 /// now on (`EVFILT_SIGNAL`, also for a blocked signal): the descriptor,
-/// or `-1` with `errno`.
+/// or `-1` with `errno`. One `kevent` call adds them all.
 ///
 /// # Safety
 /// A plain system call.
 pub unsafe fn signal_kqueue(set: &sigset_t) -> c_int {
-    // SAFETY: the new kqueue; one change at a time.
+    // SAFETY: the new kqueue; lists of their lengths.
     unsafe {
         let kq = kqueue_cloexec();
         if kq < 0 {
             return -1;
         }
+        let mut ch = [kevent_t::EMPTY; 31];
+        let mut n = 0;
         for sig in 1..32 {
-            if !set.contains(sig) {
-                continue;
+            if set.contains(sig) {
+                ch[n] = kevent_t::new(sig as usize, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0);
+                n += 1;
             }
-            let mut ch = [kevent_t::new(
-                sig as usize,
-                EVFILT_SIGNAL,
-                EV_ADD | EV_CLEAR,
-                0,
-                0,
-            )];
-            let mut out = [kevent_t::EMPTY];
-            let failed = if kevent_apply(kq, &mut ch, &mut out) < 0 {
-                *errno_location()
-            } else {
-                out[0].data as c_int
-            };
-            if failed != 0 {
-                super::close(kq);
-                *errno_location() = failed;
-                return -1;
-            }
+        }
+        let mut out = [kevent_t::EMPTY; 31];
+        let mut failed = 0;
+        if kevent_apply(kq, &mut ch[..n], &mut out[..n]) < 0 {
+            failed = *errno_location();
+        } else if let Some(o) = out[..n].iter().find(|o| o.data != 0) {
+            failed = o.data as c_int;
+        }
+        if failed != 0 {
+            super::close(kq);
+            *errno_location() = failed;
+            return -1;
         }
         kq
     }
@@ -807,10 +834,10 @@ pub unsafe fn signal_kqueue(set: &sigset_t) -> c_int {
 /// takes a signal of `set` and returns its number (`info` gets it), or
 /// fails with `EAGAIN` once `timeout` passed (null: waits for ever).
 ///
-/// With a time limit, a kqueue reports the signals of `set` from before
-/// the first look at the pending ones, so that none sent meanwhile is
-/// missed; a pending signal is taken with `sigwait` (`take_pending`). No
-/// wait without a time limit stands in for one with it (ADR-269).
+/// With a time limit, a kqueue reports the signals of `set` sent from
+/// before the first look at the calling thread's pending ones; a reported
+/// signal is taken with [`take_reported`]. No wait without a time limit
+/// stands in for one with it (ADR-269, ADR-273).
 ///
 /// # Safety
 /// Valid pointers; the signals of `set` blocked in the calling thread.
@@ -848,31 +875,39 @@ unsafe fn timed_wait(set: &sigset_t, timeout: &timespec) -> c_int {
         let deadline = now_ns()
             .saturating_add(timeout.tv_sec.saturating_mul(1_000_000_000))
             .saturating_add(timeout.tv_nsec);
-        let r = loop {
-            let sig = take_pending(set);
-            if sig != 0 {
-                break sig;
+        // A signal pending on this thread (`raise`, `pthread_kill`) from
+        // before the kqueue: `sigwait` returns at once.
+        let r = if pending_of(set).is_some() {
+            sigwait_one(set)
+        } else {
+            loop {
+                let left = deadline - now_ns();
+                if left <= 0 {
+                    *errno_location() = 35; // EAGAIN
+                    break -1;
+                }
+                let ts = timespec {
+                    tv_sec: left / 1_000_000_000,
+                    tv_nsec: left % 1_000_000_000,
+                };
+                let mut ev = kevent_t::EMPTY;
+                let n = kevent(kq, core::ptr::null(), 0, &mut ev, 1, &ts);
+                if n < 0 {
+                    if *errno_location() == 4 {
+                        continue; // EINTR
+                    }
+                    break -1;
+                }
+                if n == 0 {
+                    *errno_location() = 35; // EAGAIN
+                    break -1;
+                }
+                if ev.filter == EVFILT_SIGNAL {
+                    let sig = ev.ident as c_int;
+                    take_reported(sig);
+                    break sig;
+                }
             }
-            let left = deadline - now_ns();
-            if left <= 0 {
-                *errno_location() = 35; // EAGAIN
-                break -1;
-            }
-            let ts = timespec {
-                tv_sec: left / 1_000_000_000,
-                tv_nsec: left % 1_000_000_000,
-            };
-            let mut ev = kevent_t::EMPTY;
-            let n = kevent(kq, core::ptr::null(), 0, &mut ev, 1, &ts);
-            if n < 0 {
-                break -1;
-            }
-            if n == 0 {
-                *errno_location() = 35; // EAGAIN
-                break -1;
-            }
-            // A signal of `set` was sent: it is pending now, unless the
-            // process ignores it or another thread took it.
         };
         let e = *errno_location();
         super::close(kq);
@@ -888,12 +923,18 @@ unsafe fn timed_wait(set: &sigset_t, timeout: &timespec) -> c_int {
 pub const SFD_NONBLOCK: c_int = 0;
 pub const SFD_CLOEXEC: c_int = 0;
 
+/// The identifier of the `EVFILT_USER` event that stands for signal `sig`
+/// pending when a [`signalfd`] starts.
+const PENDING_IDENT: usize = 0x5100;
+
 /// Linux's `signalfd` for what the runtime asks of it (`os.rs`): a kqueue
 /// that reports the signals of `mask` sent to the process
 /// ([`signal_kqueue`]), read with [`signalfd_read`]. The signals stay
-/// blocked, as with Linux's; a signal already pending when it starts is
-/// sent again to the process so that the kqueue reports it too. The
-/// descriptor, or `-1` with `errno`.
+/// blocked, as with Linux's. A signal already pending on the calling thread
+/// when it starts is reported by a one-shot `EVFILT_USER` event of the
+/// kqueue: no signal is sent again, which could leave a second instance
+/// pending on another thread (review item E). The descriptor, or `-1` with
+/// `errno`.
 ///
 /// # Safety
 /// `mask` must be valid; its signals blocked in the calling thread.
@@ -901,14 +942,31 @@ pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_in
     // SAFETY: guaranteed by the caller; the new kqueue is ours.
     unsafe {
         let set = &*mask;
-        let kq = signal_kqueue(set);
         let mut pending = sigset_t::EMPTY;
-        if kq >= 0 && sigpending(&mut pending) == 0 {
-            for sig in 1..32 {
-                if set.contains(sig) && pending.contains(sig) {
-                    super::kill(getpid(), sig);
-                }
+        if sigpending(&mut pending) < 0 {
+            pending = sigset_t::EMPTY;
+        }
+        let kq = signal_kqueue(set);
+        if kq < 0 {
+            return -1;
+        }
+        let mut ch = [kevent_t::EMPTY; 31];
+        let mut n = 0;
+        for sig in 1..32 {
+            if set.contains(sig) && pending.contains(sig) {
+                ch[n] = kevent_t::new(
+                    PENDING_IDENT + sig as usize,
+                    EVFILT_USER,
+                    EV_ADD | EV_ONESHOT,
+                    NOTE_TRIGGER,
+                    0,
+                );
+                n += 1;
             }
+        }
+        let mut out = [kevent_t::EMPTY; 31];
+        if n > 0 {
+            kevent_apply(kq, &mut ch[..n], &mut out[..n]);
         }
         kq
     }
@@ -916,9 +974,12 @@ pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_in
 
 /// Takes one signal that the kqueue `kq` of [`signalfd`] reported, without
 /// waiting: the signal, or `-1` with `errno` (`EAGAIN` when there is
-/// none). Its pending instance is taken too ([`take_pending`]), as a read
-/// of Linux's descriptor takes it, so that it does not act once unblocked.
-/// Two sends of the same signal before a read are one, as on Linux.
+/// none). Its pending instance is taken too ([`take_reported`]), as a read
+/// of Linux's descriptor takes it. Two sends of the same signal before a
+/// read are one, as on Linux. A signal pending at the start and sent again
+/// before the first read gives two events for one instance: the other one
+/// is dropped (its knote is deleted, and the signal's added again), so
+/// that the second read does not wait.
 ///
 /// # Safety
 /// `kq` must be a kqueue of [`signalfd`].
@@ -934,14 +995,31 @@ pub unsafe fn signalfd_read(kq: c_int) -> c_int {
         if n < 0 {
             return -1;
         }
-        if n == 0 || ev.filter != EVFILT_SIGNAL {
+        let sig = match ev.filter {
+            _ if n == 0 => 0,
+            EVFILT_SIGNAL => ev.ident as c_int,
+            EVFILT_USER if ev.ident > PENDING_IDENT && ev.ident < PENDING_IDENT + 32 => {
+                (ev.ident - PENDING_IDENT) as c_int
+            }
+            _ => 0,
+        };
+        if sig == 0 {
             *errno_location() = 35; // EAGAIN
             return -1;
         }
-        let sig = ev.ident as c_int;
-        let mut one = sigset_t::EMPTY;
-        one.add(sig);
-        take_pending(&one);
+        take_reported(sig);
+        let user = kevent_t::new(PENDING_IDENT + sig as usize, EVFILT_USER, EV_DELETE, 0, 0);
+        let mut ch = if ev.filter == EVFILT_USER {
+            [
+                kevent_t::new(sig as usize, EVFILT_SIGNAL, EV_DELETE, 0, 0),
+                kevent_t::new(sig as usize, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0),
+            ]
+        } else {
+            [user, user]
+        };
+        let mut out = [kevent_t::EMPTY; 2];
+        let k = if ev.filter == EVFILT_USER { 2 } else { 1 };
+        kevent_apply(kq, &mut ch[..k], &mut out[..k]);
         sig
     }
 }

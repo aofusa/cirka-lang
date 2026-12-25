@@ -1137,14 +1137,22 @@ mod tests {
     /// it. Linux's reads the signals pending for the thread, so `raise`
     /// does. macOS's kqueue sees only those sent to the process (ADR-269),
     /// which may go to any thread of the test harness: they are ignored
-    /// meanwhile, and `EVFILT_SIGNAL` still reports them.
+    /// until the read ([`usr2_read`]), and `EVFILT_SIGNAL` still reports
+    /// them; the read takes no pending instance of an ignored signal
+    /// (ADR-273).
     fn send_usr2() {
         if cfg!(target_os = "macos") {
             assert_eq!(cirka_os_signal_action(USR2, 1), 0);
             assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
-            assert_eq!(cirka_os_signal_action(USR2, 0), 0);
         } else {
             assert_eq!(cirka_os_raise(USR2), 0);
+        }
+    }
+
+    /// After the read of what [`send_usr2`] sent: the default action again.
+    fn usr2_read() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(cirka_os_signal_action(USR2, 0), 0);
         }
     }
 
@@ -1168,12 +1176,83 @@ mod tests {
             send_usr2();
             assert_eq!(cirka_os_signalfd_read(h), USR2);
             assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            usr2_read();
             cirka_drop(h);
         }
         assert_eq!(cirka_os_signal_mask(1, usr2), 0);
         assert_eq!(cirka_os_signal_action(11, 1), -i64::from(EINVAL));
         assert_eq!(cirka_os_signal_action(13, 1), 0);
         assert_eq!(cirka_os_signal_action(13, 0), 0);
+    }
+
+    /// A signal pending on this thread when the descriptor starts is read
+    /// once, and no instance is left pending: macOS reported it by sending
+    /// it again, which could leave a second instance on another thread
+    /// (review item E of FEAT-0053).
+    #[test]
+    fn a_signal_pending_at_the_start_is_read_once() {
+        let _g = crate::test_lock();
+        let usr2 = 1i64 << (USR2 - 1);
+        assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+        assert_eq!(cirka_os_raise(USR2), 0);
+        let fd = cirka_os_signalfd(usr2);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        // SAFETY: a live descriptor object, dropped at the end.
+        unsafe {
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            cirka_drop(h);
+        }
+        assert_eq!(
+            cirka_os_signal_wait(usr2, 0),
+            -i64::from(EAGAIN),
+            "none left"
+        );
+        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+    }
+
+    /// A thread other than the sender waits for a signal sent to the
+    /// process (`kill(getpid(), s)`). XNU keeps pending signals per thread
+    /// and its `sigpending` shows only the caller's, so the wait must not
+    /// decide with it (review item B, BUG-0181, ADR-273). In a forked
+    /// child, whose only threads are the test's (all blocking the signal),
+    /// so that no thread of the harness takes it; `alarm` ends a child that
+    /// hangs.
+    #[test]
+    fn a_signal_sent_to_the_process_reaches_a_waiting_thread() {
+        unsafe extern "C" {
+            fn fork() -> i32;
+            fn _exit(code: i32) -> !;
+            fn alarm(secs: u32) -> u32;
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        }
+        let _g = crate::test_lock();
+        let usr1 = 1i64 << (USR1 - 1);
+        // SAFETY: the child runs only this code and ends with _exit.
+        unsafe {
+            let pid = fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                alarm(20);
+                if cirka_os_signal_mask(0, usr1) != 0 {
+                    _exit(10);
+                }
+                let waiter = std::thread::spawn(move || cirka_os_signal_wait(usr1, 10_000));
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if cirka_os_kill(i64::from(std::process::id()), USR1) != 0 {
+                    _exit(11);
+                }
+                let got = waiter.join().unwrap_or(-1);
+                _exit(if got == USR1 { 0 } else { 12 });
+            }
+            let mut status = 0;
+            assert_eq!(waitpid(pid, &mut status, 0), pid);
+            assert_eq!(
+                status, 0,
+                "child status {status:#x} (10 mask, 11 kill, 12 wait)"
+            );
+        }
     }
 
     /// `sigtimedwait` writes a whole `siginfo_t` of the C library, which
