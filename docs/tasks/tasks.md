@@ -185,6 +185,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1043](features/FEAT-1043-windows-io-layer.md) | Windows の I/O 層 (ソケット・イベントループ・プロセス・シグナル) | todo | P2 | 0054 |
 | [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
+| [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | in-progress | P1 | 1036, 1042 |
 
 
 ## aCHC
@@ -500,10 +501,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0165](bugs/BUG-0165-interp-os-layer-unsupported-on-windows.md) | Windows のインタプリタは OS 層 (ディレクトリ・子プロセス) を使えない | todo | minor | FEAT-0054, FEAT-1035 |
 | [BUG-0166](bugs/BUG-0166-interp-foreign-calls-need-x86-64-unix.md) | arm64 と Windows のインタプリタは C の関数を呼べない | todo | minor | FEAT-0053, FEAT-0054, FEAT-1035 |
 | [BUG-0169](bugs/BUG-0169-interp-os-layer-macos-unverified.md) | インタプリタの OS 層は macOS 向けに整えたが、動かして確かめていない部分が残る | todo | minor | FEAT-0053, FEAT-1035 |
+| [BUG-0170](bugs/BUG-0170-macos-errno-round-trip.md) | macOS で set_errno した値が errno で戻らない | done | major | FEAT-0053 |
+| [BUG-0171](bugs/BUG-0171-macos-errno-zero.md) | macOS で成功の後の errno が 1067 になる (getContents) | done | major | FEAT-0053, BUG-0170 |
+| [BUG-0172](bugs/BUG-0172-apple-clang-musttail.md) | Apple の clang で musttail の末尾呼び出しが失敗する | done | major | FEAT-0053 |
 | [BUG-0176](bugs/BUG-0176-remote-owner-rustup-on-first-install.md) | remote.sh の初回のインストールで利用者自身の rustup が動く | done | major | FEAT-0052, BUG-0177, BUG-0178 |
 | [BUG-0177](bugs/BUG-0177-remote-temporary-files-outside-workdir.md) | remote.sh の build・run が作業ディレクトリの外に一時ファイルを作る | done | major | FEAT-0052, BUG-0176, BUG-0178 |
 | [BUG-0178](bugs/BUG-0178-remote-sync-leaves-stale-files.md) | remote.sh の sync が git から消えたファイルを遠隔に残す | done | major | FEAT-0052, BUG-0176, BUG-0177 |
 | [BUG-0179](bugs/BUG-0179-module-lookup-case-insensitive-fs.md) | 大文字と小文字を区別しないファイルシステム (macOS, Windows) でモジュールのファイルを取り違え、aCHC が止まらず CirkaLang が偽の循環を報告する | done | major | FEAT-0052, FEAT-0053, FEAT-0054 |
+| [BUG-0180](bugs/BUG-0180-kqueue-event-mapping.md) | kqueue のイベントの写しが epoll と違う | done | major | FEAT-0053 |
+| [BUG-0181](bugs/BUG-0181-xnu-per-thread-sigpending.md) | XNU の sigpending はスレッドごとで、別のスレッドの待ちがシグナルを取れない | done | major | FEAT-0053 |
+| [BUG-0182](bugs/BUG-0182-libm-cbrt-differs.md) | libm_link が glibc の cbrt の丸めに頼っている | done | minor | FEAT-0053, BUG-0028 |
 | [BUG-0189](bugs/BUG-0189-module-lookup-unicode-normalization.md) | モジュール名のファイル探索が、Unicode の正規化 (NFC と NFD) の違うファイル名を区別する (macOS の HFS+・APFS) | todo | minor | BUG-0179 |
 | [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | done | minor | FEAT-0313 |
 | [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
