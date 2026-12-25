@@ -14,7 +14,7 @@
 #![cfg_attr(not(test), no_std)]
 #![allow(unsafe_code)]
 #![allow(clippy::missing_safety_doc)]
-#![cfg_attr(test, allow(dead_code))]
+#![cfg_attr(any(test, cirka_lib), allow(dead_code))]
 
 pub mod alloc;
 pub mod bigint;
@@ -346,3 +346,10 @@ pub unsafe extern "C" fn cirka_array_unique(a: object::Obj) -> object::Obj {
         o
     }
 }
+
+/// The C API of a library's runtime (ADR-238): `cirka_rt_init` and
+/// `cirka_rt_shutdown`, in the library flavours only (`--cfg cirka_lib`;
+/// the reference counting is unit-tested). Declared last, so that the
+/// executable's flavours keep their code as it was.
+#[cfg(any(cirka_lib, test))]
+pub mod library;

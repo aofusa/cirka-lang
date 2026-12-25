@@ -34,7 +34,8 @@
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
-| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7) |
+| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
+| 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く (リンク・`..`・絶対パスを含む tar は拒否。`in/`・`rustup/`・`cargo/` は戻さない)・`build`/`run` は `RUSTUP_HOME`・`CARGO_HOME` を作業ディレクトリの中に設定し、ツールチェーンの `bin` を `PATH` の先頭に置き (チャンネルは `[0-9A-Za-z._-]` だけ)、cargo が無いときだけインストールする。`check` は `RUSTUP_AUTO_INSTALL=0` だけを設定する・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows の行は cmd.exe でも PowerShell でも同じ意味になる (引数は英数字と `. _ / : = , + @ \ -` だけ。外側以外の `"`・`$`・バッククォート・非 ASCII を行に置かない。dry-run でも検査)・Windows のデバイス名のファイルは `put` で拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
 | ファズ | `fuzz/` (cargo-fuzz、後半) | 両パーサ・型検査 | パニックしない |
 
@@ -364,9 +365,63 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
 - **キャッシュの制約**: キャッシュはブランチごとに分かれ (別の `ci/**` ブランチのキャッシュは読めない)、リポジトリ全体で 10 GB までで古いものから消える。イメージの tarball と `target/` が主な使用量である。
 
+### 6.2 LLVM IR の同一性のゲート (`ir_hashes`, FEAT-1042, ADR-257)
+
+コード生成器やドライバを変える作業 (ライブラリの出力、ターゲットの三つ組など) は、「実行ファイルのビルドの LLVM IR はバイト単位で変わらない」ことを受け入れ条件にする。
+レビューとテストだけでは全プログラムについて確かめられないので、実行ファイルになるプログラムの IR のハッシュを、統合の前のブランチと統合の結果で取って比べる。
+
+- **何をするか**: `tests/ir_hashes.rs` の `ir_hashes` (`#[ignore]`。通常の実行では動かない) が、次の群の全プログラムを、その群のテストやスクリプトと同じ構文・フラグ・最適化レベルで Core までコンパイルし、
+  `compile_core` が作る LLVM IR (`clang` に渡すテキスト) を FNV-1a 64 でハッシュして 1 行ずつ出す。
+
+  | 群 | 場所 | コンパイルの仕方 |
+  |----|------|------------------|
+  | CirkaLang の実行テスト | `tests/cirkalang/run/**` (全版) | `cirkalang_run`: 構文のヘッダ、-O2 |
+  | aCHC の実行テスト | `tests/achc/run/**` | `achc_run`: `-- flags:`・`-- opt-levels:`、既定は -O0 と -O2、`-- skip-backend: interp` は全レベル |
+  | aCHC の差分テスト | `tests/achc/diff/**` | `achc_diff`: 同じ、既定は -O2 だけ (GHC は要らない) |
+  | CirkaLang のパッケージ | `tests/cirkalang/packages/<ケース>` | `cirkalang_packages`: `<ケース>/app` を `compile_package`、-O2。拒否されるケースは `IRHASH-SKIP` |
+  | ベンチマーク | `bench/*/{main,direct,server}.cirka`・`bench/*/{own.chs,plain.hs}` | `bench/run.sh` の `cirka build -O2`・`achc build -O2` (CLI の既定、ファイル名の語幹を名前にする、リリースのランタイム)。`bench/http-server/server.cirka` は `bench/run.sh` が作らず `tests/bench.rs` がデバッグのランタイムで作るが、ゲートは他と同じくリリース・-O2 で出す |
+
+  実行テストのプログラムは、最後のレベルのリリース用ランタイムの IR (ラベルは相対パスのまま)、デバッグ用ランタイム (`#debug`)、`-- tsan: 1` なら ThreadSanitizer (`#tsan`) を出す。
+  インタプリタで動かせないプログラムは、スイートがネイティブで全レベルを作るので、前のレベルは `#O<n>` が付く。ベンチマークはリリースのランタイムだけ。
+- **出力** (標準出力、ラベルの順。最初に改行を出すので、`--nocapture` で libtest の `test ir_hashes ... ` に続いても、1 行目は行頭から始まる):
+
+  ```text
+  IRHASH <相対パス>[#variant] <バイト数> <16 桁の 16 進数>
+  IRHASH-SKIP <ラベル> <理由>           (IR にできないプログラム。黙って落とさない)
+  IRHASH-TOTAL <プログラム数> <スキップ数> <上の全行のハッシュ>
+  ```
+
+- **正規化**: リポジトリの絶対パス (`<root>/`) だけを除く。ほかは何も変えない (バイト列のまま)。除いたあとの IR にリポジトリの絶対パスか一時ディレクトリが残っていれば (プログラム自身のソースに書いてあるものを除く) 失敗にする。
+- **決定性の確認**: 全バリアントを 2 回コンパイルする。2 回目は、プログラムもバリアントも逆の順で、スレッドの割り当ても変わる (順序・スレッドの動き・プロセスの大域のカウンター `NEXT_TYVAR` への依存があれば見える)。
+  違う IR があれば失敗にし、違うラベルをすべて、最初に違う行と一緒に (1 ラベル数行で) 挙げる。
+- **CI での動かし方**: 先頭コミットのメッセージに次の 2 行を書く (`ci-filter` に `--nocapture` は書かない。ジョブが付ける)。
+
+  ```text
+  ci-shards: misc
+  ci-filter: --release -- --ignored --test-threads=1 ir_hashes
+  ```
+
+  `ir_hashes` は `misc` ジョブの `test ir_hashes` で動く (ほかのバイナリは、フィルターに合うテストがないので何も動かさない)。
+  `CIRKA_TEST_FILTER=<パスの一部>` は環境変数なので CI のフィルターでは渡せないが、手元・コンテナでは使える。
+- **2 つの実行の比べ方**: 基準 (統合の前) と候補 (統合の結果) のログから `IRHASH` の行だけを取って比べる。`grep -a -o` は、行の途中から始まる行も拾う。差が出た行が、IR が変わったプログラム。
+
+  ```sh
+  grep -a -o 'IRHASH.*' base.log > base.txt
+  grep -a -o 'IRHASH.*' candidate.log > candidate.txt
+  diff base.txt candidate.txt
+  ```
+
+  `IRHASH-TOTAL` の最後のハッシュが同じなら、全行が同じ。**ゲートのコード (`tests/ir_hashes.rs` とそれが使う `tests/lib.rs`) を変えたときは、基準を同じ SHA でもう一度取り直す** (行の集合やラベルが変わるため)。
+- **見えないもの (範囲外)**:
+  - `clang` のコマンドライン (`--target`・`-O` の旗・`-fsanitize`・`-Wno-override-module`)、リンクの順序、ランタイムのライブラリ (PIC の版を含む)。IR が同じでも、これらが変われば実行ファイルは変わる。Linux の -O2 の性能の退行が、IR の同一のまま起きるなら、原因はここにある。
+  - 手書きの MIR (`tests/mir/`・`bench/*/mir*`)、手書きの Core、診断のテスト、`cirkalang_packages_in_two_syntaxes`、`-O1`、`--unwind`・`--emit=lib` などの実行テストにないオプション。
+  - コンパイルできないプログラム (`IRHASH-SKIP` の行。基準と候補で同じ理由が並べば、同じと見なす)。
+  - 実行時の挙動。IR が同じなら、同じ入力の挙動が同じとは限らない (ランタイムが違えば)。実行テストが別に見る。
+
 ## 7. 遠隔環境での GUI 検証 (任意)
 
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
 - 接続先・作業ディレクトリは `.env` の `CIRKA_REMOTE_*` からのみ読む (ADR-029)。値が空なら何もしない。
 - 判定はオフスクリーン描画の画像比較と検証レイヤーのログ。ログ・画像は `docs/artifacts/remote/<mac|win>/` に回収し、結論だけをチケットに記録する。
+- `scripts/remote.sh` の実装 (ガード・同期する一覧・コマンドの引用) は、偽のコマンドで `tests/remote_script.rs` が検査する (ADR-241)。本物のホストでの `check` と `sync` は利用者の環境で行う。
 - CI・リリース条件には含めない。

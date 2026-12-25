@@ -290,6 +290,7 @@ fn key_text(
         unwind,
         skip_llvm,
         target,
+        emit,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -300,11 +301,13 @@ fn key_text(
         timings: _,
         error_format: _,
     } = opts;
-    // The LLVM IR names its target (ADR-242).
+    // The LLVM IR names its target (ADR-242), and only a library's code
+    // differs among the emit kinds (ADR-236): `exe` and `llvm` share it.
     let target = target.map(|t| t.triple);
+    let library = emit.is_library();
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
-         {unwind}\0{skip_llvm}\0{build_dir:?}\0{env:?}\0{solver:?}\0{target:?}"
+         {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{env:?}\0{solver:?}\0{target:?}"
     )
 }
 
@@ -597,6 +600,7 @@ mod tests {
                 &[None, None, None, Some("x86_64-pc-windows-msvc".to_string())],
                 &None,
             ),
+            with(&|o| o.emit = crate::native::Emit::Cdylib),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;
@@ -604,13 +608,33 @@ mod tests {
         ];
         let distinct: std::collections::HashSet<&String> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len());
+        // The default target and another one, each in executable and in
+        // library mode, never share an entry (ADR-236, ADR-242).
+        let darwin = cirka_codegen_llvm::target::find("x86_64-apple-darwin");
+        let four = [
+            with(&|_| {}),
+            with(&|o| o.emit = crate::native::Emit::Staticlib),
+            with(&|o| o.target = darwin),
+            with(&|o| {
+                o.target = darwin;
+                o.emit = crate::native::Emit::Obj;
+            }),
+        ];
+        let distinct: std::collections::HashSet<&String> = four.iter().collect();
+        assert_eq!(distinct.len(), four.len());
         let same = with(&|o| {
             o.link_args.push("-lm".into());
             o.time_passes = true;
             o.timings = Some(Timings::new());
             o.error_format = cirka_diagnostics::json::ErrorFormat::Json;
+            o.emit = crate::native::Emit::Llvm;
         });
         assert_eq!(same, base);
+        // The libraries share their code.
+        assert_eq!(
+            with(&|o| o.emit = crate::native::Emit::Obj),
+            with(&|o| o.emit = crate::native::Emit::Staticlib)
+        );
     }
 
     #[test]

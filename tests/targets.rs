@@ -373,9 +373,10 @@ fn run_cli(bin: &Path, args: &[&str], work: &Path) -> cirka_testkit::RunOutput {
 
 /// `cirka` and `achc` take `--target=<triple>` and `--target <triple>`:
 /// `build --emit=llvm` writes the IR of the target, which compiles to an
-/// object file of it. Without `--emit=llvm` the build stops at the link
-/// with an error that names the target, and a feature the target does
-/// not support yet is a diagnostic (exit 1), not a crash.
+/// object file of it, and `--emit=obj` writes that object. An executable
+/// stops at the link with an error that names the target, a library is
+/// refused for it, and a feature the target does not support yet is a
+/// diagnostic (exit 1), not a crash.
 #[test]
 fn clis_build_llvm_ir_for_each_target() {
     let cfg = config();
@@ -436,6 +437,38 @@ fn clis_build_llvm_ir_for_each_target() {
             out.stderr
         );
         assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+        // `--emit=obj` makes the object of the target without a runtime
+        // or a link (ADR-242), named with its suffix without `-o`.
+        let mut args = vec!["build", "--emit=obj", &flag, &bd];
+        args.extend(syntax.as_deref());
+        args.push(src.to_str().unwrap());
+        let out = run_cli(cirka, &args, &work);
+        assert_eq!(out.code, 0, "{}: {}", t.triple, out.stderr);
+        let obj = work.join(t.obj_name("fib"));
+        let bytes = std::fs::read(&obj).unwrap_or_else(|e| panic!("{}: {e}", obj.display()));
+        assert_eq!(
+            object_header(&bytes),
+            Ok(expected_header(t)),
+            "{}",
+            t.triple
+        );
+        // The libraries are the default target's only (ADR-236).
+        for emit in ["--emit=staticlib", "--emit=cdylib"] {
+            let mut args = vec!["build", emit, &flag, &bd];
+            args.extend(syntax.as_deref());
+            args.push(src.to_str().unwrap());
+            let out = run_cli(cirka, &args, &work);
+            assert_eq!(out.code, 1, "{emit} {}: {}", t.triple, out.stderr);
+            assert!(
+                out.stderr.contains(&format!(
+                    "makes a library for x86_64-unknown-linux-gnu only, not for target `{}`",
+                    t.triple
+                )),
+                "{}",
+                out.stderr
+            );
+            assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+        }
     }
     // C callbacks on AArch64: a diagnostic naming the target and the
     // extern.

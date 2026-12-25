@@ -25,9 +25,12 @@ const USAGE: &str =
        [--error-format=human|json] [--NAME=VALUE] [FILE.cirka] (reads definitions, expressions
        and commands such as :type, :load and :quit on stdin, in the v2 syntax; :help lists
        the commands)
+  build --emit=obj|staticlib|cdylib makes a library for C (FILE.o, libFILE.a, libFILE.so) with the
+       runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o, --emit=llvm, --target, -l, -L, -Wl, --runtime= or --unwind
+       not with build, check, -o, --emit=llvm|obj|staticlib|cdylib, --target, -l, -L, -Wl,
+       --runtime= or --unwind
   run|test --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

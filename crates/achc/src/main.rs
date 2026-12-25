@@ -14,9 +14,12 @@ const USAGE: &str =
        x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now only the
        default links, and the other targets need --emit=llvm
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
+  build --emit=obj|staticlib|cdylib makes a library for C (FILE.o, libFILE.a, libFILE.so) with the
+       runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime
   run --interp[=fast|safe] runs the program without a build, on the bytecode VM (fast, default) or
        the reference interpreter (safe: every memory check, reports leaks);
-       not with -o, --emit=llvm, --target, -l, -L, -Wl, --runtime= or --unwind
+       not with -o, --emit=llvm|obj|staticlib|cdylib, --target, -l, -L, -Wl, --runtime= or
+       --unwind
   run --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

@@ -1,0 +1,12 @@
+-- syntax: v2
+-- The CirkaLang module of the library outputs' test (FEAT-1040,
+-- tests/driver.rs): built with `--emit=obj|staticlib|cdylib`, its `main`
+-- is an ordinary internal function, and `table` a CAF in the table that
+-- the runtime marks.
+module Main;
+
+fn square(x : Int) -> Int { x * x }
+
+fn table() -> List Int { [square 2, square 3] }
+
+fn main() -> IO () { printInt (sum table) }

@@ -12,6 +12,8 @@
 //! flags: -O0|-O1|-O2  --release (= -O2)  --runtime=release|debug|tsan
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
+//!        build --emit=obj|staticlib|cdylib  (a library: <stem>.o, lib<stem>.a,
+//!        lib<stem>.so; release or debug runtime, ADR-236)
 //!        --target=TRIPLE | --target TRIPLE (over CIRKA_TARGET; ADR-242)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
 //!        --error-format=human|json (diagnostics as text or JSON lines)
@@ -19,7 +21,7 @@
 //! ```
 
 use crate::Config;
-use crate::native::RuntimeKind;
+use crate::native::{Emit, RuntimeKind};
 use crate::pipeline::{self, Options, SourceTests, Stage};
 use cirka_core::Program;
 use cirka_diagnostics::json::{Emitter, ErrorFormat};
@@ -58,7 +60,6 @@ pub struct Args {
     pub file: PathBuf,
     pub output: Option<PathBuf>,
     pub prog_args: Vec<String>,
-    pub emit_llvm: bool,
     pub opts: Options,
     /// `test --filter=S`: run only the tests whose name contains `S`.
     pub filter: Option<String>,
@@ -83,7 +84,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut file = None;
     let mut output = None;
     let mut prog_args = Vec::new();
-    let mut emit_llvm = false;
     let mut opts = Options::new("out");
     let mut build_dir = None;
     let mut filter = None;
@@ -132,8 +132,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .ok_or_else(|| cirka_diagnostics::json::unknown_format(v))?;
             }
             "--unwind" => opts.unwind = true,
-            "--emit=llvm" => emit_llvm = true,
-            "--emit=exe" => emit_llvm = false,
+            s if s.starts_with("--emit=") && Emit::from_name(&s["--emit=".len()..]).is_some() => {
+                opts.emit = Emit::from_name(&s["--emit=".len()..]).unwrap_or_default()
+            }
             "--target" => {
                 opts.target = Some(parse_target(
                     it.next().ok_or("`--target` needs a target triple")?,
@@ -181,10 +182,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 "`--interp` is an option of `run` and `test`, not of `{cmd}`"
             ));
         }
-        if output.is_some() || emit_llvm {
-            return Err(
-                "`--interp` builds nothing: it cannot be used with `-o` or `--emit=llvm`".into(),
-            );
+        if output.is_some() || opts.emit != Emit::Exe {
+            return Err("`--interp` builds nothing: it cannot be used with `-o` or \
+                `--emit=llvm|obj|staticlib|cdylib`"
+                .into());
         }
         // These choose how native code is linked or made; nothing is.
         if !opts.link_args.is_empty() || runtime_set || opts.unwind {
@@ -201,6 +202,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if watch && (interp.is_none() || !matches!(command, Command::Run | Command::Test)) {
         return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
     }
+    check_library_emit(cmd, command, &opts)?;
     let file = file.ok_or("no input file")?;
     let stem = file
         .file_stem()
@@ -229,7 +231,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         file,
         output,
         prog_args,
-        emit_llvm,
         opts,
         filter,
         interp,
@@ -247,6 +248,28 @@ fn interp_target_error() -> String {
 /// `cirka_codegen_llvm::target`, else an error that lists them.
 fn parse_target(triple: &str) -> Result<&'static cirka_codegen_llvm::Target, String> {
     cirka_codegen_llvm::target::lookup(triple).map_err(|e| format!("--target: {e}"))
+}
+
+/// The library outputs (`--emit=obj|staticlib|cdylib`, ADR-236) are made
+/// by `build` only, with the release or the debug runtime: they have no
+/// ThreadSanitizer flavour.
+fn check_library_emit(cmd: &str, command: Command, opts: &Options) -> Result<(), String> {
+    if !opts.emit.is_library() {
+        return Ok(());
+    }
+    let emit = opts.emit.name();
+    if command != Command::Build {
+        return Err(format!(
+            "`--emit={emit}` makes a library: it is an option of `build`, not of `{cmd}`"
+        ));
+    }
+    if opts.runtime == RuntimeKind::Tsan {
+        return Err(format!(
+            "`--emit={emit}` cannot be used with `--runtime=tsan`: libraries have \
+            the release and the debug runtime"
+        ));
+    }
+    Ok(())
 }
 
 /// Stack of the compiling thread: the compilers recurse over deeply nested
@@ -370,7 +393,7 @@ pub(crate) fn compile_and_run(
             crate::interp::run_program(tool, &out.mir, mode, &args.prog_args, &stem, em)
         };
     }
-    if args.emit_llvm {
+    if args.opts.emit == Emit::Llvm {
         let p = args
             .output
             .clone()
@@ -389,12 +412,18 @@ pub(crate) fn compile_and_run(
     let cfg = Config::from_env();
     let exe = match (&args.output, args.command) {
         (Some(o), _) => o.clone(),
-        (None, Command::Build) => PathBuf::from(&stem),
+        (None, Command::Build) => pipeline::default_output(&args.opts, &stem),
         (None, _) => args.opts.build_dir.join(&stem),
     };
     if let Err(ds) = pipeline::link(&cfg, &out, &args.opts, &exe) {
         em.emit_all(&ds, &sm);
         return ExitCode::from(1);
+    }
+    if let Some(note) = pipeline::host_link_note(&cfg, &out, &args.opts, &exe) {
+        em.emit(
+            &Diagnostic::new(cirka_diagnostics::Severity::Note, note),
+            &sm,
+        );
     }
     if args.command == Command::Build {
         return ExitCode::SUCCESS;
@@ -629,7 +658,7 @@ mod tests {
         ] {
             let e = pipeline::check_linkable(find(t).unwrap()).unwrap_err();
             assert!(e.contains(&format!("`{t}`")), "{e}");
-            assert!(e.contains("--emit=llvm"), "{e}");
+            assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
         }
         let cfg = |t: &str| Config {
             target: t.to_string(),
@@ -641,6 +670,62 @@ mod tests {
         );
         let e = pipeline::configured_target(&cfg("i686-pc-windows-msvc")).unwrap_err();
         assert!(e.starts_with("CIRKA_TARGET: unknown target"), "{e}");
+    }
+
+    /// The emit kinds by target (ADR-236, ADR-242): the IR and an object
+    /// for every target; an executable where it links; the libraries for
+    /// the default target only, with their own message. Only the default
+    /// target's objects are compiled in library mode, and the object of
+    /// another target takes its suffix.
+    #[test]
+    fn emit_kinds_by_target() {
+        use cirka_codegen_llvm::target::{TARGETS, default_target};
+        for t in &TARGETS {
+            for e in Emit::ALL {
+                let r = pipeline::check_emit(t, e);
+                match e {
+                    Emit::Llvm | Emit::Obj => assert_eq!(r, Ok(()), "{t} {e:?}"),
+                    Emit::Exe => assert_eq!(r, pipeline::check_linkable(t), "{t} {e:?}"),
+                    Emit::Staticlib | Emit::Cdylib if t.is_default() => {
+                        assert_eq!(r, Ok(()), "{t} {e:?}")
+                    }
+                    Emit::Staticlib | Emit::Cdylib => {
+                        let m = r.unwrap_err();
+                        assert!(m.starts_with(&format!("`--emit={}`", e.name())), "{m}");
+                        assert!(
+                            m.contains("for x86_64-unknown-linux-gnu only, not for target"),
+                            "{m}"
+                        );
+                        assert!(m.contains(&format!("`{t}`")), "{m}");
+                        assert!(m.contains("`--emit=obj`"), "{m}");
+                    }
+                }
+                assert_eq!(
+                    pipeline::library_mode(e, t),
+                    e.is_library() && t.is_default(),
+                    "{t} {e:?}"
+                );
+            }
+        }
+        let a = args("build --emit=obj --target=x86_64-pc-windows-msvc Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.obj")
+        );
+        let a = args("build --emit=obj --target=aarch64-apple-darwin Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.o")
+        );
+        for e in Emit::ALL {
+            let mut o = Options::new("x");
+            o.emit = e;
+            o.target = Some(default_target());
+            assert_eq!(
+                pipeline::default_output(&o, "Main"),
+                e.default_output("Main")
+            );
+        }
     }
 
     #[test]
@@ -796,12 +881,22 @@ mod tests {
             let e = args(&format!("{cmd} --interp Main.cirka")).unwrap_err();
             assert!(e.contains("option of `run` and `test`"), "{cmd}: {e}");
         }
-        for flags in ["-o out", "--emit=llvm"] {
+        for flags in [
+            "-o out",
+            "--emit=llvm",
+            "--emit=obj",
+            "--emit=staticlib",
+            "--emit=cdylib",
+        ] {
             for cmd in ["run", "test"] {
                 let e = args(&format!("{cmd} --interp {flags} Main.cirka")).unwrap_err();
-                assert!(e.contains("`-o` or `--emit=llvm`"), "{cmd} {flags}: {e}");
+                assert!(
+                    e.contains("`-o` or `--emit=llvm|obj|staticlib|cdylib`"),
+                    "{cmd} {flags}: {e}"
+                );
             }
         }
+        assert!(args("run --interp --emit=exe Main.cirka").is_ok());
         // Linking and the runtime are for native code.
         for flags in [
             "-lz",
@@ -843,6 +938,57 @@ mod tests {
         let a = args("run --interp Main.cirka -- --watch").unwrap();
         assert!(!a.watch);
         assert_eq!(a.prog_args, ["--watch"]);
+    }
+
+    /// `--emit=`: the executable by default, the LLVM IR, and the library
+    /// outputs of `build` (ADR-236), which `run`, `test` and `check` reject,
+    /// as `--runtime=tsan` with them.
+    #[test]
+    fn emit_kinds_and_where_they_are_accepted() {
+        assert_eq!(args("build Main.cirka").unwrap().opts.emit, Emit::Exe);
+        for (flag, emit) in [
+            ("exe", Emit::Exe),
+            ("llvm", Emit::Llvm),
+            ("obj", Emit::Obj),
+            ("staticlib", Emit::Staticlib),
+            ("cdylib", Emit::Cdylib),
+        ] {
+            let a = args(&format!("build --emit={flag} Main.cirka")).unwrap();
+            assert_eq!(a.opts.emit, emit, "{flag}");
+            assert!(a.opts.frontend_flags.is_empty(), "{flag}");
+        }
+        // The last one counts.
+        let a = args("build --emit=cdylib --emit=exe Main.cirka").unwrap();
+        assert_eq!(a.opts.emit, Emit::Exe);
+        // Others are the frontend's (it rejects them).
+        let a = args("build --emit=dylib Main.cirka").unwrap();
+        assert_eq!(a.opts.frontend_flags, ["--emit=dylib"]);
+        for lib in ["obj", "staticlib", "cdylib"] {
+            for cmd in ["run", "test", "check"] {
+                let e = args(&format!("{cmd} --emit={lib} Main.cirka")).unwrap_err();
+                assert_eq!(
+                    e,
+                    format!(
+                        "`--emit={lib}` makes a library: it is an option of `build`, not of `{cmd}`"
+                    )
+                );
+            }
+            let e = args(&format!("build --emit={lib} --runtime=tsan Main.cirka")).unwrap_err();
+            assert!(
+                e.contains("cannot be used with `--runtime=tsan`"),
+                "{lib}: {e}"
+            );
+            for rt in ["release", "debug"] {
+                let a = args(&format!(
+                    "build --emit={lib} --runtime={rt} -o x Main.cirka"
+                ));
+                assert!(a.is_ok(), "{lib} {rt}");
+            }
+        }
+        // `--emit=llvm` and `exe` keep their commands.
+        assert!(args("run --emit=llvm Main.cirka").is_ok());
+        assert!(args("test --emit=exe Main.cirka").is_ok());
+        assert!(args("build --emit=llvm --runtime=tsan Main.cirka").is_ok());
     }
 
     #[test]
