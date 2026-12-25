@@ -1,0 +1,989 @@
+-- A reader of the MIR text (06-ir.md §2.1) for the subset of
+-- 17-selfhost.md §5, so that the code generator can be tested on MIR
+-- written by hand (`cirkas emit-ll --mir FILE`), and the same file checked
+-- by the Rust tool `cirka-mir`. It is for test inputs only: the compiler's
+-- own path never reads MIR text.
+--
+-- Forms outside the subset are errors ("not supported by the selfhost
+-- compiler"); the reader stops at the first error. Types must be declared
+-- before the functions that name their constructors.
+module MirRead;
+
+import Diag (Diag, MkDiag);
+import Map as M (Map);
+import Mir;
+import Text (byteAt, charCount, joinRev, memberStr, substr);
+
+-- ---- tokens ----
+
+data Tk {
+  KName String;
+  KInt Int;
+  KStr String;
+  KAt String;
+  KSym String;
+  KEnd;
+}
+
+-- `MkMTok tok offset line col`.
+data MTok { MkMTok Tk Int Int Int; }
+
+private fn lexMir(src : String) -> Result Diag (List MTok) { lexFrom src (strLength src) 0 1 0 Nil }
+
+-- `ls` is the offset of the start of the line.
+private fn lexFrom(src : String, n : Int, i : Int, line : Int, ls : Int, acc : List MTok) -> Result Diag (List MTok) {
+  if (i >= n) {
+    Ok (reverse (MkMTok KEnd i line (charCount src ls i + 1) :: acc))
+  } else {
+    let b = byteAt src i;
+    if (b == 10) {
+      lexFrom src n (i + 1) (line + 1) (i + 1) acc
+    } else if (b == 32 || b == 9 || b == 13) {
+      lexFrom src n (i + 1) line ls acc
+    } else if (b == 47 && byteOr src n (i + 1) == 47) {
+      lexFrom src n (lineEnd src n i) line ls acc
+    } else {
+      lexToken src n i line ls acc
+    }
+  }
+}
+
+-- The byte at `k`, or -1 past the end.
+private fn byteOr(s : String, n : Int, k : Int) -> Int { if (k < n) { byteAt s k } else { 0 - 1 } }
+
+private fn lineEnd(s : String, n : Int, k : Int) -> Int {
+  if (k >= n) { k } else if (byteAt s k == 10) { k } else { lineEnd s n (k + 1) }
+}
+
+private fn lexToken(src : String, n : Int, i : Int, line : Int, ls : Int, acc : List MTok) -> Result Diag (List MTok) {
+  let col = charCount src ls i + 1;
+  match scanToken src n i {
+    Err msg => Err (MkDiag i line col msg);
+    Ok (tk, j) => lexFrom src n j line ls (MkMTok tk i line col :: acc);
+  }
+}
+
+private fn scanToken(src : String, n : Int, i : Int) -> Result String (Tk, Int) {
+  let b = byteAt src i;
+  if (isNameStart b) {
+    let j = nameEnd src n (i + 1);
+    Ok (KName (substr src i j), j)
+  } else if (b == 96) {
+    quoted src n (i + 1) (i + 1) Nil
+  } else if (b == 64) {
+    let j = nameEnd src n (i + 1);
+    Ok (KAt (substr src (i + 1) j), j)
+  } else if (isDigit b || (b == 45 && isDigit (byteOr src n (i + 1)))) {
+    number src n i
+  } else if (b == 34) {
+    stringLit src n (i + 1) (i + 1) Nil
+  } else {
+    symbol src n i b
+  }
+}
+
+private fn nameEnd(s : String, n : Int, k : Int) -> Int {
+  if (k >= n) { k } else if (isNameByte (byteAt s k)) { nameEnd s n (k + 1) } else { k }
+}
+
+-- A name between backquotes; `\` takes the next byte as it is.
+private fn quoted(s : String, n : Int, r : Int, k : Int, parts : List String) -> Result String (Tk, Int) {
+  let c = byteOr s n k;
+  if (c < 0 || c == 10) {
+    Err "unterminated quoted name"
+  } else if (c == 96) {
+    let name = joinRev (substr s r k :: parts);
+    if (name == "") { Err "empty quoted name" } else { Ok (KName name, k + 1) }
+  } else if (c == 92 && k + 1 < n) {
+    quoted s n (k + 2) (k + 2) (substr s (k + 1) (k + 2) :: substr s r k :: parts)
+  } else {
+    quoted s n r (k + 1) parts
+  }
+}
+
+private fn number(s : String, n : Int, i : Int) -> Result String (Tk, Int) {
+  let neg = byteAt s i == 45;
+  let first = if (neg) { i + 1 } else { i };
+  match digits s n first 0 {
+    (v, j) => if (isFloatAt s n j) {
+      Err "floating-point numbers are not supported by the selfhost compiler"
+    } else if (neg) {
+      Ok (KInt (0 - v), j)
+    } else {
+      Ok (KInt v, j)
+    };
+  }
+}
+
+-- The value of the digits from `k` (`_` is skipped), and where they end.
+private fn digits(s : String, n : Int, k : Int, acc : Int) -> (Int, Int) {
+  let b = byteOr s n k;
+  if (isDigit b) {
+    digits s n (k + 1) (acc * 10 + b - 48)
+  } else if (b == 95) {
+    digits s n (k + 1) acc
+  } else {
+    (acc, k)
+  }
+}
+
+private fn isFloatAt(s : String, n : Int, j : Int) -> Bool {
+  let b = byteOr s n j;
+  (b == 46 || b == 101 || b == 69) && isDigit (byteOr s n (j + 1))
+}
+
+private fn stringLit(s : String, n : Int, r : Int, k : Int, parts : List String) -> Result String (Tk, Int) {
+  let c = byteOr s n k;
+  if (c < 0 || c == 10) {
+    Err "unterminated string"
+  } else if (c == 34) {
+    Ok (KStr (joinRev (substr s r k :: parts)), k + 1)
+  } else if (c == 92) {
+    match escapeAt s n (k + 1) {
+      Err msg => Err msg;
+      Ok (e, j) => stringLit s n j j (e :: substr s r k :: parts);
+    }
+  } else {
+    stringLit s n r (k + 1) parts
+  }
+}
+
+-- The text of the escape after a `\` at `k - 1`, and where it ends.
+private fn escapeAt(s : String, n : Int, k : Int) -> Result String (String, Int) {
+  let e = byteOr s n k;
+  if (e == 110) {
+    Ok ("\n", k + 1)
+  } else if (e == 116) {
+    Ok ("\t", k + 1)
+  } else if (e == 114) {
+    Ok ("\r", k + 1)
+  } else if (e == 48) {
+    Ok ("\0", k + 1)
+  } else if (e == 92 || e == 34) {
+    Ok (substr s k (k + 1), k + 1)
+  } else if (e == 120) {
+    hexEscape (hexValue (byteOr s n (k + 1))) (hexValue (byteOr s n (k + 2))) (k + 3)
+  } else {
+    Err "unknown escape"
+  }
+}
+
+private fn hexEscape(h : Int, l : Int, j : Int) -> Result String (String, Int) {
+  if (h < 0 || l < 0) {
+    Err "bad \\x escape"
+  } else if (h >= 8) {
+    Err "a byte escape above \\x7f is not supported by the selfhost compiler"
+  } else {
+    Ok (showChar (chr (h * 16 + l)), j)
+  }
+}
+
+private fn hexValue(b : Int) -> Int {
+  if (isDigit b) {
+    b - 48
+  } else if (b >= 97 && b <= 102) {
+    b - 87
+  } else if (b >= 65 && b <= 70) {
+    b - 55
+  } else {
+    0 - 1
+  }
+}
+
+private fn symbol(s : String, n : Int, i : Int, b : Int) -> Result String (Tk, Int) {
+  let b2 = byteOr s n (i + 1);
+  if (b == 61 && b2 == 62) {
+    Ok (KSym "=>", i + 2)
+  } else if (b == 45 && b2 == 62) {
+    Ok (KSym "->", i + 2)
+  } else if (memberStr (substr s i (i + 1)) ["{", "}", "(", ")", ",", ":", "="]) {
+    Ok (KSym (substr s i (i + 1)), i + 1)
+  } else if (b < 128) {
+    Err ("unexpected character `" ++ substr s i (i + 1) ++ "`")
+  } else {
+    Err "unexpected character"
+  }
+}
+
+-- ---- parsing ----
+
+-- The result of a parser: a value and the tokens after it, or an error.
+data P(a) {
+  POk a (List MTok);
+  PErr Diag;
+}
+
+private fn bindP[implicit a : Type, implicit b : Type](p : P a, k : a -> List MTok -> P b) -> P b {
+  match p {
+    PErr d => PErr d;
+    POk x ts => k x ts;
+  }
+}
+
+private fn diagAt(ts : List MTok, msg : String) -> Diag {
+  match ts {
+    MkMTok _ i line col :: _ => MkDiag i line col msg;
+    Nil => MkDiag 0 1 1 msg;
+  }
+}
+
+private fn failAt[implicit a : Type](ts : List MTok, msg : String) -> P a { PErr (diagAt ts msg) }
+
+private fn unsupported[implicit a : Type](what : String, ts : List MTok) -> P a {
+  failAt ts (what ++ " is not supported by the selfhost compiler")
+}
+
+private fn expected[implicit a : Type](what : String, ts : List MTok) -> P a {
+  failAt ts ("expected " ++ what ++ ", found " ++ describe ts)
+}
+
+private fn describe(ts : List MTok) -> String {
+  match ts {
+    MkMTok t _ _ _ :: _ => tkText t;
+    Nil => "end of file";
+  }
+}
+
+private fn tkText(t : Tk) -> String {
+  match t {
+    KName s => "`" ++ s ++ "`";
+    KInt k => "`" ++ showInt k ++ "`";
+    KStr _ => "a string";
+    KAt s => "`@" ++ s ++ "`";
+    KSym s => "`" ++ s ++ "`";
+    KEnd => "end of file";
+  }
+}
+
+private fn rest1(ts : List MTok) -> List MTok {
+  match ts {
+    Nil => Nil;
+    _ :: rest => rest;
+  }
+}
+
+private fn firstTok(ts : List MTok) -> MTok {
+  match ts {
+    Nil => MkMTok KEnd 0 1 1;
+    t :: _ => t;
+  }
+}
+
+private fn isSym(s : String, ts : List MTok) -> Bool {
+  match ts {
+    MkMTok (KSym x) _ _ _ :: _ => x == s;
+    _ => False;
+  }
+}
+
+private fn isWord(w : String, ts : List MTok) -> Bool {
+  match ts {
+    MkMTok (KName x) _ _ _ :: _ => x == w;
+    _ => False;
+  }
+}
+
+private fn sym(s : String, ts : List MTok) -> P () {
+  if (isSym s ts) { POk () (rest1 ts) } else { expected ("`" ++ s ++ "`") ts }
+}
+
+private fn word(w : String, ts : List MTok) -> P () {
+  if (isWord w ts) { POk () (rest1 ts) } else { expected ("`" ++ w ++ "`") ts }
+}
+
+private fn pName(ts : List MTok) -> P String {
+  match ts {
+    MkMTok (KName s) _ _ _ :: rest => POk s rest;
+    _ => expected "a name" ts;
+  }
+}
+
+private fn pInt(ts : List MTok) -> P Int {
+  match ts {
+    MkMTok (KInt k) _ _ _ :: rest => POk k rest;
+    _ => expected "an integer" ts;
+  }
+}
+
+-- `open item, ..., item close` (a comma may end the items).
+private fn commaList[implicit a : Type](open : String, close : String, item : List MTok -> P a, ts : List MTok) -> P (List a) {
+  bindP (sym open ts) (\_, ts1 => items close item ts1 Nil)
+}
+
+private fn items[implicit a : Type](close : String, item : List MTok -> P a, ts : List MTok, acc : List a) -> P (List a) {
+  if (isSym close ts) {
+    POk (reverse acc) (rest1 ts)
+  } else {
+    bindP (item ts) (\x, ts1 => if (isSym "," ts1) {
+      items close item (rest1 ts1) (x :: acc)
+    } else {
+      bindP (sym close ts1) (\_, ts2 => POk (reverse (x :: acc)) ts2)
+    })
+  }
+}
+
+private fn pTy(ts : List MTok) -> P Ty {
+  match ts {
+    MkMTok (KName "ptr") _ _ _ :: rest => POk TPtr rest;
+    MkMTok (KName "i64") _ _ _ :: rest => POk TI64 rest;
+    MkMTok (KName t) _ _ _ :: _ => if (memberStr t ["i32", "i8", "f64"]) {
+      unsupported ("the type `" ++ t ++ "`") ts
+    } else {
+      failAt ts ("unknown type `" ++ t ++ "`")
+    };
+    _ => expected "a type" ts;
+  }
+}
+
+private fn pOperand(ts : List MTok) -> P Operand {
+  match ts {
+    MkMTok (KName x) _ _ _ :: rest => POk (OVar x) rest;
+    MkMTok (KInt k) _ _ _ :: rest => POk (OInt k) rest;
+    MkMTok (KStr s) _ _ _ :: rest => POk (OStr s) rest;
+    _ => expected "an operand" ts;
+  }
+}
+
+private fn pArgs(ts : List MTok) -> P (List Operand) { commaList "(" ")" pOperand ts }
+
+-- ---- declarations ----
+
+-- What has been read: the types, externs and functions (with the token of
+-- each function's name), each last first.
+data RAcc { MkRAcc (List TypeDef) (List Extern) (List (Function, MTok)); }
+
+private fn pModule(ts : List MTok, acc : RAcc) -> P RAcc {
+  match acc {
+    MkRAcc tys es fs => match ts {
+      MkMTok KEnd _ _ _ :: _ => POk acc ts;
+      MkMTok (KName "type") _ _ _ :: rest => bindP (pTypeDef tys rest) (\t, ts1 => pModule ts1 (MkRAcc (t :: tys) es fs));
+      MkMTok (KName "extern") _ _ _ :: rest => bindP (pExtern rest) (\e, ts1 => pModule ts1 (MkRAcc tys (e :: es) fs));
+      MkMTok (KName "fn") _ _ _ :: rest => bindP (pFunction tys rest) (\f, ts1 => pModule ts1 (MkRAcc tys es ((f, firstTok rest) :: fs)));
+      MkMTok (KName w) _ _ _ :: _ => if (memberStr w ["global", "cstruct", "cunion", "cold"]) {
+        unsupported ("`" ++ w ++ "`") ts
+      } else {
+        expected "`type`, `extern` or `fn`" ts
+      };
+      _ => expected "`type`, `extern` or `fn`" ts;
+    };
+  }
+}
+
+-- `type T { C = 0 { f: ptr }, ... }`; `tys` are the types before it
+-- (last first).
+private fn pTypeDef(tys : List TypeDef, ts : List MTok) -> P TypeDef {
+  bindP (pName ts) (\n, ts1 => if (isJust (typeCtors tys n)) {
+    failAt ts ("duplicate type `" ++ n ++ "`")
+  } else {
+    bindP (commaList "{" "}" pCtor ts1) (\cs, ts2 => POk (MkTypeDef n cs) ts2)
+  })
+}
+
+private fn pCtor(ts : List MTok) -> P Ctor {
+  bindP (pName ts) (\c, ts1 => bindP (sym "=" ts1) (\_, ts2 => bindP (pTag ts2) (\tag, ts3 => bindP (commaList "{" "}" pField ts3) (\fs, ts4 => POk (MkCtor c tag fs) ts4))))
+}
+
+private fn pTag(ts : List MTok) -> P Int {
+  bindP (pInt ts) (\k, ts1 => if (k < 0 || k > 65535) { failAt ts "expected a constructor tag (0 to 65535)" } else { POk k ts1 })
+}
+
+private fn pField(ts : List MTok) -> P Field {
+  bindP (pName ts) (\f, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (MkField f t) ts3)))
+}
+
+-- `extern fn f(ptr, i64) -> void`, after `extern`.
+private fn pExtern(ts : List MTok) -> P Extern {
+  bindP (word "fn" ts) (\_, ts1 => bindP (pName ts1) (\f, ts2 => bindP (commaList "(" ")" pExternParam ts2) (\ps, ts3 => bindP (sym "->" ts3) (\_, ts4 => pExternResult f ps ts4))))
+}
+
+private fn pExternParam(ts : List MTok) -> P Ty {
+  bindP (pTy ts) (\t, ts1 => match ts1 {
+    MkMTok (KAt _) _ _ _ :: _ => unsupported "an ownership annotation on an extern" ts1;
+    _ => POk t ts1;
+  })
+}
+
+private fn pExternResult(f : String, ps : List Ty, ts : List MTok) -> P Extern {
+  if (isWord "void" ts) {
+    externEnd (MkExtern f ps Nothing) (rest1 ts)
+  } else {
+    bindP (pTy ts) (\t, ts1 => externEnd (MkExtern f ps (Just t)) ts1)
+  }
+}
+
+private fn externEnd(e : Extern, ts : List MTok) -> P Extern {
+  match ts {
+    MkMTok (KName w) _ _ _ :: _ => if (memberStr w ["as", "link", "dynamic", "addr", "callback"]) {
+      unsupported ("`" ++ w ++ "` on an extern") ts
+    } else {
+      POk e ts
+    };
+    _ => POk e ts;
+  }
+}
+
+-- `fn f(x: ptr @owned, n: i64) -> ptr { blocks }`, after `fn`.
+private fn pFunction(tys : List TypeDef, ts : List MTok) -> P Function {
+  bindP (pName ts) (\f, ts1 => bindP (commaList "(" ")" pParam ts1) (\ps, ts2 => bindP (sym "->" ts2) (\_, ts3 => pFunctionRest tys f ps ts3)))
+}
+
+private fn pFunctionRest(tys : List TypeDef, f : String, ps : List (String, Ty), ts : List MTok) -> P Function {
+  if (isSym "(" ts) {
+    unsupported "a tuple of results" ts
+  } else {
+    bindP (pTy ts) (\r, ts1 => bindP (sym "{" ts1) (\_, ts2 => bindP (pBlocks tys ts2 Nil) (\bs, ts3 => POk (MkFunction f ps r bs) ts3)))
+  }
+}
+
+private fn pParam(ts : List MTok) -> P (String, Ty) {
+  bindP (pName ts) (\x, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => pOwn x t ts3)))
+}
+
+private fn pOwn(x : String, t : Ty, ts : List MTok) -> P (String, Ty) {
+  match ts {
+    MkMTok (KAt "owned") _ _ _ :: rest => POk (x, t) rest;
+    MkMTok (KAt "borrowed") _ _ _ :: _ => unsupported "a borrowed parameter" ts;
+    MkMTok (KAt a) _ _ _ :: _ => failAt ts ("unknown annotation `@" ++ a ++ "`");
+    _ => POk (x, t) ts;
+  }
+}
+
+-- ---- blocks ----
+
+private fn pBlocks(tys : List TypeDef, ts : List MTok, acc : List Block) -> P (List Block) {
+  if (isSym "}" ts) {
+    match acc {
+      Nil => failAt ts "a function needs at least one block";
+      _ => POk (reverse acc) (rest1 ts);
+    }
+  } else {
+    bindP (pBlock tys ts) (\b, ts1 => pBlocks tys ts1 (b :: acc))
+  }
+}
+
+private fn pBlock(tys : List TypeDef, ts : List MTok) -> P Block {
+  bindP (pName ts) (\l, ts1 => bindP (pBlockParams ts1) (\ps, ts2 => bindP (sym ":" ts2) (\_, ts3 => pInstrs tys l ps ts3 Nil)))
+}
+
+private fn pBlockParams(ts : List MTok) -> P (List (String, Ty)) {
+  if (isSym "(" ts) { commaList "(" ")" pBlockParam ts } else { POk Nil ts }
+}
+
+private fn pBlockParam(ts : List MTok) -> P (String, Ty) {
+  bindP (pName ts) (\x, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (x, t) ts3)))
+}
+
+private fn pInstrs(
+  tys : List TypeDef,
+  l : String,
+  ps : List (String, Ty),
+  ts : List MTok,
+  acc : List Instr
+) -> P Block {
+  match ts {
+    MkMTok (KName "let") _ _ _ :: rest => bindP (pLet tys rest) (\i, ts1 => pInstrs tys l ps ts1 (i :: acc));
+    MkMTok (KName "dup") _ _ _ :: rest => bindP (pName rest) (\x, ts1 => pInstrs tys l ps ts1 (IDup x :: acc));
+    MkMTok (KName "drop") _ _ _ :: rest => bindP (pName rest) (\x, ts1 => pInstrs tys l ps ts1 (IDrop x :: acc));
+    MkMTok (KName "set") _ _ _ :: _ => unsupported "`set`" ts;
+    _ => bindP (pTerm tys ts) (\t, ts1 => POk (MkBlock l ps (reverse acc) t) ts1);
+  }
+}
+
+-- `let x = rhs`, after `let`.
+private fn pLet(tys : List TypeDef, ts : List MTok) -> P Instr {
+  if (isSym "(" ts) {
+    unsupported "a `let` of several results" ts
+  } else {
+    bindP (pName ts) (\x, ts1 => if (isSym ":" ts1) {
+      unsupported "a type on `let`" ts1
+    } else {
+      bindP (sym "=" ts1) (\_, ts2 => bindP (pRhs tys ts2) (\rhs, ts3 => POk (ILet x rhs) ts3))
+    })
+  }
+}
+
+private fn pRhs(tys : List TypeDef, ts : List MTok) -> P Rhs {
+  match ts {
+    MkMTok (KName k) _ _ _ :: rest => rhsOf tys k ts rest;
+    _ => expected "an instruction" ts;
+  }
+}
+
+private fn rhsOf(tys : List TypeDef, k : String, ts : List MTok, rest : List MTok) -> P Rhs {
+  match k {
+    "lit" => bindP (pOperand rest) (\o, ts1 => POk (RLit o) ts1);
+    "prim" => bindP (pName rest) (\p, ts1 => bindP (pArgs ts1) (\os, ts2 => primRhs p os rest ts2));
+    "alloc" => pAlloc tys rest;
+    "proj" => pProj tys rest;
+    "call" => bindP (pName rest) (\f, ts1 => bindP (pArgs ts1) (\os, ts2 => POk (RCall f os) ts2));
+    "apply" => bindP (pName rest) (\f, ts1 => bindP (pArgs ts1) (\os, ts2 => POk (RApply f os) ts2));
+    "mkclosure" => bindP (pName rest) (\f, ts1 => bindP (pArgs ts1) (\os, ts2 => POk (RMkClosure f os) ts2));
+    "extern" => bindP (pName rest) (\f, ts1 => bindP (pArgs ts1) (\os, ts2 => POk (RExtern f os) ts2));
+    _ => if (memberStr k ["mkthunk", "force", "drop_reuse", "global", "catch"]) {
+      unsupported ("`" ++ k ++ "`") ts
+    } else {
+      failAt ts ("unknown instruction `" ++ k ++ "`")
+    };
+  }
+}
+
+-- The number of operands of a primitive of the subset (-1 for the others).
+fn primArity(p : String) -> Int {
+  if (memberStr p ["neg", "bytes_new", "bytes_len"]) {
+    1
+  } else if (memberStr p ["add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr"]) {
+    2
+  } else if (memberStr p ["eq", "ne", "lt", "le", "gt", "ge", "bytes_get"]) {
+    2
+  } else if (p == "bytes_set") {
+    3
+  } else {
+    0 - 1
+  }
+}
+
+private fn primRhs(p : String, os : List Operand, at : List MTok, ts : List MTok) -> P Rhs {
+  let k = primArity p;
+  if (k < 0) {
+    unsupported ("the primitive `" ++ p ++ "`") at
+  } else if (k /= length os) {
+    failAt at ("`" ++ p ++ "` takes " ++ showInt k ++ " operands")
+  } else {
+    POk (RPrim p os) ts
+  }
+}
+
+-- `alloc T.C(args)`, after `alloc`.
+private fn pAlloc(tys : List TypeDef, ts : List MTok) -> P Rhs {
+  bindP (pName ts) (\path, ts1 => bindP (pArgs ts1) (\os, ts2 => if (isWord "reuse" ts2) {
+    unsupported "`reuse`" ts2
+  } else {
+    allocOf tys path os ts ts2
+  }))
+}
+
+private fn allocOf(tys : List TypeDef, path : String, os : List Operand, at : List MTok, ts : List MTok) -> P Rhs {
+  match ctorsOf tys path {
+    [(ty, c)] => if (fieldCount tys ty c == length os) {
+      POk (RAlloc ty c os) ts
+    } else {
+      failAt at ("`" ++ path ++ "` has " ++ showInt (fieldCount tys ty c) ++ " fields")
+    };
+    Nil => failAt at ("unknown constructor `" ++ path ++ "`");
+    _ => failAt at ("ambiguous constructor `" ++ path ++ "`");
+  }
+}
+
+private fn fieldCount(tys : List TypeDef, ty : String, c : String) -> Int {
+  match lookupCtor tys ty c {
+    Nothing => 0;
+    Just (MkCtor _ _ fs) => length fs;
+  }
+}
+
+-- `proj x T.C.f`, after `proj`.
+private fn pProj(tys : List TypeDef, ts : List MTok) -> P Rhs {
+  bindP (pName ts) (\x, ts1 => bindP (pName ts1) (\path, ts2 => match fieldsOf tys path {
+    [(ty, c, f)] => POk (RProj x ty c f) ts2;
+    Nil => failAt ts1 ("unknown field `" ++ path ++ "`");
+    _ => failAt ts1 ("ambiguous field `" ++ path ++ "`");
+  }))
+}
+
+-- The constructors that `path` (`Type.Ctor`) can name: the names of types
+-- and constructors may contain dots, so every split is tried (as
+-- `cirka-mir` does).
+private fn ctorsOf(tys : List TypeDef, path : String) -> List (String, String) {
+  ctorSplits tys path (strLength path) 0 Nil
+}
+
+private fn ctorSplits(
+  tys : List TypeDef,
+  path : String,
+  n : Int,
+  k : Int,
+  acc : List (String, String)
+) -> List (String, String) {
+  if (k >= n) {
+    reverse acc
+  } else if (byteAt path k == 46 && isJust (lookupCtor tys (substr path 0 k) (substr path (k + 1) n))) {
+    ctorSplits tys path n (k + 1) ((substr path 0 k, substr path (k + 1) n) :: acc)
+  } else {
+    ctorSplits tys path n (k + 1) acc
+  }
+}
+
+-- The fields that `path` (`Type.Ctor.field`) can name.
+private fn fieldsOf(tys : List TypeDef, path : String) -> List (String, String, String) {
+  fieldSplits tys path (strLength path) 0 Nil
+}
+
+private fn fieldSplits(
+  tys : List TypeDef,
+  path : String,
+  n : Int,
+  k : Int,
+  acc : List (String, String, String)
+) -> List (String, String, String) {
+  if (k >= n) {
+    acc
+  } else if (byteAt path k == 46) {
+    let f = substr path (k + 1) n;
+    fieldSplits tys path n (k + 1) (append (concatMap (fieldIn tys f) (ctorsOf tys (substr path 0 k))) acc)
+  } else {
+    fieldSplits tys path n (k + 1) acc
+  }
+}
+
+private fn fieldIn(tys : List TypeDef, f : String, tc : (String, String)) -> List (String, String, String) {
+  match tc {
+    (ty, c) => match lookupCtor tys ty c {
+      Just (MkCtor _ _ fs) => if (hasField f fs) { [(ty, c, f)] } else { Nil };
+      Nothing => Nil;
+    };
+  }
+}
+
+private fn hasField(f : String, fs : List Field) -> Bool {
+  match fs {
+    Nil => False;
+    MkField g _ :: rest => if (g == f) { True } else { hasField f rest };
+  }
+}
+
+-- ---- terminators ----
+
+private fn pTerm(tys : List TypeDef, ts : List MTok) -> P Term {
+  match ts {
+    MkMTok (KName k) _ _ _ :: rest => termOf tys k ts rest;
+    _ => expected "an instruction or a terminator" ts;
+  }
+}
+
+private fn termOf(tys : List TypeDef, k : String, ts : List MTok, rest : List MTok) -> P Term {
+  match k {
+    "ret" => if (isSym "(" rest) {
+      unsupported "a tuple of results" rest
+    } else {
+      bindP (pOperand rest) (\o, ts1 => POk (TRet o) ts1)
+    };
+    "jump" => bindP (pName rest) (\l, ts1 => if (isSym "(" ts1) {
+      bindP (pArgs ts1) (\os, ts2 => POk (TJump l os) ts2)
+    } else {
+      POk (TJump l Nil) ts1
+    });
+    "switch" => bindP (pName rest) (\x, ts1 => bindP (commaList "{" "}" (pArm tys) ts1) (\arms, ts2 => POk (TSwitch x arms) ts2));
+    "tailcall" => bindP (pName rest) (\f, ts1 => bindP (pArgs ts1) (\os, ts2 => POk (TTailCall f os) ts2));
+    "panic" => match rest {
+      MkMTok (KStr msg) _ _ _ :: ts1 => POk (TPanic msg) ts1;
+      _ => expected "the message of `panic`" rest;
+    };
+    _ => if (memberStr k ["raise", "unreachable"]) {
+      unsupported ("`" ++ k ++ "`") ts
+    } else {
+      failAt ts ("expected an instruction or a terminator, found `" ++ k ++ "`")
+    };
+  }
+}
+
+private fn pArm(tys : List TypeDef, ts : List MTok) -> P Arm {
+  match ts {
+    MkMTok (KInt k) _ _ _ :: rest => bindP (armTarget rest) (\l, ts1 => POk (ArmInt k l) ts1);
+    MkMTok (KName "default") _ _ _ :: rest => bindP (armTarget rest) (\l, ts1 => POk (ArmDefault l) ts1);
+    MkMTok (KName path) _ _ _ :: rest => match ctorsOf tys path {
+      [(ty, c)] => bindP (armTarget rest) (\l, ts1 => POk (ArmCtor ty c l) ts1);
+      Nil => failAt ts ("unknown constructor `" ++ path ++ "`");
+      _ => failAt ts ("ambiguous constructor `" ++ path ++ "`");
+    };
+    _ => expected "a switch arm" ts;
+  }
+}
+
+private fn armTarget(ts : List MTok) -> P String { bindP (sym "=>" ts) (\_, ts1 => pName ts1) }
+
+-- ---- the whole text ----
+
+-- The module of the MIR text `src`, or its first error.
+fn readMir(src : String) -> Result Diag Module {
+  match lexMir src {
+    Err d => Err d;
+    Ok ts => match pModule ts (MkRAcc Nil Nil Nil) {
+      PErr d => Err d;
+      POk (MkRAcc tys es fs) _ => validate (reverse tys) (reverse es) (reverse fs);
+    };
+  }
+}
+
+-- ---- names that must be defined ----
+
+-- The parameters and result of each function.
+data Sig { MkSig (List Ty) Ty; }
+
+private fn validate(tys : List TypeDef, es : List Extern, fs : List (Function, MTok)) -> Result Diag Module {
+  let exts = M.fromList (map externEntry es);
+  match signatures fs M.Leaf {
+    Err d => Err d;
+    Ok sigs => match firstProblem sigs exts fs {
+      Nothing => Ok (MkModule tys es (map fst fs));
+      Just d => Err d;
+    };
+  }
+}
+
+private fn externEntry(e : Extern) -> (String, Int) {
+  match e {
+    MkExtern f ps _ => (f, length ps);
+  }
+}
+
+private fn signatures(fs : List (Function, MTok), acc : Map Sig) -> Result Diag (Map Sig) {
+  match fs {
+    Nil => Ok acc;
+    (MkFunction f ps r _, t) :: rest => if (M.member f acc) {
+      Err (diagAt [t] ("duplicate function `" ++ f ++ "`"))
+    } else {
+      signatures rest (M.insert f (MkSig (map snd ps) r) acc)
+    };
+  }
+}
+
+private fn firstProblem(sigs : Map Sig, exts : Map Int, fs : List (Function, MTok)) -> Maybe Diag {
+  match fs {
+    Nil => Nothing;
+    (f, t) :: rest => match checkFunction sigs exts f {
+      Nothing => firstProblem sigs exts rest;
+      Just msg => Just (diagAt [t] msg);
+    };
+  }
+}
+
+-- The first message from `ms`.
+private fn firstOf(ms : List (Maybe String)) -> Maybe String {
+  match ms {
+    Nil => Nothing;
+    Nothing :: rest => firstOf rest;
+    m :: _ => m;
+  }
+}
+
+private fn checkFunction(sigs : Map Sig, exts : Map Int, f : Function) -> Maybe String {
+  match f {
+    MkFunction n ps _ bs => match definedVars ps bs {
+      Err msg => Just ("in `" ++ n ++ "`: " ++ msg);
+      Ok vars => match labelTable bs M.Leaf {
+        Err msg => Just ("in `" ++ n ++ "`: " ++ msg);
+        Ok labels => match firstOf (map (checkBlock sigs exts vars labels) bs) {
+          Nothing => Nothing;
+          Just msg => Just ("in `" ++ n ++ "`: " ++ msg);
+        };
+      };
+    };
+  }
+}
+
+-- The variables of the function (each defined once).
+private fn definedVars(ps : List (String, Ty), bs : List Block) -> Result String (Map Int) {
+  defineAll (append ps (concatMap blockVars bs)) M.Leaf
+}
+
+private fn blockVars(b : Block) -> List (String, Ty) {
+  match b {
+    MkBlock _ ps ins _ => append ps (concatMap letVar ins);
+  }
+}
+
+-- The variable that `i` defines (its type does not matter here).
+private fn letVar(i : Instr) -> List (String, Ty) {
+  match i {
+    ILet "_" _ => Nil;
+    ILet x _ => [(x, TPtr)];
+    _ => Nil;
+  }
+}
+
+private fn defineAll(xs : List (String, Ty), acc : Map Int) -> Result String (Map Int) {
+  match xs {
+    Nil => Ok acc;
+    (x, _) :: rest => if (M.member x acc) {
+      Err ("variable `" ++ x ++ "` is defined more than once")
+    } else {
+      defineAll rest (M.insert x 0 acc)
+    };
+  }
+}
+
+-- The number of parameters of each block.
+private fn labelTable(bs : List Block, acc : Map Int) -> Result String (Map Int) {
+  match bs {
+    Nil => Ok acc;
+    MkBlock l ps _ _ :: rest => if (M.member l acc) {
+      Err ("duplicate block `" ++ l ++ "`")
+    } else {
+      labelTable rest (M.insert l (length ps) acc)
+    };
+  }
+}
+
+private fn checkBlock(sigs : Map Sig, exts : Map Int, vars : Map Int, labels : Map Int, b : Block) -> Maybe String {
+  match b {
+    MkBlock _ _ ins t => firstOf (append (map (checkInstr sigs exts vars) ins) [checkTerm sigs vars labels t]);
+  }
+}
+
+private fn useOk(vars : Map Int, x : String) -> Maybe String {
+  if (M.member x vars) { Nothing } else { Just ("undefined variable `" ++ x ++ "`") }
+}
+
+private fn operandOk(vars : Map Int, o : Operand) -> Maybe String {
+  match o {
+    OVar x => useOk vars x;
+    _ => Nothing;
+  }
+}
+
+private fn operandsOk(vars : Map Int, os : List Operand) -> Maybe String { firstOf (map (operandOk vars) os) }
+
+private fn checkInstr(sigs : Map Sig, exts : Map Int, vars : Map Int, i : Instr) -> Maybe String {
+  match i {
+    ILet _ rhs => checkRhs sigs exts vars rhs;
+    IDup x => useOk vars x;
+    IDrop x => useOk vars x;
+  }
+}
+
+private fn checkRhs(sigs : Map Sig, exts : Map Int, vars : Map Int, rhs : Rhs) -> Maybe String {
+  match rhs {
+    RLit o => operandOk vars o;
+    RPrim _ os => operandsOk vars os;
+    RAlloc _ _ os => operandsOk vars os;
+    RProj x _ _ _ => useOk vars x;
+    RCall f os => firstOf [callOk sigs f (length os), operandsOk vars os];
+    RApply x os => firstOf [useOk vars x, if (length os == 0) { Just "`apply` needs an argument" } else { operandsOk vars os }];
+    RMkClosure f os => firstOf [closureOk sigs f (length os), operandsOk vars os];
+    RExtern f os => firstOf [externOk exts f (length os), operandsOk vars os];
+  }
+}
+
+private fn callOk(sigs : Map Sig, f : String, n : Int) -> Maybe String {
+  match M.lookup f sigs {
+    Nothing => Just ("unknown function `" ++ f ++ "`");
+    Just (MkSig ps _) => if (length ps == n) {
+      Nothing
+    } else {
+      Just ("`" ++ f ++ "` takes " ++ showInt (length ps) ++ " arguments")
+    };
+  }
+}
+
+-- A closure over `f` with `n` values captured: the code generator's
+-- closures take and return objects only, and at most 8 arguments.
+private fn closureOk(sigs : Map Sig, f : String, n : Int) -> Maybe String {
+  match M.lookup f sigs {
+    Nothing => Just ("unknown function `" ++ f ++ "`");
+    Just (MkSig ps r) => if (n >= length ps) {
+      Just ("a closure over `" ++ f ++ "` must leave an argument")
+    } else if (length ps - n > 8) {
+      Just "a closure takes at most 8 arguments"
+    } else if (all isPtr ps && isPtr r) {
+      Nothing
+    } else {
+      Just ("a closure over `" ++ f ++ "` takes and gives only `ptr` values")
+    };
+  }
+}
+
+private fn all(p : Ty -> Bool, xs : List Ty) -> Bool {
+  match xs {
+    Nil => True;
+    x :: rest => if (p x) { all p rest } else { False };
+  }
+}
+
+private fn externOk(exts : Map Int, f : String, n : Int) -> Maybe String {
+  match M.lookup f exts {
+    Nothing => Just ("undeclared extern `" ++ f ++ "`");
+    Just k => if (k == n) { Nothing } else { Just ("`" ++ f ++ "` takes " ++ showInt k ++ " arguments") };
+  }
+}
+
+private fn checkTerm(sigs : Map Sig, vars : Map Int, labels : Map Int, t : Term) -> Maybe String {
+  match t {
+    TRet o => operandOk vars o;
+    TJump l os => firstOf [labelOk labels l (length os), operandsOk vars os];
+    TSwitch x arms => firstOf (useOk vars x :: map (armOk labels) arms);
+    TTailCall f os => firstOf [callOk sigs f (length os), operandsOk vars os];
+    TPanic _ => Nothing;
+  }
+}
+
+private fn labelOk(labels : Map Int, l : String, n : Int) -> Maybe String {
+  match M.lookup l labels {
+    Nothing => Just ("undefined block `" ++ l ++ "`");
+    Just k => if (k == n) { Nothing } else { Just ("block `" ++ l ++ "` takes " ++ showInt k ++ " arguments") };
+  }
+}
+
+private fn armOk(labels : Map Int, a : Arm) -> Maybe String {
+  match a {
+    ArmCtor _ _ l => labelOk labels l 0;
+    ArmInt _ l => labelOk labels l 0;
+    ArmDefault l => labelOk labels l 0;
+  }
+}
+
+tests {
+  -- The text printed again after reading it.
+  fn reprinted(src : String) -> String {
+    match readMir src {
+      Ok m => printModule m;
+      Err (MkDiag _ line col msg) => showInt line ++ ":" ++ showInt col ++ ": " ++ msg;
+    }
+  }
+
+  -- The error of reading `src`, as `line:col: message`.
+  fn readError(src : String) -> String {
+    match readMir src {
+      Ok _ => "no error";
+      Err (MkDiag _ line col msg) => showInt line ++ ":" ++ showInt col ++ ": " ++ msg;
+    }
+  }
+
+  fn sample() -> String {
+    joinRev (reverse [
+      "type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }\n",
+      "type Prelude.Int { Prelude.I = 0 { v: i64 } }\n",
+      "extern fn cirka_write_bytes(ptr) -> void\n",
+      "\nfn len(xs: ptr @owned, n: i64) -> i64 {\nentry:\n",
+      "  switch xs { List.Nil => nil, List.Cons => cons }\n",
+      "nil:\n  ret n\ncons:\n  let t = proj xs List.Cons.tail\n  dup t\n  drop xs\n",
+      "  let m = prim add(n, 1)\n  tailcall len(t, m)\n}\n",
+      "\nfn `Main.++`(a: ptr @owned) -> ptr {\nentry:\n  let c = mkclosure `Main.++`()\n  drop c\n  jump out(a, -3)\n",
+      "out(r: ptr, k: i64):\n  let x = alloc Prelude.Int.Prelude.I(k)\n",
+      "  let _ = extern cirka_write_bytes(\"a\\tb\\\"\\x01\")\n  drop x\n  ret r\n}\n"
+    ])
+  }
+
+  test "the printed form reads back to the same text" do {
+    assert (reprinted sample == sample) "round trip";
+    assert (reprinted (reprinted sample) == sample) "twice"
+  }
+
+  test "comments, spaces and a missing @owned are accepted" do {
+    let src = "// a comment\nfn main() -> i64 {\n entry :\n   let x = lit 7 // seven\n   ret x\n}\n";
+    assert (reprinted src == "fn main() -> i64 {\nentry:\n  let x = lit 7\n  ret x\n}\n") "lenient"
+  }
+
+  test "forms outside the subset are errors with a position" do {
+    assert (readError "fn f() -> f64 {\nb:\n ret 0\n}" == "1:11: the type `f64` is not supported by the selfhost compiler") "f64";
+    assert (readError "global g = f\n" == "1:1: `global` is not supported by the selfhost compiler") "global";
+    assert (readError "fn f() -> i64 {\nb:\n  let x = force y\n  ret 0\n}" == "3:11: `force` is not supported by the selfhost compiler") "force";
+    assert (readError "fn f() -> i64 {\nb:\n  ret 1.5\n}" == "3:7: floating-point numbers are not supported by the selfhost compiler") "float"
+  }
+
+  test "undefined names are errors" do {
+    assert (readError "fn f() -> i64 {\nb:\n  ret y\n}" == "1:4: in `f`: undefined variable `y`") "variable";
+    assert (readError "fn f() -> i64 {\nb:\n  jump c\n}" == "1:4: in `f`: undefined block `c`") "block";
+    assert (readError "fn f() -> i64 {\nb:\n  let x = call g()\n  ret x\n}" == "1:4: in `f`: unknown function `g`") "function";
+    assert (readError "fn f() -> ptr {\nb:\n  let x = alloc T.C()\n  ret x\n}" == "3:17: unknown constructor `T.C`") "constructor"
+  }
+}
