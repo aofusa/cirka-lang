@@ -1,6 +1,6 @@
 # FEAT-0321: Vim 風のテキストエディタ `cirka-vim` (`apps/editor/`) (Phase 3B-2)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1

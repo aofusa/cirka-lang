@@ -1,0 +1,100 @@
+-- Changes of the text and their undo (FEAT-0321).
+--
+-- Every change of the text goes through `doInsert` or `doDelete`, which make
+-- it in the buffer and write it down as an `Edit` in the open group of the
+-- editor. A command (or an insert-mode session) ends with `commit`, which
+-- puts the group on the undo stack; `undoLast` takes the newest group and
+-- undoes its edits, the last one first, so one `u` undoes one command.
+module Undo;
+
+import Gap;
+import Model;
+
+-- Inserts the bytes `bs` at `pos`.
+fn doInsert(lin g : Gap, e : Ed, pos : Int, bs : List Int) -> (Gap, Ed) {
+  (insertBytes g pos bs, setGroup (setDirty e True) (Ins pos bs :: eGroup e))
+}
+
+-- Deletes `k` bytes at `pos` (fewer when the text ends first).
+fn doDelete(lin g : Gap, e : Ed, pos : Int, k : Int) -> (Gap, Ed) {
+  match bytesOf g pos (pos + k) {
+    (g2, bs) => (
+      deleteRange g2 pos (length bs),
+      setGroup (setDirty e True) (Del pos bs :: eGroup e)
+    );
+  }
+}
+
+-- Ends the open group: it becomes one step of the undo stack.
+fn commit(e : Ed) -> Ed {
+  match eGroup e {
+    Nil => e;
+    _ => setUndo (setGroup e Nil) (eGroup e :: eUndo e);
+  }
+}
+
+-- Undoes the newest group of edits, and puts the cursor where the oldest of
+-- them was.
+fn undoLast(lin g : Gap, e : Ed) -> (Gap, Ed) {
+  match eUndo e {
+    Nil => (g, setMsg e "Already at oldest change");
+    grp :: rest => match undoGroup g grp (eCur e) {
+      (g2, pos) => (g2, setCur (setUndo (setDirty e True) rest) pos);
+    };
+  }
+}
+
+-- Undoes the edits of a group, the newest first; the position of the last
+-- edit undone.
+private fn undoGroup(lin g : Gap, grp : List Edit, pos : Int) -> (Gap, Int) {
+  match grp {
+    Nil => (g, pos);
+    ed :: rest => match ed {
+      Ins p bs => undoGroup (deleteRange g p (length bs)) rest p;
+      Del p bs => undoGroup (insertBytes g p bs) rest p;
+    };
+  }
+}
+
+tests {
+  test "an insert is undone by one undo" {
+    match doInsert (fromString "ac") (newEd "" "") 1 [98] {
+      (g, e) => match undoLast g (commit e) {
+        (g2, _e2) => match wholeText g2 {
+          (_g3, s) => assertEq s "ac";
+        };
+      };
+    }
+  }
+
+  test "a delete is undone by putting the bytes back" {
+    match doDelete (fromString "abcd") (newEd "" "") 1 2 {
+      (g, e) => match undoLast g (commit e) {
+        (g2, e2) => match wholeText g2 {
+          (_g3, s) => do {
+            assertEq s "abcd";
+            assertEqInt (eCur e2) 1
+          };
+        };
+      };
+    }
+  }
+
+  test "a group of edits is undone together, the last first" {
+    match doInsert (fromString "a") (newEd "" "") 1 [98] {
+      (g, e) => match doInsert g e 2 [99] {
+        (g2, e2) => match undoLast g2 (commit e2) {
+          (g3, _e3) => match wholeText g3 {
+            (_g4, s) => assertEq s "a";
+          };
+        };
+      };
+    }
+  }
+
+  test "undo with nothing to undo says so" {
+    match undoLast (fromString "x") (newEd "" "") {
+      (_g, e) => assertEq (eMsg e) "Already at oldest change";
+    }
+  }
+}
