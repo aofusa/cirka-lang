@@ -291,6 +291,20 @@ rr_removals() {
   done <"$2"
 }
 
+# $1: paths, one per line. Prints every parent directory of them (`a` and `a/b` for `a/b/c`), once
+# each, the shortest first (fewer components, then in byte order).
+rr_ancestors() {
+  local p d
+  while IFS= read -r p || [ -n "$p" ]; do
+    d="$p"
+    while :; do
+      case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
+      printf '%s\n' "$d"
+    done
+  done <"$1" | awk '!seen[$0]++ { n = gsub(/\//, "/"); printf "%d\t%s\n", n, $0 }' \
+    | sort -t "$(printf '\t')" -k1,1n -k2 | cut -f2-
+}
+
 # stdin: what the host printed for the previous sync's list (see rr_sync); writes the paths to $1,
 # one per line, and prints `present` or `none`; prints nothing when the marker is missing.
 rr_parse_old_list() {
@@ -361,7 +375,7 @@ rr_ssh_cmd() {
 rr_cleanup() {
   [ -n "$RR_TMP" ] || return 0
   rm -f -- "$RR_TMP/all.lst" "$RR_TMP/filt.lst" "$RR_TMP/files.lst" "$RR_TMP/$RR_TAR" \
-    "$RR_TMP/old.lst" "$RR_TMP/remove.lst"
+    "$RR_TMP/old.lst" "$RR_TMP/remove.lst" "$RR_TMP/parents.lst"
   rm -rf -- "$RR_TMP/stage" "$RR_TMP/sync"
   rmdir -- "$RR_TMP" 2>/dev/null || true
 }
@@ -457,23 +471,49 @@ EOS
 # The batch file that Windows sync runs after it unpacks the files: it removes the files of
 # _remote\sync-remove.lst (the old paths that are not sent now, checked here by
 # rr_remove_path_problem, with backslashes) and keeps the new list as _remote\synced.lst. A
-# directory (a path that became one) is kept. The FOR variable is expanded after the line is
-# parsed, so `& ( ) %` in a name are not interpreted.
+# directory (a path that became one, or a link or junction to one) is kept. First, every parent
+# directory of those paths (_remote\sync-parents.lst, from rr_ancestors) is checked: when one is a
+# link or a junction (the reparse-point flag `l` of its attributes), which could point outside the
+# work directory, nothing is removed. A file that is still there after `del` (which often exits 0
+# when it fails) is reported, and the old list is kept, so the next sync tries again. The FOR
+# variables are expanded after the line is parsed, so `& ( )` in a name are not interpreted, and
+# delayed expansion is off, so `!` is not either (`! % ^` are refused here anyway). The failures
+# go to marker files under _remote\tmp, because a variable set in the loop could not be read back
+# without delayed expansion.
 rr_win_sync_cmd() {
   cat <<'EOS'
 @echo off
 rem Written by scripts/remote.sh (sync); run there after the files are unpacked. BUG-0178.
 rem Removes the files of the previous sync that this one did not send, then keeps the new list.
 setlocal EnableExtensions DisableDelayedExpansion
+if not exist "_remote\tmp\" mkdir "_remote\tmp"
+del /f /q "_remote\tmp\sync-links.lst" "_remote\tmp\sync-failed.lst" 2>nul
+for /f "usebackq eol=| delims=" %%d in ("_remote\sync-parents.lst") do for %%A in ("%%d") do (
+  if not "%%~aA"=="" (
+    echo %%~aA| findstr /l "l" >nul
+    if not errorlevel 1 (>>"_remote\tmp\sync-links.lst" echo %%d)
+  )
+)
+if exist "_remote\tmp\sync-links.lst" (
+  echo sync: refusing to remove anything, so the old list is kept: these parent directories are links or junctions: 1>&2
+  type "_remote\tmp\sync-links.lst" 1>&2
+  exit /b 1
+)
 for /f "usebackq eol=| delims=" %%p in ("_remote\sync-remove.lst") do (
   if exist "%%p\" (
     echo sync: kept %%p, it is a directory now
   ) else if exist "%%p" (
-    del /f /q /a "%%p" && echo sync: removed %%p
+    del /f /q /a "%%p" 2>nul
+    if exist "%%p" (>>"_remote\tmp\sync-failed.lst" echo %%p) else echo sync: removed %%p
   )
 )
-del /f /q "_remote\sync-remove.lst"
-move /y "_remote\synced.new" "_remote\synced.lst" >nul
+if exist "_remote\tmp\sync-failed.lst" (
+  echo sync: these files could not be removed, so the old list is kept: 1>&2
+  type "_remote\tmp\sync-failed.lst" 1>&2
+  exit /b 1
+)
+del /f /q "_remote\sync-remove.lst" "_remote\sync-parents.lst"
+move /y "_remote\synced.new" "_remote\synced.lst" >nul || exit /b 1
 EOS
 }
 
@@ -532,6 +572,7 @@ rr_sync_read_old() {
   local out p prob w="${RR_REL//\//\\}"
   RR_NREMOVE=0
   : >"$RR_TMP/remove.lst"
+  : >"$RR_TMP/parents.lst"
   if [ "$RR_SIDE" = mac ]; then
     local script
     script="$(
@@ -570,6 +611,13 @@ rr_sync_read_old() {
       || rr_die "sync: refusing to remove anything: a path in $RR_LOG_DIR/synced.lst on $RR_SIDE $prob ($(printf '%q' "$p")); nothing was copied. Remove that file in the work directory to start over (the next sync then removes nothing)"
     RR_NREMOVE=$((RR_NREMOVE + 1))
   done <"$RR_TMP/remove.lst"
+  # The parent directories, which Windows checks for links before it removes anything. They are
+  # parts of paths that passed, so this only guards against a mistake here.
+  rr_ancestors "$RR_TMP/remove.lst" >"$RR_TMP/parents.lst"
+  while IFS= read -r p; do
+    prob="$(rr_remove_path_problem "$RR_SIDE" "$p")" \
+      || rr_die "sync: refusing to remove anything: a parent directory of a path in $RR_LOG_DIR/synced.lst on $RR_SIDE $prob; nothing was copied"
+  done <"$RR_TMP/parents.lst"
 }
 
 rr_sync_report_old() {
@@ -646,13 +694,15 @@ rr_sync() {
       echo "  (the list of $RR_COUNT files is read from stdin)"
     else
       sed 's|/|\\|g; s/$/\r/' "$RR_TMP/remove.lst" >"$s/sync-remove.lst"
+      sed 's|/|\\|g; s/$/\r/' "$RR_TMP/parents.lst" >"$s/sync-parents.lst"
       rr_win_sync_cmd | sed 's/$/\r/' >"$s/cirka-sync.cmd"
       rr_win_toolchain_cmd | sed 's/$/\r/' >"$s/cirka-toolchain.cmd"
       tar --null --no-recursion -T - -cf "$tar" <"$RR_TMP/files.lst"
     fi
-    # The new list, the old paths to remove and the two batch files go to _remote/ in the same tar.
+    # The new list, the old paths to remove, their parent directories and the two batch files go
+    # to _remote/ in the same tar.
     rr_exec tar -rf "$tar" -C "$stage" "$RR_LOG_DIR/synced.new" "$RR_LOG_DIR/sync-remove.lst" \
-      "$RR_LOG_DIR/cirka-sync.cmd" "$RR_LOG_DIR/cirka-toolchain.cmd"
+      "$RR_LOG_DIR/sync-parents.lst" "$RR_LOG_DIR/cirka-sync.cmd" "$RR_LOG_DIR/cirka-toolchain.cmd"
     rr_exec scp -q "${RR_SSH_OPTS[@]}" "$tar" "$RR_HOST:$RR_REL/$RR_TAR"
     rr_ssh_cmd "cd /d $w && tar -xf $RR_TAR && del $RR_TAR && call $RR_LOG_DIR\\cirka-sync.cmd"
   fi

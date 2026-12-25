@@ -709,6 +709,7 @@ fn win_sync_builds_a_tar_of_the_tracked_files() {
     assert_eq!(in_tar.len(), set.len(), "no duplicates and no directories");
     // The first sync removes nothing and keeps the list of the files it sent.
     assert_eq!(member(&sb, "_remote/sync-remove.lst"), "");
+    assert_eq!(member(&sb, "_remote/sync-parents.lst"), "");
     let listed: BTreeSet<String> = member(&sb, "_remote/synced.new")
         .lines()
         .map(str::to_string)
@@ -722,9 +723,10 @@ const WIN_READ_LIST: &str = "cmd /d /v:off /c \"(if not exist work\\proj\\ mkdir
 /// The command that unpacks the Windows tar and removes the files of the previous sync.
 const WIN_UNPACK: &str = "cmd /d /v:off /c \"cd /d work\\proj && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\\cirka-sync.cmd\"";
 /// The files that Windows sync adds to its tar, besides the tracked ones.
-const WIN_SYNC_FILES: [&str; 4] = [
+const WIN_SYNC_FILES: [&str; 5] = [
     "_remote/synced.new",
     "_remote/sync-remove.lst",
+    "_remote/sync-parents.lst",
     "_remote/cirka-sync.cmd",
     "_remote/cirka-toolchain.cmd",
 ];
@@ -1675,6 +1677,23 @@ fn remove_path_guard() {
     }
 }
 
+#[test]
+fn ancestors_are_unique_and_shortest_first() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("remote_script_ancestors");
+    fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("paths.lst");
+    fs::write(
+        &list,
+        "z/q\nold/gone.rs\ndocs/x (1).md\nb/c/d/e\nb/c/x\nit.txt\nA/b\n",
+    )
+    .unwrap();
+    let (code, out) = guard("rr_ancestors", &[list.to_str().unwrap()]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "A\nb\ndocs\nold\nz\nb/c\nb/c/d\n");
+    fs::write(&list, "a.txt\n").unwrap();
+    assert_eq!(guard("rr_ancestors", &[list.to_str().unwrap()]).1, "");
+}
+
 /// The list of a previous sync: what is tracked now, plus `extra`.
 fn old_list(sb: &Sandbox, extra: &[&str]) {
     let mut lines: Vec<String> = tracked().into_iter().collect();
@@ -1753,14 +1772,20 @@ fn sync_removes_what_the_previous_sync_copied() {
         member(&sb, "_remote/sync-remove.lst"),
         "old\\gone.rs\r\ndocs\\x (1).md\r\nit's.txt\r\n"
     );
+    // Their parent directories, once each and the shortest first, which the batch file checks
+    // for links and junctions before it removes anything.
+    assert_eq!(member(&sb, "_remote/sync-parents.lst"), "docs\r\nold\r\n");
     let batch = member(&sb, "_remote/cirka-sync.cmd");
     assert!(crlf_only(&batch), "CR LF: {batch:?}");
     for want in [
         "for /f \"usebackq eol=| delims=\" %%p in (\"_remote\\sync-remove.lst\") do (",
         "  if exist \"%%p\\\" (",
         "  ) else if exist \"%%p\" (",
-        "    del /f /q /a \"%%p\" && echo sync: removed %%p",
-        "move /y \"_remote\\synced.new\" \"_remote\\synced.lst\" >nul",
+        "    del /f /q /a \"%%p\" 2>nul",
+        "    if exist \"%%p\" (>>\"_remote\\tmp\\sync-failed.lst\" echo %%p) else echo sync: removed %%p",
+        "    echo %%~aA| findstr /l \"l\" >nul",
+        "    if not errorlevel 1 (>>\"_remote\\tmp\\sync-links.lst\" echo %%d)",
+        "move /y \"_remote\\synced.new\" \"_remote\\synced.lst\" >nul || exit /b 1",
     ] {
         assert!(batch.contains(&format!("{want}\r\n")), "{want}: {batch}");
     }
