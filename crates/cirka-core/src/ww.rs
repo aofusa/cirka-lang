@@ -1183,10 +1183,11 @@ impl CallWalk<'_> {
     }
 
     /// Walks `e` with `x` added to `env`, then takes `x` out again unless
-    /// it was there before. Binders are unique, so this is the same as
-    /// walking with a copy of `env` that has `x`, without copying the set at
-    /// every binding: the bindings of a list literal nest as deep as it is
-    /// long, and the copies took time and memory in the square of that
+    /// it was there before. `expr` leaves `env` as it found it, and a walk
+    /// only ever adds to the set, so every read inside `e` sees the same set
+    /// as with a copy of `env` that has `x`; this way the set is not copied
+    /// at every binding. The bindings of a list literal nest as deep as it
+    /// is long, and the copies took time and memory in the square of that
     /// (BUG-0129).
     fn expr_with(&mut self, e: &Expr, env: &mut HashSet<u32>, x: u32) {
         self.work += 1;

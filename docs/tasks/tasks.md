@@ -495,6 +495,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0165](bugs/BUG-0165-interp-os-layer-unsupported-on-windows.md) | Windows のインタプリタは OS 層 (ディレクトリ・子プロセス) を使えない | todo | minor | FEAT-0054, FEAT-1035 |
 | [BUG-0166](bugs/BUG-0166-interp-foreign-calls-need-x86-64-unix.md) | arm64 と Windows のインタプリタは C の関数を呼べない | todo | minor | FEAT-0053, FEAT-0054, FEAT-1035 |
 | [BUG-0169](bugs/BUG-0169-interp-os-layer-macos-unverified.md) | インタプリタの OS 層は macOS 向けに整えたが、動かして確かめていない部分が残る | todo | minor | FEAT-0053, FEAT-1035 |
-| [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖で、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`) | todo | minor | BUG-0069, BUG-0129 |
+| [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
