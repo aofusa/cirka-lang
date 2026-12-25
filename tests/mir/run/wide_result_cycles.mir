@@ -1,0 +1,140 @@
+// runtime-env: CIRKA_STACK_SIZE=1M
+// Cycles of mutual tail calls between two functions whose results x86-64's
+// return registers cannot hold (BUG-0213): four integers, three
+// floating-point values and nine integers (more than AArch64's too). They
+// return through an explicit `sret` pointer that the tail calls pass on;
+// 200000 tail calls on a stack of 1 MiB would overflow with a frame each.
+// tests/targets.rs lowers the same module for every target with `llc`.
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn ping4(n: i64, a: i64) -> (i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, a, a, a)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 1)
+  tailcall pong4(m, b)
+}
+
+fn pong4(n: i64, a: i64) -> (i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, n, a, n)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 2)
+  let (w, x, y, z) = call ping4(m, b)
+  ret (w, x, y, z)
+}
+
+fn pingf(n: i64, x: f64) -> (f64, f64, f64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (x, x, x)
+more:
+  let m = prim sub(n, 1)
+  let y = prim fadd(x, 0.5)
+  tailcall pongf(m, y)
+}
+
+fn pongf(n: i64, x: f64) -> (f64, f64, f64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (x, 0.25, x)
+more:
+  let m = prim sub(n, 1)
+  let y = prim fadd(x, 1.0)
+  let (a, b, c) = call pingf(m, y)
+  ret (a, b, c)
+}
+
+fn ping9(n: i64, a: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, a, a, a, a, a, a, a, a)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 1)
+  tailcall pong9(m, b)
+}
+
+fn pong9(n: i64, a: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (n, a, n, a, n, a, n, a, n)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 3)
+  let (r1, r2, r3, r4, r5, r6, r7, r8, r9) = call ping9(m, b)
+  ret (r1, r2, r3, r4, r5, r6, r7, r8, r9)
+}
+
+// a + 10 b + 100 c + 1000 d
+fn check4(n: i64) -> i64 {
+entry:
+  let (a, b, c, d) = call ping4(n, 0)
+  let b10 = prim mul(b, 10)
+  let c100 = prim mul(c, 100)
+  let d1000 = prim mul(d, 1000)
+  let s1 = prim add(a, b10)
+  let s2 = prim add(s1, c100)
+  let s3 = prim add(s2, d1000)
+  ret s3
+}
+
+// 4 (a + b + c)
+fn checkf(n: i64) -> i64 {
+entry:
+  let (a, b, c) = call pingf(n, 0.0)
+  let s1 = prim fadd(a, b)
+  let s2 = prim fadd(s1, c)
+  let s4 = prim fmul(s2, 4.0)
+  let r = prim f64_to_i64(s4)
+  ret r
+}
+
+// The sum of the nine results.
+fn check9(n: i64) -> i64 {
+entry:
+  let (r1, r2, r3, r4, r5, r6, r7, r8, r9) = call ping9(n, 0)
+  let s2 = prim add(r1, r2)
+  let s3 = prim add(s2, r3)
+  let s4 = prim add(s3, r4)
+  let s5 = prim add(s4, r5)
+  let s6 = prim add(s5, r6)
+  let s7 = prim add(s6, r7)
+  let s8 = prim add(s7, r8)
+  let s9 = prim add(s8, r9)
+  ret s9
+}
+
+fn main() -> i64 {
+entry:
+  let x1 = call check4(200000)
+  let _ = extern cirka_write_i64(x1)
+  let _ = extern cirka_write_char(10)
+  let x2 = call check4(7)
+  let _ = extern cirka_write_i64(x2)
+  let _ = extern cirka_write_char(10)
+  let x3 = call checkf(200000)
+  let _ = extern cirka_write_i64(x3)
+  let _ = extern cirka_write_char(10)
+  let x4 = call checkf(7)
+  let _ = extern cirka_write_i64(x4)
+  let _ = extern cirka_write_char(10)
+  let x5 = call check9(200000)
+  let _ = extern cirka_write_i64(x5)
+  let _ = extern cirka_write_char(10)
+  let x6 = call check9(7)
+  let _ = extern cirka_write_i64(x6)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}

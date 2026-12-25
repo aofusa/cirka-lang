@@ -693,3 +693,60 @@ fn windows_executables_link_on_linux() {
         out.stderr
     );
 }
+
+/// LLVM lowers the tail calls of functions returning through an explicit
+/// `sret` pointer on every target (BUG-0213): the module of
+/// tests/mir/run/wide_result_cycles.mir (cycles of four integer, three
+/// floating-point and nine integer results) is emitted for each target and
+/// compiled by `llc` (`CIRKA_LLC`) without optimization passes in front,
+/// so the `musttail` calls reach the back end as emitted. Skipped when
+/// `llc` cannot be run.
+#[test]
+fn wide_result_tail_calls_lower_on_every_target() {
+    let cfg = config();
+    let path = repo_root().join("tests/mir/run/wide_result_cycles.mir");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let m = cirka_mir::parse(cirka_diagnostics::FileId(0), &src)
+        .unwrap_or_else(|e| panic!("{}: {}", path.display(), e.message));
+    for t in &TARGETS {
+        let ir = cirka_codegen_llvm::emit_for(&m, cirka_codegen_llvm::Options::default(), t)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", t.triple));
+        let sret = "musttail call tailcc void @\"_C5pong9\"(ptr sret(";
+        assert!(ir.contains(sret), "{}: no {sret}\n{ir}", t.triple);
+        let work = cirka_testkit::work_dir("targets-wide-results", t.triple);
+        std::fs::create_dir_all(&work).unwrap();
+        let ll = work.join("wide.ll");
+        std::fs::write(&ll, &ir).unwrap();
+        let obj = work.join(t.obj_name("wide"));
+        let out = match Command::new(&cfg.llc)
+            .arg(format!("-mtriple={}", t.llvm_triple))
+            .arg("-filetype=obj")
+            .arg("-o")
+            .arg(&obj)
+            .arg(&ll)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("skipped: cannot run {}: {e}", cfg.llc);
+                return;
+            }
+        };
+        assert!(
+            out.status.success(),
+            "{} -mtriple={} {} failed:\n{}",
+            cfg.llc,
+            t.llvm_triple,
+            ll.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = std::fs::read(&obj).unwrap();
+        assert_eq!(
+            object_header(&bytes),
+            Ok(expected_header(t)),
+            "{}",
+            t.triple
+        );
+        let _ = std::fs::remove_file(&obj);
+    }
+}
