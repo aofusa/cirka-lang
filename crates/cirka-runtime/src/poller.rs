@@ -601,7 +601,9 @@ mod macos {
     }
 }
 
-#[cfg(test)]
+// Unix only (epoll and kqueue over pipes): the Windows test build leaves
+// them out (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

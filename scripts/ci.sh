@@ -101,6 +101,12 @@ st_runtime_targets() {
         # image has these already, so this only checks.
         rustup target add "$t" >/dev/null
         cargo clippy -q -p cirka-runtime --target "$t" -- -D warnings
+        # Windows: the unit tests are type-checked too (the Unix-only ones
+        # are left out of that build); they run on the remote host
+        # (FEAT-0054). Checking only: nothing is linked.
+        if [ "$t" = x86_64-pc-windows-msvc ]; then
+            cargo clippy -q -p cirka-runtime --target "$t" --tests -- -D warnings
+        fi
         scripts/build-runtime.sh --target "$t"
         echo "runtime for $t: $((SECONDS - start)) s"
     done

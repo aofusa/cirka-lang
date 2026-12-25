@@ -219,7 +219,9 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     io::fatal(b"cirka runtime: internal error", 3)
 }
 
-#[cfg(test)]
+// The runtime's own tests use the C library's Unix calls (pipes, sockets,
+// epoll, `dup2`): the Windows test build leaves them out (FEAT-0054).
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The runtime state is single-threaded; every unit test touching it, or
@@ -265,8 +267,8 @@ static CALLBACK_FAILURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(
 /// `extern "C"` function: a panic there cannot unwind and would abort the
 /// whole test binary. A failed assertion is recorded instead, the running
 /// loop (if any) is asked to stop, and the callback returns `t`; the test
-/// fails when its [`TestGuard`] is dropped.
-#[cfg(test)]
+/// fails when its [`TestGuard`] is dropped. Used by Unix-only tests.
+#[cfg(all(test, unix))]
 pub(crate) fn guard(t: object::Obj, body: impl FnOnce(object::Obj) -> object::Obj) -> object::Obj {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(t))) {
         Ok(r) => r,

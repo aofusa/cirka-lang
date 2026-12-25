@@ -1023,8 +1023,10 @@ pub extern "C" fn cirka_os_hostname() -> Obj {
 /// that stopped reading (dropped by `cirka_os_communicate`).
 const _: i32 = EPIPE;
 
-// Linux only until the macOS port covers what they use (FEAT-0053).
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053); Unix
+// only (processes, signals, `fork`): the Windows test build leaves them out
+// (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::io::bytes_of;

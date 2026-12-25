@@ -1699,8 +1699,9 @@ pub(crate) fn stop_pool() {
     }
 }
 
-// On Linux and macOS (the kqueue backend, ADR-270).
-#[cfg(test)]
+// On Linux and macOS (the kqueue backend, ADR-270); the Windows test
+// build leaves them out (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     //! Callbacks are test "closures" (see `thread::cirka_call_1`): they
     //! find their state in statics, under the test lock.
