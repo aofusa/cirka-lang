@@ -147,7 +147,15 @@ private fn readInitial(erased fs : Cap FileSystem, name : String) -> IO (String,
   } else do {
     r <- readFile fs name;
     match r {
-      Ok s => pure (s, quoted name ++ showInt (length (S.lines (S.toStr s))) ++ "L, " ++ showInt (strLength s) ++ "B");
+      Ok s =>
+        pure (
+          s,
+          quoted name
+            ++ showInt (length (S.lines (S.toStr s)))
+            ++ "L, "
+            ++ showInt (strLength s)
+            ++ "B"
+        );
       Err er => if (errorCode er == 2) {
         pure ("", quoted name ++ "[New]")
       } else {
@@ -161,7 +169,12 @@ private fn quoted(name : String) -> String { "\"" ++ name ++ "\" " }
 
 -- Runs on the terminal: raw mode and the alternate screen for the loop, and
 -- both given back when it ends.
-private fn runTty(erased fs : Cap FileSystem, file : String, text : String, msg : String) -> IO () do {
+private fn runTty(
+  erased fs : Cap FileSystem,
+  file : String,
+  text : String,
+  msg : String
+) -> IO () do {
   saved <- enterRaw ();
   match saved {
     Nothing => do {
@@ -258,15 +271,8 @@ private fn save(
 ) -> IO () {
   match wholeText g {
     (g2, text) => match lineTotal g2 {
-      (g3, nl) => writeOut
-        fs
-        io
-        g3
-        e
-        name
-        quit
-        (bodyOf text)
-        (if (strLength text == 0) { 0 } else { nl });
+      (g3, nl) =>
+        writeOut fs io g3 e name quit (bodyOf text) (if (strLength text == 0) { 0 } else { nl });
     };
   }
 }
@@ -299,7 +305,9 @@ private fn writeOut(
 -- The state after the buffer was written to `name`: the buffer is saved when
 -- that is its file (a buffer without a name gets this one).
 private fn savedAs(e : Ed, name : String, nl : Int, bytes : Int) -> Ed {
-  setMsg (markSaved (nameOr e name) name) (quoted name ++ showInt nl ++ "L, " ++ showInt bytes ++ "B written")
+  setMsg
+    (markSaved (nameOr e name) name)
+    (quoted name ++ showInt nl ++ "L, " ++ showInt bytes ++ "B written")
 }
 
 private fn nameOr(e : Ed, name : String) -> Ed {

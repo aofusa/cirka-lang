@@ -365,7 +365,13 @@ private fn grow(lin g : Gap) -> Gap {
   }
 }
 
-private fn growTo(lin arr : Unique (U.UArray Int), cap : Int, gs : Int, ge : Int, ncap : Int) -> Gap {
+private fn growTo(
+  lin arr : Unique (U.UArray Int),
+  cap : Int,
+  gs : Int,
+  ge : Int,
+  ncap : Int
+) -> Gap {
   match copyRange arr (U.zeros ncap) 0 0 0 gs {
     (old, fresh) => match copyRange old fresh ge (ncap - (cap - ge)) 0 (cap - ge) {
       (_old2, fresh2) => MkGap fresh2 ncap gs (ncap - (cap - ge));

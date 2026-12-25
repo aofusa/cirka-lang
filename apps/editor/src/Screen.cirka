@@ -24,13 +24,14 @@ fn frame(lin g : Gap, e : Ed, rows : Int, cols : Int) -> (Gap, Screen) {
       (g2, size) => match bodyRows g2 (max 0 p0) size (rows - 2) (eLeft e) cols {
         (g3, body) => match lineNo g3 (eCur e) {
           (g4, ln) => match spanOf g4 (eCur e) {
-            (g5, MkSpan ls _le) => (
-              g5,
-              MkScreen
-                (append body (statusText e ln (eCur e - ls) cols :: bottomText e cols :: Nil))
-                (cursorRow e rows ln)
-                (cursorCol e cols (eCur e - ls))
-            );
+            (g5, MkSpan ls _le) =>
+              (
+                g5,
+                MkScreen
+                  (append body (statusText e ln (eCur e - ls) cols :: bottomText e cols :: Nil))
+                  (cursorRow e rows ln)
+                  (cursorCol e cols (eCur e - ls))
+              );
           };
         };
       };
@@ -68,7 +69,14 @@ private fn bodyRows(
 private fn statusText(e : Ed, ln : Int, col : Int, cols : Int) -> String {
   clip
     cols
-    (fileName e ++ changed e ++ " | " ++ modeName (eMode e) ++ " | " ++ showInt (ln + 1) ++ ":" ++ showInt (col + 1))
+    (fileName e
+      ++ changed e
+      ++ " | "
+      ++ modeName (eMode e)
+      ++ " | "
+      ++ showInt (ln + 1)
+      ++ ":"
+      ++ showInt (col + 1))
 }
 
 private fn fileName(e : Ed) -> String {
@@ -122,14 +130,22 @@ fn plainText(s : Screen) -> String {
 -- status row in reverse video, then the cursor placed and shown.
 fn termText(s : Screen, rows : Int, cols : Int) -> String {
   match s {
-    MkScreen lines r c => "\x1b[?25l\x1b[H" ++ emitRows lines 0 (rows - 2) cols ++ "\x1b[" ++ showInt (r + 1) ++ ";" ++ showInt (c + 1) ++ "H\x1b[?25h";
+    MkScreen lines r c =>
+      "\x1b[?25l\x1b[H"
+        ++ emitRows lines 0 (rows - 2) cols
+        ++ "\x1b["
+        ++ showInt (r + 1)
+        ++ ";"
+        ++ showInt (c + 1)
+        ++ "H\x1b[?25h";
   }
 }
 
 private fn emitRows(xs : List String, i : Int, statusRow : Int, cols : Int) -> String {
   match xs {
     Nil => "";
-    x :: rest => drawRow x (i == statusRow) cols ++ sepAfter rest ++ emitRows rest (i + 1) statusRow cols;
+    x :: rest =>
+      drawRow x (i == statusRow) cols ++ sepAfter rest ++ emitRows rest (i + 1) statusRow cols;
   }
 }
 

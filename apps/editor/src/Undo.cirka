@@ -18,10 +18,8 @@ fn doInsert(lin g : Gap, e : Ed, pos : Int, bs : List Int) -> (Gap, Ed) {
 -- Deletes `k` bytes at `pos` (fewer when the text ends first).
 fn doDelete(lin g : Gap, e : Ed, pos : Int, k : Int) -> (Gap, Ed) {
   match bytesOf g pos (pos + k) {
-    (g2, bs) => (
-      deleteRange g2 pos (length bs),
-      setGroup (setDirty e True) (Del pos bs :: eGroup e)
-    );
+    (g2, bs) =>
+      (deleteRange g2 pos (length bs), setGroup (setDirty e True) (Del pos bs :: eGroup e));
   }
 }
 

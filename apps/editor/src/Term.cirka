@@ -6,7 +6,18 @@
 -- the headless mode.
 module Term;
 
-import Foreign (CInt, MkCInt, CULong, MkCULong, Ptr, CChar, mallocBytes, freeBytes, peekByte, fromCInt);
+import Foreign (
+  CInt,
+  MkCInt,
+  CULong,
+  MkCULong,
+  Ptr,
+  CChar,
+  mallocBytes,
+  freeBytes,
+  peekByte,
+  fromCInt
+);
 import Std.IO (flush);
 
 extern "C" {

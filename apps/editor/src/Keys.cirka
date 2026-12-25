@@ -126,7 +126,7 @@ private fn countOf(e : Ed) -> Int { if (eCount e > 0) { eCount e } else { 1 } }
 
 -- The count of an operator: the two counts typed multiply (`2d3d` is 6).
 private fn opCount(e : Ed) -> Int {
-  min maxCount (countOf e * (if (eCnt2 e > 0) { eCnt2 e } else { 1 }))
+  min maxCount (countOf e * if (eCnt2 e > 0) { eCnt2 e } else { 1 })
 }
 
 -- The second key of `dd`, `yy` and `gg` (any other key cancels).
@@ -199,10 +199,8 @@ private fn commandKey(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
 -- `a`: insert after the cursor.
 private fn appendAfter(lin g : Gap, e : Ed) -> (Gap, Ed) {
   match spanOf g (eCur e) {
-    (g2, MkSpan _ls le) => (
-      g2,
-      setMode (setCur e (if (eCur e < le) { eCur e + 1 } else { eCur e })) Insert
-    );
+    (g2, MkSpan _ls le) =>
+      (g2, setMode (setCur e (if (eCur e < le) { eCur e + 1 } else { eCur e })) Insert);
   }
 }
 
@@ -310,10 +308,7 @@ private fn yankLines(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
     (g2, MkSpan ls le) => match textSize g2 {
       (g3, size) => match lastLineEnd g3 le n size {
         (g4, lend) => match bytesOf g4 ls (min size (lend + 1)) {
-          (g5, bs) => (
-            g5,
-            setReg e (MkReg True (if (lend < size) { bs } else { append bs [10] }))
-          );
+          (g5, bs) => (g5, setReg e (MkReg True (if (lend < size) { bs } else { append bs [10] })));
         };
       };
     };
@@ -399,10 +394,8 @@ private fn putPos(ls : Int, le : Int, cur : Int) -> Int { if (le > ls) { cur + 1
 private fn insertKey(lin g : Gap, e : Ed, key : Int) -> (Gap, Ed) {
   if (key == 27) {
     match spanOf g (eCur e) {
-      (g2, MkSpan ls _le) => (
-        g2,
-        commit (setMode (setCur e (if (eCur e > ls) { eCur e - 1 } else { eCur e })) Normal)
-      );
+      (g2, MkSpan ls _le) =>
+        (g2, commit (setMode (setCur e (if (eCur e > ls) { eCur e - 1 } else { eCur e })) Normal));
     }
   } else if (key == 13 || key == 10) {
     typeByte g e 10
@@ -478,7 +471,13 @@ private fn firstArg(xs : List S.Str) -> Maybe String {
   }
 }
 
-private fn exCommand(lin g : Gap, e : Ed, cmd : String, arg : Maybe String, text : String) -> (Gap, Ed) {
+private fn exCommand(
+  lin g : Gap,
+  e : Ed,
+  cmd : String,
+  arg : Maybe String,
+  text : String
+) -> (Gap, Ed) {
   if (cmd == "w" || cmd == "w!") {
     (g, writeReq e arg False)
   } else if (cmd == "wq" || cmd == "wq!") {
