@@ -13,9 +13,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 作業内容
 
-- [ ] クロンダイクの規則・合法な移動の検証
-- [ ] アンドゥ・クリアの判定
-- [ ] シードで再現できる配り
+- [x] クロンダイクの規則・合法な移動の検証
+- [x] アンドゥ・クリアの判定
+- [x] シードで再現できる配り
 
 ## 受け入れ条件
 
@@ -24,5 +24,11 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
+
+- 2026-12-25 (Phase 3B-3): 実装と設計を書いた。CI での確認はまだ (ビルドしていない)。受け入れ条件の 3 つはどれも CI の結果を待つ。
+- 配置 (ADR-307): ライブラリ `apps/games-core/solitaire/` (`Solitaire.Cards`・`Solitaire.Game`、`test` ブロックのテスト) と、それに依存する app `apps/games-core/solitaire/cui/` (ケース)。設計は 18-apps.md §7、表現・配り・アンドゥは ADR-309。
+- 引く枚数は 1 (既定) か 3 (`new SEED 3`)。アンドゥは状態を戻す方式。決めた山 (`deck`) で勝つ回帰 (全 76 手とアンドゥ 76 回) をライブラリのテストとケース `won` に置いた。
+- ケースの `.stdout` は全部 bless で作る (シード 1 の配りがバナーに出るため)。bless のあとに、`won` の出力が `You won in 76 moves!` で終わること、`refusals` の文言が 18-apps.md の通りであることを確かめること。
+- 限界: 自動で財団へ送る機能・ヒント・ソルバーはない (§7.7)。
 
 
