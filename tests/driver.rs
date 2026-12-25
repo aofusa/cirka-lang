@@ -1736,3 +1736,120 @@ fn library_outputs_link_into_a_c_host() {
         }
     }
 }
+
+/// Host threads running exports in a library (FEAT-1040, ADR-238,
+/// 05-runtime.md §7.1): `tests/driver/library/threads.cirka`, built as a
+/// `cdylib` and a `staticlib` with the release and the debug runtime, is
+/// called by `tests/driver/library/threads_host.c` from two host threads at
+/// once. The `cdylib`'s dynamic symbols are exactly the runtime's C API and
+/// the export. Each thread's number (in its block of the runtime) stays the
+/// same within the thread and differs between the threads, also through
+/// the shared object's TLS. The debug runtime's leak check finds nothing.
+/// With `CIRKA_STATS=1`, the first shutdown counts the allocations of the
+/// two ended host threads (their end hook), and the second cycle, one call
+/// on the main thread, reports only its own.
+#[test]
+fn library_host_threads_run_exports() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/library");
+    let src = dir.join("threads.cirka");
+    let include = format!(
+        "-I{}",
+        repo_root().join("crates/cirka-runtime/include").display()
+    );
+    let linker_defined = ["_init", "_fini", "_edata", "_end", "__bss_start"];
+    // The calls of each host thread in the first cycle (`CALLS` in the
+    // host): each allocates at least once.
+    let calls = 1000;
+    for rt in ["release", "debug"] {
+        let work = cirka_testkit::work_dir("driver-library-threads", rt);
+        let build = |emit: &str, out: &Path| {
+            let mut cmd = Command::new(cirka);
+            cmd.current_dir(&work)
+                .arg("build")
+                .arg(format!("--emit={emit}"))
+                .arg(format!("--runtime={rt}"))
+                .arg(format!("--build-dir={}", work.join(emit).display()))
+                .arg("-o")
+                .arg(out)
+                .args(cirka_integration::syntax_flag(&src))
+                .arg(&src);
+            run_cmd(cmd, &format!("cirka build --emit={emit} --runtime={rt}"));
+        };
+        let archive = work.join("libthreads.a");
+        let so_dir = work.join("so");
+        std::fs::create_dir_all(&so_dir).unwrap();
+        let shared = so_dir.join("libthreads.so");
+        build("staticlib", &archive);
+        build("cdylib", &shared);
+        let mut dynamic = defined_symbols(&cfg, &shared, true);
+        dynamic.retain(|s| !linker_defined.contains(&s.as_str()));
+        dynamic.sort();
+        assert_eq!(
+            dynamic,
+            ["cirka_rt_init", "cirka_rt_shutdown", "work"],
+            "{rt}"
+        );
+        let link = |name: &str, inputs: &[String]| {
+            let exe = work.join(name);
+            let mut cmd = Command::new(&cfg.clang);
+            cmd.args(["-O2", "-Wall", "-Werror"])
+                .arg(&include)
+                .arg(dir.join("threads_host.c"))
+                .args(inputs)
+                .args(["-lm", "-lpthread", "-o"])
+                .arg(&exe);
+            run_cmd(cmd, &format!("{rt}: linking {name}"));
+            exe
+        };
+        let hosts = [
+            link(
+                "host-cdylib",
+                &[
+                    format!("-L{}", so_dir.display()),
+                    "-lthreads".to_string(),
+                    format!("-Wl,-rpath,{}", so_dir.display()),
+                ],
+            ),
+            link(
+                "host-staticlib",
+                &["-lm".to_string(), archive.display().to_string()],
+            ),
+        ];
+        for exe in hosts {
+            let what = format!("{rt}: {}", exe.display());
+            // The leak check (debug runtime) finds nothing, and nothing
+            // else is written.
+            let mut cmd = Command::new(&exe);
+            cmd.env_remove("CIRKA_STATS");
+            let out = run_cmd(cmd, &what);
+            assert_eq!(out.stdout, "ok\n", "{what}");
+            assert_eq!(out.stderr, "", "{what}");
+            // One report per cycle, each of its own cycle.
+            let mut cmd = Command::new(&exe);
+            cmd.env("CIRKA_STATS", "1");
+            let out = run_cmd(cmd, &what);
+            assert_eq!(out.stdout, "ok\n", "{what}");
+            let allocs: Vec<u64> = out
+                .stderr
+                .lines()
+                .filter_map(|l| l.strip_prefix("cirka-stats: allocs="))
+                .map(|l| l.split(' ').next().unwrap().parse().unwrap())
+                .collect();
+            assert_eq!(allocs.len(), 2, "{what}: {}", out.stderr);
+            assert!(
+                allocs[0] >= 2 * calls,
+                "{what}: the ended host threads are counted: {}",
+                out.stderr
+            );
+            assert!(
+                allocs[1] > 0 && allocs[1] < allocs[0],
+                "{what}: the second cycle counts its own only: {}",
+                out.stderr
+            );
+        }
+    }
+}
