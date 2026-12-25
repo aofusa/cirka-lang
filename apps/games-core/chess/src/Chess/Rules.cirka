@@ -1,0 +1,593 @@
+module Chess.Rules;
+
+-- The rules of chess (FEAT-0322): attacks, moves, check, mate and perft.
+-- Every function is pure; a position is never changed, a move makes a new one.
+import Chess.Board;
+import Data.Array.Unboxed (UArray, (!));
+
+-- ---- attacks ----
+
+fn knightSteps() -> List (Int, Int) {
+  [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+}
+
+fn kingSteps() -> List (Int, Int) {
+  [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+}
+
+fn diagDirs() -> List (Int, Int) { [(1, 1), (-1, 1), (-1, -1), (1, -1)] }
+
+fn orthoDirs() -> List (Int, Int) { [(1, 0), (0, 1), (-1, 0), (0, -1)] }
+
+fn onBoard(f : Int, r : Int) -> Bool { f >= 0 && f < 8 && r >= 0 && r < 8 }
+
+-- Whether the square `(f, r)` is on the board and holds `piece`.
+fn holds(b : UArray Int, f : Int, r : Int, piece : Int) -> Bool {
+  if (onBoard f r) { b ! (r * 8 + f) == piece } else { False }
+}
+
+fn stepHits(b : UArray Int, f : Int, r : Int, steps : List (Int, Int), piece : Int) -> Bool {
+  match steps {
+    Nil => False;
+    (df, dr) :: rest => if (holds b (f + df) (r + dr) piece) {
+      True
+    } else {
+      stepHits b f r rest piece
+    };
+  }
+}
+
+-- Whether walking from `(f, r)` in the direction `(df, dr)` meets `p1` or
+-- `p2` before any other piece.
+fn rayHit(b : UArray Int, f : Int, r : Int, df : Int, dr : Int, p1 : Int, p2 : Int) -> Bool {
+  if (onBoard f r) {
+    let p = b ! (r * 8 + f);
+    if (p == 0) { rayHit b (f + df) (r + dr) df dr p1 p2 } else { p == p1 || p == p2 }
+  } else {
+    False
+  }
+}
+
+fn rayHits(
+  b : UArray Int,
+  f : Int,
+  r : Int,
+  dirs : List (Int, Int),
+  p1 : Int,
+  p2 : Int
+) -> Bool {
+  match dirs {
+    Nil => False;
+    (df, dr) :: rest => if (rayHit b (f + df) (r + dr) df dr p1 p2) {
+      True
+    } else {
+      rayHits b f r rest p1 p2
+    };
+  }
+}
+
+-- Whether a piece of colour `c` attacks the square `sq`.
+fn attacked(b : UArray Int, sq : Int, c : Int) -> Bool {
+  let f = sq % 8;
+  let r = sq / 8;
+  let pr = if (c == 0) { r - 1 } else { r + 1 };
+  holds b (f - 1) pr (makePiece c 1)
+    || holds b (f + 1) pr (makePiece c 1)
+    || stepHits b f r knightSteps (makePiece c 2)
+    || stepHits b f r kingSteps (makePiece c 6)
+    || rayHits b f r diagDirs (makePiece c 3) (makePiece c 5)
+    || rayHits b f r orthoDirs (makePiece c 4) (makePiece c 5)
+}
+
+-- Whether the king of colour `c` is attacked (False when it is missing).
+fn kingInCheck(b : UArray Int, c : Int) -> Bool {
+  let k = findPiece b (makePiece c 6) 0;
+  if (k < 0) { False } else { attacked b k (1 - c) }
+}
+
+fn inCheck(pos : Position) -> Bool { kingInCheck (boardOf pos) (sideOf pos) }
+
+-- ---- pseudo-legal moves ----
+
+-- A pawn move to `to`: four moves when the pawn reaches the last rank.
+fn addPawnMove(from : Int, to : Int, acc : List Int) -> List Int {
+  let tr = to / 8;
+  if (tr == 0 || tr == 7) {
+    mkMove from to 5 :: mkMove from to 4 :: mkMove from to 3 :: mkMove from to 2 :: acc
+  } else {
+    mkMove from to 0 :: acc
+  }
+}
+
+fn genPawn(b : UArray Int, c : Int, ep : Int, sq : Int, acc : List Int) -> List Int {
+  let f = sq % 8;
+  let r = sq / 8;
+  let dr = if (c == 0) { 1 } else { -1 };
+  let nr = r + dr;
+  if (nr < 0 || nr > 7) {
+    acc
+  } else {
+    let start = if (c == 0) { 1 } else { 6 };
+    let ahead = nr * 8 + f;
+    let pushes = if (b ! ahead == 0) {
+      let one = addPawnMove sq ahead acc;
+      let two = ahead + 8 * dr;
+      if (r == start && b ! two == 0) { addPawnMove sq two one } else { one }
+    } else {
+      acc
+    };
+    genPawnCapture b c ep sq (nr * 8 + f - 1) (f - 1) (genPawnCapture b c ep sq (nr * 8 + f + 1) (f + 1) pushes)
+  }
+}
+
+-- A pawn capture to the square `to` on file `tf` (an en passant capture
+-- when `to` is the en passant square).
+fn genPawnCapture(
+  b : UArray Int,
+  c : Int,
+  ep : Int,
+  sq : Int,
+  to : Int,
+  tf : Int,
+  acc : List Int
+) -> List Int {
+  if (tf < 0 || tf > 7) {
+    acc
+  } else {
+    let t = b ! to;
+    if (t /= 0) {
+      if (pieceColor t /= c) { addPawnMove sq to acc } else { acc }
+    } else if (to == ep) {
+      mkMove sq to 0 :: acc
+    } else {
+      acc
+    }
+  }
+}
+
+fn stepTo(b : UArray Int, c : Int, from : Int, f : Int, r : Int, acc : List Int) -> List Int {
+  if (onBoard f r) {
+    let t = b ! (r * 8 + f);
+    if (t == 0 || pieceColor t /= c) { mkMove from (r * 8 + f) 0 :: acc } else { acc }
+  } else {
+    acc
+  }
+}
+
+fn genSteps(b : UArray Int, c : Int, sq : Int, steps : List (Int, Int), acc : List Int) -> List Int {
+  match steps {
+    Nil => acc;
+    (df, dr) :: rest => genSteps b c sq rest (stepTo b c sq (sq % 8 + df) (sq / 8 + dr) acc);
+  }
+}
+
+fn genRay(
+  b : UArray Int,
+  c : Int,
+  from : Int,
+  f : Int,
+  r : Int,
+  df : Int,
+  dr : Int,
+  acc : List Int
+) -> List Int {
+  if (onBoard f r) {
+    let to = r * 8 + f;
+    let t = b ! to;
+    if (t == 0) {
+      genRay b c from (f + df) (r + dr) df dr (mkMove from to 0 :: acc)
+    } else if (pieceColor t /= c) {
+      mkMove from to 0 :: acc
+    } else {
+      acc
+    }
+  } else {
+    acc
+  }
+}
+
+fn genRays(b : UArray Int, c : Int, sq : Int, dirs : List (Int, Int), acc : List Int) -> List Int {
+  match dirs {
+    Nil => acc;
+    (df, dr) :: rest => genRays b c sq rest (genRay b c sq (sq % 8 + df) (sq / 8 + dr) df dr acc);
+  }
+}
+
+-- Whether all the squares of the list (each in 0..63) are empty.
+fn allEmpty(bd : UArray Int, sqs : List Int) -> Bool {
+  match sqs {
+    Nil => True;
+    s :: rest => if (bd ! s == 0) { allEmpty bd rest } else { False };
+  }
+}
+
+-- Whether none of the squares is attacked by colour `opp`.
+fn noneAttacked(bd : UArray Int, sqs : List Int, opp : Int) -> Bool {
+  match sqs {
+    Nil => True;
+    s :: rest => if (attacked bd s opp) { False } else { noneAttacked bd rest opp };
+  }
+}
+
+-- The castling moves of the king of colour `c` on its home square `home`
+-- (the rook must be on its square, the squares between empty, and the
+-- king not in check and not crossing an attacked square).
+fn genCastle(b : UArray Int, c : Int, rights : Int, sq : Int, acc : List Int) -> List Int {
+  let home = if (c == 0) { 4 } else { 60 };
+  if (sq /= home) {
+    acc
+  } else {
+    let opp = 1 - c;
+    let rook = makePiece c 4;
+    let kingBit = if (c == 0) { 1 } else { 4 };
+    let queenBit = if (c == 0) { 2 } else { 8 };
+    let kingSide = hasRight rights kingBit
+      && b ! (home + 3) == rook
+      && allEmpty b [home + 1, home + 2]
+      && noneAttacked b [home, home + 1, home + 2] opp;
+    let queenSide = hasRight rights queenBit
+      && b ! (home - 4) == rook
+      && allEmpty b [home - 1, home - 2, home - 3]
+      && noneAttacked b [home, home - 1, home - 2] opp;
+    let withKing = if (kingSide) { mkMove home (home + 2) 0 :: acc } else { acc };
+    if (queenSide) { mkMove home (home - 2) 0 :: withKing } else { withKing }
+  }
+}
+
+fn genSquare(
+  b : UArray Int,
+  c : Int,
+  rights : Int,
+  ep : Int,
+  sq : Int,
+  acc : List Int
+) -> List Int {
+  let p = b ! sq;
+  if (p == 0 || pieceColor p /= c) {
+    acc
+  } else {
+    match pieceType p {
+      1 => genPawn b c ep sq acc;
+      2 => genSteps b c sq knightSteps acc;
+      3 => genRays b c sq diagDirs acc;
+      4 => genRays b c sq orthoDirs acc;
+      5 => genRays b c sq orthoDirs (genRays b c sq diagDirs acc);
+      _ => genCastle b c rights sq (genSteps b c sq kingSteps acc);
+    }
+  }
+}
+
+-- The squares from `sq` down to 0, so that the moves come out ordered by
+-- the square they start from.
+fn genAll(
+  b : UArray Int,
+  c : Int,
+  rights : Int,
+  ep : Int,
+  sq : Int,
+  acc : List Int
+) -> List Int {
+  if (sq < 0) { acc } else { genAll b c rights ep (sq - 1) (genSquare b c rights ep sq acc) }
+}
+
+-- The moves that follow the movement of the pieces, without the test that
+-- the king is safe afterwards.
+fn pseudoMoves(pos : Position) -> List Int {
+  genAll (boardOf pos) (sideOf pos) (rightsOf pos) (epOf pos) 63 Nil
+}
+
+-- ---- making a move ----
+
+fn dropRight(rights : Int, bit : Int) -> Int { if (hasRight rights bit) { rights - bit } else { rights } }
+
+-- The rights left when a piece leaves or reaches the square `sq`.
+fn rightsAfter(rights : Int, sq : Int) -> Int {
+  match sq {
+    0 => dropRight rights 2;
+    7 => dropRight rights 1;
+    4 => dropRight (dropRight rights 1) 2;
+    56 => dropRight rights 8;
+    63 => dropRight rights 4;
+    60 => dropRight (dropRight rights 4) 8;
+    _ => rights;
+  }
+}
+
+-- The writes that move the rook when the king goes from `from` to `to`.
+fn castleWrites(side : Int, from : Int, to : Int, ws : List (Int, Int)) -> List (Int, Int) {
+  let rook = makePiece side 4;
+  if (to > from) {
+    (from + 3, 0) :: (from + 1, rook) :: ws
+  } else {
+    (from - 4, 0) :: (from - 1, rook) :: ws
+  }
+}
+
+-- The position after a move (a legal one: nothing is checked).
+fn makeMove(pos : Position, m : Int) -> Position {
+  match pos {
+    MkPosition b side rights ep half full => applyMove b side rights ep half full m;
+  }
+}
+
+fn applyMove(
+  b : UArray Int,
+  side : Int,
+  rights : Int,
+  ep : Int,
+  half : Int,
+  full : Int,
+  m : Int
+) -> Position {
+  let from = moveFrom m;
+  let to = moveTo m;
+  let promo = movePromo m;
+  let p = b ! from;
+  let kind = pieceType p;
+  let captured = b ! to;
+  let isEp = kind == 1 && to == ep && captured == 0 && from % 8 /= to % 8;
+  let landed = if (promo > 0) { makePiece side promo } else { p };
+  let base = [(from, 0), (to, landed)];
+  let withEp = if (isEp) { (from / 8 * 8 + to % 8, 0) :: base } else { base };
+  let isCastle = kind == 6 && (to - from == 2 || from - to == 2);
+  let writes = if (isCastle) { castleWrites side from to withEp } else { withEp };
+  let newEp = if (kind == 1 && (to - from == 16 || from - to == 16)) {
+    (from + to) / 2
+  } else {
+    noSquare
+  };
+  let newRights = rightsAfter (rightsAfter rights from) to;
+  let newHalf = if (kind == 1 || captured /= 0) { 0 } else { half + 1 };
+  let newFull = if (side == 1) { full + 1 } else { full };
+  MkPosition (setSquares b writes) (1 - side) newRights newEp newHalf newFull
+}
+
+-- ---- legal moves ----
+
+fn keepLegal(pos : Position, ms : List Int) -> List Int {
+  match ms {
+    Nil => Nil;
+    m :: rest => if (kingInCheck (boardOf (makeMove pos m)) (sideOf pos)) {
+      keepLegal pos rest
+    } else {
+      m :: keepLegal pos rest
+    };
+  }
+}
+
+-- The legal moves, ordered by the square they start from.
+fn legalMoves(pos : Position) -> List Int { keepLegal pos (pseudoMoves pos) }
+
+fn isLegal(pos : Position, m : Int) -> Bool { memberOf m (legalMoves pos) }
+
+fn memberOf(m : Int, ms : List Int) -> Bool {
+  match ms {
+    Nil => False;
+    x :: rest => if (x == m) { True } else { memberOf m rest };
+  }
+}
+
+-- 0 the game goes on, 1 checkmate (the side to move has lost), 2 stalemate,
+-- 3 draw by the fifty-move rule (a hundred half moves without a capture or a pawn move).
+fn gameStatus(pos : Position) -> Int {
+  match legalMoves pos {
+    Nil => if (inCheck pos) { 1 } else { 2 };
+    _ => if (halfOf pos >= 100) { 3 } else { 0 };
+  }
+}
+
+-- ---- perft ----
+
+-- The number of positions after `depth` plies (the leaves of the tree of legal moves).
+fn perft(pos : Position, depth : Int) -> Int {
+  if (depth <= 0) {
+    1
+  } else {
+    let ms = legalMoves pos;
+    if (depth == 1) { length ms } else { perftSum pos ms (depth - 1) 0 }
+  }
+}
+
+fn perftSum(pos : Position, ms : List Int, depth : Int, acc : Int) -> Int {
+  match ms {
+    Nil => acc;
+    m :: rest => perftSum pos rest depth (acc + perft (makeMove pos m) depth);
+  }
+}
+
+tests {
+  fn expectPosition(fen : String) -> Position {
+    match parseFen fen {
+      Just p => p;
+      Nothing => panic "the FEN does not parse";
+    }
+  }
+
+  fn perftOf(fen : String, depth : Int) -> Int {
+    match parseFen fen {
+      Just p => perft p depth;
+      Nothing => 0 - 1;
+    }
+  }
+
+  -- The FEN after the move (in coordinate notation), or "illegal".
+  fn play(fen : String, mv : String) -> String {
+    match parseFen fen {
+      Nothing => "bad fen";
+      Just p => playMove p (parseMove (bytesOf mv));
+    }
+  }
+
+  fn playMove(p : Position, m : Int) -> String {
+    if (isLegal p m) { toFen (makeMove p m) } else { "illegal" }
+  }
+
+  fn statusOf(fen : String) -> Int {
+    match parseFen fen {
+      Just p => gameStatus p;
+      Nothing => 0 - 1;
+    }
+  }
+
+  fn kiwipete() -> String { "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1" }
+
+  fn position3() -> String { "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1" }
+
+  fn position4() -> String { "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1" }
+
+  fn position4b() -> String { "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1" }
+
+  fn position5() -> String { "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8" }
+
+  fn position6() -> String {
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"
+  }
+
+  test "perft of the start position" do {
+    assertEqInt (perft startPosition 1) 20;
+    assertEqInt (perft startPosition 2) 400;
+    assertEqInt (perft startPosition 3) 8902
+  }
+
+  test "perft of the start position at depth 4" { assertEqInt (perft startPosition 4) 197281 }
+
+  test "perft of Kiwipete" do {
+    assertEqInt (perftOf kiwipete 1) 48;
+    assertEqInt (perftOf kiwipete 2) 2039
+  }
+
+  test "perft of Kiwipete at depth 3" { assertEqInt (perftOf kiwipete 3) 97862 }
+
+  test "perft of the position with en passant and checks (position 3)" do {
+    assertEqInt (perftOf position3 1) 14;
+    assertEqInt (perftOf position3 2) 191;
+    assertEqInt (perftOf position3 3) 2812;
+    assertEqInt (perftOf position3 4) 43238
+  }
+
+  test "perft of the position with promotions and castling (position 4)" do {
+    assertEqInt (perftOf position4 1) 6;
+    assertEqInt (perftOf position4 2) 264;
+    assertEqInt (perftOf position4 3) 9467
+  }
+
+  test "perft of position 4 with the colours swapped" do {
+    assertEqInt (perftOf position4b 1) 6;
+    assertEqInt (perftOf position4b 2) 264;
+    assertEqInt (perftOf position4b 3) 9467
+  }
+
+  test "perft of position 5" do {
+    assertEqInt (perftOf position5 1) 44;
+    assertEqInt (perftOf position5 2) 1486;
+    assertEqInt (perftOf position5 3) 62379
+  }
+
+  test "perft of position 6" do {
+    assertEqInt (perftOf position6 1) 46;
+    assertEqInt (perftOf position6 2) 2079;
+    assertEqInt (perftOf position6 3) 89890
+  }
+
+  test "perft of depth 0 is 1" { assertEqInt (perft startPosition 0) 1 }
+
+  test "a double step sets the en passant square, any move clears it" do {
+    assertEq
+      (play startFen "e2e4")
+      "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+    assertEq
+      (play "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1" "e7e5")
+      "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
+    assertEq
+      (play "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2" "g1f3")
+      "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+  }
+
+  test "illegal moves are not in the list" do {
+    assert (isLegal startPosition (mkMove 12 28 0)) "e2e4";
+    assert (not (isLegal startPosition (mkMove 12 36 0))) "e2e5";
+    assert (not (isLegal startPosition (mkMove 4 12 0))) "e1e2";
+    assert (not (isLegal startPosition (mkMove 1 17 0))) "b1b3";
+    assertEqInt (length (legalMoves startPosition)) 20
+  }
+
+  test "castling moves the rook and drops the rights" do {
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1" "e1g1")
+      "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1";
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1" "e1c1")
+      "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1";
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1" "e8g8")
+      "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2";
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1" "e8c8")
+      "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2"
+  }
+
+  test "a rook move or its capture drops one right" do {
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1" "h1h5")
+      "r3k2r/8/8/7R/8/8/8/R3K3 b Qkq - 1 1";
+    assertEq
+      (play "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1" "h1h8")
+      "r3k2R/8/8/8/8/8/8/R3K3 b Qq - 0 1"
+  }
+
+  test "castling is refused in check, through check and with a piece in the way" do {
+    assertEq (play "r3k2r/8/8/8/4r3/8/8/R3K2R w KQkq - 0 1" "e1g1") "illegal";
+    assertEq (play "r3k2r/8/8/8/4r3/8/8/R3K2R w KQkq - 0 1" "e1c1") "illegal";
+    assertEq (play "4kr2/8/8/8/8/8/8/R3K2R w KQ - 0 1" "e1g1") "illegal";
+    assertEq (play "4kr2/8/8/8/8/8/8/R3K2R w KQ - 0 1" "e1c1") "4kr2/8/8/8/8/8/8/2KR3R b - - 1 1";
+    assertEq (play "r3k2r/8/8/8/8/8/8/R2QK2R w KQkq - 0 1" "e1c1") "illegal";
+    assertEq (play "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1" "e1g1") "illegal"
+  }
+
+  test "a pawn takes en passant" do {
+    assertEq
+      (play "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3" "e5d6")
+      "rnbqkbnr/ppp1pppp/3P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3";
+    assertEq
+      (play "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq d6 0 3" "e2e3")
+      "rnbqkbnr/pppppppp/8/8/8/4P3/PPPP1PPP/RNBQKBNR b KQkq - 0 3"
+  }
+
+  test "taking en passant is refused when it exposes the king" do {
+    assertEq (play "8/8/8/KPp4r/8/8/8/7k w - c6 0 1" "b5c6") "illegal";
+    assertEq (play "8/8/8/KPp4r/8/8/8/7k w - c6 0 1" "b5b6") "8/8/1P6/K1p4r/8/8/8/7k b - - 0 1"
+  }
+
+  test "a pawn promotes to each piece" do {
+    assertEqInt (length (legalMoves (expectPosition "8/P6k/8/8/8/8/8/K7 w - - 0 1"))) 7;
+    assertEq (play "8/P6k/8/8/8/8/8/K7 w - - 0 1" "a7a8q") "Q7/7k/8/8/8/8/8/K7 b - - 0 1";
+    assertEq (play "8/P6k/8/8/8/8/8/K7 w - - 0 1" "a7a8n") "N7/7k/8/8/8/8/8/K7 b - - 0 1";
+    assertEq (play "8/P6k/8/8/8/8/8/K7 w - - 0 1" "a7a8r") "R7/7k/8/8/8/8/8/K7 b - - 0 1";
+    assertEq (play "8/P6k/8/8/8/8/8/K7 w - - 0 1" "a7a8b") "B7/7k/8/8/8/8/8/K7 b - - 0 1";
+    assertEq (play "8/P6k/8/8/8/8/8/K7 w - - 0 1" "a7a8") "illegal";
+    assertEq (play "7k/8/8/8/8/8/p7/4K3 b - - 0 1" "a2a1") "illegal";
+    assertEq (play "7k/8/8/8/8/8/p7/4K3 b - - 0 1" "a2a1q") "7k/8/8/8/8/8/8/q3K3 w - - 0 2"
+  }
+
+  test "a black pawn promotes with a capture" do {
+    assertEq
+      (play "4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1" "a2b1q")
+      "4k3/8/8/8/8/8/8/1q2K3 w - - 0 2"
+  }
+
+  test "check, checkmate and stalemate" do {
+    assertEqInt (statusOf startFen) 0;
+    assertEqInt (statusOf "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3") 1;
+    assertEqInt (statusOf "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1") 2;
+    assertEqInt (statusOf "4k3/8/8/8/8/8/8/4K3 w - - 100 80") 3;
+    assertEqInt (statusOf "4k3/8/8/8/8/8/8/4K3 w - - 99 80") 0;
+    assert (inCheck (expectPosition "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")) "mate is check";
+    assert (not (inCheck startPosition)) "start"
+  }
+
+  test "the half-move clock counts quiet moves and resets on pawns and captures" do {
+    assertEq (play "4k3/8/8/8/8/8/8/4K3 w - - 7 20" "e1e2") "4k3/8/8/8/8/8/4K3/8 b - - 8 20";
+    assertEq (play "4k3/8/8/8/8/8/4P3/4K3 w - - 7 20" "e2e3") "4k3/8/8/8/8/4P3/8/4K3 b - - 0 20";
+    assertEq (play "4k3/8/8/8/8/8/8/4K3 b - - 7 20" "e8e7") "8/4k3/8/8/8/8/8/4K3 w - - 8 21"
+  }
+}
