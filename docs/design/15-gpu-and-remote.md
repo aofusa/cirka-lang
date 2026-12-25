@@ -186,7 +186,8 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
     `--features debug-rt` を別のターゲットのディレクトリに作る。`CIRKA_RUNTIME_DIR=rt/<triple>` のとき、ドライバは
     `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/libcirka_rt.a` を探す (`native.rs`)。
   - CI の検査 (`check-cross-artifacts.py macos --runtime`): 各アーカイブのメンバーが triple の CPU の 64 ビットの Mach-O のオブジェクトで、
-    ELF・COFF がないこと。4 つがそろっていること。
+    ELF・COFF がないこと。目次 (`__.SYMDEF`・`__.SYMDEF SORTED`・`__.SYMDEF_64`。ld64 が要る) があり、ランタイムの入口 `_main`・`_cirka_panic` を
+    載せていること (別のものを作ったビルドや、小さなオブジェクト 1 つのアーカイブを通さない)。4 つがそろっていること。
 - 一覧 `tests/cirkalang/macos-smoke.txt`: run テストの 59 のプログラム。Windows の一覧 (30) を含み、Windows にないソケット (TCP・UDP、
   `127.0.0.1` のポート 0)・イベントループ (kqueue)・セッションのチャネルと、配列・文字列・C の呼び出し (libc、システムの zlib) を足す。
   外すもの (分類とプログラム名はファイルの先頭に書く): AArch64 で codegen が断るもの (C のコールバック、構造体の値渡し。実行する Mac が
@@ -194,7 +195,8 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
   書かない)、Z3 や OpenBLAS・Vulkan を要るもの、フロントエンドだけの試験。プロセスとシグナルは、ランタイムの単体テスト (`os::tests`・
   `evloop::tests`) が Mac で動かす。
 - ランナー `scripts/mac-run-tests.sh WORK ARTIFACT LIST [FILTER]` (macOS の `/bin/sh` = bash 3.2 の POSIX モードで動く。連想配列・`mapfile`・
-  GNU の `date`・`stat`・`sed -i`・`timeout` を使わない。時間の上限は `perl` の監視で、時間を過ぎると SIGKILL):
+  GNU の `date`・`stat`・`sed -i`・`timeout` を使わない。時間の上限は `perl` の監視で、コマンドを自分のプロセスグループで動かし、時間を過ぎると
+  グループごと SIGKILL。`cirka build` の起動した clang・ld も止まり、監視が HUP・INT・TERM を受けたときも同じ):
   - ターゲットは `uname -m` から (arm64 は aarch64-apple-darwin、x86_64 は x86_64-apple-darwin) 決め、表示する。
   - 一覧の各プログラムを、release と debug (`--runtime=debug`) のランタイムで、`cirka build` する。`CIRKA_RUNTIME_DIR` はターゲットの `rt/<triple>`、
     `CIRKA_CLANG` は `clang` (Apple の。先に環境に置けば別のものにできる)、`CIRKA_LIB_DIR` はチェックアウトの `lib/cirkalang`。
@@ -202,7 +204,9 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
   - 作業ディレクトリ `<WORK>/runs/<name>` で、`<name>.stdin` を標準入力に (なければ空)、引数なしで、`CIRKA_LEAK_CHECK=1`・`CIRKA_STATS=1`、
     `TMPDIR=<WORK>/tmp` で動かす (上限は 60 秒、ビルドは 600 秒)。run のハーネスと同じく、`<name>.macos.stdout` (なければ `<name>.stdout`、
     それもなければ空) とバイトごとに比べ (`cmp`)、終了コード (`<name>.macos.exitcode`、なければ `.exitcode`、なければ 0) を比べる。
-    標準エラーに漏れの報告 (`objects leaked`・`cirka debug runtime`・`leak check skipped`) があれば失敗にする。
+    期待する終了コードが 0 のときは、標準エラーに漏れの報告 (`objects leaked`・`cirka debug runtime`・`leak check skipped`) があれば失敗にする
+    (run のハーネスが解釈器なしで比べるときと同じ。`panic`・`exit` は巻き戻さずに終わるので、そのとき生きているオブジェクトは漏れではない。
+    ランタイムは報告するので、`v001/panic`・`v001/exit`・`v002/array_bounds` は報告を見ない)。
   - ビルドが codegen の「`a limit of the code generator`」の診断 (`check_target`) で断られたものは **飛ばし** (理由を書く)。それ以外のビルドの失敗は
     失敗にする。Apple の clang が IR を読めない (新しい LLVM の機能) ときも失敗で、飛ばさない。これは見つけたいことである。
     ランタイムの `... is not supported on macOS yet` で終わったものも失敗にする。

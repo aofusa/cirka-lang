@@ -33,7 +33,9 @@ and nothing for another machine. For macos each archive is named
 `libcirka_rt.a` in rt/aarch64-apple-darwin or rt/x86_64-apple-darwin and
 holds 64-bit Mach-O object members (file type MH_OBJECT) of that triple's
 CPU (arm64 0x0100000C, x86_64 0x01000007) and no ELF or COFF member (BSD
-`ar` names `#1/N` are read; the symbol table is skipped). macos --runtime
+`ar` names `#1/N` are read), and a table of contents (`__.SYMDEF`,
+`__.SYMDEF SORTED` or `__.SYMDEF_64`, which ld64 needs) that lists the
+runtime's entry points `_main` and `_cirka_panic`. macos --runtime
 (ADR-286) requires both triples with both flavours, release and debug:
 rt/<triple>/libcirka_rt.a and rt/<triple>/debug/libcirka_rt.a.
 
@@ -105,6 +107,10 @@ MACOS_TRIPLES = {
     "x86_64-apple-darwin": CPU_X86_64,
 }
 MACOS_ARCHIVE = "libcirka_rt.a"
+# What the table of contents of a macOS runtime archive must list: the C
+# entry point (start.rs, the executable flavour) and the runtime's panic,
+# which every program can call. An archive without them is not the runtime.
+MACOS_RUNTIME_SYMBOLS = ("_main", "_cirka_panic")
 
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
@@ -363,14 +369,47 @@ def object_kind(payload):
     return "something that is not a 64-bit Mach-O object (starts " + payload[:4].hex() + ")"
 
 
+def symdef_names(name, payload):
+    """The names in a BSD table of contents: `__.SYMDEF` or `__.SYMDEF
+    SORTED` (32-bit fields) or `__.SYMDEF_64` (64-bit), little-endian as
+    LLVM's archive writer (rustc's) and Apple's ranlib write them: the size
+    in bytes of the entries, the entries (offset of the name in the strings,
+    offset of the member), the size of the strings, the NUL-terminated
+    strings (then padding)."""
+    width = 8 if name.startswith("__.SYMDEF_64") else 4
+    fmt = "<Q" if width == 8 else "<I"
+    if len(payload) < width:
+        raise Bad(f"table of contents {name!r} is cut")
+    (size,) = struct.unpack_from(fmt, payload, 0)
+    if size % (2 * width) or width + size + width > len(payload):
+        raise Bad(f"table of contents {name!r} is malformed (entries of {size} bytes)")
+    (strsize,) = struct.unpack_from(fmt, payload, width + size)
+    start = width + size + width
+    if start + strsize > len(payload):
+        raise Bad(f"table of contents {name!r} is malformed (strings of {strsize} bytes)")
+    strings = payload[start : start + strsize]
+    names = set()
+    for i in range(size // (2 * width)):
+        (strx,) = struct.unpack_from(fmt, payload, width + i * 2 * width)
+        if strx >= strsize:
+            raise Bad(f"table of contents {name!r} has a name outside its strings")
+        names.add(strings[strx:].split(b"\0", 1)[0].decode("ascii", "replace"))
+    return names
+
+
 def check_macho_archive(data, cpu):
     """The object members of a Darwin archive are all 64-bit Mach-O objects
-    of `cpu`; the symbol table (`__.SYMDEF*`) and the GNU linker members are
-    skipped. Returns the number of objects."""
+    of `cpu`, and its table of contents (`__.SYMDEF*`, read by
+    [`symdef_names`]) lists [`MACOS_RUNTIME_SYMBOLS`]; the GNU linker members
+    are skipped. Returns the number of objects."""
     count = 0
+    symbols = None
     for raw_name, raw in archive_members(data):
         name, payload = bsd_member(raw_name, raw)
-        if name.startswith("__.SYMDEF") or name in ("/", "//") or name.startswith("/<"):
+        if name.startswith("__.SYMDEF"):
+            symbols = (symbols or set()) | symdef_names(name, payload)
+            continue
+        if name in ("/", "//") or name.startswith("/<"):
             continue
         if len(payload) < 32:
             raise Bad(f"member {name!r} is too short for a Mach-O header")
@@ -388,6 +427,13 @@ def check_macho_archive(data, cpu):
         count += 1
     if not count:
         raise Bad("no object member")
+    if symbols is None:
+        raise Bad("no table of contents (`__.SYMDEF`): ld64 cannot link the archive")
+    missing = [s for s in MACOS_RUNTIME_SYMBOLS if s not in symbols]
+    if missing:
+        raise Bad(
+            f"the table of contents ({len(symbols)} names) lacks {', '.join(missing)}: not the runtime"
+        )
     return count
 
 
@@ -556,10 +602,33 @@ def self_test():
         except Bad as e:
             return str(e)
 
+    def symdef(names, name="__.SYMDEF SORTED", width=4):
+        # The size of the entries, the entries (name offset, member offset),
+        # the size of the strings, the strings, padding.
+        fmt = "<Q" if width == 8 else "<I"
+        entries = strings = b""
+        for n in names:
+            entries += struct.pack(fmt, len(strings)) + struct.pack(fmt, 8)
+            strings += n.encode() + b"\0"
+        table = struct.pack(fmt, len(entries)) + entries + struct.pack(fmt, len(strings)) + strings
+        return bsd(name, table + b"\0" * (-len(table) % 8))
+
     arm = macho_object(CPU_ARM64)
-    sym = bsd("__.SYMDEF SORTED", b"\0" * 16)
+    sym = symdef(["_cirka_force", "_main", "_cirka_panic"])
     expect("arm64 archive", macos_archive([sym, bsd("a.o", arm), bsd("b.o", arm)]), 2)
-    expect("short names", macos_archive([("a.o/", arm)]), 1)
+    expect("short names", macos_archive([sym, ("a.o/", arm)]), 1)
+    got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS), "__.SYMDEF_64", 8), bsd("a.o", arm)])
+    expect("64-bit table of contents", got, 1)
+    got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS), "__.SYMDEF"), bsd("a.o", arm)])
+    expect("unsorted table of contents", got, 1)
+    got = macos_archive([bsd("a.o", arm)])
+    expect("no table of contents", "no table of contents" in got, True)
+    got = macos_archive([symdef(["_main", "_other"]), bsd("a.o", arm)])
+    expect("not the runtime", "lacks _cirka_panic: not the runtime" in got, True)
+    got = macos_archive([bsd("__.SYMDEF", struct.pack("<I", 64)), bsd("a.o", arm)])
+    expect("a cut table of contents", "is malformed" in got, True)
+    got = macos_archive([bsd("__.SYMDEF", struct.pack("<III", 8, 99, 0) + b"\0" * 4), bsd("a.o", arm)])
+    expect("a name outside the strings", "outside its strings" in got, True)
     got = macos_archive([sym, bsd("a.o", macho_object(CPU_X86_64))])
     expect("x86_64 object in an arm64 archive", "expected arm64" in got, True)
     got = macos_archive([sym, bsd("a.o", b"\x7fELF" + b"\0" * 40)])

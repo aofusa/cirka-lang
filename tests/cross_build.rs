@@ -1103,12 +1103,35 @@ fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
 
 /// A Darwin archive as rustc writes a staticlib for macOS: BSD long names
 /// `#1/N` (the name, padded with NULs, comes first in the payload), the
-/// symbol table `__.SYMDEF SORTED`, then Mach-O objects of `cpu`.
+/// table of contents `__.SYMDEF SORTED` with the runtime's entry points,
+/// then Mach-O objects of `cpu`.
 fn darwin_archive(cpu: u32, member: &[u8]) -> Vec<u8> {
+    darwin_archive_listing(cpu, member, &["_main", "_cirka_panic"])
+}
+
+/// [`darwin_archive`] whose table of contents lists `names`: the size of
+/// the entries, the entries (name offset, member offset), the size of the
+/// strings, the strings (32-bit little-endian, as LLVM writes it).
+fn darwin_archive_listing(cpu: u32, member: &[u8], names: &[&str]) -> Vec<u8> {
+    let mut entries = Vec::new();
+    let mut strings = Vec::new();
+    for name in names {
+        entries.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        entries.extend_from_slice(&8u32.to_le_bytes());
+        strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+    }
+    let mut table = (entries.len() as u32).to_le_bytes().to_vec();
+    table.extend_from_slice(&entries);
+    table.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+    table.extend_from_slice(&strings);
+    while !table.len().is_multiple_of(8) {
+        table.push(0);
+    }
     let bsd = |name: &str, payload: &[u8]| {
         let mut raw = name.as_bytes().to_vec();
         raw.push(0);
-        while raw.len() % 8 != 0 {
+        while !raw.len().is_multiple_of(8) {
             raw.push(0);
         }
         let header = format!("#1/{}", raw.len());
@@ -1120,7 +1143,7 @@ fn darwin_archive(cpu: u32, member: &[u8]) -> Vec<u8> {
     put32(&mut object, 4, cpu);
     put32(&mut object, 12, 1);
     let mut lib = b"!<arch>\n".to_vec();
-    lib.extend(bsd("__.SYMDEF SORTED", &[0u8; 16]));
+    lib.extend(bsd("__.SYMDEF SORTED", &table));
     lib.extend(bsd("cirka_rt-0123456789abcdef.rcgu.o", &object));
     lib.extend(bsd("second.o", member));
     lib
@@ -1190,6 +1213,26 @@ fn the_checker_reads_the_macos_runtime_archives() {
         assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
         assert!(!out.contains("Traceback"), "{out}");
     }
+    // A table of contents without the runtime's entry points (an archive
+    // of something else), and none at all (ld64 cannot link it).
+    std::fs::write(
+        &arm_lib,
+        darwin_archive_listing(CPU_ARM64, &arm, &["_other"]),
+    )
+    .unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("lacks _main, _cirka_panic: not the runtime"),
+        "{out}"
+    );
+    let mut bare = b"!<arch>\n".to_vec();
+    bare.extend(ar_member("a.o/", &arm));
+    bare.extend(ar_member("b.o/", &arm));
+    std::fs::write(&arm_lib, bare).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no table of contents"), "{out}");
     let mut cut = darwin_archive(CPU_ARM64, &arm);
     cut.truncate(cut.len() - 30);
     std::fs::write(&arm_lib, cut).unwrap();
@@ -1548,8 +1591,8 @@ base=${src%.cirka}
     echo '#!/bin/sh'
     echo 'echo "env $CIRKA_LEAK_CHECK $CIRKA_STATS" >&2'
     case $src in
-        *leaky*) if [ "$rt" = debug ]; then echo 'echo "cirka: 3 objects leaked" >&2'; fi ;;
-        *hang*) echo 'exec sleep 30' ;;
+        *leaky* | *panics*) if [ "$rt" = debug ]; then echo 'echo "cirka: 3 objects leaked" >&2'; fi ;;
+        *hang*) echo '(sleep 3; : > "$TMPDIR/late") & exec sleep 30' ;;
     esac
     echo 'cat'
     echo "cat '$base.prog' 2>/dev/null"
@@ -1573,7 +1616,7 @@ fn mac_checkout(name: &str) -> Tmp {
         .replace("with_timeout 60 env", "with_timeout 2 env");
     put(&co, "scripts/mac-run-tests.sh", &script);
     std::fs::create_dir_all(co.join("lib/cirkalang")).unwrap();
-    let programs: [(&str, &[(&str, &str)]); 11] = [
+    let programs: [(&str, &[(&str, &str)]); 12] = [
         (
             "ok",
             &[
@@ -1610,6 +1653,12 @@ fn mac_checkout(name: &str) -> Tmp {
             "leaky",
             &[("cirka", "x\n"), ("prog", "x\n"), ("stdout", "x\n")],
         ),
+        // Ends with 1 (as `panic` does) and reports objects alive: not a
+        // leak, as in the harness.
+        (
+            "panics",
+            &[("cirka", "x\n"), ("rc", "1\n"), ("exitcode", "1\n")],
+        ),
         ("needs", &[("cirka", "-- requires: z3\nx\n")]),
         ("hang", &[("cirka", "x\n")]),
     ];
@@ -1622,7 +1671,7 @@ fn mac_checkout(name: &str) -> Tmp {
         &co,
         "tests/list.txt",
         "# a comment\nv1/ok\nv1/differ # trailing\nv1/code\nv1/code2\nv1/osdep\nv1/stdin\n\
-         v1/refused\nv1/broken\nv1/leaky\nv1/needs\nv1/hang\nv1/missing\nv1/bad name\n\
+         v1/refused\nv1/broken\nv1/leaky\nv1/panics\nv1/needs\nv1/hang\nv1/missing\nv1/bad name\n\
          ../x\nv1/q'uote\n",
     );
     for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
@@ -1673,16 +1722,25 @@ fn the_macos_runner_builds_runs_compares_and_counts() {
         "fail  v1_broken (build): build failed with exit code 1: error[E0001]: bad program\n",
         "pass  v1_leaky (0)\n",
         "fail  v1_leaky-debug (0): runtime report: cirka: 3 objects leaked\n",
+        "pass  v1_panics (1)\n",
+        "pass  v1_panics-debug (1)\n",
         "fail  v1_needs (none): the program has a -- requires:",
         "fail  v1_hang (142): exit code 142 (timed out) (expected 0)\n",
         "fail  v1_missing (none): the list names v1/missing, but ",
         "fail  v1/bad name (none): bad entry in the list",
         "fail  ../x (none): bad entry in the list",
         "fail  v1/q'uote (none): bad entry in the list",
-        "mac-run-tests: 27 run: 9 passed, 16 failed, 2 skipped (results in ",
+        "mac-run-tests: 29 run: 11 passed, 16 failed, 2 skipped (results in ",
     ] {
         assert!(out.contains(want), "no {want:?} in\n{out}\n{err}");
     }
+    // The watchdog killed the process group of `v1_hang`: the child that
+    // the program started does not write its file a second after the
+    // time limit (the debug run of the program took 2 s more).
+    assert!(
+        !co.join("_remote/t/tmp/late").exists(),
+        "a child of the program that timed out kept running"
+    );
     assert!(out.contains("mac-run-tests: target "), "{out}");
     assert!(out.contains("CirkaLang vfake"), "{out}");
     assert!(out.contains("fake clang 1.0"), "{out}");
@@ -1692,7 +1750,7 @@ fn the_macos_runner_builds_runs_compares_and_counts() {
     let work = co.join("_remote/t");
     let summary = std::fs::read_to_string(work.join("results/summary.tsv")).unwrap();
     assert!(summary.starts_with("name\texit\tresult\treason\n"));
-    assert_eq!(summary.lines().count(), 28, "{summary}");
+    assert_eq!(summary.lines().count(), 30, "{summary}");
     assert!(work.join("results/v1_ok.stdout").is_file());
     assert_eq!(
         std::fs::read_to_string(work.join("results/v1_stdin.stdout")).unwrap(),

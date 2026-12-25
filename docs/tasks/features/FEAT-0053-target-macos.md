@@ -210,7 +210,7 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   aarch64-apple-darwin と x86_64-apple-darwin のそれぞれで release と debug (`--features debug-rt`) を、`scripts/build-runtime.sh --target` と同じフラグ
   (空。`RUSTFLAGS=""`) で、別々のターゲットのディレクトリに作り、`rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` に置く
   (ドライバが `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/` を探す配置)。使われていなかった `RUNTIME_RUSTFLAGS` の引数はなくした。
-- 検査: `check-cross-artifacts.py` は macOS のアーカイブの各メンバーを読む (BSD の `ar` の `#1/N` の名前、シンボル表 `__.SYMDEF*` は飛ばす)。
+- 検査: `check-cross-artifacts.py` は macOS のアーカイブの各メンバーを読む (BSD の `ar` の `#1/N` の名前。目次 `__.SYMDEF*` はレビューの後で読むようにした)。
   64 ビットの Mach-O のオブジェクト (`MH_OBJECT`) で、CPU が triple のもの (arm64 0x0100000C、x86_64 0x01000007)、ELF・COFF・ビットコードがないこと。
   `--runtime` は 2 つの triple の release と debug の 4 つを求める。`--self-test` にも足した。
 - CI: **制御行は `ci-cross: macos-runtime`** (`all` に入らない。`macos` と並べると `macos-runtime` の 1 つだけ。上限 120 分。`ci-cross: macos` は
@@ -229,3 +229,15 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   `v006/storable`・`v007/string_search_paths`・`v005/http_echo` の Mac での結果、`perl` の監視が Mac で働くこと。
 - Mac の実行の手順 (主セッションが行う): 15-gpu-and-remote.md §3.2.5 の最後の 5 行。「Docker でのランタイム (`libcirka_rt.a`) のビルド」の印は、
   CI が `ci-cross: macos-runtime` で作った後に付ける。「遠隔でのテスト実行」と受け入れ条件は Mac の結果の後に付ける。
+- 2026-12-25 第 2b ラウンドの独立レビュー: 阻むものはなし。大 1 件と小 1 件を直した。
+  - 大: ランナーが、終了コードが 0 でないプログラム (`v001/panic`・`v001/exit`・`v002/array_bounds`) の漏れの報告を失敗にしていた。
+    ハーネスは `want_code == 0 || orderly` のときだけ漏れを見て、解釈器なしでは終了コード 0 だけを orderly とする (tests/cirkalang.rs)。
+    ランナーも、期待する終了コードが 0 のときだけ見る。
+  - 小: 監視は直接の子だけを止めていた。ビルドが時間切れになると clang・ld が残る。子を自分のプロセスグループで動かし、グループごと止める
+    (監視が HUP・INT・TERM を受けたときも)。
+  - `tests/cross_build.rs` に、終了コード 1 で漏れを報告するプログラム (通る) と、時間切れのプログラムの子が残らないことの試験を足した。
+    ホストの `sh` (dash) と `bash --posix` で、偽の `cirka` と同じ手順を動かして確かめた (29 件: 11 通過・16 失敗・2 飛ばし、子は残らない)。
+  - 小: アーカイブの検査は、オブジェクトが 1 つでも通っていた。目次 (`__.SYMDEF`・`__.SYMDEF SORTED`・`__.SYMDEF_64`、LLVM と Apple の ranlib の
+    リトルエンディアンの形) を読み、ランタイムの入口 `_main`・`_cirka_panic` があることを求める (目次のないアーカイブは ld64 がリンクできない)。
+    自己試験と `tests/cross_build.rs` に、目次のないもの・入口のないもの・切れた目次の場合を足した。本物のアーカイブでの確かめは CI の
+    `macos-runtime` (検査が落ちても成果物は上がる)。

@@ -35,9 +35,12 @@
 #   in <WORK>/tmp, and a time limit of 60 s (build: 600 s);
 # - it passes when its standard output is, byte for byte, `<name>.macos.stdout`
 #   (else `<name>.stdout`; none: empty) and its exit code is that of
-#   `<name>.macos.exitcode` (else `<name>.exitcode`, else 0), and its
-#   standard error has no leak report ("objects leaked", "cirka debug
-#   runtime", "leak check skipped").
+#   `<name>.macos.exitcode` (else `<name>.exitcode`, else 0), and, when that
+#   code is 0, its standard error has no leak report ("objects leaked",
+#   "cirka debug runtime", "leak check skipped"). That is the run harness's
+#   rule without the interpreter: `panic` and `exit` end the process
+#   without unwinding, so what is alive then is not a leak (05-runtime.md
+#   §6.1), though the runtime still reports it.
 # A build that the code generator refuses for this target ("a limit of the
 # code generator", `check_target`) is a skip with the reason. Any other
 # build error is a failure, and so is a program that ends with "... is not
@@ -197,17 +200,24 @@ header_value() {
 }
 
 # with_timeout SECONDS COMMAND ARGS...: runs the command (exec'd, without a
-# shell) under a watchdog that kills it with SIGKILL (which no program can
-# block) after the time and ends with status 142; else the status of the
-# command, or 128 plus its signal, as sh reports them.
+# shell) in a process group of its own, under a watchdog that kills the
+# group with SIGKILL (which no program can block) after the time and ends
+# with status 142: the compiler and the linker that `cirka build` starts
+# go too. Else the status of the command, or 128 plus its signal, as sh
+# reports them. A HUP, INT or TERM of the watchdog (a session that drops)
+# kills the group as well; only a SIGKILL of perl leaves the command.
 with_timeout() {
     wt_secs=$1
     shift
     perl -e 'my $t = shift;
 my $pid = fork;
 defined $pid or die "fork: $!";
-if (!$pid) { exec { $ARGV[0] } @ARGV; print STDERR "exec: $!\n"; exit 127 }
-$SIG{ALRM} = sub { kill 9, $pid; waitpid $pid, 0; exit 142 };
+if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "exec: $!\n"; exit 127 }
+sub stop { kill -9, $pid; kill 9, $pid; waitpid $pid, 0; exit $_[0] }
+$SIG{ALRM} = sub { stop(142) };
+$SIG{HUP} = sub { stop(129) };
+$SIG{INT} = sub { stop(130) };
+$SIG{TERM} = sub { stop(143) };
 alarm $t;
 waitpid $pid, 0;
 my $s = $?;
@@ -339,7 +349,11 @@ run_program() {
         exit_note "$rp_code"
         rp_reason="${rp_reason:+$rp_reason; }exit code $rp_code$note (expected $rp_want_code)"
     fi
-    if grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rp_res.stderr"; then
+    # Leaks count only for a run that should end with 0 (the header: the
+    # harness's rule; v001/panic, v001/exit and v002/array_bounds end
+    # otherwise, by design).
+    if [ "$rp_want_code" = 0 ] &&
+        grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rp_res.stderr"; then
         rp_result=fail
         rp_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped' "$rp_res.stderr" | cut -c1-120)
         rp_reason="${rp_reason:+$rp_reason; }runtime report: $rp_leak"
