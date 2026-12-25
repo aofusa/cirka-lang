@@ -112,9 +112,9 @@ enum Unfold {
     /// No unfolding, but a match that evaluation left stuck on a
     /// definition or a primitive ([`Ev::case_in_eval`]) is selected
     /// ([`Ev::select_stuck`]), and the read back is demanded: the
-    /// matches that the evaluation of a closure meets reduce. The
-    /// comparison of two matches stuck on one variable reads their
-    /// alternatives so ([`Ev::unify_spines`], BUG-0250): as they read
+    /// matches that the evaluation of a closure meets reduce. [`Ev::quote`]
+    /// and the comparison of two matches stuck on one variable
+    /// ([`Ev::unify_spines`]) read back so (BUG-0250): as values read
     /// before the matches were left stuck.
     Conv,
 }
@@ -1225,9 +1225,15 @@ impl<'a> Ev<'a> {
 
     // ---- quoting ----
 
-    /// Reads back a value as a term at level `lvl` (no unfolding).
+    /// Reads back a value as a term at level `lvl` (no unfolding). A match
+    /// that evaluation left stuck on a closed call ([`Ev::case_in_eval`])
+    /// is selected, and the read back is demanded ([`Unfold::Conv`]): the
+    /// term is the one read back before such matches were left stuck
+    /// (BUG-0250). The terms read back go into the elaborated program (the
+    /// solutions of implicit and instance arguments, which lowering takes
+    /// only with matches on variables), into keys and into diagnostics.
     pub fn quote(&self, lvl: u32, v: &Val) -> Term {
-        self.quote_with(lvl, v, Unfold::No)
+        self.demanded(|| self.quote_with(lvl, v, Unfold::Conv))
     }
 
     /// Reads back with definitions unfolded (normal form).
