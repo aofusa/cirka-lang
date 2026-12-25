@@ -392,8 +392,11 @@ C の `long`・`unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64
   ``foreign import `f` ``)、型の名前 (`CLong`・`CULong`・`CWchar`)、C の型 (`CModelInt`: `long` か `wchar_t`)。Core → MIR は MIR の
   `Module::c_long_uses` に写す。テキスト形式には含めない (`libs`・`exports` と同じ)。C の型 (`CType`) は変えない。
 - CirkaLang (`cirkalang-lower` の `c_long.rs`): C の規約の extern (呼び出し・`"dynamic"`・`"wrapper"` のコールバック・`"&sym"`)、
-  書き出す関数、構造体と共用体を記録する。値 1 つを包む型はその値の型として見る。ランタイムの規約 (`extern "cirka"`) は、どの
-  ターゲットでも `Int` を `int64_t` で渡すので記録しない。プログラムが使わない extern ブロックの項目は lowering されないので記録しない。
+  書き出す関数、構造体と共用体を記録する。値 1 つを包む型はその値の型として見る。ランタイムの規約 (`extern "cirka"`) の extern も
+  記録する。ランタイムの関数は `Int` を取り `CLong` を取らないので、`CLong` を使うランタイムの規約の宣言は別のもの (C の関数など。
+  32 ビットのところへ 64 ビットを渡す) を名指している (ライブラリにはなく、断るものは増えない)。プログラムが使わない extern ブロックの
+  項目は lowering されないので記録しない。型の深さが 32 (ポインタ・関数の型・配列・型引数のある包み) を超えた先と、評価の燃料が尽きた
+  型は記録しない (型引数のある再帰的な型の歩みはこの深さで終わる。構造体と共用体は別の周回が見る)。
 - aCHC (`achc-desugar` の `ffi.rs`): `foreign import` (静的・`&`・`dynamic`・`wrapper`) と、`.chs` の extern ブロックの関数
   (主語は ``extern `f` ``) を記録する。利用者の newtype の中もたどる (`newtype Fd = Fd CLong`)。`foreign export` はまだない。
 - 拒否: `check_target` は、表の `data_model` が `Llp64` のターゲット (x86_64-pc-windows-msvc) で記録ごとに 1 つの診断を出す

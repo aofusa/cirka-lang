@@ -101,3 +101,9 @@ lowering の後の MIR では `CLong` は `I64` で、バックエンドは C �
 - 見るのは宣言の型だけ。v006 の `storable` は `CLong` を `sizeOf` にしか使わないので拒まない。`castPtr` で `Ptr CLong` にしたポインタで
   C の `long` を読むと Windows では 8 バイト読むが、宣言からは見えない。`Storable` の大きさを直す FEAT-1045 の範囲とした。
 - 期待出力の bless は要らない (IR とテキスト形式は変わらない)。
+- 2026-12-25 独立レビュー (opus): 阻むものと大はなし (C の規約の全経路・aCHC・バックエンドの表・Linux の IR の不変・試験)。
+  小 1 件を直した: 利用者のコードも `extern "cirka"` を書け、記号名を書けないだけなので、`extern "cirka" { fn labs(CLong) -> CLong; }` が
+  Windows で通り、C の `labs` を 64 ビットで呼んでいた。ランタイムの規約の extern も記録する (ランタイムの関数は `CLong` を取らない)。
+  `declarations_that_use_c_long_are_recorded` は `cirka_long_test` を記録の側へ移した (9 件)。
+  細 (直さない): 型の深さ 32 を超えた先と、評価の燃料が尽きた型は記録しない。深さの打ち切りを記録にすると、型引数のある再帰的な型
+  (`data Node(a : Type) { MkNode (Ptr (Node a)); }`) を使う正しいプログラムまで Windows で断るため (08-ffi.md §7.5 に書いた)。

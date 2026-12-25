@@ -4,8 +4,9 @@
 //! `CLong` and `CULong` cross as 64-bit integers (`foreign_cty`) and take
 //! 8 bytes in memory (their `Storable` instances): C `long` on LP64
 //! (Linux, macOS), but not on LLP64 (Windows), where it has 32 bits. The
-//! externs of the C convention (calls, `"dynamic"` calls, `"wrapper"`
-//! callbacks and addresses), the exports, and the structs and unions whose
+//! externs (of the C convention: calls, `"dynamic"` calls, `"wrapper"`
+//! callbacks and addresses; and of the runtime's, whose functions take
+//! `Int` and never `CLong`), the exports, and the structs and unions whose
 //! C types hold one anywhere (a parameter or the result, behind `Ptr` or
 //! `OwnedPtr`, in a field of a struct or union, in a function pointer
 //! type) are recorded in `Program::c_long_uses`, and the code generator
@@ -45,15 +46,14 @@ impl Lower<'_> {
             if self.p.unused.contains(g) {
                 continue;
             }
-            let Global::Extern { ty, abi, .. } = self.p.get(*g) else {
+            // Both conventions. The runtime's functions (`extern "cirka"`)
+            // take `Int`, never `CLong`, so a declaration of the runtime's
+            // convention that uses it names something else, such as a C
+            // function, which would get 64 bits where it has 32 (the
+            // libraries have none: this refuses nothing they declare).
+            let Global::Extern { ty, .. } = self.p.get(*g) else {
                 continue;
             };
-            // The runtime's convention (`extern "cirka"`, which has no
-            // `"dynamic"` or `"wrapper"` functions) passes a `CLong` as the
-            // `int64_t` of its `Int` on every target.
-            if *abi != Abi::C {
-                continue;
-            }
             self.fuel.set(FUEL);
             let tv = self.ev().eval(&Vec::new(), ty);
             if let Some(t) = self.c_long_in(&tv, &mut Seen::new(), 0) {
@@ -220,9 +220,10 @@ mod tests {
     /// The declarations that use `CLong` or `CULong` are recorded (BUG-0200):
     /// as a parameter, as a result, behind a `Ptr`, in a field of a struct
     /// reached through pointers (both structs too), in a callback's
-    /// function and in an export. `CInt`, `CSize`, `CSSize` (also 64 bits,
-    /// but on Windows too) and `Int` are not, nor an extern of the
-    /// runtime's convention, nor one that the program does not use.
+    /// function, in an export and in an extern of the runtime's convention
+    /// (which would call a C function with 64 bits). `CInt`, `CSize`,
+    /// `CSSize` (also 64 bits, but on Windows too) and `Int` are not, nor an
+    /// extern that the program does not use.
     #[test]
     fn declarations_that_use_c_long_are_recorded() {
         let p = lowered(
@@ -274,6 +275,7 @@ fn main() -> IO () { pure () }
             ("extern `lptr`", "CLong"),
             ("extern `outer`", "CLong"),
             ("extern `mk_cb`", "CLong"),
+            ("extern `cirka_long_test`", "CLong"),
             ("export `e`", "CULong"),
             ("C struct `Inner`", "CLong"),
             ("C struct `Outer`", "CLong"),
@@ -283,13 +285,12 @@ fn main() -> IO () { pure () }
         for what in [
             "extern `plain`",
             "extern `unused_long`",
-            "extern `cirka_long_test`",
             "export `fine`",
             "C struct `Plain`",
         ] {
             assert!(uses.iter().all(|(w, _)| *w != what), "{what} in {uses:?}");
         }
-        assert_eq!(uses.len(), 8, "{uses:?}");
+        assert_eq!(uses.len(), 9, "{uses:?}");
         assert!(p.c_long_uses.iter().all(|u| u.c == c::CModelInt::Long));
     }
 
