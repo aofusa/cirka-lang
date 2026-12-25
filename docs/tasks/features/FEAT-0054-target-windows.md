@@ -1,6 +1,6 @@
 # FEAT-0054: Windows ターゲットへの移植
 
-- 状態: in-progress
+- 状態: done
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
@@ -30,7 +30,7 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 ## 受け入れ条件
 
 - [x] 遠隔の Windows で run テストの主要部が通る (`windows-smoke.txt` の 30 のプログラム × release・debug の 2 つのランタイム = 60 件と、ランタイムの単体テスト。含めていない分類は `windows-smoke.txt` に入れていないもの (ソケット・イベントループ・プロセス・シグナルなど、FEAT-1043))
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (CI run 51749104791 の全体、2b-2b の後は run 51755509318 の lint・misc・`windows-tests`)
 
 ## メモ
 
@@ -162,3 +162,6 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - `build-cross.sh`: `CIRKA_LLVM_VERSION` があれば (空でなければ) その版を使い、無ければ Dockerfile の `ARG LLVM_VERSION`。使う版を表示する。
 - `tests/targets.rs` の `windows_executables_link_on_linux` は SDK を持つ開発者のためのテストとして残す。CI は同じ事実 (x86-64・PE32+・コンソール・C ランタイムの DLL なし) を
   cross ジョブの 30 の実際の実行ファイルで `check-cross-artifacts.py --tests` により確かめる。このためにクロスの段へ cargo のビルドは足さない。
+- CI run 51755509318 (50be47c9): 緑 (lint・misc、`ci-cross: windows-tests`。`--self-test` と強めた検査が通り、`cross-windows` に `tests-win/` は入らない)。
+  その成果物と新しい `win-run-tests.ps1` でホストを再実行し、61 件がすべて通った (失敗・飛ばしなし)。ランタイムの単体テストは
+  `CIRKA_LEAK_CHECK`・`CIRKA_STATS` なしで 62 件が通り 1 件は無視。これで受け入れ条件がそろったので、完了とする (2026-12-25)。
