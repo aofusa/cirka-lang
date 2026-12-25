@@ -13,6 +13,12 @@
 //! compilation. The file-system calls go through [`FileSystem`], so that
 //! the tests can simulate a case-insensitive file system on Linux
 //! ([`FoldCaseFs`]).
+//!
+//! Two limits. A directory that can be entered but not listed (execute
+//! permission without read permission) cannot be checked: its entries are
+//! found by name, as before, and the case is not verified there. Names
+//! are compared byte for byte, so a non-ASCII module name must be written
+//! in the Unicode normalization form of its file name (BUG-0189).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -22,9 +28,10 @@ use std::path::{Component, Path, PathBuf};
 pub trait FileSystem {
     /// Whether `path` names a regular file (following symbolic links).
     fn is_file(&self, path: &Path) -> bool;
-    /// The names of the entries of directory `dir`, or `None` when it
-    /// cannot be read.
-    fn list_dir(&self, dir: &Path) -> Option<Vec<OsString>>;
+    /// The names of the entries of directory `dir`; an error when it
+    /// cannot be listed (`PermissionDenied` when it can be entered but not
+    /// read).
+    fn list_dir(&self, dir: &Path) -> std::io::Result<Vec<OsString>>;
 }
 
 /// The real file system.
@@ -36,9 +43,9 @@ impl FileSystem for RealFs {
         path.is_file()
     }
 
-    fn list_dir(&self, dir: &Path) -> Option<Vec<OsString>> {
-        let rd = std::fs::read_dir(dir).ok()?;
-        Some(rd.filter_map(Result::ok).map(|e| e.file_name()).collect())
+    fn list_dir(&self, dir: &Path) -> std::io::Result<Vec<OsString>> {
+        let rd = std::fs::read_dir(dir)?;
+        Ok(rd.filter_map(Result::ok).map(|e| e.file_name()).collect())
     }
 }
 
@@ -85,9 +92,23 @@ impl FileSystem for FoldCaseFs {
         Self::fold(path).is_some_and(|p| p.is_file())
     }
 
-    fn list_dir(&self, dir: &Path) -> Option<Vec<OsString>> {
-        RealFs.list_dir(&Self::fold(dir)?)
+    fn list_dir(&self, dir: &Path) -> std::io::Result<Vec<OsString>> {
+        match Self::fold(dir) {
+            Some(d) => RealFs.list_dir(&d),
+            None => Err(std::io::ErrorKind::NotFound.into()),
+        }
     }
+}
+
+/// What listing a directory gave.
+#[derive(Debug)]
+enum Listing {
+    /// The names of its entries.
+    Names(HashSet<OsString>),
+    /// It cannot be listed but may be entered: names are not checked.
+    Unlisted,
+    /// It cannot be read at all (absent, not a directory, ...).
+    Missing,
 }
 
 /// Exact-case lookups under search roots, with the directory listings
@@ -95,7 +116,7 @@ impl FileSystem for FoldCaseFs {
 #[derive(Debug, Default)]
 pub struct ExactCase<F = RealFs> {
     fs: F,
-    listings: HashMap<PathBuf, Option<HashSet<OsString>>>,
+    listings: HashMap<PathBuf, Listing>,
 }
 
 impl ExactCase<RealFs> {
@@ -137,7 +158,9 @@ impl<F: FileSystem> ExactCase<F> {
     }
 
     /// Whether directory `dir` (the current one when empty) has an entry
-    /// named exactly `name`.
+    /// named exactly `name`. A directory that cannot be listed because of
+    /// its permissions is not checked: the entry may exist, and the open
+    /// of the whole path decides.
     fn listed(&mut self, dir: &Path, name: &str) -> bool {
         let fs = &self.fs;
         let listed = if dir.as_os_str().is_empty() {
@@ -145,11 +168,19 @@ impl<F: FileSystem> ExactCase<F> {
         } else {
             dir
         };
-        self.listings
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| fs.list_dir(listed).map(|names| names.into_iter().collect()))
-            .as_ref()
-            .is_some_and(|names| names.contains(OsStr::new(name)))
+        let listing =
+            self.listings
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| match fs.list_dir(listed) {
+                    Ok(names) => Listing::Names(names.into_iter().collect()),
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Listing::Unlisted,
+                    Err(_) => Listing::Missing,
+                });
+        match listing {
+            Listing::Names(names) => names.contains(OsStr::new(name)),
+            Listing::Unlisted => true,
+            Listing::Missing => false,
+        }
     }
 }
 
@@ -216,7 +247,7 @@ mod tests {
             RealFs.is_file(path)
         }
 
-        fn list_dir(&self, dir: &Path) -> Option<Vec<OsString>> {
+        fn list_dir(&self, dir: &Path) -> std::io::Result<Vec<OsString>> {
             self.0.set(self.0.get() + 1);
             RealFs.list_dir(dir)
         }
@@ -231,6 +262,55 @@ mod tests {
         assert!(ec.find(&d, &["B.hs"]).is_some());
         assert!(ec.find(&d, &["C.hs"]).is_none());
         assert_eq!(n.get(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A directory that can be entered but not listed: `refuse` is the
+    /// error of listing it, the other directories are the real ones.
+    struct Unlistable {
+        dir: PathBuf,
+        refuse: std::io::ErrorKind,
+    }
+
+    impl FileSystem for Unlistable {
+        fn is_file(&self, path: &Path) -> bool {
+            RealFs.is_file(path)
+        }
+
+        fn list_dir(&self, dir: &Path) -> std::io::Result<Vec<OsString>> {
+            if dir == self.dir.as_path() {
+                Err(self.refuse.into())
+            } else {
+                RealFs.list_dir(dir)
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_listed_is_opened_by_name() {
+        // `chmod 0o111` on `Data`: the names inside cannot be checked, so
+        // the path is opened as before (the case is not verified there).
+        let d = tree(&["Data/List.hs", "Other/X.hs"]);
+        let fs = Unlistable {
+            dir: d.join("Data"),
+            refuse: std::io::ErrorKind::PermissionDenied,
+        };
+        let mut ec = ExactCase::with_fs(fs);
+        assert_eq!(
+            ec.find(&d, &["Data", "List.hs"]),
+            Some(d.join("Data/List.hs"))
+        );
+        assert_eq!(ec.find(&d, &["Data", "Missing.hs"]), None, "no such file");
+        // The other directories are still checked.
+        assert_eq!(ec.find(&d, &["Other", "x.hs"]), None);
+        assert_eq!(ec.find(&d, &["Other", "X.hs"]), Some(d.join("Other/X.hs")));
+        // Any other error means that the directory cannot be used.
+        let fs = Unlistable {
+            dir: d.join("Data"),
+            refuse: std::io::ErrorKind::NotFound,
+        };
+        let mut ec = ExactCase::with_fs(fs);
+        assert_eq!(ec.find(&d, &["Data", "List.hs"]), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

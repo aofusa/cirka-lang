@@ -558,6 +558,10 @@ impl achc_rename::Loader for ReplLoader<'_> {
         }
         achc_rename::Loader::load(&mut self.fs, sm, name)
     }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        achc_rename::Loader::key(&self.fs, sm, file)
+    }
 }
 
 impl Language for Haskell {
@@ -877,5 +881,35 @@ mod tests {
             Ok("Shapes".to_string())
         );
         assert!(Haskell.base_module(p, "main = print 1\n").is_err());
+    }
+
+    #[test]
+    fn the_loader_tells_a_file_reached_twice() {
+        // BUG-0179: with the search roots `Sub` and its parent, `A.hs` is
+        // both `A` and `Sub.A`; the session's loader forwards the identity
+        // of the files, so that the renamer rejects it.
+        let dir = std::env::temp_dir().join(format!("achc-repl-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        std::fs::write(dir.join("Sub/A.hs"), "module A where\na = 1\n").unwrap();
+        let text = "module Main where\nimport A\nimport Sub.A\nmain = a\n";
+        let mut sm = SourceMap::new();
+        let id = sm.add("<repl>", text);
+        let mut loader = ReplLoader {
+            base: None,
+            fs: achc_rename::FsLoader::new(vec![dir.join("Sub"), dir.clone()]),
+        };
+        let opts = achc_rename::Options {
+            implicit_prelude: false,
+        };
+        let e = achc_rename::rename_program(&mut sm, id, text, false, &mut loader, &opts)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            e.iter()
+                .any(|d| d.message.contains("is already loaded as module `A`")),
+            "{e:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

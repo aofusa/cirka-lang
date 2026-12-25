@@ -264,6 +264,10 @@ impl Loader for ReplLoader<'_> {
         }
         Some(s)
     }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        self.fs.key(sm, file)
+    }
 }
 
 impl Language for Cirka {
@@ -527,5 +531,38 @@ mod tests {
             Ok("Old".into())
         );
         assert!(Cirka.base_module(p, "module ReplSession;\n").is_err());
+    }
+
+    #[test]
+    fn the_loader_tells_a_file_reached_twice() {
+        // BUG-0179: with the source roots `Sub` and its parent, `A.cirka`
+        // is both `A` and `Sub.A`; the session's loader forwards the
+        // identity of the files, so that the resolver rejects it.
+        let dir = std::env::temp_dir().join(format!("cirka-repl-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        std::fs::write(dir.join("Sub/A.cirka"), "module A;\nfn a() -> Int { 1 }\n").unwrap();
+        let text = "module ReplSession;\nimport A;\nimport Sub.A;\n";
+        let mut sm = SourceMap::new();
+        let id = sm.add("<repl>", text);
+        let mut loader = ReplLoader {
+            base: None,
+            fs: FsLoader::new(vec![dir.join("Sub"), dir.clone()], 1),
+            own_syntax: Syntax::V2,
+        };
+        let opts = cirkalang_resolve::Options {
+            prelude: false,
+            syntax: Syntax::V2,
+            ..Default::default()
+        };
+        let e = cirkalang_resolve::resolve_program(&mut sm, id, text, &mut loader, &opts)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            e.iter()
+                .any(|d| d.message.contains("is already loaded as module `A`")),
+            "{e:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
