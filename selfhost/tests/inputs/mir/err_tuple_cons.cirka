@@ -1,0 +1,8 @@
+-- A `match` on a tuple with a list: `::` goes between its fields.
+fn firstOr(xs : List Int, d : Bool) -> Int {
+  match (xs, d) {
+    (Nil, _) => 0;
+  }
+}
+
+fn main() -> IO () { printInt (firstOr Nil True) }

@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/mir/err_tuple_cons.cirka:3:3: error: this `match` does not cover every value
+  note: no pattern matches `(_ :: _, _)`

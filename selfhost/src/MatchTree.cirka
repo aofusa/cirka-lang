@@ -18,7 +18,7 @@ module MatchTree;
 import Ast (Loc);
 import Mir;
 import MirBuild;
-import Text (memberStr);
+import Text (byteAt, memberStr);
 
 -- ---- patterns ----
 
@@ -207,24 +207,57 @@ private fn insertAt(j : Int, x : Ex, ys : List Ex) -> List Ex {
   }
 }
 
-private fn showEx(e : Ex) -> String {
+-- `e` as Stage 0 shows a missing pattern (crates/cirkalang-elab, `example`).
+private fn showEx(e : Ex) -> String { showShape False False e }
+
+-- A constructor with fields is in parentheses unless `bare`. The
+-- components of a tuple are bare, and inside a tuple (`infix`) an operator
+-- constructor goes between its two fields: `(Just _, _)`, `(_ :: _, Nil)`.
+private fn showShape(bare : Bool, infix : Bool, e : Ex) -> String {
   match e {
     XWild => "_";
     XLit s => s;
     XCon tname name fs => match fs {
       Nil => name;
       f :: more => if (tname == "Tuple2" || tname == "Tuple3") {
-        "(" ++ showEx f ++ commaEx more ++ ")"
+        "(" ++ showShape True True f ++ commaEx more ++ ")"
+      } else if (bare) {
+        conText infix name fs
       } else {
-        "(" ++ name ++ spacedEx fs ++ ")"
+        "(" ++ conText infix name fs ++ ")"
       };
     };
   }
 }
 
-private fn commaEx(fs : List Ex) -> String { foldl (\acc, f => acc ++ ", " ++ showEx f) "" fs }
+-- A constructor applied to its fields (not empty), without parentheses.
+private fn conText(infix : Bool, name : String, fs : List Ex) -> String {
+  match fs {
+    [a, b] => if (infix && isOperator name) {
+      showShape False infix a ++ " " ++ name ++ " " ++ showShape False infix b
+    } else {
+      name ++ spacedEx infix fs
+    };
+    _ => name ++ spacedEx infix fs;
+  }
+}
 
-private fn spacedEx(fs : List Ex) -> String { foldl (\acc, f => acc ++ " " ++ showEx f) "" fs }
+-- Whether a constructor's name is an operator (`::`): it does not start
+-- with a letter, a digit or `_`.
+private fn isOperator(name : String) -> Bool {
+  if (strLength name == 0) {
+    False
+  } else {
+    let b = byteAt name 0;
+    not ((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95)
+  }
+}
+
+private fn commaEx(fs : List Ex) -> String { foldl (\acc, f => acc ++ ", " ++ showShape True True f) "" fs }
+
+private fn spacedEx(infix : Bool, fs : List Ex) -> String {
+  foldl (\acc, f => acc ++ " " ++ showShape False infix f) "" fs
+}
 
 private fn wildEx(n : Int) -> List Ex { if (n <= 0) { Nil } else { XWild :: wildEx (n - 1) } }
 
