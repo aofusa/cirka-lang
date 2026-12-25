@@ -41,6 +41,7 @@ pub(crate) fn lower_program_counted(p: &Program) -> (Result<Module, Vec<Diagnost
     l.m.libs = p.libs.clone();
     l.m.uncaught_hook = p.uncaught_hook.clone();
     l.m.exports = p.exports.clone();
+    l.m.c_long_uses = p.c_long_uses.clone();
     let work = l.work.get();
     let r = if l.errors.is_empty() {
         Ok(l.m)

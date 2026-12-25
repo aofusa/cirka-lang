@@ -3631,6 +3631,22 @@ fn strict_arrays_store_values_and_read_without_forcing() {
     assert!(strict.contains("call sq(4)"), "{strict}");
 }
 
+/// Core → MIR keeps the frontend's record of the declarations that use C
+/// `long` (`Program::c_long_uses`, BUG-0200), which the text forms leave
+/// out: the backend refuses them for a target whose C `long` is 32 bits.
+#[test]
+fn lowering_keeps_the_c_long_uses() {
+    let mut core = cirka_core::parse_program(FileId(0), "(def main Int# 7)").unwrap();
+    assert!(core.c_long_uses.is_empty());
+    core.c_long_uses.push(cirka_core::CLongUse {
+        what: "extern `labs`".into(),
+        ty: "CLong".into(),
+        c: cirka_core::CModelInt::Long,
+    });
+    let m = lower::lower_program(&core).unwrap();
+    assert_eq!(m.c_long_uses, core.c_long_uses);
+}
+
 /// Which globals are static constructor objects (FEAT-1006): an init that
 /// only builds one constructor with fields from constants, globals and
 /// constructors without fields, and returns it.

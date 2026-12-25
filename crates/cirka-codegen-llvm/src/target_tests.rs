@@ -477,6 +477,77 @@ entry:
     }
 }
 
+/// C `long` is 32 bits on Microsoft x64 (LLP64), and the frontends lower
+/// `CLong` as 64 bits (BUG-0200): a module that records uses of it (or
+/// of aCHC's `CWchar`) is rejected for x86_64-pc-windows-msvc, one
+/// message per declaration with the sizes, and accepted with its text
+/// unchanged for the LP64 targets. A module without uses is accepted
+/// everywhere.
+#[test]
+fn c_long_uses_are_rejected_where_long_is_32_bits() {
+    use cirka_mir::{CLongUse, CModelInt};
+    let mut m = module(NARROW);
+    for t in &TARGETS {
+        assert!(
+            check_target(&m, Options::default(), t).is_empty(),
+            "{}",
+            t.triple
+        );
+    }
+    m.c_long_uses.push(CLongUse {
+        what: "extern `labs`".into(),
+        ty: "CLong".into(),
+        c: CModelInt::Long,
+    });
+    m.c_long_uses.push(CLongUse {
+        what: "foreign import `wide`".into(),
+        ty: "CWchar".into(),
+        c: CModelInt::WChar,
+    });
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ] {
+        let t = target(triple);
+        assert!(
+            check_target(&m, Options::default(), t).is_empty(),
+            "{triple}"
+        );
+        assert_eq!(
+            emit_for(&m, Options::default(), t),
+            emit_for(&module(NARROW), Options::default(), t),
+            "{triple}"
+        );
+    }
+    let win: Vec<String> = check_target(&m, Options::default(), target("x86_64-pc-windows-msvc"))
+        .iter()
+        .map(|u| u.to_string())
+        .collect();
+    assert_eq!(win.len(), 2, "{win:?}");
+    assert!(
+        win[0].starts_with(
+            "target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long` \
+             or `unsigned long` (32 bits on this target) is not supported yet"
+        ),
+        "{win:?}"
+    );
+    assert!(win[0].ends_with("not an error in the program)"), "{win:?}");
+    assert!(
+        win[1].starts_with(
+            "target `x86_64-pc-windows-msvc`: foreign import `wide`: `CWchar` (32 bits) for C \
+             `wchar_t` (16 bits and unsigned on this target) is not supported yet"
+        ),
+        "{win:?}"
+    );
+    assert_eq!(
+        emit_for(&m, Options::default(), target("x86_64-pc-windows-msvc"))
+            .unwrap_err()
+            .len(),
+        2
+    );
+}
+
 /// The x86_64-unknown-linux-gnu text of sample modules (closures, the
 /// unwinding mode, C calls with aggregates and a callback) is pinned in
 /// `tests/golden/*.ll`, byte for byte (`CIRKA_BLESS=1` writes them).
