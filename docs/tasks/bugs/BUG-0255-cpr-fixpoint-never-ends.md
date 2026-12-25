@@ -43,16 +43,18 @@ cirka build --runtime=debug -o /tmp/cirkas selfhost
 
 - [x] 修正 (`crates/cirka-core/src/cpr.rs`、ADR-327、06-ir.md §1.7 の「返却の形の反復」)
   - 最初の反復は `Limits::free` = `2n + 8` 回まで (`n` は候補の関数の数)。そこで落ち着くプログラムは、これまでと同じ計画になる。
-  - 落ち着かなければ、未知から **単調な反復** をやり直す。新しい形を前の形と meet し、worker に値するかは最後に判定する。形は変わるたびに下がり、高さが有限なので止まる (上の例は 3 回で `{Nothing, Just}` に落ち着き、3 つとも worker を作る)。
+  - 落ち着かなければ、未知から **単調な反復** をやり直す。新しい形を前の形と meet し、worker に値するかは最後に判定する。形は下がるだけで、meet が半束なので、末尾呼び出しの最も長い経路の長さ程度 (多くても `n + 2` 回) で止まる (上の例は 3 回で `{Nothing, Just}` に落ち着き、3 つとも worker を作る)。
   - 単調な反復も `Limits::cap` = `8n + 64` 回まで。上限で変わり続けている関数は形を `None` にして worker を作らない。その関数を返却の位置で呼ぶ関数は `keep_wanted` の閉じる規則で worker を作らない。`product_results` はデバッグビルドで上限に達しないことを `debug_assert!` で確かめる。
   - `keep_wanted` の作業リスト (関数は `wanted` に入るときだけ積む) と閉じる規則の削除 (`plans.len() + 1` 回まで) も有限で止まることを確かめ、削除の繰り返しは回数を明示した。
   - 反復の回数を返す `product_results_limited` (`Limits` を渡せる、`Rounds` を返す) を足した。
+  - 最適化の統計 `opt::Stats` に反復の回数 `cpr_rounds` を足した。`cirka` の出力 (`--time-passes` は段の時間だけ) には回数を出す手段がないので、全体の最適化での確認は `cirka-core` のテストで行う。
 - [x] 回帰テストを追加
   - `cirka-core` の単体テスト (`src/tests.rs`): `cpr_shape_cycle_settles_in_the_monotone_iteration` (上の 3 つの循環。最初の反復が上限まで落ち着かず、単調な反復が 4 回以内に落ち着いて 3 つの worker を作る)、`cpr_shape_cap_gives_no_worker_to_the_changing_functions` (上限 2 回で `f`・`g` が変わり続け、`h` も worker を失い、落ち着いた `k` は残る)、`cpr_shape_may_rise_in_the_first_iteration` (後で定義した関数を呼ぶ関数が最初の反復で上がり、2 つとも worker を作る。最初から meet する案では 1 つになる)。
-  - 実行テスト `tests/cirkalang/run/v010/cpr_shape_cycle.cirka` (同じ形の `seekA`・`seekB`・`seekC`、既定の `-O2`、期待出力は手で書いた)。
+  - `opt_cpr_shape_cycle_of_large_functions`: 同じ循環を、インライン化の上限より大きい関数で最適化全体に通し、単調な反復が走ったこと (`cpr_rounds.monotone > 0`) と 3 つの worker を確かめる。
+  - 実行テスト `tests/cirkalang/run/v010/cpr_shape_cycle.cirka` (同じ形の `seekA`・`seekB`・`seekC`、各 8 分岐、既定の `-O2`、期待出力は手で書いた)。ビルドが終わって正しく動くことの確認だけで、循環がその順で解析に届いたことは示さない (ファイルの注釈に書いた)。
 - [ ] CI でセルフホストの `-O2` のビルドが終わることを確かめる (FEAT-0314 の単位で)
 
 ## メモ
 
-- 計画が変わるのは、最初の反復が `2n + 8` 回で落ち着かないプログラムだけ。これまで落ち着いたプログラムは、一般に `n` 回程度で落ち着くので、IR のゲートは変わらない見込み (CI で確かめる)。これまで止まらなかったプログラムだけが新しい計画になる。
+- 計画が変わりうるのは、最初の反復が `2n + 8` 回で落ち着かないプログラム。止まらなかったプログラムのほか、`2n + 9` 回目以降に落ち着いていたプログラムも変わりうる (どちらの計画も健全)。これまで落ち着いたプログラムは一般に `n` 回程度で落ち着くので、IR のゲートは変わらない見込みだが、示せてはいない。CI の IR のゲートで確かめる。
 - 最初から単調な反復だけにすると、相互再帰の関数で worker が増える (例: `f` が先に定義された 2 つの循環は、今は両方葉で落ち着く)。IR が変わるので見送った (ADR-327 の代案)。
