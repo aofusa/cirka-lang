@@ -267,8 +267,8 @@ mod linux {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{BATCH, kevent_bits};
+    use crate::sys::kevent_t;
     use crate::{io, sys};
-    use sys::kevent_t;
 
     /// An event as the wait returns it, translated into epoll's bits.
     #[derive(Clone, Copy)]

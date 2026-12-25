@@ -277,7 +277,15 @@ mod tests {
         assert_eq!(lo, 0, "a new thread starts with a zeroed block");
         // SAFETY: the current thread's block.
         assert_eq!(unsafe { (*tls()).stack_lo }, 7);
-        assert_eq!(a % 64, 0, "the block is aligned");
+        // Linux's `.tbss` honours the 64 of the block; dyld may give a
+        // thread-local variable only malloc's 16 (05-runtime.md §9.2), which
+        // is what the runtime needs (`align_of::<Tls>()`).
+        let align = if cfg!(target_os = "linux") {
+            64
+        } else {
+            core::mem::align_of::<Tls>()
+        };
+        assert_eq!(a % align, 0, "the block is aligned");
     }
 
     /// `errno` through the address kept in the block is the C library's
