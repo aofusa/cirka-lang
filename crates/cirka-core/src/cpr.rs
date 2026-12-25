@@ -44,8 +44,12 @@
 //! changed, so a long chain of tail calls takes many rounds but few walks
 //! of each function. A function whose budget is spent while it still has
 //! to be walked again gets no worker, which is always sound; the functions
-//! returning its calls lose theirs in `keep_wanted`. The work is then
-//! proportional to the size of the program.
+//! returning its calls lose theirs in `keep_wanted`. The work is bounded
+//! for any program: at most `16 + 8c` walks of each function with `c`
+//! candidates called in return position, and one scan of the bindings per
+//! round, with no more rounds than walks. It is not linear in the worst
+//! case: a function that returns the calls of `n` functions settling one
+//! after another is walked about `n` times over a body of size `n`.
 //!
 //! A function whose every return builds a constructor of one *sum* type
 //! (FEAT-1008) returns the index of the constructor and the leaves of
@@ -119,8 +123,8 @@ impl Default for Limits {
     /// A callee changes a few times (from unknown to a shape, a rise from
     /// a leaf, a fall), so a function with `c` callees needs about
     /// `1 + 3c` walks; `8 + 4c` leaves a margin (12 for one callee). The
-    /// work is at most `16 + 8c` walks of each function, proportional to
-    /// the size of the program.
+    /// work is at most `16 + 8c` walks of each function: bounded for any
+    /// program, though not linear in the worst case (the module comment).
     fn default() -> Limits {
         Limits {
             free: 8,
