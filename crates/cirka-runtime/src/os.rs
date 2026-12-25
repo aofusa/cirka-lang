@@ -1109,23 +1109,33 @@ mod tests {
     /// succeeds and the child lacks it, as on Linux (macOS's
     /// `posix_spawn_file_actions_addinherit_np` on a closed descriptor
     /// would fail the spawn with EBADF; review item D of FEAT-0053).
+    /// Descriptor 0 is closed in a forked child only, so that the tests
+    /// running beside this one keep it; `alarm` ends a child that hangs.
     #[test]
     fn a_closed_standard_stream_is_not_inherited() {
         unsafe extern "C" {
-            fn dup(fd: i32) -> i32;
-            fn dup2(fd: i32, to: i32) -> i32;
+            fn fork() -> i32;
+            fn _exit(code: i32) -> !;
+            fn alarm(secs: u32) -> u32;
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
         }
         let _g = crate::test_lock();
-        // SAFETY: descriptor 0 is put back before the lock is released.
+        // SAFETY: the child runs only this code and ends with _exit.
         unsafe {
-            let saved = dup(0);
-            assert!(saved > 0);
-            sys::close(0);
-            let pid = with_str(b"true", |a| cirka_os_spawn(a, 0));
-            assert_eq!(dup2(saved, 0), 0);
-            sys::close(saved);
-            assert!(pid > 0, "spawn: {pid}");
-            assert_eq!(cirka_os_wait(pid, 0), 0);
+            let pid = fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                alarm(20);
+                sys::close(0);
+                let child = with_str(b"true", |a| cirka_os_spawn(a, 0));
+                if child <= 0 {
+                    _exit(10);
+                }
+                _exit(if cirka_os_wait(child, 0) == 0 { 0 } else { 11 });
+            }
+            let mut status = 0;
+            assert_eq!(waitpid(pid, &mut status, 0), pid);
+            assert_eq!(status, 0, "child status {status:#x} (10 spawn, 11 wait)");
         }
     }
 
@@ -1339,10 +1349,22 @@ mod tests {
                 if cirka_os_signal_mask(0, usr1) != 0 {
                     _exit(10);
                 }
-                let waiter = std::thread::spawn(move || cirka_os_signal_wait(usr1, 10_000));
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                if cirka_os_kill(i64::from(std::process::id()), USR1) != 0 {
-                    _exit(11);
+                // The waiter says when it starts to wait; the signal is
+                // sent again until the wait ends, so that no sleep has to
+                // outlast the making of the waiter's kqueue.
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let waiter = std::thread::spawn(move || {
+                    let _ = started_tx.send(());
+                    cirka_os_signal_wait(usr1, 10_000)
+                });
+                if started_rx.recv().is_err() {
+                    _exit(13);
+                }
+                while !waiter.is_finished() {
+                    if cirka_os_kill(i64::from(std::process::id()), USR1) != 0 {
+                        _exit(11);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 let got = waiter.join().unwrap_or(-1);
                 _exit(if got == USR1 { 0 } else { 12 });
@@ -1351,7 +1373,7 @@ mod tests {
             assert_eq!(waitpid(pid, &mut status, 0), pid);
             assert_eq!(
                 status, 0,
-                "child status {status:#x} (10 mask, 11 kill, 12 wait)"
+                "child status {status:#x} (10 mask, 11 kill, 12 wait, 13 start)"
             );
         }
     }
