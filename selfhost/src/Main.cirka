@@ -17,7 +17,7 @@ import Resolve (MkProblem, Resolved, resolveProgram, showProgram);
 import Text (memberStr);
 import Mir (printModule);
 import ToMir (toMir);
-import Typecheck (checkProgram, showChecked);
+import Typecheck (checkProgram, requireMain, showChecked);
 
 fn main(fs : Cap FileSystem) -> IO () do {
   argv <- args;
@@ -373,9 +373,12 @@ private fn emitProgram(erased fs : Cap FileSystem, lib : String, out : Maybe Str
     Err (MkProblem path errs) => reportAll path errs;
     Ok rs => match checkProgram rs {
       Err (MkProblem path errs) => reportAll path errs;
-      Ok c => match toMir c {
+      Ok c => match requireMain c {
         Err (MkProblem path errs) => reportAll path errs;
-        Ok m => output fs out (printModule m);
+        Ok _ => match toMir c {
+          Err (MkProblem path errs) => reportAll path errs;
+          Ok m => output fs out (printModule m);
+        };
       };
     };
   }

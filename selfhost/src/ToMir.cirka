@@ -1486,15 +1486,16 @@ private fn patVarsOf(p : Pat) -> List String {
 -- The functions that lowering adds: one for each constructor with fields,
 -- primitive and runtime function (for their values), and for each
 -- comparison at each type; the support functions; and `main`, which runs
--- the program's `main` with the world token and returns 0.
+-- the program's `main` with the world token and returns 0. Only the
+-- functions that `main` reaches are kept (the caller has checked that the
+-- program defines `main`, `requireMain`).
 private fn assemble(g : Globals, rs : List Resolved, fs : List Function) -> Mir.Module {
   match g {
     MkGlobals gs ts _ => {
       let wrappers = flatten (map (\kv => wrapperOf (fst kv) (snd kv)) (M.toList gs));
       let entry = entryMain gs rs;
       let all = append fs (append wrappers (append cmpFunctions (append supportFunctions entry)));
-      let roots = rootsOf rs entry;
-      let seen = reach (M.fromList (map (\f => (functionName f, f)) all)) roots Leaf;
+      let seen = reach (M.fromList (map (\f => (functionName f, f)) all)) ["main"] Leaf;
       let kept = filter (\f => M.member (functionName f) seen) all;
       Mir.MkModule (typesOf ts rs kept) (externsOf gs kept) kept
     };
@@ -1597,28 +1598,6 @@ private fn mainFunction(key : String, n : Int, io : Bool) -> List Function {
   let allocs = map (\u => ILet u (RAlloc "Prelude.Unit" "MkUnit" Nil)) all;
   let call = ILet "r%" (RCall key (map OVar all));
   [MkFunction "main" Nil TI64 [MkBlock "entry" Nil (append allocs [call]) (TRet (OInt 0))]]
-}
-
--- The functions to keep: those that `main` reaches, or without a `main`
--- those that the functions of the program's modules reach.
-private fn rootsOf(rs : List Resolved, entry : List Function) -> List String {
-  match entry {
-    _ :: _ => ["main"];
-    Nil => concatMap programFunctions rs;
-  }
-}
-
-private fn programFunctions(r : Resolved) -> List String {
-  match r {
-    MkResolved m _ lib md => if (lib) { Nil } else { concatMap (\d => fnKey m d) (declsOf md) };
-  }
-}
-
-private fn fnKey(m : String, d : Decl) -> List String {
-  match d {
-    DFn _ _ name _ _ _ _ => [m ++ "." ++ name];
-    _ => Nil;
-  }
 }
 
 -- The names that the functions `todo` reach (a work list).
