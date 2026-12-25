@@ -275,6 +275,26 @@ fn ffi_bench_allocations() -> CaseResult {
             ));
         }
     }
+    // The times of one larger run, for the memo of FEAT-1041. Not checked:
+    // the machines of CI differ, and bench/ffi/run.sh is the measurement.
+    for prog in ["driver", "cirka_to_c"] {
+        let mut cmd = Command::new(out.join(prog));
+        cmd.arg("1000000")
+            .env_remove("CIRKA_LEAK_CHECK")
+            .env_remove("CIRKA_STATS");
+        let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {prog}: {e}"))?;
+        if r.code != 0 {
+            return Err(format!(
+                "{prog} 1000000: exit {}\n{}{}",
+                r.code, r.stdout, r.stderr
+            ));
+        }
+        // One write per line, as run_suite does (scripts/test-counts.py).
+        for line in r.stdout.lines().filter(|l| l.contains("ns/call")) {
+            let line = format!("[ffi-examples] bench/ffi {prog} (N = 1000000): {line}\n");
+            eprint!("{line}");
+        }
+    }
     Ok(None)
 }
 
