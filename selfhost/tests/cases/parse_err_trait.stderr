@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/parse/err_trait.cirka:1:1: error: expected a declaration, found the keyword `trait`

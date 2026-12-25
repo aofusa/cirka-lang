@@ -10,7 +10,9 @@ import Std.Env (args);
 import Std.Fs (readFile);
 import Std.IO (IOError, ePutStr, message);
 import Diag (Diag, render);
-import Lexer (lex, showTokens);
+import Ast (showModule);
+import Lexer (Token, lex, showTokens);
+import Parser (parseModule, parseResult);
 import Text (memberStr);
 
 fn main(fs : Cap FileSystem) -> IO () do {
@@ -29,7 +31,8 @@ fn command(erased fs : Cap FileSystem, argv : List String) -> IO Int {
 
 private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String) -> IO Int {
   match cmd {
-    "lex" => lexCommand fs rest;
+    "lex" => fileCommand fs Tokens rest;
+    "parse" => fileCommand fs Tree rest;
     "help" => help;
     "--help" => help;
     _ => other cmd;
@@ -38,7 +41,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
 
 -- A command of the plan that is not built yet, or an unknown one.
 private fn other(cmd : String) -> IO Int {
-  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll", "parse", "resolve"]) {
+  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll", "resolve"]) {
     notBuilt cmd
   } else {
     usageError ("unknown command `" ++ cmd ++ "`")
@@ -71,27 +74,45 @@ private fn help() -> IO Int do {
   pure 0
 }
 
--- ---- lex ----
+-- ---- lex and parse ----
 
--- `lex [--check] FILE...`: the tokens of each file, or with `--check` only
--- its errors.
-private fn lexCommand(erased fs : Cap FileSystem, rest : List String) -> IO Int {
+-- What a command on files prints for each file: its tokens or its tree.
+data Mode {
+  Tokens;
+  Tree;
+}
+
+-- `lex|parse [--check] FILE...`: the dump of each file, or with
+-- `--check` only its errors.
+private fn fileCommand(erased fs : Cap FileSystem, mode : Mode, rest : List String) -> IO Int {
   match rest {
-    Nil => usageError "`lex` needs a file";
+    Nil => usageError ("`" ++ modeName mode ++ "` needs a file");
     first :: files => if (first == "--check") {
-      lexAll fs True files
+      fileAll fs mode True files
     } else {
-      lexAll fs False rest
+      fileAll fs mode False rest
     };
   }
 }
 
-private fn lexAll(erased fs : Cap FileSystem, check : Bool, files : List String) -> IO Int {
+private fn modeName(mode : Mode) -> String {
+  match mode {
+    Tokens => "lex";
+    Tree => "parse";
+  }
+}
+
+private fn fileAll(
+  erased fs : Cap FileSystem,
+  mode : Mode,
+  check : Bool,
+  files : List String
+) -> IO Int {
   match filter isOption files {
     Nil => if (length files == 0) {
-      usageError "`lex` needs a file"
+      usageError ("`" ++ modeName mode ++ "` needs a file")
     } else {
-      lexFiles fs check (length files > 1) files 0
+      eachFile fs (MkJob mode check (length files > 1)) files 0
     };
     opt :: _ => usageError ("unknown option `" ++ opt ++ "`");
   }
@@ -99,41 +120,64 @@ private fn lexAll(erased fs : Cap FileSystem, check : Bool, files : List String)
 
 private fn isOption(arg : String) -> Bool { S.startsWith (S.toStr arg) "-" }
 
--- Lexes each of `files` in turn; `code` is the largest exit code so far.
-private fn lexFiles(
+-- What to do with each file: the mode, whether only to check, and
+-- whether there are several files.
+data Job { MkJob Mode Bool Bool; }
+
+-- Does the job on each of `files` in turn; `code` is the largest exit code
+-- so far.
+private fn eachFile(
   erased fs : Cap FileSystem,
-  check : Bool,
-  many : Bool,
+  job : Job,
   files : List String,
   code : Int
 ) -> IO Int {
   match files {
     Nil => pure code;
     f :: more => do {
-      c <- lexFile fs check many f;
-      lexFiles fs check many more (if (c > code) { c } else { code })
+      c <- oneFile fs job f;
+      eachFile fs job more (if (c > code) { c } else { code })
     };
   }
 }
 
-private fn lexFile(
-  erased fs : Cap FileSystem,
-  check : Bool,
-  many : Bool,
-  path : String
-) -> IO Int do {
+private fn oneFile(erased fs : Cap FileSystem, job : Job, path : String) -> IO Int do {
   r <- readFile fs path;
   match r {
     Err e => cannotRead path e;
-    Ok src => lexSource check many path src;
+    Ok src => source job path src;
   }
 }
 
-private fn lexSource(check : Bool, many : Bool, path : String, src : String) -> IO Int {
-  match lex src {
-    (toks, errs) => do {
-      if (check) { pure () } else { putStr (header many path ++ showTokens toks) };
-      reportAll path errs
+private fn source(job : Job, path : String, src : String) -> IO Int {
+  match job {
+    MkJob mode check many => match lex src {
+      (toks, errs) => match mode {
+        Tokens => do {
+          if (check) { pure () } else { putStr (header many path ++ showTokens toks) };
+          reportAll path errs
+        };
+        Tree => if (isNil errs) { parseTokens check many path toks } else { reportAll path errs };
+      };
+    };
+  }
+}
+
+private fn isNil(errs : List Diag) -> Bool {
+  match errs {
+    Nil => True;
+    _ => False;
+  }
+}
+
+-- The tree of the tokens (which have no lexical errors), or its first
+-- error.
+private fn parseTokens(check : Bool, many : Bool, path : String, toks : List Token) -> IO Int {
+  match parseResult (parseModule toks) {
+    Err d => reportAll path [d];
+    Ok m => do {
+      if (check) { pure () } else { putStr (header many path ++ showModule m) };
+      pure 0
     };
   }
 }

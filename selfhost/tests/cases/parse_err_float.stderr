@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/parse/err_float.cirka:1:17: error: floating-point numbers are not supported by the selfhost compiler

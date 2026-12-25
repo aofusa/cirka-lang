@@ -12,7 +12,8 @@ CirkaLang の v2 構文 (v0.1.0) の部分集合で書いたコンパイラ `cir
 | 段 | 状態 |
 |----|------|
 | 字句解析 (`lex`) | できた |
-| 構文解析 (`parse`)・名前解決 (`resolve`) | FEAT-0314 の続き |
+| 構文解析 (`parse`) | できた (最初の誤りで止まる) |
+| 名前解決 (`resolve`) | FEAT-0314 の続き |
 | 型検査 (`check`) | FEAT-0315 |
 | Core・MIR・Perceus (`emit-mir`) | FEAT-0316 |
 | LLVM IR・リンク (`emit-ll`・`build`・`run`) | FEAT-0317 |
@@ -26,6 +27,7 @@ CirkaLang の v2 構文 (v0.1.0) の部分集合で書いたコンパイラ `cir
 cirka build selfhost -o cirkas        # Stage 0 でビルドする
 ./cirkas lex src/Main.cirka           # トークンを 1 行に 1 つ出す
 ./cirkas lex --check selfhost/src/*.cirka   # 誤りだけを調べる
+./cirkas parse src/Main.cirka         # 構文木を S 式で出す
 ./cirkas help
 ```
 
@@ -37,6 +39,8 @@ cirka build selfhost -o cirkas        # Stage 0 でビルドする
 |------|------|
 | `src/Main.cirka` | コマンドの解釈と振り分け |
 | `src/Lexer.cirka` | 字句解析とトークンの出力 |
+| `src/Ast.cirka` | 構文木とその出力 |
+| `src/Parser.cirka` | 構文解析 |
 | `src/Diag.cirka` | 診断の形 |
 | `src/Text.cirka` | 文字列の部品 |
 | `tests/cases/` | テスト (`docs/design/18-apps.md` §1.2 の形式) |

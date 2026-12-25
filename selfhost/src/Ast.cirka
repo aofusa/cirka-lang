@@ -1,0 +1,294 @@
+-- The syntax tree of the selfhost compiler (17-selfhost.md §1.2) and its
+-- dump (`cirkas parse`).
+--
+-- Operator sequences are kept as they are written (`EOpSeq`, `POpSeq`):
+-- the name resolution associates them with the fixities it finds. Types
+-- are expressions, as in the v2 syntax.
+module Ast;
+
+import Data.String as S;
+import Text (escapeStr, joinRev);
+
+-- A position: line and column (1-based, the column in characters).
+data Loc { MkLoc Int Int; }
+
+-- An operator as written: qualifier, name and whether it was in backticks.
+data OpRef { MkOpRef Loc String String Bool; }
+
+data Expr {
+  EName Loc String String;
+  EOpName Loc String String;
+  EInt Loc Int;
+  EChar Loc Int;
+  EStr Loc String;
+  EUnit Loc;
+  EWild Loc;
+  EApp Expr Expr;
+  ELam Loc (List Binder) Expr;
+  EArrow Expr Expr;
+  EOpSeq Loc Bool (List Expr) (List OpRef);
+  ETuple Loc (List Expr);
+  EList Loc (List Expr);
+  EAnn Loc Expr Expr;
+  ESectionL Loc Expr OpRef;
+  ESectionR Loc OpRef Expr;
+  EIf Loc Expr Expr Expr;
+  EMatch Loc Expr (List Alt);
+  EBlock Loc (List LetBind) Expr;
+  EDo Loc (List Stmt);
+}
+
+-- A lambda's binder, with its type if it is annotated.
+data Binder { MkBinder Loc String (Maybe Expr); }
+
+data Alt { MkAlt Pat Expr; }
+
+-- `let x : T = e`.
+data LetBind { MkLet Loc String (Maybe Expr) Expr; }
+
+data Stmt {
+  SBind Loc String Expr;
+  SLet LetBind;
+  SExpr Expr;
+}
+
+data Pat {
+  PVar Loc String;
+  PWild Loc;
+  PCon Loc String String (List Pat);
+  PInt Loc Int;
+  PChar Loc Int;
+  PStr Loc String;
+  PUnit Loc;
+  PTuple Loc (List Pat);
+  PList Loc (List Pat);
+  POpSeq Loc (List Pat) (List OpRef);
+}
+
+-- A parameter of a function: erased or not, name, type.
+data Param { MkParam Loc Bool String Expr; }
+
+-- A constructor: its name and the types of its fields.
+data Con { MkCon Loc String (List Expr); }
+
+-- A function of an `extern "cirka"` block: name, parameter types, result.
+data ExternFn { MkExternFn Loc String (List Expr) Expr; }
+
+-- The associativity of a fixity declaration.
+data Assoc {
+  NonAssoc;
+  LeftAssoc;
+  RightAssoc;
+}
+
+data Decl {
+  DFn Loc Bool String (List String) (List Param) Expr Expr;
+  DData Loc Bool String (List String) (List Con);
+  DFixity Loc Assoc Int (List String);
+  DPrim Loc Bool String Expr;
+  DExtern Loc Bool (List ExternFn);
+}
+
+-- `import M as A (names)`: the module, its alias and the listed names.
+data Import { MkImport Loc String (Maybe String) (Maybe (List String)); }
+
+-- A module: its name (`""` when it has no `module` line), imports and
+-- declarations.
+data Module { MkModule String (List Import) (List Decl); }
+
+-- ---- the dump ----
+
+-- The module as S-expressions: one line per import and per declaration.
+fn showModule(m : Module) -> String {
+  match m {
+    MkModule name imps decls => {
+      let top = "(module " ++ name ++ ")";
+      S.unlines (top :: append (map showImport imps) (map showDecl decls))
+    };
+  }
+}
+
+fn showImport(i : Import) -> String {
+  match i {
+    MkImport _ m alias names => "(import " ++ m ++ showAlias alias ++ showNames names ++ ")";
+  }
+}
+
+private fn showAlias(a : Maybe String) -> String {
+  match a {
+    Nothing => "";
+    Just x => " as " ++ x;
+  }
+}
+
+private fn showNames(ns : Maybe (List String)) -> String {
+  match ns {
+    Nothing => "";
+    Just xs => " (" ++ S.intercalate " " xs ++ ")";
+  }
+}
+
+fn showDecl(d : Decl) -> String {
+  match d {
+    DFn _ priv name ts ps res body => showFn priv name ts ps res body;
+    DData _ priv name ps cs => list (vis priv "data" :: name :: list ps :: map showCon cs);
+    DFixity _ a p ops => list (showAssoc a :: showInt p :: ops);
+    DPrim _ priv name t => list [vis priv "prim", name, showExpr t];
+    DExtern _ priv fs => list (vis priv "extern" :: map showExtern fs);
+  }
+}
+
+private fn showFn(
+  priv : Bool,
+  name : String,
+  ts : List String,
+  ps : List Param,
+  res : Expr,
+  body : Expr
+) -> String {
+  list [vis priv "fn", name, list ts, list (map showParam ps), showExpr res, showExpr body]
+}
+
+-- `kw`, or `private-kw` for a private declaration.
+private fn vis(priv : Bool, kw : String) -> String { if (priv) { "private-" ++ kw } else { kw } }
+
+private fn showAssoc(a : Assoc) -> String {
+  match a {
+    NonAssoc => "infix";
+    LeftAssoc => "infixl";
+    RightAssoc => "infixr";
+  }
+}
+
+private fn showParam(p : Param) -> String {
+  match p {
+    MkParam _ erased x t => list [if (erased) { "erased " ++ x } else { x }, showExpr t];
+  }
+}
+
+private fn showCon(c : Con) -> String {
+  match c {
+    MkCon _ name fs => list (name :: map showExpr fs);
+  }
+}
+
+private fn showExtern(f : ExternFn) -> String {
+  match f {
+    MkExternFn _ name ps r => list [name, list (map showExpr ps), showExpr r];
+  }
+}
+
+-- `(a b c)`.
+fn list(xs : List String) -> String { "(" ++ S.intercalate " " xs ++ ")" }
+
+fn showExpr(e : Expr) -> String {
+  match e {
+    EName _ q x => qualName q x;
+    EOpName _ q x => "(op " ++ qualName q x ++ ")";
+    EInt _ v => showInt v;
+    EChar _ c => "(char " ++ showInt c ++ ")";
+    EStr _ s => escapeStr s;
+    EUnit _ => "()";
+    EWild _ => "_";
+    EApp f a => showApp f [showExpr a];
+    ELam _ bs body => list ["lam", list (map showBinder bs), showExpr body];
+    EArrow a b => list ["->", showExpr a, showExpr b];
+    EOpSeq _ neg xs ops => showOpSeq neg (map showExpr xs) ops;
+    ETuple _ xs => list ("tuple" :: map showExpr xs);
+    EList _ xs => list ("list" :: map showExpr xs);
+    EAnn _ x t => list [":", showExpr x, showExpr t];
+    ESectionL _ x o => list ["section-l", showExpr x, showOp o];
+    ESectionR _ o x => list ["section-r", showOp o, showExpr x];
+    EIf _ c a b => list ["if", showExpr c, showExpr a, showExpr b];
+    EMatch _ x alts => list ("match" :: showExpr x :: map showAlt alts);
+    EBlock _ ls x => list ("block" :: append (map showLet ls) [showExpr x]);
+    EDo _ ss => list ("do" :: map showStmt ss);
+  }
+}
+
+-- An application `f a1 ... an` as `(app f a1 ... an)`; `args` are the
+-- arguments already shown, first first.
+private fn showApp(f : Expr, args : List String) -> String {
+  match f {
+    EApp g a => showApp g (showExpr a :: args);
+    _ => list ("app" :: showExpr f :: args);
+  }
+}
+
+private fn qualName(q : String, x : String) -> String { if (q == "") { x } else { q ++ "." ++ x } }
+
+private fn showOp(o : OpRef) -> String {
+  match o {
+    MkOpRef _ q x tick => if (tick) { "`" ++ qualName q x ++ "`" } else { qualName q x };
+  }
+}
+
+-- `(ops x1 o1 x2 ...)`, `(ops - x1 ...)` with a leading minus.
+private fn showOpSeq(neg : Bool, xs : List String, ops : List OpRef) -> String {
+  list ("ops" :: joinRev (interleave xs ops (if (neg) { ["-"] } else { [] })))
+}
+
+-- The operands and operators in turn, last first, after `acc`.
+private fn interleave(xs : List String, ops : List OpRef, acc : List String) -> List String {
+  match xs {
+    Nil => acc;
+    x :: rest => match ops {
+      Nil => x :: acc;
+      o :: more => interleave rest more (showOp o :: x :: acc);
+    };
+  }
+}
+
+private fn showBinder(b : Binder) -> String {
+  match b {
+    MkBinder _ x t => match t {
+      Nothing => x;
+      Just ty => list [":", x, showExpr ty];
+    };
+  }
+}
+
+private fn showAlt(a : Alt) -> String {
+  match a {
+    MkAlt p x => list ["=>", showPat p, showExpr x];
+  }
+}
+
+private fn showLet(l : LetBind) -> String {
+  match l {
+    MkLet _ x t v => match t {
+      Nothing => list ["let", x, showExpr v];
+      Just ty => list ["let", x, showExpr ty, showExpr v];
+    };
+  }
+}
+
+private fn showStmt(s : Stmt) -> String {
+  match s {
+    SBind _ x v => list ["<-", x, showExpr v];
+    SLet l => showLet l;
+    SExpr x => showExpr x;
+  }
+}
+
+fn showPat(p : Pat) -> String {
+  match p {
+    PVar _ x => x;
+    PWild _ => "_";
+    PCon _ q x ps => if (isNil ps) { qualName q x } else { list (qualName q x :: map showPat ps) };
+    PInt _ v => showInt v;
+    PChar _ c => "(char " ++ showInt c ++ ")";
+    PStr _ s => escapeStr s;
+    PUnit _ => "()";
+    PTuple _ ps => list ("tuple" :: map showPat ps);
+    PList _ ps => list ("list" :: map showPat ps);
+    POpSeq _ ps ops => list ("ops" :: joinRev (interleave (map showPat ps) ops []));
+  }
+}
+
+private fn isNil(ps : List Pat) -> Bool {
+  match ps {
+    Nil => True;
+    _ => False;
+  }
+}
