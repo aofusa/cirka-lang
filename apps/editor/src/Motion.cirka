@@ -154,7 +154,7 @@ private fn upBy(lin g : Gap, cur : Int, col : Int, n : Int) -> (Gap, Int) {
 -- when the text has fewer.
 fn gotoLine(lin g : Gap, e : Ed, line : Int) -> (Gap, Ed) {
   match lineTotal g {
-    (g2, total) => match lineStartOf g2 (min total (max 1 line) - 1) {
+    (g2, count) => match lineStartOf g2 (min count (max 1 line) - 1) {
       (g3, p) => (g3, setCur e (max 0 p));
     };
   }
