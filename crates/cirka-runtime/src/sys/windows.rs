@@ -45,8 +45,8 @@ pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 /// The largest anonymous mapping with `MAP_NORESERVE` that [`mmap`]
 /// commits. Windows commits what it maps (no overcommit): a larger one
 /// fails with `ENOMEM`, and the caller takes its fallback (the allocator's
-/// `malloc`, the uncaught-exception hook on its own stack; 05-runtime.md
-/// §12).
+/// `malloc`; 05-runtime.md §12.1). The uncaught-exception hook's stack is
+/// a fiber's ([`run_on_fiber`]).
 pub const NORESERVE_LIMIT: usize = 256 << 20;
 
 const MEM_COMMIT: u32 = 0x1000;
@@ -454,6 +454,18 @@ unsafe extern "system" {
     fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
     fn SetThreadStackGuarantee(size: *mut u32) -> i32;
     fn SwitchToThread() -> i32;
+    fn IsThreadAFiber() -> i32;
+    fn ConvertThreadToFiberEx(param: *mut c_void, flags: u32) -> *mut c_void;
+    fn ConvertFiberToThread() -> i32;
+    fn CreateFiberEx(
+        commit: usize,
+        reserve: usize,
+        flags: u32,
+        start: unsafe extern "system" fn(*mut c_void),
+        param: *mut c_void,
+    ) -> *mut c_void;
+    fn SwitchToFiber(fiber: *mut c_void);
+    fn DeleteFiber(fiber: *mut c_void);
     fn GetActiveProcessorCount(group: u16) -> u32;
     fn AcquireSRWLockExclusive(l: *mut pthread_mutex_t);
     fn ReleaseSRWLockExclusive(l: *mut pthread_mutex_t);
@@ -844,6 +856,110 @@ pub unsafe fn pthread_join(t: pthread_t, ret: *mut *mut c_void) -> c_int {
         free(b as *mut c_void);
     }
     0
+}
+
+// ---- fibers (ADR-282) ----
+
+/// `FIBER_FLAG_FLOAT_SWITCH` (winbase.h): the fiber switch also saves
+/// and restores the floating-point state.
+const FIBER_FLAG_FLOAT_SWITCH: u32 = 0x1;
+/// What a fiber of [`run_on_fiber`] commits of its stack at first; the OS
+/// commits the rest through the fiber's guard page as the stack grows.
+const FIBER_COMMIT: usize = 64 << 10;
+
+/// What a fiber of [`run_on_fiber`] runs, and the fiber it goes back to.
+struct FiberRun {
+    f: unsafe extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+    back: *mut c_void,
+}
+
+/// The start of a fiber of [`run_on_fiber`]: the stack guarantee (it is
+/// the fiber's own, set while the fiber runs), the function, then back to
+/// the fiber that switched here. It never returns: a fiber's start routine
+/// that returns ends the thread.
+unsafe extern "system" fn fiber_start(p: *mut c_void) {
+    let run = p as *const FiberRun;
+    guarantee_stack();
+    // SAFETY: the FiberRun of `run_on_fiber`, whose frame waits for this
+    // fiber to switch back.
+    unsafe {
+        ((*run).f)((*run).arg);
+        SwitchToFiber((*run).back);
+        // Never resumed: `run_on_fiber` deletes this fiber.
+        abort()
+    }
+}
+
+/// The calling thread's fiber: `GetCurrentFiber`, a macro of winnt.h
+/// (not a function of kernel32), which reads the TEB's `FiberData`
+/// (`NT_TIB` at `gs:[0]`, the field at 0x20).
+fn current_fiber() -> *mut c_void {
+    let p: *mut c_void;
+    // SAFETY: reads a field of the calling thread's TEB.
+    unsafe {
+        core::arch::asm!(
+            "mov {p}, qword ptr gs:[0x20]",
+            p = out(reg) p,
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    p
+}
+
+/// Runs `f(arg)` on a new fiber whose stack reserves `reserve` bytes, and
+/// returns true once it has returned; false, without calling `f`, when
+/// the fiber cannot be made. The calling thread becomes a fiber for the
+/// call (`ConvertThreadToFiberEx`) unless it is one already
+/// (`IsThreadAFiber`), and becomes a thread again after it only in the
+/// first case. The fiber's stack is address space until used (Win64);
+/// the OS commits it through the fiber's guard page and switches the
+/// TEB's stack fields with the fiber, so a stack overflow on it is an
+/// ordinary `EXCEPTION_STACK_OVERFLOW`.
+///
+/// # Safety
+/// `f` must return normally (nothing may unwind out of a fiber's start)
+/// and be safe to run with `arg` on the calling thread.
+pub unsafe fn run_on_fiber(
+    f: unsafe extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+    reserve: usize,
+) -> bool {
+    // SAFETY: the calls on the calling thread, in the order Microsoft's
+    // documentation gives: the fiber is deleted from the thread's own
+    // fiber, after it switched back (deleting the running fiber would end
+    // the thread); `run` lives until then.
+    unsafe {
+        let converted = IsThreadAFiber() == 0;
+        let back = if converted {
+            ConvertThreadToFiberEx(null_mut(), FIBER_FLAG_FLOAT_SWITCH)
+        } else {
+            current_fiber()
+        };
+        if back.is_null() {
+            return false;
+        }
+        let mut run = FiberRun { f, arg, back };
+        let fiber = CreateFiberEx(
+            FIBER_COMMIT,
+            reserve,
+            FIBER_FLAG_FLOAT_SWITCH,
+            fiber_start,
+            &raw mut run as *mut c_void,
+        );
+        if fiber.is_null() {
+            if converted {
+                ConvertFiberToThread();
+            }
+            return false;
+        }
+        SwitchToFiber(fiber);
+        DeleteFiber(fiber);
+        if converted {
+            ConvertFiberToThread();
+        }
+    }
+    true
 }
 
 /// # Safety

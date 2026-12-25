@@ -649,9 +649,10 @@ pub(crate) fn remove_alt_stack(mem: *mut c_void) {
 
 /// The report of a stack overflow on Windows, as `on_segv`'s on Linux (a
 /// vectored exception handler, first in the chain): `EXCEPTION_STACK_OVERFLOW`
-/// (the thread's stack guarantee leaves room for the report), or an access
-/// violation in the guard below a stack of the runtime (the stack of the
-/// uncaught-exception hook). Anything else goes on to the next handler.
+/// (the thread's or fiber's stack guarantee leaves room for the report;
+/// the uncaught-exception hook runs on a fiber, ADR-282), or an access
+/// violation just below the stack bounds of the thread. Anything else
+/// goes on to the next handler.
 #[cfg(all(windows, not(any(test, cirka_lib))))]
 unsafe extern "system" fn on_exception(info: *mut sys::ExceptionPointers) -> c_int {
     // SAFETY: the record the OS passes; the faulting thread's block.

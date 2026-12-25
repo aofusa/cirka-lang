@@ -767,7 +767,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
 
-## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜275・ADR-278〜280)
+## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜275・ADR-278〜280・ADR-282)
 
 ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
 
@@ -850,7 +850,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   `cirka_rt.lib`)。CI は clippy のジョブで 2 つの macOS のターゲットと `x86_64-pc-windows-msvc` に clippy と両方の様式のビルドをかける
   (`scripts/ci.sh runtime-targets`)。ランタイムにビルドスクリプトはなく、C やアセンブリを別にコンパイルしない (`global_asm!` だけ)。
 
-### 12.1 Windows (FEAT-0054 第 2 段の 1、ADR-278〜280)
+### 12.1 Windows (FEAT-0054 第 2 段の 1、ADR-278〜280・ADR-282)
 
 x86-64 の Windows (`x86_64-pc-windows-msvc`) では、`sys/windows.rs` が Universal CRT (UCRT) と文書化された Win32 の関数 (kernel32・bcrypt)
 を手で宣言し、ランタイムの使う `sys::` の名前と型を POSIX の形で出す (ADR-278)。クレートは足さない。移植したものはプログラムに見える
@@ -861,9 +861,7 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
   - メモリ: 匿名の `mmap` は `VirtualAlloc(MEM_RESERVE|MEM_COMMIT)` (保護は `PROT_*` から。`PROT_NONE` は `PAGE_NOACCESS`)、`mprotect` は
     `VirtualProtect`、`munmap` は `VirtualFree(MEM_RELEASE)` (ファイルのビューは `UnmapViewOfFile`)。割り当ての粒度は 64 KiB。Windows は
     過剰コミットしないので、`MAP_NORESERVE` で 256 MiB (`NORESERVE_LIMIT`) を超えるものは `ENOMEM` で断る。使っているところ:
-    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる)、例外のフックのスタック
-    (`exception.rs`、スレッドのスタックの大きさ + 64 KiB: 既定でメインの 512 MiB は断られてフックはその場で走り、`spawn` の 64 MiB は
-    コミットされる)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
+    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
     遅延コミットは設計していない (FEAT-1043 の先の課題)。`advise_hugepage` は何もしない。
   - スレッド: `CreateThread` (スタックの大きさは `STACK_SIZE_PARAM_IS_A_RESERVATION`、64 KiB に切り上げ)。小さな箱の入口が
     `SetThreadStackGuarantee(64 KiB)` を呼んでから関数を呼び、結果を `pthread_join` (`WaitForSingleObject`・`CloseHandle`) まで持つ。
@@ -887,10 +885,15 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
     (`stack_lo` の下の 64 KiB) の中のアクセス違反を、Linux の SIGSEGV のハンドラと同じ「stack overflow」と終了コード 2 で報告する
     (巻き戻さない)。それ以外のアクセス違反は、ほかに誰も扱わなければ未処理の例外のフィルタが「segmentation fault」と 139 で終える。
     メインを含むすべてのランタイムのスレッドが `SetThreadStackGuarantee` を持つので、ハンドラは溢れたスタックの上で走れる。
-    限界: 例外のフックの新しいスタック (`call_hook`) のガードは `PAGE_NOACCESS` で、OS のガードページではないので、そこで溢れると
-    OS が例外を配れずプロセスが報告なしに終わる。
-  - `call_on_stack` (Microsoft x64): 引数は rcx、新しい頂点の下に 32 バイトのシャドウ領域、呼び出しで 16 バイト境界。古い rsp は r12、
-    TEB の StackBase (`gs:[0x08]`) と StackLimit (`gs:[0x10]`) は r13・r14 に取っておき、呼ぶ間は新しいスタックを指させて後で戻す。
+  - 例外のフックの新しいスタック (ADR-282): スタックの半分より深いところで捕まらなかった例外のフック (`call_hook`、§6.5) は、
+    Linux と macOS の写像と `call_on_stack` の代わりに、ファイバーで走る (`sys::run_on_fiber`)。スレッドを
+    `ConvertThreadToFiberEx(FIBER_FLAG_FLOAT_SWITCH)` でファイバーにし (`IsThreadAFiber` がすでにそうだと言えば `GetCurrentFiber`)、
+    `CreateFiberEx` (コミット 64 KiB、予約はスレッドのスタックの大きさ + 64 KiB。メインは 512 MiB + 64 KiB) で作ったファイバーに
+    `SwitchToFiber` で移る。ファイバーは `SetThreadStackGuarantee` を呼んでからフックを呼び、戻ったら元のファイバーに移る。元の側が
+    `DeleteFiber` し、自分でファイバーにしたときだけ `ConvertFiberToThread` で戻す。Win64 の予約はアドレス空間だけで、OS がファイバー
+    自身のガードページで少しずつコミットし、TEB のスタックの欄とスタックの保証をファイバーと一緒に切り替えるので、ファイバーの上の
+    あふれは普通の `EXCEPTION_STACK_OVERFLOW` (「stack overflow」、2) になる。ファイバーの境界を越えて巻き戻すものはない。ファイバーを
+    作れなければフックはその場で走る。
   - コールバックのスタブ: 同じ命令を COFF の指示で置く (`.section .text$cirka_callback_stubs,"xr"`、最後に `.text` へ戻る。`.hidden` なし)。
     `r10` は Microsoft x64 でも `nest` (ADR-261)。
   - スレッドのブロック (ADR-260): Linux 以外と同じく生成コードのモジュールがブロック (`@cirka_tls_block`) と `cirka_tls_addr` を定義し、
