@@ -794,7 +794,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
   11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。写しはすべての値の置換 (`sys/darwin_errno.rs`、ADR-273) で、
   `set_errno(v)` の後の `errno()` はどの値でも `v` になる (OS にない値や 9999 のような番兵も)。一対一にするため、Linux の 95 は macOS の
-  `EOPNOTSUPP` (102)、61 は `ENODATA` (96) に当て、`ENOTSUP` (45)・`ENOATTR` (93) は `1045`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
+  `ENOTSUP` (45。ファイルの API が返すもの。ADR-277)、61 は `ENODATA` (96) に当て、`EOPNOTSUPP` (102)・`ENOATTR` (93) は `1102`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
   errno の定数はそのまま使える。生成コードが `cirka_errno` を `TLS_ERRNO_AT` から直接読むのは Linux だけで、ほかの OS では呼ぶ (ADR-268)。
   だからプログラムが `cirka_errno` で見る errno は、C の関数 (FFI) を呼んだ後でもどの OS でも Linux の番号になる。OS の番号のままなのは、
   C のコードが自分で読む `errno` だけ。

@@ -21,4 +21,6 @@
 
 - [x] 回帰テストを追加 (`sys::darwin_errno::tests`、`tls::tests::errno_reads_back_what_was_set`。Linux でも動く)
 - [x] 修正: 写しをすべての値の置換にした (`sys/darwin_errno.rs`)。`ENOTSUP`・`ENOATTR` は一対一にするため `1000 + n`。
+- [x] round 2a-4 (ADR-277): ファイルの API が返す `ENOTSUP` (45) を Linux の 95 にし、`EOPNOTSUPP` (102) を `1102` にした
+  (前は `ENOTSUP` が「Unknown error 1045」と読めた)。置換と全数のテストはそのまま。
 - [x] テストのコールバックは `crate::guard` の中で動かし、表明の失敗を記録してテストの終わりに落とす (バイナリを止めない)。
