@@ -343,12 +343,24 @@ fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
   }
 }
 
--- The number written in decimal digits, or -1 (also for more than 18 digits, which could overflow).
+-- The number written in decimal digits, or -1 (also for more than 18 digits after the leading
+-- zeros, which could overflow).
 fn parseNumber(cs : List Int) -> Int {
   match cs {
     Nil => -1;
-    _ => if (length cs > 18) { -1 } else { numberFrom cs 0 };
+    _ => numberOfDigits (dropZeros cs);
   }
+}
+
+fn dropZeros(cs : List Int) -> List Int {
+  match cs {
+    Nil => Nil;
+    c :: rest => if (c == 48) { dropZeros rest } else { cs };
+  }
+}
+
+fn numberOfDigits(cs : List Int) -> Int {
+  if (length cs > 18) { -1 } else { numberFrom cs 0 }
 }
 
 fn numberFrom(cs : List Int, acc : Int) -> Int {
@@ -479,6 +491,10 @@ tests {
     assertEqInt (parseNumber (bytesOf "123456789012345678")) 123456789012345678;
     assertEqInt (parseNumber (bytesOf "1234567890123456789")) (0 - 1);
     assertEqInt (parseNumber (bytesOf "99999999999999999999")) (0 - 1);
+    assertEqInt (parseNumber (bytesOf "0000000000000000000001")) 1;
+    assertEqInt (parseNumber (bytesOf "000")) 0;
+    assertEqInt (parseNumber (bytesOf "0")) 0;
+    assertEqInt (parseNumber (bytesOf "00x")) (0 - 1);
     assertEq (echoWord (bytesOf "abc")) "abc";
     assertEq (stringOfCodes (bytesOf "hello")) "hello";
     assertEqInt (strLength (echoWord (bytesOf "0123456789012345678901234567890123456789"))) 40;
