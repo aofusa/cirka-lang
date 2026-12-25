@@ -1,6 +1,6 @@
 # BUG-0250: 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0325 (ダンジョン) の CI (games-1、fcab32a5) (2026-12-25)
 - 関連: FEAT-0325, BUG-0214, BUG-0116, spec-v0.1.0.md §4.1 (燃料)
@@ -138,3 +138,4 @@ cirka build apps/games-core/dungeon/cui # 通る
     健全性: 鍵の等しい二つの項は注釈も等しいので、別々の値を同じ項にしない。
   - テスト: `cirkalang-check` の `fields_share_their_smt_terms` (定義を通した欄と直接の欄、同じ呼び出しの二つの出現が一つの項になる)。
     verify/fail の `out_of_fuel_keys.cirka` の期待出力は、verify の pass が通ってから bless で作る。
+- 2026-12-25 完了: 6 回目 (d6151bbe・657816e5・add2d51d) を含む GitHub CI run 51861611810 (Phase 3 の候補 3、`ci-mode: bless`、シャード unit・cirkalang-run・cirkalang-rest・apps) で、verify の pass 25 件・fail 35 件 (`out_of_fuel_keys` を含む。期待出力はこの実行の bless で作り、値の `1 - 0` が証明されないことを確かめた)・cirkalang-run 150 件・guide 97 件・単体テストがすべて成功した。燃料が尽きたときに診断の式に `<error>` と出るのは表示だけの問題で、健全性には関わらない。

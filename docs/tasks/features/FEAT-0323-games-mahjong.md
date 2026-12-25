@@ -1,6 +1,6 @@
 # FEAT-0323: 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -19,9 +19,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 受け入れ条件
 
-- [ ] 向聴数・役・点数の既知の例と、シードを固定した対局の再現のテストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] 向聴数・役・点数の既知の例と、シードを固定した対局の再現のテストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -62,3 +62,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 - Python の写しは `shuffleList` が `acc` に cons するため山が逆順になる点を落としていた。直した写しは CUI のケース `quit`・`seed`・`dealer` の配牌とドラ表示牌と一致する。手書きの期待 (種 1 の手牌・向聴数) を作り直した。向聴数は総当たりと表の写しの 2 通りで一致を確かめた。
 - 空の捨て牌の行が `discards: ` と空白で終わっていたので、`discards:` にした (捨て牌があるときは `discards: W`)。12 件の `.stdout` の該当行 60 行を同じ形に直した。
+- 2026-12-25 完了: GitHub CI run 51861611810 (Phase 3 の候補 3、`ci-mode: bless`、シャード unit・cirkalang-run・cirkalang-rest・apps) で apps の 387 件がすべて成功した (麻雀の `cirka fmt --check`・`cirka lint`・単体テスト・CUI のケース、リーク 0)。全シャードは候補 4 の全体の実行で確かめる。

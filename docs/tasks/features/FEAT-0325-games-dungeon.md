@@ -1,6 +1,6 @@
 # FEAT-0325: 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -20,9 +20,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 受け入れ条件
 
-- [ ] シードを固定した生成と、決めた入力での進行の再現のテストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] シードを固定した生成と、決めた入力での進行の再現のテストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -37,3 +37,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
   - ユニットテストのうち、乱数の結果に依存する主張は「十分な回数を繰り返せば必ず起きる」ものだけにした (戦うテストは HP 200 のヒーローで 40 回まで、死ぬテストは HP 1 で 40 回まで)。
 - 受け入れ条件は、CI の結果 (リーク 0・fmt・lint・テスト) が出てから埋める。
 - 修正 1 (CI の runner の停止とレビューへの対応): 無限に続くループを探したが、なかった (全再帰は入力・リスト・階の大きさか引数の数で止まる。EOF・知らないキー・終わったゲームは読みを止める)。念のため、1 行のキーを 2000 個までにし (`longline` のケースとテスト)、乱数に頼るテストを HP 5000 で死なない形にし (固定のシード 77 と 5 の脆さ)、アイテムが階段・心臓・開始に載る不具合 (約 2%) を直し、60 シードの 5 階分のテストと、10 桁のシード・負の階の数のケースを足した。bless が要る: `longline`・`badseed10`・`negfloors` の期待の出力。
+- 2026-12-25 完了: GitHub CI run 51861611810 (Phase 3 の候補 3、`ci-mode: bless`、シャード unit・cirkalang-run・cirkalang-rest・apps) で apps の 387 件がすべて成功した (ダンジョンの `cirka fmt --check`・`cirka lint`・単体テスト・CUI のケース、bless の要った `longline`・`badseed10`・`negfloors` を含む、リーク 0)。全シャードは候補 4 の全体の実行で確かめる。

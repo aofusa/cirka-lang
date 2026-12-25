@@ -1,6 +1,6 @@
 # BUG-0253: 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: BUG-0250 の 4 回目の修正の独立レビュー (2026-12-25)
 - 関連: BUG-0250, BUG-0026, ADR-322
@@ -66,3 +66,4 @@
   - 実行テスト `run/v010/open_stuck_match`: `if` の添字を直接・`let` の値・`let` の型注釈を通して、分岐の中と対象の中の入れ子、
     実行時の値の構成子 (`match mark k`) への場合分け。期待出力は手で書いた。
   - 単体テスト `match_on_an_expression_binds_the_scrutinee` (`cirkalang-lower`): 推敲して降ろし、内部の誤りが出ないこと。
+- 2026-12-25 完了: GitHub CI run 51861611810 (Phase 3 の候補 3、`ci-mode: bless`、シャード unit・cirkalang-run・cirkalang-rest・apps) で、実行のテスト `v010/open_stuck_match` (cirkalang-run 150 件) と単体テスト `match_on_an_expression_binds_the_scrutinee` が成功した。

@@ -394,9 +394,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0320](features/FEAT-0320-app-calc.md) | 電卓 `cirka-calc` (`apps/calc/`) (Phase 3B-1) | done | P1 | 0326 |
 | [FEAT-0321](features/FEAT-0321-app-editor.md) | Vim 風のテキストエディタ `cirka-vim` (`apps/editor/`) (Phase 3B-2) | done | P1 | 0326 |
 | [FEAT-0322](features/FEAT-0322-games-chess.md) | チェスのコア (`apps/games-core/chess/`) (Phase 3B-3) | done | P1 | 0326 |
-| [FEAT-0323](features/FEAT-0323-games-mahjong.md) | 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3) | todo | P1 | 0326 |
+| [FEAT-0323](features/FEAT-0323-games-mahjong.md) | 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3) | done | P1 | 0326 |
 | [FEAT-0324](features/FEAT-0324-games-solitaire.md) | ソリティア (クロンダイク) のコア (`apps/games-core/solitaire/`) (Phase 3B-3) | done | P1 | 0326 |
-| [FEAT-0325](features/FEAT-0325-games-dungeon.md) | 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3) | todo | P1 | 0326 |
+| [FEAT-0325](features/FEAT-0325-games-dungeon.md) | 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3) | done | P1 | 0326 |
 | [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | done | P0 | 1036, 0310, 0307 |
 | [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | in-progress | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 
@@ -543,9 +543,10 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
 | [BUG-0220](bugs/BUG-0220-show-float-cut-at-64-bytes.md) | `show` と `print` の `Float` は、位取りの形が 64 バイトを越えると黙って切れる | done | major | FEAT-0320 |
 | [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
-| [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | in-progress | major | FEAT-0325 |
+| [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | done | major | FEAT-0325 |
 | [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
-| [BUG-0253](bugs/BUG-0253-open-stuck-match-reaches-lowering.md) | 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる | todo | minor | BUG-0250 |
-| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | todo | major | FEAT-0314 |
+| [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
+| [BUG-0253](bugs/BUG-0253-open-stuck-match-reaches-lowering.md) | 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる | done | minor | BUG-0250 |
+| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | in-progress | major | FEAT-0314 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
