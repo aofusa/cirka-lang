@@ -1,6 +1,6 @@
 # BUG-0195: Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの記号が std とぶつかる
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-1041 の `examples/ffi/rust_to_cirka` (2026-12-25 の bless の実行 51728057442)
 - 関連: FEAT-1040, FEAT-1041, BUG-0154
