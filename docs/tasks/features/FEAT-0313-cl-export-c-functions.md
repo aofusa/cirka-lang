@@ -1,6 +1,6 @@
 # FEAT-0313: CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -23,8 +23,8 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
 
 ## 受け入れ条件
 
-- [ ] 正常系と異常系 (C に合わない型の拒否・名前の衝突・panic の境界) のテストが CI で通る
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 正常系と異常系 (C に合わない型の拒否・名前の衝突・panic の境界) のテストが CI で通る (CI run 51749460841 の全体、統合の枝では run 51756118767)
+- [x] テストを追加し `scripts/ci.sh` が通る (同上)
 
 ## メモ
 
@@ -86,3 +86,7 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
 - 2026-12-25 (統合ブランチとのマージ): macOS の第 2a 回 (ターゲットごとの C の規約) と合わせ、`ffi::trampoline` がターゲットと入口の両方を取る。
   書き出しの入口もターゲットの規約で下ろし、`check_target` は x86-64 System V の外で構造体・共用体の値渡しの書き出しを拒む
   (08-ffi.md §10.2。テストは `target_tests.rs` の `exports_with_aggregates_are_rejected_outside_system_v`・`scalar_exports_compile_for_every_target`)。
+- 2026-12-25 完了: P2B-2 の枝の全体の CI (run 51749460841、e4d8eeb0: cargo 1552/0/10、ハーネス 2961/0/20) と IR の門 (run 51753813439:
+  実行ファイルの IR は macOS の門 6 と 795 行すべて同じ) を通り、統合の枝 feat/phase2bc に入れた (abe88088)。統合の枝の全体の CI
+  (run 51756118767、976043e1: cargo 1553/0/10、ハーネス 2967/0/20) も通った。残りの細部は BUG-0194 (検査とヘッダの残り)、BUG-0199
+  (入れ子の幅に対する指数時間)、BUG-0200 (LLP64 の Windows の `long`) で扱う。
