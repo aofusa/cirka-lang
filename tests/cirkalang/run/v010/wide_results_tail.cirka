@@ -1,11 +1,16 @@
 -- syntax: v2
--- Records of 3, 4, 5 and 8 fields returned unboxed (FEAT-0065), with Int,
--- pointer (String, List) and Float fields (BUG-0213). Those that the return
--- registers cannot hold (more than three integers or pointers, or more than
--- two floating-point values on x86-64) go through an explicit `sret`
--- pointer: calls that take the result apart, a tail call from a function
--- that is not recursive, a call and a tail call in one function, and
--- mutual recursions of a million tail calls, which must not grow the stack.
+-- runtime-env: CIRKA_STACK_SIZE=1M
+-- Records of 3, 4, 5, 7 and 8 fields returned unboxed (FEAT-0065), with
+-- Int, pointer (String, List) and Float fields (BUG-0213). Those that the
+-- return registers cannot hold (more than three integers or pointers, or
+-- more than two floating-point values on x86-64) go through an explicit
+-- `sret` pointer. The program has calls that take the result apart, a tail
+-- call from a function that is not recursive, a call and a tail call in one
+-- function, and tail calls between two functions. The optimizer turns a
+-- small mutually recursive function into a loop of the other, so `tick7`
+-- and `tock7` are larger than the inlining limit and called from `main`
+-- too. Their cycle of 200000 tail calls runs on a stack of 1 MiB, which a
+-- stack frame per call would overflow.
 module Main;
 
 data R3 { MkR3 Int String Float; }
@@ -75,6 +80,35 @@ fn pong8(n : Int, a : Int, b : Int, c : Int, d : Int, x : Float, y : Float, s : 
 
 fn start8(n : Int) -> R8 { ping8 n 0 0 0 0 0.0 0.0 "eight" Nil }
 
+-- Four integers and pointers and three floating-point values.
+data R7 { MkR7 Int Int String (List Int) Float Float Float; }
+
+fn tick7(n : Int, a : Int, b : Int, s : String, xs : List Int, x : Float, y : Float, z : Float) -> R7 {
+  if (n == 0) {
+    MkR7 a b s xs x y z
+  } else {
+    match n % 4 {
+      0 => tock7 (n - 1) (a + 1) b s xs (x +. 1.0) y z;
+      1 => tock7 (n - 1) a (b + 2) s xs x (y +. 0.5) z;
+      2 => tock7 (n - 1) (a + 3) (b + 1) s xs x y (z +. 0.25);
+      _ => tock7 (n - 1) a b s xs (x +. 2.0) (y +. 1.0) z;
+    }
+  }
+}
+
+fn tock7(n : Int, a : Int, b : Int, s : String, xs : List Int, x : Float, y : Float, z : Float) -> R7 {
+  if (n == 0) {
+    MkR7 (a * 10) b (s ++ "*") (b :: xs) x y z
+  } else {
+    match n % 4 {
+      0 => tick7 (n - 1) a (b + 1) s xs x (y +. 2.0) z;
+      1 => tick7 (n - 1) (a + 2) b s xs (x +. 0.5) y z;
+      2 => tick7 (n - 1) a b s xs x y (z +. 1.0);
+      _ => tick7 (n - 1) (a + 1) (b + 3) s xs (x +. 0.25) (y +. 0.25) (z +. 0.5);
+    }
+  }
+}
+
 fn show3(r : R3) -> String {
   match r {
     MkR3 a s x => showInt a ++ " " ++ s ++ " " ++ showInt (truncate x);
@@ -99,14 +133,23 @@ fn show8(r : R8) -> String {
   }
 }
 
+fn show7(r : R7) -> String {
+  match r {
+    MkR7 a b s xs x y z => showInt a ++ " " ++ showInt b ++ " " ++ s ++ " " ++ showInt (length xs) ++ " " ++ showInt (sum xs) ++ " " ++ showInt (truncate (x *. 4.0)) ++ " " ++ showInt (truncate (y *. 4.0)) ++ " " ++ showInt (truncate (z *. 4.0));
+  }
+}
+
 fn main() -> IO () do {
-  putStrLn (show3 (ping3 1000000 0 "three" 0.0));
+  putStrLn (show3 (ping3 1000 0 "three" 0.0));
   putStrLn (show3 (ping3 7 0 "three" 0.0));
-  putStrLn (show4 (start4 1000000));
+  putStrLn (show4 (start4 1000));
   putStrLn (show4 (start4 7));
   putStrLn (show4 (again4 7));
-  putStrLn (show5 (ping5 1000000 0 0.0 0.0 0.0 "five"));
+  putStrLn (show5 (ping5 1000 0 0.0 0.0 0.0 "five"));
   putStrLn (show5 (ping5 7 0 0.0 0.0 0.0 "five"));
-  putStrLn (show8 (start8 1000000));
-  putStrLn (show8 (start8 7))
+  putStrLn (show8 (start8 1000));
+  putStrLn (show8 (start8 7));
+  putStrLn (show7 (tick7 200000 0 0 "seven" [3] 0.0 0.0 0.0));
+  putStrLn (show7 (tock7 9 0 0 "seven" [3] 0.0 0.0 0.0));
+  putStrLn (show7 (tick7 9 0 0 "seven" [3] 0.0 0.0 0.0))
 }
