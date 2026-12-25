@@ -34,7 +34,8 @@
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
-| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7) |
+| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
+| 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く (リンク・`..`・絶対パスを含む tar は拒否。`in/`・`rustup/`・`cargo/` は戻さない)・`build`/`run` は `RUSTUP_HOME`・`CARGO_HOME` を作業ディレクトリの中に設定し、ツールチェーンの `bin` を `PATH` の先頭に置き (チャンネルは `[0-9A-Za-z._-]` だけ)、cargo が無いときだけインストールする。`check` は `RUSTUP_AUTO_INSTALL=0` だけを設定する・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows の行は cmd.exe でも PowerShell でも同じ意味になる (引数は英数字と `. _ / : = , + @ \ -` だけ。外側以外の `"`・`$`・バッククォート・非 ASCII を行に置かない。dry-run でも検査)・Windows のデバイス名のファイルは `put` で拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
 | ファズ | `fuzz/` (cargo-fuzz、後半) | 両パーサ・型検査 | パニックしない |
 
@@ -422,4 +423,5 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
 - 接続先・作業ディレクトリは `.env` の `CIRKA_REMOTE_*` からのみ読む (ADR-029)。値が空なら何もしない。
 - 判定はオフスクリーン描画の画像比較と検証レイヤーのログ。ログ・画像は `docs/artifacts/remote/<mac|win>/` に回収し、結論だけをチケットに記録する。
+- `scripts/remote.sh` の実装 (ガード・同期する一覧・コマンドの引用) は、偽のコマンドで `tests/remote_script.rs` が検査する (ADR-241)。本物のホストでの `check` と `sync` は利用者の環境で行う。
 - CI・リリース条件には含めない。

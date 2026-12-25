@@ -76,5 +76,9 @@ name = "guide"
 path = "guide.rs"
 
 [[test]]
+name = "remote_script"
+path = "remote_script.rs"
+
+[[test]]
 name = "ir_hashes"
 path = "ir_hashes.rs"
