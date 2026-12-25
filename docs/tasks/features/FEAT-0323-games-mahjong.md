@@ -31,7 +31,7 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 - 1 局だけ。席 0 が人間、他は決定的な AI (鳴かない)。山は種の線形合同法、`--wall` で先頭を指定できる。
 - 向聴数はスートごとの表の合成 (一般形)・七対子・国士無双の最小。和了は全分解と和了牌の入る場所ごとに採点して最大を採る。
 - 省いたもの (一発・三色・一気通貫・東南戦など) は §6.8 に書いた。
-- テスト: 各モジュールの `tests` (向聴数・和了・待ち・公開の点数・各役・符・卓の動き・鳴き・リーチ・流局・種ごとの 1 局の保存則) と、CUI のケース 16 件。
-- **bless が要るもの**: ケース `quit`・`eof`・`illegal`・`seed`・`dealer`・`tsumo`・`riichi`・`ron`・`ronpass`・`pon`・`ponpass` の `.stdout` (手で書いたのは引数の誤りの 5 件と `help`・`toomany` だけ)。`ron`・`ronpass`・`pon`・`ponpass` は `--wall` で、AI の親が最初に `4m` を切る山にしてあるので、出力でロンやポンの問いが出ているか確かめる。`cirka fmt` の整形も bless で直す。
+- テスト: 各モジュールの `tests` (向聴数・和了・待ち・公開の点数・各役・符・卓の動き・鳴き・リーチ・流局・種ごとの 1 局の保存則) と、CUI のケース 17 件。
+- **bless が要るもの**: ケース `quit`・`eof`・`illegal`・`seed`・`dealer`・`tsumo`・`riichi`・`ron`・`ronpass`・`pon`・`ponpass` の `.stdout` (手で書いたのは `help`・`badopt`・`badseed`・`baddealer`・`badwall`・`toomany` の 6 件だけ)。`ron`・`ronpass`・`pon`・`ponpass` は `--wall` で、AI の親が最初に `4m` を切る山にしてあるので、出力でロンやポンの問いが出ているか確かめる。`cirka fmt` の整形も bless で直す。
 - CI の結果が出るまで受け入れ条件は付けない。
 
