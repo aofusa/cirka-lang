@@ -46,6 +46,28 @@ case "${1:-}" in
                 env_args+=(-e "$v=${!v}")
             fi
         done
+        # The memory cap (BUG-0214): a runaway test then fails inside the
+        # container (the kernel stops its biggest process) instead of taking
+        # the machine and the CI runner down with it. `auto` is the
+        # machine's memory but 2 GiB, which the runner keeps.
+        mem_args=()
+        case "${CIRKA_DOCKER_MEMORY:-}" in
+            "") ;;
+            auto)
+                total_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)
+                cap_kib=$((${total_kib:-0} - 2 * 1024 * 1024))
+                if [ "$cap_kib" -gt 0 ]; then
+                    mem_args=(--memory "${cap_kib}k" --memory-swap "${cap_kib}k")
+                    echo "ci-docker: the container's memory cap is $((cap_kib / 1024)) MiB" >&2
+                else
+                    echo "ci-docker: no memory cap (the machine's memory, ${total_kib:-unknown} KiB, is not above 2 GiB)" >&2
+                fi
+                ;;
+            *)
+                mem_args=(--memory "$CIRKA_DOCKER_MEMORY" --memory-swap "$CIRKA_DOCKER_MEMORY")
+                echo "ci-docker: the container's memory cap is $CIRKA_DOCKER_MEMORY" >&2
+                ;;
+        esac
         # Like compose.yaml: the seccomp profile that lets ThreadSanitizer
         # re-execute itself without ASLR (docker/README.md), an unlimited
         # stack and the limits of open files compose.yaml sets (the Docker
@@ -59,6 +81,7 @@ case "${1:-}" in
             --security-opt seccomp=docker/seccomp.json \
             --ulimit stack=-1:-1 \
             --ulimit nofile=1024:524288 \
+            "${mem_args[@]}" \
             -v "$PWD:/work" \
             -v "$registry:/usr/local/cargo/registry" \
             -w /work \

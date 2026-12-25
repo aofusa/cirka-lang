@@ -118,6 +118,9 @@ defaults:
 env:
   # The image tag of compose.yaml / .env.sample.
   CIRKA_DOCKER_IMAGE: achc-dev
+  # The memory cap of the test containers (scripts/ci-docker.sh, BUG-0214):
+  # the runner's memory but 2 GiB, so a runaway test cannot kill the runner.
+  CIRKA_DOCKER_MEMORY: auto
 
 jobs:
   plan:

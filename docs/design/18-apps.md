@@ -69,6 +69,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - 既定では、同じケースを release ランタイムのプログラムで `CIRKA_ALLOC=system` + valgrind (`valgrind_command`) でも 1 回動かし、valgrind のエラー 0 (`-q` なしで動かし、`ERROR SUMMARY: N errors` の N を読む。シグナルで死んでも要約は出る。要約がなければ失敗。警告とその続きの行は誤りに数えない) と、終了コード・標準出力が debug の実行と同じことを求める。時間のかかるケースは `memcheck: skip` にする。valgrind が入っていなければ、この確認だけを飛ばして `memcheck skipped` のスキップの行を出す (CI はこの行を禁止している)。
 - 異常終了 (クラッシュ) は失敗にし、bless しない。クラッシュは 2 つある。(1) シグナルで死んだ (`ExitStatus::signal()` が値を持つ。`exit 255` のような 128 以上の終了コードは、プログラムが返したただのコードでクラッシュではない)。(2) ランタイムが続けられずに終えた旨を標準エラーに 1 行で書いた (`stack overflow` (終了コード 2)・`segmentation fault`・`out of memory`・`internal error: …`・`cirka debug runtime: …`・`cannot create a thread` など、`io::fatal` のメッセージ。ランタイムが自分で `_exit` するので、シグナルにならない)。異常終了を期待するケースだけ、`.opts` に `signal: ok` と書く (valgrind は異常終了を誤りと数えるので `memcheck: skip` も要る)。
 - タイムアウトを超えたケースは、プロセスを止めて失敗にする (valgrind の実行は 5 倍まで待つ)。
+- ハーネスは、1 つのプロセスの標準出力と標準エラーを、それぞれ 16 MiB までしか受け取らない。超えたらプロセスを止めて失敗にする (終わらないループの出力でハーネスのメモリを使い切らないため。BUG-0214)。`cirka` の実行 (`#build`・`#test` など) も同じ。
 
 **リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`main` から返るときも、`exit`・`Std.Process.exitWith`・panic で終わるときも数える (ランタイムの `exit_sequence`)。`exit` の時点で呼び出し元に生きているオブジェクトもリークとして報告されるので、`exit` は `main` の最後に 1 回だけ、ほかの値をすべて解放した状態で呼ぶ (エラーの経路も同じ。`ok` の見本の `fail` がその形である)。
 スレッドが動いたままだとリーク検査が飛ばされ、`cirka: leak check skipped: N threads still running` が標準エラーに出る。何も確かめていないので、これもリークと同じく失敗にする (bless もしない)。終わる前にスレッドを join する。
