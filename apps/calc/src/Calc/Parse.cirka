@@ -1,0 +1,331 @@
+-- The lexer and the parser of the calculator: a line of text to an
+-- expression.
+--
+--   line   = NAME "=" sum | sum
+--   sum    = product { ("+" | "-") product }
+--   product = unary { ("*" | "/" | "%") unary }
+--   unary  = "-" unary | "+" unary | power
+--   power  = atom [ ("^" | "**") unary ]       (to the right: 2^3^2 = 2^9)
+--   atom   = NUMBER | NAME | NAME "(" [ sum { "," sum } ] ")" | "(" sum ")"
+module Calc.Parse;
+
+import Calc.Rat;
+import Data.String as S;
+
+data Tok {
+  TNum String;
+  TId String;
+  TPlus;
+  TMinus;
+  TStar;
+  TSlash;
+  TPercent;
+  TCaret;
+  TLParen;
+  TRParen;
+  TComma;
+  TAssign;
+}
+
+-- An expression. A binary operation carries the character code of its
+-- operator (`+` 43, `-` 45, `*` 42, `/` 47, `%` 37, `^` 94).
+data Expr {
+  ENum Rat;
+  EVar String;
+  ENeg Expr;
+  EBin Int Expr Expr;
+  ECall String (List Expr);
+}
+
+data Line {
+  LBlank;
+  LExpr Expr;
+  LAssign String Expr;
+}
+
+-- ---- the lexer ----
+
+fn byteAt(s : String, i : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (i >= strLength s) {
+    0 - 1
+  } else {
+    primStrIndex s i
+  }
+}
+
+fn isNameStart(c : Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+
+fn nameEnd(s : String, i : Int) -> Int {
+  let c = byteAt s i;
+  if (isNameStart c || isDigit c) { nameEnd s (i + 1) } else { i }
+}
+
+fn digitsEnd(s : String, i : Int) -> Int {
+  if (isDigit (byteAt s i)) { digitsEnd s (i + 1) } else { i }
+}
+
+-- The end of the number that starts at `i`: digits, and a `.` with digits.
+fn numberEnd(s : String, i : Int) -> Int {
+  let j = digitsEnd s i;
+  if (byteAt s j == 46 && isDigit (byteAt s (j + 1))) { digitsEnd s (j + 1) } else { j }
+}
+
+-- The number of bytes of the UTF-8 character that starts with the byte `b`.
+fn charLen(b : Int) -> Int {
+  if (b >= 240) {
+    4
+  } else if (b >= 224) {
+    3
+  } else if (b >= 192) {
+    2
+  } else {
+    1
+  }
+}
+
+fn cut(s : String, i : Int, j : Int) -> String { S.fromStr (S.slice (S.toStr s) i j) }
+
+fn lexAll(s : String, i : Int, acc : List Tok) -> Result String (List Tok) {
+  let c = byteAt s i;
+  if (c < 0) {
+    Ok (reverse acc)
+  } else if (c == 32 || c == 9 || c == 10 || c == 13) {
+    lexAll s (i + 1) acc
+  } else if (isDigit c || (c == 46 && isDigit (byteAt s (i + 1)))) {
+    let j = numberEnd s i;
+    lexAll s j (TNum (cut s i j) :: acc)
+  } else if (isNameStart c) {
+    let j = nameEnd s i;
+    lexAll s j (TId (cut s i j) :: acc)
+  } else if (c == 42 && byteAt s (i + 1) == 42) {
+    lexAll s (i + 2) (TCaret :: acc)
+  } else {
+    match symbol c {
+      Nothing => Err ("unexpected character `" ++ cut s i (i + charLen c) ++ "'");
+      Just t => lexAll s (i + 1) (t :: acc);
+    }
+  }
+}
+
+fn symbol(c : Int) -> Maybe Tok {
+  if (c == 43) {
+    Just TPlus
+  } else if (c == 45) {
+    Just TMinus
+  } else if (c == 42) {
+    Just TStar
+  } else if (c == 47) {
+    Just TSlash
+  } else if (c == 37) {
+    Just TPercent
+  } else if (c == 94) {
+    Just TCaret
+  } else if (c == 40) {
+    Just TLParen
+  } else if (c == 41) {
+    Just TRParen
+  } else if (c == 44) {
+    Just TComma
+  } else if (c == 61) {
+    Just TAssign
+  } else {
+    Nothing
+  }
+}
+
+fn tokText(t : Tok) -> String {
+  match t {
+    TNum s => "number " ++ s;
+    TId s => "name " ++ s;
+    TPlus => "`+'";
+    TMinus => "`-'";
+    TStar => "`*'";
+    TSlash => "`/'";
+    TPercent => "`%'";
+    TCaret => "`^'";
+    TLParen => "`('";
+    TRParen => "`)'";
+    TComma => "`,'";
+    TAssign => "`='";
+  }
+}
+
+-- ---- the parser ----
+
+-- A line: nothing, an expression, or an assignment.
+fn parseLine(ts : List Tok) -> Result String Line {
+  match ts {
+    [] => Ok LBlank;
+    TId name :: TAssign :: rest => match parseFull rest {
+      Err m => Err m;
+      Ok x => Ok (LAssign name x);
+    };
+    _ => match parseFull ts {
+      Err m => Err m;
+      Ok x => Ok (LExpr x);
+    };
+  }
+}
+
+-- An expression that uses all the tokens.
+fn parseFull(ts : List Tok) -> Result String Expr {
+  match parseBin 0 ts {
+    Err m => Err m;
+    Ok (x, rest) => match rest {
+      [] => Ok x;
+      t :: _ => Err ("unexpected " ++ tokText t);
+    };
+  }
+}
+
+-- Level 0 is a sum, level 1 a product.
+fn parseBin(level : Int, ts : List Tok) -> Result String (Expr, List Tok) {
+  match parseOperand level ts {
+    Err m => Err m;
+    Ok (left, rest) => binLoop level left rest;
+  }
+}
+
+fn parseOperand(level : Int, ts : List Tok) -> Result String (Expr, List Tok) {
+  if (level == 0) { parseBin 1 ts } else { parseUnary ts }
+}
+
+fn binLoop(level : Int, left : Expr, ts : List Tok) -> Result String (Expr, List Tok) {
+  match ts {
+    [] => Ok (left, ts);
+    t :: rest => {
+      let op = opOf level t;
+      if (op == 0) {
+        Ok (left, ts)
+      } else {
+        match parseOperand level rest {
+          Err m => Err m;
+          Ok (right, more) => binLoop level (EBin op left right) more;
+        }
+      }
+    };
+  }
+}
+
+-- The operator code of a token at the level, or 0.
+fn opOf(level : Int, t : Tok) -> Int {
+  if (level == 0) {
+    match t {
+      TPlus => 43;
+      TMinus => 45;
+      _ => 0;
+    }
+  } else {
+    match t {
+      TStar => 42;
+      TSlash => 47;
+      TPercent => 37;
+      _ => 0;
+    }
+  }
+}
+
+fn parseUnary(ts : List Tok) -> Result String (Expr, List Tok) {
+  match ts {
+    TMinus :: rest => match parseUnary rest {
+      Err m => Err m;
+      Ok (x, more) => Ok (ENeg x, more);
+    };
+    TPlus :: rest => parseUnary rest;
+    _ => parsePower ts;
+  }
+}
+
+fn parsePower(ts : List Tok) -> Result String (Expr, List Tok) {
+  match parseAtom ts {
+    Err m => Err m;
+    Ok (base, rest) => match rest {
+      TCaret :: more => match parseUnary more {
+        Err m => Err m;
+        Ok (ex, more2) => Ok (EBin 94 base ex, more2);
+      };
+      _ => Ok (base, rest);
+    };
+  }
+}
+
+fn parseAtom(ts : List Tok) -> Result String (Expr, List Tok) {
+  match ts {
+    [] => Err "the expression ends too early";
+    TNum s :: rest => Ok (ENum (ratOfDecimal s), rest);
+    TId name :: TLParen :: rest => match rest {
+      TRParen :: more => Ok (ECall name [], more);
+      _ => parseArgs name [] rest;
+    };
+    TId name :: rest => Ok (EVar name, rest);
+    TLParen :: rest => match parseBin 0 rest {
+      Err m => Err m;
+      Ok (x, more) => match more {
+        TRParen :: after => Ok (x, after);
+        _ => Err "`)' is missing";
+      };
+    };
+    t :: _ => Err ("unexpected " ++ tokText t);
+  }
+}
+
+-- The arguments of a call, after `name(`.
+fn parseArgs(name : String, acc : List Expr, ts : List Tok) -> Result String (Expr, List Tok) {
+  match parseBin 0 ts {
+    Err m => Err m;
+    Ok (arg, rest) => match rest {
+      TComma :: more => parseArgs name (arg :: acc) more;
+      TRParen :: more => Ok (ECall name (reverse (arg :: acc)), more);
+      _ => Err "`,' or `)' is expected in a call";
+    };
+  }
+}
+
+-- The expression of a text.
+fn parseText(text : String) -> Result String Line {
+  match lexAll text 0 [] {
+    Err m => Err m;
+    Ok ts => if (length ts > 5000) { Err "the expression is too long" } else { parseLine ts };
+  }
+}
+
+fn lineKind(r : Result String Line) -> Int {
+  match r {
+    Err _ => 0 - 1;
+    Ok LBlank => 0;
+    Ok (LExpr _) => 1;
+    Ok (LAssign _ _) => 2;
+  }
+}
+
+test "lines are read" {
+  assert
+    (lineKind (parseText "")
+      == 0
+      && lineKind (parseText "1 + 2 * 3")
+      == 1
+      && lineKind (parseText "x = 2 ^ 3 ^ 2")
+      == 2
+      && lineKind (parseText "max(1, 2) % 3")
+      == 1)
+    "kinds"
+}
+
+test "errors are reported" {
+  assert
+    (lineKind (parseText "1 +")
+      == 0
+      - 1
+      && lineKind (parseText "(1")
+      == 0
+      - 1
+      && lineKind (parseText "1 2")
+      == 0
+      - 1
+      && lineKind (parseText "1 $ 2")
+      == 0
+      - 1)
+    "errors"
+}

@@ -1,0 +1,2 @@
+-c
+A=x; B=$A$A; echo $B

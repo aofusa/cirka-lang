@@ -1,0 +1,2 @@
+-c
+cat nosuch 2>&1 > only.txt; cat only.txt; echo [$?]

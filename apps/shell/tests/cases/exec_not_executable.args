@@ -1,0 +1,2 @@
+-c
+./noexec.sh; echo $?

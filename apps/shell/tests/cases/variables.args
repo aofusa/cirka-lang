@@ -1,0 +1,2 @@
+-c
+X=hello; echo $X ${X}world "$X"

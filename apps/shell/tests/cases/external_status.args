@@ -1,0 +1,2 @@
+-c
+cat nosuchfile; echo $?
