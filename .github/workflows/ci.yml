@@ -443,6 +443,7 @@ jobs:
       - name: Check the files
         run: |
           set -o pipefail
+          python3 -I scripts/check-cross-artifacts.py --self-test
           flags=()
           if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
           python3 -I scripts/check-cross-artifacts.py "$TARGET_OS" "$RUNNER_TEMP/cross/$TARGET_OS" \
@@ -464,7 +465,10 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: cross-${{ matrix.os }}
-          path: ${{ runner.temp }}/cross/${{ matrix.os }}
+          # Not tests-win/ when the tests are built: cross-windows-tests holds them.
+          path: |
+            ${{ runner.temp }}/cross/${{ matrix.os }}
+            ${{ matrix.tests == '1' && format('!{0}/cross/{1}/tests-win', runner.temp, matrix.os) || '' }}
           retention-days: 7
           if-no-files-found: warn
       # The Windows test binaries alone, the directory the main session

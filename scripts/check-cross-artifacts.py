@@ -5,10 +5,12 @@ library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64]
+    python3 -I scripts/check-cross-artifacts.py --self-test
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
 0x8664, PE32+), console programs (subsystem 3), whose import tables name no
-C runtime DLL of Visual C++ (VCRUNTIME, MSVCP, api-ms-win-crt-*): the C
+C runtime DLL (vcruntime*, msvcp*, msvcr*, concrt*, vccorlib*, ucrtbase*,
+msvcrt.dll, api-ms-win-crt-*, in any case) and do name KERNEL32.dll: the C
 runtime is linked in (`+crt-static`), so the program starts on a Windows that
 has no redistributable package. The delay-load table is read too.
 
@@ -40,16 +42,42 @@ import struct
 import sys
 
 # DLLs that a bare Windows does not have (the Visual C++ redistributable
-# package installs them). api-ms-win-crt-* are the forwarders of the
-# universal C runtime: Windows 10 has them, but a statically linked
-# program does not import them, so one that does was linked dynamically.
-# The debug CRTs (`/MDd`: VCRUNTIME140D.dll, MSVCP140D.dll, ucrtbased.dll)
-# end in `d`.
-FORBIDDEN = re.compile(
-    r"^(vcruntime\d+(_\d+)?d?|msvcp\d+(_\w+)?d?|msvcr\d+d?|msvcrtd|concrt\d+d?|vccorlib\d+d?"
-    r"|ucrtbased?|api-ms-win-crt-.*)\.dll$",
-    re.I,
+# package installs them), and the dynamic universal C runtime. The C runtime
+# is linked in (`+crt-static`, ADR-283), so none of these may be imported.
+# Refused by prefix, case-insensitively, which also covers the debug `...d`
+# forms and the `_1`, `_2`, `_threads` and `_atomic_wait` ones:
+# vcruntime*, msvcp*, concrt*, vccorlib*, ucrtbase*; every api-ms-win-crt-*
+# (the UCRT forwarders; the other api-ms-win-core-* names are Windows' own
+# and are fine); and msvcrt.dll. Other names, such as msvcr120.dll, are
+# refused too.
+FORBIDDEN_PREFIXES = (
+    "vcruntime",
+    "msvcp",
+    "msvcr",
+    "concrt",
+    "vccorlib",
+    "ucrtbase",
+    "api-ms-win-crt-",
 )
+# Every executable of a Windows build imports at least this DLL.
+REQUIRED_DLL = "kernel32.dll"
+
+
+def forbidden_dll(name):
+    """Whether the import name is a C runtime DLL that must not be used."""
+    low = name.lower()
+    return low.startswith(FORBIDDEN_PREFIXES)
+
+
+def crt_problem(dlls):
+    """A message when the import list breaks the static-CRT rules, else None."""
+    bad = [d for d in dlls if forbidden_dll(d)]
+    if bad:
+        return "imports the C runtime DLLs " + ", ".join(bad) + " (link the C runtime statically: +crt-static)"
+    if REQUIRED_DLL not in (d.lower() for d in dlls):
+        return "does not import KERNEL32.dll (an empty or unexpected import table)"
+    return None
+
 
 PE_MACHINE_X86_64 = 0x8664
 PE_SUBSYSTEM_CONSOLE = 3
@@ -159,13 +187,9 @@ def check_pe(path):
         raise Bad(f"optional header magic {magic:#x}, expected 0x20b (PE32+)")
     if subsystem != PE_SUBSYSTEM_CONSOLE:
         raise Bad(f"subsystem {subsystem}, expected {PE_SUBSYSTEM_CONSOLE} (console)")
-    bad = [d for d in dlls if FORBIDDEN.match(d)]
-    if bad:
-        raise Bad(
-            "imports the C runtime DLLs "
-            + ", ".join(bad)
-            + " (link the C runtime statically: +crt-static)"
-        )
+    problem = crt_problem(dlls)
+    if problem:
+        raise Bad(problem)
     return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), no C runtime DLL"
 
 
@@ -384,7 +408,49 @@ def check_tests(root):
     return results
 
 
+def self_test():
+    """The classifier on known names; returns the number of failures."""
+    failed = 0
+
+    def expect(label, got, want):
+        nonlocal failed
+        if got != want:
+            failed += 1
+            print(f"FAIL self-test {label}: got {got!r}, expected {want!r}")
+
+    for name in (
+        "VCRUNTIME140_1.dll",
+        "msvcp140d_atomic_wait.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "ucrtbased.dll",
+        "MSVCRT.dll",
+        "concrt140.dll",
+    ):
+        expect(f"refuse {name}", forbidden_dll(name), True)
+    for name in (
+        "KERNEL32.dll",
+        "bcrypt.dll",
+        "ntdll.dll",
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+    ):
+        expect(f"accept {name}", forbidden_dll(name), False)
+    expect("empty import list", crt_problem([]) is not None, True)
+    expect("no KERNEL32", crt_problem(["ntdll.dll"]) is not None, True)
+    expect(
+        "usual imports",
+        crt_problem(["KERNEL32.dll", "bcrypt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll"]),
+        None,
+    )
+    expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
+    if not failed:
+        print("ok   self-test")
+    return failed
+
+
 def main(argv):
+    if argv == ["--self-test"]:
+        return 1 if self_test() else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("os", choices=["windows", "macos"])
     ap.add_argument("dir")

@@ -173,8 +173,14 @@ RUN if [ "${BUILD_TESTS}" = 1 ]; then \
         test -n "$crt" || { echo "no crt/lib/x86_64/libcmt.lib under $XWIN_CACHE_DIR" >&2; exit 1; }; \
         sdk="$(dirname "$(dirname "$(dirname "$(dirname "$crt")")")")"; \
         ls -d "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/um/x86_64" "$sdk/sdk/lib/ucrt/x86_64"; \
-        ls "$sdk/sdk/lib/um/x86_64" | grep -i -E '^(kernel32|bcrypt)\.lib$'; \
-        ls "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/ucrt/x86_64" | grep -i -E '^lib(cmt|vcruntime|ucrt)\.lib$'; \
+        for lib in kernel32 bcrypt; do \
+            ls "$sdk/sdk/lib/um/x86_64" | grep -i -E "^${lib}\.lib$" \
+                || { echo "no ${lib}.lib under $sdk/sdk/lib/um/x86_64" >&2; exit 1; }; \
+        done; \
+        for lib in libcmt libvcruntime libucrt; do \
+            ls "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/ucrt/x86_64" | grep -i -E "^${lib}\.lib$" \
+                || { echo "no ${lib}.lib under the CRT and UCRT directories of $sdk" >&2; exit 1; }; \
+        done; \
         cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
         PATH="$llvm:$PATH" \
             CIRKA_CLANG="$llvm/clang" \
