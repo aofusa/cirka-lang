@@ -77,6 +77,8 @@ SHARDS = {
             "test bench",
             "test bindgen",
             "test remote_script",
+            # The bidirectional FFI examples (FEAT-1041).
+            "test ffi_examples",
             # An ignored test: it only runs with the control lines of
             # 10-testing.md §6.2 (FEAT-1042).
             "test ir_hashes",

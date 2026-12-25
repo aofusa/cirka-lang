@@ -1,0 +1,123 @@
+-- A CirkaLang library that a C program calls (FEAT-1041, 08-ffi.md §10).
+-- Each `export "C" fn` is a C function with the same name: a scalar, a
+-- pointer and a length over a C array, an extern struct by pointer and by
+-- value, a callback (with and without a context pointer) and a C string
+-- with the output in a buffer of the caller. Nothing that Cirka allocates
+-- crosses to C: the caller owns every buffer.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Point { x : CDouble; y : CDouble }
+  fn call_int(FunPtr (CInt -> CInt), CInt) -> CInt = "dynamic";
+  fn call_each(FunPtr (Ptr () -> CDouble -> IO ()), Ptr (), CDouble) -> IO () = "dynamic";
+}
+
+fn dmul(a : CDouble, b : CDouble) -> CDouble { MkCDouble (fromCDouble a * fromCDouble b) }
+
+fn dadd(a : CDouble, b : CDouble) -> CDouble { MkCDouble (fromCDouble a + fromCDouble b) }
+
+-- Scalars: `Int` is `int64_t`, `CInt` is `int`.
+export "C" fn demo_add(a : Int, b : Int) -> Int { a + b }
+
+export "C" fn demo_mul(a : CInt, b : CInt) -> CInt { MkCInt (fromCInt a * fromCInt b) }
+
+-- A C array of `double`: a pointer and a length.
+fn sumFrom(xs : Ptr CDouble, i : Int, n : Int, acc : Float) -> IO Float {
+  if (i >= n) { pure acc } else do {
+    v <- peekElemOff xs i;
+    sumFrom xs (i + 1) n (acc + fromCDouble v)
+  }
+}
+
+export "C" fn demo_sum(xs : Ptr CDouble, n : CSize) -> IO CDouble do {
+  s <- sumFrom xs 0 (fromCSize n) 0.0;
+  pure (MkCDouble s)
+}
+
+fn scaleFrom(xs : Ptr CDouble, i : Int, n : Int, k : CDouble) -> IO () {
+  if (i >= n) { pure () } else do {
+    v <- peekElemOff xs i;
+    pokeElemOff xs i (dmul v k);
+    scaleFrom xs (i + 1) n k
+  }
+}
+
+-- Writes into the caller's array.
+export "C" fn demo_scale(xs : Ptr CDouble, n : CSize, k : CDouble) -> IO () do {
+  scaleFrom xs 0 (fromCSize n) k
+}
+
+-- An extern struct by pointer (read, and written in place) and by value.
+export "C" fn demo_point_norm(p : Ptr Point) -> IO CDouble do {
+  v <- peek p;
+  let x = fromCDouble (Point.x v);
+  let y = fromCDouble (Point.y v);
+  pure (MkCDouble (sqrt (x * x + y * y)))
+}
+
+export "C" fn demo_point_scale(p : Ptr Point, k : CDouble) -> IO () do {
+  v <- peek p;
+  poke p (MkPoint (dmul (Point.x v) k) (dmul (Point.y v) k))
+}
+
+export "C" fn demo_point_add(a : Point, b : Point) -> Point {
+  MkPoint (dadd (Point.x a) (Point.x b)) (dadd (Point.y a) (Point.y b))
+}
+
+-- A callback: a C function pointer that Cirka calls.
+export "C" fn demo_apply_twice(f : FunPtr (CInt -> CInt), x : CInt) -> CInt {
+  call_int f (call_int f x)
+}
+
+-- A callback with a context pointer, which C passes back untouched.
+fn eachFrom(
+  xs : Ptr CDouble,
+  i : Int,
+  n : Int,
+  cb : FunPtr (Ptr () -> CDouble -> IO ()),
+  ctx : Ptr ()
+) -> IO () {
+  if (i >= n) { pure () } else do {
+    v <- peekElemOff xs i;
+    call_each cb ctx v;
+    eachFrom xs (i + 1) n cb ctx
+  }
+}
+
+export "C" fn demo_each(
+  xs : Ptr CDouble,
+  n : CSize,
+  cb : FunPtr (Ptr () -> CDouble -> IO ()),
+  ctx : Ptr ()
+) -> IO () do {
+  eachFrom xs 0 (fromCSize n) cb ctx
+}
+
+-- A C string in, and a C string out in the caller's buffer: copies at most
+-- `limit` bytes of `src` into `dst` and ends it with a NUL byte. The result
+-- is the number of bytes copied.
+fn copyBytes(src : Ptr CChar, dst : Ptr CChar, i : Int, limit : Int) -> IO Int do {
+  b <- peekByte src i;
+  if (b == 0 || i >= limit) do {
+    pokeByte dst i 0;
+    pure i
+  } else do {
+    pokeByte dst i b;
+    copyBytes src dst (i + 1) limit
+  }
+}
+
+export "C" fn demo_greet(name : Ptr CChar, out : Ptr CChar, cap : CSize) -> IO CInt do {
+  s <- peekCString name;
+  let room = fromCSize cap - 1;
+  if (room < 0) do {
+    pure (MkCInt 0)
+  } else do {
+    n <- withCString ("Hello, " ++ s ++ "!") (\src => copyBytes src out 0 room);
+    pure (MkCInt n)
+  }
+}
+
+fn main() -> IO () { pure () }

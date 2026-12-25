@@ -1,0 +1,179 @@
+//! The bidirectional FFI examples of `examples/ffi/` (FEAT-1041,
+//! docs/design/08-ffi.md §10.4): C, Rust and Python call CirkaLang
+//! libraries, and a CirkaLang program calls a C library.
+//!
+//! Each example has a `build.sh` with the commands a user types. The test
+//! runs that script with the variables `CIRKA`, `CC`, `CIRKA_INCLUDE` and
+//! `OUT` (a work directory under `_build/test-work/`), then runs what it
+//! built with `CIRKA_LEAK_CHECK=1` (the examples build with the debug
+//! runtime). A program must exit with 0 and write nothing to stderr (a leak
+//! is reported there), and its stdout is compared with the example's
+//! `expected/*.stdout` (`CIRKA_BLESS=1` writes them).
+//!
+//! A case is skipped, with a line `[ffi-examples] skipped <case>: <why>`
+//! that the summary counts, only when a tool it needs is not installed
+//! (`python3`, `valgrind`). Every other problem is a failure.
+
+use cirka_testkit::{
+    Case, Header, Outcome, RunOutput, check_expect, repo_root, run_suite, run_with_stdin,
+    valgrind_command, valgrind_errors,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The result of a case: passed (`Ok(None)`), skipped because a tool is
+/// missing (`Ok(Some(why))`), or failed.
+type CaseResult = Result<Option<String>, String>;
+
+fn example_dir(name: &str) -> PathBuf {
+    repo_root().join("examples/ffi").join(name)
+}
+
+fn work(case: &str) -> PathBuf {
+    cirka_testkit::work_dir("ffi-examples", case)
+}
+
+/// Runs `build.sh` of the example `name` with `OUT` set to `out` (and the
+/// `extra` variables). The script prints nothing the test needs.
+fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), String> {
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let mut cmd = Command::new("sh");
+    cmd.arg(example_dir(name).join("build.sh"))
+        .current_dir(out)
+        .env("CIRKA", cirka)
+        .env("CC", &cfg.clang)
+        .env(
+            "CIRKA_INCLUDE",
+            repo_root().join("crates/cirka-runtime/include"),
+        )
+        .env("OUT", out);
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {name}/build.sh: {e}"))?;
+    if r.code != 0 {
+        return Err(format!(
+            "{name}/build.sh exited with {}:\n{}{}",
+            r.code, r.stdout, r.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Runs a program of an example with the leak check on (and no statistics).
+fn run_program(mut cmd: Command, what: &str) -> Result<RunOutput, String> {
+    cmd.env("CIRKA_LEAK_CHECK", "1").env_remove("CIRKA_STATS");
+    run_with_stdin(cmd, None).map_err(|e| format!("cannot run {what}: {e}"))
+}
+
+/// A program that must exit with 0 and write nothing to stderr (no leak);
+/// its stdout is the file `expected`.
+fn expect_clean(r: &RunOutput, what: &str, expected: &Path) -> Result<(), String> {
+    if r.code != 0 || !r.stderr.is_empty() {
+        return Err(format!("{what}: exit {}\n{}{}", r.code, r.stdout, r.stderr));
+    }
+    check_expect(expected, &r.stdout).map_err(|e| format!("{what}: {e}"))
+}
+
+/// The exit code of a process that aborted (`SIGABRT`), as `exit_code`
+/// shows it: 128 + 6.
+const ABORTED: i32 = 134;
+
+/// A program whose export panics: it aborts with the message of the
+/// export, and prints nothing to stdout.
+fn expect_panic(r: &RunOutput, what: &str, sym: &str, text: &str) -> Result<(), String> {
+    let head = format!("cirka: uncaught exception in exported function {sym}: ");
+    if r.code != ABORTED
+        || !r.stdout.is_empty()
+        || !r.stderr.contains(&head)
+        || !r.stderr.contains(text)
+    {
+        return Err(format!(
+            "{what}: expected an abort (exit {ABORTED}) with `{head}{text}`, got exit {}\n{}{}",
+            r.code, r.stdout, r.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `tool --version` runs.
+fn tool_runs(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn valgrind_bin() -> String {
+    std::env::var("CIRKA_VALGRIND_BIN")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "valgrind".into())
+}
+
+/// `examples/ffi/c_to_cirka`: a C program calls a CirkaLang library linked
+/// as an archive and as a shared object. The leak check finds nothing, and
+/// the panic program aborts with the export's message.
+fn c_to_cirka() -> CaseResult {
+    let out = work("c_to_cirka");
+    build_example("c_to_cirka", &out, &[])?;
+    let expected = example_dir("c_to_cirka").join("expected/main.stdout");
+    for exe in ["main_static", "main_shared"] {
+        let r = run_program(Command::new(out.join(exe)), exe)?;
+        expect_clean(&r, exe, &expected)?;
+    }
+    let r = run_program(Command::new(out.join("panic_main")), "panic_main")?;
+    expect_panic(&r, "panic_main", "demo_fail", "demo failure")?;
+    Ok(None)
+}
+
+/// The static link of `c_to_cirka` under valgrind with the system
+/// allocator: no memory error.
+fn c_to_cirka_valgrind() -> CaseResult {
+    let bin = valgrind_bin();
+    if !tool_runs(&bin) {
+        return Ok(Some(format!("{bin} (CIRKA_VALGRIND_BIN) is not installed")));
+    }
+    let out = work("c_to_cirka_valgrind");
+    build_example("c_to_cirka", &out, &[])?;
+    let mut cmd = valgrind_command(&out.join("main_static"));
+    cmd.env("CIRKA_ALLOC", "system");
+    let r = run_program(cmd, "valgrind main_static")?;
+    if let Some(report) = valgrind_errors(&r) {
+        return Err(format!("valgrind reported errors:\n{report}"));
+    }
+    let expected = example_dir("c_to_cirka").join("expected/main.stdout");
+    expect_clean(&r, "valgrind main_static", &expected)?;
+    Ok(None)
+}
+
+#[test]
+fn ffi_examples() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    // Built once here, not by the first case that needs it.
+    let _ = cirka_integration::cli_bins();
+    let names = ["c_to_cirka", "c_to_cirka_valgrind"];
+    let cases: Vec<Case> = names
+        .iter()
+        .map(|n| Case {
+            path: example_dir(n.trim_end_matches("_valgrind")),
+            name: n.to_string(),
+            header: Header::default(),
+        })
+        .collect();
+    run_suite("ffi-examples", &cases, |c| {
+        let r = match c.name.as_str() {
+            "c_to_cirka" => c_to_cirka(),
+            "c_to_cirka_valgrind" => c_to_cirka_valgrind(),
+            other => Err(format!("unknown case {other}")),
+        };
+        match r {
+            Ok(None) => Outcome::Pass,
+            Ok(Some(why)) => Outcome::Skip(why),
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}

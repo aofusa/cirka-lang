@@ -82,3 +82,7 @@ path = "remote_script.rs"
 [[test]]
 name = "ir_hashes"
 path = "ir_hashes.rs"
+
+[[test]]
+name = "ffi_examples"
+path = "ffi_examples.rs"
