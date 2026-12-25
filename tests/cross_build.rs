@@ -66,16 +66,20 @@ fn stages(dockerfile: &str) -> Vec<(String, String)> {
 
 #[test]
 fn dockerfiles_have_the_stages_and_pins() {
-    for (file, base, want) in [
+    // The packages of the compilers: macOS builds one per universal2 run
+    // (BUG-0203).
+    for (file, base, want, packages) in [
         (
             "docker/Dockerfile.windows",
             "messense/cargo-xwin",
             &["tool-builder", "cacher", "builder", "tests", "artifact"][..],
+            "-p cirka -p achc",
         ),
         (
             "docker/Dockerfile.macos",
             "messense/cargo-zigbuild",
             &["tool-builder", "cacher", "builder", "artifact"][..],
+            "-p \"$p\"",
         ),
     ] {
         let text = read(file);
@@ -100,7 +104,7 @@ fn dockerfiles_have_the_stages_and_pins() {
         );
         // The runtime is built only when asked (`--runtime`).
         assert!(text.contains("ARG BUILD_RUNTIME=0"), "{file}");
-        assert!(text.contains("-p cirka -p achc"), "{file}");
+        assert!(text.contains(packages), "{file}");
         assert!(text.contains("--locked"), "{file}");
     }
 }
@@ -213,6 +217,10 @@ fn the_macos_build_is_universal2() {
     assert!(text.contains("--target aarch64-apple-darwin"));
     assert!(text.contains("--target x86_64-apple-darwin"));
     assert!(text.contains("cargo zigbuild"));
+    // One package per universal2 run: one run of both paired the slices of
+    // the two binaries by the order they were built (BUG-0203).
+    assert!(text.contains("for p in cirka achc; do"));
+    assert!(!text.contains("-p cirka -p achc"));
 }
 
 /// The macOS runtime stage builds the four archives (two architectures,
@@ -927,6 +935,43 @@ fn the_checker_rejects_the_wrong_machine_subsystem_and_c_runtime_dlls() {
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("FAIL") && out.contains("achc.exe"), "{out}");
+}
+
+/// A universal2 compiler whose slice holds the other compiler's usage text
+/// is the other program: one universal2 build of both had swapped their
+/// arm64 slices, so that `cirka` ran achc on an arm64 Mac (BUG-0203).
+#[test]
+fn the_checker_finds_a_slice_of_the_other_compiler() {
+    let d = fresh("macho-swap");
+    // The usage text in the arm64 slice (at 0x2000, after its header and
+    // load command), with the fat entry's size made to cover it.
+    let with_usage = |text: &[u8]| {
+        let mut v = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
+        v[0x2000 + 64..0x2000 + 64 + text.len()].copy_from_slice(text);
+        put32_be(&mut v, 8 + 20 + 12, 0x1000);
+        v
+    };
+    write_all(
+        &d,
+        &[
+            ("cirka", with_usage(b"usage: cirka <build|run")),
+            ("achc", with_usage(b"usage: achc <build|run")),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    write_all(
+        &d,
+        &[
+            ("cirka", with_usage(b"usage: achc <build|run")),
+            ("achc", with_usage(b"usage: cirka <build|run")),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the arm64 slice of cirka is achc"), "{out}");
+    assert!(out.contains("the arm64 slice of achc is cirka"), "{out}");
+    assert!(!out.contains("Traceback"), "{out}");
 }
 
 #[test]

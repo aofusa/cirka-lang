@@ -241,3 +241,7 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
     リトルエンディアンの形) を読み、ランタイムの入口 `_main`・`_cirka_panic` があることを求める (目次のないアーカイブは ld64 がリンクできない)。
     自己試験と `tests/cross_build.rs` に、目次のないもの・入口のないもの・切れた目次の場合を足した。本物のアーカイブでの確かめは CI の
     `macos-runtime` (検査が落ちても成果物は上がる)。
+- 2026-12-25 Mac での初の実行 (第 2b ラウンド、arm64、CI の実行 51766663532 の成果物、ランナーとリストは bf22954a): 118 のビルドが
+  すべて `achc: unsupported input file` で失敗した (0 通過)。universal2 の `cirka` と `achc` の arm64 のスライスが入れ替わっていた (BUG-0203)。
+  `Dockerfile.macos` を 1 回 1 パッケージにし、検査にスライスのプログラムの確認を足した。CI で作り直した成果物で Mac の実行をやり直す。
+  - 同じ成果物で、新しい目次の検査は 4 つのアーカイブを通した (rustc は `__.SYMDEF` を書き、1388 の名前に `_main`・`_cirka_panic` がある)。

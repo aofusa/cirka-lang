@@ -88,11 +88,18 @@ ARG BUILD_RUNTIME=0
 COPY --from=cacher /zig-cache /zig-cache
 COPY . /app
 
-# `-p cirka -p achc`: only the compilers. The workspace also holds the
+# Only the compilers, one package per run: the workspace also holds the
 # runtime (a staticlib) and the test crate, which this stage does not need.
-RUN cargo zigbuild --release --locked --target universal2-apple-darwin -p cirka -p achc \
-    && mkdir -p /out \
-    && cp target/universal2-apple-darwin/release/cirka target/universal2-apple-darwin/release/achc /out/
+# One universal2 run of both packages paired the slices of the two
+# binaries by the order they were built, and the arm64 slices of cirka and
+# achc came out swapped (BUG-0203). A run with one binary has nothing to
+# pair wrongly; check-cross-artifacts.py checks the program of each slice.
+RUN mkdir -p /out \
+    && for p in cirka achc; do \
+         cargo zigbuild --release --locked --target universal2-apple-darwin -p "$p" \
+         && cp "target/universal2-apple-darwin/release/$p" /out/ \
+         || exit 1; \
+       done
 
 # `cargo zigbuild` for a staticlib only compiles: zig is the C compiler and
 # nothing is linked. RUSTFLAGS is set to the empty string on purpose, as

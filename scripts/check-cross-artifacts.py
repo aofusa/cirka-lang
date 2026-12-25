@@ -117,6 +117,11 @@ ARCH_CPUS = {
     "x86_64": {CPU_X86_64},
     "aarch64": {CPU_ARM64},
 }
+# The first words of each compiler's usage text (crates/cirka/src/main.rs,
+# crates/achc/src/main.rs). A slice of one that holds the other's text is
+# the other program: one universal2 build of both paired their slices by
+# the order they were built (BUG-0203).
+USAGE_MARKS = {"cirka": b"usage: cirka <", "achc": b"usage: achc <"}
 
 
 class Bad(Exception):
@@ -242,6 +247,18 @@ def macho_slice(data, off):
     return u32(data, off + 4), u32(data, off + 12), signed
 
 
+def program_problem(name, cpu, piece):
+    """Why the slice `piece` (for `cpu`) of the compiler `name` is not that
+    compiler: it holds the other compiler's usage text. None when it does
+    not, and for a name that is neither."""
+    if name not in USAGE_MARKS:
+        return None
+    for other, mark in USAGE_MARKS.items():
+        if other != name and mark in piece:
+            return f"the {CPU_NAMES.get(cpu, hex(cpu))} slice of {name} is {other} (it holds {other}'s usage text)"
+    return None
+
+
 def check_macho(path, arch):
     data = read(path)
     if len(data) < 8:
@@ -254,20 +271,23 @@ def check_macho(path, arch):
         if not 0 < n < 32:
             raise Bad(f"fat header with {n} architectures")
         size = 32 if wide else 20
+        pieces = []
         for i in range(n):
             e = 8 + size * i
             cpu = u32(data, e, ">")
             if wide:
-                off = struct.unpack_from(">Q", data, e + 8)[0]
+                off, length = struct.unpack_from(">QQ", data, e + 8)
             else:
-                off = u32(data, e + 8, ">")
+                off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
             slices.append((cpu, macho_slice(data, off)))
+            pieces.append((cpu, data[off : off + length]))
         for cpu, (inner, _, _) in slices:
             if cpu != inner:
                 raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
         kinds = [(cpu, ftype, signed) for cpu, (_, ftype, signed) in slices]
     elif u32(data, 0) == MACH_MAGIC_64:
         kinds = [macho_slice(data, 0)]
+        pieces = [(kinds[0][0], data)]
     else:
         raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
     cpus = {c for c, _, _ in kinds}
@@ -281,6 +301,10 @@ def check_macho(path, arch):
             raise Bad(f"{CPU_NAMES.get(cpu, hex(cpu))} slice has file type {ftype}, expected {MH_EXECUTE} (executable)")
         if cpu == CPU_ARM64 and not signed:
             raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not run unsigned code")
+    for cpu, piece in pieces:
+        problem = program_problem(os.path.basename(path), cpu, piece)
+        if problem:
+            raise Bad(problem)
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
     return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus)) + sig
@@ -612,6 +636,14 @@ def self_test():
             strings += n.encode() + b"\0"
         table = struct.pack(fmt, len(entries)) + entries + struct.pack(fmt, len(strings)) + strings
         return bsd(name, table + b"\0" * (-len(table) % 8))
+
+    expect("cirka's slice", program_problem("cirka", CPU_ARM64, b"..usage: cirka <build|run"), None)
+    got = program_problem("cirka", CPU_ARM64, b"..usage: achc <build|run")
+    expect("achc's slice in cirka", got, "the arm64 slice of cirka is achc (it holds achc's usage text)")
+    got = program_problem("achc", CPU_X86_64, b"usage: cirka <")
+    expect("cirka's slice in achc", got, "the x86_64 slice of achc is cirka (it holds cirka's usage text)")
+    expect("no usage text", program_problem("achc", CPU_ARM64, b"plain"), None)
+    expect("another file", program_problem("other", CPU_ARM64, b"usage: cirka <"), None)
 
     arm = macho_object(CPU_ARM64)
     sym = symdef(["_cirka_force", "_main", "_cirka_panic"])
