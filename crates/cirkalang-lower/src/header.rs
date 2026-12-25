@@ -309,9 +309,48 @@ struct Spelled {
     /// exports (E1277): a data type wrapping one value, instantiated
     /// (`Some`), or a pointer (`None`).
     path: Vec<Option<DataKey>>,
+    /// The function pointer types named in the declaration being spelled
+    /// (one export's signature, or one struct's or union's fields), by
+    /// what their spelling depends on ([`Spelled::fn_key`]): the name of
+    /// the first one, which the others of the same key reuse (ADR-290,
+    /// BUG-0199).
+    fn_names: BTreeMap<String, String>,
+    /// Whether a type was cut at the depth limit since the function
+    /// pointer type being spelled began: its spelling then depends on the
+    /// depth, and it is not reused.
+    cut: bool,
 }
 
 impl Spelled {
+    /// The key of the function pointer type `FunPtr f` met at the end of
+    /// `path` (ADR-290, BUG-0199): what its spelling depends on, so that
+    /// equal keys spell alike. It is `f` as written
+    /// ([`Ev::folded_key`]: equal keys are equal types, and the aliases
+    /// are not unfolded, so the key stays small where they nest) and the
+    /// frames of `path` that a cycle inside it could go back to: for each
+    /// data type of `path` (a key compared after evaluation), whether a
+    /// pointer comes after it. A repeat inside is a cycle when the same
+    /// data type is in `path` with a pointer after it, or is in `path` at
+    /// all and a pointer inside comes before the repeat (`spell`), so those
+    /// two facts are all that it reads of `path`. The depth is not in the
+    /// key: the check of exports accepts only types that `spell` writes
+    /// in full at the depth where they are (E1277, counted alike), and a
+    /// spelling that was cut at the depth limit is not reused (`cut`).
+    fn fn_key(&self, ev: &Ev<'_>, f: &Val) -> String {
+        let mut frames: Vec<(&DataKey, bool)> = Vec::new();
+        for (i, s) in self.path.iter().enumerate() {
+            let Some(k) = s else {
+                continue;
+            };
+            let pointer = self.path[i..].contains(&None);
+            match frames.iter().position(|(o, _)| *o == k) {
+                Some(j) => frames[j].1 |= pointer,
+                None => frames.push((k, pointer)),
+            }
+        }
+        format!("{} {frames:?}", ev.folded_key(f))
+    }
+
     /// Declares the function pointer type `name` as `decl`: once for the
     /// same type, an error (E1279) for another type of the same name.
     fn typedef(&mut self, name: &str, decl: String) {
@@ -572,6 +611,9 @@ impl Lower<'_> {
         };
         let fields = self.c_record_named_field_tys(g, r);
         let tag = self.p.short_name(g).to_string();
+        // Each struct or union names the function pointer types of its
+        // fields by itself (ADR-290).
+        sp.fn_names.clear();
         let mut lines = Vec::new();
         let mut by_value = Vec::new();
         for (name, fsp, ty) in &fields {
@@ -638,6 +680,8 @@ impl Lower<'_> {
 
     /// The prototype of the export `x`.
     fn prototype(&self, x: &ExportInfo, sp: &mut Spelled) -> Option<String> {
+        // Each export names its function pointer types by itself (ADR-290).
+        sp.fn_names.clear();
         let ty = self.p.type_of(x.def)?;
         let tv = self.ev().eval(&Vec::new(), ty);
         let (params, ret) = self.signature(&tv, &x.symbol, sp, 0)?;
@@ -655,7 +699,8 @@ impl Lower<'_> {
 
     /// The explicit parameters (name and C type) and the C result of the
     /// function type `v`: `IO R` is `R`, `()` is `void`. A function pointer
-    /// type among them is named `{base}_arg{i}_fn` (`{base}_ret_fn`). They
+    /// type among them is named `{base}_arg{i}_fn` (`{base}_ret_fn`), or
+    /// by the place where the same type came first (ADR-290). They
     /// are spelled at `depth`: the function pointer that `v` is the type
     /// of, if any, counted the level.
     #[allow(clippy::type_complexity)]
@@ -709,6 +754,17 @@ impl Lower<'_> {
     /// `extern_pass` passes it); a function pointer type becomes the
     /// `typedef` `{hint}_fn`.
     ///
+    /// Each function pointer type gets one `typedef` in one export's
+    /// signature, and in one struct's or union's fields (ADR-290,
+    /// BUG-0199): it is named after the first place where it comes, in the
+    /// order of this walk (the parameters from left to right, then the
+    /// result, depth first), and the same type again reuses the name
+    /// without being spelled again, where its spelling would be the same
+    /// ([`Spelled::fn_key`]). Before, every place made its own `typedef`,
+    /// so the header grew exponentially with the nesting (an alias of a
+    /// function type with 4 parameters of the alias below it, 16 times,
+    /// made about 4^16 of them); now it has one per type.
+    ///
     /// `depth` counts the levels as `check_exports` does (E1277): one for
     /// each function pointer, pointer and type wrapping one value, from 0
     /// at a parameter, a result or a field (a struct is spelled by its tag,
@@ -725,6 +781,7 @@ impl Lower<'_> {
     /// `void *`, not a pointer to a pointer down to the depth limit.
     fn spell(&self, v: &Val, hint: &str, sp: &mut Spelled, depth: u32) -> Option<String> {
         if depth > EXPORT_TYPE_DEPTH {
+            sp.cut = true;
             return None;
         }
         match self.whnf(v) {
@@ -753,7 +810,16 @@ impl Lower<'_> {
                         return Some(pointer(&inner));
                     }
                     Some("FunPtr") if args.len() == 1 => {
-                        let (ps, r) = self.signature(&args[0].0, hint, sp, depth + 1)?;
+                        let f = &args[0].0;
+                        let key = sp.fn_key(&self.ev(), f);
+                        if let Some(name) = sp.fn_names.get(&key) {
+                            return Some(name.clone());
+                        }
+                        let outer_cut = std::mem::take(&mut sp.cut);
+                        let sig = self.signature(f, hint, sp, depth + 1);
+                        let cut = sp.cut;
+                        sp.cut = outer_cut || cut;
+                        let (ps, r) = sig?;
                         let name = format!("{hint}_fn");
                         let ps: Vec<String> = ps.into_iter().map(|(_, t)| t).collect();
                         let decl = format!(
@@ -761,6 +827,9 @@ impl Lower<'_> {
                             declarator(&r, &format!("(*{name})({})", param_list(&ps)))
                         );
                         sp.typedef(&name, decl);
+                        if !cut && !self.out.get() {
+                            sp.fn_names.insert(key, name.clone());
+                        }
                         return Some(name);
                     }
                     Some(n) => {

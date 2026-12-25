@@ -1,0 +1,31 @@
+-- syntax: v2
+-- Function pointer types nested 16 levels deep through aliases, each with
+-- 4 parameters of the type below (BUG-0199, tests/driver.rs): the check of
+-- exports and the C header used to go through each type at every place it
+-- comes, about 4^16 times. Now the build ends at once, and the header has
+-- one `typedef` per level (ADR-290).
+module Main;
+
+import Foreign;
+
+fn f0() -> Type { CInt }
+fn f1() -> Type { FunPtr (f0 -> f0 -> f0 -> f0 -> CInt) }
+fn f2() -> Type { FunPtr (f1 -> f1 -> f1 -> f1 -> CInt) }
+fn f3() -> Type { FunPtr (f2 -> f2 -> f2 -> f2 -> CInt) }
+fn f4() -> Type { FunPtr (f3 -> f3 -> f3 -> f3 -> CInt) }
+fn f5() -> Type { FunPtr (f4 -> f4 -> f4 -> f4 -> CInt) }
+fn f6() -> Type { FunPtr (f5 -> f5 -> f5 -> f5 -> CInt) }
+fn f7() -> Type { FunPtr (f6 -> f6 -> f6 -> f6 -> CInt) }
+fn f8() -> Type { FunPtr (f7 -> f7 -> f7 -> f7 -> CInt) }
+fn f9() -> Type { FunPtr (f8 -> f8 -> f8 -> f8 -> CInt) }
+fn f10() -> Type { FunPtr (f9 -> f9 -> f9 -> f9 -> CInt) }
+fn f11() -> Type { FunPtr (f10 -> f10 -> f10 -> f10 -> CInt) }
+fn f12() -> Type { FunPtr (f11 -> f11 -> f11 -> f11 -> CInt) }
+fn f13() -> Type { FunPtr (f12 -> f12 -> f12 -> f12 -> CInt) }
+fn f14() -> Type { FunPtr (f13 -> f13 -> f13 -> f13 -> CInt) }
+fn f15() -> Type { FunPtr (f14 -> f14 -> f14 -> f14 -> CInt) }
+fn f16() -> Type { FunPtr (f15 -> f15 -> f15 -> f15 -> CInt) }
+
+export "C" fn e(cb : f16) -> CInt { MkCInt 0 }
+
+fn main() -> IO () { pure () }
