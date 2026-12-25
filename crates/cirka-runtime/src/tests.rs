@@ -190,9 +190,17 @@ fn exit_codes_and_signals() {
         assert_eq!(exit_status(code), status, "{code}");
     }
     let ending: Vec<i64> = (-1..=70).filter(|&s| ends_process(s)).collect();
-    let mut want: Vec<i64> = (1..=16).collect();
-    want.extend([24, 25, 26, 27, 29, 30, 31]);
-    want.extend(34..=64);
+    let mut want: Vec<i64>;
+    if cfg!(target_os = "macos") {
+        // Darwin's numbers (`sys/signal.h`): no SIGSTKFLT, SIGURG 16 and
+        // SIGINFO 29 ignored, SIGUSR1/2 30 and 31, no real-time signals.
+        want = (1..=15).collect();
+        want.extend([24, 25, 26, 27, 30, 31]);
+    } else {
+        want = (1..=16).collect();
+        want.extend([24, 25, 26, 27, 29, 30, 31]);
+        want.extend(34..=64);
+    }
     assert_eq!(ending, want);
 }
 
@@ -844,7 +852,16 @@ fn strerror_is_glibc_text() {
         cirka_drop(o);
         t
     };
+    // The pinned texts are glibc's on every OS, for Linux's numbers
+    // (ADR-259): macOS's C library has texts of its own.
+    assert_eq!(text(2), "No such file or directory");
+    assert_eq!(text(11), "Resource temporarily unavailable");
+    assert_eq!(text(111), "Connection refused");
+    assert_eq!(text(1067), "Unknown error 1067");
     for e in 0..=140i64 {
+        if !cfg!(target_os = "linux") {
+            break;
+        }
         let libc = std::io::Error::from_raw_os_error(e as i32).to_string();
         let libc = libc
             .strip_suffix(&format!(" (os error {e})"))
