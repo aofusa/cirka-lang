@@ -119,3 +119,14 @@ cirka build apps/games-core/dungeon/cui # 通る
     late_values・groups・index の期待出力は変えていない (第 3 回までの CI では、評価しない形が出ていた)。
   - テスト: `closed_calls_are_not_run_by_the_checker` に `Ev::quote` の確認を足し、`programs_have_no_matches_on_closed_calls` (impl_value_expr の
     プログラムの `Main` の定義に、変数でないものの場合分けがない) を加えた。
+- 第 5 回 (第 4 回のレビューの指摘、健全性): 検査器の鍵 (`measure.rs` の不透明な値・呼び出し・記録・代わりの変数の表) は `Ev::quote` で読み戻して
+  いたので、第 4 回から選ぶ読み戻しが検査器の残りの燃料を使い、燃料 0 では止まった閉じた場合分けがどれも `Error` になって、別々の値が同じ鍵と
+  同じ SMT の項になった (`need (id1 (if spin 200000 == 0 then 1 else 1) - id1 (if 1 == 2 then 5 else 0))` で `x - x == 0` が証明された)。
+  - 修正 (二重に): (a) 鍵は燃料を使わない構造の読み戻し `Ev::quote_structural` で作る (`Tr::key`、`Ev::folded_key` も)。(b) 読み戻しが `Error` を
+    含む値には鍵がない: 不透明な値は毎回新しい未知数、呼び出しの訳は再利用せず、記録は重複を除かず、代わりの変数を作らない。
+  - 鍵で引く表を探した: 検査器は `measure.rs` の `opaque`・`calls`・`records`・`stand_ins`・`run_time` だけで、どれも `Tr::key` を通る。推敲器は
+    関数ポインタの型の検査の `passed`・`passed_at` (`folded_key`、構造の読み戻しにした) と、型の循環の `data_key` (`normalize`。燃料が尽きると
+    `out_of_fuel` で E1220 になり、そのときは記録しないので健全)。`refine.rs` の `show` は表示だけで、選ぶ読み戻しのまま。
+  - `normalize`・`normalize_folded` の読み戻しの前提条件の定義域も `Unfold::Conv` (書かれたまま、止まった閉じた場合分けは選ぶ) にした。
+  - テスト: `cirkalang-check` の `values_with_errors_share_no_smt_term`、`tests/cirkalang/verify/fail/out_of_fuel_keys.cirka` (v2。期待出力は
+    bless で作る)。
