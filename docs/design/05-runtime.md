@@ -766,7 +766,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
 
-## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262)
+## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262・ADR-268〜270)
 
 ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
 
@@ -803,9 +803,31 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - 例外: macOS の libSystem は Itanium の `_Unwind_*` を持つので、アンワインドの様式はそのまま使える。例外のレジスタ 0・1 は
   x86-64 の rax・rdx、arm64 の x0・x1 で、DWARF の番号は同じ。
 - `.text.hot.*` の `link_section` は ELF の名前なので Linux だけに付ける (Mach-O の節は `segment,section`)。
-- まだのもの (FEAT-0053 の作業内容): イベントループの kqueue のバックエンド (epoll・eventfd の代わり)、signalfd の代わり
-  (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait`。これらを使うプログラム (`Std.Net`・`Std.Async`・ループ・シグナルの待ち) は
-  macOS では「not supported on macOS yet」で終わる。
+- イベントループのバックエンド (ADR-270): `poller.rs` が OS を知る唯一の部分で、記述子の登録・状態の問い直し・待ち・ほかのスレッドからの
+  起こしを持つ。`evloop` は論理を持ち、イベントをどの OS でも epoll のビット (`poller::IN`・`OUT`・`PRI`・`ERR`・`HUP`・`RDHUP`) で読む。
+  Linux は epoll・eventfd・生のシステムコールのまま (同じ呼び出しを同じ順に、インラインで)。macOS はループごとに kqueue を 1 つ持ち、
+  記述子ごとに `EVFILT_READ` と `EVFILT_WRITE` を `EV_ADD | EV_CLEAR` で登録する (エッジトリガで、`EV_ADD` は登録済みのものを
+  問い直して今の状態を報告する: `EPOLL_CTL_MOD` と同じ)。登録は `EV_RECEIPT` で 1 つずつ結果を受け取り、待っているイベントを取らない。
+  記述子にないフィルタ (kqueue の `EVFILT_WRITE`、パイプの逆の端) はそれだけ失敗する: 待つ向きなら待ちを errno で失敗させ、
+  そうでなければその向きを準備済みとして扱う (後でその向きを待つと問い直して失敗する)。起こしは同じ kqueue の `EVFILT_USER`
+  (`EV_CLEAR`、`NOTE_TRIGGER` で起こす) で、kqueue は受け箱が持ち、最後の参照で閉じる (リモートが残っていても起こせる)。
+  イベントの写し (`poller::kevent_bits`): `EVFILT_READ` は `IN`、`EV_EOF` 付きなら相手がストリームを終えた `RDHUP`、`EV_OOBAND` は `PRI`。
+  `EVFILT_WRITE` は `OUT`、`EV_EOF` 付きならもう書けない `HUP` (相手が閉じた・リセット・パイプの読み手が閉じた: epoll が `EPOLLHUP` か
+  `EPOLLERR` を出す場面)。`EV_EOF` の `fflags` (ソケットの `so_error`) が 0 でなければ `ERR`、`EV_ERROR` (`data` が errno) も `ERR`。
+  `dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、`RDHUP`・`PRI` は `sticky` だけ) はそのまま。
+  違い: パイプの書き手が閉じたとき、Linux は読む端に `EPOLLHUP` (`EV_ERROR` 付き) を出すが、macOS は `RDHUP` (読めるだけ) になる。
+  読みは 0 を返すので終わりは同じに分かる。kqueue は記述子を閉じるとそのフィルタを消す (epoll と同じ)。番号の再利用は
+  登録の番号 (`Slot::ident`) が見分ける (前のまま)。
+- シグナル (ADR-269): `cirka_os_signalfd` は集合のシグナルを `EVFILT_SIGNAL` で報告する kqueue を返す (`sys::signalfd`)。シグナルは
+  Linux と同じくブロックしたままで、動作 (disposition) は変えない。だから子は既定のマスクと動作で始まる (`POSIX_SPAWN_SETSIGMASK`)。
+  `EVFILT_SIGNAL` はブロックされたシグナルの送信も記録する。読み (`sys::signalfd_read`) は報告を 1 つ待たずに取り (なければ EAGAIN)、
+  `sigpending` に出ていればその保留を `sigwait` で取る (Linux の読みが保留を取るのと同じ。外さないとブロックを外したときに動く)。
+  作る前から保留のシグナルは、自分のプロセスへ送り直して報告させる。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
+  違い: kqueue はプロセスへ送られたシグナルだけを報告する (スレッドへの `raise`・`pthread_kill` は報告しない)。子の待ちは `waitpid` のまま
+  (`cirka_os_wait`。kqueue は要らない)。
+- macOS のソケット: `MSG_NOSIGNAL` がないので、ランタイムが作るソケットに `SO_NOSIGPIPE` を付け、`cirka_fd_handle` もソケットに付ける
+  (受け継いだもの・`socketpair`・C から来たもの)。`accept` したソケットは BSD では `O_NONBLOCK` を受け継ぐが `FD_CLOEXEC` は受け継がない
+  ので、`accept_nonblock` が両方を付ける。`connect` の EINPROGRESS (36) は errno の表で Linux の 115 になる。
 - ビルド (ADR-262): `scripts/build-runtime.sh` は Linux 以外では release と debug の 2 つの様式だけを作り (tsan とライブラリの様式は Linux だけ)、
   `--target <triple>` で別のターゲット向けにコンパイルだけする (`target/rt-<triple>/`・`target/rt-debug-<triple>/`)。CI は clippy の
   ジョブで 2 つの macOS のターゲットに clippy と両方の様式のビルドをかける (`scripts/ci.sh runtime-targets`)。

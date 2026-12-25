@@ -24,9 +24,9 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   `call_on_stack`・コールバックのスタブ (x86-64、ADR-261)
 - [x] 既定のターゲットをホストのものにし、ホストのターゲットへのネイティブのリンク (macOS は `-dead_strip`、ADR-262)
 - [x] CI で macOS の 2 つのターゲット向けにランタイムをコンパイル (clippy・release・debug、`scripts/ci.sh runtime-targets`)
-- [ ] kqueue のバックエンド (イベントループの登録・再武装・待ち・スレッド間の起こし。`EVFILT_USER`、`EV_CLEAR`)
-- [ ] signalfd の代わり (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait`、子の待ち (`EVFILT_PROC` か `SIGCHLD`)
-- [ ] macOS での単体テストの全体 (今は epoll などを使うモジュールのテストを Linux だけにしている)
+- [x] kqueue のバックエンド (イベントループの登録・再武装・待ち・スレッド間の起こし。`EVFILT_USER`、`EV_CLEAR`。`poller.rs`、ADR-270)
+- [x] signalfd の代わり (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait` (ADR-269)。子の待ちは `waitpid` のままで足りる
+- [ ] macOS での単体テストの全体 (evloop・net・os のテストは macOS でも動かす。exception と tests.rs の生の I/O・`copy_bytes` は Linux だけ。Mac での結果待ち)
 - [ ] Docker でのツールチェーンのクロスビルドとリンク (P2C-3)
 - [ ] 遠隔でのテスト実行 (P2C-4)
 
@@ -95,3 +95,21 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - 遠隔の確認の手順 (Mac、`scripts/remote.sh`): ツールチェーンのネイティブのビルド、`scripts/build-runtime.sh`、`cargo test -p cirka-runtime`、
   `cirka run` で 2〜3 のプログラム (CirkaLang の fib・adt、aCHC の fact)。`CIRKA_CLANG=clang` (Apple の clang)。
 
+### 第 2 段 (2026-12-25、P2C-2 の 2a-2 回目): レビューの修正と kqueue
+
+- レビューの修正 (ADR-268): 生成コードが `cirka_errno` を直接読むのは Linux だけ (macOS では C の errno が OS の番号なので、
+  直接読むと EAGAIN が 35 と 11 に揺れた)。子は `POSIX_SPAWN_CLOEXEC_DEFAULT` で起こし、そのまま渡す 0〜2 を
+  `posix_spawn_file_actions_addinherit_np` で名指す。`cirka_fd_limit_raise` は `OPEN_MAX` まで。ドライバのランタイムの `RUSTFLAGS` は
+  build-runtime.sh と同じく OS ごと。AArch64 の `call_on_stack` に自分の SAFETY の注釈。
+- 時間 0 の `sigtimedwait` を `sigpending`・`sigwait` で作っていたのをやめ、`EVFILT_SIGNAL` の kqueue を先に作る形にした (ADR-269)。
+  `communicate` は `F_SETNOSIGPIPE`。
+- イベントループのバックエンドを `poller.rs` に分け、macOS は kqueue (ADR-270、05 §12)。ループで受けるシグナルは kqueue の
+  `EVFILT_SIGNAL` で、ブロックしたまま (brief の案 (a))。子の待ちはライブラリが `waitpid` で待つので kqueue は要らない
+  (brief は os.rs が子を `sigtimedwait` で待つと見ていたが、使っていたのは `communicate` の SIGPIPE とシグナルの待ちだけ)。
+- `cirka_fd_handle` は macOS でソケットに `SO_NOSIGPIPE` を付ける (ランタイムが作っていないソケットへの送信で SIGPIPE が出ないように)。
+- テスト: `poller::tests` (kqueue のイベントの写しと `dispatch` の不変条件、どの OS でも動く)、`net::limit_tests::fd_limit_is_clamped`、
+  コード生成の `errno_is_read_inline_only_on_linux`、ドライバの `runtime_flags_are_those_of_the_build_script` に macOS の行。
+  evloop・net・os のテストのモジュールを macOS でも動かす (os のテストはシグナルの番号を `sys` から取る)。
+- 確かめきれていないこと (Mac の結果で見る): kqueue の記述子を別の kqueue の `EVFILT_READ` で待てること (シグナルの記述子)、
+  `EV_ADD` が登録済みのフィルタの今の状態を報告すること (問い直し)、`EVFILT_WRITE` を持たない記述子の `EV_RECEIPT` の結果。
+- 残り: レビューの 5 (スレッドのブロックの整列) は Mac の `cargo test -p cirka-runtime` の結果を待つ。
