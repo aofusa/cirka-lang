@@ -5391,8 +5391,10 @@ fn conversion_prelude() -> String {
 /// variable in the alternative that the closed `if` drops (`pick`). A
 /// precondition chosen by a closed `if` is still a precondition, proved
 /// where the function is used (it had become a meta: E1210). Its other
-/// branch is `Unit`: an alternative of a match is inferred, where `()` is
-/// the value (`False` comes first, and the match had type `Unit`).
+/// branch is `Unit`: the `if` is checked against a fresh meta, with its
+/// alternatives in the order of the constructors, `False` first, so `()`
+/// there met the meta first and was the value (the match had type
+/// `Unit`).
 #[test]
 fn stuck_matches_compare_by_their_selected_alternatives() {
     let (e, _) = elab_with(

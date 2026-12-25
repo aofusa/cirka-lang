@@ -1,0 +1,20 @@
+-- syntax: v2
+-- Two different calls whose arguments the checker cannot evaluate within
+-- its fuel are two unknowns (BUG-0250, round 5): `spin 200000` uses up
+-- the fuel of the evaluation of the obligation, and read back then, both
+-- arguments of `id1` were `Error`, so both calls had one SMT term and
+-- `x - x == 0` was proved. The value is `1 - 0`: the refinement must not
+-- be proved.
+module Main;
+
+fn spin(n : Int) -> Int {
+  if (n == 0) { 0 } else { spin (n - 1) }
+}
+
+fn id1(x : Int) -> Int { x }
+
+fn need(refined(v : Int | v == 0)) -> Int { v }
+
+fn main() -> IO () {
+  printInt (need (id1 (if (spin 200000 == 0) { 1 } else { 1 }) - id1 (if (1 == 2) { 5 } else { 0 })))
+}

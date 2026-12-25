@@ -1080,3 +1080,36 @@ fn checks_without_the_solver() {
         messages(&c)
     );
 }
+
+/// A value whose read back holds `Error` never shares an SMT term
+/// (BUG-0250, round 5): two different values whose evaluation ran out of
+/// fuel would both read back as `Error`, and one term for both proved
+/// `f a - f b == 0`. Each is a new unknown, and has no stand-in; a value
+/// without `Error` still shares its term.
+#[test]
+fn values_with_errors_share_no_smt_term() {
+    use cirkalang_elab::tt::{Elim, Head, Icit, Lit, Val};
+    let (prog, _) = checked_in("module Main\nf : Int -> Int\nf x = x\n", Contracts::Verify);
+    let g = cirkalang_elab::tt::GName(
+        prog.names
+            .iter()
+            .position(|n| n == "Main.f")
+            .expect("Main.f") as u32,
+    );
+    let metas = cirkalang_elab::eval::Metas::default();
+    let fuel = std::cell::Cell::new(cirkalang_elab::eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = cirkalang_elab::eval::Ev::new(&prog, &metas, &fuel, &out_of_fuel);
+    let facts = crate::walk::Facts::default();
+    let names = HashMap::new();
+    let mut tr = crate::measure::Tr::new(&ev, &facts, &names);
+    let call = |x: Val| Val::Neutral(Head::Global(g), vec![Elim::App(x, Icit::Expl)]);
+    let int = cirka_smt::Sort::Int;
+    let a = tr.opaque(&call(Val::Error), int);
+    let b = tr.opaque(&call(Val::Error), int);
+    assert_ne!(a, b);
+    assert!(tr.stand_in(&call(Val::Error), 0).is_none());
+    let c = tr.opaque(&call(Val::Lit(Lit::Int(1))), int);
+    let d = tr.opaque(&call(Val::Lit(Lit::Int(1))), int);
+    assert_eq!(c, d);
+}
