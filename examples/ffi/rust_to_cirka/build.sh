@@ -14,10 +14,11 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 cd "$(dirname "$0")"
 
-# 1. The library of the c_to_cirka example, as a static archive, with the
-#    header whose layout of `struct Point` build.rs checks.
+# 1. The library of the c_to_cirka example, as a shared object, with the
+#    header whose layout of `struct Point` build.rs checks. A Rust program
+#    cannot link the static archive yet (BUG-0195).
 "$CIRKA" build --runtime="$RUNTIME" --build-dir="$OUT/build" \
-    --emit=staticlib --emit-header "$OUT/demo.h" -o "$OUT/libdemo.a" ../c_to_cirka/demo.cirka
+    --emit=cdylib --emit-header "$OUT/demo.h" -o "$OUT/libdemo.so" ../c_to_cirka/demo.cirka
 
-# 2. The Rust program. build.rs reads CIRKA_FFI_LIB_DIR and links libdemo.a.
+# 2. The Rust program. build.rs reads CIRKA_FFI_LIB_DIR and links libdemo.so.
 CIRKA_FFI_LIB_DIR="$OUT" "$CARGO" build --offline --release --target-dir "$OUT/target"

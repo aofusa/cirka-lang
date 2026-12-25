@@ -60,27 +60,25 @@ fn main() {
     let dir = match env::var_os("CIRKA_FFI_LIB_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => {
-            panic!("set CIRKA_FFI_LIB_DIR to the directory of libdemo.a and demo.h (build.sh does)")
+            panic!("set CIRKA_FFI_LIB_DIR to the directory of libdemo.so and demo.h (build.sh does)")
         }
     };
     let header_path = dir.join("demo.h");
-    let archive = dir.join("libdemo.a");
+    let lib = dir.join("libdemo.so");
     println!("cargo:rerun-if-changed={}", header_path.display());
-    println!("cargo:rerun-if-changed={}", archive.display());
-    assert!(archive.is_file(), "{} does not exist", archive.display());
+    println!("cargo:rerun-if-changed={}", lib.display());
+    assert!(lib.is_file(), "{} does not exist", lib.display());
 
-    // The link order (docs/design/08-ffi.md §10.1): the Cirka archive, then
-    // libm and libpthread. A C host also puts `-lm` before the archive, so
-    // that the math functions of the Cirka code are libm's and not the weak
-    // copies in the runtime's archive (BUG-0154). Stable Rust cannot keep a
-    // library that nothing refers to yet (rustc links with `--as-needed`, and
-    // the `-as-needed` modifier is nightly-only), so here they may be the
-    // weak copies: the same functions to within an ulp, and the example
-    // prints three decimals.
+    // The shared object, not the static archive (docs/design/08-ffi.md
+    // §10.1): the runtime inside a Cirka archive is `no_std` Rust that
+    // defines `rust_begin_unwind` and `rust_eh_personality`, and those clash
+    // with the ones of Rust's std when a Rust program links the archive
+    // (BUG-0195). The shared object exports only the runtime's C API and the
+    // exports, so its copies stay inside it; it brings libm and libpthread
+    // itself. The rpath lets the program find it where build.sh put it.
     println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rustc-link-lib=static=demo");
-    println!("cargo:rustc-link-lib=dylib=m");
-    println!("cargo:rustc-link-lib=dylib=pthread");
+    println!("cargo:rustc-link-lib=dylib=demo");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
 
     let header = fs::read_to_string(&header_path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", header_path.display()));
