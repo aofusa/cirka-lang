@@ -488,7 +488,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | done | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
 | [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 | [BUG-0128](bugs/BUG-0128-core-opt-slow-on-deep-expressions.md) | -O2 の Core の最適化が、深い式で長くかかる (`+` の 20,000 項で 323 s) | todo | minor | BUG-0069, BUG-0129 |
-| [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | todo | major | BUG-0069, BUG-0128 |
+| [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | done | major | BUG-0069, BUG-0128 |
 | [BUG-0147](bugs/BUG-0147-verifier-accepts-partly-defined-variables-at-joins.md) | MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す | done | major | FEAT-1035 |
 | [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
 | [BUG-0154](bugs/BUG-0154-staticlib-math-from-compiler-builtins.md) | `--emit=obj\|staticlib` の静的なリンクで、数学関数が compiler-builtins の弱い記号に解決されうる | todo | minor | FEAT-1040, BUG-0028 |
@@ -502,5 +502,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0178](bugs/BUG-0178-remote-sync-leaves-stale-files.md) | remote.sh の sync が git から消えたファイルを遠隔に残す | done | major | FEAT-0052, BUG-0176, BUG-0177 |
 | [BUG-0179](bugs/BUG-0179-module-lookup-case-insensitive-fs.md) | 大文字と小文字を区別しないファイルシステム (macOS, Windows) でモジュールのファイルを取り違え、aCHC が止まらず CirkaLang が偽の循環を報告する | done | major | FEAT-0052, FEAT-0053, FEAT-0054 |
 | [BUG-0189](bugs/BUG-0189-module-lookup-unicode-normalization.md) | モジュール名のファイル探索が、Unicode の正規化 (NFC と NFD) の違うファイル名を区別する (macOS の HFS+・APFS) | todo | minor | BUG-0179 |
+| [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
