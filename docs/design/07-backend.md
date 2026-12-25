@@ -112,6 +112,8 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 
 `build --emit=obj|staticlib|cdylib` は C などから呼ぶライブラリを作る (`cirka`・`achc`)。`run`・`test`・`check` はこれらを拒否する。
 `-o` がなければ、名前は `<stem>.o`・`lib<stem>.a`・`lib<stem>.so`。ランタイムは release か debug で、`--runtime=tsan` は拒否する。
+ライブラリは既定のターゲット (x86_64-unknown-linux-gnu) だけで作る。`--target` でほかのターゲットを選んだ `--emit=obj` は
+ライブラリ様式にせず、プログラムの IR をそのターゲット向けにコンパイルしたオブジェクトになる (§6、`pipeline::library_mode`)。
 
 コード生成はライブラリ様式 (`cirka_codegen_llvm::Options::library`) で行う。
 

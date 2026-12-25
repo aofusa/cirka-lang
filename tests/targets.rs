@@ -452,6 +452,27 @@ fn clis_build_llvm_ir_for_each_target() {
             "{}",
             t.triple
         );
+        // And at the path of `-o`.
+        let named = work.join("named-object.bin");
+        let mut args = vec![
+            "build",
+            "--emit=obj",
+            &flag,
+            &bd,
+            "-o",
+            named.to_str().unwrap(),
+        ];
+        args.extend(syntax.as_deref());
+        args.push(src.to_str().unwrap());
+        let out = run_cli(cirka, &args, &work);
+        assert_eq!(out.code, 0, "{}: {}", t.triple, out.stderr);
+        let bytes = std::fs::read(&named).unwrap_or_else(|e| panic!("{}: {e}", named.display()));
+        assert_eq!(
+            object_header(&bytes),
+            Ok(expected_header(t)),
+            "{}",
+            t.triple
+        );
         // The libraries are the default target's only (ADR-236).
         for emit in ["--emit=staticlib", "--emit=cdylib"] {
             let mut args = vec!["build", emit, &flag, &bd];

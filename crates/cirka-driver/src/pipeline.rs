@@ -639,6 +639,10 @@ mod tests {
             assert_eq!(note.contains("pic-debug"), debug, "{note}");
             assert!(note.ends_with(" -L/opt/z -lz -lm -lpthread"), "{note}");
         }
+        // The object of another target is not a library: no runtime to
+        // name (`library_mode`).
+        opts.target = cirka_codegen_llvm::target::find("x86_64-apple-darwin");
+        assert_eq!(host_link_note(&cfg, &out, &opts, lib), None);
     }
 
     /// ADR-214: a debug build lints the front end's whole Core and what
