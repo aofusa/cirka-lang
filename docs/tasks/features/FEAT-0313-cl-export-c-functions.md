@@ -18,7 +18,7 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
 
 - [x] 構文 (v2) `export "C" fn`。spec-v0.1.0.md §5.5 と 08-ffi.md を更新し、ADR を書く。版を `v0.1.1-dev` にするかどうかも ADR に記録する
 - [x] C の ABI の適合性の検査: C に合わない型・型引数・可変長引数・C の名前の衝突を、診断の誤りにする
-- [ ] `--emit-header <path.h>`: `extern "C"` の囲みと構造体の定義を持つ C ヘッダ
+- [x] `--emit-header <path.h>`: `extern "C"` の囲みと構造体の定義を持つ C ヘッダ
 - [x] ランタイムが初期化されていないときの呼び出しと、C へ抜ける例外・panic の扱い (未定義の動作なし)
 
 ## 受け入れ条件
@@ -45,3 +45,15 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
   - 構造体 (各 System V の分類) と共用体の値渡しを C のホストで確かめた。ランタイムのスレッドの C のコールバック (`cirka_rt_init` が -2、
     書き出した関数は動く) のテスト、`cirka_lib.h` の -2 の注記、版の表示 `v0.1.1-dev`、08-ffi §10.2・05 §7.1 の更新も済んだ。
   - 残り: `--emit-header` (ADR-250) とその黄金のファイル・C と C++ のコンパイルの検査。
+- 2026-12-25 (P2B-2 第 3 回):
+  - 層の修正: 第 2 回で `cirkalang-resolve` が `cirka-codegen-llvm` に依存し、フロントエンドの全部のクレートがコード生成器と MIR を
+    引き込んでいた。名前解決は生成コードの記号の写し `GENERATED_SYMBOLS` (整列済み、`binary_search` で引くので検査ごとの確保はない) を持ち、
+    `tests/workspace.rs` の `generated_symbols_match` が `module_symbols()` と照合する。同じファイルの `front_end_does_not_reach_the_back_end` が、
+    フロントエンド (`cirkalang-syntax` から `-lsp` まで) が `cirka-codegen-llvm`・`cirka-driver`・`cirka-runtime` に推移的にも依存しないことを
+    確かめる (01-architecture.md §3)。ほかに依存していたクレートはなかった。
+  - `--emit-header` (ADR-250 を実装に合わせて直した、08-ffi.md §10.3、spec-v0.1.1.md §3): フロントエンドが推敲済みの型から作り
+    (`cirkalang_lower::c_header`)、ドライバがコンパイルの通った後に書く。構造体と共用体は前方宣言・名前の順の定義・レイアウトの
+    `static_assert`、関数ポインタは typedef、プロトタイプは記号の順で、宣言の順によらない。書けないパスは診断、`build` 以外と aCHC・Core は拒む。
+  - テスト: `tests/driver.rs` の `emitted_header_compiles_and_links` (黄金のファイル `tests/driver/exports/header_api.h` は CI の bless で作る、
+    2 回のビルドと順を変えたプログラムで同じバイト列、C11 と C++17 の `-Wall -Wextra -Werror -pedantic`、各種の書き出しを呼ぶ C のホストを
+    リークチェック付きで)、`emit_header_errors_are_diagnostics`、ドライバの引数の単体テスト、ヘッダの補助関数の単体テスト。

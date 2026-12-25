@@ -488,3 +488,52 @@ export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO Unit { … }
   スタックもなく、そこでのスタックあふれはホストのクラッシュになる。実行ファイルでは、ランタイムが起動したスレッドからだけ呼べる
   (C が起動したスレッドからの呼び出しは中止する)。
 - **共有ライブラリ**: 動的な記号は、ランタイムの API と書き出した関数の記号だけ (版のスクリプト)。
+
+### 10.3 C ヘッダ (`--emit-header`、FEAT-0313、ADR-250)
+
+`cirka build --emit-header <path.h>` (どの `--emit` とも組み合わせられる) は、書き出した関数の C ヘッダも書く。
+
+```c
+struct Pt;
+typedef int (*apply_twice_arg0_fn)(int);
+
+struct Pt {
+    int x;
+    int y;
+};
+
+/* The layouts that the Cirka code uses. */
+#ifdef __cplusplus
+static_assert(sizeof(struct Pt) == 8 && alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#else
+_Static_assert(sizeof(struct Pt) == 8 && _Alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#endif
+
+int apply_twice(apply_twice_arg0_fn f, int x);
+void pt_reset(struct Pt *p);
+```
+
+- **枠**: 生成したことの注記、ファイル名から作るインクルードガード (`api.h` は `API_H`)、`<stddef.h>`・`<stdint.h>`・`"cirka_lib.h"`、
+  `__cplusplus` での `extern "C"`。C11 と C++17 で `-Wall -Wextra -Werror -pedantic` のまま読める。
+- **型**: 書き出しの境界の型 (lowering の `extern_pass` と同じ規則) を C の名前で書く。
+
+  | CirkaLang | C |
+  |-----------|---|
+  | `Int`・`UInt`・`Float`・`Char`・`Bool` | `int64_t`・`uint64_t`・`double`・`uint32_t`・`int32_t` |
+  | `CChar`・`CUChar`・`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CULong` | `char`・`unsigned char`・`short`・`unsigned short`・`int`・`unsigned int`・`long`・`unsigned long` |
+  | `CSize`・`CSSize`・`CFloat`・`CDouble`・`CBool` | `size_t`・`ptrdiff_t` (`ssize_t` は POSIX)・`float`・`double`・`uint8_t` |
+  | `Ptr a`・`OwnedPtr a` | `a` の C の型へのポインタ。`Ptr ()` と、C から見えない型 (不透明な `type T;`) は `void *` |
+  | `FunPtr f` | `f` の C の関数型へのポインタの typedef `{記号}_arg{i}_fn` (結果は `{記号}_ret_fn`、構造体の欄は `{型}_{欄}_fn`) |
+  | extern の構造体・共用体 | `struct T`・`union T` (定義も出す) |
+  | C の型 1 つを包むデータ型 | 包む型の C の名前 |
+  | 結果の `()`・`IO R` | `void`・`R` |
+
+- **構造体と共用体**: 書き出しの型が値かポインタで使うものと、その欄からたどれるもの。全部を前方宣言し、typedef の後に、名前の順で
+  (値で持つ構造体を先に) 定義する。配列の欄は `char tag[4]`、`packed` は `__attribute__((packed))`。続けて、コード生成と同じレイアウトの
+  計算 (`c_aggs`) の大きさ・整列・欄の位置を `static_assert` (C は `_Static_assert`) で確かめる。違うコンパイラや設定で食い違えば、
+  ヘッダのコンパイルが止まる。別のモジュールの同じ名前の構造体が 2 つ現れたときは誤り (ヘッダが両方を宣言できない)。
+- **プロトタイプ**: 書き出しごとに 1 つ、記号の順。仮引数の名前は CirkaLang の名前 (C か C++ の予約語、`_` で始まるもの、重なるものは `p{i}`)。
+- **決定性**: 中身は宣言の順によらず、パスも時刻も版も含まないので、同じプログラムからは同じバイト列になる。
+- **作る所**: 推敲済みの型からフロントエンドが作り (`cirkalang_lower::c_header`。Core の C シグネチャには `CInt` と `Int32` の区別も
+  `Ptr` の指す先もない)、`FrontendOutput::header` で受け取ったドライバが、コンパイルが通った後に書く。書けないときは診断
+  (`cannot write the C header …`、終了コード 1)。`build` 以外のコマンド、aCHC と Core のファイルでは拒む (終了コード 2)。

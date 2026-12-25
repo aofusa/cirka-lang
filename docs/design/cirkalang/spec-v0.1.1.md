@@ -71,9 +71,12 @@ export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO () { … }
 
 ## 3. `--emit-header <path.h>`
 
-`cirka build` に `--emit-header <path.h>` を付けると、書き出した関数のプロトタイプを持つ C ヘッダも書く (どの `--emit` とも組み合わせられる)。
-型の対応は `CInt` → `int`、`CSize` → `size_t`、`Int` → `int64_t`、`Float` → `double`、`Ptr Point` → `struct Point *`、構造体・共用体は
-定義も出す。詳細は [08-ffi.md](../08-ffi.md) §10。
+`cirka build` に `--emit-header <path.h>` (または `--emit-header=<path.h>`) を付けると、書き出した関数のプロトタイプを持つ C ヘッダも書く
+(どの `--emit` とも組み合わせられる)。`build` 以外のコマンドでは誤り。ヘッダはプログラムのコンパイルが通った後に書き、書けない (ディレクトリが
+ない など) ときは診断を出して終了コード 1。
+型の対応は `CInt` → `int`、`CSize` → `size_t`、`Int` → `int64_t`、`Float` → `double`、`Ptr Point` → `struct Point *`、`FunPtr` → typedef、
+構造体・共用体は定義も出す。中身は宣言の順によらず、同じプログラムからは同じバイト列になる。詳細は [08-ffi.md](../08-ffi.md) §10.3。
+aCHC (`achc`) と Core のファイルには書き出しがないので、`--emit-header` を拒む。
 
 ## 4. 診断のコード (追加)
 
