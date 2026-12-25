@@ -75,6 +75,10 @@ static POOL: Global<[*mut u8; CLASSES]> = Global::new([core::ptr::null_mut(); CL
 static HEAP_LOCK: SpinLock = SpinLock::new();
 
 /// Allocation statistics (printed with `CIRKA_STATS=1`), counted per thread.
+/// `repr(C)`: it is a field of the thread's block (`tls::Heap`), whose
+/// address the generated module returns through an `extern "C"`
+/// function off Linux and in library mode (`improper_ctypes`).
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Stats {
     pub allocs: u64,
