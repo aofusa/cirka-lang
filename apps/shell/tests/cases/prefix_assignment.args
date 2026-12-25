@@ -1,0 +1,2 @@
+-c
+export A=1; printenv A; B=2 printenv B; printenv B; echo $?

@@ -199,7 +199,7 @@ fn dispatch(
   match argv {
     [] => pure (keep persist sh (assignAll sh assigns False), Finished 0);
     name :: args => if (isBuiltin name args) do {
-      (sh2, out) <- builtinResult fs sh (assignAll sh assigns True) name args;
+      (sh2, out) <- builtinResult fs sh (assignAll sh assigns True) name args persist;
       sendOut out res outFd;
       pure (keep persist sh sh2, Finished (statusOfOut out))
     } else {
@@ -215,15 +215,23 @@ fn statusOfOut(out : Out) -> Int {
 }
 
 -- Runs a builtin; `env` shows the environment with the assignments in front
--- of the command (`tempSh`).
+-- of the command (`tempSh`). `cd` in a pipeline does nothing: it would
+-- change the directory of the shell, which a subshell does not.
 fn builtinResult(
   erased fs : Cap FileSystem,
   sh : Sh,
   tempSh : Sh,
   name : String,
-  args : List String
+  args : List String,
+  persist : Bool
 ) -> IO (Sh, Out) {
-  if (name == "env") { pure (sh, MkOut 0 (envText tempSh) "") } else { runBuiltin fs sh name args }
+  if (name == "env") {
+    pure (sh, MkOut 0 (envText tempSh) "")
+  } else if (name == "cd" && not persist) {
+    pure (sh, MkOut 0 "" "")
+  } else {
+    runBuiltin fs sh name args
+  }
 }
 
 -- Writes what a builtin gave where its output and error go.

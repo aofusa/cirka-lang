@@ -1,0 +1,2 @@
+-c
+echo hi > b.txt; echo err 1>&2; cat b.txt
