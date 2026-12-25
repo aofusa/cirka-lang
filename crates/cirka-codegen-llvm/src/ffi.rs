@@ -283,43 +283,80 @@ pub(crate) fn call(
     }
 }
 
-/// The trampoline `@"cb.<name>"` of a callback: a C function receiving
-/// the environment in `r10` (`nest`) from the runtime's stub, calling the
-/// handler `handler` (a `tailcc` MIR function taking the environment,
-/// the result's address for an aggregate result, and the Core values of
-/// the C arguments). `dup_env`: the handler owns its environment, and the
-/// stub keeps its own reference. `catches`: the handler may raise, and an
-/// exception it raises cannot unwind into C: the trampoline catches it and
-/// ends the process (`cirka_uncaught_exit`, 05-runtime.md §6.3).
-/// `overflow`: the handler takes its arguments past the registers in the
-/// overflow area (`split_args`; in the unwinding mode, BUG-0065, and on
-/// Microsoft x64, ADR-243). Returns the definition and the words of the area it uses.
+/// What a C entry of the generated code is (08-ffi.md §7.2, §10).
+pub(crate) enum Entry<'a> {
+    /// The trampoline of a callback (`:callback h` of the extern `name`):
+    /// it takes the environment in `r10` (`nest`) and passes it first,
+    /// duplicated when the handler owns it.
+    Callback { name: &'a str, dup_env: bool },
+    /// The C function `symbol` of an export (ADR-248): it checks that
+    /// the runtime can run Cirka code (`cirka_export_enter`), marks the
+    /// thread as running the export until it returns
+    /// (`cirka_export_leave`), and ends the process for an exception that
+    /// would reach C (`cirka_export_uncaught`). Its name, a C string, is
+    /// `@"cirka.export.<symbol>"` (`export_name`).
+    Export { symbol: &'a str },
+}
+
+/// The definition of the C string holding the symbol of an export.
+pub(crate) fn export_name(symbol: &str) -> String {
+    format!(
+        "@\"cirka.export.{symbol}\" = private unnamed_addr constant [{} x i8] c\"{symbol}\\00\"\n",
+        symbol.len() + 1
+    )
+}
+
+/// A C entry of the generated code (`entry`): the trampoline
+/// `@"cb.<name>"` of a callback, a C function receiving the environment in
+/// `r10` (`nest`) from the runtime's stub, or the C function of an export
+/// (without the environment). It calls the handler `handler` (a `tailcc`
+/// MIR function taking the environment of a callback, the result's address
+/// for an aggregate result, and the Core values of the C arguments).
+/// `catches`: the handler may raise, and an exception it raises cannot
+/// unwind into C: the entry catches it and ends the process
+/// (`cirka_uncaught_exit`, 05-runtime.md §6.3; `cirka_export_uncaught` for
+/// an export). The C parameters and result follow the target's C
+/// convention (`target.c_abi`, ADR-243). `overflow`: the handler takes its
+/// arguments past the registers in the overflow area (`split_args`; in the
+/// unwinding mode, BUG-0065, and on Microsoft x64, ADR-243). Returns the
+/// definition and the words of the area it uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(
     ct: CTypes<'_>,
     target: &crate::Target,
-    name: &str,
+    entry: Entry<'_>,
     sig: &CSig,
     handler: &str,
     handler_ret: &str,
-    dup_env: bool,
     catches: bool,
     overflow: bool,
 ) -> (String, usize) {
     let low = lower(ct, sig);
     let abi = target.c_abi;
     let (rt, rattr) = ret_ty(&low, abi);
-    let mut params = vec!["ptr nest %env".to_string()];
+    let mut params = Vec::new();
     let mut body = Vec::new();
     let mut n = 0usize;
     let mut fresh = || {
         n += 1;
         format!("%t{n}")
     };
-    let mut args = vec!["ptr %env".to_string()];
+    let mut args = Vec::new();
     let mut e = Emit {
         lines: &mut body,
         fresh: &mut fresh,
+    };
+    let (export, dup_env) = match &entry {
+        Entry::Callback { dup_env, .. } => {
+            params.push("ptr nest %env".to_string());
+            args.push("ptr %env".to_string());
+            (None, *dup_env)
+        }
+        Entry::Export { symbol } => {
+            let s = format!("@\"cirka.export.{symbol}\"");
+            e.line(format!("%prev = call ptr @cirka_export_enter(ptr {s})"));
+            (Some(s), false)
+        }
     };
     let out = match &low.ret {
         Pass::Memory => {
@@ -415,6 +452,9 @@ pub(crate) fn trampoline(
     } else {
         e.line(format!("{r} = call tailcc {handler_ret} {handler}({args})"));
     }
+    if export.is_some() {
+        e.line("call void @cirka_export_leave(ptr %prev)".into());
+    }
     match &low.ret {
         Pass::Scalar(CTy::Void) | Pass::Memory => e.line("ret void".into()),
         Pass::Scalar(s) => {
@@ -461,9 +501,13 @@ pub(crate) fn trampoline(
         }
     }
     let mut s = String::new();
+    let head = match &entry {
+        Entry::Callback { name, .. } => format!("define internal {rattr}{rt} @\"cb.{name}\""),
+        Entry::Export { symbol } => format!("define {rattr}{rt} @{symbol}"),
+    };
     let _ = writeln!(
         s,
-        "define internal {rattr}{rt} @\"cb.{name}\"({}) #0{} {{\nentry:",
+        "{head}({}) #0{} {{\nentry:",
         params.join(", "),
         if catches {
             " personality ptr @cirka_personality"
@@ -475,7 +519,14 @@ pub(crate) fn trampoline(
         let _ = writeln!(s, "  {l}");
     }
     if catches {
-        s.push_str("uncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n");
+        s.push_str("uncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n");
+        match &export {
+            Some(name) => {
+                let _ = writeln!(s, "  call void @cirka_export_uncaught(ptr {name}, ptr %ue)");
+            }
+            None => s.push_str("  call void @cirka_uncaught_exit(ptr %ue)\n"),
+        }
+        s.push_str("  unreachable\n");
     }
     s.push_str("}\n");
     (s, words)

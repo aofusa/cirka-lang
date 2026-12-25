@@ -145,7 +145,7 @@ impl Lower<'_> {
 
     /// The constructor and only run-time field of the data type `d`
     /// applied to `args`, if it has one constructor with one such field.
-    fn single_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<(GName, Val)> {
+    pub(crate) fn single_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<(GName, Val)> {
         let Global::Data { cons, nparams, .. } = self.p.get(d).clone() else {
             return None;
         };
@@ -216,7 +216,7 @@ impl Lower<'_> {
 
     /// The field types of a struct, or the member types of a union (from
     /// `U.m : Ptr U -> Ptr M`).
-    fn c_record_field_tys(&self, g: GName, r: &CRecord) -> Vec<Val> {
+    pub(crate) fn c_record_field_tys(&self, g: GName, r: &CRecord) -> Vec<Val> {
         if r.union {
             return r
                 .members
@@ -718,7 +718,7 @@ impl Lower<'_> {
                 uses_agg |= fps.iter().any(|p| p.agg.is_some())
                     || fret.as_ref().is_some_and(|r| r.agg.is_some());
                 let handler = format!("{}$handler", self.gname(g));
-                binds.push(self.callback_handler(&handler, &f, &fps, fret.as_ref(), fio));
+                binds.push(self.callback_handler(&handler, &f, &fps, fret.as_ref(), fio, None));
                 decls.push(c::ExternDecl {
                     name: name.clone(),
                     params: vec![c::Type::Any],
@@ -784,6 +784,9 @@ impl Lower<'_> {
     /// `\env [out] x1 .. xn ->` the closure `env` applied to the boxed C
     /// arguments, run, and its result unboxed. A struct argument is read
     /// from its address; a struct result is written to `out`.
+    ///
+    /// With `target`, the handler of an export (08-ffi.md §10): without
+    /// the environment, it calls the top-level function `target`.
     fn callback_handler(
         &self,
         name: &str,
@@ -791,15 +794,20 @@ impl Lower<'_> {
         params: &[Pass],
         ret: Option<&Pass>,
         io: bool,
+        target: Option<String>,
     ) -> c::TopBind {
         let env = self.id("env");
         let f_core = io_rep(&self.lower_ty(&mut Vec::new(), f));
+        let callee = match &target {
+            Some(g) => c::Expr::Global(g.clone()),
+            None => c::Expr::Var(env.clone()),
+        };
         let out = ret.filter(|r| r.agg.is_some()).map(|_| self.id("out"));
         let xs: Vec<(c::Id, c::Type)> = params
             .iter()
             .map(|p| (self.id("x"), Self::base_ty(p.base)))
             .collect();
-        let mut call = c::Expr::Cast(Box::new(c::Expr::Var(env.clone())), f_core.clone());
+        let mut call = c::Expr::Cast(Box::new(callee), f_core.clone());
         let mut fty = f_core;
         for ((x, _), p) in xs.iter().zip(params) {
             let (a, r) = match fty {
@@ -859,6 +867,14 @@ impl Lower<'_> {
             );
             t = c::Type::fun(c::Mult::Many, c::Type::int(), t);
         }
+        if target.is_some() {
+            return c::TopBind {
+                name: name.to_string(),
+                ty: t,
+                expr: e,
+                span: Span::DUMMY,
+            };
+        }
         c::TopBind {
             name: name.to_string(),
             ty: c::Type::fun(c::Mult::Many, c::Type::Any, t),
@@ -868,6 +884,25 @@ impl Lower<'_> {
             ),
             span: Span::DUMMY,
         }
+    }
+
+    /// The handler and the Core export of a function exported to C
+    /// (08-ffi.md §10, ADR-248): `{f}$export`, which boxes the C arguments,
+    /// calls `f`, runs its action and unboxes the result. `None` when the
+    /// type does not cross (reported by the elaborator).
+    pub(crate) fn export_fn(&self, x: &ExportInfo) -> Option<(c::TopBind, c::Export)> {
+        let ty = self.p.type_of(x.def)?;
+        let tv = self.ev().eval(&Vec::new(), ty);
+        let (params, ret, io) = self.extern_sig(&tv, Abi::C)?;
+        let f = self.gname(x.def);
+        let handler = format!("{f}$export");
+        let bind = self.callback_handler(&handler, &tv, &params, ret.as_ref(), io, Some(f));
+        let export = c::Export {
+            symbol: x.symbol.clone(),
+            handler,
+            c_sig: Self::c_sig(&params, ret.as_ref(), None),
+        };
+        Some((bind, export))
     }
 
     #[allow(clippy::too_many_arguments)]

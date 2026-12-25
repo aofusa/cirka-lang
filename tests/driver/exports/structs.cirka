@@ -1,0 +1,42 @@
+-- syntax: v2
+-- Structs and unions by value through exported functions (FEAT-0313,
+-- spec-v0.1.1.md §1.2, tests/driver.rs): one in each System V class
+-- (registers, mixed, memory), as parameters and results, a pointer to a
+-- struct, and a union. The C side is structs_host.c.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Pt { x : CInt; y : CInt }
+  struct Mixed { w : CDouble; n : CLong }
+  struct Big { a : CDouble; b : CDouble; c : CDouble; n : CLong }
+  union Bits { i : CInt; f : CFloat }
+}
+
+fn plus(a : CInt, b : CInt) -> CInt { MkCInt (fromCInt a + fromCInt b) }
+
+fn scaled(d : CDouble, k : Float) -> CDouble { MkCDouble (fromCDouble d * k) }
+
+export "C" fn pt_add(a : Pt, b : Pt) -> Pt { MkPt (plus (Pt.x a) (Pt.x b)) (plus (Pt.y a) (Pt.y b)) }
+
+export "C" fn mixed_next(m : Mixed) -> Mixed {
+  MkMixed (scaled (Mixed.w m) 2.0) (MkCLong (fromCLong (Mixed.n m) + 1))
+}
+
+export "C" fn big_scale(b : Big, k : Float) -> Big {
+  MkBig (scaled (Big.a b) k) (scaled (Big.b b) k) (scaled (Big.c b) k) (MkCLong (fromCLong (Big.n b) + 1))
+}
+
+export "C" fn pt_sum(p : Ptr Pt) -> IO CInt {
+  do {
+    v <- peek p;
+    pure (plus (Pt.x v) (Pt.y v));
+  }
+}
+
+export "C" fn bits_echo(u : Bits) -> Bits { u }
+
+export "C" fn bits_int(u : Bits) -> IO CInt { withValue u (\q => peek (Bits.i q)) }
+
+fn main() -> IO () { pure () }

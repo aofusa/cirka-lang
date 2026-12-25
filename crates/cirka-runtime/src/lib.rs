@@ -429,6 +429,8 @@ pub unsafe extern "C" fn cirka_array_unique(a: object::Obj) -> object::Obj {
     }
 }
 
+/// The C entries of exported functions (ADR-248): in every flavour.
+pub mod export;
 /// The C API of a library's runtime (ADR-238): `cirka_rt_init` and
 /// `cirka_rt_shutdown`, in the library flavours only (`--cfg cirka_lib`;
 /// the reference counting is unit-tested). Declared last, so that the

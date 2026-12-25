@@ -459,6 +459,37 @@ pub unsafe extern "C" fn cirka_uncaught_exit(ue: *mut UnwindException) -> ! {
     crate::start::exit_unchecked(code)
 }
 
+/// The text of the exception `v` for a report that does not run the
+/// hook: a message of the runtime, or "uncaught exception".
+///
+/// # Safety
+/// `v` must be a live object or null.
+unsafe fn message_text<'a>(v: Obj) -> &'a [u8] {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if is_message(v) {
+            io::bytes_of(v)
+        } else {
+            b"uncaught exception"
+        }
+    }
+}
+
+/// An exception reached the C entry of the exported function `sym`, in a
+/// program that unwinds exceptions (its landing pad): reported with the
+/// symbol, and the process aborts, never returning into C (ADR-248).
+///
+/// # Safety
+/// As for `cirka_exception_take`; `sym` as for `cirka_export_enter`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_export_uncaught(sym: *const u8, ue: *mut UnwindException) -> ! {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let v = cirka_exception_take(ue);
+        crate::export::abort_uncaught(sym, message_text(v))
+    }
+}
+
 /// An exception the uncaught-exception hook raised and did not catch, in
 /// a program that unwinds exceptions (the landing pad of the generated
 /// `@cirka.uncaught_hook`): printed as in a program without a hook
@@ -488,6 +519,12 @@ pub unsafe extern "C" fn cirka_uncaught_nested(ue: *mut UnwindException) -> i64 
 /// `v` must be a live object owned by the caller.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_raise_abort(v: Obj) -> ! {
+    // Never back into C through an exported function (ADR-248).
+    let sym = crate::export::current();
+    if !sym.is_null() {
+        // SAFETY: guaranteed by the caller; a recorded symbol.
+        unsafe { crate::export::abort_uncaught(sym, message_text(v)) }
+    }
     // SAFETY: guaranteed by the caller.
     let code = unsafe { report(v) };
     crate::start::exit_sequence(code)

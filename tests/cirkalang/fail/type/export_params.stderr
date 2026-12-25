@@ -1,0 +1,21 @@
+error[E1275]: an exported function cannot have type parameters or implicit parameters (nor `requires`)
+ --> tests/cirkalang/fail/type/export_params.cirka:6:15
+  |
+6 | export "C" fn generic[implicit a : Type](x : CInt) -> CInt { x }
+  |               ^^^^^^^
+  |               ------- the function
+  = help: C passes values only: export a function of concrete types, which may call a generic one
+error[E1275]: an exported function cannot have erased parameters
+ --> tests/cirkalang/fail/type/export_params.cirka:8:15
+  |
+8 | export "C" fn erasedArg(erased n : Int, x : CInt) -> CInt { x }
+  |               ^^^^^^^^^
+  |               --------- the function
+  = help: C cannot pass a value that does not exist at run time: remove `erased`
+error[E1275]: an exported function cannot have linear parameters
+  --> tests/cirkalang/fail/type/export_params.cirka:10:15
+   |
+10 | export "C" fn linearArg(lin x : CInt) -> CInt { x }
+   |               ^^^^^^^^^
+   |               --------- the function
+   = help: C cannot keep the promise of a linear parameter: take the value as `many` and make it linear inside

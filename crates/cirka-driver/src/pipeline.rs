@@ -107,6 +107,11 @@ pub struct Options {
     /// `--emit=`: what `build` makes. A library (`obj`, `staticlib`,
     /// `cdylib`) is compiled in library mode (ADR-236).
     pub emit: crate::native::Emit,
+    /// `build --emit-header <path.h>`: also write the C header of the
+    /// program's exports there (FEAT-0313). The frontend makes the text
+    /// ([`crate::cli::FrontendOutput::header`]); the driver writes it
+    /// after the program compiled.
+    pub emit_header: Option<PathBuf>,
 }
 
 impl Options {
@@ -127,6 +132,7 @@ impl Options {
             skip_llvm: false,
             target: None,
             emit: crate::native::Emit::Exe,
+            emit_header: None,
         }
     }
 
@@ -523,7 +529,16 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     };
     timed(opts, "LLVM and linking", || {
         if opts.emit.is_library() {
-            crate::native::link_library(cfg, &out.llvm, &opts.build_dir, exe, opts.emit, &nopts)
+            let exports: Vec<String> = out.mir.exports.iter().map(|x| x.symbol.clone()).collect();
+            crate::native::link_library(
+                cfg,
+                &out.llvm,
+                &opts.build_dir,
+                exe,
+                opts.emit,
+                &nopts,
+                &exports,
+            )
         } else {
             link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
         }

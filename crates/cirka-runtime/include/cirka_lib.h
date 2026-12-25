@@ -17,7 +17,8 @@ extern "C" {
 /* An init or a shutdown on a thread the Cirka runtime started (a C
  * callback on a Cirka thread or a pool worker): nothing done, the count
  * unchanged. Such a thread already runs inside an initialized runtime and
- * needs neither. */
+ * needs neither. A host should treat it as "already inside the runtime",
+ * not as a failure: exported functions can be called there. */
 #define CIRKA_RT_ON_RUNTIME_THREAD (-2)
 /* The last shutdown while threads the Cirka code started still run: the
  * runtime counts as shut down and the output is flushed, but the thread

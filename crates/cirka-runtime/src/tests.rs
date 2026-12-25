@@ -237,12 +237,15 @@ fn header_matches() {
 #[test]
 fn header_declares_the_library_functions() {
     let h = include_str!("../include/cirka_rt.h");
-    for (file, src) in [
-        ("exception.rs", include_str!("exception.rs")),
-        ("evloop.rs", include_str!("evloop.rs")),
-        ("net.rs", include_str!("net.rs")),
-        ("os.rs", include_str!("os.rs")),
-        ("stdio.rs", include_str!("stdio.rs")),
+    // The least number of exported functions each file has: a scan that
+    // finds fewer has stopped matching the source.
+    for (file, src, least) in [
+        ("exception.rs", include_str!("exception.rs"), 6),
+        ("evloop.rs", include_str!("evloop.rs"), 6),
+        ("export.rs", include_str!("export.rs"), 2),
+        ("net.rs", include_str!("net.rs"), 6),
+        ("os.rs", include_str!("os.rs"), 6),
+        ("stdio.rs", include_str!("stdio.rs"), 6),
     ] {
         let mut lines = src.lines();
         let mut n = 0;
@@ -262,7 +265,7 @@ fn header_declares_the_library_functions() {
             );
             n += 1;
         }
-        assert!(n > 5, "{file}: {n} functions");
+        assert!(n >= least, "{file}: {n} functions");
     }
 }
 

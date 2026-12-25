@@ -311,6 +311,9 @@ fn key_text(
         skip_llvm,
         target,
         emit,
+        // The front end makes the C header only when it is asked for, and
+        // its include guard comes from the file's name (FEAT-0313).
+        emit_header,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -327,7 +330,8 @@ fn key_text(
     let library = emit.is_library();
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
-         {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{env:?}\0{solver:?}\0{target:?}"
+         {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{emit_header:?}\0{env:?}\0{solver:?}\0\
+         {target:?}"
     )
 }
 
@@ -530,6 +534,7 @@ mod tests {
                 .map(|program| FrontendOutput {
                     program,
                     warnings: Vec::new(),
+                    header: None,
                 })
                 .map_err(|d| vec![d]),
         )
@@ -631,6 +636,8 @@ mod tests {
                 &None,
             ),
             with(&|o| o.emit = crate::native::Emit::Cdylib),
+            with(&|o| o.emit_header = Some(PathBuf::from("api.h"))),
+            with(&|o| o.emit_header = Some(PathBuf::from("other.h"))),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;

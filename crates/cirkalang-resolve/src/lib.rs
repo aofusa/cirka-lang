@@ -8,9 +8,11 @@
 //! syntax, a lower-case name that a type uses without declaring it is an
 //! error ([`Syntax::binds_free_names`], FEAT-0305).
 
+mod c_names;
 mod hints;
 pub mod rast;
 
+pub use c_names::GENERATED_SYMBOLS;
 use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
@@ -1004,7 +1006,8 @@ impl<'s> Resolver<'s> {
                     | ast::DeclKind::Test { .. }
                     | ast::DeclKind::Tests(_)
                     | ast::DeclKind::Effect(_)
-                    | ast::DeclKind::Impl(_) => {}
+                    | ast::DeclKind::Impl(_)
+                    | ast::DeclKind::Export(_) => {}
                 }
             }
         }
@@ -1101,10 +1104,15 @@ impl<'s> Resolver<'s> {
             if let Some(t) = self.st.loaded[&self.cur].aliases.get(&m) {
                 m = t.clone();
             }
+            // Imported when the qualifier is an alias (`import A.B as C;`
+            // then `C.x`, also when the alias is the module's own name,
+            // BUG-0192) or the path of a module imported without one;
+            // `A.B.y` stays hidden behind the alias.
             let imported = m == self.cur
                 || self.st.loaded[&self.cur].qualified.contains(&m)
-                || self.st.loaded[&self.cur].aliases.values().any(|t| *t == m)
-                    && q.module.join(".") != m;
+                || self.st.loaded[&self.cur]
+                    .aliases
+                    .contains_key(&q.module.join("."));
             if !imported && let Some(g) = self.member_of_type(q) {
                 return Some(g);
             }
@@ -1532,6 +1540,7 @@ impl<'s> Resolver<'s> {
         let mut defs: Vec<Def> = Vec::new();
         let mut def_index: HashMap<String, usize> = HashMap::new();
         let mut impls = 0;
+        let mut exports = Vec::new();
         let decls = loaded.ast.decls.clone();
         for d in &decls {
             self.origin = d.origin;
@@ -1636,6 +1645,11 @@ impl<'s> Resolver<'s> {
                         items.push(Item::Impl(it));
                     }
                 }
+                ast::DeclKind::Export(e) => {
+                    if let Some(x) = self.export(name, e, d.span) {
+                        exports.push(x);
+                    }
+                }
                 // Tests and effects are expanded when the module is loaded.
                 ast::DeclKind::Fixity { .. }
                 | ast::DeclKind::Test { .. }
@@ -1658,8 +1672,71 @@ impl<'s> Resolver<'s> {
             name: name.to_string(),
             file: loaded.file,
             items,
+            exports,
             syntax: loaded.syntax,
         }
+    }
+
+    /// The export `e` of module `name` (spec-v0.1.1.md §1): its symbol is a
+    /// C identifier that neither the runtime nor C reserves, and not a name
+    /// of the C library or of the generated code (`c_names`, E1274). The
+    /// types are checked by the elaborator, the symbols of the whole
+    /// program by the elaborator (`check_exports`).
+    fn export(&mut self, name: &str, e: &ast::ExportDecl, span: Span) -> Option<Export> {
+        // The parser puts the export before its function.
+        let def = *self.tables[name].own.get(&e.name)?;
+        let sym = e.symbol();
+        let sp = e.symbol_span();
+        let c_ident = sym
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let why = if !c_ident {
+            Some((
+                format!("`{sym}` is not the name of a C symbol"),
+                "a C identifier: letters, digits and `_`, not starting with a digit",
+            ))
+        } else if sym.starts_with("cirka_") {
+            Some((
+                format!("the symbol `{sym}` is reserved for the runtime"),
+                "symbols starting with `cirka_` belong to the Cirka runtime",
+            ))
+        } else if sym == "main" {
+            Some((
+                "the symbol `main` cannot be exported".to_string(),
+                "it is the entry of a C program (and of a Cirka executable)",
+            ))
+        } else if sym.starts_with('_') {
+            Some((
+                format!("the symbol `{sym}` is reserved by C"),
+                "C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)",
+            ))
+        } else {
+            c_names::reserved(sym).map(|what| {
+                (
+                    format!("the symbol `{sym}` is {what}"),
+                    "an exported function would replace it for the whole program, also for the C \
+                     library and the runtime",
+                )
+            })
+        };
+        if let Some((msg, note)) = why {
+            self.errs.push(
+                Diagnostic::error(msg)
+                    .with_code("E1274")
+                    .with_label(sp, "the C symbol of this export")
+                    .with_note(note)
+                    .with_help("give another symbol with `export \"C\" = \"symbol\" fn …`"),
+            );
+            return None;
+        }
+        Some(Export {
+            def,
+            symbol: sym.to_string(),
+            symbol_span: sp,
+            span,
+        })
     }
 
     /// A type signature, at `site`, of the global `of`. In a legacy

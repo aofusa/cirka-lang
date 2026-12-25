@@ -1,0 +1,16 @@
+-- syntax: v2
+-- C could forge the invariant of a type whose constructor holds erased
+-- proofs next to its one run-time field (spec-v0.1.1.md §1.2): such a type
+-- cannot be a parameter of an exported function (E1275). As a result it is
+-- allowed (tests/driver/exports/exports.cirka).
+import Foreign;
+
+data Tagged -> Type {
+  MkTagged : (erased t : Nat) -> Int -> Tagged;
+}
+
+export "C" fn untag(x : Tagged) -> Int { match x { MkTagged _ n => n; } }
+
+export "C" fn tag(x : Int) -> Tagged { MkTagged Z x }
+
+fn main() -> IO () { pure () }

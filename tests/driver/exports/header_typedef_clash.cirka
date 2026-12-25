@@ -1,0 +1,20 @@
+-- syntax: v2
+-- Function pointer types of the C header with the same name and different
+-- types (FEAT-0313, E1279, tests/driver.rs): `g` and `g_arg0` both make
+-- `g_arg0_arg0_fn`; the field `arg0` of the struct `Cb` and the export `Cb`
+-- both make `Cb_arg0_fn`. `--emit-header` reports both and writes no header.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Cb { arg0 : FunPtr (CInt -> CInt) }
+}
+
+export "C" fn g(cb : FunPtr (FunPtr (CInt -> CInt) -> CInt)) -> CInt { MkCInt 0 }
+
+export "C" fn g_arg0(cb : FunPtr (CDouble -> CInt)) -> CInt { MkCInt 1 }
+
+export "C" = "Cb" fn cb_export(f : FunPtr (CDouble -> CInt), p : Ptr Cb) -> CInt { MkCInt 2 }
+
+fn main() -> IO () { pure () }

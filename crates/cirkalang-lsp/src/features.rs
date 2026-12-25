@@ -426,7 +426,7 @@ fn decl_syms(text: &str, file: FileId, ds: &[ast::Decl], method: bool, out: &mut
             continue;
         }
         match &d.kind {
-            ast::DeclKind::Fixity { .. } => {}
+            ast::DeclKind::Fixity { .. } | ast::DeclKind::Export(_) => {}
             ast::DeclKind::Sig { names, .. } => {
                 for (n, sp) in names {
                     fns.insert(n.clone(), out.len());

@@ -75,6 +75,14 @@ void   *cirka_thunk_reraise(void *thunk);
 int32_t cirka_personality(int32_t version, int32_t actions, uint64_t cls,
                           void *ue, void *ctx);
 
+/* the C entries of exported functions (`export "C" fn`, 08-ffi.md §10.2,
+   ADR-248; called by the generated code) */
+const char *cirka_export_enter(const char *sym);
+void        cirka_export_leave(const char *prev);
+/* An exception reached the entry of the export `sym`: reports it and
+   aborts, never returning into C. */
+_Noreturn void cirka_export_uncaught(const char *sym, void *ue);
+
 /* I/O */
 void    cirka_write_i64(int64_t n);
 void    cirka_write_f64(double x);

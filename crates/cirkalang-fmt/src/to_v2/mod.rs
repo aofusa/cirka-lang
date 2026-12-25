@@ -603,6 +603,8 @@ impl Convert<'_> {
                 ..e
             }),
             DeclKind::Impl(i) => DeclKind::Impl(self.impl_decl(i)),
+            // Only in the v2 syntax.
+            k @ DeclKind::Export(_) => k,
         };
         out.push(Decl {
             private,

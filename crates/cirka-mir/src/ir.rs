@@ -554,6 +554,9 @@ pub struct Module {
     /// and returns the exit code (`Program::uncaught_hook`, 05-runtime.md
     /// §6.5, ADR-132). Not part of the text form.
     pub uncaught_hook: Option<String>,
+    /// The functions exported to C (`Program::exports`, 08-ffi.md §10):
+    /// the backend defines a C entry for each. Not part of the text form.
+    pub exports: Vec<cirka_core::Export>,
 }
 
 impl Module {

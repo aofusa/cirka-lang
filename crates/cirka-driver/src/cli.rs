@@ -15,6 +15,7 @@
 //!        build --emit=obj|staticlib|cdylib  (a library: <stem>.o, lib<stem>.a,
 //!        lib<stem>.so; release or debug runtime, ADR-236)
 //!        --target=TRIPLE | --target TRIPLE (over CIRKA_TARGET; ADR-242)
+//!        build --emit-header <path.h>  (also the C header of the exports)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
 //!        --error-format=human|json (diagnostics as text or JSON lines)
 //!        --NAME=VALUE (other options, checked by the frontend)
@@ -36,6 +37,10 @@ use std::process::ExitCode;
 pub struct FrontendOutput {
     pub program: Program,
     pub warnings: Vec<Diagnostic>,
+    /// The C header of the program's exports, made when
+    /// [`Options::emit_header`] asks for it (`None`: the frontend makes
+    /// none, and `--emit-header` is refused).
+    pub header: Option<String>,
 }
 
 /// A frontend turns a source file into Core. It returns `None` when it does
@@ -144,6 +149,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 opts.target = Some(parse_target(&s["--target=".len()..])?)
             }
             "-o" => output = Some(PathBuf::from(it.next().ok_or("`-o` needs a file name")?)),
+            "--emit-header" => {
+                let p = it.next().ok_or("`--emit-header` needs a file name")?;
+                opts.emit_header = Some(PathBuf::from(p));
+            }
+            s if s.starts_with("--emit-header=") => {
+                opts.emit_header = Some(PathBuf::from(&s["--emit-header=".len()..]))
+            }
             "--" => prog_args.extend(it.by_ref().cloned()),
             s if s.starts_with("--dump=") => {
                 for st in s["--dump=".len()..].split(',') {
@@ -203,6 +215,19 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
     }
     check_library_emit(cmd, command, &opts)?;
+    if opts.emit_header.is_some() && command != Command::Build {
+        return Err(format!(
+            "`--emit-header` writes a C header alongside a build: it is an option of `build`, \
+            not of `{cmd}`"
+        ));
+    }
+    if opts
+        .emit_header
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        return Err("`--emit-header` needs a file name".into());
+    }
     let file = file.ok_or("no input file")?;
     let stem = file
         .file_stem()
@@ -344,6 +369,7 @@ pub(crate) fn compile_and_run(
         em.tool_error(tool, &format!("unknown option `{f}`"), &[], &[usage]);
         return ExitCode::from(2);
     }
+    let mut header = None;
     let program = if is_core {
         load_core(&mut sm, &args.file)
     } else {
@@ -354,6 +380,7 @@ pub(crate) fn compile_and_run(
             // before the driver reported them.
             Some(r) => r.map(|out| {
                 em.emit_all(&out.warnings, &sm);
+                header = out.header;
                 out.program
             }),
             None => {
@@ -375,6 +402,19 @@ pub(crate) fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    if args.opts.emit_header.is_some() && header.is_none() {
+        em.tool_error(
+            tool,
+            &format!(
+                "`--emit-header`: {tool} writes no C header for `{}` (only CirkaLang \
+                programs export functions to C)",
+                args.file.display()
+            ),
+            &[],
+            &[usage],
+        );
+        return ExitCode::from(2);
+    }
     let out = match pipeline::compile_core(program, &stem, &args.opts, is_core) {
         Ok(o) => o,
         Err(ds) => {
@@ -382,6 +422,19 @@ pub(crate) fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    // The header, once the program compiled (a user error, such as a
+    // directory that does not exist, is reported, never a panic).
+    if let (Some(path), Some(text)) = (&args.opts.emit_header, &header)
+        && let Err(e) = std::fs::write(path, text)
+    {
+        em.tool_error(
+            tool,
+            &format!("cannot write the C header {}: {e}", path.display()),
+            &[],
+            &[],
+        );
+        return ExitCode::from(1);
+    }
     if args.command == Command::Check {
         return ExitCode::SUCCESS;
     }
@@ -798,6 +851,34 @@ mod tests {
         assert_eq!(program_status(ExitStatus::from_raw(1)), 129);
         assert_eq!(program_status(ExitStatus::from_raw(15)), 143);
         assert_eq!(program_status(ExitStatus::from_raw(6 | 0x80)), 134);
+    }
+
+    /// `--emit-header <path.h>` (or `=path.h`) is an option of `build`,
+    /// with every `--emit` (FEAT-0313).
+    #[test]
+    fn emit_header_is_an_option_of_build() {
+        let a = args("build --emit-header out/api.h --emit=staticlib Main.cirka").unwrap();
+        assert_eq!(a.opts.emit_header, Some(PathBuf::from("out/api.h")));
+        assert_eq!(a.file, PathBuf::from("Main.cirka"));
+        assert!(a.opts.frontend_flags.is_empty());
+        let a = args("build --emit-header=api.h Main.cirka").unwrap();
+        assert_eq!(a.opts.emit_header, Some(PathBuf::from("api.h")));
+        for emit in ["exe", "llvm", "obj", "cdylib"] {
+            let a = args(&format!(
+                "build --emit={emit} --emit-header api.h Main.cirka"
+            ))
+            .unwrap();
+            assert!(a.opts.emit_header.is_some(), "{emit}");
+        }
+        assert_eq!(args("build Main.cirka").unwrap().opts.emit_header, None);
+        for cmd in ["run", "check", "test"] {
+            let e = args(&format!("{cmd} --emit-header api.h Main.cirka")).unwrap_err();
+            assert!(e.contains("option of `build`"), "{cmd}: {e}");
+        }
+        let e = args("build Main.cirka --emit-header").unwrap_err();
+        assert!(e.contains("needs a file name"), "{e}");
+        let e = args("build --emit-header= Main.cirka").unwrap_err();
+        assert!(e.contains("needs a file name"), "{e}");
     }
 
     #[test]

@@ -13,6 +13,13 @@ fn root() -> PathBuf {
 /// `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
 /// `[target.….dependencies]` and `[dependencies.name]`.
 fn deps_of(krate: &str) -> Vec<String> {
+    deps_in(krate, true)
+}
+
+/// The crates that `krate` depends on, with or without its
+/// `[dev-dependencies]` (those of a dependency are not built for a
+/// dependent crate).
+fn deps_in(krate: &str, dev: bool) -> Vec<String> {
     let text =
         std::fs::read_to_string(root().join("crates").join(krate).join("Cargo.toml")).unwrap();
     let mut in_deps = false;
@@ -21,8 +28,12 @@ fn deps_of(krate: &str) -> Vec<String> {
         let line = line.trim();
         if let Some(header) = line.strip_prefix('[') {
             let header = header.trim_end_matches(']').trim();
-            in_deps = header.ends_with("dependencies");
-            if !in_deps && let Some((_, name)) = header.rsplit_once("dependencies.") {
+            let wanted = dev || !header.contains("dev-dependencies");
+            in_deps = header.ends_with("dependencies") && wanted;
+            if !header.ends_with("dependencies")
+                && wanted
+                && let Some((_, name)) = header.rsplit_once("dependencies.")
+            {
                 out.push(name.trim().to_string());
             }
             continue;
@@ -139,6 +150,95 @@ fn dependency_direction() {
             }
         }
     }
+}
+
+/// The front end of CirkaLang up to the checker, and the tools built on it
+/// alone (01-architecture.md §3).
+const CL_FRONT_END: &[&str] = &[
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+    "cirkalang-fmt",
+    "cirkalang-lint",
+    "cirkalang-lsp",
+];
+
+/// What the front end may not use, directly or through another crate: the
+/// back end and the runtime (FEAT-0313: an edit of the code generator must
+/// not rebuild the front end).
+const CL_FRONT_END_FORBIDDEN: &[&str] = &["cirka-codegen-llvm", "cirka-driver", "cirka-runtime"];
+
+/// The workspace crates that `krate` depends on, directly or transitively,
+/// each with the path that reaches it. A crate's own dev-dependencies
+/// count; those of the crates it reaches do not, as in Cargo.
+fn closure(krate: &str) -> Vec<(String, String)> {
+    let crates = root().join("crates");
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut todo: Vec<(String, String)> = deps_in(krate, true)
+        .into_iter()
+        .map(|d| (d.clone(), format!("{krate} -> {d}")))
+        .collect();
+    while let Some((d, path)) = todo.pop() {
+        if seen.iter().any(|(s, _)| *s == d) || !crates.join(&d).join("Cargo.toml").is_file() {
+            continue;
+        }
+        for next in deps_in(&d, false) {
+            todo.push((next.clone(), format!("{path} -> {next}")));
+        }
+        seen.push((d, path));
+    }
+    seen
+}
+
+/// No crate of the front end of CirkaLang depends on the back end or the
+/// runtime, not even through another crate (01-architecture.md §3).
+#[test]
+fn front_end_does_not_reach_the_back_end() {
+    let mut bad = Vec::new();
+    for krate in CL_FRONT_END {
+        assert!(
+            root()
+                .join("crates")
+                .join(krate)
+                .join("Cargo.toml")
+                .is_file(),
+            "{krate} is missing"
+        );
+        for (d, path) in closure(krate) {
+            if CL_FRONT_END_FORBIDDEN.contains(&d.as_str()) {
+                bad.push(path);
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "forbidden dependencies:\n{}",
+        bad.join("\n")
+    );
+    // The closure follows more than one step: the checker reaches the
+    // syntax only through the resolver.
+    let check = closure("cirkalang-check");
+    assert!(
+        check.iter().any(|(d, _)| d == "cirkalang-syntax"),
+        "{check:?}"
+    );
+}
+
+/// The resolver's copy of the C symbols of a generated module
+/// (`cirkalang_resolve::GENERATED_SYMBOLS`, E1274) names every symbol that
+/// the code generator declares or defines.
+#[test]
+fn generated_symbols_match() {
+    let known = cirkalang_resolve::GENERATED_SYMBOLS;
+    let missing: Vec<&str> = cirka_codegen_llvm::module_symbols()
+        .into_iter()
+        .filter(|n| known.binary_search(n).is_err())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add to GENERATED_SYMBOLS in crates/cirkalang-resolve/src/c_names.rs: {missing:?}"
+    );
 }
 
 fn run_bin(name: &str, args: &[&str]) -> String {

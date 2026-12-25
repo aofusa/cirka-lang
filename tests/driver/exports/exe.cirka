@@ -1,0 +1,22 @@
+-- syntax: v2
+-- An executable with an export (FEAT-0313, ADR-249, tests/driver.rs):
+-- `main` calls C, which calls the export on a thread that C started. An
+-- executable runs exported functions on its own threads only: the call
+-- aborts with a message instead of running Cirka code on a thread the
+-- runtime did not set up.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  fn host_thread_call(Int) -> IO Int;
+}
+
+export "C" fn add(a : Int, b : Int) -> Int { a + b }
+
+fn main() -> IO () {
+  do {
+    r <- host_thread_call 5;
+    printInt r;
+  }
+}

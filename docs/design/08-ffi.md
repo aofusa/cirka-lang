@@ -464,7 +464,109 @@ cc -Icrates/cirka-runtime/include main.c -L. -lanswer -Wl,-rpath,. -lpthread
 - Cirka のコードは呼び出し側のスタックで動き、ランタイムはシグナルハンドラを入れない。
 - この段階では、致命的な誤り (ランタイムの内部の誤り・捕まらなかった Cirka の例外) はプロセスを終える。
 
-### 10.2 これから (P2B-2 以降)
+### 10.2 関数の書き出し (`export "C" fn`、FEAT-0313、ADR-247〜ADR-251)
 
-- C の名前で呼べる関数の書き出し (export) と、その C の ABI の入口 (FEAT-1040 第 2 ラウンド)。
-- C との境界での例外と致命的な誤りの扱い、値の受け渡しの規則。
+```
+export "C" fn add(a : CInt, b : CInt) -> CInt { a + b }
+export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO Unit { … }
+```
+
+- 構文・型・診断 (E1274〜E1277) は spec-v0.1.1.md §1。仮引数と結果は extern の関数と同じ境界の型。
+- **記号**: C の識別子で、`cirka_` で始まるもの・`main`・`_` で始まるもの (C11 §7.1.3)・C のキーワード・C の標準ライブラリの名前
+  (C11 附属書 B)・ランタイムが呼ぶ POSIX の関数・生成コードが宣言か定義する記号は使えない (E1274)。ライブラリが `write`・`abort`・
+  `malloc` などを定義すると、プロセス全体で C ライブラリの関数を置き換え、ランタイム自身の呼び出しも変わるからである。ほかにホストが
+  定義する名前との衝突は、C と同じく利用者の責任とする。
+- **入口**: 書き出しごとに、生成コードがその記号の C の関数を作る (ADR-248)。`cirka_export_enter(sym)` が最初に動き、C の引数を
+  Core の表現にしてハンドラ `{f}$export` を呼び、`cirka_export_leave(prev)` の後に結果を返す。
+  - アンワインドしない様式では、例外・panic・実行時の誤りの致命的な経路 (`cirka_raise_abort`・`panic_msg`) が TLS の `export` を見る。
+  - アンワインドの様式でハンドラが例外を出しうれば、`invoke` と全部を捕まえる landing pad で `cirka_export_uncaught(sym, ue)` を呼ぶ。
+  - どちらも `cirka: uncaught exception in exported function <sym>: <text>` を出して `abort` する。入口は `nounwind`。
+  - 入れ子 (書き出し A → C → 書き出し B) では、B の入口が A の記号を `%prev` に取り、戻るときに戻す。B の中の誤りは B を、
+    戻った後の A の中の誤りは A を名指しする。
+- **スレッド** (ADR-249): ライブラリでは `cirka_rt_init` の後のどのホストのスレッドからも、ランタイムが起動したスレッド
+  (C のコールバックの中など。そこでは `cirka_rt_init` は -2 を返す) からも呼べる。ホストのスレッドにはスタックの境界も代替シグナル
+  スタックもなく、そこでのスタックあふれはホストのクラッシュになる。実行ファイルでは、ランタイムが起動したスレッドからだけ呼べる
+  (C が起動したスレッドからの呼び出しは中止する)。
+- **共有ライブラリ**: 動的な記号は、ランタイムの API と書き出した関数の記号だけ (版のスクリプト)。
+- **ほかのターゲット** (07-backend.md §6、ADR-243・ADR-244): 入口はターゲットの C の規約 (`target.c_abi`) で仮引数と結果を下ろす。
+  小さな整数の拡張の属性は extern の呼び出しやコールバックと同じ (Microsoft x64 では付けない)。`check_target` の規則も同じに従う。
+  - 構造体と共用体の値渡し・値返しは、x86-64 System V の外 (Microsoft x64・Apple AArch64) で拒む (``export `sym`: a C struct or union …``)。
+  - AArch64 のコールバックの制限 (スタブが環境を R10 で渡す) は、スタブも環境もない書き出しには当たらない。
+  - Windows で例外を捕まえる様式 (アンワインド) は、プログラム全体の規則で拒む。入口が例外を捕まえるのはその様式だけなので、例外を
+    出しうるハンドラの書き出しもこれで止まる。アンワインドしない様式では、コールバックと同じく `cirka_raise_abort` で中止する。
+  - ライブラリ (`staticlib`・`cdylib`、ライブラリの様式の `obj`) は x86_64-unknown-linux-gnu だけ (`check_emit`)。ほかのターゲットでは
+    `--emit=obj` がプログラムの目的ファイルを作り、書き出しの入口もそこに入る。`--emit-header` はコンパイルが通った後にだけ書くので、
+    拒まれた書き出しのヘッダは書かない。ヘッダの型の大きさは System V のもので、`static_assert` が違いを C のコンパイルで見つける
+    (LLP64 の Windows の `CLong` は FEAT-0054 の注記)。
+- **関数ポインタと深さ** (E1277): 書き出しの型に現れる `FunPtr f` の `f` は C の関数型でなければならない。ポインタの先
+  (`Ptr (FunPtr (String -> CInt))`) も同じで、`--emit-header` を付けないときも拒む (以前のヘッダはそこを `void *` と書いていた。
+  書き出しは未リリースなので規則を変えた)。型の深さは 16 段まで (`EXPORT_TYPE_DEPTH`。関数ポインタ・構造体か共用体・ポインタ・配列・
+  値 1 つを包む型を 1 段と数える)。より深い型は、確かめきれないので拒む (安全側に倒す)。自分へのポインタを持つ型 (`data L { MkL (Ptr L); }`)
+  は、最初に会った所で確かめる。
+
+### 10.3 C ヘッダ (`--emit-header`、FEAT-0313、ADR-250)
+
+`cirka build --emit-header <path.h>` (どの `--emit` とも組み合わせられる) は、書き出した関数の C ヘッダも書く。
+
+```c
+struct Pt;
+typedef int (*apply_twice_arg0_fn)(int);
+
+struct Pt {
+    int x;
+    int y;
+};
+
+/* The sizes and layouts that the Cirka code uses. */
+#ifdef __cplusplus
+static_assert(sizeof(struct Pt) == 8 && alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#else
+_Static_assert(sizeof(struct Pt) == 8 && _Alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#endif
+
+int apply_twice(apply_twice_arg0_fn f, int x);
+void pt_reset(struct Pt *p);
+```
+
+- **枠**: 生成したことの注記、ファイル名から作るインクルードガード (`api.h` は `CIRKA_EXPORT_API_H`。
+  接頭辞 `CIRKA_EXPORT_` はランタイムのヘッダのガード (`cirka_lib.h` の `CIRKA_LIB_H`、`cirka_rt.h` の `CIRKA_RT_H`) と重ならない。
+  `lib.h` が `CIRKA_LIB_H` を定義すると、続けて読む `cirka_lib.h` の中身が飛ばされるからである)、`<stddef.h>`・`<stdint.h>`・`"cirka_lib.h"`、
+  `__cplusplus` での `extern "C"`。C11 と C++17 で `-Wall -Wextra -Werror -pedantic` のまま読める。
+- **型**: 書き出しの境界の型 (lowering の `extern_pass` と同じ規則) を C の名前で書く。
+
+  | CirkaLang | C |
+  |-----------|---|
+  | `Int`・`UInt`・`Float`・`Char`・`Bool` | `int64_t`・`uint64_t`・`double`・`uint32_t`・`int32_t` |
+  | `CChar`・`CUChar`・`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CULong` | `char`・`unsigned char`・`short`・`unsigned short`・`int`・`unsigned int`・`long`・`unsigned long` |
+  | `CSize`・`CSSize`・`CFloat`・`CDouble`・`CBool` | `size_t`・`ptrdiff_t` (`ssize_t` は POSIX)・`float`・`double`・`uint8_t` |
+  | `Ptr a`・`OwnedPtr a` | `a` の C の型へのポインタ。`Ptr ()` と、C から見えない型 (不透明な `type T;`) は `void *` |
+  | `FunPtr f` | `f` の C の関数型へのポインタの typedef `{記号}_arg{i}_fn` (結果は `{記号}_ret_fn`、構造体の欄は `{型}_{欄}_fn`) |
+  | extern の構造体・共用体 | `struct T`・`union T` (定義も出す) |
+  | C の型 1 つを包むデータ型 | 包む型の C の名前 |
+  | 結果の `()`・`IO R` | `void`・`R` |
+
+- **構造体と共用体**: 書き出しの型が値かポインタで使うものと、その欄からたどれるもの。全部を前方宣言し、typedef の後に、名前の順で
+  (値で持つ構造体を先に) 定義する。配列の欄は `char tag[4]`、`packed` は `__attribute__((packed))`。続けて、コード生成と同じレイアウトの
+  計算 (`c_aggs`) の大きさ・整列・欄の位置を `static_assert` (C は `_Static_assert`) で確かめる。違うコンパイラや設定で食い違えば、
+  ヘッダのコンパイルが止まる。`CLong`・`CULong` を使うヘッダは、`long`・`unsigned long` が 8 バイト (コード生成の対応、LP64) で
+  あることも確かめる。
+- **名前**: ヘッダに書く名前 (書き出しの記号・構造体・共用体・欄・typedef) は、同じ規則で確かめる。C の識別子でないもの (`x'`)、
+  `_` で始まるもの、C か C++20 のキーワード (`class`・`new`・`requires` など)、ヘッダが使う標準の型の名前 (`size_t`・`intN_t`・`bool`
+  など)、ヘッダが読み込むヘッダの名前は E1278。後者は名前の形で決める: `NULL`、`INT`・`UINT` で始まり `_MIN`・`_MAX`・`_C` で終わる
+  もの (`INT64_MAX`・`UINT8_C`、C11 §7.31.10)、`PTRDIFF_`・`SIZE_`・`SIG_ATOMIC_`・`WCHAR_`・`WINT_` に `MIN`・`MAX` が続くもの、
+  `int`・`uint` で始まり `_t` で終わるもの、`CIRKA_` で始まるもの (`cirka_lib.h` のマクロと生成したヘッダのガード)、`cirka_rt_` で
+  始まるもの (`cirka_lib.h` の関数)。記号は E1274 では C の規則だけで確かめるので、`export "C" = "class"` はリンクできるが、
+  ヘッダは書けない (E1278、記号の位置)。
+  別のモジュールの同じ名前の構造体・共用体が 2 つ現れること (ヘッダが両方を宣言できない)、違う関数型に同じ typedef の名前が付くこと
+  (書き出し `f` の入れ子の `FunPtr` と書き出し `f_arg0` の `FunPtr` はどちらも `f_arg0_arg0_fn`)、typedef の名前が書き出しの記号か
+  構造体の名前と同じことは E1279。同じ名前で同じ型の typedef は 1 度だけ書く。ヘッダは誤りがあれば書かない。
+- **関数ポインタ**: 書き出しの型に現れる `FunPtr f` (仮引数・結果、値かポインタでたどれる構造体・共用体の欄、配列の要素、関数型の中) の
+  `f` は、`"dynamic"`・`"wrapper"` の取り込みと同じ C の関数型でなければならない (推敲で E1277)。欄の中なら、その欄を副ラベルで指し、
+  たどった道を注記に書く (``reached through `Reg.cb` ``)。推敲とヘッダは型の深さを同じ数え方 (§10.2) と同じ上限で数えるので、C で書けない型も
+  ヘッダが書ききれない深さの型もヘッダに届かない。
+- **プロトタイプ**: 書き出しごとに 1 つ、記号の順。仮引数の名前は CirkaLang の名前 (C か C++ の予約語、`_` で始まるもの、重なるものは `p{i}`。
+  `p{i}` がほかの名前と重なれば `_` を足す: `(p1, class)` は `(p1, p1_)`)。
+- **決定性**: 中身は宣言の順によらず、パスも時刻も版も含まないので、同じプログラムからは同じバイト列になる。
+- **作る所**: 推敲済みの型からフロントエンドが作り (`cirkalang_lower::c_header`。Core の C シグネチャには `CInt` と `Int32` の区別も
+  `Ptr` の指す先もない)、`FrontendOutput::header` で受け取ったドライバが、コンパイルが通った後に書く。書けないときは診断
+  (`cannot write the C header …`、終了コード 1)。`build` 以外のコマンド、aCHC と Core のファイルでは拒む (終了コード 2)。

@@ -1,0 +1,18 @@
+error[E1276]: the symbol `twice` is exported twice
+  --> tests/cirkalang/fail/type/export_collide.cirka:12:14
+   |
+10 | export "C" = "twice" fn one(x : CInt) -> CInt { x }
+   |              ------- first exported here
+...
+12 | export "C" = "twice" fn two(x : CInt) -> CInt { x }
+   |              ^^^^^^^
+   = help: give one of them another symbol with `export "C" = "symbol"`
+error[E1276]: the exported symbol `host_scale` is also the symbol of an extern function
+  --> tests/cirkalang/fail/type/export_collide.cirka:14:14
+   |
+ 7 |   fn host_scale(CInt) -> CInt;
+   |      ---------- declared here
+...
+14 | export "C" = "host_scale" fn myScale(x : CInt) -> CInt { x }
+   |              ^^^^^^^^^^^^
+   = note: one C symbol names one function of the program

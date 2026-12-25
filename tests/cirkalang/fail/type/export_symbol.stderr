@@ -1,0 +1,63 @@
+error[E1274]: `not-a-name` is not the name of a C symbol
+ --> tests/cirkalang/fail/type/export_symbol.cirka:7:14
+  |
+7 | export "C" = "not-a-name" fn a(x : CInt) -> CInt { x }
+  |              ^^^^^^^^^^^^ the C symbol of this export
+  = note: a C identifier: letters, digits and `_`, not starting with a digit
+  = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `cirka_mine` is reserved for the runtime
+ --> tests/cirkalang/fail/type/export_symbol.cirka:9:14
+  |
+9 | export "C" = "cirka_mine" fn b(x : CInt) -> CInt { x }
+  |              ^^^^^^^^^^^^ the C symbol of this export
+  = note: symbols starting with `cirka_` belong to the Cirka runtime
+  = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `main` cannot be exported
+  --> tests/cirkalang/fail/type/export_symbol.cirka:13:14
+   |
+13 | export "C" = "main" fn c(x : CInt) -> CInt { x }
+   |              ^^^^^^ the C symbol of this export
+   = note: it is the entry of a C program (and of a Cirka executable)
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `__hidden` is reserved by C
+  --> tests/cirkalang/fail/type/export_symbol.cirka:15:14
+   |
+15 | export "C" = "__hidden" fn d(x : CInt) -> CInt { x }
+   |              ^^^^^^^^^^ the C symbol of this export
+   = note: C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `_start` is reserved by C
+  --> tests/cirkalang/fail/type/export_symbol.cirka:17:14
+   |
+17 | export "C" = "_start" fn e(x : CInt) -> CInt { x }
+   |              ^^^^^^^^ the C symbol of this export
+   = note: C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `malloc` is a name of the C standard library (C11 Annex B)
+  --> tests/cirkalang/fail/type/export_symbol.cirka:19:14
+   |
+19 | export "C" = "malloc" fn f(x : CInt) -> CInt { x }
+   |              ^^^^^^^^ the C symbol of this export
+   = note: an exported function would replace it for the whole program, also for the C library and the runtime
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `write` is a POSIX function that the Cirka runtime calls
+  --> tests/cirkalang/fail/type/export_symbol.cirka:21:14
+   |
+21 | export "C" = "write" fn g(x : CInt) -> CInt { x }
+   |              ^^^^^^^ the C symbol of this export
+   = note: an exported function would replace it for the whole program, also for the C library and the runtime
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `memchr` is a symbol that the generated code itself declares or defines
+  --> tests/cirkalang/fail/type/export_symbol.cirka:23:14
+   |
+23 | export "C" = "memchr" fn h(x : CInt) -> CInt { x }
+   |              ^^^^^^^^ the C symbol of this export
+   = note: an exported function would replace it for the whole program, also for the C library and the runtime
+   = help: give another symbol with `export "C" = "symbol" fn …`
+error[E1274]: the symbol `int` is a keyword of C
+  --> tests/cirkalang/fail/type/export_symbol.cirka:25:14
+   |
+25 | export "C" = "int" fn i(x : CInt) -> CInt { x }
+   |              ^^^^^ the C symbol of this export
+   = note: an exported function would replace it for the whole program, also for the C library and the runtime
+   = help: give another symbol with `export "C" = "symbol" fn …`

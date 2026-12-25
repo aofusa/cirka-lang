@@ -296,6 +296,24 @@ fn import_lists() {
         ("Main", "import A as X (x)\nf : Int\nf = x + X.y\n"),
     ];
     run(&alias, "Main").unwrap();
+    // An alias that is the module's own name qualifies as that alias
+    // (BUG-0192), and still hides the unqualified names.
+    let own = [
+        ("Prelude", PRELUDE),
+        ("A", A),
+        ("Main", "import A as A\nf : Int\nf = A.x + A.y\n"),
+    ];
+    run(&own, "Main").unwrap();
+    let e = run(
+        &[
+            ("Prelude", PRELUDE),
+            ("A", A),
+            ("Main", "import A as A\nf : Int\nf = x\n"),
+        ],
+        "Main",
+    )
+    .unwrap_err();
+    assert!(e.contains("E1101: `x` is not defined"), "{e}");
     // Unlisted names are not visible unqualified, nor `A.y` with an alias.
     let e = run(
         &[

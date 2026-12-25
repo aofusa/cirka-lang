@@ -380,7 +380,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0310](features/FEAT-0310-cirkalang-lint.md) | CirkaLang の Linter (`cirkalang-lint` と `cirka lint`) | done | P1 | 0307 |
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
-| [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | todo | P1 | 1040, 0307 |
+| [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | in-progress | P1 | 1040, 0307 |
 
 ## バグチケット
 
@@ -502,6 +502,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0178](bugs/BUG-0178-remote-sync-leaves-stale-files.md) | remote.sh の sync が git から消えたファイルを遠隔に残す | done | major | FEAT-0052, BUG-0176, BUG-0177 |
 | [BUG-0179](bugs/BUG-0179-module-lookup-case-insensitive-fs.md) | 大文字と小文字を区別しないファイルシステム (macOS, Windows) でモジュールのファイルを取り違え、aCHC が止まらず CirkaLang が偽の循環を報告する | done | major | FEAT-0052, FEAT-0053, FEAT-0054 |
 | [BUG-0189](bugs/BUG-0189-module-lookup-unicode-normalization.md) | モジュール名のファイル探索が、Unicode の正規化 (NFC と NFD) の違うファイル名を区別する (macOS の HFS+・APFS) | todo | minor | BUG-0179 |
+| [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | done | minor | FEAT-0313 |
 | [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
+| [BUG-0194](bugs/BUG-0194-export-type-checks-leftovers.md) | 書き出す関数の型の検査とヘッダの細かい残り (深さの数え方・型引数のある自己参照・名前) | todo | minor | FEAT-0313 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

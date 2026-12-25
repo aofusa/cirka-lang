@@ -880,6 +880,28 @@ pub struct Program {
     /// The file of the root module (the last module, which imports the
     /// others): the program is in its syntax ([`Program::notation`]).
     pub root_file: Option<cirka_diagnostics::FileId>,
+    /// The functions exported to C that passed their checks
+    /// (`export "C" fn`, spec-v0.1.1.md §1), in the order of the modules.
+    pub exports: Vec<ExportInfo>,
+}
+
+/// How deep the type of a parameter or the result of an exported function
+/// may nest (E1277, `check_exports`): one level for each function pointer,
+/// struct or union, pointer, array and type wrapping one value. The C
+/// header (`cirkalang-lower`, `header.rs`) spells the types of exports with
+/// the same limit, so it can spell every type the check accepts.
+pub const EXPORT_TYPE_DEPTH: u32 = 16;
+
+/// A function exported to C (spec-v0.1.1.md §1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportInfo {
+    /// The definition, whose type is checked: no implicit, erased or linear
+    /// parameters, and parameters and result that cross the boundary.
+    pub def: GName,
+    /// The C symbol.
+    pub symbol: String,
+    /// Where the symbol is written (`export "C" fn f`, `= "sym"`).
+    pub span: Span,
 }
 
 /// A place where a value must satisfy a refinement.

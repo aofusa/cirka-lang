@@ -111,6 +111,9 @@ pub struct Module {
     pub name: String,
     pub file: FileId,
     pub items: Vec<Item>,
+    /// The functions exported to C (`export "C" fn`, spec-v0.1.1.md §1),
+    /// in the order of the source.
+    pub exports: Vec<Export>,
     /// The syntax of its file: later stages choose the wording of their
     /// helps by it, never what they accept (FEAT-0306, ADR-162).
     pub syntax: cirkalang_syntax::Syntax,
@@ -129,6 +132,18 @@ pub enum Item {
     /// A trait; its dictionary type is an `Item::Data` of the same name.
     Trait(Trait),
     Impl(Impl),
+}
+
+/// A function exported to C by its symbol (spec-v0.1.1.md §1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Export {
+    /// The function (a definition of the module).
+    pub def: GName,
+    /// The C symbol: a C identifier, not reserved (checked).
+    pub symbol: String,
+    pub symbol_span: Span,
+    /// `export "C" [= "sym"]`.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]

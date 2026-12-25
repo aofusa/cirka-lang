@@ -375,6 +375,54 @@ const UNWIND_DECLS: &[&str] = &[
 /// §6.1).
 const ABORT_DECLS: &[&str] = &["void @cirka_raise_abort(ptr) cold noreturn nounwind"];
 
+/// The runtime's entries that the C entries of exports call (ADR-248).
+const EXPORT_DECLS: &[&str] = &[
+    "ptr @cirka_export_enter(ptr) nounwind",
+    "void @cirka_export_leave(ptr) nounwind",
+    "void @cirka_export_uncaught(ptr, ptr) cold noreturn nounwind",
+];
+
+/// The symbols that a generated module defines itself, besides the C
+/// entries of its exports and its internal ones (`cirka_main`, the
+/// library's set-up, the thread block, the uncaught-exception hook's).
+const MODULE_DEFS: &[&str] = &[
+    "cirka_main",
+    "cirka_call_1",
+    "cirka_module_init",
+    "cirka_tls_addr",
+    "cirka_tls_block",
+    "cirka_exception_hook",
+    "cirka_uncaught_nested",
+];
+
+/// The C symbols that a generated module declares or defines: the
+/// runtime's functions it calls, those of the C library it calls inline
+/// (`memcmp`, `memchr`), the unwinder's and its own (LLVM's intrinsics
+/// are not C symbols). The front ends refuse to export a function by one
+/// of them (spec-v0.1.1.md §1.1, E1274): the module would define it twice.
+/// The resolver keeps a copy (`cirkalang_resolve::GENERATED_SYMBOLS`), so
+/// that the front end does not depend on this crate; a test in
+/// tests/workspace.rs keeps the two in step.
+pub fn module_symbols() -> Vec<&'static str> {
+    fn named(decl: &'static str) -> Option<&'static str> {
+        let rest = &decl[decl.find('@')? + 1..];
+        Some(&rest[..rest.find('(')?])
+    }
+    RUNTIME_DECLS
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(
+            UNWIND_DECLS
+                .iter()
+                .chain(ABORT_DECLS)
+                .chain(EXPORT_DECLS)
+                .filter_map(|d| named(d)),
+        )
+        .chain(MODULE_DEFS.iter().copied())
+        .filter(|n| !n.starts_with("llvm."))
+        .collect()
+}
+
 struct Gen<'m> {
     m: &'m Module,
     opts: Options,
@@ -455,12 +503,17 @@ impl std::fmt::Display for Unsupported {
 /// target `t` yet (07-backend.md §6): none for x86_64-unknown-linux-gnu.
 /// - C structs and unions passed or returned by value, except on x86-64
 ///   System V: the FFI lowers them as System V classifies them, which
-///   Microsoft x64 and AAPCS64 do not.
+///   Microsoft x64 and AAPCS64 do not. The same for the C functions of
+///   exports (08-ffi.md §10.2), whose entries lower them alike.
 /// - C callbacks on AArch64: the runtime's callback stubs pass the
 ///   environment in R10 (x86-64), and the `nest` register of AArch64 is
-///   X18, which Apple's platform reserves.
+///   X18, which Apple's platform reserves. An export has no stub and no
+///   environment: it is not concerned.
 /// - Caught exceptions (the unwinding mode) on Windows: the runtime
 ///   unwinds with the Itanium ABI (`_Unwind_RaiseException`), not SEH.
+///   The entry of an export catches only in that mode, so an export
+///   whose handler may raise is covered by the same rule (outside it, a
+///   raise ends the process in `cirka_raise_abort`, as in a callback).
 pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupported> {
     let mut out = Vec::new();
     let mut unsupported = |feature: String| {
@@ -486,6 +539,20 @@ pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupp
             unsupported(format!(
                 "extern `{}`: a C callback (AArch64 callback stubs)",
                 e.name
+            ));
+        }
+    }
+    // The C function of an export lowers its signature as a callback's
+    // trampoline does (`ffi::trampoline`).
+    for x in &m.exports {
+        let sig = &x.c_sig;
+        let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
+        if agg && t.c_abi != target::CAbi::SysV64 {
+            unsupported(format!(
+                "export `{}`: a C struct or union passed or returned by value \
+                 (the {} C convention)",
+                x.symbol,
+                t.c_abi.name()
             ));
         }
     }
@@ -638,17 +705,36 @@ fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
             let (t, words) = ffi::trampoline(
                 m.ctypes(),
                 target,
-                &e.name,
+                ffi::Entry::Callback {
+                    name: &e.name,
+                    dup_env: hf.params[0].own == Own::Owned,
+                },
                 sig,
                 &mangle(h),
                 llty(hf.ret),
-                hf.params[0].own == Own::Owned,
                 g.raising.contains(h.as_str()),
                 g.overflow,
             );
             g.xargs = g.xargs.max(words);
             g.out.push_str(&t);
         }
+    }
+    // The C entries of the exports (08-ffi.md §10, ADR-248).
+    for x in &m.exports {
+        let hf = g.funcs[x.handler.as_str()];
+        let (t, words) = ffi::trampoline(
+            m.ctypes(),
+            target,
+            ffi::Entry::Export { symbol: &x.symbol },
+            &x.c_sig,
+            &mangle(&x.handler),
+            llty(hf.ret),
+            g.raising.contains(x.handler.as_str()),
+            g.overflow,
+        );
+        g.xargs = g.xargs.max(words);
+        g.out.push_str(&t);
+        g.globals.push_str(&ffi::export_name(&x.symbol));
     }
     for gl in &m.globals {
         if !g.static_globals.contains_key(&gl.name) {
@@ -689,6 +775,12 @@ fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
     };
     for d in exc {
         let _ = writeln!(s, "declare {d}");
+    }
+    // Only with exports: a program without them keeps its IR (ADR-248).
+    if !m.exports.is_empty() {
+        for d in EXPORT_DECLS {
+            let _ = writeln!(s, "declare {d}");
+        }
     }
     for d in g.externs.values() {
         let _ = writeln!(s, "{d}");
@@ -5435,5 +5527,145 @@ entry:
             "{ir}"
         );
         assert!(ir.contains("define i64 @cirka_main()"), "{ir}");
+    }
+
+    /// The C entry of an export (08-ffi.md §10, ADR-248), pinned in both
+    /// modes: without unwinding, a plain call between
+    /// `cirka_export_enter` and `cirka_export_leave` (the fatal paths see
+    /// the thread's export); in the unwinding mode with a handler that may
+    /// raise, an `invoke` whose catch-all pad ends the process through
+    /// `cirka_export_uncaught` with the symbol.
+    #[test]
+    fn export_entries_never_let_an_exception_reach_c() {
+        let src = "type Int { I = 0 { v: i64 } }
+
+fn h(x: i64) -> i64 {
+entry:
+  let neg = prim lt(x, 0)
+  switch neg { 1 => bad, default => good }
+good:
+  ret x
+bad:
+  let e = alloc Int.I(x)
+  raise e
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+";
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        m.exports.push(cirka_mir::Export {
+            symbol: "ex".into(),
+            handler: "h".into(),
+            c_sig: cirka_mir::CSig::scalars(&[cirka_mir::CTy::I64], cirka_mir::CTy::I64),
+        });
+        let entry = |ir: &str| {
+            let at = ir
+                .find("define i64 @ex(")
+                .unwrap_or_else(|| panic!("no entry: {ir}"));
+            let rest = &ir[at..];
+            rest[..rest.find("\n}\n").unwrap() + 3].to_string()
+        };
+        let plain = emit(&m, Options::default());
+        assert_eq!(
+            entry(&plain),
+            "define i64 @ex(i64 %c0) #0 {\nentry:\n  \
+             %prev = call ptr @cirka_export_enter(ptr @\"cirka.export.ex\")\n  \
+             %t1 = call tailcc i64 @\"_C1h\"(i64 %c0)\n  \
+             call void @cirka_export_leave(ptr %prev)\n  \
+             ret i64 %t1\n}\n"
+        );
+        assert!(
+            plain.contains("call void @cirka_raise_abort(ptr %v"),
+            "{plain}"
+        );
+        let unwinding = emit(
+            &m,
+            Options {
+                unwind: true,
+                ..Options::default()
+            },
+        );
+        assert_eq!(
+            entry(&unwinding),
+            "define i64 @ex(i64 %c0) #0 personality ptr @cirka_personality {\nentry:\n  \
+             %prev = call ptr @cirka_export_enter(ptr @\"cirka.export.ex\")\n  \
+             %t1 = invoke tailcc i64 @\"_C1h\"(i64 %c0) to label %ok unwind label %uncaught\n  \
+             ok:\n  \
+             call void @cirka_export_leave(ptr %prev)\n  \
+             ret i64 %t1\n\
+             uncaught:\n  \
+             %lp = landingpad { ptr, i32 } catch ptr null\n  \
+             %ue = extractvalue { ptr, i32 } %lp, 0\n  \
+             call void @cirka_export_uncaught(ptr @\"cirka.export.ex\", ptr %ue)\n  \
+             unreachable\n}\n"
+        );
+        for ir in [&plain, &unwinding] {
+            for d in EXPORT_DECLS {
+                assert!(ir.contains(&format!("declare {d}\n")), "{d}: {ir}");
+            }
+            assert!(
+                ir.contains(
+                    "@\"cirka.export.ex\" = private unnamed_addr constant [3 x i8] c\"ex\\00\"\n"
+                ),
+                "{ir}"
+            );
+        }
+        // Without exports, none of it.
+        m.exports.clear();
+        let none = emit(&m, Options::default());
+        assert!(!none.contains("cirka_export"), "{none}");
+    }
+
+    /// `module_symbols` names every C symbol that a generated module
+    /// declares or defines with external linkage, in every mode: the front
+    /// ends refuse exports by them (E1274).
+    #[test]
+    fn module_symbols_cover_the_generated_declarations() {
+        let known = module_symbols();
+        assert!(known.contains(&"memcmp") && known.contains(&"cirka_alloc"));
+        assert!(!known.iter().any(|n| n.starts_with("llvm.")));
+        let src = format!("{EXC_SRC}\nfn main() -> i64 {{\nentry:\n  ret 0\n}}\n");
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), &src).unwrap();
+        m.exports.push(cirka_mir::Export {
+            symbol: "ex".into(),
+            handler: "say".into(),
+            c_sig: cirka_mir::CSig::scalars(&[cirka_mir::CTy::I64], cirka_mir::CTy::I64),
+        });
+        for (unwind, library) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ir = emit(
+                &m,
+                Options {
+                    unwind,
+                    library,
+                    debug_rt: library,
+                    ..Options::default()
+                },
+            );
+            for line in ir.lines() {
+                let global = (line.starts_with("declare ") || line.starts_with("define "))
+                    && !line.contains(" internal ")
+                    && !line.contains(" private ");
+                let external = line.starts_with('@') && line.contains(" = external ");
+                if !global && !external {
+                    continue;
+                }
+                let Some(at) = line.find('@') else { continue };
+                let rest = &line[at + 1..];
+                if rest.starts_with('"') || rest.starts_with("llvm.") {
+                    continue;
+                }
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    name == "ex" || known.contains(&name.as_str()),
+                    "{name} ({unwind}, {library}): {line}"
+                );
+            }
+        }
     }
 }

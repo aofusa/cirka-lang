@@ -336,6 +336,8 @@ pub fn report_error(msg: &[u8]) {
 /// failures in a program without `catch`, internal errors): prints
 /// `<prog>: <msg>` to stderr and exits with code 1.
 pub fn panic_msg(msg: &[u8]) -> ! {
+    // Never back into C through an exported function (ADR-248).
+    crate::export::abort_if_exporting(msg);
     report_error(msg);
     exit_after_error()
 }

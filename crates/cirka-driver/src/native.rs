@@ -570,12 +570,17 @@ fn library_clang_args(cfg: &Config, opts: &NativeOptions) -> Vec<String> {
     args
 }
 
-/// The version script of a `cdylib` (ADR-236): only the runtime's C API is
+/// The version script of a `cdylib` (ADR-236): only the runtime's C API and
+/// the exported functions (`exports`, their C symbols, ADR-249) are
 /// dynamic. The runtime's other symbols and the module's are local, so
 /// two Cirka libraries in one process do not clash.
-pub fn version_script() -> String {
+pub fn version_script(exports: &[String]) -> String {
     let mut s = String::from("{\n  global:\n");
-    for f in LIBRARY_API {
+    for f in LIBRARY_API
+        .iter()
+        .copied()
+        .chain(exports.iter().map(String::as_str))
+    {
         s.push_str(&format!("    {f};\n"));
     }
     s.push_str("  local:\n    *;\n};\n");
@@ -606,7 +611,8 @@ fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
 ///   (a copy of the runtime's archive, then `$CIRKA_AR qs`), so that
 ///   `cc main.c lib<stem>.a -lm -lpthread` links;
 /// - `cdylib`: a shared object with the runtime, whose only dynamic
-///   symbols are [`LIBRARY_API`] (a version script), named by its file name
+///   symbols are [`LIBRARY_API`] and the C symbols of the exported
+///   functions, `exports` (a version script), named by its file name
 ///   (`-soname`).
 pub fn link_library(
     cfg: &Config,
@@ -615,6 +621,7 @@ pub fn link_library(
     out: &Path,
     emit: Emit,
     opts: &NativeOptions,
+    exports: &[String],
 ) -> Result<(), String> {
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let ll = work.join("out.ll");
@@ -649,7 +656,7 @@ pub fn link_library(
         Emit::Cdylib => {
             let rt = find_pic_runtime(cfg, opts.runtime)?;
             let map = work.join("exports.map");
-            std::fs::write(&map, version_script())
+            std::fs::write(&map, version_script(exports))
                 .map_err(|e| format!("cannot write {}: {e}", map.display()))?;
             let soname = out
                 .file_name()
@@ -667,6 +674,7 @@ pub fn link_library(
                 .args(["-lm", "-lpthread", "-Wl,--gc-sections"])
                 .arg(format!("-Wl,--version-script={}", map.display()))
                 .args(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")))
+                .args(exports.iter().map(|f| format!("-Wl,--undefined={f}")))
                 .arg(format!("-Wl,-soname,{soname}"))
                 .arg("-o")
                 .arg(out);
@@ -748,12 +756,17 @@ mod tests {
         assert_eq!(libs, [false, false, true, true, true]);
     }
 
-    /// A `cdylib` exports the runtime's C API only (ADR-236).
+    /// A `cdylib` exports the runtime's C API only (ADR-236), and the
+    /// exported functions (ADR-249).
     #[test]
     fn cdylib_exports_only_the_runtime_api() {
         assert_eq!(
-            version_script(),
+            version_script(&[]),
             "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n  local:\n    *;\n};\n"
+        );
+        assert_eq!(
+            version_script(&["add".to_string(), "demo_scale".to_string()]),
+            "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n    add;\n    demo_scale;\n  local:\n    *;\n};\n"
         );
     }
 
