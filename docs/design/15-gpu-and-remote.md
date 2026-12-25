@@ -72,16 +72,90 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
 ```
-scripts/remote.sh <mac|win> check   # 接続と前提ツールの確認
-scripts/remote.sh <mac|win> sync    # git 管理下のファイルだけを作業ディレクトリへ同期 (.env・target は送らない)
-scripts/remote.sh <mac|win> build   # 遠隔でビルド
-scripts/remote.sh <mac|win> run <sample>   # 遠隔でサンプルを実行
-scripts/remote.sh <mac|win> fetch   # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収
+scripts/remote.sh [--dry-run] <mac|win> check              # 接続・ツールの版・作業ディレクトリの空き (何も変えない)
+scripts/remote.sh [--dry-run] <mac|win> sync               # git 管理下のファイルだけを作業ディレクトリへ同期
+scripts/remote.sh [--dry-run] <mac|win> build [cargo の引数]  # 遠隔で cargo build (既定は --workspace)
+scripts/remote.sh [--dry-run] <mac|win> run <コマンド...>    # 作業ディレクトリの中でコマンドを実行
+scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収 (_remote/in/ は除く)
+scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカルのファイルを作業ディレクトリの _remote/in/ へ送る
 ```
 
-- スクリプトは `.env` から接続先と作業ディレクトリを読む。ホスト側 (`~/.ssh/config` の別名と鍵) で実行する (コンテナ内からではない)。
-- 同期は macOS では `rsync`、Windows では OpenSSH の `scp` + `tar` を使う (Windows には rsync がない場合が多い)。
-- 作業ディレクトリの外は変更しない。遠隔での削除は作業ディレクトリ内に限る。
+- ホスト側 (`~/.ssh/config` の別名と鍵があるところ) で実行する。コンテナ内からではない。bash で書かれ、`set -euo pipefail` で動く。
+- 接続先と作業ディレクトリは `scripts/env.sh` を通して `.env` の `CIRKA_REMOTE_*` から読む。すでに環境にある値が優先される。
+  テスト用に `CIRKA_ENV_FILE=<ファイル>` で `.env` の代わりに読むファイルを指せる (`.env.sample` に書いてある)。
+  指したファイルが無ければエラーにする。
+- 選んだ側の `HOST` か `WORKDIR` が空なら、`skip: CIRKA_REMOTE_MAC_HOST is empty` のように 1 行だけ出して終了コード 0 で終わる (何も呼ばない)。
+- エラーの文言に変数の値は出さない (側の名前と変数名だけ)。`--dry-run` は ssh・rsync・scp の各コマンドを実行せずに表示する
+  (端末への表示なので値が出る。CI のテストは偽の値を使う)。
+- 終了コードは、成功・スキップが 0、スクリプト自身の検査 (ガード・一覧・引数) の失敗が 1、使い方の誤りが 2。
+  それ以外は ssh・rsync・scp の終了コード (接続できないときの 255 など) か、`run`・`build` で実行した遠隔のコマンドのものがそのまま出る。
+- `ssh` と `scp` は `-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30` で呼ぶ (パスフレーズの入力で止まらない。鍵は ssh-agent か鍵なしで使えること。長い待ちで接続が切れにくい)。
+
+#### 作業ディレクトリ (`WORKDIR`) の規則
+
+- 形は `~/<dir>[/<dir>...]` (または先頭の `~/` なしの相対パス)。**遠隔のホームからの相対パス**で、ssh・scp はホームで始まるので、`~/` を外してそのまま使う。
+  `~` はこちらで展開しない。
+- 次は拒否する (終了コード 1、何も呼ばない): 空 (これはスキップ)・`/`・`~`・`~/`、絶対パス (ホームの外)、`~user/`、
+  `.` と `..` の要素、空の要素 (`//`)、`-` で始まる要素、ホーム直下の隠しディレクトリ (`~/.ssh` など)、
+  英数字・`.`・`_`・`-`・`/` 以外の文字 (空白・改行・引用符・`$`・バッククォート・`;`・`&`・`|`・`*`・`\`・ドライブ文字の `:` など)。
+- 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`、`cirka-fetch.tar`) だけで作る。macOS の遠隔のコマンドの引数は `'...'` で囲む。
+  Windows の引数は、英数字と `. _ / : = , + @ \ -` だけを、引用符を付けずにそのまま渡し、空の引数と、それ以外の文字を含む引数 (空白・タブ・引用符・`$`・バッククォート・`% ! ^ & | < > ( ) ;`・非 ASCII など) は拒否する (終了コード 1、何も送らない)。
+  Windows の行は `cmd /c "<行>"` で、sshd の既定のシェルが **cmd.exe でも PowerShell でも同じ意味になる**ように作る (ADR-240)。PowerShell は外側の `"..."` の中で `$名前` と `$(...)` を展開し、
+  バッククォートをエスケープに使い、中の `"` で文字列を閉じ、Unicode の引用符 (U+2018〜U+201E) も引用符として扱う。外側の cmd.exe は `"` のたびに引用の状態が反転するので、引用した引数の中の `& | < > ( )` が外側で効く。
+  だから行には外側の対のほかに `"` を置かず、`$`・バッククォート・非 ASCII を入れない。空白を含む引数が要るときは、コマンドを `.cmd` ファイルにしてリポジトリに置き、それを `run` する。
+- 削除は、作業ディレクトリの中の固定の名前 (Windows の同期の `cirka-sync.tar`) だけ。計算したパスに `rm -rf` しない。
+  ホスト名 (`HOST`) も、`-` で始まるものや英数字・`.`・`_`・`@`・`-` 以外を含むものは拒否する。
+
+#### 同期 (`sync`)
+
+- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/` は送らない。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
+  作業ツリーで消してあってまだコミットしていないファイルは送らない。内容は作業ツリーの現在のもの (未コミットの変更を含む)。
+- macOS: 先に ssh で作業ディレクトリを作り (`mkdir -p`)、`rsync -a --files-from=- --from0 ./ <host>:<WORKDIR>/` で送る。
+- Windows: 一覧から tar をこちらで作り (`tar --null --no-recursion -T - -cf`)、`scp` で作業ディレクトリへ送り、遠隔で `tar -xf` で展開して tar を `del` する。
+- **古いファイルは消さない** (ADR-240)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、
+  git から消えたファイルは遠隔に残る。消えたファイルが問題になるとき (テストの探索で拾われるなど) は、利用者が遠隔の作業ディレクトリを手で消してから `sync` し直す。
+
+#### 実行・ビルド・回収
+
+- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する。
+  Windows の OpenSSH の既定のシェルは cmd.exe のことも PowerShell のこともある (実機は PowerShell 7。2026-12-24 に確かめた)。`check` はレジストリの `DefaultShell` を表示する (空なら cmd.exe)。
+  行はどちらのシェルでも同じ意味になるように作る (上の引数の規則。`tests/remote_script.rs` が、すべての Windows のコマンドの行に、外側以外の `"`・`$`・バッククォート・非 ASCII がないことを検査する)。
+  cmd.exe 自身のメッセージは、ホストのコードページ (日本語の Windows では CP932) で返る。ssh 越しにはコンソールがなく `chcp` は効かないので、スクリプトと `fetch` はバイト列をそのまま通す。
+  実行の前に `~/.cargo/bin` (Windows は `%USERPROFILE%\.cargo\bin`) と、macOS では Homebrew の `bin` を `PATH` に足す。
+- `build` と `run` は、出力を作業ディレクトリの `_remote/<build|run>-<時刻>.log` に残しながら端末にも出す。終了コードは実行したコマンドのものになる
+  (Windows では成功か失敗かだけ)。Windows の `build`・`run` は、コマンドが終わってからログを端末に出す (途中は何も出ない)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
+- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする。`_remote/` の直下の `in/` (`put` の入力)・`rustup/`・`cargo/` (下の Rust の状態。数百 MB) は戻さない。
+  macOS は `rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/` で、遠隔のシンボリックリンクは持ち込まない。
+  Windows は作業ディレクトリの直下 (`_remote/` の中ではない。中に作ると tar が自分自身を含む) に `cirka-fetch.tar` を `tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo .` で作り、`scp` で受け、遠隔の tar を消す (消せなければ標準エラーに警告)。
+  メンバーは `./<名前>` なので `--exclude=./in` は先頭から照合される (bsdtar は、パターンをメンバー名の先頭から、`/` の境まで照合する。`./in/...` は除かれ、`./input` や `./a/in` は残る)。
+  こちらでは展開の前に `tar -tvf` で調べ、通常のファイルとディレクトリだけで、相対パスで `..` を含まないときに限り展開して `cp -R` する (それ以外は終了コード 1)。
+  遠隔の書き込みは `<WORKDIR>` の直下の tar と `_remote` の中だけ、こちらの書き込みは `docs/artifacts/remote/<mac|win>/` の中だけ。失敗は終了コード 1 (`fetch` は ssh・scp の状態を通さない)。遠隔のホストは利用者自身のものだが、tar の中身は検査してから使う。
+- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーンと cargo のキャッシュも含む** (ADR-240)。
+  `rust-toolchain.toml` が版を固定していると、rustup のプロキシ (`cargo` など) は、その版がなければ最初の使用で自動的にインストールする
+  (ホストの既定が `stable` で同じ版でも、名前が違えば別に入れる)。環境変数なしだと、これが利用者の rustup のホームに入る。2026-12-24 の実機で `win run cargo --version` がこれを起こし、主セッションが消して確かめた (作業ディレクトリの外を変えてはならない規則への違反)。
+  そこで `build` と `run` は、最初に `RUSTUP_HOME=<WORKDIR>/_remote/rustup` と `CARGO_HOME=<WORKDIR>/_remote/cargo` を設定する (macOS はスクリプトの中で `export`、Windows は `set NAME=値&&`。Windows の値はホーム (`%USERPROFILE%`) と検査済みの WORKDIR だけから作る)。
+  ただし、環境変数を変えると rustup のプロキシ (`~/.cargo/bin` の `cargo.exe` など) は `error: rustup is not installed at '<WORKDIR>\_remote\cargo'` で動かなくなる (2026-12-24 の実機。プロキシは `CARGO_HOME` が自分のインストール先と違うと拒否する)。
+  そこで **プロキシを使わず、ツールチェーン自身の `bin` を `PATH` の先頭に置く**: `<WORKDIR>/_remote/rustup/toolchains/<channel>-<ホストの triple>/bin` (続けて `~/.cargo/bin` (`rustup` 自身のため) と元の `PATH`)。
+  `<channel>` はこちらの `rust-toolchain.toml` の `channel = "..."` から読み、`[0-9A-Za-z._-]+` (先頭は `-` と `.` 以外) だけを受け付ける (それ以外は終了コード 1、何も送らない)。
+  triple は、macOS が遠隔の `uname -m` (`arm64` は aarch64-apple-darwin、`x86_64` は x86_64-apple-darwin)、Windows は x86_64-pc-windows-msvc 固定 (ARM64 の Windows は未対応)。
+  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、引数なしの `rustup toolchain install` (rustup 1.28 以降が必要。固定された版を入れる) を利用者のコマンドの前に実行する。
+  2 回目からはネットワークに触れない。初回は `toolchain: installing the pinned toolchain under _remote/rustup (first time only)` を出す (macOS ではログにも入る)。
+  **初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)**。それ以外の `run` (`uname` や `ver` など) は何も入れない。
+  `build` と `run` は `RUSTUP_AUTO_INSTALL=0` も設定し、迷い込んだプロキシが何かをインストールしないようにする。
+  `rustup self ...` と `rustup default ...` は実行せず、利用者の `~/.rustup` と `~/.cargo` は (`rustup` を呼ぶほかは) 触らない。
+  `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定して、何もインストールできないようにする (`RUSTUP_HOME` は設定しない)。
+  実機で確かめるには、ホスト自身の rustup のホームの `toolchains` ディレクトリの一覧を、実行の前後に読むだけ (`dir` や `ls`) で比べる。
+- `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
+  cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と PowerShell が必ず動くようにする。
+- `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
+  基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
+  macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
+
+#### テスト
+
+`tests/remote_script.rs` (`misc` の区画)。本物の `.env` は読まず、どこにも接続しない。一時的な git リポジトリ (追跡されるファイル・無視される `.env` と `target/`) に、
+偽の `ssh`・`rsync`・`scp` (引数と標準入力を記録する) を `PATH` の先頭に置き、偽の環境ファイル (`CIRKA_ENV_FILE`) で `remote.sh` を実行する (ADR-241)。
+ガードは `remote.sh` を `source` して関数を直接呼び、1 つずつ検査する。
 
 ### 3.4 GUI の検証方法
 
