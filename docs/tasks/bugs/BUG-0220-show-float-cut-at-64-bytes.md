@@ -38,7 +38,7 @@ fn main() -> IO () do {
 
 ## 修正
 
-- [x] 回帰テストを追加 (`tests/cirkalang/run/` に `exp 200`・`exp (-200)`・`1.0e308`・`5.0e-324` の `show`)
+- [x] 回帰テストを追加 (`tests/cirkalang/run/` に `exp 200`・`1.0e308`・`5.0e-324`・`f64::MAX` とその負の値の `show` の長さ、`1.0e87`・`1.0e-87` の `print`。`exp (-200)` はランタイムの単体テストだけが確かめる)
 - [x] 修正 (バッファを 400 バイトにする、または `Fmt` が溢れたら誤りにする。インタプリタの書式と一致させる)
 
 ## メモ
@@ -48,7 +48,7 @@ fn main() -> IO () do {
 ## 作業メモ
 
 - `crates/cirka-runtime/src/io.rs`: `cirka_write_f64` と `cirka_f64_to_bytes` のバッファを `F64_FMT_BYTES` (400 バイト) にした。最長は `-1.7976931348623157e308` の 310 バイトと `-5e-324` の 327 バイト。
-- `Fmt` は溢れたら `Err` を返し `overflow` を立てる (黙って切らない)。`format_f64_into` はデバッグビルドで `debug_assert!` する。
+- `Fmt` は溢れたら `Err` を返し `overflow` を立てる (黙って切らない)。`format_f64_into` はデバッグビルドで `debug_assert!` する。リリースビルドでは確かめないが、`{}` の出力の最長は 327 バイト (上) なので、400 バイトのバッファは溢れない (レビューの指摘: 溢れたときに `{:e}` へ切り替える保険は、届かない分岐になるので入れない)。
 - `show_hs` の `{:e}` と指数部は短いので、64 バイトと 12 バイトのまま。`cirka_f64_show_hs` は指数の形に切り替わるので、この不具合の対象外。
 - 書式は MIR インタプリタの `format!("{x}")` と同じ。ランタイムの単体テスト `f64_format_matches_display_at_the_extremes` が `format!` と比べる。
 - 実行テスト `tests/cirkalang/run/v010/show_float_long.cirka` (期待出力は桁数と 0 の並びだけなので手で書いた)。
