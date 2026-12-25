@@ -5187,3 +5187,62 @@ fn export_check_memo_ignores_passes_from_outer_cycles() {
     let e = alone(&ptrs(12, f));
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
 }
+
+/// The review's input of BUG-0199 (round 2): `W` wraps a pointer to `f12`,
+/// each `f{i}` takes 4 parameters of type `f{i-1}`, and `f0` is
+/// `FunPtr (W -> CInt)`, whose `W` is the cycle back to the `W` outside
+/// the tower. The export takes `cb`.
+fn outer_cycle_tower_src(cb: &str) -> String {
+    let mut s = String::from(
+        "module Main;\n\nimport Foreign;\n\n\
+         data W { MkW (Ptr (f12)); }\n\n\
+         fn f0() -> Type { FunPtr (W -> CInt) }\n",
+    );
+    for i in 1..=12 {
+        let p = format!("f{}", i - 1);
+        s.push_str(&format!(
+            "fn f{i}() -> Type {{ FunPtr ({p} -> {p} -> {p} -> {p} -> CInt) }}\n"
+        ));
+    }
+    s.push_str(&format!(
+        "\nexport \"C\" fn e(cb : {cb}) -> CInt {{ MkCInt 0 }}\n\n\
+         fn main() -> IO () {{ pure () }}\n"
+    ));
+    s
+}
+
+/// Passes that a skip back to a frame outside helped are remembered with
+/// the stack (BUG-0199, round 2). In the review's input every `f0` skips
+/// back to the `W` at the bottom of the stack, so no type of the tower
+/// passes on its own, and the walk used to go through all of it, about
+/// 4^12 times. The stack is the same at every place of the tower, so each
+/// type is walked once and the export is accepted at once: `W` at level
+/// 1, its pointer at 2, `f12` at 3, ..., `f0` at 15, and its `W` at 16 is
+/// the cycle.
+#[test]
+fn export_check_remembers_passes_at_their_stack() {
+    let e = elab_core_v2(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
+    // No error: E1220 (out of fuel) would leave no program either.
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A pass remembered with a stack is not reused at another stack
+/// (BUG-0199, round 2). The first parameter leaves `f0` remembered at
+/// level 15 with the stack of `W` and its pointer. The second reaches `f0`
+/// at level 15 behind 14 pointers, with no `W` below: its `W` at 16 is not
+/// a cycle there, and the pointer inside `W` is at 17, so the old check
+/// refuses it (E1277), alone and after the first parameter. Reused, the
+/// remembered pass would have let it through.
+#[test]
+fn export_check_reuses_a_stacked_pass_only_at_its_stack() {
+    let mut deep = "f0".to_string();
+    for _ in 0..14 {
+        deep = format!("Ptr ({deep})");
+    }
+    let e = elab_core_v2(&outer_cycle_tower_src(&format!(
+        "FunPtr (W -> {deep} -> CInt)"
+    )));
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+    let e = elab_core_v2(&outer_cycle_tower_src(&format!("FunPtr ({deep} -> CInt)")));
+    assert!(too_deep_for_export(&e), "{:?}", codes(&e));
+}

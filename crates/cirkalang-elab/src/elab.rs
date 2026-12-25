@@ -110,6 +110,13 @@ struct ExportWalk {
     /// [`Elab::export_bad_fun_ptr`] for why a type met again at that depth
     /// or a shallower one passes again).
     passed: HashMap<String, u32>,
+    /// The function pointer types that passed with help from frames
+    /// outside their walk (a skipped cycle went back to one): by
+    /// [`Ev::folded_key`] and `stack` (printed) as it was at the start of
+    /// the walk, the deepest depth at which it passed there and the lowest
+    /// index of `stack` that its skips went back to. Reused only at exactly
+    /// that stack.
+    passed_at: HashMap<(String, String), (u32, usize)>,
 }
 
 /// The C type of a value (spec-v0.0.6.md §1.3).
@@ -6746,30 +6753,57 @@ impl<'r> Elab<'r> {
     /// `spell`, which starts again at each struct). So the header can spell
     /// every type this accepts.
     ///
-    /// Each function pointer type is walked once per depth it needs
-    /// (BUG-0199): one that passed is remembered in `walk.passed`, by the
-    /// key of its function type as written ([`Ev::folded_key`], so nested
-    /// aliases do not make the key grow), with the deepest depth at which
-    /// it passed. Met again at that depth or a shallower one, it passes at
-    /// once; deeper, it is walked again. So the walk takes polynomial time
-    /// in the size of the types as written, where it took time exponential
-    /// in their nesting (an alias of a function type with 4 parameters of
-    /// the alias below it, 16 times). A remembered pass is what this walk
-    /// would answer there, for the walk only ever turns into a pass where
-    /// it went through the type before:
-    /// - Equal keys are equal types (see [`Ev::folded_key`]).
+    /// A function pointer type that passed is remembered (BUG-0199), by
+    /// the key of its function type as written ([`Ev::folded_key`], so
+    /// nested aliases do not make the key grow), with the deepest depth at
+    /// which it passed. Met again at that depth or a shallower one, it
+    /// passes at once; deeper, it is walked again. A pass whose skipped
+    /// cycles all went back to frames that its own walk pushed is
+    /// remembered for any place (`walk.passed`). One that a skip back to a
+    /// frame from outside helped (`walk.anchor` below the length of
+    /// `walk.stack` at its start) is remembered with that whole stack, and
+    /// reused only at exactly the same stack (`walk.passed_at`); the
+    /// lowest frame it went back to is passed on to the walks around it,
+    /// as the walk it stands for would have. The plain entry is looked up
+    /// first.
+    ///
+    /// So each function pointer type is walked once per depth and per
+    /// stack of frames at which a skip back outside helped it. The walk
+    /// took time exponential in the nesting of the types (an alias of a
+    /// function type with 4 parameters of the alias below it, 16 times),
+    /// also when every innermost type skips back to one wrapping type
+    /// outside (`data W { MkW (Ptr f12); }` with `f0` a function pointer
+    /// type taking `W`): there the stack is the same at every place, and
+    /// each type is walked once. What can still multiply the walks is the
+    /// number of distinct stacks at which a type that skips back outside is
+    /// met; each frame of a stack spends one of the [`EXPORT_TYPE_DEPTH`]
+    /// levels, so that number is bounded by the paths of wrapping types and
+    /// pointers within the limit. The keys of the frames themselves
+    /// normalize the arguments of wrapping types (BUG-0210).
+    ///
+    /// A remembered pass is what this walk would answer there, for the walk
+    /// only ever turns into a pass where it went through the type before:
+    /// - Equal keys are equal types (see [`Ev::folded_key`]); equal printed
+    ///   stacks are equal frames, in the same order, so every skip compares
+    ///   the same frames.
     /// - Shallower, every level of the walk is shallower, and the depth
     ///   limit is the only thing the depth decides.
     /// - The structs and unions already checked (`walk.records`) only grow
     ///   in one walk, and a record in it is a pass. With more of them, the
     ///   walk goes through less of the type, and what it does go through
     ///   passed before.
-    /// - A pass is remembered only if no cycle that its walk skipped went
-    ///   back to a frame from outside it (`walk.anchor`, below the length
-    ///   of `walk.stack` at its start). Then every skip it made goes back
-    ///   to frames that its own walk pushed, which it pushes again in the
-    ///   same order at any place; the frames outside can only add skips
-    ///   (more passes), never take one away.
+    /// - A plain entry: every skip of its walk went back to frames that it
+    ///   pushed itself, which it pushes again in the same order at any
+    ///   place, and the frames outside can only add skips (more passes),
+    ///   never take one away. Its walk did not pass on a frame from outside
+    ///   (the anchor stayed at or above its start), so the walks around it
+    ///   lose nothing when it passes at once.
+    /// - An entry with a stack: the same type at the same stack replays the
+    ///   same walk, with the same frames outside it, the same skips, more
+    ///   records and as much depth left or more. The anchor it passes on is
+    ///   the one its walk reported (an index of this same stack), so a walk
+    ///   around it that depends on a frame outside itself through it is not
+    ///   remembered as a plain entry either.
     /// - A failure ends the whole walk, so it is never met again.
     /// - Nothing is remembered once the evaluation ran out of fuel (its
     ///   values are no longer the types).
@@ -6832,6 +6866,13 @@ impl<'r> Elab<'r> {
                 if walk.passed.get(&key).is_some_and(|&d| d >= depth) {
                     return None;
                 }
+                let at = (key, format!("{:?}", walk.stack));
+                if let Some(&(deepest, a)) = walk.passed_at.get(&at)
+                    && deepest >= depth
+                {
+                    walk.anchor = Some(walk.anchor.map_or(a, |b| b.min(a)));
+                    return None;
+                }
                 if !self.c_fun_type(f) {
                     return Some(found(false));
                 }
@@ -6848,9 +6889,17 @@ impl<'r> Elab<'r> {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };
-                if bad.is_none() && anchor.is_none_or(|a| a >= start) && !self.out_of_fuel.get() {
-                    let deepest = walk.passed.entry(key).or_insert(depth);
-                    *deepest = (*deepest).max(depth);
+                if bad.is_none() && !self.out_of_fuel.get() {
+                    match anchor {
+                        Some(a) if a < start => {
+                            let e = walk.passed_at.entry(at).or_insert((depth, a));
+                            *e = (e.0.max(depth), e.1.min(a));
+                        }
+                        _ => {
+                            let deepest = walk.passed.entry(at.0).or_insert(depth);
+                            *deepest = (*deepest).max(depth);
+                        }
+                    }
                 }
                 bad
             }
