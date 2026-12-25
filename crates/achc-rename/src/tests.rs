@@ -274,24 +274,91 @@ fn a_file_of_another_module_is_not_loaded_again() {
     );
 }
 
-#[test]
-fn a_file_reached_again_is_an_import_cycle() {
-    // BUG-0179: `App.hs` is the main module (`module Main`) and imports
-    // `App`, its own file.
-    let dir = tree(&[("App.hs", "module Main where\nimport App\nf = 1\n")]);
-    let main = dir.join("App.hs");
-    let src = std::fs::read_to_string(&main).unwrap();
+/// The diagnostics (code and message) of the program whose main file is
+/// `main`, with the search roots `roots`.
+fn rename_files(
+    main: &std::path::Path,
+    roots: Vec<std::path::PathBuf>,
+) -> Vec<(String, String, Option<String>)> {
+    let src = std::fs::read_to_string(main).unwrap();
     let mut sm = SourceMap::new();
     let id = sm.add(main.display().to_string(), src.clone());
-    let mut l = FsLoader::new(vec![dir.clone()]);
+    let mut l = FsLoader::new(roots);
     let opts = Options {
         implicit_prelude: false,
     };
     let e = rename_program(&mut sm, id, &src, false, &mut l, &opts).unwrap_err();
-    let want = format!(
-        "import cycle: file `{}` is reached again as module `App`",
+    e.iter()
+        .map(|d| {
+            (
+                d.code.clone().unwrap_or_default(),
+                d.message.clone(),
+                d.notes.first().cloned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_that_imports_itself_is_an_import_cycle() {
+    // BUG-0179: `App.hs` is the main module (`module Main`) and imports
+    // `App`, its own file: the chain returns to a module still loading.
+    let dir = tree(&[("App.hs", "module Main where\nimport App\nf = 1\n")]);
+    let main = dir.join("App.hs");
+    let found = rename_files(&main, vec![dir.clone()]);
+    let note = format!(
+        "module `App` is the file `{}` of module `Main`, which is still being loaded",
         main.display()
     );
-    assert!(e.iter().any(|d| d.message == want), "{e:?}");
+    assert_eq!(
+        found,
+        [(
+            "E0201".to_string(),
+            "import cycle: Main -> App".to_string(),
+            Some(note)
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_again_through_another_file_is_an_import_cycle() {
+    // BUG-0179: `Start.hs` (`module Main`) imports `Helper`, which imports
+    // `Start`: the file of the main module under another name.
+    let dir = tree(&[
+        ("Start.hs", "module Main where\nimport Helper\nf = 1\n"),
+        ("Helper.hs", "module Helper where\nimport Start\ng = 2\n"),
+    ]);
+    let found = rename_files(&dir.join("Start.hs"), vec![dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0201");
+    assert_eq!(found[0].1, "import cycle: Main -> Helper -> Start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_under_two_names_is_not_a_cycle() {
+    // BUG-0179: with the search roots `Sub` and its parent, `Util.hs` is
+    // both module `Util` and module `Sub.Util`: one file is one module,
+    // and nothing imports itself.
+    let dir = tree(&[
+        (
+            "Sub/Main.hs",
+            "module Main where\nimport Util\nimport Sub.Util\nf = 1\n",
+        ),
+        ("Sub/Util.hs", "module Util where\nu = 1\n"),
+    ]);
+    let found = rename_files(&dir.join("Sub/Main.hs"), vec![dir.join("Sub"), dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0201");
+    let want = format!(
+        "file `{}` is already loaded as module `Util` and cannot also be module `Sub.Util`",
+        dir.join("Sub/Util.hs").display()
+    );
+    assert_eq!(found[0].1, want);
+    assert_eq!(
+        found[0].2.as_deref(),
+        Some("the file was first loaded as module `Util`, imported by `Main`")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

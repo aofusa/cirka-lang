@@ -1241,23 +1241,82 @@ fn module_files_match_in_exact_case() {
     }
 }
 
+/// The diagnostics (code, message, first note) of the program whose main
+/// file is `main`, with the source roots `roots`.
+fn resolve_files(
+    main: &Path,
+    roots: Vec<PathBuf>,
+) -> Vec<(Option<String>, String, Option<String>)> {
+    let mut sm = SourceMap::new();
+    let mut l = FsLoader::new(roots, 1);
+    let errs = resolve_main(&mut sm, main, &mut l, &legacy()).unwrap_err();
+    errs.iter()
+        .map(|e| (e.code.clone(), e.message.clone(), e.notes.first().cloned()))
+        .collect()
+}
+
 #[test]
-fn a_file_reached_again_is_an_import_cycle() {
+fn a_file_that_imports_itself_is_an_import_cycle() {
     // BUG-0179: `App.cirka` is the main module and imports `App`, its own
     // file: one cycle through the file, not `App -> App` on a second copy.
     let dir = tree(&[("App.cirka", "import App\nf : Int\nf = 1\n")]);
     let main = dir.join("App.cirka");
-    let mut sm = SourceMap::new();
-    let mut l = FsLoader::new(vec![dir.clone()], 1);
-    let errs = resolve_main(&mut sm, &main, &mut l, &legacy()).unwrap_err();
-    let found: Vec<_> = errs
-        .iter()
-        .map(|e| (e.code.as_deref(), e.message.clone()))
-        .collect();
-    let want = format!(
-        "import cycle: module `App` is the file `{}` of module `Main`",
+    let note = format!(
+        "module `App` is the file `{}` of module `Main`, which is still being loaded",
         main.display()
     );
-    assert_eq!(found, [(Some("E1105"), want)], "{errs:?}");
+    assert_eq!(
+        resolve_files(&main, vec![dir.clone()]),
+        [(
+            Some("E1105".to_string()),
+            "import cycle: Main -> App".to_string(),
+            Some(note)
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_again_through_another_file_is_an_import_cycle() {
+    // BUG-0179: `Start.cirka` (the main module) imports `Helper`, which
+    // imports `Start`: the file of the main module under another name.
+    let dir = tree(&[
+        ("Start.cirka", "import Helper\nf : Int\nf = 1\n"),
+        ("Helper.cirka", "import Start\ng : Int\ng = 2\n"),
+    ]);
+    let found = resolve_files(&dir.join("Start.cirka"), vec![dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.as_deref(), Some("E1105"));
+    assert_eq!(found[0].1, "import cycle: Main -> Helper -> Start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_under_two_names_is_not_a_cycle() {
+    // BUG-0179: with the source roots `App` and its parent, `Util.cirka`
+    // is both module `Util` and module `App.Util`: one file is one
+    // module, and nothing imports itself.
+    let dir = tree(&[
+        (
+            "App/Main.cirka",
+            "import Util\nimport App.Util\nf : Int\nf = 1\n",
+        ),
+        ("App/Util.cirka", "u : Int\nu = 1\n"),
+    ]);
+    let found = resolve_files(
+        &dir.join("App/Main.cirka"),
+        vec![dir.join("App"), dir.clone()],
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.as_deref(), Some("E1105"));
+    let want = format!(
+        "file `{}` is already loaded as module `Util` and cannot also be module `App.Util`",
+        dir.join("App/Util.cirka").display()
+    );
+    assert_eq!(found[0].1, want);
+    assert_eq!(
+        found[0].2.as_deref(),
+        Some("the file was first loaded as module `Util`, imported by `Main`")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

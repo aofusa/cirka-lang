@@ -183,6 +183,54 @@ pub(crate) fn err(code: &str, span: Span, msg: impl Into<String>) -> Diagnostic 
     Diagnostic::error(msg).with_code(code).with_label(span, "")
 }
 
+/// The error for the file of module `prev`, reached again as module `n`
+/// by an import in module `from`. It is an import cycle when `prev` is
+/// `from` or a module that imports it (through `importer`, the module that
+/// first imported each module); otherwise the file is merely loaded twice,
+/// under two names (BUG-0179).
+fn file_reached_again(
+    span: Span,
+    n: &str,
+    fname: &str,
+    prev: &str,
+    from: &str,
+    importer: &HashMap<String, String>,
+) -> Diagnostic {
+    let mut chain = vec![from];
+    let mut cur = from;
+    while cur != prev {
+        let Some(up) = importer.get(cur) else { break };
+        chain.push(up.as_str());
+        cur = up.as_str();
+    }
+    if cur == prev {
+        chain.reverse();
+        return err(
+            "E0201",
+            span,
+            format!("import cycle: {} -> {n}", chain.join(" -> ")),
+        )
+        .with_note(format!(
+            "module `{n}` is the file `{fname}` of module `{prev}`, which is still being loaded"
+        ));
+    }
+    let first = match importer.get(prev) {
+        Some(by) => format!("the file was first loaded as module `{prev}`, imported by `{by}`"),
+        None => format!("the file was first loaded as module `{prev}`"),
+    };
+    err(
+        "E0201",
+        span,
+        format!(
+            "file `{fname}` is already loaded as module `{prev}` and cannot also be module `{n}`"
+        ),
+    )
+    .with_note(first)
+    .with_help(
+        "one file is one module: reach it under one name, with one search root that contains it",
+    )
+}
+
 struct Parsed {
     name: String,
     file: FileId,
@@ -204,14 +252,18 @@ pub fn rename_program(
     let mut order_hint = Vec::new();
     let main_mod = parse_one(main, src, chs, opts, &mut errs);
     let main_name = main_mod.name.clone();
-    // The loaded files by identity, with the module each one is: a file
-    // reached again (under another name) is a cycle, and a file that
-    // declares another module is not loaded further (BUG-0179). Either
-    // would otherwise be loaded again and again.
+    // The loaded files by identity, with the module each one is. A file
+    // reached again under another name is rejected (BUG-0179): it would be
+    // a second copy of the module, with types of its own. It is an import
+    // cycle when the chain of imports returns to a module still being
+    // loaded; a file that declares another module is not loaded further.
+    // Either would otherwise be loaded again and again.
     let mut files: HashMap<PathBuf, String> = HashMap::new();
     if let Some(k) = loader.key(sm, main) {
         files.insert(k, main_name.clone());
     }
+    // Per module: the module that first imported it (the chain of imports).
+    let mut importer: HashMap<String, String> = HashMap::new();
     let mut rejected: HashSet<String> = HashSet::new();
     let mut queue = vec![main_mod];
     while let Some(m) = queue.pop() {
@@ -229,18 +281,14 @@ pub fn rename_program(
                     let fname = sm.get(id).map(|f| f.name.clone()).unwrap_or_default();
                     if let Some(k) = loader.key(sm, id) {
                         if let Some(prev) = files.get(&k) {
-                            errs.push(
-                                err(
-                                    "E0201",
-                                    imp.module.span,
-                                    format!(
-                                        "import cycle: file `{fname}` is reached again as module `{n}`"
-                                    ),
-                                )
-                                .with_note(format!(
-                                    "the file is already loaded as module `{prev}`"
-                                )),
-                            );
+                            errs.push(file_reached_again(
+                                imp.module.span,
+                                n,
+                                &fname,
+                                prev,
+                                &m.name,
+                                &importer,
+                            ));
                             rejected.insert(n.clone());
                             continue;
                         }
@@ -264,6 +312,7 @@ pub fn rename_program(
                         rejected.insert(n.clone());
                         continue;
                     }
+                    importer.insert(n.clone(), m.name.clone());
                     queue.push(pm);
                 }
                 None => errs.push(

@@ -50,8 +50,8 @@ pub trait Loader {
     }
 
     /// The identity of file `file` of `sm` (its canonical path), when it
-    /// has one: a file reached again under another module name is an
-    /// import cycle (BUG-0179).
+    /// has one: a file is one module, so a file reached again under
+    /// another module name is rejected (BUG-0179).
     fn key(&self, _sm: &SourceMap, _file: FileId) -> Option<PathBuf> {
         None
     }
@@ -213,7 +213,7 @@ pub fn resolve_program(
         .map(|(p, _)| p.join("."))
         .unwrap_or_else(|| "Main".to_string());
     if let Some(k) = loader.key(sm, root) {
-        st.files.insert(k, root_name.clone());
+        st.files.insert(k, (root_name.clone(), None));
     }
     let has_prelude = opts.prelude && root_name != "Prelude" && {
         let mut probe = SourceMap::new();
@@ -336,8 +336,9 @@ struct State {
     errs: Vec<Diagnostic>,
     visiting: Vec<String>,
     /// The loaded files by identity ([`Loader::key`]), with the module
-    /// each one is.
-    files: HashMap<PathBuf, String>,
+    /// each one is and the module that first imported it (none for the
+    /// root).
+    files: HashMap<PathBuf, (String, Option<String>)>,
     tests: TestMode,
     /// Per module: its tests and the names defined only for tests.
     test_decls: HashMap<String, cirkalang_syntax::testing::Expanded>,
@@ -481,18 +482,44 @@ impl State {
             match loader.load(sm, &path) {
                 Some(src) => {
                     if let Some(k) = loader.key(sm, src.file) {
-                        if let Some(prev) = self.files.get(&k) {
+                        if let Some((prev, by)) = self.files.get(&k) {
                             let f = sm.get(src.file).map(|f| f.name.clone()).unwrap_or_default();
-                            self.errs.push(
-                                Diagnostic::error(format!(
-                                    "import cycle: module `{imp}` is the file `{f}` of module `{prev}`"
+                            let d = match self.visiting.iter().position(|v| v == prev) {
+                                // The chain of imports returns to a module
+                                // that is still being loaded.
+                                Some(i) => Diagnostic::error(format!(
+                                    "import cycle: {} -> {imp}",
+                                    self.visiting[i..].join(" -> ")
                                 ))
                                 .with_code("E1105")
-                                .with_label(*sp, "this import reaches that file again"),
-                            );
+                                .with_label(*sp, "this import closes the cycle")
+                                .with_note(format!(
+                                    "module `{imp}` is the file `{f}` of module `{prev}`, \
+                                     which is still being loaded"
+                                )),
+                                // The file is loaded, and under another name.
+                                None => Diagnostic::error(format!(
+                                    "file `{f}` is already loaded as module `{prev}` and \
+                                     cannot also be module `{imp}`"
+                                ))
+                                .with_code("E1105")
+                                .with_label(*sp, "this import reaches that file again")
+                                .with_note(match by {
+                                    Some(by) => format!(
+                                        "the file was first loaded as module `{prev}`, \
+                                         imported by `{by}`"
+                                    ),
+                                    None => format!("the file was first loaded as module `{prev}`"),
+                                })
+                                .with_help(
+                                    "one file is one module: reach it under one name, with \
+                                     one source root that contains it",
+                                ),
+                            };
+                            self.errs.push(d);
                             continue;
                         }
-                        self.files.insert(k, imp.clone());
+                        self.files.insert(k, (imp.clone(), Some(name.clone())));
                     }
                     let (syntax, chooser) = src.syntax.unwrap_or((self.syntax, Chooser::Program));
                     let (sub, errs) =
