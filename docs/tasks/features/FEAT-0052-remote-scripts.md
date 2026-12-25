@@ -29,7 +29,7 @@
 ## メモ
 
 - 実装: `scripts/remote.sh`。`source` すると関数だけを定義する (ガードを直接テストできる)。コマンドの形と規則は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.3、判断は ADR-240・241。
-- 同期は追加と上書きだけ (ADR-240)。git から消したファイルが遠隔に残って困るときは、遠隔の作業ディレクトリを手で消してから `sync` し直す。
+- 同期は追加と上書きだけ (ADR-240)。git から消したファイルが遠隔に残って困るときは、遠隔の作業ディレクトリを手で消してから `sync` し直す。(ラウンド 6 で、前の同期のうち消えたファイルを消すように変えた。BUG-0178、ADR-272)
 - 遠隔のコマンドの形 (特に Windows の `cmd /c "..."` の引用と、`tar`・`scp` の相対パス) は、実際のホストでしか確かめられない。
   利用者の環境で `scripts/remote.sh <mac|win> check` → `sync` の順に実行し、その結果をここに記録する (状態は `done` にしない)。
 - 実機の結果 (2026-12-24、主セッション): `check` は両方で成功した。macOS は uname・cargo/rustc 1.99.1・Apple clang 17・git が出て、同期の前は "workdir: absent"。
@@ -67,4 +67,19 @@
   `win put` のあとの `win fetch` は `in/`・`rustup/`・`cargo/`・`cirka-fetch.tar` を持ち帰らず、ホストにも tar は残らなかった。`win check` (空き約 192 GB) と `mac run uname -srm` (Darwin 24.5.0 arm64) も動いた。
 - 残した指摘 (ラウンド 5 の後続レビューの minor): 単一引用符の `channel = '...'` は読めない (チャンネルの行がないという診断になる)。tar を作る前に失敗すると `del` が余計な警告を出す。インストールのあとに、そのツールチェーンの cargo があるかを確かめない (ARM64 の Windows などで名前が合わないと、毎回インストールしてプロキシに落ちる)。
 - 2026-12-25: CI と実機の再確認のあとに閉じた。
-
+- ラウンド 6 (2026-12-25、BUG-0176・BUG-0177・BUG-0178): 実機で、利用者の rustup が初回のインストールを行い `~/.cargo/bin` の時刻を変えたこと、一時ファイルが作業ディレクトリの外に出ること、`sync` が古い `sys.rs` を残して macOS のビルドを壊したことが分かった。
+  直したこと: 非公開の rustup (SHA-256 を照合した `rustup-init` を `_remote/cargo/bin/rustup` に置く。インストーラは実行しない)、`PATH` から `.cargo/bin` を除く、`check` はプロキシを実行しない、`TMPDIR`・`TEMP`・`TMP` を `_remote/tmp` に、`fetch` は `tmp/` を除く、
+  `sync` は `_remote/synced.lst` で前の同期のうち消えたファイルを消す (検査つき)。Windows の引用符が要る手順は、`sync` が書く `_remote\cirka-sync.cmd`・`_remote\cirka-toolchain.cmd` に入れた。詳細は 15 §3.3 と各 BUG。
+  ラウンド 6 の 2 回目 (独立したレビューの指摘、ADR-272): macOS の `sync` がヒアドキュメント (bash 3.2 は `$TMPDIR` か `/tmp` に書く) で一覧を送っていたので、一覧は rsync で送り、作業ディレクトリに入る macOS のスクリプトはすべて `cd` の直後に `TMPDIR` を設定する。
+  Windows は 2 つのバッチファイルで遅延展開を無効にし、行は `cmd /d /v:off /c`、検査は `! % ^` を拒否する。Windows も親のディレクトリのリンク (ジャンクション) を調べ、消せなかったファイルがあれば古い一覧を残す。
+  SHA-256 は PowerShell ではなく certutil で求め、`rustup-init` は `_remote/tmp` に取り、`minimal` の profile で入れる。ASCII 以外や `~` と数字を含む古いパスは消さずに報告し、Windows のデバイス名の要素は拒否する。
+  この修正の前に同期したホストに残る古いファイルは、15 §3.3 の手順で手で消す。macOS の `crates/cirka-runtime/src/sys.rs` は主セッションが 2026-12-25 に手で消した。
+  (`check` の Windows の空きを PowerShell で出していた件は、ラウンド 7 で直した。)
+  実機の確認 (主セッション) は未了: 強制した初回のインストールの前後での利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻、macOS の `$TMPDIR` の一覧、レジストリの遅延展開と AutoRun、`TMPDIR` を設定したビルド、名前を変えたファイルを挟んだ 2 回の `sync`。
+- ラウンド 7 (2026-12-25、後続のレビューの指摘、ADR-272、BUG-0176・BUG-0177・BUG-0178): ラウンド 6 の 2 回目の 8 項目は直っていた。残りを直した。
+  - Windows の `check` は PowerShell を起動しない。空きは cmd.exe の `dir /-c /a:d` の出力をそのまま出す (最後の行。言語に依存するので解析しない)。すべての Windows の行とバッチファイルに `powershell`・`pwsh` がないことをテストで調べる。
+  - macOS の `check` は `/usr/bin/clang`・`/usr/bin/git` (xcrun のシム) を呼ばず、`xcode-select -p` の開発者ディレクトリの実体をパスで呼ぶ。`build`・`run` のシムは変えない (実機の測定のあとで判断する)。
+  - 検査に外れた古いパス (`aux.rs`・`a!b`・`p%q` など) は `sync` を止めず、報告して新しい一覧に残す。`docs/artifacts/` は大文字小文字を区別せずに比べる。
+  - Windows の `curl.exe` は `--ssl-no-revoke`、`build`・`run` は `CARGO_HTTP_CHECK_REVOKE=false` (CryptnetUrlCache を避ける。完全性は SHA-256 と `Cargo.lock` が守る)。
+  - スクリプトでは防げない副作用 (ログインシェルの起動・trustd・ウイルス対策・xcrun のキャッシュ) を 15 §3.3 に書いた。確かめる前後のコマンドもそこにある。
+  - 実機の確認 (2026-12-25、主セッション): 15 §3.3 の「実機での確認」のとおり。BUG-0176〜0178 を done にした。
