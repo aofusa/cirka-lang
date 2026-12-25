@@ -702,6 +702,132 @@ fn the_workflow_gates_the_cross_job_on_the_plan() {
     assert!(ci.contains("retention-days: 7"));
 }
 
+const BENCH_SHA: &str = "7e5b8180d1e2a0a9a3b6e3c0d7d5f3b4a9c8e7f6";
+
+/// `ci-bench` is only asked for: a run without it has no `bench` output, and
+/// the line `none` is no request.
+#[test]
+fn a_run_without_ci_bench_is_unchanged() {
+    let p = plan("test commit", "ci/lane-x").unwrap();
+    assert_eq!(p["bench"], "");
+    assert_eq!(p["full"], "true");
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(plan("ci-bench: none", "ci/run").unwrap()["bench"], "");
+    assert_eq!(plan("ci-bench:", "ci/run").unwrap()["bench"], "");
+}
+
+/// Alone, `ci-bench` is the lint (fmt, then clippy) and the bench job: no
+/// test job, and the totals are not checked against the list of tests.
+#[test]
+fn ci_bench_alone_runs_the_lint_and_the_bench_job() {
+    let msg = format!("ci-bench: {BENCH_SHA}");
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(p["bench"], BENCH_SHA);
+    assert_eq!(p["tests"], "0", "no test job");
+    assert_eq!(p["early"], "1", "fmt and clippy stay");
+    assert_eq!(p["full"], "false");
+    assert_eq!(p["cross"], "");
+    // The line may have spaces around its value, like the others.
+    let p = plan(
+        &format!("subject\n\n  ci-bench:   {BENCH_SHA}  \n"),
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["bench"], BENCH_SHA);
+}
+
+/// With shards the bench job takes one job of the lane: the test matrix runs
+/// one job fewer, and two fewer beside a cross build (an explicit
+/// ci-parallel stays as it is).
+#[test]
+fn ci_bench_with_shards_gives_up_one_test_job() {
+    let msg = format!("ci-bench: {BENCH_SHA}\nci-shards: misc");
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(matrix_names(&p["matrix"], "name"), ["misc"]);
+    assert_eq!(p["tests"], "1");
+    assert_eq!(p["early"], "0", "no lint without the shard");
+    assert_eq!(p["parallel"], "2");
+    assert_eq!(plan(&msg, "ci/run").unwrap()["parallel"], "5");
+    let both = format!("{msg}\nci-cross: macos");
+    assert_eq!(plan(&both, "ci/lane-x").unwrap()["parallel"], "1");
+    assert_eq!(plan(&both, "ci/run").unwrap()["parallel"], "4");
+    let own = format!("{msg}\nci-parallel: 3");
+    assert_eq!(plan(&own, "ci/lane-x").unwrap()["parallel"], "3");
+    // The lint stays in front of the tests when it is asked for.
+    let p = plan(
+        &format!("ci-bench: {BENCH_SHA}\nci-shards: lint,unit"),
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!((p["early"].as_str(), p["tests"].as_str()), ("1", "1"));
+    assert_eq!(matrix_names(&p["matrix"], "name"), ["unit"]);
+    // Every shard, with the bench job: the totals are still all of them.
+    let p = plan(
+        &format!("ci-bench: {BENCH_SHA}\nci-shards: all"),
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(p["parallel"], "2");
+}
+
+/// `ci-shards: none` is for a run of the bench job alone: no lint, no test
+/// job; it needs a bench job or a cross build.
+#[test]
+fn ci_bench_with_no_shards_runs_the_job_alone() {
+    let p = plan(
+        &format!("ci-bench: {BENCH_SHA}\nci-shards: none"),
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!((p["tests"].as_str(), p["early"].as_str()), ("0", "0"));
+    assert_eq!(p["bench"], BENCH_SHA);
+    let e = plan("ci-shards: none", "ci/run").unwrap_err();
+    assert!(e.contains("without ci-cross or ci-bench"), "{e}");
+}
+
+/// The base is a full commit SHA: the line goes to `git fetch` and a script.
+#[test]
+fn ci_bench_wants_a_full_lower_case_sha() {
+    let bad: Vec<String> = vec![
+        "main".into(),
+        "7e5b8180".into(),
+        BENCH_SHA[..39].into(),
+        format!("{BENCH_SHA}0"),
+        BENCH_SHA.to_uppercase(),
+        format!("{BENCH_SHA}; rm -rf /"),
+        "--upload-pack=x".into(),
+    ];
+    for bad in &bad {
+        let e = plan(&format!("ci-bench: {bad}"), "ci/run").unwrap_err();
+        assert!(e.contains("ci-bench"), "{bad}: {e}");
+    }
+    let e = plan(&format!("ci-bench: {BENCH_SHA}\nci-mode: bless"), "ci/run").unwrap_err();
+    assert!(e.contains("no bless mode"), "{e}");
+}
+
+/// The workflow runs the bench job from the plan's output only, after fmt,
+/// in the image of the tests; the report is an artifact.
+#[test]
+fn the_workflow_gates_the_bench_job_on_the_plan() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("bench: ${{ steps.plan.outputs.bench }}"));
+    assert!(ci.contains("needs.plan.outputs.bench != ''"));
+    assert!(ci.contains("scripts/bench-compare.sh \"$BENCH_BASE\""));
+    assert!(ci.contains("name: bench-compare"));
+    assert!(ci.contains("git fetch --no-tags --depth=1 origin \"$BENCH_BASE\""));
+    // The image is built for a run that only compares speed.
+    let image = &ci[ci.find("  image:").unwrap()..];
+    let image = &image[..image.find("steps:").unwrap()];
+    assert!(image.contains("needs.plan.outputs.bench != ''"), "{image}");
+    let bench = &ci[ci.find("\n  bench:\n").unwrap()..];
+    let bench = &bench[..bench.find("steps:").unwrap()];
+    assert!(bench.contains("needs: [plan, image, fmt]"), "{bench}");
+    // The base commit's text goes through the environment, not into script.
+    assert!(ci.contains("BENCH_BASE: ${{ needs.plan.outputs.bench }}"));
+    assert!(!ci.contains("run: scripts/bench-compare.sh ${{"));
+}
+
 // ---- scripts/check-cross-artifacts.py ----
 
 fn put16(v: &mut [u8], off: usize, x: u16) {

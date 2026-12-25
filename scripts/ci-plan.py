@@ -20,16 +20,23 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              (build-cross.sh --tests, ADR-284), uploaded
                              as `cross-windows-tests`; `all` does not
                              include it
+    ci-bench: <sha>          compare the native speed of this commit with the
+                             commit <sha> (a full 40-hex SHA) in the job
+                             `bench` (scripts/bench-compare.sh, FEAT-1046,
+                             10-testing.md §6.4). Without `ci-shards` the run
+                             has lint and this job only; with `ci-shards` the
+                             test jobs run beside it, one job fewer
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
-`matrix` (the JSON of `strategy.matrix`), `cross` (the requested systems,
+`matrix` (the JSON of `strategy.matrix`), `bench` (the base commit of
+`ci-bench`, or empty), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
-The cross job counts toward the 6 jobs at a time of the repository: it runs
-one build at a time, and while it runs the test matrix gets one job less
-(unless `ci-parallel` says otherwise). `ci-shards: misc` or `ci-shards:
-none` with `ci-cross` keeps the total small.
+The cross job and the bench job count toward the 6 jobs at a time of the
+repository: each runs one at a time, and while they run the test matrix gets
+one job less for each (unless `ci-parallel` says otherwise). `ci-shards: misc`
+or `ci-shards: none` with `ci-cross` or `ci-bench` keeps the total small.
 
 Lint first (FEAT-1037): in test mode a selected `lint` leaves the matrix
 (`early=1`) and runs as the jobs `fmt`, first (when it fails nothing else
@@ -117,6 +124,10 @@ NOCAPTURE = "--nocapture"
 # gets 3, any other ci/** branch 6; `ci-parallel: <1-6>` overrides.
 JOBS_IN_ALL = 6
 JOBS_PER_LANE = 3
+# `ci-bench` takes a full commit SHA (lower-case hex): the control line is
+# passed to `git fetch` and to a script, and a branch name or a short SHA
+# could name a different commit tomorrow.
+BENCH_SHA = re.compile(r"^[0-9a-f]{40}$")
 # The systems of the cross job (docker/Dockerfile.<name>) and its timeout in
 # minutes (the download of the SDK and the build take about 30).
 CROSS = {"windows": 90, "macos": 90}
@@ -128,6 +139,16 @@ CROSS_TESTS = {"windows-tests": ("windows", 120)}
 def control(message, key):
     m = re.search(rf"^[ \t]*{key}:[ \t]*(.*?)[ \t]*$", message, re.I | re.M)
     return m.group(1) if m else None
+
+
+def bench_base(value):
+    """The base commit of a `ci-bench` line: a full SHA, or empty (none)."""
+    if value is None or value.strip().lower() in ("", "none"):
+        return ""
+    v = value.strip()
+    if not BENCH_SHA.match(v):
+        fail(f"ci-bench: {v!r} is not a full 40-hex commit SHA (lower case)")
+    return v
 
 
 def cross_list(value):
@@ -199,16 +220,24 @@ def main():
         parallel = JOBS_PER_LANE if ref.startswith("ci/lane-") else JOBS_IN_ALL
     shards = control(message, "ci-shards")
     cross = cross_list(control(message, "ci-cross"))
+    bench = bench_base(control(message, "ci-bench"))
     flt = control(message, "ci-filter") or ""
     if not FILTER_OK.match(flt):
         fail("ci-filter has characters other than letters, digits and _:.,=/+- ")
     if NOCAPTURE in flt.split():
         print(f"ci-plan: ci-filter: dropped {NOCAPTURE} (the test jobs pass it)")
         flt = " ".join(t for t in flt.split() if t != NOCAPTURE)
+    if bench and mode == "bless":
+        fail("ci-bench compares speed: it has no bless mode")
+    # What else the run does besides the tests: `ci-shards: none` is for it.
+    extra = bool(cross or bench)
     if shards and shards.lower() == "none":
-        if not cross:
-            fail("ci-shards: none runs nothing without ci-cross")
+        if not extra:
+            fail("ci-shards: none runs nothing without ci-cross or ci-bench")
         names = []
+    elif bench and not shards:
+        # The speed comparison alone, after the lint: no test job.
+        names = ["lint"]
     elif shards and shards.lower() != "all":
         names = [s.strip() for s in shards.split(",") if s.strip()]
         for s in names:
@@ -219,7 +248,7 @@ def main():
             s for s in SHARDS if not (mode == "bless" and s in NO_BLESS)
         ]
         shards = None
-    if not names and not (cross and shards and shards.lower() == "none"):
+    if not names and not (extra and shards and shards.lower() == "none"):
         fail("no shard selected")
     early = mode == "test" and "lint" in names
     if early:
@@ -242,17 +271,18 @@ def main():
     tests = bool(include)
     if not tests:
         include = [{"name": "none", "timeout": 5, "cmds": ""}]
-    # The cross job takes one of the jobs at a time: the tests give it one,
-    # unless the commit says how many test jobs to run.
-    if cross and tests and not par:
-        parallel = max(1, parallel - 1)
+    # The cross job and the bench job take one of the jobs at a time each:
+    # the tests give them up, unless the commit says how many test jobs to
+    # run.
+    if tests and not par:
+        parallel = max(1, parallel - bool(cross) - bool(bench))
     cross_include = [cross_entry(n) for n in cross] or [
         {"os": "none", "timeout": 5, "tests": "0"}
     ]
     cross_parallel = 1 if tests else min(len(cross_include), parallel)
     # Totals can be checked against the list of all tests only when every
     # shard runs unfiltered.
-    full = shards is None and not flt and mode == "test"
+    full = shards is None and not flt and mode == "test" and not bench
     outputs = {
         "mode": mode,
         "bless": "1" if mode == "bless" else "0",
@@ -262,6 +292,7 @@ def main():
         "tests": "1" if tests else "0",
         "matrix": json.dumps({"include": include}, separators=(",", ":")),
         "parallel": str(parallel),
+        "bench": bench,
         "cross": ",".join(cross),
         "cross_matrix": json.dumps({"include": cross_include}, separators=(",", ":")),
         "cross_parallel": str(cross_parallel),
@@ -269,6 +300,7 @@ def main():
     print(
         f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
         f" early={early} tests={tests} cross={','.join(cross) or '-'}"
+        f" bench={bench or '-'}"
     )
     for i in include if tests else []:
         print(f"ci-plan: shard {i['name']}: " + "; ".join(i["cmds"].split("\n")))

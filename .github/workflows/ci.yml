@@ -49,6 +49,23 @@
 #                            cross-windows-tests, for scripts/win-run-tests.ps1
 #                            on the Windows host (CI does not run them)
 #
+#   ci-bench: <sha>          compare the native speed of the pushed commit with
+#                            the commit <sha> (a full 40-hex SHA, reachable on
+#                            GitHub): the job `bench` builds both trees (each
+#                            in its own target directory), builds the programs
+#                            of bench/ with each tree's own compiler and
+#                            runtime at -O2, and reports wall-clock medians
+#                            and callgrind instruction counts as the artifact
+#                            bench-compare (FEAT-1046, 10-testing.md §6.4,
+#                            ADR-287). Only when asked. Without `ci-shards`
+#                            the run is the lint and this job (no test job);
+#                            with `ci-shards` the test matrix gets one job
+#                            less (unless ci-parallel is given), as with
+#                            ci-cross. `ci-shards: none` runs the job alone.
+#                            A slowdown is flagged in the report, never a
+#                            failure; a build error, a different output of
+#                            the two trees or a tool error fails the job
+#
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
 #
@@ -66,7 +83,8 @@
 # not when only lint was selected) -> test (a matrix of at
 # most 6 jobs at a time; restores target/, never recompiles; starts only when
 # fmt, clippy and build passed) -> report (totals, the check of the shards,
-# summary). fmt and clippy are the lint of a test-mode run (FEAT-1037): in
+# summary); bench (only with ci-bench) runs after fmt, beside clippy and the
+# build. fmt and clippy are the lint of a test-mode run (FEAT-1037): in
 # bless mode lint stays a job of the test matrix after the build (it formats
 # the sources for patch-lint), and a run whose ci-shards leave lint out has
 # neither. At most 3 jobs of a run are at work at once on a lane (clippy and
@@ -105,6 +123,7 @@ jobs:
       parallel: ${{ steps.plan.outputs.parallel }}
       early: ${{ steps.plan.outputs.early }}
       tests: ${{ steps.plan.outputs.tests }}
+      bench: ${{ steps.plan.outputs.bench }}
       cross: ${{ steps.plan.outputs.cross }}
       cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
@@ -118,10 +137,10 @@ jobs:
         run: python3 -I scripts/ci-plan.py
 
   # Not for a run that only cross-builds (`ci-shards: none`): no job of it
-  # needs the image.
+  # needs the image. The bench job runs in it.
   image:
     needs: [plan]
-    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1'
+    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1' || needs.plan.outputs.bench != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -234,6 +253,78 @@ jobs:
           name: logs-clippy
           path: ${{ runner.temp }}/ci-logs
           retention-days: 7
+
+  # The native speed of this commit against a base commit (`ci-bench: <sha>`,
+  # FEAT-1046): scripts/bench-compare.sh in the image of the tests. Only when
+  # the head commit asks. It starts after fmt (a formatting error ends the
+  # run) beside clippy and the build, and with the test matrix one job less
+  # the lane stays at 3 jobs. The caches of the other jobs hold a debug
+  # target/, which a release build cannot use, so only the cargo registry is
+  # cached. The base tree is a `git archive` of the fetched commit in
+  # _build/bench-base, and each tree has its own target directory: sharing
+  # one would silently reuse the other tree's build.
+  bench:
+    needs: [plan, image, fmt]
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.bench != '' && needs.image.result == 'success'
+      && (needs.fmt.result == 'success' || needs.fmt.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      # Through the environment: the value is data, not script.
+      BENCH_BASE: ${{ needs.plan.outputs.bench }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        run: |
+          scripts/ci-host.sh free-disk
+          mkdir -p "$HOME/.cache/cirka-ci/registry" "$RUNNER_TEMP/ci-logs"
+      - name: Restore the image
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          fail-on-cache-miss: true
+      - name: Load the image
+        run: scripts/ci-docker.sh load "$RUNNER_TEMP/image.tar.zst" && rm -f "$RUNNER_TEMP/image.tar.zst"
+      - name: Restore the cargo registry
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/cirka-ci/registry
+          key: bench-registry-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            bench-registry-v1-${{ steps.ids.outputs.uid }}-
+      # Exactly the base commit (a SHA reachable on GitHub), no history. The
+      # script makes the tree from it with `git archive`.
+      - name: Fetch the base commit
+        run: |
+          git fetch --no-tags --depth=1 origin "$BENCH_BASE"
+          git cat-file -e "$BENCH_BASE^{commit}"
+          git log -1 --format='base: %H %s' "$BENCH_BASE"
+          git log -1 --format='head: %H %s' HEAD
+      - name: Compare the speed
+        run: |
+          set -o pipefail
+          scripts/ci-docker.sh run scripts/bench-compare.sh "$BENCH_BASE" 2>&1 | tee "$RUNNER_TEMP/ci-logs/bench-compare.log"
+      # Also when the script failed: the table says which program did not
+      # build or printed something else.
+      - name: Summary
+        if: always()
+        run: |
+          mkdir -p docs/artifacts/bench-compare
+          cp "$RUNNER_TEMP/ci-logs/bench-compare.log" docs/artifacts/bench-compare/ 2>/dev/null || true
+          if [ -f docs/artifacts/bench-compare/report.md ]; then
+            cat docs/artifacts/bench-compare/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: bench-compare
+          path: docs/artifacts/bench-compare
+          retention-days: 7
+          if-no-files-found: warn
 
   build:
     needs: [plan, image, fmt]
