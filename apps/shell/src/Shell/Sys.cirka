@@ -1,0 +1,265 @@
+-- The system calls of the shell, the only place with `extern "C"`.
+--
+-- `Std.Process` cannot send a child's output to a file or connect two
+-- children, so the shell opens files and pipes itself and starts children
+-- with `posix_spawn` and a list of `dup2` actions (never `fork`). Every C
+-- buffer allocated here is freed before the function returns. Linux only
+-- (the flags and the layout of the structures are those of Linux x86_64).
+module Shell.Sys;
+
+import Foreign (
+  CInt,
+  MkCInt,
+  CChar,
+  CSize,
+  MkCSize,
+  MkCSSize,
+  Ptr,
+  withCString,
+  mallocBytes,
+  freeBytes,
+  peekInt32,
+  pokeInt32,
+  pokeInt64,
+  fromCInt,
+  nullPtr,
+  plusPtr,
+  ptrAddress
+);
+import Std.IO (errorCode);
+import Std.Os (cResult);
+import Std.Fs (readFile);
+import Data.String as S;
+import Shell.Text;
+
+private extern "C" {
+  fn pipe2(Ptr CInt, CInt) -> IO CInt;
+  fn open(Ptr CChar, CInt, ..., CInt) -> IO CInt;
+  fn close(CInt) -> IO CInt;
+  fn write(CInt, Ptr CChar, CSize) -> IO CSSize;
+  fn access(Ptr CChar, CInt) -> IO CInt;
+  fn waitpid(CInt, Ptr CInt, CInt) -> IO CInt;
+  fn posix_spawn(
+    Ptr CInt,
+    Ptr CChar,
+    Ptr CChar,
+    Ptr CChar,
+    Ptr (Ptr CChar),
+    Ptr (Ptr CChar)
+  ) -> IO CInt;
+  fn posix_spawn_file_actions_init(Ptr CChar) -> IO CInt;
+  fn posix_spawn_file_actions_adddup2(Ptr CChar, CInt, CInt) -> IO CInt;
+  fn posix_spawn_file_actions_destroy(Ptr CChar) -> IO CInt;
+}
+
+-- ---- descriptors ----
+
+-- Opens a file with the flags (`O_*` of Linux) and, for a new file, the
+-- mode; the descriptor, or `-errno`. The descriptor is close-on-exec.
+fn openFile(path : String, flags : Int, mode : Int) -> IO Int do {
+  r <- cResult (withCString path (\(p : Ptr CChar) => open p (MkCInt flags) (MkCInt mode)));
+  match r {
+    Ok fd => pure fd;
+    Err e => pure (0 - errorCode e);
+  }
+}
+
+-- Closes a descriptor (a negative one is no descriptor).
+fn closeFd(fd : Int) -> IO () {
+  if (fd < 0) {
+    pure ()
+  } else do {
+    _r <- close (MkCInt fd);
+    pure ()
+  }
+}
+
+fn closeAll(fds : List Int) -> IO () {
+  match fds {
+    [] => pure ();
+    fd :: rest => do {
+      closeFd fd;
+      closeAll rest
+    };
+  }
+}
+
+-- A pipe (close-on-exec): its read end and its write end.
+fn makePipe() -> IO (Maybe (Int, Int)) do {
+  buf <- mallocBytes 8;
+  r <- pipe2 buf (MkCInt 524288);
+  if (fromCInt r < 0) do {
+    freeBytes buf;
+    pure Nothing
+  } else do {
+    rd <- peekInt32 buf 0;
+    wr <- peekInt32 buf 1;
+    freeBytes buf;
+    pure (Just (rd, wr))
+  }
+}
+
+-- Writes all of `text` to the descriptor (stops at the first failure).
+fn writeFd(fd : Int, text : String) -> IO () do {
+  let len = strLength text;
+  withCString text (\(p : Ptr CChar) => writeFrom fd p 0 len)
+}
+
+fn writeFrom(fd : Int, p : Ptr CChar, off : Int, len : Int) -> IO () {
+  if (off >= len) {
+    pure ()
+  } else do {
+    r <- write (MkCInt fd) (plusPtr p off) (MkCSize (len - off));
+    match r {
+      MkCSSize n => if (n > 0) { writeFrom fd p (off + n) len } else { pure () };
+    }
+  }
+}
+
+-- Whether the file can be executed by this process.
+fn isExecutable(path : String) -> IO Bool do {
+  r <- withCString path (\(p : Ptr CChar) => access p (MkCInt 1));
+  pure (fromCInt r == 0)
+}
+
+-- ---- processes ----
+
+-- Starts the program at `path` with the arguments `argv` (the first is the
+-- name), the environment `envv` (`NAME=value` strings) and the `dup2`
+-- actions `(from, to)` done in order in the child. The process id, or
+-- `-errno`.
+fn spawnProcess(
+  path : String,
+  argv : List String,
+  envv : List String,
+  acts : List (Int, Int)
+) -> IO Int do {
+  fa <- mallocBytes 256;
+  _i <- posix_spawn_file_actions_init fa;
+  addActions fa acts;
+  pid <- withCString
+    path
+    (\(pp : Ptr CChar) =>
+      withCString
+        (nulJoin argv)
+        (\(ab : Ptr CChar) =>
+          withCString (nulJoin envv) (\(eb : Ptr CChar) => launch fa pp ab argv eb envv)));
+  _d <- posix_spawn_file_actions_destroy fa;
+  freeBytes fa;
+  pure pid
+}
+
+fn addActions(fa : Ptr CChar, acts : List (Int, Int)) -> IO () {
+  match acts {
+    [] => pure ();
+    (src, dst) :: rest => do {
+      _r <- posix_spawn_file_actions_adddup2 fa (MkCInt src) (MkCInt dst);
+      addActions fa rest
+    };
+  }
+}
+
+-- The strings, each followed by a NUL.
+fn nulJoin(xs : List String) -> String { foldl (\acc, a => acc ++ a ++ "\0") "" xs }
+
+-- The call of `posix_spawn`, with the tables of pointers (`argv` and
+-- `envp`) built over the two blocks of NUL-ended strings.
+fn launch(
+  fa : Ptr CChar,
+  pp : Ptr CChar,
+  ab : Ptr CChar,
+  argv : List String,
+  eb : Ptr CChar,
+  envv : List String
+) -> IO Int do {
+  av <- pointerTable ab argv;
+  ev <- pointerTable eb envv;
+  pidBuf <- mallocBytes 8;
+  pokeInt32 pidBuf 0 0;
+  rc <- posix_spawn pidBuf pp fa nullPtr av ev;
+  pid <- peekInt32 pidBuf 0;
+  freeBytes pidBuf;
+  freeBytes av;
+  freeBytes ev;
+  pure (if (fromCInt rc == 0) { pid } else { 0 - fromCInt rc })
+}
+
+-- A NULL-ended table of the addresses of the strings of a block.
+fn pointerTable(base : Ptr CChar, xs : List String) -> IO (Ptr (Ptr CChar)) do {
+  tbl <- mallocBytes ((length xs + 1) * 8);
+  fillTable tbl (ptrAddress base) 0 0 xs;
+  pure tbl
+}
+
+fn fillTable(tbl : Ptr (Ptr CChar), base : Int, i : Int, off : Int, xs : List String) -> IO () {
+  match xs {
+    [] => pokeInt64 tbl i 0;
+    x :: rest => do {
+      pokeInt64 tbl i (base + off);
+      fillTable tbl base (i + 1) (off + strLength x + 1) rest
+    };
+  }
+}
+
+-- Waits for the child; its exit code, or 128 plus the signal that ended it
+-- (0 - 1 if the wait failed).
+fn waitFor(pid : Int) -> IO Int do {
+  st <- mallocBytes 8;
+  pokeInt32 st 0 0;
+  r <- waitLoop pid st;
+  v <- peekInt32 st 0;
+  freeBytes st;
+  pure (if (r < 0) { 0 - 1 } else { decodeStatus v })
+}
+
+fn waitLoop(pid : Int, st : Ptr CInt) -> IO Int do {
+  r <- cResult (waitpid (MkCInt pid) st (MkCInt 0));
+  match r {
+    Ok n => pure n;
+    Err e => if (errorCode e == 4) { waitLoop pid st } else { pure (0 - 1) };
+  }
+}
+
+fn decodeStatus(v : Int) -> Int {
+  let sig = primAndInt v 127;
+  if (sig == 0) { primAndInt (primShrInt v 8) 255 } else { 128 + sig }
+}
+
+-- ---- the environment ----
+
+-- The environment the process started with, as `(name, value)` pairs in
+-- order (from `/proc/self/environ`; empty if it cannot be read).
+fn readEnvironment(erased fs : Cap FileSystem) -> IO (List (String, String)) do {
+  r <- readFile fs "/proc/self/environ";
+  match r {
+    Ok text => pure (parseEnviron text);
+    Err _ => pure [];
+  }
+}
+
+-- The `NAME=value` strings of a block separated by NULs.
+fn parseEnviron(text : String) -> List (String, String) {
+  pairsOf (map S.fromStr (S.splitOn "\0" (S.toStr text)))
+}
+
+fn pairsOf(xs : List String) -> List (String, String) {
+  match xs {
+    [] => [];
+    x :: rest => {
+      let eq = findByte x 61 0;
+      if (eq > 0) {
+        (sub x 0 eq, sub x (eq + 1) (strLength x)) :: pairsOf rest
+      } else {
+        pairsOf rest
+      }
+    };
+  }
+}
+
+test "an environment block is read as pairs" {
+  assert (parseEnviron "A=1\0B=x=y\0\0" == [("A", "1"), ("B", "x=y")]) "pairs"
+}
+
+test "an exit status is decoded" {
+  assert (decodeStatus 768 == 3 && decodeStatus 9 == 137) "status"
+}

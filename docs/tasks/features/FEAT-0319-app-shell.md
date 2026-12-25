@@ -1,6 +1,6 @@
 # FEAT-0319: `sh` ベースのシェル `cirka-sh` (`apps/shell/`) (Phase 3B-1)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1

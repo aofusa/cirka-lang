@@ -1,0 +1,2 @@
+-c
+true && echo a; false && echo b; false || echo c; true || echo d

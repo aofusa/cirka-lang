@@ -1,6 +1,6 @@
 # FEAT-0320: 電卓 `cirka-calc` (`apps/calc/`) (Phase 3B-1)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1

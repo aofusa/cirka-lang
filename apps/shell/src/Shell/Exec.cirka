@@ -1,0 +1,383 @@
+-- Running commands: lists, pipelines, redirections and programs.
+--
+-- A pipeline starts its stages one after the other. Before a stage that
+-- writes into a pipe, the pipe is made; the parent closes the ends it gave
+-- away as soon as the stage is started, so the reader sees the end of the
+-- input when the writers are done. The pipes and the opened files are
+-- close-on-exec, and the child gets only the descriptors the `dup2`
+-- actions name. A builtin in a pipeline runs in the shell, but what it
+-- changes (`cd`, `export`, `exit`) is dropped, as in a subshell.
+module Shell.Exec;
+
+import Shell.Ast;
+import Shell.Builtin;
+import Shell.Parse;
+import Shell.State;
+import Shell.Sys;
+import Shell.Text;
+import Std.IO (MkIOError, message, ePutStr, flush);
+import Data.String as S;
+
+-- A redirection done by the shell: descriptor `to` of the command becomes
+-- a copy of the shell's descriptor `from`.
+data Res { MkRes Int Int; }
+
+-- A stage of a pipeline: a child that runs, or a command already finished
+-- with its status.
+data Stage {
+  Spawned Int;
+  Finished Int;
+}
+
+-- ---- lists ----
+
+-- Runs a text; a syntax error is reported and gives status 2.
+fn runText(erased fs : Cap FileSystem, sh : Sh, text : String) -> IO Sh {
+  match parseText text {
+    Err err => syntaxError sh err;
+    Ok items => runItems fs sh items;
+  }
+}
+
+fn syntaxError(sh : Sh, err : ParseError) -> IO Sh do {
+  ePutStr ("cirka-sh: " ++ errorText err ++ "\n");
+  pure (withStatus sh 2)
+}
+
+fn errorText(err : ParseError) -> String {
+  match err {
+    Incomplete msg => "syntax error: unexpected end of input (" ++ msg ++ ")";
+    Bad msg => msg;
+  }
+}
+
+fn runItems(erased fs : Cap FileSystem, sh : Sh, items : List AndOr) -> IO Sh {
+  match quitOf sh {
+    Just _ => pure sh;
+    Nothing => match items {
+      [] => pure sh;
+      item :: rest => do {
+        sh2 <- runAndOr fs sh item;
+        runItems fs sh2 rest
+      };
+    };
+  }
+}
+
+fn runAndOr(erased fs : Cap FileSystem, sh : Sh, ao : AndOr) -> IO Sh {
+  match ao {
+    MkAndOr first links => do {
+      sh2 <- runPipeline fs sh first;
+      runLinks fs sh2 links
+    };
+  }
+}
+
+fn runLinks(erased fs : Cap FileSystem, sh : Sh, links : List Link) -> IO Sh {
+  match quitOf sh {
+    Just _ => pure sh;
+    Nothing => match links {
+      [] => pure sh;
+      MkLink isAnd cmds :: rest => if (isAnd == (statusOf sh == 0)) do {
+        sh2 <- runPipeline fs sh cmds;
+        runLinks fs sh2 rest
+      } else {
+        runLinks fs sh rest
+      };
+    };
+  }
+}
+
+-- ---- pipelines ----
+
+fn runPipeline(erased fs : Cap FileSystem, sh : Sh, cmds : List Command) -> IO Sh do {
+  (sh2, stages) <- pipeLoop fs sh cmds (0 - 1) (length cmds == 1) [];
+  status <- waitAll stages 0;
+  pure (withStatus sh2 status)
+}
+
+-- Starts the stages. `inFd` is the read end of the pipe from the stage
+-- before (-1 for the shell's input); `persist` is true for a lone command,
+-- whose effects on the shell stay.
+fn pipeLoop(
+  erased fs : Cap FileSystem,
+  sh : Sh,
+  cmds : List Command,
+  inFd : Int,
+  persist : Bool,
+  acc : List Stage
+) -> IO (Sh, List Stage) {
+  match cmds {
+    [] => pure (sh, reverse acc);
+    c :: rest => match rest {
+      [] => do {
+        (sh2, st) <- runCommand fs sh c inFd (0 - 1) persist;
+        closeFd inFd;
+        pure (sh2, reverse (st :: acc))
+      };
+      _ => do {
+        made <- makePipe;
+        match made {
+          Nothing => do {
+            ePutStr "cirka-sh: cannot make a pipe\n";
+            closeFd inFd;
+            pure (sh, reverse (Finished 1 :: acc))
+          };
+          Just (rd, wr) => do {
+            (sh2, st) <- runCommand fs sh c inFd wr persist;
+            closeFd wr;
+            closeFd inFd;
+            pipeLoop fs sh2 rest rd persist (st :: acc)
+          };
+        }
+      };
+    };
+  }
+}
+
+-- Waits for all the stages; the status is that of the last one.
+fn waitAll(stages : List Stage, last : Int) -> IO Int {
+  match stages {
+    [] => pure last;
+    st :: rest => do {
+      code <- waitStage st;
+      waitAll rest code
+    };
+  }
+}
+
+fn waitStage(st : Stage) -> IO Int {
+  match st {
+    Finished code => pure code;
+    Spawned pid => waitFor pid;
+  }
+}
+
+-- ---- one command ----
+
+fn runCommand(
+  erased fs : Cap FileSystem,
+  sh : Sh,
+  cmd : Command,
+  inFd : Int,
+  outFd : Int,
+  persist : Bool
+) -> IO (Sh, Stage) {
+  match cmd {
+    MkCommand assigns words redirs => do {
+      r <- openRedirs sh redirs [] [];
+      match r {
+        Err msg => do {
+          ePutStr ("cirka-sh: " ++ msg ++ "\n");
+          pure (sh, Finished 1)
+        };
+        Ok (res, opened) => do {
+          (sh2, st) <- dispatch fs sh assigns (expandWords sh words) res inFd outFd persist;
+          closeAll opened;
+          pure (sh2, st)
+        };
+      }
+    };
+  }
+}
+
+-- The shell after a command: the new one if its effects stay.
+fn keep(persist : Bool, before : Sh, after : Sh) -> Sh {
+  if (persist) { after } else { before }
+}
+
+fn dispatch(
+  erased fs : Cap FileSystem,
+  sh : Sh,
+  assigns : List Assign,
+  argv : List String,
+  res : List Res,
+  inFd : Int,
+  outFd : Int,
+  persist : Bool
+) -> IO (Sh, Stage) {
+  match argv {
+    [] => pure (keep persist sh (assignAll sh assigns False), Finished 0);
+    name :: args => if (isBuiltin name args) do {
+      (sh2, out) <- builtinResult fs sh (assignAll sh assigns True) name args;
+      sendOut out res outFd;
+      pure (keep persist sh sh2, Finished (statusOfOut out))
+    } else {
+      runExternal sh assigns name args res inFd outFd
+    };
+  }
+}
+
+fn statusOfOut(out : Out) -> Int {
+  match out {
+    MkOut st _ _ => st;
+  }
+}
+
+-- Runs a builtin; `env` shows the environment with the assignments in front
+-- of the command (`tempSh`).
+fn builtinResult(
+  erased fs : Cap FileSystem,
+  sh : Sh,
+  tempSh : Sh,
+  name : String,
+  args : List String
+) -> IO (Sh, Out) {
+  if (name == "env") { pure (sh, MkOut 0 (envText tempSh) "") } else { runBuiltin fs sh name args }
+}
+
+-- Writes what a builtin gave where its output and error go.
+fn sendOut(out : Out, res : List Res, outFd : Int) -> IO () {
+  match out {
+    MkOut _ text err => match destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 {
+      (d1, d2) => do {
+        emit d1 text;
+        emit d2 err
+      };
+    };
+  }
+}
+
+-- Where descriptors 1 and 2 lead after the redirections: 1 and 2 are the
+-- shell's own output and error, other numbers are descriptors.
+fn destinations(res : List Res, d1 : Int, d2 : Int) -> (Int, Int) {
+  match res {
+    [] => (d1, d2);
+    MkRes to from :: rest => {
+      let d = if (from == 1) { d1 } else if (from == 2) { d2 } else { from };
+      if (to == 1) {
+        destinations rest d d2
+      } else if (to == 2) {
+        destinations rest d1 d
+      } else {
+        destinations rest d1 d2
+      }
+    };
+  }
+}
+
+fn emit(d : Int, text : String) -> IO () {
+  if (strLength text == 0) {
+    pure ()
+  } else if (d == 1) {
+    putStr text
+  } else if (d == 2) {
+    ePutStr text
+  } else {
+    writeFd d text
+  }
+}
+
+-- ---- redirections ----
+
+-- The flags of `open` for a redirection (Linux): close-on-exec, and for
+-- writing also create, and truncate or append.
+fn openFlags(kind : RedirKind) -> Int {
+  match kind {
+    Read => 524288;
+    Write => 524865;
+    Append => 525377;
+  }
+}
+
+-- Opens the files of the redirections, in order. The result is the
+-- redirections to do and the descriptors to close afterwards, or the
+-- message of the first file that cannot be opened (the others are closed).
+fn openRedirs(
+  sh : Sh,
+  redirs : List Redir,
+  acc : List Res,
+  opened : List Int
+) -> IO (Result String (List Res, List Int)) {
+  match redirs {
+    [] => pure (Ok (reverse acc, opened));
+    rd :: rest => match rd {
+      Dup a b => openRedirs sh rest (MkRes a b :: acc) opened;
+      ToFile fd kind parts => do {
+        let path = expandOne sh parts;
+        f <- openFile path (openFlags kind) 438;
+        if (f < 0) do {
+          closeAll opened;
+          pure (Err (path ++ ": " ++ message (MkIOError (0 - f))))
+        } else {
+          openRedirs sh rest (MkRes fd f :: acc) (f :: opened)
+        }
+      };
+    };
+  }
+}
+
+-- ---- programs ----
+
+fn runExternal(
+  sh : Sh,
+  assigns : List Assign,
+  name : String,
+  args : List String,
+  res : List Res,
+  inFd : Int,
+  outFd : Int
+) -> IO (Sh, Stage) do {
+  let childSh = assignAll sh assigns True;
+  path <- findCommand childSh name;
+  if (strLength path == 0) do {
+    ePutStr ("cirka-sh: " ++ name ++ ": command not found\n");
+    pure (sh, Finished 127)
+  } else do {
+    flush;
+    let acts = append (pipeActions inFd outFd) (map resPair res);
+    pid <- spawnProcess path (name :: args) (envStrings (varsOf childSh)) acts;
+    if (pid < 0) do {
+      ePutStr ("cirka-sh: " ++ name ++ ": " ++ message (MkIOError (0 - pid)) ++ "\n");
+      pure (sh, Finished 126)
+    } else {
+      pure (sh, Spawned pid)
+    }
+  }
+}
+
+-- The actions that connect the pipes to the standard input and output.
+fn pipeActions(inFd : Int, outFd : Int) -> List (Int, Int) {
+  append (if (inFd >= 0) { [(inFd, 0)] } else { [] }) (if (outFd >= 0) { [(outFd, 1)] } else { [] })
+}
+
+fn resPair(r : Res) -> (Int, Int) {
+  match r {
+    MkRes to from => (from, to);
+  }
+}
+
+-- The file to run for a command name: the name itself if it has a `/`,
+-- else the first executable file of that name in the directories of
+-- `PATH`; empty if there is none.
+fn findCommand(sh : Sh, name : String) -> IO String {
+  if (strLength name == 0) {
+    pure ""
+  } else if (findByte name 47 0 >= 0) {
+    ifExecutable name
+  } else {
+    searchPath (pathDirs sh) name
+  }
+}
+
+fn pathDirs(sh : Sh) -> List String {
+  match lookupVar (varsOf sh) "PATH" {
+    Nothing => ["/usr/local/bin", "/usr/bin", "/bin"];
+    Just p => map S.fromStr (S.splitOn ":" (S.toStr p));
+  }
+}
+
+fn ifExecutable(path : String) -> IO String do {
+  ok <- isExecutable path;
+  pure (if (ok) { path } else { "" })
+}
+
+fn searchPath(dirs : List String, name : String) -> IO String {
+  match dirs {
+    [] => pure "";
+    d :: rest => do {
+      found <- ifExecutable ((if (strLength d == 0) { "." } else { d }) ++ "/" ++ name);
+      if (strLength found == 0) { searchPath rest name } else { pure found }
+    };
+  }
+}

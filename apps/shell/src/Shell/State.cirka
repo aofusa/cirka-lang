@@ -1,0 +1,241 @@
+-- The state of the shell: its variables, the status of the last command,
+-- and word expansion.
+module Shell.State;
+
+import Shell.Ast;
+import Shell.Text;
+import Data.String as S;
+
+-- A variable: its name, its value and whether children get it.
+data Var { MkVar String String Bool; }
+
+-- The variables (in the order they were set), the status of the last
+-- command (`$?`) and the status to exit with, once `exit` ran.
+data Sh { MkSh (List Var) Int (Maybe Int); }
+
+fn varsOf(x0 : Sh) -> List Var {
+  match x0 {
+    MkSh vars _ _ => vars;
+  }
+}
+
+fn statusOf(x0 : Sh) -> Int {
+  match x0 {
+    MkSh _ st _ => st;
+  }
+}
+
+fn quitOf(x0 : Sh) -> Maybe Int {
+  match x0 {
+    MkSh _ _ q => q;
+  }
+}
+
+fn withVars(sh : Sh, vars : List Var) -> Sh {
+  match sh {
+    MkSh _ st q => MkSh vars st q;
+  }
+}
+
+fn withStatus(sh : Sh, st : Int) -> Sh {
+  match sh {
+    MkSh vars _ q => MkSh vars st q;
+  }
+}
+
+fn withQuit(sh : Sh, code : Int) -> Sh {
+  match sh {
+    MkSh vars st _ => MkSh vars st (Just code);
+  }
+}
+
+-- The status the shell ends with.
+fn exitCode(sh : Sh) -> Int {
+  match quitOf sh {
+    Just code => code;
+    Nothing => statusOf sh;
+  }
+}
+
+-- ---- variables ----
+
+fn lookupVar(vars : List Var, name : String) -> Maybe String {
+  match vars {
+    [] => Nothing;
+    MkVar n v _ :: rest => if (n == name) { Just v } else { lookupVar rest name };
+  }
+}
+
+-- The value of a variable (`?` is the last status); empty if it is unset.
+fn valueOf(sh : Sh, name : String) -> String {
+  if (name == "?") { showInt (statusOf sh) } else { fromMaybe "" (lookupVar (varsOf sh) name) }
+}
+
+-- Sets a variable; a new one is not exported, an old one keeps its state.
+fn assignVar(vars : List Var, name : String, value : String) -> List Var {
+  match vars {
+    [] => [MkVar name value False];
+    MkVar n v e :: rest => if (n == name) {
+      MkVar n value e :: rest
+    } else {
+      MkVar n v e :: assignVar rest name value
+    };
+  }
+}
+
+-- Exports a variable, and sets it if there is a value.
+fn exportVar(vars : List Var, name : String, value : Maybe String) -> List Var {
+  match vars {
+    [] => [MkVar name (fromMaybe "" value) True];
+    MkVar n v e :: rest => if (n == name) {
+      MkVar n (fromMaybe v value) True :: rest
+    } else {
+      MkVar n v e :: exportVar rest name value
+    };
+  }
+}
+
+fn unsetVar(vars : List Var, name : String) -> List Var {
+  match vars {
+    [] => [];
+    MkVar n v e :: rest => if (n == name) { rest } else { MkVar n v e :: unsetVar rest name };
+  }
+}
+
+-- The exported variables as `NAME=value`.
+fn envStrings(vars : List Var) -> List String {
+  match vars {
+    [] => [];
+    MkVar n v e :: rest => if (e) { (n ++ "=" ++ v) :: envStrings rest } else { envStrings rest };
+  }
+}
+
+-- Performs the assignments of a command in order; with `doExport` the
+-- variables are exported (for the environment of one command).
+fn assignAll(sh : Sh, assigns : List Assign, doExport : Bool) -> Sh {
+  match assigns {
+    [] => sh;
+    MkAssign name parts :: rest => {
+      let value = expandOne sh parts;
+      let vars = if (doExport) {
+        exportVar (varsOf sh) name (Just value)
+      } else {
+        assignVar (varsOf sh) name value
+      };
+      assignAll (withVars sh vars) rest doExport
+    };
+  }
+}
+
+-- ---- expansion ----
+
+fn partText(sh : Sh, p : Part) -> String {
+  match p {
+    Lit t _ => t;
+    Param name _ => valueOf sh name;
+  }
+}
+
+-- A word as one string, without splitting (assignments and file names).
+fn expandOne(sh : Sh, parts : List Part) -> String {
+  match parts {
+    [] => "";
+    p :: rest => partText sh p ++ expandOne sh rest;
+  }
+}
+
+-- The words of a command as the arguments they stand for.
+fn expandWords(sh : Sh, words : List (List Part)) -> List String {
+  match words {
+    [] => [];
+    w :: rest => append (expandWord sh w) (expandWords sh rest);
+  }
+}
+
+-- A word as fields: the value of an unquoted variable is split at blanks.
+fn expandWord(sh : Sh, parts : List Part) -> List String { fieldsFrom sh parts [] "" False }
+
+-- `done` are the fields finished (last first), `cur` is the field being
+-- built and `started` tells whether it exists (`""` is a field, nothing is not).
+fn fieldsFrom(
+  sh : Sh,
+  parts : List Part,
+  done : List String,
+  cur : String,
+  started : Bool
+) -> List String {
+  match parts {
+    [] => if (started) { reverse (cur :: done) } else { reverse done };
+    p :: rest => match p {
+      Lit t _ => fieldsFrom sh rest done (cur ++ t) True;
+      Param name quoted => if (quoted) {
+        fieldsFrom sh rest done (cur ++ valueOf sh name) True
+      } else {
+        splitInto sh rest done cur started (valueOf sh name)
+      };
+    };
+  }
+}
+
+fn flushed(done : List String, cur : String, started : Bool) -> List String {
+  if (started) { cur :: done } else { done }
+}
+
+-- Adds the unquoted value `v` to the fields.
+fn splitInto(
+  sh : Sh,
+  rest : List Part,
+  done : List String,
+  cur : String,
+  started : Bool,
+  v : String
+) -> List String {
+  match S.words (S.toStr v) {
+    [] => if (strLength v == 0) {
+      fieldsFrom sh rest done cur started
+    } else {
+      fieldsFrom sh rest (flushed done cur started) "" False
+    };
+    first :: more => {
+      let lead = S.isSpaceByte (byteAt v 0);
+      let trail = S.isSpaceByte (byteAt v (strLength v - 1));
+      let d0 = if (lead) { flushed done cur started } else { done };
+      let c0 = if (lead) { "" } else { cur };
+      joinWords sh rest d0 (c0 ++ S.fromStr first) more trail
+    };
+  }
+}
+
+fn joinWords(
+  sh : Sh,
+  rest : List Part,
+  done : List String,
+  cur : String,
+  more : List S.Str,
+  trail : Bool
+) -> List String {
+  match more {
+    [] => if (trail) {
+      fieldsFrom sh rest (cur :: done) "" False
+    } else {
+      fieldsFrom sh rest done cur True
+    };
+    w :: others => joinWords sh rest (cur :: done) (S.fromStr w) others trail;
+  }
+}
+
+test "an unquoted variable is split into fields" {
+  assert
+    (length (expandWord (MkSh [MkVar "x" " a  b " False] 0 Nothing) [Param "x" False]) == 2)
+    "fields"
+}
+
+test "a quoted variable is one field" {
+  assert
+    (expandWord (MkSh [MkVar "x" " a  b " False] 0 Nothing) [Param "x" True] == [" a  b "])
+    "one field"
+}
+
+test "an unset variable gives no field" {
+  assert (length (expandWord (MkSh [] 0 Nothing) [Param "y" False]) == 0) "no field"
+}

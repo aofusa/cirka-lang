@@ -1,0 +1,2 @@
+-c
+false || true && echo yes; true && false || echo no

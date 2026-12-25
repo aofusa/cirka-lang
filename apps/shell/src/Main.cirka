@@ -1,0 +1,164 @@
+-- `cirka-sh`: a shell for a subset of POSIX `sh` (FEAT-0319).
+--
+--   cirka-sh -c COMMANDS [NAME [ARG...]]   runs the commands
+--   cirka-sh SCRIPT [ARG...]               runs a script file
+--   cirka-sh                               reads commands from standard input
+--                                          (with a prompt on a terminal)
+--
+-- The status of the last command is the status of the shell. It is passed
+-- up to `main`, which ends the program with it as its last action.
+module Main;
+
+import Std.Env (args);
+import Std.Fs (readFile);
+import Std.IO (getContents, getLine, ePutStr, flush, message);
+import Std.Os (isTerminal);
+import Std.Process (exitWith);
+import Data.String as S;
+import Shell.Exec;
+import Shell.Parse;
+import Shell.State;
+import Shell.Sys (readEnvironment);
+
+fn usage() -> String {
+  "usage: cirka-sh [-c COMMANDS [NAME [ARG...]] | SCRIPT [ARG...]]\n"
+}
+
+-- The shell at the start: the environment of the process (all exported),
+-- and `$0`, `$1`, ... and `$#`.
+fn initialShell(erased fs : Cap FileSystem, zero : String, params : List String) -> IO Sh do {
+  env <- readEnvironment fs;
+  pure (MkSh (positional (envVars env) zero params) 0 Nothing)
+}
+
+fn envVars(env : List (String, String)) -> List Var {
+  match env {
+    [] => [];
+    (n, v) :: rest => MkVar n v True :: envVars rest;
+  }
+}
+
+fn positional(vars : List Var, zero : String, params : List String) -> List Var {
+  numbered (assignVar (assignVar vars "0" zero) "#" (showInt (length params))) 1 params
+}
+
+fn numbered(vars : List Var, i : Int, params : List String) -> List Var {
+  match params {
+    [] => vars;
+    p :: rest => numbered (assignVar vars (showInt i) p) (i + 1) rest;
+  }
+}
+
+-- Runs a text of commands as a whole; the status the shell ends with.
+fn runWhole(erased fs : Cap FileSystem, zero : String, params : List String, text : String) -> IO Int do {
+  sh <- initialShell fs zero params;
+  sh2 <- runText fs sh text;
+  pure (exitCode sh2)
+}
+
+fn runScript(erased fs : Cap FileSystem, path : String, params : List String) -> IO Int do {
+  r <- readFile fs path;
+  match r {
+    Ok text => runWhole fs path params text;
+    Err e => do {
+      ePutStr ("cirka-sh: " ++ path ++ ": " ++ message e ++ "\n");
+      pure 127
+    };
+  }
+}
+
+-- Commands from standard input: all of it at once, unless it is a
+-- terminal, where it is read line by line with a prompt.
+fn runStdin(erased fs : Cap FileSystem) -> IO Int do {
+  tty <- isTerminal 0;
+  if (tty) do {
+    sh <- initialShell fs "cirka-sh" [];
+    sh2 <- prompt fs sh;
+    pure (exitCode sh2)
+  } else do {
+    r <- getContents;
+    match r {
+      Ok text => runWhole fs "cirka-sh" [] text;
+      Err e => do {
+        ePutStr ("cirka-sh: " ++ message e ++ "\n");
+        pure 1
+      };
+    }
+  }
+}
+
+-- The interactive loop: a prompt, a line, its commands.
+fn prompt(erased fs : Cap FileSystem, sh : Sh) -> IO Sh {
+  match quitOf sh {
+    Just _ => pure sh;
+    Nothing => do {
+      putStr "$ ";
+      flush;
+      line <- getLine;
+      match line {
+        Nothing => pure sh;
+        Just text => do {
+          sh2 <- runLine fs sh text;
+          prompt fs sh2
+        };
+      }
+    };
+  }
+}
+
+-- Runs a line; if a quote is not closed, reads more lines until it is.
+fn runLine(erased fs : Cap FileSystem, sh : Sh, text : String) -> IO Sh {
+  match parseText text {
+    Ok items => runItems fs sh items;
+    Err err => match err {
+      Incomplete _ => do {
+        putStr "> ";
+        flush;
+        more <- getLine;
+        match more {
+          Nothing => syntaxError sh err;
+          Just next => runLine fs sh (text ++ "\n" ++ next);
+        }
+      };
+      Bad _ => syntaxError sh err;
+    };
+  }
+}
+
+fn dispatch(erased fs : Cap FileSystem, argv : List String) -> IO Int {
+  match argv {
+    [] => runStdin fs;
+    "-c" :: rest => match rest {
+      [] => failUsage "-c needs the commands to run";
+      cmds :: more => match more {
+        [] => runWhole fs "cirka-sh" [] cmds;
+        zero :: params => runWhole fs zero params cmds;
+      };
+    };
+    "-h" :: _ => do {
+      putStr usage;
+      pure 0
+    };
+    first :: more => if (S.startsWith (S.toStr first) "-") {
+      failUsage ("unknown option " ++ first)
+    } else {
+      runScript fs first more
+    };
+  }
+}
+
+fn failUsage(msg : String) -> IO Int do {
+  ePutStr ("cirka-sh: " ++ msg ++ "\n" ++ usage);
+  pure 2
+}
+
+-- Ends the program with the status, unless it is 0.
+fn finish(code : Int) -> IO () {
+  if (code == 0) { pure () } else { exitWith code }
+}
+
+fn main(fs : Cap FileSystem) -> IO () do {
+  argv <- args;
+  code <- dispatch fs argv;
+  finish code
+}

@@ -1,0 +1,435 @@
+-- Lexer and parser of the shell: a text to a list of and-or lists.
+--
+-- Supported: words with single quotes, double quotes and backslashes,
+-- `$NAME`, `${NAME}`, `$?`, `$#`, `$1`; the operators `|` `&&` `||` `;`
+-- and the line break; the redirections `<` `>` `>>` `n>` `n>>` `n<` `n>&m`
+-- (`n` is one digit); comments with `#`. Not supported (a syntax error):
+-- `&`, parentheses, command substitution.
+module Shell.Parse;
+
+import Shell.Ast;
+import Shell.Text;
+
+-- Why a text does not parse: it may be completed by more input
+-- (`Incomplete`), or it is wrong (`Bad`).
+data ParseError deriving (Eq, Show) {
+  Incomplete String;
+  Bad String;
+}
+
+data Token {
+  TWord (List Part);
+  TPipe;
+  TAnd;
+  TOr;
+  TSemi;
+  TRead Int;
+  TWrite Int;
+  TAppend Int;
+  TDup Int Int;
+}
+
+-- The commands of a text.
+fn parseText(text : String) -> Result ParseError (List AndOr) {
+  match lex text {
+    Err e => Err e;
+    Ok ts => parseItems ts [];
+  }
+}
+
+-- ---- the lexer ----
+
+fn lex(s : String) -> Result ParseError (List Token) { lexFrom s 0 [] }
+
+fn lexFrom(s : String, i : Int, acc : List Token) -> Result ParseError (List Token) {
+  let c = byteAt s i;
+  if (c < 0) {
+    Ok (reverse acc)
+  } else if (c == 32 || c == 9 || c == 13) {
+    lexFrom s (i + 1) acc
+  } else if (c == 10 || c == 59) {
+    lexFrom s (i + 1) (TSemi :: acc)
+  } else if (c == 35) {
+    lexFrom s (endOfLine s i) acc
+  } else if (c == 124) {
+    if (byteAt s (i + 1) == 124) {
+      lexFrom s (i + 2) (TOr :: acc)
+    } else {
+      lexFrom s (i + 1) (TPipe :: acc)
+    }
+  } else if (c == 38) {
+    if (byteAt s (i + 1) == 38) {
+      lexFrom s (i + 2) (TAnd :: acc)
+    } else {
+      Err (Bad "`&` (a background job) is not supported")
+    }
+  } else if (c == 40 || c == 41) {
+    Err (Bad "syntax error near unexpected token `(' or `)'")
+  } else if (c == 60) {
+    lexFrom s (i + 1) (TRead 0 :: acc)
+  } else if (c == 62) {
+    lexOut s (i + 1) 1 acc
+  } else if (isDigit c && isRedirectByte (byteAt s (i + 1))) {
+    lexDigitRedirect s i (c - 48) acc
+  } else {
+    lexWord s i acc
+  }
+}
+
+-- The index of the line break that ends the line of `i` (or the end).
+fn endOfLine(s : String, i : Int) -> Int {
+  let j = findByte s 10 i;
+  if (j < 0) { strLength s } else { j }
+}
+
+fn isRedirectByte(b : Int) -> Bool { b == 60 || b == 62 }
+
+-- `n<` or `n>` where the byte at `i` is the digit `n`.
+fn lexDigitRedirect(s : String, i : Int, fd : Int, acc : List Token) -> Result ParseError (List Token) {
+  if (byteAt s (i + 1) == 60) { lexFrom s (i + 2) (TRead fd :: acc) } else { lexOut s (i + 2) fd acc }
+}
+
+-- After `>` (at index `j - 1`): `>>`, `>&n` or a plain `>`.
+fn lexOut(s : String, j : Int, fd : Int, acc : List Token) -> Result ParseError (List Token) {
+  let c = byteAt s j;
+  if (c == 62) {
+    lexFrom s (j + 1) (TAppend fd :: acc)
+  } else if (c == 38) {
+    lexDup s (j + 1) fd acc
+  } else {
+    lexFrom s j (TWrite fd :: acc)
+  }
+}
+
+fn lexDup(s : String, j : Int, fd : Int, acc : List Token) -> Result ParseError (List Token) {
+  let d = byteAt s j;
+  if (isDigit d) {
+    lexFrom s (j + 1) (TDup fd (d - 48) :: acc)
+  } else {
+    Err (Bad "a file descriptor is expected after `>&'")
+  }
+}
+
+fn lexWord(s : String, i : Int, acc : List Token) -> Result ParseError (List Token) {
+  match wordFrom s i i [] {
+    Err e => Err e;
+    Ok (j, parts) => lexFrom s j (TWord parts :: acc);
+  }
+}
+
+-- Whether the byte ends an unquoted word.
+fn endsWord(c : Int) -> Bool {
+  c == 32
+    || c == 9
+    || c == 10
+    || c == 13
+    || c == 124
+    || c == 38
+    || c == 59
+    || c == 60
+    || c == 62
+    || c == 40
+    || c == 41
+}
+
+-- The text `[a, b)` as a literal piece; a quoted one is kept even when it is
+-- empty (`""` is a word).
+fn addLit(s : String, a : Int, b : Int, quoted : Bool, acc : List Part) -> List Part {
+  if (a < b || quoted) { Lit (sub s a b) quoted :: acc } else { acc }
+}
+
+-- Reads an unquoted word from `i`; the text from `start` is not yet added
+-- to `acc`. The result is the index after the word and its pieces.
+fn wordFrom(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+  let c = byteAt s i;
+  if (c < 0 || endsWord c) {
+    Ok (i, reverse (addLit s start i False acc))
+  } else if (c == 39) {
+    singleQuoted s i start acc
+  } else if (c == 34) {
+    doubleFrom s (i + 1) (i + 1) (addLit s start i False acc)
+  } else if (c == 92) {
+    backslash s i start acc
+  } else if (c == 36) {
+    match paramAt s i {
+      Err e => Err e;
+      Ok Nothing => wordFrom s (i + 1) start acc;
+      Ok (Just (name, j)) => wordFrom s j j (Param name False :: addLit s start i False acc);
+    }
+  } else {
+    wordFrom s (i + 1) start acc
+  }
+}
+
+fn singleQuoted(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+  let j = findByte s 39 (i + 1);
+  if (j < 0) {
+    Err (Incomplete "unterminated single quote")
+  } else {
+    wordFrom s (j + 1) (j + 1) (Lit (sub s (i + 1) j) True :: addLit s start i False acc)
+  }
+}
+
+-- A backslash outside quotes: it quotes the next character, and a line
+-- break after it is removed.
+fn backslash(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+  let n = byteAt s (i + 1);
+  if (n < 0) {
+    wordFrom s (i + 1) start acc
+  } else if (n == 10) {
+    wordFrom s (i + 2) (i + 2) (addLit s start i False acc)
+  } else {
+    let e = i + 1 + charLen n;
+    wordFrom s e e (Lit (sub s (i + 1) e) True :: addLit s start i False acc)
+  }
+}
+
+-- Reads inside double quotes from `i`.
+fn doubleFrom(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+  let c = byteAt s i;
+  if (c < 0) {
+    Err (Incomplete "unterminated double quote")
+  } else if (c == 34) {
+    wordFrom s (i + 1) (i + 1) (addLit s start i True acc)
+  } else if (c == 92) {
+    doubleBackslash s i start acc
+  } else if (c == 36) {
+    match paramAt s i {
+      Err e => Err e;
+      Ok Nothing => doubleFrom s (i + 1) start acc;
+      Ok (Just (name, j)) => doubleFrom s j j (Param name True :: addLit s start i True acc);
+    }
+  } else if (c == 96) {
+    Err (Bad "command substitution is not supported")
+  } else {
+    doubleFrom s (i + 1) start acc
+  }
+}
+
+-- A backslash in double quotes quotes only `$`, `"`, `\` and the backtick;
+-- before a line break it is removed; else it stays.
+fn doubleBackslash(s : String, i : Int, start : Int, acc : List Part) -> Result ParseError (Int, List Part) {
+  let n = byteAt s (i + 1);
+  if (n == 36 || n == 34 || n == 92 || n == 96) {
+    doubleFrom s (i + 2) (i + 2) (Lit (sub s (i + 1) (i + 2)) True :: addLit s start i True acc)
+  } else if (n == 10) {
+    doubleFrom s (i + 2) (i + 2) (addLit s start i True acc)
+  } else {
+    doubleFrom s (i + 1) start acc
+  }
+}
+
+-- The parameter that starts with the `$` at `i` and the index after it, or
+-- `Nothing` if the `$` is an ordinary character.
+fn paramAt(s : String, i : Int) -> Result ParseError (Maybe (String, Int)) {
+  let n = byteAt s (i + 1);
+  if (n == 123) {
+    bracedParam s i
+  } else if (n == 40) {
+    Err (Bad "command substitution is not supported")
+  } else if (n == 63 || n == 35 || isDigit n) {
+    Ok (Just (sub s (i + 1) (i + 2), i + 2))
+  } else if (isNameStart n) {
+    let j = nameEnd s (i + 1);
+    Ok (Just (sub s (i + 1) j, j))
+  } else {
+    Ok Nothing
+  }
+}
+
+-- `${NAME}`.
+fn bracedParam(s : String, i : Int) -> Result ParseError (Maybe (String, Int)) {
+  let j = findByte s 125 (i + 2);
+  if (j < 0) {
+    Err (Bad "bad substitution: `}' is missing")
+  } else {
+    let name = sub s (i + 2) j;
+    if (validParam name) {
+      Ok (Just (name, j + 1))
+    } else {
+      Err (Bad ("bad substitution: ${" ++ name ++ "}"))
+    }
+  }
+}
+
+fn validParam(name : String) -> Bool {
+  validName name
+    || name == "?"
+    || name == "#"
+    || (strLength name == 1 && isDigit (primStrIndex name 0))
+}
+
+-- ---- the parser ----
+
+fn parseItems(ts : List Token, acc : List AndOr) -> Result ParseError (List AndOr) {
+  match ts {
+    [] => Ok (reverse acc);
+    TSemi :: rest => parseItems rest acc;
+    _ => match parseAndOr ts {
+      Err e => Err e;
+      Ok (item, rest) => parseItems rest (item :: acc);
+    };
+  }
+}
+
+fn parseAndOr(ts : List Token) -> Result ParseError (AndOr, List Token) {
+  match parsePipeline ts {
+    Err e => Err e;
+    Ok (first, rest) => match parseLinks rest [] {
+      Err e => Err e;
+      Ok (links, more) => Ok (MkAndOr first links, more);
+    };
+  }
+}
+
+fn parseLinks(ts : List Token, acc : List Link) -> Result ParseError (List Link, List Token) {
+  match ts {
+    TAnd :: rest => parseLink True rest acc;
+    TOr :: rest => parseLink False rest acc;
+    _ => Ok (reverse acc, ts);
+  }
+}
+
+fn parseLink(isAnd : Bool, ts : List Token, acc : List Link) -> Result ParseError (List Link, List Token) {
+  match ts {
+    [] => Err (Incomplete "a command is expected after `&&` or `||`");
+    _ => match parsePipeline ts {
+      Err e => Err e;
+      Ok (cmds, rest) => parseLinks rest (MkLink isAnd cmds :: acc);
+    };
+  }
+}
+
+fn parsePipeline(ts : List Token) -> Result ParseError (List Command, List Token) {
+  match parseCommand ts [] [] {
+    Err e => Err e;
+    Ok (cmd, rest) => match rest {
+      TPipe :: more => match more {
+        [] => Err (Incomplete "a command is expected after `|`");
+        _ => match parsePipeline more {
+          Err e => Err e;
+          Ok (cmds, last) => Ok (cmd :: cmds, last);
+        };
+      };
+      _ => Ok ([cmd], rest);
+    };
+  }
+}
+
+fn parseCommand(
+  ts : List Token,
+  ws : List (List Part),
+  rs : List Redir
+) -> Result ParseError (Command, List Token) {
+  match ts {
+    TWord p :: rest => parseCommand rest (p :: ws) rs;
+    TRead fd :: rest => parseRedirect fd Read rest ws rs;
+    TWrite fd :: rest => parseRedirect fd Write rest ws rs;
+    TAppend fd :: rest => parseRedirect fd Append rest ws rs;
+    TDup a b :: rest => parseCommand rest ws (Dup a b :: rs);
+    _ => finishCommand ts ws rs;
+  }
+}
+
+fn parseRedirect(
+  fd : Int,
+  kind : RedirKind,
+  ts : List Token,
+  ws : List (List Part),
+  rs : List Redir
+) -> Result ParseError (Command, List Token) {
+  match ts {
+    TWord p :: rest => parseCommand rest ws (ToFile fd kind p :: rs);
+    _ => Err (Bad "syntax error: a file name is expected after a redirection");
+  }
+}
+
+fn finishCommand(
+  ts : List Token,
+  ws : List (List Part),
+  rs : List Redir
+) -> Result ParseError (Command, List Token) {
+  if (length ws == 0 && length rs == 0) {
+    Err (Bad ("syntax error near unexpected token " ++ tokenName ts))
+  } else {
+    match splitAssigns (reverse ws) {
+      (assigns, words) => Ok (MkCommand assigns words (reverse rs), ts);
+    }
+  }
+}
+
+fn tokenName(ts : List Token) -> String {
+  match ts {
+    [] => "`newline'";
+    TPipe :: _ => "`|'";
+    TAnd :: _ => "`&&'";
+    TOr :: _ => "`||'";
+    TSemi :: _ => "`;'";
+    _ => "`redirection'";
+  }
+}
+
+-- The `NAME=value` words at the start, and the rest of the words.
+fn splitAssigns(ws : List (List Part)) -> (List Assign, List (List Part)) {
+  match ws {
+    [] => ([], []);
+    w :: rest => match asAssign w {
+      Nothing => ([], ws);
+      Just a => match splitAssigns rest {
+        (more, others) => (a :: more, others);
+      };
+    };
+  }
+}
+
+-- The word as an assignment, if it starts with an unquoted `NAME=`.
+fn asAssign(w : List Part) -> Maybe Assign {
+  match w {
+    Lit t False :: rest => {
+      let eq = findByte t 61 0;
+      if (eq > 0 && validName (sub t 0 eq)) {
+        Just (MkAssign (sub t 0 eq) (valueParts (sub t (eq + 1) (strLength t)) rest))
+      } else {
+        Nothing
+      }
+    };
+    _ => Nothing;
+  }
+}
+
+fn valueParts(v : String, rest : List Part) -> List Part {
+  if (strLength v > 0) { Lit v False :: rest } else { rest }
+}
+
+fn pieceCount(r : Result ParseError (List Token)) -> Int {
+  match r {
+    Ok ts => length ts;
+    Err _ => 0 - 1;
+  }
+}
+
+fn itemCount(r : Result ParseError (List AndOr)) -> Int {
+  match r {
+    Ok items => length items;
+    Err _ => 0 - 1;
+  }
+}
+
+fn isIncomplete(r : Result ParseError (List AndOr)) -> Bool {
+  match r {
+    Err (Incomplete _) => True;
+    _ => False;
+  }
+}
+
+test "the lexer splits words and operators" {
+  assert (pieceCount (lex "a b | c && d; e > f 2>&1") == 11) "tokens"
+}
+
+test "the parser reads lists" {
+  assert (itemCount (parseText "a | b && c; d\n\n e") == 3) "items"
+}
+
+test "an unterminated quote can be completed" {
+  assert (isIncomplete (parseText "echo 'a")) "incomplete"
+}

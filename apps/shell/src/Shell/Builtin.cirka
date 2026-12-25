@@ -1,0 +1,172 @@
+-- The builtin commands: `cd`, `pwd`, `exit`, `echo`, `env`, `export`,
+-- `unset`, `true`, `false` and `:`.
+--
+-- A builtin does not write: it returns the text for standard output and
+-- standard error, so that the caller sends it where the redirections and
+-- the pipeline say.
+module Shell.Builtin;
+
+import Shell.State;
+import Shell.Text;
+import Std.Env (currentDirectory, setCurrentDirectory);
+import Std.IO (IOError, message);
+import Data.String as S;
+
+-- What a builtin did: its status, what it wrote to standard output and
+-- what it wrote to standard error.
+data Out deriving (Eq, Show) { MkOut Int String String; }
+
+-- Whether the command is run by the shell itself. `env` with arguments
+-- runs a program (`env NAME=value command`), so it is not a builtin then.
+fn isBuiltin(name : String, args : List String) -> Bool {
+  name == "echo"
+    || name == "pwd"
+    || name == "cd"
+    || name == "exit"
+    || name == "export"
+    || name == "unset"
+    || name == "true"
+    || name == "false"
+    || name == ":"
+    || (name == "env" && length args == 0)
+}
+
+-- An error of a builtin: status 1 and a message on standard error.
+fn failed(msg : String) -> Out { MkOut 1 "" ("cirka-sh: " ++ msg ++ "\n") }
+
+fn runBuiltin(
+  erased fs : Cap FileSystem,
+  sh : Sh,
+  name : String,
+  args : List String
+) -> IO (Sh, Out) {
+  if (name == "echo") {
+    pure (sh, echoOut args)
+  } else if (name == "pwd") {
+    pwdBuiltin fs sh
+  } else if (name == "cd") {
+    cdBuiltin fs sh args
+  } else if (name == "exit") {
+    pure (exitBuiltin sh args)
+  } else if (name == "export") {
+    pure (exportBuiltin sh args)
+  } else if (name == "unset") {
+    pure (unsetBuiltin sh args)
+  } else if (name == "env") {
+    pure (sh, MkOut 0 (envText sh) "")
+  } else if (name == "false") {
+    pure (sh, MkOut 1 "" "")
+  } else {
+    pure (sh, MkOut 0 "" "")
+  }
+}
+
+-- `NAME=value` lines of the exported variables.
+fn envText(sh : Sh) -> String { S.unlines (envStrings (varsOf sh)) }
+
+fn echoOut(args : List String) -> Out {
+  match args {
+    "-n" :: rest => MkOut 0 (S.unwords rest) "";
+    _ => MkOut 0 (S.unwords args ++ "\n") "";
+  }
+}
+
+fn pwdBuiltin(erased fs : Cap FileSystem, sh : Sh) -> IO (Sh, Out) do {
+  r <- currentDirectory fs;
+  match r {
+    Ok dir => pure (sh, MkOut 0 (dir ++ "\n") "");
+    Err e => pure (sh, failed ("pwd: " ++ message e));
+  }
+}
+
+fn cdBuiltin(erased fs : Cap FileSystem, sh : Sh, args : List String) -> IO (Sh, Out) {
+  match args {
+    [] => match lookupVar (varsOf sh) "HOME" {
+      Nothing => pure (sh, failed "cd: HOME is not set");
+      Just home => changeDir fs sh home;
+    };
+    dir :: more => match more {
+      [] => changeDir fs sh dir;
+      _ => pure (sh, failed "cd: too many arguments");
+    };
+  }
+}
+
+fn changeDir(erased fs : Cap FileSystem, sh : Sh, dir : String) -> IO (Sh, Out) do {
+  r <- setCurrentDirectory fs dir;
+  match r {
+    Err e => pure (sh, failed ("cd: " ++ dir ++ ": " ++ message e));
+    Ok _ => do {
+      cwd <- currentDirectory fs;
+      pure (withPwd sh cwd, MkOut 0 "" "")
+    };
+  }
+}
+
+-- Records the new working directory in `PWD`.
+fn withPwd(sh : Sh, cwd : Result IOError String) -> Sh {
+  match cwd {
+    Ok dir => withVars sh (assignVar (varsOf sh) "PWD" dir);
+    Err _ => sh;
+  }
+}
+
+-- A status as the shell passes it on: 0..255.
+fn wrap256(n : Int) -> Int { ((n % 256) + 256) % 256 }
+
+fn exitBuiltin(sh : Sh, args : List String) -> (Sh, Out) {
+  match args {
+    [] => (withQuit sh (statusOf sh), MkOut (statusOf sh) "" "");
+    a :: _ => match parseNumber a {
+      Just n => (withQuit sh (wrap256 n), MkOut (wrap256 n) "" "");
+      Nothing => (withQuit sh 2, MkOut 2 "" ("cirka-sh: exit: " ++ a ++ ": a number is expected\n"));
+    };
+  }
+}
+
+fn exportBuiltin(sh : Sh, args : List String) -> (Sh, Out) {
+  match args {
+    [] => (sh, MkOut 0 (exportList (varsOf sh)) "");
+    _ => exportEach sh args "";
+  }
+}
+
+-- The exported variables as the commands that export them.
+fn exportList(vars : List Var) -> String {
+  match vars {
+    [] => "";
+    MkVar n v e :: rest => if (e) {
+      "export " ++ n ++ "=\"" ++ v ++ "\"\n" ++ exportList rest
+    } else {
+      exportList rest
+    };
+  }
+}
+
+-- Exports each argument (`NAME` or `NAME=value`); `errs` are the messages so far.
+fn exportEach(sh : Sh, args : List String, errs : String) -> (Sh, Out) {
+  match args {
+    [] => (sh, MkOut (if (strLength errs == 0) { 0 } else { 1 }) "" errs);
+    a :: rest => {
+      let eq = findByte a 61 0;
+      let name = if (eq < 0) { a } else { sub a 0 eq };
+      let value = if (eq < 0) { Nothing } else { Just (sub a (eq + 1) (strLength a)) };
+      if (validName name) {
+        exportEach (withVars sh (exportVar (varsOf sh) name value)) rest errs
+      } else {
+        exportEach sh rest (errs ++ "cirka-sh: export: `" ++ a ++ "': not a valid name\n")
+      }
+    };
+  }
+}
+
+fn unsetBuiltin(sh : Sh, args : List String) -> (Sh, Out) {
+  match args {
+    [] => (sh, MkOut 0 "" "");
+    a :: rest => unsetBuiltin (withVars sh (unsetVar (varsOf sh) a)) rest;
+  }
+}
+
+test "echo joins its arguments" {
+  assert (echoOut ["a", "b"] == MkOut 0 "a b\n" "") "echo"
+}
