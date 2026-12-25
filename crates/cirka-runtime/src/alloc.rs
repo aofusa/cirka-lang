@@ -153,6 +153,27 @@ pub fn total_stats() -> Stats {
     }
 }
 
+/// The statistics since the previous call, which then start again from
+/// zero: a library's report of each init and shutdown cycle
+/// (05-runtime.md §7.1). They are those of the threads that exited (or
+/// flushed, the pool's workers) since then and the calling thread's, whose
+/// own counts restart too; a thread still running is counted at its end,
+/// in a later report. Counters are thus the totals minus those reported
+/// last time, and the highest number of live objects restarts at the
+/// report. An executable reports once, with [`total_stats`].
+#[cfg(any(cirka_lib, test))]
+pub fn take_stats() -> Stats {
+    let _g = HEAP_LOCK.lock();
+    // SAFETY: TOTALS under HEAP_LOCK; the current thread's own block.
+    unsafe {
+        let t = TOTALS.get();
+        let s = stats();
+        add_stats(t, s);
+        *s = Stats::ZERO;
+        core::mem::replace(t, Stats::ZERO)
+    }
+}
+
 fn add_stats(t: &mut Stats, s: &Stats) {
     t.allocs += s.allocs;
     t.frees += s.frees;
@@ -765,6 +786,41 @@ mod tests {
         let off = std::env::var("CIRKA_THP").as_deref() == Ok("0");
         assert_eq!(thp_enabled(), !off);
         assert_eq!(large_object_is_advised(), !off);
+    }
+
+    /// Each library report counts the cycle since the previous one
+    /// (05-runtime.md §7.1): the calling thread's counts and those of the
+    /// threads that ended meanwhile, and not those reported before.
+    #[test]
+    fn take_stats_counts_since_the_last_take() {
+        let _g = crate::test_lock();
+        let alloc_free = |n: u64| {
+            // SAFETY: test of allocator internals; each object is freed on
+            // the thread that allocated it, counted as `release` counts it.
+            unsafe {
+                for _ in 0..n {
+                    let p = cirka_alloc(24);
+                    stat_free();
+                    dealloc(p as Obj);
+                }
+            }
+        };
+        alloc_free(1000);
+        let first = take_stats();
+        assert!(first.allocs >= 1000 && first.frees >= 1000);
+        // SAFETY: this thread's statistics.
+        assert_eq!(unsafe { stats().allocs }, 0, "the caller restarts");
+        alloc_free(10);
+        std::thread::spawn(move || {
+            alloc_free(20);
+            thread_exit();
+        })
+        .join()
+        .unwrap();
+        let second = take_stats();
+        assert!(second.allocs >= 30, "{}", second.allocs);
+        assert!(second.allocs < 1000, "not the first cycle's");
+        assert!(second.max_live < 1000, "the peak restarts");
     }
 
     #[test]

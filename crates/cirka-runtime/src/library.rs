@@ -31,6 +31,8 @@
 //!   ends, [`host_thread_end`] gives its free lists to the pool and its
 //!   statistics to the totals, as a thread the runtime started does
 //!   (`alloc::thread_exit`).
+//! - Each report of a tear-down (`CIRKA_STATS=1`) counts the cycle since
+//!   the previous report (`alloc::take_stats`), not the whole process.
 //! - No signal handler is installed and no thread with a big stack is
 //!   started: Cirka code runs on the caller's stack. The fatal paths
 //!   (`io::fatal`, a panic of the runtime, an uncaught Cirka exception)
@@ -255,11 +257,14 @@ fn teardown() -> c_int {
 /// The statistics (`CIRKA_STATS=1`) and, when no thread of the runtime
 /// runs (`leak_check`), the leak report (debug flavour,
 /// `CIRKA_LEAK_CHECK=1`) of a tear-down, as `start::finish` prints them.
+/// The statistics are those of the cycle since the previous report
+/// (`alloc::take_stats`): the threads that ended since then, this one, and
+/// not the host threads still running, which reach a later report.
 #[cfg(cirka_lib)]
 fn report(leak_check: bool) {
     use crate::{alloc, io, sys};
     if matches!(sys::env(c"CIRKA_STATS"), Some(b"1")) {
-        let s = alloc::total_stats();
+        let s = alloc::take_stats();
         io::ewrite(b"cirka-stats: allocs=");
         io::ewrite_u64(s.allocs);
         io::ewrite(b" frees=");
