@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The public names a module defines: functions, primitives, types,
 /// constructors, traits and their methods.
@@ -617,3 +617,196 @@ fn selfhost_mir_runs_the_common_tests_as_stage0() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+// ---------------------------------------------------------------------
+// Stage 1 and Stage 2 (FEAT-0317, 17-selfhost.md §10)
+// ---------------------------------------------------------------------
+
+/// The runtime libraries in the layout of `cirkas --runtime-dir` (ADR-332):
+/// `CIRKA_RUNTIME_DIR`, else a directory of copies of the libraries that
+/// Stage 0 finds (the release one at the top, the debug one in `debug/`).
+fn runtime_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        cirka_driver::native::ensure_runtime_built().unwrap();
+        let cfg = cirka_driver::Config::from_env();
+        if let Some(d) = &cfg.runtime_dir {
+            return std::fs::canonicalize(d).unwrap();
+        }
+        use cirka_driver::native::{RuntimeKind, find_runtime};
+        let dir = cirka_testkit::work_dir("selfhost", "runtime");
+        std::fs::create_dir_all(dir.join("debug")).unwrap();
+        for (kind, to) in [
+            (RuntimeKind::Release, dir.join("libcirka_rt.a")),
+            (RuntimeKind::Debug, dir.join("debug/libcirka_rt.a")),
+        ] {
+            let from = find_runtime(&cfg, kind).unwrap();
+            std::fs::copy(&from, &to).unwrap_or_else(|e| {
+                panic!("cannot copy {} to {}: {e}", from.display(), to.display())
+            });
+        }
+        dir
+    })
+    .clone()
+}
+
+/// The clang that `cirkas` links with: Stage 0's (`CIRKA_CLANG`, else its
+/// default), as a path found through `PATH` (as the cases' `${CLANG}`).
+fn clang() -> String {
+    let name = cirka_driver::Config::from_env().clang;
+    if name.contains('/') {
+        return name;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(name)
+}
+
+/// The programs of the common tests, `selfhost/tests/run/*.cirka`.
+fn common_programs() -> Vec<PathBuf> {
+    let dir = repo_root().join("selfhost/tests/run");
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "cirka"))
+        .collect();
+    programs.sort();
+    assert!(
+        programs.len() >= 15,
+        "the common tests are missing: {programs:?}"
+    );
+    programs
+}
+
+/// `cirkas run --runtime=debug` of the program `src` with the leak check:
+/// the standard output and the exit code that `exp` says, and no leak.
+/// The executable goes to `build_dir`.
+fn run_native(
+    cirkas: &Path,
+    src: &Path,
+    exp: &Expected,
+    build_dir: &Path,
+    limit: Duration,
+) -> Result<(), String> {
+    std::fs::create_dir_all(build_dir)
+        .map_err(|e| format!("cannot create {}: {e}", build_dir.display()))?;
+    let mut cmd = Command::new(cirkas);
+    cmd.current_dir(repo_root())
+        .env("CIRKA_LEAK_CHECK", "1")
+        .arg("run")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg("--runtime-dir")
+        .arg(runtime_dir())
+        .arg("--runtime=debug")
+        .arg("--clang")
+        .arg(clang())
+        .arg("--build-dir")
+        .arg(build_dir)
+        .arg(src)
+        .arg("--")
+        .args(&exp.args);
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, Some(&exp.stdin), limit)
+        .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
+    if r.stderr.contains("objects leaked") {
+        return Err(format!("the program leaks:\n{}", r.stderr));
+    }
+    if r.stdout != exp.stdout || r.code != exp.code {
+        return Err(format!(
+            "exited with {} (expected {}):\n{}\nstderr:\n{}",
+            r.code,
+            exp.code,
+            cirka_testkit::line_diff(&exp.stdout, &r.stdout),
+            r.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Runs every program of the common tests with `cirkas` (`stage` names it
+/// in the work directory); the result is the failures.
+fn run_common_tests(cirkas: &Path, stage: &str, deadline: Instant) -> Vec<String> {
+    let mut failures = Vec::new();
+    for src in common_programs() {
+        let name = src.file_stem().unwrap().to_string_lossy().into_owned();
+        let Some(limit) = remaining(deadline) else {
+            failures.push(format!("{name}: no time left"));
+            continue;
+        };
+        let build_dir = cirka_testkit::work_dir(&format!("selfhost-{stage}"), &name);
+        let r = expected_of(&src).and_then(|exp| run_native(cirkas, &src, &exp, &build_dir, limit));
+        if let Err(e) = r {
+            failures.push(format!("{stage} {name}: {e}"));
+        }
+    }
+    failures
+}
+
+/// The time left until `deadline`, bounded by [`COMMAND_LIMIT`], or `None`
+/// when it has passed.
+fn remaining(deadline: Instant) -> Option<Duration> {
+    let left = deadline.checked_duration_since(Instant::now())?;
+    Some(left.min(COMMAND_LIMIT))
+}
+
+/// Stage 1 (the selfhost built by Stage 0) runs the common tests natively
+/// (17-selfhost.md §10.1): `cirkas run` with the debug runtime and the leak
+/// check gives each program's expected output and exit code, without
+/// leaks. Stage 0's side is checked by
+/// `selfhost_mir_runs_the_common_tests_as_stage0`.
+#[test]
+fn stage1_runs_the_common_tests() {
+    cirka_testkit::init();
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: the selfhost compiler is built and run on Linux only");
+        return;
+    }
+    let cirkas = build_selfhost();
+    let failures = run_common_tests(&cirkas, "stage1", Instant::now() + STAGE_LIMIT);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// `cirkas build` of a program with a type error reports it (exit code 1)
+/// and writes neither the executable nor its LLVM IR.
+#[test]
+fn stage1_build_of_a_type_error_writes_nothing() {
+    cirka_testkit::init();
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: the selfhost compiler is built and run on Linux only");
+        return;
+    }
+    let cirkas = build_selfhost();
+    let work = cirka_testkit::work_dir("selfhost", "type-error");
+    let exe = work.join("prog");
+    let ll = work.join("prog.ll");
+    let _ = std::fs::remove_file(&exe);
+    let _ = std::fs::remove_file(&ll);
+    let mut cmd = Command::new(&cirkas);
+    cmd.current_dir(&work)
+        .arg("build")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg("--runtime-dir")
+        .arg(runtime_dir())
+        .arg("--clang")
+        .arg(clang())
+        .arg("-o")
+        .arg(&exe)
+        .arg(repo_root().join("selfhost/tests/inputs/check/err_compare.cirka"));
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT).unwrap();
+    assert_eq!(r.code, 1, "cirkas build of a type error:\n{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("cannot compare values of type `List Int`"),
+        "{}",
+        r.stderr
+    );
+    assert!(!exe.exists() && !ll.exists(), "cirkas build wrote output");
+}
+
+/// The bound of each stage's run of the common tests, well under the CI job's timeout. If it is reached,
+/// look for the slow (quadratic) step instead of raising it.
+const STAGE_LIMIT: Duration = Duration::from_secs(1800);
