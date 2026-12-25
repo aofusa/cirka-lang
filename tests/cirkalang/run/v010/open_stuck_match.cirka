@@ -1,0 +1,70 @@
+-- syntax: v2
+-- A type argument that is a match stuck on a run-time variable
+-- (`if (k < 5) { 1 } else { 2 }`) goes to the variable of an instance
+-- (`many n : Int`) as it is, and the match is read back into the program
+-- on an expression (`k < 5`), not on a variable. Lowering binds such a
+-- scrutinee before matching on it (BUG-0253): directly, through a `let`,
+-- nested in an alternative and in the scrutinee, and on the constructor
+-- of a run-time value.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+data Mark { Plain; Sized Int }
+
+fn mark(k : Int) -> Mark {
+  if (k < 5) { Plain } else { Sized k }
+}
+
+fn viaIf(k : Int) -> Int {
+  width (MkTagged True : Tagged (if (k < 5) { 1 } else { 2 }) Bool)
+}
+
+fn viaLetIndex(k : Int) -> Int {
+  let m = if (k < 5) { 10 } else { 20 };
+  width (MkTagged True : Tagged m Bool)
+}
+
+fn viaLetValue(k : Int) -> Int {
+  let t : Tagged (if (k < 5) { 30 } else { 40 }) Char = MkTagged 'c';
+  width t
+}
+
+fn nestedAlt(k : Int) -> Int {
+  width (MkTagged True : Tagged (if (k < 5) { if (k < 2) { 1 } else { 2 } } else { 3 }) Bool)
+}
+
+fn nestedScrut(k : Int) -> Int {
+  width (MkTagged True : Tagged (if (k < 5 && k > 1) { 100 } else { 200 }) Bool)
+}
+
+fn viaCon(k : Int) -> Int {
+  width (MkTagged True : Tagged (match mark k { Plain => 1; Sized w => w; }) Bool)
+}
+
+fn main() -> IO () {
+  do {
+    print (viaIf 3);
+    print (viaIf 7);
+    print (viaLetIndex 3);
+    print (viaLetIndex 8);
+    print (viaLetValue 3);
+    print (viaLetValue 8);
+    print (nestedAlt 1);
+    print (nestedAlt 3);
+    print (nestedAlt 7);
+    print (nestedScrut 3);
+    print (nestedScrut 0);
+    print (nestedScrut 7);
+    print (viaCon 3);
+    print (viaCon 9)
+  }
+}
