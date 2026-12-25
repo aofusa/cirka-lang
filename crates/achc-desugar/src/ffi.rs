@@ -7,7 +7,7 @@ use achc_typeck::types::*;
 use cirka_core as c;
 use cirka_core::CTy;
 use cirka_diagnostics::Diagnostic;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The C type of a marshallable type of the base library (the first one
 /// found while unwrapping newtypes decides).
@@ -36,6 +36,65 @@ fn c_type_of(name: &str) -> Option<CTy> {
         "Ptr" | "FunPtr" => CTy::Ptr,
         _ => return None,
     })
+}
+
+/// The C integer type whose size the data model of the target decides
+/// (BUG-0200), of a type of the base library: `CLong` and `CULong` are
+/// `Int64` and `Word64` (C `long` on LP64; it has 32 bits on LLP64), and
+/// `CWchar` is `Int32` (Windows's `wchar_t` is 16 bits and unsigned).
+fn model_int(name: &str) -> Option<(&'static str, c::CModelInt)> {
+    Some(match name {
+        "Cirka.Foreign.Types.CLong" => ("CLong", c::CModelInt::Long),
+        "Cirka.Foreign.Types.CULong" => ("CULong", c::CModelInt::Long),
+        "Cirka.Foreign.Types.CWchar" => ("CWchar", c::CModelInt::WChar),
+        _ => return None,
+    })
+}
+
+/// The first type of [`model_int`] in `t`: in the arguments of type
+/// constructors (`Ptr CLong`, `IO CULong`, `Maybe`), in function types
+/// (`FunPtr (CLong -> IO ())`, the function of a `wrapper`) and in what a
+/// newtype of the program wraps (`newtype Fd = Fd CLong`). A type of the
+/// table of [`c_type_of`] decides its own C type and is not unwrapped.
+/// A newtype is unwrapped once (`seen`): its field without the arguments,
+/// which are walked where they are written.
+fn model_int_in(
+    t: &Ty,
+    datas: &HashMap<&str, &tast::DataDecl>,
+    seen: &mut HashSet<String>,
+    depth: u32,
+) -> Option<(&'static str, c::CModelInt)> {
+    if depth > 64 {
+        return None;
+    }
+    match t {
+        Ty::Var(_) | Ty::Meta(_) => None,
+        Ty::Fun(a, r) => model_int_in(a, datas, seen, depth + 1)
+            .or_else(|| model_int_in(r, datas, seen, depth + 1)),
+        Ty::Forall(_, b) => model_int_in(b, datas, seen, depth + 1),
+        Ty::Con(_) | Ty::App(..) => {
+            let (h, args) = t.spine();
+            if let Ty::Con(name) = h {
+                if let Some(m) = model_int(name) {
+                    return Some(m);
+                }
+                if c_type_of(name).is_none()
+                    && let Some(d) = datas.get(name.as_str())
+                    && d.newtype
+                    && let [con] = d.cons.as_slice()
+                    && let [field] = con.fields.as_slice()
+                    && seen.insert(name.clone())
+                    && let Some(m) = model_int_in(field, datas, seen, depth + 1)
+                {
+                    return Some(m);
+                }
+            } else if let Some(m) = model_int_in(h, datas, seen, depth + 1) {
+                return Some(m);
+            }
+            args.into_iter()
+                .find_map(|a| model_int_in(a, datas, seen, depth + 1))
+        }
+    }
 }
 
 /// The boxed primitive a marshallable type is represented by.
@@ -310,6 +369,16 @@ impl Ds {
         out: &mut c::Program,
     ) -> Result<(), Diagnostic> {
         let ent = entity(&f.entity, &f.name).map_err(|m| ffi_error(f, m))?;
+        // C `long` and `wchar_t`, refused where their sizes differ
+        // (BUG-0200). Every import is recorded, as every one is declared.
+        if let Some((ty, kind)) = model_int_in(&f.ty, datas, &mut HashSet::new(), 0) {
+            let name = f.name.rsplit('.').next().unwrap_or(&f.name);
+            out.c_long_uses.push(c::CLongUse {
+                what: format!("foreign import `{name}`"),
+                ty: ty.to_string(),
+                c: kind,
+            });
+        }
         let (args, action, res) = split_fun(&f.ty, f.ext);
         let io = action.is_some();
         match ent {

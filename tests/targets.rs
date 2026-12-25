@@ -375,8 +375,9 @@ fn run_cli(bin: &Path, args: &[&str], work: &Path) -> cirka_testkit::RunOutput {
 /// `build --emit=llvm` writes the IR of the target, which compiles to an
 /// object file of it, and `--emit=obj` writes that object. An executable
 /// stops at the link with an error that names the target, a library is
-/// refused for it, and a feature the target does not support yet is a
-/// diagnostic (exit 1), not a crash.
+/// refused for it, and a feature the target does not support yet (a C
+/// callback on AArch64, C `long` on Windows) is a diagnostic (exit 1),
+/// not a crash.
 #[test]
 fn clis_build_llvm_ir_for_each_target() {
     let cfg = config();
@@ -526,6 +527,52 @@ fn clis_build_llvm_ir_for_each_target() {
         out.stderr
     );
     assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+    // C `long` on Windows (LLP64, BUG-0200): 32 bits there, 64 in `CLong`.
+    // `--emit=obj` stops with a diagnostic naming the target and the
+    // extern, not an internal error.
+    let work = cli_work("windows-c-long");
+    let labs = work.join("labs.cirka");
+    std::fs::write(
+        &labs,
+        "module Main;\n\nimport Foreign;\n\nextern \"C\" {\n  fn labs(x : CLong) -> CLong;\n}\n\n\
+         fn main() -> IO () { printInt (fromCLong (labs (MkCLong 42))) }\n",
+    )
+    .unwrap();
+    let obj = work.join(find("x86_64-pc-windows-msvc").unwrap().obj_name("labs"));
+    let _ = std::fs::remove_file(&obj);
+    let bd = format!("--build-dir={}", work.display());
+    let out = run_cli(
+        cirka,
+        &[
+            "build",
+            "--emit=obj",
+            "--target=x86_64-pc-windows-msvc",
+            &bd,
+            labs.to_str().unwrap(),
+        ],
+        &work,
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(
+            "target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long`"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("(32 bits on this target) is not supported yet"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("internal compiler error"),
+        "{}",
+        out.stderr
+    );
+    assert!(!obj.exists(), "{}", obj.display());
     // An unknown triple lists the supported ones (usage error, exit 2).
     let out = run_cli(
         cirka,

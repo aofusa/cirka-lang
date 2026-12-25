@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod c_long;
 mod externs;
 mod header;
 #[cfg(test)]
@@ -2632,6 +2633,9 @@ impl<'a> Lower<'a> {
                     .push(format!("the export `{}` does not cross to C", x.symbol)),
             }
         }
+        // The declarations that use C `long`, refused where it is 32 bits
+        // (BUG-0200).
+        prog.c_long_uses = self.c_long_uses();
         if let (Some(m), Some(unit)) = (self.p.main, self.p.builtins.unit) {
             let r = self.id("r");
             // The capabilities that `main` receives (spec-v0.0.7.md §1.2).
