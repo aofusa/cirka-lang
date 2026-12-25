@@ -179,7 +179,13 @@ tests {
   fn balanced[implicit v : Type](m : Map v) -> Bool {
     match m {
       Leaf => True;
-      Node l _ _ r h => balanced l && balanced r && near (height l) (height r) && h == 1 + larger (height l) (height r);
+      Node l _ _ r h =>
+        balanced l
+          && balanced r
+          && near (height l) (height r)
+          && h
+          == 1
+          + larger (height l) (height r);
     }
   }
 

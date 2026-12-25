@@ -208,7 +208,11 @@ private fn complete(s : Source, st : Loading) -> Loading {
 }
 
 private fn wrongName(path : String, declared : String, expected : String) -> Problem {
-  MkProblem path [diagAt (MkLoc 1 1) ("module `" ++ declared ++ "` is declared in the file for `" ++ expected ++ "`")]
+  MkProblem path [
+    diagAt
+      (MkLoc 1 1)
+      ("module `" ++ declared ++ "` is declared in the file for `" ++ expected ++ "`")
+  ]
 }
 
 -- Every module imports the Prelude, unless it is the Prelude.
@@ -353,9 +357,10 @@ private fn declsOf(m : Module) -> List Decl {
 -- fixities, then each module.
 private fn resolveLoaded(prelude : Map Bool, st : Loading) -> Result Problem (List Resolved) {
   let ss = modulesOf st;
-  andThen (declareAll prelude ss Leaf) (\tables =>
-    andThen (collectFixities ss Leaf) (\fixities => resolveAll (MkWorld tables fixities) ss Nil)
-  )
+  andThen
+    (declareAll prelude ss Leaf)
+    (\tables =>
+      andThen (collectFixities ss Leaf) (\fixities => resolveAll (MkWorld tables fixities) ss Nil))
 }
 
 private fn declareAll(
@@ -365,9 +370,10 @@ private fn declareAll(
 ) -> Result Problem (Map (Map Entry)) {
   match ss {
     Nil => Ok tables;
-    MkSource name path isLib m :: rest => andThen (located path (declareDecls prelude isLib (declsOf m) Leaf)) (\t =>
-      declareAll prelude rest (M.insert name t tables)
-    );
+    MkSource name path isLib m :: rest =>
+      andThen
+        (located path (declareDecls prelude isLib (declsOf m) Leaf))
+        (\t => declareAll prelude rest (M.insert name t tables));
   }
 }
 
@@ -379,7 +385,8 @@ private fn declareDecls(
 ) -> Result Diag (Map Entry) {
   match ds {
     Nil => Ok t;
-    d :: rest => andThen (declareDecl prelude isLib d t) (\t1 => declareDecls prelude isLib rest t1);
+    d :: rest =>
+      andThen (declareDecl prelude isLib d t) (\t1 => declareDecls prelude isLib rest t1);
   }
 }
 
@@ -391,9 +398,8 @@ private fn declareDecl(
 ) -> Result Diag (Map Entry) {
   match d {
     DFn loc priv name _ _ _ _ => define prelude isLib loc priv name t;
-    DData loc priv name _ cons => andThen (define prelude isLib loc priv name t) (\t1 =>
-      defineCons prelude isLib priv cons t1
-    );
+    DData loc priv name _ cons =>
+      andThen (define prelude isLib loc priv name t) (\t1 => defineCons prelude isLib priv cons t1);
     DFixity _ _ _ _ => Ok t;
     DPrim loc priv name _ => if (isLib) {
       define prelude isLib loc priv name t
@@ -417,9 +423,8 @@ private fn defineCons(
 ) -> Result Diag (Map Entry) {
   match cons {
     Nil => Ok t;
-    MkCon loc name _ :: rest => andThen (define prelude isLib loc priv name t) (\t1 =>
-      defineCons prelude isLib priv rest t1
-    );
+    MkCon loc name _ :: rest =>
+      andThen (define prelude isLib loc priv name t) (\t1 => defineCons prelude isLib priv rest t1);
   }
 }
 
@@ -432,9 +437,10 @@ private fn defineExterns(
 ) -> Result Diag (Map Entry) {
   match fns {
     Nil => Ok t;
-    MkExternFn loc name _ _ :: rest => andThen (define prelude isLib loc priv name t) (\t1 =>
-      defineExterns prelude isLib priv rest t1
-    );
+    MkExternFn loc name _ _ :: rest =>
+      andThen
+        (define prelude isLib loc priv name t)
+        (\t1 => defineExterns prelude isLib priv rest t1);
   }
 }
 
@@ -449,9 +455,14 @@ private fn define(
   t : Map Entry
 ) -> Result Diag (Map Entry) {
   match M.lookup name t {
-    Just (MkEntry _ first) => errAt loc ("`" ++ name ++ "` is defined more than once (first at " ++ showLoc first ++ ")");
+    Just (MkEntry _ first) =>
+      errAt loc ("`" ++ name ++ "` is defined more than once (first at " ++ showLoc first ++ ")");
     Nothing => if (not isLib && M.member name prelude) {
-      errAt loc ("`" ++ name ++ "` is a name of the Prelude, which the selfhost compiler does not let a program define")
+      errAt
+        loc
+        ("`"
+          ++ name
+          ++ "` is a name of the Prelude, which the selfhost compiler does not let a program define")
     } else {
       Ok (M.insert name (MkEntry priv loc) t)
     };
@@ -463,18 +474,16 @@ private fn define(
 private fn collectFixities(ss : List Source, fx : Map Fixity) -> Result Problem (Map Fixity) {
   match ss {
     Nil => Ok fx;
-    MkSource _ path _ m :: rest => andThen (located path (fixityDecls (declsOf m) fx)) (\fx1 =>
-      collectFixities rest fx1
-    );
+    MkSource _ path _ m :: rest =>
+      andThen (located path (fixityDecls (declsOf m) fx)) (\fx1 => collectFixities rest fx1);
   }
 }
 
 private fn fixityDecls(ds : List Decl, fx : Map Fixity) -> Result Diag (Map Fixity) {
   match ds {
     Nil => Ok fx;
-    DFixity loc a p ops :: rest => andThen (addFixities loc (MkFixity (assocCode a) p) ops fx) (\fx1 =>
-      fixityDecls rest fx1
-    );
+    DFixity loc a p ops :: rest =>
+      andThen (addFixities loc (MkFixity (assocCode a) p) ops fx) (\fx1 => fixityDecls rest fx1);
     _ :: rest => fixityDecls rest fx;
   }
 }
@@ -555,11 +564,13 @@ private fn resolveAll(
 
 private fn resolveSource(world : World, s : Source) -> Result Problem Resolved {
   match s {
-    MkSource name path isLib m => located path (
-      andThen (scopeOf world name (importsOf m)) (\scope =>
-        andThen (rmodule (MkEnv scope world) m) (\m2 => Ok (MkResolved name path isLib m2))
-      )
-    );
+    MkSource name path isLib m =>
+      located
+        path
+        (andThen
+          (scopeOf world name (importsOf m))
+          (\scope =>
+            andThen (rmodule (MkEnv scope world) m) (\m2 => Ok (MkResolved name path isLib m2))));
   }
 }
 
@@ -592,11 +603,19 @@ private fn isPublic(tables : Map (Map Entry), m : String, x : String) -> Bool {
 }
 
 private fn scopeOf(world : World, name : String, imps : List Import) -> Result Diag Scope {
-  andThen (checkAliases name imps imps) (\_ =>
-    andThen (checkNames (tablesOf world) imps) (\_ =>
-      Ok (MkScope name (findOr (tablesOf world) name) (unqualified name imps) (namedImports imps) (qualifiers imps))
-    )
-  )
+  andThen
+    (checkAliases name imps imps)
+    (\_ =>
+      andThen
+        (checkNames (tablesOf world) imps)
+        (\_ =>
+          Ok
+            (MkScope
+              name
+              (findOr (tablesOf world) name)
+              (unqualified name imps)
+              (namedImports imps)
+              (qualifiers imps))))
 }
 
 private fn findOr(tables : Map (Map Entry), name : String) -> Map Entry {
@@ -633,7 +652,11 @@ private fn plainImport(m : String, imps : List Import) -> Bool {
 private fn aliasOfOther(a : String, m : String, imps : List Import) -> Bool {
   match imps {
     Nil => False;
-    MkImport _ n (Just b) _ :: rest => if (b == a && n /= m) { True } else { aliasOfOther a m rest };
+    MkImport _ n (Just b) _ :: rest => if (b == a && n /= m) {
+      True
+    } else {
+      aliasOfOther a m rest
+    };
     _ :: rest => aliasOfOther a m rest;
   }
 }
@@ -642,9 +665,8 @@ private fn aliasOfOther(a : String, m : String, imps : List Import) -> Bool {
 private fn checkNames(tables : Map (Map Entry), imps : List Import) -> Result Diag () {
   match imps {
     Nil => Ok ();
-    MkImport loc m _ (Just ns) :: rest => andThen (checkListed tables loc m ns) (\_ =>
-      checkNames tables rest
-    );
+    MkImport loc m _ (Just ns) :: rest =>
+      andThen (checkListed tables loc m ns) (\_ => checkNames tables rest);
     _ :: rest => checkNames tables rest;
   }
 }
@@ -774,7 +796,8 @@ private fn pick(loc : Loc, x : String, found : List String) -> Result Diag Strin
   match found {
     Nil => errAt loc ("`" ++ x ++ "` is not defined");
     [m] => Ok m;
-    m :: n :: _ => errAt loc ("`" ++ x ++ "` is ambiguous: it is defined in `" ++ m ++ "` and in `" ++ n ++ "`");
+    m :: n :: _ =>
+      errAt loc ("`" ++ x ++ "` is ambiguous: it is defined in `" ++ m ++ "` and in `" ++ n ++ "`");
   }
 }
 
@@ -831,7 +854,11 @@ private fn assocRest[implicit a : Type](
   match links {
     Nil => Ok (lhs, Nil);
     MkLink loc (MkFixity a2 p2) mk rhs :: more => if (p1 == p2 && (a1 /= a2 || a1 == 0)) {
-      errAt loc ("cannot mix operators with the same precedence " ++ showInt p2 ++ " but different associativity")
+      errAt
+        loc
+        ("cannot mix operators with the same precedence "
+          ++ showInt p2
+          ++ " but different associativity")
     } else if (p1 > p2 || p1 == p2 && a1 == 1) {
       Ok (lhs, links)
     } else {
@@ -858,9 +885,16 @@ private fn exprLinks(
     Nil => Ok (reverse acc);
     MkOpRef loc q x _ :: rest => match xs {
       Nil => Ok (reverse acc);
-      y :: more => andThen (rname env locals loc q x) (\head =>
-        exprLinks env locals rest more (MkLink loc (fixityOf env x) (\l, r => EApp (EApp head l) r) y :: acc)
-      );
+      y :: more =>
+        andThen
+          (rname env locals loc q x)
+          (\head =>
+            exprLinks
+              env
+              locals
+              rest
+              more
+              (MkLink loc (fixityOf env x) (\l, r => EApp (EApp head l) r) y :: acc));
     };
   }
 }
@@ -875,9 +909,15 @@ private fn patLinks(
     Nil => Ok (reverse acc);
     MkOpRef loc q x _ :: rest => match ps {
       Nil => Ok (reverse acc);
-      p :: more => andThen (globalOf env loc q x) (\m =>
-        patLinks env rest more (MkLink loc (fixityOf env x) (\l, r => PCon loc m x [l, r]) p :: acc)
-      );
+      p :: more =>
+        andThen
+          (globalOf env loc q x)
+          (\m =>
+            patLinks
+              env
+              rest
+              more
+              (MkLink loc (fixityOf env x) (\l, r => PCon loc m x [l, r]) p :: acc));
     };
   }
 }
@@ -936,12 +976,18 @@ private fn rexpr(env : Env, locals : List String, e : Expr) -> Result Diag Expr 
   match e {
     EName loc q x => rname env locals loc q x;
     EOpName loc q x => rname env locals loc q x;
-    EApp f a => andThen (rexpr env locals f) (\f2 => andThen (rexpr env locals a) (\a2 => Ok (EApp f2 a2)));
-    EArrow a b => andThen (rexpr env locals a) (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EArrow a2 b2)));
-    EAnn loc x t => andThen (rexpr env locals x) (\x2 => andThen (rexpr env locals t) (\t2 => Ok (EAnn loc x2 t2)));
+    EApp f a =>
+      andThen (rexpr env locals f) (\f2 => andThen (rexpr env locals a) (\a2 => Ok (EApp f2 a2)));
+    EArrow a b =>
+      andThen (rexpr env locals a) (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EArrow a2 b2)));
+    EAnn loc x t =>
+      andThen
+        (rexpr env locals x)
+        (\x2 => andThen (rexpr env locals t) (\t2 => Ok (EAnn loc x2 t2)));
     ETuple loc xs => andThen (mapR (rexpr env locals) xs) (\ys => Ok (ETuple loc ys));
     EList loc xs => andThen (mapR (rexpr env locals) xs) (\ys => Ok (EList loc ys));
-    EOpSeq loc neg xs ops => andThen (mapR (rexpr env locals) xs) (\ys => rseq env locals loc neg ys ops);
+    EOpSeq loc neg xs ops =>
+      andThen (mapR (rexpr env locals) xs) (\ys => rseq env locals loc neg ys ops);
     _ => rexprMore env locals e;
   }
 }
@@ -949,22 +995,28 @@ private fn rexpr(env : Env, locals : List String, e : Expr) -> Result Diag Expr 
 -- The expressions that bind names or have several parts.
 private fn rexprMore(env : Env, locals : List String, e : Expr) -> Result Diag Expr {
   match e {
-    ELam loc bs body => andThen2 (rbinders env locals bs Nil) (\bs2, locals2 =>
-      andThen (rexpr env locals2 body) (\b2 => Ok (ELam loc bs2 b2))
-    );
-    ESectionL _ x o => andThen (ropName env locals o) (\f =>
-      andThen (rexpr env locals x) (\x2 => Ok (EApp f x2))
-    );
+    ELam loc bs body =>
+      andThen2
+        (rbinders env locals bs Nil)
+        (\bs2, locals2 => andThen (rexpr env locals2 body) (\b2 => Ok (ELam loc bs2 b2)));
+    ESectionL _ x o =>
+      andThen (ropName env locals o) (\f => andThen (rexpr env locals x) (\x2 => Ok (EApp f x2)));
     ESectionR loc o x => rsectionR env locals loc o x;
-    EIf loc c a b => andThen (rexpr env locals c) (\c2 =>
-      andThen (rexpr env locals a) (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EIf loc c2 a2 b2)))
-    );
-    EMatch loc x alts => andThen (rexpr env locals x) (\x2 =>
-      andThen (mapR (ralt env locals) alts) (\alts2 => Ok (EMatch loc x2 alts2))
-    );
-    EBlock loc lets body => andThen2 (rlets env locals lets Nil) (\lets2, locals2 =>
-      andThen (rexpr env locals2 body) (\b2 => Ok (EBlock loc lets2 b2))
-    );
+    EIf loc c a b =>
+      andThen
+        (rexpr env locals c)
+        (\c2 =>
+          andThen
+            (rexpr env locals a)
+            (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EIf loc c2 a2 b2))));
+    EMatch loc x alts =>
+      andThen
+        (rexpr env locals x)
+        (\x2 => andThen (mapR (ralt env locals) alts) (\alts2 => Ok (EMatch loc x2 alts2)));
+    EBlock loc lets body =>
+      andThen2
+        (rlets env locals lets Nil)
+        (\lets2, locals2 => andThen (rexpr env locals2 body) (\b2 => Ok (EBlock loc lets2 b2)));
     EDo loc stmts => andThen (rstmts env locals stmts Nil) (\stmts2 => Ok (EDo loc stmts2));
     EForall loc vs t => andThen (rexpr env (append vs locals) t) (\t2 => Ok (EForall loc vs t2));
     _ => Ok e;
@@ -990,11 +1042,12 @@ private fn rsectionR(
   match o {
     MkOpRef oloc _ _ _ => {
       let v = secName oloc;
-      andThen (ropName env locals o) (\f =>
-        andThen (rexpr env locals x) (\x2 =>
-          Ok (ELam loc [MkBinder oloc v Nothing] (EApp (EApp f (EName oloc "" v)) x2))
-        )
-      )
+      andThen
+        (ropName env locals o)
+        (\f =>
+          andThen
+            (rexpr env locals x)
+            (\x2 => Ok (ELam loc [MkBinder oloc v Nothing] (EApp (EApp f (EName oloc "" v)) x2))))
     };
   }
 }
@@ -1016,9 +1069,12 @@ private fn rseq(
 ) -> Result Diag Expr {
   match ys {
     Nil => errAt loc "an operator sequence has no operand";
-    first :: rest => andThen (exprLinks env locals ops rest Nil) (\links =>
-      if (neg) { rnegated env locals loc first links } else { resolveSeq first links }
-    );
+    first :: rest =>
+      andThen (exprLinks env locals ops rest Nil) (\links => if (neg) {
+        rnegated env locals loc first links
+      } else {
+        resolveSeq first links
+      });
   }
 }
 
@@ -1031,9 +1087,10 @@ private fn rnegated(
   first : Expr,
   links : List (Link Expr)
 ) -> Result Diag Expr {
-  andThen2 (assocRest 6 1 first links) (\operand, rest =>
-    andThen (rname env locals loc "" "negate") (\f => resolveSeq (EApp f operand) rest)
-  )
+  andThen2
+    (assocRest 6 1 first links)
+    (\operand, rest =>
+      andThen (rname env locals loc "" "negate") (\f => resolveSeq (EApp f operand) rest))
 }
 
 -- The binders of a lambda, in turn: the type of one sees those before it.
@@ -1045,9 +1102,10 @@ private fn rbinders(
 ) -> Result Diag (List Binder, List String) {
   match bs {
     Nil => Ok (reverse acc, locals);
-    MkBinder loc x t :: rest => andThen (rmaybe env locals t) (\t2 =>
-      rbinders env (bindName x locals) rest (MkBinder loc x t2 :: acc)
-    );
+    MkBinder loc x t :: rest =>
+      andThen
+        (rmaybe env locals t)
+        (\t2 => rbinders env (bindName x locals) rest (MkBinder loc x t2 :: acc));
   }
 }
 
@@ -1064,11 +1122,16 @@ private fn rlets(
 }
 
 -- A `let`: its value does not see its own name.
-private fn rlet(env : Env, locals : List String, l : LetBind) -> Result Diag (LetBind, List String) {
+private fn rlet(
+  env : Env,
+  locals : List String,
+  l : LetBind
+) -> Result Diag (LetBind, List String) {
   match l {
-    MkLet loc x t v => andThen (rmaybe env locals t) (\t2 =>
-      andThen (rexpr env locals v) (\v2 => Ok (MkLet loc x t2 v2, x :: locals))
-    );
+    MkLet loc x t v =>
+      andThen
+        (rmaybe env locals t)
+        (\t2 => andThen (rexpr env locals v) (\v2 => Ok (MkLet loc x t2 v2, x :: locals)));
   }
 }
 
@@ -1080,7 +1143,8 @@ private fn rstmts(
 ) -> Result Diag (List Stmt) {
   match stmts {
     Nil => Ok (reverse acc);
-    s :: rest => andThen2 (rstmt env locals s) (\s2, locals2 => rstmts env locals2 rest (s2 :: acc));
+    s :: rest =>
+      andThen2 (rstmt env locals s) (\s2, locals2 => rstmts env locals2 rest (s2 :: acc));
   }
 }
 
@@ -1094,9 +1158,10 @@ private fn rstmt(env : Env, locals : List String, s : Stmt) -> Result Diag (Stmt
 
 private fn ralt(env : Env, locals : List String, a : Alt) -> Result Diag Alt {
   match a {
-    MkAlt p x => andThen2 (rpat env p Nil) (\p2, vars =>
-      andThen (rexpr env (append vars locals) x) (\x2 => Ok (MkAlt p2 x2))
-    );
+    MkAlt p x =>
+      andThen2
+        (rpat env p Nil)
+        (\p2, vars => andThen (rexpr env (append vars locals) x) (\x2 => Ok (MkAlt p2 x2)));
   }
 }
 
@@ -1107,9 +1172,10 @@ private fn ralt(env : Env, locals : List String, a : Alt) -> Result Diag Alt {
 private fn rpat(env : Env, p : Pat, vars : List String) -> Result Diag (Pat, List String) {
   match p {
     PVar _ x => Ok (p, x :: vars);
-    PCon loc q x ps => andThen (globalOf env loc q x) (\m =>
-      andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PCon loc m x ps2, vars2))
-    );
+    PCon loc q x ps =>
+      andThen
+        (globalOf env loc q x)
+        (\m => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PCon loc m x ps2, vars2)));
     PTuple loc ps => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PTuple loc ps2, vars2));
     PList loc ps => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PList loc ps2, vars2));
     POpSeq loc ps ops => rpatSeq env loc ps ops vars;
@@ -1136,14 +1202,13 @@ private fn rpatSeq(
   ops : List OpRef,
   vars : List String
 ) -> Result Diag (Pat, List String) {
-  andThen2 (rpats env ps vars Nil) (\ps2, vars2 =>
-    match ps2 {
-      Nil => errAt loc "a pattern sequence has no operand";
-      first :: rest => andThen (patLinks env ops rest Nil) (\links =>
-        andThen (resolveSeq first links) (\p => Ok (p, vars2))
-      );
-    }
-  )
+  andThen2 (rpats env ps vars Nil) (\ps2, vars2 => match ps2 {
+    Nil => errAt loc "a pattern sequence has no operand";
+    first :: rest =>
+      andThen
+        (patLinks env ops rest Nil)
+        (\links => andThen (resolveSeq first links) (\p => Ok (p, vars2)));
+  })
 }
 
 -- ---- declarations ----
@@ -1156,14 +1221,18 @@ private fn rmodule(env : Env, m : Module) -> Result Diag Module {
 
 private fn rdecl(env : Env, d : Decl) -> Result Diag Decl {
   match d {
-    DFn loc priv name tvs ps res body => andThen2 (rparams env tvs ps Nil) (\ps2, locals =>
-      andThen (rexpr env locals res) (\res2 =>
-        andThen (rexpr env locals body) (\body2 => Ok (DFn loc priv name tvs ps2 res2 body2))
-      )
-    );
-    DData loc priv name vs cons => andThen (mapR (rcon env vs) cons) (\cons2 =>
-      Ok (DData loc priv name vs cons2)
-    );
+    DFn loc priv name tvs ps res body =>
+      andThen2
+        (rparams env tvs ps Nil)
+        (\ps2, locals =>
+          andThen
+            (rexpr env locals res)
+            (\res2 =>
+              andThen
+                (rexpr env locals body)
+                (\body2 => Ok (DFn loc priv name tvs ps2 res2 body2))));
+    DData loc priv name vs cons =>
+      andThen (mapR (rcon env vs) cons) (\cons2 => Ok (DData loc priv name vs cons2));
     DFixity _ _ _ _ => Ok d;
     DPrim loc priv name t => andThen (rexpr env Nil t) (\t2 => Ok (DPrim loc priv name t2));
     DExtern loc priv fns => andThen (mapR (rextern env) fns) (\fns2 => Ok (DExtern loc priv fns2));
@@ -1180,26 +1249,27 @@ private fn rparams(
 ) -> Result Diag (List Param, List String) {
   match ps {
     Nil => Ok (reverse acc, locals);
-    MkParam loc er x t :: rest => andThen (rexpr env locals t) (\t2 =>
-      rparams env (bindName x locals) rest (MkParam loc er x t2 :: acc)
-    );
+    MkParam loc er x t :: rest =>
+      andThen
+        (rexpr env locals t)
+        (\t2 => rparams env (bindName x locals) rest (MkParam loc er x t2 :: acc));
   }
 }
 
 -- A constructor's field types see the parameters of the type.
 private fn rcon(env : Env, vs : List String, c : Con) -> Result Diag Con {
   match c {
-    MkCon loc name fields => andThen (mapR (rexpr env vs) fields) (\fields2 =>
-      Ok (MkCon loc name fields2)
-    );
+    MkCon loc name fields =>
+      andThen (mapR (rexpr env vs) fields) (\fields2 => Ok (MkCon loc name fields2));
   }
 }
 
 private fn rextern(env : Env, f : ExternFn) -> Result Diag ExternFn {
   match f {
-    MkExternFn loc name ps r => andThen (mapR (rexpr env Nil) ps) (\ps2 =>
-      andThen (rexpr env Nil r) (\r2 => Ok (MkExternFn loc name ps2 r2))
-    );
+    MkExternFn loc name ps r =>
+      andThen
+        (mapR (rexpr env Nil) ps)
+        (\ps2 => andThen (rexpr env Nil r) (\r2 => Ok (MkExternFn loc name ps2 r2)));
   }
 }
 
@@ -1231,7 +1301,9 @@ tests {
 
   -- `- first op ...` as `rnegated` reads it.
   fn negated(first : String, links : List (Link String)) -> Result Diag String {
-    andThen2 (assocRest 6 1 first links) (\operand, rest => resolveSeq ("(-" ++ operand ++ ")") rest)
+    andThen2
+      (assocRest 6 1 first links)
+      (\operand, rest => resolveSeq ("(-" ++ operand ++ ")") rest)
   }
 
   test "a higher precedence binds tighter" {
@@ -1239,7 +1311,10 @@ tests {
   }
 
   test "the same operator on the left" {
-    assert (shown (resolveSeq "a" [link 1 6 "+" "b", link 1 7 "*" "c", link 1 6 "-" "d"]) == "((a+(b*c))-d)") "mixed"
+    assert
+      (shown (resolveSeq "a" [link 1 6 "+" "b", link 1 7 "*" "c", link 1 6 "-" "d"])
+        == "((a+(b*c))-d)")
+      "mixed"
   }
 
   test "left associative operators group to the left" {
@@ -1251,7 +1326,10 @@ tests {
   }
 
   test "a comparison between sums" {
-    assert (shown (resolveSeq "a" [link 1 6 "+" "b", link 0 4 "==" "c", link 1 6 "+" "d"]) == "((a+b)==(c+d))") "compare"
+    assert
+      (shown (resolveSeq "a" [link 1 6 "+" "b", link 0 4 "==" "c", link 1 6 "+" "d"])
+        == "((a+b)==(c+d))")
+      "compare"
   }
 
   test "chained non-associative operators are an error" {
@@ -1263,7 +1341,9 @@ tests {
   }
 
   test "a prefix minus binds like a left operator of precedence 6" {
-    assert (shown (negated "a" [link 1 7 "*" "b", link 1 6 "+" "c"]) == "((-(a*b))+c)") "- a * b + c"
+    assert
+      (shown (negated "a" [link 1 7 "*" "b", link 1 6 "+" "c"]) == "((-(a*b))+c)")
+      "- a * b + c"
   }
 
   test "a prefix minus before a comparison" {

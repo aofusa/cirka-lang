@@ -285,7 +285,8 @@ private fn decls(ts : List Token, acc : List Decl) -> Res (List Decl) {
 -- it reads over them without looking at what is inside.
 private fn isTestDecl(ts : List Token) -> Bool {
   match tokOf ts {
-    TLower q w => q == "" && (w == "test" && isStrTok (next ts) || w == "tests" && isSym (next ts) "{");
+    TLower q w =>
+      q == "" && (w == "test" && isStrTok (next ts) || w == "tests" && isSym (next ts) "{");
     _ => False;
   }
 }
