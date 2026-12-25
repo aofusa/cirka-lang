@@ -69,10 +69,13 @@ pub(crate) const KIND_SOCKET: Kind = 1;
 /// terminal): `pipe_poll`'s events.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const KIND_PIPE: Kind = 2;
-/// A regular file or directory, which epoll refuses (`EPERM`).
+/// A regular file, a directory or a block device, which epoll refuses
+/// (`EPERM`: they have no `poll`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const KIND_FILE: Kind = 3;
-/// Anything else (a kqueue): read as a socket.
+/// Anything else: read as a socket. A kqueue is not one: XNU's `fstat`
+/// reports it as `S_IFIFO`, so it is read as a pipe, which is harmless
+/// (a kqueue only becomes readable).
 pub(crate) const KIND_OTHER: Kind = 0;
 /// A socket's end of the peer's stream was reported (`EV_EOF` on
 /// `EVFILT_READ`).
@@ -88,7 +91,7 @@ pub(crate) fn mode_kind(mode: u32) -> Kind {
     match mode & 0o170000 {
         0o140000 => KIND_SOCKET,
         0o010000 | 0o020000 => KIND_PIPE,
-        0o100000 | 0o040000 => KIND_FILE,
+        0o100000 | 0o040000 | 0o060000 => KIND_FILE,
         _ => KIND_OTHER,
     }
 }
@@ -340,7 +343,7 @@ mod linux {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{BATCH, KIND_FILE, Kind, kevent_bits, mode_kind};
+    use super::{BATCH, KIND_FILE, KIND_PIPE, Kind, kevent_bits, mode_kind};
     use crate::sys::kevent_t;
     use crate::{io, sys};
 
@@ -533,6 +536,12 @@ mod macos {
             }
         }
         if missing == 3 || missing & i32::from(want) != 0 {
+            // XNU's kqueue refuses a character device without a filter of
+            // its own (`/dev/null`, `/dev/zero`) with EINVAL, where epoll
+            // refuses a file without `poll` with EPERM.
+            if err == 22 && kind & 0x0f == KIND_PIPE {
+                err = 1;
+            }
             // SAFETY: this thread's errno.
             unsafe { *sys::errno_location() = err };
             return -1;
@@ -659,6 +668,7 @@ mod tests {
         assert_eq!(mode_kind(0o020620), KIND_PIPE);
         assert_eq!(mode_kind(0o100644), KIND_FILE);
         assert_eq!(mode_kind(0o040755), KIND_FILE);
+        assert_eq!(mode_kind(0o060660), KIND_FILE, "a block device");
         assert_eq!(mode_kind(0), KIND_OTHER);
     }
 

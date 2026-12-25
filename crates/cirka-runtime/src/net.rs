@@ -1500,6 +1500,23 @@ mod tests {
         }
     }
 
+    /// Waits at most a second for a datagram on the socket of `h`: XNU's
+    /// loopback hands a datagram to its input thread, so it may arrive
+    /// after `sendto` returned (the third Mac run read nothing), where
+    /// Linux's has it at once.
+    fn wait_for_datagram(h: Obj) {
+        // SAFETY: a live descriptor object; one valid entry.
+        let r = unsafe {
+            let mut p = sys::pollfd {
+                fd: cirka_handle_fd(h) as c_int,
+                events: sys::POLLIN,
+                revents: 0,
+            };
+            sys::poll(&mut p, 1, 1000)
+        };
+        assert_eq!(r, 1, "no datagram");
+    }
+
     #[test]
     fn datagrams_and_their_sender() {
         let _g = crate::test_lock();
@@ -1522,8 +1539,9 @@ mod tests {
             assert_eq!(cirka_sock_sendto(a, empty, lo, pb), 0);
             let bad = text("nowhere");
             assert_eq!(cirka_sock_sendto(a, m, bad, pb), -EINVAL);
-            // Blocking reads would wait: the datagrams are there already
-            // on the loopback interface.
+            // The reads do not wait: each one follows a wait for its
+            // datagram (`wait_for_datagram`).
+            wait_for_datagram(b);
             set_errno(9999);
             let d = cirka_sock_recvfrom(b, 100);
             assert_eq!(io::bytes_of(d), b"datagram");
@@ -1535,11 +1553,13 @@ mod tests {
             let host = cirka_net_peer_host();
             assert_eq!(io::bytes_of(host), b"127.0.0.1");
             assert_eq!(cirka_net_peer_port(), pa);
+            wait_for_datagram(b);
             let e = cirka_sock_recvfrom(b, 100);
             assert!(io::bytes_of(e).is_empty());
             assert_eq!(crate::stdio::cirka_errno(), 0, "an empty datagram");
             // Kept to `max` bytes.
             assert_eq!(cirka_sock_sendto(a, m, lo, pb), 8);
+            wait_for_datagram(b);
             let short = cirka_sock_recvfrom(b, 4);
             assert_eq!(io::bytes_of(short), b"data");
             for o in [d, host, e, short, m, empty, bad, a, b, lo] {

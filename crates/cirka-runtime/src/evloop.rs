@@ -2476,12 +2476,12 @@ mod tests {
         }
     }
 
-    /// `/dev/null`: epoll refuses it (EPERM). On macOS kqueue may watch a
-    /// character device: then it is readable at once (the end of the
-    /// input), and the loop does not wait for ever. The Mac run shows
-    /// which (FEAT-0053).
+    /// `/dev/null`: epoll refuses it (EPERM: it has no `poll`), and so does
+    /// macOS: XNU's kqueue refuses it with EINVAL (the third Mac run),
+    /// which the poller reads as epoll's EPERM. A block device is refused
+    /// the same way (`mode_kind`).
     #[test]
-    fn dev_null_is_refused_or_ready_at_once() {
+    fn dev_null_is_refused_as_by_epoll() {
         let _g = crate::test_lock();
         let file = std::fs::File::open("/dev/null").unwrap();
         let fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(&file));
@@ -2490,19 +2490,11 @@ mod tests {
         unsafe {
             let l = cirka_loop_new();
             let cb = closure(record_loop);
-            let r = cirka_loop_watch(l, fd, EV_READ, cb);
-            if cfg!(target_os = "linux") {
-                assert_eq!(r, -1, "EPERM");
-            }
-            assert!(r == 0 || r == -1, "{r}");
-            assert_eq!(cirka_loop_run(l), 0);
+            assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), -1, "EPERM");
+            assert_eq!(cirka_loop_run(l), 0, "nothing is watched");
             cirka_drop(cb);
             cirka_drop(l);
-            let seen = take_events();
-            if r == 0 {
-                assert_eq!(seen.len(), 1, "{seen:?}");
-                assert_ne!(seen[0] & EV_READ, 0, "{seen:?}");
-            }
+            assert_eq!(take_events(), Vec::<i64>::new());
         }
     }
 }
