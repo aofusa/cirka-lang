@@ -13,7 +13,9 @@
 //! - reuse tokens are used by at most one `alloc` of the same size,
 //! - a variable is used only where it is defined on every path from the
 //!   entry (BUG-0147): the entry state of a join is the intersection of
-//!   the defined sets of its incoming paths.
+//!   the defined sets of its incoming paths,
+//! - a `jump` does not redefine a block parameter that is still owned (a
+//!   loop that never consumes the old value; BUG-0271).
 //!
 //! Static objects ([`Function::static_vars`]: constructors without fields,
 //! string constants and block parameters that only receive them) are
@@ -1154,6 +1156,21 @@ impl<'a> FnVerifier<'a> {
                 let tys: Vec<Ty> = target.params.iter().map(|p| f.ty(*p)).collect();
                 let owns = vec![Own::Owned; args.len()];
                 self.args(st, args, &tys, &owns);
+                // The jump redefines the target's parameters. One still
+                // owned here holds a reference from an earlier pass through
+                // the target (a loop) that nothing can drop any more; the
+                // join below cannot see it, because the redefinition gives
+                // the parameter the same count on every edge (BUG-0271).
+                // Uncounted values (scalars, static objects) have count 0.
+                for p in &target.params {
+                    if st.vars.get(p).copied().unwrap_or(0) > 0 {
+                        self.error(format!(
+                            "`jump {}` redefines `{}` while it is still owned (it could never be dropped)",
+                            target.label,
+                            self.name(*p)
+                        ));
+                    }
+                }
                 let mut out = st.clone();
                 for p in &target.params {
                     self.define(&mut out, *p);
