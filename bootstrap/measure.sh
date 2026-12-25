@@ -38,7 +38,9 @@
 #   CIRKA_MEASURE_RUNS       hyperfine runs of the common tests' compile (5)
 #   CIRKA_MEASURE_WORK       executables and logs (_build/bootstrap-measure)
 #   CIRKA_MEASURE_OUT        the report (docs/artifacts/bootstrap-measure)
-set -euo pipefail
+set -Eeuo pipefail
+# An unexpected failure is an error (2), never a missing fixed point (1).
+trap 'exit 2' ERR
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -64,6 +66,19 @@ out=${CIRKA_MEASURE_OUT:-docs/artifacts/bootstrap-measure}
 mkdir -p "$work" "$out"
 work=$(cd "$work" && pwd)
 out=$(cd "$out" && pwd)
+# Only directories this script made are emptied: a mistaken
+# CIRKA_MEASURE_WORK or CIRKA_MEASURE_OUT (the repository, a source
+# directory) must never lose files.
+for d in "$work" "$out"; do
+    case "$d" in
+        / | "$root" | "$root/selfhost"* | "$root/bootstrap"* | "$root/tests"* | "$root/crates"* | "$root/lib"*)
+            die "$d would empty a source directory" ;;
+    esac
+    if [ -n "$(ls -A "$d")" ] && [ ! -e "$d/.bootstrap-measure" ]; then
+        die "$d is not empty and was not made by bootstrap/measure.sh"
+    fi
+    : >"$d/.bootstrap-measure"
+done
 rm -rf "${work:?}/bootstrap" "$work/self" "$work/tests" "$work/runs" "$work/runtime"
 rm -f "$out"/*.json "$out/report.md" "$out/summary.txt"
 mkdir -p "$work/self" "$work/tests/s0" "$work/tests/s1" "$work/runs"
@@ -164,9 +179,9 @@ chmod +x "$helper"
 
 say "the compile time of the selfhost ($self_runs runs each)"
 hyperfine --style basic --runs "$self_runs" --export-json "$out/self.json" \
-    -n stage0 "$helper stage0 self" \
-    -n stage1 "$helper stage1 self" \
-    -n stage2 "$helper stage2 self" \
+    -n stage0 "$(printf %q "$helper") stage0 self" \
+    -n stage1 "$(printf %q "$helper") stage1 self" \
+    -n stage2 "$(printf %q "$helper") stage2 self" \
     || die "hyperfine of the selfhost's compile failed"
 
 # ---- 4. the common tests' compile time -------------------------------------------
@@ -199,8 +214,8 @@ for p in "${programs[@]}"; do
     fi
     say "the run time of $name $arg"
     hyperfine --style basic --warmup 2 --min-runs 10 --export-json "$out/run-$name.json" \
-        -n stage0 "$work/runs/$name-stage0 $arg" \
-        -n stage1 "$work/runs/$name-stage1 $arg" \
+        -n stage0 "$(printf %q "$work/runs/$name-stage0") $arg" \
+        -n stage1 "$(printf %q "$work/runs/$name-stage1") $arg" \
         || die "hyperfine of $name failed"
 done
 

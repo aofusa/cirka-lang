@@ -51,7 +51,9 @@
 #                           `cirkas --runtime-dir` (default: those of
 #                           scripts/build-runtime.sh, built when missing)
 #   CIRKA_CLANG             the clang that `cirkas` links with (default clang)
-set -euo pipefail
+set -Eeuo pipefail
+# An unexpected failure is an error (2), never "no fixed point" (1).
+trap 'exit 2' ERR
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
