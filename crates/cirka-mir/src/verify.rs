@@ -485,6 +485,9 @@ impl<'a> FnVerifier<'a> {
 
     fn pass(&mut self) {
         let f = self.f;
+        // Each pass starts afresh: the first errors name the entry block.
+        self.cur_block = 0;
+        self.cur_instr = 0;
         if f.blocks.is_empty() {
             self.error("function has no blocks");
             return;

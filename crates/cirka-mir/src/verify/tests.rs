@@ -282,3 +282,58 @@ fn reference_on_a_large_function() {
     assert!(errs.is_empty(), "{}", render_errors(&errs));
     eprintln!("the reference took {:?}", start.elapsed());
 }
+
+/// A join of `a`, which defines `t`, and `b`, which does not, before a
+/// use of `t`: the second pass runs (review of BUG-0281).
+const PARTLY_DEFINED: &str = "fn f(n: i64) -> i64 {
+entry:
+  let y = prim add(n, 2)
+  switch n { 0 => a, default => b }
+a:
+  let t = prim add(y, 1)
+  jump j
+b:
+  jump j
+j:
+  ret t
+}
+";
+
+/// The errors found before the data flow name the entry block in the
+/// second pass too, as in the reference (verify_module compares).
+#[test]
+fn second_pass_names_the_entry_block() {
+    let src = PARTLY_DEFINED.replace("entry:", "entry(p: i64):");
+    let m = crate::parse(FileId(0), &src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("block `entry`: the entry block must not have parameters"),
+        "{out}"
+    );
+    assert!(
+        out.contains("not defined on every path into block `j`"),
+        "{out}"
+    );
+}
+
+/// The same for a variable defined twice (which the parser refuses, so
+/// the module is changed after parsing).
+#[test]
+fn second_pass_names_the_entry_block_for_a_double_definition() {
+    let mut m = crate::parse(FileId(0), PARTLY_DEFINED).expect("parse");
+    let f = &mut m.funcs[0];
+    let n = f.params[0].var;
+    let Instr::Let { var, .. } = &mut f.blocks[0].instrs[0] else {
+        panic!("expected a let");
+    };
+    *var = Some(n);
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("block `entry`: variable `n` is defined 2 times"),
+        "{out}"
+    );
+    assert!(
+        out.contains("not defined on every path into block `j`"),
+        "{out}"
+    );
+}
