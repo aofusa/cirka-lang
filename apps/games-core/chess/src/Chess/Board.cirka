@@ -388,10 +388,8 @@ fn finishCounters(
 -- and the side that is not to move not in check.
 fn positionOk(pos : Position) -> Bool {
   let b = boardOf pos;
-  countPiece b 6 0
-    == 1
-    && countPiece b 12 0
-    == 1
+  countPiece b 6 0 == 1
+    && countPiece b 12 0 == 1
     && noEdgePawns b 0
     && epOk b (sideOf pos) (epOf pos)
     && not (kingInCheck b (1 - sideOf pos))

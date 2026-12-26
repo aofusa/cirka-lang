@@ -647,8 +647,7 @@ fn dirY(e : Int) -> Int { e % 3 - 1 }
 -- Whether a monster can step to a place: a walkable tile with nobody on it.
 fn cellFree(g : Game, x : Int, y : Int) -> Bool {
   walkable (tileAt (floorOf g) x y)
-    && monsterIndexAt (monstersOf g) x y
-    < 0
+    && monsterIndexAt (monstersOf g) x y < 0
     && not (x == getS g sX && y == getS g sY)
 }
 
@@ -944,8 +943,7 @@ tests {
       Nil => True;
       m :: rest =>
         walkable (tileAt (floorOf g) (mX m) (mY m))
-          && monsterIndexAt (monstersOf g) (mX m) (mY m)
-          == i
+          && monsterIndexAt (monstersOf g) (mX m) (mY m) == i
           && monstersSound g rest (i + 1);
     }
   }
@@ -1230,8 +1228,7 @@ tests {
     match ps {
       Nil => True;
       p :: rest =>
-        tileAt fl (pickupX p) (pickupY p)
-          == 1
+        tileAt fl (pickupX p) (pickupY p) == 1
           && not (pickupX p == startXOf fl && pickupY p == startYOf fl)
           && itemsSound fl rest;
     }
@@ -1241,8 +1238,7 @@ tests {
     match ms {
       Nil => True;
       m :: rest =>
-        tileAt fl (mX m) (mY m)
-          == 1
+        tileAt fl (mX m) (mY m) == 1
           && not (mX m == startXOf fl && mY m == startYOf fl)
           && monstersFloor fl rest;
     }

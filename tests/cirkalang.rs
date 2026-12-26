@@ -891,6 +891,16 @@ fn cirkalang_library_is_formatted() {
     let lib = repo_root().join("lib/cirkalang");
     let modules = discover(&lib, &["cirka"]).len();
     assert!(modules >= 28, "only {modules} modules");
+    // With CIRKA_BLESS=1 the modules are formatted first, so that a change
+    // of the canonical form (BUG-0212) shows in the bless patch.
+    if cirka_testkit::bless() {
+        let w = run_cirka(&lib, &["fmt", "--syntax=v2", "."], &[]);
+        assert_eq!(
+            w.code, 0,
+            "`cirka fmt --syntax=v2` in lib/cirkalang failed: {}",
+            w.stderr
+        );
+    }
     let r = run_cirka(&lib, &["fmt", "--check", "--syntax=v2", "."], &[]);
     assert_eq!(
         (r.code, r.stdout.as_str(), r.stderr.as_str()),

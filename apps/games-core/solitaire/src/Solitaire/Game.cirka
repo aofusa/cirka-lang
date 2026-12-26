@@ -358,8 +358,7 @@ fn pilesCards(ps : List Pile) -> List Int {
 fn fingerprint(g : Game) -> List Int {
   append
     (stockOf g)
-    (0
-      - 3
+    (0 - 3
       :: append (wasteOf g) (0 - 3 :: append (foundationsOf g) (0 - 3 :: pilesCards (tableauOf g))))
 }
 
