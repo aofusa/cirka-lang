@@ -550,5 +550,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | in-progress | major | FEAT-0314 |
 | [BUG-0271](bugs/BUG-0271-mir-verifier-jump-redefines-owned-params.md) | MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す | done | minor | FEAT-0316 |
 | [BUG-0272](bugs/BUG-0272-mir-perceus-let-discard-leak.md) | `cirka-mir` の Perceus が `let _` の所有の結果を解放しない | done | minor | FEAT-0316, BUG-0271 |
+| [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | todo | major | FEAT-0318, BUG-0255 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
