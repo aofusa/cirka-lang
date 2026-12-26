@@ -1,0 +1,39 @@
+// Perceus (17-selfhost.md §6): an unused parameter is dropped at the head
+// of the function, and a variable that a tail call does not take is
+// dropped after its last use, before the call.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+// first a b = a: `b` is never used.
+fn first(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  ret a
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// keep k a b: prints k, then show (first a b) as a tail call.
+fn keep(k: ptr @owned, a: ptr @owned, b: ptr @owned) -> i64 {
+entry:
+  let v = proj k Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(32)
+  let r = call first(a, b)
+  tailcall show(r)
+}
+
+fn main() -> i64 {
+entry:
+  let k = alloc Int.I(1)
+  let a = alloc Int.I(2)
+  let b = alloc Int.I(3)
+  let n = call keep(k, a, b)
+  ret n
+}

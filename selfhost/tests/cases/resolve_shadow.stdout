@@ -1,0 +1,3 @@
+(module Main)
+(data Shape (a) (Circle Prelude.Int) (Two a (app Prelude.List a)))
+(fn size () ((s (app Main.Shape Prelude.Int)) (map Prelude.Int)) Prelude.Int (block (match s (=> (Main.Circle r) (app Prelude.+ r map)) (=> (Main.Two y (Prelude.:: z _)) (app Prelude.+ y z)) (=> (Main.Two _ _) 0))))

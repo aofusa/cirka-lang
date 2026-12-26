@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_cond.cirka:3:28: error: the condition of `if` must be a `Bool`
+  note: expected `Bool`, found `Int`

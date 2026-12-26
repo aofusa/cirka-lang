@@ -1,0 +1,3 @@
+module Main;
+
+fn f(xs : List Int) -> Bool { xs == Nil }

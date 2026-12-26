@@ -1,0 +1,11 @@
+-- An alternative that no value reaches is still checked (as in Stage 0).
+fn odd(b : Bool) -> Int {
+  match b {
+    _ => 0;
+    True => match b {
+      False => 1;
+    };
+  }
+}
+
+fn main() -> IO () { printInt (odd True) }

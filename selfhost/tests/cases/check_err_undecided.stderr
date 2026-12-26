@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_undecided.cirka:4:12: error: cannot decide the type `a` of this use of `Nil`
+  note: add a type annotation

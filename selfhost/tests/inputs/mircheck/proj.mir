@@ -1,0 +1,14 @@
+// MirCheck: a field of the list is returned without a `dup`.
+type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }
+
+fn first(xs: ptr @owned) -> ptr {
+entry:
+  let h = proj xs List.Cons.head
+  drop xs
+  ret h
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}

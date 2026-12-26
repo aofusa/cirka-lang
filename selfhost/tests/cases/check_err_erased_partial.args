@@ -1,0 +1,4 @@
+check
+--lib
+${PROJECT}/lib
+${PROJECT}/tests/inputs/check/err_erased_partial.cirka

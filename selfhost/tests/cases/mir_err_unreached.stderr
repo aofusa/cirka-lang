@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/mir/err_unreached.cirka:5:13: error: this `match` does not cover every value
+  note: no pattern matches `True`

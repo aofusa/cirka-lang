@@ -1,0 +1,1961 @@
+-- Lowering of the checked program to MIR before Perceus (17-selfhost.md
+-- §4, §5): there is no `dup` or `drop` yet.
+--
+-- Every value is a `ptr` (§4.1). A top-level function `M.f` becomes the
+-- MIR function `M.f` with one parameter for each parameter that is not
+-- erased, and one more, the world token, when its result is `IO a`: an
+-- action is a function of the token, and running it is calling it with
+-- the token (06-ir.md §1.6). So an expression is lowered in one of two
+-- modes: for its value, or run with the token (`do` blocks, the bodies of
+-- the functions that return `IO`).
+--
+-- A known function applied to all its arguments is called (`tailcall` in
+-- tail position), to fewer it is a closure (`mkclosure`), and a value of
+-- an unknown function is applied (`apply`). A lambda is lifted to the
+-- function `M.f$lN` (N counts the lambdas of `M.f` in the order they are
+-- met) whose first parameters are its free variables. `if` and `match`
+-- end the block; their branches meet in a block with a parameter unless
+-- they are in tail position.
+module ToMir;
+
+import Ast;
+import Diag (Diag);
+import MatchTree (
+  ArmBlock,
+  CtorType,
+  MkArmBlock,
+  MkCtorType,
+  NCon,
+  NChar,
+  NInt,
+  NPat,
+  NStr,
+  NVar,
+  NWild,
+  compileMatch
+);
+import Map as M (Map, Leaf);
+import Mir;
+import MirBuild;
+import MirSupport (supportExterns, supportFunctions);
+import Resolve (MkProblem, MkResolved, Problem, Resolved);
+import Text (memberStr);
+import Typecheck (Checked, MkChecked, comparisonAt);
+
+-- ---- the tables ----
+
+-- How an argument or the result of a runtime function is passed: an
+-- `Int` or a `Char` as `i64`, other values as `ptr`; `()` as no result.
+data XTy {
+  XInt;
+  XChar;
+  XPtr;
+  XUnit;
+}
+
+-- What a global name is:
+-- a function (the number of its parameters that are kept, whether it
+-- returns `IO`, and which of its parameters are erased); a primitive (its
+-- name, number of arguments, and whether it is an action); a runtime
+-- function (its name, arguments, result, and whether it is an action); a
+-- constructor (the MIR name of its type, its own name, its number of
+-- fields).
+data GInfo {
+  GFn Int Bool (List Bool);
+  GPrim String Int Bool;
+  GExtern String (List XTy) XTy Bool;
+  GCon String String Int;
+}
+
+-- The globals by qualified name, the data types by qualified name, and
+-- the checked program.
+data Globals { MkGlobals (Map GInfo) (Map CtorType) Checked; }
+
+-- The context of an expression: the tables, the module, the qualified
+-- name of the top-level function, and the local variables.
+data Cx { MkCx Globals String String (Map Operand); }
+
+-- How an expression is lowered: for its value, or run with the world
+-- token in the variable.
+data Mode {
+  MVal;
+  MRun String;
+}
+
+-- Where the value of an expression in tail position goes: returned, or
+-- passed to the block where branches meet.
+data Dest {
+  DRet;
+  DJoin String;
+}
+
+-- The result of an application: a value, or a call of a known function
+-- that is not made yet (so that it becomes `tailcall` in tail position).
+data Res {
+  RVal Operand;
+  RCallOf String (List Operand);
+}
+
+-- `>>`, a `>>=` whose continuation is a lambda, and `$`, which are
+-- lowered directly.
+data Special {
+  SpSeq Expr Expr;
+  SpBind Expr String Expr;
+  SpRewrite Expr;
+}
+
+private fn globalsOf(cx : Cx) -> Globals {
+  match cx {
+    MkCx g _ _ _ => g;
+  }
+}
+
+private fn lookupGlobal(cx : Cx, key : String) -> Maybe GInfo {
+  match globalsOf cx {
+    MkGlobals gs _ _ => M.lookup key gs;
+  }
+}
+
+private fn withLocal(x : String, v : Operand, cx : Cx) -> Cx {
+  if (x == "_") {
+    cx
+  } else {
+    match cx {
+      MkCx g m top locals => MkCx g m top (M.insert x v locals);
+    }
+  }
+}
+
+-- ---- the program ----
+
+-- The MIR of the checked program, or its errors (a `match` that does not
+-- cover every value): the first of each top-level function.
+fn toMir(c : Checked) -> Result Problem Mir.Module {
+  match c {
+    MkChecked rs _ _ _ _ => {
+      let g = MkGlobals (foldl addGlobals Leaf rs) (foldl addTypes Leaf rs) c;
+      match lowerModules g rs Nil {
+        Err p => Err p;
+        Ok fs => Ok (assemble g rs fs);
+      }
+    };
+  }
+}
+
+private fn declsOf(m : Ast.Module) -> List Decl {
+  match m {
+    Ast.MkModule _ _ ds => ds;
+  }
+}
+
+private fn addGlobals(gs : Map GInfo, r : Resolved) -> Map GInfo {
+  match r {
+    MkResolved mname _ _ m => foldl (\acc, d => addDecl mname d acc) gs (declsOf m);
+  }
+}
+
+private fn addDecl(mname : String, d : Decl, gs : Map GInfo) -> Map GInfo {
+  match d {
+    DFn _ _ name _ ps res _ =>
+      M.insert (mname ++ "." ++ name) (GFn (keptCount ps) (isIOType res) (map paramErased ps)) gs;
+    DData _ _ name _ cons => foldl (\acc, k => addCon mname (mname ++ "." ++ name) k acc) gs cons;
+    DPrim _ _ name _ => match primInfo name {
+      Just (n, io) => M.insert (mname ++ "." ++ name) (GPrim name n io) gs;
+      Nothing => gs;
+    };
+    DExtern _ _ fs => foldl (\acc, f => addExtern mname f acc) gs fs;
+    _ => gs;
+  }
+}
+
+private fn addCon(mname : String, tname : String, k : Con, gs : Map GInfo) -> Map GInfo {
+  match k {
+    MkCon _ name fields => M.insert (mname ++ "." ++ name) (GCon tname name (length fields)) gs;
+  }
+}
+
+private fn addExtern(mname : String, f : ExternFn, gs : Map GInfo) -> Map GInfo {
+  match f {
+    MkExternFn _ name ps r =>
+      M.insert (mname ++ "." ++ name) (GExtern name (map xty ps) (xty (ioInner r)) (isIOType r)) gs;
+  }
+}
+
+private fn addTypes(ts : Map CtorType, r : Resolved) -> Map CtorType {
+  match r {
+    MkResolved mname _ _ m => foldl (\acc, d => addType mname d acc) ts (declsOf m);
+  }
+}
+
+private fn addType(mname : String, d : Decl, ts : Map CtorType) -> Map CtorType {
+  match d {
+    DData _ _ name _ cons => {
+      let key = mname ++ "." ++ name;
+      M.insert key (MkCtorType key (map conShape cons)) ts
+    };
+    _ => ts;
+  }
+}
+
+private fn conShape(k : Con) -> (String, Int) {
+  match k {
+    MkCon _ name fields => (name, length fields);
+  }
+}
+
+private fn paramErased(p : Param) -> Bool {
+  match p {
+    MkParam _ er _ _ => er;
+  }
+}
+
+private fn keptCount(ps : List Param) -> Int { length (filter (\p => not (paramErased p)) ps) }
+
+-- The name `x` of the Prelude.
+private fn isPrelude(e : Expr, x : String) -> Bool {
+  match e {
+    EName _ q y => q == "Prelude" && y == x;
+    _ => False;
+  }
+}
+
+-- Whether the type is `IO a`.
+private fn isIOType(t : Expr) -> Bool {
+  match t {
+    EApp f _ => isPrelude f "IO";
+    _ => False;
+  }
+}
+
+-- `a` for `IO a`, else the type itself.
+private fn ioInner(t : Expr) -> Expr {
+  match t {
+    EApp f a => if (isPrelude f "IO") { a } else { t };
+    _ => t;
+  }
+}
+
+private fn xty(t : Expr) -> XTy {
+  match t {
+    EUnit _ => XUnit;
+    _ => if (isPrelude t "Int") {
+      XInt
+    } else if (isPrelude t "Char") {
+      XChar
+    } else if (isPrelude t "Unit") {
+      XUnit
+    } else {
+      XPtr
+    };
+  }
+}
+
+-- The primitives that lowering knows (17-selfhost.md §2.1): the number of
+-- their arguments, and whether they are actions.
+private fn primInfo(p : String) -> Maybe (Int, Bool) {
+  if (memberStr p [
+    "primNegInt",
+    "primCharToInt",
+    "primIntToChar",
+    "primStrLength",
+    "primIntToStr",
+    "primCharToStr",
+    "panic"
+  ]) {
+    Just (1, False)
+  } else if (memberStr p [
+    "primAddInt",
+    "primSubInt",
+    "primMulInt",
+    "primDivInt",
+    "primModInt",
+    "primStrConcat"
+  ]) {
+    Just (2, False)
+  } else if (memberStr p ["primStrEq", "primStrIndex", "==", "/=", "<", "<=", ">", ">="]) {
+    Just (2, False)
+  } else if (memberStr p ["putStr", "printInt", "getArg", "exit", "primPure"]) {
+    Just (1, True)
+  } else if (p == "primBind") {
+    Just (2, True)
+  } else if (p == "argCount") {
+    Just (0, True)
+  } else if (p == "primStrSlice") {
+    Just (3, False)
+  } else if (p == "primStrRangeEq") {
+    Just (5, False)
+  } else {
+    Nothing
+  }
+}
+
+private fn isCmp(x : String) -> Bool { memberStr x ["==", "/=", "<", "<=", ">", ">="] }
+
+-- The Prelude functions whose body is a primitive applied to their
+-- parameters: applied to all their arguments, they are that primitive.
+private fn aliasOf(key : String) -> Maybe String {
+  match key {
+    "Prelude.+" => Just "primAddInt";
+    "Prelude.-" => Just "primSubInt";
+    "Prelude.*" => Just "primMulInt";
+    "Prelude./" => Just "primDivInt";
+    "Prelude.%" => Just "primModInt";
+    "Prelude.negate" => Just "primNegInt";
+    "Prelude.ord" => Just "primCharToInt";
+    "Prelude.chr" => Just "primIntToChar";
+    _ => moreAliases key;
+  }
+}
+
+private fn moreAliases(key : String) -> Maybe String {
+  match key {
+    "Prelude.++" => Just "primStrConcat";
+    "Prelude.strLength" => Just "primStrLength";
+    "Prelude.strEq" => Just "primStrEq";
+    "Prelude.showInt" => Just "primIntToStr";
+    "Prelude.showChar" => Just "primCharToStr";
+    "Prelude.pure" => Just "primPure";
+    "Prelude.>>=" => Just "primBind";
+    _ => Nothing;
+  }
+}
+
+-- ---- modules and functions ----
+
+-- The functions of the modules; at the first module with errors, the first
+-- error of each of its top-level functions (17-selfhost.md §9).
+private fn lowerModules(
+  g : Globals,
+  rs : List Resolved,
+  acc : List (List Function)
+) -> Result Problem (List Function) {
+  match rs {
+    Nil => Ok (flatten (reverse acc));
+    MkResolved mname path _ m :: rest => match lowerDecls g mname (declsOf m) Nil Nil {
+      (fs, errs) => match errs {
+        Nil => lowerModules g rest (fs :: acc);
+        _ => Err (MkProblem path errs);
+      };
+    };
+  }
+}
+
+private fn flatten[implicit a : Type](xss : List (List a)) -> List a { foldr append Nil xss }
+
+private fn lowerDecls(
+  g : Globals,
+  mname : String,
+  ds : List Decl,
+  acc : List (List Function),
+  errs : List Diag
+) -> (List Function, List Diag) {
+  match ds {
+    Nil => (flatten (reverse acc), reverse errs);
+    d :: rest => match d {
+      DFn _ _ name _ ps res body => match lowerFn g mname name ps res body {
+        Err e => lowerDecls g mname rest acc (e :: errs);
+        Ok fs => lowerDecls g mname rest (fs :: acc) errs;
+      };
+      _ => lowerDecls g mname rest acc errs;
+    };
+  }
+}
+
+-- The parameter of the world token.
+private fn worldParam() -> String { "world%" }
+
+private fn lowerFn(
+  g : Globals,
+  mname : String,
+  name : String,
+  ps : List Param,
+  res : Expr,
+  body : Expr
+) -> Result Diag (List Function) {
+  let key = mname ++ "." ++ name;
+  let io = isIOType res;
+  let kept = keptParams ps 0;
+  let locals = M.fromList (map (\p => (fst p, OVar (snd p))) (filter (\p => fst p /= "_") kept));
+  let cx = MkCx g mname key locals;
+  let mirPs =
+    append (map (\p => (snd p, TPtr)) kept) (if (io) { [(worldParam, TPtr)] } else { Nil });
+  let md = if (io) { MRun worldParam } else { MVal };
+  buildFunction key mirPs TPtr (\st => exprTo cx md body DRet st)
+}
+
+-- The parameters that are not erased: source name and MIR name.
+private fn keptParams(ps : List Param, i : Int) -> List (String, String) {
+  match ps {
+    Nil => Nil;
+    MkParam _ er x _ :: rest => if (er) {
+      keptParams rest (i + 1)
+    } else {
+      (x, if (x == "_") { "unused%p" ++ showInt i } else { x }) :: keptParams rest (i + 1)
+    };
+  }
+}
+
+-- ---- expressions ----
+
+-- The value of `e` (or its result, run in the mode `MRun`).
+private fn expr(cx : Cx, md : Mode, e : Expr, st : St) -> (Operand, St) {
+  match e {
+    EIf _ _ _ _ => joined cx md e st;
+    EMatch _ _ _ => joined cx md e st;
+    EBlock _ lets body => match letsOf cx lets st {
+      (cx1, st1) => expr cx1 md body st1;
+    };
+    EDo loc _ => match md {
+      MRun w => match stmtsOf cx w e st {
+        (cx1, last, st1) => expr cx1 md last st1;
+      };
+      MVal => lambdaValue cx loc Nil e st;
+    };
+    EAnn _ x _ => expr cx md x st;
+    _ => match viewSpecial md e {
+      Just sp => match special cx md sp st {
+        (cx1, e1, st1) => expr cx1 md e1 st1;
+      };
+      Nothing => match valueRes cx md e st {
+        (r, st1) => materialize r st1;
+      };
+    };
+  }
+}
+
+-- `e` in tail position: its value goes to `d`, which ends the block.
+private fn exprTo(cx : Cx, md : Mode, e : Expr, d : Dest, st : St) -> St {
+  match e {
+    EIf _ c a b => ifTo cx md c a b d st;
+    EMatch loc x alts => matchTo cx md loc x alts d st;
+    EBlock _ lets body => match letsOf cx lets st {
+      (cx1, st1) => exprTo cx1 md body d st1;
+    };
+    EDo loc _ => match md {
+      MRun w => match stmtsOf cx w e st {
+        (cx1, last, st1) => exprTo cx1 md last d st1;
+      };
+      MVal => match lambdaValue cx loc Nil e st {
+        (v, st1) => give d v st1;
+      };
+    };
+    EAnn _ x _ => exprTo cx md x d st;
+    _ => match viewSpecial md e {
+      Just sp => match special cx md sp st {
+        (cx1, e1, st1) => exprTo cx1 md e1 d st1;
+      };
+      Nothing => match valueRes cx md e st {
+        (r, st1) => giveRes d r st1;
+      };
+    };
+  }
+}
+
+private fn give(d : Dest, v : Operand, st : St) -> St {
+  match d {
+    DRet => close (TRet v) st;
+    DJoin l => close (TJump l [v]) st;
+  }
+}
+
+private fn giveRes(d : Dest, r : Res, st : St) -> St {
+  match r {
+    RVal v => give d v st;
+    RCallOf f os => match d {
+      DRet => close (TTailCall f os) st;
+      DJoin _ => match bindNew "r" (RCall f os) st {
+        (v, st1) => give d v st1;
+      };
+    };
+  }
+}
+
+private fn materialize(r : Res, st : St) -> (Operand, St) {
+  match r {
+    RVal v => (v, st);
+    RCallOf f os => bindNew "r" (RCall f os) st;
+  }
+}
+
+-- An `if` or a `match` that is not in tail position: its branches jump to
+-- a new block with the value as its parameter.
+private fn joined(cx : Cx, md : Mode, e : Expr, st : St) -> (Operand, St) {
+  match freshName "join" st {
+    (l, st1) => match freshName "r" st1 {
+      (x, st2) => (OVar x, open l [(x, TPtr)] (exprTo cx md e (DJoin l) st2));
+    };
+  }
+}
+
+-- ---- let and do ----
+
+private fn letsOf(cx : Cx, lets : List LetBind, st : St) -> (Cx, St) {
+  match lets {
+    Nil => (cx, st);
+    MkLet _ x _ v :: rest => match expr cx MVal v st {
+      (o, st1) => letsOf (withLocal x o cx) rest st1;
+    };
+  }
+}
+
+-- The statements of a `do` block run with the token `w`, but the last:
+-- the context after them and the last expression.
+private fn stmtsOf(cx : Cx, w : String, e : Expr, st : St) -> (Cx, Expr, St) {
+  match e {
+    EDo loc ss => stmtsFrom cx w loc ss st;
+    _ => (cx, e, st);
+  }
+}
+
+private fn stmtsFrom(cx : Cx, w : String, loc : Loc, ss : List Stmt, st : St) -> (Cx, Expr, St) {
+  match ss {
+    Nil => (cx, EUnit loc, st);
+    s :: rest => match rest {
+      Nil => (cx, stmtExpr s, st);
+      _ => match stmt cx w s st {
+        (cx1, st1) => stmtsFrom cx1 w loc rest st1;
+      };
+    };
+  }
+}
+
+private fn stmtExpr(s : Stmt) -> Expr {
+  match s {
+    SExpr e => e;
+    SBind _ _ e => e;
+    SLet (MkLet _ _ _ e) => e;
+  }
+}
+
+private fn stmt(cx : Cx, w : String, s : Stmt, st : St) -> (Cx, St) {
+  match s {
+    SBind _ x e => match expr cx (MRun w) e st {
+      (v, st1) => (withLocal x v cx, st1);
+    };
+    SLet l => letsOf cx [l] st;
+    SExpr e => match expr cx (MRun w) e st {
+      (_, st1) => (cx, st1);
+    };
+  }
+}
+
+-- ---- special forms ----
+
+private fn spine(e : Expr, args : List Expr) -> (Expr, List Expr) {
+  match e {
+    EApp f a => spine f (a :: args);
+    _ => (e, args);
+  }
+}
+
+private fn applyAll(f : Expr, args : List Expr) -> Expr { foldl (\acc, a => EApp acc a) f args }
+
+private fn viewSpecial(md : Mode, e : Expr) -> Maybe Special {
+  match spine e Nil {
+    (h, args) => match h {
+      EName loc q x => if (q == "Prelude") { specialOf md loc x args } else { Nothing };
+      EOpName loc q x => if (q == "Prelude") { specialOf md loc x args } else { Nothing };
+      _ => Nothing;
+    };
+  }
+}
+
+private fn specialOf(md : Mode, loc : Loc, x : String, args : List Expr) -> Maybe Special {
+  match args {
+    a :: b :: rest => if (x == "$") {
+      Just (SpRewrite (applyAll (EApp a b) rest))
+    } else if (isShortCircuit x && isNil rest) {
+      Just (SpRewrite (shortCircuit loc x a b))
+    } else {
+      match md {
+        MVal => Nothing;
+        MRun _ => runSpecial x a b rest;
+      }
+    };
+    _ => Nothing;
+  }
+}
+
+-- `&&` and `||` evaluate their second argument only when it decides the
+-- value, as in Stage 0: saturated, they are `if` (so that a call in the
+-- second argument stays in tail position).
+private fn isShortCircuit(x : String) -> Bool { x == "&&" || x == "||" }
+
+private fn isNil[implicit a : Type](xs : List a) -> Bool {
+  match xs {
+    Nil => True;
+    _ => False;
+  }
+}
+
+-- `a && b` is `if (a) { b } else { False }`, `a || b` is
+-- `if (a) { True } else { b }`.
+private fn shortCircuit(loc : Loc, x : String, a : Expr, b : Expr) -> Expr {
+  if (x == "&&") {
+    EIf loc a b (EName loc "Prelude" "False")
+  } else {
+    EIf loc a (EName loc "Prelude" "True") b
+  }
+}
+
+private fn runSpecial(x : String, a : Expr, b : Expr, rest : List Expr) -> Maybe Special {
+  match rest {
+    Nil => if (x == ">>") {
+      Just (SpSeq a b)
+    } else if (x == ">>=") {
+      match b {
+        ELam _ [MkBinder _ y _] body => Just (SpBind a y body);
+        _ => Nothing;
+      }
+    } else {
+      Nothing
+    };
+    _ => Nothing;
+  }
+}
+
+-- The context and the expression that the special form leaves.
+private fn special(cx : Cx, md : Mode, sp : Special, st : St) -> (Cx, Expr, St) {
+  match sp {
+    SpRewrite e => (cx, e, st);
+    SpSeq a b => match expr cx md a st {
+      (_, st1) => (cx, b, st1);
+    };
+    SpBind m y body => match expr cx md m st {
+      (v, st1) => (withLocal y v cx, body, st1);
+    };
+  }
+}
+
+-- ---- if and match ----
+
+private fn ifTo(cx : Cx, md : Mode, c : Expr, a : Expr, b : Expr, d : Dest, st : St) -> St {
+  match freshName "then" st {
+    (lt, st1) => match freshName "else" st1 {
+      (le, st2) => {
+        let st3 = exprTo cx md a d (open lt Nil (branch cx c lt le st2));
+        exprTo cx md b d (open le Nil st3)
+      };
+    };
+  }
+}
+
+-- Ends the block with a test of the condition `c`: a comparison is tested
+-- as a machine integer, another `Bool` by its constructor.
+private fn branch(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St {
+  match shortView c {
+    Just (x, a, b) => match freshName "cond" st {
+      (lm, st1) => {
+        let st2 = if (x == "&&") { branch cx a lm le st1 } else { branch cx a lt lm st1 };
+        branch cx b lt le (open lm Nil st2)
+      };
+    };
+    Nothing => branchOn cx c lt le st;
+  }
+}
+
+-- `a && b` or `a || b`, saturated: the operator and the arguments.
+private fn shortView(c : Expr) -> Maybe (String, Expr, Expr) {
+  match spine c Nil {
+    (h, args) => match args {
+      [a, b] => match h {
+        EName _ q x => if (q == "Prelude" && isShortCircuit x) { Just (x, a, b) } else { Nothing };
+        EOpName _ q x => if (q == "Prelude" && isShortCircuit x) {
+          Just (x, a, b)
+        } else {
+          Nothing
+        };
+        _ => Nothing;
+      };
+      _ => Nothing;
+    };
+  }
+}
+
+private fn branchOn(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St {
+  match cmpView cx c {
+    Just (ty, op, (a, b)) => match exprs cx [a, b] st {
+      (vs, st1) => match compareAll ty op vs st1 {
+        (v, st2) => match asVar v st2 {
+          (x, st3) => close (TSwitch x [ArmInt 0 le, ArmDefault lt]) st3;
+        };
+      };
+    };
+    Nothing => match expr cx MVal c st {
+      (v, st1) => match asVar v st1 {
+        (x, st2) =>
+          close
+            (TSwitch x [ArmCtor "Prelude.Bool" "False" le, ArmCtor "Prelude.Bool" "True" lt])
+            st2;
+      };
+    };
+  }
+}
+
+-- A comparison applied to two arguments: its type, operator and arguments.
+private fn cmpView(cx : Cx, c : Expr) -> Maybe (String, String, (Expr, Expr)) {
+  match spine c Nil {
+    (h, args) => match args {
+      [a, b] => match h {
+        EName loc q x => cmpOf cx loc q x a b;
+        EOpName loc q x => cmpOf cx loc q x a b;
+        _ => Nothing;
+      };
+      _ => Nothing;
+    };
+  }
+}
+
+private fn cmpOf(
+  cx : Cx,
+  loc : Loc,
+  q : String,
+  x : String,
+  a : Expr,
+  b : Expr
+) -> Maybe (String, String, (Expr, Expr)) {
+  if (q /= "Prelude") {
+    Nothing
+  } else if (x == "strEq") {
+    Just ("String", "==", (a, b))
+  } else if (isCmp x) {
+    match cmpType cx loc {
+      Just ty => Just (ty, x, (a, b));
+      Nothing => Nothing;
+    }
+  } else {
+    Nothing
+  }
+}
+
+private fn cmpType(cx : Cx, loc : Loc) -> Maybe String {
+  match cx {
+    MkCx (MkGlobals _ _ c) m _ _ => comparisonAt c m loc;
+  }
+}
+
+private fn matchTo(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  x : Expr,
+  alts : List Alt,
+  d : Dest,
+  st : St
+) -> St {
+  match expr cx MVal x st {
+    (v, st1) => match asVar v st1 {
+      (s, st2) => match compileMatch loc s (map (\a => altPat (globalsOf cx) a) alts) st2 {
+        (arms, reached, st3) => armsTo cx md alts arms reached 0 d st3;
+      };
+    };
+  }
+}
+
+private fn altPat(g : Globals, a : Alt) -> NPat {
+  match a {
+    MkAlt p _ => normPat g p;
+  }
+}
+
+-- The bodies of the alternatives that the tree reaches, each in its block;
+-- the others are lowered only for their errors.
+private fn armsTo(
+  cx : Cx,
+  md : Mode,
+  alts : List Alt,
+  arms : List ArmBlock,
+  reached : List Int,
+  i : Int,
+  d : Dest,
+  st : St
+) -> St {
+  match alts {
+    Nil => st;
+    MkAlt _ body :: rest => match arms {
+      Nil => st;
+      MkArmBlock l xs ps :: more => {
+        let st1 = if (hasInt i reached) {
+          armTo cx md l xs ps body d st
+        } else {
+          checkOnly (\s => armTo cx md l xs ps body d s) st
+        };
+        armsTo cx md rest more reached (i + 1) d st1
+      };
+    };
+  }
+}
+
+private fn armTo(
+  cx : Cx,
+  md : Mode,
+  l : String,
+  xs : List String,
+  ps : List String,
+  body : Expr,
+  d : Dest,
+  st : St
+) -> St {
+  let cx1 = foldl (\c, p => withLocal (fst p) (OVar (snd p)) c) cx (zipStr xs ps);
+  exprTo cx1 md body d (open l (map (\p => (p, TPtr)) ps) st)
+}
+
+private fn zipStr(xs : List String, ys : List String) -> List (String, String) {
+  match xs {
+    Nil => Nil;
+    x :: rest => match ys {
+      Nil => Nil;
+      y :: more => (x, y) :: zipStr rest more;
+    };
+  }
+}
+
+-- ---- patterns ----
+
+private fn normPat(g : Globals, p : Pat) -> NPat {
+  match p {
+    PVar _ x => NVar x;
+    PWild _ => NWild;
+    PCon _ q x ps => conPat g (q ++ "." ++ x) (map (normPat g) ps);
+    PInt _ k => NInt k;
+    PChar _ k => NChar k;
+    PStr _ s => NStr s;
+    PUnit _ => conPat g "Prelude.MkUnit" Nil;
+    PTuple _ ps => NCon (tupleType (length ps)) (tupleCtor (length ps)) (map (normPat g) ps);
+    PList _ ps => listPat g ps;
+    POpSeq _ _ _ => NWild;
+  }
+}
+
+private fn conPat(g : Globals, key : String, ps : List NPat) -> NPat {
+  match g {
+    MkGlobals gs ts _ => match M.lookup key gs {
+      Just (GCon tname name _) => match M.lookup tname ts {
+        Just ct => NCon ct name ps;
+        Nothing => NWild;
+      };
+      _ => NWild;
+    };
+  }
+}
+
+private fn listPat(g : Globals, ps : List Pat) -> NPat {
+  match ps {
+    Nil => conPat g "Prelude.Nil" Nil;
+    p :: rest => conPat g "Prelude.::" [normPat g p, listPat g rest];
+  }
+}
+
+-- The MIR type of the tuples of `n` elements, and its constructor.
+private fn tupleName(n : Int) -> String { if (n == 2) { "Tuple2" } else { "Tuple3" } }
+
+private fn tupleCtor(n : Int) -> String { if (n == 2) { "T2" } else { "T3" } }
+
+private fn tupleType(n : Int) -> CtorType { MkCtorType (tupleName n) [(tupleCtor n, n)] }
+
+-- ---- values ----
+
+private fn exprs(cx : Cx, xs : List Expr, st : St) -> (List Operand, St) { exprsAcc cx xs Nil st }
+
+private fn exprsAcc(cx : Cx, xs : List Expr, acc : List Operand, st : St) -> (List Operand, St) {
+  match xs {
+    Nil => (reverse acc, st);
+    x :: rest => match expr cx MVal x st {
+      (v, st1) => exprsAcc cx rest (v :: acc) st1;
+    };
+  }
+}
+
+-- An application, a name or a constant.
+private fn valueRes(cx : Cx, md : Mode, e : Expr, st : St) -> (Res, St) {
+  match e {
+    EApp f a => match spine f [a] {
+      (h, args) => headRes cx md h args st;
+    };
+    EName _ _ _ => headRes cx md e Nil st;
+    EOpName _ _ _ => headRes cx md e Nil st;
+    _ => match constant cx e st {
+      (v, st1) => runIf md v st1;
+    };
+  }
+}
+
+private fn constant(cx : Cx, e : Expr, st : St) -> (Operand, St) {
+  match e {
+    EInt _ k => box "Int" (OInt k) st;
+    EChar _ k => box "Char" (OInt k) st;
+    EStr _ s => (OStr s, st);
+    EUnit _ => unitValue st;
+    ETuple _ xs => match exprs cx xs st {
+      (vs, st1) => bindNew "t" (RAlloc (tupleName (length xs)) (tupleCtor (length xs)) vs) st1;
+    };
+    EList _ xs => match exprs cx xs st {
+      (vs, st1) => match bindNew "l" (RAlloc "Prelude.List" "Nil" Nil) st1 {
+        (n, st2) => consAll (reverse vs) n st2;
+      };
+    };
+    ELam loc bs body => lambdaValue cx loc bs body st;
+    _ => (OInt 0, failAt (MkLoc 1 1) "internal error: this expression cannot be lowered" st);
+  }
+}
+
+private fn consAll(vs : List Operand, tl : Operand, st : St) -> (Operand, St) {
+  match vs {
+    Nil => (tl, st);
+    v :: rest => match bindNew "l" (RAlloc "Prelude.List" "::" [v, tl]) st {
+      (c, st1) => consAll rest c st1;
+    };
+  }
+}
+
+-- The value `v`, run with the token in the mode `MRun`.
+private fn runIf(md : Mode, v : Operand, st : St) -> (Res, St) {
+  match md {
+    MVal => (RVal v, st);
+    MRun w => applyTo v [OVar w] st;
+  }
+}
+
+private fn runRes(md : Mode, r : Res, st : St) -> (Res, St) {
+  match md {
+    MVal => (r, st);
+    MRun _ => match materialize r st {
+      (v, st1) => runIf md v st1;
+    };
+  }
+}
+
+private fn applyTo(v : Operand, args : List Operand, st : St) -> (Res, St) {
+  match asVar v st {
+    (x, st1) => match bindNew "a" (RApply x args) st1 {
+      (r, st2) => (RVal r, st2);
+    };
+  }
+}
+
+private fn closureOf(f : String, vs : List Operand, st : St) -> (Res, St) {
+  match bindNew "c" (RMkClosure f vs) st {
+    (v, st1) => (RVal v, st1);
+  }
+}
+
+-- A value of an unknown function applied to `vs`.
+private fn unknownCall(md : Mode, v : Operand, vs : List Operand, st : St) -> (Res, St) {
+  match md {
+    MVal => match vs {
+      Nil => (RVal v, st);
+      _ => applyTo v vs st;
+    };
+    MRun w => applyTo v (append vs [OVar w]) st;
+  }
+}
+
+private fn headRes(cx : Cx, md : Mode, h : Expr, args : List Expr, st : St) -> (Res, St) {
+  match h {
+    EName loc q x => nameRes cx md loc q x args st;
+    EOpName loc q x => nameRes cx md loc q x args st;
+    _ => match expr cx MVal h st {
+      (v, st1) => match exprs cx args st1 {
+        (vs, st2) => unknownCall md v vs st2;
+      };
+    };
+  }
+}
+
+private fn nameRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  q : String,
+  x : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  if (q == "") {
+    match cx {
+      MkCx _ _ _ locals => match M.lookup x locals {
+        Just v => match exprs cx args st {
+          (vs, st1) => unknownCall md v vs st1;
+        };
+        Nothing => (RVal (OInt 0), failAt loc ("internal error: `" ++ x ++ "` has no value") st);
+      };
+    }
+  } else {
+    globalRes cx md loc (q ++ "." ++ x) args st
+  }
+}
+
+private fn globalRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  key : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  match lookupGlobal cx key {
+    Nothing => (RVal (OInt 0), failAt loc ("internal error: `" ++ key ++ "` is not known") st);
+    Just g => match g {
+      GCon tname name n => conRes cx key tname name n args st;
+      GFn n io flags => {
+        let kept = keptArgs flags args;
+        match aliasOf key {
+          Just p => if (length kept == n) {
+            globalRes cx md loc ("Prelude." ++ p) kept st
+          } else {
+            fnRes cx md key n io kept st
+          };
+          Nothing => fnRes cx md key n io kept st;
+        }
+      };
+      GPrim p n io => primRes cx md loc key p n io args st;
+      GExtern name xs r io => externRes cx md key name xs r io args st;
+    };
+  }
+}
+
+-- The arguments without those of erased parameters.
+private fn keptArgs(flags : List Bool, args : List Expr) -> List Expr {
+  match args {
+    Nil => Nil;
+    a :: rest => match flags {
+      Nil => args;
+      b :: fs => if (b) { keptArgs fs rest } else { a :: keptArgs fs rest };
+    };
+  }
+}
+
+private fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      x :: rest => x :: firstN (n - 1) rest;
+    }
+  }
+}
+
+private fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => afterN (n - 1) rest;
+    }
+  }
+}
+
+-- A constructor: its object when it has all its fields, else a closure
+-- of its function (`M.C`).
+private fn conRes(
+  cx : Cx,
+  key : String,
+  tname : String,
+  name : String,
+  n : Int,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  match exprs cx args st {
+    (vs, st1) => if (length vs >= n) {
+      match bindNew "o" (RAlloc tname name vs) st1 {
+        (v, st2) => (RVal v, st2);
+      }
+    } else {
+      closureOf key vs st1
+    };
+  }
+}
+
+-- A known function with `n` parameters (and the token when `io`).
+private fn fnRes(
+  cx : Cx,
+  md : Mode,
+  key : String,
+  n : Int,
+  io : Bool,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  match exprs cx args st {
+    (vs, st1) => {
+      let k = length vs;
+      if (k < n) {
+        closureOf key vs st1
+      } else if (k == n) {
+        fullCall md key io vs st1
+      } else {
+        match bindNew "r" (RCall key (firstN n vs)) st1 {
+          (r, st2) => unknownCall md r (afterN n vs) st2;
+        }
+      }
+    };
+  }
+}
+
+private fn fullCall(md : Mode, key : String, io : Bool, vs : List Operand, st : St) -> (Res, St) {
+  if (io) {
+    match md {
+      MRun w => (RCallOf key (append vs [OVar w]), st);
+      MVal => closureOf key vs st;
+    }
+  } else {
+    runRes md (RCallOf key vs) st
+  }
+}
+
+-- A primitive: lowered in place when it has all its arguments, else a
+-- closure of its function.
+private fn primRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  key : String,
+  p : String,
+  n : Int,
+  io : Bool,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  if (isCmp p) {
+    cmpRes cx md loc p args st
+  } else {
+    match exprs cx args st {
+      (vs, st1) => {
+        let k = length vs;
+        if (k < n || io && k == n && isVal md) {
+          closureOf key vs st1
+        } else if (k == n) {
+          runIfNot io md (primInline p vs (worldOf md) st1)
+        } else {
+          match primInline p (firstN n vs) "" st1 {
+            (r, st2) => match materialize r st2 {
+              (v, st3) => unknownCall md v (afterN n vs) st3;
+            };
+          }
+        }
+      };
+    }
+  }
+}
+
+private fn isVal(md : Mode) -> Bool {
+  match md {
+    MVal => True;
+    MRun _ => False;
+  }
+}
+
+private fn worldOf(md : Mode) -> String {
+  match md {
+    MVal => "";
+    MRun w => w;
+  }
+}
+
+-- The result of a primitive that is not an action, run in the mode `MRun`.
+private fn runIfNot(io : Bool, md : Mode, r : (Res, St)) -> (Res, St) {
+  if (io) {
+    r
+  } else {
+    match r {
+      (x, st) => runRes md x st;
+    }
+  }
+}
+
+-- A comparison (17-selfhost.md §1.4): the type checker decided the type
+-- of its arguments at this place.
+private fn cmpRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  op : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  match cmpType cx loc {
+    Nothing => (RVal (OInt 0), failAt loc "internal error: no type for this comparison" st);
+    Just ty => match exprs cx args st {
+      (vs, st1) => match vs {
+        [a, b] => match compareOps ty op a b st1 {
+          (c, st2) => (RCallOf "cirka$bool" [c], st2);
+        };
+        _ => if (length vs < 2) {
+          closureOf (cmpFunction op ty) vs st1
+        } else {
+          match compareOps ty op (headOr vs) (headOr (afterN 1 vs)) st1 {
+            (c, st2) => match bindNew "b" (RCall "cirka$bool" [c]) st2 {
+              (b, st3) => unknownCall md b (afterN 2 vs) st3;
+            };
+          }
+        };
+      };
+    };
+  }
+}
+
+private fn headOr(vs : List Operand) -> Operand {
+  match vs {
+    v :: _ => v;
+    Nil => OInt 0;
+  }
+}
+
+-- The function of a comparison at a type, for its values (`Prelude.==$Int`).
+private fn cmpFunction(op : String, ty : String) -> String { "Prelude." ++ op ++ "$" ++ ty }
+
+private fn compareAll(ty : String, op : String, vs : List Operand, st : St) -> (Operand, St) {
+  compareOps ty op (headOr vs) (headOr (afterN 1 vs)) st
+}
+
+-- The comparison as a machine integer (1 or 0).
+private fn compareOps(
+  ty : String,
+  op : String,
+  x : Operand,
+  y : Operand,
+  st : St
+) -> (Operand, St) {
+  if (ty == "String") {
+    strCompare op x y st
+  } else {
+    match unbox ty x st {
+      (u, st1) => match unbox ty y st1 {
+        (v, st2) => bindNew "c" (RPrim (cmpPrim op) [u, v]) st2;
+      };
+    }
+  }
+}
+
+private fn strCompare(op : String, x : Operand, y : Operand, st : St) -> (Operand, St) {
+  if (op == "==") {
+    bindNew "c" (RCall "cirka$bytes_eq" [x, y]) st
+  } else if (op == "/=") {
+    match bindNew "e" (RCall "cirka$bytes_eq" [x, y]) st {
+      (e, st1) => bindNew "c" (RPrim "eq" [e, OInt 0]) st1;
+    }
+  } else {
+    match bindNew "k" (RCall "cirka$bytes_cmp" [x, y]) st {
+      (k, st1) => bindNew "c" (RPrim (cmpPrim op) [k, OInt 0]) st1;
+    }
+  }
+}
+
+private fn cmpPrim(op : String) -> String {
+  match op {
+    "==" => "eq";
+    "/=" => "ne";
+    "<" => "lt";
+    "<=" => "le";
+    ">" => "gt";
+    _ => "ge";
+  }
+}
+
+-- ---- primitives ----
+
+-- The primitive `p` applied to all its arguments; `w` is the token of an
+-- action.
+private fn primInline(p : String, vs : List Operand, w : String, st : St) -> (Res, St) {
+  match vs {
+    [a] => prim1 p a st;
+    [a, b] => prim2 p a b w st;
+    _ => primN p vs st;
+  }
+}
+
+private fn asRes(r : (Operand, St)) -> (Res, St) {
+  match r {
+    (v, st) => (RVal v, st);
+  }
+}
+
+-- `let _ = extern f(os)`, then `()`.
+private fn sideEffect(f : String, os : List Operand, st : St) -> (Res, St) {
+  asRes (unitValue (emit (ILet "_" (RExtern f os)) st))
+}
+
+private fn prim1(p : String, a : Operand, st : St) -> (Res, St) {
+  match p {
+    "primNegInt" => match unbox "Int" a st {
+      (u, st1) => match bindNew "x" (RPrim "neg" [u]) st1 {
+        (x, st2) => asRes (box "Int" x st2);
+      };
+    };
+    "primCharToInt" => match unbox "Char" a st {
+      (u, st1) => asRes (box "Int" u st1);
+    };
+    "primIntToChar" => match unbox "Int" a st {
+      (u, st1) => asRes (box "Char" u st1);
+    };
+    "primStrLength" => match bindNew "x" (RPrim "bytes_len" [a]) st {
+      (x, st1) => asRes (box "Int" x st1);
+    };
+    _ => prim1More p a st;
+  }
+}
+
+private fn prim1More(p : String, a : Operand, st : St) -> (Res, St) {
+  match p {
+    "primIntToStr" => match unbox "Int" a st {
+      (u, st1) => (RCallOf "cirka$int_to_bytes" [u], st1);
+    };
+    "primCharToStr" => match unbox "Char" a st {
+      (u, st1) => (RCallOf "cirka$char_to_bytes" [u], st1);
+    };
+    "panic" => sideEffect "cirka_panic_bytes" [a] st;
+    "primPure" => (RVal a, st);
+    "putStr" => sideEffect "cirka_write_bytes" [a] st;
+    _ => prim1Int p a st;
+  }
+}
+
+-- The actions with an `Int` argument.
+private fn prim1Int(p : String, a : Operand, st : St) -> (Res, St) {
+  match unbox "Int" a st {
+    (u, st1) => match p {
+      "printInt" =>
+        sideEffect
+          "cirka_write_char"
+          [OInt 10]
+          (emit (ILet "_" (RExtern "cirka_write_i64" [u])) st1);
+      "getArg" => asRes (bindNew "s" (RExtern "cirka_arg" [u]) st1);
+      _ => sideEffect "cirka_exit" [u] st1;
+    };
+  }
+}
+
+private fn prim2(p : String, a : Operand, b : Operand, w : String, st : St) -> (Res, St) {
+  match p {
+    "primAddInt" => arith "add" a b st;
+    "primSubInt" => arith "sub" a b st;
+    "primMulInt" => arith "mul" a b st;
+    "primDivInt" => arith "div" a b st;
+    "primModInt" => arith "rem" a b st;
+    "primStrConcat" => (RCallOf "cirka$bytes_concat" [a, b], st);
+    _ => prim2More p a b w st;
+  }
+}
+
+private fn prim2More(p : String, a : Operand, b : Operand, w : String, st : St) -> (Res, St) {
+  match p {
+    "primStrEq" => match bindNew "e" (RCall "cirka$bytes_eq" [a, b]) st {
+      (e, st1) => (RCallOf "cirka$bool" [e], st1);
+    };
+    "primStrIndex" => match unbox "Int" b st {
+      (i, st1) => match bindNew "x" (RPrim "bytes_get" [a, i]) st1 {
+        (x, st2) => asRes (box "Int" x st2);
+      };
+    };
+    _ => match applyTo a [OVar w] st {
+      (r, st1) => match materialize r st1 {
+        (x, st2) => applyTo b [x, OVar w] st2;
+      };
+    };
+  }
+}
+
+private fn arith(op : String, a : Operand, b : Operand, st : St) -> (Res, St) {
+  match unbox "Int" a st {
+    (u, st1) => match unbox "Int" b st1 {
+      (v, st2) => match bindNew "x" (RPrim op [u, v]) st2 {
+        (x, st3) => asRes (box "Int" x st3);
+      };
+    };
+  }
+}
+
+private fn unboxAll(vs : List Operand, acc : List Operand, st : St) -> (List Operand, St) {
+  match vs {
+    Nil => (reverse acc, st);
+    v :: rest => match unbox "Int" v st {
+      (u, st1) => unboxAll rest (u :: acc) st1;
+    };
+  }
+}
+
+private fn primN(_p : String, vs : List Operand, st : St) -> (Res, St) {
+  match vs {
+    [s, i, j] => match unboxAll [i, j] Nil st {
+      (us, st1) => (RCallOf "cirka$bytes_slice" (s :: us), st1);
+    };
+    [s, i, t, j, n] => match unboxAll [i, j, n] Nil st {
+      (us, st1) => match bindNew "e" (RCall "cirka$bytes_range_eq" (rangeArgs s t us)) st1 {
+        (e, st2) => (RCallOf "cirka$bool" [e], st2);
+      };
+    };
+    _ => match bindNew "x" (RExtern "cirka_argc" Nil) st {
+      (x, st1) => asRes (box "Int" x st1);
+    };
+  }
+}
+
+-- `s, i, t, j, n` from `s`, `t` and the integers `i, j, n`.
+private fn rangeArgs(s : Operand, t : Operand, us : List Operand) -> List Operand {
+  match us {
+    [i, j, n] => [s, i, t, j, n];
+    _ => [s, t];
+  }
+}
+
+-- ---- runtime functions ----
+
+private fn externRes(
+  cx : Cx,
+  md : Mode,
+  key : String,
+  name : String,
+  xs : List XTy,
+  r : XTy,
+  io : Bool,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
+  match exprs cx args st {
+    (vs, st1) => {
+      let n = length xs;
+      let k = length vs;
+      if (k < n || io && k == n && isVal md) {
+        closureOf key vs st1
+      } else {
+        runIfNot io md (externInline name xs r (firstN n vs) st1)
+      }
+    };
+  }
+}
+
+-- The call of the runtime function `name`: `Int` and `Char` arguments
+-- are taken out of their boxes, an integer result is boxed.
+private fn externInline(
+  name : String,
+  xs : List XTy,
+  r : XTy,
+  vs : List Operand,
+  st : St
+) -> (Res, St) {
+  match externArgs xs vs Nil st {
+    (os, st1) => match r {
+      XUnit => sideEffect name os st1;
+      XPtr => asRes (bindNew "x" (RExtern name os) st1);
+      _ => match bindNew "x" (RExtern name os) st1 {
+        (x, st2) => asRes (box (boxName r) x st2);
+      };
+    };
+  }
+}
+
+private fn boxName(t : XTy) -> String {
+  match t {
+    XChar => "Char";
+    _ => "Int";
+  }
+}
+
+private fn externArgs(
+  xs : List XTy,
+  vs : List Operand,
+  acc : List Operand,
+  st : St
+) -> (List Operand, St) {
+  match xs {
+    Nil => (reverse acc, st);
+    t :: rest => match vs {
+      Nil => (reverse acc, st);
+      v :: more => match t {
+        XPtr => externArgs rest more (v :: acc) st;
+        XUnit => externArgs rest more (v :: acc) st;
+        _ => match unbox (boxName t) v st {
+          (u, st1) => externArgs rest more (u :: acc) st1;
+        };
+      };
+    };
+  }
+}
+
+-- ---- lambdas ----
+
+-- A lambda lifted to a new function: its value is the closure of its free
+-- variables. A lambda whose body is an action takes the token too, so
+-- that its body runs directly. `\` with no binders and a `do` body is the
+-- value of a `do` block.
+private fn lambdaValue(
+  cx : Cx,
+  _loc : Loc,
+  bs : List Binder,
+  body : Expr,
+  st : St
+) -> (Operand, St) {
+  match cx {
+    MkCx g m top locals => {
+      let names = map binderName bs;
+      let fv = filter (\x => M.member x locals) (reverse (freeIn body names Nil));
+      let io = ioShaped cx body;
+      match nextLambda st {
+        (k, st1) => match freshAll (append fv names) Nil st1 {
+          (ps, st2) => match freshName "world" st2 {
+            (w, st3) => {
+              let name = top ++ "$l" ++ showInt k;
+              let inner =
+                foldl
+                  (\c, p => withLocal (fst p) (OVar (snd p)) c)
+                  (MkCx g m top Leaf)
+                  (zipStr (append fv names) ps);
+              let mirPs = map (\p => (p, TPtr)) (if (io) { append ps [w] } else { ps });
+              let md = if (io) { MRun w } else { MVal };
+              let st4 = liftFunction name mirPs (\s => exprTo inner md body DRet s) st3;
+              bindNew "c" (RMkClosure name (map (\x => M.findOr (OInt 0) x locals) fv)) st4
+            };
+          };
+        };
+      }
+    };
+  }
+}
+
+private fn binderName(b : Binder) -> String {
+  match b {
+    MkBinder _ x _ => x;
+  }
+}
+
+private fn freshAll(xs : List String, acc : List String, st : St) -> (List String, St) {
+  match xs {
+    Nil => (reverse acc, st);
+    x :: rest => match freshName (if (x == "_") { "unused" } else { x }) st {
+      (v, st1) => freshAll rest (v :: acc) st1;
+    };
+  }
+}
+
+-- Whether `e` is an action by its form: a `do` block, a known action
+-- applied to all its arguments, or an `if`, `match` or block of those.
+private fn ioShaped(cx : Cx, e : Expr) -> Bool {
+  match e {
+    EDo _ _ => True;
+    EIf _ _ a b => ioShaped cx a && ioShaped cx b;
+    EMatch _ _ alts => ioAlts cx alts;
+    EBlock _ _ body => ioShaped cx body;
+    _ => match spine e Nil {
+      (h, args) => match h {
+        EName _ q x => q /= "" && ioGlobal cx (q ++ "." ++ x) args;
+        EOpName _ q x => q /= "" && ioGlobal cx (q ++ "." ++ x) args;
+        _ => False;
+      };
+    };
+  }
+}
+
+private fn ioAlts(cx : Cx, alts : List Alt) -> Bool {
+  match alts {
+    Nil => False;
+    [MkAlt _ x] => ioShaped cx x;
+    MkAlt _ x :: rest => ioShaped cx x && ioAlts cx rest;
+  }
+}
+
+private fn ioGlobal(cx : Cx, key : String, args : List Expr) -> Bool {
+  match lookupGlobal cx key {
+    Just (GFn n io flags) => io && length (keptArgs flags args) == n;
+    Just (GPrim _ n io) => io && length args == n;
+    Just (GExtern _ xs _ io) => io && length args == length xs;
+    _ => False;
+  }
+}
+
+-- The free local variables of `e` that are not in `bound`, last first,
+-- after `acc`.
+private fn freeIn(e : Expr, bound : List String, acc : List String) -> List String {
+  match e {
+    EName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) {
+      x :: acc
+    } else {
+      acc
+    };
+    EOpName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) {
+      x :: acc
+    } else {
+      acc
+    };
+    EApp f a => freeIn a bound (freeIn f bound acc);
+    ELam _ bs body => freeIn body (append (map binderName bs) bound) acc;
+    ETuple _ xs => freeAll xs bound acc;
+    EList _ xs => freeAll xs bound acc;
+    EAnn _ x _ => freeIn x bound acc;
+    EIf _ c a b => freeAll [c, a, b] bound acc;
+    _ => freeMore e bound acc;
+  }
+}
+
+private fn freeMore(e : Expr, bound : List String, acc : List String) -> List String {
+  match e {
+    EMatch _ x alts => foldl (\a, alt => freeAlt alt bound a) (freeIn x bound acc) alts;
+    EBlock _ lets body => freeLets lets body bound acc;
+    EDo _ ss => freeStmts ss bound acc;
+    _ => acc;
+  }
+}
+
+private fn freeAll(xs : List Expr, bound : List String, acc : List String) -> List String {
+  foldl (\a, x => freeIn x bound a) acc xs
+}
+
+private fn freeAlt(alt : Alt, bound : List String, acc : List String) -> List String {
+  match alt {
+    MkAlt p x => freeIn x (append (patVarsOf p) bound) acc;
+  }
+}
+
+private fn freeLets(
+  lets : List LetBind,
+  body : Expr,
+  bound : List String,
+  acc : List String
+) -> List String {
+  match lets {
+    Nil => freeIn body bound acc;
+    MkLet _ x _ v :: rest => freeLets rest body (x :: bound) (freeIn v bound acc);
+  }
+}
+
+private fn freeStmts(ss : List Stmt, bound : List String, acc : List String) -> List String {
+  match ss {
+    Nil => acc;
+    s :: rest => match s {
+      SExpr x => freeStmts rest bound (freeIn x bound acc);
+      SBind _ x v => freeStmts rest (x :: bound) (freeIn v bound acc);
+      SLet (MkLet _ x _ v) => freeStmts rest (x :: bound) (freeIn v bound acc);
+    };
+  }
+}
+
+-- The variables of a pattern of the tree.
+private fn patVarsOf(p : Pat) -> List String {
+  match p {
+    PVar _ x => [x];
+    PCon _ _ _ ps => concatMap patVarsOf ps;
+    PTuple _ ps => concatMap patVarsOf ps;
+    PList _ ps => concatMap patVarsOf ps;
+    _ => Nil;
+  }
+}
+
+-- ---- the module ----
+
+-- The functions that lowering adds: one for each constructor with fields,
+-- primitive and runtime function (for their values), and for each
+-- comparison at each type; the support functions; and `main`, which runs
+-- the program's `main` with the world token and returns 0. Only the
+-- functions that `main` reaches are kept (the caller has checked that the
+-- program defines `main`, `requireMain`).
+private fn assemble(g : Globals, rs : List Resolved, fs : List Function) -> Mir.Module {
+  match g {
+    MkGlobals gs ts _ => {
+      let wrappers = flatten (map (\kv => wrapperOf (fst kv) (snd kv)) (M.toList gs));
+      let entry = entryMain gs rs;
+      let all = append fs (append wrappers (append cmpFunctions (append supportFunctions entry)));
+      let seen = reach (M.fromList (map (\f => (functionName f, f)) all)) ["main"] Leaf;
+      let kept = filter (\f => M.member (functionName f) seen) all;
+      Mir.MkModule (typesOf ts rs kept) (externsOf gs kept) kept
+    };
+  }
+}
+
+private fn functionName(f : Function) -> String {
+  match f {
+    MkFunction n _ _ _ => n;
+  }
+}
+
+-- The parameters `p0`, `p1`... and the world token when `io`.
+private fn wrapperParams(n : Int, io : Bool) -> List (String, Ty) {
+  let ps = map (\i => ("p" ++ showInt i, TPtr)) (range 0 (n - 1));
+  if (io) { append ps [(worldParam, TPtr)] } else { ps }
+}
+
+private fn paramOps(ps : List (String, Ty)) -> List Operand { map (\p => OVar (fst p)) ps }
+
+private fn wrapperOf(key : String, g : GInfo) -> List Function {
+  match g {
+    GCon tname name n => if (n == 0) {
+      Nil
+    } else {
+      oneFunction key (wrapperParams n False) (\ps, st => conBody tname name ps st)
+    };
+    GPrim p n io => if (isCmp p) {
+      Nil
+    } else {
+      oneFunction key (wrapperParams n io) (\ps, st => primBody p n io ps st)
+    };
+    GExtern name xs r io =>
+      oneFunction key (wrapperParams (length xs) io) (\ps, st => externBody name xs r ps st);
+    GFn _ _ _ => Nil;
+  }
+}
+
+private fn conBody(tname : String, name : String, ps : List (String, Ty), st : St) -> St {
+  match bindNew "o" (RAlloc tname name (paramOps ps)) st {
+    (o, st1) => close (TRet o) st1;
+  }
+}
+
+private fn primBody(p : String, n : Int, io : Bool, ps : List (String, Ty), st : St) -> St {
+  match primInline p (firstN n (paramOps ps)) (if (io) { worldParam } else { "" }) st {
+    (r, st1) => giveRes DRet r st1;
+  }
+}
+
+private fn externBody(
+  name : String,
+  xs : List XTy,
+  r : XTy,
+  ps : List (String, Ty),
+  st : St
+) -> St {
+  match externInline name xs r (firstN (length xs) (paramOps ps)) st {
+    (x, st1) => giveRes DRet x st1;
+  }
+}
+
+private fn oneFunction(
+  key : String,
+  ps : List (String, Ty),
+  body : List (String, Ty) -> St -> St
+) -> List Function {
+  match buildFunction key ps TPtr (body ps) {
+    Ok fs => fs;
+    Err _ => Nil;
+  }
+}
+
+-- The comparisons as functions of two values, for each operator and type.
+private fn cmpFunctions() -> List Function {
+  concatMap (\ty => concatMap (\op => cmpWrapper op ty) ["==", "/=", "<", "<=", ">", ">="]) [
+    "Int",
+    "Char",
+    "String"
+  ]
+}
+
+private fn cmpWrapper(op : String, ty : String) -> List Function {
+  oneFunction (cmpFunction op ty) (wrapperParams 2 False) (\ps, st => cmpBody op ty ps st)
+}
+
+private fn cmpBody(op : String, ty : String, ps : List (String, Ty), st : St) -> St {
+  match compareAll ty op (paramOps ps) st {
+    (c, st1) => close (TTailCall "cirka$bool" [c]) st1;
+  }
+}
+
+-- The module of the program: the last one (the modules come in the order
+-- of their dependencies).
+private fn entryName(rs : List Resolved) -> String {
+  match reverse rs {
+    MkResolved m _ _ _ :: _ => m;
+    Nil => "Main";
+  }
+}
+
+private fn entryMain(gs : Map GInfo, rs : List Resolved) -> List Function {
+  let key = entryName rs ++ ".main";
+  match M.lookup key gs {
+    Just (GFn n io _) => mainFunction key n io;
+    _ => Nil;
+  }
+}
+
+-- `main`: a `()` for each parameter of the program's `main` (its
+-- capabilities) and for the world token, the call, then 0.
+private fn mainFunction(key : String, n : Int, io : Bool) -> List Function {
+  let units = map (\i => "cap%" ++ showInt i) (range 0 (n - 1));
+  let all = if (io) { append units [worldParam] } else { units };
+  let allocs = map (\u => ILet u (RAlloc "Prelude.Unit" "MkUnit" Nil)) all;
+  let call = ILet "r%" (RCall key (map OVar all));
+  [MkFunction "main" Nil TI64 [MkBlock "entry" Nil (append allocs [call]) (TRet (OInt 0))]]
+}
+
+-- The names that the functions `todo` reach (a work list).
+private fn reach(byName : Map Function, todo : List String, seen : Map Bool) -> Map Bool {
+  match todo {
+    Nil => seen;
+    n :: rest => if (M.member n seen) {
+      reach byName rest seen
+    } else {
+      match M.lookup n byName {
+        Nothing => reach byName rest (M.insert n True seen);
+        Just f => reach byName (append (calleesOf f) rest) (M.insert n True seen);
+      }
+    };
+  }
+}
+
+private fn blocksOfFn(f : Function) -> List Block {
+  match f {
+    MkFunction _ _ _ bs => bs;
+  }
+}
+
+private fn calleesOf(f : Function) -> List String { concatMap blockCallees (blocksOfFn f) }
+
+private fn blockCallees(b : Block) -> List String {
+  match b {
+    MkBlock _ _ ins t => append (concatMap instrCallee ins) (termCallee t);
+  }
+}
+
+private fn instrCallee(i : Instr) -> List String {
+  match i {
+    ILet _ (RCall f _) => [f];
+    ILet _ (RMkClosure f _) => [f];
+    _ => Nil;
+  }
+}
+
+private fn termCallee(t : Term) -> List String {
+  match t {
+    TTailCall f _ => [f];
+    _ => Nil;
+  }
+}
+
+-- The types that the kept functions name: the boxes, the tuples, then the
+-- data types in the order of the modules.
+private fn typesOf(ts : Map CtorType, rs : List Resolved, fs : List Function) -> List TypeDef {
+  let used = foldl (\acc, f => foldl usedTypes acc (blocksOfFn f)) Leaf fs;
+  let builtin = [boxType "Int" "I", boxType "Char" "C", tupleDef 2, tupleDef 3];
+  let datas = map (\ct => typeDef ct) (concatMap (\r => moduleTypes ts r) rs);
+  filter (\t => M.member (typeDefName t) used) (append builtin datas)
+}
+
+private fn boxType(name : String, ctor : String) -> TypeDef {
+  MkTypeDef name [MkCtor ctor 0 [MkField "v" TI64]]
+}
+
+private fn tupleDef(n : Int) -> TypeDef { typeDef (tupleType n) }
+
+private fn typeDef(ct : CtorType) -> TypeDef {
+  match ct {
+    MkCtorType name ctors => MkTypeDef name (ctorDefs ctors 0);
+  }
+}
+
+private fn ctorDefs(ctors : List (String, Int), tag : Int) -> List Ctor {
+  match ctors {
+    Nil => Nil;
+    (name, n) :: rest =>
+      MkCtor name tag (map (\k => MkField ("f" ++ showInt k) TPtr) (range 0 (n - 1)))
+        :: ctorDefs rest (tag + 1);
+  }
+}
+
+private fn typeDefName(t : TypeDef) -> String {
+  match t {
+    MkTypeDef n _ => n;
+  }
+}
+
+private fn moduleTypes(ts : Map CtorType, r : Resolved) -> List CtorType {
+  match r {
+    MkResolved m _ _ md => concatMap (\d => dataType ts m d) (declsOf md);
+  }
+}
+
+private fn dataType(ts : Map CtorType, m : String, d : Decl) -> List CtorType {
+  match d {
+    DData _ _ name _ _ => match M.lookup (m ++ "." ++ name) ts {
+      Just ct => [ct];
+      Nothing => Nil;
+    };
+    _ => Nil;
+  }
+}
+
+private fn usedTypes(acc : Map Bool, b : Block) -> Map Bool {
+  match b {
+    MkBlock _ _ ins t => foldl usedInInstr (usedInTerm acc t) ins;
+  }
+}
+
+private fn usedInInstr(acc : Map Bool, i : Instr) -> Map Bool {
+  match i {
+    ILet _ (RAlloc ty _ _) => M.insert ty True acc;
+    ILet _ (RProj _ ty _ _) => M.insert ty True acc;
+    _ => acc;
+  }
+}
+
+private fn usedInTerm(acc : Map Bool, t : Term) -> Map Bool {
+  match t {
+    TSwitch _ arms => foldl (\a, arm => usedInArm a arm) acc arms;
+    _ => acc;
+  }
+}
+
+private fn usedInArm(acc : Map Bool, a : Arm) -> Map Bool {
+  match a {
+    ArmCtor ty _ _ => M.insert ty True acc;
+    _ => acc;
+  }
+}
+
+-- The runtime functions that the kept functions call: those of the
+-- support functions, then those of the library (each name once).
+private fn externsOf(gs : Map GInfo, fs : List Function) -> List Extern {
+  let used = foldl (\acc, f => foldl usedExterns acc (blocksOfFn f)) Leaf fs;
+  let declared = append supportExterns (concatMap (\kv => externDecl (snd kv)) (M.toList gs));
+  filter (\e => M.member (externName e) used) (uniqueExterns declared Leaf)
+}
+
+private fn externName(e : Extern) -> String {
+  match e {
+    MkExtern n _ _ => n;
+  }
+}
+
+private fn uniqueExterns(es : List Extern, seen : Map Bool) -> List Extern {
+  match es {
+    Nil => Nil;
+    e :: rest => if (M.member (externName e) seen) {
+      uniqueExterns rest seen
+    } else {
+      e :: uniqueExterns rest (M.insert (externName e) True seen)
+    };
+  }
+}
+
+private fn externDecl(g : GInfo) -> List Extern {
+  match g {
+    GExtern name xs r _ => [MkExtern name (map mirTy xs) (mirResult r)];
+    _ => Nil;
+  }
+}
+
+private fn mirTy(t : XTy) -> Ty {
+  match t {
+    XInt => TI64;
+    XChar => TI64;
+    _ => TPtr;
+  }
+}
+
+private fn mirResult(t : XTy) -> Maybe Ty {
+  match t {
+    XUnit => Nothing;
+    _ => Just (mirTy t);
+  }
+}
+
+private fn usedExterns(acc : Map Bool, b : Block) -> Map Bool {
+  match b {
+    MkBlock _ _ ins _ => foldl usedExtern acc ins;
+  }
+}
+
+private fn usedExtern(acc : Map Bool, i : Instr) -> Map Bool {
+  match i {
+    ILet _ (RExtern f _) => M.insert f True acc;
+    _ => acc;
+  }
+}

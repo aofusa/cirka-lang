@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mir/bad_var.mir:1:4: error: in `main`: undefined variable `y`

@@ -1,0 +1,442 @@
+-- The MIR of the selfhost compiler (17-selfhost.md §5): the subset of the
+-- MIR of 06-ir.md §2 that lowering produces and the code generator reads,
+-- and its printer in the text form of 06-ir.md §2.1, which the Rust tool
+-- `cirka-mir` reads (`check`, `interp`).
+--
+-- Values are `ptr` (an object) or `i64` (a machine integer: the field of a
+-- boxed `Int` or `Char`, the operands of `prim`, the arguments of runtime
+-- functions). Every `ptr` parameter is owned (17-selfhost.md §6).
+module Mir;
+
+import Data.String as S;
+import Map as M (Map);
+import Text (byteAt, escapeStr, joinRev, substr);
+
+-- ---- the MIR ----
+
+-- The representation of a value.
+data Ty {
+  TPtr;
+  TI64;
+}
+
+-- An operand: a variable, an integer, or a string (a static object).
+data Operand {
+  OVar String;
+  OInt Int;
+  OStr String;
+}
+
+-- The right-hand side of `let`. A constructor is named by its type and
+-- its own name; `RProj x ty con field` reads a field.
+data Rhs {
+  RLit Operand;
+  RPrim String (List Operand);
+  RAlloc String String (List Operand);
+  RProj String String String String;
+  RCall String (List Operand);
+  RApply String (List Operand);
+  RMkClosure String (List Operand);
+  RExtern String (List Operand);
+}
+
+-- An instruction. `ILet "_" rhs` binds nothing.
+data Instr {
+  ILet String Rhs;
+  IDup String;
+  IDrop String;
+}
+
+-- An arm of `switch`: a constructor (type, name), an integer, or the
+-- default; each names its block.
+data Arm {
+  ArmCtor String String String;
+  ArmInt Int String;
+  ArmDefault String;
+}
+
+-- The last instruction of a block.
+data Term {
+  TRet Operand;
+  TJump String (List Operand);
+  TSwitch String (List Arm);
+  TTailCall String (List Operand);
+  TPanic String;
+}
+
+-- `MkBlock label params instrs term`.
+data Block { MkBlock String (List (String, Ty)) (List Instr) Term; }
+
+-- `MkFunction name params result blocks`; the first block is the entry.
+data Function { MkFunction String (List (String, Ty)) Ty (List Block); }
+
+data Field { MkField String Ty; }
+
+-- `MkCtor name tag fields`.
+data Ctor { MkCtor String Int (List Field); }
+
+data TypeDef { MkTypeDef String (List Ctor); }
+
+-- `MkExtern name params result`: a function of the runtime (C ABI);
+-- `Nothing` is `void`.
+data Extern { MkExtern String (List Ty) (Maybe Ty); }
+
+data Module { MkModule (List TypeDef) (List Extern) (List Function); }
+
+-- ---- lookups ----
+
+-- The constructors of the type `name` among `tys`.
+fn typeCtors(tys : List TypeDef, name : String) -> Maybe (List Ctor) {
+  match tys {
+    Nil => Nothing;
+    MkTypeDef n cs :: rest => if (n == name) { Just cs } else { typeCtors rest name };
+  }
+}
+
+-- The constructor `name` among `cs`.
+fn findCtor(cs : List Ctor, name : String) -> Maybe Ctor {
+  match cs {
+    Nil => Nothing;
+    c :: rest => match c {
+      MkCtor n _ _ => if (n == name) { Just c } else { findCtor rest name };
+    };
+  }
+}
+
+-- The constructor `c` of the type `ty`.
+fn lookupCtor(tys : List TypeDef, ty : String, c : String) -> Maybe Ctor {
+  match typeCtors tys ty {
+    Nothing => Nothing;
+    Just cs => findCtor cs c;
+  }
+}
+
+-- The key of the constructor `c` of the type `ty` in a table of
+-- constructors. Names may contain any byte, so the length comes first.
+fn ctorKey(ty : String, c : String) -> String { showInt (strLength ty) ++ ":" ++ ty ++ c }
+
+-- The constructors of the types, by `ctorKey`, built once per module.
+fn ctorTable(tys : List TypeDef) -> Map Ctor { foldl addTypeDef M.Leaf tys }
+
+-- `m` with the constructors of `t`; the first of a name stays (as
+-- `lookupCtor`).
+fn addTypeDef(m : Map Ctor, t : TypeDef) -> Map Ctor {
+  match t {
+    MkTypeDef ty cs => foldl (addCtor ty) m cs;
+  }
+}
+
+private fn addCtor(ty : String, m : Map Ctor, c : Ctor) -> Map Ctor {
+  match c {
+    MkCtor n _ _ => {
+      let k = ctorKey ty n;
+      if (M.member k m) { m } else { M.insert k c m }
+    };
+  }
+}
+
+-- The constructor `c` of the type `ty` in a table of `ctorTable`.
+fn ctorIn(m : Map Ctor, ty : String, c : String) -> Maybe Ctor { M.lookup (ctorKey ty c) m }
+
+-- Whether the type is `ptr`.
+fn isPtr(t : Ty) -> Bool {
+  match t {
+    TPtr => True;
+    TI64 => False;
+  }
+}
+
+-- ---- names ----
+
+fn tyName(t : Ty) -> String {
+  match t {
+    TPtr => "ptr";
+    TI64 => "i64";
+  }
+}
+
+-- A byte that can start a name: a letter or one of `_ $ % ' #`.
+fn isNameStart(b : Int) -> Bool {
+  (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || b
+    == 95
+    || b
+    == 36
+    || b
+    == 37
+    || b
+    == 39
+    || b
+    == 35
+}
+
+-- A byte that can continue a name: also a digit or `.`.
+fn isNameByte(b : Int) -> Bool { isNameStart b || (b >= 48 && b <= 57) || b == 46 }
+
+-- `s` as a name in the text: as it is when it reads back as one name,
+-- otherwise between backquotes with `` ` `` and `\` escaped (operator
+-- names such as `Prelude.++`).
+fn mirName(s : String) -> String {
+  if (isPlainName s) {
+    s
+  } else {
+    joinRev ("`" :: quoteParts s (strLength s) 0 0 ["`"])
+  }
+}
+
+private fn isPlainName(s : String) -> Bool {
+  if (strLength s == 0) { False } else { isNameStart (byteAt s 0) && plainFrom s 1 }
+}
+
+private fn plainFrom(s : String, k : Int) -> Bool {
+  if (k >= strLength s) {
+    True
+  } else if (isNameByte (byteAt s k)) {
+    plainFrom s (k + 1)
+  } else {
+    False
+  }
+}
+
+-- The parts of `[r, n)` of `s` with `` ` `` and `\` escaped, last first,
+-- after `acc`: `[r, k)` needs no escape.
+private fn quoteParts(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    substr s r k :: acc
+  } else {
+    let b = byteAt s k;
+    if (b == 96 || b == 92) {
+      quoteParts s n k (k + 1) ("\\" :: substr s r k :: acc)
+    } else {
+      quoteParts s n r (k + 1) acc
+    }
+  }
+}
+
+-- ---- the printer ----
+
+-- The module in the text form: types, externs, then the functions, with
+-- an empty line before each function (as `cirka-mir`'s printer).
+fn printModule(m : Module) -> String {
+  match m {
+    MkModule ts es fs =>
+      S.concat
+        (append
+          (map printType ts)
+          (append (map printExtern es) (functionParts (isEmpty ts && isEmpty es) fs)));
+  }
+}
+
+private fn isEmpty[implicit a : Type](xs : List a) -> Bool {
+  match xs {
+    Nil => True;
+    _ => False;
+  }
+}
+
+private fn functionParts(first : Bool, fs : List Function) -> List String {
+  match fs {
+    Nil => Nil;
+    f :: rest => if (first) {
+      printFunction f :: functionParts False rest
+    } else {
+      "\n" :: printFunction f :: functionParts False rest
+    };
+  }
+}
+
+-- `type T { C = 0 {}, D = 1 { a: ptr, b: i64 } }`.
+fn printType(t : TypeDef) -> String {
+  match t {
+    MkTypeDef n cs =>
+      "type " ++ mirName n ++ " { " ++ S.intercalate ", " (map printCtor cs) ++ " }\n";
+  }
+}
+
+private fn printCtor(c : Ctor) -> String {
+  match c {
+    MkCtor n tag fs => mirName n ++ " = " ++ showInt tag ++ " {" ++ fieldsText fs ++ "}";
+  }
+}
+
+private fn fieldsText(fs : List Field) -> String {
+  match fs {
+    Nil => "";
+    _ => " " ++ S.intercalate ", " (map fieldText fs) ++ " ";
+  }
+}
+
+private fn fieldText(f : Field) -> String {
+  match f {
+    MkField n t => mirName n ++ ": " ++ tyName t;
+  }
+}
+
+-- `extern fn f(ptr, i64) -> void`.
+fn printExtern(e : Extern) -> String {
+  match e {
+    MkExtern n ps r =>
+      "extern fn "
+        ++ mirName n
+        ++ "("
+        ++ S.intercalate ", " (map tyName ps)
+        ++ ") -> "
+        ++ resultName r
+        ++ "\n";
+  }
+}
+
+private fn resultName(r : Maybe Ty) -> String {
+  match r {
+    Nothing => "void";
+    Just t => tyName t;
+  }
+}
+
+fn printFunction(f : Function) -> String {
+  match f {
+    MkFunction n ps r bs =>
+      S.concat
+        (("fn "
+          ++ mirName n
+          ++ "("
+          ++ S.intercalate ", " (map paramText ps)
+          ++ ") -> "
+          ++ tyName r
+          ++ " {\n")
+          :: append (concatMap blockParts bs) ["}\n"]);
+  }
+}
+
+-- A parameter of a function: every `ptr` parameter is owned.
+private fn paramText(p : (String, Ty)) -> String {
+  match p {
+    (n, TPtr) => mirName n ++ ": ptr @owned";
+    (n, TI64) => mirName n ++ ": i64";
+  }
+}
+
+private fn blockParamText(p : (String, Ty)) -> String {
+  match p {
+    (n, t) => mirName n ++ ": " ++ tyName t;
+  }
+}
+
+private fn blockParts(b : Block) -> List String {
+  match b {
+    MkBlock l ps ins t =>
+      (mirName l ++ blockParams ps ++ ":\n")
+        :: append (map (\i => "  " ++ printInstr i ++ "\n") ins) ["  " ++ printTerm t ++ "\n"];
+  }
+}
+
+private fn blockParams(ps : List (String, Ty)) -> String {
+  match ps {
+    Nil => "";
+    _ => "(" ++ S.intercalate ", " (map blockParamText ps) ++ ")";
+  }
+}
+
+fn printInstr(i : Instr) -> String {
+  match i {
+    ILet "_" rhs => "let _ = " ++ printRhs rhs;
+    ILet x rhs => "let " ++ mirName x ++ " = " ++ printRhs rhs;
+    IDup x => "dup " ++ mirName x;
+    IDrop x => "drop " ++ mirName x;
+  }
+}
+
+fn printOperand(o : Operand) -> String {
+  match o {
+    OVar x => mirName x;
+    OInt k => showInt k;
+    OStr s => escapeStr s;
+  }
+}
+
+-- `(a, b)`.
+fn printArgs(os : List Operand) -> String { "(" ++ S.intercalate ", " (map printOperand os) ++ ")" }
+
+fn printRhs(rhs : Rhs) -> String {
+  match rhs {
+    RLit o => "lit " ++ printOperand o;
+    RPrim p os => "prim " ++ p ++ printArgs os;
+    RAlloc ty c os => "alloc " ++ mirName (ty ++ "." ++ c) ++ printArgs os;
+    RProj x ty c f => "proj " ++ mirName x ++ " " ++ mirName (ty ++ "." ++ c ++ "." ++ f);
+    RCall f os => "call " ++ mirName f ++ printArgs os;
+    RApply x os => "apply " ++ mirName x ++ printArgs os;
+    RMkClosure f os => "mkclosure " ++ mirName f ++ printArgs os;
+    RExtern f os => "extern " ++ mirName f ++ printArgs os;
+  }
+}
+
+fn printTerm(t : Term) -> String {
+  match t {
+    TRet o => "ret " ++ printOperand o;
+    TJump l Nil => "jump " ++ mirName l;
+    TJump l os => "jump " ++ mirName l ++ printArgs os;
+    TSwitch x arms =>
+      "switch " ++ mirName x ++ " { " ++ S.intercalate ", " (map armText arms) ++ " }";
+    TTailCall f os => "tailcall " ++ mirName f ++ printArgs os;
+    TPanic msg => "panic " ++ escapeStr msg;
+  }
+}
+
+private fn armText(a : Arm) -> String {
+  match a {
+    ArmCtor ty c l => mirName (ty ++ "." ++ c) ++ " => " ++ mirName l;
+    ArmInt k l => showInt k ++ " => " ++ mirName l;
+    ArmDefault l => "default => " ++ mirName l;
+  }
+}
+
+tests {
+  test "names that are not identifiers are quoted" do {
+    assert (mirName "Prelude.map" == "Prelude.map" && mirName "x$l3" == "x$l3") "plain";
+    assert (mirName "Prelude.++" == "`Prelude.++`" && mirName "a`b\\c" == "`a\\`b\\\\c`") "quoted";
+    assert (mirName "1x" == "`1x`" && mirName "" == "``") "start"
+  }
+
+  test "a small module prints as cirka-mir prints it" {
+    let m =
+      MkModule
+        [
+          MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]],
+          MkTypeDef "B" [MkCtor "F" 0 Nil, MkCtor "T" 1 Nil]
+        ]
+        [MkExtern "cirka_write_i64" [TI64] Nothing]
+        [
+          MkFunction "main" Nil TI64 [
+            MkBlock
+              "entry"
+              Nil
+              [
+                ILet "x" (RAlloc "Int" "I" [OInt 5]),
+                ILet "v" (RProj "x" "Int" "I" "v"),
+                IDrop "x",
+                ILet "_" (RExtern "cirka_write_i64" [OVar "v"])
+              ]
+              (TSwitch "v" [ArmInt 5 "done", ArmDefault "done"]),
+            MkBlock "done" Nil Nil (TRet (OInt 0))
+          ]
+        ];
+    let expected =
+      S.concat [
+        "type Int { I = 0 { v: i64 } }\n",
+        "type B { F = 0 {}, T = 1 {} }\n",
+        "extern fn cirka_write_i64(i64) -> void\n",
+        "\nfn main() -> i64 {\nentry:\n",
+        "  let x = alloc Int.I(5)\n  let v = proj x Int.I.v\n  drop x\n",
+        "  let _ = extern cirka_write_i64(v)\n  switch v { 5 => done, default => done }\n",
+        "done:\n  ret 0\n}\n"
+      ];
+    assert (printModule m == expected) "module"
+  }
+
+  test "strings and panics are escaped" do {
+    assert (printOperand (OStr "a\"b\n") == "\"a\\\"b\\n\"") "string";
+    assert (printTerm (TPanic "x\ty") == "panic \"x\\ty\"") "panic";
+    assert (printTerm (TJump "l" [OVar "a", OInt (0 - 2)]) == "jump l(a, -2)") "jump"
+  }
+}

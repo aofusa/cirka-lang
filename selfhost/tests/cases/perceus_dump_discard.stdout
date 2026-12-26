@@ -1,0 +1,27 @@
+type Unit { MkUnit = 0 {} }
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn u() -> ptr {
+entry:
+  let x = alloc Unit.MkUnit()
+  ret x
+}
+
+fn make(n: i64) -> ptr {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  let b = alloc Int.I(n)
+  ret b
+}
+
+fn main() -> i64 {
+entry:
+  let _0 = call u()
+  drop _0
+  let _1 = call make(7)
+  drop _1
+  ret 0
+}

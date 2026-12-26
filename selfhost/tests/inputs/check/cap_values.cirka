@@ -1,0 +1,15 @@
+module Main;
+
+data Box { MkBox (Cap FileSystem); }
+
+fn keep(fs : Cap FileSystem) -> Box { MkBox fs }
+
+fn use(erased fs : Cap FileSystem, n : Int) -> Int { n }
+
+fn twice(fs : Cap FileSystem) -> Int { use fs (use fs 1) }
+
+fn main(fs : Cap FileSystem) -> IO () {
+  let b = keep fs;
+  let f = \c => use c 2;
+  printInt (twice fs + f fs)
+}

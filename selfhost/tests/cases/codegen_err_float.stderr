@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mir/bad_float.mir:3:7: error: floating-point numbers are not supported by the selfhost compiler

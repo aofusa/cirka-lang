@@ -1,0 +1,146 @@
+// Closures through cirka_apply_N: an exact call, partial applications
+// (a PAP, shared and then unique), over-application of a FUN and of a PAP,
+// and a closure of 8 arguments filled in three steps, also with an `apply`
+// of 5 arguments (4, then 1).
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  drop x
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// add3 k a b = 100 * k + 10 * a + b
+fn add3(k: ptr @owned, a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj k Int.I.v
+  let y = proj a Int.I.v
+  let z = proj b Int.I.v
+  drop k
+  drop a
+  drop b
+  let x1 = prim mul(x, 100)
+  let y1 = prim mul(y, 10)
+  let s = prim add(x1, y1)
+  let s2 = prim add(s, z)
+  let r = alloc Int.I(s2)
+  ret r
+}
+
+fn plus(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  drop a
+  drop b
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+// adder a = \b => a + b
+fn adder(a: ptr @owned) -> ptr {
+entry:
+  let c = mkclosure plus(a)
+  ret c
+}
+
+// pair a b = \c => add3 a b c
+fn pair(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let c = mkclosure add3(a, b)
+  ret c
+}
+fn sum8(a1: ptr @owned, a2: ptr @owned, a3: ptr @owned, a4: ptr @owned, a5: ptr @owned, a6: ptr @owned, a7: ptr @owned, a8: ptr @owned) -> ptr {
+entry:
+  let v1 = proj a1 Int.I.v
+  drop a1
+  let v2 = proj a2 Int.I.v
+  drop a2
+  let v3 = proj a3 Int.I.v
+  drop a3
+  let v4 = proj a4 Int.I.v
+  drop a4
+  let v5 = proj a5 Int.I.v
+  drop a5
+  let v6 = proj a6 Int.I.v
+  drop a6
+  let v7 = proj a7 Int.I.v
+  drop a7
+  let v8 = proj a8 Int.I.v
+  drop a8
+  let s2 = prim add(v1, v2)
+  let s3 = prim add(s2, v3)
+  let s4 = prim add(s3, v4)
+  let s5 = prim add(s4, v5)
+  let s6 = prim add(s5, v6)
+  let s7 = prim add(s6, v7)
+  let s8 = prim add(s7, v8)
+  let r = alloc Int.I(s8)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let k = alloc Int.I(1)
+  let f = mkclosure add3(k)
+  dup f
+  let i2 = alloc Int.I(2)
+  let i3 = alloc Int.I(3)
+  let r1 = apply f(i2, i3)
+  let _ = call show(r1)
+  dup f
+  let i4 = alloc Int.I(4)
+  let p = apply f(i4)
+  dup p
+  let i5 = alloc Int.I(5)
+  let r2 = apply p(i5)
+  let _ = call show(r2)
+  let i6 = alloc Int.I(6)
+  let r3 = apply p(i6)
+  let _ = call show(r3)
+  drop f
+  let g = mkclosure adder()
+  let i7 = alloc Int.I(7)
+  let i8 = alloc Int.I(8)
+  let r4 = apply g(i7, i8)
+  let _ = call show(r4)
+  let h = mkclosure pair()
+  let j1 = alloc Int.I(1)
+  let q = apply h(j1)
+  let j2 = alloc Int.I(2)
+  let j3 = alloc Int.I(3)
+  let r5 = apply q(j2, j3)
+  let _ = call show(r5)
+  let s = mkclosure sum8()
+  dup s
+  let b1 = alloc Int.I(1)
+  let b2 = alloc Int.I(2)
+  let b3 = alloc Int.I(3)
+  let t1 = apply s(b1, b2, b3)
+  let b4 = alloc Int.I(4)
+  let b5 = alloc Int.I(5)
+  let t2 = apply t1(b4, b5)
+  let b6 = alloc Int.I(6)
+  let b7 = alloc Int.I(7)
+  let b8 = alloc Int.I(8)
+  let r6 = apply t2(b6, b7, b8)
+  let _ = call show(r6)
+  let c1 = alloc Int.I(1)
+  let c2 = alloc Int.I(2)
+  let c3 = alloc Int.I(3)
+  let c4 = alloc Int.I(4)
+  let c5 = alloc Int.I(5)
+  let u1 = apply s(c1, c2, c3, c4, c5)
+  let c6 = alloc Int.I(6)
+  let c7 = alloc Int.I(7)
+  let c8 = alloc Int.I(8)
+  let r7 = apply u1(c6, c7, c8)
+  let _ = call show(r7)
+  ret 0
+}

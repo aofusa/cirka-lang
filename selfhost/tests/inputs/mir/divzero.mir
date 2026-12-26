@@ -1,0 +1,20 @@
+// The smallest Int divided by -1 wraps around (the quotient is the
+// smallest Int, the remainder 0, as in Stage 0 and `cirka-mir`); a
+// division by 0 (the number of arguments) stops with "divide by zero" and exit code 1.
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_argc() -> i64
+
+fn main() -> i64 {
+entry:
+  let q = prim div(-9223372036854775808, -1)
+  let r = prim rem(-9223372036854775808, -1)
+  let _ = extern cirka_write_i64(q)
+  let _ = extern cirka_write_char(10)
+  let _ = extern cirka_write_i64(r)
+  let _ = extern cirka_write_char(10)
+  let n = extern cirka_argc()
+  let d = prim div(7, n)
+  let _ = extern cirka_write_i64(d)
+  ret 0
+}

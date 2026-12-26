@@ -1,0 +1,5 @@
+f = \x, _y => x <- y | z @ ?w;
+a === b -> (+ 1) `div` A.+ c :: d;
+p.q -- comment
+--- also a comment
+x ==> y; [1, 2] {-1} --| e

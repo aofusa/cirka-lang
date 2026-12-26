@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mircheck/path.mir:4:4: error: in `main`, block `zero`: ownership of `p` differs between predecessors of block `out`

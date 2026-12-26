@@ -1,0 +1,5 @@
+module Main;
+
+fn inc(x : Int) -> Int { x + 1 }
+
+fn twice(f : Int -> Int, x : Int) -> Int { f (f x) }

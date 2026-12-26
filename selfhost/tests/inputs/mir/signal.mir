@@ -1,0 +1,11 @@
+// A program that a signal ends (`cirka_exit_signal(15)`): `run` ends with
+// 128 + 15.
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_exit_signal(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("bye\n")
+  let _ = extern cirka_exit_signal(15)
+  ret 0
+}

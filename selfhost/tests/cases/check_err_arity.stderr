@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/check/err_arity.cirka:5:5: error: the constructor `Just` has 1 field, but the pattern gives 0

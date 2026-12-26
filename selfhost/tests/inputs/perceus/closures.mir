@@ -1,0 +1,46 @@
+// Perceus: `mkclosure` consumes what it captures and `apply` consumes the
+// closure and its arguments, so a closure or a value used twice is dup'ed.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn add(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// adder a = \b => a + b
+fn adder(a: ptr @owned) -> ptr {
+entry:
+  let c = mkclosure add(a)
+  ret c
+}
+
+fn main() -> i64 {
+entry:
+  let k = alloc Int.I(10)
+  let f = call adder(k)
+  let one = alloc Int.I(1)
+  let r1 = apply f(one)
+  let two = alloc Int.I(2)
+  let r2 = apply f(two)
+  let _ = call show(r1)
+  let _ = call show(r2)
+  let x = alloc Int.I(5)
+  let g = mkclosure add(x)
+  let r3 = apply g(x)
+  let _ = call show(r3)
+  ret 0
+}

@@ -1,0 +1,5 @@
+${PROJECT}/tests/inputs/lex/err_number.cirka:1:1: error: invalid number literal
+${PROJECT}/tests/inputs/lex/err_number.cirka:1:7: error: number literal without digits
+${PROJECT}/tests/inputs/lex/err_number.cirka:1:10: error: integer literal is too large
+${PROJECT}/tests/inputs/lex/err_number.cirka:1:30: error: invalid number literal
+${PROJECT}/tests/inputs/lex/err_number.cirka:1:36: error: invalid number literal

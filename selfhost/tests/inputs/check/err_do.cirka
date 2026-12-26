@@ -1,0 +1,5 @@
+module Main;
+
+fn f(n : Int) -> Int do {
+  pure n
+}

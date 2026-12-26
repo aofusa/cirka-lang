@@ -1,0 +1,8 @@
+run
+--mir
+--runtime-dir
+${RUNTIME_DIR}
+--runtime=release
+--clang
+${CLANG}
+${PROJECT}/tests/inputs/mir/mutual.mir

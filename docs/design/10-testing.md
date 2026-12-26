@@ -364,7 +364,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
-- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench` (§6.4)。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure` (§6.4)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
@@ -474,6 +474,10 @@ ci-shards: none              # 比較だけを動かす (任意)
 - **ジョブ `bench`** (`fmt` のあと、`clippy`・`build` と並ぶ): テストのイメージを読み込み、基準のコミットだけを `git fetch --no-tags --depth=1 origin <sha>` で取り (GitHub 上で到達できる SHA)、
   `scripts/ci-docker.sh run scripts/bench-compare.sh <sha>` を動かす。キャッシュは cargo のレジストリだけ (テストのジョブの `target/` はデバッグビルドで、リリースのビルドは使えない)。
   上限は 80 分、成果物 `bench-compare` (`report.md`・`report.json`・ログ) を 7 日間残し、`report.md` はジョブの要約にも書く。
+- **`ci-bootstrap-measure: 1`** (FEAT-0318、ADR-351): 同じジョブ `bench` で `bootstrap/measure.sh` を動かし、セルフホストの Stage 0 と Stage 1 を
+  計測する (17-selfhost.md §10.3)。`ci-bench` があればその比較の後に (この木のリリースビルドを使い回す)、なければこれだけ (取得と比較の手順は飛ばす)。
+  値は `1` か `0`。`ci-bench` と同じく bless と `ci-cross` とは並べず、`ci-shards` の扱いとテストの並列を 1 つ減らすことも同じ。このときジョブの上限は
+  150 分。成果物は `bootstrap-measure` (`report.md`・hyperfine の JSON・`summary.txt`・ログ) で、`report.md` はジョブの要約にも書く。
 - **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
   1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。
   2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。

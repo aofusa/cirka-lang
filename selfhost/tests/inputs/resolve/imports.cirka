@@ -1,0 +1,6 @@
+module Main;
+
+import Util as U;
+import Data.String as S;
+
+fn k(s : String) -> Int { U.double (S.length (S.toStr s)) }

@@ -1,0 +1,306 @@
+-- The support functions of the MIR that lowering produces (17-selfhost.md
+-- §2.1, §4.2): the string operations written as Stage 0 writes them
+-- (`crates/cirkalang-lower/src/support.core`), the comparison of strings
+-- by their bytes, and the conversion of a machine integer to `Bool`, with
+-- the runtime functions they call. Lowering keeps those that the program
+-- reaches.
+module MirSupport;
+
+import Mir;
+
+-- The runtime functions that lowering and the support functions call.
+fn supportExterns() -> List Extern {
+  [
+    MkExtern "cirka_write_bytes" [TPtr] Nothing,
+    MkExtern "cirka_write_i64" [TI64] Nothing,
+    MkExtern "cirka_write_char" [TI64] Nothing,
+    MkExtern "cirka_panic_bytes" [TPtr] Nothing,
+    MkExtern "cirka_exit" [TI64] Nothing,
+    MkExtern "cirka_argc" Nil (Just TI64),
+    MkExtern "cirka_arg" [TI64] (Just TPtr),
+    MkExtern "cirka_bytes_copy" [TPtr, TI64, TPtr, TI64, TI64] (Just TI64),
+    MkExtern "cirka_bytes_eq" [TPtr, TI64, TPtr, TI64, TI64] (Just TI64)
+  ]
+}
+
+fn supportFunctions() -> List Function {
+  [
+    boolOf,
+    bytesEq,
+    bytesCmp,
+    bytesConcat,
+    intToBytes,
+    ndigits,
+    fillDigits,
+    charToBytes,
+    clampFn,
+    bytesSlice,
+    bytesRangeEq
+  ]
+}
+
+-- ---- helpers ----
+
+private fn ov(x : String) -> Operand { OVar x }
+
+private fn lprim(x : String, p : String, os : List Operand) -> Instr { ILet x (RPrim p os) }
+
+private fn lcall(x : String, f : String, os : List Operand) -> Instr { ILet x (RCall f os) }
+
+private fn lext(x : String, f : String, os : List Operand) -> Instr { ILet x (RExtern f os) }
+
+private fn blk(l : String, ins : List Instr, t : Term) -> Block { MkBlock l Nil ins t }
+
+-- `switch x { 0 => z, default => nz }`.
+private fn ifZero(x : String, z : String, nz : String) -> Term {
+  TSwitch x [ArmInt 0 z, ArmDefault nz]
+}
+
+private fn retVar(x : String) -> Term { TRet (OVar x) }
+
+-- ---- Bool ----
+
+-- `cirka$bool(c)`: `False` for 0, else `True`.
+private fn boolOf() -> Function {
+  MkFunction "cirka$bool" [("c", TI64)] TPtr [
+    blk "entry" Nil (ifZero "c" "no" "yes"),
+    blk "no" [ILet "f" (RAlloc "Prelude.Bool" "False" Nil)] (retVar "f"),
+    blk "yes" [ILet "t" (RAlloc "Prelude.Bool" "True" Nil)] (retVar "t")
+  ]
+}
+
+-- ---- comparisons ----
+
+-- `cirka$bytes_eq(a, b)`: 1 when the strings have the same bytes.
+private fn bytesEq() -> Function {
+  MkFunction "cirka$bytes_eq" [("a", TPtr), ("b", TPtr)] TI64 [
+    blk
+      "entry"
+      [
+        lprim "n" "bytes_len" [ov "a"],
+        lprim "m" "bytes_len" [ov "b"],
+        lprim "e" "eq" [ov "n", ov "m"]
+      ]
+      (ifZero "e" "no" "yes"),
+    blk "no" Nil (TRet (OInt 0)),
+    blk "yes" [lext "r" "cirka_bytes_eq" [ov "a", OInt 0, ov "b", OInt 0, ov "n"]] (retVar "r")
+  ]
+}
+
+-- `cirka$bytes_cmp(a, b)`: -1, 0 or 1 by the order of the bytes (a prefix
+-- comes first), as the real Prelude's `compare` on strings.
+private fn bytesCmp() -> Function {
+  MkFunction "cirka$bytes_cmp" [("a", TPtr), ("b", TPtr)] TI64 [
+    blk
+      "entry"
+      [lprim "na" "bytes_len" [ov "a"], lprim "nb" "bytes_len" [ov "b"]]
+      (TJump "loop" [OInt 0]),
+    MkBlock "loop" [("i", TI64)] [lprim "ea" "eq" [ov "i", ov "na"]] (ifZero "ea" "more" "enda"),
+    blk "enda" [lprim "eb" "eq" [ov "i", ov "nb"]] (ifZero "eb" "less" "same"),
+    blk "same" Nil (TRet (OInt 0)),
+    blk "less" Nil (TRet (OInt (0 - 1))),
+    blk "more" [lprim "ec" "eq" [ov "i", ov "nb"]] (ifZero "ec" "step" "greater"),
+    blk "greater" Nil (TRet (OInt 1)),
+    blk
+      "step"
+      [
+        lprim "x" "bytes_get" [ov "a", ov "i"],
+        lprim "y" "bytes_get" [ov "b", ov "i"],
+        lprim "l" "lt" [ov "x", ov "y"]
+      ]
+      (ifZero "l" "notless" "less"),
+    blk "notless" [lprim "g" "gt" [ov "x", ov "y"]] (ifZero "g" "next" "greater"),
+    blk "next" [lprim "i2" "add" [ov "i", OInt 1]] (TJump "loop" [ov "i2"])
+  ]
+}
+
+-- ---- strings ----
+
+-- `cirka$bytes_concat(a, b)`: one of them when the other is empty, else a
+-- new string.
+private fn bytesConcat() -> Function {
+  MkFunction "cirka$bytes_concat" [("a", TPtr), ("b", TPtr)] TPtr [
+    blk
+      "entry"
+      [lprim "la" "bytes_len" [ov "a"], lprim "lb" "bytes_len" [ov "b"]]
+      (ifZero "la" "onlyb" "nota"),
+    blk "onlyb" Nil (retVar "b"),
+    blk "nota" Nil (ifZero "lb" "onlya" "both"),
+    blk "onlya" Nil (retVar "a"),
+    blk
+      "both"
+      [
+        lprim "n" "add" [ov "la", ov "lb"],
+        lprim "r" "bytes_new" [ov "n"],
+        lext "_" "cirka_bytes_copy" [ov "r", OInt 0, ov "a", OInt 0, ov "la"],
+        lext "_" "cirka_bytes_copy" [ov "r", ov "la", ov "b", OInt 0, ov "lb"]
+      ]
+      (retVar "r")
+  ]
+}
+
+-- `cirka$int_to_bytes(n)`: the decimal digits, with `-` when negative.
+private fn intToBytes() -> Function {
+  MkFunction "cirka$int_to_bytes" [("n", TI64)] TPtr [
+    blk "entry" Nil (ifZero "n" "zero" "nonzero"),
+    blk "zero" [ILet "z" (RLit (OStr "0"))] (retVar "z"),
+    blk
+      "nonzero"
+      [
+        lprim "neg" "lt" [ov "n", OInt 0],
+        lcall "d" "cirka$ndigits" [ov "n", OInt 0],
+        lprim "len" "add" [ov "d", ov "neg"],
+        lprim "r" "bytes_new" [ov "len"],
+        lprim "i" "sub" [ov "len", OInt 1],
+        lcall "r2" "cirka$fill_digits" [ov "r", ov "i", ov "n"]
+      ]
+      (ifZero "neg" "done" "sign"),
+    blk "done" Nil (retVar "r2"),
+    blk "sign" [lprim "_" "bytes_set" [ov "r2", OInt 0, OInt 45]] (retVar "r2")
+  ]
+}
+
+private fn ndigits() -> Function {
+  MkFunction "cirka$ndigits" [("v", TI64), ("acc", TI64)] TI64 [
+    blk "entry" Nil (ifZero "v" "done" "more"),
+    blk "done" Nil (retVar "acc"),
+    blk
+      "more"
+      [lprim "q" "div" [ov "v", OInt 10], lprim "a" "add" [ov "acc", OInt 1]]
+      (TTailCall "cirka$ndigits" [ov "q", ov "a"])
+  ]
+}
+
+-- Writes the digits of `v` into `r` from the index `i` down.
+private fn fillDigits() -> Function {
+  MkFunction "cirka$fill_digits" [("r", TPtr), ("i", TI64), ("v", TI64)] TPtr [
+    blk "entry" Nil (ifZero "v" "done" "more"),
+    blk "done" Nil (retVar "r"),
+    blk
+      "more"
+      [lprim "d" "rem" [ov "v", OInt 10], lprim "c" "lt" [ov "d", OInt 0]]
+      (ifZero "c" "pos" "negd"),
+    blk "pos" Nil (TJump "put" [ov "d"]),
+    blk "negd" [lprim "d2" "neg" [ov "d"]] (TJump "put" [ov "d2"]),
+    MkBlock
+      "put"
+      [("e", TI64)]
+      [
+        lprim "b" "add" [OInt 48, ov "e"],
+        lprim "_" "bytes_set" [ov "r", ov "i", ov "b"],
+        lprim "i2" "sub" [ov "i", OInt 1],
+        lprim "q" "div" [ov "v", OInt 10]
+      ]
+      (TTailCall "cirka$fill_digits" [ov "r", ov "i2", ov "q"])
+  ]
+}
+
+-- `cirka$char_to_bytes(c)`: the UTF-8 encoding of the code point.
+private fn charToBytes() -> Function {
+  MkFunction "cirka$char_to_bytes" [("c", TI64)] TPtr [
+    blk "entry" [lprim "k1" "lt" [ov "c", OInt 128]] (ifZero "k1" "t2" "one"),
+    blk
+      "one"
+      [lprim "r1" "bytes_new" [OInt 1], lprim "_" "bytes_set" [ov "r1", OInt 0, ov "c"]]
+      (retVar "r1"),
+    blk "t2" [lprim "k2" "lt" [ov "c", OInt 2048]] (ifZero "k2" "t3" "two"),
+    blk "two" (encoded "r2" 2 192) (retVar "r2"),
+    blk "t3" [lprim "k3" "lt" [ov "c", OInt 65536]] (ifZero "k3" "four" "three"),
+    blk "three" (encoded "r3" 3 224) (retVar "r3"),
+    blk "four" (encoded "r4" 4 240) (retVar "r4")
+  ]
+}
+
+-- The `n` bytes of `c` in the new string `r`: the first byte is `lead`
+-- with the high bits, the others `10xxxxxx`.
+private fn encoded(r : String, n : Int, lead : Int) -> List Instr {
+  let first =
+    [
+      lprim r "bytes_new" [OInt n],
+      lprim (r ++ "s0") "shr" [ov "c", OInt (6 * (n - 1))],
+      lprim (r ++ "b0") "or" [OInt lead, ov (r ++ "s0")],
+      lprim "_" "bytes_set" [ov r, OInt 0, ov (r ++ "b0")]
+    ];
+  append first (concatMap (\k => continuation r k (6 * (n - 1 - k))) (range 1 (n - 1)))
+}
+
+private fn continuation(r : String, k : Int, shift : Int) -> List Instr {
+  let s = r ++ "s" ++ showInt k;
+  let m = r ++ "m" ++ showInt k;
+  let b = r ++ "b" ++ showInt k;
+  [
+    lprim s "shr" [ov "c", OInt shift],
+    lprim m "and" [ov s, OInt 63],
+    lprim b "or" [OInt 128, ov m],
+    lprim "_" "bytes_set" [ov r, OInt k, ov b]
+  ]
+}
+
+-- `cirka$clamp(x, lo, hi)`: `x` within `[lo, hi]`.
+private fn clampFn() -> Function {
+  MkFunction "cirka$clamp" [("x", TI64), ("lo", TI64), ("hi", TI64)] TI64 [
+    blk "entry" [lprim "c" "lt" [ov "x", ov "lo"]] (ifZero "c" "notlow" "low"),
+    blk "low" Nil (retVar "lo"),
+    blk "notlow" [lprim "d" "lt" [ov "hi", ov "x"]] (ifZero "d" "mid" "high"),
+    blk "mid" Nil (retVar "x"),
+    blk "high" Nil (retVar "hi")
+  ]
+}
+
+-- `cirka$bytes_slice(s, i, j)`: the bytes `[i, j)` with `i` and `j`
+-- clamped to the string; an empty slice is the static empty string.
+private fn bytesSlice() -> Function {
+  MkFunction "cirka$bytes_slice" [("s", TPtr), ("i", TI64), ("j", TI64)] TPtr [
+    blk
+      "entry"
+      [
+        lprim "n" "bytes_len" [ov "s"],
+        lcall "a" "cirka$clamp" [ov "i", OInt 0, ov "n"],
+        lcall "b" "cirka$clamp" [ov "j", ov "a", ov "n"],
+        lprim "m" "sub" [ov "b", ov "a"]
+      ]
+      (ifZero "m" "empty" "copy"),
+    blk "empty" [ILet "e" (RLit (OStr ""))] (retVar "e"),
+    blk
+      "copy"
+      [
+        lprim "r" "bytes_new" [ov "m"],
+        lext "_" "cirka_bytes_copy" [ov "r", OInt 0, ov "s", ov "a", ov "m"]
+      ]
+      (retVar "r")
+  ]
+}
+
+-- `cirka$bytes_range_eq(s, i, t, j, n)`: 1 when `s[i, i+n)` and `t[j, j+n)`
+-- have the same bytes, 0 when they differ or a range is out of bounds.
+private fn bytesRangeEq() -> Function {
+  MkFunction
+    "cirka$bytes_range_eq"
+    [("s", TPtr), ("i", TI64), ("t", TPtr), ("j", TI64), ("n", TI64)]
+    TI64
+    [
+      blk
+        "entry"
+        (append rangeTests [lprim "bad" "or" [ov "o3", ov "c4"]])
+        (ifZero "bad" "ok" "no"),
+      blk "no" Nil (TRet (OInt 0)),
+      blk "ok" [lext "r" "cirka_bytes_eq" [ov "s", ov "i", ov "t", ov "j", ov "n"]] (retVar "r")
+    ]
+}
+
+private fn rangeTests() -> List Instr {
+  [
+    lprim "ls" "bytes_len" [ov "s"],
+    lprim "lt2" "bytes_len" [ov "t"],
+    lprim "e1" "add" [ov "i", ov "n"],
+    lprim "e2" "add" [ov "j", ov "n"],
+    lprim "c0" "lt" [ov "n", OInt 0],
+    lprim "c1" "lt" [ov "i", OInt 0],
+    lprim "c2" "lt" [ov "j", OInt 0],
+    lprim "c3" "lt" [ov "ls", ov "e1"],
+    lprim "c4" "lt" [ov "lt2", ov "e2"],
+    lprim "o1" "or" [ov "c0", ov "c1"],
+    lprim "o2" "or" [ov "c2", ov "c3"],
+    lprim "o3" "or" [ov "o1", ov "o2"]
+  ]
+}

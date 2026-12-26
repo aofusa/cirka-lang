@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_fixity.cirka:3:50: error: cannot mix operators with the same precedence 4 but different associativity

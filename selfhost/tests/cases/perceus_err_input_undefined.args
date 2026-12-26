@@ -1,0 +1,4 @@
+emit-mir
+--mir
+--perceus
+${PROJECT}/tests/inputs/mircheck/input_undefined.mir

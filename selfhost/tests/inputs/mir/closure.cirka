@@ -1,0 +1,10 @@
+-- A partial application and a lambda that captures a local.
+fn add(x : Int, y : Int) -> Int { x + y }
+
+fn apply2(f : Int -> Int, x : Int) -> Int { f (f x) }
+
+fn main() -> IO () do {
+  let k = 10;
+  printInt (apply2 (add 1) 5);
+  printInt (apply2 (\x => x * k) 2)
+}

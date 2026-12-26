@@ -1,0 +1,6 @@
+emit-ll
+--lib
+${PROJECT}/lib
+--clang
+clang
+${PROJECT}/tests/inputs/mir/basic.cirka

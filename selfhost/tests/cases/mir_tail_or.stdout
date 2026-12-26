@@ -1,0 +1,96 @@
+type Int { I = 0 { v: i64 } }
+type Prelude.Bool { False = 0 {}, True = 1 {} }
+type Prelude.Unit { MkUnit = 0 {} }
+type Prelude.List { Nil = 0 {}, `::` = 1 { f0: ptr, f1: ptr } }
+extern fn cirka_write_bytes(ptr) -> void
+
+fn Prelude.putStrLn(s: ptr @owned, world%: ptr @owned) -> ptr {
+entry:
+  let _ = extern cirka_write_bytes(s)
+  let u%0 = alloc Prelude.Unit.MkUnit()
+  let _ = extern cirka_write_bytes("\n")
+  let u%1 = alloc Prelude.Unit.MkUnit()
+  ret u%1
+}
+
+fn Main.anyZero(xs: ptr @owned) -> ptr {
+entry:
+  switch xs { Prelude.List.Nil => case%4, `Prelude.List.::` => case%5 }
+case%4:
+  jump arm%0
+case%5:
+  let f%6 = proj xs `Prelude.List.::.f0`
+  let f%7 = proj xs `Prelude.List.::.f1`
+  jump arm%1(f%6, f%7)
+arm%0:
+  let o%8 = alloc Prelude.Bool.False()
+  ret o%8
+arm%1(x%2: ptr, rest%3: ptr):
+  let n%11 = alloc Int.I(0)
+  let v%12 = proj x%2 Int.I.v
+  let v%13 = proj n%11 Int.I.v
+  let c%14 = prim eq(v%12, v%13)
+  switch c%14 { 0 => else%10, default => then%9 }
+then%9:
+  let o%15 = alloc Prelude.Bool.True()
+  ret o%15
+else%10:
+  tailcall Main.anyZero(rest%3)
+}
+
+fn Main.allPos(xs: ptr @owned) -> ptr {
+entry:
+  switch xs { Prelude.List.Nil => case%4, `Prelude.List.::` => case%5 }
+case%4:
+  jump arm%0
+case%5:
+  let f%6 = proj xs `Prelude.List.::.f0`
+  let f%7 = proj xs `Prelude.List.::.f1`
+  jump arm%1(f%6, f%7)
+arm%0:
+  let o%8 = alloc Prelude.Bool.True()
+  ret o%8
+arm%1(x%2: ptr, rest%3: ptr):
+  let n%11 = alloc Int.I(0)
+  let v%12 = proj x%2 Int.I.v
+  let v%13 = proj n%11 Int.I.v
+  let c%14 = prim gt(v%12, v%13)
+  switch c%14 { 0 => else%10, default => then%9 }
+then%9:
+  tailcall Main.allPos(rest%3)
+else%10:
+  let o%15 = alloc Prelude.Bool.False()
+  ret o%15
+}
+
+fn Main.main(world%: ptr @owned) -> ptr {
+entry:
+  let n%3 = alloc Int.I(3)
+  let n%4 = alloc Int.I(0)
+  let n%5 = alloc Int.I(5)
+  let l%6 = alloc Prelude.List.Nil()
+  let l%7 = alloc `Prelude.List.::`(n%5, l%6)
+  let l%8 = alloc `Prelude.List.::`(n%4, l%7)
+  let l%9 = alloc `Prelude.List.::`(n%3, l%8)
+  let r%10 = call Main.anyZero(l%9)
+  switch r%10 { Prelude.Bool.False => else%1, Prelude.Bool.True => cond%2 }
+cond%2:
+  let n%11 = alloc Int.I(1)
+  let n%12 = alloc Int.I(2)
+  let l%13 = alloc Prelude.List.Nil()
+  let l%14 = alloc `Prelude.List.::`(n%12, l%13)
+  let l%15 = alloc `Prelude.List.::`(n%11, l%14)
+  let r%16 = call Main.allPos(l%15)
+  switch r%16 { Prelude.Bool.False => else%1, Prelude.Bool.True => then%0 }
+then%0:
+  tailcall Prelude.putStrLn("yes", world%)
+else%1:
+  tailcall Prelude.putStrLn("no", world%)
+}
+
+fn main() -> i64 {
+entry:
+  let world% = alloc Prelude.Unit.MkUnit()
+  let r% = call Main.main(world%)
+  ret 0
+}

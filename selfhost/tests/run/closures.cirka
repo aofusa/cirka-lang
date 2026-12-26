@@ -1,0 +1,23 @@
+-- Closures, partial application and functions as values.
+fn adder(n : Int) -> Int -> Int { \x => x + n }
+
+fn twice[implicit a : Type](f : a -> a, x : a) -> a { f (f x) }
+
+fn add3(a : Int, b : Int, c : Int) -> Int { a + b * 10 + c * 100 }
+
+fn compose[implicit a : Type, implicit b : Type, implicit c : Type](f : b -> c, g : a -> b) -> a -> c { \x => f (g x) }
+
+fn main() -> IO () do {
+  let add5 = adder 5;
+  printInt (add5 1);
+  printInt (twice add5 0);
+  printInt (twice (\x => x * 3) 2);
+  let p = add3 1;
+  let q = p 2;
+  printInt (q 3);
+  printInt (add3 4 5 6);
+  printInt (compose (\x => x + 1) (\x => x * 2) 10);
+  printInt (foldl (flip (-)) 0 [1, 2, 3]);
+  printInt (((+) 1 . (*) 2) 5);
+  putStrLn (const "k" 1)
+}

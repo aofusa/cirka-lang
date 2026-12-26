@@ -1,0 +1,55 @@
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn add(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  drop a
+  let y = proj b Int.I.v
+  drop b
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+fn twice(a: ptr @owned) -> ptr {
+entry:
+  dup a
+  let r = call add(a, a)
+  ret r
+}
+
+fn pick(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  switch c { 0 => zero, default => other }
+zero:
+  drop b
+  let r = call twice(a)
+  ret r
+other:
+  drop a
+  ret b
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  drop x
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(5)
+  let b = alloc Int.I(7)
+  let r1 = call pick(0, a, b)
+  let _ = call show(r1)
+  let c = alloc Int.I(5)
+  let d = alloc Int.I(7)
+  let r2 = call pick(1, c, d)
+  let _ = call show(r2)
+  ret 0
+}

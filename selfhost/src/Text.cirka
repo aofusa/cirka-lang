@@ -1,0 +1,157 @@
+-- Pieces of text for the selfhost compiler (17-selfhost.md §1.5).
+--
+-- Bytes are read with `primStrIndex`. Text made of many parts is built
+-- by collecting the parts in a list (last first) and joining them once
+-- with `Data.String.concat`, so it takes time linear in its length.
+module Text;
+
+import Data.String as S;
+
+-- The byte at index `i` of `s` (0..255). `i` must be in bounds.
+fn byteAt(s : String, i : Int) -> Int { primStrIndex s i }
+
+-- The bytes `[i, j)` of `s`.
+fn substr(s : String, i : Int, j : Int) -> String { S.fromStr (S.slice (S.toStr s) i j) }
+
+-- The parts, given last first, joined.
+fn joinRev(parts : List String) -> String { S.concat (reverse parts) }
+
+-- Whether `w` is one of `ws`.
+fn memberStr(w : String, ws : List String) -> Bool {
+  match ws {
+    Nil => False;
+    x :: rest => if (x == w) { True } else { memberStr w rest };
+  }
+}
+
+-- Whether the byte `b` is in `s`.
+fn hasByte(s : String, b : Int) -> Bool { hasByteFrom s b 0 }
+
+private fn hasByteFrom(s : String, b : Int, k : Int) -> Bool {
+  if (k >= strLength s) {
+    False
+  } else if (byteAt s k == b) {
+    True
+  } else {
+    hasByteFrom s b (k + 1)
+  }
+}
+
+-- Whether the byte `b` continues a UTF-8 sequence (10xxxxxx).
+fn isContinuation(b : Int) -> Bool { b >= 128 && b < 192 }
+
+-- The number of characters (UTF-8 code points) in the bytes `[i, j)` of
+-- `s`.
+fn charCount(s : String, i : Int, j : Int) -> Int { countFrom s i j 0 }
+
+private fn countFrom(s : String, i : Int, j : Int, acc : Int) -> Int {
+  if (i >= j) {
+    acc
+  } else if (isContinuation (byteAt s i)) {
+    countFrom s (i + 1) j acc
+  } else {
+    countFrom s (i + 1) j (acc + 1)
+  }
+}
+
+-- `s` as a literal: in double quotes, with `"`, `\`, line breaks, tabs and
+-- the other control characters escaped. Other bytes are kept as they are.
+fn escapeStr(s : String) -> String { joinRev ("\"" :: escParts s (strLength s) 0 0 ["\""]) }
+
+-- The parts of `[r, n)` of `s` escaped, last first, after `acc`: `[r, k)`
+-- needs no escape.
+private fn escParts(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    substr s r k :: acc
+  } else {
+    let e = escapeOf (byteAt s k);
+    if (e == "") {
+      escParts s n r (k + 1) acc
+    } else {
+      escParts s n (k + 1) (k + 1) (e :: substr s r k :: acc)
+    }
+  }
+}
+
+-- The escape of the byte `b`, or `""` when it stands for itself.
+private fn escapeOf(b : Int) -> String {
+  if (b == 34) {
+    "\\\""
+  } else if (b == 92) {
+    "\\\\"
+  } else if (b == 10) {
+    "\\n"
+  } else if (b == 9) {
+    "\\t"
+  } else if (b == 13) {
+    "\\r"
+  } else if (b < 32) {
+    "\\x" ++ hex2 b
+  } else if (b == 127) {
+    "\\x7f"
+  } else {
+    ""
+  }
+}
+
+-- Two lower-case hexadecimal digits of `b` (0..255).
+fn hex2(b : Int) -> String { hexDigit (b / 16) ++ hexDigit (b % 16) }
+
+private fn hexDigit(d : Int) -> String { substr "0123456789abcdef" d (d + 1) }
+
+-- The lines of `s` without their line breaks; empty lines are left out.
+fn nonEmptyLines(s : String) -> List String { linesFrom s (strLength s) 0 0 Nil }
+
+private fn linesFrom(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    reverse (lineEnd s r k acc)
+  } else if (byteAt s k == 10) {
+    linesFrom s n (k + 1) (k + 1) (lineEnd s r k acc)
+  } else {
+    linesFrom s n r (k + 1) acc
+  }
+}
+
+-- The line `[r, k)` put before `acc`, unless it is empty.
+private fn lineEnd(s : String, r : Int, k : Int, acc : List String) -> List String {
+  if (k > r) { substr s r k :: acc } else { acc }
+}
+
+-- `s` with each `.` replaced by `/` (a module name as a path).
+fn dotsToSlashes(s : String) -> String { joinRev (dotParts s (strLength s) 0 0 Nil) }
+
+-- The parts of `[r, n)` of `s` with `/` for each `.`, last first, after
+-- `acc`: `[r, k)` has no dot.
+private fn dotParts(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    substr s r k :: acc
+  } else if (byteAt s k == 46) {
+    dotParts s n (k + 1) (k + 1) ("/" :: substr s r k :: acc)
+  } else {
+    dotParts s n r (k + 1) acc
+  }
+}
+
+-- The directory part of a path: everything before the last `/`, or `.`.
+fn dirName(path : String) -> String {
+  let k = lastSlash path (strLength path - 1);
+  if (k < 0) { "." } else if (k == 0) { "/" } else { substr path 0 k }
+}
+
+-- The index of the last `/` at or before `k`, or -1.
+private fn lastSlash(path : String, k : Int) -> Int {
+  if (k < 0) {
+    k
+  } else if (byteAt path k == 47) {
+    k
+  } else {
+    lastSlash path (k - 1)
+  }
+}
+
+-- Whether `s` ends with `suffix`.
+fn endsWith(s : String, suffix : String) -> Bool {
+  let n = strLength s;
+  let m = strLength suffix;
+  if (m > n) { False } else { substr s (n - m) n == suffix }
+}
