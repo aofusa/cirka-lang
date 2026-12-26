@@ -270,6 +270,11 @@ fn verifier_is_about_linear_on_a_large_function() {
     );
 }
 
+// No variant of this test exercises the second pass (an undefined use):
+// that pass copies `State::partial` along the paths, as the reference
+// does, so on this function it would take as long as the reference
+// (06-ir.md §2.3.1). It runs only on invalid functions.
+
 /// Measures the reference on `large_function` (not run by default:
 /// `cargo test -p cirka-mir reference_on_a_large_function -- --ignored
 /// --nocapture`).
@@ -335,5 +340,458 @@ fn second_pass_names_the_entry_block_for_a_double_definition() {
     assert!(
         out.contains("not defined on every path into block `j`"),
         "{out}"
+    );
+}
+
+/// A small deterministic generator (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn step(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.step() % n as u64) as usize
+    }
+
+    fn chance(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn pick(&mut self, xs: &[Var]) -> Var {
+        xs[self.below(xs.len())]
+    }
+}
+
+const RANDOM_PRELUDE: &str = "type T { A = 0 { x: i64, p: ptr }, B = 1 { x: i64 }, N = 2 {} }
+fn keep(a: ptr @owned) -> ptr {
+entry:
+  ret a
+}
+fn peek(a: ptr @borrowed) -> i64 {
+entry:
+  ret 0
+}
+";
+
+struct Ctors {
+    a: CtorRef,
+    b: CtorRef,
+    n: CtorRef,
+}
+
+/// An `i64` operand: a constant, a variable of `ints`, or in a wild use
+/// any variable of the function (maybe undefined there, or a pointer).
+fn int_operand(
+    rng: &mut Rng,
+    wild: bool,
+    ints: &[Var],
+    all_ints: &[Var],
+    all_ptrs: &[Var],
+) -> Operand {
+    if rng.chance(5) {
+        return Operand::Const(Const::Int(rng.below(4) as i64, Ty::I64));
+    }
+    let pool = if !wild {
+        ints
+    } else if rng.chance(3) {
+        all_ptrs
+    } else {
+        all_ints
+    };
+    Operand::Var(rng.pick(pool))
+}
+
+/// A random function `g(o: ptr @owned, q: ptr @borrowed, n: i64) -> i64`
+/// of 2 to 7 blocks, some with a block parameter, with integer
+/// arithmetic, allocations, projections of borrowed objects, `dup`,
+/// `drop`, reuse tokens, calls with borrowed and owned arguments, joins,
+/// switches with repeated targets and back edges.
+///
+/// A tidy function uses in each block only the parameters and what the
+/// block defines, consumes each owned reference once, drops what is left
+/// before the terminator, never returns to the entry and switches only
+/// to blocks without parameters: it is valid. An untidy one also uses
+/// arbitrary variables, drops or leaks at random, switches on pointers,
+/// raises and panics: it is mostly invalid.
+fn random_function(rng: &mut Rng, c: &Ctors, tidy: bool) -> Function {
+    let int = |k: i64| Operand::Const(Const::Int(k, Ty::I64));
+    let s = || Operand::Const(Const::Str(b"s".to_vec()));
+    let mut f = Function::new("g", Ty::I64);
+    let o = f.fresh_var("o", Ty::Ptr);
+    let q = f.fresh_var("q", Ty::Ptr);
+    let n = f.fresh_var("n", Ty::I64);
+    f.params = vec![
+        Param {
+            var: o,
+            own: Own::Owned,
+        },
+        Param {
+            var: q,
+            own: Own::Borrowed,
+        },
+        Param {
+            var: n,
+            own: Own::Owned,
+        },
+    ];
+    let nblocks = 2 + rng.below(6);
+    let mut params: Vec<Vec<Var>> = Vec::new();
+    for i in 0..nblocks {
+        let mut ps = Vec::new();
+        if i > 0 && rng.chance(3) {
+            let ty = if rng.chance(2) { Ty::Ptr } else { Ty::I64 };
+            ps.push(f.fresh_var("p", ty));
+        }
+        params.push(ps);
+    }
+    // Every variable of the function, for the wild uses.
+    let mut all_ints = vec![n];
+    let mut all_ptrs = vec![o, q];
+    for p in params.iter().flatten() {
+        if f.ty(*p).is_ptr() {
+            all_ptrs.push(*p);
+        } else {
+            all_ints.push(*p);
+        }
+    }
+    let mut blocks = Vec::new();
+    for (i, ps) in params.iter().enumerate() {
+        let mut instrs = Vec::new();
+        let mut ints = vec![n];
+        // The owned references the block holds (with repetitions).
+        let mut owned: Vec<Var> = if i == 0 { vec![o] } else { Vec::new() };
+        // Borrowed objects alive in the whole function.
+        let mut borrowed = vec![q];
+        for p in ps {
+            if f.ty(*p).is_ptr() {
+                owned.push(*p);
+            } else {
+                ints.push(*p);
+            }
+        }
+        for _ in 0..rng.below(7) {
+            let wild = !tidy && rng.chance(4);
+            match rng.below(9) {
+                0 => {
+                    let a = int_operand(rng, wild, &ints, &all_ints, &all_ptrs);
+                    let v = f.fresh_var("i", Ty::I64);
+                    instrs.push(Instr::Let {
+                        var: Some(v),
+                        rhs: Rhs::Prim(Prim::Add, vec![a, int(1)]),
+                    });
+                    ints.push(v);
+                    all_ints.push(v);
+                }
+                1 => {
+                    let a = int_operand(rng, wild, &ints, &all_ints, &all_ptrs);
+                    let v = f.fresh_var("b", Ty::Ptr);
+                    instrs.push(Instr::Let {
+                        var: Some(v),
+                        rhs: Rhs::Alloc {
+                            ctor: c.b,
+                            args: vec![a],
+                            reuse: None,
+                        },
+                    });
+                    owned.push(v);
+                    all_ptrs.push(v);
+                }
+                2 => {
+                    let x = int_operand(rng, wild, &ints, &all_ints, &all_ptrs);
+                    let p = if wild {
+                        Operand::Var(rng.pick(&all_ptrs))
+                    } else if owned.is_empty() {
+                        s()
+                    } else {
+                        let k = rng.below(owned.len());
+                        Operand::Var(owned.swap_remove(k))
+                    };
+                    let v = f.fresh_var("a", Ty::Ptr);
+                    instrs.push(Instr::Let {
+                        var: Some(v),
+                        rhs: Rhs::Alloc {
+                            ctor: c.a,
+                            args: vec![x, p],
+                            reuse: None,
+                        },
+                    });
+                    owned.push(v);
+                    all_ptrs.push(v);
+                }
+                3 => {
+                    let obj = if wild {
+                        rng.pick(&all_ptrs)
+                    } else {
+                        rng.pick(&borrowed)
+                    };
+                    if rng.chance(2) {
+                        let v = f.fresh_var("r", Ty::Ptr);
+                        instrs.push(Instr::Let {
+                            var: Some(v),
+                            rhs: Rhs::Proj {
+                                obj,
+                                ctor: c.a,
+                                field: 1,
+                            },
+                        });
+                        if !wild {
+                            borrowed.push(v);
+                        }
+                        all_ptrs.push(v);
+                    } else {
+                        let ctor = if wild && rng.chance(2) { c.b } else { c.a };
+                        let v = f.fresh_var("x", Ty::I64);
+                        instrs.push(Instr::Let {
+                            var: Some(v),
+                            rhs: Rhs::Proj {
+                                obj,
+                                ctor,
+                                field: 0,
+                            },
+                        });
+                        ints.push(v);
+                        all_ints.push(v);
+                    }
+                }
+                4 => {
+                    if wild {
+                        instrs.push(Instr::Dup(rng.pick(&all_ptrs)));
+                    } else if !owned.is_empty() {
+                        let p = rng.pick(&owned);
+                        instrs.push(Instr::Dup(p));
+                        owned.push(p);
+                    }
+                }
+                5 => {
+                    if wild {
+                        instrs.push(Instr::Drop(rng.pick(&all_ptrs)));
+                    } else if !owned.is_empty() {
+                        let k = rng.below(owned.len());
+                        instrs.push(Instr::Drop(owned.swap_remove(k)));
+                    }
+                }
+                6 => {
+                    let x = int_operand(rng, wild, &ints, &all_ints, &all_ptrs);
+                    let b = f.fresh_var("b", Ty::Ptr);
+                    instrs.push(Instr::Let {
+                        var: Some(b),
+                        rhs: Rhs::Alloc {
+                            ctor: c.b,
+                            args: vec![x],
+                            reuse: None,
+                        },
+                    });
+                    let src = if wild && rng.chance(2) {
+                        rng.pick(&all_ptrs)
+                    } else {
+                        b
+                    };
+                    if src != b {
+                        owned.push(b);
+                    }
+                    let t = f.fresh_var("tok", Ty::Ptr);
+                    instrs.push(Instr::Let {
+                        var: Some(t),
+                        rhs: Rhs::DropReuse(src),
+                    });
+                    let (ctor, args) = if wild && rng.chance(2) {
+                        (c.a, vec![int(1), s()])
+                    } else {
+                        (c.b, vec![int(2)])
+                    };
+                    let r = f.fresh_var("re", Ty::Ptr);
+                    instrs.push(Instr::Let {
+                        var: Some(r),
+                        rhs: Rhs::Alloc {
+                            ctor,
+                            args,
+                            reuse: Some(t),
+                        },
+                    });
+                    owned.push(r);
+                    all_ptrs.extend([b, t, r]);
+                }
+                7 => {
+                    let arg = if wild {
+                        rng.pick(&all_ptrs)
+                    } else if !owned.is_empty() && rng.chance(2) {
+                        rng.pick(&owned)
+                    } else {
+                        rng.pick(&borrowed)
+                    };
+                    let v = f.fresh_var("k", Ty::I64);
+                    instrs.push(Instr::Let {
+                        var: Some(v),
+                        rhs: Rhs::Call {
+                            func: "peek".into(),
+                            args: vec![Operand::Var(arg)],
+                        },
+                    });
+                    ints.push(v);
+                    all_ints.push(v);
+                }
+                _ => {
+                    let arg = if wild {
+                        Some(rng.pick(&all_ptrs))
+                    } else if owned.is_empty() {
+                        None
+                    } else {
+                        let k = rng.below(owned.len());
+                        Some(owned.swap_remove(k))
+                    };
+                    if let Some(arg) = arg {
+                        let v = f.fresh_var("kept", Ty::Ptr);
+                        instrs.push(Instr::Let {
+                            var: Some(v),
+                            rhs: Rhs::Call {
+                                func: "keep".into(),
+                                args: vec![Operand::Var(arg)],
+                            },
+                        });
+                        owned.push(v);
+                        all_ptrs.push(v);
+                    }
+                }
+            }
+        }
+        if tidy || rng.chance(2) {
+            for p in owned.drain(..) {
+                instrs.push(Instr::Drop(p));
+            }
+        }
+        let wild = !tidy && rng.chance(3);
+        let targets: Vec<usize> = if tidy {
+            (1..nblocks).filter(|j| params[*j].is_empty()).collect()
+        } else {
+            (0..nblocks).collect()
+        };
+        let term = match rng.below(if tidy { 3 } else { 6 }) {
+            1 => {
+                let j = if tidy {
+                    1 + rng.below(nblocks - 1)
+                } else {
+                    rng.below(nblocks)
+                };
+                let mut args = Vec::new();
+                for p in &params[j] {
+                    if f.ty(*p).is_ptr() {
+                        let b = f.fresh_var("arg", Ty::Ptr);
+                        instrs.push(Instr::Let {
+                            var: Some(b),
+                            rhs: Rhs::Alloc {
+                                ctor: c.b,
+                                args: vec![int(0)],
+                                reuse: None,
+                            },
+                        });
+                        all_ptrs.push(b);
+                        args.push(Operand::Var(b));
+                    } else {
+                        args.push(int_operand(rng, wild, &ints, &all_ints, &all_ptrs));
+                    }
+                }
+                if wild {
+                    args.push(int(0));
+                }
+                Terminator::Jump(BlockId(j as u32), args)
+            }
+            2 if !targets.is_empty() => {
+                let scrut = if wild {
+                    rng.pick(&all_ints)
+                } else {
+                    rng.pick(&ints)
+                };
+                let mut arms = Vec::new();
+                for k in 0..1 + rng.below(4) {
+                    let t = targets[rng.below(targets.len())];
+                    arms.push((Case::Int(k as i64), BlockId(t as u32)));
+                }
+                let default = rng
+                    .chance(2)
+                    .then(|| BlockId(targets[rng.below(targets.len())] as u32));
+                Terminator::Switch {
+                    scrut,
+                    arms,
+                    default,
+                }
+            }
+            3 => {
+                let scrut = rng.pick(&all_ptrs);
+                let mut arms = Vec::new();
+                for ctor in [c.a, c.b, c.n] {
+                    if rng.chance(2) {
+                        let t = targets[rng.below(targets.len())];
+                        arms.push((Case::Ctor(ctor), BlockId(t as u32)));
+                    }
+                }
+                let default = rng
+                    .chance(2)
+                    .then(|| BlockId(targets[rng.below(targets.len())] as u32));
+                Terminator::Switch {
+                    scrut,
+                    arms,
+                    default,
+                }
+            }
+            4 => Terminator::Raise(rng.pick(&all_ptrs)),
+            5 => {
+                if rng.chance(2) {
+                    Terminator::Unreachable
+                } else {
+                    Terminator::Panic("p".into())
+                }
+            }
+            _ => Terminator::Ret(int_operand(rng, wild, &ints, &all_ints, &all_ptrs)),
+        };
+        blocks.push(Block {
+            label: format!("b{i}"),
+            params: ps.clone(),
+            instrs,
+            term,
+        });
+    }
+    f.blocks = blocks;
+    f
+}
+
+/// 2,400 random functions (half tidy, so valid, half untidy) give the
+/// same diagnostics as the reference, and the same `owned_at` results at
+/// every instruction (`compare`; for the invalid ones, after every
+/// instruction).
+#[test]
+fn verifier_matches_its_reference_on_random_functions() {
+    let prelude = crate::parse(FileId(0), RANDOM_PRELUDE).expect("parse");
+    let ctor = |name: &str| prelude.find_ctor("T", name).unwrap();
+    let c = Ctors {
+        a: ctor("A"),
+        b: ctor("B"),
+        n: ctor("N"),
+    };
+    let mut rng = Rng(0x5eed_0281_b0b0_cafe);
+    let (mut valid, mut invalid) = (0, 0);
+    for i in 0..2400 {
+        let mut m = prelude.clone();
+        m.funcs.push(random_function(&mut rng, &c, i % 2 == 0));
+        if compare(&m) {
+            valid += 1;
+        } else {
+            invalid += 1;
+            let f = m.funcs.last().unwrap();
+            let points: Vec<Vec<Point>> = f
+                .blocks
+                .iter()
+                .map(|b| vec![Point::After; b.instrs.len()])
+                .collect();
+            owned_at(&m, f, &points);
+        }
+    }
+    assert!(
+        valid >= 600 && invalid >= 300,
+        "valid {valid}, invalid {invalid}"
     );
 }
