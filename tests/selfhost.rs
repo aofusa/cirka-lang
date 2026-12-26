@@ -307,10 +307,6 @@ fn interp_agrees(
     );
 }
 
-/// The inputs whose result of `let _` the Rust Perceus does not drop
-/// (BUG-0272): its run of them leaks, so (a) does not count the leaks there.
-const RUST_PERCEUS_LEAKS: [&str; 1] = ["discard.mir"];
-
 /// How long one command of the oracle may run.
 const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
@@ -396,11 +392,7 @@ fn perceus_cases_agree_with_the_rust_mir_tools() {
             .unwrap_or_else(|d| panic!("{}: {}", path.display(), d.message));
         cirka_mir::perceus::run(&mut m);
         let what = format!("{} after the Rust Perceus", path.display());
-        let known_leak = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| RUST_PERCEUS_LEAKS.contains(&n));
-        interp_agrees(&m, case, args, &what, !known_leak);
+        interp_agrees(&m, case, args, &what, true);
         // (b) The selfhost's Perceus.
         let r = std::process::Command::new(&cirkas)
             .args(["emit-mir", "--mir", "--perceus"])

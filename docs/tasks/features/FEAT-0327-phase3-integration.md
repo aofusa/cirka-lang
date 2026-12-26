@@ -5,7 +5,7 @@
 - マイルストーン: P2
 - 優先度: P1
 - 依存: FEAT-0314, FEAT-0315, FEAT-0316, FEAT-0317, FEAT-0318, FEAT-0319, FEAT-0320, FEAT-0321, FEAT-0322, FEAT-0323, FEAT-0324, FEAT-0325, FEAT-0326
-- 設計: `docs/design/17-selfhost.md` (FEAT-0314 で作る)・[18-apps.md](../../design/18-apps.md)
+- 設計: [17-selfhost.md](../../design/17-selfhost.md)・[18-apps.md](../../design/18-apps.md)
 
 ## 概要
 

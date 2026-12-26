@@ -41,6 +41,6 @@ Stage 0 のフロントエンドは `ptr` の結果を `let _` で捨てない�
   - 検証器: `let _` の結果が所有の `ptr` (呼び出し・`apply`・`extern`・`alloc` (引数のない構築子は除く)・`force`・`mkclosure`・`mkthunk`・`drop_reuse`・借用でないプリミティブ) なら、``"`let _` discards an owned result, which is never dropped (missing drop / leak)"`` を出す。
 - Stage 0 の出力: `lower.rs` が `let _` を作るのは void の `extern` の呼び出しだけで、`cirkalang-lower` は Core を作る (MIR を作らない)。`uniq.rs`・`bounds.rs`・`reuse.rs` が足す命令はどれも変数を持つ。手書きの MIR (`tests/`・`bench/`・各クレートのテスト) の `let _` の結果は、整数か void だけだった。なので新しい規則で CI の既存のテストは落ちない見込み。CI で確かめる。
 - テスト: `crates/cirka-mir/src/tests.rs` の `perceus_drops_the_owned_result_of_let_discard` (上の再現の入力に Perceus をかけると検証を通り、インタプリタでリーク 0)、`let_discard_of_an_owned_result_is_a_leak` (`drop` のない手書きを拒む。整数・静的オブジェクト・借用の結果は通す)、`tests/mir/fail/let_discard_owned.mir`。
-- 判定役の `RUST_PERCEUS_LEAKS` から `discard.mir` を外すのは、セルフホストの系列 (feat/p3a-perceus を含む) を `feat/phase3` に合わせるときに行う。
+- 判定役の `RUST_PERCEUS_LEAKS` (`discard.mir`) は、セルフホストの系列を合わせた候補 5 で取り除いた。Rust の Perceus の側もリークを数える。
 - 設計: `docs/design/06-ir.md` §2.3 に規則を書いた。owned の結果をすべての経路で 1 回消費するという既存の規則の抜けを埋めるもので、ADR は足さない。
 - CI: Phase 3 の候補 4 の全体の実行 (run 51865181920、2026-12-26) で、`mir-fail` 14 件 (この修正の 2 件を含む)・`cirka-mir` の単体試験を含む全体が通った。

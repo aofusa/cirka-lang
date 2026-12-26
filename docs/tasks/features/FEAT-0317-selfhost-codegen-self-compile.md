@@ -5,7 +5,7 @@
 - マイルストーン: P2
 - 優先度: P1
 - 依存: FEAT-0316, FEAT-1040
-- 設計: `docs/design/17-selfhost.md` (FEAT-0314 で作る)
+- 設計: [17-selfhost.md](../../design/17-selfhost.md)
 
 ## 概要
 
