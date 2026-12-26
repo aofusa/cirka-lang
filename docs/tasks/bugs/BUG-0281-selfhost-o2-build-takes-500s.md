@@ -1,6 +1,6 @@
 # BUG-0281: Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: major
 - 発見箇所: FEAT-0318 の計測 (CI run 51873878534、`bootstrap/measure.sh`、2026-12-26)
 - 関連: FEAT-0318, BUG-0255, FEAT-0317

@@ -27,8 +27,22 @@ use crate::ir::*;
 use cirka_diagnostics::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
+
 /// Verifies a whole module; returns all errors found.
 pub fn verify_module(m: &Module) -> Vec<Diagnostic> {
+    let errs = check_module(m);
+    // In this crate's tests, every module verified is also verified by
+    // the reference copy of the old verifier (BUG-0281).
+    #[cfg(test)]
+    tests::assert_same_diagnostics(m, &errs);
+    errs
+}
+
+fn check_module(m: &Module) -> Vec<Diagnostic> {
     let mut errs = Vec::new();
     let sigs: HashMap<&str, &Function> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
     if sigs.len() != m.funcs.len() {
@@ -149,6 +163,8 @@ pub fn owned_at(
     v.points = points;
     v.unwinding = true;
     v.run();
+    #[cfg(test)]
+    tests::assert_same_owned_at(m, f, points, &v.held);
     v.held
 }
 
