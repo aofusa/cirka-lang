@@ -1,6 +1,6 @@
 # BUG-0271: MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0316 のレビュー (自己ホストの MIR 検査器が写した Rust の規則、`crates/cirka-mir/src/verify.rs` の `Terminator::Jump`) (2026-12-25)
 - 関連: FEAT-0316
@@ -65,3 +65,4 @@ error[M0100]: in function `main`, block `body`: `jump head` redefines `p` while 
   - `crates/cirka-mir/src/tests.rs`: `jump_must_not_redefine_an_owned_block_parameter` (上の例を新しい誤り 1 個で拒む。`dup` してから渡す場合も拒む)、`loops_that_consume_their_block_parameters_verify` (次の回へ渡す、先に `drop` する、i64 のループ、静的オブジェクトのループ)、`perceus_drops_the_old_block_parameter_of_a_loop` (RC のない上の例に Perceus をかけると検証を通り、インタプリタでリーク 0)。
   - `tests/mir/fail/jump_redefines_owned_param.mir`: 上の例と期待する誤り。
 - 設計: `docs/design/06-ir.md` §2.3 に規則を書いた。既存の「owned 変数はすべての経路でちょうど 1 回消費される」の検査の抜けを埋めるもので、規則は変えないので ADR は足さない。
+- CI: Phase 3 の候補 4 の全体の実行 (run 51865181920、2026-12-26) で、`mir-fail` 14 件 (この修正の 2 件を含む)・`cirka-mir` の単体試験を含む全体が通った。
