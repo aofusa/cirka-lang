@@ -159,16 +159,11 @@ fn tyName(t : Ty) -> String {
 fn isNameStart(b : Int) -> Bool {
   (b >= 65 && b <= 90)
     || (b >= 97 && b <= 122)
-    || b
-    == 95
-    || b
-    == 36
-    || b
-    == 37
-    || b
-    == 39
-    || b
-    == 35
+    || b == 95
+    || b == 36
+    || b == 37
+    || b == 39
+    || b == 35
 }
 
 -- A byte that can continue a name: also a digit or `.`.

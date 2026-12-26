@@ -183,9 +183,7 @@ tests {
         balanced l
           && balanced r
           && near (height l) (height r)
-          && h
-          == 1
-          + larger (height l) (height r);
+          && h == 1 + larger (height l) (height r);
     }
   }
 

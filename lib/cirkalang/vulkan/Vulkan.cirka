@@ -491,8 +491,7 @@ private fn computeFamily(x0 : List C.VkQueueFamilyProperties, i : Int) -> Maybe 
     q :: qs => if (hasBits
       (C.VkQueueFamilyProperties.queueFlags q)
       (queueBit C.VK_QUEUE_COMPUTE_BIT)
-      && count (C.VkQueueFamilyProperties.queueCount q)
-      > 0) {
+      && count (C.VkQueueFamilyProperties.queueCount q) > 0) {
       Just i
     } else {
       computeFamily qs (i + 1)
@@ -722,8 +721,7 @@ private fn hostMemory() -> Int {
 private fn findMemory(x0 : List C.VkMemoryType, allowed : Int, i : Int) -> Maybe Int {
   match x0 {
     Nil => Nothing;
-    t :: ts => if (primAndInt allowed (primShlInt 1 i)
-      /= 0
+    t :: ts => if (primAndInt allowed (primShlInt 1 i) /= 0
       && hasBits (C.VkMemoryType.propertyFlags t) hostMemory) {
       Just i
     } else {
