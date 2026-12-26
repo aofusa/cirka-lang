@@ -55,10 +55,18 @@ cirka fmt --stdout x.cirka
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`crates/cirkalang-fmt/src/tests.rs`: `||` と `==` の混ざる長い列、`&&` と `==`、`++` と `+`)
-- [ ] 修正 (正規の形が変わるので、lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` を整形し直す)
+- [x] 回帰テストを追加 (`crates/cirkalang-fmt/src/tests.rs`: `||` と `==` の混ざる長い列、`&&` と `==`、`++` と `+`・`*`、`$` と `>>=`、収まらない項・部分、コメント、利用者の演算子、表と Prelude の一致)
+- [x] 修正: `opseq` を最も弱い演算子の前だけで折り返す配置にした (ADR-353、表は ADR-354)
+- [ ] 正規の形が変わるので、lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` を整形し直す (主セッションが CI の bless で最後にまとめて行う)
 
 ## メモ
 
 - 正規の形が変わるので、リポジトリ全体の CirkaLang のコードを整形し直す大きな差分になる。Phase 3 の各単位が並行して `apps/`・`selfhost/` を書いている間は直さない。
 - それまでの回避策: 長い `x == "a" || x == "b" || …` は、補助関数 (`elem` など) か `match` に書き換える。
+- 2026-12-26 (fix/bug-0212): 配置は `crates/cirkalang-fmt/src/print/expr.rs` の `layout_ops`、表は `print/fixity.rs` (ADR-353・354)。
+  - 最も弱い演算子で列を区切り、区切られた各部分を再帰して 1 つの group にする。最初の部分が複数の項なら、`||` の行より 1 段深く折り返す。
+  - 表にない演算子 (利用者のもの・修飾名・バッククォートの名前) を含む列は、今までどおり全体を 1 つの強さとして扱う。
+  - 最後の項が閉じた形 (`>>= \x => do {`) で、その直前の演算子が最も弱いときは、今までどおりほかの項の行から続ける。
+    直前の演算子が最も弱くないときは、最後の部分が自分の規則で続ける。
+  - lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` の整形し直しと、期待出力 (`tests/cirkalang/fmt*`) の bless は、このチケットでは行わず主セッションに任せる。
+  - 単体試験は CI で走らせる (この環境ではビルドしない)。
