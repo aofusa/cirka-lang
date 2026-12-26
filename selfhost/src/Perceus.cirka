@@ -908,7 +908,7 @@ private fn armsEdges(
 ) -> (RW, List Arm) {
   match arms {
     Nil => (rw, reverse acc);
-    a :: rest => match armEdge cx l all held a rw {
+    a :: rest => match armEdge cx l targets held a rw {
       (rw2, a2) => armsEdges cx l targets held rest rw2 (a2 :: acc);
     };
   }

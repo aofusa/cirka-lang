@@ -717,7 +717,7 @@ private fn cmpOf(
   if (q /= "Prelude") {
     Nothing
   } else if (x == "strEq") {
-    Just ("String", "==", a, b)
+    Just ("String", "==", (a, b))
   } else if (isCmp x) {
     match cmpType cx loc {
       Just ty => Just (ty, x, (a, b));

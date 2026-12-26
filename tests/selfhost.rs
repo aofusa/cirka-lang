@@ -273,8 +273,10 @@ fn mir_run_cases(prefix: &str) -> Vec<(PathBuf, PathBuf, Vec<String>)> {
 /// Runs `m` on the Rust interpreter and checks the standard output and the
 /// exit code that the case `case` expects and, with `leaks_checked`, that no
 /// object is alive at the end. The interpreter counts the live objects also
-/// when `main` ends in `panic`, and both Perceus drop everything owned before
-/// a `panic`, so the cases that panic are checked for leaks too. `what` names
+/// when the program ends in `panic`. Both Perceus drop everything the
+/// panicking function owns before its `panic`, so a case whose `panic` is in
+/// `main` is checked for leaks too; a `panic` in a callee would leave its
+/// callers' owned values alive, so such a case must not check leaks. `what` names
 /// the MIR in the messages.
 fn interp_agrees(
     m: &cirka_mir::Module,
