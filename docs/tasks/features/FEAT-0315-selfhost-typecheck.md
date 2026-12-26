@@ -1,6 +1,6 @@
 # FEAT-0315: セルフホストコンパイラの型検査 (Phase 3A-2a)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -19,10 +19,10 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## 受け入れ条件
 
-- [ ] 型の正常系と誤りのテストが CI で通り、リーク 0
-- [ ] `selfhost/` の全ソースがセルフホストの型検査を通る
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] 型の正常系と誤りのテストが CI で通り、リーク 0
+- [x] `selfhost/` の全ソースがセルフホストの型検査を通る
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -42,5 +42,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   テスト: `check_cap_values`、`check_err_{erased_field,erased_arg,erased_partial,main_type,main_param,shadow_tvar}`、`Types`・`Diag` の単体テスト。
 - 後の改善: `ConInfo` には型から構築子の一覧を引く表がない (網羅性の検査は構築子の表を走査することになる)。FEAT-0316 で要れば足す。
 - 残り: CI での確認 (自己検査・出力の一致・`cirka fmt --check` と `cirka lint`)。網羅性の検査は FEAT-0316。
-
-
+- CI: 候補 5 の全体の実行 (run 51879224758、2026-12-26) で、apps の段 (selfhost の項目すべて、`cirka fmt --check`・`cirka lint` を含む) とセルフホストの判定役のテストが通った。セルフホスト全体を `-O2` でビルドした実行 (run 51868715241) で、Stage 1 が共通のテストをStage 0 と同じ出力・終了コードで動かし (リーク 0)、ブートストラップが固定点に達した。

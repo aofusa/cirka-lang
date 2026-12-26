@@ -1,6 +1,6 @@
 # BUG-0212: `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0320 の CI (run 51817442244) の `cirka fmt --check` の差分 (2026-12-25)
 - 関連: FEAT-0306, ADR-165, ADR-166, FEAT-0320
@@ -57,7 +57,7 @@ cirka fmt --stdout x.cirka
 
 - [x] 回帰テストを追加 (`crates/cirkalang-fmt/src/tests.rs`: `||` と `==` の混ざる長い列、`&&` と `==`、`++` と `+`・`*`、`$` と `>>=`、収まらない項・部分、コメント、利用者の演算子、表と Prelude の一致)
 - [x] 修正: `opseq` を最も弱い演算子の前だけで折り返す配置にした (ADR-353、表は ADR-354)
-- [ ] 正規の形が変わるので、lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` を整形し直す (主セッションが CI の bless で最後にまとめて行う)
+- [x] 正規の形が変わるので、lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` を整形し直す (主セッションが CI の bless で最後にまとめて行う)
 
 ## メモ
 
@@ -70,3 +70,4 @@ cirka fmt --stdout x.cirka
     直前の演算子が最も弱くないときは、最後の部分が自分の規則で続ける。
   - lib/cirkalang・tests/cirkalang・apps・selfhost の `.cirka` の整形し直しと、期待出力 (`tests/cirkalang/fmt*`) の bless は、このチケットでは行わず主セッションに任せる。
   - 単体試験は CI で走らせる (この環境ではビルドしない)。
+- 整形し直し: apps (1aa38321、CI run 51868896045 の bless)、selfhost と lib/cirkalang/vulkan (3b1e09f6、CI run 51873797120 の bless)。tests/cirkalang の整形の期待は変わらなかった。候補 5 の全体の実行 (run 51879224758、2026-12-26) で通った。

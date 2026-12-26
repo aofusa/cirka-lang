@@ -1,6 +1,6 @@
 # FEAT-0316: セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -20,9 +20,9 @@ MIR には検証器を用意し、各パスの後に走らせる (AGENTS.md §8)
 
 ## 受け入れ条件
 
-- [ ] MIR の出力と検証器のテストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] MIR の出力と検証器のテストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -64,3 +64,4 @@ MIR には検証器を用意し、各パスの後に走らせる (AGENTS.md §8)
   - テスト: `perceus_run_edges` (`<label>.e<k>` の辺のブロック、文字列だけを受けるブロックの仮引数、別のブロックで使う借用の `proj`)。
     判定役は `panic` で終わる実行もリークを数える (Rust のインタプリタは `panic` の後も生きているオブジェクトを数える)。
   - `perceus_dump_discard`・`perceus_dump_edges` の期待する出力は bless で作る。
+- CI: 候補 5 の全体の実行 (run 51879224758、2026-12-26) で、apps の段 (selfhost の項目すべて、`cirka fmt --check`・`cirka lint` を含む) とセルフホストの判定役のテストが通った。セルフホスト全体を `-O2` でビルドした実行 (run 51868715241) で、Stage 1 が共通のテストをStage 0 と同じ出力・終了コードで動かし (リーク 0)、ブートストラップが固定点に達した。

@@ -1,6 +1,6 @@
 # FEAT-0317: セルフホストコンパイラの LLVM IR の生成・リンク・自分自身のコンパイル (Phase 3A-2c)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -19,10 +19,10 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## 受け入れ条件
 
-- [ ] 共通のテスト (`tests/cirkalang/run/` のうちセルフホストの範囲) で、Stage 0 と Stage 1 の出力・終了コードが一致し、リーク 0
-- [ ] Stage 1 が `selfhost/` をコンパイルでき、できた Stage 2 が同じテストを通る
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] 共通のテスト (`tests/cirkalang/run/` のうちセルフホストの範囲) で、Stage 0 と Stage 1 の出力・終了コードが一致し、リーク 0
+- [x] Stage 1 が `selfhost/` をコンパイルでき、できた Stage 2 が同じテストを通る
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -78,3 +78,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   `run_with_stdin_timeout` は変えていない)。
 - 場合 `mir_tail_or` (`||`・`&&` の右の呼び出しが `tailcall` になる MIR。bless で期待する出力を作る)。
 - 覆われない組の値を Stage 0 と同じ形で書く (`(Just _, _)`。場合 `mir_err_tuple`・`mir_err_tuple_cons`)。最初の誤りの順の違いを §9 に書いた。
+- CI: 候補 5 の全体の実行 (run 51879224758、2026-12-26) で、apps の段 (selfhost の項目すべて、`cirka fmt --check`・`cirka lint` を含む) とセルフホストの判定役のテストが通った。セルフホスト全体を `-O2` でビルドした実行 (run 51868715241) で、Stage 1 が共通のテストをStage 0 と同じ出力・終了コードで動かし (リーク 0)、ブートストラップが固定点に達した。

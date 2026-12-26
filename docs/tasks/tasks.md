@@ -385,11 +385,11 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
 | [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | done | P1 | 1040, 0307 |
-| [FEAT-0314](features/FEAT-0314-selfhost-design-frontend.md) | セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1) | in-progress | P1 | 0307, 0326 |
-| [FEAT-0315](features/FEAT-0315-selfhost-typecheck.md) | セルフホストコンパイラの型検査 (Phase 3A-2a) | todo | P1 | 0314 |
-| [FEAT-0316](features/FEAT-0316-selfhost-lower-perceus.md) | セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b) | todo | P1 | 0315 |
-| [FEAT-0317](features/FEAT-0317-selfhost-codegen-self-compile.md) | セルフホストコンパイラの LLVM IR の生成・リンク・自分自身のコンパイル (Phase 3A-2c) | todo | P1 | 0316, 1040 |
-| [FEAT-0318](features/FEAT-0318-selfhost-bootstrap-fixed-point.md) | ブートストラップ (`bootstrap/build.sh`)・Stage 2 と Stage 3 の固定点・Stage 0 と Stage 1 の性能比較 (Phase 3A-3) | todo | P1 | 0317 |
+| [FEAT-0314](features/FEAT-0314-selfhost-design-frontend.md) | セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1) | done | P1 | 0307, 0326 |
+| [FEAT-0315](features/FEAT-0315-selfhost-typecheck.md) | セルフホストコンパイラの型検査 (Phase 3A-2a) | done | P1 | 0314 |
+| [FEAT-0316](features/FEAT-0316-selfhost-lower-perceus.md) | セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b) | done | P1 | 0315 |
+| [FEAT-0317](features/FEAT-0317-selfhost-codegen-self-compile.md) | セルフホストコンパイラの LLVM IR の生成・リンク・自分自身のコンパイル (Phase 3A-2c) | done | P1 | 0316, 1040 |
+| [FEAT-0318](features/FEAT-0318-selfhost-bootstrap-fixed-point.md) | ブートストラップ (`bootstrap/build.sh`)・Stage 2 と Stage 3 の固定点・Stage 0 と Stage 1 の性能比較 (Phase 3A-3) | done | P1 | 0317 |
 | [FEAT-0319](features/FEAT-0319-app-shell.md) | `sh` ベースのシェル `cirka-sh` (`apps/shell/`) (Phase 3B-1) | done | P1 | 0326 |
 | [FEAT-0320](features/FEAT-0320-app-calc.md) | 電卓 `cirka-calc` (`apps/calc/`) (Phase 3B-1) | done | P1 | 0326 |
 | [FEAT-0321](features/FEAT-0321-app-editor.md) | Vim 風のテキストエディタ `cirka-vim` (`apps/editor/`) (Phase 3B-2) | done | P1 | 0326 |
@@ -537,7 +537,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
 | [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
 | [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
-| [BUG-0212](bugs/BUG-0212-fmt-flat-operator-breaks.md) | `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る | todo | minor | FEAT-0306, FEAT-0320 |
+| [BUG-0212](bugs/BUG-0212-fmt-flat-operator-breaks.md) | `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る | done | minor | FEAT-0306, FEAT-0320 |
 | [BUG-0213](bugs/BUG-0213-musttail-wide-results.md) | 結果が多い関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する | done | major | FEAT-0065, FEAT-0319 |
 | [BUG-0214](bugs/BUG-0214-ci-runner-killed-by-runaway-app.md) | app のテストが暴走すると、CI のランナーがメモリを使い切って止まり、ログも残らない | done | major | FEAT-0325 |
 | [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
@@ -547,7 +547,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
 | [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
 | [BUG-0253](bugs/BUG-0253-open-stuck-match-reaches-lowering.md) | 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる | done | minor | BUG-0250 |
-| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | in-progress | major | FEAT-0314 |
+| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | done | major | FEAT-0314 |
 | [BUG-0271](bugs/BUG-0271-mir-verifier-jump-redefines-owned-params.md) | MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す | done | minor | FEAT-0316 |
 | [BUG-0272](bugs/BUG-0272-mir-perceus-let-discard-leak.md) | `cirka-mir` の Perceus が `let _` の所有の結果を解放しない | done | minor | FEAT-0316, BUG-0271 |
 | [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | todo | major | FEAT-0318, BUG-0255 |

@@ -1,6 +1,6 @@
 # FEAT-0314: セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -22,10 +22,10 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 
 ## 受け入れ条件
 
-- [ ] `selfhost/` の全ソースが部分集合の中で書かれ、セルフホストの字句解析・構文解析・名前解決を誤りなく通る
-- [ ] トークン・AST・名前解決のテスト (正常系と、位置付きの誤り) が CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る (`selfhost/`)
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] `selfhost/` の全ソースが部分集合の中で書かれ、セルフホストの字句解析・構文解析・名前解決を誤りなく通る
+- [x] トークン・AST・名前解決のテスト (正常系と、位置付きの誤り) が CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る (`selfhost/`)
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -46,3 +46,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   - テスト: `selfhost/tests/cases/` に名前解決のケース 22 (出力 7・各誤り 11・使い方と読めないファイル 2・自分自身と `--lib` のモジュール 2・`lex`/`parse` の自分自身の対象を `Map`・`Resolve` に広げた)。期待の出力は手で書いた。
     単体テストは `cirka test selfhost`: `Map` 9・演算子の結合 10。最適化ありのビルドが止まる間 (BUG-0255) は、ケースは CI で動かせない。
   - 残り: 型検査 (FEAT-0315) 以降。Stage 0 の E1102 の扱いと同じ規則を実装したが、`resolve_self` が CI で通るかは未確認。
+- CI: 候補 5 の全体の実行 (run 51879224758、2026-12-26) で、apps の段 (selfhost の項目すべて、`cirka fmt --check`・`cirka lint` を含む) とセルフホストの判定役のテストが通った。セルフホスト全体を `-O2` でビルドした実行 (run 51868715241) で、Stage 1 が共通のテストをStage 0 と同じ出力・終了コードで動かし (リーク 0)、ブートストラップが固定点に達した。
