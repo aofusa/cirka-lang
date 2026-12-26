@@ -99,7 +99,8 @@ data PEnv { MkPEnv (List TypeDef) (Map Ty) (Map (Maybe Ty)); }
 
 fn envOfModule(m : Module) -> PEnv {
   match m {
-    MkModule tys es fs => MkPEnv tys (M.fromList (map resultEntry fs)) (M.fromList (map externEntry es));
+    MkModule tys es fs =>
+      MkPEnv tys (M.fromList (map resultEntry fs)) (M.fromList (map externEntry es));
   }
 }
 
@@ -263,7 +264,12 @@ private fn nameDiscarded(env : PEnv, f : Function) -> Function {
   }
 }
 
-private fn renameBlock(env : PEnv, tys : Map Ty, st : (Int, Map Ty, List Block), b : Block) -> (Int, Map Ty, List Block) {
+private fn renameBlock(
+  env : PEnv,
+  tys : Map Ty,
+  st : (Int, Map Ty, List Block),
+  b : Block
+) -> (Int, Map Ty, List Block) {
   match st {
     (k, taken, acc) => match b {
       MkBlock l ps ins t => match foldl (renameInstr env tys) (k, taken, Nil) ins {
@@ -273,7 +279,12 @@ private fn renameBlock(env : PEnv, tys : Map Ty, st : (Int, Map Ty, List Block),
   }
 }
 
-private fn renameInstr(env : PEnv, tys : Map Ty, st : (Int, Map Ty, List Instr), i : Instr) -> (Int, Map Ty, List Instr) {
+private fn renameInstr(
+  env : PEnv,
+  tys : Map Ty,
+  st : (Int, Map Ty, List Instr),
+  i : Instr
+) -> (Int, Map Ty, List Instr) {
   match st {
     (k, taken, acc) => match i {
       ILet "_" rhs => if (ownedResult env tys rhs) {
@@ -379,14 +390,26 @@ private fn nonStatic(
   if (M.size ns2 == M.size ns) { ns } else { nonStatic bps bs lets cands ns2 }
 }
 
-private fn jumpNonStatic(bps : Map (List (String, Ty)), lets : Map Int, cands : Map Int, ns : Map Int, b : Block) -> Map Int {
+private fn jumpNonStatic(
+  bps : Map (List (String, Ty)),
+  lets : Map Int,
+  cands : Map Int,
+  ns : Map Int,
+  b : Block
+) -> Map Int {
   match b {
     MkBlock _ _ _ (TJump l os) => argsNonStatic lets cands (M.findOr Nil l bps) os ns;
     _ => ns;
   }
 }
 
-private fn argsNonStatic(lets : Map Int, cands : Map Int, ps : List (String, Ty), os : List Operand, ns : Map Int) -> Map Int {
+private fn argsNonStatic(
+  lets : Map Int,
+  cands : Map Int,
+  ps : List (String, Ty),
+  os : List Operand,
+  ns : Map Int
+) -> Map Int {
   match ps {
     Nil => ns;
     (p, _) :: prest => match os {
@@ -396,8 +419,18 @@ private fn argsNonStatic(lets : Map Int, cands : Map Int, ps : List (String, Ty)
   }
 }
 
-private fn markArg(lets : Map Int, cands : Map Int, p : String, o : Operand, ns : Map Int) -> Map Int {
-  if (M.member p cands && not (M.member p ns) && not (staticArg lets cands ns o)) { M.insert p 0 ns } else { ns }
+private fn markArg(
+  lets : Map Int,
+  cands : Map Int,
+  p : String,
+  o : Operand,
+  ns : Map Int
+) -> Map Int {
+  if (M.member p cands && not (M.member p ns) && not (staticArg lets cands ns o)) {
+    M.insert p 0 ns
+  } else {
+    ns
+  }
 }
 
 private fn staticArg(lets : Map Int, cands : Map Int, ns : Map Int, o : Operand) -> Bool {
@@ -478,7 +511,9 @@ private fn eagerOne(x : String, kinds : Map Kind) -> Map Kind {
 }
 
 -- The variables that some instruction or terminator consumes.
-private fn consumedVars(bs : List Block) -> Map Int { foldl addConsumed M.Leaf (concatMap blockUses bs) }
+private fn consumedVars(bs : List Block) -> Map Int {
+  foldl addConsumed M.Leaf (concatMap blockUses bs)
+}
 
 private fn blockUses(b : Block) -> List (String, Mode) {
   match b {
@@ -495,7 +530,9 @@ private fn addConsumed(m : Map Int, u : (String, Mode)) -> Map Int {
 
 -- The uses of owned variables among `us`: a use of a borrowed projection
 -- is a borrowing use of the owned variable it comes from.
-private fn ownedUses(kinds : Map Kind, us : List (String, Mode)) -> List (String, Mode) { concatMap (ownedUse kinds) us }
+private fn ownedUses(kinds : Map Kind, us : List (String, Mode)) -> List (String, Mode) {
+  concatMap (ownedUse kinds) us
+}
 
 private fn ownedUse(kinds : Map Kind, u : (String, Mode)) -> List (String, Mode) {
   match u {
@@ -538,13 +575,22 @@ private fn addUses(us : List (String, Mode), m : Map Int) -> Map Int { foldl add
 -- function for the first block, and its `let`s).
 data BInfo { MkBInfo String (List String) (Map Int) (Map Int); }
 
-private fn blockInfo(kinds : Map Kind, first : String, fps : List (String, Ty), b : Block) -> BInfo {
+private fn blockInfo(
+  kinds : Map Kind,
+  first : String,
+  fps : List (String, Ty),
+  b : Block
+) -> BInfo {
   match b {
-    MkBlock l ps ins t => MkBInfo
-      l
-      (successors t)
-      (addUses (ownedUses kinds (blockUses b)) M.Leaf)
-      (foldl addLetVar (foldl addParam M.Leaf (if (l == first) { append fps ps } else { ps })) ins);
+    MkBlock l ps ins t =>
+      MkBInfo
+        l
+        (successors t)
+        (addUses (ownedUses kinds (blockUses b)) M.Leaf)
+        (foldl
+          addLetVar
+          (foldl addParam M.Leaf (if (l == first) { append fps ps } else { ps }))
+          ins);
   }
 }
 
@@ -567,7 +613,9 @@ private fn addLetVar(m : Map Int, i : Instr) -> Map Int {
 -- defined once and used after its definition, so the variables live at the
 -- head of a block are those it uses or that are live after it, less those
 -- it defines.
-private fn liveness(infos : List BInfo) -> Map (Map Int) { liveRounds (reverse infos) M.Leaf (0 - 1) }
+private fn liveness(infos : List BInfo) -> Map (Map Int) {
+  liveRounds (reverse infos) M.Leaf (0 - 1)
+}
 
 private fn liveRounds(rinfos : List BInfo, lv : Map (Map Int), count : Int) -> Map (Map Int) {
   let lv2 = foldl liveStep lv rinfos;
@@ -577,7 +625,14 @@ private fn liveRounds(rinfos : List BInfo, lv : Map (Map Int), count : Int) -> M
 
 private fn liveStep(lv : Map (Map Int), bi : BInfo) -> Map (Map Int) {
   match bi {
-    MkBInfo l ss us ds => M.insert l (M.fold (\x, _, acc => if (M.member x ds) { acc } else { M.insert x 0 acc }) M.Leaf (unionInto (liveOut lv ss) us)) lv;
+    MkBInfo l ss us ds =>
+      M.insert
+        l
+        (M.fold
+          (\x, _, acc => if (M.member x ds) { acc } else { M.insert x 0 acc })
+          M.Leaf
+          (unionInto (liveOut lv ss) us))
+        lv;
   }
 }
 
@@ -587,7 +642,9 @@ private fn liveOut(lv : Map (Map Int), ss : List String) -> Map Int {
 }
 
 -- `b` with the keys of `a`.
-private fn unionInto(a : Map Int, b : Map Int) -> Map Int { M.fold (\x, _, acc => M.insert x 0 acc) b a }
+private fn unionInto(a : Map Int, b : Map Int) -> Map Int {
+  M.fold (\x, _, acc => M.insert x 0 acc) b a
+}
 
 -- The live variables at the head of each block, one line per block
 -- (`label: x y`), for tests.
@@ -603,7 +660,8 @@ fn liveText(env : PEnv, f : Function) -> String {
 
 private fn liveLine(lv : Map (Map Int), b : Block) -> String {
   match b {
-    MkBlock l _ _ _ => l ++ ":" ++ S.concat (map (\x => " " ++ x) (M.keys (M.findOr M.Leaf l lv))) ++ "\n";
+    MkBlock l _ _ _ =>
+      l ++ ":" ++ S.concat (map (\x => " " ++ x) (M.keys (M.findOr M.Leaf l lv))) ++ "\n";
   }
 }
 
@@ -629,7 +687,11 @@ private fn plan(us : List (String, Mode), live : Map Int) -> (List String, List 
 
 -- The number of consuming and borrowing uses of each variable, and the
 -- variables in the order of their first use (last first).
-private fn countUses(us : List (String, Mode), counts : Map (Int, Int), order : List String) -> (Map (Int, Int), List String) {
+private fn countUses(
+  us : List (String, Mode),
+  counts : Map (Int, Int),
+  order : List String
+) -> (Map (Int, Int), List String) {
   match us {
     Nil => (counts, order);
     (x, m) :: rest => match M.lookup x counts {
@@ -661,7 +723,11 @@ private fn planVars(
       (cc, bc) => {
         let keep = M.member x live;
         let dropped = not keep && (cc == 0 || bc > 0);
-        planVars rest counts live (repeatOnto x (dupCount cc bc keep) dups) (if (dropped) { x :: drops } else { drops })
+        planVars rest counts live (repeatOnto x (dupCount cc bc keep) dups) (if (dropped) {
+          x :: drops
+        } else {
+          drops
+        })
       };
     };
   }
@@ -733,7 +799,8 @@ private fn insertRc(env : PEnv, f : Function) -> Function {
       let first = firstLabel bs;
       let cx = MkPCx kinds (liveness (map (blockInfo kinds first ps) bs)) (predCounts bs) first ps;
       match foldl (rewriteBlock cx) (MkRW Nil M.Leaf 0 Nil) bs {
-        MkRW done entry _ extra => MkFunction n ps r (append (map (withEntryDrops entry) (reverse done)) (reverse extra));
+        MkRW done entry _ extra =>
+          MkFunction n ps r (append (map (withEntryDrops entry) (reverse done)) (reverse extra));
       }
     };
   }
@@ -836,7 +903,12 @@ private fn deadOwned(kinds : Map Kind, live : Map Int, x : String) -> Bool {
 -- before `out`; `live` holds the variables live after the instruction at
 -- hand. The result also gives the variables live at the head of the block
 -- (with the ones it defines, which no longer matter there).
-private fn rewriteInstrs(kinds : Map Kind, live : Map Int, rins : List Instr, out : List Instr) -> (Map Int, List Instr) {
+private fn rewriteInstrs(
+  kinds : Map Kind,
+  live : Map Int,
+  rins : List Instr,
+  out : List Instr
+) -> (Map Int, List Instr) {
   match rins {
     Nil => (live, out);
     i :: rest => {
@@ -848,7 +920,12 @@ private fn rewriteInstrs(kinds : Map Kind, live : Map Int, rins : List Instr, ou
 
 -- `dup`s, the instruction, the `dup` of an eager projection, the `drop` of
 -- a result that is never used, and the `drop`s after a last use.
-private fn instrCode(kinds : Map Kind, i : Instr, us : List (String, Mode), live : Map Int) -> List Instr {
+private fn instrCode(
+  kinds : Map Kind,
+  i : Instr,
+  us : List (String, Mode),
+  live : Map Int
+) -> List Instr {
   match plan us live {
     (dups, drops) => append (dupAll dups) (i :: append (defCode kinds i live) (dropAll drops));
   }
@@ -891,7 +968,12 @@ private fn rewriteTerm(
   }
 }
 
-private fn termCode(rw : RW, t : Term, tus : List (String, Mode), live : Map Int) -> (RW, List Instr, Term) {
+private fn termCode(
+  rw : RW,
+  t : Term,
+  tus : List (String, Mode),
+  live : Map Int
+) -> (RW, List Instr, Term) {
   match plan tus live {
     (dups, drops) => (rw, append (dupAll dups) (dropAll drops), t);
   }
@@ -918,7 +1000,14 @@ private fn armsEdges(
 -- `switch`) that its block does not use are dropped at the head of that
 -- block when this edge is its only way in, else in a new block
 -- `<label>.e<k>` on the edge.
-private fn armEdge(cx : PCx, l : String, targets : Map Int, held : Map Int, a : Arm, rw : RW) -> (RW, Arm) {
+private fn armEdge(
+  cx : PCx,
+  l : String,
+  targets : Map Int,
+  held : Map Int,
+  a : Arm,
+  rw : RW
+) -> (RW, Arm) {
   let t = armLabel a;
   let liveT = M.findOr M.Leaf t (cxLive cx);
   let ds = M.fold (\v, _, acc => if (M.member v liveT) { acc } else { v :: acc }) Nil held;
@@ -966,9 +1055,16 @@ private fn retarget(a : Arm, l : String) -> Arm {
 tests {
   fn intType() -> TypeDef { MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]] }
 
-  fn listType() -> TypeDef { MkTypeDef "List" [MkCtor "Nil" 0 Nil, MkCtor "Cons" 1 [MkField "head" TPtr, MkField "tail" TPtr]] }
+  fn listType() -> TypeDef {
+    MkTypeDef "List" [
+      MkCtor "Nil" 0 Nil,
+      MkCtor "Cons" 1 [MkField "head" TPtr, MkField "tail" TPtr]
+    ]
+  }
 
-  fn env1(fs : List Function) -> PEnv { envOfModule (MkModule [intType, listType] [MkExtern "cirka_write_bytes" [TPtr] Nothing] fs) }
+  fn env1(fs : List Function) -> PEnv {
+    envOfModule (MkModule [intType, listType] [MkExtern "cirka_write_bytes" [TPtr] Nothing] fs)
+  }
 
   -- The function after Perceus, printed.
   fn after(f : Function) -> String { printFunction (perceusFunction (env1 [f]) f) }
@@ -980,37 +1076,46 @@ tests {
 
   -- `g(a) { let p = alloc List.Cons(a, a); ret p }`
   fn usedTwice() -> Function {
-    MkFunction "g" [("a", TPtr)] TPtr [MkBlock "entry" Nil [ILet "p" (RAlloc "List" "Cons" [OVar "a", OVar "a"])] (TRet (OVar "p"))]
+    MkFunction "g" [("a", TPtr)] TPtr [
+      MkBlock "entry" Nil [ILet "p" (RAlloc "List" "Cons" [OVar "a", OVar "a"])] (TRet (OVar "p"))
+    ]
   }
 
   -- `h(xs, d)`: the head of a list, or `d`.
   fn headOr() -> Function {
-    MkFunction
-      "h"
-      [("xs", TPtr), ("d", TPtr)]
-      TPtr
-      [
-        MkBlock "entry" Nil Nil (TSwitch "xs" [ArmCtor "List" "Nil" "nil", ArmCtor "List" "Cons" "cons"]),
-        MkBlock "nil" Nil Nil (TRet (OVar "d")),
-        MkBlock "cons" Nil [ILet "x" (RProj "xs" "List" "Cons" "head")] (TRet (OVar "x"))
-      ]
+    MkFunction "h" [("xs", TPtr), ("d", TPtr)] TPtr [
+      MkBlock
+        "entry"
+        Nil
+        Nil
+        (TSwitch "xs" [ArmCtor "List" "Nil" "nil", ArmCtor "List" "Cons" "cons"]),
+      MkBlock "nil" Nil Nil (TRet (OVar "d")),
+      MkBlock "cons" Nil [ILet "x" (RProj "xs" "List" "Cons" "head")] (TRet (OVar "x"))
+    ]
   }
 
   test "an unused parameter is dropped at the head" {
-    assert (after unusedParam == "fn f(a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n  drop b\n  ret a\n}\n") "drop b"
+    assert
+      (after unusedParam
+        == "fn f(a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n  drop b\n  ret a\n}\n")
+      "drop b"
   }
 
   test "a variable used twice is dup'ed before its first use" {
-    assert (after usedTwice == "fn g(a: ptr @owned) -> ptr {\nentry:\n  dup a\n  let p = alloc List.Cons(a, a)\n  ret p\n}\n") "dup a"
+    assert
+      (after usedTwice
+        == "fn g(a: ptr @owned) -> ptr {\nentry:\n  dup a\n  let p = alloc List.Cons(a, a)\n  ret p\n}\n")
+      "dup a"
   }
 
   test "a branch drops what it does not use, and a consumed field is dup'ed" {
-    let expected = S.concat [
-      "fn h(xs: ptr @owned, d: ptr @owned) -> ptr {\nentry:\n",
-      "  switch xs { List.Nil => nil, List.Cons => cons }\n",
-      "nil:\n  drop xs\n  ret d\n",
-      "cons:\n  drop d\n  let x = proj xs List.Cons.head\n  dup x\n  drop xs\n  ret x\n}\n"
-    ];
+    let expected =
+      S.concat [
+        "fn h(xs: ptr @owned, d: ptr @owned) -> ptr {\nentry:\n",
+        "  switch xs { List.Nil => nil, List.Cons => cons }\n",
+        "nil:\n  drop xs\n  ret d\n",
+        "cons:\n  drop d\n  let x = proj xs List.Cons.head\n  dup x\n  drop xs\n  ret x\n}\n"
+      ];
     assert (after headOr == expected) "switch"
   }
 
@@ -1025,21 +1130,26 @@ tests {
   }
 
   test "the owned result of let _ gets a new name and is dropped" {
-    let f = MkFunction "main" [("_0", TI64)] TI64 [MkBlock "entry" Nil [ILet "_" (RCall "u" Nil)] (TRet (OInt 0))];
-    assert (after f == "fn main(_0: i64) -> i64 {\nentry:\n  let _1 = call u()\n  drop _1\n  ret 0\n}\n") "named"
+    let f =
+      MkFunction "main" [("_0", TI64)] TI64 [
+        MkBlock "entry" Nil [ILet "_" (RCall "u" Nil)] (TRet (OInt 0))
+      ];
+    assert
+      (after f == "fn main(_0: i64) -> i64 {\nentry:\n  let _1 = call u()\n  drop _1\n  ret 0\n}\n")
+      "named"
   }
 
   -- `lit y` in a block before the one that defines `y`.
   fn laterDef() -> Function {
-    MkFunction
-      "main"
-      Nil
-      TI64
-      [
-        MkBlock "entry" Nil [ILet "n" (RLit (OInt 41))] (TJump "mid" Nil),
-        MkBlock "use" Nil [ILet "z" (RLit (OVar "y")), ILet "_" (RExtern "cirka_write_i64" [OVar "z"])] (TRet (OInt 0)),
-        MkBlock "mid" Nil [ILet "y" (RPrim "add" [OVar "n", OInt 1])] (TJump "use" Nil)
-      ]
+    MkFunction "main" Nil TI64 [
+      MkBlock "entry" Nil [ILet "n" (RLit (OInt 41))] (TJump "mid" Nil),
+      MkBlock
+        "use"
+        Nil
+        [ILet "z" (RLit (OVar "y")), ILet "_" (RExtern "cirka_write_i64" [OVar "z"])]
+        (TRet (OInt 0)),
+      MkBlock "mid" Nil [ILet "y" (RPrim "add" [OVar "n", OInt 1])] (TJump "use" Nil)
+    ]
   }
 
   test "the types of the variables do not depend on the order of the blocks" do {
@@ -1049,21 +1159,23 @@ tests {
   }
 
   test "arms that share a block drop on new blocks on their edges" {
-    let f = MkFunction
-      "choose"
-      [("c", TI64), ("a", TPtr), ("b", TPtr)]
-      TPtr
-      [
-        MkBlock "entry" Nil Nil (TSwitch "c" [ArmInt 0 "left", ArmInt 1 "left", ArmDefault "right"]),
+    let f =
+      MkFunction "choose" [("c", TI64), ("a", TPtr), ("b", TPtr)] TPtr [
+        MkBlock
+          "entry"
+          Nil
+          Nil
+          (TSwitch "c" [ArmInt 0 "left", ArmInt 1 "left", ArmDefault "right"]),
         MkBlock "left" Nil Nil (TRet (OVar "a")),
         MkBlock "right" Nil Nil (TRet (OVar "b"))
       ];
-    let expected = S.concat [
-      "fn choose(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n",
-      "  switch c { 0 => entry.e0, 1 => entry.e1, default => right }\n",
-      "left:\n  ret a\nright:\n  drop a\n  ret b\n",
-      "entry.e0:\n  drop b\n  jump left\nentry.e1:\n  drop b\n  jump left\n}\n"
-    ];
+    let expected =
+      S.concat [
+        "fn choose(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n",
+        "  switch c { 0 => entry.e0, 1 => entry.e1, default => right }\n",
+        "left:\n  ret a\nright:\n  drop a\n  ret b\n",
+        "entry.e0:\n  drop b\n  jump left\nentry.e1:\n  drop b\n  jump left\n}\n"
+      ];
     assert (after f == expected) "edges"
   }
 }

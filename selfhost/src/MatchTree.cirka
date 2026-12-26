@@ -259,7 +259,9 @@ private fn isOperator(name : String) -> Bool {
   }
 }
 
-private fn commaEx(fs : List Ex) -> String { foldl (\acc, f => acc ++ ", " ++ showShape True True f) "" fs }
+private fn commaEx(fs : List Ex) -> String {
+  foldl (\acc, f => acc ++ ", " ++ showShape True True f) "" fs
+}
 
 private fn spacedEx(inTuple : Bool, fs : List Ex) -> String {
   foldl (\acc, f => acc ++ " " ++ showShape False inTuple f) "" fs
