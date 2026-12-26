@@ -471,3 +471,146 @@ fn the_precedence_table_equals_the_libraries_declarations() {
         "the table differs from the libraries"
     );
 }
+
+/// The module `fn f() -> Bool {\n  <body>\n}\n`.
+fn body_of(body: &str) -> String {
+    format!("fn f() -> Bool {{\n  {body}\n}}\n")
+}
+
+#[test]
+fn a_sequence_that_fits_stays_on_one_line() {
+    fixed("fn f(x : Int) -> Bool { x == 1 || x == 2 && x /= 3 }\n");
+    check(
+        "fn f(x : Int) -> Bool {\n  x ==\n    1 ||\n    x == 2\n}\n",
+        "fn f(x : Int) -> Bool {\n  x == 1 || x == 2\n}\n",
+    );
+}
+
+#[test]
+fn a_long_sequence_breaks_before_its_weakest_operators_only() {
+    // The example of BUG-0212: `f == "sqrt"` stays on one line.
+    check(
+        "fn known(f : String) -> Bool {\n  f == \"sqrt\" || f == \"sin\" || f == \"cos\" || f == \"tan\" || \
+         f == \"log\" || f == \"exp\" || f == \"abs\" || f == \"floor\"\n}\n",
+        "fn known(f : String) -> Bool {\n  f == \"sqrt\"\n    || f == \"sin\"\n    || f == \"cos\"\n    \
+         || f == \"tan\"\n    || f == \"log\"\n    || f == \"exp\"\n    || f == \"abs\"\n    \
+         || f == \"floor\"\n}\n",
+    );
+}
+
+#[test]
+fn a_conjunction_of_comparisons_breaks_before_the_and() {
+    // The style of the tests: `answer "…" == "…" && …`.
+    check(
+        &body_of(
+            "answer \"one plus one\" == \"two\" && answer \"two plus two\" == \"four\" && \
+             answer \"three plus three\" == \"six\"",
+        ),
+        &body_of(
+            "answer \"one plus one\" == \"two\"\n    && answer \"two plus two\" == \"four\"\n    \
+             && answer \"three plus three\" == \"six\"",
+        ),
+    );
+}
+
+#[test]
+fn plus_and_append_have_one_strength_and_times_binds_tighter() {
+    let (a, b, c) = ("a".repeat(30), "b".repeat(30), "c".repeat(30));
+    // `++` and `+` are both `infixl 6`: a break before each.
+    check(
+        &body_of(&format!("{a} ++ {b} + {c} ++ {a} + {b}")),
+        &body_of(&format!(
+            "{a}\n    ++ {b}\n    + {c}\n    ++ {a}\n    + {b}"
+        )),
+    );
+    // `*` binds tighter: `b * c` stays together.
+    check(
+        &body_of(&format!("{a} ++ {b} * {c} ++ {a} + {b}")),
+        &body_of(&format!("{a}\n    ++ {b} * {c}\n    ++ {a}\n    + {b}")),
+    );
+}
+
+#[test]
+fn dollar_and_bind_chains_break_before_the_weakest_one_first() {
+    let (a, b, c, d) = (
+        "a".repeat(22),
+        "b".repeat(23),
+        "c".repeat(24),
+        "d".repeat(13),
+    );
+    // `$` is the weakest: the chain of `>>=` is one operand, one step in.
+    check(
+        &body_of(&format!(
+            "print $ foo {a} >>= bar {b} >>= baz {c} >>= qux {d}"
+        )),
+        &body_of(&format!(
+            "print\n    $ foo {a}\n      >>= bar {b}\n      >>= baz {c}\n      >>= qux {d}"
+        )),
+    );
+    // Only `>>=`: a break before each of them.
+    let e = "e".repeat(30);
+    check(
+        &body_of(&format!("foo {a} >>= bar {b} >>= baz {e} >>= qux {e}")),
+        &body_of(&format!(
+            "foo {a}\n    >>= bar {b}\n    >>= baz {e}\n    >>= qux {e}"
+        )),
+    );
+}
+
+#[test]
+fn a_run_that_does_not_fit_breaks_one_step_further() {
+    let (a, b, c) = ("a".repeat(30), "b".repeat(30), "c".repeat(30));
+    check(
+        &body_of(&format!("{a} + {b} + {c} == d || e")),
+        &body_of(&format!("{a} + {b} + {c}\n      == d\n    || e")),
+    );
+}
+
+#[test]
+fn an_operand_that_does_not_fit_breaks_inside_its_run() {
+    let (a, b) = ("a".repeat(45), "b".repeat(45));
+    check(
+        &body_of(&format!("short == 1 || isValid {a} {b}")),
+        &body_of(&format!("short == 1\n    || isValid\n      {a}\n      {b}")),
+    );
+}
+
+#[test]
+fn comments_in_a_sequence_are_kept_and_the_runs_stay_together() {
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let src = body_of(&format!("{a} == 1 || -- the second\n  {b} == 2 || c == 3"));
+    let got = fmt(&src);
+    assert!(got.contains("-- the second"), "{got}");
+    assert!(got.contains(&format!("{a} == 1")), "{got}");
+    assert_eq!(fmt(&got), got, "not idempotent");
+}
+
+#[test]
+fn a_user_operator_keeps_the_layout_of_one_level() {
+    // The formatter does not know the fixity of `<+>`: every operator
+    // of the sequence is one level.
+    let n = ["a", "b", "c", "d"].map(|c| c.repeat(30));
+    check(
+        &body_of(&format!("{} <+> {} == {} <+> {}", n[0], n[1], n[2], n[3])),
+        &body_of(&format!(
+            "{}\n    <+> {}\n    == {}\n    <+> {}",
+            n[0], n[1], n[2], n[3]
+        )),
+    );
+    // So does a backquoted name.
+    let (a, b) = ("a".repeat(50), "b".repeat(50));
+    check(
+        &body_of(&format!("{a} `div` {b} + {a}")),
+        &body_of(&format!("{a}\n    `div` {b}\n    + {a}")),
+    );
+}
+
+#[test]
+fn a_last_closed_operand_still_hugs_below_a_weaker_operator() {
+    // `a && b == match … {…}`: the last operand is in the last run, which
+    // keeps the start of the block on its line; only `&&` breaks.
+    check(
+        "fn f(y : Int) -> Bool {\n  y > 0 && y == match y {\n    0 => 1;\n    _ => 2;\n  }\n}\n",
+        "fn f(y : Int) -> Bool {\n  y > 0\n    && y == match y {\n      0 => 1;\n      _ => 2;\n    }\n}\n",
+    );
+}
