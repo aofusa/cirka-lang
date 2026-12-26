@@ -130,3 +130,155 @@ fn verifier_matches_its_reference_on_tests_mir() {
         "valid {valid}, invalid {invalid}"
     );
 }
+
+/// A function shaped like the largest one of the selfhost's `-O2` build
+/// (`ToMir.globalRes$w` after Perceus: 117,260 instructions, 98,873
+/// blocks and 149,181 variables, CI run 52024527263): 4,500 segments,
+/// each a head of three `add`s and a `dup` and a `drop` of an owned
+/// parameter, then a `switch` of 20 arms and a default. Each arm defines
+/// one variable (every seventh also has a `dup` and a `drop`) and jumps
+/// to the next head with six arguments: a join of 21 predecessors with
+/// six block parameters. In all 144,001 instructions, 99,001 blocks and
+/// 135,002 variables.
+fn large_function() -> Module {
+    const SEGMENTS: usize = 4500;
+    const CHAIN: usize = 3;
+    const ARMS: usize = 20;
+    const PARAMS: usize = 6;
+    let stride = ARMS + 2;
+    let int = |n: i64| Operand::Const(Const::Int(n, Ty::I64));
+    let add = |a: Var, n: i64| Rhs::Prim(Prim::Add, vec![Operand::Var(a), int(n)]);
+    let mut f = Function::new("large", Ty::I64);
+    let o = f.new_var("o", Ty::Ptr);
+    let x = f.new_var("x", Ty::I64);
+    f.params = vec![
+        Param {
+            var: o,
+            own: Own::Owned,
+        },
+        Param {
+            var: x,
+            own: Own::Owned,
+        },
+    ];
+    let mut blocks = Vec::new();
+    // The values a head passes on: its parameters (`x` for the entry).
+    let mut carry: Vec<Var> = vec![x; PARAMS];
+    let mut head_params = Vec::new();
+    for k in 0..SEGMENTS {
+        let mut instrs = Vec::new();
+        let mut last = carry[0];
+        for i in 0..CHAIN {
+            let v = f.new_var(format!("a{k}_{i}"), Ty::I64);
+            instrs.push(Instr::Let {
+                var: Some(v),
+                rhs: add(last, i as i64),
+            });
+            last = v;
+        }
+        instrs.push(Instr::Dup(o));
+        instrs.push(Instr::Drop(o));
+        let base = k * stride;
+        let arms: Vec<(Case, BlockId)> = (0..ARMS)
+            .map(|j| (Case::Int(j as i64), BlockId((base + 1 + j) as u32)))
+            .collect();
+        blocks.push(Block {
+            label: format!("head{k}"),
+            params: head_params,
+            instrs,
+            term: Terminator::Switch {
+                scrut: last,
+                arms,
+                default: Some(BlockId((base + 1 + ARMS) as u32)),
+            },
+        });
+        let next: Vec<Var> = (0..PARAMS)
+            .map(|i| f.new_var(format!("p{}_{i}", k + 1), Ty::I64))
+            .collect();
+        for j in 0..=ARMS {
+            let c = f.new_var(format!("c{k}_{j}"), Ty::I64);
+            let mut instrs = vec![Instr::Let {
+                var: Some(c),
+                rhs: add(last, j as i64),
+            }];
+            if j % 7 == 0 {
+                instrs.push(Instr::Dup(o));
+                instrs.push(Instr::Drop(o));
+            }
+            let mut args = vec![Operand::Var(c)];
+            args.extend(carry[1..].iter().map(|v| Operand::Var(*v)));
+            blocks.push(Block {
+                label: format!("arm{k}_{j}"),
+                params: Vec::new(),
+                instrs,
+                term: Terminator::Jump(BlockId(((k + 1) * stride) as u32), args),
+            });
+        }
+        head_params = next.clone();
+        carry = next;
+    }
+    blocks.push(Block {
+        label: "done".into(),
+        params: head_params,
+        instrs: vec![Instr::Drop(o)],
+        term: Terminator::Ret(Operand::Var(carry[0])),
+    });
+    f.blocks = blocks;
+    Module {
+        funcs: vec![f],
+        ..Default::default()
+    }
+}
+
+/// The verifier and `owned_at` (at every instruction) on
+/// `large_function`, bypassing the comparison with the reference.
+///
+/// The reference costs about the number of block visits times the size
+/// of the state (up to 9 variables per segment on the path and 21 dropped
+/// ones per join): about 10^10 map entries copied or compared here, an
+/// estimated 10 minutes or more in a debug build
+/// (`reference_on_a_large_function` measures it). The current verifier
+/// should take a few seconds in a debug build; the bound is 20 s.
+#[test]
+fn verifier_is_about_linear_on_a_large_function() {
+    let m = large_function();
+    let f = &m.funcs[0];
+    let instrs: usize = f.blocks.iter().map(|b| b.instrs.len()).sum();
+    assert!(instrs >= 100_000, "{instrs} instructions");
+    assert!(f.blocks.len() >= 95_000 && f.var_names.len() >= 130_000);
+    let start = std::time::Instant::now();
+    let errs = check_module(&m);
+    assert!(errs.is_empty(), "{}", render_errors(&errs));
+    let sigs: std::collections::HashMap<&str, &Function> =
+        m.funcs.iter().map(|g| (g.name.as_str(), g)).collect();
+    let points: Vec<Vec<Point>> = f
+        .blocks
+        .iter()
+        .map(|b| vec![Point::Before; b.instrs.len()])
+        .collect();
+    let mut v = FnVerifier::new(&m, f, &sigs);
+    v.points = points.as_slice();
+    v.unwinding = true;
+    v.run();
+    let elapsed = start.elapsed();
+    assert!(v.errs.is_empty(), "{}", render_errors(&v.errs));
+    // `o` is held before every instruction.
+    assert_eq!(v.held.len(), instrs);
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "the verifier took {elapsed:?} on {instrs} instructions"
+    );
+}
+
+/// Measures the reference on `large_function` (not run by default:
+/// `cargo test -p cirka-mir reference_on_a_large_function -- --ignored
+/// --nocapture`).
+#[test]
+#[ignore]
+fn reference_on_a_large_function() {
+    let m = large_function();
+    let start = std::time::Instant::now();
+    let errs = reference::verify_module(&m);
+    assert!(errs.is_empty(), "{}", render_errors(&errs));
+    eprintln!("the reference took {:?}", start.elapsed());
+}
