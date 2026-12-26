@@ -289,10 +289,8 @@ fn bracedParam(s : String, i : Int) -> Result ParseError (Maybe (String, Int)) {
 
 fn validParam(name : String) -> Bool {
   validName name
-    || name
-    == "?"
-    || name
-    == "#"
+    || name == "?"
+    || name == "#"
     || (strLength name == 1 && isDigit (primStrIndex name 0))
 }
 

@@ -155,16 +155,12 @@ fn genCastle(b : UArray Int, c : Int, rights : Int, sq : Int, acc : List Int) ->
     let queenBit = if (c == 0) { 2 } else { 8 };
     let kingSide =
       hasRight rights kingBit
-        && b
-        ! (home + 3)
-        == rook
+        && b ! (home + 3) == rook
         && allEmpty b [home + 1, home + 2]
         && noneAttacked b [home, home + 1, home + 2] opp;
     let queenSide =
       hasRight rights queenBit
-        && b
-        ! (home - 4)
-        == rook
+        && b ! (home - 4) == rook
         && allEmpty b [home - 1, home - 2, home - 3]
         && noneAttacked b [home, home - 1, home - 2] opp;
     let withKing = if (kingSide) { mkMove home (home + 2) 0 :: acc } else { acc };

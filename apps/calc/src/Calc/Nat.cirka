@@ -307,15 +307,15 @@ test "limbs are added, subtracted and multiplied" {
 test "division gives quotient and remainder" {
   assert
     (natToString
-      (natQuot
-        (natOfDigits "121932631137021795225845145533336229232210")
-        (natOfDigits "987654321098765432109"))
-      == "123456789012345678901"
+        (natQuot
+          (natOfDigits "121932631137021795225845145533336229232210")
+          (natOfDigits "987654321098765432109"))
+        == "123456789012345678901"
       && natToString
         (natRem
           (natOfDigits "121932631137021795225845145533336229232210")
           (natOfDigits "987654321098765432109"))
-      == "1")
+        == "1")
     "quotient"
 }
 
