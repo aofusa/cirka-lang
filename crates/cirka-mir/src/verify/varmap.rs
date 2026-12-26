@@ -1,6 +1,7 @@
-//! The verifier's map from variables to owned counts (06-ir.md §2.3,
+//! The verifier's map from variables to owned counts (06-ir.md §2.3.1,
 //! BUG-0281): a persistent map, so that the states of the data flow share
-//! what they have in common.
+//! what they have in common. Its keys are the variables' ranks in the
+//! order of their definitions (`FnVerifier::key`), not their numbers.
 //!
 //! It is a big-endian Patricia trie (Okasaki and Gill, "Fast Mergeable
 //! Integer Maps", 1998) whose nodes are shared between versions:
@@ -8,15 +9,13 @@
 //! - a clone costs O(1); a lookup, an insertion or a removal copies one
 //!   path, at most 33 nodes (about log2 n for the dense variable numbers of
 //!   a function);
-//! - the visits are in increasing order of the variables, as for a
-//!   `BTreeMap`, so the diagnostics keep their order;
+//! - the visits are in increasing order of the keys, as for a `BTreeMap`;
 //! - the shape depends only on the keys, so two maps derived from one share
 //!   every subtree that neither changed, and `VarMap::meet` (the join of
 //!   the data flow) skips them: it costs what differs, not what is shared;
 //! - every node knows whether a count under it is positive, so the visit
 //!   of the owned variables (`VarMap::for_each_held`) skips the rest.
 
-use crate::ir::Var;
 use std::rc::Rc;
 
 /// A persistent map from variables to owned counts (see the module).
@@ -212,12 +211,12 @@ fn remove(t: &Rc<Node>, key: u32) -> Option<Rc<Node>> {
     }
 }
 
-fn walk(n: &Node, held_only: bool, f: &mut impl FnMut(Var, u32)) {
+fn walk(n: &Node, held_only: bool, f: &mut impl FnMut(u32, u32)) {
     if held_only && !n.held() {
         return;
     }
     match n {
-        Node::Leaf { key, count } => f(Var(*key), *count),
+        Node::Leaf { key, count } => f(*key, *count),
         Node::Branch { left, right, .. } => {
             walk(left, held_only, &mut *f);
             walk(right, held_only, &mut *f);
@@ -381,48 +380,48 @@ fn meet(a: &Rc<Node>, b: &Rc<Node>, m: &mut Meet) -> (Option<Rc<Node>>, bool) {
 }
 
 impl VarMap {
-    pub(super) fn get(&self, v: Var) -> Option<u32> {
-        lookup(self.0.as_deref()?, v.0)
+    pub(super) fn get(&self, k: u32) -> Option<u32> {
+        lookup(self.0.as_deref()?, k)
     }
 
-    pub(super) fn contains(&self, v: Var) -> bool {
-        self.get(v).is_some()
+    pub(super) fn contains(&self, k: u32) -> bool {
+        self.get(k).is_some()
     }
 
-    pub(super) fn insert(&mut self, v: Var, count: u32) {
+    pub(super) fn insert(&mut self, k: u32, count: u32) {
         let t = match &self.0 {
-            None => leaf(v.0, count),
-            Some(t) => insert(t, v.0, count),
+            None => leaf(k, count),
+            Some(t) => insert(t, k, count),
         };
         self.0 = Some(t);
     }
 
     #[cfg(test)]
-    pub(super) fn remove(&mut self, v: Var) {
+    pub(super) fn remove(&mut self, k: u32) {
         let t = match &self.0 {
             None => return,
-            Some(t) => remove(t, v.0),
+            Some(t) => remove(t, k),
         };
         self.0 = t;
     }
 
-    /// Visits the entries in increasing order of the variables.
-    pub(super) fn for_each(&self, mut f: impl FnMut(Var, u32)) {
+    /// Visits the entries in increasing order of the keys.
+    pub(super) fn for_each(&self, mut f: impl FnMut(u32, u32)) {
         if let Some(t) = &self.0 {
             walk(t, false, &mut f);
         }
     }
 
     /// Visits the entries with a positive count in increasing order of
-    /// the variables, skipping the subtrees without one.
-    pub(super) fn for_each_held(&self, mut f: impl FnMut(Var, u32)) {
+    /// the keys, skipping the subtrees without one.
+    pub(super) fn for_each_held(&self, mut f: impl FnMut(u32, u32)) {
         if let Some(t) = &self.0 {
             walk(t, true, &mut f);
         }
     }
 
-    /// The entries in increasing order of the variables.
-    pub(super) fn entries(&self) -> Vec<(Var, u32)> {
+    /// The entries in increasing order of the keys.
+    pub(super) fn entries(&self) -> Vec<(u32, u32)> {
         let mut v = Vec::new();
         self.for_each(|k, c| v.push((k, c)));
         v
@@ -529,15 +528,15 @@ mod tests {
         if let Some(t) = &m.0 {
             check(t, &mut keys);
         }
-        let got: Vec<(u32, u32)> = m.entries().into_iter().map(|(v, c)| (v.0, c)).collect();
+        let got: Vec<(u32, u32)> = m.entries();
         let want_v: Vec<(u32, u32)> = want.iter().map(|(k, c)| (*k, *c)).collect();
         assert_eq!(got, want_v);
         let mut held = Vec::new();
-        m.for_each_held(|v, c| held.push((v.0, c)));
+        m.for_each_held(|k, c| held.push((k, c)));
         let want_held: Vec<(u32, u32)> = want_v.iter().copied().filter(|e| e.1 > 0).collect();
         assert_eq!(held, want_held);
         for k in want.keys() {
-            assert_eq!(m.get(Var(*k)), want.get(k).copied());
+            assert_eq!(m.get(*k), want.get(k).copied());
         }
     }
 
@@ -554,16 +553,16 @@ mod tests {
             for step in 0..200 {
                 let k = rng.key(dense);
                 if rng.below(3) == 0 {
-                    m.remove(Var(k));
+                    m.remove(k);
                     want.remove(&k);
                 } else {
                     let c = rng.count();
-                    m.insert(Var(k), c);
+                    m.insert(k, c);
                     want.insert(k, c);
                 }
-                assert_eq!(m.get(Var(k)), want.get(&k).copied());
+                assert_eq!(m.get(k), want.get(&k).copied());
                 let probe = rng.key(dense);
-                assert_eq!(m.contains(Var(probe)), want.contains_key(&probe));
+                assert_eq!(m.contains(probe), want.contains_key(&probe));
                 if step % 50 == 0 {
                     versions.push((m.clone(), want.clone()));
                 }
@@ -586,7 +585,7 @@ mod tests {
             let mut base_w = BTreeMap::new();
             for _ in 0..rng.below(60) {
                 let (k, c) = (rng.key(dense), rng.count());
-                base.insert(Var(k), c);
+                base.insert(k, c);
                 base_w.insert(k, c);
             }
             let derive = |rng: &mut Rng, related: bool| {
@@ -598,11 +597,11 @@ mod tests {
                 for _ in 0..rng.below(if related { 8 } else { 60 }) {
                     let k = rng.key(dense);
                     if rng.below(4) == 0 {
-                        m.remove(Var(k));
+                        m.remove(k);
                         w.remove(&k);
                     } else {
                         let c = rng.count();
-                        m.insert(Var(k), c);
+                        m.insert(k, c);
                         w.insert(k, c);
                     }
                 }
@@ -635,13 +634,13 @@ mod tests {
     fn meet_shares_with_the_other_map() {
         let mut base = VarMap::default();
         for k in 0..1000 {
-            base.insert(Var(k), 0);
+            base.insert(k, 0);
         }
         let mut a = base.clone();
         let mut b = base.clone();
         for k in 1000..1100 {
-            a.insert(Var(k), 0);
-            b.insert(Var(k + 100), 0);
+            a.insert(k, 0);
+            b.insert(k + 100, 0);
         }
         let got = a.meet(&b);
         assert_eq!(
