@@ -27,7 +27,7 @@
 #   on the Mac (FEAT-0053).
 # - Z3 (`-- requires: z3` of the verifier) and what may need it without the
 #   header: v010/forward_contracts, trait_method_contracts(_v2),
-#   used_before_signature, and every other program of v010 but the two
+#   used_before_signature, and every other program of v010 but the three
 #   below (refinements, contracts, `requires`); v004/* (proofs,
 #   refinements, totality); v006/sized_arrays, string_views;
 #   v007/float_reduction_order, large_arrays.
@@ -99,12 +99,14 @@ v010/show_linear
 # Arguments (none, as the run harness passes), the environment and the clock.
 v002/std_env
 # C calls: libc (`long` is 64-bit on macOS), the system zlib (`-lz`),
-# `Storable`, pointers and the C types' sizes.
+# `Storable`, pointers and the C types' sizes. A function with arguments
+# past the registers whose last call is one of C (BUG-0329).
 v002/ffi_libc
 v006/storable
 v006/uarray_ptr
 v006/zlib
 v007/io_after_case
+v010/stack_args_c_tail_call
 # Threads, `Mutex`, `Chan` and `MVar`, and session channels over them.
 v005/mvar_chan
 v005/send
