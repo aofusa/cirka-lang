@@ -15,7 +15,7 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
 ## 作業内容
 
 - [x] 設計 (19-dense-simd.md、ADR-366〜369): 要素の種類の表し方、所有権 (一意な配列はその場で書き換え、借用で読むときは写さない)、記憶域 (ランタイムが確保し 64 バイトに揃える)、範囲の検査、`Float`・`Int` との変換の丸め (f16・bf16 は最近接偶数)、実装の計画 (§12)
-- [ ] U1 `crates/cirka-kernels` (新規、`no_std`・`unsafe` なし): 種類の表・f16/bf16 の変換・Q4_0/Q8_0 の量子化と復元 (GGML と同じ)・スカラーの参照のカーネル (§7 の順序)・自前の `exp`。試験は 19-dense-simd.md §9.1 (f16 の全数・手で導いたバイト列・GGML の参照の写しとの比較)
+- [x] U1 `crates/cirka-kernels` (新規、`no_std`・`unsafe` なし): 種類の表・f16/bf16 の変換・Q4_0/Q8_0 の量子化と復元 (GGML と同じ)・スカラーの参照のカーネル (§7 の順序)・自前の `exp`。試験は 19-dense-simd.md §9.1 (f16 の全数・手で導いたバイト列・GGML の参照の写しとの比較)
 - [ ] U2 ランタイムの `DENSE` (kind 12): オブジェクトの配置と確保 (§5)・解放・`ptr_fields`・写し・入口の検査 (桁あふれを含む)・全 `cirka_dense_*` のスカラーの経路 (`cirka_dense_unique` は引数を消費する)・`cirka_rt.h`・05-runtime.md の表。試験は §9.2 のオブジェクトと検査
 - [ ] U3 コンパイラとインタプリタ: 最初に借用する検査の形が誤ることの再現の試験 (19-dense-simd.md §9.4)、次に消費する外部関数の表 `CONSUMING_EXTERNS` (`cirka-mir/src/lower.rs`)・prim 表 (`tt.rs`)・lowering (`Any` と `extern`、書き込みの前は `cirka_dense_unique`)・`ww.rs` の表・`raising_extern`・MIR インタプリタの `DENSE` (VM も)・`Std.Dense` の作成・読み書き・変換・バイト列・FFI。試験は §9.4・`dense_basic`・`dense_quant`・`dense_ffi`・`dense_alias` (thaw の後の元の値・2 回の thaw・lend から持ち出した値、-O0/-O2、インタプリタとネイティブ)・`fail/dense`・`dense_not_linked_when_unused`
 - [ ] U4 `Std.Dense` のカーネルの API: 切り出し・行列・`Made`/`Out`/`DenseError`・`lend`・`Data.Borrow` の関数。試験は `dense_kernels`・`dense_errors`・`dense_slice`・`dense_scalar_matches_interp`
@@ -37,3 +37,7 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
   元の条件に誤りはなかった。「切り出しの借用」は、ランタイムのオブジェクトではなく配列・先頭・長さのライブラリの値にした (ADR-367)。
 - 2026-12-27 レビューの修正: 「書けるならそのまま、でなければ写す」を、借用する検査 (`cirka_dense_writable` の `case`) から、引数を消費する外部関数 `cirka_dense_unique` に変えた (19-dense-simd.md §8.1、ADR-366)。
   借用する検査は、インライン化の後に後の使用の `dup` が検査の後に置かれ、その場の書き込みが元の値に見えうる。U3 は最初にこれを MIR の試験で再現する (§9.4)。
+- 2026-12-27 U1 (`crates/cirka-kernels`): 種類の表・f16/bf16 (f32 と f64 から直に丸める)・Q4_0/Q8_0 の量子化と復元 (GGML の参照と同じ)・要素の読み書きと `convert`・スカラーの参照のカーネル (`dot`・`axpy`・`scale`・`add`・`mul`・`gemv`・`gemm`・`rmsnorm`・`softmax`・`rope_cache`・`rope`)・自前の `exp` (Cephes の形、1 ulp 以内) を入れた。
+  配列はバイト列のスライスで受け取り、短い・形が合わない入力は `KernelError` で返してパニックしない (19-dense-simd.md §8.7 に追記)。設計に足した細部: `F32` → 整数の `convert` の丸め (§6.2)、量子化した `gemv` の転置と `gemm` の k = 0 (§7.1、§7.4)。
+  試験 (`cargo test -p cirka-kernels`、CI の `unit`): f16 の全 65536 個の往復と、f32 → f16・bf16 の境目 (約 260 万個と約 33 万個) の独立な参照との比較、§6.3 の手で導いたバイト列、GGML の参照の写しとの乱数の比較、−128 を含む生のブロックの内積、各カーネルの定義との一致 (ビット単位) と §7.3 の上限、`exp` の ulp、誤りの値。
+  U1 は CI の確認待ち (このセッションではビルドしていない)。残りは U2〜U4 と、作業内容の最後の「回帰の試験」。
