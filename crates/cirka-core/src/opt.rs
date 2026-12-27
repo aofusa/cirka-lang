@@ -3367,7 +3367,8 @@ mod room_tests {
         // allowance is the budget alone, all of it spent. Before ADR-360
         // the room was what is left of the allowance, 0 here; the copies
         // it made itself (none) leave it the whole budget (BUG-0281).
-        let (size, held) = (300, 500usize.min(300));
+        // The 500 inherited copies, capped by the loop's size.
+        let (size, held) = (300, 300);
         let allow = CASE_COPY_BUDGET + (size - held);
         assert_eq!(allow.saturating_sub(held), 0);
         assert_eq!(room(held, allow, 0), CASE_COPY_BUDGET);
