@@ -413,6 +413,7 @@ fn simplify_rounds(
                 copied: &copied.spent,
                 case_spent: spent,
                 case_allow: CASE_COPY_BUDGET + base,
+                charge: std::cell::Cell::new(0),
             };
             let new = s.expr(work);
             *next = s.next;
@@ -1542,6 +1543,9 @@ struct Simp<'a> {
     /// size without them, at the start of the round. Charged on every
     /// path, it bounds the binding to twice that size and a constant.
     case_allow: usize,
+    /// The size of the copies of the step `case_of_case_ok` accepted last,
+    /// charged by `case` without measuring them again.
+    charge: std::cell::Cell<usize>,
 }
 
 /// The rest of a binding sequence being built by case-of-known-constructor.
@@ -2482,6 +2486,7 @@ impl Simp<'_> {
     /// (constructors, possibly under lets, literals or panics: the copies
     /// of `alts` reduce), unless `alts` is small.
     fn case_of_case_ok(&self, b: &Binder, alts: &[Alt], alts2: &[Alt]) -> bool {
+        self.charge.set(0);
         let linear = |a: &Alt| match &a.con {
             AltCon::Con(_, fs) => fs.iter().any(|f| f.mult != Mult::Many),
             _ => false,
@@ -2533,9 +2538,13 @@ impl Simp<'_> {
         // select the rest twice (the length and the bytes of a string
         // literal, the two comparisons of `&&`) are copied again inside,
         // 2^n copies of small rests (BUG-0281).
+        if !((known && !tuple) || small || (!tuple && self.few_copies(alts, alts2))) {
+            return false;
+        }
         let room = self.case_allow.saturating_sub(self.case_spent);
-        ((known && !tuple) || small || (!tuple && self.few_copies(alts, alts2)))
-            && self.case_copies(alts, alts2, room) <= room
+        let c = self.case_copies(alts, alts2, room);
+        self.charge.set(c);
+        c <= room
     }
 
     /// The size the copies of the outer alternatives `alts` add beyond one
@@ -2566,28 +2575,59 @@ impl Simp<'_> {
     /// of the functions in it that this round inlines, since a call copied
     /// before it is simplified is inlined in every copy (`ToMir.moreAliases`,
     /// called once, at the end of a chain of tests, BUG-0281). Counting
-    /// stops above `limit` (each body counted gets a smaller one, so
-    /// counting ends).
+    /// stops as soon as it passes `limit` (so it ends, also through a
+    /// cycle of bodies, after at most `limit + 1` nodes); a limit of 0
+    /// gives 1.
     fn copy_size(&self, e: &Expr, limit: usize) -> usize {
-        if limit == 0 {
-            return 1;
-        }
         let mut n = 0;
-        walk(e, &mut |x| {
-            if n > limit {
-                return;
-            }
-            n += 1;
-            // At `n == limit` the body still counts: the result must not
-            // pass as within the limit without it.
-            if n <= limit
-                && let Expr::Global(g) = x
-                && let Some(body) = self.inl.get(g)
-            {
-                n += self.copy_size(body, limit - n);
-            }
-        });
+        self.count_copy(e, limit, &mut n);
         n
+    }
+
+    /// Adds the nodes of `e` and of the bodies it inlines to `n` while
+    /// `n` is at most `limit` (see `copy_size`). A call reached at
+    /// `n == limit` is followed: its body makes the count pass the limit.
+    fn count_copy(&self, e: &Expr, limit: usize, n: &mut usize) {
+        if *n > limit {
+            return;
+        }
+        *n += 1;
+        match e {
+            Expr::Global(g) => {
+                if let Some(body) = self.inl.get(g) {
+                    self.count_copy(body, limit, n);
+                }
+            }
+            Expr::Var(_) | Expr::Lit(_) | Expr::Panic(..) => {}
+            Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
+                for x in a {
+                    self.count_copy(x, limit, n);
+                }
+            }
+            Expr::App(g, a) => {
+                self.count_copy(g, limit, n);
+                self.count_copy(a, limit, n);
+            }
+            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) | Expr::Lam(_, x) => {
+                self.count_copy(x, limit, n)
+            }
+            Expr::Let(Bind::NonRec(_, r), b) | Expr::LetStrict(_, r, b) => {
+                self.count_copy(r, limit, n);
+                self.count_copy(b, limit, n);
+            }
+            Expr::Let(Bind::Rec(bs), b) => {
+                for (_, r) in bs {
+                    self.count_copy(r, limit, n);
+                }
+                self.count_copy(b, limit, n);
+            }
+            Expr::Case(s, _, _, alts) => {
+                self.count_copy(s, limit, n);
+                for a in alts {
+                    self.count_copy(&a.rhs, limit, n);
+                }
+            }
+        }
     }
 
     /// Whether every return of the inner alternatives `alts2` is known,
@@ -2767,8 +2807,8 @@ impl Simp<'_> {
                 self.hit();
                 self.st.known_case += 1;
                 self.copies += known_copies(&alts, &alts2);
-                let room = self.case_allow.saturating_sub(self.case_spent);
-                self.case_spent += self.case_copies(&alts, &alts2, room);
+                // Measured by the guard just now.
+                self.case_spent += self.charge.get();
                 let n = alts2.len();
                 let outer = Expr::Case(Box::new(Expr::Lit(Lit::Unit)), b, res.clone(), alts);
                 let alts2 = alts2
