@@ -1,6 +1,6 @@
 # BUG-0285: `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: tests/cirkalang/run/v010/vulkan_async.cirka (FEAT-0331、c46dd972 の CI)
 - 関連: FEAT-0331
@@ -75,3 +75,7 @@ fn overlap[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s, firstFirst : Bool) -
 ## メモ
 
 回避: `if` を `[implicit s : _]` を持つ別の関数に包んで、文として呼ぶ (`waitInOrder g firstFirst s1 s2;`)。`let n = 1000;` は原因ではない (`polling` にも同じ形がある)。修正のあとは `vulkan_async.cirka` を元の形に戻せる (FEAT-0331 の範囲)。
+- 2026-12-27: 合流の前の確かめ。a4e320c9 の全体の bless の実行 (CI run 52082185624) がすべて成功し、どのパッチも空だった
+  (ハーネスの場合 3,570 件が成功、失敗 0、スキップ 20。lint の群で cargo fmt と clippy も通った。手書きの `do_statement_match.stdout` はそのまま合った)。
+  IR の同一性のゲート (CI run 52089553093、基準は 1a769cb7): 既存の 802 件はすべて同じ (変化 0、削除 0)。増えたのは `do_statement_match` の 2 件だけ。
+  レビューは合格。main に統合した後、feat/phase4 の `vulkan_async` の回避 (`waitInOrder`) を元の形に戻す。

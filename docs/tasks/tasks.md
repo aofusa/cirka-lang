@@ -554,6 +554,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | done | major | FEAT-0318, BUG-0255 |
 | [BUG-0284](bugs/BUG-0284-lifted-local-named-like-a-worker.md) | λ 持ち上げた局所関数の名前が worker の名前と重なると、元の関数が分割されない | done | minor | BUG-0281 |
 | [BUG-0286](bugs/BUG-0286-trait-method-names-like-workers.md) | トレイトのメソッドの名前が `w`・`c`・`io` だと、Core で worker の名前の形になる | todo | minor | BUG-0284 |
-| [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | in-progress | major | FEAT-0331 |
+| [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | done | major | FEAT-0331 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
