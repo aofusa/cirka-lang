@@ -1241,6 +1241,28 @@ fn the_bench_report_flags_slowdowns_and_never_fails_on_them() {
     }
 }
 
+/// The flag rule of the instruction counts of a noisy program (BUG-0205):
+/// the report script's own self-test, and the programs that are marked.
+#[test]
+fn the_bench_report_ir_flag_rule_self_test() {
+    let r = Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/bench-compare-report.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&r.stdout),
+        String::from_utf8_lossy(&r.stderr)
+    );
+    // The session benchmark has threads that hand work over; it is marked.
+    assert!(root().join("bench/session/ir.noisy").is_file());
+    let sh = read("scripts/bench-compare.sh");
+    assert!(sh.contains("bench/$name/ir.noisy"));
+}
+
 // ---- scripts/check-cross-artifacts.py ----
 
 fn put16(v: &mut [u8], off: usize, x: u16) {

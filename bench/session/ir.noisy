@@ -1,0 +1,2 @@
+The threads of this program hand work to each other, so its instruction count moves from run to run (BUG-0205).
+bench-compare.sh measures it 3 times on each side and flags `Ir slow` only when the head range is wholly above the base range by more than the Ir flag.
