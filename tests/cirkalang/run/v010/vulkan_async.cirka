@@ -1,3 +1,4 @@
+-- skip-backend: interp
 -- requires: vulkan
 -- Asynchronous submissions (FEAT-0331, 15-gpu-and-remote.md §2.4.2 to
 -- §2.4.4) on the device of the Docker image (Mesa lavapipe) with the
@@ -11,6 +12,9 @@
 -- and an early exit with an error. The device is destroyed after the GPU
 -- is idle, so the validation layer reports nothing, and the device works
 -- again afterwards.
+-- The interpreter does not run it: how many times `pollEnd` polls depends
+-- on the device, so the allocation counts vary from run to run (the native
+-- runs compare the objects left, as the thread tests do).
 import Foreign;
 import Data.Borrow (Region);
 import Vulkan as Vk;
