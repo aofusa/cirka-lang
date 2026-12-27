@@ -168,7 +168,13 @@ extern "C" link "SDL3" {
 -- bytes, before a UTF-8 character that the cut would split; a null string
 -- gives `""`.
 extern "C" {
-  fn mainThreadCall(Ptr (), CULLong, CULLong, CULLong, CULLong) -> IO CULLong = "cirka_main_thread_call";
+  fn mainThreadCall(
+    Ptr (),
+    CULLong,
+    CULLong,
+    CULLong,
+    CULLong
+  ) -> IO CULLong = "cirka_main_thread_call";
   fn mainThreadCallCString(Ptr (), Ptr (), CULLong) -> IO CULLong = "cirka_main_thread_call_cstr";
   fn mainThreadCallCopy(
     Ptr (),
