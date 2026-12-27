@@ -73,7 +73,10 @@ fn picture(w : Int, h : Int, f : Int -> Int -> Rgba) -> Result String Picture {
   if (w < 1 || h < 1 || w > maxSide || h > maxSide) {
     Err "a picture's width and height are from 1 to 16777216"
   } else {
-    pictureFrom w h (concatMap (\y => map (\x => rgbaWord (f x y)) (range 0 (w - 1))) (range 0 (h - 1)))
+    pictureFrom
+      w
+      h
+      (concatMap (\y => map (\x => rgbaWord (f x y)) (range 0 (w - 1))) (range 0 (h - 1)))
   }
 }
 
@@ -132,7 +135,14 @@ private fn diffAll(tol : Int, x1 : List Int, x2 : List Int, over : Int, most : I
   }
 }
 
-private fn diffNext(tol : Int, ra : List Int, rb : List Int, over : Int, most : Int, d : Int) -> Diff {
+private fn diffNext(
+  tol : Int,
+  ra : List Int,
+  rb : List Int,
+  over : Int,
+  most : Int,
+  d : Int
+) -> Diff {
   diffAll tol ra rb (if (d > tol) { over + 1 } else { over }) (max most d)
 }
 
@@ -297,7 +307,12 @@ private fn storedBlocks(n : Int, bytes : List Int) -> List Int {
   if (n <= 65535) {
     1 :: append (le16 n) (append (le16 (primXorInt n 65535)) bytes)
   } else {
-    0 :: append (le16 65535) (append (le16 0) (append (takeN 65535 bytes) (storedBlocks (n - 65535) (dropN 65535 bytes))))
+    0
+      :: append
+        (le16 65535)
+        (append
+          (le16 0)
+          (append (takeN 65535 bytes) (storedBlocks (n - 65535) (dropN 65535 bytes))))
   }
 }
 
@@ -366,7 +381,11 @@ fn readBytes(path : String) -> IO (Result String (List Int)) {
   withCString path (\cpath => withCString "rb" (\mode => readOpen path cpath mode))
 }
 
-private fn readOpen(path : String, cpath : Ptr CChar, mode : Ptr CChar) -> IO (Result String (List Int)) do {
+private fn readOpen(
+  path : String,
+  cpath : Ptr CChar,
+  mode : Ptr CChar
+) -> IO (Result String (List Int)) do {
   f <- fopen cpath mode;
   if (isNull f) { pure (Err ("cannot open " ++ path)) } else { readAllBytes path f }
 }

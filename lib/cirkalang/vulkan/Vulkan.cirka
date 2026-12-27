@@ -1635,7 +1635,8 @@ private fn drawClaims[implicit s : _](x0 : Draw s) -> List (Claim s) {
 
 private fn batchClaims[implicit s : _](x0 : SpriteBatch s) -> List (Claim s) {
   match x0 {
-    MkSpriteBatch (MkVertexBuffer vm _ _) (MkIndexBuffer im _ _) _ _ => memClaim vm :: memClaim im :: Nil;
+    MkSpriteBatch (MkVertexBuffer vm _ _) (MkIndexBuffer im _ _) _ _ =>
+      memClaim vm :: memClaim im :: Nil;
   }
 }
 
@@ -1675,7 +1676,11 @@ private fn joined[implicit s : _](a : Claim s, b : Claim s) -> Claim s {
 private fn mergeClaim[implicit s : _](a : Claim s, x1 : List (Claim s)) -> List (Claim s) {
   match x1 {
     Nil => a :: Nil;
-    b :: rest => if (claimKey a == claimKey b) { joined a b :: rest } else { b :: mergeClaim a rest };
+    b :: rest => if (claimKey a == claimKey b) {
+      joined a b :: rest
+    } else {
+      b :: mergeClaim a rest
+    };
   }
 }
 
@@ -2467,12 +2472,11 @@ private fn recordStep[implicit s : _](
     StepRun p _ pushes x y z => match sets {
       Nil => pure ();
       set :: more =>
-        recordRun cmd p set pushes x y z
-          >> fullBarrier cmd wide
-          >> recordSteps cmd wide rest more;
+        recordRun cmd p set pushes x y z >> fullBarrier cmd wide >> recordSteps cmd wide rest more;
     };
     StepPass t c draws =>
-      recordPass cmd t c draws sets >>= \more => fullBarrier cmd wide >> recordSteps cmd wide rest more;
+      recordPass cmd t c draws sets
+        >>= \more => fullBarrier cmd wide >> recordSteps cmd wide rest more;
     StepReadback t dst =>
       recordReadback cmd t dst >> fullBarrier cmd wide >> recordSteps cmd wide rest sets;
     StepUpload src img first =>
@@ -3344,7 +3348,8 @@ fn sampler[implicit s : _](g : Gpu s, f : Filter) -> VkIO s (Sampler s) do {
   smp <-
     created
       "vkCreateSampler"
-      (\p => withValue (samplerInfo (filterOf f)) (\pInfo => C.vkCreateSampler dev pInfo nullPtr p));
+      (\p =>
+        withValue (samplerInfo (filterOf f)) (\pInfo => C.vkCreateSampler dev pInfo nullPtr p));
   atExit (exits g) (C.vkDestroySampler dev smp nullPtr);
   pure (MkSampler smp)
 }
@@ -3642,14 +3647,13 @@ data SpriteBatch(s : Region) {
 -- An empty batch with room for `capacity` sprites.
 fn spriteBatch[implicit s : _](g : Gpu s, capacity : Int) -> VkIO s (SpriteBatch s) do {
   _passes <- requirePasses g;
-  problemOf
-    (if (capacity < 1) {
-      Just "a sprite batch holds at least one sprite"
-    } else if (capacity > maxRangeOf g / 80) {
-      Just "a sprite batch is larger than a buffer can hold"
-    } else {
-      Nothing
-    });
+  problemOf (if (capacity < 1) {
+    Just "a sprite batch holds at least one sprite"
+  } else if (capacity > maxRangeOf g / 80) {
+    Just "a sprite batch is larger than a buffer can hold"
+  } else {
+    Nothing
+  });
   m <- deviceMemFor g (4 * capacity) (nullPtr : Ptr SpriteVertex);
   ib <- indexBuffer g (concatMap quadIndices (range 0 (capacity - 1)));
   counter <- rio (newRefIn (arenaOf g) 0);
@@ -3951,7 +3955,12 @@ private fn parseInstrs(ws : List Int, acc : List Instr) -> Result String (List I
   }
 }
 
-private fn parseOne(op : Int, n : Int, rest : List Int, acc : List Instr) -> Result String (List Instr) {
+private fn parseOne(
+  op : Int,
+  n : Int,
+  rest : List Int,
+  acc : List Instr
+) -> Result String (List Instr) {
   if (n < 1) {
     Err badSpirv
   } else {
@@ -4231,7 +4240,8 @@ private fn attrFits(x0 : AttrKind, k : Int, n : Int) -> Bool {
 private fn inputProblem(attrs : List Attr, x1 : Io) -> Maybe String {
   match x1 {
     MkIo loc k n => match filter (\a => attrLocation a == loc) attrs {
-      Nil => Just ("the vertex shader reads location " ++ showInt loc ++ ", which no attribute gives");
+      Nil =>
+        Just ("the vertex shader reads location " ++ showInt loc ++ ", which no attribute gives");
       MkAttr _ kind _ :: _ => if (attrFits kind k n) {
         Nothing
       } else {
@@ -4247,9 +4257,10 @@ private fn inputProblem(attrs : List Attr, x1 : Io) -> Maybe String {
 private fn inputsCheck(vin : List Io, attrs : List Attr) -> Result String () {
   match firstJust (map (inputProblem attrs) vin) {
     Just m => Err m;
-    Nothing => checkR
-      (allOf (\a => anyOf (\i => ioLocation i == attrLocation a) vin) attrs)
-      "a vertex attribute is not an input of the vertex shader";
+    Nothing =>
+      checkR
+        (allOf (\a => anyOf (\i => ioLocation i == attrLocation a) vin) attrs)
+        "a vertex attribute is not an input of the vertex shader";
   }
 }
 
@@ -4260,9 +4271,7 @@ private fn linkCheck(vout : List Io, fin : List Io) -> Result String () {
 }
 
 private fn outputCheck(fout : List Io) -> Result String () {
-  checkR
-    (fout == (MkIo 0 0 4 :: Nil))
-    "the fragment shader writes one vec4 at location 0"
+  checkR (fout == (MkIo 0 0 4 :: Nil)) "the fragment shader writes one vec4 at location 0"
 }
 
 private fn isResource(x0 : Var) -> Bool {
@@ -4318,9 +4327,10 @@ private fn resourcesCheck(xs : List Instr, texture : Bool) -> Result String () {
   let rs = filter isResource (variables xs);
   if (texture) {
     match rs {
-      v :: Nil => checkR
-        (textureVar xs v)
-        "the fragment shader's texture is not a 2D float sampler at set 0, binding 0";
+      v :: Nil =>
+        checkR
+          (textureVar xs v)
+          "the fragment shader's texture is not a 2D float sampler at set 0, binding 0";
       _ => Err "the fragment shader has resources other than one texture at set 0, binding 0";
     }
   } else {
@@ -4333,9 +4343,13 @@ private fn resourcesCheck(xs : List Instr, texture : Bool) -> Result String () {
 -- around and pass the check.
 private fn capSize(x : Int) -> Int { if (x > 128) { 129 } else { x } }
 
-private fn capMul(a : Int, b : Int) -> Int { if (a > 128 || b > 128) { 129 } else { capSize (a * b) } }
+private fn capMul(a : Int, b : Int) -> Int {
+  if (a > 128 || b > 128) { 129 } else { capSize (a * b) }
+}
 
-private fn capAdd(a : Int, b : Int) -> Int { if (a > 128 || b > 128) { 129 } else { capSize (a + b) } }
+private fn capAdd(a : Int, b : Int) -> Int {
+  if (a > 128 || b > 128) { 129 } else { capSize (a + b) }
+}
 
 -- The number of components of a vector type.
 private fn vectorCount(xs : List Instr, t : Int) -> Maybe Int {
@@ -4511,9 +4525,7 @@ private fn interfacesCheck(
                       bindR
                         (linkCheck vout fin)
                         (\_ =>
-                          bindR
-                            (outputCheck fout)
-                            (\_ => resourcesAndPushes vx fx kinds ntex)))))))
+                          bindR (outputCheck fout) (\_ => resourcesAndPushes vx fx kinds ntex)))))))
 }
 
 private fn resourcesAndPushes(
@@ -4926,7 +4938,8 @@ private fn createGraphics(
                         (\fixed =>
                           withValue
                             (infoWith pStages pVertex layout rp fixed)
-                            (\pInfo => C.vkCreateGraphicsPipelines dev nullPtr 1 pInfo nullPtr p)))))))
+                            (\pInfo =>
+                              C.vkCreateGraphicsPipelines dev nullPtr 1 pInfo nullPtr p)))))))
 }
 
 private fn clearPassOf(x0 : Passes) -> C.VkRenderPass {
@@ -5060,7 +5073,8 @@ private fn channels(x0 : Rgba) -> List CFloat {
 -- and the stencil 0 (`VkClearValue` is a union of 16 bytes).
 private fn clearFloats(x0 : Clear) -> List CFloat {
   match x0 {
-    ClearTo c => append (channels c) (MkCFloat 1.0 :: MkCFloat 0.0 :: MkCFloat 0.0 :: MkCFloat 0.0 :: Nil);
+    ClearTo c =>
+      append (channels c) (MkCFloat 1.0 :: MkCFloat 0.0 :: MkCFloat 0.0 :: MkCFloat 0.0 :: Nil);
     Keep => MkCFloat 0.0 :: Nil;
   }
 }
@@ -5162,7 +5176,8 @@ private fn recordDraws[implicit s : _](
 private fn bindVertices[implicit s : _](cmd : C.VkCommandBuffer, vm : Mem s) -> IO () {
   withValue
     (memBuffer vm)
-    (\pBuffer => withValue (MkCULong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
+    (\pBuffer =>
+      withValue (MkCULong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
 }
 
 private fn bindTextureSet[implicit s : _](
@@ -5310,30 +5325,29 @@ private fn recordUpload[implicit s : _](
   first : Bool
 ) -> IO () do {
   let image = imageHandle img;
-  _done <-
-    if (first) {
-      imageBarrier
-        cmd
-        image
-        colorAspect
-        C.VK_IMAGE_LAYOUT_UNDEFINED
-        C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-        0
-        transferWriteAccess
-        topStage
-        transferStage
-    } else {
-      imageBarrier
-        cmd
-        image
-        colorAspect
-        C.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-        0
-        transferWriteAccess
-        fragmentShaderStage
-        transferStage
-    };
+  _done <- if (first) {
+    imageBarrier
+      cmd
+      image
+      colorAspect
+      C.VK_IMAGE_LAYOUT_UNDEFINED
+      C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+      0
+      transferWriteAccess
+      topStage
+      transferStage
+  } else {
+    imageBarrier
+      cmd
+      image
+      colorAspect
+      C.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+      C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+      0
+      transferWriteAccess
+      fragmentShaderStage
+      transferStage
+  };
   _done <-
     withValue
       (imageCopy (imageWidth img) (imageHeight img))
