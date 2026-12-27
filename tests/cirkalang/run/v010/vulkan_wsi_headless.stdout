@@ -1,0 +1,19 @@
+present mode: FIFO
+64x48 presented: True
+64x48 frame size: 64x48
+64x48 shown equals the target: True
+64x48 red at (5, 4) shown: True
+37x23 presented: True
+37x23 frame size: 37x23
+37x23 shown equals the target: True
+1x1 presented: True
+1x1 frame size: 1x1
+1x1 shown equals the target: True
+minimized: no frame twice: True
+back at 64x48 presented: True
+back at 64x48 frame size: 64x48
+back at 64x48 shown equals the target: True
+100 frames presented: True
+recreations: 4
+live targets: 2
+100 frames made no swapchain and no target: True

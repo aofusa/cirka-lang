@@ -135,6 +135,7 @@ present     : Swapchain s -> Frame s -> List (Step s) -> VkIO s Bool   -- 提示
 markStale   : Swapchain s -> VkIO s ()                       -- 大きさが変わった (次の present の前に作り直す)
 presentedPicture : Swapchain s -> VkIO s (Maybe Picture)     -- 最後に提示した画像 (読み戻しを有効にしたときだけ)
 swapchainStats   : Swapchain s -> VkIO s (Int, Int)          -- 作り直しの回数・生きている描画先の数 (試験用)
+presentModeName  : Swapchain s -> VkIO s String              -- 今の提示の方式 ("FIFO"・"MAILBOX"、最小化中は "none"。試験用)
 ```
 
 - どれも 2.4・2.6 と同じく、リージョン `s` の型で `withSurface` の外へ出せず (E1200)、構成子は非公開。`withGpu` は `withSurface` を使わずに今までどおり動く (計算・オフスクリーンの利用者は変わらない)。
@@ -177,7 +178,8 @@ swapchainStats   : Swapchain s -> VkIO s (Int, Int)          -- 作り直しの�
 ### 4.6 退役と破棄の順序
 
 - 破棄は 2.4.4 の一覧の規則に従う。積む順は、インスタンス → 面 → デバイス → (コマンドプールなど) → スワップチェーン → 枠の物 → 描画先。一覧は後ろから実行されるので、壊す順は **描画先 → スワップチェーン → デバイス → 面 → インスタンス** になり、Vulkan の規則 (スワップチェーンはデバイスより先、面はインスタンスより先かつスワップチェーンより後) を満たす。どの経路 (正常・`throw`・誤り) でも、`settle` が `vkDeviceWaitIdle` の後に一覧を実行する。
-- 作り直しで要らなくなった物 (古いスワップチェーン、古い大きさの描画先) は、待った後にすぐ壊す。一覧の中のその物の処理は、物ごとの「生きている」印 (`RefIn s Bool`) を見て、壊し済みなら何もしない。一覧から取り除かないので、壊すのは 1 回だけで、残ることもない。
+- 作り直しで要らなくなった物 (古いスワップチェーン、古い大きさの描画先) は、待った後にすぐ壊す。一覧の中のその物の処理は、物ごとの「生きている」印を見て、壊し済みなら何もしない。一覧から取り除かないので、壊すのは 1 回だけで、残ることもない。
+  実装 (P4-4a): 一緒に壊す物 (スワップチェーンとそのセマフォ、2 つの枠の描画先) を「組」にし、組ごとに専用の一覧と印を持つ。一覧の処理は `IO` なので `RefIn` を読めない。そのため印は C のメモリの 1 バイトにする (`mallocBytes`・`peekByte`・`pokeByte`)。印のメモリは `withSurface` の終わりに解放する。描画先の「生きている」印 (`resolveStep` が読む) は `RefIn s Bool` のままである。
 - 退役した描画先を利用者がまだ持っていて使うと `Invalid "the render target was retired (the window was resized)"` にする。そのため `RenderTarget` の非公開の表現に印を足す (ふつうの描画先はいつも生きている)。
   **印は投入のときに見る** (レビューの要求 3): `pass`・`copyFromTarget` は純粋で `Step` を返すだけなので、そこでは読めない。`submit` (と `present`) が `Step` を解決する `resolveStep` で、使う描画先ごとに 1 回読む。`readPixels` は中で `execute` するので同じ検査を通る。
 - 個別の破棄の一般の形 (2.6.11) は作らない。ここで壊すのはライブラリが作ったウィンドウの物だけである。

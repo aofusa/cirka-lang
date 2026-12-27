@@ -17,7 +17,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 
 - [x] Wave 2 の始めに、設計を書き、このチケットの作業を細かく分ける (21-gui-input-audio.md、ADR-384〜387)
 - [x] Windows で要るなら、FEAT-1043 (I/O 層) と FEAT-1044 (割り当て器の領域) を先に片付ける → 要らないと決めた (設計 §2.4)。ウィンドウとネットワークを Windows で一緒に使うのは FEAT-1043 の後 (Phase 5)
-- [ ] P4-4a: Vulkan の WSI (`lib/cirkalang/vulkan/Vulkan.cirka`)。拡張と移植性、`withSurface`・`headlessSurface`、スワップチェーンと作り直し、2 つの枠と提示 (描画先の写し)、退役の印、提示した画像の読み戻し。試験 `vulkan_wsi_headless`・`vulkan_wsi_errors` (設計 §4)
+- [x] P4-4a: Vulkan の WSI (`lib/cirkalang/vulkan/Vulkan.cirka`)。拡張と移植性、`withSurface`・`headlessSurface`、スワップチェーンと作り直し、2 つの枠と提示 (描画先の写し)、退役の印、提示した画像の読み戻し。試験 `vulkan_headless_probe`・`vulkan_wsi_headless`・`vulkan_wsi_resize`・`vulkan_wsi_errors` (設計 §4)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [ ] P4-4b: `Gui` の核と `Gui.Headless` のウィンドウ・台本の入力・仮想の時計・故障の注入。ライブラリの根 (`crates/cirka/src/lib.rs` の `lib_roots`)。試験 `gui_headless_frames`・`gui_headless_input`・`gui_headless_errors` (依存: P4-4a)
 - [ ] P4-4c: 音声 (`Audio`・押し込み・統計) とヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク (`Chan`)。試験 `gui_headless_audio`・`gui_window_audio`・`gui_net_together` (依存: P4-4b)
 - [ ] P4-4d: ランタイムの `cirka_main_thread_call` (`crates/cirka-runtime`)。macOS は最初のスレッドの頼みの繰り返し **[macOS だけの部分は CI ではクロスビルドだけ]**、Linux と Windows はそのまま呼ぶ。ランタイムの単体テストと IR のゲート

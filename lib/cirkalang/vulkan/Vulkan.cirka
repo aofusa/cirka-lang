@@ -485,7 +485,7 @@ private fn runGpu[implicit s : _, implicit a : Type](
   k : Gpu s -> VkIO s a
 ) -> RIO s (Result VkError a) do {
   ds <- newRefIn arena Nil;
-  r <- runVk (open o arena ds >>= \g => settle g (k g));
+  r <- runVk (open o NoWsi arena ds >>= \gp => settle (fst gp) (k (fst gp)));
   acts <- readRefIn ds;
   _done <- liftRIO (mapM_ (\act => act) acts);
   pure r
@@ -528,7 +528,9 @@ private fn elem(x : String, x1 : List String) -> Bool {
 
 private fn createInstance[implicit s : _](
   name : String,
-  layers : List String
+  layers : List String,
+  exts : List String,
+  flags : Int
 ) -> VkIO s C.VkInstance {
   created
     "vkCreateInstance"
@@ -538,13 +540,26 @@ private fn createInstance[implicit s : _](
         (\pName =>
           withCStrings
             layers
-            (\ps => withArray ps (\pLayers => instanceWith pName (length layers) pLayers p))))
+            (\ps =>
+              withArray
+                ps
+                (\pLayers =>
+                  withCStrings
+                    exts
+                    (\es =>
+                      withArray
+                        es
+                        (\pExts =>
+                          instanceWith pName (length layers) pLayers (length exts) pExts flags p))))))
 }
 
 private fn instanceWith(
   pName : Ptr CChar,
   nLayers : Int,
   pLayers : Ptr (Ptr CChar),
+  nExts : Int,
+  pExts : Ptr (Ptr CChar),
+  flags : Int,
   p : Ptr C.VkInstance
 ) -> IO C.VkResult {
   withValue
@@ -561,12 +576,12 @@ private fn instanceWith(
         (C.MkVkInstanceCreateInfo
           C.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
           nullPtr
-          0
+          (MkCUInt flags)
           pApp
           (MkCUInt nLayers)
           pLayers
-          0
-          nullPtr)
+          (MkCUInt nExts)
+          pExts)
         (\pInfo => C.vkCreateInstance pInfo nullPtr p))
 }
 
@@ -745,6 +760,8 @@ private fn enableRobust(p : Ptr C.VkPhysicalDeviceFeatures) -> IO () {
 
 private fn deviceInfo(
   pQueue : Ptr C.VkDeviceQueueCreateInfo,
+  nExts : Int,
+  pExts : Ptr (Ptr CChar),
   pFeatures : Ptr C.VkPhysicalDeviceFeatures
 ) -> C.VkDeviceCreateInfo {
   C.MkVkDeviceCreateInfo
@@ -755,14 +772,15 @@ private fn deviceInfo(
     pQueue
     0
     nullPtr
-    0
-    nullPtr
+    (MkCUInt nExts)
+    pExts
     pFeatures
 }
 
 private fn createDevice[implicit s : _](
   pd : C.VkPhysicalDevice,
-  family : Int
+  family : Int,
+  exts : List String
 ) -> VkIO s C.VkDevice {
   created
     "vkCreateDevice"
@@ -773,11 +791,157 @@ private fn createDevice[implicit s : _](
           withValue
             (queueInfo family pPriority)
             (\pQueue =>
-              withFeatures
-                (\pFeatures =>
-                  withValue
-                    (deviceInfo pQueue pFeatures)
-                    (\pInfo => C.vkCreateDevice pd pInfo nullPtr p)))))
+              withCStrings
+                exts
+                (\es =>
+                  withArray
+                    es
+                    (\pExts =>
+                      withFeatures
+                        (\pFeatures =>
+                          withValue
+                            (deviceInfo pQueue (length exts) pExts pFeatures)
+                            (\pInfo => C.vkCreateDevice pd pInfo nullPtr p)))))))
+}
+
+-- ---- extensions (21-gui-input-audio.md §4.1) ----
+
+-- How `open` presents: not at all, or to a surface made by a function
+-- from the instance, with the instance extensions it needs.
+private data Wsi { NoWsi; WithSurface (List String) (C.VkInstance -> IO (Result String C.VkSurfaceKHR)); }
+
+-- What presenting needs of `open`: the physical device, the surface and
+-- the queue family.
+private data Presenting { MkPresenting C.VkPhysicalDevice C.VkSurfaceKHR Int; }
+
+private fn extensionName(e : C.VkExtensionProperties) -> IO String {
+  withValue e (\p => peekCString (castPtr (C.VkExtensionProperties.ptr_extensionName p)))
+}
+
+private fn portabilityEnumeration() -> String { "VK_KHR_portability_enumeration" }
+
+private fn portabilitySubset() -> String { "VK_KHR_portability_subset" }
+
+private fn swapchainExtension() -> String { "VK_KHR_swapchain" }
+
+private fn wsiExtensions(x0 : Wsi) -> List String {
+  match x0 {
+    NoWsi => Nil;
+    WithSurface exts _ => exts;
+  }
+}
+
+private fn presents(x0 : Wsi) -> Bool {
+  match x0 {
+    NoWsi => False;
+    WithSurface _ _ => True;
+  }
+}
+
+-- The first of `xs` that `have` lacks.
+private fn missingOf(xs : List String, have : List String) -> Maybe String {
+  match xs {
+    Nil => Nothing;
+    x :: rest => if (elem x have) { missingOf rest have } else { Just x };
+  }
+}
+
+-- The instance extensions and flags: those of the surface, and
+-- `VK_KHR_portability_enumeration` with its flag when the loader lists it
+-- (MoltenVK's devices are listed only then; the loader lists it on every
+-- system).
+private fn instanceExtensions[implicit s : _](w : Wsi) -> VkIO s (List String, Int) do {
+  es <- enumerated "vkEnumerateInstanceExtensionProperties" (C.vkEnumerateInstanceExtensionProperties nullPtr);
+  names <- io (mapIO extensionName es);
+  match missingOf (wsiExtensions w) names {
+    Just x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
+    Nothing => pure (if (elem portabilityEnumeration names) {
+      (append (wsiExtensions w) (portabilityEnumeration :: Nil), 1)
+    } else {
+      (wsiExtensions w, 0)
+    });
+  }
+}
+
+-- The device extensions: `VK_KHR_swapchain` to present, and
+-- `VK_KHR_portability_subset` when the device lists it (the specification
+-- requires it to be enabled then).
+private fn deviceExtensions[implicit s : _](pd : C.VkPhysicalDevice, w : Wsi) -> VkIO s (List String) do {
+  es <- enumerated "vkEnumerateDeviceExtensionProperties" (C.vkEnumerateDeviceExtensionProperties pd nullPtr);
+  names <- io (mapIO extensionName es);
+  let wanted = if (presents w) { swapchainExtension :: Nil } else { Nil };
+  match missingOf wanted names {
+    Just x => throw (Invalid ("the Vulkan device lacks the extension " ++ x));
+    Nothing => pure (if (elem portabilitySubset names) { append wanted (portabilitySubset :: Nil) } else { wanted });
+  }
+}
+
+-- The surface of `w`, destroyed with the instance (after the device).
+private fn surfaceOf[implicit s : _](
+  inst : C.VkInstance,
+  ds : RefIn s (List (IO ())),
+  w : Wsi
+) -> VkIO s (Maybe C.VkSurfaceKHR) {
+  match w {
+    NoWsi => pure Nothing;
+    WithSurface _ mk => do {
+      r <- io (mk inst);
+      match r {
+        Err why => throw (Invalid ("the surface could not be made: " ++ why));
+        Ok surface => do {
+          atExit ds (C.vkDestroySurfaceKHR inst surface nullPtr);
+          pure (Just surface)
+        };
+      }
+    };
+  }
+}
+
+private fn supportAt(
+  pd : C.VkPhysicalDevice,
+  family : Int,
+  surface : C.VkSurfaceKHR,
+  p : Ptr CUInt
+) -> IO Bool do {
+  poke p (MkCUInt 0);
+  r <- C.vkGetPhysicalDeviceSurfaceSupportKHR pd (MkCUInt family) surface p;
+  v <- peek p;
+  pure (code r == 0 && count v /= 0)
+}
+
+-- The candidates whose queue family draws and presents to the surface.
+private fn presentable[implicit s : _](
+  surface : Maybe C.VkSurfaceKHR,
+  x1 : List Candidate
+) -> VkIO s (List Candidate) {
+  match surface {
+    Nothing => pure x1;
+    Just sf => match x1 {
+      Nil => pure Nil;
+      c :: cs => do {
+        ok <- io (candidateSupports sf c);
+        rest <- presentable surface cs;
+        pure (if (ok) { c :: rest } else { rest })
+      };
+    };
+  }
+}
+
+private fn candidateSupports(sf : C.VkSurfaceKHR, x1 : Candidate) -> IO Bool {
+  match x1 {
+    MkCandidate pd _ family _ _ _ draws _ => if (draws) { alloca (\p => supportAt pd family sf p) } else { pure False };
+  }
+}
+
+private fn bestFor[implicit s : _](surface : Maybe C.VkSurfaceKHR, cs : List Candidate) -> VkIO s Candidate {
+  match (surface, cs) {
+    (Just _, Nil) => throw (Invalid "no Vulkan device can present to the surface");
+    (_, _) => best cs;
+  }
+}
+
+private fn presentingOf(surface : Maybe C.VkSurfaceKHR, pd : C.VkPhysicalDevice, family : Int) -> Maybe Presenting {
+  fmap (\sf => MkPresenting pd sf family) surface
 }
 
 private fn queueAt(dev : C.VkDevice, family : Int, p : Ptr C.VkQueue) -> IO C.VkQueue {
@@ -805,18 +969,23 @@ private fn poolInfo(family : Int) -> C.VkCommandPoolCreateInfo {
 
 private fn open[implicit s : _](
   x0 : Options,
+  w : Wsi,
   arena : Arena s,
   ds : RefIn s (List (IO ()))
-) -> VkIO s (Gpu s) {
+) -> VkIO s (Gpu s, Maybe Presenting) {
   match x0 {
     MkOptions name validate => do {
       layers <- layersFor validate;
-      inst <- createInstance name layers;
+      (exts, flags) <- instanceExtensions w;
+      inst <- createInstance name layers exts flags;
       atExit ds (C.vkDestroyInstance inst nullPtr);
+      surface <- surfaceOf inst ds w;
       devs <- enumerated "vkEnumeratePhysicalDevices" (C.vkEnumeratePhysicalDevices inst);
-      cs <- candidates devs;
-      MkCandidate pd _ family dname kind limit draws lims <- best cs;
-      dev <- createDevice pd family;
+      cs0 <- candidates devs;
+      cs <- presentable surface cs0;
+      MkCandidate pd _ family dname kind limit draws lims <- bestFor surface cs;
+      dexts <- deviceExtensions pd w;
+      dev <- createDevice pd family dexts;
       atExit ds (C.vkDestroyDevice dev nullPtr);
       queue <- io (alloca (\p => queueAt dev family p));
       pool <-
@@ -857,7 +1026,8 @@ private fn open[implicit s : _](
           arena
           fences
           (MkBudget limit setsUsed descsUsed)
-          (MkGfx passes lims serial imagesUsed scratch))
+          (MkGfx passes lims serial imagesUsed scratch),
+          presentingOf surface pd family)
     };
   }
 }
@@ -1615,7 +1785,7 @@ private fn imageClaim[implicit s : _](x0 : Image s, writes : Bool) -> Claim s {
 
 private fn targetClaim[implicit s : _](x0 : RenderTarget s, writes : Bool) -> Claim s {
   match x0 {
-    MkRenderTarget img _ _ _ _ => imageClaim img writes;
+    MkRenderTarget img _ _ _ _ _ => imageClaim img writes;
   }
 }
 
@@ -2020,8 +2190,22 @@ private fn resolveSteps[implicit s : _](x0 : List (Step s)) -> VkIO s (List (Ste
 
 private fn resolveStep[implicit s : _](st : Step s) -> VkIO s (Step s) {
   match st {
-    StepPass t c draws => fmap (\ds => StepPass t c ds) (resolveDraws t draws);
+    StepPass t c draws => alive t >> fmap (\ds => StepPass t c ds) (resolveDraws t draws);
+    StepReadback t _ => alive t >> pure st;
+    StepPrepare t => alive t >> pure st;
     other => pure other;
+  }
+}
+
+-- A render target that a step uses must be alive: a window's target that
+-- was retired (21-gui-input-audio.md §4.6) is read once per use at the
+-- submission (`pass` and `copyFromTarget` are pure and cannot read it).
+private fn alive[implicit s : _](x0 : RenderTarget s) -> VkIO s () {
+  match x0 {
+    MkRenderTarget _ _ _ _ _ live => do {
+      l <- rio (readRefIn live);
+      if (l) { pure () } else { throw (Invalid "the render target was retired (the window was resized)") }
+    };
   }
 }
 
@@ -2171,18 +2355,32 @@ private fn launch[implicit s : _](
   g : Gpu s,
   steps : List (Step s),
   claims : List (Claim s)
-) -> VkIO s (Pending s) do {
-  f <- attempt (acquireFence g);
-  fenced g steps claims f
+) -> VkIO s (Pending s) {
+  fmap fst (launchWith g steps claims (\cmd, fence => submitCommand (queueOf g) cmd fence))
 }
 
--- A failure to get a fence gives the claims back, as any other failure.
-private fn fenced[implicit s : _](
+-- `launch` with the submission `go` of the recorded command buffer and the
+-- fence (`present` acquires an image there, after the steps are checked,
+-- claimed and recorded, 21-gui-input-audio.md §4.4). A failure of `go`
+-- gives back the claims and the fence: `go` submits nothing when it fails.
+private fn launchWith[implicit s : _, implicit b : Type](
   g : Gpu s,
   steps : List (Step s),
   claims : List (Claim s),
+  go : C.VkCommandBuffer -> C.VkFence -> IO (Result VkError b)
+) -> VkIO s (Pending s, b) do {
+  f <- attempt (acquireFence g);
+  fenced g steps claims go f
+}
+
+-- A failure to get a fence gives the claims back, as any other failure.
+private fn fenced[implicit s : _, implicit b : Type](
+  g : Gpu s,
+  steps : List (Step s),
+  claims : List (Claim s),
+  go : C.VkCommandBuffer -> C.VkFence -> IO (Result VkError b),
   x3 : Result VkError C.VkFence
-) -> VkIO s (Pending s) {
+) -> VkIO s (Pending s, b) {
   match x3 {
     Err e => do {
       rio (releaseAll claims);
@@ -2194,32 +2392,32 @@ private fn fenced[implicit s : _](
           (ioResult
             (buildSub
               (device g)
-              (queueOf g)
               (cmdPoolOf g)
               (setPoolOf g)
               (hasGraphics g)
               fence
-              steps));
+              steps
+              go));
       launched g fence claims (descriptorCount steps) (imageCount steps) r
     };
   }
 }
 
-private fn launched[implicit s : _](
+private fn launched[implicit s : _, implicit b : Type](
   g : Gpu s,
   fence : C.VkFence,
   claims : List (Claim s),
   descs : Int,
   imgs : Int,
-  x3 : Result VkError Sub
-) -> VkIO s (Pending s) {
+  x3 : Result VkError (Sub, b)
+) -> VkIO s (Pending s, b) {
   match x3 {
     Err e => do {
       rio (releaseAll claims);
       giveFence g fence;
       throw e
     };
-    Ok sub => started g fence claims descs imgs sub;
+    Ok (sub, out) => fmap (\p => (p, out)) (started g fence claims descs imgs sub);
   }
 }
 
@@ -2282,15 +2480,15 @@ private fn undone[implicit a : Type](undo : IO (), x1 : Result VkError a) -> IO 
   }
 }
 
-private fn buildSub[implicit s : _](
+private fn buildSub[implicit s : _, implicit b : Type](
   dev : C.VkDevice,
-  queue : C.VkQueue,
   cmdPool : C.VkCommandPool,
   setPool : C.VkDescriptorPool,
   wide : Bool,
   fence : C.VkFence,
-  steps : List (Step s)
-) -> IO (Result VkError Sub) {
+  steps : List (Step s),
+  go : C.VkCommandBuffer -> C.VkFence -> IO (Result VkError b)
+) -> IO (Result VkError (Sub, b)) {
   thenIO
     (allocReqs dev setPool (setReqs steps))
     (\sets =>
@@ -2304,7 +2502,7 @@ private fn buildSub[implicit s : _](
               (thenIO
                 (recordAll cmd wide steps sets)
                 (\_ =>
-                  thenIO (submitCommand queue cmd fence) (\_ => pure (Ok (MkSub cmd sets))))))))
+                  thenIO (go cmd fence) (\out => pure (Ok (MkSub cmd sets, out))))))))
 }
 
 private fn allocCommand(
@@ -3144,27 +3342,38 @@ private fn newImage[implicit s : _](
   h : Int,
   usage : Int,
   aspect : Int
+) -> VkIO s (Image s) { newImageOn (exits g) g fmt w h usage aspect }
+
+-- `newImage` with the list of destruction `ds`.
+private fn newImageOn[implicit s : _](
+  ds : RefIn s (List (IO ())),
+  g : Gpu s,
+  fmt : C.VkFormat,
+  w : Int,
+  h : Int,
+  usage : Int,
+  aspect : Int
 ) -> VkIO s (Image s) do {
   let dev = device g;
   image <-
     created
       "vkCreateImage"
       (\p => withValue (imageInfo fmt w h usage) (\pInfo => C.vkCreateImage dev pInfo nullPtr p));
-  atExit (exits g) (C.vkDestroyImage dev image nullPtr);
+  atExit ds (C.vkDestroyImage dev image nullPtr);
   req <- io (alloca (\p => imageRequirementsAt dev image p));
   ty <- memoryFor g req deviceLocalBit hostVisibleBit;
   mem <-
     created
       "vkAllocateMemory"
       (\p => withValue (allocInfo req ty) (\pInfo => C.vkAllocateMemory dev pInfo nullPtr p));
-  replaceExit (exits g) (destroyImage dev image mem);
+  replaceExit ds (destroyImage dev image mem);
   call "vkBindImageMemory" (C.vkBindImageMemory dev image mem 0);
   view <-
     created
       "vkCreateImageView"
       (\p =>
         withValue (viewInfo image fmt aspect) (\pInfo => C.vkCreateImageView dev pInfo nullPtr p));
-  atExit (exits g) (C.vkDestroyImageView dev view nullPtr);
+  atExit ds (C.vkDestroyImageView dev view nullPtr);
   fl <- newFlight g;
   key <- nextKey g;
   pure (MkImage image view w h fl key)
@@ -3193,20 +3402,22 @@ private fn checkSize[implicit s : _](g : Gpu s, w : Int, h : Int) -> VkIO s () {
 
 -- An image to draw on, `R8G8B8A8_UNORM` with a `D32_SFLOAT` depth
 -- attachment: the color image (whose in-flight count stands for both), the
--- depth image and its view, the framebuffer and the render passes.
+-- depth image and its view, the framebuffer, the render passes, and
+-- whether it is alive (a window's target is retired when the window
+-- changes size, 21-gui-input-audio.md §4.6; the others always are).
 data RenderTarget(s : Region) {
-  private MkRenderTarget (Image s) C.VkImage C.VkImageView C.VkFramebuffer Passes;
+  private MkRenderTarget (Image s) C.VkImage C.VkImageView C.VkFramebuffer Passes (RefIn s Bool);
 }
 
 fn targetWidth[implicit s : _](x0 : RenderTarget s) -> Int {
   match x0 {
-    MkRenderTarget img _ _ _ _ => imageWidth img;
+    MkRenderTarget img _ _ _ _ _ => imageWidth img;
   }
 }
 
 fn targetHeight[implicit s : _](x0 : RenderTarget s) -> Int {
   match x0 {
-    MkRenderTarget img _ _ _ _ => imageHeight img;
+    MkRenderTarget img _ _ _ _ _ => imageHeight img;
   }
 }
 
@@ -3229,6 +3440,7 @@ private fn framebufferInfo(
 }
 
 private fn makeFramebuffer[implicit s : _](
+  ds : RefIn s (List (IO ())),
   g : Gpu s,
   passes : Passes,
   color : Image s,
@@ -3247,7 +3459,7 @@ private fn makeFramebuffer[implicit s : _](
                 withValue
                   (framebufferInfo clearPass pViews (imageWidth color) (imageHeight color))
                   (\pInfo => C.vkCreateFramebuffer dev pInfo nullPtr p)));
-      atExit (exits g) (C.vkDestroyFramebuffer dev fb nullPtr);
+      atExit ds (C.vkDestroyFramebuffer dev fb nullPtr);
       pure fb
     };
   }
@@ -3256,12 +3468,25 @@ private fn makeFramebuffer[implicit s : _](
 -- A render target of `w x h` pixels: its color is (0, 0, 0, 0) and its
 -- depth 1.0 until a pass draws on it.
 fn renderTarget[implicit s : _](g : Gpu s, w : Int, h : Int) -> VkIO s (RenderTarget s) do {
+  live <- rio (newRefIn (arenaOf g) True);
+  renderTargetOn (exits g) g w h live
+}
+
+-- A render target whose objects go to the list of destruction `ds`, alive
+-- while `live` holds.
+private fn renderTargetOn[implicit s : _](
+  ds : RefIn s (List (IO ())),
+  g : Gpu s,
+  w : Int,
+  h : Int,
+  live : RefIn s Bool
+) -> VkIO s (RenderTarget s) do {
   passes <- requirePasses g;
   checkSize g w h;
-  color <- newImage g C.VK_FORMAT_R8G8B8A8_UNORM w h colorTargetUsage colorAspect;
-  depth <- newImage g C.VK_FORMAT_D32_SFLOAT w h depthTargetUsage depthAspect;
-  fb <- makeFramebuffer g passes color depth;
-  let t = MkRenderTarget color (imageHandle depth) (imageView depth) fb passes;
+  color <- newImageOn ds g C.VK_FORMAT_R8G8B8A8_UNORM w h colorTargetUsage colorAspect;
+  depth <- newImageOn ds g C.VK_FORMAT_D32_SFLOAT w h depthTargetUsage depthAspect;
+  fb <- makeFramebuffer ds g passes color depth;
+  let t = MkRenderTarget color (imageHandle depth) (imageView depth) fb passes live;
   execute g (StepPrepare t :: Nil);
   pure t
 }
@@ -5150,7 +5375,7 @@ private fn recordPass[implicit s : _](
   sets : List C.VkDescriptorSet
 ) -> IO (List C.VkDescriptorSet) {
   match t {
-    MkRenderTarget img _ _ fb passes => do {
+    MkRenderTarget img _ _ fb passes _ => do {
       let w = imageWidth img;
       let h = imageHeight img;
       _done <- beginPass cmd (passFor c passes) fb w h c;
@@ -5302,7 +5527,7 @@ private fn recordReadback[implicit s : _](
   dst : Arg s
 ) -> IO () {
   match t {
-    MkRenderTarget img _ _ _ _ =>
+    MkRenderTarget img _ _ _ _ _ =>
       withValue
         (imageCopy (imageWidth img) (imageHeight img))
         (\pRegion =>
@@ -5408,7 +5633,7 @@ private fn clearDepthAt(cmd : C.VkCommandBuffer, image : C.VkImage) -> IO () {
 -- DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
 private fn recordPrepare[implicit s : _](cmd : C.VkCommandBuffer, t : RenderTarget s) -> IO () {
   match t {
-    MkRenderTarget img depth _ _ _ => do {
+    MkRenderTarget img depth _ _ _ _ => do {
       let color = imageHandle img;
       _done <-
         imageBarrier
@@ -5457,4 +5682,1140 @@ private fn recordPrepare[implicit s : _](cmd : C.VkCommandBuffer, t : RenderTarg
         fragmentTestStages
     };
   }
+}
+
+-- ---- presenting to a surface (21-gui-input-audio.md §4) ----
+
+-- Where a window's pictures go: the instance extensions the surface needs,
+-- how to make the surface from the instance, and the size of the window
+-- in pixels now (0 0 while it is minimized).
+data SurfaceSource { MkSurfaceSource (List String) (C.VkInstance -> IO (Result String C.VkSurfaceKHR)) (IO (Int, Int)); }
+
+-- A surface without a window system (`VK_EXT_headless_surface`, which
+-- lavapipe has), of the size that `size` gives: the tests of the window
+-- layer present to it.
+fn headlessSurface(size : IO (Int, Int)) -> SurfaceSource {
+  MkSurfaceSource ("VK_KHR_surface" :: "VK_EXT_headless_surface" :: Nil) makeHeadless size
+}
+
+-- The loader does not export `vkCreateHeadlessSurfaceEXT`: it is called
+-- through the address that `vkGetInstanceProcAddr` gives.
+private fn makeHeadless(inst : C.VkInstance) -> IO (Result String C.VkSurfaceKHR) do {
+  f <- withCString "vkCreateHeadlessSurfaceEXT" (\p => C.vkGetInstanceProcAddr inst p);
+  if (funPtrAddress f == 0) {
+    pure (Err "vkCreateHeadlessSurfaceEXT was not found")
+  } else {
+    alloca (\pSurface => headlessAt inst (castFunPtr f) pSurface)
+  }
+}
+
+private fn headlessAt(
+  inst : C.VkInstance,
+  f : C.PFN_vkCreateHeadlessSurfaceEXT,
+  pSurface : Ptr C.VkSurfaceKHR
+) -> IO (Result String C.VkSurfaceKHR) do {
+  r <-
+    withValue
+      (C.MkVkHeadlessSurfaceCreateInfoEXT C.VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT nullPtr 0)
+      (\pInfo => C.dyn_PFN_vkCreateHeadlessSurfaceEXT f inst pInfo nullPtr pSurface);
+  surface <- peek pSurface;
+  pure (if (code r == 0) { Ok surface } else { Err ("vkCreateHeadlessSurfaceEXT failed with " ++ show (code r)) })
+}
+
+private fn wsiOf(x0 : SurfaceSource) -> Wsi {
+  match x0 {
+    MkSurfaceSource exts mk _ => WithSurface exts mk;
+  }
+}
+
+private fn sourceSize(x0 : SurfaceSource) -> IO (Int, Int) {
+  match x0 {
+    MkSurfaceSource _ _ size => size;
+  }
+}
+
+-- FIFO, or MAILBOX when the surface has it (else FIFO).
+data PresentMode deriving (Eq, Show) { Vsync; LowLatency; }
+
+-- Objects destroyed together: at the end of `withSurface`, or earlier
+-- when they are retired. Their action on the list of destruction runs
+-- only while the flag (C memory, which an action of `IO` can read) is 1,
+-- so each object is destroyed once (21-gui-input-audio.md §4.6).
+private data Group { MkGroup (List (IO ())) (Ptr ()); }
+
+private fn noGroup() -> Group { MkGroup Nil nullPtr }
+
+private fn runAll(acts : List (IO ())) -> IO () { mapM_ (\act => act) acts }
+
+private fn whenFlag(flag : Ptr (), act : IO ()) -> IO () do {
+  b <- peekByte flag 0;
+  if (b == 1) { act } else { pure () }
+}
+
+-- Destroys the objects of the group now (once).
+private fn retire(x0 : Group) -> IO () {
+  match x0 {
+    MkGroup acts flag => if (isNull flag) { pure () } else { whenFlag flag (runAll acts) >> pokeByte flag 0 0 };
+  }
+}
+
+-- The objects that `make` creates (on the list it is given) as a group. A
+-- failure part way destroys what was made and stops with it.
+private fn inGroup[implicit s : _, implicit x : Type](
+  g : Gpu s,
+  make : RefIn s (List (IO ())) -> VkIO s x
+) -> VkIO s (Group, x) do {
+  flag <- io (mallocBytes 1);
+  io (pokeByte flag 0 1);
+  atExit (exits g) (freeBytes flag);
+  ds <- rio (newRefIn (arenaOf g) Nil);
+  r <- attempt (make ds);
+  acts <- rio (readRefIn ds);
+  grouped g flag acts r
+}
+
+private fn grouped[implicit s : _, implicit x : Type](
+  g : Gpu s,
+  flag : Ptr (),
+  acts : List (IO ()),
+  x3 : Result VkError x
+) -> VkIO s (Group, x) {
+  match x3 {
+    Err e => io (runAll acts) >> throw e;
+    Ok v => do {
+      atExit (exits g) (whenFlag flag (runAll acts));
+      pure (MkGroup acts flag, v)
+    };
+  }
+}
+
+-- One generation of the swapchain: its handle (null while the window is
+-- minimized), its width and height (0 0 then), whether its format is
+-- B8G8R8A8 (a read-back swaps red and blue), whether the copy is a blit,
+-- its images, a present semaphore per image, an acquire semaphore per
+-- slot, the group of these, the present mode, and the read-back buffer
+-- (null without read-back).
+private data Sw {
+  MkSw C.VkSwapchainKHR Int Int Bool Bool (List C.VkImage) (List C.VkSemaphore) (List C.VkSemaphore) Group String Raw;
+}
+
+private fn swHandle(x0 : Sw) -> C.VkSwapchainKHR {
+  match x0 {
+    MkSw h _ _ _ _ _ _ _ _ _ _ => h;
+  }
+}
+
+private fn swWidth(x0 : Sw) -> Int {
+  match x0 {
+    MkSw _ w _ _ _ _ _ _ _ _ _ => w;
+  }
+}
+
+private fn swHeight(x0 : Sw) -> Int {
+  match x0 {
+    MkSw _ _ h _ _ _ _ _ _ _ _ => h;
+  }
+}
+
+private fn minimized(sw : Sw) -> Bool { swWidth sw == 0 || swHeight sw == 0 }
+
+private fn swGroup(x0 : Sw) -> Group {
+  match x0 {
+    MkSw _ _ _ _ _ _ _ _ grp _ _ => grp;
+  }
+}
+
+private fn swMode(x0 : Sw) -> String {
+  match x0 {
+    MkSw _ _ _ _ _ _ _ _ _ m _ => m;
+  }
+}
+
+private fn minimizedSw() -> Sw { MkSw nullPtr 0 0 False False Nil Nil Nil noGroup "none" (MkRaw nullPtr nullPtr) }
+
+-- The window's render targets, one per slot, of one size, with their
+-- live flag and their group.
+private data Targets(s : Region) { MkTargets Int Int (List (RenderTarget s)) (RefIn s Bool) Group; }
+
+-- A frame in flight in a slot: its submission and the command buffer of
+-- its copy to the swapchain image (none when nothing was acquired).
+private data InFlight(s : Region) { MkInFlight (Pending s) (Maybe C.VkCommandBuffer); }
+
+-- The last presented frame with read-back: its submission, the size, the
+-- read-back memory and whether red and blue are swapped.
+private data Shot(s : Region) { MkShot (Pending s) Int Int (Ptr ()) Bool; }
+
+private data ChainSetup { MkChainSetup Presenting SurfaceSource PresentMode Bool; }
+
+-- The state: the generation, the targets, the stale mark, the serial of
+-- the current frame, whether it is not presented yet, the two slots, the
+-- recreations, the live targets and the last read-back.
+private data Live(s : Region) {
+  MkLive
+    (RefIn s Sw)
+    (RefIn s (Maybe (Targets s)))
+    (RefIn s Bool)
+    (RefIn s Int)
+    (RefIn s Bool)
+    (RefIn s (List (Maybe (InFlight s))))
+    (RefIn s Int)
+    (RefIn s Int)
+    (RefIn s (Maybe (Shot s)));
+}
+
+-- The swapchain of a window, with two frames in flight (§4.3, §4.4).
+data Swapchain(s : Region) { private MkSwapchain (Gpu s) Int ChainSetup (Live s); }
+
+-- A frame from `beginFrame`: the key of its swapchain, its serial, the
+-- window's render target and the size.
+data Frame(s : Region) { private MkFrame Int Int (RenderTarget s) Int Int; }
+
+private fn gpuOf[implicit s : _](x0 : Swapchain s) -> Gpu s {
+  match x0 {
+    MkSwapchain g _ _ _ => g;
+  }
+}
+
+private fn keyOf[implicit s : _](x0 : Swapchain s) -> Int {
+  match x0 {
+    MkSwapchain _ k _ _ => k;
+  }
+}
+
+private fn setupOf[implicit s : _](x0 : Swapchain s) -> ChainSetup {
+  match x0 {
+    MkSwapchain _ _ c _ => c;
+  }
+}
+
+private fn swOf[implicit s : _](x0 : Swapchain s) -> RefIn s Sw {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive r _ _ _ _ _ _ _ _) => r;
+  }
+}
+
+private fn targetsOf[implicit s : _](x0 : Swapchain s) -> RefIn s (Maybe (Targets s)) {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ r _ _ _ _ _ _ _) => r;
+  }
+}
+
+private fn staleOf[implicit s : _](x0 : Swapchain s) -> RefIn s Bool {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ r _ _ _ _ _ _) => r;
+  }
+}
+
+private fn frameSerialOf[implicit s : _](x0 : Swapchain s) -> RefIn s Int {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ r _ _ _ _ _) => r;
+  }
+}
+
+private fn openOf[implicit s : _](x0 : Swapchain s) -> RefIn s Bool {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ _ r _ _ _ _) => r;
+  }
+}
+
+private fn slotsOf[implicit s : _](x0 : Swapchain s) -> RefIn s (List (Maybe (InFlight s))) {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ _ _ r _ _ _) => r;
+  }
+}
+
+private fn recreatedOf[implicit s : _](x0 : Swapchain s) -> RefIn s Int {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ _ _ _ r _ _) => r;
+  }
+}
+
+private fn liveTargetsOf[implicit s : _](x0 : Swapchain s) -> RefIn s Int {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ _ _ _ _ r _) => r;
+  }
+}
+
+private fn shotOf[implicit s : _](x0 : Swapchain s) -> RefIn s (Maybe (Shot s)) {
+  match x0 {
+    MkSwapchain _ _ _ (MkLive _ _ _ _ _ _ _ _ r) => r;
+  }
+}
+
+private fn itemAt[implicit a : Type](x0 : List a, i : Int) -> Maybe a {
+  match x0 {
+    Nil => Nothing;
+    x :: xs => if (i == 0) { Just x } else { itemAt xs (i - 1) };
+  }
+}
+
+private fn replaceAt[implicit a : Type](i : Int, v : a, x2 : List a) -> List a {
+  match x2 {
+    Nil => Nil;
+    x :: xs => if (i == 0) { v :: xs } else { x :: replaceAt (i - 1) v xs };
+  }
+}
+
+-- Runs `f` with a device that presents to the surface of `src` and the
+-- swapchain of the surface, then destroys what it created (§4.2). With
+-- `readback`, `presentedPicture` gives the last presented image (tests).
+fn withSurface[implicit a : Type](
+  o : Options,
+  src : SurfaceSource,
+  mode : PresentMode,
+  readback : Bool,
+  f : (erased s : Region) -> Gpu s -> Swapchain s -> VkIO s a
+) -> IO (Result VkError a) { withRegion (\s, arena => runSurface o src mode readback arena (f s)) }
+
+private fn runSurface[implicit s : _, implicit a : Type](
+  o : Options,
+  src : SurfaceSource,
+  mode : PresentMode,
+  readback : Bool,
+  arena : Arena s,
+  k : Gpu s -> Swapchain s -> VkIO s a
+) -> RIO s (Result VkError a) do {
+  ds <- newRefIn arena Nil;
+  r <- runVk (open o (wsiOf src) arena ds >>= \gp => surfaceGpu (fst gp) (snd gp) src mode readback k);
+  acts <- readRefIn ds;
+  _done <- liftRIO (runAll acts);
+  pure r
+}
+
+private fn surfaceGpu[implicit s : _, implicit a : Type](
+  g : Gpu s,
+  x1 : Maybe Presenting,
+  src : SurfaceSource,
+  mode : PresentMode,
+  readback : Bool,
+  k : Gpu s -> Swapchain s -> VkIO s a
+) -> VkIO s a {
+  match x1 {
+    Nothing => throw (Invalid "withSurface: the device has no surface");
+    Just pr => settle g (newSwapchain g (MkChainSetup pr src mode readback) >>= \sc => k g sc);
+  }
+}
+
+private fn newSwapchain[implicit s : _](g : Gpu s, setup : ChainSetup) -> VkIO s (Swapchain s) do {
+  key <- nextKey g;
+  sw <- makeSw g setup nullPtr;
+  let a = arenaOf g;
+  swr <- rio (newRefIn a sw);
+  tr <- rio (newRefIn a Nothing);
+  lv <- rio (newRefIn a 0);
+  refreshTargets g sw tr lv;
+  stale <- rio (newRefIn a False);
+  ser <- rio (newRefIn a 0);
+  opn <- rio (newRefIn a False);
+  slots <- rio (newRefIn a (Nothing :: Nothing :: Nil));
+  recs <- rio (newRefIn a 0);
+  shot <- rio (newRefIn a Nothing);
+  pure (MkSwapchain g key setup (MkLive swr tr stale ser opn slots recs lv shot))
+}
+
+-- ---- the targets of the window ----
+
+-- New targets when the size changed (the old ones are retired: the device
+-- is idle then); kept while the window is minimized.
+private fn refreshTargets[implicit s : _](
+  g : Gpu s,
+  sw : Sw,
+  tr : RefIn s (Maybe (Targets s)),
+  lv : RefIn s Int
+) -> VkIO s () do {
+  old <- rio (readRefIn tr);
+  if (minimized sw || sameSize old sw) { pure () } else { replaceTargets g sw tr lv old }
+}
+
+private fn sameSize[implicit s : _](x0 : Maybe (Targets s), sw : Sw) -> Bool {
+  match x0 {
+    Just (MkTargets w h _ _ _) => w == swWidth sw && h == swHeight sw;
+    Nothing => False;
+  }
+}
+
+private fn replaceTargets[implicit s : _](
+  g : Gpu s,
+  sw : Sw,
+  tr : RefIn s (Maybe (Targets s)),
+  lv : RefIn s Int,
+  old : Maybe (Targets s)
+) -> VkIO s () do {
+  retireTargets old lv;
+  rio (writeRefIn tr Nothing);
+  ts <- newTargets g sw lv;
+  rio (writeRefIn tr (Just ts))
+}
+
+private fn retireTargets[implicit s : _](x0 : Maybe (Targets s), lv : RefIn s Int) -> VkIO s () {
+  match x0 {
+    Nothing => pure ();
+    Just (MkTargets _ _ _ live grp) => do {
+      rio (writeRefIn live False);
+      io (retire grp);
+      rio (modifyRefIn lv (\n => n - 2))
+    };
+  }
+}
+
+private fn newTargets[implicit s : _](g : Gpu s, sw : Sw, lv : RefIn s Int) -> VkIO s (Targets s) do {
+  live <- rio (newRefIn (arenaOf g) True);
+  (grp, ts) <- inGroup g (\ds => slotTargets ds g (swWidth sw) (swHeight sw) live);
+  rio (modifyRefIn lv (\n => n + 2));
+  pure (MkTargets (swWidth sw) (swHeight sw) ts live grp)
+}
+
+private fn slotTargets[implicit s : _](
+  ds : RefIn s (List (IO ())),
+  g : Gpu s,
+  w : Int,
+  h : Int,
+  live : RefIn s Bool
+) -> VkIO s (List (RenderTarget s)) do {
+  t0 <- renderTargetOn ds g w h live;
+  t1 <- renderTargetOn ds g w h live;
+  pure (t0 :: t1 :: Nil)
+}
+
+-- ---- making the swapchain ----
+
+private fn capsAt(
+  pd : C.VkPhysicalDevice,
+  sf : C.VkSurfaceKHR,
+  p : Ptr C.VkSurfaceCapabilitiesKHR
+) -> IO (Result VkError C.VkSurfaceCapabilitiesKHR) {
+  thenIO
+    (callIO "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" (C.vkGetPhysicalDeviceSurfaceCapabilitiesKHR pd sf p))
+    (\_ => fmap Ok (peek p))
+}
+
+-- A side of the swapchain: the surface's when it has one (not
+-- 0xFFFFFFFF), else the window's within the surface's limits (0 while
+-- the window is minimized).
+private fn sideOf(cur : CUInt, want : Int, lo : CUInt, hi : CUInt) -> Int {
+  if (count cur /= 4294967295) {
+    count cur
+  } else if (want <= 0) {
+    0
+  } else {
+    max (count lo) (min (count hi) want)
+  }
+}
+
+private fn widthOf(e : C.VkExtent2D) -> CUInt { C.VkExtent2D.width e }
+
+private fn heightOf(e : C.VkExtent2D) -> CUInt { C.VkExtent2D.height e }
+
+-- B8G8R8A8_UNORM, else R8G8B8A8_UNORM, in SRGB_NONLINEAR (no sRGB format:
+-- the target's values are copied as they are).
+private fn formatIn(want : C.VkFormat, x1 : List C.VkSurfaceFormatKHR) -> Maybe C.VkSurfaceFormatKHR {
+  match x1 {
+    Nil => Nothing;
+    f :: rest => if (C.VkSurfaceFormatKHR.format f == want
+      && C.VkSurfaceFormatKHR.colorSpace f == C.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+      Just f
+    } else {
+      formatIn want rest
+    };
+  }
+}
+
+private fn chooseFormat[implicit s : _](fs : List C.VkSurfaceFormatKHR) -> VkIO s C.VkSurfaceFormatKHR {
+  match formatIn C.VK_FORMAT_B8G8R8A8_UNORM fs {
+    Just f => pure f;
+    Nothing => match formatIn C.VK_FORMAT_R8G8B8A8_UNORM fs {
+      Just f => pure f;
+      Nothing => throw (Invalid "the surface has neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM");
+    };
+  }
+}
+
+private fn hasMode(m : C.VkPresentModeKHR, x1 : List C.VkPresentModeKHR) -> Bool {
+  match x1 {
+    Nil => False;
+    x :: xs => x == m || hasMode m xs;
+  }
+}
+
+-- FIFO, which every surface has, or MAILBOX for `LowLatency` when the
+-- surface has it.
+private fn modeFor(mode : PresentMode, ms : List C.VkPresentModeKHR) -> (C.VkPresentModeKHR, String) {
+  match mode {
+    Vsync => (C.VK_PRESENT_MODE_FIFO_KHR, "FIFO");
+    LowLatency => if (hasMode C.VK_PRESENT_MODE_MAILBOX_KHR ms) {
+      (C.VK_PRESENT_MODE_MAILBOX_KHR, "MAILBOX")
+    } else {
+      (C.VK_PRESENT_MODE_FIFO_KHR, "FIFO")
+    };
+  }
+}
+
+private fn alphaFor(bits : CUInt) -> C.VkCompositeAlphaFlagBitsKHR {
+  if (hasBits bits 1) {
+    C.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+  } else if (hasBits bits 8) {
+    C.VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+  } else if (hasBits bits 2) {
+    C.VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+  } else {
+    C.VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+  }
+}
+
+-- The image count: one more than the least, within the most (0: no
+-- limit).
+private fn imageCountFor(caps : C.VkSurfaceCapabilitiesKHR) -> Int {
+  countWithin (count (C.VkSurfaceCapabilitiesKHR.minImageCount caps)) (count (C.VkSurfaceCapabilitiesKHR.maxImageCount caps))
+}
+
+private fn countWithin(lo : Int, hi : Int) -> Int {
+  if (hi /= 0 && lo + 1 > hi) { hi } else { lo + 1 }
+}
+
+private fn transferSrcUsage() -> Int { 1 }
+
+private fn transferDstUsage() -> Int { 2 }
+
+private fn blitSrcFeature() -> Int { 1024 }
+
+private fn blitDstFeature() -> Int { 2048 }
+
+private fn bottomStage() -> Int { 8192 }
+
+private fn suboptimalCode() -> Int { 1000001003 }
+
+private fn outOfDateCode() -> Int { 0 - 1000001004 }
+
+-- Whether the copy to the swapchain image is a blit (it converts the
+-- format), else a plain copy (the same format).
+private fn copyKind[implicit s : _](pd : C.VkPhysicalDevice, fmt : C.VkFormat) -> VkIO s Bool do {
+  src <- io (formatHas pd C.VK_FORMAT_R8G8B8A8_UNORM blitSrcFeature);
+  dst <- io (formatHas pd fmt blitDstFeature);
+  if (src && dst) {
+    pure True
+  } else if (fmt == C.VK_FORMAT_R8G8B8A8_UNORM) {
+    pure False
+  } else {
+    throw (Invalid "the swapchain format cannot be blitted to and differs from the target's")
+  }
+}
+
+-- A generation of the swapchain for the window's size now, made from
+-- `old` (null at first); minimized when the size is 0.
+private fn makeSw[implicit s : _](g : Gpu s, x1 : ChainSetup, old : C.VkSwapchainKHR) -> VkIO s Sw {
+  match x1 {
+    MkChainSetup (MkPresenting pd sf _) src mode rb => do {
+      caps <- ioResult (alloca (\p => capsAt pd sf p));
+      wh <- io (sourceSize src);
+      let cur = C.VkSurfaceCapabilitiesKHR.currentExtent caps;
+      let lo = C.VkSurfaceCapabilitiesKHR.minImageExtent caps;
+      let hi = C.VkSurfaceCapabilitiesKHR.maxImageExtent caps;
+      let w = sideOf (widthOf cur) (fst wh) (widthOf lo) (widthOf hi);
+      let h = sideOf (heightOf cur) (snd wh) (heightOf lo) (heightOf hi);
+      if (w == 0 || h == 0) { pure minimizedSw } else { makeSized g pd sf caps mode rb old w h }
+    };
+  }
+}
+
+private fn makeSized[implicit s : _](
+  g : Gpu s,
+  pd : C.VkPhysicalDevice,
+  sf : C.VkSurfaceKHR,
+  caps : C.VkSurfaceCapabilitiesKHR,
+  mode : PresentMode,
+  rb : Bool,
+  old : C.VkSwapchainKHR,
+  w : Int,
+  h : Int
+) -> VkIO s Sw do {
+  fs <- enumerated "vkGetPhysicalDeviceSurfaceFormatsKHR" (C.vkGetPhysicalDeviceSurfaceFormatsKHR pd sf);
+  ms <- enumerated "vkGetPhysicalDeviceSurfacePresentModesKHR" (C.vkGetPhysicalDeviceSurfacePresentModesKHR pd sf);
+  sfmt <- chooseFormat fs;
+  let fmt = C.VkSurfaceFormatKHR.format sfmt;
+  let usage = if (rb) { transferSrcUsage + transferDstUsage } else { transferDstUsage };
+  let have = C.VkSurfaceCapabilitiesKHR.supportedUsageFlags caps;
+  blit <- copyKind pd fmt;
+  if (not (hasBits have usage)) {
+    throw (Invalid "the surface's images cannot be copied to (or read back)")
+  } else {
+    madeSw g sf caps sfmt (modeFor mode ms) usage blit rb old w h
+  }
+}
+
+private fn madeSw[implicit s : _](
+  g : Gpu s,
+  sf : C.VkSurfaceKHR,
+  caps : C.VkSurfaceCapabilitiesKHR,
+  sfmt : C.VkSurfaceFormatKHR,
+  pm : (C.VkPresentModeKHR, String),
+  usage : Int,
+  blit : Bool,
+  rb : Bool,
+  old : C.VkSwapchainKHR,
+  w : Int,
+  h : Int
+) -> VkIO s Sw do {
+  let info = swapchainInfo sf caps sfmt (fst pm) usage old w h;
+  (grp, made) <- inGroup g (\ds => createChain g info ds);
+  raw <- if (rb) { allocRaw g (4 * w * h) hostMemory deviceLocalBit True } else { pure (MkRaw nullPtr nullPtr) };
+  let bgra = C.VkSurfaceFormatKHR.format sfmt == C.VK_FORMAT_B8G8R8A8_UNORM;
+  match made {
+    MkMade sc images shows acquires => pure (MkSw sc w h bgra blit images shows acquires grp (snd pm) raw);
+  }
+}
+
+private fn swapchainInfo(
+  sf : C.VkSurfaceKHR,
+  caps : C.VkSurfaceCapabilitiesKHR,
+  sfmt : C.VkSurfaceFormatKHR,
+  pm : C.VkPresentModeKHR,
+  usage : Int,
+  old : C.VkSwapchainKHR,
+  w : Int,
+  h : Int
+) -> C.VkSwapchainCreateInfoKHR {
+  C.MkVkSwapchainCreateInfoKHR
+    C.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+    nullPtr
+    0
+    sf
+    (MkCUInt (imageCountFor caps))
+    (C.VkSurfaceFormatKHR.format sfmt)
+    (C.VkSurfaceFormatKHR.colorSpace sfmt)
+    (C.MkVkExtent2D (MkCUInt w) (MkCUInt h))
+    1
+    (MkCUInt usage)
+    C.VK_SHARING_MODE_EXCLUSIVE
+    0
+    nullPtr
+    (C.VkSurfaceCapabilitiesKHR.currentTransform caps)
+    (alphaFor (C.VkSurfaceCapabilitiesKHR.supportedCompositeAlpha caps))
+    pm
+    C.VK_TRUE
+    old
+}
+
+-- The swapchain, its images, a present semaphore per image and an acquire
+-- semaphore per slot.
+private data Made { MkMade C.VkSwapchainKHR (List C.VkImage) (List C.VkSemaphore) (List C.VkSemaphore); }
+
+private fn createChain[implicit s : _](
+  g : Gpu s,
+  info : C.VkSwapchainCreateInfoKHR,
+  ds : RefIn s (List (IO ()))
+) -> VkIO s Made do {
+  let dev = device g;
+  sc <-
+    created
+      "vkCreateSwapchainKHR"
+      (\p => withValue info (\pInfo => C.vkCreateSwapchainKHR dev pInfo nullPtr p));
+  atExit ds (C.vkDestroySwapchainKHR dev sc nullPtr);
+  images <- enumerated "vkGetSwapchainImagesKHR" (C.vkGetSwapchainImagesKHR dev sc);
+  shows <- semaphores g ds (length images);
+  acquires <- semaphores g ds 2;
+  pure (MkMade sc images shows acquires)
+}
+
+private fn semaphores[implicit s : _](
+  g : Gpu s,
+  ds : RefIn s (List (IO ())),
+  n : Int
+) -> VkIO s (List C.VkSemaphore) {
+  if (n <= 0) {
+    pure Nil
+  } else {
+    newSemaphore g ds >>= \x => fmap (\xs => x :: xs) (semaphores g ds (n - 1))
+  }
+}
+
+private fn newSemaphore[implicit s : _](g : Gpu s, ds : RefIn s (List (IO ()))) -> VkIO s C.VkSemaphore do {
+  let dev = device g;
+  x <-
+    created
+      "vkCreateSemaphore"
+      (\p =>
+        withValue
+          (C.MkVkSemaphoreCreateInfo C.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO nullPtr 0)
+          (\pInfo => C.vkCreateSemaphore dev pInfo nullPtr p));
+  atExit ds (C.vkDestroySemaphore dev x nullPtr);
+  pure x
+}
+
+-- ---- frames ----
+
+-- Waits for both slots, then makes a new generation from the old one and
+-- retires the old one (and the targets when the size changed, §4.3).
+private fn recreate[implicit s : _](sc : Swapchain s) -> VkIO s () do {
+  let g = gpuOf sc;
+  call "vkQueueWaitIdle" (C.vkQueueWaitIdle (queueOf g));
+  waitSlot sc 0;
+  waitSlot sc 1;
+  old <- rio (readRefIn (swOf sc));
+  new <- makeSw g (setupOf sc) (swHandle old);
+  io (retire (swGroup old));
+  rio (writeRefIn (swOf sc) new);
+  refreshTargets g new (targetsOf sc) (liveTargetsOf sc);
+  rio (modifyRefIn (recreatedOf sc) (\n => n + 1));
+  rio (writeRefIn (staleOf sc) False)
+}
+
+-- Waits for the frame in flight in the slot and frees its copy.
+private fn waitSlot[implicit s : _](sc : Swapchain s, slot : Int) -> VkIO s () do {
+  slots <- rio (readRefIn (slotsOf sc));
+  match itemAt slots slot {
+    Just (Just (MkInFlight p copy)) => do {
+      wait (gpuOf sc) p;
+      io (freeCopy (gpuOf sc) copy);
+      rio (writeRefIn (slotsOf sc) (replaceAt slot Nothing slots))
+    };
+    _ => pure ();
+  }
+}
+
+private fn freeCopy[implicit s : _](g : Gpu s, x1 : Maybe C.VkCommandBuffer) -> IO () {
+  match x1 {
+    Nothing => pure ();
+    Just cmd => freeCommand (device g) (cmdPoolOf g) cmd;
+  }
+}
+
+-- The next frame: the swapchain is made again first when it is stale (or
+-- the minimized window has a size again), then the next slot's frame is
+-- waited for. `Nothing` while the window is minimized. The target holds
+-- an undefined picture: clear it (`ClearTo`) before drawing.
+fn beginFrame[implicit s : _](sc : Swapchain s) -> VkIO s (Maybe (Frame s)) do {
+  st <- rio (readRefIn (staleOf sc));
+  sw0 <- rio (readRefIn (swOf sc));
+  wake <- if (minimized sw0) { io (fmap sized (sourceSize (sourceOf (setupOf sc)))) } else { pure False };
+  _made <- if (st || wake) { recreate sc } else { pure () };
+  sw <- rio (readRefIn (swOf sc));
+  ts <- rio (readRefIn (targetsOf sc));
+  match ts {
+    Just tg => if (minimized sw) { pure Nothing } else { nextFrame sc tg };
+    Nothing => pure Nothing;
+  }
+}
+
+private fn sized(wh : (Int, Int)) -> Bool { fst wh > 0 && snd wh > 0 }
+
+private fn sourceOf(x0 : ChainSetup) -> SurfaceSource {
+  match x0 {
+    MkChainSetup _ src _ _ => src;
+  }
+}
+
+private fn nextFrame[implicit s : _](sc : Swapchain s, x1 : Targets s) -> VkIO s (Maybe (Frame s)) {
+  match x1 {
+    MkTargets w h ts _ _ => do {
+      n <- rio (readRefIn (frameSerialOf sc));
+      let slot = primAndInt (n + 1) 1;
+      waitSlot sc slot;
+      rio (writeRefIn (frameSerialOf sc) (n + 1));
+      rio (writeRefIn (openOf sc) True);
+      match itemAt ts slot {
+        Just t => pure (Just (MkFrame (keyOf sc) (n + 1) t w h));
+        Nothing => throw (Invalid "beginFrame: the window has no target for the slot");
+      }
+    };
+  }
+}
+
+-- The window's render target of the frame.
+fn frameTarget[implicit s : _](x0 : Frame s) -> RenderTarget s {
+  match x0 {
+    MkFrame _ _ t _ _ => t;
+  }
+}
+
+-- The width and height of the frame in pixels.
+fn frameSize[implicit s : _](x0 : Frame s) -> (Int, Int) {
+  match x0 {
+    MkFrame _ _ _ w h => (w, h);
+  }
+}
+
+-- The window changed size: the next `beginFrame` makes the swapchain
+-- again.
+fn markStale[implicit s : _](sc : Swapchain s) -> VkIO s () { rio (writeRefIn (staleOf sc) True) }
+
+-- The recreations so far and the window's render targets that are alive
+-- (tests: neither grows without a change of size).
+fn swapchainStats[implicit s : _](sc : Swapchain s) -> VkIO s (Int, Int) do {
+  n <- rio (readRefIn (recreatedOf sc));
+  t <- rio (readRefIn (liveTargetsOf sc));
+  pure (n, t)
+}
+
+-- The present mode of the swapchain now: `FIFO`, `MAILBOX`, or `none`
+-- while the window is minimized.
+fn presentModeName[implicit s : _](sc : Swapchain s) -> VkIO s String { fmap swMode (rio (readRefIn (swOf sc))) }
+
+-- How a present went: nothing acquired (the steps were submitted alone),
+-- or shown with the copy's command buffer, the code of the acquire and
+-- the code of the present.
+private data Outcome { Skipped; Shown C.VkCommandBuffer Int Int; }
+
+-- Submits the steps, copies the frame's target to a swapchain image and
+-- presents it (§4.4). The steps are resolved, checked, claimed and
+-- recorded before the image is acquired: an `Invalid` step acquires
+-- nothing. True when the image was presented.
+fn present[implicit s : _](sc : Swapchain s, f : Frame s, steps0 : List (Step s)) -> VkIO s Bool {
+  match f {
+    MkFrame k serial t _ _ => do {
+      n <- rio (readRefIn (frameSerialOf sc));
+      o <- rio (readRefIn (openOf sc));
+      if (k /= keyOf sc || serial /= n || not o) {
+        throw (Invalid "the frame is not the current frame of this swapchain")
+      } else {
+        presentSteps sc t (primAndInt n 1) steps0
+      }
+    };
+  }
+}
+
+private fn presentSteps[implicit s : _](
+  sc : Swapchain s,
+  t : RenderTarget s,
+  slot : Int,
+  steps0 : List (Step s)
+) -> VkIO s Bool do {
+  let g = gpuOf sc;
+  alive t;
+  steps <- resolveSteps steps0;
+  checkSome steps;
+  checkBudget g steps;
+  let claims = mergeClaims (targetClaim t False :: concatMap stepClaims steps);
+  got <- rio (claimAll claims);
+  if (got) {
+    presentClaimed sc t slot steps claims
+  } else {
+    throw (Invalid "present: a buffer is in use by a submission in flight")
+  }
+}
+
+-- `checkSteps`, which a present without steps passes (it only copies).
+private fn checkSome[implicit s : _](x0 : List (Step s)) -> VkIO s () {
+  match x0 {
+    Nil => pure ();
+    _ :: _ => checkSteps x0;
+  }
+}
+
+private fn presentClaimed[implicit s : _](
+  sc : Swapchain s,
+  t : RenderTarget s,
+  slot : Int,
+  steps : List (Step s),
+  claims : List (Claim s)
+) -> VkIO s Bool do {
+  let g = gpuOf sc;
+  rio (writeRefIn (openOf sc) False);
+  st <- rio (readRefIn (staleOf sc));
+  sw <- rio (readRefIn (swOf sc));
+  r <- attempt (launchWith g steps claims (presentGo g sw slot t st));
+  match r {
+    Err e => do {
+      rio (writeRefIn (staleOf sc) True);
+      throw e
+    };
+    Ok (p, out) => presented sc slot sw p out;
+  }
+}
+
+private fn presented[implicit s : _](
+  sc : Swapchain s,
+  slot : Int,
+  sw : Sw,
+  p : Pending s,
+  out : Outcome
+) -> VkIO s Bool {
+  match out {
+    Skipped => do {
+      rio (modifyRefIn (slotsOf sc) (\xs => replaceAt slot (Just (MkInFlight p Nothing)) xs));
+      rio (writeRefIn (staleOf sc) True);
+      pure False
+    };
+    Shown copy acq pres => do {
+      rio (modifyRefIn (slotsOf sc) (\xs => replaceAt slot (Just (MkInFlight p (Just copy))) xs));
+      rio (writeRefIn (shotOf sc) (shotFor p sw));
+      _marked <- if (acq == suboptimalCode || pres == suboptimalCode || pres == outOfDateCode) {
+        rio (writeRefIn (staleOf sc) True)
+      } else {
+        pure ()
+      };
+      if (pres == 0 || pres == suboptimalCode) {
+        pure True
+      } else if (pres == outOfDateCode) {
+        pure False
+      } else {
+        throw (Failed "vkQueuePresentKHR" pres)
+      }
+    };
+  }
+}
+
+private fn shotFor[implicit s : _](p : Pending s, x1 : Sw) -> Maybe (Shot s) {
+  match x1 {
+    MkSw _ w h bgra _ _ _ _ _ _ (MkRaw _ ptr) => if (isNull ptr) { Nothing } else { Just (MkShot p w h ptr bgra) };
+  }
+}
+
+-- The submission of `present`, after the steps are recorded in `cmd`:
+-- acquires an image (unless the swapchain is stale or minimized), records
+-- the copy in a second command buffer, submits both in one batch and
+-- presents. Without an image the steps are submitted alone.
+private fn presentGo[implicit s : _](
+  g : Gpu s,
+  sw : Sw,
+  slot : Int,
+  t : RenderTarget s,
+  st : Bool,
+  cmd : C.VkCommandBuffer,
+  fence : C.VkFence
+) -> IO (Result VkError Outcome) {
+  if (st || minimized sw) {
+    stepsAlone (queueOf g) cmd fence
+  } else {
+    match itemAt (swAcquires sw) slot {
+      Nothing => stepsAlone (queueOf g) cmd fence;
+      Just sem => alloca (\pIndex => acquireAt g sw t sem cmd fence pIndex);
+    }
+  }
+}
+
+private fn swAcquires(x0 : Sw) -> List C.VkSemaphore {
+  match x0 {
+    MkSw _ _ _ _ _ _ _ acquires _ _ _ => acquires;
+  }
+}
+
+private fn stepsAlone(queue : C.VkQueue, cmd : C.VkCommandBuffer, fence : C.VkFence) -> IO (Result VkError Outcome) {
+  thenIO (submitCommand queue cmd fence) (\_ => pure (Ok Skipped))
+}
+
+private fn acquireAt[implicit s : _](
+  g : Gpu s,
+  sw : Sw,
+  t : RenderTarget s,
+  sem : C.VkSemaphore,
+  cmd : C.VkCommandBuffer,
+  fence : C.VkFence,
+  pIndex : Ptr CUInt
+) -> IO (Result VkError Outcome) do {
+  r <- C.vkAcquireNextImageKHR (device g) (swHandle sw) (MkCULong (0 - 1)) sem nullPtr pIndex;
+  let c = code r;
+  if (c == outOfDateCode) {
+    stepsAlone (queueOf g) cmd fence
+  } else if (c == 0 || c == suboptimalCode) {
+    peek pIndex >>= \i => showImage g sw t sem cmd fence (count i) c
+  } else {
+    pure (Err (Failed "vkAcquireNextImageKHR" c))
+  }
+}
+
+private fn showImage[implicit s : _](
+  g : Gpu s,
+  sw : Sw,
+  t : RenderTarget s,
+  sem : C.VkSemaphore,
+  cmd : C.VkCommandBuffer,
+  fence : C.VkFence,
+  i : Int,
+  acq : Int
+) -> IO (Result VkError Outcome) {
+  match sw {
+    MkSw _ _ _ _ _ images shows _ _ _ _ => match (itemAt images i, itemAt shows i) {
+      (Just image, Just done) =>
+        thenIO
+          (allocCommand (device g) (cmdPoolOf g))
+          (\copy =>
+            withUndo
+              (freeCommand (device g) (cmdPoolOf g) copy)
+              (thenIO
+                (recordShow copy sw t image)
+                (\_ =>
+                  thenIO
+                    (submitPair (queueOf g) cmd copy sem done fence)
+                    (\_ => fmap (\pres => Ok (Shown copy acq pres)) (presentImage (queueOf g) sw i done)))));
+      _ => pure (Err (Invalid "vkAcquireNextImageKHR gave an image out of range"));
+    };
+  }
+}
+
+-- One batch of the steps and the copy: it waits for the acquire semaphore
+-- at the transfer stage and signals the image's present semaphore.
+private fn submitPair(
+  queue : C.VkQueue,
+  cmd : C.VkCommandBuffer,
+  copy : C.VkCommandBuffer,
+  sem : C.VkSemaphore,
+  done : C.VkSemaphore,
+  fence : C.VkFence
+) -> IO (Result VkError ()) {
+  withArray
+    (cmd :: copy :: Nil)
+    (\pCmds =>
+      withValue
+        sem
+        (\pWait =>
+          withValue
+            (MkCUInt transferStage)
+            (\pStage =>
+              withValue
+                done
+                (\pSignal =>
+                  withValue
+                    (C.MkVkSubmitInfo C.VK_STRUCTURE_TYPE_SUBMIT_INFO nullPtr 1 pWait pStage 2 pCmds 1 pSignal)
+                    (\pInfo => callIO "vkQueueSubmit" (C.vkQueueSubmit queue 1 pInfo fence))))))
+}
+
+-- The code of `vkQueuePresentKHR`.
+private fn presentImage(queue : C.VkQueue, sw : Sw, i : Int, done : C.VkSemaphore) -> IO Int {
+  withValue
+    done
+    (\pWait =>
+      withValue
+        (swHandle sw)
+        (\pChain =>
+          withValue
+            (MkCUInt i)
+            (\pIndex =>
+              withValue
+                (C.MkVkPresentInfoKHR C.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR nullPtr 1 pWait 1 pChain pIndex nullPtr)
+                (\pInfo => fmap code (C.vkQueuePresentKHR queue pInfo)))))
+}
+
+-- The copy of the target (resting in TRANSFER_SRC_OPTIMAL) to the
+-- swapchain image, which goes UNDEFINED -> TRANSFER_DST_OPTIMAL ->
+-- PRESENT_SRC_KHR (through TRANSFER_SRC_OPTIMAL and a copy to the
+-- read-back buffer with read-back).
+private fn recordShow[implicit s : _](
+  copy : C.VkCommandBuffer,
+  sw : Sw,
+  t : RenderTarget s,
+  image : C.VkImage
+) -> IO (Result VkError ()) {
+  thenIO
+    (withValue beginInfo (\pInfo => callIO "vkBeginCommandBuffer" (C.vkBeginCommandBuffer copy pInfo)))
+    (\_ => recordCopyOut copy sw t image >> callIO "vkEndCommandBuffer" (C.vkEndCommandBuffer copy))
+}
+
+private fn recordCopyOut[implicit s : _](
+  copy : C.VkCommandBuffer,
+  sw : Sw,
+  t : RenderTarget s,
+  image : C.VkImage
+) -> IO () {
+  match sw {
+    MkSw _ w h _ blit _ _ _ _ _ (MkRaw buf ptr) => do {
+      fullBarrier copy True;
+      imageBarrier
+        copy
+        image
+        colorAspect
+        C.VK_IMAGE_LAYOUT_UNDEFINED
+        C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+        0
+        transferWriteAccess
+        transferStage
+        transferStage;
+      _done <- if (blit) { blitTarget copy t image w h } else { copyTarget copy t image w h };
+      if (isNull ptr) { toPresent copy image C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL transferWriteAccess } else { readBackShown copy image buf w h }
+    };
+  }
+}
+
+private fn toPresent(copy : C.VkCommandBuffer, image : C.VkImage, from : C.VkImageLayout, access : Int) -> IO () {
+  imageBarrier copy image colorAspect from C.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR access 0 transferStage bottomStage
+}
+
+private fn readBackShown(copy : C.VkCommandBuffer, image : C.VkImage, buf : C.VkBuffer, w : Int, h : Int) -> IO () do {
+  imageBarrier
+    copy
+    image
+    colorAspect
+    C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+    C.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    transferWriteAccess
+    transferReadAccess
+    transferStage
+    transferStage;
+  withValue
+    (imageCopy w h)
+    (\pRegion => C.vkCmdCopyImageToBuffer copy image C.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL buf 1 pRegion);
+  fullBarrier copy True;
+  toPresent copy image C.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL transferReadAccess
+}
+
+private fn offsetAt(x : Int, y : Int, z : Int) -> C.VkOffset3D { C.MkVkOffset3D (MkCInt x) (MkCInt y) (MkCInt z) }
+
+private fn colorLayers() -> C.VkImageSubresourceLayers { C.MkVkImageSubresourceLayers 1 0 0 1 }
+
+private fn blitTarget[implicit s : _](copy : C.VkCommandBuffer, t : RenderTarget s, image : C.VkImage, w : Int, h : Int) -> IO () {
+  match t {
+    MkRenderTarget img _ _ _ _ _ =>
+      withValue
+        (C.MkVkImageBlit
+          colorLayers
+          (MkCArray (offsetAt 0 0 0 :: offsetAt (imageWidth img) (imageHeight img) 1 :: Nil))
+          colorLayers
+          (MkCArray (offsetAt 0 0 0 :: offsetAt w h 1 :: Nil)))
+        (\pRegion =>
+          C.vkCmdBlitImage
+            copy
+            (imageHandle img)
+            C.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+            image
+            C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+            1
+            pRegion
+            C.VK_FILTER_NEAREST);
+  }
+}
+
+private fn copyTarget[implicit s : _](copy : C.VkCommandBuffer, t : RenderTarget s, image : C.VkImage, w : Int, h : Int) -> IO () {
+  match t {
+    MkRenderTarget img _ _ _ _ _ =>
+      withValue
+        (C.MkVkImageCopy
+          colorLayers
+          (offsetAt 0 0 0)
+          colorLayers
+          (offsetAt 0 0 0)
+          (C.MkVkExtent3D (MkCUInt (min w (imageWidth img))) (MkCUInt (min h (imageHeight img))) 1))
+        (\pRegion =>
+          C.vkCmdCopyImage
+            copy
+            (imageHandle img)
+            C.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+            image
+            C.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+            1
+            pRegion);
+  }
+}
+
+-- The last presented image (with read-back on, after its submission is
+-- waited for), in the colors of `readPixels`.
+fn presentedPicture[implicit s : _](sc : Swapchain s) -> VkIO s (Maybe Picture) do {
+  sh <- rio (readRefIn (shotOf sc));
+  match sh {
+    Nothing => pure Nothing;
+    Just (MkShot p w h ptr bgra) => do {
+      wait (gpuOf sc) p;
+      ws <- io (peekWords (w * h) ptr);
+      let xs = if (bgra) { map swapRedBlue (map count ws) } else { map count ws };
+      match pictureFrom w h xs {
+        Ok pic => pure (Just pic);
+        Err why => throw (Invalid why);
+      }
+    };
+  }
+}
+
+-- B8G8R8A8 bytes as R8G8B8A8.
+private fn swapRedBlue(x : Int) -> Int {
+  primOrInt
+    (primAndInt x 4278255360)
+    (primOrInt (primAndInt (primShrInt x 16) 255) (primShlInt (primAndInt x 255) 16))
 }
