@@ -406,6 +406,7 @@ fn simplify_rounds(
                 .unwrap_or(0)
                 .min(whole);
             let base = whole - spent;
+            let own = copied.own.get(&p.binds[i].name).copied().unwrap_or(0);
             let mut s = Simp {
                 p,
                 inl: &inl,
@@ -423,11 +424,12 @@ fn simplify_rounds(
                 copied: &copied.spent,
                 case_spent: spent,
                 case_allow: CASE_COPY_BUDGET + base,
+                case_own: own,
                 charge: std::cell::Cell::new(0),
             };
             let new = s.expr(work);
             *next = s.next;
-            let spent = s.case_spent;
+            let (spent, own) = (s.case_spent, s.case_own);
             if !s.changed {
                 let mut gs = Vec::new();
                 globals_in(&p.binds[i].expr, &mut gs);
@@ -442,6 +444,7 @@ fn simplify_rounds(
                 changed = true;
                 add_stats(st, &local);
                 copied.spent.insert(p.binds[i].name.clone(), spent);
+                copied.own.insert(p.binds[i].name.clone(), own);
             } else if cfg!(debug_assertions) {
                 return Err(ice("simplify", &p.binds[i].name, &errs, &p.binds[i].expr));
             } else {
@@ -1569,6 +1572,10 @@ struct Simp<'a> {
     /// size without them, at the start of the round. Charged on every
     /// path, it bounds the binding to twice that size and a constant.
     case_allow: usize,
+    /// The copies this binding made itself so far in the pipeline (not
+    /// those it inherited or inlined): [`CASE_COPY_BUDGET`] less them
+    /// stays available whatever it inherited ([`Self::room`]).
+    case_own: usize,
     /// The size of the copies of the step `case_of_case_ok` accepted last,
     /// charged by `case` without measuring them again.
     charge: std::cell::Cell<usize>,
@@ -2567,10 +2574,21 @@ impl Simp<'_> {
         if !((known && !tuple) || small || (!tuple && self.few_copies(alts, alts2))) {
             return false;
         }
-        let room = self.case_allow.saturating_sub(self.case_spent);
+        let room = self.room();
         let c = self.case_copies(alts, alts2, room);
         self.charge.set(c);
         c <= room
+    }
+
+    /// What the copies of case-of-case may still add to this binding: what
+    /// is left of `case_allow`, but never less than what is left of
+    /// [`CASE_COPY_BUDGET`] after the copies the binding made itself. A
+    /// lifted loop that inherits all its owner's copies (as many as its
+    /// size: no allowance left) can still make small copies later passes
+    /// open up in it; the floor adds at most the budget to a binding.
+    fn room(&self) -> usize {
+        let left = self.case_allow.saturating_sub(self.case_spent);
+        left.max(CASE_COPY_BUDGET.saturating_sub(self.case_own))
     }
 
     /// The size the copies of the outer alternatives `alts` add beyond one
@@ -2835,6 +2853,7 @@ impl Simp<'_> {
                 self.copies += known_copies(&alts, &alts2);
                 // Measured by the guard just now.
                 self.case_spent += self.charge.get();
+                self.case_own += self.charge.get();
                 let n = alts2.len();
                 let outer = Expr::Case(Box::new(Expr::Lit(Lit::Unit)), b, res.clone(), alts);
                 let alts2 = alts2

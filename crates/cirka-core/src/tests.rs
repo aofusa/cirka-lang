@@ -4630,3 +4630,54 @@ fn case_of_case_copies_count_functions_inlined_deep_in_copies() {
         "{total} nodes from {start}"
     );
 }
+
+#[test]
+fn lifted_loops_keep_room_for_small_copies() {
+    // `main` spends its allowance on a chain of string tests, and its
+    // local loop `go` (about 280 nodes) is lambda-lifted: `main$go`
+    // inherits all of `main`'s copies, as many as its size, which leaves
+    // no allowance. The copies a binding made itself never use up
+    // CASE_COPY_BUDGET, so the `&&` in the loop still becomes branches
+    // (FEAT-1029): no `Bool` is built or examined (BUG-0281).
+    let mut chain = "0".to_string();
+    for k in (0..16).rev() {
+        chain = format!(
+            "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {chain}) (_ {}))",
+            k + 1
+        );
+    }
+    let big = format!("{}k{}", "(prim add k ".repeat(120), ")".repeat(120));
+    let src = format!(
+        "(data Bool () (False) (True))
+         {BYTES_EQ}(extern key () Bytes)
+         (extern arg () Int#)
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let! (m Int# (extern arg))
+               (let! (s Bytes (extern key))
+                 (let! (r Int# {chain})
+                   (letrec ((go (-> Int# Int#)
+                              (lam ((k Int#))
+                                (case (prim ge k n) (e Int#) Int#
+                                  (0 (let! (t Bool (case (prim lt k 3) (c Int#) Bool
+                                                     (0 (con False ()))
+                                                     (_ (case (prim gt k m) (d Int#) Bool
+                                                          (0 (con False ()))
+                                                          (_ (con True ()))))))
+                                       (case t (u Bool) Int#
+                                         ((False) (go (prim add k 1)))
+                                         ((True) (prim add {big} (go (prim add k 2)))))))
+                                  (_ k)))))
+                     (go r)))))))"
+    );
+    let p = optimized(&src);
+    assert!(
+        p.binds.iter().any(|b| b.name.starts_with("main$")),
+        "{}",
+        print_program(&p)
+    );
+    for b in &p.binds {
+        let e = print::print_expr(&b.expr);
+        assert!(!e.contains("Bool"), "{}: {e}", b.name);
+    }
+}
