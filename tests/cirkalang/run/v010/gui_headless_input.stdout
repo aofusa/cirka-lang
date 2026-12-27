@@ -1,0 +1,33 @@
+pixel scale: 1
+frame 0: drawn at 64x48
+frame 1: KeyDown 97 4 1 False
+frame 1: KeyDown 97 4 1 True
+frame 1: KeyUp 97 4 0
+frame 1: drawn at 64x48
+frame 2: TextInput hi
+frame 2: KeyDown 27 41 0 False
+frame 2: drawn at 64x48
+frame 3: MouseMove 20 10 2 1
+frame 3: MouseDown 1 20 10
+frame 3: MouseUp 1 20 10
+frame 3: MouseWheel 0 1
+frame 3: drawn at 64x48
+frame 3: cursor (21, 11): 255 255 255 255
+frame 3: beside the cursor (30, 11): 0 0 0 255
+frame 4: PadAdded 1
+frame 4: PadDown 1 0
+frame 4: PadAxis 1 0 50%
+frame 4: PadUp 1 0
+frame 4: PadRemoved 1
+frame 4: drawn at 64x48
+frame 5: Resized 40 30
+frame 5: drawn at 40x30
+frame 6: Minimized
+frame 6: no frame, size 0x0
+frame 7: no frame, size 0x0
+frame 8: Restored
+frame 8: drawn at 40x30
+frame 9: FocusLost
+frame 9: FocusGained
+frame 9: CloseRequested
+frame 9: drawn at 40x30

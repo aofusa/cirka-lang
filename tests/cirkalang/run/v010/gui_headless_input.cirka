@@ -1,0 +1,235 @@
+-- requires: vulkan
+-- Scripted input of a headless window (FEAT-0335, 21-gui-input-audio.md
+-- §3.3, §5.1, §5.2): keys (keycode, scancode, modifiers, repeat), text,
+-- the mouse (motion, buttons, wheel), a gamepad (added, button, axis,
+-- removed), a change of size, minimizing and restoring, and a request to
+-- close come in the order of the script, each in its frame. The text
+-- typed in frame 1 is not delivered (text input is off until the end of
+-- frame 1); the text of frame 2 is. While the window is minimized there
+-- is no frame and the drawing size is 0x0. A sprite drawn at the mouse's
+-- position covers the pixel there. The loop stops at the request to
+-- close. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&gui_headless_input_sprite_vert_spv";
+  fn gui_headless_input_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&gui_headless_input_sprite_frag_spv";
+  fn gui_headless_input_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn sizeText(wh : (Int, Int)) -> String { showInt (fst wh) ++ "x" ++ showInt (snd wh) }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- A position: the scripted ones are whole pixels.
+fn whole(x : Float) -> String { showInt (truncate x) }
+
+fn eventText(e : G.Event) -> String {
+  match e {
+    G.KeyDown k sc m r =>
+      "KeyDown " ++ showInt k ++ " " ++ showInt sc ++ " " ++ showInt m ++ " " ++ show r;
+    G.KeyUp k sc m => "KeyUp " ++ showInt k ++ " " ++ showInt sc ++ " " ++ showInt m;
+    G.TextInput text => "TextInput " ++ text;
+    G.MouseDown b x y => "MouseDown " ++ showInt b ++ " " ++ whole x ++ " " ++ whole y;
+    G.MouseUp b x y => "MouseUp " ++ showInt b ++ " " ++ whole x ++ " " ++ whole y;
+    G.MouseMove x y dx dy =>
+      "MouseMove " ++ whole x ++ " " ++ whole y ++ " " ++ whole dx ++ " " ++ whole dy;
+    G.MouseWheel dx dy => "MouseWheel " ++ whole dx ++ " " ++ whole dy;
+    G.PadAdded p => "PadAdded " ++ showInt p;
+    G.PadRemoved p => "PadRemoved " ++ showInt p;
+    G.PadDown p b => "PadDown " ++ showInt p ++ " " ++ showInt b;
+    G.PadUp p b => "PadUp " ++ showInt p ++ " " ++ showInt b;
+    G.PadAxis p a v =>
+      "PadAxis " ++ showInt p ++ " " ++ showInt a ++ " " ++ showInt (truncate (v * 100.0)) ++ "%";
+    G.Resized w h => "Resized " ++ showInt w ++ " " ++ showInt h;
+    G.Minimized => "Minimized";
+    G.Restored => "Restored";
+    G.FocusGained => "FocusGained";
+    G.FocusLost => "FocusLost";
+    G.CloseRequested => "CloseRequested";
+  }
+}
+
+fn script() -> List H.Cue {
+  H.At
+    1
+    (G.KeyDown G.keyA G.scanA G.modLShift False
+      :: G.KeyDown G.keyA G.scanA G.modLShift True
+      :: G.KeyUp G.keyA G.scanA G.modNone
+      :: G.TextInput "x"
+      :: Nil)
+    :: H.At 2 (G.TextInput "hi" :: G.KeyDown G.keyEscape G.scanEscape G.modNone False :: Nil)
+    :: H.At
+      3
+      (G.MouseMove 20.0 10.0 2.0 1.0
+        :: G.MouseDown G.buttonLeft 20.0 10.0
+        :: G.MouseUp G.buttonLeft 20.0 10.0
+        :: G.MouseWheel 0.0 1.0
+        :: Nil)
+    :: H.At
+      4
+      (G.PadAdded 1
+        :: G.PadDown 1 G.padSouth
+        :: G.PadAxis 1 G.axisLeftX 0.5
+        :: G.PadUp 1 G.padSouth
+        :: G.PadRemoved 1
+        :: Nil)
+    :: H.At 5 (G.Resized 40 30 :: Nil)
+    :: H.At 6 (G.Minimized :: Nil)
+    :: H.At 8 (G.Restored :: Nil)
+    :: H.At 9 (G.FocusLost :: G.FocusGained :: G.CloseRequested :: Nil)
+    :: Nil
+}
+
+fn label(n : Int, text : String) -> String { "frame " ++ showInt n ++ ": " ++ text }
+
+-- The position of the last mouse motion.
+fn mouseAt(es : List G.Event) -> Maybe (Float, Float) { foldl moved Nothing es }
+
+fn moved(acc : Maybe (Float, Float), e : G.Event) -> Maybe (Float, Float) {
+  match e {
+    G.MouseMove x y _ _ => Just (x, y);
+    _ => acc;
+  }
+}
+
+fn control(es : List G.Event) -> G.Control {
+  if (foldl (\acc, e => acc || e == G.CloseRequested) False es) { G.Quit } else { G.Continue }
+}
+
+-- The pixel under the 4x4 cursor drawn at (x, y), and one beside it.
+fn cursorLines(n : Int, x : Float, y : Float, pic : I.Picture) -> List String {
+  let px = truncate x + 1;
+  let py = truncate y + 1;
+  let qx = truncate x + 10;
+  pixelLine n "cursor" pic px py :: pixelLine n "beside the cursor" pic qx py :: Nil
+}
+
+fn pixelLine(n : Int, what : String, pic : I.Picture, x : Int, y : Int) -> String {
+  label n (what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): " ++ showPixel (I.pixel pic x y))
+}
+
+-- Draws a white 4x4 sprite at (x, y) on the cleared target and reads the
+-- target back.
+fn drawCursor[implicit s : _](
+  g : Vk.Gpu s,
+  batch : Vk.SpriteBatch s,
+  d : Vk.Draw s,
+  x : Float,
+  y : Float,
+  t : Vk.RenderTarget s
+) -> Vk.VkIO s I.Picture do {
+  Vk.setSprites g batch (Vk.sprite x y 4.0 4.0 (I.rgba 255 255 255 255) :: Nil);
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (d :: Nil) :: Nil);
+  Vk.readPixels g t
+}
+
+-- The frame's size; at a mouse motion, the cursor drawn there (the
+-- present only shows it), else a cleared target.
+fn withFrame[implicit s : _](
+  cursor : Float -> Float -> Vk.RenderTarget s -> Vk.VkIO s I.Picture,
+  x1 : Maybe (Float, Float),
+  n : Int,
+  f : Vk.Frame s
+) -> Vk.VkIO s (List String, List (Vk.Step s)) {
+  let here = label n ("drawn at " ++ sizeText (Vk.frameSize f));
+  match x1 {
+    Nothing => pure (here :: Nil, Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) Nil :: Nil);
+    Just (x, y) =>
+      fmap (\pic => (here :: cursorLines n x y pic, Nil)) (cursor x y (Vk.frameTarget f));
+  }
+}
+
+fn framed[implicit s : _](
+  w : G.Window s,
+  cursor : Float -> Float -> Vk.RenderTarget s -> Vk.VkIO s I.Picture,
+  es : List G.Event,
+  mf : Maybe (Vk.Frame s),
+  n : Int
+) -> Vk.VkIO s (List String, List (Vk.Step s)) {
+  match mf {
+    Nothing =>
+      fmap (\wh => (label n ("no frame, size " ++ sizeText wh) :: Nil, Nil)) (G.drawSize w);
+    Just f => withFrame cursor (mouseAt es) n f;
+  }
+}
+
+-- Text input is turned on at the end of frame 1.
+fn startText[implicit s : _](w : G.Window s, n : Int) -> Vk.VkIO s () {
+  if (n == 1) { G.setTextInput w True } else { pure () }
+}
+
+-- A round of the loop: the events, then the frame.
+fn frame[implicit s : _](
+  w : G.Window s,
+  cursor : Float -> Float -> Vk.RenderTarget s -> Vk.VkIO s I.Picture,
+  tick : G.Tick s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick es mf n _ => do {
+      shown <- framed w cursor es mf n;
+      startText w n;
+      let seen = map (\e => label n (eventText e)) es;
+      pure (append lines (append seen (fst shown)), snd shown, control es)
+    };
+  }
+}
+
+fn draw(erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode gui_headless_input_sprite_vert_spv_size;
+  frag <- shader spriteFragCode gui_headless_input_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  batch <- Vk.spriteBatch g 1;
+  G.setTitle w "gui_headless_input: running";
+  G.setFullscreen w False;
+  scale <- G.pixelScale w;
+  lines <- G.loop w Nil (frame w (drawCursor g batch (Vk.drawSprites p white smp batch)));
+  pure (("pixel scale: " ++ whole scale) :: lines)
+}
+
+fn main() -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend script H.settings)
+      (G.windowOptions "gui_headless_input" 64 48)
+      (Vk.options "gui_headless_input")
+      draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => putStrLn (errorText e);
+  }
+}
