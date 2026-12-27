@@ -1,19 +1,25 @@
-//! Dense numeric arrays (19-dense-simd.md): the `DENSE` object and the
-//! `cirka_dense_*` entry points.
+//! Dense numeric arrays (19-dense-simd.md): the `DENSE` object, the
+//! `cirka_dense_*` entry points and the dispatch of their kernels.
 //!
 //! - `object`: the layout (data on a 64-byte boundary inside the object, or
 //!   external storage held by an owner), allocation, copies and the test of
 //!   writability (§5).
 //! - `abi`: the C entry points (§8.2). Each checks every argument before it
-//!   touches data (§8.3) and then calls the scalar kernels of
-//!   `cirka-kernels` on checked byte slices.
-//!
+//!   touches data (§8.3), then calls the dispatch entry below on byte slices
+//!   of exactly the checked ranges.
 //! - `cpu`: the choice of the kernels, made once at the first kernel call
 //!   (§8.4).
+//! - `x86`: the AVX2, FMA and F16C kernels (x86_64 only).
+//! - The functions of this module are the dispatch entry: each runs the
+//!   AVX2 kernel when `cpu::path` chose it, otherwise the scalar kernel of
+//!   `cirka-kernels`. They take the arguments and return the errors of the
+//!   scalar kernels. The AVX2 kernels match them bit for bit, except those
+//!   with fused multiply-add (`dot`, `gemv`, `gemm`), which stay within the
+//!   bounds of §7.3 for finite inputs.
 //!
-//! Only the entry points refer to the kernels and the detection (§8.8): nothing at start-up,
-//! in the release of objects or elsewhere in the runtime does, so a program
-//! that uses no dense array links none of them.
+//! Only the entry points refer to the kernels and the detection (§8.8):
+//! nothing at start-up, in the release of objects or elsewhere in the
+//! runtime does, so a program that uses no dense array links none of them.
 
 pub mod abi;
 pub mod cpu;

@@ -522,10 +522,12 @@ jobs:
           # The SIMD comparisons of the dense kernels (19-dense-simd.md §9.5,
           # FEAT-0329): the runtime shard must run them and never skip them.
           if [ "$SHARD" = runtime ]; then
-            if ! grep -q '\[dense-simd\] SIMD comparison ran' "$log"; then
-              echo "::error::no '[dense-simd] SIMD comparison ran' line: the dense SIMD comparisons did not run"
-              rc=1
-            fi
+            for group in element-wise rmsnorm-rope conversions exp dot quantized-minus-128 gemv gemm; do
+              if ! grep -qF "[dense-simd] SIMD comparison ran: avx2 ($group)" "$log"; then
+                echo "::error::no '[dense-simd] SIMD comparison ran: avx2 ($group)' line: that dense SIMD comparison did not run"
+                rc=1
+              fi
+            done
             if grep -q 'SIMD comparison skipped' "$log"; then
               echo "::error::'[dense-simd] SIMD comparison skipped': the runner has no AVX2"
               rc=1

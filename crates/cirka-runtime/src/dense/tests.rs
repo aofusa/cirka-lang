@@ -1399,9 +1399,9 @@ fn pinned_scalar() -> bool {
 /// themselves). On a CPU without the three features the detection must pick
 /// the scalar kernels, and the comparisons are skipped. Either way a line
 /// goes straight to stderr, which the test harness does not capture even
-/// for a passing test: `[dense-simd] SIMD comparison ran: avx2` or
-/// `[dense-simd] SIMD comparison skipped: ...`. CI's runtime shard fails
-/// without the first or with the second (§9.5).
+/// for a passing test: `[dense-simd] SIMD comparison skipped: ...`, which
+/// CI's runtime shard forbids; each comparison prints its `ran` line when it
+/// has finished ([`ran`], §9.5).
 #[cfg(target_arch = "x86_64")]
 #[track_caller]
 fn simd_ready() -> bool {
@@ -1422,8 +1422,21 @@ fn simd_ready() -> bool {
         return false;
     }
     assert_eq!(cirka_dense_kernels(), 1, "the AVX2 kernels run");
-    let _ = writeln!(std::io::stderr(), "[dense-simd] SIMD comparison ran: avx2");
     true
+}
+
+/// Reports, straight to stderr (not captured by the harness), that the
+/// comparison of `group` ran on the AVX2 kernels and finished. CI's
+/// runtime shard requires one such line per group (§9.5).
+#[cfg(target_arch = "x86_64")]
+fn ran(group: &str) {
+    use std::io::Write;
+    if cirka_dense_kernels() == 1 {
+        let _ = writeln!(
+            std::io::stderr(),
+            "[dense-simd] SIMD comparison ran: avx2 ({group})"
+        );
+    }
 }
 
 /// `kernelPath` reports the AVX2 kernels on a CPU with AVX2, FMA and F16C
@@ -1606,6 +1619,7 @@ fn simd_element_wise_kernels_match_the_scalar_ones() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("element-wise");
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1677,6 +1691,7 @@ fn simd_rmsnorm_and_rope_match_the_scalar_ones() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("rmsnorm-rope");
 }
 
 /// Special blocks for quantization, written over the first blocks of `v`
@@ -1795,6 +1810,7 @@ fn simd_conversions_match_the_scalar_ones() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("conversions");
 }
 
 /// The vector `exp` gives the bits of the scalar one (§7.6) over the whole
@@ -1847,6 +1863,7 @@ fn simd_exp_matches_the_scalar_exp() {
             assert!(same_f32(g, want), "exp({x:e}): {g:e}, scalar {want:e}");
         }
     }
+    ran("exp");
 }
 
 // ---- SIMD against scalar, within the bounds of §7.3 ---------------------------
@@ -1991,6 +2008,7 @@ fn simd_dot_is_within_the_bound() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("dot");
 }
 
 /// The blocks of the pairs one after the other, and their number.
@@ -2074,6 +2092,7 @@ fn simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("quantized-minus-128");
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2248,6 +2267,7 @@ fn simd_gemv_is_within_the_bound() {
     }
     no_error();
     assert_eq!(live(), before);
+    ran("gemv");
 }
 
 /// `sgemm` (§7.4) against the scalar kernel within the bound of §7.3:
@@ -2387,6 +2407,96 @@ fn simd_gemm_is_within_the_bound() {
                 }
             }
         }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("gemm");
+}
+
+/// Non-finite values (§7.3): infinite and NaN scales of quantized blocks,
+/// and f32 inputs whose products overflow. The results may be non-finite
+/// and may differ between the paths, but every call succeeds, nothing
+/// panics, and nothing outside the output range changes.
+#[test]
+fn non_finite_inputs_stay_inside_their_ranges() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(34);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // The quantized dot and gemv with scales +∞, −∞ and NaN in every
+        // other block.
+        for kx in [Q4_0, Q8_0] {
+            for scale in [0x7c00u16, 0xfc00, 0x7e00] {
+                let mut xb = random_blocks(&mut rng, kx, 4);
+                for c in xb.chunks_mut(kx.unit_bytes()).step_by(2) {
+                    c[..2].copy_from_slice(&scale.to_le_bytes());
+                }
+                let yb = random_blocks(&mut rng, Q8_0, 2);
+                let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+                let got = cirka_dense_dot(x, 0, y, 0, 64);
+                no_error();
+                let want = f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 64).unwrap());
+                assert!(!got.is_finite() && !want.is_finite(), "{got} {want}");
+                // gemv: 2 rows of 64 into y[3..5] of 8.
+                let yv = f32_bytes(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+                let out = from_bytes(F32, &yv);
+                let r = cirka_dense_gemv(0, 2, 64, 1.0, x, 0, 64, y, 0, 0.5, out, 3);
+                assert_eq!(r, 0);
+                no_error();
+                let got = data(out);
+                assert_eq!(got[..12], yv[..12]);
+                assert_eq!(got[20..], yv[20..]);
+                for o in [x, y, out] {
+                    cirka_drop(o);
+                }
+            }
+        }
+        // F32 inputs whose products overflow: dot, gemv (both ways), gemm.
+        let big: Vec<f32> = (0..64)
+            .map(|i| {
+                if i % 3 == 1 {
+                    -3.0e38
+                } else {
+                    2.0e30 + i as f32
+                }
+            })
+            .collect();
+        let a = f32_array(&big);
+        let got = cirka_dense_dot(a, 1, a, 2, 40);
+        no_error();
+        assert!(!got.is_finite(), "{got}");
+        for trans in [false, true] {
+            let yv: Vec<f32> = (0..12).map(|i| i as f32).collect();
+            let y = f32_array(&yv);
+            let r = cirka_dense_gemv(trans as i64, 4, 4, 2.0, a, 3, 5, a, 40, 1.0, y, 4);
+            assert_eq!(r, 0);
+            no_error();
+            let got = data(y);
+            assert_eq!(got[..16], f32_bytes(&yv)[..16]);
+            assert_eq!(got[32..], f32_bytes(&yv)[32..]);
+            cirka_drop(y);
+        }
+        for (ta, tb) in [(false, false), (true, true)] {
+            // C is 3x5 with row distance 7 from element 2 of 40.
+            let cv: Vec<f32> = (0..40).map(|i| i as f32).collect();
+            let c = f32_array(&cv);
+            let r = cirka_dense_gemm(
+                ta as i64, tb as i64, 3, 5, 6, 1.5, a, 0, 8, a, 1, 8, 0.25, c, 2, 7,
+            );
+            assert_eq!(r, 0);
+            no_error();
+            let got = data(c);
+            for e in 0..40 {
+                let inside = e >= 2 && (e - 2) / 7 < 3 && (e - 2) % 7 < 5;
+                if !inside {
+                    assert_eq!(got[4 * e..4 * e + 4], cv[e].to_le_bytes(), "element {e}");
+                }
+            }
+            cirka_drop(c);
+        }
+        cirka_drop(a);
     }
     no_error();
     assert_eq!(live(), before);

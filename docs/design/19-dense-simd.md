@@ -333,6 +333,8 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 
 - 試験は、この上限を同じ入力から計算して比べる (固定の値の許容幅を使わない)。上限は f64 で計算する。
 - インタプリタとネイティブのスカラーの経路は同じコード (§8.7) なので、上限ではなくビット単位で比べる。
+- **有限でない値** (U5 のレビューで決めた): 上の上限は、入力がすべて有限で、途中の値 (積・部分和) があふれないときだけ成り立つ。そうでないとき (無限大・NaN の入力、量子化の尺度が無限大か NaN のブロック、積が f32 であふれる入力) の結果は有限でないことがあり、経路によって違ってよい。たとえば尺度が無限大のブロックは、スカラーではブロックの和 × ∞ で ±∞ になるが、AVX2 は 8 レーンの和をそれぞれ掛けるので、和が 0 のレーン (0·∞) や符号の違うレーンがあれば NaN になる。この違いを消すためにブロックごとの分岐は足さない。どの場合もパニックせず、出力の範囲の外は書かない (試験 `non_finite_inputs_stay_inside_their_ranges`)。
+- 「ビット単位で一致」は、NaN の中身 (仮数の payload と符号) を除く。NaN どうしは一致とみなし、NaN と数は一致しない。
 
 ### 7.4 `sgemm`
 
@@ -537,8 +539,8 @@ U3 は lowering を書く前に、MIR の試験 (`crates/cirka-mir/src/tests.rs`
 
 - **スカラーに固定した実行**: 新しい試験 `dense_scalar_matches_interp` (`tests/cirkalang.rs`): `dense_kernels_bits.cirka` (FMA のカーネルの結果を f32 のビットの 16 進で出す) を、インタプリタと、`CIRKA_DENSE_KERNELS=scalar` を付けたネイティブ (debug・release) で動かし、標準出力がバイト単位で一致することを求める。同じプログラムを既定の経路で動かし、§7.3 の判定がすべて `ok` であることも求める (このプログラムは `.stdout` を持たず、`cirkalang_run` の対象から外すヘッダを付ける)。CI の `cirkalang-run` の群で毎回動く。
 - **SIMD の経路**: GitHub の走者は AVX2・FMA・F16C を持つ。走者が持たなければ、ランタイムの単体試験は SIMD の比較を「飛ばした」と表示して通る (黙って通らない)。
-  - 比べる試験は、走ったときに `[dense-simd] SIMD comparison ran: avx2`、飛ばしたときに `[dense-simd] SIMD comparison skipped: ...` を標準エラーに直に書く (libtest は通った試験でも隠さない)。
-  - CI (`.github/workflows/ci.yml` の Counts の段) は、ランタイムの単体試験を動かす `runtime` の群で、`ran` の行がなければ失敗し、`SIMD comparison skipped` の行があっても失敗する。試験が消えたり絞り込まれたりしても気づける。
+  - 比べる試験は、比較を終えたときに `[dense-simd] SIMD comparison ran: avx2 (<群>)`、飛ばしたときに `[dense-simd] SIMD comparison skipped: ...` を標準エラーに直に書く (libtest は通った試験でも隠さない)。群は `element-wise`・`rmsnorm-rope`・`conversions`・`exp`・`dot`・`quantized-minus-128`・`gemv`・`gemm` の 8 つ。
+  - CI (`.github/workflows/ci.yml` の Counts の段) は、ランタイムの単体試験を動かす `runtime` の群で、8 つの群のどれかの `ran` の行がなければ失敗し、`SIMD comparison skipped` の行があっても失敗する。比べる試験が消えたり絞り込まれたりしても気づける。
 - **arm64**: `ci-cross: macos-runtime` が `aarch64-apple-darwin` のランタイムをビルドするので、NEON の経路のコンパイルが確かめられる。実行の確認は遠隔の Mac で任意 (`CIRKA_REMOTE_MAC_*`、結果は FEAT-0329 のメモ)。
 - **Windows**: `ci-cross: windows-tests` がランタイムと試験のバイナリをビルドする。
 - 使わないプログラムの記号の試験 (§8.8)。
