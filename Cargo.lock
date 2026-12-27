@@ -157,6 +157,7 @@ name = "cirka-runtime"
 version = "0.1.1-dev"
 dependencies = [
  "cirka-bigint",
+ "cirka-kernels",
 ]
 
 [[package]]
