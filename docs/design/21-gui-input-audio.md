@@ -89,15 +89,19 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
 ### 3.2 決定的なフレーム
 
 - `Gui.Headless` の時計は仮想である。フレーム `n` の時刻は `n * 1000000 / fps` マイクロ秒 (整数、既定の `fps` は 60)。実時間を読まない。
+  時計は `events` を呼ぶたびに 1 フレーム進む (最初の `events` がフレーム 0。最小化の回りも 1 フレーム)。`loop` の 1 回りがちょうど 1 フレームになり、`loop` を使わずに `events`・`beginFrame`・`present` を呼ぶ試験でも同じ数え方になる (P4-4b)。
 - ヘッドレスの提示は待たない (FIFO の待ちがない) ので、フレームは試験の繰り返しの速さで進み、出力は実行ごとに同じになる。
 - 試験はフレームの数を決めて回し (`loop` の `Quit` か、台本の `CloseRequested`)、印字する値は時計・フレームの番号・画素・音声の値だけにする。
 
 ### 3.3 入力の注入
 
 - **注入は `Gui.Headless` だけの公開の API にする。** 実機の裏方には注入がない (OS の事象を偽る必要がない)。`Gui` の型 (`Event`) は共通なので、注入した事象は実機と同じ経路で利用者に届く。
-- 台本は純粋な値: `data Cue { At Int (List Event); Fault Int Fault; }`、`data Fault { LoseDevice; LoseSurface; }`。`At n es` はフレーム `n` の `events` に `es` を順に渡す。
+- 台本は純粋な値: `data Cue { At Int (List Event); FaultAt Int Fault; }`、`data Fault { LoseDevice; LoseSurface; }`。`At n es` はフレーム `n` の `events` に `es` を順に渡す (`events` を呼ばずに過ぎたフレームの分は、次の `events` が台本の順に渡す)。
+  構成子は `Fault` ではなく `FaultAt` にする: 型と構成子の名前は同じ名前空間にあり、`Fault Int Fault` は E1103 になる (P4-4b)。
+- 裏方は `backend : List Cue -> Settings -> Backend` で作る。`settings` が既定 (`fps` 60・表示あり)、`withFps n` が `fps` を変え (1 未満は 1)、`noDisplay` が表示のない設定にする。ヘッドレスの画素の倍率は 1 で、題と全画面の設定は何もしない。
   大きさの変化 (`Resized w h`)・最小化 (`Minimized`、大きさ 0 × 0)・復帰 (`Restored`)・閉じる要求 (`CloseRequested`) も台本で起こせ、裏方の大きさを変えるので、スワップチェーンの作り直しと最小化の経路が CI で動く。
-- `Fault n f` はフレーム `n` の次の取得か提示を、Vulkan が `VK_ERROR_DEVICE_LOST` か `VK_ERROR_SURFACE_LOST_KHR` を返したものとして扱う (lavapipe はデバイスを失えない)。誤りの経路 (§7) を試すためのもので、Vulkan の状態は壊さない。
+- `FaultAt n f` はフレーム `n` (以後) の次の取得か提示を、Vulkan が `VK_ERROR_DEVICE_LOST` か `VK_ERROR_SURFACE_LOST_KHR` を返したものとして扱う (lavapipe はデバイスを失えない)。誤りの経路 (§7) を試すためのもので、Vulkan の状態は壊さない。
+  実装 (P4-4b): 裏方の表の「注入する結果」の関数が、時が来た `FaultAt` を 1 つ取り出してその `VkResult` (−4・−1000000000) を返し、`Gui` の `beginFrame` と `present` が Vulkan を呼ぶ前にそれを `Failed "vkAcquireNextImageKHR" code` として扱う (実機の裏方はいつも 0)。
 - `noDisplay` の設定で `withWindow` が `NoWindowSystem` を返す (§7)。
 
 ### 3.4 音声の受け皿
@@ -237,11 +241,14 @@ setTextInput : Window s -> Bool -> VkIO s ()         -- 文字の入力の事象
 - **`setTextInput`** (レビューの要求 5): SDL3 は `SDL_StartTextInput` を呼ぶまで `SDL_EVENT_TEXT_INPUT` を送らない。`setTextInput w True` は `SDL_StartTextInput`、`False` は `SDL_StopTextInput` を主スレッドで呼ぶ (§6.1)。既定は受けない (ゲームの操作でキーが文字になり、IME が開くのを避ける)。
   ヘッドレスは印を覚えるだけで、印が立っていないときの台本の `TextInput` を届けない (実機と同じ振る舞いを試すため)。IME の変換中の表示と候補の位置は Phase 5 (§10)。
 
-- `withWindow` の流れ: 裏方が OS のウィンドウを開く (線形な値 `NativeWindow`) → その面の源で `withSurface` → 利用者の計算 → (リージョンの終わりに Vulkan の物がすべて壊れる) → OS のウィンドウを閉じる (線形な値を消費する) → 誤りを `GuiError` にして返す。
-  OS のウィンドウは線形な値で、`withWindow` の中で必ず 1 回だけ閉じる。利用者の手にある `Window s` は `Gpu s` と同じリージョンの値で、`withWindow` の外へ出せない (E1200)。
+- `withWindow` の流れ: 裏方が OS のウィンドウを開く (`NativeWindow`) → その面の源で `withSurface` → 利用者の計算 → (リージョンの終わりに Vulkan の物がすべて壊れる) → OS のウィンドウを閉じる → 誤りを `GuiError` にして返す。
+  OS のウィンドウは `withWindow` の中だけにあり、終わりに必ず 1 回だけ閉じる。利用者には渡さない。
+  `NativeWindow` は線形な値にせず、裏方が作る関数の表 (面の源・事象・大きさ・倍率・題・全画面・文字の入力・待つ・時刻・注入する結果・閉じる) にする (P4-4b)。事象や大きさの関数は `Window s` から何度も呼ぶので、表を線形な値に入れると `Window s` (線形でない) に持たせられない。閉じるのは `withWindow` の 1 か所だけで、`withSurface` は誤りも `Result` で返すので、どの経路でも閉じる。
+  利用者の手にある `Window s` は `Gpu s` と同じリージョンの値で、`withWindow` の外へ出せない (E1200)。
   利用者に線形な値を持たせない理由は 2.4.4 (ADR-372) と同じ: `VkIO` は線形でないモナドで、`throw` や失敗の経路が線形な値を消費できない。リージョンなら、どの経路でも 1 か所 (`withWindow` の終わり) で必ず閉じる。
-- 大きさの変化 (`Resized`) を `events` が返すとき、`Gui` はスワップチェーンに古い印を付ける (`markStale`)。利用者は何もしなくてよい。
+- 大きさの変化 (`Resized`) と最小化 (`Minimized`) を `events` が返すとき、`Gui` はスワップチェーンに古い印を付ける (`markStale`)。利用者は何もしなくてよい。最小化も印を付けるのは、WSI が大きさを作り直しのときにだけ読むからである (印がないと、次の `beginFrame` が古い大きさのフレームを返す)。復帰は WSI が自分で気づく (§4.3)。
 - `Window s` は作ったスレッドを覚え、ほかのスレッドから使うと `Invalid "the window belongs to another thread"` にする (§6.1)。
+  今の CirkaLang では、この検査に利用者の計算は届かない: `Window s` を使う関数は `VkIO s` で、`VkIO s` を `IO` にする公開の関数がない (`spawn` は `IO` だけを受け取る) ので、ほかのスレッドで `Window s` を使う計算を書けない。検査は守りとして残し、試験は書かない (P4-4b。§8.1)。
 
 ### 5.3 フレームの繰り返し
 
@@ -252,7 +259,7 @@ loop : Window s -> st -> (Tick s -> st -> VkIO s (st, List (Step s), Control)) -
 ```
 
 - 1 回りは `events` → `beginFrame` → 利用者の関数 → `present`。`Quit` が返るまで回る。
-- 最小化 (`Nothing`) のとき、利用者が返す `steps` は描画先を使えない (使えば `Invalid`)。裏方は 1 フレームの時間まで事象を待ち (`SDL_WaitEventTimeout`)、空回りしない。ヘッドレスは仮想の時計を 1 フレーム進める。
+- 最小化 (`Nothing`) のとき、`Tick` にフレームがないので、利用者はそのフレームの描画先を得られない。利用者が返す `steps` は提示なしの投入 (`execute`。空なら何もしない) として実行する (P4-4b)。前のフレームから持っている描画先は P4-4a のとおり最小化の間も生きていて使える (`vulkan_wsi_errors`)。大きさが変わって退役していれば `Invalid`。裏方は 1 フレームの時間まで事象を待ち (`SDL_WaitEventTimeout`)、空回りしない。ヘッドレスは仮想の時計を 1 フレーム進める。
 - 時刻: SDL は `SDL_GetTicksNS`、ヘッドレスは §3.2 の仮想の時計。ゲームの更新は固定の刻みで行うことを推める (Phase 5)。
 - 速さの調整は提示の方式で行う (`Vsync` は FIFO で表示に合わせて待つ)。それ以上の調整 (上限の fps) は Phase 5。
 
@@ -288,6 +295,8 @@ closeAudio : (lin a : Audio) -> IO ()
 ```
 data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Headless.backend script / Gui.Sdl.backend
 ```
+
+- 実装 (P4-4b): `BackendOps` の構成子は非公開で、今はウィンドウを開く関数 (`WindowOptions -> IO (Result GuiError NativeWindow)`) だけを持つ。裏方は `windowBackend` で作る。P4-4c が音声の関数を足すとき、利用者のコードは変わらない。
 
 - 表の関数: ウィンドウを開く (面の源を返す)・事象を集める・大きさ・題・全画面・事象を待つ・時刻・閉じる、音声を開く・押し込む・数える・閉じる。
 - 利用者は裏方を値で選ぶ。描画とゲームの処理を `Backend` を受け取る関数に書けば、同じコードを試験 (ヘッドレス) と実機 (SDL) で動かせる。P4-4e の見本はそう書く。
@@ -338,21 +347,24 @@ data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Head
 ## 7. 誤り (ADR-387)
 
 ```
-data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost String; Vk VkError; Audio String; Invalid String; }
+data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost String; Vk VkError; AudioFailed String; Invalid String; }
 ```
+
+- 音声の誤りの構成子は `Audio` ではなく `AudioFailed` にする: 型と構成子の名前は同じ名前空間にあり、P4-4c の型 `Audio` と重なる (E1103。P4-4b)。
 
 | 場面 | 結果 |
 |---|---|
 | ウィンドウの仕組みがない (表示がない・SDL のビデオが初期化できない・ヘッドレスの `noDisplay`) | `withWindow` が `Err (NoWindowSystem (MkIOError 19) msg)` (`ENODEV`、msg は `SDL_GetError`)。何も作らずに返る |
-| 音声の装置がない | `openAudio` が `Err (Audio msg)` |
+| 音声の装置がない | `openAudio` が `Err (AudioFailed msg)` |
 | デバイスを失った (`VK_ERROR_DEVICE_LOST`: 取得・投入・提示・待ち) | `Err (DeviceLost 関数の名前)`。ウィンドウは失った状態になり、以後の `beginFrame`・`present` は Vulkan を呼ばずに同じ誤り。`withWindow` の終わりの破棄は行う (`vkDeviceWaitIdle` の結果は見ない。失った後の破棄は Vulkan の規則で有効) |
 | 面を失った (`VK_ERROR_SURFACE_LOST_KHR`) | `Err (SurfaceLost …)`。同じく以後は誤り。直すには `withWindow` をやり直す |
 | 最小化 (大きさ 0 のスワップチェーン) | 誤りではない。`beginFrame` が `Nothing`、`present` は描画先を写さずに `False`。大きさが戻ると作り直す |
 | フレームの実行中の大きさの変化 | 誤りではない。古い印を付けるだけで、作り直しは次の `beginFrame` の始めに両方の枠を待ってから行い、新しい描画先を渡す (§4.3)。実行中の画像と描画先、渡し済みの描画先は壊さない。`present` が途中で `OUT_OF_DATE` を受けたら、`steps` だけを投入して `False` |
-| 古いフレームの `present`・退役した描画先・最小化中の描画先の使用・別のスレッド | `Invalid …` |
+| 古いフレームの `present`・退役した描画先・別のスレッド | `Invalid …` (最小化中は `Tick` にフレームがなく、描画先を渡さない。§5.3) |
 | 利用者の `Step` の誤り | 2.4・2.6 のとおり `Vk (Invalid …)` / `Vk (Failed …)` |
 
 - `VkError` は変えない (構成子を足さない)。`Gui` が `Failed _ (-4)` を `DeviceLost`、`Failed _ (-1000000000)` を `SurfaceLost` に写す。
+- 実装 (P4-4b): `Window s` の関数は `VkIO s` なので、途中の誤りは `VkError` で流れ、`withWindow` の終わりに `fromVkError` (公開) が `GuiError` に写す。喪失は `Failed 関数の名前 code` のまま流れて `DeviceLost`・`SurfaceLost` になり、ウィンドウの関数が出す `Invalid` (別のスレッド・古いフレーム・退役した描画先の文言) は `Invalid` に、ほかの `VkError` は `Vk` になる。
 - どの誤りの経路でも、作った物はすべて壊れる (§4.6 の一覧と、`withWindow` の OS のウィンドウの消費)。`CIRKA_LEAK_CHECK=1` で漏れ 0。言語の例外 (`panic`・`exit`) はプロセスを終えるので後始末は走らない (2.4.4 と同じ)。
 
 ## 8. 試験
@@ -369,7 +381,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | `vulkan_wsi_errors` | P4-4a | 古いフレームの `present`、退役した描画先への `pass`、最小化中に描画先を使う、提示の方式の代わり (`LowLatency` → FIFO)。最後に正しい提示が今までどおり動く |
 | `gui_headless_frames` | P4-4b | `Gui.loop` で 2D (スプライト) と 3D (メッシュ) をウィンドウに描き、フレームの番号と仮想の時刻、代表の画素を印字 |
 | `gui_headless_input` | P4-4b | 台本のキー (記号・物理・修飾・繰り返し)・文字・マウス (ボタン・移動・ホイール)・ゲームパッド (追加・ボタン・軸・取り外し)・大きさの変化・最小化と復帰・閉じる要求を、届いた順に印字。マウスの位置にスプライトを描き、その画素を確かめる |
-| `gui_headless_errors` | P4-4b | `noDisplay` の `NoWindowSystem`、`Fault` によるデバイスと面の喪失 (以後も誤り、漏れ 0)、実行中の大きさの変化、別のスレッドから使う (ネイティブだけの別の試験、`skip-backend: interp`) |
+| `gui_headless_errors` | P4-4b | `noDisplay` の `NoWindowSystem`、`FaultAt` によるデバイスと面の喪失 (以後も誤り、漏れ 0)、実行中の大きさの変化。別のスレッドから使う試験は書けない (§5.2) |
 | `gui_headless_audio` | P4-4c | Vulkan なし。正確な値の矩形波を押し込み、フレームごとの取り出し・受け皿の値・不足の数・容量での受け取りの数・切り詰め (2.0 → 1.0、NaN → 0)・長さの誤り。`Audio` を捨てても漏れない |
 | `gui_window_audio` | P4-4c | ウィンドウの繰り返しと音声を一緒に。フレームごとに目標まで押し込み、仮想の装置の消費とフレームの数が合う |
 | `gui_net_together` | P4-4c | `skip-backend: interp`。ウィンドウの繰り返し (`main` のスレッド) と、別のスレッドのイベントループのループバックの TCP の往復を `Chan` でつなぐ。決まったフレームで送り、応答を受けたフレームの番号と内容を印字 |
