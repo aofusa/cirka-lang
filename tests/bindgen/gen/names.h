@@ -1,5 +1,4 @@
 // bindgen: --file=*/names.h
-// achc: BUG-0087 (aCHC cannot read the Haskell of these names yet)
 // C names that are not CirkaLang names, and C names that the names made
 // by the printer would meet (BUG-0084). Characters that CirkaLang names
 // do not have (`$`, which clang accepts, and letters outside ASCII) become
@@ -12,6 +11,10 @@ int a$b(int x$y);
 int café(int été);
 int _6f(int _7p, int x$y);
 
+/* Entity kinds of a foreign import, here C names (`static dynamic`). */
+int dynamic(int x);
+int wrapper(int x);
+
 struct t$u {
     int f$g;
     int f_g;
@@ -20,12 +23,18 @@ struct t$u {
 
 typedef int größe;
 
-enum e$num { E$A = 1, b$c = 2 };
+enum e$num { E$A = 1, b$c = 2, E_A = 3, b_c = 4 };
 
 #define K$1 3
+#define K_1 5
 
 struct _1abc {
     int x;
+};
+
+/* Meets `_1abc`, which is `C_1abc` too. */
+struct C_1abc {
+    int y;
 };
 
 enum _2e { _3c = 1 };
