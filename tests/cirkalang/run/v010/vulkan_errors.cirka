@@ -11,8 +11,8 @@ import Data.Borrow (Region);
 import Vulkan as Vk;
 
 extern "C" {
-  fn axpbCode() -> Ptr CUInt = "&axpb_spv";
-  fn axpb_spv_size() -> IO CSize;
+  fn axpbCode() -> Ptr CUInt = "&vulkan_errors_axpb_spv";
+  fn vulkan_errors_axpb_spv_size() -> IO CSize;
 }
 
 fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
@@ -61,7 +61,7 @@ fn runs[implicit s : _](
 ) -> List (Vk.Step s) { map (\_ => Vk.run p args pushes 1 1 1) (range 1 n) }
 
 fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
-  code <- shader axpbCode axpb_spv_size;
+  code <- shader axpbCode vulkan_errors_axpb_spv_size;
   p <- Vk.pipelineWith g code 2 kinds;
   a <- Vk.fromList g (floats (range 1 4));
   b <- floatBuffer g 4;

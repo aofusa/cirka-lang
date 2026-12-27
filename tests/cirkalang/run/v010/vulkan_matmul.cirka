@@ -11,8 +11,8 @@ import Data.Borrow (Region);
 import Vulkan as Vk;
 
 extern "C" {
-  fn matmulCode() -> Ptr CUInt = "&matmul_spv";
-  fn matmul_spv_size() -> IO CSize;
+  fn matmulCode() -> Ptr CUInt = "&vulkan_matmul_matmul_spv";
+  fn vulkan_matmul_matmul_spv_size() -> IO CSize;
 }
 
 fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
@@ -169,7 +169,7 @@ fn label(m : Int, k : Int, n : Int) -> String {
 }
 
 fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
-  code <- shader matmulCode matmul_spv_size;
+  code <- shader matmulCode vulkan_matmul_matmul_spv_size;
   r1 <- onDevice g code 37 53 29;
   r2 <- onDevice g code 16 16 16;
   r3 <- onDevice g code 1 17 1;

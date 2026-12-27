@@ -14,8 +14,8 @@ import Std.Math as M;
 import Vulkan as Vk;
 
 extern "C" {
-  fn attentionCode() -> Ptr CUInt = "&attention_spv";
-  fn attention_spv_size() -> IO CSize;
+  fn attentionCode() -> Ptr CUInt = "&vulkan_attention_attention_spv";
+  fn vulkan_attention_attention_spv_size() -> IO CSize;
 }
 
 fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
@@ -223,7 +223,7 @@ fn label(t : Int, s : Int, d : Int, causal : Bool) -> String {
 }
 
 fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
-  code <- shader attentionCode attention_spv_size;
+  code <- shader attentionCode vulkan_attention_attention_spv_size;
   r1 <- onDevice g code 19 19 16 True;
   r2 <- onDevice g code 19 19 16 False;
   r3 <- onDevice g code 7 23 16 False;

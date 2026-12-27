@@ -16,8 +16,8 @@ import Data.Borrow (Region);
 import Vulkan as Vk;
 
 extern "C" {
-  fn axpbCode() -> Ptr CUInt = "&axpb_spv";
-  fn axpb_spv_size() -> IO CSize;
+  fn axpbCode() -> Ptr CUInt = "&vulkan_async_axpb_spv";
+  fn vulkan_async_axpb_spv_size() -> IO CSize;
 }
 
 fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
@@ -239,7 +239,7 @@ fn atOnce[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s) -> Vk.VkIO s Bool do 
 }
 
 fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
-  code <- shader axpbCode axpb_spv_size;
+  code <- shader axpbCode vulkan_async_axpb_spv_size;
   p <- axpb g code;
   o1 <- overlap g p True;
   o2 <- overlap g p False;
@@ -272,14 +272,14 @@ fn heavy[implicit s : _](
 }
 
 fn dropped(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s String do {
-  code <- shader axpbCode axpb_spv_size;
+  code <- shader axpbCode vulkan_async_axpb_spv_size;
   p <- axpb g code;
   _pending <- heavy g p;
   pure "the pending value is dropped"
 }
 
 fn earlyExit(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s String do {
-  code <- shader axpbCode axpb_spv_size;
+  code <- shader axpbCode vulkan_async_axpb_spv_size;
   p <- axpb g code;
   _pending <- heavy g p;
   Vk.throw (Vk.Invalid "early exit while a submission is in flight")
@@ -287,7 +287,7 @@ fn earlyExit(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s String do {
 
 -- After both, the device is as good as before.
 fn afterwards(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s Bool do {
-  code <- shader axpbCode axpb_spv_size;
+  code <- shader axpbCode vulkan_async_axpb_spv_size;
   p <- axpb g code;
   overlap g p True
 }
