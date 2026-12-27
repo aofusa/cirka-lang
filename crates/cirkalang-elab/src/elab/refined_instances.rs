@@ -177,6 +177,8 @@ impl Elab<'_> {
         for s in sites {
             self.fuel.set(FUEL);
             self.out_of_fuel.set(false);
+            // A cut of the type before is not this one's (BUG-0069).
+            self.out_of_stack.set(false);
             self.fuel_span.set(None);
             self.check_instance_type(&s);
             self.check_fuel(s.span);

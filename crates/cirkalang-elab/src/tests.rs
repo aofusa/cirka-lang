@@ -2666,6 +2666,41 @@ fn multiplicity_messages_are_worded_in_the_syntax_of_their_files() {
     );
 }
 
+/// A match on an erased variable reports one E0304, the specific one
+/// (BUG-0124): not also "is used at runtime" for the same place.
+#[test]
+fn matching_on_an_erased_variable_reports_one_error() {
+    let one = |e: &Elaborated| {
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert_eq!(errs.len(), 1, "{:?}", codes(e));
+        assert_eq!(errs[0].code.as_deref(), Some("E0304"));
+        assert_eq!(errs[0].message, "cannot match on the erased variable `n`");
+        assert_eq!(errs[0].notes.len(), 1);
+        assert_eq!(errs[0].help.len(), 1);
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn bad(erased n : Nat) -> Int {\n\
+           match n {\n\
+             Z => 0;\n\
+             S _ => 1;\n\
+           }\n\
+         }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    one(&v2);
+    // The alternatives keep their indentation (a `\` at the end of a line
+    // would drop it, and the layout would end the `case`).
+    let (legacy, _) = elab(
+        "module Main\n\
+         bad : (0 n : Nat) -> Int\n\
+         bad n = case n of\n  Z => 0\n  S _ => 1\n\
+         main : IO ()\n\
+         main = pure ()\n",
+    );
+    one(&legacy);
+}
+
 /// Diagnostics print terms in the notation of the file of their primary
 /// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
 /// the program (its root module).
@@ -4921,6 +4956,285 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
     );
 }
 
+/// Elaborates `src` on a thread with a large stack whose budget is
+/// `budget` bytes (as the compiler's thread declares it), returning the
+/// code, start and end of each error.
+fn elab_with_budget(src: String, budget: usize) -> Vec<(String, u32, u32)> {
+    elab_with_budget_in(src, budget, false)
+}
+
+/// [`elab_with_budget`] in the v2 syntax (`v2`) or the legacy one.
+fn elab_with_budget_in(src: String, budget: usize, v2: bool) -> Vec<(String, u32, u32)> {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(budget);
+            let e = if v2 { elab_v2(&src) } else { elab(&src).0 };
+            e.diags
+                .iter()
+                .filter(|d| d.is_error())
+                .map(|d| {
+                    let (start, end) = d.primary_span().map_or((0, 0), |s| (s.start, s.end));
+                    (d.code.clone().unwrap_or_default(), start, end)
+                })
+                .collect()
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A long chain of operators and a long list literal do not nest in the
+/// source (the parser reads them in a loop), but they nest as deeply as
+/// they are long when they are elaborated. Beyond the stack budget that is
+/// reported once (E1010) at the place in the expression where the budget
+/// ran out, instead of overflowing the stack; the errors that the abandoned
+/// elaboration would cause are not reported. With the compiler's budget
+/// they elaborate (BUG-0069).
+#[test]
+fn chains_beyond_the_stack_budget() {
+    let n = 3000;
+    let chain = format!("module Main\n\nf : Int\nf = {}\n", vec!["1"; n].join(" + "));
+    let list = format!(
+        "module Main\n\nxs : List Int\nxs = [{}]\n",
+        vec!["1"; n].join(", ")
+    );
+    for src in [chain, list] {
+        let at = src.find(" = ").unwrap() as u32 + 3;
+        let end = src.len() as u32 - 1;
+        let errs = elab_with_budget(src.clone(), 1 << 20);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert!(at <= errs[0].1 && errs[0].2 <= end, "{errs:?}");
+        assert_eq!(elab_with_budget(src, 128 << 20), vec![]);
+    }
+    // A list is reported at the element where the stack ran out, not at
+    // the whole literal.
+    let list = format!(
+        "module Main\n\nxs : List Int\nxs = [{}]\n",
+        vec!["1"; n].join(", ")
+    );
+    let errs = elab_with_budget(list, 1 << 20);
+    assert_eq!(errs[0].2 - errs[0].1, 1, "{errs:?}");
+    // The chain is reported inside it: where its left operands nest.
+    let chain = format!("module Main\n\nf : Int\nf = {}\n", vec!["1"; n].join(" + "));
+    let errs = elab_with_budget(chain.clone(), 1 << 20);
+    assert!(errs[0].2 < chain.len() as u32 - 100, "{errs:?}");
+}
+
+/// A list literal elaborates in a number of steps proportional to its
+/// length (BUG-0069: it took superlinear time). It is checked
+/// as `x1 :: (x2 :: … Nil)`: each element takes 4 calls of `check` and
+/// `infer_with` (`check` of its `::` application, which `fallback` infers:
+/// `infer_with` of the application and of the head `::`, then `check` of
+/// the element; the `check` of the tail is the next element's). Counted
+/// beyond those of the same definition with a list of one element (the
+/// rest of the program, the end of the list). The bound leaves twice that.
+#[test]
+fn list_literal_calls_are_linear() {
+    let calls = |n: usize| -> u64 {
+        let src = format!("fn f() -> List Int {{ [{}] }}\n", vec!["1"; n].join(", "));
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn(move || {
+                cirka_diagnostics::stack::set_budget(256 << 20);
+                let before = crate::elab::elab_calls();
+                let e = elab_v2(&src);
+                let calls = crate::elab::elab_calls() - before;
+                let errs: Vec<String> = e
+                    .diags
+                    .iter()
+                    .filter(|d| d.is_error())
+                    .map(|d| format!("{:?}: {}", d.code, d.message))
+                    .collect();
+                assert!(errs.is_empty(), "{n} elements: {errs:?}");
+                calls
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let one = calls(1);
+    for n in [1_000u64, 4_000] {
+        let total = calls(n as usize);
+        let elements = total - one;
+        let report = format!(
+            "{n} elements: {total} calls, {one} for one element, {elements} for the other \
+             elements ({:.2} per element)",
+            elements as f64 / (n - 1) as f64
+        );
+        eprintln!("[list-literal-calls] {report}");
+        assert!(elements <= 8 * n, "{report}, more than {}", 8 * n);
+    }
+}
+
+/// A nested pattern is matched by splitting once per level of it (and is
+/// desugared by recursion): deeper than the stack budget allows, that is
+/// reported once (E1010) instead of overflowing the stack, in both
+/// syntaxes. A literal pattern of type `Nat` is such a pattern (`S (S …
+/// Z)`), however deeply the parser nests it; a shallow one is matched
+/// with the same budget (BUG-0069).
+#[test]
+fn deep_patterns_beyond_the_stack_budget() {
+    for v2 in [false, true] {
+        let src = |n: u32| {
+            if v2 {
+                format!("fn f(n : Nat) -> Int {{ match n {{ {n} => 0; _ => 1; }} }}\n")
+            } else {
+                format!("f : Nat -> Int\nf {n} = 0\nf _ = 1\n")
+            }
+        };
+        let errs = elab_with_budget_in(src(5000), 1 << 20, v2);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert_eq!(elab_with_budget_in(src(20), 1 << 20, v2), vec![]);
+    }
+}
+
+/// A long list pattern is reported too deep (E1010) at the element where
+/// the stack ran out, not at the whole pattern, as list literals are
+/// (BUG-0069).
+#[test]
+fn deep_list_patterns_are_reported_at_an_element() {
+    for v2 in [false, true] {
+        let pat = format!("[{}]", vec!["_"; 5000].join(", "));
+        let src = if v2 {
+            format!("fn f(xs : List Int) -> Int {{ match xs {{ {pat} => 0; _ => 1; }} }}\n")
+        } else {
+            format!("f : List Int -> Int\nf {pat} = 0\nf _ = 1\n")
+        };
+        let errs = elab_with_budget_in(src, 1 << 20, v2);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert_eq!(errs[0].2 - errs[0].1, 1, "{errs:?}");
+    }
+}
+
+/// What is reported after the definitions are elaborated belongs to none
+/// of them: after a definition too deep (E1010), `main` of the wrong type
+/// is still reported (E1200), whichever is elaborated last (BUG-0069).
+#[test]
+fn errors_after_a_deep_definition_are_reported() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let main = "main : Int\nmain = 0\n";
+    let deep = format!("f : Int\nf = {chain}\n");
+    for src in [
+        format!("module Main\n\n{main}\n{deep}"),
+        format!("module Main\n\n{deep}\n{main}"),
+    ] {
+        let mut codes: Vec<String> = elab_with_budget(src, 1 << 20)
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        codes.sort();
+        assert_eq!(codes, ["E1010", "E1200"]);
+    }
+}
+
+/// A definition too deep in its signature is reported once (E1010), not
+/// again for its body, which is checked against what the abandoned
+/// signature left (BUG-0069).
+#[test]
+fn deep_signature_and_body_are_reported_once() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let src = format!("module Main\n\nf : if {chain} == 0 then Int else Int\nf = {chain}\n");
+    let sig_end = src.find("\nf = ").unwrap() as u32;
+    let errs = elab_with_budget(src, 1 << 20);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].0, "E1010", "{errs:?}");
+    assert!(errs[0].2 <= sig_end, "{errs:?}");
+}
+
+/// The checks between the items belong to none of them: after an `impl`
+/// whose head is too deep (E1010), the overlap of two other `impl`s is
+/// still reported (E1252, BUG-0069). The head nests in elaboration, not in
+/// the source: a list literal of 3,000 elements as the index of a data
+/// type (made of constructors only: no function is known yet when the
+/// heads are checked).
+#[test]
+fn coherence_after_a_deep_impl_head_is_reported() {
+    let ones = vec!["1"; 3000].join(", ");
+    let src = format!(
+        "module Main\n\ndata P (xs : List Int) = MkP\n\
+         trait Sh t where\n  sh : t -> Int\n\
+         impl Sh Int where\n  sh _ = 1\n\
+         impl {{a : Type}} -> Sh a where\n  sh _ = 2\n\
+         impl Sh (P [{ones}]) where\n  sh _ = 3\n"
+    );
+    let codes: Vec<String> = elab_with_budget(src, 1 << 20)
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| *c == "E1010").count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(codes.iter().any(|c| c == "E1252"), "{codes:?}");
+    assert!(
+        codes.iter().all(|c| c == "E1010" || c == "E1252"),
+        "{codes:?}"
+    );
+}
+
+/// The same for the check of the extern items, after the constructors of
+/// the data types: after a data type whose constructor's field is too deep
+/// (E1010), the last whose constructors are elaborated, an extern function
+/// of a type that cannot cross to C is still reported (E1270, BUG-0069).
+/// The field nests in elaboration, not in the source, as above.
+#[test]
+fn externs_after_a_deep_constructor_are_reported() {
+    let ones = vec!["1"; 3000].join(", ");
+    let src = format!(
+        "module Main\n\ndata P (xs : List Int) = MkP\n\
+         extern \"C\" where\n  bad : List Int -> IO Int\n\
+         data D = MkD (P [{ones}])\n"
+    );
+    let codes: Vec<String> = elab_with_budget(src, 1 << 20)
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| *c == "E1010").count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(codes.iter().any(|c| c == "E1270"), "{codes:?}");
+    assert!(
+        codes.iter().all(|c| c == "E1010" || c == "E1270"),
+        "{codes:?}"
+    );
+}
+
+/// A walk of the evaluator that stops at the stack budget leaves it out of
+/// fuel and tells the elaborator's flag, which then reports the definition
+/// as nested too deeply (E1010), not E1220 (BUG-0069: where the stack runs
+/// out, in the evaluator or in the elaborator's own recursion, depends on
+/// the sizes of their frames). Without the flag (Lint, the checker) it is
+/// only out of fuel.
+#[test]
+fn evaluator_stopped_by_the_stack_is_told_apart() {
+    std::thread::spawn(|| {
+        let p = ok("two : Type\ntwo = Int\n");
+        let metas = eval::Metas::default();
+        let fuel = std::cell::Cell::new(eval::FUEL);
+        let out_of_fuel = std::cell::Cell::new(false);
+        let stack = std::cell::Cell::new(false);
+        // No room at all below this frame.
+        cirka_diagnostics::stack::set_budget(0);
+        let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel).with_stack_flag(&stack);
+        assert!(ev.refined_anywhere(0, &tt::Val::Type));
+        assert!(out_of_fuel.get() && stack.get());
+        out_of_fuel.set(false);
+        stack.set(false);
+        let plain = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+        assert!(plain.refined_anywhere(0, &tt::Val::Type));
+        assert!(out_of_fuel.get() && !stack.get());
+    })
+    .join()
+    .unwrap();
+}
+
 /// A tuple's first element is inferred once to tell a tuple of types
 /// (`(Int, Bool)`), and what that probe reports is dropped (BUG-0127). A
 /// probe that runs out of fuel still leaves E1220 for the definition.
@@ -4983,8 +5297,11 @@ fn elab_under_budget(prelude: &str, src: &str, budget: usize) -> Elaborated {
 }
 
 /// [`probe_out_of_fuel_keeps_its_error`] for a probe stopped by the stack
-/// budget of the front end, which counts as running out of fuel
-/// (BUG-0070): a first element nested far deeper than the budget.
+/// budget of the front end: a first element nested far deeper than the
+/// budget. The definition is too deep (BUG-0069): E1010 once, whether the
+/// probe's elaboration or its evaluation stopped (its own E1010 is dropped
+/// with its diagnostics, and the real pass or `check_fuel` reports it),
+/// and no E1220. The errors after it are not reported (`Elab::report`).
 #[test]
 fn probe_stack_cut_keeps_its_error() {
     let deep = format!("{}1{}", "negate (".repeat(3000), ")".repeat(3000));
@@ -5003,7 +5320,37 @@ fn probe_stack_cut_keeps_its_error() {
         .join()
         .unwrap();
     assert!(failed, "{cs:?}");
-    assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+    let deep = cs.iter().filter(|c| c.starts_with("E1010")).count();
+    assert_eq!(deep, 1, "{cs:?}");
+    assert!(!cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+}
+
+/// [`probe_stack_cut_keeps_its_error`] with the probes nested: the first
+/// element of the tuple is a tuple, so its probe runs inside the outer
+/// one. E1010 once and no E1220 (BUG-0069): the cut seen by the inner
+/// probe stays set for the outer one, which drops the inner E1010 and
+/// reports it again.
+#[test]
+fn nested_probe_stack_cut_keeps_its_error() {
+    let deep = format!("{}1{}", "negate (".repeat(3000), ")".repeat(3000));
+    let src = format!(
+        "module Main\n\
+         f : Int\n\
+         f = let p = (({deep}, 2), 3) in 1\n"
+    );
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let e = elab_under_budget(PRELUDE, &src, 4 << 20);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    let deep = cs.iter().filter(|c| c.starts_with("E1010")).count();
+    assert_eq!(deep, 1, "{cs:?}");
+    assert!(!cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }
 
 /// The language server asks for the types of the binders of the source
@@ -5569,4 +5916,175 @@ fn programs_have_no_matches_on_closed_calls() {
         }
     }
     assert!(checked >= 2, "{checked} definitions of `Main`");
+}
+
+/// A statement of a `do` block of a monad other than `IO` is checked
+/// against `?m ?a` (the first argument of `>>=`). A match on a variable
+/// makes the metas of that type independent of the variable
+/// (`prune_refined`): `?m` was solved with the argument `?a` too, `\x0 x1
+/// x2 => ?m' x0 x2`, and where `?m` stands alone (the monad argument of
+/// `>>=`) the program kept `\x2 => Tagged s x2` with no parameter type,
+/// which the TT Lint refused (BUG-0285). The shapes that check a statement
+/// the same way: a `match`, a match on a tuple of variables, `x <- if`, an
+/// `else if` chain, a branch that is a `do` block, a nested `do`, and a
+/// monad without an index (`Maybe`).
+#[test]
+fn statement_match_in_a_do_block_of_a_user_monad() {
+    let e = elab_core_v2(
+        r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn say[implicit s : _](msg : String) -> Tagged s () { MkTagged (putStrLn msg) }
+
+fn count[implicit s : _](n : Int) -> Tagged s Int { MkTagged (pure n) }
+
+fn statementIf[implicit s : _](first : Bool) -> Tagged s Int do {
+  if (first) { say "first" } else { say "second" };
+  pure 1
+}
+
+fn statementMatch[implicit s : _](k : Int, a : Bool, b : Bool) -> Tagged s Int do {
+  match k {
+    0 => say "zero";
+    _ => say "other";
+  };
+  match (a, b) {
+    (True, True) => say "both";
+    _ => say "not both";
+  };
+  n <- if (a) { count 3 } else { count 4 };
+  _ <- if (b) { count 5 } else { count 6 };
+  if (a) { say "a" } else if (b) { say "b" } else { say "neither" };
+  if (b) do {
+    say "one";
+    say "two"
+  } else {
+    say "three"
+  };
+  do {
+    if (a) { say "inner a" } else { say "inner not a" };
+    say "inner end"
+  };
+  pure n
+}
+
+fn guardPos(n : Int, b : Bool) -> Maybe Int do {
+  if (b) { Just () } else { Nothing };
+  pure n
+}
+
+fn main() -> IO () do {
+  n <- runTagged (statementIf True : Tagged Int Int);
+  m <- runTagged (statementMatch 0 True False : Tagged Int Int);
+  print (n + m);
+  print (guardPos 3 True)
+}
+"#,
+    );
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A statement `if` whose branches are actions of different monads, or of
+/// one monad at different indices, is a type error at the second branch
+/// (E1200 with its source position), not an internal error (BUG-0285).
+#[test]
+fn statement_if_with_branches_of_different_monads_is_a_type_error() {
+    let tagged = r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn sayInt(msg : String) -> Tagged Int () { MkTagged (putStrLn msg) }
+
+fn sayBool(msg : String) -> Tagged Bool () { MkTagged (putStrLn msg) }
+"#;
+    let cases = [
+        format!(
+            "{tagged}\nfn mixed(first : Bool) -> Tagged Int Int do {{\n  \
+             if (first) {{ sayInt \"a\" }} else {{ sayBool \"b\" }};\n  pure 1\n}}\n\n\
+             fn main() -> IO () {{ pure () }}\n"
+        ),
+        "fn mixed(b : Bool) -> Maybe Int do {\n  \
+         if (b) { Just () } else { [()] };\n  pure 1\n}\n\n\
+         fn main() -> IO () { pure () }\n"
+            .to_string(),
+    ];
+    for src in &cases {
+        let e = elab_core_v2(src);
+        assert!(e.program.is_none(), "accepted:\n{src}");
+        assert!(
+            e.diags.iter().any(|d| d.is_error()
+                && d.code.as_deref() == Some("E1200")
+                && !d.labels.is_empty()),
+            "{:?}",
+            codes(&e)
+        );
+        assert!(
+            !e.diags.iter().any(|d| d.message.contains("TT Lint")),
+            "{:?}",
+            codes(&e)
+        );
+    }
+}
+
+/// Pruning in the renaming of a solution (`Ev::prune`): `?m1 x0 x2 =? List
+/// (?m2 x0 x1 x2)`, where `?m2` was made in the context `x0 x1` and is
+/// applied to `x2` too. `x1` is out of the scope of `?m1`, so `?m2 :=
+/// \y0 y1 => ?m3 y0` and `?m1 := \a b => List (?m3 a b)`: the solution of
+/// `?m2` does not take `x2`, which it passes on to `?m3`. Read back with the
+/// two variables of its context, it is `?m3 x0`, with no lambda whose
+/// parameter has no type (it was `\y2 => ?m3 x0 y2`, BUG-0285).
+#[test]
+fn pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments() {
+    use tt::{Elim, Head, Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let (m1, m2) = (metas.fresh(), metas.fresh());
+    let spine = |ls: &[u32]| -> Vec<Elim> {
+        ls.iter()
+            .map(|&l| Elim::App(Val::var(l), Icit::Expl))
+            .collect()
+    };
+    let lhs = Val::Neutral(Head::Meta(m1), spine(&[0, 2]));
+    let inner = Val::Neutral(Head::Meta(m2), spine(&[0, 1, 2]));
+    let rhs = Val::Data(g("Prelude.List"), vec![(inner, Icit::Expl)]);
+    assert!(ev.unify(3, &lhs, &rhs).is_ok());
+    assert!(ev.unify(3, &lhs, &rhs).is_ok(), "not equal once solved");
+    let sol = metas.get(m2).expect("?m2 is solved by pruning");
+    let args = vec![(Val::var(0), Icit::Expl), (Val::var(1), Icit::Expl)];
+    let read = ev.quote(3, &ev.apply_all(sol, args));
+    assert!(
+        !tt::term_any(&read, &mut |t| matches!(t, Term::Lam(..) | Term::Error)),
+        "{read:?}"
+    );
 }

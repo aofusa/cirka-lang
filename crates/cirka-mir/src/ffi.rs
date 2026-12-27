@@ -23,14 +23,17 @@ use crate::CTy;
 #[cfg(all(unix, target_arch = "x86_64"))]
 use cirka_core::Pass;
 use cirka_core::{CSig, CTypes};
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
 
 #[cfg(unix)]
 unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlerror() -> *const c_char;
+    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
     #[cfg(not(target_os = "macos"))]
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "macos")]
@@ -41,6 +44,17 @@ unsafe extern "C" {
     fn strerror_r(errnum: c_int, buf: *mut c_char, len: usize) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn poll(fds: *mut PollFd, nfds: Nfds, timeout: c_int) -> c_int;
+}
+
+/// C's `Dl_info` (the same on glibc and macOS); only the path is read.
+#[cfg(unix)]
+#[repr(C)]
+#[allow(dead_code)]
+struct DlInfo {
+    fname: *const c_char,
+    fbase: *mut c_void,
+    sname: *const c_char,
+    saddr: *mut c_void,
 }
 
 /// C's `nfds_t`: `unsigned long` on Linux, `unsigned int` on macOS.
@@ -125,12 +139,20 @@ const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 /// `RTLD_DEFAULT` of macOS (`(void *)-2`).
 #[cfg(target_os = "macos")]
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-#[cfg(unix)]
-const RTLD_NOW: c_int = 2;
+/// `RTLD_NOW | RTLD_LOCAL` of glibc (`RTLD_LOCAL` is 0 there).
 #[cfg(all(unix, not(target_os = "macos")))]
-const RTLD_GLOBAL: c_int = 0x100;
+const RTLD_NOW_LOCAL: c_int = 0x2;
+/// `RTLD_NOW | RTLD_LOCAL` of macOS (0x2 and 0x4; there a library is
+/// global unless it is opened local).
 #[cfg(target_os = "macos")]
-const RTLD_GLOBAL: c_int = 0x8;
+const RTLD_NOW_LOCAL: c_int = 0x6;
+/// `RTLD_NOLOAD` of glibc: give the handle of a library that is loaded
+/// already, else none.
+#[cfg(all(unix, not(target_os = "macos")))]
+const RTLD_NOLOAD: c_int = 0x4;
+/// `RTLD_NOLOAD` of macOS.
+#[cfg(target_os = "macos")]
+const RTLD_NOLOAD: c_int = 0x10;
 
 #[cfg(all(unix, target_arch = "x86_64"))]
 const MAX_INT_ARGS: usize = 6;
@@ -190,13 +212,14 @@ pub enum Ret {
     F(f64),
 }
 
-/// The address of the C symbol `name` in the process.
+/// The address of the C symbol `name` among the process's own symbols
+/// (the C library, what the process was started with): the functions the
+/// interpreter calls itself (`kill`, `malloc`). A program's foreign names
+/// are looked up with [`Libraries::symbol`].
 #[cfg(unix)]
 pub fn symbol(name: &str) -> Result<i64, String> {
     let sym = CString::new(name).map_err(|_| format!("bad foreign name `{name}`"))?;
-    // SAFETY: `dlsym` only reads the NUL-terminated name; `RTLD_DEFAULT`
-    // is a valid pseudo handle on glibc.
-    let f = unsafe { dlsym(RTLD_DEFAULT, sym.as_ptr()) };
+    let f = lookup(RTLD_DEFAULT, &sym);
     if f.is_null() {
         return Err(format!(
             "foreign symbol `{name}` is not available in the interpreter process"
@@ -214,18 +237,218 @@ pub fn symbol(name: &str) -> Result<i64, String> {
     ))
 }
 
-/// Loads the shared library at `path` with its symbols global, so that
-/// [`symbol`] finds them (the C helpers of tests, `link` libraries).
+/// `dlsym(handle, name)`: null when the name is not defined there.
 #[cfg(unix)]
-pub fn load_library(path: &std::path::Path) -> Result<(), String> {
+fn lookup(handle: *mut c_void, name: &CStr) -> *mut c_void {
+    // SAFETY: `dlsym` only reads the NUL-terminated name; `handle` is
+    // `RTLD_DEFAULT` (a valid pseudo handle) or a handle that `dlopen`
+    // returned, which nothing closes (see `Libraries`).
+    unsafe { dlsym(handle, name.as_ptr()) }
+}
+
+/// The C libraries of one run of a program, in the order its foreign
+/// names are looked up (08-ffi.md §7.3, ADR-357): the libraries the
+/// program does not name (the C helper of a test) and then its `link`
+/// libraries, as a native program finds them. A name is the definition of
+/// the math library (`-lm`, which a native program links first), else of
+/// the first of the run's libraries that defines it itself, else the
+/// process's own (the C library), else that of a library one of them
+/// depends on (see `find`); a name that none defines is an error that names
+/// it. Two runs in one process (the tests, the REPL) therefore never see
+/// each other's libraries.
+///
+/// Each library is opened with `RTLD_NOW | RTLD_LOCAL`:
+/// - local: its symbols stay out of the global scope, so neither a later
+///   lookup of another run (the last step above) nor the relocations of
+///   another library can bind to them. That also keeps the calls of a
+///   library to its own exported functions in it (a library opened global
+///   would capture those calls of every library opened after it). A
+///   library that uses symbols of another one must name it in its own
+///   link flags (`-l`), as its `DT_NEEDED`;
+/// - now: a symbol that a library needs and does not find makes opening
+///   it fail, with the dynamic linker's message that names the symbol, not
+///   a later call.
+///
+/// Opening a library that is open already gives the same handle, so the
+/// runs of one library share its C state (its static variables), as the
+/// several runs of a test in one process always did. A library is never
+/// closed: a thread it started, a function pointer it gave out or an exit
+/// handler it registered can outlive the run. The handles are kept as
+/// addresses: they are process-wide, and the run's thread uses them.
+#[derive(Debug, Default)]
+pub struct Libraries {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    handles: Vec<usize>,
+    /// The addresses found, by name: those of this run only.
+    found: HashMap<String, i64>,
+}
+
+impl Libraries {
+    /// Opens the shared libraries at `paths`, in the order their names are
+    /// looked up; one listed twice keeps its first place.
+    #[cfg(unix)]
+    pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Libraries, String> {
+        let mut handles = Vec::new();
+        for p in paths {
+            let h = open_local(p.as_ref())?;
+            if !handles.contains(&h) {
+                handles.push(h);
+            }
+        }
+        Ok(Libraries {
+            handles,
+            found: HashMap::new(),
+        })
+    }
+
+    /// Opens the shared libraries at `paths`: not supported on Windows.
+    #[cfg(not(unix))]
+    pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Libraries, String> {
+        match paths.first() {
+            Some(p) => Err(format!(
+                "cannot load {}: {NO_FOREIGN_CALLS}",
+                p.as_ref().display()
+            )),
+            None => Ok(Libraries::default()),
+        }
+    }
+
+    /// The address of the C symbol `name` for this run, by the rule of
+    /// [`Libraries`]; a name that none defines is an error that names it.
+    /// The answers are kept for the run: the libraries do not change.
+    pub fn symbol(&mut self, name: &str) -> Result<i64, String> {
+        if let Some(&a) = self.found.get(name) {
+            return Ok(a);
+        }
+        let a = self.find(name)?;
+        self.found.insert(name.to_string(), a);
+        Ok(a)
+    }
+
+    #[cfg(unix)]
+    fn find(&self, name: &str) -> Result<i64, String> {
+        find(math_library(), &self.handles, name)
+    }
+
+    #[cfg(not(unix))]
+    fn find(&self, name: &str) -> Result<i64, String> {
+        symbol(name)
+    }
+}
+
+/// The math library, whose names come before every library of a run:
+/// a native program is linked with `-lm` before the runtime and the
+/// libraries of the program (BUG-0028), so the dynamic linker finds
+/// libm's definitions first. On Linux it is glibc's `libm.so.6`; `None`
+/// when it cannot be opened (then nothing comes first).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn math_library() -> Option<MathLibrary> {
+    static LIBM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let h = *LIBM.get_or_init(|| open_local(Path::new("libm.so.6")).ok());
+    h.map(|handle| MathLibrary {
+        handle,
+        whole: false,
+    })
+}
+
+/// The math library on macOS: there `-lm` is libSystem, the whole C
+/// library, which re-exports its parts from other images; every name it
+/// gives comes first (not checked on a Mac).
+#[cfg(target_os = "macos")]
+fn math_library() -> Option<MathLibrary> {
+    static LIBSYSTEM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let h = *LIBSYSTEM.get_or_init(|| open_local(Path::new("/usr/lib/libSystem.B.dylib")).ok());
+    h.map(|handle| MathLibrary {
+        handle,
+        whole: true,
+    })
+}
+
+/// The library that `-lm` links ([`math_library`]): its handle, and whether
+/// every name found through it counts as its own (libSystem), or only the
+/// names it defines itself (libm, which depends on the C library).
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct MathLibrary {
+    handle: usize,
+    whole: bool,
+}
+
+/// The rule of [`Libraries`]: what the math library `math` defines; then
+/// what a library of the run (`handles`) defines itself, in their order;
+/// then the process's own symbols; then what a library that one of them
+/// depends on defines. A native program finds the same: the libraries it
+/// is linked with in the order of the linker's command line (`-lm` first,
+/// before the runtime, BUG-0028; then the helper and the `-l` libraries of
+/// the program; the C library last), then the libraries those depend on
+/// (the dynamic linker searches breadth-first).
+#[cfg(unix)]
+fn find(math: Option<MathLibrary>, handles: &[usize], name: &str) -> Result<i64, String> {
+    let sym = CString::new(name).map_err(|_| format!("bad foreign name `{name}`"))?;
+    if let Some(m) = math {
+        let f = lookup(m.handle as *mut c_void, &sym);
+        if !f.is_null() && (m.whole || defined_in(f, m.handle)) {
+            return Ok(f as i64);
+        }
+    }
+    // A lookup in a library also searches the libraries it depends on.
+    let found: Vec<(usize, *mut c_void)> = handles
+        .iter()
+        .map(|&h| (h, lookup(h as *mut c_void, &sym)))
+        .filter(|(_, f)| !f.is_null())
+        .collect();
+    if let Some(&(_, f)) = found.iter().find(|&&(h, f)| defined_in(f, h)) {
+        return Ok(f as i64);
+    }
+    let own = lookup(RTLD_DEFAULT, &sym);
+    if !own.is_null() {
+        return Ok(own as i64);
+    }
+    match found.first() {
+        Some(&(_, f)) => Ok(f as i64),
+        None => Err(format!(
+            "foreign symbol `{name}` is defined neither by the program's C libraries \
+             nor in the interpreter process"
+        )),
+    }
+}
+
+/// Whether the address `f` is in the library whose handle is `h` itself
+/// (not in a library that it depends on).
+#[cfg(unix)]
+fn defined_in(f: *mut c_void, h: usize) -> bool {
+    let mut info = DlInfo {
+        fname: std::ptr::null(),
+        fbase: std::ptr::null_mut(),
+        sname: std::ptr::null(),
+        saddr: std::ptr::null_mut(),
+    };
+    // SAFETY: `dladdr` only writes `info`, which lives through the call;
+    // `f` is an address that `dlsym` returned.
+    if unsafe { dladdr(f, &mut info) } == 0 || info.fname.is_null() {
+        return false;
+    }
+    // SAFETY: `fname` is the NUL-terminated path of a loaded object, owned
+    // by the dynamic linker. With `RTLD_NOLOAD`, `dlopen` loads nothing and
+    // runs no code: it gives the handle of that object (one more reference
+    // to a library that is never closed), or null.
+    let d = unsafe { dlopen(info.fname, RTLD_NOW_LOCAL | RTLD_NOLOAD) };
+    d as usize == h
+}
+
+/// Opens the shared library at `path` with `RTLD_NOW | RTLD_LOCAL` (see
+/// [`Libraries`]) and returns its handle.
+#[cfg(unix)]
+fn open_local(path: &Path) -> Result<usize, String> {
     let p = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| format!("bad library path {}", path.display()))?;
     // SAFETY: `dlopen` reads the NUL-terminated path; loading runs the
     // library's constructors, which is what linking it would do.
-    let h = unsafe { dlopen(p.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+    let h = unsafe { dlopen(p.as_ptr(), RTLD_NOW_LOCAL) };
     if h.is_null() {
         // SAFETY: `dlerror` returns a NUL-terminated message (or null)
-        // owned by the C library, read before any other `dl*` call here.
+        // owned by the C library (per thread), read before any other
+        // `dl*` call of this thread.
         let m = unsafe { dlerror() };
         let msg = if m.is_null() {
             String::from("unknown error")
@@ -235,16 +458,7 @@ pub fn load_library(path: &std::path::Path) -> Result<(), String> {
         };
         return Err(format!("cannot load {}: {msg}", path.display()));
     }
-    Ok(())
-}
-
-/// Loads the shared library at `path`: not supported on Windows.
-#[cfg(not(unix))]
-pub fn load_library(path: &std::path::Path) -> Result<(), String> {
-    Err(format!(
-        "cannot load {}: {NO_FOREIGN_CALLS}",
-        path.display()
-    ))
+    Ok(h as usize)
 }
 
 #[cfg(windows)]
@@ -901,5 +1115,67 @@ mod tests {
         mem_write_f(p + 8, 1, -2.25).unwrap();
         assert_eq!(mem_read_f(p + 8, 1).unwrap(), -2.25);
         assert!(mem_read(0, 6).is_err());
+    }
+}
+
+/// The lookup order of [`Libraries`] (BUG-0290), with the C library and
+/// libm of glibc, which both define `frexp` (and are loaded in the
+/// process already): no C needs to be built.
+#[cfg(all(test, target_os = "linux"))]
+mod library_tests {
+    use super::*;
+
+    /// The address of `name` that `dlsym` finds through the handle of the
+    /// library `lib`: the library's own definition when it has one.
+    fn through(lib: &str, name: &str) -> i64 {
+        let h = open_local(Path::new(lib)).unwrap();
+        lookup(h as *mut c_void, &CString::new(name).unwrap()) as i64
+    }
+
+    /// Without the math library first, the first library of the run that
+    /// defines a name itself wins.
+    #[test]
+    fn first_library_that_defines_a_name_wins() {
+        let (in_c, in_m) = (through("libc.so.6", "frexp"), through("libm.so.6", "frexp"));
+        assert!(in_c != 0 && in_m != 0 && in_c != in_m);
+        let cm = Libraries::open(&["libc.so.6", "libm.so.6"]).unwrap();
+        let mc = Libraries::open(&["libm.so.6", "libc.so.6"]).unwrap();
+        assert_eq!(find(None, &cm.handles, "frexp"), Ok(in_c));
+        assert_eq!(find(None, &mc.handles, "frexp"), Ok(in_m));
+        // A library listed twice keeps its first place.
+        let twice = Libraries::open(&["libm.so.6", "libc.so.6", "libm.so.6"]).unwrap();
+        assert_eq!(twice.handles, mc.handles);
+    }
+
+    /// The names of libm come from libm before every library of the run,
+    /// as `-lm` comes first on a native program's link line (BUG-0028);
+    /// the names libm only finds in the C library it depends on do not.
+    /// Each run keeps its own answers.
+    #[test]
+    fn libm_comes_first() {
+        let in_m = through("libm.so.6", "frexp");
+        let mut cm = Libraries::open(&["libc.so.6", "libm.so.6"]).unwrap();
+        let mut mc = Libraries::open(&["libm.so.6", "libc.so.6"]).unwrap();
+        assert_eq!(cm.symbol("frexp"), Ok(in_m));
+        assert_eq!(mc.symbol("frexp"), Ok(in_m));
+        assert_eq!(cm.symbol("frexp"), Ok(in_m));
+        let mut c = Libraries::open(&["libc.so.6"]).unwrap();
+        assert_eq!(c.symbol("frexp"), Ok(in_m));
+        assert_eq!(c.symbol("malloc"), symbol("malloc"));
+    }
+
+    /// A name that no library of the run defines itself is the process's
+    /// own (here one that libm finds in the C library it depends on), and
+    /// one that is nowhere is an error that names it.
+    #[test]
+    fn then_the_process_then_nothing() {
+        let mut m = Libraries::open(&["libm.so.6"]).unwrap();
+        assert_eq!(m.symbol("malloc"), symbol("malloc"));
+        let mut none = Libraries::default();
+        assert_eq!(none.symbol("labs"), symbol("labs"));
+        let e = none.symbol("no_such_function_xyz").unwrap_err();
+        assert!(e.contains("`no_such_function_xyz`"), "{e}");
+        let e = Libraries::open(&["libno_such_library_xyz.so"]).unwrap_err();
+        assert!(e.contains("libno_such_library_xyz.so"), "{e}");
     }
 }

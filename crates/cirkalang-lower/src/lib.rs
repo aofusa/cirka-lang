@@ -90,6 +90,30 @@ impl Cx {
     fn lvl(&self) -> u32 {
         self.env.len() as u32
     }
+
+    /// Sets the value of the variable at level `l` (a match refines it in
+    /// an alternative), keeping the old one in `saved` for
+    /// [`Cx::restore`].
+    fn refine_var(&mut self, l: u32, v: Val, saved: &mut Vec<(usize, Val)>) {
+        let old = std::mem::replace(&mut self.env[l as usize], v);
+        saved.push((l as usize, old));
+    }
+
+    /// Undoes what an alternative of a match did to the context: the
+    /// values it refined (`saved`, [`Cx::refine_var`]) and the variables
+    /// it bound after level `lvl`. The context is not copied for each
+    /// alternative (BUG-0069: a chain of `else if` would copy it once per
+    /// `if`).
+    fn restore(&mut self, lvl: u32, saved: Vec<(usize, Val)>) {
+        for (l, v) in saved.into_iter().rev() {
+            self.env[l] = v;
+        }
+        let n = lvl as usize;
+        self.env.truncate(n);
+        self.tys.truncate(n);
+        self.tvs.truncate(n);
+        self.vars.truncate(n);
+    }
 }
 
 struct Lower<'a> {
@@ -506,8 +530,7 @@ impl<'a> Lower<'a> {
     // ---- TT types of terms ----
 
     fn ty_val(&self, cx: &Cx, l: u32) -> Val {
-        let env: Env = cx.env[..l as usize].to_vec();
-        self.ev().eval(&env, &cx.tys[l as usize])
+        self.ev().eval(&cx.env[..l as usize], &cx.tys[l as usize])
     }
 
     fn lit_tt_type(&self, l: &Lit) -> Val {
@@ -574,7 +597,7 @@ impl<'a> Lower<'a> {
             }
             Term::App(f, a, _) => match self.whnf(&self.infer_ty(cx, f)) {
                 Val::Pi(_, _, _, _, clo) => {
-                    let av = self.ev().eval(&cx.env, a);
+                    let av = self.dependent_arg(cx, &clo, a);
                     self.ev().inst(&clo, av)
                 }
                 _ => Val::Error,
@@ -589,6 +612,19 @@ impl<'a> Lower<'a> {
             }
             Term::Case(k) => self.ev().eval(&cx.env, &k.ret),
             _ => Val::Error,
+        }
+    }
+
+    /// The value of the argument `a` of a function whose result type is
+    /// `clo`, for that type: evaluated only when the type depends on it.
+    /// Evaluating every argument would evaluate `a + b + ..` once for each
+    /// `+`: the arguments of each one are everything before (BUG-0069). An
+    /// argument that the type does not mention cannot change it.
+    fn dependent_arg(&self, cx: &Cx, clo: &Closure, a: &Term) -> Val {
+        if term_mentions(&clo.body, 0) {
+            self.ev().eval(&cx.env, a)
+        } else {
+            Val::Error
         }
     }
 
@@ -790,7 +826,11 @@ impl<'a> Lower<'a> {
                 self.ice("application of a non-function in lowering".into());
                 break;
             };
-            let av = self.ev().eval(&cx.env, a);
+            let av = if m == Mult::Zero {
+                self.ev().eval(&cx.env, a)
+            } else {
+                self.dependent_arg(cx, &clo, a)
+            };
             if m == Mult::Zero {
                 if self.core_kind(&dom).is_some()
                     && let c::Type::Forall(tv, _, body) = &fty
@@ -962,7 +1002,8 @@ impl<'a> Lower<'a> {
                     else {
                         continue;
                     };
-                    let mut bcx = cx.clone();
+                    let lvl = cx.lvl();
+                    let mut saved = Vec::new();
                     let (cname, runtime, ftys, data) = {
                         let cs = self.cons.borrow();
                         let i = &cs[con];
@@ -980,21 +1021,22 @@ impl<'a> Lower<'a> {
                     let mut fvars = Vec::new();
                     let mut fi = 0;
                     for (j, (x, _, fty)) in fields.iter().enumerate() {
-                        let fv = self.ev().eval(&bcx.env, fty);
+                        let fv = self.ev().eval(&cx.env, fty);
                         if runtime.get(j).copied().unwrap_or(false) {
                             let t = ftys[fi].subst_all(&s);
                             fi += 1;
                             let id = self.id(x);
                             binders.push(c::Binder::new(id.clone(), c::Mult::Many, t.clone()));
-                            let l = self.push(&mut bcx, &fv, None, None, Some((id, t)));
+                            let l = self.push(cx, &fv, None, None, Some((id, t)));
                             fvars.push(Val::var(l));
                         } else {
-                            let l = self.push(&mut bcx, &fv, None, None, None);
+                            let l = self.push(cx, &fv, None, None, None);
                             fvars.push(Val::var(l));
                         }
                     }
-                    self.refine(&mut bcx, refine, sl, args, *con, fvars);
-                    let (be, _) = self.expr(&mut bcx, body, Some(&res));
+                    self.refine(cx, refine, sl, args, *con, fvars, &mut saved);
+                    let (be, _) = self.expr(cx, body, Some(&res));
+                    cx.restore(lvl, saved);
                     alts.push(c::Alt {
                         con: c::AltCon::Con(cname, binders),
                         rhs: be,
@@ -1050,6 +1092,10 @@ impl<'a> Lower<'a> {
         self.expr(cx, &t, want)
     }
 
+    /// What matching the variable at level `sl` against `con` with the
+    /// fields `fvars` refines in `bcx`; the old values go to `saved`
+    /// ([`Cx::restore`]).
+    #[allow(clippy::too_many_arguments)]
     fn refine(
         &self,
         bcx: &mut Cx,
@@ -1058,11 +1104,12 @@ impl<'a> Lower<'a> {
         args: &[(Val, Icit)],
         con: GName,
         fvars: Vec<Val>,
+        saved: &mut Vec<(usize, Val)>,
     ) {
         for (ix, t) in refine {
             let l = bcx.lvl() - 1 - ix;
             let v = self.ev().eval(&bcx.env, t);
-            bcx.env[l as usize] = v;
+            bcx.refine_var(l, v, saved);
         }
         let np = match self.p.get(con) {
             Global::Con { nparams, .. } => *nparams,
@@ -1070,7 +1117,7 @@ impl<'a> Lower<'a> {
         };
         let mut cargs: Vec<Val> = args.iter().take(np).map(|a| a.0.clone()).collect();
         cargs.extend(fvars);
-        bcx.env[sl as usize] = Val::Con(con, cargs);
+        bcx.refine_var(sl, Val::Con(con, cargs), saved);
     }
 
     fn erased_case(
@@ -1089,19 +1136,22 @@ impl<'a> Lower<'a> {
                     refine,
                     body,
                 } => {
-                    let mut bcx = cx.clone();
+                    let lvl = cx.lvl();
+                    let mut saved = Vec::new();
                     let mut fvars = Vec::new();
                     for (_, _, fty) in fields {
-                        let fv = self.ev().eval(&bcx.env, fty);
-                        let l = self.push(&mut bcx, &fv, None, None, None);
+                        let fv = self.ev().eval(&cx.env, fty);
+                        let l = self.push(cx, &fv, None, None, None);
                         fvars.push(Val::var(l));
                     }
                     let args = match sty {
                         Val::Data(_, a) => a.clone(),
                         _ => Vec::new(),
                     };
-                    self.refine(&mut bcx, refine, sl, &args, *con, fvars);
-                    return self.expr(&mut bcx, body, Some(res));
+                    self.refine(cx, refine, sl, &args, *con, fvars, &mut saved);
+                    let r = self.expr(cx, body, Some(res));
+                    cx.restore(lvl, saved);
+                    return r;
                 }
                 Alt::Lit { body, .. } => return self.expr(cx, body, Some(res)),
             }
@@ -1127,9 +1177,11 @@ impl<'a> Lower<'a> {
         let mut branches = Vec::new();
         for alt in &k.alts {
             if let Alt::Lit { lit, body } = alt {
-                let mut bcx = cx.clone();
-                bcx.env[sl as usize] = Val::Lit(lit.clone());
-                let (be, _) = self.expr(&mut bcx, body, Some(res));
+                let lvl = cx.lvl();
+                let mut saved = Vec::new();
+                cx.refine_var(sl, Val::Lit(lit.clone()), &mut saved);
+                let (be, _) = self.expr(cx, body, Some(res));
+                cx.restore(lvl, saved);
                 branches.push((lit.clone(), be));
             }
         }

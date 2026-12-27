@@ -6,6 +6,7 @@ use crate::eval::*;
 use crate::tt::*;
 use cirka_diagnostics::{Diagnostic, Span};
 use cirkalang_resolve::rast::{self, ExprKind, PatKind};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -101,6 +102,21 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn export_walk_visits() -> u64 {
     EXPORT_WALK_VISITS.with(Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`Elab::check`] and [`Elab::infer_with`] on this
+    /// thread: the tests bound how many a list literal takes per element
+    /// (BUG-0069).
+    static ELAB_CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The calls of [`Elab::check`] and [`Elab::infer_with`] on this thread so
+/// far.
+#[cfg(test)]
+pub(crate) fn elab_calls() -> u64 {
+    ELAB_CALLS.with(Cell::get)
 }
 
 /// The state of [`Elab::export_bad_fun_ptr`].
@@ -216,12 +232,35 @@ impl Cxt {
     }
 }
 
+/// A row of the match compiler. Its right-hand side is borrowed from the
+/// program: a match nested in another one's branch is not copied for each
+/// enclosing match (BUG-0069).
 #[derive(Clone)]
-struct Row {
+struct Row<'e> {
     pats: Vec<(u32, rast::Pat)>,
     binds: Vec<(String, u32)>,
-    rhs: Rc<rast::Expr>,
+    rhs: &'e rast::Expr,
     clause: usize,
+}
+
+/// An alternative of a match as [`Elab::elab_case`] takes it: borrowed
+/// from the program, or made for an `if` (whose patterns are `True` and
+/// `False`). The branches of an `if` are not copied (BUG-0069): a chain of
+/// `else if` would be copied once per `if`.
+struct AltRef<'e> {
+    pat: Cow<'e, rast::Pat>,
+    rhs: &'e rast::Expr,
+}
+
+impl<'e> AltRef<'e> {
+    fn of(alts: &'e [rast::Alt]) -> Vec<AltRef<'e>> {
+        alts.iter()
+            .map(|a| AltRef {
+                pat: Cow::Borrowed(&a.pat),
+                rhs: &a.rhs,
+            })
+            .collect()
+    }
 }
 
 /// `f(a, b)` (FEAT-0306): the function so far, the tuple, its components
@@ -378,6 +417,10 @@ struct ClauseInfo {
     spans: Vec<Span>,
     top: Vec<u32>,
     span: Span,
+    /// The pattern that the enclosing split takes apart (`compile`): where
+    /// a match whose first row has no pattern left runs out of stack is
+    /// reported (E1010), not at the whole match (BUG-0069).
+    split: Option<Span>,
 }
 
 enum Unif {
@@ -440,7 +483,22 @@ pub struct Elab<'r> {
     meta_reported: RefCell<Vec<bool>>,
     fuel: Cell<u64>,
     out_of_fuel: Cell<bool>,
+    /// Whether the evaluator ran out of fuel because a walk stopped at the
+    /// stack budget ([`Ev::with_stack_flag`]): reported as E1010.
+    out_of_stack: Cell<bool>,
     fuel_span: Cell<Option<Span>>,
+    /// Where the diagnostics of the definition being elaborated start in
+    /// `diags`: while an E1010 is among them ([`Elab::too_deep`]), what
+    /// failed as its elaboration unwound is not reported. `usize::MAX`
+    /// between definitions ([`Elab::end_definition`]).
+    def_diags: Cell<usize>,
+    /// The definitions reported too deep (E1010) when they were
+    /// elaborated last (their signatures): their next elaboration (their
+    /// bodies) reports neither E1010 again nor its errors
+    /// ([`Elab::nested_too_deeply`]).
+    too_deep_defs: RefCell<HashSet<String>>,
+    /// Whether the definition being elaborated is among `too_deep_defs`.
+    def_too_deep: Cell<bool>,
     pub diags: RefCell<Vec<Diagnostic>>,
     /// The places of declarations already reported as wrong (structs of
     /// extern blocks with fields of no C type): errors in the code made
@@ -668,7 +726,11 @@ impl<'r> Elab<'r> {
             meta_reported: RefCell::new(Vec::new()),
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
+            out_of_stack: Cell::new(false),
             fuel_span: Cell::new(None),
+            def_diags: Cell::new(usize::MAX),
+            too_deep_defs: RefCell::new(HashSet::new()),
+            def_too_deep: Cell::new(false),
             diags: RefCell::new(Vec::new()),
             muted: RefCell::new(Vec::new()),
             current: RefCell::new(String::new()),
@@ -739,7 +801,8 @@ impl<'r> Elab<'r> {
     /// the refinements in function types are compared exactly: function
     /// values are coerced where they are used (`coerce.rs`).
     fn ev(&self) -> Ev<'_> {
-        let ev = Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel);
+        let ev = Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel)
+            .with_stack_flag(&self.out_of_stack);
         if self.prog.builtins.coerce.is_some() {
             ev.with_strict_refinements()
         } else {
@@ -748,6 +811,9 @@ impl<'r> Elab<'r> {
     }
 
     fn report(&self, d: Diagnostic) {
+        if d.is_error() && d.code.as_deref() != Some("E1010") && self.nested_too_deeply() {
+            return;
+        }
         let muted = d.code.as_deref() != Some("E1272")
             && d.labels.iter().find(|l| l.primary).is_some_and(|l| {
                 self.muted.borrow().iter().any(|m| {
@@ -836,9 +902,82 @@ impl<'r> Elab<'r> {
         m
     }
 
+    /// Whether elaboration must not go deeper into the expression or
+    /// pattern at `span`: the stack budget of the compiler is used up
+    /// (`cirka_diagnostics::stack`, BUG-0069). A long chain of operators
+    /// or a long list literal nests as deeply as it is long, and so does
+    /// the match of a deeply nested pattern. Reported once per definition
+    /// (E1010): each definition too deep is a place to change; the errors
+    /// that its abandoned elaboration causes are not reported
+    /// ([`Elab::report`]).
+    fn too_deep(&self, span: Span) -> bool {
+        if !cirka_diagnostics::stack::exhausted() {
+            return false;
+        }
+        if !self.nested_too_deeply() {
+            self.report(cirkalang_resolve::nested_too_deeply(span));
+        }
+        true
+    }
+
+    /// Whether an E1010 of the definition being elaborated is among the
+    /// diagnostics. Asked of the list itself, not remembered: a probe that
+    /// drops its diagnostics (the tuple of types in `infer_refined`) drops
+    /// an E1010 of its own too, and then the errors after it are reported
+    /// again, and the next use of the stack past the budget reports E1010
+    /// again. So no error is dropped while no E1010 is reported, and every
+    /// `Term::Error` that `too_deep` makes comes with one.
+    ///
+    /// A definition whose signature was reported too deep counts as too
+    /// deep in its body too: its body is checked against what the
+    /// abandoned signature left, and the definition is one place to
+    /// change, reported once. That E1010 stays among the diagnostics: no
+    /// probe outlives the elaboration that made it.
+    fn nested_too_deeply(&self) -> bool {
+        self.def_too_deep.get() || self.own_e1010()
+    }
+
+    /// Whether the elaboration of the current definition reported E1010.
+    fn own_e1010(&self) -> bool {
+        self.diags
+            .borrow()
+            .get(self.def_diags.get()..)
+            .is_some_and(|ds| ds.iter().any(|d| d.code.as_deref() == Some("E1010")))
+    }
+
+    /// Ends the elaboration of the definition begun last ([`Elab::begin`]):
+    /// remembers whether it was reported too deep, and what is reported
+    /// until the next one begins belongs to no definition (`main` of the
+    /// wrong type after a deep definition is reported, BUG-0069). Called
+    /// before `diags` is put in the order of the items.
+    ///
+    /// A run-out of the definition that nothing reported is reported first
+    /// ([`Elab::end_fuel`], BUG-0127), while its diagnostics are still its
+    /// own: a walk cut at the stack budget after its last check gives one
+    /// E1010, none if it has one already, and no E1220.
+    fn end_definition(&self) {
+        self.end_fuel();
+        if self.own_e1010() {
+            self.too_deep_defs
+                .borrow_mut()
+                .insert(self.current.borrow().clone());
+        }
+        self.def_diags.set(usize::MAX);
+        self.def_too_deep.set(false);
+    }
+
     fn check_fuel(&self, span: Span) {
         if self.out_of_fuel.get() && self.fuel_span.get().is_none() {
             self.fuel_span.set(Some(span));
+            // The evaluator stopped at the stack budget: the definition
+            // nests too deeply, reported once (E1010), not as a computation
+            // that does not finish (BUG-0069).
+            if self.out_of_stack.get() {
+                if !self.nested_too_deeply() {
+                    self.report(cirkalang_resolve::nested_too_deeply(span));
+                }
+                return;
+            }
             self.report(
                 self.error(
                     "E1220",
@@ -861,26 +1000,43 @@ impl<'r> Elab<'r> {
     /// (BUG-0127). Before, the probe's own E1220 was dropped while
     /// `fuel_span` stayed set: nothing reported the run-out again, and
     /// running out of fuel kept the later errors of the definition quiet.
+    /// A walk of the probe cut at the stack budget is reported the same
+    /// way, as E1010 ([`Elab::check_fuel`], BUG-0069): an E1010 that the
+    /// probe reported itself is dropped with its diagnostics.
+    ///
+    /// A cut inside the probe stays set after it: a probe around this one
+    /// (the tuple probe nests, `((deep, 2), 3)`) drops the E1010 reported
+    /// here and reports it again, and must see the cut, or it reports
+    /// E1220 for it. That misreports no later run-out of the definition:
+    /// a cut leaves the evaluation out of fuel and `check_fuel` has set
+    /// `fuel_span`, so nothing in the definition is reported as a run-out
+    /// again; the places that reset `out_of_fuel` (`begin`, `main`,
+    /// `check_instance_types`) reset this flag too, and those that save it
+    /// (the variances, `endless_refinements`) save both.
     fn probe<T>(&self, span: Span, f: impl FnOnce() -> T) -> T {
         let diags = self.diags.borrow().len();
         let uses = self.erased_uses.borrow().len();
         let reported = self.fuel_span.get();
+        let stack = self.out_of_stack.get();
         let r = f();
         self.diags.borrow_mut().truncate(diags);
         self.erased_uses.borrow_mut().truncate(uses);
         // The place of an E1220 that was dropped is dropped too.
         self.fuel_span.set(reported);
         self.check_fuel(span);
+        // A cut inside is kept for the probes around this one.
+        self.out_of_stack.set(stack || self.out_of_stack.get());
         r
     }
 
     /// E1220 for a run-out that nothing reported (BUG-0127): a walk that
-    /// ran out of fuel, or stopped at the stack budget, after the last
-    /// [`Elab::check_fuel`] of an item (or in the checks between items)
-    /// may have left work undone, and resetting the fuel would hide it.
-    /// Called before the fuel is reset (`begin`, `check_instance_types`,
-    /// the check of `main` after the last item); reported at the item
-    /// being elaborated, at most once (`check_fuel` sets `fuel_span`).
+    /// ran out of fuel, or stopped at the stack budget (E1010 then,
+    /// BUG-0069), after the last [`Elab::check_fuel`] of an item (or in
+    /// the checks between items) may have left work undone, and resetting
+    /// the fuel would hide it. Called before the fuel is reset
+    /// (`end_definition`, so `begin`; `check_instance_types`, the check of
+    /// `main` after the last item); reported at the item being elaborated,
+    /// at most once (`check_fuel` sets `fuel_span`).
     fn end_fuel(&self) {
         if !self.out_of_fuel.get() || self.fuel_span.get().is_some() {
             return;
@@ -2028,6 +2184,23 @@ impl<'r> Elab<'r> {
     }
 
     fn check(&self, cx: &mut Cxt, e: &rast::Expr, ty: &Val, rig: Mult) -> Term {
+        #[cfg(test)]
+        ELAB_CALLS.with(|c| c.set(c.get() + 1));
+        if self.too_deep(sp(e)) {
+            return Term::Error;
+        }
+        self.checking(cx, ty, rig, |this, cx| this.check_mode(cx, e, ty, rig))
+    }
+
+    /// `f`, the check of an expression against `ty` at `rig` once the mode
+    /// ([`Elab::check_mode`]) is set for it: run time, erased value or type.
+    fn checking(
+        &self,
+        cx: &mut Cxt,
+        ty: &Val,
+        rig: Mult,
+        f: impl FnOnce(&Self, &mut Cxt) -> Term,
+    ) -> Term {
         // Only `e` itself is the erased argument of an application
         // (`Elab::direct_now`), not what is inside it, nor a type.
         let direct = self.direct_arg.replace(None);
@@ -2047,7 +2220,7 @@ impl<'r> Elab<'r> {
                 self.direct_now.set(direct);
             }
         }
-        let t = self.check_mode(cx, e, ty, rig);
+        let t = f(self, cx);
         self.erased.set(saved.0);
         self.in_type.set(saved.1);
         self.direct_now.set(saved.2);
@@ -2097,13 +2270,10 @@ impl<'r> Elab<'r> {
                 self.check_lam(cx, bs, body, &wty, rig, span)
             }
             ExprKind::Let(bs, body) => self.elab_let(cx, bs, body, Some(ty), rig).0,
-            ExprKind::Case(s, alts) => self.elab_case(cx, s, alts, ty, rig, span),
+            ExprKind::Case(s, alts) => self.elab_case(cx, s, &AltRef::of(alts), ty, rig, span),
             ExprKind::Rewrite(p, b) => self.elab_rewrite(cx, p, b, ty, rig, span),
             ExprKind::With(s, alts) => self.elab_with(cx, s, alts, ty, rig, span),
-            ExprKind::If(c, t, f) => match self.desugar_if(c, t, f, span) {
-                Some(d) => self.check(cx, &d, ty, rig),
-                None => Term::Error,
-            },
+            ExprKind::If(c, t, f) => self.check_if(cx, c, t, f, ty, rig, span),
             ExprKind::Do(ss) => {
                 if self.io_kind(&wty).is_some() {
                     return self.elab_io_do(cx, ss, &wty, rig, span);
@@ -2774,7 +2944,14 @@ impl<'r> Elab<'r> {
     /// `a && b` is `if a then b else False` and `a || b` is
     /// `if a then True else b` (spec-v0.0.3.md §4.3): the right operand is
     /// evaluated only when needed.
-    fn short_circuit(&self, e: &rast::Expr) -> Option<rast::Expr> {
+    /// `a && b` and `a || b` (the Prelude's `and` and `or`), which are
+    /// matches: `if a then b else False` and `if a then True else b`. The
+    /// operands, the constructor of the other branch, and whether it is
+    /// `&&`.
+    fn short_circuit<'e>(
+        &self,
+        e: &'e rast::Expr,
+    ) -> Option<(&'e rast::Expr, &'e rast::Expr, rast::Expr, bool)> {
         let ExprKind::App(f, b) = &e.kind else {
             return None;
         };
@@ -2787,9 +2964,9 @@ impl<'r> Elab<'r> {
         let b_ = &self.prog.builtins;
         let con = |c: Option<GName>| c.map(|c| mk(ExprKind::Global(c), e.span));
         if Some(g) == b_.and {
-            self.desugar_if(a, b, &con(b_.false_)?, e.span)
+            Some((a, b, con(b_.false_)?, true))
         } else if Some(g) == b_.or {
-            self.desugar_if(a, &con(b_.true_)?, b, e.span)
+            Some((a, b, con(b_.true_)?, false))
         } else {
             None
         }
@@ -2801,6 +2978,11 @@ impl<'r> Elab<'r> {
 
     /// [`Elab::infer`], keeping the refinement of the type (`refined`).
     fn infer_with(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult, refined: bool) -> (Term, Val) {
+        #[cfg(test)]
+        ELAB_CALLS.with(|c| c.set(c.get() + 1));
+        if self.too_deep(sp(e)) {
+            return (Term::Error, Val::Error);
+        }
         // An erased expression inferred at run time (`let 0 p = e`, the
         // proof of `rewrite`): an erased value unless its type is a type.
         let saved = (self.erased.get(), self.in_type.get());
@@ -2882,11 +3064,12 @@ impl<'r> Elab<'r> {
     }
 
     fn infer_refined(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult) -> (Term, Val) {
-        if let Some(d) = self.short_circuit(e)
-            && let Some(b) = self.prog.builtins.bool_
+        if let Some((a, b, k, and)) = self.short_circuit(e)
+            && let Some(bool_) = self.prog.builtins.bool_
         {
-            let ty = Val::Data(b, Vec::new());
-            return (self.check(cx, &d, &ty, rig), ty);
+            let ty = Val::Data(bool_, Vec::new());
+            let (t, f) = if and { (b, &k) } else { (&k, b) };
+            return (self.check_if(cx, a, t, f, &ty, rig, e.span), ty);
         }
         let span = sp(e);
         match &e.kind {
@@ -2984,7 +3167,7 @@ impl<'r> Elab<'r> {
                 // (those of a tuple that an alternative takes apart).
                 let mut mask = cx.bound.clone();
                 if let ExprKind::Case(s, alts) = &e.kind
-                    && let Some(cols) = tuple_scrutinee(cx, s, alts)
+                    && let Some(cols) = tuple_scrutinee(cx, s, alts.iter().map(|a| &a.pat))
                 {
                     for (l, split) in cols {
                         if split {
@@ -3736,35 +3919,49 @@ impl<'r> Elab<'r> {
             .map(|g| mk(ExprKind::Global(g), span))
     }
 
-    fn desugar_if(
+    /// `if c then t else f`, checked as the match `case c of True => t;
+    /// False => f` is ([`Elab::check`] of it), without copying the
+    /// branches into one (BUG-0069). `ty` is not a function type with an
+    /// implicit parameter (`check_mode` takes those first).
+    #[allow(clippy::too_many_arguments)]
+    fn check_if(
         &self,
+        cx: &mut Cxt,
         c: &rast::Expr,
         t: &rast::Expr,
         f: &rast::Expr,
+        ty: &Val,
+        rig: Mult,
         span: Span,
-    ) -> Option<rast::Expr> {
-        let tr = self.builtin(self.prog.builtins.true_, "True", span)?;
-        let fa = self.builtin(self.prog.builtins.false_, "False", span)?;
-        let pat = |g| rast::Pat {
-            kind: PatKind::Con(g, Vec::new()),
-            span,
+    ) -> Term {
+        if self.too_deep(span) {
+            return Term::Error;
+        }
+        let Some(tr) = self.builtin(self.prog.builtins.true_, "True", span) else {
+            return Term::Error;
         };
-        Some(mk(
-            ExprKind::Case(
-                Box::new(c.clone()),
-                vec![
-                    rast::Alt {
-                        pat: pat(tr),
-                        rhs: t.clone(),
-                    },
-                    rast::Alt {
-                        pat: pat(fa),
-                        rhs: f.clone(),
-                    },
-                ],
-            ),
-            span,
-        ))
+        let Some(fa) = self.builtin(self.prog.builtins.false_, "False", span) else {
+            return Term::Error;
+        };
+        let pat = |g| {
+            Cow::Owned(rast::Pat {
+                kind: PatKind::Con(g, Vec::new()),
+                span,
+            })
+        };
+        let alts = [
+            AltRef {
+                pat: pat(tr),
+                rhs: t,
+            },
+            AltRef {
+                pat: pat(fa),
+                rhs: f,
+            },
+        ];
+        self.checking(cx, ty, rig, |this, cx| {
+            this.elab_case(cx, c, &alts, ty, rig, span)
+        })
     }
 
     /// In `IO` statements are sequenced by `primBind`, whose continuation
@@ -4096,8 +4293,19 @@ impl<'r> Elab<'r> {
                 let nil = self.gexpr(self.prog.builtins.nil, "Nil", span)?;
                 let cons = self.gexpr(self.prog.builtins.cons, "::", span)?;
                 let mut acc = nil;
-                for x in es.iter().rev() {
-                    acc = app(app(cons.clone(), x.clone()), acc);
+                for (k, x) in es.iter().enumerate().rev() {
+                    // A tail (`x :: …` after the first element), its `::`
+                    // and its application to `x` are at its first element:
+                    // where the elaboration of a long list runs out of
+                    // stack is reported there (E1010).
+                    let mut c = cons.clone();
+                    if k > 0 {
+                        c.span = x.span;
+                    }
+                    acc = app(app(c, x.clone()), acc);
+                    if k > 0 {
+                        acc.span = x.span;
+                    }
                 }
                 Some(acc)
             }
@@ -4107,6 +4315,12 @@ impl<'r> Elab<'r> {
 
     fn desugar_pat(&self, p: &rast::Pat) -> rast::Pat {
         let span = p.span;
+        if self.too_deep(span) {
+            return rast::Pat {
+                kind: PatKind::Wild,
+                span,
+            };
+        }
         let con = |g: Option<GName>, what: &str, args: Vec<rast::Pat>| match self
             .builtin(g, what, span)
         {
@@ -4135,12 +4349,19 @@ impl<'r> Elab<'r> {
             }
             PatKind::List(ps) => {
                 let mut acc = con(self.prog.builtins.nil, "Nil", Vec::new());
-                for x in ps.iter().rev() {
+                for (k, x) in ps.iter().enumerate().rev() {
                     acc = con(
                         self.prog.builtins.cons,
                         "::",
                         vec![self.desugar_pat(x), acc],
                     );
+                    // A tail (`x :: …` after the first element) is at its
+                    // first element, as in list literals: where the match
+                    // of a long list pattern runs out of stack is reported
+                    // there (E1010).
+                    if k > 0 {
+                        acc.span = x.span;
+                    }
                 }
                 acc
             }
@@ -4158,7 +4379,7 @@ impl<'r> Elab<'r> {
         &self,
         cx: &mut Cxt,
         s: &rast::Expr,
-        alts: &[rast::Alt],
+        alts: &[AltRef<'_>],
         ty: &Val,
         rig: Mult,
         span: Span,
@@ -4175,6 +4396,7 @@ impl<'r> Elab<'r> {
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: Vec::new(),
             span,
+            split: None,
         };
         // Matching on a variable refines it in the branches.
         if let ExprKind::Local(x) = &s.kind
@@ -4189,7 +4411,7 @@ impl<'r> Elab<'r> {
                 .map(|(i, a)| Row {
                     pats: vec![(l, self.desugar_pat(&a.pat))],
                     binds: Vec::new(),
-                    rhs: Rc::new(a.rhs.clone()),
+                    rhs: a.rhs,
                     clause: i,
                 })
                 .collect();
@@ -4202,7 +4424,7 @@ impl<'r> Elab<'r> {
         // clauses of a function of the variables do (12-cirkalang.md §9.1):
         // no pair is built, and each variable is refined in the branches
         // (termination checking sees them taken apart).
-        if let Some(cols) = tuple_scrutinee(cx, s, alts) {
+        if let Some(cols) = tuple_scrutinee(cx, s, alts.iter().map(|a| &*a.pat)) {
             // Only the variables that an alternative takes apart are
             // refined: the goal's metas may still depend on the others.
             for &(l, split) in &cols {
@@ -4229,7 +4451,7 @@ impl<'r> Elab<'r> {
                     Row {
                         pats: ls.iter().copied().zip(pats).collect(),
                         binds: Vec::new(),
-                        rhs: Rc::new(a.rhs.clone()),
+                        rhs: a.rhs,
                         clause: i,
                     }
                 })
@@ -4276,7 +4498,7 @@ impl<'r> Elab<'r> {
             .map(|(i, a)| Row {
                 pats: vec![(l, self.desugar_pat(&a.pat))],
                 binds: Vec::new(),
-                rhs: Rc::new(a.rhs.clone()),
+                rhs: a.rhs,
                 clause: i,
             })
             .collect();
@@ -4420,7 +4642,7 @@ impl<'r> Elab<'r> {
                     .zip(c.pats.iter().map(|p| self.desugar_pat(p)))
                     .collect(),
                 binds: Vec::new(),
-                rhs: Rc::new(c.rhs.clone()),
+                rhs: &c.rhs,
                 clause: i,
             })
             .collect();
@@ -4430,6 +4652,7 @@ impl<'r> Elab<'r> {
             spans: clauses.iter().map(|c| c.span).collect(),
             top: cols,
             span,
+            split: None,
         };
         let mut body = self.compile(cx, rows, &goal, Mult::One, &mut ci);
         // The body runs at each call: what it holds is not shared.
@@ -4523,11 +4746,21 @@ impl<'r> Elab<'r> {
     fn compile(
         &self,
         cx: &mut Cxt,
-        mut rows: Vec<Row>,
+        mut rows: Vec<Row<'_>>,
         goal: &Term,
         rig: Mult,
         ci: &mut ClauseInfo,
     ) -> Term {
+        // A nested pattern is matched by splitting once per level of it.
+        let at = rows
+            .first()
+            .and_then(|r| r.pats.first())
+            .map(|(_, p)| p.span)
+            .or(ci.split)
+            .unwrap_or(ci.span);
+        if self.too_deep(at) {
+            return Term::Error;
+        }
         if rows.is_empty() {
             // An empty match on a value whose type has no possible
             // constructor (e.g. `case h of {}` on an empty data type).
@@ -4598,7 +4831,7 @@ impl<'r> Elab<'r> {
                 cx.scope.push((v.clone(), *l));
             }
             let g = self.eval(cx, goal);
-            let t = self.check(cx, &r0.rhs, &g, rig);
+            let t = self.check(cx, r0.rhs, &g, rig);
             cx.scope.truncate(n);
             return t;
         };
@@ -4646,11 +4879,16 @@ impl<'r> Elab<'r> {
                 xty = self.whnf(&self.ty_val(cx, x));
             }
         }
-        match &p.kind {
+        // The branches are compiled with `p` as the pattern split; each
+        // call leaves `ci.split` as it found it.
+        let outer = ci.split.replace(p.span);
+        let t = match &p.kind {
             PatKind::Con(..) => self.split_con(cx, rows, x, &xty, goal, rig, ci, p.span),
             PatKind::Lit(..) => self.split_lit(cx, rows, x, &xty, goal, rig, ci),
             _ => unreachable!("stripped above"),
-        }
+        };
+        ci.split = outer;
+        t
     }
 
     /// Every constructor of the type of `x` is impossible.
@@ -4708,7 +4946,7 @@ impl<'r> Elab<'r> {
     fn split_con(
         &self,
         cx: &mut Cxt,
-        rows: Vec<Row>,
+        rows: Vec<Row<'_>>,
         x: u32,
         xty: &Val,
         goal: &Term,
@@ -4768,6 +5006,7 @@ impl<'r> Elab<'r> {
             .filter(|v| matches!(v, Val::Con(..)));
         let mut alts = Vec::new();
         let mut results = Vec::new();
+        let mut erased_unused = false;
         for &c in &cons {
             let Global::Con {
                 ty: cty,
@@ -4991,7 +5230,12 @@ impl<'r> Elab<'r> {
                 }
             }
             if !x_used {
-                self.use_var(&mut bcx, x, rig, pspan);
+                if xm == Mult::Zero {
+                    // Reported once, after the loop (BUG-0124).
+                    erased_unused = true;
+                } else {
+                    self.use_var(&mut bcx, x, rig, pspan);
+                }
             }
             results.push(bcx.uses.clone());
             alts.push(Alt::Con {
@@ -5000,6 +5244,11 @@ impl<'r> Elab<'r> {
                 refine,
                 body,
             });
+        }
+        if xm == Mult::Zero && rig != Mult::Zero && alts.len() <= 1 && erased_unused {
+            // `use_var` on an erased variable only reports (it records no
+            // use), so this is what the branches did before BUG-0124.
+            self.use_var(cx, x, rig, pspan);
         }
         if xm == Mult::Zero && rig != Mult::Zero && alts.len() > 1 {
             self.report(
@@ -5028,7 +5277,7 @@ impl<'r> Elab<'r> {
     fn split_lit(
         &self,
         cx: &mut Cxt,
-        rows: Vec<Row>,
+        rows: Vec<Row<'_>>,
         x: u32,
         xty: &Val,
         goal: &Term,
@@ -5468,6 +5717,8 @@ impl<'r> Elab<'r> {
         // on (BUG-0080; again below, once constructors with refined fields
         // and the dictionaries of traits are known).
         self.compute_variances();
+        // The checks between the items belong to none of them (BUG-0069).
+        self.end_definition();
         self.check_externs();
         // 3. Traits, the heads of implementations, signatures.
         self.phase.set(Phase::Declarations);
@@ -5478,6 +5729,7 @@ impl<'r> Elab<'r> {
         for i in &impls {
             self.impl_sig(i);
         }
+        self.end_definition();
         self.check_coherence(&impls);
         // The signatures of the functions, each after the signatures of
         // the functions that its type names (`order.rs`).
@@ -5542,6 +5794,7 @@ impl<'r> Elab<'r> {
                 added[k as usize] = start..self.diags.borrow().len();
             }
         }
+        self.end_definition();
         order::in_item_order(&mut self.diags.borrow_mut(), mark, &added);
         // The functions exported to C, now that their types are known.
         self.check_exports();
@@ -5600,6 +5853,7 @@ impl<'r> Elab<'r> {
                 added[k] = std::array::from_fn(|j| start[j]..end[j]);
             }
         }
+        self.end_definition();
         let added = |j: usize| -> Vec<_> { added.iter().map(|a| a[j].clone()).collect() };
         order::in_item_order(&mut self.prog.order, marks[0], &added(0));
         order::in_item_order(&mut self.diags.borrow_mut(), marks[1], &added(1));
@@ -5628,6 +5882,7 @@ impl<'r> Elab<'r> {
                 }
             }
         }
+        self.end_definition();
         if let Some(u) = &*self.used.borrow() {
             self.prog.unused = uses.unused(u);
         }
@@ -5647,6 +5902,7 @@ impl<'r> Elab<'r> {
         self.end_fuel();
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         self.fuel_span.set(None);
         // `main : IO ()`, or `Cap c1 -> ... -> Cap cn -> IO ()`: the
         // capabilities are given at run time (spec-v0.0.7.md §1.2).
@@ -5872,8 +6128,10 @@ impl<'r> Elab<'r> {
     }
 
     fn begin(&self, name: String) {
-        // A run-out of the item before that nothing reported (BUG-0127).
-        self.end_fuel();
+        // A run-out of the item before that nothing reported is reported
+        // there (BUG-0127, `end_definition`).
+        self.end_definition();
+        let reported_too_deep = self.too_deep_defs.borrow().contains(&name);
         // What an elaboration that stopped before it was done left.
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
@@ -5886,7 +6144,10 @@ impl<'r> Elab<'r> {
         *self.current.borrow_mut() = name;
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         self.fuel_span.set(None);
+        self.def_too_deep.set(reported_too_deep);
+        self.def_diags.set(self.diags.borrow().len());
     }
 
     fn data_sig(&mut self, d: &rast::Data) {
@@ -7522,10 +7783,13 @@ impl<'r> Elab<'r> {
         };
         // A budget of its own: the fuel of the definition is left as it
         // is (an alias that unfolds to itself, `t = t`, runs out of it at
-        // its uses, as before).
+        // its uses, as before), and so is whether it stopped at the stack
+        // budget (BUG-0069).
         let (fuel, out) = (self.fuel.get(), self.out_of_fuel.get());
+        let stack = self.out_of_stack.get();
         self.fuel.set(10_000);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         let endless = {
             let ev = self.ev();
             let mut t = ev.eval(&Vec::new(), &ty);
@@ -7546,6 +7810,7 @@ impl<'r> Elab<'r> {
         };
         self.fuel.set(fuel);
         self.out_of_fuel.set(out);
+        self.out_of_stack.set(stack);
         if !endless {
             return;
         }
@@ -8061,6 +8326,7 @@ impl Elab<'_> {
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: vec![l],
             span,
+            split: None,
         };
         let rows = alts
             .iter()
@@ -8068,7 +8334,7 @@ impl Elab<'_> {
             .map(|(i, a)| Row {
                 pats: vec![(l, self.desugar_pat(&a.pat))],
                 binds: Vec::new(),
-                rhs: Rc::new(a.rhs.clone()),
+                rhs: &a.rhs,
                 clause: i,
             })
             .collect();
@@ -8325,7 +8591,11 @@ fn conv_mult(m: rast::Mult) -> Mult {
 /// whether an alternative takes the variable apart (a pattern other than a
 /// variable or `_`): only those are refined in the branches. Other matches
 /// on tuples build the pair and match it.
-fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<(u32, bool)>> {
+fn tuple_scrutinee<'p>(
+    cx: &Cxt,
+    s: &rast::Expr,
+    pats: impl IntoIterator<Item = &'p rast::Pat>,
+) -> Option<Vec<(u32, bool)>> {
     let ExprKind::Tuple(es) = &s.kind else {
         return None;
     };
@@ -8340,8 +8610,8 @@ fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<(
         }
         cols.push((l, false));
     }
-    for a in alts {
-        match &a.pat.kind {
+    for p in pats {
+        match &p.kind {
             PatKind::Tuple(ps) if ps.len() == cols.len() => {
                 for (c, p) in cols.iter_mut().zip(ps) {
                     c.1 |= !matches!(p.kind, PatKind::Var(_) | PatKind::Wild);
@@ -8580,5 +8850,218 @@ mod fuel_tests {
         assert_eq!(p, [Variance::Inv]);
         assert_eq!(q, [Variance::Co]);
         assert_eq!(d, [Variance::Co]);
+    }
+
+    fn too_deep_errors(e: &Elab) -> Vec<Span> {
+        let diags = e.diags.borrow();
+        let deep = diags.iter().filter(|d| d.code.as_deref() == Some("E1010"));
+        deep.map(|d| d.labels[0].span).collect()
+    }
+
+    /// What a walk of the evaluator cut at the stack budget leaves
+    /// ([`Ev::with_stack_flag`]).
+    fn cut(e: &Elab) {
+        e.out_of_fuel.set(true);
+        e.out_of_stack.set(true);
+    }
+
+    /// A walk cut at the stack budget is E1010, not E1220 (BUG-0069), once
+    /// per definition: at the check that sees it (`check_fuel`), in a
+    /// probe (BUG-0127: the probe's own E1010 is dropped with its
+    /// diagnostics, and `check_fuel` reports it again), and after the last
+    /// check of a definition (`end_definition`, from `begin` or after the
+    /// last item). `begin` resets the flag: a run-out of fuel of the next
+    /// definition is E1220. A probe's cut stays set (for the probes
+    /// around it, [`Elab::probe`]), and a later run-out of the same
+    /// definition is not reported again.
+    #[test]
+    fn stack_cuts_are_reported_as_too_deep() {
+        let rp = resolve(
+            "module Main\nf : Int\nf = 1\ng : Int\ng = 2\nh : Int\nh = 3\n\
+             k : Int\nk = 4\np : Int\np = 5\n",
+        );
+        let e = Elab::new(&rp);
+        let item = |name: &str| {
+            let k = rp.globals.iter().position(|g| g.name == name).unwrap();
+            (e.prog.names[k].clone(), rp.globals[k].span)
+        };
+        let [f, g, h, k, p] = ["f", "g", "h", "k", "p"].map(item);
+        // Seen by a check: E1010 there, once.
+        e.begin(f.0.clone());
+        cut(&e);
+        e.check_fuel(f.1);
+        e.check_fuel(f.1);
+        assert_eq!(too_deep_errors(&e), [f.1]);
+        // The next definition runs out of fuel: E1220.
+        e.begin(g.0.clone());
+        assert!(!e.out_of_stack.get());
+        assert!(e.too_deep_defs.borrow().contains(&f.0));
+        e.out_of_fuel.set(true);
+        e.check_fuel(g.1);
+        assert_eq!(fuel_errors(&e), [g.1]);
+        // Cut after the last check: E1010 at the definition when the next
+        // one begins, and it counts as too deep.
+        e.begin(h.0.clone());
+        cut(&e);
+        e.begin(k.0.clone());
+        assert_eq!(too_deep_errors(&e), [f.1, h.1]);
+        assert!(e.too_deep_defs.borrow().contains(&h.0));
+        // Cut after the last check of a definition already reported too
+        // deep (by `too_deep`), the last item: nothing more.
+        e.report(cirkalang_resolve::nested_too_deeply(k.1));
+        cut(&e);
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1]);
+        // A probe that reported E1010 and was cut: E1010 at the probe,
+        // once, and the flag stays set.
+        e.begin(p.0.clone());
+        let probed = e.probe(p.1, || {
+            e.report(cirkalang_resolve::nested_too_deeply(p.1));
+            cut(&e);
+            7
+        });
+        assert_eq!(probed, 7);
+        assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1, p.1]);
+        assert!(e.out_of_stack.get());
+        // A later run-out of the same definition: nothing more.
+        e.out_of_fuel.set(true);
+        e.check_fuel(p.1);
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e).len(), 4);
+        assert_eq!(fuel_errors(&e), [g.1]);
+    }
+
+    /// A cut inside nested probes (a tuple whose first element is a tuple,
+    /// `f = let p = ((deep, 2), 3) in 1`) is E1010 once, and no E1220
+    /// (BUG-0069). Before, the inner probe reported E1010 and cleared the
+    /// flag; the outer one dropped that E1010 and, seeing the run-out
+    /// without the flag, reported E1220.
+    #[test]
+    fn nested_probes_keep_the_cut() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let k = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let (f, span) = (e.prog.names[k].clone(), rp.globals[k].span);
+        e.begin(f);
+        e.probe(span, || {
+            e.probe(span, || {
+                e.report(cirkalang_resolve::nested_too_deeply(span));
+                cut(&e);
+            })
+        });
+        assert_eq!(too_deep_errors(&e), [span]);
+        assert!(fuel_errors(&e).is_empty());
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e), [span]);
+        assert!(fuel_errors(&e).is_empty());
+    }
+
+    /// What is reported after `end_definition` belongs to no definition
+    /// (BUG-0069, e487f75): an E1010 of the definition before mutes its own
+    /// errors, not those of the checks between the items (`check_externs`,
+    /// `check_coherence`), whatever pass reported the E1010.
+    #[test]
+    fn errors_after_the_end_of_a_deep_definition_are_kept() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let k = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let (f, span) = (e.prog.names[k].clone(), rp.globals[k].span);
+        let errors = |code: &str| {
+            let diags = e.diags.borrow();
+            diags
+                .iter()
+                .filter(|d| d.code.as_deref() == Some(code))
+                .count()
+        };
+        e.begin(f);
+        e.report(cirkalang_resolve::nested_too_deeply(span));
+        // Muted while the definition lasts.
+        e.report(e.error("E1270", span, "an error of the definition"));
+        assert_eq!(errors("E1270"), 0);
+        e.end_definition();
+        e.report(e.error("E1270", span, "an error between the items"));
+        assert_eq!(errors("E1010"), 1);
+        assert_eq!(errors("E1270"), 1);
+    }
+
+    /// The walks over types with fuel of their own (the variances, BUG-0127)
+    /// leave the flag of a stack cut as they found it (BUG-0069): a cut of
+    /// theirs is not the definition's, and a cut of the definition stays
+    /// its own. A cut variance walk makes the type invariant.
+    #[test]
+    fn variance_walks_keep_the_stack_flag() {
+        let rp = resolve("module Main\ndata Q a = MkQ a\nf : Int\nf = 1\n");
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut e = Elab::new(&rp);
+                e.run();
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                let q = GName(at("Q") as u32);
+                let f = e.prog.names[at("f")].clone();
+                // A cut of the definition, reported: kept.
+                e.begin(f.clone());
+                cut(&e);
+                e.check_fuel(rp.globals[at("f")].span);
+                e.compute_variances();
+                let kept = (e.out_of_fuel.get(), e.out_of_stack.get());
+                // Every walk cut: `Q` is invariant, and nothing is left set.
+                e.begin(f);
+                cirka_diagnostics::stack::set_budget(0);
+                e.compute_variances();
+                cirka_diagnostics::stack::set_budget(usize::MAX);
+                let left = (e.out_of_fuel.get(), e.out_of_stack.get());
+                (kept, left, e.prog.variances[&q].clone())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (kept, left, q) = found;
+        assert_eq!(kept, (true, true));
+        assert_eq!(left, (false, false));
+        assert_eq!(q, [Variance::Inv]);
+    }
+
+    /// The same for the walk of `endless_refinements` (BUG-0069), which
+    /// has fuel of its own: cut at the stack budget, it leaves the flags as
+    /// it found them, both a cut of the definition and none, and reports
+    /// nothing.
+    #[test]
+    fn endless_refinements_keep_the_stack_flag() {
+        /// The walk of `t` cut at once: the flags after it, and how many
+        /// diagnostics it added.
+        fn walk(e: &mut Elab, t: GName) -> ((bool, bool), usize) {
+            let diags = e.diags.borrow().len();
+            cirka_diagnostics::stack::set_budget(0);
+            e.endless_refinements(t);
+            cirka_diagnostics::stack::set_budget(usize::MAX);
+            let flags = (e.out_of_fuel.get(), e.out_of_stack.get());
+            (flags, e.diags.borrow().len() - diags)
+        }
+        let rp = resolve("module Main\nt : Type\nt = Int\nf : Int\nf = 1\n");
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut e = Elab::new(&rp);
+                e.run();
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                let t = GName(at("t") as u32);
+                let f = e.prog.names[at("f")].clone();
+                // No cut of the definition: none left.
+                e.begin(f.clone());
+                let clean = walk(&mut e, t);
+                // A cut of the definition, reported: kept.
+                e.begin(f);
+                cut(&e);
+                e.check_fuel(rp.globals[at("f")].span);
+                let kept = walk(&mut e, t);
+                (clean, kept)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (clean, kept) = found;
+        assert_eq!(clean, ((false, false), 0));
+        assert_eq!(kept, ((true, true), 0));
     }
 }

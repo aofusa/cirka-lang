@@ -17,7 +17,7 @@ use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
-pub use cirkalang_syntax::{Chooser, Syntax};
+pub use cirkalang_syntax::{Chooser, Syntax, nested_too_deeply};
 use rast::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

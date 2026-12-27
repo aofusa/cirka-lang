@@ -2,7 +2,8 @@
 """The report of scripts/bench-compare.sh (FEAT-1046, 10-testing.md §6.4).
 
     python3 -I scripts/bench-compare-report.py RES_DIR OUT_DIR \\
-        --base SHA --head SHA [--wall-flag 1.05] [--ir-flag 1.01]
+        --base SHA --head SHA [--wall-flag 1.05] [--ir-flag 1.01] \\
+        [--compile COMPILE_DIR]
 
 RES_DIR holds one directory per measured program, `<name>.<impl>`, with
 the files the script writes:
@@ -42,6 +43,13 @@ only flagged:
                         above the highest base count times the flag; its
                         ranges overlapping, or being closer than the flag,
                         is not a slowdown (BUG-0205)
+
+With --compile, COMPILE_DIR holds the compile times of the script's step 8
+(BUG-0069): inputs.tsv (input, what it is) and results.tsv (input, tree,
+run, milliseconds, maximum RSS in KiB or empty, state). They are appended
+to report.md under their own heading, after the summary, and to
+report.json as `compile_time`. They are never flagged and never fail the
+run.
 
 Standard library only.
 """
@@ -316,6 +324,93 @@ def markdown(entries, base, head, wall_flag, ir_flag):
     return "\n".join(out)
 
 
+def compile_entries(inputs_tsv, results_tsv):
+    """The compile times per input (the script's step 8): for each tree the
+    median, lowest and highest milliseconds and the highest RSS of the runs
+    that ended well, the states of the others, and the ratio head / base of
+    the medians."""
+    order, what = [], {}
+    for line in inputs_tsv.splitlines():
+        if not line.strip():
+            continue
+        name, _, desc = line.partition("\t")
+        order.append(name)
+        what[name] = desc
+    runs = {}
+    for line in results_tsv.splitlines():
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        if len(cols) != 6:
+            continue
+        name, tree, _run, ms, rss, state = cols
+        if name not in what:
+            order.append(name)
+            what[name] = ""
+        runs.setdefault((name, tree), []).append((ms, rss, state))
+    entries = []
+    for name in order:
+        e = {"input": name, "what": what[name]}
+        for tree in ("base", "head"):
+            rs = runs.get((name, tree), [])
+            ok = [r for r in rs if r[2] == "ok" and r[0].isdigit()]
+            ms = [int(r[0]) for r in ok]
+            rss = [int(r[1]) for r in ok if r[1].isdigit()]
+            e[tree] = {
+                "runs": len(rs),
+                "ok": len(ok),
+                "ms": ms,
+                "median_ms": statistics.median(ms) if ms else None,
+                "min_ms": min(ms) if ms else None,
+                "max_ms": max(ms) if ms else None,
+                "max_rss_kib": max(rss) if rss else None,
+                "other_states": sorted({r[2] for r in rs if r[2] != "ok"}),
+            }
+        b, h = e["base"]["median_ms"], e["head"]["median_ms"]
+        e["ratio"] = h / b if b and h is not None else None
+        entries.append(e)
+    return entries
+
+
+def compile_markdown(entries):
+    out = [
+        "### Compile time (`cirka check`, BUG-0069)",
+        "",
+        "- generated v2 programs; each tree's release `cirka check --syntax=v2`, the trees "
+        "alternating; time is the median of the runs that ended well (lowest to highest), "
+        "RSS the highest of them (`/usr/bin/time`); ratio = head / base. Not flagged.",
+        "",
+        "| input | base | head | ratio | base max RSS | head max RSS | notes |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+
+    def time_cell(t):
+        if t["median_ms"] is None:
+            return "-"
+        return (
+            f"{t['median_ms'] / 1000:.2f} s ({t['min_ms'] / 1000:.2f} to "
+            f"{t['max_ms'] / 1000:.2f}, {t['ok']} runs)"
+        )
+
+    def rss_cell(t):
+        if t["max_rss_kib"] is None:
+            return "-"
+        return f"{t['max_rss_kib'] / 1024:.0f} MiB"
+
+    for e in entries:
+        notes = []
+        for tree in ("base", "head"):
+            if e[tree]["other_states"]:
+                notes.append(f"{tree}: {', '.join(e[tree]['other_states'])}")
+        ratio = fmt_ratio(e["ratio"]) if e["ratio"] is not None else "-"
+        out.append(
+            f"| `{e['input']}` ({e['what']}) | {time_cell(e['base'])} | {time_cell(e['head'])} | "
+            f"{ratio} | {rss_cell(e['base'])} | {rss_cell(e['head'])} | {'; '.join(notes) or '-'} |"
+        )
+    out.append("")
+    return "\n".join(out)
+
+
 def self_test():
     """The flag rule of the instruction counts (BUG-0205); run by
     `python3 -I scripts/bench-compare-report.py --self-test`, from the Rust
@@ -340,6 +435,29 @@ def self_test():
     assert f([55_222_996, 59_915_580, 56_286_065], [58_451_317, 57_899_136, 58_869_134], True) is None
     e = ir_entry([1, 3, 2], [4, 6, 5], True, flag)
     assert e["base_range"] == [1, 3] and e["head_range"] == [4, 6] and e["runs"] == [3, 3]
+    # The compile times: medians of the runs that ended well, the states of
+    # the others, the ratio of the medians.
+    c = compile_entries(
+        "list-1000\tlist literal\nchain\tchain\n",
+        "list-1000\tbase\t1\t500\t90000\tok\n"
+        "list-1000\thead\t1\t600\t95000\tok\n"
+        "list-1000\thead\t2\t700\t\tok\n"
+        "list-1000\tbase\t2\t520\t91000\tok\n"
+        "list-1000\tbase\t3\t510\t89000\tok\n"
+        "list-1000\thead\t3\t650\t96000\tok\n"
+        "chain\tbase\t1\t300000\t\ttimeout\n"
+        "chain\tbase\t2\t\t\tskipped\n"
+        "chain\thead\t1\t900\t80000\tok\n",
+    )
+    assert [e["input"] for e in c] == ["list-1000", "chain"]
+    assert c[0]["base"]["median_ms"] == 510 and c[0]["head"]["median_ms"] == 650
+    assert c[0]["base"]["max_rss_kib"] == 91000 and c[0]["head"]["max_rss_kib"] == 96000
+    assert abs(c[0]["ratio"] - 650 / 510) < 1e-9
+    assert c[1]["base"]["median_ms"] is None and c[1]["ratio"] is None
+    assert c[1]["base"]["other_states"] == ["skipped", "timeout"]
+    md = compile_markdown(c)
+    assert "| `list-1000` (list literal) | 0.51 s (0.50 to 0.52, 3 runs) |" in md
+    assert "base: skipped, timeout" in md
     print("bench-compare-report: self-test ok")
     return 0
 
@@ -354,6 +472,7 @@ def main():
     ap.add_argument("--head", default="")
     ap.add_argument("--wall-flag", type=float, default=1.05)
     ap.add_argument("--ir-flag", type=float, default=1.01)
+    ap.add_argument("--compile", default="")
     a = ap.parse_args()
     labels = sorted(
         d for d in os.listdir(a.res) if os.path.isdir(os.path.join(a.res, d))
@@ -361,6 +480,13 @@ def main():
     entries = [program(os.path.join(a.res, d), d, a.wall_flag, a.ir_flag) for d in labels]
     os.makedirs(a.out, exist_ok=True)
     md = markdown(entries, a.base, a.head, a.wall_flag, a.ir_flag)
+    compile_time = None
+    if a.compile:
+        compile_time = compile_entries(
+            read(os.path.join(a.compile, "inputs.tsv")),
+            read(os.path.join(a.compile, "results.tsv")),
+        )
+        md += "\n" + compile_markdown(compile_time)
     with open(os.path.join(a.out, "report.md"), "w", encoding="utf-8") as f:
         f.write(md)
     doc = {
@@ -370,6 +496,8 @@ def main():
         "ir_flag": a.ir_flag,
         "programs": entries,
     }
+    if compile_time is not None:
+        doc["compile_time"] = compile_time
     with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2, sort_keys=True)
         f.write("\n")
