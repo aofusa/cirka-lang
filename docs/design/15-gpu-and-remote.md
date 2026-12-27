@@ -608,7 +608,7 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
     run のハーネスと同じく引数は渡さない。単体テストの引数は `--test-threads=1`。
 - CI: 先頭コミットに `ci-cross: windows-tests` を書くと、クロスのジョブが `--tests` で作り、`check-cross-artifacts.py --tests` で検査して
   (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない。`gui/` の `gui_triangle`・`gui_input_echo` は `SDL3.dll` と
-  `vulkan-1.dll` も import する。`gui_audio_tone` は `SDL3.dll` だけを要り、`vulkan-1.dll` を import するかは検査の行に出すだけ。`SDL3.dll` が隣にある)、成果物
+  `vulkan-1.dll` も import する。`gui_audio_tone` は `SDL3.dll` だけを要り、`vulkan-1.dll` を import するかは検査の行に出すだけ。`SDL3.dll` が隣にある。`vulkan-1.dll` から import する関数は、拡張の接尾辞のない本体の関数か `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個だけで、他の名前と序数は失敗にする: 21 §8.2)、成果物
   `cross-windows-tests` に置く ([10-testing.md](10-testing.md) §6.3)。CI は動かさない。
 
 #### 3.2.5 Mac のテスト (FEAT-0053、ADR-286)

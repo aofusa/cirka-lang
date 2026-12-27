@@ -480,6 +480,12 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
     見本は `manifest.tsv` に載せない (ウィンドウを開くため、`win-run-tests.ps1` は動かさない)。
   - **`layout_check.c`**: `-fsyntax-only` で、xwin の `crt/include` と `sdk/include/{ucrt,um,shared}` を `-isystem` に渡す。外れればビルドが失敗する。
   - **検査**: 3 つの見本がそろい、どれも `SDL3.dll` を import し (`gui_triangle`・`gui_input_echo` は `vulkan-1.dll` も。`gui_audio_tone` は音声を開くだけで Vulkan の関数を呼ばず、`/opt:ref` が使わない import を落とすので要らない。import するかは検査の行に出すだけで、条件にしない)、C ランタイムの DLL を import しないこと、隣の `SDL3.dll` が x86-64 の PE であること。
+  - **`vulkan-1.dll` の import の規則** (`--tests` が各見本の import の名前を PE の import の検索表 (descriptor の `OriginalFirstThunk`。0 なら `FirstThunk`) から読む): 名前は次のどれかでなければならない。
+    拡張の接尾辞のない本体の関数 (名前が小文字か数字で終わる)、または `VK_KHR_surface` の 5 つ (`vkDestroySurfaceKHR`・`vkGetPhysicalDeviceSurfaceSupportKHR`・`vkGetPhysicalDeviceSurfaceCapabilitiesKHR`・`vkGetPhysicalDeviceSurfaceFormatsKHR`・`vkGetPhysicalDeviceSurfacePresentModesKHR`) と
+    `VK_KHR_swapchain` の 5 つ (`vkCreateSwapchainKHR`・`vkDestroySwapchainKHR`・`vkGetSwapchainImagesKHR`・`vkAcquireNextImageKHR`・`vkQueuePresentKHR`)。
+    それ以外の名前と、序数での import は、見本と名前を書いて失敗にする (Windows のローダは輸出しないので、そのプログラムは起動しない)。見本ごとの行に `vulkan-1.dll` から import した関数の数を出す。
+    今 `Vulkan.cirka` が直接呼ぶ関数は 94 (Vulkan 1.0 の 84 と、上の 2 つの拡張の 10)。`vkCreateHeadlessSurfaceEXT` は `vkGetInstanceProcAddr` を通す。
+    1.1 以降の本体の関数を直接呼ぶときは、必要なローダーの版が上がる (`vkGetPhysicalDeviceProperties2`・`vkWaitSemaphores` など。古いローダーは輸出しない)。今の本体の呼び出し 84 はどれも Vulkan 1.0 である。
 - **macOS** (`ci-cross: macos-runtime` の既存の流れを広げる): `docker/Dockerfile.macos` が
   - ランタイム (P4-4d の `cirka_main_thread_call` を含む) を今までどおり 2 つのターゲットで作り、
   - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。37,513,597 バイト、SHA-256 `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`。レビューの値で、主のセッションのダウンロードも一致した) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。

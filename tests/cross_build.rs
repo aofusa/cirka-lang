@@ -2433,6 +2433,209 @@ fn the_checker_checks_the_windows_test_binaries() {
     assert_eq!(code, 2);
 }
 
+/// One import of a fake PE: a function by name, or by ordinal.
+enum Imp<'a> {
+    Name(&'a str),
+    Ordinal(u16),
+}
+
+/// Like `pe`, with the functions each DLL imports: for each `(dll, imports)`
+/// a descriptor whose lookup table (OriginalFirstThunk) holds 64-bit thunks,
+/// a hint/name entry for a name and the high bit for an ordinal.
+fn pe_funcs(machine: u16, subsystem: u16, dlls: &[(&str, Vec<Imp>)]) -> Vec<u8> {
+    let pe_off = 0x40;
+    let optsize = 112 + 16 * 8;
+    let mut h = vec![0u8; 0x200];
+    h[0..2].copy_from_slice(b"MZ");
+    put32(&mut h, 0x3C, pe_off as u32);
+    h[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    put16(&mut h, pe_off + 4, machine);
+    put16(&mut h, pe_off + 6, 1);
+    put16(&mut h, pe_off + 20, optsize as u16);
+    let opt = pe_off + 24;
+    put16(&mut h, opt, 0x20B);
+    put16(&mut h, opt + 68, subsystem);
+    let mut idata = vec![0u8; 20 * (dlls.len() + 1)];
+    for (i, (dll, imports)) in dlls.iter().enumerate() {
+        let name_at = idata.len();
+        idata.extend_from_slice(dll.as_bytes());
+        idata.push(0);
+        while !idata.len().is_multiple_of(8) {
+            idata.push(0);
+        }
+        let table = idata.len();
+        idata.extend(vec![0u8; 8 * (imports.len() + 1)]);
+        for (j, imp) in imports.iter().enumerate() {
+            let thunk: u64 = match imp {
+                Imp::Ordinal(n) => (1 << 63) | u64::from(*n),
+                Imp::Name(n) => {
+                    while !idata.len().is_multiple_of(2) {
+                        idata.push(0);
+                    }
+                    let at = idata.len();
+                    idata.extend_from_slice(&[0, 0]);
+                    idata.extend_from_slice(n.as_bytes());
+                    idata.push(0);
+                    0x1000 + at as u64
+                }
+            };
+            idata[table + 8 * j..table + 8 * j + 8].copy_from_slice(&thunk.to_le_bytes());
+        }
+        put32(&mut idata, 20 * i, 0x1000 + table as u32);
+        put32(&mut idata, 20 * i + 12, 0x1000 + name_at as u32);
+        put32(&mut idata, 20 * i + 16, 0x1000 + table as u32);
+    }
+    let dirs = opt + 112;
+    put32(&mut h, dirs + 8, 0x1000);
+    put32(&mut h, dirs + 12, (20 * (dlls.len() + 1)) as u32);
+    let sec = opt + optsize;
+    h[sec..sec + 8].copy_from_slice(b".idata\0\0");
+    put32(&mut h, sec + 8, idata.len() as u32);
+    put32(&mut h, sec + 12, 0x1000);
+    put32(&mut h, sec + 16, idata.len() as u32);
+    put32(&mut h, sec + 20, 0x200);
+    h.extend(idata);
+    h
+}
+
+/// The functions a sample imports from vulkan-1.dll are ones the Windows
+/// loader exports: core names (no extension suffix) and the ten of
+/// VK_KHR_surface and VK_KHR_swapchain. An extension function (it is reached
+/// through vkGetInstanceProcAddr) and an ordinal fail, each with the sample
+/// and the name; the line says how many there are.
+#[test]
+fn the_checker_reads_the_vulkan_imports_of_the_gui_samples() {
+    let d = fresh("tests-win-vulkan-imports");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let gui = t.join("gui");
+    let sample = |vulkan: Vec<Imp>| {
+        pe_funcs(
+            0x8664,
+            3,
+            &[
+                ("KERNEL32.dll", vec![Imp::Name("ExitProcess")]),
+                ("SDL3.dll", vec![Imp::Name("SDL_Init")]),
+                ("vulkan-1.dll", vulkan),
+            ],
+        )
+    };
+    let allowed = vec![
+        Imp::Name("vkCreateInstance"),
+        Imp::Name("vkCmdDraw"),
+        Imp::Name("vkGetDeviceQueue"),
+        Imp::Name("vkDestroySurfaceKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceSupportKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceCapabilitiesKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceFormatsKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfacePresentModesKHR"),
+        Imp::Name("vkCreateSwapchainKHR"),
+        Imp::Name("vkDestroySwapchainKHR"),
+        Imp::Name("vkGetSwapchainImagesKHR"),
+        Imp::Name("vkAcquireNextImageKHR"),
+        Imp::Name("vkQueuePresentKHR"),
+    ];
+    std::fs::write(gui.join("gui_triangle.exe"), sample(allowed)).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(
+            |l| l.contains("gui_triangle.exe") && l.ends_with(", 13 functions of vulkan-1.dll")
+        ),
+        "{out}"
+    );
+    // The functions of other extensions, and of a later core version's
+    // suffix-less names, are judged by the rule: EXT, other KHR and vendor
+    // names fail; a name with no suffix passes.
+    for (bad, why) in [
+        (
+            "vkCreateHeadlessSurfaceEXT",
+            "imports vkCreateHeadlessSurfaceEXT from vulkan-1.dll",
+        ),
+        (
+            "vkCmdPushDescriptorSetKHR",
+            "imports vkCmdPushDescriptorSetKHR from vulkan-1.dll",
+        ),
+        (
+            "vkGetSwapchainStatusKHR",
+            "imports vkGetSwapchainStatusKHR from vulkan-1.dll",
+        ),
+        (
+            "vkCmdDrawMeshTasksNV",
+            "imports vkCmdDrawMeshTasksNV from vulkan-1.dll",
+        ),
+    ] {
+        let imports = vec![Imp::Name("vkCreateInstance"), Imp::Name(bad)];
+        std::fs::write(gui.join("gui_triangle.exe"), sample(imports)).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{bad}: {out}");
+        assert!(
+            out.contains("FAIL")
+                && out.contains("gui_triangle.exe")
+                && out.contains(why)
+                && out.contains("does not export"),
+            "{bad}: {out}"
+        );
+        assert!(!out.contains("Traceback"), "{bad}: {out}");
+    }
+    // An ordinal import fails too, in any sample that has the loader.
+    let imports = vec![Imp::Name("vkCreateInstance"), Imp::Ordinal(7)];
+    std::fs::write(gui.join("gui_input_echo.exe"), sample(imports)).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_input_echo.exe") && out.contains("by ordinal 7"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_input_echo.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    std::fs::write(
+        gui.join("gui_triangle.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    // The tone that imports the loader is judged by the same rule.
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        sample(vec![Imp::Name("vkCreateDebugUtilsMessengerEXT")]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_audio_tone.exe") && out.contains("vkCreateDebugUtilsMessengerEXT"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l.contains("gui_audio_tone.exe")
+            && l.contains("also imports vulkan-1.dll (not required): 1 functions of vulkan-1.dll")),
+        "{out}"
+    );
+}
+
 /// The SDL3 samples in `tests-win/gui` (FEAT-0335, 21-gui-input-audio.md
 /// §8.2): each program imports SDL3.dll and no C runtime DLL, the triangle
 /// and the echo also vulkan-1.dll (the tone needs only SDL3.dll), the three

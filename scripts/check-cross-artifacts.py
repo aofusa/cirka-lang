@@ -31,6 +31,13 @@ gui_audio_tone.exe, each checked the same way. The triangle and the echo
 also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
 audio and calls no Vulkan function: whether it imports vulkan-1.dll is
 printed in its line, not judged). SDL3.dll is beside them (an x86-64 PE).
+Every function a sample imports from vulkan-1.dll (read from the import
+lookup table, by name or by ordinal) must be one the Windows loader exports:
+a core function (a name with no extension suffix: it ends in a lowercase
+letter or a digit), or one of the five functions of VK_KHR_surface and the
+five of VK_KHR_swapchain. Any other name, and any ordinal import, fails with
+the sample and the name: the program would not start. The line of a sample
+says how many functions it imports from vulkan-1.dll.
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
@@ -97,6 +104,25 @@ GUI_REQUIRED_DLLS = {
     "gui_audio_tone": ("SDL3.dll",),
 }
 GUI_DLL = "SDL3.dll"
+VULKAN_DLL = "vulkan-1.dll"
+# What the Windows loader (vulkan-1.dll) exports besides the core functions:
+# VK_KHR_surface and VK_KHR_swapchain. The other extensions' functions are
+# reached through vkGetInstanceProcAddr; importing one directly makes the
+# program fail to start.
+VULKAN_LOADER_KHR = frozenset(
+    (
+        "vkDestroySurfaceKHR",
+        "vkGetPhysicalDeviceSurfaceSupportKHR",
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        "vkGetPhysicalDeviceSurfacePresentModesKHR",
+        "vkCreateSwapchainKHR",
+        "vkDestroySwapchainKHR",
+        "vkGetSwapchainImagesKHR",
+        "vkAcquireNextImageKHR",
+        "vkQueuePresentKHR",
+    )
+)
 
 
 def forbidden_dll(name):
@@ -237,6 +263,91 @@ def pe_info(data):
             names.append(cstring(offset(u32(data, p + name_at))))
             p += size
     return machine, magic, subsystem, names
+
+
+def pe_function_imports(data):
+    """{lower-case DLL name: [function name or ordinal]} of a PE32+ file's
+    import table: each descriptor's lookup table (OriginalFirstThunk, or
+    FirstThunk when that is 0) of 64-bit thunks, which hold a hint/name RVA
+    or, with the high bit set, an ordinal (an int). Every offset is checked."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    nsec = u16(data, pe + 6)
+    optsize = u16(data, pe + 20)
+    opt = pe + 24
+    if u16(data, opt) != 0x20B:
+        raise Bad("not a PE32+ file")
+    sections = []
+    for i in range(nsec):
+        s = opt + optsize + 40 * i
+        if s + 40 > len(data):
+            raise Bad("truncated section table")
+        vsize, va, rsize, raw = struct.unpack_from("<IIII", data, s + 8)
+        sections.append((va, max(vsize, rsize), raw))
+
+    def offset(rva):
+        for va, size, raw in sections:
+            if va <= rva < va + size:
+                return raw + rva - va
+        raise Bad(f"RVA {rva:#x} is outside every section")
+
+    def cstring(off):
+        end = data.find(b"\0", off)
+        if off < 0 or off >= len(data) or end < 0:
+            raise Bad("unterminated name")
+        return data[off:end].decode("ascii", "replace")
+
+    result = {}
+    entry = opt + 112 + 8  # data directory 1: the imports
+    if entry + 8 > len(data):
+        return result
+    rva = u32(data, entry)
+    if not rva:
+        return result
+    p = offset(rva)
+    while True:
+        if p + 20 > len(data):
+            raise Bad("truncated import table")
+        if not any(data[p : p + 20]):
+            break
+        lookup, _, _, name_rva, first = struct.unpack_from("<IIIII", data, p)
+        funcs = result.setdefault(cstring(offset(name_rva)).lower(), [])
+        thunk = lookup or first
+        if thunk:
+            t = offset(thunk)
+            while True:
+                if t + 8 > len(data):
+                    raise Bad("truncated import lookup table")
+                (value,) = struct.unpack_from("<Q", data, t)
+                if value == 0:
+                    break
+                if value >> 63:
+                    funcs.append(value & 0xFFFF)
+                else:
+                    n = offset(value & 0x7FFFFFFF)
+                    if n + 2 > len(data):
+                        raise Bad("truncated hint/name entry")
+                    funcs.append(cstring(n + 2))
+                t += 8
+        p += 20
+    return result
+
+
+def vulkan_import_problem(name):
+    """Why a program may not import `name` (a function name, or an ordinal
+    as an int) from vulkan-1.dll: the loader does not export it, so the
+    program would not start. None when it is allowed."""
+    if isinstance(name, int):
+        return f"imports vulkan-1.dll by ordinal {name} (only names are allowed)"
+    if name in VULKAN_LOADER_KHR or re.match(r"vk[A-Za-z0-9_]*[a-z0-9]\Z", name):
+        return None
+    return (
+        f"imports {name} from vulkan-1.dll, which the Windows loader does not export"
+        " (reach it through vkGetInstanceProcAddr)"
+    )
 
 
 def missing_dlls(required, dlls):
@@ -745,15 +856,20 @@ def check_tests(root):
 
 
 def check_gui_exe(path, required):
-    """[`check_pe`] with the DLLs `required`; the line also says whether the
-    program imports vulkan-1.dll (the tone's need not)."""
+    """[`check_pe`] with the DLLs `required`; the functions it imports from
+    vulkan-1.dll must be ones the loader exports ([`vulkan_import_problem`]),
+    and the line says how many there are (none for a tone that has no
+    Vulkan import)."""
     summary = check_pe(path, required)
-    if "vulkan-1.dll" in (r.lower() for r in required):
-        return summary
-    dlls = pe_info(read(path))[3]
-    if "vulkan-1.dll" in (d.lower() for d in dlls):
-        return summary + ", also imports vulkan-1.dll (not required)"
-    return summary + ", does not import vulkan-1.dll"
+    funcs = pe_function_imports(read(path)).get(VULKAN_DLL)
+    if funcs is None:
+        return summary + ", does not import vulkan-1.dll"
+    bad = [p for p in map(vulkan_import_problem, funcs) if p]
+    if bad:
+        more = f" (and {len(bad) - 3} more)" if len(bad) > 3 else ""
+        raise Bad("; ".join(bad[:3]) + more)
+    also = "" if VULKAN_DLL in (r.lower() for r in required) else "also imports vulkan-1.dll (not required): "
+    return f"{summary}, {also}{len(funcs)} functions of vulkan-1.dll"
 
 
 def check_gui(tests):
@@ -820,6 +936,11 @@ def self_test():
     triangle = GUI_REQUIRED_DLLS["gui_triangle"]
     expect("no required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.DLL", "VULKAN-1.dll"]), [])
     expect("a required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    for name in ("vkCreateInstance", "vkCmdDraw", "vkGetPhysicalDeviceProperties", "vkCmdDraw2", "vkQueuePresentKHR", "vkAcquireNextImageKHR"):
+        expect(f"allowed {name}", vulkan_import_problem(name), None)
+    for name in ("vkCreateHeadlessSurfaceEXT", "vkCreateDebugUtilsMessengerEXT", "vkCmdPushDescriptorSetKHR", "vkGetSwapchainStatusKHR", "other"):
+        expect(f"refused {name}", vulkan_import_problem(name) is not None, True)
+    expect("refused ordinal", "ordinal 7" in (vulkan_import_problem(7) or ""), True)
     expect("the tone needs SDL3 only", missing_dlls(GUI_REQUIRED_DLLS["gui_audio_tone"], ["KERNEL32.dll", "SDL3.dll"]), [])
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
