@@ -6264,3 +6264,91 @@ fn as_kept_leaves_no_trace() {
     assert_eq!(metas.trail_state(), (0, 0));
     assert_eq!(metas.sol.borrow().len(), 3, "metas were left");
 }
+
+/// A meta applied only to variables is shown `_` alone where an escape is
+/// reported ([`crate::elab::hide_meta_spines`], BUG-0327); applied to other
+/// terms, it keeps them, and the rest of the term is kept.
+#[test]
+fn meta_spines_of_variables_are_hidden() {
+    use crate::elab::hide_meta_spines;
+    use std::rc::Rc;
+    use tt::{Icit, Term};
+    let app = |f: Term, a: Term| Term::App(Rc::new(f), Rc::new(a), Icit::Expl);
+    let g = Term::Global(tt::GName(0));
+    let in_vars = app(app(Term::Meta(3), Term::Var(0)), Term::Var(2));
+    assert_eq!(
+        hide_meta_spines(&app(g.clone(), in_vars)),
+        app(g.clone(), Term::Meta(3))
+    );
+    let in_type = app(app(Term::Meta(3), Term::Var(0)), g.clone());
+    assert_eq!(hide_meta_spines(&in_type), in_type);
+    let rigid = app(g.clone(), Term::Var(0));
+    assert_eq!(hide_meta_spines(&rigid), rigid);
+}
+
+/// The errors of `src` ([`elab_core_v2`]), each as its message and notes.
+fn error_notes(src: &str) -> Vec<(String, Vec<String>)> {
+    let e = elab_core_v2(src);
+    assert!(e.program.is_none(), "it succeeded");
+    e.diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| (d.message.clone(), d.notes.clone()))
+        .collect()
+}
+
+/// A region escaping in a function with a parameter (BUG-0327, as
+/// `fail/vulkan/escape_arg`): the unknown result type `?a n`, which a
+/// failed first-order step solved as `Arena n`, is shown `_`, the note on
+/// the escape is given, and it is the only error (the result type is not
+/// reported again as not determined).
+#[test]
+fn an_escape_in_a_function_with_a_parameter_is_explained() {
+    let src = "module Main;\n\n\
+               import Data.Region;\n\n\
+               fn keep[implicit r : _](reg : Arena r) -> RIO r (Arena r) { liftRIO (pure reg) }\n\n\
+               fn escape(n : Int) -> IO () do {\n  \
+               h <- withRegion (\\r, reg => keep reg);\n  \
+               pure ()\n}\n\n\
+               fn main() -> IO () { escape 1 }\n";
+    let errors = error_notes(src);
+    assert_eq!(
+        errors,
+        vec![(
+            "type mismatch".to_string(),
+            vec![
+                "expected `RIO r _`".to_string(),
+                "   found `RIO r (Arena r)`".to_string(),
+                "the region `r` exists only inside the borrow or `withRegion` that binds it, \
+                 so neither a reference into it nor a computation in it can be the result"
+                    .to_string(),
+            ]
+        )]
+    );
+}
+
+/// The type found is shown with the head that a failed first-order step
+/// solved (BUG-0327, as `fail/refine/refined_function_in_data`): `pure
+/// (divNZ 10)` against `IO (Int -> Int)` solves `?f := IO`, then fails on
+/// the refinement of the parameter; the error shows `IO (…)` and tells
+/// that only the refinements differ.
+#[test]
+fn a_failed_first_order_head_is_shown() {
+    let src = "module Main;\n\n\
+               fn k() -> IO (Int -> Int) { pure (divNZ 10) }\n\n\
+               fn main() -> IO () { pure () }\n";
+    let errors = error_notes(src);
+    assert_eq!(
+        errors,
+        vec![(
+            "type mismatch".to_string(),
+            vec![
+                "expected `IO (Int -> Int)`".to_string(),
+                "   found `IO (refined(d : Int | d /= 0) -> Int)`".to_string(),
+                "the types differ only in the refinements of a function type inside them, \
+                 which must be the same there"
+                    .to_string(),
+            ]
+        )]
+    );
+}

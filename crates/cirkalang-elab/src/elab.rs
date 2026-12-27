@@ -2010,124 +2010,223 @@ impl<'r> Elab<'r> {
                 } else {
                     (expected, actual)
                 };
-                let (es, fs) = (self.show(span, cx, expected), self.show(span, cx, actual));
-                let mut d = self
-                    .error("E1200", span, "type mismatch")
-                    .with_note(format!("expected `{es}`"))
-                    .with_note(format!("   found `{fs}`"));
-                // A function with a precondition, as a value without the
-                // parameters it names (FEAT-0305).
-                let precondition = self.precondition_differs(cx, expected, actual, span);
-                // Types computed by functions (a protocol and its dual,
-                // spec-v0.0.7.md §3.3) are also shown computed (a
-                // precondition as written).
-                let (eu, fu) = (
-                    self.show_unfolded(span, cx, expected),
-                    self.show_unfolded(span, cx, actual),
-                );
-                if (eu != es || fu != fs) && eu != fu {
-                    d = d
-                        .with_note(format!("expected (unfolded) `{eu}`"))
-                        .with_note(format!("   found (unfolded) `{fu}`"));
-                }
-                if let Some(r) = self.escaping_region(cx, expected, actual) {
-                    d = d
-                        .with_note(format!(
-                            "the region `{r}` exists only inside the borrow or `withRegion` \
-                             that binds it, so neither a reference into it nor a computation \
-                             in it can be the result"
-                        ))
-                        .with_help(
-                            "return a value read through the reference instead \
-                             (spec-v0.0.3.md §2.1, §3.1)",
-                        );
-                    // The result type is not reported again as unknown.
-                    self.fail_metas(&self.quote(cx, expected));
-                } else if let Some(pd) = precondition {
-                    if pd.expected.is_some() && pd.actual.is_some() {
-                        d = d.with_note(
-                            "functions with different preconditions have different types",
-                        );
-                    }
-                    d = d.with_help(self.precondition_help(&pd, span));
-                } else if let Some(diff) = self.refinement_difference(cx, compared.0, compared.1) {
-                    d = match diff {
-                        // Inside the argument of a type former (BUG-0080).
-                        coerce::RefinementDifference::Argument(a) if annotation => {
-                            self.annotation_note(d, a, &es)
-                        }
-                        coerce::RefinementDifference::Argument(a) => self.argument_note(d, a, span),
-                        // Function types inside other types (FEAT-0306).
-                        coerce::RefinementDifference::Refinements => d
-                            .with_note(
-                                "the types differ only in the refinements of a function type \
-                                 inside them, which must be the same there",
-                            )
-                            .with_help(
-                                "write the same refinements in both types: a function value \
-                                 takes other refinements only where it is checked against a \
-                                 function type, not inside another type (a list, `IO`, a data \
-                                 type) nor where a type variable stands for its type",
-                            ),
-                    };
-                } else if let Some(note) = self.base_only_note(cx, expected, actual) {
-                    // A type that a trait constraint is about (BUG-0081).
-                    d = d.with_note(note).with_help(
-                        "give the value a type without the refinement here, and check the \
-                         refinement where it is needed (with `if`)",
-                    );
-                } else if let Some(k) = self.capability_of(expected) {
-                    let k = self.prog.short_name(k);
-                    let help = if self.in_v2(span) {
-                        format!(
-                            "take it as a parameter, `erased c : Cap {k}`, and pass it here; \
-                             `main` receives it as `fn main(c : Cap {k}) -> IO ()` \
-                             (spec-v0.1.0.md §4.13)"
-                        )
-                    } else {
-                        format!(
-                            "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
-                             `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
-                        )
-                    };
-                    d = d
-                        .with_note(format!(
-                            "this needs the capability `Cap {k}`, which only `main` and tests \
-                             receive"
-                        ))
-                        .with_help(help);
-                } else if es == fs && self.show_unfolded(span, cx, expected) == fs {
-                    // Two types that print alike (FEAT-0306).
-                    d = d
-                        .with_note(
-                            "the types are printed alike but are not the same: types of the same \
-                             name from two modules, or a part of one that is not known here",
-                        )
-                        .with_help(
-                            "give the expression a type, `(e : T)`, or the parameters of its \
-                             lambdas, `\\(x : T) => …`, to find where the types part",
-                        );
-                } else if self.sig_owner.get().is_some()
-                    && let Some(f) = [expected, actual]
-                        .into_iter()
-                        .find_map(|v| self.function_not_defined_yet(&self.quote(cx, v)))
-                {
-                    // The type of a function does not compute with the
-                    // definitions of functions (FEAT-0305).
-                    d = d.with_note(format!(
-                        "the types of functions are checked before the definitions of functions, \
-                         so `{}` is not computed here",
-                        self.prog.short_name(f)
-                    ));
-                }
+                // A borrow escaping is decided on the store as unification
+                // left it, its failed first-order steps undone (BUG-0327):
+                // the result type made outside the region is unknown there,
+                // and shown as `_`, without the variables of the context
+                // it may depend on (`?r n`, solved `Gpu n` by a step that
+                // then failed on `n =? s`).
+                let escape = self
+                    .escaping_region(cx, expected, actual)
+                    .map(|region| Escape {
+                        region,
+                        expected: self.show_unknown(span, cx, &self.quote(cx, expected)),
+                        expected_unfolded: self.show_unknown(
+                            span,
+                            cx,
+                            &self.ev().normalize_folded(cx.lvl(), expected),
+                        ),
+                    });
+                // The types are shown as the comparison saw them where it
+                // failed, with the solutions of its failed first-order
+                // steps (`?f := IO` for `?f T` against `IO U`: the type
+                // found is `IO T`, and tells what differs), on a store
+                // undone afterwards ([`Elab::as_compared`]). They are shown
+                // from the store as it is when that comparison succeeds or
+                // runs out of fuel, or shows the same type twice.
+                let d = self
+                    .as_compared(cx, compared, || {
+                        let (d, alike) =
+                            self.mismatch(cx, span, compared, annotation, escape.as_ref());
+                        (!alike).then_some(d)
+                    })
+                    .unwrap_or_else(|| {
+                        self.mismatch(cx, span, compared, annotation, escape.as_ref())
+                            .0
+                    });
                 // The unsolved parts of the two types are not reported again
-                // (as instances that cannot be determined, BUG-0037).
+                // (as instances that cannot be determined, BUG-0037): those
+                // of the store as it is.
                 self.fail_metas(&self.quote(cx, expected));
                 self.fail_metas(&self.quote(cx, actual));
                 self.report(d);
                 false
             }
         }
+    }
+
+    /// The E1200 of [`Elab::sub_or_err`] for `compared` (the expected type
+    /// and the one found; shown the other way round for an annotation) on
+    /// the store as it is, and whether its two types print alike. With
+    /// `escape` (a borrow escaping), the expected type is shown as given
+    /// there.
+    fn mismatch(
+        &self,
+        cx: &Cxt,
+        span: Span,
+        compared: (&Val, &Val),
+        annotation: bool,
+        escape: Option<&Escape>,
+    ) -> (Diagnostic, bool) {
+        let (expected, actual) = if annotation {
+            (compared.1, compared.0)
+        } else {
+            compared
+        };
+        let (es, eu) = match escape {
+            Some(x) => (x.expected.clone(), x.expected_unfolded.clone()),
+            None => (
+                self.show(span, cx, expected),
+                self.show_unfolded(span, cx, expected),
+            ),
+        };
+        let fs = self.show(span, cx, actual);
+        let mut d = self
+            .error("E1200", span, "type mismatch")
+            .with_note(format!("expected `{es}`"))
+            .with_note(format!("   found `{fs}`"));
+        // A function with a precondition, as a value without the
+        // parameters it names (FEAT-0305).
+        let precondition = self.precondition_differs(cx, expected, actual, span);
+        // Types computed by functions (a protocol and its dual,
+        // spec-v0.0.7.md §3.3) are also shown computed (a
+        // precondition as written).
+        let fu = self.show_unfolded(span, cx, actual);
+        if (eu != es || fu != fs) && eu != fu {
+            d = d
+                .with_note(format!("expected (unfolded) `{eu}`"))
+                .with_note(format!("   found (unfolded) `{fu}`"));
+        }
+        if let Some(x) = escape {
+            d = d
+                .with_note(format!(
+                    "the region `{}` exists only inside the borrow or `withRegion` \
+                     that binds it, so neither a reference into it nor a computation \
+                     in it can be the result",
+                    x.region
+                ))
+                .with_help(
+                    "return a value read through the reference instead \
+                     (spec-v0.0.3.md §2.1, §3.1)",
+                );
+        } else if let Some(pd) = precondition {
+            if pd.expected.is_some() && pd.actual.is_some() {
+                d = d.with_note("functions with different preconditions have different types");
+            }
+            d = d.with_help(self.precondition_help(&pd, span));
+        } else if let Some(diff) = self.refinement_difference(cx, compared.0, compared.1) {
+            d = match diff {
+                // Inside the argument of a type former (BUG-0080).
+                coerce::RefinementDifference::Argument(a) if annotation => {
+                    self.annotation_note(d, a, &es)
+                }
+                coerce::RefinementDifference::Argument(a) => self.argument_note(d, a, span),
+                // Function types inside other types (FEAT-0306).
+                coerce::RefinementDifference::Refinements => d
+                    .with_note(
+                        "the types differ only in the refinements of a function type \
+                         inside them, which must be the same there",
+                    )
+                    .with_help(
+                        "write the same refinements in both types: a function value \
+                         takes other refinements only where it is checked against a \
+                         function type, not inside another type (a list, `IO`, a data \
+                         type) nor where a type variable stands for its type",
+                    ),
+            };
+        } else if let Some(note) = self.base_only_note(cx, expected, actual) {
+            // A type that a trait constraint is about (BUG-0081).
+            d = d.with_note(note).with_help(
+                "give the value a type without the refinement here, and check the \
+                 refinement where it is needed (with `if`)",
+            );
+        } else if let Some(k) = self.capability_of(expected) {
+            let k = self.prog.short_name(k);
+            let help = if self.in_v2(span) {
+                format!(
+                    "take it as a parameter, `erased c : Cap {k}`, and pass it here; \
+                     `main` receives it as `fn main(c : Cap {k}) -> IO ()` \
+                     (spec-v0.1.0.md §4.13)"
+                )
+            } else {
+                format!(
+                    "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
+                     `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
+                )
+            };
+            d = d
+                .with_note(format!(
+                    "this needs the capability `Cap {k}`, which only `main` and tests \
+                     receive"
+                ))
+                .with_help(help);
+        } else if es == fs && eu == fs {
+            // Two types that print alike (FEAT-0306).
+            d = d
+                .with_note(
+                    "the types are printed alike but are not the same: types of the same \
+                     name from two modules, or a part of one that is not known here",
+                )
+                .with_help(
+                    "give the expression a type, `(e : T)`, or the parameters of its \
+                     lambdas, `\\(x : T) => …`, to find where the types part",
+                );
+        } else if self.sig_owner.get().is_some()
+            && let Some(f) = [expected, actual]
+                .into_iter()
+                .find_map(|v| self.function_not_defined_yet(&self.quote(cx, v)))
+        {
+            // The type of a function does not compute with the
+            // definitions of functions (FEAT-0305).
+            d = d.with_note(format!(
+                "the types of functions are checked before the definitions of functions, \
+                 so `{}` is not computed here",
+                self.prog.short_name(f)
+            ));
+        }
+        let alike = es == fs;
+        (d, alike)
+    }
+
+    /// `f` on the store as the comparison of `compared` (the expected type
+    /// and the one found), which has failed, leaves it with the changes of
+    /// its failed first-order steps kept, as before BUG-0327
+    /// ([`Ev::as_kept`]). Everything is undone afterwards: the store, the
+    /// fuel and the flags of running out of fuel and of stack. `None` when
+    /// the comparison then succeeds, or it or `f` runs out of fuel or
+    /// stack: nothing is decided or reported here.
+    fn as_compared<T>(
+        &self,
+        cx: &Cxt,
+        compared: (&Val, &Val),
+        f: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        let ev = self.ev();
+        ev.as_kept(|| {
+            let spent = || self.out_of_fuel.get() || self.out_of_stack.get();
+            if spent()
+                || ev
+                    .sub(cx.lvl(), compared.0, compared.1, self.ltype_vars.get())
+                    .is_ok()
+                || spent()
+            {
+                return None;
+            }
+            let r = f();
+            if spent() { None } else { r }
+        })
+    }
+
+    /// The term `t` in the context `cx`, for a diagnostic at `at`, with the
+    /// unsolved metas applied to variables shown as `_` alone
+    /// ([`hide_meta_spines`]).
+    fn show_unknown(&self, at: Span, cx: &Cxt, t: &Term) -> String {
+        print_term(
+            &self.prog,
+            &mut cx.names.clone(),
+            &hide_meta_spines(t),
+            self.notation(at),
+        )
     }
 
     /// The name of a borrow region (a variable of type `Region`) that
@@ -8702,6 +8801,45 @@ fn mentions_global(t: &Term, g: GName) -> bool {
                 || c.default.as_ref().is_some_and(|d| mentions_global(d, g))
         }
         _ => false,
+    }
+}
+
+/// A borrow escaping in a mismatch ([`Elab::sub_or_err`]), found on the
+/// store as unification left it (BUG-0327): the region, and the expected
+/// type as shown then, its unknown parts as `_` ([`hide_meta_spines`]).
+struct Escape {
+    region: String,
+    expected: String,
+    expected_unfolded: String,
+}
+
+/// `t` with each meta applied only to variables (those of the context it
+/// was made in) as the meta alone, printed `_`: the unknown result type of
+/// a borrow escaping, shown as it is without a context (BUG-0327). A meta
+/// applied to other terms keeps them.
+pub(crate) fn hide_meta_spines(t: &Term) -> Term {
+    let go = |t: &Term| Rc::new(hide_meta_spines(t));
+    match t {
+        Term::App(..) => {
+            let mut args = Vec::new();
+            let mut h = t;
+            while let Term::App(f, a, i) = h {
+                args.push((a, *i));
+                h = f;
+            }
+            let meta = matches!(h, Term::Meta(_) | Term::InsertedMeta(..));
+            if meta && args.iter().all(|(a, _)| matches!(a.as_ref(), Term::Var(_))) {
+                h.clone()
+            } else {
+                args.iter().rev().fold(hide_meta_spines(h), |f, (a, i)| {
+                    Term::App(Rc::new(f), go(a), *i)
+                })
+            }
+        }
+        Term::Pi(x, m, i, a, b) => Term::Pi(x.clone(), *m, *i, go(a), go(b)),
+        Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, go(a), go(b)),
+        Term::Let(x, m, a, v, b) => Term::Let(x.clone(), *m, go(a), go(v), go(b)),
+        _ => t.clone(),
     }
 }
 
