@@ -1,0 +1,7 @@
+macOS, MoltenVK without a loader: flags 0; VK_KHR_surface VK_EXT_metal_surface VK_KHR_get_physical_device_properties2
+macOS, with the loader: flags 1; VK_KHR_surface VK_EXT_metal_surface VK_KHR_portability_enumeration VK_KHR_get_physical_device_properties2
+compute only, with the loader: flags 1; VK_KHR_portability_enumeration VK_KHR_get_physical_device_properties2
+compute only, neither listed: flags 0;
+X11, its surface extension not listed: lacks VK_KHR_xlib_surface
+portability named between, not listed: flags 0; VK_KHR_surface VK_EXT_metal_surface
+nothing listed: lacks VK_KHR_xlib_surface

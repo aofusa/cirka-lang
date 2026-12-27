@@ -1,0 +1,59 @@
+-- requires: vulkan
+-- The instance extensions of `open` (FEAT-0335, 21-gui-input-audio.md §4.1),
+-- from the surface's extensions and those the instance lists.
+-- `VK_KHR_portability_enumeration` is never required: SDL names it among the
+-- surface's extensions on macOS, and MoltenVK linked without a loader does
+-- not list it (the first run of the samples on a Mac stopped there). When
+-- listed it is enabled once, with the flag 1.
+-- `VK_KHR_get_physical_device_properties2` is enabled whenever listed: a
+-- device's `VK_KHR_portability_subset` needs it on Vulkan 1.0.
+import Vulkan as Vk;
+
+fn extSurface() -> String { "VK_KHR_surface" }
+
+fn extMetal() -> String { "VK_EXT_metal_surface" }
+
+fn extXlib() -> String { "VK_KHR_xlib_surface" }
+
+fn extPortability() -> String { "VK_KHR_portability_enumeration" }
+
+fn extProperties2() -> String { "VK_KHR_get_physical_device_properties2" }
+
+fn joinedNames(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: rest => " " ++ x ++ joinedNames rest;
+  }
+}
+
+fn caseLine(what : String, wanted : List String, listed : List String) -> String {
+  match Vk.instanceExtensionsFor wanted listed {
+    Err x => what ++ ": lacks " ++ x;
+    Ok r => what ++ ": flags " ++ showInt (snd r) ++ ";" ++ joinedNames (fst r);
+  }
+}
+
+fn cases() -> List String {
+  caseLine
+    "macOS, MoltenVK without a loader"
+    (extSurface :: extMetal :: extPortability :: Nil)
+    (extSurface :: extMetal :: extProperties2 :: Nil)
+    :: caseLine
+      "macOS, with the loader"
+      (extSurface :: extMetal :: extPortability :: Nil)
+      (extSurface :: extMetal :: extPortability :: extProperties2 :: Nil)
+    :: caseLine "compute only, with the loader" Nil (extPortability :: extProperties2 :: Nil)
+    :: caseLine "compute only, neither listed" Nil (extSurface :: Nil)
+    :: caseLine
+      "X11, its surface extension not listed"
+      (extSurface :: extXlib :: Nil)
+      (extSurface :: extPortability :: Nil)
+    :: caseLine
+      "portability named between, not listed"
+      (extSurface :: extPortability :: extMetal :: Nil)
+      (extMetal :: extSurface :: Nil)
+    :: caseLine "nothing listed" (extPortability :: extXlib :: extSurface :: Nil) Nil
+    :: Nil
+}
+
+fn main() -> IO () { mapM_ putStrLn cases }

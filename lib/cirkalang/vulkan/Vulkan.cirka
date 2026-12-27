@@ -810,7 +810,7 @@ private fn portabilityEnumeration() -> String { "VK_KHR_portability_enumeration"
 
 private fn properties2() -> String { "VK_KHR_get_physical_device_properties2" }
 
--- `VK_KHR_get_physical_device_properties2` when the loader lists it.
+-- `VK_KHR_get_physical_device_properties2` when the instance lists it.
 private fn propertiesIn(names : List String) -> List String {
   if (elem properties2 names) { properties2 :: Nil } else { Nil }
 }
@@ -841,25 +841,46 @@ private fn missingOf(xs : List String, have : List String) -> Maybe String {
   }
 }
 
--- The instance extensions and flags: those of the surface, and
--- `VK_KHR_portability_enumeration` with its flag when the loader lists it
--- (MoltenVK's devices are listed only then; the loader lists it on every
--- system), with `VK_KHR_get_physical_device_properties2` when listed: a
--- device's `VK_KHR_portability_subset` needs it on Vulkan 1.0.
+-- The instance extensions and flags, from those of the surface (`wanted`)
+-- and those the instance lists (`listed`): `Err` with the first of `wanted`
+-- that is not listed, `VK_KHR_portability_enumeration` excepted; else
+-- `wanted` without that one, then `VK_KHR_portability_enumeration` with its
+-- flag (1) when listed, then `VK_KHR_get_physical_device_properties2` when
+-- listed (21-gui-input-audio.md §4.1).
+-- - The Vulkan loader lists `VK_KHR_portability_enumeration` on every
+--   system, and lists MoltenVK's devices only with it and its flag.
+--   MoltenVK linked without a loader does not list it and needs neither,
+--   although SDL names it among the surface's extensions on macOS: it is
+--   never required (FEAT-0335).
+-- - A device's `VK_KHR_portability_subset` needs
+--   `VK_KHR_get_physical_device_properties2` on Vulkan 1.0, with a loader or
+--   without: that one is enabled whenever listed.
+-- Public for the tests.
+fn instanceExtensionsFor(
+  wanted : List String,
+  listed : List String
+) -> Result String (List String, Int) {
+  let required = filter (\x => x /= portabilityEnumeration) wanted;
+  match missingOf required listed {
+    Just x => Err x;
+    Nothing => if (elem portabilityEnumeration listed) {
+      Ok (append required (portabilityEnumeration :: propertiesIn listed), 1)
+    } else {
+      Ok (append required (propertiesIn listed), 0)
+    };
+  }
+}
+
+-- The instance extensions and flags of `open` (`instanceExtensionsFor`).
 private fn instanceExtensions[implicit s : _](w : Wsi) -> VkIO s (List String, Int) do {
   es <-
     enumerated
       "vkEnumerateInstanceExtensionProperties"
       (C.vkEnumerateInstanceExtensionProperties nullPtr);
   names <- io (mapIO extensionName es);
-  match missingOf (wsiExtensions w) names {
-    Just x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
-    Nothing =>
-      pure (if (elem portabilityEnumeration names) {
-        (append (wsiExtensions w) (portabilityEnumeration :: propertiesIn names), 1)
-      } else {
-        (wsiExtensions w, 0)
-      });
+  match instanceExtensionsFor (wsiExtensions w) names {
+    Err x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
+    Ok r => pure r;
   }
 }
 

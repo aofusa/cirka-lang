@@ -140,8 +140,10 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
 
 - `open` (2.6.2) に、拡張の名前の一覧を足す。インスタンスは面の源の拡張 (`VK_KHR_surface` と OS か headless のもの) を、デバイスは `VK_KHR_swapchain` を有効にする。
 - **移植性 (MoltenVK)**: インスタンスの拡張の一覧に `VK_KHR_portability_enumeration` があれば有効にし、`VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR` を付ける (ローダはこの拡張をどの OS でも見せるので、Linux の CI でも通る経路である)。
+  面の源がこの拡張を挙げても必須にはせず、有効にするのは 1 回だけにする。macOS の SDL3 は `SDL_Vulkan_GetInstanceExtensions` でこれを返すが、ローダなしで直接リンクした MoltenVK (§8.2) はこれを列挙せず、拡張もフラグも要らない (P4-4g の Mac の最初の走りは、ここで `Invalid` になって止まった)。
   デバイスの拡張に `VK_KHR_portability_subset` があれば有効にする (MoltenVK だけ。仕様の要求)。これがないと macOS の MoltenVK ではデバイスが列挙されない。今の `withGpu` も同じ規則にする (計算だけの利用者にも効く。Linux で描画や計算の結果は変わらない)。
-  `VK_KHR_portability_subset` は `VK_KHR_get_physical_device_properties2` (インスタンスの拡張) か Vulkan 1.1 を要る。アプリは 1.0 なので、`VK_KHR_portability_enumeration` を有効にしたときは、ローダが列挙すれば `VK_KHR_get_physical_device_properties2` も有効にする (ないと MoltenVK の `vkCreateDevice` で検証レイヤーの誤りになる)。
+  `VK_KHR_portability_subset` は `VK_KHR_get_physical_device_properties2` (インスタンスの拡張) か Vulkan 1.1 を要る。アプリは 1.0 なので、インスタンスが `VK_KHR_get_physical_device_properties2` を列挙すれば、いつも有効にする (ないと MoltenVK の `vkCreateDevice` で検証レイヤーの誤りになる。ローダなしの MoltenVK のデバイスも `VK_KHR_portability_subset` を見せるので、`VK_KHR_portability_enumeration` の有無によらない)。
+  インスタンスの拡張の選び方は純粋な関数 `instanceExtensionsFor` (試験のために公開) にあり、`tests/cirkalang/run/v010/vulkan_instance_extensions.cirka` が、macOS のローダのあり・なし、計算だけ、面の拡張の欠けの場合を確かめる。
   この依存はリポジトリの中の登録の文書では確かめられなかった: `Vulkan/Sys.cirka` は `vulkan_core.h` から作られ、`VK_KHR_portability_subset` (`vulkan_beta.h`) を持たない。`VK_KHR_get_physical_device_properties2` の名前の定数 (`VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME`) だけがある。依存は Khronos の登録 (`vk.xml`) の記述による。
 - キューの族は、2.6.2 の規則 (`GRAPHICS | COMPUTE`) に加えて、面へ提示できる (`vkGetPhysicalDeviceSurfaceSupportKHR`) 族を選ぶ。提示できる族がなければ `Invalid "the device cannot present to the surface"`。提示と描画は同じキューで行う (別のキューの所有の移しは作らない。lavapipe・MoltenVK・普通の GPU は族 0 が両方できる)。
 
@@ -519,7 +521,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
     - **成果物の形**: `moltenvk/libMoltenVK.dylib` と `moltenvk/LICENSE` の実ファイルだけ (リンクも他のファイルもない)。
       検査 (`check-cross-artifacts.py moltenvk DIR`。Docker のビルドが取り出した直後に、`macos --runtime` が成果物に動かす): 両方のスライスが動的ライブラリで install name が上のとおりであること、`LICENSE` が `Apache License` を含むこと、リンクと他のファイルがないこと。違うライブラリに変えるとビルドが失敗する。
       両方のスライスが、`Vulkan.cirka` の呼ぶ Vulkan の関数 (`Vulkan/Sys.cirka` の `link "vulkan"` のブロックのうち使われる 94 個) を輸出しているかをシンボル表から確かめる案は、成果物の検査が `lib/` を読むことになるので入れなかった (レビューが一度手で数え、すべて輸出されていた)。
-    - **ローダなしの直接リンク**: MoltenVK は Vulkan の API を自分で輸出するので、見本は `-lvulkan` で直接リンクできる。`Vulkan.cirka` は `VK_KHR_portability_enumeration` を、インスタンスが列挙したときだけ有効にする (§4.1) ので、ローダがなくてもよい。
+    - **ローダなしの直接リンク**: MoltenVK は Vulkan の API を自分で輸出するので、見本は `-lvulkan` で直接リンクできる。`Vulkan.cirka` は `VK_KHR_portability_enumeration` を、インスタンスが列挙したときだけ有効にし、SDL3 が面の拡張としてこれを返しても必須にしない (§4.1) ので、ローダがなくてもよい。
     - **ライセンス**: 第三者のバイナリは成果物の中だけにあり、リポジトリには置かない。SDL3 は zlib、MoltenVK は Apache-2.0。
   - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`。`-fsyntax-only`。ベースのイメージの macOS SDK を `-isysroot` に、`Headers/` を `SDL3` の名前で見せたディレクトリを `-I` に渡し、clang はイメージのもの (なければ apt))。
   見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足した (作業ディレクトリの中だけ、`sdl3/` と Vulkan のライブラリを `-L` と rpath で渡す。ネットワークを使わない)。
