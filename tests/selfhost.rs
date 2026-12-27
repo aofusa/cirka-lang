@@ -310,6 +310,15 @@ fn interp_agrees(
 /// How long one command of the oracle may run.
 const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
+/// How long Stage 0 may take to build the selfhost (Stage 1), the largest
+/// program the tests build. BUG-0281: it took 460 to 500 s at -O2 before the
+/// MIR verifier became about linear (ADR-355, 356) and case-of-case stopped
+/// copying chains of tests (ADR-358 to 360); since then about 70 s with the
+/// release build and 85 to 100 s in CI's `apps` shard. If it is reached,
+/// look for the slow step (a pass whose work grows faster than the program)
+/// instead of raising it.
+const STAGE1_BUILD_LIMIT: Duration = Duration::from_secs(300);
+
 /// `cirka build` of the selfhost compiler: the executable `cirkas`. It is
 /// built once per test binary, since the tests run in parallel and share
 /// the executable. A failed build is kept too, so that it is reported
@@ -338,8 +347,12 @@ fn build_selfhost_once() -> Result<PathBuf, String> {
         .arg("-o")
         .arg(&exe)
         .arg(repo_root().join("selfhost"));
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT)
-        .map_err(|e| format!("cirka build {opt} selfhost: {e}"))?;
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, STAGE1_BUILD_LIMIT).map_err(|e| {
+        format!(
+            "cirka build {opt} selfhost: {e} (the bound is {} s, BUG-0281)",
+            STAGE1_BUILD_LIMIT.as_secs()
+        )
+    })?;
     if r.code != 0 || !exe.is_file() {
         return Err(format!(
             "cirka build {opt} selfhost exited with {}:\n{}{}",

@@ -22,13 +22,39 @@
 //! string constants and block parameters that only receive them) are
 //! immortal: like constants, they may be used and consumed any number of
 //! times, and need no `drop` (FEAT-0089).
+//!
+//! The cost is about linear in the size of a function (BUG-0281): the
+//! owned counts are a persistent map (`varmap::VarMap`, keyed by the
+//! variables' ranks in the order of definitions, `def_order`), so a state
+//! is copied in O(1), an instruction changes O(log n) nodes, a join visits
+//! only what the two states do not share, and the held references of a
+//! raising point are found without visiting the uncounted variables. The
+//! join and the block that dropped a variable, which only the message of
+//! a use of an undefined variable needs, are tracked only in a second
+//! pass that runs when the first one finds such a use (`run`).
 
 use crate::ir::*;
 use cirka_diagnostics::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use varmap::VarMap;
+
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
+mod varmap;
 
 /// Verifies a whole module; returns all errors found.
 pub fn verify_module(m: &Module) -> Vec<Diagnostic> {
+    let errs = check_module(m);
+    // In this crate's tests, every module verified is also verified by
+    // the reference copy of the old verifier (BUG-0281).
+    #[cfg(test)]
+    tests::assert_same_diagnostics(m, &errs);
+    errs
+}
+
+fn check_module(m: &Module) -> Vec<Diagnostic> {
     let mut errs = Vec::new();
     let sigs: HashMap<&str, &Function> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
     if sigs.len() != m.funcs.len() {
@@ -149,6 +175,8 @@ pub fn owned_at(
     v.points = points;
     v.unwinding = true;
     v.run();
+    #[cfg(test)]
+    tests::assert_same_owned_at(m, f, points, &v.held);
     v.held
 }
 
@@ -258,15 +286,17 @@ pub fn render_errors(errs: &[Diagnostic]) -> String {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 struct State {
     /// Defined variables and their owned counts.
-    vars: BTreeMap<Var, u32>,
-    /// Variables known to hold a given constructor.
+    vars: VarMap,
+    /// Variables known to hold a given constructor. Every edge clears it,
+    /// so it stays as small as a block.
     known: BTreeMap<Var, CtorRef>,
     /// Variables dropped from `vars` at a join because one path into it
     /// does not define them: the join block and that predecessor (block
-    /// indices), for the diagnostic of a later use (BUG-0147).
+    /// indices), for the diagnostic of a later use (BUG-0147). Empty
+    /// unless `FnVerifier::track_partial`.
     partial: BTreeMap<Var, (usize, usize)>,
 }
 
@@ -303,6 +333,21 @@ struct FnVerifier<'a> {
     /// Whether the program unwinds exceptions (`Module::catches`): `panic`
     /// then raises, and must not hold anything either (06-ir.md §2.5).
     unwinding: bool,
+    /// The number of distinct predecessors of each block.
+    npreds: Vec<usize>,
+    /// The rank of each block in a reverse post-order (`reverse_post_order`).
+    block_rank: Vec<usize>,
+    /// The key of each variable in `State::vars`: its rank in the order of
+    /// the definitions (the parameters, then the blocks in reverse
+    /// post-order), so that the variables a region defines come after
+    /// those of the blocks that dominate it (06-ir.md §2.3.1).
+    key: Vec<u32>,
+    /// The variable of each key.
+    var_of: Vec<Var>,
+    /// Whether `State::partial` is tracked (the second pass of `run`).
+    track_partial: bool,
+    /// Whether a variable was used where it is not defined.
+    undefined_use: bool,
 }
 
 impl<'a> FnVerifier<'a> {
@@ -353,6 +398,23 @@ impl<'a> FnVerifier<'a> {
                 origin[v] = Origin::Static;
             }
         }
+        // As `Function::predecessors`, without its cost per edge: the
+        // successors of a block come one after the other, so a block is
+        // counted once per predecessor.
+        let n = f.blocks.len();
+        let mut npreds = vec![0usize; n];
+        let mut last = vec![usize::MAX; n];
+        for (i, b) in f.blocks.iter().enumerate() {
+            for s in b.term.successors() {
+                let s = s.0 as usize;
+                if s < n && last[s] != i {
+                    last[s] = i;
+                    npreds[s] += 1;
+                }
+            }
+        }
+        let block_rank = reverse_post_order(f);
+        let (key, var_of) = def_order(f, &block_rank);
         FnVerifier {
             m,
             f,
@@ -365,6 +427,12 @@ impl<'a> FnVerifier<'a> {
             cur_instr: 0,
             held: HashMap::new(),
             unwinding: false,
+            npreds,
+            block_rank,
+            key,
+            var_of,
+            track_partial: false,
+            undefined_use: false,
         }
     }
 
@@ -378,19 +446,25 @@ impl<'a> FnVerifier<'a> {
         if at != Some(&when) {
             return;
         }
-        let held: Vec<crate::unwind::Held> = st
-            .vars
-            .iter()
-            .filter(|(_, c)| **c > 0)
-            .map(|(v, c)| crate::unwind::Held {
-                var: *v,
-                count: *c,
-                token: self.origin[v.0 as usize] == Origin::Token,
+        let (origin, var_of) = (&self.origin, &self.var_of);
+        let mut held: Vec<crate::unwind::Held> = Vec::new();
+        st.vars.for_each_held(|k, count| {
+            let v = var_of[k as usize];
+            held.push(crate::unwind::Held {
+                var: v,
+                count,
+                token: origin[v.0 as usize] == Origin::Token,
             })
-            .collect();
+        });
+        held.sort_by_key(|h| h.var);
         if !held.is_empty() {
             self.held.insert((self.cur_block, self.cur_instr), held);
         }
+    }
+
+    /// The key of `v` in `State::vars`.
+    fn key(&self, v: Var) -> u32 {
+        self.key[v.0 as usize]
     }
 
     fn name(&self, v: Var) -> &str {
@@ -417,7 +491,25 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn run(&mut self) {
+        self.pass();
+        if self.undefined_use {
+            // The message of a use of an undefined variable names the join
+            // that dropped it (`State::partial`), which the first pass does
+            // not track. The second pass repeats the first exactly, with
+            // `partial`; nothing else depends on it.
+            self.errs.clear();
+            self.held.clear();
+            self.token_size.clear();
+            self.track_partial = true;
+            self.pass();
+        }
+    }
+
+    fn pass(&mut self) {
         let f = self.f;
+        // Each pass starts afresh: the first errors name the entry block.
+        self.cur_block = 0;
+        self.cur_instr = 0;
         if f.blocks.is_empty() {
             self.error("function has no blocks");
             return;
@@ -450,20 +542,20 @@ impl<'a> FnVerifier<'a> {
         }
 
         let mut entry = State {
-            vars: BTreeMap::new(),
+            vars: VarMap::default(),
             known: BTreeMap::new(),
             partial: BTreeMap::new(),
         };
         for p in &f.params {
             let owned = matches!(self.origin[p.var.0 as usize], Origin::Owned) as u32;
-            entry.vars.insert(p.var, owned);
+            entry.vars.insert(self.key(p.var), owned);
         }
         let n = f.blocks.len();
         // Blocks are processed in reverse post-order, so a join is
         // processed after all its forward predecessors; a block is
         // processed again only when a later path narrows its entry state
         // (a back edge), which happens a bounded number of times.
-        let rank = reverse_post_order(f);
+        let rank = self.block_rank.clone();
         let mut states: Vec<Option<State>> = vec![None; n];
         // The predecessor whose path first reached each block.
         let mut first = vec![0usize; n];
@@ -513,13 +605,26 @@ impl<'a> FnVerifier<'a> {
         to: usize,
         first: usize,
     ) -> bool {
-        let label = self.f.blocks[to].label.clone();
-        if prev.vars != out.vars {
+        let old = prev.vars.clone();
+        // Removes the variables with count 0 that `out` does not define,
+        // visiting only what `prev` and `out` do not share.
+        let meet = prev.vars.meet(&out.vars);
+        if meet.differs {
+            // An error: as before BUG-0281, on the whole maps.
+            let label = self.f.blocks[to].label.clone();
+            let var_of = &self.var_of;
+            let by_var = |m: &VarMap| -> BTreeMap<Var, u32> {
+                m.entries()
+                    .into_iter()
+                    .map(|(k, c)| (var_of[k as usize], c))
+                    .collect()
+            };
+            let (a, b) = (by_var(&old), by_var(&out.vars));
             let mut diffs = Vec::new();
-            for v in prev.vars.keys().chain(out.vars.keys()) {
-                let a = prev.vars.get(v).copied().unwrap_or(0);
-                let b = out.vars.get(v).copied().unwrap_or(0);
-                if a != b && !diffs.contains(v) {
+            for v in a.keys().chain(b.keys()) {
+                let x = a.get(v).copied().unwrap_or(0);
+                let y = b.get(v).copied().unwrap_or(0);
+                if x != y && !diffs.contains(v) {
                     diffs.push(*v);
                 }
             }
@@ -534,35 +639,43 @@ impl<'a> FnVerifier<'a> {
                 ));
             }
         }
-        let mut changed = false;
         // Owned variables that differ were reported above; they stay, so
         // that one error does not cascade into undefined uses.
-        let gone: Vec<Var> = prev
-            .vars
-            .iter()
-            .filter(|(v, c)| **c == 0 && !out.vars.contains_key(*v))
-            .map(|(v, _)| *v)
-            .collect();
-        for v in gone {
-            prev.vars.remove(&v);
-            prev.partial.insert(v, (to, from));
-            changed = true;
+        let mut changed = meet.removed;
+        if self.track_partial {
+            let mut gone = Vec::new();
+            old.for_each(|k, c| {
+                if c == 0 && !out.vars.contains(k) {
+                    gone.push(k);
+                }
+            });
+            for k in gone {
+                prev.partial.insert(self.var_of[k as usize], (to, from));
+            }
         }
         let before = prev.known.len();
         prev.known
             .retain(|v, c| out.known.get(v).is_some_and(|o| *o == *c));
         changed |= prev.known.len() != before;
-        for (v, w) in &out.partial {
-            if !prev.vars.contains_key(v) {
-                prev.partial.entry(*v).or_insert(*w);
+        if self.track_partial {
+            for (v, w) in &out.partial {
+                if !prev.vars.contains(self.key(*v)) {
+                    prev.partial.entry(*v).or_insert(*w);
+                }
             }
-        }
-        // A variable that `from` defines but `to` never had: missing since
-        // the first path. Recorded for the diagnostic only; the state does
-        // not change.
-        for v in out.vars.keys() {
-            if !prev.vars.contains_key(v) {
-                prev.partial.entry(*v).or_insert((to, first));
+            // A variable that `from` defines but `to` never had: missing
+            // since the first path. Recorded for the diagnostic only; the
+            // state does not change.
+            let mut missing = Vec::new();
+            out.vars.for_each(|k, _| {
+                if !prev.vars.contains(k) {
+                    missing.push(k);
+                }
+            });
+            for k in missing {
+                prev.partial
+                    .entry(self.var_of[k as usize])
+                    .or_insert((to, first));
             }
         }
         changed
@@ -572,9 +685,9 @@ impl<'a> FnVerifier<'a> {
         if depth > 64 {
             return false;
         }
-        match st.vars.get(&v) {
+        match st.vars.get(self.key(v)) {
             None => false,
-            Some(c) if *c > 0 => true,
+            Some(c) if c > 0 => true,
             Some(_) => match self.origin[v.0 as usize] {
                 Origin::Scalar | Origin::BorrowedParam | Origin::Static => true,
                 Origin::BorrowedFrom(p) => self.alive(st, p, depth + 1),
@@ -584,8 +697,13 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn check_defined(&mut self, st: &State, v: Var) -> bool {
-        if st.vars.contains_key(&v) {
+        if st.vars.contains(self.key(v)) {
             return true;
+        }
+        if !self.track_partial {
+            // `run` runs a second pass for the message.
+            self.undefined_use = true;
+            return false;
         }
         match st.partial.get(&v) {
             Some(&(join, pred)) => {
@@ -630,9 +748,10 @@ impl<'a> FnVerifier<'a> {
         if !self.f.ty(v).is_ptr() || matches!(self.origin[v.0 as usize], Origin::Static) {
             return;
         }
-        let c = st.vars.get_mut(&v).unwrap();
-        if *c > 0 {
-            *c -= 1;
+        let k = self.key(v);
+        let c = st.vars.get(k).unwrap();
+        if c > 0 {
+            st.vars.insert(k, c - 1);
             return;
         }
         match self.origin[v.0 as usize] {
@@ -675,7 +794,7 @@ impl<'a> FnVerifier<'a> {
             Origin::Owned | Origin::Token => 1,
             _ => 0,
         };
-        st.vars.insert(v, owned);
+        st.vars.insert(self.key(v), owned);
         st.partial.remove(&v);
     }
 
@@ -720,10 +839,11 @@ impl<'a> FnVerifier<'a> {
                 if matches!(self.origin[v.0 as usize], Origin::Token) {
                     self.error(format!("`dup` of reuse token `{}`", self.name(*v)));
                 }
-                if let Some(c) = st.vars.get_mut(v)
+                let k = self.key(*v);
+                if let Some(c) = st.vars.get(k)
                     && !matches!(self.origin[v.0 as usize], Origin::Static)
                 {
-                    *c += 1;
+                    st.vars.insert(k, c + 1);
                 }
             }
             Instr::Drop(v) => self.consume(st, *v),
@@ -803,7 +923,7 @@ impl<'a> FnVerifier<'a> {
                 val,
             } => {
                 let fty = self.m.ctor(*ctor).fields[*field as usize].ty;
-                if st.vars.get(obj).copied().unwrap_or(0) == 0 {
+                if st.vars.get(self.key(*obj)).unwrap_or(0) == 0 {
                     self.error(format!(
                         "`set` needs an owned object, but `{}` is not owned here",
                         self.name(*obj)
@@ -1057,11 +1177,13 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn check_all_consumed(&mut self, st: &State, what: &str) {
-        let leaked: Vec<String> = st
-            .vars
+        let mut owned = Vec::new();
+        st.vars
+            .for_each_held(|k, _| owned.push(self.var_of[k as usize]));
+        owned.sort();
+        let leaked: Vec<String> = owned
             .iter()
-            .filter(|(_, c)| **c > 0)
-            .map(|(v, _)| format!("`{}`", self.name(*v)))
+            .map(|v| format!("`{}`", self.name(*v)))
             .collect();
         if !leaked.is_empty() {
             self.error(format!(
@@ -1132,7 +1254,7 @@ impl<'a> FnVerifier<'a> {
                         for (i, a) in args.iter().enumerate() {
                             if owns[i] == Own::Borrowed
                                 && let Operand::Var(v) = a
-                                && st.vars.get(v).copied().unwrap_or(0) > 0
+                                && st.vars.get(self.key(*v)).unwrap_or(0) > 0
                             {
                                 self.error(format!(
                                     "`tailcall {func}` passes owned `{}` to a borrowed parameter (it could never be dropped)",
@@ -1169,7 +1291,7 @@ impl<'a> FnVerifier<'a> {
                 // the parameter the same count on every edge (BUG-0271).
                 // Uncounted values (scalars, static objects) have count 0.
                 for p in &target.params {
-                    if st.vars.get(p).copied().unwrap_or(0) > 0 {
+                    if st.vars.get(self.key(*p)).unwrap_or(0) > 0 {
                         self.error(format!(
                             "`jump {}` redefines `{}` while it is still owned (it could never be dropped)",
                             target.label,
@@ -1177,11 +1299,14 @@ impl<'a> FnVerifier<'a> {
                         ));
                     }
                 }
-                let mut out = st.clone();
+                let mut out = State {
+                    vars: st.vars.clone(),
+                    known: BTreeMap::new(),
+                    partial: st.partial.clone(),
+                };
                 for p in &target.params {
                     self.define(&mut out, *p);
                 }
-                out.known.clear();
                 vec![(*b, out)]
             }
             Terminator::Switch {
@@ -1192,9 +1317,16 @@ impl<'a> FnVerifier<'a> {
                 self.borrow(st, *scrut);
                 let sty = f.ty(*scrut);
                 let mut outs = Vec::new();
-                let mut targets: Vec<BlockId> = arms.iter().map(|a| a.1).collect();
-                targets.extend(default.iter().copied());
-                let preds = f.predecessors();
+                let mut targets: HashMap<BlockId, usize> = HashMap::new();
+                for b in arms.iter().map(|a| &a.1).chain(default) {
+                    *targets.entry(*b).or_insert(0) += 1;
+                }
+                // Every edge clears `known`.
+                let edge = |st: &State| State {
+                    vars: st.vars.clone(),
+                    known: BTreeMap::new(),
+                    partial: st.partial.clone(),
+                };
                 for (case, b) in arms {
                     match case {
                         Case::Ctor(_) if sty != Ty::Ptr => {
@@ -1205,10 +1337,9 @@ impl<'a> FnVerifier<'a> {
                         }
                         _ => {}
                     }
-                    let mut out = st.clone();
-                    out.known.clear();
-                    let single = targets.iter().filter(|t| *t == b).count() == 1
-                        && preds.get(b.0 as usize).is_some_and(|p| p.len() == 1);
+                    let mut out = edge(&*st);
+                    let single =
+                        targets.get(b) == Some(&1) && self.npreds.get(b.0 as usize) == Some(&1);
                     if let (Case::Ctor(c), true) = (case, single) {
                         out.known.insert(*scrut, *c);
                     }
@@ -1230,9 +1361,7 @@ impl<'a> FnVerifier<'a> {
                     {
                         self.error("switch targets must not have block parameters");
                     }
-                    let mut out = st.clone();
-                    out.known.clear();
-                    outs.push((*d, out));
+                    outs.push((*d, edge(&*st)));
                 }
                 if arms.is_empty() && default.is_none() {
                     self.error("switch without arms");
@@ -1271,6 +1400,43 @@ fn discards_owned(m: &Module, rhs: &Rhs) -> bool {
         | Rhs::DropReuse(_)
         | Rhs::Extern { .. } => true,
     }
+}
+
+/// The keys of the variables of `f` in `State::vars`, and the variable of
+/// each key: the ranks of the variables in the order of the definitions,
+/// the parameters first, then the blocks in reverse post-order (`rank`),
+/// then the unreachable blocks, then the variables never defined. A
+/// variable defined twice takes the rank of its first definition.
+fn def_order(f: &Function, rank: &[usize]) -> (Vec<u32>, Vec<Var>) {
+    let n = f.var_names.len();
+    let mut key = vec![u32::MAX; n];
+    let mut var_of = Vec::with_capacity(n);
+    let mut def = |v: Var| {
+        if key[v.0 as usize] == u32::MAX {
+            key[v.0 as usize] = var_of.len() as u32;
+            var_of.push(v);
+        }
+    };
+    for p in &f.params {
+        def(p.var);
+    }
+    let mut order: Vec<usize> = (0..f.blocks.len()).collect();
+    order.sort_by_key(|b| (rank[*b], *b));
+    for b in order {
+        let b = &f.blocks[b];
+        for p in &b.params {
+            def(*p);
+        }
+        for ins in &b.instrs {
+            for v in ins.defs() {
+                def(*v);
+            }
+        }
+    }
+    for v in 0..n {
+        def(Var(v as u32));
+    }
+    (key, var_of)
 }
 
 /// The rank of each block in a reverse post-order of the blocks reachable
