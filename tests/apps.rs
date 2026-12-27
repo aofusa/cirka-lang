@@ -714,11 +714,29 @@ fn signal_of(_status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// What a reader thread has read so far.
+type Captured = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+fn take_captured(buf: &Captured) -> Vec<u8> {
+    std::mem::take(&mut *buf.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
 /// Like `run_with_stdin_timeout`, but it also tells the signal that ended
 /// the process. A process that has not ended after `limit` is killed, and
 /// the result is an error of kind `TimedOut`.
+///
+/// The process runs in a process group of its own (BUG-0215): whatever it
+/// ends with, the group is killed, so nothing it started is left running.
+/// If a process of the group still holds the output pipes
+/// `cirka_testkit::PIPE_GRACE` after the process ended, the result is an
+/// error of kind `ResourceBusy` with what was read.
 fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::io::Result<Ended> {
     use std::io::Write;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -727,6 +745,7 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
+    let pgid = child.id();
     if let Some(data) = stdin {
         let mut si = child.stdin.take().unwrap();
         let data = data.to_vec();
@@ -741,32 +760,38 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     // Each reader stops at `OUTPUT_CAP` and says so in its flag.
     let over_out = std::sync::Arc::new(AtomicBool::new(false));
     let over_err = std::sync::Arc::new(AtomicBool::new(false));
+    let buf_out = Captured::default();
+    let buf_err = Captured::default();
     let (flag_out, flag_err) = (over_out.clone(), over_err.clone());
-    let read_out = std::thread::spawn(move || read_capped(&mut out, &flag_out));
-    let read_err = std::thread::spawn(move || read_capped(&mut err, &flag_err));
+    let (shared_out, shared_err) = (buf_out.clone(), buf_err.clone());
+    let read_out = std::thread::spawn(move || read_capped(&mut out, &flag_out, &shared_out));
+    let read_err = std::thread::spawn(move || read_capped(&mut err, &flag_err, &shared_err));
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
             Err(e) => {
+                cirka_testkit::kill_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
             }
         }
         if over_out.load(Ordering::SeqCst) || over_err.load(Ordering::SeqCst) {
+            cirka_testkit::kill_group(pgid);
             let _ = child.kill();
             let _ = child.wait();
-            // The reader that passed the cap has stopped reading, so joining
-            // it cannot wait on a grandchild that still holds its pipe.
+            // The reader that passed the cap has stopped reading, and what
+            // it read is in its buffer: nothing waits on a grandchild.
             return Err(if over_out.load(Ordering::SeqCst) {
-                output_overflow("standard output", &read_out.join().unwrap_or_default())
+                output_overflow("standard output", &take_captured(&buf_out))
             } else {
-                output_overflow("standard error", &read_err.join().unwrap_or_default())
+                output_overflow("standard error", &take_captured(&buf_err))
             });
         }
         if std::time::Instant::now() >= deadline {
+            cirka_testkit::kill_group(pgid);
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::new(
@@ -776,8 +801,17 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = read_out.join().unwrap_or_default();
-    let stderr = read_err.join().unwrap_or_default();
+    // The process has ended; a process it started may still hold the pipes.
+    let readers = [&read_out, &read_err];
+    let all_read = cirka_testkit::wait_threads(&readers, cirka_testkit::PIPE_GRACE);
+    // Nothing the process started is left running. What is in the pipes
+    // stays there for the readers.
+    cirka_testkit::kill_group(pgid);
+    if !all_read {
+        cirka_testkit::wait_threads(&readers, cirka_testkit::PIPE_GRACE);
+    }
+    let stdout = take_captured(&buf_out);
+    let stderr = take_captured(&buf_err);
     // A process may also end by itself once a reader has stopped (a write
     // to the closed pipe): the output is cut all the same.
     if over_out.load(Ordering::SeqCst) {
@@ -785,6 +819,18 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     }
     if over_err.load(Ordering::SeqCst) {
         return Err(output_overflow("standard error", &stderr));
+    }
+    if !all_read {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            format!(
+                "a process started by the case still holds its output, so it was killed (a \
+                 background job that the program should not leave behind?); what was read:\n\
+                 stdout:\n{}\nstderr:\n{}",
+                excerpt(&stdout),
+                excerpt(&stderr)
+            ),
+        ));
     }
     Ok(Ended {
         out: RunOutput {
@@ -796,25 +842,33 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     })
 }
 
-/// Reads `pipe` to its end, or to [`OUTPUT_CAP`] bytes: past the cap it
-/// stops reading (the pipe closes when the caller drops it) and sets `over`.
-fn read_capped(pipe: &mut impl std::io::Read, over: &AtomicBool) -> Vec<u8> {
-    use std::io::Read;
-    let mut v = Vec::new();
-    let _ = pipe.take(OUTPUT_CAP as u64 + 1).read_to_end(&mut v);
-    if v.len() > OUTPUT_CAP {
-        v.truncate(OUTPUT_CAP);
-        over.store(true, Ordering::SeqCst);
+/// Reads `pipe` to its end, or to [`OUTPUT_CAP`] bytes, into `buf`: past
+/// the cap it stops reading (the pipe closes when the caller drops it) and
+/// sets `over`.
+fn read_capped(pipe: &mut impl std::io::Read, over: &AtomicBool, buf: &Captured) {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let mut v = buf.lock().unwrap_or_else(|p| p.into_inner());
+                v.extend_from_slice(&chunk[..n]);
+                if v.len() > OUTPUT_CAP {
+                    v.truncate(OUTPUT_CAP);
+                    over.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
-    v
 }
 
-/// The error of a process that wrote more than [`OUTPUT_CAP`] to the stream
-/// `name`. The first and last 2 KiB of what was read show what it repeated
-/// (the failure's message is kept in `_build/test-failures`).
-fn output_overflow(name: &str, bytes: &[u8]) -> std::io::Error {
+/// The first and last 2 KiB of `bytes` (all of it if it is short).
+fn excerpt(bytes: &[u8]) -> String {
     const SHOWN: usize = 2048;
-    let shown = if bytes.len() <= 2 * SHOWN {
+    if bytes.len() <= 2 * SHOWN {
         String::from_utf8_lossy(bytes).into_owned()
     } else {
         format!(
@@ -822,7 +876,15 @@ fn output_overflow(name: &str, bytes: &[u8]) -> std::io::Error {
             String::from_utf8_lossy(&bytes[..SHOWN]),
             String::from_utf8_lossy(&bytes[bytes.len() - SHOWN..])
         )
-    };
+    }
+}
+
+/// The error of a process that wrote more than [`OUTPUT_CAP`] to the stream
+/// `name`. The first and last 2 KiB of what was read show what it repeated
+/// (the failure's message is kept in `_build/test-failures`).
+fn output_overflow(name: &str, bytes: &[u8]) -> std::io::Error {
+    const SHOWN: usize = 2048;
+    let shown = excerpt(bytes);
     std::io::Error::new(
         std::io::ErrorKind::OutOfMemory,
         format!(
@@ -839,7 +901,7 @@ fn run_limited(cmd: Command, stdin: Option<&[u8]>, secs: u64) -> Result<Ended, S
         std::io::ErrorKind::TimedOut => {
             format!("timed out after {secs} s (`timeout: <seconds>` in <case>.opts changes it)")
         }
-        std::io::ErrorKind::OutOfMemory => e.to_string(),
+        std::io::ErrorKind::OutOfMemory | std::io::ErrorKind::ResourceBusy => e.to_string(),
         _ => format!("cannot run the program: {e}"),
     })
 }
@@ -2123,4 +2185,73 @@ fn apps_harness_machinery() {
         !dir.join("tests/cases/spam.stdout").exists(),
         "a bless run must not write the output of a stopped program"
     );
+
+    // BUG-0215: a background job that holds the output pipes does not make
+    // the runner wait for it. The case fails with a clear message within a
+    // few seconds, and the job is gone. A job that closed its pipes does
+    // not fail the case, but it is killed too.
+    let job_gone = |pid_file: &Path| -> bool {
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        let pid = pid.trim();
+        assert!(!pid.is_empty(), "the script wrote no pid");
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                // A killed job may stay a zombie until its parent reaps it.
+                Ok(stat) => stat
+                    .rsplit(')')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start()
+                    .starts_with('Z'),
+                Err(_) => true,
+            }
+        })
+    };
+    let holder_pid = root.join("holder.pid");
+    let holder = script(
+        "holder.sh",
+        &format!(
+            "echo done\nsleep 1000 &\necho $! > {}\n",
+            holder_pid.display()
+        ),
+    );
+    write("holder.args", "");
+    write("holder.opts", "timeout: 300\nmemcheck: skip\n");
+    write("holder.stdout", "done\n");
+    let builds = Builds::fixed(&project, &holder);
+    let start = std::time::Instant::now();
+    let v = verdict(&check_case(&project, &builds, "holder", false));
+    assert!(
+        v.contains("a process started by the case still holds its output"),
+        "{v}"
+    );
+    assert!(v.contains("done"), "what was read is shown: {v}");
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "the runner waited {:?} for the background job",
+        start.elapsed()
+    );
+    assert!(job_gone(&holder_pid), "the background job is still running");
+    // A bless run does not write the output of a case that failed so.
+    let v = verdict(&check_case(&project, &builds, "holder", true));
+    assert!(v.contains("still holds its output"), "{v}");
+
+    let quiet_pid = root.join("quiet.pid");
+    let quiet = script(
+        "quiet.sh",
+        &format!(
+            "echo done\nsleep 1000 >/dev/null 2>&1 &\necho $! > {}\n",
+            quiet_pid.display()
+        ),
+    );
+    write("quiet.args", "");
+    write("quiet.opts", "memcheck: skip\n");
+    write("quiet.stdout", "done\n");
+    let builds = Builds::fixed(&project, &quiet);
+    assert_eq!(
+        verdict(&check_case(&project, &builds, "quiet", false)),
+        "pass"
+    );
+    assert!(job_gone(&quiet_pid), "the quiet job is still running");
 }

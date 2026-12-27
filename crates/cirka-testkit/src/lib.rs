@@ -641,32 +641,43 @@ pub fn run_with_stdin(mut cmd: Command, stdin: Option<&[u8]>) -> std::io::Result
     })
 }
 
+/// How long the readers of a process's pipes may go on after the process
+/// has ended. Longer means a process it started (a background job) still
+/// holds the write end of a pipe (BUG-0215).
+pub const PIPE_GRACE: Duration = Duration::from_secs(5);
+
 /// [`run_with_stdin`] with a bound: a process that has not ended after
 /// `limit` is killed and the result is an error of kind `TimedOut`, so a
 /// hung command fails its test instead of hanging the job.
+///
+/// The command runs in a process group of its own (Unix), and the group is
+/// killed at the timeout and when the command has ended, so nothing it
+/// started is left running. If a process of the group still holds the
+/// output pipes [`PIPE_GRACE`] after the command ended, the group is killed
+/// and the result is an error of kind `ResourceBusy` that shows what was
+/// read.
 pub fn run_with_stdin_timeout(
     cmd: Command,
     stdin: Option<&[u8]>,
     limit: Duration,
 ) -> std::io::Result<RunOutput> {
-    run_bounded(cmd, stdin, limit, false)
+    run_bounded(cmd, stdin, limit)
 }
 
 /// [`run_with_stdin_timeout`] for a command that starts other processes (a
-/// compiler that runs clang, or the program it built): on Unix the command
-/// runs in a process group of its own, and at the timeout the whole group
-/// is killed, so no child is left running.
+/// compiler that runs clang, or the program it built). Both now run the
+/// command in a process group of its own.
 pub fn run_group_with_timeout(
     cmd: Command,
     stdin: Option<&[u8]>,
     limit: Duration,
 ) -> std::io::Result<RunOutput> {
-    run_bounded(cmd, stdin, limit, true)
+    run_bounded(cmd, stdin, limit)
 }
 
 /// Kills the process group `pgid` (Unix only), with `kill`, which needs no
-/// binding to libc.
-fn kill_group(pgid: u32) {
+/// binding to libc. A group with no process left is no error.
+pub fn kill_group(pgid: u32) {
     if cfg!(unix) {
         let _ = Command::new("kill")
             .arg("-KILL")
@@ -679,15 +690,60 @@ fn kill_group(pgid: u32) {
     }
 }
 
+/// Waits until every thread of `handles` has finished, for at most `limit`.
+/// Tells whether they all have.
+pub fn wait_threads(handles: &[&std::thread::JoinHandle<()>], limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if handles.iter().all(|h| h.is_finished()) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a reader thread has read so far.
+type Captured = std::sync::Arc<Mutex<Vec<u8>>>;
+
+/// Reads `pipe` to its end on a thread of its own. What it has read is in
+/// the returned buffer even if the thread has not finished.
+fn spawn_reader(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> (Captured, std::thread::JoinHandle<()>) {
+    let buf: Captured = Captured::default();
+    let shared = buf.clone();
+    let handle = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    (buf, handle)
+}
+
+fn take_captured(buf: &Captured) -> Vec<u8> {
+    std::mem::take(&mut *buf.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
 fn run_bounded(
     mut cmd: Command,
     stdin: Option<&[u8]>,
     limit: Duration,
-    group: bool,
 ) -> std::io::Result<RunOutput> {
-    use std::io::{Read, Write};
+    use std::io::Write;
     #[cfg(unix)]
-    if group {
+    {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
@@ -699,6 +755,7 @@ fn run_bounded(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
+    let pgid = child.id();
     if let Some(data) = stdin {
         let mut si = child.stdin.take().unwrap();
         let data = data.to_vec();
@@ -708,18 +765,8 @@ fn run_bounded(
     }
     // The pipes are read while the process runs, so that a full pipe
     // cannot block it.
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let read_out = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = out.read_to_end(&mut v);
-        v
-    });
-    let read_err = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = err.read_to_end(&mut v);
-        v
-    });
+    let (buf_out, read_out) = spawn_reader(child.stdout.take().unwrap());
+    let (buf_err, read_err) = spawn_reader(child.stderr.take().unwrap());
     let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -727,15 +774,14 @@ fn run_bounded(
             Ok(None) => {}
             Err(e) => {
                 // The process is not left running.
+                kill_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
             }
         }
         if Instant::now() >= deadline {
-            if group {
-                kill_group(child.id());
-            }
+            kill_group(pgid);
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::new(
@@ -745,8 +791,28 @@ fn run_bounded(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = read_out.join().unwrap_or_default();
-    let stderr = read_err.join().unwrap_or_default();
+    // The command has ended; a process it started may still hold the pipes.
+    let readers = [&read_out, &read_err];
+    let all_read = wait_threads(&readers, PIPE_GRACE);
+    // Nothing the command started is left running. What is in the pipes
+    // stays there for the readers.
+    kill_group(pgid);
+    if !all_read {
+        wait_threads(&readers, PIPE_GRACE);
+    }
+    let stdout = take_captured(&buf_out);
+    let stderr = take_captured(&buf_err);
+    if !all_read {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            format!(
+                "a process started by the command still holds its output (it was killed); \
+                 read so far:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            ),
+        ));
+    }
     Ok(RunOutput {
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -952,6 +1018,60 @@ mod tests {
             x = x.wrapping_add(fnv64(&x.to_le_bytes()));
         }
         assert!(x != 1);
+    }
+
+    /// BUG-0215: a background job that holds the pipes does not make the
+    /// runner wait for it; the runner reports it and kills it.
+    #[cfg(unix)]
+    #[test]
+    fn a_background_job_holding_the_pipes_is_bounded_and_killed() {
+        let start = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 1000 & echo $!; echo out"]);
+        let e = run_with_stdin_timeout(cmd, None, Duration::from_secs(60)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ResourceBusy, "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains("still holds its output"), "{msg}");
+        assert!(msg.contains("out"), "what was read is shown: {msg}");
+        assert!(
+            start.elapsed() < Duration::from_secs(40),
+            "{:?}",
+            start.elapsed()
+        );
+        // The job is gone (or a zombie not yet reaped by its new parent).
+        let pid: String = msg
+            .lines()
+            .nth(2)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        assert!(!pid.is_empty(), "{msg}");
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(s) => s
+                    .rsplit(')')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start()
+                    .starts_with('Z'),
+                Err(_) => true,
+            }
+        });
+        assert!(gone, "the background job {pid} is still running");
+    }
+
+    /// A job that closed its pipes does not fail the run, but is killed too.
+    #[cfg(unix)]
+    #[test]
+    fn a_quiet_background_job_is_killed_without_an_error() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 1000 >/dev/null 2>&1 & echo ok"]);
+        let out = run_with_stdin_timeout(cmd, None, Duration::from_secs(60)).unwrap();
+        assert_eq!(out.stdout, "ok\n");
+        assert_eq!(out.code, 0);
     }
 
     #[test]
