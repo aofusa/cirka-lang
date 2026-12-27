@@ -1,0 +1,242 @@
+-- The headless backend of `Gui` (21-gui-input-audio.md §3, FEAT-0335):
+-- windows without a window system, for tests.
+--
+-- A window presents to a `VK_EXT_headless_surface` surface (which Mesa's
+-- lavapipe has), so the swapchain is acquired, presented and made again
+-- as on a desktop. Its clock is virtual: each `events` starts the next
+-- frame (the first one is frame 0), and frame `n` is at
+-- `n * 1000000 / fps` microseconds. Its input is a script of pure values:
+-- `At n es` gives the events `es` to the `events` of frame `n`, and
+-- `FaultAt n f` treats the next acquire or present from frame `n` on as
+-- if Vulkan had lost the device or the surface. `Resized`, `Minimized`
+-- and `Restored` in the script change the size of the window. Text input
+-- is off at first: a scripted `TextInput` comes only while
+-- `setTextInput` has it on.
+module Gui.Headless;
+
+import Gui;
+import Std.IO (MkIOError);
+import Std.Thread (MVar, newMVar, readMVar, modifyMVar);
+import Vulkan as V;
+
+-- A loss that the script injects.
+data Fault deriving (Eq, Show) { LoseDevice; LoseSurface; }
+
+-- A line of the script: events for a frame, or a loss from a frame on.
+data Cue deriving (Eq, Show) { At Int (List Event); FaultAt Int Fault; }
+
+-- The frames per second of the clock, and whether there is no window
+-- system.
+data Settings { private MkSettings Int Bool; }
+
+-- 60 frames per second, with a window system.
+fn settings() -> Settings { MkSettings 60 False }
+
+-- `fps` frames per second (at least 1).
+fn withFps(fps : Int, x1 : Settings) -> Settings {
+  match x1 {
+    MkSettings _ off => MkSettings (max 1 fps) off;
+  }
+}
+
+-- No window system: `withWindow` gives `NoWindowSystem`.
+fn noDisplay(x0 : Settings) -> Settings {
+  match x0 {
+    MkSettings fps _ => MkSettings fps True;
+  }
+}
+
+-- The headless backend that plays `script`.
+fn backend(script : List Cue, x1 : Settings) -> Backend {
+  match x1 {
+    MkSettings fps off => windowBackend (openHeadless script fps off);
+  }
+}
+
+-- The state of a window: the cues not played yet, the current frame (-1
+-- before the first `events`), the size in pixels, the size to restore
+-- after `Minimized`, and whether text input is on.
+private data State { MkState (List Cue) Int (Int, Int) (Int, Int) Bool; }
+
+private fn newState(x : State) -> IO (MVar State) { newMVar x }
+
+private fn openHeadless(
+  script : List Cue,
+  fps : Int,
+  off : Bool,
+  wo : WindowOptions
+) -> IO (Result GuiError NativeWindow) {
+  if (off) {
+    pure (Err (NoWindowSystem (MkIOError 19) "Gui.Headless: no window system (noDisplay)"))
+  } else {
+    fmap Ok (headlessWindow script fps wo)
+  }
+}
+
+private fn headlessWindow(script : List Cue, fps : Int, wo : WindowOptions) -> IO NativeWindow do {
+  let wh = (windowWidth wo, windowHeight wo);
+  st <- newState (MkState script (0 - 1) wh wh False);
+  pure
+    (MkNativeWindow
+      (V.headlessSurface (sizeNow st))
+      (poll st)
+      (sizeNow st)
+      (pure 1.0)
+      (\_ => pure ())
+      (\_ => pure ())
+      (setText st)
+      (\_ => pure ())
+      (clock fps st)
+      (takeFault st)
+      (pure ()))
+}
+
+private fn sizeNow(st : MVar State) -> IO (Int, Int) { fmap sizeOfState (readMVar st) }
+
+private fn sizeOfState(x0 : State) -> (Int, Int) {
+  match x0 {
+    MkState _ _ wh _ _ => wh;
+  }
+}
+
+-- The time of the current frame in microseconds.
+private fn clock(fps : Int, st : MVar State) -> IO Int { fmap (timeOf fps) (readMVar st) }
+
+private fn timeOf(fps : Int, x1 : State) -> Int {
+  match x1 {
+    MkState _ n _ _ _ => max 0 n * 1000000 / fps;
+  }
+}
+
+private fn setText(st : MVar State, on : Bool) -> IO () {
+  modifyMVar st (\x => pure (textTo on x, ()))
+}
+
+private fn textTo(on : Bool, x0 : State) -> State {
+  match x0 {
+    MkState cues n wh back _ => MkState cues n wh back on;
+  }
+}
+
+-- ---- events ----
+
+-- Starts the next frame and gives its events.
+private fn poll(st : MVar State) -> IO (List Event) { modifyMVar st (\x => pure (advance x)) }
+
+-- The events of the cues due by frame `n + 1`, in the order of the
+-- script; the size follows them.
+private fn advance(x0 : State) -> (State, List Event) {
+  match x0 {
+    MkState cues n wh back text => deliver (n + 1) cues wh back text;
+  }
+}
+
+private fn deliver(
+  n : Int,
+  cues : List Cue,
+  wh : (Int, Int),
+  back : (Int, Int),
+  text : Bool
+) -> (State, List Event) {
+  let later = filter (\c => not (due n c)) cues;
+  let now = concatMap cueEvents (filter (due n) cues);
+  applyAll (MkState later n wh back text) now
+}
+
+private fn due(n : Int, x1 : Cue) -> Bool {
+  match x1 {
+    At k _ => k <= n;
+    FaultAt _ _ => False;
+  }
+}
+
+private fn cueEvents(x0 : Cue) -> List Event {
+  match x0 {
+    At _ es => es;
+    FaultAt _ _ => Nil;
+  }
+}
+
+-- The state after the events, and the events that are delivered (a
+-- `TextInput` only while text input is on).
+private fn applyAll(x : State, x1 : List Event) -> (State, List Event) {
+  match x1 {
+    Nil => (x, Nil);
+    e :: rest => keep e (applyAll (applyOne x e) rest);
+  }
+}
+
+private fn keep(e : Event, r : (State, List Event)) -> (State, List Event) {
+  match r {
+    (x, es) => if (delivered x e) { (x, e :: es) } else { (x, es) };
+  }
+}
+
+private fn delivered(x0 : State, e : Event) -> Bool {
+  match e {
+    TextInput _ => textOn x0;
+    _ => True;
+  }
+}
+
+private fn textOn(x0 : State) -> Bool {
+  match x0 {
+    MkState _ _ _ _ text => text;
+  }
+}
+
+-- The size after an event: `Minimized` is 0 x 0 and keeps the size to
+-- restore.
+private fn applyOne(x0 : State, e : Event) -> State {
+  match x0 {
+    MkState cues n wh back text => match e {
+      Resized w h => MkState cues n (w, h) (w, h) text;
+      Minimized => MkState cues n (0, 0) (restoreTo wh back) text;
+      Restored => MkState cues n back back text;
+      _ => x0;
+    };
+  }
+}
+
+-- The size to restore: the size before minimizing, unless it was 0 x 0.
+private fn restoreTo(wh : (Int, Int), back : (Int, Int)) -> (Int, Int) {
+  if (fst wh > 0 && snd wh > 0) { wh } else { back }
+}
+
+-- ---- injected losses ----
+
+-- The `VkResult` of the first loss due by the current frame (taken from
+-- the script), or 0.
+private fn takeFault(st : MVar State) -> IO Int { modifyMVar st (\x => pure (firstFault x)) }
+
+private fn firstFault(x0 : State) -> (State, Int) {
+  match x0 {
+    MkState cues n wh back text => match pickFault n cues {
+      (rest, v) => (MkState rest n wh back text, v);
+    };
+  }
+}
+
+private fn pickFault(n : Int, x1 : List Cue) -> (List Cue, Int) {
+  match x1 {
+    Nil => (Nil, 0);
+    c :: rest => match c {
+      FaultAt k f => if (k <= n) { (rest, faultCode f) } else { consCue c (pickFault n rest) };
+      At _ _ => consCue c (pickFault n rest);
+    };
+  }
+}
+
+private fn consCue(c : Cue, r : (List Cue, Int)) -> (List Cue, Int) {
+  match r {
+    (cs, v) => (c :: cs, v);
+  }
+}
+
+-- `VK_ERROR_DEVICE_LOST` and `VK_ERROR_SURFACE_LOST_KHR`.
+private fn faultCode(x0 : Fault) -> Int {
+  match x0 {
+    LoseDevice => 0 - 4;
+    LoseSurface => 0 - 1000000000;
+  }
+}
