@@ -16,8 +16,9 @@
 //! it ends a program that does not unwind exceptions; in one
 //! that does, the error is pending and the function returns at once,
 //! returning 0, 0.0 or null and leaving every array unchanged. No input
-//! makes the runtime panic. Past the checks, the scalar kernels of
-//! `cirka-kernels` receive slices of exactly the checked ranges.
+//! makes the runtime panic. Past the checks, the kernels (the dispatch entry
+//! of `super`: SIMD or scalar, §8.4) receive slices of exactly the checked
+//! ranges.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -25,7 +26,7 @@ use super::object::{self, Dense, Span};
 use crate::exception::{StaticBytes, fail_static};
 use crate::object::{BYTES, Obj, word};
 use cirka_kernels::check::{self, Arr, Range};
-use cirka_kernels::kernels::{self, LibmF32};
+use cirka_kernels::kernels::LibmF32;
 use cirka_kernels::{KernelError, elem};
 
 pub use cirka_kernels::check::{MAP_ADD, MAP_AXPY, MAP_MUL, MAP_SCALE, MAP_SOFTMAX};
@@ -540,7 +541,7 @@ unsafe fn convert(x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<()> {
         let (xs, ys) = (at(&xd, xr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[xs])?;
-        elem::convert(xd.kind, xs.bytes(), yd.kind, ys.bytes_mut(), n).map_err(Failure::from)
+        super::convert(xd.kind, xs.bytes(), yd.kind, ys.bytes_mut(), n).map_err(Failure::from)
     }
 }
 
@@ -578,11 +579,11 @@ unsafe fn map(op: i64, alpha: f64, x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64)
         let (xb, yb) = (xs.bytes(), ys.bytes_mut());
         let a = alpha as f32;
         let r = match op {
-            MAP_AXPY => kernels::axpy(a, xb, yb, n),
-            MAP_SCALE => kernels::scale(a, xb, yb, n),
-            MAP_ADD => kernels::add(xb, yb, n),
-            MAP_MUL => kernels::mul(xb, yb, n),
-            _ => kernels::softmax(xb, yb, n),
+            MAP_AXPY => super::axpy(a, xb, yb, n),
+            MAP_SCALE => super::scale(a, xb, yb, n),
+            MAP_ADD => super::add(xb, yb, n),
+            MAP_MUL => super::mul(xb, yb, n),
+            _ => super::softmax(xb, yb, n),
         };
         r.map_err(Failure::from)
     }
@@ -627,7 +628,7 @@ unsafe fn rmsnorm(
         let (xs, ws, ys) = (at(&xd, xr), at(&wd, wr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[xs, ws])?;
-        kernels::rmsnorm(
+        super::rmsnorm(
             xs.bytes(),
             ws.bytes(),
             eps as f32,
@@ -671,8 +672,7 @@ unsafe fn rope_cache(cs: Obj, csoff: i64, pos: i64, d: i64, base: f64) -> Checke
             cosf: c_cosf,
             sinf: c_sinf,
         };
-        kernels::rope_cache(pos as f32, d, base as f32, css.bytes_mut(), &libm)
-            .map_err(Failure::from)
+        super::rope_cache(pos as f32, d, base as f32, css.bytes_mut(), &libm).map_err(Failure::from)
     }
 }
 
@@ -697,7 +697,7 @@ unsafe fn rope(cs: Obj, csoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<()> {
         let (css, ys) = (at(&cd, cr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[css])?;
-        kernels::rope(css.bytes(), ys.bytes_mut(), n).map_err(Failure::from)
+        super::rope(css.bytes(), ys.bytes_mut(), n).map_err(Failure::from)
     }
 }
 
@@ -719,7 +719,7 @@ unsafe fn dot(x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<f64> {
         let (xd, yd) = (object::view(x)?, object::view(y)?);
         let (xr, yr, n) = check::dot(&arr(&xd), xoff, &arr(&yd), yoff, n)?;
         let (xs, ys) = (at(&xd, xr), at(&yd, yr));
-        let s = kernels::dot(xd.kind, xs.bytes(), yd.kind, ys.bytes(), n)?;
+        let s = super::dot(xd.kind, xs.bytes(), yd.kind, ys.bytes(), n)?;
         Ok(f64::from(s))
     }
 }
@@ -802,7 +802,7 @@ unsafe fn gemv(
         require_writable(y)?;
         disjoint(ys, &[as_, xs])?;
         let (rows, cols, lda) = (g.rows, g.cols, g.lda);
-        kernels::gemv(
+        super::gemv(
             trans,
             rows,
             cols,
@@ -910,7 +910,7 @@ unsafe fn gemm(
         require_writable(c)?;
         disjoint(cs, &[as_, bs])?;
         let (m, n, k, lda, ldb, ldc) = (g.m, g.n, g.k, g.lda, g.ldb, g.ldc);
-        kernels::gemm(
+        super::gemm(
             ta,
             tb,
             m,
