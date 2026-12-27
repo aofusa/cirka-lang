@@ -113,7 +113,7 @@ impl Metas {
 
     /// Solves `m` as `v`.
     pub fn set(&self, m: MetaId, v: Val) {
-        let old = std::mem::replace(&mut self.sol.borrow_mut()[m as usize], Some(v));
+        let old = self.sol.borrow_mut()[m as usize].replace(v);
         self.record(Undo::Sol(m, old));
     }
 
