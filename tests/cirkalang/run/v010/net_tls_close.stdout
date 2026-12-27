@@ -1,0 +1,7 @@
+close-delimited, cut without close_notify: Truncated
+Content-Length read, no close_notify: 200 "hello tls"
+a large request to a server that hung up: reset or broken pipe
+413 before the body is read: 413 "big!"
+TLS 1.1 only: Io ProtocolRefused
+closed twice
+handshakes: 5

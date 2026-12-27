@@ -188,6 +188,7 @@ fn fakeConnect(
   scripts : MVar (List (List Item)),
   code : Int,
   erased net : Cap Network,
+  erased clk : Cap Clock,
   host : String,
   port : Int,
   ms : Int,

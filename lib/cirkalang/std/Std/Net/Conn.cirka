@@ -11,10 +11,13 @@
 --
 -- The end of the stream is `Ok ""`; it is a proper end. A stream that
 -- ended in another way (TLS without `close_notify`) is `Err truncated`.
+-- A `Conn` has no `Drop`: it must be closed with `closeConn`, which frees
+-- the state of its transport (a `Conn` taken apart by hand and dropped
+-- leaks that state).
 module Std.Net.Conn;
 
 import Foreign (Handle);
-import Std.IO (IOError, MkIOError);
+import Std.IO (IOError, MkIOError, errorCode);
 import Std.Net as N;
 
 -- The operations of a connection: receive (socket, state, n, ms), send
@@ -39,10 +42,12 @@ data Conn -> LType {
 }
 
 -- Opens a connection to a host and a port, waiting at most `ms`
--- milliseconds for it.
+-- milliseconds for all of it (with TLS, the handshake too: the clock
+-- measures that time, FEAT-0334).
 data Dialer -> Type {
   MkDialer :
     ((erased net : Cap Network) ->
+      (erased clk : Cap Clock) ->
       String ->
       Int ->
       Int ->
@@ -58,6 +63,70 @@ data Dialers -> Type {
 
 -- The error of a stream that ended without a proper end (`EPROTO`).
 fn truncated() -> IOError { MkIOError 71 }
+
+-- ---- failures of a secure transport (docs/design/20-net-http.md §12.8) ----
+
+-- What made a secure transport (TLS) fail, whatever implements it. Such
+-- a failure is an `IOError` whose number is 1000000 or more, so that it
+-- is never an `errno` (nor a Windows error).
+data TransportError deriving (Eq, Show) {
+  CertUntrusted;
+  CertExpired;
+  CertNotYetValid;
+  CertInvalid Int;
+  HostMismatch;
+  ProtocolRefused;
+  PeerAlert Int;
+  HandshakeFailed;
+  BadTrustAnchor;
+  TlsFailure;
+}
+
+-- The `IOError` of a failure: 1000001.. for the plain ones, 1000100 + n
+-- for `CertInvalid n` (0 <= n < 900) and 1001000 + n for `PeerAlert n`
+-- (0 <= n < 256).
+fn transportError(t : TransportError) -> IOError {
+  match t {
+    CertUntrusted => MkIOError 1000001;
+    CertExpired => MkIOError 1000002;
+    CertNotYetValid => MkIOError 1000003;
+    HostMismatch => MkIOError 1000004;
+    ProtocolRefused => MkIOError 1000005;
+    HandshakeFailed => MkIOError 1000006;
+    BadTrustAnchor => MkIOError 1000007;
+    TlsFailure => MkIOError 1000008;
+    CertInvalid n => if (n >= 0 && n < 900) { MkIOError (1000100 + n) } else { MkIOError 1000008 };
+    PeerAlert n => if (n >= 0 && n < 256) { MkIOError (1001000 + n) } else { MkIOError 1000008 };
+  }
+}
+
+-- The failure of a secure transport that an `IOError` stands for, if any.
+fn transportErrorOf(e : IOError) -> Maybe TransportError {
+  let c = errorCode e - 1000000;
+  if (c == 1) {
+    Just CertUntrusted
+  } else if (c == 2) {
+    Just CertExpired
+  } else if (c == 3) {
+    Just CertNotYetValid
+  } else if (c == 4) {
+    Just HostMismatch
+  } else if (c == 5) {
+    Just ProtocolRefused
+  } else if (c == 6) {
+    Just HandshakeFailed
+  } else if (c == 7) {
+    Just BadTrustAnchor
+  } else if (c == 8) {
+    Just TlsFailure
+  } else if (c >= 100 && c < 1000) {
+    Just (CertInvalid (c - 100))
+  } else if (c >= 1000 && c < 1256) {
+    Just (PeerAlert (c - 1000))
+  } else {
+    Nothing
+  }
+}
 
 -- Receives at most `n` bytes, waiting at most `ms` milliseconds. An empty
 -- string is the end of the stream; `Err timedOut` leaves the connection
@@ -140,6 +209,7 @@ fn fromTcp(lin s : N.TcpStream) -> Conn {
 
 private fn plainConnect(
   erased net : Cap Network,
+  erased clk : Cap Clock,
   host : String,
   port : Int,
   ms : Int,
@@ -163,6 +233,7 @@ fn httpOnly() -> Dialers { MkDialers plainDialer Nothing }
 -- Calls the dialer.
 fn dial(
   erased net : Cap Network,
+  erased clk : Cap Clock,
   d : Dialer,
   host : String,
   port : Int,
@@ -170,6 +241,6 @@ fn dial(
   lin k : (lin r : Result IOError Conn) -> IO ()
 ) -> IO () {
   match d {
-    MkDialer f => f net host port ms k;
+    MkDialer f => f net clk host port ms k;
   }
 }

@@ -23,7 +23,8 @@ import Std.Net.Conn (
   sendConn,
   closeConn,
   dial,
-  httpOnly
+  httpOnly,
+  transportErrorOf
 );
 import Std.Net.Url as U;
 import Std.Time (monotonic);
@@ -43,7 +44,7 @@ data Response { MkResponse Int String (List Header) String (List Header) U.Url I
 -- Where a time ran out.
 data Stage deriving (Eq, Show) { AtConnect; AtSend; AtRecv; AtTotal; }
 
-data HttpError deriving (Eq, Show) {
+data HttpError deriving (Eq) {
   BadRequest String;
   UnsupportedScheme String;
   NoHost;
@@ -61,6 +62,36 @@ data HttpError deriving (Eq, Show) {
   Truncated;
   TooManyRedirects Int;
   InsecureRedirect U.Url;
+}
+
+-- As `deriving (Show)` would write it, except that an `Io` error of a
+-- secure transport shows its name (`Io CertExpired`) rather than the
+-- text of an unknown `errno` (docs/design/20-net-http.md §12.8).
+impl Show HttpError {
+  fn showPrec(d, x1) {
+    match x1 {
+      BadRequest s => showParen (d > 10) ("BadRequest " ++ showPrec 11 s);
+      UnsupportedScheme s => showParen (d > 10) ("UnsupportedScheme " ++ showPrec 11 s);
+      NoHost => "NoHost";
+      BadUrl e => showParen (d > 10) ("BadUrl " ++ showPrec 11 e);
+      Timeout st => showParen (d > 10) ("Timeout " ++ showPrec 11 st);
+      Io e => match transportErrorOf e {
+        Just t => showParen (d > 10) ("Io " ++ showPrec 11 t);
+        Nothing => showParen (d > 10) ("Io " ++ showPrec 11 e);
+      };
+      BadStatusLine => "BadStatusLine";
+      BadHeader => "BadHeader";
+      BadChunk => "BadChunk";
+      BadFraming s => showParen (d > 10) ("BadFraming " ++ showPrec 11 s);
+      StatusLineTooLong => "StatusLineTooLong";
+      HeaderTooLarge => "HeaderTooLarge";
+      TooManyHeaders => "TooManyHeaders";
+      BodyTooLarge => "BodyTooLarge";
+      Truncated => "Truncated";
+      TooManyRedirects n => showParen (d > 10) ("TooManyRedirects " ++ showPrec 11 n);
+      InsecureRedirect u => showParen (d > 10) ("InsecureRedirect " ++ showPrec 11 u);
+    }
+  }
 }
 
 -- max line, max head bytes, max headers, max body, max redirects,
@@ -1426,7 +1457,7 @@ private fn connectWith(
     MkWait ms limited => if (ms < 0) {
       k (Err (Timeout AtTotal))
     } else {
-      dial net d (connectHost (requestUrl r)) (connectPort (requestUrl r)) ms (\rc => match rc {
+      dial net clk d (connectHost (requestUrl r)) (connectPort (requestUrl r)) ms (\rc => match rc {
         Err e => k (Err (ioError AtConnect limited e));
         Ok c => transact clk c ctx r text k;
       })

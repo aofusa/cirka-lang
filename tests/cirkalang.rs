@@ -4042,6 +4042,80 @@ fn vulkan_shader_copies_match_the_library() {
     }
 }
 
+/// libssl is linked only into the programs that import `Std.Net.Tls`
+/// (docs/design/20-net-http.md §12.9, FEAT-0334): a program of
+/// `Std.Net.Http` alone has neither `ssl` nor `crypto` among its C
+/// libraries nor `libssl` among the `NEEDED` entries of its executable,
+/// and a program of `Std.Net.Tls` has both. Skipped without libssl.
+#[cfg(target_os = "linux")]
+#[test]
+fn cirkalang_tls_link_scope() {
+    cirka_testkit::init();
+    let cases = discover(&repo_root().join("tests/cirkalang/run/v010"), &["cirka"]);
+    let find = |stem: &str| {
+        cases
+            .iter()
+            .find(|c| c.path.file_stem().is_some_and(|s| s == stem))
+            .unwrap_or_else(|| panic!("no test {stem}"))
+    };
+    let plain = find("net_http_basic");
+    let tls = find("net_tls_pure");
+    if let Some(why) = cirka_integration::missing_requirement(tls) {
+        eprintln!("cirkalang_tls_link_scope skipped: {why}");
+        return;
+    }
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let needed = |c: &cirka_testkit::Case| -> (Vec<String>, String) {
+        let cfg = cirka_driver::Config::from_env();
+        let (core, _) = compile_case(c, cirka_driver::pipeline::SourceTests::Strip)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        let libs = core.libs.clone();
+        let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-tls-link", &c.name);
+        let out = cirka_driver::pipeline::compile_core(core, &c.name, &opts, false).unwrap_or_else(
+            |ds| {
+                let text: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                panic!("{}: {}", c.name, text.join("\n"))
+            },
+        );
+        let exe = opts.build_dir.join("prog");
+        let nopts = cirka_driver::native::NativeOptions {
+            runtime: cirka_driver::native::RuntimeKind::Debug,
+            ..Default::default()
+        };
+        cirka_driver::native::build_mir(&cfg, &out.mir, &opts.build_dir, &exe, &nopts)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        let o = std::process::Command::new("readelf")
+            .arg("-d")
+            .arg(&exe)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run readelf: {e}"));
+        assert!(o.status.success(), "readelf -d {} failed", exe.display());
+        (libs, String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    // The compiler runs in-process here, so it gets the stack that the
+    // compiler's own threads have (the TLS programs overflow a test thread's
+    // default stack).
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(plain));
+    assert!(
+        !libs.iter().any(|l| l == "ssl" || l == "crypto"),
+        "net_http_basic links {libs:?}"
+    );
+    assert!(
+        !dynamic.contains("libssl") && !dynamic.contains("libcrypto"),
+        "net_http_basic needs libssl:\n{dynamic}"
+    );
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(tls));
+    assert!(
+        libs.iter().any(|l| l == "ssl") && libs.iter().any(|l| l == "crypto"),
+        "net_tls_pure links {libs:?}"
+    );
+    assert!(
+        dynamic.contains("libssl"),
+        "net_tls_pure does not need libssl:\n{dynamic}"
+    );
+}
+
 /// The programs of [`cirkalang_long_expressions`]: a shape of `n` terms
 /// in the legacy and the v2 syntax.
 fn long_expression(shape: &str, v2: bool, n: usize) -> String {
