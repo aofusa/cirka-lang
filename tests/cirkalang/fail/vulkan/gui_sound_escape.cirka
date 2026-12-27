@@ -1,0 +1,25 @@
+-- An audio stream lent to a window belongs to the window's region `s`: it
+-- cannot be the result of `withWindowAudio`, so it is never used after
+-- the window closes (21-gui-input-audio.md §5.5, E1200).
+module Main;
+
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+
+fn keep[implicit s : _](x : G.Sound s) -> Vk.VkIO s (G.Sound s) { pure x }
+
+fn escape(lin a : G.Audio) -> IO () do {
+  let b = H.backend Nil H.settings;
+  let o = G.windowOptions "escape" 32 24;
+  (a, _r) <- G.withWindowAudio b o (Vk.options "escape") a (\s, _w, _g, x => keep x);
+  G.closeAudio a
+}
+
+fn main() -> IO () do {
+  r <- G.openAudio (H.backend Nil H.settings) (G.audioSpec 8000 1);
+  match r {
+    Err _ => pure ();
+    Ok a => escape a;
+  }
+}
