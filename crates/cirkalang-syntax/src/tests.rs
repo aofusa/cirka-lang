@@ -412,3 +412,53 @@ fn effect_operations_declare_their_variables() {
     assert!(effect::expand(&mut m2));
     assert_eq!(print::print_module(&m2), out);
 }
+
+/// Parses `src` in the legacy syntax on a thread with a large stack whose
+/// budget is `budget` bytes (as the compiler's thread declares it),
+/// returning the code, message and start of each error.
+fn parse_with_budget(src: String, budget: usize) -> Vec<(Option<String>, String, u32)> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(budget);
+            let (_, errs) = parse(FileId(0), &src);
+            errs.iter()
+                .map(|d| {
+                    let start = d.primary_span().map_or(0, |s| s.start);
+                    (d.code.clone(), d.message.clone(), start)
+                })
+                .collect()
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// The legacy parser has no limit of its own on nesting: an expression
+/// nested more deeply than the stack budget allows is reported once
+/// (E1010), inside the nest, instead of overflowing the stack; the errors
+/// that its abandoned parse would cause are dropped. Patterns and types
+/// nest too. A shallower one parses with the same budget (BUG-0069).
+#[test]
+fn nesting_beyond_the_stack_budget() {
+    let n = 10_000;
+    let (open, close) = ("(".repeat(n), ")".repeat(n));
+    let sources = [
+        format!("module Main\n\nf : Int\nf = {open}1{close}\n"),
+        format!("module Main\n\nf : Int -> Int\nf {open}x{close} = x\n"),
+        format!("module Main\n\nf : {open}Int{close}\nf = 1\n"),
+    ];
+    for src in sources {
+        let errs = parse_with_budget(src, 2 << 20);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0.as_deref(), Some("E1010"), "{errs:?}");
+        assert_eq!(errs[0].1, "the program is nested too deeply");
+        assert!(errs[0].2 > 100, "not inside the nest: {errs:?}");
+    }
+    let shallow = format!(
+        "module Main\n\nf : Int\nf = {}1{}\n",
+        "(".repeat(50),
+        ")".repeat(50)
+    );
+    assert_eq!(parse_with_budget(shallow, 2 << 20), vec![]);
+}

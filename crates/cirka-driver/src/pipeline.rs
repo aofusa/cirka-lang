@@ -97,6 +97,12 @@ pub struct Options {
     /// `--error-format=human|json`: diagnostics (and `--time-passes`) as
     /// text or as JSON lines on stderr (FEAT-0306, ADR-161).
     pub error_format: ErrorFormat,
+    /// The largest stack that the Core optimizations and the passes after
+    /// them may get when the program nests too deeply for the compiling
+    /// thread ([`compile_core`], BUG-0069). A program that would need more
+    /// is compiled without the Core optimizations, with a warning. Tests
+    /// set it lower.
+    pub max_stack: usize,
     /// `--interp`: the program runs on the MIR, so no LLVM IR is made
     /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
     /// (FEAT-0309).
@@ -114,6 +120,11 @@ pub struct Options {
     pub emit_header: Option<PathBuf>,
 }
 
+/// The default of [`Options::max_stack`]: 8 GiB of address space, reserved
+/// and not committed (the optimizations recurse over about 65,000 levels
+/// of nesting on it).
+pub const MAX_STACK: usize = 8 << 30;
+
 impl Options {
     pub fn new(name: &str) -> Options {
         Options {
@@ -129,6 +140,7 @@ impl Options {
             timings: None,
             unwind: false,
             error_format: ErrorFormat::Human,
+            max_stack: MAX_STACK,
             skip_llvm: false,
             target: None,
             emit: crate::native::Emit::Exe,
@@ -347,6 +359,15 @@ pub struct Output {
     pub mir: cirka_mir::Module,
     /// Empty when the options skip it (`Options::skip_llvm`).
     pub llvm: String,
+    /// Warnings of the passes after the front end (the program was
+    /// compiled without the Core optimizations, [`compile_core`]).
+    pub warnings: Vec<Diagnostic>,
+    /// What the Core optimizations did; `None` without them (`-O0`).
+    pub core_stats: Option<cirka_core::opt::Stats>,
+    /// The stack of the thread that the Core optimizations and the passes
+    /// after them ran on, when the program nested too deeply for the
+    /// compiling thread ([`compile_core`]); `None` when they ran on it.
+    pub stack: Option<usize>,
 }
 
 fn to_ice(d: Diagnostic) -> Diagnostic {
@@ -429,7 +450,10 @@ pub fn build_frontend_lints() -> FrontendLints {
 /// Core → LLVM IR. `user_core` is true when the Core came from a `.core`
 /// file: it is linted here (Lint errors are user errors). A frontend lints
 /// the Core it produces itself (a failure is an ICE), so it is not linted
-/// twice (FEAT-0255).
+/// twice (FEAT-0255). The Core optimizations and the passes after them
+/// run on a thread with a stack sized for the program when it nests too
+/// deeply for the stack the current thread has left (BUG-0069,
+/// 01-architecture.md §4).
 pub fn compile_core(
     p: Program,
     name: &str,
@@ -464,25 +488,83 @@ pub fn compile_core(
                 .collect());
         }
     }
-    if opts.opt_level > 0 {
-        timed(opts, "Core optimizations", || {
+    // One level less than the optimizations will find left in their
+    // frame below this one.
+    let deep = match cirka_core::opt::levels_in_place() {
+        Some(l) if opts.opt_level > 0 => cirka_core::opt::deeper_than(&p, l.saturating_sub(1)),
+        _ => None,
+    };
+    if let Some(deep) = deep {
+        // The optimizations recurse over expressions unguarded and need
+        // more stack per level than the front end (BUG-0069): a program
+        // too deep for this thread goes on to a thread with a stack sized
+        // for its depth (reserved, not committed), which keeps the
+        // optimizations and gives the passes after them the same room.
+        let size = cirka_core::opt::stack_for_depth(deep.depth);
+        if size <= opts.max_stack {
+            let mut slot = Some(p);
+            let ran = std::thread::scope(|s| {
+                let h = std::thread::Builder::new()
+                    .stack_size(size)
+                    .spawn_scoped(s, || {
+                        cirka_diagnostics::stack::set_budget(size);
+                        let p = slot.take().expect("the program is moved once");
+                        optimize_and_emit(p, name, opts)
+                    })
+                    .ok()?;
+                Some(h.join())
+            });
+            match ran {
+                Some(Ok(out)) => {
+                    return out.map(|o| Output {
+                        stack: Some(size),
+                        ..o
+                    });
+                }
+                // An ICE; the hook has reported it on that thread.
+                Some(Err(panic)) => std::panic::resume_unwind(panic),
+                // The thread could not be made: below, without the
+                // optimizations if the program is still too deep.
+                None => p = slot.take().expect("the thread did not start"),
+            }
+        }
+    }
+    optimize_and_emit(p, name, opts)
+}
+
+/// The Core optimizations (or, at `-O0`, what replaces them) and the
+/// passes after them, on the current thread. A program that nests too
+/// deeply for the optimizations to recurse over within the stack left
+/// is compiled without them, with a warning (BUG-0069).
+fn optimize_and_emit(
+    mut p: Program,
+    name: &str,
+    opts: &Options,
+) -> Result<Output, Vec<Diagnostic>> {
+    let mut warnings = Vec::new();
+    let core_stats = if opts.opt_level > 0 {
+        let st = timed(opts, "Core optimizations", || {
             if opts.time_passes || opts.timings.is_some() {
                 cirka_core::opt::optimize_reporting(&mut p, &mut |pass: &str, secs: f64| {
                     report_time(opts, &format!("Core opt: {pass}"), secs)
                 })
-                .map(|_| ())
             } else {
-                cirka_core::opt::optimize(&mut p)
+                cirka_core::opt::optimize_with_stats(&mut p)
             }
         })
         .map_err(|e| vec![to_ice(e)])?;
+        if let Some(deep) = &st.too_deep {
+            warnings.push(too_deep_warning(deep));
+        }
+        Some(st)
     } else {
         // The optimizations give every top-level action the state token;
         // without them, those without parameters still get it: as CAFs
         // they would keep the actions they have run (BUG-0067).
         timed(opts, "IO actions", || cirka_core::io::split_actions(&mut p))
             .map_err(|e| vec![to_ice(e)])?;
-    }
+        None
+    };
     dump(opts, Stage::CoreOpt, name, || cirka_core::print_program(&p))?;
     let mut m = timed(opts, "Core to MIR", || cirka_mir::lower::lower_program(&p))?;
     dump(opts, Stage::Mir, name, || cirka_mir::print_module(&m))?;
@@ -514,7 +596,28 @@ pub fn compile_core(
         .map_err(unsupported)?
     };
     dump(opts, Stage::Llvm, name, || llvm.clone())?;
-    Ok(Output { mir: m, llvm })
+    Ok(Output {
+        mir: m,
+        llvm,
+        warnings,
+        core_stats,
+        stack: None,
+    })
+}
+
+/// The warning that the program was compiled without the Core
+/// optimizations because `deep` nests too deeply (BUG-0069). Uncoded: the
+/// shared base has no range of diagnostic codes.
+pub fn too_deep_warning(deep: &cirka_core::opt::Deepest) -> Diagnostic {
+    Diagnostic::warning(format!(
+        "the program was compiled without the Core optimizations: `{}` nests {} levels deep, \
+         more than they can recurse over on the stack the compiler could get",
+        deep.binding, deep.depth
+    ))
+    .with_note(
+        "a long list literal, chain of operators or `do` block nests as deeply as it is long; \
+         splitting it into definitions of their own keeps the optimizations",
+    )
 }
 
 /// Links the LLVM IR of `out` into `exe`, or into the library of
