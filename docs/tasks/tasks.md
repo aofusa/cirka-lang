@@ -542,7 +542,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0214](bugs/BUG-0214-ci-runner-killed-by-runaway-app.md) | app のテストが暴走すると、CI のランナーがメモリを使い切って止まり、ログも残らない | done | major | FEAT-0325 |
 | [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | done | minor | FEAT-0326 |
 | [BUG-0220](bugs/BUG-0220-show-float-cut-at-64-bytes.md) | `show` と `print` の `Float` は、位取りの形が 64 バイトを越えると黙って切れる | done | major | FEAT-0320 |
-| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
+| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | done | minor | FEAT-0319 |
 | [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | done | major | FEAT-0325 |
 | [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
 | [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
