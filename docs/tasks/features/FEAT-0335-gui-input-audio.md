@@ -35,4 +35,4 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 
 - 2026-12-27: 設計を書いた (21-gui-input-audio.md)。裏方は SDL3 (動的リンク、C のシムなし)。Linux の CI は `VK_EXT_headless_surface` のスワップチェーンに P4-2b の描画先を写す。
   FEAT-0290 の項目のうち GLFW のバインディング (SDL3 にする)・スワップチェーン・オフスクリーンの比較はこのチケットが引き取り、ウィンドウの起動確認と回収は FEAT-0290 に残す (設計 §9)。
-- 2026-12-27: P4-4d。`cirka_main_thread_call` と頼みの待ち行列を `crates/cirka-runtime/src/main_thread.rs` に置いた。macOS だけ `start.rs` で最初のスレッドが受け持つ (`main` のスレッドを作る前に始め、`cirka_main` が戻ったら止める)。Linux と Windows は呼んだスレッドで呼ぶ。単体テストは試験用のスレッドを最初のスレッドに見立てる (別のスレッドからの呼び出し・N×M の同時呼び出し・受け持つスレッドがないとき・受け持つスレッド自身から・止める間に積まれた頼み)。macOS の部分は CI のクロスビルドだけで確かめる (設計 §6.1)。
+- 2026-12-27: P4-4d。`cirka_main_thread_call` と頼みの待ち行列を `crates/cirka-runtime/src/main_thread.rs` に置いた。macOS だけ `start.rs` で最初のスレッドが受け持つ (`main` のスレッドを作る前に始め、プロセスが終わるまで止めない。レビューの指摘で、終了の処理の間も最初のスレッドで動くようにした)。Linux と Windows は呼んだスレッドで呼ぶ。単体テストは試験用のスレッドを最初のスレッドに見立てる (別のスレッドからの呼び出し・N×M の同時呼び出し・受け持つスレッドがないとき・受け持つスレッド自身から・止める間に積まれた頼み)。macOS の部分は CI のクロスビルドだけで確かめた。実機の Mac では動かしていない (設計 §6.1、P4-4g の遠隔の確認で見る)。

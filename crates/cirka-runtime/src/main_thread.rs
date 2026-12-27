@@ -15,7 +15,8 @@
 //!   only, so requests and results never mix.
 //! - A call never hangs: it runs in place, on the calling thread, when no
 //!   thread serves (the runtime did not start the program, the unit
-//!   tests, before the loop starts or after it ends) or when the caller
+//!   tests, before the loop starts, or after a unit test stopped it) or
+//!   when the caller
 //!   is the serving thread itself. The serving flag is set and cleared by
 //!   the serving thread under the queue's lock, and a caller checks it and
 //!   queues its request under the same lock. Before the flag is cleared,
@@ -24,8 +25,10 @@
 //! The queue is portable and compiled everywhere, so that the unit tests
 //! run it on Linux with a thread that plays the first thread. Only on
 //! macOS does the start-up make the first thread serve [`FIRST`]
-//! (`start.rs`); elsewhere nothing serves it, and every call runs in
-//! place.
+//! (`start.rs`), from before `main`'s thread starts until the process
+//! ends: nothing stops it, so calls made during the exit sequence still
+//! run on the first thread. Elsewhere nothing serves it, and every call
+//! runs in place.
 
 use crate::sync::Mutex;
 use crate::sys;
@@ -253,7 +256,9 @@ impl Queue {
     }
 
     /// Asks the serving thread to stop once the queue is empty (for good:
-    /// a thread that has not started serving yet never does).
+    /// a thread that has not started serving yet never does). Only the
+    /// unit tests stop a queue: the first thread serves [`FIRST`] until the
+    /// process ends (`start.rs`).
     pub fn stop(&self) {
         let _g = self.lock.lock();
         // SAFETY: the lock is held.
@@ -276,7 +281,8 @@ impl Default for Queue {
 /// the first thread (Cocoa's windows and events on macOS).
 ///
 /// - On macOS, when the runtime started the program, the first thread
-///   serves the calls while `main` runs ([`FIRST`], `start.rs`).
+///   serves the calls from before `main`'s thread starts until the
+///   process ends, including the exit sequence ([`FIRST`], `start.rs`).
 /// - Everywhere else (Linux, Windows, a library's outputs whose `main` is
 ///   the host's, the unit tests), and when the first thread itself calls,
 ///   `f` runs in place on the calling thread: the call never hangs.
@@ -471,10 +477,12 @@ mod tests {
     fn requests_queued_while_stopping_are_all_served() {
         const N: u64 = 8;
         const M: u64 = 500;
+        let mut served_rounds = Vec::new();
         for round in 0..20 {
             let q = Arc::new(Queue::new());
             let (server, h) = start_server(&q);
             let served = Arc::new(AtomicU64::new(0));
+            served_rounds.push(Arc::clone(&served));
             let callers: Vec<_> = (0..N)
                 .map(|t| {
                     let q = Arc::clone(&q);
@@ -508,6 +516,12 @@ mod tests {
             assert!(!q.is_serving());
             assert!(served.load(Ordering::Relaxed) <= N * M);
         }
+        // Requests did go through the serving thread, not all in place.
+        let total: u64 = served_rounds
+            .iter()
+            .map(|s| s.load(Ordering::Relaxed))
+            .sum();
+        assert_ne!(total, 0, "no call went through the serving thread");
     }
 
     /// Returns a full 64-bit value made from its arguments.

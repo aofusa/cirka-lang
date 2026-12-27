@@ -738,11 +738,6 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
     install_segv_handler();
     // SAFETY: calling the generated entry point.
     let code = unsafe { cirka_main() };
-    // macOS: the program's code is done; the first thread serves the
-    // requests still queued and goes back to waiting for this thread
-    // (which ends the process in `exit_sequence`, as before).
-    #[cfg(target_os = "macos")]
-    crate::main_thread::FIRST.stop();
     exit_sequence(code)
 }
 
@@ -750,9 +745,9 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
 /// (`CIRKA_STACK_SIZE`, default 512M) with a guard page. The first thread
 /// only waits for it, with every signal blocked: a signal sent to the
 /// process goes to a thread of the program (05-runtime.md §11.3). On
-/// macOS it first serves the calls that must run on it
-/// (`cirka_main_thread_call`, 21-gui-input-audio.md §6.1) until `main`
-/// is done, still with every signal blocked.
+/// macOS it serves the calls that must run on it instead
+/// (`cirka_main_thread_call`, 21-gui-input-audio.md §6.1) until the
+/// process ends, still with every signal blocked.
 ///
 /// # Safety
 /// Called by the C runtime with valid `argc`/`argv`.
@@ -793,6 +788,9 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int 
         if sys::pthread_create(&mut t, &attr, main_thread, core::ptr::null_mut()) != 0 {
             io::fatal(b"cannot create the main thread", 2);
         }
+        // macOS: serves until the process ends (`main`'s thread ends it
+        // with `_exit`, as before), also during the exit sequence, so the
+        // join below is never reached there. Nothing stops the queue.
         #[cfg(target_os = "macos")]
         crate::main_thread::FIRST.serve();
         sys::pthread_join(t, core::ptr::null_mut());
