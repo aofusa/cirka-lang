@@ -1110,21 +1110,15 @@ mod fdio {
     use std::io;
 
     unsafe extern "C" {
-        fn dup(fd: i32) -> i32;
         fn dup2(old: i32, new: i32) -> i32;
-        fn close(fd: i32) -> i32;
         fn fflush(stream: *mut c_void) -> i32;
-    }
-
-    pub fn dup_fd(fd: i32) -> io::Result<i32> {
-        // SAFETY: `dup` takes and returns plain integers and touches no
-        // memory of ours.
-        let r = unsafe { dup(fd) };
-        if r < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(r)
-        }
+        /// The C library's `stdout` stream (a `FILE *`).
+        #[cfg(target_os = "linux")]
+        #[link_name = "stdout"]
+        static C_STDOUT: *mut c_void;
+        #[cfg(target_vendor = "apple")]
+        #[link_name = "__stdoutp"]
+        static C_STDOUT: *mut c_void;
     }
 
     pub fn dup2_fd(old: i32, new: i32) -> io::Result<()> {
@@ -1137,18 +1131,25 @@ mod fdio {
         }
     }
 
-    pub fn close_fd(fd: i32) {
-        // SAFETY: `close` takes a plain integer; the caller owns `fd`.
+    /// Flushes C's `stdout` stream: the Vulkan layer writes with C stdio,
+    /// which buffers when fd 1 is a file. Only `stdout`: `fflush(NULL)`
+    /// takes the lock of every open stream in turn, and would wait for a
+    /// thread blocked in a C stdio read.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    pub fn flush_c_stdout() {
+        // SAFETY: `C_STDOUT` is the C library's `stdout`, set up before
+        // `main` and never closed by this process; this is C's
+        // `fflush(stdout)`.
         unsafe {
-            close(fd);
+            fflush(C_STDOUT);
         }
     }
 
-    /// Flushes every open C output stream (`fflush(NULL)`): the Vulkan
-    /// layer writes with C stdio, which buffers when fd 1 is a file.
-    pub fn flush_c_streams() {
-        // SAFETY: `fflush(NULL)` is defined by C: it flushes all output
-        // streams and reads no pointer.
+    /// Elsewhere every C output stream is flushed (`fflush(NULL)`).
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    pub fn flush_c_stdout() {
+        // SAFETY: `fflush(NULL)` is defined by C: it flushes every output
+        // stream and reads no pointer.
         unsafe {
             fflush(std::ptr::null_mut());
         }
@@ -1159,7 +1160,7 @@ mod fdio {
 /// holds, when finished or dropped, a panic of the captured code included.
 #[cfg(unix)]
 struct Window {
-    saved: i32,
+    saved: std::os::fd::OwnedFd,
     file: std::fs::File,
     done: bool,
 }
@@ -1171,14 +1172,15 @@ impl Window {
     /// (none the second time).
     fn finish(&mut self) -> Vec<u8> {
         use std::io::{Read, Seek, SeekFrom, Write};
+        use std::os::fd::AsRawFd;
         if self.done {
             return Vec::new();
         }
         self.done = true;
         let _ = std::io::stdout().flush();
-        fdio::flush_c_streams();
-        let _ = fdio::dup2_fd(self.saved, 1);
-        fdio::close_fd(self.saved);
+        fdio::flush_c_stdout();
+        // `saved` itself closes when the window is dropped.
+        let _ = fdio::dup2_fd(self.saved.as_raw_fd(), 1);
         let mut bytes = Vec::new();
         // fd 1 shared the file's offset: read from the start.
         if self.file.seek(SeekFrom::Start(0)).is_ok() {
@@ -1223,14 +1225,14 @@ pub fn capture_stdout_fd<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
 #[cfg(unix)]
 fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsFd, AsRawFd};
     // One capture of fd 1 at a time: fd 1 belongs to the whole process.
     static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     // What was buffered before the window is not part of it.
     let _ = std::io::stdout().flush();
-    fdio::flush_c_streams();
+    fdio::flush_c_stdout();
     let path = std::env::temp_dir().join(format!(
         "cirka-capture-{}-{}",
         std::process::id(),
@@ -1244,9 +1246,14 @@ fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
         .unwrap_or_else(|e| panic!("cannot create {}: {e}", path.display()));
     // The open file stays usable; nothing is left behind if the run ends badly.
     let _ = std::fs::remove_file(&path);
-    let saved = fdio::dup_fd(1).unwrap_or_else(|e| panic!("cannot dup fd 1: {e}"));
+    // std duplicates with CLOEXEC: a child that another thread starts
+    // during the window does not inherit the saved fd 1 (in CI a pipe to
+    // `tee`) and cannot keep it open after the tests end.
+    let saved = std::io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .unwrap_or_else(|e| panic!("cannot duplicate fd 1: {e}"));
     if let Err(e) = fdio::dup2_fd(file.as_raw_fd(), 1) {
-        fdio::close_fd(saved);
         panic!("cannot point fd 1 at the capture file: {e}");
     }
     let mut window = Window {
