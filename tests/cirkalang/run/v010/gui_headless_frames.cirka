@@ -1,0 +1,167 @@
+-- requires: vulkan
+-- The frame loop of a headless window (FEAT-0335, 21-gui-input-audio.md
+-- §3.2, §5.3, §5.4): `Gui.loop` draws a mesh (the mesh pipeline, with
+-- depth) and a sprite to the window's 64x48 target in each frame, through
+-- the steps of `present`. The frames are numbered from 0, at the virtual
+-- times n * 1000000 / 60 microseconds. With two frames in flight, the
+-- target of frame n is the one that frame n - 2 drew: its pixels show
+-- the sprite, the mesh and that frame's background, whose blue grows by
+-- 10 a frame. The loop stops after frame 5. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+import Vulkan.Linear as L;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&gui_headless_frames_sprite_vert_spv";
+  fn gui_headless_frames_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&gui_headless_frames_sprite_frag_spv";
+  fn gui_headless_frames_sprite_frag_spv_size() -> IO CSize;
+  fn meshVertCode() -> Ptr CUInt = "&gui_headless_frames_mesh_vert_spv";
+  fn gui_headless_frames_mesh_vert_spv_size() -> IO CSize;
+  fn meshFragCode() -> Ptr CUInt = "&gui_headless_frames_mesh_frag_spv";
+  fn gui_headless_frames_mesh_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn sizeText(wh : (Int, Int)) -> String { showInt (fst wh) ++ "x" ++ showInt (snd wh) }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- A square in clip space (no transform) from (x0, y0) to (x0 + 1, y0 + 1)
+-- at depth z, facing the camera.
+fn square(x0 : Float, y0 : Float, z : Float, c : I.Rgba) -> List Vk.MeshVertex {
+  Vk.meshVertex x0 y0 z 0.0 0.0 1.0 c
+    :: Vk.meshVertex (x0 + 1.0) y0 z 0.0 0.0 1.0 c
+    :: Vk.meshVertex (x0 + 1.0) (y0 + 1.0) z 0.0 0.0 1.0 c
+    :: Vk.meshVertex x0 (y0 + 1.0) z 0.0 0.0 1.0 c
+    :: Nil
+}
+
+-- The identity transform, and a light whose ambient part is 1: the colors
+-- stay as they are.
+fn flatPushes() -> List Vk.Push {
+  map
+    Vk.PushFloat
+    (append
+      (L.matrixFloats L.identity)
+      (1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: (0.0 - 1.0)
+        :: 1.0
+        :: Nil))
+}
+
+-- The background of frame n.
+fn background(n : Int) -> I.Rgba { I.rgba 0 0 (10 * n) 255 }
+
+-- The pixels of a target that frame n - 2 drew: the background at the top
+-- right, the sprite at the top left (4, 4 .. 24, 16) and the mesh at the
+-- bottom right (32, 24 .. 64, 48).
+fn pixelLines(n : Int, pic : I.Picture) -> List String {
+  let label = "frame " ++ showInt n ++ " shows frame " ++ showInt (n - 2);
+  (label ++ ", background (60, 4): " ++ showPixel (I.pixel pic 60 4))
+    :: (label ++ ", sprite (10, 8): " ++ showPixel (I.pixel pic 10 8))
+    :: (label ++ ", mesh (48, 36): " ++ showPixel (I.pixel pic 48 36))
+    :: Nil
+}
+
+fn control(n : Int) -> G.Control { if (n >= 5) { G.Quit } else { G.Continue } }
+
+-- A round of the loop.
+fn frame[implicit s : _](
+  g : Vk.Gpu s,
+  scene : I.Rgba -> Vk.RenderTarget s -> Vk.Step s,
+  tick : G.Tick s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick _ mf n t => match mf {
+      Nothing => pure (append lines (("frame " ++ showInt n ++ ": no frame") :: Nil), Nil, G.Quit);
+      Just f => drawFrame g scene n t f lines;
+    };
+  }
+}
+
+-- The frame's number, time and size; from frame 2 on, the pixels of its
+-- target (which `beginFrame` waited for); then the steps that draw it.
+fn drawFrame[implicit s : _](
+  g : Vk.Gpu s,
+  scene : I.Rgba -> Vk.RenderTarget s -> Vk.Step s,
+  n : Int,
+  t : Int,
+  f : Vk.Frame s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) do {
+  let target = Vk.frameTarget f;
+  shown <- if (n >= 2) { fmap (pixelLines n) (Vk.readPixels g target) } else { pure Nil };
+  let here = "frame " ++ showInt n ++ " at " ++ showInt t ++ " us, " ++ sizeText (Vk.frameSize f);
+  pure (append lines (here :: shown), scene (background n) target :: Nil, control n)
+}
+
+fn draw(erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  meshVert <- shader meshVertCode gui_headless_frames_mesh_vert_spv_size;
+  meshFrag <- shader meshFragCode gui_headless_frames_mesh_frag_spv_size;
+  mp <- Vk.meshPipeline g meshVert meshFrag;
+  sq <- Vk.vertexBuffer g (square 0.0 0.0 0.5 (I.rgba 255 0 0 255));
+  quad <- Vk.indexBuffer g (0 :: 1 :: 2 :: 0 :: 2 :: 3 :: Nil);
+  spriteVert <- shader spriteVertCode gui_headless_frames_sprite_vert_spv_size;
+  spriteFrag <- shader spriteFragCode gui_headless_frames_sprite_frag_spv_size;
+  sp <- Vk.spritePipeline g spriteVert spriteFrag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  batch <- Vk.spriteBatch g 1;
+  Vk.setSprites g batch (Vk.sprite 4.0 4.0 20.0 12.0 (I.rgba 0 255 0 255) :: Nil);
+  let draws = Vk.drawIndexed mp Nil sq quad flatPushes :: Vk.drawSprites sp white smp batch :: Nil;
+  G.loop w Nil (frame g (\c, t => Vk.pass t (Vk.ClearTo c) draws))
+}
+
+fn main() -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend Nil H.settings)
+      (G.windowOptions "gui_headless_frames" 64 48)
+      (Vk.options "gui_headless_frames")
+      draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => putStrLn (errorText e);
+  }
+}

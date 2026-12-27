@@ -1,0 +1,7 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/vulkan/gui_sound_escape.cirka:15:78
+   |
+15 |   (a, _r) <- G.withWindowAudio b o (Vk.options "escape") a (\s, _w, _g, x => keep x);
+   |                                                                              ^^^^^^
+   = note: expected `VkIO s (Sound a)`
+   = note:    found `VkIO s (Sound s)`

@@ -1,0 +1,219 @@
+-- requires: vulkan
+-- The errors of a headless window (FEAT-0335, 21-gui-input-audio.md §3.3,
+-- §7):
+-- - without a window system (`noDisplay`), `withWindow` gives
+--   `NoWindowSystem` with `ENODEV` (19) and does not run its computation;
+-- - a frame older than the current one is not presented (`Invalid`), nor
+--   a step that draws to a target retired by a change of size in frame 1
+--   (`Invalid`), and the current frame still is;
+-- - a device lost in frame 2 (`FaultAt 2 LoseDevice`): `beginFrame` gives
+--   `VK_ERROR_DEVICE_LOST` (-4), and so do the next `beginFrame` and
+--   `present` (the window stays lost); `fromVkError` makes it
+--   `DeviceLost`;
+-- - a surface lost in frame 1 stops `loop`, and `withWindow` gives
+--   `SurfaceLost`;
+-- - a change of size while frames are in flight: the next frame has the
+--   new size and its target the drawn color.
+-- Everything is destroyed on each path (no leak). The validation layer is
+-- on.
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn sizeText(wh : (Int, Int)) -> String { showInt (fst wh) ++ "x" ++ showInt (snd wh) }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn vkText(e : Vk.VkError) -> String {
+  match e {
+    Vk.Failed what c => "Failed " ++ what ++ " " ++ showInt c;
+    Vk.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- An error of a computation with the window, and its `GuiError`.
+fn resultText[implicit a : Type](x0 : Result Vk.VkError a) -> String {
+  match x0 {
+    Ok _ => "no error";
+    Err e => vkText e ++ " (" ++ errorText (G.fromVkError e) ++ ")";
+  }
+}
+
+-- The lines of a computation, then how `withWindow` ended.
+fn report(what : String, x1 : Result G.GuiError (List String)) -> List String {
+  match x1 {
+    Ok lines => append lines ((what ++ ": Ok") :: Nil);
+    Err e => (what ++ ": " ++ errorText e) :: Nil;
+  }
+}
+
+fn options(title : String) -> G.WindowOptions { G.windowOptions title 32 24 }
+
+-- The frame of `beginFrame` (the test stops with `Invalid` without one).
+fn frameOf[implicit s : _](w : G.Window s) -> Vk.VkIO s (Vk.Frame s) do {
+  mf <- G.beginFrame w;
+  match mf {
+    Just f => pure f;
+    Nothing => Vk.throw (Vk.Invalid "no frame");
+  }
+}
+
+fn clear[implicit s : _](f : Vk.Frame s) -> List (Vk.Step s) {
+  Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) Nil :: Nil
+}
+
+-- ---- no window system ----
+
+fn opened(erased s : Region, _w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  pure ("the computation ran" :: Nil)
+}
+
+-- ---- an older frame, and a lost device ----
+
+fn lostDevice(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  _e0 <- G.events w;
+  f0 <- frameOf w;
+  ok0 <- G.present w f0 (clear f0);
+  _e1 <- G.events w;
+  f1 <- frameOf w;
+  older <- Vk.attempt (G.present w f0 (clear f1));
+  retired <- Vk.attempt (G.present w f1 (clear f0));
+  ok1 <- G.present w f1 (clear f1);
+  _e2 <- G.events w;
+  lost1 <- Vk.attempt (G.beginFrame w);
+  lost2 <- Vk.attempt (G.beginFrame w);
+  lost3 <- Vk.attempt (G.present w f1 (clear f1));
+  pure
+    (("device: frame 0 presented: " ++ show ok0)
+      :: ("device: an older frame: " ++ resultText older)
+      :: ("device: a retired target: " ++ resultText retired)
+      :: ("device: frame 1 presented: " ++ show ok1)
+      :: ("device: beginFrame in frame 2: " ++ resultText lost1)
+      :: ("device: beginFrame again: " ++ resultText lost2)
+      :: ("device: present after the loss: " ++ resultText lost3)
+      :: Nil)
+}
+
+-- ---- a lost surface in the loop ----
+
+fn surfaceTick[implicit s : _](
+  tick : G.Tick s,
+  n : Int
+) -> Vk.VkIO s (Int, List (Vk.Step s), G.Control) {
+  match G.tickFrame tick {
+    Just f => pure (n + 1, clear f, G.Continue);
+    Nothing => pure (n + 1, Nil, G.Continue);
+  }
+}
+
+fn lostSurface(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  n <- G.loop w 0 surfaceTick;
+  pure (("surface: the loop ended after " ++ showInt n ++ " frames") :: Nil)
+}
+
+-- ---- a change of size while frames are in flight ----
+
+fn background(n : Int) -> I.Rgba { I.rgba 0 0 (10 * n) 255 }
+
+-- Frames 0 and 1 are drawn by the steps of `present` and left in flight;
+-- the window becomes 30x20 in frame 2, whose target and the next one are
+-- drawn, read back and only shown by `present`.
+fn resizeTick[implicit s : _](
+  g : Vk.Gpu s,
+  tick : G.Tick s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick _ mf n _ => match mf {
+      Nothing => pure (lines, Nil, G.Quit);
+      Just f => resizeFrame g n f lines;
+    };
+  }
+}
+
+fn resizeFrame[implicit s : _](
+  g : Vk.Gpu s,
+  n : Int,
+  f : Vk.Frame s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) {
+  let t = Vk.frameTarget f;
+  let here = "resize: frame " ++ showInt n ++ ": " ++ sizeText (Vk.frameSize f);
+  if (n < 2) {
+    pure (append lines (here :: Nil), Vk.pass t (Vk.ClearTo (background n)) Nil :: Nil, G.Continue)
+  } else {
+    drawnBack g n t here lines
+  }
+}
+
+fn stopAfter3(n : Int) -> G.Control { if (n >= 3) { G.Quit } else { G.Continue } }
+
+fn drawnBack[implicit s : _](
+  g : Vk.Gpu s,
+  n : Int,
+  t : Vk.RenderTarget s,
+  here : String,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) do {
+  Vk.execute g (Vk.pass t (Vk.ClearTo (background n)) Nil :: Nil);
+  pic <- Vk.readPixels g t;
+  let line = here ++ ", pixel (15, 10): " ++ showPixel (I.pixel pic 15 10);
+  pure (append lines (line :: Nil), Nil, stopAfter3 n)
+}
+
+fn resized(erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  G.loop w Nil (resizeTick g)
+}
+
+fn main() -> IO () do {
+  r1 <-
+    G.withWindow
+      (H.backend Nil (H.noDisplay H.settings))
+      (options "gui_headless_errors")
+      (Vk.options "gui_headless_errors")
+      opened;
+  mapM_ putStrLn (report "no display" r1);
+  r2 <-
+    G.withWindow
+      (H.backend (H.At 1 (G.Resized 30 20 :: Nil) :: H.FaultAt 2 H.LoseDevice :: Nil) H.settings)
+      (options "gui_headless_errors")
+      (Vk.options "gui_headless_errors")
+      lostDevice;
+  mapM_ putStrLn (report "device" r2);
+  r3 <-
+    G.withWindow
+      (H.backend (H.FaultAt 1 H.LoseSurface :: Nil) H.settings)
+      (options "gui_headless_errors")
+      (Vk.options "gui_headless_errors")
+      lostSurface;
+  mapM_ putStrLn (report "surface" r3);
+  r4 <-
+    G.withWindow
+      (H.backend (H.At 2 (G.Resized 30 20 :: Nil) :: Nil) H.settings)
+      (options "gui_headless_errors")
+      (Vk.options "gui_headless_errors")
+      resized;
+  mapM_ putStrLn (report "resize" r4)
+}

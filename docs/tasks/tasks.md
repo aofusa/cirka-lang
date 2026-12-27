@@ -187,6 +187,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
 | [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
+| [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | todo | P2 | BUG-0322 |
 
 
 ## aCHC
@@ -567,6 +568,10 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0287](bugs/BUG-0287-validation-layer-output-not-checked-in-interpreter-pass.md) | 実行試験のインタプリタの実行では、Vulkan の検証レイヤーの出力が検査されない | todo | minor | FEAT-0251, FEAT-0331 |
 | [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | done | major | FEAT-0331 |
 | [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | done | major | FEAT-0331, BUG-0287 |
+| [BUG-0318](bugs/BUG-0318-wsi-ignores-minimized-size-with-current-extent.md) | 面の currentExtent が決まっていると、最小化の 0 × 0 が効かない | done | minor | FEAT-0335 |
+| [BUG-0319](bugs/BUG-0319-gui-window-has-no-swapchain-stats.md) | `Gui` のウィンドウから作り直しの回数を読めない | done | minor | FEAT-0335 |
+| [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | done | major | FEAT-0335 |
+| [BUG-0327](bugs/BUG-0327-first-order-solution-kept-after-failure.md) | 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない) | todo | minor | FEAT-0335 |
 | [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | todo | minor | FEAT-0328 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

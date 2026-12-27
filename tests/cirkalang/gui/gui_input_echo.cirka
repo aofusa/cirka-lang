@@ -1,0 +1,72 @@
+-- A sample of the SDL3 backend (FEAT-0335, 21-gui-input-audio.md §8.2): a
+-- window prints each event on its own line (keys, text, the mouse,
+-- gamepads, the window) until it is asked to close, then the number of
+-- events. Text input is on. The frames are cleared to grey.
+--
+-- The loop takes a `Backend`, so the same code runs headless. Linux CI
+-- compiles it without linking (no SDL3 there).
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Sdl as Sdl;
+import Std.IO (errorCode);
+import Std.Process (exitFailure);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn grey() -> I.Rgba { I.rgba 64 64 64 255 }
+
+fn closing(es : List G.Event) -> Bool { foldl (\acc, e => acc || e == G.CloseRequested) False es }
+
+fn clearFrame[implicit s : _](x0 : Maybe (Vk.Frame s)) -> List (Vk.Step s) {
+  match x0 {
+    Nothing => Nil;
+    Just f => Vk.pass (Vk.frameTarget f) (Vk.ClearTo grey) Nil :: Nil;
+  }
+}
+
+-- A round: print the events, count them, and stop on `CloseRequested`.
+fn step[implicit s : _](tick : G.Tick s, k : Int) -> Vk.VkIO s (Int, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick es mf _ _ => do {
+      Vk.io (mapM_ (\e => putStrLn (show e)) es);
+      pure
+        (k + length es,
+          clearFrame mf,
+          if (closing es) { G.Quit } else { G.Continue })
+    };
+  }
+}
+
+fn echoLoop(erased s : Region, w : G.Window s) -> Vk.VkIO s Int do {
+  G.setTextInput w True;
+  G.loop w 0 step
+}
+
+-- Prints the events of a window of the backend `b`: their number.
+fn echo(b : G.Backend) -> IO (Result G.GuiError Int) {
+  G.withWindow
+    b
+    (G.windowOptions "gui_input_echo" 640 480)
+    (Vk.MkOptions "gui_input_echo" False)
+    (\s, w, _g => echoLoop s w)
+}
+
+fn main() -> IO () do {
+  r <- echo Sdl.backend;
+  match r {
+    Ok k => putStrLn ("events: " ++ showInt k);
+    Err e => putStrLn (errorText e) >> exitFailure;
+  }
+}

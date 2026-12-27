@@ -1,0 +1,5 @@
+first: 32x24 presented True, recreations 0, targets 2, mode FIFO
+resized: 30x20 presented True, recreations 1, targets 2, mode FIFO
+minimized: no frame, recreations 2, targets 2, mode none
+still minimized: no frame, recreations 2, targets 2, mode none
+restored: 30x20 presented True, recreations 3, targets 2, mode FIFO

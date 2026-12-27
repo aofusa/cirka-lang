@@ -178,6 +178,35 @@ int64_t cirka_cpu_count(void);
  * (truncate it to f's result type: the low 8 bits of a bool). */
 uint64_t cirka_main_thread_call(uint64_t (*f)(uint64_t, uint64_t, uint64_t, uint64_t),
                                 uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+/* Calls f() as cirka_main_thread_call does (never blocks; in place when the
+ * first thread does not serve or is the caller) and, within the same
+ * request on the same thread, copies the string it returns into dst: a
+ * string that the first thread owns may be freed by its next request, so
+ * it is never read after the round trip (21-gui-input-audio.md §6.1).
+ * Returns the bytes written, without the NUL. The copy: dst is always
+ * NUL-terminated; a null string gives ""; a string longer than cap - 1
+ * bytes is cut at cap - 1, moved back to the start of a well-formed UTF-8
+ * character that the cut would split (invalid UTF-8 there is cut as it
+ * is); at most cap bytes of the string are read; a null dst or cap == 0
+ * writes nothing and gives 0. dst must not overlap the string. A null f
+ * ends the program. */
+uint64_t cirka_main_thread_call_cstr(const char *(*f)(void), char *dst, uint64_t cap);
+/* Calls f(a0, a1, a2, a3) as cirka_main_thread_call does, then, within the
+ * same request on the same thread, copies the string at *slot into dst
+ * when *tag == want, and writes "" otherwise (the copy rules of
+ * cirka_main_thread_call_cstr). For a tagged record that f writes whose
+ * string field is valid only for some tags and only until the thread's
+ * next call (an event's text). Returns f's result (upper bits unspecified,
+ * as for cirka_main_thread_call).
+ * The caller makes *tag differ from want before the call, so that a call
+ * that writes no record copies nothing. tag points to 4 bytes aligned to
+ * 4 and slot to 8 bytes aligned to 8, valid until the call returns (a
+ * null one counts as a tag that does not match). dst must not overlap the
+ * record that f writes, *tag, *slot or the string. */
+uint64_t cirka_main_thread_call_copy(uint64_t (*f)(uint64_t, uint64_t, uint64_t, uint64_t),
+                                     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                                     const uint32_t *tag, uint32_t want,
+                                     const char *const *slot, char *dst, uint64_t cap);
 void   *cirka_mvar_new(void *v);
 void   *cirka_mvar_new_empty(void);
 void   *cirka_mvar_take(void *m);

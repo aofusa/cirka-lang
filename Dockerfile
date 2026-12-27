@@ -28,10 +28,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         valgrind hyperfine time \
     && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain (pinned; keep in sync with rust-toolchain.toml)
+# Rust toolchain (pinned; keep in sync with rust-toolchain.toml). rust-src
+# is for `scripts/ci.sh runtime-tsan` (-Zbuild-std rebuilds std with
+# ThreadSanitizer); it is not in rust-toolchain.toml, so that other trees
+# and the cross images do not fetch it.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --no-modify-path --profile minimal \
-            --default-toolchain ${RUST_TOOLCHAIN} -c rustfmt -c clippy \
+            --default-toolchain ${RUST_TOOLCHAIN} -c rustfmt -c clippy -c rust-src \
     && rustup target add --toolchain ${RUST_TOOLCHAIN} \
         x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc \
     && chmod -R a+rwX ${RUSTUP_HOME} ${CARGO_HOME}

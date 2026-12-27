@@ -341,6 +341,11 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
    21-gui-input-audio.md §6.1) を受け持つ。`main` のスレッドを作る前に受け持ちを始め、プロセスが終わるまで止めない
    (終了の処理の間の呼び出しも最初のスレッドで動く)。繰り返しから戻らないので `join` には進まない。終了は今までどおり
    `main` のスレッドの `_exit` で、終了コードは変わらない。Linux と Windows は待ち行列を受け持たず、`cirka_main_thread_call` は呼んだスレッドでそのまま呼ぶ。
+   同じ待ち行列を通る `cirka_main_thread_call_cstr(f, dst, cap)` (`f` が返す文字列を写す) と
+   `cirka_main_thread_call_copy(f, a0, a1, a2, a3, tag, want, slot, dst, cap)` (`f` が書いた記録の種類 `*tag` が `want` なら
+   `*slot` の文字列を写す) は、最初のスレッドが持つ文字列を、同じ頼みの中で同じスレッドの上で呼び手の `dst` へ写す
+   (間に入るほかの頼みが文字列を解放しうるため。BUG-0322)。`dst` は必ず NUL で終え、`cap - 1` バイトを超える文字列は
+   UTF-8 の文字の境目で切り、読むのは先頭の最大 `cap` バイトだけ。規則の詳細は 21-gui-input-audio.md §6.1。
 3. トップレベルの CAF(定数式)は初回参照時に評価する静的サンクとして配置(RC=0 不死)。リテラルの定数は CAF にせず、Core の簡約が使う箇所で値に置き換える (リテラルの構築子は分解する箇所で。FEAT-1004、06-ir.md §1.3)。定数だけを受け取る構築子の定義はその構築子の静的なオブジェクト (RC=0 不死) にし、`force` も確保もしない (FEAT-1006、06-ir.md §2.2)。
 4. `Main.main` の IO アクションを実行。
 5. ハンドルをフラッシュし、debug ランタイムなら `CIRKA_LEAK_CHECK=1` で生存オブジェクトを報告(CAF から到達可能なものは除外)。
@@ -570,6 +575,9 @@ OS のスレッド (pthread) を 1 対 1 で使う。グリーンスレッドは
   `-Cunsafe-allow-abi-mismatch=sanitizer` (`core` は計装されない) を使う。
 - テストのヘッダ `tsan: 1` の MIR 実行テストは、debug・release に加えて TSan 版 (既定のアロケータと `CIRKA_ALLOC=system`) でも実行し、
   TSan の報告があれば失敗にする (10-testing.md)。
+- ランタイムの単体テストのうち `main_thread::` (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す関数。BUG-0322) は、
+  `runtime` のジョブの `scripts/ci.sh runtime-tsan` で TSan でも動かす。`-Zbuild-std` で `core`・std・libtest も同じ旗で建て直すので、
+  `-Cunsafe-allow-abi-mismatch` は要らない (10-testing.md)。Linux では受け持つスレッドを試験のスレッドが演じる。ほかの同期の部分は FEAT-1048。
 - 高エントロピーの ASLR (`vm.mmap_rnd_bits=32`、Ubuntu 24.04 の既定) では、TSan (LLVM 18) は `personality(2)` で ASLR を切って
   自分を再実行する。Docker の既定の seccomp プロファイルはこれを禁じるので、開発用コンテナは既定のプロファイルに
   `personality(ADDR_NO_RANDOMIZE)` を許す規則を 1 つだけ足したプロファイル (`docker/seccomp.json`) で動かす (FEAT-0084)。

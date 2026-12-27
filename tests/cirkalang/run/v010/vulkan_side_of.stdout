@@ -1,0 +1,16 @@
+fixed 640, window 800: 640
+fixed 640, minimized 0: 0
+fixed 0, minimized 0: 0
+fixed 640, window -1: 0
+unfixed, window 800: 800
+unfixed, window 9000: 4096
+unfixed, window 1, minimum 16: 16
+unfixed, minimized 0: 0
+fixed 640x480, window 800x600: 640x480
+fixed, width 0: 0x0
+fixed, height 0: 0x0
+fixed, minimized 0x0: 0x0
+fixed 0x0, window 800x600: 0x0
+unfixed, window 800x600: 800x600
+unfixed, height 0: 0x0
+unfixed, width -1: 0x0

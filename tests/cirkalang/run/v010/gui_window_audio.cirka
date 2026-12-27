@@ -1,0 +1,144 @@
+-- requires: vulkan
+-- A headless window and audio together (FEAT-0335, 21-gui-input-audio.md
+-- §3.4, §5.5): `withWindowAudio` lends a mono stream at 8000 Hz to the
+-- window's loop, which tops the queue up to 400 frames in each of its 30
+-- rounds. Each frame of the clock after frame 0 plays the device:
+-- 133, 133, 134, ... frames, `floor(29 * 8000 / 60)` = 3866 in all, with
+-- no underrun. What was pushed is what was played and what is still
+-- queued, and the sink holds every sample played.
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- The frames the device consumed so far, the frames pushed so far, and
+-- the lines of the first rounds.
+data Run { MkRun Int Int (List String); }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn rounds() -> Int { 30 }
+
+-- The frames to keep queued.
+fn target() -> Int { 400 }
+
+fn fill(n : Int, x : Float) -> List Float { if (n <= 0) { Nil } else { x :: fill (n - 1) x } }
+
+fn accepted(x0 : Result G.GuiError Int) -> Int {
+  match x0 {
+    Ok n => n;
+    Err _ => 0 - 1;
+  }
+}
+
+fn clear[implicit s : _](x0 : Maybe (Vk.Frame s)) -> List (Vk.Step s) {
+  match x0 {
+    Just f => Vk.pass (Vk.frameTarget f) (Vk.ClearTo (I.rgba 0 0 0 255)) Nil :: Nil;
+    Nothing => Nil;
+  }
+}
+
+fn stopAt(n : Int) -> G.Control { if (n + 1 >= rounds) { G.Quit } else { G.Continue } }
+
+-- The run after round `n`: the device consumed `used` frames so far,
+-- `q` were queued, and `k` were pushed.
+fn record(n : Int, used : Int, q : Int, k : Int, x4 : Run) -> Run {
+  match x4 {
+    MkRun before pushed lines =>
+      MkRun used (pushed + k) (if (n < 4) {
+        append lines (roundLine n (used - before) q k :: Nil)
+      } else {
+        lines
+      });
+  }
+}
+
+fn roundLine(n : Int, c : Int, q : Int, k : Int) -> String {
+  "round "
+    ++ showInt n
+    ++ ": the device consumed "
+    ++ showInt c
+    ++ ", queued "
+    ++ showInt q
+    ++ ", pushed "
+    ++ showInt k
+}
+
+fn audioTick[implicit s : _](
+  sound : G.Sound s,
+  tick : G.Tick s,
+  x : Run
+) -> Vk.VkIO s (Run, List (Vk.Step s), G.Control) do {
+  st <- G.soundStats sound;
+  q <- G.queuedSound sound;
+  r <- G.pushSound sound (fill (target - q) 0.25);
+  let n = G.tickNumber tick;
+  let used = G.playedFrames st + G.underrunFrames st;
+  pure (record n used q (accepted r) x, clear (G.tickFrame tick), stopAt n)
+}
+
+fn run(erased s : Region, w : G.Window s, _g : Vk.Gpu s, sound : G.Sound s) -> Vk.VkIO s Run {
+  G.loop w (MkRun 0 0 Nil) (audioTick sound)
+}
+
+fn all025(xs : List Float) -> Bool { foldl (\acc, x => acc && x == 0.25) True xs }
+
+fn report(x0 : Result G.GuiError Run, st : G.AudioStats, q : Int, xs : List Float) -> List String {
+  match x0 {
+    Err e => ("withWindowAudio: " ++ errorText e) :: Nil;
+    Ok (MkRun used pushed lines) =>
+      append
+        lines
+        (("rounds: " ++ showInt rounds)
+          :: ("consumed in all: "
+            ++ showInt used
+            ++ " (floor(29 * 8000 / 60) = "
+            ++ showInt ((rounds - 1) * 8000 / 60)
+            ++ ")")
+          :: ("after the window: played "
+            ++ showInt (G.playedFrames st)
+            ++ ", underrun "
+            ++ showInt (G.underrunFrames st))
+          :: ("pushed " ++ showInt pushed ++ ", queued at the end " ++ showInt q)
+          :: ("pushed = played + queued: " ++ show (pushed == G.playedFrames st + q))
+          :: ("the sink: " ++ showInt (length xs) ++ " samples, all 0.25: " ++ show (all025 xs))
+          :: Nil);
+  }
+}
+
+fn withAudio(sink : H.Sink, b : G.Backend, lin a : G.Audio) -> IO () do {
+  (a, res) <-
+    G.withWindowAudio
+      b
+      (G.windowOptions "gui_window_audio" 32 24)
+      (Vk.options "gui_window_audio")
+      a
+      run;
+  (a, st) <- G.audioStats a;
+  (a, q) <- G.queuedAudio a;
+  G.closeAudio a;
+  xs <- H.sinkSamples sink;
+  mapM_ putStrLn (report res st q xs)
+}
+
+fn main() -> IO () do {
+  sink <- H.newSink H.settings;
+  let b = H.sinkBackend Nil sink;
+  r <- G.openAudio b (G.audioSpec 8000 1);
+  match r {
+    Err e => putStrLn ("openAudio: " ++ errorText e);
+    Ok a => withAudio sink b a;
+  }
+}

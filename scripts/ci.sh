@@ -22,7 +22,9 @@
 #                                         every crate except cirka-runtime
 #                                         (not the tests/ binaries)
 #   scripts/ci.sh runtime                 cirka-runtime unit tests, debug and
-#                                         optimized
+#                                         optimized, then runtime-tsan
+#   scripts/ci.sh runtime-tsan            the main_thread:: unit tests of
+#                                         cirka-runtime under ThreadSanitizer
 #   scripts/ci.sh test <binary> [cargo args] [-- libtest args]
 #                                         one integration test binary of
 #                                         tests/ (core, mir, achc, guide, ...)
@@ -223,6 +225,57 @@ st_runtime() {
     stage "runtime unit tests (debug)"
     cargo_test -p cirka-runtime --lib
     st_runtime_release
+    st_runtime_tsan
+}
+
+# The unit tests of the queue of calls on the first thread (main_thread.rs:
+# cirka_main_thread_call and the copies within a request, BUG-0322) under
+# ThreadSanitizer (05-runtime.md §9.7, 21-gui-input-audio.md §6.1). They
+# race threads on purpose, and only TSan sees a string read outside the
+# request that owns it. scripts/test-counts.py names the binary by its
+# target directory (`[tsan]`), apart from the debug run's.
+st_runtime_tsan() {
+    stage "runtime unit tests under ThreadSanitizer (main_thread::)"
+    (
+        # Stable Rust has no sanitizers and no -Zbuild-std: cargo and rustc
+        # take -Z flags with RUSTC_BOOTSTRAP=1.
+        export RUSTC_BOOTSTRAP=1
+        # -Zsanitizer=thread instruments every crate built here; --cfg
+        # cirka_tsan makes the runtime call libc's I/O functions, as the
+        # tsan flavour does (scripts/build-runtime.sh). No
+        # -Cunsafe-allow-abi-mismatch=sanitizer: std is rebuilt with the
+        # same flags, so nothing mixes.
+        export RUSTFLAGS="-Zsanitizer=thread --cfg cirka_tsan"
+        # Fail at the first report (TSan's exit code fails the test binary),
+        # with both stacks of a lock-order inversion.
+        export TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1"
+        # -Zbuild-std rebuilds core, alloc, std and the panic runtimes from
+        # the rust-src component (the Dockerfile), and libtest too, which
+        # cargo adds for a test harness; the test profile unwinds whatever
+        # profile.dev's `panic` says. Without an instrumented std, TSan
+        # reports false races in std's own synchronization (mpsc, thread
+        # join) and in Arc's fence. -Zbuild-std needs an explicit --target,
+        # which also keeps RUSTFLAGS off host code. The target directory of
+        # its own keeps these artifacts apart from the uninstrumented ones.
+        # std's crates.io dependencies (rust-src's library/Cargo.lock) are
+        # fetched here, at run time, into the cargo registry: the job's
+        # container has the network (scripts/ci-docker.sh), and CI mounts
+        # its own registry over the image's, so a `cargo fetch` in the
+        # Dockerfile would be hidden.
+        log=$(mktemp)
+        if ! cargo_test -Zbuild-std --target x86_64-unknown-linux-gnu \
+            --target-dir target/rt-tsan-test -p cirka-runtime --lib -- main_thread:: 2>&1 \
+            | tee "$log"; then
+            rm -f "$log"
+            exit 1
+        fi
+        # Never green with no test run (a filter that matches nothing, a
+        # binary that was not found): the `[tsan]` binary passed tests.
+        rc=0
+        python3 -I scripts/test-counts.py --require-passed '\[tsan\]$' "$log" >/dev/null || rc=$?
+        rm -f "$log"
+        exit "$rc"
+    )
 }
 
 # One integration test binary of tests/ (the [[test]] names of
@@ -301,6 +354,7 @@ run_stage() {
         runtime-release) st_runtime_release ;;
         unit) st_unit ;;
         runtime) st_runtime ;;
+        runtime-tsan) st_runtime_tsan ;;
         build) st_build ;;
         list) st_list ;;
         fresh) st_fresh ;;
@@ -312,6 +366,7 @@ run_stage() {
             st_env_checks
             st_tests
             st_runtime_release
+            st_runtime_tsan
             ;;
         *) echo "ci: unknown stage: $1" >&2; exit 2 ;;
     esac
