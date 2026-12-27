@@ -4802,7 +4802,10 @@ fn dense_check_mir(check: &str, optimize: bool) -> Module {
 /// the first `dup`.
 fn dense_dup_and_call(text: &str, needle: &str) -> (usize, usize) {
     let lines: Vec<&str> = text.lines().collect();
-    let call = lines.iter().position(|l| l.contains(needle));
+    // The call (`= extern f(`), not the declaration (`extern fn f(`).
+    let call = lines
+        .iter()
+        .position(|l| l.contains(&format!("= extern {needle}")));
     let dup = lines
         .iter()
         .position(|l| l.trim_start().starts_with("dup "));
@@ -4984,6 +4987,21 @@ fn dense_borrowing_check_loses_the_original_and_unique_keeps_it() {
     for optimize in [false, true] {
         let m = dense_check_mir(DENSE_BORROWING_CHECK, optimize);
         let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+        // The outcome in the CI log, also when the test passes (libtest
+        // captures `eprintln!`, not a write to the stderr handle).
+        let outcome = match r.exit_code {
+            12 => "the write reached x (1.0)".to_string(),
+            1 if r.stderr.contains("dense: aliased output") => "dense: aliased output".to_string(),
+            c => format!("exit {c}"),
+        };
+        let level = if optimize { "-O2" } else { "-O0" };
+        {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "[dense-9.4] borrowing check at {level}: {outcome}"
+            );
+        }
         let hazard =
             r.exit_code == 12 || (r.exit_code == 1 && r.stderr.contains("dense: aliased output"));
         assert!(

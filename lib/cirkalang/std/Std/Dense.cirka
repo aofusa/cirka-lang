@@ -258,7 +258,7 @@ fn modify[implicit a : Type, FloatElem a](
   i : Int,
   f : Float -> Float
 ) -> Unique (Dense a) {
-  match read u i {
+  match primDenseReadF u i {
     (u, MkUr x) => write u i (f x);
   }
 }
