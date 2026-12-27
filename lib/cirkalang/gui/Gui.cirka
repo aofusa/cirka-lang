@@ -14,10 +14,15 @@
 -- frames until the user says `Quit`. Key, button and axis numbers are
 -- SDL3's, so a backend passes them on unchanged.
 --
--- Failures are values: `withWindow` gives a `GuiError`.
+-- Audio is a push queue of f32 samples (§5.5): `openAudio` opens a
+-- linear `Audio` that `pushAudio` fills and that is closed when dropped.
+-- Inside a window, `withWindowAudio` lends it to the window's region.
+--
+-- Failures are values: `withWindow` and `openAudio` give a `GuiError`.
 module Gui;
 
 import Data.Borrow (Region);
+import Foreign (Ptr, CFloat, MkCFloat, castPtr, isNull, mallocBytes, freeBytes, pokeElemOff);
 import Std.IO (IOError);
 import Std.Thread (MVar, newMVar, readMVar, modifyMVar, threadId);
 import Vulkan as V;
@@ -241,6 +246,53 @@ private fn isLoss(x0 : V.VkError) -> Bool {
   }
 }
 
+-- ---- audio specs ----
+
+-- How to open an audio stream (§5.5): the sample rate (8000 .. 192000),
+-- the channels (1 or 2; the samples of a stereo frame are left, right)
+-- and the capacity of the push queue in frames (1 frame to 10 seconds).
+data AudioSpec deriving (Eq, Show) { MkAudioSpec Int Int Int; }
+
+-- `rate` samples per second on `channels` channels, with a queue of 100
+-- ms.
+fn audioSpec(rate : Int, channels : Int) -> AudioSpec {
+  MkAudioSpec rate channels (max 1 (rate / 10))
+}
+
+fn audioRate(x0 : AudioSpec) -> Int {
+  match x0 {
+    MkAudioSpec r _ _ => r;
+  }
+}
+
+fn audioChannels(x0 : AudioSpec) -> Int {
+  match x0 {
+    MkAudioSpec _ c _ => c;
+  }
+}
+
+fn audioCapacity(x0 : AudioSpec) -> Int {
+  match x0 {
+    MkAudioSpec _ _ n => n;
+  }
+}
+
+-- What the device did: the frames it played from the queue, and the
+-- frames of silence it played because the queue was empty (underruns).
+data AudioStats deriving (Eq, Show) { MkAudioStats Int Int; }
+
+fn playedFrames(x0 : AudioStats) -> Int {
+  match x0 {
+    MkAudioStats p _ => p;
+  }
+}
+
+fn underrunFrames(x0 : AudioStats) -> Int {
+  match x0 {
+    MkAudioStats _ u => u;
+  }
+}
+
 -- ---- backends ----
 
 -- How to open a window: its title, width and height (in points), whether
@@ -312,21 +364,50 @@ data NativeWindow {
     (IO ());
 }
 
--- The functions of a backend (§5.6). The constructor is private: the
--- audio functions join the window's later without changing the users.
-data BackendOps { private MkBackendOps (WindowOptions -> IO (Result GuiError NativeWindow)); }
+-- An audio stream that a backend opened (§5.5, §5.6), as its functions:
+-- take frames of f32 samples from a buffer (the buffer and the number of
+-- frames offered; the number of frames it took, never waiting), the
+-- frames queued now, the statistics, and closing. The spec it was opened
+-- with is checked by `openAudio` first.
+data AudioOps { MkAudioOps (Ptr () -> Int -> IO Int) (IO Int) (IO AudioStats) (IO ()); }
+
+-- The functions of a backend (§5.6): opening a window and opening an
+-- audio stream. The constructor is private.
+data BackendOps {
+  private MkBackendOps
+    (WindowOptions -> IO (Result GuiError NativeWindow))
+    (AudioSpec -> IO (Result GuiError AudioOps));
+}
 
 -- A backend: `Gui.Headless.backend` or `Gui.Sdl.backend`.
 data Backend { MkBackend BackendOps; }
 
--- The backend whose windows `open` opens.
+-- The backend whose windows `open` opens, without audio (`openAudio`
+-- gives `AudioFailed`).
 fn windowBackend(open : WindowOptions -> IO (Result GuiError NativeWindow)) -> Backend {
-  MkBackend (MkBackendOps open)
+  MkBackend (MkBackendOps open noAudio)
+}
+
+-- The backend whose windows `open` opens and whose audio streams
+-- `openSound` opens.
+fn backendWith(
+  open : WindowOptions -> IO (Result GuiError NativeWindow),
+  openSound : AudioSpec -> IO (Result GuiError AudioOps)
+) -> Backend { MkBackend (MkBackendOps open openSound) }
+
+private fn noAudio(_spec : AudioSpec) -> IO (Result GuiError AudioOps) {
+  pure (Err (AudioFailed "the backend has no audio device"))
 }
 
 private fn openWith(x0 : Backend, wo : WindowOptions) -> IO (Result GuiError NativeWindow) {
   match x0 {
-    MkBackend (MkBackendOps open) => open wo;
+    MkBackend (MkBackendOps open _) => open wo;
+  }
+}
+
+private fn openSoundWith(x0 : Backend, spec : AudioSpec) -> IO (Result GuiError AudioOps) {
+  match x0 {
+    MkBackend (MkBackendOps _ openSound) => openSound spec;
   }
 }
 
@@ -698,5 +779,230 @@ private fn runSteps[implicit s : _](g : V.Gpu s, x1 : List (V.Step s)) -> V.VkIO
   match x1 {
     Nil => pure ();
     _ :: _ => V.execute g x1;
+  }
+}
+
+-- ---- audio ----
+
+-- An open audio stream (§5.5): the backend's functions, a buffer of f32
+-- samples for the capacity, and the spec. A linear value: dropping it
+-- closes it.
+data Audio -> LType {
+  private MkAudio :
+    (many ops : AudioOps) -> (many buf : Ptr ()) -> (many spec : AudioSpec) -> Audio;
+}
+
+impl Release Audio {
+  fn release(x0) {
+    match x0 {
+      MkAudio ops buf _spec => shut ops buf;
+    }
+  }
+}
+
+-- Why a spec cannot be opened, if it cannot.
+private fn specProblem(x0 : AudioSpec) -> Maybe String {
+  match x0 {
+    MkAudioSpec rate ch cap => if (rate < 8000 || rate > 192000) {
+      Just "the sample rate is not in 8000 .. 192000"
+    } else if (ch /= 1 && ch /= 2) {
+      Just "the number of channels is not 1 or 2"
+    } else if (cap < 1 || cap > rate * 10) {
+      Just "the capacity is not 1 frame to 10 seconds"
+    } else {
+      Nothing
+    };
+  }
+}
+
+-- Opens an audio stream of the backend `b`: `Invalid` for a wrong spec,
+-- `AudioFailed` without an audio device.
+fn openAudio(b : Backend, spec : AudioSpec) -> IO1 (Result GuiError Audio) {
+  match specProblem spec {
+    Just m => pure1 (Err (Invalid m));
+    Nothing => openChecked b spec;
+  }
+}
+
+private fn openChecked(b : Backend, spec : AudioSpec) -> IO1 (Result GuiError Audio) do {
+  r <- openSoundWith b spec;
+  match r {
+    Err e => pure1 (Err e);
+    Ok ops => withBuffer ops spec;
+  }
+}
+
+private fn withBuffer(ops : AudioOps, spec : AudioSpec) -> IO1 (Result GuiError Audio) do {
+  buf <- mallocBytes (audioCapacity spec * audioChannels spec * 4);
+  if (not (isNull buf)) {
+    pure1 (Ok (MkAudio ops buf spec))
+  } else do {
+    audioCloseOf ops;
+    pure1 (Err (AudioFailed "no memory for the audio buffer"))
+  }
+}
+
+-- Queues the samples (interleaved, clamped to -1 .. 1, NaN as 0, rounded
+-- to f32) up to the capacity: the number of frames taken, never waiting.
+-- The rest is for a later push. A length that is not a multiple of the
+-- channels is `Invalid`.
+fn pushAudio(lin a : Audio, xs : List Float) -> IO1 (Audio, Result GuiError Int) {
+  match a {
+    MkAudio ops buf spec => do {
+      r <- pushRaw ops buf spec xs;
+      pure1 (MkAudio ops buf spec, r)
+    };
+  }
+}
+
+-- The frames queued and not played yet.
+fn queuedAudio(lin a : Audio) -> IO1 (Audio, Int) {
+  match a {
+    MkAudio ops buf spec => do {
+      n <- audioQueuedOf ops;
+      pure1 (MkAudio ops buf spec, n)
+    };
+  }
+}
+
+-- The frames played and the frames of silence (underruns) so far.
+fn audioStats(lin a : Audio) -> IO1 (Audio, AudioStats) {
+  match a {
+    MkAudio ops buf spec => do {
+      st <- audioStatsOf ops;
+      pure1 (MkAudio ops buf spec, st)
+    };
+  }
+}
+
+-- Closes the stream (what is still queued is not played).
+fn closeAudio(lin a : Audio) -> IO () {
+  match a {
+    MkAudio ops buf _spec => shut ops buf;
+  }
+}
+
+private fn shut(ops : AudioOps, buf : Ptr ()) -> IO () { audioCloseOf ops >> freeBytes buf }
+
+private fn audioPushOf(x0 : AudioOps) -> Ptr () -> Int -> IO Int {
+  match x0 {
+    MkAudioOps push _ _ _ => push;
+  }
+}
+
+private fn audioQueuedOf(x0 : AudioOps) -> IO Int {
+  match x0 {
+    MkAudioOps _ queued _ _ => queued;
+  }
+}
+
+private fn audioStatsOf(x0 : AudioOps) -> IO AudioStats {
+  match x0 {
+    MkAudioOps _ _ stats _ => stats;
+  }
+}
+
+private fn audioCloseOf(x0 : AudioOps) -> IO () {
+  match x0 {
+    MkAudioOps _ _ _ close => close;
+  }
+}
+
+private fn pushRaw(
+  ops : AudioOps,
+  buf : Ptr (),
+  spec : AudioSpec,
+  xs : List Float
+) -> IO (Result GuiError Int) {
+  let ch = audioChannels spec;
+  let n = length xs;
+  if (n % ch /= 0) {
+    pure (Err (Invalid "the number of samples is not a multiple of the number of channels"))
+  } else {
+    pushFrames ops buf (min (n / ch) (audioCapacity spec)) ch xs
+  }
+}
+
+private fn pushFrames(
+  ops : AudioOps,
+  buf : Ptr (),
+  frames : Int,
+  ch : Int,
+  xs : List Float
+) -> IO (Result GuiError Int) do {
+  writeSamples (floats buf) 0 (frames * ch) xs;
+  k <- audioPushOf ops buf frames;
+  pure (Ok k)
+}
+
+private fn floats(p : Ptr ()) -> Ptr CFloat { castPtr p }
+
+-- Writes the first `n` samples from the index `i`.
+private fn writeSamples(p : Ptr CFloat, i : Int, n : Int, x3 : List Float) -> IO () {
+  if (i >= n) {
+    pure ()
+  } else {
+    match x3 {
+      Nil => pure ();
+      x :: rest => pokeElemOff p i (MkCFloat (clampSample x)) >> writeSamples p (i + 1) n rest;
+    }
+  }
+}
+
+-- A sample in -1 .. 1; NaN is 0.
+private fn clampSample(x : Float) -> Float {
+  if (x /= x) {
+    0.0
+  } else if (x > 1.0) {
+    1.0
+  } else if (x < negateF 1.0) {
+    negateF 1.0
+  } else {
+    x
+  }
+}
+
+-- ---- audio in a window ----
+
+-- An audio stream lent to the region `s` of a window (`withWindowAudio`):
+-- an `Audio` is linear and `VkIO` cannot hold it, so the window's
+-- computation uses this instead. It does not leave the region (E1200).
+data Sound(s : Region) { private MkSound AudioOps (Ptr ()) AudioSpec; }
+
+-- `withWindow` whose computation also uses the audio stream `a`, given
+-- back with the result.
+fn withWindowAudio[implicit r : Type](
+  b : Backend,
+  wo : WindowOptions,
+  o : V.Options,
+  lin a : Audio,
+  f : (erased s : Region) -> Window s -> V.Gpu s -> Sound s -> V.VkIO s r
+) -> IO1 (Audio, Result GuiError r) {
+  match a {
+    MkAudio ops buf spec => do {
+      res <- withWindow b wo o (\s, w, g => f s w g (MkSound ops buf spec));
+      pure1 (MkAudio ops buf spec, res)
+    };
+  }
+}
+
+-- `pushAudio` in the window.
+fn pushSound[implicit s : _](x0 : Sound s, xs : List Float) -> V.VkIO s (Result GuiError Int) {
+  match x0 {
+    MkSound ops buf spec => V.io (pushRaw ops buf spec xs);
+  }
+}
+
+-- `queuedAudio` in the window.
+fn queuedSound[implicit s : _](x0 : Sound s) -> V.VkIO s Int {
+  match x0 {
+    MkSound ops _ _ => V.io (audioQueuedOf ops);
+  }
+}
+
+-- `audioStats` in the window.
+fn soundStats[implicit s : _](x0 : Sound s) -> V.VkIO s AudioStats {
+  match x0 {
+    MkSound ops _ _ => V.io (audioStatsOf ops);
   }
 }
