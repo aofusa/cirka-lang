@@ -143,8 +143,8 @@ fn main(clk : Cap Clock) -> IO () do {
   argc <- argCount;
   mode <- if (argc > 0) { getArg 0 } else { pure "measure" };
   if (mode == "check") do {
-    checkGemm 20;
-    checkGemm 260
+    checkGemm 23;
+    checkGemm 263
   } else do {
     kernel <- D.kernelPath;
     measureGemm clk kernel 64;

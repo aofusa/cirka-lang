@@ -36,3 +36,4 @@ U7 (19-dense-simd.md §10)。
 - 2026-12-27 U7a: `bench/dense/` の 6 つの計測 (`main.cirka`・`rust/`・`c/`・`args`・`check`、`sgemm/naive/`・`q4gemv/rust-intrin/`・`dot/rust-intrin/`)、`common/` (Rust と C)、`run.sh`・`report.py`、`tests/bench.rs` (`bench/dense/*/check` をインタプリタとネイティブ、Rust・C で確かめる。`CIRKA_BLESS=1` で書き換える) と `tests/ir_hashes.rs` の群を足した。細部は 19-dense-simd.md §10.3 の「U7a で決めた細部」。
   条件: どの版もスレッド 1 つ (`run.sh` は `taskset -c` で 1 つのプロセッサに固定)、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。計る回でも各版が検算を出し、`run.sh` は同じ大きさの全版で一致することを確かめる (不一致・ビルドの失敗・道具の誤りだけが失敗。遅い行は失敗にしない)。報告には CPU の型・`kernelPath`・回数・5 回の中央値と最小・最大を書く。
   `sgemm` と `q4gemv` の `check` は CI の bless で作る (残りの 4 つは手で導いた)。CI の制御行と計測の記録は U7b。
+- 2026-12-27: レビューの指摘で `sgemm` の検算の大きさを 20・260 から 23・263 に変えた。20 と 260 は入力の周期 5 の倍数なので積の全要素が 0 になり、`gemm` が何も書かなくても通っていた。期待値 (`sum=12766`・`sum=341566`) は、レビューと親の 2 つの Python の再計算が一致したので手で書いた。

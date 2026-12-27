@@ -34,7 +34,7 @@ static int64_t run(void *p, int64_t calls) {
 
 int main(int argc, char **argv) {
     int check = check_mode(argc, argv);
-    const int64_t check_sizes[] = {20, 260};
+    const int64_t check_sizes[] = {23, 263};
     const int64_t bench_sizes[] = {64, 256, 512, 1024};
     int count = check ? 2 : 4;
     for (int k = 0; k < count; k++) {

@@ -154,7 +154,7 @@ fn run(a: &[f32], b: &[f32], n: usize, calls: u64) -> i64 {
 }
 
 fn main() {
-    let sizes: &[usize] = if check_mode() { &[20, 260] } else { &[64, 256, 512, 1024] };
+    let sizes: &[usize] = if check_mode() { &[23, 263] } else { &[64, 256, 512, 1024] };
     for &n in sizes {
         let (a, b) = (input(n * n, 1), input(n * n, 2));
         if check_mode() {
