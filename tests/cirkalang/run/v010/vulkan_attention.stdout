@@ -1,0 +1,8 @@
+attention t=19 s=19 d=16 causal: True
+attention t=19 s=19 d=16 full: True
+attention t=7 s=23 d=16 full: True
+attention t=5 s=12 d=16 causal: True
+attention t=70 s=70 d=16 causal: True
+attention t=1 s=1 d=8 causal: True
+host buffers attention t=33 s=40 d=8 causal: True
+host buffers attention t=33 s=40 d=8 full: True

@@ -402,7 +402,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0328](features/FEAT-0328-dense-array-types.md) | 密数値配列 `Std.Dense` の型・所有権・記憶域 (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) (Phase 4 P4-1a) | in-progress | P1 | 0327 |
 | [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | todo | P1 | 0328 |
 | [FEAT-0330](features/FEAT-0330-dense-bench.md) | 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c) | todo | P1 | 0329, 1046 |
-| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | todo | P1 | 0251 |
+| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | done | P1 | 0251 |
 | [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | todo | P1 | 0331 |
 | [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | todo | P1 | 0327 |
 | [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | todo | P1 | 0333 |
@@ -562,5 +562,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | done | major | FEAT-0318, BUG-0255 |
 | [BUG-0284](bugs/BUG-0284-lifted-local-named-like-a-worker.md) | λ 持ち上げた局所関数の名前が worker の名前と重なると、元の関数が分割されない | done | minor | BUG-0281 |
 | [BUG-0286](bugs/BUG-0286-trait-method-names-like-workers.md) | トレイトのメソッドの名前が `w`・`c`・`io` だと、Core で worker の名前の形になる | todo | minor | BUG-0284 |
+| [BUG-0287](bugs/BUG-0287-validation-layer-output-not-checked-in-interpreter-pass.md) | 実行試験のインタプリタの実行では、Vulkan の検証レイヤーの出力が検査されない | todo | minor | FEAT-0251, FEAT-0331 |
+| [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | todo | major | FEAT-0331 |
+| [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | todo | major | FEAT-0331, BUG-0287 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
