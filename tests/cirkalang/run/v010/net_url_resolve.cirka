@@ -1,0 +1,197 @@
+-- syntax: v2
+-- Resolving references (RFC 3986 §5.2, FEAT-0333): the normal and the
+-- abnormal examples of §5.4 against the base `http://a/b/c/d;p?q`, and
+-- the rule that `normalize` and `resolve` give the same URL in either
+-- order (docs/design/20-net-http.md §2.4). A reference that does not give
+-- the text it should is printed; the last line counts the checks.
+module Main;
+
+import Data.String as S;
+import Std.Net.Url as U;
+
+data Row { MkRow String String; }
+
+fn base() -> String { "http://a/b/c/d;p?q" }
+
+fn errText(e : U.UrlError) -> String {
+  match e {
+    U.BaseNotAbsolute => "BaseNotAbsolute";
+    _ => "other error";
+  }
+}
+
+fn resolvedUrl(b : String, r : String) -> Result U.UrlError U.Url {
+  match U.parseRef b {
+    Ok bu => match U.parseRef r {
+      Ok ru => U.resolve bu ru;
+      Err e => Err e;
+    };
+    Err e => Err e;
+  }
+}
+
+fn resolvedText(b : String, r : String) -> String {
+  match resolvedUrl b r {
+    Ok u => U.toString u;
+    Err e => "error " ++ errText e;
+  }
+}
+
+-- resolve base (normalize r) against normalize (resolve base r).
+fn commutes(b : String, r : String) -> Bool {
+  match U.parseRef b {
+    Ok bu => match U.parseRef r {
+      Ok ru => U.resolve bu (U.normalize ru) == mapOk U.normalize (U.resolve bu ru);
+      Err _ => False;
+    };
+    Err _ => False;
+  }
+}
+
+-- References with an authority and no scheme: `normalize` of the result
+-- uses the scheme (the default port, an empty path), that of the
+-- reference cannot (see `others`).
+fn startsWithSlashes(r : String) -> Bool {
+  S.startsWith (S.toStr r) "//"
+}
+
+fn mapOk(f : U.Url -> U.Url, r : Result U.UrlError U.Url) -> Result U.UrlError U.Url {
+  match r {
+    Ok u => Ok (f u);
+    Err e => Err e;
+  }
+}
+
+fn normal() -> List Row {
+  [
+    MkRow "g:h" "g:h",
+    MkRow "g" "http://a/b/c/g",
+    MkRow "./g" "http://a/b/c/g",
+    MkRow "g/" "http://a/b/c/g/",
+    MkRow "/g" "http://a/g",
+    MkRow "//g" "http://g",
+    MkRow "?y" "http://a/b/c/d;p?y",
+    MkRow "g?y" "http://a/b/c/g?y",
+    MkRow "#s" "http://a/b/c/d;p?q#s",
+    MkRow "g#s" "http://a/b/c/g#s",
+    MkRow "g?y#s" "http://a/b/c/g?y#s",
+    MkRow ";x" "http://a/b/c/;x",
+    MkRow "g;x" "http://a/b/c/g;x",
+    MkRow "g;x?y#s" "http://a/b/c/g;x?y#s",
+    MkRow "" "http://a/b/c/d;p?q",
+    MkRow "." "http://a/b/c/",
+    MkRow "./" "http://a/b/c/",
+    MkRow ".." "http://a/b/",
+    MkRow "../" "http://a/b/",
+    MkRow "../g" "http://a/b/g",
+    MkRow "../.." "http://a/",
+    MkRow "../../" "http://a/",
+    MkRow "../../g" "http://a/g"
+  ]
+}
+
+fn abnormal() -> List Row {
+  [
+    MkRow "../../../g" "http://a/g",
+    MkRow "../../../../g" "http://a/g",
+    MkRow "/./g" "http://a/g",
+    MkRow "/../g" "http://a/g",
+    MkRow "g." "http://a/b/c/g.",
+    MkRow ".g" "http://a/b/c/.g",
+    MkRow "g.." "http://a/b/c/g..",
+    MkRow "..g" "http://a/b/c/..g",
+    MkRow "./../g" "http://a/b/g",
+    MkRow "./g/." "http://a/b/c/g/",
+    MkRow "g/./h" "http://a/b/c/g/h",
+    MkRow "g/../h" "http://a/b/c/h",
+    MkRow "g;x=1/./y" "http://a/b/c/g;x=1/y",
+    MkRow "g;x=1/../y" "http://a/b/c/y",
+    MkRow "g?y/./x" "http://a/b/c/g?y/./x",
+    MkRow "g?y/../x" "http://a/b/c/g?y/../x",
+    MkRow "g#s/./x" "http://a/b/c/g#s/./x",
+    MkRow "g#s/../x" "http://a/b/c/g#s/../x",
+    MkRow "http:g" "http:g"
+  ]
+}
+
+fn extra() -> List Row {
+  [
+    MkRow "x/%2E%2E/y" "http://a/b/c/x/%2E%2E/y",
+    MkRow "//u@h:8/p?q#f" "http://u@h:8/p?q#f",
+    MkRow "//[::1]:80" "http://[::1]:80",
+    MkRow "?" "http://a/b/c/d;p?"
+  ]
+}
+
+fn resolveFailures(label : String, x0 : List Row) -> List String {
+  match x0 {
+    [] => [];
+    MkRow r want :: rest => {
+      let got = resolvedText base r;
+      let here = if (got == want) { [] } else { ["FAIL " ++ label ++ " <" ++ r ++ ">: got " ++ got ++ " want " ++ want] };
+      Prelude.append here (resolveFailures label rest)
+    };
+  }
+}
+
+fn commuteFailures(x0 : List Row) -> List String {
+  match x0 {
+    [] => [];
+    MkRow r _ :: rest => {
+      let here = if (commutes base r || startsWithSlashes r) { [] } else { ["FAIL commute <" ++ r ++ ">"] };
+      Prelude.append here (commuteFailures rest)
+    };
+  }
+}
+
+fn others() -> List String {
+  let a = resolvedText "//a/b" "g";
+  let b = resolvedText "a/b" "g";
+  let c = resolvedText "http://a/b" "http://c/d/../e";
+  let d = resolvedText "mailto:x@y" "z";
+  let e = resolvedText "http://a/b" "//g:80";
+  let f = match U.parseRef "//g:80" {
+    Ok ru => match U.parseRef "http://a/b" {
+      Ok bu => match U.resolve bu (U.normalize ru) {
+        Ok t => U.toString t;
+        Err _ => "error";
+      };
+      Err _ => "error";
+    };
+    Err _ => "error";
+  };
+  let g = match resolvedUrl "http://a/b" "//g:80" {
+    Ok t => U.toString (U.normalize t);
+    Err _ => "error";
+  };
+  [
+    if (a == "error BaseNotAbsolute") { "" } else { "FAIL a base without a scheme: " ++ a },
+    if (b == "error BaseNotAbsolute") { "" } else { "FAIL a rootless base without a scheme: " ++ b },
+    if (c == "http://c/e") { "" } else { "FAIL a reference with its own scheme: " ++ c },
+    if (d == "mailto:z") { "" } else { "FAIL a rootless base path: " ++ d },
+    if (e == "http://g:80") { "" } else { "FAIL an authority, resolved: " ++ e },
+    if (f == "http://g:80") { "" } else { "FAIL an authority, normalized first: " ++ f },
+    if (g == "http://g/") { "" } else { "FAIL an authority, normalized after: " ++ g }
+  ]
+}
+
+fn printAll(x0 : List String) -> IO () {
+  match x0 {
+    [] => pure ();
+    s :: rest => do {
+      if (s == "") { pure () } else { putStrLn s };
+      printAll rest
+    };
+  }
+}
+
+fn main() -> IO () do {
+  printAll (resolveFailures "normal" normal);
+  printAll (resolveFailures "abnormal" abnormal);
+  printAll (resolveFailures "extra" extra);
+  printAll (commuteFailures normal);
+  printAll (commuteFailures abnormal);
+  printAll (commuteFailures extra);
+  printAll others;
+  putStrLn (show (Prelude.length normal) ++ " normal, " ++ show (Prelude.length abnormal) ++ " abnormal, " ++ show (Prelude.length extra) ++ " more")
+}

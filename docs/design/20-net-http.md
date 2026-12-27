@@ -77,7 +77,7 @@ effectivePort : Url -> Maybe Int                      -- port があればそれ
   2. scheme と reg-name・IPv6 の 16 進を小文字にする (host は 1 の後なので、`%41` が戻した `A` も小文字になる)。
   3. dot segment を消す (§5.2.4)。1 の後なので、`/a/b/%2E%2E/c` は `/a/c` になる (符号化された `..` も dot segment として扱う。`resolve` は復号しないので、`resolve` が作った `%2E%2E` は、後で `normalize` するまで dot segment ではない)。**ただし、scheme も authority もなく、path が `/` で始まらない相対参照 (`../g`・`./a:b`・`a/../../g`) には、この手順をしない。** §5.2.4 の手順は先頭の `../` を捨てるので、`../g` が `g` になって別の場所を指す。基になる URL がなければ dot segment の意味が決まらないので、相対参照はそのまま残す (`./a:b` もそのままなので、`a:b` と読み戻されて scheme になることもない)。
   4. `http`・`https` の既定の port を省き、authority があって path が空なら `/` にする。
-  この規則で `resolve base (normalize r)` と `normalize (resolve base r)` は等しい (`resolve` が dot segment を消し、`normalize` の 1 の復号は `resolve` の前でも後でも同じ結果になる)。同じ理由で、authority がなく path が `//` で始まる値は、path に `/.` を付けて印字される (上)。
+  この規則で `resolve base (normalize r)` と `normalize (resolve base r)` は等しい (`resolve` が dot segment を消し、`normalize` の 1 の復号は `resolve` の前でも後でも同じ結果になる)。**例外:** authority を持ち scheme を持たない参照 (`//g:80`) は、`normalize` の 4 (scheme に依存する既定の port と空の path) が、scheme のない参照には働かず、解決の後には働くので、等しくならない (`http://g:80` と `http://g/`)。テストはこの違いも確かめる。同じ理由で、authority がなく path が `//` で始まる値は、path に `/.` を付けて印字される (上)。
   query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`a:/.//x`、`normalize` が `../g`・`./a:b`・`a/../../g` を変えないこと、`resolve base (normalize r) == normalize (resolve base r)` (§5.4 の例の `r` すべてと `x/%2E%2E/y`)。
 
 ### 2.5 相対参照の解決
