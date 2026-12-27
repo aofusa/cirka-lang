@@ -481,7 +481,7 @@ ci-shards: none              # 比較だけを動かす (任意)
 - **`ci-dense-bench: 1`** (FEAT-0330、19-dense-simd.md §10.3): 同じジョブ `bench` で `bench/dense/run.sh` を動かし、数値カーネルの 6 つの計測を
   CirkaLang・Rust・C で比べる。`ci-bench` の比較の後、`ci-bootstrap-measure` の計測の前に動き (前のものが失敗しても動く)、単独ならこれだけ。
   値と並べ方の規則は `ci-bootstrap-measure` と同じ。上限は単独で 80 分、`ci-bench` とで 100 分、`ci-bootstrap-measure` とで 170 分。
-  成果物は `dense-bench` (`report.md`・`results.json`・CirkaLang の -O2 の LLVM IR・ログ) で、`report.md` はジョブの要約にも書く。
+  成果物は `dense-bench` (`report.md`・`results.json`・CirkaLang の LLVM IR (LLVM の最適化の前と `opt -O2` の後)・ログ) で、`report.md` はジョブの要約にも書く。
   失敗するのは検算の不一致・ビルドの失敗・道具の誤りだけで、基準 (19 §10.3) を下回る行は報告の先頭に出すだけ。
 - **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
   1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。

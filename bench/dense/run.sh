@@ -22,9 +22,11 @@
 # the criterion of §10.3 first, and lists the rows whose `t_med / t_half` is
 # outside 1.6-2.4 (it only reports).
 #
-# It also writes the -O2 LLVM IR of each CirkaLang program (the build that is
-# measured) to $out/ir/<name>.ll, to read what the compiler made of the calls
-# (a failure to write it is a warning).
+# It also writes, for each CirkaLang program, the LLVM IR that `cirka build
+# -O2` hands to LLVM (after CirkaLang's optimizations, before LLVM's) to
+# $out/ir/<name>.ll, and that IR after `opt -O2` ($CIRKA_OPT) to
+# $out/ir/<name>.opt.ll, to check that the kernel calls stay between the two
+# clock reads (a failure to write either is a warning).
 #
 # The script fails (non-zero status) on a build failure, a missing tool, a
 # program that fails, a check output that differs from <name>/check, or two
@@ -44,6 +46,7 @@ die() {
 
 clang="${CIRKA_CLANG:-clang}"
 command -v "$clang" > /dev/null || die "the C compiler \`$clang\` (CIRKA_CLANG) is not found"
+opt="${CIRKA_OPT:-opt}"
 command -v rustc > /dev/null || die "rustc is not found"
 command -v python3 > /dev/null || die "python3 is not found"
 cargo build -q --release -p cirka || die "cargo build of cirka failed"
@@ -87,6 +90,10 @@ for name in "${benches[@]}"; do
   "$cirka" build -O2 --emit=llvm --build-dir="$bin/$name-ir" -o "$out/ir/$name.ll" \
     "$dir/main.cirka" > "$bin/$name-ir.log" 2>&1 \
     || echo "warning: the LLVM IR of $name was not written (see $bin/$name-ir.log)" >&2
+  if [ -s "$out/ir/$name.ll" ]; then
+    "$opt" -O2 -S -o "$out/ir/$name.opt.ll" "$out/ir/$name.ll" > "$bin/$name-opt.log" 2>&1 \
+      || echo "warning: \`$opt -O2\` failed on the IR of $name (see $bin/$name-opt.log)" >&2
+  fi
   build "$name/rust" "$exe-rust" rustc "${rustflags[@]}" -o "$exe-rust" "$dir/rust/main.rs"
   build "$name/c" "$exe-c" "$clang" "${cflags[@]}" -o "$exe-c" "$dir/c/main.c" -lm
   if [ -f "$dir/rust-intrin/main.rs" ]; then
