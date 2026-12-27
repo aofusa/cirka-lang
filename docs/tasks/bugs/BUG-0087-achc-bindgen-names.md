@@ -1,6 +1,6 @@
 # BUG-0087: `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0306 (項目 4・5 のレビューの修正。BUG-0084 の CirkaLang の出力の修正を調べたとき)
 - 関連: FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084
@@ -62,3 +62,9 @@ achc check Main.hs   # Main は import Names だけのプログラム
 - レビューの修正: C の関数名が `dynamic`・`wrapper` のとき、`foreign import ccall "dynamic"` は実体の種類と読まれるので、`"static dynamic"` と
   書く (aCHC の `entity` が `static` を受け付ける)。`names.h` に `dynamic`・`wrapper` の関数と、名前が重なる宣言 (`E_A` と `E$A`、`K_1` と `K$1`、
   `C_1abc` と `_1abc`) を加えた。CirkaLang の出力は `fresh` で重なりを避け、`dynamic`・`wrapper` は予約語でない。`.cirka`・`.v2.cirka` の期待出力も bless で変わる。
+- CI (2026-12-27):
+  - run 52043962304 (9363e20a、bless、lint・unit・misc): `cargo fmt`・`cargo clippy`・単体テストが通る。bless の差分は
+    `names.hs` (新規、166 行) と `names.cirka`・`names.v2.cirka` (各 11〜12 行の追加) だけで、8127b31a に入れた。この実行の
+    `bindgen_v2_output_passes_fmt_check` の失敗は、bless の前の期待出力と比べたためで、次の実行で通る。
+  - run 52049424914 (8127b31a、試験、misc の bindgen): 9 件すべて通る (`bindgen_golden` は `names.hs` を `achc_accepts` で確かめる。
+    `bindgen_v2_output_passes_fmt_check`・`bindgen_v2_output_is_formatted` も通る)。
