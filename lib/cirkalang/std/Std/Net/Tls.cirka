@@ -21,7 +21,7 @@ import Std.Net as N;
 import Std.Net.Conn;
 import Std.Net.Http as H;
 import Std.Net.Url as U;
-import Std.Thread (MVar, newMVar, takeMVar, putMVar, readMVar);
+import Std.Thread (MVar, newMVar, takeMVar, putMVar);
 import Std.Time (monotonic);
 
 -- The functions of OpenSSL 3 that this module calls. Macros of the
@@ -331,11 +331,6 @@ private data Phase {
 
 -- What an SSL operation came to, read before any wait.
 private data Step { Done Int; Got String; WantRead; Eos; Fail IOError; }
-
-private fn setPhase(cell : MVar Phase, ph : Phase) -> IO () do {
-  _old <- takeMVar cell;
-  putMVar cell ph
-}
 
 private fn freeSession(s : Session) -> IO () {
   match s {
@@ -837,13 +832,153 @@ private fn tlsConnect(
   }
 }
 
--- ---- the operations of a connection (§12.7) ----
+-- ---- the operations of a connection (§12.6, §12.7) ----
+--
+-- Every stretch that touches the SSL, its BIOs or the work area runs
+-- between `takeMVar` and `putMVar` of the phase, with no wait and no call
+-- of the continuation inside it. The table of operations can be taken
+-- apart and used from two threads: `closeOp` then waits until the other
+-- operation has put the phase back before it frees the SSL. Ciphertext
+-- that is being sent is taken out of the phase while it is sent, so it is
+-- never sent twice.
 
 private fn tlsOps(erased clk : Cap Clock, cell : MVar Phase) -> Ops {
   MkOps (tlsRecv clk cell) (tlsSend clk cell) (tlsClose cell)
 }
 
--- Waits for ciphertext and gives it to the SSL, then reads again.
+-- The phase after a send of ciphertext stopped on `e` with `rest` not
+-- sent: a time that ran out keeps the rest in front of what was added
+-- meanwhile; another error makes the connection read-only. Any other
+-- phase is put back unchanged.
+private fn afterFlushFailed(ph : Phase, rest : String, e : IOError) -> Phase {
+  match ph {
+    Open s cur => if (errorCode e == 110) { Open s (rest ++ cur) } else { ReadOnly s e };
+    other => other;
+  }
+}
+
+-- What a receive does once the phase is back in its cell.
+private data RecvNext {
+  -- The result.
+  RecvDone (Result IOError String);
+  -- The SSL wants ciphertext; first send this (taken out of the phase).
+  RecvFlush String;
+  -- The SSL wants ciphertext; nothing to send first.
+  RecvWait;
+}
+
+private data RecvStep { MkRecvStep Phase RecvNext; }
+
+private fn withMore(ph : Phase, more : String) -> Phase {
+  match ph {
+    Open s out => Open s (out ++ more);
+    other => other;
+  }
+}
+
+private fn recvNext(ph : Phase, s : Session, step : Step) -> RecvStep {
+  match step {
+    Got d => MkRecvStep ph (RecvDone (Ok d));
+    Eos => MkRecvStep ph (RecvDone (Ok ""));
+    WantRead => match ph {
+      Open s2 out => if (strLength out == 0) {
+        MkRecvStep ph RecvWait
+      } else {
+        MkRecvStep (Open s2 "") (RecvFlush out)
+      };
+      _ => MkRecvStep ph RecvWait;
+    };
+    Fail e => MkRecvStep (Failed s e) (RecvDone (Err e));
+    Done _ => MkRecvStep (Failed s tlsFailure) (RecvDone (Err tlsFailure));
+  }
+}
+
+-- Reads with the SSL; `base` is the phase to put back unless the read
+-- fails. The result is a value before anything waits.
+private fn readIn(s : Session, base : Phase, n : Int) -> IO RecvStep do {
+  step <- readStep s n;
+  more <- drain s Nil;
+  pure (recvNext (withMore base more) s step)
+}
+
+-- The part of a receive done with the phase taken: one send that does
+-- not wait, then the read, so plaintext already inside the SSL is
+-- returned before any wait on the socket. A send that fails makes the
+-- connection read-only, and the reading goes on (§8.1).
+private fn recvLocked(h : Handle, n : Int, ph : Phase) -> IO RecvStep {
+  match ph {
+    Open s out => do {
+      w <- sendNow h out;
+      match w {
+        Ok left => readIn s (Open s left) n;
+        Err e => readIn s (ReadOnly s e) n;
+      }
+    };
+    ReadOnly s _ => readIn s ph n;
+    Failed _ e => pure (MkRecvStep ph (RecvDone (Err e)));
+    Closed => pure (MkRecvStep ph (RecvDone (Err ebadf)));
+  }
+}
+
+private fn recvLoop(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  ph <- takeMVar cell;
+  st <- recvLocked h n ph;
+  match st {
+    MkRecvStep ph2 next => do {
+      putMVar cell ph2;
+      recvAct clk cell h n deadline next k
+    };
+  }
+}
+
+private fn recvAct(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  next : RecvNext,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  match next {
+    RecvDone r => k r;
+    RecvFlush out => sendUntil clk h out 0 deadline (\sent, err =>
+      afterRecvFlush clk cell h n deadline out sent err k);
+    RecvWait => recvWait clk cell h n deadline k;
+  }
+}
+
+-- After the send made before a wait: a time that ran out is the result;
+-- otherwise the receive goes on from the phase as it is now.
+private fn afterRecvFlush(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  out : String,
+  sent : Int,
+  err : Maybe IOError,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  match err {
+    Nothing => recvLoop clk cell h n deadline k;
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom out sent) e);
+      if (errorCode e == 110) { k (Err e) } else { recvLoop clk cell h n deadline k }
+    };
+  }
+}
+
+-- Waits for ciphertext, then gives it to the SSL and reads again.
 private fn recvWait(
   erased clk : Cap Clock,
   cell : MVar Phase,
@@ -866,8 +1001,17 @@ private fn recvWait(
   }
 }
 
--- The phase is taken again after the wait: a closed connection is
--- never touched.
+private fn feedPhase(ph : Phase, d : String) -> IO () {
+  match ph {
+    Open s _ => feedSession s d;
+    ReadOnly s _ => feedSession s d;
+    Failed _ _ => pure ();
+    Closed => pure ();
+  }
+}
+
+-- The phase is taken again after the wait: a closed or failed connection
+-- is put back unchanged and never touched.
 private fn feedThenRecv(
   erased clk : Cap Clock,
   cell : MVar Phase,
@@ -877,142 +1021,17 @@ private fn feedThenRecv(
   deadline : Int,
   lin k : Result IOError String -> IO ()
 ) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open s _ => feedSession s d;
-    ReadOnly s _ => feedSession s d;
-    Failed _ _ => pure ();
-    Closed => pure ();
-  };
+  ph <- takeMVar cell;
+  feedPhase ph d;
+  putMVar cell ph;
   recvLoop clk cell h n deadline k
-}
-
--- After a flush made in `recvOp`: a time that ran out is the result; a
--- send that failed otherwise makes the connection read-only, and the
--- reading goes on (a response may have come, §8.1).
-private fn afterRecvFlush(
-  erased clk : Cap Clock,
-  cell : MVar Phase,
-  h : Handle,
-  n : Int,
-  deadline : Int,
-  out : String,
-  sent : Int,
-  err : Maybe IOError,
-  lin k : Result IOError String -> IO ()
-) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open s _ => match err {
-      Nothing => do {
-        setPhase cell (Open s "");
-        recvWait clk cell h n deadline k
-      };
-      Just e => if (errorCode e == 110) {
-        keepThenFail cell (Open s (restFrom out sent)) e k
-      } else do {
-        setPhase cell (ReadOnly s e);
-        recvWait clk cell h n deadline k
-      };
-    };
-    ReadOnly _ _ => recvWait clk cell h n deadline k;
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
-  }
-}
-
-private fn keepThenFail(
-  cell : MVar Phase,
-  ph : Phase,
-  e : IOError,
-  lin k : Result IOError String -> IO ()
-) -> IO () do {
-  setPhase cell ph;
-  k (Err e)
-}
-
--- The SSL wants more ciphertext: first what is left to send, within the
--- deadline, then the wait.
-private fn waitRead(
-  erased clk : Cap Clock,
-  cell : MVar Phase,
-  h : Handle,
-  n : Int,
-  deadline : Int,
-  lin k : Result IOError String -> IO ()
-) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open _ out => if (strLength out == 0) {
-      recvWait clk cell h n deadline k
-    } else {
-      sendUntil clk h out 0 deadline (\sent, err =>
-        afterRecvFlush clk cell h n deadline out sent err k)
-    };
-    ReadOnly _ _ => recvWait clk cell h n deadline k;
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
-  }
-}
-
--- Reads with the SSL (no wait before the result is a `Step`): plaintext
--- already inside the SSL is returned before any wait on the socket.
-private fn readNow(
-  erased clk : Cap Clock,
-  cell : MVar Phase,
-  h : Handle,
-  s : Session,
-  out : String,
-  writable : Bool,
-  n : Int,
-  deadline : Int,
-  lin k : Result IOError String -> IO ()
-) -> IO () do {
-  step <- readStep s n;
-  more <- drain s Nil;
-  if (writable) {
-    setPhase cell (Open s (out ++ more))
-  } else {
-    pure ()
-  };
-  match step {
-    Got d => k (Ok d);
-    Eos => k (Ok "");
-    WantRead => waitRead clk cell h n deadline k;
-    Fail e => keepThenFail cell (Failed s e) e k;
-    Done _ => keepThenFail cell (Failed s tlsFailure) tlsFailure k;
-  }
-}
-
-private fn recvLoop(
-  erased clk : Cap Clock,
-  cell : MVar Phase,
-  h : Handle,
-  n : Int,
-  deadline : Int,
-  lin k : Result IOError String -> IO ()
-) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open s out => do {
-      w <- sendNow h out;
-      match w {
-        Ok left => readNow clk cell h s left True n deadline k;
-        Err e => do {
-          setPhase cell (ReadOnly s e);
-          readNow clk cell h s "" False n deadline k
-        };
-      }
-    };
-    ReadOnly s _ => readNow clk cell h s "" False n deadline k;
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
-  }
 }
 
 -- Receives at most `n` bytes (16 KiB at most) within `ms` for the whole
 -- operation. `Ok ""` is the end after `close_notify`; the end of the
--- stream without it is `Err truncated`.
+-- stream without it is `Err truncated`. `n` of 0 or less is
+-- `Err (MkIOError 22)` (EINVAL), with the SSL not touched: `Ok ""` would
+-- say the connection ended.
 private fn tlsRecv(
   erased clk : Cap Clock,
   cell : MVar Phase,
@@ -1021,72 +1040,99 @@ private fn tlsRecv(
   n : Int,
   ms : Int,
   lin k : Result IOError String -> IO ()
-) -> IO () do {
-  start <- monotonic clk;
-  recvLoop clk cell sock (min n 16384) (start + ms * 1000000) k
+) -> IO () {
+  if (n <= 0) {
+    k (Err (MkIOError 22))
+  } else do {
+    start <- monotonic clk;
+    recvLoop clk cell sock (min n 16384) (start + ms * 1000000) k
+  }
 }
 
--- After the flush of the ciphertext of written plaintext (`n` bytes
--- taken by the SSL): a time that ran out keeps the rest for the next
--- operation and still gives `Ok n`, since the SSL took the plaintext.
-private fn afterWrite(
-  cell : MVar Phase,
-  ct : String,
-  n : Int,
-  sent : Int,
-  err : Maybe IOError,
-  lin k : Result IOError Int -> IO ()
-) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open s _ => match err {
-      Nothing => do {
-        setPhase cell (Open s "");
-        k (Ok n)
-      };
-      Just e => do {
-        setPhase cell (if (errorCode e == 110) { Open s (restFrom ct sent) } else { ReadOnly s e });
-        k (if (errorCode e == 110) { Ok n } else { Err e })
-      };
-    };
-    ReadOnly _ e => k (Err e);
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
+-- What a send does once the phase is back in its cell.
+private data SendNext {
+  -- The result.
+  SendDone (Result IOError Int);
+  -- Ciphertext left from before: send it first (taken out of the phase),
+  -- then try again.
+  SendFlushFirst String;
+  -- The SSL took this many bytes of plaintext: send their ciphertext
+  -- (taken out of the phase).
+  SendWritten String Int;
+}
+
+private data SendStep { MkSendStep Phase SendNext; }
+
+private fn sendNext(s : Session, step : Step, ct : String) -> SendStep {
+  match step {
+    Done w => MkSendStep (Open s "") (SendWritten ct w);
+    Fail e => MkSendStep (Failed s e) (SendDone (Err e));
+    _ => MkSendStep (Failed s tlsFailure) (SendDone (Err tlsFailure));
   }
 }
 
 -- Writes one record (16 KiB at most) of `d` from `off`: only those bytes
 -- are copied to C.
-private fn writePiece(
+private fn writeIn(s : Session, d : String, off : Int) -> IO SendStep do {
+  let m = min 16384 (strLength d - off);
+  step <- writeStep s (sub d off (off + m));
+  ct <- drain s Nil;
+  pure (sendNext s step ct)
+}
+
+-- The part of a send done with the phase taken.
+private fn sendLocked(d : String, off : Int, ph : Phase) -> IO SendStep {
+  match ph {
+    Open s out => if (strLength out == 0) {
+      writeIn s d off
+    } else {
+      pure (MkSendStep (Open s "") (SendFlushFirst out))
+    };
+    ReadOnly _ e => pure (MkSendStep ph (SendDone (Err e)));
+    Failed _ e => pure (MkSendStep ph (SendDone (Err e)));
+    Closed => pure (MkSendStep ph (SendDone (Err ebadf)));
+  }
+}
+
+private fn sendStart(
   erased clk : Cap Clock,
   cell : MVar Phase,
   h : Handle,
-  s : Session,
   d : String,
   off : Int,
   deadline : Int,
   lin k : Result IOError Int -> IO ()
 ) -> IO () do {
-  let m = min 16384 (strLength d - off);
-  step <- writeStep s (sub d off (off + m));
-  ct <- drain s Nil;
-  match step {
-    Done w => do {
-      setPhase cell (Open s ct);
-      sendUntil clk h ct 0 deadline (\sent, err => afterWrite cell ct w sent err k)
-    };
-    Fail e => do {
-      setPhase cell (Failed s e);
-      k (Err e)
-    };
-    _ => do {
-      setPhase cell (Failed s tlsFailure);
-      k (Err tlsFailure)
+  ph <- takeMVar cell;
+  st <- sendLocked d off ph;
+  match st {
+    MkSendStep ph2 next => do {
+      putMVar cell ph2;
+      sendAct clk cell h d off deadline next k
     };
   }
 }
 
--- After the flush of what was left to send, before new plaintext.
+private fn sendAct(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  d : String,
+  off : Int,
+  deadline : Int,
+  next : SendNext,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  match next {
+    SendDone r => k r;
+    SendFlushFirst out => sendUntil clk h out 0 deadline (\sent, err =>
+      afterSendFlush clk cell h d off deadline out sent err k);
+    SendWritten ct w => sendUntil clk h ct 0 deadline (\sent, err =>
+      afterWrite cell ct w sent err k);
+  }
+}
+
+-- After the send of what was left from before, ahead of new plaintext.
 private fn afterSendFlush(
   erased clk : Cap Clock,
   cell : MVar Phase,
@@ -1098,28 +1144,41 @@ private fn afterSendFlush(
   sent : Int,
   err : Maybe IOError,
   lin k : Result IOError Int -> IO ()
-) -> IO () do {
-  ph <- readMVar cell;
-  match ph {
-    Open s _ => match err {
-      Nothing => writePiece clk cell h s d off deadline k;
-      Just e => do {
-        setPhase cell (if (errorCode e == 110) {
-          Open s (restFrom out sent)
-        } else {
-          ReadOnly s e
-        });
-        k (Err e)
-      };
+) -> IO () {
+  match err {
+    Nothing => sendStart clk cell h d off deadline k;
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom out sent) e);
+      k (Err e)
     };
-    ReadOnly _ e => k (Err e);
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
+  }
+}
+
+-- After the send of the ciphertext of written plaintext (`n` bytes taken
+-- by the SSL): a time that ran out keeps the rest for the next operation
+-- and still gives `Ok n`, since the SSL took the plaintext.
+private fn afterWrite(
+  cell : MVar Phase,
+  ct : String,
+  n : Int,
+  sent : Int,
+  err : Maybe IOError,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  match err {
+    Nothing => k (Ok n);
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom ct sent) e);
+      k (if (errorCode e == 110) { Ok n } else { Err e })
+    };
   }
 }
 
 -- Sends some of `d` from `off` (one record) within `ms` for the whole
--- operation: the number of bytes of `d` taken.
+-- operation: the number of bytes of `d` taken. Nothing left to send is
+-- `Ok 0`, with the SSL not touched.
 private fn tlsSend(
   erased clk : Cap Clock,
   cell : MVar Phase,
@@ -1129,20 +1188,12 @@ private fn tlsSend(
   off : Int,
   ms : Int,
   lin k : Result IOError Int -> IO ()
-) -> IO () do {
-  start <- monotonic clk;
-  let deadline = start + ms * 1000000;
-  ph <- readMVar cell;
-  match ph {
-    Open s out => if (strLength out == 0) {
-      writePiece clk cell sock s d off deadline k
-    } else {
-      sendUntil clk sock out 0 deadline (\sent, err =>
-        afterSendFlush clk cell sock d off deadline out sent err k)
-    };
-    ReadOnly _ e => k (Err e);
-    Failed _ e => k (Err e);
-    Closed => k (Err ebadf);
+) -> IO () {
+  if (strLength d - off <= 0) {
+    k (Ok 0)
+  } else do {
+    start <- monotonic clk;
+    sendStart clk cell sock d off (start + ms * 1000000) k
   }
 }
 

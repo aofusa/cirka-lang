@@ -480,7 +480,8 @@ private data Phase {
 }
 ```
 
-- **`MVar` は、待ちをまたいで空にしない。** 取り出し (`takeMVar`) と戻し (`putMVar`) は、socket を待つ前に同じ同期の段で行う。1 つの `Conn` の操作は線形性で順に並ぶので、取り合いはない。
+- **`MVar` は、待ちをまたいで空にしない。** 取り出し (`takeMVar`) と戻し (`putMVar`) は、socket を待つ前に同じ同期の段で行う。1 つの `Conn` の操作は線形性で順に並ぶので、普通は取り合いはない。
+- **`SSL`・BIO・作業領域に触れる区間は、すべて `takeMVar` と `putMVar` の間で行う** (レビューの指摘)。区間の中では待たず、継続 `k` も呼ばない。`MkConn`・`MkOps` は公開で `Ops` は制限なしなので、利用者は表を分解して同じ操作を 2 つのスレッドから呼べる。そのとき一方の `closeOp` は、もう一方が `Phase` を戻すまで `takeMVar` で待つので、`SSL_read` の最中の `SSL_free` は起きない。区間で決めた「次にすること」(結果を返す・送る・待つ) は値にして、`putMVar` の後で行う。待ちの後に取り出した `Phase` が `Closed`・`Failed` なら、そのまま戻す。送っている最中の暗号文は `Phase` から取り出しておき (二重に送らない)、時間切れで残った分は、その間に足された分の前に戻す。
 - **`SSL` を解放するのは 2 か所だけ:**
   1. `dial` の失敗 (§12.3 の 3・4): `SSL` を作った後の失敗はすべて 1 つの関数 `abortDial` を通り、`SSL_free` (BIO と `SSL_CTX` も) → 作業領域の `freeBytes` → `ERR_clear_error` → socket の `N.close` → `k (Err e)` の順に行う。`SSL_new` の前の失敗は `SSL_CTX_free` と `N.close`。`BIO_new` の片方が失敗したら、もう片方を `BIO_free` してから同じ経路。
   2. `closeOp`: `Phase` を `Closed` に替えて (2 回目の `closeOp` は socket を閉じるだけ)、`Open` なら §12.7 の `close_notify` を送り、`Open`・`ReadOnly`・`Failed` のいずれでも `SSL_free` と `freeBytes` をしてから `N.close`。
@@ -496,6 +497,8 @@ private data Phase {
 **`sendOp` は、最初に送り残しの暗号文 (`Open` の `String`) を送る。** 送れないうちに期限が来れば `Err timedOut` で、`Conn` は使えるまま (送り残しは状態に残る)。`recvOp` の順序は下 (読める平文を先に返す)。
 
 **C に渡すのは使うバイトだけ (レビューの必須 5)。** `withCString d` は文字列の全体を写すので、8 MiB の `POST` を 16 KiB ずつ送ると約 512 × 8 MiB ≈ 4 GB を写すことになる。`sendOp` は `Data.String` のバイトの切り出し (`S.fromStr (S.slice (S.toStr d) off (off + m))`) で `m` バイトだけを取り、その長さ (バイト数) を `SSL_write` に渡す。文字列は NUL や UTF-8 でないバイトを含みうるので、長さは常にバイト数で渡し、NUL で終わりを決めない。`BIO_write` も同じ。
+
+**長さ 0 の操作 (レビューの指摘)。** `sendOp` で送る残り (`len d - off`) が 0 以下なら、`SSL` に触れずに `Ok 0`。`recvOp` の `n` が 0 以下なら、`SSL` に触れずに `Err (MkIOError 22)` (`EINVAL`)。`Ok ""` は正しい終わりを意味するので使わない。`SSL_write`・`SSL_read` に 0 以下を渡すと `Failed` になりうるからである。
 
 **`sendOp sock ses d off ms`:**
 1. 送り残しを送る (上)。
@@ -572,6 +575,8 @@ transportErrorOf : IOError -> Maybe TransportError
 
 - サーバは普通の `SSL_set_fd` の blocking の OpenSSL のサーバで、`SO_RCVTIMEO`・`SO_SNDTIMEO` (10 秒) で決して止まらない。
 - サーバのスレッドは `pthread_sigmask` で自分だけ `SIGPIPE` を止める (相手が先に閉じたとき、`write(2)` の SIGPIPE で試験のプロセスが止まらない)。プロセスの設定は変えないので、クライアントが SIGPIPE で止まらないことの試験は意味を保つ。
+- サーバは握手の後に `SSL_get_servername` を記録し、試験はそれを出力する (名前で接続すれば `good.invalid`、IP で接続すれば SNI なし。§12.4)。
+- `accept` も止まらないよう、listen の socket に `SO_RCVTIMEO` (20 秒) を付ける (クライアントが接続の前に失敗しても `tls_test_join` が止まらない)。
 - `mode` で証明書と振る舞いを選ぶ: `Content-Length` の応答、チャンクの応答、`close_notify` を送ってから閉じる close-delimited、**`close_notify` を送らずに socket を閉じる close-delimited** (`SSL_shutdown` を呼ばずに `close`)、要求の本体の大きさを返す、握手の直後に閉じる、16 KiB の 1 レコードを送って黙る、**TLS 1.1 だけ** (`SSL_CTX_set_security_level(ctx, 0)`・`SSL_CTX_set_min_proto_version(TLS1_VERSION)`・`max TLS1_1_VERSION`・`@SECLEVEL=0`)。
 - TLS を話さない相手 (受け付けて黙る、偽のレコードの頭を 1 バイトずつ送る) は、CirkaLang の `Std.Net` と `Std.Async.after` で試験の中に書く。
 
@@ -590,6 +595,9 @@ transportErrorOf : IOError -> Maybe TransportError
 | `cirkalang_tls_link_scope` (Rust) | §12.9 | ネイティブ (Linux) |
 
 - 実装での置き場所: `net_tls_protocol` の 2 つは `net_tls_close` (TLS 1.1) と `net_tls_basic` (TLS 1.2 だけ) に、`net_tls_names` の内容は `net_tls_verify` に、`net_tls_concurrent` の「本体を読み切らずに応答して閉じる」は `net_tls_close` に入れた。C の補助の本体は `net_tls_server.h` 1 つで、各試験の `net_tls_<名前>.c` はそれを `#include` するだけ。
+- `net_tls_concurrent` の失敗する側は TLS 1.1 だけのサーバにした (`ProtocolRefused` は待ち行列の理由 1070 から来る。`CertExpired` は `SSL_get_verify_result` から来るので、待ち行列が混ざっても変わらない)。ただし小さな送信は socket を待たないので、混線が起きる機会は保証されない。この試験が示すのは「同時に動かしても結果が変わらない」ことだけで、混線がないことの証明ではない。
+- `net_tls_close` の 413 の場合は本体が 16 KiB で送信が成功するので、`ReadOnly` の経路 (送信の失敗の後に応答を読む) は通らない。この経路は試験していない (時間に依存する試験は足さない)。
+- 長さ 0 の `sendConn` (`Ok 0`) と `recvConn` (`Err` の `EINVAL`、その後も同じ接続で読める) は `net_tls_basic` で確かめる。
 - ネイティブだけの理由: socket とイベントループは MIR のインタプリタが動かさない (§10 と同じ `-- skip-backend: interp`)。C の補助のスレッドも同じ。
 - 出力は決定的にする: アドレス・port・時刻・OpenSSL の誤りの文字列・errno の数値を出さない。誤りは `TransportError` の `show` か `HttpError` の構築子の名前で出す。
 - valgrind: OpenSSL 3 は終了時に `OPENSSL_cleanup` で大域の領域を解放する。libcrypto の中の誤りの報告が出た場合は、試験を飛ばさず、補助の側の問題か OpenSSL の既知の報告かを調べて報告する (抑制のファイルは足さない)。
