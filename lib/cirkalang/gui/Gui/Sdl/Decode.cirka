@@ -8,11 +8,14 @@
 -- bytes with `peekByte` and passes them with the window's pixel scale.
 --
 -- The text of a text event is not in the 128 bytes: they hold a pointer
--- into SDL's memory, valid until the next SDL call. So the backend copies
--- the text before its next SDL call: when `eventType bytes ==
--- eventTextInput`, it reads the pointer of `textTextSize` bytes at
--- `textTextOffset` and copies the string with `peekCString`. It passes
--- the copy here (`""` for any other event).
+-- (`textTextSize` bytes at `textTextOffset`) into the memory of the
+-- thread that took the event, which its next SDL call frees. On macOS
+-- that thread is the first thread, which serves other threads' calls
+-- too, so the backend never follows the pointer itself: the runtime
+-- copies the string on that thread, within the request that took the
+-- event, when `eventType bytes == eventTextInput` (BUG-0322,
+-- 21-gui-input-audio.md §6.1). The backend passes the copy here (`""`
+-- for any other event).
 --
 -- Each offset, size and type number is a named constant below.
 -- `lib/cirkalang/gui/sdl/layout_check.c` checks each one against SDL3's

@@ -147,8 +147,40 @@ extern "C" link "SDL3" {
 -- arguments (unused ones 0), and its result, whose upper bits are
 -- unspecified (keep the width of the C result). On Linux and Windows it
 -- calls the function on the calling thread.
+--
+-- A string that the first thread owns (its error text, an event's text)
+-- can be freed by the next call there, so it is copied within the same
+-- request, never read after the round trip (BUG-0322):
+--
+-- - `mainThreadCallCString f dst cap` calls `f` (no arguments, a string
+--   result: `getErrorAddress`) and copies its string into the `cap` bytes
+--   at `dst`. The result is the number of bytes written, without the NUL.
+-- - `mainThreadCallCopy f a b c d tag want slot dst cap` calls `f` as
+--   `mainThreadCall` does, then copies the string whose pointer is at
+--   `slot` into the `cap` bytes at `dst` when the 32-bit word at `tag` is
+--   `want`, and writes `""` otherwise. The caller sets the word at `tag`
+--   to another value before the call. `tag` is aligned to 4 and `slot` to
+--   8; `dst` does not overlap the record that `f` writes. The result is
+--   `f`'s, as for `mainThreadCall`.
+--
+-- Both always end `dst` with a NUL and cut a longer string at `cap - 1`
+-- bytes, before a UTF-8 character that the cut would split; a null string
+-- gives `""`.
 extern "C" {
   fn mainThreadCall(Ptr (), CULong, CULong, CULong, CULong) -> IO CULong = "cirka_main_thread_call";
+  fn mainThreadCallCString(Ptr (), Ptr (), CULong) -> IO CULong = "cirka_main_thread_call_cstr";
+  fn mainThreadCallCopy(
+    Ptr (),
+    CULong,
+    CULong,
+    CULong,
+    CULong,
+    Ptr (),
+    CUInt,
+    Ptr (),
+    Ptr (),
+    CULong
+  ) -> IO CULong = "cirka_main_thread_call_copy";
 }
 
 -- ---- constants (SDL3's) ----

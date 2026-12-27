@@ -3,17 +3,22 @@
 --
 -- A window is an SDL window with `SDL_WINDOW_VULKAN`; its surface comes
 -- from `SDL_Vulkan_CreateSurface`, with the instance extensions that SDL
--- names. Events are pulled with `SDL_PollEvent` into one buffer per
--- window and decoded by `Gui.Sdl.Decode`; the text of a text event is
--- copied before the next SDL call. A gamepad is opened when it is added
+-- names. Events are pulled with `SDL_PollEvent` (or waited for with
+-- `SDL_WaitEventTimeout`) into one buffer per window and decoded by
+-- `Gui.Sdl.Decode`. A gamepad is opened when it is added
 -- and closed when it is removed or the window closes. While the window is
 -- minimized (`SDL_GetWindowFlags` has `SDL_WINDOW_MINIMIZED`), its drawing
 -- size is 0 x 0, so that no frame is drawn.
 --
 -- The SDL calls that must run on the process's first thread (§6.1) go
 -- through `mainThreadCall` with their addresses. A C `bool` result keeps
--- its low 8 bits, an `int` its low 32. The error text (`SDL_GetError`) is
--- read on the thread of the call that failed, right after it.
+-- its low 8 bits, an `int` its low 32. A string that the first thread
+-- owns can be freed by the next call there (BUG-0322), so it is copied
+-- within the same request, never read after the round trip: the error
+-- text (`SDL_GetError`, right after the call that failed) through
+-- `mainThreadCallCString` into a buffer of 1024 bytes, and the text of a
+-- text event through `mainThreadCallCopy` into the window's text area
+-- (65536 bytes). A longer text is cut at a character boundary.
 --
 -- Audio is a push stream on the default playback device
 -- (`SDL_OpenAudioDeviceStream` without a callback, §6.3). SDL does not
@@ -46,6 +51,7 @@ import Foreign (
   freeBytes,
   withCString,
   peekCString,
+  peekCStringLen,
   peekByte,
   peekInt32,
   pokeInt32,
@@ -101,11 +107,24 @@ private fn cString(a : Int) -> IO String {
   if (a == 0) { pure "" } else { peekCString (charsAt a) }
 }
 
--- The last SDL error of the first thread: read right after the call that
--- failed there, before any other SDL call.
+-- The room for an error text: a longer one is cut at 1023 bytes, at a
+-- character boundary.
+private fn errorTextSize() -> Int { 1024 }
+
+-- The last SDL error of the first thread, asked for right after the call
+-- that failed there. The text is SDL's memory on the first thread, which
+-- its next call can free, so it is copied there within the same request
+-- (`mainThreadCallCString`) and read here from the copy.
 private fn mainError() -> IO String do {
-  p <- call (castFunPtrToPtr S.getErrorAddress) 0 0 0 0;
-  cString p
+  p <- mallocBytes errorTextSize;
+  if (isNull p) {
+    pure "(no memory for SDL's error text)"
+  } else do {
+    n <- S.mainThreadCallCString (castFunPtrToPtr S.getErrorAddress) p (MkCULong errorTextSize);
+    msg <- peekCStringLen (castPtr p) (ulong n);
+    freeBytes p;
+    pure msg
+  }
 }
 
 -- The last SDL error of this thread, after a direct call that failed.
@@ -127,14 +146,23 @@ private fn clock() -> IO Int { fmap (\t => ulong t / 1000) S.getTicksNS }
 private fn windowSystems() -> Int { S.initVideo + S.initGamepad }
 
 -- The buffer of a window: the event (128 bytes), the two `int`s of a
--- size, and 8 bytes for the surface or the number of extensions.
-private fn bufferSize() -> Int { 144 }
+-- size, 8 bytes for the surface or the number of extensions, and the text
+-- area.
+private fn bufferSize() -> Int { textAt + textSize }
 
 private fn widthAt() -> Int { 128 }
 
 private fn heightAt() -> Int { 132 }
 
 private fn outAt() -> Int { 136 }
+
+-- The text area: the text of the last text event, copied on the first
+-- thread within the request that took the event (`takeEvent`), with its
+-- NUL. A text longer than 65535 bytes is cut there, at a character
+-- boundary (§6.1).
+private fn textAt() -> Int { 144 }
+
+private fn textSize() -> Int { 65536 }
 
 private fn noWindow(msg : String) -> G.GuiError { G.NoWindowSystem (MkIOError 19) msg }
 
@@ -205,8 +233,9 @@ private fn destroyWindow(win : Int) -> IO () {
   call (castFunPtrToPtr S.destroyWindowAddress) win 0 0 0 >> pure ()
 }
 
--- The names of the instance extensions that SDL needs, copied before any
--- other SDL call.
+-- The names of the instance extensions that SDL needs. SDL returns a
+-- static array of string constants (every video driver of SDL 3.2), which
+-- is never freed, so the names are read after the round trip (§6.1).
 private fn withExtensions(buf : Ptr (), win : Int) -> IO (Result G.GuiError G.NativeWindow) do {
   names <-
     call
@@ -394,27 +423,47 @@ private fn pollEvents(buf : Ptr (), win : Int, st : MVar Win) -> IO (List G.Even
   pure es
 }
 
--- The events that SDL has, at most `n`, each copied before the next SDL
+-- The events that SDL has, at most `n`, each read before the next SDL
 -- call.
 private fn pollFrom(
   buf : Ptr (),
   n : Int,
   acc : List (List Int, String)
 ) -> IO (List (List Int, String)) do {
-  got <- if (n > 0) {
-    callBool (castFunPtrToPtr S.pollEventAddress) (ptrAddress buf) 0 0 0
-  } else {
-    pure False
-  };
+  got <- if (n > 0) { takeEvent (castFunPtrToPtr S.pollEventAddress) buf 0 } else { pure False };
   if (got) { readEvent buf >>= \ev => pollFrom buf (n - 1) (ev :: acc) } else { pure (reverse acc) }
 }
 
+-- Takes an event into the buffer with `f` (`SDL_PollEvent`, or
+-- `SDL_WaitEventTimeout` with the milliseconds `ms`) on the first thread;
+-- true when there was one (the low 8 bits of the `bool`). The event's
+-- text pointer points into the first thread's memory, which its next call
+-- frees, so the text of a text event is copied into the text area within
+-- the same request (`mainThreadCallCopy`). The type word is set to 0
+-- first, so that a call that takes no event copies no text.
+private fn takeEvent(f : Ptr (), buf : Ptr (), ms : Int) -> IO Bool do {
+  pokeInt32 buf (D.typeOffset / 4) 0;
+  r <-
+    S.mainThreadCallCopy
+      f
+      (MkCULong (ptrAddress buf))
+      (MkCULong ms)
+      (MkCULong 0)
+      (MkCULong 0)
+      buf
+      (MkCUInt D.eventTextInput)
+      (plusPtr buf D.textTextOffset)
+      (plusPtr buf textAt)
+      (MkCULong textSize);
+  pure (primAndInt (ulong r) 255 /= 0)
+}
+
 -- The 128 bytes of the event in the buffer and, for a text event, its
--- text, copied before any other SDL call.
+-- text from the text area (never through the event's pointer).
 private fn readEvent(buf : Ptr ()) -> IO (List Int, String) do {
   bs <- bytesFrom buf (D.eventSize - 1) Nil;
   text <- if (D.eventType bs == D.eventTextInput) {
-    cString (D.signedAt bs D.textTextOffset D.textTextSize)
+    peekCString (plusPtr buf textAt)
   } else {
     pure ""
   };
@@ -487,7 +536,7 @@ private fn waitEvent(buf : Ptr (), st : MVar Win, us : Int) -> IO () do {
 }
 
 private fn waitFor(buf : Ptr (), st : MVar Win, ms : Int) -> IO () do {
-  got <- callBool (castFunPtrToPtr S.waitEventTimeoutAddress) (ptrAddress buf) ms 0 0;
+  got <- takeEvent (castFunPtrToPtr S.waitEventTimeoutAddress) buf ms;
   if (got) { readEvent buf >>= \ev => keepEvent st ev } else { pure () }
 }
 
