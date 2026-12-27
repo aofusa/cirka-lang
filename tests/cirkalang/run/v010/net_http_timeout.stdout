@@ -1,0 +1,8 @@
+default total limit: 300000
+explicit no limit: 0
+nothing listens on the port: error Io 111
+a server that never answers: error Timeout AtRecv
+a server that sends a byte at a time, under the total limit: error Timeout AtTotal
+a server that does not read, under the total limit: error Timeout AtTotal
+a server that closes at once and a large request: error
+an answer within the limits: 200 OK body=<hello>

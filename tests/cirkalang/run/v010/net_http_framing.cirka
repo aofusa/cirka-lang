@@ -1,0 +1,462 @@
+-- syntax: v2
+-- skip-backend: interp
+-- How the HTTP client reads a response (FEAT-0333,
+-- docs/design/20-net-http.md §5): the length of the body, the chunks, the
+-- status line and the headers. A response that is not well formed gives an
+-- error value; every line is a case: the label, and the result.
+
+module Main;
+
+import Data.String as S;
+import Std.Async;
+import Std.IO (errorCode);
+import Std.Net;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+
+-- What the server does with a request: send the text and wait for the
+-- client to close, send it and close, send the pieces 15 ms apart, say
+-- nothing and wait, wait without reading, or close at once.
+data Plan {
+  SayHold String;
+  SayClose String;
+  SayParts (List String);
+  SaySilent;
+  SayStall;
+  SayReset;
+}
+
+-- ---- the server ----
+
+fn headEnd(buf : String) -> Maybe Int { S.indexOf (S.toStr buf) "\r\n\r\n" }
+
+fn headOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.take i (S.toStr req));
+    Nothing => req;
+  }
+}
+
+fn bodyOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.drop (i + 4) (S.toStr req));
+    Nothing => "";
+  }
+}
+
+-- The value of a header of the request (empty when it has none).
+fn reqHeader(req : String, name : String) -> String {
+  headerIn (S.splitOn "\r\n" (S.toStr (headOf req))) (S.toLower (S.toStr name))
+}
+
+fn headerIn(ls : List S.Str, name : String) -> String {
+  match ls {
+    [] => "";
+    l :: rest => match S.indexOfChar l ':' {
+      Nothing => headerIn rest name;
+      Just k => if (S.toLower (S.take k l) == name) {
+        S.fromStr (S.trim (S.drop (k + 1) l))
+      } else {
+        headerIn rest name
+      };
+    };
+  }
+}
+
+fn requestComplete(buf : String) -> Bool {
+  match headEnd buf {
+    Nothing => False;
+    Just i => if (reqHeader buf "x-sink" == "") {
+      strLength buf >= i + 4 + parseInt (reqHeader buf "content-length")
+    } else {
+      True
+    };
+  }
+}
+
+fn method(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    m :: _ => S.fromStr m;
+    _ => "";
+  }
+}
+
+fn target(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    _ :: t :: _ => S.fromStr t;
+    _ => "";
+  }
+}
+
+-- The request, up to the end of its body.
+fn readRequest(
+  lin s : TcpStream,
+  buf : String,
+  lin k : (lin s : TcpStream) -> String -> IO ()
+) -> IO () {
+  if (requestComplete buf) {
+    k s buf
+  } else {
+    recvTimeout s 65536 3000 (\s2, r => match r {
+      Ok d => if (d == "") { k s2 buf } else { readRequest s2 (buf ++ d) k };
+      Err _ => k s2 buf;
+    })
+  }
+}
+
+fn handle(reply : String -> Plan, lin s : TcpStream) -> IO () {
+  readRequest s "" (\s2, req => carryOut s2 (reply req))
+}
+
+fn carryOut(lin s : TcpStream, p : Plan) -> IO () {
+  match p {
+    SayHold text => sendAll s text (\s2, w => holdOpen s2);
+    SayClose text => sendAll s text (\s2, w => close s2);
+    SayParts ps => sendParts s ps;
+    SaySilent => holdOpen s;
+    SayStall => after 3000 (close s);
+    SayReset => close s;
+  }
+}
+
+fn holdOpen(lin s : TcpStream) -> IO () { recvTimeout s 1024 3000 (\s2, r => close s2) }
+
+fn sendParts(lin s : TcpStream, ps : List String) -> IO () {
+  match ps {
+    [] => close s;
+    p :: rest => sendAll s p (\s2, w => after 15 (sendParts s2 rest));
+  }
+}
+
+-- A response with a body of known length.
+fn fixed(status : String, body : String) -> Plan {
+  SayHold ("HTTP/1.1 " ++ status ++ "\r\nContent-Length: " ++ show (strLength body) ++ "\r\n\r\n" ++ body)
+}
+
+-- `n` bytes of text.
+fn bytes(n : Int) -> String { S.replicate (n / 1000) (S.replicate 1000 "a") }
+
+-- One-byte pieces of a text.
+fn singles(s : String) -> List String { Prelude.map (\c => S.fromChars [c]) (S.chars (S.toStr s)) }
+
+-- ---- the client ----
+
+fn stageName(st : H.Stage) -> String {
+  match st {
+    H.AtConnect => "AtConnect";
+    H.AtSend => "AtSend";
+    H.AtRecv => "AtRecv";
+    H.AtTotal => "AtTotal";
+  }
+}
+
+fn errName(e : H.HttpError) -> String {
+  match e {
+    H.BadRequest w => "BadRequest " ++ w;
+    H.UnsupportedScheme s => "UnsupportedScheme " ++ s;
+    H.NoHost => "NoHost";
+    H.BadUrl _ => "BadUrl";
+    H.Timeout st => "Timeout " ++ stageName st;
+    H.Io x => "Io " ++ show (errorCode x);
+    H.BadStatusLine => "BadStatusLine";
+    H.BadHeader => "BadHeader";
+    H.BadChunk => "BadChunk";
+    H.BadFraming w => "BadFraming " ++ w;
+    H.StatusLineTooLong => "StatusLineTooLong";
+    H.HeaderTooLarge => "HeaderTooLarge";
+    H.TooManyHeaders => "TooManyHeaders";
+    H.BodyTooLarge => "BodyTooLarge";
+    H.Truncated => "Truncated";
+    H.TooManyRedirects n => "TooManyRedirects " ++ show n;
+    H.InsecureRedirect _ => "InsecureRedirect";
+  }
+}
+
+fn joinWith(sep : String, x1 : List String) -> String { S.intercalate sep x1 }
+
+fn headerValues(hs : List H.Header, names : List String) -> String {
+  match names {
+    [] => "";
+    n :: rest => " " ++ n ++ "=" ++ joinWith "," (H.headerGetAll n hs) ++ headerValues hs rest;
+  }
+}
+
+fn pairs(hs : List H.Header) -> List String {
+  match hs {
+    [] => [];
+    H.MkHeader n v :: rest => (n ++ "=" ++ v) :: pairs rest;
+  }
+}
+
+fn bodyText(b : String) -> String {
+  "<" ++ (if (strLength b > 200) { "len=" ++ show (strLength b) } else { b }) ++ ">"
+}
+
+fn trailerText(ts : List H.Header) -> String {
+  match ts {
+    [] => "";
+    _ => " trailers=" ++ joinWith ";" (pairs ts);
+  }
+}
+
+fn fragText(f : Maybe String) -> String {
+  match f {
+    Just x => "#" ++ x;
+    Nothing => "";
+  }
+}
+
+fn hopsText(resp : H.Response) -> String {
+  if (H.respHops resp > 0) {
+    " hops=" ++ show (H.respHops resp) ++ " at=" ++ U.urlPath (H.respUrl resp) ++ fragText (U.urlFragment (H.respUrl resp))
+  } else {
+    ""
+  }
+}
+
+fn describe(names : List String, r : Result H.HttpError H.Response) -> String {
+  if (firstIs names "@class") {
+    classOf r
+  } else if (firstIs names "@leak") {
+    leakOf r
+  } else {
+    describeWith names r
+  }
+}
+
+fn firstIs(x0 : List String, tag : String) -> Bool {
+  match x0 {
+    [] => False;
+    n :: _ => n == tag;
+  }
+}
+
+fn classOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => "ok " ++ show (H.respStatus resp);
+    Err _ => "error";
+  }
+}
+
+-- Whether the text of an error shows the userinfo of a URL.
+fn leakOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok _ => "no error";
+    Err e => if (S.contains (S.toStr (show e)) "u:p") { "shows the userinfo" } else { "hides the userinfo" };
+  }
+}
+
+fn describeWith(names : List String, r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp)
+      ++ " "
+      ++ H.respReason resp
+      ++ " body="
+      ++ bodyText (H.respBody resp)
+      ++ headerValues (H.respHeaders resp) names
+      ++ trailerText (H.respTrailers resp)
+      ++ hopsText resp;
+    Err e => "error " ++ errName e;
+  }
+}
+
+-- A case: its label, the method, the path (after `http://127.0.0.1:PORT`),
+-- the headers, the body, the options and the headers to show.
+data Case { MkCase String String String (List H.Header) String H.Options (List String); }
+
+-- A path that starts with `https:` is for an `https` URL.
+fn urlText(port : Int, path : String) -> String {
+  if (S.startsWith (S.toStr path) "https:") {
+    "https://127.0.0.1:" ++ show port ++ S.fromStr (S.drop 6 (S.toStr path))
+  } else {
+    "http://127.0.0.1:" ++ show port ++ path
+  }
+}
+
+fn requestFor(port : Int, m : String, path : String, hs : List H.Header, body : String) -> Result U.UrlError H.Request {
+  match U.parse (urlText port path) {
+    Ok u => Ok (H.MkRequest m u hs body);
+    Err e => Err e;
+  }
+}
+
+fn runCases(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  port : Int,
+  cs : List Case,
+  done : IO ()
+) -> IO () {
+  match cs {
+    [] => done;
+    MkCase label m path hs body o names :: rest => match requestFor port m path hs body {
+      Err _ => do {
+        putStrLn (label ++ ": bad url");
+        runCases net clk port rest done
+      };
+      Ok req => H.fetch net clk o req (\r => do {
+        putStrLn (label ++ ": " ++ describe names r);
+        runCases net clk port rest done
+      });
+    };
+  }
+}
+
+fn plain(label : String, path : String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions []
+}
+
+fn shows(label : String, path : String, names : List String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions names
+}
+
+fn withOptions(label : String, path : String, o : H.Options) -> Case {
+  MkCase label "GET" path [] "" o []
+}
+
+
+fn reply(req : String) -> Plan {
+  let t = target req;
+  if (t == "/both") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/both-id") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: identity\r\n\r\nhello"
+  } else if (t == "/cl-conflict") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\nhello!"
+  } else if (t == "/cl-two") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!"
+  } else if (t == "/cl-same") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\nhello"
+  } else if (t == "/cl-same-lines") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc"
+  } else if (t == "/cl-plus") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\nhello"
+  } else if (t == "/cl-junk") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\nhello"
+  } else if (t == "/cl-neg") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\nhello"
+  } else if (t == "/cl-empty") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\nhello"
+  } else if (t == "/cl-huge") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\nhello"
+  } else if (t == "/gzip-chunked") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"
+  } else if (t == "/te-gzip") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nhello"
+  } else if (t == "/te-twice") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n"
+  } else if (t == "/http10-te") {
+    SayClose "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+  } else if (t == "/chunk-7f") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7FFFFFFFFFFFFFFF\r\nx"
+  } else if (t == "/chunk-80") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8000000000000000\r\nx"
+  } else if (t == "/chunk-ff") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\nx"
+  } else if (t == "/chunk-15") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7FFFFFFFFFFFFFF\r\nx"
+  } else if (t == "/chunk-zeros") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000005\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-nonhex") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nxyz\r\nabc"
+  } else if (t == "/chunk-nocrlf") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n"
+  } else if (t == "/chunk-cut") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel"
+  } else if (t == "/chunk-badext") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 x\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-blank-ext") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 ;ext\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-ext-lf") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a\nb\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-ext-cr") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a\rb\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/cl-short") {
+    SayClose "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
+  } else if (t == "/status-h2") {
+    SayClose "HTTP/2 200 OK\r\n\r\n"
+  } else if (t == "/status-short") {
+    SayClose "HTTP/1.1 20 OK\r\n\r\n"
+  } else if (t == "/status-600") {
+    SayClose "HTTP/1.1 600 X\r\n\r\n"
+  } else if (t == "/status-lf") {
+    SayClose "HTTP/1.1 200 OK\nX: y\r\n\r\n"
+  } else if (t == "/status-nospace") {
+    SayClose "HTTP/1.1200 OK\r\n\r\n"
+  } else if (t == "/switch") {
+    SayClose "HTTP/1.1 101 Switching Protocols\r\n\r\n"
+  } else if (t == "/hdr-nocolon") {
+    SayClose "HTTP/1.1 200 OK\r\ngarbage\r\n\r\n"
+  } else if (t == "/hdr-space-colon") {
+    SayClose "HTTP/1.1 200 OK\r\nX : y\r\n\r\n"
+  } else if (t == "/hdr-fold") {
+    SayClose "HTTP/1.1 200 OK\r\nX: a\r\n b\r\n\r\n"
+  } else if (t == "/hdr-lf") {
+    SayClose "HTTP/1.1 200 OK\r\nX: a\nb\r\n\r\n"
+  } else if (t == "/hdr-noname") {
+    SayClose "HTTP/1.1 200 OK\r\n: y\r\n\r\n"
+  } else if (t == "/closed") {
+    SayReset
+  } else {
+    fixed "404 Not Found" "no route"
+  }
+}
+
+fn cases() -> List Case {
+  [
+    plain "both Content-Length and chunked" "/both",
+    plain "both Content-Length and identity" "/both-id",
+    plain "Content-Length: 5, 6" "/cl-conflict",
+    plain "two Content-Length lines, 5 and 6" "/cl-two",
+    plain "Content-Length: 5, 5" "/cl-same",
+    plain "two Content-Length lines, 3 and 3" "/cl-same-lines",
+    plain "Content-Length: +5" "/cl-plus",
+    plain "Content-Length: 5x" "/cl-junk",
+    plain "Content-Length: -1" "/cl-neg",
+    plain "Content-Length with no value" "/cl-empty",
+    plain "Content-Length of 20 digits" "/cl-huge",
+    plain "gzip, chunked" "/gzip-chunked",
+    plain "gzip alone" "/te-gzip",
+    plain "chunked, chunked" "/te-twice",
+    plain "HTTP/1.0 with chunked" "/http10-te",
+    plain "chunk size 7FFFFFFFFFFFFFFF" "/chunk-7f",
+    plain "chunk size 8000000000000000" "/chunk-80",
+    plain "chunk size FFFFFFFFFFFFFFFF" "/chunk-ff",
+    plain "chunk size of 15 digits" "/chunk-15",
+    plain "chunk size with leading zeros" "/chunk-zeros",
+    plain "chunk size xyz" "/chunk-nonhex",
+    plain "no CRLF after the data" "/chunk-nocrlf",
+    plain "cut inside a chunk" "/chunk-cut",
+    plain "a size, a blank and a letter" "/chunk-badext",
+    plain "a size, a blank and an extension" "/chunk-blank-ext",
+    plain "a bare LF in a chunk extension" "/chunk-ext-lf",
+    plain "a bare CR in a chunk extension" "/chunk-ext-cr",
+    plain "cut before the Content-Length" "/cl-short",
+    plain "HTTP/2" "/status-h2",
+    plain "status of two digits" "/status-short",
+    plain "status 600" "/status-600",
+    plain "bare LF in the status line" "/status-lf",
+    plain "no space after the version" "/status-nospace",
+    plain "101" "/switch",
+    plain "a header with no colon" "/hdr-nocolon",
+    plain "a space before the colon" "/hdr-space-colon",
+    plain "a folded line" "/hdr-fold",
+    plain "bare LF in a value" "/hdr-lf",
+    plain "a header with no name" "/hdr-noname",
+    plain "closed before the head" "/closed"
+  ]
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () {
+  runLoop (do {
+    r <- listen net "127.0.0.1" 0;
+    match r {
+      Ok l => do {
+        (l, port) <- listenerPort l;
+        serve l (handle reply);
+        runCases net clk port cases stopLoop
+      };
+      Err e => putStrLn ("listen failed: " ++ show e);
+    }
+  })
+}

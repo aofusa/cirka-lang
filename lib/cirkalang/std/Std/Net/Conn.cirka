@@ -1,0 +1,175 @@
+-- The stream interface of the HTTP client (docs/design/20-net-http.md
+-- §9; FEAT-0333).
+--
+-- A `Conn` is a connection that the HTTP code uses without knowing
+-- whether it is plain TCP or TLS (FEAT-0334): two handles (the socket,
+-- and the state of the transport, which is the socket again for plain
+-- TCP) and a table of operations. A `Dialer` opens a `Conn`. The
+-- operations take and give back no linear value, so a `Conn` is put
+-- together again after each of them. A `Conn` that is dropped is closed
+-- (its handles are released).
+--
+-- The end of the stream is `Ok ""`; it is a proper end. A stream that
+-- ended in another way (TLS without `close_notify`) is `Err truncated`.
+module Std.Net.Conn;
+
+import Foreign (Handle);
+import Std.IO (IOError, MkIOError);
+import Std.Net as N;
+
+-- The operations of a connection: receive (socket, state, n, ms), send
+-- one piece (socket, state, bytes, offset, ms; the number of bytes it
+-- took) and close.
+data Ops -> Type {
+  MkOps :
+    (Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ()) ->
+      (Handle ->
+        Handle ->
+        String ->
+        Int ->
+        Int ->
+        (lin k : Result IOError Int -> IO ()) ->
+        IO ()) ->
+      (Handle -> Handle -> IO ()) ->
+      Ops;
+}
+
+data Conn -> LType {
+  MkConn : Handle -> Handle -> (many ops : Ops) -> Conn;
+}
+
+-- Opens a connection to a host and a port, waiting at most `ms`
+-- milliseconds for it.
+data Dialer -> Type {
+  MkDialer :
+    ((erased net : Cap Network) ->
+      String ->
+      Int ->
+      Int ->
+      (lin k : (lin r : Result IOError Conn) -> IO ()) ->
+      IO ()) ->
+      Dialer;
+}
+
+-- A plain dialer, and one for `https` that may be missing.
+data Dialers -> Type {
+  MkDialers : Dialer -> Maybe Dialer -> Dialers;
+}
+
+-- The error of a stream that ended without a proper end (`EPROTO`).
+fn truncated() -> IOError { MkIOError 71 }
+
+-- Receives at most `n` bytes, waiting at most `ms` milliseconds. An empty
+-- string is the end of the stream; `Err timedOut` leaves the connection
+-- usable.
+fn recvConn(
+  lin c : Conn,
+  n : Int,
+  ms : Int,
+  lin k : (lin c : Conn) -> Result IOError String -> IO ()
+) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps rcv _ _ => rcv sock ses n ms (\r => k (MkConn sock ses ops) r);
+    };
+  }
+}
+
+-- Sends some of `d` from the byte `off` (at least one byte): the number
+-- of bytes it took.
+fn sendConn(
+  lin c : Conn,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : (lin c : Conn) -> Result IOError Int -> IO ()
+) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps _ snd _ => snd sock ses d off ms (\r => k (MkConn sock ses ops) r);
+    };
+  }
+}
+
+-- Closes the connection.
+fn closeConn(lin c : Conn) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps _ _ cls => cls sock ses;
+    };
+  }
+}
+
+-- ---- plain TCP ----
+
+private fn plainRecv(
+  sock : Handle,
+  ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  N.recvTimeout (N.MkTcpStream sock) n ms (\s, r => match s {
+    N.MkTcpStream _ => k r;
+  })
+}
+
+private fn plainSend(
+  sock : Handle,
+  ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  N.sendSomeTimeout (N.MkTcpStream sock) d off ms (\s, r => match s {
+    N.MkTcpStream _ => k r;
+  })
+}
+
+private fn plainClose(sock : Handle, ses : Handle) -> IO () { N.close (N.MkTcpStream sock) }
+
+private fn plainOps() -> Ops { MkOps plainRecv plainSend plainClose }
+
+-- A TCP stream as a connection.
+fn fromTcp(lin s : N.TcpStream) -> Conn {
+  match s {
+    N.MkTcpStream h => MkConn h h plainOps;
+  }
+}
+
+private fn plainConnect(
+  erased net : Cap Network,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () {
+  N.connectTimeout net host port ms (\r => match r {
+    Ok s => do {
+      s2 <- N.setNodelay s True;
+      k (Ok (fromTcp s2))
+    };
+    Err e => k (Err e);
+  })
+}
+
+-- The dialer of plain TCP.
+fn plainDialer() -> Dialer { MkDialer plainConnect }
+
+-- The dialers for programs that have no TLS: `https` is not supported.
+fn httpOnly() -> Dialers { MkDialers plainDialer Nothing }
+
+-- Calls the dialer.
+fn dial(
+  erased net : Cap Network,
+  d : Dialer,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () {
+  match d {
+    MkDialer f => f net host port ms k;
+  }
+}

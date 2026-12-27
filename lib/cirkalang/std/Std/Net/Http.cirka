@@ -1,0 +1,1683 @@
+-- An HTTP/1.1 client (RFC 9110, RFC 9112), the design of
+-- docs/design/20-net-http.md (FEAT-0333).
+--
+-- `send` makes one request on one connection (`Connection: close`) and
+-- reads the whole response; `fetch` also follows redirects. A failure is
+-- an `HttpError` value: a request that is not well formed is not sent,
+-- a response that is not well formed, or over a limit, ends the
+-- exchange. The connection is made by a `Dialer` (`Std.Net.Conn`), so
+-- TLS (`https`) is added without changing this module.
+--
+-- The capabilities are `Cap Network` (the connection) and `Cap Clock`
+-- (the time left of `totalMs`).
+module Std.Net.Http;
+
+import Data.String as S;
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net.Conn (
+  Conn,
+  Dialer,
+  Dialers,
+  MkDialers,
+  recvConn,
+  sendConn,
+  closeConn,
+  dial,
+  httpOnly
+);
+import Std.Net.Url as U;
+import Std.Time (monotonic);
+
+-- ---- types ----
+
+-- A header: its name and its value.
+data Header deriving (Eq, Show) { MkHeader String String; }
+
+-- The method, the URL, the headers and the body of a request.
+data Request { MkRequest String U.Url (List Header) String; }
+
+-- The status, the reason, the headers, the body, the trailers, the last
+-- URL and the number of redirects followed.
+data Response { MkResponse Int String (List Header) String (List Header) U.Url Int; }
+
+-- Where a time ran out.
+data Stage deriving (Eq, Show) { AtConnect; AtSend; AtRecv; AtTotal; }
+
+data HttpError deriving (Eq, Show) {
+  BadRequest String;
+  UnsupportedScheme String;
+  NoHost;
+  BadUrl U.UrlError;
+  Timeout Stage;
+  Io IOError;
+  BadStatusLine;
+  BadHeader;
+  BadChunk;
+  BadFraming String;
+  StatusLineTooLong;
+  HeaderTooLarge;
+  TooManyHeaders;
+  BodyTooLarge;
+  Truncated;
+  TooManyRedirects Int;
+  InsecureRedirect U.Url;
+}
+
+-- max line, max head bytes, max headers, max body, max redirects,
+-- connect ms, idle ms, total ms, allow https -> http, the dialers.
+data Options { MkOptions Int Int Int Int Int Int Int Int Bool Dialers; }
+
+-- The defaults of docs/design/20-net-http.md §6: lines of 8 KiB, a head
+-- of 64 KiB and 100 headers, a body of 16 MiB, 10 redirects, 10 s to
+-- connect, 30 s without data, 5 minutes in all (0 is no limit), and no
+-- https -> http redirect; `https` is not supported until the dialers
+-- say so.
+fn defaultOptions() -> Options {
+  MkOptions 8192 65536 100 16777216 10 10000 30000 300000 False httpOnly
+}
+
+fn withMaxLine(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions _ b c d e f g h i j => MkOptions n b c d e f g h i j;
+  }
+}
+
+fn withMaxHeaderBytes(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a _ c d e f g h i j => MkOptions a n c d e f g h i j;
+  }
+}
+
+fn withMaxHeaderCount(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b _ d e f g h i j => MkOptions a b n d e f g h i j;
+  }
+}
+
+fn withMaxBody(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b c _ e f g h i j => MkOptions a b c n e f g h i j;
+  }
+}
+
+fn withMaxRedirects(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b c d _ f g h i j => MkOptions a b c d n f g h i j;
+  }
+}
+
+fn withConnectMs(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b c d e _ g h i j => MkOptions a b c d e n g h i j;
+  }
+}
+
+fn withIdleMs(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b c d e f _ h i j => MkOptions a b c d e f n h i j;
+  }
+}
+
+-- The limit for the whole of a `send` or `fetch`; 0 is no limit.
+fn withTotalMs(n : Int, o : Options) -> Options {
+  match o {
+    MkOptions a b c d e f g _ i j => MkOptions a b c d e f g n i j;
+  }
+}
+
+-- Follows a redirect from https to http (it is refused by default).
+fn withAllowDowngrade(on : Bool, o : Options) -> Options {
+  match o {
+    MkOptions a b c d e f g h _ j => MkOptions a b c d e f g h on j;
+  }
+}
+
+fn withDialers(ds : Dialers, o : Options) -> Options {
+  match o {
+    MkOptions a b c d e f g h i _ => MkOptions a b c d e f g h i ds;
+  }
+}
+
+-- The limit for the whole of a `send` or `fetch` in milliseconds (0: none).
+fn optTotalMs(o : Options) -> Int { totalMsOf o }
+
+-- The limit for the body in bytes.
+fn optMaxBody(o : Options) -> Int { maxBodyOf o }
+
+private fn maxLineOf(o : Options) -> Int {
+  match o {
+    MkOptions v _ _ _ _ _ _ _ _ _ => v;
+  }
+}
+
+private fn maxHeadOf(o : Options) -> Int {
+  match o {
+    MkOptions _ v _ _ _ _ _ _ _ _ => v;
+  }
+}
+
+private fn maxCountOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ v _ _ _ _ _ _ _ => v;
+  }
+}
+
+private fn maxBodyOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ _ v _ _ _ _ _ _ => v;
+  }
+}
+
+private fn maxRedirectsOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ _ _ v _ _ _ _ _ => v;
+  }
+}
+
+private fn connectMsOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ _ _ _ v _ _ _ _ => v;
+  }
+}
+
+private fn idleMsOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ _ _ _ _ v _ _ _ => v;
+  }
+}
+
+private fn totalMsOf(o : Options) -> Int {
+  match o {
+    MkOptions _ _ _ _ _ _ _ v _ _ => v;
+  }
+}
+
+private fn downgradeOf(o : Options) -> Bool {
+  match o {
+    MkOptions _ _ _ _ _ _ _ _ v _ => v;
+  }
+}
+
+private fn dialersOf(o : Options) -> Dialers {
+  match o {
+    MkOptions _ _ _ _ _ _ _ _ _ v => v;
+  }
+}
+
+-- ---- requests and responses ----
+
+fn request(method : String, u : U.Url) -> Request { MkRequest method u Nil "" }
+
+fn getRequest(u : U.Url) -> Request { request "GET" u }
+
+fn headRequest(u : U.Url) -> Request { request "HEAD" u }
+
+fn postRequest(u : U.Url, body : String) -> Request { MkRequest "POST" u Nil body }
+
+-- Adds a header at the end.
+fn withHeader(name : String, value : String, r : Request) -> Request {
+  match r {
+    MkRequest m u hs b => MkRequest m u (headerAdd name value hs) b;
+  }
+}
+
+fn withBody(body : String, r : Request) -> Request {
+  match r {
+    MkRequest m u hs _ => MkRequest m u hs body;
+  }
+}
+
+fn respStatus(r : Response) -> Int {
+  match r {
+    MkResponse v _ _ _ _ _ _ => v;
+  }
+}
+
+fn respReason(r : Response) -> String {
+  match r {
+    MkResponse _ v _ _ _ _ _ => v;
+  }
+}
+
+fn respHeaders(r : Response) -> List Header {
+  match r {
+    MkResponse _ _ v _ _ _ _ => v;
+  }
+}
+
+fn respBody(r : Response) -> String {
+  match r {
+    MkResponse _ _ _ v _ _ _ => v;
+  }
+}
+
+fn respTrailers(r : Response) -> List Header {
+  match r {
+    MkResponse _ _ _ _ v _ _ => v;
+  }
+}
+
+-- The URL the response came from (after the redirects).
+fn respUrl(r : Response) -> U.Url {
+  match r {
+    MkResponse _ _ _ _ _ v _ => v;
+  }
+}
+
+-- The number of redirects followed.
+fn respHops(r : Response) -> Int {
+  match r {
+    MkResponse _ _ _ _ _ _ v => v;
+  }
+}
+
+-- ---- headers ----
+
+private fn lower(s : String) -> String { S.toLower (S.toStr s) }
+
+-- The value of the first header called `name` (in any case).
+fn headerGet(name : String, hs : List Header) -> Maybe String {
+  match hs {
+    [] => Nothing;
+    MkHeader n v :: rest => if (lower n == lower name) { Just v } else { headerGet name rest };
+  }
+}
+
+-- The values of all the headers called `name`, in order.
+fn headerGetAll(name : String, hs : List Header) -> List String {
+  match hs {
+    [] => [];
+    MkHeader n v :: rest => if (lower n == lower name) {
+      v :: headerGetAll name rest
+    } else {
+      headerGetAll name rest
+    };
+  }
+}
+
+-- Without the headers called `name`.
+fn headerRemove(name : String, hs : List Header) -> List Header {
+  match hs {
+    [] => [];
+    MkHeader n v :: rest => if (lower n == lower name) {
+      headerRemove name rest
+    } else {
+      MkHeader n v :: headerRemove name rest
+    };
+  }
+}
+
+-- With a header added at the end.
+fn headerAdd(name : String, value : String, hs : List Header) -> List Header {
+  Prelude.append hs [MkHeader name value]
+}
+
+-- With the headers called `name` replaced by one at the end.
+fn headerSet(name : String, value : String, hs : List Header) -> List Header {
+  headerAdd name value (headerRemove name hs)
+}
+
+private fn isNilL[implicit a : Type](x0 : List a) -> Bool {
+  match x0 {
+    [] => True;
+    _ => False;
+  }
+}
+
+-- ---- bytes ----
+
+private fn at(s : String, i : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (i >= strLength s) {
+    0 - 1
+  } else {
+    S.byteAt (S.toStr s) i
+  }
+}
+
+private fn sub(s : String, a : Int, b : Int) -> String { S.fromStr (S.slice (S.toStr s) a b) }
+
+private fn startsWithStr(s : String, p : String) -> Bool { S.startsWith (S.toStr s) p }
+
+private fn indexFrom(s : String, i : Int, x : Int) -> Int {
+  if (i >= strLength s) {
+    0 - 1
+  } else if (at s i == x) {
+    i
+  } else {
+    indexFrom s (i + 1) x
+  }
+}
+
+private fn isAlnum(b : Int) -> Bool {
+  (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+private fn isHexB(b : Int) -> Bool {
+  (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+private fn hexVal(b : Int) -> Int {
+  if (b >= 97) {
+    b - 87
+  } else if (b >= 65) {
+    b - 55
+  } else {
+    b - 48
+  }
+}
+
+-- tchar of RFC 9110 §5.6.2.
+private fn isTchar(b : Int) -> Bool {
+  isAlnum b
+    || b == 33
+    || b == 35
+    || b == 36
+    || b == 37
+    || b == 38
+    || b == 39
+    || b == 42
+    || b == 43
+    || b == 45
+    || b == 46
+    || b == 94
+    || b == 95
+    || b == 96
+    || b == 124
+    || b == 126
+}
+
+private fn allTchar(s : String, i : Int) -> Bool {
+  if (i >= strLength s) { True } else if (isTchar (at s i)) { allTchar s (i + 1) } else { False }
+}
+
+-- A token: one or more tchar.
+private fn isToken(s : String) -> Bool { strLength s > 0 && allTchar s 0 }
+
+-- A field value: no control character but HTAB, no DEL (RFC 9110 §5.5).
+private fn validValue(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else {
+    let b = at s i;
+    if (b == 9) {
+      validValue s (i + 1)
+    } else if (b < 32 || b == 127) {
+      False
+    } else {
+      validValue s (i + 1)
+    }
+  }
+}
+
+private fn allDigits(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else if (at s i >= 48 && at s i <= 57) {
+    allDigits s (i + 1)
+  } else {
+    False
+  }
+}
+
+private fn digitsValue(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) { acc } else { digitsValue s (i + 1) (acc * 10 + (at s i - 48)) }
+}
+
+private fn trimOws(s : String) -> String { S.fromStr (S.trim (S.toStr s)) }
+
+-- ---- checking a request (§4) ----
+
+-- A method is a token; `CONNECT` has another framing, and is refused.
+private fn methodOk(m : String) -> Bool { isToken m && not (lower m == "connect") }
+
+-- The headers the client sets itself.
+private fn forbiddenHeader(l : String) -> Bool {
+  l == "content-length"
+    || l == "transfer-encoding"
+    || l == "connection"
+    || l == "upgrade"
+    || l == "expect"
+    || l == "te"
+    || l == "trailer"
+    || l == "keep-alive"
+    || l == "proxy-connection"
+}
+
+private fn headersProblem(hs : List Header, hosts : Int) -> Maybe HttpError {
+  match hs {
+    [] => Nothing;
+    MkHeader n v :: rest => {
+      let l = lower n;
+      if (not (isToken n)) {
+        Just (BadRequest "header name")
+      } else if (not (validValue v 0)) {
+        Just (BadRequest "header value")
+      } else if (forbiddenHeader l) {
+        Just (BadRequest ("header " ++ l))
+      } else if (l == "host") {
+        if (hosts >= 1) { Just (BadRequest "Host") } else { headersProblem rest (hosts + 1) }
+      } else {
+        headersProblem rest hosts
+      }
+    };
+  }
+}
+
+-- The bytes of a registered name that are safe to send.
+private fn allNameChars(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else {
+    let b = at s i;
+    if (isAlnum b || b == 45 || b == 46 || b == 95 || b == 126) {
+      allNameChars s (i + 1)
+    } else {
+      False
+    }
+  }
+}
+
+-- The last label of a name, without one trailing dot.
+private fn lastLabel(n : String) -> String {
+  let m = if (at n (strLength n - 1) == 46) { sub n 0 (strLength n - 1) } else { n };
+  let k = lastDot m (strLength m - 1);
+  if (k < 0) { m } else { sub m (k + 1) (strLength m) }
+}
+
+private fn lastDot(s : String, i : Int) -> Int {
+  if (i < 0) { 0 - 1 } else if (at s i == 46) { i } else { lastDot s (i - 1) }
+}
+
+-- A name that `getaddrinfo` would not read as a number (RFC 3986 allows
+-- `01.2.3.4` and `0x7f.1` as names): it must not end in a label of digits
+-- or in one that starts with `0x`, and has only letters, digits and `-._~`.
+private fn nameOk(n : String) -> Bool {
+  if (strLength n == 0) {
+    False
+  } else if (not (allNameChars n 0)) {
+    False
+  } else {
+    let l = lastLabel n;
+    if (strLength l > 0 && allDigits l 0) { False } else { not (startsWithStr (lower l) "0x") }
+  }
+}
+
+private fn allV6Chars(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else {
+    let b = at s i;
+    if (isHexB b || b == 58 || b == 46) { allV6Chars s (i + 1) } else { False }
+  }
+}
+
+-- A decimal octet: 1 to 3 digits, no leading 0, at most 255.
+private fn isOctet(p : String) -> Bool {
+  let n = strLength p;
+  if (n < 1 || n > 3 || not (allDigits p 0)) {
+    False
+  } else if (n > 1 && at p 0 == 48) {
+    False
+  } else {
+    digitsValue p 0 0 <= 255
+  }
+}
+
+private fn allOctets(x0 : List S.Str) -> Bool {
+  match x0 {
+    [] => True;
+    p :: rest => if (isOctet (S.fromStr p)) { allOctets rest } else { False };
+  }
+}
+
+-- Four octets joined by dots (a `HostV4` made by hand may be anything).
+private fn v4Ok(a : String) -> Bool {
+  let parts = S.splitOn "." (S.toStr a);
+  if (Prelude.length parts == 4) { allOctets parts } else { False }
+}
+
+private fn hostOk(h : U.Host) -> Bool {
+  match h {
+    U.HostName n => nameOk n;
+    U.HostV4 a => v4Ok a;
+    U.HostV6 a => allV6Chars a 0;
+  }
+}
+
+-- request-target (origin form).
+private fn targetOf(u : U.Url) -> String {
+  let p = U.urlPath u;
+  let path = if (strLength p == 0) { "/" } else { p };
+  let query = match U.urlQuery u {
+    Just q => "?" ++ q;
+    Nothing => "";
+  };
+  path ++ query
+}
+
+-- Visible ASCII only.
+private fn allVisible(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else if (at s i > 32 && at s i < 127) {
+    allVisible s (i + 1)
+  } else {
+    False
+  }
+}
+
+private fn schemeOf(u : U.Url) -> String {
+  match U.urlScheme u {
+    Just s => lower s;
+    Nothing => "";
+  }
+}
+
+private fn requestProblem(m : String, u : U.Url, hs : List Header) -> Maybe HttpError {
+  let scheme = schemeOf u;
+  if (not (methodOk m)) {
+    Just (BadRequest "method")
+  } else if (not (scheme == "http" || scheme == "https")) {
+    Just (UnsupportedScheme scheme)
+  } else {
+    match U.urlHost u {
+      Nothing => Just NoHost;
+      Just h => if (not (hostOk h)) {
+        Just (BadRequest "host")
+      } else if (not (allVisible (targetOf u) 0)) {
+        Just (BadRequest "request target")
+      } else {
+        headersProblem hs 0
+      };
+    }
+  }
+}
+
+-- `Host` for the URL: the host, and the port when it is not the default.
+private fn hostHeader(u : U.Url) -> String {
+  let h = match U.urlHost u {
+    Just x => U.hostText x;
+    Nothing => "";
+  };
+  let p = match U.urlPort u {
+    Just n => if (U.defaultPort (schemeOf u) == Just n) { "" } else { ":" ++ showInt n };
+    Nothing => "";
+  };
+  h ++ p
+}
+
+private fn headerLines(hs : List Header) -> List String {
+  match hs {
+    [] => [];
+    MkHeader n v :: rest => (n ++ ": " ++ trimOws v ++ "\r\n") :: headerLines rest;
+  }
+}
+
+private fn needsLength(m : String, b : String) -> Bool {
+  let l = lower m;
+  strLength b > 0 || l == "post" || l == "put" || l == "patch"
+}
+
+private fn requestText(m : String, u : U.Url, hs : List Header, b : String) -> String {
+  let hostLine = match headerGet "host" hs {
+    Just _ => "";
+    Nothing => "Host: " ++ hostHeader u ++ "\r\n";
+  };
+  let agentLine = match headerGet "user-agent" hs {
+    Just _ => "";
+    Nothing => "User-Agent: cirkalang-http/0.1\r\n";
+  };
+  let lengthLine = if (needsLength m b) {
+    "Content-Length: " ++ showInt (strLength b) ++ "\r\n"
+  } else {
+    ""
+  };
+  S.concat
+    (Prelude.append
+      [m, " ", targetOf u, " HTTP/1.1\r\n", hostLine]
+      (Prelude.append (headerLines hs) [agentLine, "Connection: close\r\n", lengthLine, "\r\n", b]))
+}
+
+private fn buildRequest(r : Request) -> Result HttpError String {
+  match r {
+    MkRequest m u hs b => match requestProblem m u hs {
+      Just e => Err e;
+      Nothing => Ok (requestText m u hs b);
+    };
+  }
+}
+
+-- ---- the time ----
+
+-- The options, and the deadline on the monotonic clock in nanoseconds (0:
+-- none).
+data Ctx { MkCtx Options Int; }
+
+private fn optionsOf(c : Ctx) -> Options {
+  match c {
+    MkCtx o _ => o;
+  }
+}
+
+private fn deadlineOf(c : Ctx) -> Int {
+  match c {
+    MkCtx _ d => d;
+  }
+}
+
+-- How long a wait may be, and whether the total limit made it shorter.
+data Wait { MkWait Int Bool; }
+
+-- The wait for a step of `step` ms: shorter when less is left of the
+-- total time, negative when none is.
+private fn waitMs(erased clk : Cap Clock, deadline : Int, step : Int) -> IO Wait {
+  if (deadline == 0) {
+    pure (MkWait step False)
+  } else do {
+    now <- monotonic clk;
+    let left = (deadline - now) / 1000000;
+    pure (if (left <= 0) {
+      MkWait (0 - 1) True
+    } else if (left < step) {
+      MkWait left True
+    } else {
+      MkWait step False
+    })
+  }
+}
+
+-- An error of the connection as an `HttpError`: a time that ran out
+-- (the total one when it made the wait shorter), the end of a stream that
+-- was cut.
+private fn ioError(stage : Stage, limited : Bool, e : IOError) -> HttpError {
+  let code = errorCode e;
+  if (code == 71) {
+    Truncated
+  } else if (code == 110) {
+    Timeout (if (limited) { AtTotal } else { stage })
+  } else {
+    Io e
+  }
+}
+
+-- Closes the connection and gives the result.
+private fn finish[implicit a : Type](
+  lin c : Conn,
+  r : Result HttpError a,
+  lin k : Result HttpError a -> IO ()
+) -> IO () do {
+  closeConn c;
+  k r
+}
+
+-- Receives more bytes (`Ok ""`: the end of the stream).
+private fn fill(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  stage : Stage,
+  lin k : (lin c : Conn) -> Result HttpError String -> IO ()
+) -> IO () do {
+  w <- waitMs clk (deadlineOf ctx) (idleMsOf (optionsOf ctx));
+  match w {
+    MkWait ms limited => if (ms < 0) {
+      k c (Err (Timeout AtTotal))
+    } else {
+      recvConn c 65536 ms (\c2, r => match r {
+        Ok d => k c2 (Ok d);
+        Err e => k c2 (Err (ioError stage limited e));
+      })
+    };
+  }
+}
+
+-- Sends all of `d` from `off`, a piece at a time, with the time left
+-- worked out before each piece.
+private fn sendAll(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  d : String,
+  off : Int,
+  lin k : (lin c : Conn) -> Result HttpError () -> IO ()
+) -> IO () {
+  if (off >= strLength d) {
+    k c (Ok ())
+  } else do {
+    w <- waitMs clk (deadlineOf ctx) (idleMsOf (optionsOf ctx));
+    match w {
+      MkWait ms limited => if (ms < 0) {
+        k c (Err (Timeout AtTotal))
+      } else {
+        sendConn c d off ms (\c2, r => match r {
+          Ok n => if (n <= 0) {
+            k c2 (Err (Io (MkIOError 32)))
+          } else {
+            sendAll clk c2 ctx d (off + n) k
+          };
+          Err e => k c2 (Err (ioError AtSend limited e));
+        })
+      };
+    }
+  }
+}
+
+-- ---- reading the head ----
+
+data Head { MkHead Int Int String (List Header) String; }
+
+data Status { MkStatus Int Int String; }
+
+-- The index of the first CRLF CRLF at or after `scan`, or -1.
+private fn findEnd(buf : String, scan : Int) -> Int {
+  match S.indexOf (S.drop scan (S.toStr buf)) "\r\n\r\n" {
+    Just k => scan + k;
+    Nothing => 0 - 1;
+  }
+}
+
+private fn hasCrlf(s : String) -> Bool { S.contains (S.toStr s) "\r\n" }
+
+private fn parseStatus(o : Options, line : String) -> Result HttpError Status {
+  if (strLength line > maxLineOf o) {
+    Err StatusLineTooLong
+  } else if (not (validValue line 0)) {
+    Err BadStatusLine
+  } else {
+    let minor = if (startsWithStr line "HTTP/1.1") {
+      1
+    } else if (startsWithStr line "HTTP/1.0") {
+      0
+    } else {
+      0 - 1
+    };
+    let after = sub line 8 (strLength line);
+    let digits = sub after 1 4;
+    let tail = at after 4;
+    if (minor < 0) {
+      Err BadStatusLine
+    } else if (not (at after 0 == 32)) {
+      Err BadStatusLine
+    } else if (strLength digits /= 3 || not (allDigits digits 0)) {
+      Err BadStatusLine
+    } else if (tail /= 0 - 1 && tail /= 32) {
+      Err BadStatusLine
+    } else {
+      let st = digitsValue digits 0 0;
+      if (st < 100 || st > 599) {
+        Err BadStatusLine
+      } else {
+        Ok (MkStatus minor st (sub after 5 (strLength after)))
+      }
+    }
+  }
+}
+
+-- `name: value` with the value trimmed.
+private fn parseHeaderLine(line : String) -> Maybe Header {
+  let k = indexFrom line 0 58;
+  if (k <= 0) {
+    Nothing
+  } else {
+    let name = sub line 0 k;
+    let raw = sub line (k + 1) (strLength line);
+    if (isToken name && validValue raw 0) { Just (MkHeader name (trimOws raw)) } else { Nothing }
+  }
+}
+
+private fn parseHeaders(o : Options, ls : List S.Str, n : Int) -> Result HttpError (List Header) {
+  match ls {
+    [] => Ok [];
+    l :: rest => {
+      let line = S.fromStr l;
+      if (n >= maxCountOf o) {
+        Err TooManyHeaders
+      } else if (strLength line > maxLineOf o) {
+        Err HeaderTooLarge
+      } else {
+        match parseHeaderLine line {
+          Nothing => Err BadHeader;
+          Just h => match parseHeaders o rest (n + 1) {
+            Err e => Err e;
+            Ok hs => Ok (h :: hs);
+          };
+        }
+      }
+    };
+  }
+}
+
+private fn parseHead(o : Options, text : String, rest : String) -> Result HttpError Head {
+  match S.splitOn "\r\n" (S.toStr text) {
+    [] => Err BadStatusLine;
+    first :: more => match parseStatus o (S.fromStr first) {
+      Err e => Err e;
+      Ok (MkStatus minor st reason) => match parseHeaders o more 0 {
+        Err e => Err e;
+        Ok hs => Ok (MkHead minor st reason hs rest);
+      };
+    };
+  }
+}
+
+-- Reads the head of the response (the interim 1xx ones are skipped).
+-- `buf` is what has been received; the search for the end of the head
+-- starts at `scan`, so that a stream of single bytes is not rescanned.
+private fn readHead(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  scan : Int,
+  interim : Int,
+  lin k : (lin c : Conn) -> Result HttpError Head -> IO ()
+) -> IO () {
+  let o = optionsOf ctx;
+  let i = findEnd buf scan;
+  if (i >= 0) {
+    if (i > maxHeadOf o) {
+      k c (Err HeaderTooLarge)
+    } else {
+      let rest = sub buf (i + 4) (strLength buf);
+      match parseHead o (sub buf 0 i) rest {
+        Err e => k c (Err e);
+        Ok (MkHead minor st reason hs _) => if (st == 101) {
+          k c (Err BadStatusLine)
+        } else if (st < 200) {
+          if (interim >= 8) {
+            k c (Err BadStatusLine)
+          } else {
+            readHead clk c ctx rest 0 (interim + 1) k
+          }
+        } else {
+          k c (Ok (MkHead minor st reason hs rest))
+        };
+      }
+    }
+  } else if (strLength buf > maxHeadOf o) {
+    k c (Err HeaderTooLarge)
+  } else if (strLength buf > maxLineOf o && not (hasCrlf buf)) {
+    k c (Err StatusLineTooLong)
+  } else {
+    fill clk c ctx AtRecv (\c2, r => match r {
+      Err e => k c2 (Err e);
+      Ok d => if (d == "") {
+        k c2 (Err Truncated)
+      } else {
+        readHead clk c2 ctx (buf ++ d) (max 0 (strLength buf - 3)) interim k
+      };
+    })
+  }
+}
+
+-- ---- the length of the body (§5.2) ----
+
+data Framing { NoBody; Fixed Int; Chunked; UntilClose; }
+
+-- The values of the Content-Length headers (several, or a list in one)
+-- as numbers.
+private fn lengthValues(o : Options, vs : List String) -> Result HttpError (List Int) {
+  match vs {
+    [] => Ok [];
+    v :: rest => match lengthParts o (S.splitOn "," (S.toStr v)) {
+      Err e => Err e;
+      Ok ns => match lengthValues o rest {
+        Err e => Err e;
+        Ok more => Ok (Prelude.append ns more);
+      };
+    };
+  }
+}
+
+private fn lengthParts(o : Options, ps : List S.Str) -> Result HttpError (List Int) {
+  match ps {
+    [] => Ok [];
+    p :: rest => {
+      let t = trimOws (S.fromStr p);
+      if (strLength t == 0 || not (allDigits t 0)) {
+        Err (BadFraming "Content-Length")
+      } else if (strLength t > 18) {
+        Err BodyTooLarge
+      } else {
+        match lengthParts o rest {
+          Err e => Err e;
+          Ok ns => Ok (digitsValue t 0 0 :: ns);
+        }
+      }
+    };
+  }
+}
+
+private fn allEqual(n : Int, x0 : List Int) -> Bool {
+  match x0 {
+    [] => True;
+    m :: rest => if (m == n) { allEqual n rest } else { False };
+  }
+}
+
+-- The transfer codings of the headers, in lower case.
+private fn codings(vs : List String) -> List String {
+  match vs {
+    [] => [];
+    v :: rest => Prelude.append (codingParts (S.splitOn "," (S.toStr v))) (codings rest);
+  }
+}
+
+private fn codingParts(ps : List S.Str) -> List String {
+  match ps {
+    [] => [];
+    p :: rest => {
+      let t = lower (trimOws (S.fromStr p));
+      if (strLength t == 0) { codingParts rest } else { t :: codingParts rest }
+    };
+  }
+}
+
+private fn onlyChunked(cs : List String) -> Bool {
+  match cs {
+    [] => False;
+    x :: rest => isNilL rest && x == "chunked";
+  }
+}
+
+private fn framing(
+  o : Options,
+  method : String,
+  minor : Int,
+  st : Int,
+  hs : List Header
+) -> Result HttpError Framing {
+  let te = headerGetAll "transfer-encoding" hs;
+  let cl = headerGetAll "content-length" hs;
+  if (lower method == "head" || st < 200 || st == 204 || st == 304) {
+    Ok NoBody
+  } else if (not (isNilL te)) {
+    if (not (isNilL cl)) {
+      Err (BadFraming "Transfer-Encoding and Content-Length")
+    } else if (minor == 0) {
+      Err (BadFraming "Transfer-Encoding in HTTP/1.0")
+    } else if (onlyChunked (codings te)) {
+      Ok Chunked
+    } else {
+      Err (BadFraming "transfer coding")
+    }
+  } else if (not (isNilL cl)) {
+    match lengthValues o cl {
+      Err e => Err e;
+      Ok [] => Err (BadFraming "Content-Length");
+      Ok (n :: more) => if (not (allEqual n more)) {
+        Err (BadFraming "Content-Length")
+      } else if (n > maxBodyOf o) {
+        Err BodyTooLarge
+      } else {
+        Ok (Fixed n)
+      };
+    }
+  } else {
+    Ok UntilClose
+  }
+}
+
+-- ---- reading the body ----
+
+-- The bytes of the body so far: the small pieces being collected (the
+-- last first) and their size, the larger pieces made of them (the last
+-- first), and the size of all. Adding a piece costs nothing but the
+-- piece; the small ones are joined once, when they make 4 KiB.
+data Acc { MkAcc (List String) Int (List String) Int; }
+
+private fn accEmpty() -> Acc { MkAcc [] 0 [] 0 }
+
+private fn accAdd(a : Acc, s : String) -> Acc {
+  match a {
+    MkAcc pend plen ps n => if (strLength s == 0) {
+      a
+    } else if (plen + strLength s >= 4096) {
+      MkAcc [] 0 (S.concat (Prelude.reverse (s :: pend)) :: ps) (n + strLength s)
+    } else {
+      MkAcc (s :: pend) (plen + strLength s) ps (n + strLength s)
+    };
+  }
+}
+
+private fn accText(a : Acc) -> String {
+  match a {
+    MkAcc pend _ ps _ => S.concat (Prelude.reverse (S.concat (Prelude.reverse pend) :: ps));
+  }
+}
+
+private fn accSize(a : Acc) -> Int {
+  match a {
+    MkAcc _ _ _ n => n;
+  }
+}
+
+-- The body and the trailers.
+data Body { MkBody String (List Header); }
+
+private fn minInt(a : Int, b : Int) -> Int { if (a < b) { a } else { b } }
+
+-- `n` bytes of a body whose length is given.
+private fn fixedBody(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  remaining : Int,
+  acc : Acc,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  if (remaining == 0) {
+    k c (Ok (MkBody (accText acc) []))
+  } else if (strLength buf > 0) {
+    let take = minInt (strLength buf) remaining;
+    fixedBody
+      clk
+      c
+      ctx
+      (sub buf take (strLength buf))
+      (remaining - take)
+      (accAdd acc (sub buf 0 take))
+      k
+  } else {
+    fill clk c ctx AtRecv (\c2, r => match r {
+      Err e => k c2 (Err e);
+      Ok d => if (d == "") {
+        k c2 (Err Truncated)
+      } else {
+        fixedBody clk c2 ctx d remaining acc k
+      };
+    })
+  }
+}
+
+-- A body that ends with the stream.
+private fn closeBody(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  acc : Acc,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  if (strLength buf > maxBodyOf (optionsOf ctx) - accSize acc) {
+    k c (Err BodyTooLarge)
+  } else {
+    let acc2 = accAdd acc buf;
+    fill clk c ctx AtRecv (\c2, r => match r {
+      Err e => k c2 (Err e);
+      Ok d => if (d == "") {
+        k c2 (Ok (MkBody (accText acc2) []))
+      } else {
+        closeBody clk c2 ctx d acc2 k
+      };
+    })
+  }
+}
+
+-- The size of a chunk from its line (hex digits, and an extension that
+-- is not read), or -1. At most 15 digits after the zeros: 16 would not
+-- fit a signed 64-bit number.
+private fn chunkSizeOf(line : String) -> Int {
+  let z = zerosFrom line 0;
+  let j = hexEnd line z;
+  if (j == 0) {
+    0 - 1
+  } else if (j - z > 15) {
+    0 - 1
+  } else if (chunkTailOk line (skipBlanks line j)) {
+    hexValue line z j 0
+  } else {
+    0 - 1
+  }
+}
+
+private fn zerosFrom(s : String, i : Int) -> Int {
+  if (at s i == 48) { zerosFrom s (i + 1) } else { i }
+}
+
+private fn hexEnd(s : String, i : Int) -> Int {
+  if (isHexB (at s i)) { hexEnd s (i + 1) } else { i }
+}
+
+private fn skipBlanks(s : String, i : Int) -> Int {
+  if (at s i == 32 || at s i == 9) { skipBlanks s (i + 1) } else { i }
+}
+
+-- What follows the size: nothing, or `;` and an extension that is not
+-- read, but must be text (no CR, no LF, no control character).
+private fn chunkTailOk(line : String, k : Int) -> Bool {
+  k >= strLength line || (at line k == 59 && validValue line k)
+}
+
+private fn hexValue(s : String, i : Int, j : Int, acc : Int) -> Int {
+  if (i >= j) { acc } else { hexValue s (i + 1) j (acc * 16 + hexVal (at s i)) }
+}
+
+-- The bytes of framing of a chunk (size line, CRLF, the CRLF after the
+-- data) that are not free: all but the first 16 (§5.3).
+private fn framingExcess(lineLength : Int, size : Int) -> Int {
+  let n = lineLength + 2 + if (size == 0) { 0 } else { 2 };
+  if (n > 16) { n - 16 } else { 0 }
+}
+
+-- The size line of the next chunk, which starts at `pos` of `buf` (the
+-- bytes before `pos` are done with: they are copied away only when more
+-- bytes come, so that many small chunks cost a pass over the bytes, not
+-- one for each). `used` is the framing used so far.
+private fn chunkSize(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  pos : Int,
+  acc : Acc,
+  used : Int,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  let o = optionsOf ctx;
+  let j = match S.indexOf (S.drop pos (S.toStr buf)) "\r\n" {
+    Just x => x;
+    Nothing => 0 - 1;
+  };
+  if (j < 0) {
+    if (strLength buf - pos > maxLineOf o) {
+      k c (Err BadChunk)
+    } else {
+      fill clk c ctx AtRecv (\c2, r => match r {
+        Err e => k c2 (Err e);
+        Ok d => if (d == "") {
+          k c2 (Err Truncated)
+        } else {
+          chunkSize clk c2 ctx (sub buf pos (strLength buf) ++ d) 0 acc used k
+        };
+      })
+    }
+  } else {
+    let size = chunkSizeOf (sub buf pos (pos + j));
+    let used2 = used + framingExcess j (if (size < 0) { 0 } else { size });
+    if (j > maxLineOf o || size < 0) {
+      k c (Err BadChunk)
+    } else if (used2 > 65536 + accSize acc) {
+      k c (Err BadChunk)
+    } else if (size == 0) {
+      chunkTrailers clk c ctx (sub buf (pos + j + 2) (strLength buf)) 0 acc k
+    } else if (size > maxBodyOf o - accSize acc) {
+      k c (Err BodyTooLarge)
+    } else {
+      chunkData clk c ctx buf (pos + j + 2) size acc used2 k
+    }
+  }
+}
+
+private fn chunkData(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  pos : Int,
+  remaining : Int,
+  acc : Acc,
+  used : Int,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  if (remaining == 0) {
+    chunkEnd clk c ctx buf pos acc used k
+  } else if (strLength buf - pos > 0) {
+    let take = minInt (strLength buf - pos) remaining;
+    chunkData
+      clk
+      c
+      ctx
+      buf
+      (pos + take)
+      (remaining - take)
+      (accAdd acc (sub buf pos (pos + take)))
+      used
+      k
+  } else {
+    fill clk c ctx AtRecv (\c2, r => match r {
+      Err e => k c2 (Err e);
+      Ok d => if (d == "") {
+        k c2 (Err Truncated)
+      } else {
+        chunkData clk c2 ctx d 0 remaining acc used k
+      };
+    })
+  }
+}
+
+-- The CRLF after the data of a chunk.
+private fn chunkEnd(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  pos : Int,
+  acc : Acc,
+  used : Int,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  if (strLength buf - pos >= 2) {
+    if (at buf pos == 13 && at buf (pos + 1) == 10) {
+      chunkSize clk c ctx buf (pos + 2) acc used k
+    } else {
+      k c (Err BadChunk)
+    }
+  } else {
+    fill clk c ctx AtRecv (\c2, r => match r {
+      Err e => k c2 (Err e);
+      Ok d => if (d == "") {
+        k c2 (Err Truncated)
+      } else {
+        chunkEnd clk c2 ctx (sub buf pos (strLength buf) ++ d) 0 acc used k
+      };
+    })
+  }
+}
+
+-- The trailers after the last chunk; `buf` is what follows it, and the
+-- search for the end of them starts at `scan`.
+private fn chunkTrailers(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  buf : String,
+  scan : Int,
+  acc : Acc,
+  lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
+) -> IO () {
+  let o = optionsOf ctx;
+  if (startsWithStr buf "\r\n") {
+    k c (Ok (MkBody (accText acc) []))
+  } else {
+    let i = findEnd buf scan;
+    if (i >= 0) {
+      if (i > maxHeadOf o) {
+        k c (Err HeaderTooLarge)
+      } else {
+        match parseHeaders o (S.splitOn "\r\n" (S.toStr (sub buf 0 i))) 0 {
+          Err e => k c (Err e);
+          Ok hs => k c (Ok (MkBody (accText acc) hs));
+        }
+      }
+    } else if (strLength buf > maxHeadOf o) {
+      k c (Err HeaderTooLarge)
+    } else {
+      fill clk c ctx AtRecv (\c2, r => match r {
+        Err e => k c2 (Err e);
+        Ok d => if (d == "") {
+          k c2 (Err Truncated)
+        } else {
+          chunkTrailers clk c2 ctx (buf ++ d) (max 0 (strLength buf - 3)) acc k
+        };
+      })
+    }
+  }
+}
+
+private fn bodyDone(
+  st : Int,
+  reason : String,
+  hs : List Header,
+  u : U.Url,
+  lin c : Conn,
+  r : Result HttpError Body,
+  lin k : (lin c : Conn) -> Result HttpError Response -> IO ()
+) -> IO () {
+  match r {
+    Err e => k c (Err e);
+    Ok (MkBody b tr) => k c (Ok (MkResponse st reason hs b tr u 0));
+  }
+}
+
+-- Reads the body of the response and gives the whole response.
+private fn readBody(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  method : String,
+  u : U.Url,
+  head : Head,
+  lin k : (lin c : Conn) -> Result HttpError Response -> IO ()
+) -> IO () {
+  match head {
+    MkHead minor st reason hs rest => match framing (optionsOf ctx) method minor st hs {
+      Err e => k c (Err e);
+      Ok f => match f {
+        NoBody => k c (Ok (MkResponse st reason hs "" [] u 0));
+        Fixed n => fixedBody clk c ctx rest n accEmpty (\c2, r => bodyDone st reason hs u c2 r k);
+        Chunked => chunkSize clk c ctx rest 0 accEmpty 0 (\c2, r => bodyDone st reason hs u c2 r k);
+        UntilClose => closeBody clk c ctx rest accEmpty (\c2, r => bodyDone st reason hs u c2 r k);
+      };
+    };
+  }
+}
+
+-- ---- one exchange ----
+
+-- A response, and whether it came from a request that was not sent
+-- completely.
+data Got { MkGot Response Bool; }
+
+private fn isReset(e : HttpError) -> Bool {
+  match e {
+    Io x => errorCode x == 32 || errorCode x == 104;
+    _ => False;
+  }
+}
+
+private fn dialerFor(o : Options, scheme : String) -> Result HttpError Dialer {
+  match dialersOf o {
+    MkDialers plain secure => if (scheme == "http") {
+      Ok plain
+    } else {
+      match secure {
+        Just d => Ok d;
+        Nothing => Err (UnsupportedScheme scheme);
+      }
+    };
+  }
+}
+
+private fn connectHost(u : U.Url) -> String {
+  match U.urlHost u {
+    Just (U.HostName n) => n;
+    Just (U.HostV4 a) => a;
+    Just (U.HostV6 a) => a;
+    Nothing => "";
+  }
+}
+
+private fn connectPort(u : U.Url) -> Int {
+  match U.effectivePort u {
+    Just p => p;
+    Nothing => 80;
+  }
+}
+
+private fn exchange(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  ctx : Ctx,
+  r : Request,
+  text : String,
+  lin k : Result HttpError Got -> IO ()
+) -> IO () {
+  match dialerFor (optionsOf ctx) (requestScheme r) {
+    Err e => k (Err e);
+    Ok d => connectWith net clk ctx d r text k;
+  }
+}
+
+private fn connectWith(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  ctx : Ctx,
+  d : Dialer,
+  r : Request,
+  text : String,
+  lin k : Result HttpError Got -> IO ()
+) -> IO () do {
+  w <- waitMs clk (deadlineOf ctx) (connectMsOf (optionsOf ctx));
+  match w {
+    MkWait ms limited => if (ms < 0) {
+      k (Err (Timeout AtTotal))
+    } else {
+      dial net d (connectHost (requestUrl r)) (connectPort (requestUrl r)) ms (\rc => match rc {
+        Err e => k (Err (ioError AtConnect limited e));
+        Ok c => transact clk c ctx r text k;
+      })
+    };
+  }
+}
+
+-- Sends the request and reads the response. A request that failed to be
+-- sent completely because the peer closed or reset the connection is
+-- followed by one read of a response (§8.1): it is the result only when
+-- it is complete and its status is 300 or more.
+private fn transact(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  r : Request,
+  text : String,
+  lin k : Result HttpError Got -> IO ()
+) -> IO () {
+  sendAll clk c ctx text 0 (\c2, sent => match sent {
+    Ok _ => receive clk c2 ctx r Nothing k;
+    Err he => if (isReset he) { receive clk c2 ctx r (Just he) k } else { finish c2 (Err he) k };
+  })
+}
+
+private fn orElse(sendError : Maybe HttpError, e : HttpError) -> HttpError {
+  match sendError {
+    Just he => he;
+    Nothing => e;
+  }
+}
+
+private fn gotOf(sendError : Maybe HttpError, resp : Response) -> Result HttpError Got {
+  match sendError {
+    Nothing => Ok (MkGot resp False);
+    Just he => if (respStatus resp >= 300) { Ok (MkGot resp True) } else { Err he };
+  }
+}
+
+private fn receive(
+  erased clk : Cap Clock,
+  lin c : Conn,
+  ctx : Ctx,
+  r : Request,
+  sendError : Maybe HttpError,
+  lin k : Result HttpError Got -> IO ()
+) -> IO () {
+  readHead clk c ctx "" 0 0 (\c2, h => match h {
+    Err e => finish c2 (Err (orElse sendError e)) k;
+    Ok head =>
+      readBody clk c2 ctx (requestMethod r) (requestUrl r) head (\c3, rr => match rr {
+        Err e => finish c3 (Err (orElse sendError e)) k;
+        Ok resp => finish c3 (gotOf sendError resp) k;
+      });
+  })
+}
+
+private fn requestScheme(r : Request) -> String {
+  match r {
+    MkRequest _ u _ _ => schemeOf u;
+  }
+}
+
+private fn requestUrl(r : Request) -> U.Url {
+  match r {
+    MkRequest _ u _ _ => u;
+  }
+}
+
+private fn requestMethod(r : Request) -> String {
+  match r {
+    MkRequest m _ _ _ => m;
+  }
+}
+
+-- ---- redirects (§7) ----
+
+data Redirect { NoRedirect; Follow Request; Fail HttpError; }
+
+-- The scheme, the host and the port, as text: two URLs with the same
+-- origin have the same text.
+private fn originKey(u : U.Url) -> String {
+  let h = match U.urlHost u {
+    Just x => lower (U.hostText x);
+    Nothing => "";
+  };
+  let p = match U.effectivePort u {
+    Just n => showInt n;
+    Nothing => "";
+  };
+  schemeOf u ++ "://" ++ h ++ ":" ++ p
+}
+
+private fn withFragment(u : U.Url, f : Maybe String) -> U.Url {
+  match u {
+    U.MkUrl s ui h p path q _ => U.MkUrl s ui h p path q f;
+  }
+}
+
+-- The headers that describe a body.
+private fn bodyHeader(name : String) -> Bool {
+  let l = lower name;
+  startsWithStr l "content-" || l == "transfer-encoding"
+}
+
+private fn dropBodyHeaders(hs : List Header) -> List Header {
+  match hs {
+    [] => [];
+    MkHeader n v :: rest => if (bodyHeader n) {
+      dropBodyHeaders rest
+    } else {
+      MkHeader n v :: dropBodyHeaders rest
+    };
+  }
+}
+
+private fn dropCredentials(hs : List Header) -> List Header {
+  headerRemove "authorization" (headerRemove "proxy-authorization" (headerRemove "cookie" hs))
+}
+
+private fn redirectStatus(st : Int) -> Bool {
+  st == 301 || st == 302 || st == 303 || st == 307 || st == 308
+}
+
+-- The request after a redirect to `u2`: the method and body of RFC 9110
+-- §15.4, no `Host` header, and no credentials when the origin changes
+-- (they stay dropped: this request is the only source of the next one).
+private fn redirected(r : Request, st : Int, u2 : U.Url) -> Request {
+  match r {
+    MkRequest m u hs b => {
+      let lm = lower m;
+      let toGet =
+        (st == 303 && not (lm == "get") && not (lm == "head"))
+          || ((st == 301 || st == 302) && lm == "post");
+      let hs1 = headerRemove "host" hs;
+      let hs2 = if (originKey u == originKey u2) { hs1 } else { dropCredentials hs1 };
+      if (toGet) {
+        MkRequest "GET" u2 (dropBodyHeaders hs2) ""
+      } else {
+        MkRequest m u2 hs2 b
+      }
+    };
+  }
+}
+
+private fn nextRequest(o : Options, r : Request, resp : Response, hops : Int) -> Redirect {
+  let st = respStatus resp;
+  match headerGet "location" (respHeaders resp) {
+    Nothing => NoRedirect;
+    Just loc => if (not (redirectStatus st) || maxRedirectsOf o <= 0) {
+      NoRedirect
+    } else if (hops >= maxRedirectsOf o) {
+      Fail (TooManyRedirects (maxRedirectsOf o))
+    } else {
+      match U.parseRef loc {
+        Err e => Fail (BadUrl e);
+        Ok rf => match U.resolve (requestUrl r) rf {
+          Err e => Fail (BadUrl e);
+          Ok target => {
+            let u2 = match U.urlFragment target {
+              Just _ => target;
+              Nothing => withFragment target (U.urlFragment (requestUrl r));
+            };
+            let s2 = schemeOf u2;
+            if (not (s2 == "http" || s2 == "https")) {
+              Fail (UnsupportedScheme s2)
+            } else if (schemeOf (requestUrl r) == "https" && s2 == "http" && not (downgradeOf o)) {
+              Fail (InsecureRedirect (U.withoutUserinfo u2))
+            } else {
+              Follow (redirected r st u2)
+            }
+          };
+        };
+      }
+    };
+  }
+}
+
+private fn finalResponse(resp : Response, u : U.Url, hops : Int) -> Response {
+  match resp {
+    MkResponse st rs hs b tr _ _ => MkResponse st rs hs b tr u hops;
+  }
+}
+
+private fn run(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  ctx : Ctx,
+  r : Request,
+  hops : Int,
+  follow : Bool,
+  lin k : Result HttpError Response -> IO ()
+) -> IO () {
+  match buildRequest r {
+    Err e => k (Err e);
+    Ok text =>
+      exchange net clk ctx r text (\got => match got {
+        Err e => k (Err e);
+        Ok (MkGot resp early) => if (not follow || early) {
+          k (Ok (finalResponse resp (requestUrl r) hops))
+        } else {
+          match nextRequest (optionsOf ctx) r resp hops {
+            NoRedirect => k (Ok (finalResponse resp (requestUrl r) hops));
+            Fail e => k (Err e);
+            Follow r2 => run net clk ctx r2 (hops + 1) follow k;
+          }
+        };
+      });
+  }
+}
+
+private fn begin(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  o : Options,
+  r : Request,
+  follow : Bool,
+  lin k : Result HttpError Response -> IO ()
+) -> IO () do {
+  now <- monotonic clk;
+  let t = totalMsOf o;
+  run net clk (MkCtx o (if (t <= 0) { 0 } else { now + t * 1000000 })) r 0 follow k
+}
+
+-- One request and its response; a redirect is a response like any other.
+fn send(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  o : Options,
+  r : Request,
+  lin k : Result HttpError Response -> IO ()
+) -> IO () { begin net clk o r False k }
+
+-- A request and its response, following the redirects (§7).
+fn fetch(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  o : Options,
+  r : Request,
+  lin k : Result HttpError Response -> IO ()
+) -> IO () { begin net clk o r True k }
+
+-- `fetch` of a GET of `text` with the default options.
+fn get(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  text : String,
+  lin k : Result HttpError Response -> IO ()
+) -> IO () {
+  match U.parse text {
+    Err e => k (Err (BadUrl e));
+    Ok u => fetch net clk defaultOptions (getRequest u) k;
+  }
+}

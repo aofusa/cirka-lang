@@ -1,0 +1,329 @@
+-- syntax: v2
+-- skip-backend: interp
+-- The HTTP client over connections that are not TCP (FEAT-0333,
+-- docs/design/20-net-http.md §8.1 and §9): the dialers that stand for TLS
+-- are scripted connections in memory, whose reads give the bytes of a
+-- script, then the end of the stream or an error. They check the choice of
+-- the dialer by the scheme, the refusal of https to http, a body that is cut
+-- without a proper end (what TLS without `close_notify` gives, `Err
+-- truncated`), and a request that could not be sent completely (the peer
+-- closed or reset the connection) whose response is read, and returned
+-- only when it is complete and 300 or more.
+module Main;
+
+import Foreign (Handle);
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net (TcpListener, MkTcpListener, listen);
+import Std.Net.Conn;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+import Std.Thread (MVar, newMVar, takeMVar, putMVar);
+import Data.String as S;
+
+fn stageName(st : H.Stage) -> String {
+  match st {
+    H.AtConnect => "AtConnect";
+    H.AtSend => "AtSend";
+    H.AtRecv => "AtRecv";
+    H.AtTotal => "AtTotal";
+  }
+}
+
+fn errName(e : H.HttpError) -> String {
+  match e {
+    H.BadRequest w => "BadRequest " ++ w;
+    H.UnsupportedScheme s => "UnsupportedScheme " ++ s;
+    H.NoHost => "NoHost";
+    H.BadUrl _ => "BadUrl";
+    H.Timeout st => "Timeout " ++ stageName st;
+    H.Io x => "Io " ++ show (errorCode x);
+    H.BadStatusLine => "BadStatusLine";
+    H.BadHeader => "BadHeader";
+    H.BadChunk => "BadChunk";
+    H.BadFraming w => "BadFraming " ++ w;
+    H.StatusLineTooLong => "StatusLineTooLong";
+    H.HeaderTooLarge => "HeaderTooLarge";
+    H.TooManyHeaders => "TooManyHeaders";
+    H.BodyTooLarge => "BodyTooLarge";
+    H.Truncated => "Truncated";
+    H.TooManyRedirects n => "TooManyRedirects " ++ show n;
+    H.InsecureRedirect _ => "InsecureRedirect";
+  }
+}
+
+fn joinWith(sep : String, x1 : List String) -> String { S.intercalate sep x1 }
+
+fn headerValues(hs : List H.Header, names : List String) -> String {
+  match names {
+    [] => "";
+    n :: rest => " " ++ n ++ "=" ++ joinWith "," (H.headerGetAll n hs) ++ headerValues hs rest;
+  }
+}
+
+fn pairs(hs : List H.Header) -> List String {
+  match hs {
+    [] => [];
+    H.MkHeader n v :: rest => (n ++ "=" ++ v) :: pairs rest;
+  }
+}
+
+fn bodyText(b : String) -> String {
+  "<" ++ (if (strLength b > 200) { "len=" ++ show (strLength b) } else { b }) ++ ">"
+}
+
+fn trailerText(ts : List H.Header) -> String {
+  match ts {
+    [] => "";
+    _ => " trailers=" ++ joinWith ";" (pairs ts);
+  }
+}
+
+fn fragText(f : Maybe String) -> String {
+  match f {
+    Just x => "#" ++ x;
+    Nothing => "";
+  }
+}
+
+fn hopsText(resp : H.Response) -> String {
+  if (H.respHops resp > 0) {
+    " hops=" ++ show (H.respHops resp) ++ " at=" ++ U.urlPath (H.respUrl resp) ++ fragText (U.urlFragment (H.respUrl resp))
+  } else {
+    ""
+  }
+}
+
+fn describe(names : List String, r : Result H.HttpError H.Response) -> String {
+  if (firstIs names "@class") {
+    classOf r
+  } else if (firstIs names "@leak") {
+    leakOf r
+  } else {
+    describeWith names r
+  }
+}
+
+fn firstIs(x0 : List String, tag : String) -> Bool {
+  match x0 {
+    [] => False;
+    n :: _ => n == tag;
+  }
+}
+
+fn classOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => "ok " ++ show (H.respStatus resp);
+    Err _ => "error";
+  }
+}
+
+-- Whether the text of an error shows the userinfo of a URL.
+fn leakOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok _ => "no error";
+    Err e => if (S.contains (S.toStr (show e)) "u:p") { "shows the userinfo" } else { "hides the userinfo" };
+  }
+}
+
+fn describeWith(names : List String, r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp)
+      ++ " "
+      ++ H.respReason resp
+      ++ " body="
+      ++ bodyText (H.respBody resp)
+      ++ headerValues (H.respHeaders resp) names
+      ++ trailerText (H.respTrailers resp)
+      ++ hopsText resp;
+    Err e => "error " ++ errName e;
+  }
+}
+
+
+-- What a read gives: some bytes, or an error of the operating system.
+data Item { Chunk String; Fail Int; }
+
+fn fakeRecv(
+  m : MVar (List Item),
+  sock : Handle,
+  ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  items <- takeMVar m;
+  match items {
+    [] => do {
+      putMVar m [];
+      k (Ok "")
+    };
+    Chunk s :: rest => do {
+      putMVar m rest;
+      k (Ok s)
+    };
+    Fail e :: rest => do {
+      putMVar m rest;
+      k (Err (MkIOError e))
+    };
+  }
+}
+
+-- Takes everything, or fails with the error `code` when it is not 0.
+fn fakeSend(
+  code : Int,
+  sock : Handle,
+  ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  k (if (code == 0) { Ok (strLength d - off) } else { Err (MkIOError code) })
+}
+
+fn fakeClose(sock : Handle, ses : Handle) -> IO () { pure () }
+
+fn fakeConnect(
+  h : Handle,
+  scripts : MVar (List (List Item)),
+  code : Int,
+  erased net : Cap Network,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  ss <- takeMVar scripts;
+  match ss {
+    [] => do {
+      putMVar scripts [];
+      k (Err (MkIOError 111))
+    };
+    s :: rest => do {
+      putMVar scripts rest;
+      m <- newMVar s;
+      k (Ok (MkConn h h (MkOps (fakeRecv m) (fakeSend code) fakeClose)))
+    };
+  }
+}
+
+-- A dialer whose connections read the scripts in turn; the sends fail
+-- with `code` when it is not 0.
+fn scripted(h : Handle, scripts : List (List Item), code : Int) -> IO Dialer do {
+  m <- newMVar scripts;
+  pure (MkDialer (fakeConnect h m code))
+}
+
+fn urlOf(text : String) -> U.Url {
+  match U.parse text {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+fn ok200(body : String) -> Item {
+  Chunk ("HTTP/1.1 200 OK\r\nContent-Length: " ++ show (strLength body) ++ "\r\n\r\n" ++ body)
+}
+
+fn redirectTo(loc : String) -> Item {
+  Chunk ("HTTP/1.1 302 Found\r\nLocation: " ++ loc ++ "\r\nContent-Length: 0\r\n\r\n")
+}
+
+-- Runs a request and says what came of it.
+fn step(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  label : String,
+  o : H.Options,
+  req : H.Request,
+  next : IO ()
+) -> IO () {
+  H.fetch net clk o req (\r => do {
+    putStrLn (label ++ ": " ++ describe [] r);
+    next
+  })
+}
+
+fn get(text : String) -> H.Request { H.getRequest (urlOf text) }
+
+-- Options whose plain dialer is `plain` and whose https dialer is `secure`.
+fn dialers(plain : Dialer, secure : Maybe Dialer) -> H.Options {
+  H.withDialers (MkDialers plain secure) H.defaultOptions
+}
+
+fn scenarios(erased net : Cap Network, erased clk : Cap Clock, h : Handle) -> IO () do {
+  -- bodies that end with the stream
+  d1 <- scripted h [[Chunk "HTTP/1.1 200 OK\r\n\r\npart", Fail 71]] 0;
+  d2 <- scripted h [[Chunk "HTTP/1.1 200 OK\r\n\r\npart"]] 0;
+  d3 <- scripted h [[Chunk "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody", Fail 71]] 0;
+  d4 <- scripted h [[Chunk "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n", Fail 71]] 0;
+  d5 <- scripted h [[Chunk "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", Fail 71]] 0;
+  -- a request that could not be sent
+  d6 <- scripted h [[Chunk "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno"]] 32;
+  d7 <- scripted h [[ok200 "fine"]] 32;
+  d8 <- scripted h [[Chunk "HTTP/1.1 503 Busy\r\nContent-Length: 10\r\n\r\nab"]] 104;
+  d9 <- scripted h [[Chunk "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 2\r\n\r\nno"]] 110;
+  d10 <- scripted h [[redirectTo "/x"], [ok200 "followed"]] 32;
+  d11 <- scripted h [[]] 32;
+  d12 <- scripted h [[Chunk "HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nno\r\n0\r\n\r\n"]] 104;
+  -- the choice of the dialer
+  p1 <- scripted h [[ok200 "plain"]] 0;
+  s1 <- scripted h [[ok200 "secure"]] 0;
+  p2 <- scripted h [[ok200 "plain"]] 0;
+  p3 <- scripted h [[ok200 "plain"]] 0;
+  s3 <- scripted h [[redirectTo "http://example.test/y"]] 0;
+  p4 <- scripted h [[ok200 "plain"]] 0;
+  s4 <- scripted h [[redirectTo "http://example.test/y"]] 0;
+  p5 <- scripted h [[redirectTo "https://example.test/z"]] 0;
+  s5 <- scripted h [[ok200 "secure"]] 0;
+  step net clk "a body that ends with the stream, cut" (dialers d1 Nothing) (get "http://example.test/x") (
+    step net clk "a body that ends with the stream" (dialers d2 Nothing) (get "http://example.test/x") (
+      step net clk "Content-Length read, then the stream is cut" (dialers d3 Nothing) (get "http://example.test/x") (
+        step net clk "the last chunk read, then the stream is cut" (dialers d4 Nothing) (get "http://example.test/x") (
+          step net clk "Content-Length not read, the stream is cut" (dialers d5 Nothing) (get "http://example.test/x") (
+            step net clk "send failed with EPIPE, 413 read" (dialers d6 Nothing) (get "http://example.test/x") (
+              step net clk "send failed with EPIPE, 200 read" (dialers d7 Nothing) (get "http://example.test/x") (
+                step net clk "send failed with ECONNRESET, 503 cut" (dialers d8 Nothing) (get "http://example.test/x") (
+                  step net clk "send timed out, 413 not read" (dialers d9 Nothing) (get "http://example.test/x") (
+                    step net clk "send failed, 302 not followed" (dialers d10 Nothing) (get "http://example.test/x") (
+                      step net clk "send failed, nothing to read" (dialers d11 Nothing) (get "http://example.test/x") (
+                        step net clk "send failed, 400 in chunks" (dialers d12 Nothing) (get "http://example.test/x") (
+                          step net clk "plain for http" (dialers p1 (Just s1)) (get "http://example.test/x") (
+                            step net clk "secure for https" (dialers p1 (Just s1)) (get "https://example.test/x") (
+                              step net clk "no dialer for https" (dialers p2 Nothing) (get "https://example.test/x") (
+                                step net clk "https to http is refused" (dialers p3 (Just s3)) (get "https://example.test/x") (
+                                  step net clk "https to http is followed when allowed" (H.withAllowDowngrade True (dialers p4 (Just s4))) (get "https://example.test/x") (
+                                    step net clk "http to https is followed" (dialers p5 (Just s5)) (get "http://example.test/x") (pure ())
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  r <- listen net "127.0.0.1" 0;
+  match r {
+    Ok l => withHandle net clk l;
+    Err e => putStrLn ("listen failed: " ++ show e);
+  }
+}
+
+-- The handle of a listener stands for the socket of the connections.
+fn withHandle(erased net : Cap Network, erased clk : Cap Clock, lin l : TcpListener) -> IO () {
+  match l {
+    MkTcpListener h => scenarios net clk h;
+  }
+}

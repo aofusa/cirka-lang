@@ -1,0 +1,28 @@
+two redirects: 200 OK body=<final> hops=2 at=/final
+an absolute Location: 200 OK body=<final> hops=1 at=/final
+a relative Location with ..: 200 OK body=<up> hops=1 at=/a/final
+the fragment of the request is kept: 200 OK body=<final> hops=1 at=/final#top
+a loop stops at the limit: error TooManyRedirects 3
+no redirects are followed with a limit of 0: 302 Found body=<>
+a redirect without Location is the response: 302 Found body=<>
+300 is not followed: 300 Multiple Choices body=<>
+a Location that is not a URL: error BadUrl
+a Location with another scheme: error UnsupportedScheme ftp
+301 turns POST into GET: 200 OK body=<GET len= ct= body=> x-method=GET hops=1 at=/m
+302 turns POST into GET: 200 OK body=<GET len= ct= body=> x-method=GET hops=1 at=/m
+303 turns POST into GET: 200 OK body=<GET len= ct= body=> x-method=GET hops=1 at=/m
+303 turns PUT into GET: 200 OK body=<GET len= ct= body=> x-method=GET hops=1 at=/m
+303 keeps HEAD: 200 OK body=<> x-method=HEAD hops=1 at=/m
+301 keeps PUT: 200 OK body=<PUT len=4 ct=text/plain body=data> x-method=PUT hops=1 at=/m
+307 keeps POST and its body: 200 OK body=<POST len=4 ct=text/plain body=data> x-method=POST hops=1 at=/m
+308 keeps POST and its body: 200 OK body=<POST len=4 ct=text/plain body=data> x-method=POST hops=1 at=/m
+credentials and Host, no redirect: 200 OK body=<auth=yes cookie=yes keep=yes host=custom>
+same origin: credentials kept, Host dropped: 200 OK body=<auth=yes cookie=yes keep=yes host=default> hops=1 at=/whoami
+other origin: credentials dropped: 200 OK body=<auth=no cookie=no keep=yes host=default> hops=1 at=/whoami
+A, B, A: credentials stay dropped: 200 OK body=<auth=no cookie=no keep=yes host=default> hops=2 at=/whoami
+https is not supported without a dialer: error UnsupportedScheme https
+https to http is refused: error InsecureRedirect
+the refusal does not show the userinfo: hides the userinfo
+https to http is followed when allowed: 200 OK body=<final> hops=1 at=/final
+http to https is followed: 200 OK body=<final> hops=1 at=/final
+http to https without a dialer: error UnsupportedScheme https

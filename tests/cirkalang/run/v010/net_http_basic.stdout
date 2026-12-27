@@ -1,0 +1,23 @@
+content-length: 200 OK body=<hello> content-type=text/plain
+chunked, in pieces, with an extension and a trailer: 200 OK body=<hello world!> trailers=X-Trailer=done
+chunked, lower case size: 200 OK body=<0123456789>
+close-delimited: 200 OK body=<until close>
+HTTP/1.0 close-delimited: 200 OK body=<old>
+404 with a body: 404 Not Found body=<not found>
+HEAD has no body: 200 OK body=<> content-length=5
+204 has no body: 204 No Content body=<>
+304 has no body: 304 Not Modified body=<>
+names in any case, repeated headers: 200 OK body=<hi> x-a=1,2 CONTENT-length=2
+interim response skipped: 200 OK body=<ok>
+empty reason: 200  body=<>
+one byte at a time: 200 OK body=<abc>
+request: GET: 200 OK body=<GET /who conn=close ua=cirkalang-http/0.1 custom= len= host=default body=>
+request: POST with a header and a body: 200 OK body=<POST /who conn=close ua=cirkalang-http/0.1 custom=padded len=3 host=default body=abc>
+request: POST with no body has a length: 200 OK body=<POST /who conn=close ua=cirkalang-http/0.1 custom= len=0 host=default body=>
+request: own User-Agent: 200 OK body=<GET /who conn=close ua=mine custom= len= host=default body=>
+request: own Host: 200 OK body=<custom.example>
+request: echo of a body: 200 OK body=<ping>
+request: query: 200 OK body=</q?a=1&b=2>
+request: no path: 200 OK body=<root>
+a body of 200000 bytes: 200 OK body=<len=200000>
+four chunks of 50000 bytes: 200 OK body=<len=200000>
