@@ -6181,3 +6181,86 @@ fn a_failed_first_order_step_leaves_the_metas_unsolved() {
     assert!(metas.is_solved(c), "?c is not solved");
     assert!(!out_of_fuel.get());
 }
+
+/// What [`eval::Ev::as_kept`] leaves (BUG-0327): inside it, a failed
+/// first-order step keeps its solution (`?m := Pair ?n'` for `?m a =? Pair
+/// (?n s) s`, failing on `a =? s`); after it, the store, the marks, the
+/// metas made by pruning, the fuel, the flags of running out of fuel and of
+/// stack, the trail and the number of trials under way are as before. The
+/// same inside a trial, whose own changes it keeps: the trial undoes them
+/// when it fails, and drops its trail when it succeeds.
+#[test]
+fn as_kept_leaves_no_trace() {
+    use tt::{Elim, Head, Icit, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let out_of_stack = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel)
+        .with_stack_flag(&out_of_stack)
+        .with_strict_refinements();
+    let (m, n, k) = (metas.fresh(), metas.fresh(), metas.fresh());
+    let applied =
+        |h: tt::MetaId, x: Val| Val::Neutral(Head::Meta(h), vec![Elim::App(x, Icit::Expl)]);
+    let pair =
+        |x: Val, y: Val| Val::Data(g("Prelude.Pair"), vec![(x, Icit::Expl), (y, Icit::Expl)]);
+    let int = || Val::Neutral(Head::Global(g("Prelude.Int")), Vec::new());
+    // `a` is the variable at level 0, `s` the one at level 1.
+    let rhs = pair(applied(n, Val::var(1)), Val::var(1));
+    let flex = applied(m, Val::var(0));
+    let state = || {
+        (
+            metas
+                .sol
+                .borrow()
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>(),
+            metas.base_only.borrow().clone(),
+            metas.base_marked.borrow().clone(),
+            metas.pruned_from.borrow().clone(),
+            (fuel.get(), out_of_fuel.get(), out_of_stack.get()),
+            metas.trail_state(),
+        )
+    };
+    let replay = || {
+        ev.as_kept(|| {
+            assert!(ev.unify(2, &flex, &rhs).is_err());
+            assert!(metas.is_solved(m), "the failed step did not keep ?m");
+            assert!(!metas.pruned_from.borrow().is_empty(), "nothing pruned");
+            metas.make_base_only(n);
+            metas.mark_walked(m);
+            fuel.set(0);
+            out_of_fuel.set(true);
+            out_of_stack.set(true);
+        })
+    };
+    let before = state();
+    replay();
+    assert_eq!(state(), before, "after as_kept");
+    // Inside a trial that fails: its own solution of `?k` stays until it
+    // undoes it.
+    let r: Result<(), ()> = metas.trial(|| {
+        metas.set(k, int());
+        let inside = state();
+        replay();
+        assert_eq!(state(), inside, "after as_kept inside a trial");
+        assert!(metas.is_solved(k), "as_kept undid the trial's change");
+        Err(())
+    });
+    assert!(r.is_err());
+    assert!(!metas.is_solved(k), "the trial did not undo ?k");
+    assert_eq!(state(), before, "after the failed trial");
+    // Inside a trial that succeeds: its trail is dropped at the end.
+    let r: Result<(), ()> = metas.trial(|| {
+        metas.set(k, int());
+        replay();
+        Ok(())
+    });
+    assert!(r.is_ok());
+    assert!(metas.is_solved(k), "the trial's change was lost");
+    assert_eq!(metas.trail_state(), (0, 0));
+    assert_eq!(metas.sol.borrow().len(), 3, "metas were left");
+}

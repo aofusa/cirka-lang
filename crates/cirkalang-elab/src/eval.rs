@@ -35,8 +35,11 @@ pub struct Metas {
     /// The changes made inside [`Metas::trial`], each with what it replaced
     /// (BUG-0327), recorded only while a trial is under way.
     trail: RefCell<Vec<Undo>>,
-    /// How many trials are under way, one inside another.
+    /// How many trials are under way, one inside another ([`Metas::as_kept`]
+    /// counts as one).
     trials: Cell<u32>,
+    /// Set inside [`Metas::as_kept`]: a trial that fails keeps its changes.
+    keep: Cell<bool>,
 }
 
 /// A change to [`Metas`] recorded on the trail ([`Metas::trial`]).
@@ -75,12 +78,38 @@ impl Metas {
         let r = f();
         let depth = self.trials.get() - 1;
         self.trials.set(depth);
-        if r.is_err() {
+        if r.is_err() && !self.keep.get() {
             self.undo_to(mark, len);
         } else if depth == 0 {
             self.trail.borrow_mut().clear();
         }
         r
+    }
+
+    /// Runs `f` with the trials inside it keeping their changes when they
+    /// fail, as unification did before BUG-0327, and then undoes every
+    /// change `f` made (solutions, marks and the metas it made): the store
+    /// is left as it was before. The error of a mismatch shows the types
+    /// so (`Elab::sub_or_err`): a head that a failed first-order step
+    /// solved (`?f := IO` for `?f T` against `IO U`) is the type found,
+    /// and tells what differs. It counts as a trial under way, so that the
+    /// trail it undoes is not dropped inside it.
+    pub fn as_kept<T>(&self, f: impl FnOnce() -> T) -> T {
+        let mark = self.trail.borrow().len();
+        let len = self.sol.borrow().len();
+        self.trials.set(self.trials.get() + 1);
+        let keep = self.keep.replace(true);
+        let r = f();
+        self.keep.set(keep);
+        self.trials.set(self.trials.get() - 1);
+        self.undo_to(mark, len);
+        r
+    }
+
+    /// The length of the trail and the number of trials under way.
+    #[cfg(test)]
+    pub(crate) fn trail_state(&self) -> (usize, u32) {
+        (self.trail.borrow().len(), self.trials.get())
     }
 
     /// Undoes the changes recorded after `mark`, the latest first, and
@@ -278,6 +307,22 @@ impl<'a> Ev<'a> {
             stack_flag: None,
             demand: Cell::new(0),
         }
+    }
+
+    /// Runs `f` as [`Metas::as_kept`] does, and then restores the fuel and
+    /// the flags of running out of fuel and of stack as they were: what `f`
+    /// did leaves no trace (BUG-0327).
+    pub fn as_kept<T>(&self, f: impl FnOnce() -> T) -> T {
+        let fuel = self.fuel.get();
+        let out_of_fuel = self.out_of_fuel.get();
+        let stack = self.stack_flag.map(Cell::get);
+        let r = self.metas.as_kept(f);
+        self.fuel.set(fuel);
+        self.out_of_fuel.set(out_of_fuel);
+        if let (Some(flag), Some(s)) = (self.stack_flag, stack) {
+            flag.set(s);
+        }
+        r
     }
 
     /// The same evaluator, telling `flag` when a walk stopped at the stack
