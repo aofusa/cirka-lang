@@ -1350,6 +1350,61 @@ fn macho(cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     v
 }
 
+/// The usage text each compiler prints, which the checker looks for in
+/// every slice (BUG-0204).
+fn usage_of(name: &str) -> &'static [u8] {
+    match name {
+        "cirka" => b"usage: cirka <build|run>",
+        "achc" => b"usage: achc <build|run>",
+        _ => panic!("no usage text for {name}"),
+    }
+}
+
+/// Like `macho`, with `text` planted in every slice (64 bytes after its
+/// start). A fat entry's length covers its whole 0x1000-byte area; a thin
+/// file is lengthened to hold the text.
+fn macho_text(text: &[u8], cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
+    let mut v = macho(cpus, fat, ftype, signed);
+    if fat {
+        for (i, _) in cpus.iter().enumerate() {
+            let at = 0x1000 * (i + 1) + 64;
+            v[at..at + text.len()].copy_from_slice(text);
+            put32_be(&mut v, 8 + 20 * i + 12, 0x1000);
+        }
+    } else {
+        v.resize(64 + text.len(), 0);
+        v[64..].copy_from_slice(text);
+    }
+    v
+}
+
+/// A good Mach-O file of the compiler `name`: its own usage text in each
+/// slice.
+fn macho_of(name: &str, cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
+    macho_text(usage_of(name), cpus, fat, ftype, signed)
+}
+
+/// A fat32 file (from `macho`) rewritten as a fat64 one: the same slices,
+/// 32-byte entries (cpu, subtype, 64-bit offset, 64-bit size, align,
+/// reserved), the slices moved to keep their 0x1000 areas.
+fn fat64(fat32: &[u8]) -> Vec<u8> {
+    let n = u32::from_be_bytes(fat32[4..8].try_into().unwrap()) as usize;
+    let mut v = vec![0u8; 0x1000 * (n + 1)];
+    v[0..4].copy_from_slice(&0xCAFE_BABFu32.to_be_bytes());
+    put32_be(&mut v, 4, n as u32);
+    for i in 0..n {
+        let e32 = 8 + 20 * i;
+        let e = 8 + 32 * i;
+        let off = u32::from_be_bytes(fat32[e32 + 8..e32 + 12].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(fat32[e32 + 12..e32 + 16].try_into().unwrap()) as usize;
+        v[e..e + 4].copy_from_slice(&fat32[e32..e32 + 4]);
+        v[e + 8..e + 16].copy_from_slice(&(off as u64).to_be_bytes());
+        v[e + 16..e + 24].copy_from_slice(&(len as u64).to_be_bytes());
+        v[off..off + 0x1000].copy_from_slice(&fat32[off..off + 0x1000]);
+    }
+    v
+}
+
 /// The checker's exit status and output for the files in `dir`.
 fn check(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
     let r = Command::new("python3")
@@ -1431,42 +1486,169 @@ fn the_checker_rejects_the_wrong_machine_subsystem_and_c_runtime_dlls() {
 #[test]
 fn the_checker_finds_a_slice_of_the_other_compiler() {
     let d = fresh("macho-swap");
-    // The usage text in the arm64 slice (at 0x2000, after its header and
-    // load command), with the fat entry's size made to cover it.
-    let with_usage = |text: &[u8]| {
-        let mut v = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
-        v[0x2000 + 64..0x2000 + 64 + text.len()].copy_from_slice(text);
-        put32_be(&mut v, 8 + 20 + 12, 0x1000);
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 + 64)
+    // holds the other compiler's usage text; the x86_64 slice is right.
+    let swapped = |name: &str, other: &str| {
+        let mut v = macho_of(name, &both, true, 2, true);
+        let at = 0x2000 + 64;
+        v[at..at + 32].fill(0);
+        let text = usage_of(other);
+        v[at..at + text.len()].copy_from_slice(text);
         v
     };
     write_all(
         &d,
         &[
-            ("cirka", with_usage(b"usage: cirka <build|run")),
-            ("achc", with_usage(b"usage: achc <build|run")),
-        ],
-    );
-    let (code, out) = check("macos", &d, &[]);
-    assert_eq!(code, 0, "{out}");
-    write_all(
-        &d,
-        &[
-            ("cirka", with_usage(b"usage: achc <build|run")),
-            ("achc", with_usage(b"usage: cirka <build|run")),
+            ("cirka", swapped("cirka", "achc")),
+            ("achc", swapped("achc", "cirka")),
         ],
     );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 1, "{out}");
+    assert!(!out.contains("x86_64 slice"), "{out}");
     assert!(out.contains("the arm64 slice of cirka is achc"), "{out}");
     assert!(out.contains("the arm64 slice of achc is cirka"), "{out}");
     assert!(!out.contains("Traceback"), "{out}");
 }
 
+/// A slice must hold its own usage text: one with neither text (a third
+/// program) fails, in a fat32, a fat64 and a thin file alike (BUG-0204).
+#[test]
+fn the_checker_finds_a_slice_with_no_usage_text() {
+    let d = fresh("macho-neither");
+    let both = [CPU_X86_64, CPU_ARM64];
+    let neither = b"some other program";
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_text(neither, &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("slice of cirka holds no usage text of cirka"),
+        "{out}"
+    );
+    assert!(out.contains("ok") && out.contains("achc"), "{out}");
+    assert!(!out.contains("Traceback"), "{out}");
+    // The same in a fat64 file.
+    write_all(
+        &d,
+        &[
+            ("cirka", fat64(&macho_text(neither, &both, true, 2, true))),
+            ("achc", fat64(&macho_of("achc", &both, true, 2, true))),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("slice of cirka holds no usage text of cirka"),
+        "{out}"
+    );
+    // A thin file: the neither-text one and the other compiler's text.
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_text(neither, &[CPU_ARM64], false, 2, true)),
+            ("achc", macho_of("cirka", &[CPU_ARM64], false, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("slice of cirka holds no usage text of cirka"),
+        "{out}"
+    );
+    assert!(out.contains("the arm64 slice of achc is cirka"), "{out}");
+}
+
+/// A fat entry that runs past the end of the file is a failure, not a
+/// silently shortened slice (BUG-0204); fat32 and fat64.
+#[test]
+fn the_checker_finds_a_fat_entry_past_the_end_of_the_file() {
+    let d = fresh("macho-past-end");
+    let both = [CPU_X86_64, CPU_ARM64];
+    let good = macho_of("cirka", &both, true, 2, true);
+    // The arm64 entry (the second) claims one byte more than the file has.
+    let mut past32 = good.clone();
+    put32_be(&mut past32, 8 + 20 + 12, 0x1001);
+    let mut past64 = fat64(&good);
+    past64[8 + 32 + 16..8 + 32 + 24].copy_from_slice(&0x1001u64.to_be_bytes());
+    // A zero length is refused too.
+    let mut zero = good.clone();
+    put32_be(&mut zero, 8 + 12, 0);
+    for (bad, why) in [
+        (past32, "do not fit in the file of 12288 bytes"),
+        (past64, "do not fit in the file of"),
+        (zero, "length 0 (an empty slice)"),
+    ] {
+        write_all(
+            &d,
+            &[
+                ("cirka", bad),
+                ("achc", macho_of("achc", &both, true, 2, true)),
+            ],
+        );
+        let (code, out) = check("macos", &d, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("fat entry for cpu") && out.contains(why),
+            "{why}: {out}"
+        );
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+}
+
+/// The good fat64 and thin files are accepted (BUG-0204).
+#[test]
+fn the_checker_accepts_fat64_and_thin_files_with_their_own_text() {
+    let d = fresh("macho-shapes");
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", fat64(&macho_of("cirka", &both, true, 2, true))),
+            ("achc", fat64(&macho_of("achc", &both, true, 2, true))),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("fat") && out.contains("arm64"), "{out}");
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &[CPU_ARM64], false, 2, true)),
+            ("achc", macho_of("achc", &[CPU_ARM64], false, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("thin"), "{out}");
+}
+
 #[test]
 fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     let d = fresh("macho");
-    let fat = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
-    write_all(&d, &[("cirka", fat.clone()), ("achc", fat)]);
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -1475,8 +1657,8 @@ fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     );
     // Universal2 is the default: a thin arm64 file is not it, but it is the
     // thin file that `--arch aarch64` asks for.
-    let thin = macho(&[CPU_ARM64], false, 2, true);
-    write_all(&d, &[("cirka", thin.clone()), ("achc", thin)]);
+    let thin = |name: &str| macho_of(name, &[CPU_ARM64], false, 2, true);
+    write_all(&d, &[("cirka", thin("cirka")), ("achc", thin("achc"))]);
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("expected arm64, x86_64"), "{out}");
@@ -1488,8 +1670,11 @@ fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     write_all(
         &d,
         &[
-            ("cirka", macho(&[CPU_ARM64], true, 2, true)),
-            ("achc", macho(&[CPU_X86_64, CPU_ARM64], true, 6, true)),
+            ("cirka", macho_of("cirka", &[CPU_ARM64], true, 2, true)),
+            (
+                "achc",
+                macho_of("achc", &[CPU_X86_64, CPU_ARM64], true, 6, true),
+            ),
         ],
     );
     let (code, out) = check("macos", &d, &[]);
@@ -1510,8 +1695,8 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
     write_all(
         &d,
         &[
-            ("cirka", macho(&both, true, 2, false)),
-            ("achc", macho(&both, true, 2, true)),
+            ("cirka", macho_of("cirka", &both, true, 2, false)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
         ],
     );
     let (code, out) = check("macos", &d, &[]);
@@ -1525,17 +1710,17 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
     write_all(
         &d,
         &[
-            ("cirka", macho(&[CPU_X86_64], false, 2, false)),
-            ("achc", macho(&[CPU_X86_64], false, 2, false)),
+            ("cirka", macho_of("cirka", &[CPU_X86_64], false, 2, false)),
+            ("achc", macho_of("achc", &[CPU_X86_64], false, 2, false)),
         ],
     );
     let (code, out) = check("macos", &d, &["--arch", "x86_64"]);
     assert_eq!(code, 0, "{out}");
     // The walk of the load commands is bounded by the sizes in the header:
     // a command that runs past them, or too many, is a failure, not a hang.
-    let mut cut = macho(&[CPU_ARM64], false, 2, true);
+    let mut cut = macho_of("cirka", &[CPU_ARM64], false, 2, true);
     cut[36..40].copy_from_slice(&0x7FFF_0000u32.to_le_bytes());
-    let mut many = macho(&[CPU_ARM64], false, 2, true);
+    let mut many = macho_of("cirka", &[CPU_ARM64], false, 2, true);
     many[16..20].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
     for (bad, why) in [(cut, "a load command of size"), (many, "load commands")] {
         write_all(&d, &[("cirka", bad.clone()), ("achc", bad)]);
@@ -1688,8 +1873,14 @@ fn darwin_archive_listing(cpu: u32, member: &[u8], names: &[&str]) -> Vec<u8> {
 #[test]
 fn the_checker_reads_the_macos_runtime_archives() {
     let d = fresh("rt-mac");
-    let cli = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
-    write_all(&d, &[("cirka", cli.clone()), ("achc", cli)]);
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
     let mut object = vec![0u8; 64];
     put32(&mut object, 0, 0xFEED_FACF);
     put32(&mut object, 12, 1);

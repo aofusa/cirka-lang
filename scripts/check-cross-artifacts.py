@@ -48,6 +48,7 @@ import os
 import re
 import struct
 import sys
+import tempfile
 
 # DLLs that a bare Windows does not have (the Visual C++ redistributable
 # package installs them), and the dynamic universal C runtime. The C runtime
@@ -249,13 +250,17 @@ def macho_slice(data, off):
 
 def program_problem(name, cpu, piece):
     """Why the slice `piece` (for `cpu`) of the compiler `name` is not that
-    compiler: it holds the other compiler's usage text. None when it does
-    not, and for a name that is neither."""
+    compiler: it holds the other compiler's usage text, or neither text. A
+    slice must hold its own usage text and not the other's. None when it
+    does, and for a name that is neither."""
     if name not in USAGE_MARKS:
         return None
+    where = f"the {CPU_NAMES.get(cpu, hex(cpu))} slice of {name}"
     for other, mark in USAGE_MARKS.items():
         if other != name and mark in piece:
-            return f"the {CPU_NAMES.get(cpu, hex(cpu))} slice of {name} is {other} (it holds {other}'s usage text)"
+            return f"{where} is {other} (it holds {other}'s usage text)"
+    if USAGE_MARKS[name] not in piece:
+        return f"{where} holds no usage text of {name} (it is not {name})"
     return None
 
 
@@ -279,6 +284,14 @@ def check_macho(path, arch):
                 off, length = struct.unpack_from(">QQ", data, e + 8)
             else:
                 off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
+            name = CPU_NAMES.get(cpu, hex(cpu))
+            if length == 0:
+                raise Bad(f"fat entry for cpu {name}: offset {off:#x}, length 0 (an empty slice)")
+            if off + length > len(data):
+                raise Bad(
+                    f"fat entry for cpu {name}: offset {off:#x}, length {length:#x}"
+                    f" do not fit in the file of {len(data)} bytes"
+                )
             slices.append((cpu, macho_slice(data, off)))
             pieces.append((cpu, data[off : off + length]))
         for cpu, (inner, _, _) in slices:
@@ -642,8 +655,67 @@ def self_test():
     expect("achc's slice in cirka", got, "the arm64 slice of cirka is achc (it holds achc's usage text)")
     got = program_problem("achc", CPU_X86_64, b"usage: cirka <")
     expect("cirka's slice in achc", got, "the x86_64 slice of achc is cirka (it holds cirka's usage text)")
-    expect("no usage text", program_problem("achc", CPU_ARM64, b"plain"), None)
+    got = program_problem("achc", CPU_ARM64, b"plain")
+    expect("no usage text", got, "the arm64 slice of achc holds no usage text of achc (it is not achc)")
     expect("another file", program_problem("other", CPU_ARM64, b"usage: cirka <"), None)
+
+    def exe(cpu, text):
+        # A 64-bit Mach-O executable with one LC_CODE_SIGNATURE command (16
+        # bytes) and `text` after the header.
+        cmd = struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, 1, len(cmd), 0, 0)
+        return head + cmd + text
+
+    def fat(entries, wide, cut=0):
+        # `entries`: (cpu, slice) pairs. `cut` bytes are dropped from the end.
+        size = 32 if wide else 20
+        pos = 8 + size * len(entries)
+        out = struct.pack(">II", FAT_MAGIC_64 if wide else FAT_MAGIC, len(entries))
+        body = b""
+        for cpu, piece in entries:
+            pad = -(pos + len(body)) % 16
+            body += b"\0" * pad
+            off = pos + len(body)
+            if wide:
+                out += struct.pack(">IIQQII", cpu, 0, off, len(piece), 4, 0)
+            else:
+                out += struct.pack(">IIIII", cpu, 0, off, len(piece), 4)
+            body += piece
+        return (out + body)[: len(out + body) - cut]
+
+    def macho_file(name, data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, name)
+            with open(path, "wb") as f:
+                f.write(data)
+            try:
+                return check_macho(path, "universal2" if data[:2] in (b"\xca\xfe", b"\xbe\xba") else "aarch64")
+            except Bad as e:
+                return "Bad: " + str(e)
+
+    cirka_text = b"usage: cirka <build|run>"
+    achc_text = b"usage: achc <build|run>"
+    both = lambda t: [(CPU_X86_64, exe(CPU_X86_64, t)), (CPU_ARM64, exe(CPU_ARM64, t))]
+    for wide in (False, True):
+        shape = "fat64" if wide else "fat32"
+        expect(f"{shape} good", macho_file("cirka", fat(both(cirka_text), wide)).startswith("Mach-O fat"), True)
+        got = macho_file("cirka", fat(both(b"plain"), wide))
+        expect(f"{shape} neither text", "holds no usage text of cirka" in got, True)
+        got = macho_file("cirka", fat(both(achc_text), wide))
+        expect(f"{shape} the other's text", "slice of cirka is achc" in got, True)
+        got = macho_file("cirka", fat(both(cirka_text), wide, cut=4))
+        expect(f"{shape} entry past the end", "do not fit in the file of" in got, True)
+        empty = bytearray(fat(both(cirka_text), wide))
+        # The first entry's length: after cputype and cpusubtype, and the offset.
+        at, width = (8 + 16, 8) if wide else (8 + 12, 4)
+        empty[at : at + width] = bytes(width)
+        got = macho_file("cirka", bytes(empty))
+        expect(f"{shape} empty entry", "length 0 (an empty slice)" in got, True)
+    expect("thin good", macho_file("achc", exe(CPU_ARM64, achc_text)).startswith("Mach-O thin"), True)
+    got = macho_file("achc", exe(CPU_ARM64, b"plain"))
+    expect("thin neither text", "holds no usage text of achc" in got, True)
+    got = macho_file("achc", exe(CPU_ARM64, cirka_text))
+    expect("thin the other's text", "slice of achc is cirka" in got, True)
 
     arm = macho_object(CPU_ARM64)
     sym = symdef(["_cirka_force", "_main", "_cirka_panic"])
