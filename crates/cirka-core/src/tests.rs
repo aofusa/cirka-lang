@@ -4638,7 +4638,9 @@ fn lifted_loops_keep_room_for_small_copies() {
     // inherits all of `main`'s copies, as many as its size, which leaves
     // no allowance. The copies a binding made itself never use up
     // CASE_COPY_BUDGET, so the `&&` in the loop still becomes branches
-    // (FEAT-1029): no `Bool` is built or examined (BUG-0281).
+    // (FEAT-1029): no `Bool` is built or examined (BUG-0281). Whether
+    // `main` really spent as much as the loop's size depends on the order
+    // it is simplified in; `opt::room_tests` checks the room directly.
     let mut chain = "0".to_string();
     for k in (0..16).rev() {
         chain = format!(
