@@ -48,5 +48,11 @@ const uint32_t vulkan_graphics_errors_ubo_frag_spv[] =
 
 size_t vulkan_graphics_errors_ubo_frag_spv_size(void) { return sizeof vulkan_graphics_errors_ubo_frag_spv; }
 
+const uint32_t vulkan_graphics_errors_rowmajor_vert_spv[] =
+#include "rowmajor.vert.spv.inc"
+;
+
+size_t vulkan_graphics_errors_rowmajor_vert_spv_size(void) { return sizeof vulkan_graphics_errors_rowmajor_vert_spv; }
+
 /* Words that are not SPIR-V code (no magic number). */
 const uint32_t vulkan_graphics_errors_junk[] = {1, 2, 3, 4, 5, 6, 7, 8};

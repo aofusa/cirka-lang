@@ -4328,8 +4328,47 @@ private fn resourcesCheck(xs : List Instr, texture : Bool) -> Result String () {
   }
 }
 
--- The size in bytes of the member `i` (of type `t`) of the struct `st`.
-private fn memberSize(xs : List Instr, st : Int, i : Int, t : Int) -> Maybe Int {
+-- Sizes of push constants saturate above 128 bytes (the most a pipeline
+-- declares) at 129, so no product or sum of words from the code can wrap
+-- around and pass the check.
+private fn capSize(x : Int) -> Int { if (x > 128) { 129 } else { x } }
+
+private fn capMul(a : Int, b : Int) -> Int { if (a > 128 || b > 128) { 129 } else { capSize (a * b) } }
+
+private fn capAdd(a : Int, b : Int) -> Int { if (a > 128 || b > 128) { 129 } else { capSize (a + b) } }
+
+-- The number of components of a vector type.
+private fn vectorCount(xs : List Instr, t : Int) -> Maybe Int {
+  match typeDef xs t {
+    Just (MkInstr op ops) => if (op == 23) {
+      match ops {
+        _ :: _ :: n :: _ => Just n;
+        _ => Nothing;
+      }
+    } else {
+      Nothing
+    };
+    Nothing => Nothing;
+  }
+}
+
+-- The size of a matrix member: MatrixStride times the columns, or times
+-- the rows (the components of a column) when the member is RowMajor (4).
+private fn matrixSize(xs : List Instr, st : Int, i : Int, ops : List Int) -> Maybe Int {
+  match (ops, memberDeco xs st i 7) {
+    (_ :: col :: cols :: _, Just stride) => if (isJust (memberDeco xs st i 4)) {
+      fmap (\rows => capMul rows stride) (vectorCount xs col)
+    } else {
+      Just (capMul cols stride)
+    };
+    (_, _) => Nothing;
+  }
+}
+
+-- The size in bytes of the member `i` (of type `t`) of the struct `st`;
+-- structs nest at most 8 deep (a struct that holds itself is not valid
+-- SPIR-V, and must not loop).
+private fn memberSize(xs : List Instr, st : Int, i : Int, t : Int, depth : Int) -> Maybe Int {
   match typeDef xs t {
     Nothing => Nothing;
     Just (MkInstr op ops) => if (op == 21 || op == 22) {
@@ -4337,20 +4376,17 @@ private fn memberSize(xs : List Instr, st : Int, i : Int, t : Int) -> Maybe Int 
     } else if (op == 23) {
       fmap (\kn => vectorBytes kn) (ioType xs t)
     } else if (op == 24) {
-      match (ops, memberDeco xs st i 7) {
-        (_ :: _ :: cols :: _, Just stride) => Just (cols * stride);
-        (_, _) => Nothing;
-      }
+      matrixSize xs st i ops
     } else if (op == 28) {
       match ops {
         _ :: _ :: lenId :: _ => match (constValue xs lenId, decoValue xs t 6) {
-          (Just n, Just stride) => Just (n * stride);
+          (Just n, Just stride) => Just (capMul n stride);
           (_, _) => Nothing;
         };
         _ => Nothing;
       }
     } else if (op == 30) {
-      structSize xs t
+      structSizeAt xs t (depth + 1)
     } else {
       Nothing
     };
@@ -4363,29 +4399,43 @@ private fn vectorBytes(kn : (Int, Int)) -> Int {
   }
 }
 
-private fn memberEnds(xs : List Instr, st : Int, i : Int, x3 : List Int) -> Maybe (List Int) {
+private fn memberEnds(
+  xs : List Instr,
+  st : Int,
+  i : Int,
+  x3 : List Int,
+  depth : Int
+) -> Maybe (List Int) {
   match x3 {
     Nil => Just Nil;
-    t :: rest => match (memberDeco xs st i 35, memberSize xs st i t) {
-      (Just off, Just size) => fmap (\more => (off + size) :: more) (memberEnds xs st (i + 1) rest);
+    t :: rest => match (memberDeco xs st i 35, memberSize xs st i t depth) {
+      (Just off, Just size) =>
+        fmap (\more => capAdd off size :: more) (memberEnds xs st (i + 1) rest depth);
       (_, _) => Nothing;
     };
   }
 }
 
-private fn structSize(xs : List Instr, st : Int) -> Maybe Int {
-  match typeDef xs st {
-    Just (MkInstr op ops) => if (op == 30) {
-      match ops {
-        _ :: members => fmap (\ends => foldl (\a, b => max a b) 0 ends) (memberEnds xs st 0 members);
-        Nil => Nothing;
-      }
-    } else {
-      Nothing
-    };
-    Nothing => Nothing;
+private fn structSizeAt(xs : List Instr, st : Int, depth : Int) -> Maybe Int {
+  if (depth > 8) {
+    Nothing
+  } else {
+    match typeDef xs st {
+      Just (MkInstr op ops) => if (op == 30) {
+        match ops {
+          _ :: members =>
+            fmap (\ends => foldl (\a, b => max a b) 0 ends) (memberEnds xs st 0 members depth);
+          Nil => Nothing;
+        }
+      } else {
+        Nothing
+      };
+      Nothing => Nothing;
+    }
   }
 }
+
+private fn structSize(xs : List Instr, st : Int) -> Maybe Int { structSizeAt xs st 0 }
 
 -- The size of the push constant block of a stage (0 when it has none).
 private fn pushSize(xs : List Instr) -> Result String Int {

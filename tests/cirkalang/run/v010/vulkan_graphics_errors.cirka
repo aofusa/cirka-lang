@@ -26,6 +26,8 @@ extern "C" {
   fn samplerVertCode() -> Ptr CUInt = "&vulkan_graphics_errors_sampler_vert_spv";
   fn vulkan_graphics_errors_sampler_vert_spv_size() -> IO CSize;
   fn uboFragCode() -> Ptr CUInt = "&vulkan_graphics_errors_ubo_frag_spv";
+  fn rowMajorCode() -> Ptr CUInt = "&vulkan_graphics_errors_rowmajor_vert_spv";
+  fn vulkan_graphics_errors_rowmajor_vert_spv_size() -> IO CSize;
   fn vulkan_graphics_errors_ubo_frag_spv_size() -> IO CSize;
   fn junkCode() -> Ptr CUInt = "&vulkan_graphics_errors_junk";
 }
@@ -53,6 +55,13 @@ fn spriteAttrsWith(a : Vk.Attr) -> List Vk.Attr {
 
 fn spriteDesc(vert : Vk.Shader, frag : Vk.Shader, attrs : List Vk.Attr) -> Vk.GraphicsDesc {
   Vk.MkGraphicsDesc vert frag attrs (Vk.WordFloat :: Vk.WordFloat :: Nil) 1 Vk.AlphaBlend Vk.NoDepth
+}
+
+-- 6 push constants (24 bytes) for a block of a vec2 and a row-major
+-- mat2x4 (8 + 4 rows of 8 bytes = 40 bytes; counting the 2 columns would
+-- give 24).
+fn rowMajorDesc(vert : Vk.Shader, frag : Vk.Shader) -> Vk.GraphicsDesc {
+  Vk.MkGraphicsDesc vert frag Vk.spriteAttrs (map (\_ => Vk.WordFloat) (range 1 6)) 1 Vk.AlphaBlend Vk.NoDepth
 }
 
 fn spriteLike[implicit s : _](
@@ -121,6 +130,7 @@ fn pipelines[implicit s : _](
   bad <- shader badInputCode vulkan_graphics_errors_badinput_vert_spv_size;
   samplerVert <- shader samplerVertCode vulkan_graphics_errors_sampler_vert_spv_size;
   uboFrag <- shader uboFragCode vulkan_graphics_errors_ubo_frag_spv_size;
+  rowMajor <- shader rowMajorCode vulkan_graphics_errors_rowmajor_vert_spv_size;
   e1 <- Vk.attempt (Vk.spritePipeline g bad sf);
   e2 <- Vk.attempt (Vk.spritePipeline g sf sf);
   e3 <- Vk.attempt (Vk.spritePipeline g (Vk.spirv junkCode 32) sf);
@@ -133,6 +143,7 @@ fn pipelines[implicit s : _](
   e10 <- Vk.attempt (Vk.spritePipeline g sv mf);
   e11 <- Vk.attempt (Vk.meshPipeline g sv mf);
   e12 <- Vk.attempt (Vk.meshPipeline g mv sf);
+  e13 <- Vk.attempt (spriteLike g (rowMajorDesc rowMajor sf));
   pure
     (describe "vertex input differs from the attribute" e1
       :: describe "fragment shader as the vertex shader" e2
@@ -146,6 +157,7 @@ fn pipelines[implicit s : _](
       :: describe "fragment input that the vertex shader does not write" e10
       :: describe "mesh pipeline with the sprite vertex shader" e11
       :: describe "mesh pipeline with the sprite fragment shader" e12
+      :: describe "row-major matrix larger than 6 declared push constants" e13
       :: Nil)
 }
 
@@ -217,7 +229,7 @@ fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
         :: describe "read-back of a target in flight" e17
         :: describe "read before waiting" e18
         :: ("2 x 3 of 5 pixels: " ++ pictureResult (I.pictureFrom 2 3 (1 :: 2 :: 3 :: 4 :: 5 :: Nil)))
-        :: ("after the errors, lower right red: " ++ show (pixelIs pic 6 6 (I.rgba 255 0 0 255)))
+        :: ("after the errors, inside the triangle (7, 5) red: " ++ show (pixelIs pic 7 5 (I.rgba 255 0 0 255)))
         :: ("after the errors, upper left black: " ++ show (pixelIs pic 1 1 black))
         :: Nil))
 }

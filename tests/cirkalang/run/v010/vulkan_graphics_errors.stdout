@@ -10,6 +10,7 @@ uniform buffer at binding 1: Invalid "the fragment shader has resources other th
 fragment input that the vertex shader does not write: Invalid "a fragment shader input is not a vertex shader output of the same type"
 mesh pipeline with the sprite vertex shader: Invalid "the vertex attribute at location 0 differs from the vertex shader's input"
 mesh pipeline with the sprite fragment shader: Invalid "a fragment shader input is not a vertex shader output of the same type"
+row-major matrix larger than 6 declared push constants: Invalid "a shader's push constants are larger than the pipeline declares"
 two indices: Invalid "an index buffer holds a multiple of 3 indices (a list of triangles)"
 no indices: Invalid "an index buffer holds at least one index"
 index 2^32 - 1: Invalid "an index is larger than the device's maxDrawIndexedIndexValue"
@@ -29,5 +30,5 @@ copy to a texture in flight: Invalid "submit: a buffer is in use by a submission
 read-back of a target in flight: Invalid "submit: a buffer is in use by a submission in flight"
 read before waiting: Invalid "the buffer is in use by a submission in flight"
 2 x 3 of 5 pixels: a picture of w x h pixels holds w * h pixels
-after the errors, lower right red: True
+after the errors, inside the triangle (7, 5) red: True
 after the errors, upper left black: True

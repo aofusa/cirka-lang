@@ -17,6 +17,7 @@ nudged, tolerance 0: 2 pixels over, largest 3
 nudged, tolerance 1: 1 pixels over, largest 3
 nudged, tolerance 3: 0 pixels over, largest 3
 file: True
+read a directory: True
 200 x 110 png: 88183 bytes, crc32 90325fb0
 2 x 2 of 3 pixels: a picture of w x h pixels holds w * h pixels
 0 x 4: a picture's width and height are from 1 to 16777216

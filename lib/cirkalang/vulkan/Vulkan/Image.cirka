@@ -290,14 +290,14 @@ private fn chunk(kind : List Int, body : List Int) -> List Int {
   append (be32 (length body)) (append kind (append body (be32 (crc32 (append kind body)))))
 }
 
--- Deflate blocks that store the bytes: at most 65535 bytes each, the last
--- one marked final.
-private fn storedBlocks(bytes : List Int) -> List Int {
-  let n = length bytes;
+-- Deflate blocks that store the `n` bytes: at most 65535 bytes each, the
+-- last one marked final. The length of the rest is passed down, so the
+-- bytes are walked once.
+private fn storedBlocks(n : Int, bytes : List Int) -> List Int {
   if (n <= 65535) {
     1 :: append (le16 n) (append (le16 (primXorInt n 65535)) bytes)
   } else {
-    0 :: append (le16 65535) (append (le16 0) (append (takeN 65535 bytes) (storedBlocks (dropN 65535 bytes))))
+    0 :: append (le16 65535) (append (le16 0) (append (takeN 65535 bytes) (storedBlocks (n - 65535) (dropN 65535 bytes))))
   }
 }
 
@@ -315,7 +315,7 @@ fn png(pic : Picture) -> List Int {
   let h = pictureHeight pic;
   let raw = scanlines w (pictureWords pic);
   let header = append (be32 w) (append (be32 h) (8 :: 6 :: 0 :: 0 :: 0 :: Nil));
-  let zlib = 120 :: 1 :: append (storedBlocks raw) (be32 (adler32 raw));
+  let zlib = 120 :: 1 :: append (storedBlocks (length raw) raw) (be32 (adler32 raw));
   append
     (137 :: 80 :: 78 :: 71 :: 13 :: 10 :: 26 :: 10 :: Nil)
     (append
@@ -343,11 +343,22 @@ private fn writeOpen(
 private fn writeAllBytes(path : String, f : Ptr (), bytes : List Int) -> IO (Result String ()) do {
   let n = length bytes;
   p <- mallocBytes (n + 1);
+  r <- if (isNull p) { pure (Err ("cannot write " ++ path)) } else { writeFrom path f bytes n p };
+  c <- fclose f;
+  pure (if (fromCInt c == 0) { r } else { Err ("cannot write " ++ path) })
+}
+
+private fn writeFrom(
+  path : String,
+  f : Ptr (),
+  bytes : List Int,
+  n : Int,
+  p : Ptr CUChar
+) -> IO (Result String ()) do {
   _done <- pokeArray p (map MkCUChar bytes);
   wrote <- fwrite (castPtr p) (MkCSize 1) (MkCSize n) f;
   _done <- freeBytes p;
-  c <- fclose f;
-  pure (if (fromCSize wrote == n && fromCInt c == 0) { Ok () } else { Err ("cannot write " ++ path) })
+  pure (if (fromCSize wrote == n) { Ok () } else { Err ("cannot write " ++ path) })
 }
 
 -- The bytes of the file `path`.
@@ -374,12 +385,30 @@ private fn readAllBytes(path : String, f : Ptr ()) -> IO (Result String (List In
   pure r
 }
 
-private fn readSome(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) do {
+-- A directory can open and report the largest size (`ftell` gives
+-- 2^63 - 1 on Linux): the size must leave room for one more byte, the
+-- memory must be there, and only the bytes that `fread` read are looked
+-- at.
+private fn readSome(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) {
+  if (n >= 9223372036854775807) { pure (Err ("cannot read " ++ path)) } else { readInto path f n }
+}
+
+private fn readInto(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) do {
   p <- mallocBytes (n + 1);
+  if (isNull p) { pure (Err ("cannot read " ++ path)) } else { readFilled path f n p }
+}
+
+private fn readFilled(
+  path : String,
+  f : Ptr (),
+  n : Int,
+  p : Ptr CUChar
+) -> IO (Result String (List Int)) do {
   got <- fread (castPtr p) (MkCSize 1) (MkCSize n) f;
-  xs <- peekArray n p;
+  let k = fromCSize got;
+  xs <- peekArray (if (k == n) { k } else { 0 }) p;
   _done <- freeBytes p;
-  pure (if (fromCSize got == n) { Ok (map unbyte xs) } else { Err ("cannot read " ++ path) })
+  pure (if (k == n) { Ok (map unbyte xs) } else { Err ("cannot read " ++ path) })
 }
 
 private fn unbyte(x0 : CUChar) -> Int {

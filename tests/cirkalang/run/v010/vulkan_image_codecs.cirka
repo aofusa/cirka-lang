@@ -2,12 +2,14 @@
 -- without a GPU: text and binary PPM and PNG of a small fixed picture
 -- (printed as hexadecimal), the checksums of PNG and zlib on known
 -- values, a PNG larger than one stored deflate block, pixels, the
--- comparison of pictures, and a file written and read back.
+-- comparison of pictures, a file written and read back, and a directory
+-- that cannot be read.
 import Foreign;
 import Vulkan.Image as I;
 
 extern "C" {
   fn vulkan_image_codecs_path() -> IO (Ptr CChar);
+  fn vulkan_image_codecs_dir() -> IO (Ptr CChar);
   fn removeFile(Ptr CChar) -> IO CInt = "remove";
 }
 
@@ -87,6 +89,15 @@ fn fileCheck(pic : I.Picture) -> IO String do {
   pure (fileLine w r bytes)
 }
 
+-- A directory opens for reading on Linux and reports the largest size:
+-- `readBytes` gives an error, never a crash.
+fn dirCheck() -> IO String do {
+  cdir <- vulkan_image_codecs_dir;
+  dir <- peekCString cdir;
+  r <- I.readBytes dir;
+  pure ("read a directory: " ++ show (isErr r))
+}
+
 fn fileLine(w : Result String (), r : Result String (List Int), bytes : List Int) -> String {
   match (w, r) {
     (Ok _, Ok back) => "file: " ++ show (back == bytes);
@@ -119,7 +130,9 @@ fn report(pic : I.Picture) -> IO () do {
     Err m => putStrLn m;
   };
   line <- fileCheck pic;
-  putStrLn line
+  putStrLn line;
+  dirLine <- dirCheck;
+  putStrLn dirLine
 }
 
 fn main() -> IO () do {
