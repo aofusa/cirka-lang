@@ -57,6 +57,14 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 - Vulkan の面は `SDL_Vulkan_GetInstanceExtensions` の名前を `Vulkan` のインスタンスに足し、`SDL_Vulkan_CreateSurface` で作る。
 - 音声は `SDL_OpenAudioDeviceStream(既定の出力, &spec, NULL, NULL)` の押し込みの流れ。コールバックを渡さないので、SDL の音声のスレッドは CirkaLang に入らない (§6.3)。
 - macOS の主スレッドの制約は §6.1。
+- 実装 (P4-4e1) で決めた細部:
+  - `Gui.Sdl.Sys`: SDL3 の関数を C の名前ではなく小文字で始まる名前 (`sdlInit`・`createWindow`・`pollEvent` …、`= "SDL_…"`) で宣言する。主スレッドの関数のアドレスは `…Address` (`sdlInitAddress` など、`= "&SDL_…"`) で、型は呼び出しと同じ C のシグネチャの `FunPtr` (1 つの記号の LLVM の宣言は 1 つなので、呼び出しとアドレスのシグネチャを一致させる)。`FunPtr` の型はブロックの中の別名 (`FlagsBoolFn`・`SizeFn` など) にする。
+  - ランタイムの `cirka_main_thread_call` も `Gui.Sdl.Sys` に `mainThreadCall : Ptr () -> CULong -> CULong -> CULong -> CULong -> IO CULong` として宣言する (`link` のない `extern "C"`)。関数は `castFunPtrToPtr` で渡す。
+  - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
+  - 定数は `fn name() -> Int { n }` (初期化の印 `initVideo` など、ウィンドウの印 `windowVulkan` など、`audioF32`・`audioDeviceDefaultPlayback`、`SDL_AudioSpec` の位置 `audioSpec…Offset`・`audioSpecSize`)。
+  - `Gui.Sdl.Decode`: `decodeEvent : Float -> List Int -> String -> Maybe Event` (画素の倍率・128 バイト・写した文字列)。128 バイトより短い並びと知らない種類は `Nothing`。各バイトは 256 の剰余で 0..255 に収めて読むので、どんな入力でも止まらない。
+    裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。裏方は `eventType` が `eventTextInput` のとき、次の SDL の呼び出しの前に `textTextOffset` のポインタの文字列を写す。
+    位置・大きさ・種類の番号はすべて名前の付いた定数 (`keyScancodeOffset`・`keyModSize`・`eventKeyDown` など) で、`layout_check.c` がそれぞれを確かめる。整数の欄は `unsignedAt`・`signedAt` (1・2・4・8 バイト、リトルエンディアン。8 バイトの符号なしは `Int` に入らないので符号付きの値になる)、`float` の欄は `f32FromBits` (整数の計算で binary32 を正確に作る。NaN・無限大・−0.0 は 0.0) で読む。
 
 ### 2.4 FEAT-1043・FEAT-1044 は先に片付けない
 
@@ -224,6 +232,8 @@ data Event {
   SDL の裏方は番号を写さずに渡せ、ヘッドレスの台本も同じ定数で書ける。ゲームは物理のキー (配列に依らない) を、文字の入力は `TextInput` を使う。
 - 座標は **ウィンドウの画像の画素** (左上が 0, 0)。高 DPI では SDL の座標 (点) に画素の倍率 (`SDL_GetWindowSizeInPixels` の幅 / `SDL_GetWindowSize` の幅、§2.3) を掛ける。スプライトの座標 (2.6.7) と同じ単位なので、マウスの位置にそのまま描ける。
 - ゲームパッドの軸の値は SDL の `Sint16` を 32767 で割り、−1..1 に収める。ゲームパッドは `PadAdded` のときに裏方が開き (`SDL_OpenGamepad`)、`PadRemoved` で閉じる。
+- **`SDL_EVENT_QUIT` も `CloseRequested` にする** (P4-4e1)。Ctrl-C (SIGINT)・macOS の Cmd-Q・ログアウトは `SDL_EVENT_QUIT` だけを送るので、写さないと繰り返しが終わらない。代わりに、最後のウィンドウを閉じると SDL3 は既定で `SDL_EVENT_WINDOW_CLOSE_REQUESTED` と `SDL_EVENT_QUIT` の両方を送るので、`CloseRequested` が 2 つ続くことがある。利用者は最初の 1 つで `Quit` を返せばよい。
+- 大きさの変化は `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` (画素) だけを `Resized` にし、`SDL_EVENT_WINDOW_RESIZED` (点) は飛ばす (1 つの変化に 1 つの `Resized`)。ホイールは倍率を掛けない。向きが反転 (`SDL_MOUSEWHEEL_FLIPPED`) なら `0.0 - x` で符号を変える (0 は −0 にしない)。
 
 ### 5.2 ウィンドウ
 
@@ -412,6 +422,9 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 - **SDL3 のプログラムのコンパイル** (P4-4e): `tests/cirkalang.rs` に `gui_sdl_programs_compile` を足す。見本のプログラム (§8.2) を Core・MIR・LLVM IR (-O0 と -O2) まで作り、`opt -passes=verify` を通す。リンクしない (CI に SDL3 はない)。これで `Gui.Sdl` と見本の型と FFI の宣言が CI で毎回確かめられる。
 - 番号の定数 (`Gui` のキー・ボタン・軸) の表は、§8.2 の `layout_check.c` が SDL3 のヘッダの列挙の値と `_Static_assert` で比べる。
+  `layout_check.c` の確かめはすべて `CHECK(<C の式>, <10 進の数>, "<モジュール>.<名前>");` の 1 行の形で書く (`CHECK` は `_Static_assert` のマクロ)。
+  `tests/cirkalang.rs` の `gui_sdl_layout_check_matches_the_library` (SDL3 も C のコンパイラも要らない) が、各 `CHECK` の数がそのモジュールの `fn <名前>() -> Int { <数> }` と等しいこと、
+  `Gui.Sdl.Decode` と `Gui.Sdl.Sys` のすべての定数と `Gui` のキー・物理のキー・修飾キー・マウスのボタン・ゲームパッドのボタンと軸の定数に `CHECK` があることを確かめる。片側にしかない名前はどちらの向きでも失敗にする (P4-4e1)。
 
 ### 8.2 Windows と macOS のクロスビルド (`ci-cross`)
 

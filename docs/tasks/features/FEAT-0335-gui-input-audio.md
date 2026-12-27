@@ -44,3 +44,6 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   `BackendOps` には音声を開く関数を足し、押し込む・数える・閉じるは開いた流れの表 `AudioOps` に置いた (§5.6)。容量は 1 フレームから 10 秒分 (§5.5)。
   `VkIO` は線形な `Audio` を運べないので、`withWindowAudio` が `Audio` をウィンドウのリージョンに `Sound s` として貸す (§5.5、ADR-386 に追記)。
 - 2026-12-27: P4-4d。`cirka_main_thread_call` と頼みの待ち行列を `crates/cirka-runtime/src/main_thread.rs` に置いた。macOS だけ `start.rs` で最初のスレッドが受け持つ (`main` のスレッドを作る前に始め、プロセスが終わるまで止めない。レビューの指摘で、終了の処理の間も最初のスレッドで動くようにした)。Linux と Windows は呼んだスレッドで呼ぶ。単体テストは試験用のスレッドを最初のスレッドに見立てる (別のスレッドからの呼び出し・N×M の同時呼び出し・受け持つスレッドがないとき・受け持つスレッド自身から・止める間に積まれた頼み)。macOS の部分は CI のクロスビルドだけで確かめた。実機の Mac では動かしていない (設計 §6.1、P4-4g の遠隔の確認で見る)。
+- 2026-12-27: P4-4e1 (P4-4e の前半。ウィンドウを開かない部分)。`Gui.Sdl.Sys` (SDL3 の関数・主スレッドの関数のアドレス・`mainThreadCall`・定数)、純粋な `Gui.Sdl.Decode` (`decodeEvent`、binary32 は整数の計算で正確に作る)、`lib/cirkalang/gui/sdl/layout_check.c` (`CHECK` の 150 行) を書いた。
+  試験は `gui_sdl_decode` (期待出力は手書き)、`gui_sdl_layout_check_matches_the_library` (C のファイルとライブラリの定数が両方の向きで一致)、`fail/vulkan/gui_sound_escape` (`Sound s` がリージョンの外に出ない、E1200)。
+  `SDL_EVENT_QUIT` も `CloseRequested` にした (設計 §5.1)。SDL3 の位置と番号は本物のヘッダでまだ確かめていない (P4-4f のクロスビルドで `layout_check.c` をコンパイルして確かめる)。`Gui.Sdl`・見本・`gui_sdl_programs_compile` は P4-4e2。
