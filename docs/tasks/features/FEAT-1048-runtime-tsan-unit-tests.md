@@ -48,3 +48,8 @@ Phase 4 の条件ではない。
     (fence はなく、`--cfg cirka_tsan` では記述子の I/O が libc を通る)。注意: `alloc.rs` の `REGION_STATE` の `mode`・`base`・`size` は
     `init` が `HEAP_LOCK` の下で書き、`raw_alloc_slow`・`dealloc` が錠なしで読む。今のテストは `TEST_LOCK` で順序が付くが、
     `TEST_LOCK` を取らずに確保するテストを足すと、TSan が競合として報告しうる。
+- 2026-12-27 CI の run 52165080926 (5f5fe946): TSan の段が `tests::mvar_and_channel_between_threads` でデータ競合を 1 件報告した
+  (`halt_on_error=1` のため、報告までに通ったのは 35 本)。受け手が `(*v).rc` を普通の読みで読み、送り手がチャネルに送った後の
+  `cirka_drop` (`dec_dies` の `fetch_add`) と並んだ。テストの読みの競合で、ランタイムは数を `object::rc` (原子的な読み) で読む。
+  テストを `rc(v)` に直した。ほかの対象テストの普通の読みは順序が付く: `shared_thunk_is_evaluated_once` の値の数と `kind` は
+  全スレッドの join の後、`spawn_and_join` の結果の数は、結果が MVar の錠の下で渡され、渡したスレッドがその後は結果に触れない。
