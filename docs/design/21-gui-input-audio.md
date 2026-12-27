@@ -110,6 +110,11 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
   待ち行列が足りなければ足りない分を 0 (無音) で埋め、その数を不足 (underrun) に数える。
 - ウィンドウなしで音声だけを試すときは `advanceAudio` で装置を進める。
 - 受け皿は `f32` の値で持ち (押し込んだ `Float` を `f32` に丸めた値)、`sinkSamples` で `List Float` として読む。試験は 2 進で正確に表せる値 (0.5・−0.25 など) を押し込み、そのまま一致を求める。受け皿の大きさの上限を設定で決め、超えた分は数だけを数える (試験のメモリを抑える)。
+- 実装 (P4-4c): 装置と受け皿は `Sink` という値にまとめる。`backend` は純粋な値なので、ウィンドウと音声が共有する状態 (`MVar`) を作れないからである。
+  - `newSink : Settings -> IO Sink` が装置を作り、`sinkBackend : List Cue -> Sink -> Backend` がその装置で音声を開く裏方を作る (`fps` と表示の有無は `Sink` の設定)。`backend` の裏方の `openAudio` は `AudioFailed` (装置がない)。
+  - `sinkBackend` のウィンドウは、`events` が 2 つ目以後のフレームを始めるたびに装置を 1 フレーム進める (フレーム 0 からフレーム 1 までの時間で 1 フレーム分を出す)。`advanceAudio : Sink -> Int -> IO ()` は指定のフレームの数だけ進める。
+  - 端数の配り方の `n` は、流れを開いてから進めたフレームの数 (1 から)。開いていない間は何も出さない。
+  - `withSinkLimit n` が受け皿の上限 (標本の数、既定 262144)、`sinkDropped` が上限で捨てた標本の数。1 つの `Sink` で同時に開ける流れは 1 つで、2 つ目は `AudioFailed`。閉じれば開き直せる (受け皿の中身は残る)。
 
 ## 4. Vulkan の WSI (ADR-386)
 
@@ -291,6 +296,14 @@ closeAudio : (lin a : Audio) -> IO ()
 - `Audio` は線形な値で、`impl Release` で閉じる (捨てても漏れない。`Std.Net` のソケットと同じ)。欄の `AudioOps` は関数の表なので `many` にする (20-net-http.md §9.1 の `Conn` と同じ書き方)。
   SDL の裏方は `SDL_InitSubSystem(SDL_INIT_AUDIO)` を開くたびに、`SDL_QuitSubSystem` を閉じるたびに呼ぶ (SDL は数を数える)。ウィンドウと音声の寿命は独立である。
 - `Std.Dense` の `F32` の配列 (19-dense-simd.md) が入ったら、それを押し込む関数を足す (Phase 5)。今は `List Float` を裏方が `f32` の領域 (`mallocBytes`、作るときに容量分を 1 つ) に書いてから渡す。
+- 実装 (P4-4c) で決めた細部:
+  - 構成子は `MkAudio : (many ops : AudioOps) -> (many buf : Ptr ()) -> (many spec : AudioSpec) -> Audio`。押し込みの検査にチャネル数と容量が要るので `AudioSpec` も持ち、組み直すために 3 つとも `many` にする。
+  - 容量は 1 フレームから 10 秒分 (`rate * 10`) まで。それ以外は `Invalid` (領域の大きさを抑える)。`audioSpec` の容量は `rate / 10`。
+  - `Gui` が切り詰めた標本を `f32` で領域に書き、裏方は領域とフレームの数を受け取って入るだけ取り、取った数を返す。1 回の押し込みは容量までで、残りは利用者が次に押し込む。
+  - `AudioStats` の 2 つの数は、待ち行列から再生したフレームと、無音で埋めたフレーム (不足)。和が装置の進んだフレームの数になる。
+  - **ウィンドウの中の音声**: `withWindow` の計算は `VkIO` で、`VkIO` は線形な値を運べない (§5.2 と同じ理由) ので、線形な `Audio` を `loop` の状態に置けない。
+    そこで `withWindowAudio : Backend -> WindowOptions -> Options -> (lin a : Audio) -> ((erased s : Region) -> Window s -> Gpu s -> Sound s -> VkIO s r) -> IO1 (Audio, Result GuiError r)` が `Audio` をウィンドウのリージョンに `Sound s` として貸し、終わりに返す。
+    `pushSound`・`queuedSound`・`soundStats` が `VkIO s` で `pushAudio`・`queuedAudio`・`audioStats` と同じことをする。`Sound s` は `Window s` と同じくリージョンの外へ出せない (E1200) ので、閉じた後の領域に書くことはない。
 
 ### 5.6 裏方の表
 
@@ -299,6 +312,8 @@ data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Head
 ```
 
 - 実装 (P4-4b): `BackendOps` の構成子は非公開で、今はウィンドウを開く関数 (`WindowOptions -> IO (Result GuiError NativeWindow)`) だけを持つ。裏方は `windowBackend` で作る。P4-4c が音声の関数を足すとき、利用者のコードは変わらない。
+- 実装 (P4-4c): `BackendOps` に音声の流れを開く関数 (`AudioSpec -> IO (Result GuiError AudioOps)`) を足した。押し込む・数える (待ち行列のフレームと統計)・閉じるは、開いた流れの関数の表 `data AudioOps { MkAudioOps (Ptr () -> Int -> IO Int) (IO Int) (IO AudioStats) (IO ()); }` (構成子は公開) に置く。`NativeWindow` と同じ形である。
+  `backendWith open openSound` がウィンドウと音声の両方を持つ裏方を作る。`windowBackend` は音声を持たない裏方 (`openAudio` が `AudioFailed`) のまま残す。仕様の検査 (周波数・チャネル・容量) は `Gui` の `openAudio` が裏方を呼ぶ前に行う。
 
 - 表の関数: ウィンドウを開く (面の源を返す)・事象を集める・大きさ・題・全画面・事象を待つ・時刻・閉じる、音声を開く・押し込む・数える・閉じる。
 - 利用者は裏方を値で選ぶ。描画とゲームの処理を `Backend` を受け取る関数に書けば、同じコードを試験 (ヘッドレス) と実機 (SDL) で動かせる。P4-4e の見本はそう書く。
@@ -387,7 +402,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | `gui_headless_long_loop` | P4-4b | `skip-backend: interp`、`CIRKA_STACK_SIZE=4M`。最小化のまま `loop` を 200000 回り回し、回りの数・フレームの数 (0)・最後の時刻を印字する (スタックが回りごとに伸びない) |
 | `gui_headless_audio` | P4-4c | Vulkan なし。正確な値の矩形波を押し込み、フレームごとの取り出し・受け皿の値・不足の数・容量での受け取りの数・切り詰め (2.0 → 1.0、NaN → 0)・長さの誤り。`Audio` を捨てても漏れない |
 | `gui_window_audio` | P4-4c | ウィンドウの繰り返しと音声を一緒に。フレームごとに目標まで押し込み、仮想の装置の消費とフレームの数が合う |
-| `gui_net_together` | P4-4c | `skip-backend: interp`。ウィンドウの繰り返し (`main` のスレッド) と、別のスレッドのイベントループのループバックの TCP の往復を `Chan` でつなぐ。決まったフレームで送り、応答を受けたフレームの番号と内容を印字 |
+| `gui_net_together` | P4-4c | `skip-backend: interp`。ウィンドウの繰り返し (`main` のスレッド) と、別のスレッドのイベントループのループバックの TCP の往復を `Chan` でつなぐ。決まったフレームで送り、応答の内容と、送ったフレーム以後に届いたことを印字する (届くフレームはスレッドの進み方で変わるので番号は印字しない)。応答を待つ間はフレームごとに `yield` し、30 秒で諦めて `no reply within the limit` と印字する |
 | `gui_sdl_decode` | P4-4e | `Gui.Sdl.Decode` に SDL3 の配置どおりに作った 128 バイトを与え、各事象の種類が `Event` になる (高 DPI の倍率、軸の正規化、知らない種類は飛ばす) |
 
 - **SDL3 のプログラムのコンパイル** (P4-4e): `tests/cirkalang.rs` に `gui_sdl_programs_compile` を足す。見本のプログラム (§8.2) を Core・MIR・LLVM IR (-O0 と -O2) まで作り、`opt -passes=verify` を通す。リンクしない (CI に SDL3 はない)。これで `Gui.Sdl` と見本の型と FFI の宣言が CI で毎回確かめられる。

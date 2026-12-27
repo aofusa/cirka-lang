@@ -19,7 +19,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 - [x] Windows で要るなら、FEAT-1043 (I/O 層) と FEAT-1044 (割り当て器の領域) を先に片付ける → 要らないと決めた (設計 §2.4)。ウィンドウとネットワークを Windows で一緒に使うのは FEAT-1043 の後 (Phase 5)
 - [x] P4-4a: Vulkan の WSI (`lib/cirkalang/vulkan/Vulkan.cirka`)。拡張と移植性、`withSurface`・`headlessSurface`、スワップチェーンと作り直し、2 つの枠と提示 (描画先の写し)、退役の印、提示した画像の読み戻し。試験 `vulkan_headless_probe`・`vulkan_wsi_headless`・`vulkan_wsi_resize`・`vulkan_wsi_errors` (設計 §4)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [x] P4-4b: `Gui` の核と `Gui.Headless` のウィンドウ・台本の入力・仮想の時計・故障の注入。ライブラリの根 (`crates/cirka/src/lib.rs` の `lib_roots`)。試験 `gui_headless_frames`・`gui_headless_input`・`gui_headless_errors` (依存: P4-4a)。期待出力は手書き。Docker での実行は統合のときに確かめる
-- [ ] P4-4c: 音声 (`Audio`・押し込み・統計) とヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク (`Chan`)。試験 `gui_headless_audio`・`gui_window_audio`・`gui_net_together` (依存: P4-4b)
+- [x] P4-4c: 音声 (`Audio`・押し込み・統計) とヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク (`Chan`)。試験 `gui_headless_audio`・`gui_window_audio`・`gui_net_together` (依存: P4-4b)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [ ] P4-4d: ランタイムの `cirka_main_thread_call` (`crates/cirka-runtime`)。macOS は最初のスレッドの頼みの繰り返し **[macOS だけの部分は CI ではクロスビルドだけ]**、Linux と Windows はそのまま呼ぶ。ランタイムの単体テストと IR のゲート
 - [ ] P4-4e: SDL3 の裏方 (`Gui.Sdl`・`Gui.Sdl.Sys`・`Gui.Sdl.Decode`)、`layout_check.c`、見本 (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と SPIR-V の語の並び。試験 `gui_sdl_decode`・`gui_sdl_programs_compile` (依存: P4-4c・P4-4d)
 - [ ] P4-4f: クロスビルド。Windows (SDL3 の取得・`vulkan.lib`・見本のリンク・配置の検査) **[Windows だけ]**、macOS (`sdl3/`・配置の検査・`scripts/mac-gui-smoke.sh`) **[macOS だけ]**、成果物の検査、15-gpu-and-remote.md §3.2 の書き換え (依存: P4-4e)
@@ -39,3 +39,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   型と構成子は同じ名前空間なので `Fault Int Fault` を `FaultAt`、`GuiError` の `Audio` を `AudioFailed` にした (§3.3・§7)。`NativeWindow` は線形な値でなく裏方の関数の表 (§5.2)。
   ヘッドレスの時計は `events` ごとに 1 フレーム進む (§3.2)。`Minimized` も古い印を付ける (§5.2)。最小化の回りの `steps` は `execute` で投入する (§5.3)。誤りは `withWindow` の終わりに `fromVkError` で写す (§7)。
   別のスレッドから使う試験は書けない: `VkIO s` を別のスレッドの `IO` で動かす公開の道がない (§5.2)。検査は守りとして残した。
+- 2026-12-27: P4-4c を書いた (`Gui` の音声、`Gui.Headless` の `Sink`、試験 3 つ)。実装で決めた細部は設計に書いた:
+  `backend` は純粋な値でウィンドウと音声の共有の状態を作れないので、仮想の装置と受け皿を `Sink` (`newSink`・`sinkBackend`・`advanceAudio`・`sinkSamples`・`sinkDropped`) にした (§3.4)。
+  `BackendOps` には音声を開く関数を足し、押し込む・数える・閉じるは開いた流れの表 `AudioOps` に置いた (§5.6)。容量は 1 フレームから 10 秒分 (§5.5)。
+  `VkIO` は線形な `Audio` を運べないので、`withWindowAudio` が `Audio` をウィンドウのリージョンに `Sound s` として貸す (§5.5、ADR-386 に追記)。
