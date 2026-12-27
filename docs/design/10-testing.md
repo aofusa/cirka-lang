@@ -189,6 +189,7 @@
   ハーネスは小さなプログラムで TSan が動くか試し、動かない環境 (既定のプロファイルのコンテナなど) では TSan の構成を飛ばす。
   `scripts/ci.sh` は TSan が動かなければ失敗する。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
+- MIR モジュールの写し (dup/drop を外して入れ直したもの。`mir_perceus_roundtrip`、`mir_borrow_inference`) の実行は、bless の実行でも比べるだけにする。期待出力は持ち主の試験が書く (`tests/mir/run` は `mir_run` / `mir_run_native`、`tests/mir/perceus` は `mir_perceus`)。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。
 - ケースの時間とメモリの上限 (BUG-0041): コンパイラと MIR インタプリタはテストのプロセスの中で動くので、終わらないケースは
