@@ -1,0 +1,30 @@
+-- requires: vulkan
+-- The side of a swapchain (BUG-0318, 21-gui-input-audio.md §4.3): from the
+-- surface's `currentExtent` (`cur`), the window's size (`want`) and the
+-- surface's limits. A window that is minimized (`want` is 0 or less) has
+-- side 0 whatever `currentExtent` says (X11, MoltenVK and Windows fix it;
+-- Wayland and the headless surface do not, and the headless surface
+-- cannot be made to fix it, so the decision is tested alone).
+import Foreign;
+import Vulkan as Vk;
+
+fn side(what : String, cur : Int, want : Int, lo : Int, hi : Int) -> String {
+  what ++ ": " ++ showInt (Vk.sideOf (MkCUInt cur) want (MkCUInt lo) (MkCUInt hi))
+}
+
+-- 0xFFFFFFFF: the surface leaves the size to the window.
+fn unfixed() -> Int { 4294967295 }
+
+fn sides() -> List String {
+  side "fixed 640, window 800" 640 800 1 4096
+    :: side "fixed 640, minimized 0" 640 0 1 4096
+    :: side "fixed 0, minimized 0" 0 0 1 4096
+    :: side "fixed 640, window -1" 640 (0 - 1) 1 4096
+    :: side "unfixed, window 800" unfixed 800 1 4096
+    :: side "unfixed, window 9000" unfixed 9000 1 4096
+    :: side "unfixed, window 1, minimum 16" unfixed 1 16 4096
+    :: side "unfixed, minimized 0" unfixed 0 1 4096
+    :: Nil
+}
+
+fn main() -> IO () { mapM_ putStrLn sides }

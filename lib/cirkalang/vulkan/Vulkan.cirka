@@ -6142,14 +6142,17 @@ private fn capsAt(
     (\_ => fmap Ok (peek p))
 }
 
--- A side of the swapchain: the surface's when it has one (not
--- 0xFFFFFFFF), else the window's within the surface's limits (0 while
--- the window is minimized).
-private fn sideOf(cur : CUInt, want : Int, lo : CUInt, hi : CUInt) -> Int {
-  if (count cur /= 4294967295) {
-    count cur
-  } else if (want <= 0) {
+-- A side of the swapchain, from the surface's `currentExtent` (`cur`),
+-- the window's size (`want`) and the surface's limits: 0 while the
+-- window is minimized (`want` is 0 or less), whatever `cur` says (X11 and
+-- MoltenVK keep the extent of a minimized window); else the surface's
+-- when it has one (not 0xFFFFFFFF), else the window's within the limits
+-- (21-gui-input-audio.md §4.3). Public for the tests.
+fn sideOf(cur : CUInt, want : Int, lo : CUInt, hi : CUInt) -> Int {
+  if (want <= 0) {
     0
+  } else if (count cur /= 4294967295) {
+    count cur
   } else {
     max (count lo) (min (count hi) want)
   }
