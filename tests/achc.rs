@@ -449,6 +449,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             Ok(l) => l,
             Err(e) => return Outcome::Fail(e),
         };
+        let libs = cirka_integration::helper_libraries(c, suite);
         let mut reference = None;
         // `-- opt-levels: 2` limits a test to optimized builds (e.g. lazy
         // accumulators that need a deep stack at -O0, like GHC -O0).
@@ -511,7 +512,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                 }
                 continue;
             }
-            let r = match cirka_mir::interp::run(&out.mir, &stdin, u64::MAX) {
+            let r = match cirka_mir::interp::run_linked(&out.mir, &libs, &stdin, u64::MAX) {
                 Ok(r) => r,
                 Err(e) => return Outcome::Fail(format!("-O{level}: {e}")),
             };
@@ -544,7 +545,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
             // `achc run --interp` (FEAT-0309): the VM does the same.
-            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &stdin, &r) {
+            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &libs, &stdin, &r) {
                 return Outcome::Fail(format!("-O{level}: {e}"));
             }
             reference = Some((out.mir, r));

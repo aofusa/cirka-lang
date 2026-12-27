@@ -1143,6 +1143,7 @@ fn cirkalang_run() {
             Ok(a) => a,
             Err(e) => return Outcome::Fail(e),
         };
+        let libs = cirka_integration::helper_libraries(c, "cirkalang-run");
         let mut reference = None;
         for level in [0u8, 2] {
             let mut opts = cirka_driver::pipeline::Options::new(&c.name);
@@ -1172,7 +1173,7 @@ fn cirkalang_run() {
                 reference = Some((out.mir, r));
                 continue;
             }
-            let r = match cirka_mir::interp::run(&out.mir, &stdin, u64::MAX) {
+            let r = match cirka_mir::interp::run_linked(&out.mir, &libs, &stdin, u64::MAX) {
                 Ok(r) => r,
                 Err(e) => return Outcome::Fail(format!("-O{level}: {e}")),
             };
@@ -1192,7 +1193,7 @@ fn cirkalang_run() {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
             // `cirka run --interp` (FEAT-0309): the VM does the same.
-            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &stdin, &r) {
+            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &libs, &stdin, &r) {
                 return Outcome::Fail(format!("-O{level}: {e}"));
             }
             reference = Some((out.mir, r));
@@ -1223,6 +1224,73 @@ fn cirkalang_run() {
             want_code == 0 || r.orderly,
             &link_args,
         )
+    });
+}
+
+/// The C helpers of two programs define a function and a data symbol of
+/// the same names (tests/cirkalang/run/v010/c_helper_same_names_{a,b},
+/// BUG-0290). Run in one process, one after the other and on two threads
+/// at once, on the interpreter and the VM, each program reads the values of
+/// its own helper. The helpers are built here into their own directories,
+/// apart from the ones of [`cirkalang_run`].
+#[test]
+fn cirkalang_c_helpers_stay_with_their_programs() {
+    cirka_testkit::init();
+    let cfg = cirka_driver::Config::from_env();
+    let suite = "cirkalang-c-symbols";
+    let cases: Vec<_> = discover(&repo_root().join("tests/cirkalang/run/v010"), &["cirka"])
+        .into_iter()
+        .filter(|c| c.name.starts_with("c_helper_same_names_"))
+        .collect();
+    assert_eq!(cases.len(), 2);
+    let mut programs = Vec::new();
+    for c in &cases {
+        cirka_integration::c_helper(&cfg, c, suite).unwrap_or_else(|e| panic!("{e}"));
+        let (core, _) = compile_case(c, cirka_driver::pipeline::SourceTests::Strip)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+        opts.build_dir = cirka_testkit::work_dir(suite, &c.name);
+        let out = cirka_driver::pipeline::compile_core(core, &c.name, &opts, false).unwrap_or_else(
+            |ds| {
+                let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                panic!("{}: {}", c.name, msgs.join("\n"))
+            },
+        );
+        let want = std::fs::read_to_string(c.sibling("stdout")).unwrap();
+        let libs = cirka_integration::helper_libraries(c, suite);
+        assert_eq!(libs.len(), 1);
+        programs.push((c, out.mir, libs, want));
+    }
+    let check = |c: &cirka_testkit::Case,
+                 m: &cirka_mir::Module,
+                 libs: &[std::path::PathBuf],
+                 want: &str| {
+        for (what, r) in [
+            (
+                "interpreter",
+                cirka_mir::interp::run_linked(m, libs, b"", u64::MAX),
+            ),
+            ("VM", cirka_mir::vm::run_linked(m, libs, b"", u64::MAX)),
+        ] {
+            let r = r.unwrap_or_else(|e| panic!("{} ({what}): {e}", c.name));
+            assert_eq!(r.stdout, want, "{} ({what})", c.name);
+            assert_eq!(r.exit_code, 0, "{} ({what})", c.name);
+            assert_eq!(r.leaked, 0, "{} ({what})", c.name);
+        }
+    };
+    // One after the other, in both orders.
+    for (c, m, libs, want) in programs.iter().chain(programs.iter().rev()) {
+        check(c, m, libs, want.as_str());
+    }
+    // On two threads at once.
+    std::thread::scope(|s| {
+        let threads: Vec<_> = programs
+            .iter()
+            .map(|(c, m, libs, want)| s.spawn(move || check(c, m, libs, want.as_str())))
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
     });
 }
 
