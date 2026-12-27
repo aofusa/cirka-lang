@@ -68,6 +68,7 @@
     の語に置く。呼ぶ側は呼び出しの直前に store し、呼ばれる側は入口の最初の命令で load する。生成するすべての `tailcc` の
     定義と呼び出し (関数・クロージャとサンクのスタブ・`cirka_apply_N`・C からのコールバックの入口) が同じ規約に従う。
     そのまま渡す引数 (`cirka_apply_N` の速い経路) の load と store は同じ語なので LLVM が消す。
+    Microsoft x64 と AArch64 では、アンワインドのモードでなくても同じ規約を使う (ADR-243、ADR-389、§6)。
   - `--unwind` (`Options::unwind`) は `catch` がなくてもアンワインドの様式にする (費用の計測と試験のため)。
 - 捕まらなかった例外のフック (FEAT-0145、05-runtime.md §6.5、06-ir.md §1.8): MIR の `Module.uncaught_hook` があるときだけ (どちらの様式でも)、
   フックを呼ぶ C の呼び出し規約の入口 `define internal i64 @cirka.uncaught_hook(ptr %v)` を作り、`cirka_main` が最初に
@@ -264,10 +265,14 @@ $CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msv
     ランタイムが要る。
   - `tailcc` の引数のレジスタ (レジスタに乗らない引数をスレッドの領域 `@cirka.xargs` に置く、BUG-0065): ターゲットごとに数える
     (ADR-243)。System V は整数 6・浮動小数点 8、AArch64 は 8・8、Microsoft x64 は型によらず位置で 4 つ。メモリに返す結果の
-    アドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。領域を使うのはアンワインドのモードと、Microsoft x64 では
-    いつも。Microsoft x64 の LLVM は、戻りアドレスを動かす保証付きの末尾呼び出し (呼び出し元より多くのスタック引数を取る関数への
+    アドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。領域を使うのはアンワインドのモードと、Microsoft x64 と
+    AArch64 ではいつも。Microsoft x64 の LLVM は、戻りアドレスを動かす保証付きの末尾呼び出し (呼び出し元より多くのスタック引数を取る関数への
     `musttail`) を生成できない (`Can't handle guaranteed tail call under win64 yet`)。領域を使えば、どの `tailcc` 関数もスタック引数を
-    取らない (32 バイトのシャドウ領域だけ)。
+    取らない (32 バイトのシャドウ領域だけ)。AArch64 の LLVM は、スタック引数を取る `tailcc` 関数から C の関数 (`free`・ランタイム・FFI) への
+    `tail` 呼び出しを、スタックを調整しない兄弟呼び出しに下ろす。C の関数はスタック引数を片付けず、呼び出し元は片付けられたものとして
+    `sp` を戻すので、呼び出し元の `sp` がその分ずれる (BUG-0329、ADR-389)。x86 の LLVM はそのような兄弟呼び出しをしない。代わりに
+    macOS の arm64 では、レジスタに乗らない引数をスタックではなくスレッドの領域 (Mach-O の TLV のアクセス) から読む。
+    x86-64 System V (Linux・Intel macOS) の IR は変わらない。
   - 関数の属性: Apple の AArch64 では、ABI が X29 のフレームレコードを求めるので `"frame-pointer"="non-leaf"` を付ける (clang と同じ)。
     Microsoft x64 では葉でない関数にアンワインドの表 (.pdata・.xdata) が要るが、当面 `uwtable` を付けない (BUG-0159): 付けると clang-23 が
     一部のサンクの入口 (`f$thk`) で `Missing .seh_endepilogue` と止まる。付けないと `nounwind` の関数には SEH のアンワインドの情報がなく、
