@@ -35,9 +35,23 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              (bootstrap/measure.sh, FEAT-0318, 17-selfhost.md
                              §10.3), after the comparison of `ci-bench` when
                              both are given; alone, the job does only this
+    ci-memcheck: 1           run the native programs of the integration shards
+                             under valgrind's memcheck, as scripts/memcheck.sh
+                             does (FEAT-1047, 10-testing.md §6.5):
+                             CIRKA_ALLOC=system, CIRKA_VALGRIND=1 and
+                             CIRKA_TEST_CASE_TIMEOUT x10; those shards' timeouts
+                             x10 (at most 360 minutes). Refused with
+                             `ci-mode: bless`, `ci-bench` and
+                             `ci-bootstrap-measure`
+    ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
+                             harness runs only the cases whose name contains
+                             it (not a full run); a shard in which no case
+                             ran fails (the Counts step), e.g. `ci-cases: net_tls_`
+                             with `ci-memcheck: 1` and
+                             `ci-shards: cirkalang-run`
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
-`matrix` (the JSON of `strategy.matrix`), `bench` (the base commit of
+`matrix` (the JSON of `strategy.matrix`), `memcheck` ("1" or "0"), `cases`, `bench` (the base commit of
 `ci-bench`, or empty), `bootstrap_measure` ("1" or "0"; the job `bench`
 runs when `bench` is not empty or this is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
@@ -141,6 +155,20 @@ FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
 # The test jobs pass --nocapture themselves (CIRKA_TEST_NOCAPTURE), and
 # libtest refuses an option given twice, so a filter's own is dropped.
 NOCAPTURE = "--nocapture"
+# Shards whose native programs the harness's suites run (`run_suite`), and
+# so count the runs under valgrind: a memcheck run must have at least one
+# per shard (scripts/test-counts.py --require-valgrind). `apps` has its own
+# harness, which always runs valgrind (tests/apps.rs); the guide's programs
+# (`cirkalang-rest`) and `achc-rest` do not go through the counted suites.
+NO_VALGRIND = {"apps"}
+COUNTS_VALGRIND = {"achc-run", "achc-diff", "cirkalang-run", "misc"}
+# Under memcheck the programs run tens of times slower (BUG-0041): the
+# harness's case timeout (its default is 1800 seconds, as in memcheck.sh) and
+# the timeout of the integration shards are multiplied, the latter up to
+# GitHub's limit of a job.
+MEMCHECK_FACTOR = 10
+CASE_TIMEOUT_DEFAULT = 1800
+JOB_TIMEOUT_MAX = 360
 # Test jobs at once. GitHub's budget of this repository is 6 jobs at a time
 # in all, so a lane branch `ci/lane-<name>` (two lanes run side by side)
 # gets 3, any other ci/** branch 6; `ci-parallel: <1-6>` overrides.
@@ -186,6 +214,23 @@ def measure_flag(value):
     if value.strip() == "1":
         return True
     fail(f"ci-bootstrap-measure: {value.strip()!r} (1 or 0)")
+
+
+def memcheck_flag(value):
+    """The value of a `ci-memcheck` line: 1 (memcheck) or 0."""
+    if value is None or value.strip() in ("", "0"):
+        return False
+    if value.strip() == "1":
+        return True
+    fail(f"ci-memcheck: {value.strip()!r} (1 or 0)")
+
+
+def is_integration(cmds):
+    """Whether a shard runs integration binaries (`test <name>`): only
+    those run native programs, and only they take CIRKA_ALLOC,
+    CIRKA_VALGRIND and CIRKA_TEST_FILTER (scripts/memcheck.sh runs
+    `cargo test --test '*'` alone)."""
+    return any(c.startswith("test ") for c in cmds)
 
 
 def cross_list(value):
@@ -264,6 +309,10 @@ def main():
     flt = control(message, "ci-filter") or ""
     if not FILTER_OK.match(flt):
         fail("ci-filter has characters other than letters, digits and _:.,=/+- ")
+    cases = (control(message, "ci-cases") or "").strip()
+    if not FILTER_OK.match(cases):
+        fail("ci-cases has characters other than letters, digits and _:.,=/+- ")
+    memcheck = memcheck_flag(control(message, "ci-memcheck"))
     if NOCAPTURE in flt.split():
         print(f"ci-plan: ci-filter: dropped {NOCAPTURE} (the test jobs pass it)")
         flt = " ".join(t for t in flt.split() if t != NOCAPTURE)
@@ -271,6 +320,14 @@ def main():
         fail("ci-bench compares speed: it has no bless mode")
     if measure and mode == "bless":
         fail("ci-bootstrap-measure measures speed: it has no bless mode")
+    if memcheck:
+        for why, on in (
+            ("ci-mode: bless (a bless run has no memcheck)", mode == "bless"),
+            ("ci-bench (speed under valgrind means nothing)", bool(bench)),
+            ("ci-bootstrap-measure (speed under valgrind means nothing)", measure),
+        ):
+            if on:
+                fail(f"ci-memcheck cannot be combined with {why}")
     if bench and cross:
         # The bench job starts after fmt and the cross jobs after the plan:
         # beside clippy and the build they make more than JOBS_PER_LANE.
@@ -315,6 +372,12 @@ def main():
         {
             "name": n,
             "timeout": SHARDS[n][0],
+            "valgrind": "1"
+            if memcheck and is_integration(SHARDS[n][1]) and n not in NO_VALGRIND
+            else "",
+            "need_runs": "1" if memcheck and n in COUNTS_VALGRIND else "",
+            # apps has its own harness, which does not read the filter.
+            "cases": cases if is_integration(SHARDS[n][1]) and n not in NO_VALGRIND else "",
             "cmds": "\n".join(
                 with_filter(c, flt)
                 for c in (
@@ -326,9 +389,21 @@ def main():
         }
         for n in names
     ]
+    for i in include:
+        if i["valgrind"]:
+            i["timeout"] = min(JOB_TIMEOUT_MAX, i["timeout"] * MEMCHECK_FACTOR)
     tests = bool(include)
     if not tests:
-        include = [{"name": "none", "timeout": 5, "cmds": ""}]
+        include = [
+            {
+                "name": "none",
+                "timeout": 5,
+                "valgrind": "",
+                "need_runs": "",
+                "cases": "",
+                "cmds": "",
+            }
+        ]
     # The cross job and the bench job take one of the jobs at a time each:
     # the tests give them up, unless the commit says how many test jobs to
     # run.
@@ -340,12 +415,15 @@ def main():
     cross_parallel = 1 if tests else min(len(cross_include), parallel)
     # Totals can be checked against the list of all tests only when every
     # shard runs unfiltered.
-    full = shards is None and not flt and mode == "test" and not bench_job
+    full = shards is None and not flt and not cases and mode == "test" and not bench_job
     outputs = {
         "mode": mode,
         "bless": "1" if mode == "bless" else "0",
         "full": "true" if full else "false",
         "filter": flt,
+        "memcheck": "1" if memcheck else "0",
+        "cases": cases,
+        "case_timeout": str(CASE_TIMEOUT_DEFAULT * MEMCHECK_FACTOR) if memcheck else "",
         "early": "1" if early else "0",
         "tests": "1" if tests else "0",
         "matrix": json.dumps({"include": include}, separators=(",", ":")),
@@ -359,6 +437,7 @@ def main():
     print(
         f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
         f" early={early} tests={tests} cross={','.join(cross) or '-'}"
+        f" memcheck={int(memcheck)} cases={cases!r}"
         f" bench={bench or '-'} bootstrap-measure={int(measure)}"
     )
     for i in include if tests else []:
