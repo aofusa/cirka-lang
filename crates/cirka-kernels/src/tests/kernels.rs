@@ -229,7 +229,7 @@ fn gemv_f32_matches_the_definition() {
                     let expected = ref_gemv(trans, rows, cols, alpha, &a, lda, &x, beta, &y);
                     if beta == 0.0 {
                         // The old y must not be read.
-                        y.iter_mut().for_each(|v| *v = f32::NAN);
+                        y.fill(f32::NAN);
                     }
                     let mut yb = f32_bytes(&y);
                     let r = gemv(

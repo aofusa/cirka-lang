@@ -166,8 +166,7 @@ fn ggml_quantize_row_q8_0(r: &RefF16, x: &[f32]) -> Vec<u8> {
 /// Inputs of several shapes: `nb` blocks of each distribution.
 fn distributions(rng: &mut Rng, nb: usize) -> Vec<Vec<f32>> {
     let n = nb * 32;
-    let mut sets = Vec::new();
-    sets.push(random_f32s(rng, n));
+    let mut sets = std::vec![random_f32s(rng, n)];
     sets.push((0..n).map(|_| rng.next_normal()).collect());
     // A different magnitude for each block.
     let mut v = Vec::new();
@@ -237,8 +236,7 @@ fn quantizing_a_prefix_of_blocks_gives_the_same_bytes() {
 fn round_trip_error_is_bounded_by_the_block_scale() {
     let mut rng = Rng::new(42);
     let nb = 16;
-    let mut sets = Vec::new();
-    sets.push(random_f32s(&mut rng, nb * 32));
+    let mut sets = std::vec![random_f32s(&mut rng, nb * 32)];
     sets.push(
         (0..nb * 32)
             .map(|_| rng.next_normal())
