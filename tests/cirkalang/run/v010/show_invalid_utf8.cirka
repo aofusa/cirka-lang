@@ -1,0 +1,28 @@
+-- syntax: v2
+-- `show` of a string that is not UTF-8 (BUG-0123): each maximal subpart of
+-- an ill-formed sequence shows as U+FFFD, and the bytes after it are read
+-- again, so a following character is never lost. Before the fix a code
+-- point cut off by the end of the string read past it (index out of
+-- bounds), and a lead byte took the bytes after it whatever they were.
+-- The lines of the standard input: the cases of the ticket (`x\xc3`,
+-- `\xf0`, `ok\xe2`, `abc\xe2\x82`, `\xff\xff`, `\xfe\xffEND`), overlong
+-- forms, surrogates, code points above U+10FFFF, cut-off sequences before
+-- ASCII, the boundaries of the valid forms (unchanged), valid code points
+-- of 1 to 4 bytes and escapes around invalid bytes, every byte but the line
+-- break followed by `END`, and two sequences cut off by the end of the line.
+module Main;
+
+import Std.IO as IO;
+
+fn showLines() -> IO () do {
+  l <- IO.getLine;
+  match l {
+    Nothing => pure ();
+    Just s => do {
+      print s;
+      showLines
+    };
+  }
+}
+
+fn main() -> IO () { showLines }
