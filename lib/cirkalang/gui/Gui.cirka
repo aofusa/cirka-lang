@@ -1,0 +1,702 @@
+-- Windows, input and drawing to a window (21-gui-input-audio.md §5,
+-- FEAT-0335).
+--
+-- `withWindow` opens a window of a backend (`Gui.Headless` for tests,
+-- `Gui.Sdl` on desktops), makes a Vulkan device that presents to it, runs
+-- a computation with the window and the device, and then destroys
+-- everything and closes the window, whether the computation succeeded or
+-- not. The window belongs to the region of the device: neither leaves
+-- `withWindow` (E1200).
+--
+-- Events are pulled: `events` gives the events waiting now, in order.
+-- A frame is `beginFrame`, the user's steps, then `present`, which copies
+-- the frame's render target to the window (`Vulkan.present`); `loop` runs
+-- frames until the user says `Quit`. Key, button and axis numbers are
+-- SDL3's, so a backend passes them on unchanged.
+--
+-- Failures are values: `withWindow` gives a `GuiError`.
+module Gui;
+
+import Data.Borrow (Region);
+import Std.IO (IOError);
+import Std.Thread (MVar, newMVar, readMVar, modifyMVar, threadId);
+import Vulkan as V;
+
+-- ---- events ----
+
+-- What happened to the window, its keyboard, its mouse or a gamepad (§5.1):
+-- - `KeyDown key scancode mods repeat`, `KeyUp key scancode mods`: SDL3's
+--   keycode, scancode (the physical key) and `SDL_Keymod` bits;
+-- - `TextInput text`: text typed (UTF-8), only after `setTextInput w True`;
+-- - `MouseDown button x y`, `MouseUp button x y`, `MouseMove x y dx dy`,
+--   `MouseWheel dx dy`: positions in pixels of the window's picture (0 0
+--   at the top left), the wheel positive up and right;
+-- - `PadAdded pad`, `PadRemoved pad`, `PadDown pad button`, `PadUp pad
+--   button`, `PadAxis pad axis value`: a stick from -1 to 1, a trigger
+--   from 0 to 1;
+-- - `Resized w h`: the new drawing size in pixels.
+data Event deriving (Eq, Show) {
+  KeyDown Int Int Int Bool;
+  KeyUp Int Int Int;
+  TextInput String;
+  MouseDown Int Float Float;
+  MouseUp Int Float Float;
+  MouseMove Float Float Float Float;
+  MouseWheel Float Float;
+  PadAdded Int;
+  PadRemoved Int;
+  PadDown Int Int;
+  PadUp Int Int;
+  PadAxis Int Int Float;
+  Resized Int Int;
+  Minimized;
+  Restored;
+  FocusGained;
+  FocusLost;
+  CloseRequested;
+}
+
+-- ---- key, button and axis numbers (SDL3's) ----
+
+-- Keycodes: a printable key is its Unicode code point, another key is
+-- `0x40000000 | scancode`.
+fn keyReturn() -> Int { 13 }
+
+fn keyEscape() -> Int { 27 }
+
+fn keyBackspace() -> Int { 8 }
+
+fn keyTab() -> Int { 9 }
+
+fn keySpace() -> Int { 32 }
+
+fn keyA() -> Int { 97 }
+
+fn keyD() -> Int { 100 }
+
+fn keyS() -> Int { 115 }
+
+fn keyW() -> Int { 119 }
+
+fn keyRight() -> Int { 1073741903 }
+
+fn keyLeft() -> Int { 1073741904 }
+
+fn keyDown() -> Int { 1073741905 }
+
+fn keyUp() -> Int { 1073741906 }
+
+-- Scancodes: the USB HID usage of the physical key.
+fn scanA() -> Int { 4 }
+
+fn scanD() -> Int { 7 }
+
+fn scanS() -> Int { 22 }
+
+fn scanW() -> Int { 26 }
+
+fn scanReturn() -> Int { 40 }
+
+fn scanEscape() -> Int { 41 }
+
+fn scanBackspace() -> Int { 42 }
+
+fn scanTab() -> Int { 43 }
+
+fn scanSpace() -> Int { 44 }
+
+fn scanRight() -> Int { 79 }
+
+fn scanLeft() -> Int { 80 }
+
+fn scanDown() -> Int { 81 }
+
+fn scanUp() -> Int { 82 }
+
+-- Modifier bits (`SDL_Keymod`).
+fn modNone() -> Int { 0 }
+
+fn modLShift() -> Int { 1 }
+
+fn modRShift() -> Int { 2 }
+
+fn modShift() -> Int { 3 }
+
+fn modLCtrl() -> Int { 64 }
+
+fn modRCtrl() -> Int { 128 }
+
+fn modCtrl() -> Int { 192 }
+
+fn modLAlt() -> Int { 256 }
+
+fn modRAlt() -> Int { 512 }
+
+fn modAlt() -> Int { 768 }
+
+-- Mouse buttons.
+fn buttonLeft() -> Int { 1 }
+
+fn buttonMiddle() -> Int { 2 }
+
+fn buttonRight() -> Int { 3 }
+
+fn buttonX1() -> Int { 4 }
+
+fn buttonX2() -> Int { 5 }
+
+-- Gamepad buttons (`SDL_GamepadButton`).
+fn padSouth() -> Int { 0 }
+
+fn padEast() -> Int { 1 }
+
+fn padWest() -> Int { 2 }
+
+fn padNorth() -> Int { 3 }
+
+fn padBack() -> Int { 4 }
+
+fn padGuide() -> Int { 5 }
+
+fn padStart() -> Int { 6 }
+
+fn padLeftStick() -> Int { 7 }
+
+fn padRightStick() -> Int { 8 }
+
+fn padLeftShoulder() -> Int { 9 }
+
+fn padRightShoulder() -> Int { 10 }
+
+fn padDpadUp() -> Int { 11 }
+
+fn padDpadDown() -> Int { 12 }
+
+fn padDpadLeft() -> Int { 13 }
+
+fn padDpadRight() -> Int { 14 }
+
+-- Gamepad axes (`SDL_GamepadAxis`).
+fn axisLeftX() -> Int { 0 }
+
+fn axisLeftY() -> Int { 1 }
+
+fn axisRightX() -> Int { 2 }
+
+fn axisRightY() -> Int { 3 }
+
+fn axisLeftTrigger() -> Int { 4 }
+
+fn axisRightTrigger() -> Int { 5 }
+
+-- ---- errors ----
+
+-- What failed (§7): no window system (`ENODEV` and the backend's message),
+-- the device or the surface lost (the Vulkan function), another error of
+-- Vulkan, an error of the audio device, or a wrong use of this module.
+data GuiError {
+  NoWindowSystem IOError String;
+  DeviceLost String;
+  SurfaceLost String;
+  Vk V.VkError;
+  AudioFailed String;
+  Invalid String;
+}
+
+private fn deviceLost() -> Int { 0 - 4 }
+
+private fn surfaceLost() -> Int { 0 - 1000000000 }
+
+private fn otherThread() -> String { "the window belongs to another thread" }
+
+-- The errors of the window that `Vulkan` reports as `Invalid`: a frame
+-- presented twice or out of order, and a target retired by a change of
+-- size.
+private fn windowMessage(m : String) -> Bool {
+  m == otherThread
+    || m == "the frame is not the current frame of this swapchain"
+    || m == "the render target was retired (the window was resized)"
+}
+
+-- The `GuiError` of an error of a computation with a window: the loss of
+-- the device (`VK_ERROR_DEVICE_LOST`) or the surface
+-- (`VK_ERROR_SURFACE_LOST_KHR`), a wrong use of the window, or `Vk`.
+fn fromVkError(e : V.VkError) -> GuiError {
+  match e {
+    V.Failed what c => if (c == deviceLost) {
+      DeviceLost what
+    } else if (c == surfaceLost) {
+      SurfaceLost what
+    } else {
+      Vk e
+    };
+    V.Invalid m => if (windowMessage m) { Invalid m } else { Vk e };
+  }
+}
+
+private fn isLoss(x0 : V.VkError) -> Bool {
+  match x0 {
+    V.Failed _ c => c == deviceLost || c == surfaceLost;
+    V.Invalid _ => False;
+  }
+}
+
+-- ---- backends ----
+
+-- How to open a window: its title, width and height (in points), whether
+-- its size can change, whether it is borderless fullscreen, and the
+-- present mode.
+data WindowOptions { MkWindowOptions String Int Int Bool Bool V.PresentMode; }
+
+-- A window of `w` x `h` points titled `title`, whose size can change,
+-- not fullscreen, presented with `Vsync`.
+fn windowOptions(title : String, w : Int, h : Int) -> WindowOptions {
+  MkWindowOptions title w h True False V.Vsync
+}
+
+fn windowTitle(x0 : WindowOptions) -> String {
+  match x0 {
+    MkWindowOptions t _ _ _ _ _ => t;
+  }
+}
+
+fn windowWidth(x0 : WindowOptions) -> Int {
+  match x0 {
+    MkWindowOptions _ w _ _ _ _ => w;
+  }
+}
+
+fn windowHeight(x0 : WindowOptions) -> Int {
+  match x0 {
+    MkWindowOptions _ _ h _ _ _ => h;
+  }
+}
+
+fn windowResizable(x0 : WindowOptions) -> Bool {
+  match x0 {
+    MkWindowOptions _ _ _ r _ _ => r;
+  }
+}
+
+fn windowFullscreen(x0 : WindowOptions) -> Bool {
+  match x0 {
+    MkWindowOptions _ _ _ _ f _ => f;
+  }
+}
+
+fn windowPresentMode(x0 : WindowOptions) -> V.PresentMode {
+  match x0 {
+    MkWindowOptions _ _ _ _ _ m => m;
+  }
+}
+
+-- A window that a backend opened, as its functions: the surface, the
+-- events waiting now (never waits), the drawing size in pixels, pixels
+-- per point, setting the title, borderless fullscreen and text input,
+-- waiting at most so many microseconds for an event, the time now in
+-- microseconds, a `VkResult` to report instead of the next acquire (0:
+-- none; the headless backend injects losses), and closing. `withWindow`
+-- closes it once, at its end (§5.2).
+data NativeWindow {
+  MkNativeWindow
+    V.SurfaceSource
+    (IO (List Event))
+    (IO (Int, Int))
+    (IO Float)
+    (String -> IO ())
+    (Bool -> IO ())
+    (Bool -> IO ())
+    (Int -> IO ())
+    (IO Int)
+    (IO Int)
+    (IO ());
+}
+
+-- The functions of a backend (§5.6). The constructor is private: the
+-- audio functions join the window's later without changing the users.
+data BackendOps { private MkBackendOps (WindowOptions -> IO (Result GuiError NativeWindow)); }
+
+-- A backend: `Gui.Headless.backend` or `Gui.Sdl.backend`.
+data Backend { MkBackend BackendOps; }
+
+-- The backend whose windows `open` opens.
+fn windowBackend(open : WindowOptions -> IO (Result GuiError NativeWindow)) -> Backend {
+  MkBackend (MkBackendOps open)
+}
+
+private fn openWith(x0 : Backend, wo : WindowOptions) -> IO (Result GuiError NativeWindow) {
+  match x0 {
+    MkBackend (MkBackendOps open) => open wo;
+  }
+}
+
+private fn surfaceOf(x0 : NativeWindow) -> V.SurfaceSource {
+  match x0 {
+    MkNativeWindow src _ _ _ _ _ _ _ _ _ _ => src;
+  }
+}
+
+private fn pollOf(x0 : NativeWindow) -> IO (List Event) {
+  match x0 {
+    MkNativeWindow _ poll _ _ _ _ _ _ _ _ _ => poll;
+  }
+}
+
+private fn sizeOf(x0 : NativeWindow) -> IO (Int, Int) {
+  match x0 {
+    MkNativeWindow _ _ size _ _ _ _ _ _ _ _ => size;
+  }
+}
+
+private fn scaleOf(x0 : NativeWindow) -> IO Float {
+  match x0 {
+    MkNativeWindow _ _ _ scale _ _ _ _ _ _ _ => scale;
+  }
+}
+
+private fn titleOf(x0 : NativeWindow) -> String -> IO () {
+  match x0 {
+    MkNativeWindow _ _ _ _ title _ _ _ _ _ _ => title;
+  }
+}
+
+private fn fullscreenOf(x0 : NativeWindow) -> Bool -> IO () {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ full _ _ _ _ _ => full;
+  }
+}
+
+private fn textOf(x0 : NativeWindow) -> Bool -> IO () {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ _ text _ _ _ _ => text;
+  }
+}
+
+private fn waitOf(x0 : NativeWindow) -> Int -> IO () {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ _ _ wait _ _ _ => wait;
+  }
+}
+
+private fn clockOf(x0 : NativeWindow) -> IO Int {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ _ _ _ clock _ _ => clock;
+  }
+}
+
+private fn faultOf(x0 : NativeWindow) -> IO Int {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ _ _ _ _ fault _ => fault;
+  }
+}
+
+private fn closeOf(x0 : NativeWindow) -> IO () {
+  match x0 {
+    MkNativeWindow _ _ _ _ _ _ _ _ _ _ close => close;
+  }
+}
+
+-- ---- windows ----
+
+-- An open window in the region `s` of `withWindow`: its swapchain, its
+-- device, the backend's window, the error that lost it (none while it
+-- works) and the thread that opened it.
+data Window(s : Region) {
+  private MkWindow (V.Swapchain s) (V.Gpu s) NativeWindow (MVar (Maybe V.VkError)) Int;
+}
+
+private fn chainOf[implicit s : _](x0 : Window s) -> V.Swapchain s {
+  match x0 {
+    MkWindow sc _ _ _ _ => sc;
+  }
+}
+
+private fn windowGpu[implicit s : _](x0 : Window s) -> V.Gpu s {
+  match x0 {
+    MkWindow _ g _ _ _ => g;
+  }
+}
+
+private fn nativeOf[implicit s : _](x0 : Window s) -> NativeWindow {
+  match x0 {
+    MkWindow _ _ nw _ _ => nw;
+  }
+}
+
+private fn lostOf[implicit s : _](x0 : Window s) -> MVar (Maybe V.VkError) {
+  match x0 {
+    MkWindow _ _ _ lost _ => lost;
+  }
+}
+
+private fn ownerOf[implicit s : _](x0 : Window s) -> Int {
+  match x0 {
+    MkWindow _ _ _ _ owner => owner;
+  }
+}
+
+private fn noLoss() -> IO (MVar (Maybe V.VkError)) { newMVar Nothing }
+
+-- Opens a window of the backend `b` and a device `o` that presents to it,
+-- runs `f` with them, then destroys what it created and closes the window
+-- (§5.2). Without a window system: `NoWindowSystem`, and nothing is made.
+fn withWindow[implicit a : Type](
+  b : Backend,
+  wo : WindowOptions,
+  o : V.Options,
+  f : (erased s : Region) -> Window s -> V.Gpu s -> V.VkIO s a
+) -> IO (Result GuiError a) do {
+  opened <- openWith b wo;
+  match opened {
+    Err e => pure (Err e);
+    Ok nw => inNative nw wo o f;
+  }
+}
+
+private fn inNative[implicit a : Type](
+  nw : NativeWindow,
+  wo : WindowOptions,
+  o : V.Options,
+  f : (erased s : Region) -> Window s -> V.Gpu s -> V.VkIO s a
+) -> IO (Result GuiError a) do {
+  owner <- threadId;
+  lost <- noLoss;
+  r <-
+    V.withSurface
+      o
+      (surfaceOf nw)
+      (windowPresentMode wo)
+      False
+      (\s, g, sc => inWindow (f s) (MkWindow sc g nw lost owner) g);
+  closeOf nw;
+  pure (settled r)
+}
+
+private fn inWindow[implicit s : _, implicit a : Type](
+  k : Window s -> V.Gpu s -> V.VkIO s a,
+  w : Window s,
+  g : V.Gpu s
+) -> V.VkIO s (Result GuiError a) do {
+  r <- V.attempt (k w g);
+  pure (mapErr fromVkError r)
+}
+
+private fn settled[implicit a : Type](
+  x0 : Result V.VkError (Result GuiError a)
+) -> Result GuiError a {
+  match x0 {
+    Err e => Err (fromVkError e);
+    Ok r => r;
+  }
+}
+
+-- Stops with `Invalid` on another thread than the window's (§6.1).
+private fn ownThread[implicit s : _](w : Window s) -> V.VkIO s () do {
+  t <- V.io threadId;
+  if (t == ownerOf w) { pure () } else { V.throw (V.Invalid otherThread) }
+}
+
+-- Stops with the loss of a lost window (§7).
+private fn notLost[implicit s : _](w : Window s) -> V.VkIO s () do {
+  l <- V.io (readMVar (lostOf w));
+  match l {
+    Nothing => pure ();
+    Just e => V.throw e;
+  }
+}
+
+-- The window is lost from now on.
+private fn lose[implicit s : _, implicit a : Type](
+  w : Window s,
+  e : V.VkError
+) -> V.VkIO s a do {
+  V.io (modifyMVar (lostOf w) (\_ => pure (Just e, ())));
+  V.throw e
+}
+
+-- A loss that the backend injects (tests, §3.3).
+private fn injected[implicit s : _](w : Window s) -> V.VkIO s () do {
+  c <- V.io (faultOf (nativeOf w));
+  if (c == 0) { pure () } else { lose w (V.Failed "vkAcquireNextImageKHR" c) }
+}
+
+-- `m`, whose loss of the device or the surface loses the window.
+private fn guarded[implicit s : _, implicit a : Type](
+  w : Window s,
+  m : V.VkIO s a
+) -> V.VkIO s a do {
+  r <- V.attempt m;
+  match r {
+    Ok x => pure x;
+    Err e => if (isLoss e) { lose w e } else { V.throw e };
+  }
+}
+
+-- The events waiting now, in the order they happened (never waits). A
+-- change of size or a minimized window marks the swapchain stale: the
+-- next `beginFrame` makes it again.
+fn events[implicit s : _](w : Window s) -> V.VkIO s (List Event) do {
+  ownThread w;
+  es <- V.io (pollOf (nativeOf w));
+  staleOn w (foldl (\acc, e => acc || resizes e) False es);
+  pure es
+}
+
+private fn staleOn[implicit s : _](w : Window s, changed : Bool) -> V.VkIO s () {
+  if (changed) { V.markStale (chainOf w) } else { pure () }
+}
+
+private fn resizes(e : Event) -> Bool {
+  match e {
+    Resized _ _ => True;
+    Minimized => True;
+    _ => False;
+  }
+}
+
+-- The next frame (`Vulkan.beginFrame`): `Nothing` while the window is
+-- minimized. Its target holds an undefined picture: clear it first.
+fn beginFrame[implicit s : _](w : Window s) -> V.VkIO s (Maybe (V.Frame s)) do {
+  ownThread w;
+  notLost w;
+  injected w;
+  guarded w (V.beginFrame (chainOf w))
+}
+
+-- Submits the steps and shows the frame's target in the window
+-- (`Vulkan.present`): True when it was shown.
+fn present[implicit s : _](
+  w : Window s,
+  f : V.Frame s,
+  steps : List (V.Step s)
+) -> V.VkIO s Bool do {
+  ownThread w;
+  notLost w;
+  injected w;
+  guarded w (V.present (chainOf w) f steps)
+}
+
+fn setTitle[implicit s : _](w : Window s, title : String) -> V.VkIO s () do {
+  ownThread w;
+  V.io (titleOf (nativeOf w) title)
+}
+
+-- Borderless fullscreen (the display mode does not change), or a window.
+fn setFullscreen[implicit s : _](w : Window s, on : Bool) -> V.VkIO s () do {
+  ownThread w;
+  V.io (fullscreenOf (nativeOf w) on)
+}
+
+-- The drawing size in pixels.
+fn drawSize[implicit s : _](w : Window s) -> V.VkIO s (Int, Int) do {
+  ownThread w;
+  V.io (sizeOf (nativeOf w))
+}
+
+-- Pixels per point.
+fn pixelScale[implicit s : _](w : Window s) -> V.VkIO s Float do {
+  ownThread w;
+  V.io (scaleOf (nativeOf w))
+}
+
+-- Whether `TextInput` events come (off at first: keys of a game do not
+-- become text, and no input method opens).
+fn setTextInput[implicit s : _](w : Window s, on : Bool) -> V.VkIO s () do {
+  ownThread w;
+  V.io (textOf (nativeOf w) on)
+}
+
+-- ---- the frame loop ----
+
+-- What a frame of `loop` says: go on, or stop.
+data Control deriving (Eq, Show) { Continue; Quit; }
+
+-- A round of `loop`: the events, the frame (`Nothing` while the window is
+-- minimized), the number of the round (from 0) and the time in
+-- microseconds.
+data Tick(s : Region) { MkTick (List Event) (Maybe (V.Frame s)) Int Int; }
+
+fn tickEvents[implicit s : _](x0 : Tick s) -> List Event {
+  match x0 {
+    MkTick es _ _ _ => es;
+  }
+}
+
+fn tickFrame[implicit s : _](x0 : Tick s) -> Maybe (V.Frame s) {
+  match x0 {
+    MkTick _ f _ _ => f;
+  }
+}
+
+fn tickNumber[implicit s : _](x0 : Tick s) -> Int {
+  match x0 {
+    MkTick _ _ n _ => n;
+  }
+}
+
+fn tickTime[implicit s : _](x0 : Tick s) -> Int {
+  match x0 {
+    MkTick _ _ _ t => t;
+  }
+}
+
+-- Runs rounds until `step` says `Quit` (§5.3): `events`, `beginFrame`,
+-- `step` with the state, then `present` of its steps. While the window is
+-- minimized there is no frame: the steps are submitted without a present
+-- and the backend waits for at most a frame's time.
+fn loop[implicit s : _, implicit t : Type](
+  w : Window s,
+  x : t,
+  step : Tick s -> t -> V.VkIO s (t, List (V.Step s), Control)
+) -> V.VkIO s t { loopFrom w 0 x step }
+
+private fn loopFrom[implicit s : _, implicit t : Type](
+  w : Window s,
+  n : Int,
+  x : t,
+  step : Tick s -> t -> V.VkIO s (t, List (V.Step s), Control)
+) -> V.VkIO s t do {
+  es <- events w;
+  now <- V.io (clockOf (nativeOf w));
+  mf <- beginFrame w;
+  r <- step (MkTick es mf n now) x;
+  match r {
+    (y, steps, c) => finish w mf steps >> again w n y step c;
+  }
+}
+
+private fn again[implicit s : _, implicit t : Type](
+  w : Window s,
+  n : Int,
+  y : t,
+  step : Tick s -> t -> V.VkIO s (t, List (V.Step s), Control),
+  c : Control
+) -> V.VkIO s t {
+  match c {
+    Quit => pure y;
+    Continue => loopFrom w (n + 1) y step;
+  }
+}
+
+private fn finish[implicit s : _](
+  w : Window s,
+  x1 : Maybe (V.Frame s),
+  steps : List (V.Step s)
+) -> V.VkIO s () {
+  match x1 {
+    Just f => present w f steps >> pure ();
+    Nothing => idle w steps;
+  }
+}
+
+-- A round without a frame: the steps, then a wait of a frame (60 Hz).
+private fn idle[implicit s : _](w : Window s, steps : List (V.Step s)) -> V.VkIO s () {
+  runSteps (windowGpu w) steps >> V.io (waitOf (nativeOf w) 16666)
+}
+
+private fn runSteps[implicit s : _](g : V.Gpu s, x1 : List (V.Step s)) -> V.VkIO s () {
+  match x1 {
+    Nil => pure ();
+    _ :: _ => V.execute g x1;
+  }
+}
