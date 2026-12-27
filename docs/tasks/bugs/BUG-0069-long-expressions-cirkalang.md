@@ -264,6 +264,17 @@ main で変わった `AGENTS.md` を変更と見なして止めるため (内容
 
 残り: CI (全テスト、スタックのテスト 5 件、clippy)。
 
+合流の前の 2 つ (2026-12-27、「残り」の 1 つ目):
+
+- 69ce10db: `cirkalang-elab` の `list_literal_calls_are_linear`。`Elab::check` と `infer_with` の呼び出しを数える
+  スレッドごとの数 (`cfg(test)` のときだけある。`export_walk_visits` と同じ形) で、v2 のリストのリテラルの 1,000 要素と
+  4,000 要素が、1 要素のリストより多い呼び出しを 8n 以下に収めることを確かめる。コードを読んだ見積もりは 1 要素あたり 4 回
+  (`::` の適用の `check`、`fallback` の `infer_with`、頭の `::` の `infer_with`、要素の `check`)。
+- b1b1f45e: `scripts/bench-compare.sh` の手順 8「コンパイルの時間」。同じランナーで、基準と、この木のリリースの
+  `cirka check` を、生成した v2 のプログラム (リストの 1,000 要素と 4,000 要素、`+` の 5,000 項、`else if` の 1,000 段) に
+  3 回ずつ交互に動かし、時間と最大 RSS を `report.md` の要約の後の表と `report.json` の `compile_time` に出す
+  (10-testing.md §6.4)。
+
 ## レビュー (9 巡目に対して)
 
 9 巡目の CI は、run 51162098681 (35e04ad) で 9 つのテストのジョブのうち lint 以外が通った。lint は書式だけで、3e8769a で
