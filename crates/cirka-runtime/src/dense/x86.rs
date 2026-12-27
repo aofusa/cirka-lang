@@ -918,3 +918,334 @@ fn dequantize(from: ElemKind, s: &[u8], d: &mut [u8]) -> Result<(), KernelError>
     }
     Ok(())
 }
+
+// ---- dot products and gemv (fused multiply-add, §7.3) -------------------------
+
+/// The 32 bytes of `b` from byte `off` (zeros if outside, which the callers
+/// rule out).
+fn bytes32(b: &[u8], off: usize) -> &[u8; 32] {
+    b.get(off..)
+        .and_then(|s| s.first_chunk::<32>())
+        .unwrap_or(&[0; 32])
+}
+
+/// Stores `v` as the f32 element `i` of `b` (nothing if outside).
+fn st_f32(b: &mut [u8], i: usize, v: f32) {
+    if let Some(c) = i
+        .checked_mul(4)
+        .and_then(|s| b.get_mut(s..))
+        .and_then(|t| t.first_chunk_mut::<4>())
+    {
+        *c = v.to_le_bytes();
+    }
+}
+
+/// The 16 partial sums of two vectors (partial sums 0-7 and 8-15).
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn partials_f32(a0: __m256, a1: __m256) -> [f32; 16] {
+    let mut s = [0.0f32; 16];
+    let (lo, hi) = s.split_at_mut(8);
+    // SAFETY: each half holds 8 writable f32.
+    unsafe {
+        _mm256_storeu_ps(lo.as_mut_ptr(), a0);
+        _mm256_storeu_ps(hi.as_mut_ptr(), a1);
+    }
+    s
+}
+
+/// The sum of the 8 lanes of `v` (three additions).
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn hsum(v: __m256) -> f32 {
+    let s4 = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps::<1>(v));
+    let s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    let s1 = _mm_add_ss(s2, _mm_shuffle_ps::<0b01>(s2, s2));
+    _mm_cvtss_f32(s1)
+}
+
+/// Σ xᵢyᵢ of two equally long f32 byte strings on the 16 partial sums of
+/// §7.2: element i goes to partial sum i mod 16 by fused multiply-add (two
+/// vectors of 8 lanes); the ragged end is added with a separate
+/// multiplication and addition; the partial sums are combined as §7.2 says.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn dot_f32_bytes(xs: &[u8], ys: &[u8]) -> f32 {
+    let mut a0 = _mm256_setzero_ps();
+    let mut a1 = _mm256_setzero_ps();
+    let (xc, xt) = xs.as_chunks::<64>();
+    let (yc, yt) = ys.as_chunks::<64>();
+    for (a, b) in xc.iter().zip(yc) {
+        let (x0, x1) = load2(a);
+        let (y0, y1) = load2(b);
+        a0 = _mm256_fmadd_ps(x0, y0, a0);
+        a1 = _mm256_fmadd_ps(x1, y1, a1);
+    }
+    let mut s = partials_f32(a0, a1);
+    let tail = xt.as_chunks::<4>().0.iter().zip(yt.as_chunks::<4>().0);
+    for (i, (a, b)) in tail.enumerate() {
+        s[i] += f32::from_le_bytes(*a) * f32::from_le_bytes(*b);
+    }
+    kernels::reduce16_f32(s)
+}
+
+/// The scale of a quantized block (its first two bytes, an f16).
+fn block_scale(b: &[u8]) -> f32 {
+    match b.first_chunk::<2>() {
+        Some(c) => f16_bits_to_f32(u16::from_le_bytes(*c)),
+        None => 0.0,
+    }
+}
+
+/// The 32 quantized values of a `Q8_0` block as two halves of 16 bytes.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn q8_halves(b: &[u8; 34]) -> (__m128i, __m128i) {
+    // SAFETY: bytes 2..18 and 18..34 lie in the block; the loads need no
+    // alignment.
+    unsafe {
+        let p = b.as_ptr();
+        (
+            _mm_loadu_si128(p.add(2).cast()),
+            _mm_loadu_si128(p.add(18).cast()),
+        )
+    }
+}
+
+/// The integer sums of a `Q8_0` block times a `Q8_0` block, in 8 i32 lanes
+/// (their total is the block's sum S_b). Every value is widened to i16
+/// before `vpmaddwd`, so every byte, −128 included, gives the exact sum
+/// (§7.5): a product is at most 16384 in magnitude, a lane at most 65536.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn block_q8_q8(x: &[u8; 34], y: &[u8; 34]) -> __m256i {
+    let (x0, x1) = q8_halves(x);
+    let (y0, y1) = q8_halves(y);
+    let p0 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(x0), _mm256_cvtepi8_epi16(y0));
+    let p1 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(x1), _mm256_cvtepi8_epi16(y1));
+    _mm256_add_epi32(p0, p1)
+}
+
+/// The integer sums of a `Q4_0` block times a `Q8_0` block, in 8 i32 lanes:
+/// element j (< 16) is the low nibble of byte j minus 8 and pairs with
+/// y[j], element j + 16 the high nibble minus 8 with y[j + 16].
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn block_q4_q8(x: &[u8; 18], y: &[u8; 34]) -> __m256i {
+    // SAFETY: bytes 2..18 lie in the block; the load needs no alignment.
+    let q = unsafe { _mm_loadu_si128(x.as_ptr().add(2).cast()) };
+    let low = _mm_set1_epi8(0x0f);
+    let eight = _mm_set1_epi8(8);
+    let lo = _mm_sub_epi8(_mm_and_si128(q, low), eight);
+    let hi = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16::<4>(q), low), eight);
+    let (y0, y1) = q8_halves(y);
+    let p0 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(lo), _mm256_cvtepi8_epi16(y0));
+    let p1 = _mm256_madd_epi16(_mm256_cvtepi8_epi16(hi), _mm256_cvtepi8_epi16(y1));
+    _mm256_add_epi32(p0, p1)
+}
+
+/// The dot product of whole blocks (§7.5): `xs` holds blocks of `kx`
+/// (`Q4_0` or `Q8_0`), `ys` as many `Q8_0` blocks. For each block the 8
+/// lanes of exact integer sums are converted to f32 (exactly: at most
+/// 65536) and added, times dx·dy (exact in f32: two f16 values), to an
+/// 8-lane accumulator by fused multiply-add; the lanes are summed at the
+/// end. Each product goes through at most nb + 3 roundings (§7.3).
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn dot_quant_bytes(kx: ElemKind, xs: &[u8], ys: &[u8]) -> f32 {
+    let mut acc = _mm256_setzero_ps();
+    let yb = ys.as_chunks::<34>().0;
+    if kx == ElemKind::Q4_0 {
+        for (x, y) in xs.as_chunks::<18>().0.iter().zip(yb) {
+            let d = _mm256_set1_ps(block_scale(x) * block_scale(y));
+            let s = _mm256_cvtepi32_ps(block_q4_q8(x, y));
+            acc = _mm256_fmadd_ps(s, d, acc);
+        }
+    } else {
+        for (x, y) in xs.as_chunks::<34>().0.iter().zip(yb) {
+            let d = _mm256_set1_ps(block_scale(x) * block_scale(y));
+            let s = _mm256_cvtepi32_ps(block_q8_q8(x, y));
+            acc = _mm256_fmadd_ps(s, d, acc);
+        }
+    }
+    hsum(acc)
+}
+
+/// `kernels::dot`: `F32`·`F32` on the 16 partial sums of §7.2, or the
+/// quantized dot of `Q4_0`/`Q8_0` weights and `Q8_0` values (§7.5), both
+/// with fused multiply-add (within the bounds of §7.3).
+#[target_feature(enable = "avx2,fma,f16c")]
+pub fn dot(kx: ElemKind, x: &[u8], ky: ElemKind, y: &[u8], n: usize) -> Result<f32, KernelError> {
+    use ElemKind::*;
+    let pair = matches!((kx, ky), (F32, F32) | (Q4_0 | Q8_0, Q8_0));
+    let sizes = match (kx.bytes_for(n), ky.bytes_for(n)) {
+        (Ok(xb), Ok(yb)) if pair && x.len() >= xb && y.len() >= yb => Some((xb, yb)),
+        _ => None,
+    };
+    let Some((xb, yb)) = sizes else {
+        return kernels::dot(kx, x, ky, y, n);
+    };
+    let (xs, ys) = (&x[..xb], &y[..yb]);
+    Ok(if kx == F32 {
+        dot_f32_bytes(xs, ys)
+    } else {
+        dot_quant_bytes(kx, xs, ys)
+    })
+}
+
+/// `α·s`, plus `β·old` unless β is 0 (then `old` is not read), as the
+/// scalar `gemv` and `gemm` compute it.
+fn scaled_sum(alpha: f32, s: f32, beta: f32, old: f32) -> f32 {
+    if beta == 0.0 {
+        alpha * s
+    } else {
+        alpha * s + beta * old
+    }
+}
+
+/// Whether the arguments of `gemv` are a non-empty, well-formed call whose
+/// slices hold the matrix and the vectors (§7.1). Anything else goes to the
+/// scalar kernel (empty matrices, and the errors).
+fn gemv_ok(
+    trans: bool,
+    rows: usize,
+    cols: usize,
+    a_kind: ElemKind,
+    a_len: usize,
+    lda: usize,
+    x_len: usize,
+    y_len: usize,
+) -> bool {
+    use ElemKind::*;
+    if rows == 0 || cols == 0 || lda < cols {
+        return false;
+    }
+    let quantized = match a_kind {
+        F32 => false,
+        Q4_0 | Q8_0 => true,
+        _ => return false,
+    };
+    if quantized && (trans || !cols.is_multiple_of(32) || !lda.is_multiple_of(32)) {
+        return false;
+    }
+    let Some(extent) = (rows - 1)
+        .checked_mul(lda)
+        .and_then(|v| v.checked_add(cols))
+    else {
+        return false;
+    };
+    let (xn, yn) = if trans { (rows, cols) } else { (cols, rows) };
+    let xk = if quantized { Q8_0 } else { F32 };
+    match (
+        a_kind.bytes_for(extent),
+        xk.bytes_for(xn),
+        F32.bytes_for(yn),
+    ) {
+        (Ok(ab), Ok(xb), Ok(yb)) => a_len >= ab && x_len >= xb && y_len >= yb,
+        _ => false,
+    }
+}
+
+/// `kernels::gemv`: y ← α·op(A)·x + β·y. Each output is `α·s + β·y` with
+/// `s` the dot product of a row (or, transposed, a column) with `x`, as
+/// [`dot`] computes it; a transposed sum adds row i to partial sum i mod 16
+/// (§7.1, §7.2).
+#[target_feature(enable = "avx2,fma,f16c")]
+pub fn gemv(
+    trans: bool,
+    rows: usize,
+    cols: usize,
+    alpha: f32,
+    a_kind: ElemKind,
+    a: &[u8],
+    lda: usize,
+    x: &[u8],
+    beta: f32,
+    y: &mut [u8],
+) -> Result<(), KernelError> {
+    if !gemv_ok(trans, rows, cols, a_kind, a.len(), lda, x.len(), y.len()) {
+        return kernels::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y);
+    }
+    if trans {
+        gemv_t(rows, cols, alpha, a, lda, x, beta, y);
+        return Ok(());
+    }
+    let unit = a_kind.unit_bytes();
+    let row_bytes = cols / a_kind.unit_len() * unit;
+    let xs = &x[..row_bytes / unit * if a_kind == ElemKind::F32 { 4 } else { 34 }];
+    for j in 0..rows {
+        // Row j starts at element j·lda, a block boundary when quantized
+        // (`lda` is a multiple of 32); it lies in `a` (`gemv_ok`).
+        let start = j * lda / a_kind.unit_len() * unit;
+        let row = &a[start..start + row_bytes];
+        let s = if a_kind == ElemKind::F32 {
+            dot_f32_bytes(row, xs)
+        } else {
+            dot_quant_bytes(a_kind, row, xs)
+        };
+        let v = scaled_sum(alpha, s, beta, ld_f32(y, j));
+        st_f32(y, j, v);
+    }
+    Ok(())
+}
+
+/// The transposed `F32` gemv: y_j = α·Σᵢ a[i·lda + j]·xᵢ + β·y_j, eight
+/// columns at a time, row i in partial sum i mod 16 (16 vectors of 8
+/// columns), by fused multiply-add for whole groups of 16 rows and with a
+/// separate multiplication and addition for the rows after them. The last
+/// columns (fewer than 8) take the scalar order. The arguments are checked
+/// (`gemv_ok`).
+#[target_feature(enable = "avx2,fma,f16c")]
+fn gemv_t(
+    rows: usize,
+    cols: usize,
+    alpha: f32,
+    a: &[u8],
+    lda: usize,
+    x: &[u8],
+    beta: f32,
+    y: &mut [u8],
+) {
+    let full = rows / 16 * 16;
+    let mut j = 0;
+    while j + 8 <= cols {
+        let mut acc = [_mm256_setzero_ps(); 16];
+        let mut i = 0;
+        while i < full {
+            for (p, slot) in acc.iter_mut().enumerate() {
+                let xi = _mm256_set1_ps(ld_f32(x, i + p));
+                let av = load(bytes32(a, 4 * ((i + p) * lda + j)));
+                *slot = _mm256_fmadd_ps(av, xi, *slot);
+            }
+            i += 16;
+        }
+        for (p, i) in (full..rows).enumerate() {
+            let xi = _mm256_set1_ps(ld_f32(x, i));
+            let av = load(bytes32(a, 4 * (i * lda + j)));
+            acc[p] = _mm256_add_ps(acc[p], _mm256_mul_ps(av, xi));
+        }
+        for k in 0..8 {
+            acc[k] = _mm256_add_ps(acc[k], acc[k + 8]);
+        }
+        for k in 0..4 {
+            acc[k] = _mm256_add_ps(acc[k], acc[k + 4]);
+        }
+        for k in 0..2 {
+            acc[k] = _mm256_add_ps(acc[k], acc[k + 2]);
+        }
+        let s = _mm256_add_ps(acc[0], acc[1]);
+        for (l, sv) in lanes(s).into_iter().enumerate() {
+            let v = scaled_sum(alpha, sv, beta, ld_f32(y, j + l));
+            st_f32(y, j + l, v);
+        }
+        j += 8;
+    }
+    for j in j..cols {
+        let mut s = [0.0f32; 16];
+        for i in 0..rows {
+            s[i & 15] += ld_f32(a, i * lda + j) * ld_f32(x, i);
+        }
+        let v = scaled_sum(alpha, kernels::reduce16_f32(s), beta, ld_f32(y, j));
+        st_f32(y, j, v);
+    }
+}

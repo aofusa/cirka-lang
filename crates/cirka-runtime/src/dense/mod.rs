@@ -142,6 +142,11 @@ pub fn rope(cs: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
 
 /// [`kernels::dot`].
 pub fn dot(kx: ElemKind, x: &[u8], ky: ElemKind, y: &[u8], n: usize) -> Result<f32, KernelError> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2() {
+        // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
+        return unsafe { x86::dot(kx, x, ky, y, n) };
+    }
     kernels::dot(kx, x, ky, y, n)
 }
 
@@ -158,6 +163,11 @@ pub fn gemv(
     beta: f32,
     y: &mut [u8],
 ) -> Result<(), KernelError> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2() {
+        // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
+        return unsafe { x86::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y) };
+    }
     kernels::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y)
 }
 
