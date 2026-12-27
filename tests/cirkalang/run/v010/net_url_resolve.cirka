@@ -6,7 +6,6 @@
 -- the text it should is printed; the last line counts the checks.
 module Main;
 
-import Data.String as S;
 import Std.Net.Url as U;
 
 data Row { MkRow String String; }
@@ -37,22 +36,15 @@ fn resolvedText(b : String, r : String) -> String {
   }
 }
 
--- resolve base (normalize r) against normalize (resolve base r).
+-- normalize (resolve base (normalize r)) against normalize (resolve base r).
 fn commutes(b : String, r : String) -> Bool {
   match U.parseRef b {
     Ok bu => match U.parseRef r {
-      Ok ru => U.resolve bu (U.normalize ru) == mapOk U.normalize (U.resolve bu ru);
+      Ok ru => mapOk U.normalize (U.resolve bu (U.normalize ru)) == mapOk U.normalize (U.resolve bu ru);
       Err _ => False;
     };
     Err _ => False;
   }
-}
-
--- References with an authority and no scheme: `normalize` of the result
--- uses the scheme (the default port, an empty path), that of the
--- reference cannot (see `others`).
-fn startsWithSlashes(r : String) -> Bool {
-  S.startsWith (S.toStr r) "//"
 }
 
 fn mapOk(f : U.Url -> U.Url, r : Result U.UrlError U.Url) -> Result U.UrlError U.Url {
@@ -119,6 +111,7 @@ fn extra() -> List Row {
     MkRow "x/%2E%2E/y" "http://a/b/c/x/%2E%2E/y",
     MkRow "//u@h:8/p?q#f" "http://u@h:8/p?q#f",
     MkRow "//[::1]:80" "http://[::1]:80",
+    MkRow "//%31.2.3.4" "http://%31.2.3.4",
     MkRow "?" "http://a/b/c/d;p?"
   ]
 }
@@ -138,7 +131,7 @@ fn commuteFailures(x0 : List Row) -> List String {
   match x0 {
     [] => [];
     MkRow r _ :: rest => {
-      let here = if (commutes base r || startsWithSlashes r) { [] } else { ["FAIL commute <" ++ r ++ ">"] };
+      let here = if (commutes base r) { [] } else { ["FAIL commute <" ++ r ++ ">"] };
       Prelude.append here (commuteFailures rest)
     };
   }
@@ -164,6 +157,16 @@ fn others() -> List String {
     Ok t => U.toString (U.normalize t);
     Err _ => "error";
   };
+  let h = match U.parseRef "//g:80" {
+    Ok ru => match U.parseRef "http://a/b" {
+      Ok bu => match U.resolve bu (U.normalize ru) {
+        Ok t => U.toString (U.normalize t);
+        Err _ => "error";
+      };
+      Err _ => "error";
+    };
+    Err _ => "error";
+  };
   [
     if (a == "error BaseNotAbsolute") { "" } else { "FAIL a base without a scheme: " ++ a },
     if (b == "error BaseNotAbsolute") { "" } else { "FAIL a rootless base without a scheme: " ++ b },
@@ -171,7 +174,8 @@ fn others() -> List String {
     if (d == "mailto:z") { "" } else { "FAIL a rootless base path: " ++ d },
     if (e == "http://g:80") { "" } else { "FAIL an authority, resolved: " ++ e },
     if (f == "http://g:80") { "" } else { "FAIL an authority, normalized first: " ++ f },
-    if (g == "http://g/") { "" } else { "FAIL an authority, normalized after: " ++ g }
+    if (g == "http://g/") { "" } else { "FAIL an authority, normalized after: " ++ g },
+    if (h == "http://g/") { "" } else { "FAIL an authority, normalized before and after: " ++ h }
   ]
 }
 

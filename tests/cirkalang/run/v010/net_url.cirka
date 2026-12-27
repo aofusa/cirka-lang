@@ -135,6 +135,22 @@ fn orBad(r : Result U.UrlError U.Url) -> U.Url {
   }
 }
 
+fn kindOf(u : U.Url) -> String {
+  match U.urlHost u {
+    Just (U.HostName n) => "name " ++ n;
+    Just (U.HostV4 a) => "v4 " ++ a;
+    Just (U.HostV6 a) => "v6 " ++ a;
+    Nothing => "no host";
+  }
+}
+
+fn normalizedUrl(s : String) -> U.Url {
+  match U.parseRef s {
+    Ok u => U.normalize u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "BAD" Nothing Nothing;
+  }
+}
+
 fn resolved(base : String, r : String) -> U.Url {
   match U.parse base {
     Ok b => match U.parseRef r {
@@ -294,7 +310,10 @@ fn normalizeChecks() -> List Check {
     MkCheck "path of // printed with /." (normalized "a:/.//x") "a:/.//x",
     MkCheck "canon of the printed //" (againCanon (resolved "a:/b" "/.//x")) "True",
     MkCheck "print of the resolved //" (U.toString (resolved "a:/b" "/.//x")) "a:/.//x",
-    MkCheck "no authority, // path, normalized" (againCanon (U.normalize (resolved "a:/b" "/.//x"))) "True"
+    MkCheck "no authority, // path, normalized" (againCanon (U.normalize (resolved "a:/b" "/.//x"))) "True",
+    MkCheck "normalize: a decoded name that is an IPv4 address" (normalized "http://%31.2.3.4/") "http://1.2.3.4/",
+    MkCheck "normalize: and its kind" (kindOf (normalizedUrl "http://%31.2.3.4/")) "v4 1.2.3.4",
+    MkCheck "normalize: printed and read back" (againCanon (normalizedUrl "http://%31.2.3.4/")) "True"
   ]
 }
 

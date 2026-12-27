@@ -10,4 +10,5 @@ a body that ends with the stream, over the limit: error BodyTooLarge
 30 chunks, each with an extension of 4000 bytes: error BadChunk
 3 chunks, each with an extension of 4000 bytes: 200 OK body=<xxx>
 300 chunks of one byte: 200 OK body=<len=300>
+262144 chunks of one byte, sent at once: 200 OK body=<len=262144>
 30 trailers, 10 allowed: error TooManyHeaders

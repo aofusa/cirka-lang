@@ -475,10 +475,35 @@ private fn allV6Chars(s : String, i : Int) -> Bool {
   }
 }
 
+-- A decimal octet: 1 to 3 digits, no leading 0, at most 255.
+private fn isOctet(p : String) -> Bool {
+  let n = strLength p;
+  if (n < 1 || n > 3 || not (allDigits p 0)) {
+    False
+  } else if (n > 1 && at p 0 == 48) {
+    False
+  } else {
+    digitsValue p 0 0 <= 255
+  }
+}
+
+private fn allOctets(x0 : List S.Str) -> Bool {
+  match x0 {
+    [] => True;
+    p :: rest => if (isOctet (S.fromStr p)) { allOctets rest } else { False };
+  }
+}
+
+-- Four octets joined by dots (a `HostV4` made by hand may be anything).
+private fn v4Ok(a : String) -> Bool {
+  let parts = S.splitOn "." (S.toStr a);
+  if (Prelude.length parts == 4) { allOctets parts } else { False }
+}
+
 private fn hostOk(h : U.Host) -> Bool {
   match h {
     U.HostName n => nameOk n;
-    U.HostV4 a => allNameChars a 0;
+    U.HostV4 a => v4Ok a;
     U.HostV6 a => allV6Chars a 0;
   }
 }
@@ -929,34 +954,35 @@ private fn framing(o : Options, method : String, minor : Int, st : Int, hs : Lis
 
 -- ---- reading the body ----
 
--- The bytes of the body so far: a small piece being collected, the
--- larger pieces (the last first), and the size.
-data Acc { MkAcc String (List String) Int; }
+-- The bytes of the body so far: the small pieces being collected (the
+-- last first) and their size, the larger pieces made of them (the last
+-- first), and the size of all. Adding a piece costs nothing but the
+-- piece; the small ones are joined once, when they make 4 KiB.
+data Acc { MkAcc (List String) Int (List String) Int; }
 
-private fn accEmpty() -> Acc { MkAcc "" [] 0 }
+private fn accEmpty() -> Acc { MkAcc [] 0 [] 0 }
 
 private fn accAdd(a : Acc, s : String) -> Acc {
   match a {
-    MkAcc pend ps n => {
-      let p2 = pend ++ s;
-      if (strLength p2 >= 4096) {
-        MkAcc "" (p2 :: ps) (n + strLength s)
-      } else {
-        MkAcc p2 ps (n + strLength s)
-      }
+    MkAcc pend plen ps n => if (strLength s == 0) {
+      a
+    } else if (plen + strLength s >= 4096) {
+      MkAcc [] 0 (S.concat (Prelude.reverse (s :: pend)) :: ps) (n + strLength s)
+    } else {
+      MkAcc (s :: pend) (plen + strLength s) ps (n + strLength s)
     };
   }
 }
 
 private fn accText(a : Acc) -> String {
   match a {
-    MkAcc pend ps _ => S.concat (Prelude.reverse (pend :: ps));
+    MkAcc pend _ ps _ => S.concat (Prelude.reverse (S.concat (Prelude.reverse pend) :: ps));
   }
 }
 
 private fn accSize(a : Acc) -> Int {
   match a {
-    MkAcc _ _ n => n;
+    MkAcc _ _ _ n => n;
   }
 }
 
@@ -1045,7 +1071,11 @@ private fn skipBlanks(s : String, i : Int) -> Int {
   if (at s i == 32 || at s i == 9) { skipBlanks s (i + 1) } else { i }
 }
 
-private fn chunkTailOk(line : String, k : Int) -> Bool { k >= strLength line || at line k == 59 }
+-- What follows the size: nothing, or `;` and an extension that is not
+-- read, but must be text (no CR, no LF, no control character).
+private fn chunkTailOk(line : String, k : Int) -> Bool {
+  k >= strLength line || (at line k == 59 && validValue line k)
+}
 
 private fn hexValue(s : String, i : Int, j : Int, acc : Int) -> Int {
   if (i >= j) { acc } else { hexValue s (i + 1) j (acc * 16 + hexVal (at s i)) }
@@ -1058,44 +1088,51 @@ private fn framingExcess(lineLength : Int, size : Int) -> Int {
   if (n > 16) { n - 16 } else { 0 }
 }
 
--- The size line of the next chunk. `used` is the framing used so far.
+-- The size line of the next chunk, which starts at `pos` of `buf` (the
+-- bytes before `pos` are done with: they are copied away only when more
+-- bytes come, so that many small chunks cost a pass over the bytes, not
+-- one for each). `used` is the framing used so far.
 private fn chunkSize(
   erased clk : Cap Clock,
   lin c : Conn,
   ctx : Ctx,
   buf : String,
+  pos : Int,
   acc : Acc,
   used : Int,
   lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
 ) -> IO () {
   let o = optionsOf ctx;
-  let i = match S.indexOf (S.toStr buf) "\r\n" {
+  let j = match S.indexOf (S.drop pos (S.toStr buf)) "\r\n" {
     Just x => x;
     Nothing => 0 - 1;
   };
-  if (i < 0) {
-    if (strLength buf > maxLineOf o) {
+  if (j < 0) {
+    if (strLength buf - pos > maxLineOf o) {
       k c (Err BadChunk)
     } else {
       fill clk c ctx AtRecv (\c2, r => match r {
         Err e => k c2 (Err e);
-        Ok d => if (d == "") { k c2 (Err Truncated) } else { chunkSize clk c2 ctx (buf ++ d) acc used k };
+        Ok d => if (d == "") {
+          k c2 (Err Truncated)
+        } else {
+          chunkSize clk c2 ctx (sub buf pos (strLength buf) ++ d) 0 acc used k
+        };
       })
     }
   } else {
-    let size = chunkSizeOf (sub buf 0 i);
-    let used2 = used + framingExcess i (if (size < 0) { 0 } else { size });
-    let rest = sub buf (i + 2) (strLength buf);
-    if (i > maxLineOf o || size < 0) {
+    let size = chunkSizeOf (sub buf pos (pos + j));
+    let used2 = used + framingExcess j (if (size < 0) { 0 } else { size });
+    if (j > maxLineOf o || size < 0) {
       k c (Err BadChunk)
     } else if (used2 > 65536 + accSize acc) {
       k c (Err BadChunk)
     } else if (size == 0) {
-      chunkTrailers clk c ctx rest acc k
+      chunkTrailers clk c ctx (sub buf (pos + j + 2) (strLength buf)) 0 acc k
     } else if (size > maxBodyOf o - accSize acc) {
       k c (Err BodyTooLarge)
     } else {
-      chunkData clk c ctx rest size acc used2 k
+      chunkData clk c ctx buf (pos + j + 2) size acc used2 k
     }
   }
 }
@@ -1105,23 +1142,24 @@ private fn chunkData(
   lin c : Conn,
   ctx : Ctx,
   buf : String,
+  pos : Int,
   remaining : Int,
   acc : Acc,
   used : Int,
   lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
 ) -> IO () {
   if (remaining == 0) {
-    chunkEnd clk c ctx buf acc used k
-  } else if (strLength buf > 0) {
-    let take = minInt (strLength buf) remaining;
-    chunkData clk c ctx (sub buf take (strLength buf)) (remaining - take) (accAdd acc (sub buf 0 take)) used k
+    chunkEnd clk c ctx buf pos acc used k
+  } else if (strLength buf - pos > 0) {
+    let take = minInt (strLength buf - pos) remaining;
+    chunkData clk c ctx buf (pos + take) (remaining - take) (accAdd acc (sub buf pos (pos + take))) used k
   } else {
     fill clk c ctx AtRecv (\c2, r => match r {
       Err e => k c2 (Err e);
       Ok d => if (d == "") {
         k c2 (Err Truncated)
       } else {
-        chunkData clk c2 ctx d remaining acc used k
+        chunkData clk c2 ctx d 0 remaining acc used k
       };
     })
   }
@@ -1133,30 +1171,37 @@ private fn chunkEnd(
   lin c : Conn,
   ctx : Ctx,
   buf : String,
+  pos : Int,
   acc : Acc,
   used : Int,
   lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
 ) -> IO () {
-  if (strLength buf >= 2) {
-    if (startsWithStr buf "\r\n") {
-      chunkSize clk c ctx (sub buf 2 (strLength buf)) acc used k
+  if (strLength buf - pos >= 2) {
+    if (at buf pos == 13 && at buf (pos + 1) == 10) {
+      chunkSize clk c ctx buf (pos + 2) acc used k
     } else {
       k c (Err BadChunk)
     }
   } else {
     fill clk c ctx AtRecv (\c2, r => match r {
       Err e => k c2 (Err e);
-      Ok d => if (d == "") { k c2 (Err Truncated) } else { chunkEnd clk c2 ctx (buf ++ d) acc used k };
+      Ok d => if (d == "") {
+        k c2 (Err Truncated)
+      } else {
+        chunkEnd clk c2 ctx (sub buf pos (strLength buf) ++ d) 0 acc used k
+      };
     })
   }
 }
 
--- The trailers after the last chunk.
+-- The trailers after the last chunk; `buf` is what follows it, and the
+-- search for the end of them starts at `scan`.
 private fn chunkTrailers(
   erased clk : Cap Clock,
   lin c : Conn,
   ctx : Ctx,
   buf : String,
+  scan : Int,
   acc : Acc,
   lin k : (lin c : Conn) -> Result HttpError Body -> IO ()
 ) -> IO () {
@@ -1164,7 +1209,7 @@ private fn chunkTrailers(
   if (startsWithStr buf "\r\n") {
     k c (Ok (MkBody (accText acc) []))
   } else {
-    let i = findEnd buf 0;
+    let i = findEnd buf scan;
     if (i >= 0) {
       if (i > maxHeadOf o) {
         k c (Err HeaderTooLarge)
@@ -1179,7 +1224,11 @@ private fn chunkTrailers(
     } else {
       fill clk c ctx AtRecv (\c2, r => match r {
         Err e => k c2 (Err e);
-        Ok d => if (d == "") { k c2 (Err Truncated) } else { chunkTrailers clk c2 ctx (buf ++ d) acc k };
+        Ok d => if (d == "") {
+          k c2 (Err Truncated)
+        } else {
+          chunkTrailers clk c2 ctx (buf ++ d) (max 0 (strLength buf - 3)) acc k
+        };
       })
     }
   }
@@ -1216,7 +1265,7 @@ private fn readBody(
       Ok f => match f {
         NoBody => k c (Ok (MkResponse st reason hs "" [] u 0));
         Fixed n => fixedBody clk c ctx rest n accEmpty (\c2, r => bodyDone st reason hs u c2 r k);
-        Chunked => chunkSize clk c ctx rest accEmpty 0 (\c2, r => bodyDone st reason hs u c2 r k);
+        Chunked => chunkSize clk c ctx rest 0 accEmpty 0 (\c2, r => bodyDone st reason hs u c2 r k);
         UntilClose => closeBody clk c ctx rest accEmpty (\c2, r => bodyDone st reason hs u c2 r k);
       };
     };

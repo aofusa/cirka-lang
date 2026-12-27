@@ -367,6 +367,10 @@ fn reply(req : String) -> Plan {
     SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 x\r\nhello\r\n0\r\n\r\n"
   } else if (t == "/chunk-blank-ext") {
     SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 ;ext\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-ext-lf") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a\nb\r\nhello\r\n0\r\n\r\n"
+  } else if (t == "/chunk-ext-cr") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;a\rb\r\nhello\r\n0\r\n\r\n"
   } else if (t == "/cl-short") {
     SayClose "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
   } else if (t == "/status-h2") {
@@ -425,6 +429,8 @@ fn cases() -> List Case {
     plain "cut inside a chunk" "/chunk-cut",
     plain "a size, a blank and a letter" "/chunk-badext",
     plain "a size, a blank and an extension" "/chunk-blank-ext",
+    plain "a bare LF in a chunk extension" "/chunk-ext-lf",
+    plain "a bare CR in a chunk extension" "/chunk-ext-cr",
     plain "cut before the Content-Length" "/cl-short",
     plain "HTTP/2" "/status-h2",
     plain "status of two digits" "/status-short",

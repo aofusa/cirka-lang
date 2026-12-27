@@ -672,7 +672,10 @@ private fn lowerAll(s : String) -> String { S.toLower (S.toStr s) }
 
 private fn normHost(h : Host) -> Host {
   match h {
-    HostName n => HostName (normPct n True);
+    HostName n => {
+      let m = normPct n True;
+      if (isV4 m) { HostV4 m } else { HostName m }
+    };
     HostV4 a => HostV4 a;
     HostV6 a => HostV6 (lowerAll a);
   }

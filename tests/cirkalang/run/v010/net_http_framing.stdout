@@ -23,6 +23,8 @@ no CRLF after the data: error BadChunk
 cut inside a chunk: error Truncated
 a size, a blank and a letter: error BadChunk
 a size, a blank and an extension: 200 OK body=<hello>
+a bare LF in a chunk extension: error BadChunk
+a bare CR in a chunk extension: error BadChunk
 cut before the Content-Length: error Truncated
 HTTP/2: error BadStatusLine
 status of two digits: error BadStatusLine

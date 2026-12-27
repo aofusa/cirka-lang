@@ -340,6 +340,8 @@ fn reply(req : String) -> Plan {
     SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 3 ("1;" ++ S.replicate 4000 "e" ++ "\r\nx\r\n") ++ "0\r\n\r\n")
   } else if (t == "/small-chunks") {
     SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 300 "1\r\nx\r\n" ++ "0\r\n\r\n")
+  } else if (t == "/chunks-many") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 262144 "1\r\nx\r\n" ++ "0\r\n\r\n")
   } else if (t == "/many-trailers") {
     SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nH0: v\r\nH1: v\r\nH2: v\r\nH3: v\r\nH4: v\r\nH5: v\r\nH6: v\r\nH7: v\r\nH8: v\r\nH9: v\r\nH10: v\r\nH11: v\r\nH12: v\r\nH13: v\r\nH14: v\r\nH15: v\r\nH16: v\r\nH17: v\r\nH18: v\r\nH19: v\r\nH20: v\r\nH21: v\r\nH22: v\r\nH23: v\r\nH24: v\r\nH25: v\r\nH26: v\r\nH27: v\r\nH28: v\r\nH29: v\r\n\r\n"
   } else {
@@ -361,6 +363,7 @@ fn cases() -> List Case {
     plain "30 chunks, each with an extension of 4000 bytes" "/ext-chunks",
     plain "3 chunks, each with an extension of 4000 bytes" "/ext-few",
     plain "300 chunks of one byte" "/small-chunks",
+    plain "262144 chunks of one byte, sent at once" "/chunks-many",
     withOptions "30 trailers, 10 allowed" "/many-trailers" (H.withMaxHeaderCount 10 H.defaultOptions)
   ]
 }
