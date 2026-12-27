@@ -15,11 +15,11 @@
 
 スカラーの経路は FEAT-0328 (U1・U2) が作る。ここは SIMD の経路と振り分け (19-dense-simd.md §7、§8.4〜§8.6)。
 
-- [ ] U5 x86_64: CPU の検出 (`cpuid`・`xgetbv`、最初の呼び出しで一度だけ)・`CIRKA_DENSE_KERNELS=scalar` (`.env.sample` にも)・AVX2/FMA/F16C の版
-  - [ ] f32: `dot`・`axpy` (その場で書き換える、FMA なし)・`gemv`・`sgemm` (BLIS の形、6×16、KC = 256、転置を指定できる)
-  - [ ] 量子化: `Q4_0`・`Q8_0` の復元、活性の `Q8_0` への量子化 (スカラーとバイト単位で同じ)、内積 (GGML の `vec_dot_q4_0_q8_0`・`vec_dot_q8_0_q8_0` と同じ量。i16 に広げて `vpmaddwd`、−128 を含む任意のバイトで正確。`vpmaddubsw` の形は −128 のないブロックの速い経路だけ)
-  - [ ] `rmsnorm`・`softmax` (最大値を引く、自前の `exp`)・`rope` (隣り合う 2 要素を回す GGML の通常の形)・f16/bf16 の一括の変換 (F16C)
-  - [ ] 試験: 19-dense-simd.md §9.2 の SIMD とスカラーの比較 (一致するものはビット単位、FMA のものは §7.3 の上限、−128 を含む生のブロック)
+- [x] U5 x86_64: CPU の検出 (`cpuid`・`xgetbv`、最初の呼び出しで一度だけ)・`CIRKA_DENSE_KERNELS=scalar` (`.env.sample` にも)・AVX2/FMA/F16C の版
+  - [x] f32: `dot`・`axpy` (その場で書き換える、FMA なし)・`gemv`・`sgemm` (BLIS の形、6×16、KC = 256、転置を指定できる)
+  - [x] 量子化: `Q4_0`・`Q8_0` の復元、活性の `Q8_0` への量子化 (スカラーとバイト単位で同じ)、内積 (GGML の `vec_dot_q4_0_q8_0`・`vec_dot_q8_0_q8_0` と同じ量。i16 に広げて `vpmaddwd`、−128 を含む任意のバイトで正確。`vpmaddubsw` の形は −128 のないブロックの速い経路だけ)
+  - [x] `rmsnorm`・`softmax` (最大値を引く、自前の `exp`)・`rope` (隣り合う 2 要素を回す GGML の通常の形)・f16/bf16 の一括の変換 (F16C)
+  - [x] 試験: 19-dense-simd.md §9.2 の SIMD とスカラーの比較 (一致するものはビット単位、FMA のものは §7.3 の上限、−128 を含む生のブロック)
 - [ ] U6 arm64: 基本の NEON の版 (`sgemm` は 8×12、量子化の内積は `vmull_s8`・`vpadalq_s16`。U5 と同じ試験、−128 を含む)。`ci-cross: macos-runtime` でコンパイルを確かめ、遠隔の Mac が使えれば実行も (`scripts/mac-run-tests.sh`)
 - [ ] Phase 4 のカーネルはスレッド 1 つ (複数のスレッドは後の作業)
 
@@ -34,3 +34,4 @@
 - 2026-12-27 設計: 19-dense-simd.md (ADR-368・369) に合わせて作業内容を U5・U6 に分けた。受け入れ条件は変えない。
   許す誤差は 19-dense-simd.md §7.3 (入力から計算する γ の上限)。FMA を使うのは `dot`・`gemv`・`sgemm`・量子化の内積だけで、ほかはビット単位で一致させる。
 - 2026-12-27 レビューの修正: GGML の AVX2 の内積 (`vpsignb` で符号を移して `vpmaddubsw`) は i8 の −128 で符号を誤り、i16 で飽和しうる。`fromBytes`・GGUF は任意のバイトを受け付けるので、i16 に広げる形を既定にした (19-dense-simd.md §7.5、ADR-368)。
+- 2026-12-27 U5 (x86_64): `dense/cpu.rs` (検出・`CIRKA_DENSE_KERNELS`)、`dense/mod.rs` (振り分けの入口)、`dense/x86.rs` (AVX2・FMA・F16C の全カーネル)。ビット単位で一致するもの: `axpy`・`scale`・`add`・`mul`・`rope`・変換・量子化・復元・`rmsnorm`・`softmax`。§7.3 の上限で比べるもの: `dot`・量子化の内積・`gemv`・`sgemm`。−128 を含む生のブロックは正確な整数の和になる。`vpmaddubsw` の速い経路は入れていない (U7 の計測で必要なら足す)。CI の `runtime` の群は `[dense-simd] SIMD comparison ran` の行を求める。細部は 19-dense-simd.md §7.4・§7.5・§8.4・§9.5。

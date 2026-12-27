@@ -519,6 +519,18 @@ jobs:
           python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
             --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \
             "$log" > "$RUNNER_TEMP/ci-logs/$SHARD.counts.tsv" || rc=$?
+          # The SIMD comparisons of the dense kernels (19-dense-simd.md §9.5,
+          # FEAT-0329): the runtime shard must run them and never skip them.
+          if [ "$SHARD" = runtime ]; then
+            if ! grep -q '\[dense-simd\] SIMD comparison ran' "$log"; then
+              echo "::error::no '[dense-simd] SIMD comparison ran' line: the dense SIMD comparisons did not run"
+              rc=1
+            fi
+            if grep -q 'SIMD comparison skipped' "$log"; then
+              echo "::error::'[dense-simd] SIMD comparison skipped': the runner has no AVX2"
+              rc=1
+            fi
+          fi
           { echo "### $SHARD"; python3 -I scripts/test-counts.py --markdown --forbid-skip "$forbid" "$log" || true; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Keep the artifacts of the failed cases
