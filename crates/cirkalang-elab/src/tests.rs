@@ -5917,3 +5917,122 @@ fn programs_have_no_matches_on_closed_calls() {
     }
     assert!(checked >= 2, "{checked} definitions of `Main`");
 }
+
+/// A statement of a `do` block of a monad other than `IO` is checked
+/// against `?m ?a` (the first argument of `>>=`). A match on a variable
+/// makes the metas of that type independent of the variable
+/// (`prune_refined`): `?m` was solved with the argument `?a` too, `\x0 x1
+/// x2 => ?m' x0 x2`, and where `?m` stands alone (the monad argument of
+/// `>>=`) the program kept `\x2 => Tagged s x2` with no parameter type,
+/// which the TT Lint refused (BUG-0285). The shapes that check a statement
+/// the same way: a `match`, a match on a tuple of variables, `x <- if`, an
+/// `else if` chain, a branch that is a `do` block, a nested `do`, and a
+/// monad without an index (`Maybe`).
+#[test]
+fn statement_match_in_a_do_block_of_a_user_monad() {
+    let e = elab_core_v2(
+        r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn say[implicit s : _](msg : String) -> Tagged s () { MkTagged (putStrLn msg) }
+
+fn count[implicit s : _](n : Int) -> Tagged s Int { MkTagged (pure n) }
+
+fn statementIf[implicit s : _](first : Bool) -> Tagged s Int do {
+  if (first) { say "first" } else { say "second" };
+  pure 1
+}
+
+fn statementMatch[implicit s : _](k : Int, a : Bool, b : Bool) -> Tagged s Int do {
+  match k {
+    0 => say "zero";
+    _ => say "other";
+  };
+  match (a, b) {
+    (True, True) => say "both";
+    _ => say "not both";
+  };
+  n <- if (a) { count 3 } else { count 4 };
+  _ <- if (b) { count 5 } else { count 6 };
+  if (a) { say "a" } else if (b) { say "b" } else { say "neither" };
+  if (b) do {
+    say "one";
+    say "two"
+  } else {
+    say "three"
+  };
+  do {
+    if (a) { say "inner a" } else { say "inner not a" };
+    say "inner end"
+  };
+  pure n
+}
+
+fn guardPos(n : Int, b : Bool) -> Maybe Int do {
+  if (b) { Just () } else { Nothing };
+  pure n
+}
+
+fn main() -> IO () do {
+  n <- runTagged (statementIf True : Tagged Int Int);
+  m <- runTagged (statementMatch 0 True False : Tagged Int Int);
+  print (n + m);
+  print (guardPos 3 True)
+}
+"#,
+    );
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// `unshift` takes away a binder that a term does not mention: the
+/// variables above it move down by one (the η-reduction of a meta's
+/// solution in `zonk`, BUG-0285).
+#[test]
+fn unshift_moves_free_variables_down() {
+    use std::rc::Rc;
+    use tt::*;
+    // \x => f x y   (f: index 3, y: index 2 under the binder; the
+    // variable of index 1 under it, 0 outside, is not mentioned)
+    let t = Term::Lam(
+        "x".into(),
+        Mult::Many,
+        Icit::Expl,
+        Rc::new(Term::Type),
+        Rc::new(Term::App(
+            Rc::new(Term::App(
+                Rc::new(Term::Var(3)),
+                Rc::new(Term::Var(0)),
+                Icit::Expl,
+            )),
+            Rc::new(Term::Var(2)),
+            Icit::Expl,
+        )),
+    );
+    let s = unshift(&t, 0);
+    let Term::Lam(_, _, _, _, b) = &s else {
+        panic!("{s:?}")
+    };
+    let Term::App(f, y, _) = &**b else {
+        panic!("{b:?}")
+    };
+    assert_eq!(**y, Term::Var(1));
+    let Term::App(g, x, _) = &**f else {
+        panic!("{f:?}")
+    };
+    assert_eq!(**x, Term::Var(0));
+    assert_eq!(**g, Term::Var(2));
+}

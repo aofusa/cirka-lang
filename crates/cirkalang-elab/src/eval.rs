@@ -2177,14 +2177,22 @@ impl<'a> Ev<'a> {
         }
         let m3 = self.metas.fresh();
         self.metas.pruned_from.borrow_mut().insert(m3, m2);
-        let n = vars.len() as u32;
+        // As in `prune_meta_var`: the solution of `?m2` takes the arguments
+        // up to the last one out of scope, and passes the others on to `?m3`
+        // (η-reduced), so that `?m2` applied to fewer arguments than `sp`
+        // has is not left as a lambda with no parameter type (BUG-0285).
+        let cut = vars
+            .iter()
+            .rposition(|(x, _)| !ren.contains_key(x))
+            .map_or(0, |p| p + 1);
+        let n = cut as u32;
         let mut body = Term::Meta(m3);
-        for (k, (x, i)) in vars.iter().enumerate() {
+        for (k, (x, i)) in vars[..cut].iter().enumerate() {
             if ren.contains_key(x) {
                 body = Term::App(Rc::new(body), Rc::new(Term::Var(n - 1 - k as u32)), *i);
             }
         }
-        for (k, (_, i)) in vars.iter().enumerate().rev() {
+        for (k, (_, i)) in vars[..cut].iter().enumerate().rev() {
             body = Term::Lam(
                 format!("x{k}").into(),
                 Mult::Many,
@@ -2254,9 +2262,19 @@ impl<'a> Ev<'a> {
         if keep.iter().all(|k| *k) || self.metas.sol.borrow()[m as usize].is_some() {
             return;
         }
+        // The solution takes the arguments up to the last one dropped; those
+        // after it are passed on to `?m'` as they are (η-reduced). A meta may
+        // be applied to more arguments than the variables it was made in
+        // (`?m ?a`, the monad of a statement of a `do` block): a solution
+        // taking those too would be left, where the meta stands alone (the
+        // implicit monad argument of `>>=`), as a lambda whose parameter has
+        // no type (`Term::Error`), and the TT Lint would fail (BUG-0285).
+        let cut = keep.iter().rposition(|k| !*k).map_or(0, |p| p + 1);
+        icits.truncate(cut);
+        keep.truncate(cut);
         let m3 = self.metas.fresh();
         self.metas.pruned_from.borrow_mut().insert(m3, m);
-        let n = sp.len() as u32;
+        let n = cut as u32;
         let mut body = Term::Meta(m3);
         for (k, i) in icits.iter().enumerate() {
             if keep[k] {

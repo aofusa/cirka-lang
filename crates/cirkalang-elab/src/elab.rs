@@ -5546,7 +5546,26 @@ impl<'r> Elab<'r> {
                 }
             },
             Term::Pi(x, m, i, a, b) => Term::Pi(x.clone(), *m, *i, z(lvl, a), z(lvl + 1, b)),
-            Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, z(lvl, a), z(lvl + 1, b)),
+            Term::Lam(x, m, i, a, b) => {
+                let b = self.zonk(lvl + 1, b);
+                // The solution of a meta is a lambda whose parameters have no
+                // type (`Ev::solve`). Where the meta is applied to fewer
+                // arguments than its solution takes, the rest is left as
+                // `\x => f x`: η-reduced to `f`, a term the TT Lint accepts
+                // (BUG-0285). Only a type former applied (a data type, a
+                // primitive type or a variable at the head), whose
+                // evaluation η-reduction cannot change.
+                if matches!(**a, Term::Error)
+                    && let Term::App(f, arg, j) = &b
+                    && j == i
+                    && matches!(**arg, Term::Var(0))
+                    && self.type_former_spine(f)
+                    && !term_mentions(f, 0)
+                {
+                    return unshift(f, 0);
+                }
+                Term::Lam(x.clone(), *m, *i, z(lvl, a), Rc::new(b))
+            }
             Term::App(f, a, i) => {
                 // A decided coercion (`coerce.rs`).
                 if let Some(t) = self.zonk_coercion(lvl, t) {
@@ -5609,6 +5628,22 @@ impl<'r> Elab<'r> {
                 default: c.default.as_ref().map(|d| self.zonk(lvl, d)),
             })),
             _ => t.clone(),
+        }
+    }
+
+    /// Whether `t` is a data type, a primitive type or a variable applied
+    /// to arguments ([`Elab::zonk`] of a lambda).
+    fn type_former_spine(&self, t: &Term) -> bool {
+        let mut h = t;
+        while let Term::App(g, _, _) = h {
+            h = g;
+        }
+        match h {
+            Term::Var(_) => true,
+            Term::Global(g) => {
+                matches!(self.prog.get(*g), Global::Data { .. }) || self.prog.is_prim_type(*g)
+            }
+            _ => false,
         }
     }
 
