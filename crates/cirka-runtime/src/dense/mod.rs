@@ -249,6 +249,7 @@ pub fn dot(kx: ElemKind, x: &[u8], ky: ElemKind, y: &[u8], n: usize) -> Result<f
 }
 
 /// [`kernels::gemv`].
+#[allow(clippy::too_many_arguments)]
 pub fn gemv(
     trans: bool,
     rows: usize,
@@ -279,6 +280,7 @@ pub fn gemv(
 }
 
 /// [`kernels::gemm`].
+#[allow(clippy::too_many_arguments)]
 pub fn gemm(
     ta: bool,
     tb: bool,
