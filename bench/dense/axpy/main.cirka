@@ -1,0 +1,162 @@
+module Main;
+
+-- bench/dense/axpy (FEAT-0330, 19-dense-simd.md §10): `y = y + alpha x`
+-- with `Std.Dense.axpyAtOrFail`. A measurement calls it with alpha = 0.5
+-- and -0.5 in turn (the inputs are exact, so `y` comes back), from a copy
+-- of the input `y`. `main check` prints the checksums of one call on small
+-- sizes (the `check` file); any other argument measures each size and
+-- prints the line that run.sh parses. rust/main.rs and c/main.c do the
+-- same.
+import Std.Dense as D;
+import Std.Dense (Dense, F32, (!));
+import Std.Time as T;
+
+-- ---- the same in every program of bench/dense (common/ in Rust and C) ----
+
+-- Input value `i` of the stream `s`: ((3i + s) mod 5 - 2) / 4, a small
+-- binary fraction, so that sums of products are exact in any order.
+fn gen(i : Int, s : Int) -> Float { toFloat ((3 * i + s) % 5 - 2) / 4.0 }
+
+-- `f i .. f (n - 1)` written into `u` from `i`.
+fn fill(
+  lin u : Unique (Dense F32),
+  i : Int,
+  n : Int,
+  f : Int -> Float
+) -> Unique (Dense F32) {
+  if (i >= n) { u } else { fill (D.write u i (f i)) (i + 1) n f }
+}
+
+-- `n` values of the stream `s`.
+fn input(n : Int, s : Int) -> Dense F32 { freeze (fill (D.new n) 0 n (\i => gen i s)) }
+
+-- Rounds half away from zero.
+fn rnd(v : Float) -> Int {
+  if (v >= 0.0) { truncate (v + 0.5) } else { 0 - truncate (0.5 - v) }
+}
+
+-- The time in ns of `body calls` and the checksum it returns.
+fn timed(clk : Cap Clock, calls : Int, body : Int -> IO Int) -> IO (Int, Int) do {
+  t0 <- T.monotonic clk;
+  s <- body calls;
+  t1 <- T.monotonic clk;
+  pure (t1 - t0, s)
+}
+
+-- The calls, doubled from `calls`, that make one measurement last at least
+-- 0.2 s.
+fn calibrate(clk : Cap Clock, calls : Int, body : Int -> IO Int) -> IO Int do {
+  (t, _) <- timed clk calls body;
+  if (t >= 200000000) { pure calls } else { calibrate clk (calls * 2) body }
+}
+
+-- `k` more measurements of `calls` calls: their times, and the checksum.
+fn measureN(
+  clk : Cap Clock,
+  k : Int,
+  calls : Int,
+  body : Int -> IO Int,
+  ts : List Int,
+  s : Int
+) -> IO (List Int, Int) {
+  if (k <= 0) {
+    pure (ts, s)
+  } else do {
+    (t, s1) <- timed clk calls body;
+    measureN clk (k - 1) calls body (t :: ts) s1
+  }
+}
+
+fn insertInt(x : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => x :: Nil;
+    y :: ys => if (x <= y) { x :: xs } else { y :: insertInt x ys };
+  }
+}
+
+fn sortInts(xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    y :: ys => insertInt y (sortInts ys);
+  }
+}
+
+fn nthInt(xs : List Int, i : Int) -> Int {
+  match xs {
+    Nil => 0;
+    y :: ys => if (i <= 0) { y } else { nthInt ys (i - 1) };
+  }
+}
+
+-- Measures `body` (19-dense-simd.md §10.3) and prints the line that run.sh
+-- parses: the median, the shortest and the longest of 5 measurements.
+fn report(
+  clk : Cap Clock,
+  kernel : String,
+  bench : String,
+  size : String,
+  flops : Int,
+  calls0 : Int,
+  body : Int -> IO Int
+) -> IO () do {
+  calls <- calibrate clk calls0 body;
+  (ts, s) <- measureN clk 5 calls body Nil 0;
+  let sorted = sortInts ts;
+  let l1 = "bench=" ++ bench ++ " size=" ++ size ++ " calls=" ++ show calls;
+  let l2 = " t_med=" ++ show (nthInt sorted 2) ++ " t_min=" ++ show (nthInt sorted 0);
+  let l3 = " t_max=" ++ show (nthInt sorted 4) ++ " flops=" ++ show flops ++ " sum=" ++ show s;
+  putStrLn (l1 ++ l2 ++ l3 ++ " kernel=" ++ kernel)
+}
+
+-- Σ ((i mod 1009) + 1) * rnd (y[i] * scale): the checksum of an output.
+fn checksum(y : Dense F32, scale : Float) -> Int { sumFrom y scale 0 0 }
+
+fn sumFrom(y : Dense F32, scale : Float, i : Int, acc : Int) -> Int {
+  if (i >= D.length y) {
+    acc
+  } else {
+    sumFrom y scale (i + 1) (acc + (i % 1009 + 1) * rnd (y ! i * scale))
+  }
+}
+
+-- ---- axpy ----
+
+-- `n` values of the stream `s` in a new array.
+fn fresh(n : Int, s : Int) -> Unique (Dense F32) { fill (D.new n) 0 n (\i => gen i s) }
+
+-- `k` calls (`k` is even); the checksum of `y`.
+fn axpyLoop(x : D.Slice F32, lin u : Unique (Dense F32), k : Int) -> IO Int {
+  if (k <= 0) {
+    pure (checksum (freeze u) 8.0)
+  } else {
+    axpyLoop x (D.axpyAtOrFail (-0.5) x (D.axpyAtOrFail 0.5 x u 0) 0) (k - 2)
+  }
+}
+
+fn checkAxpy(n : Int) -> IO () {
+  let y = freeze (D.axpyAtOrFail 0.5 (D.whole (input n 1)) (fresh n 3) 0);
+  putStrLn ("axpy n=" ++ show n ++ " sum=" ++ show (checksum y 8.0))
+}
+
+fn measureAxpy(clk : Cap Clock, kernel : String, n : Int) -> IO () {
+  let x = D.whole (input n 1);
+  let y0 = input n 3;
+  report clk kernel "axpy" (show n) (2 * n) 2 (\c => axpyLoop x (D.thaw y0) c)
+}
+
+fn main(clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  mode <- if (argc > 0) { getArg 0 } else { pure "measure" };
+  if (mode == "check") do {
+    checkAxpy 7;
+    checkAxpy 20;
+    checkAxpy 100
+  } else do {
+    kernel <- D.kernelPath;
+    measureAxpy clk kernel 16;
+    measureAxpy clk kernel 64;
+    measureAxpy clk kernel 256;
+    measureAxpy clk kernel 4096;
+    measureAxpy clk kernel 1048576
+  }
+}
