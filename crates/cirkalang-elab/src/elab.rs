@@ -8828,11 +8828,15 @@ pub(crate) fn hide_meta_spines(t: &Term) -> Term {
                 h = f;
             }
             let meta = matches!(h, Term::Meta(_) | Term::InsertedMeta(..));
-            if meta && args.iter().all(|(a, _)| matches!(a.as_ref(), Term::Var(_))) {
+            if meta
+                && args
+                    .iter()
+                    .all(|&(a, _)| matches!(a.as_ref(), Term::Var(_)))
+            {
                 h.clone()
             } else {
-                args.iter().rev().fold(hide_meta_spines(h), |f, (a, i)| {
-                    Term::App(Rc::new(f), go(a), *i)
+                args.iter().rev().fold(hide_meta_spines(h), |f, &(a, i)| {
+                    Term::App(Rc::new(f), go(a), i)
                 })
             }
         }
