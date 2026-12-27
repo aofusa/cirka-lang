@@ -347,12 +347,21 @@ fn run_tests_compile_to_objects_for_each_target() {
             report.push_str(&format!("[targets-sweep]   rejected {r}\n"));
         }
     }
+    let selected = selected.into_inner();
+    if selected != cases.len() {
+        // The share that compiles is a property of all the programs: said,
+        // so that a full run without this line shows it was checked.
+        report.push_str(&format!(
+            "[targets-sweep] share not checked: {selected} of {} programs ran\n",
+            cases.len()
+        ));
+    }
     report.push_str(&format!(
         "[targets-sweep] took {:.1} s\n",
         start.elapsed().as_secs_f64()
     ));
     eprint!("{report}");
-    let problems = sweep_problems(&tallies, selected.into_inner(), cases.len());
+    let problems = sweep_problems(&tallies, selected, cases.len());
     assert!(problems.is_empty(), "{}\n{report}", problems.join("\n"));
 }
 
