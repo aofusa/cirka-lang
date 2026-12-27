@@ -1,0 +1,176 @@
+module Main;
+
+-- bench/dense/q4gemv (FEAT-0330, 19-dense-simd.md §10): y = W x with Q4_0
+-- weights; each call quantizes the activations to Q8_0 (`Std.Dense.quantize`)
+-- and calls `Std.Dense.gemvQOrFail`. `main check` prints the checksums of
+-- small sizes (the `check` file); any other argument measures each size and
+-- prints the line that run.sh parses. rust/main.rs and c/main.c do the same.
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Q4_0, Q8_0, (!));
+import Std.Time as T;
+
+-- ---- the same in every program of bench/dense (common/ in Rust and C) ----
+
+-- Input value `i` of the stream `s`: ((3i + s) mod 5 - 2) / 4, a small
+-- binary fraction, so that sums of products are exact in any order.
+fn gen(i : Int, s : Int) -> Float { toFloat ((3 * i + s) % 5 - 2) / 4.0 }
+
+-- `f i .. f (n - 1)` written into `u` from `i`.
+fn fill(
+  lin u : Unique (Dense F32),
+  i : Int,
+  n : Int,
+  f : Int -> Float
+) -> Unique (Dense F32) {
+  if (i >= n) { u } else { fill (D.write u i (f i)) (i + 1) n f }
+}
+
+-- `n` values of the stream `s`.
+fn input(n : Int, s : Int) -> Dense F32 { freeze (fill (D.new n) 0 n (\i => gen i s)) }
+
+-- Rounds half away from zero.
+fn rnd(v : Float) -> Int {
+  if (v >= 0.0) { truncate (v + 0.5) } else { 0 - truncate (0.5 - v) }
+}
+
+-- The time in ns of `body calls` and the checksum it returns.
+fn timed(clk : Cap Clock, calls : Int, body : Int -> IO Int) -> IO (Int, Int) do {
+  t0 <- T.monotonic clk;
+  s <- body calls;
+  t1 <- T.monotonic clk;
+  pure (t1 - t0, s)
+}
+
+-- The calls, doubled from `calls`, that make one measurement last at least
+-- 0.2 s.
+fn calibrate(clk : Cap Clock, calls : Int, body : Int -> IO Int) -> IO Int do {
+  (t, _) <- timed clk calls body;
+  if (t >= 200000000) { pure calls } else { calibrate clk (calls * 2) body }
+}
+
+-- `k` more measurements of `calls` calls: their times, and the checksum.
+fn measureN(
+  clk : Cap Clock,
+  k : Int,
+  calls : Int,
+  body : Int -> IO Int,
+  ts : List Int,
+  s : Int
+) -> IO (List Int, Int) {
+  if (k <= 0) {
+    pure (ts, s)
+  } else do {
+    (t, s1) <- timed clk calls body;
+    measureN clk (k - 1) calls body (t :: ts) s1
+  }
+}
+
+fn insertInt(x : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => x :: Nil;
+    y :: ys => if (x <= y) { x :: xs } else { y :: insertInt x ys };
+  }
+}
+
+fn sortInts(xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    y :: ys => insertInt y (sortInts ys);
+  }
+}
+
+fn nthInt(xs : List Int, i : Int) -> Int {
+  match xs {
+    Nil => 0;
+    y :: ys => if (i <= 0) { y } else { nthInt ys (i - 1) };
+  }
+}
+
+-- Measures `body` (19-dense-simd.md §10.3) and prints the line that run.sh
+-- parses: the median, the shortest and the longest of 5 measurements.
+fn report(
+  clk : Cap Clock,
+  kernel : String,
+  bench : String,
+  size : String,
+  flops : Int,
+  calls0 : Int,
+  body : Int -> IO Int
+) -> IO () do {
+  calls <- calibrate clk calls0 body;
+  (ts, s) <- measureN clk 5 calls body Nil 0;
+  let sorted = sortInts ts;
+  let l1 = "bench=" ++ bench ++ " size=" ++ size ++ " calls=" ++ show calls;
+  let l2 = " t_med=" ++ show (nthInt sorted 2) ++ " t_min=" ++ show (nthInt sorted 0);
+  let l3 = " t_max=" ++ show (nthInt sorted 4) ++ " flops=" ++ show flops ++ " sum=" ++ show s;
+  putStrLn (l1 ++ l2 ++ l3 ++ " kernel=" ++ kernel)
+}
+
+-- Σ ((i mod 1009) + 1) * rnd (y[i] * scale): the checksum of an output.
+fn checksum(y : Dense F32, scale : Float) -> Int { sumFrom y scale 0 0 }
+
+fn sumFrom(y : Dense F32, scale : Float, i : Int, acc : Int) -> Int {
+  if (i >= D.length y) {
+    acc
+  } else {
+    sumFrom y scale (i + 1) (acc + (i % 1009 + 1) * rnd (y ! i * scale))
+  }
+}
+
+-- ---- q4gemv ----
+
+-- Activation `i` of the stream `s`: q / 256 with q = -127 where the stream
+-- has its -2, else 32 times its value, so that the Q8_0 scale of every block
+-- is exactly 1/256.
+fn actv(i : Int, s : Int) -> Float {
+  let r = (3 * i + s) % 5;
+  if (r == 0) { toFloat (0 - 127) / 256.0 } else { toFloat (32 * (r - 2)) / 256.0 }
+}
+
+fn activations(cols : Int) -> Dense F32 {
+  freeze (fill (D.new cols) 0 cols (\i => actv i 4))
+}
+
+-- The weights: `rows x cols` values of the stream 2, quantized.
+fn weights(rows : Int, cols : Int) -> D.Mat Q4_0 {
+  let w : Dense Q4_0 = freeze (D.quantize (input (rows * cols) 2));
+  match D.mat w 0 rows cols cols {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+-- `k` calls, each quantizing the activations first; the checksum of `y`.
+fn q4Loop(w : D.Mat Q4_0, x : Dense F32, lin u : Unique (Dense F32), k : Int) -> IO Int {
+  if (k <= 0) {
+    pure (checksum (freeze u) 4096.0)
+  } else {
+    let xq : Dense Q8_0 = freeze (D.quantize x);
+    q4Loop w x (D.gemvQOrFail 1.0 w (D.whole xq) 0.0 u 0) (k - 1)
+  }
+}
+
+fn checkQ4(rows : Int, cols : Int) -> IO () do {
+  s <- q4Loop (weights rows cols) (activations cols) (D.new rows) 1;
+  putStrLn ("q4gemv " ++ show rows ++ "x" ++ show cols ++ " sum=" ++ show s)
+}
+
+fn measureQ4(clk : Cap Clock, kernel : String, rows : Int, cols : Int) -> IO () {
+  let w = weights rows cols;
+  let x = activations cols;
+  let size = show rows ++ "x" ++ show cols;
+  report clk kernel "q4gemv" size (2 * rows * cols) 1 (\c => q4Loop w x (D.new rows) c)
+}
+
+fn main(clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  mode <- if (argc > 0) { getArg 0 } else { pure "measure" };
+  if (mode == "check") do {
+    checkQ4 2 32;
+    checkQ4 7 96
+  } else do {
+    kernel <- D.kernelPath;
+    measureQ4 clk kernel 4096 4096;
+    measureQ4 clk kernel 11008 4096
+  }
+}
