@@ -32,4 +32,12 @@ Phase 5 の Web ブラウザに向けた HTTP のクライアント。`Std.Net` 
   - テスト (`tests/cirkalang/run/v010/`): `net_conn_types` (型の確認)、`net_url`、`net_url_resolve`、`net_http_basic`・`framing`・`limits`・`redirect`・`timeout`・`request`・`transport`。`.stdout` は手で書いた。食い違えば bless で直す。
   - 確かめていないこと: v2 の型検査器で通るか (Std.Net.Http の継続の多い関数、`lin` を取る関数値、部分適用の `MkDialer (fakeConnect h m code)`)。
 - 残り: 名前解決の期限 (`Std.Net.resolve` に期限がない)。TLS は FEAT-0334。
+- 2026-12-27 の bless の実行 52086343290 (8fe5fabc): ライブラリと 11 本の試験はコンパイルでき、10 本は手書きの期待出力と一致した。
+  書式の差分 (Conn・Http・Url、空白・改行・余分な括弧だけ) は a8b99633 で入れた。
+  `net_http_request` の 4 行は、手書きの期待出力と実際の出力が違った。1 件ずつ決めた結果:
+  - 「CR and LF in the path」「a space in the path」「CR and LF in the query」: 期待は `BadRequest request target`、実際は `BadRequest host`。
+    実際の出力が設計どおり (§4: `HostName "127.0.0.1"` は最後のラベルが数字なので、要求の対象を見る前に host で拒む)。
+    試験の誤りで、調べたいのは要求の対象なので、host を `HostV4 "127.0.0.1"` に直し、期待出力はそのまま残した。
+  - 「a scheme in capitals」: 期待は `Io 111` (正しい要求として送られた)、実際は `BadRequest host`。理由と直し方は上と同じ。
+  - ライブラリは変えていない。`/chunks-many` (1 バイトのチャンク 262,144 個) は debug と release のネイティブの実行で時間内に通った。
 

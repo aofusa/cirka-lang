@@ -79,7 +79,7 @@ effectivePort : Url -> Maybe Int                      -- port があればそれ
   4. `http`・`https` の既定の port を省き、authority があって path が空なら `/` にする。
   この規則で、**どの参照 `r` についても `normalize (resolve base (normalize r)) == normalize (resolve base r)`** が成り立つ (`resolve` が dot segment を消し、`normalize` の 1 の復号は `resolve` の前でも後でも同じ結果になる)。外側の `normalize` が要る例: `//g:80` は、scheme のない参照なので `normalize` の 4 (scheme に依存する既定の port と空の path) が働かず、`resolve` の後 (`http://g:80`) に初めて働く (`http://g/`)。外側の `normalize` を付けなければ、`resolve base (normalize r)` は `http://g:80` で、`normalize (resolve base r)` は `http://g/` になって等しくない。
   同じ理由で、authority がなく path が `//` で始まる値は、path に `/.` を付けて印字される (上)。
-  query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`a:/.//x`、`normalize` が `../g`・`./a:b`・`a/../../g` を変えないこと、`resolve base (normalize r) == normalize (resolve base r)` (§5.4 の例の `r` すべてと `x/%2E%2E/y`)。
+  query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`a:/.//x`、`normalize` が `../g`・`./a:b`・`a/../../g` を変えないこと、`normalize (resolve base (normalize r)) == normalize (resolve base r)` (§5.4 の例の `r` すべてと `x/%2E%2E/y`・`//g:80`・`//%31.2.3.4`)。
 
 ### 2.5 相対参照の解決
 
