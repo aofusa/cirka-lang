@@ -9360,7 +9360,8 @@ extern "C" link "vulkan" {
     VkDevice -> VkSemaphore -> Ptr CULLong -> IO VkResult
   ) -> IO PFN_vkGetSemaphoreCounterValue = "wrapper";
 
-  type PFN_vkWaitSemaphores = FunPtr (VkDevice -> Ptr VkSemaphoreWaitInfo -> CULLong -> IO VkResult);
+  type PFN_vkWaitSemaphores = FunPtr
+    (VkDevice -> Ptr VkSemaphoreWaitInfo -> CULLong -> IO VkResult);
 
   fn dyn_PFN_vkWaitSemaphores(
     PFN_vkWaitSemaphores,
@@ -17258,7 +17259,12 @@ extern "C" link "vulkan" {
   ) -> IO VkResult = "dynamic";
 
   fn wrap_PFN_vkGetCalibratedTimestampsKHR(
-    VkDevice -> CUInt -> Ptr VkCalibratedTimestampInfoKHR -> Ptr CULLong -> Ptr CULLong -> IO VkResult
+    VkDevice ->
+      CUInt ->
+      Ptr VkCalibratedTimestampInfoKHR ->
+      Ptr CULLong ->
+      Ptr CULLong ->
+      IO VkResult
   ) -> IO PFN_vkGetCalibratedTimestampsKHR = "wrapper";
 
   fn vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(
@@ -21232,7 +21238,12 @@ extern "C" link "vulkan" {
   ) -> IO VkResult = "dynamic";
 
   fn wrap_PFN_vkGetCalibratedTimestampsEXT(
-    VkDevice -> CUInt -> Ptr VkCalibratedTimestampInfoKHR -> Ptr CULLong -> Ptr CULLong -> IO VkResult
+    VkDevice ->
+      CUInt ->
+      Ptr VkCalibratedTimestampInfoKHR ->
+      Ptr CULLong ->
+      Ptr CULLong ->
+      IO VkResult
   ) -> IO PFN_vkGetCalibratedTimestampsEXT = "wrapper";
 
   fn vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(
