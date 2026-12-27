@@ -89,3 +89,23 @@ error[E1200]: type mismatch
   文脈の変数の spine (`_ n`・`_ r a`) も出る。refinement の注記の判定 (`refinement_difference`) は、頭がメタ変数だと働かない。
   4 本目は前からある診断の後退なので、bless はせず、この修正を Phase 4 の batch 3b から外した (レビューの合意、2026-12-27)。
   状態を in-progress に戻した。Phase 4 の条件にはしない (minor)。直し直しの条件は上の箱。
+- 2026-12-27 (直し直し): 判定は今の修正のまま (失敗した一次近似の段は戻す) にして、E1200 の文面だけを main と同じ情報に戻した。
+  - `sub_or_err` は、`solve_pending`・`default_literals` の後でも比べ方が失敗し、E1200 を出すと決まってから、一度だけ比べ直す。
+    比べ直しは `Ev::as_kept` の中で行う。その中では失敗した trial も変更を残す (BUG-0327 より前の単一化と同じ)。終わると、中の変更
+    (解・`base_only`・`base_marked`・`pruned_from`・作ったメタ変数) を全部戻し、燃料・`out_of_fuel`・`out_of_stack` も元に戻す。
+    `as_kept` は trial の一つに数えるので、中で trial の深さが 0 に戻って記録が捨てられることはない。成功するプログラムは比べ直さない。
+  - 文面 (期待の型・見つかった型・`(unfolded)`・前提条件・refinement・基の型・能力・同じ表示・定義前の関数の注記) は比べ直した表で作る。
+    比べ直しが成功した場合、燃料か stack が切れた場合、二つの型が同じに表示される場合は、戻した後の表で作る (判定は変えない。E1220 も出さない)。
+  - 領域の逃げ (`escaping_region`) は戻した後の表で決める。そのときの期待の型も戻した後の表で出し、変数だけに適用された解の付かない
+    メタ変数を `_` だけにする (`hide_meta_spines`。逃げの注記を出すときの期待の型だけ。ほかの `(_ c)` などは変えない)。
+  - `fail_metas` は比べ直しの外で、戻した後の表の型に対して呼ぶ (比べ直しの中で読んだ型を渡すと、解の付いた `?r` が残って別の誤りになる)。
+  - 見込みの文面: `escape_arg`・`gui_sound_escape` は手書きの形 (`VkIO s _` と注記・help)、`borrow_escape` は main の
+    `Borrow (Unique (UArray Int)) r (Ref (Unique (UArray Int)) r)`、`refined_function_in_data` は main の `IO (refined(d : Int | d /= 0) -> Int)` と
+    refinement の注記・help (`(unfolded)` なし)。成功するプログラムのメタ変数の表は変わらないので IR も変わらない見込み。
+  - 単体の試験 (`tests.rs`): `as_kept_leaves_no_trace` (メタ変数の表・印・燃料・切れの印・trail・trial の深さが前後で同じ。trial の中でも)、
+    `meta_spines_of_variables_are_hidden`、`an_escape_in_a_function_with_a_parameter_is_explained` (`Data.Region` の逃げ。注記の行を
+    文字どおり比べ、誤りが 1 つだけ)、`a_failed_first_order_head_is_shown` (`pure (divNZ 10)`)。
+  - 一次近似の失敗を表示するほかの所: `elab.rs` の依存パターンの単一化 (`Unif::Stuck` の「definitionally equal でない」) は、添字の型を
+    失敗の後の表で出す。比べるのは添字の値で、失敗した段の頭の解は文面の助けにならないので変えない。`main` の型の E1200 は書かれた型を出す。
+    `traits.rs` の制約の解の ICE は内部の誤り。ほかの `unify(..).is_ok()` は文面を出さない。`coerce_or_err` は `sub_or_err` で報告する。
+  - 設計: 12-cirkalang.md §4.1 に文面の作り方を書いた (文書にした判定の規則は変えないので ADR は要らない)。
