@@ -2190,9 +2190,24 @@ fn apps_harness_machinery() {
     // the runner wait for it. The case fails with a clear message within a
     // few seconds, and the job is gone. A job that closed its pipes does
     // not fail the case, but it is killed too.
-    let job_gone = |pid_file: &Path| -> bool {
-        let pid = std::fs::read_to_string(pid_file).unwrap();
-        let pid = pid.trim();
+    // The guard kills the job when it drops, so a failing assertion leaves
+    // nothing running.
+    struct JobGuard(String);
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &self.0])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    let job_guard = |pid_file: &Path| -> JobGuard {
+        let pid = std::fs::read_to_string(pid_file).unwrap_or_default();
+        JobGuard(pid.trim().to_string())
+    };
+    let job_gone = |job: &JobGuard| -> bool {
+        let pid = job.0.as_str();
         assert!(!pid.is_empty(), "the script wrote no pid");
         (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(50));
@@ -2222,6 +2237,7 @@ fn apps_harness_machinery() {
     let builds = Builds::fixed(&project, &holder);
     let start = std::time::Instant::now();
     let v = verdict(&check_case(&project, &builds, "holder", false));
+    let holder_job = job_guard(&holder_pid);
     assert!(
         v.contains("a process started by the case still holds its output"),
         "{v}"
@@ -2232,7 +2248,7 @@ fn apps_harness_machinery() {
         "the runner waited {:?} for the background job",
         start.elapsed()
     );
-    assert!(job_gone(&holder_pid), "the background job is still running");
+    assert!(job_gone(&holder_job), "the background job is still running");
     // A bless run does not write the output of a case that failed so.
     let v = verdict(&check_case(&project, &builds, "holder", true));
     assert!(v.contains("still holds its output"), "{v}");
@@ -2249,9 +2265,8 @@ fn apps_harness_machinery() {
     write("quiet.opts", "memcheck: skip\n");
     write("quiet.stdout", "done\n");
     let builds = Builds::fixed(&project, &quiet);
-    assert_eq!(
-        verdict(&check_case(&project, &builds, "quiet", false)),
-        "pass"
-    );
-    assert!(job_gone(&quiet_pid), "the quiet job is still running");
+    let quiet_verdict = verdict(&check_case(&project, &builds, "quiet", false));
+    let quiet_job = job_guard(&quiet_pid);
+    assert_eq!(quiet_verdict, "pass");
+    assert!(job_gone(&quiet_job), "the quiet job is still running");
 }

@@ -676,17 +676,39 @@ pub fn run_group_with_timeout(
 }
 
 /// Kills the process group `pgid` (Unix only), with `kill`, which needs no
-/// binding to libc. A group with no process left is no error.
+/// binding to libc. A group with no process left is no error. If `kill`
+/// cannot be run, or fails for another reason, that is said on standard
+/// error (nothing was killed then).
+///
+/// Trade-offs (BUG-0215): (a) The group is killed after its leader has been
+/// reaped. If the group is already empty, its pgid could in theory be
+/// reused by another process within milliseconds; std cannot observe an
+/// exit without reaping, and libc is not a dependency. (b) The runners put
+/// the command in a group of its own, so Ctrl-C on `cargo test` no longer
+/// reaches it; it ends when it exits by itself or when its stdin closes.
 pub fn kill_group(pgid: u32) {
-    if cfg!(unix) {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg("--")
-            .arg(format!("-{pgid}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    if !cfg!(unix) {
+        return;
+    }
+    let result = Command::new("kill")
+        .arg("-KILL")
+        .arg("--")
+        .arg(format!("-{pgid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output();
+    match result {
+        Err(e) => eprintln!("cirka-testkit: cannot run `kill` for process group {pgid}: {e}"),
+        Ok(o) if !o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stderr);
+            if !text.to_lowercase().contains("no such") {
+                eprintln!(
+                    "cirka-testkit: `kill` of process group {pgid} failed: {}",
+                    text.trim()
+                );
+            }
+        }
+        Ok(_) => {}
     }
 }
 
@@ -1020,58 +1042,89 @@ mod tests {
         assert!(x != 1);
     }
 
+    /// A background job started by a test, killed when the guard drops, so
+    /// that a failing assertion does not leave it running.
+    #[cfg(target_os = "linux")]
+    struct Job(String);
+
+    #[cfg(target_os = "linux")]
+    impl Job {
+        /// The first line of `text` that is only digits is the pid.
+        fn find(text: &str) -> Job {
+            let pid = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or_else(|| panic!("no pid in {text:?}"));
+            Job(pid.to_string())
+        }
+
+        /// The job is gone, or a zombie not yet reaped by its new parent.
+        fn gone(&self) -> bool {
+            (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                match std::fs::read_to_string(format!("/proc/{}/stat", self.0)) {
+                    Ok(s) => s
+                        .rsplit(')')
+                        .next()
+                        .unwrap_or("")
+                        .trim_start()
+                        .starts_with('Z'),
+                    Err(_) => true,
+                }
+            })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Job {
+        fn drop(&mut self) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &self.0])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
     /// BUG-0215: a background job that holds the pipes does not make the
     /// runner wait for it; the runner reports it and kills it.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_background_job_holding_the_pipes_is_bounded_and_killed() {
         let start = Instant::now();
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 1000 & echo $!; echo out"]);
-        let e = run_with_stdin_timeout(cmd, None, Duration::from_secs(60)).unwrap_err();
+        cmd.args(["-c", "echo marker-7f3a; sleep 1000 & echo $!"]);
+        let result = run_with_stdin_timeout(cmd, None, Duration::from_secs(60));
+        let text = match &result {
+            Ok(o) => o.stdout.clone(),
+            Err(e) => e.to_string(),
+        };
+        let job = Job::find(&text);
+        let e = result.unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::ResourceBusy, "{e}");
         let msg = e.to_string();
         assert!(msg.contains("still holds its output"), "{msg}");
-        assert!(msg.contains("out"), "what was read is shown: {msg}");
+        assert!(msg.contains("marker-7f3a"), "what was read is shown: {msg}");
         assert!(
             start.elapsed() < Duration::from_secs(40),
             "{:?}",
             start.elapsed()
         );
-        // The job is gone (or a zombie not yet reaped by its new parent).
-        let pid: String = msg
-            .lines()
-            .nth(2)
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .filter(char::is_ascii_digit)
-            .collect();
-        assert!(!pid.is_empty(), "{msg}");
-        let gone = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                Ok(s) => s
-                    .rsplit(')')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start()
-                    .starts_with('Z'),
-                Err(_) => true,
-            }
-        });
-        assert!(gone, "the background job {pid} is still running");
+        assert!(job.gone(), "the background job {} is still running", job.0);
     }
 
     /// A job that closed its pipes does not fail the run, but is killed too.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_quiet_background_job_is_killed_without_an_error() {
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 1000 >/dev/null 2>&1 & echo ok"]);
+        cmd.args(["-c", "sleep 1000 >/dev/null 2>&1 & echo $!; echo ok"]);
         let out = run_with_stdin_timeout(cmd, None, Duration::from_secs(60)).unwrap();
-        assert_eq!(out.stdout, "ok\n");
+        let job = Job::find(&out.stdout);
+        assert!(out.stdout.ends_with("ok\n"), "{:?}", out.stdout);
         assert_eq!(out.code, 0);
+        assert!(job.gone(), "the quiet job {} is still running", job.0);
     }
 
     #[test]
