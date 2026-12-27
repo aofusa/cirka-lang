@@ -1,6 +1,6 @@
 # BUG-0300: CirkaLang の prim 表と lowering に、密数値配列のカーネルの prim がない
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0328 U4 (`Std.Dense` のカーネルの API)
 - 関連: FEAT-0328, 19-dense-simd.md §4.6・§8.1・§8.2
@@ -124,3 +124,4 @@ private prim primDenseGemm :
   カーネルの API と試験は差分にして残した (後の単位 U4b が、この修正とともに当てる)。
 - 2026-12-27 U4b が直した (CI の確認待ち)。`tt.rs` に 7 つの変種と名前、`cirkalang-lower/src/lib.rs` に lowering (引数の並びを表 `KArg` で書く `dense_kernel`。`Int`/`Float` を外し、出力は `dense_unique_then`、出力のない `dot` は `F#` で包む)、`dense.core` に 7 行。
   単体試験は `dense_kernel_primitives_write_in_place_or_return_a_float` (その場の `primDenseMap` と純粋な `primDenseDot`) と `dense_runtime_entry_points_have_primitives` (`cirka_rt.h` と `abi.rs` の 28 の入口、lowering が呼ぶ文字列、`dense.core` の宣言を比べる。除外は `cirka_dense_writable` だけ)。同じ配列の試験は `tests/cirkalang/run/v010/dense_same_array`。
+- 2026-12-27: CI で確かめた。U7 の bless の実行 52135303099 (06a07124) が緑で、パッチは q4gemv の check の 2 行だけ (U4b の手書きの期待出力はそのまま一致)。IR (u4b-ir 52130660449 と irbase-a582 の比較): 変わったのは dense_alias・dense_basic・dense_ffi・dense_quant の release と #debug の 8 本で、どれも +531 バイト。`dense.core` に足した 7 つの extern の宣言 (map・rmsnorm・rope・gemv・gemm・convert・dot の入口) の分 (レビューの読み)。ほかの 868 本は同じ。Phase 4 の第 2 のまとまり (feat/p4-batch2) で feat/phase4 に入る。
