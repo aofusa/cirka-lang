@@ -492,6 +492,8 @@ pub fn check_native_linked(
             return Outcome::Fail(format!("[{name}] ThreadSanitizer report:\n{}", out.stderr));
         }
         if memcheck && let Some(report) = cirka_testkit::valgrind_errors(&out) {
+            // The whole report also goes with the failure artifacts (ci-memcheck).
+            cirka_testkit::save_failure(suite, &c.name, &[("valgrind.txt", report)]);
             return Outcome::Fail(format!("[{name}] valgrind reported errors:\n{report}"));
         }
         if out.stdout != reference.stdout {

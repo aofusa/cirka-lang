@@ -82,6 +82,27 @@
 #                            ci-bench is given too; alone, the job does only
 #                            this. The same rules as ci-bench otherwise (no
 #                            bless, not with ci-cross, the shards)
+#   ci-memcheck: 1           run the native programs of the integration shards
+#                            (the shards with `test <binary>` commands; not
+#                            lint, unit, runtime) under valgrind's memcheck, as
+#                            scripts/memcheck.sh does locally (FEAT-1047,
+#                            10-testing.md §6.5): CIRKA_ALLOC=system,
+#                            CIRKA_VALGRIND=1, CIRKA_TEST_CASE_TIMEOUT x10
+#                            (18000 s), and those jobs' timeout-minutes x10
+#                            (at most 360). Slow: pick shards, e.g.
+#                            `ci-shards: cirkalang-run`. A case that valgrind
+#                            fails prints valgrind's whole report in its
+#                            `=== FAIL` block. Tests marked `memcheck: skip`
+#                            are left out on purpose and print no skip line.
+#                            Refused with ci-mode: bless, ci-bench and
+#                            ci-bootstrap-measure. The Counts step then also
+#                            forbids the skips of the memcheck self-test
+#   ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
+#                            harness runs only the cases whose name contains
+#                            the text (tests/lib.rs, cirka-testkit). Not a
+#                            full run (no check of the totals). Example:
+#                            `ci-memcheck: 1`, `ci-cases: net_tls_`,
+#                            `ci-shards: cirkalang-run`
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -143,6 +164,8 @@ jobs:
       parallel: ${{ steps.plan.outputs.parallel }}
       early: ${{ steps.plan.outputs.early }}
       tests: ${{ steps.plan.outputs.tests }}
+      memcheck: ${{ steps.plan.outputs.memcheck }}
+      case_timeout: ${{ steps.plan.outputs.case_timeout }}
       bench: ${{ steps.plan.outputs.bench }}
       bootstrap_measure: ${{ steps.plan.outputs.bootstrap_measure }}
       cross: ${{ steps.plan.outputs.cross }}
@@ -453,6 +476,12 @@ jobs:
       # log, which scripts/test-counts.py reads.
       CIRKA_TEST_NOCAPTURE: "1"
       CIRKA_BLESS: ${{ needs.plan.outputs.bless == '1' && '1' || '' }}
+      # Memcheck and the case filter (FEAT-1047) only in the integration
+      # shards; empty (not passed on by ci-docker.sh) otherwise.
+      CIRKA_ALLOC: ${{ matrix.valgrind == '1' && 'system' || '' }}
+      CIRKA_VALGRIND: ${{ matrix.valgrind == '1' && '1' || '' }}
+      CIRKA_TEST_CASE_TIMEOUT: ${{ matrix.valgrind == '1' && needs.plan.outputs.case_timeout || '' }}
+      CIRKA_TEST_FILTER: ${{ matrix.cases }}
       ACHC_BLESS: ${{ needs.plan.outputs.bless == '1' && '1' || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -509,12 +538,18 @@ jobs:
           exit "$status"
       - name: Counts
         if: always()
+        env:
+          MEMCHECK: ${{ needs.plan.outputs.memcheck }}
         run: |
           log="$RUNNER_TEMP/ci-logs/$SHARD.log"
           [ -f "$log" ] || exit 0
           # The configurations CI requires must not be skipped by the harness.
           # `memcheck skipped`: the apps harness runs valgrind (tests/apps.rs).
           forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3|memcheck skipped'
+          # A memcheck run (ci-memcheck, FEAT-1047) needs valgrind and the C
+          # compiler of the harness's self-test of the memcheck wrapper. The
+          # tests marked `memcheck: skip` print no line, so they are no skip.
+          if [ "$MEMCHECK" = 1 ]; then forbid="$forbid|valgrind cannot run|cannot build the probe"; fi
           rc=0
           python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
             --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \

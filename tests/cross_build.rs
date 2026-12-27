@@ -777,6 +777,147 @@ fn the_workflow_gates_the_cross_job_on_the_plan() {
 
 const BENCH_SHA: &str = "7e5b8180d1e2a0a9a3b6e3c0d7d5f3b4a9c8e7f6";
 
+// ---- ci-memcheck and ci-cases (FEAT-1047) ----
+
+/// The entries of the plan's matrix: (name, timeout, valgrind, cases).
+fn matrix_entries(json: &str) -> Vec<(String, u32, String, String)> {
+    let names = matrix_names(json, "name");
+    let valgrind = matrix_names(json, "valgrind");
+    let cases = matrix_names(json, "cases");
+    let timeouts: Vec<u32> = json
+        .match_indices("\"timeout\":")
+        .map(|(i, p)| {
+            let rest = &json[i + p.len()..];
+            rest[..rest.find(',').unwrap()].parse().unwrap()
+        })
+        .collect();
+    (0..names.len())
+        .map(|i| {
+            (
+                names[i].clone(),
+                timeouts[i],
+                valgrind[i].clone(),
+                cases[i].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Without the lines a run sets nothing for memcheck or the case filter.
+#[test]
+fn a_run_without_ci_memcheck_and_ci_cases_is_unchanged() {
+    let p = plan("test commit", "ci/run").unwrap();
+    assert_eq!(p["memcheck"], "0");
+    assert_eq!(p["cases"], "");
+    assert_eq!(p["case_timeout"], "");
+    assert_eq!(p["full"], "true");
+    for (name, _, valgrind, cases) in matrix_entries(&p["matrix"]) {
+        assert_eq!((valgrind.as_str(), cases.as_str()), ("", ""), "{name}");
+    }
+    assert_eq!(plan("ci-memcheck: 0", "ci/run").unwrap()["memcheck"], "0");
+}
+
+/// `ci-memcheck: 1` marks the integration shards only, multiplies their
+/// timeout by 10 up to 360 minutes and the harness's case timeout by 10.
+#[test]
+fn ci_memcheck_marks_the_integration_shards_and_scales_the_timeouts() {
+    let p = plan("ci-memcheck: 1", "ci/run").unwrap();
+    assert_eq!(p["memcheck"], "1");
+    assert_eq!(p["case_timeout"], "18000");
+    assert_eq!(p["full"], "true");
+    let entries = matrix_entries(&p["matrix"]);
+    assert_eq!(entries.len(), 9);
+    for (name, timeout, valgrind, _) in entries {
+        if ["unit", "runtime"].contains(&name.as_str()) {
+            assert_eq!((timeout, valgrind.as_str()), (45, ""), "{name}");
+        } else {
+            assert_eq!((timeout, valgrind.as_str()), (360, "1"), "{name}");
+        }
+    }
+    // 60 minutes x 10 is capped at GitHub's 360.
+    let p = plan("ci-memcheck: 1\nci-shards: lint,apps", "ci/run").unwrap();
+    assert_eq!(
+        matrix_entries(&p["matrix"]),
+        [("apps".to_string(), 360, "1".to_string(), String::new())]
+    );
+}
+
+/// It works with the shards, the filter and the case filter, and the case
+/// filter alone makes the run no full run.
+#[test]
+fn ci_cases_sets_the_case_filter_and_ends_the_full_run() {
+    let p = plan(
+        "ci-memcheck: 1\nci-cases: net_tls_\nci-shards: cirkalang-run\nci-filter: cirkalang_run --exact",
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!(p["full"], "false");
+    assert_eq!(p["cases"], "net_tls_");
+    assert_eq!(
+        matrix_entries(&p["matrix"]),
+        [(
+            "cirkalang-run".to_string(),
+            360,
+            "1".to_string(),
+            "net_tls_".to_string()
+        )]
+    );
+    let p = plan("ci-cases: net_tls_", "ci/run").unwrap();
+    assert_eq!((p["full"].as_str(), p["memcheck"].as_str()), ("false", "0"));
+    for (name, _, valgrind, cases) in matrix_entries(&p["matrix"]) {
+        let want = if ["lint", "unit", "runtime"].contains(&name.as_str()) {
+            ""
+        } else {
+            "net_tls_"
+        };
+        assert_eq!((valgrind.as_str(), cases.as_str()), ("", want), "{name}");
+    }
+    let e = plan("ci-cases: a;b", "ci/run").unwrap_err();
+    assert!(e.contains("ci-cases"), "{e}");
+}
+
+/// A memcheck run is refused beside a bless run and the speed jobs, and a
+/// value other than 1 or 0 is refused.
+#[test]
+fn ci_memcheck_is_refused_with_bless_and_the_speed_jobs() {
+    for other in [
+        "ci-mode: bless".to_string(),
+        format!("ci-bench: {BENCH_SHA}"),
+        "ci-bootstrap-measure: 1".to_string(),
+    ] {
+        let e = plan(&format!("ci-memcheck: 1\n{other}"), "ci/run").unwrap_err();
+        assert!(e.contains("ci-memcheck cannot be combined"), "{other}: {e}");
+    }
+    assert!(plan("ci-memcheck: yes", "ci/run").is_err());
+    assert!(plan("ci-memcheck: 0\nci-mode: bless", "ci/run").is_ok());
+}
+
+/// The workflow passes the variables to the test jobs, and ci-docker.sh
+/// on to the container, only when set.
+#[test]
+fn the_workflow_passes_memcheck_to_the_programs() {
+    let ci = read(".github/workflows/ci.yml");
+    for v in [
+        "CIRKA_ALLOC: ${{ matrix.valgrind == '1' && 'system' || '' }}",
+        "CIRKA_VALGRIND: ${{ matrix.valgrind == '1' && '1' || '' }}",
+        "CIRKA_TEST_FILTER: ${{ matrix.cases }}",
+        "MEMCHECK: ${{ needs.plan.outputs.memcheck }}",
+    ] {
+        assert!(ci.contains(v), "{v}");
+    }
+    let docker = read("scripts/ci-docker.sh");
+    for v in [
+        "CIRKA_ALLOC",
+        "CIRKA_VALGRIND",
+        "CIRKA_TEST_CASE_TIMEOUT",
+        "CIRKA_TEST_FILTER",
+    ] {
+        assert!(docker.contains(v), "{v}");
+    }
+    // The apps harness's own rule is unchanged.
+    assert!(ci.contains("CIRKA_Z3|memcheck skipped'"));
+}
+
 /// `ci-bench` and `ci-cross` are refused together: the bench job (after
 /// `fmt`) and the cross jobs (after the plan) both run beside `clippy` and
 /// the build, more than 3 jobs at a time on a lane (FEAT-1046's review).
