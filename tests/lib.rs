@@ -469,6 +469,15 @@ pub fn check_native_linked(
             return Outcome::Fail(format!("opt -passes=verify failed:\n{e}"));
         }
         let memcheck = memcheck_run(cirka_testkit::under_valgrind(), rt, &c.header);
+        if memcheck {
+            cirka_testkit::note_valgrind_run();
+        } else if cirka_testkit::under_valgrind() {
+            cirka_testkit::note_left_out_of_valgrind(if rt == RuntimeKind::Tsan {
+                "ThreadSanitizer build"
+            } else {
+                "memcheck: skip"
+            });
+        }
         let mut cmd = if memcheck {
             cirka_testkit::valgrind_command(&exe)
         } else {
@@ -492,6 +501,8 @@ pub fn check_native_linked(
             return Outcome::Fail(format!("[{name}] ThreadSanitizer report:\n{}", out.stderr));
         }
         if memcheck && let Some(report) = cirka_testkit::valgrind_errors(&out) {
+            // The whole report also goes with the failure artifacts (ci-memcheck).
+            cirka_testkit::save_failure(suite, &c.name, &[("valgrind.txt", report)]);
             return Outcome::Fail(format!("[{name}] valgrind reported errors:\n{report}"));
         }
         if out.stdout != reference.stdout {
