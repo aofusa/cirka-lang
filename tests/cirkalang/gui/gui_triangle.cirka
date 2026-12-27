@@ -4,8 +4,9 @@
 -- frames drawn, the swapchain's recreations (`windowStats`: a change of
 -- size, a minimize and a restore each make one) and whether the
 -- validation layer is on, and writes the last frame's render target to
--- gui_triangle.png. `--no-validation` (the second argument) turns the
--- layer off where it is not installed.
+-- gui_triangle.png (the exit status is 1 when it cannot be written).
+-- `--no-validation` (the second argument) turns the layer off where it is
+-- not installed.
 --
 -- The drawing takes a `Backend`, so the same code runs headless. The
 -- shaders are the library's `mesh.vert` and `mesh.frag` (copies in
@@ -135,17 +136,26 @@ fn frame[implicit s : _](
   }
 }
 
-fn savedText(r : Result String ()) -> String {
+fn savedText(r : Result String ()) -> Result String String {
   match r {
-    Ok _ => "wrote " ++ pngPath;
-    Err m => m;
+    Ok _ => Ok ("wrote " ++ pngPath);
+    Err m => Err m;
   }
 }
 
-fn readText(r : Result Vk.VkError String) -> String {
+fn readText(r : Result Vk.VkError (Result String String)) -> Result String String {
   match r {
     Ok line => line;
-    Err e => "cannot read the last frame: " ++ errorText (G.fromVkError e);
+    Err e => Err ("cannot read the last frame: " ++ errorText (G.fromVkError e));
+  }
+}
+
+-- The line to print, and whether the picture was written (or there was
+-- none to write).
+fn saveLine(r : Result String String) -> (Bool, String) {
+  match r {
+    Ok line => (True, line);
+    Err m => (False, m);
   }
 }
 
@@ -156,19 +166,22 @@ fn save[implicit s : _](
   w : G.Window s,
   g : Vk.Gpu s,
   x2 : Maybe (Vk.RenderTarget s)
-) -> Vk.VkIO s String {
+) -> Vk.VkIO s (Bool, String) {
   match x2 {
-    Nothing => pure "no frame was drawn";
+    Nothing => pure (True, "no frame was drawn");
     Just t => do {
       _next <- G.beginFrame w;
       _after <- G.beginFrame w;
       r <- Vk.attempt (readBack g t);
-      pure (readText r)
+      pure (saveLine (readText r))
     };
   }
 }
 
-fn readBack[implicit s : _](g : Vk.Gpu s, t : Vk.RenderTarget s) -> Vk.VkIO s String do {
+fn readBack[implicit s : _](
+  g : Vk.Gpu s,
+  t : Vk.RenderTarget s
+) -> Vk.VkIO s (Result String String) do {
   pic <- Vk.readPixels g t;
   r <- Vk.io (I.writeBytes pngPath (I.png pic));
   pure (savedText r)
@@ -176,7 +189,12 @@ fn readBack[implicit s : _](g : Vk.Gpu s, t : Vk.RenderTarget s) -> Vk.VkIO s St
 
 fn onOff(b : Bool) -> String { if (b) { "on" } else { "off" } }
 
-fn draw(n : Int, erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+fn draw(
+  n : Int,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s (Bool, List String) do {
   let vert = Vk.spirvWords (map MkCUInt (concat meshVertWords));
   let frag = Vk.spirvWords (map MkCUInt (concat meshFragWords));
   p <- Vk.meshPipeline g vert frag;
@@ -187,17 +205,23 @@ fn draw(n : Int, erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (
     MkRun k last => do {
       saved <- save w g last;
       pure
-        (("frames: " ++ showInt k)
-          :: ("recreations: " ++ showInt (fst stats))
-          :: ("validation layer: " ++ onOff (Vk.validated g))
-          :: saved
-          :: Nil)
+        (fst saved,
+          ("frames: " ++ showInt k)
+            :: ("recreations: " ++ showInt (fst stats))
+            :: ("validation layer: " ++ onOff (Vk.validated g))
+            :: snd saved
+            :: Nil)
     };
   }
 }
 
--- Draws `n` frames in a window of the backend `b`.
-fn triangle(b : G.Backend, n : Int, validate : Bool) -> IO (Result G.GuiError (List String)) {
+-- Draws `n` frames in a window of the backend `b`: whether the picture
+-- was written, and the lines to print.
+fn triangle(
+  b : G.Backend,
+  n : Int,
+  validate : Bool
+) -> IO (Result G.GuiError (Bool, List String)) {
   G.withWindow
     b
     (G.windowOptions "gui_triangle" 640 480)
@@ -209,7 +233,7 @@ fn main() -> IO () do {
   xs <- args;
   r <- triangle Sdl.backend (frameCount xs) (validation xs);
   match r {
-    Ok lines => mapM_ putStrLn lines;
+    Ok (saved, lines) => mapM_ putStrLn lines >> (if (saved) { pure () } else { exitFailure });
     Err e => putStrLn (errorText e) >> exitFailure;
   }
 }

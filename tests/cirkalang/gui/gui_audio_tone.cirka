@@ -2,7 +2,8 @@
 -- pushes 1 second of a 440 Hz sine (mono, 48000 Hz, a queue of 100 ms)
 -- to the default playback device, waits until it has played, and prints
 -- the frames pushed and `audioStats` (the frames played and the frames of
--- silence, which SDL derives from the time since the stream opened).
+-- silence, which SDL derives from the time since the stream opened). It
+-- gives up after 5 seconds of waiting for a device that does not play.
 --
 -- The code takes a `Backend` and a way to wait, so the same code runs
 -- headless (with `Gui.Headless.advanceAudio` as the wait). Linux CI
@@ -50,41 +51,67 @@ fn dropSamples(n : Int, xs : List Float) -> List Float {
   }
 }
 
+-- The waits (10 ms each) after which a device that does not take or play
+-- the samples makes the sample give up: 5 seconds.
+fn patience() -> Int { 500 }
+
+fn giveUp(lin a : G.Audio) -> IO1 G.Audio do {
+  putStrLn "gave up: the device did not take or play the tone within 5 seconds";
+  pure1 a
+}
+
 -- Pushes all the samples, waiting between the pushes while the queue is
--- full.
-fn feed(lin a : G.Audio, xs : List Float, wait : IO ()) -> IO1 G.Audio {
+-- full; `stalls` is the number of waits in a row that took no sample.
+fn feed(lin a : G.Audio, xs : List Float, wait : IO (), stalls : Int) -> IO1 G.Audio {
   match xs {
     Nil => pure1 a;
     _ :: _ => do {
       (a, r) <- G.pushAudio a xs;
-      fed a xs r wait
+      fed a xs r wait stalls
     };
   }
 }
 
-fn fed(lin a : G.Audio, xs : List Float, r : Result G.GuiError Int, wait : IO ()) -> IO1 G.Audio {
+fn fed(
+  lin a : G.Audio,
+  xs : List Float,
+  r : Result G.GuiError Int,
+  wait : IO (),
+  stalls : Int
+) -> IO1 G.Audio {
   match r {
     Err e => do {
       putStrLn ("push: " ++ errorText e);
       pure1 a
     };
-    Ok n => do {
-      wait;
-      feed a (dropSamples n xs) wait
-    };
+    Ok n => if (stalls >= patience) { giveUp a } else { fedMore a xs n wait stalls };
   }
 }
 
--- Waits until the queue is empty, then once more for the device.
-fn drain(lin a : G.Audio, wait : IO ()) -> IO1 G.Audio do {
+fn fedMore(
+  lin a : G.Audio,
+  xs : List Float,
+  n : Int,
+  wait : IO (),
+  stalls : Int
+) -> IO1 G.Audio do {
+  wait;
+  feed a (dropSamples n xs) wait (if (n > 0) { 0 } else { stalls + 1 })
+}
+
+-- Waits until the queue is empty, then once more for the device, at most
+-- `left` waits. The statistics' underrun is never 0 after this: the
+-- silence before the first push and the last wait count, so "underrun 0"
+-- is not a pass condition.
+fn drain(lin a : G.Audio, wait : IO (), left : Int) -> IO1 G.Audio do {
   (a, q) <- G.queuedAudio a;
   wait;
-  if (q > 0) { drain a wait } else { pure1 a }
+  if (q <= 0) { pure1 a } else if (left <= 0) { giveUp a } else { drain a wait (left - 1) }
 }
 
 fn play(lin a : G.Audio, wait : IO ()) -> IO () do {
-  a <- feed a (sine rate 440.0) wait;
-  a <- drain a wait;
+  a <- feed a (sine rate 440.0) wait 0;
+  a <- drain a wait patience;
   (a, st) <- G.audioStats a;
   putStrLn ("pushed " ++ showInt rate ++ " frames");
   putStrLn
