@@ -412,19 +412,24 @@ get         : (erased net, erased clk, String, lin k : Result HttpError Response
 ```
 ERR_clear_error()
 r <- SSL_do_handshake(ssl)
+e <- SSL_get_error(ssl, r)                 -- r == 1 なら成功
+失敗 (SSL・SYSCALL) なら、ここで検証の結果と理由を読んで値 (TransportError) にする (§12.5)
+ERR_clear_error()                          -- ここまで待ちを挟まない
 送り出し: wbio にたまった暗号文 (BIO_ctrl_pending) を全部 BIO_read で取り出し、
           sendSomeTimeout で全部送る (待ち 1 回ごとに ms = deadline - now。0 以下なら Err timedOut)
-r == 1                      → 成功 (§12.5 の検証の結果をもう一度確かめる)
-SSL_get_error(ssl, r):
+値に従って動く:
+  成功                      → §12.5 の検証の結果をもう一度確かめる
   SSL_ERROR_WANT_READ       → 相手の暗号文が要る: recvTimeout sock 16384 (deadline - now)
                               Ok d   → BIO_write(rbio, d) して繰り返す
                               Ok ""  → 相手が握手の途中で閉じた: HandshakeFailed
                               Err e  → Err e (時間切れは timedOut)
   SSL_ERROR_WANT_WRITE      → メモリ BIO の wbio は満杯にならないので起きない。起きたら TlsFailure
-  SSL_ERROR_SSL / SYSCALL   → 失敗。§12.8 の規則で誤りを読み、解放して Err
+  失敗                      → 読んでおいた値で解放して Err (送り出し (警告の送信) が失敗しても、この値を返す)
 ```
 
-- **送り出しは `SSL_get_error` を見る前に必ず行う。** `SSL_do_handshake` が `WANT_READ` を返すとき、wbio には相手に送るべき ClientHello などがある。送らずに待つと、双方が待って期限まで止まる。
+- **`ERR_clear_error` から値を作り終えるまで、待ちを挟まない (レビューの必須 1)。** 送り出しは socket を待つことがあり、その間にイベントループが別の接続の `ERR_clear_error` を走らせうる。待ち行列を途中で消されると、`SSL_get_error` が 1 (理由 267) から 5 (理由 0) に変わり、誤りの種類が失われる (OpenSSL 3.0.13 で確かめられた)。そこで `SSL_get_error`・検証の結果・理由を先に値にしてから送り出す。`SSL_read`・`SSL_write`・`SSL_shutdown` も同じ順序にする。
+- **送り出しは、値に従って待つ (受信する) 前に必ず行う。** `SSL_do_handshake` が `WANT_READ` を返すとき、wbio には相手に送るべき ClientHello などがある。送らずに待つと、双方が待って期限まで止まる。
+- **待ちの後は、`MVar` から `Phase` を取り直す。** 待ちをまたいで `Session` のポインタを持ち続けない。取り直した `Phase` が `Closed` なら `Err (MkIOError 9)` (`EBADF`)。握手の間は `MVar` がまだないので、`Session` は `dial` の継続だけが持つ (ほかから閉じられない)。
 - 握手の時間切れは `Err timedOut` (`Std.Net.timedOut`) で、HTTP は `Timeout Connect` (全体の期限が短くしていれば `Timeout Total`) にする。
 - 期限を測るので、`Dialer` は `erased clk : Cap Clock` を受け取る (§9.1 の変更)。`erased` なので実行時の費用はない。平文の `Dialer` は使わない。`Std.Net.Http` は `dial` に `clk` を渡すだけ。代わりに「待ち 1 回ごとの `ms`」で済ませると、1 バイトずつ 1 秒ごとに握手を送る相手に、期限なく引き止められる (§6.2 の送信と同じ問題)。
 
@@ -432,15 +437,17 @@ SSL_get_error(ssl, r):
 
 - **`SSL_CTX` は `dial` ごとに 1 つ作る。** `SSL_new` は `SSL_CTX` の参照数を増やすので、`SSL_new` の直後に `SSL_CTX_free` を呼び、以後は `SSL` だけを持つ (`SSL_free` が最後の参照を外して `SSL_CTX` も解放する)。解放の対象が 1 つになり、§12.6 の経路が単純になる。設定ごとに共有する案は、共有した `SSL_CTX` を解放する場所 (ライブラリの終了処理つきの値) がランタイムにないので採らない (§12.13)。
 - `SSL_CTX_new(TLS_client_method())`。
-- `SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION = 123, TLS1_2_VERSION = 0x0303, NULL)` (`SSL_CTX_set_min_proto_version` はマクロなので、関数 `SSL_CTX_ctrl` を呼ぶ)。上限は付けない (TLS 1.3 を使う)。
+- `SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION = 123, TLS1_2_VERSION = 0x0303, NULL)` (`SSL_CTX_set_min_proto_version` はマクロなので、関数 `SSL_CTX_ctrl` を呼ぶ)。上限は付けない (TLS 1.3 を使う)。戻り値が 0 なら `TlsFailure` (設定が効いたことを確かめる)。
 - `SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION)` (`1 << 30`。OpenSSL 3 では関数)。TLS 1.2 の再交渉を断る。再交渉があると `SSL_write` が `WANT_READ` を返しうるが、これで起きない。`SSL_OP_IGNORE_UNEXPECTED_EOF` は付けない (§9.2 の 3)。
 - `SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL)`。
 - `SSL_CTX_set_default_verify_paths(ctx)` (OS の CA。`SSL_CERT_FILE`・`SSL_CERT_DIR` に従う。パスをコードに書かない)。
-- `withCaPem` の PEM は `BIO_new_mem_buf` と `PEM_read_bio_X509` の繰り返しで読み、`X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), x)` で足して `X509_free` する。1 つも読めなければ `BadTrustAnchor`。最後の読み (PEM の終わり) は誤りの待ち行列に積むので、`ERR_clear_error` で消す。`withCaFile` は `SSL_CTX_load_verify_locations(ctx, path, NULL)` (0 なら `BadTrustAnchor`)。
+- `withCaPem` の PEM は `BIO_new_mem_buf` と `PEM_read_bio_X509` の繰り返しで読み、`X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), x)` で足して `X509_free` する。1 つも読めなければ `BadTrustAnchor`。`PEM_read_bio_X509(bio, NULL, NULL, "")` と、パスワードの引数 `u` に空の文字列を渡す (暗号化された PEM が端末にパスワードを聞かない)。**NULL が返ったときは、最後の誤り (`ERR_peek_last_error`) が `ERR_LIB_PEM` (9) の `PEM_R_NO_START_LINE` (108) のときだけ正常な終わりとし、それ以外は `BadTrustAnchor`** (レビューの必須 3。1 つ目が正しく 2 つ目が壊れた PEM は理由 100 になり、黙って 1 つ目だけを使ってはならない)。読み終えたら `ERR_clear_error` で消す。`withCaFile` は `SSL_CTX_load_verify_locations(ctx, path, NULL)` (0 なら `BadTrustAnchor`)。
 - `ssl <- SSL_new(ctx)`、`rbio <- BIO_new(BIO_s_mem())`、`wbio <- BIO_new(BIO_s_mem())`、`SSL_set_bio(ssl, rbio, wbio)` (BIO の所有が `SSL` に移る。以後は `SSL_free` が BIO も解放する)、`SSL_set_connect_state(ssl)`。
 - host の名前と IP:
   - host が IP のリテラル (4 つの `dec-octet`、または `:` を含む。HTTP は IPv6 を角括弧なしで渡す) なら、`X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host)` で IP アドレスを照合し、**SNI は付けない** (RFC 6066 §3: SNI に IP は入れない)。
   - それ以外は、`SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0, name)` で SNI を付け、`SSL_set1_host(ssl, name)` で名前を照合する。名前の末尾の `.` は 1 つ取って渡す。
+  - **名前の照合を無効にする入力を、接続の前に拒む (レビューの必須 2)。** `dialer` は公開で、`Conn.dial` から HTTP の `nameOk` を通らずに呼べる。末尾の `.` を 1 つ取った後に、空の名前 (`""`・`"."`。`SSL_set1_host` は空の名前で 1 を返し、照合なしで検証が通る)、先頭の `.` (`".a.invalid"` は「すべての下位の名前」と読まれ、`www.a.invalid` の証明書が通る)、NUL・制御文字・空白・0x80 以上を含む名前は `Err (transportError HostMismatch)` にする (TCP の接続もしない)。
+  - `SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT (0x20) | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS (0x4))`。0x20 がないと、DNS の SAN のない証明書 (CN だけ、IP の SAN だけ) が CN で通る。
   - 照合の関数が 0 を返せば `TlsFailure`。
 - 暗号文の受け渡しに使う 16 KiB の作業領域 (`mallocBytes 16384`) を `dial` ごとに 1 つ持ち、`SSL` と一緒に解放する。
 
@@ -454,7 +461,7 @@ SSL_get_error(ssl, r):
   - `SSL_ERROR_SSL` (1)・`SSL_ERROR_SYSCALL` (5): 失敗。**`SSL` は使えなくなり、`SSL_shutdown` を呼んではならない** (OpenSSL の文書の規則)。状態を `Failed` にする。
 - 失敗の後の読み方 (§12.8 の語彙に写す):
   1. `SSL_get_verify_result(ssl)` が `X509_V_OK` (0) でなければ、その値で決める (証明書の誤りは、待ち行列では `SSL_R_CERTIFICATE_VERIFY_FAILED` 1 つにまとまって区別できない)。
-  2. そうでなければ `ERR_peek_error()` の最初の誤り `e` を見る。`e` の第 31 ビット (`ERR_SYSTEM_FLAG`) が立っていれば OS の誤りで `TlsFailure`。立っていなければ理由 `e & 0x7FFFFF` (`ERR_REASON_MASK`。`ERR_GET_REASON` はインラインの関数なので、同じ計算を CirkaLang で書く) を表で読む。
+  2. そうでなければ `ERR_peek_error()` の最初の誤り `e` を見る。`e` の第 31 ビット (`ERR_SYSTEM_FLAG`) が立っていれば OS の誤りで `TlsFailure`。**次に、ライブラリ `(e >> 23) & 0xFF` (`ERR_GET_LIB`) が `ERR_LIB_SSL` (20) であることを確かめる (レビューの必須 6)。** 違えば、同じ理由の数をほかのライブラリのものと取り違えないよう、握手では `HandshakeFailed`、握手の後は `TlsFailure`。SSL なら理由 `e & 0x7FFFFF` (`ERR_REASON_MASK`。`ERR_GET_LIB`・`ERR_GET_REASON` はインラインの関数なので、同じ計算を CirkaLang で書く) を表で読む。
   3. 待ち行列を読み終えたら `ERR_clear_error()`。誤りの文字列 (`ERR_error_string`) は版で文言が変わるので、出力にも誤りの値にも入れない。
 - 握手が成功しても、`SSL_get_verify_result(ssl) == 0` と `SSL_get0_peer_certificate(ssl) != NULL` をもう一度確かめる (どちらかが破れれば `CertUntrusted`)。`SSL_VERIFY_PEER` があれば起きないが、設定の誤りで検証が外れても黙って通らないようにする。
 - **復号済みで `SSL` の中に残った平文を、socket を待つ前に必ず読む。** `recvOp` は毎回まず `SSL_read` を呼び、`WANT_READ` が返ったときだけ socket を待つ。`SSL_read` に渡す大きさは `min(n, 16384)` なので、1 つのレコード (16 KiB まで) の平文が `n` より大きければ、残りは `SSL` の中 (`SSL_pending` > 0) に残る。次の `recvOp` の `SSL_read` が、socket に触れずにそれを返す。rbio に残った暗号文 (次のレコードの一部) も同じで、`SSL_read` が先に使う。「`SSL_pending` を見てから待つ」の検査を別に書く必要はなく、順序で保証する。
@@ -486,19 +493,22 @@ private data Phase {
 
 **操作ごとの期限。** `recvOp`・`sendOp` の `ms` は、その操作の全体の期限 (`opDeadline = now + ms`) にする。1 回の操作が socket を何度も待っても、合計は `ms` を超えない。HTTP は操作ごとに `ms = min(idleMs, 全体の残り)` を渡す (§6.2) ので、全体の期限の超過は操作 1 回分に収まる。`clk` は `dial` が受け取ったものを、表の関数が `erased` のまま閉じ込める。
 
-**どの操作も、最初に送り残しの暗号文 (`Open` の `String`) を送る。** 送れないうちに期限が来れば `Err timedOut` で、`Conn` は使えるまま (送り残しは状態に残る)。
+**`sendOp` は、最初に送り残しの暗号文 (`Open` の `String`) を送る。** 送れないうちに期限が来れば `Err timedOut` で、`Conn` は使えるまま (送り残しは状態に残る)。`recvOp` の順序は下 (読める平文を先に返す)。
+
+**C に渡すのは使うバイトだけ (レビューの必須 5)。** `withCString d` は文字列の全体を写すので、8 MiB の `POST` を 16 KiB ずつ送ると約 512 × 8 MiB ≈ 4 GB を写すことになる。`sendOp` は `Data.String` のバイトの切り出し (`S.fromStr (S.slice (S.toStr d) off (off + m))`) で `m` バイトだけを取り、その長さ (バイト数) を `SSL_write` に渡す。文字列は NUL や UTF-8 でないバイトを含みうるので、長さは常にバイト数で渡し、NUL で終わりを決めない。`BIO_write` も同じ。
 
 **`sendOp sock ses d off ms`:**
 1. 送り残しを送る (上)。
-2. `m = min(16384, len d - off)` バイトを `withCString` で C に渡して `SSL_write` (1 レコード)。メモリ BIO なので必ず全部受け取る。`SSL_write` が失敗すれば `Failed`。
+2. `m = min(16384, len d - off)` バイトだけを切り出して C に渡し、`SSL_write` (1 レコード)。メモリ BIO なので必ず全部受け取る。`SSL_write` が失敗すれば `Failed`。
 3. wbio の暗号文を全部取り出して送る。期限までに全部送れれば `Ok m`。送り切れなければ、残りを状態に入れて **`Ok m`** (平文は `SSL` が受け取ったので、`Err` を返すと呼び手が同じ平文を送り直してしまう)。残りは次の操作の 1 で送る。
 4. socket の送信が時間切れ以外の誤り (`EPIPE`・`ECONNRESET` など) で失敗すれば、`ReadOnly` にして送り残しを捨て、その誤りを返す。以後の `sendOp` も同じ誤り、`recvOp` は送り出しをせずに読む。これで §8.1 (送信の失敗の後に応答を 1 回読む) が TLS でも働く。
 
-**`recvOp sock ses n ms`:**
-1. 送り残しを送る (`ReadOnly` では飛ばす)。
+**`recvOp sock ses n ms`** (レビューの必須 4: 読める平文を、送り残しの送信の待ちより先に返す):
+1. 送り残しを、待たない送信 1 回で送る (`ReadOnly` では飛ばす)。
 2. `SSL_read(ssl, buf, min(n, 16384))`、その後 wbio にたまった暗号文を送り残しに足す (TLS 1.3 の KeyUpdate の応答など)。
-3. `> 0` なら `Ok (peekCStringLen buf r)`。`ZERO_RETURN` なら `Ok ""` (`close_notify` を受けた正しい終わり)。
-4. `WANT_READ` なら、送り残しを送ってから `recvTimeout sock 16384 (opDeadline - now)`: `Ok d` は `BIO_write(rbio, d)` して 2 へ。`Err e` はそのまま (時間切れなら `Conn` は使えるまま。rbio の途中のレコードは残る)。
+3. `> 0` なら `Ok (peekCStringLen buf r)` (送り残しは状態に残し、次の操作が送る)。`ZERO_RETURN` なら `Ok ""` (`close_notify` を受けた正しい終わり)。
+4. `WANT_READ` のときだけ、送り残しを期限まで送り、それから `recvTimeout sock 16384 (opDeadline - now)`: `Ok d` は `BIO_write(rbio, d)` して 2 へ。`Err e` はそのまま (時間切れなら `Conn` は使えるまま。rbio の途中のレコードは残る)。
+   - **`recvOp` の中の送信が `EPIPE` などで失敗しても、その誤りを返さない。** `ReadOnly` にして読み続ける (応答が既に届いているかもしれない。§8.1)。送信の時間切れは、期限が来たので `Err timedOut`。
 5. **`Ok ""` (TCP の FIN) なら、`BIO_ctrl(rbio, BIO_C_SET_BUF_MEM_EOF_RETURN = 130, 0, NULL)` で rbio を「終わり」にして 2 へ。** 既定のメモリ BIO は空のとき「後でもう一度」(-1) を返すので、これをしないと `SSL` は FIN を知らない。`close_notify` を受けた後なら 3 の `ZERO_RETURN`、受ける前なら OpenSSL 3 は `SSL_ERROR_SSL` と理由 `SSL_R_UNEXPECTED_EOF_WHILE_READING` (294) を返す。
 6. `SSL_ERROR_SSL`・`SYSCALL` は `Failed`。FIN の後で理由が 294 (または `SYSCALL` で待ち行列が空) なら **`Err truncated`** (§9.2 の 3)、ほかは §12.8 の語彙の誤り。
 
@@ -573,7 +583,9 @@ transportErrorOf : IOError -> Maybe TransportError
 | `net_tls_basic.cirka` | 試験の CA (`withCaPem`) で HTTPS の GET (`Content-Length`・チャンク・`close_notify` つきの close-delimited)、`withCaFile` で同じ、1 MiB の本体、1 MiB の `POST` (送信の区切りと送り残し)、`T.dial` の `Conn` に `n = 7` で読み続けて、16 KiB のレコードの残りを socket を待たずに読み切る (`SSL_pending` の規則。待てば `idleMs` の 2 秒で `Timeout` になる)、`withResolve` | ネイティブだけ |
 | `net_tls_verify.cirka` | 期限切れ (`CertExpired`)、まだ有効でない (`CertNotYetValid`)、ホスト名の不一致 (`HostMismatch`)、信頼に足していない自己署名 (`CertUntrusted`)、CA を足さない既定の設定で試験の CA の証明書 (`CertUntrusted`)、IP の SAN の証明書に IP で接続 (成功)、名前だけの証明書に IP で接続 (`HostMismatch`) | ネイティブだけ |
 | `net_tls_close.cirka` | `close_notify` なしで切れた close-delimited の本体 (`Truncated`)、`Content-Length` を読み切った後の `close_notify` なし (成功)、握手の直後に閉じる相手に 8 MiB の `POST` (SIGPIPE で止まらず `Io` の `EPIPE`・`ECONNRESET`)、`closeConn` の 2 回目 (偽の分解で確かめる。何も起きない) | ネイティブだけ |
-| `net_tls_protocol.cirka` | TLS 1.1 だけのサーバ (`ProtocolRefused`) | ネイティブだけ |
+| `net_tls_protocol.cirka` | TLS 1.1 だけのサーバ (`ProtocolRefused`)。**イメージの OpenSSL の既定が自分で 1.1 を断ることがあるので、この試験は最小の版の設定が効くことの証明にならない** (試験の注に書く)。設定が効くことは `SSL_CTX_ctrl` の戻り値 (0 なら `TlsFailure`) で確かめる。TLS 1.2 だけのサーバとの成功 (既定の相手は 1.3 で合意するので、これがないと 1.2 の経路が走らない) | ネイティブだけ |
+| `net_tls_names.cirka` | §12.4 の名前の入力 (`""`・`"."`・`".a.invalid"`) を `withResolve` でループバックに向け、すべて拒む。CN だけの証明書は `HostMismatch`。2 つ目が壊れた PEM は `BadTrustAnchor` | ネイティブだけ |
+| `net_tls_concurrent.cirka` | 2 つの接続を同時に: 一方が検証の失敗を繰り返す間に、もう一方の大きな本体が壊れずに届き、失敗する側は毎回同じ `TransportError` (必須 1 の待ち行列の混線の試験)。要求の本体を読み切らずに応答して閉じるサーバでも、応答を読める (必須 4 と §8.1) | ネイティブだけ |
 | `net_tls_deadline.cirka` | 受け付けて黙る相手 (`Timeout Connect`)、**偽のレコードの頭を 100 ms ごとに 1 バイト送る相手に `connectMs` 500 で `Timeout Connect` になり、かかった時間が 3 秒未満** (待ち 1 回ごとの期限なら、1 バイトずつ届くので止まらない。時間は印字せず真偽だけを出す) | ネイティブだけ |
 | `cirkalang_tls_link_scope` (Rust) | §12.9 | ネイティブ (Linux) |
 
