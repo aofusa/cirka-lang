@@ -1,0 +1,4 @@
+${PROJECT}/tests/inputs/mir/err_two.cirka:4:3: error: this `match` does not cover every value
+  note: no pattern matches `(Just _)`
+${PROJECT}/tests/inputs/mir/err_two.cirka:11:12: error: this `match` does not cover every value
+  note: no pattern matches `(:: _ _)`

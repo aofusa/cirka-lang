@@ -1,0 +1,78 @@
+// Perceus: drops on the edges of a `switch` whose arms share a block (new
+// blocks `entry.e0`, `entry.e1`), a block parameter that only receives
+// strings (static: no `dup` or `drop`), and a borrowed projection used in
+// another block (its list stays alive into that block only).
+type Int { I = 0 { v: i64 } }
+type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_write_bytes(ptr) -> void
+
+fn choose(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  switch c { 0 => left, 1 => left, default => right }
+left:
+  ret a
+right:
+  ret b
+}
+
+fn label(c: i64) -> i64 {
+entry:
+  switch c { 0 => zero, default => other }
+zero:
+  jump done("zero\n")
+other:
+  let s = lit "other\n"
+  jump done(s)
+done(r: ptr):
+  let _ = extern cirka_write_bytes(r)
+  ret 0
+}
+
+fn headIsZero(xs: ptr @owned) -> i64 {
+entry:
+  switch xs { List.Nil => nil, List.Cons => cons }
+nil:
+  ret 0
+cons:
+  let h = proj xs List.Cons.head
+  let v = proj h Int.I.v
+  switch v { 0 => zero, default => other }
+zero:
+  let w = proj h Int.I.v
+  let _ = extern cirka_write_i64(w)
+  let _ = extern cirka_write_char(32)
+  ret 1
+other:
+  ret 2
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(1)
+  let b = alloc Int.I(2)
+  let r = call choose(1, a, b)
+  let _ = call show(r)
+  let c = alloc Int.I(3)
+  let d = alloc Int.I(4)
+  let r2 = call choose(5, c, d)
+  let _ = call show(r2)
+  let _ = call label(0)
+  let _ = call label(1)
+  let nil = alloc List.Nil()
+  let z = alloc Int.I(0)
+  let l = alloc List.Cons(z, nil)
+  let k = call headIsZero(l)
+  let _ = extern cirka_write_i64(k)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}

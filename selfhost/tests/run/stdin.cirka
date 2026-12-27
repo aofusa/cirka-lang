@@ -1,0 +1,23 @@
+-- All of standard input.
+import Std.IO (getContents);
+
+fn countLines(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) {
+    acc
+  } else if (primStrIndex s i == 10) {
+    countLines s (i + 1) (acc + 1)
+  } else {
+    countLines s (i + 1) acc
+  }
+}
+
+fn main() -> IO () do {
+  r <- getContents;
+  match r {
+    Err _ => putStrLn "cannot read";
+    Ok s => do {
+      printInt (strLength s);
+      printInt (countLines s 0 0)
+    };
+  }
+}

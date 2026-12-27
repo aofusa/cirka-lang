@@ -1,0 +1,8 @@
+// `panic` ends the program with exit code 1 and `<program>: <message>`.
+extern fn cirka_write_bytes(ptr) -> void
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("before\n")
+  panic "something went wrong"
+}

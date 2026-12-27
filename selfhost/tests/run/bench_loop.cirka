@@ -1,0 +1,29 @@
+-- A tail-recursive loop benchmark in the subset: the whole number of
+-- Collatz steps of 1 to n. bootstrap/measure.sh times it with a larger n.
+import Std.Env (args);
+
+fn steps(x : Int, acc : Int) -> Int {
+  if (x == 1) {
+    acc
+  } else if (x % 2 == 0) {
+    steps (x / 2) (acc + 1)
+  } else {
+    steps (3 * x + 1) (acc + 1)
+  }
+}
+
+fn sumSteps(i : Int, n : Int, acc : Int) -> Int { if (i > n) { acc } else { sumSteps (i + 1) n (acc + steps i 0) } }
+
+fn firstArg(xs : List String, dflt : Int) -> Int {
+  match xs {
+    Nil => dflt;
+    x :: _ => parseInt x;
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  let n = firstArg xs 1000;
+  printInt (sumSteps 1 n 0);
+  printInt (steps 27 0)
+}

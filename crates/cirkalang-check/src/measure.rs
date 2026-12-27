@@ -132,14 +132,28 @@ impl<'a> Tr<'a> {
         self.opaque_shown(v, s, None)
     }
 
-    /// An opaque value, shown in counterexamples as `shown` when given.
+    /// The key of the value `v` in the maps of the translation (opaque
+    /// values, calls, records, stand-ins): `v` read back as it is
+    /// ([`Ev::quote_structural`], which uses no fuel), without its marks.
+    /// `None` when the read back holds `Error` where a value is
+    /// ([`error_in_value`], BUG-0250, rounds 5 and 6): two different values
+    /// would share the key, and so one SMT term (`f a - f b == 0` proved).
+    /// Such a value is never shared. The read back is deterministic: it
+    /// uses no fuel, so the key of a value is the same wherever it is.
+    fn key(&self, v: &Val) -> Option<String> {
+        let t = strip_refine(&self.ev.quote_structural(100_000, v), &self.prog.builtins);
+        (!error_in_value(&t)).then(|| format!("{t:?}"))
+    }
+
+    /// An opaque value, shown in counterexamples as `shown` when given. A
+    /// value without a key ([`Tr::key`]) is a new unknown each time: sound,
+    /// and it proves less.
     fn opaque_shown(&mut self, v: &Val, s: cirka_smt::Sort, shown: Option<&Val>) -> Expr {
-        let key = format!(
-            "{:?}{:?}",
-            s,
-            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
-        );
         let n = self.opaque.len();
+        let key = match self.key(v) {
+            Some(k) => format!("{s:?}{k}"),
+            None => format!("{INTERNAL}unshared{n}"),
+        };
         let name = self
             .opaque
             .entry(key)
@@ -181,18 +195,21 @@ impl<'a> Tr<'a> {
                     && sp.iter().all(|e| matches!(e, Elim::App(..)))
                     && matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
             {
-                let k = format!(
-                    "{:?}{:?}",
-                    want,
-                    strip_refine(&self.ev.quote(100_000, &v), &self.prog.builtins)
-                );
-                match self.calls.get(&k) {
-                    Some(Some(e)) => return e.clone(),
-                    Some(None) => return self.opaque(&v, want),
-                    None => {}
+                // A call without a key is translated where it is, and not
+                // reused.
+                match self.key(&v) {
+                    Some(k) => {
+                        let k = format!("{want:?}{k}");
+                        match self.calls.get(&k) {
+                            Some(Some(e)) => return e.clone(),
+                            Some(None) => return self.opaque(&v, want),
+                            None => {}
+                        }
+                        self.calls.insert(k.clone(), None);
+                        Some(k)
+                    }
+                    None => None,
                 }
-                self.calls.insert(k.clone(), None);
-                Some(k)
             }
             _ => None,
         };
@@ -477,7 +494,8 @@ impl<'a> Tr<'a> {
             {
                 return Some(self.opaque(&projs[n - 1 - *k as usize], want));
             }
-            let mut e = env.clone();
+            // The environment of a stuck match is shared (ADR-322): extend a copy.
+            let mut e: Env = env.to_vec();
             e.extend(projs);
             let bv = self.ev.eval(&e, body);
             return Some(self.tr(&bv, want, d + 1));
@@ -500,11 +518,10 @@ impl<'a> Tr<'a> {
         if d >= 16 {
             return;
         }
-        let key = format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, scrut), &self.prog.builtins)
-        );
-        if !self.records.insert(key) {
+        // Without a key, the hypotheses are added again.
+        if let Some(key) = self.key(scrut)
+            && !self.records.insert(key)
+        {
             return;
         }
         let mut e = env.clone();
@@ -534,7 +551,7 @@ impl<'a> Tr<'a> {
         if matches!(h, Head::Var(_)) && sp.is_empty() {
             return None;
         }
-        let key = self.call_key(v);
+        let key = self.call_key(v)?;
         self.stand_in_keyed(v, key, depth)
     }
 
@@ -575,11 +592,9 @@ impl<'a> Tr<'a> {
 
     /// The key of the call `v` among the stand-ins: the call without its
     /// marks, so that the same call checked at different places is one.
-    fn call_key(&self, v: &Val) -> String {
-        format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
-        )
+    /// `None` without a key ([`Tr::key`]): the call has no stand-in.
+    fn call_key(&self, v: &Val) -> Option<String> {
+        self.key(v)
     }
 
     /// The calls of variables (functions given as arguments) in `v`, a
@@ -600,8 +615,9 @@ impl<'a> Tr<'a> {
             Val::Neutral(h, sp) if sp.iter().all(|e| matches!(e, Elim::App(..))) => {
                 let ty = match h {
                     Head::Var(l) => {
-                        if !sp.is_empty() {
-                            let key = self.call_key(&v);
+                        if !sp.is_empty()
+                            && let Some(key) = self.call_key(&v)
+                        {
                             self.run_time.insert(key.clone());
                             self.stand_in_keyed(&v, key, depth);
                         }
@@ -987,6 +1003,41 @@ const STAND_IN_LEVEL: u32 = 90_000;
 /// level 3 is `t$3`, which was the name of the fourth opaque value too.
 const INTERNAL: &str = "~";
 
+/// Whether the term `t` holds `Error` where a value is ([`Tr::key`]): not in
+/// the annotations, which do not change what the term computes (the return
+/// type and the field types of a match, the binder type of a lambda, the
+/// type of a `let`). The projections of the translation ([`projection`])
+/// have `Error` there, and every value with a field read back so had no key
+/// (BUG-0250, round 6): each occurrence of `width w` or of `length v` was a
+/// new unknown, and the invariants of the fields did not reach them. Two
+/// keys that are equal are equal in their annotations too, so leaving them
+/// out of the check conflates no two values.
+fn error_in_value(t: &Term) -> bool {
+    match t {
+        Term::Error => true,
+        Term::Pi(_, _, _, a, b) | Term::App(a, b, _) => error_in_value(a) || error_in_value(b),
+        Term::Lam(_, _, _, _, b) => error_in_value(b),
+        Term::Let(_, _, _, v, b) => error_in_value(v) || error_in_value(b),
+        Term::Case(c) => {
+            error_in_value(&c.scrut)
+                || c.default.as_ref().is_some_and(error_in_value)
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con { refine, body, .. } => {
+                        refine.iter().any(|(_, t)| error_in_value(t)) || error_in_value(body)
+                    }
+                    Alt::Lit { body, .. } => error_in_value(body),
+                })
+        }
+        Term::Var(_)
+        | Term::Global(_)
+        | Term::Type
+        | Term::LType
+        | Term::Lit(_)
+        | Term::Meta(_)
+        | Term::InsertedMeta(..) => false,
+    }
+}
+
 /// Field `i` of `n` of a value of a one-constructor type, as a stuck match
 /// on it (the same value wherever it is built, so the same SMT variable).
 fn projection(scrut: &Val, con: GName, n: usize, i: usize) -> Val {
@@ -1006,7 +1057,7 @@ fn projection(scrut: &Val, con: GName, n: usize, i: usize) -> Val {
     match scrut {
         Val::Neutral(h, sp) => {
             let mut sp2 = sp.clone();
-            sp2.push(Elim::Case(Vec::new(), proj));
+            sp2.push(Elim::Case(Rc::new(Vec::new()), proj));
             Val::Neutral(h.clone(), sp2)
         }
         v => v.clone(),

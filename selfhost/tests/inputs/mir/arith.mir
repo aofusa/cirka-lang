@@ -1,0 +1,116 @@
+// Arithmetic on boxed Int, comparison, and a switch on constructors.
+type Int { I = 0 { v: i64 } }
+type Bool { False = 0 {}, True = 1 {} }
+type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn add(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  drop a
+  drop b
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+fn less(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  drop a
+  drop b
+  let c = prim lt(x, y)
+  switch c { 0 => no, default => yes }
+no:
+  let f = alloc Bool.False()
+  ret f
+yes:
+  let t = alloc Bool.True()
+  ret t
+}
+
+fn print(a: ptr @owned) -> i64 {
+entry:
+  let x = proj a Int.I.v
+  drop a
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn out(v: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(32)
+  ret 0
+}
+
+fn sum(xs: ptr @owned, acc: ptr @owned) -> ptr {
+entry:
+  switch xs { List.Nil => nil, List.Cons => cons }
+nil:
+  drop xs
+  ret acc
+cons:
+  let h = proj xs List.Cons.head
+  let t = proj xs List.Cons.tail
+  dup h
+  dup t
+  drop xs
+  let acc2 = call add(acc, h)
+  tailcall sum(t, acc2)
+}
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(40)
+  let b = alloc Int.I(2)
+  let c = call add(a, b)
+  let x = proj c Int.I.v
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(10)
+  let y1 = prim mul(x, 3)
+  let y2 = prim sub(y1, 200)
+  let y3 = prim div(y2, 8)
+  let y4 = prim rem(y2, 8)
+  let y5 = prim neg(y3)
+  let _ = call out(y2)
+  let _ = call out(y3)
+  let _ = call out(y4)
+  let _ = call out(y5)
+  let s1 = prim shl(1, 10)
+  let s2 = prim shr(-16, 2)
+  let s3 = prim xor(12, 10)
+  let _ = call out(s1)
+  let _ = call out(s2)
+  let _ = call out(s3)
+  let _ = extern cirka_write_char(10)
+  let nil = alloc List.Nil()
+  let i4 = alloc Int.I(4)
+  let l4 = alloc List.Cons(i4, nil)
+  let i3 = alloc Int.I(3)
+  let l3 = alloc List.Cons(i3, l4)
+  let i2 = alloc Int.I(2)
+  let l2 = alloc List.Cons(i2, l3)
+  let i1 = alloc Int.I(1)
+  let l1 = alloc List.Cons(i1, l2)
+  let zero = alloc Int.I(0)
+  let total = call sum(l1, zero)
+  dup total
+  let _ = call print(total)
+  let cmp = call less(total, c)
+  switch cmp { Bool.False => ge, Bool.True => lt }
+ge:
+  drop cmp
+  let _ = extern cirka_write_char(71)
+  let _ = extern cirka_write_char(10)
+  ret 0
+lt:
+  drop cmp
+  let _ = extern cirka_write_char(76)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}

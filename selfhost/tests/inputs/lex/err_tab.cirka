@@ -1,0 +1,4 @@
+fn f() -> Int {
+	1
+}
+-- a	comment with a tab

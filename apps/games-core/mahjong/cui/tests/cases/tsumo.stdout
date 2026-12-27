@@ -1,0 +1,21 @@
+Mahjong: type help for the commands. Seed 1, dealer You.
+Round E, dealer You, wall 69, dora indicators: 2p
+P1 (S) 25000
+    discards:
+P2 (W) 25000
+    discards:
+P3 (N) 25000
+    discards:
+You (E) 25000
+    discards:
+Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 5s 5s
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 3p
+Your turn. Options: d X, tsumo, riichi 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 5s
+Winner: You by tsumo on 3p
+  Hand: 1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 3p 5s 5s
+  Dora indicators: 2p
+  Yaku: Menzen tsumo 1, Dora 1
+  2 han 30 fu
+  Points: You +3000, P1 -1000, P2 -1000, P3 -1000
+The hand is over. Points: You 28000, P1 24000, P2 24000, P3 24000

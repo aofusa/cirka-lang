@@ -211,10 +211,61 @@ pub fn run(m: &mut Module) {
 
 /// Inserts dup/drop into every function of `m` that has none.
 pub fn insert_rc(m: &mut Module) {
+    name_discarded(m);
     let sigs = Sigs::new(m);
     for f in &mut m.funcs {
         if !has_rc(f) {
             insert_fn(&sigs, f);
+        }
+    }
+}
+
+/// Gives the owned result of each `let _` a variable of its own, so that
+/// [`insert_fn`] drops it right after its definition like any other dead
+/// definition (BUG-0272). Results that are not counted stay unnamed:
+/// scalars, borrowed results (`proj`, `array_get`) and static objects
+/// (constructors without fields, string constants, `global`s).
+/// Functions with hand-written reference counting are left unchanged.
+fn name_discarded(m: &mut Module) {
+    let rets: HashMap<String, Option<Ty>> = m
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), (!f.is_multi()).then_some(f.ret)))
+        .collect();
+    let externs: HashMap<String, Option<Ty>> =
+        m.externs.iter().map(|e| (e.name.clone(), e.ret)).collect();
+    let fieldless = Sigs::new(m).fieldless;
+    let owned = |rhs: &Rhs| match rhs {
+        Rhs::Lit(_) | Rhs::Global(_) | Rhs::Proj { .. } => false,
+        Rhs::Prim(p, _) => p.signature().1 == Ty::Ptr && !p.result_borrowed(),
+        Rhs::Alloc { ctor, .. } => !fieldless.contains(ctor),
+        Rhs::Call { func, .. } => rets.get(func).copied().flatten() == Some(Ty::Ptr),
+        Rhs::Extern { func, .. } => externs.get(func).copied().flatten() == Some(Ty::Ptr),
+        Rhs::Apply { .. }
+        | Rhs::MkClosure { .. }
+        | Rhs::MkThunk { .. }
+        | Rhs::Force(_)
+        | Rhs::DropReuse(_) => true,
+    };
+    for f in &mut m.funcs {
+        if has_rc(f) {
+            continue;
+        }
+        let mut found = Vec::new();
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (ii, ins) in b.instrs.iter().enumerate() {
+                if let Instr::Let { var: None, rhs } = ins
+                    && owned(rhs)
+                {
+                    found.push((bi, ii));
+                }
+            }
+        }
+        for (bi, ii) in found {
+            let v = f.fresh_var("discard", Ty::Ptr);
+            if let Instr::Let { var, .. } = &mut f.blocks[bi].instrs[ii] {
+                *var = Some(v);
+            }
         }
     }
 }

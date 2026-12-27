@@ -1,0 +1,2 @@
+-c
+N=out; echo v > $N.txt; cat out.txt

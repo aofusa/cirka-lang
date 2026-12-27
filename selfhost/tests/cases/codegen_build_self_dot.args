@@ -1,0 +1,7 @@
+build
+--mir
+--runtime-dir
+${RUNTIME_DIR}
+-o
+./prog.mir
+prog.mir

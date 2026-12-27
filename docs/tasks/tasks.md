@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 82 / 102 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 90 / 107 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 13 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 17 / 28 |
 
 ## 共通基盤
 
@@ -385,6 +385,20 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
 | [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | done | P1 | 1040, 0307 |
+| [FEAT-0314](features/FEAT-0314-selfhost-design-frontend.md) | セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1) | done | P1 | 0307, 0326 |
+| [FEAT-0315](features/FEAT-0315-selfhost-typecheck.md) | セルフホストコンパイラの型検査 (Phase 3A-2a) | done | P1 | 0314 |
+| [FEAT-0316](features/FEAT-0316-selfhost-lower-perceus.md) | セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b) | done | P1 | 0315 |
+| [FEAT-0317](features/FEAT-0317-selfhost-codegen-self-compile.md) | セルフホストコンパイラの LLVM IR の生成・リンク・自分自身のコンパイル (Phase 3A-2c) | done | P1 | 0316, 1040 |
+| [FEAT-0318](features/FEAT-0318-selfhost-bootstrap-fixed-point.md) | ブートストラップ (`bootstrap/build.sh`)・Stage 2 と Stage 3 の固定点・Stage 0 と Stage 1 の性能比較 (Phase 3A-3) | done | P1 | 0317 |
+| [FEAT-0319](features/FEAT-0319-app-shell.md) | `sh` ベースのシェル `cirka-sh` (`apps/shell/`) (Phase 3B-1) | done | P1 | 0326 |
+| [FEAT-0320](features/FEAT-0320-app-calc.md) | 電卓 `cirka-calc` (`apps/calc/`) (Phase 3B-1) | done | P1 | 0326 |
+| [FEAT-0321](features/FEAT-0321-app-editor.md) | Vim 風のテキストエディタ `cirka-vim` (`apps/editor/`) (Phase 3B-2) | done | P1 | 0326 |
+| [FEAT-0322](features/FEAT-0322-games-chess.md) | チェスのコア (`apps/games-core/chess/`) (Phase 3B-3) | done | P1 | 0326 |
+| [FEAT-0323](features/FEAT-0323-games-mahjong.md) | 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3) | done | P1 | 0326 |
+| [FEAT-0324](features/FEAT-0324-games-solitaire.md) | ソリティア (クロンダイク) のコア (`apps/games-core/solitaire/`) (Phase 3B-3) | done | P1 | 0326 |
+| [FEAT-0325](features/FEAT-0325-games-dungeon.md) | 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3) | done | P1 | 0326 |
+| [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | done | P0 | 1036, 0310, 0307 |
+| [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | done | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 
 ## バグチケット
 
@@ -523,5 +537,19 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
 | [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
 | [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
+| [BUG-0212](bugs/BUG-0212-fmt-flat-operator-breaks.md) | `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る | done | minor | FEAT-0306, FEAT-0320 |
+| [BUG-0213](bugs/BUG-0213-musttail-wide-results.md) | 結果が多い関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する | done | major | FEAT-0065, FEAT-0319 |
+| [BUG-0214](bugs/BUG-0214-ci-runner-killed-by-runaway-app.md) | app のテストが暴走すると、CI のランナーがメモリを使い切って止まり、ログも残らない | done | major | FEAT-0325 |
+| [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
+| [BUG-0220](bugs/BUG-0220-show-float-cut-at-64-bytes.md) | `show` と `print` の `Float` は、位取りの形が 64 バイトを越えると黙って切れる | done | major | FEAT-0320 |
+| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
+| [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | done | major | FEAT-0325 |
+| [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
+| [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
+| [BUG-0253](bugs/BUG-0253-open-stuck-match-reaches-lowering.md) | 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる | done | minor | BUG-0250 |
+| [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | done | major | FEAT-0314 |
+| [BUG-0271](bugs/BUG-0271-mir-verifier-jump-redefines-owned-params.md) | MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す | done | minor | FEAT-0316 |
+| [BUG-0272](bugs/BUG-0272-mir-perceus-let-discard-leak.md) | `cirka-mir` の Perceus が `let _` の所有の結果を解放しない | done | minor | FEAT-0316, BUG-0271 |
+| [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | todo | major | FEAT-0318, BUG-0255 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

@@ -1,0 +1,2 @@
+-c
+cd / | cat; X=1 | cat; echo [$X]; exit 4 | cat; echo alive

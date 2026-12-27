@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_private.cirka:5:24: error: `Util.hidden` is private

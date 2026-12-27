@@ -1,5 +1,6 @@
 //! Expressions, types and patterns.
 
+use super::fixity;
 use super::{Lvl, Printer, Semis, def_name, is_op_name, mult_word, qname};
 use crate::doc::{self, Doc, Seq, broken, concat, group, nest, nil, text};
 use cirka_diagnostics::Span;
@@ -279,28 +280,26 @@ impl Printer<'_> {
             };
             docs.push(d);
         }
-        let mut docs = docs.into_iter();
-        let mut first = docs.next().unwrap_or_else(nil);
-        if neg {
-            first = concat(vec![text("-"), first]);
+        if docs.is_empty() {
+            return nil();
         }
-        let mut rest: Vec<(String, Doc)> = ops.iter().map(op_ref).zip(docs).collect();
+        if neg {
+            let first = std::mem::replace(&mut docs[0], nil());
+            docs[0] = concat(vec![text("-"), first]);
+        }
         // A last operand that is a closed form follows the others on their
         // line when they fit there (`a >>= \x => do {`).
-        let hug = operands.last().is_some_and(block_like)
-            && rest.last().is_some_and(|(_, d)| !d.starts_hard());
-        let last = if hug { rest.pop() } else { None };
-        let mut s = Seq::new();
-        for (o, d) in rest {
-            s.push(Doc::Line);
-            s.text(format!("{o} "));
-            s.push(d);
-        }
-        let lead = concat(vec![first, nest(s.doc())]);
-        match last {
-            Some((o, last)) => doc::hug(lead, text(format!(" {o} ")), text(format!("{o} ")), last),
-            None => group(lead),
-        }
+        let hug_last = !ops.is_empty()
+            && operands.last().is_some_and(block_like)
+            && docs.last().is_some_and(|d| !d.starts_hard());
+        // The strengths of the operators: all of them or, when the table
+        // does not know one, none (the sequence is one level).
+        let known: Option<Vec<u8>> = ops.iter().map(fixity::precedence).collect();
+        let strengths = known.unwrap_or_else(|| vec![0; ops.len()]);
+        let ops: Vec<(String, u8)> = ops.iter().map(op_ref).zip(strengths).collect();
+        let hi = docs.len() - 1;
+        let mut docs: Vec<Option<Doc>> = docs.into_iter().map(Some).collect();
+        layout_ops(&mut docs, &ops, 0, hi, hug_last)
     }
 
     fn lam(&mut self, bs: &[LamBinder], body: &Expr) -> Doc {
@@ -881,6 +880,67 @@ pub(crate) fn spread(head: Doc, args: Vec<Doc>, hug: bool) -> Doc {
     let lead = concat(vec![head, nest(s.doc())]);
     match last {
         Some(l) => doc::hug(lead, text(" "), nil(), l),
+        None => group(lead),
+    }
+}
+
+/// The operands `lo..=hi` of a sequence and the operators between them
+/// (`ops[lo..hi]`), laid out by breaking only before the weakest
+/// operators of the range (BUG-0212, ADR-353). The operands between them
+/// are laid out by the same rule, each as a group of its own, so a run of
+/// stronger operators stays on one line while it fits and else breaks one
+/// step further in. `hug_last`: the last operand of the sequence is a
+/// closed form that may follow the others on their line.
+fn layout_ops(
+    docs: &mut [Option<Doc>],
+    ops: &[(String, u8)],
+    lo: usize,
+    hi: usize,
+    hug_last: bool,
+) -> Doc {
+    if lo == hi {
+        return docs[lo].take().unwrap_or_else(nil);
+    }
+    let weakest = ops[lo..hi].iter().map(|o| o.1).min().unwrap_or(0);
+    // The runs between the weakest operators, as ranges of operands, and
+    // the operators that separate them.
+    let mut runs = Vec::new();
+    let mut cuts = Vec::new();
+    let mut start = lo;
+    for k in lo..hi {
+        if ops[k].1 == weakest {
+            runs.push((start, k));
+            cuts.push(k);
+            start = k + 1;
+        }
+    }
+    runs.push((start, hi));
+    let n = runs.len();
+    let hug = hug_last && runs[n - 1].0 == runs[n - 1].1;
+    let mut run_docs = Vec::with_capacity(n);
+    for (i, &(a, b)) in runs.iter().enumerate() {
+        let d = layout_ops(docs, ops, a, b, hug_last && i + 1 == n);
+        // (The lines of a first run that breaks are one step deeper than
+        // the lines that start with an operator.)
+        run_docs.push(if i == 0 && a < b { nest(d) } else { d });
+    }
+    let mut run_docs = run_docs.into_iter();
+    let first = run_docs.next().unwrap_or_else(nil);
+    let mut rest: Vec<(String, Doc)> = cuts
+        .iter()
+        .map(|&k| ops[k].0.clone())
+        .zip(run_docs)
+        .collect();
+    let last = if hug { rest.pop() } else { None };
+    let mut s = Seq::new();
+    for (o, d) in rest {
+        s.push(Doc::Line);
+        s.text(format!("{o} "));
+        s.push(d);
+    }
+    let lead = concat(vec![first, nest(s.doc())]);
+    match last {
+        Some((o, last)) => doc::hug(lead, text(format!(" {o} ")), text(format!("{o} ")), last),
         None => group(lead),
     }
 }

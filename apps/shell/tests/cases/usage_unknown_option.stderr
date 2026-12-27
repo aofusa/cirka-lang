@@ -1,0 +1,2 @@
+cirka-sh: unknown option -z
+usage: cirka-sh [-c COMMANDS [NAME [ARG...]] | SCRIPT [ARG...]]

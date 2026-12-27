@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/lex/err_char.cirka:1:11: error: unexpected character `§`
+${PROJECT}/tests/inputs/lex/err_char.cirka:2:5: error: unexpected character `ω`

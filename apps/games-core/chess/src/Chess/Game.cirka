@@ -1,0 +1,146 @@
+module Chess.Game;
+
+-- A game with its history, for the text game and a GUI (FEAT-0322): the
+-- player moves, the computer answers, and a move can be taken back.
+import Chess.Board;
+import Chess.Rules;
+import Chess.Search;
+
+-- The position and the positions before each of the player's moves and each `go` (the
+-- latest first). `undo` goes back to the latest of them.
+data Game { MkGame Position (List Position); }
+
+-- The result of a move of the player.
+data Attempt { Accepted Game; NotLegal; GameOver; }
+
+-- The result of asking the computer for a move: the new game and the move
+-- it made, or no reply when the game is over.
+data Answer { Answered Game Int; NoReply; }
+
+fn newGame() -> Game { MkGame startPosition Nil }
+
+-- A game that starts from a position, without history.
+fn gameAt(pos : Position) -> Game { MkGame pos Nil }
+
+fn positionOf(g : Game) -> Position {
+  match g {
+    MkGame p _ => p;
+  }
+}
+
+fn historyOf(g : Game) -> List Position {
+  match g {
+    MkGame _ h => h;
+  }
+}
+
+-- The player plays the move `m` for the side to move. The game before it is remembered.
+fn playerMove(g : Game, m : Int) -> Attempt {
+  let pos = positionOf g;
+  if (gameStatus pos /= 0) {
+    GameOver
+  } else if (isLegal pos m) {
+    Accepted (MkGame (makeMove pos m) (pos :: historyOf g))
+  } else {
+    NotLegal
+  }
+}
+
+-- The computer plays for the side to move, searching `depth` plies. The history does not change, so
+-- that `undo` takes back the player's move and this answer together.
+fn engineReply(g : Game, depth : Int) -> Answer {
+  let pos = positionOf g;
+  if (gameStatus pos /= 0) {
+    NoReply
+  } else {
+    let m = bestMove pos depth;
+    Answered (MkGame (makeMove pos m) (historyOf g)) m
+  }
+}
+
+-- The computer plays now, as if the player had asked it to (the game before is remembered).
+fn engineTurn(g : Game, depth : Int) -> Answer {
+  match engineReply g depth {
+    NoReply => NoReply;
+    Answered g2 m => Answered (MkGame (positionOf g2) (positionOf g :: historyOf g)) m;
+  }
+}
+
+-- Goes back to the position before the player's latest move (with the computer's answer) or the
+-- latest `go`, or `Nothing`.
+fn undo(g : Game) -> Maybe Game {
+  match historyOf g {
+    Nil => Nothing;
+    p :: rest => Just (MkGame p rest);
+  }
+}
+
+tests {
+  fn movesOf(g : Game) -> Int { length (legalMoves (positionOf g)) }
+
+  fn accepted(a : Attempt) -> Game {
+    match a {
+      Accepted g => g;
+      _ => panic "the move was refused";
+    }
+  }
+
+  test "a move is remembered and taken back" do {
+    let g = accepted (playerMove newGame (mkMove 12 28 0));
+    assertEq (toFen (positionOf g)) "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
+    assertEqInt (length (historyOf g)) 1;
+    match undo g {
+      Nothing => panic "one move to take back";
+      Just back => assertEq (toFen (positionOf back)) startFen;
+    }
+  }
+
+  test "a move that is not legal is refused" do {
+    match playerMove newGame (mkMove 12 36 0) {
+      NotLegal => assertEqInt (movesOf newGame) 20;
+      _ => panic "e2e5 is not legal";
+    };
+    assert (isNothing (undo newGame)) "nothing to take back"
+  }
+
+  test "the computer answers without changing the history" do {
+    let g = accepted (playerMove newGame (mkMove 12 28 0));
+    match engineReply g 2 {
+      NoReply => panic "the game goes on";
+      Answered g2 m => do {
+        assert (isLegal (positionOf g) m) "a legal move";
+        assertEqInt (length (historyOf g2)) 1;
+        assertEqInt (sideOf (positionOf g2)) 0
+      };
+    }
+  }
+
+  test "go remembers the game before the computer's move" {
+    match engineTurn newGame 1 {
+      NoReply => panic "the game goes on";
+      Answered g2 _ => do {
+        assertEqInt (length (historyOf g2)) 1;
+        match undo g2 {
+          Nothing => panic "one move to take back";
+          Just back => assertEq (toFen (positionOf back)) startFen;
+        }
+      };
+    }
+  }
+
+  test "nothing is played after the end of the game" {
+    match parseFen "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3" {
+      Nothing => panic "the FEN does not parse";
+      Just p => do {
+        match playerMove (gameAt p) (mkMove 12 20 0) {
+          GameOver => pure ();
+          _ => panic "the game is over";
+        };
+        match engineReply (gameAt p) 2 {
+          NoReply => pure ();
+          _ => panic "the game is over";
+        }
+      };
+    }
+  }
+}

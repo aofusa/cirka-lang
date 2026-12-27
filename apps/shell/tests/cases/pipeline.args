@@ -1,0 +1,2 @@
+-c
+echo b a c | tr ' ' '\n' | sort

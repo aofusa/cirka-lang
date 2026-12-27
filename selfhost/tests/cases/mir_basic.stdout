@@ -1,0 +1,70 @@
+type Int { I = 0 { v: i64 } }
+type Prelude.Bool { False = 0 {}, True = 1 {} }
+type Prelude.Unit { MkUnit = 0 {} }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn Main.sq(x: ptr @owned) -> ptr {
+entry:
+  let v%0 = proj x Int.I.v
+  let v%1 = proj x Int.I.v
+  let x%2 = prim mul(v%0, v%1)
+  let n%3 = alloc Int.I(x%2)
+  ret n%3
+}
+
+fn Main.pick(b: ptr @owned, x: ptr @owned) -> ptr {
+entry:
+  switch b { Prelude.Bool.False => else%1, Prelude.Bool.True => then%0 }
+then%0:
+  tailcall Main.sq(x)
+else%1:
+  let n%2 = alloc Int.I(0)
+  let v%3 = proj n%2 Int.I.v
+  let v%4 = proj x Int.I.v
+  let x%5 = prim sub(v%3, v%4)
+  let n%6 = alloc Int.I(x%5)
+  ret n%6
+}
+
+fn Main.main(world%: ptr @owned) -> ptr {
+entry:
+  let o%0 = alloc Prelude.Bool.True()
+  let n%1 = alloc Int.I(3)
+  let r%2 = call Main.pick(o%0, n%1)
+  let v%3 = proj r%2 Int.I.v
+  let _ = extern cirka_write_i64(v%3)
+  let _ = extern cirka_write_char(10)
+  let u%4 = alloc Prelude.Unit.MkUnit()
+  let n%5 = alloc Int.I(3)
+  let n%6 = alloc Int.I(2)
+  let v%7 = proj n%5 Int.I.v
+  let v%8 = proj n%6 Int.I.v
+  let c%9 = prim lt(v%7, v%8)
+  let r%10 = call cirka$bool(c%9)
+  let n%11 = alloc Int.I(4)
+  let r%12 = call Main.pick(r%10, n%11)
+  let v%13 = proj r%12 Int.I.v
+  let _ = extern cirka_write_i64(v%13)
+  let _ = extern cirka_write_char(10)
+  let u%14 = alloc Prelude.Unit.MkUnit()
+  ret u%14
+}
+
+fn cirka$bool(c: i64) -> ptr {
+entry:
+  switch c { 0 => no, default => yes }
+no:
+  let f = alloc Prelude.Bool.False()
+  ret f
+yes:
+  let t = alloc Prelude.Bool.True()
+  ret t
+}
+
+fn main() -> i64 {
+entry:
+  let world% = alloc Prelude.Unit.MkUnit()
+  let r% = call Main.main(world%)
+  ret 0
+}

@@ -1,0 +1,2 @@
+cirka-vim: only one file can be edited
+usage: cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]

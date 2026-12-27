@@ -1,0 +1,144 @@
+Mahjong: type help for the commands. Seed 7, dealer You.
+Round E, dealer You, wall 69, dora indicators: Wh
+P1 (S) 25000
+    discards:
+P2 (W) 25000
+    discards:
+P3 (N) 25000
+    discards:
+You (E) 25000
+    discards:
+Hand: 3m 7m 7m 3p 3p 6p 7p 2s 5s 7s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 9s
+Your turn. Options: d X
+Round E, dealer You, wall 69, dora indicators: Wh
+P1 (S) 25000
+    discards:
+P2 (W) 25000
+    discards:
+P3 (N) 25000
+    discards:
+You (E) 25000
+    discards:
+Hand: 3m 7m 7m 3p 3p 6p 7p 2s 5s 7s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 9s
+Your turn. Options: d X
+You discard 3m.
+P1 discards E.
+P2 discards Gr.
+P3 discards W.
+Round E, dealer You, wall 65, dora indicators: Wh
+P1 (S) 25000
+    discards: E
+P2 (W) 25000
+    discards: Gr
+P3 (N) 25000
+    discards: W
+You (E) 25000
+    discards: 3m
+Hand: 7m 7m 3p 3p 6p 7p 2s 3s 5s 7s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 3s
+Your turn. Options: d X
+You discard 7m.
+P1 discards W.
+P2 discards 9m.
+P3 discards Rd.
+Round E, dealer You, wall 61, dora indicators: Wh
+P1 (S) 25000
+    discards: E W
+P2 (W) 25000
+    discards: Gr 9m
+P3 (N) 25000
+    discards: W Rd
+You (E) 25000
+    discards: 3m 7m
+Hand: 7m 3p 3p 6p 6p 7p 2s 3s 5s 7s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6p
+Your turn. Options: d X
+You discard 7m.
+P1 discards Wh.
+P2 discards S.
+P3 discards 9p.
+Round E, dealer You, wall 57, dora indicators: Wh
+P1 (S) 25000
+    discards: E W Wh
+P2 (W) 25000
+    discards: Gr 9m S
+P3 (N) 25000
+    discards: W Rd 9p
+You (E) 25000
+    discards: 3m 7m 7m
+Hand: 3m 3p 3p 6p 6p 7p 2s 3s 5s 7s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 3m
+Your turn. Options: d X
+You discard 3m.
+P1 discards 1s.
+P2 discards 1m.
+P3 discards 1m.
+Round E, dealer You, wall 53, dora indicators: Wh
+P1 (S) 25000
+    discards: E W Wh 1s
+P2 (W) 25000
+    discards: Gr 9m S 1m
+P3 (N) 25000
+    discards: W Rd 9p 1m
+You (E) 25000
+    discards: 3m 7m 7m 3m
+Hand: 3p 3p 6p 6p 7p 2s 3s 5s 7s 8s 9s  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 8s
+Your turn. Options: d X
+You discard 3p.
+P1 discards 8m.
+P2 discards 1p.
+P3 discards 1m.
+Round E, dealer You, wall 49, dora indicators: Wh
+P1 (S) 25000
+    discards: E W Wh 1s 8m
+P2 (W) 25000
+    discards: Gr 9m S 1m 1p
+P3 (N) 25000
+    discards: W Rd 9p 1m 1m
+You (E) 25000
+    discards: 3m 7m 7m 3m 3p
+Hand: 3p 6p 6p 7p 2s 3s 5s 7s 8s 9s  S  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: S
+Your turn. Options: d X
+You discard 3p.
+P1 discards 9p.
+P2 declares riichi.
+P2 discards 3m.
+P3 discards 3m.
+Round E, dealer You, wall 45, dora indicators: Wh
+P1 (S) 25000
+    discards: E W Wh 1s 8m 9p
+P2 (W) 24000 riichi
+    discards: Gr 9m S 1m 1p 3m
+P3 (N) 25000
+    discards: W Rd 9p 1m 1m 3m
+You (E) 25000
+    discards: 3m 7m 7m 3m 3p 3p
+Hand: 6p 6p 7p 2s 3s 5s 6s 7s 8s 9s  S  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6s
+Your turn. Options: d X
+Round E, dealer You, wall 45, dora indicators: Wh
+P1 (S) 25000
+    discards: E W Wh 1s 8m 9p
+P2 (W) 24000 riichi
+    discards: Gr 9m S 1m 1p 3m
+P3 (N) 25000
+    discards: W Rd 9p 1m 1m 3m
+You (E) 25000
+    discards: 3m 7m 7m 3m 3p 3p
+Hand: 6p 6p 7p 2s 3s 5s 6s 7s 8s 9s  S  S  N Wh
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6s
+Your turn. Options: d X
+Bye.

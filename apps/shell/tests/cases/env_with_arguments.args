@@ -1,0 +1,2 @@
+-c
+env ZZ=1 printenv ZZ

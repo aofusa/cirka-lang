@@ -1,0 +1,109 @@
+type Int { I = 0 { v: i64 } }
+type Prelude.Unit { MkUnit = 0 {} }
+type Main.T { A = 0 {}, B = 1 { f0: ptr }, C = 2 { f0: ptr, f1: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_bytes_eq(ptr, i64, ptr, i64, i64) -> i64
+
+fn Main.size(t: ptr @owned) -> ptr {
+entry:
+  switch t { Main.T.A => case%8, Main.T.B => case%9, Main.T.C => case%10 }
+case%8:
+  jump arm%0
+case%9:
+  let f%11 = proj t Main.T.B.f0
+  let v%12 = proj f%11 Int.I.v
+  switch v%12 { 0 => case%13, default => other%14 }
+case%13:
+  jump arm%1
+other%14:
+  jump arm%2
+case%10:
+  let f%15 = proj t Main.T.C.f0
+  let f%16 = proj t Main.T.C.f1
+  switch f%15 { Main.T.A => case%17, default => other%18 }
+case%17:
+  jump arm%3(f%16)
+other%18:
+  jump arm%5(f%15, f%16)
+arm%0:
+  let n%19 = alloc Int.I(0)
+  ret n%19
+arm%1:
+  let n%20 = alloc Int.I(1)
+  ret n%20
+arm%2:
+  let n%21 = alloc Int.I(2)
+  ret n%21
+arm%3(x%4: ptr):
+  let n%22 = alloc Int.I(1)
+  let r%23 = call Main.size(x%4)
+  let v%24 = proj n%22 Int.I.v
+  let v%25 = proj r%23 Int.I.v
+  let x%26 = prim add(v%24, v%25)
+  let n%27 = alloc Int.I(x%26)
+  ret n%27
+arm%5(l%6: ptr, r%7: ptr):
+  let r%28 = call Main.size(l%6)
+  let r%29 = call Main.size(r%7)
+  let v%30 = proj r%28 Int.I.v
+  let v%31 = proj r%29 Int.I.v
+  let x%32 = prim add(v%30, v%31)
+  let n%33 = alloc Int.I(x%32)
+  ret n%33
+}
+
+fn Main.name(s: ptr @owned) -> ptr {
+entry:
+  let e%2 = call cirka$bytes_eq(s, "a")
+  switch e%2 { 0 => not%4, default => is%3 }
+is%3:
+  jump arm%0
+not%4:
+  jump arm%1
+arm%0:
+  let n%5 = alloc Int.I(1)
+  ret n%5
+arm%1:
+  let n%6 = alloc Int.I(2)
+  ret n%6
+}
+
+fn Main.main(world%: ptr @owned) -> ptr {
+entry:
+  let o%0 = alloc Main.T.A()
+  let n%1 = alloc Int.I(0)
+  let o%2 = alloc Main.T.B(n%1)
+  let o%3 = alloc Main.T.C(o%0, o%2)
+  let r%4 = call Main.size(o%3)
+  let r%5 = call Main.name("a")
+  let v%6 = proj r%4 Int.I.v
+  let v%7 = proj r%5 Int.I.v
+  let x%8 = prim add(v%6, v%7)
+  let n%9 = alloc Int.I(x%8)
+  let v%10 = proj n%9 Int.I.v
+  let _ = extern cirka_write_i64(v%10)
+  let _ = extern cirka_write_char(10)
+  let u%11 = alloc Prelude.Unit.MkUnit()
+  ret u%11
+}
+
+fn cirka$bytes_eq(a: ptr @owned, b: ptr @owned) -> i64 {
+entry:
+  let n = prim bytes_len(a)
+  let m = prim bytes_len(b)
+  let e = prim eq(n, m)
+  switch e { 0 => no, default => yes }
+no:
+  ret 0
+yes:
+  let r = extern cirka_bytes_eq(a, 0, b, 0, n)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let world% = alloc Prelude.Unit.MkUnit()
+  let r% = call Main.main(world%)
+  ret 0
+}

@@ -642,7 +642,7 @@ fn a_run_without_ci_cross_is_unchanged() {
     assert_eq!(p["parallel"], "3");
     assert_eq!(p["tests"], "1");
     assert_eq!(p["early"], "1");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(plan("x", "ci/run").unwrap()["parallel"], "6");
     // Naming no system is no request.
     assert_eq!(plan("ci-cross: none", "ci/run").unwrap()["cross"], "");
@@ -657,7 +657,7 @@ fn ci_cross_asks_for_the_job_and_gives_up_one_test_job() {
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows"]);
     assert_eq!(
         matrix_names(&p["matrix"], "name").len(),
-        8,
+        9,
         "every shard still runs"
     );
     let p = plan("ci-cross: macos,windows", "ci/run").unwrap();
@@ -801,7 +801,7 @@ fn a_run_without_ci_bench_is_unchanged() {
     let p = plan("test commit", "ci/lane-x").unwrap();
     assert_eq!(p["bench"], "");
     assert_eq!(p["full"], "true");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(plan("ci-bench: none", "ci/run").unwrap()["bench"], "");
     assert_eq!(plan("ci-bench:", "ci/run").unwrap()["bench"], "");
 }
@@ -857,7 +857,7 @@ fn ci_bench_with_shards_gives_up_one_test_job() {
         "ci/lane-x",
     )
     .unwrap();
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 8);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
     assert_eq!(p["parallel"], "2");
 }
 
@@ -916,6 +916,65 @@ fn the_workflow_gates_the_bench_job_on_the_plan() {
     // The base commit's text goes through the environment, not into script.
     assert!(ci.contains("BENCH_BASE: ${{ needs.plan.outputs.bench }}"));
     assert!(!ci.contains("run: scripts/bench-compare.sh ${{"));
+}
+
+/// `ci-bootstrap-measure: 1` (FEAT-0318) runs the job `bench` with
+/// bootstrap/measure.sh: alone (the lint and the job, no test job), or after
+/// the comparison of `ci-bench` in the same job; with shards the test matrix
+/// gives up one job, as for `ci-bench`. Never in bless mode or beside a
+/// cross build, and only `1` or `0`.
+#[test]
+fn ci_bootstrap_measure_runs_the_bench_job() {
+    let p = plan("ci-bootstrap-measure: 1", "ci/lane-x").unwrap();
+    assert_eq!(p["bootstrap_measure"], "1");
+    assert_eq!(p["bench"], "");
+    assert_eq!(p["tests"], "0", "no test job");
+    assert_eq!(p["early"], "1", "fmt and clippy stay");
+    assert_eq!(p["full"], "false");
+    let p = plan("ci-bootstrap-measure: 1\nci-shards: apps", "ci/lane-x").unwrap();
+    assert_eq!(matrix_names(&p["matrix"], "name"), ["apps"]);
+    assert_eq!(p["parallel"], "2");
+    let msg = format!("ci-bench: {BENCH_SHA}\nci-bootstrap-measure: 1\nci-shards: all");
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(
+        (p["bench"].as_str(), p["bootstrap_measure"].as_str()),
+        (BENCH_SHA, "1")
+    );
+    assert_eq!(p["parallel"], "2", "one job for both");
+    let p = plan("ci-bootstrap-measure: 1\nci-shards: none", "ci/run").unwrap();
+    assert_eq!((p["tests"].as_str(), p["early"].as_str()), ("0", "0"));
+    assert_eq!(
+        plan("test commit", "ci/run").unwrap()["bootstrap_measure"],
+        "0"
+    );
+    assert_eq!(
+        plan("ci-bootstrap-measure: 0", "ci/run").unwrap()["bootstrap_measure"],
+        "0"
+    );
+    for bad in [
+        "ci-bootstrap-measure: yes",
+        "ci-bootstrap-measure: 1\nci-mode: bless",
+        "ci-bootstrap-measure: 1\nci-cross: macos",
+    ] {
+        let e = plan(bad, "ci/run").unwrap_err();
+        assert!(e.contains("ci-bootstrap-measure"), "{bad}: {e}");
+    }
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("bootstrap_measure: ${{ steps.plan.outputs.bootstrap_measure }}"));
+    assert!(ci.contains("scripts/ci-docker.sh run bootstrap/measure.sh"));
+    assert!(ci.contains("name: bootstrap-measure"));
+    let image = &ci[ci.find("  image:").unwrap()..];
+    let image = &image[..image.find("steps:").unwrap()];
+    assert!(
+        image.contains("needs.plan.outputs.bootstrap_measure == '1'"),
+        "{image}"
+    );
+    let bench = &ci[ci.find("\n  bench:\n").unwrap()..];
+    let bench = &bench[..bench.find("steps:").unwrap()];
+    assert!(
+        bench.contains("needs.plan.outputs.bootstrap_measure == '1'"),
+        "{bench}"
+    );
 }
 
 // ---- scripts/bench-compare.sh and its report (FEAT-1046) ----

@@ -1,0 +1,10 @@
+-- The comparisons on Int, Char and String.
+fn yes(b : Bool) -> String { if (b) { "y" } else { "n" } }
+
+fn main() -> IO () do {
+  putStrLn (yes (1 < 2) ++ yes (2 <= 2) ++ yes (3 > 4) ++ yes (5 >= 5) ++ yes (6 == 7) ++ yes (6 /= 7));
+  putStrLn (yes ('a' < 'b') ++ yes ('z' == 'z') ++ yes ('q' /= 'q'));
+  putStrLn (yes ("abc" < "abd") ++ yes ("ab" < "abc") ++ yes ("b" > "abc") ++ yes ("x" == "x") ++ yes ("" >= "a") ++ yes ("ab" /= "ab"));
+  putStrLn (yes (0 - 5 < 3));
+  printInt (length (filter (\s => s < "m") ["apple", "zebra", "kiwi", "pear"]))
+}

@@ -1,0 +1,4 @@
+# The shell `cirka-sh` (FEAT-0319): a subset of POSIX `sh`.
+[package]
+name = "cirka-sh"
+edition = "0.1.0"

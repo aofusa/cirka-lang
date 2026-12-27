@@ -1,0 +1,7 @@
+module Main
+keep : Cap FileSystem -> Box
+use : Cap FileSystem -> Int -> Int
+twice : Cap FileSystem -> Int
+main : Cap FileSystem -> IO ()
+  let b : Box
+  let f : Cap FileSystem -> Int

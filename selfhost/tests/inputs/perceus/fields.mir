@@ -1,0 +1,74 @@
+// Perceus: fields that are consumed are dup'ed right after their `proj`,
+// and the matched list is dropped after its last use (`sum`); a field that
+// is only read keeps the list alive while the list is still used
+// (`headAndLength`).
+type Int { I = 0 { v: i64 } }
+type List { Nil = 0 {}, Cons = 1 { head: ptr, tail: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn add(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+fn sum(xs: ptr @owned, acc: ptr @owned) -> ptr {
+entry:
+  switch xs { List.Nil => nil, List.Cons => cons }
+nil:
+  ret acc
+cons:
+  let h = proj xs List.Cons.head
+  let t = proj xs List.Cons.tail
+  let acc2 = call add(acc, h)
+  tailcall sum(t, acc2)
+}
+
+fn len(xs: ptr @owned, n: i64) -> i64 {
+entry:
+  switch xs { List.Nil => nil, List.Cons => cons }
+nil:
+  ret n
+cons:
+  let t = proj xs List.Cons.tail
+  let m = prim add(n, 1)
+  tailcall len(t, m)
+}
+
+fn headAndLength(xs: ptr @owned) -> i64 {
+entry:
+  switch xs { List.Nil => nil, List.Cons => cons }
+nil:
+  ret 0
+cons:
+  let h = proj xs List.Cons.head
+  let v = proj h Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(32)
+  let n = call len(xs, 0)
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let nil = alloc List.Nil()
+  let i3 = alloc Int.I(3)
+  let l3 = alloc List.Cons(i3, nil)
+  let i2 = alloc Int.I(2)
+  let l2 = alloc List.Cons(i2, l3)
+  let i1 = alloc Int.I(1)
+  let l1 = alloc List.Cons(i1, l2)
+  let zero = alloc Int.I(0)
+  let s = call sum(l1, zero)
+  let v = proj s Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  let _ = call headAndLength(l1)
+  ret 0
+}

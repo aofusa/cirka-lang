@@ -1,0 +1,2 @@
+-c
+cat < in.txt | tr a-z A-Z

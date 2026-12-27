@@ -1,0 +1,198 @@
+module Mahjong.Win;
+
+-- Melds, the decomposition of a complete hand and the waits of a hand
+-- (FEAT-0323).
+--
+-- A hand is complete when its tiles (the closed ones, with the winning tile)
+-- make `4 - melds` sets and a pair, or seven pairs, or thirteen orphans.
+-- Every way to split the tiles into sets and a pair is tried (`decompsOf`),
+-- because the yaku and the fu depend on the split.
+import Mahjong.Hand;
+import Mahjong.Tiles;
+
+-- A called meld: its kind (0 chi, 1 pon, 2 open kan, 3 closed kan, 4 added
+-- kan) and its tile (the lowest tile of a chi).
+data Meld { MkMeld Int Int; }
+
+fn meldKind(m : Meld) -> Int {
+  match m {
+    MkMeld k _ => k;
+  }
+}
+
+fn meldTile(m : Meld) -> Int {
+  match m {
+    MkMeld _ t => t;
+  }
+}
+
+-- Every meld but a closed kan opens the hand.
+fn isOpenMeld(m : Meld) -> Bool { meldKind m /= 3 }
+
+fn isMenzen(melds : List Meld) -> Bool {
+  foldl (\closed, m => closed && not (isOpenMeld m)) True melds
+}
+
+fn meldTiles(m : Meld) -> List Int {
+  let base = meldTile m;
+  match meldKind m {
+    0 => base :: (base + 1) :: (base + 2) :: Nil;
+    1 => base :: base :: base :: Nil;
+    _ => base :: base :: base :: base :: Nil;
+  }
+}
+
+fn meldText(m : Meld) -> String {
+  let base = meldTile m;
+  match meldKind m {
+    0 => "chi " ++ tilesText (meldTiles m);
+    1 => "pon " ++ tileName base;
+    3 => "closed kan " ++ tileName base;
+    _ => "kan " ++ tileName base;
+  }
+}
+
+-- ---- decomposition ----
+
+-- A way to split a hand: the pair, and the sets as codes (a triplet is the
+-- kind of its tile, a run is 100 plus the kind of its lowest tile).
+data Decomp { MkDecomp Int (List Int); }
+
+fn decompPair(d : Decomp) -> Int {
+  match d {
+    MkDecomp p _ => p;
+  }
+}
+
+fn decompCodes(d : Decomp) -> List Int {
+  match d {
+    MkDecomp _ cs => cs;
+  }
+}
+
+-- All the ways to split the counts into sets, from the kind `i`.
+fn groupsOf(cs : List Int, i : Int) -> List (List Int) {
+  if (i >= 34) {
+    Nil :: Nil
+  } else if (nthOr cs i 0 == 0) {
+    groupsOf cs (i + 1)
+  } else {
+    append (tripletWays cs i) (runWays cs i)
+  }
+}
+
+fn tripletWays(cs : List Int, i : Int) -> List (List Int) {
+  if (nthOr cs i 0 >= 3) {
+    map (\g => i :: g) (groupsOf (addAt cs i (0 - 3)) i)
+  } else {
+    Nil
+  }
+}
+
+fn runWays(cs : List Int, i : Int) -> List (List Int) {
+  if (i < 27 && i % 9 <= 6 && canRun cs i) {
+    map (\g => (100 + i) :: g) (groupsOf (takeRun cs i) i)
+  } else {
+    Nil
+  }
+}
+
+fn pairWays(cs : List Int, p : Int) -> List Decomp {
+  if (nthOr cs p 0 >= 2) {
+    map (\g => MkDecomp p g) (groupsOf (addAt cs p (0 - 2)) 0)
+  } else {
+    Nil
+  }
+}
+
+-- Every split of the counts into one pair and sets.
+fn decompsOf(cs : List Int) -> List Decomp { concatMap (\p => pairWays cs p) (range 0 33) }
+
+fn isChiitoi(cs : List Int) -> Bool {
+  foldl (\ok, c => ok && (c == 0 || c == 2)) True cs && countKinds cs 2 == 7
+}
+
+-- Whether the closed tiles (with the winning tile) complete a hand with
+-- `melds` called melds.
+fn isComplete(cs : List Int, melds : Int) -> Bool {
+  match decompsOf cs {
+    Nil => melds == 0 && (isChiitoi cs || kokushiShanten cs < 0);
+    _ => True;
+  }
+}
+
+-- The kinds that complete the closed tiles `tiles` (one tile short of a complete hand).
+fn waitsOf(tiles : List Int, melds : Int) -> List Int {
+  let cs = countsOf tiles;
+  filter (\k => nthOr cs k 0 < 4 && isComplete (addAt cs k 1) melds) (range 0 33)
+}
+
+fn hasWaits(tiles : List Int, melds : Int) -> Bool {
+  match waitsOf tiles melds {
+    Nil => False;
+    _ => True;
+  }
+}
+
+tests {
+  fn complete(hand : String) -> Bool { isComplete (countsOf (tilesOf hand)) 0 }
+
+  fn waits(hand : String) -> String { tilesText (waitsOf (tilesOf hand) 0) }
+
+  fn splits(hand : String) -> Int { length (decompsOf (countsOf (tilesOf hand))) }
+
+  test "complete hands" do {
+    assert (complete "123m456m789m123p11z") "four runs and a pair";
+    assert (complete "111m222m333m444m55m") "four triplets";
+    assert (complete "11m22m33m44m55m66m77m") "seven pairs";
+    assert (complete "19m19p19s1234567z1m") "thirteen orphans";
+    assert (complete "1111m22m33m44m55m66m") "a quad read as a run set";
+    assert (not (complete "123m456m789m124p11z")) "no run";
+    assert (not (complete "11m22m33m44m55m66m89m")) "six pairs and two tiles";
+    assert (not (complete "123m456m789m123p1z2z")) "no pair"
+  }
+
+  test "seven pairs need seven different pairs" do {
+    assert (isChiitoi (countsOf (tilesOf "11m22m33m44m55m66m77m"))) "seven pairs";
+    assert (not (isChiitoi (countsOf (tilesOf "1111m22m33m44m55m66m")))) "a quad is no two pairs"
+  }
+
+  test "a hand can split in more than one way" do {
+    assertEqInt (splits "111222333m456p11z") 2;
+    assertEqInt (splits "123m456m789m123p11z") 1;
+    assertEqInt (splits "112233m445566p77s") 1;
+    assertEqInt (splits "123m456m789m124p11z") 0
+  }
+
+  test "waits" do {
+    assertEq (waits "123m456m789m12p11z") "3p";
+    assertEq (waits "123m456m789m13p11z") "2p";
+    assertEq (waits "123m456m789m23p11z") "1p 4p";
+    assertEq (waits "123m456m789m111p2z") "S";
+    assertEq (waits "1m1m3m3m5m5m7m7m9m9m2p2p4p") "4p";
+    assertEq (waits "1112345678999m") "1m 2m 3m 4m 5m 6m 7m 8m 9m";
+    assertEqInt (length (waitsOf (tilesOf "19m19p19s1234567z") 0)) 13
+  }
+
+  test "a wait on four tiles in hand is no wait" do {
+    assertEq (waits "123m456m789m1112p") "2p 3p";
+    assertEq (waits "123m456m789m1111p") "";
+    assert (hasWaits (tilesOf "123m456m789m12p11z") 0) "tenpai";
+    assert (not (hasWaits (tilesOf "123m456m789m15p11z") 0)) "not tenpai"
+  }
+
+  test "melds" do {
+    assertEq (tilesText (meldTiles (MkMeld 0 4))) "5m 6m 7m";
+    assertEq (tilesText (meldTiles (MkMeld 1 31))) "Wh Wh Wh";
+    assertEqInt (length (meldTiles (MkMeld 3 0))) 4;
+    assert (isMenzen (MkMeld 3 0 :: Nil)) "a closed kan keeps the hand closed";
+    assert (not (isMenzen (MkMeld 1 0 :: Nil))) "a pon opens it";
+    assertEq (meldText (MkMeld 1 13)) "pon 5p";
+    assertEq (meldText (MkMeld 0 9)) "chi 1p 2p 3p"
+  }
+
+  test "waits with called melds" do {
+    assertEq (tilesText (waitsOf (tilesOf "123m45m11z") 2)) "3m 6m";
+    assertEqInt (length (waitsOf (tilesOf "123m456m789m1z") 1)) 1
+  }
+}

@@ -1,0 +1,8 @@
+-- A local that nothing uses: `cirka lint` reports W1402 (a fixture of the
+-- self-test).
+module Main;
+
+fn main() -> IO () do {
+  unused <- pure 1;
+  putStrLn "lint"
+}

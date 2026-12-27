@@ -1,0 +1,276 @@
+-- The Prelude of the selfhost compiler (17-selfhost.md §2): the names of
+-- the real Prelude (lib/cirkalang/core/Prelude.cirka) that a program of the
+-- subset may use, with the same names, the same types (without the
+-- traits) and the same behaviour. The ordinary definitions are written as
+-- in the real Prelude; the `prim` declarations are what the code generator
+-- handles itself (17-selfhost.md §7). Imported implicitly by every module.
+module Prelude;
+
+infixr 9 .;
+infixl 7 *, /, %;
+infixl 6 +, -, ++;
+infixr 5 ::;
+infix 4 ==, /=, <, <=, >, >=;
+infixr 3 &&;
+infixr 2 ||;
+infixl 1 >>=, >>;
+infixr 0 $;
+
+-- Primitive types
+prim Int : Type;
+prim Char : Type;
+prim String : Type;
+prim IO : Type -> Type;
+
+-- Basic data types
+data Bool { False; True; }
+
+data Unit { MkUnit; }
+
+data List(a) {
+  Nil;
+  (::) a (List a);
+}
+
+data Maybe(a) {
+  Nothing;
+  Just a;
+}
+
+-- The result of an operation that can fail.
+data Result(e, a) {
+  Err e;
+  Ok a;
+}
+
+-- Capabilities: the kinds of effect on the world outside the program. A
+-- value of `Cap c` is the authority to have effects of kind `c`; at run
+-- time it does not exist.
+data Capability {
+  FileSystem;
+  Network;
+  Clock;
+  Random;
+  Process;
+  Environment;
+}
+
+prim Cap : Capability -> Type;
+
+-- The comparisons of 17-selfhost.md §1.4: they work on `Int`, `Char` and
+-- `String` (the type of the arguments decides which).
+prim (==) : [implicit a : Type] -> a -> a -> Bool;
+prim (/=) : [implicit a : Type] -> a -> a -> Bool;
+prim (<) : [implicit a : Type] -> a -> a -> Bool;
+prim (<=) : [implicit a : Type] -> a -> a -> Bool;
+prim (>) : [implicit a : Type] -> a -> a -> Bool;
+prim (>=) : [implicit a : Type] -> a -> a -> Bool;
+
+-- Primitive operations
+private prim primAddInt : Int -> Int -> Int;
+private prim primSubInt : Int -> Int -> Int;
+private prim primMulInt : Int -> Int -> Int;
+private prim primDivInt : Int -> Int -> Int;
+private prim primModInt : Int -> Int -> Int;
+private prim primNegInt : Int -> Int;
+private prim primCharToInt : Char -> Int;
+private prim primIntToChar : Int -> Char;
+private prim primStrLength : String -> Int;
+private prim primStrConcat : String -> String -> String;
+private prim primStrEq : String -> String -> Bool;
+private prim primIntToStr : Int -> String;
+private prim primCharToStr : Char -> String;
+prim primStrIndex : String -> Int -> Int;
+
+-- IO
+private prim primPure : [implicit a : Type] -> a -> IO a;
+private prim primBind : [implicit a : Type, implicit b : Type] -> IO a -> (a -> IO b) -> IO b;
+prim putStr : String -> IO ();
+prim printInt : Int -> IO ();
+-- Command line arguments (without the program name); `getArg` panics when
+-- the index is out of range.
+prim argCount : IO Int;
+prim getArg : Int -> IO String;
+prim exit : [implicit a : Type] -> Int -> IO a;
+prim panic : [implicit a : Type] -> String -> a;
+
+-- Arithmetic on `Int`: it wraps around, and a division by 0 stops the
+-- program.
+fn (+)(x : Int, y : Int) -> Int { primAddInt x y }
+
+fn (-)(x : Int, y : Int) -> Int { primSubInt x y }
+
+fn (*)(x : Int, y : Int) -> Int { primMulInt x y }
+
+fn (/)(x : Int, y : Int) -> Int { primDivInt x y }
+
+fn (%)(x : Int, y : Int) -> Int { primModInt x y }
+
+fn negate(x : Int) -> Int { primNegInt x }
+
+-- The monad `IO`
+fn pure[implicit a : Type](x : a) -> IO a { primPure x }
+
+fn (>>=)[implicit a : Type, implicit b : Type](m : IO a, k : a -> IO b) -> IO b { primBind m k }
+
+fn (>>)[implicit a : Type, implicit b : Type](x0 : IO a, k : IO b) -> IO b { x0 >>= \_ => k }
+
+fn putStrLn(s : String) -> IO () { putStr s >> putStr "\n" }
+
+-- Functions
+fn id[implicit a : Type](x : a) -> a { x }
+
+fn const[implicit a : Type, implicit b : Type](x : a, _ : b) -> a { x }
+
+fn flip[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  x : b,
+  y : a
+) -> c { f y x }
+
+fn (.)[implicit b : Type, implicit c : Type, implicit a : Type](
+  f : b -> c,
+  g : a -> b,
+  x : a
+) -> c { f (g x) }
+
+fn ($)[implicit a : Type, implicit b : Type](f : a -> b, x : a) -> b { f x }
+
+-- Bool
+fn not(x0 : Bool) -> Bool {
+  match x0 {
+    True => False;
+    False => True;
+  }
+}
+
+-- `&&` and `||`: applied to two arguments, they evaluate the second only
+-- when it decides the value (the compiler lowers them as `if`, as Stage 0
+-- does); as values they are these functions.
+fn (&&)(x0 : Bool, b : Bool) -> Bool {
+  match x0 {
+    True => b;
+    False => False;
+  }
+}
+
+fn (||)(x0 : Bool, b : Bool) -> Bool {
+  match x0 {
+    True => True;
+    False => b;
+  }
+}
+
+-- Char and String
+fn ord(c : Char) -> Int { primCharToInt c }
+
+fn chr(n : Int) -> Char { primIntToChar n }
+
+fn (++)(s : String, t : String) -> String { primStrConcat s t }
+
+fn strLength(s : String) -> Int { primStrLength s }
+
+fn strEq(s : String, t : String) -> Bool { primStrEq s t }
+
+-- Decimal integer (optional leading `-`); stops at the first non-digit.
+fn parseInt(s : String) -> Int {
+  if (strLength s == 0) {
+    0
+  } else if (primStrIndex s 0 == 45) {
+    negate (parseDigits s 1 0)
+  } else {
+    parseDigits s 0 0
+  }
+}
+
+fn parseDigits(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) {
+    acc
+  } else if (isDigit (primStrIndex s i)) {
+    parseDigits s (i + 1) (acc * 10 + primStrIndex s i - 48)
+  } else {
+    acc
+  }
+}
+
+fn isDigit(b : Int) -> Bool { b >= 48 && b <= 57 }
+
+fn showInt(n : Int) -> String { primIntToStr n }
+
+fn showChar(c : Char) -> String { primCharToStr c }
+
+-- Pairs
+fn fst[implicit a : Type, implicit b : Type](x0 : (a, b)) -> a {
+  match x0 {
+    (x, _) => x;
+  }
+}
+
+fn snd[implicit a : Type, implicit b : Type](x0 : (a, b)) -> b {
+  match x0 {
+    (_, y) => y;
+  }
+}
+
+-- Maybe
+fn isJust[implicit a : Type](x0 : Maybe a) -> Bool {
+  match x0 {
+    Just _ => True;
+    Nothing => False;
+  }
+}
+
+fn isNothing[implicit a : Type](m : Maybe a) -> Bool { not (isJust m) }
+
+fn fromMaybe[implicit a : Type](d : a, x1 : Maybe a) -> a {
+  match x1 {
+    Nothing => d;
+    Just x => x;
+  }
+}
+
+-- Lists
+fn map[implicit a : Type, implicit b : Type](f : a -> b, x1 : List a) -> List b {
+  match x1 {
+    Nil => Nil;
+    x :: xs => f x :: map f xs;
+  }
+}
+
+fn filter[implicit a : Type](p : a -> Bool, x1 : List a) -> List a {
+  match x1 {
+    Nil => Nil;
+    x :: xs => if (p x) { x :: filter p xs } else { filter p xs };
+  }
+}
+
+fn foldl[implicit b : Type, implicit a : Type](f : b -> a -> b, z : b, x2 : List a) -> b {
+  match x2 {
+    Nil => z;
+    x :: xs => foldl f (f z x) xs;
+  }
+}
+
+fn foldr[implicit a : Type, implicit b : Type](f : a -> b -> b, z : b, x2 : List a) -> b {
+  match x2 {
+    Nil => z;
+    x :: xs => f x (foldr f z xs);
+  }
+}
+
+fn length[implicit a : Type](xs : List a) -> Int { foldl (\n, _ => n + 1) 0 xs }
+
+fn reverse[implicit a : Type](xs : List a) -> List a { foldl (\acc, x => x :: acc) Nil xs }
+
+fn append[implicit a : Type](x0 : List a, ys : List a) -> List a {
+  match x0 {
+    Nil => ys;
+    x :: xs => x :: append xs ys;
+  }
+}
+
+fn range(a : Int, b : Int) -> List Int { if (a > b) { Nil } else { a :: range (a + 1) b } }
+
+fn concatMap[implicit a : Type, implicit b : Type](f : a -> List b, xs : List a) -> List b {
+  foldr (\x, acc => append (f x) acc) Nil xs
+}

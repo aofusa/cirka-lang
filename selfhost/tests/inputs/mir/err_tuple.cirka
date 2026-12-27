@@ -1,0 +1,8 @@
+-- A `match` on a tuple: the missing value is written as Stage 0 writes it.
+fn both(a : Maybe Int, b : Maybe Int) -> Int {
+  match (a, b) {
+    (Nothing, _) => 0;
+  }
+}
+
+fn main() -> IO () { printInt (both Nothing Nothing) }

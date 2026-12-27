@@ -1,0 +1,8 @@
+-- A `match` that does not cover `Nothing`.
+fn get(m : Maybe Int) -> Int {
+  match m {
+    Just k => k;
+  }
+}
+
+fn main() -> IO () { printInt (get (Just 1)) }

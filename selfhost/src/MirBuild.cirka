@@ -1,0 +1,210 @@
+-- The state that lowering to MIR threads through (17-selfhost.md §5): new
+-- names, the blocks of the function being built, the lifted functions and
+-- the first error.
+--
+-- A new name is `base%N` with a number `N` that counts up within the
+-- top-level function, so it is never the name of a source variable (which
+-- has no `%`). The first error is kept and lowering goes on; the caller
+-- reports it at the end of the top-level function.
+module MirBuild;
+
+import Ast (Loc, MkLoc);
+import Diag (Diag, MkDiag);
+import Mir;
+
+-- ---- the state ----
+
+-- The function being built: the label, parameters and instructions (last
+-- first) of its current block, and its finished blocks (last first).
+data Fb { MkFb String (List (String, Ty)) (List Instr) (List Block); }
+
+-- The counter of new names, the counter of the lambdas of the top-level
+-- function, the function being built, the lifted functions (last first)
+-- and the first error.
+data St { MkSt Int Int Fb (List Function) (Maybe Diag); }
+
+private fn emptyFb() -> Fb { MkFb "entry" Nil Nil Nil }
+
+-- A new name made from `base`.
+fn freshName(base : String, st : St) -> (String, St) {
+  match st {
+    MkSt n k fb fs err => (base ++ "%" ++ showInt n, MkSt (n + 1) k fb fs err);
+  }
+}
+
+-- The next number of a lambda of the top-level function (from 1).
+fn nextLambda(st : St) -> (Int, St) {
+  match st {
+    MkSt n k fb fs err => (k + 1, MkSt n (k + 1) fb fs err);
+  }
+}
+
+-- Appends an instruction to the current block.
+fn emit(i : Instr, st : St) -> St {
+  match st {
+    MkSt n k fb fs err => MkSt n k (emitFb i fb) fs err;
+  }
+}
+
+private fn emitFb(i : Instr, fb : Fb) -> Fb {
+  match fb {
+    MkFb l ps is bs => MkFb l ps (i :: is) bs;
+  }
+}
+
+-- `let x = rhs` with a new name `x` made from `base`.
+fn bindNew(base : String, rhs : Rhs, st : St) -> (Operand, St) {
+  match freshName base st {
+    (x, st1) => (OVar x, emit (ILet x rhs) st1);
+  }
+}
+
+-- Ends the current block with `t`. Instructions after it need `open`.
+fn close(t : Term, st : St) -> St {
+  match st {
+    MkSt n k fb fs err => MkSt n k (closeFb t fb) fs err;
+  }
+}
+
+private fn closeFb(t : Term, fb : Fb) -> Fb {
+  match fb {
+    MkFb l ps is bs => MkFb "" Nil Nil (MkBlock l ps (reverse is) t :: bs);
+  }
+}
+
+-- Starts the block `l` with the parameters `ps`.
+fn open(l : String, ps : List (String, Ty), st : St) -> St {
+  match st {
+    MkSt n k fb fs err => MkSt n k (openFb l ps fb) fs err;
+  }
+}
+
+private fn openFb(l : String, ps : List (String, Ty), fb : Fb) -> Fb {
+  match fb {
+    MkFb _ _ _ bs => MkFb l ps Nil bs;
+  }
+}
+
+-- Records the error `msg` at `loc`, unless an error is recorded already.
+fn failAt(loc : Loc, msg : String, st : St) -> St {
+  match st {
+    MkSt n k fb fs err => match err {
+      Nothing => MkSt n k fb fs (Just (diagAt loc msg));
+      Just _ => st;
+    };
+  }
+}
+
+private fn diagAt(loc : Loc, msg : String) -> Diag {
+  match loc {
+    MkLoc line col => MkDiag 0 line col msg;
+  }
+}
+
+-- ---- functions ----
+
+private fn blocksOf(fb : Fb) -> List Block {
+  match fb {
+    MkFb _ _ _ bs => reverse bs;
+  }
+}
+
+-- Builds the function `name(ps) -> ptr`, whose blocks `body` writes from
+-- a new entry block, and lifts it; then goes on with the function that
+-- was being built.
+fn liftFunction(name : String, ps : List (String, Ty), body : St -> St, st : St) -> St {
+  match st {
+    MkSt n k fb fs err => match body (MkSt n k emptyFb fs err) {
+      MkSt n1 k1 fb1 fs1 err1 => MkSt n1 k1 fb (MkFunction name ps TPtr (blocksOf fb1) :: fs1) err1;
+    };
+  }
+}
+
+-- The top-level function `name(ps) -> result` whose blocks `body` writes,
+-- followed by the functions lifted from it, or the first error.
+fn buildFunction(
+  name : String,
+  ps : List (String, Ty),
+  result : Ty,
+  body : St -> St
+) -> Result Diag (List Function) {
+  match body (MkSt 0 0 emptyFb Nil Nothing) {
+    MkSt _ _ fb fs err => match err {
+      Just d => Err d;
+      Nothing => Ok (MkFunction name ps result (blocksOf fb) :: reverse fs);
+    };
+  }
+}
+
+-- Runs `body` for its errors only: the blocks and lifted functions it
+-- writes are dropped (an alternative that no path reaches is still
+-- checked, as Stage 0 checks it).
+fn checkOnly(body : St -> St, st : St) -> St {
+  match st {
+    MkSt _ _ fb fs _ => match body st {
+      MkSt n1 k1 _ _ err1 => MkSt n1 k1 fb fs err1;
+    };
+  }
+}
+
+-- ---- values ----
+
+-- The operand as a variable (a constant is bound first).
+fn asVar(o : Operand, st : St) -> (String, St) {
+  match o {
+    OVar x => (x, st);
+    _ => match bindNew "k" (RLit o) st {
+      (v, st1) => (varName v, st1);
+    };
+  }
+}
+
+private fn varName(o : Operand) -> String {
+  match o {
+    OVar x => x;
+    _ => "";
+  }
+}
+
+-- The constructor of the box of `Int` (`Int.I`) or `Char` (`Char.C`).
+fn boxCtor(ty : String) -> String { if (ty == "Char") { "C" } else { "I" } }
+
+-- The machine integer in the box `o` of the type `ty` (`Int` or `Char`).
+fn unbox(ty : String, o : Operand, st : St) -> (Operand, St) {
+  match asVar o st {
+    (x, st1) => bindNew "v" (RProj x ty (boxCtor ty) "v") st1;
+  }
+}
+
+-- A new box of the type `ty` (`Int` or `Char`) for the machine integer `v`.
+fn box(ty : String, v : Operand, st : St) -> (Operand, St) {
+  bindNew "n" (RAlloc ty (boxCtor ty) [v]) st
+}
+
+-- `()`, a static object.
+fn unitValue(st : St) -> (Operand, St) { bindNew "u" (RAlloc "Prelude.Unit" "MkUnit" Nil) st }
+
+-- Whether `k` is in `ks`.
+fn hasInt(k : Int, ks : List Int) -> Bool {
+  match ks {
+    Nil => False;
+    j :: rest => j == k || hasInt k rest;
+  }
+}
+
+tests {
+  test "new names count up and blocks close in order" {
+    let st0 = MkSt 0 0 emptyFb Nil Nothing;
+    let r = bindNew "x" (RLit (OInt 1)) st0;
+    let st1 = close (TRet (fst r)) (snd r);
+    let st2 = close (TRet (OInt 0)) (open "b%1" Nil st1);
+    let fs = buildFunction "f" Nil TPtr (\_ => st2);
+    let text = match fs {
+      Ok [f] => printFunction f;
+      _ => "";
+    };
+    assert
+      (text == "fn f() -> ptr {\nentry:\n  let x%0 = lit 1\n  ret x%0\nb%1:\n  ret 0\n}\n")
+      "blocks"
+  }
+}

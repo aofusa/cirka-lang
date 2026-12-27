@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_qual.cirka:3:17: error: module `Foo` is not imported

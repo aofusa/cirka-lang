@@ -1,0 +1,9 @@
+run
+--lib
+${PROJECT}/lib
+--runtime-dir
+${RUNTIME_DIR}
+--runtime=debug
+--clang
+${CLANG}
+${PROJECT}/tests/inputs/mir/basic.cirka

@@ -1,0 +1,5 @@
+module Main;
+
+fn g(x : Int) -> Int { x }
+
+fn f(erased n : Int) -> Int { g n }

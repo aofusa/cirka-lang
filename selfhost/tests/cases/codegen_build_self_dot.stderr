@@ -1,0 +1,2 @@
+cirkas: `build` would overwrite its input `prog.mir`
+run `cirkas help` for the usage

@@ -1,0 +1,25 @@
+-- Nested patterns, an integer literal, a string literal.
+data T {
+  A;
+  B Int;
+  C T T;
+}
+
+fn size(t : T) -> Int {
+  match t {
+    A => 0;
+    B 0 => 1;
+    B _ => 2;
+    C A x => 1 + size x;
+    C l r => size l + size r;
+  }
+}
+
+fn name(s : String) -> Int {
+  match s {
+    "a" => 1;
+    _ => 2;
+  }
+}
+
+fn main() -> IO () { printInt (size (C A (B 0)) + name "a") }

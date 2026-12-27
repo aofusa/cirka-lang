@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mircheck/input_undefined.mir:6:4: error: in `main`, block `out`: use of undefined variable `q` (not defined on every path)

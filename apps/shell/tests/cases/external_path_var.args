@@ -1,0 +1,2 @@
+-c
+PATH=/nonexistent; cat; echo $?

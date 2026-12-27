@@ -1,0 +1,3 @@
+module Main;
+
+fn f(erased n : Int) -> Int { n }

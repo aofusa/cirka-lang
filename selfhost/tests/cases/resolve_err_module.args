@@ -1,0 +1,4 @@
+resolve
+--lib
+${PROJECT}/lib
+${PROJECT}/tests/inputs/resolve/err_module.cirka

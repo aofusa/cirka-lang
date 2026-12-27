@@ -1,0 +1,105 @@
+-- The running process and child processes, the part of Std.Process
+-- (lib/cirkalang/std/Std/Process.cirka) that the selfhost compiler uses
+-- (17-selfhost.md §2.1).
+--
+-- The real module's children are linear values. Here `run` starts a
+-- command and waits for it in one step, so no child value is needed: it
+-- does what the real `run` does (`spawn`, then `wait`).
+--
+-- Starting a program needs the capability `Cap Process`.
+module Std.Process;
+
+import Std.IO (IOError, MkIOError);
+
+private extern "cirka" {
+  fn cirka_os_result(Int) -> IO Int;
+  fn cirka_os_spawn(String, Int) -> IO Int;
+  fn cirka_os_wait(Int, Int) -> IO Int;
+  fn cirka_fd_close(Int) -> IO Int;
+}
+
+-- Ends the program with an exit code, 255 outside 0..255 (objects alive are not released).
+fn exitWith[implicit a : Type](code : Int) -> IO a { exit code }
+
+-- Where a standard stream of a child goes: the stream of this process, a
+-- pipe, or nowhere (`/dev/null`).
+data Stdio {
+  Inherit;
+  Piped;
+  Discard;
+}
+
+-- A program to run: its name (looked up in `PATH` unless it contains a
+-- `/`), its arguments, where its standard input, output and error go,
+-- and whether its error goes where its output goes (`2>&1`).
+data Command { MkCommand String (List String) Stdio Stdio Stdio Bool; }
+
+-- The program with its arguments; the streams are those of this process.
+fn command(prog : String, xs : List String) -> Command {
+  MkCommand prog xs Inherit Inherit Inherit False
+}
+
+-- How a child ended: its exit code, or the signal that ended it.
+data ExitStatus {
+  Exited Int;
+  Signaled Int;
+}
+
+-- Runs the command and waits for it to end.
+fn run(erased p : Cap Process, cmd : Command) -> IO (Result IOError ExitStatus) {
+  match cmd {
+    MkCommand prog xs i o e m => do {
+      pid <- cirka_os_spawn (argv prog xs) (flags i o e m);
+      if (pid < 0) { pure (Err (MkIOError (0 - pid))) } else { reap pid }
+    };
+  }
+}
+
+-- Closes the pipes that were not taken (so a child waiting for more input
+-- sees its end) and waits for the child to end.
+private fn reap(pid : Int) -> IO (Result IOError ExitStatus) do {
+  i <- cirka_os_result 0;
+  o <- cirka_os_result 1;
+  e <- cirka_os_result 2;
+  closeFd i;
+  closeFd o;
+  closeFd e;
+  waitFor pid
+}
+
+private fn closeFd(fd : Int) -> IO () do {
+  if (fd < 0) {
+    pure ()
+  } else do {
+    _done <- cirka_fd_close fd;
+    pure ()
+  }
+}
+
+private fn waitFor(pid : Int) -> IO (Result IOError ExitStatus) do {
+  r <- cirka_os_wait pid 0;
+  if (r < 0) { pure (Err (MkIOError (0 - r))) } else { exitStatus }
+}
+
+private fn exitStatus() -> IO (Result IOError ExitStatus) do {
+  code <- cirka_os_result 0;
+  sig <- cirka_os_result 1;
+  pure (Ok (if (sig /= 0) { Signaled sig } else { Exited code }))
+}
+
+-- The program and its arguments, each ended by a NUL.
+private fn argv(p : String, xs : List String) -> String {
+  foldl (\acc, a => acc ++ a ++ "\0") (p ++ "\0") xs
+}
+
+private fn flags(i : Stdio, o : Stdio, e : Stdio, m : Bool) -> Int {
+  stdioBits i + 4 * stdioBits o + 16 * stdioBits e + if (m) { 64 } else { 0 }
+}
+
+private fn stdioBits(x0 : Stdio) -> Int {
+  match x0 {
+    Inherit => 0;
+    Piped => 1;
+    Discard => 2;
+  }
+}

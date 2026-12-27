@@ -1,0 +1,54 @@
+-- Diagnostics of the selfhost compiler (17-selfhost.md §8.2): one line
+-- `path:line:col: error: message` for each error.
+module Diag;
+
+import Data.String as S;
+
+-- `MkDiag offset line col message`: an error at the byte `offset` of a
+-- file, on the 1-based `line` and `col` (`col` counts characters).
+data Diag { MkDiag Int Int Int String; }
+
+-- The byte offset of the error.
+fn offset(d : Diag) -> Int {
+  match d {
+    MkDiag k _ _ _ => k;
+  }
+}
+
+-- Whether the error is an internal error of the compiler (its message
+-- starts with `internal error:`): the exit code is then 3 (§8.2).
+fn isInternal(d : Diag) -> Bool {
+  match d {
+    MkDiag _ _ _ msg => S.startsWith (S.toStr msg) "internal error:";
+  }
+}
+
+-- The line `path:line:col: error: message`.
+fn render(path : String, d : Diag) -> String {
+  match d {
+    MkDiag _ line col msg => place path line col ++ ": error: " ++ msg;
+  }
+}
+
+-- `path:line:col`.
+fn place(path : String, line : Int, col : Int) -> String {
+  path ++ ":" ++ showInt line ++ ":" ++ showInt col
+}
+
+-- `d` put into `ds`, which are in the order of their offsets: after the
+-- errors at the same offset.
+fn insert(d : Diag, ds : List Diag) -> List Diag {
+  match ds {
+    Nil => [d];
+    e :: rest => if (offset d < offset e) { d :: ds } else { e :: insert d rest };
+  }
+}
+
+tests {
+  test "an internal error is told apart by its message" {
+    assert
+      (isInternal (MkDiag 0 1 1 "internal error: x")
+        && not (isInternal (MkDiag 0 1 1 "type mismatch")))
+      "internal"
+  }
+}

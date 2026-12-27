@@ -1,0 +1,2 @@
+-c
+printf 'a\nb\n'; echo done

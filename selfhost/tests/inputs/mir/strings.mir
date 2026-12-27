@@ -1,0 +1,40 @@
+// Strings: static BYTES literals (also with UTF-8 and escapes), and a
+// concatenation made with bytes_new and cirka_bytes_copy (as Stage 0's
+// support function), bytes_len, bytes_get and bytes_set.
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_bytes_copy(ptr, i64, ptr, i64, i64) -> i64
+
+fn concat(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let la = prim bytes_len(a)
+  let lb = prim bytes_len(b)
+  let n = prim add(la, lb)
+  let r = prim bytes_new(n)
+  let _ = extern cirka_bytes_copy(r, 0, a, 0, la)
+  let _ = extern cirka_bytes_copy(r, la, b, 0, lb)
+  drop a
+  drop b
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let w = lit "world"
+  let s = call concat("hello, ", w)
+  let _ = extern cirka_write_bytes(s)
+  let _ = extern cirka_write_char(10)
+  let n = prim bytes_len(s)
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  let b = prim bytes_get(s, 7)
+  let _ = extern cirka_write_i64(b)
+  let _ = extern cirka_write_char(10)
+  let _ = prim bytes_set(s, 0, 72)
+  let _ = extern cirka_write_bytes(s)
+  let _ = extern cirka_write_bytes("\n\ttab \"quoted\" \\ done\n")
+  let _ = extern cirka_write_bytes("café ☕\n")
+  drop s
+  ret 0
+}

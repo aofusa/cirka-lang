@@ -1,0 +1,109 @@
+-- Strings, the part of Data.String (lib/cirkalang/core/Data/String.cirka)
+-- that the selfhost compiler uses (17-selfhost.md §2.1).
+--
+-- A `String` is immutable UTF-8 text. A `Str` is a view of a range of its
+-- bytes: taking a part of it does not copy. Indices and lengths count
+-- bytes. Import the module with an alias (`import Data.String as S`).
+module Data.String;
+
+private prim primStrSlice : String -> Int -> Int -> String;
+private prim primStrRangeEq : String -> Int -> String -> Int -> Int -> Bool;
+
+-- `MkStr s i j` is the bytes `[i, j)` of `s`, where `0 <= i <= j <= strLength s`.
+data Str { MkStr String Int Int; }
+
+-- The number of bytes.
+fn length(x0 : Str) -> Int {
+  match x0 {
+    MkStr _ i j => j - i;
+  }
+}
+
+-- The whole string as a view.
+fn toStr(s : String) -> Str { MkStr s 0 (strLength s) }
+
+-- The text of a view (a copy unless it covers the whole string).
+fn fromStr(x0 : Str) -> String {
+  match x0 {
+    MkStr s i j => if (i == 0) {
+      if (j == strLength s) { s } else { primStrSlice s i j }
+    } else {
+      primStrSlice s i j
+    };
+  }
+}
+
+fn isEmpty(x0 : Str) -> Bool {
+  match x0 {
+    MkStr _ i j => i == j;
+  }
+}
+
+-- The bytes `[a, b)` of the view (clamped to it).
+fn slice(v : Str, a : Int, b : Int) -> Str {
+  match v {
+    MkStr s i j => {
+      let a2 = clamp a 0 (j - i);
+      MkStr s (i + a2) (i + clamp b a2 (j - i))
+    };
+  }
+}
+
+private fn clamp(x : Int, lo : Int, hi : Int) -> Int {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn startsWith(x0 : Str, p : String) -> Bool {
+  match x0 {
+    MkStr s i j => {
+      let n = strLength p;
+      if (n > j - i) { False } else { primStrRangeEq s i p 0 n }
+    };
+  }
+}
+
+fn endsWith(x0 : Str, p : String) -> Bool {
+  match x0 {
+    MkStr s i j => {
+      let n = strLength p;
+      if (n > j - i) { False } else { primStrRangeEq s (j - n) p 0 n }
+    };
+  }
+}
+
+-- The strings one after another. Neighbours are joined in rounds, so the
+-- bytes are copied about `log2 n` times for `n` strings, not `n` times.
+fn concat(ss : List String) -> String {
+  match ss {
+    Nil => "";
+    s :: rest => match rest {
+      Nil => s;
+      _ => concat (joinPairs ss);
+    };
+  }
+}
+
+private fn joinPairs(ss : List String) -> List String {
+  match ss {
+    a :: b :: rest => (a ++ b) :: joinPairs rest;
+    _ => ss;
+  }
+}
+
+-- The strings with `sep` between them.
+fn intercalate(sep : String, x1 : List String) -> String {
+  match x1 {
+    Nil => "";
+    s :: ss => concat (s :: withSep sep ss);
+  }
+}
+
+private fn withSep(sep : String, x1 : List String) -> List String {
+  match x1 {
+    Nil => Nil;
+    s :: ss => sep :: s :: withSep sep ss;
+  }
+}
+
+-- Each string followed by `\n`.
+fn unlines(ss : List String) -> String { concat (Prelude.concatMap (\s => s :: "\n" :: Nil) ss) }

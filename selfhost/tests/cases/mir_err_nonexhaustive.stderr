@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/mir/err_nonexhaustive.cirka:3:3: error: this `match` does not cover every value
+  note: no pattern matches `Nothing`

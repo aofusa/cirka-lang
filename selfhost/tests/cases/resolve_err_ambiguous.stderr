@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_ambiguous.cirka:6:24: error: `double` is ambiguous: it is defined in `Util` and in `Util2`

@@ -1,0 +1,39 @@
+type Int { I = 0 { v: i64 } }
+type Prelude.Unit { MkUnit = 0 {} }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn Main.twice(act: ptr @owned, world%: ptr @owned) -> ptr {
+entry:
+  let a%0 = apply act(world%)
+  let a%1 = apply act(world%)
+  ret a%1
+}
+
+fn Main.main(world%: ptr @owned) -> ptr {
+entry:
+  let n%0 = alloc Int.I(5)
+  let c%1 = mkclosure Prelude.printInt(n%0)
+  let r%2 = call Main.twice(c%1, world%)
+  let v%3 = proj n%0 Int.I.v
+  let _ = extern cirka_write_i64(v%3)
+  let _ = extern cirka_write_char(10)
+  let u%4 = alloc Prelude.Unit.MkUnit()
+  ret u%4
+}
+
+fn Prelude.printInt(p0: ptr @owned, world%: ptr @owned) -> ptr {
+entry:
+  let v%0 = proj p0 Int.I.v
+  let _ = extern cirka_write_i64(v%0)
+  let _ = extern cirka_write_char(10)
+  let u%1 = alloc Prelude.Unit.MkUnit()
+  ret u%1
+}
+
+fn main() -> i64 {
+entry:
+  let world% = alloc Prelude.Unit.MkUnit()
+  let r% = call Main.main(world%)
+  ret 0
+}

@@ -1,0 +1,50 @@
+-- ${PROJECT}/tests/inputs/lex/basic.cirka
+1:1 kw module
+1:8 upper Main
+1:12 sym ;
+3:1 kw import
+3:8 upper Data.String
+3:20 lower as
+3:23 upper S
+3:24 sym ;
+6:1 kw fn
+6:4 lower main
+6:8 sym (
+6:9 sym )
+6:11 sym ->
+6:14 upper IO
+6:17 sym (
+6:18 sym )
+6:20 kw do
+6:23 sym {
+7:3 kw let
+7:7 lower x
+7:9 sym =
+7:11 lower A.B.c
+7:17 op +
+7:19 lower S.length
+7:28 sym (
+7:29 lower S.toStr
+7:37 str "hi"
+7:41 sym )
+7:42 sym ;
+8:3 lower putStrLn
+8:12 sym (
+8:13 lower showInt
+8:21 lower x
+8:22 sym )
+8:24 op -->
+8:28 lower done
+9:1 sym }
+10:1 eof
+-- ${PROJECT}/tests/inputs/lex/err_string.cirka
+1:1 kw let
+1:5 lower s
+1:7 sym =
+1:9 str "no end"
+2:1 kw let
+2:5 lower t
+2:7 sym =
+2:9 str "fine"
+2:15 sym ;
+3:1 eof

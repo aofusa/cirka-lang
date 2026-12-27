@@ -1,0 +1,3 @@
+lex
+--check
+${PROJECT}/tests/inputs/lex/err_number.cirka

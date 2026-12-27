@@ -1,0 +1,7 @@
+(module Util)
+(fn double () ((x Prelude.Int)) Prelude.Int (block (app Prelude.* x 2)))
+(private-fn hidden () ((x Prelude.Int)) Prelude.Int (block x))
+(module Main)
+(import Util as U)
+(import Data.String as S)
+(fn k () ((s Prelude.String)) Prelude.Int (block (app Util.double (app Data.String.length (app Data.String.toStr s)))))

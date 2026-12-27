@@ -1,0 +1,16 @@
+// MirCheck: `x` is read after the call that consumed it.
+type Int { I = 0 { v: i64 } }
+
+fn id(x: ptr @owned) -> ptr {
+entry:
+  ret x
+}
+
+fn main() -> i64 {
+entry:
+  let x = alloc Int.I(1)
+  let y = call id(x)
+  let v = proj x Int.I.v
+  drop y
+  ret v
+}

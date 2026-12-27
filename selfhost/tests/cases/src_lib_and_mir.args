@@ -1,0 +1,5 @@
+emit-ll
+--lib
+${PROJECT}/lib
+--mir
+${PROJECT}/tests/inputs/mir/arith.mir

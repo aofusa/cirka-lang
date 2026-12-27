@@ -1,0 +1,2 @@
+printf 'q\n' | cat
+echo $?

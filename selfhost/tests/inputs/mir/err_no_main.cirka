@@ -1,0 +1,2 @@
+-- A program without `main` cannot be lowered.
+fn helper(x : Int) -> Int { x + 1 }

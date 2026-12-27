@@ -1,0 +1,8 @@
+run
+--lib
+${PROJECT}/lib
+--runtime-dir
+${RUNTIME_DIR}
+-o
+prog
+${PROJECT}/tests/inputs/mir/basic.cirka

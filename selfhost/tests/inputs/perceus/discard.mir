@@ -1,0 +1,27 @@
+// Perceus: the owned result of `let _` (here a static `Unit` and a boxed
+// Int) gets a new name and is dropped right after.
+type Unit { MkUnit = 0 {} }
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn u() -> ptr {
+entry:
+  let x = alloc Unit.MkUnit()
+  ret x
+}
+
+fn make(n: i64) -> ptr {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  let b = alloc Int.I(n)
+  ret b
+}
+
+fn main() -> i64 {
+entry:
+  let _ = call u()
+  let _ = call make(7)
+  ret 0
+}

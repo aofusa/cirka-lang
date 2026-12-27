@@ -18,6 +18,39 @@
 //! `I#` above). The shapes of mutually recursive functions are a greatest
 //! fixed point: a tail call of another such function contributes its shape.
 //!
+//! The first iteration (BUG-0255) judges each shape on what is known so
+//! far: a call of a function whose shape is not known yet is skipped, and
+//! a shape not worth a worker becomes a plain leaf. A function can then
+//! rise from a leaf once a later function's shape is known, and in a cycle
+//! of three or more tail calls such a leaf can circle forever (`f` builds
+//! only `Nothing` and calls `g`, `g` calls `h`, `h` calls `f`, and `g` and
+//! `h` build `Just`). When the first iteration has not settled after
+//! [`Limits::free`] rounds, a second one starts again from "anything"
+//! with a monotone step: each new shape is met with the old one, and
+//! shapes not worth a worker stay as they are until the end. That step is
+//! monotone, and the meet makes the shapes a semilattice: a shape only
+//! goes down, and it is the meet of the returns along the tail calls
+//! that reach it. From "anything", the iteration then settles in about
+//! as many rounds as the longest path of tail calls plus two (the height
+//! of a shape is no bound: a wide record has many fields).
+//!
+//! Both iterations are cheap by construction (BUG-0255: the selfhost has
+//! about 200 candidates). A round walks only the functions whose callees'
+//! shapes changed since their last walk (a function's shape depends only
+//! on its own returns and the shapes of the functions it calls in return
+//! position), so it computes the same shapes as a walk of all of them.
+//! What is bounded is the walks of each function, not the rounds
+//! ([`Limits`]): a function is walked again only after one of its callees
+//! changed, so a long chain of tail calls takes many rounds but few walks
+//! of each function. A function whose budget is spent while it still has
+//! to be walked again gets no worker, which is always sound; the functions
+//! returning its calls lose theirs in `keep_wanted`. The work is bounded
+//! for any program: at most `16 + 8c` walks of each function with `c`
+//! candidates called in return position, and one scan of the bindings per
+//! round, with no more rounds than walks. It is not linear in the worst
+//! case: a function that returns the calls of `n` functions settling one
+//! after another is walked about `n` times over a body of size `n`.
+//!
 //! A function whose every return builds a constructor of one *sum* type
 //! (FEAT-1008) returns the index of the constructor and the leaves of
 //! every constructor it builds, zeros for those of the others:
@@ -67,6 +100,55 @@ use std::collections::{HashMap, HashSet};
 
 /// Constructors nested deeper than this are not flattened.
 const MAX_DEPTH: usize = 3;
+
+/// The bounds of the shape iteration (BUG-0255): the walks of each
+/// function, `free` (or `cap`) plus `per_callee` for each candidate it
+/// calls in return position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Walks of a function in the first iteration, whose step may let a
+    /// shape rise. Programs it settles within them keep the plans they
+    /// always had.
+    pub free: usize,
+    /// Walks of a function in the monotone iteration that follows when
+    /// the first one has not settled.
+    pub cap: usize,
+    /// More walks for each candidate the function calls in return
+    /// position.
+    pub per_callee: usize,
+}
+
+impl Default for Limits {
+    /// A function is walked once, then again only after a callee changed.
+    /// A callee changes a few times (from unknown to a shape, a rise from
+    /// a leaf, a fall), so a function with `c` callees needs about
+    /// `1 + 3c` walks; `8 + 4c` leaves a margin (12 for one callee). The
+    /// work is at most `16 + 8c` walks of each function: bounded for any
+    /// program, though not linear in the worst case (the module comment).
+    fn default() -> Limits {
+        Limits {
+            free: 8,
+            cap: 8,
+            per_callee: 4,
+        }
+    }
+}
+
+/// What the shape iteration did (BUG-0255).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rounds {
+    /// Rounds of the first iteration (that walked a function).
+    pub free: usize,
+    /// Rounds of the monotone iteration (0 when the first one settled).
+    pub monotone: usize,
+    /// Whether a function spent its walks in the monotone iteration.
+    pub capped: bool,
+    /// The candidates that spent their walks unsettled, given no worker.
+    pub fell_back: usize,
+    /// The return positions walked, in both iterations.
+    pub walked: usize,
+}
+
 /// At most this many results.
 const MAX_LEAVES: usize = 8;
 
@@ -653,6 +735,8 @@ struct Rets<'a> {
     res: &'a Type,
     cands: &'a HashMap<String, Cand>,
     shapes: &'a HashMap<String, Option<Shape>>,
+    /// The return positions walked (BUG-0255).
+    walked: std::cell::Cell<usize>,
 }
 
 impl Rets<'_> {
@@ -660,6 +744,7 @@ impl Rets<'_> {
     /// variables known to be evaluated (binders are unique: no scopes),
     /// as [`crate::ww::whnf_results`] finds them.
     fn returns(&self, e: &Expr, env: &mut Env, ev: &mut HashSet<u32>, acc: &mut Option<Shape>) {
+        self.walked.set(self.walked.get() + 1);
         let meet = |s: Shape, acc: &mut Option<Shape>| {
             *acc = Some(match acc.take() {
                 None => s,
@@ -726,10 +811,14 @@ impl Rets<'_> {
 /// A sum (FEAT-1008): at least one leaf besides the index. Its boxed
 /// leaves (FEAT-1012) must not be linear: the returns of the other
 /// constructors give them a cast of the static empty string ([`zero`]).
+///
+/// The linearity of every type in the shape must be known (BUG-0255,
+/// [`linear_known`]): the worker and the wrapper choose multiplicities by
+/// it.
 fn acceptable(p: &Program, tvs: &[(TyVar, Kind)], s: &Shape) -> bool {
     let mut ls = Vec::new();
     s.leaves(&mut ls);
-    match s {
+    let ok = match s {
         Shape::Leaf(..) => false,
         Shape::Con { .. } => match ls.len() {
             0 => false,
@@ -738,8 +827,24 @@ fn acceptable(p: &Program, tvs: &[(TyVar, Kind)], s: &Shape) -> bool {
         Shape::Sum { .. } => {
             ls.len() > 1
                 && ls.len() <= MAX_LEAVES
-                && ls.iter().all(|t| t.is_unboxed() || !linear(p, t, tvs, 0))
+                && ls.iter().all(|t| t.is_unboxed() || !linear(p, t, tvs))
         }
+    };
+    ok && linearity_known(p, tvs, s)
+}
+
+/// Whether [`linear_known`] answers for every type in `s`.
+fn linearity_known(p: &Program, tvs: &[(TyVar, Kind)], s: &Shape) -> bool {
+    match s {
+        Shape::Leaf(t, _) => linear_known(p, t, tvs).is_some(),
+        Shape::Con { ty, fields, .. } => {
+            linear_known(p, ty, tvs).is_some() && fields.iter().all(|f| linearity_known(p, tvs, f))
+        }
+        Shape::Sum { alts, .. } => alts
+            .iter()
+            .filter_map(|(_, fs)| fs.as_ref())
+            .flatten()
+            .all(|f| linearity_known(p, tvs, f)),
     }
 }
 
@@ -760,6 +865,12 @@ fn boxed_sum(s: &Shape) -> bool {
 /// under the calls in return position: the worker of one calls the
 /// workers of the others.
 fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<String, Cand>) {
+    let index = bind_index(p);
+    let calls = |f: &str| -> Vec<String> {
+        index
+            .get(f)
+            .map_or_else(Vec::new, |b| return_calls(b, cands))
+    };
     if plans.values().any(boxed_sum) {
         // The candidate a saturated call `e` (under casts) makes.
         let callee = |e: &Expr| -> Option<String> {
@@ -802,9 +913,11 @@ fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<
                 wanted.extend(g);
             });
         }
+        // A function enters `work` only when it enters `wanted`: at most
+        // once each.
         let mut work: Vec<String> = wanted.iter().cloned().collect();
         while let Some(f) = work.pop() {
-            for g in return_calls(p, &f, cands) {
+            for g in calls(f.as_str()) {
                 if wanted.insert(g.clone()) {
                     work.push(g);
                 }
@@ -812,27 +925,43 @@ fn keep_wanted(p: &Program, plans: &mut HashMap<String, Shape>, cands: &HashMap<
         }
         plans.retain(|f, s| !boxed_sum(s) || wanted.contains(f));
     }
-    loop {
-        let gone: Vec<String> = plans
-            .keys()
-            .filter(|f| {
-                return_calls(p, f, cands)
-                    .iter()
-                    .any(|g| !plans.contains_key(g))
-            })
-            .cloned()
-            .collect();
-        if gone.is_empty() {
-            return;
+    // The greatest set of plans closed under the calls in return position,
+    // with a worklist (BUG-0255): a plan is removed once, and its removal
+    // looks at its callers once.
+    let out: HashMap<String, Vec<String>> = plans
+        .keys()
+        .map(|f| (f.clone(), calls(f.as_str())))
+        .collect();
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (f, gs) in &out {
+        for g in gs {
+            callers.entry(g.as_str()).or_default().push(f.as_str());
         }
-        for f in gone {
-            plans.remove(&f);
+    }
+    let mut work: Vec<String> = out
+        .iter()
+        .filter(|(_, gs)| gs.iter().any(|g| !plans.contains_key(g)))
+        .map(|(f, _)| f.clone())
+        .collect();
+    while let Some(f) = work.pop() {
+        if plans.remove(&f).is_none() {
+            continue;
+        }
+        for c in callers.get(f.as_str()).into_iter().flatten() {
+            if plans.contains_key(*c) {
+                work.push(c.to_string());
+            }
         }
     }
 }
 
-/// The candidates that `f` calls in return position.
-fn return_calls(p: &Program, f: &str, cands: &HashMap<String, Cand>) -> Vec<String> {
+/// The top-level bindings by name.
+fn bind_index(p: &Program) -> HashMap<&str, &TopBind> {
+    p.binds.iter().map(|b| (b.name.as_str(), b)).collect()
+}
+
+/// The candidates that the function `b` calls in return position.
+fn return_calls(b: &TopBind, cands: &HashMap<String, Cand>) -> Vec<String> {
     fn go(e: &Expr, me: &str, cands: &HashMap<String, Cand>, out: &mut Vec<String>) {
         match e {
             Expr::Let(_, body) | Expr::LetStrict(_, _, body) => go(body, me, cands, out),
@@ -846,15 +975,152 @@ fn return_calls(p: &Program, f: &str, cands: &HashMap<String, Cand>) -> Vec<Stri
         }
     }
     let mut out = Vec::new();
-    if let Some(b) = p.bind(f) {
-        let (_, _, body) = split_fun(&b.expr);
-        go(body, f, cands, &mut out);
-    }
+    let (_, _, body) = split_fun(&b.expr);
+    go(body, &b.name, cands, &mut out);
     out
+}
+
+/// One run of the shape iteration from "anything" (`None`).
+struct Run {
+    shapes: HashMap<String, Option<Shape>>,
+    rounds: usize,
+    /// Whether no function spent its walks.
+    settled: bool,
+    /// The functions that had to be walked again with their walks spent:
+    /// their shapes may not be final.
+    unsettled: Vec<String>,
+    /// The return positions walked.
+    walked: usize,
+}
+
+/// The shapes of the candidates, a greatest fixed point (see the module
+/// documentation, BUG-0255). The first step (`monotone` false) judges each
+/// shape on what is known so far and makes one not worth a worker a leaf;
+/// it may let a shape rise. The monotone step meets the new shape with the
+/// old one and leaves acceptability to the end, so every change lowers a
+/// shape.
+///
+/// A round goes through the functions in program order, as a walk of all
+/// of them would, but walks only the dirty ones: those not walked yet and
+/// the callers (in return position, `callers`) of a function that changed
+/// since their last walk. A clean function would get the shape it has.
+/// A function is walked at most `budget` times; one that is dirty with
+/// its walks spent keeps its shape and is unsettled.
+fn iterate(
+    p: &Program,
+    cands: &HashMap<String, Cand>,
+    spec: &crate::ww::Spec<'_>,
+    params: &HashMap<String, Vec<bool>>,
+    callers: &HashMap<String, HashSet<String>>,
+    budget: &HashMap<String, usize>,
+    monotone: bool,
+) -> Run {
+    let mut shapes: HashMap<String, Option<Shape>> =
+        cands.keys().map(|k| (k.clone(), None)).collect();
+    let mut dirty: HashSet<String> = cands.keys().cloned().collect();
+    let mut walks: HashMap<String, usize> = HashMap::new();
+    let mut spent: HashSet<String> = HashSet::new();
+    let mut rounds = 0;
+    let mut walked = 0;
+    // Every round walks a function or empties `dirty`, and the walks are
+    // bounded: the loop ends.
+    while !dirty.is_empty() {
+        let mut any = false;
+        for b in &p.binds {
+            let Some(c) = cands.get(&b.name) else {
+                continue;
+            };
+            if !dirty.remove(&b.name) {
+                continue;
+            }
+            let w = walks.entry(b.name.clone()).or_insert(0);
+            if *w >= budget.get(&b.name).copied().unwrap_or(0) {
+                spent.insert(b.name.clone());
+                continue;
+            }
+            *w += 1;
+            any = true;
+            let (_, xs, body) = split_fun(&b.expr);
+            // The parameters that every call passes evaluated.
+            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
+            let mut ev: HashSet<u32> = xs
+                .iter()
+                .enumerate()
+                .filter(|(i, x)| x.ty.is_unboxed() || pv.is_some_and(|v| v[*i]))
+                .map(|(_, x)| x.id.id)
+                .collect();
+            let mut acc = None;
+            let walk = Rets {
+                p,
+                spec,
+                me: &b.name,
+                res: &c.res,
+                cands,
+                shapes: &shapes,
+                walked: std::cell::Cell::new(0),
+            };
+            walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
+            walked += walk.walked.get();
+            let old = &shapes[&b.name];
+            let new = if monotone {
+                match (old, acc) {
+                    (Some(o), Some(s)) => Some(o.clone().meet(&s)),
+                    // Only divergence and calls of functions not known
+                    // yet: the meet with "anything".
+                    (Some(o), None) => Some(o.clone()),
+                    (None, s) => s,
+                }
+            } else {
+                match acc {
+                    Some(s) if acceptable(p, &c.tvs, &s) => Some(s),
+                    Some(_) => Some(Shape::Leaf(c.res.clone(), true)),
+                    // Only divergence and calls of functions not known yet.
+                    None => None,
+                }
+            };
+            let same = match (old, &new) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same(b),
+                _ => false,
+            };
+            if !same {
+                shapes.insert(b.name.clone(), new);
+                if let Some(cs) = callers.get(&b.name) {
+                    dirty.extend(cs.iter().cloned());
+                }
+            }
+        }
+        if any {
+            rounds += 1;
+        }
+    }
+    Run {
+        shapes,
+        rounds,
+        settled: spent.is_empty(),
+        unsettled: spent.into_iter().collect(),
+        walked,
+    }
 }
 
 /// Splits the functions with constructed product results; returns how many.
 pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
+    product_results_counted(p, next).0
+}
+
+/// [`product_results`], also reporting the rounds of the shape iteration.
+pub fn product_results_counted(p: &mut Program, next: &mut u32) -> (usize, Rounds) {
+    product_results_limited(p, next, None)
+}
+
+/// [`product_results`] with the bounds of the shape iteration (`None`:
+/// the [`Limits::default`] caps), also reporting its rounds.
+pub fn product_results_limited(
+    p: &mut Program,
+    next: &mut u32,
+    limits: Option<Limits>,
+) -> (usize, Rounds) {
+    let mut rounds = Rounds::default();
     let mut cands = HashMap::new();
     for b in &p.binds {
         // Workers already split, and wrappers (they only call a worker).
@@ -903,57 +1169,64 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         );
     }
     if cands.is_empty() {
-        return 0;
+        return (0, rounds);
     }
+    // Answers of `linear_known` are kept for this call only.
+    LINEAR.with(|c| c.borrow_mut().clear());
+    let _clear = ClearLinear;
     // Greatest fixed point: start from "anything" (None) and weaken.
-    let mut shapes: HashMap<String, Option<Shape>> =
-        cands.keys().map(|k| (k.clone(), None)).collect();
+    let lim = limits.unwrap_or_default();
     let spec = crate::ww::Spec::new(p);
     let params = crate::ww::whnf_params(p);
-    loop {
-        let mut changed = false;
-        for b in &p.binds {
-            let Some(c) = cands.get(&b.name) else {
-                continue;
-            };
-            let (_, xs, body) = split_fun(&b.expr);
-            // The parameters that every call passes evaluated.
-            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
-            let mut ev: HashSet<u32> = xs
-                .iter()
-                .enumerate()
-                .filter(|(i, x)| x.ty.is_unboxed() || pv.is_some_and(|v| v[*i]))
-                .map(|(_, x)| x.id.id)
-                .collect();
-            let mut acc = None;
-            let walk = Rets {
-                p,
-                spec: &spec,
-                me: &b.name,
-                res: &c.res,
-                cands: &cands,
-                shapes: &shapes,
-            };
-            walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
-            let new = match acc {
-                Some(s) if acceptable(p, &c.tvs, &s) => Some(s),
-                Some(_) => Some(Shape::Leaf(c.res.clone(), true)),
-                // Only divergence and calls of functions not known yet.
-                None => None,
-            };
-            let old = &shapes[&b.name];
-            let same = match (old, &new) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.same(b),
-                _ => false,
-            };
-            if !same {
-                shapes.insert(b.name.clone(), new);
-                changed = true;
-            }
+    // The shape of `f` depends on the shapes of the candidates it calls in
+    // return position: those calls make `f` their caller.
+    let mut callers: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut callees: HashMap<String, usize> = HashMap::new();
+    for b in &p.binds {
+        if !cands.contains_key(&b.name) {
+            continue;
         }
-        if !changed {
-            break;
+        let gs: HashSet<String> = return_calls(b, &cands).into_iter().collect();
+        callees.insert(b.name.clone(), gs.len());
+        for g in gs {
+            callers.entry(g).or_default().insert(b.name.clone());
+        }
+    }
+    let budget = |base: usize| -> HashMap<String, usize> {
+        callees
+            .iter()
+            .map(|(f, n)| (f.clone(), base + lim.per_callee * n))
+            .collect()
+    };
+    let first = iterate(
+        p,
+        &cands,
+        &spec,
+        &params,
+        &callers,
+        &budget(lim.free),
+        false,
+    );
+    rounds.free = first.rounds;
+    rounds.walked = first.walked;
+    let run = if first.settled {
+        first
+    } else {
+        // The first step is not monotone (BUG-0255): start again with the
+        // monotone one.
+        let run = iterate(p, &cands, &spec, &params, &callers, &budget(lim.cap), true);
+        rounds.monotone = run.rounds;
+        rounds.walked += run.walked;
+        run
+    };
+    let mut shapes = run.shapes;
+    if !run.settled {
+        // The safe answer for the shapes that may not be final: no worker.
+        // The functions returning their calls lose theirs in `keep_wanted`.
+        rounds.capped = true;
+        rounds.fell_back = run.unsettled.len();
+        for f in run.unsettled {
+            shapes.insert(f, None);
         }
     }
     let mut plans: HashMap<String, Shape> = shapes
@@ -966,7 +1239,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
     keep_wanted(p, &mut plans, &cands);
 
     if plans.is_empty() {
-        return 0;
+        return (0, rounds);
     }
     let mut workers = HashMap::new();
     let names: HashSet<String> = p.binds.iter().map(|b| b.name.clone()).collect();
@@ -1029,7 +1302,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         let lbs: Vec<Binder> = lts
             .iter()
             .map(|t| {
-                let m = if linear(p, t, &c.tvs, 0) {
+                let m = if linear(p, t, &c.tvs) {
                     Mult::One
                 } else {
                     Mult::Many
@@ -1075,20 +1348,101 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         n += 1;
         i += 2;
     }
-    n
+    (n, rounds)
 }
 
-/// Whether values of type `t` are linear (kind `LType`).
-fn linear(p: &Program, t: &Type, tvs: &[(TyVar, Kind)], depth: usize) -> bool {
+/// Whether values of type `t` are linear (kind `LType`), "linear" when
+/// that is not known ([`linear_known`], the sound side: no worker for it).
+fn linear(p: &Program, t: &Type, tvs: &[(TyVar, Kind)]) -> bool {
+    linear_known(p, t, tvs).unwrap_or(true)
+}
+
+/// The most steps of one search of [`linear_counted`] (BUG-0255).
+pub(crate) const LINEAR_STEPS: usize = 100_000;
+
+thread_local! {
+    /// The answers of [`linear_known`] during one [`product_results`]:
+    /// the shape iteration asks for the same types at every walk.
+    static LINEAR: std::cell::RefCell<HashMap<String, Option<bool>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Clears [`LINEAR`] when [`product_results_limited`] returns.
+struct ClearLinear;
+
+impl Drop for ClearLinear {
+    fn drop(&mut self) {
+        LINEAR.with(|c| c.borrow_mut().clear());
+    }
+}
+
+/// Whether values of type `t` are linear, or `None` when the search ran
+/// out of steps ([`linear_counted`]); remembered for the current call of
+/// [`product_results`].
+fn linear_known(p: &Program, t: &Type, tvs: &[(TyVar, Kind)]) -> Option<bool> {
+    // `Debug` keeps the identities of type variables.
+    let key = format!("{tvs:?} {t:?}");
+    if let Some(r) = LINEAR.with(|c| c.borrow().get(&key).copied()) {
+        return r;
+    }
+    let r = linear_counted(p, t, tvs, 0, &mut 0);
+    LINEAR.with(|c| c.borrow_mut().insert(key, r));
+    r
+}
+
+/// Whether values of type `t` are linear (kind `LType`): a type variable of
+/// kind `LType`, or a data type that is linear or has a field of a linear
+/// type, at most 8 fields deep; `None` after [`LINEAR_STEPS`] steps,
+/// adding to `steps` the types it looks at (BUG-0255).
+///
+/// The search remembers the types it found not linear and how deep: a
+/// type met again as deep or deeper has no more fields left to look at,
+/// so it is not searched again. Without that, a recursive type with many
+/// fields (the selfhost's `Expr`, about 50 fields over its constructors)
+/// was searched along every path of 8 fields, about 50^8 steps, and the
+/// CPR stage never ended. With it, each type is searched at most once per
+/// depth, and the answer is the same. A nested type (`N a` with a field
+/// `N (Pair a a)`) meets a new type on every path, hence the step bound.
+pub(crate) fn linear_counted(
+    p: &Program,
+    t: &Type,
+    tvs: &[(TyVar, Kind)],
+    depth: usize,
+    steps: &mut usize,
+) -> Option<bool> {
+    // The types found not linear, by their full form, at the least depth
+    // searched.
+    let mut not: HashMap<String, usize> = HashMap::new();
+    linear_at(p, t, tvs, depth, &mut not, steps)
+}
+
+fn linear_at(
+    p: &Program,
+    t: &Type,
+    tvs: &[(TyVar, Kind)],
+    depth: usize,
+    not: &mut HashMap<String, usize>,
+    steps: &mut usize,
+) -> Option<bool> {
+    *steps += 1;
+    if *steps > LINEAR_STEPS {
+        return None;
+    }
     if depth > 8 {
-        return false;
+        return Some(false);
     }
     match t {
-        Type::Var(v) => tvs.iter().any(|(w, k)| w == v && *k == Kind::LType),
+        Type::Var(v) => Some(tvs.iter().any(|(w, k)| w == v && *k == Kind::LType)),
         Type::Con(c, args) => {
-            let Some(d) = p.data(c) else { return false };
+            let Some(d) = p.data(c) else {
+                return Some(false);
+            };
             if d.linear {
-                return true;
+                return Some(true);
+            }
+            let key = format!("{t:?}");
+            if not.get(&key).is_some_and(|&at| at <= depth) {
+                return Some(false);
             }
             let s: Vec<(TyVar, Type)> = d
                 .params
@@ -1096,12 +1450,15 @@ fn linear(p: &Program, t: &Type, tvs: &[(TyVar, Kind)], depth: usize) -> bool {
                 .map(|x| x.0.clone())
                 .zip(args.iter().cloned())
                 .collect();
-            d.ctors
-                .iter()
-                .flat_map(|k| &k.fields)
-                .any(|f| linear(p, &f.subst_all(&s), tvs, depth + 1))
+            for f in d.ctors.iter().flat_map(|k| &k.fields) {
+                if linear_at(p, &f.subst_all(&s), tvs, depth + 1, not, steps)? {
+                    return Some(true);
+                }
+            }
+            not.insert(key, depth);
+            Some(false)
         }
-        _ => false,
+        _ => Some(false),
     }
 }
 
@@ -1142,7 +1499,7 @@ fn atoms(
             if top {
                 return e;
             }
-            let m = if linear(p, ty, tvs, 0) {
+            let m = if linear(p, ty, tvs) {
                 Mult::One
             } else {
                 Mult::Many
@@ -1387,7 +1744,7 @@ impl Tr<'_> {
                 let gbs: Vec<Binder> = gl
                     .iter()
                     .map(|t| {
-                        let m = if linear(self.p, t, &self.cands[self.me].tvs, 0) {
+                        let m = if linear(self.p, t, &self.cands[self.me].tvs) {
                             Mult::One
                         } else {
                             Mult::Many

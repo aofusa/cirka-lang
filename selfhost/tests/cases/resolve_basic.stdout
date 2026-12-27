@@ -1,0 +1,3 @@
+(module Main)
+(fn inc () ((x Prelude.Int)) Prelude.Int (block (app Prelude.+ x 1)))
+(fn twice () ((f (-> Prelude.Int Prelude.Int)) (x Prelude.Int)) Prelude.Int (block (app f (app f x))))

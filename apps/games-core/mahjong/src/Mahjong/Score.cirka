@@ -1,0 +1,769 @@
+module Mahjong.Score;
+
+-- Yaku, fu, han and points (FEAT-0323).
+--
+-- `bestScore` tries every split of the hand (`decompsOf`) and every way the
+-- winning tile can complete it (a run's gap, edge or open end, a pair, a
+-- triplet), and keeps the score with the most points. A hand without a yaku
+-- cannot win (`Nothing`); dora are added to the han only after a yaku is
+-- found. Seven pairs and thirteen orphans are scored on their own.
+--
+-- Yaku: riichi, menzen tsumo, tanyao (open hands too), pinfu, iipeikou,
+-- ryanpeikou, yakuhai (dragons, seat wind, round wind), chiitoitsu, toitoi,
+-- sanankou, honitsu, chinitsu and dora; yakuman: kokushi musou and suuankou.
+-- Left out: ippatsu, double riichi, haitei, houtei, rinshan, chankan, sanshoku,
+-- ittsu, chanta, shousangen and the other yaku (see docs/design/18-apps.md).
+import Mahjong.Hand;
+import Mahjong.Tiles;
+import Mahjong.Win;
+
+-- A set of the hand: its kind (0 run, 1 triplet, 2 quad), its tile (the
+-- lowest tile of a run) and whether it counts as open.
+data Grp { MkGrp Int Int Bool; }
+
+fn grpKind(g : Grp) -> Int {
+  match g {
+    MkGrp k _ _ => k;
+  }
+}
+
+fn grpTile(g : Grp) -> Int {
+  match g {
+    MkGrp _ t _ => t;
+  }
+}
+
+fn grpOpen(g : Grp) -> Bool {
+  match g {
+    MkGrp _ _ o => o;
+  }
+}
+
+-- How the winning tile completes the hand: the index of the set it
+-- completes (-1 for the pair), the fu of the wait (2 for a pair, gap or edge
+-- wait) and whether the wait is a two-sided run (what pinfu needs).
+data Wait { MkWait Int Int Bool; }
+
+fn waitIndex(w : Wait) -> Int {
+  match w {
+    MkWait i _ _ => i;
+  }
+}
+
+fn waitFu(w : Wait) -> Int {
+  match w {
+    MkWait _ f _ => f;
+  }
+}
+
+fn waitOpen(w : Wait) -> Bool {
+  match w {
+    MkWait _ _ o => o;
+  }
+}
+
+-- A yaku (or dora) and its han.
+data Yaku { MkYaku String Int; }
+
+fn yakuName(y : Yaku) -> String {
+  match y {
+    MkYaku n _ => n;
+  }
+}
+
+fn yakuHan(y : Yaku) -> Int {
+  match y {
+    MkYaku _ h => h;
+  }
+}
+
+-- The facts around a win: the round wind and the seat wind (kinds 27 to 30),
+-- tsumo or ron, riichi, and the number of dora (with ura dora).
+data Ctx { MkCtx Int Int Bool Bool Int; }
+
+fn ctxRound(c : Ctx) -> Int {
+  match c {
+    MkCtx r _ _ _ _ => r;
+  }
+}
+
+fn ctxSeat(c : Ctx) -> Int {
+  match c {
+    MkCtx _ s _ _ _ => s;
+  }
+}
+
+fn ctxTsumo(c : Ctx) -> Bool {
+  match c {
+    MkCtx _ _ t _ _ => t;
+  }
+}
+
+fn ctxRiichi(c : Ctx) -> Bool {
+  match c {
+    MkCtx _ _ _ r _ => r;
+  }
+}
+
+fn ctxDora(c : Ctx) -> Int {
+  match c {
+    MkCtx _ _ _ _ d => d;
+  }
+}
+
+-- A score: the han (with dora), the fu, the number of yakuman and the yaku.
+data Score { MkScore Int Int Int (List Yaku); }
+
+fn scoreHan(s : Score) -> Int {
+  match s {
+    MkScore h _ _ _ => h;
+  }
+}
+
+fn scoreFu(s : Score) -> Int {
+  match s {
+    MkScore _ f _ _ => f;
+  }
+}
+
+fn scoreYakuman(s : Score) -> Int {
+  match s {
+    MkScore _ _ y _ => y;
+  }
+}
+
+fn scoreYaku(s : Score) -> List Yaku {
+  match s {
+    MkScore _ _ _ ys => ys;
+  }
+}
+
+-- ---- dora ----
+
+-- The dora that an indicator points to.
+fn doraOf(ind : Int) -> Int {
+  if (ind < 27) {
+    ind / 9 * 9 + (ind % 9 + 1) % 9
+  } else if (ind < 31) {
+    27 + (ind - 27 + 1) % 4
+  } else {
+    31 + (ind - 31 + 1) % 3
+  }
+}
+
+-- The number of tiles that are dora for the indicators.
+fn countDora(tiles : List Int, indicators : List Int) -> Int {
+  foldl (\n, i => n + countOf (doraOf i) tiles) 0 indicators
+}
+
+-- ---- points ----
+
+fn pow2(n : Int) -> Int { if (n <= 0) { 1 } else { 2 * pow2 (n - 1) } }
+
+-- The basic points: fu * 2^(2 + han), at most 2000 (mangan); 5 han is a
+-- mangan, 6 and 7 haneman, 8 to 10 baiman, 11 and 12 sanbaiman, 13 and more
+-- (and every yakuman) 8000 each.
+fn basicPoints(han : Int, fu : Int, yakuman : Int) -> Int {
+  if (yakuman > 0) {
+    8000 * yakuman
+  } else if (han >= 13) {
+    8000
+  } else if (han >= 11) {
+    6000
+  } else if (han >= 8) {
+    4000
+  } else if (han >= 6) {
+    3000
+  } else if (han >= 5) {
+    2000
+  } else {
+    min 2000 (fu * pow2 (han + 2))
+  }
+}
+
+fn scoreBasic(s : Score) -> Int { basicPoints (scoreHan s) (scoreFu s) (scoreYakuman s) }
+
+fn roundUp100(x : Int) -> Int { (x + 99) / 100 * 100 }
+
+-- What the loser of a ron pays.
+fn ronPay(basic : Int, winnerDealer : Bool) -> Int {
+  roundUp100 (basic * if (winnerDealer) { 6 } else { 4 })
+}
+
+-- What one player pays for a tsumo: twice the basic points when the winner
+-- or the payer is the dealer, else the basic points.
+fn tsumoPay(basic : Int, winnerDealer : Bool, payerDealer : Bool) -> Int {
+  if (winnerDealer || payerDealer) { roundUp100 (basic * 2) } else { roundUp100 basic }
+}
+
+-- The name of the limit a score reaches, or "".
+fn limitName(s : Score) -> String {
+  let han = scoreHan s;
+  if (scoreYakuman s > 0) {
+    "Yakuman"
+  } else if (han >= 13) {
+    "Kazoe yakuman"
+  } else if (han >= 11) {
+    "Sanbaiman"
+  } else if (han >= 8) {
+    "Baiman"
+  } else if (han >= 6) {
+    "Haneman"
+  } else if (scoreBasic s >= 2000) {
+    "Mangan"
+  } else {
+    ""
+  }
+}
+
+fn yakuText(y : Yaku) -> String { yakuName y ++ " " ++ showInt (yakuHan y) }
+
+fn yakuListText(ys : List Yaku) -> String {
+  match ys {
+    Nil => "";
+    y :: Nil => yakuText y;
+    y :: rest => yakuText y ++ ", " ++ yakuListText rest;
+  }
+}
+
+-- ---- the ways the winning tile completes a split ----
+
+fn waysOfGroup(code : Int, idx : Int, win : Int) -> List Wait {
+  if (code < 100) {
+    if (code == win) { MkWait idx 0 False :: Nil } else { Nil }
+  } else {
+    let s = code - 100;
+    if (win == s + 1) {
+      MkWait idx 2 False :: Nil
+    } else if (win == s) {
+      MkWait idx (if (s % 9 == 6) { 2 } else { 0 }) (s % 9 /= 6) :: Nil
+    } else if (win == s + 2) {
+      MkWait idx (if (s % 9 == 0) { 2 } else { 0 }) (s % 9 /= 0) :: Nil
+    } else {
+      Nil
+    }
+  }
+}
+
+fn groupWays(codes : List Int, idx : Int, win : Int) -> List Wait {
+  match codes {
+    Nil => Nil;
+    c :: rest => append (waysOfGroup c idx win) (groupWays rest (idx + 1) win);
+  }
+}
+
+fn waysToWin(d : Decomp, win : Int) -> List Wait {
+  append
+    (if (decompPair d == win) { MkWait (0 - 1) 2 False :: Nil } else { Nil })
+    (groupWays (decompCodes d) 0 win)
+}
+
+-- ---- the sets of a hand as `Grp` ----
+
+fn codeGrp(code : Int, isOpen : Bool) -> Grp {
+  if (code >= 100) { MkGrp 0 (code - 100) False } else { MkGrp 1 code isOpen }
+}
+
+-- The sets of a split. The set at `winIdx` counts as open when `ron` (a
+-- triplet that a ron completed is not concealed).
+fn groupsFor(codes : List Int, idx : Int, winIdx : Int, ron : Bool) -> List Grp {
+  match codes {
+    Nil => Nil;
+    c :: rest => codeGrp c (ron && idx == winIdx) :: groupsFor rest (idx + 1) winIdx ron;
+  }
+}
+
+fn meldGrp(m : Meld) -> Grp {
+  match meldKind m {
+    0 => MkGrp 0 (meldTile m) True;
+    1 => MkGrp 1 (meldTile m) True;
+    3 => MkGrp 2 (meldTile m) False;
+    _ => MkGrp 2 (meldTile m) True;
+  }
+}
+
+fn isConcealedSet(g : Grp) -> Bool { grpKind g >= 1 && not (grpOpen g) }
+
+fn isRunGrp(g : Grp) -> Bool { grpKind g == 0 }
+
+fn isSetGrp(g : Grp) -> Bool { grpKind g >= 1 }
+
+fn grpSimple(g : Grp) -> Bool {
+  if (grpKind g == 0) {
+    grpTile g % 9 >= 1 && grpTile g % 9 <= 5
+  } else {
+    isSimple (grpTile g)
+  }
+}
+
+-- ---- yaku ----
+
+fn single(cond : Bool, name : String, han : Int) -> List Yaku {
+  if (cond) { MkYaku name han :: Nil } else { Nil }
+}
+
+fn sumHan(ys : List Yaku) -> Int { foldl (\n, y => n + yakuHan y) 0 ys }
+
+fn allSimple(gs : List Grp, pair : Int) -> Bool {
+  isSimple pair && foldl (\ok, g => ok && grpSimple g) True gs
+}
+
+fn hasSuit(s : Int, kinds : List Int) -> Bool {
+  foldl (\found, k => found || (k < 27 && k / 9 == s)) False kinds
+}
+
+fn numberedSuits(kinds : List Int) -> Int {
+  foldl (\n, s => if (hasSuit s kinds) { n + 1 } else { n }) 0 (0 :: 1 :: 2 :: Nil)
+}
+
+-- Honitsu (3 han closed, 2 open) and chinitsu (6 closed, 5 open).
+fn flushYaku(kinds : List Int, menzen : Bool) -> List Yaku {
+  let honors = foldl (\found, k => found || isHonor k) False kinds;
+  if (numberedSuits kinds /= 1) {
+    Nil
+  } else if (honors) {
+    single True "Honitsu" (if (menzen) { 3 } else { 2 })
+  } else {
+    single True "Chinitsu" (if (menzen) { 6 } else { 5 })
+  }
+}
+
+-- The number of pairs of identical runs.
+fn dupRuns(gs : List Grp) -> Int {
+  let starts = map grpTile (filter isRunGrp gs);
+  foldl (\n, s => n + countOf s starts / 2) 0 (range 0 26)
+}
+
+fn valuePair(pair : Int, ctx : Ctx) -> Bool {
+  isDragon pair || pair == ctxSeat ctx || pair == ctxRound ctx
+}
+
+fn tripletYaku(g : Grp, ctx : Ctx) -> List Yaku {
+  let k = grpTile g;
+  concat
+    (single (isDragon k) "Dragon" 1
+      :: single (k == ctxSeat ctx) "Seat wind" 1
+      :: single (k == ctxRound ctx) "Round wind" 1
+      :: Nil)
+}
+
+fn yakuhaiYaku(gs : List Grp, ctx : Ctx) -> List Yaku {
+  concatMap (\g => tripletYaku g ctx) (filter isSetGrp gs)
+}
+
+fn normalYaku(gs : List Grp, pair : Int, menzen : Bool, pinfu : Bool, ctx : Ctx) -> List Yaku {
+  let dups = dupRuns gs;
+  let concealed = length (filter isConcealedSet gs);
+  concat
+    (single (ctxRiichi ctx) "Riichi" 1
+      :: single (menzen && ctxTsumo ctx) "Menzen tsumo" 1
+      :: single (allSimple gs pair) "Tanyao" 1
+      :: single pinfu "Pinfu" 1
+      :: single (menzen && dups == 1) "Iipeikou" 1
+      :: single (menzen && dups >= 2) "Ryanpeikou" 3
+      :: yakuhaiYaku gs ctx
+      :: single (length (filter isSetGrp gs) == 4) "Toitoi" 2
+      :: single (concealed == 3) "Sanankou" 2
+      :: flushYaku (pair :: map grpTile gs) menzen
+      :: Nil)
+}
+
+-- The yakuman of a split: four concealed triplets.
+fn yakumanOf(gs : List Grp) -> List Yaku {
+  single (length (filter isConcealedSet gs) == 4) "Suuankou" 13
+}
+
+-- ---- fu ----
+
+fn grpFu(g : Grp) -> Int {
+  let base = if (isSimple (grpTile g)) { 2 } else { 4 };
+  let closedTimes = if (grpOpen g) { 1 } else { 2 };
+  match grpKind g {
+    0 => 0;
+    1 => base * closedTimes;
+    _ => base * closedTimes * 4;
+  }
+}
+
+fn sumFu(gs : List Grp) -> Int { foldl (\n, g => n + grpFu g) 0 gs }
+
+fn pairFu(pair : Int, ctx : Ctx) -> Int {
+  let dragon = if (isDragon pair) { 2 } else { 0 };
+  let seat = if (pair == ctxSeat ctx) { 2 } else { 0 };
+  let round = if (pair == ctxRound ctx) { 2 } else { 0 };
+  dragon + seat + round
+}
+
+-- The fu of a split: 20, 10 for a closed hand's ron, 2 for a tsumo (not
+-- pinfu), the sets, the pair and the wait, rounded up to ten (an open hand
+-- with nothing else is 30).
+fn fuOf(gs : List Grp, pair : Int, menzen : Bool, pinfu : Bool, w : Wait, ctx : Ctx) -> Int {
+  let tsumo = ctxTsumo ctx;
+  let ronFu = if (menzen && not tsumo) { 10 } else { 0 };
+  let tsumoFu = if (tsumo && not pinfu) { 2 } else { 0 };
+  let raw = 20 + ronFu + tsumoFu + sumFu gs + pairFu pair ctx + waitFu w;
+  let rounded = (raw + 9) / 10 * 10;
+  if (not menzen && rounded == 20) { 30 } else { rounded }
+}
+
+-- ---- scoring a split ----
+
+fn doraYaku(ctx : Ctx) -> List Yaku { single (ctxDora ctx > 0) "Dora" (ctxDora ctx) }
+
+fn normalScore(
+  gs : List Grp,
+  pair : Int,
+  menzen : Bool,
+  pinfu : Bool,
+  w : Wait,
+  ctx : Ctx
+) -> Maybe Score {
+  let ys = normalYaku gs pair menzen pinfu ctx;
+  if (sumHan ys == 0) {
+    Nothing
+  } else {
+    let dora = doraYaku ctx;
+    Just (MkScore (sumHan ys + sumHan dora) (fuOf gs pair menzen pinfu w ctx) 0 (append ys dora))
+  }
+}
+
+fn isPinfu(gs : List Grp, pair : Int, menzen : Bool, w : Wait, ctx : Ctx) -> Bool {
+  menzen && length (filter isRunGrp gs) == 4 && not (valuePair pair ctx) && waitOpen w
+}
+
+fn evalWin(gs : List Grp, pair : Int, menzen : Bool, w : Wait, ctx : Ctx) -> Maybe Score {
+  let pinfu = isPinfu gs pair menzen w ctx;
+  match yakumanOf gs {
+    Nil => normalScore gs pair menzen pinfu w ctx;
+    big => Just (MkScore 13 0 (length big) big);
+  }
+}
+
+fn maybeToList(m : Maybe Score) -> List Score {
+  match m {
+    Nothing => Nil;
+    Just s => s :: Nil;
+  }
+}
+
+fn wayScore(d : Decomp, melds : List Meld, ctx : Ctx, w : Wait) -> List Score {
+  let gs =
+    append (groupsFor (decompCodes d) 0 (waitIndex w) (not (ctxTsumo ctx))) (map meldGrp melds);
+  maybeToList (evalWin gs (decompPair d) (isMenzen melds) w ctx)
+}
+
+fn decompScores(d : Decomp, melds : List Meld, win : Int, ctx : Ctx) -> List Score {
+  concatMap (\w => wayScore d melds ctx w) (waysToWin d win)
+}
+
+-- Seven pairs: 2 han and 25 fu, with riichi, tsumo, tanyao and the flushes.
+fn chiitoiScore(cs : List Int, ctx : Ctx) -> List Score {
+  if (isChiitoi cs) {
+    let kinds = filter (\k => nthOr cs k 0 > 0) (range 0 33);
+    let ys =
+      concat
+        (single (ctxRiichi ctx) "Riichi" 1
+          :: single (ctxTsumo ctx) "Menzen tsumo" 1
+          :: single (foldl (\ok, k => ok && isSimple k) True kinds) "Tanyao" 1
+          :: single True "Chiitoitsu" 2
+          :: flushYaku kinds True
+          :: Nil);
+    let dora = doraYaku ctx;
+    MkScore (sumHan ys + sumHan dora) 25 0 (append ys dora) :: Nil
+  } else {
+    Nil
+  }
+}
+
+fn kokushiScore(cs : List Int) -> List Score {
+  if (kokushiShanten cs < 0) {
+    MkScore 13 0 1 (MkYaku "Kokushi musou" 13 :: Nil) :: Nil
+  } else {
+    Nil
+  }
+}
+
+fn specialScores(cs : List Int, melds : List Meld, ctx : Ctx) -> List Score {
+  match melds {
+    Nil => append (chiitoiScore cs ctx) (kokushiScore cs);
+    _ => Nil;
+  }
+}
+
+fn pickOne(best : Score, s : Score) -> Score {
+  let points = scoreBasic s;
+  let bestPoints = scoreBasic best;
+  if (points > bestPoints || (points == bestPoints && scoreHan s > scoreHan best)) {
+    s
+  } else {
+    best
+  }
+}
+
+fn pickBest(ss : List Score) -> Maybe Score {
+  match ss {
+    Nil => Nothing;
+    s :: rest => Just (foldl pickOne s rest);
+  }
+}
+
+-- The best score of a hand that wins with the tile `win`. `concealed` is
+-- the closed tiles including the winning tile, `melds` the called melds.
+-- `Nothing` when the hand is not complete or has no yaku.
+fn bestScore(concealed : List Int, melds : List Meld, win : Int, ctx : Ctx) -> Maybe Score {
+  let cs = countsOf concealed;
+  let normal = concatMap (\d => decompScores d melds win ctx) (decompsOf cs);
+  pickBest (append (specialScores cs melds ctx) normal)
+}
+
+tests {
+  -- East round, South seat: a ron with riichi, a plain ron (with `d` dora) and a tsumo.
+  fn tRiichi() -> Ctx { MkCtx 27 28 False True 0 }
+
+  fn tRon(d : Int) -> Ctx { MkCtx 27 28 False False d }
+
+  fn tTsumo() -> Ctx { MkCtx 27 28 True False 0 }
+
+  fn tWin(hand : String, melds : List Meld, wt : String, ctx : Ctx) -> Maybe Score {
+    bestScore (tilesOf hand) melds (nthOr (tilesOf wt) 0 (0 - 1)) ctx
+  }
+
+  fn tHan(m : Maybe Score) -> Int {
+    match m {
+      Nothing => 0 - 1;
+      Just s => scoreHan s;
+    }
+  }
+
+  fn tFu(m : Maybe Score) -> Int {
+    match m {
+      Nothing => 0 - 1;
+      Just s => scoreFu s;
+    }
+  }
+
+  fn tBig(m : Maybe Score) -> Int {
+    match m {
+      Nothing => 0 - 1;
+      Just s => scoreYakuman s;
+    }
+  }
+
+  fn tHas(m : Maybe Score, name : String) -> Bool {
+    match m {
+      Nothing => False;
+      Just s => foldl (\found, y => found || yakuName y == name) False (scoreYaku s);
+    }
+  }
+
+  fn tRonPay(m : Maybe Score, dealer : Bool) -> Int {
+    match m {
+      Nothing => 0 - 1;
+      Just s => ronPay (scoreBasic s) dealer;
+    }
+  }
+
+  test "published examples of ron points" do {
+    let a = tWin "234m567m345p678s55p" Nil "2m" tRiichi;
+    assertEqInt (tHan a) 3;
+    assertEqInt (tFu a) 30;
+    assertEqInt (tRonPay a False) 3900;
+    let b = tWin "345m567m222p678s44s" Nil "4m" (MkCtx 27 27 False True 0);
+    assertEqInt (tHan b) 2;
+    assertEqInt (tFu b) 40;
+    assertEqInt (tRonPay b True) 3900
+  }
+
+  test "published example of tsumo points" do {
+    let a = tWin "123m456p789s234s55m" Nil "2s" tTsumo;
+    assertEqInt (tHan a) 2;
+    assertEqInt (tFu a) 20;
+    assert (tHas a "Pinfu") "pinfu";
+    assert (tHas a "Menzen tsumo") "tsumo";
+    match a {
+      Nothing => panic "the hand wins";
+      Just s => do {
+        assertEqInt (tsumoPay (scoreBasic s) False True) 700;
+        assertEqInt (tsumoPay (scoreBasic s) False False) 400
+      };
+    }
+  }
+
+  test "basic points and limits" do {
+    assertEqInt (basicPoints 3 30 0) 960;
+    assertEqInt (basicPoints 4 30 0) 1920;
+    assertEqInt (basicPoints 4 40 0) 2000;
+    assertEqInt (basicPoints 2 25 0) 400;
+    assertEqInt (basicPoints 1 30 0) 240;
+    assertEqInt (basicPoints 5 20 0) 2000;
+    assertEqInt (basicPoints 6 30 0) 3000;
+    assertEqInt (basicPoints 8 30 0) 4000;
+    assertEqInt (basicPoints 11 30 0) 6000;
+    assertEqInt (basicPoints 13 30 0) 8000;
+    assertEqInt (basicPoints 13 0 1) 8000;
+    assertEqInt (basicPoints 13 0 2) 16000
+  }
+
+  test "payments round up to hundreds" do {
+    assertEqInt (ronPay 960 False) 3900;
+    assertEqInt (ronPay 640 True) 3900;
+    assertEqInt (ronPay 1920 False) 7700;
+    assertEqInt (ronPay 1920 True) 11600;
+    assertEqInt (ronPay 2000 False) 8000;
+    assertEqInt (ronPay 2000 True) 12000;
+    assertEqInt (ronPay 3000 False) 12000;
+    assertEqInt (ronPay 4000 False) 16000;
+    assertEqInt (ronPay 6000 True) 36000;
+    assertEqInt (ronPay 8000 False) 32000;
+    assertEqInt (ronPay 8000 True) 48000;
+    assertEqInt (ronPay 400 False) 1600;
+    assertEqInt (tsumoPay 320 False True) 700;
+    assertEqInt (tsumoPay 320 False False) 400;
+    assertEqInt (tsumoPay 1920 True True) 3900;
+    assertEqInt (tsumoPay 2000 False True) 4000;
+    assertEqInt (tsumoPay 2000 False False) 2000;
+    assertEqInt (tsumoPay 2000 True False) 4000
+  }
+
+  test "seven pairs" do {
+    let a = tWin "11m33m55m77m99m22p44p" Nil "4p" tRiichi;
+    assertEqInt (tHan a) 3;
+    assertEqInt (tFu a) 25;
+    assertEqInt (tRonPay a False) 3200;
+    assert (tHas a "Chiitoitsu") "chiitoitsu";
+    let b = tWin "22m33m55m77m22p44p66p" Nil "6p" (tRon 0);
+    assertEqInt (tHan b) 3;
+    assertEqInt (tFu b) 25;
+    assert (tHas b "Chiitoitsu") "chiitoitsu";
+    assert (tHas b "Tanyao") "of simples"
+  }
+
+  test "thirteen orphans" do {
+    let a = tWin "19m19p19s1234567z1m" Nil "1m" (tRon 0);
+    assertEqInt (tBig a) 1;
+    assertEqInt (tRonPay a False) 32000;
+    assertEqInt (tRonPay a True) 48000
+  }
+
+  test "no yaku, no win; dora are no yaku" do {
+    let a = tWin "123m456m789p123s55m" Nil "3m" (tRon 0);
+    assertEqInt (tHan a) (0 - 1);
+    let b = tWin "123m456m789p123s55m" Nil "3m" (tRon 3);
+    assertEqInt (tHan b) (0 - 1);
+    let c = tWin "123m456m789p123s55m" Nil "3m" tTsumo;
+    assertEqInt (tHan c) 1;
+    let d = tWin "123m456m789p123s55m" Nil "3m" (MkCtx 27 28 True False 2);
+    assertEqInt (tHan d) 3
+  }
+
+  test "a hand that is not complete does not win" do {
+    assertEqInt (tHan (tWin "123m456m789p124s55m" Nil "3m" tRiichi)) (0 - 1);
+    assertEqInt (tHan (tWin "123m456m789p12s55m" Nil "3m" tRiichi)) (0 - 1)
+  }
+
+  test "yakuhai" do {
+    let a = tWin "123m456p789s111z22m" Nil "3m" (MkCtx 27 27 False False 0);
+    assertEqInt (tHan a) 2;
+    assertEqInt (tFu a) 40;
+    let b = tWin "123m456p789s555z22m" Nil "3m" (MkCtx 27 28 False False 0);
+    assertEqInt (tHan b) 1;
+    assert (tHas b "Dragon") "dragon";
+    let c = tWin "123m456p789s222z22m" Nil "3m" (MkCtx 27 28 False False 0);
+    assertEqInt (tHan c) 1;
+    assert (tHas c "Seat wind") "seat wind";
+    let d = tWin "123m456p789s333z22m" Nil "3m" (MkCtx 27 28 False False 0);
+    assertEqInt (tHan d) (0 - 1)
+  }
+
+  test "open tanyao counts" do {
+    let a = tWin "234m567m678s44p" (MkMeld 1 13 :: Nil) "4p" (tRon 0);
+    assertEqInt (tHan a) 1;
+    assertEqInt (tFu a) 30;
+    assert (tHas a "Tanyao") "tanyao"
+  }
+
+  test "iipeikou, ryanpeikou and pinfu" do {
+    let a = tWin "112233m456p789s55s" Nil "6p" (tRon 0);
+    assert (tHas a "Iipeikou") "iipeikou";
+    assert (tHas a "Pinfu") "pinfu";
+    assertEqInt (tHan a) 2;
+    assertEqInt (tFu a) 30;
+    let b = tWin "112233m445566p77s" Nil "3m" (tRon 0);
+    assert (tHas b "Ryanpeikou") "ryanpeikou";
+    assertEqInt (tHan b) 3;
+    assertEqInt (tFu b) 40
+  }
+
+  test "no pinfu on a gap wait or a value pair" do {
+    let a = tWin "123m456p789s234s55m" Nil "3s" tTsumo;
+    assert (not (tHas a "Pinfu")) "gap wait";
+    assertEqInt (tFu a) 30;
+    let b = tWin "123m456p789s234s66z" Nil "2s" tTsumo;
+    assert (not (tHas b "Pinfu")) "dragon pair"
+  }
+
+  test "toitoi and sanankou" do {
+    let a = tWin "111m222p333s22z" (MkMeld 1 6 :: Nil) "2z" (MkCtx 27 29 False False 0);
+    assert (tHas a "Toitoi") "toitoi";
+    assert (tHas a "Sanankou") "sanankou";
+    assertEqInt (tHan a) 4;
+    assertEqInt (tFu a) 40
+  }
+
+  test "suuankou, and a triplet completed by a ron is not concealed" do {
+    let a = tWin "111m222p333s555z22m" Nil "2m" tTsumo;
+    assertEqInt (tBig a) 1;
+    assert (tHas a "Suuankou") "suuankou";
+    let b = tWin "111m222p333s555z22m" Nil "1m" (tRon 0);
+    assertEqInt (tBig b) 0;
+    assertEqInt (tHan b) 5
+  }
+
+  test "flushes" do {
+    let a = tWin "123m123m456m789m11z" Nil "5m" (tRon 0);
+    assert (tHas a "Honitsu") "honitsu";
+    assert (not (tHas a "Chinitsu")) "not chinitsu";
+    let b = tWin "123m123m456m789m99m" Nil "5m" (tRon 0);
+    assert (tHas b "Chinitsu") "chinitsu";
+    assert (not (tHas b "Honitsu")) "not honitsu";
+    let c = tWin "456m789m234m99m" (MkMeld 0 0 :: Nil) "9m" (tRon 0);
+    assertEqInt (tHan c) 5;
+    assert (tHas c "Chinitsu") "open chinitsu"
+  }
+
+  test "dora" do {
+    assertEqInt (doraOf 3) 4;
+    assertEqInt (doraOf 8) 0;
+    assertEqInt (doraOf 17) 9;
+    assertEqInt (doraOf 26) 18;
+    assertEqInt (doraOf 30) 27;
+    assertEqInt (doraOf 33) 31;
+    assertEqInt (doraOf 31) 32;
+    assertEqInt (countDora (tilesOf "55m5p") (3 :: Nil)) 2;
+    assertEqInt (countDora (tilesOf "55m5p") (3 :: 3 :: Nil)) 4;
+    assertEqInt (countDora (tilesOf "1m") (8 :: Nil)) 1;
+    let a = tWin "234m567m345p678s55p" Nil "2m" (MkCtx 27 28 False True 2);
+    assertEqInt (tHan a) 5;
+    assertEqInt (tRonPay a False) 8000
+  }
+
+  test "fu of sets and pairs" do {
+    assertEqInt (grpFu (MkGrp 0 0 False)) 0;
+    assertEqInt (grpFu (MkGrp 1 3 True)) 2;
+    assertEqInt (grpFu (MkGrp 1 3 False)) 4;
+    assertEqInt (grpFu (MkGrp 1 0 True)) 4;
+    assertEqInt (grpFu (MkGrp 1 27 False)) 8;
+    assertEqInt (grpFu (MkGrp 2 5 True)) 8;
+    assertEqInt (grpFu (MkGrp 2 5 False)) 16;
+    assertEqInt (grpFu (MkGrp 2 0 True)) 16;
+    assertEqInt (grpFu (MkGrp 2 0 False)) 32;
+    assertEqInt (pairFu 31 (MkCtx 27 28 False False 0)) 2;
+    assertEqInt (pairFu 27 (MkCtx 27 27 False False 0)) 4;
+    assertEqInt (pairFu 29 (MkCtx 27 28 False False 0)) 0
+  }
+
+  test "the best split is chosen" do {
+    let a = tWin "111222333m456p11z" Nil "3m" (tRon 0);
+    assert (tHas a "Iipeikou") "the runs read"
+  }
+}

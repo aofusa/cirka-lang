@@ -891,6 +891,16 @@ fn cirkalang_library_is_formatted() {
     let lib = repo_root().join("lib/cirkalang");
     let modules = discover(&lib, &["cirka"]).len();
     assert!(modules >= 28, "only {modules} modules");
+    // With CIRKA_BLESS=1 the modules are formatted first, so that a change
+    // of the canonical form (BUG-0212) shows in the bless patch.
+    if cirka_testkit::bless() {
+        let w = run_cirka(&lib, &["fmt", "--syntax=v2", "."], &[]);
+        assert_eq!(
+            w.code, 0,
+            "`cirka fmt --syntax=v2` in lib/cirkalang failed: {}",
+            w.stderr
+        );
+    }
     let r = run_cirka(&lib, &["fmt", "--check", "--syntax=v2", "."], &[]);
     assert_eq!(
         (r.code, r.stdout.as_str(), r.stderr.as_str()),
@@ -1323,6 +1333,53 @@ fn cirkalang_tuple_matches_are_clauses() {
             "-O{level}: the LLVM IR differs from that of the clauses"
         );
     }
+}
+
+/// The mutual tail calls of `tick7` and `tock7` in
+/// run/v010/wide_results_tail.cirka (seven results, more than the return
+/// registers hold) stay calls between two functions at -O2 (BUG-0213): the
+/// optimizer inlines neither into the other, and each calls the other with
+/// `musttail`, passing its own `sret` pointer on.
+#[test]
+fn cirkalang_wide_result_cycles_forward_sret() {
+    let path = repo_root().join("tests/cirkalang/run/v010/wide_results_tail.cirka");
+    let (core, _) = compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &[])
+        .unwrap_or_else(|e| panic!("wide_results_tail:\n{e}"));
+    let mut opts = cirka_driver::pipeline::Options::new("wide");
+    opts.opt_level = 2;
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-wide-results", "wide_results_tail");
+    let out = cirka_driver::pipeline::compile_core(core, "wide", &opts, false)
+        .unwrap_or_else(|_| panic!("wide_results_tail does not compile at -O2"));
+    // (the definition line of the caller, the call line)
+    let mut current = "";
+    let mut forwards: Vec<(&str, &str)> = Vec::new();
+    for l in out.llvm.lines() {
+        if let Some(rest) = l.strip_prefix("define internal tailcc ") {
+            current = rest;
+        } else if l.contains("musttail call tailcc void ")
+            && l.contains("(ptr sret(")
+            && (l.contains(") %sret, ") || l.contains(") %sret)"))
+        {
+            forwards.push((current, l.trim()));
+        }
+    }
+    let calls = |caller: &str, callee: &str| {
+        forwards.iter().any(|(def, call)| {
+            def.starts_with("void ")
+                && def.contains(caller)
+                && call.contains(callee)
+                && !call.contains(caller)
+        })
+    };
+    assert!(
+        calls("tick7", "tock7") && calls("tock7", "tick7"),
+        "no musttail call between tick7 and tock7 that passes the sret pointer on:\n{}",
+        forwards
+            .iter()
+            .map(|(def, call)| format!("{def}\n    {call}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 /// Capabilities cost nothing (FEAT-0260, spec-v0.0.7.md §1.6): a program

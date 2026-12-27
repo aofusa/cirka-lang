@@ -1,0 +1,311 @@
+-- Exact rational numbers on the natural numbers of `Calc.Nat`.
+--
+-- `MkRat negative numerator denominator`: the denominator is not zero and
+-- has no common factor with the numerator, and zero is `0/1` and not
+-- negative, so two equal numbers are the same value.
+module Calc.Rat;
+
+import Calc.Nat;
+import Data.String as S;
+import Std.Math as M;
+
+data Rat deriving (Eq, Show) { MkRat Bool (List Int) (List Int); }
+
+fn ratZero() -> Rat { MkRat False [] [1] }
+
+fn ratOfInt(n : Int) -> Rat {
+  if (n < 0) { MkRat True (natFromInt (0 - n)) [1] } else { MkRat False (natFromInt n) [1] }
+}
+
+-- The number `num / den` in the normal form (the denominator is not zero).
+fn mkRat(neg : Bool, num : List Int, den : List Int) -> Rat {
+  if (natIsZero num) {
+    ratZero
+  } else {
+    let g = natGcd num den;
+    MkRat neg (natQuot num g) (natQuot den g)
+  }
+}
+
+fn ratIsZero(x : Rat) -> Bool {
+  match x {
+    MkRat _ a _ => natIsZero a;
+  }
+}
+
+fn ratIsNeg(x : Rat) -> Bool {
+  match x {
+    MkRat n _ _ => n;
+  }
+}
+
+fn ratIsInt(x : Rat) -> Bool {
+  match x {
+    MkRat _ _ b => natIsOne b;
+  }
+}
+
+fn ratNeg(x : Rat) -> Rat {
+  match x {
+    MkRat n a b => if (natIsZero a) { x } else { MkRat (not n) a b };
+  }
+}
+
+fn ratAbs(x : Rat) -> Rat {
+  match x {
+    MkRat _ a b => MkRat False a b;
+  }
+}
+
+fn ratAdd(x : Rat, y : Rat) -> Rat {
+  match x {
+    MkRat n1 a b => match y {
+      MkRat n2 c d => {
+        let p = natMul a d;
+        let q = natMul c b;
+        let den = natMul b d;
+        if (n1 == n2) {
+          mkRat n1 (natAdd p q) den
+        } else if (natCmp p q >= 0) {
+          mkRat n1 (natSub p q) den
+        } else {
+          mkRat n2 (natSub q p) den
+        }
+      };
+    };
+  }
+}
+
+fn ratSub(x : Rat, y : Rat) -> Rat { ratAdd x (ratNeg y) }
+
+fn ratMul(x : Rat, y : Rat) -> Rat {
+  match x {
+    MkRat n1 a b => match y {
+      MkRat n2 c d => mkRat (n1 /= n2) (natMul a c) (natMul b d);
+    };
+  }
+}
+
+-- `x / y`, or `Nothing` if `y` is zero.
+fn ratDiv(x : Rat, y : Rat) -> Maybe Rat {
+  match x {
+    MkRat n1 a b => match y {
+      MkRat n2 c d => if (natIsZero c) {
+        Nothing
+      } else {
+        Just (mkRat (n1 /= n2) (natMul a d) (natMul b c))
+      };
+    };
+  }
+}
+
+-- -1, 0 or 1 as `x` is less than, equal to or greater than `y`.
+fn ratCmp(x : Rat, y : Rat) -> Int {
+  let d = ratSub x y;
+  if (ratIsZero d) {
+    0
+  } else if (ratIsNeg d) {
+    0 - 1
+  } else {
+    1
+  }
+}
+
+-- The whole number `-mag` or `mag`.
+fn wholeRat(neg : Bool, mag : List Int) -> Rat {
+  if (natIsZero mag) { ratZero } else { MkRat neg mag [1] }
+}
+
+-- The largest whole number that is not above `x`.
+fn ratFloor(x : Rat) -> Rat {
+  match x {
+    MkRat n a b => match natDivMod a b {
+      (q, r) => if (n && not (natIsZero r)) {
+        wholeRat True (natAdd q [1])
+      } else {
+        wholeRat n q
+      };
+    };
+  }
+}
+
+fn ratCeil(x : Rat) -> Rat { ratNeg (ratFloor (ratNeg x)) }
+
+-- To the nearest whole number, halves away from zero.
+fn ratRound(x : Rat) -> Rat {
+  let f = ratFloor (ratAdd (ratAbs x) (MkRat False [1] [2]));
+  if (ratIsNeg x) { ratNeg f } else { f }
+}
+
+-- `x - y * floor (x / y)`, or `Nothing` if `y` is zero.
+fn ratMod(x : Rat, y : Rat) -> Maybe Rat {
+  match ratDiv x y {
+    Nothing => Nothing;
+    Just q => Just (ratSub x (ratMul y (ratFloor q)));
+  }
+}
+
+-- `x` to the power `n` (`n >= 0`), or `Nothing` if the numerator or the
+-- denominator of the result would have more than 600 limbs. The power of a fraction in lowest terms is in lowest
+-- terms, so it is built from the powers of the numerator and the
+-- denominator, after the size is known.
+fn ratPowInt(x : Rat, n : Int) -> Maybe Rat {
+  match x {
+    MkRat neg a b => if (powLimbs a n > 600 || powLimbs b n > 600) {
+      Nothing
+    } else {
+      Just (MkRat (neg && n % 2 == 1) (natPow a n) (natPow b n))
+    };
+  }
+}
+
+-- The number of limbs of `a ^ n`: `floor (n log10 a / 9) + 1`, exact for the
+-- limit of 600 limbs up to the rounding of `log10` (a power of ten is exact).
+fn powLimbs(a : List Int, n : Int) -> Int {
+  if (natIsZero a) { 1 } else { truncate (toFloat n *. natLog10 a /. 9.0) + 1 }
+}
+
+-- The value of a whole number below 10^18 in `Int`, if it is one.
+fn ratToInt(x : Rat) -> Maybe Int {
+  match x {
+    MkRat n a b => if (natIsOne b) {
+      match limbsToInt a {
+        Nothing => Nothing;
+        Just m => Just (if (n) { 0 - m } else { m });
+      }
+    } else {
+      Nothing
+    };
+  }
+}
+
+-- The top three limbs of a number as a Float, and the number of limbs
+-- below them: the number is about that Float times 10^(9 * that).
+fn topFloat(a : List Int) -> (Float, Int) {
+  let n = length a;
+  if (n <= 3) { (natToFloat a, 0) } else { (natToFloat (dropLimbs a (n - 3)), n - 3) }
+}
+
+-- The number as a Float, also when the numerator and the denominator are
+-- both too large for one (their top limbs are divided, then scaled).
+fn ratToFloat(x : Rat) -> Float {
+  match x {
+    MkRat n a b => {
+      let f = scaleLimbs (topFloat a) (topFloat b);
+      if (n) { negateF f } else { f }
+    };
+  }
+}
+
+fn scaleLimbs(fa : (Float, Int), fb : (Float, Int)) -> Float {
+  match fa {
+    (x, ea) => match fb {
+      (y, eb) => {
+        let d = ea - eb;
+        x /. y *. M.pow 1000000000.0 (toFloat (d / 2)) *. M.pow 1000000000.0 (toFloat (d - d / 2))
+      };
+    };
+  }
+}
+
+-- The base 10 logarithm of a positive number.
+fn natLog10(a : List Int) -> Float {
+  match topFloat a {
+    (x, e) => M.log10 x +. toFloat e *. 9.0;
+  }
+}
+
+-- The natural logarithm of a positive number, also for a huge one.
+fn natLog(a : List Int) -> Float {
+  match topFloat a {
+    (x, e) => M.log x +. toFloat e *. M.log 1000000000.0;
+  }
+}
+
+-- The natural logarithm of a positive rational number.
+fn ratLog(x : Rat) -> Float {
+  match x {
+    MkRat _ a b => natLog a -. natLog b;
+  }
+}
+
+-- ---- text ----
+
+private fn cut(s : String, i : Int, j : Int) -> String { S.fromStr (S.slice (S.toStr s) i j) }
+
+-- The number written as decimal digits with an optional `.` and more
+-- digits (`12`, `1.5`, `.25`).
+fn ratOfDecimal(text : String) -> Rat {
+  match S.indexOfChar (S.toStr text) '.' {
+    Nothing => mkRat False (natOfDigits text) [1];
+    Just k => {
+      let frac = cut text (k + 1) (strLength text);
+      mkRat False (natOfDigits (cut text 0 k ++ frac)) (natPow [10] (strLength frac))
+    };
+  }
+}
+
+-- How the number is written: a whole number, a decimal fraction if it is
+-- finite (`0.125`), else `numerator/denominator`.
+fn ratText(x : Rat) -> String {
+  match x {
+    MkRat n a b => {
+      let sign = if (n) { "-" } else { "" };
+      if (natIsOne b) {
+        sign ++ natToString a
+      } else {
+        match decimalDigits b {
+          Nothing => sign ++ natToString a ++ "/" ++ natToString b;
+          Just k => sign ++ decimalText a b k;
+        }
+      }
+    };
+  }
+}
+
+-- The number of decimal digits of `1/b`, if `b` has no prime factors but 2 and 5.
+fn decimalDigits(b : List Int) -> Maybe Int {
+  match stripFactor b 2 0 {
+    (r2, twos) => match stripFactor r2 5 0 {
+      (r5, fives) => if (natIsOne r5) { Just (max twos fives) } else { Nothing };
+    };
+  }
+}
+
+-- Divides `b` by `p` as often as it goes, and counts how often.
+fn stripFactor(b : List Int, refined(p : Int | p /= 0), count : Int) -> (List Int, Int) {
+  match natDivSmall b p {
+    (q, rem) => if (rem == 0 && not (natIsZero b)) {
+      stripFactor q p (count + 1)
+    } else {
+      (b, count)
+    };
+  }
+}
+
+-- `a / b` with `k` decimal digits (`b` divides 10^k).
+fn decimalText(a : List Int, b : List Int, k : Int) -> String {
+  let digits = natToString (natMul a (natQuot (natPow [10] k) b));
+  let padded = S.replicate (max 0 (k + 1 - strLength digits)) "0" ++ digits;
+  let whole = strLength padded - k;
+  cut padded 0 whole ++ "." ++ cut padded whole (strLength padded)
+}
+
+test "rationals are normalized" {
+  assert (ratText (ratAdd (ratOfDecimal "0.5") (ratOfDecimal "0.25")) == "0.75") "sum"
+}
+
+fn textOfQuotient(x : Rat, y : Rat) -> String {
+  match ratDiv x y {
+    Nothing => "none";
+    Just q => ratText q;
+  }
+}
+
+test "a fraction that does not end is written as a fraction" {
+  assert (textOfQuotient (ratOfInt 1) (ratOfInt 3) == "1/3") "one third"
+}
+
+test "division by zero is Nothing" {
+  assert (ratDiv (ratOfInt 1) (ratOfInt 0) == Nothing) "zero"
+}

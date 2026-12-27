@@ -1,0 +1,2 @@
+-c
+echo long long > t.txt; echo s > t.txt; cat t.txt

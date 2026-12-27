@@ -1,0 +1,2 @@
+-c
+cat nosuch 2>&1 | tr a-z A-Z

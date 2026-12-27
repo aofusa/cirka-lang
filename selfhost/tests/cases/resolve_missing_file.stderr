@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/nothing.cirka:1:1: error: cannot read the file: No such file or directory

@@ -1,0 +1,5 @@
+module Main;
+
+import Util;
+
+fn f(x : Int) -> Int { Util.hidden x }

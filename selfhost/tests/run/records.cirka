@@ -1,0 +1,31 @@
+-- A data type of one constructor with several fields.
+import Data.String as S;
+
+data Account { MkAccount String Int Bool; }
+
+fn deposit(a : Account, n : Int) -> Account {
+  match a {
+    MkAccount name bal isOpen => MkAccount name (bal + n) isOpen;
+  }
+}
+
+fn closeAccount(a : Account) -> Account {
+  match a {
+    MkAccount name bal _ => MkAccount name bal False;
+  }
+}
+
+fn describeAccount(a : Account) -> String {
+  match a {
+    MkAccount name bal True => name ++ ": " ++ showInt bal;
+    MkAccount name _ False => name ++ ": closed";
+  }
+}
+
+fn main() -> IO () do {
+  let a = MkAccount "ann" 10 True;
+  putStrLn (describeAccount (deposit (deposit a 5) 7));
+  putStrLn (describeAccount (closeAccount a));
+  let accounts = map (\n => MkAccount n 0 True) ["x", "y"];
+  putStrLn (S.intercalate ", " (map describeAccount accounts))
+}

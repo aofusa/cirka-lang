@@ -1,0 +1,5 @@
+check
+--types
+--lib
+${PROJECT}/lib
+${PROJECT}/tests/inputs/check/basic.cirka

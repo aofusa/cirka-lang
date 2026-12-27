@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_mismatch.cirka:3:27: error: type mismatch
+  note: expected `String`, found `Int`

@@ -1,0 +1,77 @@
+Solitaire: type help for the commands.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS
+New game (seed 42, draw 1).
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+New game (seed 42, draw 3).
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Stock: 21  Waste: TS (3)
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Stock: 18  Waste: 4H (6)
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Stock: 21  Waste: TS (3)
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 9C
+2: ## 3H
+3: ## ## 5C
+4: ## ## ## 4C
+5: ## ## ## ## 8H
+6: ## ## ## ## ## JH
+7: ## ## ## ## ## ## 5D
+Nothing to undo.
+Bye.

@@ -1,0 +1,189 @@
+module Chess.Search;
+
+-- A small, deterministic computer player (FEAT-0322): negamax with
+-- alpha-beta pruning over the legal moves, scored by the material and a
+-- little for the position of the pieces.
+--
+-- Moves are tried captures first, then the others, each group in the
+-- order of `legalMoves` (by the square they start from). The first of the
+-- moves with the best score is played, so the same position always gives the
+-- same move.
+import Chess.Board;
+import Chess.Rules;
+import Data.Array.Unboxed (UArray, (!));
+
+-- The score of a checkmate, and a bound above every score.
+fn mateScore() -> Int { 100000 }
+
+fn infinity() -> Int { 1000000 }
+
+-- The value of the piece `p` on the square `sq`, in hundredths of a pawn:
+-- the material, plus a bonus for advanced pawns and for knights and
+-- bishops near the centre.
+fn pieceScore(p : Int, sq : Int) -> Int {
+  let f = sq % 8;
+  let r = sq / 8;
+  let rel = if (pieceColor p == 0) { r } else { 7 - r };
+  let centre = min f (7 - f) + min r (7 - r);
+  match pieceType p {
+    1 => 100 + 4 * rel;
+    2 => 320 + 5 * centre;
+    3 => 330 + 3 * centre;
+    4 => 500;
+    5 => 900;
+    _ => 0;
+  }
+}
+
+-- White's total minus black's, for the squares from `sq` up.
+fn boardScore(b : UArray Int, sq : Int, acc : Int) -> Int {
+  if (sq >= 64) {
+    acc
+  } else {
+    let p = b ! sq;
+    if (p == 0) {
+      boardScore b (sq + 1) acc
+    } else if (pieceColor p == 0) {
+      boardScore b (sq + 1) (acc + pieceScore p sq)
+    } else {
+      boardScore b (sq + 1) (acc - pieceScore p sq)
+    }
+  }
+}
+
+-- The score of a position for the side to move.
+fn evaluate(pos : Position) -> Int {
+  let white = boardScore (boardOf pos) 0 0;
+  if (sideOf pos == 0) { white } else { 0 - white }
+}
+
+fn isCapture(b : UArray Int, m : Int) -> Bool { b ! moveTo m /= 0 }
+
+fn takeCaptures(b : UArray Int, ms : List Int, wantCapture : Bool) -> List Int {
+  match ms {
+    Nil => Nil;
+    m :: rest => if (isCapture b m == wantCapture) {
+      m :: takeCaptures b rest wantCapture
+    } else {
+      takeCaptures b rest wantCapture
+    };
+  }
+}
+
+-- The moves with the captures first; each group keeps its order.
+fn orderMoves(pos : Position, ms : List Int) -> List Int {
+  append (takeCaptures (boardOf pos) ms True) (takeCaptures (boardOf pos) ms False)
+}
+
+-- The score of a position for the side to move, searched `depth` plies
+-- (`ply` is the distance from the root, so that a quicker mate scores higher).
+fn negamax(pos : Position, depth : Int, alpha : Int, beta : Int, ply : Int) -> Int {
+  let ms = legalMoves pos;
+  match ms {
+    Nil => if (inCheck pos) { ply - mateScore } else { 0 };
+    _ => if (halfOf pos >= 100) {
+      0
+    } else if (depth <= 0) {
+      evaluate pos
+    } else {
+      searchMoves pos (orderMoves pos ms) depth alpha beta ply (0 - infinity)
+    };
+  }
+}
+
+fn searchMoves(
+  pos : Position,
+  ms : List Int,
+  depth : Int,
+  alpha : Int,
+  beta : Int,
+  ply : Int,
+  best : Int
+) -> Int {
+  match ms {
+    Nil => best;
+    m :: rest => {
+      let score = 0 - negamax (makeMove pos m) (depth - 1) (0 - beta) (0 - alpha) (ply + 1);
+      let top = max best score;
+      let raised = max alpha top;
+      if (raised >= beta) { top } else { searchMoves pos rest depth raised beta ply top }
+    };
+  }
+}
+
+-- The move to play: -1 when there is none, else the first of the best
+-- moves after searching `depth` plies (at least 1).
+fn bestMove(pos : Position, depth : Int) -> Int {
+  let ms = orderMoves pos (legalMoves pos);
+  rootSearch pos ms (max 1 depth) (0 - infinity) (0 - 1) (0 - infinity)
+}
+
+fn rootSearch(
+  pos : Position,
+  ms : List Int,
+  depth : Int,
+  alpha : Int,
+  chosen : Int,
+  chosenScore : Int
+) -> Int {
+  match ms {
+    Nil => chosen;
+    m :: rest => {
+      let score = 0 - negamax (makeMove pos m) (depth - 1) (0 - infinity) (0 - alpha) 1;
+      if (score > chosenScore) {
+        rootSearch pos rest depth score m score
+      } else {
+        rootSearch pos rest depth alpha chosen chosenScore
+      }
+    };
+  }
+}
+
+tests {
+  fn expectPosition(fen : String) -> Position {
+    match parseFen fen {
+      Just p => p;
+      Nothing => panic "the FEN does not parse";
+    }
+  }
+
+  fn chosen(fen : String, depth : Int) -> String {
+    let m = bestMove (expectPosition fen) depth;
+    if (m < 0) { "none" } else { moveString m }
+  }
+
+  test "the start position is worth nothing to either side" {
+    assertEqInt (evaluate startPosition) 0
+  }
+
+  test "a side with more material scores higher" do {
+    assert (evaluate (expectPosition "4k3/8/8/8/8/8/8/Q3K3 w - - 0 1") > 800) "white queen";
+    assert (evaluate (expectPosition "4k3/8/8/8/8/8/8/Q3K3 b - - 0 1") < 0 - 800) "seen from black"
+  }
+
+  test "the player finds a mate in one" do {
+    assertEq (chosen "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1" 2) "a1a8";
+    assertEq (chosen "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1" 3) "a1a8"
+  }
+
+  test "the player takes a piece that is not defended" do {
+    assertEq (chosen "4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1" 2) "d1d5";
+    assertEq (chosen "4k3/8/8/8/3q4/8/8/3QK3 w - - 0 1" 2) "d1d4"
+  }
+
+  test "the same position always gives the same move" do {
+    assertEq (chosen startFen 2) (chosen startFen 2);
+    assertEq (chosen startFen 1) (chosen startFen 1)
+  }
+
+  test "there is no move in a stalemate or a mate" do {
+    assertEq (chosen "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1" 2) "none";
+    assertEq (chosen "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3" 2) "none"
+  }
+
+  test "a drawn position by the fifty-move rule scores zero" {
+    assertEqInt
+      (negamax (expectPosition "4k3/8/8/8/8/8/8/4K2Q w - - 100 80") 2 (0 - infinity) infinity 0)
+      0
+  }
+}

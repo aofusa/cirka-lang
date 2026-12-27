@@ -1,0 +1,2 @@
+-c
+cd a b; echo $?

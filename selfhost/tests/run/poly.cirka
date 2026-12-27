@@ -1,0 +1,37 @@
+-- Polymorphic data types and functions.
+data Pair2(a, b) { P2 a b; }
+
+fn swap[implicit a : Type, implicit b : Type](p : Pair2 a b) -> Pair2 b a {
+  match p {
+    P2 x y => P2 y x;
+  }
+}
+
+fn firstOf[implicit a : Type, implicit b : Type](p : Pair2 a b) -> a {
+  match p {
+    P2 x _ => x;
+  }
+}
+
+fn bindR[implicit e : Type, implicit a : Type, implicit b : Type](r : Result e a, k : a -> Result e b) -> Result e b {
+  match r {
+    Err x => Err x;
+    Ok v => k v;
+  }
+}
+
+fn half(n : Int) -> Result String Int { if (n % 2 == 0) { Ok (n / 2) } else { Err ("odd: " ++ showInt n) } }
+
+fn showR(r : Result String Int) -> String {
+  match r {
+    Err m => m;
+    Ok v => showInt v;
+  }
+}
+
+fn main() -> IO () do {
+  putStrLn (firstOf (swap (P2 1 "one")));
+  printInt (firstOf (P2 2 'c'));
+  putStrLn (showR (bindR (half 20) (\x => bindR (half x) half)));
+  putStrLn (showR (bindR (half 8) (\x => bindR (half x) half)))
+}

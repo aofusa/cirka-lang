@@ -1,0 +1,2 @@
+cirkas: `emit-ll` does not take `--clang`
+run `cirkas help` for the usage

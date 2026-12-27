@@ -1,0 +1,2 @@
+-c
+PATH=d1:/usr/bin:/bin; cat in.txt

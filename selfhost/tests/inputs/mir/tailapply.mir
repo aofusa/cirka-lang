@@ -1,0 +1,36 @@
+// An unknown call in tail position: `let r = apply k(k, i2); ret r` is a
+// `musttail` call of `cirka_apply_2`, so 1,000,000 steps through the
+// closure do not grow the stack.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn count(k: ptr @owned, i: ptr @owned) -> ptr {
+entry:
+  let x = proj i Int.I.v
+  let c = prim eq(x, 0)
+  switch c { 0 => step, default => done }
+done:
+  drop k
+  ret i
+step:
+  drop i
+  let x2 = prim sub(x, 1)
+  let i2 = alloc Int.I(x2)
+  dup k
+  let r = apply k(k, i2)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let k = mkclosure count()
+  dup k
+  let n = alloc Int.I(1000000)
+  let r = apply k(k, n)
+  let v = proj r Int.I.v
+  drop r
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}

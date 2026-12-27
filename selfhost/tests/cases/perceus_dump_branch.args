@@ -1,0 +1,4 @@
+emit-mir
+--mir
+--perceus
+${PROJECT}/tests/inputs/perceus/branch.mir

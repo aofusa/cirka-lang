@@ -1,0 +1,9 @@
+new 42
+show
+new 42 3
+draw
+d
+undo
+undo
+undo
+quit

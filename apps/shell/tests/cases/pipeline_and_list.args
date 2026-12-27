@@ -1,0 +1,2 @@
+-c
+echo a | cat && echo b | cat; echo x | false || echo c

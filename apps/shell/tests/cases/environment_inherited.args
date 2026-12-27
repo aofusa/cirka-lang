@@ -1,0 +1,2 @@
+-c
+echo $ZED ${ZED}x $HOME_X

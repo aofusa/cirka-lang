@@ -4120,6 +4120,258 @@ fn main() -> i64 { entry: ret 0 }
     );
 }
 
+// ---- BUG-0271: a `jump` that redefines an owned block parameter ----
+
+/// A loop whose body never consumes the old block parameter: the `jump`
+/// redefines `p` while it is still owned, so the reference leaks.
+const BUG_0271_LEAKING_LOOP: &str = "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  let q = alloc Int.I(0)
+  jump head(q)
+out:
+  drop p
+  ret 0
+}
+";
+
+#[test]
+fn jump_must_not_redefine_an_owned_block_parameter() {
+    let e = verify_errors(BUG_0271_LEAKING_LOOP);
+    assert_eq!(
+        e,
+        "error[M0100]: in function `main`, block `body`: `jump head` redefines `p` while it is still owned (it could never be dropped)\n"
+    );
+    // A `dup` before passing the parameter on keeps a second reference
+    // that nothing drops either.
+    let e = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  dup p
+  jump head(p)
+out:
+  drop p
+  ret 0
+}
+",
+    );
+    assert!(
+        e.contains("block `body`: `jump head` redefines `p` while it is still owned"),
+        "{e}"
+    );
+}
+
+/// Loops that pass the old parameter on, drop it before the jump, or
+/// carry only uncounted values (integers, static objects) still verify.
+#[test]
+fn loops_that_consume_their_block_parameters_verify() {
+    let ok = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+type Bool { False = 0 {}, True = 1 {} }
+fn pass_on(n: i64) -> i64 {
+entry:
+  let a = alloc Int.I(n)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  jump head(p)
+out:
+  drop p
+  ret 0
+}
+fn drop_first(n: i64) -> i64 {
+entry:
+  let a = alloc Int.I(n)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  drop p
+  let x1 = prim sub(x, 1)
+  let q = alloc Int.I(x1)
+  jump head(q)
+out:
+  drop p
+  ret 0
+}
+fn count(n: i64) -> i64 {
+entry:
+  jump head(n, 0)
+head(i: i64, acc: i64):
+  switch i { 0 => out, default => body }
+body:
+  let i1 = prim sub(i, 1)
+  let acc1 = prim add(acc, i)
+  jump head(i1, acc1)
+out:
+  ret acc
+}
+fn flags(n: i64) -> i64 {
+entry:
+  let f0 = alloc Bool.False()
+  jump head(f0, n)
+head(fl: ptr, i: i64):
+  switch i { 0 => out, default => body }
+body:
+  let t = alloc Bool.True()
+  let i1 = prim sub(i, 1)
+  jump head(t, i1)
+out:
+  switch fl { Bool.False => no, Bool.True => yes }
+no:
+  ret 0
+yes:
+  ret 1
+}
+fn main() -> i64 { entry: ret 0 }
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}
+
+/// Perceus drops the old block parameter of a loop before the `jump`
+/// redefines it, so its output passes the stricter check (BUG-0271).
+#[test]
+fn perceus_drops_the_old_block_parameter_of_a_loop() {
+    let src = "type Int { I = 0 { v: i64 } }
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  let q = alloc Int.I(0)
+  jump head(q)
+out:
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(
+        errs.is_empty(),
+        "{}\n{}",
+        crate::verify::render_errors(&errs),
+        print_module(&m)
+    );
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}
+
+// ---- BUG-0272: the owned result of `let _` ----
+
+/// Perceus names the owned results that `let _` discards and drops them
+/// right after: a call returning a (static) `Unit`, a call returning a
+/// boxed integer. The void externs stay `let _`.
+#[test]
+fn perceus_drops_the_owned_result_of_let_discard() {
+    let src = "type Unit { MkUnit = 0 {} }
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+fn u() -> ptr {
+entry:
+  let x = alloc Unit.MkUnit()
+  ret x
+}
+fn make(n: i64) -> ptr {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  let b = alloc Int.I(n)
+  ret b
+}
+fn main() -> i64 {
+entry:
+  let _ = call u()
+  let _ = call make(7)
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::perceus::run(&mut m);
+    let printed = print_module(&m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(
+        errs.is_empty(),
+        "{}\n{printed}",
+        crate::verify::render_errors(&errs)
+    );
+    assert!(!printed.contains("let _ = call"), "{printed}");
+    assert!(
+        printed.contains("let _ = extern cirka_write_i64(n)"),
+        "{printed}"
+    );
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!(r.stdout, "7\n");
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}
+
+#[test]
+fn let_discard_of_an_owned_result_is_a_leak() {
+    let e = verify_errors(
+        "type Int { I = 0 { v: i64 } }
+fn make(n: i64) -> ptr {
+entry:
+  let b = alloc Int.I(n)
+  ret b
+}
+fn main() -> i64 {
+entry:
+  let _ = call make(7)
+  ret 0
+}
+",
+    );
+    assert_eq!(
+        e,
+        "error[M0100]: in function `main`, block `entry`: `let _` discards an owned result, which is never dropped (missing drop / leak)\n"
+    );
+    // Results that are not counted may be discarded: integers, static
+    // objects and borrowed projections.
+    let ok = verify_errors(
+        "type Unit { MkUnit = 0 {} }
+type Box { B = 0 { x: ptr } }
+extern fn cirka_write_i64(i64) -> void
+fn one(n: i64) -> i64 {
+entry:
+  ret n
+}
+fn main() -> i64 {
+entry:
+  let _ = call one(1)
+  let _ = alloc Unit.MkUnit()
+  let _ = extern cirka_write_i64(1)
+  let u = alloc Unit.MkUnit()
+  let b = alloc Box.B(u)
+  let _ = proj b Box.B.x
+  drop b
+  ret 0
+}
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as

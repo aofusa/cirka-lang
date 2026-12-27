@@ -1,0 +1,5 @@
+resolve
+--check
+--lib
+${PROJECT}/lib
+${PROJECT}/tests/inputs/resolve/uselib.cirka

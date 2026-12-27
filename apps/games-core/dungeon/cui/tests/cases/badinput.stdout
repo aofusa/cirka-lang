@@ -1,0 +1,78 @@
+Candlecrypt: the Lantern Heart. Type help for the keys.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Unknown key 'x'. Type help.
+You bump into the rock.
+Unknown key 'z'. Type help.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Candlecrypt: the Lantern Heart
+Find the stairs on each floor and take the Lantern Heart on the last one.
+Type keys on a line (a line may hold many) or a word:
+  h j k l      walk or attack: west, south, north, east
+  y u b n      walk or attack: north-west, north-east, south-west, south-east
+  . or s       rest for a turn
+  ,            pick up the item here
+  a1 .. a9     use the item in that slot of the pack (eat, drink, wield, wear, read, ring)
+  d1 .. d9     drop the item in that slot
+  >            go down the stairs
+  i            list the pack
+  help or ?    this text
+  quit or q    leave
+Map: @ you, # rock, . floor, : corridor, > stairs, * the Lantern Heart
+  (a tile out of sight is drawn , or ; and a blank has not been seen)
+Monsters: s moss slug, r ash rat, m dusk moth, c bone crab, w lamp wraith
+Items: % bread loaf, ! mender's tonic, / chalk dagger, | bell hammer,
+  [ quilted coat, ] tin plate, ? surveyor's chart, ~ hush bell
+Name the slot, for example a1 or d2.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+You have no item 7.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Name the slot, for example a1 or d2.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+You have no item 1.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Unknown byte 195. Type help.
+Unknown byte 169. Type help.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+There is nothing here to pick up.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+There are no stairs down here.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Pack (0/8): empty. Wielding: nothing. Wearing: nothing.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Unknown key 'q'. Type help.
+Unknown key '!'. Type help.
+#####
+#@..#
+#####
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Bye.

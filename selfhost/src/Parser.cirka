@@ -1,0 +1,1098 @@
+-- The parser of the selfhost compiler: the grammar of 17-selfhost.md §1.2
+-- (a subset of spec-v0.1.0.md §3) from the tokens of `Lexer` to the tree
+-- of `Ast`.
+--
+-- Recursive descent over the list of tokens. Each parsing function takes
+-- the tokens and gives `ROk value rest` or the first error (ADR-297: the
+-- parser does not recover). The steps are chained with `bind` and small
+-- named continuations, so that the functions stay short.
+module Parser;
+
+import Ast;
+import Diag (Diag, MkDiag);
+import Lexer;
+import Text (byteAt);
+
+-- The result of a parsing function: the value and the tokens after it,
+-- or the error.
+data Res(a) {
+  ROk a (List Token);
+  RErr Diag;
+}
+
+private fn bind[implicit a : Type, implicit b : Type](
+  r : Res a,
+  k : a -> List Token -> Res b
+) -> Res b {
+  match r {
+    ROk x ts => k x ts;
+    RErr d => RErr d;
+  }
+}
+
+-- ---- tokens ----
+
+private fn tokOf(ts : List Token) -> Tok {
+  match ts {
+    MkToken t _ _ _ _ :: _ => t;
+    Nil => TEof;
+  }
+}
+
+private fn locOf(ts : List Token) -> Loc {
+  match ts {
+    MkToken _ _ _ line col :: _ => MkLoc line col;
+    Nil => MkLoc 0 0;
+  }
+}
+
+private fn next(ts : List Token) -> List Token {
+  match ts {
+    _ :: rest => rest;
+    Nil => Nil;
+  }
+}
+
+private fn isSym(ts : List Token, s : String) -> Bool {
+  match tokOf ts {
+    TSym x => x == s;
+    _ => False;
+  }
+}
+
+private fn isKw(ts : List Token, w : String) -> Bool {
+  match tokOf ts {
+    TKw x => x == w;
+    _ => False;
+  }
+}
+
+-- Whether the token is the unqualified operator `o`.
+private fn isOp(ts : List Token, o : String) -> Bool {
+  match tokOf ts {
+    TOp q x => q == "" && x == o;
+    _ => False;
+  }
+}
+
+-- The error `msg` at the first token.
+private fn errAt[implicit a : Type](ts : List Token, msg : String) -> Res a {
+  match ts {
+    MkToken _ off _ line col :: _ => RErr (MkDiag off line col msg);
+    Nil => RErr (MkDiag 0 0 0 msg);
+  }
+}
+
+private fn expected[implicit a : Type](ts : List Token, what : String) -> Res a {
+  errAt ts ("expected " ++ what ++ ", found " ++ describe (tokOf ts))
+}
+
+private fn unsupported[implicit a : Type](ts : List Token, what : String) -> Res a {
+  errAt ts (what ++ " are not supported by the selfhost compiler")
+}
+
+-- The token as the messages name it.
+fn describe(t : Tok) -> String {
+  match t {
+    TLower q x => "`" ++ qualified q x ++ "`";
+    TUpper q x => "`" ++ qualified q x ++ "`";
+    TOp q x => "`" ++ qualified q x ++ "`";
+    TInt _ => "an integer";
+    TFloat _ => "a number";
+    TChar _ => "a character literal";
+    TStr _ => "a string literal";
+    THole x => "the hole `?" ++ x ++ "`";
+    TKw w => "the keyword `" ++ w ++ "`";
+    TSym x => "`" ++ x ++ "`";
+    TEof => "the end of the file";
+  }
+}
+
+-- Skips the symbol `s`, then goes on with `k`.
+private fn skipThen[implicit a : Type](
+  s : String,
+  ts : List Token,
+  k : List Token -> Res a
+) -> Res a {
+  if (isSym ts s) { k (next ts) } else { expected ts ("`" ++ s ++ "`") }
+}
+
+-- Skips the symbol `s` and gives `x`.
+private fn after[implicit a : Type](s : String, x : a, ts : List Token) -> Res a {
+  if (isSym ts s) { ROk x (next ts) } else { expected ts ("`" ++ s ++ "`") }
+}
+
+private fn lowerName(ts : List Token) -> Res String {
+  match tokOf ts {
+    TLower q x => if (q == "") { ROk x (next ts) } else { expected ts "a name" };
+    _ => expected ts "a name";
+  }
+}
+
+private fn upperName(ts : List Token) -> Res String {
+  match tokOf ts {
+    TUpper q x => if (q == "") { ROk x (next ts) } else { expected ts "a name" };
+    _ => expected ts "a name";
+  }
+}
+
+-- A module name, possibly with dots (`Data.String`).
+private fn modName(ts : List Token) -> Res String {
+  match tokOf ts {
+    TUpper q x => ROk (qualified q x) (next ts);
+    _ => expected ts "a module name";
+  }
+}
+
+-- `(op)`: the operator in parentheses, after the `(`.
+private fn opInParens(ts : List Token) -> Res String {
+  match tokOf ts {
+    TOp q x => if (q == "") { after ")" x (next ts) } else { expected ts "an operator" };
+    _ => expected ts "an operator";
+  }
+}
+
+-- ---- lists ----
+
+-- Items separated by `,` up to `close` (an empty list is allowed), after
+-- the opening; `acc` holds the items so far, last first.
+private fn commaList[implicit a : Type](
+  item : List Token -> Res a,
+  close : String,
+  ts : List Token,
+  acc : List a
+) -> Res (List a) {
+  if (isSym ts close) { ROk (reverse acc) (next ts) } else { commaItems item close ts acc }
+}
+
+-- One item or more separated by `,`, then `close`.
+private fn commaItems[implicit a : Type](
+  item : List Token -> Res a,
+  close : String,
+  ts : List Token,
+  acc : List a
+) -> Res (List a) {
+  bind (item ts) (\x, ts1 => commaRest item close ts1 (x :: acc))
+}
+
+private fn commaRest[implicit a : Type](
+  item : List Token -> Res a,
+  close : String,
+  ts : List Token,
+  acc : List a
+) -> Res (List a) {
+  if (isSym ts ",") {
+    commaItems item close (next ts) acc
+  } else if (isSym ts close) {
+    ROk (reverse acc) (next ts)
+  } else {
+    expected ts ("`,` or `" ++ close ++ "`")
+  }
+}
+
+-- ---- modules ----
+
+-- The module of the tokens (which end with `TEof`).
+fn parseModule(ts : List Token) -> Res Module { bind (moduleHeader ts) moduleImports }
+
+-- The result of `parseModule` as the module or the error.
+fn parseResult(r : Res Module) -> Result Diag Module {
+  match r {
+    ROk m _ => Ok m;
+    RErr d => Err d;
+  }
+}
+
+private fn moduleHeader(ts : List Token) -> Res String {
+  if (isKw ts "module") { bind (modName (next ts)) (\m, ts1 => after ";" m ts1) } else { ROk "" ts }
+}
+
+private fn moduleImports(name : String, ts : List Token) -> Res Module {
+  bind (imports ts Nil) (moduleDecls name)
+}
+
+private fn moduleDecls(name : String, imps : List Import, ts : List Token) -> Res Module {
+  bind (decls ts Nil) (\ds, ts1 => ROk (MkModule name imps ds) ts1)
+}
+
+private fn imports(ts : List Token, acc : List Import) -> Res (List Import) {
+  if (isKw ts "import") {
+    bind (modName (next ts)) (\m, ts1 => bind (importDecl (locOf ts) m ts1) (importsMore acc))
+  } else {
+    ROk (reverse acc) ts
+  }
+}
+
+private fn importsMore(acc : List Import, i : Import, ts : List Token) -> Res (List Import) {
+  imports ts (i :: acc)
+}
+
+-- The rest of `import M`: `as A` and `(names)`, then `;`.
+private fn importDecl(loc : Loc, m : String, ts : List Token) -> Res Import {
+  match tokOf ts {
+    TLower q x => if (q == "" && x == "as") {
+      bind (modName (next ts)) (\a, ts1 => importNames loc m (Just a) ts1)
+    } else {
+      importNames loc m Nothing ts
+    };
+    _ => importNames loc m Nothing ts;
+  }
+}
+
+private fn importNames(loc : Loc, m : String, alias : Maybe String, ts : List Token) -> Res Import {
+  if (isSym ts "(") {
+    bind (commaList importName ")" (next ts) Nil) (\ns, ts1 => importEnd loc m alias (Just ns) ts1)
+  } else {
+    importEnd loc m alias Nothing ts
+  }
+}
+
+private fn importEnd(
+  loc : Loc,
+  m : String,
+  alias : Maybe String,
+  ns : Maybe (List String),
+  ts : List Token
+) -> Res Import {
+  after ";" (MkImport loc m alias ns) ts
+}
+
+private fn importName(ts : List Token) -> Res String {
+  match tokOf ts {
+    TLower q x => if (q == "") { ROk x (next ts) } else { expected ts "a name" };
+    TUpper q x => if (q == "") { ROk x (next ts) } else { expected ts "a name" };
+    TSym s => if (s == "(") { opInParens (next ts) } else { expected ts "a name" };
+    _ => expected ts "a name";
+  }
+}
+
+-- ---- declarations ----
+
+private fn decls(ts : List Token, acc : List Decl) -> Res (List Decl) {
+  if (isEnd ts) {
+    ROk (reverse acc) ts
+  } else if (isSym ts ";") {
+    decls (next ts) acc
+  } else if (isTestDecl ts) {
+    bind (skipTest ts) (\_, ts1 => decls ts1 acc)
+  } else {
+    bind (decl ts) (\d, ts1 => decls ts1 (d :: acc))
+  }
+}
+
+-- `test "name" ... { ... }` and `tests { ... }`: the tests of a source file
+-- that `cirka test` runs. The builds leave them out, so the parser does too:
+-- it reads over them without looking at what is inside.
+private fn isTestDecl(ts : List Token) -> Bool {
+  match tokOf ts {
+    TLower q w =>
+      q == "" && (w == "test" && isStrTok (next ts) || w == "tests" && isSym (next ts) "{");
+    _ => False;
+  }
+}
+
+private fn isStrTok(ts : List Token) -> Bool {
+  match tokOf ts {
+    TStr _ => True;
+    _ => False;
+  }
+}
+
+-- After `test` or `tests`: up to the `}` that closes the first `{`.
+private fn skipTest(ts : List Token) -> Res () { skipToBrace (next ts) }
+
+private fn skipToBrace(ts : List Token) -> Res () {
+  if (isSym ts "{") {
+    skipBraces (next ts) 1
+  } else if (isEnd ts) {
+    expected ts "`{`"
+  } else {
+    skipToBrace (next ts)
+  }
+}
+
+-- Inside braces `depth` deep.
+private fn skipBraces(ts : List Token, depth : Int) -> Res () {
+  if (isEnd ts) {
+    expected ts "`}`"
+  } else if (isSym ts "{") {
+    skipBraces (next ts) (depth + 1)
+  } else if (isSym ts "}") {
+    if (depth == 1) { ROk () (next ts) } else { skipBraces (next ts) (depth - 1) }
+  } else {
+    skipBraces (next ts) depth
+  }
+}
+
+private fn isEnd(ts : List Token) -> Bool {
+  match tokOf ts {
+    TEof => True;
+    _ => False;
+  }
+}
+
+private fn decl(ts : List Token) -> Res Decl {
+  if (isKw ts "private") { declBody True (next ts) } else { declBody False ts }
+}
+
+private fn declBody(priv : Bool, ts : List Token) -> Res Decl {
+  match tokOf ts {
+    TKw w => declKw priv (locOf ts) w ts;
+    _ => expected ts "a declaration";
+  }
+}
+
+-- The declaration that starts with the keyword `w` (the first of `ts`).
+private fn declKw(priv : Bool, loc : Loc, w : String, ts : List Token) -> Res Decl {
+  match w {
+    "fn" => bind (fnName (next ts)) (\x, ts1 => fnTParams (MkHead loc priv x) ts1);
+    "data" => dataDecl priv loc (next ts);
+    "infix" => fixity loc NonAssoc (next ts);
+    "infixl" => fixity loc LeftAssoc (next ts);
+    "infixr" => fixity loc RightAssoc (next ts);
+    "prim" => primDecl priv loc (next ts);
+    "extern" => externDecl priv loc (next ts);
+    _ => expected ts "a declaration";
+  }
+}
+
+-- ---- functions ----
+
+-- What is known of a function after its name: position, privacy, name.
+data Head { MkHead Loc Bool String; }
+
+private fn fnName(ts : List Token) -> Res String {
+  if (isSym ts "(") { opInParens (next ts) } else { lowerName ts }
+}
+
+private fn fnTParams(h : Head, ts : List Token) -> Res Decl {
+  if (isSym ts "[") {
+    bind (commaList tbind "]" (next ts) Nil) (\vs, ts1 => fnParams h vs ts1)
+  } else {
+    fnParams h Nil ts
+  }
+}
+
+-- `implicit a : Type`.
+private fn tbind(ts : List Token) -> Res String {
+  if (isKw ts "implicit") {
+    bind (lowerName (next ts)) (\a, ts1 => skipThen ":" ts1 (\ts2 => typeKind a ts2))
+  } else {
+    expected ts "`implicit`"
+  }
+}
+
+private fn typeKind(a : String, ts : List Token) -> Res String {
+  match tokOf ts {
+    TUpper q x => if (q == "" && x == "Type") { ROk a (next ts) } else { expected ts "`Type`" };
+    _ => expected ts "`Type`";
+  }
+}
+
+private fn fnParams(h : Head, vs : List String, ts : List Token) -> Res Decl {
+  if (isSym ts "(") {
+    bind (commaList param ")" (next ts) Nil) (\ps, ts1 => fnResult h vs ps ts1)
+  } else {
+    expected ts "`(`"
+  }
+}
+
+private fn param(ts : List Token) -> Res Param {
+  if (isKw ts "erased") {
+    paramName True (locOf ts) (next ts)
+  } else {
+    paramName False (locOf ts) ts
+  }
+}
+
+private fn paramName(er : Bool, loc : Loc, ts : List Token) -> Res Param {
+  bind (binder ts) (\x, ts1 => skipThen ":" ts1 (\ts2 => paramType er loc x ts2))
+}
+
+private fn paramType(er : Bool, loc : Loc, x : String, ts : List Token) -> Res Param {
+  bind (expr ts) (\t, ts1 => ROk (MkParam loc er x t) ts1)
+}
+
+-- A name or `_`.
+private fn binder(ts : List Token) -> Res String {
+  if (isSym ts "_") { ROk "_" (next ts) } else { lowerName ts }
+}
+
+private fn fnResult(h : Head, vs : List String, ps : List Param, ts : List Token) -> Res Decl {
+  if (isSym ts "->") {
+    bind (expr (next ts)) (\r, ts1 => bind (body ts1) (\b, ts2 => ROk (fnDecl h vs ps r b) ts2))
+  } else {
+    expected ts "`->`"
+  }
+}
+
+private fn fnDecl(h : Head, vs : List String, ps : List Param, r : Expr, b : Expr) -> Decl {
+  match h {
+    MkHead loc priv x => DFn loc priv x vs ps r b;
+  }
+}
+
+-- The body of a function or a branch: a block or a `do` block.
+private fn body(ts : List Token) -> Res Expr {
+  if (isSym ts "{") {
+    block ts
+  } else if (isKw ts "do") {
+    doBlock ts
+  } else {
+    expected ts "a block"
+  }
+}
+
+-- ---- data, fixity, prim, extern ----
+
+private fn dataDecl(priv : Bool, loc : Loc, ts : List Token) -> Res Decl {
+  bind (upperName ts) (\x, ts1 => dataParams priv loc x ts1)
+}
+
+private fn dataParams(priv : Bool, loc : Loc, x : String, ts : List Token) -> Res Decl {
+  if (isSym ts "(") {
+    bind (commaList lowerName ")" (next ts) Nil) (\ps, ts1 => dataCons priv loc x ps ts1)
+  } else {
+    dataCons priv loc x Nil ts
+  }
+}
+
+private fn dataCons(
+  priv : Bool,
+  loc : Loc,
+  x : String,
+  ps : List String,
+  ts : List Token
+) -> Res Decl {
+  skipThen "{" ts (\ts1 => bind (cons ts1 Nil) (\cs, ts2 => ROk (DData loc priv x ps cs) ts2))
+}
+
+-- The constructors up to `}`; the last `;` may be left out.
+private fn cons(ts : List Token, acc : List Con) -> Res (List Con) {
+  if (isSym ts "}") {
+    ROk (reverse acc) (next ts)
+  } else {
+    bind (con ts) (\c, ts1 => consRest ts1 (c :: acc))
+  }
+}
+
+private fn consRest(ts : List Token, acc : List Con) -> Res (List Con) {
+  if (isSym ts ";") {
+    cons (next ts) acc
+  } else if (isSym ts "}") {
+    ROk (reverse acc) (next ts)
+  } else {
+    expected ts "`;` or `}`"
+  }
+}
+
+private fn con(ts : List Token) -> Res Con {
+  bind (conName ts) (\x, ts1 => bind (atoms ts1 Nil) (\fs, ts2 => ROk (MkCon (locOf ts) x fs) ts2))
+}
+
+private fn conName(ts : List Token) -> Res String {
+  if (isSym ts "(") { opInParens (next ts) } else { upperName ts }
+}
+
+-- Atoms as long as they come (the fields of a constructor).
+private fn atoms(ts : List Token, acc : List Expr) -> Res (List Expr) {
+  if (atomStart ts) {
+    bind (atom ts) (\a, ts1 => atoms ts1 (a :: acc))
+  } else {
+    ROk (reverse acc) ts
+  }
+}
+
+-- `infixl 6 +, -;`.
+private fn fixity(loc : Loc, a : Assoc, ts : List Token) -> Res Decl {
+  match tokOf ts {
+    TInt p => bind (commaItems fixOp ";" (next ts) Nil) (fixityDecl loc a p);
+    _ => expected ts "a precedence";
+  }
+}
+
+private fn fixityDecl(
+  loc : Loc,
+  a : Assoc,
+  p : Int,
+  ops : List String,
+  ts : List Token
+) -> Res Decl {
+  ROk (DFixity loc a p ops) ts
+}
+
+private fn fixOp(ts : List Token) -> Res String {
+  match tokOf ts {
+    TOp q x => if (q == "") { ROk x (next ts) } else { expected ts "an operator" };
+    TSym s => if (s == "`") {
+      bind (lowerName (next ts)) (\x, ts1 => after "`" x ts1)
+    } else {
+      expected ts "an operator"
+    };
+    _ => expected ts "an operator";
+  }
+}
+
+-- `prim name : type;` (only in the selfhost's library).
+private fn primDecl(priv : Bool, loc : Loc, ts : List Token) -> Res Decl {
+  bind (primName ts) (\x, ts1 => skipThen ":" ts1 (\ts2 => primType priv loc x ts2))
+}
+
+private fn primName(ts : List Token) -> Res String {
+  match tokOf ts {
+    TUpper q x => if (q == "") { ROk x (next ts) } else { expected ts "a name" };
+    _ => fnName ts;
+  }
+}
+
+private fn primType(priv : Bool, loc : Loc, x : String, ts : List Token) -> Res Decl {
+  bind (expr ts) (\t, ts1 => after ";" (DPrim loc priv x t) ts1)
+}
+
+-- `extern "cirka" { fn name(types) -> type; ... }`.
+private fn externDecl(priv : Bool, loc : Loc, ts : List Token) -> Res Decl {
+  match tokOf ts {
+    TStr s => if (s == "cirka") {
+      skipThen "{" (next ts) (\ts1 => externFns priv loc ts1 Nil)
+    } else {
+      unsupported ts "extern blocks other than `extern \"cirka\"`"
+    };
+    _ => expected ts "a string literal";
+  }
+}
+
+private fn externFns(priv : Bool, loc : Loc, ts : List Token, acc : List ExternFn) -> Res Decl {
+  if (isSym ts "}") {
+    ROk (DExtern loc priv (reverse acc)) (next ts)
+  } else if (isKw ts "fn") {
+    bind (externFn (locOf ts) (next ts)) (\f, ts1 => externFns priv loc ts1 (f :: acc))
+  } else {
+    expected ts "`fn` or `}`"
+  }
+}
+
+private fn externFn(loc : Loc, ts : List Token) -> Res ExternFn {
+  bind (lowerName ts) (\x, ts1 => skipThen "(" ts1 (\ts2 => externParams loc x ts2))
+}
+
+private fn externParams(loc : Loc, x : String, ts : List Token) -> Res ExternFn {
+  bind (commaList expr ")" ts Nil) (externArrow loc x)
+}
+
+private fn externArrow(loc : Loc, x : String, ps : List Expr, ts : List Token) -> Res ExternFn {
+  skipThen "->" ts (externResult loc x ps)
+}
+
+private fn externResult(loc : Loc, x : String, ps : List Expr, ts : List Token) -> Res ExternFn {
+  bind (expr ts) (\r, ts1 => after ";" (MkExternFn loc x ps r) ts1)
+}
+
+-- ---- expressions ----
+
+-- `expr = lambda | arrow` (types are expressions).
+fn expr(ts : List Token) -> Res Expr {
+  if (isSym ts "\\") {
+    lambda ts
+  } else if (isSym ts "[" && isKw (next ts) "implicit") {
+    forallType ts
+  } else {
+    bind (opExpr ts) arrowRest
+  }
+}
+
+-- `[implicit a : Type, ...] -> type`: the type variables of a `prim`
+-- declaration's type.
+private fn forallType(ts : List Token) -> Res Expr {
+  bind (commaList tbind "]" (next ts) Nil) (\vs, ts1 => forallArrow (locOf ts) vs ts1)
+}
+
+private fn forallArrow(loc : Loc, vs : List String, ts : List Token) -> Res Expr {
+  skipThen "->" ts (\ts1 => bind (expr ts1) (\t, ts2 => ROk (EForall loc vs t) ts2))
+}
+
+private fn arrowRest(e : Expr, ts : List Token) -> Res Expr {
+  if (isSym ts "->") { bind (expr (next ts)) (\r, ts1 => ROk (EArrow e r) ts1) } else { ROk e ts }
+}
+
+-- An operator sequence as it is read: position, leading `-`, operands
+-- and operators (first first), and an operator with no operand after it,
+-- which only a left section (`(x +)`) allows.
+data Seq { MkSeq Loc Bool (List Expr) (List OpRef) (Maybe OpRef); }
+
+private fn opExpr(ts : List Token) -> Res Expr { bind (opSeq ts) seqDone }
+
+private fn seqDone(s : Seq, ts : List Token) -> Res Expr {
+  match s {
+    MkSeq _ _ _ _ pending => match pending {
+      Nothing => ROk (seqExpr s) ts;
+      Just _ => expected ts "an expression";
+    };
+  }
+}
+
+-- The expression of a sequence: the operand itself when it is alone.
+private fn seqExpr(s : Seq) -> Expr {
+  match s {
+    MkSeq loc neg xs ops _ => match (neg, xs) {
+      (False, [x]) => x;
+      _ => EOpSeq loc neg xs ops;
+    };
+  }
+}
+
+private fn opSeq(ts : List Token) -> Res Seq {
+  if (isOp ts "-") { seqFirst (locOf ts) True (next ts) } else { seqFirst (locOf ts) False ts }
+}
+
+private fn seqFirst(loc : Loc, neg : Bool, ts : List Token) -> Res Seq {
+  bind (operand ts) (\x, ts1 => seqRest loc neg [x] Nil ts1)
+}
+
+-- After an operand: more operators and operands. `xs` and `ops` are last
+-- first.
+private fn seqRest(
+  loc : Loc,
+  neg : Bool,
+  xs : List Expr,
+  ops : List OpRef,
+  ts : List Token
+) -> Res Seq {
+  if (isBinOp ts) {
+    bind (opRef ts) (\o, ts1 => seqOperand loc neg xs (o :: ops) ts1)
+  } else {
+    ROk (MkSeq loc neg (reverse xs) (reverse ops) Nothing) ts
+  }
+}
+
+private fn seqOperand(
+  loc : Loc,
+  neg : Bool,
+  xs : List Expr,
+  ops : List OpRef,
+  ts : List Token
+) -> Res Seq {
+  if (isSym ts ")") {
+    pendingSeq loc neg xs ops ts
+  } else {
+    bind (operand ts) (\x, ts1 => seqRest loc neg (x :: xs) ops ts1)
+  }
+}
+
+-- The sequence before an operator that ends it (the operator is first in
+-- `ops`).
+private fn pendingSeq(
+  loc : Loc,
+  neg : Bool,
+  xs : List Expr,
+  ops : List OpRef,
+  ts : List Token
+) -> Res Seq {
+  match ops {
+    o :: rest => ROk (MkSeq loc neg (reverse xs) (reverse rest) (Just o)) ts;
+    Nil => expected ts "an operator";
+  }
+}
+
+private fn isBinOp(ts : List Token) -> Bool {
+  match tokOf ts {
+    TOp _ _ => True;
+    TSym s => s == "`";
+    _ => False;
+  }
+}
+
+-- An operator, or a name in backticks.
+private fn opRef(ts : List Token) -> Res OpRef {
+  match tokOf ts {
+    TOp q x => ROk (MkOpRef (locOf ts) q x False) (next ts);
+    _ => skipThen "`" ts (\ts1 => tickName (locOf ts) ts1);
+  }
+}
+
+private fn tickName(loc : Loc, ts : List Token) -> Res OpRef {
+  match tokOf ts {
+    TLower q x => after "`" (MkOpRef loc q x True) (next ts);
+    TUpper q x => after "`" (MkOpRef loc q x True) (next ts);
+    _ => expected ts "a name";
+  }
+}
+
+-- `operand = app | closed | lambda`.
+private fn operand(ts : List Token) -> Res Expr {
+  if (isSym ts "\\") {
+    lambda ts
+  } else if (isSym ts "{") {
+    block ts
+  } else if (isKw ts "do") {
+    doBlock ts
+  } else if (isKw ts "if") {
+    ifExpr ts
+  } else if (isKw ts "match") {
+    matchExpr ts
+  } else {
+    bind (atom ts) appArgs
+  }
+}
+
+-- Application is juxtaposition: atoms as long as they come.
+private fn appArgs(f : Expr, ts : List Token) -> Res Expr {
+  if (atomStart ts) { bind (atom ts) (\a, ts1 => appArgs (EApp f a) ts1) } else { ROk f ts }
+}
+
+private fn atomStart(ts : List Token) -> Bool {
+  match tokOf ts {
+    TLower _ _ => True;
+    TUpper _ _ => True;
+    TInt _ => True;
+    TFloat _ => True;
+    TChar _ => True;
+    TStr _ => True;
+    THole _ => True;
+    TSym s => s == "_" || s == "(" || s == "[";
+    _ => False;
+  }
+}
+
+private fn atom(ts : List Token) -> Res Expr {
+  match tokOf ts {
+    TLower q x => ROk (EName (locOf ts) q x) (next ts);
+    TUpper q x => ROk (EName (locOf ts) q x) (next ts);
+    TInt v => ROk (EInt (locOf ts) v) (next ts);
+    TChar c => ROk (EChar (locOf ts) c) (next ts);
+    TStr s => ROk (EStr (locOf ts) s) (next ts);
+    TFloat _ => unsupported ts "floating-point numbers";
+    THole _ => unsupported ts "holes";
+    TSym s => symAtom s ts;
+    _ => expected ts "an expression";
+  }
+}
+
+private fn symAtom(s : String, ts : List Token) -> Res Expr {
+  if (s == "_") {
+    ROk (EWild (locOf ts)) (next ts)
+  } else if (s == "(") {
+    paren (locOf ts) (next ts)
+  } else if (s == "[") {
+    bind (commaList expr "]" (next ts) Nil) (\xs, ts1 => ROk (EList (locOf ts) xs) ts1)
+  } else {
+    expected ts "an expression"
+  }
+}
+
+-- After `(`: `()`, `(op)`, a right section `(op e)`, or an expression
+-- with what may follow it.
+private fn paren(loc : Loc, ts : List Token) -> Res Expr {
+  if (isSym ts ")") {
+    ROk (EUnit loc) (next ts)
+  } else {
+    match tokOf ts {
+      TOp q x => parenOp loc q x ts;
+      _ => parenInner loc ts;
+    }
+  }
+}
+
+-- `(op)`, or the right section `(op e)`; `(- e)` is a negation.
+private fn parenOp(loc : Loc, q : String, x : String, ts : List Token) -> Res Expr {
+  if (isSym (next ts) ")") {
+    ROk (EOpName loc q x) (next (next ts))
+  } else if (q == "" && x == "-") {
+    parenInner loc ts
+  } else {
+    let o = MkOpRef (locOf ts) q x False;
+    bind (opExpr (next ts)) (\e, ts1 => after ")" (ESectionR loc o e) ts1)
+  }
+}
+
+private fn parenInner(loc : Loc, ts : List Token) -> Res Expr {
+  if (isSym ts "\\") {
+    bind (lambda ts) (\e, ts1 => parenTail loc e ts1)
+  } else {
+    bind (opSeq ts) (\s, ts1 => parenSeq loc s ts1)
+  }
+}
+
+-- A sequence in parentheses: a left section, or an expression.
+private fn parenSeq(loc : Loc, s : Seq, ts : List Token) -> Res Expr {
+  match s {
+    MkSeq _ _ _ _ pending => match pending {
+      Just o => after ")" (ESectionL loc (seqExpr s) o) ts;
+      Nothing => bind (arrowRest (seqExpr s) ts) (\e, ts1 => parenTail loc e ts1);
+    };
+  }
+}
+
+-- After the expression in parentheses: `)`, `: type)` or `, e2, ...)`.
+private fn parenTail(loc : Loc, e : Expr, ts : List Token) -> Res Expr {
+  if (isSym ts ")") {
+    ROk e (next ts)
+  } else if (isSym ts ":") {
+    bind (expr (next ts)) (\t, ts1 => after ")" (EAnn loc e t) ts1)
+  } else if (isSym ts ",") {
+    bind (commaItems expr ")" (next ts) [e]) (\xs, ts1 => ROk (ETuple loc xs) ts1)
+  } else {
+    expected ts "`)`"
+  }
+}
+
+-- `\x, (y : T) => e`.
+private fn lambda(ts : List Token) -> Res Expr {
+  bind (commaItems lamBinder "=>" (next ts) Nil) (lambdaBody (locOf ts))
+}
+
+private fn lambdaBody(loc : Loc, bs : List Binder, ts : List Token) -> Res Expr {
+  bind (expr ts) (\e, ts1 => ROk (ELam loc bs e) ts1)
+}
+
+private fn lamBinder(ts : List Token) -> Res Binder {
+  if (isSym ts "(") {
+    bind (binder (next ts)) (\x, ts1 => skipThen ":" ts1 (typedBinder (locOf ts) x))
+  } else {
+    bind (binder ts) (\x, ts1 => ROk (MkBinder (locOf ts) x Nothing) ts1)
+  }
+}
+
+private fn typedBinder(loc : Loc, x : String, ts : List Token) -> Res Binder {
+  bind (expr ts) (\t, ts1 => after ")" (MkBinder loc x (Just t)) ts1)
+}
+
+-- ---- blocks ----
+
+-- `{ let x = e; ... e }`.
+private fn block(ts : List Token) -> Res Expr { blockItems (locOf ts) (next ts) Nil }
+
+private fn blockItems(loc : Loc, ts : List Token, acc : List LetBind) -> Res Expr {
+  if (isKw ts "let") {
+    bind (letBind (next ts)) (\l, ts1 => skipThen ";" ts1 (\ts2 => blockItems loc ts2 (l :: acc)))
+  } else {
+    bind (expr ts) (\e, ts1 => blockEnd (EBlock loc (reverse acc) e) ts1)
+  }
+}
+
+-- The end of a block: an optional `;`, then `}`.
+private fn blockEnd(e : Expr, ts : List Token) -> Res Expr {
+  if (isSym ts ";") { after "}" e (next ts) } else { after "}" e ts }
+}
+
+-- `x : T = e` (after `let`).
+private fn letBind(ts : List Token) -> Res LetBind {
+  bind (lowerName ts) (\x, ts1 => letType (locOf ts) x ts1)
+}
+
+private fn letType(loc : Loc, x : String, ts : List Token) -> Res LetBind {
+  if (isSym ts ":") {
+    bind (expr (next ts)) (\t, ts1 => letValue loc x (Just t) ts1)
+  } else {
+    letValue loc x Nothing ts
+  }
+}
+
+private fn letValue(loc : Loc, x : String, t : Maybe Expr, ts : List Token) -> Res LetBind {
+  skipThen "=" ts (\ts1 => bind (expr ts1) (\v, ts2 => ROk (MkLet loc x t v) ts2))
+}
+
+-- `do { stmt; ... }`.
+private fn doBlock(ts : List Token) -> Res Expr {
+  skipThen "{" (next ts) (\ts1 => doItems (locOf ts) ts1 Nil)
+}
+
+private fn doItems(loc : Loc, ts : List Token, acc : List Stmt) -> Res Expr {
+  bind (stmt ts) (\s, ts1 => doAfter loc ts1 (s :: acc))
+}
+
+private fn doAfter(loc : Loc, ts : List Token, acc : List Stmt) -> Res Expr {
+  if (isSym ts "}") {
+    ROk (EDo loc (reverse acc)) (next ts)
+  } else if (isSym ts ";") {
+    if (isSym (next ts) "}") {
+      ROk (EDo loc (reverse acc)) (next (next ts))
+    } else {
+      doItems loc (next ts) acc
+    }
+  } else {
+    expected ts "`;` or `}`"
+  }
+}
+
+private fn stmt(ts : List Token) -> Res Stmt {
+  if (isKw ts "let") {
+    bind (letBind (next ts)) (\l, ts1 => ROk (SLet l) ts1)
+  } else if (isSym (next ts) "<-") {
+    bind (lowerName ts) (\x, ts1 => bind (expr (next ts1)) (bindStmt (locOf ts) x))
+  } else {
+    bind (expr ts) (\e, ts1 => ROk (SExpr e) ts1)
+  }
+}
+
+private fn bindStmt(loc : Loc, x : String, e : Expr, ts : List Token) -> Res Stmt {
+  ROk (SBind loc x e) ts
+}
+
+-- `if (c) body else if (d) body else body`.
+private fn ifExpr(ts : List Token) -> Res Expr {
+  bind (condition (next ts)) (\c, ts1 => bind (body ts1) (\a, ts2 => ifElse (locOf ts) c a ts2))
+}
+
+private fn condition(ts : List Token) -> Res Expr {
+  skipThen "(" ts (\ts1 => bind (expr ts1) (\c, ts2 => after ")" c ts2))
+}
+
+private fn ifElse(loc : Loc, c : Expr, a : Expr, ts : List Token) -> Res Expr {
+  if (isKw ts "else") {
+    bind (elseBranch (next ts)) (\b, ts1 => ROk (EIf loc c a b) ts1)
+  } else {
+    expected ts "`else`"
+  }
+}
+
+private fn elseBranch(ts : List Token) -> Res Expr {
+  if (isKw ts "if") { ifExpr ts } else { body ts }
+}
+
+-- `match e { p => e; ... }`.
+private fn matchExpr(ts : List Token) -> Res Expr {
+  bind (opExpr (next ts)) (\x, ts1 => skipThen "{" ts1 (\ts2 => alts (locOf ts) x ts2 Nil))
+}
+
+private fn alts(loc : Loc, x : Expr, ts : List Token, acc : List Alt) -> Res Expr {
+  if (isSym ts "}") {
+    ROk (EMatch loc x (reverse acc)) (next ts)
+  } else {
+    bind (alt ts) (\a, ts1 => altsRest loc x ts1 (a :: acc))
+  }
+}
+
+private fn altsRest(loc : Loc, x : Expr, ts : List Token, acc : List Alt) -> Res Expr {
+  if (isSym ts ";") {
+    alts loc x (next ts) acc
+  } else if (isSym ts "}") {
+    ROk (EMatch loc x (reverse acc)) (next ts)
+  } else {
+    expected ts "`;` or `}`"
+  }
+}
+
+private fn alt(ts : List Token) -> Res Alt {
+  bind (pat ts) (\p, ts1 => skipThen "=>" ts1 (altBody p))
+}
+
+private fn altBody(p : Pat, ts : List Token) -> Res Alt {
+  bind (expr ts) (\e, ts1 => ROk (MkAlt p e) ts1)
+}
+
+-- ---- patterns ----
+
+-- `pat = conPat { ConOp conPat }` (constructor operators start with `:`).
+private fn pat(ts : List Token) -> Res Pat {
+  bind (conPat ts) (\p, ts1 => patRest (locOf ts) [p] Nil ts1)
+}
+
+private fn patRest(loc : Loc, ps : List Pat, ops : List OpRef, ts : List Token) -> Res Pat {
+  if (isConOp ts) {
+    bind (opRef ts) (\o, ts1 => bind (conPat ts1) (\p, ts2 => patRest loc (p :: ps) (o :: ops) ts2))
+  } else {
+    ROk (patSeq loc (reverse ps) (reverse ops)) ts
+  }
+}
+
+private fn patSeq(loc : Loc, ps : List Pat, ops : List OpRef) -> Pat {
+  match ps {
+    [p] => p;
+    _ => POpSeq loc ps ops;
+  }
+}
+
+private fn isConOp(ts : List Token) -> Bool {
+  match tokOf ts {
+    TOp _ x => byteAt x 0 == 58;
+    _ => False;
+  }
+}
+
+private fn conPat(ts : List Token) -> Res Pat {
+  match tokOf ts {
+    TUpper q x => bind (apats (next ts) Nil) (\ps, ts1 => ROk (PCon (locOf ts) q x ps) ts1);
+    _ => apat ts;
+  }
+}
+
+private fn apats(ts : List Token, acc : List Pat) -> Res (List Pat) {
+  if (apatStart ts) {
+    bind (apat ts) (\p, ts1 => apats ts1 (p :: acc))
+  } else {
+    ROk (reverse acc) ts
+  }
+}
+
+private fn apatStart(ts : List Token) -> Bool {
+  match tokOf ts {
+    TLower _ _ => True;
+    TUpper _ _ => True;
+    TInt _ => True;
+    TChar _ => True;
+    TStr _ => True;
+    TSym s => s == "_" || s == "(" || s == "[";
+    TOp q x => q == "" && x == "-";
+    _ => False;
+  }
+}
+
+private fn apat(ts : List Token) -> Res Pat {
+  match tokOf ts {
+    TLower q x => if (q == "") {
+      ROk (PVar (locOf ts) x) (next ts)
+    } else {
+      expected ts "a pattern"
+    };
+    TUpper q x => ROk (PCon (locOf ts) q x Nil) (next ts);
+    TInt v => ROk (PInt (locOf ts) v) (next ts);
+    TChar c => ROk (PChar (locOf ts) c) (next ts);
+    TStr s => ROk (PStr (locOf ts) s) (next ts);
+    TSym s => symPat s ts;
+    TOp _ _ => negPat ts;
+    _ => expected ts "a pattern";
+  }
+}
+
+private fn symPat(s : String, ts : List Token) -> Res Pat {
+  if (s == "_") {
+    ROk (PWild (locOf ts)) (next ts)
+  } else if (s == "(") {
+    parenPat (locOf ts) (next ts)
+  } else if (s == "[") {
+    bind (commaList pat "]" (next ts) Nil) (\ps, ts1 => ROk (PList (locOf ts) ps) ts1)
+  } else {
+    expected ts "a pattern"
+  }
+}
+
+-- `-1`: a negative integer.
+private fn negPat(ts : List Token) -> Res Pat {
+  if (isOp ts "-") {
+    match tokOf (next ts) {
+      TInt v => ROk (PInt (locOf ts) (0 - v)) (next (next ts));
+      _ => expected (next ts) "an integer";
+    }
+  } else {
+    expected ts "a pattern"
+  }
+}
+
+-- After `(`: `()`, `(p)` or a tuple.
+private fn parenPat(loc : Loc, ts : List Token) -> Res Pat {
+  if (isSym ts ")") {
+    ROk (PUnit loc) (next ts)
+  } else {
+    bind (pat ts) (\p, ts1 => parenPatTail loc p ts1)
+  }
+}
+
+private fn parenPatTail(loc : Loc, p : Pat, ts : List Token) -> Res Pat {
+  if (isSym ts ")") {
+    ROk p (next ts)
+  } else if (isSym ts ",") {
+    bind (commaItems pat ")" (next ts) [p]) (\ps, ts1 => ROk (PTuple loc ps) ts1)
+  } else {
+    expected ts "`)` or `,`"
+  }
+}

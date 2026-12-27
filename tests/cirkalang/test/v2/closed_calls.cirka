@@ -1,0 +1,41 @@
+-- syntax: v2
+-- v2-only: a regression test of the checker (BUG-0250), with no legacy twin
+-- The checker runs no computation that no type depends on (BUG-0250): a
+-- loop of 10^7 steps and a list of 10^6 elements, made from closed
+-- arguments in a `let`, in the scrutinee of a `match` and in the condition
+-- of an `if`, in the tests and in `main`, are checked as quickly as with
+-- open arguments. The tests run them.
+module Main;
+
+fn spin(n : Int, acc : Int) -> Int {
+  if (n == 0) { acc } else { spin (n - 1) (acc + 1) }
+}
+
+fn upTo(n : Int, acc : List Int) -> List Int {
+  if (n == 0) { acc } else { upTo (n - 1) (n :: acc) }
+}
+
+fn main() -> IO () {
+  let a = spin 10000000 0;
+  let b = if (spin 10000000 0 == a) { 1 } else { 2 };
+  let c = match length (upTo 1000000 Nil) {
+    1000000 => 3;
+    _ => 4;
+  };
+  printInt (a + b + c)
+}
+
+test "closed calls in a let, a match and an if" {
+  let a = spin 10000000 0;
+  let b = if (spin 10000000 0 == a) { 1 } else { 2 };
+  let c = match length (upTo 1000000 Nil) {
+    1000000 => 3;
+    _ => 4;
+  };
+  assertEqInt (a + b + c) 10000004
+}
+
+test "closed conditions" do {
+  assert (spin 10000000 0 == 10000000 && length (upTo 1000000 Nil) == 1000000) "both";
+  if (spin 1000000 0 == 1000000) { pure () } else { panic "spin" }
+}

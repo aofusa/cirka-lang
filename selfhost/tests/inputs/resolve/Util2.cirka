@@ -1,0 +1,3 @@
+module Util2;
+
+fn double(x : Int) -> Int { x + x }

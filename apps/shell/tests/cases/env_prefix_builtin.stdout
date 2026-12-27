@@ -1,0 +1,6 @@
+CIRKA_LEAK_CHECK=1
+HOME=${WORK}
+LANG=C.UTF-8
+PATH=/usr/local/bin:/usr/bin:/bin
+TERM=dumb
+ZZ=1

@@ -1,0 +1,13 @@
+Solitaire: type help for the commands.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS
+Not a deck: give the 52 cards once each, for example AC 2C ... KS.
+Unknown command: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.... Type help.
+Bye.

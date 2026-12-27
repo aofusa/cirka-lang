@@ -1,0 +1,9 @@
+module Main;
+
+import Data.String as S;
+
+-- A comment that ends the line.
+fn main() -> IO () do {
+  let x = A.B.c + S.length (S.toStr "hi");
+  putStrLn (showInt x) --> done
+}

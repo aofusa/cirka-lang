@@ -1,0 +1,11 @@
+-- Actions as values, `pure` and `>>=` with the world token.
+fn twice(act : IO ()) -> IO () do {
+  act;
+  act
+}
+
+fn main() -> IO () do {
+  n <- pure 5;
+  twice (printInt n);
+  pure n >>= \m => printInt m
+}

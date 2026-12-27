@@ -1,0 +1,53 @@
+// Perceus: a variable used twice is dup'ed before its first use, and each
+// branch of a `switch` drops at its head what it does not use.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn add(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let x = proj a Int.I.v
+  let y = proj b Int.I.v
+  let s = prim add(x, y)
+  let r = alloc Int.I(s)
+  ret r
+}
+
+// twice a = a + a
+fn twice(a: ptr @owned) -> ptr {
+entry:
+  let r = call add(a, a)
+  ret r
+}
+
+// pick c a b: twice a when c is 0, else b.
+fn pick(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  switch c { 0 => zero, default => other }
+zero:
+  let r = call twice(a)
+  ret r
+other:
+  ret b
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(5)
+  let b = alloc Int.I(7)
+  let r1 = call pick(0, a, b)
+  let _ = call show(r1)
+  let c = alloc Int.I(5)
+  let d = alloc Int.I(7)
+  let r2 = call pick(1, c, d)
+  let _ = call show(r2)
+  ret 0
+}

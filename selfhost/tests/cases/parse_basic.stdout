@@ -1,0 +1,7 @@
+(module Demo)
+(import Data.String as S)
+(import Std.Env (args))
+(infixr 5 ++)
+(data Shape (a) (Circle Int) (Pair a (app List a)) (None))
+(fn area (a) ((s (app Shape a)) (erased k Int)) Int (block (let w 2) (match s (=> (Circle r) (ops r * r - w)) (=> (Pair _ (ops x :: _)) (app (section-r + 1) x)) (=> _ (if (ops k == (ops - 1)) (block 0) (block (ops - 3)))))))
+(private-fn go () () (app IO ()) (do (<- xs args) (let n (app S.length (app S.toStr "abc"))) (app putStrLn (ops (app showInt n) ++ "!"))))

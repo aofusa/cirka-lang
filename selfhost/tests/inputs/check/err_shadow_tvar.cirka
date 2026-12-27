@@ -1,0 +1,3 @@
+module Main;
+
+fn f[implicit a : Type](a : Int, y : a) -> a { y }

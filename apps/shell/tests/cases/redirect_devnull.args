@@ -1,0 +1,2 @@
+-c
+cat nosuch 2> /dev/null; echo $?

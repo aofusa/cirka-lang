@@ -1,0 +1,31 @@
+Candlecrypt: the Lantern Heart. Type help for the keys.
+#######
+#@...*#
+#######
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0
+Candlecrypt: the Lantern Heart
+Find the stairs on each floor and take the Lantern Heart on the last one.
+Type keys on a line (a line may hold many) or a word:
+  h j k l      walk or attack: west, south, north, east
+  y u b n      walk or attack: north-west, north-east, south-west, south-east
+  . or s       rest for a turn
+  ,            pick up the item here
+  a1 .. a9     use the item in that slot of the pack (eat, drink, wield, wear, read, ring)
+  d1 .. d9     drop the item in that slot
+  >            go down the stairs
+  i            list the pack
+  help or ?    this text
+  quit or q    leave
+Map: @ you, # rock, . floor, : corridor, > stairs, * the Lantern Heart
+  (a tile out of sight is drawn , or ; and a blank has not been seen)
+Monsters: s moss slug, r ash rat, m dusk moth, c bone crab, w lamp wraith
+Items: % bread loaf, ! mender's tonic, / chalk dagger, | bell hammer,
+  [ quilted coat, ] tin plate, ? surveyor's chart, ~ hush bell
+You lift the Lantern Heart. Its light fills the vault.
+#######
+#....@#
+#######
+Floor 1/5  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 297 (Fed)  Turn 3
+
+You win! The Lantern Heart is yours.
+Floor 1, turns 3, level 1, kills 0.

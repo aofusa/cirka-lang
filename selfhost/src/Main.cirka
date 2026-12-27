@@ -1,0 +1,337 @@
+-- `cirkas`, the selfhost compiler of CirkaLang (17-selfhost.md): the
+-- command line.
+--
+-- Exit codes (17-selfhost.md §8.2): 0 success, 1 errors in the input, 2 a
+-- wrong command line, 3 an internal error.
+module Main;
+
+import Data.String as S;
+import Std.Env (args);
+import Std.Fs (readFile);
+import Std.IO (IOError, ePutStr, message);
+import Diag (Diag, isInternal, render);
+import Ast (showModule);
+import Lexer (Token, lex, showTokens);
+import Parser (parseModule, parseResult);
+import Resolve (MkProblem, Resolved, resolveProgram, showProgram);
+import Typecheck (checkProgram, showChecked);
+import Build (buildCommand);
+
+fn main(fs : Cap FileSystem, p : Cap Process) -> IO () do {
+  argv <- args;
+  code <- command fs p argv;
+  if (code == 0) { pure () } else { exit code }
+}
+
+-- Runs the command line `argv` and gives the exit code.
+fn command(erased fs : Cap FileSystem, erased p : Cap Process, argv : List String) -> IO Int {
+  match argv {
+    Nil => usageError "no command given";
+    cmd :: rest => dispatch fs p cmd rest;
+  }
+}
+
+private fn dispatch(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  rest : List String
+) -> IO Int {
+  match cmd {
+    "lex" => fileCommand fs Tokens rest;
+    "parse" => fileCommand fs Tree rest;
+    "resolve" => programCommand fs Resolving rest;
+    "check" => programCommand fs Checking rest;
+    "emit-mir" => buildCommand fs p cmd rest;
+    "emit-ll" => buildCommand fs p cmd rest;
+    "build" => buildCommand fs p cmd rest;
+    "run" => buildCommand fs p cmd rest;
+    "help" => help;
+    "--help" => help;
+    _ => other cmd;
+  }
+}
+
+-- An unknown command.
+private fn other(cmd : String) -> IO Int { usageError ("unknown command `" ++ cmd ++ "`") }
+
+private fn usageError(msg : String) -> IO Int do {
+  ePutStr ("cirkas: " ++ msg ++ "\n" ++ "run `cirkas help` for the usage\n");
+  pure 2
+}
+
+private fn help() -> IO Int do {
+  putStrLn "usage: cirkas <command> [options] <input>";
+  putStrLn "";
+  putStrLn "commands:";
+  putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
+  putStrLn
+    "  build    --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR";
+  putStrLn
+    "  run      --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS...]";
+  putStrLn "  emit-mir --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR";
+  putStrLn "  emit-ll  --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR";
+  putStrLn "  lex      [--check] FILE...         print the tokens";
+  putStrLn "  parse    [--check] FILE...         print the syntax tree";
+  putStrLn "  resolve  [--check] --lib DIR FILE|DIR...  print the resolved names";
+  putStrLn "  help                               print this text";
+  pure 0
+}
+
+-- ---- lex and parse ----
+
+-- What a command on files prints for each file: its tokens or its tree.
+data Mode {
+  Tokens;
+  Tree;
+}
+
+-- `lex|parse [--check] FILE...`: the dump of each file, or with
+-- `--check` only its errors.
+private fn fileCommand(erased fs : Cap FileSystem, mode : Mode, rest : List String) -> IO Int {
+  match rest {
+    Nil => usageError ("`" ++ modeName mode ++ "` needs a file");
+    first :: files => if (first == "--check") {
+      fileAll fs mode True files
+    } else {
+      fileAll fs mode False rest
+    };
+  }
+}
+
+private fn modeName(mode : Mode) -> String {
+  match mode {
+    Tokens => "lex";
+    Tree => "parse";
+  }
+}
+
+private fn fileAll(
+  erased fs : Cap FileSystem,
+  mode : Mode,
+  check : Bool,
+  files : List String
+) -> IO Int {
+  match filter isOption files {
+    Nil => if (length files == 0) {
+      usageError ("`" ++ modeName mode ++ "` needs a file")
+    } else {
+      eachFile fs (MkJob mode check (length files > 1)) files 0
+    };
+    opt :: _ => usageError ("unknown option `" ++ opt ++ "`");
+  }
+}
+
+private fn isOption(arg : String) -> Bool { S.startsWith (S.toStr arg) "-" }
+
+-- What to do with each file: the mode, whether only to check, and
+-- whether there are several files.
+data Job { MkJob Mode Bool Bool; }
+
+-- Does the job on each of `files` in turn; `code` is the largest exit code
+-- so far.
+private fn eachFile(
+  erased fs : Cap FileSystem,
+  job : Job,
+  files : List String,
+  code : Int
+) -> IO Int {
+  match files {
+    Nil => pure code;
+    f :: more => do {
+      c <- oneFile fs job f;
+      eachFile fs job more (if (c > code) { c } else { code })
+    };
+  }
+}
+
+private fn oneFile(erased fs : Cap FileSystem, job : Job, path : String) -> IO Int do {
+  r <- readFile fs path;
+  match r {
+    Err e => cannotRead path e;
+    Ok src => source job path src;
+  }
+}
+
+private fn source(job : Job, path : String, src : String) -> IO Int {
+  match job {
+    MkJob mode check several => match lex src {
+      (toks, errs) => match mode {
+        Tokens => do {
+          if (check) { pure () } else { putStr (header several path ++ showTokens toks) };
+          reportAll path errs
+        };
+        Tree => if (isNil errs) {
+          parseTokens check several path toks
+        } else {
+          reportAll path errs
+        };
+      };
+    };
+  }
+}
+
+private fn isNil(errs : List Diag) -> Bool {
+  match errs {
+    Nil => True;
+    _ => False;
+  }
+}
+
+-- The tree of the tokens (which have no lexical errors), or its first
+-- error.
+private fn parseTokens(check : Bool, several : Bool, path : String, toks : List Token) -> IO Int {
+  match parseResult (parseModule toks) {
+    Err d => reportAll path [d];
+    Ok m => do {
+      if (check) { pure () } else { putStr (header several path ++ showModule m) };
+      pure 0
+    };
+  }
+}
+
+-- With several files, each dump starts with the line `-- path`.
+private fn header(several : Bool, path : String) -> String {
+  if (several) { "-- " ++ path ++ "\n" } else { "" }
+}
+
+-- ---- resolve and check ----
+
+-- What a command on programs does: resolve the names, or check the types.
+data Stage {
+  Resolving;
+  Checking;
+}
+
+private fn stageName(stage : Stage) -> String {
+  match stage {
+    Resolving => "resolve";
+    Checking => "check";
+  }
+}
+
+-- The option of a command on programs: `--check` (print nothing) for
+-- `resolve`, `--types` (print the types) for `check`.
+private fn stageFlag(stage : Stage) -> String {
+  match stage {
+    Resolving => "--check";
+    Checking => "--types";
+  }
+}
+
+-- The options of a command on programs: whether its flag is given, the
+-- library's directory, and the inputs (last first while they are read).
+data ProgramArgs { MkProgramArgs Bool (Maybe String) (List String); }
+
+-- What to do with each program: the stage, the library's directory,
+-- whether the flag is given, and whether there are several inputs.
+data ProgramJob { MkProgramJob Stage String Bool Bool; }
+
+-- `resolve [--check] --lib DIR FILE|DIR...`: the names of each program
+-- resolved; `check [--types] --lib DIR FILE|DIR...`: its types checked.
+-- Each stops at the first error of a program.
+private fn programCommand(erased fs : Cap FileSystem, stage : Stage, rest : List String) -> IO Int {
+  match programArgs (stageFlag stage) rest False Nothing Nil {
+    Err msg => usageError msg;
+    Ok (MkProgramArgs flag lib inputs) => match lib {
+      Nothing => usageError ("`" ++ stageName stage ++ "` needs `--lib DIR`");
+      Just dir => match inputs {
+        Nil => usageError ("`" ++ stageName stage ++ "` needs a file");
+        _ => programEach fs (MkProgramJob stage dir flag (length inputs > 1)) inputs 0;
+      };
+    };
+  }
+}
+
+private fn programArgs(
+  flagName : String,
+  items : List String,
+  flag : Bool,
+  lib : Maybe String,
+  inputs : List String
+) -> Result String ProgramArgs {
+  match items {
+    Nil => Ok (MkProgramArgs flag lib (reverse inputs));
+    a :: rest => if (a == flagName) {
+      programArgs flagName rest True lib inputs
+    } else if (a == "--lib") {
+      match rest {
+        Nil => Err "`--lib` needs a directory";
+        dir :: more => programArgs flagName more flag (Just dir) inputs;
+      }
+    } else if (isOption a) {
+      Err ("unknown option `" ++ a ++ "`")
+    } else {
+      programArgs flagName rest flag lib (a :: inputs)
+    };
+  }
+}
+
+-- Does the job on each input in turn; `code` is the largest exit code so
+-- far.
+private fn programEach(
+  erased fs : Cap FileSystem,
+  job : ProgramJob,
+  inputs : List String,
+  code : Int
+) -> IO Int {
+  match inputs {
+    Nil => pure code;
+    f :: more => do {
+      c <- programInput fs job f;
+      programEach fs job more (if (c > code) { c } else { code })
+    };
+  }
+}
+
+private fn programInput(erased fs : Cap FileSystem, job : ProgramJob, input : String) -> IO Int {
+  match job {
+    MkProgramJob stage lib flag several => do {
+      r <- resolveProgram fs lib input;
+      match r {
+        Err (MkProblem path errs) => reportAll path errs;
+        Ok rs => match stage {
+          Resolving => if (flag) {
+            pure 0
+          } else {
+            printed (header several input ++ showProgram rs)
+          };
+          Checking => checked flag (header several input) rs;
+        };
+      }
+    };
+  }
+}
+
+-- The types of the resolved program checked; with `--types` they are
+-- printed after `prefix`.
+private fn checked(types : Bool, prefix : String, rs : List Resolved) -> IO Int {
+  match checkProgram rs {
+    Err (MkProblem path errs) => reportAll path errs;
+    Ok c => if (types) { printed (prefix ++ showChecked c) } else { pure 0 };
+  }
+}
+
+private fn printed(text : String) -> IO Int do {
+  putStr text;
+  pure 0
+}
+
+-- ---- reports ----
+
+-- Writes the errors to standard error; the exit code is 1 if there are
+-- any, 3 if one is an internal error.
+private fn reportAll(path : String, errs : List Diag) -> IO Int {
+  match errs {
+    Nil => pure 0;
+    _ => do {
+      ePutStr (S.unlines (map (render path) errs));
+      pure (if (isNil (filter isInternal errs)) { 1 } else { 3 })
+    };
+  }
+}
+
+private fn cannotRead(path : String, e : IOError) -> IO Int do {
+  ePutStr (path ++ ": error: cannot read the file: " ++ message e ++ "\n");
+  pure 1
+}

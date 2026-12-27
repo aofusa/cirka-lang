@@ -1,0 +1,830 @@
+-- Pattern matching compiled to `switch` trees (17-selfhost.md §1.3, §5),
+-- with the check that a `match` covers every value.
+--
+-- The patterns of a `match` are the rows of a matrix whose columns are
+-- variables (first the scrutinee). The first row that has a constructor or
+-- a literal in some column decides the test on that column: a `switch` on
+-- the constructors of the type (projecting the fields of each), on the
+-- integer of an `Int` or `Char`, or a chain of string comparisons. Each
+-- branch goes on with the rows that can still match. A row whose patterns
+-- are all variables is a leaf: it jumps to the block of its alternative
+-- with the values of its variables. So the body of each alternative is
+-- lowered once, whatever the number of paths that reach it.
+--
+-- A branch with no row left is a value that no pattern covers: the error
+-- of a non-exhaustive `match`, at the place of the `match`.
+module MatchTree;
+
+import Ast (Loc);
+import Mir;
+import MirBuild;
+import Text (byteAt, memberStr);
+
+-- ---- patterns ----
+
+-- The type of a constructor: the MIR name of the type and its
+-- constructors (name and number of fields) in the order of their tags.
+data CtorType { MkCtorType String (List (String, Int)); }
+
+-- A pattern with its constructors looked up. A tuple is the constructor
+-- `T2` or `T3` of its own type; `()`, lists and `::` are constructors of
+-- the Prelude.
+data NPat {
+  NVar String;
+  NWild;
+  NCon CtorType String (List NPat);
+  NInt Int;
+  NChar Int;
+  NStr String;
+}
+
+-- The block of an alternative: its label, its variables (source names)
+-- and its parameters (the MIR variables that hold them there).
+data ArmBlock { MkArmBlock String (List String) (List String); }
+
+-- A row of the matrix: a pattern for each column, the variables bound so
+-- far (source name and MIR variable), and the number of the alternative.
+data Row { MkRow (List NPat) (List (String, String)) Int; }
+
+-- A value that no pattern may cover, for the error: unknown, a constructor
+-- (its type and name) with its fields, or a literal as written.
+data Ex {
+  XWild;
+  XCon String String (List Ex);
+  XLit String;
+}
+
+-- How the columns of a branch came from the scrutinee, the last step
+-- first: the fields of a constructor replaced the first column, a column
+-- was removed (its value is the example), or the column `j` was moved to
+-- the front.
+data Frame {
+  FCon String String Int;
+  FFixed Ex;
+  FPick Int;
+}
+
+-- What does not change while a `match` is compiled: where it is and the
+-- blocks of its alternatives.
+data Mx { MkMx Loc (List ArmBlock); }
+
+-- The variables of a pattern, in the order they are written.
+fn patVars(p : NPat) -> List String { reverse (varsAcc p Nil) }
+
+private fn varsAcc(p : NPat, acc : List String) -> List String {
+  match p {
+    NVar x => x :: acc;
+    NCon _ _ ps => foldl (\a, q => varsAcc q a) acc ps;
+    _ => acc;
+  }
+}
+
+-- ---- the match ----
+
+-- `match x { p0 => ...; p1 => ... }` with the scrutinee in the variable
+-- `x`: the tree ends the current block. The result is the blocks of the
+-- alternatives (one for each pattern) and the numbers of those that some
+-- path reaches; the caller writes the reached ones.
+fn compileMatch(loc : Loc, x : String, pats : List NPat, st : St) -> (List ArmBlock, List Int, St) {
+  match armBlocks pats Nil st {
+    (arms, st1) => match compileRows (MkMx loc arms) [x] (rowsOf pats 0) Nil Nil st1 {
+      (reached, st2) => (arms, reached, st2);
+    };
+  }
+}
+
+private fn armBlocks(pats : List NPat, acc : List ArmBlock, st : St) -> (List ArmBlock, St) {
+  match pats {
+    Nil => (reverse acc, st);
+    p :: rest => match freshName "arm" st {
+      (l, st1) => {
+        let xs = patVars p;
+        match freshAll xs Nil st1 {
+          (ps, st2) => armBlocks rest (MkArmBlock l xs ps :: acc) st2;
+        }
+      };
+    };
+  }
+}
+
+private fn freshAll(xs : List String, acc : List String, st : St) -> (List String, St) {
+  match xs {
+    Nil => (reverse acc, st);
+    x :: rest => match freshName x st {
+      (v, st1) => freshAll rest (v :: acc) st1;
+    };
+  }
+}
+
+private fn rowsOf(pats : List NPat, i : Int) -> List Row {
+  match pats {
+    Nil => Nil;
+    p :: rest => MkRow [p] Nil i :: rowsOf rest (i + 1);
+  }
+}
+
+-- The tree for the rows on the columns `cols`, which `frames` relate to
+-- the scrutinee (for the error if no row is left). The result is the
+-- alternatives reached (added to `acc`).
+private fn compileRows(
+  mx : Mx,
+  cols : List String,
+  rows : List Row,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match rows {
+    Nil => (acc, notCovered mx (missingOf frames (map (\_ => XWild) cols)) st);
+    MkRow ps binds i :: _ => match firstTest ps 0 {
+      Nothing => leaf mx cols ps binds i acc st;
+      Just j => testColumn mx (pickAt j cols) (map (pickRow j) rows) (FPick j :: frames) acc st;
+    };
+  }
+}
+
+private fn notCovered(mx : Mx, missing : String, st : St) -> St {
+  match mx {
+    MkMx loc _ =>
+      close
+        (TPanic "non-exhaustive match")
+        (failAt
+          loc
+          ("this `match` does not cover every value\n  note: no pattern matches `"
+            ++ missing
+            ++ "`")
+          st);
+  }
+}
+
+-- ---- the value that no pattern covers ----
+
+-- The scrutinee's value, written as Stage 0 writes it (a constructor with
+-- fields in parentheses), from the values `xs` of the columns.
+private fn missingOf(frames : List Frame, xs : List Ex) -> String {
+  match foldl (\ys, f => unframe f ys) xs frames {
+    e :: _ => showEx e;
+    Nil => "_";
+  }
+}
+
+private fn unframe(f : Frame, xs : List Ex) -> List Ex {
+  match f {
+    FCon tname name n => XCon tname name (takeEx n xs) :: dropEx n xs;
+    FFixed e => e :: xs;
+    FPick j => match xs {
+      Nil => Nil;
+      x :: rest => insertAt j x rest;
+    };
+  }
+}
+
+private fn takeEx(n : Int, xs : List Ex) -> List Ex {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      x :: rest => x :: takeEx (n - 1) rest;
+    }
+  }
+}
+
+private fn dropEx(n : Int, xs : List Ex) -> List Ex {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => dropEx (n - 1) rest;
+    }
+  }
+}
+
+-- `ys` with `x` at the position `j`.
+private fn insertAt(j : Int, x : Ex, ys : List Ex) -> List Ex {
+  if (j <= 0) {
+    x :: ys
+  } else {
+    match ys {
+      Nil => [x];
+      y :: more => y :: insertAt (j - 1) x more;
+    }
+  }
+}
+
+-- `e` as Stage 0 shows a missing pattern (crates/cirkalang-elab, `example`).
+private fn showEx(e : Ex) -> String { showShape False False e }
+
+-- A constructor with fields is in parentheses unless `bare`. The
+-- components of a tuple are bare, and inside a tuple (`inTuple`) an operator
+-- constructor goes between its two fields: `(Just _, _)`, `(_ :: _, Nil)`.
+private fn showShape(bare : Bool, inTuple : Bool, e : Ex) -> String {
+  match e {
+    XWild => "_";
+    XLit s => s;
+    XCon tname name fs => match fs {
+      Nil => name;
+      f :: more => if (tname == "Tuple2" || tname == "Tuple3") {
+        "(" ++ showShape True True f ++ commaEx more ++ ")"
+      } else if (bare) {
+        conText inTuple name fs
+      } else {
+        "(" ++ conText inTuple name fs ++ ")"
+      };
+    };
+  }
+}
+
+-- A constructor applied to its fields (not empty), without parentheses.
+private fn conText(inTuple : Bool, name : String, fs : List Ex) -> String {
+  match fs {
+    [a, b] => if (inTuple && isOperator name) {
+      showShape False inTuple a ++ " " ++ name ++ " " ++ showShape False inTuple b
+    } else {
+      name ++ spacedEx inTuple fs
+    };
+    _ => name ++ spacedEx inTuple fs;
+  }
+}
+
+-- Whether a constructor's name is an operator (`::`): it does not start
+-- with a letter, a digit or `_`.
+private fn isOperator(name : String) -> Bool {
+  if (strLength name == 0) {
+    False
+  } else {
+    let b = byteAt name 0;
+    not ((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95)
+  }
+}
+
+private fn commaEx(fs : List Ex) -> String {
+  foldl (\acc, f => acc ++ ", " ++ showShape True True f) "" fs
+}
+
+private fn spacedEx(inTuple : Bool, fs : List Ex) -> String {
+  foldl (\acc, f => acc ++ " " ++ showShape False inTuple f) "" fs
+}
+
+private fn wildEx(n : Int) -> List Ex { if (n <= 0) { Nil } else { XWild :: wildEx (n - 1) } }
+
+-- The first column whose pattern is a constructor or a literal.
+private fn firstTest(ps : List NPat, j : Int) -> Maybe Int {
+  match ps {
+    Nil => Nothing;
+    p :: rest => match p {
+      NVar _ => firstTest rest (j + 1);
+      NWild => firstTest rest (j + 1);
+      _ => Just j;
+    };
+  }
+}
+
+-- The list with its element `j` moved to the front.
+private fn pickAt[implicit a : Type](j : Int, xs : List a) -> List a { pickFrom j xs Nil }
+
+private fn pickFrom[implicit a : Type](j : Int, xs : List a, before : List a) -> List a {
+  match xs {
+    Nil => reverse before;
+    x :: rest => if (j == 0) {
+      x :: append (reverse before) rest
+    } else {
+      pickFrom (j - 1) rest (x :: before)
+    };
+  }
+}
+
+private fn pickRow(j : Int, r : Row) -> Row {
+  match r {
+    MkRow ps binds i => MkRow (pickAt j ps) binds i;
+  }
+}
+
+-- A row whose patterns are all variables: a jump to its alternative.
+private fn leaf(
+  mx : Mx,
+  cols : List String,
+  ps : List NPat,
+  binds : List (String, String),
+  i : Int,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  (if (hasInt i acc) { acc } else { i :: acc }, jumpArm mx (bindCols ps cols binds) i st)
+}
+
+private fn jumpArm(mx : Mx, binds : List (String, String), i : Int, st : St) -> St {
+  match mx {
+    MkMx _ arms => match armAt arms i {
+      Just (MkArmBlock l xs _) => close (TJump l (map (\x => OVar (boundTo x binds)) xs)) st;
+      Nothing => close (TPanic "internal error: no alternative") st;
+    };
+  }
+}
+
+private fn armAt(arms : List ArmBlock, i : Int) -> Maybe ArmBlock {
+  match arms {
+    Nil => Nothing;
+    a :: rest => if (i == 0) { Just a } else { armAt rest (i - 1) };
+  }
+}
+
+-- The variables of `ps` bound to their columns, before `binds`.
+private fn bindCols(
+  ps : List NPat,
+  cols : List String,
+  binds : List (String, String)
+) -> List (String, String) {
+  match ps {
+    Nil => binds;
+    p :: rest => match cols {
+      Nil => binds;
+      c :: more => match p {
+        NVar x => bindCols rest more ((x, c) :: binds);
+        _ => bindCols rest more binds;
+      };
+    };
+  }
+}
+
+private fn boundTo(x : String, binds : List (String, String)) -> String {
+  match binds {
+    Nil => x;
+    (y, v) :: rest => if (x == y) { v } else { boundTo x rest };
+  }
+}
+
+-- ---- tests on a column ----
+
+-- The test on the first column, decided by the pattern of the first row.
+private fn testColumn(
+  mx : Mx,
+  cols : List String,
+  rows : List Row,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match cols {
+    Nil => (acc, st);
+    c :: rest => match headOf rows {
+      NCon ty _ _ => conColumn mx c rest rows ty frames acc st;
+      NInt _ => intColumn mx "Int" c rest rows frames acc st;
+      NChar _ => intColumn mx "Char" c rest rows frames acc st;
+      NStr _ => strColumn mx c rest rows (distinctStrs rows Nil) frames acc st;
+      _ => (acc, st);
+    };
+  }
+}
+
+private fn headOf(rows : List Row) -> NPat {
+  match rows {
+    MkRow (p :: _) _ _ :: _ => p;
+    _ => NWild;
+  }
+}
+
+-- The rows whose first pattern is a variable, without that column.
+private fn defaultRows(c : String, rows : List Row) -> List Row {
+  match rows {
+    Nil => Nil;
+    MkRow ps binds i :: more => match ps {
+      NVar x :: qs => MkRow qs ((x, c) :: binds) i :: defaultRows c more;
+      NWild :: qs => MkRow qs binds i :: defaultRows c more;
+      _ => defaultRows c more;
+    };
+  }
+}
+
+private fn noRows(rows : List Row) -> Bool {
+  match rows {
+    Nil => True;
+    _ => False;
+  }
+}
+
+-- `n` new labels.
+private fn labelsN(n : Int, acc : List String, st : St) -> (List String, St) {
+  if (n <= 0) {
+    (reverse acc, st)
+  } else {
+    match freshName "case" st {
+      (l, st1) => labelsN (n - 1) (l :: acc) st1;
+    }
+  }
+}
+
+-- ---- constructors ----
+
+private fn conColumn(
+  mx : Mx,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  ty : CtorType,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match ty {
+    MkCtorType tname ctors => match ctors {
+      [(name, arity)] => conBranch mx tname c rest rows frames (name, arity) acc st;
+      _ => conSwitch mx tname ctors c rest rows frames acc st;
+    };
+  }
+}
+
+-- A `switch` on the constructors: every constructor has its branch, or
+-- those that the column names have one and the others go to the rows
+-- whose pattern there is a variable.
+private fn conSwitch(
+  mx : Mx,
+  tname : String,
+  ctors : List (String, Int),
+  c : String,
+  rest : List String,
+  rows : List Row,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  let present = filter (\k => mentions (fst k) rows) ctors;
+  let defaults = defaultRows c rows;
+  let all = length present == length ctors || noRows defaults;
+  let explicit = if (all) { ctors } else { present };
+  match labelsN (length explicit) Nil st {
+    (ls, st1) => if (all) {
+      conArms
+        mx
+        tname
+        c
+        rest
+        rows
+        frames
+        (zipLabels explicit ls)
+        acc
+        (close (TSwitch c (ctorArms tname explicit ls)) st1)
+    } else {
+      match freshName "other" st1 {
+        (ld, st2) => {
+          let arms = append (ctorArms tname explicit ls) [ArmDefault ld];
+          let other = FFixed (absentCtor tname ctors rows);
+          match conArms
+            mx
+            tname
+            c
+            rest
+            rows
+            frames
+            (zipLabels explicit ls)
+            acc
+            (close (TSwitch c arms) st2) {
+            (acc1, st3) => compileRows mx rest defaults (other :: frames) acc1 (open ld Nil st3);
+          }
+        };
+      }
+    };
+  }
+}
+
+-- A constructor that no row of the column names, with unknown fields.
+private fn absentCtor(tname : String, ctors : List (String, Int), rows : List Row) -> Ex {
+  match filter (\k => not (mentions (fst k) rows)) ctors {
+    (name, arity) :: _ => XCon tname name (wildEx arity);
+    Nil => XWild;
+  }
+}
+
+private fn mentions(name : String, rows : List Row) -> Bool {
+  match rows {
+    Nil => False;
+    r :: more => match headOf [r] {
+      NCon _ k _ => k == name || mentions name more;
+      _ => mentions name more;
+    };
+  }
+}
+
+private fn ctorArms(tname : String, ctors : List (String, Int), ls : List String) -> List Arm {
+  match ctors {
+    Nil => Nil;
+    (name, _) :: rest => match ls {
+      Nil => Nil;
+      l :: more => ArmCtor tname name l :: ctorArms tname rest more;
+    };
+  }
+}
+
+private fn zipLabels(ctors : List (String, Int), ls : List String) -> List ((String, Int), String) {
+  match ctors {
+    Nil => Nil;
+    k :: rest => match ls {
+      Nil => Nil;
+      l :: more => (k, l) :: zipLabels rest more;
+    };
+  }
+}
+
+private fn conArms(
+  mx : Mx,
+  tname : String,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  frames : List Frame,
+  arms : List ((String, Int), String),
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match arms {
+    Nil => (acc, st);
+    (k, l) :: more => match conBranch mx tname c rest rows frames k acc (open l Nil st) {
+      (acc1, st1) => conArms mx tname c rest rows frames more acc1 st1;
+    };
+  }
+}
+
+-- The branch of the constructor `k`: its fields are projected into new
+-- columns before the others.
+private fn conBranch(
+  mx : Mx,
+  tname : String,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  frames : List Frame,
+  k : (String, Int),
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match k {
+    (name, arity) => match projFields tname name c 0 arity Nil st {
+      (fs, st1) =>
+        compileRows
+          mx
+          (append fs rest)
+          (specialize name arity c rows)
+          (FCon tname name arity :: frames)
+          acc
+          st1;
+    };
+  }
+}
+
+private fn projFields(
+  tname : String,
+  name : String,
+  c : String,
+  k : Int,
+  n : Int,
+  acc : List String,
+  st : St
+) -> (List String, St) {
+  if (k >= n) {
+    (reverse acc, st)
+  } else {
+    match freshName "f" st {
+      (f, st1) => {
+        let st2 = emit (ILet f (RProj c tname name (fieldName k))) st1;
+        projFields tname name c (k + 1) n (f :: acc) st2
+      };
+    }
+  }
+}
+
+-- The name of the field `k` of a constructor in the MIR (`f0`, `f1`...).
+fn fieldName(k : Int) -> String { "f" ++ showInt k }
+
+-- The rows that can match the constructor `name` with `arity` fields:
+-- its fields replace the column (variables there match any fields).
+private fn specialize(name : String, arity : Int, c : String, rows : List Row) -> List Row {
+  match rows {
+    Nil => Nil;
+    MkRow ps binds i :: more => match ps {
+      NCon _ k args :: qs => if (k == name) {
+        MkRow (append args qs) binds i :: specialize name arity c more
+      } else {
+        specialize name arity c more
+      };
+      NVar x :: qs =>
+        MkRow (append (wilds arity) qs) ((x, c) :: binds) i :: specialize name arity c more;
+      NWild :: qs => MkRow (append (wilds arity) qs) binds i :: specialize name arity c more;
+      _ => specialize name arity c more;
+    };
+  }
+}
+
+private fn wilds(n : Int) -> List NPat { if (n <= 0) { Nil } else { NWild :: wilds (n - 1) } }
+
+-- ---- literals ----
+
+-- A `switch` on the integer in the box of an `Int` or a `Char`: a branch
+-- for each literal of the column, and the default for the others.
+private fn intColumn(
+  mx : Mx,
+  ty : String,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  let lits = distinctInts rows Nil;
+  match unbox ty (OVar c) st {
+    (v, st1) => match asVar v st1 {
+      (x, st2) => match labelsN (length lits) Nil st2 {
+        (ls, st3) => match freshName "other" st3 {
+          (ld, st4) => {
+            let st5 = close (TSwitch x (append (intArms lits ls) [ArmDefault ld])) st4;
+            match litArms mx ty c rest rows frames lits ls acc st5 {
+              (acc1, st6) =>
+                compileRows
+                  mx
+                  rest
+                  (defaultRows c rows)
+                  (FFixed XWild :: frames)
+                  acc1
+                  (open ld Nil st6);
+            }
+          };
+        };
+      };
+    };
+  }
+}
+
+private fn distinctInts(rows : List Row, acc : List Int) -> List Int {
+  match rows {
+    Nil => reverse acc;
+    r :: more => match headOf [r] {
+      NInt k => distinctInts more (if (hasInt k acc) { acc } else { k :: acc });
+      NChar k => distinctInts more (if (hasInt k acc) { acc } else { k :: acc });
+      _ => distinctInts more acc;
+    };
+  }
+}
+
+private fn intArms(lits : List Int, ls : List String) -> List Arm {
+  match lits {
+    Nil => Nil;
+    k :: rest => match ls {
+      Nil => Nil;
+      l :: more => ArmInt k l :: intArms rest more;
+    };
+  }
+}
+
+private fn litArms(
+  mx : Mx,
+  ty : String,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  frames : List Frame,
+  lits : List Int,
+  ls : List String,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match lits {
+    Nil => (acc, st);
+    k :: more => match ls {
+      Nil => (acc, st);
+      l :: others => match compileRows
+        mx
+        rest
+        (intRows k c rows)
+        (FFixed (intLit ty k) :: frames)
+        acc
+        (open l Nil st) {
+        (acc1, st1) => litArms mx ty c rest rows frames more others acc1 st1;
+      };
+    };
+  }
+}
+
+-- The literal `k` of the type `ty` (`Int` or `Char`) as written.
+private fn intLit(ty : String, k : Int) -> Ex {
+  if (ty == "Char") { XLit ("'" ++ showChar (chr k) ++ "'") } else { XLit (showInt k) }
+}
+
+-- The rows that can match the integer `k`, without the column.
+private fn intRows(k : Int, c : String, rows : List Row) -> List Row {
+  match rows {
+    Nil => Nil;
+    MkRow ps binds i :: more => match ps {
+      NInt j :: qs => if (j == k) {
+        MkRow qs binds i :: intRows k c more
+      } else {
+        intRows k c more
+      };
+      NChar j :: qs => if (j == k) {
+        MkRow qs binds i :: intRows k c more
+      } else {
+        intRows k c more
+      };
+      NVar x :: qs => MkRow qs ((x, c) :: binds) i :: intRows k c more;
+      NWild :: qs => MkRow qs binds i :: intRows k c more;
+      _ => intRows k c more;
+    };
+  }
+}
+
+-- A chain of string comparisons (`cirka$bytes_eq`), one for each literal
+-- of the column, then the rows whose pattern there is a variable.
+private fn strColumn(
+  mx : Mx,
+  c : String,
+  rest : List String,
+  rows : List Row,
+  lits : List String,
+  frames : List Frame,
+  acc : List Int,
+  st : St
+) -> (List Int, St) {
+  match lits {
+    Nil => compileRows mx rest (defaultRows c rows) (FFixed XWild :: frames) acc st;
+    s :: more => match bindNew "e" (RCall "cirka$bytes_eq" [OVar c, OStr s]) st {
+      (e, st1) => match asVar e st1 {
+        (x, st2) => match freshName "is" st2 {
+          (lm, st3) => match freshName "not" st3 {
+            (ln, st4) => {
+              let st5 = close (TSwitch x [ArmInt 0 ln, ArmDefault lm]) st4;
+              match compileRows
+                mx
+                rest
+                (strRows s c rows)
+                (FFixed (XLit (strLit s)) :: frames)
+                acc
+                (open lm Nil st5) {
+                (acc1, st6) =>
+                  strColumn mx c rest (withoutStr s rows) more frames acc1 (open ln Nil st6);
+              }
+            };
+          };
+        };
+      };
+    };
+  }
+}
+
+private fn distinctStrs(rows : List Row, acc : List String) -> List String {
+  match rows {
+    Nil => reverse acc;
+    r :: more => match headOf [r] {
+      NStr s => distinctStrs more (if (memberStr s acc) { acc } else { s :: acc });
+      _ => distinctStrs more acc;
+    };
+  }
+}
+
+-- The string `s` in quotes (only for the error, so not escaped).
+private fn strLit(s : String) -> String { "\"" ++ s ++ "\"" }
+
+-- The rows that can match the string `s`, without the column.
+private fn strRows(s : String, c : String, rows : List Row) -> List Row {
+  match rows {
+    Nil => Nil;
+    MkRow ps binds i :: more => match ps {
+      NStr t :: qs => if (t == s) {
+        MkRow qs binds i :: strRows s c more
+      } else {
+        strRows s c more
+      };
+      NVar x :: qs => MkRow qs ((x, c) :: binds) i :: strRows s c more;
+      NWild :: qs => MkRow qs binds i :: strRows s c more;
+      _ => strRows s c more;
+    };
+  }
+}
+
+-- The rows without those whose first pattern is the string `s`.
+private fn withoutStr(s : String, rows : List Row) -> List Row {
+  filter (\r => notStr s (headOf [r])) rows
+}
+
+private fn notStr(s : String, p : NPat) -> Bool {
+  match p {
+    NStr t => t /= s;
+    _ => True;
+  }
+}
+
+tests {
+  test "variables in the order they are written" {
+    let ty = MkCtorType "P" [("Q", 2)];
+    let vs = patVars (NCon ty "Q" [NVar "a", NCon ty "Q" [NWild, NVar "b"]]);
+    let ok = match vs {
+      ["a", "b"] => True;
+      _ => False;
+    };
+    assert ok "vars"
+  }
+
+  test "the value that no pattern covers is written from the frames" {
+    let frames = [FCon "Prelude.List" "::" 2, FPick 1, FCon "Prelude.List" "::" 2];
+    assert (missingOf frames [XWild, XWild, XWild] == "(:: _ (:: _ _))") "missing"
+  }
+}

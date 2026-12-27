@@ -1,0 +1,40 @@
+-- Counting the words of standard input.
+import Data.String as S;
+import Std.IO (getContents);
+
+fn isSpace(b : Int) -> Bool { b == 32 || b == 10 || b == 9 }
+
+fn wordsFrom(s : String, i : Int, start : Int, acc : List String) -> List String {
+  if (i >= strLength s) {
+    reverse (pending s start i acc)
+  } else if (isSpace (primStrIndex s i)) {
+    wordsFrom s (i + 1) (i + 1) (pending s start i acc)
+  } else {
+    wordsFrom s (i + 1) start acc
+  }
+}
+
+fn pending(s : String, a : Int, b : Int, acc : List String) -> List String {
+  if (b > a) { S.fromStr (S.slice (S.toStr s) a b) :: acc } else { acc }
+}
+
+fn bump(w : String, xs : List (String, Int)) -> List (String, Int) {
+  match xs {
+    Nil => [(w, 1)];
+    (k, n) :: rest => if (k == w) { (k, n + 1) :: rest } else { (k, n) :: bump w rest };
+  }
+}
+
+fn showEntry(e : (String, Int)) -> String {
+  match e {
+    (k, n) => k ++ " " ++ showInt n;
+  }
+}
+
+fn main() -> IO () do {
+  r <- getContents;
+  match r {
+    Err _ => putStrLn "cannot read";
+    Ok s => putStr (S.unlines (map showEntry (foldl (\acc, w => bump w acc) Nil (wordsFrom s 0 0 Nil))));
+  }
+}

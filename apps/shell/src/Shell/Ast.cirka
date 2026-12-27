@@ -1,0 +1,37 @@
+-- The syntax tree of a command line.
+module Shell.Ast;
+
+-- A piece of a word. `Lit text quoted` is text as it is; `Param name quoted`
+-- is the value of a variable (`?` is the status of the last command, `#`
+-- the number of positional parameters). Text that was quoted is not split
+-- into fields after the expansion.
+data Part {
+  Lit String Bool;
+  Param String Bool;
+}
+
+data RedirKind deriving (Eq, Show) {
+  Read;
+  Write;
+  Append;
+}
+
+-- A redirection: `ToFile fd kind word` is `fd<word`, `fd>word` or
+-- `fd>>word`; `Dup a b` is `a>&b`.
+data Redir {
+  ToFile Int RedirKind (List Part);
+  Dup Int Int;
+}
+
+-- `NAME=word`.
+data Assign { MkAssign String (List Part); }
+
+-- A simple command: the assignments before the name, the words (the name
+-- and the arguments) and the redirections.
+data Command { MkCommand (List Assign) (List (List Part)) (List Redir); }
+
+-- `&&` (True) or `||` (False), and the pipeline that follows it.
+data Link { MkLink Bool (List Command); }
+
+-- A pipeline, then the pipelines joined to it by `&&` and `||`.
+data AndOr { MkAndOr (List Command) (List Link); }

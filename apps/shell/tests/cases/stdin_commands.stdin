@@ -1,0 +1,6 @@
+echo one
+# comment
+
+echo two # trailing
+X=3
+echo $X

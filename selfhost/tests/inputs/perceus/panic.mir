@@ -1,0 +1,22 @@
+// Perceus: everything owned is dropped before `panic`, so the program
+// stops without a leak (the runtime counts the live objects at `panic`).
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(1)
+  let b = alloc Int.I(2)
+  let x = proj a Int.I.v
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(10)
+  let c = prim eq(x, 1)
+  switch c { 0 => fine, default => stop }
+fine:
+  let y = proj b Int.I.v
+  let _ = extern cirka_write_i64(y)
+  ret 0
+stop:
+  panic "stopped"
+}

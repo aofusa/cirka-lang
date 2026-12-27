@@ -1,0 +1,59 @@
+Chess: type help for the commands.
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+You: e2e4
+AI: b8c6
+8 r . b q k b n r
+7 p p p p p p p p
+6 . . n . . . . .
+5 . . . . . . . .
+4 . . . . P . . .
+3 . . . . . . . .
+2 P P P P . P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+You: g1f3
+AI: g8f6
+8 r . b q k b . r
+7 p p p p p p p p
+6 . . n . . n . .
+5 . . . . . . . .
+4 . . . . P . . .
+3 . . . . . N . .
+2 P P P P . P P P
+1 R N B Q K B . R
+  a b c d e f g h
+White to move.
+You: d2d4
+AI: f6e4
+8 r . b q k b . r
+7 p p p p p p p p
+6 . . n . . . . .
+5 . . . . . . . .
+4 . . . P n . . .
+3 . . . . . N . .
+2 P P P . . P P P
+1 R N B Q K B . R
+  a b c d e f g h
+White to move.
+8 r . b q k b . r
+7 p p p p p p p p
+6 . . n . . . . .
+5 . . . . . . . .
+4 . . . P n . . .
+3 . . . . . N . .
+2 P P P . . P P P
+1 R N B Q K B . R
+  a b c d e f g h
+White to move.
+r1bqkb1r/pppppppp/2n5/8/3Pn3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4
+Bye.

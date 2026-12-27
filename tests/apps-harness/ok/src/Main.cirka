@@ -1,0 +1,136 @@
+-- The app of the self-test of tests/apps.rs (FEAT-0326): small commands that
+-- the cases of tests/cases/ run with arguments, input, environment variables
+-- and files.
+--
+--   ok echo ARG...        prints each argument on a line
+--   ok cat                copies standard input to standard output
+--   ok env NAME           prints an environment variable, or `(unset)`
+--   ok copy FROM TO       copies a file
+--   ok pwd                prints the working directory
+--   ok hello NAME         greets
+--   ok fail MESSAGE       writes the message to standard error, exits with 3
+module Main;
+
+import Std.Env (args, getEnv, currentDirectory);
+import Std.Fs (readFile, writeFile);
+import Std.IO (getContents, ePutStrLn, message);
+import Std.Process (exitWith);
+
+fn greeting(name : String) -> String { "hello, " ++ name }
+
+fn failWith(code : Int, msg : String) -> IO () do {
+  ePutStrLn msg;
+  exitWith code
+}
+
+fn echoAll(xs : List String) -> IO () {
+  match xs {
+    [] => pure ();
+    x :: rest => do {
+      putStrLn x;
+      echoAll rest
+    };
+  }
+}
+
+fn catStdin() -> IO () do {
+  r <- getContents;
+  match r {
+    Ok text => putStr text;
+    Err e => failWith 1 ("cannot read the input: " ++ message e);
+  }
+}
+
+fn showEnv(erased env : Cap Environment, xs : List String) -> IO () {
+  match xs {
+    [] => failWith 2 "usage: ok env NAME";
+    name :: _ => do {
+      v <- getEnv env name;
+      match v {
+        Nothing => putStrLn "(unset)";
+        Just s => putStrLn s;
+      }
+    };
+  }
+}
+
+fn copyFile(erased fs : Cap FileSystem, from : String, to : String) -> IO () do {
+  r <- readFile fs from;
+  match r {
+    Err e => failWith 1 ("cannot read " ++ from ++ ": " ++ message e);
+    Ok text => do {
+      w <- writeFile fs to text;
+      match w {
+        Err e => failWith 1 ("cannot write " ++ to ++ ": " ++ message e);
+        Ok _ => pure ();
+      }
+    };
+  }
+}
+
+fn copyArgs(erased fs : Cap FileSystem, xs : List String) -> IO () {
+  match xs {
+    [] => failWith 2 "usage: ok copy FROM TO";
+    from :: more => match more {
+      [] => failWith 2 "usage: ok copy FROM TO";
+      to :: _ => copyFile fs from to;
+    };
+  }
+}
+
+fn showCwd(erased fs : Cap FileSystem) -> IO () do {
+  r <- currentDirectory fs;
+  match r {
+    Ok d => putStrLn d;
+    Err e => failWith 1 (message e);
+  }
+}
+
+fn helloArgs(xs : List String) -> IO () {
+  match xs {
+    [] => failWith 2 "usage: ok hello NAME";
+    name :: _ => putStrLn (greeting name);
+  }
+}
+
+fn failArgs(xs : List String) -> IO () {
+  match xs {
+    [] => failWith 3 "failed";
+    msg :: _ => failWith 3 msg;
+  }
+}
+
+fn dispatch(
+  erased env : Cap Environment,
+  erased fs : Cap FileSystem,
+  cmd : String,
+  rest : List String
+) -> IO () {
+  if (cmd == "echo") {
+    echoAll rest
+  } else if (cmd == "cat") {
+    catStdin
+  } else if (cmd == "env") {
+    showEnv env rest
+  } else if (cmd == "copy") {
+    copyArgs fs rest
+  } else if (cmd == "pwd") {
+    showCwd fs
+  } else if (cmd == "hello") {
+    helloArgs rest
+  } else if (cmd == "fail") {
+    failArgs rest
+  } else {
+    failWith 2 ("unknown command: " ++ cmd)
+  }
+}
+
+fn main(env : Cap Environment, fs : Cap FileSystem) -> IO () do {
+  xs <- args;
+  match xs {
+    [] => failWith 2 "usage: ok COMMAND [ARGS...]";
+    cmd :: rest => dispatch env fs cmd rest;
+  }
+}
+
+test "greeting names the person" { assert (greeting "x" == "hello, x") "greeting" }

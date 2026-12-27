@@ -1,0 +1,2 @@
+-c
+export FOO; printenv FOO; echo $?; FOO=1; printenv FOO

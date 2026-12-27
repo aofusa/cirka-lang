@@ -1,0 +1,2 @@
+usage: cirka-calc [EXPRESSION...]
+functions: sqrt sin cos tan log exp abs floor ceil round min max pow; constants: pi e; last result: ans

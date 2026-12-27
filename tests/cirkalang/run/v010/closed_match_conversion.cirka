@@ -1,0 +1,37 @@
+-- syntax: v2
+-- Two matches stuck on one variable are the same when their alternatives
+-- are (BUG-0250): the alternatives are read back with the matches on
+-- closed calls inside them selected, as before such matches were left
+-- stuck where no type depends on them. `f b` is `g b` (a closed `if`
+-- inside an alternative), also through a type written in place, and
+-- `h b` is `k b` (a closed `&&` inside an alternative).
+module Main;
+
+fn f(b : Bool) -> Int {
+  if (b) { if (1 == 1) { 5 } else { 6 } } else { 0 }
+}
+
+fn g(b : Bool) -> Int {
+  if (b) { 5 } else { 0 }
+}
+
+fn same(b : Bool) -> f b === g b { Refl }
+
+fn inPlace(b : Bool) -> (if (b) { if (1 == 1) { 5 } else { 6 } } else { 0 }) === g b { Refl }
+
+fn h(b : Bool) -> Bool {
+  if (b) { 1 == 1 && 2 == 2 } else { False }
+}
+
+fn k(b : Bool) -> Bool {
+  if (b) { 2 == 2 } else { False }
+}
+
+fn sameAnd(b : Bool) -> h b === k b { Refl }
+
+fn main() -> IO () {
+  do {
+    printInt (f True + g False);
+    printInt (if (h True && k True) { 1 } else { 0 });
+  }
+}

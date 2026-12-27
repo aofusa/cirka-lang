@@ -1,0 +1,13 @@
+-- Higher-order functions and sections.
+import Data.String as S;
+
+fn applyN[implicit a : Type](n : Int, f : a -> a, x : a) -> a { if (n == 0) { x } else { applyN (n - 1) f (f x) } }
+
+fn main() -> IO () do {
+  printInt (applyN 10 (\x => x * 2) 1);
+  printInt (foldl (+) 0 (map (* 3) [1, 2, 3]));
+  printInt (foldl (+) 0 (map (10 -) [1, 2, 3]));
+  putStrLn (S.concat (map (++ "!") ["a", "b"]));
+  putStrLn (id "same");
+  printInt ((\a, b => a * b) 6 7)
+}

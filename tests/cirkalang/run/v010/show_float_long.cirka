@@ -1,0 +1,17 @@
+module Main;
+
+import Std.Math as M;
+
+fn flen(x : Float) -> Int { strLength (showFloat x) }
+
+fn main() -> IO () do {
+  printInt (flen (M.exp 200.0));
+  printInt (flen 1.0e308);
+  printInt (flen (negateF 1.0e308));
+  printInt (flen 5.0e-324);
+  printInt (flen (negateF 5.0e-324));
+  printInt (flen 1.7976931348623157e308);
+  printInt (flen (negateF 1.7976931348623157e308));
+  printFloat 1.0e87;
+  printFloat 1.0e-87
+}

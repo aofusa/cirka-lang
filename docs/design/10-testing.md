@@ -35,6 +35,7 @@
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
 | 双方向 FFI のサンプル | `examples/ffi/*/build.sh` と `tests/ffi_examples.rs`、`bench/ffi/` | 共通基盤 (FEAT-1041) | 各サンプルの `build.sh` を動かし、できたプログラムを `CIRKA_LEAK_CHECK=1` で動かす (終了コード 0・標準エラーが空・標準出力が `expected/main.stdout` と一致)。`c_to_cirka` は、リリース用のランタイムで作って `CIRKA_ALLOC=system` + valgrind でも動かし (ビルドは相対パスの変数で。エラー 0)、panic する書き出しは `abort` (終了コード 134) とメッセージを確かめる。`bench/ffi` は N 回と 2N 回の確保の回数が等しい (呼び出しごとの確保がない) ことと、`checksum` が N から計算した値であることを確かめ、既定の N でも 1 回動かす。`python3`・`valgrind` がなければそのケースだけスキップし、数える (08-ffi.md §10.4) |
+| アプリとセルフホスト (`apps/`・`selfhost/`) | `tests/apps.rs` (ハーネス)、各プロジェクトの `tests/cases/`、見本 `tests/apps-harness/` | CirkaLang (Phase 3、FEAT-0326) | プロジェクトごとに、`src/` の `cirka fmt --check` と `cirka lint` (エラー 0・警告 0)、`cirka test`、アプリのビルドと各ケース (引数・標準入力・環境変数・作業ディレクトリのファイルを決めて動かし、標準出力・標準エラー・終了コード・書いたファイルを期待と比べる。`CIRKA_LEAK_CHECK=1` でリーク 0、既定では release ランタイム + `CIRKA_ALLOC=system` + valgrind でもエラー 0)。形式と bless は 18-apps.md §1.2、設計判断は ADR-291・292。自己テストが、見本の成功と、出力の違い・整形の違反・Linter の警告・リークの検出を確かめる。Linux だけ (ほかではスキップの行を出す)。プロジェクトがなければ「見つからない」と表示して通る |
 | 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
 | 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く (リンク・`..`・絶対パスを含む tar は拒否。`in/`・`rustup/`・`cargo/` は戻さない)・`build`/`run` は `RUSTUP_HOME`・`CARGO_HOME` を作業ディレクトリの中に設定し、ツールチェーンの `bin` を `PATH` の先頭に置き (チャンネルは `[0-9A-Za-z._-]` だけ)、cargo が無いときだけインストールする。`check` は `RUSTUP_AUTO_INSTALL=0` だけを設定する・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows の行は cmd.exe でも PowerShell でも同じ意味になる (引数は英数字と `. _ / : = , + @ \ -` だけ。外側以外の `"`・`$`・バッククォート・非 ASCII を行に置かない。dry-run でも検査)・Windows のデバイス名のファイルは `put` で拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
@@ -338,7 +339,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 **ローカルの Docker での実行が基準である。** GitHub の CI は、その実行と各テストバイナリの件数が一致すると確かめられるまで、補助として扱う (一致の確認は `scripts/test-counts.py` で行う。後述)。
 
 - **起動**: `ci/**` ブランチへの push だけ。ほかのトリガーはなく、main は変更も実行もしない。権限は `contents: read` のみで、シークレットは使わず、リポジトリにもレジストリにも書き込まない。使うアクションは公式 (`actions/*`) だけで、完全なコミット SHA に固定してバージョンをコメントに書く。同じ ref の古い実行は `concurrency` で取り消す。
-- **イメージ**: Dockerfile からランナー上で `docker build` する (`scripts/ci-docker.sh`。USER_UID はランナーの uid、USER_GID は同じ値にする。ランナーのグループ ID がイメージ内のグループと衝突しうるため)。`docker save` した tarball (zstd) を `actions/cache` に Dockerfile のハッシュで保存し、次回以降は読み込むだけにする。ビルド前に事前インストールの SDK を消してディスクを空ける (`scripts/ci-host.sh free-disk`)。コンテナは compose.yaml と同じく `--security-opt seccomp=docker/seccomp.json`・スタック無制限・チェックアウトを `/work` に置いて動かす。ランナーの `vm.mmap_rnd_bits` は 28 に下げる (TSan のため)。
+- **イメージ**: Dockerfile からランナー上で `docker build` する (`scripts/ci-docker.sh`。USER_UID はランナーの uid、USER_GID は同じ値にする。ランナーのグループ ID がイメージ内のグループと衝突しうるため)。`docker save` した tarball (zstd) を `actions/cache` に Dockerfile のハッシュで保存し、次回以降は読み込むだけにする。ビルド前に事前インストールの SDK を消してディスクを空ける (`scripts/ci-host.sh free-disk`)。コンテナは compose.yaml と同じく `--security-opt seccomp=docker/seccomp.json`・スタック無制限・チェックアウトを `/work` に置いて動かす。メモリには上限を付ける (`CIRKA_DOCKER_MEMORY=auto`: ランナーのメモリから 2 GiB を引いた量、`--memory-swap` も同じ値。BUG-0214)。上限がないと、終わらないテストがランナーのメモリを使い切り、ランナーごと止まってログも残らない。上限があれば、コンテナの中で最も大きなプロセスが止められ、テストはその失敗を報告して続く。ランナーの `vm.mmap_rnd_bits` は 28 に下げる (TSan のため)。
 - **ビルドは 1 回**: `build` ジョブがランタイム 3 種・`cargo test --workspace --no-run`・`cargo build -p achc -p cirka`・`cargo test --release -p cirka-runtime --lib --no-run` までコンパイルし (`CARGO_INCREMENTAL=0`)、`target/` と cargo のレジストリをコミットごとのキーでキャッシュする (キャッシュがなければ同じブランチの直前のビルドから始める)。テストのジョブはそれを復元するだけで、再コンパイルしない。cargo は更新時刻で再ビルドを決めるため、`scripts/ci-mtime.py` が全ファイルの更新時刻を最後にそのファイルを変えたコミットの時刻に戻し (履歴をすべて取得する)、キャッシュの元のコミットから変わったファイルだけを現在時刻にする。テストの各ジョブは `scripts/ci.sh fresh` で再コンパイルがないことを確かめ、あれば警告する。
 - **ジョブ** (テストのジョブは同時に 6 つまで。レーンのブランチでは 3 つまで。下の「レーン」): 各統合テストの先頭で TSan・Vulkan・BLAS の確認 (`env-checks`) を行い、ハーネスが黙ってスキップする構成を CI では許さない。ログの `skipped` の行にこれらが現れたら失敗にする。
 
@@ -350,6 +351,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |
+| `apps` | `tests/apps.rs` (`apps/` と `selfhost/` のプロジェクトの検査と、そのハーネスの自己テスト。FEAT-0326、ADR-292)。タイムアウトは 60 分。Phase 3 の単位は `ci-shards: lint,apps` で、先に走る fmt・clippy とこれだけを動かせる (`apps` だけでは fmt と clippy が動かない) | プロジェクトの数による (見本だけなら数分) |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
 - **lint を先に (FEAT-1037)**: test モードで `lint` を選んだ実行 (何も書かない実行を含む) では、lint はテストの表から外れ、次の順に動く。
@@ -362,7 +364,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
-- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench` (§6.4)。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure` (§6.4)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
@@ -472,6 +474,10 @@ ci-shards: none              # 比較だけを動かす (任意)
 - **ジョブ `bench`** (`fmt` のあと、`clippy`・`build` と並ぶ): テストのイメージを読み込み、基準のコミットだけを `git fetch --no-tags --depth=1 origin <sha>` で取り (GitHub 上で到達できる SHA)、
   `scripts/ci-docker.sh run scripts/bench-compare.sh <sha>` を動かす。キャッシュは cargo のレジストリだけ (テストのジョブの `target/` はデバッグビルドで、リリースのビルドは使えない)。
   上限は 80 分、成果物 `bench-compare` (`report.md`・`report.json`・ログ) を 7 日間残し、`report.md` はジョブの要約にも書く。
+- **`ci-bootstrap-measure: 1`** (FEAT-0318、ADR-351): 同じジョブ `bench` で `bootstrap/measure.sh` を動かし、セルフホストの Stage 0 と Stage 1 を
+  計測する (17-selfhost.md §10.3)。`ci-bench` があればその比較の後に (この木のリリースビルドを使い回す)、なければこれだけ (取得と比較の手順は飛ばす)。
+  値は `1` か `0`。`ci-bench` と同じく bless と `ci-cross` とは並べず、`ci-shards` の扱いとテストの並列を 1 つ減らすことも同じ。このときジョブの上限は
+  150 分。成果物は `bootstrap-measure` (`report.md`・hyperfine の JSON・`summary.txt`・ログ) で、`report.md` はジョブの要約にも書く。
 - **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
   1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。
   2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。

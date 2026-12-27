@@ -1,0 +1,10 @@
+build
+--mir
+--runtime-dir
+${RUNTIME_DIR}
+--runtime=debug
+--clang
+${CLANG}
+-o
+prog
+${PROJECT}/tests/inputs/mir/mutual.mir

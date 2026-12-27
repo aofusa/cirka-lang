@@ -1,0 +1,75 @@
+-- Byte-level helpers for the lexer and the shell's variables.
+module Shell.Text;
+
+import Data.String as S;
+
+-- The byte at `i`, or -1 outside the string.
+fn byteAt(s : String, i : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (i >= strLength s) {
+    0 - 1
+  } else {
+    primStrIndex s i
+  }
+}
+
+-- The bytes `[a, b)` of `s` (clamped to it).
+fn sub(s : String, a : Int, b : Int) -> String { S.fromStr (S.slice (S.toStr s) a b) }
+
+-- The first index at or after `from` of the byte `b`, or -1.
+fn findByte(s : String, b : Int, from : Int) -> Int {
+  if (from >= strLength s) {
+    0 - 1
+  } else if (primStrIndex s from == b) {
+    from
+  } else {
+    findByte s b (from + 1)
+  }
+}
+
+-- The number of bytes of the UTF-8 character that starts with the byte `b`.
+fn charLen(b : Int) -> Int {
+  if (b >= 240) {
+    4
+  } else if (b >= 224) {
+    3
+  } else if (b >= 192) {
+    2
+  } else {
+    1
+  }
+}
+
+fn isNameStart(c : Int) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+
+fn isNameChar(c : Int) -> Bool { isNameStart c || isDigit c }
+
+-- The first index at or after `i` that does not continue a name.
+fn nameEnd(s : String, i : Int) -> Int {
+  if (isNameChar (byteAt s i)) { nameEnd s (i + 1) } else { i }
+}
+
+-- Whether the text is a variable name (`[A-Za-z_][A-Za-z0-9_]*`).
+fn validName(s : String) -> Bool {
+  if (strLength s == 0) { False } else { isNameStart (byteAt s 0) && nameEnd s 1 == strLength s }
+}
+
+-- The text of a number that fits in an `Int`, if it is one.
+fn parseNumber(s : String) -> Maybe Int { S.toInt (S.toStr s) }
+
+-- Whether the string is one of the strings.
+fn memberStr(x : String, xs : List String) -> Bool {
+  match xs {
+    [] => False;
+    y :: rest => if (x == y) { True } else { memberStr x rest };
+  }
+}
+
+-- Whether the number is one of the numbers.
+fn memberInt(x : Int, xs : List Int) -> Bool {
+  match xs {
+    [] => False;
+    y :: rest => if (x == y) { True } else { memberInt x rest };
+  }
+}

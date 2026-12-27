@@ -1,0 +1,2 @@
+-c
+echo "a\$b" "q\"q" "back\\slash" 'no $expansion'

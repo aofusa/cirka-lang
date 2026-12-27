@@ -1,0 +1,4 @@
+# The calculator `cirka-calc` (FEAT-0320): exact rational arithmetic.
+[package]
+name = "cirka-calc"
+edition = "0.1.0"

@@ -1,0 +1,7 @@
+[package]
+name = "chess-cui"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+chess = { path = ".." }

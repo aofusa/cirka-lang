@@ -1,0 +1,2 @@
+-c
+echo hi 3>f.txt 1>&3; cat f.txt

@@ -1,0 +1,1181 @@
+-- Perceus for the selfhost compiler (17-selfhost.md §6): from MIR without
+-- `dup`/`drop` to MIR with them.
+--
+-- - Every `ptr` parameter of a function and of a block is owned; so is the
+--   result of every `let` but `proj`. A `proj` result is borrowed: a use of
+--   it is a use of its source, which stays alive while the projection is
+--   used. A projection that is consumed somewhere is `dup`ed right after
+--   its `proj` and then owned (Koka's order).
+-- - Static objects (constructors without fields, strings, and block
+--   parameters that only receive them) and `i64` values are not counted.
+-- - Liveness is computed backwards, block by block, until it no longer
+--   changes. A consuming use that is not the last use gets a `dup` before
+--   it; a variable whose last use only borrows it, or that is never used,
+--   gets a `drop` after it. A variable that dies on the edge of a `switch`
+--   is dropped at the head of the arm's block (or of a new block on that
+--   edge when the block has other predecessors).
+-- - There is no borrow inference, reuse or fusion (17-selfhost.md §6).
+--
+-- A function that already holds `dup` or `drop` is left as it is.
+module Perceus;
+
+import Data.String as S;
+import Map as M (Map);
+import Mir;
+
+-- ---- how instructions use variables ----
+
+-- A use takes the reference over (`MConsume`) or only reads the value
+-- (`MBorrow`).
+data Mode {
+  MConsume;
+  MBorrow;
+}
+
+private fn opUses(m : Mode, os : List Operand) -> List (String, Mode) {
+  match os {
+    Nil => Nil;
+    OVar x :: rest => (x, m) :: opUses m rest;
+    _ :: rest => opUses m rest;
+  }
+}
+
+-- The variables a right-hand side uses. Calls, closures and constructors
+-- consume their arguments; `extern` functions (the runtime's, whose `ptr`
+-- parameters are borrowed, 06-ir.md §2.1) and primitives borrow theirs.
+fn rhsUses(rhs : Rhs) -> List (String, Mode) {
+  match rhs {
+    RLit o => opUses MConsume [o];
+    RPrim _ os => opUses MBorrow os;
+    RAlloc _ _ os => opUses MConsume os;
+    RProj x _ _ _ => [(x, MBorrow)];
+    RCall _ os => opUses MConsume os;
+    RApply x os => (x, MConsume) :: opUses MConsume os;
+    RMkClosure _ os => opUses MConsume os;
+    RExtern _ os => opUses MBorrow os;
+  }
+}
+
+fn instrUses(i : Instr) -> List (String, Mode) {
+  match i {
+    ILet _ rhs => rhsUses rhs;
+    IDup x => [(x, MBorrow)];
+    IDrop x => [(x, MConsume)];
+  }
+}
+
+fn termUses(t : Term) -> List (String, Mode) {
+  match t {
+    TRet o => opUses MConsume [o];
+    TJump _ os => opUses MConsume os;
+    TSwitch x _ => [(x, MBorrow)];
+    TTailCall _ os => opUses MConsume os;
+    TPanic _ => Nil;
+  }
+}
+
+-- The blocks a terminator goes to, in the order of its arms.
+fn successors(t : Term) -> List String {
+  match t {
+    TJump l _ => [l];
+    TSwitch _ arms => map armLabel arms;
+    _ => Nil;
+  }
+}
+
+fn armLabel(a : Arm) -> String {
+  match a {
+    ArmCtor _ _ l => l;
+    ArmInt _ l => l;
+    ArmDefault l => l;
+  }
+}
+
+-- ---- the module's tables ----
+
+-- `MkPEnv types results externs`: the types of the module, and the result
+-- of each function and of each extern (`Nothing` is `void`).
+data PEnv { MkPEnv (List TypeDef) (Map Ty) (Map (Maybe Ty)); }
+
+fn envOfModule(m : Module) -> PEnv {
+  match m {
+    MkModule tys es fs =>
+      MkPEnv tys (M.fromList (map resultEntry fs)) (M.fromList (map externEntry es));
+  }
+}
+
+private fn resultEntry(f : Function) -> (String, Ty) {
+  match f {
+    MkFunction n _ r _ => (n, r);
+  }
+}
+
+private fn externEntry(e : Extern) -> (String, Maybe Ty) {
+  match e {
+    MkExtern n _ r => (n, r);
+  }
+}
+
+private fn envTypes(env : PEnv) -> List TypeDef {
+  match env {
+    MkPEnv tys _ _ => tys;
+  }
+}
+
+-- Whether the constructor `ty.c` has no fields (its object is static).
+fn fieldless(env : PEnv, ty : String, c : String) -> Bool {
+  match lookupCtor (envTypes env) ty c {
+    Just (MkCtor _ _ Nil) => True;
+    _ => False;
+  }
+}
+
+-- ---- the representation of each variable ----
+
+-- The representation of every variable of `f`, independent of the order
+-- of the blocks (as the code generator infers it): the parameters of the
+-- function and of its blocks first, then each `let` from its right-hand
+-- side, following `lit x` to the definition of `x` wherever it is.
+fn varTypes(env : PEnv, f : Function) -> Map Ty {
+  match f {
+    MkFunction _ ps _ bs => {
+      let defs = foldl collectDefs M.Leaf bs;
+      let base = foldl insertTy (foldl insertTy M.Leaf ps) (concatMap blockParamList bs);
+      foldl (typeDef env defs) base (M.toList defs)
+    };
+  }
+}
+
+private fn insertTy(m : Map Ty, p : (String, Ty)) -> Map Ty {
+  match p {
+    (x, t) => M.insert x t m;
+  }
+}
+
+private fn blockParamList(b : Block) -> List (String, Ty) {
+  match b {
+    MkBlock _ ps _ _ => ps;
+  }
+}
+
+-- The right-hand side of every `let` of the blocks.
+private fn collectDefs(m : Map Rhs, b : Block) -> Map Rhs {
+  match b {
+    MkBlock _ _ ins _ => foldl addDef m ins;
+  }
+}
+
+private fn addDef(m : Map Rhs, i : Instr) -> Map Rhs {
+  match i {
+    ILet "_" _ => m;
+    ILet x rhs => M.insert x rhs m;
+    _ => m;
+  }
+}
+
+private fn typeDef(env : PEnv, defs : Map Rhs, m : Map Ty, d : (String, Rhs)) -> Map Ty {
+  match d {
+    (x, rhs) => M.insert x (defType env defs m rhs 0) m;
+  }
+}
+
+-- The representation of `rhs`; `lit y` takes that of `y` (`depth` stops a
+-- cycle of `lit`s in a malformed input).
+private fn defType(env : PEnv, defs : Map Rhs, m : Map Ty, rhs : Rhs, depth : Int) -> Ty {
+  match rhs {
+    RLit (OVar y) => match M.lookup y m {
+      Just t => t;
+      Nothing => match M.lookup y defs {
+        Just r => if (depth > 1000) { TPtr } else { defType env defs m r (depth + 1) };
+        Nothing => TPtr;
+      };
+    };
+    _ => rhsType env m rhs;
+  }
+}
+
+-- The representation of the value of `rhs`, with `m` the representations
+-- of the variables.
+fn rhsType(env : PEnv, m : Map Ty, rhs : Rhs) -> Ty {
+  match rhs {
+    RLit (OVar y) => M.findOr TPtr y m;
+    RLit (OInt _) => TI64;
+    RLit (OStr _) => TPtr;
+    RPrim p _ => if (p == "bytes_new") { TPtr } else { TI64 };
+    RProj _ ty c fld => projType env ty c fld;
+    RCall g _ => callType env g;
+    RExtern g _ => externType env g;
+    _ => TPtr;
+  }
+}
+
+private fn projType(env : PEnv, ty : String, c : String, fld : String) -> Ty {
+  match lookupCtor (envTypes env) ty c {
+    Just (MkCtor _ _ fs) => fieldType fs fld;
+    Nothing => TPtr;
+  }
+}
+
+private fn fieldType(fs : List Field, name : String) -> Ty {
+  match fs {
+    Nil => TPtr;
+    MkField n t :: rest => if (n == name) { t } else { fieldType rest name };
+  }
+}
+
+private fn callType(env : PEnv, g : String) -> Ty {
+  match env {
+    MkPEnv _ rs _ => M.findOr TPtr g rs;
+  }
+}
+
+private fn externType(env : PEnv, g : String) -> Ty {
+  match env {
+    MkPEnv _ _ es => fromMaybe TI64 (M.findOr Nothing g es);
+  }
+}
+
+-- Whether `rhs` gives an owned object (not an `i64`, a static object or a
+-- borrowed projection), with `tys` the representations of the variables.
+fn ownedResult(env : PEnv, tys : Map Ty, rhs : Rhs) -> Bool {
+  if (isPtr (rhsType env tys rhs)) {
+    match rhs {
+      RProj _ _ _ _ => False;
+      RLit (OStr _) => False;
+      RAlloc ty c _ => not (fieldless env ty c);
+      _ => True;
+    }
+  } else {
+    False
+  }
+}
+
+-- ---- results that `let _` throws away ----
+
+-- `f` with a new name for each `let _` whose result is an owned object, so
+-- that Perceus drops it right after (`_0`, `_1`, ...: the first numbers
+-- that no variable of `f` has).
+private fn nameDiscarded(env : PEnv, f : Function) -> Function {
+  let tys = varTypes env f;
+  match f {
+    MkFunction n ps r bs => match foldl (renameBlock env tys) (0, tys, Nil) bs {
+      (_, _, rbs) => MkFunction n ps r (reverse rbs);
+    };
+  }
+}
+
+private fn renameBlock(
+  env : PEnv,
+  tys : Map Ty,
+  st : (Int, Map Ty, List Block),
+  b : Block
+) -> (Int, Map Ty, List Block) {
+  match st {
+    (k, taken, acc) => match b {
+      MkBlock l ps ins t => match foldl (renameInstr env tys) (k, taken, Nil) ins {
+        (k2, taken2, rins) => (k2, taken2, MkBlock l ps (reverse rins) t :: acc);
+      };
+    };
+  }
+}
+
+private fn renameInstr(
+  env : PEnv,
+  tys : Map Ty,
+  st : (Int, Map Ty, List Instr),
+  i : Instr
+) -> (Int, Map Ty, List Instr) {
+  match st {
+    (k, taken, acc) => match i {
+      ILet "_" rhs => if (ownedResult env tys rhs) {
+        match freshName k taken {
+          (x, k2) => (k2, M.insert x TPtr taken, ILet x rhs :: acc);
+        }
+      } else {
+        (k, taken, i :: acc)
+      };
+      _ => (k, taken, i :: acc);
+    };
+  }
+}
+
+-- `_<k>` for the first `k` from `k` on that `taken` does not hold, and the
+-- next number.
+private fn freshName(k : Int, taken : Map Ty) -> (String, Int) {
+  let x = "_" ++ showInt k;
+  if (M.member x taken) { freshName (k + 1) taken } else { (x, k + 1) }
+}
+
+-- ---- static objects ----
+
+-- The static variables of `f` (as `Function::static_vars` of `cirka-mir`):
+-- strings, constructors without fields, and the `ptr` parameters of the
+-- blocks (but the first) that `jump`s reach, while every `jump` to them
+-- passes static values only. The parameters are first assumed static, for
+-- the parameters of loops; a parameter that receives anything else is
+-- not, until nothing changes.
+fn staticVars(env : PEnv, f : Function) -> Map Int {
+  match f {
+    MkFunction _ _ _ bs => {
+      let lets = foldl (blockStatics env) M.Leaf bs;
+      let cands = candidates bs (foldl addJumpTarget M.Leaf bs);
+      let ns = nonStatic (paramTable bs) bs lets cands M.Leaf;
+      M.fold (\x, _, acc => if (M.member x ns) { acc } else { M.insert x 0 acc }) lets cands
+    };
+  }
+}
+
+private fn blockStatics(env : PEnv, m : Map Int, b : Block) -> Map Int {
+  match b {
+    MkBlock _ _ ins _ => foldl (instrStatic env) m ins;
+  }
+}
+
+private fn instrStatic(env : PEnv, m : Map Int, i : Instr) -> Map Int {
+  match i {
+    ILet "_" _ => m;
+    ILet x (RLit (OStr _)) => M.insert x 0 m;
+    ILet x (RAlloc ty c _) => if (fieldless env ty c) { M.insert x 0 m } else { m };
+    _ => m;
+  }
+}
+
+private fn addJumpTarget(m : Map Int, b : Block) -> Map Int {
+  match b {
+    MkBlock _ _ _ (TJump l _) => M.insert l 0 m;
+    _ => m;
+  }
+}
+
+-- The `ptr` parameters of the blocks after the first that a `jump` reaches.
+private fn candidates(bs : List Block, jumped : Map Int) -> Map Int {
+  match bs {
+    Nil => M.Leaf;
+    _ :: rest => foldl (candidateParams jumped) M.Leaf rest;
+  }
+}
+
+private fn candidateParams(jumped : Map Int, m : Map Int, b : Block) -> Map Int {
+  match b {
+    MkBlock l ps _ _ => if (M.member l jumped) { foldl addPtrParam m ps } else { m };
+  }
+}
+
+private fn addPtrParam(m : Map Int, p : (String, Ty)) -> Map Int {
+  match p {
+    (x, TPtr) => M.insert x 0 m;
+    _ => m;
+  }
+}
+
+-- The parameters of each block.
+fn paramTable(bs : List Block) -> Map (List (String, Ty)) { M.fromList (map paramEntry bs) }
+
+private fn paramEntry(b : Block) -> (String, List (String, Ty)) {
+  match b {
+    MkBlock l ps _ _ => (l, ps);
+  }
+}
+
+-- The candidates that some `jump` passes a value that is not static, with
+-- `ns` those found so far; until nothing changes.
+private fn nonStatic(
+  bps : Map (List (String, Ty)),
+  bs : List Block,
+  lets : Map Int,
+  cands : Map Int,
+  ns : Map Int
+) -> Map Int {
+  let ns2 = foldl (jumpNonStatic bps lets cands) ns bs;
+  if (M.size ns2 == M.size ns) { ns } else { nonStatic bps bs lets cands ns2 }
+}
+
+private fn jumpNonStatic(
+  bps : Map (List (String, Ty)),
+  lets : Map Int,
+  cands : Map Int,
+  ns : Map Int,
+  b : Block
+) -> Map Int {
+  match b {
+    MkBlock _ _ _ (TJump l os) => argsNonStatic lets cands (M.findOr Nil l bps) os ns;
+    _ => ns;
+  }
+}
+
+private fn argsNonStatic(
+  lets : Map Int,
+  cands : Map Int,
+  ps : List (String, Ty),
+  os : List Operand,
+  ns : Map Int
+) -> Map Int {
+  match ps {
+    Nil => ns;
+    (p, _) :: prest => match os {
+      Nil => ns;
+      o :: orest => argsNonStatic lets cands prest orest (markArg lets cands p o ns);
+    };
+  }
+}
+
+private fn markArg(
+  lets : Map Int,
+  cands : Map Int,
+  p : String,
+  o : Operand,
+  ns : Map Int
+) -> Map Int {
+  if (M.member p cands && not (M.member p ns) && not (staticArg lets cands ns o)) {
+    M.insert p 0 ns
+  } else {
+    ns
+  }
+}
+
+private fn staticArg(lets : Map Int, cands : Map Int, ns : Map Int, o : Operand) -> Bool {
+  match o {
+    OVar x => M.member x lets || (M.member x cands && not (M.member x ns));
+    OStr _ => True;
+    OInt _ => False;
+  }
+}
+
+-- ---- ownership kinds ----
+
+-- What a variable holds: nothing counted (an `i64`), a static object, an
+-- owned reference, a projection that Perceus `dup`s right after its
+-- `proj` and then owns, or a projection borrowed from the named variable.
+data Kind {
+  KScalar;
+  KStatic;
+  KOwned;
+  KEager;
+  KBorrowed String;
+}
+
+-- The kind of every variable of `f`, before Perceus makes the consumed
+-- projections eager (the kinds the checker uses).
+fn varKinds(env : PEnv, f : Function) -> Map Kind {
+  let tys = varTypes env f;
+  let st = staticVars env f;
+  match f {
+    MkFunction _ ps _ bs => foldl (blockKinds tys st) (foldl (paramKind st) M.Leaf ps) bs;
+  }
+}
+
+private fn paramKind(st : Map Int, m : Map Kind, p : (String, Ty)) -> Map Kind {
+  match p {
+    (x, TI64) => M.insert x KScalar m;
+    (x, TPtr) => M.insert x (if (M.member x st) { KStatic } else { KOwned }) m;
+  }
+}
+
+private fn blockKinds(tys : Map Ty, st : Map Int, m : Map Kind, b : Block) -> Map Kind {
+  match b {
+    MkBlock _ ps ins _ => foldl (letKind tys st) (foldl (paramKind st) m ps) ins;
+  }
+}
+
+private fn letKind(tys : Map Ty, st : Map Int, m : Map Kind, i : Instr) -> Map Kind {
+  match i {
+    ILet "_" _ => m;
+    ILet x rhs => M.insert x (kindOfLet tys st x rhs) m;
+    _ => m;
+  }
+}
+
+private fn kindOfLet(tys : Map Ty, st : Map Int, x : String, rhs : Rhs) -> Kind {
+  if (not (isPtr (M.findOr TPtr x tys))) {
+    KScalar
+  } else if (M.member x st) {
+    KStatic
+  } else {
+    match rhs {
+      RProj y _ _ _ => KBorrowed y;
+      _ => KOwned;
+    }
+  }
+}
+
+-- The kinds with every projection that is consumed somewhere made eager.
+private fn withEager(kinds : Map Kind, bs : List Block) -> Map Kind {
+  M.fold (\x, _, acc => eagerOne x acc) kinds (consumedVars bs)
+}
+
+private fn eagerOne(x : String, kinds : Map Kind) -> Map Kind {
+  match M.lookup x kinds {
+    Just (KBorrowed _) => M.insert x KEager kinds;
+    _ => kinds;
+  }
+}
+
+-- The variables that some instruction or terminator consumes.
+private fn consumedVars(bs : List Block) -> Map Int {
+  foldl addConsumed M.Leaf (concatMap blockUses bs)
+}
+
+private fn blockUses(b : Block) -> List (String, Mode) {
+  match b {
+    MkBlock _ _ ins t => append (concatMap instrUses ins) (termUses t);
+  }
+}
+
+private fn addConsumed(m : Map Int, u : (String, Mode)) -> Map Int {
+  match u {
+    (x, MConsume) => M.insert x 0 m;
+    _ => m;
+  }
+}
+
+-- The uses of owned variables among `us`: a use of a borrowed projection
+-- is a borrowing use of the owned variable it comes from.
+private fn ownedUses(kinds : Map Kind, us : List (String, Mode)) -> List (String, Mode) {
+  concatMap (ownedUse kinds) us
+}
+
+private fn ownedUse(kinds : Map Kind, u : (String, Mode)) -> List (String, Mode) {
+  match u {
+    (x, m) => match M.findOr KScalar x kinds {
+      KOwned => [(x, m)];
+      KEager => [(x, m)];
+      KBorrowed p => sourceUse kinds p 0;
+      _ => Nil;
+    };
+  }
+}
+
+-- A borrowing use of the owned variable that `x` comes from (`depth`
+-- guards against a cycle of projections in a malformed input).
+private fn sourceUse(kinds : Map Kind, x : String, depth : Int) -> List (String, Mode) {
+  if (depth > 1000) {
+    Nil
+  } else {
+    match M.findOr KScalar x kinds {
+      KOwned => [(x, MBorrow)];
+      KEager => [(x, MBorrow)];
+      KBorrowed p => sourceUse kinds p (depth + 1);
+      _ => Nil;
+    }
+  }
+}
+
+private fn addUse(m : Map Int, u : (String, Mode)) -> Map Int {
+  match u {
+    (x, _) => M.insert x 0 m;
+  }
+}
+
+private fn addUses(us : List (String, Mode), m : Map Int) -> Map Int { foldl addUse m us }
+
+-- ---- liveness ----
+
+-- `MkBInfo label successors uses defs`: a block's owned variables that it
+-- uses, and the variables it defines (its parameters, those of the
+-- function for the first block, and its `let`s).
+data BInfo { MkBInfo String (List String) (Map Int) (Map Int); }
+
+private fn blockInfo(
+  kinds : Map Kind,
+  first : String,
+  fps : List (String, Ty),
+  b : Block
+) -> BInfo {
+  match b {
+    MkBlock l ps ins t =>
+      MkBInfo
+        l
+        (successors t)
+        (addUses (ownedUses kinds (blockUses b)) M.Leaf)
+        (foldl
+          addLetVar
+          (foldl addParam M.Leaf (if (l == first) { append fps ps } else { ps }))
+          ins);
+  }
+}
+
+private fn addParam(m : Map Int, p : (String, Ty)) -> Map Int {
+  match p {
+    (x, _) => M.insert x 0 m;
+  }
+}
+
+private fn addLetVar(m : Map Int, i : Instr) -> Map Int {
+  match i {
+    ILet "_" _ => m;
+    ILet x _ => M.insert x 0 m;
+    _ => m;
+  }
+}
+
+-- The owned variables live at the head of each block (not its own
+-- parameters), computed backwards until nothing changes. Each variable is
+-- defined once and used after its definition, so the variables live at the
+-- head of a block are those it uses or that are live after it, less those
+-- it defines.
+private fn liveness(infos : List BInfo) -> Map (Map Int) {
+  liveRounds (reverse infos) M.Leaf (0 - 1)
+}
+
+private fn liveRounds(rinfos : List BInfo, lv : Map (Map Int), count : Int) -> Map (Map Int) {
+  let lv2 = foldl liveStep lv rinfos;
+  let total2 = M.fold (\_, s, n => n + M.size s) 0 lv2;
+  if (total2 == count) { lv2 } else { liveRounds rinfos lv2 total2 }
+}
+
+private fn liveStep(lv : Map (Map Int), bi : BInfo) -> Map (Map Int) {
+  match bi {
+    MkBInfo l ss us ds =>
+      M.insert
+        l
+        (M.fold
+          (\x, _, acc => if (M.member x ds) { acc } else { M.insert x 0 acc })
+          M.Leaf
+          (unionInto (liveOut lv ss) us))
+        lv;
+  }
+}
+
+-- The variables live after a block with the successors `ss`.
+private fn liveOut(lv : Map (Map Int), ss : List String) -> Map Int {
+  foldl (\acc, s => unionInto (M.findOr M.Leaf s lv) acc) M.Leaf ss
+}
+
+-- `b` with the keys of `a`.
+private fn unionInto(a : Map Int, b : Map Int) -> Map Int {
+  M.fold (\x, _, acc => M.insert x 0 acc) b a
+}
+
+-- The live variables at the head of each block, one line per block
+-- (`label: x y`), for tests.
+fn liveText(env : PEnv, f : Function) -> String {
+  match f {
+    MkFunction _ ps _ bs => {
+      let kinds = withEager (varKinds env f) bs;
+      let lv = liveness (map (blockInfo kinds (firstLabel bs) ps) bs);
+      S.concat (map (\b => liveLine lv b) bs)
+    };
+  }
+}
+
+private fn liveLine(lv : Map (Map Int), b : Block) -> String {
+  match b {
+    MkBlock l _ _ _ =>
+      l ++ ":" ++ S.concat (map (\x => " " ++ x) (M.keys (M.findOr M.Leaf l lv))) ++ "\n";
+  }
+}
+
+private fn firstLabel(bs : List Block) -> String {
+  match bs {
+    Nil => "";
+    MkBlock l _ _ _ :: _ => l;
+  }
+}
+
+-- ---- what to insert at one use ----
+
+-- The variables to `dup` before an instruction with the uses `us` (of
+-- owned variables) and to `drop` after it, when `live` holds the variables
+-- live after it; each in the order of their first use. A consuming use
+-- that is not the last use is `dup`ed; a variable that the instruction
+-- uses for the last time and only borrows (or also borrows) is dropped.
+private fn plan(us : List (String, Mode), live : Map Int) -> (List String, List String) {
+  match countUses us M.Leaf Nil {
+    (counts, order) => planVars (reverse order) counts live Nil Nil;
+  }
+}
+
+-- The number of consuming and borrowing uses of each variable, and the
+-- variables in the order of their first use (last first).
+private fn countUses(
+  us : List (String, Mode),
+  counts : Map (Int, Int),
+  order : List String
+) -> (Map (Int, Int), List String) {
+  match us {
+    Nil => (counts, order);
+    (x, m) :: rest => match M.lookup x counts {
+      Nothing => countUses rest (M.insert x (bumpCount m (0, 0)) counts) (x :: order);
+      Just c => countUses rest (M.insert x (bumpCount m c) counts) order;
+    };
+  }
+}
+
+private fn bumpCount(m : Mode, c : (Int, Int)) -> (Int, Int) {
+  match c {
+    (cc, bc) => match m {
+      MConsume => (cc + 1, bc);
+      MBorrow => (cc, bc + 1);
+    };
+  }
+}
+
+private fn planVars(
+  xs : List String,
+  counts : Map (Int, Int),
+  live : Map Int,
+  dups : List String,
+  drops : List String
+) -> (List String, List String) {
+  match xs {
+    Nil => (reverse dups, reverse drops);
+    x :: rest => match M.findOr (0, 0) x counts {
+      (cc, bc) => {
+        let keep = M.member x live;
+        let dropped = not keep && (cc == 0 || bc > 0);
+        planVars rest counts live (repeatOnto x (dupCount cc bc keep) dups) (if (dropped) {
+          x :: drops
+        } else {
+          drops
+        })
+      };
+    };
+  }
+}
+
+private fn dupCount(cc : Int, bc : Int, keep : Bool) -> Int {
+  if (cc == 0) {
+    0
+  } else if (keep || bc > 0) {
+    cc
+  } else {
+    cc - 1
+  }
+}
+
+private fn repeatOnto(x : String, n : Int, acc : List String) -> List String {
+  if (n <= 0) { acc } else { repeatOnto x (n - 1) (x :: acc) }
+}
+
+private fn dupAll(xs : List String) -> List Instr { map (\x => IDup x) xs }
+
+private fn dropAll(xs : List String) -> List Instr { map (\x => IDrop x) xs }
+
+-- ---- rewriting a function ----
+
+-- `MkPCx kinds live preds first params`: the kinds (with the eager
+-- projections), the live variables at the head of each block, the number
+-- of edges into each block, the first block and the function's parameters.
+data PCx { MkPCx (Map Kind) (Map (Map Int)) (Map Int) String (List (String, Ty)); }
+
+private fn cxKinds(cx : PCx) -> Map Kind {
+  match cx {
+    MkPCx k _ _ _ _ => k;
+  }
+}
+
+private fn cxLive(cx : PCx) -> Map (Map Int) {
+  match cx {
+    MkPCx _ lv _ _ _ => lv;
+  }
+}
+
+private fn cxPreds(cx : PCx) -> Map Int {
+  match cx {
+    MkPCx _ _ ps _ _ => ps;
+  }
+}
+
+private fn cxFirst(cx : PCx) -> String {
+  match cx {
+    MkPCx _ _ _ l _ => l;
+  }
+}
+
+-- `MkRW blocks entryDrops count extra`: the rewritten blocks (last first),
+-- the drops to put at the head of a block (from the edges of `switch`es),
+-- the number of blocks made on edges, and those blocks (last first).
+data RW { MkRW (List Block) (Map (List String)) Int (List Block); }
+
+-- `f` with `dup` and `drop` inserted (17-selfhost.md §6).
+fn perceusFunction(env : PEnv, f0 : Function) -> Function {
+  if (hasRc f0) { f0 } else { insertRc env (nameDiscarded env f0) }
+}
+
+private fn insertRc(env : PEnv, f : Function) -> Function {
+  match f {
+    MkFunction n ps r bs => {
+      let kinds = withEager (varKinds env f) bs;
+      let first = firstLabel bs;
+      let cx = MkPCx kinds (liveness (map (blockInfo kinds first ps) bs)) (predCounts bs) first ps;
+      match foldl (rewriteBlock cx) (MkRW Nil M.Leaf 0 Nil) bs {
+        MkRW done entry _ extra =>
+          MkFunction n ps r (append (map (withEntryDrops entry) (reverse done)) (reverse extra));
+      }
+    };
+  }
+}
+
+-- The module with `dup` and `drop` inserted into every function.
+fn perceus(m : Module) -> Module {
+  let env = envOfModule m;
+  match m {
+    MkModule tys es fs => MkModule tys es (map (perceusFunction env) fs);
+  }
+}
+
+-- Whether `f` already holds `dup` or `drop`.
+private fn hasRc(f : Function) -> Bool {
+  match f {
+    MkFunction _ _ _ bs => anyBlockRc bs;
+  }
+}
+
+private fn anyBlockRc(bs : List Block) -> Bool {
+  match bs {
+    Nil => False;
+    MkBlock _ _ ins _ :: rest => if (anyInstrRc ins) { True } else { anyBlockRc rest };
+  }
+}
+
+private fn anyInstrRc(ins : List Instr) -> Bool {
+  match ins {
+    Nil => False;
+    ILet _ _ :: rest => anyInstrRc rest;
+    _ => True;
+  }
+}
+
+-- The number of edges into each block (an edge per `switch` arm).
+private fn predCounts(bs : List Block) -> Map Int { foldl addPreds M.Leaf bs }
+
+private fn addPreds(m : Map Int, b : Block) -> Map Int {
+  match b {
+    MkBlock _ _ _ t => foldl (\acc, s => M.insert s (M.findOr 0 s acc + 1) acc) m (successors t);
+  }
+}
+
+private fn withEntryDrops(entry : Map (List String), b : Block) -> Block {
+  match b {
+    MkBlock l ps ins t => match M.lookup l entry {
+      Nothing => b;
+      Just ds => MkBlock l ps (append (dropAll ds) ins) t;
+    };
+  }
+}
+
+-- One block: the terminator first, then the instructions backwards, then
+-- the parameters that are never used.
+private fn rewriteBlock(cx : PCx, rw : RW, b : Block) -> RW {
+  match b {
+    MkBlock l ps ins t => {
+      let kinds = cxKinds cx;
+      let lout = liveOut (cxLive cx) (successors t);
+      let tus = ownedUses kinds (termUses t);
+      let before = addUses tus lout;
+      match rewriteTerm cx rw l t tus lout before {
+        (rw2, pre, t2) => match rewriteInstrs kinds before (reverse ins) pre {
+          (start, body) => addBlock rw2 (MkBlock l ps (append (paramDrops cx l ps start) body) t2);
+        };
+      }
+    };
+  }
+}
+
+private fn addBlock(rw : RW, b : Block) -> RW {
+  match rw {
+    MkRW done entry k extra => MkRW (b :: done) entry k extra;
+  }
+}
+
+-- The `drop`s of the owned parameters that are not live at the head of the
+-- block (`start`), in the order of the parameters; the first block's
+-- parameters are the function's.
+private fn paramDrops(cx : PCx, l : String, ps : List (String, Ty), start : Map Int) -> List Instr {
+  let all = if (l == cxFirst cx) { append (paramsOf cx) ps } else { ps };
+  dropAll (filter (\x => deadOwned (cxKinds cx) start x) (map fst all))
+}
+
+private fn paramsOf(cx : PCx) -> List (String, Ty) {
+  match cx {
+    MkPCx _ _ _ _ ps => ps;
+  }
+}
+
+private fn deadOwned(kinds : Map Kind, live : Map Int, x : String) -> Bool {
+  match M.findOr KScalar x kinds {
+    KOwned => not (M.member x live);
+    _ => False;
+  }
+}
+
+-- The instructions `rins` (last first) with their `dup`s and `drop`s, put
+-- before `out`; `live` holds the variables live after the instruction at
+-- hand. The result also gives the variables live at the head of the block
+-- (with the ones it defines, which no longer matter there).
+private fn rewriteInstrs(
+  kinds : Map Kind,
+  live : Map Int,
+  rins : List Instr,
+  out : List Instr
+) -> (Map Int, List Instr) {
+  match rins {
+    Nil => (live, out);
+    i :: rest => {
+      let us = ownedUses kinds (instrUses i);
+      rewriteInstrs kinds (addUses us live) rest (append (instrCode kinds i us live) out)
+    };
+  }
+}
+
+-- `dup`s, the instruction, the `dup` of an eager projection, the `drop` of
+-- a result that is never used, and the `drop`s after a last use.
+private fn instrCode(
+  kinds : Map Kind,
+  i : Instr,
+  us : List (String, Mode),
+  live : Map Int
+) -> List Instr {
+  match plan us live {
+    (dups, drops) => append (dupAll dups) (i :: append (defCode kinds i live) (dropAll drops));
+  }
+}
+
+private fn defCode(kinds : Map Kind, i : Instr, live : Map Int) -> List Instr {
+  match i {
+    ILet "_" _ => Nil;
+    ILet x _ => match M.findOr KScalar x kinds {
+      KEager => IDup x :: deadDef x live;
+      KOwned => deadDef x live;
+      _ => Nil;
+    };
+    _ => Nil;
+  }
+}
+
+private fn deadDef(x : String, live : Map Int) -> List Instr {
+  if (M.member x live) { Nil } else { [IDrop x] }
+}
+
+-- The instructions before the terminator, and the terminator. A `jump`
+-- keeps what its target uses; after `ret`, `tailcall` and `panic` nothing
+-- is live. The arms of a `switch` drop what dies on their edge.
+private fn rewriteTerm(
+  cx : PCx,
+  rw : RW,
+  l : String,
+  t : Term,
+  tus : List (String, Mode),
+  lout : Map Int,
+  before : Map Int
+) -> (RW, List Instr, Term) {
+  match t {
+    TSwitch x arms => match armsEdges cx l (armCounts arms) before arms rw Nil {
+      (rw2, arms2) => (rw2, Nil, TSwitch x arms2);
+    };
+    TJump _ _ => termCode rw t tus lout;
+    _ => termCode rw t tus M.Leaf;
+  }
+}
+
+private fn termCode(
+  rw : RW,
+  t : Term,
+  tus : List (String, Mode),
+  live : Map Int
+) -> (RW, List Instr, Term) {
+  match plan tus live {
+    (dups, drops) => (rw, append (dupAll dups) (dropAll drops), t);
+  }
+}
+
+private fn armsEdges(
+  cx : PCx,
+  l : String,
+  targets : Map Int,
+  held : Map Int,
+  arms : List Arm,
+  rw : RW,
+  acc : List Arm
+) -> (RW, List Arm) {
+  match arms {
+    Nil => (rw, reverse acc);
+    a :: rest => match armEdge cx l targets held a rw {
+      (rw2, a2) => armsEdges cx l targets held rest rw2 (a2 :: acc);
+    };
+  }
+}
+
+-- The edge of the arm `a`: the variables of `held` (owned, live before the
+-- `switch`) that its block does not use are dropped at the head of that
+-- block when this edge is its only way in, else in a new block
+-- `<label>.e<k>` on the edge.
+private fn armEdge(
+  cx : PCx,
+  l : String,
+  targets : Map Int,
+  held : Map Int,
+  a : Arm,
+  rw : RW
+) -> (RW, Arm) {
+  let t = armLabel a;
+  let liveT = M.findOr M.Leaf t (cxLive cx);
+  let ds = M.fold (\v, _, acc => if (M.member v liveT) { acc } else { v :: acc }) Nil held;
+  match ds {
+    Nil => (rw, a);
+    _ => if (singleEdge cx targets t) { (addEntryDrops rw t ds, a) } else { splitEdge rw l t ds a };
+  }
+}
+
+-- Whether the arm's edge is the only way into `t`: one arm of the
+-- `switch` goes there (`targets` counts the arms of each block), it has no
+-- other predecessor, and it is not the first block.
+private fn singleEdge(cx : PCx, targets : Map Int, t : String) -> Bool {
+  M.findOr 0 t targets == 1 && M.findOr 0 t (cxPreds cx) == 1 && t /= cxFirst cx
+}
+
+-- The number of arms that go to each block.
+private fn armCounts(arms : List Arm) -> Map Int {
+  foldl (\acc, a => M.insert (armLabel a) (M.findOr 0 (armLabel a) acc + 1) acc) M.Leaf arms
+}
+
+private fn addEntryDrops(rw : RW, t : String, ds : List String) -> RW {
+  match rw {
+    MkRW done entry k extra => MkRW done (M.insert t ds entry) k extra;
+  }
+}
+
+private fn splitEdge(rw : RW, l : String, t : String, ds : List String, a : Arm) -> (RW, Arm) {
+  match rw {
+    MkRW done entry k extra => {
+      let e = l ++ ".e" ++ showInt k;
+      (MkRW done entry (k + 1) (MkBlock e Nil (dropAll ds) (TJump t Nil) :: extra), retarget a e)
+    };
+  }
+}
+
+private fn retarget(a : Arm, l : String) -> Arm {
+  match a {
+    ArmCtor ty c _ => ArmCtor ty c l;
+    ArmInt k _ => ArmInt k l;
+    ArmDefault _ => ArmDefault l;
+  }
+}
+
+tests {
+  fn intType() -> TypeDef { MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]] }
+
+  fn listType() -> TypeDef {
+    MkTypeDef "List" [
+      MkCtor "Nil" 0 Nil,
+      MkCtor "Cons" 1 [MkField "head" TPtr, MkField "tail" TPtr]
+    ]
+  }
+
+  fn env1(fs : List Function) -> PEnv {
+    envOfModule (MkModule [intType, listType] [MkExtern "cirka_write_bytes" [TPtr] Nothing] fs)
+  }
+
+  -- The function after Perceus, printed.
+  fn after(f : Function) -> String { printFunction (perceusFunction (env1 [f]) f) }
+
+  -- `f(a, b) { ret a }`
+  fn unusedParam() -> Function {
+    MkFunction "f" [("a", TPtr), ("b", TPtr)] TPtr [MkBlock "entry" Nil Nil (TRet (OVar "a"))]
+  }
+
+  -- `g(a) { let p = alloc List.Cons(a, a); ret p }`
+  fn usedTwice() -> Function {
+    MkFunction "g" [("a", TPtr)] TPtr [
+      MkBlock "entry" Nil [ILet "p" (RAlloc "List" "Cons" [OVar "a", OVar "a"])] (TRet (OVar "p"))
+    ]
+  }
+
+  -- `h(xs, d)`: the head of a list, or `d`.
+  fn headOr() -> Function {
+    MkFunction "h" [("xs", TPtr), ("d", TPtr)] TPtr [
+      MkBlock
+        "entry"
+        Nil
+        Nil
+        (TSwitch "xs" [ArmCtor "List" "Nil" "nil", ArmCtor "List" "Cons" "cons"]),
+      MkBlock "nil" Nil Nil (TRet (OVar "d")),
+      MkBlock "cons" Nil [ILet "x" (RProj "xs" "List" "Cons" "head")] (TRet (OVar "x"))
+    ]
+  }
+
+  test "an unused parameter is dropped at the head" {
+    assert
+      (after unusedParam
+        == "fn f(a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n  drop b\n  ret a\n}\n")
+      "drop b"
+  }
+
+  test "a variable used twice is dup'ed before its first use" {
+    assert
+      (after usedTwice
+        == "fn g(a: ptr @owned) -> ptr {\nentry:\n  dup a\n  let p = alloc List.Cons(a, a)\n  ret p\n}\n")
+      "dup a"
+  }
+
+  test "a branch drops what it does not use, and a consumed field is dup'ed" {
+    let expected =
+      S.concat [
+        "fn h(xs: ptr @owned, d: ptr @owned) -> ptr {\nentry:\n",
+        "  switch xs { List.Nil => nil, List.Cons => cons }\n",
+        "nil:\n  drop xs\n  ret d\n",
+        "cons:\n  drop d\n  let x = proj xs List.Cons.head\n  dup x\n  drop xs\n  ret x\n}\n"
+      ];
+    assert (after headOr == expected) "switch"
+  }
+
+  test "the live variables at the head of each block" {
+    let f = headOr;
+    assert (liveText (env1 [f]) f == "entry:\nnil: d\ncons: xs\n") "live"
+  }
+
+  test "a function that holds dup or drop is left as it is" {
+    let f = MkFunction "k" [("a", TPtr)] TI64 [MkBlock "entry" Nil [IDrop "a"] (TRet (OInt 0))];
+    assert (after f == printFunction f) "unchanged"
+  }
+
+  test "the owned result of let _ gets a new name and is dropped" {
+    let f =
+      MkFunction "main" [("_0", TI64)] TI64 [
+        MkBlock "entry" Nil [ILet "_" (RCall "u" Nil)] (TRet (OInt 0))
+      ];
+    assert
+      (after f == "fn main(_0: i64) -> i64 {\nentry:\n  let _1 = call u()\n  drop _1\n  ret 0\n}\n")
+      "named"
+  }
+
+  -- `lit y` in a block before the one that defines `y`.
+  fn laterDef() -> Function {
+    MkFunction "main" Nil TI64 [
+      MkBlock "entry" Nil [ILet "n" (RLit (OInt 41))] (TJump "mid" Nil),
+      MkBlock
+        "use"
+        Nil
+        [ILet "z" (RLit (OVar "y")), ILet "_" (RExtern "cirka_write_i64" [OVar "z"])]
+        (TRet (OInt 0)),
+      MkBlock "mid" Nil [ILet "y" (RPrim "add" [OVar "n", OInt 1])] (TJump "use" Nil)
+    ]
+  }
+
+  test "the types of the variables do not depend on the order of the blocks" do {
+    let f = laterDef;
+    assert (not (isPtr (M.findOr TPtr "z" (varTypes (env1 [f]) f)))) "z is an i64";
+    assert (after f == printFunction f) "nothing to count"
+  }
+
+  test "arms that share a block drop on new blocks on their edges" {
+    let f =
+      MkFunction "choose" [("c", TI64), ("a", TPtr), ("b", TPtr)] TPtr [
+        MkBlock
+          "entry"
+          Nil
+          Nil
+          (TSwitch "c" [ArmInt 0 "left", ArmInt 1 "left", ArmDefault "right"]),
+        MkBlock "left" Nil Nil (TRet (OVar "a")),
+        MkBlock "right" Nil Nil (TRet (OVar "b"))
+      ];
+    let expected =
+      S.concat [
+        "fn choose(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n",
+        "  switch c { 0 => entry.e0, 1 => entry.e1, default => right }\n",
+        "left:\n  ret a\nright:\n  drop a\n  ret b\n",
+        "entry.e0:\n  drop b\n  jump left\nentry.e1:\n  drop b\n  jump left\n}\n"
+      ];
+    assert (after f == expected) "edges"
+  }
+}

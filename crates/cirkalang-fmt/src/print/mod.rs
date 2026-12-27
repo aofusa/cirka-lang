@@ -16,6 +16,7 @@
 
 mod decl;
 mod expr;
+pub(crate) mod fixity;
 
 use crate::doc::{Doc, Seq, broken, concat, group, nest, nil, text};
 use cirka_diagnostics::{FileId, Span};

@@ -1,0 +1,38 @@
+module Main;
+
+import Std.Fs (readFile);
+
+data Two(a, b) { MkTwo a b; }
+
+fn twice[implicit a : Type](f : a -> a, x : a) -> a { f (f x) }
+
+fn addAll(xs : List Int) -> Int { foldl (+) 0 xs }
+
+fn incAll(xs : List Int) -> List Int {
+  let inc = (+) 1;
+  map inc xs
+}
+
+fn swap[implicit a : Type, implicit b : Type](p : (a, b)) -> (b, a) {
+  match p {
+    (x, y) => (y, x);
+  }
+}
+
+fn first[implicit a : Type, implicit b : Type](t : Two a b) -> a {
+  match t {
+    MkTwo x _ => x;
+  }
+}
+
+fn triple(n : Int) -> (Int, Char, String) { (n, 'c', showInt n) }
+
+fn same(n : Int, c : Char, s : String) -> Bool { n == 1 && c < 'z' && s /= "" }
+
+fn main(fs : Cap FileSystem) -> IO () do {
+  let n = twice (\k => k * 2) 3;
+  let pairs = map (MkTwo n) ["a", "b"];
+  r <- readFile fs "none";
+  argCount >>= \k => printInt k;
+  putStrLn (showInt (first (MkTwo n r)))
+}

@@ -1,0 +1,166 @@
+// More of cirka_apply_N: the grow path of a shared PAP, and over- and
+// partial over-application with N of 3 and 4.
+//   sum4 a b c d = 1000a + 100b + 10c + d, sum5 likewise
+//   mk a b = sum4 a b (a closure of 2 more), mk3 a b c = sum5 a b c
+//   one a = mk a (a closure of 1 more)
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  drop x
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn sum4(a1: ptr @owned, a2: ptr @owned, a3: ptr @owned, a4: ptr @owned) -> ptr {
+entry:
+  let v1 = proj a1 Int.I.v
+  drop a1
+  let v2 = proj a2 Int.I.v
+  drop a2
+  let v3 = proj a3 Int.I.v
+  drop a3
+  let v4 = proj a4 Int.I.v
+  drop a4
+  let s1 = prim add(v1, 0)
+  let m2 = prim mul(s1, 10)
+  let s2 = prim add(m2, v2)
+  let m3 = prim mul(s2, 10)
+  let s3 = prim add(m3, v3)
+  let m4 = prim mul(s3, 10)
+  let s4 = prim add(m4, v4)
+  let r = alloc Int.I(s4)
+  ret r
+}
+
+fn sum5(a1: ptr @owned, a2: ptr @owned, a3: ptr @owned, a4: ptr @owned, a5: ptr @owned) -> ptr {
+entry:
+  let v1 = proj a1 Int.I.v
+  drop a1
+  let v2 = proj a2 Int.I.v
+  drop a2
+  let v3 = proj a3 Int.I.v
+  drop a3
+  let v4 = proj a4 Int.I.v
+  drop a4
+  let v5 = proj a5 Int.I.v
+  drop a5
+  let s1 = prim add(v1, 0)
+  let m2 = prim mul(s1, 10)
+  let s2 = prim add(m2, v2)
+  let m3 = prim mul(s2, 10)
+  let s3 = prim add(m3, v3)
+  let m4 = prim mul(s3, 10)
+  let s4 = prim add(m4, v4)
+  let m5 = prim mul(s4, 10)
+  let s5 = prim add(m5, v5)
+  let r = alloc Int.I(s5)
+  ret r
+}
+
+fn mk(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let c = mkclosure sum4(a, b)
+  ret c
+}
+
+fn mk3(a: ptr @owned, b: ptr @owned, c: ptr @owned) -> ptr {
+entry:
+  let k = mkclosure sum5(a, b, c)
+  ret k
+}
+
+fn one(a: ptr @owned) -> ptr {
+entry:
+  let c = mkclosure mk(a)
+  ret c
+}
+
+fn main() -> i64 {
+entry:
+  // a shared PAP of 1 argument applied to 1 grows to a PAP of 2
+  let s4 = mkclosure sum4()
+  let i1 = alloc Int.I(1)
+  let p = apply s4(i1)
+  dup p
+  let i2 = alloc Int.I(2)
+  let q = apply p(i2)
+  let i3 = alloc Int.I(3)
+  let i4 = alloc Int.I(4)
+  let r1 = apply q(i3, i4)
+  let _ = call show(r1)
+  let i5 = alloc Int.I(5)
+  let i6 = alloc Int.I(6)
+  let i7 = alloc Int.I(7)
+  let r2 = apply p(i5, i6, i7)
+  let _ = call show(r2)
+  // N = 4: a FUN of 1 argument, then of 1, then exact
+  let ck1 = mkclosure one()
+  let i8 = alloc Int.I(2)
+  let i9 = alloc Int.I(4)
+  let i10 = alloc Int.I(6)
+  let i11 = alloc Int.I(8)
+  let rk2 = apply ck1(i8, i9, i10, i11)
+  let _ = call show(rk2)
+  // N = 4: a FUN of 2 arguments, then exact
+  let ck3 = mkclosure mk()
+  let i12 = alloc Int.I(1)
+  let i13 = alloc Int.I(3)
+  let i14 = alloc Int.I(5)
+  let i15 = alloc Int.I(7)
+  let rk4 = apply ck3(i12, i13, i14, i15)
+  let _ = call show(rk4)
+  // N = 3: a FUN of 2 arguments, then a PAP, saturated later
+  let ck5 = mkclosure mk()
+  let i16 = alloc Int.I(5)
+  let i17 = alloc Int.I(6)
+  let i18 = alloc Int.I(7)
+  let pk6 = apply ck5(i16, i17, i18)
+  let i19 = alloc Int.I(8)
+  let rk7 = apply pk6(i19)
+  let _ = call show(rk7)
+  // N = 3: a FUN of 1 argument, then of 1, then a PAP
+  let ck8 = mkclosure one()
+  let i20 = alloc Int.I(9)
+  let i21 = alloc Int.I(8)
+  let i22 = alloc Int.I(7)
+  let pk9 = apply ck8(i20, i21, i22)
+  let i23 = alloc Int.I(6)
+  let rk10 = apply pk9(i23)
+  let _ = call show(rk10)
+  // N = 3: a PAP that needs 1, then exact
+  let ck11 = mkclosure mk()
+  let i24 = alloc Int.I(4)
+  let pk12 = apply ck11(i24)
+  let i25 = alloc Int.I(3)
+  let i26 = alloc Int.I(2)
+  let i27 = alloc Int.I(1)
+  let rk13 = apply pk12(i25, i26, i27)
+  let _ = call show(rk13)
+  // N = 3: a PAP that needs 2, then a PAP
+  let ck14 = mkclosure mk3()
+  let i28 = alloc Int.I(1)
+  let pk15 = apply ck14(i28)
+  let i29 = alloc Int.I(3)
+  let i30 = alloc Int.I(5)
+  let i31 = alloc Int.I(7)
+  let pk16 = apply pk15(i29, i30, i31)
+  let i32 = alloc Int.I(9)
+  let rk17 = apply pk16(i32)
+  let _ = call show(rk17)
+  // N = 4: a PAP that needs 2, then exact
+  let ck18 = mkclosure mk3()
+  let i33 = alloc Int.I(2)
+  let pk19 = apply ck18(i33)
+  let i34 = alloc Int.I(4)
+  let i35 = alloc Int.I(6)
+  let i36 = alloc Int.I(8)
+  let i37 = alloc Int.I(1)
+  let rk20 = apply pk19(i34, i35, i36, i37)
+  let _ = call show(rk20)
+  ret 0
+}

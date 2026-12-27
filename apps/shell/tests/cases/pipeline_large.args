@@ -1,0 +1,2 @@
+-c
+cat big.txt | wc -c

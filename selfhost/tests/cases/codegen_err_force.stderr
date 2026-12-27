@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/mir/bad_force.mir:3:11: error: `force` is not supported by the selfhost compiler

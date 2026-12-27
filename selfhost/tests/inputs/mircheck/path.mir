@@ -1,0 +1,16 @@
+// MirCheck: `p` is dropped on one of the two paths into `out` only.
+type Int { I = 0 { v: i64 } }
+
+fn main() -> i64 {
+entry:
+  let p = alloc Int.I(1)
+  let v = proj p Int.I.v
+  switch v { 0 => zero, default => other }
+zero:
+  drop p
+  jump out
+other:
+  jump out
+out:
+  ret 0
+}

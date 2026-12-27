@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/err_prim.cirka:3:1: error: `prim` declarations are only allowed in the library of the selfhost compiler

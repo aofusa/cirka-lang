@@ -1,0 +1,19 @@
+-- A call on the right of `||` or `&&` is in tail position: the MIR shows
+-- `tailcall` for `anyZero` and `allPos`.
+fn anyZero(xs : List Int) -> Bool {
+  match xs {
+    Nil => False;
+    x :: rest => x == 0 || anyZero rest;
+  }
+}
+
+fn allPos(xs : List Int) -> Bool {
+  match xs {
+    Nil => True;
+    x :: rest => x > 0 && allPos rest;
+  }
+}
+
+fn main() -> IO () {
+  if (anyZero [3, 0, 5] && allPos [1, 2]) { putStrLn "yes" } else { putStrLn "no" }
+}

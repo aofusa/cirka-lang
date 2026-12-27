@@ -1,0 +1,8 @@
+-- The exit code, computed as a value and given once at the end.
+fn check(n : Int) -> Int { if (n > 10) { 3 } else { 0 } }
+
+fn main() -> IO () do {
+  putStrLn "checking";
+  let code = check 42;
+  if (code == 0) { pure () } else { exit code }
+}

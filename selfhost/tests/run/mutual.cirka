@@ -1,0 +1,18 @@
+-- Mutual recursion and the functions on Bool.
+fn isEvenN(n : Int) -> Bool { if (n == 0) { True } else { isOddN (n - 1) } }
+
+fn isOddN(n : Int) -> Bool { if (n == 0) { False } else { isEvenN (n - 1) } }
+
+fn showBool(b : Bool) -> String {
+  match b {
+    True => "true";
+    False => "false";
+  }
+}
+
+fn main() -> IO () do {
+  putStrLn (showBool (isEvenN 10));
+  putStrLn (showBool (isOddN 7));
+  putStrLn (showBool (not (isEvenN 3) && (True || False)));
+  putStrLn (showBool (isEvenN 10001))
+}

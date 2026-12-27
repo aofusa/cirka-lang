@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_do.cirka:3:22: error: a `do` block must have an `IO` type
+  note: expected `Int`

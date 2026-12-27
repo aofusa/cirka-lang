@@ -1,0 +1,9 @@
+module Main;
+
+import Data.String as S;
+import Std.Env as E;
+import Std.Fs as F;
+import Std.IO as I;
+import Std.Process as P;
+
+fn main() -> IO () { pure () }

@@ -1,0 +1,1 @@
+error[M0100]: in function `main`, block `entry`: `let _` discards an owned result, which is never dropped (missing drop / leak)

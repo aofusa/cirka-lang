@@ -918,6 +918,9 @@ impl<'a> Lower<'a> {
     }
 
     fn case(&self, cx: &mut Cx, k: &Case, want: Option<&c::Type>) -> (c::Expr, c::Type) {
+        if !matches!(k.scrut, Term::Var(_)) {
+            return self.case_on_expr(cx, k, want);
+        }
         let res = match want {
             Some(w) => w.clone(),
             None => {
@@ -1008,6 +1011,43 @@ impl<'a> Lower<'a> {
             }
             _ => self.lit_case(cx, k, sl, c::Expr::Var(sid), &scty, &res),
         }
+    }
+
+    /// A match on an expression that is not a variable, lowered as
+    /// `let s = e; match s`. Elaborated programs match on variables, but a
+    /// match stuck on a neutral and read back from a value may match on any
+    /// expression: an argument of an instance computed from a run-time
+    /// value, `Tagged (if (k < 5) { 1 } else { 2 }) Bool` (BUG-0253).
+    /// Evaluation is strict, so computing the scrutinee first keeps the
+    /// meaning. The binder is always run-time data (multiplicity many): an
+    /// erased variable used in the scrutinee is still an internal error when
+    /// the scrutinee is lowered, never a match that silently takes its first
+    /// alternative ([`Lower::erased_case`]). The checks before lowering
+    /// (E0304, TT Lint) reject such uses already.
+    fn case_on_expr(&self, cx: &mut Cx, k: &Case, want: Option<&c::Type>) -> (c::Expr, c::Type) {
+        let sty = self.infer_ty(cx, &k.scrut);
+        let shifted = match (&sty, shift(&Term::Case(Rc::new(k.clone())), 0, 1)) {
+            (Val::Error, _) => None,
+            (_, Term::Case(sk)) => Some(sk),
+            _ => None,
+        };
+        let Some(sk) = shifted else {
+            self.ice("case on a non-variable of an unknown type in lowering".into());
+            let res = want.cloned().unwrap_or(c::Type::Any);
+            return (c::Expr::Panic("internal error".into(), res.clone()), res);
+        };
+        // The match under the new binder, on it.
+        let mut sk = (*sk).clone();
+        sk.scrut = Term::Var(0);
+        let a = self.ev().quote(cx.lvl(), &sty);
+        let t = Term::Let(
+            Rc::from("s"),
+            Mult::Many,
+            Rc::new(a),
+            Rc::new(k.scrut.clone()),
+            Rc::new(Term::Case(Rc::new(sk))),
+        );
+        self.expr(cx, &t, want)
     }
 
     fn refine(

@@ -1,0 +1,2 @@
+(module Main)
+(fn h () ((x Prelude.Int)) Prelude.Int (block (app (lam (sec$3_25) (app Prelude.+ sec$3_25 1)) (app Prelude.* 2 x))))

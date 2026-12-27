@@ -1,0 +1,17 @@
+// MirCheck: `q` is defined on one of the two paths into `out` only.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_bytes(ptr) -> void
+
+fn main() -> i64 {
+entry:
+  let p = alloc Int.I(1)
+  let v = proj p Int.I.v
+  drop p
+  switch v { 0 => zero, default => out }
+zero:
+  let q = lit "q"
+  jump out
+out:
+  let _ = extern cirka_write_bytes(q)
+  ret 0
+}

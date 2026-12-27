@@ -1,0 +1,3 @@
+module Main;
+
+fn h(x : Int) -> Int { (+ 1) ((2 *) x) }

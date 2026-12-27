@@ -1,0 +1,3 @@
+module Main;
+
+fn f(a : Int, b : Int, c : Int) -> Bool { a == b == c }

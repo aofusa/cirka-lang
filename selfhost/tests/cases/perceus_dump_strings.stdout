@@ -1,0 +1,38 @@
+type Unit { MkUnit = 0 {} }
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_bytes_copy(ptr, i64, ptr, i64, i64) -> i64
+
+fn concat(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  let la = prim bytes_len(a)
+  let lb = prim bytes_len(b)
+  let n = prim add(la, lb)
+  let r = prim bytes_new(n)
+  let _ = extern cirka_bytes_copy(r, 0, a, 0, la)
+  drop a
+  let _ = extern cirka_bytes_copy(r, la, b, 0, lb)
+  drop b
+  ret r
+}
+
+fn putLine(s: ptr @owned, w: ptr @owned) -> ptr {
+entry:
+  let _ = extern cirka_write_bytes(s)
+  drop s
+  let _ = extern cirka_write_bytes("\n")
+  ret w
+}
+
+fn main() -> i64 {
+entry:
+  let w = alloc Unit.MkUnit()
+  let hello = lit "hello"
+  let s = call concat(hello, ", world")
+  dup s
+  let w2 = call putLine(s, w)
+  let w3 = call putLine(s, w2)
+  let s2 = call concat(hello, "!")
+  let w4 = call putLine(s2, w3)
+  drop w4
+  ret 0
+}

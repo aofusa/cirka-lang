@@ -1,0 +1,27 @@
+module Demo;
+
+import Data.String as S;
+import Std.Env (args);
+
+infixr 5 ++;
+
+data Shape(a) {
+  Circle Int;
+  Pair a (List a);
+  None;
+}
+
+fn area[implicit a : Type](s : Shape a, erased k : Int) -> Int {
+  let w = 2;
+  match s {
+    Circle r => r * r - w;
+    Pair _ (x :: _) => (+ 1) x;
+    _ => if (k == (-1)) { 0 } else { -3 };
+  }
+}
+
+private fn go() -> IO () do {
+  xs <- args;
+  let n = S.length (S.toStr "abc");
+  putStrLn (showInt n ++ "!")
+}

@@ -1,0 +1,18 @@
+// MirCheck: the loop's parameter `p` is still owned when the `jump` back
+// to `head` gives it a new value, so the old value leaks.
+type Int { I = 0 { v: i64 } }
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(3)
+  jump head(a)
+head(p: ptr):
+  let x = proj p Int.I.v
+  switch x { 0 => out, default => body }
+body:
+  let q = alloc Int.I(0)
+  jump head(q)
+out:
+  drop p
+  ret 0
+}

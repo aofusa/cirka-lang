@@ -1,0 +1,716 @@
+Solitaire: type help for the commands.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS
+Deck dealt.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: AC
+2: ## 2C
+3: ## ## 4C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=AC  D=..  H=..  S=..
+1: ..
+2: ## 2C
+3: ## ## 4C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=2C  D=..  H=..  S=..
+1: ..
+2: 3C
+3: ## ## 4C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=3C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ## ## 4C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=4C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ## 5C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=5C  D=..  H=..  S=..
+1: ..
+2: ..
+3: 6C
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=6C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ## ## ## 7C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=7C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ## ## 8C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=8C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ## 9C
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=9C  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: TC
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=TC  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ## ## ## ## JC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=JC  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ## ## ## QC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=QC  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ## ## KC
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=..  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ## AD
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=AD  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: 2D
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=2D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ## ## ## ## ## 3D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=3D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ## ## ## ## 4D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=4D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ## ## ## 5D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=5D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ## ## 6D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=6D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ## 7D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=7D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: 8D
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=8D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## ## ## ## ## ## 9D
+Stock: 24  Waste: ..
+Foundations: C=KC  D=9D  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## ## ## ## ## TD
+Stock: 24  Waste: ..
+Foundations: C=KC  D=TD  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## ## ## ## JD
+Stock: 24  Waste: ..
+Foundations: C=KC  D=JD  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## ## ## QD
+Stock: 24  Waste: ..
+Foundations: C=KC  D=QD  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## ## KD
+Stock: 24  Waste: ..
+Foundations: C=KC  D=KD  H=..  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ## AH
+Stock: 24  Waste: ..
+Foundations: C=KC  D=KD  H=AH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: 2H
+Stock: 24  Waste: ..
+Foundations: C=KC  D=KD  H=2H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 23  Waste: 3H (1)
+Foundations: C=KC  D=KD  H=2H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 23  Waste: ..
+Foundations: C=KC  D=KD  H=3H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 22  Waste: 4H (1)
+Foundations: C=KC  D=KD  H=3H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 22  Waste: ..
+Foundations: C=KC  D=KD  H=4H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 21  Waste: 5H (1)
+Foundations: C=KC  D=KD  H=4H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 21  Waste: ..
+Foundations: C=KC  D=KD  H=5H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 20  Waste: 6H (1)
+Foundations: C=KC  D=KD  H=5H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 20  Waste: ..
+Foundations: C=KC  D=KD  H=6H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 19  Waste: 7H (1)
+Foundations: C=KC  D=KD  H=6H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 19  Waste: ..
+Foundations: C=KC  D=KD  H=7H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 18  Waste: 8H (1)
+Foundations: C=KC  D=KD  H=7H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 18  Waste: ..
+Foundations: C=KC  D=KD  H=8H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 17  Waste: 9H (1)
+Foundations: C=KC  D=KD  H=8H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 17  Waste: ..
+Foundations: C=KC  D=KD  H=9H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 16  Waste: TH (1)
+Foundations: C=KC  D=KD  H=9H  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 16  Waste: ..
+Foundations: C=KC  D=KD  H=TH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 15  Waste: JH (1)
+Foundations: C=KC  D=KD  H=TH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 15  Waste: ..
+Foundations: C=KC  D=KD  H=JH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 14  Waste: QH (1)
+Foundations: C=KC  D=KD  H=JH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 14  Waste: ..
+Foundations: C=KC  D=KD  H=QH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 13  Waste: KH (1)
+Foundations: C=KC  D=KD  H=QH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 13  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 12  Waste: AS (1)
+Foundations: C=KC  D=KD  H=KH  S=..
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 12  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=AS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 11  Waste: 2S (1)
+Foundations: C=KC  D=KD  H=KH  S=AS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 11  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=2S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 10  Waste: 3S (1)
+Foundations: C=KC  D=KD  H=KH  S=2S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 10  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=3S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 9  Waste: 4S (1)
+Foundations: C=KC  D=KD  H=KH  S=3S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 9  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=4S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 8  Waste: 5S (1)
+Foundations: C=KC  D=KD  H=KH  S=4S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 8  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=5S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 7  Waste: 6S (1)
+Foundations: C=KC  D=KD  H=KH  S=5S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 7  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=6S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 6  Waste: 7S (1)
+Foundations: C=KC  D=KD  H=KH  S=6S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 6  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=7S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 5  Waste: 8S (1)
+Foundations: C=KC  D=KD  H=KH  S=7S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 5  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=8S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 4  Waste: 9S (1)
+Foundations: C=KC  D=KD  H=KH  S=8S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 4  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=9S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 3  Waste: TS (1)
+Foundations: C=KC  D=KD  H=KH  S=9S
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 3  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=TS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 2  Waste: JS (1)
+Foundations: C=KC  D=KD  H=KH  S=TS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 2  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=JS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 1  Waste: QS (1)
+Foundations: C=KC  D=KD  H=KH  S=JS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 1  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=QS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 0  Waste: KS (1)
+Foundations: C=KC  D=KD  H=KH  S=QS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+Stock: 0  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=KS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+You won in 76 moves!
+Stock: 0  Waste: ..
+Foundations: C=KC  D=KD  H=KH  S=KS
+1: ..
+2: ..
+3: ..
+4: ..
+5: ..
+6: ..
+7: ..
+You won in 76 moves!
+Bye.

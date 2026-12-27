@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/resolve/CycB.cirka:3:1: error: import cycle: CycA -> CycB -> CycA

@@ -1,0 +1,50 @@
+-- A tree-building benchmark in the subset (like bench/binary-trees): builds
+-- and walks complete binary trees. The argument is the largest depth;
+-- bootstrap/measure.sh times it with a larger one.
+import Std.Env (args);
+
+data Shape {
+  Leaf;
+  Fork Shape Shape;
+}
+
+fn grow(d : Int) -> Shape { if (d == 0) { Leaf } else { Fork (grow (d - 1)) (grow (d - 1)) } }
+
+fn nodes(t : Shape) -> Int {
+  match t {
+    Leaf => 1;
+    Fork l r => 1 + nodes l + nodes r;
+  }
+}
+
+fn pow2(n : Int) -> Int { if (n == 0) { 1 } else { 2 * pow2 (n - 1) } }
+
+-- Builds trees of depth `d` for `i` up to `n` and adds up their sizes.
+fn walkMany(i : Int, n : Int, d : Int, acc : Int) -> Int {
+  if (i > n) { acc } else { walkMany (i + 1) n d (acc + nodes (grow d)) }
+}
+
+fn rounds(d : Int, maxD : Int) -> IO () {
+  if (d > maxD) {
+    pure ()
+  } else do {
+    let n = pow2 (maxD - d + 2);
+    putStrLn (showInt n ++ " trees of depth " ++ showInt d ++ ": " ++ showInt (walkMany 1 n d 0));
+    rounds (d + 2) maxD
+  }
+}
+
+fn firstArg(xs : List String, dflt : Int) -> Int {
+  match xs {
+    Nil => dflt;
+    x :: _ => parseInt x;
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  let maxD = firstArg xs 6;
+  let kept = grow (maxD + 1);
+  rounds 2 maxD;
+  printInt (nodes kept)
+}

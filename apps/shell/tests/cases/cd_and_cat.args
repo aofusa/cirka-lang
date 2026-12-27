@@ -1,0 +1,2 @@
+-c
+cd sub; cat f.txt; cd ..; cat sub/f.txt

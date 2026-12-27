@@ -1,0 +1,3 @@
+copy
+${WORK}/in.txt
+${WORK}/out.txt

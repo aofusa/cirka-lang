@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  let x = force y
+  ret 0
+}

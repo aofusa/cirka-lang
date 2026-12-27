@@ -645,11 +645,52 @@ pub fn run_with_stdin(mut cmd: Command, stdin: Option<&[u8]>) -> std::io::Result
 /// `limit` is killed and the result is an error of kind `TimedOut`, so a
 /// hung command fails its test instead of hanging the job.
 pub fn run_with_stdin_timeout(
-    mut cmd: Command,
+    cmd: Command,
     stdin: Option<&[u8]>,
     limit: Duration,
 ) -> std::io::Result<RunOutput> {
+    run_bounded(cmd, stdin, limit, false)
+}
+
+/// [`run_with_stdin_timeout`] for a command that starts other processes (a
+/// compiler that runs clang, or the program it built): on Unix the command
+/// runs in a process group of its own, and at the timeout the whole group
+/// is killed, so no child is left running.
+pub fn run_group_with_timeout(
+    cmd: Command,
+    stdin: Option<&[u8]>,
+    limit: Duration,
+) -> std::io::Result<RunOutput> {
+    run_bounded(cmd, stdin, limit, true)
+}
+
+/// Kills the process group `pgid` (Unix only), with `kill`, which needs no
+/// binding to libc.
+fn kill_group(pgid: u32) {
+    if cfg!(unix) {
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg("--")
+            .arg(format!("-{pgid}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn run_bounded(
+    mut cmd: Command,
+    stdin: Option<&[u8]>,
+    limit: Duration,
+    group: bool,
+) -> std::io::Result<RunOutput> {
     use std::io::{Read, Write};
+    #[cfg(unix)]
+    if group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
@@ -692,6 +733,9 @@ pub fn run_with_stdin_timeout(
             }
         }
         if Instant::now() >= deadline {
+            if group {
+                kill_group(child.id());
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(std::io::Error::new(

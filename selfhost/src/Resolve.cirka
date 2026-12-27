@@ -1,0 +1,1356 @@
+-- The name resolution of the selfhost compiler (17-selfhost.md §1, §2, §8).
+--
+-- It loads the modules of a program (from the program's directory and from
+-- the library's), finds what every name refers to, and turns the operator
+-- sequences of the parser into trees with the fixities of the program.
+-- It stops at the first error (ADR-297).
+--
+-- The result is a tree of the same shape as the one of `Ast`: a name that
+-- stands for a global carries the name of the module that defines it (`Map`
+-- is `Prelude.Map`...), a local one carries `""`. An operator sequence
+-- `a + b * c` becomes applications, a prefix `-` becomes `negate`, and a
+-- right section becomes a lambda, as in Stage 0.
+--
+-- The rules follow `cirkalang-resolve`: a module sees its own names first,
+-- then those of the modules imported without a list or an alias and the
+-- listed names of the others; qualified names go through the alias or the
+-- module's own path; a name that two imports define is ambiguous. The
+-- fixity of an operator is the one declared for its name in any loaded
+-- module (default: `infixl 9`).
+module Resolve;
+
+import Ast;
+import Data.String as S;
+import Diag (Diag, MkDiag);
+import Lexer (lex);
+import Map as M (Map, Leaf);
+import Parser (parseModule, parseResult);
+import Std.Fs (readFile);
+import Std.IO (IOError, message);
+import Text (dirName, dotsToSlashes, endsWith, memberStr, nonEmptyLines);
+
+-- ---- results ----
+
+-- Errors found in one file: its path and the errors (several for a file
+-- with lexical errors, otherwise one).
+data Problem { MkProblem String (List Diag); }
+
+-- A module: its name, its path, whether it comes from the library, and
+-- its tree.
+data Resolved { MkResolved String String Bool Module; }
+
+private fn andThen[implicit e : Type, implicit a : Type, implicit b : Type](
+  r : Result e a,
+  k : a -> Result e b
+) -> Result e b {
+  match r {
+    Err d => Err d;
+    Ok x => k x;
+  }
+}
+
+private fn andThen2[implicit e : Type, implicit a : Type, implicit b : Type, implicit c : Type](
+  r : Result e (a, b),
+  k : a -> b -> Result e c
+) -> Result e c {
+  match r {
+    Err d => Err d;
+    Ok (x, y) => k x y;
+  }
+}
+
+private fn diagAt(loc : Loc, msg : String) -> Diag {
+  match loc {
+    MkLoc line col => MkDiag 0 line col msg;
+  }
+}
+
+private fn errAt[implicit a : Type](loc : Loc, msg : String) -> Result Diag a {
+  Err (diagAt loc msg)
+}
+
+private fn showLoc(loc : Loc) -> String {
+  match loc {
+    MkLoc line col => showInt line ++ ":" ++ showInt col;
+  }
+}
+
+-- The error of `r` as an error of the file `path`.
+private fn located[implicit a : Type](path : String, r : Result Diag a) -> Result Problem a {
+  match r {
+    Ok x => Ok x;
+    Err d => Err (MkProblem path [d]);
+  }
+}
+
+private fn cannotRead(path : String, e : IOError) -> Problem {
+  MkProblem path [MkDiag 0 1 1 ("cannot read the file: " ++ message e)]
+}
+
+-- ---- loading the modules ----
+
+-- A module read from a file: its name, its path, whether it is in the
+-- library, and its syntax tree.
+data Source { MkSource String String Bool Module; }
+
+-- The modules read so far by name, and the names of those that are
+-- complete, last first: a module is complete when its imports are, so
+-- the names make a dependency order.
+data Loading { MkLoading (Map Source) (List String); }
+
+-- The directory of the program and the directory of the library.
+data Roots { MkRoots String String; }
+
+-- Where a module is asked for: the path of the importing file and the
+-- position of its `import`.
+data Origin { MkOrigin String Loc; }
+
+-- The modules of the program at `input` (a `.cirka` file, or a package
+-- directory with `src/Main.cirka`) and what they import, and their names
+-- resolved. `lib` is the library's directory. The modules are in the order
+-- of their dependencies: the imported before the importing.
+fn resolveProgram(
+  erased fs : Cap FileSystem,
+  lib : String,
+  input : String
+) -> IO (Result Problem (List Resolved)) do {
+  let listPath = lib ++ "/Prelude.names";
+  r <- readFile fs listPath;
+  match r {
+    Err e => pure (Err (cannotRead listPath e));
+    Ok text => do {
+      loaded <- loadProgram fs lib input;
+      pure (andThen loaded (resolveLoaded (preludeNames text)))
+    };
+  }
+}
+
+-- The names of the lines, each with the value `True`.
+private fn preludeNames(text : String) -> Map Bool {
+  M.fromList (map (\n => (n, True)) (nonEmptyLines text))
+}
+
+private fn loadProgram(
+  erased fs : Cap FileSystem,
+  lib : String,
+  input : String
+) -> IO (Result Problem Loading) do {
+  let file = if (endsWith input ".cirka") { input } else { input ++ "/src/Main.cirka" };
+  r <- readFile fs file;
+  match r {
+    Err e => pure (Err (cannotRead file e));
+    Ok src => loadRoot fs (MkRoots (dirName file) lib) file src;
+  }
+}
+
+private fn loadRoot(
+  erased fs : Cap FileSystem,
+  roots : Roots,
+  file : String,
+  src : String
+) -> IO (Result Problem Loading) {
+  match parseSource file src {
+    Err p => pure (Err p);
+    Ok m => addSource fs roots (MkLoading Leaf Nil) Nil (rootName m) file False m;
+  }
+}
+
+-- The name of the module of a file that is the program itself: the one
+-- it declares, or `Main`.
+private fn rootName(m : Module) -> String {
+  match m {
+    MkModule name _ _ => if (name == "") { "Main" } else { name };
+  }
+}
+
+-- The lexical errors of `src`, or its syntax tree, or its first syntax
+-- error.
+private fn parseSource(path : String, src : String) -> Result Problem Module {
+  match lex src {
+    (toks, errs) => match errs {
+      Nil => match parseResult (parseModule toks) {
+        Ok m => Ok m;
+        Err d => Err (MkProblem path [d]);
+      };
+      _ => Err (MkProblem path errs);
+    };
+  }
+}
+
+-- Loads what the module `m` (called `name`, found at `path`) imports, then
+-- adds it to `st`. `stack` holds the modules that are being loaded.
+private fn addSource(
+  erased fs : Cap FileSystem,
+  roots : Roots,
+  st : Loading,
+  stack : List String,
+  name : String,
+  path : String,
+  isLib : Bool,
+  m : Module
+) -> IO (Result Problem Loading) {
+  match m {
+    MkModule declared imps _ => if (declared /= "" && declared /= name) {
+      pure (Err (wrongName path declared name))
+    } else do {
+      r <- loadImports fs roots st (name :: stack) path (withPrelude name imps);
+      pure (andThen r (\loaded => Ok (complete (MkSource name path isLib m) loaded)))
+    };
+  }
+}
+
+private fn complete(s : Source, st : Loading) -> Loading {
+  match s {
+    MkSource name _ _ _ => match st {
+      MkLoading mods order => MkLoading (M.insert name s mods) (name :: order);
+    };
+  }
+}
+
+private fn wrongName(path : String, declared : String, expected : String) -> Problem {
+  MkProblem path [
+    diagAt
+      (MkLoc 1 1)
+      ("module `" ++ declared ++ "` is declared in the file for `" ++ expected ++ "`")
+  ]
+}
+
+-- Every module imports the Prelude, unless it is the Prelude.
+private fn withPrelude(name : String, imps : List Import) -> List Import {
+  if (name == "Prelude") { imps } else { MkImport (MkLoc 1 1) "Prelude" Nothing Nothing :: imps }
+}
+
+private fn loadImports(
+  erased fs : Cap FileSystem,
+  roots : Roots,
+  st : Loading,
+  stack : List String,
+  path : String,
+  imps : List Import
+) -> IO (Result Problem Loading) {
+  match imps {
+    Nil => pure (Ok st);
+    MkImport loc name _ _ :: rest => do {
+      r <- loadModule fs roots st stack (MkOrigin path loc) name;
+      match r {
+        Err p => pure (Err p);
+        Ok st1 => loadImports fs roots st1 stack path rest;
+      }
+    };
+  }
+}
+
+private fn loadModule(
+  erased fs : Cap FileSystem,
+  roots : Roots,
+  st : Loading,
+  stack : List String,
+  from : Origin,
+  name : String
+) -> IO (Result Problem Loading) {
+  if (isLoaded st name) {
+    pure (Ok st)
+  } else if (memberStr name stack) {
+    pure (Err (cycleError from name stack))
+  } else do {
+    found <- findModule fs roots name;
+    match found {
+      Nothing => pure (Err (notFound from name));
+      Just (path, isLib, src) => match parseSource path src {
+        Err p => pure (Err p);
+        Ok m => addSource fs roots st stack name path isLib m;
+      };
+    }
+  }
+}
+
+private fn isLoaded(st : Loading, name : String) -> Bool {
+  match st {
+    MkLoading mods _ => M.member name mods;
+  }
+}
+
+-- The path, whether it is in the library, and the text of the file of the
+-- module: it is in the program's directory, or else in the library's.
+private fn findModule(
+  erased fs : Cap FileSystem,
+  roots : Roots,
+  name : String
+) -> IO (Maybe (String, Bool, String)) {
+  match roots {
+    MkRoots dir lib => do {
+      let rel = dotsToSlashes name ++ ".cirka";
+      first <- readFile fs (dir ++ "/" ++ rel);
+      match first {
+        Ok src => pure (Just (dir ++ "/" ++ rel, False, src));
+        Err _ => do {
+          second <- readFile fs (lib ++ "/" ++ rel);
+          match second {
+            Ok src => pure (Just (lib ++ "/" ++ rel, True, src));
+            Err _ => pure Nothing;
+          }
+        };
+      }
+    };
+  }
+}
+
+private fn notFound(from : Origin, name : String) -> Problem {
+  match from {
+    MkOrigin path loc => MkProblem path [diagAt loc ("module `" ++ name ++ "` not found")];
+  }
+}
+
+private fn cycleError(from : Origin, name : String, stack : List String) -> Problem {
+  match from {
+    MkOrigin path loc => {
+      let chain = S.intercalate " -> " (reverse (cycleOf name stack));
+      MkProblem path [diagAt loc ("import cycle: " ++ chain ++ " -> " ++ name)]
+    };
+  }
+}
+
+-- The modules of `stack` (the last loaded first) up to `name`.
+private fn cycleOf(name : String, stack : List String) -> List String {
+  match stack {
+    Nil => Nil;
+    m :: rest => if (m == name) { [m] } else { m :: cycleOf name rest };
+  }
+}
+
+-- ---- tables ----
+
+-- A top-level name of a module: whether it is private, and where it is
+-- defined.
+data Entry { MkEntry Bool Loc; }
+
+-- The associativity (0 none, 1 left, 2 right) and the precedence of an
+-- operator.
+data Fixity { MkFixity Int Int; }
+
+-- The names of every module and the fixities of the program.
+data World { MkWorld (Map (Map Entry)) (Map Fixity); }
+
+private fn modulesOf(st : Loading) -> List Source {
+  match st {
+    MkLoading mods order => ordered (reverse order) mods;
+  }
+}
+
+private fn ordered(names : List String, mods : Map Source) -> List Source {
+  match names {
+    Nil => Nil;
+    n :: rest => match M.lookup n mods {
+      Nothing => ordered rest mods;
+      Just s => s :: ordered rest mods;
+    };
+  }
+}
+
+private fn declsOf(m : Module) -> List Decl {
+  match m {
+    MkModule _ _ ds => ds;
+  }
+}
+
+-- The names of the program resolved: the tables of all modules, then the
+-- fixities, then each module.
+private fn resolveLoaded(prelude : Map Bool, st : Loading) -> Result Problem (List Resolved) {
+  let ss = modulesOf st;
+  andThen
+    (declareAll prelude ss Leaf)
+    (\tables =>
+      andThen (collectFixities ss Leaf) (\fixities => resolveAll (MkWorld tables fixities) ss Nil))
+}
+
+private fn declareAll(
+  prelude : Map Bool,
+  ss : List Source,
+  tables : Map (Map Entry)
+) -> Result Problem (Map (Map Entry)) {
+  match ss {
+    Nil => Ok tables;
+    MkSource name path isLib m :: rest =>
+      andThen
+        (located path (declareDecls prelude isLib (declsOf m) Leaf))
+        (\t => declareAll prelude rest (M.insert name t tables));
+  }
+}
+
+private fn declareDecls(
+  prelude : Map Bool,
+  isLib : Bool,
+  ds : List Decl,
+  t : Map Entry
+) -> Result Diag (Map Entry) {
+  match ds {
+    Nil => Ok t;
+    d :: rest =>
+      andThen (declareDecl prelude isLib d t) (\t1 => declareDecls prelude isLib rest t1);
+  }
+}
+
+private fn declareDecl(
+  prelude : Map Bool,
+  isLib : Bool,
+  d : Decl,
+  t : Map Entry
+) -> Result Diag (Map Entry) {
+  match d {
+    DFn loc priv name _ _ _ _ => define prelude isLib loc priv name t;
+    DData loc priv name _ cons =>
+      andThen (define prelude isLib loc priv name t) (\t1 => defineCons prelude isLib priv cons t1);
+    DFixity _ _ _ _ => Ok t;
+    DPrim loc priv name _ => if (isLib) {
+      define prelude isLib loc priv name t
+    } else {
+      errAt loc "`prim` declarations are only allowed in the library of the selfhost compiler"
+    };
+    DExtern loc priv fns => if (isLib) {
+      defineExterns prelude isLib priv fns t
+    } else {
+      errAt loc "`extern` blocks are only allowed in the library of the selfhost compiler"
+    };
+  }
+}
+
+private fn defineCons(
+  prelude : Map Bool,
+  isLib : Bool,
+  priv : Bool,
+  cons : List Con,
+  t : Map Entry
+) -> Result Diag (Map Entry) {
+  match cons {
+    Nil => Ok t;
+    MkCon loc name _ :: rest =>
+      andThen (define prelude isLib loc priv name t) (\t1 => defineCons prelude isLib priv rest t1);
+  }
+}
+
+private fn defineExterns(
+  prelude : Map Bool,
+  isLib : Bool,
+  priv : Bool,
+  fns : List ExternFn,
+  t : Map Entry
+) -> Result Diag (Map Entry) {
+  match fns {
+    Nil => Ok t;
+    MkExternFn loc name _ _ :: rest =>
+      andThen
+        (define prelude isLib loc priv name t)
+        (\t1 => defineExterns prelude isLib priv rest t1);
+  }
+}
+
+-- `t` with the name `name`, which must be new. A program (not the
+-- library) may not define a name of the real Prelude (17-selfhost.md §1.3).
+private fn define(
+  prelude : Map Bool,
+  isLib : Bool,
+  loc : Loc,
+  priv : Bool,
+  name : String,
+  t : Map Entry
+) -> Result Diag (Map Entry) {
+  match M.lookup name t {
+    Just (MkEntry _ first) =>
+      errAt loc ("`" ++ name ++ "` is defined more than once (first at " ++ showLoc first ++ ")");
+    Nothing => if (not isLib && M.member name prelude) {
+      errAt
+        loc
+        ("`"
+          ++ name
+          ++ "` is a name of the Prelude, which the selfhost compiler does not let a program define")
+    } else {
+      Ok (M.insert name (MkEntry priv loc) t)
+    };
+  }
+}
+
+-- ---- fixities ----
+
+private fn collectFixities(ss : List Source, fx : Map Fixity) -> Result Problem (Map Fixity) {
+  match ss {
+    Nil => Ok fx;
+    MkSource _ path _ m :: rest =>
+      andThen (located path (fixityDecls (declsOf m) fx)) (\fx1 => collectFixities rest fx1);
+  }
+}
+
+private fn fixityDecls(ds : List Decl, fx : Map Fixity) -> Result Diag (Map Fixity) {
+  match ds {
+    Nil => Ok fx;
+    DFixity loc a p ops :: rest =>
+      andThen (addFixities loc (MkFixity (assocCode a) p) ops fx) (\fx1 => fixityDecls rest fx1);
+    _ :: rest => fixityDecls rest fx;
+  }
+}
+
+private fn assocCode(a : Assoc) -> Int {
+  match a {
+    NonAssoc => 0;
+    LeftAssoc => 1;
+    RightAssoc => 2;
+  }
+}
+
+private fn addFixities(
+  loc : Loc,
+  f : Fixity,
+  ops : List String,
+  fx : Map Fixity
+) -> Result Diag (Map Fixity) {
+  match ops {
+    Nil => Ok fx;
+    op :: rest => match M.lookup op fx {
+      Nothing => addFixities loc f rest (M.insert op f fx);
+      Just g => if (sameFixity f g) {
+        addFixities loc f rest fx
+      } else {
+        errAt loc ("conflicting fixity declarations for `" ++ op ++ "`")
+      };
+    };
+  }
+}
+
+private fn sameFixity(f : Fixity, g : Fixity) -> Bool {
+  match f {
+    MkFixity a p => match g {
+      MkFixity b q => a == b && p == q;
+    };
+  }
+}
+
+-- The fixity of the operator `op`.
+private fn fixityOf(env : Env, op : String) -> Fixity {
+  match env {
+    MkEnv _ world => match world {
+      MkWorld _ fx => match M.lookup op fx {
+        Just f => f;
+        Nothing => MkFixity 1 9;
+      };
+    };
+  }
+}
+
+-- ---- scopes ----
+
+-- What a module sees: its name and its own names, the modules whose names
+-- are all visible, the modules of which some names are (`import M (x)`),
+-- and the qualifiers.
+data Scope { MkScope String (Map Entry) (List String) (List Named) (List Qual); }
+
+-- A module and the names of it that an import lists.
+data Named { MkNamed String (List String); }
+
+-- A qualifier and the module it stands for.
+data Qual { MkQual String String; }
+
+-- What a name is looked up in.
+data Env { MkEnv Scope World; }
+
+private fn resolveAll(
+  world : World,
+  ss : List Source,
+  acc : List Resolved
+) -> Result Problem (List Resolved) {
+  match ss {
+    Nil => Ok (reverse acc);
+    s :: rest => andThen (resolveSource world s) (\r => resolveAll world rest (r :: acc));
+  }
+}
+
+private fn resolveSource(world : World, s : Source) -> Result Problem Resolved {
+  match s {
+    MkSource name path isLib m =>
+      located
+        path
+        (andThen
+          (scopeOf world name (importsOf m))
+          (\scope =>
+            andThen (rmodule (MkEnv scope world) m) (\m2 => Ok (MkResolved name path isLib m2))));
+  }
+}
+
+private fn importsOf(m : Module) -> List Import {
+  match m {
+    MkModule _ imps _ => imps;
+  }
+}
+
+private fn tablesOf(world : World) -> Map (Map Entry) {
+  match world {
+    MkWorld tables _ => tables;
+  }
+}
+
+-- The entry of the name `x` of the module `m`.
+private fn entryOf(tables : Map (Map Entry), m : String, x : String) -> Maybe Entry {
+  match M.lookup m tables {
+    Nothing => Nothing;
+    Just t => M.lookup x t;
+  }
+}
+
+-- Whether the module `m` defines the public name `x`.
+private fn isPublic(tables : Map (Map Entry), m : String, x : String) -> Bool {
+  match entryOf tables m x {
+    Just (MkEntry priv _) => not priv;
+    Nothing => False;
+  }
+}
+
+private fn scopeOf(world : World, name : String, imps : List Import) -> Result Diag Scope {
+  andThen
+    (checkAliases name imps imps)
+    (\_ =>
+      andThen
+        (checkNames (tablesOf world) imps)
+        (\_ =>
+          Ok
+            (MkScope
+              name
+              (findOr (tablesOf world) name)
+              (unqualified name imps)
+              (namedImports imps)
+              (qualifiers imps))))
+}
+
+private fn findOr(tables : Map (Map Entry), name : String) -> Map Entry {
+  match M.lookup name tables {
+    Nothing => Leaf;
+    Just t => t;
+  }
+}
+
+-- An alias is not the name of a module that the module is or imports, and
+-- stands for one module.
+private fn checkAliases(name : String, all : List Import, imps : List Import) -> Result Diag () {
+  match imps {
+    Nil => Ok ();
+    MkImport loc m (Just a) _ :: rest => if (a == name || plainImport a all) {
+      errAt loc ("the alias `" ++ a ++ "` is the name of a module")
+    } else if (aliasOfOther a m all) {
+      errAt loc ("`" ++ a ++ "` is the alias of two modules")
+    } else {
+      checkAliases name all rest
+    };
+    _ :: rest => checkAliases name all rest;
+  }
+}
+
+private fn plainImport(m : String, imps : List Import) -> Bool {
+  match imps {
+    Nil => False;
+    MkImport _ n Nothing _ :: rest => if (n == m) { True } else { plainImport m rest };
+    _ :: rest => plainImport m rest;
+  }
+}
+
+private fn aliasOfOther(a : String, m : String, imps : List Import) -> Bool {
+  match imps {
+    Nil => False;
+    MkImport _ n (Just b) _ :: rest => if (b == a && n /= m) {
+      True
+    } else {
+      aliasOfOther a m rest
+    };
+    _ :: rest => aliasOfOther a m rest;
+  }
+}
+
+-- The names that an import lists exist and are public.
+private fn checkNames(tables : Map (Map Entry), imps : List Import) -> Result Diag () {
+  match imps {
+    Nil => Ok ();
+    MkImport loc m _ (Just ns) :: rest =>
+      andThen (checkListed tables loc m ns) (\_ => checkNames tables rest);
+    _ :: rest => checkNames tables rest;
+  }
+}
+
+private fn checkListed(
+  tables : Map (Map Entry),
+  loc : Loc,
+  m : String,
+  ns : List String
+) -> Result Diag () {
+  match ns {
+    Nil => Ok ();
+    n :: rest => match entryOf tables m n {
+      Nothing => errAt loc ("`" ++ n ++ "` is not defined in module `" ++ m ++ "`");
+      Just (MkEntry priv _) => if (priv) {
+        errAt loc ("`" ++ m ++ "." ++ n ++ "` is private")
+      } else {
+        checkListed tables loc m rest
+      };
+    };
+  }
+}
+
+-- The modules whose names are all visible: those imported without an alias
+-- and without a list, and the Prelude unless the module imports it itself.
+private fn unqualified(name : String, imps : List Import) -> List String {
+  if (name == "Prelude" || plainOrListed "Prelude" imps) {
+    plainModules imps
+  } else {
+    "Prelude" :: plainModules imps
+  }
+}
+
+private fn plainOrListed(m : String, imps : List Import) -> Bool {
+  match imps {
+    Nil => False;
+    MkImport _ n _ _ :: rest => if (n == m) { True } else { plainOrListed m rest };
+  }
+}
+
+private fn plainModules(imps : List Import) -> List String {
+  match imps {
+    Nil => Nil;
+    MkImport _ m Nothing Nothing :: rest => m :: plainModules rest;
+    _ :: rest => plainModules rest;
+  }
+}
+
+private fn namedImports(imps : List Import) -> List Named {
+  match imps {
+    Nil => Nil;
+    MkImport _ m _ (Just ns) :: rest => MkNamed m ns :: namedImports rest;
+    _ :: rest => namedImports rest;
+  }
+}
+
+-- The qualifiers: an alias for its module, the path of a module imported
+-- without an alias, and `Prelude`.
+private fn qualifiers(imps : List Import) -> List Qual {
+  append (qualifiersOf imps) [MkQual "Prelude" "Prelude"]
+}
+
+private fn qualifiersOf(imps : List Import) -> List Qual {
+  match imps {
+    Nil => Nil;
+    MkImport _ m alias _ :: rest => match alias {
+      Nothing => MkQual m m :: qualifiersOf rest;
+      Just a => MkQual a m :: qualifiersOf rest;
+    };
+  }
+}
+
+-- ---- looking up names ----
+
+-- The module that defines the global `x` (qualified by `q`, or `""`), as
+-- the scope of `env` sees it.
+private fn globalOf(env : Env, loc : Loc, q : String, x : String) -> Result Diag String {
+  match env {
+    MkEnv scope world => if (q == "") {
+      plainName scope (tablesOf world) loc x
+    } else {
+      qualName scope (tablesOf world) loc q x
+    };
+  }
+}
+
+private fn plainName(
+  scope : Scope,
+  tables : Map (Map Entry),
+  loc : Loc,
+  x : String
+) -> Result Diag String {
+  match scope {
+    MkScope cur own unq named _ => match M.lookup x own {
+      Just _ => Ok cur;
+      Nothing => pick loc x (definers x tables (append unq (listing x named)) Nil);
+    };
+  }
+}
+
+-- The modules of `mods` that list `x`.
+private fn listing(x : String, named : List Named) -> List String {
+  match named {
+    Nil => Nil;
+    MkNamed m ns :: rest => if (memberStr x ns) { m :: listing x rest } else { listing x rest };
+  }
+}
+
+-- The modules of `mods` that define the public name `x`, each once.
+private fn definers(
+  x : String,
+  tables : Map (Map Entry),
+  mods : List String,
+  acc : List String
+) -> List String {
+  match mods {
+    Nil => reverse acc;
+    m :: rest => if (memberStr m acc || not (isPublic tables m x)) {
+      definers x tables rest acc
+    } else {
+      definers x tables rest (m :: acc)
+    };
+  }
+}
+
+private fn pick(loc : Loc, x : String, found : List String) -> Result Diag String {
+  match found {
+    Nil => errAt loc ("`" ++ x ++ "` is not defined");
+    [m] => Ok m;
+    m :: n :: _ =>
+      errAt loc ("`" ++ x ++ "` is ambiguous: it is defined in `" ++ m ++ "` and in `" ++ n ++ "`");
+  }
+}
+
+private fn qualName(
+  scope : Scope,
+  tables : Map (Map Entry),
+  loc : Loc,
+  q : String,
+  x : String
+) -> Result Diag String {
+  match scope {
+    MkScope cur _ _ _ quals => match moduleOf cur q quals {
+      Nothing => errAt loc ("module `" ++ q ++ "` is not imported");
+      Just m => match entryOf tables m x {
+        Nothing => errAt loc ("`" ++ x ++ "` is not defined in module `" ++ m ++ "`");
+        Just (MkEntry priv _) => if (priv && m /= cur) {
+          errAt loc ("`" ++ q ++ "." ++ x ++ "` is private")
+        } else {
+          Ok m
+        };
+      };
+    };
+  }
+}
+
+-- The module that the qualifier `q` stands for.
+private fn moduleOf(cur : String, q : String, quals : List Qual) -> Maybe String {
+  if (q == cur) {
+    Just cur
+  } else {
+    match quals {
+      Nil => Nothing;
+      MkQual a m :: rest => if (a == q) { Just m } else { moduleOf cur q rest };
+    }
+  }
+}
+
+-- ---- operators ----
+
+-- An operator and the operand after it, as `assocRest` reads them: its
+-- position, its fixity, how it builds a tree, and the operand.
+data Link(a) { MkLink Loc Fixity (a -> a -> a) a; }
+
+-- The tree of `lhs` and the links after it, with the algorithm of the
+-- Haskell 2010 report (§10.6): `p1` and `a1` are the precedence and the
+-- associativity of the operator to the left of `lhs`. It gives the tree
+-- and the links that were not used.
+private fn assocRest[implicit a : Type](
+  p1 : Int,
+  a1 : Int,
+  lhs : a,
+  links : List (Link a)
+) -> Result Diag (a, List (Link a)) {
+  match links {
+    Nil => Ok (lhs, Nil);
+    MkLink loc (MkFixity a2 p2) mk rhs :: more => if (p1 == p2 && (a1 /= a2 || a1 == 0)) {
+      errAt
+        loc
+        ("cannot mix operators with the same precedence "
+          ++ showInt p2
+          ++ " but different associativity")
+    } else if (p1 > p2 || p1 == p2 && a1 == 1) {
+      Ok (lhs, links)
+    } else {
+      andThen2 (assocRest p2 a2 rhs more) (\r, rest => assocRest p1 a1 (mk lhs r) rest)
+    };
+  }
+}
+
+-- The tree of a sequence that has no prefix `-`.
+private fn resolveSeq[implicit a : Type](first : a, links : List (Link a)) -> Result Diag a {
+  andThen2 (assocRest (-1) 0 first links) (\x, _ => Ok x)
+}
+
+-- The links of the operators `ops` and the operands `xs` that follow the
+-- first one.
+private fn exprLinks(
+  env : Env,
+  locals : List String,
+  ops : List OpRef,
+  xs : List Expr,
+  acc : List (Link Expr)
+) -> Result Diag (List (Link Expr)) {
+  match ops {
+    Nil => Ok (reverse acc);
+    MkOpRef loc q x _ :: rest => match xs {
+      Nil => Ok (reverse acc);
+      y :: more =>
+        andThen
+          (rname env locals loc q x)
+          (\head =>
+            exprLinks
+              env
+              locals
+              rest
+              more
+              (MkLink loc (fixityOf env x) (\l, r => EApp (EApp head l) r) y :: acc));
+    };
+  }
+}
+
+private fn patLinks(
+  env : Env,
+  ops : List OpRef,
+  ps : List Pat,
+  acc : List (Link Pat)
+) -> Result Diag (List (Link Pat)) {
+  match ops {
+    Nil => Ok (reverse acc);
+    MkOpRef loc q x _ :: rest => match ps {
+      Nil => Ok (reverse acc);
+      p :: more =>
+        andThen
+          (globalOf env loc q x)
+          (\m =>
+            patLinks
+              env
+              rest
+              more
+              (MkLink loc (fixityOf env x) (\l, r => PCon loc m x [l, r]) p :: acc));
+    };
+  }
+}
+
+-- ---- expressions ----
+
+-- `x` as a name: a local, or a global with the module that defines it.
+private fn rname(
+  env : Env,
+  locals : List String,
+  loc : Loc,
+  q : String,
+  x : String
+) -> Result Diag Expr {
+  if (q == "" && memberStr x locals) {
+    Ok (EName loc "" x)
+  } else {
+    match globalOf env loc q x {
+      Ok m => Ok (EName loc m x);
+      Err d => if (q == "" && x == "Type") { Ok (EName loc "" x) } else { Err d };
+    }
+  }
+}
+
+private fn mapR[implicit a : Type, implicit b : Type](
+  f : a -> Result Diag b,
+  xs : List a
+) -> Result Diag (List b) {
+  mapAcc f xs Nil
+}
+
+private fn mapAcc[implicit a : Type, implicit b : Type](
+  f : a -> Result Diag b,
+  xs : List a,
+  acc : List b
+) -> Result Diag (List b) {
+  match xs {
+    Nil => Ok (reverse acc);
+    x :: rest => andThen (f x) (\y => mapAcc f rest (y :: acc));
+  }
+}
+
+-- An optional type.
+private fn rmaybe(env : Env, locals : List String, t : Maybe Expr) -> Result Diag (Maybe Expr) {
+  match t {
+    Nothing => Ok Nothing;
+    Just e => andThen (rexpr env locals e) (\e2 => Ok (Just e2));
+  }
+}
+
+private fn bindName(x : String, locals : List String) -> List String {
+  if (x == "_") { locals } else { x :: locals }
+}
+
+private fn rexpr(env : Env, locals : List String, e : Expr) -> Result Diag Expr {
+  match e {
+    EName loc q x => rname env locals loc q x;
+    EOpName loc q x => rname env locals loc q x;
+    EApp f a =>
+      andThen (rexpr env locals f) (\f2 => andThen (rexpr env locals a) (\a2 => Ok (EApp f2 a2)));
+    EArrow a b =>
+      andThen (rexpr env locals a) (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EArrow a2 b2)));
+    EAnn loc x t =>
+      andThen
+        (rexpr env locals x)
+        (\x2 => andThen (rexpr env locals t) (\t2 => Ok (EAnn loc x2 t2)));
+    ETuple loc xs => andThen (mapR (rexpr env locals) xs) (\ys => Ok (ETuple loc ys));
+    EList loc xs => andThen (mapR (rexpr env locals) xs) (\ys => Ok (EList loc ys));
+    EOpSeq loc neg xs ops =>
+      andThen (mapR (rexpr env locals) xs) (\ys => rseq env locals loc neg ys ops);
+    _ => rexprMore env locals e;
+  }
+}
+
+-- The expressions that bind names or have several parts.
+private fn rexprMore(env : Env, locals : List String, e : Expr) -> Result Diag Expr {
+  match e {
+    ELam loc bs body =>
+      andThen2
+        (rbinders env locals bs Nil)
+        (\bs2, locals2 => andThen (rexpr env locals2 body) (\b2 => Ok (ELam loc bs2 b2)));
+    ESectionL _ x o =>
+      andThen (ropName env locals o) (\f => andThen (rexpr env locals x) (\x2 => Ok (EApp f x2)));
+    ESectionR loc o x => rsectionR env locals loc o x;
+    EIf loc c a b =>
+      andThen
+        (rexpr env locals c)
+        (\c2 =>
+          andThen
+            (rexpr env locals a)
+            (\a2 => andThen (rexpr env locals b) (\b2 => Ok (EIf loc c2 a2 b2))));
+    EMatch loc x alts =>
+      andThen
+        (rexpr env locals x)
+        (\x2 => andThen (mapR (ralt env locals) alts) (\alts2 => Ok (EMatch loc x2 alts2)));
+    EBlock loc lets body =>
+      andThen2
+        (rlets env locals lets Nil)
+        (\lets2, locals2 => andThen (rexpr env locals2 body) (\b2 => Ok (EBlock loc lets2 b2)));
+    EDo loc stmts => andThen (rstmts env locals stmts Nil) (\stmts2 => Ok (EDo loc stmts2));
+    EForall loc vs t => andThen (rexpr env (append vs locals) t) (\t2 => Ok (EForall loc vs t2));
+    _ => Ok e;
+  }
+}
+
+-- The name of an operator, as an expression.
+private fn ropName(env : Env, locals : List String, o : OpRef) -> Result Diag Expr {
+  match o {
+    MkOpRef loc q x _ => rname env locals loc q x;
+  }
+}
+
+-- `(op e)` is `\sec => op sec e`; the name of the variable has a `$`, so no
+-- source name is it.
+private fn rsectionR(
+  env : Env,
+  locals : List String,
+  loc : Loc,
+  o : OpRef,
+  x : Expr
+) -> Result Diag Expr {
+  match o {
+    MkOpRef oloc _ _ _ => {
+      let v = secName oloc;
+      andThen
+        (ropName env locals o)
+        (\f =>
+          andThen
+            (rexpr env locals x)
+            (\x2 => Ok (ELam loc [MkBinder oloc v Nothing] (EApp (EApp f (EName oloc "" v)) x2))))
+    };
+  }
+}
+
+private fn secName(loc : Loc) -> String {
+  match loc {
+    MkLoc line col => "sec$" ++ showInt line ++ "_" ++ showInt col;
+  }
+}
+
+-- An operator sequence: with the operands `ys` already resolved.
+private fn rseq(
+  env : Env,
+  locals : List String,
+  loc : Loc,
+  neg : Bool,
+  ys : List Expr,
+  ops : List OpRef
+) -> Result Diag Expr {
+  match ys {
+    Nil => errAt loc "an operator sequence has no operand";
+    first :: rest =>
+      andThen (exprLinks env locals ops rest Nil) (\links => if (neg) {
+        rnegated env locals loc first links
+      } else {
+        resolveSeq first links
+      });
+  }
+}
+
+-- `- first op ...`: the negation binds like a left operator of precedence 6
+-- and takes the operand `first` with the operators that bind tighter.
+private fn rnegated(
+  env : Env,
+  locals : List String,
+  loc : Loc,
+  first : Expr,
+  links : List (Link Expr)
+) -> Result Diag Expr {
+  andThen2
+    (assocRest 6 1 first links)
+    (\operand, rest =>
+      andThen (rname env locals loc "" "negate") (\f => resolveSeq (EApp f operand) rest))
+}
+
+-- The binders of a lambda, in turn: the type of one sees those before it.
+private fn rbinders(
+  env : Env,
+  locals : List String,
+  bs : List Binder,
+  acc : List Binder
+) -> Result Diag (List Binder, List String) {
+  match bs {
+    Nil => Ok (reverse acc, locals);
+    MkBinder loc x t :: rest =>
+      andThen
+        (rmaybe env locals t)
+        (\t2 => rbinders env (bindName x locals) rest (MkBinder loc x t2 :: acc));
+  }
+}
+
+private fn rlets(
+  env : Env,
+  locals : List String,
+  lets : List LetBind,
+  acc : List LetBind
+) -> Result Diag (List LetBind, List String) {
+  match lets {
+    Nil => Ok (reverse acc, locals);
+    l :: rest => andThen2 (rlet env locals l) (\l2, locals2 => rlets env locals2 rest (l2 :: acc));
+  }
+}
+
+-- A `let`: its value does not see its own name.
+private fn rlet(
+  env : Env,
+  locals : List String,
+  l : LetBind
+) -> Result Diag (LetBind, List String) {
+  match l {
+    MkLet loc x t v =>
+      andThen
+        (rmaybe env locals t)
+        (\t2 => andThen (rexpr env locals v) (\v2 => Ok (MkLet loc x t2 v2, x :: locals)));
+  }
+}
+
+private fn rstmts(
+  env : Env,
+  locals : List String,
+  stmts : List Stmt,
+  acc : List Stmt
+) -> Result Diag (List Stmt) {
+  match stmts {
+    Nil => Ok (reverse acc);
+    s :: rest =>
+      andThen2 (rstmt env locals s) (\s2, locals2 => rstmts env locals2 rest (s2 :: acc));
+  }
+}
+
+private fn rstmt(env : Env, locals : List String, s : Stmt) -> Result Diag (Stmt, List String) {
+  match s {
+    SBind loc x e => andThen (rexpr env locals e) (\e2 => Ok (SBind loc x e2, x :: locals));
+    SLet l => andThen2 (rlet env locals l) (\l2, locals2 => Ok (SLet l2, locals2));
+    SExpr e => andThen (rexpr env locals e) (\e2 => Ok (SExpr e2, locals));
+  }
+}
+
+private fn ralt(env : Env, locals : List String, a : Alt) -> Result Diag Alt {
+  match a {
+    MkAlt p x =>
+      andThen2
+        (rpat env p Nil)
+        (\p2, vars => andThen (rexpr env (append vars locals) x) (\x2 => Ok (MkAlt p2 x2)));
+  }
+}
+
+-- ---- patterns ----
+
+-- The pattern with its constructors resolved, and the variables it binds
+-- put before `vars`.
+private fn rpat(env : Env, p : Pat, vars : List String) -> Result Diag (Pat, List String) {
+  match p {
+    PVar _ x => Ok (p, x :: vars);
+    PCon loc q x ps =>
+      andThen
+        (globalOf env loc q x)
+        (\m => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PCon loc m x ps2, vars2)));
+    PTuple loc ps => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PTuple loc ps2, vars2));
+    PList loc ps => andThen2 (rpats env ps vars Nil) (\ps2, vars2 => Ok (PList loc ps2, vars2));
+    POpSeq loc ps ops => rpatSeq env loc ps ops vars;
+    _ => Ok (p, vars);
+  }
+}
+
+private fn rpats(
+  env : Env,
+  ps : List Pat,
+  vars : List String,
+  acc : List Pat
+) -> Result Diag (List Pat, List String) {
+  match ps {
+    Nil => Ok (reverse acc, vars);
+    p :: rest => andThen2 (rpat env p vars) (\p2, vars2 => rpats env rest vars2 (p2 :: acc));
+  }
+}
+
+private fn rpatSeq(
+  env : Env,
+  loc : Loc,
+  ps : List Pat,
+  ops : List OpRef,
+  vars : List String
+) -> Result Diag (Pat, List String) {
+  andThen2 (rpats env ps vars Nil) (\ps2, vars2 => match ps2 {
+    Nil => errAt loc "a pattern sequence has no operand";
+    first :: rest =>
+      andThen
+        (patLinks env ops rest Nil)
+        (\links => andThen (resolveSeq first links) (\p => Ok (p, vars2)));
+  })
+}
+
+-- ---- declarations ----
+
+private fn rmodule(env : Env, m : Module) -> Result Diag Module {
+  match m {
+    MkModule name imps ds => andThen (mapR (rdecl env) ds) (\ds2 => Ok (MkModule name imps ds2));
+  }
+}
+
+private fn rdecl(env : Env, d : Decl) -> Result Diag Decl {
+  match d {
+    DFn loc priv name tvs ps res body =>
+      andThen2
+        (rparams env tvs ps Nil)
+        (\ps2, locals =>
+          andThen
+            (rexpr env locals res)
+            (\res2 =>
+              andThen
+                (rexpr env locals body)
+                (\body2 => Ok (DFn loc priv name tvs ps2 res2 body2))));
+    DData loc priv name vs cons =>
+      andThen (mapR (rcon env vs) cons) (\cons2 => Ok (DData loc priv name vs cons2));
+    DFixity _ _ _ _ => Ok d;
+    DPrim loc priv name t => andThen (rexpr env Nil t) (\t2 => Ok (DPrim loc priv name t2));
+    DExtern loc priv fns => andThen (mapR (rextern env) fns) (\fns2 => Ok (DExtern loc priv fns2));
+  }
+}
+
+-- The parameters of a function, in turn: the type of one sees the type
+-- variables and the parameters before it.
+private fn rparams(
+  env : Env,
+  locals : List String,
+  ps : List Param,
+  acc : List Param
+) -> Result Diag (List Param, List String) {
+  match ps {
+    Nil => Ok (reverse acc, locals);
+    MkParam loc er x t :: rest =>
+      andThen
+        (rexpr env locals t)
+        (\t2 => rparams env (bindName x locals) rest (MkParam loc er x t2 :: acc));
+  }
+}
+
+-- A constructor's field types see the parameters of the type.
+private fn rcon(env : Env, vs : List String, c : Con) -> Result Diag Con {
+  match c {
+    MkCon loc name fields =>
+      andThen (mapR (rexpr env vs) fields) (\fields2 => Ok (MkCon loc name fields2));
+  }
+}
+
+private fn rextern(env : Env, f : ExternFn) -> Result Diag ExternFn {
+  match f {
+    MkExternFn loc name ps r =>
+      andThen
+        (mapR (rexpr env Nil) ps)
+        (\ps2 => andThen (rexpr env Nil r) (\r2 => Ok (MkExternFn loc name ps2 r2)));
+  }
+}
+
+-- ---- the dump ----
+
+-- The resolved modules of the program (not those of the library) as the
+-- dump of `Ast.showModule` writes them.
+fn showProgram(rs : List Resolved) -> String { S.concat (map showResolved rs) }
+
+private fn showResolved(r : Resolved) -> String {
+  match r {
+    MkResolved _ _ isLib m => if (isLib) { "" } else { showModule m };
+  }
+}
+
+tests {
+  -- A link of the strings: the operator `op` with the fixity `assoc`
+  -- `prec`, which writes its tree with parentheses.
+  fn link(assoc : Int, prec : Int, op : String, x : String) -> Link String {
+    MkLink (MkLoc 1 1) (MkFixity assoc prec) (\l, r => "(" ++ l ++ op ++ r ++ ")") x
+  }
+
+  fn shown(r : Result Diag String) -> String {
+    match r {
+      Ok s => s;
+      Err _ => "error";
+    }
+  }
+
+  -- `- first op ...` as `rnegated` reads it.
+  fn negated(first : String, links : List (Link String)) -> Result Diag String {
+    andThen2
+      (assocRest 6 1 first links)
+      (\operand, rest => resolveSeq ("(-" ++ operand ++ ")") rest)
+  }
+
+  test "a higher precedence binds tighter" {
+    assert (shown (resolveSeq "a" [link 1 6 "+" "b", link 1 7 "*" "c"]) == "(a+(b*c))") "a + b * c"
+  }
+
+  test "the same operator on the left" {
+    assert
+      (shown (resolveSeq "a" [link 1 6 "+" "b", link 1 7 "*" "c", link 1 6 "-" "d"])
+        == "((a+(b*c))-d)")
+      "mixed"
+  }
+
+  test "left associative operators group to the left" {
+    assert (shown (resolveSeq "a" [link 1 6 "-" "b", link 1 6 "-" "c"]) == "((a-b)-c)") "a - b - c"
+  }
+
+  test "right associative operators group to the right" {
+    assert (shown (resolveSeq "a" [link 2 5 ":" "b", link 2 5 ":" "c"]) == "(a:(b:c))") "a : b : c"
+  }
+
+  test "a comparison between sums" {
+    assert
+      (shown (resolveSeq "a" [link 1 6 "+" "b", link 0 4 "==" "c", link 1 6 "+" "d"])
+        == "((a+b)==(c+d))")
+      "compare"
+  }
+
+  test "chained non-associative operators are an error" {
+    assert (shown (resolveSeq "a" [link 0 4 "==" "b", link 0 4 "<" "c"]) == "error") "a == b < c"
+  }
+
+  test "operators of one precedence with different associativity are an error" {
+    assert (shown (resolveSeq "a" [link 1 6 "+" "b", link 2 6 "^" "c"]) == "error") "mix"
+  }
+
+  test "a prefix minus binds like a left operator of precedence 6" {
+    assert
+      (shown (negated "a" [link 1 7 "*" "b", link 1 6 "+" "c"]) == "((-(a*b))+c)")
+      "- a * b + c"
+  }
+
+  test "a prefix minus before a comparison" {
+    assert (shown (negated "a" [link 0 4 "==" "b"]) == "((-a)==b)") "- a == b"
+  }
+
+  test "the right operand of an operator of low precedence takes the tighter ones" {
+    assert (shown (resolveSeq "f" [link 2 0 "$" "g", link 1 7 "*" "x"]) == "(f$(g*x))") "f $ g * x"
+  }
+}

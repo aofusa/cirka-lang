@@ -1,0 +1,263 @@
+module Solitaire.Cards;
+
+-- Cards, decks and the seeded shuffle of Klondike solitaire (FEAT-0324).
+--
+-- A card is an `Int` from 0 to 51: `suit * 13 + rank - 1`. The suits are
+-- 0 clubs, 1 diamonds, 2 hearts and 3 spades (clubs and spades are black),
+-- the ranks 1 (ace) to 13 (king). A card is written with two characters,
+-- the rank (`A23456789TJQK`) and the suit (`CDHS`): `AC`, `TD`, `KS`.
+
+import Solitaire.Text;
+
+fn suitOf(c : Int) -> Int { c / 13 }
+
+fn rankOf(c : Int) -> Int { c % 13 + 1 }
+
+fn mkCard(suit : Int, rank : Int) -> Int { suit * 13 + rank - 1 }
+
+fn isRed(c : Int) -> Bool {
+  let s = suitOf c;
+  s == 1 || s == 2
+}
+
+fn rankChars() -> String { "A23456789TJQK" }
+
+fn suitChars() -> String { "CDHS" }
+
+-- The two-character name of a card.
+fn cardName(c : Int) -> String {
+  showChar (chr (primStrIndex rankChars (rankOf c - 1)))
+    ++ showChar (chr (primStrIndex suitChars (suitOf c)))
+}
+
+fn suitName(suit : Int) -> String { showChar (chr (primStrIndex suitChars suit)) }
+
+-- The position of a character code in a string, or -1.
+fn indexIn(table : String, code : Int, i : Int) -> Int {
+  if (i >= strLength table) {
+    -1
+  } else if (primStrIndex table i == code) {
+    i
+  } else {
+    indexIn table code (i + 1)
+  }
+}
+
+-- The card of a rank character and a suit character (their codes), or -1.
+fn parseCard(rank : Int, suit : Int) -> Int {
+  let r = indexIn rankChars rank 0;
+  let s = indexIn suitChars suit 0;
+  if (r < 0 || s < 0) { -1 } else { mkCard s (r + 1) }
+}
+
+-- The suit of a suit character (its code), or -1.
+fn parseSuit(code : Int) -> Int { indexIn suitChars code 0 }
+
+-- ---- lists ----
+
+fn takeN(n : Int, xs : List Int) -> List Int {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      x :: rest => x :: takeN (n - 1) rest;
+    }
+  }
+}
+
+fn dropN(n : Int, xs : List Int) -> List Int {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => dropN (n - 1) rest;
+    }
+  }
+}
+
+-- The `i`-th element (from 0), or -1 when the list is shorter.
+fn nthOr(xs : List Int, i : Int) -> Int {
+  match xs {
+    Nil => -1;
+    x :: rest => if (i == 0) { x } else { nthOr rest (i - 1) };
+  }
+}
+
+-- The list with its `i`-th element replaced.
+fn setNth(xs : List Int, i : Int, v : Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (i == 0) { v :: rest } else { x :: setNth rest (i - 1) v };
+  }
+}
+
+-- The list without its `i`-th element.
+fn removeNth(xs : List Int, i : Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (i == 0) { rest } else { x :: removeNth rest (i - 1) };
+  }
+}
+
+fn countOf(v : Int, xs : List Int) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => if (x == v) { 1 + countOf v rest } else { countOf v rest };
+  }
+}
+
+fn sameInts(xs : List Int, ys : List Int) -> Bool {
+  match xs {
+    Nil => match ys {
+      Nil => True;
+      _ => False;
+    };
+    x :: xt => match ys {
+      Nil => False;
+      y :: yt => if (x == y) { sameInts xt yt } else { False };
+    };
+  }
+}
+
+-- ---- decks ----
+
+-- The cards 0 to 51 in order.
+fn sortedDeck() -> List Int { range 0 51 }
+
+-- Whether the list holds each of the 52 cards exactly once.
+fn isDeck(cards : List Int) -> Bool {
+  if (length cards == 52) { eachOnce cards 0 } else { False }
+}
+
+fn eachOnce(cards : List Int, c : Int) -> Bool {
+  if (c >= 52) { True } else if (countOf c cards == 1) { eachOnce cards (c + 1) } else { False }
+}
+
+-- The next state of the generator (a linear congruential generator, 31 bits).
+fn nextSeed(s : Int) -> Int { (s * 1103515245 + 12345) % 2147483648 }
+
+-- The deck for a seed: the same seed always gives the same deck.
+fn deckForSeed(seed : Int) -> List Int {
+  shuffleList sortedDeck ((seed % 2147483648 + 2147483648) % 2147483648) Nil
+}
+
+-- Takes a card out of the pool at a position drawn from the generator (the
+-- high bits of its state), until the pool is empty.
+fn shuffleList(pool : List Int, s : Int, acc : List Int) -> List Int {
+  match pool {
+    Nil => acc;
+    _ => {
+      let s2 = nextSeed s;
+      let j = s2 / 65536 % length pool;
+      shuffleList (removeNth pool j) s2 (nthOr pool j :: acc)
+    };
+  }
+}
+
+-- The cards of a list of two-character words, or `Nothing` when a word is not a card.
+fn parseCards(words : List (List Int)) -> Maybe (List Int) { parseCardsFrom words Nil }
+
+fn parseCardsFrom(words : List (List Int), acc : List Int) -> Maybe (List Int) {
+  match words {
+    Nil => Just (reverse acc);
+    w :: rest => match w {
+      r :: s :: Nil => cardThen (parseCard r s) rest acc;
+      _ => Nothing;
+    };
+  }
+}
+
+fn cardThen(c : Int, rest : List (List Int), acc : List Int) -> Maybe (List Int) {
+  if (c < 0) { Nothing } else { parseCardsFrom rest (c :: acc) }
+}
+
+-- A deck written as 52 card names, or `Nothing` when it is not one.
+fn parseDeck(cs : List Int) -> Maybe (List Int) {
+  match parseCards (splitFields cs) {
+    Nothing => Nothing;
+    Just cards => if (isDeck cards) { Just cards } else { Nothing };
+  }
+}
+
+tests {
+  fn deckText(cards : List Int) -> String {
+    match cards {
+      Nil => "";
+      c :: Nil => cardName c;
+      c :: rest => cardName c ++ " " ++ deckText rest;
+    }
+  }
+
+  fn nameRoundTrips(c : Int, n : Int) -> Int {
+    if (c >= 52) {
+      n
+    } else {
+      let name = bytesOf (cardName c);
+      if (parseCard (nthOr name 0) (nthOr name 1) == c) {
+        nameRoundTrips (c + 1) (n + 1)
+      } else {
+        nameRoundTrips (c + 1) n
+      }
+    }
+  }
+
+  test "cards are named by rank and suit" do {
+    assertEq (cardName 0) "AC";
+    assertEq (cardName 12) "KC";
+    assertEq (cardName 13) "AD";
+    assertEq (cardName 22) "TD";
+    assertEq (cardName 51) "KS"
+  }
+
+  test "every card is read back from its name" {
+    assertEqInt (nameRoundTrips 0 0) 52
+  }
+
+  test "colours and ranks" do {
+    assert (not (isRed 0)) "clubs";
+    assert (isRed 13) "diamonds";
+    assert (isRed 26) "hearts";
+    assert (not (isRed 39)) "spades";
+    assertEqInt (rankOf 25) 13;
+    assertEqInt (suitOf 25) 1
+  }
+
+  test "a deck has each card once" do {
+    assert (isDeck sortedDeck) "sorted";
+    assert (isDeck (deckForSeed 7)) "seed 7";
+    assert (not (isDeck (takeN 51 sortedDeck))) "51 cards";
+    assert (not (isDeck (0 :: takeN 51 sortedDeck))) "a card twice"
+  }
+
+  test "the same seed gives the same deck and other seeds other decks" do {
+    assert (sameInts (deckForSeed 42) (deckForSeed 42)) "same seed";
+    assert (not (sameInts (deckForSeed 42) (deckForSeed 43))) "other seed";
+    assert (not (sameInts (deckForSeed 1) sortedDeck)) "shuffled";
+    assert (sameInts (deckForSeed (0 - 5)) (deckForSeed (0 - 5))) "negative seed"
+  }
+
+  test "a deck is read from card names" {
+    match parseDeck (bytesOf (deckText sortedDeck)) {
+      Nothing => panic "the deck does not parse";
+      Just cards => assert (sameInts cards sortedDeck) "same deck";
+    }
+  }
+
+  fn repeatText(n : Int, t : String) -> String {
+    if (n <= 0) { "" } else { t ++ repeatText (n - 1) t }
+  }
+
+  test "a very long list of cards is read without trouble and refused" {
+    assert (isNothing (parseDeck (bytesOf (repeatText 5000 "AC ")))) "5000 cards"
+  }
+
+  test "text that is not a deck is refused" do {
+    assert (isNothing (parseDeck (bytesOf "AC 2C"))) "short";
+    assert (isNothing (parseDeck (bytesOf (deckText sortedDeck ++ " AC")))) "long";
+    assert (isNothing (parseDeck (bytesOf ("1C " ++ deckText (dropN 1 sortedDeck))))) "bad rank";
+    assert (isNothing (parseDeck (bytesOf ("AX " ++ deckText (dropN 1 sortedDeck))))) "bad suit";
+    assert (isNothing (parseDeck (bytesOf ("2C " ++ deckText (dropN 1 sortedDeck))))) "repeated"
+  }
+}

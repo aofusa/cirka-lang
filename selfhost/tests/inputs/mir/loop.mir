@@ -1,0 +1,36 @@
+// A tail-recursive loop of 1,000,000 steps on boxed Ints: `tailcall` is a
+// `musttail` call, so the stack does not grow.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn loop(i: ptr @owned, acc: ptr @owned) -> ptr {
+entry:
+  let x = proj i Int.I.v
+  let c = prim eq(x, 0)
+  switch c { 0 => step, default => done }
+done:
+  drop i
+  ret acc
+step:
+  let a = proj acc Int.I.v
+  let a2 = prim add(a, x)
+  let x2 = prim sub(x, 1)
+  drop i
+  drop acc
+  let i2 = alloc Int.I(x2)
+  let acc2 = alloc Int.I(a2)
+  tailcall loop(i2, acc2)
+}
+
+fn main() -> i64 {
+entry:
+  let n = alloc Int.I(1000000)
+  let z = alloc Int.I(0)
+  let r = call loop(n, z)
+  let v = proj r Int.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  drop r
+  ret 0
+}
