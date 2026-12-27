@@ -224,6 +224,46 @@ cirka check Chain.cirka
   - 60,000 は E1010 で止まる (修正の前は E1220)。
   - 深いプログラムでの Core の最適化の時間と、Core から MIR の時間とメモリは、この修正の範囲の外 (「残り」)。
 
+## main への追従 (2026-12-27)
+
+main の b7cec28c (v0.1.0、Phase 2A/2B/2C、Phase 3 とその不具合の修正) と fix/bug-0069 (0a29bfb8) を合流し、
+ブランチ fix/bug-0069-onmain の d7edd7e3 にした。main を最初の親にしたのは、pre-commit のフックが、古い枝を最初の親にすると
+main で変わった `AGENTS.md` を変更と見なして止めるため (内容は main と同じ。合流した木は、古い枝の上で解いたものと同じ)。この計算機ではビルドしていない (CI で確かめる)。競合は 8 ファイルで、どれも両方の意図を残した。
+
+- `cirka-core/src/opt.rs`: main は `optimize_with_stats` を `optimize_reporting` (パスごとの時間、FEAT-0309) に
+  委ねた。深すぎるプログラムを最適化しない判定 (`too_deep_to_optimize`) は `optimize_reporting` の先頭に移した。
+  どちらの入口からも通る。BUG-0281 の `CaseCopies` はそのまま。
+- `cirka-core/src/tests.rs`: 末尾に両方が加えたテスト。`nesting_depth_without_recursion` と、main の BUG-0255・
+  BUG-0284 のテストを並べた。
+- `cirka-driver/src/cli.rs`: Core の最適化を省いた警告の報告 (BUG-0069) の後に、main の C ヘッダの書き出し (FEAT-0313)。
+- `cirka-driver/src/pipeline.rs` (3 か所): `Options` は `max_stack` と main の `skip_llvm`・`target`・`emit`・
+  `emit_header` の両方。`Options::new` も両方の既定値と main の `Options::target`。`compile_core` は main の
+  「後始末の後の Core Lint」(ADR-214) を今のスレッドで動かしてから深さを測り、大きいスレッドに移す。
+  `optimize_and_emit` は、`--time-passes` か `timings` があれば `optimize_reporting`、なければ `optimize_with_stats`
+  を呼ぶ。どちらも `Stats` を返すので `too_deep` の警告を出せる。LLVM IR の段は main のもの (`skip_llvm`、ターゲット、
+  ライブラリのモード)。
+- `cirkalang-elab/src/eval.rs` (2 か所): `Ev` は `stack_flag` と main の `demand` (BUG-0250) の両方を持つ。
+- `cirkalang-lower/src/lib.rs`: main の `case_on_expr` (BUG-0253) と、`refine` の説明と `saved` の引数の両方。
+- `tests/cirkalang.rs`: `use` は `MAX_STACK` と main の `compile_cirka_with` の両方。
+- `docs/tasks/tasks.md` は合流を始めたときに解いた。
+
+競合しなかった部分も読んで確かめた:
+
+- 合流後の各ファイルの main との差は、fix/bug-0069 の差 (bb451a2e から) と同じ行数 (`pipeline.rs` だけ、最適化の
+  呼び出しを組み替えた 1 行が違う)。
+- 引数を変えた関数 (`elab_case`・`compile`・`split_con`・`split_lit`・`short_circuit`・`tuple_scrutinee`・`refine`) を
+  main が古い形で呼ぶところはない。main が変えた `check_extern_call`・`simplify_rounds` も新しい形だけで呼ばれる。
+- main が加えた推敲の段 (`check_exports`、FEAT-0313) は署名のループの `end_definition` の後にあり、深い定義の E1010 が
+  その誤りを黙らせない。
+- 大きいスレッドに移す道は `Options` を共有する。main が加えた欄 (`Timings` は `Arc<Mutex<…>>`、`Target` は
+  `&'static`) もスレッドの間で共有できる。
+- main が加えた、スタックを深くたどる道: 後始末の後の Core Lint は、前からあるフロントエンドの Core Lint と同じ関数で
+  同じ深さをたどる (スタックのテストが通していた)。MIR の新しい検証器は大きいスレッドで動く。`cirka lint` の歩き
+  (cirkalang-lint) は `stack::exhausted` で止まる。守りのない新しい道は見つからなかった。
+- 両方が加えたテストに同じ名前はない。両方が変えた期待出力 (`.stdout`・`.stderr`) もない。
+
+残り: CI (全テスト、スタックのテスト 5 件、clippy)。
+
 ## レビュー (9 巡目に対して)
 
 9 巡目の CI は、run 51162098681 (35e04ad) で 9 つのテストのジョブのうち lint 以外が通った。lint は書式だけで、3e8769a で
