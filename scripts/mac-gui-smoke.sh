@@ -7,29 +7,49 @@
 #   sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME...]
 #
 #   WORK      the work directory, under the repository's `_remote/` (made
-#             if it is missing; its results/, runs/, bin/, build/ and tmp/
-#             are replaced). Nothing is written outside it, the ARTIFACT
-#             directory (only `chmod u+x` on its `cirka`) and the checkout
+#             if it is missing; its results/, runs/, bin/, build/, tmp/ and
+#             vulkan/ are replaced). Nothing is written outside it,
+#             the ARTIFACT directory (only `chmod u+x` on its `cirka`) and
+#             the checkout
 #   ARTIFACT  the unpacked artifact `cross-macos` (`scripts/build-cross.sh
 #             macos --runtime`): `cirka`, `rt/<triple>/libcirka_rt.a` and
-#             `sdl3/` (`SDL3.framework` and `libSDL3.dylib`)
+#             `sdl3/` (`SDL3.framework` and `libSDL3.dylib`) and `moltenvk/`
+#             (`libMoltenVK.dylib` and its LICENSE)
 #   NAME...   the samples to run, of gui_triangle, gui_input_echo and
 #             gui_audio_tone. Without any: gui_triangle, then gui_audio_tone.
 #             gui_input_echo is interactive (it prints events until its
 #             window is closed): it is built always and run only when named
 #
-# The Mac needs Apple's clang (the Command Line Tools), perl (the time
-# limits) and the Vulkan SDK with MoltenVK: VULKAN_SDK must name it (the
-# directory with lib/libvulkan.dylib; the script stops with a message when it
-# is unset). SDL3 is not installed on the Mac: it comes from ARTIFACT/sdl3.
-# Nothing is fetched (no network).
+# The Mac needs Apple's clang (the Command Line Tools) and perl (the time
+# limits). Neither SDL3 nor Vulkan has to be installed on it; nothing is
+# fetched (no network). SDL3 comes from ARTIFACT/sdl3. Vulkan comes one of
+# two ways:
+# - VULKAN_SDK is set (the directory of the Vulkan SDK for macOS, with
+#   lib/libvulkan.dylib): the samples use that SDK's loader and MoltenVK, as
+#   they always did;
+# - VULKAN_SDK is empty and ARTIFACT/moltenvk/libMoltenVK.dylib exists: the
+#   samples link MoltenVK directly, with no loader. The script copies the
+#   library twice into <WORK>/vulkan/lib/, as libMoltenVK.dylib (the name dyld
+#   looks up through the rpath, from the install name @rpath/libMoltenVK.dylib)
+#   and as libvulkan.dylib (so that `-lvulkan` links), sets VULKAN_SDK to
+#   <WORK>/vulkan and SDL_VULKAN_LIBRARY to the absolute path of the first
+#   copy (SDL opens the file the program linked, so the instance and the
+#   surface come from one image), and runs gui_triangle with
+#   `--no-validation` (there is no validation layer). The results do not
+#   depend on the Mac's environment: every inherited variable whose name
+#   starts with VK_ or MVK_ (VK_ICD_FILENAMES, VK_DRIVER_FILES, VK_LAYER_PATH
+#   ...) is unset, and the script prints the names, never the values.
+# When neither exists, the script stops with a message naming both.
+# The line `Vulkan: ...` of the output (and <WORK>/results/vulkan.txt) says
+# which way was taken.
 #
 # Each sample of tests/cirkalang/gui/ is built with the universal2 `cirka`
 # of the artifact, as scripts/mac-run-tests.sh builds a program (the runtime
 # `rt/<triple>` of this Mac, CIRKA_CLANG=clang, CIRKA_LIB_DIR=<checkout>/lib/
 # cirkalang), with `-L` and an rpath for ARTIFACT/sdl3 and for
-# $VULKAN_SDK/lib, so that `-lSDL3` and `-lvulkan` link and both load at run
-# time. SDL3's install name is @rpath/SDL3.framework/Versions/A/SDL3.
+# $VULKAN_SDK/lib (<WORK>/vulkan/lib on the MoltenVK way), so that `-lSDL3`
+# and `-lvulkan` link and both load at run time. SDL3's install name is
+# @rpath/SDL3.framework/Versions/A/SDL3.
 #
 # Runs, each in <WORK>/runs/<name> with no standard input, CIRKA_LEAK_CHECK=1
 # and CIRKA_STATS=1, TMPDIR in <WORK>/tmp:
@@ -40,8 +60,9 @@
 # - gui_audio_tone: time limit 30 s; it passes when the exit code is 0
 # - gui_input_echo (only when named): time limit 300 s; it passes when the
 #   exit code is 0 (the window was closed)
-# MoltenVK's ICD file and the SDK's layers are put in VK_ICD_FILENAMES,
-# VK_DRIVER_FILES and VK_LAYER_PATH when they are not set already.
+# On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
+# VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
+# already.
 #
 # A sample passes on its exit code (and the PNG): nothing here reads what it
 # printed. In particular the audio sample's "underrun 0" is not a pass
@@ -52,7 +73,8 @@
 # runtime does not see).
 #
 # Writes <WORK>/results/<name>.build.out, .build.err, .stdout, .stderr and
-# .exit, <WORK>/results/gui_triangle.png, and <WORK>/results/summary.tsv
+# .exit, <WORK>/results/gui_triangle.png, <WORK>/results/vulkan.txt (the Vulkan way,
+# as the `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
 # built B of 3; N run: P passed, F failed (results in DIR)`; the exit status
 # is 1 when a build or a run failed, 2 for a wrong use or a missing tool,
@@ -138,7 +160,7 @@ case $work in
 esac
 
 # From here on, every temporary file is inside the work directory.
-rm -rf "${work:?}/results" "${work:?}/runs" "${work:?}/bin" "${work:?}/build" "${work:?}/tmp"
+rm -rf "${work:?}/results" "${work:?}/runs" "${work:?}/bin" "${work:?}/build" "${work:?}/tmp" "${work:?}/vulkan"
 mkdir -p "$work/results" "$work/runs" "$work/bin" "$work/build" "$work/tmp" ||
     die "cannot make the directories of the work directory"
 TMPDIR=$work/tmp
@@ -154,9 +176,32 @@ sdl3=$art/sdl3
 [ -f "$sdl3/libSDL3.dylib" ] || die "no $sdl3/libSDL3.dylib (build-cross.sh macos --runtime)"
 [ -f "$sdl3/SDL3.framework/Versions/A/SDL3" ] || die "no $sdl3/SDL3.framework/Versions/A/SDL3 (build-cross.sh macos --runtime)"
 
-# The Vulkan SDK (MoltenVK): the loader to link and to load.
-[ -n "${VULKAN_SDK-}" ] ||
-    die "VULKAN_SDK is not set: install the Vulkan SDK for macOS (it has MoltenVK) and set VULKAN_SDK to its macOS directory (the one with lib/libvulkan.dylib), as its setup-env.sh does"
+# The Vulkan to link and to load: the SDK named by VULKAN_SDK when it is set
+# (nothing changes then), else MoltenVK from the artifact, linked directly.
+mvk_art=$art/moltenvk/libMoltenVK.dylib
+mvk_way=0
+unset_names=
+if [ -z "${VULKAN_SDK-}" ]; then
+    [ -f "$mvk_art" ] ||
+        die "VULKAN_SDK is not set and the artifact has no $mvk_art: either install the Vulkan SDK for macOS (it has MoltenVK) and set VULKAN_SDK to its macOS directory (the one with lib/libvulkan.dylib), as its setup-env.sh does, or use an artifact built with build-cross.sh macos --runtime (it has moltenvk/)"
+    mvk_way=1
+    # Two real copies of the library in a directory of the work directory:
+    # libMoltenVK.dylib is the name its install name gives dyld through the
+    # rpath, libvulkan.dylib is what `-lvulkan` links.
+    mkdir -p "$work/vulkan/lib" || die "cannot make $work/vulkan/lib"
+    cp "$mvk_art" "$work/vulkan/lib/libMoltenVK.dylib" || die "cannot copy $mvk_art"
+    cp "$mvk_art" "$work/vulkan/lib/libvulkan.dylib" || die "cannot copy $mvk_art"
+    VULKAN_SDK=$work/vulkan
+    export VULKAN_SDK
+    SDL_VULKAN_LIBRARY=$work/vulkan/lib/libMoltenVK.dylib
+    export SDL_VULKAN_LIBRARY
+    # Nothing of the Mac's own Vulkan setup reaches the samples. Only the
+    # names are kept for the output, never the values.
+    for var in $(env | sed -n -e 's/^\(VK_[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(MVK_[A-Za-z0-9_]*\)=.*/\1/p'); do
+        unset "$var"
+        unset_names="$unset_names $var"
+    done
+fi
 vk=$VULKAN_SDK
 vk_found=
 for lib in "$vk"/lib/libvulkan*.dylib; do
@@ -169,22 +214,29 @@ case "$sdl3$vk_lib" in
     *,*) die "a path with a comma cannot go into an rpath: $sdl3 $vk_lib" ;;
 esac
 no_validation=
-if [ -f "$vk/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" ]; then
+if [ "$mvk_way" = 1 ]; then
+    no_validation=--no-validation
+elif [ -f "$vk/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" ]; then
     :
 elif [ -f "$vk/etc/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" ]; then
     :
 else
     no_validation=--no-validation
 fi
-icd=$vk/share/vulkan/icd.d/MoltenVK_icd.json
-if [ -f "$icd" ]; then
-    : "${VK_ICD_FILENAMES:=$icd}"
-    : "${VK_DRIVER_FILES:=$icd}"
-    export VK_ICD_FILENAMES VK_DRIVER_FILES
-fi
-if [ -d "$vk/share/vulkan/explicit_layer.d" ]; then
-    : "${VK_LAYER_PATH:=$vk/share/vulkan/explicit_layer.d}"
-    export VK_LAYER_PATH
+if [ "$mvk_way" = 1 ]; then
+    vk_way="MoltenVK 1.4.2 from the artifact ($mvk_art, copied to $vk_lib, linked directly: no Vulkan loader; --no-validation)"
+else
+    icd=$vk/share/vulkan/icd.d/MoltenVK_icd.json
+    if [ -f "$icd" ]; then
+        : "${VK_ICD_FILENAMES:=$icd}"
+        : "${VK_DRIVER_FILES:=$icd}"
+        export VK_ICD_FILENAMES VK_DRIVER_FILES
+    fi
+    if [ -d "$vk/share/vulkan/explicit_layer.d" ]; then
+        : "${VK_LAYER_PATH:=$vk/share/vulkan/explicit_layer.d}"
+        export VK_LAYER_PATH
+    fi
+    vk_way="the SDK at $VULKAN_SDK${no_validation:+ (no validation layer: --no-validation)}"
 fi
 
 frames=${CIRKA_GUI_FRAMES:-120}
@@ -203,7 +255,14 @@ export CIRKA_CLANG CIRKA_RUNTIME_DIR CIRKA_LIB_DIR
 echo "mac-gui-smoke: target $triple"
 echo "mac-gui-smoke: work $work"
 echo "mac-gui-smoke: artifact $art"
-echo "mac-gui-smoke: Vulkan SDK $vk${no_validation:+ (no validation layer: --no-validation)}"
+echo "mac-gui-smoke: Vulkan: $vk_way"
+if [ -n "$unset_names" ]; then
+    echo "mac-gui-smoke: unset inherited variables:$unset_names"
+fi
+{
+    echo "Vulkan: $vk_way"
+    [ -z "$unset_names" ] || echo "unset inherited variables:$unset_names"
+} >"$work/results/vulkan.txt"
 "$cirka" --version </dev/null || die "$cirka does not run"
 "$CIRKA_CLANG" --version </dev/null 2>&1 | sed -n '1p'
 

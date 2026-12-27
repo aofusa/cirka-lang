@@ -6,6 +6,7 @@ library only; nothing is executed.
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
+    python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
@@ -61,6 +62,15 @@ install name (LC_ID_DYLIB) in each slice is
 rpath finds it; libSDL3.dylib is a byte-for-byte copy of it (so that
 `-lSDL3` links); Versions/A/Headers/SDL.h exists; and there is no symbolic
 link anywhere (an artifact upload keeps none).
+
+macos --runtime also checks DIR/moltenvk/ (FEAT-0335, section 8.2 of the same
+document), which is what `moltenvk DIR/moltenvk` checks (the Dockerfile runs
+that on the files it takes out of MoltenVK's release tar): libMoltenVK.dylib
+is a fat Mach-O with an x86_64 and an arm64 slice, both dynamic libraries
+whose install name (LC_ID_DYLIB) is @rpath/libMoltenVK.dylib, so that a
+program linked with it finds the copy beside it through its rpath; LICENSE
+exists and contains `Apache License`; and DIR holds no symbolic link and no
+other file. The slices' code signatures are not required.
 
 Exit status 0 when everything is as expected; else 1, with a line `FAIL`
 for each problem.
@@ -172,6 +182,12 @@ LC_ID_DYLIB = 0xD
 MH_DYLIB = 6
 SDL3_INSTALL_NAME = "@rpath/SDL3.framework/Versions/A/SDL3"
 SDL3_FRAMEWORK_BINARY = os.path.join("SDL3.framework", "Versions", "A", "SDL3")
+# MoltenVK in the Mac artifact (moltenvk/): the only two files, and the
+# install name of the library.
+MOLTENVK_INSTALL_NAME = "@rpath/libMoltenVK.dylib"
+MOLTENVK_LIBRARY = "libMoltenVK.dylib"
+MOLTENVK_LICENSE = "LICENSE"
+MOLTENVK_LICENSE_MARK = b"Apache License"
 
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
@@ -750,6 +766,70 @@ def check_sdl3(sdl3):
     return results
 
 
+def check_moltenvk_dylib(path):
+    """MoltenVK's library: a Mach-O dynamic library with an x86_64 and an
+    arm64 slice, each with the install name [`MOLTENVK_INSTALL_NAME`]."""
+    data = read(path)
+    cpus = set()
+    for cpu, off in macho_offsets(data):
+        name = CPU_NAMES.get(cpu, hex(cpu))
+        inner, ftype, _ = macho_slice(data, off)
+        if inner != cpu:
+            raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
+        if ftype != MH_DYLIB:
+            raise Bad(f"{name} slice has file type {ftype}, expected {MH_DYLIB} (dynamic library)")
+        ident = macho_dylib_id(data, off)
+        if ident != MOLTENVK_INSTALL_NAME:
+            raise Bad(
+                f"the {name} slice's install name is {ident!r}, expected {MOLTENVK_INSTALL_NAME!r}"
+                " (the rpath of the samples depends on it: another library?)"
+            )
+        cpus.add(cpu)
+    if cpus != {CPU_X86_64, CPU_ARM64}:
+        have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
+        raise Bad(f"architectures {have}, expected arm64, x86_64")
+    return f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}"
+
+
+def check_moltenvk(moltenvk):
+    """DIR/moltenvk (or /moltenvk of the Dockerfile): (path, error or None,
+    note) for the library, the license, and each symbolic link or file that
+    is not one of the two."""
+    if not os.path.isdir(moltenvk):
+        return [(moltenvk, "missing (the runtime was asked for: moltenvk/ holds MoltenVK for the Mac)", None)]
+    results = []
+    link_error = "is a symbolic link (an artifact upload keeps none: the layout must hold real files)"
+    lib = os.path.join(moltenvk, MOLTENVK_LIBRARY)
+    lic = os.path.join(moltenvk, MOLTENVK_LICENSE)
+    if os.path.islink(lib):
+        results.append((lib, link_error, None))
+    else:
+        try:
+            results.append((lib, None, check_moltenvk_dylib(lib)))
+        except Bad as e:
+            results.append((lib, str(e), None))
+    if os.path.islink(lic):
+        results.append((lic, link_error, None))
+    else:
+        try:
+            if MOLTENVK_LICENSE_MARK not in read(lic):
+                raise Bad(f"holds no {MOLTENVK_LICENSE_MARK.decode()!r} (MoltenVK's license is Apache-2.0)")
+            results.append((lic, None, "present, Apache License"))
+        except Bad as e:
+            results.append((lic, str(e), None))
+    for sub, dirs, files in os.walk(moltenvk):
+        for name in sorted(dirs + files):
+            path = os.path.join(sub, name)
+            if os.path.islink(path):
+                if path not in (lib, lic):
+                    results.append((path, link_error, None))
+            elif os.path.relpath(path, moltenvk) not in (MOLTENVK_LIBRARY, MOLTENVK_LICENSE):
+                results.append(
+                    (path, f"is not part of the layout (only {MOLTENVK_LIBRARY} and {MOLTENVK_LICENSE})", None)
+                )
+    return results
+
+
 def check_archive(path, triple=None):
     if triple in MACOS_TRIPLES and os.path.basename(path) != MACOS_ARCHIVE:
         raise Bad(f"unexpected file (the runtime is named {MACOS_ARCHIVE})")
@@ -1110,6 +1190,39 @@ def self_test():
     expect("one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
     got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, 2))], False))
     expect("not a dynamic library", "expected 6 (dynamic library)" in got, True)
+
+    def moltenvk_dir(files, links=()):
+        # A directory holding `files` ({name: bytes}) and symbolic `links`
+        # ({name: target}); the checker's lines of it, as one string.
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            for name, target in links:
+                os.symlink(target, os.path.join(d, name))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_moltenvk(d)
+            )
+
+    mvk_good = fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False)), (CPU_ARM64, dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME))], False)
+    license_text = b"Apache License\nVersion 2.0\n"
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text})
+    expect("good MoltenVK", "FAIL" not in got and "install name @rpath/libMoltenVK.dylib" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME), "LICENSE": license_text})
+    expect("MoltenVK, one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, "@rpath/Other"))], False), "LICENSE": license_text})
+    expect("MoltenVK, another install name", "arm64 slice's install name is '@rpath/Other'" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good})
+    expect("MoltenVK, no LICENSE", "FAIL LICENSE: cannot read" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": b"MIT\n"})
+    expect("MoltenVK, another license", "holds no 'Apache License'" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text, "MoltenVK_icd.json": b"{}"})
+    expect("MoltenVK, an extra file", "FAIL MoltenVK_icd.json: is not part of the layout" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text}, [("libvulkan.dylib", "libMoltenVK.dylib")])
+    expect("MoltenVK, a symbolic link", "FAIL libvulkan.dylib: is a symbolic link" in got, True)
+    got = moltenvk_dir({"LICENSE": license_text}, [("libMoltenVK.dylib", "LICENSE")])
+    expect("MoltenVK, the library is a link", "FAIL libMoltenVK.dylib: is a symbolic link" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -1119,7 +1232,11 @@ def main(argv):
     if argv == ["--self-test"]:
         return 1 if self_test() else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("os", choices=["windows", "macos", "sdl3"], help="sdl3: DIR is the sdl3/ directory itself")
+    ap.add_argument(
+        "os",
+        choices=["windows", "macos", "sdl3", "moltenvk"],
+        help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
+    )
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
@@ -1131,11 +1248,11 @@ def main(argv):
         ap.error("--tests is for windows only")
     if args.runtime and args.os != "macos":
         ap.error("--runtime is for macos only")
-    if args.os == "sdl3":
+    if args.os in ("sdl3", "moltenvk"):
         if args.tests or args.runtime:
-            ap.error("sdl3 takes no option")
+            ap.error(f"{args.os} takes no option")
         bad = 0
-        for path, err, ok in check_sdl3(args.dir):
+        for path, err, ok in (check_sdl3 if args.os == "sdl3" else check_moltenvk)(args.dir):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")
@@ -1157,6 +1274,7 @@ def main(argv):
     extra = check_tests(args.dir) if args.tests else []
     if args.runtime:
         extra += check_sdl3(os.path.join(args.dir, "sdl3"))
+        extra += check_moltenvk(os.path.join(args.dir, "moltenvk"))
     for path, err, ok in check_archives(args.dir, args.runtime) + extra:
         if err:
             failed += 1

@@ -340,7 +340,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -470,6 +470,15 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
         run.calls
     );
     assert!(out.join("sdl3").is_dir());
+    // So does MoltenVK's (P4-4f2): the Mac has no Vulkan SDK.
+    assert!(
+        run.calls
+            .iter()
+            .any(|c| c.starts_with("cp fakecid:/moltenvk ")),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("moltenvk").is_dir());
     let win = fresh("runtime-win-out");
     let run = build_cross(
         "script-rt-win",
@@ -483,6 +492,7 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
         run.calls
     );
     assert!(!win.join("sdl3").exists());
+    assert!(!win.join("moltenvk").exists());
 }
 
 /// `--tests` (windows only) builds the runtime and the test binaries:
@@ -557,6 +567,8 @@ fn build_cross_deletes_only_what_it_writes() {
     std::fs::create_dir_all(out.join("rt")).unwrap();
     std::fs::create_dir_all(out.join("sdl3")).unwrap();
     std::fs::write(out.join("sdl3/mine.txt"), "mine").unwrap();
+    std::fs::create_dir_all(out.join("moltenvk")).unwrap();
+    std::fs::write(out.join("moltenvk/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("rt/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("notes.txt"), "mine").unwrap();
     std::fs::write(out.join("cirka"), "old").unwrap();
@@ -572,6 +584,10 @@ fn build_cross_deletes_only_what_it_writes() {
     );
     assert_eq!(
         std::fs::read_to_string(out.join("sdl3/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("moltenvk/mine.txt")).unwrap(),
         "mine"
     );
     assert_eq!(
@@ -592,6 +608,7 @@ fn build_cross_deletes_only_what_it_writes() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!out.join("rt/mine.txt").exists());
     assert!(!out.join("sdl3/mine.txt").exists());
+    assert!(!out.join("moltenvk/mine.txt").exists());
 }
 
 /// A failed build leaves no image behind and never copies anything; and
@@ -1942,6 +1959,7 @@ fn the_checker_reads_the_macos_runtime_archives() {
         }
     }
     write_sdl3(&d.join("sdl3"));
+    write_moltenvk(&d.join("moltenvk"));
     let (code, out) = check("macos", &d, &["--runtime"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("2 Mach-O objects for arm64"), "{out}");
@@ -2261,10 +2279,16 @@ fn the_macos_runtime_check_includes_sdl3() {
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
     write_sdl3(&d.join("sdl3"));
+    // MoltenVK's moltenvk/ is asked for as well (P4-4f2).
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("moltenvk: missing"), "{out}");
+    write_moltenvk(&d.join("moltenvk"));
     let (code, out) = check("macos", &d, &["--runtime"]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("sdl3/libSDL3.dylib: Mach-O dynamic library"),
+        out.contains("sdl3/libSDL3.dylib: Mach-O dynamic library")
+            && out.contains("moltenvk/libMoltenVK.dylib: Mach-O dynamic library"),
         "{out}"
     );
     // A different SDL3 in the artifact fails it.
@@ -2276,6 +2300,213 @@ fn the_macos_runtime_check_includes_sdl3() {
     assert!(out.contains("install name"), "{out}");
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "without --runtime sdl3/ is not looked at: {out}");
+}
+
+// ---- MoltenVK for the Mac (P4-4f2) ----
+
+const MOLTENVK_INSTALL_NAME: &str = "@rpath/libMoltenVK.dylib";
+const MOLTENVK_LICENSE: &str =
+    "                                 Apache License\n  Version 2.0, January 2004\n";
+
+/// MoltenVK's library as the release has it: x86_64 and arm64 dynamic
+/// library slices with the install name `ident`.
+fn moltenvk_binary(ident: &str) -> Vec<u8> {
+    fat_of(&[
+        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
+        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+    ])
+}
+
+/// The `moltenvk/` of the Mac artifact: the library and the license, and
+/// nothing else.
+fn write_moltenvk(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("libMoltenVK.dylib"),
+        moltenvk_binary(MOLTENVK_INSTALL_NAME),
+    )
+    .unwrap();
+    std::fs::write(dir.join("LICENSE"), MOLTENVK_LICENSE).unwrap();
+}
+
+/// `moltenvk/` of the Mac: both slices are dynamic libraries with the
+/// install name @rpath/libMoltenVK.dylib, the license is Apache's, and the
+/// directory has no link and no other file. Each failure names its cause.
+#[test]
+fn the_checker_checks_the_moltenvk_directory_of_the_mac() {
+    let d = fresh("moltenvk-mac");
+    let dir = d.join("moltenvk");
+    write_moltenvk(&dir);
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("libMoltenVK.dylib: Mach-O dynamic library, x86_64 + arm64, install name @rpath/libMoltenVK.dylib")
+            && out.contains("LICENSE: present, Apache License"),
+        "{out}"
+    );
+    let lib = dir.join("libMoltenVK.dylib");
+    let slice =
+        |cpu: u32, ident: &str, ftype: u32| dylib_slice(cpu, ident, cpu == CPU_ARM64, ftype);
+    for (bad, why) in [
+        (
+            fat_of(&[(CPU_ARM64, slice(CPU_ARM64, MOLTENVK_INSTALL_NAME, 6))]),
+            "architectures arm64, expected arm64, x86_64",
+        ),
+        (
+            fat_of(&[(CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 6))]),
+            "architectures x86_64, expected arm64, x86_64",
+        ),
+        (
+            moltenvk_binary("@rpath/libvulkan.1.dylib"),
+            "the x86_64 slice's install name is '@rpath/libvulkan.1.dylib'",
+        ),
+        (
+            fat_of(&[
+                (CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 6)),
+                (
+                    CPU_ARM64,
+                    slice(CPU_ARM64, "/usr/local/lib/libMoltenVK.dylib", 6),
+                ),
+            ]),
+            "the arm64 slice's install name is '/usr/local/lib/libMoltenVK.dylib'",
+        ),
+        (
+            fat_of(&[
+                (CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 2)),
+                (CPU_ARM64, slice(CPU_ARM64, MOLTENVK_INSTALL_NAME, 2)),
+            ]),
+            "expected 6 (dynamic library)",
+        ),
+        (vec![0u8; 64], "not a Mach-O file"),
+    ] {
+        std::fs::write(&lib, &bad).unwrap();
+        let (code, out) = check("moltenvk", &dir, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+    std::fs::write(&lib, moltenvk_binary(MOLTENVK_INSTALL_NAME)).unwrap();
+    // The license: missing, and not Apache's.
+    let license = dir.join("LICENSE");
+    std::fs::write(&license, "MIT License\n").unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("holds no 'Apache License'"), "{out}");
+    std::fs::remove_file(&license).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("LICENSE: cannot read"), "{out}");
+    std::fs::write(&license, MOLTENVK_LICENSE).unwrap();
+    // A symbolic link (an upload keeps none), also in place of a file, and
+    // a file or a directory that is not part of the layout.
+    std::os::unix::fs::symlink("libMoltenVK.dylib", dir.join("libvulkan.dylib")).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("libvulkan.dylib: is a symbolic link"), "{out}");
+    std::fs::remove_file(dir.join("libvulkan.dylib")).unwrap();
+    std::fs::write(dir.join("MoltenVK_icd.json"), "{}").unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("MoltenVK_icd.json: is not part of the layout"),
+        "{out}"
+    );
+    std::fs::remove_file(dir.join("MoltenVK_icd.json")).unwrap();
+    std::fs::create_dir(dir.join("extra")).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("extra: is not part of the layout"), "{out}");
+    std::fs::remove_dir(dir.join("extra")).unwrap();
+    std::fs::remove_file(&lib).unwrap();
+    std::os::unix::fs::symlink("LICENSE", &lib).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("libMoltenVK.dylib: is a symbolic link"),
+        "{out}"
+    );
+    std::fs::remove_file(&lib).unwrap();
+    std::fs::write(&lib, moltenvk_binary(MOLTENVK_INSTALL_NAME)).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    // No moltenvk/ at all, and the options of the other modes.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing"), "{out}");
+    let (code, _) = check("moltenvk", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("moltenvk", &d, &["--tests"]);
+    assert_eq!(code, 2);
+}
+
+/// The Mac image fetches MoltenVK's release tar with its size and SHA-256
+/// pinned, stops at a mismatch before it unpacks, takes out only the library
+/// and the license by their real paths, has the layout checked, and the
+/// artifact carries `/moltenvk` beside `/sdl3`.
+#[test]
+fn the_macos_image_checks_and_unpacks_the_moltenvk_tar() {
+    let text = read("docker/Dockerfile.macos");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("MOLTENVK_VERSION"), "1.4.2");
+    assert_eq!(arg("MOLTENVK_TAR_BYTES"), "59563008");
+    assert_eq!(
+        arg("MOLTENVK_TAR_SHA256"),
+        "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e"
+    );
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    let (image, _) = &st[names.iter().position(|n| *n == "moltenvk").unwrap()];
+    assert_eq!(image, "ubuntu:24.04");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.macos lacks {want:?}"))
+    };
+    let fetch = at("releases/download/v${MOLTENVK_VERSION}/MoltenVK-macos.tar");
+    let size = at("test \"$size\" = \"${MOLTENVK_TAR_BYTES}\"");
+    let sum = at("echo \"${MOLTENVK_TAR_SHA256}  $tarball\" | sha256sum -c -");
+    let unpack = at("tar -xf \"$tarball\" --no-same-owner -C /tmp/mvk");
+    let lib = at("cp \"$lib\" /moltenvk/libMoltenVK.dylib");
+    let license = at("cp \"$lic\" /moltenvk/LICENSE");
+    let check = at("python3 -I /check/check-cross-artifacts.py moltenvk /moltenvk");
+    assert!(fetch < size && size < sum && sum < unpack);
+    assert!(unpack < lib && lib < license && license < check);
+    assert!(text.contains("does not match the pin in this file"));
+    // Only the two members, by their real paths (the tar's `dylib` link is
+    // not followed), and only real files are laid out.
+    assert!(
+        text.contains("MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib MoltenVK/LICENSE;")
+    );
+    assert!(!text.contains("ln -s /moltenvk/"));
+    assert!(!text.contains("MoltenVK_icd.json /moltenvk"));
+    // The stage only works when the runtime is asked for, and it comes
+    // before the toolchain stage that copies it.
+    let stage = &text[at("FROM ubuntu:24.04 AS moltenvk")..at("FROM tool-builder AS builder")];
+    assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
+    for want in [
+        "COPY --from=moltenvk /moltenvk /moltenvk-in",
+        "cp -R /moltenvk-in /out/moltenvk",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    assert!(at("cp -R /sdl3-in /out/sdl3") < at("cp -R /moltenvk-in /out/moltenvk"));
+    // The install name the checker expects is the one the design writes,
+    // and the script says the version the Dockerfile pins.
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(checker.contains(&format!(
+        "MOLTENVK_INSTALL_NAME = \"{MOLTENVK_INSTALL_NAME}\""
+    )));
+    assert!(text.contains(MOLTENVK_INSTALL_NAME), "the comment names it");
+    assert!(read("scripts/mac-gui-smoke.sh").contains("MoltenVK 1.4.2 from the artifact"));
+    // The third-party binaries are in the artifact only, with their licenses
+    // named, never in the repository.
+    assert!(text.contains("SDL3 (zlib license) and MoltenVK"));
+    assert!(text.contains("(Apache-2.0)"));
 }
 
 /// The Mac image fetches SDL3's dmg with its size and SHA-256 pinned, stops
@@ -3603,6 +3834,11 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
         "CIRKA_LIB_DIR=$root/lib/cirkalang",
         "\"$root\"/_remote/?*",
         "VULKAN_SDK is not set",
+        "SDL_VULKAN_LIBRARY=$work/vulkan/lib/libMoltenVK.dylib",
+        "cp \"$mvk_art\" \"$work/vulkan/lib/libMoltenVK.dylib\"",
+        "cp \"$mvk_art\" \"$work/vulkan/lib/libvulkan.dylib\"",
+        "\"${work:?}/vulkan\"",
+        "mac-gui-smoke: Vulkan: $vk_way",
         "\"-L$sdl3\" \"-L$vk_lib\" \"-Wl,-rpath,$sdl3\" \"-Wl,-rpath,$vk_lib\"",
         "CIRKA_LEAK_CHECK=1 CIRKA_STATS=1",
         "run_sample gui_triangle 90 \"$frames\" $no_validation",
@@ -3682,6 +3918,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_triangle)
             echo 'echo "frames $*"'
             echo 'echo "args $*" >> "$TMPDIR/prog.log"'
+            echo 'echo "sdl=${SDL_VULKAN_LIBRARY-unset} sdk=${VULKAN_SDK-unset} layers=${VK_INSTANCE_LAYERS-unset} mvk=${MVK_CONFIG_LOG_LEVEL-unset} icd=${VK_ICD_FILENAMES-unset}" > "$TMPDIR/env.log"'
             echo 'case ${FAKE_NO_PNG-} in "") printf png > gui_triangle.png ;; esac'
             ;;
         gui_audio_tone)
@@ -3746,6 +3983,7 @@ fn gui_smoke(
         .env_remove("VK_ICD_FILENAMES")
         .env_remove("VK_DRIVER_FILES")
         .env_remove("VK_LAYER_PATH")
+        .env_remove("SDL_VULKAN_LIBRARY")
         .env_remove("CIRKA_GUI_FRAMES");
     if let Some(sdk) = sdk {
         // The script uses the path as it is given: the real one, as the
@@ -3786,6 +4024,28 @@ fn the_macos_smoke_script_builds_runs_and_judges_the_exit_codes() {
     );
     let work = co.join("_remote/g");
     let results = work.join("results");
+    // The SDK way: its own loader, nothing of MoltenVK's is copied, and the
+    // line and the results name the SDK.
+    let sdk_line = format!(
+        "mac-gui-smoke: Vulkan: the SDK at {}/vk (no validation layer: --no-validation)\n",
+        real.display()
+    );
+    assert!(out.contains(&sdk_line), "{out}");
+    assert!(
+        std::fs::read_to_string(results.join("vulkan.txt"))
+            .unwrap()
+            .starts_with("Vulkan: the SDK at ")
+    );
+    assert!(!work.join("vulkan").exists());
+    assert!(!out.contains("unset inherited"), "{out}");
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert!(
+        env_log.starts_with(&format!(
+            "sdl=unset sdk={r}/vk layers=unset mvk=unset icd={r}/vk/share/vulkan/icd.d/MoltenVK_icd.json",
+            r = real.display()
+        )),
+        "{env_log}"
+    );
     assert_eq!(
         std::fs::read_to_string(results.join("gui_audio_tone.stdout")).unwrap(),
         "underrun 7\n"
@@ -3872,6 +4132,125 @@ fn the_macos_smoke_script_builds_runs_and_judges_the_exit_codes() {
     );
 }
 
+/// With no Vulkan SDK and a `moltenvk/` in the artifact, the script links
+/// MoltenVK directly (P4-4f2): two real copies of the library in the work
+/// directory (`libMoltenVK.dylib` for dyld, `libvulkan.dylib` for `-lvulkan`),
+/// `VULKAN_SDK` and `SDL_VULKAN_LIBRARY` set, `--no-validation`, the
+/// inherited `VK_*` and `MVK_*` variables unset (their names are printed, not
+/// their values), a stale copy replaced, and the way named in the output and
+/// in the results. A set `VULKAN_SDK` still wins.
+#[test]
+fn the_macos_smoke_script_links_moltenvk_from_the_artifact_without_an_sdk() {
+    let co = gui_smoke_checkout("mac-gui-smoke-mvk");
+    let real = co.canonicalize().unwrap();
+    put(&co, "art/moltenvk/libMoltenVK.dylib", "mvk\n");
+    put(&co, "art/moltenvk/LICENSE", "Apache License\n");
+    // A copy of an older run, which must not stay.
+    put(&co, "_remote/g/vulkan/lib/old.dylib", "old");
+    let (code, out, err) = gui_smoke(
+        &co,
+        None,
+        &[
+            ("VK_ICD_FILENAMES", "/nowhere/icd.json"),
+            ("VK_DRIVER_FILES", "/nowhere/driver.json"),
+            ("VK_LAYER_PATH", "/nowhere/layers"),
+            ("VK_INSTANCE_LAYERS", "secretlayer"),
+            ("MVK_CONFIG_LOG_LEVEL", "7"),
+        ],
+        &["_remote/g/", "art"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    let work = co.join("_remote/g");
+    let lib = work.join("vulkan/lib");
+    assert!(!lib.join("old.dylib").exists(), "the directory is replaced");
+    let mut names: Vec<String> = std::fs::read_dir(&lib)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["libMoltenVK.dylib", "libvulkan.dylib"]);
+    for name in &names {
+        let path = lib.join(name);
+        assert!(
+            std::fs::symlink_metadata(&path).unwrap().is_file(),
+            "{name} is a real file"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mvk\n");
+    }
+    assert!(
+        out.contains("mac-gui-smoke: Vulkan: MoltenVK 1.4.2 from the artifact"),
+        "{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("mac-gui-smoke: unset inherited variables:"))
+        .unwrap_or_else(|| panic!("no line of unset names in\n{out}"));
+    for name in [
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES",
+        "VK_LAYER_PATH",
+        "VK_INSTANCE_LAYERS",
+        "MVK_CONFIG_LOG_LEVEL",
+    ] {
+        assert!(line.contains(&format!(" {name}")), "{name} in {line}");
+    }
+    for value in ["secretlayer", "/nowhere"] {
+        assert!(
+            !out.contains(value) && !err.contains(value),
+            "a value was printed: {out}\n{err}"
+        );
+    }
+    let vulkan_txt = std::fs::read_to_string(work.join("results/vulkan.txt")).unwrap();
+    assert!(
+        vulkan_txt.starts_with("Vulkan: MoltenVK 1.4.2 from the artifact")
+            && vulkan_txt.contains("unset inherited variables:")
+            && vulkan_txt.contains(" MVK_CONFIG_LOG_LEVEL"),
+        "{vulkan_txt}"
+    );
+    // The samples link the copies and load the same file: -L and the rpath
+    // are the copies' directory, and the program sees the variables.
+    let log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-L{}/_remote/g/vulkan/lib ", real.display()),
+        format!("-Wl,-rpath,{}/_remote/g/vulkan/lib ", real.display()),
+        format!("-L{}/art/sdl3 ", real.display()),
+    ] {
+        assert!(log.contains(&want), "no {want:?} in\n{log}");
+    }
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert_eq!(
+        env_log,
+        format!(
+            "sdl={r}/_remote/g/vulkan/lib/libMoltenVK.dylib sdk={r}/_remote/g/vulkan layers=unset mvk=unset icd=unset\n",
+            r = real.display()
+        )
+    );
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert!(prog.contains("args 120 --no-validation\n"), "{prog}");
+    assert!(
+        out.contains("built 3 of 3; 2 run: 2 passed, 0 failed"),
+        "{out}"
+    );
+    // A set VULKAN_SDK wins: nothing is copied, and the copies of the
+    // earlier run are gone.
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(!work.join("vulkan").exists());
+    assert!(out.contains("mac-gui-smoke: Vulkan: the SDK at "), "{out}");
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert!(env_log.starts_with("sdl=unset "), "{env_log}");
+    // Nothing is made outside the work directory.
+    let mut made: Vec<String> = std::fs::read_dir(&*co)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    made.sort();
+    assert_eq!(
+        made,
+        ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
 /// A sample that exits with a code, a triangle without its PNG and a build
 /// that fails are failures; the other samples still run.
 #[test]
@@ -3934,8 +4313,9 @@ fn the_macos_smoke_script_fails_on_a_bad_exit_a_missing_png_and_a_bad_build() {
 #[test]
 fn the_macos_smoke_script_refuses_what_it_cannot_run() {
     let co = gui_smoke_checkout("mac-gui-smoke-guards");
-    let cases: [(Option<&str>, &[(&str, &str)], Vec<&str>, &str); 7] = [
+    let cases: [(Option<&str>, &[(&str, &str)], Vec<&str>, &str); 8] = [
         (None, &[], vec!["_remote/g", "art"], "VULKAN_SDK is not set"),
+        (None, &[], vec!["_remote/g", "art"], "the artifact has no "),
         (
             Some("art"),
             &[],

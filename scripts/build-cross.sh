@@ -21,7 +21,11 @@
 #             macos also sdl3/ (SDL3.framework and libSDL3.dylib: SDL3's
 #             official dmg, checked and unpacked in Docker, with no symbolic
 #             link; scripts/mac-gui-smoke.sh builds the SDL3 samples with it
-#             on the Mac, FEAT-0335, 21-gui-input-audio.md §8.2)
+#             on the Mac, FEAT-0335, 21-gui-input-audio.md §8.2) and
+#             moltenvk/ (libMoltenVK.dylib and its LICENSE: MoltenVK's
+#             official release tar, checked and unpacked in Docker; the
+#             samples link it directly, so that a Mac with no Vulkan SDK
+#             runs them)
 #   --tests   windows only, implies --runtime: also the Windows test binaries
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
 #             in Docker with the Linux cirka, clang and lld-link of the dev
@@ -148,9 +152,13 @@ elif [ -e "$out/rt" ]; then
 fi
 if [ "$os" = macos ]; then
     if [ "$runtime" = 1 ]; then
-        rm -rf "${out:?}/sdl3"
-    elif [ -e "$out/sdl3" ]; then
-        echo "note: $out/sdl3 is from an earlier run with --runtime and was left as it is" >&2
+        rm -rf "${out:?}/sdl3" "${out:?}/moltenvk"
+    else
+        for d in sdl3 moltenvk; do
+            if [ -e "$out/$d" ]; then
+                echo "note: $out/$d is from an earlier run with --runtime and was left as it is" >&2
+            fi
+        done
     fi
 fi
 if [ "$tests" = 1 ]; then
@@ -166,6 +174,7 @@ if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
     if [ "$os" = macos ]; then
         docker cp "$cid:/sdl3" "$out/sdl3"
+        docker cp "$cid:/moltenvk" "$out/moltenvk"
     fi
 fi
 if [ "$tests" = 1 ]; then
