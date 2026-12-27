@@ -65,6 +65,17 @@ pub fn lint(prog: &c::Program) -> Result<(), Vec<Diagnostic>> {
         .collect())
 }
 
+/// An argument of a dense kernel primitive (19-dense-simd.md §8.2): an
+/// `Int` or a `Float` passed unboxed, an input array passed borrowed, or
+/// the output array, made writable with `cirka_dense_unique` first.
+#[derive(Clone, Copy)]
+enum KArg {
+    Int,
+    Float,
+    In,
+    Out,
+}
+
 struct DataInfo {
     name: String,
     /// Which TT parameters are Core type parameters.
@@ -1495,6 +1506,39 @@ impl<'a> Lower<'a> {
         go(self, es.into_iter(), Vec::new(), res, Box::new(k))
     }
 
+    /// Unboxes the `Int`s and the `Float`s (flagged `true`) `es` and
+    /// passes their `Int#` and `Double#` values to `k`.
+    fn unbox_nums(
+        &self,
+        es: Vec<(c::Expr, bool)>,
+        res: c::Type,
+        k: impl FnOnce(Vec<c::Expr>) -> c::Expr,
+    ) -> c::Expr {
+        fn go<'b>(
+            l: &'b Lower<'_>,
+            mut es: std::vec::IntoIter<(c::Expr, bool)>,
+            mut done: Vec<c::Expr>,
+            res: c::Type,
+            k: Box<dyn FnOnce(Vec<c::Expr>) -> c::Expr + 'b>,
+        ) -> c::Expr {
+            match es.next() {
+                None => k(done),
+                Some((e, real)) => {
+                    let (con, tyn, rep) = if real {
+                        ("F#", "Float", c::Type::double())
+                    } else {
+                        ("I#", "Int", c::Type::int())
+                    };
+                    l.unbox(e, con, tyn, rep, res.clone(), move |x| {
+                        done.push(x);
+                        go(l, es, done, res, k)
+                    })
+                }
+            }
+        }
+        go(self, es.into_iter(), Vec::new(), res, Box::new(k))
+    }
+
     /// `let! _ = e in rest` for `e : Int#`.
     fn seq_int(&self, e: c::Expr, rest: c::Expr) -> c::Expr {
         c::Expr::LetStrict(
@@ -2364,6 +2408,91 @@ impl<'a> Lower<'a> {
             Prim::DenseKernels => self.skeleton(ty, 1, |_, _| {
                 int_con(self.dense("cirka_dense_kernels", Vec::new()))
             }),
+            // The kernels (19-dense-simd.md §4.6, §8.2), their arguments in
+            // the order of the runtime functions. Each writes its output in
+            // place and returns it, except `dot`, which returns a `Float`.
+            Prim::DenseMap => self.dense_kernel(
+                ty,
+                "cirka_dense_map",
+                &[
+                    KArg::Int,
+                    KArg::Float,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Out,
+                    KArg::Int,
+                    KArg::Int,
+                ],
+            ),
+            Prim::DenseRmsnorm => self.dense_kernel(
+                ty,
+                "cirka_dense_rmsnorm",
+                &[
+                    KArg::In,
+                    KArg::Int,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Out,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Float,
+                ],
+            ),
+            Prim::DenseRopeCache => self.dense_kernel(
+                ty,
+                "cirka_dense_rope_cache",
+                &[KArg::Out, KArg::Int, KArg::Int, KArg::Int, KArg::Float],
+            ),
+            Prim::DenseRope => self.dense_kernel(
+                ty,
+                "cirka_dense_rope",
+                &[KArg::In, KArg::Int, KArg::Out, KArg::Int, KArg::Int],
+            ),
+            Prim::DenseDot => self.dense_kernel(
+                ty,
+                "cirka_dense_dot",
+                &[KArg::In, KArg::Int, KArg::In, KArg::Int, KArg::Int],
+            ),
+            Prim::DenseGemv => self.dense_kernel(
+                ty,
+                "cirka_dense_gemv",
+                &[
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Float,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Float,
+                    KArg::Out,
+                    KArg::Int,
+                ],
+            ),
+            Prim::DenseGemm => self.dense_kernel(
+                ty,
+                "cirka_dense_gemm",
+                &[
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Float,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::In,
+                    KArg::Int,
+                    KArg::Int,
+                    KArg::Float,
+                    KArg::Out,
+                    KArg::Int,
+                    KArg::Int,
+                ],
+            ),
             // `IO a -> a`: the action applied to the state token (`main`
             // is run the same way).
             Prim::UnsafeRunIO => self.skeleton(ty, 1, |a, _| {
@@ -2670,6 +2799,52 @@ impl<'a> Lower<'a> {
             Box::new(self.dense("cirka_dense_unique", vec![arr])),
             Box::new(self.seq_int(call(c::Expr::Var(b.clone())), c::Expr::Var(b.clone()))),
         )
+    }
+
+    /// A kernel primitive calling `f` with the arguments laid out by
+    /// `kinds`: the scalars unboxed, the inputs borrowed and the output (at
+    /// most one) made writable with `cirka_dense_unique` and returned, like
+    /// `primDenseConvert`. Without an output, the `Double#` result of `f`
+    /// boxed as a `Float`, like `dense_index`.
+    fn dense_kernel(&self, ty: &c::Type, f: &'static str, kinds: &[KArg]) -> c::Expr {
+        let kinds = kinds.to_vec();
+        self.skeleton(ty, kinds.len(), |a, r| {
+            let nums: Vec<(c::Expr, bool)> = a
+                .iter()
+                .zip(&kinds)
+                .filter_map(|(e, k)| match k {
+                    KArg::Int => Some((e.clone(), false)),
+                    KArg::Float => Some((e.clone(), true)),
+                    KArg::In | KArg::Out => None,
+                })
+                .collect();
+            let out = a
+                .iter()
+                .zip(&kinds)
+                .find(|(_, k)| matches!(k, KArg::Out))
+                .map(|(e, _)| e.clone());
+            self.unbox_nums(nums, r, move |vals| {
+                let mut vals = vals.into_iter();
+                let call = move |bv: Option<c::Expr>| {
+                    let args = a
+                        .into_iter()
+                        .zip(&kinds)
+                        .map(|(e, k)| match k {
+                            KArg::Int | KArg::Float => {
+                                vals.next().expect("one unboxed value per scalar")
+                            }
+                            KArg::In => e,
+                            KArg::Out => bv.clone().expect("the output array"),
+                        })
+                        .collect();
+                    self.dense(f, args)
+                };
+                match out {
+                    Some(o) => self.dense_unique_then(o, |bv| call(Some(bv))),
+                    None => c::Expr::Con("F#".into(), Vec::new(), vec![call(None)]),
+                }
+            })
+        })
     }
 
     /// `(lin u : Unique (Dense a)) -> Int -> e -> Unique (Dense a)`: stores

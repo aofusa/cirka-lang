@@ -1,0 +1,3 @@
+check
+sgemm n=23 sum=12766
+sgemm n=263 sum=341566

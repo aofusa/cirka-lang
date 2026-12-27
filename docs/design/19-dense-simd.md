@@ -119,6 +119,7 @@ trait QuantElem(a)  { ... }         -- Q4_0, Q8_0: 一括の量子化・復元
 
   中身は `freeze`・`f` の適用・`thaw` で、`f` が配列を結果に入れて持ち出さなければ `thaw` は写さない (参照数が 1 に戻っている)。持ち出したら写す。どちらでも値の意味は正しい。
 - `Data.Borrow` の借用には、`UArray` と同じ形の `lengthB`・`readB`・`writeB` を用意する (`using`・`update` で書ける)。
+- U4 で決めた細部: `lend` は `let x = freeze u; let y = f x; (thaw x, y)` で、`thaw` は消費する `cirka_dense_unique` なので、`f` が `x` を持ち出せば写す (§8.1)。借用の関数は `lengthB`・`readB`・`writeB`・`modifyB` と、`Int` の種類の `readIB`・`writeIB`。
 
 ### 4.4 切り出し
 
@@ -133,6 +134,10 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 - 要素は写さない。値は元の配列を参照するので、元の配列の参照数が増え、元の配列への書き込みは写しになる (値の意味)。
 - カーネルは配列と先頭と長さを受け取る (§8.2)。切り出しのためのオブジェクトの確保はない。
 - 一意な配列の一部へその場で書くカーネルは、出力の配列と先頭を引数に取る (`axpyAt` など)。
+- U4 で決めた細部: 作る関数は `slice(arr, off, n)`・`whole(arr)`・`mat(arr, off, rows, cols, stride)`・`row(m, i)` で、`slice`・`mat`・`row` は `Result DenseError _` を返す。中身は `sliceArray`・`sliceStart`・`sliceLength`・`sliceToList`・`sliceToListI` と `matArray`・`matStart`・`matRows`・`matCols`・`matStride` で読む。
+  検査の順はランタイムの `check` (§8.3) に合わせる: 切り出しは範囲 (`OutOfBounds`、`先頭 + 長さ` は計算せず `先頭 > 長さ − n` で比べるので桁あふれしない) の後に量子化のブロックの境目 (`BadLength`)。行列は負の次元 (`ShapeMismatch`)、量子化の列数と行の間隔の 32 の倍数 (`BadLength`)、`stride < cols` (`ShapeMismatch`)、広がり `(rows − 1) × stride + cols` の桁あふれ (`TooLarge`、掛け算の前に `rows − 1 > maxInt / stride` を比べる)、範囲 (`OutOfBounds`) の順。空の行列 (`rows` か `cols` が 0) は広がり 0。
+  空の行 (`cols` が 0) は行列の先頭から始まる (`row(m, i)` は `先頭 + i × stride` を計算しない)。`mat` が確かめた先頭なので配列の中にあり、`i × stride` の桁あふれもない。
+  `Int` は 2⁶³ で、ランタイムの `usize` (2⁶⁴) より先に桁あふれするので、ライブラリが `TooLarge` と言う形でも、`OrFail` の版のランタイムは `OutOfBounds` と言うことがある。
 - 退けた案: 切り出しを、親を持ち主とするランタイムの見かけのオブジェクト (§5.3 の欄を使う) にする。切り出しごとに確保が要り、Phase 4 の用途 (行・ブロックの範囲) は先頭と長さの引数で足りる。欄は残すので、後で必要になれば足せる。
 
 ### 4.5 誤りの扱い
@@ -155,6 +160,9 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
   ```
 
 - `Made`・`Out` はこの形で U4 が使い、書き味を確かめる。
+- U4 で決めた細部: `Made` の構築子は `Made` ではなく `MadeOk` にした。型と構築子が 1 つの名前の表 (`cirkalang-resolve` の `own`) に入るので、型と同じ名前の構築子は置けない。
+  作る関数の誤りの版は `tryNew(n) -> Made a` (負か 32 の倍数でない `n` は `BadLength`、データのバイト数がランタイムの上限 `isize::MAX` の 8 の倍数 − 96 を超えれば `TooLarge`。トレイト `Elem` のメソッド `denseTryNew` が種類の番号を渡す)、
+  書き込みの誤りの版は `tryWrite`・`tryWriteI` (`Out a`、範囲の外は `OutOfBounds` で配列は変わらない)。`outArray` は `Out` の配列を、書けたかどうかによらず取り出す。
 - ライブラリは、ランタイムを呼ぶ前に、長さを読んで (`length`) 整数の算術で形を確かめ、誤りの値を返す。
 - 形を確かめ済みのプログラムのために、失敗で実行時の誤り (`index out of bounds` と同じ仕組み、05-runtime.md §6) を起こす版 (`!`・`orFail`) も置く。`UArray` の `!` と同じ扱いである。
 - ランタイムも入口ですべてを確かめる (§8.3)。正しく型のついたライブラリの呼び出しでは届かない安全網である。
@@ -174,6 +182,11 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 | カーネル | `dot`・`axpy`・`scale`・`add`・`mul`・`gemv`・`gemm`・`rmsnorm`・`softmax`・`ropeCache`・`rope` | §7 |
 | FFI | `addr`・`touch`・`store`・`load` | C のメモリとの受け渡し (`UArray` の `primUArrayAddr` などと同じ。GPU への転送用) |
 | 情報 | `kernelPath` | 使っているカーネルの版 (`scalar`・`avx2`・`neon`)。計測の報告用 |
+
+- カーネルの API の細部 (U4 で決め、U4b が BUG-0300 の prim とともに入れた): 種類は型で決める (`dot`・`gemv`・`gemm` などは `F32`、`dotQ`・`gemvQ` は `QuantElem q` の重みと `Q8_0` の活性)。
+  名前の末尾が `At` のもの (`axpyAt`・`scaleAt`・`addAt`・`mulAt`・`softmaxAt`・`rmsnormAt`・`ropeCacheAt`・`ropeAt`) は入力を `Slice` で受け取り、出力の一意な配列に先頭 (`yoff`) から書く。付かないもの (`axpy` など) は配列全体で、長さが出力と違えば `ShapeMismatch`。`gemv` は出力の先頭、`gemm` は出力の先頭と行の間隔 (`coff`・`ldc`) を取る。
+  どれも先にライブラリで `Int` の算術で形と範囲を確かめ (§5.5)、誤りなら出力を変えずに `Failed` で返し、`dot` は `Result DenseError Float` を返す。
+  末尾が `OrFail` のものはランタイムの検査 (§8.3) に任せ、誤りで `dense: …` の実行時の誤りになる。ただし、ランタイムに見えない 2 つの切り出しの長さの違いだけは、ライブラリが同じ文 (`dense: shape mismatch`) で止める。
 
 ## 5. 記憶域 (ADR-367)
 
@@ -522,6 +535,8 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 - `dense_errors`: 範囲の外・形の不一致・種類の違い・桁あふれ (`new (2^62)`)・32 の倍数でない量子化で、誤りの値 (`DenseError`) が出て、配列が失われない (`Failed` の配列を読む)。`orFail` の版の実行時の誤りは別のプログラム (`.exitcode` つき)。
 - `dense_slice`: 切り出し・行列・`lend`。値の意味 (`lend` の中で持ち出した値に、後の書き込みが見えないこと) と漏れ 0 を確かめる。写さないことはランタイムの単体試験 (`array_copies` の数) で確かめる。
 - `dense_ffi`: `addr`・`store`・`load` と C の補助 (`.c` の同居のファイル)。
+- U4 で足したもの: `dense_slice` (切り出し・行列・行・`lend`・借用・`tryNew`・`tryWrite`)、`dense_thaw_failed` と `dense_thaw_out_of_range` (共有の `x` の `thaw` に範囲の外を書く。CirkaLang には FEAT-0302 まで `catch` がないので、`tryWrite` の形と、誤りで止まる形 (文は `dense_raw_write_reports_out_of_bounds` が確かめる) にした)、
+  `tests/core/run/dense_unwind_copy`・`dense_unwind_kind` (Core の `prim catch` の中で `cirka_dense_unique` の写しに範囲の外と種類の誤りの書き込みをし、アンワインドで写しが 1 回だけ解放され、元の配列が変わらないこと)。カーネルの試験は BUG-0300 の後 (U4b)。
 - `dense_alias` (一意性の健全性、§8.1): (1) `thaw x` の後に元の `x` を読む、(2) 同じ配列を 2 回 `thaw` して片方に書き、もう片方を読む、(3) `lend` の中で持ち出した値を、後の書き込みの後に読む。どれも元の値が見える。既存の `cirkalang_run` が -O0 と -O2、インタプリタ・VM・ネイティブで動かす。インライン化が起きるように、各場合を 1 つの関数の本体に直に書いたもの (補助の関数なし) と、小さな補助の関数を通すものの両方を置く。
 - `tests/cirkalang/fail/dense/` (`COMPILED_FAIL_DIRS` に足す): 量子化した要素への `write`・`Float` の配列への `Int` の書き込みなどの型の誤り。
 
@@ -577,12 +592,22 @@ bench/dense/
 ### 10.3 計り方と基準
 
 - 各プログラムは、引数の大きさごとに、1 回が 0.2 秒以上になる回数だけカーネルを呼び、それを 5 回計り、中央値の 1 回あたりの ns と GFLOP/s (`sgemm` は 2mnk、`dot` は 2n、`q4gemv` は 2·行·列) を出す。時間は CirkaLang は `Std.Time.monotonic`、Rust は `Instant`、C は `clock_gettime(CLOCK_MONOTONIC)`。
+- **検算は時計が止まってから計算する** (全版): 1 回の計測は、時計を読む → カーネルを `calls` 回呼ぶ (出力の配列を作る所を含む) → 時計を読む → その後で、残した出力の検算を計算する。検算は出力の全要素を読む (`sgemm` 1024 と `axpy` 1,048,576 では約 100 万要素で、CirkaLang は要素ごとに関数を呼ぶ) ので、時計の内に置くと CirkaLang だけが数 % 損をし、0.9 の基準を左右しかねない。各回の結果は使われたままにする (呼び出しを消せない)。`dot` は各回の結果を足し込み (時計の内)、その平均を検算にする (時計の外)。Rust は `measure` が出力 (`O`) と検算の関数を受け取り、C は `body` が出力を返して `sum` が検算を計算して解放し、CirkaLang は本体が検算を関数 (`Int -> Int`) として返し、`timed` が 2 回目の時計の値を渡して呼ぶ (検算がその読みより前に動きにくくする。ただし関数は引数を使わないので、展開されれば依存は消える。順番は IR で確かめる)。検算の回 (`check`) の出力は変わらない。
 - 大きさ: `sgemm` は 64・256・512・1024 の正方。`q4gemv` は 4096×4096 と 11008×4096。`dot`・`axpy` は **16・64・256**・4096・1,048,576 (短い長さで呼び出しの固定費を見る)。`softmax`・`rmsnorm` は 256・4096・32000。
 - 比は `CirkaLang の速さ ÷ 相手の速さ` (= 相手の時間 ÷ CirkaLang の時間)。
 - **基準** (FEAT-0330 の受け入れ条件): `sgemm` の 256・512・1024 と `q4gemv` の 2 つの大きさで、Rust と C の両方に対して 0.9 以上。`report.py` は基準を下回る行を、報告の先頭 (表の前の「基準を下回る行」の節) に目立つように並べる。**基準を下回ってもジョブは失敗しない** (報告だけ。共有の走者は揺れるので、受け入れはチケットに記録した計測で判断する)。**検算の不一致 (結果の誤り)・ビルドの失敗・道具の誤りはジョブを失敗にする** (`ci-bench` と同じ)。ほかの行と組み込み関数の版の比は記録だけ (0.9 に届かなければ原因を調べてチケットにする。16-performance.md §1 の方針)。
-- **CI**: 新しい制御行 `ci-dense-bench: 1` を、ジョブ `bench` に足す (`ci-bootstrap-measure` と同じ規則: bless なし・`ci-cross` と並べない・テストの並列を 1 つ減らす。`ci-bench` があればその後)。リリースのビルドで `bench/dense/run.sh` を動かし、`report.md`・`results.json` を成果物 `dense-bench` にする。失敗するのは上の検算の不一致・ビルドの失敗・道具の誤りのときだけ。`.github/workflows/ci.yml` の先頭の説明と `scripts/ci-plan.py`・`tests/cross_build.rs` の制御行の試験も足す。
+- **CI**: 新しい制御行 `ci-dense-bench: 1` を、ジョブ `bench` に足した (`ci-bootstrap-measure` と同じ規則: bless なし (`ci-mode: bless` と並べると拒む)・`ci-cross` と並べない・6 つのジョブの 1 つを使うのでテストの並列を 1 つ減らす・行がなければ動かない)。1 つのジョブが順に動かす: `ci-bench` の比較の後、`ci-bootstrap-measure` の計測の前 (どれも、前のものが失敗しても動く)。単独でもジョブを動かし、リリースのコンパイラを自分で作る。イメージの中で `scripts/ci-docker.sh run bench/dense/run.sh` を動かし、`docs/artifacts/bench/dense/` (`report.md`・`results.json`・`ir/`・ログ `run.log`) を成果物 `dense-bench` にし、`report.md` を実行の要約に足す。失敗するのは `run.sh` が失敗したとき (上の検算の不一致・ビルドの失敗・道具の誤り) だけ。時間切れは、単独 80 分・`ci-bench` と一緒 100 分・`ci-bootstrap-measure` も一緒 170 分 (見積もり: コンパイラとランタイムのリリースのビルド 約 20 分、6 つのプログラムの各版のビルド 約 15 分、計測は 22 の大きさ × 77 回の実行で多くて 5 分、`q4gemv` 11008×4096 の入力 (4500 万の値) 込みで全体で約 45 分)。`.github/workflows/ci.yml` の先頭の説明と `scripts/ci-plan.py`・`tests/cross_build.rs` (`ci_dense_bench_runs_the_bench_job`) の制御行の試験も足した。
 - **正しさの試験**: `tests/bench.rs` の `bench_programs` を `bench/dense/*/check` にも広げ、小さい引数で CirkaLang (インタプリタとネイティブ、漏れ 0) と Rust・C の検算が一致することを確かめる。`tests/ir_hashes.rs` の群に `bench/dense/*/main.cirka` を足す。
 - 結果は 16-performance.md §4 の表と、この文書の §10.4 (計測の後に作る) に書く。既存の `ci-bench` の非回帰も確かめる (受け入れ条件)。
+- U7a で決めた細部:
+  - **入力**: 値 i (流れ s) は `((3i + s) mod 5 − 2) / 4` (−0.5〜0.5 の 4 分の 1 刻み)。Rust と C は `common/` に 1 つずつ置き、`main.cirka` は同じ式を各自に持つ (プログラムのモジュールはそのディレクトリからしか読めない)。積の和は 1,048,576 要素でも f32 で正確なので、`sgemm`・`dot`・`q4gemv` の結果はどの順序・FMA の有無でも同じになる。`q4gemv` の重みは同じ流れを Q4_0 にし (各ブロックの尺度は ±1/16)、活性は `q / 256` (流れの −2 の所は q = −127、ほかは 32 倍) にして、Q8_0 の尺度がちょうど 1/256 になるようにした。
+  - **同じ演算**: `softmax` の Rust・C は、カーネルの `exp` (§7.6) を写して使い、f64 の Σ も §7.2 の順にするので、結果はカーネルとビット単位で同じになる。C は `-ffp-contract=on` で 1 つの式の中の `a*b+c` を FMA にするので、カーネルが積と和を別に丸める所 (`axpy`・`exp`・検算) は、積を別の文に分けた。
+  - **検算 (checksum)**: 出力 y の `Σ ((i mod 1009) + 1) · rnd(yᵢ · scale)` (整数。rnd は 0 から遠い方への丸めを、どの言語でも同じ式で書く)。scale は `sgemm` 16・`axpy` 8・`q4gemv` 4096 (どれも整数になる)、`softmax`・`rmsnorm` 1000 (3 桁に丸める)。`dot` は `rnd(結果 · 16)` で、計る回では各回の結果の平均 (正確) を使う。`axpy` は α = 0.5 と −0.5 を交互に呼ぶので、計る回の後の y は入力に戻る。計る回でも検算を出し、`run.sh` (`report.py`) は同じ大きさのすべての版で一致することを確かめる。一致しなければ失敗にする (結果の誤り)。
+  - **検算の回と計る回**: 引数が `check` なら小さい大きさの検算だけを出し (時間は出さない。`check` の 1 行目は `check`)、ほかの引数 (`args` は `measure`) なら計る。`sgemm` の検算の大きさは入力の周期 (5) の倍数を避ける (n が 5 の倍数だと積の全要素が 0 になり、何も計算しなくても検算が通る。`dot`・`axpy` などの 20・35・100 は 5 の倍数でも 0 にならない)。`sgemm` は 23 と 263 (263 は KC・MC をまたぎ、MR・NR の端数も出る)。
+  - **行の形**: 計る回は大きさごとに `bench=<名前> size=<大きさ> calls=<回数> t_med=<ns> t_min=<ns> t_max=<ns> t_half=<ns か none> flops=<1 回の演算数> sum=<検算> kernel=<経路>` を 1 行出す (名前と経路と、`none` のときの `t_half` のほかは整数。時間は `calls` 回の 1 回の計測)。`kernel` は CirkaLang では `kernelPath`、Rust・C では `plain`・`intrin`・`naive`。`flops` は `softmax`・`rmsnorm` では 0 (GFLOP/s を出さない)、`axpy` は 2n。
+  - **時間が回数に比例すること (`t_half`)**: 回数を倍にしていく校正は、最後に `calls / 2` 回の時間を計っている。その時間を `t_half=<ns>` として `t_max` の後・`flops` の前に出す (倍にしなかったとき、つまり最初の回数で 0.2 秒を超えたときは `none`)。`report.py` は `t_med / t_half` が 1.6〜2.4 の外の行を、報告の先頭近くの節に並べる (約 2 なら、呼び出しが全部時計の内にある)。`none` の行は比を出さず「比例は未確認」とする。**報告するだけで、ジョブは失敗にしない**。注意: (1) `t_half` は 1 回だけの計測で、冷えたキャッシュを含みうるので、範囲の外でも誤りとは限らない。(2) 比は呼び出しが回数に応じて時計の内にあることしか示さない。最後の 1 回だけが外に出ても、回数の少ない行 (1〜8 回。`sgemm` 1024 など) では比はほとんど変わらないので、`run.sh` は CirkaLang の各プログラムについて、`cirka build -O2` が LLVM に渡す IR (CirkaLang の最適化の後、LLVM の最適化の前) を `report.md` の横の `ir/<名前>.ll` に、それに `opt -O2` をかけた IR を `ir/<名前>.opt.ll` に書き、成果物 `dense-bench` で読めるようにする。前者で CirkaLang の最適化が時計とカーネルの呼び出しの順番を変えていないことを、後者で LLVM が変えていないこと (カーネルや時計の宣言に `memory(...)` の属性があるときに要る) を見る。
+  - **確保**: CirkaLang の版は、計測 1 回ごとに出力の配列を作る (`axpy` は入力の y を写す)。Rust・C も計測 1 回ごとに同じことをする。`sgemm` の作業領域は、ランタイムと同じく呼び出しごとに 0 で埋めて確保する。
+  - **条件**: どの版もスレッド 1 つ、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。ただし **FMA の使い方は版で違う**: rustc は `a * b + c` を FMA にまとめないので、素の Rust の版は積と和を別に丸める。C は 1 つの式の中でまとめる (`-ffp-contract=on`)。CirkaLang の AVX2 のカーネルは FMA を使う。Rust に対する勝ちの一部は FMA の差かもしれない (`report.md` の条件に 1 行で書く。プログラムは変えない。FMA を使う Rust との比は、組み込み関数の版 (`dot`・`q4gemv`) で見る)。`report.md` の先頭に、スレッド数・CPU の型・`kernelPath`・翻訳の旗を書き、各行に回数・中央値・最小・最大を書く。
 
 ## 11. aCHC と Linalg
 

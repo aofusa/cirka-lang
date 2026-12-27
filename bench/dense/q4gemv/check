@@ -1,0 +1,3 @@
+check
+q4gemv 2x32 sum=-11080
+q4gemv 7x96 sum=8738
