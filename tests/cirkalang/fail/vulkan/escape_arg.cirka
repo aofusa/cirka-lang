@@ -1,0 +1,18 @@
+-- A device belongs to the region `s` of `withGpu`: it cannot be the
+-- result, also inside a function with a parameter, which the unknown
+-- result type may depend on. The note on the escape is given there too
+-- (BUG-0327: the first-order step that solved the result as `Gpu` and
+-- then failed on `n =? s` kept its solution, shown as `Gpu n`, and the
+-- note was not given).
+module Main;
+
+import Vulkan as Vk;
+
+fn keep[implicit s : _](g : Vk.Gpu s) -> Vk.VkIO s (Vk.Gpu s) { pure g }
+
+fn escape(n : Int) -> IO () do {
+  r <- Vk.withGpu (Vk.options "escape") (\s, g => keep g);
+  pure ()
+}
+
+fn main() -> IO () { escape 1 }

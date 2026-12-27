@@ -1,0 +1,15 @@
+-- The escape of `escape_arg`, in a function without parameters: the
+-- unknown result type depends on no variable, and the note on the escape
+-- is given (BUG-0327).
+module Main;
+
+import Vulkan as Vk;
+
+fn keep[implicit s : _](g : Vk.Gpu s) -> Vk.VkIO s (Vk.Gpu s) { pure g }
+
+fn escape() -> IO () do {
+  r <- Vk.withGpu (Vk.options "escape") (\s, g => keep g);
+  pure ()
+}
+
+fn main() -> IO () { escape }
