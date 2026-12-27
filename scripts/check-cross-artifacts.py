@@ -24,7 +24,10 @@ windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
 manifest.tsv whose lines name files that exist, and every .exe under
 DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
-bcrypt and the other system DLLs are fine.
+bcrypt and the other system DLLs are fine. DIR/tests-win/gui/ (FEAT-0335,
+the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
+gui_audio_tone.exe, each checked the same way and importing SDL3.dll and
+vulkan-1.dll too, and SDL3.dll beside them (an x86-64 PE).
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
@@ -70,6 +73,12 @@ FORBIDDEN_PREFIXES = (
 )
 # Every executable of a Windows build imports at least this DLL.
 REQUIRED_DLL = "kernel32.dll"
+# The SDL3 samples of tests-win/gui (FEAT-0335): the programs, and the DLLs
+# each imports besides the system's (SDL3.dll sits beside them; Vulkan's
+# loader is the host's).
+GUI_SAMPLES = ("gui_triangle", "gui_input_echo", "gui_audio_tone")
+GUI_REQUIRED_DLLS = ("SDL3.dll", "vulkan-1.dll")
+GUI_DLL = "SDL3.dll"
 
 
 def forbidden_dll(name):
@@ -205,7 +214,15 @@ def pe_info(data):
     return machine, magic, subsystem, names
 
 
-def check_pe(path):
+def missing_dlls(required, dlls):
+    """The names of `required` that the import list `dlls` lacks (any case)."""
+    have = {d.lower() for d in dlls}
+    return [r for r in required if r.lower() not in have]
+
+
+def check_pe(path, required=()):
+    """A console PE for x86-64 that imports no C runtime DLL; with
+    `required`, also the DLLs that it must import."""
     data = read(path)
     machine, magic, subsystem, dlls = pe_info(data)
     if machine != PE_MACHINE_X86_64:
@@ -217,7 +234,18 @@ def check_pe(path):
     problem = crt_problem(dlls)
     if problem:
         raise Bad(problem)
+    missing = missing_dlls(required, dlls)
+    if missing:
+        raise Bad(f"does not import {', '.join(missing)} (imports {', '.join(dlls)})")
     return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), no C runtime DLL"
+
+
+def check_dll(path):
+    """A PE file for x86-64 (the SDL3.dll next to the samples)."""
+    machine, magic, _, dlls = pe_info(read(path))
+    if machine != PE_MACHINE_X86_64 or magic != 0x20B:
+        raise Bad(f"machine {machine:#06x}, optional header {magic:#x}, expected an x86-64 PE32+ file")
+    return f"PE x86-64 DLL, imports {len(dlls)} DLLs"
 
 
 def macho_slice(data, off):
@@ -575,6 +603,33 @@ def check_tests(root):
             results.append((path, None, check_pe(path)))
         except Bad as e:
             results.append((path, str(e), None))
+    results.extend(check_gui(tests))
+    return results
+
+
+def check_gui(tests):
+    """DIR/tests-win/gui of the SDL3 samples (FEAT-0335): each of
+    [`GUI_SAMPLES`] is a PE that imports [`GUI_REQUIRED_DLLS`] and no C
+    runtime DLL, and [`GUI_DLL`] is beside them."""
+    results = []
+    gui = os.path.join(tests, "gui")
+    if not os.path.isdir(gui):
+        return [(gui, "no gui/ (the SDL3 samples were asked for with --tests)", None)]
+    for name in GUI_SAMPLES:
+        path = os.path.join(gui, name + ".exe")
+        if not os.path.isfile(path):
+            results.append((path, "missing (a sample of tests/cirkalang/gui/)", None))
+    for name in sorted(n for n in os.listdir(gui) if n.lower().endswith(".exe")):
+        path = os.path.join(gui, name)
+        try:
+            results.append((path, None, check_pe(path, GUI_REQUIRED_DLLS)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    dll = os.path.join(gui, GUI_DLL)
+    try:
+        results.append((dll, None, check_dll(dll)))
+    except Bad as e:
+        results.append((dll, f"{e} (SDL3.dll must be beside the samples)", None))
     return results
 
 
@@ -612,6 +667,8 @@ def self_test():
         crt_problem(["KERNEL32.dll", "bcrypt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll"]),
         None,
     )
+    expect("no required DLL missing", missing_dlls(GUI_REQUIRED_DLLS, ["KERNEL32.dll", "SDL3.DLL", "VULKAN-1.dll"]), [])
+    expect("a required DLL missing", missing_dlls(GUI_REQUIRED_DLLS, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
     def ar(members):

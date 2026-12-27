@@ -13,6 +13,9 @@
 #   CIRKA_RUNTIME_DIR      the runtime: x86_64-pc-windows-msvc/cirka_rt.lib
 #                          and .../debug/cirka_rt.lib
 #   CIRKA_BIN              the Linux `cirka` (default target/release/cirka)
+#   SDL3_DIR               SDL3's MSVC development package, unpacked: its
+#                          include/SDL3/ and lib/x64/SDL3.{dll,lib}
+#                          (the stage fetches and checks SDL3-devel-<version>-VC.zip)
 #
 # Writes OUT (removed first):
 #   bin/<name>.exe          each program of tests/cirkalang/windows-smoke.txt
@@ -28,6 +31,19 @@
 #                           code, stdin file, arguments (space separated);
 #                           `-` for none. Paths are relative to OUT. Lines
 #                           starting with `#` are comments
+#   gui/<name>.exe          the SDL3 samples of tests/cirkalang/gui/
+#                           (gui_triangle, gui_input_echo, gui_audio_tone;
+#                           FEAT-0335, 21-gui-input-audio.md §8.2) and
+#                           gui/SDL3.dll beside them. They open a window,
+#                           so the manifest does not list them: the main
+#                           session starts them in an interactive session.
+#                           They link `SDL3.lib` of the package and a
+#                           `vulkan.lib` made here by `llvm-dlltool` from
+#                           scripts/gen-vulkan-def.sh (an import library for
+#                           vulkan-1.dll). layout_check.c is compiled
+#                           against SDL3's headers (syntax only: its
+#                           `_Static_assert`s check the numbers the library
+#                           uses), and a failure fails the script
 #
 # The programs get no arguments, as in the run harness; the runner sets
 # CIRKA_LEAK_CHECK=1 and CIRKA_STATS=1 as the harness does. A program that
@@ -43,7 +59,14 @@ cirka=${CIRKA_BIN:-target/release/cirka}
 : "${CIRKA_CLANG:?set CIRKA_CLANG}"
 : "${CIRKA_WINDOWS_SDK_DIR:?set CIRKA_WINDOWS_SDK_DIR}"
 : "${CIRKA_RUNTIME_DIR:?set CIRKA_RUNTIME_DIR}"
+: "${SDL3_DIR:?set SDL3_DIR}"
 export CIRKA_CLANG CIRKA_WINDOWS_SDK_DIR CIRKA_RUNTIME_DIR
+for f in include/SDL3/SDL.h lib/x64/SDL3.dll lib/x64/SDL3.lib; do
+    [ -f "$SDL3_DIR/$f" ] || {
+        echo "build-win-tests: no $SDL3_DIR/$f (SDL3's MSVC development package)" >&2
+        exit 1
+    }
+done
 
 rm -rf "$out"
 mkdir -p "$out/bin" "$out/expected" "$out/stdin"
@@ -115,6 +138,39 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
     done
 done <"$list"
+
+# The SDL3 samples (FEAT-0335): the headers check, the Vulkan loader's
+# import library, and the three programs linked against SDL3.lib and
+# vulkan.lib, with SDL3.dll beside them.
+gui="$out/gui"
+mkdir -p "$gui" "$work/vulkan"
+sdk=$CIRKA_WINDOWS_SDK_DIR
+echo "==> layout_check.c against $SDL3_DIR/include"
+if "$CIRKA_CLANG" --target="$triple" -x c -fsyntax-only \
+    -I "$SDL3_DIR/include" \
+    -isystem "$sdk/crt/include" -isystem "$sdk/sdk/include/ucrt" \
+    -isystem "$sdk/sdk/include/um" -isystem "$sdk/sdk/include/shared" \
+    lib/cirkalang/gui/sdl/layout_check.c; then
+    echo "layout_check.c: every check holds"
+else
+    echo "build-win-tests: layout_check.c fails against SDL3's headers" >&2
+    failed+=("layout_check.c")
+fi
+dlltool=${LLVM_DLLTOOL:-$(dirname "$CIRKA_CLANG")/llvm-dlltool}
+sh scripts/gen-vulkan-def.sh >"$work/vulkan/vulkan.def"
+grep -q '^    vkCreateInstance$' "$work/vulkan/vulkan.def" || {
+    echo "build-win-tests: vulkan.def lacks vkCreateInstance" >&2
+    exit 1
+}
+echo "==> vulkan.lib: $(($(wc -l <"$work/vulkan/vulkan.def") - 2)) functions of vulkan-1.dll"
+"$dlltool" -m i386:x86-64 -d "$work/vulkan/vulkan.def" -D vulkan-1.dll -l "$work/vulkan/vulkan.lib"
+for name in gui_triangle gui_input_echo gui_audio_tone; do
+    args=(build "--target=$triple" --runtime=release "--build-dir=$work/$name"
+        "-L$SDL3_DIR/lib/x64" "-L$work/vulkan" -o "$gui/$name.exe")
+    echo "==> gui/$name: $cirka ${args[*]} tests/cirkalang/gui/$name.cirka"
+    "$cirka" "${args[@]}" "tests/cirkalang/gui/$name.cirka" || failed+=("gui/$name")
+done
+cp "$SDL3_DIR/lib/x64/SDL3.dll" "$gui/SDL3.dll"
 
 # The unit tests of the runtime, built as Windows executables with the
 # image's +crt-static (`--message-format=json` gives their paths). Each is

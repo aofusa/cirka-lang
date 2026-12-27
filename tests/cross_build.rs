@@ -1992,6 +1992,18 @@ fn the_checker_reads_the_macos_runtime_archives() {
     assert_eq!(code, 2);
 }
 
+/// `tests-win/gui` of the SDL3 samples (FEAT-0335): the three programs,
+/// each importing SDL3.dll and vulkan-1.dll, and SDL3.dll beside them.
+fn write_gui_samples(tests: &Path) {
+    let gui = tests.join("gui");
+    std::fs::create_dir_all(&gui).unwrap();
+    let exe = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        std::fs::write(gui.join(format!("{name}.exe")), &exe).unwrap();
+    }
+    std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+}
+
 /// `--tests`: the manifest of tests-win names files that exist, and each
 /// .exe under tests-win/bin is an x86-64 console PE without the C runtime
 /// DLLs, the debug CRTs among them (ADR-284).
@@ -2014,6 +2026,7 @@ fn the_checker_checks_the_windows_test_binaries() {
                     v001_fib\tbin/v001_fib.exe\texpected/v001_fib.stdout\t0\t-\t-\n\
                     runtime-cirka_rt\tbin/runtime-cirka_rt.exe\t-\t0\t-\t--test-threads=1\n";
     std::fs::write(t.join("manifest.tsv"), manifest).unwrap();
+    write_gui_samples(&t);
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("2 entries"), "{out}");
@@ -2059,6 +2072,383 @@ fn the_checker_checks_the_windows_test_binaries() {
     assert!(out.contains("no manifest"), "{out}");
     let (code, _) = check("macos", &d, &["--tests"]);
     assert_eq!(code, 2);
+}
+
+/// The SDL3 samples in `tests-win/gui` (FEAT-0335, 21-gui-input-audio.md
+/// §8.2): each program imports SDL3.dll and vulkan-1.dll and no C runtime
+/// DLL, the three are there, and SDL3.dll is beside them.
+#[test]
+fn the_checker_checks_the_windows_gui_samples() {
+    let d = fresh("tests-win-gui");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
+    }
+    assert!(out.contains("SDL3.dll: PE x86-64 DLL"), "{out}");
+    assert!(out.contains("SDL3.dll, vulkan-1.dll"), "{out}");
+    let gui = t.join("gui");
+    // A sample that does not import SDL3.dll, or the Vulkan loader (the
+    // names are read in any case).
+    for (dlls, why) in [
+        (
+            &["KERNEL32.dll", "vulkan-1.dll"][..],
+            "does not import SDL3.dll",
+        ),
+        (
+            &["KERNEL32.dll", "SDL3.dll"][..],
+            "does not import vulkan-1.dll",
+        ),
+        (
+            &["KERNEL32.dll"][..],
+            "does not import SDL3.dll, vulkan-1.dll",
+        ),
+    ] {
+        std::fs::write(gui.join("gui_triangle.exe"), pe(0x8664, 3, dlls)).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("gui_triangle.exe") && out.contains(why),
+            "{why}: {out}"
+        );
+    }
+    let upper = pe(0x8664, 3, &["KERNEL32.dll", "sdl3.DLL", "VULKAN-1.DLL"]);
+    std::fs::write(gui.join("gui_triangle.exe"), upper).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    // The C runtime is still refused, and so is a wrong machine.
+    for (exe, why) in [
+        (
+            pe(
+                0x8664,
+                3,
+                &[
+                    "KERNEL32.dll",
+                    "SDL3.dll",
+                    "vulkan-1.dll",
+                    "VCRUNTIME140.dll",
+                ],
+            ),
+            "VCRUNTIME140.dll",
+        ),
+        (
+            pe(0x14C, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+            "machine 0x014c",
+        ),
+    ] {
+        std::fs::write(gui.join("gui_audio_tone.exe"), exe).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("gui_audio_tone.exe") && out.contains(why),
+            "{why}: {out}"
+        );
+    }
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    // A program of the three that is missing, SDL3.dll missing or not an
+    // x86-64 PE, and no gui/ at all.
+    std::fs::remove_file(gui.join("gui_input_echo.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("gui_input_echo.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("gui_input_echo.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    std::fs::remove_file(gui.join("SDL3.dll")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("SDL3.dll") && out.contains("must be beside the samples"),
+        "{out}"
+    );
+    std::fs::write(gui.join("SDL3.dll"), pe(0x14C, 2, &["KERNEL32.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("expected an x86-64 PE32+"), "{out}");
+    std::fs::remove_dir_all(&gui).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no gui/"), "{out}");
+    // Without `--tests` the directory is not looked at.
+    let (code, out) = check("windows", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+}
+
+// ---- the SDL3 samples for Windows (FEAT-0335) ----
+
+/// The Windows image fetches SDL3's MSVC package with its size and SHA-256
+/// pinned, stops at a mismatch before it unpacks, and passes the package to
+/// the script that links the samples.
+#[test]
+fn the_windows_image_checks_the_sdl3_package_before_it_unpacks() {
+    let text = read("docker/Dockerfile.windows");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("SDL3_VERSION"), "3.2.30");
+    assert_eq!(arg("SDL3_WIN_BYTES"), "15471684");
+    let sha = arg("SDL3_WIN_SHA256");
+    assert!(
+        sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{sha}"
+    );
+    assert_eq!(
+        sha,
+        "3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2"
+    );
+    // The pin says whose value it is.
+    assert!(text.contains("first download"), "who measured the pin");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.windows lacks {want:?}"))
+    };
+    let fetch = at("releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-VC.zip");
+    let size = at("test \"$size\" = \"${SDL3_WIN_BYTES}\"");
+    let sum = at("echo \"${SDL3_WIN_SHA256}  $zip\" | sha256sum -c -");
+    let unzip = at("unzip -q \"$zip\" -d /sdl3");
+    let script = at("SDL3_DIR=\"$sdl3\"");
+    assert!(fetch < size && size < sum && sum < unzip && unzip < script);
+    // Each check ends the build (the RUN has `set -eux`), with a message.
+    assert!(text.contains("does not match the pin in this file"));
+    assert!(text.contains("expected ${SDL3_WIN_BYTES}"));
+    for want in [
+        "\"llvm-${LLVM_VERSION}\" unzip",
+        "ls -l \"$llvm/llvm-dlltool\"",
+        "ls -d \"$sdk/crt/include\" \"$sdk/sdk/include/ucrt\"",
+        "ls -l /out/tests-win/gui",
+    ] {
+        assert!(text.contains(want), "Dockerfile.windows lacks {want:?}");
+    }
+    assert!(!text.contains("curl -k") && !text.contains("--insecure"));
+}
+
+/// `build-win-tests.sh` builds the samples of tests/cirkalang/gui/ with
+/// SDL3.lib and a `vulkan.lib` from the generator, puts SDL3.dll beside
+/// them, and fails on layout_check.c.
+#[test]
+fn the_windows_test_script_links_the_sdl3_samples() {
+    let script = read("scripts/build-win-tests.sh");
+    for want in [
+        ": \"${SDL3_DIR:?set SDL3_DIR}\"",
+        "sh scripts/gen-vulkan-def.sh >\"$work/vulkan/vulkan.def\"",
+        "-m i386:x86-64 -d \"$work/vulkan/vulkan.def\" -D vulkan-1.dll -l \"$work/vulkan/vulkan.lib\"",
+        "\"-L$SDL3_DIR/lib/x64\" \"-L$work/vulkan\"",
+        "-o \"$gui/$name.exe\"",
+        "cp \"$SDL3_DIR/lib/x64/SDL3.dll\" \"$gui/SDL3.dll\"",
+        "--target=\"$triple\" -x c -fsyntax-only",
+        "-I \"$SDL3_DIR/include\"",
+        "lib/cirkalang/gui/sdl/layout_check.c; then",
+        "failed+=(\"layout_check.c\")",
+        "failed+=(\"gui/$name\")",
+    ] {
+        assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+    // The three programs it builds are the files of tests/cirkalang/gui/.
+    let mut samples: Vec<String> = std::fs::read_dir(root().join("tests/cirkalang/gui"))
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".cirka").map(str::to_string)
+        })
+        .collect();
+    samples.sort();
+    assert_eq!(
+        samples,
+        ["gui_audio_tone", "gui_input_echo", "gui_triangle"]
+    );
+    assert!(
+        script.contains("for name in gui_triangle gui_input_echo gui_audio_tone; do"),
+        "the samples it builds"
+    );
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(
+        checker
+            .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
+    );
+    // The library's C file it compiles exists; the library links the names
+    // the script gives a path to.
+    let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
+    assert!(layout.contains("#include <SDL3/SDL.h>"));
+    assert!(read("lib/cirkalang/gui/Gui/Sdl/Sys.cirka").contains("link \"SDL3\""));
+    assert!(read("lib/cirkalang/vulkan/Vulkan/Sys.cirka").contains("link \"vulkan\""));
+    let r = Command::new("bash")
+        .arg("-n")
+        .arg(root().join("scripts/build-win-tests.sh"))
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// Runs `scripts/gen-vulkan-def.sh` on `src`: status, stdout, stderr.
+fn gen_vulkan_def(src: &Path) -> (i32, String, String) {
+    let r = Command::new("sh")
+        .arg(root().join("scripts/gen-vulkan-def.sh"))
+        .arg(src)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// The `.def` of the Vulkan loader's import library lists the symbol of each
+/// `fn` of the `link "vulkan"` blocks (sorted, once), leaves out the
+/// callback helpers, other libraries' blocks and the block of no library,
+/// and reads a multi-line declaration and a renamed symbol.
+#[test]
+fn the_vulkan_def_generator_lists_the_functions_of_the_vulkan_block() {
+    let d = fresh("vulkan-def");
+    let src = d.join("Sys.cirka");
+    std::fs::write(
+        &src,
+        r#"-- Generated.
+module Vulkan.Sys;
+
+import Foreign;
+
+extern "C" link "vulkan" {
+  const VK_HEADER_VERSION : CInt = 275;
+
+  type VkInstance_T;
+
+  fn dyn_PFN_vkB(PFN_vkB, Ptr ()) -> IO () = "dynamic";
+
+  fn wrap_PFN_vkB(Ptr () -> IO ()) -> IO PFN_vkB = "wrapper";
+
+  fn vkZeta(a : Ptr (), b : CInt) -> IO ();
+
+  fn vkAlpha(
+    a : Ptr (),
+    b : CInt
+  ) -> IO CInt;
+
+  fn renamed(x : CInt) -> IO CInt = "vkRenamedSymbol";
+
+  fn dyn_PFN_vkA(
+    PFN_vkA,
+    Ptr ()
+  ) -> IO () = "dynamic";
+
+  fn wrap_PFN_vkA(
+    Ptr () -> IO ()
+  ) -> IO PFN_vkA = "wrapper";
+
+  fn vkZeta2() -> IO ();
+}
+
+extern "C" link "other" {
+  fn notVulkan(x : CInt) -> IO ();
+}
+
+extern "C" {
+  fn alsoNot() -> IO ();
+}
+
+private extern "C" link "vulkan" {
+  fn vkPrivate() -> IO ();
+  fn vkAlpha(a : Ptr ()) -> IO ();
+}
+
+fn vkOutside() -> Int { 1 }
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "LIBRARY vulkan-1.dll\nEXPORTS\n    vkAlpha\n    vkPrivate\n    vkRenamedSymbol\n    vkZeta\n    vkZeta2\n"
+    );
+    // No block of the library, and a block with no function, are errors
+    // (a library renamed, or a generator that no longer reads the source).
+    std::fs::write(
+        &src,
+        "extern \"C\" link \"other\" {\n  fn vkNo() -> IO ();\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        err.contains("no extern \"C\" link \"vulkan\" block"),
+        "{err}"
+    );
+    std::fs::write(
+        &src,
+        "extern \"C\" link \"vulkan\" {\n  type VkInstance_T;\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 1, "{out}");
+    assert!(err.contains("no function in the vulkan block"), "{err}");
+    let (code, _, err) = gen_vulkan_def(&d.join("missing.cirka"));
+    assert_eq!(code, 1);
+    assert!(err.contains("no "), "{err}");
+}
+
+/// On the real bindings the list is every `fn vk...` of the block: a function
+/// added to `Vulkan.Sys` is in the `.def` without a change here.
+#[test]
+fn the_vulkan_def_lists_every_function_of_the_real_bindings() {
+    let sys = read("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
+    let mut want: Vec<&str> = sys
+        .lines()
+        .filter_map(|l| l.strip_prefix("  fn vk"))
+        .map(|rest| rest.split('(').next().unwrap())
+        .collect();
+    want.sort_unstable();
+    let n = want.len();
+    want.dedup();
+    assert_eq!(want.len(), n, "a function is declared twice");
+    assert!(n > 500, "{n} functions");
+    let (code, out, err) = gen_vulkan_def(&root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka"));
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("LIBRARY vulkan-1.dll"));
+    assert_eq!(lines.next(), Some("EXPORTS"));
+    let got: Vec<&str> = lines.map(|l| l.strip_prefix("    ").unwrap()).collect();
+    let want: Vec<String> = want.iter().map(|w| format!("vk{w}")).collect();
+    assert_eq!(got, want);
+    for name in [
+        "vkCreateInstance",
+        "vkGetInstanceProcAddr",
+        "vkCreateSwapchainKHR",
+        "vkQueuePresentKHR",
+    ] {
+        assert!(got.contains(&name), "{name}");
+    }
+    assert!(!out.contains("dyn_") && !out.contains("wrap_") && !out.contains("PFN_"));
+    // The default path (no argument) is the same file.
+    let r = Command::new("sh")
+        .arg(root().join("scripts/gen-vulkan-def.sh"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&r.stdout), out);
 }
 
 // ---- scripts/win-run-tests.ps1 ----
