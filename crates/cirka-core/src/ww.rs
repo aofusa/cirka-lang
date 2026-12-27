@@ -1551,6 +1551,22 @@ struct Plan {
     res: Type,
 }
 
+/// Whether `name` has a form the splits give their workers: a last
+/// `$`-segment `w` (worker/wrapper, `f$w`), `c` or `c<N>` (CPR, `f$c`,
+/// `f$c2`) or `io` (state-token workers, `f$io`). Worker/wrapper, CPR and
+/// the inliner tell workers and wrappers by these names, so no other pass
+/// makes a name of this form ([`crate::strict::lifted_name`], BUG-0284,
+/// ADR-362).
+pub fn is_split_form(name: &str) -> bool {
+    let Some((_, last)) = name.rsplit_once('$') else {
+        return false;
+    };
+    match last.strip_prefix('c') {
+        Some(n) => n.bytes().all(|d| d.is_ascii_digit()),
+        None => last == "w" || last == "io",
+    }
+}
+
 /// Splits the eligible top-level functions into workers and wrappers.
 /// Returns the number of functions split.
 pub fn worker_wrapper(p: &mut Program, next: &mut u32) -> usize {

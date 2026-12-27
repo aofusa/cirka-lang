@@ -1,6 +1,6 @@
 # BUG-0284: λ 持ち上げた局所関数の名前が worker の名前と重なると、元の関数が分割されない
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: BUG-0281 のレビュー (review 29、`crates/cirka-core/src/ww.rs`・`cpr.rs`)
 - 関連: BUG-0281, FEAT-0112, FEAT-0041, FEAT-0065
@@ -49,10 +49,26 @@ worker・wrapper の判定を名前の形 (`f$w`・`f$c`) で行っている。�
 
 ## 修正
 
-- [ ] 回帰テストを追加 (上の Core。局所名 `w` と `c` の両方)
-- [ ] 修正 (案: λ 持ち上げが `$w`・`$c`・`$cN`・`$io` の形の名前を避ける。または worker/wrapper と CPR が分割した関数を記録し、
+- [x] 回帰テストを追加 (上の Core。局所名 `w` と `c` の両方)
+- [x] 修正 (案: λ 持ち上げが `$w`・`$c`・`$cN`・`$io` の形の名前を避ける。または worker/wrapper と CPR が分割した関数を記録し、
       名前でなく記録で判定する。BUG-0281 の `CaseCopies::adopt_workers` はパスで判定している)
 
 ## メモ
 
 BUG-0281 の修正では、case-of-case の複製の引き継ぎだけをパスで判定するようにした (ADR-359)。この不具合自体は直していない。
+
+修正 (ADR-362): 案 (a) を選んだ。λ 持ち上げの名前を 1 か所 (`strict::lifted_name`) で作り、最後の `$` の後が worker の形
+(`w`・`c`・`c<数字>`・`io`、`ww::is_split_form`) になるときは末尾に `_` を付ける (`g$w_`・`g$c2_`)。名前が変わるのは
+捕捉のない局所関数でこの名前のものだけ。案 (b) は名前を変えないが、`Program` に欄を足して約 20 か所の構築を変え、
+インライン化・不要コードの削除・写しの後も記録を保つ必要がある。ほかのパスの名前 (`$s1`・`$f1`・`$l1`・`$k…`) は
+もともとこの形にならない。
+
+試験 (`crates/cirka-core/src/tests.rs`):
+- `opt_splits_a_function_whose_lifted_local_is_named_like_a_worker`: 上の Core を局所名 `w`・`c`・`io` で最適化し、
+  `st.worker_wrapper >= 1` と `main` に `con I#` がないことを見る。
+- `lambda_lift_avoids_the_names_of_workers`: λ 持ち上げの後の名前 (`g$w_`・`g$c_`・`g$io_`・`g$u`) と、続く
+  worker/wrapper が `g$w` (`Int# -> Int#`) を作ること。
+- `lifted_names_are_never_in_the_form_of_a_worker`: `lifted_name` と `is_split_form` の表。
+
+フロントエンド: CirkaLang のトレイトのメソッド `impl$T$k$m`・`T$dm$m` はメソッド名が `w`・`c`・`io` のとき同じ形に
+なりうる。BUG-0286 に起票した。aCHC の名前は `prim$名前` を除いてこの形にならない。
