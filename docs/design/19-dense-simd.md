@@ -136,6 +136,7 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 - 一意な配列の一部へその場で書くカーネルは、出力の配列と先頭を引数に取る (`axpyAt` など)。
 - U4 で決めた細部: 作る関数は `slice(arr, off, n)`・`whole(arr)`・`mat(arr, off, rows, cols, stride)`・`row(m, i)` で、`slice`・`mat`・`row` は `Result DenseError _` を返す。中身は `sliceArray`・`sliceStart`・`sliceLength`・`sliceToList`・`sliceToListI` と `matArray`・`matStart`・`matRows`・`matCols`・`matStride` で読む。
   検査の順はランタイムの `check` (§8.3) に合わせる: 切り出しは範囲 (`OutOfBounds`、`先頭 + 長さ` は計算せず `先頭 > 長さ − n` で比べるので桁あふれしない) の後に量子化のブロックの境目 (`BadLength`)。行列は負の次元 (`ShapeMismatch`)、量子化の列数と行の間隔の 32 の倍数 (`BadLength`)、`stride < cols` (`ShapeMismatch`)、広がり `(rows − 1) × stride + cols` の桁あふれ (`TooLarge`、掛け算の前に `rows − 1 > maxInt / stride` を比べる)、範囲 (`OutOfBounds`) の順。空の行列 (`rows` か `cols` が 0) は広がり 0。
+  空の行 (`cols` が 0) は行列の先頭から始まる (`row(m, i)` は `先頭 + i × stride` を計算しない)。`mat` が確かめた先頭なので配列の中にあり、`i × stride` の桁あふれもない。
   `Int` は 2⁶³ で、ランタイムの `usize` (2⁶⁴) より先に桁あふれするので、ライブラリが `TooLarge` と言う形でも、`OrFail` の版のランタイムは `OutOfBounds` と言うことがある。
 - 退けた案: 切り出しを、親を持ち主とするランタイムの見かけのオブジェクト (§5.3 の欄を使う) にする。切り出しごとに確保が要り、Phase 4 の用途 (行・ブロックの範囲) は先頭と長さの引数で足りる。欄は残すので、後で必要になれば足せる。
 

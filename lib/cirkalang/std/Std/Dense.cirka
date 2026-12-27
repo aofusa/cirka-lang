@@ -635,13 +635,17 @@ private fn extent(rows : Int, cols : Int, stride : Int) -> Result DenseError Int
   }
 }
 
--- Row `i` of `m`, or `OutOfBounds`.
+-- Row `i` of `m`, or `OutOfBounds`. An empty row starts at the start of
+-- the matrix, which `mat` checked: `off + i * stride` may be past the
+-- array, or overflow, when the matrix has no columns.
 fn row[implicit a : Type](m : Mat a, i : Int) -> Result DenseError (Slice a) {
   match m {
-    MkMat arr off rows cols stride => if (i >= 0 && i < rows) {
-      Ok (MkSlice arr (off + i * stride) cols)
-    } else {
+    MkMat arr off rows cols stride => if (i < 0 || i >= rows) {
       Err OutOfBounds
+    } else if (cols == 0) {
+      Ok (MkSlice arr off 0)
+    } else {
+      Ok (MkSlice arr (off + i * stride) cols)
     };
   }
 }

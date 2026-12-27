@@ -1,8 +1,9 @@
 -- Slices, matrices and rows of dense arrays (FEAT-0328, 19-dense-simd.md
 -- §4.4, §4.5, §5.5): ranges checked in the library with the errors of
--- `DenseError`, the overflow of the extent of a matrix, whole blocks of a
--- quantized kind, value semantics after a write to the original of a
--- slice, `lend` (a read of a unique array that does not consume it, and a
+-- `DenseError`, the overflow of the extent of a matrix, an empty row (at
+-- the start of its matrix, also when `i * stride` overflows), whole
+-- blocks of a quantized kind, value semantics after a write to the
+-- original of a slice, `lend` (a read of a unique array that does not consume it, and a
 -- value taken out of the loan that does not see a later write), the
 -- borrowed functions, and `tryNew` (`Made`) and `tryWrite` (`Out`).
 module Main;
@@ -159,6 +160,8 @@ fn main() -> IO () do {
   putStrLn (rowLen (D.mat q 0 2 32 32) 1);
   putStrLn (rowLen (D.mat q 0 2 16 32) 0);
   putStrLn (rowLen (D.mat q 1 1 32 32) 0);
+  putStrLn (rowLen (D.mat x 0 5 0 10) 4);
+  putStrLn (rowLen (D.mat x 6 4611686018427387904 0 4611686018427387904) 3);
   putStrLn (sliceThenWrite 3);
   putStrLn (sliceThenWriteInline 3);
   putStrLn (lendRead 3);
