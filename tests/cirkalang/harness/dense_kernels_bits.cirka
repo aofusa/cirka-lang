@@ -10,9 +10,11 @@
 -- least one line of each of them differs from the scalar one. Each of
 -- them is also checked against its exact value, computed in `Float` from
 -- the same inputs (`<label>-bound: ok` on every path). §7.3's bounds are on
--- the difference of two paths, each within gamma_m of the exact value: the
--- F32 kernels (`dot`, `gemv`, `gemm`) are held to gamma_m, so that two paths
--- also differ by at most 2 gamma_m; the quantized ones to 2 gamma_m.
+-- the difference of two paths, each within gamma_m of the exact value: every
+-- kernel here is held to gamma_m, so that two paths also differ by at most
+-- 2 gamma_m. The quantized values read back with `toList` are exact (an f16
+-- scale times an integer of at most 8 bits fits in an f32), so the exact
+-- value of a quantized dot is computed from them as from F32 values.
 module Main;
 
 import Std.Dense as D;
@@ -184,8 +186,8 @@ fn affineWant(alpha : Float, beta : Float, ss : List Float, cs : List Float) -> 
 }
 
 -- The bound of one element against its exact value: `g (|alpha| M +
--- |beta c|)`, where `g` is gamma_m or 2 gamma_m and `M` is the sum of the
--- absolute values of its terms.
+-- |beta c|)`, where `g` is gamma_m and `M` is the sum of the absolute
+-- values of its terms.
 fn bound1(g : Float, alpha : Float, beta : Float, mag : Float, c : Float) -> Float {
   g * (abs alpha * mag + abs beta * abs c)
 }
@@ -311,17 +313,17 @@ fn main() -> IO () do {
   let xq = quant8 (map (\v => v * 0.37 + 0.11) (wobble 256));
   let g5 = D.toList (done (D.gemvQ 1.0 (mat w8 24 256) (D.whole xq) 0.0 (zeros 24) 0));
   let t5 = rowTerms (rowsOf (D.toList w8) 256 24) (D.toList xq);
-  report "gemvq8" (show g5) (check (2.0 * gamma (mQgemv 8)) 1.0 0.0 t5 (replicateF 0.0 24) g5);
+  report "gemvq8" (show g5) (check (gamma (mQgemv 8)) 1.0 0.0 t5 (replicateF 0.0 24) g5);
   let g6 = D.toList (done (D.gemvQ 1.0 (mat w4 24 256) (D.whole xq) 0.0 (zeros 24) 0));
   let t6 = rowTerms (rowsOf (D.toList w4) 256 24) (D.toList xq);
-  report "gemvq4" (show g6) (check (2.0 * gamma (mQgemv 8)) 1.0 0.0 t6 (replicateF 0.0 24) g6);
+  report "gemvq4" (show g6) (check (gamma (mQgemv 8)) 1.0 0.0 t6 (replicateF 0.0 24) g6);
   let dq8 = quant8 (wobble 2048);
   let dy8 = quant8 (map (\v => v * 0.37 + 0.11) (wobble 2048));
   let v7 = dotQ8 dq8 dy8;
   let t7 = [zipMul (D.toList dq8) (D.toList dy8)];
-  report "dotq8" (show v7) (check (2.0 * gamma (mQdot 64)) 1.0 0.0 t7 [0.0] [v7]);
+  report "dotq8" (show v7) (check (gamma (mQdot 64)) 1.0 0.0 t7 [0.0] [v7]);
   let dq4 = quant4 (wobble 2048);
   let v8 = dotQ4 dq4 dy8;
   let t8 = [zipMul (D.toList dq4) (D.toList dy8)];
-  report "dotq4" (show v8) (check (2.0 * gamma (mQdot 64)) 1.0 0.0 t8 [0.0] [v8])
+  report "dotq4" (show v8) (check (gamma (mQdot 64)) 1.0 0.0 t8 [0.0] [v8])
 }

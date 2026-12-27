@@ -1291,8 +1291,8 @@ fn cirkalang_run_fails_on_vulkan_validation_errors() {
 /// that tests/cirkalang/harness/dense_kernels_bits.cirka prints for each:
 /// their results are the ones that may differ between the scalar and the
 /// SIMD path. Each result has a `<label>-bound` line, `ok` when it is within
-/// its bound of its exact value (§7.3: gamma_m for the F32 kernels, so that
-/// two paths differ by at most 2 gamma_m; 2 gamma_m for the quantized dot).
+/// gamma_m of its exact value (§7.3), so that two paths differ by at most
+/// 2 gamma_m.
 const DENSE_FMA_KERNELS: [(&str, &[&str]); 4] = [
     ("dot", &["dot", "dot-long"]),
     ("gemv", &["gemv", "gemv-t"]),
