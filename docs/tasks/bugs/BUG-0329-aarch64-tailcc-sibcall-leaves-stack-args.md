@@ -1,6 +1,6 @@
 # BUG-0329: macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る
 
-- 状態: done
+- 状態: in-progress
 - 重大度: critical
 - 発見箇所: FEAT-0335 (P4-4g、CI の run 52150014118 (556312e3) の成果物を MoltenVK にリンクした `gui_triangle`)
 - 関連: ADR-243, ADR-389, BUG-0065, FEAT-0335
@@ -73,3 +73,7 @@ macOS arm64 で、整数 8 個 (または浮動小数点 8 個) を超える引�
   文字列の写しはランタイム (`cirka_cstring_new`) が返すので、LLVM は malloc と free の組を消せない。`stamp` は 60 節点の
   インライン化の上限より大きく 2 回呼ばれるので、関数のまま残る。`keep` の値は C から戻った数 (`strlen`) から作るので、定数にならない。
 - 2026-12-27: 直した。コミット f6a8ba19 (修正と単体テスト)、03bccf3c (テストの追加と実行テスト)、この文書のコミット。ローカルではビルドしていない (CI で確かめる)。残る 2 つの箱 (Mac での確認) は親が P4-4g で行う。
+- 2026-12-27 (Mac): 修正の前のコンパイラ (CI の run 52150014118 (556312e3) の成果物) で `v010/stack_args_c_tail_call` を
+  `scripts/mac-run-tests.sh` でビルドして動かすと、release と debug のランタイムのどちらも exit 139 (SIGSEGV) で落ち、標準出力も違った。
+  修正の後の確認は、この枝の head の CI の成果物で行う。それまで状態は in-progress。
+- 影響: main の 2eff3f98 (Phase 4 の第 2 のまとまり) にもある。
