@@ -281,6 +281,39 @@ pub struct Report {
     pub passed: Vec<String>,
     pub failed: Vec<(String, String)>,
     pub skipped: Vec<(String, String)>,
+    /// Native runs of the passed cases that went through valgrind
+    /// (`CIRKA_VALGRIND=1`; see [`note_valgrind_run`]).
+    pub valgrind_runs: usize,
+    /// The passed cases that had no native run under valgrind, with why
+    /// (see [`note_left_out_of_valgrind`]).
+    pub left_out: Vec<(String, String)>,
+}
+
+thread_local! {
+    /// What the case running on this thread did about valgrind: the number
+    /// of runs through it and the reasons runs were left out.
+    static VALGRIND_NOTE: std::cell::RefCell<(usize, Vec<String>)> =
+        const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// Records that the current case ran a native program under valgrind.
+pub fn note_valgrind_run() {
+    VALGRIND_NOTE.with(|n| n.borrow_mut().0 += 1);
+}
+
+/// Records why the current case ran a native program without valgrind
+/// although `CIRKA_VALGRIND=1` (`memcheck: skip`, a ThreadSanitizer build).
+pub fn note_left_out_of_valgrind(why: &str) {
+    VALGRIND_NOTE.with(|n| {
+        let v = &mut n.borrow_mut().1;
+        if !v.iter().any(|w| w == why) {
+            v.push(why.to_string());
+        }
+    });
+}
+
+fn take_valgrind_note() -> (usize, Vec<String>) {
+    VALGRIND_NOTE.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }
 
 impl Report {
@@ -421,7 +454,7 @@ where
         .filter(|c| filter.as_deref().is_none_or(|p| c.name.contains(p)))
         .collect();
     let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
+    let results: Mutex<Vec<(usize, Outcome, (usize, Vec<String>))>> = Mutex::new(Vec::new());
     let n = jobs().min(cases.len().max(1));
     let running: Running = Mutex::new(vec![None; n]);
     let limits = Limits::from_env();
@@ -450,6 +483,7 @@ where
                         }
                         let c = cases[i];
                         set(Some((c.name.clone(), Instant::now())));
+                        take_valgrind_note();
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(c)))
                             .unwrap_or_else(|e| {
                                 let msg = e
@@ -460,7 +494,8 @@ where
                                 Outcome::Fail(format!("panicked: {msg}"))
                             });
                         set(None);
-                        results.lock().unwrap().push((i, r));
+                        let note = take_valgrind_note();
+                        results.lock().unwrap().push((i, r, note));
                     }
                 })
                 .expect("cannot spawn a test thread");
@@ -470,10 +505,22 @@ where
     let mut results = results.into_inner().unwrap();
     results.sort_by_key(|r| r.0);
     let mut rep = Report::default();
-    for (i, r) in results {
+    for (i, r, (runs, why)) in results {
         let name = cases[i].name.clone();
         match r {
-            Outcome::Pass => rep.passed.push(name),
+            Outcome::Pass => {
+                rep.valgrind_runs += runs;
+                if under_valgrind() && runs == 0 {
+                    let why = if why.is_empty() {
+                        "no counted native run (interpreter only, or the suite runs its own programs)"
+                            .to_string()
+                    } else {
+                        why.join("; ")
+                    };
+                    rep.left_out.push((name.clone(), why));
+                }
+                rep.passed.push(name)
+            }
             Outcome::Fail(m) => rep.failed.push((name, m)),
             Outcome::Skip(m) => rep.skipped.push((name, m)),
         }
@@ -494,6 +541,41 @@ where
     eprint!("{line}");
     for (n, m) in &rep.skipped {
         let line = format!("[{suite}] skipped {n}: {m}\n");
+        eprint!("{line}");
+    }
+    // Under memcheck (FEAT-1047): which cases had no native run through
+    // valgrind and why, and how many runs went through it. One write each;
+    // scripts/test-counts.py reads the count. No line says `skipped`: these
+    // are not skips of a required configuration.
+    if under_valgrind() {
+        // A suite with no run under valgrind (the syntax-only suites) says
+        // so once, unless a case filter is set: then each case is named.
+        if rep.valgrind_runs == 0
+            && !rep.left_out.is_empty()
+            && std::env::var_os("CIRKA_TEST_FILTER").is_none_or(|f| f.is_empty())
+        {
+            let mut whys: Vec<&str> = Vec::new();
+            for (_, why) in &rep.left_out {
+                if !whys.contains(&why.as_str()) {
+                    whys.push(why);
+                }
+            }
+            let line = format!(
+                "[{suite}] memcheck: left out all {} cases: {}\n",
+                rep.left_out.len(),
+                whys.join("; ")
+            );
+            eprint!("{line}");
+        } else {
+            for (n, why) in &rep.left_out {
+                let line = format!("[{suite}] memcheck: left out {n}: {why}\n");
+                eprint!("{line}");
+            }
+        }
+        let line = format!(
+            "[{suite}] memcheck: {} native runs under valgrind\n",
+            rep.valgrind_runs
+        );
         eprint!("{line}");
     }
     if !rep.failed.is_empty() {

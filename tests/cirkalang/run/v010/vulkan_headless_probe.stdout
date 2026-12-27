@@ -1,0 +1,5 @@
+VK_KHR_surface listed: True
+VK_EXT_headless_surface listed: True
+instance with the headless surface extension: True
+vkCreateHeadlessSurfaceEXT found: True
+headless surface created: True

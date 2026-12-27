@@ -1,0 +1,22 @@
+LowLatency gives MAILBOX or FIFO: True
+first frame presented: True
+the same frame again: the frame is not the current frame of this swapchain
+an older frame: the frame is not the current frame of this swapchain
+the current frame presented: True
+before the resize presented: True
+the retired target in a submission: the render target was retired (the window was resized)
+the retired target in a present: the render target was retired (the window was resized)
+the new target presented: True
+the new target frame size: 20x10
+the new target shown equals the target: True
+before minimizing presented: True
+minimized: no frame: True
+the target drawn to while minimized: True
+present mode while minimized: none
+back from minimized presented: True
+back from minimized frame size: 20x10
+back from minimized shown equals the target: True
+the target is kept at the same size: True
+the last frame presented: True
+the last frame frame size: 20x10
+the last frame shown equals the target: True
