@@ -11,6 +11,9 @@
 //! `OwnedPtr`, in a field of a struct or union, in a function pointer
 //! type) are recorded in `Program::c_long_uses`, and the code generator
 //! refuses them for a target whose C `long` has 32 bits (`check_target`).
+//! `CLLong` and `CULLong` (`long long`, 64 bits on every target,
+//! FEAT-1049) are not recorded: the walk matches the names of `CLong` and
+//! `CULong` only.
 
 use super::*;
 use std::collections::HashSet;
@@ -292,6 +295,63 @@ fn main() -> IO () { pure () }
         }
         assert_eq!(uses.len(), 9, "{uses:?}");
         assert!(p.c_long_uses.iter().all(|u| u.c == c::CModelInt::Long));
+    }
+
+    /// `CLLong` and `CULLong` (FEAT-1049) cross as `i64` and `u64`, as
+    /// `CLong` and `CULong` do on LP64, in a parameter, a result and the
+    /// fields of a struct; and they are not recorded, so `check_target`
+    /// accepts them where C `long` has 32 bits. `CLong` beside them still
+    /// is.
+    #[test]
+    fn long_long_is_64_bits_and_not_recorded() {
+        let p = lowered(
+            r#"module Main;
+
+import Foreign;
+
+extern "C" {
+  struct LlPair { a : CLLong; b : CULLong; }
+
+  fn llabs(x : CLLong) -> CLLong;
+  fn strtoull(s : Ptr CChar, end : Ptr (Ptr CChar), base : CInt) -> IO CULLong;
+  fn llpair(p : Ptr LlPair) -> IO CInt;
+  fn labs(x : CLong) -> CLong;
+}
+
+fn u1(x : CLLong) -> CLLong { llabs x }
+fn u2(s : Ptr CChar) -> IO CULLong { strtoull s nullPtr (MkCInt 10) }
+fn u3(p : Ptr LlPair) -> IO CInt { llpair p }
+fn u4(x : CLong) -> CLong { labs x }
+
+fn main() -> IO () { pure () }
+"#,
+        );
+        let sig = |sym: &str| {
+            p.externs
+                .iter()
+                .find(|e| e.symbol() == sym)
+                .and_then(|e| e.c_sig.clone())
+                .unwrap_or_else(|| panic!("no C signature for `{sym}`"))
+        };
+        let i64t = c::CType::Scalar(c::CTy::I64);
+        let u64t = c::CType::Scalar(c::CTy::U64);
+        let llabs = sig("llabs");
+        assert_eq!(llabs.params, vec![i64t.clone()]);
+        assert_eq!(llabs.ret, i64t);
+        let strtoull = sig("strtoull");
+        assert_eq!(strtoull.ret, u64t);
+        let pair = p
+            .caggs
+            .iter()
+            .find(|a| a.name.ends_with("LlPair"))
+            .expect("the struct `LlPair`");
+        assert_eq!(pair.fields, vec![i64t, u64t]);
+        let uses: Vec<(&str, &str)> = p
+            .c_long_uses
+            .iter()
+            .map(|u| (u.what.as_str(), u.ty.as_str()))
+            .collect();
+        assert_eq!(uses, vec![("extern `labs`", "CLong")]);
     }
 
     /// A program without C `long` records nothing, also with the

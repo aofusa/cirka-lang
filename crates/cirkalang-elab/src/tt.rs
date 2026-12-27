@@ -982,7 +982,9 @@ pub fn pair_named<T, V>(
 /// of the size and signedness that lowering passes it with
 /// (`cirkalang-lower`'s `foreign_cty`). `CSSize` is `ptrdiff_t` (`ssize_t`
 /// is POSIX, not C), `CBool` is `uint8_t` (one byte, as C's `_Bool`, also
-/// in C++).
+/// in C++). `CLLong` and `CULLong` are `long long` and `unsigned long
+/// long`, 64 bits on every target, so the header checks no size for them
+/// (it does for `long`, FEAT-1049).
 ///
 /// The one table for both users: the C header writes these names
 /// (`header.rs`), and the depth check of the types of exports (E1277,
@@ -998,6 +1000,8 @@ pub fn foreign_c_name(name: &str) -> Option<&'static str> {
         "CUInt" => "unsigned int",
         "CLong" => "long",
         "CULong" => "unsigned long",
+        "CLLong" => "long long",
+        "CULLong" => "unsigned long long",
         "CSize" => "size_t",
         "CSSize" => "ptrdiff_t",
         "CFloat" => "float",

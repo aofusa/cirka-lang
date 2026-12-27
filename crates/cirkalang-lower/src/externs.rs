@@ -68,8 +68,10 @@ fn foreign_cty(name: &str) -> Option<c::CTy> {
         "CUShort" => U16,
         "CInt" => I32,
         "CUInt" => U32,
-        "CLong" | "CSSize" => I64,
-        "CULong" | "CSize" => U64,
+        // `CLLong` and `CULLong` as `CLong` and `CULong` on LP64: a binding
+        // that moves to them keeps its Linux IR (FEAT-1049).
+        "CLong" | "CLLong" | "CSSize" => I64,
+        "CULong" | "CULLong" | "CSize" => U64,
         "CFloat" => F32,
         "CDouble" => F64,
         "CBool" => U8,

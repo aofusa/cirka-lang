@@ -16,6 +16,11 @@ data CInt deriving (Eq, Ord, Show) { MkCInt Int; }
 data CUInt deriving (Eq, Ord, Show) { MkCUInt Int; }
 data CLong deriving (Eq, Ord, Show) { MkCLong Int; }
 data CULong deriving (Eq, Ord, Show) { MkCULong Int; }
+-- `long long` and `unsigned long long`: 64 bits on every target, also
+-- where `long` has 32 (bindings write every 64-bit C integer type but
+-- `long` with these, 08-ffi.md §7.5).
+data CLLong deriving (Eq, Ord, Show) { MkCLLong Int; }
+data CULLong deriving (Eq, Ord, Show) { MkCULLong Int; }
 data CSize deriving (Eq, Ord, Show) { MkCSize Int; }
 data CSSize deriving (Eq, Ord, Show) { MkCSSize Int; }
 data CFloat deriving (Eq, Ord, Show) { MkCFloat Float; }
@@ -33,6 +38,19 @@ fn fromCInt(x0 : CInt) -> Int {
 fn fromCLong(x0 : CLong) -> Int {
   match x0 {
     MkCLong n => n;
+  }
+}
+
+fn fromCLLong(x0 : CLLong) -> Int {
+  match x0 {
+    MkCLLong n => n;
+  }
+}
+
+-- The 64 bits as an `Int` (negative from 2^63).
+fn fromCULLong(x0 : CULLong) -> Int {
+  match x0 {
+    MkCULLong n => n;
   }
 }
 
@@ -460,6 +478,30 @@ impl Storable CULong {
     }
   }
   fn zeroed() { MkCULong 0 }
+}
+
+impl Storable CLLong {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCLLong (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCLLong v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCLLong 0 }
+}
+
+impl Storable CULLong {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCULLong (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCULLong v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCULLong 0 }
 }
 
 impl Storable CSize {

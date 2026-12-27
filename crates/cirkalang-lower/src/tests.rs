@@ -216,6 +216,34 @@ fn main() -> IO () { pure () }
     }
 }
 
+/// The header spells `CLLong` and `CULLong` `long long` and `unsigned long
+/// long`, in a parameter, a result and a field, without the check of
+/// `sizeof(long)` that `CLong` brings (FEAT-1049).
+#[test]
+fn header_spells_long_long_without_a_long_check() {
+    let h = header_of(
+        r#"module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Ll { a : CLLong; b : CULLong }
+}
+
+export "C" fn ll_sum(p : Ptr Ll, x : CLLong, y : CULLong) -> CLLong { x }
+
+fn main() -> IO () { pure () }
+"#,
+    );
+    for line in [
+        "struct Ll {\n    long long a;\n    unsigned long long b;\n};",
+        "long long ll_sum(struct Ll *p, long long x, unsigned long long y);",
+    ] {
+        assert!(h.contains(line), "no `{line}` in:\n{h}");
+    }
+    assert!(!h.contains("sizeof(long)"), "{h}");
+}
+
 /// The error codes of the elaboration of `src` (v2 syntax), with their
 /// messages.
 fn elab_errors(src: &str) -> Vec<(Option<String>, String)> {
