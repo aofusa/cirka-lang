@@ -26,7 +26,7 @@
 ## 受け入れ条件
 
 - [ ] SIMD の版とスカラーの版が、乱数の入力 (固定の種)・端数の長さ・揃っていない先頭で一致する (f32 の許す誤差は設計に書く)
-- [ ] arm64 の版が macOS のクロスビルドで通る (実行は遠隔の Mac を使えるときだけ)
+- [x] arm64 の版が macOS のクロスビルドで通る (実行は遠隔の Mac を使えるときだけ)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
@@ -36,3 +36,4 @@
 - 2026-12-27 レビューの修正: GGML の AVX2 の内積 (`vpsignb` で符号を移して `vpmaddubsw`) は i8 の −128 で符号を誤り、i16 で飽和しうる。`fromBytes`・GGUF は任意のバイトを受け付けるので、i16 に広げる形を既定にした (19-dense-simd.md §7.5、ADR-368)。
 - 2026-12-27 U5 (x86_64): `dense/cpu.rs` (検出・`CIRKA_DENSE_KERNELS`)、`dense/mod.rs` (振り分けの入口)、`dense/x86.rs` (AVX2・FMA・F16C の全カーネル)。ビット単位で一致するもの: `axpy`・`scale`・`add`・`mul`・`rope`・変換・量子化・復元・`rmsnorm`・`softmax`。§7.3 の上限で比べるもの: `dot`・量子化の内積・`gemv`・`sgemm`。−128 を含む生のブロックは正確な整数の和になる。`vpmaddubsw` の速い経路は入れていない (U7 の計測で必要なら足す)。CI の `runtime` の群は `[dense-simd] SIMD comparison ran` の行を求める。細部は 19-dense-simd.md §7.4・§7.5・§8.4・§9.5。
 - 2026-12-27 U6 (arm64): `dense/neon.rs` (NEON の全カーネル)、`dense/cpu.rs` (aarch64 では検出せずに `Neon`)、`dense/mod.rs` (振り分けの aarch64 の腕)。ビット単位で一致するもの: `axpy`・`scale`・`add`・`mul`・`rope`・変換・量子化・復元・`rmsnorm`・`softmax`。§7.3 の上限で比べるもの: `dot`・量子化の内積 (`smull`・`sadalp`、−128 でも正確)・`gemv`・`sgemm` (8×12)。f16 の変換は、`fcvtn`・`fcvtl` の組み込み関数が安定でない半精度の型を使うので、整数とビットの演算にした。比べる試験は振り分けの入口を通すようにし、x86_64 と arm64 で同じコードを使う (`ran` の行は `avx2`・`neon`)。NEON の経路はクロスビルドでコンパイルを確かめただけで、遠隔の Mac ではまだ動かしていない (CI は arm64 の試験をコンパイルしない)。細部は 19-dense-simd.md §7.4・§7.5・§8.5・§9.2・§9.5。
+- 2026-12-27 U6 の arm64 での実行: クロスビルドは 52128318859 (c0454040、`ci-cross: windows,macos`、runtime は debug と optimized が各 175/0/4)。遠隔の Mac (arm64、Darwin 24.5、`scripts/remote.sh mac`) で c0454040 の `cargo test -p cirka-runtime --lib -- --nocapture dense::` を debug と `--release` で動かし、どちらも 35 passed・0 failed・3 ignored だった (ignored の 3 つは、子のプロセスで走らせる試験の本体で、親の試験が通った)。SIMD の比較の 8 つの群は、すべて `[dense-simd] SIMD comparison ran: neon (<群>)` の行を出した。ログは `docs/artifacts/remote/mac/` (git の外)。
