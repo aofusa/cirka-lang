@@ -1,0 +1,6 @@
+error[E1253]: no instance for `RealElem I8`
+  --> tests/cirkalang/fail/dense/float_read_int_array.cirka:10:40
+   |
+10 | fn main() -> IO () { printFloat (bytes ! 0) }
+   |                                        ^
+   = help: add an `impl`, or a constraint to the signature

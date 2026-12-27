@@ -1225,9 +1225,74 @@ fn cirkalang_run() {
     });
 }
 
+/// A program that does not use `Dense` links none of its code
+/// (19-dense-simd.md §8.8, §9.5): a v2 program without `Dense`, built
+/// natively with the release runtime (`cirka build`), has no symbol
+/// containing `dense` (`cirka_dense_*`, the Rust symbols of the runtime's
+/// `dense` module) or `cirka_kernels`, and no reference to `powf`, `cosf`
+/// or `sinf`, which only the dense code of the runtime uses. The program
+/// uses `Float` arithmetic and printing. A program that uses `Dense`
+/// (run/v010/dense_basic) has `cirka_dense_new` (the test's own check).
+#[test]
+fn dense_not_linked_when_unused() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let work = cirka_testkit::work_dir("cirkalang-dense-link", "plain");
+    let plain = work.join("plain.cirka");
+    std::fs::write(
+        &plain,
+        "module Main;\n\nfn main() -> IO () do {\n  printFloat (toFloat 3 * 1.5);\n  \
+         putStrLn \"plain\"\n}\n",
+    )
+    .unwrap();
+    let symbols = |src: &std::path::Path, name: &str| -> Vec<String> {
+        let exe = work.join(name);
+        let bd = format!(
+            "--build-dir={}",
+            work.join(format!("_build_{name}")).display()
+        );
+        let args = [
+            "build",
+            "-O2",
+            "--syntax=v2",
+            &bd,
+            "-o",
+            exe.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ];
+        let r = run_cirka(&work, &args, b"");
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        let out = std::process::Command::new("nm").arg(&exe).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().last())
+            .map(|n| n.split('@').next().unwrap_or(n).to_string())
+            .collect()
+    };
+    let syms = symbols(&plain, "plain");
+    let linked: Vec<&String> = syms
+        .iter()
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.contains("dense")
+                || l.contains("cirka_kernels")
+                || ["powf", "cosf", "sinf"].contains(&n.as_str())
+        })
+        .collect();
+    assert!(linked.is_empty(), "linked without `Dense`: {linked:?}");
+    let dense = repo_root().join("tests/cirkalang/run/v010/dense_basic.cirka");
+    let syms = symbols(&dense, "dense_basic");
+    assert!(syms.iter().any(|n| n == "cirka_dense_new"), "{syms:?}");
+}
+
 /// The directories of tests/cirkalang/fail whose programs are compiled
 /// and fail ([`cirkalang_type_errors`]).
-const COMPILED_FAIL_DIRS: [&str; 16] = [
+const COMPILED_FAIL_DIRS: [&str; 17] = [
     "type",
     "own",
     "test",
@@ -1244,6 +1309,7 @@ const COMPILED_FAIL_DIRS: [&str; 16] = [
     "resolve-v2",
     "syntax-mode",
     "fixable",
+    "dense",
 ];
 
 /// Ill-typed programs under the [`COMPILED_FAIL_DIRS`] of tests/cirkalang/fail

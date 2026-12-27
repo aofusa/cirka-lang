@@ -1,0 +1,10 @@
+-- `writeI` writes the integer kinds only (19-dense-simd.md §4.1): `F32`
+-- has no `IntElem`.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn zeros(n : Int) -> Unique (Dense F32) { D.new n }
+
+fn main() -> IO () { printInt (D.length (freeze (D.writeI (zeros 4) 0 1))) }

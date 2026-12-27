@@ -1,0 +1,12 @@
+-- An `Int` is not written into a `Float` array (19-dense-simd.md §4.1):
+-- the element of `write` is a `Float`.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn zeros(n : Int) -> Unique (Dense F32) { D.new n }
+
+fn one() -> Int { 1 }
+
+fn main() -> IO () { printInt (D.length (freeze (D.write (zeros 4) 0 one))) }

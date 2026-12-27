@@ -1,0 +1,6 @@
+error[E1253]: no instance for `IntElem F32`
+  --> tests/cirkalang/fail/dense/int_write_float_array.cirka:10:50
+   |
+10 | fn main() -> IO () { printInt (D.length (freeze (D.writeI (zeros 4) 0 1))) }
+   |                                                  ^^^^^^^^
+   = help: add an `impl`, or a constraint to the signature
