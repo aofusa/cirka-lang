@@ -1,6 +1,6 @@
 # BUG-0290: ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major (ほかの試験の C を黙って使い、結果が変わる)
 - 発見箇所: FEAT-0331 (c46dd972 の CI、run 52073968034)。v006 `vulkan_compute` の行列積が、v010 `vulkan_matmul` の C の補助の `matmul_spv` を呼んだ
 - 関連: FEAT-0331, BUG-0287
@@ -84,3 +84,10 @@ c46dd972 では、v010 の `vulkan_matmul.c` と v006 の `vulkan_compute.c` が
   - `tests/cirkalang/run/v010/c_helper_libm_name`: 補助が libm の `j0` を別の値で定義する。引数は標準入力から読む。
     インタプリタ・VM・ネイティブのどれも libm の値 (j0(0) = 1) を出す (レビューの指摘で、libm を並びより先にした)。
   - aa122c87 の回避 (feat/p4-vulkan の記号の名前) はそのまま残す。
+- 2026-12-27: 合流の前の確かめ。
+  - 直しの前の試験だけのコミット c480cabf (CI run 52087861999、赤を期待): `c_helper_same_names_b` は -O0 のインタプリタで、a の補助の値 (111 と 1100) を出して落ちた。
+    `cirkalang_c_helpers_stay_with_their_programs` も同じ理由で落ち、ほかの試験はすべて通った。
+  - 1bb3be53 の全体の bless (CI run 52088288439): すべて成功し、どのパッチも空 (ハーネスの場合 3,573 件が成功、失敗 0、スキップ 20。apps 533 件)。
+  - main 9418a4c5 (BUG-0069・BUG-0285) を取り込んだ 50548428 の試験 (CI run 52095319868): fmt・clippy・unit・cirkalang-run (157 件)・cirkalang-rest が成功。
+  - IR の同一性のゲート (CI run 52095764204、基準は main 9418a4c5 と同じコードの a4e320c9): 既存の 804 件はすべて同じ (変化 0、削除 0)。増えたのは新しい試験 4 本の 8 件だけ。
+  - レビューは合格。
