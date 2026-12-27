@@ -192,6 +192,7 @@
   `main_thread::` の単体テスト (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す 2 つの関数。05-runtime.md §9.7、
   21-gui-input-audio.md §6.1) を `-Zsanitizer=thread` で動かす。`-Zbuild-std` で std も計装して建て直す (計装しない std では、std 自身の同期と
   `Arc` の fence に偽の競合が報告される)。そのために CI のイメージに `rust-src` を入れる (`rust-toolchain.toml` には書かない)。
+  この建て直しは unwind で行う (`CARGO_PROFILE_DEV_PANIC=unwind`。テストの二進は unwind するので、dev の `panic = "abort"` のままだと core が 2 通り建ち、`duplicate lang item` で止まる。CI の実行 52141553590)。
   std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` は
   この二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける。テストを 1 つも通さなかった実行 (絞り込みが何にも当たらない) は失敗にする
   (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
