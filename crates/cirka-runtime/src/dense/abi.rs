@@ -1012,9 +1012,10 @@ unsafe fn load(o: Obj, off: i64, n: i64, addr: i64) -> Checked<()> {
     }
 }
 
-/// The kernels in use: 0 = scalar, 1 = AVX2, 2 = NEON (§8.4). The SIMD
-/// paths come later (FEAT-0329): always 0 here.
+/// The kernels in use: 0 = scalar, 1 = AVX2, 2 = NEON (§8.4). The first
+/// call of this or of any kernel examines the CPU and
+/// `CIRKA_DENSE_KERNELS`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_dense_kernels() -> i64 {
-    0
+    super::cpu::path().code()
 }

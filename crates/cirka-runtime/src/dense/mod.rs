@@ -8,11 +8,15 @@
 //!   touches data (§8.3) and then calls the scalar kernels of
 //!   `cirka-kernels` on checked byte slices.
 //!
-//! Only the entry points refer to the kernels (§8.8): nothing at start-up,
+//! - `cpu`: the choice of the kernels, made once at the first kernel call
+//!   (§8.4).
+//!
+//! Only the entry points refer to the kernels and the detection (§8.8): nothing at start-up,
 //! in the release of objects or elsewhere in the runtime does, so a program
 //! that uses no dense array links none of them.
 
 pub mod abi;
+pub mod cpu;
 pub mod object;
 
 #[cfg(test)]

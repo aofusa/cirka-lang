@@ -647,7 +647,7 @@ fn c_memory_is_copied_in_and_out() {
         assert_eq!(cirka_dense_load(o, 3, 2, src.as_ptr() as i64), 0);
         assert_eq!(data(o), f32_bytes(&[1.0, 2.0, 3.0, 9.0, 8.0]));
         assert_eq!(cirka_dense_touch(o), 0);
-        assert_eq!(cirka_dense_kernels(), 0);
+        assert_eq!(cirka_dense_kernels(), super::cpu::path().code());
         no_error();
         // Nothing to copy: no address needed.
         assert_eq!(cirka_dense_store(o, 5, 0, 0), 0);
@@ -1387,6 +1387,112 @@ fn an_output_overlapping_an_input_is_refused() {
     }
     no_error();
     assert_eq!(live(), before);
+}
+
+// ---- the choice of the kernels (§8.4, §9.5) --------------------------------------
+
+/// Whether `CIRKA_DENSE_KERNELS` pins the scalar kernels in this process.
+fn pinned_scalar() -> bool {
+    std::env::var("CIRKA_DENSE_KERNELS").as_deref() == Ok("scalar")
+}
+
+/// Fails loudly unless the AVX2 kernels run here: CI's runners have AVX2,
+/// FMA and F16C, and a runner without them would leave the SIMD kernels
+/// untested. Unless `CIRKA_DENSE_KERNELS=scalar` pins the scalar kernels
+/// (then the SIMD comparisons compare the scalar kernels with themselves).
+#[cfg(target_arch = "x86_64")]
+#[track_caller]
+fn require_avx2() {
+    if pinned_scalar() {
+        assert_eq!(cirka_dense_kernels(), 0);
+        return;
+    }
+    let has = std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && std::is_x86_feature_detected!("f16c");
+    assert!(
+        has,
+        "THIS RUNNER HAS NO AVX2, FMA OR F16C: the AVX2 kernels of the dense \
+         arrays are not tested here (19-dense-simd.md §9.5)"
+    );
+    assert_eq!(cirka_dense_kernels(), 1, "the AVX2 kernels run");
+}
+
+/// `kernelPath` reports the AVX2 kernels on CI's runners.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_kernels_are_avx2_on_this_runner() {
+    let _g = crate::test_lock();
+    require_avx2();
+}
+
+/// `CIRKA_DENSE_KERNELS=scalar` pins the scalar kernels: in a child
+/// process, since the choice is made once.
+#[test]
+fn the_variable_pins_the_scalar_kernels() {
+    let _g = crate::test_lock();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "dense::tests::kernels_of_the_environment",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("CIRKA_DENSE_KERNELS", "scalar")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Run by `the_variable_pins_the_scalar_kernels`: the scalar kernels run,
+/// so a kernel with fused multiply-add on the SIMD path matches the scalar
+/// reference bit for bit.
+#[test]
+#[ignore]
+fn kernels_of_the_environment() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    assert!(pinned_scalar());
+    assert_eq!(cirka_dense_kernels(), 0);
+    let mut rng = Rng(11);
+    let (xv, yv) = (rng.f32s(1000), rng.f32s(1000));
+    let (xv, yv): (Vec<f32>, Vec<f32>) = (
+        xv.iter().map(|v| v * 1.1).collect(),
+        yv.iter().map(|v| v * 0.7).collect(),
+    );
+    let (xb, yb) = (f32_bytes(&xv), f32_bytes(&yv));
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+        let want = f64::from(kernels::dot(F32, &xb, F32, &yb, 1000).unwrap());
+        assert!(same_f64(cirka_dense_dot(x, 0, y, 0, 1000), want));
+        no_error();
+        cirka_drop(x);
+        cirka_drop(y);
+    }
+}
+
+/// Threads that examine the CPU at the same time agree (the `AtomicU8` of
+/// §8.4; ThreadSanitizer runs this in CI).
+#[test]
+fn the_detection_is_race_free() {
+    let _g = crate::test_lock();
+    let want = cirka_dense_kernels();
+    for _ in 0..4 {
+        super::cpu::reset_for_test();
+        let threads: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(cirka_dense_kernels))
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), want);
+        }
+    }
+    assert_eq!(cirka_dense_kernels(), want);
 }
 
 // ---- the header ---------------------------------------------------------------

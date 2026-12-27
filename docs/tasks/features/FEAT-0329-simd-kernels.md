@@ -1,6 +1,6 @@
 # FEAT-0329: SIMD の数値カーネル (Phase 4 P4-1b)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
