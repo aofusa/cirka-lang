@@ -36,3 +36,4 @@ macOS (遠隔の確認、P4-4g)。ウィンドウを開く失敗の直後に、�
 ## メモ
 
 - 設計 §6.1 に既知の問題として書いた。重大度は minor (文言は診断のためだけに使い、誤りの値は変わらない)。
+- 2026-12-27 (親): SDL3 3.2.30 のソース (`SDL3-3.2.30.tar.gz`、SHA-256 `4c3b09330d866dc52eb65b66259a6684ad387252ca8c57901b3a2b534eb42e3d`) で前提を確かめた。誤りの文は各スレッドの領域 (`SDL_GetErrBuf`) にあり、`SDL_GetError` はその `str` を指す。`SDL_SetErrorV` は文が領域より長いと `realloc_func` で取り直す (`src/SDL_error.c` の 52〜58 行)。したがって、最初のスレッドで受け取ってから呼び出し側で読むまでの間に、最初のスレッドで長い誤りが起きると、解放済みの場所を読みうる (短い誤りなら文が変わるだけ)。SDL3 の誤りの関数は `SDL_SetError`・`SDL_SetErrorV`・`SDL_OutOfMemory`・`SDL_GetError`・`SDL_ClearError` だけで、SDL2 の `SDL_GetErrorMsg` (呼び手の領域へ写す) はない。直すなら、最初のスレッドの上で写してから返す (ランタイムの補助) ことになる。
