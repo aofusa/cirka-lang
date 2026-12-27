@@ -1101,9 +1101,6 @@ pub fn init() {
     ONCE.call_once(load_dotenv);
 }
 
-/// One capture of fd 1 at a time: fd 1 belongs to the whole process.
-static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
-
 /// The C library calls the capture needs, with no crate: the C library is
 /// always linked.
 #[cfg(unix)]
@@ -1158,20 +1155,46 @@ mod fdio {
     }
 }
 
-/// Puts fd 1 back when dropped, a panic of the captured code included.
+/// The window of a capture: puts fd 1 back and writes out what the file
+/// holds, when finished or dropped, a panic of the captured code included.
 #[cfg(unix)]
-struct RestoreStdout {
+struct Window {
     saved: i32,
+    file: std::fs::File,
+    done: bool,
 }
 
 #[cfg(unix)]
-impl Drop for RestoreStdout {
-    fn drop(&mut self) {
-        use std::io::Write;
+impl Window {
+    /// Ends the window once: restores fd 1, then writes what was captured to
+    /// it, so that the lines of other threads still appear. Returns the bytes
+    /// (none the second time).
+    fn finish(&mut self) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        if self.done {
+            return Vec::new();
+        }
+        self.done = true;
         let _ = std::io::stdout().flush();
         fdio::flush_c_streams();
         let _ = fdio::dup2_fd(self.saved, 1);
         fdio::close_fd(self.saved);
+        let mut bytes = Vec::new();
+        // fd 1 shared the file's offset: read from the start.
+        if self.file.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = self.file.read_to_end(&mut bytes);
+        }
+        let mut out = std::io::stdout();
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
+        bytes
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.finish();
     }
 }
 
@@ -1199,8 +1222,10 @@ pub fn capture_stdout_fd<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
 
 #[cfg(unix)]
 fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::Write;
     use std::os::fd::AsRawFd;
+    // One capture of fd 1 at a time: fd 1 belongs to the whole process.
+    static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     // What was buffered before the window is not part of it.
@@ -1211,7 +1236,7 @@ fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
@@ -1224,18 +1249,13 @@ fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
         fdio::close_fd(saved);
         panic!("cannot point fd 1 at the capture file: {e}");
     }
-    let result = {
-        let _restore = RestoreStdout { saved };
-        f()
+    let mut window = Window {
+        saved,
+        file,
+        done: false,
     };
-    let mut bytes = Vec::new();
-    // fd 1 shared the file's offset: read from the start.
-    if file.seek(SeekFrom::Start(0)).is_ok() {
-        let _ = file.read_to_end(&mut bytes);
-    }
-    let mut out = std::io::stdout();
-    let _ = out.write_all(&bytes);
-    let _ = out.flush();
+    let result = f();
+    let bytes = window.finish();
     (result, bytes)
 }
 

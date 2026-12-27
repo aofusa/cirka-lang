@@ -1241,7 +1241,7 @@ fn cirkalang_run() {
 /// validation layer's output (BUG-0287): tests/cirkalang/harness/
 /// vulkan_validation_error.cirka, a program with one deliberate error (not a
 /// run test, which would fail the suite), run as the suite runs a case, makes
-/// the guard report a `VUID-` line, in the interpreter and in the VM. Skipped
+/// the guard report its `VUID-` line, in the interpreter and in the VM. Skipped
 /// without Vulkan, as the run suite is.
 #[test]
 fn cirkalang_run_fails_on_vulkan_validation_errors() {
@@ -1253,6 +1253,7 @@ fn cirkalang_run_fails_on_vulkan_validation_errors() {
         name: "vulkan_validation_error".into(),
         header: cirka_testkit::Header::parse(&src),
     };
+    const VUID: &str = "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask";
     assert!(cirka_integration::uses_vulkan(&c));
     if let Some(why) = cirka_integration::missing_requirement(&c) {
         let line = format!("[cirkalang-harness] skipped {}: {why}\n", c.name);
@@ -1274,13 +1275,13 @@ fn cirkalang_run_fails_on_vulkan_validation_errors() {
         cirka_mir::interp::run_linked(&out.mir, &libs, b"", u64::MAX)
     })
     .expect_err("the interpreter stage must fail on the validation error");
-    assert!(msg.starts_with("-O0:") && msg.contains("VUID-"), "{msg}");
+    assert!(msg.starts_with("-O0:") && msg.contains(VUID), "{msg}");
     // The VM stage.
     let msg = cirka_integration::run_watching_validation(&c, "-O0 VM", || {
         cirka_mir::vm::run_linked(&out.mir, &libs, b"", u64::MAX)
     })
     .expect_err("the VM stage must fail on the validation error");
-    assert!(msg.starts_with("-O0 VM:") && msg.contains("VUID-"), "{msg}");
+    assert!(msg.starts_with("-O0 VM:") && msg.contains(VUID), "{msg}");
 }
 
 /// The C helpers of two programs define a function and a data symbol of

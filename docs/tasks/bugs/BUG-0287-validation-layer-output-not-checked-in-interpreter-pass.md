@@ -36,6 +36,6 @@
 当面は、ネイティブの段階の標準出力の比較が検証の誤りを捕まえる (試験がネイティブの段階に進んだとき)。
 
 - 選んだ方法: 1 つ目 (ハーネスが記述子 1 を捕まえる)。`lib/` に `VK_EXT_debug_utils` のメッセンジャを置くと、C のコールバックのために全試験へ C ヘルパを足すことになるため。`cirka_testkit::capture_stdout_fd` (一時ファイル。プロセス全体のロック。捕まえた出力は書き戻す) と `validation_errors` を `cirka_integration::run_watching_validation` で使い、`cirkalang_run` の -O0・-O2 のインタプリタと VM の実行を包む (`requires: vulkan` のケースだけ)。記述子 2 は捕まえない (設計書 10-testing.md §2)。
-- 回帰テスト: `cirka-testkit` の単体試験 (`capture_finds_validation_lines`、`capture_restores_fd1_after_a_panic`)、`cirkalang_run_fails_on_vulkan_validation_errors` (`tests/cirkalang/harness/vulkan_validation_error.cirka`。null の個数のポインタで `vkEnumeratePhysicalDevices` を呼び、`VUID-vkEnumeratePhysicalDevices-pPhysicalDeviceCount-parameter` を出す)。
+- 回帰テスト: `cirka-testkit` の単体試験 (`capture_finds_validation_lines`、`capture_restores_fd1_after_a_panic`)、`cirkalang_run_fails_on_vulkan_validation_errors` (`tests/cirkalang/harness/vulkan_validation_error.cirka`。`usage = 0` で `vkGetPhysicalDeviceImageFormatProperties` を呼び、`VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask` を出す。ローダーは `vkEnumeratePhysicalDevices` の null を自分で検査するので、レイヤーまで届かない)。
 - 他にこのプロセスで `requires: vulkan` のプログラムを走らせる所はない (他の実行は Vulkan を使わない)。
 - コミット: 9a146bd2 (捕まえる関数)、18dae4ae (試験での使用と回帰試験)、続く docs のコミット。

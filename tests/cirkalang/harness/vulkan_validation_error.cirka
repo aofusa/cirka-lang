@@ -1,12 +1,13 @@
 -- requires: vulkan
 -- A program with one deliberate validation error (BUG-0287): an instance
--- with the validation layer on, and `vkEnumeratePhysicalDevices` called
--- with a null count pointer, which the layer reports as
--- `VUID-vkEnumeratePhysicalDevices-pPhysicalDeviceCount-parameter` on the
--- process's standard output. It is not a run test (it would fail the
--- suite): `cirkalang_run_fails_on_vulkan_validation_errors` runs it in the
--- interpreter and the VM and expects the harness to fail on the layer's
--- output.
+-- with the validation layer on, and `vkGetPhysicalDeviceImageFormatProperties`
+-- called with `usage = 0`, which the layer reports as
+-- `VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask` on
+-- the process's standard output and does not pass on (the loader forwards
+-- the call; every pointer and enum in it is valid). It is not a run test (it
+-- would fail the suite): `cirkalang_run_fails_on_vulkan_validation_errors`
+-- runs it in the interpreter and the VM and expects the harness to fail on
+-- the layer's output.
 import Foreign;
 import Vulkan.Sys as C;
 
@@ -43,14 +44,32 @@ fn createInstance(p : Ptr C.VkInstance) -> IO C.VkResult {
         (\pLayer => withArray (pLayer :: Nil) (\pLayers => instanceWith pName pLayers p)))
 }
 
-fn misuse(inst : C.VkInstance) -> IO () do {
-  _r <- C.vkEnumeratePhysicalDevices inst nullPtr nullPtr;
+fn misuse(pd : C.VkPhysicalDevice, p : Ptr C.VkImageFormatProperties) -> IO () do {
+  _r <-
+    C.vkGetPhysicalDeviceImageFormatProperties
+      pd
+      C.VK_FORMAT_R8G8B8A8_UNORM
+      C.VK_IMAGE_TYPE_2D
+      C.VK_IMAGE_TILING_OPTIMAL
+      (MkCUInt 0)
+      (MkCUInt 0)
+      p;
   pure ()
+}
+
+fn onDevice(pDev : Ptr C.VkPhysicalDevice) -> IO () do {
+  pd <- peek pDev;
+  alloca (\p => misuse pd p)
+}
+
+fn firstDevice(inst : C.VkInstance, pn : Ptr CUInt) -> IO () do {
+  poke pn (MkCUInt 1);
+  alloca (\pDev => C.vkEnumeratePhysicalDevices inst pn pDev >> onDevice pDev)
 }
 
 fn withInstance(r : C.VkResult, inst : C.VkInstance) -> IO () {
   if (r == C.VK_SUCCESS) {
-    misuse inst >> C.vkDestroyInstance inst nullPtr >> putStrLn "done"
+    alloca (\pn => firstDevice inst pn) >> C.vkDestroyInstance inst nullPtr >> putStrLn "done"
   } else {
     putStrLn "no instance"
   }
