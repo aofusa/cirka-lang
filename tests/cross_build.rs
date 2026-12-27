@@ -78,7 +78,14 @@ fn dockerfiles_have_the_stages_and_pins() {
         (
             "docker/Dockerfile.macos",
             "messense/cargo-zigbuild",
-            &["tool-builder", "cacher", "sdl3", "builder", "artifact"][..],
+            &[
+                "tool-builder",
+                "cacher",
+                "sdl3",
+                "moltenvk",
+                "builder",
+                "artifact",
+            ][..],
             "-p \"$p\"",
         ),
     ] {
@@ -2328,7 +2335,7 @@ fn the_macos_image_checks_and_unpacks_the_sdl3_dmg() {
     assert!(!text.contains("ln -s /sdl3/"));
     assert!(text.contains("COPY --from=sdl3 /sdl3 /sdl3-in"));
     // The stage only works when the runtime is asked for.
-    let stage = &text[at("FROM ubuntu:24.04 AS sdl3")..at("FROM tool-builder AS builder")];
+    let stage = &text[at("FROM ubuntu:24.04 AS sdl3")..at("FROM ubuntu:24.04 AS moltenvk")];
     assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
     // The layout check, for both targets, with the framework's headers
     // reached as <SDL3/SDL.h>, and the files copied into the artifact.

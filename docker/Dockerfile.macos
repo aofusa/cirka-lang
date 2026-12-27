@@ -21,6 +21,9 @@
 #                 checked and unpacked with 7-Zip 23 on Ubuntu 24.04 (the
 #                 base image's Debian has no 7-Zip 23: p7zip cannot read
 #                 the dmg)
+#   moltenvk      when asked (BUILD_RUNTIME=1), MoltenVK's official release
+#                 tar, fetched, checked and its dynamic library taken out
+#                 (a second Ubuntu 24.04 stage, beside sdl3)
 #   builder       builds cirka and achc as universal2 (cargo-zigbuild builds
 #                 both architectures and joins them with lipo) and, when
 #                 asked, the runtime for each architecture and the layout
@@ -28,6 +31,7 @@
 #   artifact      FROM scratch: /cirka /achc
 #                 [/rt/<triple>/libcirka_rt.a /rt/<triple>/debug/libcirka_rt.a]
 #                 [/sdl3/SDL3.framework /sdl3/libSDL3.dylib]
+#                 [/moltenvk/libMoltenVK.dylib /moltenvk/LICENSE]
 #
 # The workspace has no external crates (only std), so there are no
 # dependencies to build before the sources.
@@ -35,7 +39,9 @@
 # Licenses: the base image ships a macOS SDK (MacOSX11.3.sdk, under Apple's
 # terms) which the linker reads for the system libraries' stubs. The SDK
 # stays in the build cache; it is not in the artifact. The owner's
-# veil-proxy uses the same image.
+# veil-proxy uses the same image. SDL3 (zlib license) and MoltenVK
+# (Apache-2.0) are third-party binaries: they exist only in the artifact,
+# fetched at build time, and never in the repository.
 
 # ==========================================
 # 1. Tool stage
@@ -156,7 +162,70 @@ RUN mkdir /sdl3 \
     fi
 
 # ==========================================
-# 4. The toolchain
+# 4. MoltenVK for the Mac (when asked)
+# ==========================================
+# FEAT-0335, docs/design/21-gui-input-audio.md §8.2. A Mac with no Vulkan SDK
+# has no Vulkan loader and no MoltenVK, and nothing is installed on it, so
+# MoltenVK goes into the artifact as SDL3 does. It is not built here: the
+# official release tar is fetched and two of its members are taken out.
+# MoltenVK exports the Vulkan API itself, so the samples link it directly,
+# with no loader (scripts/mac-gui-smoke.sh).
+#
+# The size and the SHA-256 of the tar are checked right after the download,
+# and a mismatch stops the build. Two routes gave the same value on
+# 2026-12-27: the main session's download, and the `digest` that GitHub's API
+# gives for the release asset.
+#
+# The layout (real files, no link, nothing else):
+#   /moltenvk/libMoltenVK.dylib   a universal binary (x86_64 and arm64
+#                                 slices of a dynamic library), install name
+#                                 @rpath/libMoltenVK.dylib, macOS 12.0 or later
+#   /moltenvk/LICENSE             Apache-2.0 (the library's license)
+# The tar also has a symbolic link `MoltenVK/MoltenVK/dylib`, which is not
+# followed: the members are extracted by their real paths.
+# scripts/check-cross-artifacts.py moltenvk checks the layout and the install
+# name (a different library fails the build). `MoltenVK_icd.json` is not
+# needed: there is no loader to read it.
+FROM ubuntu:24.04 AS moltenvk
+
+ARG BUILD_RUNTIME=0
+ARG MOLTENVK_VERSION=1.4.2
+ARG MOLTENVK_TAR_BYTES=59563008
+ARG MOLTENVK_TAR_SHA256=f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+
+COPY scripts/check-cross-artifacts.py /check/check-cross-artifacts.py
+
+RUN mkdir /moltenvk \
+    && if [ "${BUILD_RUNTIME}" = 1 ]; then \
+        set -eux; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends ca-certificates curl python3; \
+        rm -rf /var/lib/apt/lists/*; \
+        tarball="/tmp/MoltenVK-macos-${MOLTENVK_VERSION}.tar"; \
+        curl -fsSL -o "$tarball" "https://github.com/KhronosGroup/MoltenVK/releases/download/v${MOLTENVK_VERSION}/MoltenVK-macos.tar"; \
+        size="$(wc -c < "$tarball")"; \
+        test "$size" = "${MOLTENVK_TAR_BYTES}" \
+            || { echo "MoltenVK-macos.tar is $size bytes, expected ${MOLTENVK_TAR_BYTES}" >&2; exit 1; }; \
+        echo "${MOLTENVK_TAR_SHA256}  $tarball" | sha256sum -c - \
+            || { echo "SHA-256 of MoltenVK-macos.tar does not match the pin in this file" >&2; exit 1; }; \
+        mkdir /tmp/mvk; \
+        tar -xf "$tarball" --no-same-owner -C /tmp/mvk \
+            MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib MoltenVK/LICENSE; \
+        lib=/tmp/mvk/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib; \
+        lic=/tmp/mvk/MoltenVK/LICENSE; \
+        for f in "$lib" "$lic"; do \
+            { test -f "$f" && test ! -L "$f"; } \
+                || { echo "$f is not a regular file in the tar" >&2; exit 1; }; \
+        done; \
+        ls -l "$lib" "$lic"; \
+        cp "$lib" /moltenvk/libMoltenVK.dylib; \
+        cp "$lic" /moltenvk/LICENSE; \
+        python3 -I /check/check-cross-artifacts.py moltenvk /moltenvk; \
+        rm -rf /tmp/mvk "$tarball"; \
+    fi
+
+# ==========================================
+# 5. The toolchain
 # ==========================================
 FROM tool-builder AS builder
 
@@ -174,6 +243,7 @@ ARG BUILD_RUNTIME=0
 
 COPY --from=cacher /zig-cache /zig-cache
 COPY --from=sdl3 /sdl3 /sdl3-in
+COPY --from=moltenvk /moltenvk /moltenvk-in
 COPY . /app
 
 # Only the compilers, one package per run: the workspace also holds the
@@ -207,7 +277,8 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
         done; \
     fi
 
-# SDL3 (the stage above) goes to /out/sdl3, when the runtime is asked for
+# SDL3 (the stage above) goes to /out/sdl3, and MoltenVK (the stage before
+# the toolchain) to /out/moltenvk, when the runtime is asked for
 # (`--runtime`, the macos-runtime flow). Before it does, layout_check.c is
 # compiled for both Mac targets against the framework's headers
 # (-fsyntax-only: its `_Static_assert`s check the layout and the numbers
@@ -239,10 +310,12 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
         done; \
         cp -R /sdl3-in /out/sdl3; \
         ls -l /out/sdl3; \
+        cp -R /moltenvk-in /out/moltenvk; \
+        ls -l /out/moltenvk; \
     fi
 
 # ==========================================
-# 5. The files
+# 6. The files
 # ==========================================
 # `docker create` needs an ENTRYPOINT on a scratch image (the container is
 # never started).
