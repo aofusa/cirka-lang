@@ -1508,10 +1508,10 @@ fn the_detection_is_race_free() {
     for _ in 0..4 {
         super::cpu::reset_for_test();
         let threads: Vec<_> = (0..4)
-            .map(|_| std::thread::spawn(cirka_dense_kernels))
+            .map(|_| std::thread::spawn(move || cirka_dense_kernels() == want))
             .collect();
         for t in threads {
-            assert_eq!(t.join().unwrap(), want);
+            assert!(t.join().unwrap(), "a thread chose another kernel path");
         }
     }
     assert_eq!(cirka_dense_kernels(), want);
