@@ -1,0 +1,67 @@
+-- syntax: v2
+-- A match on a `String` against twenty literals whose default is a match
+-- against ten more (BUG-0281). Each literal is tested by its length and
+-- then by its bytes, and both failures go on to the rest of the chain,
+-- which the simplifier must not copy into both at every level. Every
+-- branch runs, and the default for keys of no literal's length and of
+-- a literal's length with other bytes.
+module Main;
+
+fn more(key : String) -> Int {
+  match key {
+    "north" => 21;
+    "south" => 22;
+    "east" => 23;
+    "west" => 24;
+    "up" => 25;
+    "down" => 26;
+    "left" => 27;
+    "right" => 28;
+    "in" => 29;
+    "out" => 30;
+    _ => 0;
+  }
+}
+
+fn pick(key : String) -> Int {
+  match key {
+    "a" => 1;
+    "bb" => 2;
+    "red" => 3;
+    "green" => 4;
+    "blue" => 5;
+    "cyan" => 6;
+    "magenta" => 7;
+    "yellow" => 8;
+    "black" => 9;
+    "white" => 10;
+    "one" => 11;
+    "two" => 12;
+    "six" => 13;
+    "ten" => 14;
+    "alpha" => 15;
+    "beta" => 16;
+    "gamma" => 17;
+    "delta" => 18;
+    "epsilon" => 19;
+    "zeta" => 20;
+    _ => more key;
+  }
+}
+
+fn printAll(keys : List String) -> IO () {
+  match keys {
+    Nil => pure ();
+    k :: rest => do {
+      printInt (pick k);
+      printAll rest
+    };
+  }
+}
+
+fn main() -> IO () do {
+  printAll ["a", "bb", "red", "green", "blue", "cyan", "magenta", "yellow", "black", "white"];
+  printAll ["one", "two", "six", "ten", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+  printAll ["north", "south", "east", "west", "up", "down", "left", "right", "in", "out"];
+  printAll ["rex", "", "Alpha", "northx", "ou"]
+}

@@ -4396,3 +4396,288 @@ fn cpr_long_chain_keeps_every_worker() {
     }
     assert!(lint::lint_program(&p).is_empty());
 }
+
+// ---- BUG-0281: the copies of case-of-case are bounded on every path ----
+
+/// The string comparison of `crates/cirkalang-lower/src/support.core`
+/// that a match on string literals calls for each literal.
+const BYTES_EQ: &str = "(extern cirka_bytes_eq (Bytes Int# Bytes Int# Int#) Int#)
+(def cirka$bytes_eq_loop (-> Bytes Bytes Int# Int# Int#)
+  (lam ((a Bytes) (b Bytes) (i Int#) (n Int#))
+    (extern cirka_bytes_eq a i b i (prim sub n i))))
+(def cirka$bytes_eq (-> Bytes Bytes Int#)
+  (lam ((a Bytes) (b Bytes))
+    (let! (n Int# (prim bytes_len a))
+      (case (prim eq n (prim bytes_len b)) (c Int#) Int#
+        (0 0)
+        (_ (cirka$bytes_eq_loop a b 0 n))))))
+";
+
+fn total_size(p: &Program) -> usize {
+    p.binds.iter().map(|b| opt::size(&b.expr)).sum()
+}
+
+#[test]
+fn case_of_case_copies_of_string_tests_are_bounded() {
+    // `ToMir.aliasOf` of the selfhost (BUG-0281): a match on ten string
+    // literals, lowered to a chain of `cirka$bytes_eq` tests, whose default
+    // calls a function called once that matches six more. Inlined, each
+    // test is `0` when the lengths differ and the extern comparison
+    // otherwise, and both select the rest of the chain: copying the rest
+    // into both doubles it at every level (2^16 copies, each small when it
+    // is made). Every path of case-of-case charges its copies to the
+    // binding, which may copy about its own size (06-ir.md §1.3).
+    let chain = |name: &str, first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {e}) (_ {}))",
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Bytes Int#) (lam ((s Bytes)) {e}))\n")
+    };
+    let src = format!(
+        "{BYTES_EQ}(extern key () Bytes)\n{}{}\
+         (def main Int# (prim add (pick (extern key)) (pick (extern key))))",
+        chain("more", 10, 6, "0"),
+        chain("pick", 0, 10, "(more s)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    // Inlining the comparison makes each test about three times as large;
+    // the copies add at most that much again, and a constant. Unbounded,
+    // the copies come to about 2^16 times the input.
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    for k in 0..16 {
+        assert!(text.contains(&format!("\"key{k}\"")), "key{k}: {text}");
+    }
+}
+
+#[test]
+fn case_of_case_copies_of_conjunctions_are_bounded() {
+    // The same chain of tests `if lo < n && n < hi` (`&&` inlined: the
+    // `False` of either comparison selects the rest of the chain), eight
+    // in `g0` and eight in `g1`, called once from the default of `g0`.
+    let chain = |name: &str, first: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + 8).rev() {
+            let lo = 10 * k;
+            e = format!(
+                "(case (within n {lo} {}) (t{k} Bool) Int# ((False) {e}) ((True) {}))",
+                lo + 5,
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Int# Int#) (lam ((n Int#)) {e}))\n")
+    };
+    let src = format!(
+        "(data Bool () (False) (True))
+         (extern arg () Int#)
+         (def within (-> Int# Int# Int# Bool)
+           (lam ((n Int#) (lo Int#) (hi Int#))
+             (case (prim gt n lo) (c Int#) Bool
+               (0 (con False ()))
+               (_ (case (prim lt n hi) (d Int#) Bool
+                    (0 (con False ()))
+                    (_ (con True ())))))))
+         {}{}\
+         (def main Int# (prim add (g0 (extern arg)) (g0 (extern arg))))",
+        chain("g1", 8, "0"),
+        chain("g0", 0, "(g1 n)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    assert!(text.matches("(prim gt").count() >= 16, "{text}");
+}
+
+#[test]
+fn case_of_case_copies_follow_the_body_to_workers() {
+    // The chain of string tests in a function that worker/wrapper splits
+    // (strict in a boxed `Int`) and CPR splits again (it returns a
+    // product): the worker and its own worker take the copies of the body
+    // with it, so the steps the first binding refused stay refused, and
+    // the wrapper holds none (BUG-0281). The bound holds for the sum over
+    // every binding made from `pick`.
+    let chain = |first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Two (0 {e}) (_ (con Two () {} m)))",
+                k + 1
+            );
+        }
+        e
+    };
+    let src = format!(
+        "{STRICT_INT}{BYTES_EQ}(data Two () (Two Int# Int#))
+         (extern key () Bytes)
+         (extern arg () Int#)
+         (def more (-> Bytes Int# Two) (lam ((s Bytes) (m Int#)) {}))
+         (def pick (-> Bytes Int Two)
+           (lam ((s Bytes) (x Int)) (case x (xb Int) Two ((I# m) {}))))
+         (def main Int#
+           (prim add
+             (case (pick (extern key) (con I# () (extern arg))) (r Two) Int#
+               ((Two a b) (prim add a b)))
+             (case (pick (extern key) (con I# () (extern arg))) (q Two) Int#
+               ((Two c d) (prim sub c d)))))",
+        chain(10, 6, "(con Two () 0 m)"),
+        chain(0, 10, "(more s m)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        p.binds.iter().any(|b| b.name.starts_with("pick$")),
+        "{}",
+        print_program(&p)
+    );
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    for k in 0..16 {
+        assert!(text.contains(&format!("\"key{k}\"")), "key{k}: {text}");
+    }
+}
+
+#[test]
+fn case_copies_follow_renamed_bodies() {
+    // A worker split (told by the pass that makes it, not by the name)
+    // moves the copies of its origin's body to the worker, and the small
+    // wrapper left behind holds none, so the callers that inline it are
+    // charged nothing. A specialized copy and a lifted function inherit
+    // them, also a lifted local called `w`, and the origin keeps its own
+    // (BUG-0281).
+    let big = format!("{}n{}", "(prim add n ".repeat(40), ")".repeat(40));
+    let program =
+        |defs: &str| parse_program(FileId(0), &format!("{defs}(def main Int# 0)")).unwrap();
+    let def =
+        |name: &str, body: &str| format!("(def {name} (-> Int# Int#) (lam ((n Int#)) {body}))\n");
+    let mut cc = opt::CaseCopies::default();
+    cc.adopt(&program(&(def("f", &big) + &def("g", &big))));
+    cc.spent.insert("f".into(), 50);
+    cc.own.insert("f".into(), 20);
+    cc.spent.insert("g".into(), 70);
+    cc.own.insert("g".into(), 30);
+    // Worker/wrapper splits `f`.
+    let split = def("f", "(f$w n)") + &def("f$w", &big) + &def("g", &big);
+    cc.adopt(&program(&(def("f", &big) + &def("g", &big))));
+    cc.adopt_workers(&program(&split));
+    assert_eq!(cc.spent.get("f"), None);
+    assert_eq!(cc.own.get("f"), None);
+    assert_eq!(cc.spent.get("f$w"), Some(&50));
+    assert_eq!(cc.own.get("f$w"), Some(&20));
+    // Specialization and lambda lifting copy from `g`.
+    let copies =
+        split.clone() + &def("g$s1", &big) + &def("g$l1", "n") + &def("g$w", "(prim add n 1)");
+    cc.adopt(&program(&copies));
+    assert_eq!(cc.spent.get("g"), Some(&70));
+    assert_eq!(cc.own.get("g"), Some(&30));
+    for name in ["g$s1", "g$l1", "g$w"] {
+        assert_eq!(cc.spent.get(name), Some(&70), "{name}");
+        assert_eq!(cc.own.get(name), None, "{name}");
+    }
+    assert_eq!(cc.spent.get("main"), None);
+}
+
+#[test]
+fn case_of_case_copies_count_functions_inlined_deep_in_copies() {
+    // The default of the chain calls `d1`, which calls `d2`, which calls
+    // `more` (each called once): a copy of the rest of the chain inlines
+    // all three, so its size counts their bodies at every depth, not only
+    // the first two (BUG-0281).
+    let chain = |name: &str, first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {e}) (_ {}))",
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Bytes Int#) (lam ((s Bytes)) {e}))\n")
+    };
+    let src = format!(
+        "{BYTES_EQ}(extern key () Bytes)\n{}\
+         (def d2 (-> Bytes Int#) (lam ((s Bytes)) (prim add (more s) 1)))
+         (def d1 (-> Bytes Int#) (lam ((s Bytes)) (prim add (d2 s) 2)))
+         {}(def main Int# (prim add (pick (extern key)) (pick (extern key))))",
+        chain("more", 10, 6, "0"),
+        chain("pick", 0, 10, "(d1 s)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+}
+
+#[test]
+fn lifted_loops_keep_room_for_small_copies() {
+    // `main` spends its allowance on a chain of string tests, and its
+    // local loop `go` (about 280 nodes) is lambda-lifted: `main$go`
+    // inherits all of `main`'s copies, as many as its size, which leaves
+    // no allowance. The copies a binding made itself never use up
+    // CASE_COPY_BUDGET, so the `&&` in the loop still becomes branches
+    // (FEAT-1029): no `Bool` is built or examined (BUG-0281).
+    let mut chain = "0".to_string();
+    for k in (0..16).rev() {
+        chain = format!(
+            "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {chain}) (_ {}))",
+            k + 1
+        );
+    }
+    let big = format!("{}k{}", "(prim add k ".repeat(120), ")".repeat(120));
+    let src = format!(
+        "(data Bool () (False) (True))
+         {BYTES_EQ}(extern key () Bytes)
+         (extern arg () Int#)
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let! (m Int# (extern arg))
+               (let! (s Bytes (extern key))
+                 (let! (r Int# {chain})
+                   (letrec ((go (-> Int# Int#)
+                              (lam ((k Int#))
+                                (case (prim ge k n) (e Int#) Int#
+                                  (0 (let! (t Bool (case (prim lt k 3) (c Int#) Bool
+                                                     (0 (con False ()))
+                                                     (_ (case (prim gt k m) (d Int#) Bool
+                                                          (0 (con False ()))
+                                                          (_ (con True ()))))))
+                                       (case t (u Bool) Int#
+                                         ((False) (go (prim add k 1)))
+                                         ((True) (prim add {big} (go (prim add k 2)))))))
+                                  (_ k)))))
+                     (go r)))))))"
+    );
+    let p = optimized(&src);
+    assert!(
+        p.binds.iter().any(|b| b.name.starts_with("main$")),
+        "{}",
+        print_program(&p)
+    );
+    for b in &p.binds {
+        let e = print::print_expr(&b.expr);
+        assert!(!e.contains("Bool"), "{}: {e}", b.name);
+    }
+}
