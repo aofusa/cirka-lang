@@ -4715,8 +4715,12 @@ fn lifted_like_worker(local: &str) -> String {
 
 #[test]
 fn opt_splits_a_function_whose_lifted_local_is_named_like_a_worker() {
-    // Lifted as `g$w` (`g$c`, `g$io`), the loop made `g` pass for a
-    // wrapper already split, and `g` kept its box (BUG-0284).
+    // Lifted as `g$w`, the loop made `g` pass for a wrapper already split,
+    // and `g` kept its box (BUG-0284). Only `w` fails without the fix
+    // here: with `c`, `g` is split all the same (the loop has no product
+    // result for CPR), and `io` is a guard only, as `io_arity` runs before
+    // lambda lifting and `io::is_wrapper` also checks the body. The `c`
+    // case of CPR is `opt_splits_the_product_result_of_a_lifted_local_named_c`.
     for local in ["w", "c", "io"] {
         let mut p = parse_program(FileId(0), &lifted_like_worker(local)).unwrap();
         assert!(lint::lint_program(&p).is_empty());
@@ -4728,6 +4732,38 @@ fn opt_splits_a_function_whose_lifted_local_is_named_like_a_worker() {
         let m = print::print_expr(&p.bind("main").unwrap().expr);
         assert!(!m.contains("con I#"), "{local}: {m}");
     }
+}
+
+#[test]
+fn opt_splits_the_product_result_of_a_lifted_local_named_c() {
+    // Lifted as `g$c`, the loop passed for a CPR worker already split and
+    // kept returning a boxed pair (BUG-0284). Lifted as `g$c_`, CPR splits
+    // it: nothing else here has a product result.
+    let src = format!(
+        "{STRICT_INT}(data Pair (a b) (P a b))
+         (extern arg () Int#)
+         (def g (-> Int Int#)
+           (lam ((x Int))
+             (case x (xb Int) Int#
+               ((I# v)
+                (letrec ((c (-> Int# Int# (Pair Int Int))
+                           (lam ((i Int#) (a Int#))
+                             (case (prim ge i 10) (e Int#) (Pair Int Int)
+                               (0 (c (prim add i 1) (prim add a i)))
+                               (_ (con P (Int Int) (con I# () a) (con I# () i)))))))
+                  (case (c v 0) (r (Pair Int Int)) Int#
+                    ((P y z) (case y (s Int) Int#
+                      ((I# u) (case z (t Int) Int# ((I# q) (prim add u q))))))))))))
+         (def main Int# (prim add (g (con I# () (extern arg))) (g (con I# () 2))))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(st.lifted >= 1, "{st:?}\n{all}");
+    assert!(st.product_results >= 1, "{st:?}\n{all}");
+    assert!(p.bind("g$c").is_none(), "{all}");
 }
 
 #[test]

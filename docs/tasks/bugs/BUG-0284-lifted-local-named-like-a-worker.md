@@ -65,9 +65,14 @@ BUG-0281 の修正では、case-of-case の複製の引き継ぎだけをパス�
 
 試験 (`crates/cirka-core/src/tests.rs`):
 - `opt_splits_a_function_whose_lifted_local_is_named_like_a_worker`: 上の Core を局所名 `w`・`c`・`io` で最適化し、
-  `st.worker_wrapper >= 1` と `main` に `con I#` がないことを見る。
+  `st.worker_wrapper >= 1` と `main` に `con I#` がないことを見る。修正前に失敗するのは `w` だけ。`c` では
+  `g$w` がないので `g` は分割され、ループに積の結果がないので CPR も関係しない (`g$c` の影響は `g` を wrapper とみなして
+  インライン化することだけで、`main` の `con I#` はどちらでも消える)。`io` は守りとして残す (`io_arity` は λ 持ち上げより
+  前に走り、`io::is_wrapper` は本体の形も見るので、`g$io` を読むものはない)。
+- `opt_splits_the_product_result_of_a_lifted_local_named_c`: 局所名 `c` のループが積を返す。修正前は `g$c` が CPR の
+  worker とみなされて分割されず、`st.product_results` が 0 になる。
 - `lambda_lift_avoids_the_names_of_workers`: λ 持ち上げの後の名前 (`g$w_`・`g$c_`・`g$io_`・`g$u`) と、続く
-  worker/wrapper が `g$w` (`Int# -> Int#`) を作ること。
+  worker/wrapper が `g$w` (`Int# -> Int#`) を作ること。名前の検査として修正前に `c`・`io` でも失敗するのはこの試験。
 - `lifted_names_are_never_in_the_form_of_a_worker`: `lifted_name` と `is_split_form` の表。
 
 フロントエンド: CirkaLang のトレイトのメソッド `impl$T$k$m`・`T$dm$m` はメソッド名が `w`・`c`・`io` のとき同じ形に

@@ -14,6 +14,7 @@ Core の最適化器は worker と wrapper を名前の形で見分ける (最�
 - impl のメソッド: `impl$トレイト$k$メソッド名` (`cirkalang-resolve` の `format!("impl${tname}${k}${n}")`)。
   辞書の束縛 `impl$トレイト$k` もあるので、メソッド名が `w` なら `opt::inline_candidates` は辞書を wrapper とみなす。
   メソッド名が `c` なら `cpr::product_results_limited` はそのメソッドを CPR の worker とみなして分割しない。
+  `opt::inline_candidates` は `f$c` があるときも `f` を wrapper とみなすので、辞書も wrapper とみなされる (`w` と同じ)。
   メソッド名が `io` なら `io` の分割がそのメソッドを飛ばす。
 - デフォルトメソッド: `トレイト$dm$メソッド名`。メソッド名が `c`・`io` のとき同じく飛ばされる (と予想される)。
 
