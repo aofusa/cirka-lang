@@ -677,9 +677,9 @@ private fn queueInfo(family : Int, pPriority : Ptr CFloat) -> C.VkDeviceQueueCre
 -- The features of the device: `robustBufferAccess` (a required feature of
 -- Vulkan 1.0), so that a shader that reads or writes outside a buffer gets
 -- zeros or loses the write, and never touches other memory.
-private fn withFeatures[implicit b : Type](
-  k : Ptr C.VkPhysicalDeviceFeatures -> IO b
-) -> IO b { alloca (\p => enableRobust p >> k p) }
+private fn withFeatures[implicit b : Type](k : Ptr C.VkPhysicalDeviceFeatures -> IO b) -> IO b {
+  alloca (\p => enableRobust p >> k p)
+}
 
 private fn enableRobust(p : Ptr C.VkPhysicalDeviceFeatures) -> IO () {
   memset (castPtr p) 0 (MkCSize (sizeOf p))
@@ -1192,12 +1192,7 @@ data PushKind { WordAny; WordInt; WordFloat; }
 -- A compute pipeline: its shader takes `buffers` storage buffers (set 0,
 -- bindings 0, 1, ...) and 32-bit push constants of the given kinds.
 data Pipeline(s : Region) {
-  private MkPipeline
-    C.VkPipeline
-    C.VkPipelineLayout
-    C.VkDescriptorSetLayout
-    Int
-    (List PushKind);
+  private MkPipeline C.VkPipeline C.VkPipelineLayout C.VkDescriptorSetLayout Int (List PushKind);
 }
 
 private fn moduleInfo(bytes : Int, code : Ptr CUInt) -> C.VkShaderModuleCreateInfo {
@@ -1944,10 +1939,7 @@ private fn withUndo[implicit a : Type](
   m : IO (Result VkError a)
 ) -> IO (Result VkError a) { m >>= \r => undone undo r }
 
-private fn undone[implicit a : Type](
-  undo : IO (),
-  x1 : Result VkError a
-) -> IO (Result VkError a) {
+private fn undone[implicit a : Type](undo : IO (), x1 : Result VkError a) -> IO (Result VkError a) {
   match x1 {
     Err e => undo >> pure (Err e);
     Ok x => pure (Ok x);
@@ -1975,9 +1967,7 @@ private fn buildSub[implicit s : _](
               (thenIO
                 (recordAll cmd steps sets)
                 (\_ =>
-                  thenIO
-                    (submitCommand queue cmd fence)
-                    (\_ => pure (Ok (MkSub cmd sets))))))))
+                  thenIO (submitCommand queue cmd fence) (\_ => pure (Ok (MkSub cmd sets))))))))
 }
 
 private fn allocCommand(
@@ -2028,12 +2018,13 @@ private fn allocSetsFor[implicit s : _](
 ) -> IO (Result VkError (List C.VkDescriptorSet)) {
   match st {
     StepCopy _ _ => allocSets dev pool rest;
-    StepRun p args _ _ _ _ => thenIO
-      (allocSet dev pool p args)
-      (\set =>
-        withUndo
-          (freeSets dev pool (set :: Nil))
-          (thenIO (allocSets dev pool rest) (\more => pure (Ok (set :: more)))));
+    StepRun p args _ _ _ _ =>
+      thenIO
+        (allocSet dev pool p args)
+        (\set =>
+          withUndo
+            (freeSets dev pool (set :: Nil))
+            (thenIO (allocSets dev pool rest) (\more => pure (Ok (set :: more)))));
   }
 }
 
