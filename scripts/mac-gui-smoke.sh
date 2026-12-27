@@ -1,0 +1,366 @@
+#!/bin/sh
+# Builds and runs the SDL3 samples on a Mac (FEAT-0335, docs/design/
+# 21-gui-input-audio.md §8.2 and §8.3, 15-gpu-and-remote.md §3.2.5). CI does
+# not run it (it opens a window): the main session runs it on the Mac, in the
+# session of a logged-in user, through `scripts/remote.sh mac run`.
+#
+#   sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME...]
+#
+#   WORK      the work directory, under the repository's `_remote/` (made
+#             if it is missing; its results/, runs/, bin/, build/ and tmp/
+#             are replaced). Nothing is written outside it, the ARTIFACT
+#             directory (only `chmod u+x` on its `cirka`) and the checkout
+#   ARTIFACT  the unpacked artifact `cross-macos` (`scripts/build-cross.sh
+#             macos --runtime`): `cirka`, `rt/<triple>/libcirka_rt.a` and
+#             `sdl3/` (`SDL3.framework` and `libSDL3.dylib`)
+#   NAME...   the samples to run, of gui_triangle, gui_input_echo and
+#             gui_audio_tone. Without any: gui_triangle, then gui_audio_tone.
+#             gui_input_echo is interactive (it prints events until its
+#             window is closed): it is built always and run only when named
+#
+# The Mac needs Apple's clang (the Command Line Tools), perl (the time
+# limits) and the Vulkan SDK with MoltenVK: VULKAN_SDK must name it (the
+# directory with lib/libvulkan.dylib; the script stops with a message when it
+# is unset). SDL3 is not installed on the Mac: it comes from ARTIFACT/sdl3.
+# Nothing is fetched (no network).
+#
+# Each sample of tests/cirkalang/gui/ is built with the universal2 `cirka`
+# of the artifact, as scripts/mac-run-tests.sh builds a program (the runtime
+# `rt/<triple>` of this Mac, CIRKA_CLANG=clang, CIRKA_LIB_DIR=<checkout>/lib/
+# cirkalang), with `-L` and an rpath for ARTIFACT/sdl3 and for
+# $VULKAN_SDK/lib, so that `-lSDL3` and `-lvulkan` link and both load at run
+# time. SDL3's install name is @rpath/SDL3.framework/Versions/A/SDL3.
+#
+# Runs, each in <WORK>/runs/<name> with no standard input, CIRKA_LEAK_CHECK=1
+# and CIRKA_STATS=1, TMPDIR in <WORK>/tmp:
+# - gui_triangle: 120 frames (CIRKA_GUI_FRAMES, digits only, sets another
+#   number), `--no-validation` when the Vulkan SDK has no validation layer;
+#   time limit 90 s. It passes when the exit code is 0 and it wrote
+#   gui_triangle.png (copied to <WORK>/results/)
+# - gui_audio_tone: time limit 30 s; it passes when the exit code is 0
+# - gui_input_echo (only when named): time limit 300 s; it passes when the
+#   exit code is 0 (the window was closed)
+# MoltenVK's ICD file and the SDK's layers are put in VK_ICD_FILENAMES,
+# VK_DRIVER_FILES and VK_LAYER_PATH when they are not set already.
+#
+# A sample passes on its exit code (and the PNG): nothing here reads what it
+# printed. In particular the audio sample's "underrun 0" is not a pass
+# condition: the device's clock and the program's push are not tied, so the
+# count of underruns is a measurement, not a result (21-gui-input-audio.md
+# §5.5). A leak report of the runtime in the standard error is shown with the
+# result but does not fail it (the Vulkan loader and MoltenVK own memory the
+# runtime does not see).
+#
+# Writes <WORK>/results/<name>.build.out, .build.err, .stdout, .stderr and
+# .exit, <WORK>/results/gui_triangle.png, and <WORK>/results/summary.tsv
+# (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
+# built B of 3; N run: P passed, F failed (results in DIR)`; the exit status
+# is 1 when a build or a run failed, 2 for a wrong use or a missing tool,
+# else 0.
+#
+# Written for macOS's /bin/sh (bash 3.2 in POSIX mode): no arrays, no
+# here-documents, no `local`, no GNU options of date, stat, sed or timeout.
+
+LC_ALL=C
+export LC_ALL
+NO_COLOR=1
+export NO_COLOR
+
+usage() {
+    echo "usage: sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME...]" >&2
+}
+
+die() {
+    echo "mac-gui-smoke: $*" >&2
+    exit 2
+}
+
+[ "$#" -ge 2 ] || {
+    usage
+    exit 2
+}
+work_arg=$1
+art_arg=$2
+shift 2
+
+samples="gui_triangle gui_input_echo gui_audio_tone"
+if [ "$#" = 0 ]; then
+    to_run="gui_triangle gui_audio_tone"
+else
+    to_run=
+    for want in "$@"; do
+        case " $samples " in
+            *" $want "*) to_run="$to_run $want" ;;
+            *) die "unknown sample $want (one of $samples)" ;;
+        esac
+    done
+fi
+
+[ "$(uname -s)" = Darwin ] || die "this runs on macOS only"
+case $(uname -m) in
+    arm64 | aarch64) triple=aarch64-apple-darwin ;;
+    x86_64) triple=x86_64-apple-darwin ;;
+    *) die "unknown machine: $(uname -m)" ;;
+esac
+
+case $0 in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+root=$(cd "$script_dir/.." && pwd -P) || die "cannot find the checkout"
+cwd=$(pwd -P)
+
+# The work directory: lexically inside <checkout>/_remote/, below it. A
+# leading `./` and a trailing `/` are taken off.
+while :; do
+    case $work_arg in
+        ./?*) work_arg=${work_arg#./} ;;
+        ?*/) work_arg=${work_arg%/} ;;
+        *) break ;;
+    esac
+done
+case $work_arg in
+    /*) work=$work_arg ;;
+    *) work=$cwd/$work_arg ;;
+esac
+case $work in
+    *..* | *//* | */) die "the work directory has '..', '//' or a trailing '/': $work_arg" ;;
+esac
+case $work in
+    "$root"/_remote/?*) ;;
+    *) die "the work directory must be a directory under $root/_remote/" ;;
+esac
+mkdir -p "$work" || die "cannot make the work directory"
+work=$(cd "$work" && pwd -P) || die "cannot enter the work directory"
+case $work in
+    "$root"/_remote/?*) ;;
+    *) die "the work directory resolves outside $root/_remote/" ;;
+esac
+
+# From here on, every temporary file is inside the work directory.
+rm -rf "${work:?}/results" "${work:?}/runs" "${work:?}/bin" "${work:?}/build" "${work:?}/tmp"
+mkdir -p "$work/results" "$work/runs" "$work/bin" "$work/build" "$work/tmp" ||
+    die "cannot make the directories of the work directory"
+TMPDIR=$work/tmp
+export TMPDIR
+
+art=$(cd "$art_arg" 2>/dev/null && pwd -P) || die "no artifact directory: $art_arg"
+cirka=$art/cirka
+rt=$art/rt/$triple
+sdl3=$art/sdl3
+[ -f "$cirka" ] || die "no $cirka (the artifact cross-macos, unpacked)"
+[ -x "$cirka" ] || chmod u+x "$cirka" || die "cannot make $cirka executable"
+[ -f "$rt/libcirka_rt.a" ] || die "no $rt/libcirka_rt.a (build-cross.sh macos --runtime)"
+[ -f "$sdl3/libSDL3.dylib" ] || die "no $sdl3/libSDL3.dylib (build-cross.sh macos --runtime)"
+[ -f "$sdl3/SDL3.framework/Versions/A/SDL3" ] || die "no $sdl3/SDL3.framework/Versions/A/SDL3 (build-cross.sh macos --runtime)"
+
+# The Vulkan SDK (MoltenVK): the loader to link and to load.
+[ -n "${VULKAN_SDK-}" ] ||
+    die "VULKAN_SDK is not set: install the Vulkan SDK for macOS (it has MoltenVK) and set VULKAN_SDK to its macOS directory (the one with lib/libvulkan.dylib), as its setup-env.sh does"
+vk=$VULKAN_SDK
+vk_found=
+for lib in "$vk"/lib/libvulkan*.dylib; do
+    [ -e "$lib" ] && vk_found=$lib
+done
+[ -n "$vk_found" ] || die "VULKAN_SDK is $vk, which has no lib/libvulkan*.dylib"
+vk_lib=$vk/lib
+# The paths go into `-Wl,-rpath,...`: no comma.
+case "$sdl3$vk_lib" in
+    *,*) die "a path with a comma cannot go into an rpath: $sdl3 $vk_lib" ;;
+esac
+no_validation=
+if [ -f "$vk/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" ]; then
+    :
+elif [ -f "$vk/etc/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" ]; then
+    :
+else
+    no_validation=--no-validation
+fi
+icd=$vk/share/vulkan/icd.d/MoltenVK_icd.json
+if [ -f "$icd" ]; then
+    : "${VK_ICD_FILENAMES:=$icd}"
+    : "${VK_DRIVER_FILES:=$icd}"
+    export VK_ICD_FILENAMES VK_DRIVER_FILES
+fi
+if [ -d "$vk/share/vulkan/explicit_layer.d" ]; then
+    : "${VK_LAYER_PATH:=$vk/share/vulkan/explicit_layer.d}"
+    export VK_LAYER_PATH
+fi
+
+frames=${CIRKA_GUI_FRAMES:-120}
+case $frames in
+    "" | *[!0-9]*) die "CIRKA_GUI_FRAMES must be digits, not '$frames'" ;;
+esac
+
+command -v perl >/dev/null 2>&1 || die "perl is needed for the time limits"
+: "${CIRKA_CLANG:=clang}"
+command -v "$CIRKA_CLANG" >/dev/null 2>&1 || die "no $CIRKA_CLANG (install the Command Line Tools)"
+unset CIRKA_TARGET
+CIRKA_RUNTIME_DIR=$rt
+CIRKA_LIB_DIR=$root/lib/cirkalang
+export CIRKA_CLANG CIRKA_RUNTIME_DIR CIRKA_LIB_DIR
+
+echo "mac-gui-smoke: target $triple"
+echo "mac-gui-smoke: work $work"
+echo "mac-gui-smoke: artifact $art"
+echo "mac-gui-smoke: Vulkan SDK $vk${no_validation:+ (no validation layer: --no-validation)}"
+"$cirka" --version </dev/null || die "$cirka does not run"
+"$CIRKA_CLANG" --version </dev/null 2>&1 | sed -n '1p'
+
+passed=0
+failed=0
+built=0
+ran=0
+summary=$work/results/summary.tsv
+printf 'name\texit\tresult\treason\n' >"$summary"
+
+# with_timeout SECONDS COMMAND ARGS...: runs the command (exec'd, without a
+# shell) in a process group of its own, under a watchdog that kills the
+# group with SIGKILL (which no program can block) after the time and ends
+# with status 142: the compiler and the linker that `cirka build` starts
+# go too. Else the status of the command, or 128 plus its signal, as sh
+# reports them. A HUP, INT or TERM of the watchdog (a session that drops)
+# kills the group as well; only a SIGKILL of perl leaves the command.
+with_timeout() {
+    wt_secs=$1
+    shift
+    perl -e 'my $t = shift;
+my $pid = fork;
+defined $pid or die "fork: $!";
+if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "exec: $!\n"; exit 127 }
+sub stop { kill -9, $pid; kill 9, $pid; waitpid $pid, 0; exit $_[0] }
+$SIG{ALRM} = sub { stop(142) };
+$SIG{HUP} = sub { stop(129) };
+$SIG{INT} = sub { stop(130) };
+$SIG{TERM} = sub { stop(143) };
+alarm $t;
+waitpid $pid, 0;
+my $s = $?;
+exit($s & 127 ? 128 + ($s & 127) : $s >> 8);' "$wt_secs" "$@"
+}
+
+# record NAME EXIT RESULT REASON: one line of the summary and of the output.
+record() {
+    rc_reason=$(printf '%s' "$4" | tr '\t\r\n' '   ' | cut -c1-300)
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$rc_reason" >>"$summary"
+    if [ -n "$rc_reason" ]; then
+        printf '%-5s %s (%s): %s\n' "$3" "$1" "$2" "$rc_reason"
+    else
+        printf '%-5s %s (%s)\n' "$3" "$1" "$2"
+    fi
+}
+
+# first_error FILE: the first error line of a diagnostic output, in $first.
+first_error() {
+    first=$(grep -E -m 1 '^(error|Error|cirka|clang|ld)' "$1" 2>/dev/null | cut -c1-200)
+    [ -n "$first" ] || first=$(sed -n '1p' "$1" 2>/dev/null | cut -c1-200)
+}
+
+# exit_note CODE: " (timed out)" for 142 (the watchdog's), " (signal N)" for
+# another code above 128.
+exit_note() {
+    note=
+    if [ "$1" = 142 ]; then
+        note=" (timed out)"
+    elif [ "$1" -gt 128 ] 2>/dev/null; then
+        note=" (signal $(($1 - 128)))"
+    fi
+}
+
+# build_sample NAME: builds the sample with the runtime of this Mac, SDL3
+# from the artifact and the Vulkan loader of the SDK. Sets $built_ok.
+build_sample() {
+    bs_name=$1
+    bs_src=$root/tests/cirkalang/gui/$bs_name.cirka
+    bs_res=$work/results/$bs_name
+    built_ok=0
+    if [ ! -f "$bs_src" ]; then
+        failed=$((failed + 1))
+        record "$bs_name" none fail "no $bs_src"
+        return
+    fi
+    (cd "$work" && with_timeout 600 "$cirka" build --runtime=release \
+        "--build-dir=$work/build/$bs_name" \
+        "-L$sdl3" "-L$vk_lib" "-Wl,-rpath,$sdl3" "-Wl,-rpath,$vk_lib" \
+        -o "$work/bin/$bs_name" "$bs_src") </dev/null >"$bs_res.build.out" 2>"$bs_res.build.err"
+    bs_code=$?
+    if [ "$bs_code" != 0 ]; then
+        first_error "$bs_res.build.err"
+        exit_note "$bs_code"
+        failed=$((failed + 1))
+        record "$bs_name" build fail "build failed with exit code $bs_code$note: $first"
+        return
+    fi
+    if [ ! -x "$work/bin/$bs_name" ]; then
+        failed=$((failed + 1))
+        record "$bs_name" build fail "the build made no executable"
+        return
+    fi
+    built=$((built + 1))
+    built_ok=1
+}
+
+# run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
+# limit and judges its exit code (and the PNG of gui_triangle).
+run_sample() {
+    rs_name=$1
+    rs_secs=$2
+    shift 2
+    rs_res=$work/results/$rs_name
+    rs_dir=$work/runs/$rs_name
+    mkdir -p "$rs_dir"
+    ran=$((ran + 1))
+    (cd "$rs_dir" && with_timeout "$rs_secs" env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/$rs_name" "$@") \
+        </dev/null >"$rs_res.stdout" 2>"$rs_res.stderr"
+    rs_code=$?
+    printf '%s\n' "$rs_code" >"$rs_res.exit"
+    rs_result=pass
+    rs_reason=
+    if [ "$rs_code" != 0 ]; then
+        rs_result=fail
+        exit_note "$rs_code"
+        rs_reason="exit code $rs_code$note"
+    fi
+    if [ "$rs_name" = gui_triangle ]; then
+        if [ -s "$rs_dir/gui_triangle.png" ]; then
+            cp "$rs_dir/gui_triangle.png" "$work/results/gui_triangle.png"
+        else
+            rs_result=fail
+            rs_reason="${rs_reason:+$rs_reason; }no gui_triangle.png"
+        fi
+    fi
+    if grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr"; then
+        rs_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr" | cut -c1-120)
+        rs_reason="${rs_reason:+$rs_reason; }runtime report (not judged): $rs_leak"
+    fi
+    if [ "$rs_result" = pass ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+    fi
+    record "$rs_name" "$rs_code" "$rs_result" "$rs_reason"
+}
+
+start=$(date +%s)
+for name in $samples; do
+    build_sample "$name"
+done
+for name in $to_run; do
+    [ -x "$work/bin/$name" ] || continue
+    case $name in
+        gui_triangle) run_sample gui_triangle 90 "$frames" $no_validation ;;
+        gui_audio_tone) run_sample gui_audio_tone 30 ;;
+        gui_input_echo) run_sample gui_input_echo 300 ;;
+    esac
+done
+end=$(date +%s)
+
+echo "mac-gui-smoke: built $built of 3; $ran run: $passed passed, $failed failed (results in $work/results, $((end - start)) s)"
+if [ "$failed" != 0 ]; then
+    exit 1
+fi
+if [ "$ran" = 0 ]; then
+    echo "mac-gui-smoke: nothing ran (no sample was built that was asked for)" >&2
+    exit 1
+fi
+exit 0

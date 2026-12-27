@@ -3305,3 +3305,434 @@ fn the_macos_runner_refuses_paths_outside_its_directories() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("debug/libcirka_rt.a"), "{err}");
 }
+
+// ---- scripts/mac-gui-smoke.sh (FEAT-0335) ----
+
+/// The smoke script works with the shell of macOS (bash 3.2 as `sh`): no
+/// feature of newer bash or of GNU tools, no network, and it parses with
+/// `sh` and `bash --posix`. Its header says that "underrun 0" is not a pass
+/// condition (21-gui-input-audio.md §5.5).
+#[test]
+fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
+    let sh = read("scripts/mac-gui-smoke.sh");
+    assert!(sh.starts_with("#!/bin/sh\n"));
+    let code: String = sh
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for refused in [
+        "[[",
+        "declare ",
+        "typeset ",
+        "local ",
+        "mapfile",
+        "readarray",
+        "<<",
+        "<(",
+        ",,}",
+        "^^}",
+        "${!",
+        "date -d",
+        "sed -i",
+        "stat -c",
+        "readlink -f",
+        " timeout ",
+        "xargs -r",
+        "curl",
+        "wget",
+        "brew ",
+        "rm -rf /",
+        "$HOME",
+        "~/",
+    ] {
+        assert!(!code.contains(refused), "mac-gui-smoke.sh uses {refused:?}");
+    }
+    for want in [
+        "uname -m",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "CIRKA_CLANG",
+        "CIRKA_RUNTIME_DIR=$rt",
+        "CIRKA_LIB_DIR=$root/lib/cirkalang",
+        "\"$root\"/_remote/?*",
+        "VULKAN_SDK is not set",
+        "\"-L$sdl3\" \"-L$vk_lib\" \"-Wl,-rpath,$sdl3\" \"-Wl,-rpath,$vk_lib\"",
+        "CIRKA_LEAK_CHECK=1 CIRKA_STATS=1",
+        "run_sample gui_triangle 90 \"$frames\" $no_validation",
+        "run_sample gui_audio_tone 30",
+        "run_sample gui_input_echo 300",
+        "gui_triangle.png",
+        "--no-validation",
+        "VK_ICD_FILENAMES",
+        "VK_LAYER_PATH",
+        "alarm $t",
+        "kill 9",
+        "mac-gui-smoke: built $built of 3; $ran run: $passed passed, $failed failed",
+    ] {
+        assert!(sh.contains(want), "mac-gui-smoke.sh lacks {want:?}");
+    }
+    assert!(
+        sh.contains("\"underrun 0\" is not a pass\n# condition"),
+        "the header says that underrun 0 is not a pass condition"
+    );
+    for shell in ["sh", "bash"] {
+        let mut cmd = Command::new(shell);
+        if shell == "bash" {
+            cmd.arg("--posix");
+        }
+        let r = cmd
+            .arg("-n")
+            .arg(root().join("scripts/mac-gui-smoke.sh"))
+            .output();
+        let Ok(r) = r else { continue };
+        assert!(
+            r.status.success(),
+            "{shell} -n: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    // The names it builds are the files of tests/cirkalang/gui/, and it
+    // links SDL3 and the Vulkan loader by the names the libraries give.
+    assert!(sh.contains("samples=\"gui_triangle gui_input_echo gui_audio_tone\""));
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        assert!(
+            root()
+                .join(format!("tests/cirkalang/gui/{name}.cirka"))
+                .is_file()
+        );
+    }
+    // The frames and the flag it passes are the sample's arguments.
+    let triangle = read("tests/cirkalang/gui/gui_triangle.cirka");
+    assert!(triangle.contains("\"--no-validation\""));
+    assert!(triangle.contains("gui_triangle.png"));
+}
+
+/// A `cirka` that builds a shell script in place of a sample: it logs its
+/// arguments, fails for the sample named by FAKE_BREAK, and the script it
+/// makes logs what it is given and what it must not run, writes the PNG of
+/// gui_triangle (not with FAKE_NO_PNG) and exits 3 when FAKE_FAIL names it.
+const FAKE_GUI_CIRKA: &str = r##"#!/bin/sh
+if [ "$1" = --version ]; then echo "CirkaLang vfake"; exit 0; fi
+[ "$1" = build ] || exit 9
+shift
+echo "build $*" >> "$TMPDIR/fake.log"
+out=; src=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift ;;
+        -*) ;;
+        *) src=$1 ;;
+    esac
+    shift
+done
+name=${src##*/}
+name=${name%.cirka}
+if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; exit 1; fi
+{
+    echo '#!/bin/sh'
+    echo "[ \"\${FAKE_FAIL-}\" = $name ] && exit 3"
+    case $name in
+        gui_triangle)
+            echo 'echo "frames $*"'
+            echo 'echo "args $*" >> "$TMPDIR/prog.log"'
+            echo 'case ${FAKE_NO_PNG-} in "") printf png > gui_triangle.png ;; esac'
+            ;;
+        gui_audio_tone)
+            echo 'echo "underrun 7"'
+            echo 'echo audio >> "$TMPDIR/prog.log"'
+            ;;
+        gui_input_echo)
+            echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
+            ;;
+    esac
+    echo 'exit 0'
+} > "$out"
+chmod +x "$out"
+"##;
+
+/// A checkout for the smoke script (its check for macOS replaced, so that
+/// it runs here): the script, the three samples, the artifact `cross-macos`
+/// with the fake `cirka`, the runtime for both triples and `sdl3/`, a fake
+/// Vulkan SDK without the validation layer, and a fake `clang`.
+fn gui_smoke_checkout(name: &str) -> Tmp {
+    let co = fresh(name);
+    let script = read("scripts/mac-gui-smoke.sh");
+    let check = "[ \"$(uname -s)\" = Darwin ] || die \"this runs on macOS only\"";
+    assert!(script.contains(check));
+    put(
+        &co,
+        "scripts/mac-gui-smoke.sh",
+        &script.replace(check, "true"),
+    );
+    std::fs::create_dir_all(co.join("lib/cirkalang")).unwrap();
+    for n in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        put(&co, &format!("tests/cirkalang/gui/{n}.cirka"), "x\n");
+    }
+    for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        put(&co, &format!("art/rt/{t}/libcirka_rt.a"), "!<arch>\n");
+    }
+    put(&co, "art/cirka", FAKE_GUI_CIRKA);
+    make_executable(&co.join("art/cirka"));
+    put(&co, "art/sdl3/libSDL3.dylib", "x");
+    put(&co, "art/sdl3/SDL3.framework/Versions/A/SDL3", "x");
+    put(&co, "vk/lib/libvulkan.1.dylib", "x");
+    put(&co, "vk/share/vulkan/icd.d/MoltenVK_icd.json", "{}");
+    put(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
+    make_executable(&co.join("bin/clang"));
+    co
+}
+
+/// Runs the smoke script of `co` with `args`, with the fake Vulkan SDK
+/// unless `sdk` is None, and `env` set: status, stdout, stderr.
+fn gui_smoke(
+    co: &Path,
+    sdk: Option<&str>,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> (i32, String, String) {
+    let mut cmd = Command::new("sh");
+    cmd.arg("scripts/mac-gui-smoke.sh")
+        .args(args)
+        .current_dir(co)
+        .env("CIRKA_CLANG", co.join("bin/clang"))
+        .env_remove("VULKAN_SDK")
+        .env_remove("VK_ICD_FILENAMES")
+        .env_remove("VK_DRIVER_FILES")
+        .env_remove("VK_LAYER_PATH")
+        .env_remove("CIRKA_GUI_FRAMES");
+    if let Some(sdk) = sdk {
+        // The script uses the path as it is given: the real one, as the
+        // artifact's, so that the log can be compared.
+        cmd.env("VULKAN_SDK", co.canonicalize().unwrap().join(sdk));
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let r = cmd.output().unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// The smoke script builds the three samples with SDL3 from the artifact and
+/// the Vulkan loader of the SDK, runs the triangle and the tone (the echo only
+/// when named), judges the exit code and the PNG and never the output
+/// (`underrun 7` passes), and keeps its results in its directory.
+#[test]
+fn the_macos_smoke_script_builds_runs_and_judges_the_exit_codes() {
+    let co = gui_smoke_checkout("mac-gui-smoke");
+    let real = co.canonicalize().unwrap();
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g/", "art"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  gui_triangle (0)\n",
+        "pass  gui_audio_tone (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(
+        !out.contains("gui_input_echo ("),
+        "the echo is not run: {out}"
+    );
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    assert_eq!(
+        std::fs::read_to_string(results.join("gui_audio_tone.stdout")).unwrap(),
+        "underrun 7\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(results.join("gui_triangle.exit")).unwrap(),
+        "0\n"
+    );
+    assert_eq!(
+        std::fs::read(results.join("gui_triangle.png")).unwrap(),
+        b"png"
+    );
+    let summary = std::fs::read_to_string(results.join("summary.tsv")).unwrap();
+    assert!(
+        summary.starts_with("name\texit\tresult\treason\n"),
+        "{summary}"
+    );
+    assert!(summary.contains("gui_triangle\t0\tpass\t"), "{summary}");
+    // The build: the runtime of this Mac, SDL3 and the loader on `-L` and in
+    // the rpath, one build per sample.
+    let log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert_eq!(log.lines().count(), 3, "{log}");
+    for want in [
+        format!("-L{}/art/sdl3 ", real.display()),
+        format!("-L{}/vk/lib ", real.display()),
+        format!("-Wl,-rpath,{}/art/sdl3 ", real.display()),
+        format!("-Wl,-rpath,{}/vk/lib ", real.display()),
+        "--runtime=release ".to_string(),
+        "tests/cirkalang/gui/gui_triangle.cirka".to_string(),
+    ] {
+        assert!(log.contains(&want), "no {want:?} in\n{log}");
+    }
+    // 120 frames, and no validation layer in this SDK; the tone has none.
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert!(prog.contains("args 120 --no-validation\n"), "{prog}");
+    assert!(
+        prog.contains("audio\n") && !prog.contains("echo ran"),
+        "{prog}"
+    );
+    // Named: only the echo (built with the others), run once.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "gui_input_echo"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  gui_input_echo (0)\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert_eq!(
+        prog, "echo ran\n",
+        "the results of an older run are replaced"
+    );
+    assert!(!results.join("gui_triangle.png").exists());
+    // The frames, and a validation layer in the SDK.
+    put(
+        &co,
+        "vk/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json",
+        "{}",
+    );
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("CIRKA_GUI_FRAMES", "7")],
+        &["_remote/g", "art", "gui_triangle"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert_eq!(prog, "args 7\n");
+    assert!(!out.contains("no validation layer"), "{out}");
+    // Nothing is made outside the work directory.
+    let mut made: Vec<String> = std::fs::read_dir(&co)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    made.sort();
+    assert_eq!(
+        made,
+        ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
+/// A sample that exits with a code, a triangle without its PNG and a build
+/// that fails are failures; the other samples still run.
+#[test]
+fn the_macos_smoke_script_fails_on_a_bad_exit_a_missing_png_and_a_bad_build() {
+    let co = gui_smoke_checkout("mac-gui-smoke-fail");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_FAIL", "gui_audio_tone")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_audio_tone (3): exit code 3\n")
+            && out.contains("pass  gui_triangle (0)\n")
+            && out.contains("2 run: 1 passed, 1 failed"),
+        "{out}"
+    );
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_PNG", "1")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_triangle (0): no gui_triangle.png\n"),
+        "{out}"
+    );
+    assert!(!co.join("_remote/g/results/gui_triangle.png").exists());
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_BREAK", "gui_input_echo")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_input_echo (build): build failed with exit code 1: error[E0001]: bad program\n")
+            && out.contains("built 2 of 3; 2 run: 2 passed, 1 failed"),
+        "{out}"
+    );
+    // A sample that did not build is not run when asked for.
+    let (code, out, _) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_BREAK", "gui_input_echo")],
+        &["_remote/g", "art", "gui_input_echo"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("nothing ran") || out.contains("built 2 of 3; 0 run"),
+        "{out}"
+    );
+}
+
+/// The script stops before it builds when the Vulkan SDK is not named, the
+/// artifact has no SDL3, the work directory is outside `_remote/`, the name
+/// is not a sample or the frames are not a number.
+#[test]
+fn the_macos_smoke_script_refuses_what_it_cannot_run() {
+    let co = gui_smoke_checkout("mac-gui-smoke-guards");
+    let cases: [(Option<&str>, &[(&str, &str)], Vec<&str>, &str); 7] = [
+        (None, &[], vec!["_remote/g", "art"], "VULKAN_SDK is not set"),
+        (
+            Some("art"),
+            &[],
+            vec!["_remote/g", "art"],
+            "has no lib/libvulkan*.dylib",
+        ),
+        (
+            Some("vk"),
+            &[],
+            vec!["_remote/g", "art", "gui_other"],
+            "unknown sample gui_other",
+        ),
+        (
+            Some("vk"),
+            &[],
+            vec!["_remote", "art"],
+            "must be a directory under",
+        ),
+        (Some("vk"), &[], vec!["_remote/a/../b", "art"], "has '..'"),
+        (
+            Some("vk"),
+            &[("CIRKA_GUI_FRAMES", "12x")],
+            vec!["_remote/g", "art"],
+            "must be digits",
+        ),
+        (Some("vk"), &[], vec!["_remote/g"], "usage:"),
+    ];
+    for (sdk, env, args, why) in cases {
+        let (code, out, err) = gui_smoke(&co, sdk, env, &args);
+        assert_eq!(code, 2, "{args:?}: {out}\n{err}");
+        assert!(err.contains(why), "{args:?}: {err}");
+        assert!(!out.contains("pass "), "{args:?}: {out}");
+    }
+    assert!(
+        !co.join("_remote/g/tmp/fake.log").exists(),
+        "nothing was built"
+    );
+    std::fs::remove_file(co.join("art/sdl3/libSDL3.dylib")).unwrap();
+    let (code, _, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("libSDL3.dylib"), "{err}");
+    assert!(
+        !co.join("_remote/g/tmp/fake.log").exists(),
+        "nothing was built"
+    );
+}
