@@ -492,14 +492,14 @@ fn quantized_dot_of_blocks_with_minus_128_is_exact() {
     let mut y = [0u8; 34];
     y[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
     for (j, v) in y[2..].iter_mut().enumerate() {
-        *v = if j % 2 == 0 { 0x80 } else { 0x7f };
+        *v = if j.is_multiple_of(2) { 0x80 } else { 0x7f };
     }
     // Elements j < 16 use the low nibbles (-8), j >= 16 the high ones (7);
     // y[j] alternates -128, 127.
     let mut expected = 0i64;
     for j in 0..32usize {
         let q: i64 = if j < 16 { -8 } else { 7 };
-        let v: i64 = if j % 2 == 0 { -128 } else { 127 };
+        let v: i64 = if j.is_multiple_of(2) { -128 } else { 127 };
         expected += q * v;
     }
     assert_eq!(dot_q4_0_q8_0(&x, &y, 32), Ok(expected as f32));
