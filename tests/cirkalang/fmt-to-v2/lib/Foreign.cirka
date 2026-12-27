@@ -16,6 +16,11 @@ data CInt = MkCInt Int deriving (Eq, Ord, Show)
 data CUInt = MkCUInt Int deriving (Eq, Ord, Show)
 data CLong = MkCLong Int deriving (Eq, Ord, Show)
 data CULong = MkCULong Int deriving (Eq, Ord, Show)
+-- `long long` and `unsigned long long`: 64 bits on every target, also
+-- where `long` has 32 (bindings write every 64-bit C integer type but
+-- `long` with these, 08-ffi.md §7.5).
+data CLLong = MkCLLong Int deriving (Eq, Ord, Show)
+data CULLong = MkCULLong Int deriving (Eq, Ord, Show)
 data CSize = MkCSize Int deriving (Eq, Ord, Show)
 data CSSize = MkCSSize Int deriving (Eq, Ord, Show)
 data CFloat = MkCFloat Float deriving (Eq, Ord, Show)
@@ -29,6 +34,13 @@ fromCInt (MkCInt n) = n
 
 fromCLong : CLong -> Int
 fromCLong (MkCLong n) = n
+
+fromCLLong : CLLong -> Int
+fromCLLong (MkCLLong n) = n
+
+-- The 64 bits as an `Int` (negative from 2^63).
+fromCULLong : CULLong -> Int
+fromCULLong (MkCULLong n) = n
 
 fromCSize : CSize -> Int
 fromCSize (MkCSize n) = n
@@ -289,6 +301,20 @@ impl Storable CULong where
   peek p = fmap MkCULong (peekI 6 p)
   poke p (MkCULong v) = pokeI 6 p v
   zeroed = MkCULong 0
+
+impl Storable CLLong where
+  sizeOf _ = 8
+  alignment _ = 8
+  peek p = fmap MkCLLong (peekI 6 p)
+  poke p (MkCLLong v) = pokeI 6 p v
+  zeroed = MkCLLong 0
+
+impl Storable CULLong where
+  sizeOf _ = 8
+  alignment _ = 8
+  peek p = fmap MkCULLong (peekI 6 p)
+  poke p (MkCULLong v) = pokeI 6 p v
+  zeroed = MkCULLong 0
 
 impl Storable CSize where
   sizeOf _ = 8

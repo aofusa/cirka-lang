@@ -78,7 +78,14 @@ fn dockerfiles_have_the_stages_and_pins() {
         (
             "docker/Dockerfile.macos",
             "messense/cargo-zigbuild",
-            &["tool-builder", "cacher", "builder", "artifact"][..],
+            &[
+                "tool-builder",
+                "cacher",
+                "sdl3",
+                "moltenvk",
+                "builder",
+                "artifact",
+            ][..],
             "-p \"$p\"",
         ),
     ] {
@@ -333,7 +340,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -456,6 +463,36 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
         run.calls
     );
     assert!(out.join("rt").is_dir());
+    // The SDL3 of the Mac (FEAT-0335) comes with the runtime, on macOS only.
+    assert!(
+        run.calls.iter().any(|c| c.starts_with("cp fakecid:/sdl3 ")),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("sdl3").is_dir());
+    // So does MoltenVK's (P4-4f2): the Mac has no Vulkan SDK.
+    assert!(
+        run.calls
+            .iter()
+            .any(|c| c.starts_with("cp fakecid:/moltenvk ")),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("moltenvk").is_dir());
+    let win = fresh("runtime-win-out");
+    let run = build_cross(
+        "script-rt-win",
+        &["windows", "--runtime", "--out", win.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        !run.calls.iter().any(|c| c.contains(":/sdl3")),
+        "{:?}",
+        run.calls
+    );
+    assert!(!win.join("sdl3").exists());
+    assert!(!win.join("moltenvk").exists());
 }
 
 /// `--tests` (windows only) builds the runtime and the test binaries:
@@ -528,6 +565,10 @@ fn build_cross_deletes_only_what_it_writes() {
     let tmp = fresh("keep-out");
     let out = tmp.join("out");
     std::fs::create_dir_all(out.join("rt")).unwrap();
+    std::fs::create_dir_all(out.join("sdl3")).unwrap();
+    std::fs::write(out.join("sdl3/mine.txt"), "mine").unwrap();
+    std::fs::create_dir_all(out.join("moltenvk")).unwrap();
+    std::fs::write(out.join("moltenvk/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("rt/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("notes.txt"), "mine").unwrap();
     std::fs::write(out.join("cirka"), "old").unwrap();
@@ -539,6 +580,14 @@ fn build_cross_deletes_only_what_it_writes() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         std::fs::read_to_string(out.join("rt/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("sdl3/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("moltenvk/mine.txt")).unwrap(),
         "mine"
     );
     assert_eq!(
@@ -558,6 +607,8 @@ fn build_cross_deletes_only_what_it_writes() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!out.join("rt/mine.txt").exists());
+    assert!(!out.join("sdl3/mine.txt").exists());
+    assert!(!out.join("moltenvk/mine.txt").exists());
 }
 
 /// A failed build leaves no image behind and never copies anything; and
@@ -2257,6 +2308,8 @@ fn the_checker_reads_the_macos_runtime_archives() {
             .unwrap();
         }
     }
+    write_sdl3(&d.join("sdl3"));
+    write_moltenvk(&d.join("moltenvk"));
     let (code, out) = check("macos", &d, &["--runtime"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("2 Mach-O objects for arm64"), "{out}");
@@ -2342,6 +2395,562 @@ fn the_checker_reads_the_macos_runtime_archives() {
     assert_eq!(code, 2);
 }
 
+// ---- SDL3 for the Mac (FEAT-0335) ----
+
+const SDL3_INSTALL_NAME: &str = "@rpath/SDL3.framework/Versions/A/SDL3";
+
+/// A 64-bit Mach-O dynamic library slice for `cpu`: LC_ID_DYLIB with
+/// `ident` and, when `signed`, LC_CODE_SIGNATURE.
+fn dylib_slice(cpu: u32, ident: &str, signed: bool, ftype: u32) -> Vec<u8> {
+    let mut name = ident.as_bytes().to_vec();
+    name.push(0);
+    while !name.len().is_multiple_of(8) {
+        name.push(0);
+    }
+    let mut cmds = Vec::new();
+    cmds.extend_from_slice(&0xDu32.to_le_bytes());
+    cmds.extend_from_slice(&((24 + name.len()) as u32).to_le_bytes());
+    cmds.extend_from_slice(&24u32.to_le_bytes());
+    cmds.extend_from_slice(&[0u8; 12]);
+    cmds.extend_from_slice(&name);
+    if signed {
+        cmds.extend_from_slice(&0x1Du32.to_le_bytes());
+        cmds.extend_from_slice(&16u32.to_le_bytes());
+        cmds.extend_from_slice(&[0u8; 8]);
+    }
+    let mut v = vec![0u8; 32];
+    put32(&mut v, 0, 0xFEED_FACF);
+    put32(&mut v, 4, cpu);
+    put32(&mut v, 12, ftype);
+    put32(&mut v, 16, if signed { 2 } else { 1 });
+    put32(&mut v, 20, cmds.len() as u32);
+    v.extend_from_slice(&cmds);
+    v
+}
+
+/// A fat32 file of `slices` (each `(cpu, bytes)`, in a 0x1000-byte area).
+fn fat_of(slices: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut v = vec![0u8; 0x1000 * (slices.len() + 1)];
+    put32_be(&mut v, 0, 0xCAFE_BABE);
+    put32_be(&mut v, 4, slices.len() as u32);
+    for (i, (cpu, bytes)) in slices.iter().enumerate() {
+        let e = 8 + 20 * i;
+        let at = 0x1000 * (i + 1);
+        put32_be(&mut v, e, *cpu);
+        put32_be(&mut v, e + 8, at as u32);
+        put32_be(&mut v, e + 12, bytes.len() as u32);
+        v[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    v
+}
+
+/// SDL3's binary as the dmg has it: x86_64 and arm64 (signed), both with
+/// the install name `ident`.
+fn sdl3_binary(ident: &str) -> Vec<u8> {
+    fat_of(&[
+        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
+        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+    ])
+}
+
+/// The `sdl3/` of the Mac artifact: the framework's binary, its headers and
+/// resources, and `libSDL3.dylib` as a copy; no link.
+fn write_sdl3(sdl3: &Path) {
+    let a = sdl3.join("SDL3.framework/Versions/A");
+    std::fs::create_dir_all(a.join("Headers")).unwrap();
+    std::fs::create_dir_all(a.join("Resources")).unwrap();
+    let binary = sdl3_binary(SDL3_INSTALL_NAME);
+    std::fs::write(a.join("SDL3"), &binary).unwrap();
+    std::fs::write(sdl3.join("libSDL3.dylib"), &binary).unwrap();
+    std::fs::write(a.join("Headers/SDL.h"), "/* SDL */\n").unwrap();
+    std::fs::write(a.join("Resources/Info.plist"), "<plist/>\n").unwrap();
+}
+
+/// `sdl3/` of the Mac (FEAT-0335): the install name of both slices, the
+/// signature of the arm64 one, `libSDL3.dylib` a copy, the headers, and no
+/// symbolic link; `macos --runtime` asks for it.
+#[test]
+fn the_checker_checks_the_sdl3_directory_of_the_mac() {
+    let d = fresh("sdl3-mac");
+    let sdl3 = d.join("sdl3");
+    write_sdl3(&sdl3);
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "x86_64 + arm64 (arm64 signed), install name @rpath/SDL3.framework/Versions/A/SDL3"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("a copy of the framework's binary") && out.contains("Headers/SDL.h: present"),
+        "{out}"
+    );
+    let binary = sdl3.join("SDL3.framework/Versions/A/SDL3");
+    let lib = sdl3.join("libSDL3.dylib");
+    // Another install name (a different SDL3), in either slice.
+    let other = "@rpath/SDL3.framework/Versions/B/SDL3";
+    for (bad, why) in [
+        (
+            sdl3_binary(other),
+            "the x86_64 slice's install name is '@rpath/SDL3.framework/Versions/B/SDL3'",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 6),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, "@executable_path/SDL3", true, 6),
+                ),
+            ]),
+            "the arm64 slice's install name is '@executable_path/SDL3'",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 6),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, false, 6),
+                ),
+            ]),
+            "the arm64 slice has no code signature",
+        ),
+        (
+            fat_of(&[(
+                CPU_ARM64,
+                dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, true, 6),
+            )]),
+            "expected arm64, x86_64",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 2),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, true, 2),
+                ),
+            ]),
+            "expected 6 (dynamic library)",
+        ),
+        (vec![0u8; 64], "not a Mach-O file"),
+    ] {
+        std::fs::write(&binary, &bad).unwrap();
+        std::fs::write(&lib, &bad).unwrap();
+        let (code, out) = check("sdl3", &sdl3, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+    // The library that `-lSDL3` links is the framework's binary, byte for
+    // byte: a good library that differs is refused.
+    let good = sdl3_binary(SDL3_INSTALL_NAME);
+    std::fs::write(&binary, &good).unwrap();
+    let mut differs = good.clone();
+    *differs.last_mut().unwrap() = 9;
+    std::fs::write(&lib, &differs).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("is not a copy of SDL3.framework"), "{out}");
+    std::fs::remove_file(&lib).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("libSDL3.dylib: cannot read"), "{out}");
+    std::fs::write(&lib, &good).unwrap();
+    // The headers are there, and nothing is a link (an upload keeps none).
+    let headers = sdl3.join("SDL3.framework/Versions/A/Headers/SDL.h");
+    std::fs::remove_file(&headers).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Headers/SDL.h: missing"), "{out}");
+    std::fs::write(&headers, "/* SDL */\n").unwrap();
+    std::os::unix::fs::symlink("A", sdl3.join("SDL3.framework/Versions/Current")).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("Versions/Current: is a symbolic link"),
+        "{out}"
+    );
+    std::fs::remove_file(sdl3.join("SDL3.framework/Versions/Current")).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    // No sdl3/ at all, and the options of the other modes.
+    std::fs::remove_dir_all(&sdl3).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing"), "{out}");
+    let (code, _) = check("sdl3", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("sdl3", &d, &["--tests"]);
+    assert_eq!(code, 2);
+}
+
+/// `macos --runtime` asks for `sdl3/` and checks it; without `--runtime` it
+/// is not looked at.
+#[test]
+fn the_macos_runtime_check_includes_sdl3() {
+    let d = fresh("sdl3-runtime");
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
+    for (triple, cpu) in [
+        ("aarch64-apple-darwin", CPU_ARM64),
+        ("x86_64-apple-darwin", CPU_X86_64),
+    ] {
+        std::fs::create_dir_all(d.join(format!("rt/{triple}/debug"))).unwrap();
+        let mut object = vec![0u8; 64];
+        put32(&mut object, 0, 0xFEED_FACF);
+        put32(&mut object, 4, cpu);
+        put32(&mut object, 12, 1);
+        for sub in ["", "debug/"] {
+            std::fs::write(
+                d.join(format!("rt/{triple}/{sub}libcirka_rt.a")),
+                darwin_archive(cpu, &object),
+            )
+            .unwrap();
+        }
+    }
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("sdl3: missing"), "{out}");
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    write_sdl3(&d.join("sdl3"));
+    // MoltenVK's moltenvk/ is asked for as well (P4-4f2).
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("moltenvk: missing"), "{out}");
+    write_moltenvk(&d.join("moltenvk"));
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("sdl3/libSDL3.dylib: Mach-O dynamic library")
+            && out.contains("moltenvk/libMoltenVK.dylib: Mach-O dynamic library"),
+        "{out}"
+    );
+    // A different SDL3 in the artifact fails it.
+    let bad = sdl3_binary("@rpath/SDL3.framework/Versions/C/SDL3");
+    std::fs::write(d.join("sdl3/SDL3.framework/Versions/A/SDL3"), &bad).unwrap();
+    std::fs::write(d.join("sdl3/libSDL3.dylib"), &bad).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("install name"), "{out}");
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "without --runtime sdl3/ is not looked at: {out}");
+}
+
+// ---- MoltenVK for the Mac (P4-4f2) ----
+
+const MOLTENVK_INSTALL_NAME: &str = "@rpath/libMoltenVK.dylib";
+const MOLTENVK_LICENSE: &str =
+    "                                 Apache License\n  Version 2.0, January 2004\n";
+
+/// MoltenVK's library as the release has it: x86_64 and arm64 dynamic
+/// library slices with the install name `ident`.
+fn moltenvk_binary(ident: &str) -> Vec<u8> {
+    fat_of(&[
+        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
+        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+    ])
+}
+
+/// The `moltenvk/` of the Mac artifact: the library and the license, and
+/// nothing else.
+fn write_moltenvk(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("libMoltenVK.dylib"),
+        moltenvk_binary(MOLTENVK_INSTALL_NAME),
+    )
+    .unwrap();
+    std::fs::write(dir.join("LICENSE"), MOLTENVK_LICENSE).unwrap();
+}
+
+/// `moltenvk/` of the Mac: both slices are dynamic libraries with the
+/// install name @rpath/libMoltenVK.dylib, the license is Apache's, and the
+/// directory has no link and no other file. Each failure names its cause.
+#[test]
+fn the_checker_checks_the_moltenvk_directory_of_the_mac() {
+    let d = fresh("moltenvk-mac");
+    let dir = d.join("moltenvk");
+    write_moltenvk(&dir);
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("libMoltenVK.dylib: Mach-O dynamic library, x86_64 + arm64, install name @rpath/libMoltenVK.dylib")
+            && out.contains("LICENSE: present, Apache License"),
+        "{out}"
+    );
+    let lib = dir.join("libMoltenVK.dylib");
+    let slice =
+        |cpu: u32, ident: &str, ftype: u32| dylib_slice(cpu, ident, cpu == CPU_ARM64, ftype);
+    for (bad, why) in [
+        (
+            fat_of(&[(CPU_ARM64, slice(CPU_ARM64, MOLTENVK_INSTALL_NAME, 6))]),
+            "architectures arm64, expected arm64, x86_64",
+        ),
+        (
+            fat_of(&[(CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 6))]),
+            "architectures x86_64, expected arm64, x86_64",
+        ),
+        (
+            moltenvk_binary("@rpath/libvulkan.1.dylib"),
+            "the x86_64 slice's install name is '@rpath/libvulkan.1.dylib'",
+        ),
+        (
+            fat_of(&[
+                (CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 6)),
+                (
+                    CPU_ARM64,
+                    slice(CPU_ARM64, "/usr/local/lib/libMoltenVK.dylib", 6),
+                ),
+            ]),
+            "the arm64 slice's install name is '/usr/local/lib/libMoltenVK.dylib'",
+        ),
+        (
+            fat_of(&[
+                (CPU_X86_64, slice(CPU_X86_64, MOLTENVK_INSTALL_NAME, 2)),
+                (CPU_ARM64, slice(CPU_ARM64, MOLTENVK_INSTALL_NAME, 2)),
+            ]),
+            "expected 6 (dynamic library)",
+        ),
+        (vec![0u8; 64], "not a Mach-O file"),
+    ] {
+        std::fs::write(&lib, &bad).unwrap();
+        let (code, out) = check("moltenvk", &dir, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+    std::fs::write(&lib, moltenvk_binary(MOLTENVK_INSTALL_NAME)).unwrap();
+    // The license: missing, and not Apache's.
+    let license = dir.join("LICENSE");
+    std::fs::write(&license, "MIT License\n").unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("holds no 'Apache License'"), "{out}");
+    std::fs::remove_file(&license).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("LICENSE: cannot read"), "{out}");
+    std::fs::write(&license, MOLTENVK_LICENSE).unwrap();
+    // A symbolic link (an upload keeps none), also in place of a file, and
+    // a file or a directory that is not part of the layout.
+    std::os::unix::fs::symlink("libMoltenVK.dylib", dir.join("libvulkan.dylib")).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("libvulkan.dylib: is a symbolic link"), "{out}");
+    std::fs::remove_file(dir.join("libvulkan.dylib")).unwrap();
+    std::fs::write(dir.join("MoltenVK_icd.json"), "{}").unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("MoltenVK_icd.json: is not part of the layout"),
+        "{out}"
+    );
+    std::fs::remove_file(dir.join("MoltenVK_icd.json")).unwrap();
+    std::fs::create_dir(dir.join("extra")).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("extra: is not part of the layout"), "{out}");
+    std::fs::remove_dir(dir.join("extra")).unwrap();
+    std::fs::remove_file(&lib).unwrap();
+    std::os::unix::fs::symlink("LICENSE", &lib).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("libMoltenVK.dylib: is a symbolic link"),
+        "{out}"
+    );
+    std::fs::remove_file(&lib).unwrap();
+    std::fs::write(&lib, moltenvk_binary(MOLTENVK_INSTALL_NAME)).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    // No moltenvk/ at all, and the options of the other modes.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing"), "{out}");
+    let (code, _) = check("moltenvk", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("moltenvk", &d, &["--tests"]);
+    assert_eq!(code, 2);
+}
+
+/// The Mac image fetches MoltenVK's release tar with its size and SHA-256
+/// pinned, stops at a mismatch before it unpacks, takes out only the library
+/// and the license by their real paths, has the layout checked, and the
+/// artifact carries `/moltenvk` beside `/sdl3`.
+#[test]
+fn the_macos_image_checks_and_unpacks_the_moltenvk_tar() {
+    let text = read("docker/Dockerfile.macos");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("MOLTENVK_VERSION"), "1.4.2");
+    assert_eq!(arg("MOLTENVK_TAR_BYTES"), "59563008");
+    assert_eq!(
+        arg("MOLTENVK_TAR_SHA256"),
+        "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e"
+    );
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    let (image, _) = &st[names.iter().position(|n| *n == "moltenvk").unwrap()];
+    assert_eq!(image, "ubuntu:24.04");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.macos lacks {want:?}"))
+    };
+    let fetch = at("releases/download/v${MOLTENVK_VERSION}/MoltenVK-macos.tar");
+    let size = at("test \"$size\" = \"${MOLTENVK_TAR_BYTES}\"");
+    let sum = at("echo \"${MOLTENVK_TAR_SHA256}  $tarball\" | sha256sum -c -");
+    let unpack = at("tar -xf \"$tarball\" --no-same-owner -C /tmp/mvk");
+    let lib = at("cp \"$lib\" /moltenvk/libMoltenVK.dylib");
+    let license = at("cp \"$lic\" /moltenvk/LICENSE");
+    let check = at("python3 -I /check/check-cross-artifacts.py moltenvk /moltenvk");
+    assert!(fetch < size && size < sum && sum < unpack);
+    assert!(unpack < lib && lib < license && license < check);
+    assert!(text.contains("does not match the pin in this file"));
+    // Only the two members, by their real paths (the tar's `dylib` link is
+    // not followed), and only real files are laid out.
+    assert!(
+        text.contains("MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib MoltenVK/LICENSE;")
+    );
+    assert!(!text.contains("ln -s /moltenvk/"));
+    assert!(!text.contains("MoltenVK_icd.json /moltenvk"));
+    // The stage only works when the runtime is asked for, and it comes
+    // before the toolchain stage that copies it.
+    let stage = &text[at("FROM ubuntu:24.04 AS moltenvk")..at("FROM tool-builder AS builder")];
+    assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
+    for want in [
+        "COPY --from=moltenvk /moltenvk /moltenvk-in",
+        "cp -R /moltenvk-in /out/moltenvk",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    assert!(at("cp -R /sdl3-in /out/sdl3") < at("cp -R /moltenvk-in /out/moltenvk"));
+    // The install name the checker expects is the one the design writes,
+    // and the script says the version the Dockerfile pins.
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(checker.contains(&format!(
+        "MOLTENVK_INSTALL_NAME = \"{MOLTENVK_INSTALL_NAME}\""
+    )));
+    assert!(text.contains(MOLTENVK_INSTALL_NAME), "the comment names it");
+    assert!(read("scripts/mac-gui-smoke.sh").contains("MoltenVK 1.4.2 from the artifact"));
+    // The third-party binaries are in the artifact only, with their licenses
+    // named, never in the repository.
+    assert!(text.contains("SDL3 (zlib license) and MoltenVK"));
+    assert!(text.contains("(Apache-2.0)"));
+}
+
+/// The Mac image fetches SDL3's dmg with its size and SHA-256 pinned, stops
+/// at a mismatch before it unpacks, unpacks with 7-Zip 23 or later in its own
+/// stage, lays out the files with no link, has the install name checked, and
+/// compiles layout_check.c for both Mac targets.
+#[test]
+fn the_macos_image_checks_and_unpacks_the_sdl3_dmg() {
+    let text = read("docker/Dockerfile.macos");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("SDL3_VERSION"), "3.2.30");
+    assert_eq!(arg("SDL3_DMG_BYTES"), "37513597");
+    assert_eq!(
+        arg("SDL3_DMG_SHA256"),
+        "ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc"
+    );
+    // The same release as the Windows package.
+    assert_eq!(
+        read("docker/Dockerfile.windows")
+            .lines()
+            .find_map(|l| l.strip_prefix("ARG SDL3_VERSION=")),
+        Some("3.2.30")
+    );
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    let (image, _) = &st[names.iter().position(|n| *n == "sdl3").unwrap()];
+    assert_eq!(image, "ubuntu:24.04", "7-Zip 23 needs Ubuntu 24.04");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.macos lacks {want:?}"))
+    };
+    let fetch = at("releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.dmg");
+    let size = at("test \"$size\" = \"${SDL3_DMG_BYTES}\"");
+    let sum = at("echo \"${SDL3_DMG_SHA256}  $dmg\" | sha256sum -c -");
+    let seven = at("test \"${ver%%.*}\" -ge 23");
+    let unpack = at("\"$z\" x -y -o/tmp/dmg \"$dmg\"");
+    let copy =
+        at("cp -RL \"$a/SDL3\" \"$a/Headers\" \"$a/Resources\" /sdl3/SDL3.framework/Versions/A/");
+    let lib = at("cp \"$a/SDL3\" /sdl3/libSDL3.dylib");
+    let check = at("python3 -I /check/check-cross-artifacts.py sdl3 /sdl3");
+    assert!(fetch < size && size < sum && sum < seven && seven < unpack);
+    assert!(unpack < copy && copy < lib && lib < check);
+    assert!(text.contains("does not match the pin in this file"));
+    assert!(
+        text.contains(
+            "apt-get install -y --no-install-recommends ca-certificates curl 7zip python3"
+        )
+    );
+    assert!(!text.contains("p7zip-full"));
+    // Nothing is built from source, and only real files are laid out.
+    assert!(!text.contains("cmake") && !text.contains("git clone"));
+    assert!(!text.contains("ln -s /sdl3/"));
+    assert!(text.contains("COPY --from=sdl3 /sdl3 /sdl3-in"));
+    // The stage only works when the runtime is asked for.
+    let stage = &text[at("FROM ubuntu:24.04 AS sdl3")..at("FROM ubuntu:24.04 AS moltenvk")];
+    assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
+    // The layout check, for both targets, with the framework's headers
+    // reached as <SDL3/SDL.h>, and the files copied into the artifact.
+    for want in [
+        "for t in aarch64-apple-darwin x86_64-apple-darwin; do",
+        "clang --target=\"$t\" -isysroot \"$sdk\" -x c -fsyntax-only -I/sdl3-inc",
+        "lib/cirkalang/gui/sdl/layout_check.c; \\",
+        "ln -s /sdl3-in/SDL3.framework/Versions/A/Headers /sdl3-inc/SDL3",
+        "cp -R /sdl3-in /out/sdl3",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    // The install name the checker expects is the one the design writes.
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(checker.contains(&format!("SDL3_INSTALL_NAME = \"{SDL3_INSTALL_NAME}\"")));
+    assert!(text.contains(SDL3_INSTALL_NAME), "the comment names it");
+    assert!(checker.contains("a different SDL3") || text.contains("a different SDL3 fails"));
+}
+
+/// `tests-win/gui` of the SDL3 samples (FEAT-0335): the three programs,
+/// each importing SDL3.dll and vulkan-1.dll, and SDL3.dll beside them.
+fn write_gui_samples(tests: &Path) {
+    let gui = tests.join("gui");
+    std::fs::create_dir_all(&gui).unwrap();
+    let exe = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
+    for name in ["gui_triangle", "gui_input_echo"] {
+        std::fs::write(gui.join(format!("{name}.exe")), exe.as_slice()).unwrap();
+    }
+    // The tone only opens audio: SDL3.dll is all it needs.
+    let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
+    std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
+    std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+}
+
 /// `--tests`: the manifest of tests-win names files that exist, and each
 /// .exe under tests-win/bin is an x86-64 console PE without the C runtime
 /// DLLs, the debug CRTs among them (ADR-284).
@@ -2364,6 +2973,7 @@ fn the_checker_checks_the_windows_test_binaries() {
                     v001_fib\tbin/v001_fib.exe\texpected/v001_fib.stdout\t0\t-\t-\n\
                     runtime-cirka_rt\tbin/runtime-cirka_rt.exe\t-\t0\t-\t--test-threads=1\n";
     std::fs::write(t.join("manifest.tsv"), manifest).unwrap();
+    write_gui_samples(&t);
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("2 entries"), "{out}");
@@ -2409,6 +3019,619 @@ fn the_checker_checks_the_windows_test_binaries() {
     assert!(out.contains("no manifest"), "{out}");
     let (code, _) = check("macos", &d, &["--tests"]);
     assert_eq!(code, 2);
+}
+
+/// One import of a fake PE: a function by name, or by ordinal.
+enum Imp<'a> {
+    Name(&'a str),
+    Ordinal(u16),
+}
+
+/// Like `pe`, with the functions each DLL imports: for each `(dll, imports)`
+/// a descriptor whose lookup table (OriginalFirstThunk) holds 64-bit thunks,
+/// a hint/name entry for a name and the high bit for an ordinal.
+fn pe_funcs(machine: u16, subsystem: u16, dlls: &[(&str, Vec<Imp>)]) -> Vec<u8> {
+    let pe_off = 0x40;
+    let optsize = 112 + 16 * 8;
+    let mut h = vec![0u8; 0x200];
+    h[0..2].copy_from_slice(b"MZ");
+    put32(&mut h, 0x3C, pe_off as u32);
+    h[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    put16(&mut h, pe_off + 4, machine);
+    put16(&mut h, pe_off + 6, 1);
+    put16(&mut h, pe_off + 20, optsize as u16);
+    let opt = pe_off + 24;
+    put16(&mut h, opt, 0x20B);
+    put16(&mut h, opt + 68, subsystem);
+    let mut idata = vec![0u8; 20 * (dlls.len() + 1)];
+    for (i, (dll, imports)) in dlls.iter().enumerate() {
+        let name_at = idata.len();
+        idata.extend_from_slice(dll.as_bytes());
+        idata.push(0);
+        while !idata.len().is_multiple_of(8) {
+            idata.push(0);
+        }
+        let table = idata.len();
+        idata.extend(vec![0u8; 8 * (imports.len() + 1)]);
+        for (j, imp) in imports.iter().enumerate() {
+            let thunk: u64 = match imp {
+                Imp::Ordinal(n) => (1 << 63) | u64::from(*n),
+                Imp::Name(n) => {
+                    while !idata.len().is_multiple_of(2) {
+                        idata.push(0);
+                    }
+                    let at = idata.len();
+                    idata.extend_from_slice(&[0, 0]);
+                    idata.extend_from_slice(n.as_bytes());
+                    idata.push(0);
+                    0x1000 + at as u64
+                }
+            };
+            idata[table + 8 * j..table + 8 * j + 8].copy_from_slice(&thunk.to_le_bytes());
+        }
+        put32(&mut idata, 20 * i, 0x1000 + table as u32);
+        put32(&mut idata, 20 * i + 12, 0x1000 + name_at as u32);
+        put32(&mut idata, 20 * i + 16, 0x1000 + table as u32);
+    }
+    let dirs = opt + 112;
+    put32(&mut h, dirs + 8, 0x1000);
+    put32(&mut h, dirs + 12, (20 * (dlls.len() + 1)) as u32);
+    let sec = opt + optsize;
+    h[sec..sec + 8].copy_from_slice(b".idata\0\0");
+    put32(&mut h, sec + 8, idata.len() as u32);
+    put32(&mut h, sec + 12, 0x1000);
+    put32(&mut h, sec + 16, idata.len() as u32);
+    put32(&mut h, sec + 20, 0x200);
+    h.extend(idata);
+    h
+}
+
+/// The functions a sample imports from vulkan-1.dll are ones the Windows
+/// loader exports: core names (no extension suffix) and the ten of
+/// VK_KHR_surface and VK_KHR_swapchain. An extension function (it is reached
+/// through vkGetInstanceProcAddr) and an ordinal fail, each with the sample
+/// and the name; the line says how many there are.
+#[test]
+fn the_checker_reads_the_vulkan_imports_of_the_gui_samples() {
+    let d = fresh("tests-win-vulkan-imports");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let gui = t.join("gui");
+    let sample = |vulkan: Vec<Imp>| {
+        pe_funcs(
+            0x8664,
+            3,
+            &[
+                ("KERNEL32.dll", vec![Imp::Name("ExitProcess")]),
+                ("SDL3.dll", vec![Imp::Name("SDL_Init")]),
+                ("vulkan-1.dll", vulkan),
+            ],
+        )
+    };
+    let allowed = vec![
+        Imp::Name("vkCreateInstance"),
+        Imp::Name("vkCmdDraw"),
+        Imp::Name("vkGetDeviceQueue"),
+        Imp::Name("vkDestroySurfaceKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceSupportKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceCapabilitiesKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfaceFormatsKHR"),
+        Imp::Name("vkGetPhysicalDeviceSurfacePresentModesKHR"),
+        Imp::Name("vkCreateSwapchainKHR"),
+        Imp::Name("vkDestroySwapchainKHR"),
+        Imp::Name("vkGetSwapchainImagesKHR"),
+        Imp::Name("vkAcquireNextImageKHR"),
+        Imp::Name("vkQueuePresentKHR"),
+    ];
+    std::fs::write(gui.join("gui_triangle.exe"), sample(allowed)).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(
+            |l| l.contains("gui_triangle.exe") && l.ends_with(", 13 functions of vulkan-1.dll")
+        ),
+        "{out}"
+    );
+    // The functions of other extensions, and of a later core version's
+    // suffix-less names, are judged by the rule: EXT, other KHR and vendor
+    // names fail; a name with no suffix passes.
+    for (bad, why) in [
+        (
+            "vkCreateHeadlessSurfaceEXT",
+            "imports vkCreateHeadlessSurfaceEXT from vulkan-1.dll",
+        ),
+        (
+            "vkCmdPushDescriptorSetKHR",
+            "imports vkCmdPushDescriptorSetKHR from vulkan-1.dll",
+        ),
+        (
+            "vkGetSwapchainStatusKHR",
+            "imports vkGetSwapchainStatusKHR from vulkan-1.dll",
+        ),
+        (
+            "vkCmdDrawMeshTasksNV",
+            "imports vkCmdDrawMeshTasksNV from vulkan-1.dll",
+        ),
+    ] {
+        let imports = vec![Imp::Name("vkCreateInstance"), Imp::Name(bad)];
+        std::fs::write(gui.join("gui_triangle.exe"), sample(imports)).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{bad}: {out}");
+        assert!(
+            out.contains("FAIL")
+                && out.contains("gui_triangle.exe")
+                && out.contains(why)
+                && out.contains("does not export"),
+            "{bad}: {out}"
+        );
+        assert!(!out.contains("Traceback"), "{bad}: {out}");
+    }
+    // An ordinal import fails too, in any sample that has the loader.
+    let imports = vec![Imp::Name("vkCreateInstance"), Imp::Ordinal(7)];
+    std::fs::write(gui.join("gui_input_echo.exe"), sample(imports)).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_input_echo.exe") && out.contains("by ordinal 7"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_input_echo.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    std::fs::write(
+        gui.join("gui_triangle.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    // The tone that imports the loader is judged by the same rule.
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        sample(vec![Imp::Name("vkCreateDebugUtilsMessengerEXT")]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_audio_tone.exe") && out.contains("vkCreateDebugUtilsMessengerEXT"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        sample(vec![Imp::Name("vkCmdDraw")]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.lines().any(|l| l.contains("gui_audio_tone.exe")
+            && l.contains("also imports vulkan-1.dll (not required): 1 functions of vulkan-1.dll")),
+        "{out}"
+    );
+}
+
+/// The SDL3 samples in `tests-win/gui` (FEAT-0335, 21-gui-input-audio.md
+/// §8.2): each program imports SDL3.dll and no C runtime DLL, the triangle
+/// and the echo also vulkan-1.dll (the tone needs only SDL3.dll), the three
+/// are there, and SDL3.dll is beside them.
+#[test]
+fn the_checker_checks_the_windows_gui_samples() {
+    let d = fresh("tests-win-gui");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
+    }
+    assert!(out.contains("SDL3.dll: PE x86-64 DLL"), "{out}");
+    assert!(out.contains("SDL3.dll, vulkan-1.dll"), "{out}");
+    assert!(
+        out.lines().any(
+            |l| l.contains("gui_audio_tone.exe") && l.ends_with("does not import vulkan-1.dll")
+        ),
+        "the tone's line says it has no Vulkan import: {out}"
+    );
+    let gui = t.join("gui");
+    // The tone may import the Vulkan loader: it is printed, not judged.
+    let tone_vk = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
+    std::fs::write(gui.join("gui_audio_tone.exe"), tone_vk).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("also imports vulkan-1.dll (not required)"),
+        "{out}"
+    );
+    // But it needs SDL3.dll, and a triangle needs both.
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_audio_tone.exe") && out.contains("does not import SDL3.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    // A sample that does not import SDL3.dll, or the Vulkan loader (the
+    // names are read in any case).
+    for (dlls, why) in [
+        (
+            &["KERNEL32.dll", "vulkan-1.dll"][..],
+            "does not import SDL3.dll",
+        ),
+        (
+            &["KERNEL32.dll", "SDL3.dll"][..],
+            "does not import vulkan-1.dll",
+        ),
+        (
+            &["KERNEL32.dll"][..],
+            "does not import SDL3.dll, vulkan-1.dll",
+        ),
+    ] {
+        std::fs::write(gui.join("gui_triangle.exe"), pe(0x8664, 3, dlls)).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("gui_triangle.exe") && out.contains(why),
+            "{why}: {out}"
+        );
+    }
+    let upper = pe(0x8664, 3, &["KERNEL32.dll", "sdl3.DLL", "VULKAN-1.DLL"]);
+    std::fs::write(gui.join("gui_triangle.exe"), upper).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    // The C runtime is still refused, and so is a wrong machine.
+    for (exe, why) in [
+        (
+            pe(
+                0x8664,
+                3,
+                &[
+                    "KERNEL32.dll",
+                    "SDL3.dll",
+                    "vulkan-1.dll",
+                    "VCRUNTIME140.dll",
+                ],
+            ),
+            "VCRUNTIME140.dll",
+        ),
+        (
+            pe(0x14C, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+            "machine 0x014c",
+        ),
+    ] {
+        std::fs::write(gui.join("gui_audio_tone.exe"), exe).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("gui_audio_tone.exe") && out.contains(why),
+            "{why}: {out}"
+        );
+    }
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    // A program of the three that is missing, SDL3.dll missing or not an
+    // x86-64 PE, and no gui/ at all.
+    std::fs::remove_file(gui.join("gui_input_echo.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("gui_input_echo.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("gui_input_echo.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    std::fs::remove_file(gui.join("SDL3.dll")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("SDL3.dll") && out.contains("must be beside the samples"),
+        "{out}"
+    );
+    std::fs::write(gui.join("SDL3.dll"), pe(0x14C, 2, &["KERNEL32.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("expected an x86-64 PE32+"), "{out}");
+    std::fs::remove_dir_all(&gui).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no gui/"), "{out}");
+    // Without `--tests` the directory is not looked at.
+    let (code, out) = check("windows", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+}
+
+// ---- the SDL3 samples for Windows (FEAT-0335) ----
+
+/// The Windows image fetches SDL3's MSVC package with its size and SHA-256
+/// pinned, stops at a mismatch before it unpacks, and passes the package to
+/// the script that links the samples.
+#[test]
+fn the_windows_image_checks_the_sdl3_package_before_it_unpacks() {
+    let text = read("docker/Dockerfile.windows");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("SDL3_VERSION"), "3.2.30");
+    assert_eq!(arg("SDL3_WIN_BYTES"), "15471684");
+    let sha = arg("SDL3_WIN_SHA256");
+    assert!(
+        sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{sha}"
+    );
+    assert_eq!(
+        sha,
+        "3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2"
+    );
+    // The pin says whose value it is.
+    assert!(text.contains("first download"), "who measured the pin");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.windows lacks {want:?}"))
+    };
+    let fetch = at("releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-VC.zip");
+    let size = at("test \"$size\" = \"${SDL3_WIN_BYTES}\"");
+    let sum = at("echo \"${SDL3_WIN_SHA256}  $zip\" | sha256sum -c -");
+    let unzip = at("unzip -q \"$zip\" -d /sdl3");
+    let script = at("SDL3_DIR=\"$sdl3\"");
+    assert!(fetch < size && size < sum && sum < unzip && unzip < script);
+    // Each check ends the build (the RUN has `set -eux`), with a message.
+    assert!(text.contains("does not match the pin in this file"));
+    assert!(text.contains("expected ${SDL3_WIN_BYTES}"));
+    for want in [
+        "\"llvm-${LLVM_VERSION}\" unzip",
+        "ls -l \"$llvm/llvm-dlltool\"",
+        "ls -d \"$sdk/crt/include\" \"$sdk/sdk/include/ucrt\"",
+        "ls -l /out/tests-win/gui",
+    ] {
+        assert!(text.contains(want), "Dockerfile.windows lacks {want:?}");
+    }
+    assert!(!text.contains("curl -k") && !text.contains("--insecure"));
+}
+
+/// `build-win-tests.sh` builds the samples of tests/cirkalang/gui/ with
+/// SDL3.lib and a `vulkan.lib` from the generator, puts SDL3.dll beside
+/// them, and fails on layout_check.c.
+#[test]
+fn the_windows_test_script_links_the_sdl3_samples() {
+    let script = read("scripts/build-win-tests.sh");
+    for want in [
+        ": \"${SDL3_DIR:?set SDL3_DIR}\"",
+        "sh scripts/gen-vulkan-def.sh >\"$work/vulkan/vulkan.def\"",
+        "-m i386:x86-64 -d \"$work/vulkan/vulkan.def\" -D vulkan-1.dll -l \"$work/vulkan/vulkan.lib\"",
+        "\"-L$SDL3_DIR/lib/x64\" \"-L$work/vulkan\"",
+        "-o \"$gui/$name.exe\"",
+        "cp \"$SDL3_DIR/lib/x64/SDL3.dll\" \"$gui/SDL3.dll\"",
+        "--target=\"$triple\" -x c -fsyntax-only",
+        "-I \"$SDL3_DIR/include\"",
+        "lib/cirkalang/gui/sdl/layout_check.c; then",
+        "failed+=(\"layout_check.c\")",
+        "failed+=(\"gui/$name\")",
+    ] {
+        assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+    // The three programs it builds are the files of tests/cirkalang/gui/.
+    let mut samples: Vec<String> = std::fs::read_dir(root().join("tests/cirkalang/gui"))
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".cirka").map(str::to_string)
+        })
+        .collect();
+    samples.sort();
+    assert_eq!(
+        samples,
+        ["gui_audio_tone", "gui_input_echo", "gui_triangle"]
+    );
+    assert!(
+        script.contains("for name in gui_triangle gui_input_echo gui_audio_tone; do"),
+        "the samples it builds"
+    );
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(
+        checker
+            .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
+    );
+    // The library's C file it compiles exists; the library links the names
+    // the script gives a path to.
+    let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
+    assert!(layout.contains("#include <SDL3/SDL.h>"));
+    assert!(read("lib/cirkalang/gui/Gui/Sdl/Sys.cirka").contains("link \"SDL3\""));
+    assert!(read("lib/cirkalang/vulkan/Vulkan/Sys.cirka").contains("link \"vulkan\""));
+    let r = Command::new("bash")
+        .arg("-n")
+        .arg(root().join("scripts/build-win-tests.sh"))
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// Runs `scripts/gen-vulkan-def.sh` on `src`: status, stdout, stderr.
+fn gen_vulkan_def(src: &Path) -> (i32, String, String) {
+    let r = Command::new("sh")
+        .arg(root().join("scripts/gen-vulkan-def.sh"))
+        .arg(src)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// The `.def` of the Vulkan loader's import library lists the symbol of each
+/// `fn` of the `link "vulkan"` blocks (sorted, once), leaves out the
+/// callback helpers, other libraries' blocks and the block of no library,
+/// and reads a multi-line declaration and a renamed symbol.
+#[test]
+fn the_vulkan_def_generator_lists_the_functions_of_the_vulkan_block() {
+    let d = fresh("vulkan-def");
+    let src = d.join("Sys.cirka");
+    std::fs::write(
+        &src,
+        r#"-- Generated.
+module Vulkan.Sys;
+
+import Foreign;
+
+extern "C" link "vulkan" {
+  const VK_HEADER_VERSION : CInt = 275;
+
+  type VkInstance_T;
+
+  fn dyn_PFN_vkB(PFN_vkB, Ptr ()) -> IO () = "dynamic";
+
+  fn wrap_PFN_vkB(Ptr () -> IO ()) -> IO PFN_vkB = "wrapper";
+
+  fn vkZeta(a : Ptr (), b : CInt) -> IO ();
+
+  fn vkAlpha(
+    a : Ptr (),
+    b : CInt
+  ) -> IO CInt;
+
+  fn renamed(x : CInt) -> IO CInt = "vkRenamedSymbol";
+
+  fn dyn_PFN_vkA(
+    PFN_vkA,
+    Ptr ()
+  ) -> IO () = "dynamic";
+
+  fn wrap_PFN_vkA(
+    Ptr () -> IO ()
+  ) -> IO PFN_vkA = "wrapper";
+
+  fn vkZeta2() -> IO ();
+}
+
+extern "C" link "other" {
+  fn notVulkan(x : CInt) -> IO ();
+}
+
+extern "C" {
+  fn alsoNot() -> IO ();
+}
+
+private extern "C" link "vulkan" {
+  fn vkPrivate() -> IO ();
+  fn vkAlpha(a : Ptr ()) -> IO ();
+}
+
+fn vkOutside() -> Int { 1 }
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "LIBRARY vulkan-1.dll\nEXPORTS\n    vkAlpha\n    vkPrivate\n    vkRenamedSymbol\n    vkZeta\n    vkZeta2\n"
+    );
+    // No block of the library, and a block with no function, are errors
+    // (a library renamed, or a generator that no longer reads the source).
+    std::fs::write(
+        &src,
+        "extern \"C\" link \"other\" {\n  fn vkNo() -> IO ();\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        err.contains("no extern \"C\" link \"vulkan\" block"),
+        "{err}"
+    );
+    std::fs::write(
+        &src,
+        "extern \"C\" link \"vulkan\" {\n  type VkInstance_T;\n}\n",
+    )
+    .unwrap();
+    let (code, out, err) = gen_vulkan_def(&src);
+    assert_eq!(code, 1, "{out}");
+    assert!(err.contains("no function in the vulkan block"), "{err}");
+    let (code, _, err) = gen_vulkan_def(&d.join("missing.cirka"));
+    assert_eq!(code, 1);
+    assert!(err.contains("no "), "{err}");
+}
+
+/// On the real bindings the list is every `fn vk...` of the block: a function
+/// added to `Vulkan.Sys` is in the `.def` without a change here.
+#[test]
+fn the_vulkan_def_lists_every_function_of_the_real_bindings() {
+    let sys = read("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
+    let mut want: Vec<&str> = sys
+        .lines()
+        .filter_map(|l| l.strip_prefix("  fn vk"))
+        .map(|rest| rest.split('(').next().unwrap())
+        .collect();
+    want.sort_unstable();
+    let n = want.len();
+    want.dedup();
+    assert_eq!(want.len(), n, "a function is declared twice");
+    assert!(n > 500, "{n} functions");
+    let (code, out, err) = gen_vulkan_def(&root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka"));
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("LIBRARY vulkan-1.dll"));
+    assert_eq!(lines.next(), Some("EXPORTS"));
+    let got: Vec<&str> = lines.map(|l| l.strip_prefix("    ").unwrap()).collect();
+    let want: Vec<String> = want.iter().map(|w| format!("vk{w}")).collect();
+    assert_eq!(got, want);
+    for name in [
+        "vkCreateInstance",
+        "vkGetInstanceProcAddr",
+        "vkCreateSwapchainKHR",
+        "vkQueuePresentKHR",
+    ] {
+        assert!(got.contains(&name), "{name}");
+    }
+    assert!(!out.contains("dyn_") && !out.contains("wrap_") && !out.contains("PFN_"));
+    // The default path (no argument) is the same file.
+    let r = Command::new("sh")
+        .arg(root().join("scripts/gen-vulkan-def.sh"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&r.stdout), out);
 }
 
 // ---- scripts/win-run-tests.ps1 ----
@@ -2908,4 +4131,584 @@ fn the_macos_runner_refuses_paths_outside_its_directories() {
     let (code, _, err) = mac_run(&co, &["_remote/t", "art", "tests/list.txt"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("debug/libcirka_rt.a"), "{err}");
+}
+
+// ---- scripts/mac-gui-smoke.sh (FEAT-0335) ----
+
+/// The smoke script works with the shell of macOS (bash 3.2 as `sh`): no
+/// feature of newer bash or of GNU tools, no network, and it parses with
+/// `sh` and `bash --posix`. Its header says that "underrun 0" is not a pass
+/// condition (21-gui-input-audio.md §5.5).
+#[test]
+fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
+    let sh = read("scripts/mac-gui-smoke.sh");
+    assert!(sh.starts_with("#!/bin/sh\n"));
+    let code: String = sh
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for refused in [
+        "[[",
+        "declare ",
+        "typeset ",
+        "local ",
+        "mapfile",
+        "readarray",
+        "<<",
+        "<(",
+        ",,}",
+        "^^}",
+        "${!",
+        "date -d",
+        "sed -i",
+        "stat -c",
+        "readlink -f",
+        " timeout ",
+        "xargs -r",
+        "curl",
+        "wget",
+        "brew ",
+        "rm -rf /",
+        "$HOME",
+        "~/",
+    ] {
+        assert!(!code.contains(refused), "mac-gui-smoke.sh uses {refused:?}");
+    }
+    for want in [
+        "uname -m",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "CIRKA_CLANG",
+        "CIRKA_RUNTIME_DIR=$rt",
+        "CIRKA_LIB_DIR=$root/lib/cirkalang",
+        "\"$root\"/_remote/?*",
+        "VULKAN_SDK is not set",
+        "SDL_VULKAN_LIBRARY=$work/vulkan/lib/libMoltenVK.dylib",
+        "cp \"$mvk_art\" \"$work/vulkan/lib/libMoltenVK.dylib\"",
+        "cp \"$mvk_art\" \"$work/vulkan/lib/libvulkan.dylib\"",
+        "\"${work:?}/vulkan\"",
+        "mac-gui-smoke: Vulkan: $vk_way",
+        "\"-L$sdl3\" \"-L$vk_lib\" \"-Wl,-rpath,$sdl3\" \"-Wl,-rpath,$vk_lib\"",
+        "CIRKA_LEAK_CHECK=1 CIRKA_STATS=1",
+        "run_sample gui_triangle 90 \"$frames\" $no_validation",
+        "run_sample gui_audio_tone 30",
+        "run_sample gui_input_echo 300",
+        "gui_triangle.png",
+        "--no-validation",
+        "VK_ICD_FILENAMES",
+        "VK_LAYER_PATH",
+        "alarm $t",
+        "kill 9",
+        "mac-gui-smoke: built $built of 3; $ran run: $passed passed, $failed failed",
+    ] {
+        assert!(sh.contains(want), "mac-gui-smoke.sh lacks {want:?}");
+    }
+    assert!(
+        sh.contains("\"underrun 0\" is not a pass\n# condition"),
+        "the header says that underrun 0 is not a pass condition"
+    );
+    for shell in ["sh", "bash"] {
+        let mut cmd = Command::new(shell);
+        if shell == "bash" {
+            cmd.arg("--posix");
+        }
+        let r = cmd
+            .arg("-n")
+            .arg(root().join("scripts/mac-gui-smoke.sh"))
+            .output();
+        let Ok(r) = r else { continue };
+        assert!(
+            r.status.success(),
+            "{shell} -n: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    // The names it builds are the files of tests/cirkalang/gui/, and it
+    // links SDL3 and the Vulkan loader by the names the libraries give.
+    assert!(sh.contains("samples=\"gui_triangle gui_input_echo gui_audio_tone\""));
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        assert!(
+            root()
+                .join(format!("tests/cirkalang/gui/{name}.cirka"))
+                .is_file()
+        );
+    }
+    // The frames and the flag it passes are the sample's arguments.
+    let triangle = read("tests/cirkalang/gui/gui_triangle.cirka");
+    assert!(triangle.contains("\"--no-validation\""));
+    assert!(triangle.contains("gui_triangle.png"));
+}
+
+/// A `cirka` that builds a shell script in place of a sample: it logs its
+/// arguments, fails for the sample named by FAKE_BREAK, and the script it
+/// makes logs what it is given and what it must not run, writes the PNG of
+/// gui_triangle (not with FAKE_NO_PNG) and exits 3 when FAKE_FAIL names it.
+const FAKE_GUI_CIRKA: &str = r##"#!/bin/sh
+if [ "$1" = --version ]; then echo "CirkaLang vfake"; exit 0; fi
+[ "$1" = build ] || exit 9
+shift
+echo "build $*" >> "$TMPDIR/fake.log"
+out=; src=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift ;;
+        -*) ;;
+        *) src=$1 ;;
+    esac
+    shift
+done
+name=${src##*/}
+name=${name%.cirka}
+if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; exit 1; fi
+{
+    echo '#!/bin/sh'
+    echo "[ \"\${FAKE_FAIL-}\" = $name ] && exit 3"
+    case $name in
+        gui_triangle)
+            echo 'echo "frames $*"'
+            echo 'echo "args $*" >> "$TMPDIR/prog.log"'
+            echo 'echo "sdl=${SDL_VULKAN_LIBRARY-unset} sdk=${VULKAN_SDK-unset} layers=${VK_INSTANCE_LAYERS-unset} mvk=${MVK_CONFIG_LOG_LEVEL-unset} icd=${VK_ICD_FILENAMES-unset}" > "$TMPDIR/env.log"'
+            echo 'case ${FAKE_NO_PNG-} in "") printf png > gui_triangle.png ;; esac'
+            ;;
+        gui_audio_tone)
+            echo 'echo "underrun 7"'
+            echo 'echo audio >> "$TMPDIR/prog.log"'
+            ;;
+        gui_input_echo)
+            echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
+            ;;
+    esac
+    echo 'exit 0'
+} > "$out"
+chmod +x "$out"
+"##;
+
+/// A checkout for the smoke script (its check for macOS replaced, so that
+/// it runs here): the script, the three samples, the artifact `cross-macos`
+/// with the fake `cirka`, the runtime for both triples and `sdl3/`, a fake
+/// Vulkan SDK without the validation layer, and a fake `clang`.
+fn gui_smoke_checkout(name: &str) -> Tmp {
+    let co = fresh(name);
+    let script = read("scripts/mac-gui-smoke.sh");
+    let check = "[ \"$(uname -s)\" = Darwin ] || die \"this runs on macOS only\"";
+    assert!(script.contains(check));
+    put(
+        &co,
+        "scripts/mac-gui-smoke.sh",
+        &script.replace(check, "true"),
+    );
+    std::fs::create_dir_all(co.join("lib/cirkalang")).unwrap();
+    for n in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        put(&co, &format!("tests/cirkalang/gui/{n}.cirka"), "x\n");
+    }
+    for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        put(&co, &format!("art/rt/{t}/libcirka_rt.a"), "!<arch>\n");
+    }
+    put(&co, "art/cirka", FAKE_GUI_CIRKA);
+    make_executable(&co.join("art/cirka"));
+    put(&co, "art/sdl3/libSDL3.dylib", "x");
+    put(&co, "art/sdl3/SDL3.framework/Versions/A/SDL3", "x");
+    put(&co, "vk/lib/libvulkan.1.dylib", "x");
+    put(&co, "vk/share/vulkan/icd.d/MoltenVK_icd.json", "{}");
+    put(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
+    make_executable(&co.join("bin/clang"));
+    co
+}
+
+/// Runs the smoke script of `co` with `args`, with the fake Vulkan SDK
+/// unless `sdk` is None, and `env` set: status, stdout, stderr.
+fn gui_smoke(
+    co: &Path,
+    sdk: Option<&str>,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> (i32, String, String) {
+    let mut cmd = Command::new("sh");
+    cmd.arg("scripts/mac-gui-smoke.sh")
+        .args(args)
+        .current_dir(co)
+        .env("CIRKA_CLANG", co.join("bin/clang"))
+        .env_remove("VULKAN_SDK")
+        .env_remove("VK_ICD_FILENAMES")
+        .env_remove("VK_DRIVER_FILES")
+        .env_remove("VK_LAYER_PATH")
+        .env_remove("SDL_VULKAN_LIBRARY")
+        .env_remove("CIRKA_GUI_FRAMES");
+    if let Some(sdk) = sdk {
+        // The script uses the path as it is given: the real one, as the
+        // artifact's, so that the log can be compared.
+        cmd.env("VULKAN_SDK", co.canonicalize().unwrap().join(sdk));
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let r = cmd.output().unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// The smoke script builds the three samples with SDL3 from the artifact and
+/// the Vulkan loader of the SDK, runs the triangle and the tone (the echo only
+/// when named), judges the exit code and the PNG and never the output
+/// (`underrun 7` passes), and keeps its results in its directory.
+#[test]
+fn the_macos_smoke_script_builds_runs_and_judges_the_exit_codes() {
+    let co = gui_smoke_checkout("mac-gui-smoke");
+    let real = co.canonicalize().unwrap();
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g/", "art"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  gui_triangle (0)\n",
+        "pass  gui_audio_tone (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(
+        !out.contains("gui_input_echo ("),
+        "the echo is not run: {out}"
+    );
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    // The SDK way: its own loader, nothing of MoltenVK's is copied, and the
+    // line and the results name the SDK.
+    let sdk_line = format!(
+        "mac-gui-smoke: Vulkan: the SDK at {}/vk (no validation layer: --no-validation)\n",
+        real.display()
+    );
+    assert!(out.contains(&sdk_line), "{out}");
+    assert!(
+        std::fs::read_to_string(results.join("vulkan.txt"))
+            .unwrap()
+            .starts_with("Vulkan: the SDK at ")
+    );
+    assert!(!work.join("vulkan").exists());
+    assert!(!out.contains("unset inherited"), "{out}");
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert!(
+        env_log.starts_with(&format!(
+            "sdl=unset sdk={r}/vk layers=unset mvk=unset icd={r}/vk/share/vulkan/icd.d/MoltenVK_icd.json",
+            r = real.display()
+        )),
+        "{env_log}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(results.join("gui_audio_tone.stdout")).unwrap(),
+        "underrun 7\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(results.join("gui_triangle.exit")).unwrap(),
+        "0\n"
+    );
+    assert_eq!(
+        std::fs::read(results.join("gui_triangle.png")).unwrap(),
+        b"png"
+    );
+    let summary = std::fs::read_to_string(results.join("summary.tsv")).unwrap();
+    assert!(
+        summary.starts_with("name\texit\tresult\treason\n"),
+        "{summary}"
+    );
+    assert!(summary.contains("gui_triangle\t0\tpass\t"), "{summary}");
+    // The build: the runtime of this Mac, SDL3 and the loader on `-L` and in
+    // the rpath, one build per sample.
+    let log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert_eq!(log.lines().count(), 3, "{log}");
+    for want in [
+        format!("-L{}/art/sdl3 ", real.display()),
+        format!("-L{}/vk/lib ", real.display()),
+        format!("-Wl,-rpath,{}/art/sdl3 ", real.display()),
+        format!("-Wl,-rpath,{}/vk/lib ", real.display()),
+        "--runtime=release ".to_string(),
+        "tests/cirkalang/gui/gui_triangle.cirka".to_string(),
+    ] {
+        assert!(log.contains(&want), "no {want:?} in\n{log}");
+    }
+    // 120 frames, and no validation layer in this SDK; the tone has none.
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert!(prog.contains("args 120 --no-validation\n"), "{prog}");
+    assert!(
+        prog.contains("audio\n") && !prog.contains("echo ran"),
+        "{prog}"
+    );
+    // Named: only the echo (built with the others), run once.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "gui_input_echo"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  gui_input_echo (0)\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert_eq!(
+        prog, "echo ran\n",
+        "the results of an older run are replaced"
+    );
+    assert!(!results.join("gui_triangle.png").exists());
+    // The frames, and a validation layer in the SDK.
+    put(
+        &co,
+        "vk/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json",
+        "{}",
+    );
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("CIRKA_GUI_FRAMES", "7")],
+        &["_remote/g", "art", "gui_triangle"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert_eq!(prog, "args 7\n");
+    assert!(!out.contains("no validation layer"), "{out}");
+    // Nothing is made outside the work directory.
+    let mut made: Vec<String> = std::fs::read_dir(&*co)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    made.sort();
+    assert_eq!(
+        made,
+        ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
+/// With no Vulkan SDK and a `moltenvk/` in the artifact, the script links
+/// MoltenVK directly (P4-4f2): two real copies of the library in the work
+/// directory (`libMoltenVK.dylib` for dyld, `libvulkan.dylib` for `-lvulkan`),
+/// `VULKAN_SDK` and `SDL_VULKAN_LIBRARY` set, `--no-validation`, the
+/// inherited `VK_*` and `MVK_*` variables unset (their names are printed, not
+/// their values), a stale copy replaced, and the way named in the output and
+/// in the results. A set `VULKAN_SDK` still wins.
+#[test]
+fn the_macos_smoke_script_links_moltenvk_from_the_artifact_without_an_sdk() {
+    let co = gui_smoke_checkout("mac-gui-smoke-mvk");
+    let real = co.canonicalize().unwrap();
+    put(&co, "art/moltenvk/libMoltenVK.dylib", "mvk\n");
+    put(&co, "art/moltenvk/LICENSE", "Apache License\n");
+    // A copy of an older run, which must not stay.
+    put(&co, "_remote/g/vulkan/lib/old.dylib", "old");
+    let (code, out, err) = gui_smoke(
+        &co,
+        None,
+        &[
+            ("VK_ICD_FILENAMES", "/nowhere/icd.json"),
+            ("VK_DRIVER_FILES", "/nowhere/driver.json"),
+            ("VK_LAYER_PATH", "/nowhere/layers"),
+            ("VK_INSTANCE_LAYERS", "secretlayer"),
+            ("MVK_CONFIG_LOG_LEVEL", "7"),
+        ],
+        &["_remote/g/", "art"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    let work = co.join("_remote/g");
+    let lib = work.join("vulkan/lib");
+    assert!(!lib.join("old.dylib").exists(), "the directory is replaced");
+    let mut names: Vec<String> = std::fs::read_dir(&lib)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["libMoltenVK.dylib", "libvulkan.dylib"]);
+    for name in &names {
+        let path = lib.join(name);
+        assert!(
+            std::fs::symlink_metadata(&path).unwrap().is_file(),
+            "{name} is a real file"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mvk\n");
+    }
+    assert!(
+        out.contains("mac-gui-smoke: Vulkan: MoltenVK 1.4.2 from the artifact"),
+        "{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("mac-gui-smoke: unset inherited variables:"))
+        .unwrap_or_else(|| panic!("no line of unset names in\n{out}"));
+    for name in [
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES",
+        "VK_LAYER_PATH",
+        "VK_INSTANCE_LAYERS",
+        "MVK_CONFIG_LOG_LEVEL",
+    ] {
+        assert!(line.contains(&format!(" {name}")), "{name} in {line}");
+    }
+    for value in ["secretlayer", "/nowhere"] {
+        assert!(
+            !out.contains(value) && !err.contains(value),
+            "a value was printed: {out}\n{err}"
+        );
+    }
+    let vulkan_txt = std::fs::read_to_string(work.join("results/vulkan.txt")).unwrap();
+    assert!(
+        vulkan_txt.starts_with("Vulkan: MoltenVK 1.4.2 from the artifact")
+            && vulkan_txt.contains("unset inherited variables:")
+            && vulkan_txt.contains(" MVK_CONFIG_LOG_LEVEL"),
+        "{vulkan_txt}"
+    );
+    // The samples link the copies and load the same file: -L and the rpath
+    // are the copies' directory, and the program sees the variables.
+    let log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-L{}/_remote/g/vulkan/lib ", real.display()),
+        format!("-Wl,-rpath,{}/_remote/g/vulkan/lib ", real.display()),
+        format!("-L{}/art/sdl3 ", real.display()),
+    ] {
+        assert!(log.contains(&want), "no {want:?} in\n{log}");
+    }
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert_eq!(
+        env_log,
+        format!(
+            "sdl={r}/_remote/g/vulkan/lib/libMoltenVK.dylib sdk={r}/_remote/g/vulkan layers=unset mvk=unset icd=unset\n",
+            r = real.display()
+        )
+    );
+    let prog = std::fs::read_to_string(work.join("tmp/prog.log")).unwrap();
+    assert!(prog.contains("args 120 --no-validation\n"), "{prog}");
+    assert!(
+        out.contains("built 3 of 3; 2 run: 2 passed, 0 failed"),
+        "{out}"
+    );
+    // A set VULKAN_SDK wins: nothing is copied, and the copies of the
+    // earlier run are gone.
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(!work.join("vulkan").exists());
+    assert!(out.contains("mac-gui-smoke: Vulkan: the SDK at "), "{out}");
+    let env_log = std::fs::read_to_string(work.join("tmp/env.log")).unwrap();
+    assert!(env_log.starts_with("sdl=unset "), "{env_log}");
+    // Nothing is made outside the work directory.
+    let mut made: Vec<String> = std::fs::read_dir(&*co)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    made.sort();
+    assert_eq!(
+        made,
+        ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
+/// A sample that exits with a code, a triangle without its PNG and a build
+/// that fails are failures; the other samples still run.
+#[test]
+fn the_macos_smoke_script_fails_on_a_bad_exit_a_missing_png_and_a_bad_build() {
+    let co = gui_smoke_checkout("mac-gui-smoke-fail");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_FAIL", "gui_audio_tone")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_audio_tone (3): exit code 3\n")
+            && out.contains("pass  gui_triangle (0)\n")
+            && out.contains("2 run: 1 passed, 1 failed"),
+        "{out}"
+    );
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_PNG", "1")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_triangle (0): no gui_triangle.png\n"),
+        "{out}"
+    );
+    assert!(!co.join("_remote/g/results/gui_triangle.png").exists());
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_BREAK", "gui_input_echo")],
+        &["_remote/g", "art"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  gui_input_echo (build): build failed with exit code 1: error[E0001]: bad program\n")
+            && out.contains("built 2 of 3; 2 run: 2 passed, 1 failed"),
+        "{out}"
+    );
+    // A sample that did not build is not run when asked for.
+    let (code, out, _) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_BREAK", "gui_input_echo")],
+        &["_remote/g", "art", "gui_input_echo"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("nothing ran") || out.contains("built 2 of 3; 0 run"),
+        "{out}"
+    );
+}
+
+/// The script stops before it builds when the Vulkan SDK is not named, the
+/// artifact has no SDL3, the work directory is outside `_remote/`, the name
+/// is not a sample or the frames are not a number.
+#[test]
+fn the_macos_smoke_script_refuses_what_it_cannot_run() {
+    let co = gui_smoke_checkout("mac-gui-smoke-guards");
+    let cases: [(Option<&str>, &[(&str, &str)], Vec<&str>, &str); 8] = [
+        (None, &[], vec!["_remote/g", "art"], "VULKAN_SDK is not set"),
+        (None, &[], vec!["_remote/g", "art"], "the artifact has no "),
+        (
+            Some("art"),
+            &[],
+            vec!["_remote/g", "art"],
+            "has no lib/libvulkan*.dylib",
+        ),
+        (
+            Some("vk"),
+            &[],
+            vec!["_remote/g", "art", "gui_other"],
+            "unknown sample gui_other",
+        ),
+        (
+            Some("vk"),
+            &[],
+            vec!["_remote", "art"],
+            "must be a directory under",
+        ),
+        (Some("vk"), &[], vec!["_remote/a/../b", "art"], "has '..'"),
+        (
+            Some("vk"),
+            &[("CIRKA_GUI_FRAMES", "12x")],
+            vec!["_remote/g", "art"],
+            "must be digits",
+        ),
+        (Some("vk"), &[], vec!["_remote/g"], "usage:"),
+    ];
+    for (sdk, env, args, why) in cases {
+        let (code, out, err) = gui_smoke(&co, sdk, env, &args);
+        assert_eq!(code, 2, "{args:?}: {out}\n{err}");
+        assert!(err.contains(why), "{args:?}: {err}");
+        assert!(!out.contains("pass "), "{args:?}: {out}");
+    }
+    assert!(
+        !co.join("_remote/g/tmp/fake.log").exists(),
+        "nothing was built"
+    );
+    std::fs::remove_file(co.join("art/sdl3/libSDL3.dylib")).unwrap();
+    let (code, _, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("libSDL3.dylib"), "{err}");
+    assert!(
+        !co.join("_remote/g/tmp/fake.log").exists(),
+        "nothing was built"
+    );
 }

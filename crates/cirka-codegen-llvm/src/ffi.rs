@@ -318,7 +318,8 @@ pub(crate) fn export_name(symbol: &str) -> String {
 /// an export). The C parameters and result follow the target's C
 /// convention (`target.c_abi`, ADR-243). `overflow`: the handler takes its
 /// arguments past the registers in the overflow area (`split_args`; in the
-/// unwinding mode, BUG-0065, and on Microsoft x64, ADR-243). Returns the
+/// unwinding mode, BUG-0065, and on Microsoft x64 and AArch64, ADR-243,
+/// ADR-389). Returns the
 /// definition and the words of the area it uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(

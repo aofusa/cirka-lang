@@ -409,6 +409,303 @@ fn win64_tailcc_functions_take_no_stack_arguments() {
     assert!(!linux.contains("@cirka.xargs"), "{linux}");
 }
 
+/// Functions with more arguments than AArch64 has registers for, outside
+/// the unwinding mode (no `catch`): nine integers, nine floating-point
+/// values, nine of each, nine integers with two results (in registers)
+/// and with nine results (through `sret`), and nine pointers called
+/// through closures (a closure's entry stub with eight captured values,
+/// one with one, `cirka_apply_8`) and a thunk's stub.
+const WIDE_ARGS: &str = "type Int { I = 0 { v: i64 } }
+
+fn ints(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+entry:
+  ret i
+}
+
+fn floats(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64) -> f64 {
+entry:
+  ret i
+}
+
+fn mixed(a: i64, p: f64, b: i64, q: f64, c: i64, r: f64, d: i64, s: f64, e: i64, t: f64, f: i64, u: f64, g: i64, v: f64, h: i64, w: f64, i: i64, x: f64) -> f64 {
+entry:
+  ret x
+}
+
+fn pair(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> (i64, i64) {
+entry:
+  ret (a, i)
+}
+
+fn wide(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  ret (i, h, g, f, e, d, c, b, a)
+}
+
+fn nine(a: ptr @owned, b: ptr @owned, c: ptr @owned, d: ptr @owned, e: ptr @owned, f: ptr @owned, g: ptr @owned, h: ptr @owned, i: ptr @owned) -> ptr {
+entry:
+  drop a
+  drop b
+  drop c
+  drop d
+  drop e
+  drop f
+  drop g
+  drop h
+  ret i
+}
+
+fn main() -> i64 {
+entry:
+  let x = call ints(1, 2, 3, 4, 5, 6, 7, 8, 9)
+  let y = call floats(1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 2.5)
+  let z = call mixed(1, 1.5, 2, 1.5, 3, 1.5, 4, 1.5, 5, 1.5, 6, 1.5, 7, 1.5, 8, 1.5, 9, 2.5)
+  let (p, q) = call pair(1, 2, 3, 4, 5, 6, 7, 8, 9)
+  let (r1, r2, r3, r4, r5, r6, r7, r8, r9) = call wide(1, 2, 3, 4, 5, 6, 7, 8, 9)
+  let a1 = alloc Int.I(1)
+  let b1 = alloc Int.I(2)
+  let c1 = alloc Int.I(3)
+  let d1 = alloc Int.I(4)
+  let e1 = alloc Int.I(5)
+  let f1 = alloc Int.I(6)
+  let g1 = alloc Int.I(7)
+  let h1 = alloc Int.I(8)
+  let i1 = alloc Int.I(9)
+  let k1 = mkclosure nine(a1, b1, c1, d1, e1, f1, g1, h1)
+  let v1 = apply k1(i1)
+  drop v1
+  let a2 = alloc Int.I(1)
+  let b2 = alloc Int.I(2)
+  let c2 = alloc Int.I(3)
+  let d2 = alloc Int.I(4)
+  let e2 = alloc Int.I(5)
+  let f2 = alloc Int.I(6)
+  let g2 = alloc Int.I(7)
+  let h2 = alloc Int.I(8)
+  let i2 = alloc Int.I(9)
+  let k2 = mkclosure nine(a2)
+  let v2 = apply k2(b2, c2, d2, e2, f2, g2, h2, i2)
+  drop v2
+  let a3 = alloc Int.I(1)
+  let b3 = alloc Int.I(2)
+  let c3 = alloc Int.I(3)
+  let d3 = alloc Int.I(4)
+  let e3 = alloc Int.I(5)
+  let f3 = alloc Int.I(6)
+  let g3 = alloc Int.I(7)
+  let h3 = alloc Int.I(8)
+  let i3 = alloc Int.I(9)
+  let t3 = mkthunk nine(a3, b3, c3, d3, e3, f3, g3, h3, i3)
+  let v3 = force t3
+  drop v3
+  let s = prim add(x, q)
+  let s1 = prim add(s, r9)
+  ret s1
+}
+";
+
+/// The arguments (or parameters) of the first `tailcc` call (or
+/// definition) on the line `line`: the items of the list that follows,
+/// split at the commas outside brackets (`sret({ i64, i64 })`).
+fn tailcc_args(line: &str) -> Vec<String> {
+    let rest = &line[line.find("tailcc ").unwrap()..];
+    let list = &rest[rest.find('(').unwrap() + 1..];
+    let mut items = vec![String::new()];
+    let mut depth = 0i32;
+    for ch in list.chars() {
+        match ch {
+            ')' if depth == 0 => break,
+            ',' if depth == 0 => {
+                items.push(String::new());
+                continue;
+            }
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth -= 1,
+            _ => {}
+        }
+        items.last_mut().unwrap().push(ch);
+    }
+    let items: Vec<String> = items.iter().map(|a| a.trim().to_string()).collect();
+    if items == [""] { Vec::new() } else { items }
+}
+
+/// Whether the arguments `args` of a `tailcc` call or definition all fit
+/// in the argument registers `regs`: none goes on the stack.
+fn in_registers(regs: ArgRegs, args: &[String]) -> bool {
+    let fps = args.iter().filter(|a| a.starts_with("double")).count();
+    if regs.shared {
+        args.len() <= regs.gprs
+    } else {
+        args.len() - fps <= regs.gprs && fps <= regs.fprs
+    }
+}
+
+/// The definition of the function whose definition line contains `name`
+/// (`@"_C4ints"(`), up to its closing brace.
+fn definition(ir: &str, name: &str) -> String {
+    let lines: Vec<&str> = ir
+        .lines()
+        .skip_while(|l| !(l.starts_with("define ") && l.contains(name)))
+        .take_while(|l| *l != "}")
+        .collect();
+    assert!(!lines.is_empty(), "no definition of {name}:\n{ir}");
+    lines.join("\n")
+}
+
+/// Whether `text` has a `tailcc` call of `callee` (`@"_C4ints"`) right
+/// after a store into the overflow area (`split_args`: the stores
+/// immediately precede the call).
+fn calls_through_the_area(text: &str, callee: &str) -> bool {
+    let call = format!("{callee}(");
+    let lines: Vec<&str> = text.lines().collect();
+    lines.windows(2).any(|w| {
+        w[1].contains("call tailcc ")
+            && w[1].contains(&call)
+            && w[0].trim_start().starts_with("store ")
+            && w[0].contains(".x")
+    })
+}
+
+/// On AArch64 too no `tailcc` function takes stack arguments, also
+/// outside the unwinding mode: LLVM lowers a tail call from a `tailcc`
+/// function with stack arguments to a C function (`free`, the runtime)
+/// as a sibling call that does not pop them, while the caller expects
+/// them popped (BUG-0329, ADR-389). So every definition and every call
+/// of [`WIDE_ARGS`] (integers, floating-point values, both, results in
+/// registers and through `sret`, closures and a thunk) keeps to the
+/// registers, the functions load the rest from the overflow area at
+/// their entry, and their callers store them there just before the call.
+#[test]
+fn aarch64_tailcc_functions_take_no_stack_arguments() {
+    let arm = target("aarch64-apple-darwin");
+    let regs = ArgRegs::of(arm);
+    let m = module(WIDE_ARGS);
+    let ir = emit_for(&m, Options::default(), arm).unwrap();
+    let mut defs = 0;
+    let mut calls = 0;
+    for l in ir.lines() {
+        if l.starts_with("define internal tailcc") {
+            defs += 1;
+        } else if l.contains("call tailcc ") {
+            calls += 1;
+        } else {
+            continue;
+        }
+        assert!(in_registers(regs, &tailcc_args(l)), "{l}\n{ir}");
+    }
+    assert!(defs > 10 && calls > 10, "{defs} definitions, {calls} calls");
+    let xa = "%xin.xa = call ptr @llvm.threadlocal.address.p0(ptr @cirka.xargs)";
+    // (the function, the loads at its entry, its definition's arguments)
+    let functions: [(&str, &[&str], usize); 8] = [
+        (
+            "@\"_C4ints\"(",
+            &["%v8 = load i64, ptr %xin.x0, align 8"],
+            8,
+        ),
+        (
+            "@\"_C6floats\"(",
+            &["%v8 = load double, ptr %xin.x0, align 8"],
+            8,
+        ),
+        (
+            "@\"_C5mixed\"(",
+            &[
+                "%v16 = load i64, ptr %xin.x0, align 8",
+                "%v17 = load double, ptr %xin.x1, align 8",
+            ],
+            16,
+        ),
+        (
+            "@\"_C4pair\"(",
+            &["%v8 = load i64, ptr %xin.x0, align 8"],
+            8,
+        ),
+        (
+            "@\"_C4wide\"(",
+            &[
+                "%v7 = load i64, ptr %xin.x0, align 8",
+                "%v8 = load i64, ptr %xin.x1, align 8",
+            ],
+            8,
+        ),
+        (
+            "@\"_C4nine\"(",
+            &["%v8 = load ptr, ptr %xin.x0, align 8"],
+            8,
+        ),
+        (
+            "@\"_C4nine$clo1\"(",
+            &["%a7 = load ptr, ptr %xin.x0, align 8"],
+            8,
+        ),
+        (
+            "@cirka_apply_8(",
+            &["%a8 = load ptr, ptr %xin.x0, align 8"],
+            8,
+        ),
+    ];
+    for (name, loads, n) in functions {
+        let def = definition(&ir, name);
+        let head = def.lines().next().unwrap();
+        assert_eq!(tailcc_args(head).len(), n, "{def}");
+        assert!(def.contains(xa), "{def}");
+        for l in loads {
+            assert!(def.contains(l), "{l}\n{def}");
+        }
+    }
+    // The call sites: `main`, the stub of the closure with eight captured
+    // values and that of the thunk store the arguments past the registers.
+    for callee in [
+        "@\"_C4ints\"",
+        "@\"_C6floats\"",
+        "@\"_C5mixed\"",
+        "@\"_C4pair\"",
+        "@\"_C4wide\"",
+        "@cirka_apply_8",
+    ] {
+        assert!(calls_through_the_area(&ir, callee), "{callee}\n{ir}");
+    }
+    for stub in ["@\"_C4nine$clo8\"(", "@\"_C4nine$thk\"("] {
+        let def = definition(&ir, stub);
+        assert!(calls_through_the_area(&def, "@\"_C4nine\""), "{def}");
+    }
+    // Two words at least: those of `mixed` and of `wide`.
+    let words = ir
+        .lines()
+        .find_map(|l| l.strip_prefix("@cirka.xargs = internal thread_local global ["))
+        .and_then(|l| l.split_once(' '))
+        .and_then(|(n, _)| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("{ir}"));
+    assert!(words >= 2, "{ir}");
+}
+
+/// Whether each target passes the arguments past the registers in the
+/// overflow area outside the unwinding mode (ADR-243, ADR-389): Microsoft
+/// x64 and AArch64 do, x86-64 System V (Linux, Intel macOS) keeps them on
+/// the stack with no area, and Linux's text is that of `emit`.
+#[test]
+fn the_overflow_area_outside_the_unwinding_mode_per_target() {
+    let m = module(WIDE_ARGS);
+    assert_eq!(
+        emit_for(&m, Options::default(), default_target()).unwrap(),
+        emit(&m, Options::default())
+    );
+    for t in &TARGETS {
+        let ir = emit_for(&m, Options::default(), t).unwrap();
+        let area = matches!(t.c_abi, target::CAbi::Win64 | target::CAbi::DarwinAarch64);
+        assert_eq!(ir.contains("@cirka.xargs"), area, "{}:\n{ir}", t.triple);
+        let ints = tailcc_args(definition(&ir, "@\"_C4ints\"(").lines().next().unwrap());
+        let mixed = tailcc_args(definition(&ir, "@\"_C5mixed\"(").lines().next().unwrap());
+        if area {
+            let regs = ArgRegs::of(t);
+            assert!(in_registers(regs, &ints), "{}: {ints:?}", t.triple);
+            assert!(in_registers(regs, &mixed), "{}: {mixed:?}", t.triple);
+        } else {
+            assert_eq!((ints.len(), mixed.len()), (9, 18), "{}", t.triple);
+        }
+    }
+}
+
 /// The attributes each target needs on its functions: unwind tables on
 /// Microsoft x64, a frame record on Apple's AArch64, none on Linux and
 /// Intel macOS (whose text is unchanged).

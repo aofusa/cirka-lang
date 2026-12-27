@@ -50,9 +50,9 @@ private extern "C" {
   fn memset(Ptr (), CInt, CSize) -> IO (Ptr ());
   fn fopen(Ptr CChar, Ptr CChar) -> IO (Ptr ());
   fn fread(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
-  fn fseek(Ptr (), CLong, CInt) -> IO CInt;
-  fn ftell(Ptr ()) -> IO CLong;
+  fn ferror(Ptr ()) -> IO CInt;
   fn fclose(Ptr ()) -> IO CInt;
+  fn realloc(Ptr (), CSize) -> IO (Ptr ());
 }
 
 -- ---- errors and computations ----
@@ -810,7 +810,7 @@ private fn portabilityEnumeration() -> String { "VK_KHR_portability_enumeration"
 
 private fn properties2() -> String { "VK_KHR_get_physical_device_properties2" }
 
--- `VK_KHR_get_physical_device_properties2` when the loader lists it.
+-- `VK_KHR_get_physical_device_properties2` when the instance lists it.
 private fn propertiesIn(names : List String) -> List String {
   if (elem properties2 names) { properties2 :: Nil } else { Nil }
 }
@@ -841,25 +841,46 @@ private fn missingOf(xs : List String, have : List String) -> Maybe String {
   }
 }
 
--- The instance extensions and flags: those of the surface, and
--- `VK_KHR_portability_enumeration` with its flag when the loader lists it
--- (MoltenVK's devices are listed only then; the loader lists it on every
--- system), with `VK_KHR_get_physical_device_properties2` when listed: a
--- device's `VK_KHR_portability_subset` needs it on Vulkan 1.0.
+-- The instance extensions and flags, from those of the surface (`wanted`)
+-- and those the instance lists (`listed`): `Err` with the first of `wanted`
+-- that is not listed, `VK_KHR_portability_enumeration` excepted; else
+-- `wanted` without that one, then `VK_KHR_portability_enumeration` with its
+-- flag (1) when listed, then `VK_KHR_get_physical_device_properties2` when
+-- listed (21-gui-input-audio.md §4.1).
+-- - The Vulkan loader lists `VK_KHR_portability_enumeration` on every
+--   system, and lists MoltenVK's devices only with it and its flag.
+--   MoltenVK linked without a loader does not list it and needs neither,
+--   although SDL names it among the surface's extensions on macOS: it is
+--   never required (FEAT-0335).
+-- - A device's `VK_KHR_portability_subset` needs
+--   `VK_KHR_get_physical_device_properties2` on Vulkan 1.0, with a loader or
+--   without: that one is enabled whenever listed.
+-- Public for the tests.
+fn instanceExtensionsFor(
+  wanted : List String,
+  listed : List String
+) -> Result String (List String, Int) {
+  let required = filter (\x => x /= portabilityEnumeration) wanted;
+  match missingOf required listed {
+    Just x => Err x;
+    Nothing => if (elem portabilityEnumeration listed) {
+      Ok (append required (portabilityEnumeration :: propertiesIn listed), 1)
+    } else {
+      Ok (append required (propertiesIn listed), 0)
+    };
+  }
+}
+
+-- The instance extensions and flags of `open` (`instanceExtensionsFor`).
 private fn instanceExtensions[implicit s : _](w : Wsi) -> VkIO s (List String, Int) do {
   es <-
     enumerated
       "vkEnumerateInstanceExtensionProperties"
       (C.vkEnumerateInstanceExtensionProperties nullPtr);
   names <- io (mapIO extensionName es);
-  match missingOf (wsiExtensions w) names {
-    Just x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
-    Nothing =>
-      pure (if (elem portabilityEnumeration names) {
-        (append (wsiExtensions w) (portabilityEnumeration :: propertiesIn names), 1)
-      } else {
-        (wsiExtensions w, 0)
-      });
+  match instanceExtensionsFor (wsiExtensions w) names {
+    Err x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
+    Ok r => pure r;
   }
 }
 
@@ -1215,7 +1236,7 @@ private fn bufferInfo(bytes : Int) -> C.VkBufferCreateInfo {
     C.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
     nullPtr
     0
-    (MkCULong bytes)
+    (MkCULLong bytes)
     bufferUsage
     C.VK_SHARING_MODE_EXCLUSIVE
     0
@@ -1396,46 +1417,88 @@ private fn openSpirv(
   if (isNull f) { pure (Err (Invalid ("cannot open " ++ path))) } else { readOpen path f }
 }
 
+-- The largest SPIR-V file read (256 MiB).
+private fn spirvLimit() -> Int { 268435456 }
+
+-- The file is read up to one byte more than the limit, so a longer one is
+-- seen without reading all of it.
 private fn readOpen(path : String, f : Ptr ()) -> IO (Result VkError Shader) do {
-  n <- fileLength f;
-  r <- if (n < 20 || n % 4 /= 0 || n > 268435456) {
+  got <- readToEnd f (spirvLimit + 1);
+  _done <- fclose f;
+  shaderOf path got
+}
+
+-- A file that gives an error before its first byte (a directory opens,
+-- but cannot be read) is not SPIR-V code, as one whose size could not be
+-- measured was; an error after some bytes is a read error.
+private fn shaderOf(path : String, x1 : Got) -> IO (Result VkError Shader) {
+  match x1 {
+    GotAll p n => checkWords path p n;
+    GotError n => pure (Err (if (n == 0) { notSpirv path } else { cannotRead path }));
+    GotNoMemory => pure (Err (cannotRead path));
+  }
+}
+
+private fn cannotRead(path : String) -> VkError { Invalid ("cannot read " ++ path) }
+
+-- The `n` bytes at `p` as SPIR-V words; `p` is freed afterwards.
+private fn checkWords(path : String, p : Ptr CUInt, n : Int) -> IO (Result VkError Shader) do {
+  r <- if (n < 20 || n % 4 /= 0 || n > spirvLimit) {
     pure (Err (notSpirv path))
   } else {
-    bracketBytes n (\p => readWords path f n p)
+    wordsAt path n p
   };
-  _done <- fclose f;
-  pure r
-}
-
--- The length of the open file `f` (-1 when it has none), which is then
--- read from its start.
-private fn fileLength(f : Ptr ()) -> IO Int do {
-  e <- fseek f (MkCLong 0) (MkCInt 2);
-  n <- ftell f;
-  b <- fseek f (MkCLong 0) (MkCInt 0);
-  pure (if (fromCInt e /= 0 || fromCInt b /= 0) { 0 - 1 } else { fromCLong n })
-}
-
--- `k` with `n` bytes of C memory, freed afterwards.
-private fn bracketBytes[implicit b : Type](n : Int, k : Ptr CUInt -> IO b) -> IO b do {
-  p <- mallocBytes n;
-  r <- k p;
   _done <- freeBytes p;
   pure r
 }
 
-private fn readWords(
-  path : String,
-  f : Ptr (),
-  n : Int,
-  p : Ptr CUInt
-) -> IO (Result VkError Shader) do {
-  got <- fread (castPtr p) (MkCSize 1) (MkCSize n) f;
-  if (fromCSize got /= n) {
-    pure (Err (Invalid ("cannot read " ++ path)))
+-- What reading a file to its end gave (`readToEnd`): its bytes at an
+-- address that the caller frees, and their number; or an error after the
+-- number of bytes read; or no memory for the buffer. The failures have
+-- freed the buffer.
+private data Got { GotAll (Ptr CUInt) Int; GotError Int; GotNoMemory; }
+
+-- The size of the buffer at first, and of the first `fread`.
+private fn chunkBytes() -> Int { 4096 }
+
+-- Reads the open file `f` to its end, but stops at `limit` bytes. The
+-- file is not measured with `fseek` and `ftell`, whose C `long` has 32
+-- bits on Windows (08-ffi.md §7.5, FEAT-1049): each `fread` asks for the
+-- room left in the buffer, which doubles when it is full. `fread` gives
+-- fewer bytes than asked at the end and at an error, and `ferror` tells
+-- them apart, so an error is never taken for the end.
+private fn readToEnd(f : Ptr (), limit : Int) -> IO Got do {
+  p <- mallocBytes chunkBytes;
+  if (isNull p) { pure GotNoMemory } else { readMore f limit p chunkBytes 0 }
+}
+
+-- `p` holds `cap` bytes (at most `limit`), of which `n` are read.
+private fn readMore(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got {
+  if (n == limit) {
+    pure (GotAll p n)
+  } else if (n == cap) {
+    grow f limit p (min (cap * 2) limit) n
   } else {
-    wordsAt path n p
+    readChunk f limit p cap n
   }
+}
+
+-- The buffer grown to `cap` bytes; freed when it cannot grow.
+private fn grow(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got do {
+  q <- realloc (castPtr p) (MkCSize cap);
+  if (isNull q) { freeBytes p >> pure GotNoMemory } else { readMore f limit (castPtr q) cap n }
+}
+
+private fn readChunk(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got do {
+  got <- fread (plusPtr p n) (MkCSize 1) (MkCSize (cap - n)) f;
+  let k = fromCSize got;
+  if (k == cap - n) { readMore f limit p cap cap } else { endOfFile f p (n + k) }
+}
+
+-- After a short `fread`: the end of the file, or an error.
+private fn endOfFile(f : Ptr (), p : Ptr CUInt, n : Int) -> IO Got do {
+  e <- ferror f;
+  if (fromCInt e == 0) { pure (GotAll p n) } else { freeBytes p >> pure (GotError n) }
 }
 
 private fn wordsAt(path : String, n : Int, p : Ptr CUInt) -> IO (Result VkError Shader) do {
@@ -1973,7 +2036,7 @@ private fn setAllocInfo(
 
 private fn bufferInfoOf[implicit s : _](x0 : Arg s) -> C.VkDescriptorBufferInfo {
   match x0 {
-    MkArg b bytes _ _ _ => C.MkVkDescriptorBufferInfo b 0 (MkCULong bytes);
+    MkArg b bytes _ _ _ => C.MkVkDescriptorBufferInfo b 0 (MkCULLong bytes);
   }
 }
 
@@ -2709,7 +2772,7 @@ private fn recordCopy(
   bytes : Int
 ) -> IO () {
   withValue
-    (C.MkVkBufferCopy 0 0 (MkCULong bytes))
+    (C.MkVkBufferCopy 0 0 (MkCULLong bytes))
     (\pRegion => C.vkCmdCopyBuffer cmd src dst 1 pRegion)
 }
 
@@ -2860,7 +2923,7 @@ private fn waitFence[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s () do {
     "vkWaitForFences"
     (withValue
       (fenceOf p)
-      (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULong (0 - 1))));
+      (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULLong (0 - 1))));
   finish g p
 }
 
@@ -5421,7 +5484,7 @@ private fn bindVertices[implicit s : _](cmd : C.VkCommandBuffer, vm : Mem s) -> 
   withValue
     (memBuffer vm)
     (\pBuffer =>
-      withValue (MkCULong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
+      withValue (MkCULLong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
 }
 
 private fn bindTextureSet[implicit s : _](
@@ -6736,7 +6799,7 @@ private fn acquireAt[implicit s : _](
   fence : C.VkFence,
   pIndex : Ptr CUInt
 ) -> IO (Result VkError Outcome) do {
-  r <- C.vkAcquireNextImageKHR (device g) (swHandle sw) (MkCULong (0 - 1)) sem nullPtr pIndex;
+  r <- C.vkAcquireNextImageKHR (device g) (swHandle sw) (MkCULLong (0 - 1)) sem nullPtr pIndex;
   let c = code r;
   if (c == outOfDateCode) {
     stepsAlone (queueOf g) cmd fence

@@ -5,6 +5,8 @@ library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
+    python3 -I scripts/check-cross-artifacts.py sdl3 DIR
+    python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
@@ -24,7 +26,19 @@ windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
 manifest.tsv whose lines name files that exist, and every .exe under
 DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
-bcrypt and the other system DLLs are fine.
+bcrypt and the other system DLLs are fine. DIR/tests-win/gui/ (FEAT-0335,
+the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
+gui_audio_tone.exe, each checked the same way. The triangle and the echo
+also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
+audio and calls no Vulkan function: whether it imports vulkan-1.dll is
+printed in its line, not judged). SDL3.dll is beside them (an x86-64 PE).
+Every function a sample imports from vulkan-1.dll (read from the import
+lookup table, by name or by ordinal) must be one the Windows loader exports:
+a core function (a name with no extension suffix: it ends in a lowercase
+letter or a digit), or one of the five functions of VK_KHR_surface and the
+five of VK_KHR_swapchain. Any other name, and any ordinal import, fails with
+the sample and the name: the program would not start. The line of a sample
+says how many functions it imports from vulkan-1.dll.
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
@@ -38,6 +52,25 @@ CPU (arm64 0x0100000C, x86_64 0x01000007) and no ELF or COFF member (BSD
 runtime's entry points `_main` and `_cirka_panic`. macos --runtime
 (ADR-286) requires both triples with both flavours, release and debug:
 rt/<triple>/libcirka_rt.a and rt/<triple>/debug/libcirka_rt.a.
+
+macos --runtime also checks DIR/sdl3/ (FEAT-0335, docs/design/21-gui-input-audio.md
+section 8.2), which is what `sdl3 DIR/sdl3` checks (the Dockerfile runs that
+on the unpacked dmg): SDL3.framework/Versions/A/SDL3 is a Mach-O dynamic
+library with an x86_64 and an arm64 slice (the arm64 one signed), whose
+install name (LC_ID_DYLIB) in each slice is
+@rpath/SDL3.framework/Versions/A/SDL3, so that a program with `sdl3/` in its
+rpath finds it; libSDL3.dylib is a byte-for-byte copy of it (so that
+`-lSDL3` links); Versions/A/Headers/SDL.h exists; and there is no symbolic
+link anywhere (an artifact upload keeps none).
+
+macos --runtime also checks DIR/moltenvk/ (FEAT-0335, section 8.2 of the same
+document), which is what `moltenvk DIR/moltenvk` checks (the Dockerfile runs
+that on the files it takes out of MoltenVK's release tar): libMoltenVK.dylib
+is a fat Mach-O with an x86_64 and an arm64 slice, both dynamic libraries
+whose install name (LC_ID_DYLIB) is @rpath/libMoltenVK.dylib, so that a
+program linked with it finds the copy beside it through its rpath; LICENSE
+exists and contains `Apache License`; and DIR holds no symbolic link and no
+other file. The slices' code signatures are not required.
 
 Exit status 0 when everything is as expected; else 1, with a line `FAIL`
 for each problem.
@@ -70,6 +103,36 @@ FORBIDDEN_PREFIXES = (
 )
 # Every executable of a Windows build imports at least this DLL.
 REQUIRED_DLL = "kernel32.dll"
+# The SDL3 samples of tests-win/gui (FEAT-0335): the programs, and the DLLs
+# each must import besides the system's (SDL3.dll sits beside them; Vulkan's
+# loader is the host's). The tone only opens audio, and `/opt:ref` drops the
+# Vulkan imports it does not call.
+GUI_SAMPLES = ("gui_triangle", "gui_input_echo", "gui_audio_tone")
+GUI_REQUIRED_DLLS = {
+    "gui_triangle": ("SDL3.dll", "vulkan-1.dll"),
+    "gui_input_echo": ("SDL3.dll", "vulkan-1.dll"),
+    "gui_audio_tone": ("SDL3.dll",),
+}
+GUI_DLL = "SDL3.dll"
+VULKAN_DLL = "vulkan-1.dll"
+# What the Windows loader (vulkan-1.dll) exports besides the core functions:
+# VK_KHR_surface and VK_KHR_swapchain. The other extensions' functions are
+# reached through vkGetInstanceProcAddr; importing one directly makes the
+# program fail to start.
+VULKAN_LOADER_KHR = frozenset(
+    (
+        "vkDestroySurfaceKHR",
+        "vkGetPhysicalDeviceSurfaceSupportKHR",
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        "vkGetPhysicalDeviceSurfacePresentModesKHR",
+        "vkCreateSwapchainKHR",
+        "vkDestroySwapchainKHR",
+        "vkGetSwapchainImagesKHR",
+        "vkAcquireNextImageKHR",
+        "vkQueuePresentKHR",
+    )
+)
 
 
 def forbidden_dll(name):
@@ -112,6 +175,19 @@ MACOS_ARCHIVE = "libcirka_rt.a"
 # entry point (start.rs, the executable flavour) and the runtime's panic,
 # which every program can call. An archive without them is not the runtime.
 MACOS_RUNTIME_SYMBOLS = ("_main", "_cirka_panic")
+# SDL3's framework (FEAT-0335): the install name of its binary, in both
+# slices. A program that links `-lSDL3` records it, and finds the file at
+# run time through an rpath that holds `SDL3.framework/Versions/A/SDL3`.
+LC_ID_DYLIB = 0xD
+MH_DYLIB = 6
+SDL3_INSTALL_NAME = "@rpath/SDL3.framework/Versions/A/SDL3"
+SDL3_FRAMEWORK_BINARY = os.path.join("SDL3.framework", "Versions", "A", "SDL3")
+# MoltenVK in the Mac artifact (moltenvk/): the only two files, and the
+# install name of the library.
+MOLTENVK_INSTALL_NAME = "@rpath/libMoltenVK.dylib"
+MOLTENVK_LIBRARY = "libMoltenVK.dylib"
+MOLTENVK_LICENSE = "LICENSE"
+MOLTENVK_LICENSE_MARK = b"Apache License"
 
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
@@ -205,7 +281,100 @@ def pe_info(data):
     return machine, magic, subsystem, names
 
 
-def check_pe(path):
+def pe_function_imports(data):
+    """{lower-case DLL name: [function name or ordinal]} of a PE32+ file's
+    import table: each descriptor's lookup table (OriginalFirstThunk, or
+    FirstThunk when that is 0) of 64-bit thunks, which hold a hint/name RVA
+    or, with the high bit set, an ordinal (an int). Every offset is checked."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    nsec = u16(data, pe + 6)
+    optsize = u16(data, pe + 20)
+    opt = pe + 24
+    if u16(data, opt) != 0x20B:
+        raise Bad("not a PE32+ file")
+    sections = []
+    for i in range(nsec):
+        s = opt + optsize + 40 * i
+        if s + 40 > len(data):
+            raise Bad("truncated section table")
+        vsize, va, rsize, raw = struct.unpack_from("<IIII", data, s + 8)
+        sections.append((va, max(vsize, rsize), raw))
+
+    def offset(rva):
+        for va, size, raw in sections:
+            if va <= rva < va + size:
+                return raw + rva - va
+        raise Bad(f"RVA {rva:#x} is outside every section")
+
+    def cstring(off):
+        end = data.find(b"\0", off)
+        if off < 0 or off >= len(data) or end < 0:
+            raise Bad("unterminated name")
+        return data[off:end].decode("ascii", "replace")
+
+    result = {}
+    entry = opt + 112 + 8  # data directory 1: the imports
+    if entry + 8 > len(data):
+        return result
+    rva = u32(data, entry)
+    if not rva:
+        return result
+    p = offset(rva)
+    while True:
+        if p + 20 > len(data):
+            raise Bad("truncated import table")
+        if not any(data[p : p + 20]):
+            break
+        lookup, _, _, name_rva, first = struct.unpack_from("<IIIII", data, p)
+        funcs = result.setdefault(cstring(offset(name_rva)).lower(), [])
+        thunk = lookup or first
+        if thunk:
+            t = offset(thunk)
+            while True:
+                if t + 8 > len(data):
+                    raise Bad("truncated import lookup table")
+                (value,) = struct.unpack_from("<Q", data, t)
+                if value == 0:
+                    break
+                if value >> 63:
+                    funcs.append(value & 0xFFFF)
+                else:
+                    n = offset(value & 0x7FFFFFFF)
+                    if n + 2 > len(data):
+                        raise Bad("truncated hint/name entry")
+                    funcs.append(cstring(n + 2))
+                t += 8
+        p += 20
+    return result
+
+
+def vulkan_import_problem(name):
+    """Why a program may not import `name` (a function name, or an ordinal
+    as an int) from vulkan-1.dll: the loader does not export it, so the
+    program would not start. None when it is allowed."""
+    if isinstance(name, int):
+        return f"imports vulkan-1.dll by ordinal {name} (only names are allowed)"
+    if name in VULKAN_LOADER_KHR or re.match(r"vk[A-Za-z0-9_]*[a-z0-9]\Z", name):
+        return None
+    return (
+        f"imports {name} from vulkan-1.dll, which the Windows loader does not export"
+        " (reach it through vkGetInstanceProcAddr)"
+    )
+
+
+def missing_dlls(required, dlls):
+    """The names of `required` that the import list `dlls` lacks (any case)."""
+    have = {d.lower() for d in dlls}
+    return [r for r in required if r.lower() not in have]
+
+
+def check_pe(path, required=()):
+    """A console PE for x86-64 that imports no C runtime DLL; with
+    `required`, also the DLLs that it must import."""
     data = read(path)
     machine, magic, subsystem, dlls = pe_info(data)
     if machine != PE_MACHINE_X86_64:
@@ -217,7 +386,18 @@ def check_pe(path):
     problem = crt_problem(dlls)
     if problem:
         raise Bad(problem)
+    missing = missing_dlls(required, dlls)
+    if missing:
+        raise Bad(f"does not import {', '.join(missing)} (imports {', '.join(dlls)})")
     return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), no C runtime DLL"
+
+
+def check_dll(path):
+    """A PE file for x86-64 (the SDL3.dll next to the samples)."""
+    machine, magic, _, dlls = pe_info(read(path))
+    if machine != PE_MACHINE_X86_64 or magic != 0x20B:
+        raise Bad(f"machine {machine:#06x}, optional header {magic:#x}, expected an x86-64 PE32+ file")
+    return f"PE x86-64 DLL, imports {len(dlls)} DLLs"
 
 
 def macho_slice(data, off):
@@ -246,6 +426,55 @@ def macho_slice(data, off):
             signed = True
         pos += size
     return u32(data, off + 4), u32(data, off + 12), signed
+
+
+def macho_offsets(data):
+    """(cputype, offset) of each slice of a fat or thin 64-bit Mach-O file;
+    a fat entry of length 0 or past the end of the file is refused."""
+    magic_be = u32(data, 0, ">")
+    if magic_be in (FAT_MAGIC, FAT_MAGIC_64):
+        wide = magic_be == FAT_MAGIC_64
+        n = u32(data, 4, ">")
+        if not 0 < n < 32:
+            raise Bad(f"fat header with {n} architectures")
+        size = 32 if wide else 20
+        entries = []
+        for i in range(n):
+            e = 8 + size * i
+            cpu = u32(data, e, ">")
+            if wide:
+                off, length = struct.unpack_from(">QQ", data, e + 8)
+            else:
+                off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
+            if length == 0 or off + length > len(data):
+                raise Bad(
+                    f"fat entry for cpu {CPU_NAMES.get(cpu, hex(cpu))}: offset {off:#x}, length {length:#x}"
+                    f" do not fit in the file of {len(data)} bytes"
+                )
+            entries.append((cpu, off))
+        return entries
+    if u32(data, 0) == MACH_MAGIC_64:
+        return [(u32(data, 4), 0)]
+    raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
+
+
+def macho_dylib_id(data, off):
+    """The install name (LC_ID_DYLIB) of the 64-bit Mach-O slice at `off`,
+    or None. [`macho_slice`] has checked the load commands."""
+    ncmds = u32(data, off + 16)
+    pos = off + 32
+    for _ in range(min(ncmds, MAX_LOAD_COMMANDS)):
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8:
+            raise Bad(f"a load command of size {size} at {pos:#x}")
+        if cmd == LC_ID_DYLIB:
+            name = u32(data, pos + 8)
+            if name < 24 or name >= size:
+                raise Bad(f"LC_ID_DYLIB at {pos:#x} has its name at {name}, in a command of {size} bytes")
+            return data[pos + name : pos + size].split(b"\0", 1)[0].decode("utf-8", "replace")
+        pos += size
+    return None
 
 
 def program_problem(name, cpu, piece):
@@ -474,6 +703,133 @@ def check_macho_archive(data, cpu):
     return count
 
 
+def check_sdl3_dylib(path):
+    """SDL3's binary: a Mach-O dynamic library with an x86_64 and an arm64
+    slice, the arm64 one signed, each with the install name
+    [`SDL3_INSTALL_NAME`]."""
+    data = read(path)
+    cpus = set()
+    for cpu, off in macho_offsets(data):
+        name = CPU_NAMES.get(cpu, hex(cpu))
+        inner, ftype, signed = macho_slice(data, off)
+        if inner != cpu:
+            raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
+        if ftype != MH_DYLIB:
+            raise Bad(f"{name} slice has file type {ftype}, expected {MH_DYLIB} (dynamic library)")
+        ident = macho_dylib_id(data, off)
+        if ident != SDL3_INSTALL_NAME:
+            raise Bad(
+                f"the {name} slice's install name is {ident!r}, expected {SDL3_INSTALL_NAME!r}"
+                " (the layout of sdl3/ and the rpath of the samples depend on it: another SDL3?)"
+            )
+        if cpu == CPU_ARM64 and not signed:
+            raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not load unsigned code")
+        cpus.add(cpu)
+    if cpus != {CPU_X86_64, CPU_ARM64}:
+        have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
+        raise Bad(f"architectures {have}, expected arm64, x86_64")
+    return f"Mach-O dynamic library, x86_64 + arm64 (arm64 signed), install name {SDL3_INSTALL_NAME}"
+
+
+def check_sdl3(sdl3):
+    """DIR/sdl3 (or the unpacked dmg of the Dockerfile): (path, error or
+    None, note) for the framework's binary, its copy `libSDL3.dylib`, the
+    headers and each symbolic link."""
+    if not os.path.isdir(sdl3):
+        return [(sdl3, "missing (the runtime was asked for: sdl3/ holds SDL3 for the Mac)", None)]
+    results = []
+    binary = os.path.join(sdl3, SDL3_FRAMEWORK_BINARY)
+    lib = os.path.join(sdl3, "libSDL3.dylib")
+    try:
+        results.append((binary, None, check_sdl3_dylib(binary)))
+    except Bad as e:
+        results.append((binary, str(e), None))
+    try:
+        note = check_sdl3_dylib(lib)
+        if read(lib) != read(binary):
+            raise Bad("is not a copy of " + SDL3_FRAMEWORK_BINARY + " (`-lSDL3` must link the same library)")
+        results.append((lib, None, note + ", a copy of the framework's binary"))
+    except Bad as e:
+        results.append((lib, str(e), None))
+    sdl_h = os.path.join(sdl3, "SDL3.framework", "Versions", "A", "Headers", "SDL.h")
+    if os.path.isfile(sdl_h):
+        results.append((sdl_h, None, "present"))
+    else:
+        results.append((sdl_h, "missing (the headers of the framework)", None))
+    for sub, dirs, files in os.walk(sdl3):
+        for name in sorted(dirs + files):
+            path = os.path.join(sub, name)
+            if os.path.islink(path):
+                results.append(
+                    (path, "is a symbolic link (an artifact upload keeps none: the layout must hold real files)", None)
+                )
+    return results
+
+
+def check_moltenvk_dylib(path):
+    """MoltenVK's library: a Mach-O dynamic library with an x86_64 and an
+    arm64 slice, each with the install name [`MOLTENVK_INSTALL_NAME`]."""
+    data = read(path)
+    cpus = set()
+    for cpu, off in macho_offsets(data):
+        name = CPU_NAMES.get(cpu, hex(cpu))
+        inner, ftype, _ = macho_slice(data, off)
+        if inner != cpu:
+            raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
+        if ftype != MH_DYLIB:
+            raise Bad(f"{name} slice has file type {ftype}, expected {MH_DYLIB} (dynamic library)")
+        ident = macho_dylib_id(data, off)
+        if ident != MOLTENVK_INSTALL_NAME:
+            raise Bad(
+                f"the {name} slice's install name is {ident!r}, expected {MOLTENVK_INSTALL_NAME!r}"
+                " (the rpath of the samples depends on it: another library?)"
+            )
+        cpus.add(cpu)
+    if cpus != {CPU_X86_64, CPU_ARM64}:
+        have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
+        raise Bad(f"architectures {have}, expected arm64, x86_64")
+    return f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}"
+
+
+def check_moltenvk(moltenvk):
+    """DIR/moltenvk (or /moltenvk of the Dockerfile): (path, error or None,
+    note) for the library, the license, and each symbolic link or file that
+    is not one of the two."""
+    if not os.path.isdir(moltenvk):
+        return [(moltenvk, "missing (the runtime was asked for: moltenvk/ holds MoltenVK for the Mac)", None)]
+    results = []
+    link_error = "is a symbolic link (an artifact upload keeps none: the layout must hold real files)"
+    lib = os.path.join(moltenvk, MOLTENVK_LIBRARY)
+    lic = os.path.join(moltenvk, MOLTENVK_LICENSE)
+    if os.path.islink(lib):
+        results.append((lib, link_error, None))
+    else:
+        try:
+            results.append((lib, None, check_moltenvk_dylib(lib)))
+        except Bad as e:
+            results.append((lib, str(e), None))
+    if os.path.islink(lic):
+        results.append((lic, link_error, None))
+    else:
+        try:
+            if MOLTENVK_LICENSE_MARK not in read(lic):
+                raise Bad(f"holds no {MOLTENVK_LICENSE_MARK.decode()!r} (MoltenVK's license is Apache-2.0)")
+            results.append((lic, None, "present, Apache License"))
+        except Bad as e:
+            results.append((lic, str(e), None))
+    for sub, dirs, files in os.walk(moltenvk):
+        for name in sorted(dirs + files):
+            path = os.path.join(sub, name)
+            if os.path.islink(path):
+                if path not in (lib, lic):
+                    results.append((path, link_error, None))
+            elif os.path.relpath(path, moltenvk) not in (MOLTENVK_LIBRARY, MOLTENVK_LICENSE):
+                results.append(
+                    (path, f"is not part of the layout (only {MOLTENVK_LIBRARY} and {MOLTENVK_LICENSE})", None)
+                )
+    return results
+
+
 def check_archive(path, triple=None):
     if triple in MACOS_TRIPLES and os.path.basename(path) != MACOS_ARCHIVE:
         raise Bad(f"unexpected file (the runtime is named {MACOS_ARCHIVE})")
@@ -575,6 +931,51 @@ def check_tests(root):
             results.append((path, None, check_pe(path)))
         except Bad as e:
             results.append((path, str(e), None))
+    results.extend(check_gui(tests))
+    return results
+
+
+def check_gui_exe(path, required):
+    """[`check_pe`] with the DLLs `required`; the functions it imports from
+    vulkan-1.dll must be ones the loader exports ([`vulkan_import_problem`]),
+    and the line says how many there are (none for a tone that has no
+    Vulkan import)."""
+    summary = check_pe(path, required)
+    funcs = pe_function_imports(read(path)).get(VULKAN_DLL)
+    if funcs is None:
+        return summary + ", does not import vulkan-1.dll"
+    bad = [p for p in map(vulkan_import_problem, funcs) if p]
+    if bad:
+        more = f" (and {len(bad) - 3} more)" if len(bad) > 3 else ""
+        raise Bad("; ".join(bad[:3]) + more)
+    also = "" if VULKAN_DLL in (r.lower() for r in required) else "also imports vulkan-1.dll (not required): "
+    return f"{summary}, {also}{len(funcs)} functions of vulkan-1.dll"
+
+
+def check_gui(tests):
+    """DIR/tests-win/gui of the SDL3 samples (FEAT-0335): each of
+    [`GUI_SAMPLES`] is a PE that imports its [`GUI_REQUIRED_DLLS`] and no C
+    runtime DLL, and [`GUI_DLL`] is beside them."""
+    results = []
+    gui = os.path.join(tests, "gui")
+    if not os.path.isdir(gui):
+        return [(gui, "no gui/ (the SDL3 samples were asked for with --tests)", None)]
+    for name in GUI_SAMPLES:
+        path = os.path.join(gui, name + ".exe")
+        if not os.path.isfile(path):
+            results.append((path, "missing (a sample of tests/cirkalang/gui/)", None))
+    for name in sorted(n for n in os.listdir(gui) if n.lower().endswith(".exe")):
+        path = os.path.join(gui, name)
+        try:
+            required = GUI_REQUIRED_DLLS.get(name[: -len(".exe")], ("SDL3.dll",))
+            results.append((path, None, check_gui_exe(path, required)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    dll = os.path.join(gui, GUI_DLL)
+    try:
+        results.append((dll, None, check_dll(dll)))
+    except Bad as e:
+        results.append((dll, f"{e} (SDL3.dll must be beside the samples)", None))
     return results
 
 
@@ -612,6 +1013,15 @@ def self_test():
         crt_problem(["KERNEL32.dll", "bcrypt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll"]),
         None,
     )
+    triangle = GUI_REQUIRED_DLLS["gui_triangle"]
+    expect("no required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.DLL", "VULKAN-1.dll"]), [])
+    expect("a required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    for name in ("vkCreateInstance", "vkCmdDraw", "vkGetPhysicalDeviceProperties", "vkCmdDraw2", "vkQueuePresentKHR", "vkAcquireNextImageKHR"):
+        expect(f"allowed {name}", vulkan_import_problem(name), None)
+    for name in ("vkCreateHeadlessSurfaceEXT", "vkCreateDebugUtilsMessengerEXT", "vkCmdPushDescriptorSetKHR", "vkGetSwapchainStatusKHR", "other"):
+        expect(f"refused {name}", vulkan_import_problem(name) is not None, True)
+    expect("refused ordinal", "ordinal 7" in (vulkan_import_problem(7) or ""), True)
+    expect("the tone needs SDL3 only", missing_dlls(GUI_REQUIRED_DLLS["gui_audio_tone"], ["KERNEL32.dll", "SDL3.dll"]), [])
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
     def ar(members):
@@ -745,6 +1155,74 @@ def self_test():
     expect("no object", got, "no object member")
     got = macos_archive([("#1/99", b"short")])
     expect("a name longer than the member", "longer than its member" in got, True)
+
+    def dylib(cpu, ident, signed=True, ftype=MH_DYLIB):
+        # A 64-bit Mach-O dynamic library: LC_ID_DYLIB (24 bytes and the
+        # name, padded to 8) and, when `signed`, LC_CODE_SIGNATURE.
+        name = ident.encode() + b"\0"
+        name += b"\0" * (-len(name) % 8)
+        cmds = struct.pack("<IIIIII", LC_ID_DYLIB, 24 + len(name), 24, 0, 0, 0) + name
+        if signed:
+            cmds += struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, ftype, 2 if signed else 1, len(cmds), 0, 0)
+        return head + cmds
+
+    def dylib_file(data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "SDL3")
+            with open(path, "wb") as f:
+                f.write(data)
+            try:
+                return check_sdl3_dylib(path)
+            except Bad as e:
+                return "Bad: " + str(e)
+
+    good = dylib(CPU_ARM64, SDL3_INSTALL_NAME)
+    expect("install name read", macho_dylib_id(good, 0), SDL3_INSTALL_NAME)
+    expect("no install name", macho_dylib_id(macho_object(CPU_ARM64), 0), None)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False)), (CPU_ARM64, good)], False))
+    expect("good SDL3 library", got.startswith("Mach-O dynamic library, x86_64 + arm64"), True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, "@rpath/Other")), (CPU_ARM64, good)], True))
+    expect("another install name", "x86_64 slice's install name is '@rpath/Other'" in got, True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, False))], False))
+    expect("unsigned arm64 library", "no code signature" in got, True)
+    got = dylib_file(good)
+    expect("one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, 2))], False))
+    expect("not a dynamic library", "expected 6 (dynamic library)" in got, True)
+
+    def moltenvk_dir(files, links=()):
+        # A directory holding `files` ({name: bytes}) and symbolic `links`
+        # ({name: target}); the checker's lines of it, as one string.
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            for name, target in links:
+                os.symlink(target, os.path.join(d, name))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_moltenvk(d)
+            )
+
+    mvk_good = fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False)), (CPU_ARM64, dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME))], False)
+    license_text = b"Apache License\nVersion 2.0\n"
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text})
+    expect("good MoltenVK", "FAIL" not in got and "install name @rpath/libMoltenVK.dylib" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME), "LICENSE": license_text})
+    expect("MoltenVK, one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, "@rpath/Other"))], False), "LICENSE": license_text})
+    expect("MoltenVK, another install name", "arm64 slice's install name is '@rpath/Other'" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good})
+    expect("MoltenVK, no LICENSE", "FAIL LICENSE: cannot read" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": b"MIT\n"})
+    expect("MoltenVK, another license", "holds no 'Apache License'" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text, "MoltenVK_icd.json": b"{}"})
+    expect("MoltenVK, an extra file", "FAIL MoltenVK_icd.json: is not part of the layout" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text}, [("libvulkan.dylib", "libMoltenVK.dylib")])
+    expect("MoltenVK, a symbolic link", "FAIL libvulkan.dylib: is a symbolic link" in got, True)
+    got = moltenvk_dir({"LICENSE": license_text}, [("libMoltenVK.dylib", "LICENSE")])
+    expect("MoltenVK, the library is a link", "FAIL libMoltenVK.dylib: is a symbolic link" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -754,7 +1232,11 @@ def main(argv):
     if argv == ["--self-test"]:
         return 1 if self_test() else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("os", choices=["windows", "macos"])
+    ap.add_argument(
+        "os",
+        choices=["windows", "macos", "sdl3", "moltenvk"],
+        help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
+    )
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
@@ -766,6 +1248,17 @@ def main(argv):
         ap.error("--tests is for windows only")
     if args.runtime and args.os != "macos":
         ap.error("--runtime is for macos only")
+    if args.os in ("sdl3", "moltenvk"):
+        if args.tests or args.runtime:
+            ap.error(f"{args.os} takes no option")
+        bad = 0
+        for path, err, ok in (check_sdl3 if args.os == "sdl3" else check_moltenvk)(args.dir):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os == "windows":
         files = [("cirka.exe", check_pe), ("achc.exe", check_pe)]
     else:
@@ -779,6 +1272,9 @@ def main(argv):
             failed += 1
             print(f"FAIL {path}: {e}")
     extra = check_tests(args.dir) if args.tests else []
+    if args.runtime:
+        extra += check_sdl3(os.path.join(args.dir, "sdl3"))
+        extra += check_moltenvk(os.path.join(args.dir, "moltenvk"))
     for path, err, ok in check_archives(args.dir, args.runtime) + extra:
         if err:
             failed += 1

@@ -1,0 +1,104 @@
+-- requires: vulkan
+-- `Vulkan.spirvFile` reads a file to its end with `fread`, in chunks into
+-- a buffer that grows, without measuring it with `fseek` and `ftell`, and
+-- stops one byte past its limit (FEAT-1049). SPIR-V code of a chunk (4096
+-- bytes) and of a chunk and one word; a chunk and one byte either side
+-- (not a multiple of 4); an empty file, 16 bytes (fewer than 20), 22 bytes
+-- (not a multiple of 4), a wrong magic number; and a directory, which
+-- opens but cannot be read and is not SPIR-V code, as before.
+module Main;
+
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn vulkan_spirv_file_base() -> IO (Ptr CChar);
+  fn vulkan_spirv_file_dir() -> IO (Ptr CChar);
+  fn removeFile(Ptr CChar) -> IO CInt = "remove";
+}
+
+-- A file to load: what it is, its path and its bytes.
+data Case { MkCase String String (List Int); }
+
+-- `n` bytes (none or at least 4): the SPIR-V magic number (0x07230203,
+-- little-endian) when `magic`, then zeros.
+fn codeBytes(magic : Bool, n : Int) -> List Int {
+  let start = if (magic) { [3, 2, 35, 7] } else { [1, 2, 3, 4] };
+  if (n == 0) { Nil } else { append start (map (\_ => 0) (range 5 n)) }
+}
+
+fn sizeCase(base : String, n : Int) -> Case {
+  MkCase (showInt n ++ " bytes") (base ++ "." ++ showInt n) (codeBytes True n)
+}
+
+fn writeCase(x0 : Case) -> IO () {
+  match x0 {
+    MkCase _ path bytes => I.writeBytes path bytes >> pure ();
+  }
+}
+
+fn removeCase(x0 : Case) -> IO () {
+  match x0 {
+    MkCase _ path _ => withCString path removeFile >> pure ();
+  }
+}
+
+fn named(x0 : Case) -> (String, String) {
+  match x0 {
+    MkCase what path _ => (what, path);
+  }
+}
+
+-- The messages name the path, which changes from run to run.
+fn invalidText(path : String, m : String) -> String {
+  if (m == path ++ " is not SPIR-V code") {
+    "not SPIR-V code"
+  } else if (m == "cannot read " ++ path) {
+    "cannot read"
+  } else {
+    m
+  }
+}
+
+fn describe(path : String, r : Result Vk.VkError Vk.Shader) -> String {
+  match r {
+    Ok _ => "SPIR-V code";
+    Err (Vk.Invalid m) => invalidText path m;
+    Err e => show e;
+  }
+}
+
+fn loads[implicit s : _](x0 : List (String, String)) -> Vk.VkIO s (List String) {
+  match x0 {
+    Nil => pure Nil;
+    (what, path) :: rest => do {
+      r <- Vk.attempt (Vk.spirvFile path);
+      more <- loads rest;
+      pure ((what ++ ": " ++ describe path r) :: more)
+    };
+  }
+}
+
+fn load(xs : List (String, String), erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  loads xs
+}
+
+fn main() -> IO () do {
+  cbase <- vulkan_spirv_file_base;
+  base <- peekCString cbase;
+  cdir <- vulkan_spirv_file_dir;
+  dir <- peekCString cdir;
+  let sizes = map (\n => sizeCase base n) [0, 16, 22, 4095, 4096, 4097, 4100];
+  let wrong = MkCase "4096 bytes, a wrong magic number" (base ++ ".bad") (codeBytes False 4096);
+  let cases = append sizes [wrong];
+  mapM_ writeCase cases;
+  let xs = append (map named cases) [("a directory", dir)];
+  r <- Vk.withGpu (Vk.options "vulkan_spirv_file") (load xs);
+  mapM_ removeCase cases;
+  match r {
+    Ok ls => mapM_ putStrLn ls;
+    Err e => print e;
+  }
+}

@@ -1,0 +1,79 @@
+-- syntax: v2
+-- A function of ten integer arguments, more than the eight argument
+-- registers of AArch64, whose last action is a call of C in tail position:
+-- `withCString` frees its copy of the text with `free` after the text is
+-- printed (BUG-0329). LLVM's AArch64 backend lowered that call, from a
+-- `tailcc` function with arguments on the stack, to a jump to `free` that
+-- left the stack arguments where they were, while the caller, as with
+-- every `tailcc` callee, took them for removed: its stack pointer ended 16
+-- bytes off, and what it read from its frame afterwards was wrong (the
+-- values below, the saved registers). Since the fix no `tailcc` function
+-- takes arguments on the stack there. The program fails only on arm64
+-- macOS with a compiler from before the fix; elsewhere it always passed.
+-- `stamp` is larger than the inlining limit and called twice, so that it
+-- stays a function of its own. `keep` holds twelve values across its calls
+-- of `stamp` and prints them afterwards; they are made from a number that
+-- comes back from C, so that the optimizer cannot make them constants.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  fn strlen(Ptr CChar) -> IO CSize;
+}
+
+-- The numbers of `xs`, each after a space.
+fn spaced(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: rest => " " ++ show x ++ spaced rest;
+  }
+}
+
+-- Prints its arguments through a C copy of the text: the last call is
+-- `free`.
+fn stamp(
+  a : Int,
+  b : Int,
+  c : Int,
+  d : Int,
+  e : Int,
+  f : Int,
+  g : Int,
+  h : Int,
+  i : Int,
+  j : Int
+) -> IO () {
+  let front = show a ++ " " ++ show b ++ " " ++ show c ++ " " ++ show d ++ " " ++ show e;
+  let back = show f ++ " " ++ show g ++ " " ++ show h ++ " " ++ show i ++ " " ++ show j;
+  withCString ("stamp " ++ front ++ " " ++ back) (\p => do {
+    s <- peekCString p;
+    putStrLn s
+  })
+}
+
+-- Twelve values made from `n`, live across two calls of `stamp`.
+fn keep(n : Int) -> IO () do {
+  let a = n * 2 + 1;
+  let b = n * 3 + 2;
+  let c = n * 5 + 3;
+  let d = n * 7 + 4;
+  let e = n * 11 + 5;
+  let f = n * 13 + 6;
+  let g = n * 17 + 7;
+  let h = n * 19 + 8;
+  let i = n * 23 + 9;
+  let j = n * 29 + 10;
+  let k = n * 31 + 11;
+  let m = n * 37 + 12;
+  stamp a b c d e f g h i j;
+  stamp m k j i h g f e d c;
+  putStrLn ("kept" ++ spaced [a, b, c, d, e, f, g, h, i, j, k, m])
+}
+
+fn main() -> IO () do {
+  -- 1, the length of a text that C gives back.
+  one <- withCString "x" (\p => strlen p);
+  keep (fromCSize one);
+  keep (40 * fromCSize one)
+}

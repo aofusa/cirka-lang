@@ -59,8 +59,8 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 - macOS の主スレッドの制約は §6.1。
 - 実装 (P4-4e1) で決めた細部:
   - `Gui.Sdl.Sys`: SDL3 の関数を C の名前ではなく小文字で始まる名前 (`sdlInit`・`createWindow`・`pollEvent` …、`= "SDL_…"`) で宣言する。主スレッドの関数のアドレスは `…Address` (`sdlInitAddress` など、`= "&SDL_…"`) で、型は呼び出しと同じ C のシグネチャの `FunPtr` (1 つの記号の LLVM の宣言は 1 つなので、呼び出しとアドレスのシグネチャを一致させる)。`FunPtr` の型はブロックの中の別名 (`FlagsBoolFn`・`SizeFn` など) にする。
-  - ランタイムの `cirka_main_thread_call` も `Gui.Sdl.Sys` に `mainThreadCall : Ptr () -> CULong -> CULong -> CULong -> CULong -> IO CULong` として宣言する (`link` のない `extern "C"`)。関数は `castFunPtrToPtr` で渡す。
-  - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
+  - ランタイムの `cirka_main_thread_call` も `Gui.Sdl.Sys` に `mainThreadCall : Ptr () -> CULLong -> CULLong -> CULLong -> CULLong -> IO CULLong` として宣言する (`link` のない `extern "C"`)。関数は `castFunPtrToPtr` で渡す。
+  - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULLong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
   - 定数は `fn name() -> Int { n }` (初期化の印 `initVideo` など、ウィンドウの印 `windowVulkan` など、`audioF32`・`audioDeviceDefaultPlayback`、`SDL_AudioSpec` の位置 `audioSpec…Offset`・`audioSpecSize`)。
   - `Gui.Sdl.Decode`: `decodeEvent : Float -> List Int -> String -> Maybe Event` (画素の倍率・128 バイト・写した文字列)。128 バイトより短い並びと知らない種類は `Nothing`。各バイトは 256 の剰余で 0..255 に収めて読むので、どんな入力でも止まらない。
     裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。`eventType` が `eventTextInput` のとき、`textTextOffset` のポインタの文字列を、事象を取り出す同じ頼みの中で写す (§6.1)。
@@ -140,8 +140,10 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
 
 - `open` (2.6.2) に、拡張の名前の一覧を足す。インスタンスは面の源の拡張 (`VK_KHR_surface` と OS か headless のもの) を、デバイスは `VK_KHR_swapchain` を有効にする。
 - **移植性 (MoltenVK)**: インスタンスの拡張の一覧に `VK_KHR_portability_enumeration` があれば有効にし、`VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR` を付ける (ローダはこの拡張をどの OS でも見せるので、Linux の CI でも通る経路である)。
+  面の源がこの拡張を挙げても必須にはせず、有効にするのは 1 回だけにする。macOS の SDL3 は `SDL_Vulkan_GetInstanceExtensions` でこれを返すが、ローダなしで直接リンクした MoltenVK (§8.2) はこれを列挙せず、拡張もフラグも要らない (P4-4g の Mac の最初の走りは、ここで `Invalid` になって止まった)。
   デバイスの拡張に `VK_KHR_portability_subset` があれば有効にする (MoltenVK だけ。仕様の要求)。これがないと macOS の MoltenVK ではデバイスが列挙されない。今の `withGpu` も同じ規則にする (計算だけの利用者にも効く。Linux で描画や計算の結果は変わらない)。
-  `VK_KHR_portability_subset` は `VK_KHR_get_physical_device_properties2` (インスタンスの拡張) か Vulkan 1.1 を要る。アプリは 1.0 なので、`VK_KHR_portability_enumeration` を有効にしたときは、ローダが列挙すれば `VK_KHR_get_physical_device_properties2` も有効にする (ないと MoltenVK の `vkCreateDevice` で検証レイヤーの誤りになる)。
+  `VK_KHR_portability_subset` は `VK_KHR_get_physical_device_properties2` (インスタンスの拡張) か Vulkan 1.1 を要る。アプリは 1.0 なので、インスタンスが `VK_KHR_get_physical_device_properties2` を列挙すれば、いつも有効にする (ないと MoltenVK の `vkCreateDevice` で検証レイヤーの誤りになる。ローダなしの MoltenVK のデバイスも `VK_KHR_portability_subset` を見せるので、`VK_KHR_portability_enumeration` の有無によらない)。
+  インスタンスの拡張の選び方は純粋な関数 `instanceExtensionsFor` (試験のために公開) にあり、`tests/cirkalang/run/v010/vulkan_instance_extensions.cirka` が、macOS のローダのあり・なし、計算だけ、面の拡張の欠けの場合を確かめる。
   この依存はリポジトリの中の登録の文書では確かめられなかった: `Vulkan/Sys.cirka` は `vulkan_core.h` から作られ、`VK_KHR_portability_subset` (`vulkan_beta.h`) を持たない。`VK_KHR_get_physical_device_properties2` の名前の定数 (`VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME`) だけがある。依存は Khronos の登録 (`vk.xml`) の記述による。
 - キューの族は、2.6.2 の規則 (`GRAPHICS | COMPUTE`) に加えて、面へ提示できる (`vkGetPhysicalDeviceSurfaceSupportKHR`) 族を選ぶ。提示できる族がなければ `Invalid "the device cannot present to the surface"`。提示と描画は同じキューで行う (別のキューの所有の移しは作らない。lavapipe・MoltenVK・普通の GPU は族 0 が両方できる)。
 
@@ -480,24 +482,72 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
   - Vulkan のローダの取り込みライブラリ `vulkan.lib` (`vulkan-1.dll` を名指す) を、`Vulkan.Sys` の関数の一覧から作った `.def` で `llvm-dlltool` により作り (xwin の SDK に Vulkan はない。`link "vulkan"` の名前のまま使える)、
   - 3 つの見本を `tests-win/gui/<name>.exe` にリンクし、`SDL3.dll` を隣に置き、
   - `layout_check.c` を `clang --target=x86_64-pc-windows-msvc` で SDL3 のヘッダに対してコンパイルする (`_Static_assert` が配置と番号を確かめる)。
-  `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` と `vulkan-1.dll` を import し、`VCRUNTIME140.dll` を import しないことを確かめる。
+  `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` を import し (`gui_triangle`・`gui_input_echo` は `vulkan-1.dll` も)、`VCRUNTIME140.dll` を import しないことを確かめる。
+  実装 (P4-4f) で決めた細部:
+  - **版と SHA-256**: SDL3 3.2.30 (`https://github.com/libsdl-org/SDL/releases/download/release-3.2.30/`)。VC のパッケージは 15,471,684 バイト、SHA-256 `3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2`。
+    値は主のセッションが 2026-12-27 に最初にダウンロードしたもので、別の経路では確かめていない (`docker/Dockerfile.windows` の `ARG` に、そう書いて固定する)。大きさと SHA-256 は取得の直後に比べ、合わなければビルドが止まる。
+  - **`.def` の作り方**: `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `extern "C" link "vulkan"` のブロックの各 `fn` の記号 (名前、または `= "記号"`) を並べる。
+    コールバックの補助 (`= "dynamic"`・`= "wrapper"`) は含めない。並びは整列して重複を除き、ブロックも関数もなければ失敗する。`tests/cross_build.rs` が偽のソースと本物のソースで確かめる。
+    `.def` はローダが輸出しない拡張の関数の名前も含む (取り込みライブラリは名前を並べるだけで、プログラムが呼ぶ関数だけが取り込まれる。ただし、輸出されない関数を呼ぶ呼び出しが 1 つでもあると、Windows ではそのプログラムが起動しない: PE の import は読み込み時に結ばれる)。
+  - **リンク**: `cirka build --target=x86_64-pc-windows-msvc` に `-L<SDL3 の lib/x64>` と `-L<vulkan.lib のディレクトリ>` を渡す (`link "SDL3"`・`link "vulkan"` が `SDL3.lib`・`vulkan.lib` になる)。
+    見本は `manifest.tsv` に載せない (ウィンドウを開くため、`win-run-tests.ps1` は動かさない)。
+  - **`layout_check.c`**: `-fsyntax-only` で、xwin の `crt/include` と `sdk/include/{ucrt,um,shared}` を `-isystem` に渡す。外れればビルドが失敗する。
+  - **検査**: 3 つの見本がそろい、どれも `SDL3.dll` を import し (`gui_triangle`・`gui_input_echo` は `vulkan-1.dll` も。`gui_audio_tone` は音声を開くだけで Vulkan の関数を呼ばず、`/opt:ref` が使わない import を落とすので要らない。import するかは検査の行に出すだけで、条件にしない)、C ランタイムの DLL を import しないこと、隣の `SDL3.dll` が x86-64 の PE であること。
+  - **`vulkan-1.dll` の import の規則** (`--tests` が各見本の import の名前を PE の import の検索表 (descriptor の `OriginalFirstThunk`。0 なら `FirstThunk`) から読む): 名前は次のどれかでなければならない。
+    拡張の接尾辞のない本体の関数 (名前が小文字か数字で終わる)、または `VK_KHR_surface` の 5 つ (`vkDestroySurfaceKHR`・`vkGetPhysicalDeviceSurfaceSupportKHR`・`vkGetPhysicalDeviceSurfaceCapabilitiesKHR`・`vkGetPhysicalDeviceSurfaceFormatsKHR`・`vkGetPhysicalDeviceSurfacePresentModesKHR`) と
+    `VK_KHR_swapchain` の 5 つ (`vkCreateSwapchainKHR`・`vkDestroySwapchainKHR`・`vkGetSwapchainImagesKHR`・`vkAcquireNextImageKHR`・`vkQueuePresentKHR`)。
+    それ以外の名前と、序数での import は、見本と名前を書いて失敗にする (Windows のローダは輸出しないので、そのプログラムは起動しない)。見本ごとの行に `vulkan-1.dll` から import した関数の数を出す。
+    今 `Vulkan.cirka` が直接呼ぶ関数は 94 (Vulkan 1.0 の 84 と、上の 2 つの拡張の 10)。`vkCreateHeadlessSurfaceEXT` は `vkGetInstanceProcAddr` を通す。
+    1.1 以降の本体の関数を直接呼ぶときは、必要なローダーの版が上がる (`vkGetPhysicalDeviceProperties2`・`vkWaitSemaphores` など。古いローダーは輸出しない)。今の本体の呼び出し 84 はどれも Vulkan 1.0 である。
 - **macOS** (`ci-cross: macos-runtime` の既存の流れを広げる): `docker/Dockerfile.macos` が
   - ランタイム (P4-4d の `cirka_main_thread_call` を含む) を今までどおり 2 つのターゲットで作り、
-  - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。SHA-256 は P4-4f で主のセッションが取得して一致を確かめてから固定する。レビューの値は `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。
-    ベースのイメージで 7zip 23 以上が入らなければ、展開だけを Ubuntu 24.04 の段で行う。ソースからのビルドはしない (Docker の macOS の段は zig だけで、Cocoa のヘッダを持たない)。
-  - **成果物の形** (レビューの要求 7): dmg の中は `SDL3.xcframework` の `macos-arm64_x86_64/SDL3.framework` (x86_64 と arm64 の両方を持つ) で、`libSDL3.dylib` ではない。フレームワークをそのまま `sdl3/SDL3.framework` に置き、`link "SDL3"` (`-lSDL3`) が見つけられるように `sdl3/libSDL3.dylib` という名前のリンク (フレームワークの中の `SDL3` を指す相対のシンボリックリンク) を足す。
-    ビルドは `sdl3/` を `-L` と rpath (`-Wl,-rpath,<sdl3 の絶対パス>`、または `@executable_path` からの相対) に渡す。
-    フレームワークの install name (`otool -L` で読む。`@rpath/SDL3.framework/Versions/A/SDL3` と見込むが、レビューは確かめていない) は P4-4f で確かめてこの節とチケットに書く。install name が `@rpath/...` なら、rpath に `sdl3/` を入れれば実行時にフレームワークが見つかる。違えば、その名前に合わせて置き方を直す。
-  - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`)。
-  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足す (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
+  - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。37,513,597 バイト、SHA-256 `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`。レビューの値で、主のセッションのダウンロードも一致した) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。
+    ベースのイメージ (Debian) には 7zip 23 以上がないので、展開だけを Ubuntu 24.04 の段 (`sdl3`) で行う。ソースからのビルドはしない (Docker の macOS の段は zig だけで、Cocoa のヘッダを持たない)。
+  - **成果物の形** (レビューの要求 7): dmg の中は `SDL3.xcframework` の `macos-arm64_x86_64/SDL3.framework` (x86_64 と arm64 の両方を持つ) で、`libSDL3.dylib` ではない。フレームワークを `sdl3/SDL3.framework` に置き、`link "SDL3"` (`-lSDL3`) が見つけられるように `sdl3/libSDL3.dylib` を足す。
+    ビルドは `sdl3/` を `-L` と rpath (`-Wl,-rpath,<sdl3 の絶対パス>`) に渡す。
+    - **install name** (`LC_ID_DYLIB`。x86_64 と arm64 の両方) は `@rpath/SDL3.framework/Versions/A/SDL3` (P4-4f で確かめた)。フレームワーク自身の `LC_RPATH` は `@executable_path/../Frameworks` と `@loader_path/Frameworks`、arm64 のスライスは macOS 11.0 以上を要る。
+      rpath に `sdl3/` を入れたプログラムは、実行時に `sdl3/SDL3.framework/Versions/A/SDL3` を読む。`libSDL3.dylib` はリンクのためだけにある (記録される名前はいつも上の install name)。
+    - **配置は実ファイルだけ** (シンボリックリンクを 1 つも持たない): `sdl3/SDL3.framework/Versions/A/{SDL3,Headers/,Resources/}` と、`SDL3` の複製の `sdl3/libSDL3.dylib`。
+      GitHub の成果物はシンボリックリンクを残さない (複製になるか消える) ので、リンクで作ると「`libSDL3.dylib` がない」「`Versions/Current` がない」成果物になる。tar に包む案は取らなかった (展開の 1 手が増え、検査も面倒になる)。
+      フレームワークの `SDL3`・`Headers`・`Resources`・`Versions/Current` のリンクは複製しない (dyld は install name のパスを読むだけで、リンクを要らない)。
+    - 検査 (`check-cross-artifacts.py sdl3 DIR`。Docker のビルドが展開の直後に、`macos --runtime` が成果物に動かす): `SDL3` が x86_64 と arm64 (署名あり) の Mach-O の動的ライブラリで、両方の install name が上のとおりであること、
+      `libSDL3.dylib` が `SDL3` と 1 バイトも違わないこと、`Headers/SDL.h` があること、リンクがないこと。違う SDL3 に変えるとビルドが失敗する。
+  - **MoltenVK** (P4-4f2): Vulkan SDK のない Mac (`VULKAN_SDK` も `libvulkan` も `libMoltenVK` もなく、Mac には何も入れない) でも見本が動くよう、MoltenVK も SDL3 と同じに成果物へ入れる。
+    - **取得と固定**: MoltenVK の公式のリリースの tar `MoltenVK-macos.tar` (v1.4.2、`https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/`。59,563,008 バイト、SHA-256 `f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e`) を取得して確かめる。
+      この値は 2 つの経路 (主のセッションのダウンロードと、GitHub の API がリリースの資産に付ける `digest`) で一致した。`ARG MOLTENVK_VERSION`・`MOLTENVK_TAR_BYTES`・`MOLTENVK_TAR_SHA256` に固定し、合わなければビルドを止める (SDL3 と同じ)。
+      取得は `BUILD_RUNTIME=1` のときだけ、Ubuntu 24.04 の段 `moltenvk` (`sdl3` の隣) で行う。ソースからのビルドはしない。
+    - **取り出すもの**: tar の中の実パス `MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib` (10,925,552 バイト。x86_64 と arm64 のスライスを持つ fat の動的ライブラリ、install name `@rpath/libMoltenVK.dylib`、macOS 12.0 以上) と `MoltenVK/LICENSE` (Apache-2.0) だけ。
+      tar にはリンク `MoltenVK/MoltenVK/dylib -> dynamic/dylib` もあるが、たどらない。`MoltenVK_icd.json` は要らない (ローダがないので読む者がいない)。
+    - **成果物の形**: `moltenvk/libMoltenVK.dylib` と `moltenvk/LICENSE` の実ファイルだけ (リンクも他のファイルもない)。
+      検査 (`check-cross-artifacts.py moltenvk DIR`。Docker のビルドが取り出した直後に、`macos --runtime` が成果物に動かす): 両方のスライスが動的ライブラリで install name が上のとおりであること、`LICENSE` が `Apache License` を含むこと、リンクと他のファイルがないこと。違うライブラリに変えるとビルドが失敗する。
+      両方のスライスが、`Vulkan.cirka` の呼ぶ Vulkan の関数 (`Vulkan/Sys.cirka` の `link "vulkan"` のブロックのうち使われる 94 個) を輸出しているかをシンボル表から確かめる案は、成果物の検査が `lib/` を読むことになるので入れなかった (レビューが一度手で数え、すべて輸出されていた)。
+    - **ローダなしの直接リンク**: MoltenVK は Vulkan の API を自分で輸出するので、見本は `-lvulkan` で直接リンクできる。`Vulkan.cirka` は `VK_KHR_portability_enumeration` を、インスタンスが列挙したときだけ有効にし、SDL3 が面の拡張としてこれを返しても必須にしない (§4.1) ので、ローダがなくてもよい。
+    - **ライセンス**: 第三者のバイナリは成果物の中だけにあり、リポジトリには置かない。SDL3 は zlib、MoltenVK は Apache-2.0。
+  - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`。`-fsyntax-only`。ベースのイメージの macOS SDK を `-isysroot` に、`Headers/` を `SDL3` の名前で見せたディレクトリを `-I` に渡し、clang はイメージのもの (なければ apt))。
+  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足した (作業ディレクトリの中だけ、`sdl3/` と Vulkan のライブラリを `-L` と rpath で渡す。ネットワークを使わない)。
+    使い方: `sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME…]`。3 つとも作り、`gui_triangle` (120 フレーム。`CIRKA_GUI_FRAMES` で変える。SDK に検証レイヤーがなければ `--no-validation`) と `gui_audio_tone` を時間の上限の下で動かす。`gui_input_echo` は名前を渡したときだけ動かす。
+    合格は終了コード (と `gui_triangle.png`) だけで、「不足 0」は条件にしない (§5.5)。Vulkan は 2 通りで、**`VULKAN_SDK` があれば今までどおり** (SDK のローダと MoltenVK を使う。Vulkan SDK のある Mac は今も使える)。
+    **`VULKAN_SDK` が空で `ARTIFACT/moltenvk/libMoltenVK.dylib` があれば**、次の手順で MoltenVK を直接リンクする:
+    1. `WORK/vulkan/lib/` を作る (`WORK/vulkan` は毎回作り直す。`results/`・`runs/`・`bin/` と同じで、古いライブラリを残さない)。
+    2. そこへライブラリを 2 つ、実ファイルの複製として置く。`libMoltenVK.dylib` (dyld が install name `@rpath/libMoltenVK.dylib` を rpath から探す名前) と `libvulkan.dylib` (`-lvulkan` がリンクできるように)。
+    3. `VULKAN_SDK` を `WORK/vulkan` にする (見本は `-L` と rpath にその `lib/` を受ける)。
+    4. `SDL_VULKAN_LIBRARY` を `WORK/vulkan/lib/libMoltenVK.dylib` の絶対パスにする。SDL がプログラムのリンクしたのと同じファイルを開くので、インスタンスと面が 1 つの像から来る。
+    5. 検証レイヤーがないので `--no-validation` を使う。
+    結果が Mac の環境に左右されないよう、引き継いだ `VK_ICD_FILENAMES`・`VK_DRIVER_FILES`・`VK_LAYER_PATH` と、名前が `VK_` か `MVK_` で始まるほかの変数をすべて外し、外した名前 (値は出さない) を表示する。
+    どちらもなければ、2 通りの方法を挙げたメッセージを出して止まる。使った方法は `mac-gui-smoke: Vulkan: …` の行と `WORK/results/vulkan.txt` に書く (SDK なら `the SDK at $VULKAN_SDK`、成果物なら `MoltenVK 1.4.2 from the artifact`)。結果は `WORK/results/` に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
+- **C の `long` (FEAT-1049、ADR-388)**: 最初の Windows のクロスビルド (P4-4f) は、コンパイラの拒否 (BUG-0200、08-ffi.md §7.5) で止まった。
+  Vulkan の束縛が `uint64_t`・`int64_t` (`VkDeviceSize`・ハンドル・待ち時間) を、`Gui.Sdl.Sys` が SDL の `Uint64` とランタイムの
+  `uint64_t` の入口 (`cirka_main_thread_call`・`_cstr`・`_copy`) を `CULong`・`CLong` で書き、`Vulkan` と `Vulkan.Image` がファイルを
+  本物の C の `long` を使う `fseek`・`ftell` で測っていたためである。64 ビットの型 `CLLong`・`CULLong` を足して束縛をそれで書き直し、
+  ファイルは `fread` で終わりまで読むようにした。見本が使うライブラリには、Windows で拒まれる宣言は残っていない。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
 ### 8.3 遠隔の任意の確認 (主のセッションが行う)
 
 - `.env` の `CIRKA_REMOTE_WIN_HOST`・`CIRKA_REMOTE_WIN_WORKDIR`・`CIRKA_REMOTE_MAC_HOST`・`CIRKA_REMOTE_MAC_WORKDIR` があるときだけ、主のセッションが `scripts/remote.sh` で行う。この単位のエージェントは遠隔のホストに触れず、`.env` を読まない。
 - Windows: `tests-win/` を送り、`gui_triangle.exe` を対話のセッションで起動する (15-gpu-and-remote.md §3.4 の `schtasks`)。ログ (フレームの数・検証レイヤーの出力) と PNG を `_remote/` に書き、`fetch` で `docs/artifacts/remote/win/` に回収する。
-- macOS: ログイン中のセッションで `scripts/mac-gui-smoke.sh` (ビルドと実行)。Mac の空きは小さいので、送るのは `sdl3/`・ランタイム・`cirka` だけにし、通ったら作ったものを消す。
+- macOS: ログイン中のセッションで `scripts/mac-gui-smoke.sh` (ビルドと実行)。Mac の空きは小さいので、送るのは `sdl3/`・`moltenvk/`・ランタイム (`rt/<triple>/`)・`cirka` だけにし、通ったら作ったものを消す。Mac に Vulkan SDK は要らない (`moltenvk/` を使う)。
 - 結論 (ウィンドウが開いた・三角形・N フレーム・検証レイヤーの誤り 0) を FEAT-0290 に記録する。CI・リリースの条件には含めない。
 
 ## 9. 作業の分け方

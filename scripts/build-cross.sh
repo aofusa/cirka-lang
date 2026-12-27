@@ -17,13 +17,22 @@
 #             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a and
 #             rt/<triple>/debug/libcirka_rt.a for aarch64-apple-darwin and
 #             x86_64-apple-darwin (set CIRKA_RUNTIME_DIR=rt/<triple> on the
-#             Mac; scripts/mac-run-tests.sh, ADR-286; FEAT-0053/0054)
+#             Mac; scripts/mac-run-tests.sh, ADR-286; FEAT-0053/0054); for
+#             macos also sdl3/ (SDL3.framework and libSDL3.dylib: SDL3's
+#             official dmg, checked and unpacked in Docker, with no symbolic
+#             link; scripts/mac-gui-smoke.sh builds the SDL3 samples with it
+#             on the Mac, FEAT-0335, 21-gui-input-audio.md §8.2) and
+#             moltenvk/ (libMoltenVK.dylib and its LICENSE: MoltenVK's
+#             official release tar, checked and unpacked in Docker; the
+#             samples link it directly, so that a Mac with no Vulkan SDK
+#             runs them)
 #   --tests   windows only, implies --runtime: also the Windows test binaries
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
 #             in Docker with the Linux cirka, clang and lld-link of the dev
 #             image's LLVM (ARG LLVM_VERSION of ./Dockerfile, passed as
-#             LLVM_VERSION; ADR-284). scripts/win-run-tests.ps1 runs them on
-#             the Windows host (15-gpu-and-remote.md §3.3)
+#             LLVM_VERSION; ADR-284), and the SDL3 samples tests-win/gui/
+#             (the .exe files with SDL3.dll beside them). scripts/win-run-tests.ps1
+#             runs the first on the Windows host (15-gpu-and-remote.md §3.3)
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
@@ -141,6 +150,17 @@ if [ "$runtime" = 1 ]; then
 elif [ -e "$out/rt" ]; then
     echo "note: $out/rt is from an earlier run with --runtime and was left as it is" >&2
 fi
+if [ "$os" = macos ]; then
+    if [ "$runtime" = 1 ]; then
+        rm -rf "${out:?}/sdl3" "${out:?}/moltenvk"
+    else
+        for d in sdl3 moltenvk; do
+            if [ -e "$out/$d" ]; then
+                echo "note: $out/$d is from an earlier run with --runtime and was left as it is" >&2
+            fi
+        done
+    fi
+fi
 if [ "$tests" = 1 ]; then
     rm -rf "${out:?}/tests-win"
 elif [ -e "$out/tests-win" ]; then
@@ -152,6 +172,10 @@ for f in "${files[@]}"; do
 done
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
+    if [ "$os" = macos ]; then
+        docker cp "$cid:/sdl3" "$out/sdl3"
+        docker cp "$cid:/moltenvk" "$out/moltenvk"
+    fi
 fi
 if [ "$tests" = 1 ]; then
     docker cp "$cid:/tests-win" "$out/tests-win"

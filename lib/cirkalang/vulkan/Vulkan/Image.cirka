@@ -16,9 +16,9 @@ private extern "C" {
   fn fopen(Ptr CChar, Ptr CChar) -> IO (Ptr ());
   fn fwrite(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
   fn fread(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
-  fn fseek(Ptr (), CLong, CInt) -> IO CInt;
-  fn ftell(Ptr ()) -> IO CLong;
+  fn ferror(Ptr ()) -> IO CInt;
   fn fclose(Ptr ()) -> IO CInt;
+  fn realloc(Ptr (), CSize) -> IO (Ptr ());
 }
 
 -- ---- colors ----
@@ -390,44 +390,65 @@ private fn readOpen(
   if (isNull f) { pure (Err ("cannot open " ++ path)) } else { readAllBytes path f }
 }
 
+-- Every failure is "cannot read": an error (a directory opens, but
+-- cannot be read), or no memory.
 private fn readAllBytes(path : String, f : Ptr ()) -> IO (Result String (List Int)) do {
-  e <- fseek f (MkCLong 0) (MkCInt 2);
-  len <- ftell f;
-  b <- fseek f (MkCLong 0) (MkCInt 0);
-  let n = fromCLong len;
-  r <- if (fromCInt e /= 0 || fromCInt b /= 0 || n < 0) {
-    pure (Err ("cannot read " ++ path))
-  } else {
-    readSome path f n
-  };
+  got <- readToEnd f;
   _done <- fclose f;
-  pure r
+  match got {
+    GotAll p n => bytesAt p n;
+    _ => pure (Err ("cannot read " ++ path));
+  }
 }
 
--- A directory can open and report the largest size (`ftell` gives
--- 2^63 - 1 on Linux): the size must leave room for one more byte, the
--- memory must be there, and only the bytes that `fread` read are looked
--- at.
-private fn readSome(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) {
-  if (n >= 9223372036854775807) { pure (Err ("cannot read " ++ path)) } else { readInto path f n }
-}
-
-private fn readInto(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) do {
-  p <- mallocBytes (n + 1);
-  if (isNull p) { pure (Err ("cannot read " ++ path)) } else { readFilled path f n p }
-}
-
-private fn readFilled(
-  path : String,
-  f : Ptr (),
-  n : Int,
-  p : Ptr CUChar
-) -> IO (Result String (List Int)) do {
-  got <- fread (castPtr p) (MkCSize 1) (MkCSize n) f;
-  let k = fromCSize got;
-  xs <- peekArray (if (k == n) { k } else { 0 }) p;
+-- The `n` bytes at `p`, which is freed.
+private fn bytesAt(p : Ptr CUChar, n : Int) -> IO (Result String (List Int)) do {
+  xs <- peekArray n p;
   _done <- freeBytes p;
-  pure (if (k == n) { Ok (map unbyte xs) } else { Err ("cannot read " ++ path) })
+  pure (Ok (map unbyte xs))
+}
+
+-- What reading a file to its end gave (`readToEnd`): its bytes at an
+-- address that the caller frees, and their number; or an error after the
+-- number of bytes read; or no memory for the buffer. The failures have
+-- freed the buffer.
+private data Got { GotAll (Ptr CUChar) Int; GotError Int; GotNoMemory; }
+
+-- The size of the buffer at first, and of the first `fread`.
+private fn chunkBytes() -> Int { 4096 }
+
+-- Reads the open file `f` to its end. The file is not measured with
+-- `fseek` and `ftell`, whose C `long` has 32 bits on Windows (08-ffi.md
+-- §7.5, FEAT-1049): each `fread` asks for the room left in the buffer,
+-- which doubles when it is full. `fread` gives fewer bytes than asked at
+-- the end and at an error, and `ferror` tells them apart, so an error is
+-- never taken for the end.
+private fn readToEnd(f : Ptr ()) -> IO Got do {
+  p <- mallocBytes chunkBytes;
+  if (isNull p) { pure GotNoMemory } else { readMore f p chunkBytes 0 }
+}
+
+-- `p` holds `cap` bytes, of which `n` are read.
+private fn readMore(f : Ptr (), p : Ptr CUChar, cap : Int, n : Int) -> IO Got {
+  if (n == cap) { grow f p (cap * 2) n } else { readChunk f p cap n }
+}
+
+-- The buffer grown to `cap` bytes; freed when it cannot grow.
+private fn grow(f : Ptr (), p : Ptr CUChar, cap : Int, n : Int) -> IO Got do {
+  q <- realloc (castPtr p) (MkCSize cap);
+  if (isNull q) { freeBytes p >> pure GotNoMemory } else { readMore f (castPtr q) cap n }
+}
+
+private fn readChunk(f : Ptr (), p : Ptr CUChar, cap : Int, n : Int) -> IO Got do {
+  got <- fread (plusPtr p n) (MkCSize 1) (MkCSize (cap - n)) f;
+  let k = fromCSize got;
+  if (k == cap - n) { readMore f p cap cap } else { endOfFile f p (n + k) }
+}
+
+-- After a short `fread`: the end of the file, or an error.
+private fn endOfFile(f : Ptr (), p : Ptr CUChar, n : Int) -> IO Got do {
+  e <- ferror f;
+  if (fromCInt e == 0) { pure (GotAll p n) } else { freeBytes p >> pure (GotError n) }
 }
 
 private fn unbyte(x0 : CUChar) -> Int {

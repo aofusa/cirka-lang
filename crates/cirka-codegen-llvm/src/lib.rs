@@ -84,8 +84,8 @@ const ARG_XMMS: usize = 8;
 
 /// The argument registers of the `tailcc` convention of a target, as the
 /// overflow area counts them (BUG-0065, ADR-243): in the unwinding mode,
-/// and on Microsoft x64 always ([`Gen::overflow`]). LLVM's `tailcc` takes
-/// the registers of the target's C convention.
+/// and on Microsoft x64 and AArch64 always ([`Gen::overflow`]). LLVM's
+/// `tailcc` takes the registers of the target's C convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArgRegs {
     /// Integer (and pointer) registers.
@@ -180,12 +180,14 @@ fn needs_sret(t: &Target, rets: &[Ty]) -> bool {
 const SRET: &str = "%sret";
 
 /// Where the arguments of the LLVM types `tys` of a `tailcc` function
-/// returning `ret` are passed in the unwinding mode (BUG-0065): `None` in a
-/// register, `Some(k)` in word `k` of the thread's overflow area
-/// (`@cirka.xargs`) instead of the stack. With arguments on the stack, a
-/// tail call to a function with more or fewer of them moves the return
-/// address (`tailcc` callees pop their arguments), and the unwinder,
-/// which finds the caller's frame from it, reads a wrong one.
+/// returning `ret` are passed with the overflow area ([`Gen::overflow`]):
+/// `None` in a register, `Some(k)` in word `k` of the thread's overflow
+/// area (`@cirka.xargs`) instead of the stack. With arguments on the
+/// stack, a tail call to a function with more or fewer of them moves the
+/// return address (`tailcc` callees pop their arguments), and the
+/// unwinder, which finds the caller's frame from it, reads a wrong one
+/// (BUG-0065); on AArch64 a sibling call from such a function to a C
+/// function leaves them on the stack (BUG-0329).
 fn arg_places_in(regs: ArgRegs, tys: &[&str], ret: &str) -> Vec<Option<usize>> {
     let mut gprs = regs.gprs - returns_in_memory(ret) as usize;
     let mut fprs = regs.fprs;
@@ -470,10 +472,15 @@ struct Gen<'m> {
     regs: ArgRegs,
     /// Whether the arguments of `tailcc` calls past the registers go to
     /// the thread's overflow area (`@cirka.xargs`) instead of the stack:
-    /// in the unwinding mode (BUG-0065), and always on Microsoft x64,
+    /// in the unwinding mode (BUG-0065); always on Microsoft x64,
     /// where LLVM cannot make a guaranteed tail call that moves the
     /// return address (a callee with more stack arguments than its
-    /// caller; ADR-243). No `tailcc` function then takes stack arguments.
+    /// caller; ADR-243); and always on AArch64, where LLVM lowers a tail
+    /// call from a `tailcc` function with stack arguments to a C function
+    /// as a sibling call that never pops them, and its caller, which
+    /// expects them popped, moves its stack pointer by their size
+    /// (BUG-0329, ADR-389). No `tailcc` function then takes stack
+    /// arguments.
     overflow: bool,
     out: String,
     globals: String,
@@ -692,7 +699,12 @@ fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
         opts,
         target,
         regs: ArgRegs::of(target),
-        overflow: m.catches() || opts.unwind || target.c_abi == target::CAbi::Win64,
+        overflow: m.catches()
+            || opts.unwind
+            || matches!(
+                target.c_abi,
+                target::CAbi::Win64 | target::CAbi::DarwinAarch64
+            ),
         out: String::new(),
         globals: String::new(),
         strings: HashMap::new(),

@@ -6090,6 +6090,41 @@ fn pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments() {
     );
 }
 
+/// `CLLong` and `CULLong` (FEAT-1049): integer literals take them with the
+/// ranges of `CLong` and `CULong` (E1200 one past each end), they cross
+/// the C boundary as C types of `Foreign`, and the C header spells them
+/// `long long` and `unsigned long long`.
+#[test]
+fn long_long_literals_and_c_names() {
+    let src = |body: &str| {
+        format!(
+            "module Main;\n\nimport Foreign;\n\n\
+             extern \"C\" {{\n  fn llabs(x : CLLong) -> CLLong;\n}}\n\n\
+             export \"C\" fn e(x : CULLong) -> CLLong {{ llabs (MkCLLong (fromCULLong x)) }}\n\n\
+             {body}\n\n\
+             fn main() -> IO () {{ pure () }}\n"
+        )
+    };
+    let e = elab_core_v2(&src("fn a() -> CLLong { 9223372036854775807 }\n\n\
+         fn b() -> CULLong { 18446744073709551615 }"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    for (body, ty) in [
+        ("fn a() -> CLLong { 9223372036854775808 }", "CLLong"),
+        ("fn b() -> CULLong { 18446744073709551616 }", "CULLong"),
+    ] {
+        let e = elab_core_v2(&src(body));
+        let cs = codes(&e);
+        assert!(
+            cs.iter()
+                .any(|c| c == &format!("E1200: literal out of range for `{ty}`")),
+            "{body}: {cs:?}"
+        );
+    }
+    assert_eq!(tt::foreign_c_name("CLLong"), Some("long long"));
+    assert_eq!(tt::foreign_c_name("CULLong"), Some("unsigned long long"));
+    assert_eq!(tt::foreign_c_name("CLong"), Some("long"));
+}
+
 /// A first-order step that fails leaves the metas as they were (BUG-0327):
 /// `?m a =? Pair (?n s) s`, with `s` out of the scope of `?m`, is refused
 /// by pattern unification, whose renaming pruned `?n` first; the
