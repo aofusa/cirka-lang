@@ -341,4 +341,37 @@ mod tests {
             assert_eq!(s.roots.len, 0);
         }
     }
+
+    /// A dense array with external storage counts its owner (word 3,
+    /// 19-dense-simd.md §5.3) like any pointer field: an owner that refers
+    /// back to the array makes a cycle, which is freed.
+    #[test]
+    fn dense_array_and_its_owner() {
+        let _g = crate::test_lock();
+        let mut s = state();
+        // SAFETY: objects of this test; the array's data address is never
+        // read (its length is 0).
+        unsafe {
+            let f0 = frees();
+            // The owner's reference is the array's.
+            let owner = con(&[0], 1);
+            let d = crate::alloc::cirka_alloc(40) as Obj;
+            (*d).rc = 1;
+            (*d).tag = 0;
+            (*d).nptr = 1;
+            (*d).kind = object::DENSE;
+            *word(d, 0) = 0;
+            *word(d, 1) = word(owner, 0) as usize;
+            *word(d, 2) = 0;
+            *word(d, 3) = owner as usize;
+            *word(owner, 0) = d as usize;
+            (*d).rc += 1; // owner -> d
+            (*d).rc += 1;
+            s.roots.push(d);
+            cirka_drop(d);
+            collect(&mut s);
+            assert_eq!(frees() - f0, 2, "the array and its owner are freed");
+            assert_eq!(s.roots.len, 0);
+        }
+    }
 }

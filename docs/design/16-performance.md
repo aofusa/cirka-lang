@@ -163,6 +163,7 @@ Rust は安全性の一部を実行時の検査で担保し、最適化はクレ
 | ランタイム | アロケータの改善 | FEAT-0051 |
 | 検証 | 証明に基づく実行時検査の除去 (`Data.Array.index`・`divNZ`・`modNZ`・`unreachable`。bench/binary-search で 3.8% 速い) | 済 (FEAT-0234) |
 | 検証 / Core | 一意な配列 (`Sized n a`) と unboxed 配列と文字列のビューの、証明した添字の読み書きを検査のない演算にする (ループの入口の検査が示せない `i - 1` なども。bench/stencil で命令数 20% 減、Rust と同等)。呼び出しを返すだけの `let!` を呼び出しにする (`ensures` の自己呼び出しを末尾呼び出しに戻し CPR を効かせる) | 済 (FEAT-0254) |
+| ランタイム | 密数値配列 `Std.Dense` (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) の数値カーネル (`dot`・`axpy`・`gemv`・`sgemm`・量子化の内積・`rmsnorm`・`softmax`・`rope`) を AVX2・FMA・F16C と NEON とスカラーで持ち、CPU で振り分ける。設計・足し合わせの順序と許す誤差・計測 (`bench/dense/`、同じ算法の Rust・C の `-O3` との比、制御行 `ci-dense-bench`) は [19-dense-simd.md](19-dense-simd.md) (ADR-366〜369) | FEAT-0328〜0330 |
 
 新しい最適化は、効くベンチと計測値をチケットに記録してから入れる。
 

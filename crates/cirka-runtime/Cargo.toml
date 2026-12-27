@@ -26,3 +26,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cirka_tsan)", "cfg(cirka_l
 
 [dependencies]
 cirka-bigint = { path = "../cirka-bigint" }
+# The scalar kernels of the dense arrays, shared with the MIR interpreter
+# (19-dense-simd.md §8.7): `no_std`, no allocation, no `unsafe`.
+cirka-kernels = { path = "../cirka-kernels" }

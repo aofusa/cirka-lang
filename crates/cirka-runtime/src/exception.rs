@@ -73,6 +73,13 @@ pub extern "C" fn cirka_exception_enable() {
     UNWINDING.store(true, Ordering::Relaxed);
 }
 
+/// Turns unwinding off again, at the end of a test of another module that
+/// turned it on with [`cirka_exception_enable`] (under the test lock).
+#[cfg(test)]
+pub(crate) fn stop_unwinding_for_test() {
+    UNWINDING.store(false, Ordering::Relaxed);
+}
+
 /// The uncaught-exception hook: the generated `@cirka.uncaught_hook`,
 /// which calls the program's hook with an exception (owned) and returns
 /// the exit code.

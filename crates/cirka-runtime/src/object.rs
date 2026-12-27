@@ -35,6 +35,10 @@ pub const BIGINT: u8 = 8;
 pub const FOREIGN: u8 = 9;
 pub const MUTVAR: u8 = 10;
 pub const MVAR: u8 = 11;
+/// A dense numeric array (19-dense-simd.md §5.1): the element code in `tag`,
+/// words 0-3 = length, data address, data bytes, owner; `nptr` (0 or 1)
+/// counts the owner, the object holding external storage.
+pub const DENSE: u8 = 12;
 
 /// The reference count of `o`. An atomic load (a plain `mov` on x86-64):
 /// another thread may be changing the count of a shared object meanwhile.
@@ -80,6 +84,8 @@ pub unsafe fn ptr_fields(o: Obj, kind: u8, nptr: u8) -> (usize, usize) {
         FUN | THUNK | BLACKHOLE => (1, nptr as usize),
         // SAFETY: arrays store their length in word 0.
         ARRAY => (1, unsafe { *word(o, 0) }),
+        // The owner of external storage, when `nptr` is 1.
+        DENSE => (3, nptr as usize),
         _ => (0, 0),
     }
 }
@@ -163,7 +169,7 @@ pub unsafe extern "C" fn cirka_free_object(o: Obj) {
 #[inline(always)]
 pub(crate) fn no_ptr_fields(kind: u8, nptr: u8) -> bool {
     // The kinds whose pointer fields the header counts.
-    const BY_NPTR: u32 = 1 << CON | 1 << PAP | 1 << FUN | 1 << THUNK | 1 << BLACKHOLE;
+    const BY_NPTR: u32 = 1 << CON | 1 << PAP | 1 << FUN | 1 << THUNK | 1 << BLACKHOLE | 1 << DENSE;
     // The kinds that always have pointer fields to look at.
     const WALKED: u32 = 1 << IND | 1 << MUTVAR | 1 << ARRAY;
     let bit = 1u32 << (kind & 15);
