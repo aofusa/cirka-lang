@@ -1,6 +1,6 @@
 # BUG-0331: Windows で `dense::tests::an_error_ends_a_program_that_does_not_unwind` が落ちる (子の標準エラーがテキストモードのままで、改行が CRLF になる)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: P4-4g の Windows の確認 (CI の run 52168424786 の成果物 `cross-windows-tests`、16846189、`scripts/win-run-tests.ps1`)。`runtime-cirka_rt` の `dense::tests::an_error_ends_a_program_that_does_not_unwind`
 - 関連: FEAT-0328, FEAT-0335, FEAT-0054
@@ -45,7 +45,9 @@ Windows の層 (`crates/cirka-runtime/src/sys/windows.rs`) の `process_setup` �
 ## 修正
 
 - [x] 子 `out_of_bounds_without_unwinding` の初めで、Windows では `crate::sys::process_setup()` を呼ぶ (本物のプログラムの `startup` と同じ準備)
-- [ ] 回帰テスト: このテスト自身。Windows の実機で `runtime-cirka_rt` の全部が通ること。Linux の CI ではこの行はコンパイルされないので、`ci-cross: windows-tests` のジョブでコンパイルを確かめる
+- [x] 回帰テスト: このテスト自身。Windows の実機で `runtime-cirka_rt` の全部が通ること。Linux の CI ではこの行はコンパイルされないので、`ci-cross: windows-tests` のジョブでコンパイルを確かめる
+  - CI の実行 52178708894 (c3eb9d1f、batch 3c の全体の実行) の `cross (windows)` が、直したテストを含めてコンパイルし、成果物 `cross-windows-tests` を作った (99 ファイル、manifest 61 行)。
+  - その成果物を Windows の実機で `scripts/win-run-tests.ps1` で動かした (2026-12-27)。`runtime-cirka_rt` は `110 passed; 0 failed; 4 ignored` (直す前は 109 passed、1 failed)。全体は `61 run: 61 passed, 0 failed, 0 skipped` (CirkaLang のプログラム 30 本の release と debug、`runtime-cirka_rt`)。ログは `docs/artifacts/remote/win/run-20261227T223306Z.log` (git 管理外)。
 
 ## メモ
 
@@ -53,3 +55,4 @@ Windows の層 (`crates/cirka-runtime/src/sys/windows.rs`) の `process_setup` �
   `runtime-cirka_rt` を動かしていなかったので、初めて出た。BUG-0329 の変更 (AArch64 の macOS のコード生成) とは関係しない
   (Windows はもとから溢れの領域を使う)。
 - 同じ確認で、CirkaLang のプログラム 60 本 (release と debug) は全部通った。
+- main には c3eb9d1f (2026-12-27) で入った。
