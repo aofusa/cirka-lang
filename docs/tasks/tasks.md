@@ -573,7 +573,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0318](bugs/BUG-0318-wsi-ignores-minimized-size-with-current-extent.md) | 面の currentExtent が決まっていると、最小化の 0 × 0 が効かない | done | minor | FEAT-0335 |
 | [BUG-0319](bugs/BUG-0319-gui-window-has-no-swapchain-stats.md) | `Gui` のウィンドウから作り直しの回数を読めない | done | minor | FEAT-0335 |
 | [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | done | major | FEAT-0335 |
-| [BUG-0327](bugs/BUG-0327-first-order-solution-kept-after-failure.md) | 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない) | done | minor | FEAT-0335 |
+| [BUG-0327](bugs/BUG-0327-first-order-solution-kept-after-failure.md) | 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない) | in-progress | minor | FEAT-0335 |
 | [BUG-0328](bugs/BUG-0328-dense-rmsnorm-short-slow.md) | `Std.Dense` の `rmsnorm` が短い長さで Rust・C より遅い (256 で約 0.27 倍) | todo | minor | FEAT-0330 |
 | [BUG-0329](bugs/BUG-0329-aarch64-tailcc-sibcall-leaves-stack-args.md) | macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る | in-progress | critical | FEAT-0335 |
 | [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | todo | minor | FEAT-0328 |

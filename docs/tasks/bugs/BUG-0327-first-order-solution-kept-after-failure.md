@@ -1,6 +1,6 @@
 # BUG-0327: 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない)
 
-- 状態: done
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-0335 (P4-4c の試験 `tests/cirkalang/fail/vulkan/gui_sound_escape`、CI の実行 52132229022)
 - 関連: FEAT-0335, 21-gui-input-audio.md §5.5, spec-v0.0.3.md §2.1・§3.1
@@ -49,6 +49,9 @@ error[E1200]: type mismatch
 - [x] 単一化の失敗をエラーにしない呼び出しを確かめる: `elab.rs` の結果を捨てる所 (2026-12-27 の時点で 3465 行あたり)、
   `coerce.rs` (701 行あたり)、`traits.rs` (831 行あたり)。TT Lint は debug のビルドでしか走らないので、release での守りには数えない
 - [x] `tests/cirkalang/fail/vulkan/gui_sound_escape.stderr` を手書きの形 (`VkIO s _` と注記・help) に戻す
+- [ ] 直し直し (CI の run 52174976087 の結果): 一次近似が失敗した後の診断が main より情報を失わないこと。
+  `borrow_escape`・`refined_function_in_data` の `.stderr` は main から 1 行も変えない。`escape_arg`・`gui_sound_escape` は手書きの形、
+  `escape_no_arg` は今の形で、bless なしで通る。ほかの `.stderr` と、IR (CI の run 52143691910 と全部同じ) も変わらない
 
 ## メモ
 
@@ -73,3 +76,16 @@ error[E1200]: type mismatch
 - 期待出力: `gui_sound_escape.stderr` を c6024e9d の手書きの形に戻した。`escape_arg`・`escape_no_arg` の期待出力も手書き。
   この機械ではビルドしないので、修正後の実際の出力とは CI で比べる。設計: 12-cirkalang.md §4.1 に一次近似の失敗で戻すことを書いた
   (文書にした規則は変えないので ADR は要らない)。
+- 2026-12-27: 全体の CI の run 52174976087 (06b0a93a) で、cirkalang-run の `cirkalang_type_errors` が 4 本落ちた (206 passed、4 failed)。
+  ほかのジョブ (fmt・clippy・build・unit・cirkalang-rest) は通った。差 (+ が実際、- が期待):
+  - `fail/vulkan/escape_arg`: `+ expected `VkIO s (_ n)`` / `- expected `VkIO s _``。逃げの注記と help は期待どおり出た。
+  - `fail/vulkan/gui_sound_escape`: `+ expected `VkIO s (_ a)`` / `- expected `VkIO s _``。注記と help は出た。
+  - `fail/type/borrow_escape` (この修正は触っていない、main の期待出力): `+ found `_ r a (Ref (Unique (UArray Int)) r)`` /
+    `- found `Borrow (Unique (UArray Int)) r (Ref (Unique (UArray Int)) r)``。
+  - `fail/refine/refined_function_in_data` (同じく main の期待出力。`fn k() -> IO (Int -> Int) { pure (divNZ 10) }`): found が
+    `_ (refined(d : Int | d /= 0) -> Int)` になり、`(unfolded)` の 2 行が増え、refinement だけが違うことを教える注記と help が消えた。
+  - `escape_no_arg` は通った。
+  原因はこの修正そのもの: 一次近似が失敗すると頭の解 (`?f := IO` など) も戻すので、エラーの型が解の付かないメタ変数で表示され、
+  文脈の変数の spine (`_ n`・`_ r a`) も出る。refinement の注記の判定 (`refinement_difference`) は、頭がメタ変数だと働かない。
+  4 本目は前からある診断の後退なので、bless はせず、この修正を Phase 4 の batch 3b から外した (レビューの合意、2026-12-27)。
+  状態を in-progress に戻した。Phase 4 の条件にはしない (minor)。直し直しの条件は上の箱。
