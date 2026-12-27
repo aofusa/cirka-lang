@@ -4768,6 +4768,7 @@ impl<'r> Elab<'r> {
             .filter(|v| matches!(v, Val::Con(..)));
         let mut alts = Vec::new();
         let mut results = Vec::new();
+        let mut erased_unused = false;
         for &c in &cons {
             let Global::Con {
                 ty: cty,
@@ -4991,7 +4992,12 @@ impl<'r> Elab<'r> {
                 }
             }
             if !x_used {
-                self.use_var(&mut bcx, x, rig, pspan);
+                if xm == Mult::Zero {
+                    // Reported once, after the loop (BUG-0124).
+                    erased_unused = true;
+                } else {
+                    self.use_var(&mut bcx, x, rig, pspan);
+                }
             }
             results.push(bcx.uses.clone());
             alts.push(Alt::Con {
@@ -5000,6 +5006,11 @@ impl<'r> Elab<'r> {
                 refine,
                 body,
             });
+        }
+        if xm == Mult::Zero && rig != Mult::Zero && alts.len() <= 1 && erased_unused {
+            // `use_var` on an erased variable only reports (it records no
+            // use), so this is what the branches did before BUG-0124.
+            self.use_var(cx, x, rig, pspan);
         }
         if xm == Mult::Zero && rig != Mult::Zero && alts.len() > 1 {
             self.report(
