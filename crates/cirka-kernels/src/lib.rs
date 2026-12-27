@@ -26,9 +26,12 @@
 #[macro_use]
 extern crate std;
 
+mod bytes;
+pub mod elem;
 pub mod error;
 pub mod half;
 pub mod kind;
+pub mod quant;
 
 pub use error::KernelError;
 pub use kind::ElemKind;
