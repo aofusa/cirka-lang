@@ -12,8 +12,16 @@
 -- and `Restored` in the script change the size of the window. Text input
 -- is off at first: a scripted `TextInput` comes only while
 -- `setTextInput` has it on.
+--
+-- Its audio device (§3.4) is virtual too and belongs to a `Sink`: each
+-- frame of the clock (each `events` after the first, or `advanceAudio`)
+-- plays `floor(k * rate / fps) - floor((k - 1) * rate / fps)` frames of
+-- the queue in its `k`-th frame since the stream opened, silence for the
+-- frames missing (counted as underruns), into the sink, which keeps the
+-- f32 values up to a limit and counts the rest.
 module Gui.Headless;
 
+import Foreign (Ptr, CFloat, MkCFloat, castPtr, peekArray);
 import Gui;
 import Std.IO (MkIOError);
 import Std.Thread (MVar, newMVar, readMVar, modifyMVar);
@@ -25,32 +33,45 @@ data Fault deriving (Eq, Show) { LoseDevice; LoseSurface; }
 -- A line of the script: events for a frame, or a loss from a frame on.
 data Cue deriving (Eq, Show) { At Int (List Event); FaultAt Int Fault; }
 
--- The frames per second of the clock, and whether there is no window
--- system.
-data Settings { private MkSettings Int Bool; }
+-- The frames per second of the clock, whether there is no window
+-- system, and how many samples a sink keeps.
+data Settings { private MkSettings Int Bool Int; }
 
--- 60 frames per second, with a window system.
-fn settings() -> Settings { MkSettings 60 False }
+-- 60 frames per second, with a window system; a sink keeps 262144
+-- samples.
+fn settings() -> Settings { MkSettings 60 False 262144 }
 
 -- `fps` frames per second (at least 1).
 fn withFps(fps : Int, x1 : Settings) -> Settings {
   match x1 {
-    MkSettings _ off => MkSettings (max 1 fps) off;
+    MkSettings _ off limit => MkSettings (max 1 fps) off limit;
   }
 }
 
 -- No window system: `withWindow` gives `NoWindowSystem`.
 fn noDisplay(x0 : Settings) -> Settings {
   match x0 {
-    MkSettings fps _ => MkSettings fps True;
+    MkSettings fps _ limit => MkSettings fps True limit;
   }
 }
 
--- The headless backend that plays `script`.
+-- A sink keeps at most `n` samples (at least 0) and counts the others.
+fn withSinkLimit(n : Int, x1 : Settings) -> Settings {
+  match x1 {
+    MkSettings fps off _ => MkSettings fps off (max 0 n);
+  }
+}
+
+-- The headless backend that plays `script`, without audio (`openAudio`
+-- gives `AudioFailed`).
 fn backend(script : List Cue, x1 : Settings) -> Backend {
   match x1 {
-    MkSettings fps off => windowBackend (openHeadless script fps off);
+    MkSettings fps off _ => backendWith (openHeadless script fps off (pure ())) noSink;
   }
+}
+
+private fn noSink(_spec : AudioSpec) -> IO (Result GuiError AudioOps) {
+  pure (Err (AudioFailed "Gui.Headless: no audio device (the backend has no sink)"))
 }
 
 -- The state of a window: the cues not played yet, the current frame (-1
@@ -60,26 +81,34 @@ private data State { MkState (List Cue) Int (Int, Int) (Int, Int) Bool; }
 
 private fn newState(x : State) -> IO (MVar State) { newMVar x }
 
+-- `onTick` runs at the start of each frame after the first (the audio
+-- device of a sink plays a frame).
 private fn openHeadless(
   script : List Cue,
   fps : Int,
   off : Bool,
+  onTick : IO (),
   wo : WindowOptions
 ) -> IO (Result GuiError NativeWindow) {
   if (off) {
     pure (Err (NoWindowSystem (MkIOError 19) "Gui.Headless: no window system (noDisplay)"))
   } else {
-    fmap Ok (headlessWindow script fps wo)
+    fmap Ok (headlessWindow script fps onTick wo)
   }
 }
 
-private fn headlessWindow(script : List Cue, fps : Int, wo : WindowOptions) -> IO NativeWindow do {
+private fn headlessWindow(
+  script : List Cue,
+  fps : Int,
+  onTick : IO (),
+  wo : WindowOptions
+) -> IO NativeWindow do {
   let wh = (windowWidth wo, windowHeight wo);
   st <- newState (MkState script (0 - 1) wh wh False);
   pure
     (MkNativeWindow
       (V.headlessSurface (sizeNow st))
-      (poll st)
+      (pollTicking st onTick)
       (sizeNow st)
       (pure 1.0)
       (\_ => pure ())
@@ -122,6 +151,22 @@ private fn textTo(on : Bool, x0 : State) -> State {
 
 -- Starts the next frame and gives its events.
 private fn poll(st : MVar State) -> IO (List Event) { modifyMVar st (\x => pure (advance x)) }
+
+-- `poll`, then `onTick` from frame 1 on.
+private fn pollTicking(st : MVar State, onTick : IO ()) -> IO (List Event) do {
+  es <- poll st;
+  x <- readMVar st;
+  tickFrom (frameNow x) onTick;
+  pure es
+}
+
+private fn tickFrom(n : Int, onTick : IO ()) -> IO () { if (n >= 1) { onTick } else { pure () } }
+
+private fn frameNow(x0 : State) -> Int {
+  match x0 {
+    MkState _ n _ _ _ => n;
+  }
+}
 
 -- The events of the cues due by frame `n + 1`, in the order of the
 -- script; the size follows them.
@@ -239,4 +284,265 @@ private fn faultCode(x0 : Fault) -> Int {
     LoseDevice => 0 - 4;
     LoseSurface => 0 - 1000000000;
   }
+}
+
+-- ---- audio (§3.4) ----
+
+-- An open stream of the device: the rate, the channels, the capacity in
+-- frames, the frames of the clock since it opened, the queued samples,
+-- and the frames played and missing.
+private data Stream { MkStream Int Int Int Int (List Float) Int Int; }
+
+-- The device of a sink: the frames per second, the limit of the sink,
+-- the open stream, the samples kept (the newest first), how many are
+-- kept, and how many were dropped.
+private data Device { MkDevice Int Int (Maybe Stream) (List Float) Int Int; }
+
+-- The virtual audio device of headless backends and what it played.
+data Sink { private MkSink Settings (MVar Device); }
+
+private fn newDevice(x : Device) -> IO (MVar Device) { newMVar x }
+
+-- A sink with the frames per second and the limit of `s`.
+fn newSink(s : Settings) -> IO Sink {
+  match s {
+    MkSettings fps _ limit => fmap (MkSink s) (newDevice (MkDevice fps limit Nothing Nil 0 0));
+  }
+}
+
+-- The headless backend that plays `script`, with the settings of the
+-- sink, whose audio streams play into the sink. The frames of its
+-- windows play the device.
+fn sinkBackend(script : List Cue, x1 : Sink) -> Backend {
+  match x1 {
+    MkSink (MkSettings fps off _) m =>
+      backendWith (openHeadless script fps off (advanceDevice m 1)) (openDevice m);
+  }
+}
+
+-- Plays `n` frames of the clock without a window.
+fn advanceAudio(x0 : Sink, n : Int) -> IO () {
+  match x0 {
+    MkSink _ m => advanceDevice m n;
+  }
+}
+
+-- The samples the sink kept, in the order played.
+fn sinkSamples(x0 : Sink) -> IO (List Float) {
+  match x0 {
+    MkSink _ m => fmap keptOf (readMVar m);
+  }
+}
+
+-- The samples the sink did not keep (over its limit).
+fn sinkDropped(x0 : Sink) -> IO Int {
+  match x0 {
+    MkSink _ m => fmap droppedOf (readMVar m);
+  }
+}
+
+private fn keptOf(x0 : Device) -> List Float {
+  match x0 {
+    MkDevice _ _ _ sink _ _ => reverse sink;
+  }
+}
+
+private fn droppedOf(x0 : Device) -> Int {
+  match x0 {
+    MkDevice _ _ _ _ _ dropped => dropped;
+  }
+}
+
+private fn advanceDevice(m : MVar Device, n : Int) -> IO () {
+  modifyMVar m (\d => pure (ticks n d, ()))
+}
+
+private fn ticks(n : Int, d : Device) -> Device {
+  if (n <= 0) { d } else { ticks (n - 1) (tick d) }
+}
+
+-- One frame of the clock.
+private fn tick(x0 : Device) -> Device {
+  match x0 {
+    MkDevice fps limit ms sink kept dropped => match ms {
+      Nothing => x0;
+      Just st => play fps limit st sink kept dropped;
+    };
+  }
+}
+
+private fn play(
+  fps : Int,
+  limit : Int,
+  x2 : Stream,
+  sink : List Float,
+  kept : Int,
+  dropped : Int
+) -> Device {
+  match x2 {
+    MkStream rate ch cap k queue played missing =>
+      playFrames fps limit rate ch cap (k + 1) queue played missing sink kept dropped;
+  }
+}
+
+-- The `k`-th frame of the clock of a stream.
+private fn playFrames(
+  fps : Int,
+  limit : Int,
+  rate : Int,
+  ch : Int,
+  cap : Int,
+  k : Int,
+  queue : List Float,
+  played : Int,
+  missing : Int,
+  sink : List Float,
+  kept : Int,
+  dropped : Int
+) -> Device {
+  let want = k * rate / fps - (k - 1) * rate / fps;
+  let got = min want (length queue / ch);
+  let out = append (takeN (got * ch) queue) (zeros ((want - got) * ch));
+  let room = min (max 0 (limit - kept)) (length out);
+  MkDevice
+    fps
+    limit
+    (Just (MkStream rate ch cap k (dropN (got * ch) queue) (played + got) (missing + want - got)))
+    (revOnto (takeN room out) sink)
+    (kept + room)
+    (dropped + length out - room)
+}
+
+-- Opens the stream of the device, unless one is open.
+private fn openDevice(m : MVar Device, spec : AudioSpec) -> IO (Result GuiError AudioOps) do {
+  ok <- modifyMVar m (\d => pure (start spec d));
+  pure
+    (if (ok) {
+      Ok (deviceOps m)
+    } else {
+      Err (AudioFailed "Gui.Headless: the audio device is already open")
+    })
+}
+
+private fn start(spec : AudioSpec, x1 : Device) -> (Device, Bool) {
+  match x1 {
+    MkDevice fps limit ms sink kept dropped => match ms {
+      Just _ => (x1, False);
+      Nothing =>
+        (MkDevice
+          fps
+          limit
+          (Just (MkStream (audioRate spec) (audioChannels spec) (audioCapacity spec) 0 Nil 0 0))
+          sink
+          kept
+          dropped,
+          True);
+    };
+  }
+}
+
+private fn deviceOps(m : MVar Device) -> AudioOps {
+  MkAudioOps
+    (\buf, frames => modifyMVar m (\d => pushInto d buf frames))
+    (fmap queuedOf (readMVar m))
+    (fmap statsOf (readMVar m))
+    (modifyMVar m (\d => pure (stop d, ())))
+}
+
+-- Queues up to `frames` frames of the buffer, as many as there is room
+-- for: the number taken.
+private fn pushInto(x0 : Device, buf : Ptr (), frames : Int) -> IO (Device, Int) {
+  match x0 {
+    MkDevice fps limit ms sink kept dropped => match ms {
+      Nothing => pure (x0, 0);
+      Just st => do {
+        (st2, n) <- queueFrom st buf frames;
+        pure (MkDevice fps limit (Just st2) sink kept dropped, n)
+      };
+    };
+  }
+}
+
+private fn queueFrom(x0 : Stream, buf : Ptr (), frames : Int) -> IO (Stream, Int) {
+  match x0 {
+    MkStream rate ch cap k queue played missing => do {
+      let n = max 0 (min frames (cap - length queue / ch));
+      xs <- samplesAt buf (n * ch);
+      pure (MkStream rate ch cap k (append queue xs) played missing, n)
+    };
+  }
+}
+
+-- `n` f32 samples of the buffer.
+private fn samplesAt(buf : Ptr (), n : Int) -> IO (List Float) {
+  fmap (map floatOf) (peekArray n (floatsAt buf))
+}
+
+private fn floatsAt(p : Ptr ()) -> Ptr CFloat { castPtr p }
+
+private fn floatOf(x0 : CFloat) -> Float {
+  match x0 {
+    MkCFloat x => x;
+  }
+}
+
+private fn queuedOf(x0 : Device) -> Int {
+  match x0 {
+    MkDevice _ _ ms _ _ _ => match ms {
+      Nothing => 0;
+      Just (MkStream _ ch _ _ queue _ _) => length queue / ch;
+    };
+  }
+}
+
+private fn statsOf(x0 : Device) -> AudioStats {
+  match x0 {
+    MkDevice _ _ ms _ _ _ => match ms {
+      Nothing => MkAudioStats 0 0;
+      Just (MkStream _ _ _ _ _ played missing) => MkAudioStats played missing;
+    };
+  }
+}
+
+private fn stop(x0 : Device) -> Device {
+  match x0 {
+    MkDevice fps limit _ sink kept dropped => MkDevice fps limit Nothing sink kept dropped;
+  }
+}
+
+-- ---- lists of samples ----
+
+private fn takeN(n : Int, xs : List Float) -> List Float { reverse (takeOnto n xs Nil) }
+
+private fn takeOnto(n : Int, x1 : List Float, acc : List Float) -> List Float {
+  if (n <= 0) {
+    acc
+  } else {
+    match x1 {
+      Nil => acc;
+      x :: rest => takeOnto (n - 1) rest (x :: acc);
+    }
+  }
+}
+
+private fn dropN(n : Int, x1 : List Float) -> List Float {
+  if (n <= 0) {
+    x1
+  } else {
+    match x1 {
+      Nil => Nil;
+      _ :: rest => dropN (n - 1) rest;
+    }
+  }
+}
+
+private fn zeros(n : Int) -> List Float { zerosOnto n Nil }
+
+private fn zerosOnto(n : Int, acc : List Float) -> List Float {
+  if (n <= 0) { acc } else { zerosOnto (n - 1) (0.0 :: acc) }
+}
+
+-- The elements of `xs` in reverse order, then `acc`.
+private fn revOnto(xs : List Float, acc : List Float) -> List Float {
+  foldl (\a, x => x :: a) acc xs
 }
