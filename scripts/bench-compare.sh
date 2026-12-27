@@ -53,6 +53,8 @@
 #   CIRKA_BENCH_WALL_BUDGET  seconds for the wall-clock phase (default 1500)
 #   CIRKA_BENCH_CG_BUDGET    seconds for the callgrind phase (default 900)
 #   CIRKA_BENCH_CG_TIMEOUT   seconds for one callgrind run (default 240)
+#   CIRKA_BENCH_IR_NOISY_RUNS  callgrind runs per side for a program with
+#                          bench/<name>/ir.noisy (default 3)
 #   CIRKA_BENCH_HTTP       0 leaves out bench/http-server (default 1)
 #   CIRKA_BENCH_BASE_DIR   the base tree (default _build/bench-base)
 #   CIRKA_BENCH_WORK       executables, logs and raw results (default
@@ -94,6 +96,8 @@ wall_max=${CIRKA_BENCH_WALL_MAX:-2}
 wall_budget=${CIRKA_BENCH_WALL_BUDGET:-1500}
 cg_budget=${CIRKA_BENCH_CG_BUDGET:-900}
 cg_timeout=${CIRKA_BENCH_CG_TIMEOUT:-240}
+# Runs per side for a program marked bench/<name>/ir.noisy (BUG-0205).
+ir_noisy_runs=${CIRKA_BENCH_IR_NOISY_RUNS:-3}
 with_http=${CIRKA_BENCH_HTTP:-1}
 base_dir=${CIRKA_BENCH_BASE_DIR:-_build/bench-base}
 work=${CIRKA_BENCH_WORK:-_build/bench-compare}
@@ -342,20 +346,34 @@ for label in "${labels[@]}"; do
     fi
     args=$(cat "$res/args_cg")
     start=$SECONDS
+    # A program whose threads hand work to each other (bench/<name>/ir.noisy,
+    # BUG-0205, ADR-361) has an instruction count that moves from run to run:
+    # it is measured $ir_noisy_runs times on each side, and the report
+    # compares the ranges. The other programs are measured once.
+    runs=1
+    rm -f "$res/ir_noisy"
+    name=$(cat "$res/name")
+    if [ -f "bench/$name/ir.noisy" ]; then
+        runs=$ir_noisy_runs
+        echo "$runs" > "$res/ir_noisy"
+    fi
     ir=
-    callgrind_ir "$work/bin/base/$label" "$args" base
-    ir_base=$ir
-    callgrind_ir "$work/bin/head/$label" "$args" head
-    ir_head=$ir
+    ir_base= ir_head= bad=ok
+    for ((k = 0; k < runs; k++)); do
+        callgrind_ir "$work/bin/base/$label" "$args" base
+        ir_base="$ir_base${ir_base:+ }$ir"
+        [ "$ir" = error ] && bad=error
+        [ "$ir" = timeout ] && [ "$bad" = ok ] && bad=timeout
+        callgrind_ir "$work/bin/head/$label" "$args" head
+        ir_head="$ir_head${ir_head:+ }$ir"
+        [ "$ir" = error ] && bad=error
+        [ "$ir" = timeout ] && [ "$bad" = ok ] && bad=timeout
+        # No use in measuring on after a failure.
+        [ "$bad" = ok ] || break
+    done
     echo "$ir_base" > "$res/ir_base"
     echo "$ir_head" > "$res/ir_head"
-    if [ "$ir_base" = error ] || [ "$ir_head" = error ]; then
-        echo error > "$res/cg"
-    elif [ "$ir_base" = timeout ] || [ "$ir_head" = timeout ]; then
-        echo timeout > "$res/cg"
-    else
-        echo ok > "$res/cg"
-    fi
+    echo "$bad" > "$res/cg"
     say "$label: Ir base $ir_base head $ir_head, $((SECONDS - start)) s (arguments: ${args:-none})"
 done
 
