@@ -998,6 +998,7 @@ fn ci_memcheck_is_refused_with_bless_and_the_speed_jobs() {
         "ci-mode: bless".to_string(),
         format!("ci-bench: {BENCH_SHA}"),
         "ci-bootstrap-measure: 1".to_string(),
+        "ci-dense-bench: 1".to_string(),
     ] {
         let e = plan(&format!("ci-memcheck: 1\n{other}"), "ci/run").unwrap_err();
         assert!(e.contains("ci-memcheck cannot be combined"), "{other}: {e}");

@@ -533,7 +533,7 @@ AGENTS.md §7 は、実行テストのネイティブのプログラムが valgr
 - `ci-memcheck: 1`: 統合テストのジョブ (`test <バイナリ>` を動かすジョブ。`lint`・`unit`・`runtime` は含まない) が、`scripts/memcheck.sh` と同じ設定で動く。
   - 環境変数: `CIRKA_ALLOC=system`、`CIRKA_VALGRIND=1`、`CIRKA_TEST_CASE_TIMEOUT` は既定の 1800 秒の 10 倍 (18000 秒)。これらは計画の表 (`matrix` の `valgrind`) から該当のジョブにだけ付き、動かさないときは設定しない (空の値は `ci-docker.sh` が渡さない)。
   - ジョブの `timeout-minutes` は 10 倍にし、GitHub の上限の 360 分で止める。全ジョブを動かすと長いので、`ci-shards` で絞る。
-  - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
+  - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
 - `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがジョブ全体で 1 つもなければ失敗にする (下の「何も走らなかった実行」)。
   例: `ci-memcheck: 1`、`ci-cases: net_tls_`、`ci-shards: cirkalang-run`。
 - `-- memcheck: skip` のテスト (`tests/cirkalang/run/v005/os_tool.cirka`・`async.cirka` など。理由は次のコメント行) は、意図して valgrind を通さず、スキップの行も出さない。`Counts` の禁止リストの `memcheck skipped` は apps のハーネス (`tests/apps.rs`: valgrind がないときの行) のためで、変えない。memcheck の実行では、さらに memcheck の自己テスト (`valgrind_wrapper_reports_memory_errors`) の `valgrind cannot run`・`cannot build the probe` のスキップも禁止する。

@@ -53,8 +53,8 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              CIRKA_ALLOC=system, CIRKA_VALGRIND=1 and
                              CIRKA_TEST_CASE_TIMEOUT x10; those shards' timeouts
                              x10 (at most 360 minutes). Refused with
-                             `ci-mode: bless`, `ci-bench` and
-                             `ci-bootstrap-measure`
+                             `ci-mode: bless`, `ci-bench`,
+                             `ci-bootstrap-measure` and `ci-dense-bench`
     ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
                              harness runs only the cases whose name contains
                              it (not a full run); a shard in which no case
@@ -341,6 +341,7 @@ def main():
             ("ci-mode: bless (a bless run has no memcheck)", mode == "bless"),
             ("ci-bench (speed under valgrind means nothing)", bool(bench)),
             ("ci-bootstrap-measure (speed under valgrind means nothing)", measure),
+            ("ci-dense-bench (speed under valgrind means nothing)", dense),
         ):
             if on:
                 fail(f"ci-memcheck cannot be combined with {why}")

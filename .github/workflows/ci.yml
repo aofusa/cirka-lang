@@ -111,9 +111,10 @@
 #                            fails prints valgrind's whole report in its
 #                            `=== FAIL` block. Tests marked `memcheck: skip`
 #                            are left out on purpose and print no skip line.
-#                            Refused with ci-mode: bless, ci-bench and
-#                            ci-bootstrap-measure. The Counts step then also
-#                            forbids the skips of the memcheck self-test.
+#                            Refused with ci-mode: bless, ci-bench,
+#                            ci-bootstrap-measure and ci-dense-bench. The
+#                            Counts step then also forbids the skips of the
+#                            memcheck self-test.
 #                            Per suite the harness prints `[suite] memcheck:
 #                            <n> native runs under valgrind` and, for each
 #                            passed case with no run under valgrind, `[suite]
