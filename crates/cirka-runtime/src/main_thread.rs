@@ -530,9 +530,12 @@ mod tests {
         assert_ne!(total, 0, "no call went through the serving thread");
     }
 
-    /// Returns a full 64-bit value made from its arguments.
+    /// Returns a full 64-bit value: the low 56 bits made from its
+    /// arguments, the top 8 the number of the thread it runs on.
     unsafe extern "C" fn mix(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
-        (a0 ^ a1.rotate_left(16) ^ a2.rotate_left(32) ^ a3.rotate_left(48)) | (thread_no() << 56)
+        let low =
+            (a0 ^ a1.rotate_left(16) ^ a2.rotate_left(32) ^ a3.rotate_left(48)) & !(0xff << 56);
+        low | (thread_no() << 56)
     }
 
     #[test]
