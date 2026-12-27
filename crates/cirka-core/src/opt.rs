@@ -443,10 +443,10 @@ fn simplify_rounds(
 /// What the copies of case-of-case have added to each binding
 /// (`Simp::case_allow`, BUG-0281), kept over the whole pipeline.
 #[derive(Default)]
-struct CaseCopies {
+pub(crate) struct CaseCopies {
     /// The size of the copies each binding holds, with those of the
     /// functions inlined into it.
-    spent: HashMap<String, usize>,
+    pub(crate) spent: HashMap<String, usize>,
     /// The bindings of the program at the last call of [`Self::adopt`].
     seen: HashSet<String>,
 }
@@ -463,7 +463,7 @@ impl CaseCopies {
     /// which may hold any of its owner's (each is capped by its own size
     /// when the simplifier reads it). A worker took the whole body away
     /// from its origin, now a small wrapper that holds none.
-    fn adopt(&mut self, p: &Program) {
+    pub(crate) fn adopt(&mut self, p: &Program) {
         let mut wrappers = Vec::new();
         for b in &p.binds {
             if self.seen.contains(&b.name) {
@@ -1818,8 +1818,10 @@ impl Simp<'_> {
                 Some(body) => {
                     self.hit();
                     self.st.inlined += 1;
-                    // The copies the body holds now count for this binding.
-                    self.case_spent += self.copied.get(&g).copied().unwrap_or(0);
+                    // The copies the body holds now count for this binding
+                    // (no more than the body: a wrapper holds none).
+                    let held = self.copied.get(&g).copied().unwrap_or(0);
+                    self.case_spent += held.min(size(body));
                     let copy = freshen(body, &mut self.next);
                     self.expr(copy)
                 }

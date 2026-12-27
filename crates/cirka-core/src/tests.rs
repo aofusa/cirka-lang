@@ -4556,3 +4556,44 @@ fn case_of_case_copies_follow_the_body_to_workers() {
         assert!(text.contains(&format!("\"key{k}\"")), "key{k}: {text}");
     }
 }
+
+#[test]
+fn case_copies_follow_renamed_bodies() {
+    // A worker takes the copies of its origin's body, and the small
+    // wrapper left behind holds none, so the callers that inline it are
+    // charged nothing; a specialized copy and a lifted function inherit
+    // them, and the origin keeps its own (BUG-0281).
+    let big = format!("{}n{}", "(prim add n ".repeat(40), ")".repeat(40));
+    let before = parse_program(
+        FileId(0),
+        &format!(
+            "(def f (-> Int# Int#) (lam ((n Int#)) {big}))
+             (def g (-> Int# Int#) (lam ((n Int#)) {big}))
+             (def main Int# 0)"
+        ),
+    )
+    .unwrap();
+    let mut cc = opt::CaseCopies::default();
+    cc.adopt(&before);
+    cc.spent.insert("f".into(), 50);
+    cc.spent.insert("g".into(), 70);
+    let after = parse_program(
+        FileId(0),
+        &format!(
+            "(def f (-> Int# Int#) (lam ((n Int#)) (f$w n)))
+             (def f$w (-> Int# Int#) (lam ((n Int#)) {big}))
+             (def g (-> Int# Int#) (lam ((n Int#)) {big}))
+             (def g$s1 (-> Int# Int#) (lam ((n Int#)) {big}))
+             (def g$l1 (-> Int# Int#) (lam ((n Int#)) n))
+             (def main Int# 0)"
+        ),
+    )
+    .unwrap();
+    cc.adopt(&after);
+    assert_eq!(cc.spent.get("f"), None);
+    assert_eq!(cc.spent.get("f$w"), Some(&50));
+    assert_eq!(cc.spent.get("g"), Some(&70));
+    assert_eq!(cc.spent.get("g$s1"), Some(&70));
+    assert_eq!(cc.spent.get("g$l1"), Some(&70));
+    assert_eq!(cc.spent.get("main"), None);
+}
