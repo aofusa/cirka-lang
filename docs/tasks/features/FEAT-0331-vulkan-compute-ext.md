@@ -1,6 +1,6 @@
 # FEAT-0331: Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
