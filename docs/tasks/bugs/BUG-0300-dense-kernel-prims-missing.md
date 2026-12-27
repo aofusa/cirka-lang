@@ -1,6 +1,6 @@
 # BUG-0300: CirkaLang の prim 表と lowering に、密数値配列のカーネルの prim がない
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: major
 - 発見箇所: FEAT-0328 U4 (`Std.Dense` のカーネルの API)
 - 関連: FEAT-0328, 19-dense-simd.md §4.6・§8.1・§8.2
@@ -113,12 +113,14 @@ private prim primDenseGemm :
 
 ## 修正
 
-- [ ] 回帰テスト: U4 の差分 (`dense_kernels`・`dense_errors`・`dense_scalar_matches_interp`・`dense_kernel_order`) を当てて通す。`cirkalang-lower` の単体試験に、その場の prim 1 つと `primDenseDot` の lowering を足す
-- [ ] 修正: 上の表の `tt.rs`・`cirkalang-lower/src/lib.rs`・`dense.core`
-- [ ] 試験 (入口と prim の対応): ランタイムの `cirka_dense_*` の入口 (`cirka_rt.h` か `abi.rs` の `extern "C"` の一覧) と、lowering が呼ぶ入口 (`dense.core` の宣言と `self.dense(…)` の呼び出し) を比べる。prim のない入口は除外の一覧に置き、1 つずつ理由を書く (例: `cirka_dense_writable` は試験と診断のためだけ、§8.2)
-- [ ] 試験 (同じ配列を出力と入力に): 書くカーネルのすべて (`map` の 5 つの演算・`rmsnorm`・`rope`・`gemv`・`gemm`・`convert`) で、`thaw x` を出力に、`x` を入力に渡す。結果が正しく、`x` が元の値のままであることを、インタプリタ・VM・ネイティブで確かめる
+- [x] 回帰テスト: U4 の差分 (`dense_kernels`・`dense_errors`・`dense_scalar_matches_interp`・`dense_kernel_order`) を当てて通す。`cirkalang-lower` の単体試験に、その場の prim 1 つと `primDenseDot` の lowering を足す
+- [x] 修正: 上の表の `tt.rs`・`cirkalang-lower/src/lib.rs`・`dense.core`
+- [x] 試験 (入口と prim の対応): ランタイムの `cirka_dense_*` の入口 (`cirka_rt.h` か `abi.rs` の `extern "C"` の一覧) と、lowering が呼ぶ入口 (`dense.core` の宣言と `self.dense(…)` の呼び出し) を比べる。prim のない入口は除外の一覧に置き、1 つずつ理由を書く (例: `cirka_dense_writable` は試験と診断のためだけ、§8.2)
+- [x] 試験 (同じ配列を出力と入力に): 書くカーネルのすべて (`map` の 5 つの演算・`rmsnorm`・`rope`・`gemv`・`gemm`・`convert`) で、`thaw x` を出力に、`x` を入力に渡す。結果が正しく、`x` が元の値のままであることを、インタプリタ・VM・ネイティブで確かめる
 
 ## メモ
 
 - 2026-12-27 U4 が見つけた。U4 は `crates/` を変えないので、カーネルを使わない部分 (切り出し・行列・`Made`/`Out`・`lend`・借用) だけをコミットし、
   カーネルの API と試験は差分にして残した (後の単位 U4b が、この修正とともに当てる)。
+- 2026-12-27 U4b が直した (CI の確認待ち)。`tt.rs` に 7 つの変種と名前、`cirkalang-lower/src/lib.rs` に lowering (引数の並びを表 `KArg` で書く `dense_kernel`。`Int`/`Float` を外し、出力は `dense_unique_then`、出力のない `dot` は `F#` で包む)、`dense.core` に 7 行。
+  単体試験は `dense_kernel_primitives_write_in_place_or_return_a_float` (その場の `primDenseMap` と純粋な `primDenseDot`) と `dense_runtime_entry_points_have_primitives` (`cirka_rt.h` と `abi.rs` の 28 の入口、lowering が呼ぶ文字列、`dense.core` の宣言を比べる。除外は `cirka_dense_writable` だけ)。同じ配列の試験は `tests/cirkalang/run/v010/dense_same_array`。

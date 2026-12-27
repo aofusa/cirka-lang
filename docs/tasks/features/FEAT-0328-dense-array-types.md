@@ -19,7 +19,7 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
 - [x] U2 ランタイムの `DENSE` (kind 12): オブジェクトの配置と確保 (§5)・解放・`ptr_fields`・写し・入口の検査 (桁あふれを含む)・全 `cirka_dense_*` のスカラーの経路 (`cirka_dense_unique` は引数を消費する)・`cirka_rt.h`・05-runtime.md の表。試験は §9.2 のオブジェクトと検査
 - [x] U3 コンパイラとインタプリタ: 最初に借用する検査の形が誤ることの再現の試験 (19-dense-simd.md §9.4)、次に消費する外部関数の表 `CONSUMING_EXTERNS` (`cirka-mir/src/lower.rs`)・prim 表 (`tt.rs`)・lowering (`Any` と `extern`、書き込みの前は `cirka_dense_unique`)・`ww.rs` の表・`raising_extern`・MIR インタプリタの `DENSE` (VM も)・`Std.Dense` の作成・読み書き・変換・バイト列・FFI。試験は §9.4・`dense_basic`・`dense_quant`・`dense_ffi`・`dense_alias` (thaw の後の元の値・2 回の thaw・lend から持ち出した値、-O0/-O2、インタプリタとネイティブ)・`fail/dense`・`dense_not_linked_when_unused`
 - [x] U4 `Std.Dense` のカーネルを使わない部分: 切り出し・行列・`Made`/`Out`/`DenseError`・`lend`・`Data.Borrow` の関数。試験は `dense_slice`・`dense_thaw_failed`・`dense_thaw_out_of_range`・`fail/dense` (`f32_for_q8`・`unique_after_write`)・`tests/core/run/dense_unwind_*`
-- [ ] U4b カーネルの関数 (BUG-0300 のカーネルの prim の後): 全カーネルの関数。試験は `dense_kernels`・`dense_errors`・`dense_errors_fail`・`dense_kernel_order`・`dense_scalar_matches_interp`
+- [x] U4b カーネルの関数 (BUG-0300 のカーネルの prim とともに): 全カーネルの関数。試験は `dense_kernels` (空の行列と空の行も)・`dense_errors`・`dense_errors_fail`・`dense_kernel_order`・`dense_scalar_matches_interp`・`dense_same_array`
 - [ ] 回帰の試験 (端の値: NaN・無限大・非正規化数・丸めの境目、範囲の外、長さ 0、ブロックの端数、大きさの桁あふれ)
 
 ## 受け入れ条件
@@ -55,3 +55,6 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
   レビューの場合 (共有の `x` を `catch` の中で `thaw` し、範囲の外に書く): CirkaLang には FEAT-0302 まで `catch` がないので、(a) `tryWrite` の形 (`dense_thaw_failed`、誤りの値と変わらない写し、`x` は元のまま、漏れ 0)、(b) 誤りで止まる形 (`dense_thaw_out_of_range`、終了コード 1、文 `dense: out of bounds` は `dense_raw_write_reports_out_of_bounds` がインタプリタ -O0/-O2 とネイティブで確かめる)、(c) Core の `prim catch` (`tests/core/run/dense_unwind_copy`・`dense_unwind_kind`、`cirka_dense_unique` の写しに範囲の外・種類の誤りの書き込み、アンワインドで写しが 1 回だけ解放され、`x` は元のまま、漏れ 0) で代えた。`catch` が入ったら元の形を `dense_errors` に足す (FEAT-0302 の作業内容)。
   U3 が U4 に残した `lend` から持ち出した値の場合は `dense_slice` の `lendKeep`・`lendSlice`。カーネルの関数とその試験 (`dense_kernels`・`dense_errors`・`dense_errors_fail`・`dense_kernel_order`・`dense_scalar_matches_interp`) は差分 `scratchpad/p4/u4-kernels.patch` にした (U4b が BUG-0300 の修正とともに当てる)。
   U4 は CI の確認待ち (このセッションではビルドしていない。`.stdout` は手で導いた値、`fail/dense` の `.stderr` は bless で直すことがある)。残りは U4b と「回帰の試験」。
+- 2026-12-27 U4b (BUG-0300 とカーネルの API): レビューの修正を先に入れた。列が 0 の行列の `row` は `先頭 + i × stride` を計算せず、行列の先頭から始まる空の切り出しを返す (配列の外の先頭や桁あふれで、カーネルが `dense: out of bounds` で止まっていた。`dense_slice` に 2 行、19-dense-simd.md §4.4 に 1 行)。
+  次に 7 つのカーネルの prim (BUG-0300) と U4 の差分を当てた。差分の直し: `dense_kernels` のリストの連結を `append` に (`++` は `String` だけ)、`Prelude.length` を `length` に、100 桁を超える行を分けた。`dense_kernels` に、空の行列 (配列の末尾から 5 行 0 列) と空の行をすべてのカーネルに渡して誤りにならない場合を足した。
+  `dense_scalar_matches_interp` の `.stdout` は bless で作る。ほかの `.stdout` は手で導いた値 (インタプリタとネイティブで同じになるよう、`dot`・`gemv`・`gemm`・量子化の内積は和が f32 で正確な入力だけ、`softmax`・`rmsnorm`・`ropeCache` の不正確な値は許容幅で `ok`)。CI の確認待ち。
