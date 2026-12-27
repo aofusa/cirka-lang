@@ -189,6 +189,7 @@ def main():
     md.append(f"- CirkaLang kernels (`kernelPath`): {', '.join(kernels) or '-'}; built with `cirka build -O2`")
     md.append(f"- Rust: {a.rustc}, `rustc {a.rustflags}` (x86-64-v3: AVX2 and FMA)")
     md.append(f"- C: {a.cc}, `{a.cflags}` (x86-64-v3: AVX2 and FMA; `-ffp-contract=on`)")
+    md.append("- FMA: rustc does not fuse `a * b + c`, so the plain Rust versions round the product and the sum separately; the C versions are fused inside one expression (`-ffp-contract=on`), and the CirkaLang AVX2 kernels use FMA. Part of a win over Rust may be FMA.")
     md.append("- Measuring: the calls are doubled until one measurement takes at least 0.2 s, then 5 measurements; ns per call as median (min-max); the checksum of the output is computed after the clock stops")
     md.append(f"- t_half: the time of the last measurement that took less than 0.2 s, that is of half the calls; `t_med / t_half` outside {HALF_MIN}-{HALF_MAX} is listed below. It is a single measurement that may include cold caches, so a row outside the range is not necessarily an error")
     md.append("- Ratio: CirkaLang speed / other speed (above 1: CirkaLang is faster)")

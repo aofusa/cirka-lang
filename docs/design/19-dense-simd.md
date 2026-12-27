@@ -605,7 +605,7 @@ bench/dense/
   - **検算の回と計る回**: 引数が `check` なら小さい大きさの検算だけを出し (時間は出さない。`check` の 1 行目は `check`)、ほかの引数 (`args` は `measure`) なら計る。検算の大きさは入力の周期 (5) の倍数を避ける (`sgemm` で n が 5 の倍数だと積の全要素が 0 になり、何も計算しなくても検算が通る)。`sgemm` は 23 と 263 (263 は KC・MC をまたぎ、MR・NR の端数も出る)。
   - **行の形**: 計る回は大きさごとに `bench=<名前> size=<大きさ> calls=<回数> t_med=<ns> t_min=<ns> t_max=<ns> flops=<1 回の演算数> sum=<検算> kernel=<経路>` を 1 行出す (名前と経路のほかは整数。時間は `calls` 回の 1 回の計測)。`kernel` は CirkaLang では `kernelPath`、Rust・C では `plain`・`intrin`・`naive`。`flops` は `softmax`・`rmsnorm` では 0 (GFLOP/s を出さない)、`axpy` は 2n。
   - **確保**: CirkaLang の版は、計測 1 回ごとに出力の配列を作る (`axpy` は入力の y を写す)。Rust・C も計測 1 回ごとに同じことをする。`sgemm` の作業領域は、ランタイムと同じく呼び出しごとに 0 で埋めて確保する。
-  - **条件**: どの版もスレッド 1 つ、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。`report.md` の先頭に、スレッド数・CPU の型・`kernelPath`・翻訳の旗を書き、各行に回数・中央値・最小・最大を書く。
+  - **条件**: どの版もスレッド 1 つ、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。ただし **FMA の使い方は版で違う**: rustc は `a * b + c` を FMA にまとめないので、素の Rust の版は積と和を別に丸める。C は 1 つの式の中でまとめる (`-ffp-contract=on`)。CirkaLang の AVX2 のカーネルは FMA を使う。Rust に対する勝ちの一部は FMA の差かもしれない (`report.md` の条件に 1 行で書く。プログラムは変えない。組み込み関数の版が FMA の Rust)。`report.md` の先頭に、スレッド数・CPU の型・`kernelPath`・翻訳の旗を書き、各行に回数・中央値・最小・最大を書く。
 
 ## 11. aCHC と Linalg
 
