@@ -1,0 +1,237 @@
+-- The audio of `Gui` on the headless device, without a window or Vulkan
+-- (FEAT-0335, 21-gui-input-audio.md §3.4, §5.5):
+-- - a square wave pushed into a mono queue of 10 frames at 8000 Hz and
+--   2000 frames per second (4 frames per frame of the clock): `pushAudio`
+--   takes up to the capacity, each frame plays 4 frames into the sink,
+--   the missing ones are silence counted as underruns, and the sink keeps
+--   20 samples and counts the others;
+-- - at 8000 Hz and 60 frames per second, the frames of the clock play
+--   133, 133 and 134 frames (`floor(k * rate / fps)` between them);
+-- - samples are clamped (2.0 to 1.0, -3.0 to -1.0, NaN to 0) and kept as
+--   f32 (0.1 is played as the nearest f32), a stereo push of an odd
+--   number of samples is `Invalid`;
+-- - wrong specs are `Invalid`, a backend without a sink and a second
+--   stream are `AudioFailed`;
+-- - an `Audio` dropped with samples queued is closed: the device opens
+--   again (no leak).
+-- The samples are printed in quarters (exact for the values pushed).
+import Gui as G;
+import Gui.Headless as H;
+
+fn say(s : String) -> IO () { putStrLn s }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem _ msg => "NoWindowSystem " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk _ => "Vk";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn pushed(x0 : Result G.GuiError Int) -> String {
+  match x0 {
+    Ok n => "accepted " ++ showInt n;
+    Err e => errorText e;
+  }
+}
+
+fn statsText(st : G.AudioStats) -> String {
+  "played " ++ showInt (G.playedFrames st) ++ ", underrun " ++ showInt (G.underrunFrames st)
+}
+
+fn quarter(x : Float) -> String { showInt (truncate (x * 4.0)) }
+
+fn joinWords(x0 : List String) -> String {
+  match x0 {
+    Nil => "";
+    x :: rest => foldl (\acc, y => acc ++ " " ++ y) x rest;
+  }
+}
+
+fn quarters(xs : List Float) -> String { joinWords (map quarter xs) }
+
+fn at(x0 : List Float, i : Int) -> Float {
+  match x0 {
+    Nil => 0.0;
+    x :: rest => if (i <= 0) { x } else { at rest (i - 1) };
+  }
+}
+
+fn nan() -> Float { sqrt (negateF 1.0) }
+
+-- How an opening went (an opened stream is closed again).
+fn openText(lin r : Result G.GuiError G.Audio) -> IO String {
+  match r {
+    Ok a => G.closeAudio a >> pure "Ok";
+    Err e => pure (errorText e);
+  }
+}
+
+fn tryOpen(b : G.Backend, spec : G.AudioSpec) -> IO String do {
+  r <- G.openAudio b spec;
+  openText r
+}
+
+-- ---- a square wave ----
+
+fn period() -> List Float { 0.5 :: 0.5 :: negateF 0.25 :: negateF 0.25 :: Nil }
+
+fn squareWave() -> IO () do {
+  sink <- H.newSink (H.withSinkLimit 20 (H.withFps 2000 H.settings));
+  r <- G.openAudio (H.sinkBackend Nil sink) (G.MkAudioSpec 8000 1 10);
+  match r {
+    Err e => say ("square: " ++ errorText e);
+    Ok a => playSquare sink a;
+  }
+}
+
+fn playSquare(sink : H.Sink, lin a : G.Audio) -> IO () do {
+  (a, r1) <- G.pushAudio a (append period (append period period));
+  say ("square: push 12 samples: " ++ pushed r1);
+  (a, q1) <- G.queuedAudio a;
+  say ("square: queued " ++ showInt q1);
+  H.advanceAudio sink 1;
+  (a, q2) <- G.queuedAudio a;
+  say ("square: after a frame, queued " ++ showInt q2);
+  (a, r2) <- G.pushAudio a (negateF 0.25 :: negateF 0.25 :: Nil);
+  say ("square: push the 2 left: " ++ pushed r2);
+  H.advanceAudio sink 3;
+  (a, s1) <- G.audioStats a;
+  say ("square: after 4 frames: " ++ statsText s1);
+  H.advanceAudio sink 2;
+  (a, s2) <- G.audioStats a;
+  say ("square: after 6 frames: " ++ statsText s2);
+  G.closeAudio a;
+  xs <- H.sinkSamples sink;
+  dropped <- H.sinkDropped sink;
+  say ("square: the sink in quarters: " ++ quarters xs);
+  say ("square: kept " ++ showInt (length xs) ++ ", dropped " ++ showInt dropped)
+}
+
+-- ---- frames of the clock ----
+
+fn distribution() -> IO () do {
+  sink <- H.newSink (H.withSinkLimit 0 H.settings);
+  r <- G.openAudio (H.sinkBackend Nil sink) (G.audioSpec 8000 1);
+  match r {
+    Err e => say ("clock: " ++ errorText e);
+    Ok a => playEmpty sink a;
+  }
+}
+
+fn consumed(st : G.AudioStats) -> Int { G.playedFrames st + G.underrunFrames st }
+
+fn playEmpty(sink : H.Sink, lin a : G.Audio) -> IO () do {
+  H.advanceAudio sink 1;
+  (a, s1) <- G.audioStats a;
+  H.advanceAudio sink 1;
+  (a, s2) <- G.audioStats a;
+  H.advanceAudio sink 1;
+  (a, s3) <- G.audioStats a;
+  H.advanceAudio sink 57;
+  (a, s4) <- G.audioStats a;
+  G.closeAudio a;
+  dropped <- H.sinkDropped sink;
+  say
+    ("clock: frames 1, 2, 3 at 8000 Hz and 60 fps play "
+      ++ showInt (consumed s1)
+      ++ ", "
+      ++ showInt (consumed s2 - consumed s1)
+      ++ ", "
+      ++ showInt (consumed s3 - consumed s2));
+  say ("clock: after 60 frames of an empty queue: " ++ statsText s4);
+  say ("clock: dropped by a sink of 0 samples: " ++ showInt dropped)
+}
+
+-- ---- clamping and f32 ----
+
+fn clamping() -> IO () do {
+  sink <- H.newSink (H.withFps 4000 H.settings);
+  r <- G.openAudio (H.sinkBackend Nil sink) (G.MkAudioSpec 8000 2 4);
+  match r {
+    Err e => say ("clamp: " ++ errorText e);
+    Ok a => clampIn sink a;
+  }
+}
+
+fn clampIn(sink : H.Sink, lin a : G.Audio) -> IO () do {
+  (a, r1) <- G.pushAudio a (0.5 :: negateF 0.25 :: 0.75 :: Nil);
+  say ("clamp: 3 samples in stereo: " ++ pushed r1);
+  (a, r2) <- G.pushAudio a (2.0 :: nan :: negateF 3.0 :: 0.75 :: Nil);
+  say ("clamp: 2.0, NaN, -3.0, 0.75: " ++ pushed r2);
+  (a, r3) <- G.pushAudio a (0.1 :: 0.0 :: Nil);
+  say ("clamp: 0.1, 0.0: " ++ pushed r3);
+  (a, r4) <- G.pushAudio a (0.5 :: 0.5 :: 0.5 :: 0.5 :: Nil);
+  say ("clamp: 2 frames with room for 1: " ++ pushed r4);
+  (a, q) <- G.queuedAudio a;
+  say ("clamp: queued " ++ showInt q);
+  H.advanceAudio sink 2;
+  G.closeAudio a;
+  xs <- H.sinkSamples sink;
+  let x = at xs 4;
+  say ("clamp: the sink in quarters: " ++ quarters xs);
+  say ("clamp: 0.1 is played as the nearest f32: " ++ show (x /= 0.1 && abs (x - 0.1) < 0.00000001))
+}
+
+-- ---- errors ----
+
+fn errors() -> IO () do {
+  sink <- H.newSink H.settings;
+  let b = H.sinkBackend Nil sink;
+  t1 <- tryOpen b (G.MkAudioSpec 7999 1 100);
+  say ("errors: 7999 Hz: " ++ t1);
+  t2 <- tryOpen b (G.MkAudioSpec 192001 1 100);
+  say ("errors: 192001 Hz: " ++ t2);
+  t3 <- tryOpen b (G.MkAudioSpec 8000 3 100);
+  say ("errors: 3 channels: " ++ t3);
+  t4 <- tryOpen b (G.MkAudioSpec 8000 0 100);
+  say ("errors: 0 channels: " ++ t4);
+  t5 <- tryOpen b (G.MkAudioSpec 8000 1 0);
+  say ("errors: a capacity of 0: " ++ t5);
+  t6 <- tryOpen b (G.MkAudioSpec 8000 1 80001);
+  say ("errors: a capacity over 10 seconds: " ++ t6);
+  t7 <- tryOpen (H.backend Nil H.settings) (G.audioSpec 48000 2);
+  say ("errors: a backend without a sink: " ++ t7);
+  r1 <- G.openAudio b (G.audioSpec 48000 2);
+  t8 <- tryOpen b (G.audioSpec 48000 2);
+  t9 <- openText r1;
+  say ("errors: a second stream: " ++ t8);
+  say ("errors: the first stream: " ++ t9);
+  t10 <- tryOpen b (G.audioSpec 192000 2);
+  say ("errors: after closing it, 192000 Hz in stereo: " ++ t10)
+}
+
+-- ---- dropping an Audio ----
+
+fn dropping() -> IO () do {
+  sink <- H.newSink (H.withFps 2000 H.settings);
+  let b = H.sinkBackend Nil sink;
+  r <- G.openAudio b (G.MkAudioSpec 8000 1 10);
+  dropAudio r;
+  t <- tryOpen b (G.MkAudioSpec 8000 1 10);
+  say ("drop: open again after the drop: " ++ t)
+}
+
+fn dropAudio(lin r : Result G.GuiError G.Audio) -> IO () {
+  match r {
+    Ok a => queueThenDrop a;
+    Err e => say ("drop: " ++ errorText e);
+  }
+}
+
+-- The `Audio` is not used again: it is released (closed) at the end.
+fn queueThenDrop(lin a : G.Audio) -> IO () do {
+  (_a, r) <- G.pushAudio a (0.5 :: 0.5 :: Nil);
+  say ("drop: queued, then dropped: " ++ pushed r)
+}
+
+fn main() -> IO () do {
+  squareWave;
+  distribution;
+  clamping;
+  errors;
+  dropping
+}

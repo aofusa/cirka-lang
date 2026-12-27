@@ -1,0 +1,30 @@
+square: push 12 samples: accepted 10
+square: queued 10
+square: after a frame, queued 6
+square: push the 2 left: accepted 2
+square: after 4 frames: played 12, underrun 4
+square: after 6 frames: played 12, underrun 12
+square: the sink in quarters: 2 2 -1 -1 2 2 -1 -1 2 2 -1 -1 0 0 0 0 0 0 0 0
+square: kept 20, dropped 4
+clock: frames 1, 2, 3 at 8000 Hz and 60 fps play 133, 133, 134
+clock: after 60 frames of an empty queue: played 0, underrun 8000
+clock: dropped by a sink of 0 samples: 8000
+clamp: 3 samples in stereo: Invalid the number of samples is not a multiple of the number of channels
+clamp: 2.0, NaN, -3.0, 0.75: accepted 2
+clamp: 0.1, 0.0: accepted 1
+clamp: 2 frames with room for 1: accepted 1
+clamp: queued 4
+clamp: the sink in quarters: 4 0 -4 3 0 0 2 2
+clamp: 0.1 is played as the nearest f32: True
+errors: 7999 Hz: Invalid the sample rate is not in 8000 .. 192000
+errors: 192001 Hz: Invalid the sample rate is not in 8000 .. 192000
+errors: 3 channels: Invalid the number of channels is not 1 or 2
+errors: 0 channels: Invalid the number of channels is not 1 or 2
+errors: a capacity of 0: Invalid the capacity is not 1 frame to 10 seconds
+errors: a capacity over 10 seconds: Invalid the capacity is not 1 frame to 10 seconds
+errors: a backend without a sink: AudioFailed Gui.Headless: no audio device (the backend has no sink)
+errors: a second stream: AudioFailed Gui.Headless: the audio device is already open
+errors: the first stream: Ok
+errors: after closing it, 192000 Hz in stereo: Ok
+drop: queued, then dropped: accepted 2
+drop: open again after the drop: Ok

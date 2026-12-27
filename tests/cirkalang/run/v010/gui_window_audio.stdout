@@ -1,0 +1,10 @@
+round 0: the device consumed 0, queued 0, pushed 400
+round 1: the device consumed 133, queued 267, pushed 133
+round 2: the device consumed 133, queued 267, pushed 133
+round 3: the device consumed 134, queued 266, pushed 134
+rounds: 30
+consumed in all: 3866 (floor(29 * 8000 / 60) = 3866)
+after the window: played 3866, underrun 0
+pushed 4266, queued at the end 400
+pushed = played + queued: True
+the sink: 3866 samples, all 0.25: True

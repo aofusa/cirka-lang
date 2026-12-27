@@ -1,0 +1,217 @@
+-- requires: vulkan
+-- skip-backend: interp
+-- A window and the network together (FEAT-0335, 21-gui-input-audio.md
+-- §6.4): the window's loop runs on `main`'s thread and a loopback TCP
+-- round trip on another thread's event loop, joined by two `Chan`s. The
+-- window sends "ping" in round 2 with `send` and looks for the reply in
+-- each round with `tryRecv` (never waiting; it yields to the other
+-- threads while the reply is pending). The network thread polls for the
+-- request every 5 ms, sends it to its own server, which answers
+-- "pong " and what it read, and passes the answer back.
+-- When the reply comes depends on the threads, so only its contents and
+-- that it came at or after round 2 are printed. The loop gives up after
+-- 30 seconds (`no reply within the limit`), and the network thread after
+-- 20 seconds or when the window says "stop", so the test never hangs.
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.Async (runLoop, after, stopLoop);
+import Std.IO (errorCode);
+import Std.Net as N;
+import Std.Thread as T;
+import Std.Time (monotonic);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- The round in which the window sends its request.
+fn sendRound() -> Int { 2 }
+
+-- How long the window waits for the reply, in nanoseconds.
+fn limit() -> Int { 30000000000 }
+
+-- How many times the network thread looks for a request (every 5 ms).
+fn pollTries() -> Int { 4000 }
+
+-- ---- the network thread ----
+
+-- Reads until the end of the stream and passes all of it to `k`.
+fn readAll(
+  lin s : N.TcpStream,
+  acc : String,
+  lin k : (lin s : N.TcpStream) -> String -> IO ()
+) -> IO () {
+  N.recv s 4096 (\s, r => match r {
+    Ok d => if (d == "") { k s acc } else { readAll s (acc ++ d) k };
+    Err _e => k s acc;
+  })
+}
+
+-- Accepts one connection, closes the listener, and answers "pong " and
+-- what it read.
+fn answerOne(lin l : N.TcpListener) -> IO () {
+  N.accept l (\l, c => do {
+    N.closeListener l;
+    match c {
+      Ok s => readAll s "" (\s, d => N.sendAll s ("pong " ++ d) (\s, _w => N.close s));
+      Err _e => pure ();
+    }
+  })
+}
+
+-- Stops the loop (dropping the waiting `accept`) and tells the window.
+fn giveUp(fromNet : T.Chan String, why : String) -> IO () do {
+  T.send fromNet ("net: " ++ why);
+  stopLoop
+}
+
+-- Sends `msg` to the server and passes its answer to the window.
+fn request(erased net : Cap Network, fromNet : T.Chan String, port : Int, msg : String) -> IO () {
+  N.connect net "127.0.0.1" port (\c => match c {
+    Ok s =>
+      N.sendAll s msg (\s, _w => do {
+        s <- N.shutdownWrite s;
+        readAll s "" (\s, got => do {
+          N.close s;
+          T.send fromNet got
+        })
+      });
+    Err e => giveUp fromNet ("connect failed: " ++ show e);
+  })
+}
+
+fn waitRequest(
+  erased net : Cap Network,
+  toNet : T.Chan String,
+  fromNet : T.Chan String,
+  port : Int,
+  tries : Int
+) -> IO () do {
+  m <- T.tryRecv toNet;
+  match m {
+    Just msg => if (msg == "stop") {
+      giveUp fromNet "the window stopped before sending"
+    } else {
+      request net fromNet port msg
+    };
+    Nothing => if (tries >= pollTries) {
+      giveUp fromNet "nothing came from the window"
+    } else {
+      after 5 (waitRequest net toNet fromNet port (tries + 1))
+    };
+  }
+}
+
+fn netSide(erased net : Cap Network, toNet : T.Chan String, fromNet : T.Chan String) -> IO () do {
+  r <- N.listen net "127.0.0.1" 0;
+  match r {
+    Err e => T.send fromNet ("net: listen failed: " ++ show e);
+    Ok l => do {
+      (l, port) <- N.listenerPort l;
+      answerOne l;
+      waitRequest net toNet fromNet port 0
+    };
+  }
+}
+
+-- ---- the window ----
+
+-- What the loop is at: waiting, the reply and its round, or out of time.
+data Outcome { Pending; Replied String Int; NoReply; }
+
+fn clear[implicit s : _](x0 : Maybe (Vk.Frame s)) -> List (Vk.Step s) {
+  match x0 {
+    Just f => Vk.pass (Vk.frameTarget f) (Vk.ClearTo (I.rgba 0 0 0 255)) Nil :: Nil;
+    Nothing => Nil;
+  }
+}
+
+fn sendIn[implicit s : _](n : Int, toNet : T.Chan String) -> Vk.VkIO s () {
+  if (n == sendRound) { Vk.io (T.send toNet "ping") } else { pure () }
+}
+
+fn decide(n : Int, got : Maybe String, now : Int, deadline : Int) -> Outcome {
+  match got {
+    Just reply => Replied reply n;
+    Nothing => if (now > deadline) { NoReply } else { Pending };
+  }
+}
+
+fn controlOf(o : Outcome) -> G.Control {
+  match o {
+    Pending => G.Continue;
+    _ => G.Quit;
+  }
+}
+
+fn netTick[implicit s : _](
+  toNet : T.Chan String,
+  fromNet : T.Chan String,
+  clock : IO Int,
+  deadline : Int,
+  tick : G.Tick s,
+  _x : Outcome
+) -> Vk.VkIO s (Outcome, List (Vk.Step s), G.Control) do {
+  let n = G.tickNumber tick;
+  sendIn n toNet;
+  got <- Vk.io (T.tryRecv fromNet);
+  now <- Vk.io clock;
+  Vk.io T.yield;
+  let o = decide n got now deadline;
+  pure (o, clear (G.tickFrame tick), controlOf o)
+}
+
+fn run(
+  toNet : T.Chan String,
+  fromNet : T.Chan String,
+  clock : IO Int,
+  deadline : Int,
+  erased s : Region,
+  w : G.Window s,
+  _g : Vk.Gpu s
+) -> Vk.VkIO s Outcome { G.loop w Pending (netTick toNet fromNet clock deadline) }
+
+fn report(x0 : Result G.GuiError Outcome) -> List String {
+  match x0 {
+    Err e => ("withWindow: " ++ errorText e) :: Nil;
+    Ok o => outcomeLines o;
+  }
+}
+
+fn outcomeLines(o : Outcome) -> List String {
+  match o {
+    Replied reply n =>
+      ("reply: " ++ reply)
+        :: ("the reply came at or after the sending round: " ++ show (n >= sendRound))
+        :: Nil;
+    NoReply => "no reply within the limit" :: Nil;
+    Pending => "the loop stopped while waiting" :: Nil;
+  }
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  toNet <- T.newChan;
+  fromNet <- T.newChan;
+  th <- T.spawn (runLoop (netSide net toNet fromNet));
+  start <- monotonic clk;
+  r <-
+    G.withWindow
+      (H.backend Nil H.settings)
+      (G.windowOptions "gui_net_together" 32 24)
+      (Vk.options "gui_net_together")
+      (\s, w, g => run toNet fromNet (monotonic clk) (start + limit) s w g);
+  T.send toNet "stop";
+  T.join th;
+  mapM_ putStrLn (report r)
+}
