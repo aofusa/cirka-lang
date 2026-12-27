@@ -4451,7 +4451,7 @@ fn case_of_case_copies_of_string_tests_are_bounded() {
     // the copies add at most that much again, and a constant. Unbounded,
     // the copies come to about 2^16 times the input.
     assert!(
-        total <= 6 * start + 8 * opt::INLINE_SIZE,
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
         "{total} nodes from {start}"
     );
     let text = print_program(&p);
@@ -4497,7 +4497,7 @@ fn case_of_case_copies_of_conjunctions_are_bounded() {
     let p = optimized(&src);
     let total = total_size(&p);
     assert!(
-        total <= 6 * start + 8 * opt::INLINE_SIZE,
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
         "{total} nodes from {start}"
     );
     let text = print_program(&p);

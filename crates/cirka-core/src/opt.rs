@@ -44,9 +44,17 @@ const KNOWN_COPIES: usize = 4 * INLINE_SIZE;
 /// What those copies may add up to in one binding in one simplifier
 /// round: a copy is made before the cases inside it are simplified, and
 /// each of them may be copied again (nested binds after an `either`
-/// would double the work at every level, BUG-0048). Every round may copy
-/// this much again.
-const CASE_COPY_BUDGET: usize = KNOWN_COPIES;
+/// would double the work at every level, BUG-0048).
+///
+/// It is also what the copies of every path of case-of-case may add to a
+/// binding over the whole pipeline beyond its size without them (see
+/// `Simp::case_allow`), which stops the copies when later rounds would
+/// make them again: each test of a chain of literal tests selects the
+/// rest of the chain from two returns, small when it is copied, and the
+/// copies are copied again inside (BUG-0281).
+pub const CASE_COPY_BUDGET: usize = KNOWN_COPIES;
+/// How deep [`Simp::copy_size`] follows the functions inlined in a copy.
+const COPY_SIZE_DEPTH: usize = 2;
 
 /// Counts of the transformations performed (for tests and measurements).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,7 +165,10 @@ pub fn optimize_reporting(
         lint_all(p, "dict-fields")?;
     }
     laps.lap("unpack and dictionary fields");
-    simplify_rounds(p, &mut st, &mut next)?;
+    // What the copies of case-of-case added to each binding, over all the
+    // calls of the simplifier below (`Simp::case_allow`, BUG-0281).
+    let mut copied = HashMap::new();
+    simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     laps.lap("simplifier");
     // What the simplifier inlined at its only call is dead now. Only the
     // fields of dictionaries have been made globals so far, and they go
@@ -168,14 +179,14 @@ pub fn optimize_reporting(
     st.io_arity = crate::io::io_arity(p, &mut next);
     if st.io_arity > 0 {
         lint_all(p, "io-arity")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("dead globals and IO arity");
     // Local loops become top-level functions the analyses below reach.
     st.lifted = crate::strict::lambda_lift(p, &mut next);
     if st.lifted > 0 {
         lint_all(p, "lambda-lift")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("lambda lifting");
     // Overloaded functions called with known dictionaries; each round
@@ -189,12 +200,12 @@ pub fn optimize_reporting(
         }
         st.specialized += n;
         lint_all(p, "specialize")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         let f = crate::strict::float_dict_fields(p);
         if f > 0 {
             st.dict_fields += f;
             lint_all(p, "dict-fields")?;
-            simplify_rounds(p, &mut st, &mut next)?;
+            simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         }
     }
     laps.lap("specialization");
@@ -209,7 +220,7 @@ pub fn optimize_reporting(
         }
         st.fun_args += n;
         lint_all(p, "fun-args")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     // The lambdas of the known values the copies received (the handlers
     // of effects, spec-v0.0.7.md §2.7) are bound as local functions in
@@ -220,7 +231,7 @@ pub fn optimize_reporting(
         if n > 0 {
             st.lifted += n;
             lint_all(p, "lambda-lift")?;
-            simplify_rounds(p, &mut st, &mut next)?;
+            simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         }
     }
     laps.lap("function arguments");
@@ -230,7 +241,7 @@ pub fn optimize_reporting(
     if split > 0 {
         st.worker_wrapper += split;
         lint_all(p, "worker-wrapper")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("worker/wrapper");
     // Functions returning a constructed product return its fields
@@ -238,21 +249,21 @@ pub fn optimize_reporting(
     (st.product_results, st.cpr_rounds) = crate::cpr::product_results_counted(p, &mut next);
     if st.product_results > 0 {
         lint_all(p, "cpr")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         // The inlined wrappers pass unboxed values where boxes were: a
         // second split unboxes the parameters that became evaluated.
         let split = crate::ww::worker_wrapper(p, &mut next);
         if split > 0 {
             st.worker_wrapper += split;
             lint_all(p, "worker-wrapper")?;
-            simplify_rounds(p, &mut st, &mut next)?;
+            simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         }
     }
     laps.lap("product results");
     st.strictified = crate::strict::strictify(p, &mut next);
     if st.strictified > 0 {
         lint_all(p, "strictify")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("strictify");
     // Copies scrutinized in their alternative become strict; a second
@@ -266,7 +277,7 @@ pub fn optimize_reporting(
         }
         st.floated_in += n;
         lint_all(p, "float-in")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("float-in");
     // Cheap bindings, arguments and fields that cannot fail are evaluated
@@ -275,7 +286,7 @@ pub fn optimize_reporting(
     st.speculated = crate::strict::speculate(p, &mut next);
     if st.speculated > 0 {
         lint_all(p, "speculate")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("speculation");
     // The passes above evaluate lazily bound arguments early, which makes
@@ -285,7 +296,7 @@ pub fn optimize_reporting(
     if split > 0 {
         st.worker_wrapper += split;
         lint_all(p, "worker-wrapper")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("worker/wrapper (again)");
     // Products that branches build and a case takes apart right away pass
@@ -293,7 +304,7 @@ pub fn optimize_reporting(
     st.product_joins = crate::join::product_joins(p, &mut next);
     if st.product_joins > 0 {
         lint_all(p, "join")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("product joins");
     // Loops whose `Int#` parameters start from literals and end on literal
@@ -302,7 +313,7 @@ pub fn optimize_reporting(
     st.unrolled = crate::unroll::unroll_literal_loops(p, &mut next);
     if st.unrolled > 0 {
         lint_all(p, "unroll")?;
-        simplify_rounds(p, &mut st, &mut next)?;
+        simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     }
     laps.lap("unrolling");
     st.unique_checks = crate::uniq::redundant_unique(p);
@@ -332,7 +343,15 @@ type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
 /// A binding the last round left unchanged is therefore skipped while
 /// those stay the same (FEAT-0255): the later rounds only go through
 /// what changed and its callers.
-fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<(), Diagnostic> {
+///
+/// `copied` keeps what the copies of case-of-case added to each binding
+/// (`Simp::case_allow`) from one call to the next.
+fn simplify_rounds(
+    p: &mut Program,
+    st: &mut Stats,
+    next: &mut u32,
+    copied: &mut HashMap<String, usize>,
+) -> Result<(), Diagnostic> {
     // Bindings the last round left unchanged, with the globals they name.
     let mut stable: HashMap<String, Vec<String>> = HashMap::new();
     let mut last: Option<(HashMap<String, Expr>, HashMap<String, KnownGlobal>)> = None;
@@ -368,6 +387,8 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
             let mut occ = HashMap::new();
             occ_analyze(&p.binds[i].expr, &mut occ);
             let work = p.binds[i].expr.clone();
+            let spent = copied.get(&p.binds[i].name).copied().unwrap_or(0);
+            let base = size(&work).saturating_sub(spent);
             let mut s = Simp {
                 p,
                 inl: &inl,
@@ -382,9 +403,13 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
                 changed: false,
                 st: Stats::default(),
                 copies: 0,
+                copied: &*copied,
+                case_spent: spent,
+                case_allow: CASE_COPY_BUDGET + base,
             };
             let new = s.expr(work);
             *next = s.next;
+            let spent = s.case_spent;
             if !s.changed {
                 let mut gs = Vec::new();
                 globals_in(&p.binds[i].expr, &mut gs);
@@ -398,6 +423,7 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
             if errs.is_empty() {
                 changed = true;
                 add_stats(st, &local);
+                copied.insert(p.binds[i].name.clone(), spent);
             } else if cfg!(debug_assertions) {
                 return Err(ice("simplify", &p.binds[i].name, &errs, &p.binds[i].expr));
             } else {
@@ -1434,6 +1460,15 @@ struct Simp<'a> {
     /// The size of the copies case-of-case made in this round
     /// ([`CASE_COPY_BUDGET`]).
     copies: usize,
+    /// What the copies of case-of-case have added to each binding so far
+    /// in the pipeline, with those of the functions inlined into it.
+    copied: &'a HashMap<String, usize>,
+    /// What they have added to this binding, this round included.
+    case_spent: usize,
+    /// What they may add to this binding: [`CASE_COPY_BUDGET`] beyond its
+    /// size without them, at the start of the round. Charged on every
+    /// path, it bounds the binding to twice that size and a constant.
+    case_allow: usize,
 }
 
 /// The rest of a binding sequence being built by case-of-known-constructor.
@@ -1716,6 +1751,8 @@ impl Simp<'_> {
                 Some(body) => {
                     self.hit();
                     self.st.inlined += 1;
+                    // The copies the body holds now count for this binding.
+                    self.case_spent += self.copied.get(&g).copied().unwrap_or(0);
                     let copy = freshen(body, &mut self.next);
                     self.expr(copy)
                 }
@@ -2415,7 +2452,56 @@ impl Simp<'_> {
             let c = known_copies(alts, alts2);
             c <= KNOWN_COPIES && self.copies + c <= CASE_COPY_BUDGET
         };
-        (known && !tuple) || small || (!tuple && self.few_copies(alts, alts2))
+        // Whichever test accepts, the copies are charged to the binding
+        // (`case_allow`): each test measures the alternatives before they
+        // are simplified, and the copies of a chain of tests that each
+        // select the rest twice (the length and the bytes of a string
+        // literal, the two comparisons of `&&`) are copied again inside,
+        // 2^n copies of small rests (BUG-0281).
+        ((known && !tuple) || small || (!tuple && self.few_copies(alts, alts2)))
+            && self.case_spent + self.case_copies(alts, alts2) <= self.case_allow
+    }
+
+    /// The size the copies of the outer alternatives `alts` add beyond one
+    /// each when case-of-case pushes them into the inner alternatives
+    /// `alts2`: an alternative selected by `n` returns is copied `n - 1`
+    /// times more, and a return whose shape is not known (a call, a
+    /// variable, a nested case: its own case-of-case charges what it
+    /// copies again) selects every alternative. Each copy is measured with
+    /// the functions it will inline ([`Self::copy_size`]).
+    fn case_copies(&self, alts: &[Alt], alts2: &[Alt]) -> usize {
+        let mut copies = vec![0usize; alts.len()];
+        for a in alts2 {
+            match selected(alts, &a.rhs) {
+                Some(Some(i)) => copies[i] += 1,
+                Some(None) => {}
+                None => copies.iter_mut().for_each(|n| *n += 1),
+            }
+        }
+        alts.iter()
+            .zip(copies)
+            .filter(|(_, n)| *n > 1)
+            .map(|(a, n)| (n - 1) * self.copy_size(&a.rhs, COPY_SIZE_DEPTH))
+            .sum()
+    }
+
+    /// The size of a copy of `e`: its nodes and the bodies of the
+    /// functions in it that this round inlines (down to `depth` levels),
+    /// since a call copied before it is simplified is inlined in every
+    /// copy (`ToMir.moreAliases`, called once, at the end of a chain of
+    /// tests, BUG-0281).
+    fn copy_size(&self, e: &Expr, depth: usize) -> usize {
+        let mut n = 0;
+        walk(e, &mut |x| {
+            n += 1;
+            if depth > 0
+                && let Expr::Global(g) = x
+                && let Some(body) = self.inl.get(g)
+            {
+                n += self.copy_size(body, depth - 1);
+            }
+        });
+        n
     }
 
     /// Whether every return of the inner alternatives `alts2` is known,
@@ -2595,6 +2681,7 @@ impl Simp<'_> {
                 self.hit();
                 self.st.known_case += 1;
                 self.copies += known_copies(&alts, &alts2);
+                self.case_spent += self.case_copies(&alts, &alts2);
                 let n = alts2.len();
                 let outer = Expr::Case(Box::new(Expr::Lit(Lit::Unit)), b, res.clone(), alts);
                 let alts2 = alts2
@@ -2924,28 +3011,10 @@ impl Simp<'_> {
 /// return selects one alternative (a panic none, as does a return that no
 /// alternative matches: the copy fails).
 fn known_copies(alts: &[Alt], alts2: &[Alt]) -> usize {
-    fn tail(e: &Expr) -> &Expr {
-        match e {
-            Expr::Let(_, b) | Expr::LetStrict(_, _, b) => tail(b),
-            e => e,
-        }
-    }
     let default = alts.iter().position(|a| a.con == AltCon::Default);
     let mut copies = vec![0usize; alts.len()];
     for a in alts2 {
-        let pick = match tail(&a.rhs) {
-            Expr::Con(c, _, _) => alts
-                .iter()
-                .position(|o| matches!(&o.con, AltCon::Con(k, _) if k == c))
-                .or(default),
-            Expr::Lit(Lit::Int(n)) => alts
-                .iter()
-                .position(|o| o.con == AltCon::Int(*n))
-                .or(default),
-            Expr::Panic(..) => None,
-            _ => default,
-        };
-        if let Some(i) = pick {
+        if let Some(i) = selected(alts, &a.rhs).unwrap_or(default) {
             copies[i] += 1;
         }
     }
@@ -2953,6 +3022,32 @@ fn known_copies(alts: &[Alt], alts2: &[Alt]) -> usize {
         .zip(copies)
         .map(|(a, n)| n.saturating_sub(1) * size(&a.rhs))
         .sum()
+}
+
+/// The outer alternative of `alts` that the return `e` of an inner
+/// alternative selects when case-of-case copies `alts` into it: `Some(i)`
+/// for a constructor (under lets) or a literal, `Some(None)` for a panic
+/// or a constructor or literal that no alternative matches (the copy
+/// fails), and `None` when the shape of `e` is not known (the copy stays
+/// a case with every alternative).
+fn selected(alts: &[Alt], e: &Expr) -> Option<Option<usize>> {
+    let default = || alts.iter().position(|a| a.con == AltCon::Default);
+    match e {
+        Expr::Let(_, b) | Expr::LetStrict(_, _, b) => selected(alts, b),
+        Expr::Con(c, _, _) => Some(
+            alts.iter()
+                .position(|o| matches!(&o.con, AltCon::Con(k, _) if k == c))
+                .or_else(default),
+        ),
+        Expr::Lit(Lit::Int(n)) => Some(
+            alts.iter()
+                .position(|o| o.con == AltCon::Int(*n))
+                .or_else(default),
+        ),
+        Expr::Lit(_) => Some(default()),
+        Expr::Panic(..) => Some(None),
+        _ => None,
+    }
 }
 
 /// Whether `e` ends in one constructor application (after lets), so a
