@@ -170,7 +170,10 @@ entry:
 }
 
 // A shared array written at an index out of bounds: the index, before
-// the writability.
+// the writability. `h` is read after the write, so that it holds the
+// array through the write also when the tests drop the dups and drops and
+// Perceus puts them back (a dead `h` would be dropped at once, and the
+// array would not be shared).
 fn shared_index(w: ptr @owned) -> ptr {
 entry:
   drop w
@@ -179,12 +182,15 @@ entry:
   let h = alloc Box.B(x)
   let _ = extern cirka_dense_set_f(x, 9, 1.0)
   drop x
+  let y = proj h Box.B.v
+  let _ = extern cirka_dense_get_f(y, 0)
   drop h
   let r = alloc Int.I(0)
   ret r
 }
 
-// A shared array written in bounds: not writable.
+// A shared array written in bounds: not writable. `h` is read after the
+// write, as in `shared_index`.
 fn shared_write(w: ptr @owned) -> ptr {
 entry:
   drop w
@@ -193,6 +199,8 @@ entry:
   let h = alloc Box.B(x)
   let _ = extern cirka_dense_set_f(x, 0, 1.0)
   drop x
+  let y = proj h Box.B.v
+  let _ = extern cirka_dense_get_f(y, 0)
   drop h
   let r = alloc Int.I(0)
   ret r

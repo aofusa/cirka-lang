@@ -573,6 +573,59 @@ fn clis_build_llvm_ir_for_each_target() {
         out.stderr
     );
     assert!(!obj.exists(), "{}", obj.display());
+    // `CLLong` and `CULLong` (FEAT-1049) are 64 bits on Windows too: the
+    // same program with `llabs` and `CLLong` makes its object there, and
+    // a `CLong` beside them is still refused.
+    let work = cli_work("windows-c-llong");
+    let llabs = work.join("llabs.cirka");
+    let llabs_src = "module Main;\n\nimport Foreign;\n\nextern \"C\" {\n  \
+                     fn llabs(x : CLLong) -> CLLong;\n  \
+                     fn strtoull(s : Ptr CChar, e : Ptr (Ptr CChar), b : CInt) -> IO CULLong;\n}\n\n\
+                     fn main() -> IO () do {\n  printInt (fromCLLong (llabs (MkCLLong (0 - 42))));\n  \
+                     u <- withCString \"7\" (\\s => strtoull s nullPtr (MkCInt 10));\n  \
+                     printInt (fromCULLong u)\n}\n";
+    std::fs::write(&llabs, llabs_src).unwrap();
+    let obj = work.join(find("x86_64-pc-windows-msvc").unwrap().obj_name("llabs"));
+    let _ = std::fs::remove_file(&obj);
+    let bd = format!("--build-dir={}", work.display());
+    let args: [&str; 5] = [
+        "build",
+        "--emit=obj",
+        "--target=x86_64-pc-windows-msvc",
+        &bd,
+        llabs.to_str().unwrap(),
+    ];
+    let out = run_cli(cirka, &args, &work);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let bytes = std::fs::read(&obj).unwrap_or_else(|e| panic!("{}: {e}", obj.display()));
+    assert_eq!(
+        object_header(&bytes),
+        Ok(Header::Coff(0x8664)),
+        "{}",
+        obj.display()
+    );
+    std::fs::write(
+        &llabs,
+        llabs_src.replace(
+            "fn main()",
+            "extern \"C\" {\n  fn labs(x : CLong) -> CLong;\n}\n\n\
+             fn twice(x : CLong) -> CLong { labs x }\n\nfn main()",
+        ),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&obj);
+    let out = run_cli(cirka, &args, &work);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(
+            "target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long`"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("CLLong"), "{}", out.stderr);
+    assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+    assert!(!obj.exists(), "{}", obj.display());
     // An unknown triple lists the supported ones (usage error, exit 2).
     let out = run_cli(
         cirka,

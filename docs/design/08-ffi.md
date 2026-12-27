@@ -135,9 +135,9 @@ clang の組み込みヘッダの宣言は出さず、予約された名前の `
 | C | aCHC | CirkaLang |
 |---|------|-----------|
 | `char` `signed char` `unsigned char` | `CChar` `CSChar` `CUChar` | `CChar` `CChar` `CUChar` |
-| `short` `int` `long` `long long` (と `unsigned`) | `CShort` `CInt` `CLong` `CLLong` (`CU…`) | `CShort` `CInt` `CLong` `CLong` (`CU…`) |
-| `int8_t` 〜 `uint64_t` | `Int8` 〜 `Word64` | 大きさと符号が同じ C の型 (`CChar` `CUChar` `CShort` … `CULong`) |
-| `size_t` `ssize_t` `intptr_t` `uintptr_t` `ptrdiff_t` `wchar_t` | `CSize` `CLong` `CIntPtr` `CUIntPtr` `CPtrdiff` `CWchar` | `CSize` `CSSize` `CLong` `CULong` `CLong` `CInt` |
+| `short` `int` `long` `long long` (と `unsigned`) | `CShort` `CInt` `CLong` `CLLong` (`CU…`) | `CShort` `CInt` `CLong` `CLLong` (`CU…`) |
+| `int8_t` 〜 `uint64_t` | `Int8` 〜 `Word64` | 大きさと符号が同じ C の型 (`CChar` `CUChar` `CShort` … `CUInt`、64 ビットは `CLLong` `CULLong`) |
+| `size_t` `ssize_t` `intptr_t` `uintptr_t` `ptrdiff_t` `wchar_t` | `CSize` `CLong` `CIntPtr` `CUIntPtr` `CPtrdiff` `CWchar` | `CSize` `CSSize` `CLLong` `CULLong` `CLLong` `CInt` |
 | `_Bool` / `bool` | `CBool` | `CBool` |
 | `float` `double` | `CFloat` `CDouble` | `CFloat` `CDouble` |
 | `T *` (`const T *` も) / `void *` | `Ptr T` / `Ptr ()` | `Ptr T` / `Ptr ()` |
@@ -145,6 +145,11 @@ clang の組み込みヘッダの宣言は出さず、予約された名前の `
 | フィールドの配列 `T[n]` | `[T]` (多次元は平らにする) | `CArray n T` |
 | `long double`・`__int128`・`_Complex`・ベクトル型 | 扱わない (その宣言を飛ばして注釈を出す) | 同左 |
 
+- CirkaLang では、C の `long`・`unsigned long` だけを `CLong`・`CULong` にし、ほかの 8 バイトの整数 (`long long`・`int64_t`・
+  `uint64_t`・`intptr_t`・`uintptr_t`・`ptrdiff_t`・`intmax_t` と、その typedef) は `CLLong`・`CULLong` にする (§7.5、ADR-388)。
+  これらは Windows でも 64 ビットである。typedef は名前で決まる (`Prim::of_typedef`: `int64_t`・`uint64_t` など。glibc の `__int64_t`・
+  `__uint64_t` も)。glibc の `int_fast16_t` のように `long` に行き着く typedef と、`L`・`UL` の付いたマクロの定数 (`INT64_MAX`・
+  `SIZE_MAX`) は C の `long` なので、`CLong`・`CULong` のまま。`CLLong`・`CULLong` を書いた出力は、先頭の注釈でこの規則を述べる。
 - **所有権と借用は推測しない** (ポインタはすべて `Ptr`)。生成したファイルを利用者が編集するか、安全な型で包む
   (Rust の bindgen と `-sys` クレートの分け方)。`const T*` を `BorrowedPtr` にする当初の案はやめた (借用元の所有者がない値には使えない。ADR-093)。
 - 関数の結果には `IO` を付ける (`--pure` に合う関数を除く)。
@@ -426,6 +431,21 @@ C の `long`・`unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64
 `CLong`・`CULong` (`Int64`・`Word64` の newtype) も同じ。aCHC の `CWchar` (`Int32`) は、Windows の `wchar_t` (符号なし 16 ビット) に
 合わない。ターゲットに合わせて下ろす (FEAT-1045) までは、Windows ではこれらを使う宣言を拒む (ADR-244 の規則に足す)。
 
+64 ビットの C の整数型は、どのターゲットでも 64 ビットの別の型で書く (FEAT-1049、ADR-388)。
+
+| CirkaLang (`Foreign`) | C の型 | C の型 (`foreign_cty`) | `Storable` | Windows |
+|---|---|---|---|---|
+| `CLong`・`CULong` | `long`・`unsigned long` | `i64`・`u64` | 8 バイト、整列 8 | 拒む (この節) |
+| `CLLong`・`CULLong` | `long long`・`unsigned long long` (`int64_t`・`uint64_t` など) | `i64`・`u64` | 8 バイト、整列 8 | 受け付ける |
+
+- `CLLong`・`CULLong` は `Int` を包み (`MkCLLong`・`MkCULLong`、`fromCLLong`・`fromCULLong`)、下ろし方は LP64 の `CLong`・`CULong`
+  と同じ。束縛を書き換えても Linux の IR は変わらない。整数リテラルの範囲も `CLong`・`CULong` と同じ (`CULLong` の 2⁶³ 以上の値は
+  ビットを保った `Int`)。C ヘッダ (`--emit-header`) は `long long`・`unsigned long long` と書き、`sizeof(long)` を確かめない。
+- 束縛は、C の `long`・`unsigned long` だけを `CLong`・`CULong` で書き、ほかの 64 ビットの整数型 (`long long`・`int64_t`・`uint64_t`・
+  `intptr_t`・`uintptr_t`・`ptrdiff_t`・`intmax_t`) はすべて `CLLong`・`CULLong` で書く。`size_t` は `CSize` のまま (`CSSize` も)。
+  `cirka bindgen` もこの規則で書く (§6)。
+- 記録 (`c_long_uses`) は型の名前で `CLong`・`CULong` を見るので、`CLLong`・`CULLong` は記録されず、拒否は変わらない。
+
 - 記録: lowering の後の `i64` からは `long` と 64 ビットの整数を区別できないので、フロントエンドが記録する。C の型のどこか (引数・結果、
   `Ptr`・`OwnedPtr`・`CArray` の中、構造体と共用体の欄 (たどれる先まで)、関数ポインタの型) にこれらの型を持つ宣言を、共通 Core の
   `Program::c_long_uses` に入れる。1 つの記録 (`CLongUse`) は、診断の主語 (``extern `labs` ``・``export `e` ``・``C struct `R` ``・
@@ -442,9 +462,13 @@ C の `long`・`unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64
 - 拒否: `check_target` は、表の `data_model` が `Llp64` のターゲット (x86_64-pc-windows-msvc) で記録ごとに 1 つの診断を出す
   (``target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long` or `unsigned long` (32 bits on this target)
   is not supported yet …``)。使わない aCHC の取り込みも、集成体の規則と同じく拒む。LP64 のターゲットでは何もせず、IR は変わらない。
-- core と std には `CLong`・`CULong` を使う C の宣言がない (`Std.Os` の `cResultLong` は C の宣言ではない) ので、ふつうのプログラムは
-  Windows でもビルドできる。Vulkan の束縛は `uint64_t` の typedef (`VkDeviceSize`・`VkDeviceAddress`) を `CULong` で書くので、Windows では
-  拒まれる (Windows の Vulkan はまだない)。
+- core には `CLong`・`CULong` を使う C の宣言がない (std の `Std.Os` の `cResultLong` は C の宣言ではない) ので、ふつうのプログラムは
+  Windows でもビルドできる。std の `Std.Net.Tls` は本物の C の `long` (`SSL_CTX_ctrl`・`BIO_ctrl`・`SSL_ctrl`・
+  `SSL_get_verify_result`・`ERR_peek_error`・`ERR_peek_last_error`) を `CLong`・`CULong` で宣言するので、それを使うプログラムは
+  Windows では拒まれる (FEAT-1045 で直す)。`uint64_t` を取る `SSL_CTX_set_options` は `CULLong` にした。
+- Vulkan の束縛 (`Vulkan.Sys`)、`Vulkan`、`Gui.Sdl`、`Gui.Sdl.Sys` は 64 ビットの整数を `CLLong`・`CULLong` で書き、`Vulkan` と
+  `Vulkan.Image` はファイルを `fseek`・`ftell` で測らずに `fread` で終わりまで読むので、Windows でも拒まれない (FEAT-1049)。
+  `Vulkan.Sys` に残る `CLong`・`CULong` は stdint.h の `long` の typedef とマクロの定数だけで、extern も構造体も使わない。
 - 見るのは宣言の型だけ。`Storable` の大きさ (`sizeOf (nullPtr : Ptr CLong)` は 8) だけを使うプログラムは拒まない。`castPtr` で
   `Ptr CLong` にしたポインタで C の `long` を読むと 8 バイト読むが、宣言からは見えない (FEAT-1045 で直す)。
 - インタプリタの C の呼び出し (`cirka-mir` の `ffi.rs`、`dlsym`) は Unix だけなので、Windows の `--interp` は C を呼ばない。`--interp`
@@ -621,6 +645,7 @@ void pt_reset(struct Pt *p);
   |-----------|---|
   | `Int`・`UInt`・`Float`・`Char`・`Bool` | `int64_t`・`uint64_t`・`double`・`uint32_t`・`int32_t` |
   | `CChar`・`CUChar`・`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CULong` | `char`・`unsigned char`・`short`・`unsigned short`・`int`・`unsigned int`・`long`・`unsigned long` |
+  | `CLLong`・`CULLong` | `long long`・`unsigned long long` (`sizeof(long)` の検査は付けない) |
   | `CSize`・`CSSize`・`CFloat`・`CDouble`・`CBool` | `size_t`・`ptrdiff_t` (`ssize_t` は POSIX)・`float`・`double`・`uint8_t` |
   | `Ptr a`・`OwnedPtr a` | `a` の C の型へのポインタ。`Ptr ()` と、C から見えない型 (不透明な `type T;`) は `void *` |
   | `FunPtr f` | `f` の C の関数型へのポインタの typedef `{記号}_arg{i}_fn` (結果は `{記号}_ret_fn`、構造体の欄は `{型}_{欄}_fn`、入れ子はその後に `_arg{i}`・`_ret` を足す)。同じ型が 2 度目に現れたら最初の名前を使う (「名前」) |

@@ -40,7 +40,7 @@ private extern "C" link "ssl" link "crypto" {
   fn sslCtxNew(Ptr SslMethod) -> IO (Ptr SslCtx) = "SSL_CTX_new";
   fn sslCtxFree(Ptr SslCtx) -> IO () = "SSL_CTX_free";
   fn sslCtxCtrl(Ptr SslCtx, CInt, CLong, Ptr ()) -> IO CLong = "SSL_CTX_ctrl";
-  fn sslCtxSetOptions(Ptr SslCtx, CULong) -> IO CULong = "SSL_CTX_set_options";
+  fn sslCtxSetOptions(Ptr SslCtx, CULLong) -> IO CULLong = "SSL_CTX_set_options";
   fn sslCtxSetVerify(Ptr SslCtx, CInt, Ptr ()) -> IO () = "SSL_CTX_set_verify";
   fn sslCtxSetDefaultVerifyPaths(Ptr SslCtx) -> IO CInt = "SSL_CTX_set_default_verify_paths";
   fn sslCtxLoadVerifyLocations(
@@ -590,7 +590,7 @@ private fn addTrust(
 -- the peer verified, the authorities of the system and of the options.
 private fn configure(ctx : Ptr SslCtx, o : TlsOptions) -> IO (Result IOError ()) do {
   v <- sslCtxCtrl ctx (MkCInt 123) (MkCLong 771) nullPtr;
-  _opts <- sslCtxSetOptions ctx (MkCULong 1073741824);
+  _opts <- sslCtxSetOptions ctx (MkCULLong 1073741824);
   sslCtxSetVerify ctx (MkCInt 1) nullPtr;
   _paths <- sslCtxSetDefaultVerifyPaths ctx;
   errClearError;

@@ -80,9 +80,9 @@ const KEYWORDS_V2: &[&str] = &[
 const TAKEN: &[&str] = &[
     "Int", "UInt", "Nat", "Float", "Char", "Bool", "String", "List", "Maybe", "Result", "IO",
     "IO1", "Unit", "Type", "LType", "Ptr", "OwnedPtr", "FunPtr", "CArray", "CVarArgs", "CChar",
-    "CUChar", "CShort", "CUShort", "CInt", "CUInt", "CLong", "CULong", "CSize", "CSSize", "CFloat",
-    "CDouble", "CBool", "Handle", "Array", "True", "False", "Nothing", "Just", "Ok", "Err", "Nil",
-    "Cons", "MkUnit",
+    "CUChar", "CShort", "CUShort", "CInt", "CUInt", "CLong", "CULong", "CLLong", "CULLong",
+    "CSize", "CSSize", "CFloat", "CDouble", "CBool", "Handle", "Array", "True", "False", "Nothing",
+    "Just", "Ok", "Err", "Nil", "Cons", "MkUnit",
 ];
 
 /// A lowercase identifier of CirkaLang (`[a-z_][A-Za-z0-9_]*`, not `_`).
@@ -188,6 +188,11 @@ fn prim(p: Prim) -> &'static str {
         Double => "CDouble",
         Size => "CSize",
         SSize => "CSSize",
+        // Only C `long` is `CLong`: every other 8-byte integer type
+        // (`long long`, `int64_t`, `intptr_t`, ...) has 64 bits on Windows
+        // too, where `long` has 32 (08-ffi.md §7.5, FEAT-1049).
+        Long => "CLong",
+        ULong => "CULong",
         _ => match (p.size(), p.signed()) {
             (1, true) => "CChar",
             (1, false) => "CUChar",
@@ -195,10 +200,34 @@ fn prim(p: Prim) -> &'static str {
             (2, false) => "CUShort",
             (4, true) => "CInt",
             (4, false) => "CUInt",
-            (_, true) => "CLong",
-            (_, false) => "CULong",
+            (_, true) => "CLLong",
+            (_, false) => "CULLong",
         },
     }
+}
+
+/// Whether the output writes `CLLong` or `CULLong` (FEAT-1049): its first
+/// lines then say which C types they stand for.
+fn uses_long_long(h: &Header) -> bool {
+    fn ty(t: &Ty) -> bool {
+        match t {
+            Ty::Prim(p) => matches!(prim(*p), "CLLong" | "CULLong"),
+            Ty::Ptr(t) | Ty::FunPtr(t) | Ty::Array(t, _) => ty(t),
+            Ty::Fn(s) => sig(s),
+            Ty::Void | Ty::Named(_) | Ty::Unsupported(_) => false,
+        }
+    }
+    fn sig(s: &Sig) -> bool {
+        ty(&s.ret) || s.params.iter().any(ty)
+    }
+    h.items.iter().any(|it| match &it.def {
+        Def::Record(r) => r.fields.iter().any(|f| ty(&f.ty)),
+        Def::Enum(e) => ty(&Ty::Prim(e.int)),
+        Def::Alias(t) => ty(t),
+        Def::Const(c) => ty(&c.ty),
+        Def::Function(f) => sig(&f.sig),
+        Def::Opaque(_) | Def::Skipped(_) => false,
+    })
 }
 
 fn paren(atom: bool, s: String) -> String {
@@ -611,6 +640,13 @@ pub fn print(h: &Header, opts: &Options, source: &str) -> String {
         "-- Pointers are raw `Ptr`s: wrap the functions in safe types."
     )
     .ok();
+    if uses_long_long(h) {
+        writeln!(
+            o,
+            "-- 64-bit integers are `CLLong` and `CULLong`, C `long` is `CLong` (08-ffi.md §7.5)."
+        )
+        .ok();
+    }
     if let Some(m) = &opts.module {
         writeln!(o, "module {m}{semi}").ok();
     }
@@ -655,9 +691,62 @@ mod tests {
         assert_eq!(field_name("as", V2), "as");
         assert_eq!(field_name("X", V2), "_X");
         assert_eq!(prim(Prim::U32), "CUInt");
-        assert_eq!(prim(Prim::LongLong), "CLong");
+        assert_eq!(prim(Prim::LongLong), "CLLong");
         assert_eq!(prim(Prim::I8), "CChar");
         assert_eq!(string("a\u{3042}\n"), "\"a\\u{3042}\\n\"");
+    }
+
+    /// Only C `long` and `unsigned long` are `CLong` and `CULong`; every
+    /// other 8-byte integer type is `CLLong` or `CULLong`, `size_t` and
+    /// `ssize_t` stay `CSize` and `CSSize` (FEAT-1049). The note on them
+    /// is in the output's first lines when a parameter or a field uses
+    /// one, and not otherwise.
+    #[test]
+    fn long_long_types() {
+        use Prim::*;
+        for (p, want) in [
+            (Long, "CLong"),
+            (ULong, "CULong"),
+            (LongLong, "CLLong"),
+            (ULongLong, "CULLong"),
+            (I64, "CLLong"),
+            (U64, "CULLong"),
+            (IntPtr, "CLLong"),
+            (UIntPtr, "CULLong"),
+            (PtrDiff, "CLLong"),
+            (IntMax, "CLLong"),
+            (UIntMax, "CULLong"),
+            (Size, "CSize"),
+            (SSize, "CSSize"),
+            (WChar, "CInt"),
+        ] {
+            assert_eq!(prim(p), want, "{p:?}");
+        }
+        let note = "-- 64-bit integers are `CLLong` and `CULLong`";
+        let longs = Header::new(vec![item(
+            "f",
+            function(&[Some("x")], vec![Ty::Prim(Long)], Ty::Prim(ULong), false),
+        )]);
+        let out = print(&longs, &Options::default(), "t.h");
+        assert!(out.contains("f : (x : CLong) -> IO CULong"), "{out}");
+        assert!(!out.contains(note), "{out}");
+        let param = Header::new(vec![item(
+            "g",
+            function(&[Some("x")], vec![Ty::Prim(I64)], Ty::Void, false),
+        )]);
+        let out = print(&param, &Options::default(), "t.h");
+        assert!(out.contains("g : (x : CLLong) -> IO ()"), "{out}");
+        assert!(
+            out.lines().nth(2).is_some_and(|l| l.starts_with(note)),
+            "{out}"
+        );
+        let field = Header::new(vec![item(
+            "rec",
+            record(false, false, vec![field("n", Ty::Prim(U64), &[])], &[]),
+        )]);
+        let out = print(&field, &Options::default(), "t.h");
+        assert!(out.contains("    n : CULLong"), "{out}");
+        assert!(out.contains(note), "{out}");
     }
 
     fn fields(names: &[&str]) -> Vec<Field> {

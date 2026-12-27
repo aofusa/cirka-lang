@@ -59,8 +59,8 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 - macOS の主スレッドの制約は §6.1。
 - 実装 (P4-4e1) で決めた細部:
   - `Gui.Sdl.Sys`: SDL3 の関数を C の名前ではなく小文字で始まる名前 (`sdlInit`・`createWindow`・`pollEvent` …、`= "SDL_…"`) で宣言する。主スレッドの関数のアドレスは `…Address` (`sdlInitAddress` など、`= "&SDL_…"`) で、型は呼び出しと同じ C のシグネチャの `FunPtr` (1 つの記号の LLVM の宣言は 1 つなので、呼び出しとアドレスのシグネチャを一致させる)。`FunPtr` の型はブロックの中の別名 (`FlagsBoolFn`・`SizeFn` など) にする。
-  - ランタイムの `cirka_main_thread_call` も `Gui.Sdl.Sys` に `mainThreadCall : Ptr () -> CULong -> CULong -> CULong -> CULong -> IO CULong` として宣言する (`link` のない `extern "C"`)。関数は `castFunPtrToPtr` で渡す。
-  - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
+  - ランタイムの `cirka_main_thread_call` も `Gui.Sdl.Sys` に `mainThreadCall : Ptr () -> CULLong -> CULLong -> CULLong -> CULLong -> IO CULLong` として宣言する (`link` のない `extern "C"`)。関数は `castFunPtrToPtr` で渡す。
+  - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULLong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
   - 定数は `fn name() -> Int { n }` (初期化の印 `initVideo` など、ウィンドウの印 `windowVulkan` など、`audioF32`・`audioDeviceDefaultPlayback`、`SDL_AudioSpec` の位置 `audioSpec…Offset`・`audioSpecSize`)。
   - `Gui.Sdl.Decode`: `decodeEvent : Float -> List Int -> String -> Maybe Event` (画素の倍率・128 バイト・写した文字列)。128 バイトより短い並びと知らない種類は `Nothing`。各バイトは 256 の剰余で 0..255 に収めて読むので、どんな入力でも止まらない。
     裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。`eventType` が `eventTextInput` のとき、`textTextOffset` のポインタの文字列を、事象を取り出す同じ頼みの中で写す (§6.1)。
@@ -534,6 +534,11 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
     結果が Mac の環境に左右されないよう、引き継いだ `VK_ICD_FILENAMES`・`VK_DRIVER_FILES`・`VK_LAYER_PATH` と、名前が `VK_` か `MVK_` で始まるほかの変数をすべて外し、外した名前 (値は出さない) を表示する。
     どちらもなければ、2 通りの方法を挙げたメッセージを出して止まる。使った方法は `mac-gui-smoke: Vulkan: …` の行と `WORK/results/vulkan.txt` に書く (SDK なら `the SDK at $VULKAN_SDK`、成果物なら `MoltenVK 1.4.2 from the artifact`)。結果は `WORK/results/` に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
+- **C の `long` (FEAT-1049、ADR-388)**: 最初の Windows のクロスビルド (P4-4f) は、コンパイラの拒否 (BUG-0200、08-ffi.md §7.5) で止まった。
+  Vulkan の束縛が `uint64_t`・`int64_t` (`VkDeviceSize`・ハンドル・待ち時間) を、`Gui.Sdl.Sys` が SDL の `Uint64` とランタイムの
+  `uint64_t` の入口 (`cirka_main_thread_call`・`_cstr`・`_copy`) を `CULong`・`CLong` で書き、`Vulkan` と `Vulkan.Image` がファイルを
+  本物の C の `long` を使う `fseek`・`ftell` で測っていたためである。64 ビットの型 `CLLong`・`CULLong` を足して束縛をそれで書き直し、
+  ファイルは `fread` で終わりまで読むようにした。見本が使うライブラリには、Windows で拒まれる宣言は残っていない。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
 ### 8.3 遠隔の任意の確認 (主のセッションが行う)

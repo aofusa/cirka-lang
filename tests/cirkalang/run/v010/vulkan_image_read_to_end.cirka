@@ -1,0 +1,54 @@
+-- `Vulkan.Image.readBytes` reads a file to its end with `fread`, in chunks
+-- into a buffer that grows, without measuring it with `fseek` and `ftell`
+-- (FEAT-1049): an empty file, short files, a chunk (4096 bytes) and one
+-- byte either side, and two chunks and one byte; and a directory, which
+-- opens but cannot be read: "cannot read", as before.
+module Main;
+
+import Foreign;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn vulkan_image_read_base() -> IO (Ptr CChar);
+  fn vulkan_image_read_dir() -> IO (Ptr CChar);
+  fn removeFile(Ptr CChar) -> IO CInt = "remove";
+}
+
+-- `n` bytes that change from one place to the next.
+fn bytesOf(n : Int) -> List Int { map (\i => (i * 7 + i / 256) % 256) (range 0 (n - 1)) }
+
+fn readLine(w : Result String (), r : Result String (List Int), bytes : List Int) -> String {
+  match (w, r) {
+    (Ok _, Ok back) => showInt (length back) ++ " read, the same: " ++ show (back == bytes);
+    (Err m, _) => m;
+    (_, Err m) => m;
+  }
+}
+
+-- Writes `n` bytes to a file of their own, reads them back and removes
+-- the file.
+fn sizeLine(base : String, n : Int) -> IO () do {
+  let path = base ++ "." ++ showInt n;
+  let bytes = bytesOf n;
+  w <- I.writeBytes path bytes;
+  r <- I.readBytes path;
+  _done <- withCString path removeFile;
+  putStrLn (showInt n ++ " bytes: " ++ readLine w r bytes)
+}
+
+fn dirLine(dir : String, r : Result String (List Int)) -> String {
+  match r {
+    Ok bs => "a directory: read " ++ showInt (length bs) ++ " bytes";
+    Err m => if (m == "cannot read " ++ dir) { "a directory: cannot read it" } else { m };
+  }
+}
+
+fn main() -> IO () do {
+  cbase <- vulkan_image_read_base;
+  base <- peekCString cbase;
+  mapM_ (\n => sizeLine base n) [0, 1, 19, 4095, 4096, 4097, 8193];
+  cdir <- vulkan_image_read_dir;
+  dir <- peekCString cdir;
+  r <- I.readBytes dir;
+  putStrLn (dirLine dir r)
+}
