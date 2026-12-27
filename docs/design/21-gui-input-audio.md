@@ -469,17 +469,17 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
   - Vulkan のローダの取り込みライブラリ `vulkan.lib` (`vulkan-1.dll` を名指す) を、`Vulkan.Sys` の関数の一覧から作った `.def` で `llvm-dlltool` により作り (xwin の SDK に Vulkan はない。`link "vulkan"` の名前のまま使える)、
   - 3 つの見本を `tests-win/gui/<name>.exe` にリンクし、`SDL3.dll` を隣に置き、
   - `layout_check.c` を `clang --target=x86_64-pc-windows-msvc` で SDL3 のヘッダに対してコンパイルする (`_Static_assert` が配置と番号を確かめる)。
-  `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` と `vulkan-1.dll` を import し、`VCRUNTIME140.dll` を import しないことを確かめる。
+  `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` を import し (`gui_triangle`・`gui_input_echo` は `vulkan-1.dll` も)、`VCRUNTIME140.dll` を import しないことを確かめる。
   実装 (P4-4f) で決めた細部:
   - **版と SHA-256**: SDL3 3.2.30 (`https://github.com/libsdl-org/SDL/releases/download/release-3.2.30/`)。VC のパッケージは 15,471,684 バイト、SHA-256 `3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2`。
     値は主のセッションが 2026-12-27 に最初にダウンロードしたもので、別の経路では確かめていない (`docker/Dockerfile.windows` の `ARG` に、そう書いて固定する)。大きさと SHA-256 は取得の直後に比べ、合わなければビルドが止まる。
   - **`.def` の作り方**: `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `extern "C" link "vulkan"` のブロックの各 `fn` の記号 (名前、または `= "記号"`) を並べる。
     コールバックの補助 (`= "dynamic"`・`= "wrapper"`) は含めない。並びは整列して重複を除き、ブロックも関数もなければ失敗する。`tests/cross_build.rs` が偽のソースと本物のソースで確かめる。
-    `.def` はローダが輸出しない拡張の関数の名前も含む (取り込みライブラリは名前を並べるだけで、プログラムが呼ぶ関数だけが取り込まれる)。
+    `.def` はローダが輸出しない拡張の関数の名前も含む (取り込みライブラリは名前を並べるだけで、プログラムが呼ぶ関数だけが取り込まれる。ただし、輸出されない関数を呼ぶ呼び出しが 1 つでもあると、Windows ではそのプログラムが起動しない: PE の import は読み込み時に結ばれる)。
   - **リンク**: `cirka build --target=x86_64-pc-windows-msvc` に `-L<SDL3 の lib/x64>` と `-L<vulkan.lib のディレクトリ>` を渡す (`link "SDL3"`・`link "vulkan"` が `SDL3.lib`・`vulkan.lib` になる)。
     見本は `manifest.tsv` に載せない (ウィンドウを開くため、`win-run-tests.ps1` は動かさない)。
   - **`layout_check.c`**: `-fsyntax-only` で、xwin の `crt/include` と `sdk/include/{ucrt,um,shared}` を `-isystem` に渡す。外れればビルドが失敗する。
-  - **検査**: 3 つの見本がそろい、どれも `SDL3.dll`・`vulkan-1.dll` を import し C ランタイムの DLL を import しないこと、隣の `SDL3.dll` が x86-64 の PE であること。
+  - **検査**: 3 つの見本がそろい、どれも `SDL3.dll` を import し (`gui_triangle`・`gui_input_echo` は `vulkan-1.dll` も。`gui_audio_tone` は音声を開くだけで Vulkan の関数を呼ばず、`/opt:ref` が使わない import を落とすので要らない。import するかは検査の行に出すだけで、条件にしない)、C ランタイムの DLL を import しないこと、隣の `SDL3.dll` が x86-64 の PE であること。
 - **macOS** (`ci-cross: macos-runtime` の既存の流れを広げる): `docker/Dockerfile.macos` が
   - ランタイム (P4-4d の `cirka_main_thread_call` を含む) を今までどおり 2 つのターゲットで作り、
   - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。37,513,597 バイト、SHA-256 `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`。レビューの値で、主のセッションのダウンロードも一致した) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。

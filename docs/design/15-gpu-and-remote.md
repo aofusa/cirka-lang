@@ -592,7 +592,7 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
   - `vulkan.lib` (`vulkan-1.dll` の取り込みライブラリ) は `llvm-dlltool` (apt の `llvm-<版>`) で作る。xwin の SDK に Vulkan はない。
     `.def` は `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `link "vulkan"` のブロックの関数から作る (関数が増えても書き足さない)。
     取り込みライブラリは名前を並べるだけで、リンカが取り込みを記録するのはプログラムが呼ぶ関数だけである。ローダが輸出しない拡張の関数は
-    名前が `.def` にあっても、呼べば起動時に見つからない。
+    名前が `.def` にあっても、その関数を呼ぶ呼び出しが 1 つでもプログラムにあると、Windows ではそのプログラムが起動しない (PE の import は読み込み時に結ばれる)。
   - 3 つの見本を `tests-win/gui/<name>.exe` に `-L` で `SDL3.lib` と `vulkan.lib` のディレクトリを渡してリンクし、`SDL3.dll` を隣に置く。
     ウィンドウを開くので `manifest.tsv` には載せない (主のセッションが対話のセッションで起動する、21 §8.3)。引数は `gui_triangle.exe [フレーム数] [--no-validation]`。
   - `lib/cirkalang/gui/sdl/layout_check.c` を `clang --target=x86_64-pc-windows-msvc -fsyntax-only` で SDL3 のヘッダに対してコンパイルする
@@ -607,8 +607,8 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
   - `manifest.tsv`: 名前・実行ファイル・期待する標準出力・終了コード・標準入力・引数 (タブ区切り、ないものは `-`、`#` で始まる行は注釈)。
     run のハーネスと同じく引数は渡さない。単体テストの引数は `--test-threads=1`。
 - CI: 先頭コミットに `ci-cross: windows-tests` を書くと、クロスのジョブが `--tests` で作り、`check-cross-artifacts.py --tests` で検査して
-  (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない。`gui/` の見本は `SDL3.dll` と
-  `vulkan-1.dll` も import し、`SDL3.dll` が隣にある)、成果物
+  (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない。`gui/` の `gui_triangle`・`gui_input_echo` は `SDL3.dll` と
+  `vulkan-1.dll` も import する。`gui_audio_tone` は `SDL3.dll` だけを要り、`vulkan-1.dll` を import するかは検査の行に出すだけ。`SDL3.dll` が隣にある)、成果物
   `cross-windows-tests` に置く ([10-testing.md](10-testing.md) §6.3)。CI は動かさない。
 
 #### 3.2.5 Mac のテスト (FEAT-0053、ADR-286)

@@ -2354,9 +2354,12 @@ fn write_gui_samples(tests: &Path) {
     let gui = tests.join("gui");
     std::fs::create_dir_all(&gui).unwrap();
     let exe = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
-    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+    for name in ["gui_triangle", "gui_input_echo"] {
         std::fs::write(gui.join(format!("{name}.exe")), exe.as_slice()).unwrap();
     }
+    // The tone only opens audio: SDL3.dll is all it needs.
+    let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
+    std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
 }
 
@@ -2431,8 +2434,9 @@ fn the_checker_checks_the_windows_test_binaries() {
 }
 
 /// The SDL3 samples in `tests-win/gui` (FEAT-0335, 21-gui-input-audio.md
-/// §8.2): each program imports SDL3.dll and vulkan-1.dll and no C runtime
-/// DLL, the three are there, and SDL3.dll is beside them.
+/// §8.2): each program imports SDL3.dll and no C runtime DLL, the triangle
+/// and the echo also vulkan-1.dll (the tone needs only SDL3.dll), the three
+/// are there, and SDL3.dll is beside them.
 #[test]
 fn the_checker_checks_the_windows_gui_samples() {
     let d = fresh("tests-win-gui");
@@ -2458,7 +2462,39 @@ fn the_checker_checks_the_windows_gui_samples() {
     }
     assert!(out.contains("SDL3.dll: PE x86-64 DLL"), "{out}");
     assert!(out.contains("SDL3.dll, vulkan-1.dll"), "{out}");
+    assert!(
+        out.lines().any(
+            |l| l.contains("gui_audio_tone.exe") && l.ends_with("does not import vulkan-1.dll")
+        ),
+        "the tone's line says it has no Vulkan import: {out}"
+    );
     let gui = t.join("gui");
+    // The tone may import the Vulkan loader: it is printed, not judged.
+    let tone_vk = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
+    std::fs::write(gui.join("gui_audio_tone.exe"), tone_vk).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("also imports vulkan-1.dll (not required)"),
+        "{out}"
+    );
+    // But it needs SDL3.dll, and a triangle needs both.
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("gui_audio_tone.exe") && out.contains("does not import SDL3.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("gui_audio_tone.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
     // A sample that does not import SDL3.dll, or the Vulkan loader (the
     // names are read in any case).
     for (dlls, why) in [
@@ -2517,7 +2553,7 @@ fn the_checker_checks_the_windows_gui_samples() {
     }
     std::fs::write(
         gui.join("gui_audio_tone.exe"),
-        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
     )
     .unwrap();
     // A program of the three that is missing, SDL3.dll missing or not an

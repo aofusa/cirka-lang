@@ -27,8 +27,10 @@ DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
 bcrypt and the other system DLLs are fine. DIR/tests-win/gui/ (FEAT-0335,
 the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
-gui_audio_tone.exe, each checked the same way and importing SDL3.dll and
-vulkan-1.dll too, and SDL3.dll beside them (an x86-64 PE).
+gui_audio_tone.exe, each checked the same way. The triangle and the echo
+also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
+audio and calls no Vulkan function: whether it imports vulkan-1.dll is
+printed in its line, not judged). SDL3.dll is beside them (an x86-64 PE).
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
@@ -85,10 +87,15 @@ FORBIDDEN_PREFIXES = (
 # Every executable of a Windows build imports at least this DLL.
 REQUIRED_DLL = "kernel32.dll"
 # The SDL3 samples of tests-win/gui (FEAT-0335): the programs, and the DLLs
-# each imports besides the system's (SDL3.dll sits beside them; Vulkan's
-# loader is the host's).
+# each must import besides the system's (SDL3.dll sits beside them; Vulkan's
+# loader is the host's). The tone only opens audio, and `/opt:ref` drops the
+# Vulkan imports it does not call.
 GUI_SAMPLES = ("gui_triangle", "gui_input_echo", "gui_audio_tone")
-GUI_REQUIRED_DLLS = ("SDL3.dll", "vulkan-1.dll")
+GUI_REQUIRED_DLLS = {
+    "gui_triangle": ("SDL3.dll", "vulkan-1.dll"),
+    "gui_input_echo": ("SDL3.dll", "vulkan-1.dll"),
+    "gui_audio_tone": ("SDL3.dll",),
+}
 GUI_DLL = "SDL3.dll"
 
 
@@ -737,9 +744,21 @@ def check_tests(root):
     return results
 
 
+def check_gui_exe(path, required):
+    """[`check_pe`] with the DLLs `required`; the line also says whether the
+    program imports vulkan-1.dll (the tone's need not)."""
+    summary = check_pe(path, required)
+    if "vulkan-1.dll" in (r.lower() for r in required):
+        return summary
+    dlls = pe_info(read(path))[3]
+    if "vulkan-1.dll" in (d.lower() for d in dlls):
+        return summary + ", also imports vulkan-1.dll (not required)"
+    return summary + ", does not import vulkan-1.dll"
+
+
 def check_gui(tests):
     """DIR/tests-win/gui of the SDL3 samples (FEAT-0335): each of
-    [`GUI_SAMPLES`] is a PE that imports [`GUI_REQUIRED_DLLS`] and no C
+    [`GUI_SAMPLES`] is a PE that imports its [`GUI_REQUIRED_DLLS`] and no C
     runtime DLL, and [`GUI_DLL`] is beside them."""
     results = []
     gui = os.path.join(tests, "gui")
@@ -752,7 +771,8 @@ def check_gui(tests):
     for name in sorted(n for n in os.listdir(gui) if n.lower().endswith(".exe")):
         path = os.path.join(gui, name)
         try:
-            results.append((path, None, check_pe(path, GUI_REQUIRED_DLLS)))
+            required = GUI_REQUIRED_DLLS.get(name[: -len(".exe")], ("SDL3.dll",))
+            results.append((path, None, check_gui_exe(path, required)))
         except Bad as e:
             results.append((path, str(e), None))
     dll = os.path.join(gui, GUI_DLL)
@@ -797,8 +817,10 @@ def self_test():
         crt_problem(["KERNEL32.dll", "bcrypt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll"]),
         None,
     )
-    expect("no required DLL missing", missing_dlls(GUI_REQUIRED_DLLS, ["KERNEL32.dll", "SDL3.DLL", "VULKAN-1.dll"]), [])
-    expect("a required DLL missing", missing_dlls(GUI_REQUIRED_DLLS, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    triangle = GUI_REQUIRED_DLLS["gui_triangle"]
+    expect("no required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.DLL", "VULKAN-1.dll"]), [])
+    expect("a required DLL missing", missing_dlls(triangle, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    expect("the tone needs SDL3 only", missing_dlls(GUI_REQUIRED_DLLS["gui_audio_tone"], ["KERNEL32.dll", "SDL3.dll"]), [])
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
     def ar(members):
