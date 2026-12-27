@@ -44,7 +44,12 @@ private prim primDenseToWords :
   [implicit a : Type, implicit b : Type] -> Dense a -> Int -> Unique (UArray b);
 private prim primDenseConvert :
   [implicit a : Type, implicit b : Type] ->
-    Dense a -> Int -> (lin u : Unique (Dense b)) -> Int -> Int -> Unique (Dense b);
+    Dense a ->
+    Int ->
+    (lin u : Unique (Dense b)) ->
+    Int ->
+    Int ->
+    Unique (Dense b);
 private prim primDenseAddr : [implicit a : Type] -> Dense a -> Int;
 private prim primDenseTouch : [implicit a : Type] -> Dense a -> IO ();
 private prim primDenseStore : [implicit a : Type] -> Dense a -> Int -> Int -> Int -> IO ();
