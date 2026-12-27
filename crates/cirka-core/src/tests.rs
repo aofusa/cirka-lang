@@ -4697,7 +4697,9 @@ fn lifted_loops_keep_room_for_small_copies() {
 // ---- BUG-0284: a lifted local named like a worker ----
 
 /// The ticket's program: `g` is strict in its boxed argument and has a
-/// local loop named `LOCAL`, which captures nothing and is lifted.
+/// local loop named `LOCAL`, which captures nothing and is lifted. `g`
+/// calls itself, so it is a loop breaker: it is not inlined into `main`
+/// before lambda lifting, and is lifted from and split as itself.
 fn lifted_like_worker(local: &str) -> String {
     format!(
         "{STRICT_INT}(extern arg () Int#)
@@ -4705,10 +4707,12 @@ fn lifted_like_worker(local: &str) -> String {
            (lam ((x Int))
              (case x (xb Int) Int#
                ((I# v)
-                (letrec (({local} (-> Int# Int#)
-                           (lam ((k Int#))
-                             (case k (kk Int#) Int# (0 0) (_ ({local} (prim sub k 1)))))))
-                  (prim add ({local} v) ({local} 1)))))))
+                (case v (vv Int#) Int#
+                  (0 (letrec (({local} (-> Int# Int#)
+                                (lam ((k Int#))
+                                  (case k (kk Int#) Int# (0 0) (_ ({local} (prim sub k 1)))))))
+                       (prim add ({local} 7) ({local} 1))))
+                  (_ (g (con I# () (prim sub v 1)))))))))
          (def main Int# (prim add (g (con I# () (extern arg))) (g (con I# () 2))))"
     )
 }
