@@ -386,8 +386,16 @@ fn simplify_rounds(
             let mut occ = HashMap::new();
             occ_analyze(&p.binds[i].expr, &mut occ);
             let work = p.binds[i].expr.clone();
-            let spent = copied.spent.get(&p.binds[i].name).copied().unwrap_or(0);
-            let base = size(&work).saturating_sub(spent);
+            // The copies a binding holds are part of it: no more than its
+            // size (copies that later rounds removed are given back).
+            let whole = size(&work);
+            let spent = copied
+                .spent
+                .get(&p.binds[i].name)
+                .copied()
+                .unwrap_or(0)
+                .min(whole);
+            let base = whole - spent;
             let mut s = Simp {
                 p,
                 inl: &inl,
