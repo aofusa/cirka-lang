@@ -1048,7 +1048,7 @@ private fn tlsRecv(
   erased clk : Cap Clock,
   cell : MVar Phase,
   sock : Handle,
-  ses : Handle,
+  _ses : Handle,
   n : Int,
   ms : Int,
   lin k : Result IOError String -> IO ()
@@ -1201,7 +1201,7 @@ private fn tlsSend(
   erased clk : Cap Clock,
   cell : MVar Phase,
   sock : Handle,
-  ses : Handle,
+  _ses : Handle,
   d : String,
   off : Int,
   ms : Int,
@@ -1231,7 +1231,7 @@ private fn notifyClose(sock : Handle, s : Session, out : String) -> IO () {
 }
 
 -- Closes the connection: the SSL is freed once, here.
-private fn tlsClose(cell : MVar Phase, sock : Handle, ses : Handle) -> IO () do {
+private fn tlsClose(cell : MVar Phase, sock : Handle, _ses : Handle) -> IO () do {
   ph <- takeMVar cell;
   putMVar cell Closed;
   match ph {
