@@ -310,6 +310,26 @@ impl Fb {
     }
 }
 
+/// The runtime functions that take a reference to an object argument
+/// instead of borrowing it, with the positions of those arguments
+/// (19-dense-simd.md §8.1). `cirka_dense_unique(o)` returns `o` when it
+/// may be written in place, else a copy (dropping `o`): the test and the
+/// hand-over of the reference are one call, so Perceus puts the `dup` for
+/// any later use of `o` before the call, which then sees that use in the
+/// count (as the primitives `bytes_unique` and `array_unique`).
+pub const CONSUMING_EXTERNS: &[(&str, &[usize])] = &[("cirka_dense_unique", &[0])];
+
+/// Whether argument `i` of the extern `e` is consumed: a runtime function
+/// of [`CONSUMING_EXTERNS`] called as such (without a C signature; a user's
+/// C function of the same name borrows as any other).
+fn consuming_extern(e: &core::ExternDecl, i: usize) -> bool {
+    e.kind == core::ExternKind::Call
+        && e.c_sig.is_none()
+        && CONSUMING_EXTERNS
+            .iter()
+            .any(|(n, args)| *n == e.symbol() && args.contains(&i))
+}
+
 fn strip_tylams(mut e: &Expr) -> &Expr {
     while let Expr::TyLam(_, _, b) = e {
         e = b;
@@ -489,19 +509,21 @@ impl<'p> Lowerer<'p> {
         }
         m.caggs = p.caggs.clone();
         for e in &p.externs {
-            // A callback keeps its environment (08-ffi.md §7.2); other
-            // externs borrow their objects.
+            // A callback keeps its environment (08-ffi.md §7.2), and the
+            // runtime functions of `CONSUMING_EXTERNS` take a reference to
+            // the arguments they name; other externs borrow their objects.
             let keeps = matches!(e.kind, core::ExternKind::Callback(_));
             m.externs.push(ir::ExternDecl {
                 name: e.name.clone(),
                 params: e
                     .params
                     .iter()
-                    .map(|t| {
+                    .enumerate()
+                    .map(|(i, t)| {
                         let r = l.rep(t);
                         (
                             r,
-                            if r.is_ptr() && !keeps {
+                            if r.is_ptr() && !keeps && !consuming_extern(e, i) {
                                 Own::Borrowed
                             } else {
                                 Own::Owned

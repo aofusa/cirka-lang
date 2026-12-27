@@ -439,6 +439,34 @@ pub enum Prim {
     UArrayLoadInto,
     UArrayAddr,
     UArrayTouch,
+    // Dense numeric arrays (19-dense-simd.md §4, §8.1): `Dense a` is a
+    // runtime object, and each operation calls a `cirka_dense_*` function.
+    // Writes and `thaw` go through `cirka_dense_unique`, which consumes the
+    // array.
+    Dense,
+    DenseNew,
+    DenseLen,
+    DenseBytes,
+    DenseCode,
+    DenseLength,
+    DenseThaw,
+    DenseCopy,
+    DenseGetF,
+    DenseGetI,
+    DenseReadF,
+    DenseReadI,
+    DenseWriteF,
+    DenseWriteI,
+    DenseByte,
+    DenseFromBytes,
+    DenseFromWords,
+    DenseToWords,
+    DenseConvert,
+    DenseAddr,
+    DenseTouch,
+    DenseStore,
+    DenseLoad,
+    DenseKernels,
     // An `IO` action run as a pure value, for libraries whose actions only
     // touch memory that they allocate and free (spec-v0.0.6.md §4.3).
     UnsafeRunIO,
@@ -642,6 +670,30 @@ impl Prim {
         ("primUArrayLoadInto", Prim::UArrayLoadInto),
         ("primUArrayAddr", Prim::UArrayAddr),
         ("primUArrayTouch", Prim::UArrayTouch),
+        ("Dense", Prim::Dense),
+        ("primDenseNew", Prim::DenseNew),
+        ("primDenseLen", Prim::DenseLen),
+        ("primDenseBytes", Prim::DenseBytes),
+        ("primDenseCode", Prim::DenseCode),
+        ("primDenseLength", Prim::DenseLength),
+        ("primDenseThaw", Prim::DenseThaw),
+        ("primDenseCopy", Prim::DenseCopy),
+        ("primDenseGetF", Prim::DenseGetF),
+        ("primDenseGetI", Prim::DenseGetI),
+        ("primDenseReadF", Prim::DenseReadF),
+        ("primDenseReadI", Prim::DenseReadI),
+        ("primDenseWriteF", Prim::DenseWriteF),
+        ("primDenseWriteI", Prim::DenseWriteI),
+        ("primDenseByte", Prim::DenseByte),
+        ("primDenseFromBytes", Prim::DenseFromBytes),
+        ("primDenseFromWords", Prim::DenseFromWords),
+        ("primDenseToWords", Prim::DenseToWords),
+        ("primDenseConvert", Prim::DenseConvert),
+        ("primDenseAddr", Prim::DenseAddr),
+        ("primDenseTouch", Prim::DenseTouch),
+        ("primDenseStore", Prim::DenseStore),
+        ("primDenseLoad", Prim::DenseLoad),
+        ("primDenseKernels", Prim::DenseKernels),
         ("primUnsafeRunIO", Prim::UnsafeRunIO),
         ("Region", Prim::Region),
         ("Ref", Prim::Ref),
@@ -729,6 +781,7 @@ impl Prim {
                 | Prim::Unique
                 | Prim::Array
                 | Prim::UArray
+                | Prim::Dense
                 | Prim::Region
                 | Prim::Ref
                 | Prim::Borrow
@@ -758,7 +811,7 @@ impl Prim {
     /// is shared), and a unique value (`Unique`, which nothing else refers
     /// to). Invariant elsewhere: mutable cells and channels (`MVar`,
     /// `Chan`, `Cell`, `Ref`, `In`, `RefIn`, `Borrow`), regions and effect
-    /// lists, `UArray`.
+    /// lists, `UArray`, `Dense`.
     pub fn variance(self, k: usize) -> Variance {
         match (self, k) {
             (Prim::IO | Prim::IO1 | Prim::Lazy | Prim::Array | Prim::Unique | Prim::Thread, 0)

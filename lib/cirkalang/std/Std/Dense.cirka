@@ -1,0 +1,370 @@
+-- Dense numeric arrays (19-dense-simd.md, FEAT-0328).
+--
+-- A `Dense a` holds its elements without boxes, in the stored form of the
+-- kind `a`: `F32`, `F16`, `BF16` (read and written as `Float`), `I8`,
+-- `U8`, `I32` (as `Int`), and the GGML blocks `Q4_0`, `Q8_0` (read as
+-- `Float`, written only by `quantize`). The functions of `Int` arrays end
+-- in `I` (`getI`, `writeI`, ...). A unique array is written in place; a
+-- shared one is read without copies. Writes copy an array only when it is
+-- shared (`thaw`). Import the module with an alias (`import Std.Dense as
+-- D`).
+module Std.Dense;
+
+import Data.Array.Unboxed (UArray);
+import Data.Array.Unboxed as U;
+
+infixl 9 !;
+
+-- An array of elements of the kind `a` (a runtime object).
+prim Dense : Type -> Type;
+
+private prim primDenseNew : [implicit a : Type] -> Int -> Int -> Unique (Dense a);
+private prim primDenseLen : [implicit a : Type] -> Dense a -> Int;
+private prim primDenseBytes : [implicit a : Type] -> Dense a -> Int;
+private prim primDenseCode : [implicit a : Type] -> Dense a -> Int;
+private prim primDenseLength :
+  [implicit a : Type] -> (lin u : Unique (Dense a)) -> Pair (Unique (Dense a)) Int;
+private prim primDenseThaw : [implicit a : Type] -> Dense a -> Unique (Dense a);
+private prim primDenseCopy : [implicit a : Type] -> Dense a -> Unique (Dense a);
+private prim primDenseGetF : [implicit a : Type] -> Dense a -> Int -> Float;
+private prim primDenseGetI : [implicit a : Type] -> Dense a -> Int -> Int;
+private prim primDenseReadF :
+  [implicit a : Type] -> (lin u : Unique (Dense a)) -> Int -> Pair (Unique (Dense a)) (Ur Float);
+private prim primDenseReadI :
+  [implicit a : Type] -> (lin u : Unique (Dense a)) -> Int -> Pair (Unique (Dense a)) (Ur Int);
+private prim primDenseWriteF :
+  [implicit a : Type] -> (lin u : Unique (Dense a)) -> Int -> Float -> Unique (Dense a);
+private prim primDenseWriteI :
+  [implicit a : Type] -> (lin u : Unique (Dense a)) -> Int -> Int -> Unique (Dense a);
+private prim primDenseByte : [implicit a : Type] -> Dense a -> Int -> Int;
+private prim primDenseFromBytes : [implicit a : Type] -> Int -> String -> Unique (Dense a);
+private prim primDenseFromWords :
+  [implicit a : Type, implicit b : Type] -> Int -> UArray b -> Int -> Unique (Dense a);
+private prim primDenseToWords :
+  [implicit a : Type, implicit b : Type] -> Dense a -> Int -> Unique (UArray b);
+private prim primDenseConvert :
+  [implicit a : Type, implicit b : Type] ->
+    Dense a ->
+    Int ->
+    (lin u : Unique (Dense b)) ->
+    Int ->
+    Int ->
+    Unique (Dense b);
+private prim primDenseAddr : [implicit a : Type] -> Dense a -> Int;
+private prim primDenseTouch : [implicit a : Type] -> Dense a -> IO ();
+private prim primDenseStore : [implicit a : Type] -> Dense a -> Int -> Int -> Int -> IO ();
+private prim primDenseLoad : [implicit a : Type] -> Dense a -> Int -> Int -> Int -> IO (Dense a);
+private prim primDenseKernels : IO Int;
+
+-- ---- kinds of elements (19-dense-simd.md §4.1) ----
+
+-- Marks without values: the type argument of `Dense`.
+data F32 -> Type {}
+data F16 -> Type {}
+data BF16 -> Type {}
+data I8 -> Type {}
+data U8 -> Type {}
+data I32 -> Type {}
+data Q4_0 -> Type {}
+data Q8_0 -> Type {}
+
+-- Every kind: its code (GGML's `ggml_type`, 0x8000 for `U8`) makes arrays.
+trait Elem(a) {
+  -- A new array of `n` zero elements.
+  fn denseNew(Int) -> Unique (Dense a);
+  -- A new array of the bytes of a string, in stored form.
+  fn denseFromBytes(String) -> Unique (Dense a);
+}
+
+impl Elem F32 {
+  fn denseNew(n) { primDenseNew 0 n }
+  fn denseFromBytes(s) { primDenseFromBytes 0 s }
+}
+
+impl Elem F16 {
+  fn denseNew(n) { primDenseNew 1 n }
+  fn denseFromBytes(s) { primDenseFromBytes 1 s }
+}
+
+impl Elem Q4_0 {
+  fn denseNew(n) { primDenseNew 2 n }
+  fn denseFromBytes(s) { primDenseFromBytes 2 s }
+}
+
+impl Elem Q8_0 {
+  fn denseNew(n) { primDenseNew 8 n }
+  fn denseFromBytes(s) { primDenseFromBytes 8 s }
+}
+
+impl Elem I8 {
+  fn denseNew(n) { primDenseNew 24 n }
+  fn denseFromBytes(s) { primDenseFromBytes 24 s }
+}
+
+impl Elem I32 {
+  fn denseNew(n) { primDenseNew 26 n }
+  fn denseFromBytes(s) { primDenseFromBytes 26 s }
+}
+
+impl Elem BF16 {
+  fn denseNew(n) { primDenseNew 30 n }
+  fn denseFromBytes(s) { primDenseFromBytes 30 s }
+}
+
+impl Elem U8 {
+  fn denseNew(n) { primDenseNew 32768 n }
+  fn denseFromBytes(s) { primDenseFromBytes 32768 s }
+}
+
+-- The kinds read as `Float`: `F32`, `F16`, `BF16` exactly, `Q4_0` and
+-- `Q8_0` dequantized.
+trait RealElem(a) {
+  -- The elements as an unboxed array.
+  fn denseToFloats(Dense a) -> Unique (UArray Float);
+}
+
+impl RealElem F32 {
+  fn denseToFloats(arr) { primDenseToWords arr 1 }
+}
+
+impl RealElem F16 {
+  fn denseToFloats(arr) { primDenseToWords arr 1 }
+}
+
+impl RealElem BF16 {
+  fn denseToFloats(arr) { primDenseToWords arr 1 }
+}
+
+impl RealElem Q4_0 {
+  fn denseToFloats(arr) { primDenseToWords arr 1 }
+}
+
+impl RealElem Q8_0 {
+  fn denseToFloats(arr) { primDenseToWords arr 1 }
+}
+
+-- The kinds written as `Float`: `F32`, `F16`, `BF16`. A `Float` is rounded
+-- to nearest even from f64 (19-dense-simd.md §6.2).
+trait FloatElem(a) {
+  -- A new array of the elements of an unboxed array.
+  fn denseFromFloats(UArray Float) -> Unique (Dense a);
+}
+
+impl FloatElem F32 {
+  fn denseFromFloats(xs) { primDenseFromWords 0 xs 1 }
+}
+
+impl FloatElem F16 {
+  fn denseFromFloats(xs) { primDenseFromWords 1 xs 1 }
+}
+
+impl FloatElem BF16 {
+  fn denseFromFloats(xs) { primDenseFromWords 30 xs 1 }
+}
+
+-- The kinds read and written as `Int`: `I8`, `U8`, `I32`. A write keeps
+-- the low bits of the `Int`; a read extends the sign (`U8`: zeros).
+trait IntElem(a) {
+  -- A new array of the elements of an unboxed array.
+  fn denseFromInts(UArray Int) -> Unique (Dense a);
+}
+
+impl IntElem I8 {
+  fn denseFromInts(xs) { primDenseFromWords 24 xs 0 }
+}
+
+impl IntElem U8 {
+  fn denseFromInts(xs) { primDenseFromWords 32768 xs 0 }
+}
+
+impl IntElem I32 {
+  fn denseFromInts(xs) { primDenseFromWords 26 xs 0 }
+}
+
+-- The quantized kinds (GGML's blocks of 32 elements): made from `F32`
+-- arrays whose length is a multiple of 32.
+trait QuantElem(a) {
+  -- The elements of an `F32` array, quantized.
+  fn denseQuantize(Dense F32) -> Unique (Dense a);
+}
+
+impl QuantElem Q4_0 {
+  fn denseQuantize(x) { primDenseConvert x 0 (primDenseNew 2 (primDenseLen x)) 0 (primDenseLen x) }
+}
+
+impl QuantElem Q8_0 {
+  fn denseQuantize(x) { primDenseConvert x 0 (primDenseNew 8 (primDenseLen x)) 0 (primDenseLen x) }
+}
+
+-- ---- creation ----
+
+-- A new array of `n` zero elements. A negative `n`, or one that is not a
+-- multiple of 32 for a quantized kind, is an error.
+fn new[implicit a : Type, Elem a](n : Int) -> Unique (Dense a) { denseNew n }
+
+-- A new array of the bytes of `s` in stored form (little-endian; GGML's
+-- blocks for `Q4_0` and `Q8_0`). Their number must be a whole number of
+-- elements (of blocks).
+fn fromBytes[implicit a : Type, Elem a](s : String) -> Unique (Dense a) { denseFromBytes s }
+
+fn fromUArray[implicit a : Type, FloatElem a](xs : UArray Float) -> Unique (Dense a) {
+  denseFromFloats xs
+}
+
+fn fromUArrayI[implicit a : Type, IntElem a](xs : UArray Int) -> Unique (Dense a) {
+  denseFromInts xs
+}
+
+fn fromList[implicit a : Type, FloatElem a](xs : List Float) -> Unique (Dense a) {
+  fromUArray (U.fromList xs)
+}
+
+fn fromListI[implicit a : Type, IntElem a](xs : List Int) -> Unique (Dense a) {
+  fromUArrayI (U.fromList xs)
+}
+
+-- ---- length and kind ----
+
+-- The number of elements.
+fn length[implicit a : Type](arr : Dense a) -> Int { primDenseLen arr }
+
+-- The number of bytes of the data.
+fn size[implicit a : Type](arr : Dense a) -> Int { primDenseBytes arr }
+
+-- The code of the kind of the elements (19-dense-simd.md §4.1).
+fn elemCode[implicit a : Type](arr : Dense a) -> Int { primDenseCode arr }
+
+-- The number of elements of a unique array, and the array back.
+fn lengthU[implicit a : Type](lin u : Unique (Dense a)) -> (Unique (Dense a), Int) {
+  primDenseLength u
+}
+
+-- ---- elements ----
+
+fn (!)[implicit a : Type, RealElem a](arr : Dense a, i : Int) -> Float { primDenseGetF arr i }
+
+fn get[implicit a : Type, RealElem a](arr : Dense a, i : Int) -> Maybe Float {
+  if (i >= 0 && i < length arr) { Just (primDenseGetF arr i) } else { Nothing }
+}
+
+fn read[implicit a : Type, RealElem a](
+  lin u : Unique (Dense a),
+  i : Int
+) -> (Unique (Dense a), Ur Float) { primDenseReadF u i }
+
+fn write[implicit a : Type, FloatElem a](
+  lin u : Unique (Dense a),
+  i : Int,
+  x : Float
+) -> Unique (Dense a) { primDenseWriteF u i x }
+
+fn modify[implicit a : Type, FloatElem a](
+  lin u : Unique (Dense a),
+  i : Int,
+  f : Float -> Float
+) -> Unique (Dense a) {
+  match primDenseReadF u i {
+    (u, MkUr x) => write u i (f x);
+  }
+}
+
+fn indexI[implicit a : Type, IntElem a](arr : Dense a, i : Int) -> Int { primDenseGetI arr i }
+
+fn getI[implicit a : Type, IntElem a](arr : Dense a, i : Int) -> Maybe Int {
+  if (i >= 0 && i < length arr) { Just (primDenseGetI arr i) } else { Nothing }
+}
+
+fn readI[implicit a : Type, IntElem a](
+  lin u : Unique (Dense a),
+  i : Int
+) -> (Unique (Dense a), Ur Int) { primDenseReadI u i }
+
+fn writeI[implicit a : Type, IntElem a](
+  lin u : Unique (Dense a),
+  i : Int,
+  x : Int
+) -> Unique (Dense a) { primDenseWriteI u i x }
+
+fn modifyI[implicit a : Type, IntElem a](
+  lin u : Unique (Dense a),
+  i : Int,
+  f : Int -> Int
+) -> Unique (Dense a) {
+  match readI u i {
+    (u, MkUr x) => writeI u i (f x);
+  }
+}
+
+-- ---- uniqueness (19-dense-simd.md §4.3) ----
+
+-- A unique array with the elements of `arr`: `arr` itself when nothing
+-- else refers to it, else a copy. `freeze` makes a unique array shared.
+fn thaw[implicit a : Type](arr : Dense a) -> Unique (Dense a) { primDenseThaw arr }
+
+-- A copy of `arr`, always.
+fn copy[implicit a : Type](arr : Dense a) -> Unique (Dense a) { primDenseCopy arr }
+
+-- ---- conversion (19-dense-simd.md §6) ----
+
+-- The `n` elements of `x` from `xoff` converted into `u` from `yoff`:
+-- rounded between floats, between `F32` and integers, quantized from `F32`
+-- or dequantized to `F32`. Another pair of kinds is an error.
+fn convertInto[implicit a : Type, implicit b : Type](
+  x : Dense a,
+  xoff : Int,
+  lin u : Unique (Dense b),
+  yoff : Int,
+  n : Int
+) -> Unique (Dense b) { primDenseConvert x xoff u yoff n }
+
+-- The elements of `x` converted into a new array of the kind `b`.
+fn convert[implicit a : Type, implicit b : Type, Elem b](x : Dense a) -> Unique (Dense b) {
+  primDenseConvert x 0 (denseNew (length x)) 0 (length x)
+}
+
+fn quantize[implicit q : Type, QuantElem q](x : Dense F32) -> Unique (Dense q) { denseQuantize x }
+
+fn dequantize[implicit q : Type, QuantElem q](x : Dense q) -> Unique (Dense F32) { convert x }
+
+fn toUArray[implicit a : Type, RealElem a](arr : Dense a) -> UArray Float {
+  freeze (denseToFloats arr)
+}
+
+fn toUArrayI[implicit a : Type, IntElem a](arr : Dense a) -> UArray Int {
+  freeze (primDenseToWords arr 0)
+}
+
+fn toList[implicit a : Type, RealElem a](arr : Dense a) -> List Float { U.toList (toUArray arr) }
+
+fn toListI[implicit a : Type, IntElem a](arr : Dense a) -> List Int { U.toList (toUArrayI arr) }
+
+-- Byte `i` of the data (the stored form: for tests of the layout).
+fn byteAt[implicit a : Type](arr : Dense a, i : Int) -> Int { primDenseByte arr i }
+
+-- ---- C memory (for C and the GPU) ----
+
+-- The address of the data, valid while `arr` is alive (`touch` it after
+-- C used it).
+fn addr[implicit a : Type](arr : Dense a) -> Int { primDenseAddr arr }
+
+-- A use of `arr` after C used its address, so that it is not freed before.
+fn touch[implicit a : Type](arr : Dense a) -> IO () { primDenseTouch arr }
+
+-- The bytes of the elements `[off, off + n)` copied to C memory at `p`.
+fn store[implicit a : Type](arr : Dense a, off : Int, n : Int, p : Int) -> IO () {
+  primDenseStore arr off n p
+}
+
+-- `arr` (copied first when shared) with the bytes of the elements `[off,
+-- off + n)` read from C memory at `p`.
+fn load[implicit a : Type](arr : Dense a, off : Int, n : Int, p : Int) -> IO (Dense a) {
+  primDenseLoad arr off n p
+}
+
+-- ---- information ----
+
+-- The kernels in use: "scalar", "avx2" or "neon" (19-dense-simd.md §8.4).
+fn kernelPath() -> IO String do {
+  k <- primDenseKernels;
+  pure (if (k == 1) { "avx2" } else if (k == 2) { "neon" } else { "scalar" })
+}

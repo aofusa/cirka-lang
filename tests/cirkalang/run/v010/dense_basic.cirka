@@ -1,0 +1,58 @@
+-- Dense arrays (FEAT-0328, 19-dense-simd.md §4): creation, length and
+-- kind, reads and writes, conversions between the float kinds, the integer
+-- kinds (a write keeps the low bits) and the stored bytes. Every value is
+-- exact in every kind.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, F16, BF16, I8, U8, I32, (!));
+
+fn zeros(n : Int) -> Unique (Dense F32) { D.new n }
+
+-- The length of a unique array, and its size once frozen.
+fn countNew(n : Int) -> Int {
+  match D.lengthU (zeros n) {
+    (u, k) => k * 100 + D.size (freeze u);
+  }
+}
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.5, -2.0, 0.25, 3.0]);
+  printInt (D.length x);
+  printInt (D.size x);
+  printInt (D.elemCode x);
+  print (D.toList x);
+  printFloat (x ! 1);
+  print (D.get x 0);
+  print (D.get x 4);
+  let y = freeze (D.write (D.write (D.thaw x) 2 9.5) 0 0.5);
+  print (D.toList y);
+  print (D.toList x);
+  let h : Dense F16 = freeze (D.convert x);
+  printInt (D.size h);
+  printInt (D.elemCode h);
+  print (D.toList h);
+  let b : Dense BF16 = freeze (D.convert h);
+  printInt (D.elemCode b);
+  print (D.toList b);
+  printInt (D.byteAt x 3);
+  printInt (D.byteAt h 1);
+  let z = freeze (zeros 3);
+  print (D.toList z);
+  let m = freeze (D.modify (D.thaw z) 1 (\v => v + 2.5));
+  print (D.toList m);
+  let n8 : Dense I8 = freeze (D.fromListI [1, -2, 127, 200]);
+  print (D.toListI n8);
+  let u8 : Dense U8 = freeze (D.fromListI [1, 255, 256, -1]);
+  print (D.toListI u8);
+  printInt (D.elemCode u8);
+  let w : Dense I32 = freeze (D.writeI (D.fromListI [70000, -5]) 1 (0 - 9));
+  print (D.toListI w);
+  printInt (D.indexI w 0);
+  printInt (D.size w);
+  let t : Dense U8 = freeze (D.fromBytes "AZ");
+  print (D.toListI t);
+  printInt (countNew 5);
+  path <- D.kernelPath;
+  print (path == "scalar" || path == "avx2" || path == "neon")
+}

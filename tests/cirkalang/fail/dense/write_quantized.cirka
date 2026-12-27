@@ -1,0 +1,10 @@
+-- A quantized element is never written alone (19-dense-simd.md §4.1):
+-- `write` needs `FloatElem`, which `Q4_0` does not have.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, Q4_0);
+
+fn blocks(n : Int) -> Unique (Dense Q4_0) { D.new n }
+
+fn main() -> IO () { printInt (D.length (freeze (D.write (blocks 32) 0 1.0))) }

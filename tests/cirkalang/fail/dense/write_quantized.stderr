@@ -1,0 +1,6 @@
+error[E1253]: no instance for `FloatElem Q4_0`
+  --> tests/cirkalang/fail/dense/write_quantized.cirka:10:50
+   |
+10 | fn main() -> IO () { printInt (D.length (freeze (D.write (blocks 32) 0 1.0))) }
+   |                                                  ^^^^^^^
+   = help: add an `impl`, or a constraint to the signature

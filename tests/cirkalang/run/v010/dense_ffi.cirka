@@ -1,0 +1,33 @@
+-- Dense arrays and C (FEAT-0328, 19-dense-simd.md §4.6): C reads the data
+-- of an array at its address (`touch` keeps the array alive until then),
+-- and elements are copied to C memory and back; the load into a shared
+-- array writes a copy.
+module Main;
+
+import Foreign;
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+extern "C" {
+  fn sum_f32_x4(CLong, CLong) -> IO CLong;
+  fn buf_new(CLong) -> IO CLong;
+  fn buf_double_f32(CLong, CLong) -> IO ();
+  fn buf_free(CLong) -> IO ();
+}
+
+fn cl(n : Int) -> CLong { MkCLong n }
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.5, 2.25, -0.5, 4.0]);
+  s <- sum_f32_x4 (cl (D.addr x)) (cl (D.length x));
+  D.touch x;
+  print (fromCLong s);
+  buf <- buf_new (cl 16);
+  let p = fromCLong buf;
+  D.store x 1 3 p;
+  buf_double_f32 buf (cl 3);
+  y <- D.load x 0 3 p;
+  print (D.toList y);
+  print (D.toList x);
+  buf_free buf
+}

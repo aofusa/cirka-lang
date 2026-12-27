@@ -1,0 +1,7 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/dense/int_into_float.cirka:12:70
+   |
+12 | fn main() -> IO () { printInt (D.length (freeze (D.write (zeros 4) 0 one))) }
+   |                                                                      ^^^
+   = note: expected `Float`
+   = note:    found `Int`
