@@ -171,6 +171,13 @@ void   *cirka_thread_join(void *handle);
 int64_t cirka_thread_id(void);
 int64_t cirka_thread_yield(void);
 int64_t cirka_cpu_count(void);
+/* Calls f(a0, a1, a2, a3) on the process's first thread and returns its
+ * result (21-gui-input-audio.md §6.1): served by the first thread on macOS
+ * when the runtime started the program, in place otherwise. f takes up to
+ * 4 integer or pointer arguments; the result's upper bits are unspecified
+ * (truncate it to f's result type: the low 8 bits of a bool). */
+uint64_t cirka_main_thread_call(uint64_t (*f)(uint64_t, uint64_t, uint64_t, uint64_t),
+                                uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
 void   *cirka_mvar_new(void *v);
 void   *cirka_mvar_new_empty(void);
 void   *cirka_mvar_take(void *m);

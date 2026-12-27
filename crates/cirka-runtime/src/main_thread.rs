@@ -270,6 +270,42 @@ impl Default for Queue {
     }
 }
 
+/// Calls the C function `f` with `a0` to `a3` on the process's first
+/// thread, waits for it to end and returns its result
+/// (21-gui-input-audio.md §6.1). For C libraries that must be called on
+/// the first thread (Cocoa's windows and events on macOS).
+///
+/// - On macOS, when the runtime started the program, the first thread
+///   serves the calls while `main` runs ([`FIRST`], `start.rs`).
+/// - Everywhere else (Linux, Windows, a library's outputs whose `main` is
+///   the host's, the unit tests), and when the first thread itself calls,
+///   `f` runs in place on the calling thread: the call never hangs.
+///
+/// `f` takes up to 4 integer or pointer arguments (no floating-point
+/// arguments, no structures); unused arguments are ignored. Its result is
+/// an integer, a pointer or a `bool`. **The upper bits of the result are
+/// unspecified**: the caller truncates it to the width of `f`'s C result
+/// type (the low 8 bits of a `bool`, the low 32 bits of an `int`).
+///
+/// # Safety
+/// `f` must be a C function of that shape, and calling it with these
+/// arguments on the first thread (or on the calling thread) must be sound.
+/// A null `f` ends the program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_main_thread_call(
+    f: Option<CFn>,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+) -> u64 {
+    let Some(f) = f else {
+        crate::io::fatal(b"cirka: cirka_main_thread_call: null function", 2)
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { FIRST.call(f, [a0, a1, a2, a3]) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +508,71 @@ mod tests {
             assert!(!q.is_serving());
             assert!(served.load(Ordering::Relaxed) <= N * M);
         }
+    }
+
+    /// Returns a full 64-bit value made from its arguments.
+    unsafe extern "C" fn mix(a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+        (a0 ^ a1.rotate_left(16) ^ a2.rotate_left(32) ^ a3.rotate_left(48)) | (thread_no() << 56)
+    }
+
+    #[test]
+    fn main_thread_call_runs_in_place_with_the_full_result() {
+        // Nothing serves the first thread's queue in the unit tests (on
+        // Linux and Windows, nothing ever does): the call runs here.
+        assert!(!FIRST.is_serving());
+        let (caller, ran) = within("the call", || {
+            // SAFETY: `where_am_i` takes and returns integers.
+            (thread_no(), unsafe {
+                cirka_main_thread_call(Some(where_am_i), 0, 0, 0, 0)
+            })
+        });
+        assert_eq!(ran, caller);
+        let args = [
+            0x0123_4567_89ab_cdef,
+            0xfedc_ba98_7654_3210,
+            u64::MAX,
+            0x8000_0000_0000_0001,
+        ];
+        let (caller, r) = within("the call with arguments", move || {
+            // SAFETY: `mix` takes and returns integers.
+            (thread_no(), unsafe {
+                cirka_main_thread_call(Some(mix), args[0], args[1], args[2], args[3])
+            })
+        });
+        // SAFETY: as above.
+        let want = unsafe { mix(args[0], args[1], args[2], args[3]) } & !(0xff << 56);
+        assert_eq!(r & !(0xff << 56), want);
+        assert_eq!(r >> 56, caller & 0xff);
+    }
+
+    /// Stands for a C function returning `bool` (true): the ABI returns it
+    /// in the low 8 bits of the register and leaves the upper bits
+    /// unspecified, here made non-zero. (Calling a Rust function declared
+    /// with a `bool` result through a `u64` pointer would be undefined
+    /// behaviour in Rust, so the test writes the register's bits itself.)
+    unsafe extern "C" fn c_bool_true(_: u64, _: u64, _: u64, _: u64) -> u64 {
+        0x5a5a_5a5a_5a5a_5a01
+    }
+
+    /// As [`c_bool_true`], for false.
+    unsafe extern "C" fn c_bool_false(_: u64, _: u64, _: u64, _: u64) -> u64 {
+        0xa5a5_a5a5_a5a5_a500
+    }
+
+    #[test]
+    fn main_thread_call_results_are_truncated_by_the_caller() {
+        // SAFETY: both take and return integers.
+        let (t, f) = unsafe {
+            (
+                cirka_main_thread_call(Some(c_bool_true), 0, 0, 0, 0),
+                cirka_main_thread_call(Some(c_bool_false), 0, 0, 0, 0),
+            )
+        };
+        // The upper bits come back as they were: only the low 8 bits are
+        // the `bool`.
+        assert_ne!(t >> 8, 0);
+        assert_ne!(f, 0);
+        assert_eq!(t as u8, 1);
+        assert_eq!(f as u8, 0);
     }
 }
