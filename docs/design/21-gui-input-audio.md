@@ -249,6 +249,7 @@ setTextInput : Window s -> Bool -> VkIO s ()         -- 文字の入力の事象
 - 大きさの変化 (`Resized`) と最小化 (`Minimized`) を `events` が返すとき、`Gui` はスワップチェーンに古い印を付ける (`markStale`)。利用者は何もしなくてよい。最小化も印を付けるのは、WSI が大きさを作り直しのときにだけ読むからである (印がないと、次の `beginFrame` が古い大きさのフレームを返す)。復帰は WSI が自分で気づく (§4.3)。
 - `Window s` は作ったスレッドを覚え、ほかのスレッドから使うと `Invalid "the window belongs to another thread"` にする (§6.1)。
   今の CirkaLang では、この検査に利用者の計算は届かない: `Window s` を使う関数は `VkIO s` で、`VkIO s` を `IO` にする公開の関数がない (`spawn` は `IO` だけを受け取る) ので、ほかのスレッドで `Window s` を使う計算を書けない。検査は守りとして残し、試験は書かない (P4-4b。§8.1)。
+  後の単位が `VkIO` から `IO` への公開の道を足すときは、同じ単位でほかのスレッドから使う試験 (ネイティブだけ、`skip-backend: interp`) も足す。
 
 ### 5.3 フレームの繰り返し
 
@@ -261,6 +262,7 @@ loop : Window s -> st -> (Tick s -> st -> VkIO s (st, List (Step s), Control)) -
 - 1 回りは `events` → `beginFrame` → 利用者の関数 → `present`。`Quit` が返るまで回る。
 - 最小化 (`Nothing`) のとき、`Tick` にフレームがないので、利用者はそのフレームの描画先を得られない。利用者が返す `steps` は提示なしの投入 (`execute`。空なら何もしない) として実行する (P4-4b)。前のフレームから持っている描画先は P4-4a のとおり最小化の間も生きていて使える (`vulkan_wsi_errors`)。大きさが変わって退役していれば `Invalid`。裏方は 1 フレームの時間まで事象を待ち (`SDL_WaitEventTimeout`)、空回りしない。ヘッドレスは仮想の時計を 1 フレーム進める。
 - 時刻: SDL は `SDL_GetTicksNS`、ヘッドレスは §3.2 の仮想の時計。ゲームの更新は固定の刻みで行うことを推める (Phase 5)。
+- 1 回りから次の回りへは末尾呼び出しで進む (`VkIO` の `>>=` を通る)。何時間も回るアプリの繰り返しでスタックが伸びないことを `gui_headless_long_loop` (1 MiB ではなく 4 MiB のスタックで 200000 回り、ネイティブだけ) で確かめる (P4-4b)。
 - 速さの調整は提示の方式で行う (`Vsync` は FIFO で表示に合わせて待つ)。それ以上の調整 (上限の fps) は Phase 5。
 
 ### 5.4 描画
@@ -382,6 +384,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | `gui_headless_frames` | P4-4b | `Gui.loop` で 2D (スプライト) と 3D (メッシュ) をウィンドウに描き、フレームの番号と仮想の時刻、代表の画素を印字 |
 | `gui_headless_input` | P4-4b | 台本のキー (記号・物理・修飾・繰り返し)・文字・マウス (ボタン・移動・ホイール)・ゲームパッド (追加・ボタン・軸・取り外し)・大きさの変化・最小化と復帰・閉じる要求を、届いた順に印字。マウスの位置にスプライトを描き、その画素を確かめる |
 | `gui_headless_errors` | P4-4b | `noDisplay` の `NoWindowSystem`、`FaultAt` によるデバイスと面の喪失 (以後も誤り、漏れ 0)、実行中の大きさの変化。別のスレッドから使う試験は書けない (§5.2) |
+| `gui_headless_long_loop` | P4-4b | `skip-backend: interp`、`CIRKA_STACK_SIZE=4M`。最小化のまま `loop` を 200000 回り回し、回りの数・フレームの数 (0)・最後の時刻を印字する (スタックが回りごとに伸びない) |
 | `gui_headless_audio` | P4-4c | Vulkan なし。正確な値の矩形波を押し込み、フレームごとの取り出し・受け皿の値・不足の数・容量での受け取りの数・切り詰め (2.0 → 1.0、NaN → 0)・長さの誤り。`Audio` を捨てても漏れない |
 | `gui_window_audio` | P4-4c | ウィンドウの繰り返しと音声を一緒に。フレームごとに目標まで押し込み、仮想の装置の消費とフレームの数が合う |
 | `gui_net_together` | P4-4c | `skip-backend: interp`。ウィンドウの繰り返し (`main` のスレッド) と、別のスレッドのイベントループのループバックの TCP の往復を `Chan` でつなぐ。決まったフレームで送り、応答を受けたフレームの番号と内容を印字 |

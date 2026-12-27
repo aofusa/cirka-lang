@@ -3,8 +3,9 @@
 -- §7):
 -- - without a window system (`noDisplay`), `withWindow` gives
 --   `NoWindowSystem` with `ENODEV` (19) and does not run its computation;
--- - a frame older than the current one is not presented (`Invalid`), and
---   the current one still is;
+-- - a frame older than the current one is not presented (`Invalid`), nor
+--   a step that draws to a target retired by a change of size in frame 1
+--   (`Invalid`), and the current frame still is;
 -- - a device lost in frame 2 (`FaultAt 2 LoseDevice`): `beginFrame` gives
 --   `VK_ERROR_DEVICE_LOST` (-4), and so do the next `beginFrame` and
 --   `present` (the window stays lost); `fromVkError` makes it
@@ -98,6 +99,7 @@ fn lostDevice(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (Li
   _e1 <- G.events w;
   f1 <- frameOf w;
   older <- Vk.attempt (G.present w f0 (clear f1));
+  retired <- Vk.attempt (G.present w f1 (clear f0));
   ok1 <- G.present w f1 (clear f1);
   _e2 <- G.events w;
   lost1 <- Vk.attempt (G.beginFrame w);
@@ -106,6 +108,7 @@ fn lostDevice(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (Li
   pure
     (("device: frame 0 presented: " ++ show ok0)
       :: ("device: an older frame: " ++ resultText older)
+      :: ("device: a retired target: " ++ resultText retired)
       :: ("device: frame 1 presented: " ++ show ok1)
       :: ("device: beginFrame in frame 2: " ++ resultText lost1)
       :: ("device: beginFrame again: " ++ resultText lost2)
@@ -194,7 +197,7 @@ fn main() -> IO () do {
   mapM_ putStrLn (report "no display" r1);
   r2 <-
     G.withWindow
-      (H.backend (H.FaultAt 2 H.LoseDevice :: Nil) H.settings)
+      (H.backend (H.At 1 (G.Resized 30 20 :: Nil) :: H.FaultAt 2 H.LoseDevice :: Nil) H.settings)
       (options "gui_headless_errors")
       (Vk.options "gui_headless_errors")
       lostDevice;
