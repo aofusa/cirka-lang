@@ -3871,3 +3871,26 @@ fn cirkalang_json_diagnostics() {
         out.stderr
     );
 }
+
+/// The shaders of the Vulkan library (`lib/cirkalang/vulkan/shaders/`,
+/// FEAT-0331) and the copies that the Vulkan tests compile
+/// (`<test>.<name>.comp` next to a test, which the harness compiles for the
+/// test's C helper) are the same files.
+#[test]
+fn vulkan_shader_copies_match_the_library() {
+    let root = repo_root();
+    let originals = root.join("lib/cirkalang/vulkan/shaders");
+    let tests = root.join("tests/cirkalang/run/v010");
+    let copies = [
+        ("matmul.comp", "vulkan_matmul.matmul.comp"),
+        ("attention.comp", "vulkan_attention.attention.comp"),
+    ];
+    for (original, copy) in copies {
+        let want = std::fs::read_to_string(originals.join(original)).unwrap();
+        let got = std::fs::read_to_string(tests.join(copy)).unwrap();
+        assert_eq!(
+            got, want,
+            "{copy} differs from lib/cirkalang/vulkan/shaders/{original}"
+        );
+    }
+}

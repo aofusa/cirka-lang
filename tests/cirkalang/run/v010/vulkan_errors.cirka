@@ -1,0 +1,144 @@
+-- requires: vulkan
+-- Wrong uses of the Vulkan library stop with a `VkError`, never with a
+-- crash and never with a message of the validation layer (FEAT-0331,
+-- 15-gpu-and-remote.md §2.4): a wrong size, a bad shader, a wrong number or
+-- kind of buffers and push constants, a bad workgroup count, too many
+-- buffers. Each is checked before anything reaches Vulkan, so the
+-- validation layer, which is on, stays silent. `attempt` goes on after an
+-- error, and the device works as before at the end.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+
+extern "C" {
+  fn axpbCode() -> Ptr CUInt = "&axpb_spv";
+  fn axpb_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn floats(xs : List Int) -> List CFloat { map (\x => MkCFloat (toFloat x)) xs }
+
+fn describe[implicit a : Type](label : String, r : Result Vk.VkError a) -> String {
+  match r {
+    Ok _ => label ++ ": ok";
+    Err e => label ++ ": " ++ show e;
+  }
+}
+
+fn unfloat(x0 : CFloat) -> Float {
+  match x0 {
+    MkCFloat x => x;
+  }
+}
+
+-- What the shader writes with the push constants of `pushes`.
+fn expected(xs : List CFloat) -> List CFloat {
+  map (\x => MkCFloat (2.0 * unfloat x + 0.5)) xs
+}
+
+fn kinds() -> List Vk.PushKind { Vk.WordInt :: Vk.WordFloat :: Vk.WordFloat :: Vk.WordInt :: Nil }
+
+fn pushes() -> List Vk.Push {
+  Vk.PushInt 4 :: Vk.PushFloat 2.0 :: Vk.PushFloat 0.5 :: Vk.PushInt 1 :: Nil
+}
+
+fn floatBuffer[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.Buffer s CFloat) {
+  Vk.buffer g n
+}
+
+fn floatDevice[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.DeviceBuffer s CFloat) {
+  Vk.deviceBuffer g n
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- Vk.pipelineWith g code 2 kinds;
+  a <- Vk.fromList g (floats (range 1 4));
+  b <- floatBuffer g 4;
+  big <- floatBuffer g 8;
+  dev4 <- floatDevice g 4;
+  dev8 <- floatDevice g 8;
+  let ok = Vk.arg a :: Vk.arg b :: Nil;
+  e1 <- Vk.attempt (floatBuffer g 0);
+  e2 <- Vk.attempt (floatDevice g 0);
+  e3 <- Vk.attempt (Vk.write a (floats (range 1 5)));
+  e4 <- Vk.attempt (Vk.upload g dev4 (floats (range 1 5)));
+  e5 <- Vk.attempt (Vk.execute g (Vk.copyToDevice big dev4 :: Nil));
+  e6 <- Vk.attempt (Vk.execute g (Vk.copyFromDevice dev8 b :: Nil));
+  e7 <- Vk.attempt (Vk.execute g (Vk.copyDevice dev4 dev8 :: Nil));
+  e8 <- Vk.attempt (Vk.submit g Nil);
+  e9 <- Vk.attempt (Vk.execute g (Vk.run p (Vk.arg a :: Nil) pushes 1 1 1 :: Nil));
+  e10 <- Vk.attempt (Vk.execute g (Vk.run p ok (Vk.PushInt 4 :: Nil) 1 1 1 :: Nil));
+  e11 <-
+    Vk.attempt
+      (Vk.execute
+        g
+        (Vk.run
+          p
+          ok
+          (Vk.PushFloat 4.0 :: Vk.PushFloat 2.0 :: Vk.PushFloat 0.5 :: Vk.PushInt 1 :: Nil)
+          1
+          1
+          1
+          :: Nil));
+  e12 <- Vk.attempt (Vk.execute g (Vk.run p ok pushes 0 1 1 :: Nil));
+  e13 <- Vk.attempt (Vk.execute g (Vk.run p ok pushes 1 65536 1 :: Nil));
+  e14 <- Vk.attempt (Vk.dispatch g p (Vk.arg a :: Nil) pushes 1 1 1);
+  e15 <- Vk.attempt (Vk.pipelineWith g (Vk.spirvWords Nil) 2 kinds);
+  e16 <- Vk.attempt (Vk.pipelineWith g (Vk.spirvWords (MkCUInt 119734787 :: Nil)) 2 kinds);
+  e17 <-
+    Vk.attempt
+      (Vk.pipelineWith
+        g
+        (Vk.spirvWords (map MkCUInt (0 :: 0 :: 0 :: 0 :: 0 :: 0 :: Nil)))
+        2
+        kinds);
+  e18 <- Vk.attempt (Vk.pipelineWith g code 17 kinds);
+  e19 <- Vk.attempt (Vk.pipelineWith g code 2 (map (\_ => Vk.WordAny) (range 1 33)));
+  -- Nothing was left in flight, claimed or half-made: the same buffers work.
+  Vk.execute g (Vk.run p ok pushes 1 1 1 :: Nil);
+  ys <- Vk.read b;
+  pure
+    (describe "buffer of 0 elements" e1
+      :: describe "device buffer of 0 elements" e2
+      :: describe "write too many" e3
+      :: describe "upload too many" e4
+      :: describe "copy to the device, sizes differ" e5
+      :: describe "copy from the device, sizes differ" e6
+      :: describe "copy between device buffers, sizes differ" e7
+      :: describe "no steps" e8
+      :: describe "too few buffers" e9
+      :: describe "too few push constants" e10
+      :: describe "a float for an int" e11
+      :: describe "no workgroups" e12
+      :: describe "too many workgroups" e13
+      :: describe "dispatch, too few buffers" e14
+      :: describe "shader, no words" e15
+      :: describe "shader, one word" e16
+      :: describe "shader, no magic number" e17
+      :: describe "17 buffers" e18
+      :: describe "33 push constants" e19
+      :: ("after the errors: " ++ show (ys == expected (floats (range 1 4))))
+      :: Nil)
+}
+
+fn badFile(path : String, erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s () do {
+  sh <- Vk.spirvFile path;
+  pure ()
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_errors") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  };
+  e0 <- Vk.withGpu (Vk.options "vulkan_errors") (badFile "/nonexistent/shader.spv");
+  print e0;
+  e00 <- Vk.withGpu (Vk.options "vulkan_errors") (badFile "/dev/null");
+  print e00
+}

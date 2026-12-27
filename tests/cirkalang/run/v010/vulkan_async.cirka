@@ -1,0 +1,307 @@
+-- requires: vulkan
+-- Asynchronous submissions (FEAT-0331, 15-gpu-and-remote.md §2.4.2 to
+-- §2.4.4) on the device of the Docker image (Mesa lavapipe) with the
+-- validation layer, which reports wrong uses of Vulkan on the standard
+-- output. Two submissions in flight together, waited for in either order;
+-- polling to the end; buffers in flight, which the host and other
+-- submissions cannot use in a conflicting way (and that a failed claim
+-- gives back); many submissions through the descriptor pool and the
+-- fences, one at a time and 40 at once. Then two computations that end
+-- with a submission still running: a `Pending` that is never waited for,
+-- and an early exit with an error. The device is destroyed after the GPU
+-- is idle, so the validation layer reports nothing, and the device works
+-- again afterwards.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+
+extern "C" {
+  fn axpbCode() -> Ptr CUInt = "&axpb_spv";
+  fn axpb_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn floats(xs : List Int) -> List CFloat { map (\x => MkCFloat (toFloat x)) xs }
+
+fn unfloat(x0 : CFloat) -> Float {
+  match x0 {
+    MkCFloat x => x;
+  }
+}
+
+fn describe[implicit a : Type](r : Result Vk.VkError a) -> String {
+  match r {
+    Ok _ => "ok";
+    Err e => show e;
+  }
+}
+
+fn groups(n : Int) -> Int { (n + 63) / 64 }
+
+fn kinds() -> List Vk.PushKind { Vk.WordInt :: Vk.WordFloat :: Vk.WordFloat :: Vk.WordInt :: Nil }
+
+-- n, alpha = 2, beta = 0.5, iters: x becomes 2x + 0.5, `iters` times.
+fn pushes(n : Int, iters : Int) -> List Vk.Push {
+  Vk.PushInt n :: Vk.PushFloat 2.0 :: Vk.PushFloat 0.5 :: Vk.PushInt iters :: Nil
+}
+
+fn affine(iters : Int, x : Float) -> Float {
+  if (iters <= 0) { x } else { affine (iters - 1) (2.0 * x + 0.5) }
+}
+
+fn expected(iters : Int, xs : List CFloat) -> List CFloat {
+  map (\x => MkCFloat (affine iters (unfloat x))) xs
+}
+
+fn floatBuffer[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.Buffer s CFloat) {
+  Vk.buffer g n
+}
+
+fn axpb[implicit s : _](g : Vk.Gpu s, code : Vk.Shader) -> Vk.VkIO s (Vk.Pipeline s) {
+  Vk.pipelineWith g code 2 kinds
+}
+
+fn step[implicit s : _](
+  p : Vk.Pipeline s,
+  x : Vk.Arg s,
+  y : Vk.Arg s,
+  n : Int,
+  iters : Int
+) -> Vk.Step s { Vk.run p (x :: y :: Nil) (pushes n iters) (groups n) 1 1 }
+
+-- ---- two submissions in flight ----
+
+fn waitBoth[implicit s : _](g : Vk.Gpu s, a : Vk.Pending s, b : Vk.Pending s) -> Vk.VkIO s () do {
+  Vk.wait g a;
+  Vk.wait g b
+}
+
+fn overlap[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s,
+  firstFirst : Bool
+) -> Vk.VkIO s Bool do {
+  let n = 1000;
+  let xs1 = floats (range 1 n);
+  let xs2 = floats (range 1001 2000);
+  a1 <- Vk.fromList g xs1;
+  a2 <- Vk.fromList g xs2;
+  b1 <- floatBuffer g n;
+  b2 <- floatBuffer g n;
+  s1 <- Vk.submit g (step p (Vk.argRead a1) (Vk.arg b1) n 1 :: Nil);
+  s2 <- Vk.submit g (step p (Vk.argRead a2) (Vk.arg b2) n 3 :: Nil);
+  if (firstFirst) { waitBoth g s1 s2 } else { waitBoth g s2 s1 };
+  r1 <- Vk.read b1;
+  r2 <- Vk.read b2;
+  pure (r1 == expected 1 xs1 && r2 == expected 3 xs2)
+}
+
+-- ---- polling ----
+
+fn pollEnd[implicit s : _](g : Vk.Gpu s, p : Vk.Pending s) -> Vk.VkIO s () do {
+  done <- Vk.poll g p;
+  if (done) { pure () } else { pollEnd g p }
+}
+
+fn polling[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s) -> Vk.VkIO s Bool do {
+  let n = 4096;
+  let xs = floats (range 1 n);
+  a <- Vk.fromList g xs;
+  b <- floatBuffer g n;
+  s1 <- Vk.submit g (step p (Vk.argRead a) (Vk.arg b) n 1 :: Nil);
+  pollEnd g s1;
+  again <- Vk.poll g s1;
+  Vk.wait g s1;
+  ys <- Vk.read b;
+  pure (again && ys == expected 1 xs)
+}
+
+-- ---- buffers in flight ----
+
+fn guarded[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s) -> Vk.VkIO s (List String) do {
+  let n = 1000;
+  let xs = floats (range 1 n);
+  a <- Vk.fromList g xs;
+  b <- floatBuffer g n;
+  c <- floatBuffer g n;
+  s1 <- Vk.submit g (step p (Vk.argRead a) (Vk.arg b) n 1 :: Nil);
+  e1 <- Vk.attempt (Vk.read b);
+  e2 <- Vk.attempt (Vk.write b xs);
+  e3 <- Vk.attempt (Vk.submit g (step p (Vk.argRead a) (Vk.arg b) n 1 :: Nil));
+  e4 <- Vk.attempt (Vk.submit g (step p (Vk.argRead b) (Vk.arg c) n 1 :: Nil));
+  e5 <- Vk.attempt (Vk.read a);
+  e6 <- Vk.attempt (Vk.write a xs);
+  e7 <- Vk.attempt (Vk.submit g (step p (Vk.argRead a) (Vk.arg b) n 1 :: Nil));
+  Vk.wait g s1;
+  ys <- Vk.read b;
+  e8 <- Vk.attempt (Vk.write a xs);
+  e9 <- Vk.attempt (Vk.write b xs);
+  s2 <- Vk.submit g (step p (Vk.argRead a) (Vk.arg c) n 1 :: Nil);
+  Vk.wait g s2;
+  zs <- Vk.read c;
+  Vk.wait g s2;
+  pure
+    (("read what a shader writes: " ++ describe e1)
+      :: ("write what a shader writes: " ++ describe e2)
+      :: ("second writer: " ++ describe e3)
+      :: ("reader of what a shader writes: " ++ describe e4)
+      :: ("read what a shader reads: " ++ describe e5)
+      :: ("write what a shader reads: " ++ describe e6)
+      :: ("a claim that fails in the middle: " ++ describe e7)
+      :: ("write after the wait, input: " ++ describe e8)
+      :: ("write after the wait, output: " ++ describe e9)
+      :: ("results: " ++ show (ys == expected 1 xs && zs == expected 1 xs))
+      :: Nil)
+}
+
+-- ---- the pool and the fences ----
+
+fn repeated[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s,
+  a : Vk.Buffer s CFloat,
+  b : Vk.Buffer s CFloat,
+  left : Int
+) -> Vk.VkIO s () {
+  if (left <= 0) {
+    pure ()
+  } else {
+    Vk.execute g (step p (Vk.argRead a) (Vk.arg b) 64 1 :: Nil)
+      >> repeated g p a b (left - 1)
+  }
+}
+
+fn oneByOne[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 64);
+  a <- Vk.fromList g xs;
+  b <- floatBuffer g 64;
+  repeated g p a b 150;
+  ys <- Vk.read b;
+  pure (ys == expected 1 xs)
+}
+
+fn outputs[implicit s : _](
+  g : Vk.Gpu s,
+  k : Int,
+  n : Int
+) -> Vk.VkIO s (List (Vk.Buffer s CFloat)) {
+  if (k <= 0) { pure Nil } else { moreOutputs g k n }
+}
+
+fn moreOutputs[implicit s : _](
+  g : Vk.Gpu s,
+  k : Int,
+  n : Int
+) -> Vk.VkIO s (List (Vk.Buffer s CFloat)) do {
+  b <- floatBuffer g n;
+  bs <- outputs g (k - 1) n;
+  pure (b :: bs)
+}
+
+fn submitEach[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s,
+  a : Vk.Buffer s CFloat,
+  x1 : List (Vk.Buffer s CFloat)
+) -> Vk.VkIO s (List (Vk.Pending s)) {
+  match x1 {
+    Nil => pure Nil;
+    b :: bs => do {
+      q <- Vk.submit g (step p (Vk.argRead a) (Vk.arg b) 64 1 :: Nil);
+      qs <- submitEach g p a bs;
+      pure (q :: qs)
+    };
+  }
+}
+
+fn allEqual[implicit s : _](x1 : List (Vk.Buffer s CFloat), want : List CFloat) -> Vk.VkIO s Bool {
+  match x1 {
+    Nil => pure True;
+    b :: bs => do {
+      ys <- Vk.read b;
+      rest <- allEqual bs want;
+      pure (ys == want && rest)
+    };
+  }
+}
+
+fn atOnce[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 64);
+  a <- Vk.fromList g xs;
+  bs <- outputs g 40 64;
+  ps <- submitEach g p a bs;
+  Vk.waitAll g ps;
+  allEqual bs (expected 1 xs)
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- axpb g code;
+  o1 <- overlap g p True;
+  o2 <- overlap g p False;
+  pl <- polling g p;
+  gs <- guarded g p;
+  r1 <- oneByOne g p;
+  r2 <- atOnce g p;
+  pure
+    (("overlap, first then second: " ++ show o1)
+      :: ("overlap, second then first: " ++ show o2)
+      :: ("polled to the end: " ++ show pl)
+      :: append
+        gs
+        (("150 submissions one at a time: " ++ show r1)
+          :: ("40 submissions in flight: " ++ show r2)
+          :: Nil))
+}
+
+-- ---- a submission still running when the computation ends ----
+
+-- The submission takes a while (many rounds), and nothing waits for it.
+fn heavy[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s
+) -> Vk.VkIO s (Vk.Pending s) do {
+  let n = 4096;
+  a <- Vk.fromList g (floats (range 1 n));
+  b <- floatBuffer g n;
+  Vk.submit g (step p (Vk.argRead a) (Vk.arg b) n 400 :: Nil)
+}
+
+fn dropped(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s String do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- axpb g code;
+  _pending <- heavy g p;
+  pure "the pending value is dropped"
+}
+
+fn earlyExit(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s String do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- axpb g code;
+  _pending <- heavy g p;
+  Vk.throw (Vk.Invalid "early exit while a submission is in flight")
+}
+
+-- After both, the device is as good as before.
+fn afterwards(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s Bool do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- axpb g code;
+  overlap g p True
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_async") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  };
+  d <- Vk.withGpu (Vk.options "vulkan_async") dropped;
+  print d;
+  e <- Vk.withGpu (Vk.options "vulkan_async") earlyExit;
+  print e;
+  f <- Vk.withGpu (Vk.options "vulkan_async") afterwards;
+  print f
+}

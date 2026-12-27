@@ -1,0 +1,155 @@
+-- requires: vulkan
+-- Device-local buffers and staging transfers (FEAT-0331, 15-gpu-and-remote.md
+-- §2.4.1) on the device of the Docker image (Mesa lavapipe) with the
+-- validation layer, which reports wrong uses of Vulkan on the standard
+-- output. Every transfer goes through vkCmdCopyBuffer, even where the
+-- device has memory that is both device-local and host-visible: a round trip
+-- to device-local memory and back, a compute shader that reads and writes
+-- device-local memory, a copy, upload, run and download in one submission,
+-- and a copy between device buffers. The sizes are not multiples of the
+-- workgroup size (64), and the values are exact in 32 bits.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+
+extern "C" {
+  fn axpbCode() -> Ptr CUInt = "&axpb_spv";
+  fn axpb_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn floats(xs : List Int) -> List CFloat { map (\x => MkCFloat (toFloat x)) xs }
+
+fn unfloat(x0 : CFloat) -> Float {
+  match x0 {
+    MkCFloat x => x;
+  }
+}
+
+fn sizes() -> List Int { 1 :: 63 :: 64 :: 65 :: 1000 :: 4099 :: Nil }
+
+fn groups(n : Int) -> Int { (n + 63) / 64 }
+
+fn kinds() -> List Vk.PushKind { Vk.WordInt :: Vk.WordFloat :: Vk.WordFloat :: Vk.WordInt :: Nil }
+
+-- n, alpha = 2, beta = 0.5, iters = 1.
+fn pushes(n : Int) -> List Vk.Push {
+  Vk.PushInt n :: Vk.PushFloat 2.0 :: Vk.PushFloat 0.5 :: Vk.PushInt 1 :: Nil
+}
+
+fn expected(xs : List CFloat) -> List CFloat {
+  map (\x => MkCFloat (2.0 * unfloat x + 0.5)) xs
+}
+
+fn floatBuffer[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.Buffer s CFloat) {
+  Vk.buffer g n
+}
+
+fn floatDevice[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.DeviceBuffer s CFloat) {
+  Vk.deviceBuffer g n
+}
+
+-- Up to device-local memory and back.
+fn roundTrip[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 n);
+  d <- floatDevice g n;
+  Vk.upload g d xs;
+  ys <- Vk.download g d;
+  pure (ys == xs)
+}
+
+-- The shader reads one device buffer and writes another.
+fn onDevice[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s,
+  n : Int
+) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 n);
+  dx <- floatDevice g n;
+  dy <- floatDevice g n;
+  Vk.upload g dx xs;
+  Vk.execute
+    g
+    (Vk.run p (Vk.deviceArgRead dx :: Vk.deviceArg dy :: Nil) (pushes n) (groups n) 1 1 :: Nil);
+  ys <- Vk.download g dy;
+  pure (ys == expected xs)
+}
+
+-- Copy in, run and copy out in one submission, with a staging buffer that
+-- the next round reuses.
+fn chained[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.Pipeline s,
+  n : Int
+) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 n);
+  stage <- Vk.fromList g xs;
+  out <- floatBuffer g n;
+  dx <- floatDevice g n;
+  dy <- floatDevice g n;
+  Vk.execute
+    g
+    (Vk.copyToDevice stage dx
+      :: Vk.run p (Vk.deviceArgRead dx :: Vk.deviceArg dy :: Nil) (pushes n) (groups n) 1 1
+      :: Vk.copyFromDevice dy out
+      :: Nil);
+  first <- Vk.read out;
+  let more = floats (map (\i => 3 * i) (range 1 n));
+  Vk.write stage more;
+  Vk.execute
+    g
+    (Vk.copyToDevice stage dx
+      :: Vk.run p (Vk.deviceArgRead dx :: Vk.deviceArg dy :: Nil) (pushes n) (groups n) 1 1
+      :: Vk.copyFromDevice dy out
+      :: Nil);
+  second <- Vk.read out;
+  pure (first == expected xs && second == expected more)
+}
+
+-- A copy between device buffers, then down to the host.
+fn between[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s Bool do {
+  let xs = floats (range 1 n);
+  a <- floatDevice g n;
+  b <- floatDevice g n;
+  Vk.upload g a xs;
+  Vk.execute g (Vk.copyDevice a b :: Nil);
+  ys <- Vk.download g b;
+  pure (ys == xs)
+}
+
+fn each[implicit s : _](
+  label : String,
+  f : Int -> Vk.VkIO s Bool,
+  x1 : List Int
+) -> Vk.VkIO s (List String) {
+  match x1 {
+    Nil => pure Nil;
+    n :: ns => do {
+      ok <- f n;
+      rest <- each label f ns;
+      pure ((label ++ " " ++ showInt n ++ ": " ++ show ok) :: rest)
+    };
+  }
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  code <- shader axpbCode axpb_spv_size;
+  p <- Vk.pipelineWith g code 2 kinds;
+  r1 <- each "round trip" (\n => roundTrip g n) sizes;
+  r2 <- each "on the device" (\n => onDevice g p n) sizes;
+  r3 <- each "one submission" (\n => chained g p n) sizes;
+  r4 <- each "device to device" (\n => between g n) sizes;
+  pure (concat (r1 :: r2 :: r3 :: r4 :: Nil))
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_staging") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

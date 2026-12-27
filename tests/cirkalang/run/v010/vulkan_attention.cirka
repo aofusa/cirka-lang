@@ -1,0 +1,253 @@
+-- requires: vulkan
+-- Attention of one head (lib/cirkalang/vulkan/shaders/attention.comp,
+-- FEAT-0331, 15-gpu-and-remote.md §2.4.6) against the same computation on
+-- the CPU in `Float` (f64), with and without the causal mask, with the
+-- validation layer. The inputs are multiples of 1/8. The tolerance on the
+-- outputs, which are weighted means of values below 1/2, is 2e-4
+-- (15-gpu-and-remote.md §2.4.7). The shapes include more queries than a
+-- workgroup (64) and keys longer than the queries (causal rows then see
+-- the keys up to `i + s - t`). Raw floats are not printed: they depend on
+-- the `exp` of the device.
+import Foreign;
+import Data.Borrow (Region);
+import Std.Math as M;
+import Vulkan as Vk;
+
+extern "C" {
+  fn attentionCode() -> Ptr CUInt = "&attention_spv";
+  fn attention_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+-- ---- the CPU reference ----
+
+fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  x1 : List a,
+  x2 : List b
+) -> List c {
+  match (x1, x2) {
+    (x :: xs, y :: ys) => f x y :: zipWith f xs ys;
+    (_, _) => Nil;
+  }
+}
+
+fn take[implicit a : Type](n : Int, x1 : List a) -> List a {
+  match x1 {
+    Nil => Nil;
+    x :: xs => if (n <= 0) { Nil } else { x :: take (n - 1) xs };
+  }
+}
+
+fn at(x0 : List Float, i : Int) -> Float {
+  match x0 {
+    Nil => 0.0;
+    x :: xs => if (i == 0) { x } else { at xs (i - 1) };
+  }
+}
+
+fn entry(seed : Int, i : Int, j : Int) -> Float { toFloat ((i * 5 + j * 3 + seed) % 11 - 5) / 8.0 }
+
+fn rowsOf(seed : Int, m : Int, n : Int) -> List (List Float) {
+  map (\i => map (\j => entry seed i j) (range 0 (n - 1))) (range 0 (m - 1))
+}
+
+fn dotF(xs : List Float, ys : List Float) -> Float { sum (zipWith (\x, y => x * y) xs ys) }
+
+fn softmaxAt(top : Float, xs : List Float) -> List Float {
+  normalize (map (\y => M.exp (y - top)) xs)
+}
+
+fn normalize(es : List Float) -> List Float {
+  let denom = sum es;
+  map (\e => e / denom) es
+}
+
+fn softmax(xs : List Float) -> List Float {
+  match xs {
+    Nil => Nil;
+    x :: rest => softmaxAt (foldl max x rest) xs;
+  }
+}
+
+-- How many keys the query row `i` sees.
+fn visible(causal : Bool, t : Int, s : Int, i : Int) -> Int {
+  if (causal) { max 0 (min s (i + s - t + 1)) } else { s }
+}
+
+-- The row `i` of the output.
+fn attentionRow(
+  q : List (List Float),
+  k : List (List Float),
+  v : List (List Float),
+  d : Int,
+  scale : Float,
+  count : Int,
+  i : Int
+) -> List Float {
+  let scores = map (\kr => dotF (index q i) kr * scale) (take count k);
+  let ws = softmax scores;
+  map (\c => sum (zipWith (\w, vr => w * at vr c) ws v)) (range 0 (d - 1))
+}
+
+fn index(xs : List (List Float), i : Int) -> List Float {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (i == 0) { x } else { index rest (i - 1) };
+  }
+}
+
+fn attention(
+  q : List (List Float),
+  k : List (List Float),
+  v : List (List Float),
+  t : Int,
+  s : Int,
+  d : Int,
+  causal : Bool
+) -> List Float {
+  let scale = 1.0 / sqrt (toFloat d);
+  concatMap (\i => attentionRow q k v d scale (visible causal t s i) i) (range 0 (t - 1))
+}
+
+fn flat(rows : List (List Float)) -> List CFloat { map MkCFloat (concat rows) }
+
+fn allClose(tol : Float, x1 : List CFloat, x2 : List Float) -> Bool {
+  match (x1, x2) {
+    (Nil, Nil) => True;
+    (MkCFloat x :: xs, y :: ys) => abs (x - y) <= tol && allClose tol xs ys;
+    (_, _) => False;
+  }
+}
+
+-- ---- on the device ----
+
+fn groups(n : Int) -> Int { (n + 63) / 64 }
+
+fn kinds() -> List Vk.PushKind {
+  Vk.WordInt :: Vk.WordInt :: Vk.WordInt :: Vk.WordFloat :: Vk.WordInt :: Nil
+}
+
+fn pushes(t : Int, s : Int, d : Int, causal : Bool) -> List Vk.Push {
+  Vk.PushInt t
+    :: Vk.PushInt s
+    :: Vk.PushInt d
+    :: Vk.PushFloat (1.0 / sqrt (toFloat d))
+    :: Vk.PushInt (if (causal) { 1 } else { 0 })
+    :: Nil
+}
+
+fn floatDevice[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.DeviceBuffer s CFloat) {
+  Vk.deviceBuffer g n
+}
+
+fn floatBuffer[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.Buffer s CFloat) {
+  Vk.buffer g n
+}
+
+-- Q, K and V up to device-local buffers, O back.
+fn onDevice[implicit s : _](
+  g : Vk.Gpu s,
+  code : Vk.Shader,
+  t : Int,
+  s2 : Int,
+  d : Int,
+  causal : Bool
+) -> Vk.VkIO s Bool do {
+  let q = rowsOf 1 t d;
+  let k = rowsOf 2 s2 d;
+  let v = rowsOf 3 s2 d;
+  dq <- floatDevice g (t * d);
+  dk <- floatDevice g (s2 * d);
+  dv <- floatDevice g (s2 * d);
+  dout <- floatDevice g (t * d);
+  Vk.upload g dq (flat q);
+  Vk.upload g dk (flat k);
+  Vk.upload g dv (flat v);
+  p <- Vk.pipelineWith g code 4 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.deviceArgRead dq :: Vk.deviceArgRead dk :: Vk.deviceArgRead dv :: Vk.deviceArg dout :: Nil)
+      (pushes t s2 d causal)
+      (groups t)
+      1
+      1
+      :: Nil);
+  out <- Vk.download g dout;
+  pure (allClose 0.0002 out (attention q k v t s2 d causal))
+}
+
+-- The same through buffers that the host maps.
+fn onHost[implicit s : _](
+  g : Vk.Gpu s,
+  code : Vk.Shader,
+  t : Int,
+  s2 : Int,
+  d : Int,
+  causal : Bool
+) -> Vk.VkIO s Bool do {
+  let q = rowsOf 1 t d;
+  let k = rowsOf 2 s2 d;
+  let v = rowsOf 3 s2 d;
+  bq <- Vk.fromList g (flat q);
+  bk <- Vk.fromList g (flat k);
+  bv <- Vk.fromList g (flat v);
+  bo <- floatBuffer g (t * d);
+  p <- Vk.pipelineWith g code 4 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.argRead bq :: Vk.argRead bk :: Vk.argRead bv :: Vk.arg bo :: Nil)
+      (pushes t s2 d causal)
+      (groups t)
+      1
+      1
+      :: Nil);
+  out <- Vk.read bo;
+  pure (allClose 0.0002 out (attention q k v t s2 d causal))
+}
+
+fn label(t : Int, s : Int, d : Int, causal : Bool) -> String {
+  "attention t=" ++ showInt t ++ " s=" ++ showInt s ++ " d=" ++ showInt d ++ (if (causal) {
+    " causal: "
+  } else {
+    " full: "
+  })
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  code <- shader attentionCode attention_spv_size;
+  r1 <- onDevice g code 19 19 16 True;
+  r2 <- onDevice g code 19 19 16 False;
+  r3 <- onDevice g code 7 23 16 False;
+  r4 <- onDevice g code 5 12 16 True;
+  r5 <- onDevice g code 70 70 16 True;
+  r6 <- onDevice g code 1 1 8 True;
+  r7 <- onHost g code 33 40 8 True;
+  r8 <- onHost g code 33 40 8 False;
+  pure
+    ((label 19 19 16 True ++ show r1)
+      :: (label 19 19 16 False ++ show r2)
+      :: (label 7 23 16 False ++ show r3)
+      :: (label 5 12 16 True ++ show r4)
+      :: (label 70 70 16 True ++ show r5)
+      :: (label 1 1 8 True ++ show r6)
+      :: ("host buffers " ++ label 33 40 8 True ++ show r7)
+      :: ("host buffers " ++ label 33 40 8 False ++ show r8)
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_attention") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

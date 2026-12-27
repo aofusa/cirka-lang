@@ -1,0 +1,22 @@
+buffer of 0 elements: Invalid "a buffer holds at least one element"
+device buffer of 0 elements: Invalid "a buffer holds at least one element"
+write too many: Invalid "more elements than the buffer holds"
+upload too many: Invalid "more elements than the buffer holds"
+copy to the device, sizes differ: Invalid "submit: a copy between buffers of different sizes"
+copy from the device, sizes differ: Invalid "submit: a copy between buffers of different sizes"
+copy between device buffers, sizes differ: Invalid "submit: a copy between buffers of different sizes"
+no steps: Invalid "submit: no steps"
+too few buffers: Invalid "submit: the number of buffers differs from the pipeline's"
+too few push constants: Invalid "submit: the push constants differ from the pipeline's in number or kind"
+a float for an int: Invalid "submit: the push constants differ from the pipeline's in number or kind"
+no workgroups: Invalid "submit: a workgroup count is outside 1 .. 65535"
+too many workgroups: Invalid "submit: a workgroup count is outside 1 .. 65535"
+dispatch, too few buffers: Invalid "dispatch: the number of buffers differs from the pipeline's"
+shader, no words: Invalid "the shader is not SPIR-V code (it is empty)"
+shader, one word: Invalid "the shader is not SPIR-V code (its size)"
+shader, no magic number: Invalid "the shader is not SPIR-V code (its magic number)"
+17 buffers: Invalid "a pipeline has at most 16 buffers"
+33 push constants: Invalid "a pipeline has at most 32 push constants"
+after the errors: True
+Err (Invalid "cannot open /nonexistent/shader.spv")
+Err (Invalid "/dev/null is not SPIR-V code")
