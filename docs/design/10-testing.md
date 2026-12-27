@@ -500,6 +500,7 @@ ci-shards: none              # 比較だけを動かす (任意)
     そうした題材は `bench/<name>/ir.noisy` (空でない 1 つのファイル。題材の全実装に効く) で印を付ける。今は `session` だけ (ほかの題材は 1 つのスレッドで、`http-server` は命令数を測らない)。
     印のある題材は、callgrind を基準・この木とも 3 回ずつ測り (`CIRKA_BENCH_IR_NOISY_RUNS`)、表の「base Ir」「head Ir」は中央値、括弧に最小〜最大の幅を示す。
     **`Ir slow` は、この木の最小が基準の最大の 1.01 倍を超えたときだけ** 付く。幅が重なる、または重ならなくても差が 1.01 倍以内なら付かない。印のない題材は 1 回で、比が 1.01 を超えたら付く。
+    callgrind の予算 (`CIRKA_BENCH_CG_BUDGET`) を使い切ったら、追加の回は止め、それまでに測った回で比べる。
     速くなった側の印は報告にない。要約に「noisy instruction counts」の行を出す。追加の時間は、`session.cirka`・`session.cirka-direct` の callgrind が 1 回 2 回分から 3 回 2 回分になるので、各 4 回 (1 回あたり十数秒) で、ジョブ全体で 1 分ほど。
     フラグの規則は `python3 -I scripts/bench-compare-report.py --self-test` で試し、`tests/cross_build.rs` の `the_bench_report_ir_flag_rule_self_test` から動かす。
   - 判定の順は、(1) `Ir` が同じ (比 1.000 前後) なら、時間の `slow` は配置の揺らぎ (§5、FEAT-0085) を先に疑い、IR のゲート (§6.2) の結果と並べる。(2) `Ir` が増えていれば、時間の差と関係なく実際の退行。(3) どちらも出なければ退行なし。

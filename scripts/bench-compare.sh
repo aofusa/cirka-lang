@@ -360,6 +360,12 @@ for label in "${labels[@]}"; do
     ir=
     ir_base= ir_head= bad=ok
     for ((k = 0; k < runs; k++)); do
+        # The extra runs of a noisy program stop when the callgrind budget
+        # is spent; the report takes the counts measured so far.
+        if [ "$k" -gt 0 ] && [ "$SECONDS" -gt "$cg_deadline" ]; then
+            say "$label: extra callgrind runs skipped (budget) after $k"
+            break
+        fi
         callgrind_ir "$work/bin/base/$label" "$args" base
         ir_base="$ir_base${ir_base:+ }$ir"
         [ "$ir" = error ] && bad=error
