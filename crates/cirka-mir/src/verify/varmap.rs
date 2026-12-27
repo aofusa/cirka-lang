@@ -7,8 +7,8 @@
 //! Integer Maps", 1998) whose nodes are shared between versions:
 //!
 //! - a clone costs O(1); a lookup, an insertion or a removal copies one
-//!   path, at most 33 nodes (about log2 n for the dense variable numbers of
-//!   a function);
+//!   path, at most 33 nodes (about log2 n, since the keys, the ranks of a
+//!   function's definitions, are dense);
 //! - the visits are in increasing order of the keys, as for a `BTreeMap`;
 //! - the shape depends only on the keys, so two maps derived from one share
 //!   every subtree that neither changed, and `VarMap::meet` (the join of

@@ -52,14 +52,20 @@ fn mir_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Verifies `m` (compared with the reference by `verify_module`) and,
-/// when it is valid, computes `owned_at` for every function (compared by
-/// `owned_at`) at the raising points of `unwind::cleanups`, and at every
-/// instruction as a `Before` point and as an `After` point. Returns
+/// when it is valid, compares `owned_at` (`compare_owned_at`). Returns
 /// whether `m` is valid.
 fn compare(m: &Module) -> bool {
     if !verify_module(m).is_empty() {
         return false;
     }
+    compare_owned_at(m);
+    true
+}
+
+/// Computes `owned_at` for every function of `m` (compared with the
+/// reference by `owned_at`) at the raising points of `unwind::cleanups`,
+/// and at every instruction as a `Before` point and as an `After` point.
+fn compare_owned_at(m: &Module) {
     let raises = crate::unwind::may_raise(m);
     let index = m.func_index();
     let calls_raise = |g: &str| index.get(g).is_some_and(|&i| raises[i]);
@@ -81,7 +87,6 @@ fn compare(m: &Module) -> bool {
             owned_at(m, f, &points);
         }
     }
-    true
 }
 
 /// Every MIR program of the repository's `tests/mir` (the verifier's
@@ -759,10 +764,9 @@ fn random_function(rng: &mut Rng, c: &Ctors, tidy: bool) -> Function {
     f
 }
 
-/// 2,400 random functions (half tidy, so valid, half untidy) give the
+/// 2,400 random functions (half tidy, all valid, half untidy) give the
 /// same diagnostics as the reference, and the same `owned_at` results at
-/// every instruction (`compare`; for the invalid ones, after every
-/// instruction).
+/// every kind of point (`compare_owned_at`), the invalid ones too.
 #[test]
 fn verifier_matches_its_reference_on_random_functions() {
     let prelude = crate::parse(FileId(0), RANDOM_PRELUDE).expect("parse");
@@ -775,23 +779,72 @@ fn verifier_matches_its_reference_on_random_functions() {
     let mut rng = Rng(0x5eed_0281_b0b0_cafe);
     let (mut valid, mut invalid) = (0, 0);
     for i in 0..2400 {
+        let tidy = i % 2 == 0;
         let mut m = prelude.clone();
-        m.funcs.push(random_function(&mut rng, &c, i % 2 == 0));
+        m.funcs.push(random_function(&mut rng, &c, tidy));
         if compare(&m) {
             valid += 1;
         } else {
+            // A tidy function is valid by construction: otherwise the
+            // generator is stale.
+            assert!(
+                !tidy,
+                "tidy function {i} is invalid:\n{}\n{}",
+                render_errors(&verify_module(&m)),
+                crate::print_module(&m)
+            );
             invalid += 1;
-            let f = m.funcs.last().unwrap();
-            let points: Vec<Vec<Point>> = f
-                .blocks
-                .iter()
-                .map(|b| vec![Point::After; b.instrs.len()])
-                .collect();
-            owned_at(&m, f, &points);
+            compare_owned_at(&m);
         }
     }
     assert!(
-        valid >= 600 && invalid >= 300,
+        valid >= 1200 && invalid >= 300,
         "valid {valid}, invalid {invalid}"
+    );
+}
+
+/// `c` comes before `b` in reverse post-order but after it in the text,
+/// so `z` (defined in `c`) has a smaller key in `State::vars` than the
+/// parameter `x` of `b` but a larger number. Where both are held, the
+/// held references and the leak list are in the order of the numbers,
+/// as in the reference (the sorts in `record` and `check_all_consumed`).
+const KEY_ORDER: &str = "type T { B = 0 { v: i64 } }
+fn f() -> i64 {
+entry:
+  jump c
+b(x: ptr):
+  drop x
+  drop z
+  ret 0
+c:
+  let z = alloc T.B(0)
+  let w = alloc T.B(1)
+  jump b(w)
+}
+";
+
+#[test]
+fn held_references_are_in_the_order_of_the_variables() {
+    let m = crate::parse(FileId(0), KEY_ORDER).expect("parse");
+    assert!(compare(&m));
+    let f = &m.funcs[0];
+    let points: Vec<Vec<Point>> = f
+        .blocks
+        .iter()
+        .map(|b| vec![Point::Before; b.instrs.len()])
+        .collect();
+    let held = owned_at(&m, f, &points);
+    let names: Vec<&str> = held[&(1, 0)].iter().map(|h| f.var_name(h.var)).collect();
+    assert_eq!(names, ["x", "z"]);
+}
+
+#[test]
+fn leaks_are_listed_in_the_order_of_the_variables() {
+    let src = KEY_ORDER.replace("  drop x\n  drop z\n", "");
+    let m = crate::parse(FileId(0), &src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("owned `x`, `z` are not consumed before `ret`"),
+        "{out}"
     );
 }
