@@ -1,10 +1,13 @@
 -- requires: vulkan
--- The side of a swapchain (BUG-0318, 21-gui-input-audio.md §4.3): from the
+-- The size of a swapchain (BUG-0318, 21-gui-input-audio.md §4.3): a side from the
 -- surface's `currentExtent` (`cur`), the window's size (`want`) and the
 -- surface's limits. A window that is minimized (`want` is 0 or less) has
 -- side 0 whatever `currentExtent` says (X11, MoltenVK and Windows fix it;
 -- Wayland and the headless surface do not, and the headless surface
--- cannot be made to fix it, so the decision is tested alone).
+-- cannot be made to fix it, so the decision is tested alone). A window with
+-- one side of 0 is minimized as a whole: `chainSize` is (0, 0) then, also
+-- when the surface fixes the other side; and a surface that fixes 0 x 0
+-- while the window has a size gives (0, 0) too.
 import Foreign;
 import Vulkan as Vk;
 
@@ -27,4 +30,31 @@ fn sides() -> List String {
     :: Nil
 }
 
-fn main() -> IO () { mapM_ putStrLn sides }
+fn showSize(wh : (Int, Int)) -> String { showInt (fst wh) ++ "x" ++ showInt (snd wh) }
+
+fn sizeLine(
+  what : String,
+  cur : (Int, Int),
+  want : (Int, Int),
+  lo : (Int, Int),
+  hi : (Int, Int)
+) -> String {
+  let c = cuint cur;
+  what ++ ": " ++ showSize (Vk.chainSize (fst c) (snd c) want (cuint lo) (cuint hi))
+}
+
+fn cuint(x : (Int, Int)) -> (CUInt, CUInt) { (MkCUInt (fst x), MkCUInt (snd x)) }
+
+fn sizes() -> List String {
+  sizeLine "fixed 640x480, window 800x600" (640, 480) (800, 600) (1, 1) (4096, 4096)
+    :: sizeLine "fixed, width 0" (640, 480) (0, 600) (1, 1) (4096, 4096)
+    :: sizeLine "fixed, height 0" (640, 480) (800, 0) (1, 1) (4096, 4096)
+    :: sizeLine "fixed, minimized 0x0" (640, 480) (0, 0) (1, 1) (4096, 4096)
+    :: sizeLine "fixed 0x0, window 800x600" (0, 0) (800, 600) (1, 1) (4096, 4096)
+    :: sizeLine "unfixed, window 800x600" (unfixed, unfixed) (800, 600) (1, 1) (4096, 4096)
+    :: sizeLine "unfixed, height 0" (unfixed, unfixed) (800, 0) (1, 1) (4096, 4096)
+    :: sizeLine "unfixed, width -1" (unfixed, unfixed) (0 - 1, 600) (1, 1) (4096, 4096)
+    :: Nil
+}
+
+fn main() -> IO () { mapM_ putStrLn (append sides sizes) }

@@ -6158,6 +6158,22 @@ fn sideOf(cur : CUInt, want : Int, lo : CUInt, hi : CUInt) -> Int {
   }
 }
 
+-- The size of the swapchain from the surface's `currentExtent` (`cw`,
+-- `ch`), the window's size and the surface's limits (width, height): its
+-- sides by `sideOf`, or (0, 0) when either is 0, since a window with one
+-- side of 0 is minimized as a whole. Public for the tests.
+fn chainSize(
+  cw : CUInt,
+  ch : CUInt,
+  want : (Int, Int),
+  lo : (CUInt, CUInt),
+  hi : (CUInt, CUInt)
+) -> (Int, Int) {
+  let w = sideOf cw (fst want) (fst lo) (fst hi);
+  let h = sideOf ch (snd want) (snd lo) (snd hi);
+  if (w == 0 || h == 0) { (0, 0) } else { (w, h) }
+}
+
 private fn widthOf(e : C.VkExtent2D) -> CUInt { C.VkExtent2D.width e }
 
 private fn heightOf(e : C.VkExtent2D) -> CUInt { C.VkExtent2D.height e }
@@ -6276,9 +6292,18 @@ private fn makeSw[implicit s : _](g : Gpu s, x1 : ChainSetup, old : C.VkSwapchai
       let cur = C.VkSurfaceCapabilitiesKHR.currentExtent caps;
       let lo = C.VkSurfaceCapabilitiesKHR.minImageExtent caps;
       let hi = C.VkSurfaceCapabilitiesKHR.maxImageExtent caps;
-      let w = sideOf (widthOf cur) (fst wh) (widthOf lo) (widthOf hi);
-      let h = sideOf (heightOf cur) (snd wh) (heightOf lo) (heightOf hi);
-      if (w == 0 || h == 0) { pure minimizedSw } else { makeSized g pd sf caps mode rb old w h }
+      let sz =
+        chainSize
+          (widthOf cur)
+          (heightOf cur)
+          wh
+          (widthOf lo, heightOf lo)
+          (widthOf hi, heightOf hi);
+      if (fst sz == 0) {
+        pure minimizedSw
+      } else {
+        makeSized g pd sf caps mode rb old (fst sz) (snd sz)
+      }
     };
   }
 }
