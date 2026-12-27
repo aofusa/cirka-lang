@@ -474,7 +474,7 @@ ERR_clear_error()                          -- ここまで待ちを挟まない
 private data Session { MkSession (Ptr Ssl) (Ptr CChar); }        -- SSL (BIO を含む), 16 KiB の作業領域
 private data Phase {
   Open Session String;      -- 使える。String は socket にまだ送れていない暗号文
-  ReadOnly Session;         -- socket への送信が OS の誤りで失敗した。読みだけ使える (§8.1)
+  ReadOnly Session IOError; -- socket への送信が OS の誤り (これ) で失敗した。読みだけ使える (§8.1)
   Failed Session IOError;   -- SSL の致命的な誤り。以後の操作はこの誤り。close_notify は送らない
   Closed;                   -- 解放済み
 }
