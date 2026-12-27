@@ -290,7 +290,7 @@ HTTP のコードが TCP と TLS の違いを知らないように、通信路�
 ### 9.1 インターフェース (`Std.Net.Conn`)
 
 ```
-data Conn -> LType { MkConn : Handle -> Handle -> Ops -> Conn; }   -- 下の socket, 状態 (平文では同じ Handle), 操作の表
+data Conn -> LType { MkConn : Handle -> Handle -> (many ops : Ops) -> Conn; }   -- 下の socket, 状態 (平文では同じ Handle), 操作の表
 data Ops { MkOps recvOp sendOp closeOp; }                         -- 関数の値 (非線形)
 --  recvOp  : Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ()   -- socket 状態 n ms
 --  sendOp  : Handle -> Handle -> String -> Int -> Int -> (lin k : Result IOError Int -> IO ()) -> IO ()   -- socket 状態 d off ms。1 回で送れた分 (1 以上)
@@ -306,6 +306,10 @@ data Dialers { MkDialers Dialer (Maybe Dialer); }              -- 平文, https 
 plainDialer : Dialer;   httpOnly : Dialers
 truncated : IOError                                             -- `MkIOError 71` (EPROTO)。下記
 ```
+
+- 操作の表の欄は `many` (多重度 ω) にする。線形な `Conn` を分解した欄は、宣言がなければ多重度 1 で束縛される (§4.3 の QTT の規則)。
+  表を取り出して呼び、同じ表で `Conn` を組み直すには、表を ω で束縛する必要がある。表は関数の値 (`Type`) なので ω に置ける (U-Bind)。
+  Prelude の `MkUr : (many x : a) -> Ur a` と同じ書き方。型の確かめの試験 (CI run 52079073180) で、宣言なしでは E0303 になることを確かめた。
 
 - `recvConn` は `Std.Net.recvTimeout` と同じ約束を守る: 空の `Ok ""` が **正しい終わり**、時間切れは `Err timedOut` で `Conn` は使えるまま返る。`sendConn` は 1 回で送れた分 (1 以上) で継続する (全部送る繰り返しと全体の期限の計算は HTTP が行う、§6.2)。
 - **正しくない終わり** は `Err truncated` (`EPROTO`) で返す。平文の TCP には「正しくない終わり」を区別する信号がない (FIN だけ) ので、`Std.Net` の `recv` の結果をそのまま使う。

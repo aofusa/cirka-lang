@@ -22,7 +22,7 @@ data Ops -> Type {
 }
 
 data Conn -> LType {
-  MkConn : Handle -> Handle -> Ops -> Conn;
+  MkConn : Handle -> Handle -> (many ops : Ops) -> Conn;
 }
 
 data Dialer -> Type {
