@@ -94,6 +94,9 @@ impl Metas {
     /// solved (`?f := IO` for `?f T` against `IO U`) is the type found,
     /// and tells what differs. It counts as a trial under way, so that the
     /// trail it undoes is not dropped inside it.
+    /// Nothing inside it may write the solutions directly (`sol`): only
+    /// through the functions that record the change ([`Metas::set`] and
+    /// the others), or it is not undone.
     pub fn as_kept<T>(&self, f: impl FnOnce() -> T) -> T {
         let mark = self.trail.borrow().len();
         let len = self.sol.borrow().len();
