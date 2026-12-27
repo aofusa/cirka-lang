@@ -18,7 +18,7 @@ typedef struct {
     int64_t n;
 } ctx_t;
 
-static int64_t run(void *p, int64_t calls) {
+static void *run(void *p, int64_t calls) {
     ctx_t *c = p;
     float *y = alloc_or_die((size_t)c->n * sizeof(float));
     memcpy(y, c->y0, (size_t)c->n * sizeof(float));
@@ -28,8 +28,14 @@ static int64_t run(void *p, int64_t calls) {
         axpy(-0.5f, c->x, y, c->n);
         keep(y);
     }
-    int64_t s = checksum(y, c->n, 8.0);
-    free(y);
+    return y;
+}
+
+/* The checksum of the output `y` of `run`, which it frees. */
+static int64_t sum_y(void *p, void *out) {
+    ctx_t *c = p;
+    int64_t s = checksum(out, c->n, 8.0);
+    free(out);
     return s;
 }
 
@@ -52,7 +58,7 @@ int main(int argc, char **argv) {
         ctx_t c = {input(n, 1), input(n, 3), n};
         char size[32];
         snprintf(size, sizeof size, "%lld", (long long)n);
-        measure("axpy", size, 2 * n, "plain", 2, run, &c);
+        measure("axpy", size, 2 * n, "plain", 2, run, sum_y, &c);
         free((void *)c.x);
         free((void *)c.y0);
     }

@@ -16,11 +16,13 @@ static float dot(const float *x, const float *y, int64_t n) {
 typedef struct {
     const float *x, *y;
     int64_t n;
+    double acc; /* the sum of the results of the last `run` */
+    int64_t calls;
 } ctx_t;
 
-/* `calls` calls; the checksum is the mean of the results (each is exact),
- * times 16. */
-static int64_t run(void *p, int64_t calls) {
+/* `calls` calls; the sum of the results (each is exact) is kept in `ctx_t`,
+ * and the checksum (`sum_acc`) is their mean times 16. */
+static void *run(void *p, int64_t calls) {
     ctx_t *c = p;
     double acc = 0.0;
     for (int64_t r = 0; r < calls; r++) {
@@ -28,7 +30,15 @@ static int64_t run(void *p, int64_t calls) {
         keep(c->y);
         acc += (double)dot(c->x, c->y, c->n);
     }
-    return rnd(acc / (double)calls * 16.0);
+    c->acc = acc;
+    c->calls = calls;
+    return c;
+}
+
+static int64_t sum_acc(void *p, void *out) {
+    ctx_t *c = p;
+    (void)out;
+    return rnd(c->acc / (double)c->calls * 16.0);
 }
 
 int main(int argc, char **argv) {
@@ -46,10 +56,10 @@ int main(int argc, char **argv) {
     const int64_t sizes[] = {16, 64, 256, 4096, 1048576};
     for (int k = 0; k < 5; k++) {
         int64_t n = sizes[k];
-        ctx_t c = {input(n, 1), input(n, 3), n};
+        ctx_t c = {input(n, 1), input(n, 3), n, 0.0, 0};
         char size[32];
         snprintf(size, sizeof size, "%lld", (long long)n);
-        measure("dot", size, 2 * n, "plain", 1, run, &c);
+        measure("dot", size, 2 * n, "plain", 1, run, sum_acc, &c);
         free((void *)c.x);
         free((void *)c.y);
     }

@@ -144,13 +144,13 @@ fn sgemm(
     }
 }
 
-fn run(a: &[f32], b: &[f32], n: usize, calls: u64) -> i64 {
+fn run(a: &[f32], b: &[f32], n: usize, calls: u64) -> Vec<f32> {
     let mut c = vec![0.0f32; n * n];
     for _ in 0..calls {
         sgemm(n, n, n, 1.0, black_box(a), n, black_box(b), n, 0.0, &mut c, n);
         black_box(&mut c);
     }
-    checksum(&c, 16.0)
+    c
 }
 
 fn main() {
@@ -158,11 +158,13 @@ fn main() {
     for &n in sizes {
         let (a, b) = (input(n * n, 1), input(n * n, 2));
         if check_mode() {
-            println!("sgemm n={} sum={}", n, run(&a, &b, n, 1));
+            println!("sgemm n={} sum={}", n, checksum(&run(&a, &b, n, 1), 16.0));
         } else {
             let size = n.to_string();
             let flops = 2 * (n * n * n) as u64;
-            measure("sgemm", &size, flops, "plain", 1, |c| run(&a, &b, n, c));
+            measure("sgemm", &size, flops, "plain", 1, |c| run(&a, &b, n, c), |c: &Vec<f32>| {
+                checksum(c, 16.0)
+            });
         }
     }
 }

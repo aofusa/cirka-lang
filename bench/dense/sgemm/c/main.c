@@ -106,7 +106,7 @@ typedef struct {
     int64_t n;
 } ctx_t;
 
-static int64_t run(void *p, int64_t calls) {
+static void *run(void *p, int64_t calls) {
     ctx_t *x = p;
     int64_t n = x->n;
     float *c = alloc_or_die((size_t)(n * n) * sizeof(float));
@@ -116,8 +116,14 @@ static int64_t run(void *p, int64_t calls) {
         sgemm(n, n, n, 1.0f, x->a, n, x->b, n, 0.0f, c, n);
         keep(c);
     }
-    int64_t s = checksum(c, n * n, 16.0);
-    free(c);
+    return c;
+}
+
+/* The checksum of the output `C` of `run`, which it frees. */
+static int64_t sum_c(void *p, void *out) {
+    ctx_t *x = p;
+    int64_t s = checksum(out, x->n * x->n, 16.0);
+    free(out);
     return s;
 }
 
@@ -130,11 +136,11 @@ int main(int argc, char **argv) {
         int64_t n = check ? check_sizes[k] : bench_sizes[k];
         ctx_t x = {input(n * n, 1), input(n * n, 2), n};
         if (check) {
-            printf("sgemm n=%lld sum=%lld\n", (long long)n, (long long)run(&x, 1));
+            printf("sgemm n=%lld sum=%lld\n", (long long)n, (long long)sum_c(&x, run(&x, 1)));
         } else {
             char size[32];
             snprintf(size, sizeof size, "%lld", (long long)n);
-            measure("sgemm", size, 2 * n * n * n, "plain", 1, run, &x);
+            measure("sgemm", size, 2 * n * n * n, "plain", 1, run, sum_c, &x);
         }
         free((void *)x.a);
         free((void *)x.b);

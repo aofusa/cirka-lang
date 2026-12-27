@@ -78,7 +78,7 @@ typedef struct {
     int64_t n;
 } ctx_t;
 
-static int64_t run(void *p, int64_t calls) {
+static void *run(void *p, int64_t calls) {
     ctx_t *c = p;
     float *y = alloc_or_die((size_t)c->n * sizeof(float));
     for (int64_t r = 0; r < calls; r++) {
@@ -86,8 +86,14 @@ static int64_t run(void *p, int64_t calls) {
         softmax(c->x, y, c->n);
         keep(y);
     }
-    int64_t s = checksum(y, c->n, 1000.0);
-    free(y);
+    return y;
+}
+
+/* The checksum of the output `y` of `run`, which it frees. */
+static int64_t sum_y(void *p, void *out) {
+    ctx_t *c = p;
+    int64_t s = checksum(out, c->n, 1000.0);
+    free(out);
     return s;
 }
 
@@ -100,11 +106,11 @@ int main(int argc, char **argv) {
         int64_t n = check ? check_sizes[k] : bench_sizes[k];
         ctx_t c = {input(n, 0), n};
         if (check) {
-            printf("softmax n=%lld sum=%lld\n", (long long)n, (long long)run(&c, 1));
+            printf("softmax n=%lld sum=%lld\n", (long long)n, (long long)sum_y(&c, run(&c, 1)));
         } else {
             char size[32];
             snprintf(size, sizeof size, "%lld", (long long)n);
-            measure("softmax", size, 0, "plain", 1, run, &c);
+            measure("softmax", size, 0, "plain", 1, run, sum_y, &c);
         }
         free((void *)c.x);
     }

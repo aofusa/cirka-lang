@@ -23,14 +23,14 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
     reduce16_f32(s)
 }
 
-/// `calls` calls; the checksum is the mean of the results (each is
-/// exact), times 16.
-fn run(x: &[f32], y: &[f32], calls: u64) -> i64 {
+/// `calls` calls; the sum of the results (each is exact) and `calls`: the
+/// checksum is their mean times 16.
+fn run(x: &[f32], y: &[f32], calls: u64) -> (f64, u64) {
     let mut acc = 0.0f64;
     for _ in 0..calls {
         acc += f64::from(dot(black_box(x), black_box(y)));
     }
-    rnd(acc / calls as f64 * 16.0)
+    (acc, calls)
 }
 
 fn main() {
@@ -44,6 +44,8 @@ fn main() {
     for &n in &[16usize, 64, 256, 4096, 1048576] {
         let (x, y) = (input(n, 1), input(n, 3));
         let size = n.to_string();
-        measure("dot", &size, 2 * n as u64, "plain", 1, |c| run(&x, &y, c));
+        measure("dot", &size, 2 * n as u64, "plain", 1, |c| run(&x, &y, c), |o: &(f64, u64)| {
+            rnd(o.0 / o.1 as f64 * 16.0)
+        });
     }
 }

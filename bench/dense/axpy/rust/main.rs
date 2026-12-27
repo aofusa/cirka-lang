@@ -16,7 +16,7 @@ fn axpy(alpha: f32, x: &[f32], y: &mut [f32]) {
     }
 }
 
-fn run(x: &[f32], y0: &[f32], calls: u64) -> i64 {
+fn run(x: &[f32], y0: &[f32], calls: u64) -> Vec<f32> {
     let mut y = y0.to_vec();
     let mut k = 0;
     while k < calls {
@@ -25,7 +25,7 @@ fn run(x: &[f32], y0: &[f32], calls: u64) -> i64 {
         black_box(&mut y);
         k += 2;
     }
-    checksum(&y, 8.0)
+    y
 }
 
 fn main() {
@@ -40,6 +40,8 @@ fn main() {
     for &n in &[16usize, 64, 256, 4096, 1048576] {
         let (x, y0) = (input(n, 1), input(n, 3));
         let size = n.to_string();
-        measure("axpy", &size, 2 * n as u64, "plain", 2, |c| run(&x, &y0, c));
+        measure("axpy", &size, 2 * n as u64, "plain", 2, |c| run(&x, &y0, c), |y: &Vec<f32>| {
+            checksum(y, 8.0)
+        });
     }
 }

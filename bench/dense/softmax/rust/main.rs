@@ -80,25 +80,27 @@ fn softmax(x: &[f32], y: &mut [f32]) {
     }
 }
 
-fn run(x: &[f32], n: usize, calls: u64) -> i64 {
+fn run(x: &[f32], n: usize, calls: u64) -> Vec<f32> {
     let mut y = vec![0.0f32; n];
     for _ in 0..calls {
         softmax(black_box(x), &mut y);
         black_box(&mut y);
     }
-    checksum(&y, 1000.0)
+    y
 }
 
 fn main() {
     if check_mode() {
         for &n in &[20usize, 100] {
-            println!("softmax n={} sum={}", n, run(&input(n, 0), n, 1));
+            println!("softmax n={} sum={}", n, checksum(&run(&input(n, 0), n, 1), 1000.0));
         }
         return;
     }
     for &n in &[256usize, 4096, 32000] {
         let x = input(n, 0);
         let size = n.to_string();
-        measure("softmax", &size, 0, "plain", 1, |c| run(&x, n, c));
+        measure("softmax", &size, 0, "plain", 1, |c| run(&x, n, c), |y: &Vec<f32>| {
+            checksum(y, 1000.0)
+        });
     }
 }

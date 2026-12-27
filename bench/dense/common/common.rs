@@ -56,39 +56,57 @@ pub fn check_mode() -> bool {
     std::env::args().nth(1).as_deref() == Some("check")
 }
 
-/// The time in ns of `body(calls)` and the checksum it returns.
-fn timed<F: FnMut(u64) -> i64>(calls: u64, body: &mut F) -> (u64, i64) {
+/// The time in ns of `body(calls)`, and the checksum of the output it
+/// returns. The clock is read before the calls and right after them; the
+/// checksum is computed after the second reading, so that it is not part of
+/// the time (19-dense-simd.md §10.3).
+fn timed<O, F: FnMut(u64) -> O, G: Fn(&O) -> i64>(
+    calls: u64,
+    body: &mut F,
+    sum: &G,
+) -> (u64, i64) {
     let t0 = Instant::now();
-    let s = black_box(body(black_box(calls)));
-    (t0.elapsed().as_nanos() as u64, s)
+    let out = black_box(body(black_box(calls)));
+    let t = t0.elapsed().as_nanos() as u64;
+    (t, sum(&out))
 }
 
 /// Measures `body` (19-dense-simd.md §10.3) and prints the line that
 /// run.sh parses: the calls doubled from `calls0` until one measurement
-/// takes at least 0.2 s, then 5 measurements of that many calls.
-pub fn measure<F: FnMut(u64) -> i64>(
+/// takes at least 0.2 s (`t_half` is the time of the last measurement that
+/// took less, that is of half the calls; `none` when `calls0` was
+/// enough), then 5 measurements of that many calls. `body(calls)` runs the
+/// calls and returns the output it kept; `sum` is the checksum of that output.
+pub fn measure<O, F: FnMut(u64) -> O, G: Fn(&O) -> i64>(
     bench: &str,
     size: &str,
     flops: u64,
     kernel: &str,
     calls0: u64,
     mut body: F,
+    sum: G,
 ) {
     let mut calls = calls0;
-    while timed(calls, &mut body).0 < 200_000_000 {
+    let mut t_half = String::from("none");
+    loop {
+        let t = timed(calls, &mut body, &sum).0;
+        if t >= 200_000_000 {
+            break;
+        }
+        t_half = t.to_string();
         calls *= 2;
     }
     let mut ts = Vec::new();
-    let mut sum = 0;
+    let mut last_sum = 0;
     for _ in 0..5 {
-        let (t, s) = timed(calls, &mut body);
+        let (t, s) = timed(calls, &mut body, &sum);
         ts.push(t);
-        sum = s;
+        last_sum = s;
     }
     ts.sort();
     println!(
-        "bench={} size={} calls={} t_med={} t_min={} t_max={} flops={} sum={} kernel={}",
-        bench, size, calls, ts[2], ts[0], ts[4], flops, sum, kernel
+        "bench={} size={} calls={} t_med={} t_min={} t_max={} t_half={} flops={} sum={} kernel={}",
+        bench, size, calls, ts[2], ts[0], ts[4], t_half, flops, last_sum, kernel
     );
 }
 

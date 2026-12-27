@@ -1,13 +1,18 @@
 """The report of bench/dense/run.sh (FEAT-0330, 19-dense-simd.md §10.3).
 
 Reads the result lines of the programs (`impl= bench= size= calls= t_med=
-t_min= t_max= flops= sum= kernel=`, integers but the names) and writes
+t_min= t_max= t_half= flops= sum= kernel=`, integers but the names and
+`t_half`, which is `none` when the first call count was enough) and writes
 report.md and results.json: the conditions, the rows below the criterion
-first, then one table of times and one of ratios per benchmark. A ratio is
-`CirkaLang speed / other speed` = other time / CirkaLang time (median per
-call). Two versions whose checksums differ for one size are wrong results:
-the report lists them first and the script exits with 2. Rows below the
-criterion never change the status. Standard library only (`python3 -I`).
+first, the rows whose time does not follow the calls, then one table of times
+and one of ratios per benchmark. A ratio is `CirkaLang speed / other speed` =
+other time / CirkaLang time (median per call). `t_med / t_half` is the time
+of the calls over the time of half of them: about 2 when every call is
+inside the timed region (19-dense-simd.md §10.3); it only reports. Two
+versions whose checksums differ for one size are wrong results: the report
+lists them first and the script exits with 2. Rows below the criterion or
+outside the range of `t_med / t_half` never change the status. Standard
+library only (`python3 -I`).
 """
 
 import argparse
@@ -32,6 +37,9 @@ CRITERION = {
 CRITERION_AGAINST = ["rust", "c"]
 CRITERION_MIN = 0.9
 INT_FIELDS = ["calls", "t_med", "t_min", "t_max", "flops", "sum"]
+# The range of t_med / t_half that shows the time following the calls.
+HALF_MIN = 1.6
+HALF_MAX = 2.4
 
 
 def parse(path):
@@ -46,6 +54,8 @@ def parse(path):
                 row = {k: kv[k] for k in ("impl", "bench", "size", "kernel")}
                 for k in INT_FIELDS:
                     row[k] = int(kv[k])
+                half = kv["t_half"]
+                row["t_half"] = None if half == "none" else int(half)
             except (KeyError, ValueError) as e:
                 raise SystemExit(f"report.py: {path}:{n}: bad line ({e}): {line}")
             if row["calls"] <= 0:
@@ -56,6 +66,8 @@ def parse(path):
             row["ns_max"] = row["t_max"] / calls
             # flops per ns is GFLOP/s.
             row["gflops"] = row["flops"] / row["ns_med"] if row["flops"] > 0 and row["ns_med"] > 0 else None
+            h = row["t_half"]
+            row["half_ratio"] = row["t_med"] / h if h else None
             rows.append(row)
     return rows
 
@@ -127,6 +139,15 @@ def main():
         if b in benches and not any(x["bench"] == b and x["size"] == s and x["against"] == o for x in ratios)
     ]
 
+    # The rows whose time does not follow the calls, and those with no t_half.
+    off = [
+        r
+        for r in rows
+        if r["half_ratio"] is not None and not HALF_MIN <= r["half_ratio"] <= HALF_MAX
+    ]
+    unconfirmed = [r for r in rows if r["half_ratio"] is None]
+    off.sort(key=lambda r: (BENCHES.index(r["bench"]) if r["bench"] in BENCHES else len(BENCHES), size_key(r["size"]), r["impl"]))
+
     conditions = {
         "threads": 1,
         "cpu": a.cpu,
@@ -150,6 +171,9 @@ def main():
                 "criterion": {"min": CRITERION_MIN, "against": CRITERION_AGAINST, "sizes": {k: sorted(v, key=size_key) for k, v in CRITERION.items()}},
                 "mismatches": mismatches,
                 "below_criterion": below,
+                "half_ratio_range": [HALF_MIN, HALF_MAX],
+                "half_ratio_outside": [{k: r[k] for k in ("impl", "bench", "size", "calls", "t_med", "t_half", "half_ratio")} for r in off],
+                "half_ratio_unconfirmed": [{k: r[k] for k in ("impl", "bench", "size", "calls", "t_med")} for r in unconfirmed],
                 "criterion_missing": missing,
                 "rows": rows,
                 "ratios": ratios,
@@ -165,7 +189,8 @@ def main():
     md.append(f"- CirkaLang kernels (`kernelPath`): {', '.join(kernels) or '-'}; built with `cirka build -O2`")
     md.append(f"- Rust: {a.rustc}, `rustc {a.rustflags}` (x86-64-v3: AVX2 and FMA)")
     md.append(f"- C: {a.cc}, `{a.cflags}` (x86-64-v3: AVX2 and FMA; `-ffp-contract=on`)")
-    md.append("- Measuring: the calls are doubled until one measurement takes at least 0.2 s, then 5 measurements; ns per call as median (min-max)")
+    md.append("- Measuring: the calls are doubled until one measurement takes at least 0.2 s, then 5 measurements; ns per call as median (min-max); the checksum of the output is computed after the clock stops")
+    md.append(f"- t_half: the time of the last measurement that took less than 0.2 s, that is of half the calls; `t_med / t_half` outside {HALF_MIN}-{HALF_MAX} is listed below. It is a single measurement that may include cold caches, so a row outside the range is not necessarily an error")
     md.append("- Ratio: CirkaLang speed / other speed (above 1: CirkaLang is faster)")
     if a.skipped.split():
         md.append(f"- Not measured (no AVX2 and FMA): {', '.join(a.skipped.split())}")
@@ -187,10 +212,20 @@ def main():
         md.append("")
         md.append("Not measured: " + ", ".join(f"{x['bench']} {x['size']} against {NAMES[x['against']]}" for x in missing))
     md.append("")
+    md += [f"## Time and calls (t_med / t_half outside {HALF_MIN}-{HALF_MAX})", ""]
+    if off:
+        md += ["| bench | size | version | calls | t_med (ns) | t_half (ns) | t_med / t_half |", "|---|---|---|---:|---:|---:|---:|"]
+        for r in off:
+            md.append(f"| {r['bench']} | {r['size']} | {NAMES.get(r['impl'], r['impl'])} | {r['calls']} | {r['t_med']} | {r['t_half']} | {r['half_ratio']:.2f} |")
+    else:
+        md.append("None.")
+    if unconfirmed:
+        md += ["", "No t_half (the first call count took 0.2 s): proportionality not confirmed (比例は未確認): " + ", ".join(f"{r['bench']} {r['size']} {NAMES.get(r['impl'], r['impl'])}" for r in unconfirmed)]
+    md.append("")
     for bench in benches:
         sizes = sorted({s for (b, s) in by if b == bench}, key=size_key)
         md += [f"## {bench}", ""]
-        md += ["| size | version | kernel | calls | ns/call median (min-max) | GFLOP/s | checksum |", "|---|---|---|---:|---:|---:|---:|"]
+        md += ["| size | version | kernel | calls | ns/call median (min-max) | GFLOP/s | t_med / t_half | checksum |", "|---|---|---|---:|---:|---:|---:|---:|"]
         for s in sizes:
             impls = by[(bench, s)]
             for impl in ["cirka"] + OTHERS + sorted(set(impls) - {"cirka", *OTHERS}):
@@ -199,7 +234,8 @@ def main():
                     continue
                 g = "-" if r["gflops"] is None else f"{r['gflops']:.2f}"
                 spread = f"{ns(r['ns_med'])} ({ns(r['ns_min'])}-{ns(r['ns_max'])})"
-                md.append(f"| {s} | {NAMES.get(impl, impl)} | {r['kernel']} | {r['calls']} | {spread} | {g} | {r['sum']} |")
+                h = "-" if r["half_ratio"] is None else f"{r['half_ratio']:.2f}"
+                md.append(f"| {s} | {NAMES.get(impl, impl)} | {r['kernel']} | {r['calls']} | {spread} | {g} | {h} | {r['sum']} |")
         md += ["", "| size | vs Rust | vs C | vs rust-intrin | vs naive |", "|---|---:|---:|---:|---:|"]
         for s in sizes:
             cells = []

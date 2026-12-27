@@ -36,25 +36,27 @@ fn rmsnorm(x: &[f32], w: &[f32], eps: f32, y: &mut [f32]) {
     }
 }
 
-fn run(x: &[f32], w: &[f32], calls: u64) -> i64 {
+fn run(x: &[f32], w: &[f32], calls: u64) -> Vec<f32> {
     let mut y = vec![0.0f32; x.len()];
     for _ in 0..calls {
         rmsnorm(black_box(x), black_box(w), eps(), &mut y);
         black_box(&mut y);
     }
-    checksum(&y, 1000.0)
+    y
 }
 
 fn main() {
     if check_mode() {
         for &n in &[20usize, 100] {
-            println!("rmsnorm n={} sum={}", n, run(&input(n, 2), &input(n, 4), 1));
+            println!("rmsnorm n={} sum={}", n, checksum(&run(&input(n, 2), &input(n, 4), 1), 1000.0));
         }
         return;
     }
     for &n in &[256usize, 4096, 32000] {
         let (x, w) = (input(n, 2), input(n, 4));
         let size = n.to_string();
-        measure("rmsnorm", &size, 0, "plain", 1, |c| run(&x, &w, c));
+        measure("rmsnorm", &size, 0, "plain", 1, |c| run(&x, &w, c), |y: &Vec<f32>| {
+            checksum(y, 1000.0)
+        });
     }
 }

@@ -28,7 +28,7 @@ static void gemv(const block_q4_0 *w, int64_t rows, int64_t cols, const float *x
     free(xq);
 }
 
-static int64_t run(void *p, int64_t calls) {
+static void *run(void *p, int64_t calls) {
     ctx_t *c = p;
     float *y = alloc_or_die((size_t)c->rows * sizeof(float));
     for (int64_t r = 0; r < calls; r++) {
@@ -37,8 +37,14 @@ static int64_t run(void *p, int64_t calls) {
         gemv(c->w, c->rows, c->cols, c->x, y);
         keep(y);
     }
-    int64_t s = checksum(y, c->rows, 4096.0);
-    free(y);
+    return y;
+}
+
+/* The checksum of the output `y` of `run`, which it frees. */
+static int64_t sum_y(void *p, void *out) {
+    ctx_t *c = p;
+    int64_t s = checksum(out, c->rows, 4096.0);
+    free(out);
     return s;
 }
 
@@ -55,11 +61,11 @@ int main(int argc, char **argv) {
         ctx_t c = {w, x, rows, cols};
         if (check) {
             printf("q4gemv %lldx%lld sum=%lld\n", (long long)rows, (long long)cols,
-                   (long long)run(&c, 1));
+                   (long long)sum_y(&c, run(&c, 1)));
         } else {
             char size[64];
             snprintf(size, sizeof size, "%lldx%lld", (long long)rows, (long long)cols);
-            measure("q4gemv", size, 2 * rows * cols, "plain", 1, run, &c);
+            measure("q4gemv", size, 2 * rows * cols, "plain", 1, run, sum_y, &c);
         }
         free(w);
         free(x);

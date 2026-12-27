@@ -78,14 +78,22 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
-/* One measurement: `calls` calls; returns the checksum. */
-typedef int64_t (*body_fn)(void *ctx, int64_t calls);
+/* One measurement: `body` runs `calls` calls and returns the output it kept;
+ * `sum` is the checksum of that output (and frees it). */
+typedef void *(*body_fn)(void *ctx, int64_t calls);
+typedef int64_t (*sum_fn)(void *ctx, void *out);
 
-static uint64_t timed(body_fn body, void *ctx, int64_t calls, int64_t *sum) {
+/* The time in ns of `body(ctx, calls)`, and the checksum of the output it
+ * returns. The clock is read before the calls and right after them; the
+ * checksum is computed after the second reading, so that it is not part of
+ * the time (19-dense-simd.md §10.3). */
+static uint64_t timed(body_fn body, sum_fn sum, void *ctx, int64_t calls, int64_t *checksum_out) {
     uint64_t t0 = now_ns();
-    *sum = body(ctx, calls);
-    keep(sum);
-    return now_ns() - t0;
+    void *out = body(ctx, calls);
+    keep(out);
+    uint64_t t = now_ns() - t0;
+    *checksum_out = sum(ctx, out);
+    return t;
 }
 
 static int cmp_u64(const void *a, const void *b) {
@@ -95,18 +103,25 @@ static int cmp_u64(const void *a, const void *b) {
 
 /* Measures `body` (19-dense-simd.md §10.3) and prints the line that run.sh
  * parses: the calls doubled from `calls0` until one measurement takes at
- * least 0.2 s, then 5 measurements of that many calls. */
+ * least 0.2 s (`t_half` is the time of the last measurement that took
+ * less, that is of half the calls; `none` when `calls0` was enough), then
+ * 5 measurements of that many calls. */
 static void measure(const char *bench, const char *size, int64_t flops, const char *kernel,
-                    int64_t calls0, body_fn body, void *ctx) {
-    int64_t calls = calls0, sum = 0;
-    while (timed(body, ctx, calls, &sum) < 200000000u) calls *= 2;
+                    int64_t calls0, body_fn body, sum_fn sum, void *ctx) {
+    int64_t calls = calls0, last_sum = 0;
+    char t_half[32] = "none";
+    uint64_t t;
+    while ((t = timed(body, sum, ctx, calls, &last_sum)) < 200000000u) {
+        snprintf(t_half, sizeof t_half, "%llu", (unsigned long long)t);
+        calls *= 2;
+    }
     uint64_t ts[5];
-    for (int r = 0; r < 5; r++) ts[r] = timed(body, ctx, calls, &sum);
+    for (int r = 0; r < 5; r++) ts[r] = timed(body, sum, ctx, calls, &last_sum);
     qsort(ts, 5, sizeof ts[0], cmp_u64);
-    printf("bench=%s size=%s calls=%lld t_med=%llu t_min=%llu t_max=%llu flops=%lld sum=%lld "
-           "kernel=%s\n",
+    printf("bench=%s size=%s calls=%lld t_med=%llu t_min=%llu t_max=%llu t_half=%s flops=%lld "
+           "sum=%lld kernel=%s\n",
            bench, size, (long long)calls, (unsigned long long)ts[2], (unsigned long long)ts[0],
-           (unsigned long long)ts[4], (long long)flops, (long long)sum, kernel);
+           (unsigned long long)ts[4], t_half, (long long)flops, (long long)last_sum, kernel);
     fflush(stdout);
 }
 

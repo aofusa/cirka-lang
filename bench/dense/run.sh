@@ -14,10 +14,17 @@
 #
 # Every version runs on one thread; the script pins it to one processor
 # with `taskset -c` when there is one. A program prints, for each size, one
-# line of integers: `bench= size= calls= t_med= t_min= t_max= flops= sum=
-# kernel=` (the times are those of one measurement of `calls` calls, in ns;
-# `sum` is a checksum of the kernel's output). report.py makes the tables
-# and the ratios, and puts the rows below the criterion of §10.3 first.
+# line of integers: `bench= size= calls= t_med= t_min= t_max= t_half= flops=
+# sum= kernel=` (the times are those of one measurement of `calls` calls, in
+# ns; `t_half` is the time of `calls / 2` calls, or `none` when no doubling
+# happened; `sum` is a checksum of the kernel's output, computed after the
+# clock stops). report.py makes the tables and the ratios, puts the rows below
+# the criterion of §10.3 first, and lists the rows whose `t_med / t_half` is
+# outside 1.6-2.4 (it only reports).
+#
+# It also writes the -O2 LLVM IR of each CirkaLang program (the build that is
+# measured) to $out/ir/<name>.ll, to read what the compiler made of the calls
+# (a failure to write it is a warning).
 #
 # The script fails (non-zero status) on a build failure, a missing tool, a
 # program that fails, a check output that differs from <name>/check, or two
@@ -28,7 +35,7 @@ cd "$(dirname "$0")/../.."
 [ -n "${CIRKA_ROOT:-}" ] || source scripts/env.sh
 out=docs/artifacts/bench/dense
 bin=_build/bench/dense
-mkdir -p "$out" "$bin"
+mkdir -p "$out" "$out/ir" "$bin"
 
 die() {
   echo "bench/dense/run.sh: $*" >&2
@@ -77,6 +84,9 @@ for name in "${benches[@]}"; do
   exe="$bin/$name"
   impls=(cirka rust c)
   build "$name/cirka" "$exe-cirka" "$cirka" build -O2 -o "$exe-cirka" "$dir/main.cirka"
+  "$cirka" build -O2 --emit=llvm --build-dir="$bin/$name-ir" -o "$out/ir/$name.ll" \
+    "$dir/main.cirka" > "$bin/$name-ir.log" 2>&1 \
+    || echo "warning: the LLVM IR of $name was not written (see $bin/$name-ir.log)" >&2
   build "$name/rust" "$exe-rust" rustc "${rustflags[@]}" -o "$exe-rust" "$dir/rust/main.rs"
   build "$name/c" "$exe-c" "$clang" "${cflags[@]}" -o "$exe-c" "$dir/c/main.c" -lm
   if [ -f "$dir/rust-intrin/main.rs" ]; then

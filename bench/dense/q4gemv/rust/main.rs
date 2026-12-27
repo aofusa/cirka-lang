@@ -29,13 +29,13 @@ fn gemv(w: &[BlockQ4], cols: usize, x: &[f32], y: &mut [f32]) {
     }
 }
 
-fn run(w: &[BlockQ4], rows: usize, cols: usize, x: &[f32], calls: u64) -> i64 {
+fn run(w: &[BlockQ4], rows: usize, cols: usize, x: &[f32], calls: u64) -> Vec<f32> {
     let mut y = vec![0.0f32; rows];
     for _ in 0..calls {
         gemv(black_box(w), cols, black_box(x), &mut y);
         black_box(&mut y);
     }
-    checksum(&y, 4096.0)
+    y
 }
 
 fn main() {
@@ -48,11 +48,13 @@ fn main() {
         let w = weights(rows, cols);
         let x: Vec<f32> = (0..cols).map(|i| act(i, 4)).collect();
         if check_mode() {
-            println!("q4gemv {}x{} sum={}", rows, cols, run(&w, rows, cols, &x, 1));
+            println!("q4gemv {}x{} sum={}", rows, cols, checksum(&run(&w, rows, cols, &x, 1), 4096.0));
         } else {
             let size = format!("{}x{}", rows, cols);
             let flops = 2 * (rows * cols) as u64;
-            measure("q4gemv", &size, flops, "plain", 1, |c| run(&w, rows, cols, &x, c));
+            measure("q4gemv", &size, flops, "plain", 1, |c| run(&w, rows, cols, &x, c), |y: &Vec<f32>| {
+                checksum(y, 4096.0)
+            });
         }
     }
 }
