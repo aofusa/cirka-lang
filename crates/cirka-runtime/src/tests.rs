@@ -243,6 +243,7 @@ fn header_declares_the_library_functions() {
         ("exception.rs", include_str!("exception.rs"), 6),
         ("evloop.rs", include_str!("evloop.rs"), 6),
         ("export.rs", include_str!("export.rs"), 2),
+        ("main_thread.rs", include_str!("main_thread.rs"), 1),
         ("net.rs", include_str!("net.rs"), 6),
         ("os.rs", include_str!("os.rs"), 6),
         ("stdio.rs", include_str!("stdio.rs"), 6),
