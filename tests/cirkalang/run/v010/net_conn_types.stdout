@@ -1,0 +1,12 @@
+dial mem:80
+send 3
+send 3
+send 3
+send 2
+received hello
+closed mem
+dial secure:443
+recv error 71
+send error 32
+closed fail
+no https dialer: 22
