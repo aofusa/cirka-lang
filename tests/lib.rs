@@ -337,10 +337,13 @@ pub fn vulkan_missing() -> Option<String> {
         .clone()
 }
 
-/// The GLSL compute shaders of a case, `<case>.<name>.comp` next to it
-/// (spec-v0.0.6.md §3), compiled with glslc to `<dir>/<name>.spv.inc`:
-/// the SPIR-V words as a C initializer, which the case's C helper
-/// includes (`const uint32_t name_spv[] = #include "name.spv.inc";`).
+/// The GLSL shaders of a case, next to it (spec-v0.0.6.md §3): compute
+/// shaders `<case>.<name>.comp` are compiled with glslc to
+/// `<dir>/<name>.spv.inc`, vertex and fragment shaders
+/// `<case>.<name>.vert` / `.frag` to `<dir>/<name>.vert.spv.inc` /
+/// `<name>.frag.spv.inc` (FEAT-0332): the SPIR-V words as a C
+/// initializer, which the case's C helper includes
+/// (`const uint32_t name_spv[] = #include "name.spv.inc";`).
 fn shaders(c: &Case, dir: &std::path::Path) -> Result<(), String> {
     let (Some(parent), Some(stem)) = (c.path.parent(), c.path.file_stem()) else {
         return Ok(());
@@ -352,18 +355,22 @@ fn shaders(c: &Case, dir: &std::path::Path) -> Result<(), String> {
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().into_owned();
-            let name = file
-                .strip_prefix(&prefix)?
-                .strip_suffix(".comp")?
-                .to_string();
-            Some((name, e.path()))
+            let rest = file.strip_prefix(&prefix)?;
+            let out = if let Some(name) = rest.strip_suffix(".comp") {
+                format!("{name}.spv.inc")
+            } else if let Some(name) = rest.strip_suffix(".vert") {
+                format!("{name}.vert.spv.inc")
+            } else {
+                format!("{}.frag.spv.inc", rest.strip_suffix(".frag")?)
+            };
+            Some((out, e.path()))
         })
         .collect();
     found.sort();
     for (name, path) in found {
         let out = std::process::Command::new(glslc())
             .args(["--target-env=vulkan1.0", "-O", "-Werror", "-mfmt=c", "-o"])
-            .arg(dir.join(format!("{name}.spv.inc")))
+            .arg(dir.join(name))
             .arg(&path)
             .output()
             .map_err(|e| format!("cannot run {}: {e}", glslc()))?;

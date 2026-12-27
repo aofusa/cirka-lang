@@ -1,0 +1,149 @@
+-- The pictures of `Vulkan.Image` (FEAT-0332, 15-gpu-and-remote.md §2.6.8),
+-- without a GPU: text and binary PPM and PNG of a small fixed picture
+-- (printed as hexadecimal), the checksums of PNG and zlib on known
+-- values, a PNG larger than one stored deflate block, pixels, the
+-- comparison of pictures, and a file written and read back.
+import Foreign;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn vulkan_image_codecs_path() -> IO (Ptr CChar);
+  fn removeFile(Ptr CChar) -> IO CInt = "remove";
+}
+
+fn hexDigit(d : Int) -> String {
+  if (d < 10) {
+    showInt d
+  } else if (d == 10) {
+    "a"
+  } else if (d == 11) {
+    "b"
+  } else if (d == 12) {
+    "c"
+  } else if (d == 13) {
+    "d"
+  } else if (d == 14) {
+    "e"
+  } else {
+    "f"
+  }
+}
+
+fn hexByte(b : Int) -> String { hexDigit (b / 16) ++ hexDigit (b % 16) }
+
+fn hex(bytes : List Int) -> String { foldr (\a, rest => a ++ rest) "" (map hexByte bytes) }
+
+fn hexWord(n : Int) -> String {
+  hex
+    (primAndInt (primShrInt n 24) 255
+      :: primAndInt (primShrInt n 16) 255
+      :: primAndInt (primShrInt n 8) 255
+      :: primAndInt n 255
+      :: Nil)
+}
+
+-- A picture of 3 x 2 pixels, the last half transparent.
+fn small() -> List I.Rgba {
+  I.MkRgba 255 0 0 255
+    :: I.MkRgba 0 255 0 255
+    :: I.MkRgba 0 0 255 255
+    :: I.MkRgba 255 255 255 255
+    :: I.MkRgba 0 0 0 255
+    :: I.MkRgba 128 64 32 128
+    :: Nil
+}
+
+fn bigPixel(x : Int, y : Int) -> I.Rgba { I.rgba (x % 256) (y * 2 % 256) ((x + y) % 256) 255 }
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn showDiff(r : Result String I.Diff) -> String {
+  match r {
+    Ok (I.MkDiff over most) => showInt over ++ " pixels over, largest " ++ showInt most;
+    Err m => m;
+  }
+}
+
+-- The small picture with one channel 3 higher and one 1 higher.
+fn nudged(ws : List Int) -> List Int {
+  match ws {
+    a :: b :: rest => (a - 3) :: (b + 1) :: rest;
+    _ => ws;
+  }
+}
+
+fn fileCheck(pic : I.Picture) -> IO String do {
+  cpath <- vulkan_image_codecs_path;
+  path <- peekCString cpath;
+  let bytes = I.png pic;
+  w <- I.writeBytes path bytes;
+  r <- I.readBytes path;
+  _done <- removeFile cpath;
+  pure (fileLine w r bytes)
+}
+
+fn fileLine(w : Result String (), r : Result String (List Int), bytes : List Int) -> String {
+  match (w, r) {
+    (Ok _, Ok back) => "file: " ++ show (back == bytes);
+    (Err m, _) => "file: " ++ m;
+    (_, Err m) => "file: " ++ m;
+  }
+}
+
+fn pictureResult(r : Result String I.Picture) -> String {
+  match r {
+    Ok _ => "a picture";
+    Err m => m;
+  }
+}
+
+fn report(pic : I.Picture) -> IO () do {
+  putStrLn (I.ppmText pic);
+  putStrLn ("ppm: " ++ hex (I.ppm pic));
+  putStrLn ("png: " ++ hex (I.png pic));
+  putStrLn ("pixel 2 1: " ++ showPixel (I.pixel pic 2 1));
+  putStrLn ("pixel 3 0: " ++ showPixel (I.pixel pic 3 0));
+  putStrLn ("pixel 0 -1: " ++ showPixel (I.pixel pic 0 (0 - 1)));
+  putStrLn ("same picture: " ++ showDiff (I.comparePictures pic pic 0));
+  match I.pictureFrom 3 2 (nudged (I.pictureWords pic)) {
+    Ok other => do {
+      putStrLn ("nudged, tolerance 0: " ++ showDiff (I.comparePictures pic other 0));
+      putStrLn ("nudged, tolerance 1: " ++ showDiff (I.comparePictures pic other 1));
+      putStrLn ("nudged, tolerance 3: " ++ showDiff (I.comparePictures pic other 3))
+    };
+    Err m => putStrLn m;
+  };
+  line <- fileCheck pic;
+  putStrLn line
+}
+
+fn main() -> IO () do {
+  putStrLn ("crc32 123456789: " ++ hexWord (I.crc32 (range 49 57)));
+  putStrLn ("crc32 IEND: " ++ hexWord (I.crc32 (73 :: 69 :: 78 :: 68 :: Nil)));
+  putStrLn
+    ("adler32 Wikipedia: "
+      ++ hexWord (I.adler32 (87 :: 105 :: 107 :: 105 :: 112 :: 101 :: 100 :: 105 :: 97 :: Nil)));
+  match I.pictureFrom 3 2 (map I.rgbaWord small) {
+    Ok pic => report pic;
+    Err m => putStrLn m;
+  };
+  match I.picture 200 110 bigPixel {
+    Ok big => do {
+      let bytes = I.png big;
+      putStrLn
+        ("200 x 110 png: " ++ showInt (length bytes) ++ " bytes, crc32 " ++ hexWord (I.crc32 bytes))
+    };
+    Err m => putStrLn m;
+  };
+  putStrLn ("2 x 2 of 3 pixels: " ++ pictureResult (I.pictureFrom 2 2 (1 :: 2 :: 3 :: Nil)));
+  putStrLn ("0 x 4: " ++ pictureResult (I.pictureFrom 0 4 Nil));
+  match (I.pictureFrom 1 1 (0 :: Nil), I.pictureFrom 2 1 (0 :: 0 :: Nil)) {
+    (Ok a, Ok b) => putStrLn ("sizes differ: " ++ showDiff (I.comparePictures a b 0));
+    (_, _) => putStrLn "no pictures";
+  }
+}

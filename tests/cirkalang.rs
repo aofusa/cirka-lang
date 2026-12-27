@@ -3874,8 +3874,8 @@ fn cirkalang_json_diagnostics() {
 
 /// The shaders of the Vulkan library (`lib/cirkalang/vulkan/shaders/`,
 /// FEAT-0331) and the copies that the Vulkan tests compile
-/// (`<test>.<name>.comp` next to a test, which the harness compiles for the
-/// test's C helper) are the same files.
+/// (`<test>.<name>.comp` / `.vert` / `.frag` next to a test, which the
+/// harness compiles for the test's C helper) are the same files.
 #[test]
 fn vulkan_shader_copies_match_the_library() {
     let root = repo_root();
@@ -3884,6 +3884,18 @@ fn vulkan_shader_copies_match_the_library() {
     let copies = [
         ("matmul.comp", "vulkan_matmul.matmul.comp"),
         ("attention.comp", "vulkan_attention.attention.comp"),
+        ("sprite.vert", "vulkan_sprites.sprite.vert"),
+        ("sprite.frag", "vulkan_sprites.sprite.frag"),
+        ("sprite.vert", "vulkan_texture.sprite.vert"),
+        ("sprite.frag", "vulkan_texture.sprite.frag"),
+        ("sprite.vert", "vulkan_readback.sprite.vert"),
+        ("sprite.frag", "vulkan_readback.sprite.frag"),
+        ("sprite.vert", "vulkan_graphics_errors.sprite.vert"),
+        ("sprite.frag", "vulkan_graphics_errors.sprite.frag"),
+        ("mesh.vert", "vulkan_mesh.mesh.vert"),
+        ("mesh.frag", "vulkan_mesh.mesh.frag"),
+        ("mesh.vert", "vulkan_graphics_errors.mesh.vert"),
+        ("mesh.frag", "vulkan_graphics_errors.mesh.frag"),
     ];
     for (original, copy) in copies {
         let want = std::fs::read_to_string(originals.join(original)).unwrap();

@@ -1,0 +1,231 @@
+-- requires: vulkan
+-- Wrong uses of the graphics of the Vulkan library stop with a `VkError`,
+-- never with a crash and never with a message of the validation layer
+-- (FEAT-0332, 15-gpu-and-remote.md §2.6.5, §2.6.6): shaders that do not
+-- match the vertex type, each other or the declared resources, bad
+-- attributes, bad indices, bad sizes, too many sprites, draws that differ
+-- from their pipeline, and resources in use by a submission in flight.
+-- Each is checked before anything reaches Vulkan, so the validation layer,
+-- which is on, stays silent. A correct draw works at the end.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_graphics_errors_sprite_vert_spv";
+  fn vulkan_graphics_errors_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_graphics_errors_sprite_frag_spv";
+  fn vulkan_graphics_errors_sprite_frag_spv_size() -> IO CSize;
+  fn meshVertCode() -> Ptr CUInt = "&vulkan_graphics_errors_mesh_vert_spv";
+  fn vulkan_graphics_errors_mesh_vert_spv_size() -> IO CSize;
+  fn meshFragCode() -> Ptr CUInt = "&vulkan_graphics_errors_mesh_frag_spv";
+  fn vulkan_graphics_errors_mesh_frag_spv_size() -> IO CSize;
+  fn badInputCode() -> Ptr CUInt = "&vulkan_graphics_errors_badinput_vert_spv";
+  fn vulkan_graphics_errors_badinput_vert_spv_size() -> IO CSize;
+  fn samplerVertCode() -> Ptr CUInt = "&vulkan_graphics_errors_sampler_vert_spv";
+  fn vulkan_graphics_errors_sampler_vert_spv_size() -> IO CSize;
+  fn uboFragCode() -> Ptr CUInt = "&vulkan_graphics_errors_ubo_frag_spv";
+  fn vulkan_graphics_errors_ubo_frag_spv_size() -> IO CSize;
+  fn junkCode() -> Ptr CUInt = "&vulkan_graphics_errors_junk";
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn describe[implicit a : Type](label : String, r : Result Vk.VkError a) -> String {
+  match r {
+    Ok _ => label ++ ": ok";
+    Err e => label ++ ": " ++ show e;
+  }
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- The attributes of the sprite vertex with one changed.
+fn spriteAttrsWith(a : Vk.Attr) -> List Vk.Attr {
+  Vk.MkAttr 0 (Vk.F32 2) 0 :: a :: Vk.MkAttr 2 Vk.Unorm8x4 16 :: Nil
+}
+
+fn spriteDesc(vert : Vk.Shader, frag : Vk.Shader, attrs : List Vk.Attr) -> Vk.GraphicsDesc {
+  Vk.MkGraphicsDesc vert frag attrs (Vk.WordFloat :: Vk.WordFloat :: Nil) 1 Vk.AlphaBlend Vk.NoDepth
+}
+
+fn spriteLike[implicit s : _](
+  g : Vk.Gpu s,
+  desc : Vk.GraphicsDesc
+) -> Vk.VkIO s (Vk.GraphicsPipeline s Vk.SpriteVertex) {
+  Vk.graphicsPipeline g desc
+}
+
+fn quadOf(c : I.Rgba) -> List Vk.MeshVertex {
+  Vk.meshVertex 0.0 0.0 0.5 0.0 0.0 1.0 c
+    :: Vk.meshVertex 1.0 0.0 0.5 0.0 0.0 1.0 c
+    :: Vk.meshVertex 1.0 1.0 0.5 0.0 0.0 1.0 c
+    :: Vk.meshVertex 0.0 1.0 0.5 0.0 0.0 1.0 c
+    :: Nil
+}
+
+-- The first `n` of the 32 push constants of a mesh: the identity
+-- transform and a light whose ambient part is 1.
+fn meshPushes(n : Int) -> List Vk.Push { map Vk.PushFloat (firstN n flatFloats) }
+
+fn flatFloats() -> List Float {
+  1.0 :: 0.0 :: 0.0 :: 0.0 :: 0.0 :: 1.0 :: 0.0 :: 0.0 :: 0.0 :: 0.0 :: 1.0 :: 0.0 :: 0.0 :: 0.0 :: 0.0 :: 1.0
+    :: 1.0 :: 0.0 :: 0.0 :: 0.0 :: 0.0 :: 1.0 :: 0.0 :: 0.0 :: 0.0 :: 0.0 :: 1.0 :: 0.0
+    :: 0.0 :: 0.0 :: (0.0 - 1.0) :: 1.0
+    :: Nil
+}
+
+fn firstN(n : Int, xs : List Float) -> List Float {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+  }
+}
+
+fn sprites(n : Int) -> List Vk.Sprite { map (\_ => Vk.sprite 0.0 0.0 4.0 4.0 white) (range 1 n) }
+
+fn spriteVertices() -> List Vk.SpriteVertex {
+  Vk.spriteVertex 0.0 0.0 0.0 0.0 (MkCUInt 0)
+    :: Vk.spriteVertex 4.0 0.0 1.0 0.0 (MkCUInt 0)
+    :: Vk.spriteVertex 4.0 4.0 1.0 1.0 (MkCUInt 0)
+    :: Nil
+}
+
+fn pictureResult(r : Result String I.Picture) -> String {
+  match r {
+    Ok _ => "a picture";
+    Err m => m;
+  }
+}
+
+fn pixelIs(pic : I.Picture, x : Int, y : Int, c : I.Rgba) -> Bool {
+  match I.pixel pic x y {
+    Just p => p == c;
+    Nothing => False;
+  }
+}
+
+fn pipelines[implicit s : _](
+  g : Vk.Gpu s,
+  sv : Vk.Shader,
+  sf : Vk.Shader,
+  mv : Vk.Shader,
+  mf : Vk.Shader
+) -> Vk.VkIO s (List String) do {
+  bad <- shader badInputCode vulkan_graphics_errors_badinput_vert_spv_size;
+  samplerVert <- shader samplerVertCode vulkan_graphics_errors_sampler_vert_spv_size;
+  uboFrag <- shader uboFragCode vulkan_graphics_errors_ubo_frag_spv_size;
+  e1 <- Vk.attempt (Vk.spritePipeline g bad sf);
+  e2 <- Vk.attempt (Vk.spritePipeline g sf sf);
+  e3 <- Vk.attempt (Vk.spritePipeline g (Vk.spirv junkCode 32) sf);
+  e4 <- Vk.attempt (Vk.spritePipeline g (Vk.spirv junkCode 16) sf);
+  e5 <- Vk.attempt (spriteLike g (spriteDesc sv sf (spriteAttrsWith (Vk.MkAttr 1 (Vk.F32 2) 16))));
+  e6 <- Vk.attempt (spriteLike g (spriteDesc sv sf (spriteAttrsWith (Vk.MkAttr 1 (Vk.F32 2) 6))));
+  e7 <- Vk.attempt (spriteLike g (spriteDesc sv sf (spriteAttrsWith (Vk.MkAttr 2 (Vk.F32 2) 8))));
+  e8 <- Vk.attempt (Vk.spritePipeline g samplerVert sf);
+  e9 <- Vk.attempt (Vk.spritePipeline g sv uboFrag);
+  e10 <- Vk.attempt (Vk.spritePipeline g sv mf);
+  e11 <- Vk.attempt (Vk.meshPipeline g sv mf);
+  e12 <- Vk.attempt (Vk.meshPipeline g mv sf);
+  pure
+    (describe "vertex input differs from the attribute" e1
+      :: describe "fragment shader as the vertex shader" e2
+      :: describe "not SPIR-V" e3
+      :: describe "too short for SPIR-V" e4
+      :: describe "attribute outside the vertex" e5
+      :: describe "attribute offset not a multiple of 4" e6
+      :: describe "two attributes at one location" e7
+      :: describe "sampler in the vertex shader" e8
+      :: describe "uniform buffer at binding 1" e9
+      :: describe "fragment input that the vertex shader does not write" e10
+      :: describe "mesh pipeline with the sprite vertex shader" e11
+      :: describe "mesh pipeline with the sprite fragment shader" e12
+      :: Nil)
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  sv <- shader spriteVertCode vulkan_graphics_errors_sprite_vert_spv_size;
+  sf <- shader spriteFragCode vulkan_graphics_errors_sprite_frag_spv_size;
+  mv <- shader meshVertCode vulkan_graphics_errors_mesh_vert_spv_size;
+  mf <- shader meshFragCode vulkan_graphics_errors_mesh_frag_spv_size;
+  first <- pipelines g sv sf mv mf;
+  sp <- Vk.spritePipeline g sv sf;
+  mp <- Vk.meshPipeline g mv mf;
+  white1 <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  t <- Vk.renderTarget g 8 8;
+  quad <- Vk.vertexBuffer g (quadOf (I.rgba 255 0 0 255));
+  six <- Vk.indexBuffer g (0 :: 1 :: 2 :: 0 :: 2 :: 4 :: Nil);
+  three <- Vk.indexBuffer g (0 :: 1 :: 2 :: Nil);
+  tri <- Vk.vertexBuffer g spriteVertices;
+  batch <- Vk.spriteBatch g 2;
+  small <- Vk.buffer g 10;
+  pixels <- Vk.buffer g 64;
+  texPixels <- Vk.buffer g 1;
+  e1 <- Vk.attempt (Vk.indexBuffer g (0 :: 1 :: Nil));
+  e2 <- Vk.attempt (Vk.indexBuffer g Nil);
+  e3 <- Vk.attempt (Vk.indexBuffer g (0 :: 1 :: 4294967295 :: Nil));
+  e4 <- Vk.attempt (Vk.indexBuffer g (0 :: 1 :: (0 - 1) :: Nil));
+  e5 <- Vk.attempt (Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawIndexed mp Nil quad six (meshPushes 32) :: Nil) :: Nil));
+  e6 <- Vk.attempt (Vk.execute g (Vk.copyFromTarget t small :: Nil));
+  e7 <- Vk.attempt (Vk.renderTarget g 0 4);
+  e8 <- Vk.attempt (Vk.renderTarget g 100000 4);
+  e9 <- Vk.attempt (Vk.setSprites g batch (sprites 3));
+  e10 <- Vk.attempt (Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawIndexed sp Nil tri three (Vk.PushFloat 8.0 :: Vk.PushFloat 8.0 :: Nil) :: Nil) :: Nil));
+  e11 <- Vk.attempt (Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawIndexed mp Nil quad three (meshPushes 31) :: Nil) :: Nil));
+  e12 <- Vk.attempt (Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawVertices mp Nil quad (meshPushes 32) :: Nil) :: Nil));
+  e13 <- Vk.attempt (Vk.spriteBatch g 0);
+  e14 <- Vk.attempt (Vk.execute g (Vk.copyToTexture small white1 :: Nil));
+  Vk.setSprites g batch (sprites 1);
+  drawing <- Vk.submit g (Vk.pass t (Vk.ClearTo black) (Vk.drawSprites sp white1 smp batch :: Nil) :: Nil);
+  e15 <- Vk.attempt (Vk.submit g (Vk.pass t (Vk.ClearTo black) Nil :: Nil));
+  e16 <- Vk.attempt (Vk.execute g (Vk.copyToTexture texPixels white1 :: Nil));
+  e17 <- Vk.attempt (Vk.execute g (Vk.copyFromTarget t pixels :: Nil));
+  Vk.wait g drawing;
+  reading <- Vk.submit g (Vk.copyFromTarget t pixels :: Nil);
+  e18 <- Vk.attempt (Vk.read pixels);
+  Vk.wait g reading;
+  Vk.execute
+    g
+    (Vk.pass t (Vk.ClearTo black) (Vk.drawIndexed mp Nil quad three (meshPushes 32) :: Nil) :: Nil);
+  pic <- Vk.readPixels g t;
+  pure
+    (append
+      first
+      (describe "two indices" e1
+        :: describe "no indices" e2
+        :: describe "index 2^32 - 1" e3
+        :: describe "index -1" e4
+        :: describe "index 4 of 4 vertices" e5
+        :: describe "read-back into 10 pixels of 64" e6
+        :: describe "target 0 x 4" e7
+        :: describe "target 100000 x 4" e8
+        :: describe "3 sprites in a batch of 2" e9
+        :: describe "no texture for a sprite pipeline" e10
+        :: describe "31 push constants of 32" e11
+        :: describe "4 vertices drawn as triangles" e12
+        :: describe "batch of 0 sprites" e13
+        :: describe "texture copy of 10 pixels of 1" e14
+        :: describe "second pass on a target in flight" e15
+        :: describe "copy to a texture in flight" e16
+        :: describe "read-back of a target in flight" e17
+        :: describe "read before waiting" e18
+        :: ("2 x 3 of 5 pixels: " ++ pictureResult (I.pictureFrom 2 3 (1 :: 2 :: 3 :: 4 :: 5 :: Nil)))
+        :: ("after the errors, lower right red: " ++ show (pixelIs pic 6 6 (I.rgba 255 0 0 255)))
+        :: ("after the errors, upper left black: " ++ show (pixelIs pic 1 1 black))
+        :: Nil))
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_graphics_errors") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

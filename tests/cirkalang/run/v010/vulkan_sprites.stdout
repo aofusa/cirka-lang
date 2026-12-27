@@ -1,0 +1,11 @@
+sprites in the batch: 4
+whole picture, tolerance 1: 0 pixels over, largest within: True
+outside the blend, tolerance 0: 0 pixels over, largest within: True
+red (8, 8): 255 0 0 255
+green over red (20, 14): 0 255 0 255
+green (30, 26): 0 255 0 255
+white (38, 30): 255 255 255 255
+background (2, 44): 0 0 0 255
+blue over black (48, 12) near 0 0 128 255: True
+blue over white (48, 32) near 127 127 255 255: True
+empty batch: 0 pixels over, largest within: True
