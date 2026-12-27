@@ -1,11 +1,11 @@
 # FEAT-0334: TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
 - 依存: FEAT-0333
-- 設計: [20-net-http.md](../../design/20-net-http.md)
+- 設計: [20-net-http.md](../../design/20-net-http.md) §9・§12 (ADR-381〜383)
 
 ## 概要
 
@@ -26,3 +26,5 @@
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
+
+- 2026-12-27: 設計 (20-net-http.md §12、ADR-381〜383) を書いた。レビューの後に実装する。
