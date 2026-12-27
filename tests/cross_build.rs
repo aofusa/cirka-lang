@@ -1559,7 +1559,7 @@ fn the_checker_finds_a_fat_entry_past_the_end_of_the_file() {
     for (bad, why) in [
         (past32, "do not fit in the file of 12288 bytes"),
         (past64, "do not fit in the file of"),
-        (zero, "length 0x0"),
+        (zero, "length 0 (an empty slice)"),
     ] {
         write_all(
             &d,

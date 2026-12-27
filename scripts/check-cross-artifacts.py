@@ -284,9 +284,12 @@ def check_macho(path, arch):
                 off, length = struct.unpack_from(">QQ", data, e + 8)
             else:
                 off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
-            if length == 0 or off + length > len(data):
+            name = CPU_NAMES.get(cpu, hex(cpu))
+            if length == 0:
+                raise Bad(f"fat entry for cpu {name}: offset {off:#x}, length 0 (an empty slice)")
+            if off + length > len(data):
                 raise Bad(
-                    f"fat entry for cpu {CPU_NAMES.get(cpu, hex(cpu))}: offset {off:#x}, length {length:#x}"
+                    f"fat entry for cpu {name}: offset {off:#x}, length {length:#x}"
                     f" do not fit in the file of {len(data)} bytes"
                 )
             slices.append((cpu, macho_slice(data, off)))
@@ -702,6 +705,12 @@ def self_test():
         expect(f"{shape} the other's text", "slice of cirka is achc" in got, True)
         got = macho_file("cirka", fat(both(cirka_text), wide, cut=4))
         expect(f"{shape} entry past the end", "do not fit in the file of" in got, True)
+        empty = bytearray(fat(both(cirka_text), wide))
+        # The first entry's length: after cputype and cpusubtype, and the offset.
+        at, width = (8 + 16, 8) if wide else (8 + 12, 4)
+        empty[at : at + width] = bytes(width)
+        got = macho_file("cirka", bytes(empty))
+        expect(f"{shape} empty entry", "length 0 (an empty slice)" in got, True)
     expect("thin good", macho_file("achc", exe(CPU_ARM64, achc_text)).startswith("Mach-O thin"), True)
     got = macho_file("achc", exe(CPU_ARM64, b"plain"))
     expect("thin neither text", "holds no usage text of achc" in got, True)
