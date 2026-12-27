@@ -12,7 +12,7 @@ Phase 5 の Web ブラウザが使う土台である。TLS (`https`) は FEAT-03
 | `Std.Net.Conn` | `lib/cirkalang/std/Std/Net/Conn.cirka` | 流れの境界 `Conn` と `Dialer` (§9)。平文の TCP の実装を持つ |
 | `Std.Net.Http` | `lib/cirkalang/std/Std/Net/Http.cirka` | 要求の組み立て・応答の解析・リダイレクト |
 
-- `Std.Net` (`Std/Net.cirka`) の API は変えない。`Std/Net/` の下のモジュールは `Std.Net.Url` のように、標準ライブラリの根 (`lib/cirkalang/std`) からのパスで見つかる (登録の表はない)。
+- `Std.Net` (`Std/Net.cirka`) の既存の API は変えない (足すのは `sendSomeTimeout` だけ、§6.2)。`Std/Net/` の下のモジュールは `Std.Net.Url` のように、標準ライブラリの根 (`lib/cirkalang/std`) からのパスで見つかる (登録の表はない)。
 - バイト列は `String` である。`String` は UTF-8 とは限らないバイト列 (`Bytes`) で、`recv` も `sendAll` も `String` を扱う。本体 (body) も `String` で持ち、別のバイト列の型は作らない。
 - 非同期は `Std.Net` と同じ継続渡しである。`TcpStream` は線形な値で、操作は継続 `k` を 1 回だけ呼ぶ。サーバとクライアントは 1 つのプログラムの 1 つのイベントループ (`runLoop`) の上で動かせる。
 - 能力: ネットワークに触れる関数は `erased net : Cap Network` を、時間切れの全体の期限 (§6) を測る関数は `erased clk : Cap Clock` を受け取る。`Std.Net.Url` は能力を要らない。
@@ -65,10 +65,20 @@ effectivePort : Url -> Maybe Int                      -- port があればそれ
 - path は、authority があれば空か `/` で始まる (`http://a:80b` の `b` は port の誤りで `BadPort`)。authority がなければ `//` で始まれない (`//` は authority の始まりになる)。scheme も authority もない相対参照の最初の segment は、`:` を含められない (`a:b` は scheme と読む)。
 - 各成分の文字集合は §3.3 の `pchar`・query・fragment の規則に従う (`[` `]` は query に入れられない)。
 
-### 2.4 印字と丸め込み
+### 2.4 印字と正規化
 
-- `toString (parse s)` は、**空の port (`a:`) と、先頭に 0 のある port (`a:080`)** を除いて入力と同じ文字列になる (port は 10 進の正規形で印字する)。`parse (toString u)` は常に `u` に戻る。この 2 つを性質のテストにする。
-- `normalize` は RFC 3986 §6.2.2 と §6.2.3 を行う: scheme と reg-name・IPv6 の 16 進を小文字にする、パーセント符号の 16 進を大文字にする、`unreserved` の符号化を戻す、dot segment を消す (§5.2.4)、`http`・`https` の既定の port を省く、`http`・`https` で authority があって path が空なら `/` にする。fragment・query は触らない。
+- `toString` は RFC 3986 §5.3 で組み立てる。ただし **authority がなく path が `//` で始まる値は、path の前に `/.` を付けて印字する** (`/.//x`)。付けないと `a://x` となり、`//x` が authority として読み戻される。`resolve` (`a:/b` に `/.//x` を解決すると path `//x`) と `normalize` はこの値を作れるので、印字が必要になる。
+- 性質を 2 つに分ける:
+  1. **`parse` が作った値 `u` について**、`toString` は **空の port (`a:`) と先頭に 0 のある port (`a:080`)** を除いて入力の文字列に戻り (port は 10 進の正規形で印字する)、`parse (toString u) == u`。
+  2. **`parse`・`resolve`・`normalize` のどれかが作った値 `u` について**、`parse (toString u) ≈ u`。`≈` は「`canon` した値が等しい」で、`canon` は「host がなく path が `/.//` で始まるとき、先頭の `/.` を取る」だけである。`/.` を付けた印字は読み戻すと path が `/.//x` の別の値になるが、`canon` すると `//x` で同じになる。
+  この 2 つを性質のテストにする (`/.//x` を含む)。
+- `normalize` は RFC 3986 §6.2.2 と §6.2.3 を、**この順序で** 行う:
+  1. `unreserved` のパーセント符号化を戻す (`%41` は `A`、`%2E%2E` は `..`、`%7e` は `~`)。残るパーセント符号の 16 進は大文字にする。
+  2. scheme と reg-name・IPv6 の 16 進を小文字にする (host は 1 の後なので、`%41` が戻した `A` も小文字になる)。
+  3. dot segment を消す (§5.2.4)。1 の後なので、`/a/b/%2E%2E/c` は `/a/c` になる (符号化された `..` も dot segment として扱う。`resolve` は復号しないので、`resolve` が作った `%2E%2E` は、後で `normalize` するまで dot segment ではない)。
+  4. `http`・`https` の既定の port を省き、authority があって path が空なら `/` にする。
+  5. **scheme も authority もない相対参照で、path の最初の segment が `:` を含むとき、先頭に `./` を付ける** (`./a:b` は 3 で `a:b` になるが、そのまま印字すると scheme `a` と読み戻される。`./` を残す)。同じ理由で、authority がなく path が `//` で始まるなら、path は `/.` を付けて印字される (上)。
+  query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`./a:b`・`a:/.//x`。
 
 ### 2.5 相対参照の解決
 
@@ -130,7 +140,10 @@ readBody : Reader -> Body -> ... -> (Maybe String, Body, Reader)          -- 次
 | ヘッダの名前 | `token`。**CR・LF・`:`・空白・NUL を含めば誤り** (`tchar` でない文字はすべて誤り) |
 | ヘッダの値 | **CR・LF・NUL とそのほかの制御文字 (HTAB を除く 0x00–0x1F、0x7F) を含めば誤り**。前後の SP・HTAB は取り除いて送る |
 | URL | host があること (`NoHost`)。scheme が `http` か `https` (`UnsupportedScheme`)。送る **request-target** (`path?query`) と **Host の値** の文字を、`Url` の値を直接 `MkUrl` で作った場合に備えて、組み立て時にもう一度検査する (CR・LF・空白・制御文字・非 ASCII があれば誤り)。`parse` が通した URL では必ず通る。userinfo は送らない。fragment は送らない |
-| 枠組みのヘッダ | 利用者が `Content-Length` か `Transfer-Encoding` を書けば誤り (枠組みはクライアントが決める) |
+| 枠組みと接続のヘッダ | 利用者が次のヘッダを書けば誤り (枠組みと接続はクライアントが決める): `Content-Length`・`Transfer-Encoding`・**`Connection`・`Upgrade`・`Expect`・`TE`・`Trailer`・`Keep-Alive`・`Proxy-Connection`**。`Connection: keep-alive` は、送る `Connection: close` と食い違う |
+| `Host` | 利用者が書いた `Host` は 1 つまで。**2 つ以上は誤り** |
+| メソッド | **`CONNECT` は誤り** (2xx の応答の枠組みが別の規則になる)。そのほかの `token` は通す |
+| host の名前 | `HostName` の host は、**最後のラベルが数字だけ** (`01.2.3.4`・`2130706433`・`127.1`)、**最後のラベルが `0x` か `0X` で始まる** (`0x7f.1`)、**`%` を含む**、**空** のものを誤りにする (`BadRequest "host"`)。`getaddrinfo` は数字だけの最後のラベルを 8 進・10 進・16 進の IPv4 と読み替えるので、URL の解析 (§2.3) の「読み替えない」が接続のところで破れる。`%` を含む名前は、符号化されたまま DNS と `Host` に届く。`HostV4` (RFC の `dec-octet` の 4 個) と `HostV6` はそのまま通す。リダイレクトの `Location` の host にも同じ検査をかける |
 
 - 検査を `Url.parse` だけに任せない理由: `Url` の構築子が公開されており、`Location` の値はサーバが決める (敵対的な入力) ので、送る直前の 1 か所で検査すれば、要求の分割 (request splitting) の道が構造的にふさがる。
 - クライアントが足すヘッダ: `Host` (host と、既定でない port のとき `:port`。IPv6 は `[::1]:8080`)、`Connection: close`、`User-Agent` (利用者が書かなければ `cirkalang-http/0.1`)。`Host` を利用者が書いていればそれを使う (リダイレクトでは使わない、§7)。
@@ -164,9 +177,12 @@ readBody : Reader -> Body -> ... -> (Maybe String, Body, Reader)          -- 次
 
 `chunk = size [ ";" 拡張 ] CRLF データ CRLF` の繰り返しの後に、`0 [拡張] CRLF`・トレーラ・空行が来る。
 
-- `size` は 16 進 1〜16 桁 (大文字小文字どちらも)。0 桁、16 桁を超えるもの、16 進でない文字は `BadChunk`。値が `maxBody` に残りを足して超えるときは、データを読む前に `BodyTooLarge`。
+- `size` は 16 進で、**先頭の 0 を除いて 15 桁まで** (大文字小文字どちらも)。0 桁、先頭の 0 を除いて 15 桁を超えるもの、16 進でない文字は `BadChunk`。16 桁の `7FFFFFFFFFFFFFFF` は符号つき 64 ビットの `Int` に収まるが、`8000000000000000` 以上は負になって上限の検査をすり抜けるので、桁数で先に拒む (15 桁なら `Int` の最大より小さい)。
+- 上限の比較は **足し算でなく引き算** で行う: 読んだ本体が `received` バイトのとき `size > maxBody - received` なら、データを読む前に `BodyTooLarge` (`received + size` を作らない。`maxBody` が 0 以上で `received <= maxBody` は不変)。
 - 拡張 (`;` から行末まで) は **読み飛ばす** (中身を検査しない)。行の長さは `maxLine` (§6) までで、超えれば `BadChunk`。サイズと `;` の間の SP・HTAB は許す。
 - データの後は CRLF でなければ `BadChunk`。データの途中で流れが終われば `Truncated`。
+- **枠組みのバイトの総量に上限を置く。** チャンクの大きさの行 (拡張を含む)・データの後の CRLF・最後のチャンクの行の合計 (トレーラは別の予算、§5.4) を数え、`64 KiB + received` (`received` は受け取った本体のバイト数) を超えたら `BadChunk`。上限がないと、1 バイトのチャンクごとに 8 KiB の拡張をつける相手に、`maxBody` が 16 MiB でも約 128 GiB を読まされ、約 1600 万個の断片を持たされる。この上限なら、読む量は本体の高々 2 倍 + 64 KiB で、1 バイトのチャンクでも 約 1 万 3 千個で止まる。
+- **小さな断片は、集めてからリストに入れる。** データを「保留の `String`」に足し、4 KiB に達したら 1 つの断片としてリストに移す (リストの長さは `maxBody / 4 KiB` + 1 以下)。保留は 4 KiB で止まるので、足す費用は 1 回 `O(4 KiB)` である。
 
 ### 5.4 トレーラ
 
@@ -184,17 +200,27 @@ readBody : Reader -> Body -> ... -> (Maybe String, Body, Reader)          -- 次
 | `maxBody` (復号した後の本体) | 16 MiB | `BodyTooLarge` |
 | `maxRedirects` | 10 | `TooManyRedirects` (§7) |
 
-頭を探す (`\r\n\r\n` を探す) とき、バッファが `maxHeaderBytes` を超えて空行が見つからなければ、それ以上読まずに `HeaderTooLarge` を返す。上限は **読み込みのたびに** 検査する (全部読んでから比べない)。
+頭を探す (`\r\n\r\n` を探す) とき、バッファが `maxHeaderBytes` を超えて空行が見つからなければ、それ以上読まずに `HeaderTooLarge` を返す。**受信のたびに先頭から探し直さない**: 前回までの長さ − 3 の位置から探す (1 バイトずつ届くと、先頭からでは `O(n²)` になる)。上限は **読み込みのたびに** 検査する (全部読んでから比べない)。
 
 ### 6.2 時間切れ
 
 | 項目 | 既定 | 内容 |
 |---|---|---|
-| `connectMs` | 10000 | 名前解決を含む接続。`Std.Net.connectTimeout` |
-| `idleMs` | 30000 | 受信 1 回・送信の待ち 1 回の上限。`recvTimeout`・`sendAllTimeout` |
-| `totalMs` | 0 (なし) | 1 回の `send` の全体の期限。0 より大きければ、受信の前に `Std.Time.monotonic` で残りを計り、`min idleMs 残り` で待つ。遅く 1 バイトずつ送る相手 (slowloris) で `idleMs` が効かないことへの備え |
+| `connectMs` | 10000 | **接続の待ち 1 回** (`Std.Net.connectTimeout` の `ms`)。名前解決は含まない (下) |
+| `idleMs` | 30000 | 受信 1 回・送信の待ち 1 回の上限 |
+| `totalMs` | **300000** (5 分) | `fetch` 全体 (リダイレクトを含む) の期限。0 は **明示したときだけ** 「なし」 |
 
-時間切れは `Timeout 段階` (`Connect`・`Send`・`Recv`・`Total`) になる (`Std.Net.timedOut` の `ETIMEDOUT` を段階つきに写す)。`totalMs` は `fetch` では 1 回ごとではなく、リダイレクトを含めた全体にかける。
+- **全体の期限は、接続・送信・受信のすべてにかかる。** `fetch` は始めに `Std.Time.monotonic` で期限 (開始 + `totalMs`) を決め、待ちの前ごとに残りを計り、その待ちの `ms` を `min(その段階の上限, 残り)` にする。残りが 0 以下なら `Timeout Total`。受信・接続はこれで足りる (受信は 1 回で返る)。
+- **送信は、小さく区切って、1 回ごとに残りを計り直す。** `Std.Net.sendAllTimeout` の `ms` は「待ち 1 回ごと」の上限で、全体ではないので、そのままでは 1 バイトずつ受け取る相手が長く引き止められる。そこで `Std.Net` に 1 つ足す (許されている追加):
+  ```
+  sendSomeTimeout : (lin s : TcpStream, d : String, off : Int, ms : Int,
+                     lin k : (lin s : TcpStream) -> Result IOError Int -> IO ()) -> IO ()   -- d の off から、1 回で送れた分 (1 以上) を返す
+  ```
+  内部の `sendFrom` と同じで、最初に 1 バイト以上送れたところで継続する。`Conn` の `sendOp` も同じ形にし (§9.1)、HTTP は「残りを計る → 送る → 進んだ分だけ進める」を繰り返す。これで全体の期限の超過は、1 回の送信の呼び出し 1 つ分に収まる。
+- **名前解決は、どの時間切れにも含まれない。** `Std.Net.resolve` はスレッドプールの `getaddrinfo` で、期限がない (`connectTimeout` の `ms` は接続の待ちだけにかかり、数値でないホストの解決は `ms` の前に走る)。`connectMs` と `totalMs` はこれを束縛できない。解決の期限は `Std.Net` の課題として残し (§11)、この単位のテストは数値のアドレスだけを使う。
+- 既定の `totalMs` が 0 だと、29 秒ごとに 1 バイトを送る相手が、頭の上限 (64 KiB) まで約 22 日、`idleMs` を破らずに引き止められる。既定で 5 分を置く理由はこれである (大きな本体を遅い回線で取る用途は `withTotalMs` で伸ばす)。
+
+時間切れは `Timeout 段階` (`Connect`・`Send`・`Recv`・`Total`) になる (`Std.Net.timedOut` の `ETIMEDOUT` を段階つきに写す)。
 
 ### 6.3 誤り
 
@@ -210,7 +236,7 @@ data HttpError {
 }
 ```
 
-`Show` と `Eq` を持ち、`show` は決定的で、アドレスや時刻を含まない (テストが比べる)。**どの失敗も誤りの値で、パニックしない。** 不正な入力はすべて、上の構築子のどれかに写る。
+`Show` と `Eq` を持ち、`show` は決定的で、アドレスや時刻を含まない (テストが比べる)。**URL を持つ誤り (`InsecureRedirect`) の `show` は userinfo (`user:pass@`) を出さない** (ログに資格情報が残らない。URL は userinfo を除いて印字する)。ほかの誤りは URL を持たない。**どの失敗も誤りの値で、パニックしない。** 不正な入力はすべて、上の構築子のどれかに写る。
 
 ## 7. リダイレクト (ADR-376)
 
@@ -229,6 +255,7 @@ data HttpError {
   `GET` にしたときは、`Content-` で始まるヘッダと `Transfer-Encoding` を落とす。
 - **別の origin へのリダイレクトでは `Authorization`・`Proxy-Authorization`・`Cookie` を落とす**。origin は (scheme の小文字, host の `normalize` した形, 実効の port) の組で、host だけでなく scheme と port も比べる。レビューの要求は「別の host」だが、別の port (別のサービス) と http→https への変更でも、認証の情報を引き継ぐべきでないので、より厳しい origin にした (代替: host だけを比べる)。`Host` ヘッダを利用者が書いていれば、リダイレクトのたびに捨てて組み直す。
 - **https から http への リダイレクトは、既定で拒む (`InsecureRedirect url`)**。`withAllowDowngrade True` を明示したときだけ辿る (そのとき、上の資格情報はもちろん落ちる)。http から https は辿る。
+- **一度落とした資格情報は、同じ `fetch` の中で戻さない。** 落とすときに、作業用のヘッダの並びから消した後の並びで置き換え、以降のホップはその並びから作る (元の要求のヘッダから組み直さない)。したがって A → B → A のように元の origin に戻る鎖でも、A への 2 回目の要求は `Authorization`・`Proxy-Authorization`・`Cookie` を持たない (B が戻させたリダイレクトに資格情報を預けない)。テストにする。
 - 辿った回数は `Response` の `hops` に、最後の URL は `finalUrl` に入る。
 
 ## 8. 接続 (ADR-376)
@@ -244,6 +271,18 @@ data HttpError {
   
   `Conn` と `Reader` の形は、この足し方で変わらない。
 
+### 8.1 送信が途中で失敗したとき (早く応答して閉じる相手)
+
+413 を返して要求の本体を読まずに閉じる相手には、送信が `EPIPE` か `ECONNRESET` で失敗しうる。`Std.Net` は errno をそのまま `IOError` に入れて返す (`cirka_sock_send` は `-errno` を返し、`sendFrom` は `Err (MkIOError errno)`) ので、`Std.IO.errorCode` で `EPIPE` (32) と `ECONNRESET` (104) を見分けられ、`Std.Net` に足すものはない。次の条件をすべて満たすときだけ、応答を 1 回だけ読んでみる:
+
+1. 送信の誤りが `EPIPE` か `ECONNRESET` である。**時間切れ (`ETIMEDOUT`) や、ほかの誤りでは試さない。**
+2. 読みは通常の読み手・上限・残りの時間で行う (別の経路を作らない)。
+3. 頭と本体を **完全に** 読めて、状態が **300 以上** のときだけ、その応答を `send` の結果として返す。それ以外 (読めない・途中で切れた・2xx) は **元の送信の誤り** を返す。要求が最後まで送られていないのに 2xx が成功に見えることを避けるため。
+4. この応答の 3xx は `fetch` で辿らない (そのまま返す。送られていない要求の再送や、リダイレクト先への転送をしない)。
+
+テストは、決定的にするため、偽の `Conn` (`sendOp` が先に `EPIPE` を返し、`recvOp` が決まった応答を返す) で行う: 413 は返り、200 は元の誤りになり、`ETIMEDOUT` では読まない。実際の socket の競合 (RST が応答を捨てるか) には依存させない。
+
+
 ## 9. 流れの境界と TLS (ADR-377)
 
 HTTP のコードが TCP と TLS の違いを知らないように、通信路を `Conn` (線形な値) にする。TLS (FEAT-0334) は `Dialer` を 1 つ足すだけで、`Std.Net.Http` は変わらない。
@@ -254,11 +293,11 @@ HTTP のコードが TCP と TLS の違いを知らないように、通信路�
 data Conn -> LType { MkConn : Handle -> Handle -> Ops -> Conn; }   -- 下の socket, 状態 (平文では同じ Handle), 操作の表
 data Ops { MkOps recvOp sendOp closeOp; }                         -- 関数の値 (非線形)
 --  recvOp  : Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ()   -- socket 状態 n ms
---  sendOp  : Handle -> Handle -> String -> Int -> (lin k : Result IOError () -> IO ()) -> IO ()
+--  sendOp  : Handle -> Handle -> String -> Int -> Int -> (lin k : Result IOError Int -> IO ()) -> IO ()   -- socket 状態 d off ms。1 回で送れた分 (1 以上)
 --  closeOp : Handle -> Handle -> IO ()                        -- 閉じる (TLS は close_notify を 1 回だけ試す)
 
 recvConn  : (lin c : Conn) -> Int -> Int -> (lin k : (lin c : Conn) -> Result IOError String -> IO ()) -> IO ()
-sendConn  : (lin c : Conn) -> String -> Int -> (lin k : (lin c : Conn) -> Result IOError () -> IO ()) -> IO ()
+sendConn  : (lin c : Conn) -> String -> Int -> Int -> (lin k : (lin c : Conn) -> Result IOError Int -> IO ()) -> IO ()   -- d off ms
 closeConn : (lin c : Conn) -> IO ()
 fromTcp   : (lin s : TcpStream) -> Conn
 
@@ -268,9 +307,9 @@ plainDialer : Dialer;   httpOnly : Dialers
 truncated : IOError                                             -- `MkIOError 71` (EPROTO)。下記
 ```
 
-- `recvConn` は `Std.Net.recvTimeout` と同じ約束を守る: 空の `Ok ""` が **正しい終わり**、時間切れは `Err timedOut` で `Conn` は使えるまま返る。`sendConn` は全部送り終えるまで継続しない。
+- `recvConn` は `Std.Net.recvTimeout` と同じ約束を守る: 空の `Ok ""` が **正しい終わり**、時間切れは `Err timedOut` で `Conn` は使えるまま返る。`sendConn` は 1 回で送れた分 (1 以上) で継続する (全部送る繰り返しと全体の期限の計算は HTTP が行う、§6.2)。
 - **正しくない終わり** は `Err truncated` (`EPROTO`) で返す。平文の TCP には「正しくない終わり」を区別する信号がない (FIN だけ) ので、`Std.Net` の `recv` の結果をそのまま使う。
-- 平文の実装は、`Handle` から `MkTcpStream h` を組み直して `Std.Net` の `recvTimeout`・`sendAllTimeout`・`close` を呼ぶだけで、`Std.Net` に足すものはない (`TcpStream` の構築子は公開されている)。`fromTcp` は `MkTcpStream h` を `MkConn h h plainOps` にする。
+- 平文の実装は、`Handle` から `MkTcpStream h` を組み直して `Std.Net` の `recvTimeout`・`sendSomeTimeout` (§6.2 で足す)・`close` を呼ぶ (`TcpStream` の構築子は公開されている)。`Std.Net` に足すのは `sendSomeTimeout` だけである。`fromTcp` は `MkTcpStream h` を `MkConn h h plainOps` にする。
 - `Conn` を捨てると、中の `Handle` が解放されて閉じる (Std.Net のソケットと同じ。リーク 0 を保つ)。TLS の状態の `Handle` も、解放で `SSL` を解放する終了処理を持つこと。
 - HTTP のコードは `Dialers` を `Options` で受け取り (`withDialers`、既定は `httpOnly`)、scheme で選ぶ。`https` で https の `Dialer` がなければ `Err (UnsupportedScheme "https")`。**`Std.Net.Http` は `https` の存在を、この選択のほかには知らない。**
 
@@ -282,7 +321,7 @@ truncated : IOError                                             -- `MkIOError 71
 2. **証明書とホスト名を既定で検証する** (SNI、`SSL_set1_host`。host が IP のリテラルなら IP アドレスの照合で、SNI は付けない)。検証を黙って無効にする関数・オプションは作らない (試験用の CA は「信頼する CA を足す」だけ)。
 3. **本体の長さが分からないとき、`close_notify` なしで切れたら誤り。** TLS の `recvOp` は、`close_notify` を受けてから終わったときだけ `Ok ""` を返し、TCP の FIN が `close_notify` の前に来たら `Err truncated` を返す (OpenSSL 3 の `SSL_OP_IGNORE_UNEXPECTED_EOF` は **付けない**)。HTTP は close-delimited の本体で `Err truncated` を受けて `Truncated` にする。`Content-Length` を読み切った後・最後のチャンクの後の `close_notify` なしは、読み終えているので誤りにしない (切られていない)。
 4. **libssl は `Std.Net.Tls` を使うプログラムにだけリンクする。** `extern "C" link "ssl"`・`link "crypto"` は `Std/Net/Tls.cirka` の中だけに書く。`Std.Net.Conn` と `Std.Net.Http` は libssl のシンボルに一切触れない。FEAT-0334 は「`Std.Net.Http` だけを使うプログラムの実行ファイルが libssl に依存しない」ことを (`ldd` か、結合の引数で) 試験する。
-5. **相手が切っても SIGPIPE で止まらない。** 実装は、`SSL` を **メモリ BIO の対** (`BIO_s_mem` 2 つ) で動かし、暗号文の入出力を `Std.Net` の `recvTimeout`・`sendAllTimeout` に任せる。これで (a) 待ち (イベントループ・時間切れ) が TCP の層の 1 つにまとまる、(b) 書き込みはランタイムの `send(MSG_NOSIGNAL)` を通る (`cirka_sock_send`。libssl が `write(2)` を呼ばない) ので SIGPIPE が起きない、(c) libssl が記述子に触れない。`SSL_set_fd` で socket を直接渡す案は、`write(2)` が SIGPIPE を起こすので採らない。
+5. **相手が切っても SIGPIPE で止まらない。** 実装は、`SSL` を **メモリ BIO の対** (`BIO_s_mem` 2 つ) で動かし、暗号文の入出力を `Std.Net` の `recvTimeout`・`sendSomeTimeout` に任せる。これで (a) 待ち (イベントループ・時間切れ) が TCP の層の 1 つにまとまる、(b) 書き込みはランタイムの `send(MSG_NOSIGNAL)` を通る (`cirka_sock_send`。libssl が `write(2)` を呼ばない) ので SIGPIPE が起きない、(c) libssl が記述子に触れない。`SSL_set_fd` で socket を直接渡す案は、`write(2)` が SIGPIPE を起こすので採らない。
 
 ### 9.3 この単位で試すこと
 
@@ -296,13 +335,14 @@ TLS がなくても、`Dialers` の分岐は試せる。試験の `Dialer` は�
 |---|---|
 | `net_url.cirka` | 解析と印字の往復 (§2.4 の性質)、各成分、IPv6 のリテラル (`::`・IPv4 の末尾・不正)、不正な port、パーセント符号の誤り、`NonAsciiHost`、`BadChar`、`encode`・`decode`、`normalize` |
 | `net_url_resolve.cirka` | RFC 3986 §5.4 の normal と abnormal の例すべて (base `http://a/b/c/d;p?q`) |
-| `net_http_request.cirka` | §4: CR・LF のあるヘッダの名前・値・メソッド・`MkUrl` で作った URL、`NoHost`、`UnsupportedScheme`、`Content-Length` を書いた要求が、**何も送らずに** `Err` になること (サーバの受け付けた数が 0) |
+| `net_http_request.cirka` | §4: CR・LF のあるヘッダの名前・値・メソッド・`MkUrl` で作った URL、`NoHost`、`UnsupportedScheme`、`Content-Length`・`Connection`・`Upgrade`・`Expect`・`TE`・`Trailer`・`Keep-Alive`・`Proxy-Connection` を書いた要求、`Host` が 2 つ、メソッド `CONNECT`、数字だけの最後のラベルの host (`01.2.3.4`・`2130706433`)・`0x7f.1`・`%` のある host・`HostV4` の通過が、**何も送らずに** `Err` になること (サーバの受け付けた数が 0) |
 | `net_http_basic.cirka` | `Content-Length` の本体、チャンク (複数・拡張・トレーラ)、close-delimited、404 と本体、`HEAD`・204・304 の本体なし、ヘッダの大文字小文字、重複ヘッダ |
-| `net_http_framing.cirka` | `Content-Length` と `Transfer-Encoding: chunked` の両方、食い違う `Content-Length` (`5, 6`・2 行)、同じ値の重複 (`5, 5`、成功)、`gzip, chunked`、不正なチャンクの長さ、約束の長さの前の切断 (`Truncated`)、壊れた状態行・ヘッダ (obs-fold・`:` の前の空白・裸の LF)、`101` |
+| `net_http_framing.cirka` | `Content-Length` と `Transfer-Encoding: chunked` の両方、食い違う `Content-Length` (`5, 6`・2 行)、同じ値の重複 (`5, 5`、成功)、`gzip, chunked`、不正なチャンクの長さ (**16 桁の `7FFFFFFFFFFFFFFF`・`8000000000000000`・`FFFFFFFFFFFFFFFF` が、いずれも `BadChunk`**。先頭の 0 を除いた 15 桁までは通り、`maxBody` を超えれば `BodyTooLarge`)、**1 バイトのチャンクごとに 8 KiB の拡張を付ける相手が、枠組みの上限で `BadChunk` になり、読んだ量が上限の近くで止まること**、1 バイトのチャンク 200 個 (成功)、約束の長さの前の切断 (`Truncated`)、壊れた状態行・ヘッダ (obs-fold・`:` の前の空白・裸の LF)、`101` |
 | `net_http_limits.cirka` | 状態行・ヘッダの大きさ・個数・本体 (`Content-Length` の宣言とチャンクの合計・close-delimited) の上限。いずれも `Err` の値で、サーバが送り続けても読まない |
-| `net_http_redirect.cirka` | 鎖 (301→302→200)、相対の `Location`、303 で `POST` が `GET` になる、307 で本体が残る、ループが上限で止まる、`Location` なしの 3xx がそのまま返る、別の origin で `Authorization`・`Cookie` が落ち同じ origin で残る (サーバが受けたヘッダを返す)、https から http の拒否 (§9.3 の偽の https) と許可 |
-| `net_http_timeout.cirka` | 答えない相手 (受け付けて黙る) に `idleMs` を短くして `Timeout Recv`。接続できない port に `Io` (つながらない)。`totalMs` が遅く 1 バイトずつ送る相手で `Timeout Total` |
-| `net_http_transport.cirka` | 偽の https の `Dialer` の選択、https の `Dialer` がなければ `UnsupportedScheme`、`Err truncated` の close-delimited が `Truncated`、**相手が先に閉じたときに大きな要求を送って、SIGPIPE で止まらず `Err` になる** |
+| `net_http_redirect.cirka` | 鎖 (301→302→200)、相対の `Location`、303 で `POST` が `GET` になる、307 で本体が残る、ループが上限で止まる、`Location` なしの 3xx がそのまま返る、別の origin で `Authorization`・`Cookie` が落ち同じ origin で残る (サーバが受けたヘッダを返す)、**A → B → A で、A への 2 回目の要求も資格情報を持たない** (2 つのループバックのサーバ、port が違えば origin が違う)、https から http の拒否 (§9.3 の偽の https) と許可 |
+| `net_http_timeout.cirka` | 答えない相手 (受け付けて黙る) に `idleMs` を短くして `Timeout Recv`。接続できない port に `Io` (つながらない)。`totalMs` を短くして、遅く 1 バイトずつ送る相手で `Timeout Total`、読まない相手へ大きな要求を送る途中の `Timeout Total` (送信の残りの計り直し)。既定の `totalMs` が 300000 であることと、`0` を明示したときだけ期限がないこと |
+| `net_http_transport.cirka` | 偽の https の `Dialer` の選択、https の `Dialer` がなければ `UnsupportedScheme`、`Err truncated` の close-delimited が `Truncated`、**相手が先に閉じたときに大きな要求 (32 MiB。ソケットの緩衝を確実に超える) を送って、SIGPIPE で止まらず `Err` になる**、§8.1 の 4 つの場合 (偽の `Conn`) |
+| `net_conn_types.cirka` | 型の確認 (§11)。ライブラリより先に書く。メモリ上の `Conn`・`Ops`・`Dialer` |
 
 期待する `.stdout` は、確実に分かるものだけを手で書き、分からないものは bless の実行に回す (報告に挙げる)。
 
@@ -311,5 +351,5 @@ TLS がなくても、`Dialers` の分岐は試せる。試験の `Dialer` は�
 - IDNA・URL の WHATWG の寛容な解析・非 ASCII のパスの自動符号化は、Phase 5 の課題。この単位は RFC 3986 の厳密な形だけ。
 - 圧縮 (`gzip`・`deflate`・`br`)、Cookie の保持、認証の自動処理、プロキシ、HTTP/2、`Expect: 100-continue`、`Upgrade`、`CONNECT` は扱わない。
 - 名前の解決は最初のアドレスだけ (`Std.Net.resolve`)。複数のアドレスの試行 (Happy Eyeballs) はしない。
-- 要求の送出の途中でサーバが応答して閉じる場合 (例: 413 を返して要求の本体を読まず閉じる) は、送信の誤りになることがあり、応答を読めない。送信が失敗したら、受信を 1 回だけ試す (読めた応答があればそれを返す) かどうかを実装で決める。
-- 設計の `Dialer` の型 (関数の値の型で `erased` の束縛子と `lin` の継続を持つ) と、`Ops` の関数の値のフィールドが、v2 の型検査器で書けるかは、実装の最初に確かめる。書けなければ `Conn` を `Std.Net.TcpStream` を包む閉じたデータにして、TLS の変種を `Std.Net.Conn` の中に足す (libssl への参照は別のモジュールに分けるので、4. は保たれる)。
+- 名前の解決に期限をかけられない (§6.2)。`Std.Net.resolve` に期限を足すのは `Std.Net` の課題として残す。
+- **型の確認 (probe)。** `Conn` の `Ops` (関数の値のフィールド) と `Dialer` (`erased` の束縛子と `lin` の継続を持つ関数の型) が v2 の型検査器で書けるかは、ライブラリを書く前に `tests/cirkalang/run/v010/net_conn_types.cirka` で確かめる (メモリ上の通信路で、この文書の `Conn`・`Ops`・`Dialer` と同じ形を定義して動かす)。書けなければ **代わりの形に変えず**、診断を添えて報告し、設計の見直しを決めてから進める (閉じた `Conn` に TLS の変種を足す案は、`Conn` が TLS の操作を呼ぶので `Http` だけのプログラムが `Std.Net.Tls` に依存し、libssl を避けられないので、退路にしない)。
