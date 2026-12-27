@@ -977,6 +977,98 @@ fn ci_bootstrap_measure_runs_the_bench_job() {
     );
 }
 
+/// `ci-dense-bench: 1` (FEAT-0330) runs the job `bench` with
+/// bench/dense/run.sh, with the rules of `ci-bootstrap-measure`: alone (the
+/// lint and the job, no test job), with shards (the test matrix gives up one
+/// job), and with `ci-bench` and `ci-bootstrap-measure` in the same job (one
+/// job for all three). Never in bless mode or beside a cross build, only `1`
+/// or `0`, and never without the line.
+#[test]
+fn ci_dense_bench_runs_the_bench_job() {
+    let p = plan("ci-dense-bench: 1", "ci/lane-x").unwrap();
+    assert_eq!(p["dense_bench"], "1");
+    assert_eq!(
+        (p["bench"].as_str(), p["bootstrap_measure"].as_str()),
+        ("", "0")
+    );
+    assert_eq!(p["tests"], "0", "no test job");
+    assert_eq!(p["early"], "1", "fmt and clippy stay");
+    assert_eq!(p["full"], "false");
+    let p = plan("ci-dense-bench: 1\nci-shards: misc", "ci/lane-x").unwrap();
+    assert_eq!(matrix_names(&p["matrix"], "name"), ["misc"]);
+    assert_eq!(p["tests"], "1");
+    assert_eq!(p["parallel"], "2", "one job fewer on a lane");
+    assert_eq!(
+        plan("ci-dense-bench: 1\nci-shards: misc", "ci/run").unwrap()["parallel"],
+        "5"
+    );
+    let own = plan(
+        "ci-dense-bench: 1\nci-shards: misc\nci-parallel: 3",
+        "ci/lane-x",
+    );
+    assert_eq!(own.unwrap()["parallel"], "3");
+    // After the comparison, and with the bootstrap measurement: one job.
+    let msg = format!("ci-bench: {BENCH_SHA}\nci-dense-bench: 1\nci-shards: all");
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(
+        (p["bench"].as_str(), p["dense_bench"].as_str()),
+        (BENCH_SHA, "1")
+    );
+    assert_eq!(p["parallel"], "2", "one job for both");
+    assert_eq!(p["full"], "false");
+    let msg = format!(
+        "ci-bench: {BENCH_SHA}\nci-bootstrap-measure: 1\nci-dense-bench: 1\nci-shards: all"
+    );
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(
+        (p["bootstrap_measure"].as_str(), p["dense_bench"].as_str()),
+        ("1", "1")
+    );
+    assert_eq!(p["parallel"], "2", "one job for all three");
+    let p = plan("ci-dense-bench: 1\nci-shards: none", "ci/run").unwrap();
+    assert_eq!((p["tests"].as_str(), p["early"].as_str()), ("0", "0"));
+    // Only a commit with the line runs it.
+    for msg in ["test commit", "ci-dense-bench: 0", "ci-dense-bench:"] {
+        assert_eq!(plan(msg, "ci/run").unwrap()["dense_bench"], "0", "{msg}");
+    }
+    let p = plan("ci-bootstrap-measure: 1", "ci/run").unwrap();
+    assert_eq!(p["dense_bench"], "0");
+    let p = plan(&format!("ci-bench: {BENCH_SHA}"), "ci/run").unwrap();
+    assert_eq!(p["dense_bench"], "0");
+    for bad in [
+        "ci-dense-bench: yes",
+        "ci-dense-bench: 1\nci-mode: bless",
+        "ci-dense-bench: 1\nci-cross: macos",
+        "ci-dense-bench: 1\nci-cross: all\nci-shards: none",
+    ] {
+        let e = plan(bad, "ci/run").unwrap_err();
+        assert!(e.contains("ci-dense-bench"), "{bad}: {e}");
+    }
+    let e = plan("ci-shards: none", "ci/run").unwrap_err();
+    assert!(e.contains("ci-dense-bench"), "{e}");
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("dense_bench: ${{ steps.plan.outputs.dense_bench }}"));
+    assert!(ci.contains("scripts/ci-docker.sh run bench/dense/run.sh"));
+    assert!(ci.contains("name: dense-bench"));
+    assert!(ci.contains("path: docs/artifacts/bench/dense"));
+    let image = &ci[ci.find("  image:").unwrap()..];
+    let image = &image[..image.find("steps:").unwrap()];
+    assert!(
+        image.contains("needs.plan.outputs.dense_bench == '1'"),
+        "{image}"
+    );
+    let bench = &ci[ci.find("\n  bench:\n").unwrap()..];
+    let (head, steps) = bench.split_at(bench.find("steps:").unwrap());
+    assert!(
+        head.contains("needs.plan.outputs.dense_bench == '1'"),
+        "{head}"
+    );
+    // After the comparison, before the bootstrap measurement.
+    let at = |s: &str| steps.find(s).unwrap_or_else(|| panic!("{s}"));
+    assert!(at("scripts/bench-compare.sh") < at("bench/dense/run.sh"));
+    assert!(at("bench/dense/run.sh") < at("bootstrap/measure.sh"));
+}
+
 // ---- scripts/bench-compare.sh and its report (FEAT-1046) ----
 
 /// Runs `scripts/bench-compare.sh` with `args`; the environment variable

@@ -35,11 +35,23 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              (bootstrap/measure.sh, FEAT-0318, 17-selfhost.md
                              §10.3), after the comparison of `ci-bench` when
                              both are given; alone, the job does only this
+    ci-dense-bench: 1        also run the dense kernel benchmarks in the job
+                             `bench` (bench/dense/run.sh, FEAT-0330,
+                             19-dense-simd.md §10.3): CirkaLang against
+                             Rust and C, uploaded as `dense-bench`. The same
+                             rules as `ci-bootstrap-measure` (no bless, not
+                             with `ci-cross`, one job of the six); after the
+                             comparison of `ci-bench` and before the
+                             measurement of `ci-bootstrap-measure` when
+                             those are given too (one job runs them all, one
+                             after the other, each also when an earlier one
+                             failed); alone, the job does only this. Never
+                             without the line
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `matrix` (the JSON of `strategy.matrix`), `bench` (the base commit of
-`ci-bench`, or empty), `bootstrap_measure` ("1" or "0"; the job `bench`
-runs when `bench` is not empty or this is "1"), `cross` (the requested systems,
+`ci-bench`, or empty), `bootstrap_measure` and `dense_bench` ("1" or "0"; the job `bench`
+runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests, and `runtime`, "1" for macos-runtime) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
@@ -179,13 +191,14 @@ def bench_base(value):
     return v
 
 
-def measure_flag(value):
-    """The value of a `ci-bootstrap-measure` line: 1 (measure) or 0."""
+def one_flag(name, value):
+    """The value of a `ci-bootstrap-measure` or `ci-dense-bench` line: 1 (run
+    it) or 0."""
     if value is None or value.strip() in ("", "0"):
         return False
     if value.strip() == "1":
         return True
-    fail(f"ci-bootstrap-measure: {value.strip()!r} (1 or 0)")
+    fail(f"{name}: {value.strip()!r} (1 or 0)")
 
 
 def cross_list(value):
@@ -258,9 +271,10 @@ def main():
     shards = control(message, "ci-shards")
     cross = cross_list(control(message, "ci-cross"))
     bench = bench_base(control(message, "ci-bench"))
-    measure = measure_flag(control(message, "ci-bootstrap-measure"))
-    # The job `bench` runs for either (FEAT-0318).
-    bench_job = bool(bench or measure)
+    measure = one_flag("ci-bootstrap-measure", control(message, "ci-bootstrap-measure"))
+    dense = one_flag("ci-dense-bench", control(message, "ci-dense-bench"))
+    # The job `bench` runs for any of the three (FEAT-0318, FEAT-0330).
+    bench_job = bool(bench or measure or dense)
     flt = control(message, "ci-filter") or ""
     if not FILTER_OK.match(flt):
         fail("ci-filter has characters other than letters, digits and _:.,=/+- ")
@@ -271,6 +285,8 @@ def main():
         fail("ci-bench compares speed: it has no bless mode")
     if measure and mode == "bless":
         fail("ci-bootstrap-measure measures speed: it has no bless mode")
+    if dense and mode == "bless":
+        fail("ci-dense-bench measures speed: it has no bless mode")
     if bench and cross:
         # The bench job starts after fmt and the cross jobs after the plan:
         # beside clippy and the build they make more than JOBS_PER_LANE.
@@ -284,13 +300,19 @@ def main():
             "ci-bootstrap-measure and ci-cross in one run would take more than "
             f"{JOBS_PER_LANE} jobs at a time on a lane: ask for them in separate runs"
         )
+    if dense and cross:
+        # The same job as ci-bench.
+        fail(
+            "ci-dense-bench and ci-cross in one run would take more than "
+            f"{JOBS_PER_LANE} jobs at a time on a lane: ask for them in separate runs"
+        )
     # What else the run does besides the tests: `ci-shards: none` is for it.
     extra = bool(cross or bench_job)
     if shards and shards.lower() == "none":
         if not extra:
             fail(
                 "ci-shards: none runs nothing without ci-cross or ci-bench"
-                " (or ci-bootstrap-measure)"
+                " (or ci-bootstrap-measure or ci-dense-bench)"
             )
         names = []
     elif bench_job and not shards:
@@ -352,6 +374,7 @@ def main():
         "parallel": str(parallel),
         "bench": bench,
         "bootstrap_measure": "1" if measure else "0",
+        "dense_bench": "1" if dense else "0",
         "cross": ",".join(cross),
         "cross_matrix": json.dumps({"include": cross_include}, separators=(",", ":")),
         "cross_parallel": str(cross_parallel),
@@ -360,6 +383,7 @@ def main():
         f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
         f" early={early} tests={tests} cross={','.join(cross) or '-'}"
         f" bench={bench or '-'} bootstrap-measure={int(measure)}"
+        f" dense-bench={int(dense)}"
     )
     for i in include if tests else []:
         print(f"ci-plan: shard {i['name']}: " + "; ".join(i["cmds"].split("\n")))

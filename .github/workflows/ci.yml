@@ -82,6 +82,23 @@
 #                            ci-bench is given too; alone, the job does only
 #                            this. The same rules as ci-bench otherwise (no
 #                            bless, not with ci-cross, the shards)
+#   ci-dense-bench: 1        run the dense kernel benchmarks in the job
+#                            `bench`: bench/dense/run.sh (FEAT-0330,
+#                            19-dense-simd.md §10.3) builds the six programs
+#                            in CirkaLang, Rust and C, checks them against
+#                            each other, measures them on one processor and
+#                            uploads report.md, results.json, the LLVM IR of
+#                            the CirkaLang programs and the log as the
+#                            artifact dense-bench (report.md is also in the
+#                            step summary). After bench-compare and before
+#                            the bootstrap measurement when those are given
+#                            too, each also when an earlier one failed;
+#                            alone, the job does only this. The same rules
+#                            as ci-bootstrap-measure (no bless, not with
+#                            ci-cross, the shards). A ratio below the
+#                            criterion is flagged in the report, never a
+#                            failure; a checksum mismatch, a build failure
+#                            or a tool error fails the job
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -145,6 +162,7 @@ jobs:
       tests: ${{ steps.plan.outputs.tests }}
       bench: ${{ steps.plan.outputs.bench }}
       bootstrap_measure: ${{ steps.plan.outputs.bootstrap_measure }}
+      dense_bench: ${{ steps.plan.outputs.dense_bench }}
       cross: ${{ steps.plan.outputs.cross }}
       cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
@@ -161,7 +179,7 @@ jobs:
   # needs the image. The bench job runs in it.
   image:
     needs: [plan]
-    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1' || needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1'
+    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1' || needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1' || needs.plan.outputs.dense_bench == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -287,14 +305,25 @@ jobs:
   # With `ci-bootstrap-measure: 1` (FEAT-0318) the job also runs
   # bootstrap/measure.sh, after the comparison (which it reuses: the release
   # build of this tree), or alone without ci-bench; it adds about an hour.
+  # With `ci-dense-bench: 1` (FEAT-0330) it also runs bench/dense/run.sh, after
+  # the comparison and before the bootstrap measurement.
+  # The timeout: 80 minutes for the comparison (two release builds); with the
+  # bootstrap measurement 150. bench/dense/run.sh needs about 20 minutes for
+  # the release build of the compiler and the runtime, 15 for the 6 programs
+  # in 3 to 5 versions, and for the measurements at most 3.5 s for each of the
+  # 22 sizes in each of the 77 runs (calibration to 0.2 s, then 5 times up to
+  # 0.4 s), under 5 minutes, plus the inputs of q4gemv 11008x4096 (45 million
+  # values, in CirkaLang too): about 45 minutes in all. Alone it fits in the
+  # 80; after the comparison it gets 20 more (100), after both 20 more
+  # (170).
   bench:
     needs: [plan, image, fmt]
     if: >-
-      ${{ !cancelled() && (needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1')
+      ${{ !cancelled() && (needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1' || needs.plan.outputs.dense_bench == '1')
       && needs.image.result == 'success'
       && (needs.fmt.result == 'success' || needs.fmt.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ needs.plan.outputs.bootstrap_measure == '1' && 150 || 80 }}
+    timeout-minutes: ${{ needs.plan.outputs.bootstrap_measure == '1' && (needs.plan.outputs.dense_bench == '1' && 170 || 150) || (needs.plan.outputs.dense_bench == '1' && needs.plan.outputs.bench != '' && 100 || 80) }}
     env:
       # Through the environment: the value is data, not script.
       BENCH_BASE: ${{ needs.plan.outputs.bench }}
@@ -335,6 +364,15 @@ jobs:
         run: |
           set -o pipefail
           scripts/ci-docker.sh run scripts/bench-compare.sh "$BENCH_BASE" 2>&1 | tee "$RUNNER_TEMP/ci-logs/bench-compare.log"
+      # The dense kernels against Rust and C (FEAT-0330). Also after a failed
+      # comparison: it measures something else. It fails only when run.sh
+      # does (a checksum mismatch, a build failure or a tool error).
+      - name: Measure the dense kernels
+        if: ${{ !cancelled() && needs.plan.outputs.dense_bench == '1' }}
+        run: |
+          set -o pipefail
+          mkdir -p docs/artifacts/bench/dense
+          scripts/ci-docker.sh run bench/dense/run.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/dense-bench.log"
       # Stage 0 against Stage 1 of the selfhost compiler (FEAT-0318). Also
       # after a failed comparison: it measures something else.
       - name: Measure the bootstrap
@@ -359,6 +397,13 @@ jobs:
           if [ -f docs/artifacts/bootstrap-measure/report.md ]; then
             cat docs/artifacts/bootstrap-measure/report.md >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -f "$RUNNER_TEMP/ci-logs/dense-bench.log" ]; then
+            mkdir -p docs/artifacts/bench/dense
+            cp "$RUNNER_TEMP/ci-logs/dense-bench.log" docs/artifacts/bench/dense/run.log
+          fi
+          if [ -f docs/artifacts/bench/dense/report.md ]; then
+            cat docs/artifacts/bench/dense/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
@@ -371,6 +416,13 @@ jobs:
         with:
           name: bootstrap-measure
           path: docs/artifacts/bootstrap-measure
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ always() && needs.plan.outputs.dense_bench == '1' }}
+        with:
+          name: dense-bench
+          path: docs/artifacts/bench/dense
           retention-days: 7
           if-no-files-found: warn
 
