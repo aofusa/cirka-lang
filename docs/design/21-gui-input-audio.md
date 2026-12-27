@@ -491,6 +491,11 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
   - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`)。
   見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足す (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
+- **C の `long` (FEAT-1049、ADR-388)**: 最初の Windows のクロスビルド (P4-4f) は、コンパイラの拒否 (BUG-0200、08-ffi.md §7.5) で止まった。
+  Vulkan の束縛が `uint64_t`・`int64_t` (`VkDeviceSize`・ハンドル・待ち時間) を、`Gui.Sdl.Sys` が SDL の `Uint64` とランタイムの
+  `uint64_t` の入口 (`cirka_main_thread_call`・`_cstr`・`_copy`) を `CULong`・`CLong` で書き、`Vulkan` と `Vulkan.Image` がファイルを
+  本物の C の `long` を使う `fseek`・`ftell` で測っていたためである。64 ビットの型 `CLLong`・`CULLong` を足して束縛をそれで書き直し、
+  ファイルは `fread` で終わりまで読むようにした。見本が使うライブラリには、Windows で拒まれる宣言は残っていない。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
 ### 8.3 遠隔の任意の確認 (主のセッションが行う)

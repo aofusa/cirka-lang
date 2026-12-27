@@ -478,7 +478,7 @@ private extern "cirka" where            -- 標準ライブラリ用 (ランタ�
 | 型 | C の型 (`"C"`) |
 |----|----------------|
 | `Int` / `UInt` / `Float` / `Char` / `Bool` | `int64_t` / `uint64_t` / `double` / `uint32_t` / `int` (偽は 0) |
-| `Foreign` の C の型 | `CChar` `CUChar` `CShort` `CUShort` `CInt` `CUInt` `CLong` `CULong` `CSize` `CSSize` `CFloat` `CDouble` は名前どおり |
+| `Foreign` の C の型 | `CChar` `CUChar` `CShort` `CUShort` `CInt` `CUInt` `CLong` `CULong` `CLLong` `CULLong` `CSize` `CSSize` `CFloat` `CDouble` は名前どおり (`CLLong`・`CULLong` は `long long`・`unsigned long long`。FEAT-1049 で足した。08-ffi.md §7.5) |
 | `Ptr a` / `OwnedPtr a` | `void *` |
 | 構成子が 1 つで実行時のフィールドが 1 つのデータ型 (`data Pid = MkPid CInt`) | フィールドの型 |
 | `String` | `"cirka"` 規約のみ (ランタイムの文字列オブジェクト) |

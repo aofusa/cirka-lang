@@ -45,3 +45,4 @@ MIR はターゲットに依らない (1 つの MIR から `emit_for` で各タ�
 - BUG-0200 の時点では、core と std に `CLong`・`CULong` を使う C の宣言はない。Windows の cross job の 30 個のプログラムも使わない。
 - CirkaLang の `CLong`・`CULong` は `Int` を包む。Windows で 32 ビットにしても、値は CirkaLang の中では `Int` のまま持ち、境界で
   切り詰める・広げる形にできる (`CInt` と同じ)。
+- 2026-12-27: Vulkan の束縛と bindgen の 2 つの項目は FEAT-1049 に移した (`CLLong`・`CULLong` を足し、`long` 以外の 64 ビットの整数をそれで書く。ADR-388)。この票に残るのは、C の `long` をターゲットに合わせて下ろすことと拒否を外すこと。

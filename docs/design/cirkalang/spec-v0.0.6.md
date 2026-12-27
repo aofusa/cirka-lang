@@ -87,8 +87,8 @@ extern "C" link "z" where
 構造体・共用体・列挙の型も関数の引数と結果に書ける (§1.3)。
 
 **C の型のリテラル.** 整数リテラルは `Foreign` の C の整数型の値として書ける: `42 : CInt` は `MkCInt 42` である。
-範囲は C の型のもの (`CChar` −128〜127、`CUChar` 0〜255、`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CSSize`・`CULong`・`CSize` も同様、`CBool` 0〜1) で、
-外れると E1200 (`literal out of range for `CUChar``)。`CULong`・`CSize` の 2⁶³ 以上の値はビットを保った `Int` になる。
+範囲は C の型のもの (`CChar` −128〜127、`CUChar` 0〜255、`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CLLong`・`CSSize`・`CULong`・`CULLong`・`CSize` も同様、`CBool` 0〜1) で、
+外れると E1200 (`literal out of range for `CUChar``)。`CULong`・`CULLong`・`CSize` の 2⁶³ 以上の値はビットを保った `Int` になる (`CLLong`・`CULLong` は FEAT-1049 で足した)。
 浮動小数点リテラルと整数リテラルは `CFloat`・`CDouble` の値としても書ける。数の演算 (`Num`) は C の型にはない (v0.0.6 では `fromCInt` などで `Int` にして計算する)。
 
 ```
