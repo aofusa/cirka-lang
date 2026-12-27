@@ -261,6 +261,11 @@ main で変わった `AGENTS.md` を変更と見なして止めるため (内容
   同じ深さをたどる (スタックのテストが通していた)。MIR の新しい検証器は大きいスレッドで動く。`cirka lint` の歩き
   (cirkalang-lint) は `stack::exhausted` で止まる。守りのない新しい道は見つからなかった。
 - 両方が加えたテストに同じ名前はない。両方が変えた期待出力 (`.stdout`・`.stderr`) もない。
+- 見落とし (CI run 52076163371 のビルドと clippy が落ちた): main のコンパイルのキャッシュ (`cirka-driver/src/cache.rs` の
+  `key_text`) は `Options` の欄をすべて名前で分ける。`max_stack` はキーに入れた: その大きさを超えるプログラムは Core の
+  最適化なしで、警告付きで作られ、MIR と警告が変わる。`the_key_changes_with_each_input` にその場合を加えた。キャッシュを通る
+  コンパイル (REPL、`--watch`) にも `Output::warnings` (最適化を省いた警告) をフロントエンドの警告と並べて返すようにした。
+  ほかに `Options`・`Output`・`Stats`・`Ev`・`Elab` の欄をすべて並べる式や型の照合は、ワークスペースに見つからなかった。
 
 残り: CI (全テスト、スタックのテスト 5 件、clippy)。
 
