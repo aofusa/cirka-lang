@@ -1,0 +1,195 @@
+-- syntax: v2
+-- skip-backend: interp
+-- requires: lib:ssl lib:crypto
+-- Verification of the server by Std.Net.Tls (FEAT-0334,
+-- docs/design/20-net-http.md §12.4, §12.5 and §12.11): an expired
+-- certificate, one not valid yet, another name, a self-signed one, the
+-- authorities of the system only, an IP address in the certificate (and a
+-- name-only certificate reached by IP), a certificate with only a common
+-- name, the names that would defeat matching ("", ".", ".a.invalid":
+-- refused before connecting, even when `withResolve` points them at the
+-- loopback address) and a PEM text whose second certificate is broken.
+-- Only the connection to the certificate with the IP address completes
+-- its handshake; connecting by IP sends no name (SNI), which the server
+-- records.
+module Main;
+
+import Data.String as S;
+import Foreign;
+import Std.Async;
+import Std.Net.Conn;
+import Std.Net.Http as H;
+import Std.Net.Tls as T;
+import Std.Net.Url as U;
+
+extern "C" {
+  fn tls_test_init() -> IO CInt;
+  fn tls_test_ca_pem() -> IO (Ptr CChar);
+  fn tls_test_bad_pem() -> IO (Ptr CChar);
+  fn tls_test_serve(CInt, CInt, CInt, CInt) -> IO CInt;
+  fn tls_test_sni(CInt) -> IO (Ptr CChar);
+  fn tls_test_join() -> IO CInt;
+  fn tls_test_finish() -> IO ();
+}
+
+-- The certificates of net_tls_server.h; every server answers with a
+-- Content-Length (mode 0).
+fn certGood() -> Int { 0 }
+
+fn certIp() -> Int { 1 }
+
+fn certExpired() -> Int { 2 }
+
+fn certFuture() -> Int { 3 }
+
+fn certSelf() -> Int { 4 }
+
+fn certCn() -> Int { 5 }
+
+fn serve(cert : Int, conns : Int) -> IO Int do {
+  p <- tls_test_serve (MkCInt 0) (MkCInt cert) (MkCInt 0) (MkCInt conns);
+  pure (fromCInt p)
+}
+
+fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
+
+fn urlOf(text : String) -> U.Url {
+  match U.parse text {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+fn at(host : String, port : Int) -> H.Request {
+  H.getRequest (urlOf ("https://" ++ host ++ ":" ++ show port ++ "/"))
+}
+
+-- Trusts the PEM text (when not empty); the names go to the loopback
+-- address.
+fn tls(pem : String) -> T.TlsOptions {
+  let base = T.withResolve "other.invalid" loopback (T.withResolve "good.invalid" loopback T.defaultTlsOptions);
+  if (pem == "") { base } else { T.withCaPem pem base }
+}
+
+fn options(t : T.TlsOptions) -> H.Options {
+  H.withDialers (T.dialersWith t) (H.withTotalMs 20000 H.defaultOptions)
+}
+
+fn describe(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp) ++ " " ++ show (H.respBody resp);
+    Err e => show e;
+  }
+}
+
+fn step(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  label : String,
+  t : T.TlsOptions,
+  req : H.Request,
+  next : IO ()
+) -> IO () {
+  H.fetch net clk (options t) req (\r => do {
+    putStrLn (label ++ ": " ++ describe r);
+    next
+  })
+}
+
+-- Calls the dialer itself (`Std.Net.Http` would refuse these names
+-- first).
+fn nameCase(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  pem : String,
+  port : Int,
+  name : String,
+  next : IO ()
+) -> IO () {
+  dial net clk (T.dialer (T.withResolve name loopback (tls pem))) name port 2000 (\r => match r {
+    Ok c => do {
+      putStrLn ("name " ++ show name ++ ": connected");
+      closeConn c;
+      next
+    };
+    Err e => do {
+      putStrLn ("name " ++ show name ++ ": " ++ show (H.Io e));
+      next
+    };
+  })
+}
+
+fn sniLine(port : Int, label : String, next : IO ()) -> IO () do {
+  p <- tls_test_sni (MkCInt port);
+  name <- peekCString p;
+  putStrLn ("sni " ++ label ++ ": " ++ name);
+  next
+}
+
+data Ports { MkPorts Int Int Int Int Int Int; }
+
+fn cases(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  pem : String,
+  bad : String,
+  ps : Ports
+) -> IO () {
+  match ps {
+    MkPorts pGood pIp pExpired pFuture pSelf pCn =>
+      step net clk "expired" (tls pem) (at "good.invalid" pExpired) (
+        step net clk "not yet valid" (tls pem) (at "good.invalid" pFuture) (
+          step net clk "another name" (tls pem) (at "other.invalid" pGood) (
+            step net clk "self-signed" (tls pem) (at "good.invalid" pSelf) (
+              step net clk "the system authorities only" (tls "") (at "good.invalid" pGood) (
+                step net clk "an IP address in the certificate" (tls pem) (at loopback pIp) (sniLine pIp "by IP" (
+                  step net clk "a name-only certificate reached by IP" (tls pem) (at loopback pGood) (
+                    step net clk "a certificate with only a common name" (tls pem) (at "good.invalid" pCn) (
+                      nameCase net clk pem pGood "" (
+                        nameCase net clk pem pGood "." (
+                          nameCase net clk pem pGood ".a.invalid" (
+                            step net clk "a PEM whose second certificate is broken" (tls bad) (at "good.invalid" pGood) stopLoop
+                          )
+                        )
+                      )
+                    )
+                  )
+                ))
+              )
+            )
+          )
+        )
+      );
+  }
+}
+
+fn servers() -> IO Ports do {
+  pGood <- serve certGood 4;
+  pIp <- serve certIp 1;
+  pExpired <- serve certExpired 1;
+  pFuture <- serve certFuture 1;
+  pSelf <- serve certSelf 1;
+  pCn <- serve certCn 1;
+  pure (MkPorts pGood pIp pExpired pFuture pSelf pCn)
+}
+
+fn run(erased net : Cap Network, erased clk : Cap Clock) -> IO () do {
+  pemPtr <- tls_test_ca_pem;
+  pem <- peekCString pemPtr;
+  badPtr <- tls_test_bad_pem;
+  bad <- peekCString badPtr;
+  ps <- servers;
+  runLoop (cases net clk pem bad ps);
+  n <- tls_test_join;
+  putStrLn ("handshakes: " ++ show (fromCInt n))
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  ready <- tls_test_init;
+  if (fromCInt ready == 0) {
+    run net clk
+  } else {
+    putStrLn "the certificates could not be made"
+  };
+  tls_test_finish
+}

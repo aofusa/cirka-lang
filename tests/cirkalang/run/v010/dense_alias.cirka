@@ -1,0 +1,67 @@
+-- Uniqueness of dense arrays (FEAT-0328, 19-dense-simd.md §4.3, §8.1,
+-- §9.3): a write through `thaw x` never changes `x` when `x` is read
+-- afterwards, written in one body, through small helpers that are inlined
+-- at -O2, and with `x` captured by a closure; two `thaw`s of one array give
+-- two arrays; a read of a unique array before a write gives the old value
+-- and one after it the new value, also when the first read is used only
+-- after the write.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, (!));
+
+fn bump(x : Dense F32) -> Dense F32 { freeze (D.write (D.thaw x) 0 10.0) }
+
+fn firstOf(x : Dense F32) -> Float { x ! 0 }
+
+-- The original read after a write through `thaw`.
+fn writeThenRead(x : Dense F32) -> Float {
+  let y = freeze (D.write (D.thaw x) 0 10.0);
+  x ! 0 + y ! 0 * 100.0
+}
+
+-- The same with `x` captured by a closure called after the write.
+fn captured(x : Dense F32) -> Float {
+  let g = \i => x ! i;
+  let y = freeze (D.write (D.thaw x) 0 10.0);
+  g 0 + y ! 0 * 100.0
+}
+
+-- Read, write, read on one unique array.
+fn readWriteRead(lin u : Unique (Dense F32)) -> Float {
+  match D.read u 1 {
+    (u1, MkUr before) => match D.read (D.write u1 1 7.5) 1 {
+      (u2, MkUr after) => before * 100.0 + after + toFloat (D.length (freeze u2)) * 0.0;
+    };
+  }
+}
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0]);
+  let y = freeze (D.write (D.thaw x) 0 10.0);
+  printFloat (x ! 0);
+  printFloat (y ! 0);
+  let a = freeze (D.write (D.thaw x) 1 20.0);
+  let b = freeze (D.write (D.thaw x) 1 30.0);
+  print (D.toList a);
+  print (D.toList b);
+  print (D.toList x);
+  let z = bump x;
+  printFloat (firstOf z);
+  printFloat (firstOf x);
+  let w = bump (bump x);
+  printFloat (firstOf w);
+  let g = \i => x ! i;
+  let v = freeze (D.write (D.thaw x) 2 40.0);
+  printFloat (g 2);
+  printFloat (v ! 2);
+  let r0 = x ! 1;
+  let x2 = freeze (D.write (D.thaw x) 1 50.0);
+  let r1 = x2 ! 1;
+  printFloat r1;
+  printFloat r0;
+  printFloat (writeThenRead x);
+  printFloat (captured x);
+  printFloat (readWriteRead (D.thaw x));
+  print (D.toList x)
+}

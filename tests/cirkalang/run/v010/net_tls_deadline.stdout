@@ -1,0 +1,2 @@
+silent: Timeout AtConnect, within 3 s: True
+one byte at a time: Timeout AtConnect, within 3 s: True

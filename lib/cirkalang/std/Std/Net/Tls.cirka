@@ -1,0 +1,1247 @@
+-- TLS connections for the HTTP client, over OpenSSL 3 (libssl), the
+-- design of docs/design/20-net-http.md §12 (FEAT-0334).
+--
+-- `dialers` (or `dialersWith`) gives `Std.Net.Http` a dialer for
+-- `https`. The certificate and the host name are always verified; the
+-- options can only add trusted certificate authorities, and change the
+-- address that a name is connected to (`withResolve`). TLS 1.2 is the
+-- oldest version accepted.
+--
+-- An `SSL` runs over two memory BIOs: OpenSSL never touches the socket.
+-- The ciphertext goes through `Std.Net` (`recvTimeout`,
+-- `sendSomeTimeout`), so the event loop and the time limits stay in one
+-- place and a peer that closed never raises SIGPIPE. Only the programs
+-- that import this module link libssl.
+module Std.Net.Tls;
+
+import Data.String as S;
+import Foreign;
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net as N;
+import Std.Net.Conn;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+import Std.Thread (MVar, newMVar, takeMVar, putMVar);
+import Std.Time (monotonic);
+
+-- The functions of OpenSSL 3 that this module calls. Macros of the
+-- headers are called through the functions they stand for
+-- (`SSL_CTX_ctrl`, `SSL_ctrl`, `BIO_ctrl`).
+private extern "C" link "ssl" link "crypto" {
+  type SslMethod;
+  type SslCtx;
+  type Ssl;
+  type BioMethod;
+  type Bio;
+  type X509;
+  type X509Store;
+  type X509Param;
+  fn tlsClientMethod() -> IO (Ptr SslMethod) = "TLS_client_method";
+  fn sslCtxNew(Ptr SslMethod) -> IO (Ptr SslCtx) = "SSL_CTX_new";
+  fn sslCtxFree(Ptr SslCtx) -> IO () = "SSL_CTX_free";
+  fn sslCtxCtrl(Ptr SslCtx, CInt, CLong, Ptr ()) -> IO CLong = "SSL_CTX_ctrl";
+  fn sslCtxSetOptions(Ptr SslCtx, CULong) -> IO CULong = "SSL_CTX_set_options";
+  fn sslCtxSetVerify(Ptr SslCtx, CInt, Ptr ()) -> IO () = "SSL_CTX_set_verify";
+  fn sslCtxSetDefaultVerifyPaths(Ptr SslCtx) -> IO CInt = "SSL_CTX_set_default_verify_paths";
+  fn sslCtxLoadVerifyLocations(
+    Ptr SslCtx,
+    Ptr CChar,
+    Ptr CChar
+  ) -> IO CInt = "SSL_CTX_load_verify_locations";
+  fn sslCtxGetCertStore(Ptr SslCtx) -> IO (Ptr X509Store) = "SSL_CTX_get_cert_store";
+  fn x509StoreAddCert(Ptr X509Store, Ptr X509) -> IO CInt = "X509_STORE_add_cert";
+  fn x509Free(Ptr X509) -> IO () = "X509_free";
+  fn pemReadBioX509(Ptr Bio, Ptr (), Ptr (), Ptr CChar) -> IO (Ptr X509) = "PEM_read_bio_X509";
+  fn bioNewMemBuf(Ptr CChar, CInt) -> IO (Ptr Bio) = "BIO_new_mem_buf";
+  fn bioSMem() -> IO (Ptr BioMethod) = "BIO_s_mem";
+  fn bioNew(Ptr BioMethod) -> IO (Ptr Bio) = "BIO_new";
+  fn bioFree(Ptr Bio) -> IO CInt = "BIO_free";
+  fn bioRead(Ptr Bio, Ptr CChar, CInt) -> IO CInt = "BIO_read";
+  fn bioWrite(Ptr Bio, Ptr CChar, CInt) -> IO CInt = "BIO_write";
+  fn bioCtrl(Ptr Bio, CInt, CLong, Ptr ()) -> IO CLong = "BIO_ctrl";
+  fn bioCtrlPending(Ptr Bio) -> IO CSize = "BIO_ctrl_pending";
+  fn sslNew(Ptr SslCtx) -> IO (Ptr Ssl) = "SSL_new";
+  fn sslFree(Ptr Ssl) -> IO () = "SSL_free";
+  fn sslSetBio(Ptr Ssl, Ptr Bio, Ptr Bio) -> IO () = "SSL_set_bio";
+  fn sslSetConnectState(Ptr Ssl) -> IO () = "SSL_set_connect_state";
+  fn sslCtrl(Ptr Ssl, CInt, CLong, Ptr CChar) -> IO CLong = "SSL_ctrl";
+  fn sslSet1Host(Ptr Ssl, Ptr CChar) -> IO CInt = "SSL_set1_host";
+  fn sslSetHostflags(Ptr Ssl, CUInt) -> IO () = "SSL_set_hostflags";
+  fn sslGet0Param(Ptr Ssl) -> IO (Ptr X509Param) = "SSL_get0_param";
+  fn x509ParamSet1IpAsc(Ptr X509Param, Ptr CChar) -> IO CInt = "X509_VERIFY_PARAM_set1_ip_asc";
+  fn sslDoHandshake(Ptr Ssl) -> IO CInt = "SSL_do_handshake";
+  fn sslRead(Ptr Ssl, Ptr CChar, CInt) -> IO CInt = "SSL_read";
+  fn sslWrite(Ptr Ssl, Ptr CChar, CInt) -> IO CInt = "SSL_write";
+  fn sslShutdown(Ptr Ssl) -> IO CInt = "SSL_shutdown";
+  fn sslGetError(Ptr Ssl, CInt) -> IO CInt = "SSL_get_error";
+  fn sslGetVerifyResult(Ptr Ssl) -> IO CLong = "SSL_get_verify_result";
+  fn sslGet0PeerCertificate(Ptr Ssl) -> IO (Ptr X509) = "SSL_get0_peer_certificate";
+  fn errClearError() -> IO () = "ERR_clear_error";
+  fn errPeekError() -> IO CULong = "ERR_peek_error";
+  fn errPeekLastError() -> IO CULong = "ERR_peek_last_error";
+}
+
+-- One send that does not wait (as `Std.Net` declares it): the number of
+-- bytes sent, or `-errno`.
+private extern "cirka" {
+  fn cirka_sock_send(Handle, String, Int) -> IO Int;
+}
+
+-- ---- options ----
+
+-- A name and the address it is connected to (public only because the
+-- public `TlsOptions` holds a list of them; its constructor stays private).
+data Resolve { MkResolve String String; }
+
+-- The trusted certificate authorities added (PEM texts and PEM files) and
+-- the addresses given to names.
+data TlsOptions { private MkTlsOptions (List String) (List String) (List Resolve); }
+
+-- The certificate authorities of the operating system only.
+fn defaultTlsOptions() -> TlsOptions { MkTlsOptions Nil Nil Nil }
+
+-- Also trusts the certificate authorities of a PEM text (one or more
+-- certificates).
+fn withCaPem(pem : String, o : TlsOptions) -> TlsOptions {
+  match o {
+    MkTlsOptions ps fs rs => MkTlsOptions (pem :: ps) fs rs;
+  }
+}
+
+-- Also trusts the certificate authorities of a PEM file.
+fn withCaFile(path : String, o : TlsOptions) -> TlsOptions {
+  match o {
+    MkTlsOptions ps fs rs => MkTlsOptions ps (path :: fs) rs;
+  }
+}
+
+-- Connects `name` to the numeric address `addr` (the certificate is
+-- still verified for `name`). The last one given for a name counts.
+fn withResolve(name : String, addr : String, o : TlsOptions) -> TlsOptions {
+  match o {
+    MkTlsOptions ps fs rs => MkTlsOptions ps fs (MkResolve name addr :: rs);
+  }
+}
+
+private fn addressFor(rs : List Resolve, name : String) -> String {
+  match rs {
+    Nil => name;
+    MkResolve n a :: rest => if (n == name) { a } else { addressFor rest name };
+  }
+}
+
+-- ---- dialers ----
+
+-- The dialer of TLS connections.
+fn dialer(o : TlsOptions) -> Dialer { MkDialer (tlsConnect o) }
+
+-- Plain TCP for `http`, TLS for `https`.
+fn dialersWith(o : TlsOptions) -> Dialers { MkDialers plainDialer (Just (dialer o)) }
+
+-- `dialersWith defaultTlsOptions`.
+fn dialers() -> Dialers { dialersWith defaultTlsOptions }
+
+-- `Std.Net.Http.get` that also takes `https`.
+fn get(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  text : String,
+  lin k : Result H.HttpError H.Response -> IO ()
+) -> IO () {
+  match U.parse text {
+    Err e => k (Err (H.BadUrl e));
+    Ok u => H.fetch net clk (H.withDialers dialers H.defaultOptions) (H.getRequest u) k;
+  }
+}
+
+-- ---- host names (§12.4) ----
+
+private fn at(s : String, i : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (i >= strLength s) {
+    0 - 1
+  } else {
+    S.byteAt (S.toStr s) i
+  }
+}
+
+private fn sub(s : String, a : Int, b : Int) -> String { S.fromStr (S.slice (S.toStr s) a b) }
+
+-- The name without one trailing dot.
+private fn stripDot(host : String) -> String {
+  let n = strLength host;
+  if (n > 0 && at host (n - 1) == 46) { sub host 0 (n - 1) } else { host }
+}
+
+-- Whether every byte from `i` on is visible ASCII (no NUL, control
+-- character, space or byte of 0x80 or more).
+private fn visibleFrom(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else if (at s i <= 32 || at s i >= 127) {
+    False
+  } else {
+    visibleFrom s (i + 1)
+  }
+}
+
+private fn allDigits(s : String, i : Int) -> Bool {
+  if (i >= strLength s) {
+    True
+  } else if (at s i >= 48 && at s i <= 57) {
+    allDigits s (i + 1)
+  } else {
+    False
+  }
+}
+
+private fn digitsValue(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) { acc } else { digitsValue s (i + 1) (acc * 10 + (at s i - 48)) }
+}
+
+private fn isOctet(p : String) -> Bool {
+  let n = strLength p;
+  if (n < 1 || n > 3 || not (allDigits p 0)) {
+    False
+  } else if (n > 1 && at p 0 == 48) {
+    False
+  } else {
+    digitsValue p 0 0 <= 255
+  }
+}
+
+private fn allOctets(x0 : List S.Str) -> Bool {
+  match x0 {
+    [] => True;
+    p :: rest => if (isOctet (S.fromStr p)) { allOctets rest } else { False };
+  }
+}
+
+-- Whether a host is an IP address: four octets, or an IPv6 address
+-- (given without brackets, so it has a `:`).
+fn isIpLiteral(host : String) -> Bool {
+  let parts = S.splitOn "." (S.toStr host);
+  if (S.contains (S.toStr host) ":") {
+    True
+  } else if (Prelude.length parts == 4) {
+    allOctets parts
+  } else {
+    False
+  }
+}
+
+-- Whether a host (its trailing dot taken off) can be matched against a
+-- certificate. An empty name (`""`, `"."`) would be matched against
+-- nothing, and a leading dot means any name below it, so both are
+-- refused, as are NUL, control characters, spaces and non-ASCII bytes.
+fn hostAllowed(name : String) -> Bool {
+  if (strLength name == 0) {
+    False
+  } else if (at name 0 == 46) {
+    False
+  } else {
+    visibleFrom name 0
+  }
+}
+
+-- ---- errors (§12.5, §12.8) ----
+
+private fn ulong(x0 : CULong) -> Int {
+  match x0 {
+    MkCULong n => n;
+  }
+}
+
+private fn tlsFailure() -> IOError { transportError TlsFailure }
+
+private fn ebadf() -> IOError { MkIOError 9 }
+
+-- `ERR_GET_LIB` and `ERR_GET_REASON` of OpenSSL 3 (inline functions of
+-- err.h, so computed here).
+private fn errLib(e : Int) -> Int { (e / 8388608) % 256 }
+
+private fn errReason(e : Int) -> Int { e % 8388608 }
+
+private fn verifyError(v : Int) -> TransportError {
+  if (v == 10) {
+    CertExpired
+  } else if (v == 9) {
+    CertNotYetValid
+  } else if (v == 62 || v == 64) {
+    HostMismatch
+  } else if (v == 2 || v == 18 || v == 19 || v == 20 || v == 21) {
+    CertUntrusted
+  } else {
+    CertInvalid v
+  }
+}
+
+private fn otherFailure(handshake : Bool) -> TransportError {
+  if (handshake) { HandshakeFailed } else { TlsFailure }
+}
+
+-- A reason of the SSL library: the refused versions
+-- (`SSL_R_TLSV1_ALERT_PROTOCOL_VERSION`, `SSL_R_UNSUPPORTED_PROTOCOL`,
+-- `SSL_R_NO_PROTOCOLS_AVAILABLE`, `SSL_R_WRONG_SSL_VERSION`,
+-- `SSL_R_WRONG_VERSION_NUMBER`) and the alerts (1000 + the alert).
+private fn reasonError(r : Int, handshake : Bool) -> TransportError {
+  if (r == 1070 || r == 258 || r == 191 || r == 266 || r == 267) {
+    ProtocolRefused
+  } else if (r >= 1000 && r < 1256) {
+    PeerAlert (r - 1000)
+  } else {
+    otherFailure handshake
+  }
+}
+
+-- The error of a failed SSL operation, from what was read right after
+-- it: the kind (`SSL_get_error`), the verification result and the first
+-- error of the queue. After the handshake, the end of the stream without
+-- `close_notify` (`SSL_R_UNEXPECTED_EOF_WHILE_READING`, or `SYSCALL` with
+-- an empty queue) is `truncated`.
+fn failureOf(kind : Int, verify : Int, e : Int, handshake : Bool) -> IOError {
+  if (handshake && verify /= 0) {
+    transportError (verifyError verify)
+  } else if (not handshake && kind == 5 && e == 0) {
+    truncated
+  } else if (e <= 0 || e >= 2147483648) {
+    transportError (otherFailure handshake)
+  } else if (errLib e /= 20) {
+    transportError (otherFailure handshake)
+  } else if (not handshake && errReason e == 294) {
+    truncated
+  } else {
+    transportError (reasonError (errReason e) handshake)
+  }
+}
+
+-- ---- the state of a connection (§12.6) ----
+
+-- The SSL (which owns both BIOs), the BIO read by the SSL, the BIO it
+-- writes, and a work area of 16 KiB.
+private data Session { MkSession (Ptr Ssl) (Ptr Bio) (Ptr Bio) (Ptr CChar); }
+
+private data Phase {
+  -- Usable; the ciphertext not sent yet.
+  Open Session String;
+  -- A send failed (the error): reads only.
+  ReadOnly Session IOError;
+  -- A fatal TLS error: no `close_notify`.
+  Failed Session IOError;
+  -- Freed.
+  Closed;
+}
+
+-- What an SSL operation came to, read before any wait.
+private data Step { Done Int; Got String; WantRead; Eos; Fail IOError; }
+
+private fn freeSession(s : Session) -> IO () {
+  match s {
+    MkSession ssl _ _ buf => do {
+      sslFree ssl;
+      freeBytes buf;
+      errClearError
+    };
+  }
+}
+
+private fn restFrom(s : String, n : Int) -> String { sub s n (strLength s) }
+
+-- All the ciphertext that the SSL wrote.
+private fn drain(s : Session, acc : List String) -> IO String {
+  match s {
+    MkSession _ _ wb buf => do {
+      p <- bioCtrlPending wb;
+      let n = fromCSize p;
+      if (n <= 0) {
+        pure (S.concat (reverse acc))
+      } else do {
+        got <- bioRead wb buf (MkCInt (min n 16384));
+        let g = fromCInt got;
+        if (g <= 0) {
+          pure (S.concat (reverse acc))
+        } else do {
+          chunk <- peekCStringLen buf g;
+          drain s (chunk :: acc)
+        }
+      }
+    };
+  }
+}
+
+private fn writeBio(rb : Ptr Bio, d : String) -> IO () do {
+  _n <- withCString d (\p => bioWrite rb p (MkCInt (strLength d)));
+  pure ()
+}
+
+private fn markEnd(rb : Ptr Bio) -> IO () do {
+  _r <- bioCtrl rb (MkCInt 130) (MkCLong 0) nullPtr;
+  pure ()
+}
+
+-- Gives received ciphertext to the SSL; `""` (the end of the TCP stream)
+-- makes its BIO end (`BIO_set_mem_eof_return(rb, 0)`).
+private fn feedSession(s : Session, d : String) -> IO () {
+  match s {
+    MkSession _ rb _ _ => if (strLength d == 0) {
+      markEnd rb
+    } else {
+      writeBio rb d
+    };
+  }
+}
+
+-- What the SSL operation that returned `r` came to (no wait between the
+-- operation and this).
+private fn classify(ssl : Ptr Ssl, r : Int, handshake : Bool) -> IO Step {
+  if (r > 0) {
+    pure (Done r)
+  } else do {
+    c <- sslGetError ssl (MkCInt r);
+    vr <- sslGetVerifyResult ssl;
+    e <- errPeekError;
+    let kind = fromCInt c;
+    pure (if (kind == 2) {
+      WantRead
+    } else if (kind == 6) {
+      Eos
+    } else if (kind == 3) {
+      Fail tlsFailure
+    } else {
+      Fail (failureOf kind (fromCLong vr) (ulong e) handshake)
+    })
+  }
+}
+
+private fn handshakeStep(s : Session) -> IO Step {
+  match s {
+    MkSession ssl _ _ _ => do {
+      errClearError;
+      r <- sslDoHandshake ssl;
+      st <- classify ssl (fromCInt r) True;
+      errClearError;
+      pure st
+    };
+  }
+}
+
+private fn readStep(s : Session, n : Int) -> IO Step {
+  match s {
+    MkSession ssl _ _ buf => do {
+      errClearError;
+      r <- sslRead ssl buf (MkCInt n);
+      st <- classify ssl (fromCInt r) False;
+      errClearError;
+      match st {
+        Done m => fmap Got (peekCStringLen buf m);
+        other => pure other;
+      }
+    };
+  }
+}
+
+-- `piece` holds exactly the bytes to write (its length in bytes is
+-- given to C; it may hold NUL).
+private fn writeStep(s : Session, piece : String) -> IO Step {
+  match s {
+    MkSession ssl _ _ _ => do {
+      errClearError;
+      r <- withCString piece (\p => sslWrite ssl p (MkCInt (strLength piece)));
+      st <- classify ssl (fromCInt r) False;
+      errClearError;
+      pure st
+    };
+  }
+}
+
+private fn peerVerified(s : Session) -> IO Bool {
+  match s {
+    MkSession ssl _ _ _ => do {
+      vr <- sslGetVerifyResult ssl;
+      cert <- sslGet0PeerCertificate ssl;
+      pure (fromCLong vr == 0 && not (isNull cert))
+    };
+  }
+}
+
+-- ---- sending ciphertext ----
+
+-- Sends `d` from `off` until all of it is sent or the deadline (on the
+-- monotonic clock, in nanoseconds) passes: the bytes sent, and the error
+-- that stopped it.
+private fn sendUntil(
+  erased clk : Cap Clock,
+  h : Handle,
+  d : String,
+  off : Int,
+  deadline : Int,
+  lin k : Int -> Maybe IOError -> IO ()
+) -> IO () {
+  if (off >= strLength d) {
+    k off Nothing
+  } else do {
+    now <- monotonic clk;
+    let left = (deadline - now) / 1000000;
+    if (left <= 0) {
+      k off (Just N.timedOut)
+    } else {
+      N.sendSomeTimeout (N.MkTcpStream h) d off left (\st, r => match st {
+        N.MkTcpStream _ => match r {
+          Ok n => sendUntil clk h d (off + n) deadline k;
+          Err e => k off (Just e);
+        };
+      })
+    }
+  }
+}
+
+-- One send of `out` that does not wait: what is left of it, or the error
+-- of the socket.
+private fn sendNow(h : Handle, out : String) -> IO (Result IOError String) {
+  if (strLength out == 0) {
+    pure (Ok "")
+  } else do {
+    n <- cirka_sock_send h out 0;
+    pure (if (n >= 0) {
+      Ok (restFrom out n)
+    } else if (n == 0 - 11 || n == 0 - 4) {
+      Ok out
+    } else {
+      Err (MkIOError (0 - n))
+    })
+  }
+}
+
+-- ---- opening a connection (§12.3, §12.4) ----
+
+private fn readCerts(
+  bio : Ptr Bio,
+  store : Ptr X509Store,
+  pw : Ptr CChar,
+  count : Int
+) -> IO Int do {
+  x <- pemReadBioX509 bio nullPtr nullPtr pw;
+  if (isNull x) {
+    pemEnd count
+  } else do {
+    a <- x509StoreAddCert store x;
+    x509Free x;
+    if (fromCInt a == 1) { readCerts bio store pw (count + 1) } else { pure (0 - 1) }
+  }
+}
+
+-- The end of a PEM text: normal only when the last error is
+-- `PEM_R_NO_START_LINE` of the PEM library (no more certificates) and at
+-- least one was read; else the text is broken (-1).
+private fn pemEnd(count : Int) -> IO Int do {
+  e <- errPeekLastError;
+  let code = ulong e;
+  pure (if (count > 0 && errLib code == 9 && errReason code == 108) { count } else { 0 - 1 })
+}
+
+private fn addPemAt(ctx : Ptr SslCtx, p : Ptr CChar, len : Int, pw : Ptr CChar) -> IO Bool do {
+  bio <- bioNewMemBuf p (MkCInt len);
+  if (isNull bio) {
+    pure False
+  } else do {
+    store <- sslCtxGetCertStore ctx;
+    errClearError;
+    n <- readCerts bio store pw 0;
+    _f <- bioFree bio;
+    errClearError;
+    pure (n > 0)
+  }
+}
+
+-- The password argument is "", so that an encrypted PEM never asks the
+-- terminal for one.
+private fn addPem(ctx : Ptr SslCtx, pem : String) -> IO Bool {
+  withCString pem (\p => withCString "" (\pw => addPemAt ctx p (strLength pem) pw))
+}
+
+private fn addFiles(ctx : Ptr SslCtx, files : List String) -> IO (Result IOError ()) {
+  match files {
+    Nil => pure (Ok ());
+    f :: rest => do {
+      r <- withCString f (\p => sslCtxLoadVerifyLocations ctx p nullPtr);
+      errClearError;
+      if (fromCInt r == 1) { addFiles ctx rest } else { pure (Err (transportError BadTrustAnchor)) }
+    };
+  }
+}
+
+private fn addTrust(
+  ctx : Ptr SslCtx,
+  pems : List String,
+  files : List String
+) -> IO (Result IOError ()) {
+  match pems {
+    Nil => addFiles ctx files;
+    p :: rest => do {
+      ok <- addPem ctx p;
+      if (ok) { addTrust ctx rest files } else { pure (Err (transportError BadTrustAnchor)) }
+    };
+  }
+}
+
+-- TLS 1.2 or later (`SSL_CTRL_SET_MIN_PROTO_VERSION`, `TLS1_2_VERSION`;
+-- 0 means it was not set), no renegotiation (`SSL_OP_NO_RENEGOTIATION`),
+-- the peer verified, the authorities of the system and of the options.
+private fn configure(ctx : Ptr SslCtx, o : TlsOptions) -> IO (Result IOError ()) do {
+  v <- sslCtxCtrl ctx (MkCInt 123) (MkCLong 771) nullPtr;
+  _opts <- sslCtxSetOptions ctx (MkCULong 1073741824);
+  sslCtxSetVerify ctx (MkCInt 1) nullPtr;
+  _paths <- sslCtxSetDefaultVerifyPaths ctx;
+  errClearError;
+  if (fromCLong v == 0) {
+    pure (Err tlsFailure)
+  } else {
+    match o {
+      MkTlsOptions pems files _ => addTrust ctx pems files;
+    }
+  }
+}
+
+-- Never the subject's common name, no partial wildcards
+-- (`X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS`).
+private fn hostFlags() -> CUInt { MkCUInt 36 }
+
+private fn ipParam(ssl : Ptr Ssl, p : Ptr CChar) -> IO Bool do {
+  sslSetHostflags ssl hostFlags;
+  param <- sslGet0Param ssl;
+  r <- x509ParamSet1IpAsc param p;
+  pure (fromCInt r == 1)
+}
+
+-- SNI (`SSL_CTRL_SET_TLSEXT_HOSTNAME`, `TLSEXT_NAMETYPE_host_name`) and
+-- the name to match.
+private fn nameParam(ssl : Ptr Ssl, p : Ptr CChar) -> IO Bool do {
+  sslSetHostflags ssl hostFlags;
+  sni <- sslCtrl ssl (MkCInt 55) (MkCLong 0) p;
+  r <- sslSet1Host ssl p;
+  pure (fromCLong sni == 1 && fromCInt r == 1)
+}
+
+private fn hostParams(ssl : Ptr Ssl, name : String) -> IO Bool {
+  if (isIpLiteral name) {
+    withCString name (\p => ipParam ssl p)
+  } else {
+    withCString name (\p => nameParam ssl p)
+  }
+}
+
+private fn scratch() -> IO (Ptr CChar) { mallocBytes 16384 }
+
+private fn dropParts(
+  ssl : Ptr Ssl,
+  rb : Ptr Bio,
+  wb : Ptr Bio,
+  buf : Ptr CChar
+) -> IO (Result IOError Session) do {
+  _a <- bioFree rb;
+  _b <- bioFree wb;
+  freeBytes buf;
+  sslFree ssl;
+  pure (Err tlsFailure)
+}
+
+private fn attach(ssl : Ptr Ssl, name : String) -> IO (Result IOError Session) do {
+  m <- bioSMem;
+  rb <- bioNew m;
+  wb <- bioNew m;
+  buf <- scratch;
+  if (isNull rb || isNull wb || isNull buf) {
+    dropParts ssl rb wb buf
+  } else do {
+    sslSetBio ssl rb wb;
+    sslSetConnectState ssl;
+    ok <- hostParams ssl name;
+    if (ok) {
+      pure (Ok (MkSession ssl rb wb buf))
+    } else do {
+      freeSession (MkSession ssl rb wb buf);
+      pure (Err tlsFailure)
+    }
+  }
+}
+
+private fn sessionOf(
+  ctx : Ptr SslCtx,
+  c : Result IOError (),
+  name : String
+) -> IO (Result IOError Session) {
+  match c {
+    Err e => pure (Err e);
+    Ok _ => do {
+      ssl <- sslNew ctx;
+      if (isNull ssl) { pure (Err tlsFailure) } else { attach ssl name }
+    };
+  }
+}
+
+-- A new `SSL` for `name`. Its `SSL_CTX` is released at once: the `SSL`
+-- holds it, and `SSL_free` frees both.
+private fn newSession(o : TlsOptions, name : String) -> IO (Result IOError Session) do {
+  meth <- tlsClientMethod;
+  ctx <- sslCtxNew meth;
+  if (isNull ctx) {
+    pure (Err tlsFailure)
+  } else do {
+    c <- configure ctx o;
+    s <- sessionOf ctx c name;
+    sslCtxFree ctx;
+    errClearError;
+    pure s
+  }
+}
+
+private fn verified(s : Session, lin k : Result IOError () -> IO ()) -> IO () do {
+  ok <- peerVerified s;
+  k (if (ok) { Ok () } else { Err (transportError CertUntrusted) })
+}
+
+private fn feedThenHandshake(
+  erased clk : Cap Clock,
+  h : Handle,
+  s : Session,
+  d : String,
+  deadline : Int,
+  lin k : Result IOError () -> IO ()
+) -> IO () do {
+  feedSession s d;
+  handshake clk h s deadline k
+}
+
+private fn handshakeRecv(
+  erased clk : Cap Clock,
+  h : Handle,
+  s : Session,
+  deadline : Int,
+  lin k : Result IOError () -> IO ()
+) -> IO () do {
+  now <- monotonic clk;
+  let left = (deadline - now) / 1000000;
+  if (left <= 0) {
+    k (Err N.timedOut)
+  } else {
+    N.recvTimeout (N.MkTcpStream h) 16384 left (\st, r => match st {
+      N.MkTcpStream _ => match r {
+        Ok d => if (strLength d == 0) {
+          k (Err (transportError HandshakeFailed))
+        } else {
+          feedThenHandshake clk h s d deadline k
+        };
+        Err e => k (Err e);
+      };
+    })
+  }
+}
+
+-- After the flush of a step of the handshake. A failure gives the error
+-- read right after the operation, whatever the flush (the alert) gave.
+private fn afterHandshakeFlush(
+  erased clk : Cap Clock,
+  h : Handle,
+  s : Session,
+  deadline : Int,
+  step : Step,
+  err : Maybe IOError,
+  lin k : Result IOError () -> IO ()
+) -> IO () {
+  match step {
+    Fail e => k (Err e);
+    Eos => k (Err (transportError HandshakeFailed));
+    Done _ => match err {
+      Nothing => verified s k;
+      Just e => k (Err e);
+    };
+    WantRead => match err {
+      Nothing => handshakeRecv clk h s deadline k;
+      Just e => k (Err e);
+    };
+    Got _ => k (Err tlsFailure);
+  }
+}
+
+-- The handshake, until it ends or the deadline passes: the operation,
+-- its result read into a `Step`, then the flush of what it wrote, then
+-- the wait for the peer.
+private fn handshake(
+  erased clk : Cap Clock,
+  h : Handle,
+  s : Session,
+  deadline : Int,
+  lin k : Result IOError () -> IO ()
+) -> IO () do {
+  step <- handshakeStep s;
+  out <- drain s Nil;
+  sendUntil clk h out 0 deadline (\_, err => afterHandshakeFlush clk h s deadline step err k)
+}
+
+private fn startTls(
+  o : TlsOptions,
+  erased clk : Cap Clock,
+  h : Handle,
+  name : String,
+  deadline : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  r <- newSession o name;
+  match r {
+    Err e => do {
+      N.close (N.MkTcpStream h);
+      k (Err e)
+    };
+    Ok s =>
+      handshake clk h s deadline (\hr => match hr {
+        Ok _ => do {
+          cell <- newMVar (Open s "");
+          k (Ok (MkConn h h (tlsOps clk cell)))
+        };
+        Err e => do {
+          freeSession s;
+          N.close (N.MkTcpStream h);
+          k (Err e)
+        };
+      });
+  }
+}
+
+-- The dialer: `ms` bounds the TCP connection and the whole handshake.
+private fn tlsConnect(
+  o : TlsOptions,
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  start <- monotonic clk;
+  let name = stripDot host;
+  if (not (hostAllowed name)) {
+    k (Err (transportError HostMismatch))
+  } else {
+    match o {
+      MkTlsOptions _ _ rs =>
+        N.connectTimeout net (addressFor rs name) port ms (\r => match r {
+          Err e => k (Err e);
+          Ok s => do {
+            s2 <- N.setNodelay s True;
+            match s2 {
+              N.MkTcpStream h => startTls o clk h name (start + ms * 1000000) k;
+            }
+          };
+        });
+    }
+  }
+}
+
+-- ---- the operations of a connection (§12.6, §12.7) ----
+--
+-- Every stretch that touches the SSL, its BIOs or the work area runs
+-- between `takeMVar` and `putMVar` of the phase, with no wait and no call
+-- of the continuation inside it. The table of operations can be taken
+-- apart and used from two threads: `closeOp` then waits until the other
+-- operation has put the phase back before it frees the SSL. Ciphertext
+-- that is being sent is taken out of the phase while it is sent, so it is
+-- never sent twice.
+
+private fn tlsOps(erased clk : Cap Clock, cell : MVar Phase) -> Ops {
+  MkOps (tlsRecv clk cell) (tlsSend clk cell) (tlsClose cell)
+}
+
+-- The phase after a send of ciphertext stopped on `e` with `rest` not
+-- sent: a time that ran out keeps the rest in front of what was added
+-- meanwhile; another error makes the connection read-only. Any other
+-- phase is put back unchanged.
+private fn afterFlushFailed(ph : Phase, rest : String, e : IOError) -> Phase {
+  match ph {
+    Open s cur => if (errorCode e == 110) { Open s (rest ++ cur) } else { ReadOnly s e };
+    other => other;
+  }
+}
+
+-- What a receive does once the phase is back in its cell.
+private data RecvNext {
+  -- The result.
+  RecvDone (Result IOError String);
+  -- The SSL wants ciphertext; first send this (taken out of the phase).
+  RecvFlush String;
+  -- The SSL wants ciphertext; nothing to send first.
+  RecvWait;
+}
+
+private data RecvStep { MkRecvStep Phase RecvNext; }
+
+private fn withMore(ph : Phase, more : String) -> Phase {
+  match ph {
+    Open s out => Open s (out ++ more);
+    other => other;
+  }
+}
+
+private fn recvNext(ph : Phase, s : Session, step : Step) -> RecvStep {
+  match step {
+    Got d => MkRecvStep ph (RecvDone (Ok d));
+    Eos => MkRecvStep ph (RecvDone (Ok ""));
+    WantRead => match ph {
+      Open s2 out => if (strLength out == 0) {
+        MkRecvStep ph RecvWait
+      } else {
+        MkRecvStep (Open s2 "") (RecvFlush out)
+      };
+      _ => MkRecvStep ph RecvWait;
+    };
+    Fail e => MkRecvStep (Failed s e) (RecvDone (Err e));
+    Done _ => MkRecvStep (Failed s tlsFailure) (RecvDone (Err tlsFailure));
+  }
+}
+
+-- Reads with the SSL; `base` is the phase to put back unless the read
+-- fails. The result is a value before anything waits.
+private fn readIn(s : Session, base : Phase, n : Int) -> IO RecvStep do {
+  step <- readStep s n;
+  more <- drain s Nil;
+  pure (recvNext (withMore base more) s step)
+}
+
+-- The part of a receive done with the phase taken: one send that does
+-- not wait, then the read, so plaintext already inside the SSL is
+-- returned before any wait on the socket. A send that fails makes the
+-- connection read-only, and the reading goes on (§8.1).
+private fn recvLocked(h : Handle, n : Int, ph : Phase) -> IO RecvStep {
+  match ph {
+    Open s out => do {
+      w <- sendNow h out;
+      match w {
+        Ok left => readIn s (Open s left) n;
+        Err e => readIn s (ReadOnly s e) n;
+      }
+    };
+    ReadOnly s _ => readIn s ph n;
+    Failed _ e => pure (MkRecvStep ph (RecvDone (Err e)));
+    Closed => pure (MkRecvStep ph (RecvDone (Err ebadf)));
+  }
+}
+
+private fn recvLoop(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  ph <- takeMVar cell;
+  st <- recvLocked h n ph;
+  match st {
+    MkRecvStep ph2 next => do {
+      putMVar cell ph2;
+      recvAct clk cell h n deadline next k
+    };
+  }
+}
+
+private fn recvAct(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  next : RecvNext,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  match next {
+    RecvDone r => k r;
+    RecvFlush out =>
+      sendUntil
+        clk
+        h
+        out
+        0
+        deadline
+        (\sent, err => afterRecvFlush clk cell h n deadline out sent err k);
+    RecvWait => recvWait clk cell h n deadline k;
+  }
+}
+
+-- After the send made before a wait: a time that ran out is the result;
+-- otherwise the receive goes on from the phase as it is now.
+private fn afterRecvFlush(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  out : String,
+  sent : Int,
+  err : Maybe IOError,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  match err {
+    Nothing => recvLoop clk cell h n deadline k;
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom out sent) e);
+      if (errorCode e == 110) { k (Err e) } else { recvLoop clk cell h n deadline k }
+    };
+  }
+}
+
+-- Waits for ciphertext, then gives it to the SSL and reads again.
+private fn recvWait(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  deadline : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  now <- monotonic clk;
+  let left = (deadline - now) / 1000000;
+  if (left <= 0) {
+    k (Err N.timedOut)
+  } else {
+    N.recvTimeout (N.MkTcpStream h) 16384 left (\st, r => match st {
+      N.MkTcpStream _ => match r {
+        Ok d => feedThenRecv clk cell h n d deadline k;
+        Err e => k (Err e);
+      };
+    })
+  }
+}
+
+private fn feedPhase(ph : Phase, d : String) -> IO () {
+  match ph {
+    Open s _ => feedSession s d;
+    ReadOnly s _ => feedSession s d;
+    Failed _ _ => pure ();
+    Closed => pure ();
+  }
+}
+
+-- The phase is taken again after the wait: a closed or failed connection
+-- is put back unchanged and never touched.
+private fn feedThenRecv(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  n : Int,
+  d : String,
+  deadline : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  ph <- takeMVar cell;
+  feedPhase ph d;
+  putMVar cell ph;
+  recvLoop clk cell h n deadline k
+}
+
+-- Receives at most `n` bytes (16 KiB at most) within `ms` for the whole
+-- operation. `Ok ""` is the end after `close_notify`; the end of the
+-- stream without it is `Err truncated`. `n` of 0 or less is
+-- `Err (MkIOError 22)` (EINVAL), with the SSL not touched: `Ok ""` would
+-- say the connection ended.
+private fn tlsRecv(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  sock : Handle,
+  _ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  if (n <= 0) {
+    k (Err (MkIOError 22))
+  } else do {
+    start <- monotonic clk;
+    recvLoop clk cell sock (min n 16384) (start + ms * 1000000) k
+  }
+}
+
+-- What a send does once the phase is back in its cell.
+private data SendNext {
+  -- The result.
+  SendDone (Result IOError Int);
+  -- Ciphertext left from before: send it first (taken out of the phase),
+  -- then try again.
+  SendFlushFirst String;
+  -- The SSL took this many bytes of plaintext: send their ciphertext
+  -- (taken out of the phase).
+  SendWritten String Int;
+}
+
+private data SendStep { MkSendStep Phase SendNext; }
+
+private fn sendNext(s : Session, step : Step, ct : String) -> SendStep {
+  match step {
+    Done w => MkSendStep (Open s "") (SendWritten ct w);
+    Fail e => MkSendStep (Failed s e) (SendDone (Err e));
+    _ => MkSendStep (Failed s tlsFailure) (SendDone (Err tlsFailure));
+  }
+}
+
+-- Writes one record (16 KiB at most) of `d` from `off`: only those bytes
+-- are copied to C.
+private fn writeIn(s : Session, d : String, off : Int) -> IO SendStep do {
+  let m = min 16384 (strLength d - off);
+  step <- writeStep s (sub d off (off + m));
+  ct <- drain s Nil;
+  pure (sendNext s step ct)
+}
+
+-- The part of a send done with the phase taken.
+private fn sendLocked(d : String, off : Int, ph : Phase) -> IO SendStep {
+  match ph {
+    Open s out => if (strLength out == 0) {
+      writeIn s d off
+    } else {
+      pure (MkSendStep (Open s "") (SendFlushFirst out))
+    };
+    ReadOnly _ e => pure (MkSendStep ph (SendDone (Err e)));
+    Failed _ e => pure (MkSendStep ph (SendDone (Err e)));
+    Closed => pure (MkSendStep ph (SendDone (Err ebadf)));
+  }
+}
+
+private fn sendStart(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  d : String,
+  off : Int,
+  deadline : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () do {
+  ph <- takeMVar cell;
+  st <- sendLocked d off ph;
+  match st {
+    MkSendStep ph2 next => do {
+      putMVar cell ph2;
+      sendAct clk cell h d off deadline next k
+    };
+  }
+}
+
+private fn sendAct(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  d : String,
+  off : Int,
+  deadline : Int,
+  next : SendNext,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  match next {
+    SendDone r => k r;
+    SendFlushFirst out =>
+      sendUntil
+        clk
+        h
+        out
+        0
+        deadline
+        (\sent, err => afterSendFlush clk cell h d off deadline out sent err k);
+    SendWritten ct w =>
+      sendUntil clk h ct 0 deadline (\sent, err => afterWrite cell ct w sent err k);
+  }
+}
+
+-- After the send of what was left from before, ahead of new plaintext.
+private fn afterSendFlush(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  h : Handle,
+  d : String,
+  off : Int,
+  deadline : Int,
+  out : String,
+  sent : Int,
+  err : Maybe IOError,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  match err {
+    Nothing => sendStart clk cell h d off deadline k;
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom out sent) e);
+      k (Err e)
+    };
+  }
+}
+
+-- After the send of the ciphertext of written plaintext (`n` bytes taken
+-- by the SSL): a time that ran out keeps the rest for the next operation
+-- and still gives `Ok n`, since the SSL took the plaintext.
+private fn afterWrite(
+  cell : MVar Phase,
+  ct : String,
+  n : Int,
+  sent : Int,
+  err : Maybe IOError,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  match err {
+    Nothing => k (Ok n);
+    Just e => do {
+      ph <- takeMVar cell;
+      putMVar cell (afterFlushFailed ph (restFrom ct sent) e);
+      k (if (errorCode e == 110) { Ok n } else { Err e })
+    };
+  }
+}
+
+-- Sends some of `d` from `off` (one record) within `ms` for the whole
+-- operation: the number of bytes of `d` taken. Nothing left to send is
+-- `Ok 0`, with the SSL not touched.
+private fn tlsSend(
+  erased clk : Cap Clock,
+  cell : MVar Phase,
+  sock : Handle,
+  _ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  if (strLength d - off <= 0) {
+    k (Ok 0)
+  } else do {
+    start <- monotonic clk;
+    sendStart clk cell sock d off (start + ms * 1000000) k
+  }
+}
+
+-- `close_notify`, tried once: `SSL_shutdown` (the peer's is not waited
+-- for) and one send that does not wait.
+private fn notifyClose(sock : Handle, s : Session, out : String) -> IO () {
+  match s {
+    MkSession ssl _ _ _ => do {
+      errClearError;
+      _r <- sslShutdown ssl;
+      errClearError;
+      more <- drain s Nil;
+      _n <- cirka_sock_send sock (out ++ more) 0;
+      pure ()
+    };
+  }
+}
+
+-- Closes the connection: the SSL is freed once, here.
+private fn tlsClose(cell : MVar Phase, sock : Handle, _ses : Handle) -> IO () do {
+  ph <- takeMVar cell;
+  putMVar cell Closed;
+  match ph {
+    Open s out => do {
+      notifyClose sock s out;
+      freeSession s
+    };
+    ReadOnly s _ => freeSession s;
+    Failed s _ => freeSession s;
+    Closed => pure ();
+  };
+  N.close (N.MkTcpStream sock)
+}

@@ -11,3 +11,4 @@ workspace = true
 cirka-diagnostics.workspace = true
 cirka-core.workspace = true
 cirka-bigint.workspace = true
+cirka-kernels.workspace = true

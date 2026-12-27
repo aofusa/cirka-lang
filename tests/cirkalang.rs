@@ -1294,9 +1294,74 @@ fn cirkalang_c_helpers_stay_with_their_programs() {
     });
 }
 
+/// A program that does not use `Dense` links none of its code
+/// (19-dense-simd.md §8.8, §9.5): a v2 program without `Dense`, built
+/// natively with the release runtime (`cirka build`), has no symbol
+/// containing `dense` (`cirka_dense_*`, the Rust symbols of the runtime's
+/// `dense` module) or `cirka_kernels`, and no reference to `powf`, `cosf`
+/// or `sinf`, which only the dense code of the runtime uses. The program
+/// uses `Float` arithmetic and printing. A program that uses `Dense`
+/// (run/v010/dense_basic) has `cirka_dense_new` (the test's own check).
+#[test]
+fn dense_not_linked_when_unused() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let work = cirka_testkit::work_dir("cirkalang-dense-link", "plain");
+    let plain = work.join("plain.cirka");
+    std::fs::write(
+        &plain,
+        "module Main;\n\nfn main() -> IO () do {\n  printFloat (toFloat 3 * 1.5);\n  \
+         putStrLn \"plain\"\n}\n",
+    )
+    .unwrap();
+    let symbols = |src: &std::path::Path, name: &str| -> Vec<String> {
+        let exe = work.join(name);
+        let bd = format!(
+            "--build-dir={}",
+            work.join(format!("_build_{name}")).display()
+        );
+        let args = [
+            "build",
+            "-O2",
+            "--syntax=v2",
+            &bd,
+            "-o",
+            exe.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ];
+        let r = run_cirka(&work, &args, b"");
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        let out = std::process::Command::new("nm").arg(&exe).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().last())
+            .map(|n| n.split('@').next().unwrap_or(n).to_string())
+            .collect()
+    };
+    let syms = symbols(&plain, "plain");
+    let linked: Vec<&String> = syms
+        .iter()
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.contains("dense")
+                || l.contains("cirka_kernels")
+                || ["powf", "cosf", "sinf"].contains(&n.as_str())
+        })
+        .collect();
+    assert!(linked.is_empty(), "linked without `Dense`: {linked:?}");
+    let dense = repo_root().join("tests/cirkalang/run/v010/dense_basic.cirka");
+    let syms = symbols(&dense, "dense_basic");
+    assert!(syms.iter().any(|n| n == "cirka_dense_new"), "{syms:?}");
+}
+
 /// The directories of tests/cirkalang/fail whose programs are compiled
 /// and fail ([`cirkalang_type_errors`]).
-const COMPILED_FAIL_DIRS: [&str; 16] = [
+const COMPILED_FAIL_DIRS: [&str; 17] = [
     "type",
     "own",
     "test",
@@ -1313,6 +1378,7 @@ const COMPILED_FAIL_DIRS: [&str; 16] = [
     "resolve-v2",
     "syntax-mode",
     "fixable",
+    "dense",
 ];
 
 /// Ill-typed programs under the [`COMPILED_FAIL_DIRS`] of tests/cirkalang/fail
@@ -3974,6 +4040,80 @@ fn vulkan_shader_copies_match_the_library() {
             "{copy} differs from lib/cirkalang/vulkan/shaders/{original}"
         );
     }
+}
+
+/// libssl is linked only into the programs that import `Std.Net.Tls`
+/// (docs/design/20-net-http.md §12.9, FEAT-0334): a program of
+/// `Std.Net.Http` alone has neither `ssl` nor `crypto` among its C
+/// libraries nor `libssl` among the `NEEDED` entries of its executable,
+/// and a program of `Std.Net.Tls` has both. Skipped without libssl.
+#[cfg(target_os = "linux")]
+#[test]
+fn cirkalang_tls_link_scope() {
+    cirka_testkit::init();
+    let cases = discover(&repo_root().join("tests/cirkalang/run/v010"), &["cirka"]);
+    let find = |stem: &str| {
+        cases
+            .iter()
+            .find(|c| c.path.file_stem().is_some_and(|s| s == stem))
+            .unwrap_or_else(|| panic!("no test {stem}"))
+    };
+    let plain = find("net_http_basic");
+    let tls = find("net_tls_pure");
+    if let Some(why) = cirka_integration::missing_requirement(tls) {
+        eprintln!("cirkalang_tls_link_scope skipped: {why}");
+        return;
+    }
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let needed = |c: &cirka_testkit::Case| -> (Vec<String>, String) {
+        let cfg = cirka_driver::Config::from_env();
+        let (core, _) = compile_case(c, cirka_driver::pipeline::SourceTests::Strip)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        let libs = core.libs.clone();
+        let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-tls-link", &c.name);
+        let out = cirka_driver::pipeline::compile_core(core, &c.name, &opts, false).unwrap_or_else(
+            |ds| {
+                let text: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                panic!("{}: {}", c.name, text.join("\n"))
+            },
+        );
+        let exe = opts.build_dir.join("prog");
+        let nopts = cirka_driver::native::NativeOptions {
+            runtime: cirka_driver::native::RuntimeKind::Debug,
+            ..Default::default()
+        };
+        cirka_driver::native::build_mir(&cfg, &out.mir, &opts.build_dir, &exe, &nopts)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        let o = std::process::Command::new("readelf")
+            .arg("-d")
+            .arg(&exe)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run readelf: {e}"));
+        assert!(o.status.success(), "readelf -d {} failed", exe.display());
+        (libs, String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    // The compiler runs in-process here, so it gets the stack that the
+    // compiler's own threads have (the TLS programs overflow a test thread's
+    // default stack).
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(plain));
+    assert!(
+        !libs.iter().any(|l| l == "ssl" || l == "crypto"),
+        "net_http_basic links {libs:?}"
+    );
+    assert!(
+        !dynamic.contains("libssl") && !dynamic.contains("libcrypto"),
+        "net_http_basic needs libssl:\n{dynamic}"
+    );
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(tls));
+    assert!(
+        libs.iter().any(|l| l == "ssl") && libs.iter().any(|l| l == "crypto"),
+        "net_tls_pure links {libs:?}"
+    );
+    assert!(
+        dynamic.contains("libssl"),
+        "net_tls_pure does not need libssl:\n{dynamic}"
+    );
 }
 
 /// The programs of [`cirkalang_long_expressions`]: a shape of `n` terms
