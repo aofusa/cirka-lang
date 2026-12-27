@@ -74,6 +74,8 @@ static long next_serial = 1;
 
 struct server {
     int listener;
+    int port;
+    char sni[256]; /* the name the client sent in its last handshake */
     int mode;
     int conns;
     SSL_CTX *ctx;
@@ -83,6 +85,30 @@ struct server {
 
 static struct server servers[MAX_SERVERS];
 static int server_count;
+static pthread_mutex_t sni_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void record_sni(struct server *sv, SSL *ssl) {
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    pthread_mutex_lock(&sni_lock);
+    snprintf(sv->sni, sizeof sv->sni, "%s", name != NULL ? name : "none");
+    pthread_mutex_unlock(&sni_lock);
+}
+
+/* The name the client sent (SNI) in the last handshake of the server on
+ * `port`, "none" when it sent none, "" when no handshake was made. The
+ * copy in `out` stays valid until the next call. */
+const char *tls_test_sni(int port) {
+    static char out[256];
+    out[0] = 0;
+    pthread_mutex_lock(&sni_lock);
+    for (int i = 0; i < server_count; i++) {
+        if (servers[i].port == port) {
+            snprintf(out, sizeof out, "%s", servers[i].sni);
+        }
+    }
+    pthread_mutex_unlock(&sni_lock);
+    return out;
+}
 
 static int add_ext(X509 *x, X509V3_CTX *v, int nid, const char *value) {
     X509_EXTENSION *e = X509V3_EXT_conf_nid(NULL, v, nid, value);
@@ -398,6 +424,7 @@ static void *serve_main(void *arg) {
             SSL_set_fd(ssl, fd);
             if (SSL_accept(ssl) == 1) {
                 sv->handshakes++;
+                record_sni(sv, ssl);
                 respond(sv, ssl);
                 if (sv->mode != MODE_CUT && sv->mode != MODE_HANG_UP &&
                     sv->mode != MODE_LENGTH_NOTIFY_LESS && sv->mode != MODE_EARLY) {
@@ -456,7 +483,13 @@ int tls_test_serve(int mode, int cert, int versions, int conns) {
         SSL_CTX_free(sv->ctx);
         return -1;
     }
+    /* accept gives up too: a client that fails before it connects does
+     * not leave tls_test_join waiting. */
+    struct timeval accept_limit = {20, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &accept_limit, sizeof accept_limit);
     sv->listener = fd;
+    sv->port = ntohs(a.sin_port);
+    sv->sni[0] = 0;
     sv->mode = mode;
     sv->conns = conns;
     sv->handshakes = 0;

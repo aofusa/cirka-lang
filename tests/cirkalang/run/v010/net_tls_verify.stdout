@@ -4,6 +4,7 @@ another name: Io HostMismatch
 self-signed: Io CertUntrusted
 the system authorities only: Io CertUntrusted
 an IP address in the certificate: 200 "hello tls"
+sni by IP: none
 a name-only certificate reached by IP: Io HostMismatch
 a certificate with only a common name: Io HostMismatch
 name "": Io HostMismatch

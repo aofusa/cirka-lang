@@ -10,12 +10,16 @@
 -- server agrees on 1.3), and reads of 7 bytes on a connection whose
 -- server sent one record of 16 KiB and waits: every read after the first
 -- is served from the plaintext left inside the SSL, with no wait on the
--- socket (a wait would run out after 2 s).
+-- socket (a wait would run out after 2 s). Before those reads, a send
+-- with nothing left gives `Ok 0` and a receive of 0 bytes gives EINVAL,
+-- and the connection still reads. The server records the name the
+-- client sent (SNI): connecting by name sends it.
 module Main;
 
 import Data.String as S;
 import Foreign;
 import Std.Async;
+import Std.IO (IOError, errorCode);
 import Std.Net.Conn;
 import Std.Net.Http as H;
 import Std.Net.Tls as T;
@@ -26,6 +30,7 @@ extern "C" {
   fn tls_test_ca_pem() -> IO (Ptr CChar);
   fn tls_test_ca_file() -> IO (Ptr CChar);
   fn tls_test_serve(CInt, CInt, CInt, CInt) -> IO CInt;
+  fn tls_test_sni(CInt) -> IO (Ptr CChar);
   fn tls_test_join() -> IO CInt;
   fn tls_test_finish() -> IO ();
 }
@@ -136,6 +141,34 @@ fn readSmall(lin c : Conn, count : Int, acc : String, next : IO ()) -> IO () {
   }
 }
 
+fn sniLine(port : Int, label : String, next : IO ()) -> IO () do {
+  p <- tls_test_sni (MkCInt port);
+  name <- peekCString p;
+  putStrLn ("sni " ++ label ++ ": " ++ name);
+  next
+}
+
+fn sentText(w : Result IOError Int) -> String {
+  match w {
+    Ok n => "Ok " ++ show n;
+    Err e => "Err " ++ show (errorCode e);
+  }
+}
+
+fn gotText(r : Result IOError String) -> String {
+  match r {
+    Ok d => "Ok " ++ show d;
+    Err e => "Err " ++ show (errorCode e);
+  }
+}
+
+fn zeroLength(lin c : Conn, next : IO ()) -> IO () {
+  sendConn c "abc" 3 2000 (\c2, w => recvConn c2 0 2000 (\c3, r => do {
+    putStrLn ("length 0: send " ++ sentText w ++ ", receive " ++ gotText r);
+    readSmall c3 0 "" next
+  }))
+}
+
 fn recordCase(
   erased net : Cap Network,
   erased clk : Cap Clock,
@@ -144,7 +177,7 @@ fn recordCase(
   next : IO ()
 ) -> IO () {
   dial net clk (T.dialer (trusting pem)) "good.invalid" port 5000 (\r => match r {
-    Ok c => readSmall c 0 "" next;
+    Ok c => zeroLength c next;
     Err e => do {
       putStrLn ("record: " ++ show (H.Io e));
       next
@@ -172,7 +205,7 @@ fn cases(
               step net clk "a large body" (options (trusting pem)) (H.getRequest (at pBig "/e")) (
                 step net clk "a large request" (options (trusting pem)) (H.postRequest (at pEcho "/f") bigBody) (
                   step net clk "TLS 1.2 only" (options (trusting pem)) (H.getRequest (at pOld "/g")) (
-                    recordCase net clk pem pRecord stopLoop
+                    sniLine pLen "by name" (recordCase net clk pem pRecord stopLoop)
                   )
                 )
               )

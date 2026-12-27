@@ -5,5 +5,7 @@ close-delimited with close_notify: 200 "hello tls"
 a large body: 200 1048580 bytes, intact
 a large request: 200 "1048580 ok"
 TLS 1.2 only: 200 "hello tls"
+sni by name: good.invalid
+length 0: send Ok 0, receive Err 22
 record: 105 bytes in reads of 7, all r
 handshakes: 8

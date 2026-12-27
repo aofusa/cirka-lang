@@ -7,7 +7,9 @@
 -- `close_notify`; a server that hangs up after the handshake makes a large
 -- request fail with an error, not stop the program with SIGPIPE; a server
 -- that answers 413 without reading the request body and closes is still
--- read (docs/design/20-net-http.md §8.1); a server of TLS 1.1 only is
+-- read (docs/design/20-net-http.md §8.1; the body is 16 KiB, so the
+-- send succeeds and the read-only path after a failed send is not taken:
+-- that path stays untested); a server of TLS 1.1 only is
 -- refused. The OpenSSL of the image may refuse TLS 1.1 by its own
 -- defaults, so that case does not prove that the minimum version is set:
 -- that is checked by the result of `SSL_CTX_ctrl` (0 is `TlsFailure`).

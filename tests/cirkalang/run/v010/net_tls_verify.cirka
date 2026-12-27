@@ -10,7 +10,8 @@
 -- refused before connecting, even when `withResolve` points them at the
 -- loopback address) and a PEM text whose second certificate is broken.
 -- Only the connection to the certificate with the IP address completes
--- its handshake.
+-- its handshake; connecting by IP sends no name (SNI), which the server
+-- records.
 module Main;
 
 import Data.String as S;
@@ -26,6 +27,7 @@ extern "C" {
   fn tls_test_ca_pem() -> IO (Ptr CChar);
   fn tls_test_bad_pem() -> IO (Ptr CChar);
   fn tls_test_serve(CInt, CInt, CInt, CInt) -> IO CInt;
+  fn tls_test_sni(CInt) -> IO (Ptr CChar);
   fn tls_test_join() -> IO CInt;
   fn tls_test_finish() -> IO ();
 }
@@ -117,6 +119,13 @@ fn nameCase(
   })
 }
 
+fn sniLine(port : Int, label : String, next : IO ()) -> IO () do {
+  p <- tls_test_sni (MkCInt port);
+  name <- peekCString p;
+  putStrLn ("sni " ++ label ++ ": " ++ name);
+  next
+}
+
 data Ports { MkPorts Int Int Int Int Int Int; }
 
 fn cases(
@@ -133,7 +142,7 @@ fn cases(
           step net clk "another name" (tls pem) (at "other.invalid" pGood) (
             step net clk "self-signed" (tls pem) (at "good.invalid" pSelf) (
               step net clk "the system authorities only" (tls "") (at "good.invalid" pGood) (
-                step net clk "an IP address in the certificate" (tls pem) (at loopback pIp) (
+                step net clk "an IP address in the certificate" (tls pem) (at loopback pIp) (sniLine pIp "by IP" (
                   step net clk "a name-only certificate reached by IP" (tls pem) (at loopback pGood) (
                     step net clk "a certificate with only a common name" (tls pem) (at "good.invalid" pCn) (
                       nameCase net clk pem pGood "" (
@@ -145,7 +154,7 @@ fn cases(
                       )
                     )
                   )
-                )
+                ))
               )
             )
           )

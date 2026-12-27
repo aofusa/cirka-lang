@@ -2,12 +2,15 @@
 -- skip-backend: interp
 -- requires: lib:ssl lib:crypto
 -- Two TLS connections at once on one event loop (FEAT-0334,
--- docs/design/20-net-http.md §12.3 and §12.11): while one server keeps
--- failing verification (an expired certificate, 8 attempts one after the
--- other), the other sends a large body in slow pieces. The large body
--- arrives intact, and every failed attempt gives the same
--- `TransportError`: the error queue of OpenSSL is read before any wait,
--- so the other connection cannot change what an error was read as.
+-- docs/design/20-net-http.md §12.5 and §12.11): while one server keeps
+-- refusing the protocol (a server of TLS 1.1 only, 8 attempts one after
+-- the other: `ProtocolRefused` comes from the reason in the error queue
+-- of OpenSSL), the other sends a large body in slow pieces. The large
+-- body arrives intact and every refused attempt gives the same
+-- `TransportError`. This shows only that the two run at the same time and
+-- the results do not change: small sends do not wait on the socket, so it
+-- is not sure that a mix-up of the error queue would get a chance to
+-- happen, and the test proves nothing about mix-ups.
 module Main;
 
 import Data.String as S;
@@ -88,7 +91,7 @@ fn finishSide(b : Board) -> IO () {
         a <- readMVar big;
         f <- readMVar failed;
         putStrLn ("large body: " ++ a);
-        putStrLn ("expired: " ++ f);
+        putStrLn ("TLS 1.1 only: " ++ f);
         stopLoop
       }
     };
@@ -137,14 +140,14 @@ fn run(erased net : Cap Network, erased clk : Cap Clock) -> IO () do {
   pemPtr <- tls_test_ca_pem;
   pem <- peekCString pemPtr;
   pBig <- tls_test_serve (MkCInt 4) (MkCInt 0) (MkCInt 0) (MkCInt 1);
-  pExpired <- tls_test_serve (MkCInt 0) (MkCInt 2) (MkCInt 0) (MkCInt 8);
+  pRefusing <- tls_test_serve (MkCInt 0) (MkCInt 0) (MkCInt 11) (MkCInt 8);
   big <- newMVar "";
   failed <- newMVar "";
   left <- newMVar 2;
   let b = MkBoard big failed left;
   runLoop (do {
     bigSide net clk pem (fromCInt pBig) b;
-    failingSide net clk pem (fromCInt pExpired) 8 Nil b
+    failingSide net clk pem (fromCInt pRefusing) 8 Nil b
   });
   n <- tls_test_join;
   putStrLn ("handshakes: " ++ show (fromCInt n))
