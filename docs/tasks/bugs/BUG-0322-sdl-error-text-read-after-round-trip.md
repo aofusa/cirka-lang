@@ -1,6 +1,6 @@
 # BUG-0322: macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0335 (P4-4e2 のレビュー、`Gui.Sdl` の `mainError`)
 - 関連: FEAT-0335, 21-gui-input-audio.md §6.1
@@ -34,10 +34,10 @@ macOS (遠隔の確認、P4-4g)。ウィンドウを開く失敗の直後に、�
 
 ## 修正
 
-- [ ] ランタイムに、最初のスレッドで呼んだ関数の結果の文字列を、同じ 1 回の頼みの中で呼び手の領域へ写す汎用の関数を足す (SDL の名前を入れない)。長さの上限を受け取り、必ず NUL で終え、書いた長さを返す。null は空にする。上限で切るときは UTF-8 の文字の途中で切らない。最初のスレッドが受け持っていないときは、今の `cirka_main_thread_call` と同じくその場で実行する
-- [ ] `mainError` と、文字入力の事象の文 (`readEvent`) を、それで最初のスレッドの上で写す
-- [ ] 回帰テスト (ランタイムの単体と TSan): 最初のスレッド役の上で、文字列を返す関数と、その領域を解放して取り直す関数を別々のスレッドから交互に呼び、写した文がいつも完全な 1 つの文であること。null・空・上限ちょうど・多バイト文字の途中の切り方も入れる
-- [ ] 設計 21 §6.1 に、規則 (最初のスレッドが持つ文字列は同じ頼みの中で写す) と残る限界を書く: 失敗した呼び出しと文言の取り出しは別の頼みなので、間にほかの失敗が入れば、ほかの失敗の文言になりうる (メモリ安全の問題ではない)
+- [x] ランタイムに、最初のスレッドで呼んだ関数の結果の文字列を、同じ 1 回の頼みの中で呼び手の領域へ写す汎用の関数を足す (SDL の名前を入れない)。長さの上限を受け取り、必ず NUL で終え、書いた長さを返す。null は空にする。上限で切るときは UTF-8 の文字の途中で切らない。最初のスレッドが受け持っていないときは、今の `cirka_main_thread_call` と同じくその場で実行する
+- [x] `mainError` と、文字入力の事象の文 (`readEvent`) を、それで最初のスレッドの上で写す
+- [x] 回帰テスト (ランタイムの単体と TSan): 最初のスレッド役の上で、文字列を返す関数と、その領域を解放して取り直す関数を別々のスレッドから交互に呼び、写した文がいつも完全な 1 つの文であること。null・空・上限ちょうど・多バイト文字の途中の切り方も入れる
+- [x] 設計 21 §6.1 に、規則 (最初のスレッドが持つ文字列は同じ頼みの中で写す) と残る限界を書く: 失敗した呼び出しと文言の取り出しは別の頼みなので、間にほかの失敗が入れば、ほかの失敗の文言になりうる (メモリ安全の問題ではない)
 
 ## メモ
 
@@ -47,3 +47,4 @@ macOS (遠隔の確認、P4-4g)。ウィンドウを開く失敗の直後に、�
 - 2026-12-27 (親): SDL 3.2.30 のソースで、事象の文と拡張の名前の寿命を確かめた。
   - 事象の文: 積むときに事象へ結び付け (`SDL_TransferTemporaryMemoryToEvent`)、`SDL_PollEvent` が取り出すときに、取り出したスレッドの一時領域 (TLS) へ移す (`SDL_TransferTemporaryMemoryFromEvent`、`src/events/SDL_events.c`)。そのスレッドの一時領域を解放するのは `SDL_FreeTemporaryMemory` で、呼ぶのは `SDL_PumpEventsInternal` (`SDL_PumpEvents` と、`SDL_PollEvent`・`SDL_WaitEvent*` の取り出しの一巡の始め (見張りの事象が積まれていないとき))、`SDL_FlushEvents`、macOS の `Cocoa_SyncWindow`・`Cocoa_SetWindowFullscreenSpace` (待つとき)・`Cocoa_WaitForMiniaturizable` (中で `SDL_PumpEvents` を呼ぶ)、スレッドの終わり (TLS の後始末) である。したがって、同じスレッドが次に SDL を呼ぶ前に写せば安全だが、ほかのスレッドの頼みが間に入ると安全でない。公開の API に一時領域を引き取る関数 (`SDL_ClaimTemporaryMemory`) はない。
   - `SDL_Vulkan_GetInstanceExtensions`: どの裏方 (Cocoa・X11 の XCB と Xlib・Win32・Wayland) も、関数の中の `static const char *const` の配列と文字列の定数を返す。プログラムの終わりまで解放されないので、往復のあとに読んでよい。
+- 2026-12-27: 直した。ランタイム (`main_thread.rs`) に `cirka_main_thread_call_cstr(f, dst, cap)` と `cirka_main_thread_call_copy(f, a0..a3, tag, want, slot, dst, cap)` を足した。どちらも `Queue` の 1 つの頼みの道を通り、`f` を呼んだスレッドで、次の頼みの前に写す。`dst` は必ず NUL で終え、読むのは先頭の最大 `cap` バイトだけ、切るときは整った UTF-8 の文字の始めまで戻す。`Gui.Sdl` は `mainError` を 1024 バイトの緩衝域へ写し、`SDL_PollEvent` と `SDL_WaitEventTimeout` を `takeEvent` (種類の語を先に 0 にする) で呼んで、文をウィンドウの領域の後ろの文の領域 (65536 バイト) へ写す。`readEvent` は事象の中のポインタをたどらない。拡張の名前は SDL の静的な定数なので往復の後に読む (変えない)。回帰テストは `a_copied_string_is_copied_within_its_request`・`a_tagged_string_is_copied_within_its_request` (システムの割り当てで取って解放する。ThreadSanitizer でも走る)、`copy_rules`、`copy_calls_run_in_place_when_nothing_serves`。設計 21 §6.1・05-runtime.md §7 に規則と残る限界を書いた。あわせて `gui_audio_tone` は諦めたときと押し込みの失敗で終了コード 1 にした (レビューの任意の指摘)。

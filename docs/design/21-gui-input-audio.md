@@ -52,7 +52,7 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
   宣言する型は不透明なポインタ (`Ptr ()`) と整数と `CFloat` だけで、構造体は `SDL_AudioSpec` (3 つの整数) をポインタで渡すだけにする。値渡しの構造体はない (System V 以外の値渡しはコード生成が断る、15-gpu-and-remote.md §3.2)。コールバックも使わない (AArch64 のコールバックはコード生成が断る)。
 - 事象は `SDL_PollEvent` で 128 バイトの領域 (`mallocBytes`) に受け、`Gui.Sdl.Decode` が型 (語 0) で分けて、決まった位置を `peekInt32`・`peekByte`・`CFloat` の `peekField` で読む。位置は §8.2 の `layout_check.c` が本物のヘッダで確かめる。
   - `SDL_PollEvent` はどの OS でも `cirka_main_thread_call` で呼ぶ (§6.1。Linux と Windows ではその場で呼ぶだけなので費用がない)。`SDL_PeepEvents` を別のスレッドで呼ぶ形は採らない: 引数が 1 つで済み、`SDL_EVENT_TEXT_INPUT` の文字列 (SDL の一時的なメモリ) の寿命が「次の `SDL_PollEvent` まで」の 1 つの規則になる。代わりに macOS では事象ごとに 1 往復かかるが、1 フレームの事象は多くない。
-  - 文字の入力の事象の文字列は構造体の中のポインタ (`const char*`) である。裏方は次の事象を取り出す前に `peekCString` で写し、写した `String` を `Gui.Sdl.Decode` に渡す。`Decode` は 128 バイトと写した文字列だけを受け取る純粋な関数のままにする (レビューの要求 5)。
+  - 文字の入力の事象の文字列は構造体の中のポインタ (`const char*`) で、事象を取り出したスレッドの一時領域を指す。裏方はそのポインタを自分ではたどらない。事象を取り出す同じ頼みの中で、ランタイムが最初のスレッドの上でウィンドウの文の領域へ写す (§6.1、BUG-0322)。裏方はその領域から `String` を読み、`Gui.Sdl.Decode` に渡す。`Decode` は 128 バイトと写した文字列だけを受け取る純粋な関数のままにする (レビューの要求 5)。
   - 浮動小数を返す主スレッドだけの関数は `cirka_main_thread_call` で呼べない (結果は整数、§6.1)。そのため画素の倍率は `SDL_GetWindowPixelDensity` を使わず、`SDL_GetWindowSizeInPixels` と `SDL_GetWindowSize` (どちらも整数の出力引数) の比で求める (レビューの要求 4)。
 - Vulkan の面は `SDL_Vulkan_GetInstanceExtensions` の名前を `Vulkan` のインスタンスに足し、`SDL_Vulkan_CreateSurface` で作る。
 - 音声は `SDL_OpenAudioDeviceStream(既定の出力, &spec, NULL, NULL)` の押し込みの流れ。コールバックを渡さないので、SDL の音声のスレッドは CirkaLang に入らない (§6.3)。
@@ -63,11 +63,11 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
   - `SDL_OpenAudioDeviceStream` のコールバックの引数は `Ptr ()` (null を渡すだけ。関数ポインタと同じ ABI)。`VkInstance` は `Ptr ()`、`VkSurfaceKHR` の出力は `Ptr CULong` にし、`Gui.Sdl.Sys` は `Vulkan` を取り込まない。
   - 定数は `fn name() -> Int { n }` (初期化の印 `initVideo` など、ウィンドウの印 `windowVulkan` など、`audioF32`・`audioDeviceDefaultPlayback`、`SDL_AudioSpec` の位置 `audioSpec…Offset`・`audioSpecSize`)。
   - `Gui.Sdl.Decode`: `decodeEvent : Float -> List Int -> String -> Maybe Event` (画素の倍率・128 バイト・写した文字列)。128 バイトより短い並びと知らない種類は `Nothing`。各バイトは 256 の剰余で 0..255 に収めて読むので、どんな入力でも止まらない。
-    裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。裏方は `eventType` が `eventTextInput` のとき、次の SDL の呼び出しの前に `textTextOffset` のポインタの文字列を写す。
+    裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。`eventType` が `eventTextInput` のとき、`textTextOffset` のポインタの文字列を、事象を取り出す同じ頼みの中で写す (§6.1)。
     位置・大きさ・種類の番号はすべて名前の付いた定数 (`keyScancodeOffset`・`keyModSize`・`eventKeyDown` など) で、`layout_check.c` がそれぞれを確かめる。整数の欄は `unsignedAt`・`signedAt` (1・2・4・8 バイト、リトルエンディアン。8 バイトの符号なしは `Int` に入らないので符号付きの値になる)、`float` の欄は `f32FromBits` (整数の計算で binary32 を正確に作る。NaN・無限大・−0.0 は 0.0) で読む。
   - 実装 (P4-4e2) で決めた細部 (`Gui.Sdl`):
     - 公開するのは `backend : Backend` (ウィンドウと音声) と `delay : Int -> IO ()` (`SDL_Delay`、ミリ秒。ウィンドウのない音声の見本が待つため) だけ。`Gui.Sdl.Sys` に `SDL_SetHint` と `SDL_Delay` を足した (どちらも定数を持たないので `layout_check.c` は変わらない)。
-    - ウィンドウを開く順: 領域 (144 バイト: 事象の 128、大きさの `int` 2 つ、面か拡張の数の出力 8) → ヒント → `SDL_Init(VIDEO | GAMEPAD)` → `SDL_CreateWindow` → `SDL_Vulkan_GetInstanceExtensions` (名前はすぐ写す)。途中の失敗は、作った物だけを逆の順に戻し、`SDL_GetError` を失敗の直後の往復で読む。ウィンドウや拡張の失敗も `NoWindowSystem (MkIOError 19)` にする。領域が取れないときは `Invalid`。
+    - ウィンドウを開く順: 領域 (65680 バイト: 事象の 128、大きさの `int` 2 つ、面か拡張の数の出力 8、文の領域 65536) → ヒント → `SDL_Init(VIDEO | GAMEPAD)` → `SDL_CreateWindow` → `SDL_Vulkan_GetInstanceExtensions` (名前は SDL の静的な定数なので、往復の後に読む。§6.1)。途中の失敗は、作った物だけを逆の順に戻し、`SDL_GetError` の文言を失敗の直後の頼みで写す (§6.1)。ウィンドウや拡張の失敗も `NoWindowSystem (MkIOError 19)` にする。領域が取れないときは `Invalid`。
     - 閉じる順: ゲームパッド → ウィンドウ → 領域 → `SDL_QuitSubSystem(VIDEO | GAMEPAD)` (`SDL_Quit` は呼ばない。音声の寿命は独立)。印を見て 1 回だけ。
     - 最小化は事象で追わず、そのときの状態を読む: 大きさ (`drawSize`) を求めるたびに `SDL_GetWindowFlags` (主スレッドの関数。結果は `Uint64`) を読み、`SDL_WINDOW_MINIMIZED` (0x40 = 64) の印が立っていれば 0 × 0 を返す。64 ビットの値のまま印を調べ、32 ビットに切らない。
       事象で追うと、最大化されていたウィンドウの復帰が `Restored` でなく `SDL_EVENT_WINDOW_MAXIMIZED` になる場合や、事象の取りこぼし・順序の入れ替わりで、最小化と信じたままになりうる。SDL 自身の印なら、そのずれは起きない。`Gui` は `events` が `Minimized` を返すとき、今までどおりスワップチェーンに古い印を付ける (§5.2)。
@@ -368,8 +368,18 @@ data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Head
   - `Gui.Sdl` は、主スレッドでなければならない SDL の呼び出しを、`"&SDL_…"` のアドレスとこの関数で呼ぶ (レビューの要求 4 で足したものを含む):
     `SDL_Init`・`SDL_Quit`・`SDL_InitSubSystem`・`SDL_QuitSubSystem` (ビデオも音声も)・ウィンドウの作成と破棄と設定 (題・全画面)・`SDL_GetWindowSize`・`SDL_GetWindowSizeInPixels`・`SDL_GetWindowFlags` (最小化の印。結果は `Uint64` で、64 ビットのまま使う)・`SDL_PollEvent`・`SDL_WaitEventTimeout`・`SDL_StartTextInput`・`SDL_StopTextInput`・`SDL_OpenGamepad`・`SDL_CloseGamepad`・`SDL_Vulkan_GetInstanceExtensions`・`SDL_Vulkan_CreateSurface`・`SDL_GetError`。
     どれも引数が 4 つ以下の整数・ポインタで、結果は整数・ポインタ・`bool` である。浮動小数の結果の関数は呼ばない (§2.3)。
-  - `SDL_GetError` はスレッドごとの値なので、失敗した呼び出しと同じスレッド (最初のスレッド。Linux と Windows では呼んだスレッド) で、その直後の往復で読む。**ほかのスレッドの SDL の呼び出しが間に入ると、文言は変わりうる** (誤りの値そのものは失敗した呼び出しの結果で決まり、変わらない)。`Gui` の SDL の呼び出しはウィンドウのスレッドと音声の利用者に限られ、文言は診断のためだけに使う。
-    **既知の問題 (BUG-0322、P4-4f で本物の SDL のソースに照らして確かめる)**: macOS の `mainError` は 1 回の往復で `SDL_GetError` が返すポインタを受け取り、文字列は呼んだスレッドで後から読む。その緩衝域は最初のスレッドのもので、途中で別のスレッドの SDL の呼び出し (音声を開くなど) が最初のスレッドで失敗すると、文言が変わりうるうえ、SDL が誤りの緩衝域を取り直すと、解放された領域を読みかねない (取り直しの部分は SDL の実装の記憶による)。直し方の候補は、最初のスレッドの上で文言を写してから返すこと。
+  - **最初のスレッドが持つ文字列は、同じ頼みの中で写す** (BUG-0322)。誤りの文言 (`SDL_GetError`) と、文字入力の事象の文 (`SDL_TextInputEvent.text`) は、最初のスレッドの領域にある。最初のスレッドはほかのスレッドの頼みも実行するので、往復の後に呼んだスレッドで読むと、間に入った頼みが領域を解放していて、解放済みの場所を読みうる (不変の原則 3 に反する)。SDL 3.2.30 のソースで確かめた事実:
+    - 誤りの文はスレッドごとの領域 (`SDL_GetErrBuf`) にあり、`SDL_GetError` はそれを指す。`SDL_SetErrorV` は文が領域より長いと領域を取り直す (`src/SDL_error.c`)。
+    - 事象の文は、`SDL_PollEvent` が取り出したスレッドの一時領域へ移る。その一時領域は、そのスレッドで次に事象を汲み上げる呼び出し (`SDL_PumpEvents`、`SDL_PollEvent`・`SDL_WaitEvent*` の一巡の始め、`SDL_FlushEvents`、macOS の `Cocoa_SyncWindow` など) が解放する (`src/events/SDL_events.c`)。公開の API に一時領域を引き取る関数はない。
+    - `SDL_Vulkan_GetInstanceExtensions` は、どの裏方 (Cocoa・X11・Win32・Wayland) でも関数の中の静的な配列と文字列の定数を返し、プログラムの終わりまで解放しない。**拡張の名前は往復の後に読んでよい**。
+
+    そこでランタイムに、`cirka_main_thread_call` と同じ規則 (受け持っていれば最初のスレッド、そうでなければその場。決して止まらない。頼みは混ざらない。null の `f` はプログラムを終える) で呼び、同じ頼みの中で同じスレッドの上で文字列を呼び手の領域へ写す 2 つの関数を足す。名前は何をするかで付け、SDL の名前を入れない (原則 6)。
+    - `cirka_main_thread_call_cstr(f, dst, cap) -> u64`: 引数のない `f` を呼び、返った文字列を `dst` へ写す。書いたバイト数 (NUL を除く) を返す。
+    - `cirka_main_thread_call_copy(f, a0, a1, a2, a3, tag, want, slot, dst, cap) -> u64`: `f(a0, a1, a2, a3)` を呼んだあと、`*tag == want` なら `*slot` の文字列を `dst` へ写し、そうでなければ空の文字列を書く。`f` の結果を返す (上位のビットは決まっていない)。種類によって文字列の欄が有効な記録 (事象) のためのもので、呼ぶ側は呼ぶ前に `*tag` を `want` と違う値にしておく (何も書かない呼び出しで何も写さないため)。`tag` は 4 バイトで 4 に、`slot` は 8 バイトで 8 にそろえ、`dst` は `f` が書く記録・`*tag`・`*slot` と重ならない。
+    - 写し方 (両方): `dst` は必ず NUL で終える。null の文字列は空にする。`cap - 1` バイトより長い文字列は `cap - 1` で切り、整った UTF-8 の文字の途中にかかるときは、その文字の始めまで戻す (そこが UTF-8 として正しくなければ、そのまま `cap - 1` で切る)。読むのは文字列の先頭の最大 `cap` バイトだけで、全体の長さは数えない。`cap == 0` か null の `dst` なら何も書かずに 0 を返す。
+    - `Gui.Sdl` の使い方: `mainError` は `cirka_main_thread_call_cstr` で 1024 バイトの緩衝域へ写し、呼んだスレッドで写しを読む (長い文言は 1023 バイトで、文字の境目で切る)。`SDL_PollEvent` と `SDL_WaitEventTimeout` は `cirka_main_thread_call_copy` で呼ぶ。呼ぶ前に事象の種類の語を 0 にし、`tag` は事象の領域、`want` は `SDL_EVENT_TEXT_INPUT`、`slot` は事象の中の文のポインタの場所、`dst` はウィンドウの領域の後ろの文の領域 (65536 バイト) である。文は利用者の入力なので、黙って切らないように大きく取る (ウィンドウに 1 つで、読むのは文の長さだけ)。65535 バイトより長い文は、そこで文字の境目で切る。`readEvent` は文をこの領域から読み、事象の中のポインタはたどらない。呼んだスレッドで直接呼ぶ `threadError` (音声の流れ) は変わらない。
+    - 残る限界: 失敗した呼び出しと文言の取り出しは別の頼みなので、間に最初のスレッドでほかの失敗が入ると、ほかの失敗の文言になりうる (誤りの値そのものは失敗した呼び出しの結果で決まり、変わらない)。写すのは取り出した時点の文言なので、メモリ安全の問題ではない。`Gui` の SDL の呼び出しはウィンドウのスレッドと音声の利用者に限られ、文言は診断のためだけに使う。
+    - 試験: ランタイムの単体テスト (debug・release・ThreadSanitizer) で、受け持つスレッドの上で文字列を返す関数と、それを解放して別の長さの文を取り直す関数を、2 つのスレッドから交互に頼み、写した文がいつも 2 つの文のどちらかに完全に一致することを確かめる (`cirka_main_thread_call_copy` の形も)。文字列はシステムの割り当て (`malloc`・`free`) で取るので、往復の後に読む古い形なら ThreadSanitizer が報告する。写し方の規則 (null・空・上限ちょうど・切る場合・2 バイトと 4 バイトの文字・正しくない UTF-8・`cap == 0`・合わない種類) と、受け持つスレッドがないときのその場の実行も試す。
   - 音声の流れの関数 (`SDL_OpenAudioDeviceStream`・`SDL_PutAudioStreamData`・`SDL_GetAudioStreamQueued`・`SDL_ResumeAudioStreamDevice`・`SDL_DestroyAudioStream`) はスレッド安全なので往復しない。Vulkan の取得と提示も MoltenVK でどのスレッドからでもよいので、往復しない。
   - **実装** (P4-4d): `crates/cirka-runtime/src/main_thread.rs`。待ち行列 `Queue` (錠は `sync::Mutex`、条件変数は頼みが積まれたとき用と終わったとき用の 2 つ) と、すべての OS でこれを通す `cirka_main_thread_call` を置く。どの OS でもコンパイルし、単体テストは Linux で試験用のスレッドを最初のスレッドに見立てて試す。`cfg(target_os = "macos")` は `start.rs` の 3 行だけ: 最初のスレッドは `main` のスレッドを作る前に `FIRST.begin()` で受け持ちを始め (`main` の最初の呼び出しがその場で走らないように)、作った後に `FIRST.serve()` で繰り返しに入り、プロセスが終わるまで戻らない。`main` のスレッドは今までどおり `exit_sequence` の `_exit` でプロセスを終える。`Queue::stop` は単体テストだけが使う (止めると、終了の処理の間の呼び出しが最初でないスレッドでその場で走ってしまうため、実行時には使わない)。
     - 「呼んだのが最初のスレッド自身」は、ランタイムのスレッドの区画 (TLS) のアドレスで見分ける。
@@ -459,7 +469,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 |---|---|
 | `gui_triangle` | ウィンドウを開き、三角形 (P4-2b の `meshPipeline`) を N フレーム (引数、既定 120) 描いて閉じる。フレームの数・スワップチェーンの作り直しの回数 (`windowStats`。BUG-0319)・検証レイヤーの有無を印字し、最後のフレームの描画先を `gui_triangle.png` に書く (書けなければ終了コード 1)。2 つ目の引数 `--no-validation` で検証レイヤーを切る (入っていないホストのため) |
 | `gui_input_echo` | 届いた事象を 1 行ずつ印字する (キー・マウス・ゲームパッドの手の確認) |
-| `gui_audio_tone` | 440 Hz の正弦波を 1 秒押し込み、`audioStats` を印字する。待ちは最大 5 秒 (装置が進まなければ「諦めた」と印字して終わる)。不足は 0 にならない (§5.5)。「不足 0」を合格の条件にしない |
+| `gui_audio_tone` | 440 Hz の正弦波を 1 秒押し込み、`audioStats` を印字する。待ちは最大 5 秒 (装置が進まなければ「諦めた」と印字して終わる)。装置が開かない・諦めた・押し込みが失敗したときは終了コード 1。不足は 0 にならない (§5.5)。「不足 0」を合格の条件にしない |
 
 - シェーダは GLSL から `glslc` で作った SPIR-V を `spirvWords` の語の並びとして CirkaLang のモジュールに置き、Linux の CI の試験で `glslc` の出力と一致することを確かめる (`vulkan_shader_copies_match_the_library` と同じ形)。クロスの側に C の補助も `glslc` も要らない。
   実装 (P4-4e2): シェーダはライブラリの `mesh.vert`・`mesh.frag` の写し (`tests/cirkalang/gui/shaders/`)。語は見本の中の `-- BEGIN SPIR-V shaders/<file>` と `-- END SPIR-V shaders/<file>` の間に `fn <名前>() -> List (List Int)` (1 行に 6 語) で置く。試験 `gui_sdl_sample_shaders_match_glslc` が写しとライブラリの一致と、語と `glslc --target-env=vulkan1.0 -O` の出力の一致を確かめ、`CIRKA_BLESS=1` なら違う並びを書く。`glslc` が動かなければ語は確かめない。

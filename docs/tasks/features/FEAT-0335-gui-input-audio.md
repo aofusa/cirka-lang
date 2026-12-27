@@ -53,3 +53,4 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   起票: BUG-0318 (`currentExtent` が決まった面では最小化の 0 × 0 が効かない)、BUG-0319 (`Window` から作り直しの回数を読めないので、`gui_triangle` は大きさの変化の回数を印字する)。
 - 2026-12-27: P4-4e3。BUG-0318・BUG-0319 を直し (`sideOf`・`chainSize`、`windowStats`・`windowPresentName`)、レビューの指摘を入れた: `Gui.Sdl` の最小化は `SDL_GetWindowFlags` の `SDL_WINDOW_MINIMIZED` (64 ビットのまま) で読む (事象で追わない)、`gui_audio_tone` の待ちに上限 (5 秒)、`gui_triangle` は PNG を書けなければ終了コード 1。
   設計に書いた: 作り直しの回数の数え方 (§4.3)、不足は 0 にならないことと時計のずれ (§5.5)、`mainError` の既知の問題 (§6.1、BUG-0322 を起票)。試験は `gui_headless_stats`・`vulkan_side_of` (期待出力は手書き)。見本の SPIR-V の語は P4-4e2 のまま仮の値 (bless で入る)。
+- 2026-12-27: BUG-0322 を直した。ランタイムに `cirka_main_thread_call_cstr`・`cirka_main_thread_call_copy` を足し、`Gui.Sdl` は誤りの文言 (1024 バイト) と文字入力の事象の文 (ウィンドウの文の領域 65536 バイト、`SDL_PollEvent` と `SDL_WaitEventTimeout` の両方) を、最初のスレッドの上で同じ頼みの中で写す (§6.1)。`gui_audio_tone` は諦めたときと押し込みの失敗で終了コード 1。
