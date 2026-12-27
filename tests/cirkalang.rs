@@ -1510,6 +1510,16 @@ fn dense_paths_differ_as_designed(scalar: &str, default: &str) -> Result<Vec<Str
 /// `CIRKA_VALGRIND=1`. The environment variable is set in the children only.
 #[test]
 fn dense_scalar_pinned_matches_interp() {
+    // The compiler and the interpreters recurse over the program's long
+    // lists: run on a stack as large as the suites' threads have (the
+    // test thread's own overflowed in CI run 52185065014).
+    on_stack(
+        cirka_testkit::COMPILER_STACK,
+        dense_scalar_pinned_matches_interp_on_stack,
+    );
+}
+
+fn dense_scalar_pinned_matches_interp_on_stack() {
     use cirka_driver::native::RuntimeKind;
     cirka_testkit::init();
     cirka_driver::native::ensure_runtime_built().unwrap();
@@ -1654,6 +1664,16 @@ fn dense_scalar_pinned_matches_interp() {
 /// bf16), not taken from a run. Run under valgrind when `CIRKA_VALGRIND=1`.
 #[test]
 fn dense_writes_every_element_kind() {
+    // The compiler and the interpreters recurse over the program's long
+    // lists: run on a stack as large as the suites' threads have (the
+    // test thread's own overflowed in CI run 52185065014).
+    on_stack(
+        cirka_testkit::COMPILER_STACK,
+        dense_writes_every_element_kind_on_stack,
+    );
+}
+
+fn dense_writes_every_element_kind_on_stack() {
     use cirka_driver::native::RuntimeKind;
     cirka_testkit::init();
     cirka_driver::native::ensure_runtime_built().unwrap();
