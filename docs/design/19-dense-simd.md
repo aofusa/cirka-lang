@@ -151,6 +151,7 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
   }
   ```
 
+- `Made`・`Out` はこの形で U4 が使い、書き味を確かめる。
 - ライブラリは、ランタイムを呼ぶ前に、長さを読んで (`length`) 整数の算術で形を確かめ、誤りの値を返す。
 - 形を確かめ済みのプログラムのために、失敗で実行時の誤り (`index out of bounds` と同じ仕組み、05-runtime.md §6) を起こす版 (`!`・`orFail`) も置く。`UArray` の `!` と同じ扱いである。
 - ランタイムも入口ですべてを確かめる (§8.3)。正しく型のついたライブラリの呼び出しでは届かない安全網である。
@@ -213,8 +214,8 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 
 ### 5.4 一意性と写し
 
-- その場で書けるのは、参照数が 1 で `nptr = 0` のオブジェクトだけ。`cirka_dense_writable` がこれを確かめる。
-- 書き込みとその場のカーネルの前に、lowering は「書けるならそのまま、でなければ写す」を置く (`UArray` の `bytes_unique` と同じ形。§8.1)。写しはいつも記憶域を中に持つ新しいオブジェクトになる。
+- その場で書けるのは、参照数が 1 で `nptr = 0` のオブジェクトだけ。
+- 書き込みとその場のカーネルの前に、lowering は「書けるならそのまま、でなければ写す」を置く。これは引数を **消費する** 1 つの外部関数 `cirka_dense_unique` で、検査と所有の移動を分けない (`UArray` の `bytes_unique` が引数を消費するのと同じ。§8.1)。写しはいつも記憶域を中に持つ新しいオブジェクトになる。
 - だから、その場のカーネルの出力は、ほかの値と記憶域を分け合わない (§8.3 の重なりの保証)。
 
 ### 5.5 大きさの検査と桁あふれ
@@ -338,8 +339,12 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 
 - 活性 (x) は先に Q8_0 に量子化する (`quantize`、§6.3。スカラーと SIMD でバイト単位で同じ)。重みは Q4_0 か Q8_0。
 - スカラーの参照: ブロックごとの整数の和 S_b (Q4_0 は `((qs[j] & 15) − 8)·y[j] + ((qs[j] >> 4) − 8)·y[j + 16]`、Q8_0 は `x[j]·y[j]`) を i32 で正確に計算し、`f32(S_b) · (dx_b · dy_b)` をブロックの順に足す。GGML の `ggml_vec_dot_q4_0_q8_0`・`ggml_vec_dot_q8_0_q8_0` の汎用の版と同じ量を計算する。
-- AVX2 の経路は GGML の形 (4 ビットを 8 ビットに広げる、`vpmaddubsw` と `vpmaddwd` で i32 の 8 レーン、`vcvtdq2ps`、尺度の積を FMA で 8 レーンのアキュムレータへ)。NEON は `vmull_s8`・`vpadalq_s16` (dotprod 命令は使わない。§8.5)。
-- 整数の部分は正確なので、差は浮動小数点の足し合わせだけで、§7.3 の上限に収まる。
+- **値の範囲**: 量子化 (§6.3) は −128 を作らないが、`fromBytes` や Phase 6 の GGUF の読み込みは任意のバイトを受け付けるので、Q8_0 の値は i8 の全範囲 (−128〜127) をとりうる。スカラーの参照は i32 で計算するので、どの値でも正確である。SIMD の経路も、どのバイトでも同じ整数の和を出す。
+- **AVX2 の経路は i16 に広げて掛ける**: 8 ビットの値を `vpmovsxbw` で i16 に符号拡張し (Q4_0 は 4 ビットを取り出して 8 を引いた後)、`vpmaddwd` で隣り合う 2 つの積を i32 に足す。積の大きさは最大 128·128 = 16384、2 つの和は最大 32768 で、i32 に正確に収まる (1 ブロックの和も最大 32·16384)。i32 の 8 レーンを `vcvtdq2ps` で f32 にし、尺度の積を FMA で 8 レーンのアキュムレータへ足す。
+- GGML の AVX2 の形 (`vpsignb` で符号を移してから `vpmaddubsw`) は既定にしない。y = −128 で x が負のとき、符号を移した −(−128) が i8 では −128 に戻り、積の符号が逆になる。`vpmaddubsw` の i16 への飽和もありうる。量子化が作る値だけなら正しいが、任意のバイトでは参照と一致しない。
+- 速い経路 (任意): ブロックの Q8_0 の値 (Q8_0·Q8_0 では両方のブロック) に −128 がないことを `vpcmpeqb` と `vpmovmskb` で確かめたブロックだけ、`vpsignb` と `vpmaddubsw` の形を使ってよい。|x| ≤ 127 かつ |y| ≤ 127 なら符号の移しは正しく、2·127·127 = 32258 で飽和しない (Q4_0 は |x| ≤ 8)。整数の和は同じなので、意味は変わらない。U5 で計測し、速いときだけ入れる。
+- NEON は `vmull_s8` (i8 × i8 → i16。(−128)·(−128) = 16384 も正確) と `vpadalq_s16` (i32 へ) で、もともと広げて計算する (dotprod 命令は使わない。§8.5)。NEON も §9.2 の −128 の試験を通す。
+- 整数の部分はどの経路もどのバイトでも正確なので、差は浮動小数点の足し合わせだけで、§7.3 の上限に収まる。
 
 ### 7.6 `exp`・`sqrt`・`sin`・`cos`
 
@@ -358,15 +363,21 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 - **lowering** (`crates/cirkalang-lower/src/lib.rs`): 型 `Dense _` は `c::Type::Any`。各 prim は `skeleton` で引数の箱を外し (`I#`・`F#`)、`c::Expr::Extern("cirka_dense_…")` を呼ぶ。その場で書く prim は `UArray` の `uarr_write` と同じ形:
 
   ```text
-  (let! (b Any (cirka$dense_unique u))            ; 書けるならそのまま、でなければ写す
+  (let! (b Any (extern cirka_dense_unique u))      ; u を消費する。書けるならそのまま、でなければ写す
     (let! (r Int# (extern cirka_dense_axpy alpha x xoff b yoff n))
       b))
   ```
 
-  `cirka$dense_unique` は `support.core` の関数で、`(case (extern cirka_dense_writable b) … (1 b) (_ (extern cirka_dense_copy b)))`。外部関数は引数のオブジェクトを借用するので (`cirka-mir/src/lower.rs`)、写した後の元の `b` は Perceus が解放する。`extern` の宣言も `support.core` に置く。
-- **共通 Core** (`crates/cirka-core/src/ww.rs`): 読む関数 (`cirka_dense_len`・`get`・`byte`・`dot`・`writable`・`kernels` など) を効果のない外部関数の表 `QUIET_EXTERNS` に、書く関数 (`set`・`convert`・`map`・`rmsnorm`・`rope`・`gemv`・`gemm`・`load` など) を `WRITE_EXTERNS` に足す (`cirka_bytes_index`・`cirka_bytes_copy` と同じ扱い。06-ir.md §1.8)。
+  `thaw` (`primDenseThaw`) も同じ `cirka_dense_unique` の呼び出しになる。`extern` の宣言は `support.core` に置く。
+- **消費する外部関数** (`crates/cirka-mir/src/lower.rs`): Core → MIR は今、外部関数のポインタの引数を `Callback` 以外すべて借用 (`Own::Borrowed`) にする。ここに、引数を消費するランタイムの関数の表 `CONSUMING_EXTERNS` (`cirka_dense_unique` の引数 0) を足し、その引数を `Own::Owned` にする。名前は共通基盤のランタイムの関数の名前で、フロントエンドに依存しない (`ww.rs` の表と同じ)。
+  - Perceus (`perceus.rs` の `rhs_uses`) は外部関数の引数の所有を `Sigs::externs` から読み、消費の使用が最後の使用でなければ、その直前に `dup` を置く (基本演算の `consumes` と同じ扱い)。MIR 検証器 (`verify.rs`) も外部関数の `Own` で所有を確かめ、借用推論 (`borrow.rs`) は消費される仮引数を owned にする。所有の引数の外部関数はすでに `Callback` が使っているので、MIR・Perceus・検証器・コード生成に新しい仕組みは要らない。
+  - ランタイムの `cirka_dense_unique(o)` は `o` の参照を 1 つ受け取る。参照数 1 で `nptr = 0` なら `o` をそのまま返し (参照が結果に移る)、そうでなければ写しを作り、`o` を `cirka_drop` して写しを返す (`bytes::resize` と同じ形)。MIR インタプリタも同じにする (写したら元の参照を 1 つ減らす)。
+- **健全である理由**: 最終の MIR で `x` が `cirka_dense_unique(x)` の後にも使われるなら (後の読み出し・合流の先へ渡す・閉包の捕捉)、その呼び出しは最後の使用ではないので、Perceus は呼び出しの **前に** `dup` を置き、ランタイムは参照数 2 以上を見て写す。後に使われないなら、呼び出しに渡る参照が `x` の最後の参照である。ほかの参照 (別の変数・フィールド・借用の持ち主) はどれも参照数に数えられているので、参照数 1 は、ほかに誰もこのオブジェクトを見られないことを意味する。検査と参照の受け取りが 1 つの演算なので、インライン化・別名の畳み込み・`dup` の置き場所によらない。`bytes_unique`・`array_unique` が `consumes = [0]` (`cirka-mir/src/ir.rs`) なのと同じ理由である。
+- **退けた案: 借用する検査** (`case (extern cirka_dense_writable x) of 1 -> x; _ -> (extern cirka_dense_copy x)` を `support.core` の関数にする)。関数のままなら仮引数が owned になり、呼び出し側の `dup` が先に来るが、インライン化と別名の畳み込みの後は `let r = case writable(x) {1 → x; _ → copy x}; … axpy(r) …; read x` の形になりうる。`writable(x)` は借用なので、後の `read x` のための `dup` は、合流へ `x` を渡す消費の直前、つまり検査の **後** に置ける。検査は参照数 1 を見て、カーネルはその場で書き、後の `read x` が書き込みを見る (`thaw x` の後に元の `x` を使うプログラム)。§8.3 の重なりの検査は入力しか見ないので、後の読み出しは見えない。関数をインライン化させない印で防ぐ案も退ける (借用推論と特殊化の判断に依存する)。
+- 退けた案: 消費する基本演算 `dense_unique` を Core・MIR に足す。コード生成の `unique` の速い経路は参照数だけを見るが、`Dense` では `nptr = 0` も見る必要があり、コード生成・Core の `uniq.rs`・MIR の `uniq.rs`・`bounds.rs` にも手が入る。外部関数の所有は既存の仕組みで表せる。
+- **共通 Core** (`crates/cirka-core/src/ww.rs`): 読む関数 (`cirka_dense_len`・`get`・`byte`・`dot`・`writable`・`kernels` など) と、作る・写す関数 (`new`・`copy`・`unique`。`cirka_bytes_load` と同じ) を効果のない外部関数の表 `QUIET_EXTERNS` に、書く関数 (`set`・`convert`・`map`・`rmsnorm`・`rope`・`gemv`・`gemm`・`load` など) を `WRITE_EXTERNS` に足す (`cirka_bytes_index`・`cirka_bytes_copy` と同じ扱い。06-ir.md §1.8)。
 - **MIR** (`crates/cirka-mir/src/ir.rs`): 誤りを保留にして返る関数 (§8.3) を `raising_extern` に足す。
-- **コード生成と Core・MIR の型・基本演算は変えない。** 新しい基本演算を足さないので、`Dense` を使わないプログラムの Core・MIR・LLVM IR は変わらない (§8.8)。
+- **コード生成と Core・MIR の型・基本演算は変えない** (MIR への lowering の外部関数の所有の表だけを足す)。新しい基本演算を足さないので、`Dense` を使わないプログラムの Core・MIR・LLVM IR は変わらない (§8.8)。
 - 退けた案: Core に型 `Dense` と基本演算 (`dense_unique`・要素の読み書き) を足し、コード生成で要素の読み書きをインラインにする。要素の読み書きは速くなるが、Core・MIR・検証器・インタプリタ・コード生成・一意性の解析のすべてに手が入る。Phase 4 の重い処理はカーネルで行うので、呼び出しの費用 (数 ns) は効かない。Phase 5 の計測で要素の読み書きが効くと分かったら、後の作業で足す (§13)。
 - 退けた案: ライブラリから `extern "C"` で生のアドレスを渡す (Linalg の形)。ランタイムは長さを知らないので範囲を確かめられず、メモリ安全がライブラリの正しさに依存する。
 
@@ -378,8 +389,9 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 |---|---|
 | `cirka_dense_new(code, n) -> Obj` | 0 で埋めた配列 (所有を返す) |
 | `cirka_dense_len(o)`・`cirka_dense_bytes(o)`・`cirka_dense_code(o)` | 要素数・データのバイト数・種類の番号 |
-| `cirka_dense_writable(o) -> i64` | 参照数 1 かつ `nptr = 0` なら 1 |
-| `cirka_dense_copy(o) -> Obj` | 記憶域を中に持つ写し |
+| `cirka_dense_unique(o: 所有) -> Obj` | **引数を消費する** (§8.1)。参照数 1 かつ `nptr = 0` なら `o`、そうでなければ写し (元は解放) |
+| `cirka_dense_copy(o) -> Obj` | 記憶域を中に持つ写し (`copy`) |
+| `cirka_dense_writable(o) -> i64` | 参照数 1 かつ `nptr = 0` なら 1。試験と診断のためだけ (lowering は使わない。§8.1) |
 | `cirka_dense_get_f(o, i) -> f64`・`cirka_dense_get_i(o, i) -> i64` | 要素の読み出し |
 | `cirka_dense_set_f(o, i, x)`・`cirka_dense_set_i(o, i, x)` | 要素の書き込み (o は書ける配列) |
 | `cirka_dense_byte(o, i) -> i64` | データのバイト i |
@@ -401,7 +413,7 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 
 - **ランタイムの入口ですべてを確かめる**: 種類の組・要素数・先頭と長さ・行列の形 (§5.5 の桁あふれを含む)・量子化の長さ・出力が書けること。違えば `exception::fail_static` で誤りにする (`dense: out of bounds`・`dense: shape mismatch`・`dense: wrong element type`・`dense: too large`)。`cirka_bytes_copy` と同じく、中止の様式ではプログラムが終わり、アンワインドの様式では保留にして返る。Rust のパニックにはならない。
 - 入口を通った後のカーネルの内側 (`cirka-kernels` の関数と SIMD の関数) は、検査済みのスライスを受け取り、検査をしない。
-- **出力と入力の重なりは、所有の型と参照数で保証する**: その場のカーネルの出力は、直前の `cirka$dense_unique` で参照数 1・記憶域を中に持つことが確かめられている (§5.4)。入力の値はそれぞれ数えられた参照 (借用は持ち主の参照が数える、04-memory-model.md §2.2) を通して届くので、出力と同じオブジェクトなら参照数は 2 以上になり、写しが作られている。外部の記憶域の配列は書けないので、記憶域の共有もない。
+- **出力と入力の重なりは、所有の型と参照数で保証する**: その場のカーネルの出力は、直前の `cirka_dense_unique` (引数を消費する) で参照数 1・記憶域を中に持つことが確かめられている (§5.4、§8.1)。入力の値はそれぞれ数えられた参照 (借用は持ち主の参照が数える、04-memory-model.md §2.2) を通して届くので、出力と同じオブジェクトなら参照数は 2 以上になり、写しが作られている。外部の記憶域の配列は書けないので、記憶域の共有もない。
 - そのうえで、ランタイムは出力のデータの範囲と各入力のデータの範囲が重ならないことを O(1) で確かめ、重なれば内部の誤り (`dense: aliased output`) にする。正しいコンパイラでは起きない (FFI の誤用か内部の誤りの検出)。費用はアドレスの比較 2 回で、カーネルの費用に比べて無視できる。
 
 ### 8.4 CPU の検出と振り分け
@@ -416,7 +428,7 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 
 - arm64 では NEON は必ずあるので、検出せずに NEON の経路にする (`CIRKA_DENSE_KERNELS=scalar` で固定できるのは同じ)。
 - Phase 4 は基本の NEON だけを使う。`sdot` (dotprod)・`i8mm`・`fp16` の算術は使わない (検出の方法が OS ごとに違う。§13)。
-- macOS の arm64 のランタイムは、CI の `ci-cross: macos-runtime` のクロスビルドでコンパイルされる (§9.4)。実行は遠隔の Mac を使えるときだけ (`scripts/mac-run-tests.sh`)。
+- macOS の arm64 のランタイムは、CI の `ci-cross: macos-runtime` のクロスビルドでコンパイルされる (§9.5)。実行は遠隔の Mac を使えるときだけ (`scripts/mac-run-tests.sh`)。
 
 ### 8.6 スレッド
 
@@ -438,7 +450,7 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 
 - カーネルを参照するのは `cirka_dense_*` の入口だけにし、起動・解放 (`release_resources` を含む)・ほかのランタイムの関数からは参照しない。関数のポインタの静的な表も、入口の外に置かない。
 - rustc は関数ごとの節を出し、リンカは参照されない節を捨てる (Linux の `--gc-sections`、macOS の `-dead_strip`、Windows の `/opt:ref`。07-backend.md §4)。ランタイムが 1 つのコード生成単位 (FEAT-1026) でも、節は関数ごとなので捨てられる。
-- lowering は `Dense` の prim を使ったときだけ `cirka_dense_*` の `extern` を宣言する。`support.core` の `cirka$dense_unique` も使わなければ消える。
+- lowering は `Dense` の prim を使ったときだけ `cirka_dense_*` の `extern` を宣言する。`support.core` の `extern` の宣言も、使わなければ IR に出ない。
 - **確かめ方**:
   1. IR の同一性のゲート (`tests/ir_hashes.rs`、10-testing.md §6.2): 統合の前後で、既存の全プログラムの LLVM IR のハッシュが一致する (P4-5 の統合で行う。各単位も、`ir_hashes` を前の版と比べてよい)。
   2. 記号の試験 (新しい試験 `dense_not_linked_when_unused`、`tests/cirkalang.rs`): `Dense` を使わない v2 のプログラムをリリースのランタイムでネイティブにビルドし、`nm` の出力に `dense` を含む記号 (`cirka_dense_*` と、`cirka_kernels`・`dense` のモジュールの Rust の記号) がないことを確かめる。`Dense` を使うプログラムには `cirka_dense_new` があることも確かめる (試験自身の確認)。
@@ -465,6 +477,8 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 - オブジェクト: 多くの長さ (0・1・31・32・160・161・2 MiB を超えるもの) でデータのアドレスが 64 の倍数、両方のアロケータの方式で。写し・`writable`・解放・漏れ 0。
 - 大きさの検査: 負の長さ・32 の倍数でない量子化・`n = 2⁶²` の桁あふれ・行列の形の桁あふれ・範囲の外の先頭で、誤りになりパニックしない。
 - SIMD とスカラー: AVX2 が使える走者で、固定の種の乱数の入力・長さ 0〜67 と 127・128・129・1000・4099・先頭のずれ 1〜7 要素 (64 バイト境界でない入力)・端の値 (NaN・無限大・非正規化数・±0) で、§7.2 の「一致するもの」はビット単位、FMA のものは §7.3 の上限で比べる。`gemm` は転置の 4 通り・β = 0 (C に NaN を入れて読まないことを確かめる)・MR/NR/KC の端数の形 (1×1×1、7×17×257 など)。
+- 量子化の内積の生のブロック: −128 を含むブロック (すべて −128・−128 と 127 の交互・x と y の両方・片方だけ・尺度が 1 で結果が正確になるもの) をバイト列から作り、AVX2 の経路 (速い経路があればそれも、−128 のあるブロックとないブロックを混ぜて) がスカラーの整数の和と一致することを確かめる。`cirka-kernels` の単体試験も、同じブロックでスカラーの参照を i64 の素朴な和と比べる。NEON の経路 (U6) も同じ試験を通す (遠隔の Mac で実行できるとき。クロスビルドではコンパイルまで)。
+- `cirka_dense_unique`: 参照数 1・2 と `nptr = 1` のオブジェクトで、返す値・写しの数 (`array_copies`)・漏れ 0。
 - 出力の重なりの検査 (`aliased output`)。
 - 振り分け: `CIRKA_DENSE_KERNELS=scalar` の読み方 (値の解釈の関数を単体で試験する。`CIRKA_THP` の `thp_wanted` と同じ形)。
 
@@ -478,9 +492,19 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 - `dense_errors`: 範囲の外・形の不一致・種類の違い・桁あふれ (`new (2^62)`)・32 の倍数でない量子化で、誤りの値 (`DenseError`) が出て、配列が失われない (`Failed` の配列を読む)。`orFail` の版の実行時の誤りは別のプログラム (`.exitcode` つき)。
 - `dense_slice`: 切り出し・行列・`lend`。値の意味 (`lend` の中で持ち出した値に、後の書き込みが見えないこと) と漏れ 0 を確かめる。写さないことはランタイムの単体試験 (`array_copies` の数) で確かめる。
 - `dense_ffi`: `addr`・`store`・`load` と C の補助 (`.c` の同居のファイル)。
+- `dense_alias` (一意性の健全性、§8.1): (1) `thaw x` の後に元の `x` を読む、(2) 同じ配列を 2 回 `thaw` して片方に書き、もう片方を読む、(3) `lend` の中で持ち出した値を、後の書き込みの後に読む。どれも元の値が見える。既存の `cirkalang_run` が -O0 と -O2、インタプリタ・VM・ネイティブで動かす。インライン化が起きるように、各場合を 1 つの関数の本体に直に書いたもの (補助の関数なし) と、小さな補助の関数を通すものの両方を置く。
 - `tests/cirkalang/fail/dense/` (`COMPILED_FAIL_DIRS` に足す): 量子化した要素への `write`・`Float` の配列への `Int` の書き込みなどの型の誤り。
 
-### 9.4 経路ごとの試験と CI
+### 9.4 借用する検査の形の再現 (U3 の最初)
+
+U3 は lowering を書く前に、MIR の試験 (`crates/cirka-mir/src/tests.rs`) で §8.1 の借用する検査の形が誤ることを確かめる。
+
+- Core のテキストで、0 で埋めた配列 `x` について `(let! (r Any (case (extern cirka_dense_writable x) (k Int#) Any (1 x) (_ (extern cirka_dense_copy x)))) (let! (u Int# (extern cirka_dense_set_f r 0 1.0)) (extern cirka_dense_get_f x 0)))` を書き、MIR へ lowering し、Perceus を通し、インタプリタで動かす。
+- 予想: `1.0` を返す (誤り)。`x` の後の使用 (`get_f x`) のための `dup` は、`case` の腕で `x` を合流へ渡す消費の直前、つまり借用の `writable` の後に置かれるので、検査は参照数 1 を見る。試験はこの誤りを再現したことを確かめ、Perceus の後の MIR を注釈に残す。
+- 同じ式を `(extern cirka_dense_unique x)` で書いたものは `0.0` を返す (`dup` が呼び出しの前に来る) ことを確かめる。この 2 つを -O0 と -O2 (Core の最適化の後) で確かめる。
+- 再現しなかった場合 (Perceus が `dup` を検査の前に置いた場合) は、その MIR と理由をこの節と FEAT-0328 のメモに書く。設計 (消費する外部関数) は変えない。借用する形の安全は `dup` の置き方の偶然に依存するからである。
+
+### 9.5 経路ごとの試験と CI
 
 - **スカラーに固定した実行**: 新しい試験 `dense_scalar_matches_interp` (`tests/cirkalang.rs`): `dense_kernels_bits.cirka` (FMA のカーネルの結果を f32 のビットの 16 進で出す) を、インタプリタと、`CIRKA_DENSE_KERNELS=scalar` を付けたネイティブ (debug・release) で動かし、標準出力がバイト単位で一致することを求める。同じプログラムを既定の経路で動かし、§7.3 の判定がすべて `ok` であることも求める (このプログラムは `.stdout` を持たず、`cirkalang_run` の対象から外すヘッダを付ける)。CI の `cirkalang-run` の群で毎回動く。
 - **SIMD の経路**: GitHub の走者は AVX2・FMA・F16C を持つ。走者が持たなければ、ランタイムの単体試験は SIMD の比較を「飛ばした」と表示して通る (黙って通らない)。
@@ -497,7 +521,7 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 ```text
 bench/dense/
 ├── run.sh               # 全部をビルドし、計測し、report.md と results.json を docs/artifacts/bench/dense/ に出す
-├── report.py            # 表と比を作り、門 (§10.3) を判定する
+├── report.py            # 表と比を作り、基準 (§10.3) を下回る行を先頭に出す
 ├── common/              # Rust・C の時間計測と入力の生成 (同じ乱数・同じ入力)
 ├── sgemm/      main.cirka  rust/main.rs  c/main.c  naive/main.c  args  check
 ├── q4gemv/     main.cirka  rust/main.rs  c/main.c  rust-intrin/main.rs  args  check
@@ -516,13 +540,13 @@ bench/dense/
 - **入力**: 値は正確に表せる小さな 2 進の数 (−2〜2 を 4 で割ったものなど) にし、`sgemm`・`dot` の結果がどの足し合わせの順序でも同じになるようにする。だから、検算の値 (`check`) は Rust・C・CirkaLang・インタプリタで一致する (`tests/bench.rs` の方式)。`softmax`・`rmsnorm` は検算を 3 桁に丸めて出す。
 - **スレッド**: すべての版はスレッド 1 つ。`run.sh` は `taskset -c` で 1 つのプロセッサに固定する (あれば)。報告にスレッド数 1 と CPU の型 (`/proc/cpuinfo` の model name) と `kernelPath` を書く。
 
-### 10.3 計り方と門
+### 10.3 計り方と基準
 
 - 各プログラムは、引数の大きさごとに、1 回が 0.2 秒以上になる回数だけカーネルを呼び、それを 5 回計り、中央値の 1 回あたりの ns と GFLOP/s (`sgemm` は 2mnk、`dot` は 2n、`q4gemv` は 2·行·列) を出す。時間は CirkaLang は `Std.Time.monotonic`、Rust は `Instant`、C は `clock_gettime(CLOCK_MONOTONIC)`。
 - 大きさ: `sgemm` は 64・256・512・1024 の正方。`q4gemv` は 4096×4096 と 11008×4096。`dot`・`axpy` は **16・64・256**・4096・1,048,576 (短い長さで呼び出しの固定費を見る)。`softmax`・`rmsnorm` は 256・4096・32000。
 - 比は `CirkaLang の速さ ÷ 相手の速さ` (= 相手の時間 ÷ CirkaLang の時間)。
-- **門** (FEAT-0330 の受け入れ条件): `sgemm` の 256・512・1024 と `q4gemv` の 2 つの大きさで、Rust と C の両方に対して 0.9 以上。`report.py` が判定し、満たさなければ終了コード 1。ほかの行と組み込み関数の版の比は記録だけ (0.9 に届かなければ原因を調べてチケットにする。16-performance.md §1 の方針)。
-- **CI**: 新しい制御行 `ci-dense-bench: 1` を、ジョブ `bench` に足す (`ci-bootstrap-measure` と同じ規則: bless なし・`ci-cross` と並べない・テストの並列を 1 つ減らす。`ci-bench` があればその後)。リリースのビルドで `bench/dense/run.sh` を動かし、`report.md`・`results.json` を成果物 `dense-bench` にする。門を満たさなければジョブが失敗する。`.github/workflows/ci.yml` の先頭の説明と `scripts/ci-plan.py`・`tests/cross_build.rs` の制御行の試験も足す。
+- **基準** (FEAT-0330 の受け入れ条件): `sgemm` の 256・512・1024 と `q4gemv` の 2 つの大きさで、Rust と C の両方に対して 0.9 以上。`report.py` は基準を下回る行を、報告の先頭 (表の前の「基準を下回る行」の節) に目立つように並べる。**基準を下回ってもジョブは失敗しない** (報告だけ。共有の走者は揺れるので、受け入れはチケットに記録した計測で判断する)。**検算の不一致 (結果の誤り)・ビルドの失敗・道具の誤りはジョブを失敗にする** (`ci-bench` と同じ)。ほかの行と組み込み関数の版の比は記録だけ (0.9 に届かなければ原因を調べてチケットにする。16-performance.md §1 の方針)。
+- **CI**: 新しい制御行 `ci-dense-bench: 1` を、ジョブ `bench` に足す (`ci-bootstrap-measure` と同じ規則: bless なし・`ci-cross` と並べない・テストの並列を 1 つ減らす。`ci-bench` があればその後)。リリースのビルドで `bench/dense/run.sh` を動かし、`report.md`・`results.json` を成果物 `dense-bench` にする。失敗するのは上の検算の不一致・ビルドの失敗・道具の誤りのときだけ。`.github/workflows/ci.yml` の先頭の説明と `scripts/ci-plan.py`・`tests/cross_build.rs` の制御行の試験も足す。
 - **正しさの試験**: `tests/bench.rs` の `bench_programs` を `bench/dense/*/check` にも広げ、小さい引数で CirkaLang (インタプリタとネイティブ、漏れ 0) と Rust・C の検算が一致することを確かめる。`tests/ir_hashes.rs` の群に `bench/dense/*/main.cirka` を足す。
 - 結果は 16-performance.md §4 の表と、この文書の §10.4 (計測の後に作る) に書く。既存の `ci-bench` の非回帰も確かめる (受け入れ条件)。
 
@@ -538,11 +562,11 @@ bench/dense/
 | 単位 | チケット | 内容 | 主なファイル | 試験 | 依存 |
 |---|---|---|---|---|---|
 | U1 | FEAT-0328 | `cirka-kernels`: 種類の表・f16/bf16・量子化と復元・スカラーの参照のカーネル (§7 の順序)・自前の `exp` | `crates/cirka-kernels/` (新規)、`Cargo.toml` (ワークスペースの依存) | §9.1 | なし |
-| U2 | FEAT-0328 | ランタイムの `DENSE`: オブジェクト・確保・解放・`ptr_fields`・写し・入口の検査・全 `cirka_dense_*` (スカラーの経路だけ)・`cirka_rt.h`・05-runtime.md §1 の表 | `crates/cirka-runtime/src/dense/{mod,object,abi}.rs`、`object.rs`・`debug.rs`・`cycles.rs`、`crates/cirka-runtime/include/cirka_rt.h`、`Cargo.toml` | §9.2 のオブジェクト・検査 | U1 |
-| U3 | FEAT-0328 | コンパイラとインタプリタ: prim 表・lowering・`support.core`・`ww.rs` の表・`raising_extern`・MIR インタプリタの `DENSE`、`Std.Dense` の作成・読み書き・変換・バイト列・FFI の部分、記号の試験 | `tt.rs`、`cirkalang-lower/src/{lib.rs,support.core}`、`cirka-core/src/ww.rs`、`cirka-mir/src/{ir.rs,interp.rs}`、`lib/cirkalang/std/Std/Dense.cirka`、`tests/cirkalang.rs` | `dense_basic`・`dense_quant`・`dense_ffi`・`fail/dense`・`dense_not_linked_when_unused`、interp の単体試験 | U2 |
+| U2 | FEAT-0328 | ランタイムの `DENSE`: オブジェクト・確保・解放・`ptr_fields`・写し・入口の検査・全 `cirka_dense_*` (スカラーの経路だけ。`cirka_dense_unique` は引数を消費する)・`cirka_rt.h`・05-runtime.md §1 の表 | `crates/cirka-runtime/src/dense/{mod,object,abi}.rs`、`object.rs`・`debug.rs`・`cycles.rs`、`crates/cirka-runtime/include/cirka_rt.h`、`Cargo.toml` | §9.2 のオブジェクト・検査・`cirka_dense_unique` | U1 |
+| U3 | FEAT-0328 | コンパイラとインタプリタ: 最初に §9.4 の再現の試験、次に消費する外部関数の表 (`CONSUMING_EXTERNS`)・prim 表・lowering・`support.core`・`ww.rs` の表・`raising_extern`・MIR インタプリタの `DENSE` (所有の引数を含む)、`Std.Dense` の作成・読み書き・変換・バイト列・FFI の部分、記号の試験 | `tt.rs`、`cirkalang-lower/src/{lib.rs,support.core}`、`cirka-core/src/ww.rs`、`cirka-mir/src/{lower.rs,ir.rs,interp.rs,tests.rs}`、`lib/cirkalang/std/Std/Dense.cirka`、`tests/cirkalang.rs` | §9.4、`dense_basic`・`dense_quant`・`dense_ffi`・`dense_alias`・`fail/dense`・`dense_not_linked_when_unused`、interp の単体試験 | U2 |
 | U4 | FEAT-0328 | `Std.Dense` のカーネルの API: 切り出し・行列・`Made`/`Out`/`DenseError`・`lend`・`Data.Borrow` の関数・全カーネルの関数 | `lib/cirkalang/std/Std/Dense.cirka`、`tests/cirkalang/run/v010/` | `dense_kernels`・`dense_errors`・`dense_slice`・`dense_scalar_matches_interp` | U3 |
-| U5 | FEAT-0329 | x86_64 の SIMD: CPU の検出・`CIRKA_DENSE_KERNELS`・AVX2/FMA/F16C の全カーネル・`sgemm` の区画とマイクロカーネル・`.env.sample` | `crates/cirka-runtime/src/dense/{cpu,x86}.rs`、`.env.sample` | §9.2 の SIMD とスカラーの比較 | U2 |
-| U6 | FEAT-0329 | arm64 の NEON の全カーネル、`ci-cross: macos-runtime` での確認、(任意) 遠隔の Mac での実行 | `crates/cirka-runtime/src/dense/neon.rs` | クロスビルド、遠隔の実行 (任意) | U5 |
+| U5 | FEAT-0329 | x86_64 の SIMD: CPU の検出・`CIRKA_DENSE_KERNELS`・AVX2/FMA/F16C の全カーネル・`sgemm` の区画とマイクロカーネル・`.env.sample` | `crates/cirka-runtime/src/dense/{cpu,x86}.rs`、`.env.sample` | §9.2 の SIMD とスカラーの比較 (−128 を含むブロックを含む) | U2 |
+| U6 | FEAT-0329 | arm64 の NEON の全カーネル、`ci-cross: macos-runtime` での確認、(任意) 遠隔の Mac での実行 | `crates/cirka-runtime/src/dense/neon.rs` | §9.2 と同じ比較 (−128 を含む)。クロスビルド、遠隔の実行 (任意) | U5 |
 | U7 | FEAT-0330 | 計測: `bench/dense/`・Rust/C/組み込み関数の版・`run.sh`・`report.py`・制御行 `ci-dense-bench`・`tests/bench.rs` と `ir_hashes` の拡張・結果の記録 | `bench/dense/`、`.github/workflows/ci.yml`、`scripts/ci-plan.py`、`tests/{bench,ir_hashes,cross_build}.rs` | §10.3 | U4、U5 |
 
 - 順序: U1 → U2 → (U3 → U4) と U5 を並べる → U6 → U7。
@@ -562,8 +586,3 @@ bench/dense/
 - スカラーの `Float32` 型 (§3)。
 - Linalg の f32 版と、OpenBLAS のないときの `sgemm` の利用。aCHC の `Cirka.Dense`。
 - llama.cpp の出力との比較 (Phase 6)。
-
-## 14. 未決の点
-
-- `ci-dense-bench` の門で CI を失敗させるか、報告だけにするか。共有の走者は揺れるので、門の判定は 5 回の中央値で行う。揺れで落ちるなら、`ci-bench` と同じく報告だけにし、受け入れはチケットに記録した計測で判断する案に変える。
-- `Made`・`Out` の名前と形 (線形な値を持つ和の型) が v2 の書き味として十分か。U4 で使ってみて、扱いにくければ `Result` に近い形を考え直す。
