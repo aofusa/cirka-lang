@@ -5,8 +5,9 @@
 -- away as soon as the stage is started, so the reader sees the end of the
 -- input when the writers are done. The pipes and the opened files are
 -- close-on-exec and 10 or above, and the child gets only the descriptors
--- the `dup2` actions name and those the shell inherited. A builtin in a pipeline runs in the shell, but what it
--- changes (`cd`, `export`, `exit`) is dropped, as in a subshell.
+-- the `dup2` actions name and those the shell inherited. A builtin in a
+-- pipeline runs in the shell, but what it changes (`cd`, `export`, `exit`)
+-- is dropped, as in a subshell.
 module Shell.Exec;
 
 import Shell.Ast;
