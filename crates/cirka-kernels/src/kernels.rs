@@ -69,7 +69,8 @@ fn sum16_f32(n: usize, term: impl Fn(usize) -> f32) -> f32 {
 /// The dot product of two equally long f32 byte slices, in the order of §7.2.
 fn dot_f32_bytes(xs: &[u8], ys: &[u8]) -> f32 {
     let mut s = [0.0f32; 16];
-    for (i, (xc, yc)) in xs.chunks_exact(4).zip(ys.chunks_exact(4)).enumerate() {
+    let ychunks = ys.as_chunks::<4>().0;
+    for (i, (xc, yc)) in xs.as_chunks::<4>().0.iter().zip(ychunks).enumerate() {
         s[i & 15] += load_f32(xc) * load_f32(yc);
     }
     reduce16_f32(s)
@@ -112,7 +113,7 @@ fn dot_quant_bytes(kx: ElemKind, xs: &[u8], ys: &[u8]) -> f32 {
     let mut acc = 0.0f32;
     for (xb, yb) in xs
         .chunks_exact(kx.unit_bytes())
-        .zip(ys.chunks_exact(Q8_0_BLOCK_BYTES))
+        .zip(ys.as_chunks::<Q8_0_BLOCK_BYTES>().0.iter())
     {
         let sum = if kx == ElemKind::Q4_0 {
             block_sum_q4_0_q8_0(xb, yb)
@@ -173,7 +174,12 @@ fn zip_map(
 ) -> Result<(), KernelError> {
     let xs = f32_prefix(x, n)?;
     let ys = f32_prefix_mut(y, n)?;
-    for (xc, yc) in xs.chunks_exact(4).zip(ys.chunks_exact_mut(4)) {
+    for (xc, yc) in xs
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(ys.as_chunks_mut::<4>().0.iter_mut())
+    {
         let v = f(load_f32(xc), load_f32(yc));
         store_f32(yc, v);
     }
@@ -344,6 +350,9 @@ pub fn gemv(
 /// `beta` is 0) and every later block `c + α·s_b`. If `k` is 0 the element
 /// becomes `β·c` (0 if `beta` is 0).
 ///
+/// If `m` or `n` is 0 the call returns right after the checks, whatever the
+/// other sizes are, and `C` is untouched.
+///
 /// Errors: `ShapeMismatch` for a row distance below the row length,
 /// `TooLarge`, `OutOfBounds`.
 pub fn gemm(
@@ -366,6 +375,11 @@ pub fn gemm(
     let a = f32_matrix(a, a_rows, a_cols, lda)?;
     let b = f32_matrix(b, b_rows, b_cols, ldb)?;
     let c = f32_matrix_mut(c, m, n, ldc)?;
+    if m == 0 || n == 0 {
+        // Nothing to write. The checks above do not bound `m` when `n` or `k`
+        // is 0, so the loops below must not run.
+        return Ok(());
+    }
     for i in 0..m {
         for j in 0..n {
             let old = || load_f32_at(c, i * ldc + j);
@@ -416,16 +430,18 @@ pub fn rmsnorm(
         return Ok(());
     }
     let mut s = [0.0f64; 16];
-    for (i, c) in xs.chunks_exact(4).enumerate() {
+    for (i, c) in xs.as_chunks::<4>().0.iter().enumerate() {
         let v = f64::from(load_f32(c));
         s[i & 15] += v * v;
     }
     let mean = (reduce16_f64(s) / n as f64) as f32;
     let scale = 1.0f32 / sqrt(mean + eps);
     for ((xc, wc), yc) in xs
-        .chunks_exact(4)
-        .zip(ws.chunks_exact(4))
-        .zip(ys.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(ws.as_chunks::<4>().0.iter())
+        .zip(ys.as_chunks_mut::<4>().0.iter_mut())
     {
         store_f32(yc, (load_f32(xc) * scale) * load_f32(wc));
     }
@@ -443,21 +459,23 @@ pub fn softmax(x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
         return Ok(());
     }
     let mut max = f32::NEG_INFINITY;
-    for c in xs.chunks_exact(4) {
+    for c in xs.as_chunks::<4>().0.iter() {
         let v = load_f32(c);
         if v > max {
             max = v;
         }
     }
     let mut s = [0.0f64; 16];
-    for (i, (xc, yc)) in xs.chunks_exact(4).zip(ys.chunks_exact_mut(4)).enumerate() {
+    let ychunks = ys.as_chunks_mut::<4>().0.iter_mut();
+    for (i, (xc, yc)) in xs.as_chunks::<4>().0.iter().zip(ychunks).enumerate() {
         let e = exp_f32(load_f32(xc) - max);
         store_f32(yc, e);
         s[i & 15] += f64::from(e);
     }
     let inv = (1.0f64 / reduce16_f64(s)) as f32;
-    for yc in ys.chunks_exact_mut(4) {
-        store_f32(yc, load_f32(yc) * inv);
+    for yc in ys.as_chunks_mut::<4>().0.iter_mut() {
+        let v = load_f32(yc) * inv;
+        store_f32(yc, v);
     }
     Ok(())
 }
@@ -493,7 +511,7 @@ pub fn rope_cache(
     }
     let theta_scale = (libm.powf)(base, -2.0f32 / d as f32);
     let mut theta = pos;
-    for pair in out.chunks_exact_mut(8) {
+    for pair in out.as_chunks_mut::<8>().0.iter_mut() {
         let (cos_part, sin_part) = pair.split_at_mut(4);
         store_f32(cos_part, (libm.cosf)(theta));
         store_f32(sin_part, (libm.sinf)(theta));
@@ -512,7 +530,12 @@ pub fn rope(cs: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
     }
     let cs = f32_prefix(cs, n)?;
     let ys = f32_prefix_mut(y, n)?;
-    for (cc, yc) in cs.chunks_exact(8).zip(ys.chunks_exact_mut(8)) {
+    for (cc, yc) in cs
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(ys.as_chunks_mut::<8>().0.iter_mut())
+    {
         let (c_part, s_part) = cc.split_at(4);
         let (c, s) = (load_f32(c_part), load_f32(s_part));
         let (a_part, b_part) = yc.split_at_mut(4);

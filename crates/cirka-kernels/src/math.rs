@@ -16,7 +16,7 @@ const MAX_ARG: f32 = 88.72284;
 const MIN_ARG: f32 = -103.972_084;
 /// ln 2 split in two parts, the first with few enough bits that `n * C1` is
 /// exact for every `n` that occurs.
-const C1: f32 = 0.693_359_375;
+const C1: f32 = 0.693_359_4;
 const C2: f32 = -2.121_944_4e-4;
 /// The coefficients of the polynomial of exp(r) = 1 + r + r^2 * P(r).
 const P0: f32 = 1.987_569_1e-4;

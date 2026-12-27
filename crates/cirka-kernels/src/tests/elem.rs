@@ -179,8 +179,10 @@ fn convert_between_integers_and_f32() {
     let mut i32s = [0u8; 16];
     convert(ElemKind::F32, &y, ElemKind::I32, &mut i32s, 4).unwrap();
     let got: Vec<i32> = i32s
-        .chunks_exact(4)
-        .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| i32::from_le_bytes(*c))
         .collect();
     assert_eq!(got, [i32::MAX, i32::MIN, 7, -7]);
     // i32 to f32 rounds to nearest even beyond 2^24.

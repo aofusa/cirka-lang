@@ -470,18 +470,18 @@ fn quantized_dot_of_blocks_with_minus_128_is_exact() {
     // Q8_0 · Q8_0, every value -128 and both scales 1: each block gives
     // 32 * 128 * 128 = 524288.
     let mut b = std::vec![0x80u8; 3 * 34];
-    for blk in b.chunks_exact_mut(34) {
+    for blk in b.as_chunks_mut::<34>().0.iter_mut() {
         blk[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
     }
     assert_eq!(dot_q8_0_q8_0(&b, &b, 96), Ok(3.0 * 524_288.0));
     // Q4_0 nibble 0 is -8: 32 * (-8) * (-128) = 32768 per block; the scales
     // 2 and 0.5 multiply to 1.
     let mut x = std::vec![0u8; 2 * 18];
-    for blk in x.chunks_exact_mut(18) {
+    for blk in x.as_chunks_mut::<18>().0.iter_mut() {
         blk[..2].copy_from_slice(&0x4000u16.to_le_bytes());
     }
     let mut y = std::vec![0x80u8; 2 * 34];
-    for blk in y.chunks_exact_mut(34) {
+    for blk in y.as_chunks_mut::<34>().0.iter_mut() {
         blk[..2].copy_from_slice(&0x3800u16.to_le_bytes());
     }
     assert_eq!(dot_q4_0_q8_0(&x, &y, 64), Ok(2.0 * 32_768.0));
@@ -517,10 +517,10 @@ fn quantized_dot_of_any_bytes_is_the_exact_integer_sum() {
                 .chain(ys.iter_mut())
                 .for_each(|b| *b = rng.next_u8());
             // Scales of 1, so that the result is the integer sum.
-            for blk in xs
-                .chunks_exact_mut(kx.unit_bytes())
-                .chain(ys.chunks_exact_mut(34))
-            {
+            for blk in xs.chunks_exact_mut(kx.unit_bytes()) {
+                blk[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+            }
+            for blk in ys.as_chunks_mut::<34>().0.iter_mut() {
                 blk[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
             }
             let mut expected = 0i64;
@@ -737,6 +737,71 @@ fn gemm_reports_bad_shapes() {
     let before = c.clone();
     assert_eq!(run(false, false, 0, 3, 4, 4, 3, 3, &mut c), Ok(()));
     assert_eq!(run(false, false, 3, 0, 4, 4, 3, 3, &mut c), Ok(()));
+    assert_eq!(c, before);
+}
+
+#[test]
+fn gemm_with_an_empty_side_returns_at_once_for_any_other_size() {
+    let mut c = f32_bytes(&[1.0, 2.0, 3.0, 4.0]);
+    let before = c.clone();
+    for (ta, tb) in [(false, false), (true, true)] {
+        // n = 0 and k = 0: the checks pass whatever m is.
+        assert_eq!(
+            gemm(
+                ta,
+                tb,
+                usize::MAX,
+                0,
+                0,
+                1.0,
+                &[],
+                1,
+                &[],
+                1,
+                0.0,
+                &mut c,
+                1
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            gemm(
+                ta,
+                tb,
+                usize::MAX,
+                0,
+                0,
+                1.0,
+                &[],
+                1,
+                &[],
+                1,
+                1.0,
+                &mut c,
+                1
+            ),
+            Ok(())
+        );
+        // m = 0 and k = 0 with a huge n.
+        assert_eq!(
+            gemm(
+                ta,
+                tb,
+                0,
+                usize::MAX,
+                0,
+                1.0,
+                &[],
+                1,
+                &[],
+                1,
+                1.0,
+                &mut c,
+                1
+            ),
+            Ok(())
+        );
+    }
     assert_eq!(c, before);
 }
 

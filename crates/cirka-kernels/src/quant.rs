@@ -127,7 +127,7 @@ pub fn dequantize_block_q8_0(block: &BlockQ8_0) -> [f32; BLOCK_ELEMS] {
 /// The 32 f32 values encoded in a 128-byte chunk.
 fn load_block(chunk: &[u8]) -> [f32; BLOCK_ELEMS] {
     let mut v = [0.0f32; BLOCK_ELEMS];
-    for (slot, c) in v.iter_mut().zip(chunk.chunks_exact(4)) {
+    for (slot, c) in v.iter_mut().zip(chunk.as_chunks::<4>().0) {
         *slot = load_f32(c);
     }
     v
@@ -147,7 +147,9 @@ pub fn quantize(kind: ElemKind, src: &[u8], dst: &mut [u8], n: usize) -> Result<
     let dst = kind_prefix_mut(kind, dst, n)?;
     let src = f32_prefix(src, n)?;
     for (s, d) in src
-        .chunks_exact(4 * BLOCK_ELEMS)
+        .as_chunks::<{ 4 * BLOCK_ELEMS }>()
+        .0
+        .iter()
         .zip(dst.chunks_exact_mut(kind.unit_bytes()))
     {
         let v = load_block(s);
@@ -182,7 +184,7 @@ pub fn dequantize(kind: ElemKind, src: &[u8], dst: &mut [u8], n: usize) -> Resul
     let dst = f32_prefix_mut(dst, n)?;
     for (s, d) in src
         .chunks_exact(kind.unit_bytes())
-        .zip(dst.chunks_exact_mut(4 * BLOCK_ELEMS))
+        .zip(dst.as_chunks_mut::<{ 4 * BLOCK_ELEMS }>().0.iter_mut())
     {
         let values = if kind == ElemKind::Q4_0 {
             match s.first_chunk::<Q4_0_BLOCK_BYTES>() {
@@ -195,8 +197,8 @@ pub fn dequantize(kind: ElemKind, src: &[u8], dst: &mut [u8], n: usize) -> Resul
                 None => [0.0; BLOCK_ELEMS],
             }
         };
-        for (slot, v) in d.chunks_exact_mut(4).zip(values) {
-            slot.copy_from_slice(&v.to_le_bytes());
+        for (slot, v) in d.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            *slot = v.to_le_bytes();
         }
     }
     Ok(())
