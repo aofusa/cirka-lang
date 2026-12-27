@@ -18,7 +18,7 @@ U7 (19-dense-simd.md §10)。
 - [x] `bench/dense/` (自前の `run.sh`・`report.py`): `sgemm` (64・256・512・1024 の正方)・`q4gemv` (4096×4096・11008×4096)・`dot`・`axpy` (16・64・256・4096・1,048,576)・`softmax`・`rmsnorm` (256・4096・32000) の、CirkaLang・Rust・C の版 (同じ算法、Rust は `-C opt-level=3 -C target-cpu=x86-64-v3`、C は `-O3 -march=x86-64-v3`)
 - [x] `dot` と `Q4_0` の内積は、組み込み関数 (`std::arch`) で手で書いた Rust の版との比も記録する。`sgemm` は素朴な 3 重のループの C も記録する
 - [ ] 短い長さ (16・64・256) の 1 回あたりの ns を記録し、呼び出しの固定費を見る。すべてスレッド 1 つ (報告に書く)
-- [ ] CI: 新しい制御行 `ci-dense-bench: 1` をジョブ `bench` に足す (成果物 `dense-bench`。基準は報告だけで、下回る行は報告の先頭に出す。検算の不一致・ビルドの失敗はジョブを失敗にする)。`scripts/ci-plan.py`・`tests/cross_build.rs`・`ci.yml` の説明
+- [x] CI: 新しい制御行 `ci-dense-bench: 1` をジョブ `bench` に足す (成果物 `dense-bench`。基準は報告だけで、下回る行は報告の先頭に出す。検算の不一致・ビルドの失敗はジョブを失敗にする)。`scripts/ci-plan.py`・`tests/cross_build.rs`・`ci.yml` の説明
 - [x] 正しさ: `tests/bench.rs` を `bench/dense/*/check` に広げる (インタプリタとネイティブ、漏れ 0、Rust・C と同じ検算)。`tests/ir_hashes.rs` の群に足す
 - [ ] 結果を 16-performance.md と 19-dense-simd.md に書く
 
@@ -37,3 +37,4 @@ U7 (19-dense-simd.md §10)。
   条件: どの版もスレッド 1 つ (`run.sh` は `taskset -c` で 1 つのプロセッサに固定)、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。計る回でも各版が検算を出し、`run.sh` は同じ大きさの全版で一致することを確かめる (不一致・ビルドの失敗・道具の誤りだけが失敗。遅い行は失敗にしない)。報告には CPU の型・`kernelPath`・回数・5 回の中央値と最小・最大を書く。
   `sgemm` と `q4gemv` の `check` は CI の bless で作る (残りの 4 つは手で導いた)。CI の制御行と計測の記録は U7b。
 - 2026-12-27: レビューの指摘で `sgemm` の検算の大きさを 20・260 から 23・263 に変えた。20 と 260 は入力の周期 5 の倍数なので積の全要素が 0 になり、`gemm` が何も書かなくても通っていた。期待値 (`sum=12766`・`sum=341566`) は、レビューと親の 2 つの Python の再計算が一致したので手で書いた。
+- 2026-12-27 U7b: レビューの指摘で計り方を直した。(1) 検算は時計が止まってから計算する (全版。CirkaLang は検算を関数として返し、`timed` が 2 回目の時計の値を渡して呼ぶ)。(2) 行に `t_half=<ns か none>` を足し、`report.py` は `t_med / t_half` が 1.6〜2.4 の外の行を先頭近くに並べる (報告だけ)。`run.sh` は CirkaLang の -O2 の LLVM IR を `ir/` に書く (成果物 `dense-bench`)。(3) FMA の差 (rustc は `a * b + c` をまとめない) を `report.md` の条件と §10.3 に書いた。(4) 制御行 `ci-dense-bench: 1` とジョブ `bench` の手順・試験 (`ci_dense_bench_runs_the_bench_job`)。計測の結果は未記録 (CI の実行の後)。
