@@ -1003,7 +1003,7 @@ fn dot_matches_the_kernels() {
             (Q8_0, q8_block(|_| -128), q8_block(|_| -128), 32.0 * 16384.0),
             (
                 Q8_0,
-                q8_block(|j| if j % 2 == 0 { -128 } else { 127 }),
+                q8_block(|j| if j.is_multiple_of(2) { -128 } else { 127 }),
                 q8_block(|_| -128),
                 2048.0,
             ),
