@@ -5,11 +5,14 @@
 //! Offsets and lengths count elements; a quantized range must start and end
 //! on a block (a multiple of 32).
 //!
-//! Every entry point checks every argument before it touches data: the
-//! element kinds (or the pair of kinds), the counts, `offset + length` with
-//! `checked_add`, matrix shapes (with `checked_mul`), the multiples of 32
-//! of quantized ranges, and that the output is writable and overlaps no
-//! input. A failure is a runtime error with a static message (`dense: ...`):
+//! Every entry point checks every argument before it touches data, in the
+//! order of `cirka_kernels::check` (which the MIR interpreter follows too,
+//! so the first error is the same): its objects are dense arrays; then the
+//! checks of `cirka_kernels::check` (the element kinds or the pair of kinds,
+//! the counts, `offset + length` with `checked_add`, matrix shapes with
+//! `checked_mul`, the multiples of 32 of quantized ranges); then that the
+//! output is writable; then that it overlaps no input; and for C memory, a
+//! null address last. A failure is a runtime error with a static message (`dense: ...`):
 //! it ends a program that does not unwind exceptions; in one
 //! that does, the error is pending and the function returns at once,
 //! returning 0, 0.0 or null and leaving every array unchanged. No input
@@ -21,8 +24,11 @@
 use super::object::{self, Dense, Span};
 use crate::exception::{StaticBytes, fail_static};
 use crate::object::{BYTES, Obj, word};
+use cirka_kernels::check::{self, Arr, Range};
 use cirka_kernels::kernels::{self, LibmF32};
-use cirka_kernels::{ElemKind, KernelError, elem};
+use cirka_kernels::{KernelError, elem};
+
+pub use cirka_kernels::check::{MAP_ADD, MAP_AXPY, MAP_MUL, MAP_SCALE, MAP_SOFTMAX};
 
 // The messages of the errors (§8.3).
 static BAD_LENGTH: StaticBytes<17> = StaticBytes::new(b"dense: bad length");
@@ -99,48 +105,22 @@ fn obj_result(r: Checked<Obj>) -> Obj {
     })
 }
 
-/// The element kind of a code.
-fn kind_of(code: i64) -> Result<ElemKind, KernelError> {
-    u16::try_from(code)
-        .ok()
-        .and_then(ElemKind::from_code)
-        .ok_or(KernelError::WrongElem)
-}
-
-/// An offset or a length of a range: `OutOfBounds` when negative.
-fn index(v: i64) -> Result<usize, KernelError> {
-    usize::try_from(v).map_err(|_| KernelError::OutOfBounds)
-}
-
-/// A matrix dimension or row distance: `ShapeMismatch` when negative.
-fn dim(v: i64) -> Result<usize, KernelError> {
-    usize::try_from(v).map_err(|_| KernelError::ShapeMismatch)
-}
-
-/// `WrongElem` unless the array holds `kind`.
-fn expect(d: &Dense, kind: ElemKind) -> Result<(), KernelError> {
-    if d.kind == kind {
-        Ok(())
-    } else {
-        Err(KernelError::WrongElem)
+/// What the header of the array `d` says, for the checks of
+/// `cirka_kernels::check`.
+fn arr(d: &Dense) -> Arr {
+    Arr {
+        kind: d.kind,
+        n: d.n,
+        bytes: d.bytes,
     }
 }
 
-/// The elements `(rows - 1) * ld + cols` that a `rows x cols` row-major
-/// matrix with row distance `ld` spans, 0 when it is empty (as the kernels
-/// count them). `ShapeMismatch` if `ld < cols`, `TooLarge` on overflow
-/// (§5.5).
-fn matrix_extent(rows: usize, cols: usize, ld: usize) -> Result<usize, KernelError> {
-    if rows == 0 || cols == 0 {
-        return Ok(0);
+/// The bytes of a checked range of the array `d`.
+fn at(d: &Dense, r: Range) -> Span {
+    Span {
+        ptr: d.data.wrapping_add(r.start),
+        len: r.len,
     }
-    if ld < cols {
-        return Err(KernelError::ShapeMismatch);
-    }
-    (rows - 1)
-        .checked_mul(ld)
-        .and_then(|v| v.checked_add(cols))
-        .ok_or(KernelError::TooLarge)
 }
 
 /// `Aliased` unless the array `o` is writable.
@@ -245,9 +225,7 @@ pub extern "C" fn cirka_dense_new(code: i64, n: i64) -> Obj {
 }
 
 fn new(code: i64, n: i64) -> Checked<Obj> {
-    let kind = kind_of(code)?;
-    let n = usize::try_from(n).map_err(|_| KernelError::BadLength)?;
-    let bytes = kind.bytes_for(n)?;
+    let (kind, n, bytes) = check::new(code, n)?;
     // SAFETY: `bytes` is the size of `n` elements of `kind`.
     unsafe { object::alloc(kind, n, bytes) }.map_err(Failure::from)
 }
@@ -346,13 +324,7 @@ unsafe fn get_f(o: Obj, i: i64) -> Checked<f64> {
     // SAFETY: a live array; nothing writes its data during the call.
     unsafe {
         let d = object::view(o)?;
-        if !(d.kind.is_float() || d.kind.is_quantized()) {
-            return Err(KernelError::WrongElem.into());
-        }
-        let i = index(i)?;
-        if i >= d.n {
-            return Err(KernelError::OutOfBounds.into());
-        }
+        let i = check::float_elem(&arr(&d), i, false)?;
         elem::get_float(d.kind, d.all().bytes(), i).map_err(Failure::from)
     }
 }
@@ -371,13 +343,7 @@ unsafe fn get_i(o: Obj, i: i64) -> Checked<i64> {
     // SAFETY: a live array; nothing writes its data during the call.
     unsafe {
         let d = object::view(o)?;
-        if !d.kind.is_int() {
-            return Err(KernelError::WrongElem.into());
-        }
-        let i = index(i)?;
-        if i >= d.n {
-            return Err(KernelError::OutOfBounds.into());
-        }
+        let i = check::int_elem(&arr(&d), i)?;
         elem::get_int(d.kind, d.all().bytes(), i).map_err(Failure::from)
     }
 }
@@ -397,13 +363,7 @@ unsafe fn set_f(o: Obj, i: i64, x: f64) -> Checked<()> {
     // SAFETY: a live array, writable (checked), so nothing else reads it.
     unsafe {
         let d = object::view(o)?;
-        if !d.kind.is_float() {
-            return Err(KernelError::WrongElem.into());
-        }
-        let i = index(i)?;
-        if i >= d.n {
-            return Err(KernelError::OutOfBounds.into());
-        }
+        let i = check::float_elem(&arr(&d), i, true)?;
         require_writable(o)?;
         elem::set_float(d.kind, d.all().bytes_mut(), i, x).map_err(Failure::from)
     }
@@ -424,13 +384,7 @@ unsafe fn set_i(o: Obj, i: i64, x: i64) -> Checked<()> {
     // SAFETY: a live array, writable (checked), so nothing else reads it.
     unsafe {
         let d = object::view(o)?;
-        if !d.kind.is_int() {
-            return Err(KernelError::WrongElem.into());
-        }
-        let i = index(i)?;
-        if i >= d.n {
-            return Err(KernelError::OutOfBounds.into());
-        }
+        let i = check::int_elem(&arr(&d), i)?;
         require_writable(o)?;
         elem::set_int(d.kind, d.all().bytes_mut(), i, x).map_err(Failure::from)
     }
@@ -450,7 +404,7 @@ unsafe fn byte(o: Obj, i: i64) -> Checked<i64> {
     // SAFETY: a live array; nothing writes its data during the call.
     unsafe {
         let d = object::view(o)?;
-        let i = index(i)?;
+        let i = check::byte(&arr(&d), i)?;
         let b = d.all().bytes().get(i).copied();
         Ok(i64::from(b.ok_or(KernelError::OutOfBounds)?))
     }
@@ -473,11 +427,8 @@ pub unsafe extern "C" fn cirka_dense_from_bytes(code: i64, s: Obj) -> Obj {
 unsafe fn from_bytes(code: i64, s: Obj) -> Checked<Obj> {
     // SAFETY: a live BYTES object; the new array has as many data bytes.
     unsafe {
-        let kind = kind_of(code)?;
         let src = bytes_data(s)?;
-        let n = kind
-            .elems_for_bytes(src.len())
-            .ok_or(KernelError::BadLength)?;
+        let (kind, n) = check::from_bytes(code, src.len())?;
         let o = object::alloc(kind, n, src.len())?;
         if !src.is_empty() {
             core::ptr::copy_nonoverlapping(src.as_ptr(), *word(o, 1) as *mut u8, src.len());
@@ -502,21 +453,8 @@ pub unsafe extern "C" fn cirka_dense_from_words(code: i64, s: Obj, float: i64) -
 unsafe fn from_words(code: i64, s: Obj, float: bool) -> Checked<Obj> {
     // SAFETY: a live BYTES object; the new array is this function's alone.
     unsafe {
-        let kind = kind_of(code)?;
-        let accepted = if float {
-            kind.is_float()
-        } else {
-            kind.is_int()
-        };
-        if !accepted {
-            return Err(KernelError::WrongElem.into());
-        }
         let src = bytes_data(s)?;
-        if !src.len().is_multiple_of(8) {
-            return Err(KernelError::BadLength.into());
-        }
-        let n = src.len() / 8;
-        let bytes = kind.bytes_for(n)?;
+        let (kind, n, bytes) = check::from_words(code, src.len(), float)?;
         let o = object::alloc(kind, n, bytes)?;
         let data = object::view(o)?.all().bytes_mut();
         for (i, w) in src.as_chunks::<8>().0.iter().enumerate() {
@@ -552,18 +490,7 @@ unsafe fn to_words(o: Obj, float: bool) -> Checked<Obj> {
     // is this function's alone.
     unsafe {
         let d = object::view(o)?;
-        let ok = if float {
-            d.kind.is_float() || d.kind.is_quantized()
-        } else {
-            d.kind.is_int()
-        };
-        if !ok {
-            return Err(KernelError::WrongElem.into());
-        }
-        let len =
-            d.n.checked_mul(8)
-                .filter(|&l| l <= isize::MAX as usize)
-                .ok_or(KernelError::TooLarge)?;
+        let len = check::to_words(&arr(&d), float)?;
         let src = d.all().bytes();
         let out = crate::cirka_bytes_new(len as i64);
         let dst = Span {
@@ -591,22 +518,6 @@ unsafe fn to_words(o: Obj, float: bool) -> Checked<Obj> {
 
 // ---- kernels ---------------------------------------------------------------
 
-/// Whether `convert` accepts the pair of kinds (19-dense-simd.md §7.1):
-/// the same kind, `F32`/`F16`/`BF16` among each other, `I8`/`U8`/`I32` to
-/// and from `F32`, and `F32` to and from `Q4_0`/`Q8_0`.
-fn convert_pair(from: ElemKind, to: ElemKind) -> bool {
-    use ElemKind::*;
-    from == to
-        || matches!(
-            (from, to),
-            (F32, Q4_0 | Q8_0)
-                | (Q4_0 | Q8_0, F32)
-                | (F32 | F16 | Bf16, F32 | F16 | Bf16)
-                | (I8 | U8 | I32, F32)
-                | (F32, I8 | U8 | I32)
-        )
-}
-
 /// Converts the `n` elements of `x` from `xoff` into the writable `y` from
 /// `yoff`, dispatching on the pair of kinds: rounding between floats,
 /// integers to and from `F32`, quantizing and dequantizing (§6, §7.1).
@@ -625,24 +536,13 @@ unsafe fn convert(x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<()> {
     // output is writable and overlaps no input.
     unsafe {
         let (xd, yd) = (object::view(x)?, object::view(y)?);
-        if !convert_pair(xd.kind, yd.kind) {
-            return Err(KernelError::WrongElem.into());
-        }
-        let n = index(n)?;
-        let xs = xd.span(index(xoff)?, n)?;
-        let ys = yd.span(index(yoff)?, n)?;
+        let (xr, yr, n) = check::convert(&arr(&xd), xoff, &arr(&yd), yoff, n)?;
+        let (xs, ys) = (at(&xd, xr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[xs])?;
         elem::convert(xd.kind, xs.bytes(), yd.kind, ys.bytes_mut(), n).map_err(Failure::from)
     }
 }
-
-/// The operations of `cirka_dense_map`.
-pub const MAP_AXPY: i64 = 0;
-pub const MAP_SCALE: i64 = 1;
-pub const MAP_ADD: i64 = 2;
-pub const MAP_MUL: i64 = 3;
-pub const MAP_SOFTMAX: i64 = 4;
 
 /// An element-wise kernel over `n` elements of the `F32` arrays `x` (from
 /// `xoff`) and `y` (writable, from `yoff`), by `op`: `MAP_AXPY` (yᵢ ← yᵢ +
@@ -671,14 +571,8 @@ unsafe fn map(op: i64, alpha: f64, x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64)
     // output is writable and overlaps no input.
     unsafe {
         let (xd, yd) = (object::view(x)?, object::view(y)?);
-        expect(&xd, ElemKind::F32)?;
-        expect(&yd, ElemKind::F32)?;
-        if !(MAP_AXPY..=MAP_SOFTMAX).contains(&op) {
-            return Err(KernelError::WrongElem.into());
-        }
-        let n = index(n)?;
-        let xs = xd.span(index(xoff)?, n)?;
-        let ys = yd.span(index(yoff)?, n)?;
+        let (xr, yr, n) = check::map(op, &arr(&xd), xoff, &arr(&yd), yoff, n)?;
+        let (xs, ys) = (at(&xd, xr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[xs])?;
         let (xb, yb) = (xs.bytes(), ys.bytes_mut());
@@ -728,13 +622,9 @@ unsafe fn rmsnorm(
     // output is writable and overlaps no input.
     unsafe {
         let (xd, wd, yd) = (object::view(x)?, object::view(w)?, object::view(y)?);
-        expect(&xd, ElemKind::F32)?;
-        expect(&wd, ElemKind::F32)?;
-        expect(&yd, ElemKind::F32)?;
-        let n = index(n)?;
-        let xs = xd.span(index(xoff)?, n)?;
-        let ws = wd.span(index(woff)?, n)?;
-        let ys = yd.span(index(yoff)?, n)?;
+        let ([xr, wr, yr], n) =
+            check::rmsnorm(&arr(&xd), xoff, &arr(&wd), woff, &arr(&yd), yoff, n)?;
+        let (xs, ws, ys) = (at(&xd, xr), at(&wd, wr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[xs, ws])?;
         kernels::rmsnorm(
@@ -773,12 +663,8 @@ unsafe fn rope_cache(cs: Obj, csoff: i64, pos: i64, d: i64, base: f64) -> Checke
     // the array is writable.
     unsafe {
         let cd = object::view(cs)?;
-        expect(&cd, ElemKind::F32)?;
-        let d = index(d)?;
-        if !d.is_multiple_of(2) {
-            return Err(KernelError::BadLength.into());
-        }
-        let css = cd.span(index(csoff)?, d)?;
+        let (cr, d) = check::rope_cache(&arr(&cd), csoff, d)?;
+        let css = at(&cd, cr);
         require_writable(cs)?;
         let libm = LibmF32 {
             powf: c_powf,
@@ -807,14 +693,8 @@ unsafe fn rope(cs: Obj, csoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<()> {
     // output is writable and overlaps no input.
     unsafe {
         let (cd, yd) = (object::view(cs)?, object::view(y)?);
-        expect(&cd, ElemKind::F32)?;
-        expect(&yd, ElemKind::F32)?;
-        let n = index(n)?;
-        if !n.is_multiple_of(2) {
-            return Err(KernelError::BadLength.into());
-        }
-        let css = cd.span(index(csoff)?, n)?;
-        let ys = yd.span(index(yoff)?, n)?;
+        let (cr, yr, n) = check::rope(&arr(&cd), csoff, &arr(&yd), yoff, n)?;
+        let (css, ys) = (at(&cd, cr), at(&yd, yr));
         require_writable(y)?;
         disjoint(ys, &[css])?;
         kernels::rope(css.bytes(), ys.bytes_mut(), n).map_err(Failure::from)
@@ -837,16 +717,8 @@ unsafe fn dot(x: Obj, xoff: i64, y: Obj, yoff: i64, n: i64) -> Checked<f64> {
     // their data.
     unsafe {
         let (xd, yd) = (object::view(x)?, object::view(y)?);
-        let pair = matches!(
-            (xd.kind, yd.kind),
-            (ElemKind::F32, ElemKind::F32) | (ElemKind::Q4_0 | ElemKind::Q8_0, ElemKind::Q8_0)
-        );
-        if !pair {
-            return Err(KernelError::WrongElem.into());
-        }
-        let n = index(n)?;
-        let xs = xd.span(index(xoff)?, n)?;
-        let ys = yd.span(index(yoff)?, n)?;
+        let (xr, yr, n) = check::dot(&arr(&xd), xoff, &arr(&yd), yoff, n)?;
+        let (xs, ys) = (at(&xd, xr), at(&yd, yr));
         let s = kernels::dot(xd.kind, xs.bytes(), yd.kind, ys.bytes(), n)?;
         Ok(f64::from(s))
     }
@@ -914,38 +786,22 @@ unsafe fn gemv(
     // output is writable and overlaps no input.
     unsafe {
         let (ad, xd, yd) = (object::view(a)?, object::view(x)?, object::view(y)?);
-        let quantized = match ad.kind {
-            ElemKind::F32 => false,
-            ElemKind::Q4_0 | ElemKind::Q8_0 => true,
-            _ => return Err(KernelError::WrongElem.into()),
-        };
-        expect(
-            &xd,
-            if quantized {
-                ElemKind::Q8_0
-            } else {
-                ElemKind::F32
-            },
+        let g = check::gemv(
+            trans,
+            rows,
+            cols,
+            &arr(&ad),
+            aoff,
+            lda,
+            &arr(&xd),
+            xoff,
+            &arr(&yd),
+            yoff,
         )?;
-        expect(&yd, ElemKind::F32)?;
-        if quantized && trans {
-            return Err(KernelError::WrongElem.into());
-        }
-        let (rows, cols, lda) = (dim(rows)?, dim(cols)?, dim(lda)?);
-        if quantized
-            && rows > 0
-            && cols > 0
-            && (!cols.is_multiple_of(32) || !lda.is_multiple_of(32))
-        {
-            return Err(KernelError::BadLength.into());
-        }
-        let extent = matrix_extent(rows, cols, lda)?;
-        let (xn, yn) = if trans { (rows, cols) } else { (cols, rows) };
-        let as_ = ad.span(index(aoff)?, extent)?;
-        let xs = xd.span(index(xoff)?, xn)?;
-        let ys = yd.span(index(yoff)?, yn)?;
+        let (as_, xs, ys) = (at(&ad, g.a), at(&xd, g.x), at(&yd, g.y));
         require_writable(y)?;
         disjoint(ys, &[as_, xs])?;
+        let (rows, cols, lda) = (g.rows, g.cols, g.lda);
         kernels::gemv(
             trans,
             rows,
@@ -1034,21 +890,26 @@ unsafe fn gemm(
     // output is writable and overlaps no input.
     unsafe {
         let (ad, bd, cd) = (object::view(a)?, object::view(b)?, object::view(c)?);
-        expect(&ad, ElemKind::F32)?;
-        expect(&bd, ElemKind::F32)?;
-        expect(&cd, ElemKind::F32)?;
-        let (m, n, k) = (dim(m)?, dim(n)?, dim(k)?);
-        let (lda, ldb, ldc) = (dim(lda)?, dim(ldb)?, dim(ldc)?);
-        let (a_rows, a_cols) = if ta { (k, m) } else { (m, k) };
-        let (b_rows, b_cols) = if tb { (n, k) } else { (k, n) };
-        let a_extent = matrix_extent(a_rows, a_cols, lda)?;
-        let b_extent = matrix_extent(b_rows, b_cols, ldb)?;
-        let c_extent = matrix_extent(m, n, ldc)?;
-        let as_ = ad.span(index(aoff)?, a_extent)?;
-        let bs = bd.span(index(boff)?, b_extent)?;
-        let cs = cd.span(index(coff)?, c_extent)?;
+        let g = check::gemm(
+            ta,
+            tb,
+            m,
+            n,
+            k,
+            &arr(&ad),
+            aoff,
+            lda,
+            &arr(&bd),
+            boff,
+            ldb,
+            &arr(&cd),
+            coff,
+            ldc,
+        )?;
+        let (as_, bs, cs) = (at(&ad, g.a), at(&bd, g.b), at(&cd, g.c));
         require_writable(c)?;
         disjoint(cs, &[as_, bs])?;
+        let (m, n, k, lda, ldb, ldc) = (g.m, g.n, g.k, g.lda, g.ldb, g.ldc);
         kernels::gemm(
             ta,
             tb,
@@ -1111,11 +972,10 @@ unsafe fn store(o: Obj, off: i64, n: i64, addr: i64) -> Checked<()> {
     // destination is the program's (above), and may overlap the data.
     unsafe {
         let d = object::view(o)?;
-        let s = d.span(index(off)?, index(n)?)?;
+        let r = check::c_range(&arr(&d), off, n)?;
+        check::c_memory(r, addr)?;
+        let s = at(&d, r);
         if s.len > 0 {
-            if addr == 0 {
-                return Err(KernelError::OutOfBounds.into());
-            }
             core::ptr::copy(s.ptr, addr as usize as *mut u8, s.len);
         }
         Ok(())
@@ -1141,12 +1001,11 @@ unsafe fn load(o: Obj, off: i64, n: i64, addr: i64) -> Checked<()> {
     // data.
     unsafe {
         let d = object::view(o)?;
-        let s = d.span(index(off)?, index(n)?)?;
+        let r = check::c_range(&arr(&d), off, n)?;
         require_writable(o)?;
+        check::c_memory(r, addr)?;
+        let s = at(&d, r);
         if s.len > 0 {
-            if addr == 0 {
-                return Err(KernelError::OutOfBounds.into());
-            }
             core::ptr::copy(addr as usize as *const u8, s.ptr, s.len);
         }
         Ok(())
