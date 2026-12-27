@@ -57,3 +57,11 @@ C の `long` をターゲットに合わせて下ろすのは FEAT-1045 (後の�
 - ディレクトリを読んだときの今の文: `readBytes` は "cannot read <path>"。`spirvFile` は、ext4 では `ftell` が最大の大きさを、tmpfs・
   overlayfs では `fseek` が失敗を返し、どちらも "<path> is not SPIR-V code" だった。新しい形では、最初のバイトの前の誤り (ディレクトリ)
   を "is not SPIR-V code"、途中の誤りと領域の不足を "cannot read <path>" にして、これを保った。
+- 2026-12-27 IR の比較 (CI の run 52148598793、d937d274 と 96519da8 の `ir_hashes`): 904 本のうち変化 86 本、追加・消失 0。
+  変化 86 本のうち、本文まで比べたのは v006/storable と v010/net_tls_basic の 2 本 (release・debug。`ir_text` の run 52159722871・
+  52160471050・52161704448・52163437467)。違いは `impl$<トレイト>$<k>` の k と、静的な構成子オブジェクト `@con.<型の番号>.<構成子>` の
+  型の番号のずれだけだった: 番号を消すと差は 0、番号の対応は矛盾なく単射で、それを基準に当てると (`_C<n>` の長さも計り直して) バイト単位で
+  一致した。storable は Show 32→38、Storable +6 (deriving の 6 個) と +8 (それに Storable の 2 個)。net_tls_basic は `@con` の型 8 個が +2
+  (Foreign に足した 2 つの data 型の後ろ) で、+8 B は桁の増えた名前の分。ほかは大きさと import による推定で、本文では確かめていない。
+- 今後、Foreign などに型や impl を足したときの IR の比較では、この 2 種類の番号のずれを許す。条件は今回と同じ (対応が矛盾なく単射で、
+  当てるとバイト単位で一致する)。
