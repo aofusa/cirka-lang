@@ -48,7 +48,8 @@ c46dd972 では、v010 の `vulkan_matmul.c` と v006 の `vulkan_compute.c` が
 (a) で直した (ADR-357、08-ffi.md §7.3 の「インタプリタの記号の探し方」)。
 
 - `crates/cirka-mir/src/ffi.rs`: `load_library` (大域に読み込む) をなくし、実行ごとのライブラリの並び `Libraries` を置いた。
-  ライブラリは `RTLD_NOW | RTLD_LOCAL` で開き、閉じない。外部の名前は、並びのうち自分で定義する最初のライブラリ、
+  ライブラリは `RTLD_NOW | RTLD_LOCAL` で開き、閉じない。外部の名前は、libm が自分で定義するもの (ネイティブのリンクの行は
+  `-lm` が補助より前。BUG-0028)、並びのうち自分で定義する最初のライブラリ、
   プロセスがもとから持つ記号、並びのライブラリが依存するライブラリの順に探す。どこにもなければ名前を書いた誤り。
   見つけたアドレスは実行の中だけで覚える。
 - `crates/cirka-mir/src/interp.rs`: 実行 (`Interp`) が自分の並びを持ち、呼び出しと `"&sym"` はそこから探す。
@@ -78,6 +79,8 @@ c46dd972 では、v010 の `vulkan_matmul.c` と v006 の `vulkan_compute.c` が
   - `tests/cirkalang/run/v010/c_helper_needs_link_lib`: 補助が OpenBLAS の `cblas_ddot` を呼び、プログラムも OpenBLAS を
     `link` する。補助は自分の `-lopenblas` で依存を持ち、`RTLD_LOCAL` でも読み込める。
   - `cirka-mir` の `ffi::library_tests`: C を作らずに、glibc の libc と libm (どちらも `frexp` を定義する) で探す順を確かめる。
-    並びで先のライブラリの定義が選ばれ、実行ごとの覚えは混ざらない。自分で定義しない名前はプロセスの記号になり、
+    libm の名前は並びによらず libm のものになり、libm を除けば並びで先のライブラリの定義が選ばれ、実行ごとの覚えは混ざらない。自分で定義しない名前はプロセスの記号になり、
     どこにもない名前は名前を書いた誤りになる。
+  - `tests/cirkalang/run/v010/c_helper_libm_name`: 補助が libm の `j0` を別の値で定義する。引数は標準入力から読む。
+    インタプリタ・VM・ネイティブのどれも libm の値 (j0(0) = 1) を出す (レビューの指摘で、libm を並びより先にした)。
   - aa122c87 の回避 (feat/p4-vulkan の記号の名前) はそのまま残す。

@@ -1,0 +1,21 @@
+-- syntax: v2
+-- The C helper of this program (c_helper_libm_name.c) defines `j0`, which
+-- libm defines too (BUG-0290). A native program is linked with `-lm`
+-- before the helper, so it calls libm's `j0`, and the interpreter and the
+-- VM look the names of libm up there first: all three print libm's value.
+-- The argument is read from the standard input (0), so that no compiler
+-- can compute the call in advance.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  fn j0(CDouble) -> IO CDouble;
+}
+
+fn main() -> IO () do {
+  n <- readInt;
+  r <- j0 (MkCDouble (toFloat n));
+  let x = fromCDouble r;
+  putStrLn (if (x == 1.0) { "j0: libm" } else if (x == 42.0) { "j0: helper" } else { "j0: other" })
+}

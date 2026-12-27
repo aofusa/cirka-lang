@@ -250,9 +250,10 @@ fn lookup(handle: *mut c_void, name: &CStr) -> *mut c_void {
 /// names are looked up (08-ffi.md §7.3, ADR-357): the libraries the
 /// program does not name (the C helper of a test) and then its `link`
 /// libraries, as a native program finds them. A name is the definition of
-/// the first of them that defines it itself, else the process's own (the
-/// C library), else that of a library one of them depends on (see
-/// `Libraries::find`); a name that none defines is an error that names
+/// the math library (`-lm`, which a native program links first), else of
+/// the first of the run's libraries that defines it itself, else the
+/// process's own (the C library), else that of a library one of them
+/// depends on (see `find`); a name that none defines is an error that names
 /// it. Two runs in one process (the tests, the REPL) therefore never see
 /// each other's libraries.
 ///
@@ -324,42 +325,91 @@ impl Libraries {
         Ok(a)
     }
 
-    /// The rule of [`Libraries`]: what a library of the run defines itself,
-    /// in their order; then the process's own symbols; then what a library
-    /// that one of them depends on defines. A native program finds the
-    /// same: its `-l` libraries and the C library first, in the order of
-    /// the linker's command line (the C library comes last there), then
-    /// the libraries those depend on (the dynamic linker searches
-    /// breadth-first).
     #[cfg(unix)]
     fn find(&self, name: &str) -> Result<i64, String> {
-        let sym = CString::new(name).map_err(|_| format!("bad foreign name `{name}`"))?;
-        // A lookup in a library also searches the libraries it depends on.
-        let found: Vec<(usize, *mut c_void)> = self
-            .handles
-            .iter()
-            .map(|&h| (h, lookup(h as *mut c_void, &sym)))
-            .filter(|(_, f)| !f.is_null())
-            .collect();
-        if let Some(&(_, f)) = found.iter().find(|&&(h, f)| defined_in(f, h)) {
-            return Ok(f as i64);
-        }
-        let own = lookup(RTLD_DEFAULT, &sym);
-        if !own.is_null() {
-            return Ok(own as i64);
-        }
-        match found.first() {
-            Some(&(_, f)) => Ok(f as i64),
-            None => Err(format!(
-                "foreign symbol `{name}` is defined neither by the program's C libraries \
-                 nor in the interpreter process"
-            )),
-        }
+        find(math_library(), &self.handles, name)
     }
 
     #[cfg(not(unix))]
     fn find(&self, name: &str) -> Result<i64, String> {
         symbol(name)
+    }
+}
+
+/// The math library, whose names come before every library of a run:
+/// a native program is linked with `-lm` before the runtime and the
+/// libraries of the program (BUG-0028), so the dynamic linker finds
+/// libm's definitions first. On Linux it is glibc's `libm.so.6`; `None`
+/// when it cannot be opened (then nothing comes first).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn math_library() -> Option<MathLibrary> {
+    static LIBM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let h = *LIBM.get_or_init(|| open_local(Path::new("libm.so.6")).ok());
+    h.map(|handle| MathLibrary {
+        handle,
+        whole: false,
+    })
+}
+
+/// The math library on macOS: there `-lm` is libSystem, the whole C
+/// library, which re-exports its parts from other images; every name it
+/// gives comes first (not checked on a Mac).
+#[cfg(target_os = "macos")]
+fn math_library() -> Option<MathLibrary> {
+    static LIBSYSTEM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let h = *LIBSYSTEM.get_or_init(|| open_local(Path::new("/usr/lib/libSystem.B.dylib")).ok());
+    h.map(|handle| MathLibrary {
+        handle,
+        whole: true,
+    })
+}
+
+/// The library that `-lm` links ([`math_library`]): its handle, and whether
+/// every name found through it counts as its own (libSystem), or only the
+/// names it defines itself (libm, which depends on the C library).
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct MathLibrary {
+    handle: usize,
+    whole: bool,
+}
+
+/// The rule of [`Libraries`]: what the math library `math` defines; then
+/// what a library of the run (`handles`) defines itself, in their order;
+/// then the process's own symbols; then what a library that one of them
+/// depends on defines. A native program finds the same: the libraries it
+/// is linked with in the order of the linker's command line (`-lm` first,
+/// before the runtime, BUG-0028; then the helper and the `-l` libraries of
+/// the program; the C library last), then the libraries those depend on
+/// (the dynamic linker searches breadth-first).
+#[cfg(unix)]
+fn find(math: Option<MathLibrary>, handles: &[usize], name: &str) -> Result<i64, String> {
+    let sym = CString::new(name).map_err(|_| format!("bad foreign name `{name}`"))?;
+    if let Some(m) = math {
+        let f = lookup(m.handle as *mut c_void, &sym);
+        if !f.is_null() && (m.whole || defined_in(f, m.handle)) {
+            return Ok(f as i64);
+        }
+    }
+    // A lookup in a library also searches the libraries it depends on.
+    let found: Vec<(usize, *mut c_void)> = handles
+        .iter()
+        .map(|&h| (h, lookup(h as *mut c_void, &sym)))
+        .filter(|(_, f)| !f.is_null())
+        .collect();
+    if let Some(&(_, f)) = found.iter().find(|&&(h, f)| defined_in(f, h)) {
+        return Ok(f as i64);
+    }
+    let own = lookup(RTLD_DEFAULT, &sym);
+    if !own.is_null() {
+        return Ok(own as i64);
+    }
+    match found.first() {
+        Some(&(_, f)) => Ok(f as i64),
+        None => Err(format!(
+            "foreign symbol `{name}` is defined neither by the program's C libraries \
+             nor in the interpreter process"
+        )),
     }
 }
 
@@ -1082,20 +1132,36 @@ mod library_tests {
         lookup(h as *mut c_void, &CString::new(name).unwrap()) as i64
     }
 
-    /// The first library of the run that defines a name itself wins, and
-    /// each run keeps its own answers.
+    /// Without the math library first, the first library of the run that
+    /// defines a name itself wins.
     #[test]
     fn first_library_that_defines_a_name_wins() {
         let (in_c, in_m) = (through("libc.so.6", "frexp"), through("libm.so.6", "frexp"));
         assert!(in_c != 0 && in_m != 0 && in_c != in_m);
-        let mut cm = Libraries::open(&["libc.so.6", "libm.so.6"]).unwrap();
-        let mut mc = Libraries::open(&["libm.so.6", "libc.so.6"]).unwrap();
-        assert_eq!(cm.symbol("frexp"), Ok(in_c));
-        assert_eq!(mc.symbol("frexp"), Ok(in_m));
-        assert_eq!(cm.symbol("frexp"), Ok(in_c));
+        let cm = Libraries::open(&["libc.so.6", "libm.so.6"]).unwrap();
+        let mc = Libraries::open(&["libm.so.6", "libc.so.6"]).unwrap();
+        assert_eq!(find(None, &cm.handles, "frexp"), Ok(in_c));
+        assert_eq!(find(None, &mc.handles, "frexp"), Ok(in_m));
         // A library listed twice keeps its first place.
         let twice = Libraries::open(&["libm.so.6", "libc.so.6", "libm.so.6"]).unwrap();
         assert_eq!(twice.handles, mc.handles);
+    }
+
+    /// The names of libm come from libm before every library of the run,
+    /// as `-lm` comes first on a native program's link line (BUG-0028);
+    /// the names libm only finds in the C library it depends on do not.
+    /// Each run keeps its own answers.
+    #[test]
+    fn libm_comes_first() {
+        let in_m = through("libm.so.6", "frexp");
+        let mut cm = Libraries::open(&["libc.so.6", "libm.so.6"]).unwrap();
+        let mut mc = Libraries::open(&["libm.so.6", "libc.so.6"]).unwrap();
+        assert_eq!(cm.symbol("frexp"), Ok(in_m));
+        assert_eq!(mc.symbol("frexp"), Ok(in_m));
+        assert_eq!(cm.symbol("frexp"), Ok(in_m));
+        let mut c = Libraries::open(&["libc.so.6"]).unwrap();
+        assert_eq!(c.symbol("frexp"), Ok(in_m));
+        assert_eq!(c.symbol("malloc"), symbol("malloc"));
     }
 
     /// A name that no library of the run defines itself is the process's
