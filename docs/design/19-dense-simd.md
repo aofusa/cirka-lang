@@ -199,10 +199,12 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 ### 5.2 確保
 
 - 大きさは `40 + 56 + データのバイト数` を 8 の倍数に切り上げたもの。データのアドレスは `align_up(オブジェクト + 40, 64)`。オブジェクトは 8 バイト境界なので、詰め物は 56 バイト以下で収まる。
+  大きさが `isize::MAX` を超えたら `TooLarge` (§5.5)。
 - この計算は確保した位置から行うので、どのアロケータでも同じ (小さなオブジェクトの領域・`calloc`・debug ランタイムの接頭辞つきの `malloc`)。64 バイト境界の確保の関数 (`posix_memalign`・`_aligned_malloc`) は使わない。Windows の `_aligned_malloc` は `_aligned_free` で解放する必要があり、`dealloc` の `free` と合わない。
 - 256 バイト以下 (データ 160 バイト以下) は、ほかのオブジェクトと同じスレッドごとのフリーリストから取る。大きいものは `alloc_zeroed` (`calloc`) で取り、最初に使うときにページが触れられる (FEAT-0068)。2 MiB 以上は透過的な巨大ページを勧める (`advise_huge`、FEAT-1011)。
 - 作った配列は 0 で埋まっている (`calloc` と、小さいものは書き込み)。
-- 空の配列 (n = 0) も 40 バイトのオブジェクトを 1 つ確保する。確保の数は、ランタイムと MIR インタプリタで同じに数える (配列 1 つで 1 回、写しで 1 回と `array_copies` に 1)。
+- 空の配列 (n = 0) も同じ式で、96 バイト (`40 + 56`) のオブジェクトを 1 つ確保する (U2 で決めた。式を 1 つにする)。データのアドレスもほかの配列と同じく `align_up(オブジェクト + 40, 64)` で、オブジェクトの中の 64 バイト境界を指す。データのバイト数が 0 なので、そこは読み書きしない。
+- 確保の数は、ランタイムと MIR インタプリタで同じに数える。配列 1 つで 1 回、写しで 1 回。`array_copies` に数えるのは、`cirka_dense_unique` が書けない配列を写したときだけ (`bytes_unique` と同じ)。明示の写し (`cirka_dense_copy`) は数えない。
 
 ### 5.3 解放と外部の記憶域
 
@@ -387,6 +389,8 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 ### 8.2 ランタイムの関数
 
 名前は配列の働きで付け、フロントエンドの名前を含めない (不変の設計原則 6)。`Obj` は `DENSE` のオブジェクト (借用)、整数は `i64`、実数は `f64` (f32 に丸めて使う)。返り値の `i64` は 0 (誤りなら保留にして返る)。
+先頭と長さは要素の数で数える。量子化した種類の範囲は、先頭も長さも 32 の倍数 (ブロックの境目) でなければならない。
+誤りを保留にして返るときの返り値は、`i64` が 0、`f64` が 0.0、`Obj` が null (U2 で決めた)。
 
 | 関数 | 内容 |
 |---|---|
@@ -399,15 +403,15 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 | `cirka_dense_set_f(o, i, x)`・`cirka_dense_set_i(o, i, x)` | 要素の書き込み (o は書ける配列) |
 | `cirka_dense_byte(o, i) -> i64` | データのバイト i |
 | `cirka_dense_from_bytes(code, s) -> Obj` | BYTES のバイト列から (長さは単位の倍数) |
-| `cirka_dense_from_words(code, s, float) -> Obj`・`cirka_dense_to_words(o, float) -> BYTES` | `UArray` (BYTES の語) との変換 |
+| `cirka_dense_from_words(code, s, float) -> Obj`・`cirka_dense_to_words(o, float) -> BYTES` | `UArray` (BYTES の語) との変換。`float` が 0 でなければ語は `Float` (`F32`・`F16`・`BF16` へ。`to_words` は量子化した種類も復元して出す)、0 なら `Int` (`I8`・`U8`・`I32`)。ほかの組は `WrongElem` |
 | `cirka_dense_convert(x, xoff, y, yoff, n)` | 種類の組で振り分ける一括の変換・量子化・復元 |
-| `cirka_dense_map(op, alpha, x, xoff, y, yoff, n)` | `axpy`・`scale`・`add`・`mul`・`softmax` (op の番号で) |
+| `cirka_dense_map(op, alpha, x, xoff, y, yoff, n)` | `axpy`・`scale`・`add`・`mul`・`softmax` (op の番号 0〜4 で。ほかの番号は `WrongElem`) |
 | `cirka_dense_rmsnorm(x, xoff, w, woff, y, yoff, n, eps)` | |
-| `cirka_dense_rope_cache(cs, csoff, pos, d, base)`・`cirka_dense_rope(cs, csoff, y, yoff, n)` | |
+| `cirka_dense_rope_cache(cs, csoff, pos, d, base)`・`cirka_dense_rope(cs, csoff, y, yoff, n)` | `pos` は整数 (`i64`、f32 にして θ₀ に使う)、`base` は実数 |
 | `cirka_dense_dot(x, xoff, y, yoff, n) -> f64` | 種類の組で振り分ける |
 | `cirka_dense_gemv(trans, rows, cols, alpha, a, aoff, lda, x, xoff, beta, y, yoff)` | |
 | `cirka_dense_gemm(ta, tb, m, n, k, alpha, a, aoff, lda, b, boff, ldb, beta, c, coff, ldc)` | |
-| `cirka_dense_addr(o) -> i64`・`cirka_dense_touch(o)`・`cirka_dense_store(o, off, n, addr)`・`cirka_dense_load(o, off, n, addr)` | C のメモリとの受け渡し (`addr` は FFI の境界の生のアドレス。`UArray` の同名の関数と同じ扱い) |
+| `cirka_dense_addr(o) -> i64`・`cirka_dense_touch(o)`・`cirka_dense_store(o, off, n, addr)`・`cirka_dense_load(o, off, n, addr)` | C のメモリとの受け渡し (`addr` は FFI の境界の生のアドレス。`UArray` の同名の関数と同じ扱い)。写すバイトがあるのに `addr` が 0 なら `OutOfBounds`。`load` の `o` は書ける配列 |
 | `cirka_dense_kernels() -> i64` | 0 = スカラー、1 = AVX2、2 = NEON |
 
 `crates/cirka-runtime/include/cirka_rt.h` に宣言を足す。
@@ -415,6 +419,13 @@ u = 2⁻²⁴ (f32 の丸めの単位)、γₘ = m·u / (1 − m·u)。SIMD と�
 ### 8.3 検査の場所と、出力の重なり
 
 - **ランタイムの入口ですべてを確かめる**: 種類の組・要素数・先頭と長さ・行列の形 (§5.5 の桁あふれを含む)・量子化の長さ・出力が書けること。違えば `exception::fail_static` で誤りにする (`dense: out of bounds`・`dense: shape mismatch`・`dense: wrong element type`・`dense: too large`)。`cirka_bytes_copy` と同じく、中止の様式ではプログラムが終わり、アンワインドの様式では保留にして返る。Rust のパニックにはならない。
+- 誤りの分け方 (U2 で決めた。`cirka-kernels` の `KernelError` の名前と文に合わせる):
+  - `dense: bad length`: 長さが単位の倍数でない (量子化した種類で 32 の倍数でない範囲・`from_bytes` のバイト数・語の列が 8 の倍数でない)、`new` の負の要素数、`rope_cache`・`rope` の奇数の長さ。§4.5 の `BadLength` に当たる。
+  - `dense: out of bounds`: 負の先頭・長さ・添字、範囲の外 (`先頭 + 長さ` は `checked_add`)、`store`・`load` の 0 のアドレス。
+  - `dense: shape mismatch`: 行の間隔が列数より小さい、負の行数・列数・行の間隔。
+  - `dense: wrong element type`: 種類の番号でない値、受け付けない種類 (の組)、`map` の知らない番号、`DENSE` でないオブジェクト。
+  - `dense: too large`: 大きさの桁あふれ (`checked_mul`)、確保の大きさが `isize::MAX` を超える。
+  - `dense: aliased output`: 出力が書けない (参照数が 1 でないか `nptr = 1`)、または出力の範囲が入力の範囲と重なる (下の O(1) の検査)。どちらも正しいコンパイラでは起きない。
 - 入口を通った後のカーネルの内側 (`cirka-kernels` の関数と SIMD の関数) は、検査済みのスライスを受け取り、検査をしない。
 - **出力と入力の重なりは、所有の型と参照数で保証する**: その場のカーネルの出力は、直前の `cirka_dense_unique` (引数を消費する) で参照数 1・記憶域を中に持つことが確かめられている (§5.4、§8.1)。入力の値はそれぞれ数えられた参照 (借用は持ち主の参照が数える、04-memory-model.md §2.2) を通して届くので、出力と同じオブジェクトなら参照数は 2 以上になり、写しが作られている。外部の記憶域の配列は書けないので、記憶域の共有もない。
 - そのうえで、ランタイムは出力のデータの範囲と各入力のデータの範囲が重ならないことを O(1) で確かめ、重なれば内部の誤り (`dense: aliased output`) にする。正しいコンパイラでは起きない (FFI の誤用か内部の誤りの検出)。費用はアドレスの比較 2 回で、カーネルの費用に比べて無視できる。

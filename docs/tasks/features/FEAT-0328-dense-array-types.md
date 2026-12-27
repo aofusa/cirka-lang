@@ -16,7 +16,7 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
 
 - [x] 設計 (19-dense-simd.md、ADR-366〜369): 要素の種類の表し方、所有権 (一意な配列はその場で書き換え、借用で読むときは写さない)、記憶域 (ランタイムが確保し 64 バイトに揃える)、範囲の検査、`Float`・`Int` との変換の丸め (f16・bf16 は最近接偶数)、実装の計画 (§12)
 - [x] U1 `crates/cirka-kernels` (新規、`no_std`・`unsafe` なし): 種類の表・f16/bf16 の変換・Q4_0/Q8_0 の量子化と復元 (GGML と同じ)・スカラーの参照のカーネル (§7 の順序)・自前の `exp`。試験は 19-dense-simd.md §9.1 (f16 の全数・手で導いたバイト列・GGML の参照の写しとの比較)
-- [ ] U2 ランタイムの `DENSE` (kind 12): オブジェクトの配置と確保 (§5)・解放・`ptr_fields`・写し・入口の検査 (桁あふれを含む)・全 `cirka_dense_*` のスカラーの経路 (`cirka_dense_unique` は引数を消費する)・`cirka_rt.h`・05-runtime.md の表。試験は §9.2 のオブジェクトと検査
+- [x] U2 ランタイムの `DENSE` (kind 12): オブジェクトの配置と確保 (§5)・解放・`ptr_fields`・写し・入口の検査 (桁あふれを含む)・全 `cirka_dense_*` のスカラーの経路 (`cirka_dense_unique` は引数を消費する)・`cirka_rt.h`・05-runtime.md の表。試験は §9.2 のオブジェクトと検査
 - [ ] U3 コンパイラとインタプリタ: 最初に借用する検査の形が誤ることの再現の試験 (19-dense-simd.md §9.4)、次に消費する外部関数の表 `CONSUMING_EXTERNS` (`cirka-mir/src/lower.rs`)・prim 表 (`tt.rs`)・lowering (`Any` と `extern`、書き込みの前は `cirka_dense_unique`)・`ww.rs` の表・`raising_extern`・MIR インタプリタの `DENSE` (VM も)・`Std.Dense` の作成・読み書き・変換・バイト列・FFI。試験は §9.4・`dense_basic`・`dense_quant`・`dense_ffi`・`dense_alias` (thaw の後の元の値・2 回の thaw・lend から持ち出した値、-O0/-O2、インタプリタとネイティブ)・`fail/dense`・`dense_not_linked_when_unused`
 - [ ] U4 `Std.Dense` のカーネルの API: 切り出し・行列・`Made`/`Out`/`DenseError`・`lend`・`Data.Borrow` の関数。試験は `dense_kernels`・`dense_errors`・`dense_slice`・`dense_scalar_matches_interp`
 - [ ] 回帰の試験 (端の値: NaN・無限大・非正規化数・丸めの境目、範囲の外、長さ 0、ブロックの端数、大きさの桁あふれ)
@@ -41,3 +41,7 @@ Phase 4 (Antigravity の指示書 `phase4-instructions.md`) の P4-1 の前半�
   配列はバイト列のスライスで受け取り、短い・形が合わない入力は `KernelError` で返してパニックしない (19-dense-simd.md §8.7 に追記)。設計に足した細部: `F32` → 整数の `convert` の丸め (§6.2)、量子化した `gemv` の転置と `gemm` の k = 0 (§7.1、§7.4)。
   試験 (`cargo test -p cirka-kernels`、CI の `unit`): f16 の全 65536 個の往復と、f32 → f16・bf16 の境目 (約 260 万個と約 33 万個) の独立な参照との比較、§6.3 の手で導いたバイト列、GGML の参照の写しとの乱数の比較、−128 を含む生のブロックの内積、各カーネルの定義との一致 (ビット単位) と §7.3 の上限、`exp` の ulp、誤りの値。
   U1 は CI の確認待ち (このセッションではビルドしていない)。残りは U2〜U4 と、作業内容の最後の「回帰の試験」。
+- 2026-12-27 U2 (ランタイムの `DENSE`、`crates/cirka-runtime/src/dense/`): オブジェクト (kind 12、データは確保した位置から計算した 64 バイト境界、`nptr = 1` の持ち主の欄を `ptr_fields` が `(3, nptr)` で返す)・`cirka_dense_unique` (引数を消費し、書けなければ写して `array_copies` に数える)・§8.2 の全 28 の入口 (スカラーの経路で `cirka-kernels` を呼ぶ。`cirka_dense_kernels` は 0)・`cirka_rt.h`・05-runtime.md §1 の表を入れた。
+  決めた細部 (19-dense-simd.md を直した): 空の配列も `40 + 56` = 96 バイトで、データのアドレスはオブジェクトの中の 64 バイト境界 (§5.2)。`array_copies` は `unique` の写しだけを数える (§5.2)。誤りを保留にしたときの返り値 (0・0.0・null)、範囲の数え方、`map` の番号、`rope_cache` の `pos` は整数 (§8.2)。誤りの分け方: `dense: bad length` を足し、書けない出力は `dense: aliased output` (§8.3)。`rmsnorm` の平方根は `sqrtss`/`fsqrt` (asm)、`rope_cache` は C の `powf`・`cosf`・`sinf`。
+  試験 (`crates/cirka-runtime/src/dense/tests.rs`、CI の `runtime` の段の `cargo test -p cirka-runtime --lib` で debug と release): 長さ 0・1・31・32・160・161・2 MiB 超のデータの境界 (既定のアロケータと、子のプロセスで `CIRKA_ALLOC=system`)・写し・解放・漏れ 0、手で作った `nptr = 1` の配列 (書けない・`unique` が写す・解放で持ち主も死ぬ)、`unique` の参照数 1・2・共有、`cirka_dense_new` の大きさの検査 (負・32 の倍数でない・2⁶²・2⁶¹・知らない番号)、要素の読み書き・バイト列・語・C のメモリとその誤り、中止の様式 (子のプロセスで終了コード 1 と文)、各入口と `cirka-kernels` の結果の比較 (ビット単位、NaN どうしは等しい。−128 を含む生のブロックの内積は正確な整数の和)、行列の形の桁あふれ・範囲の外・書けない出力・重なり、`cirka_rt.h` の宣言、`cycles.rs` の持ち主を通る循環。
+  U2 は CI の確認待ち (このセッションではビルドしていない)。残りは U3・U4 と「回帰の試験」。
