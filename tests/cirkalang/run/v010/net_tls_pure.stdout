@@ -2,7 +2,7 @@ ip loopback: True
 ip ::1: True
 ip good.invalid: False
 ip 1.2.3: False
-ip 300.1.1.1: False
+ip an octet of 300: False
 allowed empty: False
 allowed good.invalid: True
 allowed .a.invalid: False

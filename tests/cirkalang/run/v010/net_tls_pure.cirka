@@ -66,7 +66,7 @@ fn main() -> IO () do {
   ip "::1" "::1";
   ip "good.invalid" "good.invalid";
   ip "1.2.3" "1.2.3";
-  ip (S.intercalate "." ["300", "1", "1", "1"]) "300.1.1.1";
+  ip (S.intercalate "." ["300", "1", "1", "1"]) "an octet of 300";
   allowed "" "empty";
   allowed "good.invalid" "good.invalid";
   allowed ".a.invalid" ".a.invalid";
