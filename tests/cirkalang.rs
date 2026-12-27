@@ -4042,6 +4042,178 @@ fn vulkan_shader_copies_match_the_library() {
     }
 }
 
+/// The SDL3 samples of tests/cirkalang/gui/ (docs/design/21-gui-input-audio.md
+/// §8.1, §8.2, FEAT-0335) compile to Core, MIR and LLVM IR at -O0 and -O2,
+/// without warnings, and the IR passes `opt -passes=verify`. They are not
+/// linked: Linux CI has no SDL3 (the cross builds link them). So the types
+/// of `Gui.Sdl`, of the samples and of the SDL3 declarations of
+/// `Gui.Sdl.Sys`, with the `"&SDL_..."` addresses of the functions that run
+/// on the first thread, are checked on every run.
+#[test]
+fn gui_sdl_programs_compile() {
+    cirka_testkit::init();
+    let cfg = cirka_driver::Config::from_env();
+    let dir = repo_root().join("tests/cirkalang/gui");
+    let mut failed = Vec::new();
+    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+        let path = dir.join(format!("{name}.cirka"));
+        let (core, warnings) =
+            match compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &[]) {
+                Ok(x) => x,
+                Err(e) => {
+                    failed.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+        if !warnings.is_empty() {
+            failed.push(format!("{name}: unexpected warnings:\n{warnings}"));
+        }
+        for level in [0u8, 2] {
+            let mut opts = cirka_driver::pipeline::Options::new(name);
+            opts.opt_level = level;
+            opts.build_dir =
+                cirka_testkit::work_dir("gui-sdl-compile", &format!("{name}-O{level}"));
+            let out = match cirka_driver::pipeline::compile_core(core.clone(), name, &opts, false) {
+                Ok(o) => o,
+                Err(ds) => {
+                    let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                    failed.push(format!("{name} -O{level}: {}", msgs.join("\n")));
+                    continue;
+                }
+            };
+            if !out.mir.libs.iter().any(|l| l == "SDL3") {
+                failed.push(format!(
+                    "{name} -O{level}: SDL3 is not among the libraries {:?}",
+                    out.mir.libs
+                ));
+            }
+            let ll = opts.build_dir.join("out.ll");
+            std::fs::write(&ll, &out.llvm).unwrap();
+            if let Err(e) = cirka_driver::native::verify_ir(&cfg, &ll) {
+                failed.push(format!("{name} -O{level}: opt -passes=verify failed:\n{e}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The SPIR-V words in the SDL3 samples (tests/cirkalang/gui/,
+/// docs/design/21-gui-input-audio.md §8.2, FEAT-0335) are what glslc makes
+/// of their shaders in tests/cirkalang/gui/shaders/, which are copies of
+/// the library's. Each list stands between `-- BEGIN SPIR-V
+/// shaders/<file>` and `-- END SPIR-V shaders/<file>` as `fn <name>() ->
+/// List (List Int)`, six words a line, so that the samples need neither
+/// glslc nor a C helper on Windows and macOS. With CIRKA_BLESS=1 the test
+/// writes the lists that differ. Without glslc, only the copies are
+/// checked.
+#[test]
+fn gui_sdl_sample_shaders_match_glslc() {
+    let root = repo_root();
+    let gui = root.join("tests/cirkalang/gui");
+    let shaders = gui.join("shaders");
+    for file in ["mesh.vert", "mesh.frag"] {
+        let want =
+            std::fs::read_to_string(root.join("lib/cirkalang/vulkan/shaders").join(file)).unwrap();
+        let got = std::fs::read_to_string(shaders.join(file)).unwrap();
+        assert_eq!(
+            got, want,
+            "tests/cirkalang/gui/shaders/{file} differs from lib/cirkalang/vulkan/shaders/{file}"
+        );
+    }
+    let glslc = cirka_integration::glslc();
+    let runs = std::process::Command::new(&glslc)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !runs {
+        eprintln!(
+            "{glslc} (CIRKA_GLSLC) cannot run: the SPIR-V words of the samples are not checked"
+        );
+        return;
+    }
+    let work = cirka_testkit::work_dir("gui-sdl-shaders", "spirv");
+    let mut problems = Vec::new();
+    for (sample, file, func) in [
+        ("gui_triangle", "mesh.vert", "meshVertWords"),
+        ("gui_triangle", "mesh.frag", "meshFragWords"),
+    ] {
+        let spv = work.join(format!("{file}.spv"));
+        let out = std::process::Command::new(&glslc)
+            .args(["--target-env=vulkan1.0", "-O", "-Werror", "-o"])
+            .arg(&spv)
+            .arg(shaders.join(file))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "glslc failed on shaders/{file}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = std::fs::read(&spv).unwrap();
+        assert!(
+            !bytes.is_empty() && bytes.len().is_multiple_of(4),
+            "shaders/{file}: {} bytes",
+            bytes.len()
+        );
+        let words: Vec<u64> = bytes
+            .chunks_exact(4)
+            .map(|c| u64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+            .collect();
+        let path = gui.join(format!("{sample}.cirka"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let begin = format!("-- BEGIN SPIR-V shaders/{file}\n");
+        let end = format!("-- END SPIR-V shaders/{file}\n");
+        let (Some(b), Some(e)) = (text.find(&begin), text.find(&end)) else {
+            problems.push(format!("{sample}.cirka: no markers for shaders/{file}"));
+            continue;
+        };
+        let start = b + begin.len();
+        if e < start {
+            problems.push(format!(
+                "{sample}.cirka: the markers of shaders/{file} are out of order"
+            ));
+            continue;
+        }
+        // The numbers between the markers (the function's name has none).
+        let got: Vec<u64> = text[start..e]
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.parse().unwrap())
+            .collect();
+        if got == words {
+            continue;
+        }
+        if cirka_testkit::bless() {
+            let list = spirv_list(func, &words);
+            std::fs::write(&path, format!("{}{list}{}", &text[..start], &text[e..])).unwrap();
+        } else {
+            problems.push(format!(
+                "{sample}.cirka: the words of shaders/{file} are not glslc's ({} words, glslc \
+                 makes {}); CIRKA_BLESS=1 writes them",
+                got.len(),
+                words.len()
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// `fn <name>() -> List (List Int)` of SPIR-V words, six a line, in the
+/// layout of `cirka fmt` ([`gui_sdl_sample_shaders_match_glslc`]).
+fn spirv_list(name: &str, words: &[u64]) -> String {
+    let rows: Vec<String> = words
+        .chunks(6)
+        .map(|r| {
+            let ws: Vec<String> = r.iter().map(|w| w.to_string()).collect();
+            format!("    [{}]", ws.join(", "))
+        })
+        .collect();
+    format!(
+        "fn {name}() -> List (List Int) {{\n  [\n{}\n  ]\n}}\n",
+        rows.join(",\n")
+    )
+}
+
 /// `lib/cirkalang/gui/sdl/layout_check.c` and the SDL3 constants of the
 /// library agree (docs/design/21-gui-input-audio.md §8.2, FEAT-0335): each
 /// `CHECK(<expr>, <number>, "<Module>.<name>");` of the C file names a
