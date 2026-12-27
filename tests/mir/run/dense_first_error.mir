@@ -1,0 +1,258 @@
+// The first of several errors of a dense entry point (19-dense-simd.md
+// §8.3): each case has two errors at once, and the interpreter, the VM and
+// native code report the same one, in the order of `cirka_kernels::check`
+// (the objects, the checks of `cirka_kernels::check`, the writability, the
+// overlap). The last case converts between two ranges of one array that do
+// not overlap, which passes. Every error is caught; nothing leaks.
+type Int { I = 0 { v: i64 } }
+type Unit { U = 0 {} }
+type Box { B = 0 { v: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_dense_new(i64, i64) -> ptr
+extern fn cirka_dense_set_f(ptr, i64, f64) -> i64
+extern fn cirka_dense_get_f(ptr, i64) -> f64
+extern fn cirka_dense_convert(ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_dense_map(i64, f64, ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_dense_rope(ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_dense_gemv(i64, i64, i64, f64, ptr, i64, i64, ptr, i64, f64, ptr, i64) -> i64
+extern fn cirka_dense_gemm(i64, i64, i64, i64, i64, f64, ptr, i64, i64, ptr, i64, i64, f64, ptr, i64, i64) -> i64
+
+fn say(n: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// Catches `f u`: prints 0 and the number, or 1 and the message.
+fn show(f: ptr @owned, u: ptr @owned) -> i64 {
+entry:
+  let (st, v) = catch apply f(u)
+  let _ = call say(st)
+  switch st { 1 => text, default => num }
+num:
+  let x = proj v Int.I.v
+  drop v
+  let _ = call say(x)
+  ret 0
+text:
+  let _ = extern cirka_write_bytes(v)
+  drop v
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// A row stride below the column count and a negative offset of the
+// matrix: the shape.
+fn gemv_shape(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let a = extern cirka_dense_new(0, 64)
+  let x = extern cirka_dense_new(0, 8)
+  let y = extern cirka_dense_new(0, 8)
+  let m = prim sub(0, 1)
+  let _ = extern cirka_dense_gemv(0, 2, 8, 1.0, a, m, 4, x, 0, 0.0, y, 0)
+  drop a
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// An `I32` output and a negative row count: the kind.
+fn gemv_kind(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let a = extern cirka_dense_new(0, 64)
+  let x = extern cirka_dense_new(0, 8)
+  let y = extern cirka_dense_new(26, 8)
+  let m = prim sub(0, 2)
+  let _ = extern cirka_dense_gemv(0, m, 8, 1.0, a, 0, 8, x, 0, 0.0, y, 0)
+  drop a
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// Quantized weights with 16 columns and an offset far out of bounds:
+// the multiple of 32.
+fn gemv_blocks(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let a = extern cirka_dense_new(2, 64)
+  let x = extern cirka_dense_new(8, 32)
+  let y = extern cirka_dense_new(0, 8)
+  let _ = extern cirka_dense_gemv(0, 2, 16, 1.0, a, 1000, 32, x, 0, 0.0, y, 0)
+  drop a
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// A row stride of B below its row length and an offset of A far out of
+// bounds: the shape.
+fn gemm_stride(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let a = extern cirka_dense_new(0, 64)
+  let _ = extern cirka_dense_gemm(0, 0, 2, 4, 3, 1.0, a, 1000, 3, a, 0, 2, 0.0, a, 0, 4)
+  drop a
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// `I8` to `I32` and a negative count: the pair of kinds.
+fn convert_pair(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(24, 4)
+  let y = extern cirka_dense_new(26, 4)
+  let m = prim sub(0, 1)
+  let _ = extern cirka_dense_convert(x, 0, y, 0, m)
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// A negative offset of the input, which is also the output: the
+// range, before the overlap.
+fn convert_offset(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  let m = prim sub(0, 1)
+  let _ = extern cirka_dense_convert(x, m, x, 0, 2)
+  drop x
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// An unknown operation and an offset out of bounds: the operation.
+fn map_op(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  let y = extern cirka_dense_new(0, 4)
+  let _ = extern cirka_dense_map(9, 1.0, x, 100, y, 0, 4)
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// An odd count and an offset out of bounds: the count.
+fn rope_odd(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  let y = extern cirka_dense_new(0, 4)
+  let _ = extern cirka_dense_rope(x, 0, y, 100, 3)
+  drop x
+  drop y
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// An unknown element code and a negative count: the code.
+fn new_code(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let m = prim sub(0, 1)
+  let x = extern cirka_dense_new(5, m)
+  drop x
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// A shared array written at an index out of bounds: the index, before
+// the writability.
+fn shared_index(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  dup x
+  let h = alloc Box.B(x)
+  let _ = extern cirka_dense_set_f(x, 9, 1.0)
+  drop x
+  drop h
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// A shared array written in bounds: not writable.
+fn shared_write(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  dup x
+  let h = alloc Box.B(x)
+  let _ = extern cirka_dense_set_f(x, 0, 1.0)
+  drop x
+  drop h
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// Overlapping ranges of one array.
+fn overlap(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  let _ = extern cirka_dense_convert(x, 0, x, 1, 2)
+  drop x
+  let r = alloc Int.I(0)
+  ret r
+}
+
+// Two ranges of one array that do not overlap: element 1 (1.5) converted
+// to element 3; returns 10 * element 3.
+fn disjoint(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let x = extern cirka_dense_new(0, 4)
+  let _ = extern cirka_dense_set_f(x, 1, 1.5)
+  let _ = extern cirka_dense_convert(x, 0, x, 2, 2)
+  let a = extern cirka_dense_get_f(x, 3)
+  drop x
+  let a10 = prim fmul(a, 10.0)
+  let ai = prim f64_to_i64(a10)
+  let r = alloc Int.I(ai)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let u = alloc Unit.U()
+  let f0 = mkclosure gemv_shape()
+  let _ = call show(f0, u)
+  let f1 = mkclosure gemv_kind()
+  let _ = call show(f1, u)
+  let f2 = mkclosure gemv_blocks()
+  let _ = call show(f2, u)
+  let f3 = mkclosure gemm_stride()
+  let _ = call show(f3, u)
+  let f4 = mkclosure convert_pair()
+  let _ = call show(f4, u)
+  let f5 = mkclosure convert_offset()
+  let _ = call show(f5, u)
+  let f6 = mkclosure map_op()
+  let _ = call show(f6, u)
+  let f7 = mkclosure rope_odd()
+  let _ = call show(f7, u)
+  let f8 = mkclosure new_code()
+  let _ = call show(f8, u)
+  let f9 = mkclosure shared_index()
+  let _ = call show(f9, u)
+  let f10 = mkclosure shared_write()
+  let _ = call show(f10, u)
+  let f11 = mkclosure overlap()
+  let _ = call show(f11, u)
+  let f12 = mkclosure disjoint()
+  let _ = call show(f12, u)
+  ret 0
+}

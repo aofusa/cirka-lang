@@ -16,6 +16,8 @@
 //! - Lengths are element counts. A slice may be longer than the extent a call
 //!   needs; only the leading part is used. A shorter slice is
 //!   `KernelError::OutOfBounds`, and no function panics on any input.
+//! - The argument checks of the runtime's entry points that need no address
+//!   are in [`check`], which the MIR interpreter calls too.
 //! - The scalar kernels are the reference: they follow the summation order of
 //!   19-dense-simd.md §7.2 exactly, and they never use fused multiply-add.
 
@@ -27,6 +29,7 @@
 extern crate std;
 
 mod bytes;
+pub mod check;
 pub mod elem;
 pub mod error;
 pub mod half;

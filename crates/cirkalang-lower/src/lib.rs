@@ -26,6 +26,9 @@ mod header;
 mod tests;
 
 const SUPPORT: &str = include_str!("support.core");
+/// The declarations of the runtime functions of the dense arrays, of which a
+/// program gets those its primitives call (19-dense-simd.md §8.8).
+const DENSE_SUPPORT: &str = include_str!("dense.core");
 
 /// Lowers an elaborated program to Core. The result passes Core Lint (a
 /// failure is an internal compiler error).
@@ -130,6 +133,9 @@ struct Lower<'a> {
     user_errs: RefCell<Vec<Diagnostic>>,
     /// The layouts of the structs and unions of extern blocks (`c_aggs`).
     c_layouts: RefCell<HashMap<GName, c::Layout>>,
+    /// The runtime functions of the dense arrays that the lowered primitives
+    /// call, declared from `dense.core` (19-dense-simd.md §8.8).
+    dense_externs: RefCell<std::collections::BTreeSet<&'static str>>,
 }
 
 type Binds = Vec<(c::Binder, c::Expr)>;
@@ -215,6 +221,7 @@ impl<'a> Lower<'a> {
             errs: RefCell::new(Vec::new()),
             user_errs: RefCell::new(Vec::new()),
             c_layouts: RefCell::new(HashMap::new()),
+            dense_externs: RefCell::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -364,6 +371,8 @@ impl<'a> Lower<'a> {
                     }
                     // 8-byte words (spec-v0.0.2.md §7.3).
                     (Some(Prim::UArray), [_]) => c::Type::bytes(),
+                    // A runtime object (19-dense-simd.md §8.1).
+                    (Some(Prim::Dense), [_]) => c::Type::Any,
                     // Borrows (spec-v0.0.3.md §2): regions and references
                     // are erased tokens; a borrow is a newtype of a state
                     // function over the owner.
@@ -1604,6 +1613,7 @@ impl<'a> Lower<'a> {
             | Prim::Unique
             | Prim::Array
             | Prim::UArray
+            | Prim::Dense
             | Prim::Region
             | Prim::Ref
             | Prim::Borrow
@@ -2243,6 +2253,117 @@ impl<'a> Lower<'a> {
                     self.unit_val(),
                 )
             }),
+            // Dense arrays (19-dense-simd.md §8.1): calls of the runtime,
+            // whose arguments are borrowed except by `cirka_dense_unique`,
+            // and whose object results are new references.
+            Prim::DenseNew => self.skeleton(ty, 2, |a, r| {
+                self.unbox_ints(a, r, |k| self.dense("cirka_dense_new", k))
+            }),
+            Prim::DenseLen => self.dense_int(ty, "cirka_dense_len"),
+            Prim::DenseBytes => self.dense_int(ty, "cirka_dense_bytes"),
+            Prim::DenseCode => self.dense_int(ty, "cirka_dense_code"),
+            Prim::DenseLength => self.skeleton(ty, 1, |a, r| {
+                let k = self.id("k");
+                c::Expr::LetStrict(
+                    c::Binder::new(k.clone(), c::Mult::Many, c::Type::int()),
+                    Box::new(self.dense("cirka_dense_len", vec![a[0].clone()])),
+                    Box::new(self.pair_val(&r, a[0].clone(), int_con(c::Expr::Var(k)))),
+                )
+            }),
+            // The array itself when it may be written in place, else a copy.
+            Prim::DenseThaw => self.skeleton(ty, 1, |a, _| {
+                self.dense("cirka_dense_unique", vec![a[0].clone()])
+            }),
+            Prim::DenseCopy => self.skeleton(ty, 1, |a, _| {
+                self.dense("cirka_dense_copy", vec![a[0].clone()])
+            }),
+            Prim::DenseGetF => self.dense_index(ty, "cirka_dense_get_f", "F#"),
+            Prim::DenseGetI => self.dense_index(ty, "cirka_dense_get_i", "I#"),
+            Prim::DenseByte => self.dense_index(ty, "cirka_dense_byte", "I#"),
+            Prim::DenseReadF => self.dense_read(ty, "cirka_dense_get_f", "F#", c::Type::double()),
+            Prim::DenseReadI => self.dense_read(ty, "cirka_dense_get_i", "I#", c::Type::int()),
+            Prim::DenseWriteF => {
+                self.dense_write(ty, "cirka_dense_set_f", ("F#", "Float"), c::Type::double())
+            }
+            Prim::DenseWriteI => {
+                self.dense_write(ty, "cirka_dense_set_i", ("I#", "Int"), c::Type::int())
+            }
+            // `Int -> String -> Unique (Dense a)`: the bytes in stored form.
+            Prim::DenseFromBytes => self.skeleton(ty, 2, |a, r| {
+                let s = a[1].clone();
+                self.unbox(a[0].clone(), "I#", "Int", c::Type::int(), r, |code| {
+                    self.dense("cirka_dense_from_bytes", vec![code, s])
+                })
+            }),
+            // `Int -> UArray b -> Int -> Unique (Dense a)`: the words of an
+            // unboxed array, reals when the flag is not 0.
+            Prim::DenseFromWords => self.skeleton(ty, 3, |a, r| {
+                let s = a[1].clone();
+                self.unbox_ints(vec![a[0].clone(), a[2].clone()], r, |k| {
+                    self.dense(
+                        "cirka_dense_from_words",
+                        vec![k[0].clone(), s, k[1].clone()],
+                    )
+                })
+            }),
+            // `Dense a -> Int -> Unique (UArray b)`: the elements as words.
+            Prim::DenseToWords => self.skeleton(ty, 2, |a, r| {
+                let x = a[0].clone();
+                self.unbox(a[1].clone(), "I#", "Int", c::Type::int(), r, |f| {
+                    self.dense("cirka_dense_to_words", vec![x, f])
+                })
+            }),
+            // `Dense a -> Int -> Unique (Dense b) -> Int -> Int -> Unique
+            // (Dense b)`: `n` elements of `x` from `xoff` converted into the
+            // output (made writable first) from `yoff`.
+            Prim::DenseConvert => self.skeleton(ty, 5, |a, r| {
+                let (x, out) = (a[0].clone(), a[2].clone());
+                self.unbox_ints(vec![a[1].clone(), a[3].clone(), a[4].clone()], r, |k| {
+                    self.dense_unique_then(out, |bv| {
+                        self.dense(
+                            "cirka_dense_convert",
+                            vec![x, k[0].clone(), bv, k[1].clone(), k[2].clone()],
+                        )
+                    })
+                })
+            }),
+            // `Dense a -> Int`: the address of the data. Extern calls are
+            // effects, so neither this nor the use below moves.
+            Prim::DenseAddr => self.dense_int(ty, "cirka_dense_addr"),
+            // `Dense a -> IO ()`: a use of the array after C used its address.
+            Prim::DenseTouch => self.skeleton(ty, 2, |a, _| {
+                self.seq_int(
+                    self.dense("cirka_dense_touch", vec![a[0].clone()]),
+                    self.unit_val(),
+                )
+            }),
+            // `Dense a -> Int -> Int -> Int -> IO ()`: elements `[off, off +
+            // n)` to C memory at `addr`.
+            Prim::DenseStore => self.skeleton(ty, 5, |a, r| {
+                let x = a[0].clone();
+                self.unbox_ints(vec![a[1].clone(), a[2].clone(), a[3].clone()], r, |k| {
+                    let mut args = vec![x];
+                    args.extend(k);
+                    self.seq_int(self.dense("cirka_dense_store", args), self.unit_val())
+                })
+            }),
+            // `Dense a -> Int -> Int -> Int -> IO (Dense a)`: the array (made
+            // writable, copied only when shared) with elements `[off, off +
+            // n)` overwritten from C memory at `addr`.
+            Prim::DenseLoad => self.skeleton(ty, 5, |a, r| {
+                let x = a[0].clone();
+                self.unbox_ints(vec![a[1].clone(), a[2].clone(), a[3].clone()], r, |k| {
+                    self.dense_unique_then(x, |bv| {
+                        let mut args = vec![bv];
+                        args.extend(k);
+                        self.dense("cirka_dense_load", args)
+                    })
+                })
+            }),
+            // `IO Int`: 0 = scalar, 1 = AVX2, 2 = NEON.
+            Prim::DenseKernels => self.skeleton(ty, 1, |_, _| {
+                int_con(self.dense("cirka_dense_kernels", Vec::new()))
+            }),
             // `IO a -> a`: the action applied to the state token (`main`
             // is run the same way).
             Prim::UnsafeRunIO => self.skeleton(ty, 1, |a, _| {
@@ -2496,6 +2617,99 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// A call of the dense array runtime function `f`, which the program
+    /// then declares (19-dense-simd.md §8.8).
+    fn dense(&self, f: &'static str, args: Vec<c::Expr>) -> c::Expr {
+        self.dense_externs.borrow_mut().insert(f);
+        c::Expr::Extern(f.into(), args)
+    }
+
+    /// `Dense a -> Int`: the integer that `f` gives for the array.
+    fn dense_int(&self, ty: &c::Type, f: &'static str) -> c::Expr {
+        self.skeleton(ty, 1, |a, _| int_con(self.dense(f, vec![a[0].clone()])))
+    }
+
+    /// `Dense a -> Int -> e`: what `f` gives at index `i`, boxed with `con`.
+    fn dense_index(&self, ty: &c::Type, f: &'static str, con: &str) -> c::Expr {
+        self.skeleton(ty, 2, |a, r| {
+            let x = a[0].clone();
+            self.unbox(a[1].clone(), "I#", "Int", c::Type::int(), r, |k| {
+                c::Expr::Con(con.into(), Vec::new(), vec![self.dense(f, vec![x, k])])
+            })
+        })
+    }
+
+    /// `(lin u : Unique (Dense a)) -> Int -> (Unique (Dense a), Ur e)`: the
+    /// element at index `i` (read with `f`) and the array back.
+    fn dense_read(&self, ty: &c::Type, f: &'static str, con: &str, rep: c::Type) -> c::Expr {
+        self.skeleton(ty, 2, |a, r| {
+            let x = self.id("x");
+            let rr = r.clone();
+            let arr = a[0].clone();
+            self.unbox(a[1].clone(), "I#", "Int", c::Type::int(), r, |k| {
+                c::Expr::LetStrict(
+                    c::Binder::new(x.clone(), c::Mult::Many, rep),
+                    Box::new(self.dense(f, vec![arr.clone(), k])),
+                    Box::new(self.pair_ur(
+                        &rr,
+                        arr,
+                        c::Expr::Con(con.into(), Vec::new(), vec![c::Expr::Var(x)]),
+                    )),
+                )
+            })
+        })
+    }
+
+    /// `let! b = cirka_dense_unique arr in let! _ = call b in b`: the array
+    /// made writable (consumed by `cirka_dense_unique`, so that a later use
+    /// of `arr` makes it copy, 19-dense-simd.md §8.1), written by `call`.
+    fn dense_unique_then(&self, arr: c::Expr, call: impl FnOnce(c::Expr) -> c::Expr) -> c::Expr {
+        let b = self.id("b");
+        c::Expr::LetStrict(
+            c::Binder::new(b.clone(), c::Mult::Many, c::Type::Any),
+            Box::new(self.dense("cirka_dense_unique", vec![arr])),
+            Box::new(self.seq_int(call(c::Expr::Var(b.clone())), c::Expr::Var(b.clone()))),
+        )
+    }
+
+    /// `(lin u : Unique (Dense a)) -> Int -> e -> Unique (Dense a)`: stores
+    /// the element with `f` in place, the array made writable first (the
+    /// shape of `uarr_write`, 19-dense-simd.md §8.1).
+    fn dense_write(
+        &self,
+        ty: &c::Type,
+        f: &'static str,
+        (con, tyn): (&str, &str),
+        rep: c::Type,
+    ) -> c::Expr {
+        self.skeleton(ty, 3, |a, r| {
+            let (arr, v) = (a[0].clone(), a[2].clone());
+            self.unbox(a[1].clone(), "I#", "Int", c::Type::int(), r.clone(), |k| {
+                self.unbox(v, con, tyn, rep, r, |x| {
+                    self.dense_unique_then(arr, |bv| self.dense(f, vec![bv, k, x]))
+                })
+            })
+        })
+    }
+
+    /// Declares the dense array runtime functions that the lowered
+    /// primitives call (19-dense-simd.md §8.8): none in a program without
+    /// them.
+    fn add_dense_externs(&self, prog: &mut c::Program) -> Result<(), Diagnostic> {
+        let used = self.dense_externs.borrow();
+        if used.is_empty() {
+            return Ok(());
+        }
+        let decls = c::parse_program(cirka_diagnostics::FileId(u32::MAX), DENSE_SUPPORT)
+            .map_err(|e| Diagnostic::ice(format!("dense support library: {}", e.message)))?;
+        for d in decls.externs {
+            if used.contains(d.name.as_str()) {
+                self.add_extern(prog, d);
+            }
+        }
+        Ok(())
+    }
+
     // ---- program ----
 
     /// Declares the C function `d` once (E1271 for a different
@@ -2724,6 +2938,9 @@ impl<'a> Lower<'a> {
                     .borrow_mut()
                     .push(format!("the export `{}` does not cross to C", x.symbol)),
             }
+        }
+        if let Err(e) = self.add_dense_externs(&mut prog) {
+            return Err(vec![e]);
         }
         // The declarations that use C `long`, refused where it is 32 bits
         // (BUG-0200).

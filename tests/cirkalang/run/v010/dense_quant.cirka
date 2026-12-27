@@ -1,0 +1,36 @@
+-- Quantized dense arrays (FEAT-0328, 19-dense-simd.md §4.1, §6): `F32`
+-- quantized to GGML's `Q4_0` and `Q8_0` blocks, read element by element,
+-- dequantized and their stored bytes. The values are chosen so that the
+-- scale is 1.0 and every element comes back exactly.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Q4_0, Q8_0, (!));
+
+fn floats(f : Int -> Int) -> Dense F32 {
+  freeze (D.fromList (map (\i => toFloat (f i)) (range 0 31)))
+}
+
+fn main() -> IO () do {
+  let x4 = floats (\i => if (i < 16) { i - 8 } else { i - 24 });
+  let q4 : Dense Q4_0 = freeze (D.quantize x4);
+  printInt (D.length q4);
+  printInt (D.size q4);
+  printInt (D.elemCode q4);
+  printInt (D.byteAt q4 0);
+  printInt (D.byteAt q4 1);
+  printInt (D.byteAt q4 2);
+  printInt (D.byteAt q4 3);
+  print (D.toList (freeze (D.dequantize q4)));
+  printFloat (q4 ! 17);
+  let x8 = floats (\i => 127 - 8 * i);
+  let q8 : Dense Q8_0 = freeze (D.quantize x8);
+  printInt (D.size q8);
+  printInt (D.elemCode q8);
+  printInt (D.byteAt q8 1);
+  printInt (D.byteAt q8 2);
+  printInt (D.byteAt q8 3);
+  print (D.toList q8);
+  print (D.toList (freeze (D.dequantize q8)));
+  printInt (truncate (negateF (q8 ! 31)))
+}

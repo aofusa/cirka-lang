@@ -4752,3 +4752,432 @@ fn tuple_returning_case_chains_take_linear_work() {
     let (_, large) = results(2 * N);
     assert_linear_work("`whnf_results` of the chain", N, small, large);
 }
+
+/// The shapes of "make the array writable" of 19-dense-simd.md §8.1 and
+/// §9.4: an array `x` of four zero `F32` elements, `r` made writable from
+/// it, element 0 of `r` set to 1.0, then element 0 of the original `x`
+/// read. `main` returns `10 * x[0] + 2`: 2 when the write did not reach
+/// `x` (correct), 12 when it did.
+fn dense_check_program(check: &str) -> String {
+    format!(
+        "(extern cirka_dense_new (Int# Int#) Any)
+         (extern cirka_dense_writable (Any) Int#)
+         (extern cirka_dense_copy (Any) Any)
+         (extern cirka_dense_unique (Any) Any)
+         (extern cirka_dense_set_f (Any Int# Double#) Int#)
+         (extern cirka_dense_get_f (Any Int#) Double#)
+         (def main Int#
+           (let! (x Any (extern cirka_dense_new 0 4))
+           (let! (r Any {check})
+           (let! (u Int# (extern cirka_dense_set_f r 0 1.0))
+           (let! (v Double# (extern cirka_dense_get_f x 0))
+             (prim add (prim double_to_int (prim fmul v 10.0)) 2))))))"
+    )
+}
+
+/// The rejected borrowing check of §8.1: `writable(x)` borrows `x`.
+const DENSE_BORROWING_CHECK: &str = "(case (extern cirka_dense_writable x) (k Int#) Any \
+     (1 x) (_ (extern cirka_dense_copy x)))";
+
+/// The design's consuming extern: `unique(x)` takes a reference to `x`.
+const DENSE_CONSUMING_CHECK: &str = "(extern cirka_dense_unique x)";
+
+/// The program of [`dense_check_program`] after Perceus, its Core first
+/// optimized as at -O2 when `optimize`.
+fn dense_check_mir(check: &str, optimize: bool) -> Module {
+    let src = dense_check_program(check);
+    let mut core = cirka_core::parse_program(FileId(0), &src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    if optimize {
+        cirka_core::opt::optimize(&mut core).unwrap();
+    }
+    let mut m = lower::lower_program(&core).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    m
+}
+
+/// The line numbers in `text` of the first line containing `needle` and of
+/// the first `dup`.
+fn dense_dup_and_call(text: &str, needle: &str) -> (usize, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    // The call (`= extern f(`), not the declaration (`extern fn f(`).
+    let call = lines
+        .iter()
+        .position(|l| l.contains(&format!("= extern {needle}")));
+    let dup = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("dup "));
+    match (dup, call) {
+        (Some(d), Some(c)) => (d, c),
+        _ => panic!("no `dup` or no `{needle}` in\n{text}"),
+    }
+}
+
+/// 19-dense-simd.md §9.4: the borrowing check is wrong. After Perceus (at
+/// -O0) the `dup` that keeps `x` for the later read comes where the arm
+/// `1 -> x` passes `x` to the join, that is after `writable(x)`, which
+/// therefore sees a count of 1. The post-Perceus MIR, in outline (names
+/// and block labels shortened):
+///
+/// ```text
+/// fn main() -> i64 {
+/// entry:
+///   let x = extern cirka_dense_new(0, 4)
+///   let k = extern cirka_dense_writable(x)
+///   switch k { 1 => b1, default => b2 }
+/// b1:
+///   dup x                      <- after the check
+///   jump b3(x)
+/// b2:
+///   let c = extern cirka_dense_copy(x)
+///   jump b3(c)
+/// b3(r: ptr):
+///   let u = extern cirka_dense_set_f(r, 0, 1.0)
+///   drop r
+///   let v = extern cirka_dense_get_f(x, 0)
+///   drop x
+///   ...
+/// ```
+#[test]
+fn dense_borrowing_check_places_the_dup_after_the_check() {
+    let m = dense_check_mir(DENSE_BORROWING_CHECK, false);
+    let text = func_text(&m, "main");
+    let (dup, call) = dense_dup_and_call(&text, "cirka_dense_writable(");
+    assert!(dup > call, "the dup comes before the check:\n{text}");
+}
+
+/// The consuming extern of §8.1: `cirka_dense_unique` owns its argument
+/// (`CONSUMING_EXTERNS`), so Perceus puts the `dup` for the later read of
+/// `x` before the call, which then sees a count of 2 and copies. The other
+/// runtime functions borrow, and a user's C function of the same name (with
+/// a C signature) borrows too. Borrow inference makes the parameter of a
+/// function that passes it to the call owned.
+#[test]
+fn dense_unique_consumes_its_argument() {
+    let m = dense_check_mir(DENSE_CONSUMING_CHECK, false);
+    let text = func_text(&m, "main");
+    let (dup, call) = dense_dup_and_call(&text, "cirka_dense_unique(");
+    assert!(dup < call, "the dup comes after the call:\n{text}");
+    let own = |m: &Module, f: &str| m.extern_decl(f).unwrap().params[0].1;
+    assert_eq!(own(&m, "cirka_dense_unique"), Own::Owned);
+    assert_eq!(own(&m, "cirka_dense_copy"), Own::Borrowed);
+    assert_eq!(own(&m, "cirka_dense_get_f"), Own::Borrowed);
+    let user = cirka_core::parse_program(
+        FileId(0),
+        "(extern cirka_dense_unique (Any) Int# (c (ptr) i64))
+         (def main Int# 0)",
+    )
+    .unwrap();
+    let um = lower::lower_program(&user).unwrap();
+    assert_eq!(own(&um, "cirka_dense_unique"), Own::Borrowed);
+    let src = "(extern cirka_dense_new (Int# Int#) Any)
+         (extern cirka_dense_unique (Any) Any)
+         (extern cirka_dense_len (Any) Int#)
+         (def mk (-> Any Any) (lam ((x Any)) (extern cirka_dense_unique x)))
+         (def main Int#
+           (let! (u Any (mk (extern cirka_dense_new 0 4)))
+             (extern cirka_dense_len u)))";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    assert_eq!(m.func("mk").unwrap().params[0].own, Own::Owned);
+}
+
+/// The names of the dense entry points that `cirka_rt.h` declares.
+fn dense_header_names() -> Vec<String> {
+    let h = include_str!("../../cirka-runtime/include/cirka_rt.h");
+    let mut names: Vec<String> = Vec::new();
+    for l in h.lines() {
+        let Some(i) = l.find("cirka_dense_") else {
+            continue;
+        };
+        let rest = &l[i..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if rest[end..].starts_with('(') && !names.iter().any(|n| n == &rest[..end]) {
+            names.push(rest[..end].to_string());
+        }
+    }
+    names
+}
+
+/// The entry points of `dense/abi.rs` that report errors: those whose body
+/// goes through `status` or a `*_result` function (19-dense-simd.md §8.3).
+fn dense_abi_raising() -> Vec<String> {
+    let abi = include_str!("../../cirka-runtime/src/dense/abi.rs");
+    let mut out = Vec::new();
+    let mut lines = abi.lines();
+    while let Some(l) = lines.next() {
+        if l.trim() != "#[unsafe(no_mangle)]" {
+            continue;
+        }
+        let Some(sig) = lines.find(|l| l.contains("fn ")) else {
+            break;
+        };
+        let name = sig.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        let mut body = String::new();
+        if !sig.trim_end().ends_with('}') {
+            for b in lines.by_ref() {
+                body.push_str(b);
+                body.push('\n');
+                if b == "}" {
+                    break;
+                }
+            }
+        }
+        if body.contains("status(") || body.contains("_result(") {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Every one of the 28 dense entry points of `cirka_rt.h` is in exactly one
+/// of the effect tables of `ww.rs` (reads and makers quiet, writes not), and
+/// `raising_extern` names exactly those that report errors
+/// (19-dense-simd.md §8.1, §8.3).
+#[test]
+fn dense_entry_points_are_in_the_effect_and_raising_tables() {
+    use cirka_core::ww::{QUIET_EXTERNS, WRITE_EXTERNS};
+    let names = dense_header_names();
+    assert_eq!(names.len(), 28, "{names:?}");
+    let raising = dense_abi_raising();
+    assert_eq!(raising.len(), 25, "{raising:?}");
+    let writes = [
+        "cirka_dense_set_f",
+        "cirka_dense_set_i",
+        "cirka_dense_convert",
+        "cirka_dense_map",
+        "cirka_dense_rmsnorm",
+        "cirka_dense_rope_cache",
+        "cirka_dense_rope",
+        "cirka_dense_gemv",
+        "cirka_dense_gemm",
+        "cirka_dense_store",
+        "cirka_dense_load",
+    ];
+    for n in &names {
+        let quiet = QUIET_EXTERNS.contains(&n.as_str());
+        let write = WRITE_EXTERNS.contains(&n.as_str());
+        assert!(quiet != write, "`{n}`: quiet {quiet}, write {write}");
+        assert_eq!(write, writes.contains(&n.as_str()), "`{n}`");
+        assert_eq!(
+            crate::ir::raising_extern(n),
+            raising.contains(n),
+            "`{n}` and raising_extern"
+        );
+    }
+    for n in crate::ir::DENSE_RAISING_EXTERNS {
+        assert!(names.iter().any(|x| x == n), "`{n}` is not in cirka_rt.h");
+    }
+}
+
+/// §9.4 on the interpreter, at -O0 and -O2. The borrowing check lets the
+/// write reach the original array: either it writes in place and the read
+/// of `x` gives 1.0 (12), or the runtime's own check of the written array
+/// (count 2 by then) refuses it. The consuming extern copies, and the read
+/// gives the original 0.0 (2), without a leak.
+#[test]
+fn dense_borrowing_check_loses_the_original_and_unique_keeps_it() {
+    for optimize in [false, true] {
+        let m = dense_check_mir(DENSE_BORROWING_CHECK, optimize);
+        let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+        // The outcome in the CI log, also when the test passes (libtest
+        // captures `eprintln!`, not a write to the stderr handle).
+        let outcome = match r.exit_code {
+            12 => "the write reached x (1.0)".to_string(),
+            1 if r.stderr.contains("dense: aliased output") => "dense: aliased output".to_string(),
+            c => format!("exit {c}"),
+        };
+        let level = if optimize { "-O2" } else { "-O0" };
+        {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "[dense-9.4] borrowing check at {level}: {outcome}"
+            );
+        }
+        let hazard =
+            r.exit_code == 12 || (r.exit_code == 1 && r.stderr.contains("dense: aliased output"));
+        assert!(
+            hazard,
+            "optimized {optimize}: exit {}, {}\n{}",
+            r.exit_code,
+            r.stderr,
+            func_text(&m, "main")
+        );
+        let m = dense_check_mir(DENSE_CONSUMING_CHECK, optimize);
+        let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+        assert_eq!(
+            (r.exit_code, r.leaked),
+            (2, 0),
+            "optimized {optimize}: {}",
+            r.stderr
+        );
+        assert_eq!(r.stats.array_copies, 1);
+        assert_eq!((r.stats.allocs, r.stats.frees), (2, 2));
+    }
+}
+
+/// The externs of the interpreter's tests of the dense arrays.
+const DENSE_MIR_EXTERNS: &str = "extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_dense_new(i64, i64) -> ptr
+extern fn cirka_dense_unique(ptr @owned) -> ptr
+extern fn cirka_dense_writable(ptr) -> i64
+extern fn cirka_dense_set_f(ptr, i64, f64) -> i64
+extern fn cirka_dense_set_i(ptr, i64, i64) -> i64
+extern fn cirka_dense_get_f(ptr, i64) -> f64
+extern fn cirka_dense_get_i(ptr, i64) -> i64
+extern fn cirka_dense_byte(ptr, i64) -> i64
+extern fn cirka_dense_bytes(ptr) -> i64
+extern fn cirka_dense_len(ptr) -> i64
+extern fn cirka_dense_from_bytes(i64, ptr) -> ptr
+extern fn cirka_dense_convert(ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_dense_gemv(i64, i64, i64, f64, ptr, i64, i64, ptr, i64, f64, ptr, i64) -> i64
+fn say(n: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+";
+
+/// `body` run as `main` on the interpreter, with [`DENSE_MIR_EXTERNS`].
+fn dense_interp(body: &str) -> crate::interp::RunResult {
+    let src = format!("{DENSE_MIR_EXTERNS}fn main() -> i64 {{\nentry:\n{body}\n  ret 0\n}}\n");
+    interp(&src).unwrap()
+}
+
+/// `cirka_dense_unique` returns an array of count 1 itself and copies a
+/// shared one (one allocation, counted in `array_copies`), dropping the
+/// reference it was given; the copy is independent.
+#[test]
+fn interp_dense_unique_copies_only_shared_arrays() {
+    let r = dense_interp(
+        "  let x = extern cirka_dense_new(0, 4)
+  let w1 = extern cirka_dense_writable(x)
+  let _ = call say(w1)
+  let u = extern cirka_dense_unique(x)
+  let _ = extern cirka_dense_set_f(u, 0, 1.5)
+  dup u
+  let w2 = extern cirka_dense_writable(u)
+  let _ = call say(w2)
+  let v = extern cirka_dense_unique(u)
+  let _ = extern cirka_dense_set_f(v, 0, 2.5)
+  let a = extern cirka_dense_get_f(u, 0)
+  let a10 = prim fmul(a, 10.0)
+  let ai = prim f64_to_i64(a10)
+  let _ = call say(ai)
+  let b = extern cirka_dense_get_f(v, 0)
+  let b10 = prim fmul(b, 10.0)
+  let bi = prim f64_to_i64(b10)
+  let _ = call say(bi)
+  let c = extern cirka_dense_byte(u, 3)
+  let _ = call say(c)
+  let n = extern cirka_dense_bytes(v)
+  let _ = call say(n)
+  drop u
+  drop v",
+    );
+    assert_eq!(r.stdout, "1\n0\n15\n25\n63\n16\n", "{}", r.stderr);
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    assert_eq!(
+        (r.stats.allocs, r.stats.frees, r.stats.array_copies),
+        (2, 2, 1)
+    );
+}
+
+/// The interpreter reports the runtime's errors with its messages, the
+/// first of two in the order of `cirka_kernels::check`, and lets two
+/// ranges of one array that do not overlap pass (19-dense-simd.md §8.3).
+#[test]
+fn interp_dense_errors_are_the_runtime_s() {
+    let cases = [
+        (
+            "  let x = extern cirka_dense_new(0, 4)
+  let v = extern cirka_dense_get_f(x, 4)",
+            "dense: out of bounds",
+        ),
+        (
+            "  let x = extern cirka_dense_new(0, 4)
+  let v = extern cirka_dense_set_i(x, 0, 1)",
+            "dense: wrong element type",
+        ),
+        (
+            "  let x = extern cirka_dense_new(2, 31)",
+            "dense: bad length",
+        ),
+        (
+            "  let x = extern cirka_dense_new(5, 4)",
+            "dense: wrong element type",
+        ),
+        (
+            "  let x = extern cirka_dense_new(0, 4611686018427387904)",
+            "dense: too large",
+        ),
+        (
+            "  let x = extern cirka_dense_from_bytes(2, \"0123456789abcdefg\")",
+            "dense: bad length",
+        ),
+        // A shared array is not written in place.
+        (
+            "  let x = extern cirka_dense_new(0, 4)
+  dup x
+  let v = extern cirka_dense_set_f(x, 0, 1.0)",
+            "dense: aliased output",
+        ),
+        // Overlapping ranges of one array.
+        (
+            "  let x = extern cirka_dense_new(0, 4)
+  let v = extern cirka_dense_convert(x, 0, x, 1, 2)",
+            "dense: aliased output",
+        ),
+        // A row stride below the column count and a negative offset: the
+        // shape is reported.
+        (
+            "  let a = extern cirka_dense_new(0, 64)
+  let x = extern cirka_dense_new(0, 8)
+  let y = extern cirka_dense_new(0, 8)
+  let m = prim sub(0, 1)
+  let v = extern cirka_dense_gemv(0, 2, 8, 1.0, a, m, 4, x, 0, 0.0, y, 0)",
+            "dense: shape mismatch",
+        ),
+        // A negative offset of the matrix before an output out of bounds.
+        (
+            "  let a = extern cirka_dense_new(0, 64)
+  let x = extern cirka_dense_new(0, 8)
+  let y = extern cirka_dense_new(0, 8)
+  let m = prim sub(0, 1)
+  let v = extern cirka_dense_gemv(0, 2, 8, 1.0, a, m, 8, x, 0, 0.0, y, 100)",
+            "dense: out of bounds",
+        ),
+    ];
+    for (body, msg) in cases {
+        let r = dense_interp(body);
+        assert_eq!(r.exit_code, 1, "{body}\n{}", r.stderr);
+        assert!(
+            r.stderr.contains(msg),
+            "{body}\nwanted {msg}, got {}",
+            r.stderr
+        );
+    }
+    // Ranges of one array that do not overlap: the conversion copies.
+    let r = dense_interp(
+        "  let x = extern cirka_dense_new(0, 4)
+  let _ = extern cirka_dense_set_f(x, 1, 1.5)
+  let _ = extern cirka_dense_convert(x, 0, x, 2, 2)
+  let a = extern cirka_dense_get_f(x, 3)
+  let a10 = prim fmul(a, 10.0)
+  let ai = prim f64_to_i64(a10)
+  let _ = call say(ai)
+  drop x",
+    );
+    assert_eq!(r.stdout, "15\n", "{}", r.stderr);
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}

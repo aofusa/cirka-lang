@@ -150,6 +150,7 @@ dependencies = [
  "cirka-bigint",
  "cirka-core",
  "cirka-diagnostics",
+ "cirka-kernels",
 ]
 
 [[package]]

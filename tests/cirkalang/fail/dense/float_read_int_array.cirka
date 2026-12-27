@@ -1,0 +1,10 @@
+-- The integer kinds are not read as `Float` (19-dense-simd.md §4.1): `!`
+-- needs `RealElem`, which `I8` does not have.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, I8, (!));
+
+fn bytes() -> Dense I8 { freeze (D.fromListI [1, 2]) }
+
+fn main() -> IO () { printFloat (bytes ! 0) }

@@ -29,6 +29,11 @@ mod os;
 #[path = "os_stub.rs"]
 mod os;
 
+/// The runtime functions of the dense arrays (19-dense-simd.md §8.7), a
+/// child of this module as `vm` is.
+#[path = "interp_dense.rs"]
+mod dense;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
     I(i64),
@@ -66,6 +71,12 @@ enum Payload {
     /// A thunk whose evaluation raised: its one field is the exception,
     /// raised again when it is forced (05-runtime.md §6.4).
     Raised,
+    /// A dense array (`DENSE`, 19-dense-simd.md §5): its element code and
+    /// its data in stored form (`interp_dense.rs`).
+    Dense {
+        code: u16,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -2342,6 +2353,9 @@ impl<'m> Interp<'m> {
             return r;
         }
         if let Some(r) = self.os_extern(name, a) {
+            return r;
+        }
+        if let Some(r) = self.dense_extern(name, a) {
             return r;
         }
         let unit = Val::I(0);
