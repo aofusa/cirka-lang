@@ -24,7 +24,7 @@ arm64 の Mac で、`gui_triangle` とその画面なしの写しが `vkCmdClear
 ## 再現手順
 
 macOS arm64 (遠隔の確認、P4-4g)。CI の成果物の `gui_triangle` を MoltenVK にリンクして走らせる。
-小さな再現は `tests/cirkalang/run/v010/stack_args_c_tail_call.cirka` (修正の前のコンパイラでは arm64 の macOS でだけ落ちるはず)。
+小さな再現は `tests/cirkalang/run/v010/stack_args_c_tail_call.cirka` (修正の前のコンパイラ、CI の run 52150014118 (556312e3) の成果物では、arm64 の macOS で release と debug のランタイムのどちらも exit 139 (SIGSEGV) で落ちた。ほかの環境ではいつも通る)。
 
 ## 期待される動作
 
@@ -67,6 +67,7 @@ macOS arm64 で、整数 8 個 (または浮動小数点 8 個) を超える引�
   今後の呼び出しを出す箇所すべてに要る)、`"disable-tail-calls"` 属性 (関数の兄弟呼び出しを全部やめ、各バックエンドが守るかはこちらで決められない)、
   LLVM を直す (こちらのものではない)。
 - 代わりに、macOS arm64 ではレジスタに乗らない引数をスタックではなくスレッドの領域 (Mach-O の TLV のアクセス) から読む。Linux x86-64 の IR は変わらない。
+  arm64 での性能 (TLS の読み書きになる分) は未計測 (計測は必須にしない)。
   Linux の IR の比較 (CI の Linux IR gate) で差分が 0 であることを確かめる。
 - 上流 (LLVM) への報告は未。
 - 実行テストの形: `stamp` の最後の文は `withCString` の `free` (`allocaArray` と同じ形で、`Vulkan.imageBarrier` が `b _free` になった形)。
