@@ -1,0 +1,65 @@
+-- requires: vulkan
+-- A program with one deliberate validation error (BUG-0287): an instance
+-- with the validation layer on, and `vkEnumeratePhysicalDevices` called
+-- with a null count pointer, which the layer reports as
+-- `VUID-vkEnumeratePhysicalDevices-pPhysicalDeviceCount-parameter` on the
+-- process's standard output. It is not a run test (it would fail the
+-- suite): `cirkalang_run_fails_on_vulkan_validation_errors` runs it in the
+-- interpreter and the VM and expects the harness to fail on the layer's
+-- output.
+import Foreign;
+import Vulkan.Sys as C;
+
+fn instanceWith(pName : Ptr CChar, pLayers : Ptr (Ptr CChar), p : Ptr C.VkInstance) -> IO C.VkResult {
+  withValue
+    (C.MkVkApplicationInfo
+      C.VK_STRUCTURE_TYPE_APPLICATION_INFO
+      nullPtr
+      pName
+      1
+      pName
+      1
+      C.VK_API_VERSION_1_0)
+    (\pApp =>
+      withValue
+        (C.MkVkInstanceCreateInfo
+          C.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+          nullPtr
+          0
+          pApp
+          (MkCUInt 1)
+          pLayers
+          (MkCUInt 0)
+          nullPtr)
+        (\pInfo => C.vkCreateInstance pInfo nullPtr p))
+}
+
+fn createInstance(p : Ptr C.VkInstance) -> IO C.VkResult {
+  withCString
+    "vulkan_validation_error"
+    (\pName =>
+      withCString
+        "VK_LAYER_KHRONOS_validation"
+        (\pLayer => withArray (pLayer :: Nil) (\pLayers => instanceWith pName pLayers p)))
+}
+
+fn misuse(inst : C.VkInstance) -> IO () do {
+  _r <- C.vkEnumeratePhysicalDevices inst nullPtr nullPtr;
+  pure ()
+}
+
+fn withInstance(r : C.VkResult, inst : C.VkInstance) -> IO () {
+  if (r == C.VK_SUCCESS) {
+    misuse inst >> C.vkDestroyInstance inst nullPtr >> putStrLn "done"
+  } else {
+    putStrLn "no instance"
+  }
+}
+
+fn probe(p : Ptr C.VkInstance) -> IO () do {
+  r <- createInstance p;
+  inst <- peek p;
+  withInstance r inst
+}
+
+fn main() -> IO () { alloca (\p => probe p) }
