@@ -44,6 +44,7 @@ private extern "C" {
   fn waitpid(CInt, Ptr CInt, CInt) -> IO CInt;
   fn lseek(CInt, CLong, CInt) -> IO CLong;
   fn dup3(CInt, CInt, CInt) -> IO CInt;
+  fn fcntl(CInt, CInt, ..., CInt) -> IO CInt;
   fn posix_spawn(
     Ptr CInt,
     Ptr CChar,
@@ -58,15 +59,38 @@ private extern "C" {
 }
 
 -- ---- descriptors ----
+--
+-- Every descriptor the shell opens for itself (pipes, redirection targets,
+-- temporary files) is moved to 10 or above, as dash does. A command names
+-- descriptors with one digit (`n>&m`), so it reaches only the standard
+-- ones, those its own redirections make and those the shell inherited.
 
 -- Opens a file with the flags (`O_*` of Linux) and, for a new file, the
--- mode; the descriptor, or `-errno`. The descriptor is close-on-exec.
+-- mode; the descriptor (10 or above, close-on-exec), or `-errno`.
 fn openFile(path : String, flags : Int, mode : Int) -> IO Int do {
   r <- cResult (withCString path (\(p : Ptr CChar) => open p (MkCInt flags) (MkCInt mode)));
   match r {
-    Ok fd => pure fd;
+    Ok fd => moveHigh fd;
     Err e => pure (0 - errorCode e);
   }
+}
+
+-- Moves a descriptor to the lowest free one from 10 up (close-on-exec,
+-- `F_DUPFD_CLOEXEC`) and closes the original; the new descriptor, or
+-- `-errno` (the original is closed either way).
+fn moveHigh(fd : Int) -> IO Int do {
+  r <- cResult (fcntl (MkCInt fd) (MkCInt 1030) (MkCInt 10));
+  closeFd fd;
+  match r {
+    Ok high => pure high;
+    Err e => pure (0 - errorCode e);
+  }
+}
+
+-- Whether the descriptor is open in the shell (`F_GETFD` succeeds).
+fn isOpenFd(fd : Int) -> IO Bool do {
+  r <- fcntl (MkCInt fd) (MkCInt 1) (MkCInt 0);
+  pure (fromCInt r >= 0)
 }
 
 -- Closes a descriptor (a negative one is no descriptor).
@@ -89,7 +113,8 @@ fn closeAll(fds : List Int) -> IO () {
   }
 }
 
--- A pipe (close-on-exec): its read end and its write end.
+-- A pipe (close-on-exec, both ends 10 or above): its read end and its
+-- write end.
 fn makePipe() -> IO (Maybe (Int, Int)) do {
   buf <- (mallocBytes 8 : IO (Ptr CInt));
   r <- pipe2 buf (MkCInt 524288);
@@ -100,7 +125,19 @@ fn makePipe() -> IO (Maybe (Int, Int)) do {
     rd <- peekInt32 buf 0;
     wr <- peekInt32 buf 1;
     freeBytes buf;
-    pure (Just (rd, wr))
+    highPair rd wr
+  }
+}
+
+fn highPair(rd : Int, wr : Int) -> IO (Maybe (Int, Int)) do {
+  rd2 <- moveHigh rd;
+  wr2 <- moveHigh wr;
+  if (rd2 >= 0 && wr2 >= 0) {
+    pure (Just (rd2, wr2))
+  } else do {
+    closeFd rd2;
+    closeFd wr2;
+    pure Nothing
   }
 }
 

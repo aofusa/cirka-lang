@@ -1,0 +1,2 @@
+-c
+3>f.txt /proc/self/exe -c 'echo x >&3; cat nosuch 2>&3; echo $?'; cat f.txt

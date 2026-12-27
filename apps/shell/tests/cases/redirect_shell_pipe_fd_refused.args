@@ -1,0 +1,2 @@
+-c
+echo a | cat >&4 | cat; echo $?; 4>f.txt echo b >&3; echo $?
