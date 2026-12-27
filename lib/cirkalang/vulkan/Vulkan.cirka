@@ -328,8 +328,8 @@ fn options(name : String) -> Options { MkOptions name True }
 -- created, the latest first. The others: the device, the queue, the
 -- command pool, the memory types, the name and kind of the device,
 -- whether the validation layer is on, the descriptor pool that the
--- submissions share, the arena of the region and the fences that no
--- submission uses.
+-- submissions share, the arena of the region, the fences that no
+-- submission uses and the budget of buffer sizes and pool entries.
 data Gpu(s : Region) {
   private MkGpu
     (RefIn s (List (IO ())))
@@ -342,61 +342,91 @@ data Gpu(s : Region) {
     Bool
     C.VkDescriptorPool
     (Arena s)
-    (RefIn s (List C.VkFence));
+    (RefIn s (List C.VkFence))
+    (Budget s);
 }
+
+-- The most bytes of a storage buffer (`maxStorageBufferRange`), and how
+-- many descriptor sets and descriptors the submissions in flight hold of
+-- the pool.
+private data Budget(s : Region) { MkBudget Int (RefIn s Int) (RefIn s Int); }
 
 private fn exits[implicit s : _](x0 : Gpu s) -> RefIn s (List (IO ())) {
   match x0 {
-    MkGpu ds _ _ _ _ _ _ _ _ _ _ => ds;
+    MkGpu ds _ _ _ _ _ _ _ _ _ _ _ => ds;
   }
 }
 
 private fn device[implicit s : _](x0 : Gpu s) -> C.VkDevice {
   match x0 {
-    MkGpu _ d _ _ _ _ _ _ _ _ _ => d;
+    MkGpu _ d _ _ _ _ _ _ _ _ _ _ => d;
   }
 }
 
 private fn queueOf[implicit s : _](x0 : Gpu s) -> C.VkQueue {
   match x0 {
-    MkGpu _ _ q _ _ _ _ _ _ _ _ => q;
+    MkGpu _ _ q _ _ _ _ _ _ _ _ _ => q;
   }
 }
 
 private fn cmdPoolOf[implicit s : _](x0 : Gpu s) -> C.VkCommandPool {
   match x0 {
-    MkGpu _ _ _ pool _ _ _ _ _ _ _ => pool;
+    MkGpu _ _ _ pool _ _ _ _ _ _ _ _ => pool;
   }
 }
 
 private fn typesOf[implicit s : _](x0 : Gpu s) -> List C.VkMemoryType {
   match x0 {
-    MkGpu _ _ _ _ types _ _ _ _ _ _ => types;
+    MkGpu _ _ _ _ types _ _ _ _ _ _ _ => types;
   }
 }
 
 private fn setPoolOf[implicit s : _](x0 : Gpu s) -> C.VkDescriptorPool {
   match x0 {
-    MkGpu _ _ _ _ _ _ _ _ pool _ _ => pool;
+    MkGpu _ _ _ _ _ _ _ _ pool _ _ _ => pool;
   }
 }
 
 private fn arenaOf[implicit s : _](x0 : Gpu s) -> Arena s {
   match x0 {
-    MkGpu _ _ _ _ _ _ _ _ _ arena _ => arena;
+    MkGpu _ _ _ _ _ _ _ _ _ arena _ _ => arena;
+  }
+}
+
+private fn budgetOf[implicit s : _](x0 : Gpu s) -> Budget s {
+  match x0 {
+    MkGpu _ _ _ _ _ _ _ _ _ _ _ b => b;
+  }
+}
+
+private fn maxRangeOf[implicit s : _](g : Gpu s) -> Int {
+  match budgetOf g {
+    MkBudget r _ _ => r;
+  }
+}
+
+private fn setsUsedOf[implicit s : _](g : Gpu s) -> RefIn s Int {
+  match budgetOf g {
+    MkBudget _ sets _ => sets;
+  }
+}
+
+private fn descsUsedOf[implicit s : _](g : Gpu s) -> RefIn s Int {
+  match budgetOf g {
+    MkBudget _ _ descs => descs;
   }
 }
 
 private fn fencesOf[implicit s : _](x0 : Gpu s) -> RefIn s (List C.VkFence) {
   match x0 {
-    MkGpu _ _ _ _ _ _ _ _ _ _ fences => fences;
+    MkGpu _ _ _ _ _ _ _ _ _ _ fences _ => fences;
   }
 }
 
 -- The name of the device (such as `llvmpipe (LLVM 20.1.2, 256 bits)`).
 fn gpuName[implicit s : _](x0 : Gpu s) -> String {
   match x0 {
-    MkGpu _ _ _ _ _ name _ _ _ _ _ => name;
+    MkGpu _ _ _ _ _ name _ _ _ _ _ _ => name;
   }
 }
 
@@ -404,14 +434,14 @@ fn gpuName[implicit s : _](x0 : Gpu s) -> String {
 -- `CPU` or `other`.
 fn gpuKind[implicit s : _](x0 : Gpu s) -> String {
   match x0 {
-    MkGpu _ _ _ _ _ _ kind _ _ _ _ => kind;
+    MkGpu _ _ _ _ _ _ kind _ _ _ _ _ => kind;
   }
 }
 
 -- Whether the validation layer checks the calls.
 fn validated[implicit s : _](x0 : Gpu s) -> Bool {
   match x0 {
-    MkGpu _ _ _ _ _ _ _ v _ _ _ => v;
+    MkGpu _ _ _ _ _ _ _ v _ _ _ _ => v;
   }
 }
 
@@ -531,12 +561,13 @@ private fn instanceWith(
 }
 
 -- A physical device that can compute: the device, its rank (lower is
--- preferred), its queue family for compute, its name and kind.
-private data Candidate { MkCandidate C.VkPhysicalDevice Int Int String String; }
+-- preferred), its queue family for compute, its name and kind, and its
+-- `maxStorageBufferRange` (the most bytes of a storage buffer).
+private data Candidate { MkCandidate C.VkPhysicalDevice Int Int String String Int; }
 
 private fn rankOf(x0 : Candidate) -> Int {
   match x0 {
-    MkCandidate _ r _ _ _ => r;
+    MkCandidate _ r _ _ _ _ => r;
   }
 }
 
@@ -588,20 +619,24 @@ private fn queueFamilies(
   arr : Ptr C.VkQueueFamilyProperties
 ) -> IO C.VkResult { C.vkGetPhysicalDeviceQueueFamilyProperties d pn arr >> pure C.VK_SUCCESS }
 
--- The rank, name and kind of a physical device.
-private data Props { MkProps Int String String; }
+-- The rank, name, kind and `maxStorageBufferRange` of a physical device.
+private data Props { MkProps Int String String Int; }
 
 private fn propsAt(d : C.VkPhysicalDevice, p : Ptr C.VkPhysicalDeviceProperties) -> IO Props do {
   _done <- C.vkGetPhysicalDeviceProperties d p;
   t <- peek (C.VkPhysicalDeviceProperties.ptr_deviceType p);
   name <- peekCString (castPtr (C.VkPhysicalDeviceProperties.ptr_deviceName p));
-  pure (MkProps (rank (typeCode t)) name (kindName (typeCode t)))
+  lim <-
+    peek
+      (C.VkPhysicalDeviceLimits.ptr_maxStorageBufferRange
+        (C.VkPhysicalDeviceProperties.ptr_limits p));
+  pure (MkProps (rank (typeCode t)) name (kindName (typeCode t)) (count lim))
 }
 
 private fn candidate[implicit s : _](d : C.VkPhysicalDevice) -> VkIO s (Maybe Candidate) do {
   qs <- enumerated "vkGetPhysicalDeviceQueueFamilyProperties" (queueFamilies d);
-  MkProps r name kind <- io (alloca (\p => propsAt d p));
-  pure (fmap (\fam => MkCandidate d r fam name kind) (computeFamily qs 0))
+  MkProps r name kind limit <- io (alloca (\p => propsAt d p));
+  pure (fmap (\fam => MkCandidate d r fam name kind limit) (computeFamily qs 0))
 }
 
 private fn candidates[implicit s : _](x0 : List C.VkPhysicalDevice) -> VkIO s (List Candidate) {
@@ -639,7 +674,22 @@ private fn queueInfo(family : Int, pPriority : Ptr CFloat) -> C.VkDeviceQueueCre
     pPriority
 }
 
-private fn deviceInfo(pQueue : Ptr C.VkDeviceQueueCreateInfo) -> C.VkDeviceCreateInfo {
+-- The features of the device: `robustBufferAccess` (a required feature of
+-- Vulkan 1.0), so that a shader that reads or writes outside a buffer gets
+-- zeros or loses the write, and never touches other memory.
+private fn withFeatures[implicit b : Type](
+  k : Ptr C.VkPhysicalDeviceFeatures -> IO b
+) -> IO b { alloca (\p => enableRobust p >> k p) }
+
+private fn enableRobust(p : Ptr C.VkPhysicalDeviceFeatures) -> IO () {
+  memset (castPtr p) 0 (MkCSize (sizeOf p))
+    >> poke (C.VkPhysicalDeviceFeatures.ptr_robustBufferAccess p) (MkCUInt 1)
+}
+
+private fn deviceInfo(
+  pQueue : Ptr C.VkDeviceQueueCreateInfo,
+  pFeatures : Ptr C.VkPhysicalDeviceFeatures
+) -> C.VkDeviceCreateInfo {
   C.MkVkDeviceCreateInfo
     C.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
     nullPtr
@@ -650,7 +700,7 @@ private fn deviceInfo(pQueue : Ptr C.VkDeviceQueueCreateInfo) -> C.VkDeviceCreat
     nullPtr
     0
     nullPtr
-    nullPtr
+    pFeatures
 }
 
 private fn createDevice[implicit s : _](
@@ -666,7 +716,11 @@ private fn createDevice[implicit s : _](
           withValue
             (queueInfo family pPriority)
             (\pQueue =>
-              withValue (deviceInfo pQueue) (\pInfo => C.vkCreateDevice pd pInfo nullPtr p))))
+              withFeatures
+                (\pFeatures =>
+                  withValue
+                    (deviceInfo pQueue pFeatures)
+                    (\pInfo => C.vkCreateDevice pd pInfo nullPtr p)))))
 }
 
 private fn queueAt(dev : C.VkDevice, family : Int, p : Ptr C.VkQueue) -> IO C.VkQueue {
@@ -704,7 +758,7 @@ private fn open[implicit s : _](
       atExit ds (C.vkDestroyInstance inst nullPtr);
       devs <- enumerated "vkEnumeratePhysicalDevices" (C.vkEnumeratePhysicalDevices inst);
       cs <- candidates devs;
-      MkCandidate pd _ family dname kind <- best cs;
+      MkCandidate pd _ family dname kind limit <- best cs;
       dev <- createDevice pd family;
       atExit ds (C.vkDestroyDevice dev nullPtr);
       queue <- io (alloca (\p => queueAt dev family p));
@@ -726,7 +780,22 @@ private fn open[implicit s : _](
                   (\pInfo => C.vkCreateDescriptorPool dev pInfo nullPtr p)));
       atExit ds (C.vkDestroyDescriptorPool dev setPool nullPtr);
       fences <- rio (newRefIn arena Nil);
-      pure (MkGpu ds dev queue pool (memoryTypes mp) dname kind validate setPool arena fences)
+      setsUsed <- rio (newRefIn arena 0);
+      descsUsed <- rio (newRefIn arena 0);
+      pure
+        (MkGpu
+          ds
+          dev
+          queue
+          pool
+          (memoryTypes mp)
+          dname
+          kind
+          validate
+          setPool
+          arena
+          fences
+          (MkBudget limit setsUsed descsUsed))
     };
   }
 }
@@ -841,28 +910,35 @@ private fn newFlight[implicit s : _](g : Gpu s) -> VkIO s (RefIn s Int) {
   rio (newRefIn (arenaOf g) 0)
 }
 
+-- The size in bytes of a buffer of `n` elements of `size` bytes: at least
+-- one byte and at most the device's `maxStorageBufferRange`. The count is
+-- compared with the limit before the product, which could wrap around.
+private fn bufferBytes[implicit s : _](g : Gpu s, n : Int, size : Int) -> VkIO s Int {
+  if (n < 1) {
+    throw (Invalid "a buffer holds at least one element")
+  } else if (size < 1 || n > maxRangeOf g / size) {
+    throw (Invalid "a buffer is larger than the device's maxStorageBufferRange")
+  } else {
+    pure (n * size)
+  }
+}
+
 private fn newBuffer[implicit e : Type, implicit s : _, Storable e](
   g : Gpu s,
   n : Int,
   proxy : Ptr e
-) -> VkIO s (Buffer s e) {
-  if (n < 1) {
-    throw (Invalid "a buffer holds at least one element")
-  } else {
-    allocBuffer g n (n * sizeOf proxy)
-  }
+) -> VkIO s (Buffer s e) do {
+  bytes <- bufferBytes g n (sizeOf proxy);
+  allocBuffer g n bytes
 }
 
 private fn newDeviceBuffer[implicit e : Type, implicit s : _, Storable e](
   g : Gpu s,
   n : Int,
   proxy : Ptr e
-) -> VkIO s (DeviceBuffer s e) {
-  if (n < 1) {
-    throw (Invalid "a buffer holds at least one element")
-  } else {
-    allocDevice g n (n * sizeOf proxy)
-  }
+) -> VkIO s (DeviceBuffer s e) do {
+  bytes <- bufferBytes g n (sizeOf proxy);
+  allocDevice g n bytes
 }
 
 -- Storage buffers that transfers read and write.
@@ -1430,14 +1506,16 @@ fn copyDevice[implicit e : Type, implicit s : _](
 
 -- A submission to the queue that may still be running: wait for it with
 -- `wait`, ask with `poll`. It holds the fence, the command buffer, the
--- descriptor sets, the buffers it uses and whether it is finished.
+-- descriptor sets, the buffers it uses, whether it is finished and how
+-- many descriptors it holds.
 data Pending(s : Region) {
   private MkPending
     C.VkFence
     C.VkCommandBuffer
     (List C.VkDescriptorSet)
     (List (Arg s))
-    (RefIn s Bool);
+    (RefIn s Bool)
+    Int;
 }
 
 -- The command buffer and the descriptor sets of a submission.
@@ -1661,7 +1739,9 @@ private fn runProblem[implicit s : _](
 private fn stepProblem[implicit s : _](x0 : Step s) -> Maybe String {
   match x0 {
     StepRun p args pushes x y z => runProblem p args pushes x y z;
-    StepCopy src dst => if (argBytes src /= argBytes dst) {
+    StepCopy src dst => if (sameBuffer src dst) {
+      Just "submit: a copy of a buffer to itself"
+    } else if (argBytes src /= argBytes dst) {
       Just "submit: a copy between buffers of different sizes"
     } else {
       Nothing
@@ -1704,6 +1784,7 @@ private fn checkSteps[implicit s : _](x0 : List (Step s)) -> VkIO s () {
 -- `Invalid`, before anything is submitted.
 fn submit[implicit s : _](g : Gpu s, steps : List (Step s)) -> VkIO s (Pending s) do {
   checkSteps steps;
+  checkBudget g steps;
   let claims = mergeArgs (concatMap stepArgs steps);
   got <- rio (claimAll claims);
   if (got) {
@@ -1719,20 +1800,88 @@ fn execute[implicit s : _](g : Gpu s, steps : List (Step s)) -> VkIO s () do {
   wait g p
 }
 
+-- The `run` steps of a submission each take a descriptor set, and a
+-- descriptor for each buffer, of the pool until the submission is waited
+-- for: one that would pass the pool's size stops with `Invalid`.
+private fn runCount[implicit s : _](x0 : List (Step s)) -> Int {
+  match x0 {
+    Nil => 0;
+    st :: rest => stepSets st + runCount rest;
+  }
+}
+
+private fn stepSets[implicit s : _](x0 : Step s) -> Int {
+  match x0 {
+    StepRun _ _ _ _ _ _ => 1;
+    StepCopy _ _ => 0;
+  }
+}
+
+private fn descriptorCount[implicit s : _](x0 : List (Step s)) -> Int {
+  match x0 {
+    Nil => 0;
+    st :: rest => stepDescriptors st + descriptorCount rest;
+  }
+}
+
+private fn stepDescriptors[implicit s : _](x0 : Step s) -> Int {
+  match x0 {
+    StepRun p _ _ _ _ _ => pipelineBuffers p;
+    StepCopy _ _ => 0;
+  }
+}
+
+private fn pipelineBuffers[implicit s : _](x0 : Pipeline s) -> Int {
+  match x0 {
+    MkPipeline _ _ _ nbuf _ => nbuf;
+  }
+}
+
+private fn checkBudget[implicit s : _](g : Gpu s, steps : List (Step s)) -> VkIO s () do {
+  sets <- rio (readRefIn (setsUsedOf g));
+  descs <- rio (readRefIn (descsUsedOf g));
+  if (sets + runCount steps > maxSets || descs + descriptorCount steps > maxDescriptors) {
+    throw (Invalid "submit: too many descriptor sets in flight, wait for a submission first")
+  } else {
+    pure ()
+  }
+}
+
 private fn launch[implicit s : _](
   g : Gpu s,
   steps : List (Step s),
   claims : List (Arg s)
 ) -> VkIO s (Pending s) do {
-  fence <- acquireFence g;
-  r <- attempt (ioResult (buildSub (device g) (queueOf g) (cmdPoolOf g) (setPoolOf g) fence steps));
-  launched g fence claims r
+  f <- attempt (acquireFence g);
+  fenced g steps claims f
+}
+
+-- A failure to get a fence gives the claims back, as any other failure.
+private fn fenced[implicit s : _](
+  g : Gpu s,
+  steps : List (Step s),
+  claims : List (Arg s),
+  x3 : Result VkError C.VkFence
+) -> VkIO s (Pending s) {
+  match x3 {
+    Err e => do {
+      rio (releaseAll claims);
+      throw e
+    };
+    Ok fence => do {
+      r <-
+        attempt
+          (ioResult (buildSub (device g) (queueOf g) (cmdPoolOf g) (setPoolOf g) fence steps));
+      launched g fence claims (descriptorCount steps) r
+    };
+  }
 }
 
 private fn launched[implicit s : _](
   g : Gpu s,
   fence : C.VkFence,
   claims : List (Arg s),
+  descs : Int,
   x3 : Result VkError Sub
 ) -> VkIO s (Pending s) {
   match x3 {
@@ -1741,7 +1890,7 @@ private fn launched[implicit s : _](
       giveFence g fence;
       throw e
     };
-    Ok sub => started g fence claims sub;
+    Ok sub => started g fence claims descs sub;
   }
 }
 
@@ -1749,12 +1898,15 @@ private fn started[implicit s : _](
   g : Gpu s,
   fence : C.VkFence,
   claims : List (Arg s),
+  descs : Int,
   x3 : Sub
 ) -> VkIO s (Pending s) {
   match x3 {
     MkSub cmd sets => do {
       done <- rio (newRefIn (arenaOf g) False);
-      pure (MkPending fence cmd sets claims done)
+      rio (modifyRefIn (setsUsedOf g) (\n => n + length sets));
+      rio (modifyRefIn (descsUsedOf g) (\n => n + descs));
+      pure (MkPending fence cmd sets claims done descs)
     };
   }
 }
@@ -2092,67 +2244,49 @@ private fn fullBarrier(cmd : C.VkCommandBuffer) -> IO () {
 
 -- ---- waiting ----
 
--- Waits until the submission is done: then the buffers it used are free,
--- and the host sees what it wrote. Waiting again does nothing.
-fn wait[implicit s : _](g : Gpu s, x1 : Pending s) -> VkIO s () {
-  match x1 {
-    MkPending fence cmd sets claims done => do {
-      d <- rio (readRefIn done);
-      if (d) { pure () } else { waitFence g fence cmd sets claims done }
-    };
+private fn fenceOf[implicit s : _](x0 : Pending s) -> C.VkFence {
+  match x0 {
+    MkPending fence _ _ _ _ _ => fence;
   }
 }
 
-private fn waitFence[implicit s : _](
-  g : Gpu s,
-  fence : C.VkFence,
-  cmd : C.VkCommandBuffer,
-  sets : List C.VkDescriptorSet,
-  claims : List (Arg s),
-  done : RefIn s Bool
-) -> VkIO s () do {
+private fn isDone[implicit s : _](x0 : Pending s) -> RIO s Bool {
+  match x0 {
+    MkPending _ _ _ _ done _ => readRefIn done;
+  }
+}
+
+-- Waits until the submission is done: then the buffers it used are free,
+-- and the host sees what it wrote. Waiting again does nothing.
+fn wait[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s () do {
+  d <- rio (isDone p);
+  if (d) { pure () } else { waitFence g p }
+}
+
+private fn waitFence[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s () do {
   call
     "vkWaitForFences"
     (withValue
-      fence
+      (fenceOf p)
       (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULong (0 - 1))));
-  finish g fence cmd sets claims done
+  finish g p
 }
 
 -- Whether the submission is done (and so, as `wait`, finished with),
 -- without waiting.
-fn poll[implicit s : _](g : Gpu s, x1 : Pending s) -> VkIO s Bool {
-  match x1 {
-    MkPending fence cmd sets claims done => do {
-      d <- rio (readRefIn done);
-      if (d) { pure True } else { pollFence g fence cmd sets claims done }
-    };
-  }
+fn poll[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s Bool do {
+  d <- rio (isDone p);
+  if (d) { pure True } else { pollFence g p }
 }
 
-private fn pollFence[implicit s : _](
-  g : Gpu s,
-  fence : C.VkFence,
-  cmd : C.VkCommandBuffer,
-  sets : List C.VkDescriptorSet,
-  claims : List (Arg s),
-  done : RefIn s Bool
-) -> VkIO s Bool do {
-  r <- io (C.vkGetFenceStatus (device g) fence);
-  polled g fence cmd sets claims done r
+private fn pollFence[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s Bool do {
+  r <- io (C.vkGetFenceStatus (device g) (fenceOf p));
+  polled g p r
 }
 
-private fn polled[implicit s : _](
-  g : Gpu s,
-  fence : C.VkFence,
-  cmd : C.VkCommandBuffer,
-  sets : List C.VkDescriptorSet,
-  claims : List (Arg s),
-  done : RefIn s Bool,
-  r : C.VkResult
-) -> VkIO s Bool {
+private fn polled[implicit s : _](g : Gpu s, p : Pending s, r : C.VkResult) -> VkIO s Bool {
   if (r == C.VK_SUCCESS) {
-    finish g fence cmd sets claims done >> pure True
+    finish g p >> pure True
   } else if (r == C.VK_NOT_READY) {
     pure False
   } else {
@@ -2168,20 +2302,19 @@ fn waitAll[implicit s : _](g : Gpu s, ps : List (Pending s)) -> VkIO s () {
 -- A finished submission gives back what it held: the fence is reset for
 -- the next one, the command buffer and the descriptor sets are freed, and
 -- the buffers are no longer in flight.
-private fn finish[implicit s : _](
-  g : Gpu s,
-  fence : C.VkFence,
-  cmd : C.VkCommandBuffer,
-  sets : List C.VkDescriptorSet,
-  claims : List (Arg s),
-  done : RefIn s Bool
-) -> VkIO s () do {
-  call "vkResetFences" (withValue fence (\pFence => C.vkResetFences (device g) 1 pFence));
-  io (freeCommand (device g) (cmdPoolOf g) cmd);
-  io (freeSets (device g) (setPoolOf g) sets);
-  rio (releaseAll claims);
-  giveFence g fence;
-  rio (writeRefIn done True)
+private fn finish[implicit s : _](g : Gpu s, x1 : Pending s) -> VkIO s () {
+  match x1 {
+    MkPending fence cmd sets claims done descs => do {
+      call "vkResetFences" (withValue fence (\pFence => C.vkResetFences (device g) 1 pFence));
+      io (freeCommand (device g) (cmdPoolOf g) cmd);
+      io (freeSets (device g) (setPoolOf g) sets);
+      rio (releaseAll claims);
+      rio (modifyRefIn (setsUsedOf g) (\n => n - length sets));
+      rio (modifyRefIn (descsUsedOf g) (\n => n - descs));
+      giveFence g fence;
+      rio (writeRefIn done True)
+    };
+  }
 }
 
 -- ---- dispatch and transfers ----

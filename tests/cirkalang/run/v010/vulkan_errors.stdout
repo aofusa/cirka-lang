@@ -17,6 +17,12 @@ shader, one word: Invalid "the shader is not SPIR-V code (its size)"
 shader, no magic number: Invalid "the shader is not SPIR-V code (its magic number)"
 17 buffers: Invalid "a pipeline has at most 16 buffers"
 33 push constants: Invalid "a pipeline has at most 32 push constants"
+buffer of 2^62 + 1 elements: Invalid "a buffer is larger than the device's maxStorageBufferRange"
+device buffer of 2^62 + 1 elements: Invalid "a buffer is larger than the device's maxStorageBufferRange"
+buffer of 2^40 elements: Invalid "a buffer is larger than the device's maxStorageBufferRange"
+copy of a buffer to itself: Invalid "submit: a copy of a buffer to itself"
+65 steps in a submission: Invalid "submit: too many descriptor sets in flight, wait for a submission first"
+64 steps in a submission: ok
 after the errors: True
 Err (Invalid "cannot open /nonexistent/shader.spv")
 Err (Invalid "/dev/null is not SPIR-V code")

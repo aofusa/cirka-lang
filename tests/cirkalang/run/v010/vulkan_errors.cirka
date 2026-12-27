@@ -54,6 +54,12 @@ fn floatDevice[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.DeviceBuf
   Vk.deviceBuffer g n
 }
 
+fn runs[implicit s : _](
+  p : Vk.Pipeline s,
+  args : List (Vk.Arg s),
+  n : Int
+) -> List (Vk.Step s) { map (\_ => Vk.run p args pushes 1 1 1) (range 1 n) }
+
 fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
   code <- shader axpbCode axpb_spv_size;
   p <- Vk.pipelineWith g code 2 kinds;
@@ -99,6 +105,15 @@ fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
         kinds);
   e18 <- Vk.attempt (Vk.pipelineWith g code 17 kinds);
   e19 <- Vk.attempt (Vk.pipelineWith g code 2 (map (\_ => Vk.WordAny) (range 1 33)));
+  -- The byte count of a buffer must not wrap around: 2^62 + 1 floats would
+  -- be 4 bytes in 64 bits.
+  e20 <- Vk.attempt (floatBuffer g 4611686018427387905);
+  e21 <- Vk.attempt (floatDevice g 4611686018427387905);
+  e22 <- Vk.attempt (floatBuffer g 1099511627776);
+  e23 <- Vk.attempt (Vk.execute g (Vk.copyDevice dev4 dev4 :: Nil));
+  -- The pool holds 64 descriptor sets: 64 `run` steps do, 65 do not.
+  e24 <- Vk.attempt (Vk.execute g (runs p ok 65));
+  e25 <- Vk.attempt (Vk.execute g (runs p ok 64));
   -- Nothing was left in flight, claimed or half-made: the same buffers work.
   Vk.execute g (Vk.run p ok pushes 1 1 1 :: Nil);
   ys <- Vk.read b;
@@ -122,6 +137,12 @@ fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
       :: describe "shader, no magic number" e17
       :: describe "17 buffers" e18
       :: describe "33 push constants" e19
+      :: describe "buffer of 2^62 + 1 elements" e20
+      :: describe "device buffer of 2^62 + 1 elements" e21
+      :: describe "buffer of 2^40 elements" e22
+      :: describe "copy of a buffer to itself" e23
+      :: describe "65 steps in a submission" e24
+      :: describe "64 steps in a submission" e25
       :: ("after the errors: " ++ show (ys == expected (floats (range 1 4))))
       :: Nil)
 }

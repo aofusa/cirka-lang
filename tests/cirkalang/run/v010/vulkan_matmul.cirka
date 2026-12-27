@@ -136,6 +136,34 @@ fn onHost[implicit s : _](
   pure (allClose 0.00001 out (product a b n))
 }
 
+-- A shader that is told a larger m than the buffers hold reads and writes
+-- outside them. The device has `robustBufferAccess` on (15-gpu-and-remote.md
+-- §2.4.3): the run ends without a crash and without a message of the
+-- validation layer. What the rows outside hold is not specified, so it is
+-- not looked at.
+fn tooMany[implicit s : _](g : Vk.Gpu s, code : Vk.Shader) -> Vk.VkIO s String do {
+  let a = rowsOf 3 37 53;
+  let b = rowsOf 5 53 29;
+  da <- floatDevice g (37 * 53);
+  db <- floatDevice g (53 * 29);
+  dc <- floatDevice g (37 * 29);
+  Vk.upload g da (flat a);
+  Vk.upload g db (flat b);
+  p <- Vk.pipelineWith g code 3 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.deviceArgRead da :: Vk.deviceArgRead db :: Vk.deviceArg dc :: Nil)
+      (Vk.PushInt 100 :: Vk.PushInt 29 :: Vk.PushInt 53 :: Nil)
+      (tiles 29)
+      (tiles 100)
+      1
+      :: Nil);
+  out <- Vk.download g dc;
+  pure ("m larger than the buffers: ran, " ++ showInt (length out) ++ " results")
+}
+
 fn label(m : Int, k : Int, n : Int) -> String {
   "matmul " ++ showInt m ++ "x" ++ showInt k ++ " * " ++ showInt k ++ "x" ++ showInt n ++ ": "
 }
@@ -147,12 +175,14 @@ fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
   r3 <- onDevice g code 1 17 1;
   r4 <- onDevice g code 33 1 18;
   r5 <- onHost g code 37 53 29;
+  r6 <- tooMany g code;
   pure
     ((label 37 53 29 ++ show r1)
       :: (label 16 16 16 ++ show r2)
       :: (label 1 17 1 ++ show r3)
       :: (label 33 1 18 ++ show r4)
       :: ("host buffers " ++ label 37 53 29 ++ show r5)
+      :: r6
       :: Nil)
 }
 

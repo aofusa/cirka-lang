@@ -3,3 +3,4 @@ matmul 16x16 * 16x16: True
 matmul 1x17 * 17x1: True
 matmul 33x1 * 1x18: True
 host buffers matmul 37x53 * 53x29: True
+m larger than the buffers: ran, 1073 results
