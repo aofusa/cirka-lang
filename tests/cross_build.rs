@@ -3854,7 +3854,7 @@ fn the_macos_smoke_script_builds_runs_and_judges_the_exit_codes() {
     assert_eq!(prog, "args 7\n");
     assert!(!out.contains("no validation layer"), "{out}");
     // Nothing is made outside the work directory.
-    let mut made: Vec<String> = std::fs::read_dir(&co)
+    let mut made: Vec<String> = std::fs::read_dir(&*co)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
