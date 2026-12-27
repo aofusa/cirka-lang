@@ -4396,3 +4396,110 @@ fn cpr_long_chain_keeps_every_worker() {
     }
     assert!(lint::lint_program(&p).is_empty());
 }
+
+// ---- BUG-0281: the copies of case-of-case are bounded on every path ----
+
+/// The string comparison of `crates/cirkalang-lower/src/support.core`
+/// that a match on string literals calls for each literal.
+const BYTES_EQ: &str = "(extern cirka_bytes_eq (Bytes Int# Bytes Int# Int#) Int#)
+(def cirka$bytes_eq_loop (-> Bytes Bytes Int# Int# Int#)
+  (lam ((a Bytes) (b Bytes) (i Int#) (n Int#))
+    (extern cirka_bytes_eq a i b i (prim sub n i))))
+(def cirka$bytes_eq (-> Bytes Bytes Int#)
+  (lam ((a Bytes) (b Bytes))
+    (let! (n Int# (prim bytes_len a))
+      (case (prim eq n (prim bytes_len b)) (c Int#) Int#
+        (0 0)
+        (_ (cirka$bytes_eq_loop a b 0 n))))))
+";
+
+fn total_size(p: &Program) -> usize {
+    p.binds.iter().map(|b| opt::size(&b.expr)).sum()
+}
+
+#[test]
+fn case_of_case_copies_of_string_tests_are_bounded() {
+    // `ToMir.aliasOf` of the selfhost (BUG-0281): a match on ten string
+    // literals, lowered to a chain of `cirka$bytes_eq` tests, whose default
+    // calls a function called once that matches six more. Inlined, each
+    // test is `0` when the lengths differ and the extern comparison
+    // otherwise, and both select the rest of the chain: copying the rest
+    // into both doubles it at every level (2^16 copies, each small when it
+    // is made). Every path of case-of-case charges its copies to the
+    // binding, which may copy about its own size (06-ir.md §1.3).
+    let chain = |name: &str, first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {e}) (_ {}))",
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Bytes Int#) (lam ((s Bytes)) {e}))\n")
+    };
+    let src = format!(
+        "{BYTES_EQ}(extern key () Bytes)\n{}{}\
+         (def main Int# (prim add (pick (extern key)) (pick (extern key))))",
+        chain("more", 10, 6, "0"),
+        chain("pick", 0, 10, "(more s)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    // Inlining the comparison makes each test about three times as large;
+    // the copies add at most that much again, and a constant. Unbounded,
+    // the copies come to about 2^16 times the input.
+    assert!(
+        total <= 6 * start + 8 * opt::INLINE_SIZE,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    for k in 0..16 {
+        assert!(text.contains(&format!("\"key{k}\"")), "key{k}: {text}");
+    }
+}
+
+#[test]
+fn case_of_case_copies_of_conjunctions_are_bounded() {
+    // The same chain of tests `if lo < n && n < hi` (`&&` inlined: the
+    // `False` of either comparison selects the rest of the chain), eight
+    // in `g0` and eight in `g1`, called once from the default of `g0`.
+    let chain = |name: &str, first: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + 8).rev() {
+            let lo = 10 * k;
+            e = format!(
+                "(case (within n {lo} {}) (t{k} Bool) Int# ((False) {e}) ((True) {}))",
+                lo + 5,
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Int# Int#) (lam ((n Int#)) {e}))\n")
+    };
+    let src = format!(
+        "(data Bool () (False) (True))
+         (extern arg () Int#)
+         (def within (-> Int# Int# Int# Bool)
+           (lam ((n Int#) (lo Int#) (hi Int#))
+             (case (prim gt n lo) (c Int#) Bool
+               (0 (con False ()))
+               (_ (case (prim lt n hi) (d Int#) Bool
+                    (0 (con False ()))
+                    (_ (con True ())))))))
+         {}{}\
+         (def main Int# (prim add (g0 (extern arg)) (g0 (extern arg))))",
+        chain("g1", 8, "0"),
+        chain("g0", 0, "(g1 n)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        total <= 6 * start + 8 * opt::INLINE_SIZE,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    assert!(text.matches("(prim gt").count() >= 16, "{text}");
+}
