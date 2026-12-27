@@ -81,10 +81,20 @@ private prim primDenseRmsnorm :
     Unique (Dense c);
 private prim primDenseRopeCache :
   [implicit a : Type] ->
-    (lin u : Unique (Dense a)) -> Int -> Int -> Int -> Float -> Unique (Dense a);
+    (lin u : Unique (Dense a)) ->
+    Int ->
+    Int ->
+    Int ->
+    Float ->
+    Unique (Dense a);
 private prim primDenseRope :
   [implicit a : Type, implicit b : Type] ->
-    Dense a -> Int -> (lin u : Unique (Dense b)) -> Int -> Int -> Unique (Dense b);
+    Dense a ->
+    Int ->
+    (lin u : Unique (Dense b)) ->
+    Int ->
+    Int ->
+    Unique (Dense b);
 private prim primDenseDot :
   [implicit a : Type, implicit b : Type] -> Dense a -> Int -> Dense b -> Int -> Int -> Float;
 private prim primDenseGemv :
@@ -433,11 +443,7 @@ fn modify[implicit a : Type, FloatElem a](
 }
 
 -- `write`, or `OutOfBounds` with the array unchanged.
-fn tryWrite[implicit a : Type, FloatElem a](
-  lin u : Unique (Dense a),
-  i : Int,
-  x : Float
-) -> Out a {
+fn tryWrite[implicit a : Type, FloatElem a](lin u : Unique (Dense a), i : Int, x : Float) -> Out a {
   match lengthU u {
     (u, n) => if (i >= 0 && i < n) { Done (write u i x) } else { Failed OutOfBounds u };
   }
@@ -471,11 +477,7 @@ fn modifyI[implicit a : Type, IntElem a](
 }
 
 -- `writeI`, or `OutOfBounds` with the array unchanged.
-fn tryWriteI[implicit a : Type, IntElem a](
-  lin u : Unique (Dense a),
-  i : Int,
-  x : Int
-) -> Out a {
+fn tryWriteI[implicit a : Type, IntElem a](lin u : Unique (Dense a), i : Int, x : Int) -> Out a {
   match lengthU u {
     (u, n) => if (i >= 0 && i < n) { Done (writeI u i x) } else { Failed OutOfBounds u };
   }
