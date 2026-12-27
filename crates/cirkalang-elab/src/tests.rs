@@ -5917,3 +5917,174 @@ fn programs_have_no_matches_on_closed_calls() {
     }
     assert!(checked >= 2, "{checked} definitions of `Main`");
 }
+
+/// A statement of a `do` block of a monad other than `IO` is checked
+/// against `?m ?a` (the first argument of `>>=`). A match on a variable
+/// makes the metas of that type independent of the variable
+/// (`prune_refined`): `?m` was solved with the argument `?a` too, `\x0 x1
+/// x2 => ?m' x0 x2`, and where `?m` stands alone (the monad argument of
+/// `>>=`) the program kept `\x2 => Tagged s x2` with no parameter type,
+/// which the TT Lint refused (BUG-0285). The shapes that check a statement
+/// the same way: a `match`, a match on a tuple of variables, `x <- if`, an
+/// `else if` chain, a branch that is a `do` block, a nested `do`, and a
+/// monad without an index (`Maybe`).
+#[test]
+fn statement_match_in_a_do_block_of_a_user_monad() {
+    let e = elab_core_v2(
+        r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn say[implicit s : _](msg : String) -> Tagged s () { MkTagged (putStrLn msg) }
+
+fn count[implicit s : _](n : Int) -> Tagged s Int { MkTagged (pure n) }
+
+fn statementIf[implicit s : _](first : Bool) -> Tagged s Int do {
+  if (first) { say "first" } else { say "second" };
+  pure 1
+}
+
+fn statementMatch[implicit s : _](k : Int, a : Bool, b : Bool) -> Tagged s Int do {
+  match k {
+    0 => say "zero";
+    _ => say "other";
+  };
+  match (a, b) {
+    (True, True) => say "both";
+    _ => say "not both";
+  };
+  n <- if (a) { count 3 } else { count 4 };
+  _ <- if (b) { count 5 } else { count 6 };
+  if (a) { say "a" } else if (b) { say "b" } else { say "neither" };
+  if (b) do {
+    say "one";
+    say "two"
+  } else {
+    say "three"
+  };
+  do {
+    if (a) { say "inner a" } else { say "inner not a" };
+    say "inner end"
+  };
+  pure n
+}
+
+fn guardPos(n : Int, b : Bool) -> Maybe Int do {
+  if (b) { Just () } else { Nothing };
+  pure n
+}
+
+fn main() -> IO () do {
+  n <- runTagged (statementIf True : Tagged Int Int);
+  m <- runTagged (statementMatch 0 True False : Tagged Int Int);
+  print (n + m);
+  print (guardPos 3 True)
+}
+"#,
+    );
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A statement `if` whose branches are actions of different monads, or of
+/// one monad at different indices, is a type error at the second branch
+/// (E1200 with its source position), not an internal error (BUG-0285).
+#[test]
+fn statement_if_with_branches_of_different_monads_is_a_type_error() {
+    let tagged = r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn sayInt(msg : String) -> Tagged Int () { MkTagged (putStrLn msg) }
+
+fn sayBool(msg : String) -> Tagged Bool () { MkTagged (putStrLn msg) }
+"#;
+    let cases = [
+        format!(
+            "{tagged}\nfn mixed(first : Bool) -> Tagged Int Int do {{\n  \
+             if (first) {{ sayInt \"a\" }} else {{ sayBool \"b\" }};\n  pure 1\n}}\n\n\
+             fn main() -> IO () {{ pure () }}\n"
+        ),
+        "fn mixed(b : Bool) -> Maybe Int do {\n  \
+         if (b) { Just () } else { [()] };\n  pure 1\n}\n\n\
+         fn main() -> IO () { pure () }\n"
+            .to_string(),
+    ];
+    for src in &cases {
+        let e = elab_core_v2(src);
+        assert!(e.program.is_none(), "accepted:\n{src}");
+        assert!(
+            e.diags.iter().any(|d| d.is_error()
+                && d.code.as_deref() == Some("E1200")
+                && !d.labels.is_empty()),
+            "{:?}",
+            codes(&e)
+        );
+        assert!(
+            !e.diags.iter().any(|d| d.message.contains("TT Lint")),
+            "{:?}",
+            codes(&e)
+        );
+    }
+}
+
+/// Pruning in the renaming of a solution (`Ev::prune`): `?m1 x0 x2 =? List
+/// (?m2 x0 x1 x2)`, where `?m2` was made in the context `x0 x1` and is
+/// applied to `x2` too. `x1` is out of the scope of `?m1`, so `?m2 :=
+/// \y0 y1 => ?m3 y0` and `?m1 := \a b => List (?m3 a b)`: the solution of
+/// `?m2` does not take `x2`, which it passes on to `?m3`. Read back with the
+/// two variables of its context, it is `?m3 x0`, with no lambda whose
+/// parameter has no type (it was `\y2 => ?m3 x0 y2`, BUG-0285).
+#[test]
+fn pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments() {
+    use tt::{Elim, Head, Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let (m1, m2) = (metas.fresh(), metas.fresh());
+    let spine = |ls: &[u32]| -> Vec<Elim> {
+        ls.iter()
+            .map(|&l| Elim::App(Val::var(l), Icit::Expl))
+            .collect()
+    };
+    let lhs = Val::Neutral(Head::Meta(m1), spine(&[0, 2]));
+    let inner = Val::Neutral(Head::Meta(m2), spine(&[0, 1, 2]));
+    let rhs = Val::Data(g("Prelude.List"), vec![(inner, Icit::Expl)]);
+    assert!(ev.unify(3, &lhs, &rhs).is_ok());
+    assert!(ev.unify(3, &lhs, &rhs).is_ok(), "not equal once solved");
+    let sol = metas.get(m2).expect("?m2 is solved by pruning");
+    let args = vec![(Val::var(0), Icit::Expl), (Val::var(1), Icit::Expl)];
+    let read = ev.quote(3, &ev.apply_all(sol, args));
+    assert!(
+        !tt::term_any(&read, &mut |t| matches!(t, Term::Lam(..) | Term::Error)),
+        "{read:?}"
+    );
+}

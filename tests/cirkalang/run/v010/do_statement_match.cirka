@@ -1,0 +1,115 @@
+-- syntax: v2
+-- Statements that match on a variable in a `do` block of a monad other
+-- than `IO` (BUG-0285): an `if` whose branches call functions with an
+-- implicit index (`[implicit s : _]`, as `VkIO s` of `Vulkan`), a `match`,
+-- a match on a tuple of variables, `x <- if` and `_ <- if`, an `else if`
+-- chain, a branch that is a `do` block, a nested `do`, and the same in
+-- `Maybe`. Such a statement is checked against `m a` while the monad `m`
+-- is not known yet; the match made `m` independent of the variable with a
+-- solution that took `a` too, and the compiler stopped with an internal
+-- error. Every branch runs.
+module Main;
+
+data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn say[implicit s : _](msg : String) -> Tagged s () { MkTagged (putStrLn msg) }
+
+fn count[implicit s : _](n : Int) -> Tagged s Int do {
+  say ("count " ++ show n);
+  pure n
+}
+
+fn statementIf[implicit s : _](first : Bool) -> Tagged s Int do {
+  if (first) { say "if: first" } else { say "if: second" };
+  pure 1
+}
+
+fn statementMatch[implicit s : _](k : Int) -> Tagged s Int do {
+  match k {
+    0 => say "match: zero";
+    _ => say "match: other";
+  };
+  pure 2
+}
+
+fn statementTuple[implicit s : _](a : Bool, b : Bool) -> Tagged s Int do {
+  match (a, b) {
+    (True, True) => say "tuple: both";
+    _ => say "tuple: not both";
+  };
+  pure 3
+}
+
+fn boundIf[implicit s : _](first : Bool) -> Tagged s Int do {
+  n <- if (first) { count 4 } else { count 5 };
+  _ <- if (first) { count 6 } else { count 7 };
+  pure n
+}
+
+fn chain[implicit s : _](a : Bool, b : Bool) -> Tagged s Int do {
+  if (a) { say "chain: a" } else if (b) { say "chain: b" } else { say "chain: neither" };
+  pure 8
+}
+
+fn blockBranch[implicit s : _](first : Bool) -> Tagged s Int do {
+  if (first) do {
+    say "block: one";
+    say "block: two"
+  } else {
+    say "block: three"
+  };
+  pure 9
+}
+
+fn nested[implicit s : _](first : Bool) -> Tagged s Int do {
+  do {
+    if (first) { say "nested: first" } else { say "nested: second" };
+    say "nested: end"
+  };
+  pure 10
+}
+
+fn guardPos(n : Int, b : Bool) -> Maybe Int do {
+  if (b) { Just () } else { Nothing };
+  pure n
+}
+
+fn go(t : Tagged Int Int) -> IO () do {
+  n <- runTagged t;
+  printInt n
+}
+
+fn main() -> IO () do {
+  go (statementIf True);
+  go (statementIf False);
+  go (statementMatch 0);
+  go (statementMatch 7);
+  go (statementTuple True True);
+  go (statementTuple True False);
+  go (boundIf True);
+  go (boundIf False);
+  go (chain True False);
+  go (chain False True);
+  go (chain False False);
+  go (blockBranch True);
+  go (blockBranch False);
+  go (nested True);
+  go (nested False);
+  print (guardPos 11 True);
+  print (guardPos 11 False)
+}
