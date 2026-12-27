@@ -1116,6 +1116,7 @@ pub mod kind {
     pub const FOREIGN: u8 = 9;
     pub const MUTVAR: u8 = 10;
     pub const MVAR: u8 = 11;
+    pub const DENSE: u8 = 12;
 }
 
 /// Maximum arity of a function called through a closure (`apply`).
