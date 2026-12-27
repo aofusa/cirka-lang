@@ -422,6 +422,9 @@ pub(crate) fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    // That the program was compiled without the Core optimizations
+    // (BUG-0069).
+    em.emit_all(&out.warnings, &sm);
     // The header, once the program compiled (a user error, such as a
     // directory that does not exist, is reported, never a panic).
     if let (Some(path), Some(text)) = (&args.opts.emit_header, &header)
