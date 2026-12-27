@@ -21,7 +21,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 - [x] P4-4b: `Gui` の核と `Gui.Headless` のウィンドウ・台本の入力・仮想の時計・故障の注入。ライブラリの根 (`crates/cirka/src/lib.rs` の `lib_roots`)。試験 `gui_headless_frames`・`gui_headless_input`・`gui_headless_errors` (依存: P4-4a)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [x] P4-4c: 音声 (`Audio`・押し込み・統計) とヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク (`Chan`)。試験 `gui_headless_audio`・`gui_window_audio`・`gui_net_together` (依存: P4-4b)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [x] P4-4d: ランタイムの `cirka_main_thread_call` (`crates/cirka-runtime`)。macOS は最初のスレッドの頼みの繰り返し **[macOS だけの部分は CI ではクロスビルドだけ]**、Linux と Windows はそのまま呼ぶ。ランタイムの単体テストと IR のゲート
-- [ ] P4-4e: SDL3 の裏方 (`Gui.Sdl`・`Gui.Sdl.Sys`・`Gui.Sdl.Decode`)、`layout_check.c`、見本 (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と SPIR-V の語の並び。試験 `gui_sdl_decode`・`gui_sdl_programs_compile` (依存: P4-4c・P4-4d)
+- [x] P4-4e: SDL3 の裏方 (`Gui.Sdl`・`Gui.Sdl.Sys`・`Gui.Sdl.Decode`)、`layout_check.c`、見本 (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と SPIR-V の語の並び。試験 `gui_sdl_decode`・`gui_sdl_programs_compile` (依存: P4-4c・P4-4d)
 - [ ] P4-4f: クロスビルド。Windows (SDL3 の取得・`vulkan.lib`・見本のリンク・配置の検査) **[Windows だけ]**、macOS (`sdl3/`・配置の検査・`scripts/mac-gui-smoke.sh`) **[macOS だけ]**、成果物の検査、15-gpu-and-remote.md §3.2 の書き換え (依存: P4-4e)
 - [ ] P4-4g: 遠隔の任意の確認 (主のセッションが `scripts/remote.sh` で行い、結論を FEAT-0290 に書く) **[Windows・macOS の実機]** (依存: P4-4f)
 
@@ -47,3 +47,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 - 2026-12-27: P4-4e1 (P4-4e の前半。ウィンドウを開かない部分)。`Gui.Sdl.Sys` (SDL3 の関数・主スレッドの関数のアドレス・`mainThreadCall`・定数)、純粋な `Gui.Sdl.Decode` (`decodeEvent`、binary32 は整数の計算で正確に作る)、`lib/cirkalang/gui/sdl/layout_check.c` (`CHECK` の 150 行) を書いた。
   試験は `gui_sdl_decode` (期待出力は手書き)、`gui_sdl_layout_check_matches_the_library` (C のファイルとライブラリの定数が両方の向きで一致)、`fail/vulkan/gui_sound_escape` (`Sound s` がリージョンの外に出ない、E1200)。
   `SDL_EVENT_QUIT` も `CloseRequested` にした (設計 §5.1)。SDL3 の位置と番号は本物のヘッダでまだ確かめていない (P4-4f のクロスビルドで `layout_check.c` をコンパイルして確かめる)。`Gui.Sdl`・見本・`gui_sdl_programs_compile` は P4-4e2。
+- 2026-12-27: P4-4e2 (P4-4e の後半)。SDL3 の裏方 `Gui.Sdl` (`backend`・`delay`)、見本 3 つ (`tests/cirkalang/gui/`)、試験 `gui_sdl_programs_compile` (Core・MIR・LLVM IR を -O0 と -O2 で作り、`opt -passes=verify`。リンクしない) と `gui_sdl_sample_shaders_match_glslc` を書いた。実装で決めた細部は設計 §2.3・§5.1・§5.5・§8.2 に書いた:
+  レビューの要求で、`SDL_Init` の前に `SDL_QUIT_ON_LAST_WINDOW_CLOSE` を切り、1 回の閉じる操作が 1 つの `CloseRequested` になる (`Gui.Sdl.Sys` に `SDL_SetHint` を足した)。最小化の間の大きさは 0 × 0 (事象で追う)。SDL の不足は経過時間と再生したフレームの差の最大で近似する (§5.5)。
+  見本の SPIR-V の語は仮の値で、CI の bless の走りで `glslc` の語が入る。SDL3 のある机上と実機ではまだ動かしていない (P4-4f・P4-4g)。
+  起票: BUG-0318 (`currentExtent` が決まった面では最小化の 0 × 0 が効かない)、BUG-0319 (`Window` から作り直しの回数を読めないので、`gui_triangle` は大きさの変化の回数を印字する)。

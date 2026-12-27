@@ -65,6 +65,15 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
   - `Gui.Sdl.Decode`: `decodeEvent : Float -> List Int -> String -> Maybe Event` (画素の倍率・128 バイト・写した文字列)。128 バイトより短い並びと知らない種類は `Nothing`。各バイトは 256 の剰余で 0..255 に収めて読むので、どんな入力でも止まらない。
     裏方のために `eventType`・`eventTextInput`・`textTextOffset`・`textTextSize`・`eventSize` を公開する。裏方は `eventType` が `eventTextInput` のとき、次の SDL の呼び出しの前に `textTextOffset` のポインタの文字列を写す。
     位置・大きさ・種類の番号はすべて名前の付いた定数 (`keyScancodeOffset`・`keyModSize`・`eventKeyDown` など) で、`layout_check.c` がそれぞれを確かめる。整数の欄は `unsignedAt`・`signedAt` (1・2・4・8 バイト、リトルエンディアン。8 バイトの符号なしは `Int` に入らないので符号付きの値になる)、`float` の欄は `f32FromBits` (整数の計算で binary32 を正確に作る。NaN・無限大・−0.0 は 0.0) で読む。
+  - 実装 (P4-4e2) で決めた細部 (`Gui.Sdl`):
+    - 公開するのは `backend : Backend` (ウィンドウと音声) と `delay : Int -> IO ()` (`SDL_Delay`、ミリ秒。ウィンドウのない音声の見本が待つため) だけ。`Gui.Sdl.Sys` に `SDL_SetHint` と `SDL_Delay` を足した (どちらも定数を持たないので `layout_check.c` は変わらない)。
+    - ウィンドウを開く順: 領域 (144 バイト: 事象の 128、大きさの `int` 2 つ、面か拡張の数の出力 8) → ヒント → `SDL_Init(VIDEO | GAMEPAD)` → `SDL_CreateWindow` → `SDL_Vulkan_GetInstanceExtensions` (名前はすぐ写す)。途中の失敗は、作った物だけを逆の順に戻し、`SDL_GetError` を失敗の直後の往復で読む。ウィンドウや拡張の失敗も `NoWindowSystem (MkIOError 19)` にする。領域が取れないときは `Invalid`。
+    - 閉じる順: ゲームパッド → ウィンドウ → 領域 → `SDL_QuitSubSystem(VIDEO | GAMEPAD)` (`SDL_Quit` は呼ばない。音声の寿命は独立)。印を見て 1 回だけ。
+    - 最小化は事象で追う: `Minimized` で立て、`Restored` か `FocusGained` で落とす (最大化されていたウィンドウの復帰は `Restored` でなく `SDL_EVENT_WINDOW_MAXIMIZED` になりうるため、焦点も見る)。立っている間、大きさは 0 × 0。
+    - 1 回の `events` が取る事象は 1024 個まで (残りは次の回)。`wait` が受けた事象は、128 バイトと写した文字列のまま次の `events` の先頭に渡す。事象があれば `wait` は待たない。
+    - 画素の倍率は `events` の始めに 1 回求め、その回の事象すべてに使う。
+    - 音声の流れの関数は呼んだスレッドで直接呼ぶので、その誤りの文言も `mainThreadCall` を通さずに同じスレッドの `SDL_GetError` で読む。
+    - 面の `currentExtent` が決まっている面 (X11・macOS の MoltenVK など) では、WSI は面の源の大きさを見ず、最小化の 0 × 0 が効かない (BUG-0318)。Windows (最小化で `currentExtent` が 0 × 0) と Wayland (決まっていない) では裏方の 0 × 0 で足りる。
 
 ### 2.4 FEAT-1043・FEAT-1044 は先に片付けない
 
@@ -232,7 +241,8 @@ data Event {
   SDL の裏方は番号を写さずに渡せ、ヘッドレスの台本も同じ定数で書ける。ゲームは物理のキー (配列に依らない) を、文字の入力は `TextInput` を使う。
 - 座標は **ウィンドウの画像の画素** (左上が 0, 0)。高 DPI では SDL の座標 (点) に画素の倍率 (`SDL_GetWindowSizeInPixels` の幅 / `SDL_GetWindowSize` の幅、§2.3) を掛ける。スプライトの座標 (2.6.7) と同じ単位なので、マウスの位置にそのまま描ける。
 - ゲームパッドの軸の値は SDL の `Sint16` を 32767 で割り、−1..1 に収める。ゲームパッドは `PadAdded` のときに裏方が開き (`SDL_OpenGamepad`)、`PadRemoved` で閉じる。
-- **`SDL_EVENT_QUIT` も `CloseRequested` にする** (P4-4e1)。Ctrl-C (SIGINT)・macOS の Cmd-Q・ログアウトは `SDL_EVENT_QUIT` だけを送るので、写さないと繰り返しが終わらない。代わりに、最後のウィンドウを閉じると SDL3 は既定で `SDL_EVENT_WINDOW_CLOSE_REQUESTED` と `SDL_EVENT_QUIT` の両方を送るので、`CloseRequested` が 2 つ続くことがある。利用者は最初の 1 つで `Quit` を返せばよい。
+- **`SDL_EVENT_QUIT` も `CloseRequested` にする** (P4-4e1)。Ctrl-C (SIGINT)・macOS の Cmd-Q・ログアウトは `SDL_EVENT_QUIT` だけを送るので、写さないと繰り返しが終わらない。最後のウィンドウを閉じると SDL3 は既定で `SDL_EVENT_WINDOW_CLOSE_REQUESTED` と `SDL_EVENT_QUIT` の両方を送るので、そのままでは `CloseRequested` が 2 つ続き、「保存しますか」と聞いて続けるプログラムが、断った直後に 2 つ目を受ける。
+  そこで `Gui.Sdl` は `SDL_Init` の前にヒント `SDL_QUIT_ON_LAST_WINDOW_CLOSE` を `"0"` にする (`SDL_SetHint`、P4-4e2)。1 回の閉じる操作は 1 つの `CloseRequested` になる。Ctrl-C・Cmd-Q の `SDL_EVENT_QUIT` は今までどおり届き、`CloseRequested` になる。
 - 大きさの変化は `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` (画素) だけを `Resized` にし、`SDL_EVENT_WINDOW_RESIZED` (点) は飛ばす (1 つの変化に 1 つの `Resized`)。ホイールは倍率を掛けない。向きが反転 (`SDL_MOUSEWHEEL_FLIPPED`) なら `0.0 - x` で符号を変える (0 は −0 にしない)。
 
 ### 5.2 ウィンドウ
@@ -302,7 +312,9 @@ closeAudio : (lin a : Audio) -> IO ()
 - **形式は `f32` のインタリーブ** (ステレオなら L R L R …)。周波数は 8000..192000、チャネルは 1 か 2。それ以外は `Invalid`。標本の値は −1..1 に切り詰め、NaN は 0 にする。
 - **押し込みの待ち行列にする** (コールバックにしない、§6.3)。`pushAudio` は容量まで受け取り、受け取ったフレームの数を返す (残りは捨てずに利用者が次に押し込む)。待たない。長さがチャネル数の倍数でなければ `Invalid`。
   利用者は毎フレーム `queuedAudio` を見て、目標の遅れ (2〜3 フレーム分) まで足す。
-- **不足 (underrun)**: 待ち行列が空になると、装置は無音を出し続ける。止まらず、誤りにもならない。`audioStats` の不足の数に数える (ヘッドレスは正確、SDL は押し込みのときに待ち行列が空だった回の数で近似する)。
+- **不足 (underrun)**: 待ち行列が空になると、装置は無音を出し続ける。止まらず、誤りにもならない。`audioStats` の不足の数に数える (ヘッドレスは正確。SDL は不足を数えないので、下の規則で導く近似である)。
+- **SDL の統計の規則** (P4-4e2): 再生したフレーム = 押し込んだフレーム − 待ち行列のフレーム (`SDL_GetAudioStreamQueued` のバイト ÷ (4 × チャネル))。経過のフレーム = 流れを開いてからの時間 (`SDL_GetTicksNS`) × 周波数。不足 = (経過 − 再生) のこれまでの最大 (`audioStats` を呼んだときに更新する。減らない)。
+  正確ではない: 装置は待ち行列から自分の領域 (1 回分の大きさ) へ先に取るので、再生したフレームは実際に鳴ったものより最大でその 1 回分多く、不足はその分少なく出る。開いてから最初の押し込みまでの無音も不足に数える (ヘッドレスと同じ)。
 - `Audio` は線形な値で、`impl Release` で閉じる (捨てても漏れない。`Std.Net` のソケットと同じ)。欄の `AudioOps` は関数の表なので `many` にする (20-net-http.md §9.1 の `Conn` と同じ書き方)。
   SDL の裏方は `SDL_InitSubSystem(SDL_INIT_AUDIO)` を開くたびに、`SDL_QuitSubSystem` を閉じるたびに呼ぶ (SDL は数を数える)。ウィンドウと音声の寿命は独立である。
 - `Std.Dense` の `F32` の配列 (19-dense-simd.md) が入ったら、それを押し込む関数を足す (Phase 5)。今は `List Float` を裏方が `f32` の領域 (`mallocBytes`、作るときに容量分を 1 つ) に書いてから渡す。
@@ -432,11 +444,13 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 | プログラム | 内容 |
 |---|---|
-| `gui_triangle` | ウィンドウを開き、三角形 (P4-2b の `graphicsPipeline`) を N フレーム (引数、既定 120) 描いて閉じる。フレームの数・作り直しの回数・検証レイヤーの有無を印字し、最後のフレームの描画先を PNG に書く |
+| `gui_triangle` | ウィンドウを開き、三角形 (P4-2b の `meshPipeline`) を N フレーム (引数、既定 120) 描いて閉じる。フレームの数・描画の大きさが変わった回数 (`Window` から作り直しの回数を読めないため。BUG-0319)・検証レイヤーの有無を印字し、最後のフレームの描画先を `gui_triangle.png` に書く。2 つ目の引数 `--no-validation` で検証レイヤーを切る (入っていないホストのため) |
 | `gui_input_echo` | 届いた事象を 1 行ずつ印字する (キー・マウス・ゲームパッドの手の確認) |
 | `gui_audio_tone` | 440 Hz の正弦波を 1 秒押し込み、`audioStats` を印字する |
 
 - シェーダは GLSL から `glslc` で作った SPIR-V を `spirvWords` の語の並びとして CirkaLang のモジュールに置き、Linux の CI の試験で `glslc` の出力と一致することを確かめる (`vulkan_shader_copies_match_the_library` と同じ形)。クロスの側に C の補助も `glslc` も要らない。
+  実装 (P4-4e2): シェーダはライブラリの `mesh.vert`・`mesh.frag` の写し (`tests/cirkalang/gui/shaders/`)。語は見本の中の `-- BEGIN SPIR-V shaders/<file>` と `-- END SPIR-V shaders/<file>` の間に `fn <名前>() -> List (List Int)` (1 行に 6 語) で置く。試験 `gui_sdl_sample_shaders_match_glslc` が写しとライブラリの一致と、語と `glslc --target-env=vulkan1.0 -O` の出力の一致を確かめ、`CIRKA_BLESS=1` なら違う並びを書く。`glslc` が動かなければ語は確かめない。
+  見本はどれも `Backend` を受け取る関数に書き、`main` が `Gui.Sdl.backend` を渡す (`gui_audio_tone` は待ち方も受け取る。ヘッドレスなら `advanceAudio`)。
 - **Windows** (`ci-cross: windows-tests` の既存の流れを広げる。`.github/workflows/ci.yml` は変えない): `docker/Dockerfile.windows` の `tests` のステージが、
   - SDL3 の MSVC 用の開発パッケージ (`SDL3-devel-<版>-VC.zip`) を取得して SHA-256 を確かめ、
   - Vulkan のローダの取り込みライブラリ `vulkan.lib` (`vulkan-1.dll` を名指す) を、`Vulkan.Sys` の関数の一覧から作った `.def` で `llvm-dlltool` により作り (xwin の SDK に Vulkan はない。`link "vulkan"` の名前のまま使える)、
