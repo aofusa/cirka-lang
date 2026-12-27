@@ -698,6 +698,11 @@ fn an_error_ends_a_program_that_does_not_unwind() {
 #[test]
 #[ignore]
 fn out_of_bounds_without_unwinding() {
+    // What a program's startup does first on Windows: binary standard
+    // streams, so that the message ends with "\n" as a program's does, not
+    // with the "\r\n" of the UCRT's text mode (BUG-0331).
+    #[cfg(windows)]
+    crate::sys::process_setup();
     let _g = crate::test_lock();
     // SAFETY: an array of this test (the error ends the process first).
     unsafe {
