@@ -56,7 +56,10 @@ printf '\xfe\xffEND\n' | ./q_show | od -c               # 入力の EN が出力
   - 正しい UTF-8 の出力は前と同じで、仕事は線形。
   - テストは bb451a2 で失敗する。
 - 重大度は minor のまま。前のコードでも読み出しは範囲を検査するので、範囲の外は読まずに異常終了した (index out of bounds)。
-- 正しい UTF-8 の文字列の `show` の時間の前後の比較は、計算機が静かなときに Docker で測る (未計測)。
+- 2026-12-27: main b7cec28c に合わせた枝 (int/owner-0123-0124 e801336f) で、GitHub CI の IR のゲートと `ci-bench` を流した (run 52071701245、基準 main b7cec28c)。
+  - IR: 800 のうち 755 が同じ、45 が変化、2 が追加 (`show_invalid_utf8`)。変化したのは `show`・`print`・`Show` を使う CirkaLang の試験 22 本 (とその debug 版など) だけで、1 本あたり約 8.4 KB 増えた。aCHC と bench の IR は変わらない。selfhost は `show` を使わない。
+  - `ci-bench` (24 本): 実行時間の比の幾何平均 0.991、命令数 1.0044。印は `session` の 2 本だけで、IR が基準と同じなので揺れ (`ir.noisy`)。
+  - bench の IR が変わらないので、24 本のどれも文字列の `show` を通らない。正しい UTF-8 の文字列の `show` そのものの時間は、まだ測っていない (仕事が線形であることはレビューで確かめた)。
 
 ## メモ
 
