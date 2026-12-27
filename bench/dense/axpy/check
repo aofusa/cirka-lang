@@ -1,0 +1,4 @@
+check
+axpy n=7 sum=-4
+axpy n=20 sum=-40
+axpy n=100 sum=-200

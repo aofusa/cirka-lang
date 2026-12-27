@@ -35,6 +35,8 @@
 //!   `bench/http-server/server.cirka` is the exception: bench/run.sh does
 //!   not build it, tests/bench.rs builds it with the debug runtime, and the
 //!   gate hashes it like the others (release, -O2).
+//! - `bench/dense/*/main.cirka` (FEAT-0330): what `bench/dense/run.sh`
+//!   builds (`cirka build -O2`), hashed like the programs of `bench/*`.
 //!
 //! A suite program has the labels `<path>` (the release runtime at its last
 //! level), `<path>#debug` (the debug runtime), `<path>#tsan` (with the
@@ -162,13 +164,18 @@ fn programs() -> Vec<Case> {
             });
         }
     }
-    // The implementations that bench/run.sh builds with the CLIs.
-    let mut benches: Vec<_> = std::fs::read_dir(root.join("bench"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    // The implementations that bench/run.sh builds with the CLIs, and those
+    // of bench/dense/<name> that bench/dense/run.sh builds the same way.
+    let subdirs = |d: &Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let mut benches = subdirs(&root.join("bench"));
+    benches.extend(subdirs(&root.join("bench/dense")));
     benches.sort();
     for b in benches {
         for f in [

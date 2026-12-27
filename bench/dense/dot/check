@@ -1,0 +1,4 @@
+check
+dot n=16 sum=-16
+dot n=35 sum=-35
+dot n=100 sum=-100

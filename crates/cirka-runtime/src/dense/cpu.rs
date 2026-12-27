@@ -5,8 +5,9 @@
 //! - x86_64: `cpuid` leaf 1 (ECX: FMA bit 12, OSXSAVE bit 27, AVX bit 28,
 //!   F16C bit 29), leaf 7 (EBX: AVX2 bit 5) and `xgetbv(0)` (the XMM and YMM
 //!   states, bits 1 and 2). With all of them the AVX2 kernels run.
-//! - Other targets take the scalar kernels (the NEON kernels come with
-//!   FEAT-0329 U6).
+//! - aarch64: Advanced SIMD (NEON) is part of every AArch64 target Rust
+//!   supports, so the NEON kernels run without any examination (§8.5).
+//! - Other targets take the scalar kernels.
 //! - `CIRKA_DENSE_KERNELS=scalar` (read once, with the detection) pins the
 //!   scalar kernels; empty, `auto` or any other value means detection.
 //!
@@ -22,7 +23,7 @@ pub enum Path {
     Scalar,
     /// The x86_64 kernels with AVX2, FMA and F16C.
     Avx2,
-    /// The arm64 NEON kernels (FEAT-0329 U6).
+    /// The arm64 kernels with Advanced SIMD (NEON).
     Neon,
 }
 
@@ -135,9 +136,19 @@ pub fn detect() -> Path {
     choose_x86(report(), None)
 }
 
-/// The best kernels this CPU supports: the scalar ones until the NEON
-/// kernels exist (FEAT-0329 U6).
-#[cfg(not(target_arch = "x86_64"))]
+/// The best kernels this CPU supports: the NEON ones, since Advanced SIMD
+/// is part of the target (the module is compiled only with `neon`).
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+pub fn detect() -> Path {
+    Path::Neon
+}
+
+/// The best kernels this CPU supports: the scalar ones (no SIMD kernels
+/// for this target).
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 pub fn detect() -> Path {
     Path::Scalar
 }
@@ -272,6 +283,16 @@ mod tests {
         assert_eq!(choose_x86(none, None), Path::Scalar);
         // The variable pins the scalar kernels on a CPU with everything.
         assert_eq!(choose_x86(ALL, Some(b"scalar")), Path::Scalar);
+    }
+
+    /// On aarch64 the NEON kernels run unless the variable pins the scalar
+    /// ones (§8.5).
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn neon_is_always_there_on_aarch64() {
+        assert_eq!(detect(), Path::Neon);
+        assert_eq!(choose(None, detect()), Path::Neon);
+        assert_eq!(choose(Some(b"scalar"), detect()), Path::Scalar);
     }
 
     /// The detection agrees with the standard library's.
