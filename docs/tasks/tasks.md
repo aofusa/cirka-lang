@@ -487,7 +487,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0084](bugs/BUG-0084-bindgen-uncompilable-names.md) | `cirka bindgen` がコンパイルできない CirkaLang を出力する C の名前と型がある | done | minor | FEAT-0306, FEAT-0048, FEAT-0250 |
 | [BUG-0085](bugs/BUG-0085-extern-field-diagnostics-repeated.md) | extern の構造体のフィールドの未定義の型が、同じ所に 5 回報告される | done | minor | FEAT-0306, FEAT-0250 |
 | [BUG-0086](bugs/BUG-0086-bindgen-libclang-of-cirka-clang.md) | `CIRKA_LLVM_VERSION` の LLVM がないと、`CIRKA_CLANG` の LLVM の libclang があっても bindgen が libclang を読み込めない | done | minor | FEAT-0306, FEAT-0048, FEAT-1000 |
-| [BUG-0087](bugs/BUG-0087-achc-bindgen-names.md) | `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する | todo | minor | FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084 |
+| [BUG-0087](bugs/BUG-0087-achc-bindgen-names.md) | `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する | done | minor | FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084 |
 | [BUG-0088](bugs/BUG-0088-nested-lambda-parameter-types.md) | 注釈のない入れ子のラムダをその場で適用すると、内側の仮引数の型が解けない | todo | minor | BUG-0083, FEAT-0306 |
 | [BUG-0089](bugs/BUG-0089-legacy-parser-binder-retries.md) | legacy の構文解析が、入れ子の `(x : (y : …))` に指数的な時間をかける | todo | minor | BUG-0069, FEAT-0306 |
 | [BUG-0110](bugs/BUG-0110-to-v2-deep-nesting-quadratic.md) | `cirka fmt --to-v2` が、数千段の入れ子の legacy の宣言で、E1012 を出すまでに段数の 2 乗の時間とメモリを使う | todo | minor | FEAT-0306, BUG-0069, BUG-0089 |
@@ -533,16 +533,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0199](bugs/BUG-0199-export-type-walk-exponential.md) | 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる | done | minor | FEAT-0313, BUG-0194 |
 | [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
 | [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | done | major | FEAT-0053 |
-| [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | todo | minor | FEAT-0053, BUG-0203 |
-| [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
+| [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | done | minor | FEAT-0053, BUG-0203 |
+| [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | done | minor | FEAT-1046, FEAT-0262 |
 | [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
 | [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
 | [BUG-0212](bugs/BUG-0212-fmt-flat-operator-breaks.md) | `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る | done | minor | FEAT-0306, FEAT-0320 |
 | [BUG-0213](bugs/BUG-0213-musttail-wide-results.md) | 結果が多い関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する | done | major | FEAT-0065, FEAT-0319 |
 | [BUG-0214](bugs/BUG-0214-ci-runner-killed-by-runaway-app.md) | app のテストが暴走すると、CI のランナーがメモリを使い切って止まり、ログも残らない | done | major | FEAT-0325 |
-| [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
+| [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | done | minor | FEAT-0326 |
 | [BUG-0220](bugs/BUG-0220-show-float-cut-at-64-bytes.md) | `show` と `print` の `Float` は、位取りの形が 64 バイトを越えると黙って切れる | done | major | FEAT-0320 |
-| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
+| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | done | minor | FEAT-0319 |
 | [BUG-0250](bugs/BUG-0250-checker-runs-closed-test-computations.md) | 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす | done | major | FEAT-0325 |
 | [BUG-0251](bugs/BUG-0251-demanded-evaluation-copies-values.md) | 型検査の要求された評価は値を共有せずに写すので、燃料の内でもメモリが指数的に増えうる | todo | minor | BUG-0250 |
 | [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
@@ -550,6 +550,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | done | major | FEAT-0314 |
 | [BUG-0271](bugs/BUG-0271-mir-verifier-jump-redefines-owned-params.md) | MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す | done | minor | FEAT-0316 |
 | [BUG-0272](bugs/BUG-0272-mir-perceus-let-discard-leak.md) | `cirka-mir` の Perceus が `let _` の所有の結果を解放しない | done | minor | FEAT-0316, BUG-0271 |
-| [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | todo | major | FEAT-0318, BUG-0255 |
+| [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | done | major | FEAT-0318, BUG-0255 |
+| [BUG-0284](bugs/BUG-0284-lifted-local-named-like-a-worker.md) | λ 持ち上げた局所関数の名前が worker の名前と重なると、元の関数が分割されない | done | minor | BUG-0281 |
+| [BUG-0286](bugs/BUG-0286-trait-method-names-like-workers.md) | トレイトのメソッドの名前が `w`・`c`・`io` だと、Core で worker の名前の形になる | todo | minor | BUG-0284 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

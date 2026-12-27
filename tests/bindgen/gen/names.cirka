@@ -10,6 +10,10 @@ extern "C" where
 
   _6f : (_7p : CInt) -> (x_y : CInt) -> IO CInt
 
+  dynamic : (x : CInt) -> IO CInt
+
+  wrapper : (x : CInt) -> IO CInt
+
   struct T_u where
     f_g_ : CInt
     f_g : CInt
@@ -20,11 +24,18 @@ extern "C" where
   enum E_num : CUInt where
     E_A = 1
     B_c = 2
+    E_A_ = 3
+    B_c_ = 4
 
   const K_1 : CInt = 3
 
+  const K_1_ : CInt = 5
+
   struct C_1abc where
     x : CInt
+
+  struct C_1abc_ where
+    y : CInt
 
   enum C_2e : CUInt where
     C_3c = 1

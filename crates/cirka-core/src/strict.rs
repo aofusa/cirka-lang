@@ -292,6 +292,23 @@ pub fn lambda_lift(p: &mut Program, next: &mut u32) -> usize {
     lifted
 }
 
+/// The top-level name of local function `local` of `owner`, the `k`th
+/// candidate (`k` from 1): `owner$local`, then `owner$local2`, …. A name
+/// in a form the splits give their workers ([`crate::ww::is_split_form`])
+/// gets a `_` at its end, so that no lifted function passes for a worker
+/// and its owner for a wrapper (BUG-0284, ADR-362).
+pub fn lifted_name(owner: &str, local: &str, k: usize) -> String {
+    let mut name = if k == 1 {
+        format!("{owner}${local}")
+    } else {
+        format!("{owner}${local}{k}")
+    };
+    if crate::ww::is_split_form(&name) {
+        name.push('_');
+    }
+    name
+}
+
 /// A `let(rec)` group and its body.
 type Group = (Vec<(Binder, Expr)>, Expr);
 
@@ -430,11 +447,11 @@ impl Lifter<'_> {
         // its dictionary arguments.
         let mut heads = Vec::new();
         for ((b, _), (_, dicts, _, _)) in bs.iter().zip(&owns) {
-            let mut name = format!("{}${}", self.owner, b.id.name);
+            let mut name = lifted_name(&self.owner, &b.id.name, 1);
             let mut k = 1;
             while self.names.contains(&name) {
                 k += 1;
-                name = format!("{}${}{k}", self.owner, b.id.name);
+                name = lifted_name(&self.owner, &b.id.name, k);
             }
             self.names.insert(name.clone());
             heads.push((b.id.id, name, dicts.len()));

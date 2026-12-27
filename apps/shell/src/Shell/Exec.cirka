@@ -4,9 +4,10 @@
 -- writes into a pipe, the pipe is made; the parent closes the ends it gave
 -- away as soon as the stage is started, so the reader sees the end of the
 -- input when the writers are done. The pipes and the opened files are
--- close-on-exec, and the child gets only the descriptors the `dup2`
--- actions name. A builtin in a pipeline runs in the shell, but what it
--- changes (`cd`, `export`, `exit`) is dropped, as in a subshell.
+-- close-on-exec and 10 or above, and the child gets only the descriptors
+-- the `dup2` actions name and those the shell inherited. A builtin in a
+-- pipeline runs in the shell, but what it changes (`cd`, `export`, `exit`)
+-- is dropped, as in a subshell.
 module Shell.Exec;
 
 import Shell.Ast;
@@ -338,7 +339,8 @@ fn openFlags(kind : RedirKind) -> Int {
 -- redirections to do and the descriptors to close afterwards, or the
 -- message of the first redirection that cannot be done (the files opened
 -- are closed). `known` are the descriptors the earlier redirections define:
--- `n>&m` needs `m` to be one of them or a standard descriptor.
+-- `n>&m` needs `m` to be one of them, a standard descriptor or one open in
+-- the shell.
 fn openRedirs(
   sh : Sh,
   redirs : List Redir,
@@ -349,11 +351,14 @@ fn openRedirs(
   match redirs {
     [] => pure (Ok (reverse acc, opened));
     rd :: rest => match rd {
-      Dup a b => if (isDefined b known) {
-        openRedirs sh rest (MkRes a b :: acc) opened (a :: known)
-      } else do {
-        closeAll opened;
-        pure (Err (showInt b ++ ": Bad file descriptor"))
+      Dup a b => do {
+        ok <- isDefined b known;
+        if (ok) {
+          openRedirs sh rest (MkRes a b :: acc) opened (a :: known)
+        } else do {
+          closeAll opened;
+          pure (Err (showInt b ++ ": Bad file descriptor"))
+        }
       };
       ToFile fd kind parts => do {
         let path = expandOne sh parts;
@@ -369,9 +374,19 @@ fn openRedirs(
   }
 }
 
--- Whether the descriptor is one a command has: a standard one, or made by an
--- earlier redirection (the shell's own descriptors are not).
-fn isDefined(fd : Int, known : List Int) -> Bool { fd <= 2 || memberInt fd known }
+-- Whether the descriptor is one a command has: a standard one, one made by
+-- an earlier redirection, or one from 3 to 9 open in the shell (inherited
+-- from its parent). The shell's own descriptors are 10 or above, so a
+-- command cannot reach them.
+fn isDefined(fd : Int, known : List Int) -> IO Bool {
+  if (fd <= 2 || memberInt fd known) {
+    pure True
+  } else if (fd <= 9) {
+    isOpenFd fd
+  } else {
+    pure False
+  }
+}
 
 -- ---- programs ----
 

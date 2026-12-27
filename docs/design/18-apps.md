@@ -70,6 +70,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - 異常終了 (クラッシュ) は失敗にし、bless しない。クラッシュは 2 つある。(1) シグナルで死んだ (`ExitStatus::signal()` が値を持つ。`exit 255` のような 128 以上の終了コードは、プログラムが返したただのコードでクラッシュではない)。(2) ランタイムが続けられずに終えた旨を標準エラーに 1 行で書いた (`stack overflow` (終了コード 2)・`segmentation fault`・`out of memory`・`internal error: …`・`cirka debug runtime: …`・`cannot create a thread` など、`io::fatal` のメッセージ。ランタイムが自分で `_exit` するので、シグナルにならない)。異常終了を期待するケースだけ、`.opts` に `signal: ok` と書く (valgrind は異常終了を誤りと数えるので `memcheck: skip` も要る)。
 - タイムアウトを超えたケースは、プロセスを止めて失敗にする (valgrind の実行は 5 倍まで待つ)。
 - ハーネスは、1 つのプロセスの標準出力と標準エラーを、それぞれ 16 MiB までしか受け取らない。超えたらプロセスを止めて失敗にする (終わらないループの出力でハーネスのメモリを使い切らないため。BUG-0214)。`cirka` の実行 (`#build`・`#test` など) も同じ。
+- ハーネスは、プログラム (とコンパイラなどの道具) を新しいプロセスグループで起動する (BUG-0215、ADR-363)。止めるときはグループごと止め、プログラムが終わったあとも、グループに残ったプロセスを止める。読む側は、プログラムが終わってから 5 秒だけ待つ。それでもパイプが閉じなければ (後ろのジョブが標準出力か標準エラーを持っている)、グループを止め、読めた分を示して「ケースが起動したプロセスが出力を持ったままである」として失敗にする (結果は時間に左右されない)。パイプを閉じた後ろのジョブは、止めるだけで失敗にしない。
 
 **リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`main` から返るときも、`exit`・`Std.Process.exitWith`・panic で終わるときも数える (ランタイムの `exit_sequence`)。`exit` の時点で呼び出し元に生きているオブジェクトもリークとして報告されるので、`exit` は `main` の最後に 1 回だけ、ほかの値をすべて解放した状態で呼ぶ (エラーの経路も同じ。`ok` の見本の `fail` がその形である)。
 スレッドが動いたままだとリーク検査が飛ばされ、`cirka: leak check skipped: N threads still running` が標準エラーに出る。何も確かめていないので、これもリークと同じく失敗にする (bless もしない)。終わる前にスレッドを join する。
@@ -127,7 +128,7 @@ POSIX `sh` の部分集合で、次を扱う。
 - 展開: `$NAME`・`${NAME}`・`$?`・`$#`・`$0` `$1` ...。引用していない展開の値は、空白で語に分ける (`X="a b"; echo $X` は 2 語。空の値は 0 語)。引用した展開は分けない。波かっこ・チルダ・パス名の展開はしない。
 - 代入: `NAME=value` (コマンドの前に並べると、そのコマンドの環境だけに足す。コマンドがなければシェルの変数になる)、`export NAME[=value]`、`unset NAME`。
 - リスト: `;`・改行・`&&`・`||` (左結合。`&&` と `||` は同じ強さ。`|`・`&&`・`||` の後の改行は続きの行になる)、パイプライン `a | b | c` (状態は最後の段のもの)。
-- リダイレクト: `<` `>` `>>`、`n<` `n>` `n>>` (`n` は 1 桁)、`n>&m` (`2>&1`・`1>&2`・`>&2` など)。左から順に効く (`2>&1 >f` と `>f 2>&1` は違う)。`n>&m` の `m` は、標準の記述子 (0〜2) か、前のリダイレクトが作った記述子でなければならない (シェル自身が開いている記述子は含めない。そうでなければ `m: Bad file descriptor` で状態 1)。親から受け継いだ 3〜9 の記述子も拒む (sh は書く。BUG-0221)。対象の語は展開するが分けない。
+- リダイレクト: `<` `>` `>>`、`n<` `n>` `n>>` (`n` は 1 桁)、`n>&m` (`2>&1`・`1>&2`・`>&2` など)。左から順に効く (`2>&1 >f` と `>f 2>&1` は違う)。`n>&m` の `m` は、標準の記述子 (0〜2)、前のリダイレクトが作った記述子、またはシェルで開いている記述子 (親から受け継いだ 3〜9) でなければならない (そうでなければ `m: Bad file descriptor` で状態 1)。シェル自身が開く記述子はすべて 10 以上にあるので、`m` (1 桁) は届かない (ADR-365)。対象の語は展開するが分けない。
 - 組込み: `cd [DIR]`・`pwd`・`exit [N]`・`echo [-n] ARG...`・`env` (引数があれば外部の `env`)・`export`・`unset`・`true`・`false`・`:`。
 - 外部のコマンド: 名前に `/` があればそのまま (なければ `No such file or directory` で 127、ディレクトリなら `Is a directory`、実行権限がなければ `Permission denied` で 126)、なければ `PATH` (なければ `/usr/local/bin:/usr/bin:/bin`) の順に探す (ディレクトリと実行できないファイルは飛ばす。見つからなければ `command not found` で 127)。`#!` のない実行ファイル (`ENOEXEC`) は `/bin/sh` で動かす。起動できなければ 126。終了コードは 0〜255 で、シグナルで終わったときは 128 + シグナル。
 
@@ -138,8 +139,8 @@ POSIX `sh` の部分集合で、次を扱う。
 
 `Std.Process` はファイルへのリダイレクトも 2 つの子の接続もできないので、`Shell.Sys` に `extern "C"` を集めた (ADR-300)。
 
-- `pipe2` (close-on-exec) と `open` (可変長の `mode` を持つ。close-on-exec) で、パイプとリダイレクトの対象のファイルを親が開く。開けなければ `cirka-sh: FILE: No such file or directory` を出し、コマンドは動かさずに状態 1 にする。
-- `posix_spawn` と `posix_spawn_file_actions_adddup2` で、子の 0・1・2 に記述子を写す。`fork` は使わない。子に渡るのは `dup2` で名指した記述子だけなので、パイプの端が子に漏れず、読み手が EOF を見られる。
+- `pipe2` (close-on-exec) と `open` (可変長の `mode` を持つ。close-on-exec) で、パイプとリダイレクトの対象のファイルを親が開く。開いた記述子は `fcntl(F_DUPFD_CLOEXEC, 10)` (`open` と同じく可変長の引数) で 10 以上へ移し、元を閉じる (一時ファイルも同じ。ADR-365)。`n>&m` の `m` が開いているかは `fcntl(m, F_GETFD)` で見る。開けなければ `cirka-sh: FILE: No such file or directory` を出し、コマンドは動かさずに状態 1 にする。
+- `posix_spawn` と `posix_spawn_file_actions_adddup2` で、子の 0・1・2 に記述子を写す。`fork` は使わない。シェルが開いた記述子で子に渡るのは `dup2` で名指したものだけなので、パイプの端が子に漏れず、読み手が EOF を見られる (親から受け継いだ記述子は、sh と同じく子にも渡る)。
 - `waitpid` で全部の子を待つ (`EINTR` なら繰り返す)。`access(X_OK)` で `PATH` を探す。`write` で、パイプへ組込みの出力を書く。
 - 環境は `/proc/self/environ` から起動時に 1 度読み (`Std.Env` に一覧がない)、シェルの変数の表 (書き出したものに印) として持つ。子の環境はその表から作る (`envp`)。`setenv` は使わない。
 - `posix_spawn` に渡す `argv` と `envp` は、NUL 区切りの 1 つの文字列 (`withCString`) の中の各文字列の番地を `mallocBytes` の表に書いて作り、呼び出しの後に全部解放する。
@@ -154,7 +155,7 @@ POSIX `sh` の部分集合で、次を扱う。
 
 ### 2.5 テスト
 
-`apps/shell/tests/cases/` に、各構文と各誤りのケースがある (`-c`・スクリプトの `.setup/`・標準入力・`.environ`・リダイレクト先の `.files/`)。外部のコマンドは CI のイメージの `cat` `tr` `sort` `wc` `head` `printf` `printenv` だけを使う。ソースの `test` に、字句解析・構文解析・展開・環境の読み込み・終了状態の復号がある。環境の全体を出すケース (`env_builtin`・`env_prefix_builtin`) は、valgrind の実行で環境が変わりうるので `memcheck: skip` にしてある。 shebang のないスクリプトを `/bin/sh` で動かすケース (`exec_without_shebang`) も valgrind では動かさない: glibc の `posix_spawn` は子を `CLONE_VM | CLONE_VFORK` で作り、`execve` の誤りを共有のメモリで親に返すが、valgrind はこの clone を fork として動かすので、`ENOEXEC` が親に届かず (`posix_spawn` は成功を返し、子が 127 で終わる)、`/bin/sh` への切り替えが起きない。ネイティブの実行がこの道を検査する。
+`apps/shell/tests/cases/` に、各構文と各誤りのケースがある (`-c`・スクリプトの `.setup/`・標準入力・`.environ`・リダイレクト先の `.files/`)。外部のコマンドは CI のイメージの `cat` `tr` `sort` `wc` `head` `printf` `printenv` だけを使う。ソースの `test` に、字句解析・構文解析・展開・環境の読み込み・終了状態の復号がある。環境の全体を出すケース (`env_builtin`・`env_prefix_builtin`) は、valgrind の実行で環境が変わりうるので `memcheck: skip` にしてある。 shebang のないスクリプトを `/bin/sh` で動かすケース (`exec_without_shebang`) も valgrind では動かさない: glibc の `posix_spawn` は子を `CLONE_VM | CLONE_VFORK` で作り、`execve` の誤りを共有のメモリで親に返すが、valgrind はこの clone を fork として動かすので、`ENOEXEC` が親に届かず (`posix_spawn` は成功を返し、子が 127 で終わる)、`/bin/sh` への切り替えが起きない。ネイティブの実行がこの道を検査する。受け継いだ記述子へのリダイレクトのケース (`redirect_inherited_fd`) は、ハーネスが記述子を渡せないので、`3>f.txt /proc/self/exe -c '...'` で子のシェルを動かして確かめる。valgrind の下では `/proc/self/exe` が valgrind 自身を指しうるので、これも valgrind では動かさない。
 
 ### 2.6 限界
 

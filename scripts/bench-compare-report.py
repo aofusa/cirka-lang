@@ -16,7 +16,9 @@ the files the script writes:
     args_cg     the arguments of the callgrind runs
     pass1.json  hyperfine, `base` then `head`; pass2.json: `head` then `base`
     wall        ok | skipped: <why>
-    ir_base ir_head   the callgrind instruction counts, or timeout | error
+    ir_base ir_head   the callgrind instruction counts (several, space
+                separated, for a noisy program), or timeout | error
+    ir_noisy    present for a noisy program: the number of runs per side
     cg          ok | timeout | skipped | error
     kind        `http`: the program is the HTTP server, with `rounds.tsv`
                 (tree, round, requests/s, p99 in microseconds); the odd
@@ -32,7 +34,14 @@ only flagged:
                         of the two passes: the slowdown is outside the
                         spread between the passes
                `noisy`  the ratio is above the flag but a pass is not
-  instructions `slow`   the ratio is above the flag (default 1.01)
+  instructions `slow`   the ratio is above the flag (default 1.01). A program
+                        marked noisy (`ir_noisy`, from bench/<name>/ir.noisy:
+                        its threads hand work over, so the count moves from
+                        run to run) is measured several times on each side
+                        and is `slow` only when the lowest head count is
+                        above the highest base count times the flag; its
+                        ranges overlapping, or being closer than the flag,
+                        is not a slowdown (BUG-0205)
 
 Standard library only.
 """
@@ -110,6 +119,30 @@ def wall_entry(passes, flag, unit_scale):
     }
 
 
+def ir_entry(bs, hs, noisy, ir_flag):
+    """The instruction counts of one program: BS and HS are the counts of the
+    base and the head (one each, or several for a noisy program).
+
+    Unmarked: `slow` when head / base is above IR_FLAG. Noisy: `slow` when
+    the lowest head count is above the highest base count times IR_FLAG."""
+    b, h = statistics.median(bs), statistics.median(hs)
+    ratio = h / b if b else float("inf")
+    if noisy:
+        slow = min(hs) > max(bs) * ir_flag
+    else:
+        slow = ratio > ir_flag
+    return {
+        "base": int(b),
+        "head": int(h),
+        "ratio": ratio,
+        "noisy": noisy,
+        "base_range": [min(bs), max(bs)],
+        "head_range": [min(hs), max(hs)],
+        "runs": [len(bs), len(hs)],
+        "flag": "slow" if slow else None,
+    }
+
+
 def program(res, label, wall_flag, ir_flag):
     entry = {
         "label": label,
@@ -143,14 +176,10 @@ def program(res, label, wall_flag, ir_flag):
         entry["wall_note"] = read(os.path.join(res, "wall"), "not measured")
     cg = read(os.path.join(res, "cg"))
     if cg == "ok":
-        b, h = int(read(os.path.join(res, "ir_base"))), int(read(os.path.join(res, "ir_head")))
-        ratio = h / b if b else float("inf")
-        entry["ir"] = {
-            "base": b,
-            "head": h,
-            "ratio": ratio,
-            "flag": "slow" if ratio > ir_flag else None,
-        }
+        bs = [int(x) for x in read(os.path.join(res, "ir_base")).split()]
+        hs = [int(x) for x in read(os.path.join(res, "ir_head")).split()]
+        noisy = os.path.exists(os.path.join(res, "ir_noisy"))
+        entry["ir"] = ir_entry(bs, hs, noisy, ir_flag)
     elif cg:
         entry["ir_note"] = cg
         if cg == "error":
@@ -181,7 +210,15 @@ def summary_line(e):
     else:
         parts.append(f"wall {e.get('wall_note', '-')}")
     if i:
-        parts.append(f"Ir {fmt_ratio(i['ratio'])}" + (" SLOW" if i["flag"] else ""))
+        noisy = (
+            f" [noisy {i['base_range'][0]:,}-{i['base_range'][1]:,} to "
+            f"{i['head_range'][0]:,}-{i['head_range'][1]:,}]"
+            if i["noisy"]
+            else ""
+        )
+        parts.append(
+            f"Ir {fmt_ratio(i['ratio'])}{noisy}" + (" SLOW" if i["flag"] else "")
+        )
     else:
         parts.append(f"Ir {e.get('ir_note', '-')}")
     return f"{head} {'  '.join(parts)}"
@@ -194,7 +231,10 @@ def markdown(entries, base, head, wall_flag, ir_flag):
         f"- base: `{base}`",
         f"- head: `{head}`",
         f"- flags: wall-clock ratio above {wall_flag:.2f} in both passes (`slow`), "
-        f"above it in the pooled median only (`noisy`); instructions ratio above {ir_flag:.2f}",
+        f"above it in the pooled median only (`noisy`); instructions ratio above {ir_flag:.2f} "
+        f"(a program marked `ir.noisy` is measured several times on each side: its base and "
+        f"head Ir are the medians, shown with the ranges, and it is flagged only when the lowest "
+        f"head count is above the highest base count times {ir_flag:.2f})",
         "- ratio = head / base; above 1 is slower. For `http-server` the time is "
         "microseconds per request (1 / requests per second).",
         "- instructions (Ir): callgrind on `args.small` with the system allocator "
@@ -226,7 +266,14 @@ def markdown(entries, base, head, wall_flag, ir_flag):
         else:
             wall_cells = f"- | - | - | {e.get('wall_note', '-')}"
         if i:
-            ir_cells = f"{i['base']:,} | {i['head']:,} | {fmt_ratio(i['ratio'])}"
+            if i["noisy"]:
+                ir_cells = (
+                    f"{i['base']:,} (noisy: {i['base_range'][0]:,} to {i['base_range'][1]:,}) | "
+                    f"{i['head']:,} (noisy: {i['head_range'][0]:,} to {i['head_range'][1]:,}) | "
+                    f"{fmt_ratio(i['ratio'])}"
+                )
+            else:
+                ir_cells = f"{i['base']:,} | {i['head']:,} | {fmt_ratio(i['ratio'])}"
         else:
             ir_cells = f"- | - | {e.get('ir_note', '-')}"
         args = e["args"] or "none"
@@ -251,6 +298,12 @@ def markdown(entries, base, head, wall_flag, ir_flag):
     if irs:
         gm = statistics.geometric_mean(irs)
         out.append(f"- instructions: geometric mean of the ratios {gm:.4f}, worst {max(irs):.4f}")
+    noisy_rows = [e for e in entries if e["ir"] and e["ir"]["noisy"]]
+    if noisy_rows:
+        out.append(
+            "- noisy instruction counts (ranges over several runs): "
+            + ", ".join(f"`{e['label']}`" for e in noisy_rows)
+        )
     if flagged:
         out.append("- flagged: " + ", ".join(f"`{e['label']}`" for e in flagged))
     else:
@@ -263,7 +316,37 @@ def markdown(entries, base, head, wall_flag, ir_flag):
     return "\n".join(out)
 
 
+def self_test():
+    """The flag rule of the instruction counts (BUG-0205); run by
+    `python3 -I scripts/bench-compare-report.py --self-test`, from the Rust
+    test `the_bench_report_ir_flag_rule_self_test` in tests/cross_build.rs."""
+    flag = 1.01
+    f = lambda bs, hs, noisy: ir_entry(bs, hs, noisy, flag)["flag"]
+    # Unmarked: one count each, the ratio against the flag, as before.
+    assert f([1000], [1011], False) == "slow"
+    assert f([1000], [1010], False) is None
+    assert f([1000], [900], False) is None
+    # Marked, the ranges overlap: never flagged, whatever the medians say.
+    assert f([55, 60, 56], [58, 57, 61], True) is None
+    assert f([100, 100, 100], [100, 120, 130], True) is None
+    # Marked, the head wholly above the base by more than the flag: flagged.
+    assert f([1000, 1010, 1005], [1030, 1040, 1035], True) == "slow"
+    # Marked, wholly above but within the flag (1010 * 1.01 = 1020.1): not.
+    assert f([1000, 1010, 1005], [1020, 1025, 1030], True) is None
+    # Marked, the head below the base: not flagged.
+    assert f([1000, 1010, 1005], [900, 910, 905], True) is None
+    # The same counts, unmarked, are judged by the medians.
+    assert f([55_222_996], [58_451_317], False) == "slow"
+    assert f([55_222_996, 59_915_580, 56_286_065], [58_451_317, 57_899_136, 58_869_134], True) is None
+    e = ir_entry([1, 3, 2], [4, 6, 5], True, flag)
+    assert e["base_range"] == [1, 3] and e["head_range"] == [4, 6] and e["runs"] == [3, 3]
+    print("bench-compare-report: self-test ok")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     ap = argparse.ArgumentParser()
     ap.add_argument("res")
     ap.add_argument("out")

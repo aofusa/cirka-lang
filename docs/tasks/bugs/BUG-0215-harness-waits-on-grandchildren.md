@@ -1,6 +1,6 @@
 # BUG-0215: app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: BUG-0214 のレビュー (`tests/apps.rs` の `run_process`) (2026-12-25)
 - 関連: FEAT-0326, BUG-0214, FEAT-0319
@@ -23,9 +23,24 @@
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`apps_harness_machinery` に、後ろのジョブを残すスクリプト)
-- [ ] 修正 (子を新しいプロセスグループで起動し (`process_group(0)`)、止めるときはグループに `kill` する。子が終わったあとの `join` に期限を付ける)
+- [x] 回帰テストを追加 (`apps_harness_machinery` に、後ろのジョブを残すスクリプト)
+- [x] 修正 (子を新しいプロセスグループで起動し (`process_group(0)`)、止めるときはグループに `kill` する。子が終わったあとの `join` に期限を付ける)
 
 ## メモ
 
-- 今のケースには当たるものがない (CI でシェルのケースはすべて短い時間で終わる)。Phase 3 では直さずに残す。
+- 今のケースには当たるものがない (CI でシェルのケースはすべて短い時間で終わる)。
+- 修正 (ADR-363): testkit の `run_with_stdin_timeout`・`run_group_with_timeout` と `tests/apps.rs` の `run_process` が、子を `process_group(0)` で起動し、タイムアウト・出力の上限・終了のあとにグループへ `kill` する。終わったあとの読み手は `PIPE_GRACE` (5 秒) だけ待ち、閉じなければグループを止めて `ErrorKind::ResourceBusy` で、読めた分つきで返す。ケースは「a process started by the case still holds its output」で失敗する。
+- 読む側は共有バッファに書くので、読み手が終わらなくても読めた分を返せる。
+- 回帰テスト: `apps_harness_machinery` の `holder`・`quiet` ケースと、testkit の 2 つの単体テスト。CI での結果待ち。
+- `run_with_stdin` (時間の制限のないもの) は変えていない。
+- 割り切り (a): グループは、リーダーを回収したあとに止める。グループがすでに空なら、pgid が数ミリ秒のうちに別のプロセスに再利用されうる (理論上)。std は回収せずに終了を見ることができず、libc には依存しない。
+- 割り切り (b): 時間制限つきの実行は、子を別のグループに入れるので、`cargo test` の Ctrl-C が子に届かない。子は、自分で終わるか、標準入力が閉じたときに終わる。
+- `kill` を起動できない、または「そのプロセスがない」以外の理由で失敗したときは、標準エラーに書く (何も止まっていない)。
+- テストは、失敗しても `sleep 1000` を残さないよう、Drop で pid を止めるガードを持つ。`/proc` を見る testkit のテストは Linux だけ。
+- CI (2026-12-27):
+  - run 52041373224 (a314f412、全体): fmt・clippy・unit (testkit の新しい試験を含む)・runtime・achc・cirkalang・misc が通る。
+    `apps` の 530 件と `apps_harness_machinery` も通る。失敗は `tests/selfhost.rs` の 5 件だけで、セルフホストの Stage 1 の共有ビルドが
+    600 s の上限を超えたため。基の feat/phase3 には BUG-0281 の修正がなく (Phase 3 の最終で 484 s)、この走者は遅かった (`apps` の
+    バイナリが 1,714 s、Phase 3 では 1,300 s)。この枝の変更とは関係しない。
+  - run 52051954107 (961cd912 = この枝を fix/bug-0281 にマージした診断用の木、`apps`): すべて通る。`apps` 530 件 (400 s。BUG-0281 だけの木では
+    542〜583 s)、`tests/selfhost.rs` 8 件 (Stage 0 から Stage 1 まで 64.1 s)。ハーネスの変更で遅くならない。

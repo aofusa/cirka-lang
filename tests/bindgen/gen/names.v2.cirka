@@ -10,6 +10,10 @@ extern "C" {
 
   fn _6f(_7p : CInt, x_y : CInt) -> IO CInt;
 
+  fn dynamic(x : CInt) -> IO CInt;
+
+  fn wrapper(x : CInt) -> IO CInt;
+
   struct T_u {
     f_g_ : CInt;
     f_g : CInt;
@@ -21,12 +25,20 @@ extern "C" {
   enum E_num : CUInt {
     E_A = 1;
     B_c = 2;
+    E_A_ = 3;
+    B_c_ = 4;
   }
 
   const K_1 : CInt = 3;
 
+  const K_1_ : CInt = 5;
+
   struct C_1abc {
     x : CInt;
+  }
+
+  struct C_1abc_ {
+    y : CInt;
   }
 
   enum C_2e : CUInt {

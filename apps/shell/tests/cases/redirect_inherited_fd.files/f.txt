@@ -1,0 +1,2 @@
+x
+cat: nosuch: No such file or directory
