@@ -92,6 +92,14 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/llvm-${LLVM_VERSION}/bin:$PATH
 
+# OpenSSL 3 headers and link libraries: `Std.Net.Tls` (FEAT-0334,
+# docs/design/20-net-http.md §12.12) links libssl and libcrypto, and the
+# TLS tests (`requires: lib:ssl lib:crypto`) make their keys and
+# certificates with them. After LLVM, so that the layers above stay cached.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 USER ${USERNAME}
 WORKDIR /work
 CMD ["bash"]
