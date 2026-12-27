@@ -198,6 +198,7 @@
   (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
   前から使っているローカルのイメージには `rust-src` がないので、`docker compose build` で作り直すまで、この段 (と `scripts/ci.sh runtime`・`all`) は失敗する。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
+- MIR モジュールの写し (dup/drop を外して入れ直したもの。`mir_perceus_roundtrip`、`mir_borrow_inference`) の実行は、bless の実行でも比べるだけにする。期待出力は持ち主の試験が書く (`tests/mir/run` は `mir_run_interpreter`・`mir_run_vm`・`mir_run_native`、`tests/mir/perceus` は `mir_perceus`)。期待出力が正しく変わる bless の実行では、写しの試験が古い `.stdout` と比べて落ちることがある (同じ二進の中で並列に走るため)。この赤は、パッチを当てた後の bless なしの実行で判定する。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。
 - ケースの時間とメモリの上限 (BUG-0041): コンパイラと MIR インタプリタはテストのプロセスの中で動くので、終わらないケースは

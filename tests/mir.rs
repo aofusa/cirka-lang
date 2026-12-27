@@ -2,7 +2,7 @@
 //! (`tests/mir/*.mir`) on the interpreter, the bytecode VM and natively.
 
 use cirka_diagnostics::FileId;
-use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
+use cirka_testkit::{Outcome, check_expect, check_expect_with, discover, repo_root, run_suite};
 
 #[test]
 fn mir_verifier_failures() {
@@ -313,9 +313,30 @@ long lived tree of depth 6\t check: 127
     assert_eq!(r.stdout, expected);
 }
 
+/// Whose `.stdout` a [`run_checked`] run compares with.
+///
+/// A run of a transformed copy of a module (dup/drop stripped and
+/// re-inserted, parameters made owned) must never write the expected output:
+/// in a bless run it would store its own, possibly wrong, output, and the
+/// suite that owns the file would write the right one back later, so the
+/// bless patch would not show it (BUG-0330).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Expect {
+    /// The suite owns the `.stdout`: a bless run may rewrite it.
+    Owner,
+    /// The module is a copy of one another suite owns: compare only.
+    Copy,
+}
+
 /// Runs a module (after Perceus) in the interpreter and checks the case's
-/// expected stdout / exit code and that nothing leaks.
-fn run_checked(c: &cirka_testkit::Case, m: &cirka_mir::Module) -> Outcome {
+/// expected stdout / exit code and that nothing leaks. `bless` is the bless
+/// flag of the run; it takes effect only with [`Expect::Owner`].
+fn run_checked(
+    c: &cirka_testkit::Case,
+    m: &cirka_mir::Module,
+    expect: Expect,
+    bless: bool,
+) -> Outcome {
     let errs = cirka_mir::verify::verify_module(m);
     if !errs.is_empty() {
         return Outcome::Fail(format!(
@@ -329,8 +350,16 @@ fn run_checked(c: &cirka_testkit::Case, m: &cirka_mir::Module) -> Outcome {
         Ok(r) => r,
         Err(e) => return Outcome::Fail(e),
     };
-    if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
-        return Outcome::Fail(e);
+    let write = bless && expect == Expect::Owner;
+    if let Err(e) = check_expect_with(&c.sibling("stdout"), &r.stdout, write) {
+        return Outcome::Fail(match expect {
+            Expect::Owner => e,
+            // CIRKA_BLESS does not update the expectation of a copy.
+            Expect::Copy => e.replace(
+                "(set CIRKA_BLESS=1 to update)",
+                "(a copy of the module: bless the suite that owns the file)",
+            ),
+        });
     }
     if r.exit_code != expected_exit(c) {
         return Outcome::Fail(format!("exit code {} (stderr: {})", r.exit_code, r.stderr));
@@ -371,7 +400,7 @@ fn mir_perceus() {
         if let Err(e) = check_expect(&c.sibling("out"), &cirka_mir::print_module(&m)) {
             return Outcome::Fail(e);
         }
-        run_checked(c, &m)
+        run_checked(c, &m, Expect::Owner, cirka_testkit::bless())
     });
 }
 
@@ -390,7 +419,7 @@ fn mir_perceus_roundtrip() {
         };
         cirka_mir::perceus::strip_rc(&mut m);
         cirka_mir::perceus::run(&mut m);
-        run_checked(c, &m)
+        run_checked(c, &m, Expect::Copy, cirka_testkit::bless())
     });
 }
 
@@ -424,10 +453,10 @@ fn mir_borrow_inference() {
         let mut inferred = base;
         cirka_mir::borrow::infer_borrow(&mut inferred);
         cirka_mir::perceus::insert_rc(&mut inferred);
-        if let Outcome::Fail(e) = run_checked(c, &inferred) {
+        if let Outcome::Fail(e) = run_checked(c, &inferred, Expect::Copy, cirka_testkit::bless()) {
             return Outcome::Fail(e);
         }
-        if let Outcome::Fail(e) = run_checked(c, &plain) {
+        if let Outcome::Fail(e) = run_checked(c, &plain, Expect::Copy, cirka_testkit::bless()) {
             // In-place primitives (array_set) need a unique object; with
             // every parameter owned the caller must dup it, so only the
             // inferred version can run.
@@ -484,4 +513,41 @@ fn fbip_map_reuses_unique_cells() {
     // ys is still used afterwards, so the second map copies 1000 cells.
     assert_eq!(r.stats.reuses, 1000, "{:?}", r.stats);
     assert_eq!(r.stats.allocs, 2000, "{:?}", r.stats);
+}
+
+/// BUG-0330: a run of a transformed copy only compares, even in a bless run,
+/// while the owner of the `.stdout` rewrites it. Bless is forced by the
+/// parameter: `std::env::set_var` is `unsafe`, and the tests of this binary
+/// run in parallel, so setting `CIRKA_BLESS` would bless the others too.
+#[test]
+fn roundtrip_copy_run_never_blesses_but_owner_run_does() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cirka-mir-bless-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("hello.mir"),
+        "extern fn cirka_write_bytes(ptr) -> void\n\nfn main() -> i64 {\nentry:\n  let _ = extern cirka_write_bytes(\"right\\n\")\n  ret 0\n}\n",
+    )
+    .unwrap();
+    let stdout = dir.join("hello.stdout");
+    std::fs::write(&stdout, "wrong\n").unwrap();
+
+    let cases = discover(&dir, &["mir"]);
+    assert_eq!(cases.len(), 1);
+    let c = &cases[0];
+    let mut m = cirka_mir::parse(FileId(0), &c.source()).expect("parse");
+    cirka_mir::perceus::strip_rc(&mut m);
+    cirka_mir::perceus::run(&mut m);
+
+    let copy = run_checked(c, &m, Expect::Copy, true);
+    assert!(matches!(copy, Outcome::Fail(_)), "copy run: {copy:?}");
+    assert_eq!(std::fs::read(&stdout).unwrap(), b"wrong\n");
+
+    let owner = run_checked(c, &m, Expect::Owner, true);
+    assert!(matches!(owner, Outcome::Pass), "owner run: {owner:?}");
+    assert_eq!(std::fs::read(&stdout).unwrap(), b"right\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
