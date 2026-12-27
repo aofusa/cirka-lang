@@ -5,6 +5,7 @@ library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
+    python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
@@ -41,6 +42,16 @@ CPU (arm64 0x0100000C, x86_64 0x01000007) and no ELF or COFF member (BSD
 runtime's entry points `_main` and `_cirka_panic`. macos --runtime
 (ADR-286) requires both triples with both flavours, release and debug:
 rt/<triple>/libcirka_rt.a and rt/<triple>/debug/libcirka_rt.a.
+
+macos --runtime also checks DIR/sdl3/ (FEAT-0335, docs/design/21-gui-input-audio.md
+section 8.2), which is what `sdl3 DIR/sdl3` checks (the Dockerfile runs that
+on the unpacked dmg): SDL3.framework/Versions/A/SDL3 is a Mach-O dynamic
+library with an x86_64 and an arm64 slice (the arm64 one signed), whose
+install name (LC_ID_DYLIB) in each slice is
+@rpath/SDL3.framework/Versions/A/SDL3, so that a program with `sdl3/` in its
+rpath finds it; libSDL3.dylib is a byte-for-byte copy of it (so that
+`-lSDL3` links); Versions/A/Headers/SDL.h exists; and there is no symbolic
+link anywhere (an artifact upload keeps none).
 
 Exit status 0 when everything is as expected; else 1, with a line `FAIL`
 for each problem.
@@ -121,6 +132,13 @@ MACOS_ARCHIVE = "libcirka_rt.a"
 # entry point (start.rs, the executable flavour) and the runtime's panic,
 # which every program can call. An archive without them is not the runtime.
 MACOS_RUNTIME_SYMBOLS = ("_main", "_cirka_panic")
+# SDL3's framework (FEAT-0335): the install name of its binary, in both
+# slices. A program that links `-lSDL3` records it, and finds the file at
+# run time through an rpath that holds `SDL3.framework/Versions/A/SDL3`.
+LC_ID_DYLIB = 0xD
+MH_DYLIB = 6
+SDL3_INSTALL_NAME = "@rpath/SDL3.framework/Versions/A/SDL3"
+SDL3_FRAMEWORK_BINARY = os.path.join("SDL3.framework", "Versions", "A", "SDL3")
 
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
@@ -274,6 +292,55 @@ def macho_slice(data, off):
             signed = True
         pos += size
     return u32(data, off + 4), u32(data, off + 12), signed
+
+
+def macho_offsets(data):
+    """(cputype, offset) of each slice of a fat or thin 64-bit Mach-O file;
+    a fat entry of length 0 or past the end of the file is refused."""
+    magic_be = u32(data, 0, ">")
+    if magic_be in (FAT_MAGIC, FAT_MAGIC_64):
+        wide = magic_be == FAT_MAGIC_64
+        n = u32(data, 4, ">")
+        if not 0 < n < 32:
+            raise Bad(f"fat header with {n} architectures")
+        size = 32 if wide else 20
+        entries = []
+        for i in range(n):
+            e = 8 + size * i
+            cpu = u32(data, e, ">")
+            if wide:
+                off, length = struct.unpack_from(">QQ", data, e + 8)
+            else:
+                off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
+            if length == 0 or off + length > len(data):
+                raise Bad(
+                    f"fat entry for cpu {CPU_NAMES.get(cpu, hex(cpu))}: offset {off:#x}, length {length:#x}"
+                    f" do not fit in the file of {len(data)} bytes"
+                )
+            entries.append((cpu, off))
+        return entries
+    if u32(data, 0) == MACH_MAGIC_64:
+        return [(u32(data, 4), 0)]
+    raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
+
+
+def macho_dylib_id(data, off):
+    """The install name (LC_ID_DYLIB) of the 64-bit Mach-O slice at `off`,
+    or None. [`macho_slice`] has checked the load commands."""
+    ncmds = u32(data, off + 16)
+    pos = off + 32
+    for _ in range(min(ncmds, MAX_LOAD_COMMANDS)):
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8:
+            raise Bad(f"a load command of size {size} at {pos:#x}")
+        if cmd == LC_ID_DYLIB:
+            name = u32(data, pos + 8)
+            if name < 24 or name >= size:
+                raise Bad(f"LC_ID_DYLIB at {pos:#x} has its name at {name}, in a command of {size} bytes")
+            return data[pos + name : pos + size].split(b"\0", 1)[0].decode("utf-8", "replace")
+        pos += size
+    return None
 
 
 def program_problem(name, cpu, piece):
@@ -500,6 +567,69 @@ def check_macho_archive(data, cpu):
             f"the table of contents ({len(symbols)} names) lacks {', '.join(missing)}: not the runtime"
         )
     return count
+
+
+def check_sdl3_dylib(path):
+    """SDL3's binary: a Mach-O dynamic library with an x86_64 and an arm64
+    slice, the arm64 one signed, each with the install name
+    [`SDL3_INSTALL_NAME`]."""
+    data = read(path)
+    cpus = set()
+    for cpu, off in macho_offsets(data):
+        name = CPU_NAMES.get(cpu, hex(cpu))
+        inner, ftype, signed = macho_slice(data, off)
+        if inner != cpu:
+            raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
+        if ftype != MH_DYLIB:
+            raise Bad(f"{name} slice has file type {ftype}, expected {MH_DYLIB} (dynamic library)")
+        ident = macho_dylib_id(data, off)
+        if ident != SDL3_INSTALL_NAME:
+            raise Bad(
+                f"the {name} slice's install name is {ident!r}, expected {SDL3_INSTALL_NAME!r}"
+                " (the layout of sdl3/ and the rpath of the samples depend on it: another SDL3?)"
+            )
+        if cpu == CPU_ARM64 and not signed:
+            raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not load unsigned code")
+        cpus.add(cpu)
+    if cpus != {CPU_X86_64, CPU_ARM64}:
+        have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
+        raise Bad(f"architectures {have}, expected arm64, x86_64")
+    return f"Mach-O dynamic library, x86_64 + arm64 (arm64 signed), install name {SDL3_INSTALL_NAME}"
+
+
+def check_sdl3(sdl3):
+    """DIR/sdl3 (or the unpacked dmg of the Dockerfile): (path, error or
+    None, note) for the framework's binary, its copy `libSDL3.dylib`, the
+    headers and each symbolic link."""
+    if not os.path.isdir(sdl3):
+        return [(sdl3, "missing (the runtime was asked for: sdl3/ holds SDL3 for the Mac)", None)]
+    results = []
+    binary = os.path.join(sdl3, SDL3_FRAMEWORK_BINARY)
+    lib = os.path.join(sdl3, "libSDL3.dylib")
+    try:
+        results.append((binary, None, check_sdl3_dylib(binary)))
+    except Bad as e:
+        results.append((binary, str(e), None))
+    try:
+        note = check_sdl3_dylib(lib)
+        if read(lib) != read(binary):
+            raise Bad("is not a copy of " + SDL3_FRAMEWORK_BINARY + " (`-lSDL3` must link the same library)")
+        results.append((lib, None, note + ", a copy of the framework's binary"))
+    except Bad as e:
+        results.append((lib, str(e), None))
+    sdl_h = os.path.join(sdl3, "SDL3.framework", "Versions", "A", "Headers", "SDL.h")
+    if os.path.isfile(sdl_h):
+        results.append((sdl_h, None, "present"))
+    else:
+        results.append((sdl_h, "missing (the headers of the framework)", None))
+    for sub, dirs, files in os.walk(sdl3):
+        for name in sorted(dirs + files):
+            path = os.path.join(sub, name)
+            if os.path.islink(path):
+                results.append(
+                    (path, "is a symbolic link (an artifact upload keeps none: the layout must hold real files)", None)
+                )
+    return results
 
 
 def check_archive(path, triple=None):
@@ -802,6 +932,41 @@ def self_test():
     expect("no object", got, "no object member")
     got = macos_archive([("#1/99", b"short")])
     expect("a name longer than the member", "longer than its member" in got, True)
+
+    def dylib(cpu, ident, signed=True, ftype=MH_DYLIB):
+        # A 64-bit Mach-O dynamic library: LC_ID_DYLIB (24 bytes and the
+        # name, padded to 8) and, when `signed`, LC_CODE_SIGNATURE.
+        name = ident.encode() + b"\0"
+        name += b"\0" * (-len(name) % 8)
+        cmds = struct.pack("<IIIIII", LC_ID_DYLIB, 24 + len(name), 24, 0, 0, 0) + name
+        if signed:
+            cmds += struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, ftype, 2 if signed else 1, len(cmds), 0, 0)
+        return head + cmds
+
+    def dylib_file(data):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "SDL3")
+            with open(path, "wb") as f:
+                f.write(data)
+            try:
+                return check_sdl3_dylib(path)
+            except Bad as e:
+                return "Bad: " + str(e)
+
+    good = dylib(CPU_ARM64, SDL3_INSTALL_NAME)
+    expect("install name read", macho_dylib_id(good, 0), SDL3_INSTALL_NAME)
+    expect("no install name", macho_dylib_id(macho_object(CPU_ARM64), 0), None)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False)), (CPU_ARM64, good)], False))
+    expect("good SDL3 library", got.startswith("Mach-O dynamic library, x86_64 + arm64"), True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, "@rpath/Other")), (CPU_ARM64, good)], True))
+    expect("another install name", "x86_64 slice's install name is '@rpath/Other'" in got, True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, False))], False))
+    expect("unsigned arm64 library", "no code signature" in got, True)
+    got = dylib_file(good)
+    expect("one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, 2))], False))
+    expect("not a dynamic library", "expected 6 (dynamic library)" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -811,7 +976,7 @@ def main(argv):
     if argv == ["--self-test"]:
         return 1 if self_test() else 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("os", choices=["windows", "macos"])
+    ap.add_argument("os", choices=["windows", "macos", "sdl3"], help="sdl3: DIR is the sdl3/ directory itself")
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
@@ -823,6 +988,17 @@ def main(argv):
         ap.error("--tests is for windows only")
     if args.runtime and args.os != "macos":
         ap.error("--runtime is for macos only")
+    if args.os == "sdl3":
+        if args.tests or args.runtime:
+            ap.error("sdl3 takes no option")
+        bad = 0
+        for path, err, ok in check_sdl3(args.dir):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os == "windows":
         files = [("cirka.exe", check_pe), ("achc.exe", check_pe)]
     else:
@@ -836,6 +1012,8 @@ def main(argv):
             failed += 1
             print(f"FAIL {path}: {e}")
     extra = check_tests(args.dir) if args.tests else []
+    if args.runtime:
+        extra += check_sdl3(os.path.join(args.dir, "sdl3"))
     for path, err, ok in check_archives(args.dir, args.runtime) + extra:
         if err:
             failed += 1

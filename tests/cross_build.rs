@@ -78,7 +78,7 @@ fn dockerfiles_have_the_stages_and_pins() {
         (
             "docker/Dockerfile.macos",
             "messense/cargo-zigbuild",
-            &["tool-builder", "cacher", "builder", "artifact"][..],
+            &["tool-builder", "cacher", "sdl3", "builder", "artifact"][..],
             "-p \"$p\"",
         ),
     ] {
@@ -333,7 +333,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -456,6 +456,26 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
         run.calls
     );
     assert!(out.join("rt").is_dir());
+    // The SDL3 of the Mac (FEAT-0335) comes with the runtime, on macOS only.
+    assert!(
+        run.calls.iter().any(|c| c.starts_with("cp fakecid:/sdl3 ")),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("sdl3").is_dir());
+    let win = fresh("runtime-win-out");
+    let run = build_cross(
+        "script-rt-win",
+        &["windows", "--runtime", "--out", win.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        !run.calls.iter().any(|c| c.contains(":/sdl3")),
+        "{:?}",
+        run.calls
+    );
+    assert!(!win.join("sdl3").exists());
 }
 
 /// `--tests` (windows only) builds the runtime and the test binaries:
@@ -528,6 +548,8 @@ fn build_cross_deletes_only_what_it_writes() {
     let tmp = fresh("keep-out");
     let out = tmp.join("out");
     std::fs::create_dir_all(out.join("rt")).unwrap();
+    std::fs::create_dir_all(out.join("sdl3")).unwrap();
+    std::fs::write(out.join("sdl3/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("rt/mine.txt"), "mine").unwrap();
     std::fs::write(out.join("notes.txt"), "mine").unwrap();
     std::fs::write(out.join("cirka"), "old").unwrap();
@@ -539,6 +561,10 @@ fn build_cross_deletes_only_what_it_writes() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         std::fs::read_to_string(out.join("rt/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("sdl3/mine.txt")).unwrap(),
         "mine"
     );
     assert_eq!(
@@ -558,6 +584,7 @@ fn build_cross_deletes_only_what_it_writes() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!out.join("rt/mine.txt").exists());
+    assert!(!out.join("sdl3/mine.txt").exists());
 }
 
 /// A failed build leaves no image behind and never copies anything; and
@@ -1907,6 +1934,7 @@ fn the_checker_reads_the_macos_runtime_archives() {
             .unwrap();
         }
     }
+    write_sdl3(&d.join("sdl3"));
     let (code, out) = check("macos", &d, &["--runtime"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("2 Mach-O objects for arm64"), "{out}");
@@ -1990,6 +2018,334 @@ fn the_checker_reads_the_macos_runtime_archives() {
     // And it is for macos only.
     let (code, _) = check("windows", &d, &["--runtime"]);
     assert_eq!(code, 2);
+}
+
+// ---- SDL3 for the Mac (FEAT-0335) ----
+
+const SDL3_INSTALL_NAME: &str = "@rpath/SDL3.framework/Versions/A/SDL3";
+
+/// A 64-bit Mach-O dynamic library slice for `cpu`: LC_ID_DYLIB with
+/// `ident` and, when `signed`, LC_CODE_SIGNATURE.
+fn dylib_slice(cpu: u32, ident: &str, signed: bool, ftype: u32) -> Vec<u8> {
+    let mut name = ident.as_bytes().to_vec();
+    name.push(0);
+    while !name.len().is_multiple_of(8) {
+        name.push(0);
+    }
+    let mut cmds = Vec::new();
+    cmds.extend_from_slice(&0xDu32.to_le_bytes());
+    cmds.extend_from_slice(&((24 + name.len()) as u32).to_le_bytes());
+    cmds.extend_from_slice(&24u32.to_le_bytes());
+    cmds.extend_from_slice(&[0u8; 12]);
+    cmds.extend_from_slice(&name);
+    if signed {
+        cmds.extend_from_slice(&0x1Du32.to_le_bytes());
+        cmds.extend_from_slice(&16u32.to_le_bytes());
+        cmds.extend_from_slice(&[0u8; 8]);
+    }
+    let mut v = vec![0u8; 32];
+    put32(&mut v, 0, 0xFEED_FACF);
+    put32(&mut v, 4, cpu);
+    put32(&mut v, 12, ftype);
+    put32(&mut v, 16, if signed { 2 } else { 1 });
+    put32(&mut v, 20, cmds.len() as u32);
+    v.extend_from_slice(&cmds);
+    v
+}
+
+/// A fat32 file of `slices` (each `(cpu, bytes)`, in a 0x1000-byte area).
+fn fat_of(slices: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut v = vec![0u8; 0x1000 * (slices.len() + 1)];
+    put32_be(&mut v, 0, 0xCAFE_BABE);
+    put32_be(&mut v, 4, slices.len() as u32);
+    for (i, (cpu, bytes)) in slices.iter().enumerate() {
+        let e = 8 + 20 * i;
+        let at = 0x1000 * (i + 1);
+        put32_be(&mut v, e, *cpu);
+        put32_be(&mut v, e + 8, at as u32);
+        put32_be(&mut v, e + 12, bytes.len() as u32);
+        v[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    v
+}
+
+/// SDL3's binary as the dmg has it: x86_64 and arm64 (signed), both with
+/// the install name `ident`.
+fn sdl3_binary(ident: &str) -> Vec<u8> {
+    fat_of(&[
+        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
+        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+    ])
+}
+
+/// The `sdl3/` of the Mac artifact: the framework's binary, its headers and
+/// resources, and `libSDL3.dylib` as a copy; no link.
+fn write_sdl3(sdl3: &Path) {
+    let a = sdl3.join("SDL3.framework/Versions/A");
+    std::fs::create_dir_all(a.join("Headers")).unwrap();
+    std::fs::create_dir_all(a.join("Resources")).unwrap();
+    let binary = sdl3_binary(SDL3_INSTALL_NAME);
+    std::fs::write(a.join("SDL3"), &binary).unwrap();
+    std::fs::write(sdl3.join("libSDL3.dylib"), &binary).unwrap();
+    std::fs::write(a.join("Headers/SDL.h"), "/* SDL */\n").unwrap();
+    std::fs::write(a.join("Resources/Info.plist"), "<plist/>\n").unwrap();
+}
+
+/// `sdl3/` of the Mac (FEAT-0335): the install name of both slices, the
+/// signature of the arm64 one, `libSDL3.dylib` a copy, the headers, and no
+/// symbolic link; `macos --runtime` asks for it.
+#[test]
+fn the_checker_checks_the_sdl3_directory_of_the_mac() {
+    let d = fresh("sdl3-mac");
+    let sdl3 = d.join("sdl3");
+    write_sdl3(&sdl3);
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "x86_64 + arm64 (arm64 signed), install name @rpath/SDL3.framework/Versions/A/SDL3"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("a copy of the framework's binary") && out.contains("Headers/SDL.h: present"),
+        "{out}"
+    );
+    let binary = sdl3.join("SDL3.framework/Versions/A/SDL3");
+    let lib = sdl3.join("libSDL3.dylib");
+    // Another install name (a different SDL3), in either slice.
+    let other = "@rpath/SDL3.framework/Versions/B/SDL3";
+    for (bad, why) in [
+        (
+            sdl3_binary(other),
+            "the x86_64 slice's install name is '@rpath/SDL3.framework/Versions/B/SDL3'",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 6),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, "@executable_path/SDL3", true, 6),
+                ),
+            ]),
+            "the arm64 slice's install name is '@executable_path/SDL3'",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 6),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, false, 6),
+                ),
+            ]),
+            "the arm64 slice has no code signature",
+        ),
+        (
+            fat_of(&[(
+                CPU_ARM64,
+                dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, true, 6),
+            )]),
+            "expected arm64, x86_64",
+        ),
+        (
+            fat_of(&[
+                (
+                    CPU_X86_64,
+                    dylib_slice(CPU_X86_64, SDL3_INSTALL_NAME, false, 2),
+                ),
+                (
+                    CPU_ARM64,
+                    dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, true, 2),
+                ),
+            ]),
+            "expected 6 (dynamic library)",
+        ),
+        (vec![0u8; 64], "not a Mach-O file"),
+    ] {
+        std::fs::write(&binary, &bad).unwrap();
+        std::fs::write(&lib, &bad).unwrap();
+        let (code, out) = check("sdl3", &sdl3, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+    // The library that `-lSDL3` links is the framework's binary, byte for
+    // byte: a good library that differs is refused.
+    let good = sdl3_binary(SDL3_INSTALL_NAME);
+    std::fs::write(&binary, &good).unwrap();
+    let mut differs = good.clone();
+    *differs.last_mut().unwrap() = 9;
+    std::fs::write(&lib, &differs).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("is not a copy of SDL3.framework"), "{out}");
+    std::fs::remove_file(&lib).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("libSDL3.dylib: cannot read"), "{out}");
+    std::fs::write(&lib, &good).unwrap();
+    // The headers are there, and nothing is a link (an upload keeps none).
+    let headers = sdl3.join("SDL3.framework/Versions/A/Headers/SDL.h");
+    std::fs::remove_file(&headers).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Headers/SDL.h: missing"), "{out}");
+    std::fs::write(&headers, "/* SDL */\n").unwrap();
+    std::os::unix::fs::symlink("A", sdl3.join("SDL3.framework/Versions/Current")).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("Versions/Current: is a symbolic link"),
+        "{out}"
+    );
+    std::fs::remove_file(sdl3.join("SDL3.framework/Versions/Current")).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    // No sdl3/ at all, and the options of the other modes.
+    std::fs::remove_dir_all(&sdl3).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing"), "{out}");
+    let (code, _) = check("sdl3", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("sdl3", &d, &["--tests"]);
+    assert_eq!(code, 2);
+}
+
+/// `macos --runtime` asks for `sdl3/` and checks it; without `--runtime` it
+/// is not looked at.
+#[test]
+fn the_macos_runtime_check_includes_sdl3() {
+    let d = fresh("sdl3-runtime");
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            ("achc", macho_of("achc", &both, true, 2, true)),
+        ],
+    );
+    for (triple, cpu) in [
+        ("aarch64-apple-darwin", CPU_ARM64),
+        ("x86_64-apple-darwin", CPU_X86_64),
+    ] {
+        std::fs::create_dir_all(d.join(format!("rt/{triple}/debug"))).unwrap();
+        let mut object = vec![0u8; 64];
+        put32(&mut object, 0, 0xFEED_FACF);
+        put32(&mut object, 4, cpu);
+        put32(&mut object, 12, 1);
+        for sub in ["", "debug/"] {
+            std::fs::write(
+                d.join(format!("rt/{triple}/{sub}libcirka_rt.a")),
+                darwin_archive(cpu, &object),
+            )
+            .unwrap();
+        }
+    }
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("sdl3: missing"), "{out}");
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    write_sdl3(&d.join("sdl3"));
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("sdl3/libSDL3.dylib: Mach-O dynamic library"),
+        "{out}"
+    );
+    // A different SDL3 in the artifact fails it.
+    let bad = sdl3_binary("@rpath/SDL3.framework/Versions/C/SDL3");
+    std::fs::write(d.join("sdl3/SDL3.framework/Versions/A/SDL3"), &bad).unwrap();
+    std::fs::write(d.join("sdl3/libSDL3.dylib"), &bad).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("install name"), "{out}");
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "without --runtime sdl3/ is not looked at: {out}");
+}
+
+/// The Mac image fetches SDL3's dmg with its size and SHA-256 pinned, stops
+/// at a mismatch before it unpacks, unpacks with 7-Zip 23 or later in its own
+/// stage, lays out the files with no link, has the install name checked, and
+/// compiles layout_check.c for both Mac targets.
+#[test]
+fn the_macos_image_checks_and_unpacks_the_sdl3_dmg() {
+    let text = read("docker/Dockerfile.macos");
+    let arg = |name: &str| -> String {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("ARG {name}=")))
+            .unwrap_or_else(|| panic!("no ARG {name}"))
+            .to_string()
+    };
+    assert_eq!(arg("SDL3_VERSION"), "3.2.30");
+    assert_eq!(arg("SDL3_DMG_BYTES"), "37513597");
+    assert_eq!(
+        arg("SDL3_DMG_SHA256"),
+        "ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc"
+    );
+    // The same release as the Windows package.
+    assert_eq!(
+        read("docker/Dockerfile.windows")
+            .lines()
+            .find_map(|l| l.strip_prefix("ARG SDL3_VERSION=")),
+        Some("3.2.30")
+    );
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    let (image, _) = &st[names.iter().position(|n| *n == "sdl3").unwrap()];
+    assert_eq!(image, "ubuntu:24.04", "7-Zip 23 needs Ubuntu 24.04");
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.macos lacks {want:?}"))
+    };
+    let fetch = at("releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.dmg");
+    let size = at("test \"$size\" = \"${SDL3_DMG_BYTES}\"");
+    let sum = at("echo \"${SDL3_DMG_SHA256}  $dmg\" | sha256sum -c -");
+    let seven = at("test \"${ver%%.*}\" -ge 23");
+    let unpack = at("\"$z\" x -y -o/tmp/dmg \"$dmg\"");
+    let copy =
+        at("cp -RL \"$a/SDL3\" \"$a/Headers\" \"$a/Resources\" /sdl3/SDL3.framework/Versions/A/");
+    let lib = at("cp \"$a/SDL3\" /sdl3/libSDL3.dylib");
+    let check = at("python3 -I /check/check-cross-artifacts.py sdl3 /sdl3");
+    assert!(fetch < size && size < sum && sum < seven && seven < unpack);
+    assert!(unpack < copy && copy < lib && lib < check);
+    assert!(text.contains("does not match the pin in this file"));
+    assert!(
+        text.contains(
+            "apt-get install -y --no-install-recommends ca-certificates curl 7zip python3"
+        )
+    );
+    assert!(!text.contains("p7zip-full"));
+    // Nothing is built from source, and only real files are laid out.
+    assert!(!text.contains("cmake") && !text.contains("git clone"));
+    assert!(!text.contains("ln -s /sdl3/"));
+    assert!(text.contains("COPY --from=sdl3 /sdl3 /sdl3-in"));
+    // The stage only works when the runtime is asked for.
+    let stage = &text[at("FROM ubuntu:24.04 AS sdl3")..at("FROM tool-builder AS builder")];
+    assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
+    // The layout check, for both targets, with the framework's headers
+    // reached as <SDL3/SDL.h>, and the files copied into the artifact.
+    for want in [
+        "for t in aarch64-apple-darwin x86_64-apple-darwin; do",
+        "clang --target=\"$t\" -isysroot \"$sdk\" -x c -fsyntax-only -I/sdl3-inc",
+        "lib/cirkalang/gui/sdl/layout_check.c; \\",
+        "ln -s /sdl3-in/SDL3.framework/Versions/A/Headers /sdl3-inc/SDL3",
+        "cp -R /sdl3-in /out/sdl3",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    // The install name the checker expects is the one the design writes.
+    let checker = read("scripts/check-cross-artifacts.py");
+    assert!(checker.contains(&format!("SDL3_INSTALL_NAME = \"{SDL3_INSTALL_NAME}\"")));
+    assert!(text.contains(SDL3_INSTALL_NAME), "the comment names it");
+    assert!(checker.contains("a different SDL3") || text.contains("a different SDL3 fails"));
 }
 
 /// `tests-win/gui` of the SDL3 samples (FEAT-0335): the three programs,
