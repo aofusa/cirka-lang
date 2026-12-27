@@ -4559,42 +4559,41 @@ fn case_of_case_copies_follow_the_body_to_workers() {
 
 #[test]
 fn case_copies_follow_renamed_bodies() {
-    // A worker takes the copies of its origin's body, and the small
+    // A worker split (told by the pass that makes it, not by the name)
+    // moves the copies of its origin's body to the worker, and the small
     // wrapper left behind holds none, so the callers that inline it are
-    // charged nothing; a specialized copy and a lifted function inherit
-    // them, and the origin keeps its own (BUG-0281).
+    // charged nothing. A specialized copy and a lifted function inherit
+    // them, also a lifted local called `w`, and the origin keeps its own
+    // (BUG-0281).
     let big = format!("{}n{}", "(prim add n ".repeat(40), ")".repeat(40));
-    let before = parse_program(
-        FileId(0),
-        &format!(
-            "(def f (-> Int# Int#) (lam ((n Int#)) {big}))
-             (def g (-> Int# Int#) (lam ((n Int#)) {big}))
-             (def main Int# 0)"
-        ),
-    )
-    .unwrap();
+    let program =
+        |defs: &str| parse_program(FileId(0), &format!("{defs}(def main Int# 0)")).unwrap();
+    let def =
+        |name: &str, body: &str| format!("(def {name} (-> Int# Int#) (lam ((n Int#)) {body}))\n");
     let mut cc = opt::CaseCopies::default();
-    cc.adopt(&before);
+    cc.adopt(&program(&(def("f", &big) + &def("g", &big))));
     cc.spent.insert("f".into(), 50);
+    cc.own.insert("f".into(), 20);
     cc.spent.insert("g".into(), 70);
-    let after = parse_program(
-        FileId(0),
-        &format!(
-            "(def f (-> Int# Int#) (lam ((n Int#)) (f$w n)))
-             (def f$w (-> Int# Int#) (lam ((n Int#)) {big}))
-             (def g (-> Int# Int#) (lam ((n Int#)) {big}))
-             (def g$s1 (-> Int# Int#) (lam ((n Int#)) {big}))
-             (def g$l1 (-> Int# Int#) (lam ((n Int#)) n))
-             (def main Int# 0)"
-        ),
-    )
-    .unwrap();
-    cc.adopt(&after);
+    cc.own.insert("g".into(), 30);
+    // Worker/wrapper splits `f`.
+    let split = def("f", "(f$w n)") + &def("f$w", &big) + &def("g", &big);
+    cc.adopt(&program(&(def("f", &big) + &def("g", &big))));
+    cc.adopt_workers(&program(&split));
     assert_eq!(cc.spent.get("f"), None);
+    assert_eq!(cc.own.get("f"), None);
     assert_eq!(cc.spent.get("f$w"), Some(&50));
+    assert_eq!(cc.own.get("f$w"), Some(&20));
+    // Specialization and lambda lifting copy from `g`.
+    let copies =
+        split.clone() + &def("g$s1", &big) + &def("g$l1", "n") + &def("g$w", "(prim add n 1)");
+    cc.adopt(&program(&copies));
     assert_eq!(cc.spent.get("g"), Some(&70));
-    assert_eq!(cc.spent.get("g$s1"), Some(&70));
-    assert_eq!(cc.spent.get("g$l1"), Some(&70));
+    assert_eq!(cc.own.get("g"), Some(&30));
+    for name in ["g$s1", "g$l1", "g$w"] {
+        assert_eq!(cc.spent.get(name), Some(&70), "{name}");
+        assert_eq!(cc.own.get(name), None, "{name}");
+    }
     assert_eq!(cc.spent.get("main"), None);
 }
 

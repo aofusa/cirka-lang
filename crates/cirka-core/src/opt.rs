@@ -174,7 +174,9 @@ pub fn optimize_reporting(
     // binding again (FEAT-0255). Later, `simplify_rounds` skips the dead.
     st.removed_globals += dce_globals(p);
     // Functions returning IO take the state token (BUG-0011).
+    copied.adopt(p);
     st.io_arity = crate::io::io_arity(p, &mut next);
+    copied.adopt_workers(p);
     if st.io_arity > 0 {
         lint_all(p, "io-arity")?;
         simplify_rounds(p, &mut st, &mut next, &mut copied)?;
@@ -235,7 +237,9 @@ pub fn optimize_reporting(
     laps.lap("function arguments");
     // Worker/wrapper splits strict functions over boxed numbers; the
     // simplifier then inlines the wrappers and removes the boxes.
+    copied.adopt(p);
     let split = crate::ww::worker_wrapper(p, &mut next);
+    copied.adopt_workers(p);
     if split > 0 {
         st.worker_wrapper += split;
         lint_all(p, "worker-wrapper")?;
@@ -244,13 +248,17 @@ pub fn optimize_reporting(
     laps.lap("worker/wrapper");
     // Functions returning a constructed product return its fields
     // (FEAT-0065); the inlined wrappers meet the cases at the call sites.
+    copied.adopt(p);
     (st.product_results, st.cpr_rounds) = crate::cpr::product_results_counted(p, &mut next);
+    copied.adopt_workers(p);
     if st.product_results > 0 {
         lint_all(p, "cpr")?;
         simplify_rounds(p, &mut st, &mut next, &mut copied)?;
         // The inlined wrappers pass unboxed values where boxes were: a
         // second split unboxes the parameters that became evaluated.
+        copied.adopt(p);
         let split = crate::ww::worker_wrapper(p, &mut next);
+        copied.adopt_workers(p);
         if split > 0 {
             st.worker_wrapper += split;
             lint_all(p, "worker-wrapper")?;
@@ -290,7 +298,9 @@ pub fn optimize_reporting(
     // The passes above evaluate lazily bound arguments early, which makes
     // them values: unbox the parameters that only now are always passed
     // evaluated (FEAT-0068).
+    copied.adopt(p);
     let split = crate::ww::worker_wrapper(p, &mut next);
+    copied.adopt_workers(p);
     if split > 0 {
         st.worker_wrapper += split;
         lint_all(p, "worker-wrapper")?;
@@ -454,52 +464,68 @@ pub(crate) struct CaseCopies {
     /// The size of the copies each binding holds, with those of the
     /// functions inlined into it.
     pub(crate) spent: HashMap<String, usize>,
+    /// The size of the copies each binding made itself (not those it
+    /// inherited or inlined): while they are below [`CASE_COPY_BUDGET`],
+    /// the rest of it stays available (`Simp::room`).
+    pub(crate) own: HashMap<String, usize>,
     /// The bindings of the program at the last call of [`Self::adopt`].
     seen: HashSet<String>,
 }
 
 impl CaseCopies {
     /// Carries the copies over to the bindings the passes made since the
-    /// last call from the body of another (06-ir.md §1.3). Each pass names
-    /// what it makes after its origin: `f$w` and `f$io` (worker/wrapper and
-    /// the state token), `f$c` (CPR), `f$s1` (specialization), `f$f1`
-    /// (function arguments, lambda lifting), `f$l1` and `f$x` (lambda
-    /// lifting), `f$k0_1` (unrolling). A new binding takes the copies of
-    /// the longest such prefix that names an older binding: a copy of a
-    /// body holds the copies of the body, and so does a lifted function,
-    /// which may hold any of its owner's (each is capped by its own size
-    /// when the simplifier reads it). A worker took the whole body away
-    /// from its origin, now a small wrapper that holds none.
+    /// last call from the body of another (06-ir.md §1.3): a specialized
+    /// or unrolled copy of a body holds the copies of the body, and a
+    /// lambda-lifted function may hold any of its owner's (each is capped
+    /// by its own size when the simplifier reads it). Each pass names what
+    /// it makes after its origin (`f$s1`, `f$f1`, `f$l1`, `f$x`,
+    /// `f$k0_1`): a new binding takes the copies of the longest prefix
+    /// before a `$` that names an older binding, and the origin keeps
+    /// them. Worker splits are told apart by the pass that makes them,
+    /// not by the name (a lifted local may be called `w`): see
+    /// [`Self::adopt_workers`].
     pub(crate) fn adopt(&mut self, p: &Program) {
-        let mut wrappers = Vec::new();
-        for b in &p.binds {
-            if self.seen.contains(&b.name) {
-                continue;
+        for (new, origin) in self.new_bindings(p) {
+            if let Some(&n) = self.spent.get(&origin) {
+                self.spent.insert(new, n);
             }
-            let Some((origin, rest)) = origin_of(&b.name, &self.seen) else {
-                continue;
-            };
-            let spent = self.spent.get(origin).copied().unwrap_or(0);
-            if spent == 0 {
-                continue;
-            }
-            self.spent.insert(b.name.clone(), spent);
-            let worker = {
-                let seg = rest[1..].split('$').next().unwrap_or("");
-                seg == "w"
-                    || seg == "io"
-                    || seg
-                        .strip_prefix('c')
-                        .is_some_and(|d| d.bytes().all(|c| c.is_ascii_digit()))
-            };
-            if worker && p.bind(origin).is_some_and(|o| size(&o.expr) <= INLINE_SIZE) {
-                wrappers.push(origin.to_string());
-            }
-        }
-        for w in wrappers {
-            self.spent.remove(&w);
         }
         self.seen = p.binds.iter().map(|b| b.name.clone()).collect();
+    }
+
+    /// Like [`Self::adopt`], right after a pass that splits functions into
+    /// a worker and a wrapper (worker/wrapper `f$w`, the state token
+    /// `f$io`, CPR `f$c`), with `adopt` called right before it: each new
+    /// binding is a worker that took the whole body of its origin, now a
+    /// small wrapper that holds no copies. The worker takes them, and the
+    /// copies it made itself.
+    pub(crate) fn adopt_workers(&mut self, p: &Program) {
+        let moves = self.new_bindings(p);
+        for (new, origin) in &moves {
+            if let Some(&n) = self.spent.get(origin) {
+                self.spent.insert(new.clone(), n);
+            }
+            if let Some(&n) = self.own.get(origin) {
+                self.own.insert(new.clone(), n);
+            }
+        }
+        for (_, origin) in moves {
+            self.spent.remove(&origin);
+            self.own.remove(&origin);
+        }
+        self.seen = p.binds.iter().map(|b| b.name.clone()).collect();
+    }
+
+    /// The bindings of `p` made since the last call, with their origins.
+    fn new_bindings(&self, p: &Program) -> Vec<(String, String)> {
+        p.binds
+            .iter()
+            .filter(|b| !self.seen.contains(&b.name))
+            .filter_map(|b| {
+                let (origin, _) = origin_of(&b.name, &self.seen)?;
+                Some((b.name.clone(), origin.to_string()))
+            })
+            .collect()
     }
 }
 
