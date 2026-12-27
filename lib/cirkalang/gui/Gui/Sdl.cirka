@@ -1,0 +1,742 @@
+-- The SDL3 backend of `Gui` (21-gui-input-audio.md §2, §5, §6, FEAT-0335):
+-- windows, input and audio on Windows, macOS and a Linux with SDL3.
+--
+-- A window is an SDL window with `SDL_WINDOW_VULKAN`; its surface comes
+-- from `SDL_Vulkan_CreateSurface`, with the instance extensions that SDL
+-- names. Events are pulled with `SDL_PollEvent` into one buffer per
+-- window and decoded by `Gui.Sdl.Decode`; the text of a text event is
+-- copied before the next SDL call. A gamepad is opened when it is added
+-- and closed when it is removed or the window closes. While the window is
+-- minimized, its drawing size is 0 x 0, so that no frame is drawn.
+--
+-- The SDL calls that must run on the process's first thread (§6.1) go
+-- through `mainThreadCall` with their addresses. A C `bool` result keeps
+-- its low 8 bits, an `int` its low 32. The error text (`SDL_GetError`) is
+-- read on the thread of the call that failed, right after it.
+--
+-- Audio is a push stream on the default playback device
+-- (`SDL_OpenAudioDeviceStream` without a callback, §6.3). SDL does not
+-- count underruns, so the statistics derive them (§5.5): the frames
+-- played are the frames pushed minus the frames queued, and the frames of
+-- silence are the most that the time since the stream opened, in frames,
+-- was ever ahead of the frames played.
+--
+-- Failures are values: opening gives `NoWindowSystem` or `AudioFailed`
+-- with SDL's message, and undoes what it made, in reverse order.
+module Gui.Sdl;
+
+import Foreign (
+  Ptr,
+  CChar,
+  CBool,
+  MkCBool,
+  MkCInt,
+  MkCUInt,
+  CULong,
+  MkCULong,
+  castPtr,
+  castFunPtrToPtr,
+  fromCInt,
+  isNull,
+  nullPtr,
+  plusPtr,
+  ptrAddress,
+  mallocBytes,
+  freeBytes,
+  withCString,
+  peekCString,
+  peekByte,
+  peekInt32,
+  pokeInt32,
+  peekInt64
+);
+import Gui as G;
+import Gui.Sdl.Decode as D;
+import Gui.Sdl.Sys as S;
+import Std.IO (MkIOError);
+import Std.Thread (MVar, newMVar, readMVar, modifyMVar);
+import Vulkan as V;
+import Vulkan.Sys as C;
+
+-- The SDL3 backend: windows and audio.
+fn backend() -> G.Backend { G.backendWith openWindow openSound }
+
+-- Waits `ms` milliseconds (`SDL_Delay`, on any thread, without a window).
+fn delay(ms : Int) -> IO () { S.delay (MkCUInt (max 0 ms)) }
+
+-- ---- calls ----
+
+private fn ulong(x0 : CULong) -> Int {
+  match x0 {
+    MkCULong n => n;
+  }
+}
+
+-- The function at `f` (an address of `Gui.Sdl.Sys`) with 4 integer or
+-- pointer arguments (unused ones 0), on the process's first thread: the
+-- 64 bits of its result (keep the width of the C result).
+private fn call(f : Ptr (), a : Int, b : Int, c : Int, d : Int) -> IO Int {
+  fmap ulong (S.mainThreadCall f (MkCULong a) (MkCULong b) (MkCULong c) (MkCULong d))
+}
+
+-- `call` of a function whose result is a C `bool`: its low 8 bits.
+private fn callBool(f : Ptr (), a : Int, b : Int, c : Int, d : Int) -> IO Bool {
+  fmap (\r => primAndInt r 255 /= 0) (call f a b c d)
+}
+
+-- A C `bool` returned by a direct call: its low 8 bits.
+private fn cTrue(x0 : CBool) -> Bool {
+  match x0 {
+    MkCBool b => primAndInt b 255 /= 0;
+  }
+}
+
+private fn noChars() -> Ptr CChar { nullPtr }
+
+private fn charsAt(a : Int) -> Ptr CChar { plusPtr noChars a }
+
+-- The NUL-terminated string at the address (`""` at 0).
+private fn cString(a : Int) -> IO String {
+  if (a == 0) { pure "" } else { peekCString (charsAt a) }
+}
+
+-- The last SDL error of the first thread: read right after the call that
+-- failed there, before any other SDL call.
+private fn mainError() -> IO String do {
+  p <- call (castFunPtrToPtr S.getErrorAddress) 0 0 0 0;
+  cString p
+}
+
+-- The last SDL error of this thread, after a direct call that failed.
+private fn threadError() -> IO String do {
+  p <- S.getError;
+  cString (ptrAddress p)
+}
+
+private fn quitSystems(flags : Int) -> IO () {
+  call (castFunPtrToPtr S.sdlQuitSubSystemAddress) flags 0 0 0 >> pure ()
+}
+
+-- Microseconds since SDL started.
+private fn clock() -> IO Int { fmap (\t => ulong t / 1000) S.getTicksNS }
+
+-- ---- opening a window ----
+
+-- The subsystems that a window starts and quits: video and gamepads.
+private fn windowSystems() -> Int { S.initVideo + S.initGamepad }
+
+-- The buffer of a window: the event (128 bytes), the two `int`s of a
+-- size, and 8 bytes for the surface or the number of extensions.
+private fn bufferSize() -> Int { 144 }
+
+private fn widthAt() -> Int { 128 }
+
+private fn heightAt() -> Int { 132 }
+
+private fn outAt() -> Int { 136 }
+
+private fn noWindow(msg : String) -> G.GuiError { G.NoWindowSystem (MkIOError 19) msg }
+
+private fn flagIf(on : Bool, flag : Int) -> Int { if (on) { flag } else { 0 } }
+
+private fn windowFlags(wo : G.WindowOptions) -> Int {
+  S.windowVulkan
+    + S.windowHighPixelDensity
+    + flagIf (G.windowResizable wo) S.windowResizable
+    + flagIf (G.windowFullscreen wo) S.windowFullscreen
+}
+
+-- Opens a window: the buffer, the subsystems, the window, then the names
+-- of its instance extensions. A failure undoes what was made, in reverse
+-- order.
+private fn openWindow(wo : G.WindowOptions) -> IO (Result G.GuiError G.NativeWindow) do {
+  buf <- mallocBytes bufferSize;
+  if (not (isNull buf)) {
+    startVideo buf wo
+  } else {
+    pure (Err (G.Invalid "Gui.Sdl: no memory for the event buffer"))
+  }
+}
+
+-- Closing the last window sends only `SDL_EVENT_WINDOW_CLOSE_REQUESTED`
+-- (the hint is off), so that one close is one `CloseRequested`.
+private fn startVideo(
+  buf : Ptr (),
+  wo : G.WindowOptions
+) -> IO (Result G.GuiError G.NativeWindow) do {
+  _set <-
+    withCString "SDL_QUIT_ON_LAST_WINDOW_CLOSE" (\n => withCString "0" (\v => S.setHint n v));
+  ok <- callBool (castFunPtrToPtr S.sdlInitAddress) windowSystems 0 0 0;
+  if (ok) {
+    makeWindow buf wo
+  } else do {
+    msg <- mainError;
+    freeBytes buf;
+    pure (Err (noWindow msg))
+  }
+}
+
+private fn makeWindow(
+  buf : Ptr (),
+  wo : G.WindowOptions
+) -> IO (Result G.GuiError G.NativeWindow) do {
+  win <- withCString (G.windowTitle wo) (\t => createWindow t wo);
+  if (win /= 0) {
+    withExtensions buf win
+  } else do {
+    msg <- mainError;
+    quitSystems windowSystems;
+    freeBytes buf;
+    pure (Err (noWindow msg))
+  }
+}
+
+private fn createWindow(title : Ptr CChar, wo : G.WindowOptions) -> IO Int {
+  call
+    (castFunPtrToPtr S.createWindowAddress)
+    (ptrAddress title)
+    (G.windowWidth wo)
+    (G.windowHeight wo)
+    (windowFlags wo)
+}
+
+private fn destroyWindow(win : Int) -> IO () {
+  call (castFunPtrToPtr S.destroyWindowAddress) win 0 0 0 >> pure ()
+}
+
+-- The names of the instance extensions that SDL needs, copied before any
+-- other SDL call.
+private fn withExtensions(buf : Ptr (), win : Int) -> IO (Result G.GuiError G.NativeWindow) do {
+  names <-
+    call
+      (castFunPtrToPtr S.vulkanGetInstanceExtensionsAddress)
+      (ptrAddress buf + outAt)
+      0
+      0
+      0;
+  if (names /= 0) {
+    gotExtensions buf win names
+  } else do {
+    msg <- mainError;
+    destroyWindow win;
+    quitSystems windowSystems;
+    freeBytes buf;
+    pure (Err (noWindow msg))
+  }
+}
+
+private fn gotExtensions(
+  buf : Ptr (),
+  win : Int,
+  names : Int
+) -> IO (Result G.GuiError G.NativeWindow) do {
+  n <- peekInt32 buf (outAt / 4);
+  exts <- namesFrom names (n - 1) Nil;
+  st <- newWin (MkWin Nil False Nil False);
+  pure (Ok (nativeWindow buf win exts st))
+}
+
+-- The strings of the array of `char *` at `names`, from the index `i`
+-- down.
+private fn namesFrom(names : Int, i : Int, acc : List String) -> IO (List String) {
+  if (i < 0) {
+    pure acc
+  } else do {
+    p <- peekInt64 (charsAt names) i;
+    s <- cString p;
+    namesFrom names (i - 1) (s :: acc)
+  }
+}
+
+private fn nativeWindow(
+  buf : Ptr (),
+  win : Int,
+  exts : List String,
+  st : MVar Win
+) -> G.NativeWindow {
+  G.MkNativeWindow
+    (V.MkSurfaceSource exts (makeSurface buf win) (drawSize buf win st))
+    (pollEvents buf win st)
+    (drawSize buf win st)
+    (pixelScale buf win)
+    (setTitle win)
+    (setFullscreen win)
+    (setTextInput win)
+    (waitEvent buf st)
+    clock
+    (pure 0)
+    (closeWindow buf win st)
+}
+
+-- The surface of the window, through an 8-byte out parameter.
+private fn makeSurface(
+  buf : Ptr (),
+  win : Int,
+  inst : C.VkInstance
+) -> IO (Result String C.VkSurfaceKHR) do {
+  ok <-
+    callBool
+      (castFunPtrToPtr S.vulkanCreateSurfaceAddress)
+      win
+      (ptrAddress inst)
+      0
+      (ptrAddress buf + outAt);
+  if (ok) {
+    fmap (\a => Ok (surfaceAt a)) (peekInt64 buf (outAt / 8))
+  } else {
+    fmap (\m => Err ("SDL_Vulkan_CreateSurface failed: " ++ m)) mainError
+  }
+}
+
+private fn surfaceAt(a : Int) -> C.VkSurfaceKHR { castPtr (charsAt a) }
+
+-- ---- the state of a window ----
+
+-- The gamepads open (joystick id and handle), whether the window is
+-- minimized, the events that `waitEvent` took (their bytes and copied
+-- text, oldest first), and whether the window is closed.
+private data Win { MkWin (List (Int, Int)) Bool (List (List Int, String)) Bool; }
+
+private fn newWin(x : Win) -> IO (MVar Win) { newMVar x }
+
+private fn padsOf(x0 : Win) -> List (Int, Int) {
+  match x0 {
+    MkWin pads _ _ _ => pads;
+  }
+}
+
+private fn minimizedOf(x0 : Win) -> Bool {
+  match x0 {
+    MkWin _ m _ _ => m;
+  }
+}
+
+private fn pendingOf(x0 : Win) -> List (List Int, String) {
+  match x0 {
+    MkWin _ _ waited _ => waited;
+  }
+}
+
+private fn closedOf(x0 : Win) -> Bool {
+  match x0 {
+    MkWin _ _ _ c => c;
+  }
+}
+
+private fn padsTo(pads : List (Int, Int), x1 : Win) -> Win {
+  match x1 {
+    MkWin _ m waited c => MkWin pads m waited c;
+  }
+}
+
+private fn minimizedTo(m : Bool, x1 : Win) -> Win {
+  match x1 {
+    MkWin pads _ waited c => MkWin pads m waited c;
+  }
+}
+
+private fn pendingTo(waited : List (List Int, String), x1 : Win) -> Win {
+  match x1 {
+    MkWin pads m _ c => MkWin pads m waited c;
+  }
+}
+
+private fn closedTo(x0 : Win) -> Win {
+  match x0 {
+    MkWin pads m waited _ => MkWin pads m waited True;
+  }
+}
+
+-- ---- sizes ----
+
+-- The drawing size in pixels; 0 x 0 while the window is minimized (SDL
+-- keeps its size then, and the WSI takes 0 x 0 as minimized).
+private fn drawSize(buf : Ptr (), win : Int, st : MVar Win) -> IO (Int, Int) do {
+  x <- readMVar st;
+  if (minimizedOf x) {
+    pure (0, 0)
+  } else {
+    sizeWith (castFunPtrToPtr S.getWindowSizeInPixelsAddress) buf win
+  }
+}
+
+-- A size of the window (`SDL_GetWindowSize` in points or
+-- `SDL_GetWindowSizeInPixels`); 0 x 0 when SDL fails.
+private fn sizeWith(f : Ptr (), buf : Ptr (), win : Int) -> IO (Int, Int) do {
+  ok <- callBool f win (ptrAddress buf + widthAt) (ptrAddress buf + heightAt) 0;
+  if (ok) { sizeIn buf } else { pure (0, 0) }
+}
+
+private fn sizeIn(buf : Ptr ()) -> IO (Int, Int) do {
+  w <- peekInt32 buf (widthAt / 4);
+  h <- peekInt32 buf (heightAt / 4);
+  pure (w, h)
+}
+
+-- Pixels per point: the width in pixels over the width in points (§2.3);
+-- 1.0 when a width is 0.
+private fn pixelScale(buf : Ptr (), win : Int) -> IO Float do {
+  px <- sizeWith (castFunPtrToPtr S.getWindowSizeInPixelsAddress) buf win;
+  pt <- sizeWith (castFunPtrToPtr S.getWindowSizeAddress) buf win;
+  pure (ratio (fst px) (fst pt))
+}
+
+private fn ratio(px : Int, pt : Int) -> Float {
+  if (px <= 0 || pt <= 0) { 1.0 } else { toFloat px / toFloat pt }
+}
+
+-- ---- events ----
+
+-- At most so many events are taken by one `events` (the others wait for
+-- the next one).
+private fn pollLimit() -> Int { 1024 }
+
+-- The events waiting now, oldest first: those that `waitEvent` took, then
+-- those that SDL has. Gamepads are opened and closed, and the minimized
+-- state follows them.
+private fn pollEvents(buf : Ptr (), win : Int, st : MVar Win) -> IO (List G.Event) do {
+  waited <- modifyMVar st (\x => pure (pendingTo Nil x, pendingOf x));
+  scale <- pixelScale buf win;
+  polled <- pollFrom buf pollLimit Nil;
+  let es = concatMap (decodeRaw scale) (append waited polled);
+  modifyMVar st (\x => fmap (\y => (y, ())) (followAll x es));
+  pure es
+}
+
+-- The events that SDL has, at most `n`, each copied before the next SDL
+-- call.
+private fn pollFrom(
+  buf : Ptr (),
+  n : Int,
+  acc : List (List Int, String)
+) -> IO (List (List Int, String)) do {
+  got <- if (n > 0) {
+    callBool (castFunPtrToPtr S.pollEventAddress) (ptrAddress buf) 0 0 0
+  } else {
+    pure False
+  };
+  if (got) { readEvent buf >>= \ev => pollFrom buf (n - 1) (ev :: acc) } else { pure (reverse acc) }
+}
+
+-- The 128 bytes of the event in the buffer and, for a text event, its
+-- text, copied before any other SDL call.
+private fn readEvent(buf : Ptr ()) -> IO (List Int, String) do {
+  bs <- bytesFrom buf (D.eventSize - 1) Nil;
+  text <- if (D.eventType bs == D.eventTextInput) {
+    cString (D.signedAt bs D.textTextOffset D.textTextSize)
+  } else {
+    pure ""
+  };
+  pure (bs, text)
+}
+
+private fn bytesFrom(buf : Ptr (), i : Int, acc : List Int) -> IO (List Int) {
+  if (i < 0) {
+    pure acc
+  } else do {
+    b <- peekByte buf i;
+    bytesFrom buf (i - 1) (b :: acc)
+  }
+}
+
+private fn decodeRaw(scale : Float, raw : (List Int, String)) -> List G.Event {
+  match D.decodeEvent scale (fst raw) (snd raw) {
+    Nothing => Nil;
+    Just e => e :: Nil;
+  }
+}
+
+private fn followAll(x : Win, es : List G.Event) -> IO Win {
+  match es {
+    Nil => pure x;
+    e :: rest => follow x e >>= \y => followAll y rest;
+  }
+}
+
+-- The state after an event. A window is restored by `Restored`, or by
+-- `FocusGained` (SDL may restore a maximized window without `Restored`).
+private fn follow(x : Win, e : G.Event) -> IO Win {
+  match e {
+    G.PadAdded n => openPad x n;
+    G.PadRemoved n => closePad x n;
+    G.Minimized => pure (minimizedTo True x);
+    G.Restored => pure (minimizedTo False x);
+    G.FocusGained => pure (minimizedTo False x);
+    _ => pure x;
+  }
+}
+
+private fn hasPad(n : Int, pads : List (Int, Int)) -> Bool {
+  foldl (\acc, p => acc || fst p == n) False pads
+}
+
+private fn openPad(x : Win, n : Int) -> IO Win {
+  if (hasPad n (padsOf x)) {
+    pure x
+  } else do {
+    h <- call (castFunPtrToPtr S.openGamepadAddress) n 0 0 0;
+    pure (if (h == 0) { x } else { padsTo ((n, h) :: padsOf x) x })
+  }
+}
+
+private fn closePad(x : Win, n : Int) -> IO Win do {
+  closePads (filter (\p => fst p == n) (padsOf x));
+  pure (padsTo (filter (\p => fst p /= n) (padsOf x)) x)
+}
+
+private fn closePads(pads : List (Int, Int)) -> IO () {
+  mapM_ (\p => call (castFunPtrToPtr S.closeGamepadAddress) (snd p) 0 0 0 >> pure ()) pads
+}
+
+-- Waits at most `us` microseconds (rounded up to milliseconds) for an
+-- event, which is kept for the next `events`; does not wait when one is
+-- kept.
+private fn waitEvent(buf : Ptr (), st : MVar Win, us : Int) -> IO () do {
+  x <- readMVar st;
+  match pendingOf x {
+    Nil => waitFor buf st (min 2147483647 (max 0 ((us + 999) / 1000)));
+    _ :: _ => pure ();
+  }
+}
+
+private fn waitFor(buf : Ptr (), st : MVar Win, ms : Int) -> IO () do {
+  got <- callBool (castFunPtrToPtr S.waitEventTimeoutAddress) (ptrAddress buf) ms 0 0;
+  if (got) { readEvent buf >>= \ev => keepEvent st ev } else { pure () }
+}
+
+private fn keepEvent(st : MVar Win, ev : (List Int, String)) -> IO () {
+  modifyMVar st (\x => pure (pendingTo (append (pendingOf x) (ev :: Nil)) x, ()))
+}
+
+-- ---- settings ----
+
+private fn setTitle(win : Int, title : String) -> IO () do {
+  _ok <-
+    withCString
+      title
+      (\t => callBool (castFunPtrToPtr S.setWindowTitleAddress) win (ptrAddress t) 0 0);
+  pure ()
+}
+
+private fn setFullscreen(win : Int, on : Bool) -> IO () do {
+  _ok <- callBool (castFunPtrToPtr S.setWindowFullscreenAddress) win (flagIf on 1) 0 0;
+  pure ()
+}
+
+private fn setTextInput(win : Int, on : Bool) -> IO () do {
+  _ok <- if (on) {
+    callBool (castFunPtrToPtr S.startTextInputAddress) win 0 0 0
+  } else {
+    callBool (castFunPtrToPtr S.stopTextInputAddress) win 0 0 0
+  };
+  pure ()
+}
+
+-- ---- closing ----
+
+-- Closes the gamepads, destroys the window, frees the buffer and quits
+-- the subsystems of the window, once.
+private fn closeWindow(buf : Ptr (), win : Int, st : MVar Win) -> IO () do {
+  x <- modifyMVar st (\y => pure (closedTo y, y));
+  if (closedOf x) {
+    pure ()
+  } else do {
+    closePads (padsOf x);
+    destroyWindow win;
+    freeBytes buf;
+    quitSystems windowSystems
+  }
+}
+
+-- ---- audio ----
+
+-- The frames pushed, the frames of silence counted so far, and whether
+-- the stream is closed.
+private data Played { MkPlayed Int Int Bool; }
+
+private fn newPlayed(x : Played) -> IO (MVar Played) { newMVar x }
+
+private fn pushedOf(x0 : Played) -> Int {
+  match x0 {
+    MkPlayed n _ _ => n;
+  }
+}
+
+private fn silenceOf(x0 : Played) -> Int {
+  match x0 {
+    MkPlayed _ u _ => u;
+  }
+}
+
+private fn shutOf(x0 : Played) -> Bool {
+  match x0 {
+    MkPlayed _ _ c => c;
+  }
+}
+
+private fn pushedMore(n : Int, x1 : Played) -> Played {
+  match x1 {
+    MkPlayed p u c => MkPlayed (p + n) u c;
+  }
+}
+
+private fn shutTo(x0 : Played) -> Played {
+  match x0 {
+    MkPlayed p u _ => MkPlayed p u True;
+  }
+}
+
+-- Opens a push stream of f32 samples on the default playback device: the
+-- audio subsystem, the stream, then the device resumed. A failure undoes
+-- what was made, in reverse order.
+private fn openSound(spec : G.AudioSpec) -> IO (Result G.GuiError G.AudioOps) do {
+  ok <- callBool (castFunPtrToPtr S.sdlInitSubSystemAddress) S.initAudio 0 0 0;
+  if (ok) {
+    openStream spec
+  } else {
+    fmap (\m => Err (G.AudioFailed m)) mainError
+  }
+}
+
+private fn openStream(spec : G.AudioSpec) -> IO (Result G.GuiError G.AudioOps) do {
+  p <- mallocBytes S.audioSpecSize;
+  if (not (isNull p)) {
+    streamWith p spec
+  } else do {
+    quitSystems S.initAudio;
+    pure (Err (G.AudioFailed "Gui.Sdl: no memory for the audio spec"))
+  }
+}
+
+-- The stream functions are thread-safe: they are called here, and their
+-- errors are read on this thread.
+private fn streamWith(p : Ptr (), spec : G.AudioSpec) -> IO (Result G.GuiError G.AudioOps) do {
+  pokeInt32 p (S.audioSpecFormatOffset / 4) S.audioF32;
+  pokeInt32 p (S.audioSpecChannelsOffset / 4) (G.audioChannels spec);
+  pokeInt32 p (S.audioSpecFreqOffset / 4) (G.audioRate spec);
+  stream <- S.openAudioDeviceStream (MkCUInt S.audioDeviceDefaultPlayback) p nullPtr nullPtr;
+  msg <- if (isNull stream) { threadError } else { pure "" };
+  freeBytes p;
+  if (not (isNull stream)) {
+    resumeStream stream spec
+  } else do {
+    quitSystems S.initAudio;
+    pure (Err (G.AudioFailed msg))
+  }
+}
+
+private fn resumeStream(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec
+) -> IO (Result G.GuiError G.AudioOps) do {
+  ok <- S.resumeAudioStreamDevice stream;
+  if (cTrue ok) {
+    started stream spec
+  } else do {
+    msg <- threadError;
+    S.destroyAudioStream stream;
+    quitSystems S.initAudio;
+    pure (Err (G.AudioFailed msg))
+  }
+}
+
+private fn started(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec
+) -> IO (Result G.GuiError G.AudioOps) do {
+  t0 <- clock;
+  m <- newPlayed (MkPlayed 0 0 False);
+  pure
+    (Ok
+      (G.MkAudioOps
+        (pushStream stream spec m)
+        (queuedNow stream spec m)
+        (statsNow stream spec t0 m)
+        (closeStream stream m)))
+}
+
+-- Queues at most the free room (the capacity minus the frames queued) of
+-- the `frames` frames at `buf`: the frames taken. Never waits.
+private fn pushStream(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec,
+  m : MVar Played,
+  buf : Ptr (),
+  frames : Int
+) -> IO Int do {
+  q <- queuedNow stream spec m;
+  let n = max 0 (min frames (G.audioCapacity spec - q));
+  x <- readMVar m;
+  if (n <= 0 || shutOf x) { pure 0 } else { putFrames stream spec m buf n }
+}
+
+private fn putFrames(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec,
+  m : MVar Played,
+  buf : Ptr (),
+  n : Int
+) -> IO Int do {
+  ok <- S.putAudioStreamData stream buf (MkCInt (n * 4 * G.audioChannels spec));
+  if (cTrue ok) { modifyMVar m (\x => pure (pushedMore n x, n)) } else { pure 0 }
+}
+
+-- The frames queued in the stream (bytes / (4 * channels)); 0 once
+-- closed.
+private fn queuedNow(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec,
+  m : MVar Played
+) -> IO Int do {
+  x <- readMVar m;
+  if (shutOf x) { pure 0 } else { queuedBytes stream spec }
+}
+
+private fn queuedBytes(stream : Ptr S.SdlAudioStream, spec : G.AudioSpec) -> IO Int do {
+  b <- S.getAudioStreamQueued stream;
+  pure (max 0 (fromCInt b) / (4 * G.audioChannels spec))
+}
+
+-- The frames played (pushed minus queued) and the frames of silence: the
+-- most that the frames of time since the stream opened were ever ahead of
+-- the frames played (§5.5).
+private fn statsNow(
+  stream : Ptr S.SdlAudioStream,
+  spec : G.AudioSpec,
+  t0 : Int,
+  m : MVar Played
+) -> IO G.AudioStats do {
+  q <- queuedNow stream spec m;
+  now <- clock;
+  let elapsed = (now - t0) * G.audioRate spec / 1000000;
+  modifyMVar m (\x => pure (statsFrom elapsed q x))
+}
+
+private fn statsFrom(elapsed : Int, q : Int, x : Played) -> (Played, G.AudioStats) {
+  if (shutOf x) {
+    (x, G.MkAudioStats (pushedOf x) (silenceOf x))
+  } else {
+    playedNow x (max 0 (pushedOf x - q)) elapsed
+  }
+}
+
+private fn playedNow(x : Played, played : Int, elapsed : Int) -> (Played, G.AudioStats) {
+  match x {
+    MkPlayed p u c => if (elapsed - played > u) {
+      (MkPlayed p (elapsed - played) c, G.MkAudioStats played (elapsed - played))
+    } else {
+      (x, G.MkAudioStats played u)
+    };
+  }
+}
+
+-- Destroys the stream and quits the audio subsystem, once.
+private fn closeStream(stream : Ptr S.SdlAudioStream, m : MVar Played) -> IO () do {
+  was <- modifyMVar m (\x => pure (shutTo x, shutOf x));
+  if (was) {
+    pure ()
+  } else do {
+    S.destroyAudioStream stream;
+    quitSystems S.initAudio
+  }
+}
