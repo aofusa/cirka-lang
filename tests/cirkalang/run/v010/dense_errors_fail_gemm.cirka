@@ -1,0 +1,24 @@
+-- `gemmOrFail` leaves the check of the inner dimensions to the library
+-- (FEAT-0328, 19-dense-simd.md §4.5): `op(A)` with 2 columns and `op(B)`
+-- with 1 row stop the program with `dense: shape mismatch` (exit code 1);
+-- the line before it is printed.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn mat(x : Dense F32, rows : Int, cols : Int) -> D.Mat F32 {
+  match D.mat x 0 rows cols cols {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+fn main() -> IO () do {
+  let a : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0, 4.0]);
+  let i : Dense F32 = freeze (D.fromList [1.0, 0.0, 0.0, 1.0]);
+  let c = D.gemmOrFail False False 1.0 (mat a 2 2) (mat i 2 2) 0.0 (D.new 4) 0 2;
+  print (D.toList (freeze c));
+  let d = D.gemmOrFail False False 1.0 (mat a 2 2) (mat a 1 4) 0.0 (D.new 8) 0 4;
+  print (D.toList (freeze d))
+}

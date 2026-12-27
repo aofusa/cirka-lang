@@ -1,0 +1,15 @@
+-- `dotOrFail` leaves the check of the lengths to the library (FEAT-0328,
+-- 19-dense-simd.md §4.5): slices of different lengths stop the program
+-- with `dense: shape mismatch` (exit code 1); the line before it is
+-- printed.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0]);
+  let y : Dense F32 = freeze (D.fromList [1.0, 2.0]);
+  print (D.dotOrFail (D.whole x) (D.whole x));
+  print (D.dotOrFail (D.whole x) (D.whole y))
+}
