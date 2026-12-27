@@ -1083,8 +1083,11 @@ mod tests {
         const M: usize = 2000;
         let q = Arc::new(Queue::new());
         let (_, h) = start_server(&q);
-        let owned = Arc::new(Owned::new());
-        let o = Arc::as_ptr(&owned) as u64;
+        // A box, not an `Arc`: `Owned` is not `Send`, and other threads only
+        // get its address (clippy's `arc_with_non_send_sync`, CI run
+        // 52150014118).
+        let owned = Box::new(Owned::new());
+        let o = (&raw const *owned) as u64;
         // SAFETY: `owned_replace` gets the live `Owned`.
         unsafe { q.call(owned_replace, [o, 0, 0, 0]) };
         let q1 = Arc::clone(&q);
