@@ -80,6 +80,15 @@ fn waitBoth[implicit s : _](g : Vk.Gpu s, a : Vk.Pending s, b : Vk.Pending s) ->
   Vk.wait g b
 }
 
+-- The `if` is in a function of its own: as a statement of the `do` block of
+-- `overlap` it makes the compiler stop with an internal error (BUG-0285).
+fn waitInOrder[implicit s : _](
+  g : Vk.Gpu s,
+  firstFirst : Bool,
+  a : Vk.Pending s,
+  b : Vk.Pending s
+) -> Vk.VkIO s () { if (firstFirst) { waitBoth g a b } else { waitBoth g b a } }
+
 fn overlap[implicit s : _](
   g : Vk.Gpu s,
   p : Vk.Pipeline s,
@@ -94,7 +103,7 @@ fn overlap[implicit s : _](
   b2 <- floatBuffer g n;
   s1 <- Vk.submit g (step p (Vk.argRead a1) (Vk.arg b1) n 1 :: Nil);
   s2 <- Vk.submit g (step p (Vk.argRead a2) (Vk.arg b2) n 3 :: Nil);
-  if (firstFirst) { waitBoth g s1 s2 } else { waitBoth g s2 s1 };
+  waitInOrder g firstFirst s1 s2;
   r1 <- Vk.read b1;
   r2 <- Vk.read b2;
   pure (r1 == expected 1 xs1 && r2 == expected 3 xs2)
