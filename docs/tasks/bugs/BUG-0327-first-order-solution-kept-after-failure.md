@@ -109,3 +109,15 @@ error[E1200]: type mismatch
     失敗の後の表で出す。比べるのは添字の値で、失敗した段の頭の解は文面の助けにならないので変えない。`main` の型の E1200 は書かれた型を出す。
     `traits.rs` の制約の解の ICE は内部の誤り。ほかの `unify(..).is_ok()` は文面を出さない。`coerce_or_err` は `sub_or_err` で報告する。
   - 設計: 12-cirkalang.md §4.1 に文面の作り方を書いた (文書にした判定の規則は変えないので ADR は要らない)。
+  - 比べ直しが成功する場合・二つの型が同じに表示される場合・燃料か stack が切れる場合に、そうするプログラムは見つかっていない。
+    `elab.rs` の `a_mismatch_is_shown_from_the_store_as_it_is_after_a_replay_fault` は、試験だけの `ReplayFault` で比べ直しをそうして
+    (燃料と stack の切れは `Ev::tick`・`Ev::stopped_by_stack` が残す形)、文面が戻した後の表の型 (`_ Int`) になり、誤りは E1200 の 1 つだけ
+    (E1220・E1010 なし)、燃料・`out_of_fuel`・`out_of_stack`・メタ変数の数が故障のない場合と同じで、`?f` は `fail_metas` で失敗の印に
+    なることを確かめる。故障のない場合は比べ直しの型 (`Pair Int Int`) になる。
+  - 比べ直しの中で注記を作るのに使う燃料は、後で元に戻る (以前は実際の燃料から引かれていた)。燃料が尽きかけた定義では、その後の
+    診断が変わりうるが、試験の中にそういうものは見込んでいない (レビューで受け入れた)。
+  - 記録を通らずに `sol` を書く所は、比べ直しの中から届かない: `fail_metas` は比べ直しの外で呼ぶ。`elab.rs` のラムダの本体が
+    誤りだったときの書き込み (2026-12-27 の時点で 3868 行あたり) は式の精緻化の中だけ。`traits.rs` の制約の解の書き込み (478–525 行
+    あたり) は `solve_pending` と未解決の制約の報告の中だけ。比べ直しの中で走るのは `Ev::sub` と、読むだけの表示・注記の関数
+    (`show`・`show_unfolded`・`precondition_differs`・`refinement_difference`・`base_only_note`・`capability_of`・
+    `function_not_defined_yet`・注記と help を作る関数) だけである。`Metas::as_kept` の説明に、中で `sol` を直接書かないことを書いた。
