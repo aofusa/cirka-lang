@@ -17,11 +17,12 @@
 #                 change of the sources does not download them again
 #   builder       builds cirka.exe and achc.exe (and, when asked, the runtime:
 #                 BUILD_RUNTIME=1)
-#   tests         when asked (BUILD_TESTS=1), the Windows test binaries,
-#                 linked here with the Linux cirka, clang and lld-link
+#   tests         when asked (BUILD_TESTS=1), the Windows test binaries and
+#                 the SDL3 samples, linked here with the Linux cirka, clang
+#                 and lld-link
 #   artifact      FROM scratch: /cirka.exe /achc.exe
 #                 [/rt/<triple>/cirka_rt.lib /rt/<triple>/debug/cirka_rt.lib]
-#                 [/tests-win/]
+#                 [/tests-win/ with /tests-win/gui/]
 #
 # The workspace has no external crates (only std), so there are no
 # dependencies to build before the sources, which is what the cacher stage
@@ -127,7 +128,12 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
 # tests/cirkalang/windows-smoke.txt with the release and the debug runtime,
 # and the unit tests of cirka-runtime. scripts/win-run-tests.ps1 runs them
 # on the Windows host (15-gpu-and-remote.md §3.3). Without it the stage
-# does nothing.
+# does nothing. It also builds the SDL3 samples of tests/cirkalang/gui/
+# into /out/tests-win/gui (FEAT-0335, docs/design/21-gui-input-audio.md
+# §8.2; scripts/build-win-tests.sh): SDL3's MSVC development package is
+# fetched and checked here, `vulkan.lib` (an import library for
+# vulkan-1.dll) is made with llvm-dlltool, and layout_check.c is compiled
+# against SDL3's headers.
 #
 # - clang and lld of LLVM_VERSION, the dev image's LLVM (the generated IR
 #   is that LLVM's; the base image's older clang may not read it).
@@ -145,6 +151,15 @@ FROM builder AS tests
 
 ARG BUILD_TESTS=0
 ARG LLVM_VERSION=
+# SDL3's MSVC development package (SDL3-devel-<version>-VC.zip: its
+# SDL3-<version>/include/SDL3/ and lib/x64/SDL3.dll and SDL3.lib), from the
+# release page of libsdl-org/SDL. The size and the SHA-256 are checked right
+# after the download, and a mismatch stops the build. They are the values of
+# the first download, on 2026-12-27: nobody has checked them by a second
+# route. The Mac's dmg has its own pin in docker/Dockerfile.macos.
+ARG SDL3_VERSION=3.2.30
+ARG SDL3_WIN_BYTES=15471684
+ARG SDL3_WIN_SHA256=3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2
 
 RUN if [ "${BUILD_TESTS}" = 1 ]; then \
         set -eux; \
@@ -162,17 +177,31 @@ RUN if [ "${BUILD_TESTS}" = 1 ]; then \
         echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${LLVM_VERSION} main" \
             > /etc/apt/sources.list.d/apt.llvm.org.list; \
         apt-get update; \
-        apt-get install -y --no-install-recommends "clang-${LLVM_VERSION}" "lld-${LLVM_VERSION}"; \
-        rm -rf /var/lib/apt/lists/*; \
+        apt-get install -y --no-install-recommends "clang-${LLVM_VERSION}" "lld-${LLVM_VERSION}" "llvm-${LLVM_VERSION}" unzip; \
         llvm="/usr/lib/llvm-${LLVM_VERSION}/bin"; \
         "$llvm/clang" --version; \
         "$llvm/lld-link" --version; \
+        ls -l "$llvm/llvm-dlltool"; \
+        zip="/tmp/SDL3-devel-${SDL3_VERSION}-VC.zip"; \
+        curl -fsSL -o "$zip" "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-VC.zip"; \
+        size="$(wc -c < "$zip")"; \
+        test "$size" = "${SDL3_WIN_BYTES}" \
+            || { echo "SDL3-devel-${SDL3_VERSION}-VC.zip is $size bytes, expected ${SDL3_WIN_BYTES}" >&2; exit 1; }; \
+        echo "${SDL3_WIN_SHA256}  $zip" | sha256sum -c - \
+            || { echo "SHA-256 of SDL3-devel-${SDL3_VERSION}-VC.zip does not match the pin in this file" >&2; exit 1; }; \
+        mkdir /sdl3; \
+        unzip -q "$zip" -d /sdl3; \
+        rm -f "$zip"; \
+        sdl3="/sdl3/SDL3-${SDL3_VERSION}"; \
+        ls -l "$sdl3/include/SDL3/SDL.h" "$sdl3/lib/x64/SDL3.dll" "$sdl3/lib/x64/SDL3.lib"; \
+        rm -rf /var/lib/apt/lists/*; \
         rustc --version; \
         find "$XWIN_CACHE_DIR" -maxdepth 4 -type d; \
         crt="$(find "$XWIN_CACHE_DIR" -path '*/crt/lib/x86_64/libcmt.lib' -print -quit)"; \
         test -n "$crt" || { echo "no crt/lib/x86_64/libcmt.lib under $XWIN_CACHE_DIR" >&2; exit 1; }; \
         sdk="$(dirname "$(dirname "$(dirname "$(dirname "$crt")")")")"; \
         ls -d "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/um/x86_64" "$sdk/sdk/lib/ucrt/x86_64"; \
+        ls -d "$sdk/crt/include" "$sdk/sdk/include/ucrt" "$sdk/sdk/include/um" "$sdk/sdk/include/shared"; \
         for lib in kernel32 bcrypt; do \
             ls "$sdk/sdk/lib/um/x86_64" | grep -i -E "^${lib}\.lib$" \
                 || { echo "no ${lib}.lib under $sdk/sdk/lib/um/x86_64" >&2; exit 1; }; \
@@ -187,8 +216,10 @@ RUN if [ "${BUILD_TESTS}" = 1 ]; then \
             CIRKA_WINDOWS_SDK_DIR="$sdk" \
             CIRKA_RUNTIME_DIR=/out/rt \
             CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+            SDL3_DIR="$sdl3" \
             bash scripts/build-win-tests.sh /out/tests-win; \
         cat /out/tests-win/manifest.tsv; \
+        ls -l /out/tests-win/gui; \
     fi
 
 # ==========================================
