@@ -2275,13 +2275,22 @@ private fn pollFence[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s Bool do
   polled g p r
 }
 
+-- The status of the fence by its code (0 = VK_SUCCESS, 1 = VK_NOT_READY),
+-- not by comparing with `C.VK_NOT_READY`: a constant is a top-level value
+-- that is evaluated at its first use, so a comparison made only when the
+-- GPU is not done at the poll would leave one object more at exit than a
+-- run in which it is done, and the tests count the objects left.
 private fn polled[implicit s : _](g : Gpu s, p : Pending s, r : C.VkResult) -> VkIO s Bool {
-  if (r == C.VK_SUCCESS) {
+  fenceStatus g p (code r)
+}
+
+private fn fenceStatus[implicit s : _](g : Gpu s, p : Pending s, c : Int) -> VkIO s Bool {
+  if (c == 0) {
     finish g p >> pure True
-  } else if (r == C.VK_NOT_READY) {
+  } else if (c == 1) {
     pure False
   } else {
-    throw (Failed "vkGetFenceStatus" (code r))
+    throw (Failed "vkGetFenceStatus" c)
   }
 }
 
