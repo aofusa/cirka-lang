@@ -36,7 +36,12 @@
 #      under valgrind; 10-testing.md §5). Both executables sit in
 #      directories whose names have the same length, so that the environment
 #      and the path do not move the count.
-#   7. scripts/bench-compare-report.py writes report.md and report.json in
+#   7. Compile time (BUG-0069): generated v2 programs with long expressions
+#      (list literals of 1,000 and 4,000 elements, a chain of 5,000 `+`,
+#      1,000 `else if`) go through `cirka check` of each tree, the two trees
+#      alternating, $CIRKA_BENCH_COMPILE_RUNS times each: the wall time and,
+#      with /usr/bin/time, the maximum RSS. Not a failure, never flagged.
+#   8. scripts/bench-compare-report.py writes report.md and report.json in
 #      $CIRKA_BENCH_OUT (default docs/artifacts/bench-compare, git-ignored)
 #      and one line per program in the log. A slowdown above 5 % in the
 #      wall-clock (in both passes) or above 1 % in the instruction count is
@@ -56,6 +61,12 @@
 #   CIRKA_BENCH_IR_NOISY_RUNS  callgrind runs per side for a program with
 #                          bench/<name>/ir.noisy (default 3)
 #   CIRKA_BENCH_HTTP       0 leaves out bench/http-server (default 1)
+#   CIRKA_BENCH_COMPILE    0 leaves out the compile times (default 1)
+#   CIRKA_BENCH_COMPILE_RUNS     runs of `cirka check` per input and tree
+#                          (default 3)
+#   CIRKA_BENCH_COMPILE_TIMEOUT  seconds for one of them (default 300); a
+#                          tree that runs out skips its later runs of that
+#                          input
 #   CIRKA_BENCH_BASE_DIR   the base tree (default _build/bench-base)
 #   CIRKA_BENCH_WORK       executables, logs and raw results (default
 #                          _build/bench-compare)
@@ -99,6 +110,9 @@ cg_timeout=${CIRKA_BENCH_CG_TIMEOUT:-240}
 # Runs per side for a program marked bench/<name>/ir.noisy (BUG-0205).
 ir_noisy_runs=${CIRKA_BENCH_IR_NOISY_RUNS:-3}
 with_http=${CIRKA_BENCH_HTTP:-1}
+with_compile=${CIRKA_BENCH_COMPILE:-1}
+compile_runs=${CIRKA_BENCH_COMPILE_RUNS:-3}
+compile_timeout=${CIRKA_BENCH_COMPILE_TIMEOUT:-300}
 base_dir=${CIRKA_BENCH_BASE_DIR:-_build/bench-base}
 work=${CIRKA_BENCH_WORK:-_build/bench-compare}
 out=${CIRKA_BENCH_OUT:-docs/artifacts/bench-compare}
@@ -452,9 +466,110 @@ if [ "$with_http" = 1 ] && [ -f bench/http-server/server.cirka ] && selected htt
     labels+=("$http_label")
 fi
 
-# ---- 8. the report ---------------------------------------------------------
+# ---- 8. compile time -------------------------------------------------------
+
+# `cirka check` of programs with long expressions (BUG-0069), by the release
+# compiler of each tree, in the tree's directory. The inputs are generated
+# here, in the v2 syntax (both trees read it), and are the same file for
+# both. The runs alternate the order of the trees. One line per run in
+# results.tsv: input, tree, run, milliseconds, maximum RSS in KiB (empty
+# without /usr/bin/time), state (ok | timeout | exit <code> | skipped).
+compile_dir="$work/compile"
+rm -rf "$compile_dir"
+compile_args=()
+if [ "$with_compile" = 1 ]; then
+    mkdir -p "$compile_dir/src"
+    python3 -I - "$compile_dir/src" > "$compile_dir/inputs.tsv" <<'PY'
+import os, sys
+
+out = sys.argv[1]
+
+
+def program(body, main):
+    return (
+        "-- syntax: v2\nmodule Main;\n\n" + body + "\nfn main() -> IO () { " + main + " }\n"
+    )
+
+
+def ones(n, sep):
+    return sep.join(["1"] * n)
+
+
+def else_if(n):
+    steps = "".join("if (x == %d) { %d } else " % (k, k) for k in range(n))
+    return "fn g(x : Int) -> Int { " + steps + "{ 0 } }\n"
+
+
+inputs = [
+    ("list-1000", "list literal, 1,000 elements",
+     program("fn f() -> List Int { [" + ones(1000, ", ") + "] }\n", "printInt (sum f)")),
+    ("list-4000", "list literal, 4,000 elements",
+     program("fn f() -> List Int { [" + ones(4000, ", ") + "] }\n", "printInt (sum f)")),
+    ("chain-5000", "chain of 5,000 `+`",
+     program("fn f() -> Int { " + ones(5000, " + ") + " }\n", "printInt f")),
+    ("else-if-1000", "1,000 `else if`", program(else_if(1000), "printInt (g 5)")),
+]
+for name, what, text in inputs:
+    with open(os.path.join(out, name + ".cirka"), "w", encoding="utf-8") as f:
+        f.write(text)
+    print("%s\t%s" % (name, what))
+PY
+    have_time=0
+    [ -x /usr/bin/time ] && have_time=1
+    : > "$compile_dir/results.tsv"
+    while IFS=$'\t' read -r input _; do
+        src="$compile_dir/src/$input.cirka"
+        declare -A gave_up=()
+        for ((k = 1; k <= compile_runs; k++)); do
+            if ((k % 2)); then order="base head"; else order="head base"; fi
+            for t in $order; do
+                d=${tree_dir[$t]}
+                if [ -n "${gave_up[$t]:-}" ]; then
+                    printf '%s\t%s\t%s\t\t\tskipped\n' "$input" "$t" "$k" >> "$compile_dir/results.tsv"
+                    continue
+                fi
+                rssf="$compile_dir/rss.$input.$t.$k"
+                logf="$compile_dir/log.$input.$t.$k"
+                rm -f "$rssf"
+                s=$(date +%s%N)
+                rc=0
+                if [ "$have_time" = 1 ]; then
+                    # /usr/bin/time waits for `timeout`, whose usage includes
+                    # the compiler it waited for: the RSS is the compiler's.
+                    (cd "$d" && /usr/bin/time -f '%M' -o "$rssf" \
+                        timeout "$compile_timeout" "$d/target/release/cirka" check --syntax=v2 "$src") \
+                        < /dev/null > "$logf" 2>&1 || rc=$?
+                else
+                    (cd "$d" && timeout "$compile_timeout" "$d/target/release/cirka" check --syntax=v2 "$src") \
+                        < /dev/null > "$logf" 2>&1 || rc=$?
+                fi
+                e=$(date +%s%N)
+                ms=$(((e - s) / 1000000))
+                rss=
+                if [ -f "$rssf" ]; then
+                    rss=$(tail -n 1 "$rssf")
+                    [[ $rss =~ ^[0-9]+$ ]] || rss=
+                fi
+                case $rc in
+                    0) state=ok ;;
+                    124) state=timeout; gave_up[$t]=1 ;;
+                    *) state="exit $rc" ;;
+                esac
+                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$input" "$t" "$k" "$ms" "$rss" "$state" \
+                    >> "$compile_dir/results.tsv"
+                say "compile time: $input, $t, run $k: $ms ms, RSS ${rss:-?} KiB, $state"
+                [ "$state" = ok ] || tail -n 5 "$logf" >&2 || true
+            done
+        done
+        unset gave_up
+    done < "$compile_dir/inputs.tsv"
+    compile_args=(--compile "$compile_dir")
+fi
+
+# ---- 9. the report ---------------------------------------------------------
 
 rc=0
-python3 -I scripts/bench-compare-report.py "$work/res" "$out" --base "$base" --head "$head_sha" || rc=$?
+python3 -I scripts/bench-compare-report.py "$work/res" "$out" --base "$base" --head "$head_sha" \
+    "${compile_args[@]}" || rc=$?
 say "the report is in $out (report.md, report.json)"
 exit "$rc"

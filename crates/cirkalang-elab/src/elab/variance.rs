@@ -35,8 +35,13 @@ impl Elab<'_> {
             .collect();
         let mut est: Est = datas.iter().map(|(d, n)| (*d, vec![None; *n])).collect();
         // Each data type is looked at with fuel of its own
-        // (`data_variances`); the fuel of the item is left as it is.
-        let saved = (self.fuel.get(), self.out_of_fuel.get());
+        // (`data_variances`); the fuel of the item is left as it is, and so
+        // is whether it stopped at the stack budget (BUG-0069).
+        let saved = (
+            self.fuel.get(),
+            self.out_of_fuel.get(),
+            self.out_of_stack.get(),
+        );
         // The least fixpoint: an occurrence through a parameter not yet
         // constrained (a recursive one) constrains nothing yet.
         // The data types whose walk ran out of fuel: invariant, and not
@@ -62,6 +67,7 @@ impl Elab<'_> {
             .collect();
         self.fuel.set(saved.0);
         self.out_of_fuel.set(saved.1);
+        self.out_of_stack.set(saved.2);
     }
 
     fn iterate_variances(
@@ -107,6 +113,7 @@ impl Elab<'_> {
         };
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         let ev = self.ev();
         let mut w = Walk {
             ev: &ev,
