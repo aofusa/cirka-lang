@@ -1,0 +1,389 @@
+-- Pictures on the host: RGBA colors, PPM and PNG encoders, comparison of
+-- pictures and files of bytes (FEAT-0332, 15-gpu-and-remote.md §2.6.8).
+--
+-- A `Picture` holds `width * height` pixels, row by row from the top
+-- left, each packed in one integer as `r | g << 8 | b << 16 | a << 24`:
+-- the value of one `R8G8B8A8_UNORM` pixel read as a `CUInt`. The encoders
+-- are pure and give bytes (integers from 0 to 255). PNG is written with
+-- stored (uncompressed) deflate blocks, CRC-32 and Adler-32: no library is
+-- needed. This module does not use Vulkan.
+module Vulkan.Image;
+
+import Foreign;
+import Data.Array as A;
+
+private extern "C" {
+  fn fopen(Ptr CChar, Ptr CChar) -> IO (Ptr ());
+  fn fwrite(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
+  fn fread(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
+  fn fseek(Ptr (), CLong, CInt) -> IO CInt;
+  fn ftell(Ptr ()) -> IO CLong;
+  fn fclose(Ptr ()) -> IO CInt;
+}
+
+-- ---- colors ----
+
+-- A color: red, green, blue and alpha, each from 0 to 255.
+data Rgba deriving (Eq, Show) { MkRgba Int Int Int Int; }
+
+private fn byteOf(x : Int) -> Int { if (x < 0) { 0 } else if (x > 255) { 255 } else { x } }
+
+-- A color whose channels are clamped to 0 .. 255.
+fn rgba(r : Int, g : Int, b : Int, a : Int) -> Rgba {
+  MkRgba (byteOf r) (byteOf g) (byteOf b) (byteOf a)
+}
+
+-- The color packed in one integer: `r | g << 8 | b << 16 | a << 24`.
+fn rgbaWord(x0 : Rgba) -> Int {
+  match x0 {
+    MkRgba r g b a => byteOf r + 256 * byteOf g + 65536 * byteOf b + 16777216 * byteOf a;
+  }
+}
+
+-- The color of a packed integer.
+fn wordRgba(w : Int) -> Rgba {
+  MkRgba
+    (primAndInt w 255)
+    (primAndInt (primShrInt w 8) 255)
+    (primAndInt (primShrInt w 16) 255)
+    (primAndInt (primShrInt w 24) 255)
+}
+
+-- ---- pictures ----
+
+-- A picture of `width * height` packed pixels (row by row from the top).
+data Picture { private MkPicture Int Int (A.Array Int); }
+
+-- The largest width and height of a picture.
+private fn maxSide() -> Int { 16777216 }
+
+-- A picture from its packed pixels, row by row from the top left.
+fn pictureFrom(w : Int, h : Int, xs : List Int) -> Result String Picture {
+  if (w < 1 || h < 1 || w > maxSide || h > maxSide) {
+    Err "a picture's width and height are from 1 to 16777216"
+  } else if (length xs /= w * h) {
+    Err "a picture of w x h pixels holds w * h pixels"
+  } else {
+    Ok (MkPicture w h (A.fromList (map (\x => primAndInt x 4294967295) xs)))
+  }
+}
+
+-- A picture whose pixel at column `x` and row `y` is `f x y`.
+fn picture(w : Int, h : Int, f : Int -> Int -> Rgba) -> Result String Picture {
+  if (w < 1 || h < 1 || w > maxSide || h > maxSide) {
+    Err "a picture's width and height are from 1 to 16777216"
+  } else {
+    pictureFrom w h (concatMap (\y => map (\x => rgbaWord (f x y)) (range 0 (w - 1))) (range 0 (h - 1)))
+  }
+}
+
+fn pictureWidth(x0 : Picture) -> Int {
+  match x0 {
+    MkPicture w _ _ => w;
+  }
+}
+
+fn pictureHeight(x0 : Picture) -> Int {
+  match x0 {
+    MkPicture _ h _ => h;
+  }
+}
+
+-- The packed pixels, row by row from the top left.
+fn pictureWords(x0 : Picture) -> List Int {
+  match x0 {
+    MkPicture _ _ arr => A.toList arr;
+  }
+}
+
+-- The color at column `x` and row `y`, if they are inside the picture.
+fn pixel(x0 : Picture, x : Int, y : Int) -> Maybe Rgba {
+  match x0 {
+    MkPicture w h arr => if (x < 0 || y < 0 || x >= w || y >= h) {
+      Nothing
+    } else {
+      fmap wordRgba (A.get arr (y * w + x))
+    };
+  }
+}
+
+-- ---- comparison ----
+
+-- How two pictures differ: the number of pixels in which a channel
+-- differs by more than the tolerance, and the largest difference of a
+-- channel.
+data Diff deriving (Eq, Show) { MkDiff Int Int; }
+
+private fn channelDiff(a : Int, b : Int, shift : Int) -> Int {
+  abs (primAndInt (primShrInt a shift) 255 - primAndInt (primShrInt b shift) 255)
+}
+
+private fn wordDiff(a : Int, b : Int) -> Int {
+  max (max (channelDiff a b 0) (channelDiff a b 8)) (max (channelDiff a b 16) (channelDiff a b 24))
+}
+
+private fn diffAll(tol : Int, x1 : List Int, x2 : List Int, over : Int, most : Int) -> Diff {
+  match x1 {
+    Nil => MkDiff over most;
+    a :: ra => match x2 {
+      Nil => MkDiff over most;
+      b :: rb => diffNext tol ra rb over most (wordDiff a b);
+    };
+  }
+}
+
+private fn diffNext(tol : Int, ra : List Int, rb : List Int, over : Int, most : Int, d : Int) -> Diff {
+  diffAll tol ra rb (if (d > tol) { over + 1 } else { over }) (max most d)
+}
+
+-- Compares two pictures of the same size, pixel by pixel.
+fn comparePictures(a : Picture, b : Picture, tol : Int) -> Result String Diff {
+  if (pictureWidth a /= pictureWidth b || pictureHeight a /= pictureHeight b) {
+    Err "the pictures differ in size"
+  } else {
+    Ok (diffAll tol (pictureWords a) (pictureWords b) 0 0)
+  }
+}
+
+-- ---- bytes ----
+
+private fn digitBytes(n : Int) -> List Int {
+  if (n < 10) { (48 + n) :: Nil } else { append (digitBytes (n / 10)) ((48 + n % 10) :: Nil) }
+}
+
+private fn rgbBytes(w : Int) -> List Int {
+  primAndInt w 255 :: primAndInt (primShrInt w 8) 255 :: primAndInt (primShrInt w 16) 255 :: Nil
+}
+
+private fn rgbaBytes(w : Int) -> List Int {
+  primAndInt w 255
+    :: primAndInt (primShrInt w 8) 255
+    :: primAndInt (primShrInt w 16) 255
+    :: primAndInt (primShrInt w 24) 255
+    :: Nil
+}
+
+-- The 4 bytes of `n`, the most significant first.
+private fn be32(n : Int) -> List Int {
+  primAndInt (primShrInt n 24) 255
+    :: primAndInt (primShrInt n 16) 255
+    :: primAndInt (primShrInt n 8) 255
+    :: primAndInt n 255
+    :: Nil
+}
+
+-- The 2 bytes of `n`, the least significant first.
+private fn le16(n : Int) -> List Int { primAndInt n 255 :: primAndInt (primShrInt n 8) 255 :: Nil }
+
+private fn takeN[implicit a : Type](n : Int, x1 : List a) -> List a {
+  match x1 {
+    Nil => Nil;
+    x :: xs => if (n <= 0) { Nil } else { x :: takeN (n - 1) xs };
+  }
+}
+
+private fn dropN[implicit a : Type](n : Int, x1 : List a) -> List a {
+  match x1 {
+    Nil => Nil;
+    _x :: xs => if (n <= 0) { x1 } else { dropN (n - 1) xs };
+  }
+}
+
+-- ---- PPM ----
+
+-- The picture as a binary PPM (P6) file; alpha is dropped.
+fn ppm(pic : Picture) -> List Int {
+  append
+    (80
+      :: 54
+      :: 10
+      :: append
+        (digitBytes (pictureWidth pic))
+        (32 :: append (digitBytes (pictureHeight pic)) (10 :: 50 :: 53 :: 53 :: 10 :: Nil)))
+    (concatMap rgbBytes (pictureWords pic))
+}
+
+private fn ppmRow(x0 : List Int) -> String {
+  match x0 {
+    Nil => "";
+    w :: rest => match rest {
+      Nil => ppmPixel w ++ "\n";
+      _ :: _ => ppmPixel w ++ " " ++ ppmRow rest;
+    };
+  }
+}
+
+private fn ppmPixel(w : Int) -> String {
+  showInt (primAndInt w 255)
+    ++ " "
+    ++ showInt (primAndInt (primShrInt w 8) 255)
+    ++ " "
+    ++ showInt (primAndInt (primShrInt w 16) 255)
+}
+
+private fn ppmRows(w : Int, x1 : List Int) -> String {
+  match x1 {
+    Nil => "";
+    _ :: _ => ppmRow (takeN w x1) ++ ppmRows w (dropN w x1);
+  }
+}
+
+-- The picture as a text PPM (P3) file, one row of the picture on each
+-- line; alpha is dropped.
+fn ppmText(pic : Picture) -> String {
+  "P3\n"
+    ++ showInt (pictureWidth pic)
+    ++ " "
+    ++ showInt (pictureHeight pic)
+    ++ "\n255\n"
+    ++ ppmRows (pictureWidth pic) (pictureWords pic)
+}
+
+-- ---- PNG ----
+
+private fn crcEntry(c : Int, k : Int) -> Int {
+  if (k == 0) {
+    c
+  } else if (primAndInt c 1 == 1) {
+    crcEntry (primXorInt 3988292384 (primShrInt c 1)) (k - 1)
+  } else {
+    crcEntry (primShrInt c 1) (k - 1)
+  }
+}
+
+-- The table of CRC-32 (the polynomial 0xEDB88320, reflected).
+private fn crcTable() -> A.Array Int { A.fromList (map (\n => crcEntry n 8) (range 0 255)) }
+
+private fn crcAt(table : A.Array Int, i : Int) -> Int {
+  match A.get table i {
+    Just x => x;
+    Nothing => 0;
+  }
+}
+
+private fn crcStep(table : A.Array Int, c : Int, b : Int) -> Int {
+  primXorInt (crcAt table (primAndInt (primXorInt c b) 255)) (primShrInt c 8)
+}
+
+-- The CRC-32 of bytes (as PNG and zlib's `crc32` compute it).
+fn crc32(bytes : List Int) -> Int {
+  let table = crcTable;
+  primXorInt 4294967295 (foldl (\c, b => crcStep table c b) 4294967295 bytes)
+}
+
+private fn adlerAll(a : Int, b : Int, x2 : List Int) -> Int {
+  match x2 {
+    Nil => b * 65536 + a;
+    x :: xs => adlerNext (a + x) b xs;
+  }
+}
+
+private fn adlerNext(a0 : Int, b : Int, xs : List Int) -> Int {
+  let a = a0 % 65521;
+  adlerAll a ((b + a) % 65521) xs
+}
+
+-- The Adler-32 of bytes (the checksum of a zlib stream).
+fn adler32(bytes : List Int) -> Int { adlerAll 1 0 bytes }
+
+private fn chunk(kind : List Int, body : List Int) -> List Int {
+  append (be32 (length body)) (append kind (append body (be32 (crc32 (append kind body)))))
+}
+
+-- Deflate blocks that store the bytes: at most 65535 bytes each, the last
+-- one marked final.
+private fn storedBlocks(bytes : List Int) -> List Int {
+  let n = length bytes;
+  if (n <= 65535) {
+    1 :: append (le16 n) (append (le16 (primXorInt n 65535)) bytes)
+  } else {
+    0 :: append (le16 65535) (append (le16 0) (append (takeN 65535 bytes) (storedBlocks (dropN 65535 bytes))))
+  }
+}
+
+private fn scanlines(w : Int, x1 : List Int) -> List Int {
+  match x1 {
+    Nil => Nil;
+    _ :: _ => 0 :: append (concatMap rgbaBytes (takeN w x1)) (scanlines w (dropN w x1));
+  }
+}
+
+-- The picture as a PNG file: 8-bit RGBA, no interlace, filter 0 on every
+-- row, a zlib stream of stored deflate blocks.
+fn png(pic : Picture) -> List Int {
+  let w = pictureWidth pic;
+  let h = pictureHeight pic;
+  let raw = scanlines w (pictureWords pic);
+  let header = append (be32 w) (append (be32 h) (8 :: 6 :: 0 :: 0 :: 0 :: Nil));
+  let zlib = 120 :: 1 :: append (storedBlocks raw) (be32 (adler32 raw));
+  append
+    (137 :: 80 :: 78 :: 71 :: 13 :: 10 :: 26 :: 10 :: Nil)
+    (append
+      (chunk (73 :: 72 :: 68 :: 82 :: Nil) header)
+      (append (chunk (73 :: 68 :: 65 :: 84 :: Nil) zlib) (chunk (73 :: 69 :: 78 :: 68 :: Nil) Nil)))
+}
+
+-- ---- files ----
+
+-- Writes the bytes to the file `path` (made or emptied).
+fn writeBytes(path : String, bytes : List Int) -> IO (Result String ()) {
+  withCString path (\cpath => withCString "wb" (\mode => writeOpen path cpath mode bytes))
+}
+
+private fn writeOpen(
+  path : String,
+  cpath : Ptr CChar,
+  mode : Ptr CChar,
+  bytes : List Int
+) -> IO (Result String ()) do {
+  f <- fopen cpath mode;
+  if (isNull f) { pure (Err ("cannot open " ++ path)) } else { writeAllBytes path f bytes }
+}
+
+private fn writeAllBytes(path : String, f : Ptr (), bytes : List Int) -> IO (Result String ()) do {
+  let n = length bytes;
+  p <- mallocBytes (n + 1);
+  _done <- pokeArray p (map MkCUChar bytes);
+  wrote <- fwrite (castPtr p) (MkCSize 1) (MkCSize n) f;
+  _done <- freeBytes p;
+  c <- fclose f;
+  pure (if (fromCSize wrote == n && fromCInt c == 0) { Ok () } else { Err ("cannot write " ++ path) })
+}
+
+-- The bytes of the file `path`.
+fn readBytes(path : String) -> IO (Result String (List Int)) {
+  withCString path (\cpath => withCString "rb" (\mode => readOpen path cpath mode))
+}
+
+private fn readOpen(path : String, cpath : Ptr CChar, mode : Ptr CChar) -> IO (Result String (List Int)) do {
+  f <- fopen cpath mode;
+  if (isNull f) { pure (Err ("cannot open " ++ path)) } else { readAllBytes path f }
+}
+
+private fn readAllBytes(path : String, f : Ptr ()) -> IO (Result String (List Int)) do {
+  e <- fseek f (MkCLong 0) (MkCInt 2);
+  len <- ftell f;
+  b <- fseek f (MkCLong 0) (MkCInt 0);
+  let n = fromCLong len;
+  r <- if (fromCInt e /= 0 || fromCInt b /= 0 || n < 0) {
+    pure (Err ("cannot read " ++ path))
+  } else {
+    readSome path f n
+  };
+  _done <- fclose f;
+  pure r
+}
+
+private fn readSome(path : String, f : Ptr (), n : Int) -> IO (Result String (List Int)) do {
+  p <- mallocBytes (n + 1);
+  got <- fread (castPtr p) (MkCSize 1) (MkCSize n) f;
+  xs <- peekArray n p;
+  _done <- freeBytes p;
+  pure (if (fromCSize got == n) { Ok (map unbyte xs) } else { Err ("cannot read " ++ path) })
+}
+
+private fn unbyte(x0 : CUChar) -> Int {
+  match x0 {
+    MkCUChar b => primAndInt b 255;
+  }
+}
