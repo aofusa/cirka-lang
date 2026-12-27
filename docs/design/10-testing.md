@@ -195,6 +195,7 @@
   std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` は
   この二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける。テストを 1 つも通さなかった実行 (絞り込みが何にも当たらない) は失敗にする
   (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
+  前から使っているローカルのイメージには `rust-src` がないので、`docker compose build` で作り直すまで、この段 (と `scripts/ci.sh runtime`・`all`) は失敗する。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。

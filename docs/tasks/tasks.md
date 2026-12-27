@@ -186,6 +186,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
 | [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
+| [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | todo | P2 | BUG-0322 |
 
 
 ## aCHC
@@ -568,6 +569,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | done | major | FEAT-0331, BUG-0287 |
 | [BUG-0318](bugs/BUG-0318-wsi-ignores-minimized-size-with-current-extent.md) | 面の currentExtent が決まっていると、最小化の 0 × 0 が効かない | done | minor | FEAT-0335 |
 | [BUG-0319](bugs/BUG-0319-gui-window-has-no-swapchain-stats.md) | `Gui` のウィンドウから作り直しの回数を読めない | done | minor | FEAT-0335 |
-| [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | in-progress | major | FEAT-0335 |
+| [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | done | major | FEAT-0335 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
