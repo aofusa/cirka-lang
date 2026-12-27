@@ -32,6 +32,23 @@ pub struct Metas {
     /// fresh variables, or fewer (a match that the variables select an
     /// alternative of was walked with all of them).
     pub base_marked: RefCell<HashSet<MetaId>>,
+    /// The changes made inside [`Metas::trial`], each with what it replaced
+    /// (BUG-0327), recorded only while a trial is under way.
+    trail: RefCell<Vec<Undo>>,
+    /// How many trials are under way, one inside another.
+    trials: Cell<u32>,
+}
+
+/// A change to [`Metas`] recorded on the trail ([`Metas::trial`]).
+enum Undo {
+    /// The solution of the meta was the one kept here.
+    Sol(MetaId, Option<Val>),
+    /// The meta was not base-only.
+    BaseOnly(MetaId),
+    /// The meta's solution was not walked.
+    BaseMarked(MetaId),
+    /// The meta was not made by pruning.
+    PrunedFrom(MetaId),
 }
 
 impl Metas {
@@ -39,6 +56,87 @@ impl Metas {
         let mut s = self.sol.borrow_mut();
         s.push(None);
         (s.len() - 1) as MetaId
+    }
+
+    /// Runs `f`, a step of unification that may fail part way (BUG-0327):
+    /// when it fails, the store is left as it was before, without the
+    /// solutions it made, the metas it made (pruning) and the marks it
+    /// added. The first-order approximation solves the head first (`?r :=
+    /// Sound` for `?r a =? Sound s`) and may then fail on the arguments
+    /// (`a =? s`): a solution kept so would be a type that nothing
+    /// justifies, shown in the error instead of the unknown result, and
+    /// seen by the callers that go on after a failure. Changes are recorded
+    /// on a trail only while a trial is under way; when the outermost one
+    /// succeeds, the trail is dropped.
+    pub fn trial<T, E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let mark = self.trail.borrow().len();
+        let len = self.sol.borrow().len();
+        self.trials.set(self.trials.get() + 1);
+        let r = f();
+        let depth = self.trials.get() - 1;
+        self.trials.set(depth);
+        if r.is_err() {
+            self.undo_to(mark, len);
+        } else if depth == 0 {
+            self.trail.borrow_mut().clear();
+        }
+        r
+    }
+
+    /// Undoes the changes recorded after `mark`, the latest first, and
+    /// removes the metas made since the store had `len` of them.
+    fn undo_to(&self, mark: usize, len: usize) {
+        let undo: Vec<Undo> = self.trail.borrow_mut().drain(mark..).collect();
+        for u in undo.into_iter().rev() {
+            match u {
+                Undo::Sol(m, old) => self.sol.borrow_mut()[m as usize] = old,
+                Undo::BaseOnly(m) => {
+                    self.base_only.borrow_mut().remove(&m);
+                }
+                Undo::BaseMarked(m) => {
+                    self.base_marked.borrow_mut().remove(&m);
+                }
+                Undo::PrunedFrom(m) => {
+                    self.pruned_from.borrow_mut().remove(&m);
+                }
+            }
+        }
+        self.sol.borrow_mut().truncate(len);
+    }
+
+    /// Records `u` while a trial is under way ([`Metas::trial`]).
+    fn record(&self, u: Undo) {
+        if self.trials.get() > 0 {
+            self.trail.borrow_mut().push(u);
+        }
+    }
+
+    /// Solves `m` as `v`.
+    pub fn set(&self, m: MetaId, v: Val) {
+        let old = std::mem::replace(&mut self.sol.borrow_mut()[m as usize], Some(v));
+        self.record(Undo::Sol(m, old));
+    }
+
+    /// Makes `m` base-only ([`Metas::base_only`]).
+    pub fn make_base_only(&self, m: MetaId) {
+        if self.base_only.borrow_mut().insert(m) {
+            self.record(Undo::BaseOnly(m));
+        }
+    }
+
+    /// Remembers the solution of `m` as walked ([`Metas::base_marked`]).
+    pub fn mark_walked(&self, m: MetaId) {
+        if self.base_marked.borrow_mut().insert(m) {
+            self.record(Undo::BaseMarked(m));
+        }
+    }
+
+    /// A fresh meta made by pruning `from` ([`Metas::pruned_from`]).
+    pub fn fresh_pruned(&self, from: MetaId) -> MetaId {
+        let m = self.fresh();
+        self.pruned_from.borrow_mut().insert(m, from);
+        self.record(Undo::PrunedFrom(m));
+        m
     }
 
     /// The meta the elaborator created that `m` stands for (itself, or the
@@ -779,7 +877,7 @@ impl<'a> Ev<'a> {
             }
             Val::Neutral(h, sp) => {
                 if let Head::Meta(m) = h {
-                    self.metas.base_only.borrow_mut().insert(*m);
+                    self.metas.make_base_only(*m);
                 }
                 for e in sp {
                     match e {
@@ -826,7 +924,7 @@ impl<'a> Ev<'a> {
         if self.metas.is_solved(m) {
             self.mark_solution(lvl, m);
         } else {
-            self.metas.base_only.borrow_mut().insert(m);
+            self.metas.make_base_only(m);
         }
     }
 
@@ -848,7 +946,7 @@ impl<'a> Ev<'a> {
         self.mark_base_only(lvl, &s);
         // A walk stopped at the stack budget marked only a part.
         if !self.out_of_fuel.get() {
-            self.metas.base_marked.borrow_mut().insert(m);
+            self.metas.mark_walked(m);
         }
     }
 
@@ -894,7 +992,7 @@ impl<'a> Ev<'a> {
                     .filter_map(|(l, _)| env.at(l))
                     .collect();
                 if !self.metas.is_solved(*m) {
-                    self.metas.base_only.borrow_mut().insert(*m);
+                    self.metas.make_base_only(*m);
                     for a in args {
                         self.mark_base_only(lvl, a);
                     }
@@ -1720,13 +1818,16 @@ impl<'a> Ev<'a> {
         } else {
             f
         };
-        self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
-        let v = self.prog.variance(g, k);
-        if flex_expected {
-            self.sub_arg(lvl, v, x, y, ltype_default)
-        } else {
-            self.sub_arg(lvl, v, y, x, ltype_default)
-        }
+        // Undone when the arguments differ (BUG-0327, [`Metas::trial`]).
+        self.metas.trial(|| {
+            self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
+            let v = self.prog.variance(g, k);
+            if flex_expected {
+                self.sub_arg(lvl, v, x, y, ltype_default)
+            } else {
+                self.sub_arg(lvl, v, y, x, ltype_default)
+            }
+        })
     }
 
     /// [`Ev::sub`] on the arguments `expected` and `actual` of a type
@@ -2079,8 +2180,12 @@ impl<'a> Ev<'a> {
             },
             _ => return Err(UnifyError::Meta),
         };
-        self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
-        self.unify_part(lvl, a, &b)
+        // `?m sp := h args` is undone when `a =? b` fails (BUG-0327,
+        // [`Metas::trial`]).
+        self.metas.trial(|| {
+            self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
+            self.unify_part(lvl, a, &b)
+        })
     }
 
     /// Solves `?m sp =? rhs` by pattern unification (`Err(Meta)` when `sp`
@@ -2119,8 +2224,12 @@ impl<'a> Ev<'a> {
         // Read back as before matches were left stuck (BUG-0250): demanded,
         // with the matches stuck on closed calls selected. Kept, the
         // alternatives not selected could mention variables outside the
-        // solution's scope, and the meta would not be solved.
-        let body = self.demanded(|| self.rename(m, dom, lvl, &ren, rhs))?;
+        // solution's scope, and the meta would not be solved. The metas
+        // pruned on the way are restored when a scope or occurs check fails
+        // after them (BUG-0327, [`Metas::trial`]).
+        let body = self
+            .metas
+            .trial(|| self.demanded(|| self.rename(m, dom, lvl, &ren, rhs)))?;
         let mut t = body;
         for (k, i) in icits.iter().enumerate().rev() {
             t = Term::Lam(
@@ -2132,7 +2241,7 @@ impl<'a> Ev<'a> {
             );
         }
         let v = self.eval(&Vec::new(), &t);
-        self.metas.sol.borrow_mut()[m as usize] = Some(v);
+        self.metas.set(m, v);
         self.propagate_base_only(m);
         Ok(())
     }
@@ -2175,8 +2284,7 @@ impl<'a> Ev<'a> {
         if vars.iter().all(|(x, _)| ren.contains_key(x)) {
             return Ok(None);
         }
-        let m3 = self.metas.fresh();
-        self.metas.pruned_from.borrow_mut().insert(m3, m2);
+        let m3 = self.metas.fresh_pruned(m2);
         // As in `prune_meta_var`: the solution of `?m2` takes the arguments
         // up to the last one out of scope, and passes the others on to `?m3`
         // (η-reduced), so that `?m2` applied to fewer arguments than `sp`
@@ -2202,7 +2310,7 @@ impl<'a> Ev<'a> {
             );
         }
         let v = self.eval(&Vec::new(), &body);
-        self.metas.sol.borrow_mut()[m2 as usize] = Some(v);
+        self.metas.set(m2, v);
         self.propagate_base_only(m2);
         let mut t = Term::Meta(m3);
         for (x, i) in &vars {
@@ -2272,8 +2380,7 @@ impl<'a> Ev<'a> {
         let cut = keep.iter().rposition(|k| !*k).map_or(0, |p| p + 1);
         icits.truncate(cut);
         keep.truncate(cut);
-        let m3 = self.metas.fresh();
-        self.metas.pruned_from.borrow_mut().insert(m3, m);
+        let m3 = self.metas.fresh_pruned(m);
         let n = cut as u32;
         let mut body = Term::Meta(m3);
         for (k, i) in icits.iter().enumerate() {
@@ -2291,7 +2398,7 @@ impl<'a> Ev<'a> {
             );
         }
         let v = self.eval(&Vec::new(), &body);
-        self.metas.sol.borrow_mut()[m as usize] = Some(v);
+        self.metas.set(m, v);
         self.propagate_base_only(m);
     }
 

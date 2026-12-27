@@ -6089,3 +6089,60 @@ fn pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments() {
         "{read:?}"
     );
 }
+
+/// A first-order step that fails leaves the metas as they were (BUG-0327):
+/// `?m a =? Pair (?n s) s`, with `s` out of the scope of `?m`, is refused
+/// by pattern unification, whose renaming pruned `?n` first; the
+/// first-order approximation then solves `?m := Pair ?n'`, pruning `?n`
+/// again, and fails on `a =? s`. After it, neither `?m` nor `?n` is solved
+/// and the metas made by pruning are gone, by `unify` and by `sub` on
+/// either side (`Ev::sub_flex`). A step that succeeds keeps its solutions:
+/// `?k ?c =? Pair Int Int` solves `?k := Pair Int` and `?c := Int`.
+#[test]
+fn a_failed_first_order_step_leaves_the_metas_unsolved() {
+    use tt::{Elim, Head, Icit, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel).with_strict_refinements();
+    let (m, n) = (metas.fresh(), metas.fresh());
+    // `a` is the variable at level 0, `s` the one at level 1.
+    let applied =
+        |h: tt::MetaId, x: Val| Val::Neutral(Head::Meta(h), vec![Elim::App(x, Icit::Expl)]);
+    let pair =
+        |x: Val, y: Val| Val::Data(g("Prelude.Pair"), vec![(x, Icit::Expl), (y, Icit::Expl)]);
+    let rhs = pair(applied(n, Val::var(1)), Val::var(1));
+    let flex = applied(m, Val::var(0));
+    let unchanged = |what: &str| {
+        assert!(!metas.is_solved(m), "{what}: ?m is solved");
+        assert!(!metas.is_solved(n), "{what}: ?n is solved");
+        assert_eq!(metas.sol.borrow().len(), 2, "{what}: metas were made");
+        assert!(
+            metas.pruned_from.borrow().is_empty(),
+            "{what}: pruned metas"
+        );
+    };
+    assert!(ev.unify(2, &flex, &rhs).is_err());
+    unchanged("unify");
+    assert!(ev.sub(2, &flex, &rhs, false).is_err());
+    unchanged("sub, the meta expected");
+    assert!(ev.sub(2, &rhs, &flex, false).is_err());
+    unchanged("sub, the meta found");
+    let (k, c) = (metas.fresh(), metas.fresh());
+    assert_eq!(
+        (k, c),
+        (2, 3),
+        "the ids of the metas undone are given again"
+    );
+    let int = || Val::Neutral(Head::Global(g("Prelude.Int")), Vec::new());
+    let unknown = Val::Neutral(Head::Meta(c), Vec::new());
+    assert!(
+        ev.unify(2, &applied(k, unknown), &pair(int(), int()))
+            .is_ok()
+    );
+    assert!(metas.is_solved(k), "?k is not solved");
+    assert!(metas.is_solved(c), "?c is not solved");
+    assert!(!out_of_fuel.get());
+}
