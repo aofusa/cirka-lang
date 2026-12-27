@@ -181,7 +181,13 @@ impl Queue {
             }
             st.tail = r;
             sys::pthread_cond_signal(self.work.get());
-            while !(*r).done {
+            // The serving thread sets `done` through the queued pointer,
+            // under the lock that `pthread_cond_wait` releases and takes
+            // again, so the flag is read afresh on each round.
+            loop {
+                if (*r).done {
+                    break;
+                }
                 sys::pthread_cond_wait(self.done.get(), self.lock.raw());
             }
             let result = (*r).result;
