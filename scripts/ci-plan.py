@@ -376,7 +376,8 @@ def main():
             if memcheck and is_integration(SHARDS[n][1]) and n not in NO_VALGRIND
             else "",
             "need_runs": "1" if memcheck and n in COUNTS_VALGRIND else "",
-            "cases": cases if is_integration(SHARDS[n][1]) else "",
+            # apps has its own harness, which does not read the filter.
+            "cases": cases if is_integration(SHARDS[n][1]) and n not in NO_VALGRIND else "",
             "cmds": "\n".join(
                 with_filter(c, flt)
                 for c in (
