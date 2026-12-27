@@ -9,10 +9,22 @@
 -- undestroyed. Their constructors are private (spec-v0.0.6.md §2): they
 -- are only made here, from handles that Vulkan gave.
 --
--- Buffers live in memory that both the host and the device see
--- (host-visible and coherent), mapped while they exist: `write` and `read`
--- copy lists of elements in and out. `dispatch` runs a compute shader over
--- buffers and waits for it. Shaders are SPIR-V code: `spirvFile` reads it
+-- A `Buffer` lives in memory that both the host and the device see
+-- (host-visible and coherent), mapped while it exists: `write` and `read`
+-- copy lists of elements in and out. A `DeviceBuffer` lives in device-local
+-- memory that the host does not see; a staging `Buffer` and a copy step
+-- (`copyToDevice`, `copyFromDevice`) move its contents. `submit` starts
+-- steps (compute shaders over buffers, copies) and returns a `Pending`
+-- value at once; `wait` and `poll` find its end. A buffer is in flight
+-- from `submit` to the `wait` that sees the end: the host cannot read or
+-- write it meanwhile, nor another submission use it in a conflicting way
+-- (`Invalid`). `withGpu` waits for the device to be idle before it
+-- destroys anything, so a `Pending` that is dropped or a computation that
+-- stops early never frees a buffer that the GPU still uses
+-- (15-gpu-and-remote.md §2.4). `dispatch` is `execute` of one `run`: it
+-- starts a compute shader and waits for it.
+--
+-- Shaders are SPIR-V code: `spirvFile` reads it
 -- from a file (that `glslc -o shader.spv shader.comp` wrote), `spirv`
 -- takes it from C memory (such as an array that `glslc -mfmt=c` wrote,
 -- linked from a C file), `spirvWords` from a list.
@@ -72,6 +84,15 @@ impl[erased s : _] Monad (VkIO s) {
 
 -- An `IO` action in a computation.
 fn io[implicit a : Type, implicit s : _](m : IO a) -> VkIO s a { MkVkIO (liftRIO (fmap Ok m)) }
+
+-- A `RIO` action in a computation.
+private fn rio[implicit a : Type, implicit s : _](m : RIO s a) -> VkIO s a { MkVkIO (fmap Ok m) }
+
+-- Runs `m` and gives its result, an error included: the computation goes
+-- on. What `m` did before it failed stays done.
+fn attempt[implicit s : _, implicit a : Type](m : VkIO s a) -> VkIO s (Result VkError a) {
+  MkVkIO (fmap Ok (runVk m))
+}
 
 -- Stops the computation with `e`.
 fn throw[implicit s : _, implicit a : Type](e : VkError) -> VkIO s a { MkVkIO (pure (Err e)) }
@@ -210,6 +231,12 @@ private fn hasBits(x0 : CUInt, b : Int) -> Bool {
   }
 }
 
+private fn anyBits(x0 : CUInt, b : Int) -> Bool {
+  match x0 {
+    MkCUInt x => primAndInt x b /= 0;
+  }
+}
+
 private fn queueBit(x0 : C.VkQueueFlagBits) -> Int {
   match x0 {
     C.MkVkQueueFlagBits (MkCUInt b) => b;
@@ -243,6 +270,12 @@ private fn accessBit(x0 : C.VkAccessFlagBits) -> Int {
 private fn pipelineStageBit(x0 : C.VkPipelineStageFlagBits) -> Int {
   match x0 {
     C.MkVkPipelineStageFlagBits (MkCUInt b) => b;
+  }
+}
+
+private fn poolBit(x0 : C.VkDescriptorPoolCreateFlagBits) -> Int {
+  match x0 {
+    C.MkVkDescriptorPoolCreateFlagBits (MkCUInt b) => b;
   }
 }
 
@@ -292,7 +325,11 @@ fn options(name : String) -> Options { MkOptions name True }
 
 -- A device with a compute queue, in the region `s` of `withGpu`. The
 -- first field holds the actions that destroy what the computation
--- created, the latest first.
+-- created, the latest first. The others: the device, the queue, the
+-- command pool, the memory types, the name and kind of the device,
+-- whether the validation layer is on, the descriptor pool that the
+-- submissions share, the arena of the region and the fences that no
+-- submission uses.
 data Gpu(s : Region) {
   private MkGpu
     (RefIn s (List (IO ())))
@@ -302,25 +339,64 @@ data Gpu(s : Region) {
     (List C.VkMemoryType)
     String
     String
-    Bool;
+    Bool
+    C.VkDescriptorPool
+    (Arena s)
+    (RefIn s (List C.VkFence));
 }
 
 private fn exits[implicit s : _](x0 : Gpu s) -> RefIn s (List (IO ())) {
   match x0 {
-    MkGpu ds _ _ _ _ _ _ _ => ds;
+    MkGpu ds _ _ _ _ _ _ _ _ _ _ => ds;
   }
 }
 
 private fn device[implicit s : _](x0 : Gpu s) -> C.VkDevice {
   match x0 {
-    MkGpu _ d _ _ _ _ _ _ => d;
+    MkGpu _ d _ _ _ _ _ _ _ _ _ => d;
+  }
+}
+
+private fn queueOf[implicit s : _](x0 : Gpu s) -> C.VkQueue {
+  match x0 {
+    MkGpu _ _ q _ _ _ _ _ _ _ _ => q;
+  }
+}
+
+private fn cmdPoolOf[implicit s : _](x0 : Gpu s) -> C.VkCommandPool {
+  match x0 {
+    MkGpu _ _ _ pool _ _ _ _ _ _ _ => pool;
+  }
+}
+
+private fn typesOf[implicit s : _](x0 : Gpu s) -> List C.VkMemoryType {
+  match x0 {
+    MkGpu _ _ _ _ types _ _ _ _ _ _ => types;
+  }
+}
+
+private fn setPoolOf[implicit s : _](x0 : Gpu s) -> C.VkDescriptorPool {
+  match x0 {
+    MkGpu _ _ _ _ _ _ _ _ pool _ _ => pool;
+  }
+}
+
+private fn arenaOf[implicit s : _](x0 : Gpu s) -> Arena s {
+  match x0 {
+    MkGpu _ _ _ _ _ _ _ _ _ arena _ => arena;
+  }
+}
+
+private fn fencesOf[implicit s : _](x0 : Gpu s) -> RefIn s (List C.VkFence) {
+  match x0 {
+    MkGpu _ _ _ _ _ _ _ _ _ _ fences => fences;
   }
 }
 
 -- The name of the device (such as `llvmpipe (LLVM 20.1.2, 256 bits)`).
 fn gpuName[implicit s : _](x0 : Gpu s) -> String {
   match x0 {
-    MkGpu _ _ _ _ _ name _ _ => name;
+    MkGpu _ _ _ _ _ name _ _ _ _ _ => name;
   }
 }
 
@@ -328,14 +404,14 @@ fn gpuName[implicit s : _](x0 : Gpu s) -> String {
 -- `CPU` or `other`.
 fn gpuKind[implicit s : _](x0 : Gpu s) -> String {
   match x0 {
-    MkGpu _ _ _ _ _ _ kind _ => kind;
+    MkGpu _ _ _ _ _ _ kind _ _ _ _ => kind;
   }
 }
 
 -- Whether the validation layer checks the calls.
 fn validated[implicit s : _](x0 : Gpu s) -> Bool {
   match x0 {
-    MkGpu _ _ _ _ _ _ _ v => v;
+    MkGpu _ _ _ _ _ _ _ v _ _ _ => v;
   }
 }
 
@@ -369,10 +445,17 @@ private fn runGpu[implicit s : _, implicit a : Type](
   k : Gpu s -> VkIO s a
 ) -> RIO s (Result VkError a) do {
   ds <- newRefIn arena Nil;
-  r <- runVk (open o ds >>= k);
+  r <- runVk (open o arena ds >>= \g => settle g (k g));
   acts <- readRefIn ds;
   _done <- liftRIO (mapM_ (\act => act) acts);
   pure r
+}
+
+-- `m`, then waits until the device is idle, whether `m` succeeded or not:
+-- no submission is running when what the computation created is
+-- destroyed (a `Pending` that was never waited for, an early `throw`).
+private fn settle[implicit s : _, implicit a : Type](g : Gpu s, m : VkIO s a) -> VkIO s a {
+  MkVkIO (runVk m >>= \r => liftRIO (C.vkDeviceWaitIdle (device g)) >> pure r)
 }
 
 private fn validationLayer() -> String { "VK_LAYER_KHRONOS_validation" }
@@ -609,7 +692,11 @@ private fn poolInfo(family : Int) -> C.VkCommandPoolCreateInfo {
     (MkCUInt family)
 }
 
-private fn open[implicit s : _](x0 : Options, ds : RefIn s (List (IO ()))) -> VkIO s (Gpu s) {
+private fn open[implicit s : _](
+  x0 : Options,
+  arena : Arena s,
+  ds : RefIn s (List (IO ()))
+) -> VkIO s (Gpu s) {
   match x0 {
     MkOptions name validate => do {
       layers <- layersFor validate;
@@ -627,21 +714,70 @@ private fn open[implicit s : _](x0 : Options, ds : RefIn s (List (IO ()))) -> Vk
           (\p => withValue (poolInfo family) (\pInfo => C.vkCreateCommandPool dev pInfo nullPtr p));
       atExit ds (C.vkDestroyCommandPool dev pool nullPtr);
       mp <- io (alloca (\p => memoryAt pd p));
-      pure (MkGpu ds dev queue pool (memoryTypes mp) dname kind validate)
+      setPool <-
+        created
+          "vkCreateDescriptorPool"
+          (\p =>
+            withValue
+              (poolSizeOf maxDescriptors)
+              (\pSizes =>
+                withValue
+                  (descriptorPoolInfo pSizes)
+                  (\pInfo => C.vkCreateDescriptorPool dev pInfo nullPtr p)));
+      atExit ds (C.vkDestroyDescriptorPool dev setPool nullPtr);
+      fences <- rio (newRefIn arena Nil);
+      pure (MkGpu ds dev queue pool (memoryTypes mp) dname kind validate setPool arena fences)
     };
   }
 }
 
 -- ---- buffers ----
 
+-- The memory of a buffer: its Vulkan handle, its size in bytes, and how
+-- many submissions in flight use it (0 when idle, n > 0 for n readers, -1
+-- for a writer).
+data Mem(s : Region) { private MkMem C.VkBuffer Int (RefIn s Int); }
+
+private fn memFlight[implicit s : _](x0 : Mem s) -> RefIn s Int {
+  match x0 {
+    MkMem _ _ fl => fl;
+  }
+}
+
 -- A buffer of `n` elements of type `e` (a `Storable` type with the layout
--- of the shader's: `CFloat`, `CUInt`, `CInt`, ...).
-data Buffer(s : Region, e : Type) { private MkBuffer C.VkBuffer (Ptr e) Int; }
+-- of the shader's: `CFloat`, `CUInt`, `CInt`, ...) in host-visible and
+-- coherent memory, mapped while it exists. It is also the staging buffer
+-- of transfers.
+data Buffer(s : Region, e : Type) { private MkBuffer (Mem s) (Ptr e) Int; }
+
+-- A buffer of `n` elements in device-local memory, which the host does
+-- not see: `copyToDevice` and `copyFromDevice` move its contents.
+-- (The null pointer stands for the element type `e`.)
+data DeviceBuffer(s : Region, e : Type) { private MkDeviceBuffer (Mem s) Int (Ptr e); }
+
+private fn hostMem[implicit e : Type, implicit s : _](x0 : Buffer s e) -> Mem s {
+  match x0 {
+    MkBuffer m _ _ => m;
+  }
+}
+
+private fn deviceMem[implicit e : Type, implicit s : _](x0 : DeviceBuffer s e) -> Mem s {
+  match x0 {
+    MkDeviceBuffer m _ _ => m;
+  }
+}
 
 -- The number of elements of a buffer.
 fn size[implicit s : _, implicit e : Type](x0 : Buffer s e) -> Int {
   match x0 {
     MkBuffer _ _ n => n;
+  }
+}
+
+-- The number of elements of a device buffer.
+fn deviceSize[implicit s : _, implicit e : Type](x0 : DeviceBuffer s e) -> Int {
+  match x0 {
+    MkDeviceBuffer _ n _ => n;
   }
 }
 
@@ -661,13 +797,35 @@ fn fromList[implicit e : Type, implicit s : _, Storable e](
   pure b
 }
 
+-- A buffer of `n` elements (`n >= 1`) in device-local memory. Its
+-- contents are undefined until a transfer or a shader writes them.
+fn deviceBuffer[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  n : Int
+) -> VkIO s (DeviceBuffer s e) { newDeviceBuffer g n nullPtr }
+
+-- Runs `k` when the host may use a buffer with `fl` in flight count: a
+-- reader needs no writer, a writer needs the buffer idle.
+private fn hostAccess[implicit a : Type, implicit s : _](
+  fl : RefIn s Int,
+  writes : Bool,
+  k : VkIO s a
+) -> VkIO s a do {
+  n <- rio (readRefIn fl);
+  if (n == 0 || (n > 0 && not writes)) {
+    k
+  } else {
+    throw (Invalid "the buffer is in use by a submission in flight")
+  }
+}
+
 -- Writes `xs` at the start of the buffer.
 fn write[implicit e : Type, implicit s : _, Storable e](x0 : Buffer s e, xs : List e) -> VkIO s () {
   match x0 {
-    MkBuffer _ p n => if (length xs > n) {
+    MkBuffer m p n => if (length xs > n) {
       throw (Invalid "more elements than the buffer holds")
     } else {
-      io (pokeArray p xs)
+      hostAccess (memFlight m) True (io (pokeArray p xs))
     };
   }
 }
@@ -675,8 +833,12 @@ fn write[implicit e : Type, implicit s : _, Storable e](x0 : Buffer s e, xs : Li
 -- The elements of the buffer.
 fn read[implicit e : Type, implicit s : _, Storable e](x0 : Buffer s e) -> VkIO s (List e) {
   match x0 {
-    MkBuffer _ p n => io (peekArray n p);
+    MkBuffer m p n => hostAccess (memFlight m) False (io (peekArray n p));
   }
+}
+
+private fn newFlight[implicit s : _](g : Gpu s) -> VkIO s (RefIn s Int) {
+  rio (newRefIn (arenaOf g) 0)
 }
 
 private fn newBuffer[implicit e : Type, implicit s : _, Storable e](
@@ -691,7 +853,27 @@ private fn newBuffer[implicit e : Type, implicit s : _, Storable e](
   }
 }
 
-private fn storageUsage() -> CUInt { MkCUInt (usageBit C.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) }
+private fn newDeviceBuffer[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  n : Int,
+  proxy : Ptr e
+) -> VkIO s (DeviceBuffer s e) {
+  if (n < 1) {
+    throw (Invalid "a buffer holds at least one element")
+  } else {
+    allocDevice g n (n * sizeOf proxy)
+  }
+}
+
+-- Storage buffers that transfers read and write.
+private fn bufferUsage() -> CUInt {
+  MkCUInt
+    (primOrInt
+      (usageBit C.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+      (primOrInt
+        (usageBit C.VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+        (usageBit C.VK_BUFFER_USAGE_TRANSFER_DST_BIT)))
+}
 
 private fn bufferInfo(bytes : Int) -> C.VkBufferCreateInfo {
   C.MkVkBufferCreateInfo
@@ -699,7 +881,7 @@ private fn bufferInfo(bytes : Int) -> C.VkBufferCreateInfo {
     nullPtr
     0
     (MkCULong bytes)
-    storageUsage
+    bufferUsage
     C.VK_SHARING_MODE_EXCLUSIVE
     0
     nullPtr
@@ -718,26 +900,51 @@ private fn hostMemory() -> Int {
     (memoryBit C.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
 }
 
-private fn findMemory(x0 : List C.VkMemoryType, allowed : Int, i : Int) -> Maybe Int {
+private fn deviceLocalBit() -> Int { memoryBit C.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT }
+
+private fn hostVisibleBit() -> Int { memoryBit C.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT }
+
+-- The first memory type that `allowed` (a bit set) lists, that has all the
+-- bits of `need` and none of `avoid`.
+private fn findMemory(
+  x0 : List C.VkMemoryType,
+  allowed : Int,
+  need : Int,
+  avoid : Int,
+  i : Int
+) -> Maybe Int {
   match x0 {
     Nil => Nothing;
     t :: ts => if (primAndInt allowed (primShlInt 1 i) /= 0
-      && hasBits (C.VkMemoryType.propertyFlags t) hostMemory) {
+      && hasBits (C.VkMemoryType.propertyFlags t) need
+      && not (anyBits (C.VkMemoryType.propertyFlags t) avoid)) {
       Just i
     } else {
-      findMemory ts allowed (i + 1)
+      findMemory ts allowed need avoid (i + 1)
     };
   }
 }
 
-private fn memoryFor[implicit s : _](x0 : Gpu s, req : C.VkMemoryRequirements) -> VkIO s Int {
+-- The memory type for a buffer: one with the bits of `need` and without
+-- those of `avoid`, else one with the bits of `need`.
+private fn memoryFor[implicit s : _](
+  g : Gpu s,
+  req : C.VkMemoryRequirements,
+  need : Int,
+  avoid : Int
+) -> VkIO s Int {
+  let allowed = count (C.VkMemoryRequirements.memoryTypeBits req);
+  memoryChoice
+    (findMemory (typesOf g) allowed need avoid 0)
+    (findMemory (typesOf g) allowed need 0 0)
+}
+
+private fn memoryChoice[implicit s : _](x0 : Maybe Int, x1 : Maybe Int) -> VkIO s Int {
   match x0 {
-    MkGpu _ _ _ _ types _ _ _ => match findMemory
-      types
-      (count (C.VkMemoryRequirements.memoryTypeBits req))
-      0 {
-      Nothing => throw (Invalid "the device has no host-visible, coherent memory for the buffer");
-      Just i => pure i;
+    Just i => pure i;
+    Nothing => match x1 {
+      Just j => pure j;
+      Nothing => throw (Invalid "the device has no suitable memory for the buffer");
     };
   }
 }
@@ -758,11 +965,37 @@ private fn unmapDestroyBuffer(dev : C.VkDevice, b : C.VkBuffer, mem : C.VkDevice
   C.vkUnmapMemory dev mem >> destroyBuffer dev b mem
 }
 
+-- A buffer of the device with its mapped memory (a null pointer when the
+-- memory is not mapped).
+private data Raw { MkRaw C.VkBuffer (Ptr ()); }
+
 private fn allocBuffer[implicit e : Type, implicit s : _, Storable e](
   g : Gpu s,
   n : Int,
   bytes : Int
 ) -> VkIO s (Buffer s e) do {
+  MkRaw b ptr <- allocRaw g bytes hostMemory deviceLocalBit True;
+  fl <- newFlight g;
+  pure (MkBuffer (MkMem b bytes fl) (castPtr ptr) n)
+}
+
+private fn allocDevice[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  n : Int,
+  bytes : Int
+) -> VkIO s (DeviceBuffer s e) do {
+  MkRaw b _ <- allocRaw g bytes deviceLocalBit hostVisibleBit False;
+  fl <- newFlight g;
+  pure (MkDeviceBuffer (MkMem b bytes fl) n nullPtr)
+}
+
+private fn allocRaw[implicit s : _](
+  g : Gpu s,
+  bytes : Int,
+  need : Int,
+  avoid : Int,
+  mapIt : Bool
+) -> VkIO s Raw do {
   let dev = device g;
   b <-
     created
@@ -770,17 +1003,27 @@ private fn allocBuffer[implicit e : Type, implicit s : _, Storable e](
       (\p => withValue (bufferInfo bytes) (\pInfo => C.vkCreateBuffer dev pInfo nullPtr p));
   atExit (exits g) (C.vkDestroyBuffer dev b nullPtr);
   req <- io (alloca (\p => requirementsAt dev b p));
-  ty <- memoryFor g req;
+  ty <- memoryFor g req need avoid;
   mem <-
     created
       "vkAllocateMemory"
       (\p => withValue (allocInfo req ty) (\pInfo => C.vkAllocateMemory dev pInfo nullPtr p));
   replaceExit (exits g) (destroyBuffer dev b mem);
   call "vkBindBufferMemory" (C.vkBindBufferMemory dev b mem 0);
+  if (mapIt) { mapBuffer g b mem bytes } else { pure (MkRaw b nullPtr) }
+}
+
+private fn mapBuffer[implicit s : _](
+  g : Gpu s,
+  b : C.VkBuffer,
+  mem : C.VkDeviceMemory,
+  bytes : Int
+) -> VkIO s Raw do {
+  let dev = device g;
   ptr <- created "vkMapMemory" (\pp => C.vkMapMemory dev mem 0 C.VK_WHOLE_SIZE 0 pp);
   replaceExit (exits g) (unmapDestroyBuffer dev b mem);
   _done <- io (memset ptr 0 (MkCSize bytes));
-  pure (MkBuffer b (castPtr ptr) n)
+  pure (MkRaw b ptr)
 }
 
 -- ---- shaders and pipelines ----
@@ -866,10 +1109,19 @@ private fn wordsAt(path : String, n : Int, p : Ptr CUInt) -> IO (Result VkError 
   }
 }
 
+-- What a 32-bit push constant of a pipeline holds: an integer
+-- (`PushInt`), an f32 (`PushFloat`), or either (`WordAny`).
+data PushKind { WordAny; WordInt; WordFloat; }
+
 -- A compute pipeline: its shader takes `buffers` storage buffers (set 0,
--- bindings 0, 1, ...) and `pushes` 32-bit push constants.
+-- bindings 0, 1, ...) and 32-bit push constants of the given kinds.
 data Pipeline(s : Region) {
-  private MkPipeline C.VkPipeline C.VkPipelineLayout C.VkDescriptorSetLayout Int Int;
+  private MkPipeline
+    C.VkPipeline
+    C.VkPipelineLayout
+    C.VkDescriptorSetLayout
+    Int
+    (List PushKind);
 }
 
 private fn moduleInfo(bytes : Int, code : Ptr CUInt) -> C.VkShaderModuleCreateInfo {
@@ -958,15 +1210,93 @@ private fn pipelineInfo(
     (MkCInt (0 - 1))
 }
 
+-- The most buffers of a pipeline, and the most 32-bit push constants (128
+-- bytes, the least that every Vulkan device supports).
+private fn maxBuffers() -> Int { 16 }
+
+private fn maxPushes() -> Int { 32 }
+
+private fn anyWords(n : Int) -> List PushKind {
+  if (n <= 0) { Nil } else { WordAny :: anyWords (n - 1) }
+}
+
 -- A pipeline running `shader` (entry point `main`), whose shader takes
--- `buffers` storage buffers and `pushes` 32-bit push constants.
+-- `buffers` storage buffers and `pushes` 32-bit push constants of any
+-- kind.
 fn pipeline[implicit s : _](
   g : Gpu s,
   shader : Shader,
   buffers : Int,
   pushes : Int
+) -> VkIO s (Pipeline s) { pipelineWith g shader buffers (anyWords pushes) }
+
+-- What is wrong with SPIR-V code before it goes to the driver: its first
+-- word is the magic number and it holds a header of 5 words at least.
+private fn shaderProblem(x0 : Shader) -> IO (Maybe String) {
+  match x0 {
+    Code code bytes => if (bytes < 20 || bytes % 4 /= 0) {
+      pure (Just "the shader is not SPIR-V code (its size)")
+    } else {
+      fmap magicProblem (peek code)
+    };
+    Words ws => pure (wordsProblem ws);
+  }
+}
+
+private fn magicProblem(w : CUInt) -> Maybe String {
+  if (w == spirvMagic) { Nothing } else { Just "the shader is not SPIR-V code (its magic number)" }
+}
+
+private fn wordsProblem(x0 : List CUInt) -> Maybe String {
+  match x0 {
+    Nil => Just "the shader is not SPIR-V code (it is empty)";
+    w :: _ => if (length x0 < 5) {
+      Just "the shader is not SPIR-V code (its size)"
+    } else {
+      magicProblem w
+    };
+  }
+}
+
+private fn pipelineProblem(
+  x0 : Maybe String,
+  buffers : Int,
+  kinds : List PushKind
+) -> Maybe String {
+  match x0 {
+    Just m => Just m;
+    Nothing => if (buffers < 0 || buffers > maxBuffers) {
+      Just "a pipeline has at most 16 buffers"
+    } else if (length kinds > maxPushes) {
+      Just "a pipeline has at most 32 push constants"
+    } else {
+      Nothing
+    };
+  }
+}
+
+-- A pipeline running `shader` (entry point `main`), whose shader takes
+-- `buffers` storage buffers and push constants of the kinds `kinds`
+-- (`submit` checks the kind of each push constant).
+fn pipelineWith[implicit s : _](
+  g : Gpu s,
+  shader : Shader,
+  buffers : Int,
+  kinds : List PushKind
+) -> VkIO s (Pipeline s) do {
+  bad <- io (shaderProblem shader);
+  problemOf (pipelineProblem bad buffers kinds);
+  makePipeline g shader buffers kinds
+}
+
+private fn makePipeline[implicit s : _](
+  g : Gpu s,
+  shader : Shader,
+  buffers : Int,
+  kinds : List PushKind
 ) -> VkIO s (Pipeline s) do {
   let dev = device g;
+  let pushes = length kinds;
   m <- ioResult (moduleIO dev shader);
   atExit (exits g) (C.vkDestroyShaderModule dev m nullPtr);
   set <-
@@ -1005,48 +1335,201 @@ fn pipeline[implicit s : _](
               (pipelineInfo m pMain layout)
               (\pInfo => C.vkCreateComputePipelines dev nullPtr 1 pInfo nullPtr p)));
   atExit (exits g) (C.vkDestroyPipeline dev pl nullPtr);
-  pure (MkPipeline pl layout set buffers pushes)
+  pure (MkPipeline pl layout set buffers kinds)
 }
 
--- ---- dispatch ----
+-- ---- steps and submissions ----
 
--- A buffer bound to a binding of a pipeline.
-data Arg(s : Region) { private MkArg C.VkBuffer Int; }
+-- A buffer bound to a binding of a pipeline, or an end of a copy: its
+-- handle, its size in bytes, its in-flight count and whether the work
+-- writes it.
+data Arg(s : Region) { private MkArg C.VkBuffer Int (RefIn s Int) Bool; }
 
--- Binds a buffer (the whole of it).
-fn arg[implicit e : Type, implicit s : _, Storable e](x0 : Buffer s e) -> Arg s {
+private fn memArg[implicit s : _](x0 : Mem s, writes : Bool) -> Arg s {
   match x0 {
-    MkBuffer b p n => MkArg b (n * sizeOf p);
+    MkMem b bytes fl => MkArg b bytes fl writes;
   }
 }
 
--- A 32-bit push constant: an `int` / `uint` or a `float` of the shader.
+private fn argBuffer[implicit s : _](x0 : Arg s) -> C.VkBuffer {
+  match x0 {
+    MkArg b _ _ _ => b;
+  }
+}
+
+private fn argBytes[implicit s : _](x0 : Arg s) -> Int {
+  match x0 {
+    MkArg _ bytes _ _ => bytes;
+  }
+}
+
+private fn argWrites[implicit s : _](x0 : Arg s) -> Bool {
+  match x0 {
+    MkArg _ _ _ w => w;
+  }
+}
+
+-- Binds a buffer (the whole of it) that the shader reads and writes.
+fn arg[implicit e : Type, implicit s : _](b : Buffer s e) -> Arg s { memArg (hostMem b) True }
+
+-- Binds a buffer that the shader only reads: submissions in flight can
+-- share it.
+fn argRead[implicit e : Type, implicit s : _](b : Buffer s e) -> Arg s { memArg (hostMem b) False }
+
+-- Binds a device buffer that the shader reads and writes.
+fn deviceArg[implicit e : Type, implicit s : _](b : DeviceBuffer s e) -> Arg s {
+  memArg (deviceMem b) True
+}
+
+-- Binds a device buffer that the shader only reads.
+fn deviceArgRead[implicit e : Type, implicit s : _](b : DeviceBuffer s e) -> Arg s {
+  memArg (deviceMem b) False
+}
+
+-- A 32-bit push constant: an `int` / `uint` or a `float` of the shader
+-- (a `Float` is written as an f32).
 data Push { PushInt Int; PushFloat Float; }
 
--- Runs the pipeline over `x * y * z` workgroups, with the buffers `args`
--- (bindings 0, 1, ...) and the push constants `pushes`, and waits until it
--- is done: then `read` sees what the shader wrote. Each count is at least
--- 1 and at most 65535, the least `maxComputeWorkGroupCount` that every
--- Vulkan device supports.
-fn dispatch[implicit s : _](
-  g : Gpu s,
-  x1 : Pipeline s,
+-- One piece of work of a submission: a compute pipeline over workgroups,
+-- or a copy of a whole buffer.
+data Step(s : Region) {
+  private StepRun (Pipeline s) (List (Arg s)) (List Push) Int Int Int;
+  private StepCopy (Arg s) (Arg s);
+}
+
+-- Runs the pipeline over `x * y * z` workgroups (each count from 1 to
+-- 65535, checked by `submit`), with the buffers `args` (bindings 0, 1,
+-- ...) and the push constants `pushes`.
+fn run[implicit s : _](
+  p : Pipeline s,
   args : List (Arg s),
   pushes : List Push,
-  refined(x : Int | 1 <= x && x <= 65535),
-  refined(y : Int | 1 <= y && y <= 65535),
-  refined(z : Int | 1 <= z && z <= 65535)
-) -> VkIO s () {
+  x : Int,
+  y : Int,
+  z : Int
+) -> Step s { StepRun p args pushes x y z }
+
+-- Copies the staging buffer `src` to the device buffer `dst`, which hold
+-- the same number of elements.
+fn copyToDevice[implicit e : Type, implicit s : _](
+  src : Buffer s e,
+  dst : DeviceBuffer s e
+) -> Step s { StepCopy (memArg (hostMem src) False) (memArg (deviceMem dst) True) }
+
+-- Copies the device buffer `src` to the staging buffer `dst`.
+fn copyFromDevice[implicit e : Type, implicit s : _](
+  src : DeviceBuffer s e,
+  dst : Buffer s e
+) -> Step s { StepCopy (memArg (deviceMem src) False) (memArg (hostMem dst) True) }
+
+-- Copies the device buffer `src` to the device buffer `dst`.
+fn copyDevice[implicit e : Type, implicit s : _](
+  src : DeviceBuffer s e,
+  dst : DeviceBuffer s e
+) -> Step s { StepCopy (memArg (deviceMem src) False) (memArg (deviceMem dst) True) }
+
+-- A submission to the queue that may still be running: wait for it with
+-- `wait`, ask with `poll`. It holds the fence, the command buffer, the
+-- descriptor sets, the buffers it uses and whether it is finished.
+data Pending(s : Region) {
+  private MkPending
+    C.VkFence
+    C.VkCommandBuffer
+    (List C.VkDescriptorSet)
+    (List (Arg s))
+    (RefIn s Bool);
+}
+
+-- The command buffer and the descriptor sets of a submission.
+private data Sub { MkSub C.VkCommandBuffer (List C.VkDescriptorSet); }
+
+private fn stepArgs[implicit s : _](x0 : Step s) -> List (Arg s) {
+  match x0 {
+    StepRun _ args _ _ _ _ => args;
+    StepCopy src dst => src :: dst :: Nil;
+  }
+}
+
+private fn sameBuffer[implicit s : _](a : Arg s, b : Arg s) -> Bool {
+  ptrAddress (argBuffer a) == ptrAddress (argBuffer b)
+}
+
+-- `b` as written when either `a` or `b` writes the buffer.
+private fn joined[implicit s : _](a : Arg s, b : Arg s) -> Arg s {
+  match b {
+    MkArg buf bytes fl w => MkArg buf bytes fl (w || argWrites a);
+  }
+}
+
+-- One argument for each buffer: a buffer used twice is claimed once.
+private fn mergeArg[implicit s : _](a : Arg s, x1 : List (Arg s)) -> List (Arg s) {
   match x1 {
-    MkPipeline pl layout set nbuf npush => if (length args /= nbuf) {
-      throw (Invalid "dispatch: the number of buffers differs from the pipeline's")
-    } else if (length pushes /= npush) {
-      throw (Invalid "dispatch: the number of push constants differs from the pipeline's")
-    } else {
-      ioResult (runDispatch g pl layout set nbuf args pushes x y z)
+    Nil => a :: Nil;
+    b :: rest => if (sameBuffer a b) { joined a b :: rest } else { b :: mergeArg a rest };
+  }
+}
+
+private fn mergeArgs[implicit s : _](xs : List (Arg s)) -> List (Arg s) {
+  foldl (\acc, a => mergeArg a acc) Nil xs
+}
+
+-- Claims the buffer for the submission: a writer needs it idle, a reader
+-- needs no writer.
+private fn claimOne[implicit s : _](x0 : Arg s) -> RIO s Bool {
+  match x0 {
+    MkArg _ _ fl w => do {
+      n <- readRefIn fl;
+      claimFrom fl w n
     };
   }
 }
+
+private fn claimFrom[implicit s : _](fl : RefIn s Int, w : Bool, n : Int) -> RIO s Bool {
+  if (w && n == 0) {
+    writeRefIn fl (0 - 1) >> pure True
+  } else if (not w && n >= 0) {
+    writeRefIn fl (n + 1) >> pure True
+  } else {
+    pure False
+  }
+}
+
+private fn releaseOne[implicit s : _](x0 : Arg s) -> RIO s () {
+  match x0 {
+    MkArg _ _ fl w => if (w) { writeRefIn fl 0 } else { modifyRefIn fl (\n => n - 1) };
+  }
+}
+
+private fn releaseAll[implicit s : _](x0 : List (Arg s)) -> RIO s () {
+  match x0 {
+    Nil => pure ();
+    a :: rest => releaseOne a >> releaseAll rest;
+  }
+}
+
+-- Claims every buffer, or none: a claim that fails releases those made.
+private fn claimAll[implicit s : _](x0 : List (Arg s)) -> RIO s Bool {
+  match x0 {
+    Nil => pure True;
+    a :: rest => do {
+      ok <- claimOne a;
+      if (ok) { claimRest a rest } else { pure False }
+    };
+  }
+}
+
+private fn claimRest[implicit s : _](a : Arg s, rest : List (Arg s)) -> RIO s Bool do {
+  more <- claimAll rest;
+  if (more) { pure True } else { releaseOne a >> pure False }
+}
+
+-- ---- helpers of submissions ----
+
+-- The sets and the storage buffer descriptors of the pool that the
+-- submissions share.
+private fn maxSets() -> Int { 64 }
+
+private fn maxDescriptors() -> Int { 1024 }
 
 private fn poolSizeOf(n : Int) -> C.VkDescriptorPoolSize {
   C.MkVkDescriptorPoolSize C.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER (MkCUInt n)
@@ -1056,8 +1539,8 @@ private fn descriptorPoolInfo(pSizes : Ptr C.VkDescriptorPoolSize) -> C.VkDescri
   C.MkVkDescriptorPoolCreateInfo
     C.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
     nullPtr
-    0
-    1
+    (MkCUInt (poolBit C.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
+    (MkCUInt maxSets)
     1
     pSizes
 }
@@ -1076,7 +1559,7 @@ private fn setAllocInfo(
 
 private fn bufferInfoOf[implicit s : _](x0 : Arg s) -> C.VkDescriptorBufferInfo {
   match x0 {
-    MkArg b bytes => C.MkVkDescriptorBufferInfo b 0 (MkCULong bytes);
+    MkArg b bytes _ _ => C.MkVkDescriptorBufferInfo b 0 (MkCULong bytes);
   }
 }
 
@@ -1115,15 +1598,6 @@ private fn beginInfo() -> C.VkCommandBufferBeginInfo {
     nullPtr
 }
 
--- What the shader wrote becomes visible to the host.
-private fn toHost() -> C.VkMemoryBarrier {
-  C.MkVkMemoryBarrier
-    C.VK_STRUCTURE_TYPE_MEMORY_BARRIER
-    nullPtr
-    (MkCUInt (accessBit C.VK_ACCESS_SHADER_WRITE_BIT))
-    (MkCUInt (accessBit C.VK_ACCESS_HOST_READ_BIT))
-}
-
 private fn fenceInfo() -> C.VkFenceCreateInfo {
   C.MkVkFenceCreateInfo C.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO nullPtr 0
 }
@@ -1142,89 +1616,388 @@ private fn pokePushes(p : Ptr CUInt, i : Int, x2 : List Push) -> IO () {
   }
 }
 
-private fn runDispatch[implicit s : _](
-  x0 : Gpu s,
-  pl : C.VkPipeline,
-  layout : C.VkPipelineLayout,
-  setLayout : C.VkDescriptorSetLayout,
-  nbuf : Int,
-  args : List (Arg s),
-  pushes : List Push,
-  x : Int,
-  y : Int,
-  z : Int
-) -> IO (Result VkError ()) {
-  match x0 {
-    MkGpu _ dev queue cmdPool _ _ _ _ =>
-      bracket
-        (createIO
-          "vkCreateDescriptorPool"
-          (\p =>
-            withValue
-              (poolSizeOf nbuf)
-              (\pSizes =>
-                withValue
-                  (descriptorPoolInfo pSizes)
-                  (\pInfo => C.vkCreateDescriptorPool dev pInfo nullPtr p))))
-        (\pool => C.vkDestroyDescriptorPool dev pool nullPtr)
-        (\pool =>
-          thenIO
-            (createIO
-              "vkAllocateDescriptorSets"
-              (\p =>
-                withValue
-                  setLayout
-                  (\pSet =>
-                    withValue
-                      (setAllocInfo pool pSet)
-                      (\pInfo => C.vkAllocateDescriptorSets dev pInfo p))))
-            (\set => updateAndRun dev queue cmdPool pl layout set args pushes x y z));
+-- ---- checks ----
+
+private fn inGroups(n : Int) -> Bool { 1 <= n && n <= 65535 }
+
+private fn accepts(k : PushKind, x1 : Push) -> Bool {
+  match (k, x1) {
+    (WordAny, _) => True;
+    (WordInt, PushInt _) => True;
+    (WordFloat, PushFloat _) => True;
+    (_, _) => False;
   }
 }
 
-private fn updateAndRun[implicit s : _](
-  dev : C.VkDevice,
-  queue : C.VkQueue,
-  cmdPool : C.VkCommandPool,
-  pl : C.VkPipeline,
-  layout : C.VkPipelineLayout,
-  set : C.VkDescriptorSet,
+private fn pushesFit(x0 : List PushKind, x1 : List Push) -> Bool {
+  match (x0, x1) {
+    (Nil, Nil) => True;
+    (k :: ks, p :: ps) => accepts k p && pushesFit ks ps;
+    (_, _) => False;
+  }
+}
+
+private fn runProblem[implicit s : _](
+  p : Pipeline s,
   args : List (Arg s),
   pushes : List Push,
   x : Int,
   y : Int,
   z : Int
-) -> IO (Result VkError ()) do {
-  _done <-
-    withArray
-      (map bufferInfoOf args)
-      (\pInfos =>
-        withArray
-          (map (writeAt set pInfos) (range 0 (length args - 1)))
-          (\pWrites => C.vkUpdateDescriptorSets dev (MkCUInt (length args)) pWrites 0 nullPtr));
-  bracket
-    (createIO
-      "vkAllocateCommandBuffers"
-      (\p => withValue (commandInfo cmdPool) (\pInfo => C.vkAllocateCommandBuffers dev pInfo p)))
-    (\cmd => withValue cmd (\pCmd => C.vkFreeCommandBuffers dev cmdPool 1 pCmd))
-    (\cmd => thenIO (record cmd pl layout set pushes x y z) (\_ => submitWait dev queue cmd))
+) -> Maybe String {
+  match p {
+    MkPipeline _ _ _ nbuf kinds => if (length args /= nbuf) {
+      Just "submit: the number of buffers differs from the pipeline's"
+    } else if (not (pushesFit kinds pushes)) {
+      Just "submit: the push constants differ from the pipeline's in number or kind"
+    } else if (not (inGroups x && inGroups y && inGroups z)) {
+      Just "submit: a workgroup count is outside 1 .. 65535"
+    } else {
+      Nothing
+    };
+  }
 }
 
-private fn record(
+private fn stepProblem[implicit s : _](x0 : Step s) -> Maybe String {
+  match x0 {
+    StepRun p args pushes x y z => runProblem p args pushes x y z;
+    StepCopy src dst => if (argBytes src /= argBytes dst) {
+      Just "submit: a copy between buffers of different sizes"
+    } else {
+      Nothing
+    };
+  }
+}
+
+private fn firstProblem[implicit s : _](x0 : List (Step s)) -> Maybe String {
+  match x0 {
+    Nil => Nothing;
+    st :: rest => match stepProblem st {
+      Nothing => firstProblem rest;
+      Just m => Just m;
+    };
+  }
+}
+
+private fn problemOf[implicit s : _](x0 : Maybe String) -> VkIO s () {
+  match x0 {
+    Nothing => pure ();
+    Just m => throw (Invalid m);
+  }
+}
+
+private fn checkSteps[implicit s : _](x0 : List (Step s)) -> VkIO s () {
+  match x0 {
+    Nil => throw (Invalid "submit: no steps");
+    _ :: _ => problemOf (firstProblem x0);
+  }
+}
+
+-- ---- submitting ----
+
+-- Starts the steps in order and returns at once. The buffers they use are
+-- in flight until `wait` (or a `poll` that says so) sees the end: a
+-- buffer that a step writes cannot be used by another submission, nor
+-- read or written by the host, in the meantime, and one that a step only
+-- reads can be shared with readers. A buffer in use, a wrong number of
+-- buffers or push constants, and a bad workgroup count stop with
+-- `Invalid`, before anything is submitted.
+fn submit[implicit s : _](g : Gpu s, steps : List (Step s)) -> VkIO s (Pending s) do {
+  checkSteps steps;
+  let claims = mergeArgs (concatMap stepArgs steps);
+  got <- rio (claimAll claims);
+  if (got) {
+    launch g steps claims
+  } else {
+    throw (Invalid "submit: a buffer is in use by a submission in flight")
+  }
+}
+
+-- `submit`, then `wait`.
+fn execute[implicit s : _](g : Gpu s, steps : List (Step s)) -> VkIO s () do {
+  p <- submit g steps;
+  wait g p
+}
+
+private fn launch[implicit s : _](
+  g : Gpu s,
+  steps : List (Step s),
+  claims : List (Arg s)
+) -> VkIO s (Pending s) do {
+  fence <- acquireFence g;
+  r <- attempt (ioResult (buildSub (device g) (queueOf g) (cmdPoolOf g) (setPoolOf g) fence steps));
+  launched g fence claims r
+}
+
+private fn launched[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  claims : List (Arg s),
+  x3 : Result VkError Sub
+) -> VkIO s (Pending s) {
+  match x3 {
+    Err e => do {
+      rio (releaseAll claims);
+      giveFence g fence;
+      throw e
+    };
+    Ok sub => started g fence claims sub;
+  }
+}
+
+private fn started[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  claims : List (Arg s),
+  x3 : Sub
+) -> VkIO s (Pending s) {
+  match x3 {
+    MkSub cmd sets => do {
+      done <- rio (newRefIn (arenaOf g) False);
+      pure (MkPending fence cmd sets claims done)
+    };
+  }
+}
+
+-- A fence from the ones that finished submissions gave back, or a new
+-- one, which is destroyed with the device.
+private fn acquireFence[implicit s : _](g : Gpu s) -> VkIO s C.VkFence do {
+  spare <- rio (readRefIn (fencesOf g));
+  match spare {
+    f :: rest => do {
+      rio (writeRefIn (fencesOf g) rest);
+      pure f
+    };
+    Nil => newFence g;
+  }
+}
+
+private fn newFence[implicit s : _](g : Gpu s) -> VkIO s C.VkFence do {
+  let dev = device g;
+  f <-
+    created
+      "vkCreateFence"
+      (\p => withValue fenceInfo (\pInfo => C.vkCreateFence dev pInfo nullPtr p));
+  atExit (exits g) (C.vkDestroyFence dev f nullPtr);
+  pure f
+}
+
+private fn giveFence[implicit s : _](g : Gpu s, f : C.VkFence) -> VkIO s () {
+  rio (modifyRefIn (fencesOf g) (\fs => f :: fs))
+}
+
+-- `m`, then `undo` if `m` failed.
+private fn withUndo[implicit a : Type](
+  undo : IO (),
+  m : IO (Result VkError a)
+) -> IO (Result VkError a) { m >>= \r => undone undo r }
+
+private fn undone[implicit a : Type](
+  undo : IO (),
+  x1 : Result VkError a
+) -> IO (Result VkError a) {
+  match x1 {
+    Err e => undo >> pure (Err e);
+    Ok x => pure (Ok x);
+  }
+}
+
+private fn buildSub[implicit s : _](
+  dev : C.VkDevice,
+  queue : C.VkQueue,
+  cmdPool : C.VkCommandPool,
+  setPool : C.VkDescriptorPool,
+  fence : C.VkFence,
+  steps : List (Step s)
+) -> IO (Result VkError Sub) {
+  thenIO
+    (allocSets dev setPool steps)
+    (\sets =>
+      withUndo
+        (freeSets dev setPool sets)
+        (thenIO
+          (allocCommand dev cmdPool)
+          (\cmd =>
+            withUndo
+              (freeCommand dev cmdPool cmd)
+              (thenIO
+                (recordAll cmd steps sets)
+                (\_ =>
+                  thenIO
+                    (submitCommand queue cmd fence)
+                    (\_ => pure (Ok (MkSub cmd sets))))))))
+}
+
+private fn allocCommand(
+  dev : C.VkDevice,
+  cmdPool : C.VkCommandPool
+) -> IO (Result VkError C.VkCommandBuffer) {
+  createIO
+    "vkAllocateCommandBuffers"
+    (\p => withValue (commandInfo cmdPool) (\pInfo => C.vkAllocateCommandBuffers dev pInfo p))
+}
+
+private fn freeCommand(
+  dev : C.VkDevice,
+  cmdPool : C.VkCommandPool,
+  cmd : C.VkCommandBuffer
+) -> IO () { withValue cmd (\pCmd => C.vkFreeCommandBuffers dev cmdPool 1 pCmd) }
+
+private fn submitCommand(
+  queue : C.VkQueue,
   cmd : C.VkCommandBuffer,
-  pl : C.VkPipeline,
-  layout : C.VkPipelineLayout,
+  fence : C.VkFence
+) -> IO (Result VkError ()) {
+  withValue
+    cmd
+    (\pCmd =>
+      withValue
+        (submitInfo pCmd)
+        (\pInfo => callIO "vkQueueSubmit" (C.vkQueueSubmit queue 1 pInfo fence)))
+}
+
+-- A descriptor set for each `run`, in order, with the buffers bound.
+private fn allocSets[implicit s : _](
+  dev : C.VkDevice,
+  pool : C.VkDescriptorPool,
+  x2 : List (Step s)
+) -> IO (Result VkError (List C.VkDescriptorSet)) {
+  match x2 {
+    Nil => pure (Ok Nil);
+    st :: rest => allocSetsFor dev pool st rest;
+  }
+}
+
+private fn allocSetsFor[implicit s : _](
+  dev : C.VkDevice,
+  pool : C.VkDescriptorPool,
+  st : Step s,
+  rest : List (Step s)
+) -> IO (Result VkError (List C.VkDescriptorSet)) {
+  match st {
+    StepCopy _ _ => allocSets dev pool rest;
+    StepRun p args _ _ _ _ => thenIO
+      (allocSet dev pool p args)
+      (\set =>
+        withUndo
+          (freeSets dev pool (set :: Nil))
+          (thenIO (allocSets dev pool rest) (\more => pure (Ok (set :: more)))));
+  }
+}
+
+private fn allocSet[implicit s : _](
+  dev : C.VkDevice,
+  pool : C.VkDescriptorPool,
+  x3 : Pipeline s,
+  args : List (Arg s)
+) -> IO (Result VkError C.VkDescriptorSet) {
+  match x3 {
+    MkPipeline _ _ setLayout _ _ =>
+      thenIO
+        (createIO
+          "vkAllocateDescriptorSets"
+          (\p =>
+            withValue
+              setLayout
+              (\pSet =>
+                withValue
+                  (setAllocInfo pool pSet)
+                  (\pInfo => C.vkAllocateDescriptorSets dev pInfo p))))
+        (\set => updateSet dev set args >> pure (Ok set));
+  }
+}
+
+private fn updateSet[implicit s : _](
+  dev : C.VkDevice,
   set : C.VkDescriptorSet,
-  pushes : List Push,
-  x : Int,
-  y : Int,
-  z : Int
+  args : List (Arg s)
+) -> IO () {
+  withArray
+    (map bufferInfoOf args)
+    (\pInfos =>
+      withArray
+        (map (writeAt set pInfos) (range 0 (length args - 1)))
+        (\pWrites => C.vkUpdateDescriptorSets dev (MkCUInt (length args)) pWrites 0 nullPtr))
+}
+
+private fn freeSets(
+  dev : C.VkDevice,
+  pool : C.VkDescriptorPool,
+  sets : List C.VkDescriptorSet
+) -> IO () {
+  match sets {
+    Nil => pure ();
+    _ :: _ =>
+      withArray
+        sets
+        (\pSets => C.vkFreeDescriptorSets dev pool (MkCUInt (length sets)) pSets >> pure ());
+  }
+}
+
+private fn recordAll[implicit s : _](
+  cmd : C.VkCommandBuffer,
+  steps : List (Step s),
+  sets : List C.VkDescriptorSet
 ) -> IO (Result VkError ()) {
   thenIO
     (withValue
       beginInfo
       (\pInfo => callIO "vkBeginCommandBuffer" (C.vkBeginCommandBuffer cmd pInfo)))
-    (\_ => do {
+    (\_ => recordSteps cmd steps sets >> callIO "vkEndCommandBuffer" (C.vkEndCommandBuffer cmd))
+}
+
+private fn recordSteps[implicit s : _](
+  cmd : C.VkCommandBuffer,
+  x1 : List (Step s),
+  sets : List C.VkDescriptorSet
+) -> IO () {
+  match x1 {
+    Nil => pure ();
+    st :: rest => recordStep cmd st rest sets;
+  }
+}
+
+private fn recordStep[implicit s : _](
+  cmd : C.VkCommandBuffer,
+  st : Step s,
+  rest : List (Step s),
+  sets : List C.VkDescriptorSet
+) -> IO () {
+  match st {
+    StepCopy src dst =>
+      recordCopy cmd (argBuffer src) (argBuffer dst) (argBytes src)
+        >> fullBarrier cmd
+        >> recordSteps cmd rest sets;
+    StepRun p _ pushes x y z => match sets {
+      Nil => pure ();
+      set :: more =>
+        recordRun cmd p set pushes x y z >> fullBarrier cmd >> recordSteps cmd rest more;
+    };
+  }
+}
+
+private fn recordCopy(
+  cmd : C.VkCommandBuffer,
+  src : C.VkBuffer,
+  dst : C.VkBuffer,
+  bytes : Int
+) -> IO () {
+  withValue
+    (C.MkVkBufferCopy 0 0 (MkCULong bytes))
+    (\pRegion => C.vkCmdCopyBuffer cmd src dst 1 pRegion)
+}
+
+private fn recordRun[implicit s : _](
+  cmd : C.VkCommandBuffer,
+  p : Pipeline s,
+  set : C.VkDescriptorSet,
+  pushes : List Push,
+  x : Int,
+  y : Int,
+  z : Int
+) -> IO () {
+  match p {
+    MkPipeline pl layout _ _ _ => do {
       _done <- C.vkCmdBindPipeline cmd C.VK_PIPELINE_BIND_POINT_COMPUTE pl;
       _done <-
         withValue
@@ -1240,24 +2013,9 @@ private fn record(
               0
               nullPtr);
       _done <- pushConstants cmd layout pushes;
-      _done <- C.vkCmdDispatch cmd (MkCUInt x) (MkCUInt y) (MkCUInt z);
-      _done <-
-        withValue
-          toHost
-          (\pBarrier =>
-            C.vkCmdPipelineBarrier
-              cmd
-              (MkCUInt (pipelineStageBit C.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT))
-              (MkCUInt (pipelineStageBit C.VK_PIPELINE_STAGE_HOST_BIT))
-              0
-              1
-              pBarrier
-              0
-              nullPtr
-              0
-              nullPtr);
-      callIO "vkEndCommandBuffer" (C.vkEndCommandBuffer cmd)
-    })
+      C.vkCmdDispatch cmd (MkCUInt x) (MkCUInt y) (MkCUInt z)
+    };
+  }
 }
 
 private fn pushConstants(
@@ -1282,29 +2040,208 @@ private fn pushConstants(
   }
 }
 
-private fn submitWait(
-  dev : C.VkDevice,
-  queue : C.VkQueue,
-  cmd : C.VkCommandBuffer
-) -> IO (Result VkError ()) {
-  bracket
-    (createIO
-      "vkCreateFence"
-      (\p => withValue fenceInfo (\pInfo => C.vkCreateFence dev pInfo nullPtr p)))
-    (\fence => C.vkDestroyFence dev fence nullPtr)
-    (\fence =>
-      thenIO
-        (withValue
-          cmd
-          (\pCmd =>
-            withValue
-              (submitInfo pCmd)
-              (\pInfo => callIO "vkQueueSubmit" (C.vkQueueSubmit queue 1 pInfo fence))))
-        (\_ =>
-          withValue
-            fence
-            (\pFence =>
-              callIO
-                "vkWaitForFences"
-                (C.vkWaitForFences dev 1 pFence C.VK_TRUE (MkCULong (0 - 1))))))
+-- Compute and transfer stages, and the host.
+private fn deviceStages() -> Int {
+  primOrInt
+    (pipelineStageBit C.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+    (pipelineStageBit C.VK_PIPELINE_STAGE_TRANSFER_BIT)
+}
+
+private fn allStages() -> Int {
+  primOrInt deviceStages (pipelineStageBit C.VK_PIPELINE_STAGE_HOST_BIT)
+}
+
+-- What the shaders and the transfers write.
+private fn writeAccess() -> Int {
+  primOrInt (accessBit C.VK_ACCESS_SHADER_WRITE_BIT) (accessBit C.VK_ACCESS_TRANSFER_WRITE_BIT)
+}
+
+-- What the shaders, the transfers and the host read.
+private fn readAccess() -> Int {
+  primOrInt
+    (accessBit C.VK_ACCESS_SHADER_READ_BIT)
+    (primOrInt (accessBit C.VK_ACCESS_TRANSFER_READ_BIT) (accessBit C.VK_ACCESS_HOST_READ_BIT))
+}
+
+private fn allAccess() -> C.VkMemoryBarrier {
+  C.MkVkMemoryBarrier
+    C.VK_STRUCTURE_TYPE_MEMORY_BARRIER
+    nullPtr
+    (MkCUInt writeAccess)
+    (MkCUInt (primOrInt readAccess writeAccess))
+}
+
+-- What the shaders and the transfers wrote becomes visible to the
+-- shaders, the transfers and the host.
+private fn fullBarrier(cmd : C.VkCommandBuffer) -> IO () {
+  withValue
+    allAccess
+    (\pBarrier =>
+      C.vkCmdPipelineBarrier
+        cmd
+        (MkCUInt deviceStages)
+        (MkCUInt allStages)
+        0
+        1
+        pBarrier
+        0
+        nullPtr
+        0
+        nullPtr)
+}
+
+-- ---- waiting ----
+
+-- Waits until the submission is done: then the buffers it used are free,
+-- and the host sees what it wrote. Waiting again does nothing.
+fn wait[implicit s : _](g : Gpu s, x1 : Pending s) -> VkIO s () {
+  match x1 {
+    MkPending fence cmd sets claims done => do {
+      d <- rio (readRefIn done);
+      if (d) { pure () } else { waitFence g fence cmd sets claims done }
+    };
+  }
+}
+
+private fn waitFence[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  cmd : C.VkCommandBuffer,
+  sets : List C.VkDescriptorSet,
+  claims : List (Arg s),
+  done : RefIn s Bool
+) -> VkIO s () do {
+  call
+    "vkWaitForFences"
+    (withValue
+      fence
+      (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULong (0 - 1))));
+  finish g fence cmd sets claims done
+}
+
+-- Whether the submission is done (and so, as `wait`, finished with),
+-- without waiting.
+fn poll[implicit s : _](g : Gpu s, x1 : Pending s) -> VkIO s Bool {
+  match x1 {
+    MkPending fence cmd sets claims done => do {
+      d <- rio (readRefIn done);
+      if (d) { pure True } else { pollFence g fence cmd sets claims done }
+    };
+  }
+}
+
+private fn pollFence[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  cmd : C.VkCommandBuffer,
+  sets : List C.VkDescriptorSet,
+  claims : List (Arg s),
+  done : RefIn s Bool
+) -> VkIO s Bool do {
+  r <- io (C.vkGetFenceStatus (device g) fence);
+  polled g fence cmd sets claims done r
+}
+
+private fn polled[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  cmd : C.VkCommandBuffer,
+  sets : List C.VkDescriptorSet,
+  claims : List (Arg s),
+  done : RefIn s Bool,
+  r : C.VkResult
+) -> VkIO s Bool {
+  if (r == C.VK_SUCCESS) {
+    finish g fence cmd sets claims done >> pure True
+  } else if (r == C.VK_NOT_READY) {
+    pure False
+  } else {
+    throw (Failed "vkGetFenceStatus" (code r))
+  }
+}
+
+-- Waits for each submission.
+fn waitAll[implicit s : _](g : Gpu s, ps : List (Pending s)) -> VkIO s () {
+  mapM_ (\p => wait g p) ps
+}
+
+-- A finished submission gives back what it held: the fence is reset for
+-- the next one, the command buffer and the descriptor sets are freed, and
+-- the buffers are no longer in flight.
+private fn finish[implicit s : _](
+  g : Gpu s,
+  fence : C.VkFence,
+  cmd : C.VkCommandBuffer,
+  sets : List C.VkDescriptorSet,
+  claims : List (Arg s),
+  done : RefIn s Bool
+) -> VkIO s () do {
+  call "vkResetFences" (withValue fence (\pFence => C.vkResetFences (device g) 1 pFence));
+  io (freeCommand (device g) (cmdPoolOf g) cmd);
+  io (freeSets (device g) (setPoolOf g) sets);
+  rio (releaseAll claims);
+  giveFence g fence;
+  rio (writeRefIn done True)
+}
+
+-- ---- dispatch and transfers ----
+
+-- Runs the pipeline over `x * y * z` workgroups, with the buffers `args`
+-- (bindings 0, 1, ...) and the push constants `pushes`, and waits until it
+-- is done: then `read` sees what the shader wrote. Each count is at least
+-- 1 and at most 65535, the least `maxComputeWorkGroupCount` that every
+-- Vulkan device supports.
+fn dispatch[implicit s : _](
+  g : Gpu s,
+  x1 : Pipeline s,
+  args : List (Arg s),
+  pushes : List Push,
+  refined(x : Int | 1 <= x && x <= 65535),
+  refined(y : Int | 1 <= y && y <= 65535),
+  refined(z : Int | 1 <= z && z <= 65535)
+) -> VkIO s () {
+  match x1 {
+    MkPipeline _ _ _ nbuf kinds => if (length args /= nbuf) {
+      throw (Invalid "dispatch: the number of buffers differs from the pipeline's")
+    } else if (length pushes /= length kinds) {
+      throw (Invalid "dispatch: the number of push constants differs from the pipeline's")
+    } else {
+      execute g (run x1 args pushes x y z :: Nil)
+    };
+  }
+}
+
+-- Writes `xs` to the device buffer through a staging buffer, and waits.
+-- Each call makes a staging buffer, which stays until `withGpu` ends: for
+-- many transfers keep a staging buffer and use `copyToDevice`.
+fn upload[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  dst : DeviceBuffer s e,
+  xs : List e
+) -> VkIO s () {
+  if (length xs > deviceSize dst) {
+    throw (Invalid "more elements than the buffer holds")
+  } else {
+    uploadVia g dst xs
+  }
+}
+
+private fn uploadVia[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  dst : DeviceBuffer s e,
+  xs : List e
+) -> VkIO s () do {
+  staging <- buffer g (deviceSize dst);
+  write staging xs;
+  execute g (copyToDevice staging dst :: Nil)
+}
+
+-- The elements of the device buffer, through a staging buffer.
+fn download[implicit e : Type, implicit s : _, Storable e](
+  g : Gpu s,
+  src : DeviceBuffer s e
+) -> VkIO s (List e) do {
+  staging <- buffer g (deviceSize src);
+  execute g (copyFromDevice src staging :: Nil);
+  read staging
 }
