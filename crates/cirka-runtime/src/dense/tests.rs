@@ -1853,6 +1853,66 @@ fn simd_conversions_match_the_scalar_ones() {
     ran("conversions");
 }
 
+/// A scalar copy, lane by lane, of the integer f32 to f16 rounding of the
+/// NEON kernels (`neon::f16_from4`; the conversion intrinsics take the
+/// unstable half-precision types). CI's x86_64 runners check its
+/// arithmetic here; the NEON code itself runs only on arm64 (§9.5).
+fn neon_f16_model(u: u32) -> u16 {
+    let sign = (u >> 16) & 0x8000;
+    let a = u & 0x7fff_ffff;
+    let mag = if a > 0x7f80_0000 {
+        0x7e00 | ((a >> 13) & 0x3ff)
+    } else if a < 0x3880_0000 {
+        let e = a >> 23;
+        let m = (a & 0x7f_ffff) | 0x80_0000;
+        let s = (126 - e).min(31);
+        let half_m1 = (1u32 << (s - 1)) - 1;
+        let odd = (m >> s) & 1;
+        (m + half_m1 + odd) >> s
+    } else {
+        let odd = (a >> 13) & 1;
+        ((a - 0x3800_0000 + 0xfff + odd) >> 13).min(0x7c00)
+    };
+    (sign | mag) as u16
+}
+
+/// A scalar copy of the integer f16 to f32 widening of the NEON kernels
+/// (`neon::f32_from_f16`).
+fn neon_f16_to_f32_model(h: u32) -> u32 {
+    let sign = (h & 0x8000) << 16;
+    let e = (h >> 10) & 0x1f;
+    let f = h & 0x3ff;
+    let mag = if e == 0 {
+        (f as f32 * (1.0 / 16_777_216.0)).to_bits()
+    } else if e == 31 {
+        let quiet = if f != 0 { 0x0040_0000 } else { 0 };
+        0x7f80_0000 | (f << 13) | quiet
+    } else {
+        ((h & 0x7fff) << 13) + (112 << 23)
+    };
+    sign | mag
+}
+
+/// The integer f16 conversions of the NEON kernels give the bits of the
+/// scalar ones: every f16, and every f32 whose low 13 bits are a rounding
+/// boundary (0, 0x0fff, 0x1000, 0x1001, 0x1fff) under all upper 19 bits,
+/// as §9.1 tests the scalar rounding.
+#[test]
+fn the_integer_f16_conversions_of_the_neon_kernels_match_the_scalar_ones() {
+    use cirka_kernels::half::{f16_bits_to_f32, f32_to_f16_bits};
+    for h in 0..=u16::MAX {
+        let want = f16_bits_to_f32(h).to_bits();
+        assert_eq!(neon_f16_to_f32_model(u32::from(h)), want, "f16 {h:#06x}");
+    }
+    for hi in 0..1u32 << 19 {
+        for lo in [0, 0x0fff, 0x1000, 0x1001, 0x1fff] {
+            let u = (hi << 13) | lo;
+            let want = f32_to_f16_bits(f32::from_bits(u));
+            assert_eq!(neon_f16_model(u), want, "f32 {u:#010x}");
+        }
+    }
+}
+
 /// The vector `exp` of the SIMD kernels on 8 values: `exp8` of the AVX2
 /// kernels when the CPU has the features (whatever the variable says);
 /// `None` otherwise.
@@ -1872,8 +1932,29 @@ fn vector_exp8(chunk: &[f32; 8]) -> Option<[f32; 8]> {
     Some(got)
 }
 
+/// The vector `exp` of the SIMD kernels on 8 values: two calls of `exp4`
+/// of the NEON kernels.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn vector_exp8(chunk: &[f32; 8]) -> Option<[f32; 8]> {
+    use core::arch::aarch64::{vld1q_f32, vst1q_f32};
+    let mut got = [0.0f32; 8];
+    for h in 0..2 {
+        // SAFETY: the target has Advanced SIMD (`exp4` needs nothing
+        // else); the load and the store cover f32 4h .. 4h + 4 of `chunk`
+        // and `got`.
+        unsafe {
+            let r = super::neon::exp4(vld1q_f32(chunk.as_ptr().add(4 * h)));
+            vst1q_f32(got.as_mut_ptr().add(4 * h), r);
+        }
+    }
+    Some(got)
+}
+
 /// The vector `exp` of the SIMD kernels: none on this architecture.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 fn vector_exp8(_chunk: &[f32; 8]) -> Option<[f32; 8]> {
     None
 }
