@@ -1,0 +1,56 @@
+; A dense error that unwinds frees the copy that `cirka_dense_unique` made,
+; once (FEAT-0328, 19-dense-simd.md §4.5, §8.1, §8.3). `x` is shared: it is
+; read after the `catch`, so Perceus duplicates it before the consuming
+; call, and `poke` gets a copy. Inside the `catch`, the copy is written at
+; index 0, then out of range: the error unwinds past the copy, which is
+; freed (no leak, no double free), and the handler prints the message. A
+; write in range then succeeds on another copy. `x` keeps its element 0
+; (1.5, printed times 10). This is the reviewer's case of FEAT-0328 (a write
+; out of range into `thaw x` inside a `catch`), which CirkaLang cannot
+; write before it has `catch` (FEAT-0302).
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_bytes (Bytes) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_dense_new (Int# Int#) Any)
+(extern cirka_dense_unique (Any) Any)
+(extern cirka_dense_len (Any) Int#)
+(extern cirka_dense_set_f (Any Int# Double#) Int#)
+(extern cirka_dense_get_f (Any Int#) Double#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def text (-> Bytes Unit#)
+  (lam ((s Bytes))
+    (let! (u Unit# (extern cirka_write_bytes s))
+      (extern cirka_write_char 10))))
+
+; A copy of `x` (as `thaw`), written at 0 and then at `i`: its length.
+(def poke (-> Any Int# Unit# Int)
+  (lam ((x Any) (i Int#) (w Unit#))
+    (let! (c Any (extern cirka_dense_unique x))
+    (let! (a Int# (extern cirka_dense_set_f c 0 9.0))
+    (let! (b Int# (extern cirka_dense_set_f c i 2.0))
+      (con I# () (extern cirka_dense_len c)))))))
+
+; Runs `poke` in a `catch`: prints the length, or the message and 0.
+(def try (-> Any Int# Unit# Unit#)
+  (lam ((x Any) (i Int#) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) (lam ((w1 Unit#)) (poke x i w1))
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (text (cast e Bytes))) (con I# () 0)))
+              w))
+      (case r (s Int) Unit# ((I# v) (say v))))))
+
+(def main Int#
+  (let! (x Any (extern cirka_dense_new 0 4))
+  (let! (a Int# (extern cirka_dense_set_f x 0 1.5))
+  (let! (u1 Unit# (try x 4 unit))
+  (let! (u2 Unit# (try x 3 unit))
+  (let! (v Double# (extern cirka_dense_get_f x 0))
+  (let! (u3 Unit# (say (prim double_to_int (prim fmul v 10.0))))
+    0)))))))

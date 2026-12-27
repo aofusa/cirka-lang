@@ -1,0 +1,46 @@
+; The same as dense_unwind_copy with the kind error (FEAT-0328,
+; 19-dense-simd.md §8.3): `x` is a shared `Q8_0` array (code 8) of one
+; block. Inside a `catch`, its copy from `cirka_dense_unique` is written
+; with `cirka_dense_set_f`, which does not write quantized elements: the
+; error (`dense: wrong element type`) unwinds past the copy, which is freed
+; once. `x` keeps its elements (0, printed times 10, and its length 32),
+; and nothing leaks.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_bytes (Bytes) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_dense_new (Int# Int#) Any)
+(extern cirka_dense_unique (Any) Any)
+(extern cirka_dense_len (Any) Int#)
+(extern cirka_dense_set_f (Any Int# Double#) Int#)
+(extern cirka_dense_get_f (Any Int#) Double#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def text (-> Bytes Unit#)
+  (lam ((s Bytes))
+    (let! (u Unit# (extern cirka_write_bytes s))
+      (extern cirka_write_char 10))))
+
+; A copy of `x` (as `thaw`), written at 0: its length.
+(def poke (-> Any Unit# Int)
+  (lam ((x Any) (w Unit#))
+    (let! (c Any (extern cirka_dense_unique x))
+    (let! (a Int# (extern cirka_dense_set_f c 0 1.0))
+      (con I# () (extern cirka_dense_len c))))))
+
+(def main Int#
+  (let! (x Any (extern cirka_dense_new 8 32))
+  (let! (r Int
+          (prim catch (Int) (lam ((w1 Unit#)) (poke x w1))
+            (lam ((e Any) (w2 Unit#))
+              (let! (u Unit# (text (cast e Bytes))) (con I# () 0)))
+            unit))
+  (let! (u1 Unit# (case r (s Int) Unit# ((I# n) (say n))))
+  (let! (v Double# (extern cirka_dense_get_f x 0))
+  (let! (u2 Unit# (say (prim double_to_int (prim fmul v 10.0))))
+  (let! (u3 Unit# (say (extern cirka_dense_len x)))
+    0)))))))

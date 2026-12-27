@@ -1290,6 +1290,46 @@ fn dense_not_linked_when_unused() {
     assert!(syms.iter().any(|n| n == "cirka_dense_new"), "{syms:?}");
 }
 
+/// A raw write out of range through `thaw` of a shared dense array stops
+/// with the runtime's message (FEAT-0328, 19-dense-simd.md §4.5, §8.3).
+/// `cirkalang_run` checks the output, the exit code and the leaks of
+/// run/v010/dense_thaw_out_of_range; this checks the text of the error,
+/// with the interpreter at -O0 and -O2 and natively (`cirka run`).
+/// CirkaLang has no `catch` until FEAT-0302: tests/core/run/dense_unwind_*
+/// catch the same errors in Core.
+#[test]
+fn dense_raw_write_reports_out_of_bounds() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let path = repo_root().join("tests/cirkalang/run/v010/dense_thaw_out_of_range.cirka");
+    let (core, _) = compile_cirka(&path).unwrap_or_else(|e| panic!("{e}"));
+    for level in [0u8, 2] {
+        let mut opts = cirka_driver::pipeline::Options::new("raw");
+        opts.opt_level = level;
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-dense-raw", &format!("o{level}"));
+        let mir = cirka_driver::pipeline::compile_core(core.clone(), "raw", &opts, false)
+            .unwrap_or_else(|_| panic!("-O{level}: does not compile"))
+            .mir;
+        let r = cirka_mir::interp::run(&mir, b"", u64::MAX).unwrap();
+        assert_eq!(
+            (r.exit_code, r.stdout.as_str()),
+            (1, "[1, 2]\n"),
+            "-O{level}: {}",
+            r.stderr
+        );
+        assert!(
+            r.stderr.contains("dense: out of bounds"),
+            "-O{level}: {}",
+            r.stderr
+        );
+    }
+    let dir = cirka_testkit::work_dir("cirkalang-dense-raw", "native");
+    std::fs::copy(&path, dir.join("Main.cirka")).unwrap();
+    let r = run_cirka(&dir, &["run", "--syntax=v2", "Main.cirka"], b"");
+    assert_eq!((r.code, r.stdout.as_str()), (1, "[1, 2]\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("dense: out of bounds"), "{}", r.stderr);
+}
+
 /// The directories of tests/cirkalang/fail whose programs are compiled
 /// and fail ([`cirkalang_type_errors`]).
 const COMPILED_FAIL_DIRS: [&str; 17] = [
