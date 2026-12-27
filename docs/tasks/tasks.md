@@ -578,5 +578,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0329](bugs/BUG-0329-aarch64-tailcc-sibcall-leaves-stack-args.md) | macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る | done | critical | FEAT-0335 |
 | [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | done | minor | FEAT-0328 |
 | [BUG-0331](bugs/BUG-0331-windows-child-test-text-mode-stderr.md) | Windows で `dense::tests::an_error_ends_a_program_that_does_not_unwind` が落ちる (子の標準エラーがテキストモードのままで、改行が CRLF になる) | done | minor | FEAT-0328, FEAT-0335, FEAT-0054 |
+| [BUG-0332](bugs/BUG-0332-targets-sweep-fails-under-case-filter.md) | 対象ごとのオブジェクトの試験が、ケースの絞り込み (`ci-cases`) のもとで、絞り込む前の件数と比べて落ちる | in-progress | minor | FEAT-0054, FEAT-1047 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
