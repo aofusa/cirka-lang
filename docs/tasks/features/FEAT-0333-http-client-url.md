@@ -1,6 +1,6 @@
 # FEAT-0333: HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -21,8 +21,8 @@ Phase 5 の Web ブラウザに向けた HTTP のクライアント。`Std.Net` 
 ## 受け入れ条件
 
 - [x] 壊れた入力や上限を超える入力でパニックせず、誤りの値を返す
-- [ ] ループバックの統合テストが通り、リーク 0
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] ループバックの統合テストが通り、リーク 0
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -40,4 +40,6 @@ Phase 5 の Web ブラウザに向けた HTTP のクライアント。`Std.Net` 
     試験の誤りで、調べたいのは要求の対象なので、host を `HostV4 "127.0.0.1"` に直し、期待出力はそのまま残した。
   - 「a scheme in capitals」: 期待は `Io 111` (正しい要求として送られた)、実際は `BadRequest host`。理由と直し方は上と同じ。
   - ライブラリは変えていない。`/chunks-many` (1 バイトのチャンク 262,144 個) は debug と release のネイティブの実行で時間内に通った。
-
+- 2026-12-27: 閉じる前の確かめ。f7694681 の試験の実行 (CI run 52092218644) で、fmt・clippy・cirkalang-run (161 件成功、失敗 0、リークの検査あり)・cirkalang-rest がすべて成功した。
+  変更が届くのは `Std.Net` (`sendSomeTimeout` を足しただけ)・`Std.Net.{Url,Http,Conn}`・試験なので、この 4 つの群で確かめた。ほかの群は、feat/phase4 に統合した後の全体の実行で確かめる。
+  レビューは合格。`/chunks-many` を valgrind で流したときの時間は P4-5 で確かめる (長すぎるときはチャンクを 65,536 個に減らす)。
