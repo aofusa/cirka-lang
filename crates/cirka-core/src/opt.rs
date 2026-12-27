@@ -3326,3 +3326,55 @@ pub(crate) fn fold(op: PrimOp, a: &[Expr]) -> Option<Lit> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    /// The room of a simplifier with these counts (`Simp::room`).
+    fn room(spent: usize, allow: usize, own: usize) -> usize {
+        let p = Program::default();
+        let inl: HashMap<String, Expr> = HashMap::new();
+        let kg: HashMap<String, KnownGlobal> = HashMap::new();
+        let copied: HashMap<String, usize> = HashMap::new();
+        let s = Simp {
+            p: &p,
+            inl: &inl,
+            occ: HashMap::new(),
+            sub: HashMap::new(),
+            env: HashMap::new(),
+            tys: HashMap::new(),
+            known: HashMap::new(),
+            evaluated: HashSet::new(),
+            known_globals: &kg,
+            next: 0,
+            changed: false,
+            st: Stats::default(),
+            copies: 0,
+            copied: &copied,
+            case_spent: spent,
+            case_allow: allow,
+            case_own: own,
+            charge: std::cell::Cell::new(0),
+        };
+        s.room()
+    }
+
+    #[test]
+    fn room_keeps_the_budget_for_own_copies() {
+        // A lifted loop of 300 nodes that inherited 500 copies from its
+        // owner holds 300 (capped by its size) and has no base: the
+        // allowance is the budget alone, all of it spent. Before ADR-360
+        // the room was what is left of the allowance, 0 here; the copies
+        // it made itself (none) leave it the whole budget (BUG-0281).
+        let (size, held) = (300, 500usize.min(300));
+        let allow = CASE_COPY_BUDGET + (size - held);
+        assert_eq!(allow.saturating_sub(held), 0);
+        assert_eq!(room(held, allow, 0), CASE_COPY_BUDGET);
+        // Its own copies use the floor up.
+        assert_eq!(room(held, allow, 200), CASE_COPY_BUDGET - 200);
+        assert_eq!(room(held, allow, CASE_COPY_BUDGET + 1), 0);
+        // A binding with allowance left gets that, when it is larger.
+        assert_eq!(room(100, 1_000, 500), 900);
+    }
+}
