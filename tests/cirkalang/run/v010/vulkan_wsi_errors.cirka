@@ -1,0 +1,217 @@
+-- requires: vulkan
+-- The errors of presenting (FEAT-0335, 21-gui-input-audio.md §4.4, §4.6):
+-- a frame presented twice and a frame older than the current one are not
+-- presented; a target retired by a change of size cannot be drawn to (in
+-- a submission or in a present), while the new one can; the targets stay
+-- while the window is minimized (no frame) and can still be drawn to;
+-- `LowLatency` gives MAILBOX or, without it, FIFO. A correct present
+-- still works after each error. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_wsi_errors_sprite_vert_spv";
+  fn vulkan_wsi_errors_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_wsi_errors_sprite_frag_spv";
+  fn vulkan_wsi_errors_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn sameAs(x0 : Maybe I.Picture, own : I.Picture) -> Bool {
+  match x0 {
+    Just pic => I.pictureWords pic == I.pictureWords own;
+    Nothing => False;
+  }
+}
+
+fn sizeText(wh : (Int, Int)) -> String { show (fst wh) ++ "x" ++ show (snd wh) }
+
+fn sizeIn(cell : Ptr ()) -> IO (Int, Int) do {
+  w <- peekByte cell 0;
+  h <- peekByte cell 1;
+  pure (w, h)
+}
+
+fn resizeTo[implicit s : _](cell : Ptr (), sc : Vk.Swapchain s, w : Int, h : Int) -> Vk.VkIO s () do {
+  Vk.io (pokeByte cell 0 w >> pokeByte cell 1 h);
+  Vk.markStale sc
+}
+
+-- Draws a frame, presents it and compares the presented image with the
+-- target.
+fn shownFrame[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s,
+  label : String
+) -> Vk.VkIO s (List String) do {
+  mf <- Vk.beginFrame sc;
+  match mf {
+    Nothing => pure ((label ++ ": no frame") :: Nil);
+    Just f => showFrame g sc scene label f;
+  }
+}
+
+fn showFrame[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s,
+  label : String,
+  f : Vk.Frame s
+) -> Vk.VkIO s (List String) do {
+  ok <- Vk.present sc f (scene (Vk.frameTarget f) :: Nil);
+  shown <- Vk.presentedPicture sc;
+  own <- Vk.readPixels g (Vk.frameTarget f);
+  pure
+    ((label ++ " presented: " ++ show ok)
+      :: (label ++ " frame size: " ++ sizeText (Vk.frameSize f))
+      :: (label ++ " shown equals the target: " ++ show (sameAs shown own))
+      :: Nil)
+}
+
+fn errorText[implicit a : Type](x0 : Result Vk.VkError a) -> String {
+  match x0 {
+    Ok _ => "no error";
+    Err (Vk.Invalid m) => m;
+    Err (Vk.Failed what c) => what ++ " failed: " ++ show c;
+  }
+}
+
+-- The frame of `beginFrame` (the test stops with `Invalid` without one).
+fn frameOf[implicit s : _](sc : Vk.Swapchain s) -> Vk.VkIO s (Vk.Frame s) do {
+  mf <- Vk.beginFrame sc;
+  match mf {
+    Just f => pure f;
+    Nothing => Vk.throw (Vk.Invalid "no frame");
+  }
+}
+
+fn noFrame[implicit s : _](sc : Vk.Swapchain s) -> Vk.VkIO s Bool do {
+  mf <- Vk.beginFrame sc;
+  match mf {
+    Nothing => pure True;
+    Just _ => pure False;
+  }
+}
+
+fn isOkay[implicit a : Type](x0 : Result Vk.VkError a) -> Bool {
+  match x0 {
+    Ok _ => True;
+    Err _ => False;
+  }
+}
+
+-- A frame presented twice, and a frame older than the current one.
+fn staleFrames[implicit s : _](
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s
+) -> Vk.VkIO s (List String) do {
+  f1 <- frameOf sc;
+  ok1 <- Vk.present sc f1 (scene (Vk.frameTarget f1) :: Nil);
+  again <- Vk.attempt (Vk.present sc f1 (scene (Vk.frameTarget f1) :: Nil));
+  f2 <- frameOf sc;
+  older <- Vk.attempt (Vk.present sc f1 (scene (Vk.frameTarget f2) :: Nil));
+  ok2 <- Vk.present sc f2 (scene (Vk.frameTarget f2) :: Nil);
+  pure
+    (("first frame presented: " ++ show ok1)
+      :: ("the same frame again: " ++ errorText again)
+      :: ("an older frame: " ++ errorText older)
+      :: ("the current frame presented: " ++ show ok2)
+      :: Nil)
+}
+
+-- A target retired by a change of size, in a submission and in a present.
+fn retiredTarget[implicit s : _](
+  g : Vk.Gpu s,
+  cell : Ptr (),
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s
+) -> Vk.VkIO s (List String) do {
+  f0 <- frameOf sc;
+  let old = Vk.frameTarget f0;
+  ok0 <- Vk.present sc f0 (scene old :: Nil);
+  resizeTo cell sc 20 10;
+  f1 <- frameOf sc;
+  submitted <- Vk.attempt (Vk.execute g (scene old :: Nil));
+  inPresent <- Vk.attempt (Vk.present sc f1 (scene old :: Nil));
+  ls <- showFrame g sc scene "the new target" f1;
+  pure
+    (("before the resize presented: " ++ show ok0)
+      :: ("the retired target in a submission: " ++ errorText submitted)
+      :: ("the retired target in a present: " ++ errorText inPresent)
+      :: ls)
+}
+
+-- While the window is minimized there is no frame, and the target of the
+-- last frame can still be drawn to; it stays when the size comes back.
+fn minimizedTarget[implicit s : _](
+  g : Vk.Gpu s,
+  cell : Ptr (),
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s
+) -> Vk.VkIO s (List String) do {
+  f0 <- frameOf sc;
+  let t = Vk.frameTarget f0;
+  ok0 <- Vk.present sc f0 (scene t :: Nil);
+  resizeTo cell sc 0 0;
+  gone <- noFrame sc;
+  drawn <- Vk.attempt (Vk.execute g (scene t :: Nil));
+  mode <- Vk.presentModeName sc;
+  Vk.io (pokeByte cell 0 20 >> pokeByte cell 1 10);
+  ls <- shownFrame g sc scene "back from minimized";
+  kept <- Vk.attempt (Vk.execute g (scene t :: Nil));
+  pure
+    (("before minimizing presented: " ++ show ok0)
+      :: ("minimized: no frame: " ++ show gone)
+      :: ("the target drawn to while minimized: " ++ show (isOkay drawn))
+      :: ("present mode while minimized: " ++ mode)
+      :: append ls (("the target is kept at the same size: " ++ show (isOkay kept)) :: Nil))
+}
+
+fn draw(erased s : Region, cell : Ptr (), g : Vk.Gpu s, sc : Vk.Swapchain s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode vulkan_wsi_errors_sprite_vert_spv_size;
+  frag <- shader spriteFragCode vulkan_wsi_errors_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  batch <- Vk.spriteBatch g 2;
+  Vk.setSprites
+    g
+    batch
+    (Vk.sprite 3.0 2.0 20.0 11.0 (I.rgba 255 0 0 255)
+      :: Vk.sprite 15.0 9.0 19.0 12.0 (I.rgba 0 255 255 255)
+      :: Nil);
+  let scene = \t => Vk.pass t (Vk.ClearTo (I.rgba 0 0 0 255)) (Vk.drawSprites p white smp batch :: Nil);
+  mode <- Vk.presentModeName sc;
+  stale <- staleFrames sc scene;
+  retired <- retiredTarget g cell sc scene;
+  small <- minimizedTarget g cell sc scene;
+  closing <- shownFrame g sc scene "the last frame";
+  pure
+    (("LowLatency gives MAILBOX or FIFO: " ++ show (mode == "MAILBOX" || mode == "FIFO"))
+      :: append stale (append retired (append small closing)))
+}
+
+fn main() -> IO () do {
+  cell <- mallocBytes 2;
+  pokeByte cell 0 32;
+  pokeByte cell 1 32;
+  r <-
+    Vk.withSurface
+      (Vk.options "vulkan_wsi_errors")
+      (Vk.headlessSurface (sizeIn cell))
+      Vk.LowLatency
+      True
+      (\s, g, sc => draw s cell g sc);
+  freeBytes cell;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

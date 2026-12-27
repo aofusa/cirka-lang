@@ -1,0 +1,159 @@
+-- requires: vulkan
+-- The swapchain is made again at the start of `beginFrame`, and `present`
+-- checks the steps before it acquires an image (FEAT-0335,
+-- 21-gui-input-audio.md §4.3, §4.4, the review's points 1 and 2). In the
+-- frame after a change of size (`markStale`) the new target is drawn as
+-- usual: `present` gives True and the presented image equals the target.
+-- A present whose step is `Invalid` acquires nothing and the frame stays
+-- current: a correct present of the same frame goes through, and so does
+-- the next frame. The validation layer is on and prints nothing.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_wsi_resize_sprite_vert_spv";
+  fn vulkan_wsi_resize_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_wsi_resize_sprite_frag_spv";
+  fn vulkan_wsi_resize_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn sameAs(x0 : Maybe I.Picture, own : I.Picture) -> Bool {
+  match x0 {
+    Just pic => I.pictureWords pic == I.pictureWords own;
+    Nothing => False;
+  }
+}
+
+fn sizeText(wh : (Int, Int)) -> String { show (fst wh) ++ "x" ++ show (snd wh) }
+
+fn sizeIn(cell : Ptr ()) -> IO (Int, Int) do {
+  w <- peekByte cell 0;
+  h <- peekByte cell 1;
+  pure (w, h)
+}
+
+fn resizeTo[implicit s : _](cell : Ptr (), sc : Vk.Swapchain s, w : Int, h : Int) -> Vk.VkIO s () do {
+  Vk.io (pokeByte cell 0 w >> pokeByte cell 1 h);
+  Vk.markStale sc
+}
+
+-- Draws a frame, presents it and compares the presented image with the
+-- target.
+fn shownFrame[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s,
+  label : String
+) -> Vk.VkIO s (List String) do {
+  mf <- Vk.beginFrame sc;
+  match mf {
+    Nothing => pure ((label ++ ": no frame") :: Nil);
+    Just f => showFrame g sc scene label f;
+  }
+}
+
+fn showFrame[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s,
+  label : String,
+  f : Vk.Frame s
+) -> Vk.VkIO s (List String) do {
+  ok <- Vk.present sc f (scene (Vk.frameTarget f) :: Nil);
+  shown <- Vk.presentedPicture sc;
+  own <- Vk.readPixels g (Vk.frameTarget f);
+  pure
+    ((label ++ " presented: " ++ show ok)
+      :: (label ++ " frame size: " ++ sizeText (Vk.frameSize f))
+      :: (label ++ " shown equals the target: " ++ show (sameAs shown own))
+      :: Nil)
+}
+
+fn errorText[implicit a : Type](x0 : Result Vk.VkError a) -> String {
+  match x0 {
+    Ok _ => "no error";
+    Err (Vk.Invalid m) => m;
+    Err (Vk.Failed what c) => what ++ " failed: " ++ show c;
+  }
+}
+
+-- A present whose step is `Invalid`, then a correct present of the same
+-- frame.
+fn badThenGood[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s,
+  f : Vk.Frame s
+) -> Vk.VkIO s (List String) do {
+  small <- Vk.buffer g 1;
+  bad <- Vk.attempt (Vk.present sc f (Vk.copyFromTarget (Vk.frameTarget f) small :: Nil));
+  ls <- showFrame g sc scene "after the invalid present" f;
+  pure (("the invalid present: " ++ errorText bad) :: ls)
+}
+
+fn invalidFrame[implicit s : _](
+  g : Vk.Gpu s,
+  sc : Vk.Swapchain s,
+  scene : Vk.RenderTarget s -> Vk.Step s
+) -> Vk.VkIO s (List String) do {
+  mf <- Vk.beginFrame sc;
+  match mf {
+    Nothing => pure ("no frame for the invalid present" :: Nil);
+    Just f => badThenGood g sc scene f;
+  }
+}
+
+fn draw(erased s : Region, cell : Ptr (), g : Vk.Gpu s, sc : Vk.Swapchain s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode vulkan_wsi_resize_sprite_vert_spv_size;
+  frag <- shader spriteFragCode vulkan_wsi_resize_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  batch <- Vk.spriteBatch g 2;
+  Vk.setSprites
+    g
+    batch
+    (Vk.sprite 3.0 2.0 20.0 11.0 (I.rgba 255 0 0 255)
+      :: Vk.sprite 15.0 9.0 19.0 12.0 (I.rgba 0 255 255 255)
+      :: Nil);
+  let scene = \t => Vk.pass t (Vk.ClearTo (I.rgba 0 0 0 255)) (Vk.drawSprites p white smp batch :: Nil);
+  first <- shownFrame g sc scene "40x30";
+  resizeTo cell sc 50 20;
+  resized <- shownFrame g sc scene "after the resize";
+  invalid <- invalidFrame g sc scene;
+  next <- shownFrame g sc scene "the next frame";
+  stats <- Vk.swapchainStats sc;
+  pure
+    (append
+      first
+      (append
+        resized
+        (append
+          invalid
+          (append next (("recreations: " ++ show (fst stats)) :: ("validated: " ++ show (Vk.validated g)) :: Nil)))))
+}
+
+fn main() -> IO () do {
+  cell <- mallocBytes 2;
+  pokeByte cell 0 40;
+  pokeByte cell 1 30;
+  r <-
+    Vk.withSurface
+      (Vk.options "vulkan_wsi_resize")
+      (Vk.headlessSurface (sizeIn cell))
+      Vk.Vsync
+      True
+      (\s, g, sc => draw s cell g sc);
+  freeBytes cell;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

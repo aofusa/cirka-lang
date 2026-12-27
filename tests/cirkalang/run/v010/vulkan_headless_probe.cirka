@@ -1,0 +1,147 @@
+-- requires: vulkan
+-- The headless surface on lavapipe (FEAT-0335, 21-gui-input-audio.md
+-- §3.1): the instance lists `VK_EXT_headless_surface`, an instance with it
+-- and `VK_KHR_surface` is made, `vkGetInstanceProcAddr` finds
+-- `vkCreateHeadlessSurfaceEXT` (the loader does not export it), and the
+-- function, called through its address, makes a surface. The validation
+-- layer is on: it prints nothing.
+import Foreign;
+import Vulkan.Sys as C;
+
+fn countOf(x0 : CUInt) -> Int {
+  match x0 {
+    MkCUInt n => n;
+  }
+}
+
+fn listed(x : String, x1 : List String) -> Bool {
+  match x1 {
+    Nil => False;
+    y :: ys => x == y || listed x ys;
+  }
+}
+
+fn namesOf(x0 : List C.VkExtensionProperties) -> IO (List String) {
+  match x0 {
+    Nil => pure Nil;
+    e :: es => do {
+      n <- withValue e (\p => peekCString (castPtr (C.VkExtensionProperties.ptr_extensionName p)));
+      ns <- namesOf es;
+      pure (n :: ns)
+    };
+  }
+}
+
+fn extensionsAt(pn : Ptr CUInt, arr : Ptr C.VkExtensionProperties) -> IO (List C.VkExtensionProperties) do {
+  _r <- C.vkEnumerateInstanceExtensionProperties nullPtr pn arr;
+  n <- peek pn;
+  peekArray (countOf n) arr
+}
+
+fn extensionsIn(pn : Ptr CUInt) -> IO (List C.VkExtensionProperties) do {
+  poke pn (MkCUInt 0);
+  _r <- C.vkEnumerateInstanceExtensionProperties nullPtr pn nullPtr;
+  n <- peek pn;
+  allocaArray (countOf n + 1) (\arr => extensionsAt pn arr)
+}
+
+fn instanceWith(
+  pName : Ptr CChar,
+  pLayers : Ptr (Ptr CChar),
+  pExts : Ptr (Ptr CChar),
+  p : Ptr C.VkInstance
+) -> IO C.VkResult {
+  withValue
+    (C.MkVkApplicationInfo
+      C.VK_STRUCTURE_TYPE_APPLICATION_INFO
+      nullPtr
+      pName
+      1
+      pName
+      1
+      C.VK_API_VERSION_1_0)
+    (\pApp =>
+      withValue
+        (C.MkVkInstanceCreateInfo
+          C.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+          nullPtr
+          0
+          pApp
+          (MkCUInt 1)
+          pLayers
+          (MkCUInt 2)
+          pExts)
+        (\pInfo => C.vkCreateInstance pInfo nullPtr p))
+}
+
+fn createInstance(p : Ptr C.VkInstance) -> IO C.VkResult {
+  withCString
+    "vulkan_headless_probe"
+    (\pName =>
+      withCString
+        "VK_LAYER_KHRONOS_validation"
+        (\pLayer =>
+          withCString
+            "VK_KHR_surface"
+            (\pSurface =>
+              withCString
+                "VK_EXT_headless_surface"
+                (\pHeadless =>
+                  withArray
+                    (pLayer :: Nil)
+                    (\pLayers =>
+                      withArray (pSurface :: pHeadless :: Nil) (\pExts => instanceWith pName pLayers pExts p))))))
+}
+
+fn surfaceResult(inst : C.VkInstance, r : C.VkResult, surface : C.VkSurfaceKHR) -> IO (List String) {
+  if (r == C.VK_SUCCESS && not (isNull surface)) {
+    C.vkDestroySurfaceKHR inst surface nullPtr >> pure ("headless surface created: True" :: Nil)
+  } else {
+    pure ("headless surface created: False" :: Nil)
+  }
+}
+
+fn surfaceAt(
+  inst : C.VkInstance,
+  f : C.PFN_vkCreateHeadlessSurfaceEXT,
+  pSurface : Ptr C.VkSurfaceKHR
+) -> IO (List String) do {
+  r <-
+    withValue
+      (C.MkVkHeadlessSurfaceCreateInfoEXT C.VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT nullPtr 0)
+      (\pInfo => C.dyn_PFN_vkCreateHeadlessSurfaceEXT f inst pInfo nullPtr pSurface);
+  surface <- peek pSurface;
+  surfaceResult inst r surface
+}
+
+fn probeSurface(inst : C.VkInstance) -> IO (List String) do {
+  f <- withCString "vkCreateHeadlessSurfaceEXT" (\p => C.vkGetInstanceProcAddr inst p);
+  if (funPtrAddress f == 0) {
+    pure ("vkCreateHeadlessSurfaceEXT found: False" :: Nil)
+  } else {
+    fmap (\ls => "vkCreateHeadlessSurfaceEXT found: True" :: ls) (alloca (\pSurface => surfaceAt inst (castFunPtr f) pSurface))
+  }
+}
+
+fn withInstance(r : C.VkResult, inst : C.VkInstance) -> IO (List String) {
+  if (r == C.VK_SUCCESS) {
+    probeSurface inst >>= \ls => C.vkDestroyInstance inst nullPtr >> pure ("instance with the headless surface extension: True" :: ls)
+  } else {
+    pure ("instance with the headless surface extension: False" :: Nil)
+  }
+}
+
+fn probeInstance(p : Ptr C.VkInstance) -> IO (List String) do {
+  r <- createInstance p;
+  inst <- peek p;
+  withInstance r inst
+}
+
+fn main() -> IO () do {
+  es <- alloca (\pn => extensionsIn pn);
+  names <- namesOf es;
+  putStrLn ("VK_KHR_surface listed: " ++ show (listed "VK_KHR_surface" names));
+  putStrLn ("VK_EXT_headless_surface listed: " ++ show (listed "VK_EXT_headless_surface" names));
+  out <- alloca (\p => probeInstance p);
+  mapM_ putStrLn out
+}

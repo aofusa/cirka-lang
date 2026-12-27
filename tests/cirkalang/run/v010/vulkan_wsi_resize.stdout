@@ -1,0 +1,15 @@
+40x30 presented: True
+40x30 frame size: 40x30
+40x30 shown equals the target: True
+after the resize presented: True
+after the resize frame size: 50x20
+after the resize shown equals the target: True
+the invalid present: submit: the buffer of a read-back does not hold width * height pixels
+after the invalid present presented: True
+after the invalid present frame size: 50x20
+after the invalid present shown equals the target: True
+the next frame presented: True
+the next frame frame size: 50x20
+the next frame shown equals the target: True
+recreations: 1
+validated: True
