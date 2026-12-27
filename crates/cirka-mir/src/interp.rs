@@ -8,6 +8,7 @@
 use crate::ir::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 /// The bytecode VM (06-ir.md §2.6, FEAT-1035): a child of this module, so
 /// that it shares the machine (heap, object model, reference counting,
@@ -404,6 +405,9 @@ pub struct Interp<'m> {
     files: HashMap<i64, std::fs::File>,
     /// `errno` as the runtime leaves it.
     errno: i64,
+    /// The C libraries of this run, where its foreign names are looked up
+    /// before the process's own symbols (08-ffi.md §7.3, ADR-357).
+    libs: crate::ffi::Libraries,
     /// The buffering modes of the standard descriptors that aCHC's handles
     /// keep (`cirka_std_mode`): the captured streams are not terminals.
     std_mode: [i64; 3],
@@ -516,6 +520,7 @@ impl<'m> Interp<'m> {
             args: Vec::new(),
             files: HashMap::new(),
             errno: 0,
+            libs: crate::ffi::Libraries::default(),
             std_mode: [2, 2, 0],
             tokens: m.funcs.iter().map(token_vars).collect(),
             cycle_roots: Vec::new(),
@@ -1731,7 +1736,7 @@ impl<'m> Interp<'m> {
                     r => r?,
                 }
             }
-            (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
+            (ExternKind::Addr, _) => match self.libs.symbol(d.symbol()) {
                 Ok(a) => Val::I(a),
                 Err(e) => return Err(self.unsupported(&d.name, &e)),
             },
@@ -1767,15 +1772,21 @@ impl<'m> Interp<'m> {
                     })
                     .collect();
                 let ct = m.ctypes();
+                // A name is looked up among the libraries of this run, then
+                // in the process (08-ffi.md §7.3); one that is in neither
+                // is an error that names it.
+                let (f, a) = if *kind == ExternKind::Dynamic {
+                    (vals.first().map_or(0, |v| v.int()), &a[1..])
+                } else {
+                    match self.libs.symbol(d.symbol()) {
+                        Ok(f) => (f, &a[..]),
+                        Err(e) => return Err(self.unsupported(&d.name, &e)),
+                    }
+                };
                 // The C function sees and leaves the thread's
                 // `errno` as in a native program (`cirka_errno`).
                 crate::ffi::set_errno(self.errno);
-                let r = if *kind == ExternKind::Dynamic {
-                    let f = vals.first().map_or(0, |v| v.int());
-                    crate::ffi::call_at(f, &d.name, ct, sig, &a[1..])
-                } else {
-                    crate::ffi::call(d.symbol(), ct, sig, &a)
-                };
+                let r = crate::ffi::call_at(f, &d.name, ct, sig, a);
                 self.errno = crate::ffi::errno();
                 match r {
                     Ok(crate::ffi::Ret::I(i)) => Val::I(i),
@@ -3319,21 +3330,27 @@ fn token_vars(f: &Function) -> Vec<bool> {
     t
 }
 
-/// Loads the C libraries of the program, as linking would (08-ffi.md
-/// §7.3); the C library's own parts are in the interpreter already (and
-/// their `.so` files are linker scripts).
-fn load_libs(m: &Module) -> Result<(), String> {
-    for l in &m.libs {
-        if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
-            let ext = if cfg!(target_os = "macos") {
-                "dylib"
-            } else {
-                "so"
-            };
-            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.{ext}")))?;
-        }
-    }
-    Ok(())
+/// Opens the C libraries of a run (08-ffi.md §7.3, ADR-357): `extra`,
+/// the libraries the program does not name (the C helper of a test),
+/// then the program's own (`link`), in the order a native program finds
+/// them (the helper's `-l` comes before them on the linker's command
+/// line). The C library's own parts are in the interpreter already (and
+/// their `.so` files are linker scripts); its names are found as the
+/// process's own.
+fn load_libs(m: &Module, extra: &[PathBuf]) -> Result<crate::ffi::Libraries, String> {
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let mut paths = extra.to_vec();
+    paths.extend(
+        m.libs
+            .iter()
+            .filter(|l| !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt"))
+            .map(|l| PathBuf::from(format!("lib{l}.{ext}"))),
+    );
+    crate::ffi::Libraries::open(&paths[..])
 }
 
 /// Runs `main` on the reference interpreter, on a thread with a large
@@ -3350,6 +3367,20 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     fuel: u64,
 ) -> Result<RunResult, String> {
     execute(m, RunMode::Safe, args, Io::Captured(stdin), fuel)
+}
+
+/// Like [`run`], with the C libraries `libraries` that the program does
+/// not name (the C helper of a test, which a native build links with
+/// `-l`): the run looks its foreign names up in them first, then in the
+/// program's `link` libraries, then in the process (08-ffi.md §7.3,
+/// ADR-357).
+pub fn run_linked(
+    m: &Module,
+    libraries: &[PathBuf],
+    stdin: &[u8],
+    fuel: u64,
+) -> Result<RunResult, String> {
+    execute_linked::<&str>(m, RunMode::Safe, &[], Io::Captured(stdin), fuel, libraries)
 }
 
 /// Runs `main` without a native build (06-ir.md §2.7, FEAT-1035): on the
@@ -3372,6 +3403,19 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
     // The in-process runs of the tests do not read `CIRKA_STACK_SIZE`
     // (a `.env` of a developer would change them): the default size.
     execute_with_stack(m, mode, args, io, fuel, None, RUN_STACK).map_err(String::from)
+}
+
+/// [`execute`] with the C libraries `libraries` that the program does not
+/// name (the C helper of a test): see [`run_linked`].
+pub fn execute_linked<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    libraries: &[PathBuf],
+) -> Result<RunResult, String> {
+    execute_in(m, mode, args, io, fuel, None, RUN_STACK, libraries).map_err(String::from)
 }
 
 /// [`execute`] with a typed error and the program's name (FEAT-0309):
@@ -3404,11 +3448,27 @@ pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
     prog_name: Option<&str>,
     stack: usize,
 ) -> Result<RunResult, RunError> {
+    execute_in(m, mode, args, io, fuel, prog_name, stack, &[])
+}
+
+/// [`execute_with_stack`] with the C libraries `extra` that the program
+/// does not name ([`load_libs`]).
+#[allow(clippy::too_many_arguments)]
+fn execute_in<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+    stack: usize,
+    extra: &[PathBuf],
+) -> Result<RunResult, RunError> {
     let prog = match mode {
         RunMode::Fast => Some(crate::bytecode::compile(m).map_err(RunError::Internal)?),
         RunMode::Safe => None,
     };
-    load_libs(m).map_err(RunError::Library)?;
+    let libs = load_libs(m, extra).map_err(RunError::Library)?;
     let what = match mode {
         RunMode::Fast => "VM",
         RunMode::Safe => "interpreter",
@@ -3421,6 +3481,7 @@ pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
                 let top = 0u8;
                 let top = std::ptr::addr_of!(top) as usize;
                 let mut it = Interp::new(m).with_args(args);
+                it.libs = libs;
                 it.stack_limit = top.saturating_sub(stack - stack_margin(stack));
                 it.prog_name = prog_name.map(str::to_string);
                 match io {

@@ -1,0 +1,157 @@
+-- requires: vulkan
+-- Colored sprites drawn in one batch on a render target of 64 x 48
+-- (FEAT-0332, 15-gpu-and-remote.md §2.6.10): the 1 x 1 white texture times
+-- the color of the vertices, sprites that overlap (the later one wins), a
+-- sprite with alpha 128 over black and over white. The rectangles have
+-- integer edges, so the whole image is compared with the CPU's: equal
+-- outside the blended sprite, at most 1 apart in it. A batch without
+-- sprites draws nothing. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_sprites_sprite_vert_spv";
+  fn vulkan_sprites_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_sprites_sprite_frag_spv";
+  fn vulkan_sprites_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+-- A rectangle: x, y, width, height (pixels) and color.
+data Rect { MkRect Int Int Int Int I.Rgba; }
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn background() -> I.Rgba { I.rgba 0 0 64 255 }
+
+-- The sprites in the order they are drawn; the last one is half
+-- transparent and lies over the white one and the black background.
+fn rects() -> List Rect {
+  MkRect 4 4 20 16 (I.rgba 255 0 0 255)
+    :: MkRect 16 10 20 20 (I.rgba 0 255 0 255)
+    :: MkRect 36 20 24 20 (I.rgba 255 255 255 255)
+    :: MkRect 40 8 16 32 (I.rgba 0 0 255 128)
+    :: Nil
+}
+
+fn blendedRect() -> Rect { MkRect 40 8 16 32 (I.rgba 0 0 255 128) }
+
+fn toSprite(r : Rect) -> Vk.Sprite {
+  match r {
+    MkRect x y w h c => Vk.sprite (toFloat x) (toFloat y) (toFloat w) (toFloat h) c;
+  }
+}
+
+fn inside(r : Rect, x : Int, y : Int) -> Bool {
+  match r {
+    MkRect x0 y0 w h _ => x >= x0 && x < x0 + w && y >= y0 && y < y0 + h;
+  }
+}
+
+fn rectColor(r : Rect) -> I.Rgba {
+  match r {
+    MkRect _ _ _ _ c => c;
+  }
+}
+
+-- `src * a + dst * (1 - a)` for a channel, rounded (alpha too: the
+-- pipeline blends alpha with ONE and ONE_MINUS_SRC_ALPHA).
+fn blendChannel(src : Int, dst : Int, a : Int) -> Int { (src * a + dst * (255 - a) + 127) / 255 }
+
+fn over(c : I.Rgba, d : I.Rgba) -> I.Rgba {
+  match (c, d) {
+    (I.MkRgba r g b a, I.MkRgba dr dg db da) =>
+      I.rgba (blendChannel r dr a) (blendChannel g dg a) (blendChannel b db a) (blendChannel 255 da a);
+  }
+}
+
+fn colorAt(rs : List Rect, x : Int, y : Int, d : I.Rgba) -> I.Rgba {
+  match rs {
+    Nil => d;
+    r :: more => colorAt more x y (if (inside r x y) { over (rectColor r) d } else { d });
+  }
+}
+
+fn expected(x : Int, y : Int) -> I.Rgba { colorAt rects x y black }
+
+-- The CPU's picture, but with the GPU's pixels where the sprite blends.
+fn exactOutside(pic : I.Picture, x : Int, y : Int) -> I.Rgba {
+  if (inside blendedRect x y) { fromMaybe black (I.pixel pic x y) } else { expected x y }
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn showDiff(tol : Int, r : Result String I.Diff) -> String {
+  match r {
+    Ok (I.MkDiff cnt most) => showInt cnt ++ " pixels over, largest within: " ++ show (most <= tol);
+    Err m => m;
+  }
+}
+
+fn compareWith(pic : I.Picture, ref : Result String I.Picture, tol : Int) -> String {
+  match ref {
+    Ok r => showDiff tol (I.comparePictures pic r tol);
+    Err m => m;
+  }
+}
+
+fn near(a : Int, b : Int) -> Bool { abs (a - b) <= 1 }
+
+fn nearPixel(m : Maybe I.Rgba, c : I.Rgba) -> Bool {
+  match (m, c) {
+    (Just (I.MkRgba r g b a), I.MkRgba r2 g2 b2 a2) => near r r2 && near g g2 && near b b2 && near a a2;
+    (_, _) => False;
+  }
+}
+
+fn report(n : Int, pic : I.Picture, empty : I.Picture) -> List String {
+  ("sprites in the batch: " ++ showInt n)
+    :: ("whole picture, tolerance 1: " ++ compareWith pic (I.picture 64 48 expected) 1)
+    :: ("outside the blend, tolerance 0: " ++ compareWith pic (I.picture 64 48 (exactOutside pic)) 0)
+    :: ("red (8, 8): " ++ showPixel (I.pixel pic 8 8))
+    :: ("green over red (20, 14): " ++ showPixel (I.pixel pic 20 14))
+    :: ("green (30, 26): " ++ showPixel (I.pixel pic 30 26))
+    :: ("white (38, 30): " ++ showPixel (I.pixel pic 38 30))
+    :: ("background (2, 44): " ++ showPixel (I.pixel pic 2 44))
+    :: ("blue over black (48, 12) near 0 0 128 255: " ++ show (nearPixel (I.pixel pic 48 12) (I.rgba 0 0 128 255)))
+    :: ("blue over white (48, 32) near 127 127 255 255: " ++ show (nearPixel (I.pixel pic 48 32) (I.rgba 127 127 255 255)))
+    :: ("empty batch: " ++ compareWith empty (I.picture 64 48 (\_, _ => background)) 0)
+    :: Nil
+}
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode vulkan_sprites_sprite_vert_spv_size;
+  frag <- shader spriteFragCode vulkan_sprites_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  t <- Vk.renderTarget g 64 48;
+  batch <- Vk.spriteBatch g 8;
+  Vk.setSprites g batch (map toSprite rects);
+  n <- Vk.spriteCount batch;
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawSprites p white smp batch :: Nil) :: Nil);
+  pic <- Vk.readPixels g t;
+  Vk.setSprites g batch Nil;
+  Vk.execute g (Vk.pass t (Vk.ClearTo background) (Vk.drawSprites p white smp batch :: Nil) :: Nil);
+  empty <- Vk.readPixels g t;
+  pure (report n pic empty)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_sprites") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

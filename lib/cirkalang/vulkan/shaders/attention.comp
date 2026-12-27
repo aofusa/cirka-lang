@@ -1,0 +1,69 @@
+// Attention of one head: O = softmax(Q * K^T * scale (+ mask)) * V
+// (FEAT-0331).
+//
+// Q is t x d, K and V are s x d, O is t x d (row-major), d <= 64. One
+// invocation computes one row of O in three passes over the keys it sees
+// (the scores are computed again in each): the largest score, the sum of
+// exp(score - largest), and the weighted sum of the rows of V. With
+// `causal` set, the query row i sees the keys j <= i + (s - t): the t
+// queries are the last t positions of the s keys. A row that sees no key
+// is 0. Run it with ceil(t / 64) workgroups.
+//
+// Buffers: 0 = Q, 1 = K, 2 = V, 3 = O. Push constants: t, s, d (uint),
+// scale (float, usually 1 / sqrt(d)), causal (uint, 0 or 1).
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Q { float q[]; };
+layout(std430, set = 0, binding = 1) readonly buffer K { float k[]; };
+layout(std430, set = 0, binding = 2) readonly buffer V { float v[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer O { float o[]; };
+layout(push_constant) uniform Push {
+  uint t;
+  uint s;
+  uint d;
+  float scale;
+  uint causal;
+} p;
+
+float score(uint i, uint j) {
+  float sum = 0.0;
+  for (uint c = 0u; c < p.d; c++) {
+    sum += q[i * p.d + c] * k[j * p.d + c];
+  }
+  return sum * p.scale;
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= p.t || p.d > 64u) {
+    return;
+  }
+  uint count = p.s;
+  if (p.causal != 0u) {
+    int visible = int(i) + int(p.s) - int(p.t) + 1;
+    count = uint(clamp(visible, 0, int(p.s)));
+  }
+  float acc[64];
+  for (uint c = 0u; c < p.d; c++) {
+    acc[c] = 0.0;
+  }
+  if (count > 0u) {
+    float top = score(i, 0u);
+    for (uint j = 1u; j < count; j++) {
+      top = max(top, score(i, j));
+    }
+    float total = 0.0;
+    for (uint j = 0u; j < count; j++) {
+      total += exp(score(i, j) - top);
+    }
+    for (uint j = 0u; j < count; j++) {
+      float w = exp(score(i, j) - top) / total;
+      for (uint c = 0u; c < p.d; c++) {
+        acc[c] += w * v[j * p.d + c];
+      }
+    }
+  }
+  for (uint c = 0u; c < p.d; c++) {
+    o[i * p.d + c] = acc[c];
+  }
+}

@@ -539,6 +539,7 @@ U3 は lowering を書く前に、MIR の試験 (`crates/cirka-mir/src/tests.rs`
 - 同じ式を `(extern cirka_dense_unique x)` で書いたものは `0.0` を返す (`dup` が呼び出しの前に来る) ことを確かめる。この 2 つを -O0 と -O2 (Core の最適化の後) で確かめる。
 - 再現しなかった場合 (Perceus が `dup` を検査の前に置いた場合) は、その MIR と理由をこの節と FEAT-0328 のメモに書く。設計 (消費する外部関数) は変えない。借用する形の安全は `dup` の置き方の偶然に依存するからである。
 - **U3 の結果** (`dense_borrowing_check_places_the_dup_after_the_check`・`dense_borrowing_check_loses_the_original_and_unique_keeps_it`): 試験は `get_f` の結果 `v` を `double_to_int(v * 10) + 2` にして終了コードで返す (誤りは 12、正しければ 2)。-O0 の Perceus の後の MIR で、`x` の `dup` は `cirka_dense_writable(x)` の呼び出しの **後** (`case` の腕で `x` を合流へ渡す直前) に置かれる。これを MIR のテキストの行の順で確かめる (予想した MIR は試験の注釈)。ただし U2 のランタイムとインタプリタの `cirka_dense_set_f` は書く前に自分でも書けることを確かめる (§8.3) ので、書く時点では `x` の参照数は 2 で、借用する形は静かに 1.0 を返さず `dense: aliased output` (終了コード 1) で止まる。試験は、12 か、`dense: aliased output` で止まることのどちらかを再現とみなす。どちらも `thaw x` の後に `x` を使う正しいプログラムが正しく動かないことを示し、設計は変えない。消費する形は -O0・-O2 とも 2 を返し (写し 1 回、漏れ 0)、`dup` は呼び出しの前に来る。
+- **CI の結果** (run 52106258286、試験の `[dense-9.4]` の行): -O0・-O2 とも借用する形は `dense: aliased output` で止まった (12 ではない)。
 
 ### 9.5 経路ごとの試験と CI
 

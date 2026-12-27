@@ -1,0 +1,18 @@
+overlap, first then second: True
+overlap, second then first: True
+polled to the end: True
+read what a shader writes: Invalid "the buffer is in use by a submission in flight"
+write what a shader writes: Invalid "the buffer is in use by a submission in flight"
+second writer: Invalid "submit: a buffer is in use by a submission in flight"
+reader of what a shader writes: Invalid "submit: a buffer is in use by a submission in flight"
+read what a shader reads: ok
+write what a shader reads: Invalid "the buffer is in use by a submission in flight"
+a claim that fails in the middle: Invalid "submit: a buffer is in use by a submission in flight"
+write after the wait, input: ok
+write after the wait, output: ok
+results: True
+150 submissions one at a time: True
+40 submissions in flight: True
+Ok "the pending value is dropped"
+Err (Invalid "early exit while a submission is in flight")
+Ok True

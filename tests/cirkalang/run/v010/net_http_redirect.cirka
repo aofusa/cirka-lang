@@ -1,0 +1,476 @@
+-- syntax: v2
+-- skip-backend: interp
+-- Redirects (FEAT-0333, docs/design/20-net-http.md §7): the limit, the
+-- method and the body (RFC 9110 §15.4), the credentials that are dropped
+-- when the origin changes and stay dropped, and https to http, which is
+-- refused. Two servers (two origins) run in the program; an `https` URL
+-- is served by the plain dialer that stands for a TLS one here.
+
+module Main;
+
+import Data.String as S;
+import Std.Async;
+import Std.IO (errorCode);
+import Std.Net;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+import Std.Net.Conn (MkDialers, plainDialer);
+
+-- What the server does with a request: send the text and wait for the
+-- client to close, send it and close, send the pieces 15 ms apart, say
+-- nothing and wait, wait without reading, or close at once.
+data Plan {
+  SayHold String;
+  SayClose String;
+  SayParts (List String);
+  SaySilent;
+  SayStall;
+  SayReset;
+}
+
+-- ---- the server ----
+
+fn headEnd(buf : String) -> Maybe Int { S.indexOf (S.toStr buf) "\r\n\r\n" }
+
+fn headOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.take i (S.toStr req));
+    Nothing => req;
+  }
+}
+
+fn bodyOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.drop (i + 4) (S.toStr req));
+    Nothing => "";
+  }
+}
+
+-- The value of a header of the request (empty when it has none).
+fn reqHeader(req : String, name : String) -> String {
+  headerIn (S.splitOn "\r\n" (S.toStr (headOf req))) (S.toLower (S.toStr name))
+}
+
+fn headerIn(ls : List S.Str, name : String) -> String {
+  match ls {
+    [] => "";
+    l :: rest => match S.indexOfChar l ':' {
+      Nothing => headerIn rest name;
+      Just k => if (S.toLower (S.take k l) == name) {
+        S.fromStr (S.trim (S.drop (k + 1) l))
+      } else {
+        headerIn rest name
+      };
+    };
+  }
+}
+
+fn requestComplete(buf : String) -> Bool {
+  match headEnd buf {
+    Nothing => False;
+    Just i => if (reqHeader buf "x-sink" == "") {
+      strLength buf >= i + 4 + parseInt (reqHeader buf "content-length")
+    } else {
+      True
+    };
+  }
+}
+
+fn method(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    m :: _ => S.fromStr m;
+    _ => "";
+  }
+}
+
+fn target(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    _ :: t :: _ => S.fromStr t;
+    _ => "";
+  }
+}
+
+-- The request, up to the end of its body.
+fn readRequest(
+  lin s : TcpStream,
+  buf : String,
+  lin k : (lin s : TcpStream) -> String -> IO ()
+) -> IO () {
+  if (requestComplete buf) {
+    k s buf
+  } else {
+    recvTimeout s 65536 3000 (\s2, r => match r {
+      Ok d => if (d == "") { k s2 buf } else { readRequest s2 (buf ++ d) k };
+      Err _ => k s2 buf;
+    })
+  }
+}
+
+fn handle(reply : String -> Plan, lin s : TcpStream) -> IO () {
+  readRequest s "" (\s2, req => carryOut s2 (reply req))
+}
+
+fn carryOut(lin s : TcpStream, p : Plan) -> IO () {
+  match p {
+    SayHold text => sendAll s text (\s2, w => holdOpen s2);
+    SayClose text => sendAll s text (\s2, w => close s2);
+    SayParts ps => sendParts s ps;
+    SaySilent => holdOpen s;
+    SayStall => after 3000 (close s);
+    SayReset => close s;
+  }
+}
+
+fn holdOpen(lin s : TcpStream) -> IO () { recvTimeout s 1024 3000 (\s2, r => close s2) }
+
+fn sendParts(lin s : TcpStream, ps : List String) -> IO () {
+  match ps {
+    [] => close s;
+    p :: rest => sendAll s p (\s2, w => after 15 (sendParts s2 rest));
+  }
+}
+
+-- A response with a body of known length.
+fn fixed(status : String, body : String) -> Plan {
+  SayHold ("HTTP/1.1 " ++ status ++ "\r\nContent-Length: " ++ show (strLength body) ++ "\r\n\r\n" ++ body)
+}
+
+-- `n` bytes of text.
+fn bytes(n : Int) -> String { S.replicate (n / 1000) (S.replicate 1000 "a") }
+
+-- One-byte pieces of a text.
+fn singles(s : String) -> List String { Prelude.map (\c => S.fromChars [c]) (S.chars (S.toStr s)) }
+
+-- ---- the client ----
+
+fn stageName(st : H.Stage) -> String {
+  match st {
+    H.AtConnect => "AtConnect";
+    H.AtSend => "AtSend";
+    H.AtRecv => "AtRecv";
+    H.AtTotal => "AtTotal";
+  }
+}
+
+fn errName(e : H.HttpError) -> String {
+  match e {
+    H.BadRequest w => "BadRequest " ++ w;
+    H.UnsupportedScheme s => "UnsupportedScheme " ++ s;
+    H.NoHost => "NoHost";
+    H.BadUrl _ => "BadUrl";
+    H.Timeout st => "Timeout " ++ stageName st;
+    H.Io x => "Io " ++ show (errorCode x);
+    H.BadStatusLine => "BadStatusLine";
+    H.BadHeader => "BadHeader";
+    H.BadChunk => "BadChunk";
+    H.BadFraming w => "BadFraming " ++ w;
+    H.StatusLineTooLong => "StatusLineTooLong";
+    H.HeaderTooLarge => "HeaderTooLarge";
+    H.TooManyHeaders => "TooManyHeaders";
+    H.BodyTooLarge => "BodyTooLarge";
+    H.Truncated => "Truncated";
+    H.TooManyRedirects n => "TooManyRedirects " ++ show n;
+    H.InsecureRedirect _ => "InsecureRedirect";
+  }
+}
+
+fn joinWith(sep : String, x1 : List String) -> String { S.intercalate sep x1 }
+
+fn headerValues(hs : List H.Header, names : List String) -> String {
+  match names {
+    [] => "";
+    n :: rest => " " ++ n ++ "=" ++ joinWith "," (H.headerGetAll n hs) ++ headerValues hs rest;
+  }
+}
+
+fn pairs(hs : List H.Header) -> List String {
+  match hs {
+    [] => [];
+    H.MkHeader n v :: rest => (n ++ "=" ++ v) :: pairs rest;
+  }
+}
+
+fn bodyText(b : String) -> String {
+  "<" ++ (if (strLength b > 200) { "len=" ++ show (strLength b) } else { b }) ++ ">"
+}
+
+fn trailerText(ts : List H.Header) -> String {
+  match ts {
+    [] => "";
+    _ => " trailers=" ++ joinWith ";" (pairs ts);
+  }
+}
+
+fn fragText(f : Maybe String) -> String {
+  match f {
+    Just x => "#" ++ x;
+    Nothing => "";
+  }
+}
+
+fn hopsText(resp : H.Response) -> String {
+  if (H.respHops resp > 0) {
+    " hops=" ++ show (H.respHops resp) ++ " at=" ++ U.urlPath (H.respUrl resp) ++ fragText (U.urlFragment (H.respUrl resp))
+  } else {
+    ""
+  }
+}
+
+fn describe(names : List String, r : Result H.HttpError H.Response) -> String {
+  if (firstIs names "@class") {
+    classOf r
+  } else if (firstIs names "@leak") {
+    leakOf r
+  } else {
+    describeWith names r
+  }
+}
+
+fn firstIs(x0 : List String, tag : String) -> Bool {
+  match x0 {
+    [] => False;
+    n :: _ => n == tag;
+  }
+}
+
+fn classOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => "ok " ++ show (H.respStatus resp);
+    Err _ => "error";
+  }
+}
+
+-- Whether the text of an error shows the userinfo of a URL.
+fn leakOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok _ => "no error";
+    Err e => if (S.contains (S.toStr (show e)) "u:p") { "shows the userinfo" } else { "hides the userinfo" };
+  }
+}
+
+fn describeWith(names : List String, r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp)
+      ++ " "
+      ++ H.respReason resp
+      ++ " body="
+      ++ bodyText (H.respBody resp)
+      ++ headerValues (H.respHeaders resp) names
+      ++ trailerText (H.respTrailers resp)
+      ++ hopsText resp;
+    Err e => "error " ++ errName e;
+  }
+}
+
+-- A case: its label, the method, the path (after `http://127.0.0.1:PORT`),
+-- the headers, the body, the options and the headers to show.
+data Case { MkCase String String String (List H.Header) String H.Options (List String); }
+
+-- A path that starts with `https:` is for an `https` URL.
+fn urlText(port : Int, path : String) -> String {
+  if (S.startsWith (S.toStr path) "https:") {
+    "https://127.0.0.1:" ++ show port ++ S.fromStr (S.drop 6 (S.toStr path))
+  } else {
+    "http://127.0.0.1:" ++ show port ++ path
+  }
+}
+
+fn requestFor(port : Int, m : String, path : String, hs : List H.Header, body : String) -> Result U.UrlError H.Request {
+  match U.parse (urlText port path) {
+    Ok u => Ok (H.MkRequest m u hs body);
+    Err e => Err e;
+  }
+}
+
+fn runCases(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  port : Int,
+  cs : List Case,
+  done : IO ()
+) -> IO () {
+  match cs {
+    [] => done;
+    MkCase label m path hs body o names :: rest => match requestFor port m path hs body {
+      Err _ => do {
+        putStrLn (label ++ ": bad url");
+        runCases net clk port rest done
+      };
+      Ok req => H.fetch net clk o req (\r => do {
+        putStrLn (label ++ ": " ++ describe names r);
+        runCases net clk port rest done
+      });
+    };
+  }
+}
+
+fn plain(label : String, path : String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions []
+}
+
+fn shows(label : String, path : String, names : List String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions names
+}
+
+fn withOptions(label : String, path : String, o : H.Options) -> Case {
+  MkCase label "GET" path [] "" o []
+}
+
+
+fn redirect(status : String, loc : String) -> Plan {
+  SayHold ("HTTP/1.1 " ++ status ++ "\r\nLocation: " ++ loc ++ "\r\nContent-Length: 0\r\n\r\n")
+}
+
+fn yn(v : String) -> String { if (v == "") { "no" } else { "yes" } }
+
+fn hostKind(h : String) -> String {
+  if (h == "") { "none" } else if (h == "custom.example") { "custom" } else { "default" }
+}
+
+-- What the request that arrives has: the credentials, a header of
+-- the caller and the Host.
+fn whoami(req : String) -> String {
+  "auth="
+    ++ yn (reqHeader req "authorization")
+    ++ " cookie="
+    ++ yn (reqHeader req "cookie")
+    ++ " keep="
+    ++ yn (reqHeader req "x-keep")
+    ++ " host="
+    ++ hostKind (reqHeader req "host")
+}
+
+-- The method and the body that arrive, with the method in a header too.
+fn landing(req : String) -> Plan {
+  let text = method req ++ " len=" ++ reqHeader req "content-length" ++ " ct=" ++ reqHeader req "content-type" ++ " body=" ++ bodyOf req;
+  SayHold
+    ("HTTP/1.1 200 OK\r\nX-Method: "
+      ++ method req
+      ++ "\r\nContent-Length: "
+      ++ show (strLength text)
+      ++ "\r\n\r\n"
+      ++ text)
+}
+
+-- The server A: `pa` is its port, `pb` the port of B.
+fn replyA(pa : Int, pb : Int, req : String) -> Plan {
+  let t = target req;
+  let a = "http://127.0.0.1:" ++ show pa;
+  let b = "http://127.0.0.1:" ++ show pb;
+  if (t == "/r1") {
+    redirect "302 Found" "/r2"
+  } else if (t == "/r2") {
+    redirect "301 Moved Permanently" "/final"
+  } else if (t == "/final") {
+    fixed "200 OK" "final"
+  } else if (t == "/loop") {
+    redirect "302 Found" "/loop"
+  } else if (t == "/p301") {
+    redirect "301 Moved Permanently" "/m"
+  } else if (t == "/p302") {
+    redirect "302 Found" "/m"
+  } else if (t == "/p303") {
+    redirect "303 See Other" "/m"
+  } else if (t == "/p307") {
+    redirect "307 Temporary Redirect" "/m"
+  } else if (t == "/p308") {
+    redirect "308 Permanent Redirect" "/m"
+  } else if (t == "/m") {
+    landing req
+  } else if (t == "/none") {
+    SayHold "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n"
+  } else if (t == "/multi") {
+    redirect "300 Multiple Choices" "/final"
+  } else if (t == "/badloc") {
+    redirect "302 Found" "http://[::1"
+  } else if (t == "/ftp") {
+    redirect "302 Found" "ftp://example.com/"
+  } else if (t == "/frag") {
+    redirect "302 Found" "/final"
+  } else if (t == "/a/b/dot") {
+    redirect "302 Found" "../final"
+  } else if (t == "/a/final") {
+    fixed "200 OK" "up"
+  } else if (t == "/abs") {
+    redirect "302 Found" (a ++ "/final")
+  } else if (t == "/whoami") {
+    fixed "200 OK" (whoami req)
+  } else if (t == "/same") {
+    redirect "302 Found" "/whoami"
+  } else if (t == "/cross") {
+    redirect "302 Found" (b ++ "/whoami")
+  } else if (t == "/aba") {
+    redirect "302 Found" (b ++ "/bounce")
+  } else if (t == "/down") {
+    redirect "302 Found" ("http://u:p@127.0.0.1:" ++ show pa ++ "/final")
+  } else if (t == "/up") {
+    redirect "302 Found" ("https://127.0.0.1:" ++ show pa ++ "/final")
+  } else {
+    fixed "404 Not Found" "no route"
+  }
+}
+
+-- The server B.
+fn replyB(pa : Int, pb : Int, req : String) -> Plan {
+  let t = target req;
+  if (t == "/whoami") {
+    fixed "200 OK" (whoami req)
+  } else if (t == "/bounce") {
+    redirect "302 Found" ("http://127.0.0.1:" ++ show pa ++ "/whoami")
+  } else {
+    fixed "404 Not Found" "no route"
+  }
+}
+
+fn cases() -> List Case {
+  [
+    plain "two redirects" "/r1",
+    plain "an absolute Location" "/abs",
+    plain "a relative Location with .." "/a/b/dot",
+    plain "the fragment of the request is kept" "/frag#top",
+    withOptions "a loop stops at the limit" "/loop" (H.withMaxRedirects 3 H.defaultOptions),
+    withOptions "no redirects are followed with a limit of 0" "/r1" (H.withMaxRedirects 0 H.defaultOptions),
+    plain "a redirect without Location is the response" "/none",
+    plain "300 is not followed" "/multi",
+    plain "a Location that is not a URL" "/badloc",
+    plain "a Location with another scheme" "/ftp",
+    MkCase "301 turns POST into GET" "POST" "/p301" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "302 turns POST into GET" "POST" "/p302" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "303 turns POST into GET" "POST" "/p303" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "303 turns PUT into GET" "PUT" "/p303" [] "data" H.defaultOptions ["x-method"],
+    MkCase "303 keeps HEAD" "HEAD" "/p303" [] "" H.defaultOptions ["x-method"],
+    MkCase "301 keeps PUT" "PUT" "/p301" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "307 keeps POST and its body" "POST" "/p307" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "308 keeps POST and its body" "POST" "/p308" [H.MkHeader "Content-Type" "text/plain"] "data" H.defaultOptions ["x-method"],
+    MkCase "credentials and Host, no redirect" "GET" "/whoami" [H.MkHeader "Authorization" "Bearer t", H.MkHeader "Cookie" "a=b", H.MkHeader "X-Keep" "1", H.MkHeader "Host" "custom.example"] "" H.defaultOptions [],
+    MkCase "same origin: credentials kept, Host dropped" "GET" "/same" [H.MkHeader "Authorization" "Bearer t", H.MkHeader "Cookie" "a=b", H.MkHeader "X-Keep" "1", H.MkHeader "Host" "custom.example"] "" H.defaultOptions [],
+    MkCase "other origin: credentials dropped" "GET" "/cross" [H.MkHeader "Authorization" "Bearer t", H.MkHeader "Cookie" "a=b", H.MkHeader "X-Keep" "1", H.MkHeader "Host" "custom.example"] "" H.defaultOptions [],
+    MkCase "A, B, A: credentials stay dropped" "GET" "/aba" [H.MkHeader "Authorization" "Bearer t", H.MkHeader "Cookie" "a=b", H.MkHeader "X-Keep" "1", H.MkHeader "Host" "custom.example"] "" H.defaultOptions [],
+    plain "https is not supported without a dialer" "https:/final",
+    withOptions "https to http is refused" "https:/down" (H.withDialers (MkDialers plainDialer (Just plainDialer)) H.defaultOptions),
+    MkCase "the refusal does not show the userinfo" "GET" "https:/down" [] "" (H.withDialers (MkDialers plainDialer (Just plainDialer)) H.defaultOptions) ["@leak"],
+    withOptions "https to http is followed when allowed" "https:/down" (H.withAllowDowngrade True (H.withDialers (MkDialers plainDialer (Just plainDialer)) H.defaultOptions)),
+    withOptions "http to https is followed" "/up" (H.withDialers (MkDialers plainDialer (Just plainDialer)) H.defaultOptions),
+    plain "http to https without a dialer" "/up"
+  ]
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () {
+  runLoop (do {
+    ra <- listen net "127.0.0.1" 0;
+    rb <- listen net "127.0.0.1" 0;
+    match ra {
+      Ok la => match rb {
+        Ok lb => do {
+          (la, pa) <- listenerPort la;
+          (lb, pb) <- listenerPort lb;
+          serve la (handle (replyA pa pb));
+          serve lb (handle (replyB pa pb));
+          runCases net clk pa cases stopLoop
+        };
+        Err e => putStrLn ("listen failed: " ++ show e);
+      };
+      Err e => putStrLn ("listen failed: " ++ show e);
+    }
+  })
+}

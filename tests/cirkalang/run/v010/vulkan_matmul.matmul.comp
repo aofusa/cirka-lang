@@ -1,0 +1,41 @@
+// C[m x n] = A[m x k] * B[k x n] for row-major matrices (FEAT-0331).
+//
+// A workgroup of 16 x 16 invocations computes a 16 x 16 tile of C. For
+// each 16-wide slice of k, it loads a tile of A and a tile of B into
+// shared memory, waits for the others (barrier), and adds the products.
+// A load outside the matrix reads 0, so m, n and k need not be multiples
+// of 16. Run it with (ceil(n / 16), ceil(m / 16), 1) workgroups.
+//
+// Buffers: 0 = A, 1 = B, 2 = C. Push constants: m, n, k (uint).
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C { float c[]; };
+layout(push_constant) uniform Push { uint m; uint n; uint k; } p;
+
+shared float tileA[16][16];
+shared float tileB[16][16];
+
+void main() {
+  uint row = gl_GlobalInvocationID.y;
+  uint col = gl_GlobalInvocationID.x;
+  uint ly = gl_LocalInvocationID.y;
+  uint lx = gl_LocalInvocationID.x;
+  uint tiles = (p.k + 15u) / 16u;
+  float acc = 0.0;
+  for (uint t = 0u; t < tiles; t++) {
+    uint ac = t * 16u + lx;
+    uint br = t * 16u + ly;
+    tileA[ly][lx] = (row < p.m && ac < p.k) ? a[row * p.k + ac] : 0.0;
+    tileB[ly][lx] = (br < p.k && col < p.n) ? b[br * p.n + col] : 0.0;
+    barrier();
+    for (uint i = 0u; i < 16u; i++) {
+      acc += tileA[ly][i] * tileB[i][lx];
+    }
+    barrier();
+  }
+  if (row < p.m && col < p.n) {
+    c[row * p.n + col] = acc;
+  }
+}

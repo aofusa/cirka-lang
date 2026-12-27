@@ -26,6 +26,9 @@ pub struct Parser {
     steps: u64,
     /// The most of both that the parse may use.
     budget: Budget,
+    /// Where the stack budget of the compiler was used up
+    /// (`cirka_diagnostics::stack`, BUG-0069): the parse stopped there.
+    too_deep: Option<Span>,
 }
 
 /// The most that a parse may use (FEAT-0306): how deeply declarations,
@@ -68,7 +71,20 @@ impl Parser {
             depth: 0,
             steps: 0,
             budget,
+            too_deep: None,
         }
+    }
+
+    /// The diagnostics of a parse with no [`Budget`]: one E1010 where the
+    /// stack budget was used up, if it was, without the errors that the
+    /// abandoned parse caused while it unwound (BUG-0069).
+    fn finish(self) -> Vec<Diagnostic> {
+        let mut errs = self.errs;
+        if let Some(sp) = self.too_deep {
+            errs.retain(|d| d.primary_span().is_some_and(|s| s.start < sp.start));
+            errs.push(crate::nested_too_deeply(sp));
+        }
+        errs
     }
 }
 
@@ -76,7 +92,7 @@ impl Parser {
 pub fn parse_module(toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
     let mut p = Parser::new(toks, Budget::NONE);
     let m = p.module();
-    (m, p.errs)
+    (m, p.finish())
 }
 
 /// [`parse_module`] within `budget`; `None` for a module that needs more.
@@ -93,7 +109,7 @@ pub fn parse_expr_tokens(toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
         p.bump();
     }
     let e = p.expr().ok();
-    (e, p.errs)
+    (e, p.finish())
 }
 
 /// The constraints written before `=>`.
@@ -353,9 +369,16 @@ impl Parser {
 
     /// Counts a level of nesting, which fails beyond the budget (and from
     /// then on at once). Without an error: such a parse has no result
-    /// ([`parse_module_within`]).
+    /// ([`parse_module_within`]). The stack budget of the compiler
+    /// (`cirka_diagnostics::stack`) ends the parse the same way; without a
+    /// [`Budget`], that is reported once (E1010, [`Parser::finish`]),
+    /// instead of exhausting the stack (BUG-0069).
     fn enter(&mut self) -> R<()> {
         self.steps = self.steps.saturating_add(1);
+        if self.too_deep.is_none() && cirka_diagnostics::stack::exhausted() {
+            self.too_deep = Some(self.span());
+            self.budget = Budget::SPENT;
+        }
         if self.depth >= self.budget.depth || self.steps > self.budget.steps {
             self.budget = Budget::SPENT;
             return Err(());

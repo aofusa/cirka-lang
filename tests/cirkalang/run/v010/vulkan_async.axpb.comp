@@ -1,0 +1,17 @@
+// y[i] = x[i] * alpha + beta, repeated `iters` times (FEAT-0331).
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer X { float x[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform Push { uint n; float alpha; float beta; uint iters; } p;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i < p.n) {
+    float v = x[i];
+    for (uint r = 0u; r < p.iters; r++) {
+      v = v * p.alpha + p.beta;
+    }
+    y[i] = v;
+  }
+}

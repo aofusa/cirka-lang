@@ -402,10 +402,10 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0328](features/FEAT-0328-dense-array-types.md) | 密数値配列 `Std.Dense` の型・所有権・記憶域 (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) (Phase 4 P4-1a) | in-progress | P1 | 0327 |
 | [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | todo | P1 | 0328 |
 | [FEAT-0330](features/FEAT-0330-dense-bench.md) | 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c) | todo | P1 | 0329, 1046 |
-| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | todo | P1 | 0251 |
-| [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | todo | P1 | 0331 |
-| [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | todo | P1 | 0327 |
-| [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | todo | P1 | 0333 |
+| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | done | P1 | 0251 |
+| [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | done | P1 | 0331 |
+| [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | done | P1 | 0327 |
+| [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | in-progress | P1 | 0333 |
 | [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | todo | P1 | 0332, 0290, 1043 |
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | in-progress | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
 
@@ -481,7 +481,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0066](bugs/BUG-0066-z3-tests-without-requires.md) | Z3 で証明する CirkaLang の実行テスト 2 つが Z3 のない環境で飛ばされずに失敗する | done | minor | BUG-0061 |
 | [BUG-0067](bugs/BUG-0067-io-caf-keeps-actions.md) | `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る | done | major | BUG-0063 |
 | [BUG-0068](bugs/BUG-0068-surrogate-literals.md) | 文字・文字列のリテラルにサロゲートを書けない | done | minor | BUG-0062 |
-| [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | todo | major | FEAT-0304, BUG-0070 |
+| [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | done | major | FEAT-0304, BUG-0070 |
 | [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | done | minor | BUG-0069 |
 | [BUG-0071](bugs/BUG-0071-long-expressions-core-analyses.md) | -O2 の正格性解析と効果の解析が長い式で二乗の時間になる | todo | minor | BUG-0070 |
 | [BUG-0072](bugs/BUG-0072-impl-wildcard-sort-ice.md) | `impl` の変数の種を `_` と宣言すると、型の変数が多重度 ω になる | done | major | FEAT-0305, FEAT-0250 |
@@ -510,8 +510,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0120](bugs/BUG-0120-runtime-implicit-from-erased-variable-ice.md) | 実行時に渡す暗黙引数を消去された変数から推論すると TT Lint の内部エラーになる | done | major | FEAT-0307, FEAT-0305, BUG-0076 |
 | [BUG-0121](bugs/BUG-0121-impl-variable-refinement-unchecked.md) | `impl` の変数の種の精緻化 (部分集合型) が、インスタンスを使う所で証明も検査もされない | done | major | FEAT-0307, FEAT-0305, FEAT-0234 |
 | [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | done | minor | FEAT-0307, FEAT-0306 |
-| [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | todo | minor | BUG-0111 |
-| [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | todo | minor | BUG-0122 |
+| [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | done | minor | BUG-0111 |
+| [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | done | minor | BUG-0122 |
+| [BUG-0125](bugs/BUG-0125-long-let-chains-cirkalang.md) | CirkaLang の長い `let` の列を、推敲の後の段が再帰でたどる | todo | minor | BUG-0069, BUG-0070 |
 | [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | done | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
 | [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 | [BUG-0128](bugs/BUG-0128-core-opt-slow-on-deep-expressions.md) | -O2 の Core の最適化が、深い式で長くかかる (`+` の 20,000 項で 323 s) | todo | minor | BUG-0069, BUG-0129 |
@@ -562,6 +563,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0281](bugs/BUG-0281-selfhost-o2-build-takes-500s.md) | Stage 0 (`cirka`) は、セルフホストを `-O2` でビルドするのに約 500 秒かかる | done | major | FEAT-0318, BUG-0255 |
 | [BUG-0284](bugs/BUG-0284-lifted-local-named-like-a-worker.md) | λ 持ち上げた局所関数の名前が worker の名前と重なると、元の関数が分割されない | done | minor | BUG-0281 |
 | [BUG-0286](bugs/BUG-0286-trait-method-names-like-workers.md) | トレイトのメソッドの名前が `w`・`c`・`io` だと、Core で worker の名前の形になる | todo | minor | BUG-0284 |
+| [BUG-0287](bugs/BUG-0287-validation-layer-output-not-checked-in-interpreter-pass.md) | 実行試験のインタプリタの実行では、Vulkan の検証レイヤーの出力が検査されない | todo | minor | FEAT-0251, FEAT-0331 |
+| [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | done | major | FEAT-0331 |
+| [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | done | major | FEAT-0331, BUG-0287 |
 | [BUG-0300](bugs/BUG-0300-dense-kernel-prims-missing.md) | CirkaLang の prim 表と lowering に、密数値配列のカーネルの prim がない | in-progress | major | FEAT-0328 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

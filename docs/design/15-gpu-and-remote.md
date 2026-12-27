@@ -43,6 +43,430 @@ API と規則の詳細は [spec-v0.0.6.md](cirkalang/spec-v0.0.6.md) §3。
 - ワークグループ数を部分集合型で表し (`{x : Int | 1 <= x && x <= 65535}`)、v0.0.4 の検証機能が実用 API に使えるかを評価した
   (spec-v0.0.6.md §3.5: 静的に決まる制約には向き、他の値に依存する制約は実行時の検査にした)。
 
+### 2.4 コンピュートの拡張: 転送・非同期の投入・行列積と Attention (FEAT-0331、Phase 4 P4-2a)
+
+Phase 6 の LLM 推論 (重みを VRAM に置き、行列積と Attention を何度も投入する) のために、`Vulkan` を次のように広げる。既存の API (`buffer`・`fromList`・`write`・`read`・`arg`・`pipeline`・`dispatch`) は変えず、`tests/cirkalang/run/v006/vulkan_compute.cirka` は期待出力も含めてそのまま通す。
+
+#### 2.4.1 メモリと転送 (ADR-370)
+
+| 型 | メモリ | ホストから |
+|----|--------|-----------|
+| `Buffer s e` (既存) | host-visible・coherent。作成時からマップする。**ステージング用**としても使う | `write` / `read` |
+| `DeviceBuffer s e` (新規) | device-local。マップしない | 見えない。`copyToDevice` / `copyFromDevice` の転送だけ |
+
+- どちらも usage は `STORAGE | TRANSFER_SRC | TRANSFER_DST`。シェーダへは `arg` / `deviceArg` で渡せる。
+- **大きさの上限 (ADR-373)**: バッファの大きさは、デバイスの `maxStorageBufferRange` (保証される最小は 128 MiB。`withGpu` が物理デバイスから読む) までに限る。
+  デスクリプタの範囲はバッファ全体なので、これを超えるバッファはシェーダに渡せないからである。
+  要素数 `n` と要素の大きさ `size` は、**掛け算の前に** `n > maxStorageBufferRange / size` を比べる (掛けると 64 ビットで丸められ、`2^62 + 1` 個の `CFloat` が 4 バイトになって、`write` の要素数の検査が確保した大きさを超える書き込みを許してしまう)。
+  `n < 1`、要素の大きさが 1 未満、上限を超える場合は `Invalid` で、Vulkan を呼ばない。`Buffer` も `DeviceBuffer` も同じ検査を通る。
+  Phase 6 の重みで 128 MiB を超えるテンソルは、複数のバッファに分ける (デバイスが大きい上限を持てばそのまま使える)。
+- メモリの型の選び方 (`vkGetBufferMemoryRequirements` の `memoryTypeBits` に含まれる型から、先頭の合うもの):
+  - `DeviceBuffer`: `DEVICE_LOCAL` を持ち `HOST_VISIBLE` を持たない型を先に探す。なければ `DEVICE_LOCAL` を持つ型。
+  - `Buffer` (ステージング): `HOST_VISIBLE | HOST_COHERENT` を持ち `DEVICE_LOCAL` を持たない型を先に探す。なければ `HOST_VISIBLE | HOST_COHERENT` を持つ型。
+- lavapipe は 1 種類のメモリ (device-local かつ host-visible) しか持たないので、上の「先に探す」は外れて 2 番目の探索になる。**それでも転送は省略しない**:
+  `DeviceBuffer` はマップせず、`vkCmdCopyBuffer` を必ず通す。実機 (device-local と host-visible が別の型) と同じ経路を lavapipe で試すためである。
+- 転送は `Step` の 1 つ (`copyToDevice` / `copyFromDevice` / `copyDevice`)。バッファ全体を写し、両者のバイト数が違えば `Invalid` (実行前に検査し、Vulkan を呼ばない)。
+  便宜として、ステージングを作って写して待つ `upload` / `download` も置く (呼ぶたびにステージングを作り、`withGpu` の終わりまで残る。繰り返すなら自分でステージングを持って `Step` を使う)。
+- 同期 (`vkCmdPipelineBarrier`): 各 `Step` の後に、シェーダと転送の書き込みを、シェーダ・転送・ホストの読み書きへ見えるようにする全体の障壁を 1 つ入れる。
+  ホストが書いたステージングは、`vkQueueSubmit` の暗黙の保証で見える (coherent)。最後の障壁がホストへの可視化を兼ねるので、`wait` の後に `read` できる。
+
+#### 2.4.2 非同期の投入 (ADR-371)
+
+```
+submit  : Gpu s -> List (Step s) -> VkIO s (Pending s)   -- 投入して、すぐ返る
+wait    : Gpu s -> Pending s -> VkIO s ()                -- 終わるまで待つ (何度呼んでもよい)
+poll    : Gpu s -> Pending s -> VkIO s Bool              -- 終わっていれば True (待たない)
+execute : Gpu s -> List (Step s) -> VkIO s ()            -- submit して wait
+run     : Pipeline s -> List (Arg s) -> List Push -> Int -> Int -> Int -> Step s
+```
+
+- 1 回の `submit` は 1 つのコマンドバッファと 1 つのフェンスで、`Step` の列を順に実行する (行列積 → Attention のように、途中を CPU に戻さずに並べられる)。
+  1 回の `submit` の中の `Step` どうしは、障壁で順序が付く。
+- `Pending s` は、フェンス・コマンドバッファ・デスクリプタセット・使用中のバッファの一覧を持つ。複数の `Pending` を同時に持てる (別々のバッファを使う限り)。
+  `wait` / `poll` が終わりを見つけると、コマンドバッファとデスクリプタセットを返し、フェンスを再利用のために戻し、バッファの使用中の印を外す。2 回目以降の `wait` は何もしない。
+- `dispatch` (同期) は `execute` に 1 つの `run` を渡すものとして作り直す。
+
+#### 2.4.3 実行中のバッファの保護 — 静的に検査すること・実行時に検査すること (ADR-371)
+
+静的 (型):
+
+- `Gpu s`・`Buffer s e`・`DeviceBuffer s e`・`Pipeline s`・`Step s`・`Pending s` はどれもリージョン `s` の型で、`withGpu` の外へ持ち出せない (E1200)。
+  したがって、**バッファの解放は `withGpu` の終わりにしか起きず**、プログラムが実行中のバッファを解放する操作は存在しない (個別の解放関数を作らない)。
+- `DeviceBuffer` に `read` / `write` はない (型が合わない)。ホストが device-local のメモリを直接さわる誤りは型で防ぐ。
+- 構成子はすべて非公開 (ADR-096) なので、`Pending` を偽造して `wait` を飛ばすことも、ハンドルを作ることもできない。
+
+**この保護の前提**: `argRead` / `deviceArgRead` は、シェーダがそのバッファを読むだけだという**利用者の宣言**で、シェーダが本当に書かないかは検査しない (SPIR-V の読み取りだけの印は見ない)。
+2.4.3 の「データ競合が起きない」は、宣言が正しいときに限る。読み取りと宣言して実際には書くシェーダを、同時に走らせた別の投入が読めば競合する。
+確実にしたい場合は `arg` / `deviceArg` (書き込みの宣言) を使う。
+
+実行時 (各バッファが持つ使用中の数。リージョンの可変参照 `RefIn s Int`):
+
+- 値は 0 (空き)、n > 0 (読み手 n 個)、-1 (書き手 1 つ)。`submit` は、その中で使うバッファを一度に確保する。
+  書き込みに使う引数 (`arg`・`deviceArg`、転送の宛先) は空きを要し、読み取り専用の引数 (`argRead`・`deviceArgRead`、転送の元) は読み手として共有できる。
+  確保できなければ何も変えずに `Invalid` で止める。同じ `submit` の中で同じバッファを何度使ってもよい (最も強い使い方に統合する)。
+  ただし、`copyDevice` の元と先が同じバッファなら、領域が重なる `vkCmdCopyBuffer` (Vulkan の規則に反する) になるので、統合ではなく `Invalid` にする。
+  `submit` は、フェンスが得られない (`vkCreateFence` が失敗する) ときも、確保した使用中の印を外してから失敗する (確保の前にフェンスを得ようとはしない。確保したあとの失敗はすべて同じ経路で巻き戻す)。
+- `read` はバッファに書き手がいないとき、`write` は空きのときだけ成功し、そうでなければ `Invalid "the buffer is in use by a submission in flight"`。
+- 確保した印は `wait` / `poll` が終わりを見つけたときに外す。印を外す前に別の `submit` が同じバッファを書くことはできない。
+  これは Vulkan の規則 (同じバッファへの重なる書き込みはキューの順序だけでは保証されない) を、確保の規則に置き換えたものである。
+- 静的に防げないのは、「待つ前に読む」の誤り (`Pending` の値と結果のバッファは別の値であるため、型は両者の関係を持たない)。依存型で `Pending` の中に使用するバッファの集合を持つ案は、`submit` ごとに型が変わり API が重くなるため採らなかった (spec-v0.0.6.md §3.5 と同じ判断)。誤りは実行時の `Invalid` で、GPU を壊さず、データ競合も起きない。
+
+#### 2.4.4 待たれなかった `Pending` と途中終了 (ADR-372)
+
+選択肢:
+
+- (a) `Pending` を線形型にして、`wait` で消費しなければならないようにする。
+- (b) バッファ・リージョンを解放する前に、未了のフェンスを必ず待つ。
+
+**(b) を採る。** 理由:
+
+- `VkIO` はふつうの (非線形の) モナドで、`throw` による途中終了や `attempt` の中の失敗は、手元にある線形値を消費できない。
+  (a) にすると、早期終了の経路ごとに `Pending` を待つコードを利用者に書かせるか、`VkIO` を線形モナドに作り直すことになり、`Gpu` の API 全体が変わる。
+- 安全に必要なのは「GPU が使っている間は解放しない」だけで、「待つ」ことそのものではない。待ち忘れは性能の問題 (結果を読まないなら、待たなくてもよい) であって、安全性の問題ではない。
+- (b) は 1 か所 (`withGpu` の終わり) の保証で、すべての経路 (正常終了・`throw`・`attempt` で捨てた失敗・`wait` を忘れた `Pending`) に効く。
+
+実装: `withGpu` は計算が終わると (成功でも失敗でも)、破棄の一覧を実行する**前**に `vkDeviceWaitIdle` を呼ぶ。その後で、作った逆順に壊す。
+
+- フェンスは `Pending` が持たずに、`Gpu` の再利用の一覧 (`RefIn`) から借りる。作ったフェンスは作成時に破棄の一覧へ入れる。
+  待たれなかった `Pending` のフェンスも破棄され、二重に破棄されることも、破棄されずに残る (検証レイヤーの誤り) こともない。
+- コマンドバッファとデスクリプタセットは、待たれなかった場合はコマンドプール・デスクリプタプールの破棄とともに解放される (デバイスが空いた後なので有効)。
+- 言語の例外 (`panic`・`exit`) はプロセスを終えるので、`withGpu` の後始末は走らない。OS がデバイスとメモリを回収する (ライブラリ側に例外を捕まえる手段はまだない。FEAT-0332 以降で例外の捕捉が入ったら、同じ `settle` を `finally` で包む)。
+
+#### 2.4.5 デスクリプタプールの再利用と構造を持つプッシュ定数 (ADR-373)
+
+- デスクリプタプールは `dispatch` ごとに作るのをやめ、`Gpu` が `withGpu` の中で 1 つ持つ。`FREE_DESCRIPTOR_SET_BIT` を付け、最大 64 セット・1024 記述子。
+  `Step` ごとにセットを 1 つ取り、終わりに `vkFreeDescriptorSets` で返す。1 つのパイプラインのバッファは 16 まで (`pipelineWith` が検査する)。
+  `Gpu` は、実行中の (`wait` / `poll` に見届けられていない) 投入が持つセットと記述子の数を数え、新しい `submit` が 64 セットか 1024 記述子を超えるときは、Vulkan を呼ぶ前に `Invalid` で止める (ドライバの失敗や検証レイヤーの誤りには頼らない)。
+  1 回の `submit` が 65 以上の `run` を持つときも同じ。待たれなかった `Pending` は `withGpu` の終わりまで数に残る。
+- プッシュ定数は 32 ビット語の並び (`PushInt Int` / `PushFloat Float`。`Float` は f32 に落として書く) で、128 バイト (32 語) まで。
+  `pipelineWith g shader buffers kinds` は語ごとの種類 `WordInt` / `WordFloat` / `WordAny` (どちらも受ける) の並びで宣言し、`submit` は個数と種類を検査する (違えば `Invalid`)。
+  `pipeline g shader buffers n` は `n` 個の `WordAny` で、既存の使い方を変えない。
+- ワークグループ数の部分集合型 (`dispatch`) は残す。計算で決まる数を受ける新しい `run` は、普通の `Int` を受けて `submit` が 1 以上 65535 以下を検査する (Z3 なしで使えるように)。
+- SPIR-V は `pipeline` の前に、先頭の語 (0x07230203) と大きさ (4 の倍数で 20 バイト以上) を検査し、違えば `Invalid`。ドライバの誤りや異常終了に頼らない。
+
+#### 2.4.6 シェーダ
+
+どれも GLSL 450 で、`glslc --target-env=vulkan1.0` で SPIR-V にする。原本は `lib/cirkalang/vulkan/shaders/` に置き、試験は同じ内容の写しを使う (`tests/cirkalang.rs` が一致を確かめる)。
+
+- **行列積** `matmul.comp`: `C[M×N] = A[M×K] · B[K×N]` (行優先)。16×16 のワークグループが 16×16 の区画を共有メモリ (`shared float tileA[16][16], tileB[16][16]`) に読み込み、区画ごとに `barrier()` を挟んで積和する。端 (M・N・K が 16 の倍数でない) は、範囲外を 0 として読む。
+  バッファ: A・B・C。プッシュ: `M N K` (uint)。ワークグループ数: `(ceil(N/16), ceil(M/16), 1)`。
+- **Attention (1 ヘッド)** `attention.comp`: `O = softmax(Q·Kᵀ·scale (+ マスク)) · V`。`Q[T×D]`・`K[S×D]`・`V[S×D]`・`O[T×D]`、`D ≤ 64`。1 つの呼び出しが問い合わせの 1 行を担当する。
+  行ごとに、スコアの最大値 → 指数の和 → 重み付きの和の 3 回走査 (安定な softmax。スコアは再計算する)。
+  因果マスク (`causal != 0`): 行 `i` (0 起算) は、キーの位置 `j <= i + (S - T)` だけを見る (キャッシュの後ろの `T` 個が問い合わせの位置)。見えるキーが 0 個の行は 0 を書く。
+  バッファ: Q・K・V・O。プッシュ: `T S D` (uint)、`scale` (float。普通は `1/sqrt(D)`)、`causal` (uint)。ワークグループ数: `ceil(T/64)`。
+
+**範囲外のアクセス (ADR-373)**: `matmul` や `attention` に、バッファが持つより大きい `m`・`n`・`k`・`t`・`s` を渡すと、シェーダはバッファの外を読み書きする。
+`Step` を作る側 (ライブラリ) はシェーダの意味を知らないので、大きさを検査できない。そこで、デバイスを作るときに **`robustBufferAccess`** (Vulkan 1.0 の必須機能) を有効にする:
+範囲外の読み取りは 0 (または、そのバッファに結び付いたメモリの中の値) になり、範囲外の書き込みは捨てられる (または、そのバッファのメモリの中に収まる)。バッファの外のメモリには触れない。
+範囲外の行の内容は仕様で決まらないので、試験は異常終了しないことだけを見る。範囲検査のぶん、アクセスは少し遅くなりうる。性能が要る利用者には、大きさを検査してから `Step` を作る関数を上に作ってもらう (Phase 6 の層)。
+機能が使えないデバイスでは `vkCreateDevice` が失敗し、`Failed "vkCreateDevice"` になる。
+
+#### 2.4.7 CPU の参照との許容誤差
+
+参照は CirkaLang の `Float` (f64) で書く。GPU は f32。
+
+| 計算 | 入力 | 許容 |
+|------|------|------|
+| 転送の往復 | 任意の f32 | 一致 (ビットが同じ) |
+| 行列積 | 1/8 の倍数 (積は 1/64 の倍数で、和は f32 で正確) | 絶対誤差 1e-5 (実際は一致する) |
+| 行列積 (一般の入力) | — | 相対誤差 `K × 2⁻²³` の程度。試験には使わない |
+| Attention | 1/8 の倍数。\|o\| < 1 | 絶対誤差 2e-4 (f32 の `exp` と除算・長さ ≤ 64 の和) |
+
+試験は、期待出力に生の浮動小数を載せない (和の順序や `exp` の実装に依存するため)。許容に収まるかどうかの `True` と、CPU 側で決まる丸めた整数だけを出す。
+
+#### 2.4.8 検証レイヤーと試験
+
+- 試験は検証レイヤーを有効にして走らせる。検証レイヤーの誤りは標準出力に出るので、ネイティブ実行の出力の比較で失敗になる (v006 と同じ)。
+  `submit` / `wait` / 転送 / プールの使い方が Vulkan の規則に反すると、期待出力と合わなくなる。
+- 試験は `tests/cirkalang/run/v010/vulkan_*.cirka`: 転送の往復 (作業グループの大きさの倍数でない大きさを含む)、2 つの非同期の投入 (待つ順序の入れ替え・poll・使用中の保護)、行列積 (37×53 と 53×29)、Attention (因果マスクの有無)、誤りの経路 (`VkError` で、異常終了しない)、`wait` されない `Pending` と途中終了。
+
+### 2.5 オフスクリーンのグラフィックス (FEAT-0332 の概要。P4-2b が詳しくする)
+
+Phase 5 のゲームとブラウザのために、ウィンドウなしの描画を足す。lavapipe で CI が自動で試す。
+
+- 描画先は `VkImage` (カラー + 深度)。スワップチェーンは使わず、描いたあとに画像をバッファへ `vkCmdCopyImageToBuffer` で写し、`read` で PPM / PNG にして比べる。
+- 資源の型は 2.4 と同じ方針 (リージョン `s` の型・非公開の構成子・破棄の一覧)。`Image s`・`RenderTarget s`・`GraphicsPipeline s`・`VertexBuffer s v`・`IndexBuffer s`。頂点バッファ・インデックスバッファは 2.4.1 の `DeviceBuffer` と転送で作る。
+- パイプラインは動的レンダリングを使わず、レンダーパス (カラー・深度) とフレームバッファを使う (Vulkan 1.0 の範囲で、MoltenVK でも動く)。シェーダは頂点・フラグメントを GLSL から SPIR-V にする。
+- `submit` / `wait` / `Pending` と、実行中の資源の保護 (2.4.3・2.4.4) は、描画のコマンドにもそのまま使う (`Step` に描画を足す)。
+- 試験は、2D のスプライト (テクスチャ付きの四角形。色だけの四角形は 1×1 の白いテクスチャに頂点の色を掛ける)・3D のメッシュ (深度の前後と簡単な光) を描き、プログラムが印字する画素ごとの検査で合否を決める。PPM のハッシュは合否に使わない。
+- 詳しい設計は 2.6。
+
+### 2.6 オフスクリーンのグラフィックス: 描画先・パイプライン・読み戻し・画像の試験 (FEAT-0332、Phase 4 P4-2b)
+
+2.5 の概要を詳しくする。ウィンドウ・スワップチェーン・WSI は扱わない (2.6.11)。2.4 の API と試験は変えずにそのまま通す。
+
+#### 2.6.1 モジュールの分け方
+
+| モジュール | ファイル | 内容 |
+|-----------|----------|------|
+| `Vulkan` | `lib/cirkalang/vulkan/Vulkan.cirka` | 描画先・テクスチャ・サンプラー・頂点とインデックスのバッファ・グラフィックスパイプライン・描画の `Step`。`Gpu`・`Step`・`Pending` の非公開の構成子を使うので、同じモジュールに置く |
+| `Vulkan.Image` | `lib/cirkalang/vulkan/Vulkan/Image.cirka` | CPU 側の画像 `Picture`・色 `Rgba`・PPM と PNG の符号化・画像の比較・バイト列のファイルへの書き出し。`Vulkan.Sys` を読み込まないので、Vulkan なしで使え、試せる |
+| `Vulkan.Linear` | `lib/cirkalang/vulkan/Vulkan/Linear.cirka` | 4×4 行列 (`Mat4`、列優先の 16 個の `Float`)。`perspective` (Vulkan のクリップ空間: y は下向き、z は 0..1)・`translation`・`rotationX` / `rotationY`・`mul`・`pushes` (`Push` の並びにする) |
+
+`Picture` は幅・高さと `Array Int` (画素ごとに `r | g<<8 | b<<16 | a<<24`。`R8G8B8A8_UNORM` の 1 画素を `CUInt` で読んだ値と同じ) を持つ。構成子は非公開で、`picture w h f` (画素ごとの関数) と `pictureFrom w h xs` (要素数が `w*h` でなければ `Err`) で作る。`pixel pic x y : Maybe Rgba` は O(1)。
+
+#### 2.6.2 資源と型 (ADR-378)
+
+| 型 (公開) | 持つ Vulkan の物 | 作り方 |
+|-----------|------------------|--------|
+| `RenderTarget s` | カラーの `VkImage` (`R8G8B8A8_UNORM`、用途 `COLOR_ATTACHMENT \| TRANSFER_SRC \| TRANSFER_DST`)・深度の `VkImage` (`D32_SFLOAT`、用途 `DEPTH_STENCIL_ATTACHMENT \| TRANSFER_DST`)・それぞれのメモリとイメージビュー・フレームバッファ・幅と高さ・通し番号・使用中の数 | `renderTarget g w h` |
+| `Texture s` | `VkImage` (`R8G8B8A8_UNORM`、`SAMPLED \| TRANSFER_DST`)・メモリ・イメージビュー・幅と高さ・通し番号・使用中の数 | `texture g pic` (`Picture` から。作るときに転送して待つ)・`whiteTexture g` (1×1 の白) |
+| `Sampler s` | `VkSampler` (`CLAMP_TO_EDGE`、ミップマップなし、異方性なし) | `sampler g Nearest` / `sampler g Linear` |
+| `GraphicsPipeline s v` | `VkPipeline`・パイプラインレイアウト・デスクリプタセットレイアウト (テクスチャを使うときだけ)・2 つのシェーダモジュール・テクスチャの数・プッシュ定数の種類 | `graphicsPipeline g desc` (2.6.3) |
+| `VertexBuffer s v` | device-local の `VkBuffer` とメモリ・頂点の数・通し番号・使用中の数 | `vertexBuffer g xs` (`List v` から。ステージングで転送して待つ) |
+| `IndexBuffer s` | device-local の `VkBuffer` (`UINT32`)・インデックスの数・最大のインデックス・通し番号・使用中の数 | `indexBuffer g is` (`List Int` から) |
+| `SpriteBatch s` | `VertexBuffer s SpriteVertex`・`IndexBuffer s`・ステージングの `Buffer s SpriteVertex`・容量・今の数 (`RefIn s Int`) | `spriteBatch g capacity`・`setSprites g batch sprites` |
+
+- `v` は利用者の頂点の型で、`Storable` な構造体 (`extern "C" { struct … }` で宣言する。配置が C と同じ)。ライブラリは 2 つを公開する:
+  `SpriteVertex` (`x y u v : CFloat`、`color : CUInt`。20 バイト) と `MeshVertex` (`px py pz nx ny nz : CFloat`、`color : CUInt`。28 バイト)。`color` は `Rgba` を 1 語に詰めた値。
+- `VkImage` を包む内部の型 `Image s` (イメージ・メモリ・ビュー・形式・大きさ) を `RenderTarget` と `Texture` が共有する。`Image s` は公開しない (利用者が触るのは用途の決まった型だけ)。
+- どれも 2.4 と同じく、リージョン `s` の型で `withGpu` の外へ出せず (E1200)、構成子は非公開 (ADR-096)、作った物は作った直後に `Gpu` の破棄の一覧に積む。
+- バッファの用途 (`bufferUsage`) に `VERTEX_BUFFER | INDEX_BUFFER` を足す。2.4 のバッファも頂点・インデックスに使えるようになるが、ほかの振る舞いは変わらない。
+- 描画先とテクスチャのメモリは、2.4.1 の `DeviceBuffer` と同じ規則で選ぶ (`vkGetImageMemoryRequirements` の型から、`DEVICE_LOCAL` かつ `HOST_VISIBLE` でない型、なければ `DEVICE_LOCAL`)。タイリングは `OPTIMAL`。
+
+**`Gpu` の変更**:
+
+- キューの族は、`GRAPHICS` と `COMPUTE` の両方を持つ族を先に探し、なければ今までどおり `COMPUTE` を持つ族にする (lavapipe・MoltenVK・普通の GPU は族 0 が両方を持つ)。
+- `open` は、グラフィックスの族が選ばれ、`R8G8B8A8_UNORM` が `COLOR_ATTACHMENT | SAMPLED_IMAGE` を、`D32_SFLOAT` が `DEPTH_STENCIL_ATTACHMENT` を `optimalTilingFeatures` に持つとき (`vkGetPhysicalDeviceFormatProperties`)、レンダーパスを 2 つ作る (2.6.4)。
+  そうでないときは理由の文字列を持ち、グラフィックスの関数は `Invalid "the device cannot draw: …"` で止める (計算だけの利用者は今までどおり動く)。`D16_UNORM` への切り替えはしない (深度の精度が変わり、試験の結果が環境で変わるため)。
+- 物理デバイスから `maxImageDimension2D` (保証の最小は 4096)・`maxFramebufferWidth` / `maxFramebufferHeight`・`maxViewportDimensions`・`maxDrawIndexedIndexValue` を読む。描画先の幅と高さの上限は、前の 3 つの小さい方にする。
+- ライブラリの中で使うステージング (`texture`・`vertexBuffer`・`indexBuffer`・`setSprites`・`readPixels`) は、`Gpu` が持つ 1 つの作業用のバッファを使い回す。足りないときは、要る大きさと今の 2 倍の大きい方 (`maxStorageBufferRange` まで) で作り直す。
+  古いものは `withGpu` の終わりまで残るが、倍々で大きくなるので、合計は最大の要求の 2 倍程度に収まる。`readPixels` を毎フレーム呼んでも、バッファの数は増えない。中の転送はどれも同期 (`execute`) なので、返るときには作業用のバッファは空いている。
+- 資源の通し番号の数 (`RefIn s Int`) と、画像のデスクリプタの使用数 (`RefIn s Int`) を `Budget` に足す。
+
+**型で検査すること**:
+
+- 頂点バッファの要素の型とパイプラインの頂点の型が同じ (`VertexBuffer s v` と `GraphicsPipeline s v`)。違う型の頂点を描こうとすると型の誤りになる。
+- 描画先・テクスチャ・サンプラー・パイプラインはどれも `withGpu` の外へ出ない。個別の破棄の関数はない。
+- device-local の頂点・インデックス・画像には `read` / `write` がない。読み戻しは `Buffer s CUInt` へ写してからだけ。
+
+**実行時に検査すること** は 2.6.6 にまとめる (長さ・最大のインデックス・頂点の形式とシェーダの入力・画像の大きさ)。
+
+#### 2.6.3 グラフィックスパイプライン (ADR-379)
+
+```
+data Blend   { Opaque; AlphaBlend; }
+data Depth   { NoDepth; DepthTest; }          -- DepthTest: LESS、書き込みあり
+data AttrKind { F32 Int; Unorm8x4; }           -- F32 n: n 個 (1..4) の f32。Unorm8x4: 4 バイトを 0..1 の vec4 に
+data Attr    { Attr Int AttrKind Int; }        -- location・種類・構造体の中のバイトの位置
+data GraphicsDesc { MkGraphicsDesc Shader Shader (List Attr) (List PushKind) Int Blend Depth; }
+                                               -- 頂点・フラグメントのシェーダ・属性・プッシュ定数・テクスチャの数 (0 か 1)・混合・深度
+graphicsPipeline : Gpu s -> GraphicsDesc -> VkIO s (GraphicsPipeline s v)
+spritePipeline   : Gpu s -> Shader -> Shader -> VkIO s (GraphicsPipeline s SpriteVertex)
+meshPipeline     : Gpu s -> Shader -> Shader -> VkIO s (GraphicsPipeline s MeshVertex)
+```
+
+- 頂点・フラグメントのシェーダは GLSL 450 で書き、`glslc --target-env=vulkan1.0` で SPIR-V にする (2.6.9)。入口は `main`。
+- 頂点の入力は 1 つの束縛 (binding 0、`VERTEX` 単位) で、間隔は `sizeOf v`。属性は `Attr` の並びで書く。`F32 n` は `R32_SFLOAT` .. `R32G32B32A32_SFLOAT`、`Unorm8x4` は `R8G8B8A8_UNORM` (どちらも頂点の入力として Vulkan 1.0 で必須の形式)。
+- 三角形の並び (`TRIANGLE_LIST`)・面の間引きなし・塗りつぶし・標本 1・`R8G8B8A8_UNORM` へ 1 つのカラーの付属物。
+- ビューポートとシザーは動的状態 (`VK_DYNAMIC_STATE_VIEWPORT` / `SCISSOR`、Vulkan 1.0 の範囲) にして、パスの始めに描画先の大きさで設定する。パイプラインは描画先の大きさに依存しない。
+- レンダーパスは `Gpu` が持つ (2.6.4)。描画先の形式は決まっているので、どのパイプラインもどの描画先とも互換になる。
+- 混合: `Opaque` は混合なし。`AlphaBlend` は `src·αs + dst·(1−αs)` (色)、`αs + dst_α·(1−αs)` (α)。スプライトは `AlphaBlend`、メッシュは `Opaque`。
+- 深度: `DepthTest` は `LESS` で書き込みあり、`NoDepth` は深度を読まず書かない。
+- テクスチャ: テクスチャの数が 1 のとき、set 0・binding 0 の `COMBINED_IMAGE_SAMPLER` (フラグメント段) を持つ。
+- **変換はプッシュ定数で渡す** (段は `VERTEX | FRAGMENT`、128 バイトまで)。ユニフォームバッファにしない理由:
+  - デスクリプタも、バッファの確保も、使用中の印もいらない。描画ごとに違う行列をコマンドバッファに直接書ける。
+  - 実行中のユニフォームバッファを次のフレームのために書き換える競合 (2.4.3 の使用中の検査に当たる) が、そもそも起きない。
+  - 128 バイトはどのデバイスでも保証される。メッシュの 1 回の描画に要るのは 128 バイトちょうど (下)。これを超えるインスタンスごとのデータは Phase 5 で扱う (2.6.11)。
+
+組み込みのシェーダ (原本は `lib/cirkalang/vulkan/shaders/`):
+
+| シェーダ | 入力 | プッシュ定数 | 出力 |
+|----------|------|-------------|------|
+| `sprite.vert` | `vec2 pos` (画素の座標)・`vec2 uv`・`vec4 color` | `vec2 size` (描画先の幅と高さ。2 語、`WordFloat`) | `ndc = pos / size * 2 − 1` (y は下向きで、画像の行の順と同じ)。`uv` と `color` を渡す |
+| `sprite.frag` | `uv`・`color` | — | `color * texture(tex, uv)` |
+| `mesh.vert` | `vec3 pos`・`vec3 normal`・`vec4 color` | `mat4 mvp` (16 語)・`vec4 n0, n1, n2` (法線の回転、12 語)・`vec4 light` (xyz は光の向き、w は環境光、4 語)。std430 で 0・64・80・96・112 バイト、計 128 | 頂点ごとの光: `color.rgb * (w + (1 − w) * max(0, dot(N, −L)))`、α はそのまま |
+| `mesh.frag` | 色 | — | 色 |
+
+**スプライトはテクスチャ付きの四角形にする** (2.5 の「テクスチャなし」は改めた)。Phase 5 のゲームとブラウザは画像を貼る必要がある。色だけの四角形も同じパイプラインで描く: `whiteTexture` (1×1 の白) に頂点の色を掛ける。
+
+```
+data Sprite { MkSprite Float Float Float Float Float Float Float Float Rgba; }  -- x y w h (画素) と u0 v0 u1 v1、色
+sprite     : Float -> Float -> Float -> Float -> Rgba -> Sprite    -- テクスチャ全体 (uv は 0..1)
+spriteUV   : Float -> Float -> Float -> Float -> Float -> Float -> Float -> Float -> Rgba -> Sprite
+```
+
+`setSprites g batch sprites` は、1 つのスプライトを 4 頂点にして (左上・右上・右下・左下)、作業用のステージングから頂点バッファへ写して待つ。転送が成功してから「今の数」を書き換え、`submit` はその時点の数を読んで描画のインデックスの数にする (転送に失敗すれば、前の数と前の頂点のまま)。数が 0 のスプライトの描画は、記録しない (パスの消去は行う)。インデックスは `spriteBatch` が作るときに `4i, 4i+1, 4i+2, 4i+2, 4i+3, 4i` を書いておき、変えない。容量を超えると `Invalid`。
+
+#### 2.6.4 レンダーパス・描画の `Step` と同期 (ADR-378)
+
+```
+data Clear { ClearTo Rgba; Keep; }
+data Draw(s : Region) { private … }
+pass        : RenderTarget s -> Clear -> List (Draw s) -> Step s
+drawSprites : GraphicsPipeline s SpriteVertex -> Texture s -> Sampler s -> SpriteBatch s -> Draw s
+drawIndexed : GraphicsPipeline s v -> List (TextureArg s) -> VertexBuffer s v -> IndexBuffer s -> List Push -> Draw s
+drawVertices: GraphicsPipeline s v -> List (TextureArg s) -> VertexBuffer s v -> List Push -> Draw s
+textureArg  : Texture s -> Sampler s -> TextureArg s
+copyFromTarget : RenderTarget s -> Buffer s CUInt -> Step s     -- 画素の数 w*h の要素
+copyToTexture  : Buffer s CUInt -> Texture s -> Step s          -- 同じ大きさで写し直す
+readPixels  : Gpu s -> RenderTarget s -> VkIO s Picture         -- ステージングを作り、写して待ち、Picture にする
+```
+
+- 1 つの `pass` は 1 つのレンダーパスの実行で、描画を並びの順に記録する (同じパスの中の混合は、Vulkan の基本形の順序の保証で順に効く)。
+  `ClearTo c` は色を `c`、深度を 1.0 に消してから描く。`Keep` は前の内容を読み込んで (`LOAD`) 重ねて描く。
+- `drawSprites` は `drawIndexed` に、スプライトの数の 6 倍のインデックスと `size` のプッシュ定数を与えるもの。
+- 描画は 2.4 の `submit` / `wait` / `poll` / `execute` / `Pending` にそのまま入る (`Step` の構成子 `StepPass`・`StepReadback`・`StepUpload` を足す)。1 回の `submit` に計算・転送・描画・読み戻しを混ぜてよい。
+
+**画像の配置 (レイアウト) は「休む配置」で決める**。ライブラリが配置の移行と障壁を決め、利用者は書かない。どの `Step` も、始めと終わりで画像を次の配置にしておく:
+
+| 画像 | 休む配置 | 作るとき |
+|------|---------|---------|
+| 描画先のカラー | `TRANSFER_SRC_OPTIMAL` | `UNDEFINED → TRANSFER_DST`、`vkCmdClearColorImage` で (0,0,0,0)、`→ TRANSFER_SRC` |
+| 描画先の深度 | `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` | `UNDEFINED → TRANSFER_DST`、`vkCmdClearDepthStencilImage` で 1.0、`→ DEPTH_STENCIL_ATTACHMENT` |
+| テクスチャ | `SHADER_READ_ONLY_OPTIMAL` | `UNDEFINED → TRANSFER_DST`、`vkCmdCopyBufferToImage`、`→ SHADER_READ_ONLY` |
+
+作るときの移行は、作る関数の中で 1 回 `execute` する。そのため、利用者の手に渡る画像はいつも休む配置にある。
+
+- **パス**: レンダーパスのカラーの付属物は `initialLayout = finalLayout = TRANSFER_SRC_OPTIMAL`、サブパスの中は `COLOR_ATTACHMENT_OPTIMAL`。深度は 3 つとも `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`。
+  `loadOp` が `CLEAR` のものと `LOAD` のものの 2 つを `Gpu` が持つ (`loadOp` が違ってもレンダーパスは互換なので、パイプラインとフレームバッファは共通)。`storeOp` は色が `STORE`、深度も `STORE` (`Keep` で次のパスが読む)。
+  消す値は `VkClearValue` (共用体) の構成子を使わず、`CFloat` 8 個の配列に色 4 つと深度を書いて `Ptr C.VkClearValue` にする。
+- **読み戻し**: カラーは休む配置 (`TRANSFER_SRC_OPTIMAL`) のまま `vkCmdCopyImageToBuffer` で写す。`bufferRowLength = 0`・`bufferImageHeight = 0` (詰めた行。1 画素 4 バイトなので、幅が奇数でも行の間に隙間はない)、`bufferOffset = 0`、色の面だけ。
+- **テクスチャの写し直し**: `SHADER_READ_ONLY → TRANSFER_DST` (前の読み取りとの書き込み後の読み取りでない競合 (WAR) なので、実行の依存だけ)、写す、`TRANSFER_DST → SHADER_READ_ONLY`。
+
+休む配置にする理由:
+
+- 配置の状態を `RefIn` で追わなくてよい。記録したが投入に失敗したコマンドバッファ (2.4.3 の巻き戻し) で、追った状態と実際がずれることがない。
+- 読み手を共有する投入 (同じテクスチャを読む 2 つのパス) が、配置を変えずに並行できる。
+- 代わりに、パスごとにレンダーパスの暗黙の移行が 2 回入る。描画の費用に比べて小さい。
+
+**障壁**: 2.4.1 の「`Step` の後の全体の障壁」を、デバイスがグラフィックスの族を持つときは次に広げる (計算だけのデバイスでは今までどおり。グラフィックスの段の印を計算だけの族で使うのは Vulkan の規則に反するため)。
+
+| | 段 | アクセス |
+|-|----|---------|
+| 前 (src) | `COMPUTE_SHADER \| TRANSFER \| COLOR_ATTACHMENT_OUTPUT \| EARLY_FRAGMENT_TESTS \| LATE_FRAGMENT_TESTS` | `SHADER_WRITE \| TRANSFER_WRITE \| COLOR_ATTACHMENT_WRITE \| DEPTH_STENCIL_ATTACHMENT_WRITE` |
+| 後 (dst) | 上に `HOST \| VERTEX_INPUT \| VERTEX_SHADER \| FRAGMENT_SHADER` を足したもの | 書き込み全部と `SHADER_READ \| TRANSFER_READ \| HOST_READ \| VERTEX_ATTRIBUTE_READ \| INDEX_READ \| COLOR_ATTACHMENT_READ \| DEPTH_STENCIL_ATTACHMENT_READ` |
+
+アクセスはそれぞれ、それを行う段と組にして書く (検証レイヤーが段とアクセスの組を検査する)。アクセスの印は段の印に書いた段にしか効かない。深度の書き込みと `loadOp = CLEAR` は早い段 (`EARLY_FRAGMENT_TESTS`) でも起きるので、src に `LATE_FRAGMENT_TESTS` だけでは足りず、両方を書く (全体の障壁とサブパスの依存の両方)。
+サブパスの依存のうち `0 → EXTERNAL` の src はグラフィックスの段だけ (`COLOR_ATTACHMENT_OUTPUT \| EARLY_FRAGMENT_TESTS \| LATE_FRAGMENT_TESTS`)、どちらの依存も `HOST` を含めない (ホストへの可視化は `Step` の後の全体の障壁が行う)。
+全体の障壁 (`VkMemoryBarrier`) は画像のメモリにも効くが、配置の移行はしない。移行は上の画像の障壁 (`VkImageMemoryBarrier`) と、レンダーパスのサブパスの依存 (`VK_SUBPASS_EXTERNAL → 0` と `0 → VK_SUBPASS_EXTERNAL`、段とアクセスは上の表と同じ) で行う。
+したがって:
+
+- 転送で書いた頂点・インデックス・テクスチャは、次の `Step` のパスで読める。
+- パスが書いたカラーは、次の `Step` の `copyFromTarget` で読める (`COLOR_ATTACHMENT_WRITE → TRANSFER_READ`)。
+- 読み戻しの転送の書き込みは、最後の全体の障壁で `HOST_READ` へ見えるようになり、`wait` の後に `read` で読める。
+- 前のパスの読み戻し (`TRANSFER_READ`) と次のパスの書き込みの競合 (WAR) は、外部のサブパスの依存の実行の依存で順が付く。
+
+**メモリの可視化 (コヒーレントでないメモリ)**: 読み戻しの宛先は 2.4 の `Buffer` で、そのメモリの型は必ず `HOST_COHERENT` を持つ (2.4.1 の選び方が要求する)。
+そのため `vkInvalidateMappedMemoryRanges` は要らず、フェンスの待ちと上の障壁 (`HOST_READ`) で十分である。
+読み戻しを速くするために `HOST_CACHED` でコヒーレントでない型を使うようにするときは、`wait` の後、`read` の前に、`nonCoherentAtomSize` にそろえた範囲で `vkInvalidateMappedMemoryRanges` を呼ぶ (Phase 5 以降の性能の項目。2.6.11)。
+
+#### 2.6.5 実行中の資源の保護 (ADR-378)
+
+2.4.3 と 2.4.4 の仕組みをそのまま広げる。2 つ目の仕組みは作らない。
+
+- **破棄**: 描画先・イメージ・イメージビュー・サンプラー・フレームバッファ・頂点とインデックスのバッファ・パイプライン・シェーダモジュールは、どれも作った直後に `Gpu` の破棄の一覧に積む。個別に破棄する関数はない。
+  破棄は `withGpu` の終わりだけで、その前に `vkDeviceWaitIdle` を呼ぶ (2.4.4)。したがって、描画が終わる前にどれかが破棄されることはない。
+- **デスクリプタ**: テクスチャを使う描画は、`submit` のときに共有のプールからセットを 1 つ取り (2.4.5 と同じ)、`wait` / `poll` が終わりを見つけたときに返す。待たれなかったセットは、デバイスが空いた後にプールとともに解放される。
+  プールに `COMBINED_IMAGE_SAMPLER` の大きさ 256 を足す。`submit` は、計算のセット・描画のセットの合計が 64、記憶域バッファの記述子が 1024、画像の記述子が 256 を超えるとき、Vulkan を呼ぶ前に `Invalid` で止める。
+- **使用中の数**: `RenderTarget`・`Texture`・`VertexBuffer`・`IndexBuffer` は 2.4.3 と同じ使用中の数 (`RefIn s Int`) を持つ。`submit` は次のように一度に確保する:
+
+  | `Step` | 書き手 (空きが要る) | 読み手 (共有できる) |
+  |--------|-------------------|-------------------|
+  | `pass` | 描画先 (カラーと深度をまとめて 1 つ) | 描画が使うテクスチャ・頂点バッファ・インデックスバッファ |
+  | `copyFromTarget` | 宛先の `Buffer` | 描画先 |
+  | `copyToTexture` | テクスチャ | 元の `Buffer` |
+
+  `setSprites`・作るときの転送も、この確保を通る (中で `execute` する)。描画先を `pass` で書いている間に、別の投入がそれを読み戻すことも書くこともできない。
+  ホストが読み戻しの `Buffer` を待つ前に `read` すると、2.4.3 どおり `Invalid` になる。
+- **同一性**: 確保をまとめる (同じ資源を 2 回使えば 1 回の確保にする) とき、今は `VkBuffer` のアドレスで比べている。非ディスパッチのハンドルは型をまたいで (仕様上は同じ型の中でも) 一意とは限らないので、
+  資源ごとに `Gpu` の数から通し番号を振り、番号で比べるように改める (`Mem` に番号を足す。2.4 の振る舞いは変わらない)。
+- サンプラーは書き換えられない不変の物で、使用中の数を持たない (破棄が終わりだけなので、それで足りる)。
+
+#### 2.6.6 範囲の検査 (ADR-379)
+
+どれも Vulkan を呼ぶ前に検査し、違えば `Invalid` で止める。
+
+| 何を | どこで | 規則 |
+|------|-------|------|
+| 頂点バッファの長さ | `vertexBuffer` | 1 個以上。バイト数は 2.4.1 の `bufferBytes` (掛け算の前に割り算で上限と比べる) |
+| インデックスバッファ | `indexBuffer` | 1 個以上、3 の倍数 (三角形の並び)、各インデックスは 0 以上 `maxDrawIndexedIndexValue` 以下 (`fullDrawIndexUint32` を有効にしないので、保証は 2²⁴−1 まで。2³²−1 は基本形の再開の値で使わない)。最大のインデックスを覚える |
+| 最大のインデックス | `submit` (`pass` の描画ごと) | 最大のインデックス < 頂点バッファの頂点の数。`drawVertices` は頂点の数が 3 の倍数 |
+| 描画の数 | `drawIndexed` / `drawVertices` | 範囲はいつもバッファ全体で、利用者は数も始まりも渡さない (範囲外を指せない) |
+| 頂点の形式と構造体 | `graphicsPipeline` | 属性は 16 個まで (`maxVertexInputAttributes` の最小)、location は 0..15 で重ならない、`位置 + 属性の大きさ ≤ sizeOf v`、各属性の位置と `sizeOf v` は 4 の倍数、`sizeOf v ≤ 2048` (`maxVertexInputBindingStride` の最小)、位置 ≤ 2047 |
+| 頂点の形式とシェーダの入力 | `graphicsPipeline` | SPIR-V の反映 (下) で頂点のシェーダの入力を読み、location ごとに種類 (f32) と成分の数が属性と一致する。シェーダが読む location に属性がない、または属性に入力がない場合も `Invalid` |
+| 2 つのシェーダのつながり | `graphicsPipeline` | 頂点のシェーダの段は `Vertex`、フラグメントは `Fragment` (入口 `main` の実行モデル)。フラグメントの入力の各 location は、頂点の出力に同じ型である。フラグメントの出力は location 0 の `vec4` 1 つ |
+| シェーダの資源 | `graphicsPipeline` と `submit` | 両方の段で、記憶域が `UniformConstant` (0)・`Uniform` (2)・`StorageBuffer` (12) の変数をすべて調べる。テクスチャの数が 1 なら、フラグメントのシェーダにちょうど 1 つ、set 0・binding 0 の `OpTypeSampledImage` があり、その画像は 2D・f32・配列でない・マルチサンプルでない・標本を取る (`Sampled = 1`)。それ以外の資源 (別の set や binding、`Uniform`・`StorageBuffer`、頂点の段のサンプラー) は宣言にないので `Invalid`。テクスチャの数が 0 なら資源は 0。描画の `TextureArg` の数がパイプラインの数と一致する |
+| プッシュ定数 | `graphicsPipeline` と `submit` | 32 語まで、シェーダのプッシュ定数のブロックの大きさ (反映で、メンバの `Offset` と型の大きさから求める。行列は `MatrixStride` × 列の数、`RowMajor` (4) の行列は `MatrixStride` × 行の数 (列のベクトルの成分の数)、配列は `ArrayStride` × 長さ。途中の値は 128 バイトを超えたところで止めて (129 に飽和させて) 桁あふれさせない。構造体の入れ子は 8 段まで (自分を含む壊れた構造体で止まらなくならない)) ≤ 4 × 宣言した語の数。`submit` は 2.4.5 の個数と種類の検査 |
+| 画像の大きさ | `renderTarget` / `texture` | 幅と高さは 1 以上で、`maxImageDimension2D`・`maxFramebufferWidth` / `Height`・`maxViewportDimensions` 以下。読み戻しの要素の数 `w*h` は、掛け算の前に `h > (maxStorageBufferRange / 4) / w` を比べる (2.4.1 と同じ) |
+| 読み戻し・写し直し | `submit` | `Buffer` の要素の数が `w*h` と等しい |
+| スプライト | `spriteBatch` / `setSprites` | 容量は 1 以上で、`4 × 容量` 個の頂点がバッファの上限に収まる。`setSprites` の数は容量以下 |
+| `Picture` | `pictureFrom` / 符号化 | 幅と高さは 1 以上 2²⁴ 以下、要素の数は `w*h` |
+
+**SPIR-V の反映**: SPIR-V の語の並びを 1 回走査して、`OpCapability` (17)・`OpEntryPoint` (15)・`OpDecorate` (71: `Location` 30・`Component` 31・`BuiltIn` 11・`DescriptorSet` 34・`Binding` 33・`ArrayStride` 6)・`OpMemberDecorate` (72: `Offset` 35・`MatrixStride` 7・`RowMajor` 4・`BuiltIn` 11)・`OpVariable` (59: 記憶域 `UniformConstant` 0・`Input` 1・`Uniform` 2・`Output` 3・`PushConstant` 9・`StorageBuffer` 12)・`OpTypePointer` (32)・`OpTypeFloat` (22)・`OpTypeInt` (21)・`OpTypeVector` (23)・`OpTypeMatrix` (24)・`OpTypeImage` (25)・`OpTypeSampledImage` (27)・`OpTypeArray` (28)・`OpTypeStruct` (30)・`OpConstant` (43) を読む。
+能力は `Shader` (1) と、それが含む `Matrix` (0) だけを受け、ほかは `Invalid` にする (受ける書き方を狭くするほど安全である)。
+入力と出力は、入口のインタフェースにあり、`Location` を持つ変数。`Location` のない変数は組み込み (`BuiltIn` か、`BuiltIn` のメンバを持つブロック) でなければならない。成分は f32・i32・u32 の 1..4 個だけを受け、行列・配列の入力と `Component` を持つ入出力は `Invalid "unsupported shader input"`。
+語の数が 0 の命令、終わりを越える命令は `Invalid "the shader is not valid SPIR-V code"` で、配列の範囲外を読まない (壊れた SPIR-V で異常終了しない)。
+これで、**インタフェースの不一致 (頂点の形式・2 つの段のつながり・資源・プッシュ定数) は `VkError` になる**。反映は命令の本体を検証しないので、SPIR-V の本体の正しさは利用者の責任である (`glslc` が作ったコードを渡す前提)。反映が受けない書き方 (上にない型や能力) は `Invalid` にして、ドライバに渡さない。
+
+範囲の外を読む誤りの最後の守りとして、2.4.6 の `robustBufferAccess` は頂点の読み込みにも効く (範囲外の頂点の属性は 0 などになる)。
+
+#### 2.6.7 2D と 3D
+
+- **2D**: `spriteBatch` に `setSprites` で四角形を入れ、`pass target (ClearTo c) (drawSprites pl tex smp batch :: Nil)` で描く。座標は画素で、左上が (0, 0)。
+  テクスチャは `Nearest` で標本を取れば、テクセルの中心が画素の中心に正確に対応する (2.6.8)。アトラスの一部は `spriteUV` で指す。
+- **3D**: `MeshVertex` の並びとインデックスから `vertexBuffer` / `indexBuffer` を作り、`meshPipeline` で `DepthTest` の描画をする。面ごとに法線を持たせるため、立方体は 24 頂点・36 インデックス (面ごとに頂点を分ける)。
+  光は頂点ごと (グーロー) で、面の 4 頂点の法線と色が同じなので、面の内側の色は一様になる。
+  行列は `Vulkan.Linear` で作り、`pushes` で 32 語のプッシュ定数にする (`mvp`、法線の回転の 3 列、光)。
+
+#### 2.6.8 読み戻しと PPM・PNG (ADR-380)
+
+- `readPixels g target` は、ライブラリの作業用のステージング (2.6.3、`Gpu` ごとに 1 つを使い回し、足りなければ倍にする) へ `copyFromTarget` と同じ写しを `execute` して読み、`Picture` にする。何度呼んでもバッファは増えない (`stagingCount` で確かめる)。自分のバッファに写すなら `copyFromTarget` を使う (2.4.1 の `download` と同じ)。
+- `Vulkan.Image` の符号化は、純粋な関数でバイト (0..255 の `Int`) の並びを作る。`writeBytes path bytes` が C の `fopen` / `fwrite` / `fclose` で書く (`String` は UTF-8 なので、バイナリを `Std.Fs.writeFile` で書けない)。
+  - `ppm pic`: P6 (バイナリ)。`ppmText pic`: P3 (ASCII の `String`。小さい画像を期待出力に載せたいとき)。α は捨てる。
+  - `png pic`: 8 ビットの RGBA (色の型 6)・インタレースなし。各行の先頭にフィルタ 0 (なし) を置き、zlib の流れ (`78 01`) の中を**格納 (無圧縮) の deflate ブロック** (1 ブロック 65535 バイトまで、最後のブロックだけ `BFINAL = 1`) にし、終わりに Adler-32、各チャンクに CRC-32 を付ける。
+- **PNG を CirkaLang の最小の符号器で作る理由**: 新しい依存 (libpng・zlib) を足さない。CI のイメージ (Dockerfile) も遠隔のホストも変えずに済む。
+  格納ブロックなら圧縮の実装が要らず、正しさを仕様と少ない試験で確かめられる。大きさは生のデータとほぼ同じだが、試験の画像は小さく、画像を見るのは人の確認のためだけである。
+  CRC-32 は 256 要素の表 (`Array Int`、多項式 0xEDB88320) で、`primAndInt` / `primXorInt` / `primShrInt` で 32 ビットに収めて計算する。
+
+#### 2.6.9 シェーダのビルド
+
+- `tests/lib.rs` の `shaders()` を広げる: `<test>.<name>.comp` は今までどおり `<name>.spv.inc` に、`<test>.<name>.vert` は `<name>.vert.spv.inc` に、`<test>.<name>.frag` は `<name>.frag.spv.inc` にする。
+  オプションは同じ (`--target-env=vulkan1.0 -O -Werror -mfmt=c`)。段は glslc が拡張子から決める。
+- C ヘルパの記号は試験の名前を頭に付ける (`vulkan_sprites_sprite_vert_spv`。BUG-0290 が直るまで)。
+- 組み込みのシェーダの原本は `lib/cirkalang/vulkan/shaders/` の `sprite.vert`・`sprite.frag`・`mesh.vert`・`mesh.frag`。試験の写しとの一致を `vulkan_shader_copies_match_the_library` (`tests/cirkalang.rs`) に足す。
+
+#### 2.6.10 画像の試験 (ADR-380)
+
+**合否は、プログラムが印字する画素ごとの検査で決める**。PPM のハッシュは合否に使わない (縁の画素が Mesa の版やドライバで変わると、理由の分からない失敗になるため)。期待の画像のバイナリのファイルは持たない (bless の流れは期待出力をテキストの差分で返す)。
+
+- 検査する画素は、形の縁から 2 画素以上離れた内側と、背景だけにする。
+- テクスチャは `Nearest` で標本を取り、色はおもに 0 と 255 にする。これらの検査は**一致** (差 0) を求める。
+- **軸にそろい、縁が整数の画素の座標にある四角形** (スプライト) は、画像全体を CPU の参照と比べられる: 画素の中心は x + 0.5 にあり、縁 (整数) から 0.5 離れているので、ラスタライズの規則 (左上の規則・副画素の精度) によらず、どの画素が覆われるかが決まる。
+  テクスチャの大きさと四角形の大きさが同じなら、補間した `u = (x + 0.5) / w` はテクセルの中心にあり、隣のテクセルとの境まで半テクセルの余裕がある。したがって、画像全体で差 0、違う画素 0 を求める。
+  `Vulkan.Image.comparePictures a b tol` は、差が `tol` を超える画素の数と最大の差を返す (ticket の「画素ごとの差の上限と、違う画素の割合」)。スプライトの試験は `tol = 0` (α の混合をする画素だけ `tol = 1`) で、違う画素の数 0 を求める。
+- **許容を付けるのは、光の計算を通る色と α の混合だけ**:
+  - 光: チャネルごとに差 2 まで (255 段階)。理由: シェーダは f32、参照は f64 で計算するので、`UNORM` への丸め (最も近い値) が 0.5 の境の近くで 1 違いうる (1)。頂点の色の補間 (重心の重みの和の f32 の誤差 1e-6 程度) と `normalize` の精度で、さらに境をまたぎうる (1)。
+    期待の値が 0.5 の境に近くならないように、光の向きと環境光を選ぶ (試験の中で CPU の値の小数部が 0.5 から 0.1 以上離れていることも確かめて印字する)。
+  - α の混合 (α = 128): 差 1 まで。混合は浮動小数で計算されて `UNORM` に丸められ、丸めの方向が実装で 1 違いうる。
+- **深度**: 2 つの重なる四角形 (z = 0.25 の手前と z = 0.75 の奥、色は違う) を、手前 → 奥と奥 → 手前の両方の順で描き、重なりの内側の画素がどちらも手前の色であることを確かめる。重ならない部分は、それぞれの色。
+- **lavapipe が十分に安定である理由**: llvmpipe は画素の中心を (x + 0.5, y + 0.5) とし、左上の規則と固定小数の副画素で三角形を覆う (Vulkan の規則どおり)。上の検査はどれも、縁から離れた画素か、縁が画素の中心から 0.5 離れた形だけを見るので、副画素の精度や規則の細部の違いに依存しない。
+  `Nearest` の標本と 0・255 の色の変換は、浮動小数の丸めをまたがない。
+- **検証レイヤーの誤り 0 を試験の条件にできるか**: できる。レイヤーは誤りを標準出力に書き、ネイティブの実行の標準出力はインタプリタの結果 (期待出力と比べ済み) と比べられるので、誤りが 1 行でもあれば失敗になる (2.4.8)。
+  インタプリタの段階はレイヤーの出力を捕まえない (BUG-0287) が、ネイティブの段階は必ず走るので、誤りはそこで捕まる。描画の試験は `skip-backend: interp` を付けず、両方の段階で期待出力と比べる。
+  タイミングで変わる経路 (`poll`) を使わず、ネイティブとインタプリタで残る物の数が同じになるようにする (FEAT-0331 の教訓: C の列挙の定数を時間で変わる経路でだけ評価しない)。
+  レイヤーの既定の設定は誤りだけを報告する。CI のイメージのレイヤーの版が変わって新しい誤りが出れば、それは本当の不具合として扱う。CI は `vulkan` の不足を飛ばしにせず失敗にする (2.4.8)。
+- 描画先は小さくする: 2D は 64×48、3D は 64×64、読み戻しは 1×1・3×5・37×23・127×1。
+
+**試験の一覧** (step 2 で作る。どれも `tests/cirkalang/run/v010/`、リークの検査あり、`-- requires: vulkan` のものは検証レイヤーあり):
+
+| 試験 | 内容 |
+|------|------|
+| `vulkan_image_codecs` (Vulkan なし) | 3×2 の決まった画像の P3 (そのまま印字) と P6・PNG (16 進で印字)。CRC-32 (`"123456789"` → `CBF43926`、`"IEND"` → `AE426082`) と Adler-32 (`"Wikipedia"` → `11E60398`)。行が 65535 バイトを超える 200×110 の画像で、格納ブロックが 2 つになることと長さ。`compare` の結果。`writeBytes` で `TMPDIR` に書いて長さを読み直す |
+| `vulkan_sprites` | 色付きの四角形の一括の描画 (`whiteTexture` × 頂点の色)、重なり (描く順)、α の混合。画像全体を CPU の参照と比べる (`tol` 0、混合は 1、違う画素 0) と、代表の画素の印字 |
+| `vulkan_readback` | `readPixels` を 100 回呼び、毎回同じ画像が返ることと、作業用のステージングの数が増えないこと (`Gpu` の内部の数を返す `stagingCount` で確かめる) |
+| `vulkan_texture` | 4×4 の市松のテクスチャを 8 倍に引き伸ばしたスプライト (各升の中心)。アトラスの一部 (`spriteUV`)。奇数の大きさ (1×1・3×5・37×23・127×1) で、描画先と同じ大きさのテクスチャを 1 枚のスプライトで描いて読み戻し、テクスチャと完全に一致すること (行の詰め方の検査)。読み戻した画像の PPM と PNG の先頭のバイト |
+| `vulkan_mesh` | 深度: 2 つの四角形を両方の順で描き、手前が勝つ。光の当たる立方体 (回転と透視): 見える 3 面の内側の色が CPU の値と差 2 以内、背景は一致。`Keep` のパス: 前のパスの深度が残り、奥の四角形を後から描いても手前の色が残る (障壁の `EARLY_FRAGMENT_TESTS` の検査) |
+| `vulkan_graphics_errors` | 誤りの経路 (どれも `VkError` で、異常終了せず、レイヤーは黙る): 頂点の形式とシェーダの入力の不一致、フラグメントのシェーダを頂点の段に渡す、SPIR-V でない、属性が構造体をはみ出す、最大のインデックス ≥ 頂点の数、3 の倍数でないインデックス、読み戻しの `Buffer` の大きさの違い、大きさ 0 や上限を超える描画先、`pictureFrom` の要素の数の違い、容量を超える `setSprites`、テクスチャの数・プッシュ定数の違い、宣言にない資源 (頂点の段のサンプラー・別の binding・ユニフォームバッファ)、4 の倍数でない属性の位置、`maxDrawIndexedIndexValue` を超えるインデックス、実行中の描画先を別の投入が書く、実行中に読むテクスチャを写し直す、待つ前の `read`。最後に正しい描画が今までどおり動く |
+
+#### 2.6.11 Phase 5 以降に残すこと
+
+- ウィンドウ・スワップチェーン・WSI (`VK_KHR_surface` など)。ticket どおり、P4-4 で遠隔のホスト (`CIRKA_REMOTE_*`) に合わせて足す。動的レンダリングも使わない (MoltenVK と Vulkan 1.0 の範囲を保つ)。
+- 資源の個別の解放 (長く動くゲームが毎フレーム作る物を返す)。使用中の数が 0 のときだけ解放し、解放済みの印を使うたびに検査する形を考える。今は `withGpu` の終わりまで残るので、Phase 5 は資源を作り直さずに使い回す (`setSprites`・`copyToTexture`)。
+- 描画先をテクスチャとして読む (render to texture)、ミップマップ、`Linear` の標本の画素の試験、複数のテクスチャ (デスクリプタセットの使い回し)、インスタンス描画とユニフォームバッファ、MSAA、sRGB の形式、文字の描画。
+- コヒーレントでない (`HOST_CACHED`) メモリでの読み戻し (2.6.4)。
+- PNG の圧縮 (固定ハフマンなど)。
+
 ## 3. 遠隔環境での GUI 検証 (任意)
 
 ### 3.1 `.env` の変数

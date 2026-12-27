@@ -1,0 +1,195 @@
+-- requires: vulkan
+-- The tiled matrix product (lib/cirkalang/vulkan/shaders/matmul.comp,
+-- FEAT-0331, 15-gpu-and-remote.md §2.4.6) against the same product on the
+-- CPU in `Float`, on shapes that are not multiples of the 16 x 16 tile,
+-- with the validation layer. The entries are multiples of 1/8, so the
+-- products and sums are exact in 32 bits and the tolerance (1e-5) is not
+-- used up. The matrices go up to device-local memory and back through
+-- staging buffers, except in the last shape, which uses buffers of the host.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+
+extern "C" {
+  fn matmulCode() -> Ptr CUInt = "&vulkan_matmul_matmul_spv";
+  fn vulkan_matmul_matmul_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+-- ---- the CPU reference ----
+
+fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  x1 : List a,
+  x2 : List b
+) -> List c {
+  match (x1, x2) {
+    (x :: xs, y :: ys) => f x y :: zipWith f xs ys;
+    (_, _) => Nil;
+  }
+}
+
+fn at(x0 : List Float, i : Int) -> Float {
+  match x0 {
+    Nil => 0.0;
+    x :: xs => if (i == 0) { x } else { at xs (i - 1) };
+  }
+}
+
+fn entry(seed : Int, i : Int, j : Int) -> Float { toFloat ((i * 7 + j * 3 + seed) % 9 - 4) / 8.0 }
+
+fn rowsOf(seed : Int, m : Int, n : Int) -> List (List Float) {
+  map (\i => map (\j => entry seed i j) (range 0 (n - 1))) (range 0 (m - 1))
+}
+
+fn column(rows : List (List Float), j : Int) -> List Float { map (\r => at r j) rows }
+
+fn dotF(xs : List Float, ys : List Float) -> Float { sum (zipWith (\x, y => x * y) xs ys) }
+
+-- The product of a (m x k) and b (k x n), row-major.
+fn product(a : List (List Float), b : List (List Float), n : Int) -> List Float {
+  let cols = map (\j => column b j) (range 0 (n - 1));
+  concatMap (\r => map (\c => dotF r c) cols) a
+}
+
+fn flat(rows : List (List Float)) -> List CFloat { map MkCFloat (concat rows) }
+
+fn allClose(tol : Float, x1 : List CFloat, x2 : List Float) -> Bool {
+  match (x1, x2) {
+    (Nil, Nil) => True;
+    (MkCFloat x :: xs, y :: ys) => abs (x - y) <= tol && allClose tol xs ys;
+    (_, _) => False;
+  }
+}
+
+fn tiles(n : Int) -> Int { (n + 15) / 16 }
+
+fn kinds() -> List Vk.PushKind { Vk.WordInt :: Vk.WordInt :: Vk.WordInt :: Nil }
+
+fn floatDevice[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.DeviceBuffer s CFloat) {
+  Vk.deviceBuffer g n
+}
+
+fn floatBuffer[implicit s : _](g : Vk.Gpu s, n : Int) -> Vk.VkIO s (Vk.Buffer s CFloat) {
+  Vk.buffer g n
+}
+
+-- c = a * b through device-local buffers.
+fn onDevice[implicit s : _](
+  g : Vk.Gpu s,
+  code : Vk.Shader,
+  m : Int,
+  k : Int,
+  n : Int
+) -> Vk.VkIO s Bool do {
+  let a = rowsOf 3 m k;
+  let b = rowsOf 5 k n;
+  da <- floatDevice g (m * k);
+  db <- floatDevice g (k * n);
+  dc <- floatDevice g (m * n);
+  Vk.upload g da (flat a);
+  Vk.upload g db (flat b);
+  p <- Vk.pipelineWith g code 3 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.deviceArgRead da :: Vk.deviceArgRead db :: Vk.deviceArg dc :: Nil)
+      (Vk.PushInt m :: Vk.PushInt n :: Vk.PushInt k :: Nil)
+      (tiles n)
+      (tiles m)
+      1
+      :: Nil);
+  out <- Vk.download g dc;
+  pure (allClose 0.00001 out (product a b n))
+}
+
+-- The same through buffers that the host maps.
+fn onHost[implicit s : _](
+  g : Vk.Gpu s,
+  code : Vk.Shader,
+  m : Int,
+  k : Int,
+  n : Int
+) -> Vk.VkIO s Bool do {
+  let a = rowsOf 3 m k;
+  let b = rowsOf 5 k n;
+  ba <- Vk.fromList g (flat a);
+  bb <- Vk.fromList g (flat b);
+  bc <- floatBuffer g (m * n);
+  p <- Vk.pipelineWith g code 3 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.argRead ba :: Vk.argRead bb :: Vk.arg bc :: Nil)
+      (Vk.PushInt m :: Vk.PushInt n :: Vk.PushInt k :: Nil)
+      (tiles n)
+      (tiles m)
+      1
+      :: Nil);
+  out <- Vk.read bc;
+  pure (allClose 0.00001 out (product a b n))
+}
+
+-- A shader that is told a larger m than the buffers hold reads and writes
+-- outside them. The device has `robustBufferAccess` on (15-gpu-and-remote.md
+-- §2.4.3): the run ends without a crash and without a message of the
+-- validation layer. What the rows outside hold is not specified, so it is
+-- not looked at.
+fn tooMany[implicit s : _](g : Vk.Gpu s, code : Vk.Shader) -> Vk.VkIO s String do {
+  let a = rowsOf 3 37 53;
+  let b = rowsOf 5 53 29;
+  da <- floatDevice g (37 * 53);
+  db <- floatDevice g (53 * 29);
+  dc <- floatDevice g (37 * 29);
+  Vk.upload g da (flat a);
+  Vk.upload g db (flat b);
+  p <- Vk.pipelineWith g code 3 kinds;
+  Vk.execute
+    g
+    (Vk.run
+      p
+      (Vk.deviceArgRead da :: Vk.deviceArgRead db :: Vk.deviceArg dc :: Nil)
+      (Vk.PushInt 100 :: Vk.PushInt 29 :: Vk.PushInt 53 :: Nil)
+      (tiles 29)
+      (tiles 100)
+      1
+      :: Nil);
+  out <- Vk.download g dc;
+  pure ("m larger than the buffers: ran, " ++ showInt (length out) ++ " results")
+}
+
+fn label(m : Int, k : Int, n : Int) -> String {
+  "matmul " ++ showInt m ++ "x" ++ showInt k ++ " * " ++ showInt k ++ "x" ++ showInt n ++ ": "
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  code <- shader matmulCode vulkan_matmul_matmul_spv_size;
+  r1 <- onDevice g code 37 53 29;
+  r2 <- onDevice g code 16 16 16;
+  r3 <- onDevice g code 1 17 1;
+  r4 <- onDevice g code 33 1 18;
+  r5 <- onHost g code 37 53 29;
+  r6 <- tooMany g code;
+  pure
+    ((label 37 53 29 ++ show r1)
+      :: (label 16 16 16 ++ show r2)
+      :: (label 1 17 1 ++ show r3)
+      :: (label 33 1 18 ++ show r4)
+      :: ("host buffers " ++ label 37 53 29 ++ show r5)
+      :: r6
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_matmul") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

@@ -33,6 +33,15 @@ pub fn exhausted() -> bool {
     lowest != 0 && stack_pointer() < lowest
 }
 
+/// The bytes of the budget left below the caller for the guarded
+/// recursion ([`exhausted`]): what a pass that recurses over the program
+/// without asking can plan for (it has at least as much again below that,
+/// [`set_budget`]). `None` when the thread declared no budget.
+pub fn room() -> Option<usize> {
+    let lowest = LOWEST.with(|l| l.get());
+    (lowest != 0).then(|| stack_pointer().saturating_sub(lowest))
+}
+
 /// An address in the current stack frame.
 #[inline(always)]
 fn stack_pointer() -> usize {
@@ -75,5 +84,22 @@ mod tests {
     fn no_budget_never_stops() {
         let stopped = std::thread::spawn(exhausted).join().unwrap();
         assert!(!stopped);
+        assert_eq!(std::thread::spawn(room).join().unwrap(), None);
+    }
+
+    #[test]
+    fn room_is_what_is_left_of_the_budget() {
+        const SIZE: usize = 4 << 20;
+        let room = std::thread::Builder::new()
+            .stack_size(SIZE)
+            .spawn(|| {
+                set_budget(SIZE);
+                room()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(room > SIZE / 4 && room <= SIZE / 2, "{room}");
     }
 }

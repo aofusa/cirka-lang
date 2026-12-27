@@ -1,0 +1,48 @@
+a well formed request: error Io 111
+a header value with a tab: error Io 111
+a header with spaces around the value: error Io 111
+CR and LF in a header name: error BadRequest header name
+a colon in a header name: error BadRequest header name
+a space in a header name: error BadRequest header name
+an empty header name: error BadRequest header name
+CR and LF in a header value: error BadRequest header value
+LF in a header value: error BadRequest header value
+CR in a header value: error BadRequest header value
+CR and LF in the method: error BadRequest method
+an empty method: error BadRequest method
+a space in the method: error BadRequest method
+the method CONNECT: error BadRequest method
+the method connect: error BadRequest method
+the method PATCH: error Io 111
+CR and LF in the path: error BadRequest request target
+a space in the path: error BadRequest request target
+CR and LF in the query: error BadRequest request target
+CR and LF in the host: error BadRequest host
+a space in the host: error BadRequest host
+Content-Length: error BadRequest header content-length
+Transfer-Encoding: error BadRequest header transfer-encoding
+Connection: error BadRequest header connection
+Upgrade: error BadRequest header upgrade
+Expect: error BadRequest header expect
+TE: error BadRequest header te
+Trailer: error BadRequest header trailer
+Keep-Alive: error BadRequest header keep-alive
+Proxy-Connection: error BadRequest header proxy-connection
+one Host: error Io 111
+two Host headers: error BadRequest Host
+the host 01.2.3.4: error BadRequest host
+the host 2130706433: error BadRequest host
+the host 0x7f.1: error BadRequest host
+the host 0X7F: error BadRequest host
+the host 127.1: error BadRequest host
+the host 127.1.: error BadRequest host
+the host a.0x1: error BadRequest host
+the host with a percent: error BadRequest host
+the empty host: error BadRequest host
+an IPv4 host: error Io 111
+an IPv4 host that is 0x7f.1: error BadRequest host
+an IPv4 host with a leading zero: error BadRequest host
+a scheme in capitals: error Io 111
+the scheme ftp: error UnsupportedScheme ftp
+no host: error NoHost
+an URL with no scheme: error UnsupportedScheme 

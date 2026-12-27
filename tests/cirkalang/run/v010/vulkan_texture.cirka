@@ -1,0 +1,175 @@
+-- requires: vulkan
+-- Textured sprites (FEAT-0332, 15-gpu-and-remote.md §2.6.10): a 4 x 4
+-- texture stretched 8 times (the center of each square), a part of it as
+-- an atlas (`spriteUV`), and for the odd sizes 1 x 1, 3 x 5, 37 x 23 and
+-- 127 x 1 a texture drawn by one sprite on a target of its size and read
+-- back equal to the texture (the rows are packed right). The start of the
+-- PPM and PNG of a read-back picture. Nearest sampling; the validation
+-- layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_texture_sprite_vert_spv";
+  fn vulkan_texture_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_texture_sprite_frag_spv";
+  fn vulkan_texture_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- The squares of the 4 x 4 texture: each a different color.
+fn square(x : Int, y : Int) -> I.Rgba {
+  I.rgba (x * 85) (y * 85) (if ((x + y) % 2 == 0) { 255 } else { 0 }) 255
+}
+
+-- A picture whose pixels all differ in the rows and the columns.
+fn pattern(x : Int, y : Int) -> I.Rgba {
+  I.rgba ((x * 37 + y * 11) % 256) ((x * 5 + y * 101) % 256) ((x + y * 7) % 256) 255
+}
+
+fn hexDigit(d : Int) -> String {
+  if (d < 10) {
+    showInt d
+  } else if (d == 10) {
+    "a"
+  } else if (d == 11) {
+    "b"
+  } else if (d == 12) {
+    "c"
+  } else if (d == 13) {
+    "d"
+  } else if (d == 14) {
+    "e"
+  } else {
+    "f"
+  }
+}
+
+fn hex(bytes : List Int) -> String {
+  foldr (\b, rest => hexDigit (b / 16) ++ hexDigit (b % 16) ++ rest) "" bytes
+}
+
+fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+  }
+}
+
+fn allTrue(xs : List Bool) -> Bool { foldl (\a, b => a && b) True xs }
+
+fn samePixel(m : Maybe I.Rgba, c : I.Rgba) -> Bool {
+  match m {
+    Just p => p == c;
+    Nothing => False;
+  }
+}
+
+fn showDiff(r : Result String I.Diff) -> String {
+  match r {
+    Ok (I.MkDiff cnt most) => showInt cnt ++ " pixels differ, largest " ++ showInt most;
+    Err m => m;
+  }
+}
+
+-- Each square of the stretched texture at the center of its 8 x 8 pixels.
+fn squaresOk(pic : I.Picture) -> Bool {
+  allTrue
+    (concatMap
+      (\j => map (\i => samePixel (I.pixel pic (12 + 8 * i) (12 + 8 * j)) (square i j)) (range 0 3))
+      (range 0 3))
+}
+
+-- The atlas sprite shows the squares (2, 2) .. (3, 3), each on 4 x 4
+-- pixels from (48, 8).
+fn atlasOk(pic : I.Picture) -> Bool {
+  samePixel (I.pixel pic 50 10) (square 2 2)
+    && samePixel (I.pixel pic 54 10) (square 3 2)
+    && samePixel (I.pixel pic 50 14) (square 2 3)
+    && samePixel (I.pixel pic 54 14) (square 3 3)
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn picOf[implicit s : _](r : Result String I.Picture) -> Vk.VkIO s I.Picture {
+  match r {
+    Ok pic => pure pic;
+    Err m => Vk.throw (Vk.Invalid m);
+  }
+}
+
+-- A texture of the pattern drawn on a target of its size and read back.
+fn roundTrip[implicit s : _](
+  g : Vk.Gpu s,
+  p : Vk.GraphicsPipeline s Vk.SpriteVertex,
+  smp : Vk.Sampler s,
+  w : Int,
+  h : Int
+) -> Vk.VkIO s (String, I.Picture) do {
+  src <- picOf (I.picture w h pattern);
+  tex <- Vk.texture g src;
+  t <- Vk.renderTarget g w h;
+  batch <- Vk.spriteBatch g 1;
+  Vk.setSprites g batch (Vk.sprite 0.0 0.0 (toFloat w) (toFloat h) white :: Nil);
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawSprites p tex smp batch :: Nil) :: Nil);
+  back <- Vk.readPixels g t;
+  pure
+    (showInt w ++ " x " ++ showInt h ++ ": " ++ showDiff (I.comparePictures back src 0), back)
+}
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode vulkan_texture_sprite_vert_spv_size;
+  frag <- shader spriteFragCode vulkan_texture_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  smp <- Vk.sampler g Vk.Nearest;
+  squares <- picOf (I.picture 4 4 square);
+  tex <- Vk.texture g squares;
+  t <- Vk.renderTarget g 64 48;
+  batch <- Vk.spriteBatch g 2;
+  Vk.setSprites
+    g
+    batch
+    (Vk.sprite 8.0 8.0 32.0 32.0 white :: Vk.spriteUV 48.0 8.0 8.0 8.0 0.5 0.5 1.0 1.0 white :: Nil);
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawSprites p tex smp batch :: Nil) :: Nil);
+  pic <- Vk.readPixels g t;
+  (l1, _p1) <- roundTrip g p smp 1 1;
+  (l2, p2) <- roundTrip g p smp 3 5;
+  (l3, _p3) <- roundTrip g p smp 37 23;
+  (l4, _p4) <- roundTrip g p smp 127 1;
+  pure
+    (("texture " ++ showInt (Vk.textureWidth tex) ++ " x " ++ showInt (Vk.textureHeight tex))
+      :: ("squares at their centers: " ++ show (squaresOk pic))
+      :: ("square (1, 2) at (20, 28): " ++ showPixel (I.pixel pic 20 28))
+      :: ("atlas: " ++ show (atlasOk pic))
+      :: ("background (60, 44): " ++ showPixel (I.pixel pic 60 44))
+      :: l1
+      :: l2
+      :: l3
+      :: l4
+      :: ("ppm of 3 x 5: " ++ hex (firstN 20 (I.ppm p2)))
+      :: ("png of 3 x 5: " ++ hex (firstN 33 (I.png p2)))
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_texture") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

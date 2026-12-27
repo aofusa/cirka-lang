@@ -1,0 +1,383 @@
+-- syntax: v2
+-- skip-backend: interp
+-- The limits of the HTTP client (FEAT-0333, docs/design/20-net-http.md
+-- §6): a line, a head, the headers and the body that are over the limit
+-- are error values, and the client does not read on. Every line is a case.
+
+module Main;
+
+import Data.String as S;
+import Std.Async;
+import Std.IO (errorCode);
+import Std.Net;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+
+-- What the server does with a request: send the text and wait for the
+-- client to close, send it and close, send the pieces 15 ms apart, say
+-- nothing and wait, wait without reading, or close at once.
+data Plan {
+  SayHold String;
+  SayClose String;
+  SayParts (List String);
+  SaySilent;
+  SayStall;
+  SayReset;
+}
+
+-- ---- the server ----
+
+fn headEnd(buf : String) -> Maybe Int { S.indexOf (S.toStr buf) "\r\n\r\n" }
+
+fn headOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.take i (S.toStr req));
+    Nothing => req;
+  }
+}
+
+fn bodyOf(req : String) -> String {
+  match headEnd req {
+    Just i => S.fromStr (S.drop (i + 4) (S.toStr req));
+    Nothing => "";
+  }
+}
+
+-- The value of a header of the request (empty when it has none).
+fn reqHeader(req : String, name : String) -> String {
+  headerIn (S.splitOn "\r\n" (S.toStr (headOf req))) (S.toLower (S.toStr name))
+}
+
+fn headerIn(ls : List S.Str, name : String) -> String {
+  match ls {
+    [] => "";
+    l :: rest => match S.indexOfChar l ':' {
+      Nothing => headerIn rest name;
+      Just k => if (S.toLower (S.take k l) == name) {
+        S.fromStr (S.trim (S.drop (k + 1) l))
+      } else {
+        headerIn rest name
+      };
+    };
+  }
+}
+
+fn requestComplete(buf : String) -> Bool {
+  match headEnd buf {
+    Nothing => False;
+    Just i => if (reqHeader buf "x-sink" == "") {
+      strLength buf >= i + 4 + parseInt (reqHeader buf "content-length")
+    } else {
+      True
+    };
+  }
+}
+
+fn method(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    m :: _ => S.fromStr m;
+    _ => "";
+  }
+}
+
+fn target(req : String) -> String {
+  match S.splitOn " " (S.toStr req) {
+    _ :: t :: _ => S.fromStr t;
+    _ => "";
+  }
+}
+
+-- The request, up to the end of its body.
+fn readRequest(
+  lin s : TcpStream,
+  buf : String,
+  lin k : (lin s : TcpStream) -> String -> IO ()
+) -> IO () {
+  if (requestComplete buf) {
+    k s buf
+  } else {
+    recvTimeout s 65536 3000 (\s2, r => match r {
+      Ok d => if (d == "") { k s2 buf } else { readRequest s2 (buf ++ d) k };
+      Err _ => k s2 buf;
+    })
+  }
+}
+
+fn handle(reply : String -> Plan, lin s : TcpStream) -> IO () {
+  readRequest s "" (\s2, req => carryOut s2 (reply req))
+}
+
+fn carryOut(lin s : TcpStream, p : Plan) -> IO () {
+  match p {
+    SayHold text => sendAll s text (\s2, w => holdOpen s2);
+    SayClose text => sendAll s text (\s2, w => close s2);
+    SayParts ps => sendParts s ps;
+    SaySilent => holdOpen s;
+    SayStall => after 3000 (close s);
+    SayReset => close s;
+  }
+}
+
+fn holdOpen(lin s : TcpStream) -> IO () { recvTimeout s 1024 3000 (\s2, r => close s2) }
+
+fn sendParts(lin s : TcpStream, ps : List String) -> IO () {
+  match ps {
+    [] => close s;
+    p :: rest => sendAll s p (\s2, w => after 15 (sendParts s2 rest));
+  }
+}
+
+-- A response with a body of known length.
+fn fixed(status : String, body : String) -> Plan {
+  SayHold ("HTTP/1.1 " ++ status ++ "\r\nContent-Length: " ++ show (strLength body) ++ "\r\n\r\n" ++ body)
+}
+
+-- `n` bytes of text.
+fn bytes(n : Int) -> String { S.replicate (n / 1000) (S.replicate 1000 "a") }
+
+-- One-byte pieces of a text.
+fn singles(s : String) -> List String { Prelude.map (\c => S.fromChars [c]) (S.chars (S.toStr s)) }
+
+-- ---- the client ----
+
+fn stageName(st : H.Stage) -> String {
+  match st {
+    H.AtConnect => "AtConnect";
+    H.AtSend => "AtSend";
+    H.AtRecv => "AtRecv";
+    H.AtTotal => "AtTotal";
+  }
+}
+
+fn errName(e : H.HttpError) -> String {
+  match e {
+    H.BadRequest w => "BadRequest " ++ w;
+    H.UnsupportedScheme s => "UnsupportedScheme " ++ s;
+    H.NoHost => "NoHost";
+    H.BadUrl _ => "BadUrl";
+    H.Timeout st => "Timeout " ++ stageName st;
+    H.Io x => "Io " ++ show (errorCode x);
+    H.BadStatusLine => "BadStatusLine";
+    H.BadHeader => "BadHeader";
+    H.BadChunk => "BadChunk";
+    H.BadFraming w => "BadFraming " ++ w;
+    H.StatusLineTooLong => "StatusLineTooLong";
+    H.HeaderTooLarge => "HeaderTooLarge";
+    H.TooManyHeaders => "TooManyHeaders";
+    H.BodyTooLarge => "BodyTooLarge";
+    H.Truncated => "Truncated";
+    H.TooManyRedirects n => "TooManyRedirects " ++ show n;
+    H.InsecureRedirect _ => "InsecureRedirect";
+  }
+}
+
+fn joinWith(sep : String, x1 : List String) -> String { S.intercalate sep x1 }
+
+fn headerValues(hs : List H.Header, names : List String) -> String {
+  match names {
+    [] => "";
+    n :: rest => " " ++ n ++ "=" ++ joinWith "," (H.headerGetAll n hs) ++ headerValues hs rest;
+  }
+}
+
+fn pairs(hs : List H.Header) -> List String {
+  match hs {
+    [] => [];
+    H.MkHeader n v :: rest => (n ++ "=" ++ v) :: pairs rest;
+  }
+}
+
+fn bodyText(b : String) -> String {
+  "<" ++ (if (strLength b > 200) { "len=" ++ show (strLength b) } else { b }) ++ ">"
+}
+
+fn trailerText(ts : List H.Header) -> String {
+  match ts {
+    [] => "";
+    _ => " trailers=" ++ joinWith ";" (pairs ts);
+  }
+}
+
+fn fragText(f : Maybe String) -> String {
+  match f {
+    Just x => "#" ++ x;
+    Nothing => "";
+  }
+}
+
+fn hopsText(resp : H.Response) -> String {
+  if (H.respHops resp > 0) {
+    " hops=" ++ show (H.respHops resp) ++ " at=" ++ U.urlPath (H.respUrl resp) ++ fragText (U.urlFragment (H.respUrl resp))
+  } else {
+    ""
+  }
+}
+
+fn describe(names : List String, r : Result H.HttpError H.Response) -> String {
+  if (firstIs names "@class") {
+    classOf r
+  } else if (firstIs names "@leak") {
+    leakOf r
+  } else {
+    describeWith names r
+  }
+}
+
+fn firstIs(x0 : List String, tag : String) -> Bool {
+  match x0 {
+    [] => False;
+    n :: _ => n == tag;
+  }
+}
+
+fn classOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => "ok " ++ show (H.respStatus resp);
+    Err _ => "error";
+  }
+}
+
+-- Whether the text of an error shows the userinfo of a URL.
+fn leakOf(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok _ => "no error";
+    Err e => if (S.contains (S.toStr (show e)) "u:p") { "shows the userinfo" } else { "hides the userinfo" };
+  }
+}
+
+fn describeWith(names : List String, r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp)
+      ++ " "
+      ++ H.respReason resp
+      ++ " body="
+      ++ bodyText (H.respBody resp)
+      ++ headerValues (H.respHeaders resp) names
+      ++ trailerText (H.respTrailers resp)
+      ++ hopsText resp;
+    Err e => "error " ++ errName e;
+  }
+}
+
+-- A case: its label, the method, the path (after `http://127.0.0.1:PORT`),
+-- the headers, the body, the options and the headers to show.
+data Case { MkCase String String String (List H.Header) String H.Options (List String); }
+
+-- A path that starts with `https:` is for an `https` URL.
+fn urlText(port : Int, path : String) -> String {
+  if (S.startsWith (S.toStr path) "https:") {
+    "https://127.0.0.1:" ++ show port ++ S.fromStr (S.drop 6 (S.toStr path))
+  } else {
+    "http://127.0.0.1:" ++ show port ++ path
+  }
+}
+
+fn requestFor(port : Int, m : String, path : String, hs : List H.Header, body : String) -> Result U.UrlError H.Request {
+  match U.parse (urlText port path) {
+    Ok u => Ok (H.MkRequest m u hs body);
+    Err e => Err e;
+  }
+}
+
+fn runCases(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  port : Int,
+  cs : List Case,
+  done : IO ()
+) -> IO () {
+  match cs {
+    [] => done;
+    MkCase label m path hs body o names :: rest => match requestFor port m path hs body {
+      Err _ => do {
+        putStrLn (label ++ ": bad url");
+        runCases net clk port rest done
+      };
+      Ok req => H.fetch net clk o req (\r => do {
+        putStrLn (label ++ ": " ++ describe names r);
+        runCases net clk port rest done
+      });
+    };
+  }
+}
+
+fn plain(label : String, path : String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions []
+}
+
+fn shows(label : String, path : String, names : List String) -> Case {
+  MkCase label "GET" path [] "" H.defaultOptions names
+}
+
+fn withOptions(label : String, path : String, o : H.Options) -> Case {
+  MkCase label "GET" path [] "" o []
+}
+
+
+fn reply(req : String) -> Plan {
+  let t = target req;
+  if (t == "/long-status") {
+    SayClose ("HTTP/1.1 200 " ++ S.replicate 300 "a" ++ "\r\n\r\n")
+  } else if (t == "/long-header") {
+    SayClose ("HTTP/1.1 200 OK\r\nX: " ++ S.replicate 300 "a" ++ "\r\nContent-Length: 0\r\n\r\n")
+  } else if (t == "/big-head") {
+    SayClose ("HTTP/1.1 200 OK\r\n" ++ S.replicate 12 ("X: " ++ S.replicate 100 "a" ++ "\r\n") ++ "Content-Length: 0\r\n\r\n")
+  } else if (t == "/many") {
+    SayClose "HTTP/1.1 200 OK\r\nH0: v\r\nH1: v\r\nH2: v\r\nH3: v\r\nH4: v\r\nH5: v\r\nH6: v\r\nH7: v\r\nH8: v\r\nH9: v\r\nH10: v\r\nH11: v\r\nH12: v\r\nH13: v\r\nH14: v\r\nH15: v\r\nH16: v\r\nH17: v\r\nH18: v\r\nH19: v\r\nH20: v\r\nH21: v\r\nH22: v\r\nH23: v\r\nH24: v\r\nH25: v\r\nH26: v\r\nH27: v\r\nH28: v\r\nH29: v\r\nContent-Length: 0\r\n\r\n"
+  } else if (t == "/few") {
+    SayClose "HTTP/1.1 200 OK\r\nH0: v\r\nH1: v\r\nH2: v\r\nH3: v\r\nH4: v\r\nH5: v\r\nH6: v\r\nH7: v\r\nH8: v\r\nH9: v\r\nContent-Length: 0\r\n\r\n"
+  } else if (t == "/cl-over") {
+    SayClose ("HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n" ++ S.replicate 5 (bytes 1000))
+  } else if (t == "/cl-exact") {
+    SayClose ("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n" ++ bytes 1000)
+  } else if (t == "/chunks-over") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 2 ("258\r\n" ++ S.replicate 600 "b" ++ "\r\n") ++ "0\r\n\r\n")
+  } else if (t == "/close-over") {
+    SayClose ("HTTP/1.1 200 OK\r\n\r\n" ++ S.replicate 3 (bytes 1000))
+  } else if (t == "/ext-chunks") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 30 ("1;" ++ S.replicate 4000 "e" ++ "\r\nx\r\n") ++ "0\r\n\r\n")
+  } else if (t == "/ext-few") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 3 ("1;" ++ S.replicate 4000 "e" ++ "\r\nx\r\n") ++ "0\r\n\r\n")
+  } else if (t == "/small-chunks") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 300 "1\r\nx\r\n" ++ "0\r\n\r\n")
+  } else if (t == "/chunks-many") {
+    SayClose ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++ S.replicate 262144 "1\r\nx\r\n" ++ "0\r\n\r\n")
+  } else if (t == "/many-trailers") {
+    SayClose "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nH0: v\r\nH1: v\r\nH2: v\r\nH3: v\r\nH4: v\r\nH5: v\r\nH6: v\r\nH7: v\r\nH8: v\r\nH9: v\r\nH10: v\r\nH11: v\r\nH12: v\r\nH13: v\r\nH14: v\r\nH15: v\r\nH16: v\r\nH17: v\r\nH18: v\r\nH19: v\r\nH20: v\r\nH21: v\r\nH22: v\r\nH23: v\r\nH24: v\r\nH25: v\r\nH26: v\r\nH27: v\r\nH28: v\r\nH29: v\r\n\r\n"
+  } else {
+    fixed "404 Not Found" "no route"
+  }
+}
+
+fn cases() -> List Case {
+  [
+    withOptions "a status line over the limit" "/long-status" (H.withMaxLine 100 H.defaultOptions),
+    withOptions "a header line over the limit" "/long-header" (H.withMaxLine 200 H.defaultOptions),
+    withOptions "a head over the limit" "/big-head" (H.withMaxHeaderBytes 256 H.defaultOptions),
+    withOptions "30 headers, 10 allowed" "/many" (H.withMaxHeaderCount 10 H.defaultOptions),
+    withOptions "10 headers, 40 allowed" "/few" (H.withMaxHeaderCount 40 H.defaultOptions),
+    withOptions "Content-Length over the limit" "/cl-over" (H.withMaxBody 1000 H.defaultOptions),
+    withOptions "Content-Length at the limit" "/cl-exact" (H.withMaxBody 1000 H.defaultOptions),
+    withOptions "chunks over the limit" "/chunks-over" (H.withMaxBody 1000 H.defaultOptions),
+    withOptions "a body that ends with the stream, over the limit" "/close-over" (H.withMaxBody 1000 H.defaultOptions),
+    plain "30 chunks, each with an extension of 4000 bytes" "/ext-chunks",
+    plain "3 chunks, each with an extension of 4000 bytes" "/ext-few",
+    plain "300 chunks of one byte" "/small-chunks",
+    plain "262144 chunks of one byte, sent at once" "/chunks-many",
+    withOptions "30 trailers, 10 allowed" "/many-trailers" (H.withMaxHeaderCount 10 H.defaultOptions)
+  ]
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () {
+  runLoop (do {
+    r <- listen net "127.0.0.1" 0;
+    match r {
+      Ok l => do {
+        (l, port) <- listenerPort l;
+        serve l (handle reply);
+        runCases net clk port cases stopLoop
+      };
+      Err e => putStrLn ("listen failed: " ++ show e);
+    }
+  })
+}

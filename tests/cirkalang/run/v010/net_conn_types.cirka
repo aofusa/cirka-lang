@@ -1,0 +1,298 @@
+-- syntax: v2
+-- skip-backend: interp
+-- A probe of the types that docs/design/20-net-http.md §9.1 gives the
+-- stream interface of the HTTP client (FEAT-0333): `Ops`, a record of
+-- function values; `Conn`, a linear value that holds two handles and an
+-- `Ops`; and `Dialer`, a function value whose type has an `erased`
+-- binder and a `lin` continuation. The connections here are in memory:
+-- their operations only print. One handle is taken from a listener.
+module Main;
+
+import Foreign (Handle);
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net (TcpListener, MkTcpListener, listen);
+
+-- The operations of a connection: receive (socket, state, n, ms), send
+-- one piece (socket, state, bytes, offset, ms) and close.
+data Ops -> Type {
+  MkOps : (Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ())
+    -> (Handle -> Handle -> String -> Int -> Int -> (lin k : Result IOError Int -> IO ()) -> IO ())
+    -> (Handle -> Handle -> IO ())
+    -> Ops;
+}
+
+data Conn -> LType {
+  MkConn : Handle -> Handle -> (many ops : Ops) -> Conn;
+}
+
+data Dialer -> Type {
+  MkDialer : ((erased net : Cap Network) -> String -> Int -> Int -> (lin k : (lin r : Result IOError Conn) -> IO ()) -> IO ())
+    -> Dialer;
+}
+
+-- A plain dialer, and one for `https` that may be missing.
+data Dialers -> Type {
+  MkDialers : Dialer -> Maybe Dialer -> Dialers;
+}
+
+fn recvConn(
+  lin c : Conn,
+  n : Int,
+  ms : Int,
+  lin k : (lin c : Conn) -> Result IOError String -> IO ()
+) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps rcv _ _ => rcv sock ses n ms (\r => k (MkConn sock ses ops) r);
+    };
+  }
+}
+
+fn sendConn(
+  lin c : Conn,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : (lin c : Conn) -> Result IOError Int -> IO ()
+) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps _ snd _ => snd sock ses d off ms (\r => k (MkConn sock ses ops) r);
+    };
+  }
+}
+
+fn closeConn(lin c : Conn) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps _ _ cls => cls sock ses;
+    };
+  }
+}
+
+-- Sends all of `d`, one piece at a time.
+fn sendAllConn(
+  lin c : Conn,
+  d : String,
+  off : Int,
+  lin k : (lin c : Conn) -> Result IOError () -> IO ()
+) -> IO () {
+  if (off >= strLength d) {
+    k c (Ok ())
+  } else {
+    sendConn c d off 100 (\c2, r => match r {
+      Ok n => sendAllConn c2 d (off + n) k;
+      Err e => k c2 (Err e);
+    })
+  }
+}
+
+-- Calls the dialer.
+fn call(
+  erased net : Cap Network,
+  d : Dialer,
+  host : String,
+  port : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () {
+  match d {
+    MkDialer f => f net host port 1000 k;
+  }
+}
+
+-- Picks the plain or the `https` dialer; without one, the error 22.
+fn dial(
+  erased net : Cap Network,
+  ds : Dialers,
+  secure : Bool,
+  host : String,
+  port : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () {
+  match ds {
+    MkDialers plain https =>
+      if (secure) {
+        match https {
+          Just d => call net d host port k;
+          Nothing => k (Err (MkIOError 22));
+        }
+      } else {
+        call net plain host port k
+      };
+  }
+}
+
+-- ---- a connection in memory ----
+
+fn memRecv(
+  sock : Handle,
+  ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  k (Ok (if (n >= 5) { "hello" } else { "hel" }))
+}
+
+-- Takes at most 3 bytes at a time.
+fn memSend(
+  sock : Handle,
+  ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () do {
+  let left = strLength d - off;
+  let n = if (left > 3) { 3 } else { left };
+  putStrLn ("send " ++ show n);
+  k (Ok n)
+}
+
+fn memClose(sock : Handle, ses : Handle) -> IO () { putStrLn "closed mem" }
+
+fn memOps() -> Ops { MkOps memRecv memSend memClose }
+
+fn memConnect(
+  h : Handle,
+  erased net : Cap Network,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  putStrLn ("dial " ++ host ++ ":" ++ show port);
+  k (Ok (MkConn h h memOps))
+}
+
+-- ---- a connection that fails, as a cut TLS stream does ----
+
+fn failRecv(
+  sock : Handle,
+  ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () {
+  k (Err (MkIOError 71))
+}
+
+fn failSend(
+  sock : Handle,
+  ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () {
+  k (Err (MkIOError 32))
+}
+
+fn failClose(sock : Handle, ses : Handle) -> IO () { putStrLn "closed fail" }
+
+fn failOps() -> Ops { MkOps failRecv failSend failClose }
+
+fn failConnect(
+  h : Handle,
+  erased net : Cap Network,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  putStrLn ("dial " ++ host ++ ":" ++ show port);
+  k (Ok (MkConn h h failOps))
+}
+
+fn both(h : Handle) -> Dialers {
+  MkDialers (MkDialer (memConnect h)) (Just (MkDialer (failConnect h)))
+}
+
+fn plainOnly(h : Handle) -> Dialers { MkDialers (MkDialer (memConnect h)) Nothing }
+
+-- ---- the stages ----
+
+fn stage1(erased net : Cap Network, h : Handle) -> IO () {
+  dial net (both h) False "mem" 80 (\r => match r {
+    Ok c =>
+      sendAllConn c "hello world" 0 (\c2, w => match w {
+        Ok _ =>
+          recvConn c2 10 100 (\c3, d => match d {
+            Ok text => do {
+              putStrLn ("received " ++ text);
+              closeConn c3;
+              stage2 net h
+            };
+            Err e => do {
+              putStrLn ("recv error " ++ show (errorCode e));
+              closeConn c3;
+              stage2 net h
+            };
+          });
+        Err e => do {
+          putStrLn ("send error " ++ show (errorCode e));
+          closeConn c2;
+          stage2 net h
+        };
+      });
+    Err e => do {
+      putStrLn ("dial error " ++ show (errorCode e));
+      stage2 net h
+    };
+  })
+}
+
+fn stage2(erased net : Cap Network, h : Handle) -> IO () {
+  dial net (both h) True "secure" 443 (\r => match r {
+    Ok c =>
+      recvConn c 10 100 (\c2, d => match d {
+        Ok text => do {
+          putStrLn ("received " ++ text);
+          closeConn c2;
+          stage3 net h
+        };
+        Err e => do {
+          putStrLn ("recv error " ++ show (errorCode e));
+          sendConn c2 "x" 0 100 (\c3, w => match w {
+            Ok _ => do {
+              closeConn c3;
+              stage3 net h
+            };
+            Err e2 => do {
+              putStrLn ("send error " ++ show (errorCode e2));
+              closeConn c3;
+              stage3 net h
+            };
+          })
+        };
+      });
+    Err e => do {
+      putStrLn ("dial error " ++ show (errorCode e));
+      stage3 net h
+    };
+  })
+}
+
+fn stage3(erased net : Cap Network, h : Handle) -> IO () {
+  dial net (plainOnly h) True "secure" 443 (\r => match r {
+    Ok c => do {
+      putStrLn "unexpected: a dialer for https";
+      closeConn c
+    };
+    Err e => putStrLn ("no https dialer: " ++ show (errorCode e));
+  })
+}
+
+fn withListener(erased net : Cap Network, lin l : TcpListener) -> IO () {
+  match l {
+    MkTcpListener h => stage1 net h;
+  }
+}
+
+fn main(net : Cap Network) -> IO () do {
+  r <- listen net "127.0.0.1" 0;
+  match r {
+    Ok l => withListener net l;
+    Err e => putStrLn ("listen failed: " ++ show e);
+  }
+}

@@ -314,6 +314,9 @@ fn key_text(
         // The front end makes the C header only when it is asked for, and
         // its include guard comes from the file's name (FEAT-0313).
         emit_header,
+        // A program too deep for a stack of this size is compiled without
+        // the Core optimizations, with a warning (BUG-0069).
+        max_stack,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -331,7 +334,7 @@ fn key_text(
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
          {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{emit_header:?}\0{env:?}\0{solver:?}\0\
-         {target:?}"
+         {target:?}\0{max_stack}"
     )
 }
 
@@ -395,10 +398,14 @@ fn compile_uncached(
     let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     Some(fe.and_then(
         |out| match pipeline::compile_core(out.program, stem, opts, false) {
-            Ok(output) => Ok(Compiled {
-                warnings: out.warnings,
-                output,
-            }),
+            Ok(output) => {
+                // With the warning of a program compiled without the Core
+                // optimizations (BUG-0069), which the callers report with
+                // the front end's.
+                let mut warnings = out.warnings;
+                warnings.extend(output.warnings.iter().cloned());
+                Ok(Compiled { warnings, output })
+            }
             Err(ds) => {
                 let mut all = out.warnings;
                 all.extend(ds);
@@ -638,6 +645,7 @@ mod tests {
             with(&|o| o.emit = crate::native::Emit::Cdylib),
             with(&|o| o.emit_header = Some(PathBuf::from("api.h"))),
             with(&|o| o.emit_header = Some(PathBuf::from("other.h"))),
+            with(&|o| o.max_stack = 1 << 20),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;

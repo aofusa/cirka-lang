@@ -1,0 +1,299 @@
+-- requires: vulkan
+-- Meshes with depth (FEAT-0332, 15-gpu-and-remote.md §2.6.10), on targets
+-- of 64 x 64:
+-- - two overlapping squares, the near one at depth 0.25 and the far one
+--   at 0.75, drawn in both orders: the near one wins where they overlap;
+-- - a `Keep` pass after a pass that drew the near square: the depth stays,
+--   so the far square drawn later does not cover it (in one submission and
+--   in two);
+-- - a lit cube, turned and in perspective: the inside of each visible face
+--   has the CPU's color within 2 per channel, the background is exact.
+-- The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Std.Math as M;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+import Vulkan.Linear as L;
+
+extern "C" {
+  fn meshVertCode() -> Ptr CUInt = "&vulkan_mesh_mesh_vert_spv";
+  fn vulkan_mesh_mesh_vert_spv_size() -> IO CSize;
+  fn meshFragCode() -> Ptr CUInt = "&vulkan_mesh_mesh_frag_spv";
+  fn vulkan_mesh_mesh_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn nth(xs : List Float, i : Int) -> Float {
+  match xs {
+    Nil => 0.0;
+    x :: rest => if (i <= 0) { x } else { nth rest (i - 1) };
+  }
+}
+
+fn allTrue(xs : List Bool) -> Bool { foldl (\a, b => a && b) True xs }
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+-- ---- the squares ----
+
+-- A square in clip space (no transform) from (x0, y0) to (x0 + 1, y0 + 1)
+-- at depth z, facing the camera.
+fn square(x0 : Float, y0 : Float, z : Float, c : I.Rgba) -> List Vk.MeshVertex {
+  Vk.meshVertex x0 y0 z 0.0 0.0 1.0 c
+    :: Vk.meshVertex (x0 + 1.0) y0 z 0.0 0.0 1.0 c
+    :: Vk.meshVertex (x0 + 1.0) (y0 + 1.0) z 0.0 0.0 1.0 c
+    :: Vk.meshVertex x0 (y0 + 1.0) z 0.0 0.0 1.0 c
+    :: Nil
+}
+
+-- The identity transform, and a light whose ambient part is 1: the colors
+-- stay as they are.
+fn flatPushes() -> List Vk.Push {
+  map
+    Vk.PushFloat
+    (append
+      (L.matrixFloats L.identity)
+      (1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: (0.0 - 1.0)
+        :: 1.0
+        :: Nil))
+}
+
+-- Pixels: the near square covers 8 .. 39, the far one 24 .. 55 (both
+-- ways), so they overlap on 24 .. 39.
+fn squareLines(label : String, pic : I.Picture) -> List String {
+  (label ++ ", overlap (32, 32): " ++ showPixel (I.pixel pic 32 32))
+    :: (label ++ ", near only (12, 12): " ++ showPixel (I.pixel pic 12 12))
+    :: (label ++ ", far only (50, 50): " ++ showPixel (I.pixel pic 50 50))
+    :: (label ++ ", background (60, 4): " ++ showPixel (I.pixel pic 60 4))
+    :: Nil
+}
+
+-- ---- the cube ----
+
+-- A face of the cube from -1 to 1: its name, its normal and its color.
+data Face { MkFace String Float Float Float I.Rgba; }
+
+fn faces() -> List Face {
+  MkFace "+x" 1.0 0.0 0.0 (I.rgba 255 96 48 255)
+    :: MkFace "-x" (0.0 - 1.0) 0.0 0.0 (I.rgba 40 200 120 255)
+    :: MkFace "+y" 0.0 1.0 0.0 (I.rgba 64 128 255 255)
+    :: MkFace "-y" 0.0 (0.0 - 1.0) 0.0 (I.rgba 200 200 40 255)
+    :: MkFace "+z" 0.0 0.0 1.0 (I.rgba 220 60 180 255)
+    :: MkFace "-z" 0.0 0.0 (0.0 - 1.0) (I.rgba 90 90 90 255)
+    :: Nil
+}
+
+-- A corner of a face: the center plus `a` and `b` times its two other
+-- axes.
+fn corner(f : Face, a : Float, b : Float) -> Vk.MeshVertex {
+  match f {
+    MkFace _ nx ny nz c => if (nx /= 0.0) {
+      Vk.meshVertex nx a b nx ny nz c
+    } else if (ny /= 0.0) {
+      Vk.meshVertex a ny b nx ny nz c
+    } else {
+      Vk.meshVertex a b nz nx ny nz c
+    };
+  }
+}
+
+fn faceVertices(f : Face) -> List Vk.MeshVertex {
+  corner f (0.0 - 1.0) (0.0 - 1.0)
+    :: corner f 1.0 (0.0 - 1.0)
+    :: corner f 1.0 1.0
+    :: corner f (0.0 - 1.0) 1.0
+    :: Nil
+}
+
+fn faceIndices(i : Int) -> List Int {
+  4 * i :: 4 * i + 1 :: 4 * i + 2 :: 4 * i :: 4 * i + 2 :: 4 * i + 3 :: Nil
+}
+
+fn model() -> L.Mat4 { L.mul (L.rotationY (0.0 - 0.7)) (L.rotationX 0.55) }
+
+fn modelView() -> L.Mat4 { L.mul (L.translation 0.0 0.0 (0.0 - 5.0)) model }
+
+fn mvp() -> L.Mat4 { L.mul (L.perspective 0.8 1.0 1.0 10.0) modelView }
+
+-- The direction of the light and its ambient part.
+fn light() -> List Float { (0.0 - 0.3) :: (0.0 - 0.5) :: (0.0 - 0.8) :: 0.3 :: Nil }
+
+fn column(m : L.Mat4, c : Int) -> List Float {
+  L.element m 0 c :: L.element m 1 c :: L.element m 2 c :: 0.0 :: Nil
+}
+
+fn cubePushes() -> List Vk.Push {
+  map
+    Vk.PushFloat
+    (append
+      (L.matrixFloats mvp)
+      (append (column model 0) (append (column model 1) (append (column model 2) light))))
+}
+
+fn dot3(a : List Float, b : List Float) -> Float {
+  nth a 0 * nth b 0 + nth a 1 * nth b 1 + nth a 2 * nth b 2
+}
+
+fn faceNormal(f : Face) -> List Float {
+  match f {
+    MkFace _ nx ny nz _ => L.transformDirection model nx ny nz;
+  }
+}
+
+-- Whether the camera (at the origin, looking along -z) sees the face.
+fn visible(f : Face) -> Bool {
+  match f {
+    MkFace _ nx ny nz _ =>
+      dot3 (faceNormal f) (map (\x => 0.0 - x) (L.transformPoint modelView nx ny nz)) > 0.0;
+  }
+}
+
+-- How much light the face gets: the ambient part plus the rest times the
+-- cosine to the light.
+fn brightness(f : Face) -> Float {
+  let lt = light;
+  let len = sqrt (dot3 lt lt);
+  let toward = map (\x => 0.0 - x / len) lt;
+  let w = nth lt 3;
+  w + (1.0 - w) * max (dot3 (faceNormal f) toward) 0.0
+}
+
+fn litValues(f : Face) -> List Float {
+  match f {
+    MkFace _ _ _ _ (I.MkRgba r g b _) =>
+      map (\c => toFloat c * brightness f) (r :: g :: b :: Nil);
+  }
+}
+
+fn roundF(x : Float) -> Int { truncate (M.floor (x + 0.5)) }
+
+-- Whether each value is at least 0.1 from a rounding edge.
+fn awayFromHalf(xs : List Float) -> Bool {
+  allTrue (map (\x => abs (x - M.floor x - 0.5) >= 0.1) xs)
+}
+
+-- The pixel at the center of the face.
+fn centerPixel(f : Face) -> (Int, Int) {
+  match f {
+    MkFace _ nx ny nz _ => pixelOf (L.transformPoint mvp nx ny nz);
+  }
+}
+
+-- The pixel of a point in clip space (x, y, z, w) on the 64 x 64 target.
+fn pixelOf(p : List Float) -> (Int, Int) {
+  (toPixel (nth p 0 / nth p 3), toPixel (nth p 1 / nth p 3))
+}
+
+fn toPixel(x : Float) -> Int { truncate (M.floor ((x + 1.0) * 32.0)) }
+
+fn within2(m : Maybe I.Rgba, xs : List Float) -> Bool {
+  match m {
+    Just (I.MkRgba r g b a) =>
+      abs (r - roundF (nth xs 0)) <= 2
+        && abs (g - roundF (nth xs 1)) <= 2
+        && abs (b - roundF (nth xs 2)) <= 2
+        && a == 255;
+    Nothing => False;
+  }
+}
+
+fn faceName(f : Face) -> String {
+  match f {
+    MkFace n _ _ _ _ => n;
+  }
+}
+
+fn faceLine(pic : I.Picture, f : Face) -> String {
+  match centerPixel f {
+    (x, y) =>
+      "face "
+        ++ faceName f
+        ++ " at ("
+        ++ showInt x
+        ++ ", "
+        ++ showInt y
+        ++ "), within 2: "
+        ++ show (within2 (I.pixel pic x y) (litValues f));
+  }
+}
+
+fn cubeLines(pic : I.Picture) -> List String {
+  let shown = filter visible faces;
+  ("visible faces: " ++ foldr (\f, rest => faceName f ++ " " ++ rest) "" shown)
+    :: ("lit values away from a rounding edge: " ++ show (allTrue (map (\f => awayFromHalf (litValues f)) shown)))
+    :: append
+      (map (faceLine pic) shown)
+      (("background (1, 1): " ++ showPixel (I.pixel pic 1 1))
+        :: ("background (62, 62): " ++ showPixel (I.pixel pic 62 62))
+        :: Nil)
+}
+
+-- ---- drawing ----
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader meshVertCode vulkan_mesh_mesh_vert_spv_size;
+  frag <- shader meshFragCode vulkan_mesh_mesh_frag_spv_size;
+  p <- Vk.meshPipeline g vert frag;
+  t <- Vk.renderTarget g 64 64;
+  near <- Vk.vertexBuffer g (square (0.0 - 0.75) (0.0 - 0.75) 0.25 (I.rgba 255 0 0 255));
+  far <- Vk.vertexBuffer g (square (0.0 - 0.25) (0.0 - 0.25) 0.75 (I.rgba 0 0 255 255));
+  quad <- Vk.indexBuffer g (0 :: 1 :: 2 :: 0 :: 2 :: 3 :: Nil);
+  let drawNear = Vk.drawIndexed p Nil near quad flatPushes;
+  let drawFar = Vk.drawIndexed p Nil far quad flatPushes;
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (drawNear :: drawFar :: Nil) :: Nil);
+  nearFirst <- Vk.readPixels g t;
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (drawFar :: drawNear :: Nil) :: Nil);
+  farFirst <- Vk.readPixels g t;
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (drawNear :: Nil) :: Vk.pass t Vk.Keep (drawFar :: Nil) :: Nil);
+  kept <- Vk.readPixels g t;
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (drawNear :: Nil) :: Nil);
+  Vk.execute g (Vk.pass t Vk.Keep (drawFar :: Nil) :: Nil);
+  keptApart <- Vk.readPixels g t;
+  cube <- Vk.vertexBuffer g (concatMap faceVertices faces);
+  cubeIndices <- Vk.indexBuffer g (concatMap faceIndices (range 0 5));
+  Vk.execute g (Vk.pass t (Vk.ClearTo black) (Vk.drawIndexed p Nil cube cubeIndices cubePushes :: Nil) :: Nil);
+  lit <- Vk.readPixels g t;
+  pure
+    (("cube: " ++ showInt (Vk.vertexCount cube) ++ " vertices, " ++ showInt (Vk.indexCount cubeIndices) ++ " indices")
+      :: append
+        (squareLines "near, then far" nearFirst)
+        (append
+          (squareLines "far, then near" farFirst)
+          (append
+            (squareLines "keep, one submission" kept)
+            (append (squareLines "keep, two submissions" keptApart) (cubeLines lit)))))
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_mesh") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

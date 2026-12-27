@@ -1,0 +1,345 @@
+-- syntax: v2
+-- Std.Net.Url (FEAT-0333, docs/design/20-net-http.md §2): parsing and
+-- printing, the components, IPv4 and IPv6 hosts, bad input as error
+-- values, percent-encoding and normalization. Each check compares the
+-- text the library gives with the text it should give; a check that
+-- differs is printed, and the last line counts them.
+module Main;
+
+import Std.Net.Url as U;
+
+data Check { MkCheck String String String; }
+
+fn errText(e : U.UrlError) -> String {
+  match e {
+    U.MissingScheme => "MissingScheme";
+    U.BadScheme i => "BadScheme " ++ show i;
+    U.BadChar i => "BadChar " ++ show i;
+    U.BadPercent i => "BadPercent " ++ show i;
+    U.BadPort i => "BadPort " ++ show i;
+    U.BadIPv6 i => "BadIPv6 " ++ show i;
+    U.BadHost i => "BadHost " ++ show i;
+    U.NonAsciiHost => "NonAsciiHost";
+    U.BaseNotAbsolute => "BaseNotAbsolute";
+  }
+}
+
+-- The text of a parsed URI, or the error.
+fn parsed(s : String) -> String {
+  match U.parse s {
+    Ok u => U.toString u;
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn parsedRef(s : String) -> String {
+  match U.parseRef s {
+    Ok u => U.toString u;
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn normalized(s : String) -> String {
+  match U.parseRef s {
+    Ok u => U.toString (U.normalize u);
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn showOpt(x : Maybe String) -> String {
+  match x {
+    Just s => "<" ++ s ++ ">";
+    Nothing => "-";
+  }
+}
+
+fn showPort(p : Maybe Int) -> String {
+  match p {
+    Just n => show n;
+    Nothing => "-";
+  }
+}
+
+fn hostKind(s : String) -> String {
+  match U.parse s {
+    Ok u => match U.urlHost u {
+      Just (U.HostName n) => "name " ++ n;
+      Just (U.HostV4 a) => "v4 " ++ a;
+      Just (U.HostV6 a) => "v6 " ++ a;
+      Nothing => "no host";
+    };
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn components(s : String) -> String {
+  match U.parse s {
+    Ok u => showOpt (U.urlScheme u)
+      ++ " "
+      ++ showOpt (U.urlUserinfo u)
+      ++ " "
+      ++ (match U.urlHost u {
+        Just h => "<" ++ U.hostText h ++ ">";
+        Nothing => "-";
+      })
+      ++ " "
+      ++ showPort (U.urlPort u)
+      ++ " "
+      ++ "<" ++ U.urlPath u ++ ">"
+      ++ " "
+      ++ showOpt (U.urlQuery u)
+      ++ " "
+      ++ showOpt (U.urlFragment u);
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn effPort(s : String) -> String {
+  match U.parse s {
+    Ok u => showPort (U.effectivePort u);
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn decoded(s : String) -> String {
+  match U.decode s {
+    Ok d => d;
+    Err e => "error " ++ errText e;
+  }
+}
+
+fn decodedLength(s : String) -> String {
+  match U.decode s {
+    Ok d => show (strLength d);
+    Err e => "error " ++ errText e;
+  }
+}
+
+-- parse (toString u) = u for a URI that parse made.
+fn again(s : String) -> String {
+  match U.parse s {
+    Ok u => show (U.parse (U.toString u) == Ok u);
+    Err e => "error " ++ errText e;
+  }
+}
+
+-- The same for the printing of a normalized or resolved URL, up to `canon`.
+fn againCanon(u : U.Url) -> String {
+  show (U.canon (orBad (U.parse (U.toString u))) == U.canon u)
+}
+
+fn orBad(r : Result U.UrlError U.Url) -> U.Url {
+  match r {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "BAD" Nothing Nothing;
+  }
+}
+
+fn kindOf(u : U.Url) -> String {
+  match U.urlHost u {
+    Just (U.HostName n) => "name " ++ n;
+    Just (U.HostV4 a) => "v4 " ++ a;
+    Just (U.HostV6 a) => "v6 " ++ a;
+    Nothing => "no host";
+  }
+}
+
+fn normalizedUrl(s : String) -> U.Url {
+  match U.parseRef s {
+    Ok u => U.normalize u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "BAD" Nothing Nothing;
+  }
+}
+
+fn resolved(base : String, r : String) -> U.Url {
+  match U.parse base {
+    Ok b => match U.parseRef r {
+      Ok x => match U.resolve b x {
+        Ok t => t;
+        Err _ => U.MkUrl Nothing Nothing Nothing Nothing "ERR" Nothing Nothing;
+      };
+      Err _ => U.MkUrl Nothing Nothing Nothing Nothing "ERR" Nothing Nothing;
+    };
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "ERR" Nothing Nothing;
+  }
+}
+
+fn roundTrips(x0 : List String) -> List Check {
+  match x0 {
+    [] => [];
+    s :: rest => MkCheck ("round trip " ++ s) (parsed s) s :: MkCheck ("equal " ++ s) (again s) "True" :: roundTrips rest;
+  }
+}
+
+fn relativeRoundTrips(x0 : List String) -> List Check {
+  match x0 {
+    [] => [];
+    s :: rest => MkCheck ("relative " ++ s) (parsedRef s) s :: relativeRoundTrips rest;
+  }
+}
+
+fn checks() -> List Check {
+  Prelude.append
+    (roundTrips
+      [
+        "http://example.com/",
+        "https://user:pw@example.com:8443/a/b?x=1&y=2#frag",
+        "ftp://[::1]/x",
+        "http://[2001:db8::7]:80/c=GB?objectClass?one",
+        "mailto:John.Doe@example.com",
+        "urn:oasis:names:specification:docbook:dtd:xml:4.1.2",
+        "http://a",
+        "file:///etc/hosts",
+        "http://a/%7Efoo/%41",
+        "http://h?",
+        "http://h#",
+        "http://h/?#",
+        "a:b",
+        "http://[::ffff:1.2.3.4]/",
+        "tel:+1-816-555-1212",
+        "http://1.2.3.4:5/",
+        "news:comp.infosystems.www.servers.unix",
+        "http://a/b/c/d;p?q",
+        "http://a/x?a=b&c=d/e?f",
+        "http://a/%E3%81%82"
+      ])
+    (Prelude.append
+      (relativeRoundTrips ["../g", "//h/p", "?q", "#f", "./a:b", "a/b", "/a/b", ""])
+      (Prelude.append (componentChecks) (Prelude.append (errorChecks) (Prelude.append (codingChecks) (normalizeChecks)))))
+}
+
+fn componentChecks() -> List Check {
+  [
+    MkCheck "components" (components "https://u:p@Host.Example:8443/p/a?q=1#f") "<https> <u:p> <Host.Example> 8443 </p/a> <q=1> <f>",
+    MkCheck "components no authority" (components "mailto:a@b") "<mailto> - - - <a@b> - -",
+    MkCheck "components empty path" (components "http://a") "<http> - <a> - <> - -",
+    MkCheck "components empty query" (components "http://a/?#") "<http> - <a> - </> <> <>",
+    MkCheck "empty port" (parsed "http://a:/x") "http://a/x",
+    MkCheck "leading zero port" (parsed "http://a:080/") "http://a:80/",
+    MkCheck "port 65535" (parsed "http://a:65535/") "http://a:65535/",
+    MkCheck "ipv4" (hostKind "http://1.2.3.4/") "v4 1.2.3.4",
+    MkCheck "ipv4 leading zero is a name" (hostKind "http://01.2.3.4/") "name 01.2.3.4",
+    MkCheck "ipv4 256 is a name" (hostKind "http://256.1.1.1/") "name 256.1.1.1",
+    MkCheck "short ipv4 is a name" (hostKind "http://127.1/") "name 127.1",
+    MkCheck "hex ipv4 is a name" (hostKind "http://0x7f.1/") "name 0x7f.1",
+    MkCheck "ipv6" (hostKind "http://[::1]/") "v6 ::1",
+    MkCheck "ipv6 full" (hostKind "http://[1:2:3:4:5:6:7:8]/") "v6 1:2:3:4:5:6:7:8",
+    MkCheck "ipv6 with ipv4" (hostKind "http://[1:2:3:4:5:6:1.2.3.4]/") "v6 1:2:3:4:5:6:1.2.3.4",
+    MkCheck "ipv6 any" (hostKind "http://[::]/") "v6 ::",
+    MkCheck "ipv6 trailing" (hostKind "http://[1::]/") "v6 1::",
+    MkCheck "ipv6 mapped" (hostKind "http://[::ffff:192.0.2.128]/") "v6 ::ffff:192.0.2.128",
+    MkCheck "name" (hostKind "http://a.b/") "name a.b",
+    MkCheck "empty host" (hostKind "file:///x") "name ",
+    MkCheck "effective port http" (effPort "http://a/") "80",
+    MkCheck "effective port https" (effPort "https://a/") "443",
+    MkCheck "effective port given" (effPort "https://a:1/") "1",
+    MkCheck "effective port none" (effPort "ftp://a/") "-"
+  ]
+}
+
+fn errorChecks() -> List Check {
+  [
+    MkCheck "no scheme" (parsed "//a/b") "error MissingScheme",
+    MkCheck "no scheme at all" (parsed "a/b") "error MissingScheme",
+    MkCheck "port too large" (parsed "http://a:99999/") "error BadPort 9",
+    MkCheck "port with a letter" (parsed "http://a:80x/") "error BadPort 9",
+    MkCheck "negative port" (parsed "http://a:-1/") "error BadPort 9",
+    MkCheck "port of 19 digits" (parsed "http://a:1234567890123456789/") "error BadPort 9",
+    MkCheck "ipv6 not closed" (parsed "http://[::1/") "error BadIPv6 7",
+    MkCheck "ipv6 then a letter" (parsed "http://[::1]x/") "error BadHost 12",
+    MkCheck "ipv6 nine groups" (parsed "http://[1:2:3:4:5:6:7:8:9]/") "error BadIPv6 8",
+    MkCheck "ipv6 two ::" (parsed "http://[1::2::3]/") "error BadIPv6 8",
+    MkCheck "ipv6 three colons" (parsed "http://[:::1]/") "error BadIPv6 8",
+    MkCheck "ipv6 group of five" (parsed "http://[12345::]/") "error BadIPv6 8",
+    MkCheck "ipv6 bad ipv4 tail" (parsed "http://[::1.2.3]/") "error BadIPv6 8",
+    MkCheck "ipv6 zone" (parsed "http://[fe80::1%25en0]/") "error BadIPv6 8",
+    MkCheck "ipv6 seven groups" (parsed "http://[1:2:3:4:5:6:7]/") "error BadIPv6 8",
+    MkCheck "bad percent in the path" (parsed "http://a/%zz") "error BadPercent 9",
+    MkCheck "short percent" (parsed "http://a/%4") "error BadPercent 9",
+    MkCheck "bad percent in the query" (parsed "http://a/x?%") "error BadPercent 11",
+    MkCheck "bad percent in the fragment" (parsed "http://a/x#%g") "error BadPercent 11",
+    MkCheck "space" (parsed "http://a/b c") "error BadChar 10",
+    MkCheck "line break" (parsed "http://a/\r\nX") "error BadChar 9",
+    MkCheck "non-ASCII path" (parsed "http://a/é") "error BadChar 9",
+    MkCheck "space in the host" (parsed "http://a b/") "error BadChar 8",
+    MkCheck "non-ASCII host" (parsed "http://café.example/") "error NonAsciiHost",
+    MkCheck "second @" (parsed "http://u@h@x/") "error BadChar 10",
+    MkCheck "scheme with a space" (parsed "ht tp://a") "error BadScheme 0",
+    MkCheck "scheme with a digit first" (parsed "1http://a") "error BadScheme 0",
+    MkCheck "empty scheme" (parsed "://a") "error BadScheme 0",
+    MkCheck "square bracket in the query" (parsed "http://a/?[") "error BadChar 10",
+    MkCheck "relative: bad percent" (parsedRef "a%/b") "error BadPercent 1"
+  ]
+}
+
+fn codingChecks() -> List Check {
+  [
+    MkCheck "decode" (decoded "a%20b%2Fc%7e") "a b/c~",
+    MkCheck "decode letters" (decoded "%41%42%61") "ABa",
+    MkCheck "decode nothing" (decoded "plain") "plain",
+    MkCheck "decode alone" (decoded "%") "error BadPercent 0",
+    MkCheck "decode short" (decoded "ab%4") "error BadPercent 2",
+    MkCheck "decode bad digit" (decoded "%zz") "error BadPercent 0",
+    MkCheck "decode bytes that are not text" (decodedLength "%FF%00") "2",
+    MkCheck "encode component" (U.encodeComponent "a b/c~é") "a%20b%2Fc~%C3%A9",
+    MkCheck "encode empty" (U.encodeComponent "") "",
+    MkCheck "encode segment" (U.encodeSegment "a b/c:@") "a%20b%2Fc:@",
+    MkCheck "encode query" (U.encodeQuery "a b/c?d#") "a%20b/c?d%23",
+    MkCheck "encode percent" (U.encodeComponent "100%") "100%25",
+    MkCheck "encode then decode" (decoded (U.encodeComponent "weird / ? # % é")) "weird / ? # % é"
+  ]
+}
+
+fn normalizeChecks() -> List Check {
+  [
+    MkCheck "normalize all" (normalized "HTTP://Example.COM:80/a/./b/../c/%7e%41?Q=%3d#F") "http://example.com/a/c/~A?Q=%3d#F",
+    MkCheck "normalize empty path" (normalized "http://a") "http://a/",
+    MkCheck "normalize https port" (normalized "https://a:443") "https://a/",
+    MkCheck "normalize other port" (normalized "https://a:444/") "https://a:444/",
+    MkCheck "normalize encoded dots" (normalized "http://A.B/%2e%2E/x") "http://a.b/x",
+    MkCheck "normalize percent case" (normalized "http://a/%41%2F%2f") "http://a/A%2F%2F",
+    MkCheck "normalize ipv6" (normalized "HTTP://[2001:DB8::1]/") "http://[2001:db8::1]/",
+    MkCheck "normalize host percent" (normalized "http://%41b.C/") "http://ab.c/",
+    MkCheck "relative: .. stays" (normalized "../g") "../g",
+    MkCheck "relative: ./ and a colon stays" (normalized "./a:b") "./a:b",
+    MkCheck "relative: up and up stays" (normalized "a/../../g") "a/../../g",
+    MkCheck "relative: decoded dots stay" (normalized "%41/%2E%2E/b") "A/../b",
+    MkCheck "relative rooted: dots go" (normalized "/a/../b") "/b",
+    MkCheck "scheme, rootless path: dots go" (normalized "a:b/../../c") "a:c",
+    MkCheck "other scheme keeps its port" (normalized "ftp://a:21/") "ftp://a:21/",
+    MkCheck "path of // printed with /." (normalized "a:/.//x") "a:/.//x",
+    MkCheck "canon of the printed //" (againCanon (resolved "a:/b" "/.//x")) "True",
+    MkCheck "print of the resolved //" (U.toString (resolved "a:/b" "/.//x")) "a:/.//x",
+    MkCheck "no authority, // path, normalized" (againCanon (U.normalize (resolved "a:/b" "/.//x"))) "True",
+    MkCheck "normalize: a decoded name that is an IPv4 address" (normalized "http://%31.2.3.4/") "http://1.2.3.4/",
+    MkCheck "normalize: and its kind" (kindOf (normalizedUrl "http://%31.2.3.4/")) "v4 1.2.3.4",
+    MkCheck "normalize: printed and read back" (againCanon (normalizedUrl "http://%31.2.3.4/")) "True"
+  ]
+}
+
+fn failures(x0 : List Check) -> List String {
+  match x0 {
+    [] => [];
+    MkCheck label got want :: rest => if (got == want) {
+      failures rest
+    } else {
+      ("FAIL " ++ label ++ ": got " ++ got ++ " want " ++ want) :: failures rest
+    };
+  }
+}
+
+fn printAll(x0 : List String) -> IO () {
+  match x0 {
+    [] => pure ();
+    s :: rest => do {
+      putStrLn s;
+      printAll rest
+    };
+  }
+}
+
+fn main() -> IO () do {
+  let cs = checks;
+  printAll (failures cs);
+  putStrLn (show (Prelude.length cs) ++ " checks, " ++ show (Prelude.length (failures cs)) ++ " failed")
+}

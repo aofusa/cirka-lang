@@ -1,0 +1,161 @@
+-- syntax: v2
+-- skip-backend: interp
+-- A probe of the shape that Std.Net.Tls gives its connections
+-- (FEAT-0334, docs/design/20-net-http.md §12.3 and §12.7): a dialer that
+-- takes an `erased` clock, and `many` operation tables whose functions
+-- capture that clock (still erased) and a shared state cell. The
+-- operations read the clock to make a deadline for the whole operation,
+-- also inside a continuation. The connections are in memory; one handle
+-- is taken from a listener. No C library is used.
+module Main;
+
+import Data.String as S;
+import Foreign (Handle);
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net (TcpListener, MkTcpListener, listen);
+import Std.Net.Conn (Ops, MkOps, Conn, MkConn, recvConn, sendConn, closeConn);
+import Std.Thread (MVar, newMVar, takeMVar, putMVar, readMVar);
+import Std.Time (monotonic);
+
+-- A dialer that also takes the clock (the shape of `Dialer` in §9.1).
+data ClockDialer -> Type {
+  MkClockDialer :
+    ((erased net : Cap Network) ->
+      (erased clk : Cap Clock) ->
+      String ->
+      Int ->
+      Int ->
+      (lin k : (lin r : Result IOError Conn) -> IO ()) ->
+      IO ()) ->
+      ClockDialer;
+}
+
+-- Whether the deadline (on the monotonic clock, in nanoseconds) is still
+-- ahead.
+fn later(erased clk : Cap Clock, deadline : Int, lin k : Bool -> IO ()) -> IO () do {
+  now <- monotonic clk;
+  k (now < deadline)
+}
+
+fn clockRecv(
+  erased clk : Cap Clock,
+  cell : MVar Int,
+  sock : Handle,
+  ses : Handle,
+  n : Int,
+  ms : Int,
+  lin k : Result IOError String -> IO ()
+) -> IO () do {
+  start <- monotonic clk;
+  count <- takeMVar cell;
+  putMVar cell (count + 1);
+  later clk (start + ms * 1000000) (\ahead => if (ahead) {
+    k (Ok ("piece " ++ show count))
+  } else {
+    k (Err (MkIOError 110))
+  })
+}
+
+fn clockSend(
+  erased clk : Cap Clock,
+  cell : MVar Int,
+  sock : Handle,
+  ses : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : Result IOError Int -> IO ()
+) -> IO () do {
+  start <- monotonic clk;
+  later clk (start + ms * 1000000) (\ahead => if (ahead) {
+    k (Ok (strLength d - off))
+  } else {
+    k (Err (MkIOError 110))
+  })
+}
+
+fn clockClose(cell : MVar Int, sock : Handle, ses : Handle) -> IO () do {
+  count <- readMVar cell;
+  putStrLn ("closed after " ++ show count ++ " reads")
+}
+
+-- The table captures the erased clock and the cell.
+fn clockOps(erased clk : Cap Clock, cell : MVar Int) -> Ops {
+  MkOps (clockRecv clk cell) (clockSend clk cell) (clockClose cell)
+}
+
+fn clockConnect(
+  h : Handle,
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () do {
+  start <- monotonic clk;
+  cell <- newMVar 0;
+  putStrLn ("dial " ++ host ++ ":" ++ show port);
+  later clk (start + ms * 1000000) (\ahead => if (ahead) {
+    k (Ok (MkConn h h (clockOps clk cell)))
+  } else {
+    k (Err (MkIOError 110))
+  })
+}
+
+fn dialWith(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  d : ClockDialer,
+  host : String,
+  port : Int,
+  ms : Int,
+  lin k : (lin r : Result IOError Conn) -> IO ()
+) -> IO () {
+  match d {
+    MkClockDialer f => f net clk host port ms k;
+  }
+}
+
+fn showRecv(r : Result IOError String) -> String {
+  match r {
+    Ok s => "received " ++ s;
+    Err e => "recv error " ++ show (errorCode e);
+  }
+}
+
+fn showSend(r : Result IOError Int) -> String {
+  match r {
+    Ok n => "sent " ++ show n;
+    Err e => "send error " ++ show (errorCode e);
+  }
+}
+
+fn run(erased net : Cap Network, erased clk : Cap Clock, h : Handle) -> IO () {
+  dialWith net clk (MkClockDialer (clockConnect h)) "mem" 443 1000 (\r => match r {
+    Ok c =>
+      recvConn c 10 1000 (\c2, a =>
+        recvConn c2 10 1000 (\c3, b =>
+          sendConn c3 "hello" 1 1000 (\c4, w => do {
+            putStrLn (showRecv a);
+            putStrLn (showRecv b);
+            putStrLn (showSend w);
+            closeConn c4
+          })));
+    Err e => putStrLn ("dial error " ++ show (errorCode e));
+  })
+}
+
+fn withListener(erased net : Cap Network, erased clk : Cap Clock, lin l : TcpListener) -> IO () {
+  match l {
+    MkTcpListener h => run net clk h;
+  }
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  r <- listen net (S.intercalate "." ["127", "0", "0", "1"]) 0;
+  match r {
+    Ok l => withListener net clk l;
+    Err e => putStrLn ("listen failed: " ++ show e);
+  }
+}

@@ -1,0 +1,831 @@
+-- URLs (RFC 3986), the design of docs/design/20-net-http.md §2.
+--
+-- A `Url` is a URI reference: the scheme, the host and the port may be
+-- missing. Its components keep the percent-encoding they were written
+-- with; `decode` and `encode` convert. Only ASCII text is accepted
+-- (`BadChar`); a host with bytes of 0x80 or more is `NonAsciiHost`,
+-- because names are not converted (IDNA). The functions are total: every
+-- failure is a `UrlError` with the index of the byte.
+module Std.Net.Url;
+
+import Data.String as S;
+
+-- The host of a URL: a registered name, an IPv4 address (four decimal
+-- octets) or an IPv6 address (without the brackets).
+data Host deriving (Eq, Show) { HostName String; HostV4 String; HostV6 String; }
+
+-- scheme, userinfo, host, port, path, query and fragment (the query and
+-- the fragment without their `?` and `#`).
+data Url deriving (Eq, Show) {
+  MkUrl (Maybe String) (Maybe String) (Maybe Host) (Maybe Int) String (Maybe String) (Maybe String);
+}
+
+-- Why a text is not a URL; the numbers are indices of bytes.
+data UrlError deriving (Eq, Show) {
+  MissingScheme;
+  BadScheme Int;
+  BadChar Int;
+  BadPercent Int;
+  BadPort Int;
+  BadIPv6 Int;
+  BadHost Int;
+  NonAsciiHost;
+  BaseNotAbsolute;
+}
+
+-- ---- the components ----
+
+fn urlScheme(u : Url) -> Maybe String {
+  match u {
+    MkUrl s _ _ _ _ _ _ => s;
+  }
+}
+
+fn urlUserinfo(u : Url) -> Maybe String {
+  match u {
+    MkUrl _ x _ _ _ _ _ => x;
+  }
+}
+
+fn urlHost(u : Url) -> Maybe Host {
+  match u {
+    MkUrl _ _ h _ _ _ _ => h;
+  }
+}
+
+fn urlPort(u : Url) -> Maybe Int {
+  match u {
+    MkUrl _ _ _ p _ _ _ => p;
+  }
+}
+
+fn urlPath(u : Url) -> String {
+  match u {
+    MkUrl _ _ _ _ p _ _ => p;
+  }
+}
+
+fn urlQuery(u : Url) -> Maybe String {
+  match u {
+    MkUrl _ _ _ _ _ q _ => q;
+  }
+}
+
+fn urlFragment(u : Url) -> Maybe String {
+  match u {
+    MkUrl _ _ _ _ _ _ f => f;
+  }
+}
+
+-- The host as it is written in a URL (an IPv6 address in brackets).
+fn hostText(h : Host) -> String {
+  match h {
+    HostName n => n;
+    HostV4 a => a;
+    HostV6 a => "[" ++ a ++ "]";
+  }
+}
+
+-- The default port of a scheme (`http` 80, `https` 443).
+fn defaultPort(scheme : String) -> Maybe Int {
+  let s = S.toLower (S.toStr scheme);
+  if (s == "http") {
+    Just 80
+  } else if (s == "https") {
+    Just 443
+  } else {
+    Nothing
+  }
+}
+
+-- The port of the URL, or else the default one of its scheme.
+fn effectivePort(u : Url) -> Maybe Int {
+  match u {
+    MkUrl sch _ _ p _ _ _ => match p {
+      Just n => Just n;
+      Nothing => match sch {
+        Just s => defaultPort s;
+        Nothing => Nothing;
+      };
+    };
+  }
+}
+
+-- The URL without its userinfo (for messages: it may hold a password).
+fn withoutUserinfo(u : Url) -> Url {
+  match u {
+    MkUrl s _ h p path q f => MkUrl s Nothing h p path q f;
+  }
+}
+
+-- ---- bytes ----
+
+-- The byte at `i`, or -1 outside the string.
+private fn at(s : String, i : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (i >= strLength s) {
+    0 - 1
+  } else {
+    S.byteAt (S.toStr s) i
+  }
+}
+
+-- The bytes `[a, b)`.
+private fn sub(s : String, a : Int, b : Int) -> String { S.fromStr (S.slice (S.toStr s) a b) }
+
+private fn isAlphaB(b : Int) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+
+private fn isDigitB(b : Int) -> Bool { b >= 48 && b <= 57 }
+
+private fn isHexB(b : Int) -> Bool {
+  isDigitB b || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+private fn hexVal(b : Int) -> Int {
+  if (b >= 97) {
+    b - 87
+  } else if (b >= 65) {
+    b - 55
+  } else {
+    b - 48
+  }
+}
+
+-- The upper case hex digit of 0..15.
+private fn hexDigit(n : Int) -> Int { if (n < 10) { 48 + n } else { 55 + n } }
+
+private fn lowerB(b : Int) -> Int { if (b >= 65 && b <= 90) { b + 32 } else { b } }
+
+-- unreserved: letters, digits and - . _ ~
+private fn isUnres(b : Int) -> Bool {
+  isAlphaB b || isDigitB b || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+-- sub-delims: ! $ & ' ( ) * + , ; =
+private fn isSub(b : Int) -> Bool {
+  b == 33
+    || b == 36
+    || b == 38
+    || b == 39
+    || b == 40
+    || b == 41
+    || b == 42
+    || b == 43
+    || b == 44
+    || b == 59
+    || b == 61
+}
+
+-- The bytes that `encodeComponent` leaves: the unreserved ones.
+fn keepUnreserved(b : Int) -> Bool { isUnres b }
+
+-- The bytes of a path segment: unreserved, sub-delims, `:` and `@`.
+fn keepSegment(b : Int) -> Bool { isUnres b || isSub b || b == 58 || b == 64 }
+
+-- The bytes of a query: those of a segment, `/` and `?`.
+fn keepQuery(b : Int) -> Bool { keepSegment b || b == 47 || b == 63 }
+
+-- The first index at or after `i` of the byte `x`, or -1.
+private fn indexFrom(s : String, i : Int, x : Int) -> Int {
+  if (i >= strLength s) {
+    0 - 1
+  } else if (at s i == x) {
+    i
+  } else {
+    indexFrom s (i + 1) x
+  }
+}
+
+-- The last index of the byte `x`, or -1.
+private fn lastIndex(s : String, i : Int, x : Int) -> Int {
+  if (i < 0) {
+    0 - 1
+  } else if (at s i == x) {
+    i
+  } else {
+    lastIndex s (i - 1) x
+  }
+}
+
+-- The first index at or after `i` of `:`, `/`, `?` or `#`, or -1.
+private fn firstDelim(s : String, i : Int) -> Int {
+  if (i >= strLength s) {
+    0 - 1
+  } else {
+    let b = at s i;
+    if (b == 58 || b == 47 || b == 63 || b == 35) { i } else { firstDelim s (i + 1) }
+  }
+}
+
+private fn startsWithStr(s : String, p : String) -> Bool { S.startsWith (S.toStr s) p }
+
+-- ---- checking the characters of a component ----
+
+-- Which bytes a component allows besides the unreserved ones and the
+-- sub-delims: 0 query and fragment (`:` `@` `/` `?`), 1 path (`:` `@`
+-- `/`), 2 userinfo (`:`), 3 registered name (none).
+private fn allowed(kind : Int, b : Int) -> Bool {
+  if (isUnres b || isSub b) {
+    True
+  } else if (kind == 0) {
+    b == 58 || b == 64 || b == 47 || b == 63
+  } else if (kind == 1) {
+    b == 58 || b == 64 || b == 47
+  } else if (kind == 2) {
+    b == 58
+  } else {
+    False
+  }
+}
+
+-- The error of the first byte of `s` that the component does not allow
+-- (`off` is the index of `s` in the whole text), if any.
+private fn checkChars(kind : Int, s : String, i : Int, off : Int) -> Maybe UrlError {
+  if (i >= strLength s) {
+    Nothing
+  } else {
+    let b = at s i;
+    if (b == 37) {
+      if (isHexB (at s (i + 1)) && isHexB (at s (i + 2))) {
+        checkChars kind s (i + 3) off
+      } else {
+        Just (BadPercent (off + i))
+      }
+    } else if (allowed kind b) {
+      checkChars kind s (i + 1) off
+    } else {
+      Just (BadChar (off + i))
+    }
+  }
+}
+
+private fn firstError(x0 : List (Maybe UrlError)) -> Maybe UrlError {
+  match x0 {
+    [] => Nothing;
+    Just e :: _ => Just e;
+    Nothing :: rest => firstError rest;
+  }
+}
+
+-- ---- hosts ----
+
+private fn allDigits(s : String, i : Int) -> Bool {
+  if (i >= strLength s) { True } else if (isDigitB (at s i)) { allDigits s (i + 1) } else { False }
+}
+
+private fn digitsValue(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) { acc } else { digitsValue s (i + 1) (acc * 10 + (at s i - 48)) }
+}
+
+-- A decimal octet: 1 to 3 digits, no leading 0, at most 255.
+private fn isOctet(p : String) -> Bool {
+  let n = strLength p;
+  if (n < 1 || n > 3) {
+    False
+  } else if (allDigits p 0) {
+    if (n > 1 && at p 0 == 48) { False } else { digitsValue p 0 0 <= 255 }
+  } else {
+    False
+  }
+}
+
+private fn allOctets(x0 : List S.Str) -> Bool {
+  match x0 {
+    [] => True;
+    p :: rest => if (isOctet (S.fromStr p)) { allOctets rest } else { False };
+  }
+}
+
+-- Four octets joined by dots.
+private fn isV4(h : String) -> Bool {
+  let parts = S.splitOn "." (S.toStr h);
+  if (Prelude.length parts == 4) { allOctets parts } else { False }
+}
+
+private fn isHexGroup(g : String) -> Bool {
+  let n = strLength g;
+  if (n < 1 || n > 4) { False } else { allHex g 0 }
+}
+
+private fn allHex(s : String, i : Int) -> Bool {
+  if (i >= strLength s) { True } else if (isHexB (at s i)) { allHex s (i + 1) } else { False }
+}
+
+-- The number of 16-bit groups of a side of an IPv6 address (groups
+-- separated by `:`; the last one of the address may be an IPv4 address,
+-- which counts as two), or -1.
+private fn v6Groups(x0 : List S.Str, lastMayBeV4 : Bool) -> Int {
+  match x0 {
+    [] => 0;
+    g :: rest => {
+      let t = S.fromStr g;
+      let isLast = match rest {
+        [] => True;
+        _ => False;
+      };
+      if (isLast && lastMayBeV4 && indexFrom t 0 46 >= 0) {
+        if (isV4 t) { 2 } else { 0 - 1 }
+      } else if (isHexGroup t) {
+        let r = v6Groups rest lastMayBeV4;
+        if (r < 0) { 0 - 1 } else { r + 1 }
+      } else {
+        0 - 1
+      }
+    };
+  }
+}
+
+-- The groups of a side that may be empty (next to `::`).
+private fn v6Side(part : String, lastMayBeV4 : Bool) -> Int {
+  if (strLength part == 0) { 0 } else { v6Groups (S.splitOn ":" (S.toStr part)) lastMayBeV4 }
+}
+
+-- IPv6 text of RFC 3986 (without the brackets and the zone).
+private fn isV6(h : String) -> Bool {
+  let k = S.indexOf (S.toStr h) "::";
+  match k {
+    Nothing => v6Whole h == 8;
+    Just i => {
+      let left = sub h 0 i;
+      let right = sub h (i + 2) (strLength h);
+      if (S.contains (S.toStr right) "::" || startsWithStr right ":") {
+        False
+      } else {
+        let l = v6Side left False;
+        let r = v6Side right True;
+        if (l < 0 || r < 0) { False } else { l + r <= 7 }
+      }
+    };
+  }
+}
+
+-- Without `::`: the text is one side that ends the address.
+private fn v6Whole(h : String) -> Int {
+  if (strLength h == 0) { 0 - 1 } else { v6Groups (S.splitOn ":" (S.toStr h)) True }
+}
+
+-- ---- parsing ----
+
+private data Auth { MkAuth (Maybe String) Host (Maybe Int); }
+
+-- Parses a URI: the scheme is required.
+fn parse(s : String) -> Result UrlError Url { parseWith s True }
+
+-- Parses a URI reference: the scheme may be missing.
+fn parseRef(s : String) -> Result UrlError Url { parseWith s False }
+
+private fn validScheme(s : String, i : Int) -> Bool {
+  if (strLength s == 0) {
+    False
+  } else if (i >= strLength s) {
+    True
+  } else {
+    let b = at s i;
+    let ok = if (i == 0) {
+      isAlphaB b
+    } else {
+      isAlphaB b || isDigitB b || b == 43 || b == 45 || b == 46
+    };
+    if (ok) { validScheme s (i + 1) } else { False }
+  }
+}
+
+private fn parseWith(s : String, needScheme : Bool) -> Result UrlError Url {
+  let f = indexFrom s 0 35;
+  let beforeFrag = if (f < 0) { s } else { sub s 0 f };
+  let frag = if (f < 0) { Nothing } else { Just (sub s (f + 1) (strLength s)) };
+  let q = indexFrom beforeFrag 0 63;
+  let core = if (q < 0) { beforeFrag } else { sub beforeFrag 0 q };
+  let query = if (q < 0) { Nothing } else { Just (sub beforeFrag (q + 1) (strLength beforeFrag)) };
+  let k = firstDelim core 0;
+  let hasScheme = k >= 0 && at core k == 58;
+  if (hasScheme && not (validScheme (sub core 0 k) 0)) {
+    Err (BadScheme 0)
+  } else if (needScheme && not hasScheme) {
+    Err MissingScheme
+  } else {
+    let scheme = if (hasScheme) { Just (sub core 0 k) } else { Nothing };
+    let hierStart = if (hasScheme) { k + 1 } else { 0 };
+    let hasAuth = at core hierStart == 47 && at core (hierStart + 1) == 47;
+    let authStart = hierStart + 2;
+    let authEnd = if (hasAuth) {
+      let e = indexFrom core authStart 47;
+      if (e < 0) { strLength core } else { e }
+    } else {
+      hierStart
+    };
+    let path = if (hasAuth) {
+      sub core authEnd (strLength core)
+    } else {
+      sub core hierStart (strLength core)
+    };
+    let pathOff = if (hasAuth) { authEnd } else { hierStart };
+    let queryError = match query {
+      Just qq => checkChars 0 qq 0 (q + 1);
+      Nothing => Nothing;
+    };
+    let fragError = match frag {
+      Just ff => checkChars 0 ff 0 (f + 1);
+      Nothing => Nothing;
+    };
+    let tailError = firstError [checkChars 1 path 0 pathOff, queryError, fragError];
+    if (hasAuth) {
+      match parseAuthority (sub core authStart authEnd) authStart {
+        Err e => Err e;
+        Ok (MkAuth ui h p) => match tailError {
+          Just e => Err e;
+          Nothing => Ok (MkUrl scheme ui (Just h) p path query frag);
+        };
+      }
+    } else {
+      match tailError {
+        Just e => Err e;
+        Nothing => Ok (MkUrl scheme Nothing Nothing Nothing path query frag);
+      }
+    }
+  }
+}
+
+-- `userinfo@host:port` (`off` is the index of the text in the whole).
+private fn parseAuthority(a : String, off : Int) -> Result UrlError Auth {
+  let at1 = indexFrom a 0 64;
+  let userinfo = if (at1 < 0) { Nothing } else { Just (sub a 0 at1) };
+  let hostPort = if (at1 < 0) { a } else { sub a (at1 + 1) (strLength a) };
+  let hostOff = if (at1 < 0) { off } else { off + at1 + 1 };
+  let uiError = match userinfo {
+    Just u => checkChars 2 u 0 off;
+    Nothing => Nothing;
+  };
+  match uiError {
+    Just e => Err e;
+    Nothing => if (at hostPort 0 == 91) {
+      parseV6 userinfo hostPort hostOff
+    } else {
+      parseName userinfo hostPort hostOff
+    };
+  }
+}
+
+private fn parseV6(userinfo : Maybe String, hp : String, off : Int) -> Result UrlError Auth {
+  let rb = indexFrom hp 0 93;
+  if (rb < 0) {
+    Err (BadIPv6 off)
+  } else {
+    let v6 = sub hp 1 rb;
+    let after = sub hp (rb + 1) (strLength hp);
+    if (not (isV6 v6)) {
+      Err (BadIPv6 (off + 1))
+    } else if (strLength after == 0) {
+      Ok (MkAuth userinfo (HostV6 v6) Nothing)
+    } else if (at after 0 == 58) {
+      match parsePort (sub after 1 (strLength after)) (off + rb + 2) {
+        Err e => Err e;
+        Ok p => Ok (MkAuth userinfo (HostV6 v6) p);
+      }
+    } else {
+      Err (BadHost (off + rb + 1))
+    }
+  }
+}
+
+private fn hasNonAscii(s : String, i : Int) -> Bool {
+  if (i >= strLength s) { False } else if (at s i >= 128) { True } else { hasNonAscii s (i + 1) }
+}
+
+private fn parseName(userinfo : Maybe String, hp : String, off : Int) -> Result UrlError Auth {
+  let c = lastIndex hp (strLength hp - 1) 58;
+  let name = if (c < 0) { hp } else { sub hp 0 c };
+  if (hasNonAscii name 0) {
+    Err NonAsciiHost
+  } else {
+    match checkChars 3 name 0 off {
+      Just e => Err e;
+      Nothing => {
+        let host = if (isV4 name) { HostV4 name } else { HostName name };
+        if (c < 0) {
+          Ok (MkAuth userinfo host Nothing)
+        } else {
+          match parsePort (sub hp (c + 1) (strLength hp)) (off + c + 1) {
+            Err e => Err e;
+            Ok p => Ok (MkAuth userinfo host p);
+          }
+        }
+      };
+    }
+  }
+}
+
+-- The text after a `:`: digits, at most 65535; empty means no port.
+private fn parsePort(p : String, off : Int) -> Result UrlError (Maybe Int) {
+  if (strLength p == 0) {
+    Ok Nothing
+  } else if (not (allDigits p 0)) {
+    Err (BadPort off)
+  } else if (strLength p > 18) {
+    Err (BadPort off)
+  } else {
+    let n = digitsValue p 0 0;
+    if (n > 65535) { Err (BadPort off) } else { Ok (Just n) }
+  }
+}
+
+-- ---- printing ----
+
+private fn userPart(x : Maybe String) -> String {
+  match x {
+    Just u => u ++ "@";
+    Nothing => "";
+  }
+}
+
+private fn portPart(p : Maybe Int) -> String {
+  match p {
+    Just n => ":" ++ showInt n;
+    Nothing => "";
+  }
+}
+
+private fn authorityPart(ui : Maybe String, h : Maybe Host, p : Maybe Int) -> String {
+  match h {
+    Nothing => "";
+    Just hh => "//" ++ userPart ui ++ hostText hh ++ portPart p;
+  }
+}
+
+private fn isNothingHost(h : Maybe Host) -> Bool {
+  match h {
+    Nothing => True;
+    Just _ => False;
+  }
+}
+
+-- The path as printed: with no authority, a path that starts with `//`
+-- gets `/.` in front of it (else it would read back as an authority).
+private fn pathPart(h : Maybe Host, path : String) -> String {
+  if (isNothingHost h && at path 0 == 47 && at path 1 == 47) { "/." ++ path } else { path }
+}
+
+private fn prefixed(p : String, x : Maybe String) -> String {
+  match x {
+    Just v => p ++ v;
+    Nothing => "";
+  }
+}
+
+-- The text of the URL (RFC 3986 §5.3).
+fn toString(u : Url) -> String {
+  match u {
+    MkUrl sch ui h p path q f => {
+      let schemePart = match sch {
+        Just s => s ++ ":";
+        Nothing => "";
+      };
+      S.concat [schemePart, authorityPart ui h p, pathPart h path, prefixed "?" q, prefixed "#" f]
+    };
+  }
+}
+
+-- The URL as `parse` would read the text of `toString`: the `/.` that
+-- `toString` puts before a path starting with `//` taken away again.
+-- `canon (parse (toString u)) == canon u` for every URL `u`, and
+-- `parse (toString u) == u` when `u` is the result of `parse`.
+fn canon(u : Url) -> Url {
+  match u {
+    MkUrl s ui h p path q f => if (isNothingHost h && startsWithStr path "/.//") {
+      MkUrl s ui h p (sub path 2 (strLength path)) q f
+    } else {
+      MkUrl s ui h p path q f
+    };
+  }
+}
+
+-- ---- percent-encoding ----
+
+-- The index of the first `%` that is not followed by two hex digits.
+private fn badPercent(s : String, i : Int) -> Maybe Int {
+  if (i >= strLength s) {
+    Nothing
+  } else if (at s i == 37) {
+    if (isHexB (at s (i + 1)) && isHexB (at s (i + 2))) { badPercent s (i + 3) } else { Just i }
+  } else {
+    badPercent s (i + 1)
+  }
+}
+
+private fn decodeLoop(s : String, i : Int, lin b : S.Builder) -> S.Builder {
+  if (i >= strLength s) {
+    b
+  } else if (at s i == 37) {
+    decodeLoop s (i + 3) (S.appendByte b (hexVal (at s (i + 1)) * 16 + hexVal (at s (i + 2))))
+  } else {
+    decodeLoop s (i + 1) (S.appendByte b (at s i))
+  }
+}
+
+-- The text with each `%XX` replaced by its byte (not necessarily UTF-8).
+fn decode(s : String) -> Result UrlError String {
+  match badPercent s 0 {
+    Just i => Err (BadPercent i);
+    Nothing => Ok (S.build (decodeLoop s 0 (S.builder (strLength s))));
+  }
+}
+
+private fn pctByte(lin b : S.Builder, v : Int) -> S.Builder {
+  S.appendByte (S.appendByte (S.appendByte b 37) (hexDigit (v / 16))) (hexDigit (v % 16))
+}
+
+private fn encodeLoop(keep : Int -> Bool, s : String, i : Int, lin b : S.Builder) -> S.Builder {
+  if (i >= strLength s) {
+    b
+  } else {
+    let c = at s i;
+    if (keep c) {
+      encodeLoop keep s (i + 1) (S.appendByte b c)
+    } else {
+      encodeLoop keep s (i + 1) (pctByte b c)
+    }
+  }
+}
+
+-- The text with each byte that `keep` does not accept written as `%XX`
+-- (upper case).
+fn encode(keep : Int -> Bool, s : String) -> String {
+  S.build (encodeLoop keep s 0 (S.builder (strLength s * 2)))
+}
+
+-- Leaves only the unreserved bytes (for a value in a query or a path).
+fn encodeComponent(s : String) -> String { encode keepUnreserved s }
+
+-- For one segment of a path.
+fn encodeSegment(s : String) -> String { encode keepSegment s }
+
+-- For a query.
+fn encodeQuery(s : String) -> String { encode keepQuery s }
+
+-- ---- normalization ----
+
+-- `%XX` of an unreserved byte is the byte; the other `%xx` get upper case
+-- hex digits; with `lower`, letters become lower case.
+private fn pctLoop(s : String, i : Int, lower : Bool, lin b : S.Builder) -> S.Builder {
+  if (i >= strLength s) {
+    b
+  } else {
+    let c = at s i;
+    if (c == 37 && isHexB (at s (i + 1)) && isHexB (at s (i + 2))) {
+      let v = hexVal (at s (i + 1)) * 16 + hexVal (at s (i + 2));
+      if (isUnres v) {
+        pctLoop s (i + 3) lower (S.appendByte b (if (lower) { lowerB v } else { v }))
+      } else {
+        pctLoop s (i + 3) lower (pctByte b v)
+      }
+    } else {
+      pctLoop s (i + 1) lower (S.appendByte b (if (lower) { lowerB c } else { c }))
+    }
+  }
+}
+
+private fn normPct(s : String, lower : Bool) -> String {
+  S.build (pctLoop s 0 lower (S.builder (strLength s)))
+}
+
+private fn lowerAll(s : String) -> String { S.toLower (S.toStr s) }
+
+private fn normHost(h : Host) -> Host {
+  match h {
+    HostName n => {
+      let m = normPct n True;
+      if (isV4 m) { HostV4 m } else { HostName m }
+    };
+    HostV4 a => HostV4 a;
+    HostV6 a => HostV6 (lowerAll a);
+  }
+}
+
+-- Removes the dot segments of a path (RFC 3986 §5.2.4): a `..` that
+-- would go above the start is dropped.
+fn removeDotSegments(path : String) -> String {
+  let rooted = at path 0 == 47;
+  let body = if (rooted) { sub path 1 (strLength path) } else { path };
+  let segs = S.splitOn "/" (S.toStr body);
+  let out = Prelude.reverse (dotLoop segs Nil);
+  let joined = S.intercalate "/" out;
+  if (rooted) { "/" ++ joined } else { joined }
+}
+
+-- `stack` holds the segments kept, the last one first.
+private fn dotLoop(x0 : List S.Str, stack : List String) -> List String {
+  match x0 {
+    [] => stack;
+    seg :: rest => {
+      let t = S.fromStr seg;
+      let isLast = match rest {
+        [] => True;
+        _ => False;
+      };
+      if (t == ".") {
+        dotLoop rest (if (isLast) { "" :: stack } else { stack })
+      } else if (t == "..") {
+        let popped = match stack {
+          [] => Nil;
+          _ :: more => more;
+        };
+        dotLoop rest (if (isLast) { "" :: popped } else { popped })
+      } else {
+        dotLoop rest (t :: stack)
+      }
+    };
+  }
+}
+
+-- Normalizes (RFC 3986 §6.2.2 and §6.2.3): percent-encodings of unreserved
+-- bytes are decoded and the others get upper case hex digits, the scheme
+-- and the host are lower case, dot segments are removed (not from a
+-- relative reference with no scheme and no authority whose path does not
+-- start with `/`, where `..` has no base to go up from), the default port
+-- of `http` and `https` goes, and an empty path of those becomes `/`.
+fn normalize(u : Url) -> Url {
+  match u {
+    MkUrl sch ui h p path q f => {
+      let sch2 = match sch {
+        Just s => Just (lowerAll s);
+        Nothing => Nothing;
+      };
+      let ui2 = match ui {
+        Just x => Just (normPct x False);
+        Nothing => Nothing;
+      };
+      let h2 = match h {
+        Just hh => Just (normHost hh);
+        Nothing => Nothing;
+      };
+      let path1 = normPct path False;
+      let relative = match sch2 {
+        Nothing => isNothingHost h2 && at path1 0 /= 47;
+        Just _ => False;
+      };
+      let path2 = if (relative) { path1 } else { removeDotSegments path1 };
+      let web = match sch2 {
+        Just s => s == "http" || s == "https";
+        Nothing => False;
+      };
+      let p2 = match p {
+        Just n => if (web && defaultPortIs sch2 n) { Nothing } else { Just n };
+        Nothing => Nothing;
+      };
+      let path3 = if (web && not (isNothingHost h2) && strLength path2 == 0) { "/" } else { path2 };
+      MkUrl sch2 ui2 h2 p2 path3 q f
+    };
+  }
+}
+
+private fn defaultPortIs(sch : Maybe String, n : Int) -> Bool {
+  match sch {
+    Just s => match defaultPort s {
+      Just d => d == n;
+      Nothing => False;
+    };
+    Nothing => False;
+  }
+}
+
+-- ---- resolving references (RFC 3986 §5.2) ----
+
+-- The index of the last `/` of `s`, or -1.
+private fn lastSlash(s : String) -> Int { lastIndex s (strLength s - 1) 47 }
+
+private fn hostIsJust(h : Maybe Host) -> Bool { not (isNothingHost h) }
+
+-- Merges the path of a reference with the path of the base (§5.2.3).
+private fn mergePath(baseHasAuthority : Bool, basePath : String, refPath : String) -> String {
+  if (baseHasAuthority && strLength basePath == 0) {
+    "/" ++ refPath
+  } else {
+    let k = lastSlash basePath;
+    if (k < 0) { refPath } else { sub basePath 0 (k + 1) ++ refPath }
+  }
+}
+
+-- The reference `r` resolved against `base` (strict, §5.2.2); the base
+-- needs a scheme.
+fn resolve(base : Url, r : Url) -> Result UrlError Url {
+  match base {
+    MkUrl bs bui bh bp bpath bq _ => match r {
+      MkUrl rs rui rh rp rpath rq rf => match bs {
+        Nothing => Err BaseNotAbsolute;
+        Just _ =>
+          Ok (if (isJust rs) {
+            MkUrl rs rui rh rp (removeDotSegments rpath) rq rf
+          } else if (hostIsJust rh) {
+            MkUrl bs rui rh rp (removeDotSegments rpath) rq rf
+          } else if (strLength rpath == 0) {
+            MkUrl bs bui bh bp bpath (if (isJust rq) { rq } else { bq }) rf
+          } else if (at rpath 0 == 47) {
+            MkUrl bs bui bh bp (removeDotSegments rpath) rq rf
+          } else {
+            MkUrl bs bui bh bp (removeDotSegments (mergePath (hostIsJust bh) bpath rpath)) rq rf
+          });
+      };
+    };
+  }
+}

@@ -1,0 +1,24 @@
+cube: 24 vertices, 36 indices
+near, then far, overlap (32, 32): 255 0 0 255
+near, then far, near only (12, 12): 255 0 0 255
+near, then far, far only (50, 50): 0 0 255 255
+near, then far, background (60, 4): 0 0 0 255
+far, then near, overlap (32, 32): 255 0 0 255
+far, then near, near only (12, 12): 255 0 0 255
+far, then near, far only (50, 50): 0 0 255 255
+far, then near, background (60, 4): 0 0 0 255
+keep, one submission, overlap (32, 32): 255 0 0 255
+keep, one submission, near only (12, 12): 255 0 0 255
+keep, one submission, far only (50, 50): 0 0 255 255
+keep, one submission, background (60, 4): 0 0 0 255
+keep, two submissions, overlap (32, 32): 255 0 0 255
+keep, two submissions, near only (12, 12): 255 0 0 255
+keep, two submissions, far only (50, 50): 0 0 255 255
+keep, two submissions, background (60, 4): 0 0 0 255
+visible faces: +x +y +z 
+lit values away from a rounding edge: True
+face +x at (45, 32), within 2: True
+face +y at (26, 17), within 2: True
+face +z at (22, 41), within 2: True
+background (1, 1): 0 0 0 255
+background (62, 62): 0 0 0 255
