@@ -1,6 +1,6 @@
 # BUG-0327: 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0335 (P4-4c の試験 `tests/cirkalang/fail/vulkan/gui_sound_escape`、CI の実行 52132229022)
 - 関連: FEAT-0335, 21-gui-input-audio.md §5.5, spec-v0.0.3.md §2.1・§3.1
@@ -48,7 +48,7 @@ error[E1200]: type mismatch
 - [x] 一次近似が失敗したら、その中で付けた解 (prune で作った分も) を戻す。`first_order` と `sub_flex` の両方
 - [x] 単一化の失敗をエラーにしない呼び出しを確かめる: `elab.rs` の結果を捨てる所 (2026-12-27 の時点で 3465 行あたり)、
   `coerce.rs` (701 行あたり)、`traits.rs` (831 行あたり)。TT Lint は debug のビルドでしか走らないので、release での守りには数えない
-- [ ] `tests/cirkalang/fail/vulkan/gui_sound_escape.stderr` を手書きの形 (`VkIO s _` と注記・help) に戻す
+- [x] `tests/cirkalang/fail/vulkan/gui_sound_escape.stderr` を手書きの形 (`VkIO s _` と注記・help) に戻す
 
 ## メモ
 
@@ -70,3 +70,6 @@ error[E1200]: type mismatch
   - `elab/coerce.rs` 701 行 (`ev.unify(lvl, &ep, &ap).is_ok()`): 述語が同じでなければ印 (`refine_plan`) を置くだけで、部分的な解に頼らない。
   - `elab/traits.rs` 831 行 (`improve_effects` の `unify(e, f).is_ok()`): 成功したときだけ `true` を返し、失敗したら次の目標に移る。
     部分的な解に頼らない。
+- 期待出力: `gui_sound_escape.stderr` を c6024e9d の手書きの形に戻した。`escape_arg`・`escape_no_arg` の期待出力も手書き。
+  この機械ではビルドしないので、修正後の実際の出力とは CI で比べる。設計: 12-cirkalang.md §4.1 に一次近似の失敗で戻すことを書いた
+  (文書にした規則は変えないので ADR は要らない)。
