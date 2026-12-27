@@ -21,10 +21,25 @@ pub(crate) fn load_u16(b: &[u8]) -> u16 {
     }
 }
 
+/// The f32 element `idx` of `b` (0 if outside).
+pub(crate) fn load_f32_at(b: &[u8], idx: usize) -> f32 {
+    match idx.checked_mul(4).and_then(|s| b.get(s..)) {
+        Some(t) => load_f32(t),
+        None => 0.0,
+    }
+}
+
 /// Stores `v` in the first four bytes of `b` (nothing if `b` is shorter).
 pub(crate) fn store_f32(b: &mut [u8], v: f32) {
     if let Some(c) = b.first_chunk_mut::<4>() {
         *c = v.to_le_bytes();
+    }
+}
+
+/// Stores `v` as the f32 element `idx` of `b` (nothing if outside).
+pub(crate) fn store_f32_at(b: &mut [u8], idx: usize, v: f32) {
+    if let Some(t) = idx.checked_mul(4).and_then(|s| b.get_mut(s..)) {
+        store_f32(t, v);
     }
 }
 

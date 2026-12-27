@@ -2,6 +2,8 @@
 
 mod elem;
 mod half;
+mod kernels;
 mod kind;
+mod math;
 mod quant;
 mod support;

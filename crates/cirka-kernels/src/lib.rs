@@ -30,7 +30,9 @@ mod bytes;
 pub mod elem;
 pub mod error;
 pub mod half;
+pub mod kernels;
 pub mod kind;
+pub mod math;
 pub mod quant;
 
 pub use error::KernelError;
