@@ -20,6 +20,10 @@
 //! The ragged ends of the vector loops run the scalar kernels on the
 //! remaining bytes, which gives the scalar results there.
 
+// The kernels take the arguments of the scalar ones and of the entries
+// (§8.2), as `abi.rs` does.
+#![allow(clippy::too_many_arguments)]
+
 use core::arch::x86_64::*;
 
 use cirka_kernels::half::{f16_bits_to_f32, f32_to_f16_bits};
