@@ -49,11 +49,13 @@ fn overlap[implicit s : _](g : Vk.Gpu s, p : Vk.Pipeline s, firstFirst : Bool) -
 - [x] 修正
 
 - `Ev::prune_meta_var` と、単一化の中の枝刈り `Ev::prune` は、解の λ を落とす引数の最後の位置までにする。そのあとの引数は `?m'` にそのまま渡す (η 簡約した形)。`?m` は作られた文脈の変数より多くの引数に適用されることがある (`?m ?a`) が、解はそれらを取らない。
-- 守りとして `zonk` は、引数の型が `Term::Error` の λ (メタ変数の解) が `\x => f x` の形で残り、`f` が型の構成子 (データ型・基本型・変数を頭に持つ適用) で `x` を含まないとき、`f` に η 簡約する。`tt::unshift` (束縛を 1 つ取り除く) を足した。
+- `zonk` の守り (メタ変数の解の λ が引数の型 `Term::Error` のまま残ったときの η 簡約) は、レビューで外した。理由: (1) 頭が引数を持つ変数だと、`\x => f a x` を `f a` にすると、`f` が実行時の関数なら `f a` を先に評価する (発散やパニックで違いが出る)。`zonk` は型を持たないので、型の構成子と関数を区別できない。(2) 枝刈りの修正のあとは、どの試験もその枝に届かない。届かない守りは、次の内部エラーを ICE ではなく黙った書き換えにしてしまう。上の兄弟の形は、どれも枝刈りの修正だけで直る: 分ける変数はメタ変数の作られた文脈の変数で、`?m` が単独で現れる所は文脈の変数をすべて渡すので、解の λ がそれより多くなることはない (`else if` で 2 度目の枝刈りをしても、渡し続けた引数で足りる)。落とす変数が文脈より後の余分な引数の位置にある場合 (または `Ev::solve` が文脈より多い引数で解く場合) は、まだ ICE になりうるが、そうなる形は見つけていない。
 
 ## 試験
 
-- 単体試験 `statement_match_in_a_do_block_of_a_user_monad` (cirkalang-elab、`lib/cirkalang/core` で推敲): `Tagged s` (`s` を消去する添字に持つモナド) の文の `if`・`match`・組の `match`・`x <- if`・`_ <- if`・`else if` の鎖・`do` の枝・入れ子の `do`、と `Maybe` の文の `if`。`unshift_moves_free_variables_down` (`unshift`)。
+- 単体試験 `statement_match_in_a_do_block_of_a_user_monad` (cirkalang-elab、`lib/cirkalang/core` で推敲): `Tagged s` (`s` を消去する添字に持つモナド) の文の `if`・`match`・組の `match`・`x <- if`・`_ <- if`・`else if` の鎖・`do` の枝・入れ子の `do`、と `Maybe` の文の `if`。
+- 単体試験 `statement_if_with_branches_of_different_monads_is_a_type_error`: 文の `if` の 2 つの枝が `Tagged Int` と `Tagged Bool`、`Maybe` と `List` のとき、2 つめの枝に E1200 (位置つき) が出て、ICE にならない。
+- 単体試験 `pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments`: 単一化の中の枝刈り (`Ev::prune`) の側。`?m1 x0 x2 =? List (?m2 x0 x1 x2)` (`?m2` は `x0 x1` の文脈で作られ、`x2` にも適用されている) を解き、`?m2` の解を 2 つの引数で読み戻しても、λ や `<error>` が残らない。
 - 実行試験 `tests/cirkalang/run/v010/do_statement_match.cirka` (v2): 同じ形を両方の枝で実行する。`.stdout` は手書き (bless で確かめる)。
 
 ## 兄弟の形

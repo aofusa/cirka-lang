@@ -1726,22 +1726,9 @@ pub fn case_any(c: &Case, f: &mut impl FnMut(&Term) -> bool) -> bool {
 /// Shifts the variables of `t` with index `>= cutoff` by `by` (for moving
 /// a term under `by` new binders).
 pub fn shift(t: &Term, cutoff: u32, by: u32) -> Term {
-    shift_by(t, cutoff, i64::from(by))
-}
-
-/// Takes the binder `cutoff` away from `t`, which does not mention it
-/// (`term_mentions(t, cutoff)` is false): the variables above it move down
-/// by one (for η-reducing `\x => f x` to `f`).
-pub fn unshift(t: &Term, cutoff: u32) -> Term {
-    shift_by(t, cutoff, -1)
-}
-
-/// [`shift`] by `by`, which may be negative ([`unshift`]).
-fn shift_by(t: &Term, cutoff: u32, by: i64) -> Term {
-    let moved = |i: u32| u32::try_from(i64::from(i) + by).unwrap_or(i);
-    let s = |t: &Term, c: u32| Rc::new(shift_by(t, c, by));
+    let s = |t: &Term, c: u32| Rc::new(shift(t, c, by));
     match t {
-        Term::Var(i) if *i >= cutoff => Term::Var(moved(*i)),
+        Term::Var(i) if *i >= cutoff => Term::Var(i + by),
         Term::Var(_)
         | Term::Global(_)
         | Term::Type
@@ -1757,9 +1744,9 @@ fn shift_by(t: &Term, cutoff: u32, by: i64) -> Term {
             Term::Let(x.clone(), *m, s(a, cutoff), s(v, cutoff), s(b, cutoff + 1))
         }
         Term::Case(k) => Term::Case(Rc::new(Case {
-            scrut: shift_by(&k.scrut, cutoff, by),
-            ret: shift_by(&k.ret, cutoff, by),
-            default: k.default.as_ref().map(|d| shift_by(d, cutoff, by)),
+            scrut: shift(&k.scrut, cutoff, by),
+            ret: shift(&k.ret, cutoff, by),
+            default: k.default.as_ref().map(|d| shift(d, cutoff, by)),
             alts: k
                 .alts
                 .iter()
@@ -1777,22 +1764,22 @@ fn shift_by(t: &Term, cutoff: u32, by: i64) -> Term {
                                 .iter()
                                 .enumerate()
                                 .map(|(j, (x, m, ty))| {
-                                    (x.clone(), *m, shift_by(ty, cutoff + j as u32, by))
+                                    (x.clone(), *m, shift(ty, cutoff + j as u32, by))
                                 })
                                 .collect(),
                             refine: refine
                                 .iter()
                                 .map(|(ix, t)| {
-                                    let ix = if *ix >= cutoff + n { moved(*ix) } else { *ix };
-                                    (ix, shift_by(t, cutoff + n, by))
+                                    let ix = if *ix >= cutoff + n { ix + by } else { *ix };
+                                    (ix, shift(t, cutoff + n, by))
                                 })
                                 .collect(),
-                            body: shift_by(body, cutoff + n, by),
+                            body: shift(body, cutoff + n, by),
                         }
                     }
                     Alt::Lit { lit, body } => Alt::Lit {
                         lit: lit.clone(),
-                        body: shift_by(body, cutoff, by),
+                        body: shift(body, cutoff, by),
                     },
                 })
                 .collect(),

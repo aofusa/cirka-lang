@@ -5998,41 +5998,93 @@ fn main() -> IO () do {
     assert!(e.program.is_some(), "{:?}", codes(&e));
 }
 
-/// `unshift` takes away a binder that a term does not mention: the
-/// variables above it move down by one (the η-reduction of a meta's
-/// solution in `zonk`, BUG-0285).
+/// A statement `if` whose branches are actions of different monads, or of
+/// one monad at different indices, is a type error at the second branch
+/// (E1200 with its source position), not an internal error (BUG-0285).
 #[test]
-fn unshift_moves_free_variables_down() {
-    use std::rc::Rc;
-    use tt::*;
-    // \x => f x y   (f: index 3, y: index 2 under the binder; the
-    // variable of index 1 under it, 0 outside, is not mentioned)
-    let t = Term::Lam(
-        "x".into(),
-        Mult::Many,
-        Icit::Expl,
-        Rc::new(Term::Type),
-        Rc::new(Term::App(
-            Rc::new(Term::App(
-                Rc::new(Term::Var(3)),
-                Rc::new(Term::Var(0)),
-                Icit::Expl,
-            )),
-            Rc::new(Term::Var(2)),
-            Icit::Expl,
-        )),
+fn statement_if_with_branches_of_different_monads_is_a_type_error() {
+    let tagged = r#"data Tagged(s : Type, a : Type) { MkTagged (IO a); }
+
+fn runTagged[implicit s : _, implicit a : Type](x0 : Tagged s a) -> IO a {
+  match x0 {
+    MkTagged m => m;
+  }
+}
+
+impl[erased s : _] Functor (Tagged s) {
+  fn fmap(f, m) { MkTagged (fmap f (runTagged m)) }
+}
+
+impl[erased s : _] Monad (Tagged s) {
+  fn pure(x) { MkTagged (pure x) }
+  fn (>>=)(m, k) { MkTagged (runTagged m >>= \x => runTagged (k x)) }
+}
+
+fn sayInt(msg : String) -> Tagged Int () { MkTagged (putStrLn msg) }
+
+fn sayBool(msg : String) -> Tagged Bool () { MkTagged (putStrLn msg) }
+"#;
+    let cases = [
+        format!(
+            "{tagged}\nfn mixed(first : Bool) -> Tagged Int Int do {{\n  \
+             if (first) {{ sayInt \"a\" }} else {{ sayBool \"b\" }};\n  pure 1\n}}\n\n\
+             fn main() -> IO () {{ pure () }}\n"
+        ),
+        "fn mixed(b : Bool) -> Maybe Int do {\n  \
+         if (b) { Just () } else { [()] };\n  pure 1\n}\n\n\
+         fn main() -> IO () { pure () }\n"
+            .to_string(),
+    ];
+    for src in &cases {
+        let e = elab_core_v2(src);
+        assert!(e.program.is_none(), "accepted:\n{src}");
+        assert!(
+            e.diags.iter().any(|d| d.is_error()
+                && d.code.as_deref() == Some("E1200")
+                && !d.labels.is_empty()),
+            "{:?}",
+            codes(&e)
+        );
+        assert!(
+            !e.diags.iter().any(|d| d.message.contains("TT Lint")),
+            "{:?}",
+            codes(&e)
+        );
+    }
+}
+
+/// Pruning in the renaming of a solution (`Ev::prune`): `?m1 x0 x2 =? List
+/// (?m2 x0 x1 x2)`, where `?m2` was made in the context `x0 x1` and is
+/// applied to `x2` too. `x1` is out of the scope of `?m1`, so `?m2 :=
+/// \y0 y1 => ?m3 y0` and `?m1 := \a b => List (?m3 a b)`: the solution of
+/// `?m2` does not take `x2`, which it passes on to `?m3`. Read back with the
+/// two variables of its context, it is `?m3 x0`, with no lambda whose
+/// parameter has no type (it was `\y2 => ?m3 x0 y2`, BUG-0285).
+#[test]
+fn pruning_in_a_renaming_leaves_no_lambda_for_extra_arguments() {
+    use tt::{Elim, Head, Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let (m1, m2) = (metas.fresh(), metas.fresh());
+    let spine = |ls: &[u32]| -> Vec<Elim> {
+        ls.iter()
+            .map(|&l| Elim::App(Val::var(l), Icit::Expl))
+            .collect()
+    };
+    let lhs = Val::Neutral(Head::Meta(m1), spine(&[0, 2]));
+    let inner = Val::Neutral(Head::Meta(m2), spine(&[0, 1, 2]));
+    let rhs = Val::Data(g("Prelude.List"), vec![(inner, Icit::Expl)]);
+    assert!(ev.unify(3, &lhs, &rhs).is_ok());
+    assert!(ev.unify(3, &lhs, &rhs).is_ok(), "not equal once solved");
+    let sol = metas.get(m2).expect("?m2 is solved by pruning");
+    let args = vec![(Val::var(0), Icit::Expl), (Val::var(1), Icit::Expl)];
+    let read = ev.quote(3, &ev.apply_all(sol, args));
+    assert!(
+        !tt::term_any(&read, &mut |t| matches!(t, Term::Lam(..) | Term::Error)),
+        "{read:?}"
     );
-    let s = unshift(&t, 0);
-    let Term::Lam(_, _, _, _, b) = &s else {
-        panic!("{s:?}")
-    };
-    let Term::App(f, y, _) = &**b else {
-        panic!("{b:?}")
-    };
-    assert_eq!(**y, Term::Var(1));
-    let Term::App(g, x, _) = &**f else {
-        panic!("{f:?}")
-    };
-    assert_eq!(**x, Term::Var(0));
-    assert_eq!(**g, Term::Var(2));
 }
