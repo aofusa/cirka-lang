@@ -1,0 +1,6 @@
+error[E0303]: linear variable `u` is used more than once
+  --> tests/cirkalang/fail/dense/unique_after_write.cirka:11:67
+   |
+11 |     (v, n) => n + D.length (freeze v) + D.length (freeze (D.write u 1 2.0));
+   |                                                                   ^
+   = help: use it only once, or make it shareable with `freeze`

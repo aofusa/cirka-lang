@@ -1,0 +1,17 @@
+-- A raw write out of range through `thaw` of a shared array (FEAT-0328,
+-- 19-dense-simd.md §4.5, §8.3): the runtime checks the index and stops the
+-- program with `dense: out of bounds` (exit code 1) before it touches
+-- memory. CirkaLang has no `catch` until FEAT-0302; dense_thaw_failed has
+-- the checked form, which keeps the program running.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0]);
+  print (D.toList x);
+  let y = freeze (D.write (D.thaw x) 2 9.0);
+  print (D.toList y);
+  print (D.toList x)
+}

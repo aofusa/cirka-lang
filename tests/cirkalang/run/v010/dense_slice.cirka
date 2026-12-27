@@ -1,0 +1,178 @@
+-- Slices, matrices and rows of dense arrays (FEAT-0328, 19-dense-simd.md
+-- §4.4, §4.5, §5.5): ranges checked in the library with the errors of
+-- `DenseError`, the overflow of the extent of a matrix, whole blocks of a
+-- quantized kind, value semantics after a write to the original of a
+-- slice, `lend` (a read of a unique array that does not consume it, and a
+-- value taken out of the loan that does not see a later write), the
+-- borrowed functions, and `tryNew` (`Made`) and `tryWrite` (`Out`).
+module Main;
+
+import Data.Borrow;
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Q8_0, DenseError, MadeOk, NotMade, Done, Failed, (!));
+
+fn three(k : Int) -> Unique (Dense F32) { D.fromList [1.0, 2.0, toFloat k] }
+
+fn showSlice(r : Result DenseError (D.Slice F32)) -> String {
+  match r {
+    Ok s => show (D.sliceToList s);
+    Err e => show e;
+  }
+}
+
+fn sliceLen[implicit a : Type](r : Result DenseError (D.Slice a)) -> String {
+  match r {
+    Ok s => show (D.sliceStart s) ++ "+" ++ show (D.sliceLength s);
+    Err e => show e;
+  }
+}
+
+fn showRow(r : Result DenseError (D.Mat F32), i : Int) -> String {
+  match r {
+    Ok m => showSlice (D.row m i);
+    Err e => show e;
+  }
+}
+
+fn rowLen[implicit a : Type](r : Result DenseError (D.Mat a), i : Int) -> String {
+  match r {
+    Ok m => sliceLen (D.row m i);
+    Err e => show e;
+  }
+}
+
+fn showMat(r : Result DenseError (D.Mat F32)) -> String {
+  match r {
+    Ok m => show [D.matStart m, D.matRows m, D.matCols m, D.matStride m];
+    Err e => show e;
+  }
+}
+
+-- A write to the original of a slice copies it: the slice keeps the old
+-- elements, also when the slice is the only other reference.
+fn writeOriginal(a : Dense F32, s : D.Slice F32) -> String {
+  let b = freeze (D.write (D.thaw a) 1 20.0);
+  show (D.toList b) ++ " " ++ show (D.sliceToList s)
+}
+
+fn sliceThenWrite(k : Int) -> String {
+  let a : Dense F32 = freeze (three k);
+  match D.slice a 1 2 {
+    Ok s => writeOriginal a s;
+    Err e => show e;
+  }
+}
+
+-- The same in one body.
+fn sliceThenWriteInline(k : Int) -> String {
+  let a : Dense F32 = freeze (three k);
+  let r = D.slice a 0 3;
+  let b = freeze (D.write (D.thaw a) 0 50.0);
+  show (D.toList b) ++ " " ++ showSlice r
+}
+
+-- `lend` reads without consuming; the array comes back writable.
+fn lendRead(k : Int) -> String {
+  match D.lend (three k) (\x => x ! 1) {
+    (u, v) => show v ++ " " ++ show (D.toList (freeze (D.write u 1 9.0)));
+  }
+}
+
+-- A value taken out of the loan does not see the later write.
+fn lendKeep(k : Int) -> String {
+  match D.lend (three k) (\x => x) {
+    (u, kept) => show (D.toList (freeze (D.write u 0 7.0))) ++ " " ++ show (D.toList kept);
+  }
+}
+
+-- A slice taken out of the loan does not see it either.
+fn lendSlice(k : Int) -> String {
+  match D.lend (three k) (\x => D.slice x 1 2) {
+    (u, r) => show (D.toList (freeze (D.write u 2 8.0))) ++ " " ++ showSlice r;
+  }
+}
+
+-- Swaps the first and the last element through a borrow.
+fn swapEnds(lin u : Unique (Dense F32)) -> (Unique (Dense F32), Int) {
+  borrow u as a do {
+    n <- D.lengthB a;
+    x <- D.readB a 0;
+    y <- D.readB a (n - 1);
+    D.writeB a 0 y;
+    D.writeB a (n - 1) x;
+    D.modifyB a 1 (\v => v * 10.0);
+    pure n
+  }
+}
+
+fn borrowed(k : Int) -> String {
+  match swapEnds (three k) {
+    (u, n) => show n ++ " " ++ show (D.toList (freeze u));
+  }
+}
+
+fn showMade[implicit a : Type](lin r : D.Made a) -> String {
+  match r {
+    MadeOk u => show (D.length (freeze u));
+    NotMade e => show e;
+  }
+}
+
+-- An error of `tryWrite` gives the array back unchanged.
+fn tryAt(x : Dense F32, i : Int) -> String {
+  match D.tryWrite (D.thaw x) i 9.0 {
+    Done u => "done " ++ show (D.toList (freeze u));
+    Failed e u => show e ++ " " ++ show (D.toList (freeze u));
+  }
+}
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+  putStrLn (showSlice (D.slice x 1 3));
+  putStrLn (showSlice (D.slice x 6 0));
+  putStrLn (showSlice (Ok (D.whole x)));
+  putStrLn (showSlice (D.slice x 4 3));
+  putStrLn (showSlice (D.slice x (0 - 1) 2));
+  putStrLn (showSlice (D.slice x 2 (0 - 1)));
+  putStrLn (showSlice (D.slice x 9223372036854775807 2));
+  putStrLn (showSlice (D.slice x 2 9223372036854775807));
+  let z : Dense F32 = freeze (D.new 64);
+  let q : Dense Q8_0 = freeze (D.quantize z);
+  putStrLn (sliceLen (D.slice q 32 32));
+  putStrLn (sliceLen (D.slice q 1 31));
+  putStrLn (sliceLen (D.slice q 0 16));
+  putStrLn (sliceLen (D.slice q 32 64));
+  putStrLn (showRow (D.mat x 0 2 3 3) 1);
+  putStrLn (showRow (D.mat x 1 2 2 3) 1);
+  putStrLn (showRow (D.mat x 0 3 2 2) 0);
+  putStrLn (showMat (D.mat x 0 2 3 3));
+  putStrLn (showRow (D.mat x 0 2 3 3) 2);
+  putStrLn (showRow (D.mat x 0 2 3 3) (0 - 1));
+  putStrLn (showMat (D.mat x 0 2 3 2));
+  putStrLn (showMat (D.mat x 0 (0 - 1) 3 3));
+  putStrLn (showMat (D.mat x (0 - 1) 2 3 3));
+  putStrLn (showMat (D.mat x 1 2 3 3));
+  putStrLn (showMat (D.mat x 0 0 5 1));
+  putStrLn (showMat (D.mat x 0 4611686018427387904 2 4));
+  putStrLn (showMat (D.mat x 0 2 2 9223372036854775806));
+  putStrLn (showMat (D.mat x 6 1 0 0));
+  putStrLn (rowLen (D.mat q 0 2 32 32) 1);
+  putStrLn (rowLen (D.mat q 0 2 16 32) 0);
+  putStrLn (rowLen (D.mat q 1 1 32 32) 0);
+  putStrLn (sliceThenWrite 3);
+  putStrLn (sliceThenWriteInline 3);
+  putStrLn (lendRead 3);
+  putStrLn (lendKeep 3);
+  putStrLn (lendSlice 3);
+  putStrLn (borrowed 3);
+  putStrLn (showMade (D.tryNew 4 : D.Made F32));
+  putStrLn (showMade (D.tryNew 0 : D.Made F32));
+  putStrLn (showMade (D.tryNew (0 - 1) : D.Made F32));
+  putStrLn (showMade (D.tryNew 4611686018427387904 : D.Made F32));
+  putStrLn (showMade (D.tryNew 64 : D.Made Q8_0));
+  putStrLn (showMade (D.tryNew 33 : D.Made Q8_0));
+  putStrLn (tryAt x 0);
+  putStrLn (tryAt x 6);
+  putStrLn (tryAt x (0 - 1));
+  print (D.toList x)
+}
