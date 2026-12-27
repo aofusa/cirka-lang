@@ -26,7 +26,10 @@ U7 (19-dense-simd.md §10)。
 
 - [x] `sgemm` と `Q4_0` の積で、CirkaLang の版の速さが Rust・C の `-O3` の版の 0.9 倍以上 (同じ CI の走者で計測。実行 52144046127 で満たした)
 - [ ] 既存のプログラムの IR と `ci-bench` が回帰しない
+  - IR: `tests/ir_hashes.rs` の `ir_hashes` (`#[ignore]`、`misc` で `ci-filter: --release -- --ignored ...` を付けたときだけ動く)。`bench/dense/*/main.cirka` の群を足したので、既存のプログラムは b7cec28c と比べる。`ci-bench` は `scripts/ci-plan.py` の制御行でジョブ `bench` が動かす。<<P1>>
+  - この項は CI の結果が要るので、チェックしない。
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+  - 試験: `tests/bench.rs` の `bench_programs` (`bench/dense/*/check` を MIR インタプリタとネイティブ、Rust・C の版で確かめる。`misc`、`#[ignore]` なし。Rust・C の版は、コンパイラが動かせないと飛ばし、AVX2 のない走者でも飛ばす。CI の走者は AVX2 を持つ)、`tests/cross_build.rs` の `ci_dense_bench_runs_the_bench_job` (制御行 `ci-dense-bench`、`misc`)、`tests/ir_hashes.rs` の群 (上の項)。<<FULL>>
 
 ## メモ
 

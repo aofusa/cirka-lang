@@ -21,13 +21,18 @@
   - [x] `rmsnorm`・`softmax` (最大値を引く、自前の `exp`)・`rope` (隣り合う 2 要素を回す GGML の通常の形)・f16/bf16 の一括の変換 (F16C)
   - [x] 試験: 19-dense-simd.md §9.2 の SIMD とスカラーの比較 (一致するものはビット単位、FMA のものは §7.3 の上限、−128 を含む生のブロック)
 - [x] U6 arm64: 基本の NEON の版 (`sgemm` は 8×12、量子化の内積は `vmull_s8`・`vpadalq_s16`。U5 と同じ試験、−128 を含む)。`ci-cross: macos-runtime` でコンパイルを確かめ、遠隔の Mac が使えれば実行も (`scripts/mac-run-tests.sh`)
-- [ ] Phase 4 のカーネルはスレッド 1 つ (複数のスレッドは後の作業)
+- [x] Phase 4 のカーネルはスレッド 1 つ (複数のスレッドは後の作業)
+  - 19-dense-simd.md §8.6: カーネルは呼んだスレッドだけで動き、スレッドもロックも作らない (状態は検出の結果だけ)。計測もスレッド 1 つ (§10、`bench/dense/run.sh` は `taskset -c` で固定)。設計の文でこの項は満たすので、チェックした。検出が複数のスレッドから同時でも一度だけになることは `dense::tests::the_detection_is_race_free` (`runtime` の TSan の段)。
 
 ## 受け入れ条件
 
 - [ ] SIMD の版とスカラーの版が、乱数の入力 (固定の種)・端数の長さ・揃っていない先頭で一致する (f32 の許す誤差は設計に書く)
+  - `crates/cirka-runtime/src/dense/tests.rs` の群 (`runtime` の段、debug と release。入力は固定の種の `Rng`、長さは 0〜67・127・128・129・1000・4099 (`simd_lengths`)、先頭は 64 バイト境界から 0〜7 要素ずらす、端の値を含む): ビット単位は `simd_element_wise_kernels_match_the_scalar_ones`・`simd_rmsnorm_and_rope_match_the_scalar_ones`・`simd_conversions_match_the_scalar_ones`・`simd_exp_matches_the_scalar_exp`・`the_integer_f16_conversions_of_the_neon_kernels_match_the_scalar_ones` (arm64 の経路)、§7.3 の上限は `simd_dot_is_within_the_bound`・`simd_gemv_is_within_the_bound`・`simd_gemm_is_within_the_bound`、−128 を含む生のブロックは `simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128`、範囲は `non_finite_inputs_stay_inside_their_ranges`。
+  - どれも `#[ignore]` ではなく、AVX2 のない走者では飛ばす。CI は走者が AVX2 を持つので、`.github/workflows/ci.yml` の `runtime` の段が、群ごとに `[dense-simd] SIMD comparison ran: avx2 (<群>)` の行を求め、`skipped` の行があれば失敗にする。`the_kernels_are_simd_on_this_runner` が `kernelPath` を確かめる。AVX-512 は使わないので、AVX-512 のない走者で変わらない。f32 の許す誤差は 19-dense-simd.md §7.3。
+  - 通ることは <<FULL>> で確かめる。arm64 の実行は U6 のメモ (遠隔の Mac で 35 passed)。
 - [x] arm64 の版が macOS のクロスビルドで通る (実行は遠隔の Mac を使えるときだけ)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+  - 試験は U5・U6 のメモのとおり (`dense/tests.rs` の SIMD の群、`cpu.rs` の値の解釈の単体)。<<FULL>> の後にチェックする。
 
 ## メモ
 
