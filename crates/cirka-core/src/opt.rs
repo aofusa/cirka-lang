@@ -2578,7 +2578,9 @@ impl Simp<'_> {
                 return;
             }
             n += 1;
-            if n < limit
+            // At `n == limit` the body still counts: the result must not
+            // pass as within the limit without it.
+            if n <= limit
                 && let Expr::Global(g) = x
                 && let Some(body) = self.inl.get(g)
             {
