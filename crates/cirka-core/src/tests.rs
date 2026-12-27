@@ -4507,11 +4507,13 @@ fn case_of_case_copies_of_conjunctions_are_bounded() {
 #[test]
 fn case_of_case_copies_follow_the_body_to_workers() {
     // The chain of string tests in a function that worker/wrapper splits
-    // (strict in a boxed `Int`) and CPR splits again (it returns a
+    // (strict in a boxed `Int`) and CPR may split again (it returns a
     // product): the worker and its own worker take the copies of the body
     // with it, so the steps the first binding refused stay refused, and
     // the wrapper holds none (BUG-0281). The bound holds for the sum over
-    // every binding made from `pick`.
+    // every binding made from `pick`. `pick` calls itself from its default,
+    // so it is a loop breaker: neither it nor its worker is inlined into
+    // `main` (a worker called once, by its inlined wrapper, would be).
     let chain = |first: usize, n: usize, default: &str| {
         let mut e = default.to_string();
         for k in (first..first + n).rev() {
@@ -4536,12 +4538,20 @@ fn case_of_case_copies_follow_the_body_to_workers() {
              (case (pick (extern key) (con I# () (extern arg))) (q Two) Int#
                ((Two c d) (prim sub c d)))))",
         chain(10, 6, "(con Two () 0 m)"),
-        chain(0, 10, "(more s m)"),
+        chain(
+            0,
+            10,
+            "(case m (z Int#) Two (0 (more s m)) (_ (pick s (con I# () (prim sub m 1)))))"
+        ),
     );
     let before = parse_program(FileId(0), &src).unwrap();
     let start = total_size(&before);
-    let p = optimized(&src);
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     let total = total_size(&p);
+    assert!(st.worker_wrapper >= 1, "{st:?}");
     assert!(
         p.binds.iter().any(|b| b.name.starts_with("pick$")),
         "{}",
