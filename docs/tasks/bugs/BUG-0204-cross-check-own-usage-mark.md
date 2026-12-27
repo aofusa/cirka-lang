@@ -1,6 +1,6 @@
 # BUG-0204: クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: BUG-0203 の修正の独立レビュー (2026-12-25、a9051907)
 - 関連: FEAT-0053, BUG-0203
@@ -48,3 +48,12 @@ BUG-0203 の修正は、実際に起きた入れ替わり (もう一方の文を
   新しい試験: `the_checker_finds_a_slice_with_no_usage_text`、`the_checker_finds_a_fat_entry_past_the_end_of_the_file`、
   `the_checker_accepts_fat64_and_thin_files_with_their_own_text` (`the_checker_finds_a_slice_of_the_other_compiler` も自分の文を持つ部品に直した)。
   未了: CI の misc シャードと `cross-macos` (実際の universal2 の成果物が新しい規則を通ること) の確認、状態を `done` にすること。
+- レビュー (review 35) の指摘で、長さ 0 の項とファイルを超える項を別の文にした (bfebffbd)。
+- 実際の成果物: CI の `cross-macos` (run 51787384315、2026-12-25) の `cirka`・`achc` を新しい検査に通した。どちらも通り、4 つのスライスが
+  どれも自分の使い方の文だけを持つ (もう一方の文はない)。fat の項はすべてファイルの中にある。コンパイラは変えていないので、
+  クロスビルドはやり直していない。
+- CI (2026-12-27):
+  - run 52052227818 (bfebffbd、lint・misc): fmt・clippy が通り、misc は 170 件が通って 1 件が失敗した。書き直した
+    `the_checker_finds_a_slice_of_the_other_compiler` が両方のスライスを入れ替えていたので、検査が先に x86_64 のスライスを報告した。
+    BUG-0203 と同じく arm64 のスライスだけを入れ替える形に戻した (c7ff849c)。
+  - run 52054958667 (c7ff849c、lint と misc の `the_checker`): fmt・clippy・検査の試験 11 件が通る。
