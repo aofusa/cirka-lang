@@ -2355,7 +2355,7 @@ fn write_gui_samples(tests: &Path) {
     std::fs::create_dir_all(&gui).unwrap();
     let exe = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]);
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
-        std::fs::write(gui.join(format!("{name}.exe")), &exe).unwrap();
+        std::fs::write(gui.join(format!("{name}.exe")), exe.as_slice()).unwrap();
     }
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
 }
