@@ -529,15 +529,16 @@ AGENTS.md §7 は、実行テストのネイティブのプログラムが valgr
   - 環境変数: `CIRKA_ALLOC=system`、`CIRKA_VALGRIND=1`、`CIRKA_TEST_CASE_TIMEOUT` は既定の 1800 秒の 10 倍 (18000 秒)。これらは計画の表 (`matrix` の `valgrind`) から該当のジョブにだけ付き、動かさないときは設定しない (空の値は `ci-docker.sh` が渡さない)。
   - ジョブの `timeout-minutes` は 10 倍にし、GitHub の上限の 360 分で止める。全ジョブを動かすと長いので、`ci-shards` で絞る。
   - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
-- `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがなければ、ケース 0 件で通る (名前の綴りを確かめる)。
+- `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがジョブ全体で 1 つもなければ失敗にする (下の「何も走らなかった実行」)。
   例: `ci-memcheck: 1`、`ci-cases: net_tls_`、`ci-shards: cirkalang-run`。
 - `-- memcheck: skip` のテスト (`tests/cirkalang/run/v005/os_tool.cirka`・`async.cirka` など。理由は次のコメント行) は、意図して valgrind を通さず、スキップの行も出さない。`Counts` の禁止リストの `memcheck skipped` は apps のハーネス (`tests/apps.rs`: valgrind がないときの行) のためで、変えない。memcheck の実行では、さらに memcheck の自己テスト (`valgrind_wrapper_reports_memory_errors`) の `valgrind cannot run`・`cannot build the probe` のスキップも禁止する。
 - valgrind が失敗にしたケースは、失敗の本文 (`=== FAIL` のブロック) に valgrind の報告 (標準エラーの全文) を載せ、同じものを失敗の成果物 `_build/test-failures/<スイート>/<ケース>/valgrind.txt` に残す。
 - 何も走らなかった実行は通さない (`Counts` のステップ。`scripts/test-counts.py` の `--require-cases`・`--require-valgrind`):
   - `ci-cases` を付けた実行は (`apps` は自分のハーネスが絞り込みを読まないので対象外)、ジョブの全体でケースが 1 つも走らなければ (passed + failed が 0)、絞り込みの文字列を示して失敗にする。スイートごとではなくジョブごとに数える (`net_tls_` は cirkalang の run のケースにだけ合い、fail や verify のスイートは 0 件で正しい)。
   - memcheck の実行は、`achc-run`・`achc-diff`・`cirkalang-run`・`misc` のジョブで、valgrind を通ったネイティブの実行が 1 つもなければ失敗にする (すべて `-- memcheck: skip`、インタプリタだけ、TSan のビルドのとき)。`apps` は memcheck の実行の対象にしない (自分のハーネスが常に valgrind を動かす)。
-  - ハーネスは、memcheck の実行のスイートごとに `[スイート] memcheck: <n> native runs under valgrind` を出す。valgrind を通らなかった (通ったネイティブの実行が 0 の) 成功のケースには `[スイート] memcheck: left out <ケース>: <理由>` を 1 行出す (理由は `memcheck: skip`・`ThreadSanitizer build`・`no native run (interpreter only)`)。これらの行に `skipped` は含めないので、禁止リストには触れない。ジョブの要約が一覧にする。
+  - ハーネスは、memcheck の実行のスイートごとに `[スイート] memcheck: <n> native runs under valgrind` を出す。valgrind を通らなかった (通ったネイティブの実行が 0 の) 成功のケースには `[スイート] memcheck: left out <ケース>: <理由>` を 1 行出す (理由は `memcheck: skip`・`ThreadSanitizer build`・`no counted native run (interpreter only, or the suite runs its own programs)`。ドライバ・bindgen・targets のスイートが自分で動かすプログラムは数えない。`tests/ffi_examples.rs` は valgrind で動かす 1 件を `note_valgrind_run` で数える)。valgrind を通った実行が 0 のスイートは、ケースごとの行の代わりに `[スイート] memcheck: left out all <n> cases: <理由>` を 1 行だけ出す (構文だけのスイートでログが埋まらないように。`ci-cases` のときはケースごとの行を残す)。要約の一覧は 100 件で切り、残りは `... and <n> more` と出すこれらの行に `skipped` は含めないので、禁止リストには触れない。ジョブの要約が一覧にする。
   - テスト: `tests/cross_build.rs` の `test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs`・`ci_memcheck_requires_runs_under_valgrind_in_the_counted_shards`。
+- 限界: シグナルで死んだプログラムは終了コード 97 にならないので、プログラムが死ぬことを期待するケースでは valgrind のエラーが隠れる。今の実行テストが期待する終了コードは 0・1・3 だけである。
 - 検出の証明: `tests/harness_selftest.rs` の `valgrind_wrapper_reports_memory_errors` は、解放後の読みを含む C のプログラムを `valgrind_command` で動かし、終了コード 97 と `Invalid read` の報告を確かめる (`misc` のジョブ)。
 
 ## 7. 遠隔環境での GUI 検証 (任意)

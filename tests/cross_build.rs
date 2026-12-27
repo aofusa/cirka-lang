@@ -950,6 +950,37 @@ fn test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs() {
         &["--require-valgrind"],
     );
     assert!(!ok);
+    // The one-line form of a suite with no run under valgrind counts all its
+    // cases, and the left-out lines of either form are no skips.
+    let all = "[cirkalang-parse] 5 passed, 0 failed, 0 skipped\n\
+               [cirkalang-parse] memcheck: left out all 5 cases: no counted native run (interpreter only, or the suite runs its own programs)\n\
+               [cirkalang-parse] memcheck: 0 native runs under valgrind\n\
+               [cirkalang-run] 1 passed, 0 failed, 0 skipped\n\
+               [cirkalang-run] memcheck: 2 native runs under valgrind\n";
+    assert!(
+        counts(
+            all,
+            &[forbid.as_slice(), ["--require-valgrind"].as_slice()].concat()
+        )
+        .0
+    );
+    let (_, json) = {
+        let dir = fresh("counts-left-out");
+        let path = dir.join("shard.log");
+        std::fs::write(&path, all).unwrap();
+        let r = Command::new("python3")
+            .arg("-I")
+            .arg(root().join("scripts/test-counts.py"))
+            .arg(&path)
+            .output()
+            .unwrap();
+        (
+            r.status.success(),
+            String::from_utf8_lossy(&r.stdout).into_owned(),
+        )
+    };
+    assert!(json.contains("@harness-left-out\t5"), "{json}");
+    assert!(json.contains("@harness-valgrind-runs\t2"), "{json}");
     // Without the options, the same logs pass.
     assert!(counts(none, &[]).0);
 }

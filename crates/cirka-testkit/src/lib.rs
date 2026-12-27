@@ -512,7 +512,8 @@ where
                 rep.valgrind_runs += runs;
                 if under_valgrind() && runs == 0 {
                     let why = if why.is_empty() {
-                        "no native run (interpreter only)".to_string()
+                        "no counted native run (interpreter only, or the suite runs its own programs)"
+                            .to_string()
                     } else {
                         why.join("; ")
                     };
@@ -547,9 +548,29 @@ where
     // scripts/test-counts.py reads the count. No line says `skipped`: these
     // are not skips of a required configuration.
     if under_valgrind() {
-        for (n, why) in &rep.left_out {
-            let line = format!("[{suite}] memcheck: left out {n}: {why}\n");
+        // A suite with no run under valgrind (the syntax-only suites) says
+        // so once, unless a case filter is set: then each case is named.
+        if rep.valgrind_runs == 0
+            && !rep.left_out.is_empty()
+            && std::env::var_os("CIRKA_TEST_FILTER").is_none_or(|f| f.is_empty())
+        {
+            let mut whys: Vec<&str> = Vec::new();
+            for (_, why) in &rep.left_out {
+                if !whys.contains(&why.as_str()) {
+                    whys.push(why);
+                }
+            }
+            let line = format!(
+                "[{suite}] memcheck: left out all {} cases: {}\n",
+                rep.left_out.len(),
+                whys.join("; ")
+            );
             eprint!("{line}");
+        } else {
+            for (n, why) in &rep.left_out {
+                let line = format!("[{suite}] memcheck: left out {n}: {why}\n");
+                eprint!("{line}");
+            }
         }
         let line = format!(
             "[{suite}] memcheck: {} native runs under valgrind\n",

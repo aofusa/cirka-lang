@@ -101,8 +101,12 @@
 #                            <n> native runs under valgrind` and, for each
 #                            passed case with no run under valgrind, `[suite]
 #                            memcheck: left out <case>: <why>` (`memcheck:
-#                            skip`, ThreadSanitizer build, or no native run:
-#                            interpreter only); the job summary lists them.
+#                            skip`, ThreadSanitizer build, or no counted
+#                            native run: interpreter only, or the suite runs
+#                            its own programs); a suite with no run under
+#                            valgrind prints one `left out all <n> cases:
+#                            <why>` line instead, unless ci-cases is set; the
+#                            job summary lists them.
 #                            A shard of achc-run, achc-diff, cirkalang-run or
 #                            misc with 0 runs under valgrind fails. `apps` is
 #                            not run under ci-memcheck (its harness always

@@ -37,7 +37,11 @@ Options:
                            [suite] memcheck: left out <case>: <why>
                        (one line for each passed case with no run under
                        valgrind: `memcheck: skip`, a ThreadSanitizer build,
-                       or no native run). `left out` lines are no skips.
+                       or no counted native run: interpreter only, or the
+                       suite runs its own programs). A suite with no run
+                       under valgrind prints one `left out all <n> cases:
+                       <why>` line instead, unless a case filter is set.
+                       `left out` lines are no skips.
 Exit status: 1 when a test failed, an expectation or a forbidden skip does
 not hold.
 """
@@ -58,6 +62,7 @@ RESULT = re.compile(
 CASES = re.compile(r"^\[[^\]]+\] (\d+) passed, (\d+) failed, (\d+) skipped\s*$")
 # The harness's memcheck lines (FEAT-1047).
 VALGRIND_RUNS = re.compile(r"^\[[^\]]+\] memcheck: (\d+) native runs under valgrind\s*$")
+LEFT_OUT_ALL = re.compile(r"^\[[^\]]+\] memcheck: left out all (\d+) cases: (.*)$")
 LEFT_OUT = re.compile(r"^\[[^\]]+\] memcheck: left out (.*)$")
 LIST_TEST = re.compile(r": (test|benchmark)$")
 # libtest writes `test NAME ... `, the result word and the newline separately,
@@ -88,6 +93,7 @@ class Counts:
         self.cases = [0, 0, 0]
         self.valgrind_runs = None  # None: no memcheck line in the logs
         self.left_out = []
+        self.left_out_n = 0  # cases left out (an `all <n>` line counts n)
 
     def add(self, key, passed, failed, ignored, filtered):
         c = self.bins.setdefault(key, [0, 0, 0, 0])
@@ -126,9 +132,15 @@ def read_log(path, counts, skip_lines):  # noqa: C901
             if m:
                 counts.valgrind_runs = (counts.valgrind_runs or 0) + int(m.group(1))
                 continue
+            m = LEFT_OUT_ALL.match(line)
+            if m:
+                counts.left_out.append(f"all {m.group(1)} cases: {m.group(2)}")
+                counts.left_out_n += int(m.group(1))
+                continue
             m = LEFT_OUT.match(line)
             if m:
                 counts.left_out.append(m.group(1))
+                counts.left_out_n += 1
                 continue
             m = CASES.match(line)
             if m:
@@ -169,7 +181,7 @@ def render_plain(counts):
     rows.append("@harness-cases\t%d\t%d\t%d" % tuple(counts.cases))
     if counts.valgrind_runs is not None:
         rows.append(f"@harness-valgrind-runs\t{counts.valgrind_runs}")
-        rows.append(f"@harness-left-out\t{len(counts.left_out)}")
+        rows.append(f"@harness-left-out\t{counts.left_out_n}")
     return "\n".join(rows) + "\n"
 
 
@@ -188,13 +200,17 @@ def render_markdown(counts, problems):
     )
     for s in counts.skip_lines[:20]:
         out.append(f"- `{s}`")
+    if len(counts.skip_lines) > 20:
+        out.append(f"- ... and {len(counts.skip_lines) - 20} more")
     if counts.valgrind_runs is not None:
         out.append(
             f"Under valgrind: {counts.valgrind_runs} native runs; "
-            f"{len(counts.left_out)} cases left out:"
+            f"{counts.left_out_n} cases left out:"
         )
         for s in counts.left_out[:100]:
             out.append(f"- `{s}`")
+        if len(counts.left_out) > 100:
+            out.append(f"- ... and {len(counts.left_out) - 100} more")
     for p in problems:
         out.append(f"- **{p}**")
     return "\n".join(out) + "\n"
@@ -233,7 +249,8 @@ def main():
     if a.require_valgrind and not counts.valgrind_runs:
         problems.append(
             "ci-memcheck: no native run went through valgrind in this shard"
-            " (every matched case is `memcheck: skip`, interpreter only or a"
+            " (every matched case is `memcheck: skip`, interpreter only (or the suite"
+            " runs its own programs, which are not counted) or a"
             " ThreadSanitizer build, or no case matched)"
         )
     if a.expect:

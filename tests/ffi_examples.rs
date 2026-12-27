@@ -223,6 +223,8 @@ fn c_to_cirka_valgrind() -> CaseResult {
     let mut cmd = valgrind_command(&out.join("main_static"));
     cmd.env("CIRKA_ALLOC", "system");
     let r = run_program(cmd, "valgrind main_static")?;
+    // On the case's own thread: the suite's count of runs under valgrind.
+    cirka_testkit::note_valgrind_run();
     if let Some(report) = valgrind_errors(&r) {
         return Err(format!("valgrind reported errors:\n{report}"));
     }
