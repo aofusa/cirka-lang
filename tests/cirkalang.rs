@@ -4042,6 +4042,137 @@ fn vulkan_shader_copies_match_the_library() {
     }
 }
 
+/// `lib/cirkalang/gui/sdl/layout_check.c` and the SDL3 constants of the
+/// library agree (docs/design/21-gui-input-audio.md §8.2, FEAT-0335): each
+/// `CHECK(<expr>, <number>, "<Module>.<name>");` of the C file names a
+/// `fn <name>() -> Int { <number> }` of that module with the same number,
+/// and every constant of `Gui.Sdl.Decode` and `Gui.Sdl.Sys` and every key,
+/// modifier, button, pad and axis constant of `Gui` has a `CHECK`. A name
+/// on one side only fails, in both directions. The cross builds compile
+/// the C file against SDL3's headers; this test needs neither SDL3 nor a
+/// C compiler.
+#[test]
+fn gui_sdl_layout_check_matches_the_library() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let root = repo_root().join("lib/cirkalang/gui");
+    // The `fn <name>() -> Int { <number> }` lines of a module.
+    let constants = |module: &str| -> BTreeMap<String, i64> {
+        let path = root.join(format!("{}.cirka", module.replace('.', "/")));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let mut out = BTreeMap::new();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("fn ") else {
+                continue;
+            };
+            let Some((name, rest)) = rest.split_once("() -> Int { ") else {
+                continue;
+            };
+            let Some(number) = rest.strip_suffix(" }") else {
+                continue;
+            };
+            if let Ok(n) = number.parse::<i64>() {
+                let old = out.insert(name.to_string(), n);
+                assert!(old.is_none(), "{module}.{name} is defined twice");
+            }
+        }
+        out
+    };
+    let modules = ["Gui", "Gui.Sdl.Decode", "Gui.Sdl.Sys"];
+    let defined: BTreeMap<&str, BTreeMap<String, i64>> =
+        modules.iter().map(|m| (*m, constants(m))).collect();
+    let c = std::fs::read_to_string(root.join("sdl/layout_check.c")).unwrap();
+    assert!(
+        c.contains("#define CHECK(expr, value, name) _Static_assert((expr) == (value), name)"),
+        "layout_check.c does not define CHECK over _Static_assert"
+    );
+    let mut checked: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (k, line) in c.lines().enumerate() {
+        let Some(args) = line.strip_prefix("CHECK(") else {
+            continue;
+        };
+        let at = format!("layout_check.c:{}", k + 1);
+        let Some(args) = args.strip_suffix(");") else {
+            problems.push(format!("{at}: a CHECK does not end with `);`"));
+            continue;
+        };
+        // `<expr>, <number>, "<Module>.<name>"`: the expression may hold
+        // commas, the last two arguments do not.
+        let parts: Vec<&str> = args.rsplitn(3, ", ").collect();
+        let [quoted, number, expr] = parts.as_slice() else {
+            problems.push(format!("{at}: a CHECK without 3 arguments"));
+            continue;
+        };
+        if expr.trim().is_empty() {
+            problems.push(format!("{at}: a CHECK of an empty expression"));
+            continue;
+        }
+        let Some(full) = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')) else {
+            problems.push(format!("{at}: the name {quoted} is not a string"));
+            continue;
+        };
+        let Some((module, name)) = full.rsplit_once('.') else {
+            problems.push(format!("{at}: the name {full} has no module"));
+            continue;
+        };
+        let Ok(want) = number.trim().parse::<i64>() else {
+            problems.push(format!("{at}: {number} is not a decimal number"));
+            continue;
+        };
+        let Some(consts) = defined.get(module) else {
+            problems.push(format!("{at}: {module} is not one of {modules:?}"));
+            continue;
+        };
+        match consts.get(name) {
+            None => problems.push(format!(
+                "{at}: {module} has no `fn {name}() -> Int {{ ... }}` (checked: {want})"
+            )),
+            Some(&got) if got != want => problems.push(format!(
+                "{at}: {module}.{name} is {got} in the library, {want} in layout_check.c"
+            )),
+            Some(_) => {}
+        }
+        checked.insert((module.to_string(), name.to_string()));
+    }
+    // Every constant has a CHECK: all of the decoder's and of `Sys`, and
+    // the numbers of `Gui` that are SDL3's.
+    let sdl_number = |name: &str| {
+        ["key", "scan", "mod", "button", "pad", "axis"]
+            .iter()
+            .any(|p| {
+                name.strip_prefix(*p)
+                    .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            })
+    };
+    for (module, consts) in &defined {
+        for name in consts.keys() {
+            let needed = *module != "Gui" || sdl_number(name);
+            if needed && !checked.contains(&(module.to_string(), name.clone())) {
+                problems.push(format!("{module}.{name} has no CHECK in layout_check.c"));
+            }
+        }
+    }
+    // The tables are not empty (a change of the line format would
+    // otherwise pass unnoticed).
+    let gui_numbers = defined["Gui"].keys().filter(|n| sdl_number(n)).count();
+    assert!(gui_numbers >= 62, "only {gui_numbers} SDL3 numbers in Gui");
+    assert!(
+        defined["Gui.Sdl.Decode"].len() >= 40,
+        "only {} constants in Gui.Sdl.Decode",
+        defined["Gui.Sdl.Decode"].len()
+    );
+    assert!(
+        !defined["Gui.Sdl.Sys"].is_empty(),
+        "no constants in Gui.Sdl.Sys"
+    );
+    assert!(
+        problems.is_empty(),
+        "layout_check.c and the library disagree:\n{}",
+        problems.join("\n")
+    );
+}
+
 /// libssl is linked only into the programs that import `Std.Net.Tls`
 /// (docs/design/20-net-http.md §12.9, FEAT-0334): a program of
 /// `Std.Net.Http` alone has neither `ssl` nor `crypto` among its C

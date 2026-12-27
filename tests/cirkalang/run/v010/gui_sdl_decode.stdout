@@ -1,0 +1,70 @@
+key down: Just (KeyDown 97 4 1 False)
+key down, repeated: Just (KeyDown 1073741903 79 448 True)
+key up, the repeat byte ignored: Just (KeyUp 27 41 32771)
+key down, bytes out of 0..255: Just (KeyDown 97 4 0 False)
+text input: Just (TextInput "héllo, 世界")
+the type of a text event: 771
+its text pointer: offset: 24
+its text pointer: size: 8
+mouse motion, scale 1: Just (MouseMove 12.5 0.75 (-0.25) 3)
+mouse motion, scale 2: Just (MouseMove 25 1.5 (-0.5) 6)
+mouse motion, negative, scale 2: Just (MouseMove (-13) (-0.5) (-4) (-3))
+mouse motion, infinities and NaN: Just (MouseMove 0 0 0 2)
+mouse down, scale 2: Just (MouseDown 1 25 1.5)
+mouse up, negative, scale 1: Just (MouseUp 3 (-6.5) 3)
+mouse down, negative, scale 2: Just (MouseDown 5 (-0.5) (-13))
+wheel, scale 2: Just (MouseWheel 0 1)
+wheel, negative: Just (MouseWheel (-0.5) (-2))
+wheel, flipped: Just (MouseWheel (-0.5) (-1))
+wheel, flipped, negative: Just (MouseWheel 0.5 2)
+wheel, flipped, zero: Just (MouseWheel 0 (-1))
+pad added: Just (PadAdded 3)
+pad removed, a large id: Just (PadRemoved 4000000000)
+pad down: Just (PadDown 3 0)
+pad up: Just (PadUp 3 14)
+axis 32767: Just (PadAxis 3 0 1)
+axis -32768: Just (PadAxis 3 1 (-1))
+axis 0: Just (PadAxis 3 2 0)
+axis -16384: Just (PadAxis 3 3 (-0.500015259254738))
+trigger 16384: Just (PadAxis 3 4 0.500015259254738)
+trigger 32767: Just (PadAxis 3 5 1)
+pixel size changed: Just (Resized 1280 720)
+resized in points: Nothing
+minimized: Just Minimized
+restored: Just Restored
+focus gained: Just FocusGained
+focus lost: Just FocusLost
+close requested: Just CloseRequested
+quit: Just CloseRequested
+f32 12.5: 12.5
+f32 -0.25: -0.25
+f32 +0: 0
+f32 -0: 0
+f32 the smallest subnormal: 0.000000000000000000000000000000000000000000001401298464324817
+f32 the smallest subnormal * 2^149: 1
+f32 a subnormal * 2^149: -3
+f32 the largest subnormal * 2^149: 8388607
+f32 the smallest normal * 2^126: 1
+f32 the largest finite: 340282346638528860000000000000000000000
+f32 the largest finite / 2^104: 16777215
+f32 +infinity: 0
+f32 -infinity: 0
+f32 NaN: 0
+f32 -NaN with a payload of 1: 0
+f32 bits above 32 ignored: 12.5
+u8 of -2: 254
+s8 of -2: -2
+u16 of -2: 65534
+s16 of -2: -2
+u32 of -2: 4294967294
+s32 of -2: -2
+s64 of -2: -2
+u64 of -2 (its signed bits): -2
+s64 of 0x0123456789abcdef: 81985529216486895
+u32 of 0x89abcdef: 2309737967
+s32 of 0x89abcdef: -1985229329
+unknown type 0x8000: Nothing
+type 0: Nothing
+127 bytes of a key down: Nothing
+no bytes: Nothing
+200 bytes of a key down: Just (KeyDown 97 4 0 False)

@@ -1,0 +1,269 @@
+-- The decoder of SDL3's events (FEAT-0335, 21-gui-input-audio.md §5.1,
+-- §8.1), without SDL3 or Vulkan: 128-byte `SDL_Event`s are built field
+-- by field at the decoder's offsets (which `layout_check.c` checks
+-- against SDL3's headers) and decoded:
+-- - every event type that `Gui` has, a text event with non-ASCII text;
+-- - mouse positions times the pixel scale (2 here), negative ones too; the
+--   wheel is not scaled, and a flipped wheel is negated (0 stays 0);
+-- - gamepad axes over 32767, -32768 kept at -1, triggers from 0 to 1;
+-- - binary32 fields: zeros, subnormals, the largest finite value, and
+--   NaN and the infinities as 0;
+-- - little-endian fields of 1, 2, 4 and 8 bytes, signed and unsigned;
+-- - an unknown type, a resize in points, fewer than 128 bytes: `Nothing`.
+import Gui as G;
+import Gui.Sdl.Decode as D;
+
+-- `n` zero bytes.
+fn blank(n : Int) -> List Int { if (n <= 0) { Nil } else { 0 :: blank (n - 1) } }
+
+-- `bs` with its byte `i` set to `v`.
+fn setByte(bs : List Int, i : Int, v : Int) -> List Int {
+  match bs {
+    Nil => Nil;
+    b :: rest => if (i == 0) { v :: rest } else { b :: setByte rest (i - 1) v };
+  }
+}
+
+-- `bs` with the `n` bytes from `off` set to `v`, little-endian (two's
+-- complement when `v` is negative).
+fn put(bs : List Int, off : Int, n : Int, v : Int) -> List Int {
+  if (n <= 0) {
+    bs
+  } else {
+    let low = (v % 256 + 256) % 256;
+    put (setByte bs off low) (off + 1) (n - 1) ((v - low) / 256)
+  }
+}
+
+fn putField(bs : List Int, f : (Int, Int, Int)) -> List Int {
+  match f {
+    (off, n, v) => put bs off n v;
+  }
+}
+
+-- An event of type `t` with the fields `fs` (offset, size, value), zero
+-- elsewhere.
+fn event(t : Int, fs : List (Int, Int, Int)) -> List Int {
+  foldl putField (put (blank D.eventSize) D.typeOffset D.typeSize t) fs
+}
+
+-- The bits of the binary32 of sign `s`, biased exponent `e` and fraction
+-- `m`.
+fn f32(s : Int, e : Int, m : Int) -> Int { s * 2147483648 + e * 8388608 + m }
+
+fn bits12p5() -> Int { f32 0 130 4718592 }
+
+fn bits0p75() -> Int { f32 0 126 4194304 }
+
+fn bitsM0p25() -> Int { f32 1 125 0 }
+
+fn bits3() -> Int { f32 0 128 4194304 }
+
+fn bitsM6p5() -> Int { f32 1 129 5242880 }
+
+fn bitsM2() -> Int { f32 1 128 0 }
+
+fn bitsM1p5() -> Int { f32 1 127 4194304 }
+
+fn bits1() -> Int { f32 0 127 0 }
+
+fn bits0p5() -> Int { f32 0 126 0 }
+
+fn bitsM0p5() -> Int { f32 1 126 0 }
+
+fn bitsInf() -> Int { f32 0 255 0 }
+
+fn bitsMInf() -> Int { f32 1 255 0 }
+
+fn bitsNaN() -> Int { f32 0 255 4194304 }
+
+fn keyFields(k : Int, sc : Int, m : Int, rep : Int) -> List (Int, Int, Int) {
+  (D.keyKeyOffset, D.keyKeySize, k)
+    :: (D.keyScancodeOffset, D.keyScancodeSize, sc)
+    :: (D.keyModOffset, D.keyModSize, m)
+    :: (D.keyRepeatOffset, D.keyRepeatSize, rep)
+    :: Nil
+}
+
+fn motion(x : Int, y : Int, dx : Int, dy : Int) -> List Int {
+  event
+    D.eventMouseMotion
+    ((D.motionXOffset, D.floatSize, x)
+      :: (D.motionYOffset, D.floatSize, y)
+      :: (D.motionXrelOffset, D.floatSize, dx)
+      :: (D.motionYrelOffset, D.floatSize, dy)
+      :: Nil)
+}
+
+fn mouseButton(t : Int, b : Int, x : Int, y : Int) -> List Int {
+  event
+    t
+    ((D.buttonButtonOffset, D.buttonButtonSize, b)
+      :: (D.buttonXOffset, D.floatSize, x)
+      :: (D.buttonYOffset, D.floatSize, y)
+      :: Nil)
+}
+
+fn wheel(x : Int, y : Int, dir : Int) -> List Int {
+  event
+    D.eventMouseWheel
+    ((D.wheelXOffset, D.floatSize, x)
+      :: (D.wheelYOffset, D.floatSize, y)
+      :: (D.wheelDirectionOffset, D.wheelDirectionSize, dir)
+      :: Nil)
+}
+
+fn padDevice(t : Int, which : Int) -> List Int {
+  event t ((D.padWhichOffset, D.padWhichSize, which) :: Nil)
+}
+
+fn padButton(t : Int, which : Int, b : Int) -> List Int {
+  let first = (D.padWhichOffset, D.padWhichSize, which);
+  event t (first :: (D.padButtonOffset, D.padButtonSize, b) :: Nil)
+}
+
+fn padAxis(which : Int, axis : Int, v : Int) -> List Int {
+  event
+    D.eventGamepadAxisMotion
+    ((D.padWhichOffset, D.padWhichSize, which)
+      :: (D.padAxisOffset, D.padAxisSize, axis)
+      :: (D.padValueOffset, D.padValueSize, v)
+      :: Nil)
+}
+
+fn windowEvent(t : Int, w : Int, h : Int) -> List Int {
+  let first = (D.windowData1Offset, D.windowDataSize, w);
+  event t (first :: (D.windowData2Offset, D.windowDataSize, h) :: Nil)
+}
+
+fn decoded(label : String, scale : Float, bs : List Int) -> IO () {
+  putStrLn (label ++ ": " ++ show (D.decodeEvent scale bs ""))
+}
+
+fn float32(label : String, x : Float) -> IO () { putStrLn ("f32 " ++ label ++ ": " ++ show x) }
+
+fn integer(label : String, n : Int) -> IO () { putStrLn (label ++ ": " ++ showInt n) }
+
+-- 2 to the power `n` (exact).
+fn twoTo(n : Int) -> Float { if (n <= 0) { 1.0 } else { 2.0 * twoTo (n - 1) } }
+
+fn keyboard() -> IO () do {
+  decoded "key down" 1.0 (event D.eventKeyDown (keyFields G.keyA G.scanA G.modLShift 0));
+  decoded
+    "key down, repeated"
+    1.0
+    (event D.eventKeyDown (keyFields G.keyRight G.scanRight (G.modCtrl + G.modLAlt) 1));
+  decoded
+    "key up, the repeat byte ignored"
+    1.0
+    (event D.eventKeyUp (keyFields G.keyEscape G.scanEscape (32768 + G.modShift) 1));
+  let wide = setByte (event D.eventKeyDown Nil) D.keyKeyOffset (0 - 159);
+  decoded "key down, bytes out of 0..255" 1.0 (setByte wide D.keyScancodeOffset 260);
+  let typed = "héllo, 世界";
+  putStrLn ("text input: " ++ show (D.decodeEvent 1.0 (event D.eventTextInput Nil) typed));
+  integer "the type of a text event" (D.eventType (event D.eventTextInput Nil));
+  integer "its text pointer: offset" D.textTextOffset;
+  integer "its text pointer: size" D.textTextSize
+}
+
+fn mouse() -> IO () do {
+  decoded "mouse motion, scale 1" 1.0 (motion bits12p5 bits0p75 bitsM0p25 bits3);
+  decoded "mouse motion, scale 2" 2.0 (motion bits12p5 bits0p75 bitsM0p25 bits3);
+  decoded "mouse motion, negative, scale 2" 2.0 (motion bitsM6p5 bitsM0p25 bitsM2 bitsM1p5);
+  decoded "mouse motion, infinities and NaN" 2.0 (motion bitsInf bitsNaN bitsMInf bits1);
+  decoded
+    "mouse down, scale 2"
+    2.0
+    (mouseButton D.eventMouseButtonDown G.buttonLeft bits12p5 bits0p75);
+  decoded
+    "mouse up, negative, scale 1"
+    1.0
+    (mouseButton D.eventMouseButtonUp G.buttonRight bitsM6p5 bits3);
+  decoded
+    "mouse down, negative, scale 2"
+    2.0
+    (mouseButton D.eventMouseButtonDown G.buttonX2 bitsM0p25 bitsM6p5);
+  decoded "wheel, scale 2" 2.0 (wheel 0 bits1 0);
+  decoded "wheel, negative" 2.0 (wheel bitsM0p5 bitsM2 0);
+  decoded "wheel, flipped" 2.0 (wheel bits0p5 bits1 D.wheelFlipped);
+  decoded "wheel, flipped, negative" 2.0 (wheel bitsM0p5 bitsM2 D.wheelFlipped);
+  decoded "wheel, flipped, zero" 2.0 (wheel 0 bits1 D.wheelFlipped)
+}
+
+fn gamepad() -> IO () do {
+  decoded "pad added" 1.0 (padDevice D.eventGamepadAdded 3);
+  decoded "pad removed, a large id" 1.0 (padDevice D.eventGamepadRemoved 4000000000);
+  decoded "pad down" 1.0 (padButton D.eventGamepadButtonDown 3 G.padSouth);
+  decoded "pad up" 1.0 (padButton D.eventGamepadButtonUp 3 G.padDpadRight);
+  decoded "axis 32767" 1.0 (padAxis 3 G.axisLeftX 32767);
+  decoded "axis -32768" 1.0 (padAxis 3 G.axisLeftY (0 - 32768));
+  decoded "axis 0" 1.0 (padAxis 3 G.axisRightX 0);
+  decoded "axis -16384" 1.0 (padAxis 3 G.axisRightY (0 - 16384));
+  decoded "trigger 16384" 1.0 (padAxis 3 G.axisLeftTrigger 16384);
+  decoded "trigger 32767" 1.0 (padAxis 3 G.axisRightTrigger 32767)
+}
+
+fn window() -> IO () do {
+  decoded "pixel size changed" 2.0 (windowEvent D.eventWindowPixelSizeChanged 1280 720);
+  -- SDL_EVENT_WINDOW_RESIZED (points), skipped.
+  decoded "resized in points" 2.0 (windowEvent 518 640 360);
+  decoded "minimized" 1.0 (event D.eventWindowMinimized Nil);
+  decoded "restored" 1.0 (event D.eventWindowRestored Nil);
+  decoded "focus gained" 1.0 (event D.eventWindowFocusGained Nil);
+  decoded "focus lost" 1.0 (event D.eventWindowFocusLost Nil);
+  decoded "close requested" 1.0 (event D.eventWindowCloseRequested Nil);
+  decoded "quit" 1.0 (event D.eventQuit Nil)
+}
+
+fn binary32() -> IO () do {
+  float32 "12.5" (D.f32FromBits bits12p5);
+  float32 "-0.25" (D.f32FromBits bitsM0p25);
+  float32 "+0" (D.f32FromBits (f32 0 0 0));
+  float32 "-0" (D.f32FromBits (f32 1 0 0));
+  float32 "the smallest subnormal" (D.f32FromBits (f32 0 0 1));
+  float32 "the smallest subnormal * 2^149" (D.f32FromBits (f32 0 0 1) * twoTo 149);
+  float32 "a subnormal * 2^149" (D.f32FromBits (f32 1 0 3) * twoTo 149);
+  float32 "the largest subnormal * 2^149" (D.f32FromBits (f32 0 0 8388607) * twoTo 149);
+  float32 "the smallest normal * 2^126" (D.f32FromBits (f32 0 1 0) * twoTo 126);
+  float32 "the largest finite" (D.f32FromBits (f32 0 254 8388607));
+  float32 "the largest finite / 2^104" (D.f32FromBits (f32 0 254 8388607) / twoTo 104);
+  float32 "+infinity" (D.f32FromBits bitsInf);
+  float32 "-infinity" (D.f32FromBits bitsMInf);
+  float32 "NaN" (D.f32FromBits bitsNaN);
+  float32 "-NaN with a payload of 1" (D.f32FromBits (f32 1 255 1));
+  float32 "bits above 32 ignored" (D.f32FromBits (4294967296 + bits12p5))
+}
+
+fn integers() -> IO () do {
+  let bs = put (put (blank 16) 0 8 (0 - 2)) 8 8 81985529216486895;
+  integer "u8 of -2" (D.unsignedAt bs 0 1);
+  integer "s8 of -2" (D.signedAt bs 0 1);
+  integer "u16 of -2" (D.unsignedAt bs 0 2);
+  integer "s16 of -2" (D.signedAt bs 0 2);
+  integer "u32 of -2" (D.unsignedAt bs 0 4);
+  integer "s32 of -2" (D.signedAt bs 0 4);
+  integer "s64 of -2" (D.signedAt bs 0 8);
+  integer "u64 of -2 (its signed bits)" (D.unsignedAt bs 0 8);
+  integer "s64 of 0x0123456789abcdef" (D.signedAt bs 8 8);
+  integer "u32 of 0x89abcdef" (D.unsignedAt bs 8 4);
+  integer "s32 of 0x89abcdef" (D.signedAt bs 8 4)
+}
+
+fn others() -> IO () do {
+  decoded "unknown type 0x8000" 1.0 (event 32768 Nil);
+  decoded "type 0" 1.0 (event 0 Nil);
+  decoded "127 bytes of a key down" 1.0 (put (blank 127) D.typeOffset D.typeSize D.eventKeyDown);
+  decoded "no bytes" 1.0 Nil;
+  let key = event D.eventKeyDown (keyFields G.keyA G.scanA G.modNone 0);
+  decoded "200 bytes of a key down" 1.0 (append key (blank 72))
+}
+
+fn main() -> IO () do {
+  keyboard;
+  mouse;
+  gamepad;
+  window;
+  binary32;
+  integers;
+  others
+}
