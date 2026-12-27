@@ -687,6 +687,20 @@ fn setTextInput[implicit s : _](w : Window s, on : Bool) -> V.VkIO s () do {
   V.io (textOf (nativeOf w) on)
 }
 
+-- The swapchain's recreations so far and the render targets that are
+-- alive (`Vulkan.swapchainStats`; tests and samples).
+fn windowStats[implicit s : _](w : Window s) -> V.VkIO s (Int, Int) do {
+  ownThread w;
+  V.swapchainStats (chainOf w)
+}
+
+-- The present mode of the swapchain now (`Vulkan.presentModeName`):
+-- `FIFO`, `MAILBOX`, or `none` while the window is minimized.
+fn windowPresentName[implicit s : _](w : Window s) -> V.VkIO s String do {
+  ownThread w;
+  V.presentModeName (chainOf w)
+}
+
 -- ---- the frame loop ----
 
 -- What a frame of `loop` says: go on, or stop.

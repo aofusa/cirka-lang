@@ -1,0 +1,84 @@
+-- requires: vulkan
+-- The swapchain's recreations and present mode, read from a headless
+-- window (FEAT-0335, BUG-0319, 21-gui-input-audio.md §5.2). The window is
+-- 32x24 and the script gives `Resized 30 20` to frame 1, `Minimized` to
+-- frame 2 and `Restored` to frame 4. Each round (one frame of the clock)
+-- prints whether a frame was presented and `windowStats` (the
+-- recreations, the live render targets) and `windowPresentName` after
+-- it: a change of size, a minimize and a restore each make the
+-- swapchain again, a minimized round makes none (and has no mode), and
+-- the render targets stay at 2 (a restore to the same size keeps them).
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn sizeText(wh : (Int, Int)) -> String { showInt (fst wh) ++ "x" ++ showInt (snd wh) }
+
+fn clear[implicit s : _](f : Vk.Frame s) -> List (Vk.Step s) {
+  Vk.pass (Vk.frameTarget f) (Vk.ClearTo (I.rgba 0 0 0 255)) Nil :: Nil
+}
+
+-- The frame of the round presented (or why not).
+fn drawn[implicit s : _](w : G.Window s, x1 : Maybe (Vk.Frame s)) -> Vk.VkIO s String {
+  match x1 {
+    Nothing => pure "no frame";
+    Just f => do {
+      ok <- G.present w f (clear f);
+      pure (sizeText (Vk.frameSize f) ++ " presented " ++ show ok)
+    };
+  }
+}
+
+-- One round: the events, the frame, and the window's stats after it.
+fn oneRound[implicit s : _](what : String, w : G.Window s) -> Vk.VkIO s String do {
+  _es <- G.events w;
+  mf <- G.beginFrame w;
+  shown <- drawn w mf;
+  st <- G.windowStats w;
+  mode <- G.windowPresentName w;
+  pure
+    (what
+      ++ ": "
+      ++ shown
+      ++ ", recreations "
+      ++ showInt (fst st)
+      ++ ", targets "
+      ++ showInt (snd st)
+      ++ ", mode "
+      ++ mode)
+}
+
+fn rounds(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  r0 <- oneRound "first" w;
+  r1 <- oneRound "resized" w;
+  r2 <- oneRound "minimized" w;
+  r3 <- oneRound "still minimized" w;
+  r4 <- oneRound "restored" w;
+  pure (r0 :: r1 :: r2 :: r3 :: r4 :: Nil)
+}
+
+fn script() -> List H.Cue {
+  H.At 1 (G.Resized 30 20 :: Nil)
+    :: H.At 2 (G.Minimized :: Nil)
+    :: H.At 4 (G.Restored :: Nil)
+    :: Nil
+}
+
+fn linesOf(x0 : Result G.GuiError (List String)) -> List String {
+  match x0 {
+    Ok lines => lines;
+    Err _ => "the window failed" :: Nil;
+  }
+}
+
+fn main() -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend script H.settings)
+      (G.windowOptions "gui_headless_stats" 32 24)
+      (Vk.options "gui_headless_stats")
+      rounds;
+  mapM_ putStrLn (linesOf r)
+}

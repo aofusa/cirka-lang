@@ -1,10 +1,11 @@
 -- A sample of the SDL3 backend (FEAT-0335, 21-gui-input-audio.md §8.2): a
 -- window shows a triangle drawn with the mesh pipeline of P4-2b for N
 -- frames (the first argument, 120 by default), then closes. It prints the
--- frames drawn, the changes of the drawing size (each one makes the
--- swapchain again) and whether the validation layer is on, and writes
--- the last frame's render target to gui_triangle.png. `--no-validation`
--- (the second argument) turns the layer off where it is not installed.
+-- frames drawn, the swapchain's recreations (`windowStats`: a change of
+-- size, a minimize and a restore each make one) and whether the
+-- validation layer is on, and writes the last frame's render target to
+-- gui_triangle.png. `--no-validation` (the second argument) turns the
+-- layer off where it is not installed.
 --
 -- The drawing takes a `Backend`, so the same code runs headless. The
 -- shaders are the library's `mesh.vert` and `mesh.frag` (copies in
@@ -88,28 +89,20 @@ fn flatPushes() -> List Vk.Push {
 
 -- ---- the loop ----
 
--- The frames drawn, the changes of the drawing size, the last size, and
--- the last frame's target.
-data Run(s : Region) { MkRun Int Int (Int, Int) (Maybe (Vk.RenderTarget s)); }
+-- The frames drawn and the last frame's target.
+data Run(s : Region) { MkRun Int (Maybe (Vk.RenderTarget s)); }
 
 fn closing(es : List G.Event) -> Bool { foldl (\acc, e => acc || e == G.CloseRequested) False es }
 
 fn drawnOf[implicit s : _](x0 : Run s) -> Int {
   match x0 {
-    MkRun k _ _ _ => k;
+    MkRun k _ => k;
   }
 }
 
-fn sameSize(a : (Int, Int), b : (Int, Int)) -> Bool { fst a == fst b && snd a == snd b }
-
 fn after[implicit s : _](x0 : Run s, f : Vk.Frame s) -> Run s {
   match x0 {
-    MkRun k changes wh _ =>
-      MkRun
-        (k + 1)
-        (if (k > 0 && not (sameSize wh (Vk.frameSize f))) { changes + 1 } else { changes })
-        (Vk.frameSize f)
-        (Just (Vk.frameTarget f));
+    MkRun k _ => MkRun (k + 1) (Just (Vk.frameTarget f));
   }
 }
 
@@ -188,13 +181,14 @@ fn draw(n : Int, erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (
   let frag = Vk.spirvWords (map MkCUInt (concat meshFragWords));
   p <- Vk.meshPipeline g vert frag;
   tri <- Vk.vertexBuffer g triangleVertices;
-  run <- G.loop w (MkRun 0 0 (0, 0) Nothing) (step n (Vk.drawVertices p Nil tri flatPushes :: Nil));
+  run <- G.loop w (MkRun 0 Nothing) (step n (Vk.drawVertices p Nil tri flatPushes :: Nil));
+  stats <- G.windowStats w;
   match run {
-    MkRun k changes _ last => do {
+    MkRun k last => do {
       saved <- save w g last;
       pure
         (("frames: " ++ showInt k)
-          :: ("size changes: " ++ showInt changes)
+          :: ("recreations: " ++ showInt (fst stats))
           :: ("validation layer: " ++ onOff (Vk.validated g))
           :: saved
           :: Nil)
