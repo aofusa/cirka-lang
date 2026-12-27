@@ -186,6 +186,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
 | [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
+| [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
 | [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | todo | P2 | BUG-0322 |
 
 
@@ -401,12 +402,12 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | done | P0 | 1036, 0310, 0307 |
 | [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | done | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 | [FEAT-0328](features/FEAT-0328-dense-array-types.md) | 密数値配列 `Std.Dense` の型・所有権・記憶域 (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) (Phase 4 P4-1a) | in-progress | P1 | 0327 |
-| [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | todo | P1 | 0328 |
+| [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | in-progress | P1 | 0328 |
 | [FEAT-0330](features/FEAT-0330-dense-bench.md) | 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c) | todo | P1 | 0329, 1046 |
 | [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | done | P1 | 0251 |
 | [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | done | P1 | 0331 |
 | [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | done | P1 | 0327 |
-| [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | in-progress | P1 | 0333 |
+| [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | done | P1 | 0333 |
 | [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | in-progress | P1 | 0332, 0290, 1043 |
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | in-progress | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
 

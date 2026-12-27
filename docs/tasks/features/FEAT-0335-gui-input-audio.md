@@ -35,6 +35,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 
 - 2026-12-27: 設計を書いた (21-gui-input-audio.md)。裏方は SDL3 (動的リンク、C のシムなし)。Linux の CI は `VK_EXT_headless_surface` のスワップチェーンに P4-2b の描画先を写す。
   FEAT-0290 の項目のうち GLFW のバインディング (SDL3 にする)・スワップチェーン・オフスクリーンの比較はこのチケットが引き取り、ウィンドウの起動確認と回収は FEAT-0290 に残す (設計 §9)。
+- 2026-12-27: P4-4a を feat/phase4 に統合した。CI は 52117525978 (6b40aa81。lint・unit・cirkalang-run 193/0/0・cirkalang-rest) と、IR の比較 52123387860 対 52122243127 (a582ec04): Vulkan の外の 854 は同じ、変わったのは Vulkan の 11 本 (リリースとデバッグで 22。WSI の分だけ IR が約 7〜9% 大きい)、足したのは WSI の試験 4 本 (8)。スワップチェーンの作り直しに失敗する経路を通る試験はまだない。
 - 2026-12-27: P4-4b を書いた (`lib/cirkalang/gui/Gui.cirka`・`Gui/Headless.cirka`、試験 3 つ)。実装で決めた細部は設計に書いた:
   型と構成子は同じ名前空間なので `Fault Int Fault` を `FaultAt`、`GuiError` の `Audio` を `AudioFailed` にした (§3.3・§7)。`NativeWindow` は線形な値でなく裏方の関数の表 (§5.2)。
   ヘッドレスの時計は `events` ごとに 1 フレーム進む (§3.2)。`Minimized` も古い印を付ける (§5.2)。最小化の回りの `steps` は `execute` で投入する (§5.3)。誤りは `withWindow` の終わりに `fromVkError` で写す (§7)。
@@ -44,6 +45,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   `BackendOps` には音声を開く関数を足し、押し込む・数える・閉じるは開いた流れの表 `AudioOps` に置いた (§5.6)。容量は 1 フレームから 10 秒分 (§5.5)。
   `VkIO` は線形な `Audio` を運べないので、`withWindowAudio` が `Audio` をウィンドウのリージョンに `Sound s` として貸す (§5.5、ADR-386 に追記)。
 - 2026-12-27: P4-4d。`cirka_main_thread_call` と頼みの待ち行列を `crates/cirka-runtime/src/main_thread.rs` に置いた。macOS だけ `start.rs` で最初のスレッドが受け持つ (`main` のスレッドを作る前に始め、プロセスが終わるまで止めない。レビューの指摘で、終了の処理の間も最初のスレッドで動くようにした)。Linux と Windows は呼んだスレッドで呼ぶ。単体テストは試験用のスレッドを最初のスレッドに見立てる (別のスレッドからの呼び出し・N×M の同時呼び出し・受け持つスレッドがないとき・受け持つスレッド自身から・止める間に積まれた頼み)。macOS の部分は CI のクロスビルドだけで確かめた。実機の Mac では動かしていない (設計 §6.1、P4-4g の遠隔の確認で見る)。
+- 2026-12-27: P4-4d を feat/phase4 に統合した。CI は 52125021363 (2b071d35: unit 1284/0、misc の IR、runtime は試験の誤りで 1 本落ちた) と 52130605195 (b7248820: lint、runtime の debug と optimized が各 165/0/3)。最初の実行で、試験の `mix` が引数の XOR の上位 8 ビット (0x44) にスレッド番号を OR していて、`r >> 56` の比較がスレッド番号によっては外れた (0x44 | 9 = 77)。下位 56 ビットと上位 8 ビットを分けて直した (b7248820、試験だけ)。IR は irbase と比べて 876 本すべて同じ。クロスビルドは 52120576759 (542ecb3d、windows と macos)。待ち行列の TSan は未確認 (CI はランタイムの単体試験を debug と optimized でしか走らせない)。BUG-0322 の枝で TSan の段が入る。
 - 2026-12-27: P4-4e1 (P4-4e の前半。ウィンドウを開かない部分)。`Gui.Sdl.Sys` (SDL3 の関数・主スレッドの関数のアドレス・`mainThreadCall`・定数)、純粋な `Gui.Sdl.Decode` (`decodeEvent`、binary32 は整数の計算で正確に作る)、`lib/cirkalang/gui/sdl/layout_check.c` (`CHECK` の 150 行) を書いた。
   試験は `gui_sdl_decode` (期待出力は手書き)、`gui_sdl_layout_check_matches_the_library` (C のファイルとライブラリの定数が両方の向きで一致)、`fail/vulkan/gui_sound_escape` (`Sound s` がリージョンの外に出ない、E1200)。
   `SDL_EVENT_QUIT` も `CloseRequested` にした (設計 §5.1)。SDL3 の位置と番号は本物のヘッダでまだ確かめていない (P4-4f のクロスビルドで `layout_check.c` をコンパイルして確かめる)。`Gui.Sdl`・見本・`gui_sdl_programs_compile` は P4-4e2。

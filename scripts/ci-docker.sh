@@ -9,7 +9,9 @@
 #   scripts/ci-docker.sh run CMD...     CMD in the image, the checkout at /work
 #
 # CIRKA_DOCKER_IMAGE names the image (default achc-dev, as in .env.sample).
-# `run` passes CIRKA_TEST_NOCAPTURE, CIRKA_BLESS and ACHC_BLESS on when set,
+# `run` passes CIRKA_TEST_NOCAPTURE, CIRKA_BLESS, ACHC_BLESS and, for a
+# memcheck run (FEAT-1047), CIRKA_ALLOC, CIRKA_VALGRIND,
+# CIRKA_TEST_CASE_TIMEOUT and CIRKA_TEST_FILTER on when set (not empty),
 # and mounts $CI_CARGO_REGISTRY (default ~/.cache/cirka-ci/registry) as the
 # cargo registry.
 set -euo pipefail
@@ -41,7 +43,7 @@ case "${1:-}" in
         registry=${CI_CARGO_REGISTRY:-$HOME/.cache/cirka-ci/registry}
         mkdir -p "$registry"
         env_args=()
-        for v in CIRKA_TEST_NOCAPTURE CIRKA_BLESS ACHC_BLESS; do
+        for v in CIRKA_TEST_NOCAPTURE CIRKA_BLESS ACHC_BLESS CIRKA_ALLOC CIRKA_VALGRIND CIRKA_TEST_CASE_TIMEOUT CIRKA_TEST_FILTER; do
             if [ -n "${!v:-}" ]; then
                 env_args+=(-e "$v=${!v}")
             fi

@@ -29,7 +29,7 @@
 | CirkaLang 検証 | `tests/cirkalang/verify/{pass,fail}/**/*.cirka` | CirkaLang (v0.0.4〜) | 証明が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ。ソースの構文は下のヘッダ `-- syntax:` で決まり、`verify/fail/` は読み違いの検査も受ける) |
 | ガイドの doctest | `docs/guide/**/*.md` のコードのブロック (`tests/guide.rs`) | 利用者向けのガイド | 完全なプログラムは終了コード 0・リーク 0・`output` と一致、`check` は通り、`fail` は拒否される (§1.1) |
 | 契約の実行時検査 | `tests/cirkalang/contracts/` (名前のあるテスト関数が使う) | CirkaLang | `--contracts=check` で違反時に期待どおり停止 (インタプリタとネイティブ。正常に終わるものはリーク 0)。契約と洗練型の費用が 0 であること: `off` と、すべて示せた `verify` で、契約・洗練のない同じプログラムと MIR・LLVM IR (-O0・-O2) が同一 (`cirkalang_preconditions_cost_nothing`・`cirkalang_refined_values_cost_nothing`。FEAT-0305・0306) |
-| メモリ | 実行テスト全体 | 全部 | `CIRKA_ALLOC=system` + valgrind でエラー 0 (`scripts/memcheck.sh`。valgrind は開ける記述子の上限を起動時のソフトな上限に固定するので、起動の前にソフトな上限をハードな上限まで上げる。BUG-0038) |
+| メモリ | 実行テスト全体 | 全部 | `CIRKA_ALLOC=system` + valgrind でエラー 0 (ローカルは `scripts/memcheck.sh`、CI は制御行 `ci-memcheck: 1` (§6.5)。valgrind は開ける記述子の上限を起動時のソフトな上限に固定するので、起動の前にソフトな上限をハードな上限まで上げる。BUG-0038) |
 | 並行性 | `tests/mir/run/` (`tsan: 1`)、`tests/mir/tsan/`、`tests/cirkalang/run/v005/` (`tsan: 1`)、`tests/cirkalang/fail/thread/` | 共通基盤 (FEAT-0045)、CirkaLang (v0.0.5〜、FEAT-0240) | ThreadSanitizer でエラーなし (TSan が動く環境で。下記)、`Send` の診断が一致 |
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
@@ -373,7 +373,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
-- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure` (§6.4)。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure` (§6.4)、`ci-memcheck`・`ci-cases` (§6.5)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
@@ -528,6 +528,27 @@ ci-shards: none              # 比較だけを動かす (任意)
   ネットワーク (HTTP サーバ) は、ループバックで 1 台のランナーの中で動く。`bench/ffi`・手書き MIR・`bench/*/check` の小さい引数は測らない。aCHC のビルドの `ACHC_COMMIT` (版の表示) は、基準の木が `git archive` の取り出しなので、現在の HEAD の名前になる (動作には関係しない)。
 - **ローカル**: `docker compose run --rm dev scripts/bench-compare.sh <sha>` (許可があるときだけ)。`CIRKA_BENCH_NAMES="n-body binary-trees"` で題材を絞り、`CIRKA_BENCH_REUSE=1` で前のビルドを使い回せる。
 - **テスト**: `tests/cross_build.rs` (`misc`): `plan` の出力 (制御行あり・なし・ほかの制御行との組み合わせ・SHA の検査)、ワークフローのゲート、スクリプトの拒否と木の分離、`args.small`・`args.wall` の大きさ、報告のスクリプトの判定 (固定の入力で `slow`・`noisy`・失敗)。ビルドと測定そのものは、このジョブが確かめる。
+
+### 6.5 memcheck とケースの絞り込み (`ci-memcheck`・`ci-cases`、FEAT-1047)
+
+AGENTS.md §7 は、実行テストのネイティブのプログラムが valgrind の memcheck (`CIRKA_ALLOC=system`) でエラー 0 であることを求める。
+ローカルの Docker の実行が止まっているので、CI でも動かせるようにした。`scripts/memcheck.sh` はローカルの実行用として残る。
+
+- `ci-memcheck: 1`: 統合テストのジョブ (`test <バイナリ>` を動かすジョブ。`lint`・`unit`・`runtime` は含まない) が、`scripts/memcheck.sh` と同じ設定で動く。
+  - 環境変数: `CIRKA_ALLOC=system`、`CIRKA_VALGRIND=1`、`CIRKA_TEST_CASE_TIMEOUT` は既定の 1800 秒の 10 倍 (18000 秒)。これらは計画の表 (`matrix` の `valgrind`) から該当のジョブにだけ付き、動かさないときは設定しない (空の値は `ci-docker.sh` が渡さない)。
+  - ジョブの `timeout-minutes` は 10 倍にし、GitHub の上限の 360 分で止める。全ジョブを動かすと長いので、`ci-shards` で絞る。
+  - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
+- `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがジョブ全体で 1 つもなければ失敗にする (下の「何も走らなかった実行」)。
+  例: `ci-memcheck: 1`、`ci-cases: net_tls_`、`ci-shards: cirkalang-run`。
+- `-- memcheck: skip` のテスト (`tests/cirkalang/run/v005/os_tool.cirka`・`async.cirka` など。理由は次のコメント行) は、意図して valgrind を通さず、スキップの行も出さない。`Counts` の禁止リストの `memcheck skipped` は apps のハーネス (`tests/apps.rs`: valgrind がないときの行) のためで、変えない。memcheck の実行では、さらに memcheck の自己テスト (`valgrind_wrapper_reports_memory_errors`) の `valgrind cannot run`・`cannot build the probe` のスキップも禁止する。
+- valgrind が失敗にしたケースは、失敗の本文 (`=== FAIL` のブロック) に valgrind の報告 (標準エラーの全文) を載せ、同じものを失敗の成果物 `_build/test-failures/<スイート>/<ケース>/valgrind.txt` に残す。
+- 何も走らなかった実行は通さない (`Counts` のステップ。`scripts/test-counts.py` の `--require-cases`・`--require-valgrind`):
+  - `ci-cases` を付けた実行は (`apps` は自分のハーネスが絞り込みを読まないので対象外)、ジョブの全体でケースが 1 つも走らなければ (passed + failed が 0)、絞り込みの文字列を示して失敗にする。スイートごとではなくジョブごとに数える (`net_tls_` は cirkalang の run のケースにだけ合い、fail や verify のスイートは 0 件で正しい)。
+  - memcheck の実行は、`achc-run`・`achc-diff`・`cirkalang-run`・`misc` のジョブで、valgrind を通ったネイティブの実行が 1 つもなければ失敗にする (すべて `-- memcheck: skip`、インタプリタだけ、TSan のビルドのとき)。`apps` は memcheck の実行の対象にしない (自分のハーネスが常に valgrind を動かす)。
+  - ハーネスは、memcheck の実行のスイートごとに `[スイート] memcheck: <n> native runs under valgrind` を出す。valgrind を通らなかった (通ったネイティブの実行が 0 の) 成功のケースには `[スイート] memcheck: left out <ケース>: <理由>` を 1 行出す (理由は `memcheck: skip`・`ThreadSanitizer build`・`no counted native run (interpreter only, or the suite runs its own programs)`。ドライバ・bindgen・targets のスイートが自分で動かすプログラムは数えない。`tests/ffi_examples.rs` は valgrind で動かす 1 件を `note_valgrind_run` で数える)。valgrind を通った実行が 0 のスイートは、ケースごとの行の代わりに `[スイート] memcheck: left out all <n> cases: <理由>` を 1 行だけ出す (構文だけのスイートでログが埋まらないように。`ci-cases` のときはケースごとの行を残す)。要約の一覧は 100 件で切り、残りは `... and <n> more` と出すこれらの行に `skipped` は含めないので、禁止リストには触れない。ジョブの要約が一覧にする。
+  - テスト: `tests/cross_build.rs` の `test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs`・`ci_memcheck_requires_runs_under_valgrind_in_the_counted_shards`。
+- 限界: シグナルで死んだプログラムは終了コード 97 にならないので、プログラムが死ぬことを期待するケースでは valgrind のエラーが隠れる。今の実行テストが期待する終了コードは 0・1・3 だけである。
+- 検出の証明: `tests/harness_selftest.rs` の `valgrind_wrapper_reports_memory_errors` は、解放後の読みを含む C のプログラムを `valgrind_command` で動かし、終了コード 97 と `Invalid read` の報告を確かめる (`misc` のジョブ)。
 
 ## 7. 遠隔環境での GUI 検証 (任意)
 
