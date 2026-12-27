@@ -1,0 +1,36 @@
+-- 64-bit C integers on every target (FEAT-1049, 08-ffi.md §7.5): `CLLong`
+-- and `CULLong` cross as `long long` and `unsigned long long`. `llabs`
+-- takes and gives a `CLLong`; `strtoull` gives all 64 bits of values from
+-- 2^63 up (the `Int` that a `CULLong` wraps keeps the bits, so it is
+-- negative); both round-trip through C memory in 8 bytes; and integer
+-- literals take both types, up to the largest value of each.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  fn llabs(x : CLLong) -> CLLong;
+  fn strtoull(s : Ptr CChar, end : Ptr (Ptr CChar), base : CInt) -> IO CULLong;
+}
+
+fn parse(s : String) -> IO Int {
+  fmap fromCULLong (withCString s (\p => strtoull p nullPtr (MkCInt 10)))
+}
+
+fn main() -> IO () do {
+  printInt (fromCLLong (llabs (MkCLLong (0 - 1234567890123))));
+  top <- parse "18446744073709551615";
+  printInt top;
+  high <- parse "9223372036854775809";
+  printInt high;
+  a <- withValue (MkCLLong (0 - 5)) (\p => peek p);
+  printInt (fromCLLong a);
+  b <- withValue (MkCULLong (0 - 2)) (\p => peek p);
+  printInt (fromCULLong b);
+  printInt (sizeOf (nullPtr : Ptr CLLong) + alignment (nullPtr : Ptr CULLong));
+  let x : CLLong = 9223372036854775807;
+  let y : CULLong = 18446744073709551615;
+  printInt (fromCLLong x);
+  printInt (fromCULLong y);
+  putStrLn (show (x == MkCLLong 9223372036854775807 && y == MkCULLong (0 - 1)))
+}
