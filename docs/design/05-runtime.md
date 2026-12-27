@@ -575,6 +575,9 @@ OS のスレッド (pthread) を 1 対 1 で使う。グリーンスレッドは
   `-Cunsafe-allow-abi-mismatch=sanitizer` (`core` は計装されない) を使う。
 - テストのヘッダ `tsan: 1` の MIR 実行テストは、debug・release に加えて TSan 版 (既定のアロケータと `CIRKA_ALLOC=system`) でも実行し、
   TSan の報告があれば失敗にする (10-testing.md)。
+- ランタイムの単体テストのうち `main_thread::` (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す関数。BUG-0322) は、
+  `runtime` のジョブの `scripts/ci.sh runtime-tsan` で TSan でも動かす。`-Zbuild-std` で `core`・std・libtest も同じ旗で建て直すので、
+  `-Cunsafe-allow-abi-mismatch` は要らない (10-testing.md)。Linux では受け持つスレッドを試験のスレッドが演じる。ほかの同期の部分は FEAT-1048。
 - 高エントロピーの ASLR (`vm.mmap_rnd_bits=32`、Ubuntu 24.04 の既定) では、TSan (LLVM 18) は `personality(2)` で ASLR を切って
   自分を再実行する。Docker の既定の seccomp プロファイルはこれを禁じるので、開発用コンテナは既定のプロファイルに
   `personality(ADDR_NO_RANDOMIZE)` を許す規則を 1 つだけ足したプロファイル (`docker/seccomp.json`) で動かす (FEAT-0084)。

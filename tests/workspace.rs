@@ -380,6 +380,83 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     assert!(stdout.contains("@harness-cases\t9\t0\t2\n"), "{stdout}");
 }
 
+/// Runs scripts/test-counts.py on the logs `files` (name, text) with
+/// `args` before them; the exit status, standard output and standard error.
+fn run_test_counts(tag: &str, args: &[&str], files: &[(&str, &str)]) -> (bool, String, String) {
+    let dir = std::env::temp_dir().join(format!("cirka-test-counts-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg("-I").arg(root().join("scripts/test-counts.py"));
+    for a in args {
+        // `@name` is the path of the file `name`.
+        match a.strip_prefix('@') {
+            Some(name) => cmd.arg(dir.join(name)),
+            None => cmd.arg(a),
+        };
+    }
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+        if !name.starts_with("list") {
+            cmd.arg(dir.join(name));
+        }
+    }
+    let out = cmd.output().expect("python3 runs scripts/test-counts.py");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The runtime's unit tests under ThreadSanitizer (`scripts/ci.sh
+/// runtime-tsan`, BUG-0322) count apart from the debug run (`[tsan]`, from
+/// the target directory), and a full run's check against the list of the
+/// tests (`--expect`, which lists only tests/ and the crates' integration
+/// tests) accepts the binary and its tests filtered out.
+#[test]
+fn test_counts_names_the_tsan_runtime_tests_apart() {
+    let log = "\
+     Running unittests src/lib.rs (target/debug/deps/cirka_rt-0123456789abcdef)
+test result: ok. 300 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.00s
+     Running unittests src/lib.rs (target/release/deps/cirka_rt-0123456789abcdef)
+test result: ok. 300 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.00s
+     Running unittests src/lib.rs (target/rt-tsan-test/x86_64-unknown-linux-gnu/debug/deps/cirka_rt-0123456789abcdef)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 289 filtered out; finished in 9.00s
+     Running tests/core.rs (target/debug/deps/core-0123456789abcdef)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+";
+    let list = "\
+     Running tests/core.rs (target/debug/deps/core-0123456789abcdef)
+a: test
+b: test
+";
+    let (ok, stdout, stderr) = run_test_counts(
+        "tsan",
+        &["--expect", "@list.log", "--require-passed", r"\[tsan\]$"],
+        &[("list.log", list), ("runtime.log", log)],
+    );
+    assert!(ok, "{stdout}{stderr}");
+    for row in [
+        "cirka_rt <src/lib.rs>\t300\t0\t1\n",
+        "cirka_rt <src/lib.rs> [release]\t300\t0\t1\n",
+        "cirka_rt <src/lib.rs> [tsan]\t12\t0\t0\n",
+        "core <tests/core.rs>\t2\t0\t0\n",
+    ] {
+        assert!(stdout.contains(row), "{row:?} in\n{stdout}");
+    }
+    // A run of the stage that ran no test (the filter matched nothing)
+    // fails.
+    let none = log.replace("12 passed", "0 passed");
+    let (ok, stdout, stderr) = run_test_counts(
+        "tsan-none",
+        &["--require-passed", r"\[tsan\]$"],
+        &[("runtime.log", &none)],
+    );
+    assert!(!ok, "{stdout}{stderr}");
+    assert!(stderr.contains("no binary matching"), "{stderr}");
+}
+
 /// The reader of fenced code blocks that the link check uses skips the
 /// blocks: a link in prose is read, the same text in code is not.
 #[test]

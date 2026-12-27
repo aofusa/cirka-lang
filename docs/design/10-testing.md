@@ -188,6 +188,13 @@
   これを禁じるので、開発用コンテナはこれだけを許すプロファイル (`docker/seccomp.json`、FEAT-0084) で動かす。
   ハーネスは小さなプログラムで TSan が動くか試し、動かない環境 (既定のプロファイルのコンテナなど) では TSan の構成を飛ばす。
   `scripts/ci.sh` は TSan が動かなければ失敗する。
+- **ランタイムの単体テストの ThreadSanitizer** (`scripts/ci.sh runtime-tsan`、`runtime` のジョブ、BUG-0322): `cirka-runtime` の
+  `main_thread::` の単体テスト (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す 2 つの関数。05-runtime.md §9.7、
+  21-gui-input-audio.md §6.1) を `-Zsanitizer=thread` で動かす。`-Zbuild-std` で std も計装して建て直す (計装しない std では、std 自身の同期と
+  `Arc` の fence に偽の競合が報告される)。そのために CI のイメージに `rust-src` を入れる (`rust-toolchain.toml` には書かない)。
+  std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` は
+  この二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける。テストを 1 つも通さなかった実行 (絞り込みが何にも当たらない) は失敗にする
+  (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。
@@ -328,7 +335,8 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `env-checks` (`tsan`、`vulkan-headers`、`vulkan-compute`、`blas`) | TSan・Vulkan・BLAS の確認 (なければ失敗) |
 | `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
 | `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
-| `runtime` | `cirka-runtime` の単体テスト (debug と最適化) |
+| `runtime` | `cirka-runtime` の単体テスト (debug と最適化)、続けて `runtime-tsan` |
+| `runtime-tsan` | `cirka-runtime` の `main_thread::` の単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
 | `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
 | `build`、`list`、`fresh` | CI のビルド・テスト一覧・再コンパイルの有無の確認 |
 
@@ -347,7 +355,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 |--------|------|---------------|
 | `lint` | fmt・clippy。test モードでは下の「lint を先に」のとおりテストの前の `fmt`・`clippy` のジョブになり、表のジョブとしては bless モードと調査用の実行でだけ動く | 数分 |
 | `unit` | 各クレートの単体テスト・ドキュメントテスト | 数分 |
-| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
+| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化・`main_thread::` を ThreadSanitizer で) | 数分 (TSan の std の建て直しを含む) |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |

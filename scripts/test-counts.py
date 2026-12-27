@@ -14,8 +14,10 @@ passed, failed and ignored, then the harness lines (the logs need
 
 The same log of a local run and the logs of the CI shards give the same
 output (`--plain`, the default), which `diff` compares. A binary is named
-by its source file and, for the optimized runtime tests, its profile; the
-hash of its file name is dropped.
+by its source file and, for the optimized runtime tests, its profile, and
+`[tsan]` when it was built in a ThreadSanitizer target directory
+(`target/rt-tsan-test`, `scripts/ci.sh runtime-tsan`); the hash of its
+file name is dropped.
 
 Options:
     --markdown         a table for $GITHUB_STEP_SUMMARY
@@ -26,6 +28,10 @@ Options:
     --forbid-skip RE   fail when a harness `skipped` line matches RE (the
                        tsan, vulkan, glslc, BLAS and Z3 configurations that
                        CI requires)
+    --require-passed RE
+                       fail unless a binary whose name matches RE passed at
+                       least one test (`scripts/ci.sh runtime-tsan`: a run
+                       that ran no test is not green)
 Exit status: 1 when a test failed, an expectation or a forbidden skip does
 not hold.
 """
@@ -53,9 +59,16 @@ TEST_PREFIX = re.compile(r"^test \S+ \.\.\. (?:[A-Za-z]+)?(?P<rest>\[.*)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
+# A target directory of ThreadSanitizer builds: `target/rt-tsan-test/...`.
+TSAN_DIR = re.compile(r"(^|/)rt-tsan[^/]*/")
+
+
 def binary_key(what, path):
     """`unittests src/lib.rs`, `target/debug/deps/cirka_rt-0123abcd` ->
-    `cirka_rt <src/lib.rs>`; the optimized profile is `[release]`."""
+    `cirka_rt <src/lib.rs>`; the optimized profile is `[release]`, and a
+    binary of a ThreadSanitizer target directory
+    (`target/rt-tsan-test/x86_64-unknown-linux-gnu/debug/deps/...`) is
+    `[tsan]`, apart from the debug run of the same tests."""
     m = re.search(r"/(?P<profile>[^/]+)/deps/(?P<name>[^/]+?)(-[0-9a-f]{8,})?$", path)
     name = m.group("name") if m else path
     profile = m.group("profile") if m else "debug"
@@ -63,6 +76,8 @@ def binary_key(what, path):
     key = f"{name} <{src}>"
     if profile not in ("debug",):
         key += f" [{profile}]"
+    if TSAN_DIR.search(path):
+        key += " [tsan]"
     return key
 
 
@@ -173,6 +188,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--expect")
     ap.add_argument("--forbid-skip")
+    ap.add_argument("--require-passed")
     a = ap.parse_args()
 
     counts = Counts()
@@ -188,6 +204,10 @@ def main():
         for s in counts.skip_lines:
             if pat.search(s):
                 problems.append(f"forbidden skip: {s}")
+    if a.require_passed:
+        pat = re.compile(a.require_passed)
+        if not any(v[0] > 0 for k, v in counts.bins.items() if pat.search(k)):
+            problems.append(f"no binary matching {a.require_passed} passed a test")
     if a.expect:
         for key, n in sorted(read_list(a.expect).items()):
             p, f, i, _ = counts.bins.get(key, [0, 0, 0, 0])
