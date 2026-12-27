@@ -23,8 +23,9 @@
 #                                         (not the tests/ binaries)
 #   scripts/ci.sh runtime                 cirka-runtime unit tests, debug and
 #                                         optimized, then runtime-tsan
-#   scripts/ci.sh runtime-tsan            the main_thread:: unit tests of
-#                                         cirka-runtime under ThreadSanitizer
+#   scripts/ci.sh runtime-tsan            the unit tests of cirka-runtime
+#                                         that use several threads, under
+#                                         ThreadSanitizer
 #   scripts/ci.sh test <binary> [cargo args] [-- libtest args]
 #                                         one integration test binary of
 #                                         tests/ (core, mir, achc, guide, ...)
@@ -228,14 +229,58 @@ st_runtime() {
     st_runtime_tsan
 }
 
-# The unit tests of the queue of calls on the first thread (main_thread.rs:
-# cirka_main_thread_call and the copies within a request, BUG-0322) under
-# ThreadSanitizer (05-runtime.md §9.7, 21-gui-input-audio.md §6.1). They
-# race threads on purpose, and only TSan sees a string read outside the
-# request that owns it. scripts/test-counts.py names the binary by its
-# target directory (`[tsan]`), apart from the debug run's.
+# The unit tests of cirka-runtime that run runtime code, or use runtime
+# objects, on more than one thread, under ThreadSanitizer (05-runtime.md
+# §9.7, 10-testing.md; BUG-0322, FEAT-1048). libtest ORs these filters,
+# each a substring of the test names, in one run of one binary, which
+# scripts/test-counts.py names by its target directory (`[tsan]`), apart
+# from the debug run's.
+rt_tsan_filters=(
+    # The queue of calls on the first thread (main_thread.rs:
+    # cirka_main_thread_call and the copies within a request, BUG-0322;
+    # 21-gui-input-audio.md §6.1). They race threads on purpose, and only
+    # TSan sees a string read outside the request that owns it.
+    main_thread::
+    # The event loop: a remote's posts from another thread, blocking work
+    # on the pool and its result through the inbox. The loop's other tests
+    # (one thread, descriptors and timers) run with them.
+    evloop::
+    # Each thread's own block (`.tbss`) and errno.
+    tls::
+    # A library's init and shutdown from eight threads at once, and a host
+    # thread's end, which gives its free lists to the pool.
+    library::
+    # src/tests.rs is the module `tests`, a part of every module's test
+    # names: its tests with threads are named one by one. MVars and
+    # channels, thread handles, a shared thunk, a shared MUTVAR, each
+    # thread's allocator state, objects freed by another thread.
+    tests::mvar_and_channel_between_threads
+    tests::ping_pong_between_threads
+    tests::shared_thunk_is_evaluated_once
+    tests::shared_mutvar_compare_and_swap
+    tests::spawn_and_join
+    tests::every_thread_has_its_own_allocator_state
+    tests::objects_freed_by_another_thread
+    # The statistics of threads that ended. The rest of alloc:: uses one
+    # thread, and its huge-page tests assume glibc's malloc, which TSan
+    # replaces with its own.
+    alloc::tests::take_stats_counts_since_the_last_take
+    # Threads that choose the dense kernels at once. The rest of dense::
+    # compares kernels on one thread.
+    dense::tests::the_detection_is_race_free
+)
+# Left out, though they start threads:
+# - os:: starts its threads in a child forked from the test process
+#   (in_child, fork_with_runtime_locks), so that no thread of the harness
+#   takes the signals sent. After a fork in a process with threads, TSan
+#   checks nothing in the child, and ends it when it starts a thread
+#   (die_after_fork).
+# - exception::tests::the_hook_gets_a_new_stack_deep_in_one: the thread only
+#   gives a stack of a known size; nothing is shared with it.
+# - io::tests::stdin_characters and stdin_lines: the second thread only
+#   writes a pipe, through std; the runtime reads on one thread.
 st_runtime_tsan() {
-    stage "runtime unit tests under ThreadSanitizer (main_thread::)"
+    stage "runtime unit tests under ThreadSanitizer (those that use several threads)"
     (
         # Stable Rust has no sanitizers and no -Zbuild-std: cargo and rustc
         # take -Z flags with RUSTC_BOOTSTRAP=1.
@@ -268,15 +313,25 @@ st_runtime_tsan() {
         # Dockerfile would be hidden.
         log=$(mktemp)
         if ! cargo_test -Zbuild-std --target x86_64-unknown-linux-gnu \
-            --target-dir target/rt-tsan-test -p cirka-runtime --lib -- main_thread:: 2>&1 \
+            --target-dir target/rt-tsan-test -p cirka-runtime --lib -- "${rt_tsan_filters[@]}" 2>&1 \
             | tee "$log"; then
             rm -f "$log"
             exit 1
         fi
-        # Never green with no test run (a filter that matches nothing, a
-        # binary that was not found): the `[tsan]` binary passed tests.
+        # Never green with no test run (filters that match nothing, a binary
+        # that was not found): the `[tsan]` binary passed tests.
         rc=0
         python3 -I scripts/test-counts.py --require-passed '\[tsan\]$' "$log" >/dev/null || rc=$?
+        # Nor with one filter that matches nothing (a test renamed, or moved
+        # to another module): libtest writes `test <name> ... ` for each test
+        # it runs or ignores, before or with its result.
+        names=$(sed -n 's/^.*test \([^ ]*\) \.\.\. .*$/\1/p' "$log")
+        for f in "${rt_tsan_filters[@]}"; do
+            if ! grep -qF -- "$f" <<<"$names"; then
+                echo "ci: ERROR: no unit test of cirka-runtime matches the filter $f"
+                rc=1
+            fi
+        done
         rm -f "$log"
         exit "$rc"
     )

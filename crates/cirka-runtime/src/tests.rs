@@ -354,7 +354,9 @@ fn mvar_and_channel_between_threads() {
         let mut sum = 0;
         for _ in 0..1000 {
             let v = cirka_chan_recv(c);
-            assert!((*v).rc < 0, "values in a shared channel are shared");
+            // `rc`, an atomic load: the sender may still be dropping its
+            // count of `v` (a plain read races with that; TSan, FEAT-1048).
+            assert!(rc(v) < 0, "values in a shared channel are shared");
             sum += *word(v, 0);
             cirka_drop(v);
         }
