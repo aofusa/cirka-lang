@@ -1,0 +1,16 @@
+-- The runtime's safety net for the kernels of dense arrays (FEAT-0328,
+-- 19-dense-simd.md §4.5, §8.3): `axpyAtOrFail` leaves the range of the
+-- output to the runtime, which stops the program with `dense: out of
+-- bounds` (exit code 1) before it writes; the line before it is printed.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0]);
+  let y = freeze (D.axpyAtOrFail 1.0 (D.whole x) (D.thaw x) 0);
+  print (D.toList y);
+  let z = freeze (D.axpyAtOrFail 1.0 (D.whole x) (D.new 4) 2);
+  print (D.toList z)
+}

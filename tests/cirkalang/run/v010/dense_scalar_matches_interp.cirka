@@ -1,0 +1,101 @@
+-- One program over every kernel of dense arrays (FEAT-0328,
+-- 19-dense-simd.md §7.2, §8.7, §9.5): `cirkalang_run` compares its output
+-- on the interpreter, the VM and native code (debug and release) byte for
+-- byte. The kernels that every path computes in the same order (`axpy`,
+-- `scale`, `add`, `mul`, `softmax`, `rmsnorm`, `rope`, the conversions and
+-- the quantization) run on inexact inputs and print every bit of their
+-- results (`show` of the exact value of each f32). `dot`, `gemv`, `gemm`
+-- and the quantized dot, which may use FMA on SIMD paths (U5), run on
+-- inputs whose sums are exact in any order, so the output stays the same
+-- after U5. `ropeCache` uses libm (§7.6) and is in dense_kernels, within a
+-- bound.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, F16, BF16, Q4_0, Q8_0);
+
+fn arr(xs : List Float) -> Dense F32 { freeze (D.fromList xs) }
+
+fn zeros(n : Int) -> Unique (Dense F32) { D.new n }
+
+fn done(lin o : D.Out F32) -> Dense F32 { freeze (D.outArray o) }
+
+-- `n` values spread over [-2.3, 2.9] without a pattern a sum could hide.
+fn spread(n : Int) -> List Float { spreadFrom 0 n }
+
+fn spreadFrom(i : Int, n : Int) -> List Float {
+  if (i >= n) {
+    Nil
+  } else {
+    toFloat ((i * 37 + 11) % 53) / 10.0 - 2.3 + toFloat i / 7.0 :: spreadFrom (i + 1) n
+  }
+}
+
+-- Small binary fractions: products and sums are exact.
+fn exact(n : Int) -> List Float { exactFrom 0 n }
+
+fn exactFrom(i : Int, n : Int) -> List Float {
+  if (i >= n) { Nil } else { toFloat ((i * 5 + 3) % 9 - 4) / 4.0 :: exactFrom (i + 1) n }
+}
+
+-- Integers with 127 at the start of each block of 32: the scale of a
+-- `Q8_0` block is 1, so the quantized values are the integers.
+fn ints(n : Int) -> List Float { intsFrom 0 n }
+
+fn intsFrom(i : Int, n : Int) -> List Float {
+  if (i >= n) {
+    Nil
+  } else if (i % 32 == 0) {
+    127.0 :: intsFrom (i + 1) n
+  } else {
+    toFloat ((i * 5 + 3) % 9 - 4) :: intsFrom (i + 1) n
+  }
+}
+
+fn mat(x : Dense F32, rows : Int, cols : Int) -> D.Mat F32 {
+  match D.mat x 0 rows cols cols {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+fn main() -> IO () do {
+  let x = arr (spread 37);
+  let y = arr (map (\v => v * 0.37 + 0.11) (spread 37));
+  print (D.toList x);
+  print (D.toList (done (D.axpy 0.1 x (D.thaw y))));
+  print (D.toList (done (D.scale (1.0 / 3.0) x (zeros 37))));
+  print (D.toList (done (D.add x (D.thaw y))));
+  print (D.toList (done (D.mul x (D.thaw y))));
+  print (D.toList (done (D.softmax x (zeros 37))));
+  print (D.toList (done (D.rmsnorm x y 0.00001 (zeros 37))));
+  let cs = arr (map (\v => v / 3.0) (spread 36));
+  print (D.toList (done (D.rope cs (D.thaw (arr (spread 36))))));
+  let h : Dense F16 = freeze (D.convert x);
+  let b : Dense BF16 = freeze (D.convert x);
+  print (D.toList h);
+  print (D.toList b);
+  let q4 : Dense Q4_0 = freeze (D.quantize (arr (spread 64)));
+  let q8 : Dense Q8_0 = freeze (D.quantize (arr (spread 64)));
+  print (D.toList q4);
+  print (D.toList q8);
+  let e = arr (exact 64);
+  let f = arr (map (\v => v * 2.0 - 0.5) (exact 64));
+  match D.dot (D.whole e) (D.whole f) {
+    Ok v => printFloat v;
+    Err err => print err;
+  };
+  let a = mat (arr (exact 48)) 6 8;
+  print (D.toList (done (D.gemv False 0.5 a (D.whole (arr (exact 8))) 0.0 (zeros 6) 0)));
+  let x6 = D.whole (arr (exact 6));
+  print (D.toList (done (D.gemv True 2.0 a x6 0.25 (D.thaw (arr (exact 8))) 0)));
+  let bm = mat (arr (map (\v => v + 0.5) (exact 40))) 8 5;
+  print (D.toList (done (D.gemm False False 1.0 a bm 0.0 (zeros 30) 0 5)));
+  let b6 = mat (arr (exact 30)) 6 5;
+  print (D.toList (done (D.gemm True False 0.5 a b6 2.0 (D.thaw (arr (exact 40))) 0 5)));
+  let qx : Dense Q8_0 = freeze (D.quantize (arr (ints 64)));
+  match D.dotQ (D.whole qx) (D.whole qx) {
+    Ok v => printFloat v;
+    Err err => print err;
+  }
+}

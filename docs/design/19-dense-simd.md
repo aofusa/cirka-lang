@@ -183,6 +183,11 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 | FFI | `addr`・`touch`・`store`・`load` | C のメモリとの受け渡し (`UArray` の `primUArrayAddr` などと同じ。GPU への転送用) |
 | 情報 | `kernelPath` | 使っているカーネルの版 (`scalar`・`avx2`・`neon`)。計測の報告用 |
 
+- カーネルの API の細部 (U4 で決め、U4b が BUG-0300 の prim とともに入れた): 種類は型で決める (`dot`・`gemv`・`gemm` などは `F32`、`dotQ`・`gemvQ` は `QuantElem q` の重みと `Q8_0` の活性)。
+  名前の末尾が `At` のもの (`axpyAt`・`scaleAt`・`addAt`・`mulAt`・`softmaxAt`・`rmsnormAt`・`ropeCacheAt`・`ropeAt`) は入力を `Slice` で受け取り、出力の一意な配列に先頭 (`yoff`) から書く。付かないもの (`axpy` など) は配列全体で、長さが出力と違えば `ShapeMismatch`。`gemv` は出力の先頭、`gemm` は出力の先頭と行の間隔 (`coff`・`ldc`) を取る。
+  どれも先にライブラリで `Int` の算術で形と範囲を確かめ (§5.5)、誤りなら出力を変えずに `Failed` で返し、`dot` は `Result DenseError Float` を返す。
+  末尾が `OrFail` のものはランタイムの検査 (§8.3) に任せ、誤りで `dense: …` の実行時の誤りになる。ただし、ランタイムに見えない 2 つの切り出しの長さの違いだけは、ライブラリが同じ文 (`dense: shape mismatch`) で止める。
+
 ## 5. 記憶域 (ADR-367)
 
 ### 5.1 オブジェクトの配置
