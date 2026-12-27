@@ -4597,3 +4597,37 @@ fn case_copies_follow_renamed_bodies() {
     assert_eq!(cc.spent.get("g$l1"), Some(&70));
     assert_eq!(cc.spent.get("main"), None);
 }
+
+#[test]
+fn case_of_case_copies_count_functions_inlined_deep_in_copies() {
+    // The default of the chain calls `d1`, which calls `d2`, which calls
+    // `more` (each called once): a copy of the rest of the chain inlines
+    // all three, so its size counts their bodies at every depth, not only
+    // the first two (BUG-0281).
+    let chain = |name: &str, first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Int# (0 {e}) (_ {}))",
+                k + 1
+            );
+        }
+        format!("(def {name} (-> Bytes Int#) (lam ((s Bytes)) {e}))\n")
+    };
+    let src = format!(
+        "{BYTES_EQ}(extern key () Bytes)\n{}\
+         (def d2 (-> Bytes Int#) (lam ((s Bytes)) (prim add (more s) 1)))
+         (def d1 (-> Bytes Int#) (lam ((s Bytes)) (prim add (d2 s) 2)))
+         {}(def main Int# (prim add (pick (extern key)) (pick (extern key))))",
+        chain("more", 10, 6, "0"),
+        chain("pick", 0, 10, "(d1 s)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+}

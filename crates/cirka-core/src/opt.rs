@@ -53,8 +53,6 @@ const KNOWN_COPIES: usize = 4 * INLINE_SIZE;
 /// rest of the chain from two returns, small when it is copied, and the
 /// copies are copied again inside (BUG-0281).
 pub const CASE_COPY_BUDGET: usize = KNOWN_COPIES;
-/// How deep [`Simp::copy_size`] follows the functions inlined in a copy.
-const COPY_SIZE_DEPTH: usize = 2;
 
 /// Counts of the transformations performed (for tests and measurements).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2527,8 +2525,9 @@ impl Simp<'_> {
         // select the rest twice (the length and the bytes of a string
         // literal, the two comparisons of `&&`) are copied again inside,
         // 2^n copies of small rests (BUG-0281).
+        let room = self.case_allow.saturating_sub(self.case_spent);
         ((known && !tuple) || small || (!tuple && self.few_copies(alts, alts2)))
-            && self.case_spent + self.case_copies(alts, alts2) <= self.case_allow
+            && self.case_copies(alts, alts2, room) <= room
     }
 
     /// The size the copies of the outer alternatives `alts` add beyond one
@@ -2537,8 +2536,9 @@ impl Simp<'_> {
     /// times more, and a return whose shape is not known (a call, a
     /// variable, a nested case: its own case-of-case charges what it
     /// copies again) selects every alternative. Each copy is measured with
-    /// the functions it will inline ([`Self::copy_size`]).
-    fn case_copies(&self, alts: &[Alt], alts2: &[Alt]) -> usize {
+    /// the functions it will inline ([`Self::copy_size`]). Above `limit`,
+    /// the result is only known to be above it.
+    fn case_copies(&self, alts: &[Alt], alts2: &[Alt], limit: usize) -> usize {
         let mut copies = vec![0usize; alts.len()];
         for a in alts2 {
             match selected(alts, &a.rhs) {
@@ -2550,24 +2550,31 @@ impl Simp<'_> {
         alts.iter()
             .zip(copies)
             .filter(|(_, n)| *n > 1)
-            .map(|(a, n)| (n - 1) * self.copy_size(&a.rhs, COPY_SIZE_DEPTH))
-            .sum()
+            .map(|(a, n)| (n - 1).saturating_mul(self.copy_size(&a.rhs, limit / (n - 1))))
+            .fold(0, usize::saturating_add)
     }
 
-    /// The size of a copy of `e`: its nodes and the bodies of the
-    /// functions in it that this round inlines (down to `depth` levels),
-    /// since a call copied before it is simplified is inlined in every
-    /// copy (`ToMir.moreAliases`, called once, at the end of a chain of
-    /// tests, BUG-0281).
-    fn copy_size(&self, e: &Expr, depth: usize) -> usize {
+    /// The size of a copy of `e`: its nodes and, at every depth, the bodies
+    /// of the functions in it that this round inlines, since a call copied
+    /// before it is simplified is inlined in every copy (`ToMir.moreAliases`,
+    /// called once, at the end of a chain of tests, BUG-0281). Counting
+    /// stops above `limit` (each body counted gets a smaller one, so
+    /// counting ends).
+    fn copy_size(&self, e: &Expr, limit: usize) -> usize {
+        if limit == 0 {
+            return 1;
+        }
         let mut n = 0;
         walk(e, &mut |x| {
+            if n > limit {
+                return;
+            }
             n += 1;
-            if depth > 0
+            if n < limit
                 && let Expr::Global(g) = x
                 && let Some(body) = self.inl.get(g)
             {
-                n += self.copy_size(body, depth - 1);
+                n += self.copy_size(body, limit - n);
             }
         });
         n
@@ -2750,7 +2757,8 @@ impl Simp<'_> {
                 self.hit();
                 self.st.known_case += 1;
                 self.copies += known_copies(&alts, &alts2);
-                self.case_spent += self.case_copies(&alts, &alts2);
+                let room = self.case_allow.saturating_sub(self.case_spent);
+                self.case_spent += self.case_copies(&alts, &alts2, room);
                 let n = alts2.len();
                 let outer = Expr::Case(Box::new(Expr::Lit(Lit::Unit)), b, res.clone(), alts);
                 let alts2 = alts2
