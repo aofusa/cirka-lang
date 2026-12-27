@@ -1,0 +1,182 @@
+-- The SDL3 functions that `Gui.Sdl` calls (21-gui-input-audio.md §2.3,
+-- §6.1, FEAT-0335), declared by hand: SDL3's C signatures with
+-- 08-ffi.md's types (`Uint32` is `CUInt`, `Uint64` is `CULong`, `int` and
+-- `Sint32` are `CInt`, `bool` is `CBool`, a pointer is a `Ptr`). Only
+-- opaque pointers, integers and pointers to memory that the caller fills
+-- cross: no structure by value and no callback.
+--
+-- This is the only module that links SDL3: a program of `Gui.Headless`
+-- alone does not need it.
+--
+-- On macOS, the functions of §6.1 must run on the process's first thread,
+-- so `Gui.Sdl` calls them through `mainThreadCall` with their addresses
+-- (`...Address`). Its result is a 64-bit integer whose upper bits are
+-- unspecified: the caller keeps the width of the C result (the low 8 bits
+-- of a `bool`, the low 32 of an `int`).
+--
+-- The constants (`fn name() -> Int`) are SDL3's; `layout_check.c` checks
+-- each against SDL3's headers.
+module Gui.Sdl.Sys;
+
+import Foreign;
+
+extern "C" link "SDL3" {
+  type SdlWindow;
+  type SdlGamepad;
+  type SdlAudioStream;
+  -- A C `bool` result (`CBool`) is true when its low 8 bits are not 0:
+  -- its upper bits are unspecified, also through `mainThreadCall`.
+  fn sdlInit(CUInt) -> IO CBool = "SDL_Init";
+  fn sdlQuit() -> IO () = "SDL_Quit";
+  -- `bool`: keep the low 8 bits.
+  fn sdlInitSubSystem(CUInt) -> IO CBool = "SDL_InitSubSystem";
+  fn sdlQuitSubSystem(CUInt) -> IO () = "SDL_QuitSubSystem";
+  -- The title (UTF-8), the size in points and the window flags.
+  fn createWindow(Ptr CChar, CInt, CInt, CULong) -> IO (Ptr SdlWindow) = "SDL_CreateWindow";
+  fn destroyWindow(Ptr SdlWindow) -> IO () = "SDL_DestroyWindow";
+  -- `bool`: keep the low 8 bits.
+  fn setWindowTitle(Ptr SdlWindow, Ptr CChar) -> IO CBool = "SDL_SetWindowTitle";
+  -- `bool`: keep the low 8 bits.
+  fn setWindowFullscreen(Ptr SdlWindow, CBool) -> IO CBool = "SDL_SetWindowFullscreen";
+  -- The size in points into two `int`s. `bool`: keep the low 8 bits.
+  fn getWindowSize(Ptr SdlWindow, Ptr CInt, Ptr CInt) -> IO CBool = "SDL_GetWindowSize";
+  -- The size in pixels into two `int`s. `bool`: keep the low 8 bits.
+  fn getWindowSizeInPixels(
+    Ptr SdlWindow,
+    Ptr CInt,
+    Ptr CInt
+  ) -> IO CBool = "SDL_GetWindowSizeInPixels";
+  -- The next event into 128 bytes (`SDL_Event`). `bool`: keep the low 8
+  -- bits.
+  fn pollEvent(Ptr ()) -> IO CBool = "SDL_PollEvent";
+  -- Waits at most the milliseconds for an event. `bool`: keep the low 8
+  -- bits.
+  fn waitEventTimeout(Ptr (), CInt) -> IO CBool = "SDL_WaitEventTimeout";
+  -- `bool`: keep the low 8 bits.
+  fn startTextInput(Ptr SdlWindow) -> IO CBool = "SDL_StartTextInput";
+  -- `bool`: keep the low 8 bits.
+  fn stopTextInput(Ptr SdlWindow) -> IO CBool = "SDL_StopTextInput";
+  -- By its joystick id (`SDL_JoystickID`, a `Uint32`).
+  fn openGamepad(CUInt) -> IO (Ptr SdlGamepad) = "SDL_OpenGamepad";
+  fn closeGamepad(Ptr SdlGamepad) -> IO () = "SDL_CloseGamepad";
+  -- The names of the instance extensions that SDL needs (SDL's memory),
+  -- their number into the `Uint32`.
+  fn vulkanGetInstanceExtensions(
+    Ptr CUInt
+  ) -> IO (Ptr (Ptr CChar)) = "SDL_Vulkan_GetInstanceExtensions";
+  -- The window, the `VkInstance`, the allocator (null) and where the
+  -- `VkSurfaceKHR` (a 64-bit handle) goes. `bool`: keep the low 8 bits.
+  fn vulkanCreateSurface(
+    Ptr SdlWindow,
+    Ptr (),
+    Ptr (),
+    Ptr CULong
+  ) -> IO CBool = "SDL_Vulkan_CreateSurface";
+  -- The message of the last error of this thread (SDL's memory).
+  fn getError() -> IO (Ptr CChar) = "SDL_GetError";
+  -- Nanoseconds since SDL started.
+  fn getTicksNS() -> IO CULong = "SDL_GetTicksNS";
+  -- The device (`SDL_AudioDeviceID`, a `Uint32`), the `SDL_AudioSpec` (12
+  -- bytes, `audioSpecSize`), the callback (null: a push stream) and its
+  -- data (null). The stream starts paused.
+  fn openAudioDeviceStream(
+    CUInt,
+    Ptr (),
+    Ptr (),
+    Ptr ()
+  ) -> IO (Ptr SdlAudioStream) = "SDL_OpenAudioDeviceStream";
+  -- Copies the bytes into the stream's queue. `bool`: keep the low 8 bits.
+  fn putAudioStreamData(Ptr SdlAudioStream, Ptr (), CInt) -> IO CBool = "SDL_PutAudioStreamData";
+  -- The bytes queued, or -1 on an error.
+  fn getAudioStreamQueued(Ptr SdlAudioStream) -> IO CInt = "SDL_GetAudioStreamQueued";
+  -- `bool`: keep the low 8 bits.
+  fn resumeAudioStreamDevice(Ptr SdlAudioStream) -> IO CBool = "SDL_ResumeAudioStreamDevice";
+  fn destroyAudioStream(Ptr SdlAudioStream) -> IO () = "SDL_DestroyAudioStream";
+  -- The addresses of the functions that run on the first thread (§6.1),
+  -- for `mainThreadCall`. Their types have the signatures of the calls
+  -- above (one C declaration per symbol).
+  type VoidFn = FunPtr (IO ());
+  type FlagsFn = FunPtr (CUInt -> IO ());
+  type FlagsBoolFn = FunPtr (CUInt -> IO CBool);
+  type CreateWindowFn = FunPtr (Ptr CChar -> CInt -> CInt -> CULong -> IO (Ptr SdlWindow));
+  type WindowFn = FunPtr (Ptr SdlWindow -> IO ());
+  type WindowBoolFn = FunPtr (Ptr SdlWindow -> IO CBool);
+  type TitleFn = FunPtr (Ptr SdlWindow -> Ptr CChar -> IO CBool);
+  type FullscreenFn = FunPtr (Ptr SdlWindow -> CBool -> IO CBool);
+  type SizeFn = FunPtr (Ptr SdlWindow -> Ptr CInt -> Ptr CInt -> IO CBool);
+  type EventFn = FunPtr (Ptr () -> IO CBool);
+  type WaitEventFn = FunPtr (Ptr () -> CInt -> IO CBool);
+  type OpenGamepadFn = FunPtr (CUInt -> IO (Ptr SdlGamepad));
+  type GamepadFn = FunPtr (Ptr SdlGamepad -> IO ());
+  type ExtensionsFn = FunPtr (Ptr CUInt -> IO (Ptr (Ptr CChar)));
+  type SurfaceFn = FunPtr (Ptr SdlWindow -> Ptr () -> Ptr () -> Ptr CULong -> IO CBool);
+  type ErrorFn = FunPtr (IO (Ptr CChar));
+  fn sdlInitAddress() -> FlagsBoolFn = "&SDL_Init";
+  fn sdlQuitAddress() -> VoidFn = "&SDL_Quit";
+  fn sdlInitSubSystemAddress() -> FlagsBoolFn = "&SDL_InitSubSystem";
+  fn sdlQuitSubSystemAddress() -> FlagsFn = "&SDL_QuitSubSystem";
+  fn createWindowAddress() -> CreateWindowFn = "&SDL_CreateWindow";
+  fn destroyWindowAddress() -> WindowFn = "&SDL_DestroyWindow";
+  fn setWindowTitleAddress() -> TitleFn = "&SDL_SetWindowTitle";
+  fn setWindowFullscreenAddress() -> FullscreenFn = "&SDL_SetWindowFullscreen";
+  fn getWindowSizeAddress() -> SizeFn = "&SDL_GetWindowSize";
+  fn getWindowSizeInPixelsAddress() -> SizeFn = "&SDL_GetWindowSizeInPixels";
+  fn pollEventAddress() -> EventFn = "&SDL_PollEvent";
+  fn waitEventTimeoutAddress() -> WaitEventFn = "&SDL_WaitEventTimeout";
+  fn startTextInputAddress() -> WindowBoolFn = "&SDL_StartTextInput";
+  fn stopTextInputAddress() -> WindowBoolFn = "&SDL_StopTextInput";
+  fn openGamepadAddress() -> OpenGamepadFn = "&SDL_OpenGamepad";
+  fn closeGamepadAddress() -> GamepadFn = "&SDL_CloseGamepad";
+  fn vulkanGetInstanceExtensionsAddress() -> ExtensionsFn = "&SDL_Vulkan_GetInstanceExtensions";
+  fn vulkanCreateSurfaceAddress() -> SurfaceFn = "&SDL_Vulkan_CreateSurface";
+  fn getErrorAddress() -> ErrorFn = "&SDL_GetError";
+}
+
+-- The runtime's call on the process's first thread (05-runtime.md §7,
+-- 21-gui-input-audio.md §6.1): a C function of at most 4 integer or
+-- pointer arguments (`castFunPtrToPtr` of an address above), its
+-- arguments (unused ones 0), and its result, whose upper bits are
+-- unspecified (keep the width of the C result). On Linux and Windows it
+-- calls the function on the calling thread.
+extern "C" {
+  fn mainThreadCall(Ptr (), CULong, CULong, CULong, CULong) -> IO CULong = "cirka_main_thread_call";
+}
+
+-- ---- constants (SDL3's) ----
+
+-- `SDL_InitFlags` (for `sdlInit`, `sdlInitSubSystem`, `sdlQuitSubSystem`).
+fn initAudio() -> Int { 16 }
+
+fn initVideo() -> Int { 32 }
+
+fn initJoystick() -> Int { 512 }
+
+fn initGamepad() -> Int { 8192 }
+
+fn initEvents() -> Int { 16384 }
+
+-- `SDL_WindowFlags` (for `createWindow`).
+fn windowFullscreen() -> Int { 1 }
+
+fn windowHidden() -> Int { 8 }
+
+fn windowResizable() -> Int { 32 }
+
+fn windowHighPixelDensity() -> Int { 8192 }
+
+fn windowVulkan() -> Int { 268435456 }
+
+-- `SDL_AUDIO_F32`: little-endian 32-bit floats.
+fn audioF32() -> Int { 33056 }
+
+-- `SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK`: the default output device.
+fn audioDeviceDefaultPlayback() -> Int { 4294967295 }
+
+-- `SDL_AudioSpec`: the format, the channels and the rate, each 4 bytes.
+fn audioSpecFormatOffset() -> Int { 0 }
+
+fn audioSpecChannelsOffset() -> Int { 4 }
+
+fn audioSpecFreqOffset() -> Int { 8 }
+
+fn audioSpecSize() -> Int { 12 }
