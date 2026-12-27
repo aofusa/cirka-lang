@@ -210,6 +210,7 @@
   標準入力を流し込む試験は `cirka_testkit::run_with_stdin_timeout` で、動いている間に入力を書く試験とウォッチの試験は自分の待ちで、それぞれ打ち切る。
 - CirkaLang のテストは版ごとのディレクトリに置き、古い版のテストも原則として通し続ける。
   版の変更で意図的に壊す場合は、リリースチケットと CHANGELOG に記録してテストを更新する。
+- Vulkan の検証レイヤーの出力 (BUG-0287): `-- requires: vulkan` の実行テストは検証レイヤーを有効にして走り、レイヤーは誤りをプロセスの標準出力 (記述子 1) に書く。インタプリタと VM の段階はハーネスと同じプロセスで走るので、その出力は `RunResult.stdout` に入らず、何も検査しなかった。`cirkalang_run` は、そのような試験のインタプリタ (-O0・-O2) と VM の実行の間、`cirka_testkit::capture_stdout_fd` で記述子 1 を一時ファイルへ向けて捕まえ、`Validation Error` か `VUID-` を含む行があれば段階の名前とその行 (20 行まで) を付けて失敗にする (`cirka_integration::run_watching_validation`)。記述子 1 はプロセス全体のものなので、捕まえている間は 1 つのロックを取り、Vulkan の試験のこの段階は互いに直列になる (コンパイル・リンク・ネイティブの段階はロックの外)。捕まえた出力は終わりに記述子 1 へそのまま書き戻す (他のスレッドが書いた行を失わない)。捕まえるのは記述子 1 だけで、標準エラーは捕まえない。Rust の標準エラーは無バッファで、`eprintln!` が複数回の書き込みになり、捕まえている間に他の試験の行が分かれてしまうことがあるためで、レイヤーは標準出力に書く。ライブラリ (`Vulkan`) にメッセンジャを足さず、C のヘルパも試験に足さない。回帰試験は `cirka-testkit` の単体試験と、わざと誤りを出す `tests/cirkalang/harness/vulkan_validation_error.cirka` を使う `cirkalang_run_fails_on_vulkan_validation_errors`。
 
 ## 3. aCHC: GHC との差分テスト
 

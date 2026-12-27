@@ -1173,10 +1173,16 @@ fn cirkalang_run() {
                 reference = Some((out.mir, r));
                 continue;
             }
-            let r = match cirka_mir::interp::run_linked(&out.mir, &libs, &stdin, u64::MAX) {
-                Ok(r) => r,
-                Err(e) => return Outcome::Fail(format!("-O{level}: {e}")),
-            };
+            // The Vulkan validation layer writes to this process's fd 1
+            // (BUG-0287): watched in this stage and in the VM's.
+            let r =
+                match cirka_integration::run_watching_validation(c, &format!("-O{level}"), || {
+                    cirka_mir::interp::run_linked(&out.mir, &libs, &stdin, u64::MAX)
+                }) {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => return Outcome::Fail(format!("-O{level}: {e}")),
+                    Err(e) => return Outcome::Fail(e),
+                };
             if let Err(e) = check_expect(&c.expect_file("stdout"), &r.stdout) {
                 return Outcome::Fail(format!("-O{level}: {e}"));
             }
@@ -1193,8 +1199,12 @@ fn cirkalang_run() {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
             // `cirka run --interp` (FEAT-0309): the VM does the same.
-            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &libs, &stdin, &r) {
-                return Outcome::Fail(format!("-O{level}: {e}"));
+            match cirka_integration::run_watching_validation(c, &format!("-O{level} VM"), || {
+                cirka_integration::check_vm_agrees(&out.mir, &libs, &stdin, &r)
+            }) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Outcome::Fail(format!("-O{level}: {e}")),
+                Err(e) => return Outcome::Fail(e),
             }
             reference = Some((out.mir, r));
         }
@@ -1225,6 +1235,53 @@ fn cirkalang_run() {
             &link_args,
         )
     });
+}
+
+/// The interpreter and VM stages of [`cirkalang_run`] fail on the Vulkan
+/// validation layer's output (BUG-0287): tests/cirkalang/harness/
+/// vulkan_validation_error.cirka, a program with one deliberate error (not a
+/// run test, which would fail the suite), run as the suite runs a case, makes
+/// the guard report its `VUID-` line, in the interpreter and in the VM. Skipped
+/// without Vulkan, as the run suite is.
+#[test]
+fn cirkalang_run_fails_on_vulkan_validation_errors() {
+    cirka_testkit::init();
+    let path = repo_root().join("tests/cirkalang/harness/vulkan_validation_error.cirka");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let c = cirka_testkit::Case {
+        path,
+        name: "vulkan_validation_error".into(),
+        header: cirka_testkit::Header::parse(&src),
+    };
+    const VUID: &str = "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask";
+    assert!(cirka_integration::uses_vulkan(&c));
+    if let Some(why) = cirka_integration::missing_requirement(&c) {
+        let line = format!("[cirkalang-harness] skipped {}: {why}\n", c.name);
+        eprint!("{line}");
+        return;
+    }
+    let (core, _) = compile_case(&c, cirka_driver::pipeline::SourceTests::Strip)
+        .unwrap_or_else(|e| panic!("{}: {e}", c.name));
+    let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-harness", &c.name);
+    let out =
+        cirka_driver::pipeline::compile_core(core, &c.name, &opts, false).unwrap_or_else(|ds| {
+            let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+            panic!("{}: {}", c.name, msgs.join("\n"))
+        });
+    let libs = cirka_integration::helper_libraries(&c, "cirkalang-harness");
+    // The interpreter stage: the program runs, and the guard fails the case.
+    let msg = cirka_integration::run_watching_validation(&c, "-O0", || {
+        cirka_mir::interp::run_linked(&out.mir, &libs, b"", u64::MAX)
+    })
+    .expect_err("the interpreter stage must fail on the validation error");
+    assert!(msg.starts_with("-O0:") && msg.contains(VUID), "{msg}");
+    // The VM stage.
+    let msg = cirka_integration::run_watching_validation(&c, "-O0 VM", || {
+        cirka_mir::vm::run_linked(&out.mir, &libs, b"", u64::MAX)
+    })
+    .expect_err("the VM stage must fail on the validation error");
+    assert!(msg.starts_with("-O0 VM:") && msg.contains(VUID), "{msg}");
 }
 
 /// The C helpers of two programs define a function and a data symbol of

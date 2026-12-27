@@ -334,6 +334,46 @@ pub fn missing_requirement(c: &Case) -> Option<String> {
     })
 }
 
+/// Whether the case needs Vulkan (`-- requires: vulkan`): its program turns
+/// the validation layer on.
+pub fn uses_vulkan(c: &Case) -> bool {
+    c.header
+        .get("requires")
+        .is_some_and(|r| r.split_whitespace().any(|w| w == "vulkan"))
+}
+
+/// Runs `f`, an in-process run of the program of `c` (the interpreter or the
+/// VM; `stage` names it in a message), and fails when the Vulkan validation
+/// layer wrote errors meanwhile (BUG-0287). The layer writes to the
+/// process's fd 1, which no `RunResult` holds, so for a case with
+/// `requires: vulkan` fd 1 is captured during `f` ([`cirka_testkit::capture_stdout_fd`],
+/// one lock for the whole process). Other cases run `f` as it is, without
+/// the lock. Hold nothing else while it runs: compile and link before.
+pub fn run_watching_validation<T>(
+    c: &Case,
+    stage: &str,
+    f: impl FnOnce() -> T,
+) -> Result<T, String> {
+    if !uses_vulkan(c) {
+        return Ok(f());
+    }
+    let (v, bytes) = cirka_testkit::capture_stdout_fd(f);
+    let lines = cirka_testkit::validation_errors(&bytes);
+    if lines.is_empty() {
+        return Ok(v);
+    }
+    const SHOWN: usize = 20;
+    let mut msg = format!(
+        "{stage}: the Vulkan validation layer reported {} line(s):\n{}",
+        lines.len(),
+        lines[..lines.len().min(SHOWN)].join("\n")
+    );
+    if lines.len() > SHOWN {
+        msg.push_str(&format!("\n... and {} more", lines.len() - SHOWN));
+    }
+    Err(msg)
+}
+
 /// Why `lib<name>.so` cannot be used: it is opened as a run of the
 /// interpreter opens the libraries of `link` (local, so that no other run
 /// finds its symbols).
