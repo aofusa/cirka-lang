@@ -43,7 +43,11 @@ private extern "C" link "ssl" link "crypto" {
   fn sslCtxSetOptions(Ptr SslCtx, CULong) -> IO CULong = "SSL_CTX_set_options";
   fn sslCtxSetVerify(Ptr SslCtx, CInt, Ptr ()) -> IO () = "SSL_CTX_set_verify";
   fn sslCtxSetDefaultVerifyPaths(Ptr SslCtx) -> IO CInt = "SSL_CTX_set_default_verify_paths";
-  fn sslCtxLoadVerifyLocations(Ptr SslCtx, Ptr CChar, Ptr CChar) -> IO CInt = "SSL_CTX_load_verify_locations";
+  fn sslCtxLoadVerifyLocations(
+    Ptr SslCtx,
+    Ptr CChar,
+    Ptr CChar
+  ) -> IO CInt = "SSL_CTX_load_verify_locations";
   fn sslCtxGetCertStore(Ptr SslCtx) -> IO (Ptr X509Store) = "SSL_CTX_get_cert_store";
   fn x509StoreAddCert(Ptr X509Store, Ptr X509) -> IO CInt = "X509_STORE_add_cert";
   fn x509Free(Ptr X509) -> IO () = "X509_free";
@@ -789,17 +793,18 @@ private fn startTls(
       N.close (N.MkTcpStream h);
       k (Err e)
     };
-    Ok s => handshake clk h s deadline (\hr => match hr {
-      Ok _ => do {
-        cell <- newMVar (Open s "");
-        k (Ok (MkConn h h (tlsOps clk cell)))
-      };
-      Err e => do {
-        freeSession s;
-        N.close (N.MkTcpStream h);
-        k (Err e)
-      };
-    });
+    Ok s =>
+      handshake clk h s deadline (\hr => match hr {
+        Ok _ => do {
+          cell <- newMVar (Open s "");
+          k (Ok (MkConn h h (tlsOps clk cell)))
+        };
+        Err e => do {
+          freeSession s;
+          N.close (N.MkTcpStream h);
+          k (Err e)
+        };
+      });
   }
 }
 
@@ -819,15 +824,16 @@ private fn tlsConnect(
     k (Err (transportError HostMismatch))
   } else {
     match o {
-      MkTlsOptions _ _ rs => N.connectTimeout net (addressFor rs name) port ms (\r => match r {
-        Err e => k (Err e);
-        Ok s => do {
-          s2 <- N.setNodelay s True;
-          match s2 {
-            N.MkTcpStream h => startTls o clk h name (start + ms * 1000000) k;
-          }
-        };
-      });
+      MkTlsOptions _ _ rs =>
+        N.connectTimeout net (addressFor rs name) port ms (\r => match r {
+          Err e => k (Err e);
+          Ok s => do {
+            s2 <- N.setNodelay s True;
+            match s2 {
+              N.MkTcpStream h => startTls o clk h name (start + ms * 1000000) k;
+            }
+          };
+        });
     }
   }
 }
@@ -949,8 +955,14 @@ private fn recvAct(
 ) -> IO () {
   match next {
     RecvDone r => k r;
-    RecvFlush out => sendUntil clk h out 0 deadline (\sent, err =>
-      afterRecvFlush clk cell h n deadline out sent err k);
+    RecvFlush out =>
+      sendUntil
+        clk
+        h
+        out
+        0
+        deadline
+        (\sent, err => afterRecvFlush clk cell h n deadline out sent err k);
     RecvWait => recvWait clk cell h n deadline k;
   }
 }
@@ -1125,10 +1137,16 @@ private fn sendAct(
 ) -> IO () {
   match next {
     SendDone r => k r;
-    SendFlushFirst out => sendUntil clk h out 0 deadline (\sent, err =>
-      afterSendFlush clk cell h d off deadline out sent err k);
-    SendWritten ct w => sendUntil clk h ct 0 deadline (\sent, err =>
-      afterWrite cell ct w sent err k);
+    SendFlushFirst out =>
+      sendUntil
+        clk
+        h
+        out
+        0
+        deadline
+        (\sent, err => afterSendFlush clk cell h d off deadline out sent err k);
+    SendWritten ct w =>
+      sendUntil clk h ct 0 deadline (\sent, err => afterWrite cell ct w sent err k);
   }
 }
 
