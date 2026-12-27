@@ -113,7 +113,9 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
 
 - `open` (2.6.2) に、拡張の名前の一覧を足す。インスタンスは面の源の拡張 (`VK_KHR_surface` と OS か headless のもの) を、デバイスは `VK_KHR_swapchain` を有効にする。
 - **移植性 (MoltenVK)**: インスタンスの拡張の一覧に `VK_KHR_portability_enumeration` があれば有効にし、`VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR` を付ける (ローダはこの拡張をどの OS でも見せるので、Linux の CI でも通る経路である)。
-  デバイスの拡張に `VK_KHR_portability_subset` があれば有効にする (MoltenVK だけ。仕様の要求)。これがないと macOS の MoltenVK ではデバイスが列挙されない。今の `withGpu` も同じ規則にする (計算だけの利用者にも効く。Linux の振る舞いは変わらない)。
+  デバイスの拡張に `VK_KHR_portability_subset` があれば有効にする (MoltenVK だけ。仕様の要求)。これがないと macOS の MoltenVK ではデバイスが列挙されない。今の `withGpu` も同じ規則にする (計算だけの利用者にも効く。Linux で描画や計算の結果は変わらない)。
+  `VK_KHR_portability_subset` は `VK_KHR_get_physical_device_properties2` (インスタンスの拡張) か Vulkan 1.1 を要る。アプリは 1.0 なので、`VK_KHR_portability_enumeration` を有効にしたときは、ローダが列挙すれば `VK_KHR_get_physical_device_properties2` も有効にする (ないと MoltenVK の `vkCreateDevice` で検証レイヤーの誤りになる)。
+  この依存はリポジトリの中の登録の文書では確かめられなかった: `Vulkan/Sys.cirka` は `vulkan_core.h` から作られ、`VK_KHR_portability_subset` (`vulkan_beta.h`) を持たない。`VK_KHR_get_physical_device_properties2` の名前の定数 (`VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME`) だけがある。依存は Khronos の登録 (`vk.xml`) の記述による。
 - キューの族は、2.6.2 の規則 (`GRAPHICS | COMPUTE`) に加えて、面へ提示できる (`vkGetPhysicalDeviceSurfaceSupportKHR`) 族を選ぶ。提示できる族がなければ `Invalid "the device cannot present to the surface"`。提示と描画は同じキューで行う (別のキューの所有の移しは作らない。lavapipe・MoltenVK・普通の GPU は族 0 が両方できる)。
 
 ### 4.2 型と関数
@@ -148,7 +150,8 @@ presentModeName  : Swapchain s -> VkIO s String              -- 今の提示の�
 - 提示の方式: `Vsync` は FIFO (どこでも使える)。`LowLatency` は MAILBOX があればそれ、なければ FIFO。
 - **作り直し (レビューの要求 1)**: `markStale` か、取得・提示が `OUT_OF_DATE` を返したか、取得の後の記録・投入が失敗したとき (要求 2) に古い印を付け、**次の `beginFrame` の始め** に作り直す。
   作り直す前に両方の枠のフェンスを待つ (`vkQueueWaitIdle`)。作り直しはまれで、待つ費用は問題にならない。
-  新しいスワップチェーンは古いものを `oldSwapchain` に渡して作り、作れたら古いものを壊す。大きさが変わったときはウィンドウの描画先 (§4.4) も作り直し、古い描画先を退役させてから (§4.6)、**新しい描画先を `Frame` で渡す**。
+  新しいスワップチェーンは古いものを `oldSwapchain` に渡して作り、作れたら古いものを壊す。
+  作り直しが途中で失敗したとき: `oldSwapchain` に渡した古いものは作成が失敗しても退役するので、古い組を壊し、スワップチェーンのない (最小化と同じ) 状態にして、古い印を残したまま誤りを返す。次の `beginFrame` は古いものなしで作る。読み戻しの記憶域は `createChain` の前に確保するので、確保の失敗で新しい組が残ることはない。大きさが変わったときはウィンドウの描画先 (§4.4) も作り直し、古い描画先を退役させてから (§4.6)、**新しい描画先を `Frame` で渡す**。
   したがって、利用者が `beginFrame` の後に作る `Step` の描画先は、その `present` の間に退役しない (`present` は描画先に触れない)。
   `present` の始めに作り直す形は採らない: `Resized` の後のフレームで、`beginFrame` が渡した古い描画先を `present` が退役させ、そのフレームの `Step` がすべて `Invalid` になる。
   取得の後に失敗したときは、枠の取得のセマフォ (合図されたまま待たれていないかもしれない) にも作り直しの印を付け、次の `beginFrame` が待った後に作り直す。

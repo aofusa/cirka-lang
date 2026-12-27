@@ -808,6 +808,13 @@ private fn extensionName(e : C.VkExtensionProperties) -> IO String {
 
 private fn portabilityEnumeration() -> String { "VK_KHR_portability_enumeration" }
 
+private fn properties2() -> String { "VK_KHR_get_physical_device_properties2" }
+
+-- `VK_KHR_get_physical_device_properties2` when the loader lists it.
+private fn propertiesIn(names : List String) -> List String {
+  if (elem properties2 names) { properties2 :: Nil } else { Nil }
+}
+
 private fn portabilitySubset() -> String { "VK_KHR_portability_subset" }
 
 private fn swapchainExtension() -> String { "VK_KHR_swapchain" }
@@ -837,7 +844,8 @@ private fn missingOf(xs : List String, have : List String) -> Maybe String {
 -- The instance extensions and flags: those of the surface, and
 -- `VK_KHR_portability_enumeration` with its flag when the loader lists it
 -- (MoltenVK's devices are listed only then; the loader lists it on every
--- system).
+-- system), with `VK_KHR_get_physical_device_properties2` when listed: a
+-- device's `VK_KHR_portability_subset` needs it on Vulkan 1.0.
 private fn instanceExtensions[implicit s : _](w : Wsi) -> VkIO s (List String, Int) do {
   es <-
     enumerated
@@ -848,7 +856,7 @@ private fn instanceExtensions[implicit s : _](w : Wsi) -> VkIO s (List String, I
     Just x => throw (Invalid ("the Vulkan instance lacks the extension " ++ x));
     Nothing =>
       pure (if (elem portabilityEnumeration names) {
-        (append (wsiExtensions w) (portabilityEnumeration :: Nil), 1)
+        (append (wsiExtensions w) (portabilityEnumeration :: propertiesIn names), 1)
       } else {
         (wsiExtensions w, 0)
       });
@@ -5995,7 +6003,8 @@ private fn replaceAt[implicit a : Type](i : Int, v : a, x2 : List a) -> List a {
 
 -- Runs `f` with a device that presents to the surface of `src` and the
 -- swapchain of the surface, then destroys what it created (§4.2). With
--- `readback`, `presentedPicture` gives the last presented image (tests).
+-- `readback`, `presentedPicture` gives the last presented image (tests):
+-- each recreation makes a read-back buffer that stays until the end.
 fn withSurface[implicit a : Type](
   o : Options,
   src : SurfaceSource,
@@ -6316,12 +6325,12 @@ private fn madeSw[implicit s : _](
   h : Int
 ) -> VkIO s Sw do {
   let info = swapchainInfo sf caps sfmt (fst pm) usage old w h;
-  (grp, made) <- inGroup g (\ds => createChain g info ds);
   raw <- if (rb) {
     allocRaw g (4 * w * h) hostMemory deviceLocalBit True
   } else {
     pure (MkRaw nullPtr nullPtr)
   };
+  (grp, made) <- inGroup g (\ds => createChain g info ds);
   let bgra = C.VkSurfaceFormatKHR.format sfmt == C.VK_FORMAT_B8G8R8A8_UNORM;
   match made {
     MkMade sc images shows acquires =>
@@ -6421,12 +6430,27 @@ private fn recreate[implicit s : _](sc : Swapchain s) -> VkIO s () do {
   waitSlot sc 0;
   waitSlot sc 1;
   old <- rio (readRefIn (swOf sc));
-  new <- makeSw g (setupOf sc) (swHandle old);
+  r <- attempt (makeSw g (setupOf sc) (swHandle old));
   io (retire (swGroup old));
-  rio (writeRefIn (swOf sc) new);
-  refreshTargets g new (targetsOf sc) (liveTargetsOf sc);
-  rio (modifyRefIn (recreatedOf sc) (\n => n + 1));
-  rio (writeRefIn (staleOf sc) False)
+  remade sc r
+}
+
+-- A failed recreation leaves no swapchain: the old one was retired by
+-- `oldSwapchain` even so, and is destroyed; the swapchain stays stale and
+-- the next `beginFrame` makes one from nothing (§4.3).
+private fn remade[implicit s : _](sc : Swapchain s, x1 : Result VkError Sw) -> VkIO s () {
+  match x1 {
+    Err e => do {
+      rio (writeRefIn (swOf sc) minimizedSw);
+      throw e
+    };
+    Ok new => do {
+      rio (writeRefIn (swOf sc) new);
+      refreshTargets (gpuOf sc) new (targetsOf sc) (liveTargetsOf sc);
+      rio (modifyRefIn (recreatedOf sc) (\n => n + 1));
+      rio (writeRefIn (staleOf sc) False)
+    };
+  }
 }
 
 -- Waits for the frame in flight in the slot and frees its copy.
