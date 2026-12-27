@@ -86,7 +86,9 @@ private extern "cirka" {
 -- ---- options ----
 
 -- A name and the numeric address to connect to instead of resolving it.
-private data Resolve { MkResolve String String; }
+-- A name and the address it is connected to (public only because the
+-- public `TlsOptions` holds a list of them; its constructor stays private).
+data Resolve { MkResolve String String; }
 
 -- The trusted certificate authorities added (PEM texts and PEM files) and
 -- the addresses given to names.
