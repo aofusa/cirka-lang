@@ -828,8 +828,12 @@ fn ci_memcheck_marks_the_integration_shards_and_scales_the_timeouts() {
     let entries = matrix_entries(&p["matrix"]);
     assert_eq!(entries.len(), 9);
     for (name, timeout, valgrind, _) in entries {
-        if ["unit", "runtime", "apps"].contains(&name.as_str()) {
+        if ["unit", "runtime"].contains(&name.as_str()) {
             assert_eq!((timeout, valgrind.as_str()), (45, ""), "{name}");
+        } else if name == "apps" {
+            // Its own harness runs valgrind: neither the variables nor the
+            // longer timeout.
+            assert_eq!((timeout, valgrind.as_str()), (60, ""), "{name}");
         } else {
             assert_eq!((timeout, valgrind.as_str()), (360, "1"), "{name}");
         }
@@ -871,7 +875,8 @@ fn ci_cases_sets_the_case_filter_and_ends_the_full_run() {
     let p = plan("ci-cases: net_tls_", "ci/run").unwrap();
     assert_eq!((p["full"].as_str(), p["memcheck"].as_str()), ("false", "0"));
     for (name, _, valgrind, cases) in matrix_entries(&p["matrix"]) {
-        let want = if ["lint", "unit", "runtime"].contains(&name.as_str()) {
+        // apps's harness does not read the case filter (9d3100ca).
+        let want = if ["lint", "unit", "runtime", "apps"].contains(&name.as_str()) {
             ""
         } else {
             "net_tls_"
