@@ -1,0 +1,235 @@
+-- A sample of the SDL3 backend (FEAT-0335, 21-gui-input-audio.md §8.2): a
+-- window shows a triangle drawn with the mesh pipeline of P4-2b for N
+-- frames (the first argument, 120 by default), then closes. It prints the
+-- frames drawn, the changes of the drawing size (each one makes the
+-- swapchain again) and whether the validation layer is on, and writes
+-- the last frame's render target to gui_triangle.png. `--no-validation`
+-- (the second argument) turns the layer off where it is not installed.
+--
+-- The drawing takes a `Backend`, so the same code runs headless. The
+-- shaders are the library's `mesh.vert` and `mesh.frag` (copies in
+-- shaders/), as SPIR-V words: the program needs neither glslc nor a C
+-- helper. Linux CI compiles it without linking (no SDL3 there).
+import Foreign;
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Sdl as Sdl;
+import Std.Env (args);
+import Std.IO (errorCode);
+import Std.Process (exitFailure);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+import Vulkan.Linear as L;
+
+fn pngPath() -> String { "gui_triangle.png" }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- The frames to draw: the first argument when it is a positive number.
+fn frameCount(xs : List String) -> Int {
+  match xs {
+    Nil => 120;
+    x :: _ => if (parseInt x > 0) { parseInt x } else { 120 };
+  }
+}
+
+fn validation(xs : List String) -> Bool {
+  not (foldl (\acc, x => acc || x == "--no-validation") False xs)
+}
+
+-- ---- the scene ----
+
+fn background() -> I.Rgba { I.rgba 24 24 32 255 }
+
+-- A triangle in clip space at depth 0.5, facing the camera, red, green
+-- and blue at its corners.
+fn triangleVertices() -> List Vk.MeshVertex {
+  Vk.meshVertex (0.0 - 0.6) (0.0 - 0.6) 0.5 0.0 0.0 1.0 (I.rgba 255 0 0 255)
+    :: Vk.meshVertex 0.6 (0.0 - 0.6) 0.5 0.0 0.0 1.0 (I.rgba 0 255 0 255)
+    :: Vk.meshVertex 0.0 0.6 0.5 0.0 0.0 1.0 (I.rgba 0 0 255 255)
+    :: Nil
+}
+
+-- The identity transform, and a light whose ambient part is 1: the colors
+-- stay as they are.
+fn flatPushes() -> List Vk.Push {
+  map
+    Vk.PushFloat
+    (append
+      (L.matrixFloats L.identity)
+      (1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: (0.0 - 1.0)
+        :: 1.0
+        :: Nil))
+}
+
+-- ---- the loop ----
+
+-- The frames drawn, the changes of the drawing size, the last size, and
+-- the last frame's target.
+data Run(s : Region) { MkRun Int Int (Int, Int) (Maybe (Vk.RenderTarget s)); }
+
+fn closing(es : List G.Event) -> Bool { foldl (\acc, e => acc || e == G.CloseRequested) False es }
+
+fn drawnOf[implicit s : _](x0 : Run s) -> Int {
+  match x0 {
+    MkRun k _ _ _ => k;
+  }
+}
+
+fn sameSize(a : (Int, Int), b : (Int, Int)) -> Bool { fst a == fst b && snd a == snd b }
+
+fn after[implicit s : _](x0 : Run s, f : Vk.Frame s) -> Run s {
+  match x0 {
+    MkRun k changes wh _ =>
+      MkRun
+        (k + 1)
+        (if (k > 0 && not (sameSize wh (Vk.frameSize f))) { changes + 1 } else { changes })
+        (Vk.frameSize f)
+        (Just (Vk.frameTarget f));
+  }
+}
+
+-- A round: stop when the window is asked to close or after `n` frames;
+-- while the window is minimized, nothing is drawn.
+fn step[implicit s : _](
+  n : Int,
+  draws : List (Vk.Draw s),
+  tick : G.Tick s,
+  run : Run s
+) -> Vk.VkIO s (Run s, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick es mf _ _ => if (closing es) { pure (run, Nil, G.Quit) } else { frame n draws mf run };
+  }
+}
+
+fn frame[implicit s : _](
+  n : Int,
+  draws : List (Vk.Draw s),
+  mf : Maybe (Vk.Frame s),
+  run : Run s
+) -> Vk.VkIO s (Run s, List (Vk.Step s), G.Control) {
+  match mf {
+    Nothing => pure (run, Nil, G.Continue);
+    Just f =>
+      pure
+        (after run f,
+          Vk.pass (Vk.frameTarget f) (Vk.ClearTo background) draws :: Nil,
+          if (drawnOf run + 1 >= n) { G.Quit } else { G.Continue });
+  }
+}
+
+fn savedText(r : Result String ()) -> String {
+  match r {
+    Ok _ => "wrote " ++ pngPath;
+    Err m => m;
+  }
+}
+
+fn readText(r : Result Vk.VkError String) -> String {
+  match r {
+    Ok line => line;
+    Err e => "cannot read the last frame: " ++ errorText (G.fromVkError e);
+  }
+}
+
+-- Writes the last frame's target to the PNG file. The frame may still be
+-- in flight: the two frames begun first wait for both slots (they are not
+-- presented, and nothing is acquired for them).
+fn save[implicit s : _](
+  w : G.Window s,
+  g : Vk.Gpu s,
+  x2 : Maybe (Vk.RenderTarget s)
+) -> Vk.VkIO s String {
+  match x2 {
+    Nothing => pure "no frame was drawn";
+    Just t => do {
+      _next <- G.beginFrame w;
+      _after <- G.beginFrame w;
+      r <- Vk.attempt (readBack g t);
+      pure (readText r)
+    };
+  }
+}
+
+fn readBack[implicit s : _](g : Vk.Gpu s, t : Vk.RenderTarget s) -> Vk.VkIO s String do {
+  pic <- Vk.readPixels g t;
+  r <- Vk.io (I.writeBytes pngPath (I.png pic));
+  pure (savedText r)
+}
+
+fn onOff(b : Bool) -> String { if (b) { "on" } else { "off" } }
+
+fn draw(n : Int, erased s : Region, w : G.Window s, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  let vert = Vk.spirvWords (map MkCUInt (concat meshVertWords));
+  let frag = Vk.spirvWords (map MkCUInt (concat meshFragWords));
+  p <- Vk.meshPipeline g vert frag;
+  tri <- Vk.vertexBuffer g triangleVertices;
+  run <- G.loop w (MkRun 0 0 (0, 0) Nothing) (step n (Vk.drawVertices p Nil tri flatPushes :: Nil));
+  match run {
+    MkRun k changes _ last => do {
+      saved <- save w g last;
+      pure
+        (("frames: " ++ showInt k)
+          :: ("size changes: " ++ showInt changes)
+          :: ("validation layer: " ++ onOff (Vk.validated g))
+          :: saved
+          :: Nil)
+    };
+  }
+}
+
+-- Draws `n` frames in a window of the backend `b`.
+fn triangle(b : G.Backend, n : Int, validate : Bool) -> IO (Result G.GuiError (List String)) {
+  G.withWindow
+    b
+    (G.windowOptions "gui_triangle" 640 480)
+    (Vk.MkOptions "gui_triangle" validate)
+    (\s, w, g => draw n s w g)
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  r <- triangle Sdl.backend (frameCount xs) (validation xs);
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => putStrLn (errorText e) >> exitFailure;
+  }
+}
+
+-- ---- SPIR-V ----
+
+-- The words of `glslc --target-env=vulkan1.0 -O` for the shaders in
+-- shaders/, checked by `gui_sdl_sample_shaders_match_glslc` in
+-- tests/cirkalang.rs. `CIRKA_BLESS=1` writes them between the markers.
+
+-- BEGIN SPIR-V shaders/mesh.vert
+fn meshVertWords() -> List (List Int) { [[0]] }
+-- END SPIR-V shaders/mesh.vert
+
+-- BEGIN SPIR-V shaders/mesh.frag
+fn meshFragWords() -> List (List Int) { [[0]] }
+-- END SPIR-V shaders/mesh.frag
