@@ -16,12 +16,7 @@ import Std.Time as T;
 fn gen(i : Int, s : Int) -> Float { toFloat ((3 * i + s) % 5 - 2) / 4.0 }
 
 -- `f i .. f (n - 1)` written into `u` from `i`.
-fn fill(
-  lin u : Unique (Dense F32),
-  i : Int,
-  n : Int,
-  f : Int -> Float
-) -> Unique (Dense F32) {
+fn fill(lin u : Unique (Dense F32), i : Int, n : Int, f : Int -> Float) -> Unique (Dense F32) {
   if (i >= n) { u } else { fill (D.write u i (f i)) (i + 1) n f }
 }
 
@@ -29,9 +24,7 @@ fn fill(
 fn input(n : Int, s : Int) -> Dense F32 { freeze (fill (D.new n) 0 n (\i => gen i s)) }
 
 -- Rounds half away from zero.
-fn rnd(v : Float) -> Int {
-  if (v >= 0.0) { truncate (v + 0.5) } else { 0 - truncate (0.5 - v) }
-}
+fn rnd(v : Float) -> Int { if (v >= 0.0) { truncate (v + 0.5) } else { 0 - truncate (0.5 - v) } }
 
 -- The time in ns of `body calls` and the checksum it returns.
 fn timed(clk : Cap Clock, calls : Int, body : Int -> IO Int) -> IO (Int, Int) do {
