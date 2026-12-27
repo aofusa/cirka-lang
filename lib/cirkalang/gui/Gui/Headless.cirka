@@ -416,12 +416,11 @@ private fn playFrames(
 -- Opens the stream of the device, unless one is open.
 private fn openDevice(m : MVar Device, spec : AudioSpec) -> IO (Result GuiError AudioOps) do {
   ok <- modifyMVar m (\d => pure (start spec d));
-  pure
-    (if (ok) {
-      Ok (deviceOps m)
-    } else {
-      Err (AudioFailed "Gui.Headless: the audio device is already open")
-    })
+  pure (if (ok) {
+    Ok (deviceOps m)
+  } else {
+    Err (AudioFailed "Gui.Headless: the audio device is already open")
+  })
 }
 
 private fn start(spec : AudioSpec, x1 : Device) -> (Device, Bool) {
@@ -429,14 +428,16 @@ private fn start(spec : AudioSpec, x1 : Device) -> (Device, Bool) {
     MkDevice fps limit ms sink kept dropped => match ms {
       Just _ => (x1, False);
       Nothing =>
-        (MkDevice
-          fps
-          limit
-          (Just (MkStream (audioRate spec) (audioChannels spec) (audioCapacity spec) 0 Nil 0 0))
-          sink
-          kept
-          dropped,
-          True);
+        (
+          MkDevice
+            fps
+            limit
+            (Just (MkStream (audioRate spec) (audioChannels spec) (audioCapacity spec) 0 Nil 0 0))
+            sink
+            kept
+            dropped,
+          True
+        );
     };
   }
 }
