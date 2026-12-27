@@ -3987,8 +3987,8 @@ fn cirkalang_tls_link_scope() {
         return;
     }
     cirka_driver::native::ensure_runtime_built().unwrap();
-    let cfg = cirka_driver::Config::from_env();
     let needed = |c: &cirka_testkit::Case| -> (Vec<String>, String) {
+        let cfg = cirka_driver::Config::from_env();
         let (core, _) = compile_case(c, cirka_driver::pipeline::SourceTests::Strip)
             .unwrap_or_else(|e| panic!("{}: {e}", c.name));
         let libs = core.libs.clone();
@@ -4015,7 +4015,10 @@ fn cirkalang_tls_link_scope() {
         assert!(o.status.success(), "readelf -d {} failed", exe.display());
         (libs, String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    let (libs, dynamic) = needed(plain);
+    // The compiler runs in-process here, so it gets the stack that the
+    // compiler's own threads have (the TLS programs overflow a test thread's
+    // default stack).
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(plain));
     assert!(
         !libs.iter().any(|l| l == "ssl" || l == "crypto"),
         "net_http_basic links {libs:?}"
@@ -4024,7 +4027,7 @@ fn cirkalang_tls_link_scope() {
         !dynamic.contains("libssl") && !dynamic.contains("libcrypto"),
         "net_http_basic needs libssl:\n{dynamic}"
     );
-    let (libs, dynamic) = needed(tls);
+    let (libs, dynamic) = on_stack(cirka_testkit::COMPILER_STACK, || needed(tls));
     assert!(
         libs.iter().any(|l| l == "ssl") && libs.iter().any(|l| l == "crypto"),
         "net_tls_pure links {libs:?}"

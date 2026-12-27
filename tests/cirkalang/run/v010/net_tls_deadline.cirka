@@ -21,7 +21,15 @@ import Std.Time (monotonic);
 
 fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
 
-fn holdOpen(lin s : TcpStream) -> IO () { recvTimeout s 1024 3000 (\s2, r => close s2) }
+-- Reads and drops what comes (the ClientHello) and closes only when the
+-- client has hung up (or after 10 s, far beyond the client's deadline), so
+-- the client always runs out of time first.
+fn holdOpen(lin s : TcpStream) -> IO () {
+  recvTimeout s 1024 10000 (\s2, r => match r {
+    Ok d => if (strLength d == 0) { close s2 } else { holdOpen s2 };
+    Err _ => close s2;
+  })
+}
 
 fn dribble(lin s : TcpStream, left : Int) -> IO () {
   if (left <= 0) {
