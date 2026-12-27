@@ -203,13 +203,7 @@ private fn thenWith[implicit a : Type, implicit b : Type](
   }
 }
 
--- `k` with the handle that `make` creates, which `free` then destroys.
-private fn bracket[implicit h : Type, implicit a : Type](
-  make : IO (Result VkError h),
-  free : h -> IO (),
-  k : h -> IO (Result VkError a)
-) -> IO (Result VkError a) { make >>= \r => bracketWith r free k }
-
+-- `k` with the handle in `x0`, which `free` then destroys.
 private fn bracketWith[implicit h : Type, implicit a : Type](
   x0 : Result VkError h,
   free : h -> IO (),
