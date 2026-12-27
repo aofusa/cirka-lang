@@ -5022,6 +5022,52 @@ fn chains_beyond_the_stack_budget() {
     assert!(errs[0].2 < chain.len() as u32 - 100, "{errs:?}");
 }
 
+/// A list literal elaborates in a number of steps proportional to its
+/// length (BUG-0069: it took superlinear time). It is checked
+/// as `x1 :: (x2 :: … Nil)`: each element takes 4 calls of `check` and
+/// `infer_with` (`check` of its `::` application, which `fallback` infers:
+/// `infer_with` of the application and of the head `::`, then `check` of
+/// the element; the `check` of the tail is the next element's). Counted
+/// beyond those of the same definition with a list of one element (the
+/// rest of the program, the end of the list). The bound leaves twice that.
+#[test]
+fn list_literal_calls_are_linear() {
+    let calls = |n: usize| -> u64 {
+        let src = format!("fn f() -> List Int {{ [{}] }}\n", vec!["1"; n].join(", "));
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn(move || {
+                cirka_diagnostics::stack::set_budget(256 << 20);
+                let before = crate::elab::elab_calls();
+                let e = elab_v2(&src);
+                let calls = crate::elab::elab_calls() - before;
+                let errs: Vec<String> = e
+                    .diags
+                    .iter()
+                    .filter(|d| d.is_error())
+                    .map(|d| format!("{:?}: {}", d.code, d.message))
+                    .collect();
+                assert!(errs.is_empty(), "{n} elements: {errs:?}");
+                calls
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let one = calls(1);
+    for n in [1_000u64, 4_000] {
+        let total = calls(n as usize);
+        let elements = total - one;
+        let report = format!(
+            "{n} elements: {total} calls, {one} for one element, {elements} for the other \
+             elements ({:.2} per element)",
+            elements as f64 / (n - 1) as f64
+        );
+        eprintln!("[list-literal-calls] {report}");
+        assert!(elements <= 8 * n, "{report}, more than {}", 8 * n);
+    }
+}
+
 /// A nested pattern is matched by splitting once per level of it (and is
 /// desugared by recursion): deeper than the stack budget allows, that is
 /// reported once (E1010) instead of overflowing the stack, in both

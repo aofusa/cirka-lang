@@ -104,6 +104,21 @@ pub(crate) fn export_walk_visits() -> u64 {
     EXPORT_WALK_VISITS.with(Cell::get)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`Elab::check`] and [`Elab::infer_with`] on this
+    /// thread: the tests bound how many a list literal takes per element
+    /// (BUG-0069).
+    static ELAB_CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The calls of [`Elab::check`] and [`Elab::infer_with`] on this thread so
+/// far.
+#[cfg(test)]
+pub(crate) fn elab_calls() -> u64 {
+    ELAB_CALLS.with(Cell::get)
+}
+
 /// The state of [`Elab::export_bad_fun_ptr`].
 #[derive(Default)]
 struct ExportWalk {
@@ -2169,6 +2184,8 @@ impl<'r> Elab<'r> {
     }
 
     fn check(&self, cx: &mut Cxt, e: &rast::Expr, ty: &Val, rig: Mult) -> Term {
+        #[cfg(test)]
+        ELAB_CALLS.with(|c| c.set(c.get() + 1));
         if self.too_deep(sp(e)) {
             return Term::Error;
         }
@@ -2961,6 +2978,8 @@ impl<'r> Elab<'r> {
 
     /// [`Elab::infer`], keeping the refinement of the type (`refined`).
     fn infer_with(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult, refined: bool) -> (Term, Val) {
+        #[cfg(test)]
+        ELAB_CALLS.with(|c| c.set(c.get() + 1));
         if self.too_deep(sp(e)) {
             return (Term::Error, Val::Error);
         }
