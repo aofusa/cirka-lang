@@ -488,6 +488,10 @@ pub struct Elab<'r> {
     /// Whether the evaluator ran out of fuel because a walk stopped at the
     /// stack budget ([`Ev::with_stack_flag`]): reported as E1010.
     out_of_stack: Cell<bool>,
+    /// What the tests make of the comparison made again for the message
+    /// of a mismatch ([`Elab::as_compared`]).
+    #[cfg(test)]
+    replay_fault: Cell<Option<ReplayFault>>,
     fuel_span: Cell<Option<Span>>,
     /// Where the diagnostics of the definition being elaborated start in
     /// `diags`: while an E1010 is among them ([`Elab::too_deep`]), what
@@ -729,6 +733,8 @@ impl<'r> Elab<'r> {
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
             out_of_stack: Cell::new(false),
+            #[cfg(test)]
+            replay_fault: Cell::new(None),
             fuel_span: Cell::new(None),
             def_diags: Cell::new(usize::MAX),
             too_deep_defs: RefCell::new(HashSet::new()),
@@ -2038,6 +2044,8 @@ impl<'r> Elab<'r> {
                     .as_compared(cx, compared, || {
                         let (d, alike) =
                             self.mismatch(cx, span, compared, annotation, escape.as_ref());
+                        #[cfg(test)]
+                        let alike = alike || self.replay_fault.get() == Some(ReplayFault::Alike);
                         (!alike).then_some(d)
                     })
                     .unwrap_or_else(|| {
@@ -2204,17 +2212,42 @@ impl<'r> Elab<'r> {
         let ev = self.ev();
         ev.as_kept(|| {
             let spent = || self.out_of_fuel.get() || self.out_of_stack.get();
-            if spent()
-                || ev
-                    .sub(cx.lvl(), compared.0, compared.1, self.ltype_vars.get())
-                    .is_ok()
-                || spent()
-            {
+            if spent() {
+                return None;
+            }
+            let failed = ev
+                .sub(cx.lvl(), compared.0, compared.1, self.ltype_vars.get())
+                .is_err();
+            #[cfg(test)]
+            let failed = failed && self.replay_still_fails();
+            if !failed || spent() {
                 return None;
             }
             let r = f();
             if spent() { None } else { r }
         })
+    }
+
+    /// Whether the comparison made again in [`Elab::as_compared`], which
+    /// failed, is taken as failed, as [`Elab::replay_fault`] makes it: as
+    /// succeeded, or failed and run out of fuel (as `Ev::tick` leaves it)
+    /// or of stack (as `Ev::stopped_by_stack` leaves it).
+    #[cfg(test)]
+    fn replay_still_fails(&self) -> bool {
+        match self.replay_fault.get() {
+            Some(ReplayFault::Succeeds) => false,
+            Some(ReplayFault::OutOfFuel) => {
+                self.fuel.set(0);
+                self.out_of_fuel.set(true);
+                true
+            }
+            Some(ReplayFault::OutOfStack) => {
+                self.out_of_fuel.set(true);
+                self.out_of_stack.set(true);
+                true
+            }
+            Some(ReplayFault::Alike) | None => true,
+        }
     }
 
     /// The term `t` in the context `cx`, for a diagnostic at `at`, with the
@@ -8804,6 +8837,19 @@ fn mentions_global(t: &Term, g: GName) -> bool {
     }
 }
 
+/// What a test makes of the comparison made again for the message of a
+/// mismatch ([`Elab::as_compared`]), which no program is known to reach:
+/// it succeeds, it shows the same type on both lines, or it runs out of
+/// fuel or of stack.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ReplayFault {
+    Succeeds,
+    Alike,
+    OutOfFuel,
+    OutOfStack,
+}
+
 /// A borrow escaping in a mismatch ([`Elab::sub_or_err`]), found on the
 /// store as unification left it (BUG-0327): the region, and the expected
 /// type as shown then, its unknown parts as `_` ([`hide_meta_spines`]).
@@ -8883,6 +8929,78 @@ mod fuel_tests {
             panic!("resolve errors");
         };
         rp
+    }
+
+    /// The message of a mismatch is built on the comparison made again
+    /// with the failed first-order steps kept, or else on the store as it
+    /// is (BUG-0327). `Pair Int Bool` against `?f Int`: the first-order
+    /// step solves `?f := Pair Int` and fails on `Bool =? Int`, and is
+    /// undone. Made again, it shows the type found as `Pair Int Int`. When
+    /// the comparison made again succeeds or shows the same type on both
+    /// lines (no program is known to make it so: [`ReplayFault`] makes it),
+    /// or runs out of fuel or of stack, the message is built on the store
+    /// as it is, `_ Int`. Each time there is one error, the E1200, and no
+    /// E1220 or E1010; the fuel, the flags of running out of fuel and of
+    /// stack, and the number of metas are as after the comparison without
+    /// a fault, and `?f` is failed (`fail_metas`, on the store as it is)
+    /// rather than solved.
+    #[test]
+    fn a_mismatch_is_shown_from_the_store_as_it_is_after_a_replay_fault() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let f = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let span = rp.globals[f].span;
+        e.begin(e.prog.names[f].clone());
+        let g = |name: &str| GName(e.prog.names.iter().position(|n| n == name).unwrap() as u32);
+        let int = Val::Neutral(Head::Global(g("Prelude.Int")), Vec::new());
+        let bool_ = Val::Data(g("Prelude.Bool"), Vec::new());
+        let expected = Val::Data(
+            g("Prelude.Pair"),
+            vec![(int.clone(), Icit::Expl), (bool_, Icit::Expl)],
+        );
+        let cx = Cxt::default();
+        let mut after = None;
+        for (fault, found) in [
+            (None, "Pair Int Int"),
+            (Some(ReplayFault::Succeeds), "_ Int"),
+            (Some(ReplayFault::Alike), "_ Int"),
+            (Some(ReplayFault::OutOfFuel), "_ Int"),
+            (Some(ReplayFault::OutOfStack), "_ Int"),
+        ] {
+            let m = e.metas.fresh();
+            let actual = Val::Neutral(Head::Meta(m), vec![Elim::App(int.clone(), Icit::Expl)]);
+            e.fuel.set(FUEL);
+            e.replay_fault.set(fault);
+            let before = e.diags.borrow().len();
+            assert!(
+                !e.sub_or_err(&cx, span, &expected, &actual, false),
+                "{fault:?}"
+            );
+            e.replay_fault.set(None);
+            let diags = e.diags.borrow();
+            let new: Vec<(Option<&str>, &[String])> = diags[before..]
+                .iter()
+                .map(|d| (d.code.as_deref(), d.notes.as_slice()))
+                .collect();
+            let notes = [
+                "expected `Pair Int Bool`".to_string(),
+                format!("   found `{found}`"),
+            ];
+            assert_eq!(new, [(Some("E1200"), &notes[..])], "{fault:?}");
+            assert!(
+                matches!(e.metas.sol.borrow()[m as usize], Some(Val::Error)),
+                "{fault:?}: ?f is not failed"
+            );
+            let state = (
+                e.fuel.get(),
+                e.out_of_fuel.get(),
+                e.out_of_stack.get(),
+                e.metas.sol.borrow().len() - m as usize,
+            );
+            assert!(!state.1, "{fault:?}: out of fuel");
+            assert!(!state.2, "{fault:?}: out of stack");
+            assert_eq!(*after.get_or_insert(state), state, "{fault:?}");
+        }
     }
 
     /// A run-out that no check reported is E1220 at its item when the fuel
