@@ -1,6 +1,6 @@
 # BUG-0087: `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-0306 (項目 4・5 のレビューの修正。BUG-0084 の CirkaLang の出力の修正を調べたとき)
 - 関連: FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084
@@ -47,10 +47,15 @@ achc check Main.hs   # Main は import Names だけのプログラム
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`tests/bindgen/gen/names.h` の `// achc:` の行を外し、`CIRKA_BLESS=1` で `names.hs` を作る。
+- [x] 回帰テストを追加 (期待出力 `names.hs` は CI の bless で作る) (`tests/bindgen/gen/names.h` の `// achc:` の行を外し、`CIRKA_BLESS=1` で `names.hs` を作る。
       `bindgen_golden` が `achc_accepts` で確かめる)
-- [ ] 修正
+- [x] 修正
 
 ## メモ
 
 - `tests/bindgen/gen/names.h` は `// achc: BUG-0087` の行を持ち、`bindgen_golden` はその aCHC の出力を書かず確かめない。
+- 修正: `print_hs.rs` に `ascii_name` (名前にならない文字を `_`)・`type_name` (先頭の `_` を除き、数字で始まれば `C_`)・`callable_name`
+  (aCHC の FFI が呼べる名前: ASCII の英数字と `_`、数字で始まらない) を加えた。値 (`c_<名前>`)・列挙定数・フィールドの名前も
+  `ascii_name` を通す。重なる名前は既存の `fresh` が `'` を足す。呼べない名前の関数は注釈で飛ばす。
+- 試験: 単体テスト `names_and_literals` に名前の対応を追加。`names.h` の `// achc:` の行を外した。`names.hs` は CI の `CIRKA_BLESS=1` で作り、
+  `bindgen_golden` が `achc_accepts` で確かめる。

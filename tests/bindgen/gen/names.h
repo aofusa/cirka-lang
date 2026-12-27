@@ -1,5 +1,4 @@
 // bindgen: --file=*/names.h
-// achc: BUG-0087 (aCHC cannot read the Haskell of these names yet)
 // C names that are not CirkaLang names, and C names that the names made
 // by the printer would meet (BUG-0084). Characters that CirkaLang names
 // do not have (`$`, which clang accepts, and letters outside ASCII) become

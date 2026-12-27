@@ -149,6 +149,41 @@ pub(crate) fn capitalized(name: &str) -> String {
     }
 }
 
+/// `s` in the characters of Haskell names: the others become `_`. C names
+/// may have `$` (a GNU extension that clang accepts) and letters outside
+/// ASCII (BUG-0087).
+fn ascii_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The Haskell type name for the C name `s`: [`capitalized`] after
+/// [`ascii_name`], with `C_` before a leading digit (`_1x` is `C_1x`).
+fn type_name(s: &str) -> String {
+    let a = ascii_name(s);
+    let t = a.trim_start_matches('_');
+    if t.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("C_{t}")
+    } else {
+        capitalized(t)
+    }
+}
+
+/// Whether aCHC's FFI can call a C function of this name (`foreign import
+/// ccall`): an ASCII identifier that does not start with a digit.
+fn callable_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn lower_first(name: &str) -> String {
     let mut c = name.chars();
     match c.next() {
@@ -169,20 +204,20 @@ impl Names {
         for it in &h.items {
             match &it.def {
                 Def::Opaque(_) | Def::Record(_) | Def::Enum(_) | Def::Alias(_) => {
-                    let t = fresh(&mut n.taken_types, capitalized(&it.name));
+                    let t = fresh(&mut n.taken_types, type_name(&it.name));
                     n.types.insert(it.key.clone(), t);
                 }
                 // Named after the other values in an extern block.
                 Def::Function(_) if extern_block => {}
                 Def::Const(_) | Def::Function(_) => {
-                    let v = fresh(&mut n.taken_values, format!("c_{}", it.name));
+                    let v = fresh(&mut n.taken_values, format!("c_{}", ascii_name(&it.name)));
                     n.values.insert(it.key.clone(), v);
                 }
                 Def::Skipped(_) => {}
             }
             if let Def::Enum(e) = &it.def {
                 for (c, _) in &e.consts {
-                    let v = fresh(&mut n.taken_values, format!("c_{c}"));
+                    let v = fresh(&mut n.taken_values, format!("c_{}", ascii_name(c)));
                     n.values.insert(format!("{}/{c}", it.key), v);
                 }
             }
@@ -194,7 +229,10 @@ impl Names {
             {
                 let prefix = lower_first(&n.types[&it.key]);
                 for (i, f) in r.fields.iter().enumerate() {
-                    let v = fresh(&mut n.taken_values, format!("{prefix}_{}", f.name));
+                    let v = fresh(
+                        &mut n.taken_values,
+                        format!("{prefix}_{}", ascii_name(&f.name)),
+                    );
                     n.values.insert(format!("{}#{i}", it.key), v);
                 }
             }
@@ -217,7 +255,7 @@ impl Names {
                         n.values.insert(it.key.clone(), it.name.clone());
                         n.in_block.insert(it.key.clone());
                     } else {
-                        let v = fresh(&mut n.taken_values, format!("c_{}", it.name));
+                        let v = fresh(&mut n.taken_values, format!("c_{}", ascii_name(&it.name)));
                         n.values.insert(it.key.clone(), v);
                     }
                 }
@@ -387,7 +425,14 @@ impl Printer<'_> {
                 writeln!(o, "{v} = {}", self.literal(&c.ty, &c.value)).ok();
             }
             Def::Function(f) => {
-                if let Some(why) = self.not_callable(&f.sig) {
+                if !callable_name(&it.name) {
+                    writeln!(
+                        o,
+                        "-- skipped {}: not a name aCHC's FFI can call (ASCII letters, digits and `_` only)",
+                        it.name
+                    )
+                    .ok();
+                } else if let Some(why) = self.not_callable(&f.sig) {
                     writeln!(o, "-- skipped {}: {why}", it.name).ok();
                 } else if self.n.in_block.contains(&it.key) {
                     let pure = f.sig.ret != Ty::Void
@@ -634,6 +679,14 @@ mod tests {
     fn names_and_literals() {
         assert_eq!(capitalized("timespec"), "Timespec");
         assert_eq!(capitalized("_IO_FILE"), "IO_FILE");
+        assert_eq!(type_name("_1abc"), "C_1abc");
+        assert_eq!(type_name("t$u"), "T_u");
+        assert_eq!(type_name("größe"), "Gr__e");
+        assert_eq!(type_name("é"), "Anon");
+        assert_eq!(ascii_name("f$g"), "f_g");
+        assert!(callable_name("a_b1"));
+        assert!(!callable_name("a$b"));
+        assert!(!callable_name("café"));
         assert_eq!(lower_first("VkExtent2D"), "vkExtent2D");
         assert_eq!(string("a\"\n\u{3042}1"), "\"a\\\"\\n\\12354\\&1\"");
         assert_eq!(
