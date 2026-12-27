@@ -4752,3 +4752,95 @@ fn tuple_returning_case_chains_take_linear_work() {
     let (_, large) = results(2 * N);
     assert_linear_work("`whnf_results` of the chain", N, small, large);
 }
+
+/// The shapes of "make the array writable" of 19-dense-simd.md §8.1 and
+/// §9.4: an array `x` of four zero `F32` elements, `r` made writable from
+/// it, element 0 of `r` set to 1.0, then element 0 of the original `x`
+/// read. `main` returns `10 * x[0] + 2`: 2 when the write did not reach
+/// `x` (correct), 12 when it did.
+fn dense_check_program(check: &str) -> String {
+    format!(
+        "(extern cirka_dense_new (Int# Int#) Any)
+         (extern cirka_dense_writable (Any) Int#)
+         (extern cirka_dense_copy (Any) Any)
+         (extern cirka_dense_unique (Any) Any)
+         (extern cirka_dense_set_f (Any Int# Double#) Int#)
+         (extern cirka_dense_get_f (Any Int#) Double#)
+         (def main Int#
+           (let! (x Any (extern cirka_dense_new 0 4))
+           (let! (r Any {check})
+           (let! (u Int# (extern cirka_dense_set_f r 0 1.0))
+           (let! (v Double# (extern cirka_dense_get_f x 0))
+             (prim add (prim double_to_int (prim fmul v 10.0)) 2))))))"
+    )
+}
+
+/// The rejected borrowing check of §8.1: `writable(x)` borrows `x`.
+const DENSE_BORROWING_CHECK: &str = "(case (extern cirka_dense_writable x) (k Int#) Any \
+     (1 x) (_ (extern cirka_dense_copy x)))";
+
+/// The design's consuming extern: `unique(x)` takes a reference to `x`.
+const DENSE_CONSUMING_CHECK: &str = "(extern cirka_dense_unique x)";
+
+/// The program of [`dense_check_program`] after Perceus, its Core first
+/// optimized as at -O2 when `optimize`.
+fn dense_check_mir(check: &str, optimize: bool) -> Module {
+    let src = dense_check_program(check);
+    let mut core = cirka_core::parse_program(FileId(0), &src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    if optimize {
+        cirka_core::opt::optimize(&mut core).unwrap();
+    }
+    let mut m = lower::lower_program(&core).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    m
+}
+
+/// The line numbers in `text` of the first line containing `needle` and of
+/// the first `dup`.
+fn dense_dup_and_call(text: &str, needle: &str) -> (usize, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    let call = lines.iter().position(|l| l.contains(needle));
+    let dup = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("dup "));
+    match (dup, call) {
+        (Some(d), Some(c)) => (d, c),
+        _ => panic!("no `dup` or no `{needle}` in\n{text}"),
+    }
+}
+
+/// 19-dense-simd.md §9.4: the borrowing check is wrong. After Perceus (at
+/// -O0) the `dup` that keeps `x` for the later read comes where the arm
+/// `1 -> x` passes `x` to the join, that is after `writable(x)`, which
+/// therefore sees a count of 1. The post-Perceus MIR, in outline (names
+/// and block labels shortened):
+///
+/// ```text
+/// fn main() -> i64 {
+/// entry:
+///   let x = extern cirka_dense_new(0, 4)
+///   let k = extern cirka_dense_writable(x)
+///   switch k { 1 => b1, default => b2 }
+/// b1:
+///   dup x                      <- after the check
+///   jump b3(x)
+/// b2:
+///   let c = extern cirka_dense_copy(x)
+///   jump b3(c)
+/// b3(r: ptr):
+///   let u = extern cirka_dense_set_f(r, 0, 1.0)
+///   drop r
+///   let v = extern cirka_dense_get_f(x, 0)
+///   drop x
+///   ...
+/// ```
+#[test]
+fn dense_borrowing_check_places_the_dup_after_the_check() {
+    let m = dense_check_mir(DENSE_BORROWING_CHECK, false);
+    let text = func_text(&m, "main");
+    let (dup, call) = dense_dup_and_call(&text, "cirka_dense_writable(");
+    assert!(dup > call, "the dup comes before the check:\n{text}");
+}
