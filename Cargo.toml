@@ -26,6 +26,7 @@ needless_range_loop = "allow"
 cirka-diagnostics = { path = "crates/cirka-diagnostics" }
 cirka-core = { path = "crates/cirka-core" }
 cirka-bigint = { path = "crates/cirka-bigint" }
+cirka-kernels = { path = "crates/cirka-kernels" }
 cirka-mir = { path = "crates/cirka-mir" }
 cirka-codegen-llvm = { path = "crates/cirka-codegen-llvm" }
 cirka-smt = { path = "crates/cirka-smt" }
