@@ -1,0 +1,21 @@
+-- syntax: v2
+-- The C helper of this program (c_helper_same_names_b.c) and the one of
+-- c_helper_same_names_a define a function and a data symbol of the same
+-- names with other values (BUG-0290). Each program reads its own: the
+-- interpreter looks a foreign name up among the libraries of the run
+-- first, as the native program finds the libraries it is linked with.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  fn bug0290_value() -> IO CInt;
+  fn bug0290Data() -> Ptr CLong = "&bug0290_data";
+}
+
+fn main() -> IO () do {
+  v <- bug0290_value;
+  printInt (fromCInt v);
+  d <- peekInt64 bug0290Data 0;
+  printInt d
+}
