@@ -22,7 +22,8 @@ U4 は `crates/` を変えない単位なので、カーネルの関数とその
 
 ## 原因
 
-19-dense-simd.md §12 の U3 の「prim 表・lowering」に、カーネルの prim が入っていなかった。ランタイムとインタプリタの側 (U2・U3) は揃っている。
+U3 の prim 表の漏れである。19-dense-simd.md §12 の U3 の「prim 表・lowering」に、カーネルの prim が入っていなかった。ランタイムとインタプリタの側 (U2・U3) は揃っている。
+この修正は FEAT-0328 の残り (U4 の後半、単位 U4b) にあたる。
 
 ## 修正の内容
 
@@ -114,6 +115,8 @@ private prim primDenseGemm :
 
 - [ ] 回帰テスト: U4 の差分 (`dense_kernels`・`dense_errors`・`dense_scalar_matches_interp`・`dense_kernel_order`) を当てて通す。`cirkalang-lower` の単体試験に、その場の prim 1 つと `primDenseDot` の lowering を足す
 - [ ] 修正: 上の表の `tt.rs`・`cirkalang-lower/src/lib.rs`・`dense.core`
+- [ ] 試験 (入口と prim の対応): ランタイムの `cirka_dense_*` の入口 (`cirka_rt.h` か `abi.rs` の `extern "C"` の一覧) と、lowering が呼ぶ入口 (`dense.core` の宣言と `self.dense(…)` の呼び出し) を比べる。prim のない入口は除外の一覧に置き、1 つずつ理由を書く (例: `cirka_dense_writable` は試験と診断のためだけ、§8.2)
+- [ ] 試験 (同じ配列を出力と入力に): 書くカーネルのすべて (`map` の 5 つの演算・`rmsnorm`・`rope`・`gemv`・`gemm`・`convert`) で、`thaw x` を出力に、`x` を入力に渡す。結果が正しく、`x` が元の値のままであることを、インタプリタ・VM・ネイティブで確かめる
 
 ## メモ
 
