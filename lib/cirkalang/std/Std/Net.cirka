@@ -332,6 +332,43 @@ private fn sendFrom(
   }
 }
 
+-- Sends some of `d` from the byte `off` on: waits at most `ms`
+-- milliseconds for room (`Err timedOut`) and gives the number of bytes
+-- sent (at least 1; `d` must have bytes left from `off`). The caller can
+-- count the time between the pieces (FEAT-0333).
+fn sendSomeTimeout(
+  lin s : TcpStream,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : (lin s : TcpStream) -> Result IOError Int -> IO ()
+) -> IO () {
+  match s {
+    MkTcpStream h => sendSomeOn h d off ms k;
+  }
+}
+
+private fn sendSomeOn(
+  h : Handle,
+  d : String,
+  off : Int,
+  ms : Int,
+  lin k : (lin s : TcpStream) -> Result IOError Int -> IO ()
+) -> IO () do {
+  n <- cirka_sock_send h d off;
+  if (n == 0 - eagain) {
+    waitFor h 2 ms (\w => if (w == 0) {
+      sendSomeOn h d off ms k
+    } else {
+      k (MkTcpStream h) (Err (err w))
+    })
+  } else if (n < 0) {
+    k (MkTcpStream h) (Err (err (0 - n)))
+  } else {
+    k (MkTcpStream h) (Ok n)
+  }
+}
+
 -- Ends the sending side: the peer sees the end of the stream, and the
 -- socket can still receive.
 fn shutdownWrite(lin s : TcpStream) -> IO1 TcpStream {

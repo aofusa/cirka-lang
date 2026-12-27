@@ -1,0 +1,155 @@
+-- syntax: v2
+-- skip-backend: interp
+-- A request that is not well formed is not sent (FEAT-0333,
+-- docs/design/20-net-http.md §4): CR, LF and other control characters in the
+-- method, the headers and the URL, the headers the client sets itself, a
+-- second Host, the method CONNECT, and the host names that `getaddrinfo`
+-- would read as numbers. Every case goes to a port where nothing listens:
+-- `Io 111` says that the request was well formed (it was sent to the
+-- connection that refused), anything else that it was refused before.
+
+module Main;
+
+import Std.Async;
+import Std.IO (errorCode);
+import Std.Net;
+import Std.Net.Http as H;
+import Std.Net.Url as U;
+
+fn stageName(st : H.Stage) -> String {
+  match st {
+    H.AtConnect => "AtConnect";
+    H.AtSend => "AtSend";
+    H.AtRecv => "AtRecv";
+    H.AtTotal => "AtTotal";
+  }
+}
+
+fn errName(e : H.HttpError) -> String {
+  match e {
+    H.BadRequest w => "BadRequest " ++ w;
+    H.UnsupportedScheme s => "UnsupportedScheme " ++ s;
+    H.NoHost => "NoHost";
+    H.BadUrl _ => "BadUrl";
+    H.Timeout st => "Timeout " ++ stageName st;
+    H.Io x => "Io " ++ show (errorCode x);
+    H.BadStatusLine => "BadStatusLine";
+    H.BadHeader => "BadHeader";
+    H.BadChunk => "BadChunk";
+    H.BadFraming w => "BadFraming " ++ w;
+    H.StatusLineTooLong => "StatusLineTooLong";
+    H.HeaderTooLarge => "HeaderTooLarge";
+    H.TooManyHeaders => "TooManyHeaders";
+    H.BodyTooLarge => "BodyTooLarge";
+    H.Truncated => "Truncated";
+    H.TooManyRedirects n => "TooManyRedirects " ++ show n;
+    H.InsecureRedirect _ => "InsecureRedirect";
+  }
+}
+
+
+data Case { MkCase String H.Request; }
+
+fn urlAt(port : Int, path : String) -> U.Url {
+  match U.parse ("http://127.0.0.1:" ++ show port ++ path) {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+-- A URL put together by hand, as `MkUrl` allows.
+fn urlOf(scheme : String, host : U.Host, port : Int, path : String, query : Maybe String) -> U.Url {
+  U.MkUrl (Just scheme) Nothing (Just host) (Just port) path query Nothing
+}
+
+fn withHeaders(port : Int, hs : List H.Header) -> H.Request { H.MkRequest "GET" (urlAt port "/x") hs "" }
+
+fn withMethod(port : Int, m : String) -> H.Request { H.MkRequest m (urlAt port "/x") [] "" }
+
+fn atUrl(u : U.Url) -> H.Request { H.MkRequest "GET" u [] "" }
+
+fn named(port : Int, name : String) -> H.Request { withHeaders port [H.MkHeader name "1"] }
+
+fn hostNamed(port : Int, n : String) -> H.Request { atUrl (urlOf "http" (U.HostName n) port "/x" Nothing) }
+
+fn describe(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok _ => "sent and answered";
+    Err e => "error " ++ errName e;
+  }
+}
+
+fn runCases(erased net : Cap Network, erased clk : Cap Clock, cs : List Case, done : IO ()) -> IO () {
+  match cs {
+    [] => done;
+    MkCase label req :: rest => H.fetch net clk H.defaultOptions req (\r => do {
+      putStrLn (label ++ ": " ++ describe r);
+      runCases net clk rest done
+    });
+  }
+}
+
+fn cases(p : Int) -> List Case {
+  [
+    MkCase "a well formed request" (withHeaders p []),
+    MkCase "a header value with a tab" (withHeaders p [H.MkHeader "X" "a\tb"]),
+    MkCase "a header with spaces around the value" (withHeaders p [H.MkHeader "X" "  a  "]),
+    MkCase "CR and LF in a header name" (withHeaders p [H.MkHeader "X\r\nInjected" "1"]),
+    MkCase "a colon in a header name" (withHeaders p [H.MkHeader "X:Y" "1"]),
+    MkCase "a space in a header name" (withHeaders p [H.MkHeader "X Y" "1"]),
+    MkCase "an empty header name" (withHeaders p [H.MkHeader "" "1"]),
+    MkCase "CR and LF in a header value" (withHeaders p [H.MkHeader "X" "a\r\nInjected: 1"]),
+    MkCase "LF in a header value" (withHeaders p [H.MkHeader "X" "a\nb"]),
+    MkCase "CR in a header value" (withHeaders p [H.MkHeader "X" "a\rb"]),
+    MkCase "CR and LF in the method" (withMethod p "GET\r\nX: y"),
+    MkCase "an empty method" (withMethod p ""),
+    MkCase "a space in the method" (withMethod p "GE T"),
+    MkCase "the method CONNECT" (withMethod p "CONNECT"),
+    MkCase "the method connect" (withMethod p "connect"),
+    MkCase "the method PATCH" (withMethod p "PATCH"),
+    MkCase "CR and LF in the path" (atUrl (urlOf "http" (U.HostName "127.0.0.1") p "/a\r\nX: y" Nothing)),
+    MkCase "a space in the path" (atUrl (urlOf "http" (U.HostName "127.0.0.1") p "/a b" Nothing)),
+    MkCase "CR and LF in the query" (atUrl (urlOf "http" (U.HostName "127.0.0.1") p "/a" (Just "x\r\ny"))),
+    MkCase "CR and LF in the host" (hostNamed p "a\r\nb"),
+    MkCase "a space in the host" (hostNamed p "a b"),
+    MkCase "Content-Length" (named p "Content-Length"),
+    MkCase "Transfer-Encoding" (named p "transfer-encoding"),
+    MkCase "Connection" (named p "Connection"),
+    MkCase "Upgrade" (named p "UPGRADE"),
+    MkCase "Expect" (named p "Expect"),
+    MkCase "TE" (named p "TE"),
+    MkCase "Trailer" (named p "Trailer"),
+    MkCase "Keep-Alive" (named p "Keep-Alive"),
+    MkCase "Proxy-Connection" (named p "Proxy-Connection"),
+    MkCase "one Host" (withHeaders p [H.MkHeader "Host" "a.example"]),
+    MkCase "two Host headers" (withHeaders p [H.MkHeader "Host" "a.example", H.MkHeader "host" "b.example"]),
+    MkCase "the host 01.2.3.4" (hostNamed p "01.2.3.4"),
+    MkCase "the host 2130706433" (hostNamed p "2130706433"),
+    MkCase "the host 0x7f.1" (hostNamed p "0x7f.1"),
+    MkCase "the host 0X7F" (hostNamed p "0X7F"),
+    MkCase "the host 127.1" (hostNamed p "127.1"),
+    MkCase "the host 127.1." (hostNamed p "127.1."),
+    MkCase "the host a.0x1" (hostNamed p "a.0x1"),
+    MkCase "the host with a percent" (hostNamed p "a%41"),
+    MkCase "the empty host" (hostNamed p ""),
+    MkCase "an IPv4 host" (atUrl (urlOf "http" (U.HostV4 "127.0.0.1") p "/x" Nothing)),
+    MkCase "a scheme in capitals" (atUrl (urlOf "HTTP" (U.HostName "127.0.0.1") p "/x" Nothing)),
+    MkCase "the scheme ftp" (atUrl (urlOf "ftp" (U.HostName "127.0.0.1") p "/x" Nothing)),
+    MkCase "no host" (atUrl (U.MkUrl (Just "http") Nothing Nothing Nothing "/x" Nothing Nothing)),
+    MkCase "an URL with no scheme" (atUrl (U.MkUrl Nothing Nothing (Just (U.HostName "127.0.0.1")) (Just p) "/x" Nothing Nothing))
+  ]
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () {
+  runLoop (do {
+    c <- listen net "127.0.0.1" 0;
+    match c {
+      Ok cl => do {
+        (cl, p) <- listenerPort cl;
+        closeListener cl;
+        runCases net clk (cases p) stopLoop
+      };
+      Err e => putStrLn ("listen failed: " ++ show e);
+    }
+  })
+}

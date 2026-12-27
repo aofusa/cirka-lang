@@ -1,0 +1,38 @@
+both Content-Length and chunked: error BadFraming Transfer-Encoding and Content-Length
+both Content-Length and identity: error BadFraming Transfer-Encoding and Content-Length
+Content-Length: 5, 6: error BadFraming Content-Length
+two Content-Length lines, 5 and 6: error BadFraming Content-Length
+Content-Length: 5, 5: 200 OK body=<hello>
+two Content-Length lines, 3 and 3: 200 OK body=<abc>
+Content-Length: +5: error BadFraming Content-Length
+Content-Length: 5x: error BadFraming Content-Length
+Content-Length: -1: error BadFraming Content-Length
+Content-Length with no value: error BadFraming Content-Length
+Content-Length of 20 digits: error BodyTooLarge
+gzip, chunked: error BadFraming transfer coding
+gzip alone: error BadFraming transfer coding
+chunked, chunked: error BadFraming transfer coding
+HTTP/1.0 with chunked: error BadFraming Transfer-Encoding in HTTP/1.0
+chunk size 7FFFFFFFFFFFFFFF: error BadChunk
+chunk size 8000000000000000: error BadChunk
+chunk size FFFFFFFFFFFFFFFF: error BadChunk
+chunk size of 15 digits: error BodyTooLarge
+chunk size with leading zeros: 200 OK body=<hello>
+chunk size xyz: error BadChunk
+no CRLF after the data: error BadChunk
+cut inside a chunk: error Truncated
+a size, a blank and a letter: error BadChunk
+a size, a blank and an extension: 200 OK body=<hello>
+cut before the Content-Length: error Truncated
+HTTP/2: error BadStatusLine
+status of two digits: error BadStatusLine
+status 600: error BadStatusLine
+bare LF in the status line: error BadStatusLine
+no space after the version: error BadStatusLine
+101: error BadStatusLine
+a header with no colon: error BadHeader
+a space before the colon: error BadHeader
+a folded line: error BadHeader
+bare LF in a value: error BadHeader
+a header with no name: error BadHeader
+closed before the head: error Truncated

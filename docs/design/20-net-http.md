@@ -100,8 +100,8 @@ data Response { MkResponse Int String (List Header) String (List Header) Url Int
 - **ヘッダは順序のある `List Header`** で、同じ名前が複数あってよい。名前の比較は ASCII の大文字小文字を区別しない。送るときは書いたとおりの名前と順序で出す。
   - `headerGet name hs : Maybe String` (最初のもの)、`headerGetAll name hs : List String`、`headerSet`・`headerAdd`・`headerRemove` (名前は大文字小文字を区別しない)。
   - 複数の行を `, ` でつなぐ処理は `Set-Cookie` を壊すので、`headerGet` は最初の 1 つだけ返し、つなぐのは利用者に任せる。
-- `Response` の読み出しは関数で行う (`status`・`reason`・`headers`・`body`・`trailers`・`finalUrl`・`hops`)。トレーラ (§5.4) は `headers` に混ぜない (RFC 9110 §6.5.1: 受け手が安全と知らないトレーラをヘッダへ併合してはならない)。
-- メソッドは `String` (トークン) で、`get url`・`head url`・`post url body`・`request method url` の補助を持つ。`withHeader`・`withBody` で足す。
+- `Response` の読み出しは関数で行う (`respStatus`・`respReason`・`respHeaders`・`respBody`・`respTrailers`・`respUrl` (最後の URL)・`respHops`)。トレーラ (§5.4) は `headers` に混ぜない (RFC 9110 §6.5.1: 受け手が安全と知らないトレーラをヘッダへ併合してはならない)。
+- メソッドは `String` (トークン) で、`getRequest url`・`headRequest url`・`postRequest url body`・`request method url` の補助を持つ。`withHeader name value req`・`withBody body req` で足す。
 - 設定 `Options` は `defaultOptions` に `withMaxBody`・`withIdleMs` のように 1 項目ずつ変える関数で変える (位置引数の構築子を直接使わせない)。項目は §6・§7・§9 にある。
 
 ### 3.2 関数

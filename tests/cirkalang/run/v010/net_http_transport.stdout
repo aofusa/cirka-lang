@@ -1,0 +1,18 @@
+a body that ends with the stream, cut: error Truncated
+a body that ends with the stream: 200 OK body=<part>
+Content-Length read, then the stream is cut: 200 OK body=<body>
+the last chunk read, then the stream is cut: 200 OK body=<body>
+Content-Length not read, the stream is cut: error Truncated
+send failed with EPIPE, 413 read: 413 Payload Too Large body=<no>
+send failed with EPIPE, 200 read: error Io 32
+send failed with ECONNRESET, 503 cut: error Io 104
+send timed out, 413 not read: error Timeout AtSend
+send failed, 302 not followed: 302 Found body=<>
+send failed, nothing to read: error Io 32
+send failed, 400 in chunks: 400 Bad Request body=<no>
+plain for http: 200 OK body=<plain>
+secure for https: 200 OK body=<secure>
+no dialer for https: error UnsupportedScheme https
+https to http is refused: error InsecureRedirect
+https to http is followed when allowed: 200 OK body=<plain> hops=1 at=/y
+http to https is followed: 200 OK body=<secure> hops=1 at=/z
