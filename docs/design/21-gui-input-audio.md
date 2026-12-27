@@ -69,11 +69,12 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
     - 公開するのは `backend : Backend` (ウィンドウと音声) と `delay : Int -> IO ()` (`SDL_Delay`、ミリ秒。ウィンドウのない音声の見本が待つため) だけ。`Gui.Sdl.Sys` に `SDL_SetHint` と `SDL_Delay` を足した (どちらも定数を持たないので `layout_check.c` は変わらない)。
     - ウィンドウを開く順: 領域 (144 バイト: 事象の 128、大きさの `int` 2 つ、面か拡張の数の出力 8) → ヒント → `SDL_Init(VIDEO | GAMEPAD)` → `SDL_CreateWindow` → `SDL_Vulkan_GetInstanceExtensions` (名前はすぐ写す)。途中の失敗は、作った物だけを逆の順に戻し、`SDL_GetError` を失敗の直後の往復で読む。ウィンドウや拡張の失敗も `NoWindowSystem (MkIOError 19)` にする。領域が取れないときは `Invalid`。
     - 閉じる順: ゲームパッド → ウィンドウ → 領域 → `SDL_QuitSubSystem(VIDEO | GAMEPAD)` (`SDL_Quit` は呼ばない。音声の寿命は独立)。印を見て 1 回だけ。
-    - 最小化は事象で追う: `Minimized` で立て、`Restored` か `FocusGained` で落とす (最大化されていたウィンドウの復帰は `Restored` でなく `SDL_EVENT_WINDOW_MAXIMIZED` になりうるため、焦点も見る)。立っている間、大きさは 0 × 0。
+    - 最小化は事象で追わず、そのときの状態を読む: 大きさ (`drawSize`) を求めるたびに `SDL_GetWindowFlags` (主スレッドの関数。結果は `Uint64`) を読み、`SDL_WINDOW_MINIMIZED` (0x40 = 64) の印が立っていれば 0 × 0 を返す。64 ビットの値のまま印を調べ、32 ビットに切らない。
+      事象で追うと、最大化されていたウィンドウの復帰が `Restored` でなく `SDL_EVENT_WINDOW_MAXIMIZED` になる場合や、事象の取りこぼし・順序の入れ替わりで、最小化と信じたままになりうる。SDL 自身の印なら、そのずれは起きない。`Gui` は `events` が `Minimized` を返すとき、今までどおりスワップチェーンに古い印を付ける (§5.2)。
     - 1 回の `events` が取る事象は 1024 個まで (残りは次の回)。`wait` が受けた事象は、128 バイトと写した文字列のまま次の `events` の先頭に渡す。事象があれば `wait` は待たない。
     - 画素の倍率は `events` の始めに 1 回求め、その回の事象すべてに使う。
     - 音声の流れの関数は呼んだスレッドで直接呼ぶので、その誤りの文言も `mainThreadCall` を通さずに同じスレッドの `SDL_GetError` で読む。
-    - 面の `currentExtent` が決まっている面 (X11・macOS の MoltenVK など) では、WSI は面の源の大きさを見ず、最小化の 0 × 0 が効かない (BUG-0318)。Windows (最小化で `currentExtent` が 0 × 0) と Wayland (決まっていない) では裏方の 0 × 0 で足りる。
+    - 面の `currentExtent` が決まっている面 (X11・macOS の MoltenVK など) でも、WSI は面の源の大きさが 0 以下なら最小化として扱う (BUG-0318、修正済み。§4.3)。
 
 ### 2.4 FEAT-1043・FEAT-1044 は先に片付けない
 
@@ -172,7 +173,10 @@ presentModeName  : Swapchain s -> VkIO s String              -- 今の提示の�
 
 - 形式: 面の形式の一覧から `B8G8R8A8_UNORM`、`R8G8B8A8_UNORM` の順に選ぶ (色空間 `SRGB_NONLINEAR`)。sRGB の形式は選ばない (P4-2b の描画先が `UNORM` で、値をそのまま写すため。sRGB は Phase 5)。どちらもなければ `Invalid`。
 - 画像の数: `minImageCount + 1` (`maxImageCount` が 0 でなければそれ以下)。用途は `TRANSFER_DST` (面が持たなければ `Invalid`) と、読み戻しを有効にしたときだけ `TRANSFER_SRC`。
-- 大きさ: `currentExtent` が決まっていればそれ、決まっていなければ面の源の大きさを `minImageExtent`..`maxImageExtent` に収めたもの。0 × 0 ならスワップチェーンを作らずに「最小化」の状態にする。
+- 大きさ (`sideOf`・`chainSize`、BUG-0318): 面の源の大きさ (`SurfaceSource` の 3 つ目) の**幅か高さのどちらかが 0 以下なら、`currentExtent` によらず**、面全体を最小化として扱い、スワップチェーンを作らずに「最小化」の状態 (0 × 0) にする。X11 と MoltenVK は最小化でも `currentExtent` を変えないので、源の大きさを先に見る。片方の辺だけが 0 でも最小化である (幅 0・高さ 600 は、高さ 600 のスワップチェーンにならない)。
+  最小化でなければ、各辺は `currentExtent` が決まっていればそれ、決まっていなければ (0xFFFFFFFF) 源の大きさを `minImageExtent`..`maxImageExtent` に収めたもの。`currentExtent` の辺が 0 なら (Windows の最小化・復帰の途中) その辺も 0 で、これも最小化である。
+  最小化から戻るかは、`beginFrame` が源の大きさだけで決める (両方の辺が正なら作り直しを試みる)。
+- **作り直しの回数** (`swapchainStats`・`Gui.windowStats` の 1 つ目): `recreate` が終わった回数で、最小化への作り直し (スワップチェーンを作らないもの) も数える。したがって、源の大きさが正なのに `currentExtent` が 0 × 0 の間 (Windows の復帰の途中など) は、`beginFrame` が毎回作り直しを試み、スワップチェーンができないまま回数が増える。短い間のことで、描画への影響は両方の枠を待つ `vkQueueWaitIdle` だけ。回数は診断用で、「スワップチェーンを作った回数」ではない。
 - 提示の方式: `Vsync` は FIFO (どこでも使える)。`LowLatency` は MAILBOX があればそれ、なければ FIFO。
 - **作り直し (レビューの要求 1)**: `markStale` か、取得・提示が `OUT_OF_DATE` を返したか、取得の後の記録・投入が失敗したとき (要求 2) に古い印を付け、**次の `beginFrame` の始め** に作り直す。
   作り直す前に両方の枠のフェンスを待つ (`vkQueueWaitIdle`)。作り直しはまれで、待つ費用は問題にならない。
@@ -261,7 +265,11 @@ setFullscreen : Window s -> Bool -> VkIO s ()        -- 枠のない全画面 (�
 drawSize   : Window s -> VkIO s (Int, Int)           -- 画素
 pixelScale : Window s -> VkIO s Float                -- 画素 / 点
 setTextInput : Window s -> Bool -> VkIO s ()         -- 文字の入力の事象 (TextInput) を受けるか。既定は受けない
+windowStats  : Window s -> VkIO s (Int, Int)         -- 作り直しの回数・生きている描画先の数 (`Vulkan.swapchainStats`。試験と見本用)
+windowPresentName : Window s -> VkIO s String        -- 今の提示の方式の名前 (`Vulkan.presentModeName`: "FIFO"・"MAILBOX"、最小化中は "none")
 ```
+
+`WindowOptions` の提示の方式を返す `windowPresentMode` が既にあるので、今の方式の名前を返す関数は `windowPresentName` とした (BUG-0319)。どちらも `Window s` を使う他の関数と同じ型 `VkIO s` で、作ったスレッドの検査を受ける。回数の数え方は §4.3。
 
 - **`setTextInput`** (レビューの要求 5): SDL3 は `SDL_StartTextInput` を呼ぶまで `SDL_EVENT_TEXT_INPUT` を送らない。`setTextInput w True` は `SDL_StartTextInput`、`False` は `SDL_StopTextInput` を主スレッドで呼ぶ (§6.1)。既定は受けない (ゲームの操作でキーが文字になり、IME が開くのを避ける)。
   ヘッドレスは印を覚えるだけで、印が立っていないときの台本の `TextInput` を届けない (実機と同じ振る舞いを試すため)。IME の変換中の表示と候補の位置は Phase 5 (§10)。
@@ -314,6 +322,8 @@ closeAudio : (lin a : Audio) -> IO ()
   利用者は毎フレーム `queuedAudio` を見て、目標の遅れ (2〜3 フレーム分) まで足す。
 - **不足 (underrun)**: 待ち行列が空になると、装置は無音を出し続ける。止まらず、誤りにもならない。`audioStats` の不足の数に数える (ヘッドレスは正確。SDL は不足を数えないので、下の規則で導く近似である)。
 - **SDL の統計の規則** (P4-4e2): 再生したフレーム = 押し込んだフレーム − 待ち行列のフレーム (`SDL_GetAudioStreamQueued` のバイト ÷ (4 × チャネル))。経過のフレーム = 流れを開いてからの時間 (`SDL_GetTicksNS`) × 周波数。不足 = (経過 − 再生) のこれまでの最大 (`audioStats` を呼んだときに更新する。減らない)。
+  **不足が 0 になることは期待しない**: 開いてから最初の押し込みまでの無音と、待ち行列が空になった後の最後の 1 回の待ちが不足に数えられるので、切れ目なく鳴った音でも不足は 0 にならない (`gui_audio_tone` はそうなる)。P4-4g の遠隔の確認で「不足 0」を合格の条件にしない。見るのは、不足が音の長さに比べて小さいことと、再生したフレームが押し込んだ数に達することである。
+  **時計のずれ**: 経過は OS の時計 (`SDL_GetTicksNS`)、再生は装置の時計に従う。装置が遅い (たとえば 50 ppm) と、長く再生するほど、起きていない不足が積もる (50 ppm で 1 時間に約 0.18 秒)。不足は最大値で減らないので、長い再生の不足は上限の見積りとして読む。
   正確ではない: 装置は待ち行列から自分の領域 (1 回分の大きさ) へ先に取るので、再生したフレームは実際に鳴ったものより最大でその 1 回分多く、不足はその分少なく出る。開いてから最初の押し込みまでの無音も不足に数える (ヘッドレスと同じ)。
 - `Audio` は線形な値で、`impl Release` で閉じる (捨てても漏れない。`Std.Net` のソケットと同じ)。欄の `AudioOps` は関数の表なので `many` にする (20-net-http.md §9.1 の `Conn` と同じ書き方)。
   SDL の裏方は `SDL_InitSubSystem(SDL_INIT_AUDIO)` を開くたびに、`SDL_QuitSubSystem` を閉じるたびに呼ぶ (SDL は数を数える)。ウィンドウと音声の寿命は独立である。
@@ -356,9 +366,10 @@ data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Head
     繰り返しに入っているかは、最初のスレッドが繰り返しの前後で立てて落とす原子的な印で決め、印を見て積むまでを頼みの錠の中で行う (落とす側も同じ錠を取る)。
   - **頼みは混ざらない**: 頼みは呼んだスレッドのスタックの上の枠 (関数・引数・結果・終わりの印) へのポインタで積み、最初のスレッドは 1 つずつ実行して、その枠に結果と終わりの印を書き、条件変数で全員を起こす。各スレッドは自分の枠の印だけを見て待つので、複数のスレッドが同時に呼んでも頼みと結果が入れ替わらない。
   - `Gui.Sdl` は、主スレッドでなければならない SDL の呼び出しを、`"&SDL_…"` のアドレスとこの関数で呼ぶ (レビューの要求 4 で足したものを含む):
-    `SDL_Init`・`SDL_Quit`・`SDL_InitSubSystem`・`SDL_QuitSubSystem` (ビデオも音声も)・ウィンドウの作成と破棄と設定 (題・全画面)・`SDL_GetWindowSize`・`SDL_GetWindowSizeInPixels`・`SDL_PollEvent`・`SDL_WaitEventTimeout`・`SDL_StartTextInput`・`SDL_StopTextInput`・`SDL_OpenGamepad`・`SDL_CloseGamepad`・`SDL_Vulkan_GetInstanceExtensions`・`SDL_Vulkan_CreateSurface`・`SDL_GetError`。
+    `SDL_Init`・`SDL_Quit`・`SDL_InitSubSystem`・`SDL_QuitSubSystem` (ビデオも音声も)・ウィンドウの作成と破棄と設定 (題・全画面)・`SDL_GetWindowSize`・`SDL_GetWindowSizeInPixels`・`SDL_GetWindowFlags` (最小化の印。結果は `Uint64` で、64 ビットのまま使う)・`SDL_PollEvent`・`SDL_WaitEventTimeout`・`SDL_StartTextInput`・`SDL_StopTextInput`・`SDL_OpenGamepad`・`SDL_CloseGamepad`・`SDL_Vulkan_GetInstanceExtensions`・`SDL_Vulkan_CreateSurface`・`SDL_GetError`。
     どれも引数が 4 つ以下の整数・ポインタで、結果は整数・ポインタ・`bool` である。浮動小数の結果の関数は呼ばない (§2.3)。
   - `SDL_GetError` はスレッドごとの値なので、失敗した呼び出しと同じスレッド (最初のスレッド。Linux と Windows では呼んだスレッド) で、その直後の往復で読む。**ほかのスレッドの SDL の呼び出しが間に入ると、文言は変わりうる** (誤りの値そのものは失敗した呼び出しの結果で決まり、変わらない)。`Gui` の SDL の呼び出しはウィンドウのスレッドと音声の利用者に限られ、文言は診断のためだけに使う。
+    **既知の問題 (BUG-0322、P4-4f で本物の SDL のソースに照らして確かめる)**: macOS の `mainError` は 1 回の往復で `SDL_GetError` が返すポインタを受け取り、文字列は呼んだスレッドで後から読む。その緩衝域は最初のスレッドのもので、途中で別のスレッドの SDL の呼び出し (音声を開くなど) が最初のスレッドで失敗すると、文言が変わりうるうえ、SDL が誤りの緩衝域を取り直すと、解放された領域を読みかねない (取り直しの部分は SDL の実装の記憶による)。直し方の候補は、最初のスレッドの上で文言を写してから返すこと。
   - 音声の流れの関数 (`SDL_OpenAudioDeviceStream`・`SDL_PutAudioStreamData`・`SDL_GetAudioStreamQueued`・`SDL_ResumeAudioStreamDevice`・`SDL_DestroyAudioStream`) はスレッド安全なので往復しない。Vulkan の取得と提示も MoltenVK でどのスレッドからでもよいので、往復しない。
   - **実装** (P4-4d): `crates/cirka-runtime/src/main_thread.rs`。待ち行列 `Queue` (錠は `sync::Mutex`、条件変数は頼みが積まれたとき用と終わったとき用の 2 つ) と、すべての OS でこれを通す `cirka_main_thread_call` を置く。どの OS でもコンパイルし、単体テストは Linux で試験用のスレッドを最初のスレッドに見立てて試す。`cfg(target_os = "macos")` は `start.rs` の 3 行だけ: 最初のスレッドは `main` のスレッドを作る前に `FIRST.begin()` で受け持ちを始め (`main` の最初の呼び出しがその場で走らないように)、作った後に `FIRST.serve()` で繰り返しに入り、プロセスが終わるまで戻らない。`main` のスレッドは今までどおり `exit_sequence` の `_exit` でプロセスを終える。`Queue::stop` は単体テストだけが使う (止めると、終了の処理の間の呼び出しが最初でないスレッドでその場で走ってしまうため、実行時には使わない)。
     - 「呼んだのが最初のスレッド自身」は、ランタイムのスレッドの区画 (TLS) のアドレスで見分ける。
@@ -426,6 +437,8 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | `gui_headless_frames` | P4-4b | `Gui.loop` で 2D (スプライト) と 3D (メッシュ) をウィンドウに描き、フレームの番号と仮想の時刻、代表の画素を印字 |
 | `gui_headless_input` | P4-4b | 台本のキー (記号・物理・修飾・繰り返し)・文字・マウス (ボタン・移動・ホイール)・ゲームパッド (追加・ボタン・軸・取り外し)・大きさの変化・最小化と復帰・閉じる要求を、届いた順に印字。マウスの位置にスプライトを描き、その画素を確かめる |
 | `gui_headless_errors` | P4-4b | `noDisplay` の `NoWindowSystem`、`FaultAt` によるデバイスと面の喪失 (以後も誤り、漏れ 0)、実行中の大きさの変化。別のスレッドから使う試験は書けない (§5.2) |
+| `gui_headless_stats` | P4-4e3 | `windowStats`・`windowPresentName`: 最初のフレーム (作り直し 0・描画先 2・FIFO)、大きさの変化 (1)、最小化 (2、フレームなし・方式は `none`)、最小化のまま (2)、復帰 (3、描画先は 2 のまま)。期待出力は手書き |
+| `vulkan_side_of` | P4-4e3 | `sideOf`・`chainSize` (BUG-0318): `currentExtent` が決まった面でも、源の幅か高さが 0 以下なら 0 × 0 (片方だけが 0 でも)。決まっていない面は源の大きさを限界に収める。`currentExtent` が 0 × 0 の面は 0 × 0。ヘッドレスの面は `currentExtent` を決めないので、判断だけを試す |
 | `gui_headless_long_loop` | P4-4b | `skip-backend: interp`、`CIRKA_STACK_SIZE=4M`。最小化のまま `loop` を 400000 回り回し、回りの数・フレームの数 (0)・最後の時刻を印字する (スタックが回りごとに伸びない) |
 | `gui_headless_audio` | P4-4c | Vulkan なし。正確な値の矩形波を押し込み、フレームごとの取り出し・受け皿の値・不足の数・容量での受け取りの数・切り詰め (2.0 → 1.0、NaN → 0)・長さの誤り。`Audio` を捨てても漏れない |
 | `gui_window_audio` | P4-4c | ウィンドウの繰り返しと音声を一緒に。フレームごとに目標まで押し込み、仮想の装置の消費とフレームの数が合う |
@@ -444,9 +457,9 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 | プログラム | 内容 |
 |---|---|
-| `gui_triangle` | ウィンドウを開き、三角形 (P4-2b の `meshPipeline`) を N フレーム (引数、既定 120) 描いて閉じる。フレームの数・描画の大きさが変わった回数 (`Window` から作り直しの回数を読めないため。BUG-0319)・検証レイヤーの有無を印字し、最後のフレームの描画先を `gui_triangle.png` に書く。2 つ目の引数 `--no-validation` で検証レイヤーを切る (入っていないホストのため) |
+| `gui_triangle` | ウィンドウを開き、三角形 (P4-2b の `meshPipeline`) を N フレーム (引数、既定 120) 描いて閉じる。フレームの数・スワップチェーンの作り直しの回数 (`windowStats`。BUG-0319)・検証レイヤーの有無を印字し、最後のフレームの描画先を `gui_triangle.png` に書く (書けなければ終了コード 1)。2 つ目の引数 `--no-validation` で検証レイヤーを切る (入っていないホストのため) |
 | `gui_input_echo` | 届いた事象を 1 行ずつ印字する (キー・マウス・ゲームパッドの手の確認) |
-| `gui_audio_tone` | 440 Hz の正弦波を 1 秒押し込み、`audioStats` を印字する |
+| `gui_audio_tone` | 440 Hz の正弦波を 1 秒押し込み、`audioStats` を印字する。待ちは最大 5 秒 (装置が進まなければ「諦めた」と印字して終わる)。不足は 0 にならない (§5.5)。「不足 0」を合格の条件にしない |
 
 - シェーダは GLSL から `glslc` で作った SPIR-V を `spirvWords` の語の並びとして CirkaLang のモジュールに置き、Linux の CI の試験で `glslc` の出力と一致することを確かめる (`vulkan_shader_copies_match_the_library` と同じ形)。クロスの側に C の補助も `glslc` も要らない。
   実装 (P4-4e2): シェーダはライブラリの `mesh.vert`・`mesh.frag` の写し (`tests/cirkalang/gui/shaders/`)。語は見本の中の `-- BEGIN SPIR-V shaders/<file>` と `-- END SPIR-V shaders/<file>` の間に `fn <名前>() -> List (List Int)` (1 行に 6 語) で置く。試験 `gui_sdl_sample_shaders_match_glslc` が写しとライブラリの一致と、語と `glslc --target-env=vulkan1.0 -O` の出力の一致を確かめ、`CIRKA_BLESS=1` なら違う並びを書く。`glslc` が動かなければ語は確かめない。

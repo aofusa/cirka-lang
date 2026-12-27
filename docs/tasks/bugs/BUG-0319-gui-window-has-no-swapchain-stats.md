@@ -1,6 +1,6 @@
 # BUG-0319: `Gui` のウィンドウから作り直しの回数を読めない
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0335 (P4-4e2、見本 `gui_triangle`)
 - 関連: FEAT-0335, 21-gui-input-audio.md §5.2・§8.2
@@ -24,9 +24,10 @@ P4-4b の `Gui` の API (§5.2) に入れていない。
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`gui_headless_frames` か `gui_headless_errors` で大きさの変化の後の回数を印字)
-- [ ] 修正: 2 つの関数を `Gui` に足し、`gui_triangle` を作り直しの回数の印字に戻す
+- [x] 回帰テストを追加 (新しい実行試験 `gui_headless_stats`: 最初・大きさの変化・最小化・最小化のまま・復帰の後の回数と提示の方式。期待出力は手書き)
+- [x] 修正: 2 つの関数を `Gui` に足し、`gui_triangle` を作り直しの回数の印字に戻す
 
 ## メモ
 
 - `Gui.cirka` は P4-4e2 の範囲外なので、起票だけした。
+- 2026-12-27 (P4-4e3): 直した。`windowStats : Window s -> VkIO s (Int, Int)` と `windowPresentName : Window s -> VkIO s String`。`windowPresentMode` は `WindowOptions` の欄の取り出しが既に使っているので、名前の関数は `windowPresentName` にした。注入できる `OUT_OF_DATE` はヘッドレスにないので、試験は大きさの変化・最小化・復帰だけ。
