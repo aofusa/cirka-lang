@@ -499,10 +499,29 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
       フレームワークの `SDL3`・`Headers`・`Resources`・`Versions/Current` のリンクは複製しない (dyld は install name のパスを読むだけで、リンクを要らない)。
     - 検査 (`check-cross-artifacts.py sdl3 DIR`。Docker のビルドが展開の直後に、`macos --runtime` が成果物に動かす): `SDL3` が x86_64 と arm64 (署名あり) の Mach-O の動的ライブラリで、両方の install name が上のとおりであること、
       `libSDL3.dylib` が `SDL3` と 1 バイトも違わないこと、`Headers/SDL.h` があること、リンクがないこと。違う SDL3 に変えるとビルドが失敗する。
+  - **MoltenVK** (P4-4f2): Vulkan SDK のない Mac (`VULKAN_SDK` も `libvulkan` も `libMoltenVK` もなく、Mac には何も入れない) でも見本が動くよう、MoltenVK も SDL3 と同じに成果物へ入れる。
+    - **取得と固定**: MoltenVK の公式のリリースの tar `MoltenVK-macos.tar` (v1.4.2、`https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/`。59,563,008 バイト、SHA-256 `f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e`) を取得して確かめる。
+      この値は 2 つの経路 (主のセッションのダウンロードと、GitHub の API がリリースの資産に付ける `digest`) で一致した。`ARG MOLTENVK_VERSION`・`MOLTENVK_TAR_BYTES`・`MOLTENVK_TAR_SHA256` に固定し、合わなければビルドを止める (SDL3 と同じ)。
+      取得は `BUILD_RUNTIME=1` のときだけ、Ubuntu 24.04 の段 `moltenvk` (`sdl3` の隣) で行う。ソースからのビルドはしない。
+    - **取り出すもの**: tar の中の実パス `MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib` (10,925,552 バイト。x86_64 と arm64 のスライスを持つ fat の動的ライブラリ、install name `@rpath/libMoltenVK.dylib`、macOS 12.0 以上) と `MoltenVK/LICENSE` (Apache-2.0) だけ。
+      tar にはリンク `MoltenVK/MoltenVK/dylib -> dynamic/dylib` もあるが、たどらない。`MoltenVK_icd.json` は要らない (ローダがないので読む者がいない)。
+    - **成果物の形**: `moltenvk/libMoltenVK.dylib` と `moltenvk/LICENSE` の実ファイルだけ (リンクも他のファイルもない)。
+      検査 (`check-cross-artifacts.py moltenvk DIR`。Docker のビルドが取り出した直後に、`macos --runtime` が成果物に動かす): 両方のスライスが動的ライブラリで install name が上のとおりであること、`LICENSE` が `Apache License` を含むこと、リンクと他のファイルがないこと。違うライブラリに変えるとビルドが失敗する。
+      両方のスライスが、`Vulkan.cirka` の呼ぶ Vulkan の関数 (`Vulkan/Sys.cirka` の `link "vulkan"` のブロックのうち使われる 94 個) を輸出しているかをシンボル表から確かめる案は、成果物の検査が `lib/` を読むことになるので入れなかった (レビューが一度手で数え、すべて輸出されていた)。
+    - **ローダなしの直接リンク**: MoltenVK は Vulkan の API を自分で輸出するので、見本は `-lvulkan` で直接リンクできる。`Vulkan.cirka` は `VK_KHR_portability_enumeration` を、インスタンスが列挙したときだけ有効にする (§4.1) ので、ローダがなくてもよい。
+    - **ライセンス**: 第三者のバイナリは成果物の中だけにあり、リポジトリには置かない。SDL3 は zlib、MoltenVK は Apache-2.0。
   - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`。`-fsyntax-only`。ベースのイメージの macOS SDK を `-isysroot` に、`Headers/` を `SDL3` の名前で見せたディレクトリを `-I` に渡し、clang はイメージのもの (なければ apt))。
-  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足した (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
+  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足した (作業ディレクトリの中だけ、`sdl3/` と Vulkan のライブラリを `-L` と rpath で渡す。ネットワークを使わない)。
     使い方: `sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME…]`。3 つとも作り、`gui_triangle` (120 フレーム。`CIRKA_GUI_FRAMES` で変える。SDK に検証レイヤーがなければ `--no-validation`) と `gui_audio_tone` を時間の上限の下で動かす。`gui_input_echo` は名前を渡したときだけ動かす。
-    合格は終了コード (と `gui_triangle.png`) だけで、「不足 0」は条件にしない (§5.5)。`VULKAN_SDK` が空なら、メッセージを出して止まる。結果は `WORK/results/` に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
+    合格は終了コード (と `gui_triangle.png`) だけで、「不足 0」は条件にしない (§5.5)。Vulkan は 2 通りで、**`VULKAN_SDK` があれば今までどおり** (SDK のローダと MoltenVK を使う。Vulkan SDK のある Mac は今も使える)。
+    **`VULKAN_SDK` が空で `ARTIFACT/moltenvk/libMoltenVK.dylib` があれば**、次の手順で MoltenVK を直接リンクする:
+    1. `WORK/vulkan/lib/` を作る (`WORK/vulkan` は毎回作り直す。`results/`・`runs/`・`bin/` と同じで、古いライブラリを残さない)。
+    2. そこへライブラリを 2 つ、実ファイルの複製として置く。`libMoltenVK.dylib` (dyld が install name `@rpath/libMoltenVK.dylib` を rpath から探す名前) と `libvulkan.dylib` (`-lvulkan` がリンクできるように)。
+    3. `VULKAN_SDK` を `WORK/vulkan` にする (見本は `-L` と rpath にその `lib/` を受ける)。
+    4. `SDL_VULKAN_LIBRARY` を `WORK/vulkan/lib/libMoltenVK.dylib` の絶対パスにする。SDL がプログラムのリンクしたのと同じファイルを開くので、インスタンスと面が 1 つの像から来る。
+    5. 検証レイヤーがないので `--no-validation` を使う。
+    結果が Mac の環境に左右されないよう、引き継いだ `VK_ICD_FILENAMES`・`VK_DRIVER_FILES`・`VK_LAYER_PATH` と、名前が `VK_` か `MVK_` で始まるほかの変数をすべて外し、外した名前 (値は出さない) を表示する。
+    どちらもなければ、2 通りの方法を挙げたメッセージを出して止まる。使った方法は `mac-gui-smoke: Vulkan: …` の行と `WORK/results/vulkan.txt` に書く (SDK なら `the SDK at $VULKAN_SDK`、成果物なら `MoltenVK 1.4.2 from the artifact`)。結果は `WORK/results/` に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
@@ -510,7 +529,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 - `.env` の `CIRKA_REMOTE_WIN_HOST`・`CIRKA_REMOTE_WIN_WORKDIR`・`CIRKA_REMOTE_MAC_HOST`・`CIRKA_REMOTE_MAC_WORKDIR` があるときだけ、主のセッションが `scripts/remote.sh` で行う。この単位のエージェントは遠隔のホストに触れず、`.env` を読まない。
 - Windows: `tests-win/` を送り、`gui_triangle.exe` を対話のセッションで起動する (15-gpu-and-remote.md §3.4 の `schtasks`)。ログ (フレームの数・検証レイヤーの出力) と PNG を `_remote/` に書き、`fetch` で `docs/artifacts/remote/win/` に回収する。
-- macOS: ログイン中のセッションで `scripts/mac-gui-smoke.sh` (ビルドと実行)。Mac の空きは小さいので、送るのは `sdl3/`・ランタイム・`cirka` だけにし、通ったら作ったものを消す。
+- macOS: ログイン中のセッションで `scripts/mac-gui-smoke.sh` (ビルドと実行)。Mac の空きは小さいので、送るのは `sdl3/`・`moltenvk/`・ランタイム (`rt/<triple>/`)・`cirka` だけにし、通ったら作ったものを消す。Mac に Vulkan SDK は要らない (`moltenvk/` を使う)。
 - 結論 (ウィンドウが開いた・三角形・N フレーム・検証レイヤーの誤り 0) を FEAT-0290 に記録する。CI・リリースの条件には含めない。
 
 ## 9. 作業の分け方
