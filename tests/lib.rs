@@ -469,6 +469,15 @@ pub fn check_native_linked(
             return Outcome::Fail(format!("opt -passes=verify failed:\n{e}"));
         }
         let memcheck = memcheck_run(cirka_testkit::under_valgrind(), rt, &c.header);
+        if memcheck {
+            cirka_testkit::note_valgrind_run();
+        } else if cirka_testkit::under_valgrind() {
+            cirka_testkit::note_left_out_of_valgrind(if rt == RuntimeKind::Tsan {
+                "ThreadSanitizer build"
+            } else {
+                "memcheck: skip"
+            });
+        }
         let mut cmd = if memcheck {
             cirka_testkit::valgrind_command(&exe)
         } else {

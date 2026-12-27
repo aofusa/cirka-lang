@@ -45,7 +45,8 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              `ci-bootstrap-measure`
     ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
                              harness runs only the cases whose name contains
-                             it (not a full run), e.g. `ci-cases: net_tls_`
+                             it (not a full run); a shard in which no case
+                             ran fails (the Counts step), e.g. `ci-cases: net_tls_`
                              with `ci-memcheck: 1` and
                              `ci-shards: cirkalang-run`
 
@@ -154,6 +155,13 @@ FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
 # The test jobs pass --nocapture themselves (CIRKA_TEST_NOCAPTURE), and
 # libtest refuses an option given twice, so a filter's own is dropped.
 NOCAPTURE = "--nocapture"
+# Shards whose native programs the harness's suites run (`run_suite`), and
+# so count the runs under valgrind: a memcheck run must have at least one
+# per shard (scripts/test-counts.py --require-valgrind). `apps` has its own
+# harness, which always runs valgrind (tests/apps.rs); the guide's programs
+# (`cirkalang-rest`) and `achc-rest` do not go through the counted suites.
+NO_VALGRIND = {"apps"}
+COUNTS_VALGRIND = {"achc-run", "achc-diff", "cirkalang-run", "misc"}
 # Under memcheck the programs run tens of times slower (BUG-0041): the
 # harness's case timeout (its default is 1800 seconds, as in memcheck.sh) and
 # the timeout of the integration shards are multiplied, the latter up to
@@ -364,7 +372,10 @@ def main():
         {
             "name": n,
             "timeout": SHARDS[n][0],
-            "valgrind": "1" if memcheck and is_integration(SHARDS[n][1]) else "",
+            "valgrind": "1"
+            if memcheck and is_integration(SHARDS[n][1]) and n not in NO_VALGRIND
+            else "",
+            "need_runs": "1" if memcheck and n in COUNTS_VALGRIND else "",
             "cases": cases if is_integration(SHARDS[n][1]) else "",
             "cmds": "\n".join(
                 with_filter(c, flt)
@@ -383,7 +394,14 @@ def main():
     tests = bool(include)
     if not tests:
         include = [
-            {"name": "none", "timeout": 5, "valgrind": "", "cases": "", "cmds": ""}
+            {
+                "name": "none",
+                "timeout": 5,
+                "valgrind": "",
+                "need_runs": "",
+                "cases": "",
+                "cmds": "",
+            }
         ]
     # The cross job and the bench job take one of the jobs at a time each:
     # the tests give them up, unless the commit says how many test jobs to

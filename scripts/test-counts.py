@@ -26,6 +26,18 @@ Options:
     --forbid-skip RE   fail when a harness `skipped` line matches RE (the
                        tsan, vulkan, glslc, BLAS and Z3 configurations that
                        CI requires)
+    --require-cases F  fail when no harness case ran (passed + failed is 0)
+                       in all the logs together: the case filter F
+                       (`ci-cases`) matched nothing in this shard
+    --require-valgrind fail when no native run went through valgrind in all
+                       the logs together (a memcheck run, `ci-memcheck`:
+                       FEAT-1047). The harness prints, per suite under
+                       CIRKA_VALGRIND=1,
+                           [suite] memcheck: <n> native runs under valgrind
+                           [suite] memcheck: left out <case>: <why>
+                       (one line for each passed case with no run under
+                       valgrind: `memcheck: skip`, a ThreadSanitizer build,
+                       or no native run). `left out` lines are no skips.
 Exit status: 1 when a test failed, an expectation or a forbidden skip does
 not hold.
 """
@@ -44,6 +56,9 @@ RESULT = re.compile(
 )
 # The harness's summary of a suite: `[achc-run] 237 passed, 0 failed, 3 skipped`.
 CASES = re.compile(r"^\[[^\]]+\] (\d+) passed, (\d+) failed, (\d+) skipped\s*$")
+# The harness's memcheck lines (FEAT-1047).
+VALGRIND_RUNS = re.compile(r"^\[[^\]]+\] memcheck: (\d+) native runs under valgrind\s*$")
+LEFT_OUT = re.compile(r"^\[[^\]]+\] memcheck: left out (.*)$")
 LIST_TEST = re.compile(r": (test|benchmark)$")
 # libtest writes `test NAME ... `, the result word and the newline separately,
 # so with `--nocapture` a line of the harness can follow that prefix on one
@@ -71,6 +86,8 @@ class Counts:
         self.bins = {}  # key -> [passed, failed, ignored, filtered]
         self.skip_lines = []
         self.cases = [0, 0, 0]
+        self.valgrind_runs = None  # None: no memcheck line in the logs
+        self.left_out = []
 
     def add(self, key, passed, failed, ignored, filtered):
         c = self.bins.setdefault(key, [0, 0, 0, 0])
@@ -78,7 +95,7 @@ class Counts:
             c[i] += v
 
 
-def read_log(path, counts, skip_lines):
+def read_log(path, counts, skip_lines):  # noqa: C901
     current = None
     with open(path, errors="replace") as f:
         for raw in f:
@@ -105,6 +122,14 @@ def read_log(path, counts, skip_lines):
             m = TEST_PREFIX.match(line)
             if m:
                 line = m.group("rest")
+            m = VALGRIND_RUNS.match(line)
+            if m:
+                counts.valgrind_runs = (counts.valgrind_runs or 0) + int(m.group(1))
+                continue
+            m = LEFT_OUT.match(line)
+            if m:
+                counts.left_out.append(m.group(1))
+                continue
             m = CASES.match(line)
             if m:
                 for i in range(3):
@@ -142,6 +167,9 @@ def render_plain(counts):
         rows.append(f"{key}\t{p}\t{f}\t{i}")
     rows.append(f"@harness-skip-lines\t{len(counts.skip_lines)}")
     rows.append("@harness-cases\t%d\t%d\t%d" % tuple(counts.cases))
+    if counts.valgrind_runs is not None:
+        rows.append(f"@harness-valgrind-runs\t{counts.valgrind_runs}")
+        rows.append(f"@harness-left-out\t{len(counts.left_out)}")
     return "\n".join(rows) + "\n"
 
 
@@ -160,6 +188,13 @@ def render_markdown(counts, problems):
     )
     for s in counts.skip_lines[:20]:
         out.append(f"- `{s}`")
+    if counts.valgrind_runs is not None:
+        out.append(
+            f"Under valgrind: {counts.valgrind_runs} native runs; "
+            f"{len(counts.left_out)} cases left out:"
+        )
+        for s in counts.left_out[:100]:
+            out.append(f"- `{s}`")
     for p in problems:
         out.append(f"- **{p}**")
     return "\n".join(out) + "\n"
@@ -173,6 +208,8 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--expect")
     ap.add_argument("--forbid-skip")
+    ap.add_argument("--require-cases", metavar="FILTER")
+    ap.add_argument("--require-valgrind", action="store_true")
     a = ap.parse_args()
 
     counts = Counts()
@@ -188,6 +225,17 @@ def main():
         for s in counts.skip_lines:
             if pat.search(s):
                 problems.append(f"forbidden skip: {s}")
+    if a.require_cases is not None and counts.cases[0] + counts.cases[1] == 0:
+        problems.append(
+            f"ci-cases: {a.require_cases!r} matched no case that ran in this shard"
+            " (check the spelling, and that the shard has such cases)"
+        )
+    if a.require_valgrind and not counts.valgrind_runs:
+        problems.append(
+            "ci-memcheck: no native run went through valgrind in this shard"
+            " (every matched case is `memcheck: skip`, interpreter only or a"
+            " ThreadSanitizer build, or no case matched)"
+        )
     if a.expect:
         for key, n in sorted(read_list(a.expect).items()):
             p, f, i, _ = counts.bins.get(key, [0, 0, 0, 0])
@@ -207,6 +255,8 @@ def main():
                     },
                     "harness_skip_lines": counts.skip_lines,
                     "harness_cases": dict(zip(("passed", "failed", "skipped"), counts.cases)),
+                    "valgrind_runs": counts.valgrind_runs,
+                    "left_out": counts.left_out,
                     "problems": problems,
                 },
                 f,

@@ -26,6 +26,8 @@ TLS の単位 (P4-3b) の実行テストと Phase 4 の節目の確認に必要�
 - [x] valgrind の報告を失敗の成果物 `valgrind.txt` にも残す (`tests/lib.rs`)
 - [x] テスト (`tests/cross_build.rs`): 計画の出力・拒否・ワークフローの配線
 - [x] 設計書 (10-testing.md §6.5・メモリの行)
+- [x] 何も走らなかった実行を通さない: `ci-cases` でケース 0 件、memcheck で valgrind を通った実行が 0 (`scripts/test-counts.py --require-cases/--require-valgrind`、ハーネスの `memcheck:` の行)
+- [x] valgrind を通らなかったケースを理由付きで 1 行ずつ出す (`memcheck: left out`)
 - [ ] CI で動かし (例: `ci-memcheck: 1`、`ci-cases: net_tls_`、`ci-shards: cirkalang-run`)、メモに結果を記録する
 
 ## 受け入れ条件
@@ -35,6 +37,7 @@ TLS の単位 (P4-3b) の実行テストと Phase 4 の節目の確認に必要�
 - [x] `ci-cases` は完全な実行を終わらせる (テスト `ci_cases_sets_the_case_filter_and_ends_the_full_run`)
 - [x] `-- memcheck: skip` のテストは `Counts` を失敗させず、apps の `memcheck skipped` の規則は変わらない (スキップの行を出さない。テスト `the_workflow_passes_memcheck_to_the_programs`)
 - [x] valgrind が失敗にしたケースの報告が、ログと失敗の成果物に残る
+- [x] ケースが 0 件の実行と、valgrind を通った実行が 0 の memcheck の実行は失敗する (テスト `test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs`)
 - [ ] CI の実行で、memcheck のジョブが動き、エラー 0 で終わる
 - [ ] テストを追加し `scripts/ci.sh` が通る (`misc` の `cross_build`。CI で確かめる)
 
@@ -43,4 +46,4 @@ TLS の単位 (P4-3b) の実行テストと Phase 4 の節目の確認に必要�
 - `-- memcheck: skip` のケースは、ハーネス (`tests/lib.rs` の `memcheck_run`) が黙って valgrind を通さない。スキップの行は出ないので、`Counts` の変更は要らなかった。
   `memcheck skipped` を出すのは apps のハーネスの、valgrind が入っていないときだけ。
 - 検出の証明は既存の `harness_selftest` の `valgrind_wrapper_reports_memory_errors` (解放後の読み → 終了コード 97 と `Invalid read`)。`check_native_linked` の経路そのものの自己テストはない。
-- `ci-cases` が名前に合わないときは、ケース 0 件で通る。
+- `ci-cases` が名前に合わないときは、ジョブ全体でケース 0 件なら `Counts` が失敗にする (レビューの指摘)。`apps` は memcheck の実行から外した (自分のハーネスが常に valgrind を動かし、数えるスイートがない)。

@@ -96,11 +96,23 @@
 #                            are left out on purpose and print no skip line.
 #                            Refused with ci-mode: bless, ci-bench and
 #                            ci-bootstrap-measure. The Counts step then also
-#                            forbids the skips of the memcheck self-test
+#                            forbids the skips of the memcheck self-test.
+#                            Per suite the harness prints `[suite] memcheck:
+#                            <n> native runs under valgrind` and, for each
+#                            passed case with no run under valgrind, `[suite]
+#                            memcheck: left out <case>: <why>` (`memcheck:
+#                            skip`, ThreadSanitizer build, or no native run:
+#                            interpreter only); the job summary lists them.
+#                            A shard of achc-run, achc-diff, cirkalang-run or
+#                            misc with 0 runs under valgrind fails. `apps` is
+#                            not run under ci-memcheck (its harness always
+#                            runs valgrind)
 #   ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
 #                            harness runs only the cases whose name contains
 #                            the text (tests/lib.rs, cirka-testkit). Not a
-#                            full run (no check of the totals). Example:
+#                            full run (no check of the totals). A shard in
+#                            which no case ran under the filter fails (never
+#                            green with 0 cases). Example:
 #                            `ci-memcheck: 1`, `ci-cases: net_tls_`,
 #                            `ci-shards: cirkalang-run`
 #
@@ -540,6 +552,8 @@ jobs:
         if: always()
         env:
           MEMCHECK: ${{ needs.plan.outputs.memcheck }}
+          NEED_RUNS: ${{ matrix.need_runs }}
+          CASES: ${{ matrix.cases }}
         run: |
           log="$RUNNER_TEMP/ci-logs/$SHARD.log"
           [ -f "$log" ] || exit 0
@@ -550,8 +564,15 @@ jobs:
           # compiler of the harness's self-test of the memcheck wrapper. The
           # tests marked `memcheck: skip` print no line, so they are no skip.
           if [ "$MEMCHECK" = 1 ]; then forbid="$forbid|valgrind cannot run|cannot build the probe"; fi
+          # A run that ran nothing must not pass: `ci-cases` matching no case in
+          # the shard, or a memcheck run with no native run under valgrind
+          # (FEAT-1047). The cases left out of valgrind are listed in the
+          # summary (`[suite] memcheck: left out <case>: <why>`).
+          require=()
+          if [ -n "$CASES" ]; then require+=(--require-cases "$CASES"); fi
+          if [ "$NEED_RUNS" = 1 ]; then require+=(--require-valgrind); fi
           rc=0
-          python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
+          python3 -I scripts/test-counts.py --forbid-skip "$forbid" "${require[@]}" \
             --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \
             "$log" > "$RUNNER_TEMP/ci-logs/$SHARD.counts.tsv" || rc=$?
           { echo "### $SHARD"; python3 -I scripts/test-counts.py --markdown --forbid-skip "$forbid" "$log" || true; } >> "$GITHUB_STEP_SUMMARY"

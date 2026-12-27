@@ -828,17 +828,23 @@ fn ci_memcheck_marks_the_integration_shards_and_scales_the_timeouts() {
     let entries = matrix_entries(&p["matrix"]);
     assert_eq!(entries.len(), 9);
     for (name, timeout, valgrind, _) in entries {
-        if ["unit", "runtime"].contains(&name.as_str()) {
+        if ["unit", "runtime", "apps"].contains(&name.as_str()) {
             assert_eq!((timeout, valgrind.as_str()), (45, ""), "{name}");
         } else {
             assert_eq!((timeout, valgrind.as_str()), (360, "1"), "{name}");
         }
     }
     // 60 minutes x 10 is capped at GitHub's 360.
-    let p = plan("ci-memcheck: 1\nci-shards: lint,apps", "ci/run").unwrap();
+    let p = plan("ci-memcheck: 1\nci-shards: lint,achc-rest", "ci/run").unwrap();
     assert_eq!(
         matrix_entries(&p["matrix"]),
-        [("apps".to_string(), 360, "1".to_string(), String::new())]
+        [("achc-rest".to_string(), 360, "1".to_string(), String::new())]
+    );
+    // The apps harness always runs valgrind itself: no memcheck variables.
+    let p = plan("ci-memcheck: 1\nci-shards: apps", "ci/run").unwrap();
+    assert_eq!(
+        matrix_entries(&p["matrix"]),
+        [("apps".to_string(), 60, String::new(), String::new())]
     );
 }
 
@@ -874,6 +880,78 @@ fn ci_cases_sets_the_case_filter_and_ends_the_full_run() {
     }
     let e = plan("ci-cases: a;b", "ci/run").unwrap_err();
     assert!(e.contains("ci-cases"), "{e}");
+}
+
+/// The shards that must count a native run under valgrind in a memcheck run
+/// (and only then).
+#[test]
+fn ci_memcheck_requires_runs_under_valgrind_in_the_counted_shards() {
+    let p = plan("ci-memcheck: 1", "ci/run").unwrap();
+    let need = matrix_names(&p["matrix"], "need_runs");
+    let names = matrix_names(&p["matrix"], "name");
+    for (n, r) in names.iter().zip(&need) {
+        let want = ["achc-run", "achc-diff", "cirkalang-run", "misc"].contains(&n.as_str());
+        assert_eq!(r == "1", want, "{n}");
+    }
+    let p = plan("test commit", "ci/run").unwrap();
+    assert!(
+        matrix_names(&p["matrix"], "need_runs")
+            .iter()
+            .all(|r| r.is_empty())
+    );
+}
+
+/// The Counts step's checks: no case ran under `ci-cases`, and no native run
+/// under valgrind in a memcheck run (scripts/test-counts.py).
+#[test]
+fn test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs() {
+    let counts = |log: &str, args: &[&str]| {
+        let dir = fresh("counts");
+        let path = dir.join("shard.log");
+        std::fs::write(&path, log).unwrap();
+        let r = Command::new("python3")
+            .arg("-I")
+            .arg(root().join("scripts/test-counts.py"))
+            .args(args)
+            .arg(&path)
+            .output()
+            .unwrap();
+        (
+            r.status.success(),
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )
+    };
+    let ran = "[cirkalang-run] 2 passed, 0 failed, 0 skipped\n\
+               [cirkalang-run] memcheck: left out a: memcheck: skip\n\
+               [cirkalang-run] memcheck: 4 native runs under valgrind\n\
+               [cirkalang-type-fail] 0 passed, 0 failed, 0 skipped\n";
+    let forbid = ["--forbid-skip", "memcheck skipped|tsan"];
+    let both = ["--require-cases", "net_tls_", "--require-valgrind"];
+    // Suites with 0 cases beside one with cases: the shard counts.
+    assert!(counts(ran, &[forbid.as_slice(), both.as_slice()].concat()).0);
+    // The left-out line says `memcheck: skip` but is no forbidden skip (above).
+    // Nothing matched the filter anywhere in the shard.
+    let none = "[cirkalang-run] 0 passed, 0 failed, 0 skipped\n\
+                [cirkalang-run] memcheck: 0 native runs under valgrind\n";
+    let (ok, err) = counts(none, &["--require-cases", "net_tls_"]);
+    assert!(!ok && err.contains("'net_tls_' matched no case"), "{err}");
+    // Cases ran, but none through valgrind (all `memcheck: skip`).
+    let none = "[cirkalang-run] 3 passed, 0 failed, 0 skipped\n\
+                [cirkalang-run] memcheck: left out a: memcheck: skip\n\
+                [cirkalang-run] memcheck: 0 native runs under valgrind\n";
+    let (ok, err) = counts(none, &["--require-valgrind"]);
+    assert!(
+        !ok && err.contains("no native run went through valgrind"),
+        "{err}"
+    );
+    // A memcheck run whose logs have no memcheck line at all fails too.
+    let (ok, _) = counts(
+        "[cirkalang-run] 3 passed, 0 failed, 0 skipped\n",
+        &["--require-valgrind"],
+    );
+    assert!(!ok);
+    // Without the options, the same logs pass.
+    assert!(counts(none, &[]).0);
 }
 
 /// A memcheck run is refused beside a bless run and the speed jobs, and a
@@ -916,6 +994,8 @@ fn the_workflow_passes_memcheck_to_the_programs() {
     }
     // The apps harness's own rule is unchanged.
     assert!(ci.contains("CIRKA_Z3|memcheck skipped'"));
+    assert!(ci.contains("--require-cases"));
+    assert!(ci.contains("--require-valgrind"));
 }
 
 /// `ci-bench` and `ci-cross` are refused together: the bench job (after
