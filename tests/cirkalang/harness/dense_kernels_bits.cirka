@@ -1,0 +1,316 @@
+-- The kernels of dense arrays on inexact inputs (FEAT-0328, 19-dense-simd.md
+-- §7.2, §7.3, §9.5), printed as `label: value` lines (`show` of the exact
+-- value of each f32), so that `dense_scalar_pinned_matches_interp` can
+-- compare runs line by line. It is not a run test (it has no `.stdout`):
+-- the interpreter, the VM and native code pinned to the scalar kernels
+-- (`CIRKA_DENSE_KERNELS=scalar`) print the same bits after the first line,
+-- `kernel: <path>`, which the test splits off and checks. `dot`, `gemv`,
+-- `gemm` and the quantized dot, which use FMA on SIMD paths, run on inputs
+-- whose sums are not exact; on the default path of an AVX2 machine, at
+-- least one line of each of them differs from the scalar one. Each of
+-- them is also checked against the bound of §7.3, computed in `Float` from
+-- the same inputs (`<label>-bound: ok` on every path).
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, F16, BF16, Q4_0, Q8_0);
+
+fn arr(xs : List Float) -> Dense F32 { freeze (D.fromList xs) }
+
+fn zeros(n : Int) -> Unique (Dense F32) { D.new n }
+
+fn done(lin o : D.Out F32) -> Dense F32 { freeze (D.outArray o) }
+
+-- `n` values spread over [-2.3, 2.9] without a pattern a sum could hide.
+fn spread(n : Int) -> List Float { spreadFrom 0 n }
+
+fn spreadFrom(i : Int, n : Int) -> List Float {
+  if (i >= n) {
+    Nil
+  } else {
+    toFloat ((i * 37 + 11) % 53) / 10.0 - 2.3 + toFloat i / 7.0 :: spreadFrom (i + 1) n
+  }
+}
+
+-- The same recipe without the trend: `n` values around 0, in [-2.3, 2.9].
+fn wobble(n : Int) -> List Float { wobbleFrom 0 n }
+
+fn wobbleFrom(i : Int, n : Int) -> List Float {
+  if (i >= n) { Nil } else { toFloat ((i * 37 + 11) % 53) / 10.0 - 2.3 :: wobbleFrom (i + 1) n }
+}
+
+-- `n` values of `spread` on another line.
+fn mixed(n : Int) -> Dense F32 { arr (map (\v => v * 0.37 + 0.11) (spread n)) }
+
+fn mat[implicit a : Type](x : Dense a, rows : Int, cols : Int) -> D.Mat a {
+  match D.mat x 0 rows cols cols {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+fn quant8(xs : List Float) -> Dense Q8_0 { freeze (D.quantize (arr xs)) }
+
+fn quant4(xs : List Float) -> Dense Q4_0 { freeze (D.quantize (arr xs)) }
+
+fn dotOf(x : Dense F32, y : Dense F32) -> Float {
+  match D.dot (D.whole x) (D.whole y) {
+    Ok v => v;
+    Err _ => panic "bad dot";
+  }
+}
+
+fn dotQ8(x : Dense Q8_0, y : Dense Q8_0) -> Float {
+  match D.dotQ (D.whole x) (D.whole y) {
+    Ok v => v;
+    Err _ => panic "bad quantized dot";
+  }
+}
+
+fn dotQ4(x : Dense Q4_0, y : Dense Q8_0) -> Float {
+  match D.dotQ (D.whole x) (D.whole y) {
+    Ok v => v;
+    Err _ => panic "bad quantized dot";
+  }
+}
+
+-- ---- the bound of §7.3, from the inputs ----
+
+fn replicateF(v : Float, n : Int) -> List Float {
+  if (n <= 0) { Nil } else { v :: replicateF v (n - 1) }
+}
+
+fn zipMul(xs : List Float, ys : List Float) -> List Float {
+  match xs {
+    Nil => Nil;
+    a :: as1 => match ys {
+      Nil => Nil;
+      b :: bs => a * b :: zipMul as1 bs;
+    };
+  }
+}
+
+-- The first `n` elements.
+fn firstN(n : Int, xs : List Float) -> List Float {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      v :: rest => v :: firstN (n - 1) rest;
+    }
+  }
+}
+
+-- All but the first `n` elements.
+fn skipN(n : Int, xs : List Float) -> List Float {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => skipN (n - 1) rest;
+    }
+  }
+}
+
+-- Every `step`-th element, from the first.
+fn strided(step : Int, xs : List Float) -> List Float {
+  match xs {
+    Nil => Nil;
+    v :: _ => v :: strided step (skipN step xs);
+  }
+}
+
+-- The rows of a row-major matrix of `cols` columns.
+fn rowsOf(a : List Float, cols : Int, rows : Int) -> List (List Float) {
+  if (rows <= 0) { Nil } else { firstN cols a :: rowsOf (skipN cols a) cols (rows - 1) }
+}
+
+-- The columns of a row-major matrix of `cols` columns.
+fn colsOf(a : List Float, cols : Int) -> List (List Float) { colsFrom a cols 0 }
+
+fn colsFrom(a : List Float, cols : Int, j : Int) -> List (List Float) {
+  if (j >= cols) { Nil } else { strided cols (skipN j a) :: colsFrom a cols (j + 1) }
+}
+
+-- The products of each row with `x`: the terms of each sum of a `gemv`.
+fn rowTerms(rows : List (List Float), x : List Float) -> List (List Float) {
+  map (\r => zipMul r x) rows
+}
+
+-- The products of each row with each column, row by row: the terms of
+-- each sum of a `gemm`.
+fn gemmTerms(rows : List (List Float), cols : List (List Float)) -> List (List Float) {
+  concatMap (\r => map (\c => zipMul r c) cols) rows
+}
+
+-- 2 * gamma_m of §7.3, with u = 2^-24.
+fn twoGamma(m : Int) -> Float {
+  let u = 1.0 / 16777216.0;
+  let mm = toFloat m;
+  2.0 * (mm * u / (1.0 - mm * u))
+}
+
+-- The `m` of a sum of `n` terms on the 16 partial sums (§7.3), with two
+-- more for `alpha * s + beta * y`.
+fn mSum(n : Int) -> Int { (n + 15) / 16 + 7 }
+
+-- The `m` of a `gemm` over `k` terms (§7.3, blocks of 256).
+fn mGemm(k : Int) -> Int { k + 2 * ((k + 255) / 256) + 2 }
+
+-- The `m` of a quantized dot of `nb` blocks (§7.3), with two more for
+-- `alpha * s + beta * y`.
+fn mQuant(nb : Int) -> Int { nb + 5 }
+
+-- The exact `alpha * s + beta * c` of each sum `s` and old element `c`.
+fn affineWant(alpha : Float, beta : Float, ss : List Float, cs : List Float) -> List Float {
+  match ss {
+    Nil => Nil;
+    s :: ss1 => match cs {
+      Nil => Nil;
+      c :: cs1 => alpha * s + beta * c :: affineWant alpha beta ss1 cs1;
+    };
+  }
+}
+
+-- The bound of §7.3 of one element: `2 gamma_m (|alpha| M + |beta c|)`,
+-- where `M` is the sum of the absolute values of its terms.
+fn bound1(m : Int, alpha : Float, beta : Float, mag : Float, c : Float) -> Float {
+  twoGamma m * (abs alpha * mag + abs beta * abs c)
+}
+
+fn affineBound(
+  m : Int,
+  alpha : Float,
+  beta : Float,
+  ms : List Float,
+  cs : List Float
+) -> List Float {
+  match ms {
+    Nil => Nil;
+    s :: ms1 => match cs {
+      Nil => Nil;
+      c :: cs1 => bound1 m alpha beta s c :: affineBound m alpha beta ms1 cs1;
+    };
+  }
+}
+
+-- "ok", or the first result that is not within its bound of the exact one.
+fn allWithin(got : List Float, want : List Float, bound : List Float) -> String {
+  if (length got /= length want) {
+    "bad length"
+  } else {
+    allWithinFrom got want bound
+  }
+}
+
+fn allWithinFrom(got : List Float, want : List Float, bound : List Float) -> String {
+  match got {
+    Nil => "ok";
+    g :: gs => match want {
+      Nil => "ok";
+      w :: ws => match bound {
+        Nil => "ok";
+        b :: bs => if (abs (g - w) <= b) {
+          allWithinFrom gs ws bs
+        } else {
+          "bad " ++ show g ++ " " ++ show w
+        };
+      };
+    };
+  }
+}
+
+-- `got` against `alpha * (the sum of each list of `terms`) + beta * c0`.
+fn check(
+  m : Int,
+  alpha : Float,
+  beta : Float,
+  terms : List (List Float),
+  c0 : List Float,
+  got : List Float
+) -> String {
+  let ss = map (\t => sum t) terms;
+  let ms = map (\t => sum (map abs t)) terms;
+  allWithin got (affineWant alpha beta ss c0) (affineBound m alpha beta ms c0)
+}
+
+-- ---- output ----
+
+fn put(label : String, v : String) -> IO () { putStrLn (label ++ ": " ++ v) }
+
+-- A result, and the verdict on its bound.
+fn report(label : String, v : String, verdict : String) -> IO () do {
+  put label v;
+  put (label ++ "-bound") verdict
+}
+
+fn dotLines(label : String, x : Dense F32, y : Dense F32) -> IO () {
+  let v = dotOf x y;
+  let terms = [zipMul (D.toList x) (D.toList y)];
+  report label (show v) (check (mSum (D.length x)) 1.0 0.0 terms [0.0] [v])
+}
+
+fn main() -> IO () do {
+  path <- D.kernelPath;
+  put "kernel" path;
+  let x = arr (spread 37);
+  let y = mixed 37;
+  put "x" (show (D.toList x));
+  put "axpy" (show (D.toList (done (D.axpy 0.1 x (D.thaw y)))));
+  put "scale" (show (D.toList (done (D.scale (1.0 / 3.0) x (zeros 37)))));
+  put "add" (show (D.toList (done (D.add x (D.thaw y)))));
+  put "mul" (show (D.toList (done (D.mul x (D.thaw y)))));
+  put "softmax" (show (D.toList (done (D.softmax x (zeros 37)))));
+  put "rmsnorm" (show (D.toList (done (D.rmsnorm x y 0.00001 (zeros 37)))));
+  let cs = arr (map (\v => v / 3.0) (spread 36));
+  put "rope" (show (D.toList (done (D.rope cs (D.thaw (arr (spread 36)))))));
+  let h : Dense F16 = freeze (D.convert x);
+  let b : Dense BF16 = freeze (D.convert x);
+  put "f16" (show (D.toList h));
+  put "bf16" (show (D.toList b));
+  put "q4" (show (D.toList (quant4 (spread 64))));
+  put "q8" (show (D.toList (quant8 (spread 64))));
+  dotLines "dot" (arr (spread 100)) (mixed 100);
+  dotLines "dot-long" (arr (spread 1001)) (mixed 1001);
+  let ga = arr (spread 1440);
+  let gl = D.toList ga;
+  let am = mat ga 36 40;
+  let xc = arr (map (\v => v * 0.21 - 0.3) (spread 40));
+  let g1 = D.toList (done (D.gemv False 0.5 am (D.whole xc) 0.0 (zeros 36) 0));
+  let t1 = rowTerms (rowsOf gl 40 36) (D.toList xc);
+  report "gemv" (show g1) (check (mSum 40) 0.5 0.0 t1 (replicateF 0.0 36) g1);
+  let xr = arr (map (\v => v * 0.21 - 0.3) (spread 36));
+  let y0 = arr (spread 40);
+  let g2 = D.toList (done (D.gemv True 2.0 am (D.whole xr) 0.25 (D.thaw y0) 0));
+  let t2 = rowTerms (colsOf gl 40) (D.toList xr);
+  report "gemv-t" (show g2) (check (mSum 36) 2.0 0.25 t2 (D.toList y0) g2);
+  let bm = arr (spread 280);
+  let g3 = D.toList (done (D.gemm False False 0.5 am (mat bm 40 7) 0.0 (zeros 252) 0 7));
+  let t3 = gemmTerms (rowsOf gl 40 36) (colsOf (D.toList bm) 7);
+  report "gemm" (show g3) (check (mGemm 40) 0.5 0.0 t3 (replicateF 0.0 252) g3);
+  let b2 = arr (map (\v => v * 0.5) (spread 180));
+  let c0 = arr (spread 200);
+  let g4 = D.toList (done (D.gemm True False 0.75 am (mat b2 36 5) 0.5 (D.thaw c0) 0 5));
+  let t4 = gemmTerms (colsOf gl 40) (colsOf (D.toList b2) 5);
+  report "gemm-t" (show g4) (check (mGemm 36) 0.75 0.5 t4 (D.toList c0) g4);
+  let w8 = quant8 (wobble 6144);
+  let w4 = quant4 (wobble 6144);
+  let xq = quant8 (map (\v => v * 0.37 + 0.11) (wobble 256));
+  let g5 = D.toList (done (D.gemvQ 1.0 (mat w8 24 256) (D.whole xq) 0.0 (zeros 24) 0));
+  let t5 = rowTerms (rowsOf (D.toList w8) 256 24) (D.toList xq);
+  report "gemvq8" (show g5) (check (mQuant 8) 1.0 0.0 t5 (replicateF 0.0 24) g5);
+  let g6 = D.toList (done (D.gemvQ 1.0 (mat w4 24 256) (D.whole xq) 0.0 (zeros 24) 0));
+  let t6 = rowTerms (rowsOf (D.toList w4) 256 24) (D.toList xq);
+  report "gemvq4" (show g6) (check (mQuant 8) 1.0 0.0 t6 (replicateF 0.0 24) g6);
+  let dq8 = quant8 (wobble 2048);
+  let dy8 = quant8 (map (\v => v * 0.37 + 0.11) (wobble 2048));
+  let v7 = dotQ8 dq8 dy8;
+  let t7 = [zipMul (D.toList dq8) (D.toList dy8)];
+  report "dotq8" (show v7) (check (mQuant 64) 1.0 0.0 t7 [0.0] [v7]);
+  let dq4 = quant4 (wobble 2048);
+  let v8 = dotQ4 dq4 dy8;
+  let t8 = [zipMul (D.toList dq4) (D.toList dy8)];
+  report "dotq4" (show v8) (check (mQuant 64) 1.0 0.0 t8 [0.0] [v8])
+}

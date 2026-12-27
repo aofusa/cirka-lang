@@ -1284,6 +1284,453 @@ fn cirkalang_run_fails_on_vulkan_validation_errors() {
     assert!(msg.starts_with("-O0 VM:") && msg.contains(VUID), "{msg}");
 }
 
+// ---- dense arrays: the scalar kernels pinned, and every element kind
+// (FEAT-0328, 19-dense-simd.md §9.5) ----
+
+/// The FMA kernels of 19-dense-simd.md §7.2 and the labels of the lines
+/// that tests/cirkalang/harness/dense_kernels_bits.cirka prints for each:
+/// their results are the ones that may differ between the scalar and the
+/// SIMD path. Each result has a `<label>-bound` line, `ok` when it is within
+/// the bound of §7.3.
+const DENSE_FMA_KERNELS: [(&str, &[&str]); 4] = [
+    ("dot", &["dot", "dot-long"]),
+    ("gemv", &["gemv", "gemv-t"]),
+    ("gemm", &["gemm", "gemm-t"]),
+    ("quantized dot", &["dotq8", "dotq4", "gemvq8", "gemvq4"]),
+];
+
+/// Runs the program at `path` on the MIR interpreter at -O0 and -O2, each
+/// time also on the VM (`cirka run --interp`), as `cirkalang_run` does: exit
+/// code 0, no leaked object, and the VM printing, leaking and exiting as the
+/// interpreter. Returns what each stage printed and the -O2 MIR, which the
+/// native runs build.
+fn dense_interpreted(
+    path: &std::path::Path,
+    suite: &str,
+    name: &str,
+) -> Result<(Vec<(String, String)>, cirka_mir::Module), String> {
+    let (core, warnings) = compile_cirka(path).map_err(|e| format!("{name}: {e}"))?;
+    if !warnings.is_empty() {
+        return Err(format!("{name}: unexpected warnings:\n{warnings}"));
+    }
+    let mut stages = Vec::new();
+    let mut last = None;
+    for level in [0u8, 2] {
+        let mut opts = cirka_driver::pipeline::Options::new(name);
+        opts.opt_level = level;
+        opts.build_dir = cirka_testkit::work_dir(suite, &format!("{name}-o{level}"));
+        let out = cirka_driver::pipeline::compile_core(core.clone(), name, &opts, false).map_err(
+            |ds| {
+                let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                format!("{name} -O{level}: {}", msgs.join("\n"))
+            },
+        )?;
+        let r = cirka_mir::interp::run_linked(&out.mir, &[], b"", u64::MAX)
+            .map_err(|e| format!("{name} -O{level}: {e}"))?;
+        if r.exit_code != 0 {
+            return Err(format!(
+                "{name} -O{level}: exit code {}\n{}",
+                r.exit_code, r.stderr
+            ));
+        }
+        if r.leaked != 0 {
+            return Err(format!("{name} -O{level}: {} objects leaked", r.leaked));
+        }
+        cirka_integration::check_vm_agrees(&out.mir, &[], b"", &r)
+            .map_err(|e| format!("{name} -O{level}: {e}"))?;
+        stages.push((format!("-O{level} interpreter and VM"), r.stdout));
+        last = Some(out.mir);
+    }
+    let mir = last.ok_or_else(|| format!("{name}: no stage ran"))?;
+    Ok((stages, mir))
+}
+
+/// Builds `mir` natively with the runtime `rt` into `work` (its IR must
+/// verify) and returns the executable.
+fn dense_build_native(
+    cfg: &cirka_driver::Config,
+    mir: &cirka_mir::Module,
+    work: &std::path::Path,
+    rt: cirka_driver::native::RuntimeKind,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    let exe = work.join(format!("prog-{name}"));
+    let opts = cirka_driver::native::NativeOptions {
+        runtime: rt,
+        ..Default::default()
+    };
+    cirka_driver::native::build_mir(cfg, mir, work, &exe, &opts)?;
+    cirka_driver::native::verify_ir(cfg, &work.join("out.ll"))
+        .map_err(|e| format!("opt -passes=verify failed:\n{e}"))?;
+    Ok(exe)
+}
+
+/// Runs a native program with the leak check on (`CIRKA_LEAK_CHECK=1`) and
+/// `CIRKA_DENSE_KERNELS` set to `pin` in the child's environment only, or
+/// removed from it without `pin`. Under valgrind (`CIRKA_VALGRIND=1`, the
+/// memcheck CI run) the program runs under `valgrind_command`, which fails
+/// the run on a valgrind error, and `memcheck_runs` counts the run. The run
+/// must exit with 0 and report no leak.
+fn dense_run_native(
+    exe: &std::path::Path,
+    pin: Option<&str>,
+    memcheck_runs: &mut usize,
+) -> Result<cirka_testkit::RunOutput, String> {
+    let memcheck = cirka_testkit::under_valgrind();
+    let mut cmd = if memcheck {
+        *memcheck_runs += 1;
+        cirka_testkit::valgrind_command(exe)
+    } else {
+        std::process::Command::new(exe)
+    };
+    cmd.env("CIRKA_LEAK_CHECK", "1");
+    if let Some(v) = pin {
+        cmd.env("CIRKA_DENSE_KERNELS", v);
+    } else {
+        cmd.env_remove("CIRKA_DENSE_KERNELS");
+    }
+    let stdin: &[u8] = b"";
+    let out = cirka_testkit::run_with_stdin(cmd, Some(stdin)).map_err(|e| e.to_string())?;
+    if memcheck && let Some(report) = cirka_testkit::valgrind_errors(&out) {
+        return Err(format!("valgrind reported errors:\n{report}"));
+    }
+    if out.code != 0 {
+        return Err(format!("exit code {}\n{}", out.code, out.stderr));
+    }
+    if out.stderr.contains("objects leaked")
+        || out.stderr.contains("debug runtime")
+        || out.stderr.contains("leak check skipped")
+    {
+        return Err(format!("runtime report:\n{}", out.stderr));
+    }
+    Ok(out)
+}
+
+/// Splits the first line `kernel: <path>` (what `Std.Dense.kernelPath`
+/// says) off the output of a dense program: the path, and the other lines.
+fn dense_split_kernel(stdout: &str) -> Result<(&str, &str), String> {
+    let (first, rest) = stdout
+        .split_once('\n')
+        .ok_or_else(|| format!("no line in the output: {stdout:?}"))?;
+    match first.strip_prefix("kernel: ") {
+        Some(path) => Ok((path, rest)),
+        None => Err(format!("the first line is not `kernel: <path>`: {first:?}")),
+    }
+}
+
+/// The value of the line `<label>: <value>` of a dense program's output.
+fn dense_value<'a>(text: &'a str, label: &str) -> Result<&'a str, String> {
+    let prefix = format!("{label}: ");
+    text.lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .ok_or_else(|| format!("no `{label}` line in:\n{text}"))
+}
+
+/// Every FMA result of `dense_kernels_bits` is within the bound of §7.3
+/// (its `-bound` line is `ok`).
+fn dense_bounds_hold(rest: &str) -> Result<(), String> {
+    for (_, labels) in DENSE_FMA_KERNELS {
+        for label in labels {
+            let name = format!("{label}-bound");
+            let v = dense_value(rest, &name)?;
+            if v != "ok" {
+                return Err(format!(
+                    "`{name}` is `{v}`: a result is outside the bound of §7.3"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The default path's lines (`default`) against the scalar ones (`scalar`),
+/// from `dense_kernels_bits`: only the lines of the FMA kernels may differ
+/// (§7.2), and each kernel must differ in at least one line, or the inputs
+/// do not tell the paths apart. Returns the labels that differ.
+fn dense_paths_differ_as_designed(scalar: &str, default: &str) -> Result<Vec<String>, String> {
+    let fma: Vec<&str> = DENSE_FMA_KERNELS
+        .iter()
+        .flat_map(|(_, labels)| labels.iter().copied())
+        .collect();
+    let (s_lines, d_lines): (Vec<&str>, Vec<&str>) =
+        (scalar.lines().collect(), default.lines().collect());
+    if s_lines.len() != d_lines.len() {
+        return Err(format!(
+            "the default path printed {} lines, the scalar one {}",
+            d_lines.len(),
+            s_lines.len()
+        ));
+    }
+    let mut differing: Vec<&str> = Vec::new();
+    for (s, d) in s_lines.iter().copied().zip(d_lines.iter().copied()) {
+        if s == d {
+            continue;
+        }
+        let label = s.split(": ").next().unwrap_or(s);
+        if !fma.contains(&label) {
+            return Err(format!(
+                "`{label}` differs between the default and the scalar path, \
+                 but only the FMA kernels may (§7.2):\n- {s}\n+ {d}"
+            ));
+        }
+        differing.push(label);
+    }
+    for (kernel, labels) in DENSE_FMA_KERNELS {
+        if !labels.iter().any(|l| differing.contains(l)) {
+            return Err(format!(
+                "no line of the {kernel} ({labels:?}) differs between the default (FMA) and the \
+                 scalar path: the inputs of dense_kernels_bits do not tell the paths apart"
+            ));
+        }
+    }
+    Ok(differing.into_iter().map(String::from).collect())
+}
+
+/// The scalar kernels pinned (`CIRKA_DENSE_KERNELS=scalar`, 19-dense-simd.md
+/// §8.4, §9.5; FEAT-0328): native code with the pin gives the interpreter's
+/// bits, which `cirkalang_run` cannot check because native code runs the
+/// default path there (AVX2 with FMA on CI). The test checks:
+///
+/// - (a) tests/cirkalang/harness/dense_kernels_bits.cirka, whose FMA kernels
+///   (`dot`, `gemv`, `gemm`, the quantized dot) run on inputs with inexact
+///   sums, prints the same bits on the MIR interpreter (-O0, -O2), the VM and
+///   native debug and release with the pin. Its first line, `kernel: <path>`,
+///   is split off: it must be `scalar` in each run, so a pin that stopped
+///   working fails the test. On the default path of a machine with AVX2,
+///   the program must also print different bits in at least one line of each
+///   FMA kernel (else its inputs do not tell the paths apart) and `ok` in
+///   every `-bound` line (§7.3), the other lines being the same;
+/// - (b) run/v010/dense_scalar_matches_interp, whose `.stdout` has the exact
+///   sums, prints that `.stdout` natively with the pin. The program is run
+///   with two more lines at its start, which print `kernel: <path>`, split
+///   off as in (a).
+///
+/// Each native run has the leak check on and runs under valgrind when
+/// `CIRKA_VALGRIND=1`. The environment variable is set in the children only.
+#[test]
+fn dense_scalar_pinned_matches_interp() {
+    use cirka_driver::native::RuntimeKind;
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let suite = "cirkalang-dense-scalar";
+    let runtimes = [
+        (RuntimeKind::Debug, "debug"),
+        (RuntimeKind::Release, "release"),
+    ];
+    let mut memcheck_runs = 0usize;
+
+    // (a) the inexact inputs.
+    let bits = repo_root().join("tests/cirkalang/harness/dense_kernels_bits.cirka");
+    let (stages, mir) = dense_interpreted(&bits, suite, "bits").unwrap_or_else(|e| panic!("{e}"));
+    let (_, reference) = dense_split_kernel(&stages[0].1).unwrap_or_else(|e| panic!("{e}"));
+    for (stage, text) in &stages {
+        let (path, rest) = dense_split_kernel(text).unwrap_or_else(|e| panic!("{stage}: {e}"));
+        assert_eq!(path, "scalar", "{stage}: the kernel path");
+        assert!(
+            rest == reference,
+            "{stage} differs from the -O0 interpreter:\n{}",
+            cirka_testkit::line_diff(reference, rest)
+        );
+    }
+    dense_bounds_hold(reference).unwrap_or_else(|e| panic!("interpreter: {e}"));
+    eprintln!(
+        "[dense-scalar] dense_kernels_bits: {} lines, equal on the interpreter at -O0 and -O2 and \
+         on the VM, kernel path scalar, every FMA result within its bound of 19-dense-simd.md §7.3",
+        reference.lines().count()
+    );
+    let work = cirka_testkit::work_dir(suite, "bits");
+    for (rt, rt_name) in runtimes {
+        let exe = dense_build_native(&cfg, &mir, &work, rt, rt_name)
+            .unwrap_or_else(|e| panic!("[{rt_name}] {e}"));
+        let pinned = dense_run_native(&exe, Some("scalar"), &mut memcheck_runs)
+            .unwrap_or_else(|e| panic!("[{rt_name}, CIRKA_DENSE_KERNELS=scalar] {e}"));
+        let (path, rest) = dense_split_kernel(&pinned.stdout)
+            .unwrap_or_else(|e| panic!("[{rt_name}, CIRKA_DENSE_KERNELS=scalar] {e}"));
+        assert_eq!(
+            path, "scalar",
+            "[{rt_name}] CIRKA_DENSE_KERNELS=scalar did not pin the scalar kernels"
+        );
+        assert!(
+            rest == reference,
+            "[{rt_name}, CIRKA_DENSE_KERNELS=scalar] native stdout differs from the interpreter:\n{}",
+            cirka_testkit::line_diff(reference, rest)
+        );
+        eprintln!(
+            "[dense-scalar] dense_kernels_bits native {rt_name} with CIRKA_DENSE_KERNELS=scalar: \
+             kernel path scalar, {} lines equal to the interpreter's",
+            rest.lines().count()
+        );
+        let default = dense_run_native(&exe, None, &mut memcheck_runs)
+            .unwrap_or_else(|e| panic!("[{rt_name}, default path] {e}"));
+        let (dpath, drest) = dense_split_kernel(&default.stdout)
+            .unwrap_or_else(|e| panic!("[{rt_name}, default path] {e}"));
+        dense_bounds_hold(drest)
+            .unwrap_or_else(|e| panic!("[{rt_name}, default path ({dpath})] {e}"));
+        if dpath == "avx2" {
+            let differing = dense_paths_differ_as_designed(reference, drest)
+                .unwrap_or_else(|e| panic!("[{rt_name}, default path (avx2)] {e}"));
+            eprintln!(
+                "[dense-scalar] dense_kernels_bits native {rt_name}, default path avx2: every FMA \
+                 result within its bound; {} lines differ from the scalar path, all of FMA \
+                 kernels, at least one for each of dot, gemv, gemm and the quantized dot ({})",
+                differing.len(),
+                differing.join(", ")
+            );
+        } else {
+            eprintln!(
+                "[dense-scalar] dense_kernels_bits native {rt_name}, default path {dpath}: \
+                 the comparison with the scalar path skipped: the kernel path is not avx2 \
+                 (every FMA result is within its bound)"
+            );
+        }
+    }
+
+    // (b) the program of the run suite, natively with the pin.
+    let case = repo_root().join("tests/cirkalang/run/v010/dense_scalar_matches_interp.cirka");
+    let src = std::fs::read_to_string(&case).unwrap();
+    let head = "fn main() -> IO () do {\n";
+    assert_eq!(
+        src.matches(head).count(),
+        1,
+        "dense_scalar_matches_interp has no single `{head}`"
+    );
+    let probe_src = src.replace(
+        head,
+        &format!("{head}  kp <- D.kernelPath;\n  putStrLn (\"kernel: \" ++ kp);\n"),
+    );
+    let probe_dir = cirka_testkit::work_dir(suite, "run-case");
+    let probe = probe_dir.join("dense_scalar_matches_interp.cirka");
+    std::fs::write(&probe, probe_src).unwrap();
+    let want = std::fs::read_to_string(case.with_extension("stdout")).unwrap();
+    let (stages, mir) =
+        dense_interpreted(&probe, suite, "run-case").unwrap_or_else(|e| panic!("{e}"));
+    for (stage, text) in &stages {
+        let (path, rest) = dense_split_kernel(text).unwrap_or_else(|e| panic!("{stage}: {e}"));
+        assert_eq!(path, "scalar", "{stage}: the kernel path");
+        assert!(
+            rest == want,
+            "{stage} differs from the .stdout:\n{}",
+            cirka_testkit::line_diff(&want, rest)
+        );
+    }
+    for (rt, rt_name) in runtimes {
+        let exe = dense_build_native(&cfg, &mir, &probe_dir, rt, rt_name)
+            .unwrap_or_else(|e| panic!("[{rt_name}] {e}"));
+        let pinned = dense_run_native(&exe, Some("scalar"), &mut memcheck_runs)
+            .unwrap_or_else(|e| panic!("[{rt_name}, CIRKA_DENSE_KERNELS=scalar] {e}"));
+        let (path, rest) = dense_split_kernel(&pinned.stdout)
+            .unwrap_or_else(|e| panic!("[{rt_name}, CIRKA_DENSE_KERNELS=scalar] {e}"));
+        assert_eq!(
+            path, "scalar",
+            "[{rt_name}] CIRKA_DENSE_KERNELS=scalar did not pin the scalar kernels"
+        );
+        assert!(
+            rest == want,
+            "[{rt_name}, CIRKA_DENSE_KERNELS=scalar] native stdout differs from the .stdout:\n{}",
+            cirka_testkit::line_diff(&want, rest)
+        );
+        eprintln!(
+            "[dense-scalar] dense_scalar_matches_interp native {rt_name} with \
+             CIRKA_DENSE_KERNELS=scalar: kernel path scalar, stdout equals its .stdout"
+        );
+    }
+    eprintln!(
+        "[dense-scalar] memcheck: {memcheck_runs} native runs under valgrind \
+         (dense_scalar_pinned_matches_interp)"
+    );
+}
+
+/// Every element kind that a program writes through `Std.Dense` (FEAT-0328,
+/// 19-dense-simd.md §4.1, §6.1, §6.2): tests/cirkalang/harness/
+/// dense_write_kinds.cirka makes an array of each of F16, BF16, I8 and U8,
+/// writes elements with `write` and `writeI`, and prints them back (`Float`
+/// for F16 and BF16, `Int` for I8 and U8) and the stored bytes of some. Run
+/// on the MIR interpreter (-O0, -O2), the VM and native debug and release
+/// with the leak check, all outputs equal the text below, which is derived
+/// by hand from the rules of those sections (checked with Python's
+/// `struct.pack('<e', x)` for f16 and by rounding the bits by hand for
+/// bf16), not taken from a run. Run under valgrind when `CIRKA_VALGRIND=1`.
+#[test]
+fn dense_writes_every_element_kind() {
+    use cirka_driver::native::RuntimeKind;
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let suite = "cirkalang-dense-write";
+    let mut memcheck_runs = 0usize;
+    // Each line of the output with the rule it follows (`Float` to f16 and
+    // bf16: one rounding to nearest, ties to even; `Int` to I8 and U8: the
+    // low 8 bits).
+    let lines: [&str; 6] = [
+        // f16 of 1 + 2^-11 (tie between 0x3C00 and 0x3C01: even, down) -> 1;
+        // 1 + 3 * 2^-11 (tie between 0x3C01 and 0x3C02: even, up) ->
+        // 1 + 2^-9; 65504 (largest finite) stays; 65520 (tie between 65504
+        // and 65536) and 70000 are infinity, -70000 is -infinity (§6.1); the
+        // sign of -0 stays; 2^-25 (tie between 0 and 2^-24: even) -> 0;
+        // 1.5 * 2^-24 (tie between 2^-24 and 2^-23: even, up) -> 2^-23;
+        // 0.5 is exact; the last element is not written.
+        "[1, 1.001953125, 65504, inf, inf, -inf, -0, 0.5, 0, 0.00000011920928955078125, 0]",
+        // The stored bytes (little-endian) of the f16 elements 1, 2, 3 and 6:
+        // 0x3C02, 0x7BFF, 0x7C00, 0x8000.
+        "[2, 60, 255, 123, 0, 124, 0, 128]",
+        // bf16 (7 stored bits) of 1 + 2^-8 (tie between 0x3F80 and 0x3F81:
+        // even, down) -> 1; 1 + 3 * 2^-8 (tie between 0x3F81 and 0x3F82:
+        // even, up) -> 1 + 2^-6; 3.4e38 is above the largest finite value
+        // (3.3895e38; the tie to infinity is 3.3961e38), so infinity, and
+        // -3.4e38 is -infinity; -0 stays; 1/3 -> 0x3EAB = 0.333984375; 2.5
+        // and -1 are exact; 65504 (11 significant bits) -> 65536; the last
+        // element is not written.
+        "[1, 1.015625, inf, -inf, -0, 0.333984375, 2.5, -1, 65536, 0]",
+        // The stored bytes of the bf16 elements 1, 2 and 4: 0x3F82, 0x7F80,
+        // 0x8000.
+        "[130, 63, 128, 127, 0, 128]",
+        // I8 keeps the low 8 bits as a signed byte: 127 stays; 128 -> -128;
+        // 300 = 256 + 44 -> 44; -129 = -256 + 127 -> 127; -128 stays;
+        // 255 -> -1; 256 -> 0; -1 stays; 2^40 + 1 -> 1; the last element is
+        // not written.
+        "[127, -128, 44, 127, -128, -1, 0, -1, 1, 0]",
+        // U8 keeps them as an unsigned byte: 255 stays; 256 -> 0;
+        // 263 = 256 + 7 -> 7; -1 -> 255; -256 -> 0; 511 -> 255; 0 stays;
+        // 2^40 - 1 -> 255; -129 -> 127; the last element is not written.
+        "[255, 0, 7, 255, 0, 255, 0, 255, 127, 0]",
+    ];
+    let want: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let prog = repo_root().join("tests/cirkalang/harness/dense_write_kinds.cirka");
+    let (stages, mir) = dense_interpreted(&prog, suite, "write").unwrap_or_else(|e| panic!("{e}"));
+    for (stage, text) in &stages {
+        assert!(
+            *text == want,
+            "{stage} differs from the expected text:\n{}",
+            cirka_testkit::line_diff(&want, text)
+        );
+    }
+    let work = cirka_testkit::work_dir(suite, "write");
+    for (rt, rt_name) in [
+        (RuntimeKind::Debug, "debug"),
+        (RuntimeKind::Release, "release"),
+    ] {
+        let exe = dense_build_native(&cfg, &mir, &work, rt, rt_name)
+            .unwrap_or_else(|e| panic!("[{rt_name}] {e}"));
+        let out = dense_run_native(&exe, None, &mut memcheck_runs)
+            .unwrap_or_else(|e| panic!("[{rt_name}] {e}"));
+        assert!(
+            out.stdout == want,
+            "[{rt_name}] native stdout differs from the expected text:\n{}",
+            cirka_testkit::line_diff(&want, &out.stdout)
+        );
+    }
+    eprintln!(
+        "[dense-write] F16, BF16, I8 and U8 written and read back: {} lines equal the expected \
+         text on the interpreter at -O0 and -O2, the VM and native debug and release",
+        want.lines().count()
+    );
+    eprintln!(
+        "[dense-scalar] memcheck: {memcheck_runs} native runs under valgrind \
+         (dense_writes_every_element_kind)"
+    );
+}
+
 /// The C helpers of two programs define a function and a data symbol of
 /// the same names (tests/cirkalang/run/v010/c_helper_same_names_{a,b},
 /// BUG-0290). Run in one process, one after the other and on two threads
