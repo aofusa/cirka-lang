@@ -164,8 +164,17 @@ private fn isUnres(b : Int) -> Bool {
 
 -- sub-delims: ! $ & ' ( ) * + , ; =
 private fn isSub(b : Int) -> Bool {
-  b == 33 || b == 36 || b == 38 || b == 39 || b == 40 || b == 41 || b == 42 || b == 43
-    || b == 44 || b == 59 || b == 61
+  b == 33
+    || b == 36
+    || b == 38
+    || b == 39
+    || b == 40
+    || b == 41
+    || b == 42
+    || b == 43
+    || b == 44
+    || b == 59
+    || b == 61
 }
 
 -- The bytes that `encodeComponent` leaves: the unreserved ones.
@@ -373,7 +382,11 @@ private fn validScheme(s : String, i : Int) -> Bool {
     True
   } else {
     let b = at s i;
-    let ok = if (i == 0) { isAlphaB b } else { isAlphaB b || isDigitB b || b == 43 || b == 45 || b == 46 };
+    let ok = if (i == 0) {
+      isAlphaB b
+    } else {
+      isAlphaB b || isDigitB b || b == 43 || b == 45 || b == 46
+    };
     if (ok) { validScheme s (i + 1) } else { False }
   }
 }
@@ -402,7 +415,11 @@ private fn parseWith(s : String, needScheme : Bool) -> Result UrlError Url {
     } else {
       hierStart
     };
-    let path = if (hasAuth) { sub core authEnd (strLength core) } else { sub core hierStart (strLength core) };
+    let path = if (hasAuth) {
+      sub core authEnd (strLength core)
+    } else {
+      sub core hierStart (strLength core)
+    };
     let pathOff = if (hasAuth) { authEnd } else { hierStart };
     let queryError = match query {
       Just qq => checkChars 0 qq 0 (q + 1);
@@ -623,7 +640,11 @@ private fn encodeLoop(keep : Int -> Bool, s : String, i : Int, lin b : S.Builder
     b
   } else {
     let c = at s i;
-    if (keep c) { encodeLoop keep s (i + 1) (S.appendByte b c) } else { encodeLoop keep s (i + 1) (pctByte b c) }
+    if (keep c) {
+      encodeLoop keep s (i + 1) (S.appendByte b c)
+    } else {
+      encodeLoop keep s (i + 1) (pctByte b c)
+    }
   }
 }
 
@@ -792,17 +813,18 @@ fn resolve(base : Url, r : Url) -> Result UrlError Url {
     MkUrl bs bui bh bp bpath bq _ => match r {
       MkUrl rs rui rh rp rpath rq rf => match bs {
         Nothing => Err BaseNotAbsolute;
-        Just _ => Ok (if (isJust rs) {
-          MkUrl rs rui rh rp (removeDotSegments rpath) rq rf
-        } else if (hostIsJust rh) {
-          MkUrl bs rui rh rp (removeDotSegments rpath) rq rf
-        } else if (strLength rpath == 0) {
-          MkUrl bs bui bh bp bpath (if (isJust rq) { rq } else { bq }) rf
-        } else if (at rpath 0 == 47) {
-          MkUrl bs bui bh bp (removeDotSegments rpath) rq rf
-        } else {
-          MkUrl bs bui bh bp (removeDotSegments (mergePath (hostIsJust bh) bpath rpath)) rq rf
-        });
+        Just _ =>
+          Ok (if (isJust rs) {
+            MkUrl rs rui rh rp (removeDotSegments rpath) rq rf
+          } else if (hostIsJust rh) {
+            MkUrl bs rui rh rp (removeDotSegments rpath) rq rf
+          } else if (strLength rpath == 0) {
+            MkUrl bs bui bh bp bpath (if (isJust rq) { rq } else { bq }) rf
+          } else if (at rpath 0 == 47) {
+            MkUrl bs bui bh bp (removeDotSegments rpath) rq rf
+          } else {
+            MkUrl bs bui bh bp (removeDotSegments (mergePath (hostIsJust bh) bpath rpath)) rq rf
+          });
       };
     };
   }

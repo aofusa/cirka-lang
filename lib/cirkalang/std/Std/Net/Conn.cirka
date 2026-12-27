@@ -21,10 +21,17 @@ import Std.Net as N;
 -- one piece (socket, state, bytes, offset, ms; the number of bytes it
 -- took) and close.
 data Ops -> Type {
-  MkOps : (Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ())
-    -> (Handle -> Handle -> String -> Int -> Int -> (lin k : Result IOError Int -> IO ()) -> IO ())
-    -> (Handle -> Handle -> IO ())
-    -> Ops;
+  MkOps :
+    (Handle -> Handle -> Int -> Int -> (lin k : Result IOError String -> IO ()) -> IO ()) ->
+      (Handle ->
+        Handle ->
+        String ->
+        Int ->
+        Int ->
+        (lin k : Result IOError Int -> IO ()) ->
+        IO ()) ->
+      (Handle -> Handle -> IO ()) ->
+      Ops;
 }
 
 data Conn -> LType {
@@ -34,8 +41,14 @@ data Conn -> LType {
 -- Opens a connection to a host and a port, waiting at most `ms`
 -- milliseconds for it.
 data Dialer -> Type {
-  MkDialer : ((erased net : Cap Network) -> String -> Int -> Int -> (lin k : (lin r : Result IOError Conn) -> IO ()) -> IO ())
-    -> Dialer;
+  MkDialer :
+    ((erased net : Cap Network) ->
+      String ->
+      Int ->
+      Int ->
+      (lin k : (lin r : Result IOError Conn) -> IO ()) ->
+      IO ()) ->
+      Dialer;
 }
 
 -- A plain dialer, and one for `https` that may be missing.

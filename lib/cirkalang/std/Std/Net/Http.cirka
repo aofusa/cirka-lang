@@ -14,7 +14,17 @@ module Std.Net.Http;
 
 import Data.String as S;
 import Std.IO (IOError, MkIOError, errorCode);
-import Std.Net.Conn (Conn, Dialer, Dialers, MkDialers, recvConn, sendConn, closeConn, dial, httpOnly);
+import Std.Net.Conn (
+  Conn,
+  Dialer,
+  Dialers,
+  MkDialers,
+  recvConn,
+  sendConn,
+  closeConn,
+  dial,
+  httpOnly
+);
 import Std.Net.Url as U;
 import Std.Time (monotonic);
 
@@ -344,7 +354,9 @@ private fn isAlnum(b : Int) -> Bool {
   (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }
 
-private fn isHexB(b : Int) -> Bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) }
+private fn isHexB(b : Int) -> Bool {
+  (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
 
 private fn hexVal(b : Int) -> Int {
   if (b >= 97) {
@@ -358,8 +370,22 @@ private fn hexVal(b : Int) -> Int {
 
 -- tchar of RFC 9110 §5.6.2.
 private fn isTchar(b : Int) -> Bool {
-  isAlnum b || b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42
-    || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+  isAlnum b
+    || b == 33
+    || b == 35
+    || b == 36
+    || b == 37
+    || b == 38
+    || b == 39
+    || b == 42
+    || b == 43
+    || b == 45
+    || b == 46
+    || b == 94
+    || b == 95
+    || b == 96
+    || b == 124
+    || b == 126
 }
 
 private fn allTchar(s : String, i : Int) -> Bool {
@@ -386,7 +412,13 @@ private fn validValue(s : String, i : Int) -> Bool {
 }
 
 private fn allDigits(s : String, i : Int) -> Bool {
-  if (i >= strLength s) { True } else if (at s i >= 48 && at s i <= 57) { allDigits s (i + 1) } else { False }
+  if (i >= strLength s) {
+    True
+  } else if (at s i >= 48 && at s i <= 57) {
+    allDigits s (i + 1)
+  } else {
+    False
+  }
 }
 
 private fn digitsValue(s : String, i : Int, acc : Int) -> Int {
@@ -402,8 +434,14 @@ private fn methodOk(m : String) -> Bool { isToken m && not (lower m == "connect"
 
 -- The headers the client sets itself.
 private fn forbiddenHeader(l : String) -> Bool {
-  l == "content-length" || l == "transfer-encoding" || l == "connection" || l == "upgrade"
-    || l == "expect" || l == "te" || l == "trailer" || l == "keep-alive"
+  l == "content-length"
+    || l == "transfer-encoding"
+    || l == "connection"
+    || l == "upgrade"
+    || l == "expect"
+    || l == "te"
+    || l == "trailer"
+    || l == "keep-alive"
     || l == "proxy-connection"
 }
 
@@ -521,7 +559,13 @@ private fn targetOf(u : U.Url) -> String {
 
 -- Visible ASCII only.
 private fn allVisible(s : String, i : Int) -> Bool {
-  if (i >= strLength s) { True } else if (at s i > 32 && at s i < 127) { allVisible s (i + 1) } else { False }
+  if (i >= strLength s) {
+    True
+  } else if (at s i > 32 && at s i < 127) {
+    allVisible s (i + 1)
+  } else {
+    False
+  }
 }
 
 private fn schemeOf(u : U.Url) -> String {
@@ -585,13 +629,15 @@ private fn requestText(m : String, u : U.Url, hs : List Header, b : String) -> S
     Just _ => "";
     Nothing => "User-Agent: cirkalang-http/0.1\r\n";
   };
-  let lengthLine = if (needsLength m b) { "Content-Length: " ++ showInt (strLength b) ++ "\r\n" } else { "" };
+  let lengthLine = if (needsLength m b) {
+    "Content-Length: " ++ showInt (strLength b) ++ "\r\n"
+  } else {
+    ""
+  };
   S.concat
     (Prelude.append
       [m, " ", targetOf u, " HTTP/1.1\r\n", hostLine]
-      (Prelude.append
-        (headerLines hs)
-        [agentLine, "Connection: close\r\n", lengthLine, "\r\n", b]))
+      (Prelude.append (headerLines hs) [agentLine, "Connection: close\r\n", lengthLine, "\r\n", b]))
 }
 
 private fn buildRequest(r : Request) -> Result HttpError String {
@@ -632,7 +678,13 @@ private fn waitMs(erased clk : Cap Clock, deadline : Int, step : Int) -> IO Wait
   } else do {
     now <- monotonic clk;
     let left = (deadline - now) / 1000000;
-    pure (if (left <= 0) { MkWait (0 - 1) True } else if (left < step) { MkWait left True } else { MkWait step False })
+    pure (if (left <= 0) {
+      MkWait (0 - 1) True
+    } else if (left < step) {
+      MkWait left True
+    } else {
+      MkWait step False
+    })
   }
 }
 
@@ -754,7 +806,11 @@ private fn parseStatus(o : Options, line : String) -> Result HttpError Status {
       Err BadStatusLine
     } else {
       let st = digitsValue digits 0 0;
-      if (st < 100 || st > 599) { Err BadStatusLine } else { Ok (MkStatus minor st (sub after 5 (strLength after))) }
+      if (st < 100 || st > 599) {
+        Err BadStatusLine
+      } else {
+        Ok (MkStatus minor st (sub after 5 (strLength after)))
+      }
     }
   }
 }
@@ -830,7 +886,11 @@ private fn readHead(
         Ok (MkHead minor st reason hs _) => if (st == 101) {
           k c (Err BadStatusLine)
         } else if (st < 200) {
-          if (interim >= 8) { k c (Err BadStatusLine) } else { readHead clk c ctx rest 0 (interim + 1) k }
+          if (interim >= 8) {
+            k c (Err BadStatusLine)
+          } else {
+            readHead clk c ctx rest 0 (interim + 1) k
+          }
         } else {
           k c (Ok (MkHead minor st reason hs rest))
         };
@@ -922,7 +982,13 @@ private fn onlyChunked(cs : List String) -> Bool {
   }
 }
 
-private fn framing(o : Options, method : String, minor : Int, st : Int, hs : List Header) -> Result HttpError Framing {
+private fn framing(
+  o : Options,
+  method : String,
+  minor : Int,
+  st : Int,
+  hs : List Header
+) -> Result HttpError Framing {
   let te = headerGetAll "transfer-encoding" hs;
   let cl = headerGetAll "content-length" hs;
   if (lower method == "head" || st < 200 || st == 204 || st == 304) {
@@ -932,8 +998,10 @@ private fn framing(o : Options, method : String, minor : Int, st : Int, hs : Lis
       Err (BadFraming "Transfer-Encoding and Content-Length")
     } else if (minor == 0) {
       Err (BadFraming "Transfer-Encoding in HTTP/1.0")
+    } else if (onlyChunked (codings te)) {
+      Ok Chunked
     } else {
-      if (onlyChunked (codings te)) { Ok Chunked } else { Err (BadFraming "transfer coding") }
+      Err (BadFraming "transfer coding")
     }
   } else if (not (isNilL cl)) {
     match lengthValues o cl {
@@ -1005,7 +1073,14 @@ private fn fixedBody(
     k c (Ok (MkBody (accText acc) []))
   } else if (strLength buf > 0) {
     let take = minInt (strLength buf) remaining;
-    fixedBody clk c ctx (sub buf take (strLength buf)) (remaining - take) (accAdd acc (sub buf 0 take)) k
+    fixedBody
+      clk
+      c
+      ctx
+      (sub buf take (strLength buf))
+      (remaining - take)
+      (accAdd acc (sub buf 0 take))
+      k
   } else {
     fill clk c ctx AtRecv (\c2, r => match r {
       Err e => k c2 (Err e);
@@ -1084,7 +1159,7 @@ private fn hexValue(s : String, i : Int, j : Int, acc : Int) -> Int {
 -- The bytes of framing of a chunk (size line, CRLF, the CRLF after the
 -- data) that are not free: all but the first 16 (§5.3).
 private fn framingExcess(lineLength : Int, size : Int) -> Int {
-  let n = lineLength + 2 + (if (size == 0) { 0 } else { 2 });
+  let n = lineLength + 2 + if (size == 0) { 0 } else { 2 };
   if (n > 16) { n - 16 } else { 0 }
 }
 
@@ -1152,7 +1227,16 @@ private fn chunkData(
     chunkEnd clk c ctx buf pos acc used k
   } else if (strLength buf - pos > 0) {
     let take = minInt (strLength buf - pos) remaining;
-    chunkData clk c ctx buf (pos + take) (remaining - take) (accAdd acc (sub buf pos (pos + take))) used k
+    chunkData
+      clk
+      c
+      ctx
+      buf
+      (pos + take)
+      (remaining - take)
+      (accAdd acc (sub buf pos (pos + take)))
+      used
+      k
   } else {
     fill clk c ctx AtRecv (\c2, r => match r {
       Err e => k c2 (Err e);
@@ -1392,10 +1476,11 @@ private fn receive(
 ) -> IO () {
   readHead clk c ctx "" 0 0 (\c2, h => match h {
     Err e => finish c2 (Err (orElse sendError e)) k;
-    Ok head => readBody clk c2 ctx (requestMethod r) (requestUrl r) head (\c3, rr => match rr {
-      Err e => finish c3 (Err (orElse sendError e)) k;
-      Ok resp => finish c3 (gotOf sendError resp) k;
-    });
+    Ok head =>
+      readBody clk c2 ctx (requestMethod r) (requestUrl r) head (\c3, rr => match rr {
+        Err e => finish c3 (Err (orElse sendError e)) k;
+        Ok resp => finish c3 (gotOf sendError resp) k;
+      });
   })
 }
 
@@ -1450,7 +1535,11 @@ private fn bodyHeader(name : String) -> Bool {
 private fn dropBodyHeaders(hs : List Header) -> List Header {
   match hs {
     [] => [];
-    MkHeader n v :: rest => if (bodyHeader n) { dropBodyHeaders rest } else { MkHeader n v :: dropBodyHeaders rest };
+    MkHeader n v :: rest => if (bodyHeader n) {
+      dropBodyHeaders rest
+    } else {
+      MkHeader n v :: dropBodyHeaders rest
+    };
   }
 }
 
@@ -1458,7 +1547,9 @@ private fn dropCredentials(hs : List Header) -> List Header {
   headerRemove "authorization" (headerRemove "proxy-authorization" (headerRemove "cookie" hs))
 }
 
-private fn redirectStatus(st : Int) -> Bool { st == 301 || st == 302 || st == 303 || st == 307 || st == 308 }
+private fn redirectStatus(st : Int) -> Bool {
+  st == 301 || st == 302 || st == 303 || st == 307 || st == 308
+}
 
 -- The request after a redirect to `u2`: the method and body of RFC 9110
 -- §15.4, no `Host` header, and no credentials when the origin changes
@@ -1467,8 +1558,9 @@ private fn redirected(r : Request, st : Int, u2 : U.Url) -> Request {
   match r {
     MkRequest m u hs b => {
       let lm = lower m;
-      let toGet = (st == 303 && not (lm == "get") && not (lm == "head"))
-        || ((st == 301 || st == 302) && lm == "post");
+      let toGet =
+        (st == 303 && not (lm == "get") && not (lm == "head"))
+          || ((st == 301 || st == 302) && lm == "post");
       let hs1 = headerRemove "host" hs;
       let hs2 = if (originKey u == originKey u2) { hs1 } else { dropCredentials hs1 };
       if (toGet) {
@@ -1530,18 +1622,19 @@ private fn run(
 ) -> IO () {
   match buildRequest r {
     Err e => k (Err e);
-    Ok text => exchange net clk ctx r text (\got => match got {
-      Err e => k (Err e);
-      Ok (MkGot resp early) => if (not follow || early) {
-        k (Ok (finalResponse resp (requestUrl r) hops))
-      } else {
-        match nextRequest (optionsOf ctx) r resp hops {
-          NoRedirect => k (Ok (finalResponse resp (requestUrl r) hops));
-          Fail e => k (Err e);
-          Follow r2 => run net clk ctx r2 (hops + 1) follow k;
-        }
-      };
-    })
+    Ok text =>
+      exchange net clk ctx r text (\got => match got {
+        Err e => k (Err e);
+        Ok (MkGot resp early) => if (not follow || early) {
+          k (Ok (finalResponse resp (requestUrl r) hops))
+        } else {
+          match nextRequest (optionsOf ctx) r resp hops {
+            NoRedirect => k (Ok (finalResponse resp (requestUrl r) hops));
+            Fail e => k (Err e);
+            Follow r2 => run net clk ctx r2 (hops + 1) follow k;
+          }
+        };
+      });
   }
 }
 
