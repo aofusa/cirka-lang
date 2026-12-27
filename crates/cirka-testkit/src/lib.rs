@@ -1101,6 +1101,154 @@ pub fn init() {
     ONCE.call_once(load_dotenv);
 }
 
+/// One capture of fd 1 at a time: fd 1 belongs to the whole process.
+static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+
+/// The C library calls the capture needs, with no crate: the C library is
+/// always linked.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod fdio {
+    use std::ffi::c_void;
+    use std::io;
+
+    unsafe extern "C" {
+        fn dup(fd: i32) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+        fn close(fd: i32) -> i32;
+        fn fflush(stream: *mut c_void) -> i32;
+    }
+
+    pub fn dup_fd(fd: i32) -> io::Result<i32> {
+        // SAFETY: `dup` takes and returns plain integers and touches no
+        // memory of ours.
+        let r = unsafe { dup(fd) };
+        if r < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(r)
+        }
+    }
+
+    pub fn dup2_fd(old: i32, new: i32) -> io::Result<()> {
+        // SAFETY: `dup2` takes plain integers and touches no memory of ours.
+        let r = unsafe { dup2(old, new) };
+        if r < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn close_fd(fd: i32) {
+        // SAFETY: `close` takes a plain integer; the caller owns `fd`.
+        unsafe {
+            close(fd);
+        }
+    }
+
+    /// Flushes every open C output stream (`fflush(NULL)`): the Vulkan
+    /// layer writes with C stdio, which buffers when fd 1 is a file.
+    pub fn flush_c_streams() {
+        // SAFETY: `fflush(NULL)` is defined by C: it flushes all output
+        // streams and reads no pointer.
+        unsafe {
+            fflush(std::ptr::null_mut());
+        }
+    }
+}
+
+/// Puts fd 1 back when dropped, a panic of the captured code included.
+#[cfg(unix)]
+struct RestoreStdout {
+    saved: i32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreStdout {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        fdio::flush_c_streams();
+        let _ = fdio::dup2_fd(self.saved, 1);
+        fdio::close_fd(self.saved);
+    }
+}
+
+/// Runs `f` with the process's fd 1 (standard output) pointed at a
+/// temporary file, and returns what `f` and everything else in the process
+/// wrote to fd 1 meanwhile (BUG-0287): the Vulkan validation layer writes
+/// there, not into the output the interpreter captures. The captured bytes
+/// are also written to the restored fd 1, so lines of other threads (the
+/// test harness among them) still appear.
+///
+/// One lock covers the whole duration: two captures never overlap. Only fd 1
+/// is taken: Rust's stderr is unbuffered and one `eprintln!` can make several
+/// writes, which a window could split between suites; the layer writes to
+/// standard output. Elsewhere than Unix `f` just runs and no bytes return.
+pub fn capture_stdout_fd<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
+    #[cfg(unix)]
+    {
+        capture_unix(f)
+    }
+    #[cfg(not(unix))]
+    {
+        (f(), Vec::new())
+    }
+}
+
+#[cfg(unix)]
+fn capture_unix<T>(f: impl FnOnce() -> T) -> (T, Vec<u8>) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // What was buffered before the window is not part of it.
+    let _ = std::io::stdout().flush();
+    fdio::flush_c_streams();
+    let path = std::env::temp_dir().join(format!(
+        "cirka-capture-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("cannot create {}: {e}", path.display()));
+    // The open file stays usable; nothing is left behind if the run ends badly.
+    let _ = std::fs::remove_file(&path);
+    let saved = fdio::dup_fd(1).unwrap_or_else(|e| panic!("cannot dup fd 1: {e}"));
+    if let Err(e) = fdio::dup2_fd(file.as_raw_fd(), 1) {
+        fdio::close_fd(saved);
+        panic!("cannot point fd 1 at the capture file: {e}");
+    }
+    let result = {
+        let _restore = RestoreStdout { saved };
+        f()
+    };
+    let mut bytes = Vec::new();
+    // fd 1 shared the file's offset: read from the start.
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = file.read_to_end(&mut bytes);
+    }
+    let mut out = std::io::stdout();
+    let _ = out.write_all(&bytes);
+    let _ = out.flush();
+    (result, bytes)
+}
+
+/// The lines of `captured` that the Vulkan validation layer wrote: those
+/// with `Validation Error` or `VUID-` (BUG-0287).
+pub fn validation_errors(captured: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(captured)
+        .lines()
+        .filter(|l| l.contains("Validation Error") || l.contains("VUID-"))
+        .map(String::from)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,5 +1489,50 @@ mod tests {
         assert_eq!(names, vec!["b", "sub/a"]);
         assert_eq!(cs[0].header.flags(), vec!["-O1"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn write_fd1(text: &str) {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        out.write_all(text.as_bytes()).unwrap();
+        out.flush().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn capture_finds_validation_lines() {
+        let fake = "Validation Error: [ VUID-fake-00000 ] test";
+        let (v, bytes) = capture_stdout_fd(|| {
+            write_fd1(&format!("{fake}\n"));
+            write_fd1("an ordinary line\n");
+            7
+        });
+        assert_eq!(v, 7);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(fake) && text.contains("an ordinary line\n"));
+        // Other threads (the harness) may have written lines meanwhile.
+        assert_eq!(validation_errors(&bytes), vec![fake.to_string()]);
+        assert!(validation_errors(b"nothing to see\nVUIDs\n").is_empty());
+        assert_eq!(
+            validation_errors(b"x\nVUID-a\ny\n"),
+            vec!["VUID-a".to_string()]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn capture_restores_fd1_after_a_panic() {
+        let r = std::panic::catch_unwind(|| {
+            capture_stdout_fd(|| {
+                write_fd1("written before the panic\n");
+                panic!("inside the capture");
+            })
+        });
+        assert!(r.is_err());
+        let ((), bytes) = capture_stdout_fd(|| write_fd1("written after\n"));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("written after\n"));
+        assert!(!text.contains("written before the panic"));
     }
 }
