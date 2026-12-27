@@ -1,0 +1,19 @@
+/* The SPIR-V code of the shaders vulkan_mesh.<name>.vert / .frag, which the test
+ * harness compiles with `glslc -mfmt=c` to <name>.vert.spv.inc /
+ * <name>.frag.spv.inc (FEAT-0332). The symbols are named for the test
+ * (BUG-0290): the interpreter loads the C helpers of all tests into one
+ * process with global symbols. */
+#include <stddef.h>
+#include <stdint.h>
+
+const uint32_t vulkan_mesh_mesh_vert_spv[] =
+#include "mesh.vert.spv.inc"
+;
+
+size_t vulkan_mesh_mesh_vert_spv_size(void) { return sizeof vulkan_mesh_mesh_vert_spv; }
+
+const uint32_t vulkan_mesh_mesh_frag_spv[] =
+#include "mesh.frag.spv.inc"
+;
+
+size_t vulkan_mesh_mesh_frag_spv_size(void) { return sizeof vulkan_mesh_mesh_frag_spv; }

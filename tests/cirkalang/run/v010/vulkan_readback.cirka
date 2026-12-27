@@ -1,0 +1,90 @@
+-- requires: vulkan
+-- Reading a render target back many times (FEAT-0332,
+-- 15-gpu-and-remote.md §2.6.8): `readPixels` 100 times returns the same
+-- picture each time and the library makes no new staging buffer (it
+-- reuses its one, `stagingCount`). A `Buffer` of the user's own with
+-- `copyFromTarget` gives the same pixels. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&vulkan_readback_sprite_vert_spv";
+  fn vulkan_readback_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&vulkan_readback_sprite_frag_spv";
+  fn vulkan_readback_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+fn unword(x0 : CUInt) -> Int {
+  match x0 {
+    MkCUInt n => n;
+  }
+}
+
+fn isPixel(pic : I.Picture, x : Int, y : Int, c : I.Rgba) -> Bool {
+  match I.pixel pic x y {
+    Just p => p == c;
+    Nothing => False;
+  }
+}
+
+-- Reads the target back `n` more times; whether each is `first`.
+fn readMany[implicit s : _](
+  g : Vk.Gpu s,
+  t : Vk.RenderTarget s,
+  first : I.Picture,
+  n : Int,
+  same : Bool
+) -> Vk.VkIO s Bool {
+  if (n <= 0) {
+    pure same
+  } else {
+    Vk.readPixels g t >>= \pic => readMany g t first (n - 1) (same && I.pictureWords pic == I.pictureWords first)
+  }
+}
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode vulkan_readback_sprite_vert_spv_size;
+  frag <- shader spriteFragCode vulkan_readback_sprite_frag_spv_size;
+  p <- Vk.spritePipeline g vert frag;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  t <- Vk.renderTarget g 37 23;
+  batch <- Vk.spriteBatch g 2;
+  Vk.setSprites
+    g
+    batch
+    (Vk.sprite 3.0 2.0 20.0 11.0 (I.rgba 255 0 0 255)
+      :: Vk.sprite 15.0 9.0 19.0 12.0 (I.rgba 0 255 255 255)
+      :: Nil);
+  Vk.execute g (Vk.pass t (Vk.ClearTo (I.rgba 0 0 0 255)) (Vk.drawSprites p white smp batch :: Nil) :: Nil);
+  first <- Vk.readPixels g t;
+  before <- Vk.stagingCount g;
+  same <- readMany g t first 100 True;
+  after <- Vk.stagingCount g;
+  own <- Vk.buffer g (37 * 23);
+  Vk.execute g (Vk.copyFromTarget t own :: Nil);
+  ws <- Vk.read own;
+  pure
+    (("100 read-backs equal the first: " ++ show same)
+      :: ("staging buffers before and after are the same: " ++ show (before == after))
+      :: ("a buffer of one's own holds the same pixels: " ++ show (map unword ws == I.pictureWords first))
+      :: ("red at (5, 4): " ++ show (isPixel first 5 4 (I.rgba 255 0 0 255)))
+      :: ("cyan over red at (18, 11): " ++ show (isPixel first 18 11 (I.rgba 0 255 255 255)))
+      :: ("black at (36, 0): " ++ show (isPixel first 36 0 (I.rgba 0 0 0 255)))
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_readback") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

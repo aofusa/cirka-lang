@@ -1,0 +1,24 @@
+crc32 123456789: cbf43926
+crc32 IEND: ae426082
+adler32 Wikipedia: 11e60398
+P3
+3 2
+255
+255 0 0 0 255 0 0 0 255
+255 255 255 0 0 0 128 64 32
+
+ppm: 50360a3320320a3235350aff000000ff000000ffffffff000000804020
+png: 89504e470d0a1a0a0000000d49484452000000030000000208060000009d74661a00000025494441547801011a00e5ff00ff0000ff00ff00ff0000ffff00ffffffff000000ff80402080a3f90c56c1763f280000000049454e44ae426082
+pixel 2 1: 128 64 32 128
+pixel 3 0: none
+pixel 0 -1: none
+same picture: 0 pixels over, largest 0
+nudged, tolerance 0: 2 pixels over, largest 3
+nudged, tolerance 1: 1 pixels over, largest 3
+nudged, tolerance 3: 0 pixels over, largest 3
+file: True
+read a directory: True
+200 x 110 png: 88183 bytes, crc32 90325fb0
+2 x 2 of 3 pixels: a picture of w x h pixels holds w * h pixels
+0 x 4: a picture's width and height are from 1 to 16777216
+sizes differ: the pictures differ in size
