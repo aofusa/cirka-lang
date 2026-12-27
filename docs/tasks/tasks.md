@@ -402,7 +402,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0328](features/FEAT-0328-dense-array-types.md) | 密数値配列 `Std.Dense` の型・所有権・記憶域 (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) (Phase 4 P4-1a) | in-progress | P1 | 0327 |
 | [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | todo | P1 | 0328 |
 | [FEAT-0330](features/FEAT-0330-dense-bench.md) | 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c) | todo | P1 | 0329, 1046 |
-| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | todo | P1 | 0251 |
+| [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | done | P1 | 0251 |
 | [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | todo | P1 | 0331 |
 | [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | todo | P1 | 0327 |
 | [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | todo | P1 | 0333 |
