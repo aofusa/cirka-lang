@@ -1,0 +1,127 @@
+-- 4 x 4 matrices for the transforms of meshes (FEAT-0332,
+-- 15-gpu-and-remote.md §2.6.7).
+--
+-- A `Mat4` holds 16 numbers column by column (as GLSL's `mat4`). The
+-- coordinates are right-handed and the camera looks along -z; `perspective`
+-- gives Vulkan's clip space, whose y points down and whose depth is from 0
+-- (near) to 1 (far).
+module Vulkan.Linear;
+
+import Std.Math as M;
+
+data Mat4 { private MkMat4 (List Float); }
+
+-- The 16 numbers of the matrix, column by column.
+fn matrixFloats(x0 : Mat4) -> List Float {
+  match x0 {
+    MkMat4 xs => xs;
+  }
+}
+
+private fn at(xs : List Float, i : Int) -> Float {
+  match xs {
+    Nil => 0.0;
+    x :: rest => if (i <= 0) { x } else { at rest (i - 1) };
+  }
+}
+
+-- The element at row `r` and column `c` (each from 0 to 3).
+fn element(m : Mat4, r : Int, c : Int) -> Float { at (matrixFloats m) (4 * c + r) }
+
+fn identity() -> Mat4 {
+  MkMat4
+    (1.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 1.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 1.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 0.0
+      :: 1.0
+      :: Nil)
+}
+
+private fn product4(a : Mat4, b : Mat4, r : Int, c : Int) -> Float {
+  element a r 0 * element b 0 c
+    + element a r 1 * element b 1 c
+    + element a r 2 * element b 2 c
+    + element a r 3 * element b 3 c
+}
+
+-- The product `a * b` (`b` applies first).
+fn mul(a : Mat4, b : Mat4) -> Mat4 {
+  MkMat4 (concatMap (\c => map (\r => product4 a b r c) (range 0 3)) (range 0 3))
+}
+
+-- Columns of a matrix from its 4 columns of 4 numbers each.
+private fn columns(c0 : List Float, c1 : List Float, c2 : List Float, c3 : List Float) -> Mat4 {
+  MkMat4 (append c0 (append c1 (append c2 c3)))
+}
+
+fn translation(x : Float, y : Float, z : Float) -> Mat4 {
+  columns
+    (1.0 :: 0.0 :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: 1.0 :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: 1.0 :: 0.0 :: Nil)
+    (x :: y :: z :: 1.0 :: Nil)
+}
+
+fn scaling(x : Float, y : Float, z : Float) -> Mat4 {
+  columns
+    (x :: 0.0 :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: y :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: z :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: 0.0 :: 1.0 :: Nil)
+}
+
+-- The rotation by `t` radians about the x axis (y toward z).
+fn rotationX(t : Float) -> Mat4 {
+  let c = M.cos t;
+  let s = M.sin t;
+  columns
+    (1.0 :: 0.0 :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: c :: s :: 0.0 :: Nil)
+    (0.0 :: (0.0 - s) :: c :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: 0.0 :: 1.0 :: Nil)
+}
+
+-- The rotation by `t` radians about the y axis (z toward x).
+fn rotationY(t : Float) -> Mat4 {
+  let c = M.cos t;
+  let s = M.sin t;
+  columns
+    (c :: 0.0 :: (0.0 - s) :: 0.0 :: Nil)
+    (0.0 :: 1.0 :: 0.0 :: 0.0 :: Nil)
+    (s :: 0.0 :: c :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: 0.0 :: 1.0 :: Nil)
+}
+
+-- The perspective projection with the vertical field of view `fovy`
+-- (radians), the ratio `aspect` of width to height, and the distances
+-- `near` and `far` (both positive), to Vulkan's clip space.
+fn perspective(fovy : Float, aspect : Float, near : Float, far : Float) -> Mat4 {
+  let f = 1.0 / M.tan (fovy / 2.0);
+  columns
+    ((f / aspect) :: 0.0 :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: (0.0 - f) :: 0.0 :: 0.0 :: Nil)
+    (0.0 :: 0.0 :: (far / (near - far)) :: (0.0 - 1.0) :: Nil)
+    (0.0 :: 0.0 :: (near * far / (near - far)) :: 0.0 :: Nil)
+}
+
+-- The matrix applied to the point (x, y, z, 1): the 4 coordinates.
+fn transformPoint(m : Mat4, x : Float, y : Float, z : Float) -> List Float {
+  map (\r => element m r 0 * x + element m r 1 * y + element m r 2 * z + element m r 3) (range 0 3)
+}
+
+-- The matrix applied to the direction (x, y, z, 0): the 3 coordinates.
+fn transformDirection(m : Mat4, x : Float, y : Float, z : Float) -> List Float {
+  map (\r => element m r 0 * x + element m r 1 * y + element m r 2 * z) (range 0 2)
+}

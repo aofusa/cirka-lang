@@ -173,7 +173,7 @@ fn closeConn(lin c : Conn) -> IO () {
 
 private fn plainRecv(
   sock : Handle,
-  ses : Handle,
+  _ses : Handle,
   n : Int,
   ms : Int,
   lin k : Result IOError String -> IO ()
@@ -185,7 +185,7 @@ private fn plainRecv(
 
 private fn plainSend(
   sock : Handle,
-  ses : Handle,
+  _ses : Handle,
   d : String,
   off : Int,
   ms : Int,
@@ -196,7 +196,7 @@ private fn plainSend(
   })
 }
 
-private fn plainClose(sock : Handle, ses : Handle) -> IO () { N.close (N.MkTcpStream sock) }
+private fn plainClose(sock : Handle, _ses : Handle) -> IO () { N.close (N.MkTcpStream sock) }
 
 private fn plainOps() -> Ops { MkOps plainRecv plainSend plainClose }
 

@@ -1,0 +1,6 @@
+100 read-backs equal the first: True
+staging buffers before and after are the same: True
+a buffer of one's own holds the same pixels: True
+red at (5, 4): True
+cyan over red at (18, 11): True
+black at (36, 0): True

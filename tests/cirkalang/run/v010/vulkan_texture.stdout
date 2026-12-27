@@ -1,0 +1,11 @@
+texture 4 x 4
+squares at their centers: True
+square (1, 2) at (20, 28): 85 170 0 255
+atlas: True
+background (60, 44): 0 0 0 255
+1 x 1: 0 pixels differ, largest 0
+3 x 5: 0 pixels differ, largest 0
+37 x 23: 0 pixels differ, largest 0
+127 x 1: 0 pixels differ, largest 0
+ppm of 3 x 5: 50360a3320350a3235350a0000002505014a0a02
+png of 3 x 5: 89504e470d0a1a0a0000000d4948445200000003000000050806000000807156a2
