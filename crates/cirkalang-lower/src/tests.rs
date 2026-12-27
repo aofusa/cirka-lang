@@ -647,3 +647,142 @@ main = printInt (primDenseLen (primDenseNew 0 4))
     let plain = lower_src("main : IO ()\nmain = printInt 1\n");
     assert!(dense_externs(&plain).is_empty());
 }
+
+/// The kernel primitives (BUG-0300, 19-dense-simd.md §8.2): an in-place
+/// kernel makes its output writable with `cirka_dense_unique` before it
+/// calls the runtime function, and `primDenseDot` calls its function on the
+/// borrowed arrays and boxes the `Double#` result as a `Float`.
+#[test]
+fn dense_kernel_primitives_write_in_place_or_return_a_float() {
+    let binds = |p: &c::Program| -> String { p.binds.iter().map(c::print::print_bind).collect() };
+    let dense_externs = |p: &c::Program| {
+        let mut v: Vec<String> = p
+            .externs
+            .iter()
+            .map(|e| e.name.clone())
+            .filter(|n| n.contains("dense"))
+            .collect();
+        v.sort();
+        v
+    };
+    let map = lower_src(
+        r#"
+prim Dense : Type -> Type
+prim primDenseNew : Int -> Int -> Dense Int
+prim primDenseLen : Dense Int -> Int
+prim primDenseThaw : Dense Int -> Unique (Dense Int)
+prim primDenseMap : Int -> Float -> Dense Int -> Int -> (1 u : Unique (Dense Int)) -> Int -> Int -> Unique (Dense Int)
+
+main : IO ()
+main = printInt (primDenseLen (freeze (primDenseMap 0 2.0 (primDenseNew 0 4) 0 (primDenseThaw (primDenseNew 0 4)) 0 4)))
+"#,
+    );
+    assert_eq!(
+        dense_externs(&map),
+        [
+            "cirka_dense_len",
+            "cirka_dense_map",
+            "cirka_dense_new",
+            "cirka_dense_unique"
+        ]
+    );
+    let b = binds(&map);
+    // One `cirka_dense_unique` for `primDenseThaw`, one for the output of
+    // the kernel.
+    assert_eq!(b.matches("(extern cirka_dense_unique ").count(), 2, "{b}");
+    assert_eq!(b.matches("(extern cirka_dense_map ").count(), 1, "{b}");
+    let dot = lower_src(
+        r#"
+prim Dense : Type -> Type
+prim primDenseNew : Int -> Int -> Dense Int
+prim primDenseDot : Dense Int -> Int -> Dense Int -> Int -> Int -> Float
+
+main : IO ()
+main = printFloat (primDenseDot (primDenseNew 0 4) 0 (primDenseNew 0 4) 0 4)
+"#,
+    );
+    assert_eq!(dense_externs(&dot), ["cirka_dense_dot", "cirka_dense_new"]);
+    let b = binds(&dot);
+    assert!(b.contains("(con F# () (extern cirka_dense_dot "), "{b}");
+}
+
+/// Every `cirka_dense_*` entry point of the runtime (`cirka_rt.h`, the same
+/// as the `extern "C"` functions of `dense/abi.rs`) has a primitive whose
+/// lowering calls it, or is in `EXCLUDED` with its reason; every function
+/// the lowering calls is declared in `dense.core`, and every declaration is
+/// called (BUG-0300). A new runtime entry point without a primitive or an
+/// exclusion fails here.
+#[test]
+fn dense_runtime_entry_points_have_primitives() {
+    use std::collections::BTreeSet;
+    /// The names `cirka_dense_*` spelled after `before` and followed by
+    /// `after` in `text`.
+    fn names(text: &str, before: &str, after: char) -> BTreeSet<String> {
+        let pat = format!("{before}cirka_dense_");
+        let mut out = BTreeSet::new();
+        for (i, _) in text.match_indices(pat.as_str()) {
+            let rest = &text[i + before.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if rest[end..].starts_with(after) {
+                out.insert(rest[..end].to_string());
+            }
+        }
+        out
+    }
+    // The entry points without a primitive, each with its reason.
+    const EXCLUDED: &[(&str, &str)] = &[(
+        "cirka_dense_writable",
+        "for tests and diagnostics only (19-dense-simd.md §8.2); the lowering makes \
+         an output writable with cirka_dense_unique, which copies a shared array",
+    )];
+    let header = names(
+        include_str!("../../cirka-runtime/include/cirka_rt.h"),
+        "",
+        '(',
+    );
+    let abi = names(
+        include_str!("../../cirka-runtime/src/dense/abi.rs"),
+        "fn ",
+        '(',
+    );
+    assert_eq!(
+        header, abi,
+        "the entry points of cirka_rt.h and dense/abi.rs"
+    );
+    assert_eq!(abi.len(), 28, "{abi:?}");
+    let calls = names(include_str!("lib.rs"), "\"", '"');
+    let decls: BTreeSet<String> = c::parse_program(cirka_diagnostics::FileId(0), DENSE_SUPPORT)
+        .unwrap()
+        .externs
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(
+        calls, decls,
+        "the functions the lowering calls and dense.core"
+    );
+    for n in &decls {
+        assert!(
+            abi.contains(n),
+            "`{n}` is in dense.core but not in the runtime"
+        );
+    }
+    for (n, why) in EXCLUDED {
+        assert!(!why.is_empty(), "`{n}`");
+        assert!(abi.contains(*n), "the excluded `{n}` is not in the runtime");
+        assert!(
+            !decls.contains(*n),
+            "`{n}` has a primitive; drop its exclusion"
+        );
+    }
+    let missing: Vec<&String> = abi
+        .iter()
+        .filter(|n| !decls.contains(*n) && !EXCLUDED.iter().any(|(x, _)| *x == n.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "runtime entry points without a primitive or an exclusion: {missing:?}"
+    );
+}

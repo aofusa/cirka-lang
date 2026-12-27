@@ -188,6 +188,15 @@
   これを禁じるので、開発用コンテナはこれだけを許すプロファイル (`docker/seccomp.json`、FEAT-0084) で動かす。
   ハーネスは小さなプログラムで TSan が動くか試し、動かない環境 (既定のプロファイルのコンテナなど) では TSan の構成を飛ばす。
   `scripts/ci.sh` は TSan が動かなければ失敗する。
+- **ランタイムの単体テストの ThreadSanitizer** (`scripts/ci.sh runtime-tsan`、`runtime` のジョブ、BUG-0322): `cirka-runtime` の
+  `main_thread::` の単体テスト (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す 2 つの関数。05-runtime.md §9.7、
+  21-gui-input-audio.md §6.1) を `-Zsanitizer=thread` で動かす。`-Zbuild-std` で std も計装して建て直す (計装しない std では、std 自身の同期と
+  `Arc` の fence に偽の競合が報告される)。そのために CI のイメージに `rust-src` を入れる (`rust-toolchain.toml` には書かない)。
+  この建て直しは unwind で行う (`CARGO_PROFILE_DEV_PANIC=unwind`。テストの二進は unwind するので、dev の `panic = "abort"` のままだと core が 2 通り建ち、`duplicate lang item` で止まる。CI の実行 52141553590)。
+  std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` は
+  この二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける。テストを 1 つも通さなかった実行 (絞り込みが何にも当たらない) は失敗にする
+  (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
+  前から使っているローカルのイメージには `rust-src` がないので、`docker compose build` で作り直すまで、この段 (と `scripts/ci.sh runtime`・`all`) は失敗する。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。
@@ -329,7 +338,8 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `env-checks` (`tsan`、`vulkan-headers`、`vulkan-compute`、`blas`) | TSan・Vulkan・BLAS の確認 (なければ失敗) |
 | `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
 | `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
-| `runtime` | `cirka-runtime` の単体テスト (debug と最適化) |
+| `runtime` | `cirka-runtime` の単体テスト (debug と最適化)、続けて `runtime-tsan` |
+| `runtime-tsan` | `cirka-runtime` の `main_thread::` の単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
 | `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
 | `build`、`list`、`fresh` | CI のビルド・テスト一覧・再コンパイルの有無の確認 |
 
@@ -348,7 +358,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 |--------|------|---------------|
 | `lint` | fmt・clippy。test モードでは下の「lint を先に」のとおりテストの前の `fmt`・`clippy` のジョブになり、表のジョブとしては bless モードと調査用の実行でだけ動く | 数分 |
 | `unit` | 各クレートの単体テスト・ドキュメントテスト | 数分 |
-| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
+| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化・`main_thread::` を ThreadSanitizer で) | 数分 (TSan の std の建て直しを含む) |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |
@@ -365,7 +375,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
-- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure` (§6.4)、`ci-memcheck`・`ci-cases` (§6.5)。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` (§6.4)、`ci-memcheck`・`ci-cases` (§6.5)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
@@ -479,6 +489,11 @@ ci-shards: none              # 比較だけを動かす (任意)
   計測する (17-selfhost.md §10.3)。`ci-bench` があればその比較の後に (この木のリリースビルドを使い回す)、なければこれだけ (取得と比較の手順は飛ばす)。
   値は `1` か `0`。`ci-bench` と同じく bless と `ci-cross` とは並べず、`ci-shards` の扱いとテストの並列を 1 つ減らすことも同じ。このときジョブの上限は
   150 分。成果物は `bootstrap-measure` (`report.md`・hyperfine の JSON・`summary.txt`・ログ) で、`report.md` はジョブの要約にも書く。
+- **`ci-dense-bench: 1`** (FEAT-0330、19-dense-simd.md §10.3): 同じジョブ `bench` で `bench/dense/run.sh` を動かし、数値カーネルの 6 つの計測を
+  CirkaLang・Rust・C で比べる。`ci-bench` の比較の後、`ci-bootstrap-measure` の計測の前に動き (前のものが失敗しても動く)、単独ならこれだけ。
+  値と並べ方の規則は `ci-bootstrap-measure` と同じ。上限は単独で 80 分、`ci-bench` とで 100 分、`ci-bootstrap-measure` とで 170 分。
+  成果物は `dense-bench` (`report.md`・`results.json`・CirkaLang の LLVM IR (LLVM の最適化の前と `opt -O2` の後)・ログ) で、`report.md` はジョブの要約にも書く。
+  失敗するのは検算の不一致・ビルドの失敗・道具の誤りだけで、基準 (19 §10.3) を下回る行は報告の先頭に出すだけ。
 - **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
   1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。
   2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。
@@ -529,7 +544,7 @@ AGENTS.md §7 は、実行テストのネイティブのプログラムが valgr
 - `ci-memcheck: 1`: 統合テストのジョブ (`test <バイナリ>` を動かすジョブ。`lint`・`unit`・`runtime` は含まない) が、`scripts/memcheck.sh` と同じ設定で動く。
   - 環境変数: `CIRKA_ALLOC=system`、`CIRKA_VALGRIND=1`、`CIRKA_TEST_CASE_TIMEOUT` は既定の 1800 秒の 10 倍 (18000 秒)。これらは計画の表 (`matrix` の `valgrind`) から該当のジョブにだけ付き、動かさないときは設定しない (空の値は `ci-docker.sh` が渡さない)。
   - ジョブの `timeout-minutes` は 10 倍にし、GitHub の上限の 360 分で止める。全ジョブを動かすと長いので、`ci-shards` で絞る。
-  - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
+  - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
 - `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがジョブ全体で 1 つもなければ失敗にする (下の「何も走らなかった実行」)。
   例: `ci-memcheck: 1`、`ci-cases: net_tls_`、`ci-shards: cirkalang-run`。
 - `-- memcheck: skip` のテスト (`tests/cirkalang/run/v005/os_tool.cirka`・`async.cirka` など。理由は次のコメント行) は、意図して valgrind を通さず、スキップの行も出さない。`Counts` の禁止リストの `memcheck skipped` は apps のハーネス (`tests/apps.rs`: valgrind がないときの行) のためで、変えない。memcheck の実行では、さらに memcheck の自己テスト (`valgrind_wrapper_reports_memory_errors`) の `valgrind cannot run`・`cannot build the probe` のスキップも禁止する。

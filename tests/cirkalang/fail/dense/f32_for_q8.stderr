@@ -1,0 +1,7 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/dense/f32_for_q8.cirka:14:20
+   |
+14 |   printInt (blocks x)
+   |                    ^
+   = note: expected `Dense Q8_0`
+   = note:    found `Dense F32`

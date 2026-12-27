@@ -1,0 +1,360 @@
+-- A sample of the SDL3 backend (FEAT-0335, 21-gui-input-audio.md §8.2): a
+-- window shows a triangle drawn with the mesh pipeline of P4-2b for N
+-- frames (the first argument, 120 by default), then closes. It prints the
+-- frames drawn, the swapchain's recreations (`windowStats`: a change of
+-- size, a minimize and a restore each make one) and whether the
+-- validation layer is on, and writes the last frame's render target to
+-- gui_triangle.png (the exit status is 1 when it cannot be written).
+-- `--no-validation` (the second argument) turns the layer off where it is
+-- not installed.
+--
+-- The drawing takes a `Backend`, so the same code runs headless. The
+-- shaders are the library's `mesh.vert` and `mesh.frag` (copies in
+-- shaders/), as SPIR-V words: the program needs neither glslc nor a C
+-- helper. Linux CI compiles it without linking (no SDL3 there).
+import Foreign;
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Sdl as Sdl;
+import Std.Env (args);
+import Std.IO (errorCode);
+import Std.Process (exitFailure);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+import Vulkan.Linear as L;
+
+fn pngPath() -> String { "gui_triangle.png" }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- The frames to draw: the first argument when it is a positive number.
+fn frameCount(xs : List String) -> Int {
+  match xs {
+    Nil => 120;
+    x :: _ => if (parseInt x > 0) { parseInt x } else { 120 };
+  }
+}
+
+fn validation(xs : List String) -> Bool {
+  not (foldl (\acc, x => acc || x == "--no-validation") False xs)
+}
+
+-- ---- the scene ----
+
+fn background() -> I.Rgba { I.rgba 24 24 32 255 }
+
+-- A triangle in clip space at depth 0.5, facing the camera, red, green
+-- and blue at its corners.
+fn triangleVertices() -> List Vk.MeshVertex {
+  Vk.meshVertex (0.0 - 0.6) (0.0 - 0.6) 0.5 0.0 0.0 1.0 (I.rgba 255 0 0 255)
+    :: Vk.meshVertex 0.6 (0.0 - 0.6) 0.5 0.0 0.0 1.0 (I.rgba 0 255 0 255)
+    :: Vk.meshVertex 0.0 0.6 0.5 0.0 0.0 1.0 (I.rgba 0 0 255 255)
+    :: Nil
+}
+
+-- The identity transform, and a light whose ambient part is 1: the colors
+-- stay as they are.
+fn flatPushes() -> List Vk.Push {
+  map
+    Vk.PushFloat
+    (append
+      (L.matrixFloats L.identity)
+      (1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: 1.0
+        :: 0.0
+        :: 0.0
+        :: 0.0
+        :: (0.0 - 1.0)
+        :: 1.0
+        :: Nil))
+}
+
+-- ---- the loop ----
+
+-- The frames drawn and the last frame's target.
+data Run(s : Region) { MkRun Int (Maybe (Vk.RenderTarget s)); }
+
+fn closing(es : List G.Event) -> Bool { foldl (\acc, e => acc || e == G.CloseRequested) False es }
+
+fn drawnOf[implicit s : _](x0 : Run s) -> Int {
+  match x0 {
+    MkRun k _ => k;
+  }
+}
+
+fn after[implicit s : _](x0 : Run s, f : Vk.Frame s) -> Run s {
+  match x0 {
+    MkRun k _ => MkRun (k + 1) (Just (Vk.frameTarget f));
+  }
+}
+
+-- A round: stop when the window is asked to close or after `n` frames;
+-- while the window is minimized, nothing is drawn.
+fn step[implicit s : _](
+  n : Int,
+  draws : List (Vk.Draw s),
+  tick : G.Tick s,
+  run : Run s
+) -> Vk.VkIO s (Run s, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick es mf _ _ => if (closing es) { pure (run, Nil, G.Quit) } else { frame n draws mf run };
+  }
+}
+
+fn frame[implicit s : _](
+  n : Int,
+  draws : List (Vk.Draw s),
+  mf : Maybe (Vk.Frame s),
+  run : Run s
+) -> Vk.VkIO s (Run s, List (Vk.Step s), G.Control) {
+  match mf {
+    Nothing => pure (run, Nil, G.Continue);
+    Just f =>
+      pure
+        (after run f,
+          Vk.pass (Vk.frameTarget f) (Vk.ClearTo background) draws :: Nil,
+          if (drawnOf run + 1 >= n) { G.Quit } else { G.Continue });
+  }
+}
+
+fn savedText(r : Result String ()) -> Result String String {
+  match r {
+    Ok _ => Ok ("wrote " ++ pngPath);
+    Err m => Err m;
+  }
+}
+
+fn readText(r : Result Vk.VkError (Result String String)) -> Result String String {
+  match r {
+    Ok line => line;
+    Err e => Err ("cannot read the last frame: " ++ errorText (G.fromVkError e));
+  }
+}
+
+-- The line to print, and whether the picture was written (or there was
+-- none to write).
+fn saveLine(r : Result String String) -> (Bool, String) {
+  match r {
+    Ok line => (True, line);
+    Err m => (False, m);
+  }
+}
+
+-- Writes the last frame's target to the PNG file. The frame may still be
+-- in flight: the two frames begun first wait for both slots (they are not
+-- presented, and nothing is acquired for them).
+fn save[implicit s : _](
+  w : G.Window s,
+  g : Vk.Gpu s,
+  x2 : Maybe (Vk.RenderTarget s)
+) -> Vk.VkIO s (Bool, String) {
+  match x2 {
+    Nothing => pure (True, "no frame was drawn");
+    Just t => do {
+      _next <- G.beginFrame w;
+      _after <- G.beginFrame w;
+      r <- Vk.attempt (readBack g t);
+      pure (saveLine (readText r))
+    };
+  }
+}
+
+fn readBack[implicit s : _](
+  g : Vk.Gpu s,
+  t : Vk.RenderTarget s
+) -> Vk.VkIO s (Result String String) do {
+  pic <- Vk.readPixels g t;
+  r <- Vk.io (I.writeBytes pngPath (I.png pic));
+  pure (savedText r)
+}
+
+fn onOff(b : Bool) -> String { if (b) { "on" } else { "off" } }
+
+fn draw(
+  n : Int,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s (Bool, List String) do {
+  let vert = Vk.spirvWords (map MkCUInt (concat meshVertWords));
+  let frag = Vk.spirvWords (map MkCUInt (concat meshFragWords));
+  p <- Vk.meshPipeline g vert frag;
+  tri <- Vk.vertexBuffer g triangleVertices;
+  run <- G.loop w (MkRun 0 Nothing) (step n (Vk.drawVertices p Nil tri flatPushes :: Nil));
+  stats <- G.windowStats w;
+  match run {
+    MkRun k last => do {
+      saved <- save w g last;
+      pure
+        (fst saved,
+          ("frames: " ++ showInt k)
+            :: ("recreations: " ++ showInt (fst stats))
+            :: ("validation layer: " ++ onOff (Vk.validated g))
+            :: snd saved
+            :: Nil)
+    };
+  }
+}
+
+-- Draws `n` frames in a window of the backend `b`: whether the picture
+-- was written, and the lines to print.
+fn triangle(
+  b : G.Backend,
+  n : Int,
+  validate : Bool
+) -> IO (Result G.GuiError (Bool, List String)) {
+  G.withWindow
+    b
+    (G.windowOptions "gui_triangle" 640 480)
+    (Vk.MkOptions "gui_triangle" validate)
+    (\s, w, g => draw n s w g)
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  r <- triangle Sdl.backend (frameCount xs) (validation xs);
+  match r {
+    Ok (saved, lines) => mapM_ putStrLn lines >> (if (saved) { pure () } else { exitFailure });
+    Err e => putStrLn (errorText e) >> exitFailure;
+  }
+}
+
+-- ---- SPIR-V ----
+
+-- The words of `glslc --target-env=vulkan1.0 -O` for the shaders in
+-- shaders/, checked by `gui_sdl_sample_shaders_match_glslc` in
+-- tests/cirkalang.rs. `CIRKA_BLESS=1` writes them between the markers.
+
+-- BEGIN SPIR-V shaders/mesh.vert
+fn meshVertWords() -> List (List Int) {
+  [
+    [119734787, 65536, 851979, 105, 0, 131089],
+    [1, 393227, 1, 1280527431, 1685353262, 808793134],
+    [0, 196622, 0, 1, 655375, 0],
+    [4, 1852399981, 0, 13, 25, 65],
+    [91, 93, 327752, 11, 0, 11],
+    [0, 327752, 11, 1, 11, 1],
+    [327752, 11, 2, 11, 3, 327752],
+    [11, 3, 11, 4, 196679, 11],
+    [2, 262216, 17, 0, 5, 327752],
+    [17, 0, 35, 0, 327752, 17],
+    [0, 7, 16, 327752, 17, 1],
+    [35, 64, 327752, 17, 2, 35],
+    [80, 327752, 17, 3, 35, 96],
+    [327752, 17, 4, 35, 112, 196679],
+    [17, 2, 262215, 25, 30, 0],
+    [262215, 65, 30, 1, 262215, 91],
+    [30, 0, 262215, 93, 30, 2],
+    [131091, 2, 196641, 3, 2, 196630],
+    [6, 32, 262167, 7, 6, 4],
+    [262165, 8, 32, 0, 262187, 8],
+    [9, 1, 262172, 10, 6, 9],
+    [393246, 11, 7, 6, 10, 10],
+    [262176, 12, 3, 11, 262203, 12],
+    [13, 3, 262165, 14, 32, 1],
+    [262187, 14, 15, 0, 262168, 16],
+    [7, 4, 458782, 17, 16, 7],
+    [7, 7, 7, 262176, 18, 9],
+    [17, 262203, 18, 19, 9, 262176],
+    [20, 9, 16, 262167, 23, 6],
+    [3, 262176, 24, 1, 23, 262203],
+    [24, 25, 1, 262187, 6, 27],
+    [1065353216, 262176, 33, 3, 7, 262187],
+    [14, 37, 1, 262176, 38, 9],
+    [7, 262187, 14, 42, 2, 262187],
+    [14, 46, 3, 262168, 50, 23],
+    [3, 262187, 6, 51, 0, 262203],
+    [24, 65, 1, 262187, 14, 72],
+    [4, 262187, 8, 81, 3, 262176],
+    [82, 9, 6, 262203, 33, 91],
+    [3, 262176, 92, 1, 7, 262203],
+    [92, 93, 1, 262176, 98, 1],
+    [6, 327734, 2, 4, 0, 3],
+    [131320, 5, 327745, 20, 21, 19],
+    [15, 262205, 16, 22, 21, 262205],
+    [23, 26, 25, 327761, 6, 28],
+    [26, 0, 327761, 6, 29, 26],
+    [1, 327761, 6, 30, 26, 2],
+    [458832, 7, 31, 28, 29, 30],
+    [27, 327825, 7, 32, 22, 31],
+    [327745, 33, 34, 13, 15, 196670],
+    [34, 32, 327745, 38, 39, 19],
+    [37, 262205, 7, 40, 39, 327745],
+    [38, 43, 19, 42, 262205, 7],
+    [44, 43, 327745, 38, 47, 19],
+    [46, 262205, 7, 48, 47, 327761],
+    [6, 52, 40, 0, 327761, 6],
+    [53, 40, 1, 327761, 6, 54],
+    [40, 2, 327761, 6, 55, 44],
+    [0, 327761, 6, 56, 44, 1],
+    [327761, 6, 57, 44, 2, 327761],
+    [6, 58, 48, 0, 327761, 6],
+    [59, 48, 1, 327761, 6, 60],
+    [48, 2, 393296, 23, 61, 52],
+    [53, 54, 393296, 23, 62, 55],
+    [56, 57, 393296, 23, 63, 58],
+    [59, 60, 393296, 50, 64, 61],
+    [62, 63, 262205, 23, 66, 65],
+    [327825, 23, 67, 64, 66, 393228],
+    [23, 68, 1, 69, 67, 327745],
+    [38, 73, 19, 72, 262205, 7],
+    [74, 73, 524367, 23, 75, 74],
+    [74, 0, 1, 2, 393228, 23],
+    [76, 1, 69, 75, 262271, 23],
+    [77, 76, 327828, 6, 78, 68],
+    [77, 458764, 6, 79, 1, 40],
+    [78, 51, 393281, 82, 83, 19],
+    [72, 81, 262205, 6, 84, 83],
+    [327811, 6, 87, 27, 84, 524300],
+    [6, 90, 1, 50, 87, 79],
+    [84, 262205, 7, 94, 93, 524367],
+    [23, 95, 94, 94, 0, 1],
+    [2, 327822, 23, 97, 95, 90],
+    [327745, 98, 99, 93, 81, 262205],
+    [6, 100, 99, 327761, 6, 101],
+    [97, 0, 327761, 6, 102, 97],
+    [1, 327761, 6, 103, 97, 2],
+    [458832, 7, 104, 101, 102, 103],
+    [100, 196670, 91, 104, 65789, 65592]
+  ]
+}
+-- END SPIR-V shaders/mesh.vert
+
+-- BEGIN SPIR-V shaders/mesh.frag
+fn meshFragWords() -> List (List Int) {
+  [
+    [119734787, 65536, 851979, 13, 0, 131089],
+    [1, 393227, 1, 1280527431, 1685353262, 808793134],
+    [0, 196622, 0, 1, 458767, 4],
+    [4, 1852399981, 0, 9, 11, 196624],
+    [4, 7, 262215, 9, 30, 0],
+    [262215, 11, 30, 0, 131091, 2],
+    [196641, 3, 2, 196630, 6, 32],
+    [262167, 7, 6, 4, 262176, 8],
+    [3, 7, 262203, 8, 9, 3],
+    [262176, 10, 1, 7, 262203, 10],
+    [11, 1, 327734, 2, 4, 0],
+    [3, 131320, 5, 262205, 7, 12],
+    [11, 196670, 9, 12, 65789, 65592]
+  ]
+}
+-- END SPIR-V shaders/mesh.frag

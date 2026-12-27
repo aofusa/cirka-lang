@@ -19,6 +19,7 @@ CirkaLang の `panic` を FEAT-0040 のアンワインドで投げ、スコー�
 - [ ] `panic` とコンパイラが作る panic を `raise` にする
 - [ ] `dropAfter`・`releaseAfter` を例外に対して安全にし、elab の RAII が例外の辺でも値を終える
 - [ ] 総関数の検査と `catch` の型 (線形の値を捕捉できない)
+- [ ] `catch` が入ったら、FEAT-0328 の `dense_errors` に元の形 (`catch` の中で `thaw x` し、範囲の外に書き、後で `x` が元の値のままで漏れ 0) を足す (今は `tryWrite` の形の `dense_thaw_failed`・誤りで止まる `dense_thaw_out_of_range`・Core の `tests/core/run/dense_unwind_*` で代える)
 
 ## 受け入れ条件
 

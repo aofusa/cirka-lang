@@ -1,0 +1,33 @@
+-- A failed write through `thaw` of a shared array (FEAT-0328,
+-- 19-dense-simd.md §4.5): the reviewer's case of a write out of range into
+-- `thaw x` inside a `catch`. CirkaLang has no `catch` until FEAT-0302, so
+-- the checked form stands for it: `tryWrite` gives `OutOfBounds` and the
+-- copy back unchanged, the copy is freed (the run has the leak check on),
+-- and `x` keeps its elements, written in one body and through a helper.
+-- dense_thaw_out_of_range has the raw form, which stops with the runtime
+-- error.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Done, Failed);
+
+fn tryAt(x : Dense F32, i : Int) -> String {
+  match D.tryWrite (D.thaw x) i 9.0 {
+    Done u => "done " ++ show (D.toList (freeze u));
+    Failed e u => show e ++ " " ++ show (D.length (freeze u));
+  }
+}
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0]);
+  let r = match D.tryWrite (D.thaw x) 3 9.0 {
+    Done u => "done " ++ show (D.toList (freeze u));
+    Failed e u => show e ++ " " ++ show (D.toList (freeze u));
+  };
+  putStrLn r;
+  print (D.toList x);
+  putStrLn (tryAt x 5);
+  print (D.toList x);
+  putStrLn (tryAt x 2);
+  print (D.toList x)
+}

@@ -28,9 +28,9 @@
 # - Z3 (`-- requires: z3` of the verifier) and what may need it without the
 #   header: v010/forward_contracts, trait_method_contracts(_v2),
 #   used_before_signature, and every other program of v010 but the two
-#   below (refinements, contracts, `requires`); v004/* (proofs,
-#   refinements, totality); v006/sized_arrays, string_views;
-#   v007/float_reduction_order, large_arrays.
+#   below and those of Std.Dense (refinements, contracts, `requires`);
+#   v004/* (proofs, refinements, totality); v006/sized_arrays,
+#   string_views; v007/float_reduction_order, large_arrays.
 # - C libraries that a Mac does not have and the tools of C libraries:
 #   OpenBLAS and LAPACKE (v006/linalg, linalg_inplace), Vulkan and glslc
 #   (v006/vulkan_compute).
@@ -123,3 +123,22 @@ v005/http_echo
 v005/net_tcp
 v005/net_udp
 v007/net_recv_empty
+# Dense numeric arrays and their kernels (Std.Dense, FEAT-0328, FEAT-0329):
+# the NEON kernels on an arm64 Mac (U6), the AVX2 or scalar ones on x86-64;
+# the programs of errors exit with 1. Not v010/dense_ffi, which has a C
+# helper.
+v010/dense_alias
+v010/dense_basic
+v010/dense_errors
+v010/dense_errors_fail
+v010/dense_errors_fail_dot
+v010/dense_errors_fail_gemm
+v010/dense_errors_fail_rmsnorm
+v010/dense_kernel_order
+v010/dense_kernels
+v010/dense_quant
+v010/dense_same_array
+v010/dense_scalar_matches_interp
+v010/dense_slice
+v010/dense_thaw_failed
+v010/dense_thaw_out_of_range

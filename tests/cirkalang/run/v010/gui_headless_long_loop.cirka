@@ -1,0 +1,82 @@
+-- requires: vulkan
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- `Gui.loop` runs in constant stack (FEAT-0335, 21-gui-input-audio.md
+-- §5.3): an app's main loop runs for hours, so each round must reach the
+-- next one by a tail call (through the binds of `VkIO`). The window is
+-- minimized in frame 0 and stays minimized, so the 400000 rounds draw
+-- nothing and give no frame; the loop stops after them. A stack frame
+-- per round would overflow the stack of 4 MiB (the main thread also runs
+-- the Vulkan driver's setup, hence not 1 MiB): the smallest frame of a
+-- call that is not a tail call on x86-64 is 16 bytes, and 400000 of them
+-- are 6.4 MB. Native code only: the
+-- interpreter would take too long for 400000 rounds at -O0, -O2 and in
+-- the VM. The time of the last round is 399999 * 1000000 / 60
+-- microseconds.
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+
+-- The rounds, the frames given, and the time of the last round.
+data Count { MkCount Int Int Int; }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn rounds() -> Int { 400000 }
+
+fn framed[implicit s : _](x0 : Maybe (Vk.Frame s)) -> Int {
+  match x0 {
+    Just _ => 1;
+    Nothing => 0;
+  }
+}
+
+fn stopAfter(n : Int) -> G.Control { if (n + 1 >= rounds) { G.Quit } else { G.Continue } }
+
+fn count[implicit s : _](
+  tick : G.Tick s,
+  c : Count
+) -> Vk.VkIO s (Count, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick _ mf n t => match c {
+      MkCount done frames _ => pure (MkCount (done + 1) (frames + framed mf) t, Nil, stopAfter n);
+    };
+  }
+}
+
+fn run(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s Count {
+  G.loop w (MkCount 0 0 0) count
+}
+
+fn report(x0 : Result G.GuiError Count) -> List String {
+  match x0 {
+    Ok (MkCount done frames t) =>
+      ("rounds: " ++ showInt done)
+        :: ("frames: " ++ showInt frames)
+        :: ("time of the last round: " ++ showInt t ++ " us")
+        :: Nil;
+    Err e => errorText e :: Nil;
+  }
+}
+
+fn main() -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend (H.At 0 (G.Minimized :: Nil) :: Nil) H.settings)
+      (G.windowOptions "gui_headless_long_loop" 32 24)
+      (Vk.options "gui_headless_long_loop")
+      run;
+  mapM_ putStrLn (report r)
+}

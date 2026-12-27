@@ -1,0 +1,146 @@
+-- A sample of the SDL3 backend (FEAT-0335, 21-gui-input-audio.md §8.2):
+-- pushes 1 second of a 440 Hz sine (mono, 48000 Hz, a queue of 100 ms)
+-- to the default playback device, waits until it has played, and prints
+-- the frames pushed and `audioStats` (the frames played and the frames of
+-- silence, which SDL derives from the time since the stream opened). It
+-- gives up after 5 seconds of waiting for a device that does not play.
+-- The exit status is 1 when the device does not open, when it gives up
+-- and when a push fails.
+--
+-- The code takes a `Backend` and a way to wait, so the same code runs
+-- headless (with `Gui.Headless.advanceAudio` as the wait). Linux CI
+-- compiles it without linking (no SDL3 there).
+import Gui as G;
+import Gui.Sdl as Sdl;
+import Std.Math as M;
+import Std.Process (exitFailure);
+
+fn rate() -> Int { 48000 }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem _ msg => "NoWindowSystem " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk _ => "Vk";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- `n` samples of a sine of `hz` at a quarter of the full scale.
+fn sine(n : Int, hz : Float) -> List Float { sineFrom (n - 1) hz Nil }
+
+fn sineFrom(i : Int, hz : Float, acc : List Float) -> List Float {
+  if (i < 0) {
+    acc
+  } else {
+    sineFrom
+      (i - 1)
+      hz
+      (0.25 * M.sin (2.0 * M.pi * hz * toFloat i / toFloat rate) :: acc)
+  }
+}
+
+fn dropSamples(n : Int, xs : List Float) -> List Float {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => dropSamples (n - 1) rest;
+    }
+  }
+}
+
+-- The waits (10 ms each) after which a device that does not take or play
+-- the samples makes the sample give up: 5 seconds.
+fn patience() -> Int { 500 }
+
+-- The audio and false (a failure).
+fn giveUp(lin a : G.Audio) -> IO1 (G.Audio, Bool) do {
+  putStrLn "gave up: the device did not take or play the tone within 5 seconds";
+  pure1 (a, False)
+}
+
+-- Pushes all the samples, waiting between the pushes while the queue is
+-- full; `stalls` is the number of waits in a row that took no sample.
+-- Gives the audio and whether every push went through.
+fn feed(lin a : G.Audio, xs : List Float, wait : IO (), stalls : Int) -> IO1 (G.Audio, Bool) {
+  match xs {
+    Nil => pure1 (a, True);
+    _ :: _ => do {
+      (a, r) <- G.pushAudio a xs;
+      fed a xs r wait stalls
+    };
+  }
+}
+
+fn fed(
+  lin a : G.Audio,
+  xs : List Float,
+  r : Result G.GuiError Int,
+  wait : IO (),
+  stalls : Int
+) -> IO1 (G.Audio, Bool) {
+  match r {
+    Err e => do {
+      putStrLn ("push: " ++ errorText e);
+      pure1 (a, False)
+    };
+    Ok n => if (stalls >= patience) { giveUp a } else { fedMore a xs n wait stalls };
+  }
+}
+
+fn fedMore(
+  lin a : G.Audio,
+  xs : List Float,
+  n : Int,
+  wait : IO (),
+  stalls : Int
+) -> IO1 (G.Audio, Bool) do {
+  wait;
+  feed a (dropSamples n xs) wait (if (n > 0) { 0 } else { stalls + 1 })
+}
+
+-- Waits until the queue is empty, then once more for the device, at most
+-- `left` waits. The statistics' underrun is never 0 after this: the
+-- silence before the first push and the last wait count, so "underrun 0"
+-- is not a pass condition. Gives the audio and whether it drained.
+fn drain(lin a : G.Audio, wait : IO (), left : Int) -> IO1 (G.Audio, Bool) do {
+  (a, q) <- G.queuedAudio a;
+  wait;
+  if (q <= 0) { pure1 (a, True) } else if (left <= 0) { giveUp a } else { drain a wait (left - 1) }
+}
+
+-- Plays the tone and prints the counts; true when every push went
+-- through and the queue drained.
+fn play(lin a : G.Audio, wait : IO ()) -> IO Bool do {
+  (a, pushed) <- feed a (sine rate 440.0) wait 0;
+  (a, drained) <- drain a wait patience;
+  (a, st) <- G.audioStats a;
+  putStrLn ("pushed " ++ showInt rate ++ " frames");
+  putStrLn
+    ("played "
+      ++ showInt (G.playedFrames st)
+      ++ " frames, underrun "
+      ++ showInt (G.underrunFrames st)
+      ++ " frames");
+  G.closeAudio a;
+  pure (pushed && drained)
+}
+
+-- Plays the tone on the backend `b`; `wait` waits a little (10 ms). True
+-- when the device opened, every push went through and the queue drained.
+fn tone(b : G.Backend, wait : IO ()) -> IO Bool do {
+  r <- G.openAudio b (G.audioSpec rate 1);
+  match r {
+    Err e => putStrLn ("audio: " ++ errorText e) >> pure False;
+    Ok a => play a wait;
+  }
+}
+
+fn main() -> IO () do {
+  ok <- tone Sdl.backend (Sdl.delay 10);
+  if (ok) { pure () } else { exitFailure }
+}

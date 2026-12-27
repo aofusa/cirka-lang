@@ -1,0 +1,15 @@
+no display: NoWindowSystem 19 Gui.Headless: no window system (noDisplay)
+device: frame 0 presented: True
+device: an older frame: Invalid the frame is not the current frame of this swapchain (Invalid the frame is not the current frame of this swapchain)
+device: a retired target: Invalid the render target was retired (the window was resized) (Invalid the render target was retired (the window was resized))
+device: frame 1 presented: True
+device: beginFrame in frame 2: Failed vkAcquireNextImageKHR -4 (DeviceLost vkAcquireNextImageKHR)
+device: beginFrame again: Failed vkAcquireNextImageKHR -4 (DeviceLost vkAcquireNextImageKHR)
+device: present after the loss: Failed vkAcquireNextImageKHR -4 (DeviceLost vkAcquireNextImageKHR)
+device: Ok
+surface: SurfaceLost vkAcquireNextImageKHR
+resize: frame 0: 32x24
+resize: frame 1: 32x24
+resize: frame 2: 30x20, pixel (15, 10): 0 0 20 255
+resize: frame 3: 30x20, pixel (15, 10): 0 0 30 255
+resize: Ok

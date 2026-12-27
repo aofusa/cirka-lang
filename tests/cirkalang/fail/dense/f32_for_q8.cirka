@@ -1,0 +1,15 @@
+-- The kind is part of the type (19-dense-simd.md §4.2): a `Dense F32` is
+-- not a `Dense Q8_0`.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Q8_0);
+
+fn blocks(x : Dense Q8_0) -> Int { D.length x }
+
+fn f32s(n : Int) -> Dense F32 { freeze (D.new n) }
+
+fn main() -> IO () do {
+  let x = f32s 32;
+  printInt (blocks x)
+}

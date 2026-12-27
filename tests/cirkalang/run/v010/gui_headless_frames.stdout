@@ -1,0 +1,18 @@
+frame 0 at 0 us, 64x48
+frame 1 at 16666 us, 64x48
+frame 2 at 33333 us, 64x48
+frame 2 shows frame 0, background (60, 4): 0 0 0 255
+frame 2 shows frame 0, sprite (10, 8): 0 255 0 255
+frame 2 shows frame 0, mesh (48, 36): 255 0 0 255
+frame 3 at 50000 us, 64x48
+frame 3 shows frame 1, background (60, 4): 0 0 10 255
+frame 3 shows frame 1, sprite (10, 8): 0 255 0 255
+frame 3 shows frame 1, mesh (48, 36): 255 0 0 255
+frame 4 at 66666 us, 64x48
+frame 4 shows frame 2, background (60, 4): 0 0 20 255
+frame 4 shows frame 2, sprite (10, 8): 0 255 0 255
+frame 4 shows frame 2, mesh (48, 36): 255 0 0 255
+frame 5 at 83333 us, 64x48
+frame 5 shows frame 3, background (60, 4): 0 0 30 255
+frame 5 shows frame 3, sprite (10, 8): 0 255 0 255
+frame 5 shows frame 3, mesh (48, 36): 255 0 0 255

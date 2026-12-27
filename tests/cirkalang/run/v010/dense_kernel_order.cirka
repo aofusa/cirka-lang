@@ -1,0 +1,65 @@
+-- Reads never cross the writes of an in-place kernel (FEAT-0328,
+-- 19-dense-simd.md §8.1; the reviewer's rule for U3 extended to the
+-- kernels): on one array, a read, an in-place kernel and a read give the
+-- old value and the new one, also when the first read is used only after
+-- the kernel, at -O0 and -O2, in one body and through small helpers. On a
+-- shared array, the original keeps its values when `thaw` of it is the
+-- output of a kernel whose input is the array itself.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, (!));
+
+fn arr(xs : List Float) -> Dense F32 { freeze (D.fromList xs) }
+
+-- Read, `axpy` in place, read, on a unique array in one body.
+fn uniqueOrder(lin u : Unique (Dense F32)) -> String {
+  match D.read u 1 {
+    (u1, MkUr before) => match D.read (D.axpyAtOrFail 10.0 (D.whole (arr [1.0, 1.0])) u1 0) 1 {
+      (u2, MkUr after) => show before ++ " " ++ show after ++ " " ++ show (D.toList (freeze u2));
+    };
+  }
+}
+
+fn bump(lin u : Unique (Dense F32)) -> Unique (Dense F32) {
+  D.outArray (D.scaleAt 2.0 (D.whole (arr [5.0, 6.0])) u 0)
+}
+
+-- The same through a helper.
+fn uniqueHelper(lin u : Unique (Dense F32)) -> String {
+  match D.read u 0 {
+    (u1, MkUr before) => match D.read (bump u1) 0 {
+      (u2, MkUr after) => show before ++ " " ++ show after ++ " " ++ show (D.toList (freeze u2));
+    };
+  }
+}
+
+-- A read of a shared array used only after a kernel wrote into `thaw` of
+-- it with the array itself as the input.
+fn sharedOrder(x : Dense F32) -> String {
+  let r0 = x ! 0;
+  let y = freeze (D.outArray (D.axpy 1.0 x (D.thaw x)));
+  let r1 = y ! 0;
+  show r1 ++ " " ++ show r0 ++ " " ++ show (x ! 0)
+}
+
+fn twice(x : Dense F32) -> Dense F32 { freeze (D.outArray (D.add x (D.thaw x))) }
+
+fn sharedHelper(x : Dense F32) -> String {
+  let r0 = x ! 1;
+  let y = twice x;
+  show (y ! 1) ++ " " ++ show r0 ++ " " ++ show (D.toList x)
+}
+
+fn main() -> IO () do {
+  let x : Dense F32 = freeze (D.fromList [1.0, 2.0, 3.0]);
+  putStrLn (uniqueOrder (D.thaw x));
+  putStrLn (uniqueHelper (D.thaw x));
+  putStrLn (sharedOrder x);
+  putStrLn (sharedHelper x);
+  let r0 = x ! 2;
+  let z = freeze (D.outArray (D.mul x (D.thaw x)));
+  printFloat (z ! 2);
+  printFloat r0;
+  print (D.toList x)
+}

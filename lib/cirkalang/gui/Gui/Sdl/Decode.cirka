@@ -1,0 +1,347 @@
+-- SDL3's events as `Event`s (21-gui-input-audio.md §2.3, §5.1,
+-- FEAT-0335): the 128 bytes of an `SDL_Event`, as `SDL_PollEvent` wrote
+-- them, become an `Event`, or `Nothing` for an event that `Gui` does not
+-- have.
+--
+-- The module is pure: no IO and no FFI. It does not link SDL3, so the
+-- Linux CI tests it (`gui_sdl_decode`). The backend (`Gui.Sdl`) reads the
+-- bytes with `peekByte` and passes them with the window's pixel scale.
+--
+-- The text of a text event is not in the 128 bytes: they hold a pointer
+-- (`textTextSize` bytes at `textTextOffset`) into the memory of the
+-- thread that took the event, which its next SDL call frees. On macOS
+-- that thread is the first thread, which serves other threads' calls
+-- too, so the backend never follows the pointer itself: the runtime
+-- copies the string on that thread, within the request that took the
+-- event, when `eventType bytes == eventTextInput` (BUG-0322,
+-- 21-gui-input-audio.md §6.1). The backend passes the copy here (`""`
+-- for any other event).
+--
+-- Each offset, size and type number is a named constant below.
+-- `lib/cirkalang/gui/sdl/layout_check.c` checks each one against SDL3's
+-- headers, and `gui_sdl_layout_check_matches_the_library` checks that
+-- the two files agree.
+module Gui.Sdl.Decode;
+
+import Gui as G;
+
+-- ---- the layout of an SDL_Event (SDL3 3.2) ----
+
+-- The size of an `SDL_Event`.
+fn eventSize() -> Int { 128 }
+
+-- The type of every event (`SDL_EventType`, 4 bytes).
+fn typeOffset() -> Int { 0 }
+
+fn typeSize() -> Int { 4 }
+
+-- A `float` field.
+fn floatSize() -> Int { 4 }
+
+-- `SDL_KeyboardEvent`: the scancode, the keycode, the modifiers and
+-- whether the key repeats.
+fn keyScancodeOffset() -> Int { 24 }
+
+fn keyScancodeSize() -> Int { 4 }
+
+fn keyKeyOffset() -> Int { 28 }
+
+fn keyKeySize() -> Int { 4 }
+
+fn keyModOffset() -> Int { 32 }
+
+fn keyModSize() -> Int { 2 }
+
+fn keyRepeatOffset() -> Int { 37 }
+
+fn keyRepeatSize() -> Int { 1 }
+
+-- `SDL_TextInputEvent`: the text, a `const char *` into SDL's memory.
+fn textTextOffset() -> Int { 24 }
+
+fn textTextSize() -> Int { 8 }
+
+-- `SDL_MouseMotionEvent`: the position and the motion, in points.
+fn motionXOffset() -> Int { 28 }
+
+fn motionYOffset() -> Int { 32 }
+
+fn motionXrelOffset() -> Int { 36 }
+
+fn motionYrelOffset() -> Int { 40 }
+
+-- `SDL_MouseButtonEvent`: the button and the position, in points.
+fn buttonButtonOffset() -> Int { 24 }
+
+fn buttonButtonSize() -> Int { 1 }
+
+fn buttonXOffset() -> Int { 28 }
+
+fn buttonYOffset() -> Int { 32 }
+
+-- `SDL_MouseWheelEvent`: the scroll and its direction
+-- (`SDL_MouseWheelDirection`).
+fn wheelXOffset() -> Int { 24 }
+
+fn wheelYOffset() -> Int { 28 }
+
+fn wheelDirectionOffset() -> Int { 32 }
+
+fn wheelDirectionSize() -> Int { 4 }
+
+-- `SDL_MOUSEWHEEL_FLIPPED`: the values are negated.
+fn wheelFlipped() -> Int { 1 }
+
+-- The joystick id (`SDL_JoystickID`) of `SDL_GamepadDeviceEvent`,
+-- `SDL_GamepadButtonEvent` and `SDL_GamepadAxisEvent`.
+fn padWhichOffset() -> Int { 16 }
+
+fn padWhichSize() -> Int { 4 }
+
+-- `SDL_GamepadButtonEvent`: the button.
+fn padButtonOffset() -> Int { 20 }
+
+fn padButtonSize() -> Int { 1 }
+
+-- `SDL_GamepadAxisEvent`: the axis and its value (`Sint16`).
+fn padAxisOffset() -> Int { 20 }
+
+fn padAxisSize() -> Int { 1 }
+
+fn padValueOffset() -> Int { 24 }
+
+fn padValueSize() -> Int { 2 }
+
+-- `SDL_WindowEvent`: its two values (`Sint32`).
+fn windowData1Offset() -> Int { 20 }
+
+fn windowData2Offset() -> Int { 24 }
+
+fn windowDataSize() -> Int { 4 }
+
+-- ---- the event types (SDL_EventType) ----
+
+-- `SDL_EVENT_QUIT`: the application should quit (the last window closed,
+-- a signal, Cmd-Q on macOS). It gives `CloseRequested` too.
+fn eventQuit() -> Int { 256 }
+
+-- `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`: the size in pixels. (One change
+-- of size also gives `SDL_EVENT_WINDOW_RESIZED`, in points, which is
+-- skipped: one change gives one `Resized`.)
+fn eventWindowPixelSizeChanged() -> Int { 519 }
+
+fn eventWindowMinimized() -> Int { 521 }
+
+fn eventWindowRestored() -> Int { 523 }
+
+fn eventWindowFocusGained() -> Int { 526 }
+
+fn eventWindowFocusLost() -> Int { 527 }
+
+fn eventWindowCloseRequested() -> Int { 528 }
+
+fn eventKeyDown() -> Int { 768 }
+
+fn eventKeyUp() -> Int { 769 }
+
+fn eventTextInput() -> Int { 771 }
+
+fn eventMouseMotion() -> Int { 1024 }
+
+fn eventMouseButtonDown() -> Int { 1025 }
+
+fn eventMouseButtonUp() -> Int { 1026 }
+
+fn eventMouseWheel() -> Int { 1027 }
+
+fn eventGamepadAxisMotion() -> Int { 1616 }
+
+fn eventGamepadButtonDown() -> Int { 1617 }
+
+fn eventGamepadButtonUp() -> Int { 1618 }
+
+fn eventGamepadAdded() -> Int { 1619 }
+
+fn eventGamepadRemoved() -> Int { 1620 }
+
+-- ---- reading fields ----
+
+-- The byte `i` of `bs`, kept in 0..255; 0 past the end.
+private fn byteAt(bs : List Int, i : Int) -> Int {
+  match bs {
+    Nil => 0;
+    b :: rest => if (i <= 0) { (b % 256 + 256) % 256 } else { byteAt rest (i - 1) };
+  }
+}
+
+-- 256 to the power `n`.
+private fn pow256(n : Int) -> Int { if (n <= 0) { 1 } else { 256 * pow256 (n - 1) } }
+
+-- The unsigned little-endian integer of the `n` bytes of `bs` from byte
+-- `off` (`n` at most 7).
+private fn littleEndian(bs : List Int, off : Int, n : Int) -> Int {
+  if (n <= 0) { 0 } else { byteAt bs off + 256 * littleEndian bs (off + 1) (n - 1) }
+}
+
+-- The unsigned little-endian field of `n` bytes (1, 2, 4 or 8) at `off`.
+-- An `Int` has 64 bits: a field of 8 bytes reads as its signed value.
+fn unsignedAt(bs : List Int, off : Int, n : Int) -> Int {
+  if (n >= 8) { signedAt bs off 8 } else { littleEndian bs off n }
+}
+
+-- The signed (two's complement) little-endian field of `n` bytes (1, 2, 4
+-- or 8) at `off`.
+fn signedAt(bs : List Int, off : Int, n : Int) -> Int {
+  if (n <= 0) {
+    0
+  } else if (n >= 8) {
+    littleEndian bs off 4 + 4294967296 * signedAt bs (off + 4) 4
+  } else {
+    let u = littleEndian bs off n;
+    let top = pow256 n;
+    if (u >= top / 2) { u - top } else { u }
+  }
+}
+
+-- 2 to the power `k`, exact (for every `k` that a binary32 needs).
+private fn pow2(k : Int) -> Float {
+  if (k < 0) {
+    1.0 / pow2 (0 - k)
+  } else if (k == 0) {
+    1.0
+  } else if (k % 2 == 0) {
+    let h = pow2 (k / 2);
+    h * h
+  } else {
+    2.0 * pow2 (k - 1)
+  }
+}
+
+-- The magnitude of a binary32 of biased exponent `e` and fraction `m`.
+-- NaN and the infinities (`e` = 255) give 0.0: SDL never sends them, and
+-- every field of an `Event` stays finite.
+private fn magnitude(e : Int, m : Int) -> Float {
+  if (e >= 255) {
+    0.0
+  } else if (e == 0) {
+    toFloat m * pow2 (0 - 149)
+  } else {
+    toFloat (m + 8388608) * pow2 (e - 150)
+  }
+}
+
+-- The IEEE-754 binary32 value of the low 32 bits of `b`, exact for every
+-- finite value (subnormals too): a binary32 is exact in a `Float`. NaN
+-- and the infinities give 0.0, and -0.0 gives 0.0.
+fn f32FromBits(b : Int) -> Float {
+  let u = (b % 4294967296 + 4294967296) % 4294967296;
+  let x = magnitude (u / 8388608 % 256) (u % 8388608);
+  if (u >= 2147483648) { 0.0 - x } else { x }
+}
+
+-- The `float` field at `off`.
+fn floatAt(bs : List Int, off : Int) -> Float { f32FromBits (unsignedAt bs off floatSize) }
+
+-- The type of the event `bs` (`SDL_EventType`).
+fn eventType(bs : List Int) -> Int { unsignedAt bs typeOffset typeSize }
+
+-- ---- decoding ----
+
+-- The `Event` of the `SDL_Event` `bs` (its 128 bytes, each 0..255) in a
+-- window of `scale` pixels per point, with `text` copied from a text
+-- event (`""` for another event). `Nothing` for a type that `Gui` does
+-- not have, and for fewer than 128 bytes. Positions are in pixels (SDL's
+-- points times `scale`); the wheel is positive up and right; a gamepad
+-- axis is its value over 32767, kept in -1..1.
+fn decodeEvent(scale : Float, bs : List Int, text : String) -> Maybe G.Event {
+  if (length bs < eventSize) { Nothing } else { decodeType scale bs text (eventType bs) }
+}
+
+private fn decodeType(scale : Float, bs : List Int, text : String, t : Int) -> Maybe G.Event {
+  if (t == eventKeyDown) {
+    Just (G.KeyDown (keyOf bs) (scancodeOf bs) (modOf bs) (repeatOf bs))
+  } else if (t == eventKeyUp) {
+    Just (G.KeyUp (keyOf bs) (scancodeOf bs) (modOf bs))
+  } else if (t == eventTextInput) {
+    Just (G.TextInput text)
+  } else if (t == eventMouseMotion) {
+    let x = scaled scale bs motionXOffset;
+    let y = scaled scale bs motionYOffset;
+    Just (G.MouseMove x y (scaled scale bs motionXrelOffset) (scaled scale bs motionYrelOffset))
+  } else if (t == eventMouseButtonDown) {
+    let x = scaled scale bs buttonXOffset;
+    Just (G.MouseDown (mouseButtonOf bs) x (scaled scale bs buttonYOffset))
+  } else if (t == eventMouseButtonUp) {
+    let x = scaled scale bs buttonXOffset;
+    Just (G.MouseUp (mouseButtonOf bs) x (scaled scale bs buttonYOffset))
+  } else if (t == eventMouseWheel) {
+    Just (G.MouseWheel (wheelOf bs wheelXOffset) (wheelOf bs wheelYOffset))
+  } else {
+    decodePad bs t
+  }
+}
+
+private fn decodePad(bs : List Int, t : Int) -> Maybe G.Event {
+  if (t == eventGamepadAdded) {
+    Just (G.PadAdded (padOf bs))
+  } else if (t == eventGamepadRemoved) {
+    Just (G.PadRemoved (padOf bs))
+  } else if (t == eventGamepadButtonDown) {
+    Just (G.PadDown (padOf bs) (unsignedAt bs padButtonOffset padButtonSize))
+  } else if (t == eventGamepadButtonUp) {
+    Just (G.PadUp (padOf bs) (unsignedAt bs padButtonOffset padButtonSize))
+  } else if (t == eventGamepadAxisMotion) {
+    Just (G.PadAxis (padOf bs) (unsignedAt bs padAxisOffset padAxisSize) (axisValue bs))
+  } else {
+    decodeWindow bs t
+  }
+}
+
+private fn decodeWindow(bs : List Int, t : Int) -> Maybe G.Event {
+  if (t == eventWindowPixelSizeChanged) {
+    let w = signedAt bs windowData1Offset windowDataSize;
+    Just (G.Resized w (signedAt bs windowData2Offset windowDataSize))
+  } else if (t == eventWindowMinimized) {
+    Just G.Minimized
+  } else if (t == eventWindowRestored) {
+    Just G.Restored
+  } else if (t == eventWindowFocusGained) {
+    Just G.FocusGained
+  } else if (t == eventWindowFocusLost) {
+    Just G.FocusLost
+  } else if (t == eventWindowCloseRequested || t == eventQuit) {
+    Just G.CloseRequested
+  } else {
+    Nothing
+  }
+}
+
+private fn keyOf(bs : List Int) -> Int { unsignedAt bs keyKeyOffset keyKeySize }
+
+private fn scancodeOf(bs : List Int) -> Int { unsignedAt bs keyScancodeOffset keyScancodeSize }
+
+private fn modOf(bs : List Int) -> Int { unsignedAt bs keyModOffset keyModSize }
+
+-- A C `bool`: true when its byte is not 0.
+private fn repeatOf(bs : List Int) -> Bool { unsignedAt bs keyRepeatOffset keyRepeatSize /= 0 }
+
+private fn mouseButtonOf(bs : List Int) -> Int { unsignedAt bs buttonButtonOffset buttonButtonSize }
+
+-- A position or a motion in pixels: the field in points times `scale`.
+private fn scaled(scale : Float, bs : List Int, off : Int) -> Float { floatAt bs off * scale }
+
+-- A wheel value, positive up and right whatever the direction. (`0.0 - x`
+-- and not `negate x`, so that 0.0 stays 0.0 and not -0.0.)
+private fn wheelOf(bs : List Int, off : Int) -> Float {
+  let x = floatAt bs off;
+  if (unsignedAt bs wheelDirectionOffset wheelDirectionSize == wheelFlipped) { 0.0 - x } else { x }
+}
+
+private fn padOf(bs : List Int) -> Int { unsignedAt bs padWhichOffset padWhichSize }
+
+-- A stick from -1 to 1 (SDL's -32768 is kept at -1), a trigger (0..32767
+-- in SDL3) from 0 to 1.
+private fn axisValue(bs : List Int) -> Float {
+  let v = toFloat (signedAt bs padValueOffset padValueSize) / 32767.0;
+  max (0.0 - 1.0) (min 1.0 v)
+}

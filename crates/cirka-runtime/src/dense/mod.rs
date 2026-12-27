@@ -10,12 +10,13 @@
 //! - `cpu`: the choice of the kernels, made once at the first kernel call
 //!   (§8.4).
 //! - `x86`: the AVX2, FMA and F16C kernels (x86_64 only).
+//! - `neon`: the Advanced SIMD (NEON) kernels (aarch64 only, §8.5).
 //! - The functions of this module are the dispatch entry: each runs the
-//!   AVX2 kernel when `cpu::path` chose it, otherwise the scalar kernel of
-//!   `cirka-kernels`. They take the arguments and return the errors of the
-//!   scalar kernels. The AVX2 kernels match them bit for bit, except those
-//!   with fused multiply-add (`dot`, `gemv`, `gemm`), which stay within the
-//!   bounds of §7.3 for finite inputs.
+//!   AVX2 or NEON kernel when `cpu::path` chose it, otherwise the scalar
+//!   kernel of `cirka-kernels`. They take the arguments and return the
+//!   errors of the scalar kernels. The SIMD kernels match them bit for bit,
+//!   except those with fused multiply-add (`dot`, `gemv`, `gemm`), which
+//!   stay within the bounds of §7.3 for finite inputs.
 //!
 //! Only the entry points refer to the kernels and the detection (§8.8):
 //! nothing at start-up, in the release of objects or elsewhere in the
@@ -23,6 +24,8 @@
 
 pub mod abi;
 pub mod cpu;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+pub mod neon;
 pub mod object;
 #[cfg(target_arch = "x86_64")]
 pub mod x86;
@@ -41,6 +44,14 @@ fn avx2() -> bool {
     cpu::path() == cpu::Path::Avx2
 }
 
+/// Whether the NEON kernels run (every AArch64 target has Advanced SIMD,
+/// §8.5; `CIRKA_DENSE_KERNELS` does not pin the scalar ones).
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn neon() -> bool {
+    cpu::path() == cpu::Path::Neon
+}
+
 /// [`elem::convert`]: conversions, quantization and dequantization.
 pub fn convert(
     from: ElemKind,
@@ -54,6 +65,15 @@ pub fn convert(
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::convert(from, src, to, dst, n) };
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::convert(from, src, to, dst, n) };
+        return r;
+    }
     elem::convert(from, src, to, dst, n)
 }
 
@@ -63,6 +83,15 @@ pub fn axpy(alpha: f32, x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelEr
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::axpy(alpha, x, y, n) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::axpy(alpha, x, y, n) };
+        return r;
     }
     kernels::axpy(alpha, x, y, n)
 }
@@ -74,6 +103,15 @@ pub fn scale(alpha: f32, x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelE
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::scale(alpha, x, y, n) };
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::scale(alpha, x, y, n) };
+        return r;
+    }
     kernels::scale(alpha, x, y, n)
 }
 
@@ -83,6 +121,15 @@ pub fn add(x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::add(x, y, n) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::add(x, y, n) };
+        return r;
     }
     kernels::add(x, y, n)
 }
@@ -94,6 +141,15 @@ pub fn mul(x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::mul(x, y, n) };
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::mul(x, y, n) };
+        return r;
+    }
     kernels::mul(x, y, n)
 }
 
@@ -103,6 +159,15 @@ pub fn softmax(x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::softmax(x, y, n) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::softmax(x, y, n) };
+        return r;
     }
     kernels::softmax(x, y, n)
 }
@@ -120,6 +185,15 @@ pub fn rmsnorm(
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::rmsnorm(x, w, eps, y, n, sqrt) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::rmsnorm(x, w, eps, y, n, sqrt) };
+        return r;
     }
     kernels::rmsnorm(x, w, eps, y, n, sqrt)
 }
@@ -143,6 +217,15 @@ pub fn rope(cs: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::rope(cs, y, n) };
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::rope(cs, y, n) };
+        return r;
+    }
     kernels::rope(cs, y, n)
 }
 
@@ -152,6 +235,15 @@ pub fn dot(kx: ElemKind, x: &[u8], ky: ElemKind, y: &[u8], n: usize) -> Result<f
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::dot(kx, x, ky, y, n) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::dot(kx, x, ky, y, n) };
+        return r;
     }
     kernels::dot(kx, x, ky, y, n)
 }
@@ -174,6 +266,15 @@ pub fn gemv(
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y) };
+        return r;
     }
     kernels::gemv(trans, rows, cols, alpha, a_kind, a, lda, x, beta, y)
 }
@@ -199,6 +300,15 @@ pub fn gemm(
     if avx2() {
         // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
         return unsafe { x86::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc) };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if neon() {
+        // SAFETY: the target has Advanced SIMD (`neon` is a feature of
+        // every AArch64 target Rust supports, and this code is compiled only
+        // with it). The call may count as safe, hence the `allow`.
+        #[allow(unused_unsafe)]
+        let r = unsafe { neon::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc) };
+        return r;
     }
     kernels::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc)
 }

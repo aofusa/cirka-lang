@@ -1,0 +1,15 @@
+-- A unique array that went into an in-place operation is gone
+-- (19-dense-simd.md §4.3): the operation gives the array back, and the old
+-- name cannot be used again.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32);
+
+fn twice(lin u : Unique (Dense F32)) -> Int {
+  match D.lengthU (D.write u 0 1.0) {
+    (v, n) => n + D.length (freeze v) + D.length (freeze (D.write u 1 2.0));
+  }
+}
+
+fn main() -> IO () { printInt (twice (D.new 4)) }

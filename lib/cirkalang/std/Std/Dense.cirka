@@ -12,6 +12,7 @@ module Std.Dense;
 
 import Data.Array.Unboxed (UArray);
 import Data.Array.Unboxed as U;
+import Data.Borrow;
 
 infixl 9 !;
 
@@ -55,6 +56,81 @@ private prim primDenseTouch : [implicit a : Type] -> Dense a -> IO ();
 private prim primDenseStore : [implicit a : Type] -> Dense a -> Int -> Int -> Int -> IO ();
 private prim primDenseLoad : [implicit a : Type] -> Dense a -> Int -> Int -> Int -> IO (Dense a);
 private prim primDenseKernels : IO Int;
+-- The kernels (19-dense-simd.md §7, §8.2): the output, made writable
+-- first, is the argument after the inputs.
+private prim primDenseMap :
+  [implicit a : Type, implicit b : Type] ->
+    Int ->
+    Float ->
+    Dense a ->
+    Int ->
+    (lin u : Unique (Dense b)) ->
+    Int ->
+    Int ->
+    Unique (Dense b);
+private prim primDenseRmsnorm :
+  [implicit a : Type, implicit b : Type, implicit c : Type] ->
+    Dense a ->
+    Int ->
+    Dense b ->
+    Int ->
+    (lin u : Unique (Dense c)) ->
+    Int ->
+    Int ->
+    Float ->
+    Unique (Dense c);
+private prim primDenseRopeCache :
+  [implicit a : Type] ->
+    (lin u : Unique (Dense a)) ->
+    Int ->
+    Int ->
+    Int ->
+    Float ->
+    Unique (Dense a);
+private prim primDenseRope :
+  [implicit a : Type, implicit b : Type] ->
+    Dense a ->
+    Int ->
+    (lin u : Unique (Dense b)) ->
+    Int ->
+    Int ->
+    Unique (Dense b);
+private prim primDenseDot :
+  [implicit a : Type, implicit b : Type] -> Dense a -> Int -> Dense b -> Int -> Int -> Float;
+private prim primDenseGemv :
+  [implicit a : Type, implicit b : Type, implicit c : Type] ->
+    Int ->
+    Int ->
+    Int ->
+    Float ->
+    Dense a ->
+    Int ->
+    Int ->
+    Dense b ->
+    Int ->
+    Float ->
+    (lin u : Unique (Dense c)) ->
+    Int ->
+    Unique (Dense c);
+private prim primDenseGemm :
+  [implicit a : Type, implicit b : Type, implicit c : Type] ->
+    Int ->
+    Int ->
+    Int ->
+    Int ->
+    Int ->
+    Float ->
+    Dense a ->
+    Int ->
+    Int ->
+    Dense b ->
+    Int ->
+    Int ->
+    Float ->
+    (lin u : Unique (Dense c)) ->
+    Int ->
+    Int ->
+    Unique (Dense c);
 
 -- ---- kinds of elements (19-dense-simd.md §4.1) ----
 
@@ -74,46 +150,56 @@ trait Elem(a) {
   fn denseNew(Int) -> Unique (Dense a);
   -- A new array of the bytes of a string, in stored form.
   fn denseFromBytes(String) -> Unique (Dense a);
+  -- A new array of `n` zero elements, or the error.
+  fn denseTryNew(Int) -> Made a;
 }
 
 impl Elem F32 {
   fn denseNew(n) { primDenseNew 0 n }
   fn denseFromBytes(s) { primDenseFromBytes 0 s }
+  fn denseTryNew(n) { makeNew 0 n }
 }
 
 impl Elem F16 {
   fn denseNew(n) { primDenseNew 1 n }
   fn denseFromBytes(s) { primDenseFromBytes 1 s }
+  fn denseTryNew(n) { makeNew 1 n }
 }
 
 impl Elem Q4_0 {
   fn denseNew(n) { primDenseNew 2 n }
   fn denseFromBytes(s) { primDenseFromBytes 2 s }
+  fn denseTryNew(n) { makeNew 2 n }
 }
 
 impl Elem Q8_0 {
   fn denseNew(n) { primDenseNew 8 n }
   fn denseFromBytes(s) { primDenseFromBytes 8 s }
+  fn denseTryNew(n) { makeNew 8 n }
 }
 
 impl Elem I8 {
   fn denseNew(n) { primDenseNew 24 n }
   fn denseFromBytes(s) { primDenseFromBytes 24 s }
+  fn denseTryNew(n) { makeNew 24 n }
 }
 
 impl Elem I32 {
   fn denseNew(n) { primDenseNew 26 n }
   fn denseFromBytes(s) { primDenseFromBytes 26 s }
+  fn denseTryNew(n) { makeNew 26 n }
 }
 
 impl Elem BF16 {
   fn denseNew(n) { primDenseNew 30 n }
   fn denseFromBytes(s) { primDenseFromBytes 30 s }
+  fn denseTryNew(n) { makeNew 30 n }
 }
 
 impl Elem U8 {
   fn denseNew(n) { primDenseNew 32768 n }
   fn denseFromBytes(s) { primDenseFromBytes 32768 s }
+  fn denseTryNew(n) { makeNew 32768 n }
 }
 
 -- The kinds read as `Float`: `F32`, `F16`, `BF16` exactly, `Q4_0` and
@@ -196,6 +282,90 @@ impl QuantElem Q8_0 {
   fn denseQuantize(x) { primDenseConvert x 0 (primDenseNew 8 (primDenseLen x)) 0 (primDenseLen x) }
 }
 
+-- ---- errors (19-dense-simd.md §4.5) ----
+
+-- What a check found wrong: a length that is not a whole number of units
+-- (a negative count, or one that is not a multiple of 32 for a quantized
+-- kind), an offset, a length or an index out of range, a matrix whose row
+-- distance is smaller than its columns (or a negative dimension), kinds the
+-- operation does not accept, or a size that does not fit.
+data DenseError deriving (Eq, Show) { BadLength; OutOfBounds; ShapeMismatch; WrongElem; TooLarge; }
+
+-- The result of a function that makes an array.
+data Made(a : Type) -> LType {
+  MadeOk : (lin u : Unique (Dense a)) -> Made a;
+  NotMade : DenseError -> Made a;
+}
+
+-- The result of a function that writes into a unique array: on an error,
+-- the array comes back unchanged, so it is never lost.
+data Out(a : Type) -> LType {
+  Done : (lin u : Unique (Dense a)) -> Out a;
+  Failed : DenseError -> (lin u : Unique (Dense a)) -> Out a;
+}
+
+-- The array of an `Out`, written or not.
+fn outArray[implicit a : Type](lin o : Out a) -> Unique (Dense a) {
+  match o {
+    Done u => u;
+    Failed _ u => u;
+  }
+}
+
+-- The largest `Int`, and the largest number of data bytes of an array
+-- (that of the runtime, 19-dense-simd.md §5.5).
+private fn maxInt(_ : ()) -> Int { 9223372036854775807 }
+
+private fn maxDataBytes(_ : ()) -> Int { 9223372036854775704 }
+
+-- The elements of a unit of the kind `code`: 32 for the blocks.
+private fn blockOf(code : Int) -> Int { if (code == 2 || code == 8) { 32 } else { 1 } }
+
+-- The bytes of a unit of the kind `code` (19-dense-simd.md §4.1).
+private fn unitBytes(code : Int) -> Int {
+  if (code == 0 || code == 26) {
+    4
+  } else if (code == 1 || code == 30) {
+    2
+  } else if (code == 2) {
+    18
+  } else if (code == 8) {
+    34
+  } else {
+    1
+  }
+}
+
+-- A new array of `n` zero elements of the kind `code`, checked first as
+-- the runtime checks it.
+private fn makeNew[implicit a : Type](code : Int, n : Int) -> Made a {
+  if (n < 0 || n % blockOf code /= 0) {
+    NotMade BadLength
+  } else if (n / blockOf code > maxDataBytes () / unitBytes code) {
+    NotMade TooLarge
+  } else {
+    MadeOk (primDenseNew code n)
+  }
+}
+
+-- The error of the elements `[off, off + n)` of `arr`, if any: out of
+-- range (the end is not computed, so it does not overflow), or not on the
+-- blocks of a quantized kind.
+private fn rangeError[implicit a : Type](arr : Dense a, off : Int, n : Int) -> Maybe DenseError {
+  rangeIn (length arr) (blockOf (elemCode arr)) off n
+}
+
+-- The same in an array of `len` elements with units of `b` elements.
+private fn rangeIn(len : Int, b : Int, off : Int, n : Int) -> Maybe DenseError {
+  if (n < 0 || off < 0 || n > len || off > len - n) {
+    Just OutOfBounds
+  } else if (off % b /= 0 || n % b /= 0) {
+    Just BadLength
+  } else {
+    Nothing
+  }
+}
+
 -- ---- creation ----
 
 -- A new array of `n` zero elements. A negative `n`, or one that is not a
@@ -206,6 +376,10 @@ fn new[implicit a : Type, Elem a](n : Int) -> Unique (Dense a) { denseNew n }
 -- blocks for `Q4_0` and `Q8_0`). Their number must be a whole number of
 -- elements (of blocks).
 fn fromBytes[implicit a : Type, Elem a](s : String) -> Unique (Dense a) { denseFromBytes s }
+
+-- A new array of `n` zero elements, or `BadLength` (a negative `n`, or
+-- one that is not a multiple of 32 for a quantized kind) or `TooLarge`.
+fn tryNew[implicit a : Type, Elem a](n : Int) -> Made a { denseTryNew n }
 
 fn fromUArray[implicit a : Type, FloatElem a](xs : UArray Float) -> Unique (Dense a) {
   denseFromFloats xs
@@ -268,6 +442,13 @@ fn modify[implicit a : Type, FloatElem a](
   }
 }
 
+-- `write`, or `OutOfBounds` with the array unchanged.
+fn tryWrite[implicit a : Type, FloatElem a](lin u : Unique (Dense a), i : Int, x : Float) -> Out a {
+  match lengthU u {
+    (u, n) => if (i >= 0 && i < n) { Done (write u i x) } else { Failed OutOfBounds u };
+  }
+}
+
 fn indexI[implicit a : Type, IntElem a](arr : Dense a, i : Int) -> Int { primDenseGetI arr i }
 
 fn getI[implicit a : Type, IntElem a](arr : Dense a, i : Int) -> Maybe Int {
@@ -295,6 +476,56 @@ fn modifyI[implicit a : Type, IntElem a](
   }
 }
 
+-- `writeI`, or `OutOfBounds` with the array unchanged.
+fn tryWriteI[implicit a : Type, IntElem a](lin u : Unique (Dense a), i : Int, x : Int) -> Out a {
+  match lengthU u {
+    (u, n) => if (i >= 0 && i < n) { Done (writeI u i x) } else { Failed OutOfBounds u };
+  }
+}
+
+-- ---- borrowed (19-dense-simd.md §4.3) ----
+
+-- The operations on a unique array lent by `Data.Borrow.borrow`
+-- (`borrow u as a do { x <- D.readB a 0; D.writeB a 1 x }`).
+
+fn lengthB[implicit a : Type, implicit r : _](
+  x0 : Ref (Unique (Dense a)) r
+) -> Borrow (Unique (Dense a)) r Int { using x0 lengthUr }
+
+private fn lengthUr[implicit a : Type](lin u : Unique (Dense a)) -> (Unique (Dense a), Ur Int) {
+  match lengthU u {
+    (u, n) => (u, MkUr n);
+  }
+}
+
+fn readB[implicit a : Type, implicit r : _, RealElem a](
+  x0 : Ref (Unique (Dense a)) r,
+  i : Int
+) -> Borrow (Unique (Dense a)) r Float { using x0 (\(lin u : _) => read u i) }
+
+fn writeB[implicit a : Type, implicit r : _, FloatElem a](
+  x0 : Ref (Unique (Dense a)) r,
+  i : Int,
+  x : Float
+) -> Borrow (Unique (Dense a)) r () { update x0 (\(lin u : _) => write u i x) }
+
+fn modifyB[implicit a : Type, implicit r : _, FloatElem a](
+  x0 : Ref (Unique (Dense a)) r,
+  i : Int,
+  f : Float -> Float
+) -> Borrow (Unique (Dense a)) r () { update x0 (\(lin u : _) => modify u i f) }
+
+fn readIB[implicit a : Type, implicit r : _, IntElem a](
+  x0 : Ref (Unique (Dense a)) r,
+  i : Int
+) -> Borrow (Unique (Dense a)) r Int { using x0 (\(lin u : _) => readI u i) }
+
+fn writeIB[implicit a : Type, implicit r : _, IntElem a](
+  x0 : Ref (Unique (Dense a)) r,
+  i : Int,
+  x : Int
+) -> Borrow (Unique (Dense a)) r () { update x0 (\(lin u : _) => writeI u i x) }
+
 -- ---- uniqueness (19-dense-simd.md §4.3) ----
 
 -- A unique array with the elements of `arr`: `arr` itself when nothing
@@ -303,6 +534,18 @@ fn thaw[implicit a : Type](arr : Dense a) -> Unique (Dense a) { primDenseThaw ar
 
 -- A copy of `arr`, always.
 fn copy[implicit a : Type](arr : Dense a) -> Unique (Dense a) { primDenseCopy arr }
+
+-- `f` applied to `u` frozen, and `u` back: `u` itself when `f` did not
+-- keep it in its result (nothing else refers to it), else a copy. Reads a
+-- unique array (as the input of a kernel) without consuming it.
+fn lend[implicit a : Type, implicit b : Type](
+  lin u : Unique (Dense a),
+  f : Dense a -> b
+) -> (Unique (Dense a), b) {
+  let x = freeze u;
+  let y = f x;
+  (thaw x, y)
+}
 
 -- ---- conversion (19-dense-simd.md §6) ----
 
@@ -340,6 +583,598 @@ fn toListI[implicit a : Type, IntElem a](arr : Dense a) -> List Int { U.toList (
 
 -- Byte `i` of the data (the stored form: for tests of the layout).
 fn byteAt[implicit a : Type](arr : Dense a, i : Int) -> Int { primDenseByte arr i }
+
+-- ---- slices and matrices (19-dense-simd.md §4.4) ----
+
+-- The `n` elements of an array from an offset. A slice refers to its
+-- array without a copy, so a later write to the array copies it.
+data Slice(a : Type) { private MkSlice (Dense a) Int Int; }
+
+-- A row-major matrix in an array: the offset of its first element, its
+-- rows, its columns and the distance between its rows (at least the
+-- columns).
+data Mat(a : Type) { private MkMat (Dense a) Int Int Int Int; }
+
+-- The elements `[off, off + n)` of `arr`, or `OutOfBounds`, or `BadLength`
+-- when they are not whole blocks of a quantized kind.
+fn slice[implicit a : Type](arr : Dense a, off : Int, n : Int) -> Result DenseError (Slice a) {
+  match rangeError arr off n {
+    Just e => Err e;
+    Nothing => Ok (MkSlice arr off n);
+  }
+}
+
+-- All the elements of `arr`.
+fn whole[implicit a : Type](arr : Dense a) -> Slice a { MkSlice arr 0 (length arr) }
+
+fn sliceArray[implicit a : Type](s : Slice a) -> Dense a {
+  match s {
+    MkSlice arr _ _ => arr;
+  }
+}
+
+fn sliceStart[implicit a : Type](s : Slice a) -> Int {
+  match s {
+    MkSlice _ off _ => off;
+  }
+}
+
+fn sliceLength[implicit a : Type](s : Slice a) -> Int {
+  match s {
+    MkSlice _ _ n => n;
+  }
+}
+
+fn sliceToList[implicit a : Type, RealElem a](s : Slice a) -> List Float {
+  match s {
+    MkSlice arr off n => floatsFrom arr off (off + n - 1) Nil;
+  }
+}
+
+fn sliceToListI[implicit a : Type, IntElem a](s : Slice a) -> List Int {
+  match s {
+    MkSlice arr off n => intsFrom arr off (off + n - 1) Nil;
+  }
+}
+
+private fn floatsFrom[implicit a : Type](
+  arr : Dense a,
+  lo : Int,
+  i : Int,
+  acc : List Float
+) -> List Float {
+  if (i < lo) { acc } else { floatsFrom arr lo (i - 1) (primDenseGetF arr i :: acc) }
+}
+
+private fn intsFrom[implicit a : Type](
+  arr : Dense a,
+  lo : Int,
+  i : Int,
+  acc : List Int
+) -> List Int {
+  if (i < lo) { acc } else { intsFrom arr lo (i - 1) (primDenseGetI arr i :: acc) }
+}
+
+-- The `rows x cols` matrix of `arr` from `off` with the row distance
+-- `stride`, checked as the runtime checks it (19-dense-simd.md §5.5): a
+-- negative dimension or `stride < cols` is `ShapeMismatch`, columns or a
+-- distance that are not whole blocks are `BadLength`, an extent that does
+-- not fit in an `Int` is `TooLarge`, and one past the end is `OutOfBounds`.
+fn mat[implicit a : Type](
+  arr : Dense a,
+  off : Int,
+  rows : Int,
+  cols : Int,
+  stride : Int
+) -> Result DenseError (Mat a) {
+  match matError arr off rows cols stride {
+    Just e => Err e;
+    Nothing => Ok (MkMat arr off rows cols stride);
+  }
+}
+
+private fn matError[implicit a : Type](
+  arr : Dense a,
+  off : Int,
+  rows : Int,
+  cols : Int,
+  stride : Int
+) -> Maybe DenseError {
+  matIn (length arr) (blockOf (elemCode arr)) off rows cols stride
+}
+
+-- The same in an array of `len` elements with units of `b` elements.
+private fn matIn(
+  len : Int,
+  b : Int,
+  off : Int,
+  rows : Int,
+  cols : Int,
+  stride : Int
+) -> Maybe DenseError {
+  if (rows < 0 || cols < 0 || stride < 0) {
+    Just ShapeMismatch
+  } else if (rows > 0 && cols > 0 && (cols % b /= 0 || stride % b /= 0)) {
+    Just BadLength
+  } else {
+    match extent rows cols stride {
+      Err e => Just e;
+      Ok k => rangeIn len b off k;
+    }
+  }
+}
+
+-- The elements `(rows - 1) * stride + cols` that a matrix spans, 0 when it
+-- is empty (as the runtime counts them), with no overflow: the product is
+-- compared with `maxInt / stride` before it is computed.
+private fn extent(rows : Int, cols : Int, stride : Int) -> Result DenseError Int {
+  if (rows == 0 || cols == 0) {
+    Ok 0
+  } else if (stride < cols) {
+    Err ShapeMismatch
+  } else if (rows - 1 > maxInt () / stride) {
+    Err TooLarge
+  } else if ((rows - 1) * stride > maxInt () - cols) {
+    Err TooLarge
+  } else {
+    Ok ((rows - 1) * stride + cols)
+  }
+}
+
+-- Row `i` of `m`, or `OutOfBounds`. An empty row starts at the start of
+-- the matrix, which `mat` checked: `off + i * stride` may be past the
+-- array, or overflow, when the matrix has no columns.
+fn row[implicit a : Type](m : Mat a, i : Int) -> Result DenseError (Slice a) {
+  match m {
+    MkMat arr off rows cols stride => if (i < 0 || i >= rows) {
+      Err OutOfBounds
+    } else if (cols == 0) {
+      Ok (MkSlice arr off 0)
+    } else {
+      Ok (MkSlice arr (off + i * stride) cols)
+    };
+  }
+}
+
+fn matArray[implicit a : Type](m : Mat a) -> Dense a {
+  match m {
+    MkMat arr _ _ _ _ => arr;
+  }
+}
+
+fn matStart[implicit a : Type](m : Mat a) -> Int {
+  match m {
+    MkMat _ off _ _ _ => off;
+  }
+}
+
+fn matRows[implicit a : Type](m : Mat a) -> Int {
+  match m {
+    MkMat _ _ rows _ _ => rows;
+  }
+}
+
+fn matCols[implicit a : Type](m : Mat a) -> Int {
+  match m {
+    MkMat _ _ _ cols _ => cols;
+  }
+}
+
+fn matStride[implicit a : Type](m : Mat a) -> Int {
+  match m {
+    MkMat _ _ _ _ stride => stride;
+  }
+}
+
+-- ---- kernels (19-dense-simd.md §7) ----
+
+-- Each kernel checks shapes and ranges in the library first and returns
+-- the error with the output unchanged (`Failed`); the runtime checks
+-- everything again (§8.3). The kinds are in the types. The versions ending
+-- in `OrFail` leave the checks to the runtime, which stops the program
+-- with `dense: ...` (as `!` does); they check in the library only what the
+-- runtime cannot see (that two slices have the same length). The kernels
+-- ending in `At` read slices and write the output from an offset; the
+-- others read whole arrays of the length of the output.
+
+-- `Σ x[i] * y[i]` (§7.2: 16 partial sums; the SIMD kernels use FMA), or
+-- `ShapeMismatch` when the lengths differ.
+fn dot(x : Slice F32, y : Slice F32) -> Result DenseError Float {
+  if (sliceLength x /= sliceLength y) { Err ShapeMismatch } else { Ok (dotOrFail x y) }
+}
+
+fn dotOrFail(x : Slice F32, y : Slice F32) -> Float { dotSlices x y }
+
+-- The dot product of quantized weights and `Q8_0` activations (§7.5).
+fn dotQ[implicit q : Type, QuantElem q](x : Slice q, y : Slice Q8_0) -> Result DenseError Float {
+  if (sliceLength x /= sliceLength y) { Err ShapeMismatch } else { Ok (dotQOrFail x y) }
+}
+
+fn dotQOrFail[implicit q : Type, QuantElem q](x : Slice q, y : Slice Q8_0) -> Float {
+  dotSlices x y
+}
+
+private fn dotSlices[implicit a : Type, implicit b : Type](x : Slice a, y : Slice b) -> Float {
+  match x {
+    MkSlice xa xoff n => match y {
+      MkSlice ya yoff m => if (n == m) { primDenseDot xa xoff ya yoff n } else { shapeMismatch () };
+    };
+  }
+}
+
+-- The runtime's error for two shapes that do not agree.
+private fn shapeMismatch[implicit b : LType](_ : ()) -> b { panic "dense: shape mismatch" }
+
+-- The same, giving up the output.
+private fn shapeMismatchOut[implicit b : LType](lin _u : Unique (Dense F32)) -> b {
+  panic "dense: shape mismatch"
+}
+
+-- `y[yoff + i] <- y[yoff + i] + alpha * x[i]` (no FMA).
+fn axpyAt(alpha : Float, x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 {
+  mapAt 0 alpha x u yoff
+}
+
+-- `y[yoff + i] <- alpha * x[i]`.
+fn scaleAt(alpha : Float, x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 {
+  mapAt 1 alpha x u yoff
+}
+
+-- `y[yoff + i] <- y[yoff + i] + x[i]`.
+fn addAt(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 { mapAt 2 0.0 x u yoff }
+
+-- `y[yoff + i] <- y[yoff + i] * x[i]`.
+fn mulAt(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 { mapAt 3 0.0 x u yoff }
+
+-- `y[yoff + i] <- exp(x[i] - m) / Σ exp(x[j] - m)`, `m` the largest `x[i]`.
+fn softmaxAt(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 {
+  mapAt 4 0.0 x u yoff
+}
+
+fn axpy(alpha : Float, x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 { mapAll 0 alpha x u }
+
+fn scale(alpha : Float, x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 { mapAll 1 alpha x u }
+
+fn add(x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 { mapAll 2 0.0 x u }
+
+fn mul(x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 { mapAll 3 0.0 x u }
+
+fn softmax(x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 { mapAll 4 0.0 x u }
+
+fn axpyAtOrFail(
+  alpha : Float,
+  x : Slice F32,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) { mapAtOrFail 0 alpha x u yoff }
+
+fn scaleAtOrFail(
+  alpha : Float,
+  x : Slice F32,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) { mapAtOrFail 1 alpha x u yoff }
+
+fn addAtOrFail(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Unique (Dense F32) {
+  mapAtOrFail 2 0.0 x u yoff
+}
+
+fn mulAtOrFail(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Unique (Dense F32) {
+  mapAtOrFail 3 0.0 x u yoff
+}
+
+fn softmaxAtOrFail(x : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Unique (Dense F32) {
+  mapAtOrFail 4 0.0 x u yoff
+}
+
+-- The operation `op` of `cirka_dense_map` (0 `axpy`, 1 `scale`, 2 `add`,
+-- 3 `mul`, 4 `softmax`) into `u` from `yoff`, or `OutOfBounds`.
+private fn mapAt(
+  op : Int,
+  alpha : Float,
+  x : Slice F32,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Out F32 {
+  match x {
+    MkSlice xa xoff n => match lengthU u {
+      (u, len) => match rangeIn len 1 yoff n {
+        Just e => Failed e u;
+        Nothing => Done (primDenseMap op alpha xa xoff u yoff n);
+      };
+    };
+  }
+}
+
+private fn mapAtOrFail(
+  op : Int,
+  alpha : Float,
+  x : Slice F32,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) {
+  match x {
+    MkSlice xa xoff n => primDenseMap op alpha xa xoff u yoff n;
+  }
+}
+
+-- The same on the whole of `x` and `u`, or `ShapeMismatch`.
+private fn mapAll(op : Int, alpha : Float, x : Dense F32, lin u : Unique (Dense F32)) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (length x == len) {
+      mapAt op alpha (whole x) u 0
+    } else {
+      Failed ShapeMismatch u
+    };
+  }
+}
+
+-- `y[yoff + i] <- (x[i] * s) * w[i]`, `s = 1 / sqrt(mean + eps)` and
+-- `mean` the mean of the `x[i]^2` (§7.1), or `ShapeMismatch` when `x` and
+-- `w` differ in length, or `OutOfBounds`.
+fn rmsnormAt(
+  x : Slice F32,
+  w : Slice F32,
+  eps : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (sliceLength x /= sliceLength w) {
+      Failed ShapeMismatch u
+    } else {
+      match rangeIn len 1 yoff (sliceLength x) {
+        Just e => Failed e u;
+        Nothing => Done (rmsnormAtOrFail x w eps u yoff);
+      }
+    };
+  }
+}
+
+fn rmsnorm(x : Dense F32, w : Dense F32, eps : Float, lin u : Unique (Dense F32)) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (length x == len && length w == len) {
+      rmsnormAt (whole x) (whole w) eps u 0
+    } else {
+      Failed ShapeMismatch u
+    };
+  }
+}
+
+fn rmsnormAtOrFail(
+  x : Slice F32,
+  w : Slice F32,
+  eps : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) {
+  match x {
+    MkSlice xa xoff n => match w {
+      MkSlice wa woff m => if (n == m) {
+        primDenseRmsnorm xa xoff wa woff u yoff n eps
+      } else {
+        shapeMismatchOut u
+      };
+    };
+  }
+}
+
+-- The cosines and sines of RoPE at the position `pos` for `d` dimensions
+-- (`d` even) into `u` from `off`: `cs[2i] = cos θ_i`, `cs[2i + 1] = sin
+-- θ_i`, `θ_i = pos * base^(-2i/d)` (§7.1, §7.6). `OutOfBounds` for a
+-- negative `d` or a range past the end, `BadLength` for an odd `d`.
+fn ropeCacheAt(pos : Int, d : Int, base : Float, lin u : Unique (Dense F32), off : Int) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (d < 0) {
+      Failed OutOfBounds u
+    } else if (d % 2 /= 0) {
+      Failed BadLength u
+    } else {
+      match rangeIn len 1 off d {
+        Just e => Failed e u;
+        Nothing => Done (primDenseRopeCache u off pos d base);
+      }
+    };
+  }
+}
+
+-- The same over the whole of `u`.
+fn ropeCache(pos : Int, base : Float, lin u : Unique (Dense F32)) -> Out F32 {
+  match lengthU u {
+    (u, len) => ropeCacheAt pos len base u 0;
+  }
+}
+
+fn ropeCacheAtOrFail(
+  pos : Int,
+  d : Int,
+  base : Float,
+  lin u : Unique (Dense F32),
+  off : Int
+) -> Unique (Dense F32) { primDenseRopeCache u off pos d base }
+
+-- The pairs `(y[2i], y[2i + 1])` from `yoff` rotated by the cosines and
+-- sines of `cs` (no FMA), or `BadLength` for an odd length, or
+-- `OutOfBounds`.
+fn ropeAt(cs : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (sliceLength cs % 2 /= 0) {
+      Failed BadLength u
+    } else {
+      match rangeIn len 1 yoff (sliceLength cs) {
+        Just e => Failed e u;
+        Nothing => Done (ropeAtOrFail cs u yoff);
+      }
+    };
+  }
+}
+
+fn rope(cs : Dense F32, lin u : Unique (Dense F32)) -> Out F32 {
+  match lengthU u {
+    (u, len) => if (length cs == len) { ropeAt (whole cs) u 0 } else { Failed ShapeMismatch u };
+  }
+}
+
+fn ropeAtOrFail(cs : Slice F32, lin u : Unique (Dense F32), yoff : Int) -> Unique (Dense F32) {
+  match cs {
+    MkSlice ca coff n => primDenseRope ca coff u yoff n;
+  }
+}
+
+-- `y <- alpha * op(A) x + beta * y` into `u` from `yoff` (§7.1): `op(A)`
+-- is `A`, or its transpose when `trans`. `x` has the columns of `op(A)`
+-- (else `ShapeMismatch`), `y` its rows (else `OutOfBounds`). When `beta`
+-- is 0, `y` is not read.
+fn gemv(
+  trans : Bool,
+  alpha : Float,
+  a : Mat F32,
+  x : Slice F32,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Out F32 { gemvChecked trans alpha a x beta u yoff }
+
+fn gemvOrFail(
+  trans : Bool,
+  alpha : Float,
+  a : Mat F32,
+  x : Slice F32,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) { gemvRaw trans alpha a x beta u yoff }
+
+-- The same with quantized weights and `Q8_0` activations (not
+-- transposed).
+fn gemvQ[implicit q : Type, QuantElem q](
+  alpha : Float,
+  a : Mat q,
+  x : Slice Q8_0,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Out F32 { gemvChecked False alpha a x beta u yoff }
+
+fn gemvQOrFail[implicit q : Type, QuantElem q](
+  alpha : Float,
+  a : Mat q,
+  x : Slice Q8_0,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) { gemvRaw False alpha a x beta u yoff }
+
+private fn gemvChecked[implicit a : Type, implicit b : Type](
+  trans : Bool,
+  alpha : Float,
+  m : Mat a,
+  x : Slice b,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Out F32 {
+  let xn = if (trans) { matRows m } else { matCols m };
+  let yn = if (trans) { matCols m } else { matRows m };
+  match lengthU u {
+    (u, len) => if (sliceLength x /= xn) {
+      Failed ShapeMismatch u
+    } else {
+      match rangeIn len 1 yoff yn {
+        Just e => Failed e u;
+        Nothing => Done (gemvRaw trans alpha m x beta u yoff);
+      }
+    };
+  }
+}
+
+private fn gemvRaw[implicit a : Type, implicit b : Type](
+  trans : Bool,
+  alpha : Float,
+  m : Mat a,
+  x : Slice b,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  yoff : Int
+) -> Unique (Dense F32) {
+  match m {
+    MkMat aa aoff rows cols lda => match x {
+      MkSlice xa xoff _ =>
+        primDenseGemv (flag trans) rows cols alpha aa aoff lda xa xoff beta u yoff;
+    };
+  }
+}
+
+private fn flag(b : Bool) -> Int { if (b) { 1 } else { 0 } }
+
+-- `C <- alpha * op(A) op(B) + beta * C` (§7.1, §7.4): `op(A)` is `m x k`
+-- and `op(B)` is `k x n` (`ta`, `tb`: transposed), and `C` is the `m x n`
+-- matrix of `u` from `coff` with the row distance `ldc`. `ShapeMismatch`
+-- when the `k`s differ or `ldc < n`, `TooLarge` or `OutOfBounds` for `C`
+-- as for `mat`. When `beta` is 0, `C` is not read.
+fn gemm(
+  ta : Bool,
+  tb : Bool,
+  alpha : Float,
+  a : Mat F32,
+  b : Mat F32,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  coff : Int,
+  ldc : Int
+) -> Out F32 {
+  let m = opRows ta a;
+  let k = opCols ta a;
+  let k2 = opRows tb b;
+  let n = opCols tb b;
+  match lengthU u {
+    (u, len) => if (k /= k2) {
+      Failed ShapeMismatch u
+    } else {
+      match matIn len 1 coff m n ldc {
+        Just e => Failed e u;
+        Nothing => Done (gemmOrFail ta tb alpha a b beta u coff ldc);
+      }
+    };
+  }
+}
+
+fn gemmOrFail(
+  ta : Bool,
+  tb : Bool,
+  alpha : Float,
+  a : Mat F32,
+  b : Mat F32,
+  beta : Float,
+  lin u : Unique (Dense F32),
+  coff : Int,
+  ldc : Int
+) -> Unique (Dense F32) {
+  let m = opRows ta a;
+  let k = opCols ta a;
+  let k2 = opRows tb b;
+  let n = opCols tb b;
+  if (k == k2) {
+    match a {
+      MkMat aa aoff _ _ lda => match b {
+        MkMat ba boff _ _ ldb =>
+          primDenseGemm (flag ta) (flag tb) m n k alpha aa aoff lda ba boff ldb beta u coff ldc;
+      };
+    }
+  } else {
+    shapeMismatchOut u
+  }
+}
+
+-- The rows of `op(A)` (`A` transposed when `t`).
+private fn opRows[implicit a : Type](t : Bool, m : Mat a) -> Int {
+  if (t) { matCols m } else { matRows m }
+}
+
+-- The columns of `op(A)`.
+private fn opCols[implicit a : Type](t : Bool, m : Mat a) -> Int {
+  if (t) { matRows m } else { matCols m }
+}
 
 -- ---- C memory (for C and the GPU) ----
 
