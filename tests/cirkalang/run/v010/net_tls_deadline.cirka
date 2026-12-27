@@ -1,0 +1,113 @@
+-- syntax: v2
+-- skip-backend: interp
+-- requires: lib:ssl lib:crypto
+-- The deadline of the handshake (FEAT-0334, docs/design/20-net-http.md
+-- §12.3): `connectMs` bounds the TCP connection and the whole handshake,
+-- not each wait. The servers do not speak TLS and are written here: one
+-- accepts and says nothing; the other sends the head of a record that
+-- announces 16 KiB, then one byte every 100 ms. With a limit for each
+-- wait, the second would never run out (a byte comes well within each
+-- wait); with the deadline, both end with `Timeout AtConnect` after
+-- 500 ms. The time is not printed, only whether it was under 3 s.
+module Main;
+
+import Data.String as S;
+import Std.Async;
+import Std.Net;
+import Std.Net.Http as H;
+import Std.Net.Tls as T;
+import Std.Net.Url as U;
+import Std.Time (monotonic);
+
+fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
+
+fn holdOpen(lin s : TcpStream) -> IO () { recvTimeout s 1024 3000 (\s2, r => close s2) }
+
+fn dribble(lin s : TcpStream, left : Int) -> IO () {
+  if (left <= 0) {
+    close s
+  } else {
+    sendAll s "\0" (\s2, w => match w {
+      Ok _ => after 100 (dribble s2 (left - 1));
+      Err _ => close s2;
+    })
+  }
+}
+
+-- A handshake record (22) of TLS 1.2 (3, 3) of 16384 bytes (0x40, 0).
+fn startDribble(lin s : TcpStream) -> IO () {
+  sendAll s "\x16\x03\x03\x40\x00" (\s2, w => match w {
+    Ok _ => after 100 (dribble s2 40);
+    Err _ => close s2;
+  })
+}
+
+fn urlOf(text : String) -> U.Url {
+  match U.parse text {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+fn options() -> H.Options {
+  H.withConnectMs 500 (H.withDialers (T.dialersWith (T.withResolve "good.invalid" loopback T.defaultTlsOptions)) H.defaultOptions)
+}
+
+fn describe(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp);
+    Err e => show e;
+  }
+}
+
+fn report(
+  erased clk : Cap Clock,
+  label : String,
+  t0 : Int,
+  r : Result H.HttpError H.Response,
+  next : IO ()
+) -> IO () do {
+  t1 <- monotonic clk;
+  putStrLn (label ++ ": " ++ describe r ++ ", within 3 s: " ++ show (t1 - t0 < 3000000000));
+  next
+}
+
+fn timed(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  label : String,
+  port : Int,
+  next : IO ()
+) -> IO () do {
+  t0 <- monotonic clk;
+  H.fetch net clk options (H.getRequest (urlOf ("https://good.invalid:" ++ show port ++ "/"))) (\r =>
+    report clk label t0 r next)
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () {
+  runLoop (do {
+    a <- listen net loopback 0;
+    match a {
+      Ok la => do {
+        (la, pSilent) <- listenerPort la;
+        serve la holdOpen;
+        b <- listen net loopback 0;
+        match b {
+          Ok lb => do {
+            (lb, pSlow) <- listenerPort lb;
+            serve lb startDribble;
+            timed net clk "silent" pSilent (timed net clk "one byte at a time" pSlow stopLoop)
+          };
+          Err e => do {
+            putStrLn ("listen failed: " ++ show e);
+            stopLoop
+          };
+        }
+      };
+      Err e => do {
+        putStrLn ("listen failed: " ++ show e);
+        stopLoop
+      };
+    }
+  })
+}

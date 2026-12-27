@@ -1,0 +1,9 @@
+get with the test authority: 200 "hello tls"
+get with the authority from a file: 200 "hello tls"
+chunked: 200 "hello tls"
+close-delimited with close_notify: 200 "hello tls"
+a large body: 200 1048580 bytes, intact
+a large request: 200 "1048580 ok"
+TLS 1.2 only: 200 "hello tls"
+record: 105 bytes in reads of 7, all r
+handshakes: 8

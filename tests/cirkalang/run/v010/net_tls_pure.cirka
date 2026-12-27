@@ -1,0 +1,96 @@
+-- syntax: v2
+-- requires: lib:ssl lib:crypto
+-- The parts of Std.Net.Tls that need no network (FEAT-0334,
+-- docs/design/20-net-http.md §12.4, §12.5 and §12.8): IP literals, the
+-- host names refused before connecting, the numbers of `TransportError`,
+-- how a failure is read (the library of an error is checked before its
+-- reason) and how `HttpError` shows an error of TLS. The program links
+-- libssl, so the interpreter also opens it.
+module Main;
+
+import Data.String as S;
+import Std.IO (IOError, MkIOError, errorCode);
+import Std.Net.Conn;
+import Std.Net.Http as H;
+import Std.Net.Tls as T;
+
+fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
+
+-- An error of the queue of OpenSSL 3: a library and a reason.
+fn queued(lib : Int, reason : Int) -> Int { lib * 8388608 + reason }
+
+fn ssl(reason : Int) -> Int { queued 20 reason }
+
+fn named(e : IOError) -> String {
+  match transportErrorOf e {
+    Just t => show t;
+    Nothing => "errno " ++ show (errorCode e);
+  }
+}
+
+fn failures() -> List TransportError {
+  [
+    CertUntrusted,
+    CertExpired,
+    CertNotYetValid,
+    CertInvalid 5,
+    HostMismatch,
+    ProtocolRefused,
+    PeerAlert 40,
+    HandshakeFailed,
+    BadTrustAnchor,
+    TlsFailure
+  ]
+}
+
+fn roundTrip(ts : List TransportError) -> IO () {
+  match ts {
+    Nil => pure ();
+    t :: rest => do {
+      putStrLn (show t ++ " " ++ show (errorCode (transportError t)) ++ " " ++ show (transportErrorOf (transportError t) == Just t));
+      roundTrip rest
+    };
+  }
+}
+
+fn ip(host : String, label : String) -> IO () { putStrLn ("ip " ++ label ++ ": " ++ show (T.isIpLiteral host)) }
+
+fn allowed(host : String, label : String) -> IO () {
+  putStrLn ("allowed " ++ label ++ ": " ++ show (T.hostAllowed host))
+}
+
+fn failure(label : String, e : IOError) -> IO () { putStrLn ("failure " ++ label ++ ": " ++ named e) }
+
+fn main() -> IO () do {
+  ip loopback "loopback";
+  ip "::1" "::1";
+  ip "good.invalid" "good.invalid";
+  ip "1.2.3" "1.2.3";
+  ip (S.intercalate "." ["300", "1", "1", "1"]) "300.1.1.1";
+  allowed "" "empty";
+  allowed "good.invalid" "good.invalid";
+  allowed ".a.invalid" ".a.invalid";
+  allowed "a b" "a space";
+  allowed "a\tb" "a tab";
+  allowed "a\0b" "a NUL";
+  allowed "caf\u{e9}.invalid" "non-ASCII";
+  roundTrip failures;
+  putStrLn ("out of range: " ++ show (errorCode (transportError (CertInvalid 5000))));
+  putStrLn ("an errno: " ++ named (MkIOError 32));
+  failure "expired" (T.failureOf 1 10 0 True);
+  failure "name" (T.failureOf 1 62 (ssl 134) True);
+  failure "version" (T.failureOf 1 0 (ssl 1070) True);
+  failure "another library" (T.failureOf 1 0 (queued 9 1070) True);
+  failure "another library, after the handshake" (T.failureOf 1 0 (queued 9 1070) False);
+  failure "alert" (T.failureOf 1 0 (ssl 1040) True);
+  failure "end without close_notify" (T.failureOf 5 0 0 False);
+  failure "unexpected end" (T.failureOf 1 0 (ssl 294) False);
+  failure "system" (T.failureOf 1 0 (2147483648 + 5) False);
+  failure "closed in the handshake" (T.failureOf 5 0 0 True);
+  failure "another reason" (T.failureOf 1 0 (ssl 999) True);
+  putStrLn (show (H.Io (transportError CertExpired)));
+  putStrLn (show (H.Io (transportError (PeerAlert 40))));
+  putStrLn (show (Just (H.Io (transportError CertExpired))));
+  putStrLn (show (H.Timeout H.AtConnect));
+  putStrLn (show (H.BadRequest "x"))
+}

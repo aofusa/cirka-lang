@@ -1,0 +1,161 @@
+-- syntax: v2
+-- skip-backend: interp
+-- requires: lib:ssl lib:crypto
+-- Two TLS connections at once on one event loop (FEAT-0334,
+-- docs/design/20-net-http.md §12.3 and §12.11): while one server keeps
+-- failing verification (an expired certificate, 8 attempts one after the
+-- other), the other sends a large body in slow pieces. The large body
+-- arrives intact, and every failed attempt gives the same
+-- `TransportError`: the error queue of OpenSSL is read before any wait,
+-- so the other connection cannot change what an error was read as.
+module Main;
+
+import Data.String as S;
+import Foreign;
+import Std.Async;
+import Std.Net.Http as H;
+import Std.Net.Tls as T;
+import Std.Net.Url as U;
+import Std.Thread (MVar, newMVar, takeMVar, putMVar, readMVar);
+
+extern "C" {
+  fn tls_test_init() -> IO CInt;
+  fn tls_test_ca_pem() -> IO (Ptr CChar);
+  fn tls_test_serve(CInt, CInt, CInt, CInt) -> IO CInt;
+  fn tls_test_join() -> IO CInt;
+  fn tls_test_finish() -> IO ();
+}
+
+fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
+
+fn bigBody() -> String { S.replicate 40330 "abcdefghijklmnopqrstuvwxyz" }
+
+fn urlOf(text : String) -> U.Url {
+  match U.parse text {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+fn at(port : Int) -> H.Request { H.getRequest (urlOf ("https://good.invalid:" ++ show port ++ "/")) }
+
+fn options(pem : String) -> H.Options {
+  H.withDialers (T.dialersWith (T.withResolve "good.invalid" loopback (T.withCaPem pem T.defaultTlsOptions))) (
+    H.withTotalMs 20000 H.defaultOptions
+  )
+}
+
+fn describe(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => if (H.respBody resp == bigBody) {
+      show (H.respStatus resp) ++ " intact"
+    } else {
+      show (H.respStatus resp) ++ " damaged (" ++ show (strLength (H.respBody resp)) ++ " bytes)"
+    };
+    Err e => show e;
+  }
+}
+
+fn allSame(x : String, xs : List String) -> Bool {
+  match xs {
+    Nil => True;
+    y :: rest => if (x == y) { allSame x rest } else { False };
+  }
+}
+
+fn summary(xs : List String) -> String {
+  match xs {
+    Nil => "none";
+    x :: rest => if (allSame x rest) {
+      show (Prelude.length xs) ++ " times " ++ x
+    } else {
+      S.intercalate ", " xs
+    };
+  }
+}
+
+-- The lines of the two sides, and how many sides are still running.
+data Board { MkBoard (MVar String) (MVar String) (MVar Int); }
+
+fn finishSide(b : Board) -> IO () {
+  match b {
+    MkBoard big failed left => do {
+      n <- takeMVar left;
+      putMVar left (n - 1);
+      if (n - 1 > 0) {
+        pure ()
+      } else do {
+        a <- readMVar big;
+        f <- readMVar failed;
+        putStrLn ("large body: " ++ a);
+        putStrLn ("expired: " ++ f);
+        stopLoop
+      }
+    };
+  }
+}
+
+fn setLine(m : MVar String, line : String) -> IO () do {
+  _old <- takeMVar m;
+  putMVar m line
+}
+
+fn bigSide(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  pem : String,
+  port : Int,
+  b : Board
+) -> IO () {
+  H.fetch net clk (options pem) (at port) (\r => match b {
+    MkBoard big _ _ => do {
+      setLine big (describe r);
+      finishSide b
+    };
+  })
+}
+
+fn failingSide(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  pem : String,
+  port : Int,
+  n : Int,
+  acc : List String,
+  b : Board
+) -> IO () {
+  if (n <= 0) {
+    match b {
+      MkBoard _ failed _ => setLine failed (summary acc) >> finishSide b;
+    }
+  } else {
+    H.fetch net clk (options pem) (at port) (\r => failingSide net clk pem port (n - 1) (describe r :: acc) b)
+  }
+}
+
+fn run(erased net : Cap Network, erased clk : Cap Clock) -> IO () do {
+  pemPtr <- tls_test_ca_pem;
+  pem <- peekCString pemPtr;
+  pBig <- tls_test_serve (MkCInt 4) (MkCInt 0) (MkCInt 0) (MkCInt 1);
+  pExpired <- tls_test_serve (MkCInt 0) (MkCInt 2) (MkCInt 0) (MkCInt 8);
+  big <- newMVar "";
+  failed <- newMVar "";
+  left <- newMVar 2;
+  let b = MkBoard big failed left;
+  runLoop (do {
+    bigSide net clk pem (fromCInt pBig) b;
+    failingSide net clk pem (fromCInt pExpired) 8 Nil b
+  });
+  n <- tls_test_join;
+  putStrLn ("handshakes: " ++ show (fromCInt n))
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  ready <- tls_test_init;
+  if (fromCInt ready == 0) {
+    run net clk
+  } else {
+    putStrLn "the certificates could not be made"
+  };
+  tls_test_finish
+}

@@ -1,0 +1,13 @@
+expired: Io CertExpired
+not yet valid: Io CertNotYetValid
+another name: Io HostMismatch
+self-signed: Io CertUntrusted
+the system authorities only: Io CertUntrusted
+an IP address in the certificate: 200 "hello tls"
+a name-only certificate reached by IP: Io HostMismatch
+a certificate with only a common name: Io HostMismatch
+name "": Io HostMismatch
+name ".": Io HostMismatch
+name ".a.invalid": Io HostMismatch
+a PEM whose second certificate is broken: Io BadTrustAnchor
+handshakes: 1

@@ -1,0 +1,40 @@
+ip loopback: True
+ip ::1: True
+ip good.invalid: False
+ip 1.2.3: False
+ip 300.1.1.1: False
+allowed empty: False
+allowed good.invalid: True
+allowed .a.invalid: False
+allowed a space: False
+allowed a tab: False
+allowed a NUL: False
+allowed non-ASCII: False
+CertUntrusted 1000001 True
+CertExpired 1000002 True
+CertNotYetValid 1000003 True
+CertInvalid 5 1000105 True
+HostMismatch 1000004 True
+ProtocolRefused 1000005 True
+PeerAlert 40 1001040 True
+HandshakeFailed 1000006 True
+BadTrustAnchor 1000007 True
+TlsFailure 1000008 True
+out of range: 1000008
+an errno: errno 32
+failure expired: CertExpired
+failure name: HostMismatch
+failure version: ProtocolRefused
+failure another library: HandshakeFailed
+failure another library, after the handshake: TlsFailure
+failure alert: PeerAlert 40
+failure end without close_notify: errno 71
+failure unexpected end: errno 71
+failure system: TlsFailure
+failure closed in the handshake: HandshakeFailed
+failure another reason: HandshakeFailed
+Io CertExpired
+Io (PeerAlert 40)
+Just (Io CertExpired)
+Timeout AtConnect
+BadRequest "x"

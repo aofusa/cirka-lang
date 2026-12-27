@@ -589,6 +589,7 @@ transportErrorOf : IOError -> Maybe TransportError
 | `net_tls_deadline.cirka` | 受け付けて黙る相手 (`Timeout Connect`)、**偽のレコードの頭を 100 ms ごとに 1 バイト送る相手に `connectMs` 500 で `Timeout Connect` になり、かかった時間が 3 秒未満** (待ち 1 回ごとの期限なら、1 バイトずつ届くので止まらない。時間は印字せず真偽だけを出す) | ネイティブだけ |
 | `cirkalang_tls_link_scope` (Rust) | §12.9 | ネイティブ (Linux) |
 
+- 実装での置き場所: `net_tls_protocol` の 2 つは `net_tls_close` (TLS 1.1) と `net_tls_basic` (TLS 1.2 だけ) に、`net_tls_names` の内容は `net_tls_verify` に、`net_tls_concurrent` の「本体を読み切らずに応答して閉じる」は `net_tls_close` に入れた。C の補助の本体は `net_tls_server.h` 1 つで、各試験の `net_tls_<名前>.c` はそれを `#include` するだけ。
 - ネイティブだけの理由: socket とイベントループは MIR のインタプリタが動かさない (§10 と同じ `-- skip-backend: interp`)。C の補助のスレッドも同じ。
 - 出力は決定的にする: アドレス・port・時刻・OpenSSL の誤りの文字列・errno の数値を出さない。誤りは `TransportError` の `show` か `HttpError` の構築子の名前で出す。
 - valgrind: OpenSSL 3 は終了時に `OPENSSL_cleanup` で大域の領域を解放する。libcrypto の中の誤りの報告が出た場合は、試験を飛ばさず、補助の側の問題か OpenSSL の既知の報告かを調べて報告する (抑制のファイルは足さない)。

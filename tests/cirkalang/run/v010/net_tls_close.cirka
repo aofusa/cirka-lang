@@ -1,0 +1,174 @@
+-- syntax: v2
+-- skip-backend: interp
+-- requires: lib:ssl lib:crypto
+-- How TLS connections end (FEAT-0334, docs/design/20-net-http.md §12.7
+-- and §12.11): a close-delimited body cut without `close_notify` is
+-- `Truncated`; a body of known length read in full is not, even without
+-- `close_notify`; a server that hangs up after the handshake makes a large
+-- request fail with an error, not stop the program with SIGPIPE; a server
+-- that answers 413 without reading the request body and closes is still
+-- read (docs/design/20-net-http.md §8.1); a server of TLS 1.1 only is
+-- refused. The OpenSSL of the image may refuse TLS 1.1 by its own
+-- defaults, so that case does not prove that the minimum version is set:
+-- that is checked by the result of `SSL_CTX_ctrl` (0 is `TlsFailure`).
+-- Last, closing a connection twice (taken apart by hand) frees it once.
+module Main;
+
+import Data.String as S;
+import Foreign;
+import Std.Async;
+import Std.IO (errorCode);
+import Std.Net.Conn;
+import Std.Net.Http as H;
+import Std.Net.Tls as T;
+import Std.Net.Url as U;
+
+extern "C" {
+  fn tls_test_init() -> IO CInt;
+  fn tls_test_ca_pem() -> IO (Ptr CChar);
+  fn tls_test_serve(CInt, CInt, CInt, CInt) -> IO CInt;
+  fn tls_test_join() -> IO CInt;
+  fn tls_test_finish() -> IO ();
+}
+
+-- The modes of net_tls_server.h (all with the certificate for
+-- good.invalid).
+fn modeLength() -> Int { 0 }
+
+fn modeCut() -> Int { 3 }
+
+fn modeHangUp() -> Int { 6 }
+
+fn modeEarly() -> Int { 7 }
+
+fn modeLengthNoNotify() -> Int { 9 }
+
+fn serve(mode : Int, versions : Int) -> IO Int do {
+  p <- tls_test_serve (MkCInt mode) (MkCInt 0) (MkCInt versions) (MkCInt 1);
+  pure (fromCInt p)
+}
+
+fn loopback() -> String { S.intercalate "." ["127", "0", "0", "1"] }
+
+fn urlOf(text : String) -> U.Url {
+  match U.parse text {
+    Ok u => u;
+    Err _ => U.MkUrl Nothing Nothing Nothing Nothing "" Nothing Nothing;
+  }
+}
+
+fn at(port : Int) -> U.Url { urlOf ("https://good.invalid:" ++ show port ++ "/") }
+
+fn trusting(pem : String) -> T.TlsOptions {
+  T.withResolve "good.invalid" loopback (T.withCaPem pem T.defaultTlsOptions)
+}
+
+fn options(pem : String) -> H.Options {
+  H.withDialers (T.dialersWith (trusting pem)) (H.withTotalMs 20000 H.defaultOptions)
+}
+
+fn errorText(e : H.HttpError) -> String {
+  match e {
+    H.Io x => if (errorCode x == 32 || errorCode x == 104) { "reset or broken pipe" } else { show e };
+    _ => show e;
+  }
+}
+
+fn describe(r : Result H.HttpError H.Response) -> String {
+  match r {
+    Ok resp => show (H.respStatus resp) ++ " " ++ show (H.respBody resp);
+    Err e => errorText e;
+  }
+}
+
+fn step(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  label : String,
+  pem : String,
+  req : H.Request,
+  next : IO ()
+) -> IO () {
+  H.fetch net clk (options pem) req (\r => do {
+    putStrLn (label ++ ": " ++ describe r);
+    next
+  })
+}
+
+-- Closes with the table of operations twice.
+fn closeTwice(lin c : Conn, next : IO ()) -> IO () {
+  match c {
+    MkConn sock ses ops => match ops {
+      MkOps _ _ cls => do {
+        cls sock ses;
+        cls sock ses;
+        putStrLn "closed twice";
+        next
+      };
+    };
+  }
+}
+
+fn twice(
+  erased net : Cap Network,
+  erased clk : Cap Clock,
+  pem : String,
+  port : Int,
+  next : IO ()
+) -> IO () {
+  dial net clk (T.dialer (trusting pem)) "good.invalid" port 5000 (\r => match r {
+    Ok c => closeTwice c next;
+    Err e => do {
+      putStrLn ("close twice: " ++ show (H.Io e));
+      next
+    };
+  })
+}
+
+data Ports { MkPorts Int Int Int Int Int Int; }
+
+fn cases(erased net : Cap Network, erased clk : Cap Clock, pem : String, ps : Ports) -> IO () {
+  match ps {
+    MkPorts pCut pKnown pHangUp pEarly pOld pTwice =>
+      step net clk "close-delimited, cut without close_notify" pem (H.getRequest (at pCut)) (
+        step net clk "Content-Length read, no close_notify" pem (H.getRequest (at pKnown)) (
+          step net clk "a large request to a server that hung up" pem (H.postRequest (at pHangUp) (S.replicate 8 (S.replicate 1048576 "x"))) (
+            step net clk "413 before the body is read" pem (H.postRequest (at pEarly) (S.replicate 16384 "y")) (
+              step net clk "TLS 1.1 only" pem (H.getRequest (at pOld)) (
+                twice net clk pem pTwice stopLoop
+              )
+            )
+          )
+        )
+      );
+  }
+}
+
+fn servers() -> IO Ports do {
+  pCut <- serve modeCut 0;
+  pKnown <- serve modeLengthNoNotify 0;
+  pHangUp <- serve modeHangUp 0;
+  pEarly <- serve modeEarly 0;
+  pOld <- serve modeLength 11;
+  pTwice <- serve modeLength 0;
+  pure (MkPorts pCut pKnown pHangUp pEarly pOld pTwice)
+}
+
+fn run(erased net : Cap Network, erased clk : Cap Clock) -> IO () do {
+  pemPtr <- tls_test_ca_pem;
+  pem <- peekCString pemPtr;
+  ps <- servers;
+  runLoop (cases net clk pem ps);
+  n <- tls_test_join;
+  putStrLn ("handshakes: " ++ show (fromCInt n))
+}
+
+fn main(net : Cap Network, clk : Cap Clock) -> IO () do {
+  ready <- tls_test_init;
+  if (fromCInt ready == 0) {
+    run net clk
+  } else {
+    putStrLn "the certificates could not be made"
+  };
+  tls_test_finish
+}
