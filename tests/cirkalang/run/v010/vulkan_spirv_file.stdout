@@ -1,0 +1,9 @@
+0 bytes: not SPIR-V code
+16 bytes: not SPIR-V code
+22 bytes: not SPIR-V code
+4095 bytes: not SPIR-V code
+4096 bytes: SPIR-V code
+4097 bytes: not SPIR-V code
+4100 bytes: SPIR-V code
+4096 bytes, a wrong magic number: not SPIR-V code
+a directory: not SPIR-V code

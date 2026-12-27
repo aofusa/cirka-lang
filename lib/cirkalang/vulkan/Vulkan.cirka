@@ -50,9 +50,9 @@ private extern "C" {
   fn memset(Ptr (), CInt, CSize) -> IO (Ptr ());
   fn fopen(Ptr CChar, Ptr CChar) -> IO (Ptr ());
   fn fread(Ptr (), CSize, CSize, Ptr ()) -> IO CSize;
-  fn fseek(Ptr (), CLong, CInt) -> IO CInt;
-  fn ftell(Ptr ()) -> IO CLong;
+  fn ferror(Ptr ()) -> IO CInt;
   fn fclose(Ptr ()) -> IO CInt;
+  fn realloc(Ptr (), CSize) -> IO (Ptr ());
 }
 
 -- ---- errors and computations ----
@@ -1396,46 +1396,88 @@ private fn openSpirv(
   if (isNull f) { pure (Err (Invalid ("cannot open " ++ path))) } else { readOpen path f }
 }
 
+-- The largest SPIR-V file read (256 MiB).
+private fn spirvLimit() -> Int { 268435456 }
+
+-- The file is read up to one byte more than the limit, so a longer one is
+-- seen without reading all of it.
 private fn readOpen(path : String, f : Ptr ()) -> IO (Result VkError Shader) do {
-  n <- fileLength f;
-  r <- if (n < 20 || n % 4 /= 0 || n > 268435456) {
+  got <- readToEnd f (spirvLimit + 1);
+  _done <- fclose f;
+  shaderOf path got
+}
+
+-- A file that gives an error before its first byte (a directory opens,
+-- but cannot be read) is not SPIR-V code, as one whose size could not be
+-- measured was; an error after some bytes is a read error.
+private fn shaderOf(path : String, x1 : Got) -> IO (Result VkError Shader) {
+  match x1 {
+    GotAll p n => checkWords path p n;
+    GotError n => pure (Err (if (n == 0) { notSpirv path } else { cannotRead path }));
+    GotNoMemory => pure (Err (cannotRead path));
+  }
+}
+
+private fn cannotRead(path : String) -> VkError { Invalid ("cannot read " ++ path) }
+
+-- The `n` bytes at `p` as SPIR-V words; `p` is freed afterwards.
+private fn checkWords(path : String, p : Ptr CUInt, n : Int) -> IO (Result VkError Shader) do {
+  r <- if (n < 20 || n % 4 /= 0 || n > spirvLimit) {
     pure (Err (notSpirv path))
   } else {
-    bracketBytes n (\p => readWords path f n p)
+    wordsAt path n p
   };
-  _done <- fclose f;
-  pure r
-}
-
--- The length of the open file `f` (-1 when it has none), which is then
--- read from its start.
-private fn fileLength(f : Ptr ()) -> IO Int do {
-  e <- fseek f (MkCLong 0) (MkCInt 2);
-  n <- ftell f;
-  b <- fseek f (MkCLong 0) (MkCInt 0);
-  pure (if (fromCInt e /= 0 || fromCInt b /= 0) { 0 - 1 } else { fromCLong n })
-}
-
--- `k` with `n` bytes of C memory, freed afterwards.
-private fn bracketBytes[implicit b : Type](n : Int, k : Ptr CUInt -> IO b) -> IO b do {
-  p <- mallocBytes n;
-  r <- k p;
   _done <- freeBytes p;
   pure r
 }
 
-private fn readWords(
-  path : String,
-  f : Ptr (),
-  n : Int,
-  p : Ptr CUInt
-) -> IO (Result VkError Shader) do {
-  got <- fread (castPtr p) (MkCSize 1) (MkCSize n) f;
-  if (fromCSize got /= n) {
-    pure (Err (Invalid ("cannot read " ++ path)))
+-- What reading a file to its end gave (`readToEnd`): its bytes at an
+-- address that the caller frees, and their number; or an error after the
+-- number of bytes read; or no memory for the buffer. The failures have
+-- freed the buffer.
+private data Got { GotAll (Ptr CUInt) Int; GotError Int; GotNoMemory; }
+
+-- The size of the buffer at first, and of the first `fread`.
+private fn chunkBytes() -> Int { 4096 }
+
+-- Reads the open file `f` to its end, but stops at `limit` bytes. The
+-- file is not measured with `fseek` and `ftell`, whose C `long` has 32
+-- bits on Windows (08-ffi.md §7.5, FEAT-1049): each `fread` asks for the
+-- room left in the buffer, which doubles when it is full. `fread` gives
+-- fewer bytes than asked at the end and at an error, and `ferror` tells
+-- them apart, so an error is never taken for the end.
+private fn readToEnd(f : Ptr (), limit : Int) -> IO Got do {
+  p <- mallocBytes chunkBytes;
+  if (isNull p) { pure GotNoMemory } else { readMore f limit p chunkBytes 0 }
+}
+
+-- `p` holds `cap` bytes (at most `limit`), of which `n` are read.
+private fn readMore(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got {
+  if (n == limit) {
+    pure (GotAll p n)
+  } else if (n == cap) {
+    grow f limit p (min (cap * 2) limit) n
   } else {
-    wordsAt path n p
+    readChunk f limit p cap n
   }
+}
+
+-- The buffer grown to `cap` bytes; freed when it cannot grow.
+private fn grow(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got do {
+  q <- realloc (castPtr p) (MkCSize cap);
+  if (isNull q) { freeBytes p >> pure GotNoMemory } else { readMore f limit (castPtr q) cap n }
+}
+
+private fn readChunk(f : Ptr (), limit : Int, p : Ptr CUInt, cap : Int, n : Int) -> IO Got do {
+  got <- fread (plusPtr p n) (MkCSize 1) (MkCSize (cap - n)) f;
+  let k = fromCSize got;
+  if (k == cap - n) { readMore f limit p cap cap } else { endOfFile f p (n + k) }
+}
+
+-- After a short `fread`: the end of the file, or an error.
+private fn endOfFile(f : Ptr (), p : Ptr CUInt, n : Int) -> IO Got do {
+  e <- ferror f;
+  if (fromCInt e == 0) { pure (GotAll p n) } else { freeBytes p >> pure (GotError n) }
 }
 
 private fn wordsAt(path : String, n : Int, p : Ptr CUInt) -> IO (Result VkError Shader) do {

@@ -1,0 +1,8 @@
+0 bytes: 0 read, the same: True
+1 bytes: 1 read, the same: True
+19 bytes: 19 read, the same: True
+4095 bytes: 4095 read, the same: True
+4096 bytes: 4096 read, the same: True
+4097 bytes: 4097 read, the same: True
+8193 bytes: 8193 read, the same: True
+a directory: cannot read it
