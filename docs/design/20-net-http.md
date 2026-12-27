@@ -75,10 +75,10 @@ effectivePort : Url -> Maybe Int                      -- port があればそれ
 - `normalize` は RFC 3986 §6.2.2 と §6.2.3 を、**この順序で** 行う:
   1. `unreserved` のパーセント符号化を戻す (`%41` は `A`、`%2E%2E` は `..`、`%7e` は `~`)。残るパーセント符号の 16 進は大文字にする。
   2. scheme と reg-name・IPv6 の 16 進を小文字にする (host は 1 の後なので、`%41` が戻した `A` も小文字になる)。
-  3. dot segment を消す (§5.2.4)。1 の後なので、`/a/b/%2E%2E/c` は `/a/c` になる (符号化された `..` も dot segment として扱う。`resolve` は復号しないので、`resolve` が作った `%2E%2E` は、後で `normalize` するまで dot segment ではない)。
+  3. dot segment を消す (§5.2.4)。1 の後なので、`/a/b/%2E%2E/c` は `/a/c` になる (符号化された `..` も dot segment として扱う。`resolve` は復号しないので、`resolve` が作った `%2E%2E` は、後で `normalize` するまで dot segment ではない)。**ただし、scheme も authority もなく、path が `/` で始まらない相対参照 (`../g`・`./a:b`・`a/../../g`) には、この手順をしない。** §5.2.4 の手順は先頭の `../` を捨てるので、`../g` が `g` になって別の場所を指す。基になる URL がなければ dot segment の意味が決まらないので、相対参照はそのまま残す (`./a:b` もそのままなので、`a:b` と読み戻されて scheme になることもない)。
   4. `http`・`https` の既定の port を省き、authority があって path が空なら `/` にする。
-  5. **scheme も authority もない相対参照で、path の最初の segment が `:` を含むとき、先頭に `./` を付ける** (`./a:b` は 3 で `a:b` になるが、そのまま印字すると scheme `a` と読み戻される。`./` を残す)。同じ理由で、authority がなく path が `//` で始まるなら、path は `/.` を付けて印字される (上)。
-  query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`./a:b`・`a:/.//x`。
+  この規則で `resolve base (normalize r)` と `normalize (resolve base r)` は等しい (`resolve` が dot segment を消し、`normalize` の 1 の復号は `resolve` の前でも後でも同じ結果になる)。同じ理由で、authority がなく path が `//` で始まる値は、path に `/.` を付けて印字される (上)。
+  query・fragment は触らない。テスト: `%41`・`%2E%2E`・`%2e`・`a:/.//x`、`normalize` が `../g`・`./a:b`・`a/../../g` を変えないこと、`resolve base (normalize r) == normalize (resolve base r)` (§5.4 の例の `r` すべてと `x/%2E%2E/y`)。
 
 ### 2.5 相対参照の解決
 
@@ -143,7 +143,7 @@ readBody : Reader -> Body -> ... -> (Maybe String, Body, Reader)          -- 次
 | 枠組みと接続のヘッダ | 利用者が次のヘッダを書けば誤り (枠組みと接続はクライアントが決める): `Content-Length`・`Transfer-Encoding`・**`Connection`・`Upgrade`・`Expect`・`TE`・`Trailer`・`Keep-Alive`・`Proxy-Connection`**。`Connection: keep-alive` は、送る `Connection: close` と食い違う |
 | `Host` | 利用者が書いた `Host` は 1 つまで。**2 つ以上は誤り** |
 | メソッド | **`CONNECT` は誤り** (2xx の応答の枠組みが別の規則になる)。そのほかの `token` は通す |
-| host の名前 | `HostName` の host は、**最後のラベルが数字だけ** (`01.2.3.4`・`2130706433`・`127.1`)、**最後のラベルが `0x` か `0X` で始まる** (`0x7f.1`)、**`%` を含む**、**空** のものを誤りにする (`BadRequest "host"`)。`getaddrinfo` は数字だけの最後のラベルを 8 進・10 進・16 進の IPv4 と読み替えるので、URL の解析 (§2.3) の「読み替えない」が接続のところで破れる。`%` を含む名前は、符号化されたまま DNS と `Host` に届く。`HostV4` (RFC の `dec-octet` の 4 個) と `HostV6` はそのまま通す。リダイレクトの `Location` の host にも同じ検査をかける |
+| host の名前 | `HostName` の host は、**末尾の `.` を 1 つ取った後の** 最後のラベルが **数字だけ** (`01.2.3.4`・`2130706433`・`127.1`・`127.1.`)、同じく最後のラベルが **`0x` か `0X` で始まる** (`0x7f.1`)、**`%` を含む**、**空** のものを誤りにする (`BadRequest "host"`)。`getaddrinfo` は数字だけの最後のラベルを 8 進・10 進・16 進の IPv4 と読み替えるので、URL の解析 (§2.3) の「読み替えない」が接続のところで破れる。`%` を含む名前は、符号化されたまま DNS と `Host` に届く。`HostV4` (RFC の `dec-octet` の 4 個) と `HostV6` はそのまま通す。リダイレクトの `Location` の host にも同じ検査をかける |
 
 - 検査を `Url.parse` だけに任せない理由: `Url` の構築子が公開されており、`Location` の値はサーバが決める (敵対的な入力) ので、送る直前の 1 か所で検査すれば、要求の分割 (request splitting) の道が構造的にふさがる。
 - クライアントが足すヘッダ: `Host` (host と、既定でない port のとき `:port`。IPv6 は `[::1]:8080`)、`Connection: close`、`User-Agent` (利用者が書かなければ `cirkalang-http/0.1`)。`Host` を利用者が書いていればそれを使う (リダイレクトでは使わない、§7)。
@@ -181,7 +181,7 @@ readBody : Reader -> Body -> ... -> (Maybe String, Body, Reader)          -- 次
 - 上限の比較は **足し算でなく引き算** で行う: 読んだ本体が `received` バイトのとき `size > maxBody - received` なら、データを読む前に `BodyTooLarge` (`received + size` を作らない。`maxBody` が 0 以上で `received <= maxBody` は不変)。
 - 拡張 (`;` から行末まで) は **読み飛ばす** (中身を検査しない)。行の長さは `maxLine` (§6) までで、超えれば `BadChunk`。サイズと `;` の間の SP・HTAB は許す。
 - データの後は CRLF でなければ `BadChunk`。データの途中で流れが終われば `Truncated`。
-- **枠組みのバイトの総量に上限を置く。** チャンクの大きさの行 (拡張を含む)・データの後の CRLF・最後のチャンクの行の合計 (トレーラは別の予算、§5.4) を数え、`64 KiB + received` (`received` は受け取った本体のバイト数) を超えたら `BadChunk`。上限がないと、1 バイトのチャンクごとに 8 KiB の拡張をつける相手に、`maxBody` が 16 MiB でも約 128 GiB を読まされ、約 1600 万個の断片を持たされる。この上限なら、読む量は本体の高々 2 倍 + 64 KiB で、1 バイトのチャンクでも 約 1 万 3 千個で止まる。
+- **枠組みのバイトの総量に上限を置く。** 各チャンクについて、チャンクの大きさの行 (拡張を含む)・データの後の CRLF・最後のチャンクの行の枠組みのバイト (トレーラは別の予算、§5.4) のうち **最初の 16 バイトは数えず、超えた分だけ** を予算に足す。予算の合計が `64 KiB + received` (`received` は受け取った本体のバイト数) を超えたら `BadChunk`。1〜4 バイトのチャンクを流すサーバ (枠組みは 5〜8 バイト) は、超過が 0 なので通る。上限がないと、1 バイトのチャンクごとに 8 KiB の拡張をつける相手に、`maxBody` が 16 MiB でも約 128 GiB を読まされ、約 1600 万個の断片を持たされる。この上限なら、拡張を長くつけたチャンクは、8 KiB の拡張なら 約 8 個で止まる。16 バイトまでの枠組みは数えないが、どのチャンクも本体を 1 バイト以上運ぶ (大きさ 0 は最後) ので、読む量は `maxBody` の 17 倍 + 64 KiB (約 270 MiB) までで、無限には読まされない。
 - **小さな断片は、集めてからリストに入れる。** データを「保留の `String`」に足し、4 KiB に達したら 1 つの断片としてリストに移す (リストの長さは `maxBody / 4 KiB` + 1 以下)。保留は 4 KiB で止まるので、足す費用は 1 回 `O(4 KiB)` である。
 
 ### 5.4 トレーラ
