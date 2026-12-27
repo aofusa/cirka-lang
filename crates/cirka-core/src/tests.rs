@@ -4693,3 +4693,128 @@ fn lifted_loops_keep_room_for_small_copies() {
         assert!(!e.contains("Bool"), "{}: {e}", b.name);
     }
 }
+
+// ---- BUG-0284: a lifted local named like a worker ----
+
+/// The ticket's program: `g` is strict in its boxed argument and has a
+/// local loop named `LOCAL`, which captures nothing and is lifted. `g`
+/// calls itself, so it is a loop breaker: it is not inlined into `main`
+/// before lambda lifting, and is lifted from and split as itself.
+fn lifted_like_worker(local: &str) -> String {
+    format!(
+        "{STRICT_INT}(extern arg () Int#)
+         (def g (-> Int Int#)
+           (lam ((x Int))
+             (case x (xb Int) Int#
+               ((I# v)
+                (case v (vv Int#) Int#
+                  (0 (letrec (({local} (-> Int# Int#)
+                                (lam ((k Int#))
+                                  (case k (kk Int#) Int# (0 0) (_ ({local} (prim sub k 1)))))))
+                       (prim add ({local} 7) ({local} 1))))
+                  (_ (g (con I# () (prim sub v 1)))))))))
+         (def main Int# (prim add (g (con I# () (extern arg))) (g (con I# () 2))))"
+    )
+}
+
+#[test]
+fn opt_splits_a_function_whose_lifted_local_is_named_like_a_worker() {
+    // Lifted as `g$w`, the loop made `g` pass for a wrapper already split,
+    // and `g` kept its box (BUG-0284). Only `w` fails without the fix
+    // here: with `c`, `g` is split all the same (the loop has no product
+    // result for CPR), and `io` is a guard only, as `io_arity` runs before
+    // lambda lifting and `io::is_wrapper` also checks the body. The `c`
+    // case of CPR is `opt_splits_the_product_result_of_a_lifted_local_named_c`.
+    for local in ["w", "c", "io"] {
+        let mut p = parse_program(FileId(0), &lifted_like_worker(local)).unwrap();
+        assert!(lint::lint_program(&p).is_empty());
+        let st = opt::optimize_with_stats(&mut p).unwrap();
+        let all = print_program(&p);
+        assert!(lint::lint_program(&p).is_empty(), "{all}");
+        assert!(st.lifted >= 1, "{local}: {st:?}\n{all}");
+        assert!(st.worker_wrapper >= 1, "{local}: {st:?}\n{all}");
+        let m = print::print_expr(&p.bind("main").unwrap().expr);
+        assert!(!m.contains("con I#"), "{local}: {m}");
+    }
+}
+
+#[test]
+fn opt_splits_the_product_result_of_a_lifted_local_named_c() {
+    // Lifted as `g$c`, the loop passed for a CPR worker already split and
+    // kept returning a boxed pair (BUG-0284). Lifted as `g$c_`, CPR splits
+    // it: nothing else here has a product result.
+    let src = format!(
+        "{STRICT_INT}(data Pair (a b) (P a b))
+         (extern arg () Int#)
+         (def g (-> Int Int#)
+           (lam ((x Int))
+             (case x (xb Int) Int#
+               ((I# v)
+                (letrec ((c (-> Int# Int# (Pair Int Int))
+                           (lam ((i Int#) (a Int#))
+                             (case (prim ge i 10) (e Int#) (Pair Int Int)
+                               (0 (c (prim add i 1) (prim add a i)))
+                               (_ (con P (Int Int) (con I# () a) (con I# () i)))))))
+                  (case (c v 0) (r (Pair Int Int)) Int#
+                    ((P y z) (case y (s Int) Int#
+                      ((I# u) (case z (t Int) Int# ((I# q) (prim add u q))))))))))))
+         (def main Int# (prim add (g (con I# () (extern arg))) (g (con I# () 2))))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(st.lifted >= 1, "{st:?}\n{all}");
+    assert!(st.product_results >= 1, "{st:?}\n{all}");
+    assert!(p.bind("g$c").is_none(), "{all}");
+}
+
+#[test]
+fn lambda_lift_avoids_the_names_of_workers() {
+    // The lifted loop gets a name no split check takes for a worker, and
+    // `g` is then split with the worker `g$w` (BUG-0284, ADR-362).
+    for (local, lifted) in [("w", "g$w_"), ("c", "g$c_"), ("io", "g$io_"), ("u", "g$u")] {
+        let mut p = parse_program(FileId(0), &lifted_like_worker(local)).unwrap();
+        let mut next = p.max_id() + 1;
+        assert_eq!(strict::lambda_lift(&mut p, &mut next), 1);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        assert!(p.bind(lifted).is_some(), "{local}: {}", print_program(&p));
+        assert!(!p.binds.iter().any(|b| ww::is_split_form(&b.name)));
+        assert!(ww::worker_wrapper(&mut p, &mut next) >= 1);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        let w = p
+            .bind("g$w")
+            .unwrap_or_else(|| panic!("{}", print_program(&p)));
+        assert_eq!(w.ty.to_string(), "(-> Int# Int#)");
+    }
+}
+
+#[test]
+fn lifted_names_are_never_in_the_form_of_a_worker() {
+    for (owner, local, k, name) in [
+        ("g", "w", 1, "g$w_"),
+        ("g", "c", 1, "g$c_"),
+        ("g", "c", 2, "g$c2_"),
+        ("g", "c3", 1, "g$c3_"),
+        ("g", "io", 1, "g$io_"),
+        ("g", "x$w", 1, "g$x$w_"),
+        ("g", "go", 1, "g$go"),
+        ("g", "go", 2, "g$go2"),
+        ("g", "w", 2, "g$w2"),
+        ("g", "cw", 1, "g$cw"),
+        ("g$w", "x", 1, "g$w$x"),
+    ] {
+        let n = strict::lifted_name(owner, local, k);
+        assert_eq!(n, name);
+        assert!(!ww::is_split_form(&n), "{n}");
+    }
+    for n in ["g$w", "g$c", "g$c2", "g$io", "g$w$c", "a$b$w"] {
+        assert!(ww::is_split_form(n), "{n}");
+    }
+    for n in [
+        "w", "c", "io", "g$go", "g$cw", "g$c_", "g$w2", "g$s1", "g$f1", "g$x",
+    ] {
+        assert!(!ww::is_split_form(n), "{n}");
+    }
+}
