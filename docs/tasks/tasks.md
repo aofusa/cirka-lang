@@ -400,7 +400,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | done | P0 | 1036, 0310, 0307 |
 | [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | done | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 | [FEAT-0328](features/FEAT-0328-dense-array-types.md) | 密数値配列 `Std.Dense` の型・所有権・記憶域 (f32・f16・bf16・i8・u8・i32・Q4_0・Q8_0) (Phase 4 P4-1a) | in-progress | P1 | 0327 |
-| [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | todo | P1 | 0328 |
+| [FEAT-0329](features/FEAT-0329-simd-kernels.md) | SIMD の数値カーネル (dot・axpy・gemv・sgemm・量子化の内積・RMSNorm・Softmax・RoPE) (Phase 4 P4-1b) | in-progress | P1 | 0328 |
 | [FEAT-0330](features/FEAT-0330-dense-bench.md) | 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c) | todo | P1 | 0329, 1046 |
 | [FEAT-0331](features/FEAT-0331-vulkan-compute-ext.md) | Vulkan コンピュートの拡張 (転送・非同期・行列積と Attention) (Phase 4 P4-2a) | done | P1 | 0251 |
 | [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | done | P1 | 0331 |

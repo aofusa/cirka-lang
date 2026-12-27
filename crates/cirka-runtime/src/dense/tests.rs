@@ -647,7 +647,7 @@ fn c_memory_is_copied_in_and_out() {
         assert_eq!(cirka_dense_load(o, 3, 2, src.as_ptr() as i64), 0);
         assert_eq!(data(o), f32_bytes(&[1.0, 2.0, 3.0, 9.0, 8.0]));
         assert_eq!(cirka_dense_touch(o), 0);
-        assert_eq!(cirka_dense_kernels(), 0);
+        assert_eq!(cirka_dense_kernels(), super::cpu::path().code());
         no_error();
         // Nothing to copy: no address needed.
         assert_eq!(cirka_dense_store(o, 5, 0, 0), 0);
@@ -970,7 +970,7 @@ fn dot_matches_the_kernels() {
         // F32, with the offsets.
         let (xb, yb) = (f32_bytes(&rng.f32s(40)), f32_bytes(&rng.f32s(41)));
         let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
-        let want = f64::from(kernels::dot(F32, &xb[4..], F32, &yb[16..], 35).unwrap());
+        let want = f64::from(super::dot(F32, &xb[4..], F32, &yb[16..], 35).unwrap());
         assert!(same_f64(cirka_dense_dot(x, 1, y, 4, 35), want));
         assert_eq!(cirka_dense_dot(x, 40, y, 0, 0), 0.0);
         no_error();
@@ -986,9 +986,9 @@ fn dot_matches_the_kernels() {
             }
             let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
             let (xs, ys) = (kx.bytes_for(32).unwrap(), Q8_0.bytes_for(32).unwrap());
-            let want = f64::from(kernels::dot(kx, &xb[xs..], Q8_0, &yb[ys..], 32).unwrap());
+            let want = f64::from(super::dot(kx, &xb[xs..], Q8_0, &yb[ys..], 32).unwrap());
             assert!(same_f64(cirka_dense_dot(x, 32, y, 32, 32), want));
-            let want = f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 64).unwrap());
+            let want = f64::from(super::dot(kx, &xb, Q8_0, &yb, 64).unwrap());
             assert!(same_f64(cirka_dense_dot(x, 0, y, 0, 64), want));
             no_error();
             cirka_dense_dot(x, 16, y, 0, 32);
@@ -1014,10 +1014,7 @@ fn dot_matches_the_kernels() {
             let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
             let got = cirka_dense_dot(x, 0, y, 0, 32);
             assert_eq!(got, exact);
-            assert_eq!(
-                got,
-                f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 32).unwrap())
-            );
+            assert_eq!(got, f64::from(super::dot(kx, &xb, Q8_0, &yb, 32).unwrap()));
             cirka_drop(x);
             cirka_drop(y);
         }
@@ -1072,7 +1069,7 @@ fn gemv_matches_the_kernels() {
                 from_bytes(F32, &yb),
             );
             let mut want = yb.clone();
-            kernels::gemv(
+            super::gemv(
                 trans,
                 rows,
                 cols,
@@ -1135,7 +1132,7 @@ fn gemv_matches_the_kernels() {
             );
             let mut want = yb.clone();
             let astart = ka.bytes_for(aoff).unwrap();
-            kernels::gemv(
+            super::gemv(
                 false,
                 rows,
                 cols,
@@ -1250,7 +1247,7 @@ fn gemm_matches_the_kernels() {
                         from_bytes(F32, &cb),
                     );
                     let mut want = cb.clone();
-                    kernels::gemm(
+                    super::gemm(
                         ta,
                         tb,
                         m,
@@ -1384,6 +1381,1122 @@ fn an_output_overlapping_an_input_is_refused() {
         assert_eq!(cirka_dense_map(MAP_ADD, 0.0, y, 0, y, 0, 0), 0);
         no_error();
         cirka_drop(y);
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+// ---- the choice of the kernels (§8.4, §9.5) --------------------------------------
+
+/// Whether `CIRKA_DENSE_KERNELS` pins the scalar kernels in this process.
+fn pinned_scalar() -> bool {
+    std::env::var("CIRKA_DENSE_KERNELS").as_deref() == Ok("scalar")
+}
+
+/// Whether the SIMD comparisons run here: the AVX2 kernels run (CI's
+/// runners have AVX2, FMA and F16C), or `CIRKA_DENSE_KERNELS=scalar` pins
+/// the scalar ones (the comparisons then compare the scalar kernels with
+/// themselves). On a CPU without the three features the detection must pick
+/// the scalar kernels, and the comparisons are skipped. Either way a line
+/// goes straight to stderr, which the test harness does not capture even
+/// for a passing test: `[dense-simd] SIMD comparison skipped: ...`, which
+/// CI's runtime shard forbids; each comparison prints its `ran` line when it
+/// has finished ([`ran`], §9.5).
+#[cfg(target_arch = "x86_64")]
+#[track_caller]
+fn simd_ready() -> bool {
+    if pinned_scalar() {
+        assert_eq!(cirka_dense_kernels(), 0);
+        return true;
+    }
+    let has = std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && std::is_x86_feature_detected!("f16c");
+    use std::io::Write;
+    if !has {
+        assert_eq!(cirka_dense_kernels(), 0, "no AVX2: the scalar kernels");
+        let _ = writeln!(
+            std::io::stderr(),
+            "[dense-simd] SIMD comparison skipped: no AVX2, FMA or F16C on this CPU"
+        );
+        return false;
+    }
+    assert_eq!(cirka_dense_kernels(), 1, "the AVX2 kernels run");
+    true
+}
+
+/// Reports, straight to stderr (not captured by the harness), that the
+/// comparison of `group` ran on the AVX2 kernels and finished. CI's
+/// runtime shard requires one such line per group (§9.5).
+#[cfg(target_arch = "x86_64")]
+fn ran(group: &str) {
+    use std::io::Write;
+    if cirka_dense_kernels() == 1 {
+        let _ = writeln!(
+            std::io::stderr(),
+            "[dense-simd] SIMD comparison ran: avx2 ({group})"
+        );
+    }
+}
+
+/// `kernelPath` reports the AVX2 kernels on a CPU with AVX2, FMA and F16C
+/// (CI's runners), the scalar ones otherwise.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_kernels_are_avx2_on_this_runner() {
+    let _g = crate::test_lock();
+    simd_ready();
+}
+
+/// `CIRKA_DENSE_KERNELS=scalar` pins the scalar kernels: in a child
+/// process, since the choice is made once.
+#[test]
+fn the_variable_pins_the_scalar_kernels() {
+    let _g = crate::test_lock();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "dense::tests::kernels_of_the_environment",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("CIRKA_DENSE_KERNELS", "scalar")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Run by `the_variable_pins_the_scalar_kernels`: the scalar kernels run,
+/// so a kernel with fused multiply-add on the SIMD path matches the scalar
+/// reference bit for bit.
+#[test]
+#[ignore]
+fn kernels_of_the_environment() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    assert!(pinned_scalar());
+    assert_eq!(cirka_dense_kernels(), 0);
+    let mut rng = Rng(11);
+    let (xv, yv) = (rng.f32s(1000), rng.f32s(1000));
+    let (xv, yv): (Vec<f32>, Vec<f32>) = (
+        xv.iter().map(|v| v * 1.1).collect(),
+        yv.iter().map(|v| v * 0.7).collect(),
+    );
+    let (xb, yb) = (f32_bytes(&xv), f32_bytes(&yv));
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+        let want = f64::from(kernels::dot(F32, &xb, F32, &yb, 1000).unwrap());
+        assert!(same_f64(cirka_dense_dot(x, 0, y, 0, 1000), want));
+        no_error();
+        cirka_drop(x);
+        cirka_drop(y);
+    }
+}
+
+/// Threads that examine the CPU at the same time agree (the `AtomicU8` of
+/// §8.4; ThreadSanitizer runs this in CI).
+#[test]
+fn the_detection_is_race_free() {
+    let _g = crate::test_lock();
+    let want = cirka_dense_kernels();
+    for _ in 0..4 {
+        super::cpu::reset_for_test();
+        let threads: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(move || cirka_dense_kernels() == want))
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap(), "a thread chose another kernel path");
+        }
+    }
+    assert_eq!(cirka_dense_kernels(), want);
+}
+
+// ---- SIMD against scalar, bit for bit (§7.2, §9.2) ----------------------------
+//
+// The entry points run the AVX2 kernels on CI's runners (`simd_ready`);
+// the scalar kernels of `cirka-kernels` on the same bytes give the
+// expected results. Inputs: a fixed seed, the lengths of §9.2, offsets of
+// 0 to 7 elements from the 64-byte boundary of the data, and edge values.
+
+/// The lengths of §9.2.
+fn simd_lengths() -> Vec<usize> {
+    (0..=67).chain([127, 128, 129, 1000, 4099]).collect()
+}
+
+/// Edge values: NaN, the infinities, subnormals and ±0.
+const EDGES: [f32; 8] = [
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::from_bits(1),
+    -f32::MIN_POSITIVE / 4.0,
+    -0.0,
+    0.0,
+    f32::from_bits(0x007f_ffff),
+];
+
+/// Finite edge values: subnormals, ±0, and values whose exponentials in
+/// `softmax` underflow or come close to overflowing.
+const FINITE_EDGES: [f32; 8] = [
+    f32::from_bits(1),
+    -f32::MIN_POSITIVE / 4.0,
+    -0.0,
+    0.0,
+    -95.0,
+    -110.0,
+    60.0,
+    88.5,
+];
+
+/// `n` random f32 (not exactly representable products), with the values of
+/// `edges` at every fifth place from the third on.
+fn simd_values(rng: &mut Rng, n: usize, edges: Option<&[f32; 8]>) -> Vec<f32> {
+    let mut v: Vec<f32> = (0..n).map(|_| rng.f32() * 1.37 + 0.11).collect();
+    if let Some(e) = edges {
+        for (k, i) in (2..n).step_by(5).enumerate() {
+            v[i] = e[k % 8];
+        }
+    }
+    v
+}
+
+/// The edge sets of the comparisons: none, all, the finite ones.
+const EDGE_SETS: [Option<&[f32; 8]>; 3] = [None, Some(&EDGES), Some(&FINITE_EDGES)];
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_element_wise_kernels_match_the_scalar_ones() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(21);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for op in [MAP_AXPY, MAP_SCALE, MAP_ADD, MAP_MUL, MAP_SOFTMAX] {
+            for n in simd_lengths() {
+                for off in 0..8usize {
+                    for edges in EDGE_SETS {
+                        let (xoff, yoff) = (off, (3 * off + 1) % 8);
+                        let xb = f32_bytes(&simd_values(&mut rng, xoff + n, edges));
+                        let yb = f32_bytes(&simd_values(&mut rng, yoff + n + 3, edges));
+                        let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+                        let alpha = -0.37f64;
+                        let a = alpha as f32;
+                        let mut want = yb.clone();
+                        let (xs, ys) = (&xb[4 * xoff..], &mut want[4 * yoff..]);
+                        match op {
+                            MAP_AXPY => kernels::axpy(a, xs, ys, n),
+                            MAP_SCALE => kernels::scale(a, xs, ys, n),
+                            MAP_ADD => kernels::add(xs, ys, n),
+                            MAP_MUL => kernels::mul(xs, ys, n),
+                            _ => kernels::softmax(xs, ys, n),
+                        }
+                        .unwrap();
+                        let r =
+                            cirka_dense_map(op, alpha, x, xoff as i64, y, yoff as i64, n as i64);
+                        assert_eq!(r, 0);
+                        no_error();
+                        assert!(
+                            same_f32s(&data(y), &want),
+                            "op {op}, n {n}, offset {off}, edges {}",
+                            edges.is_some()
+                        );
+                        cirka_drop(x);
+                        cirka_drop(y);
+                    }
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("element-wise");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_rmsnorm_and_rope_match_the_scalar_ones() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(22);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for n in simd_lengths() {
+            for off in 0..8usize {
+                for edges in EDGE_SETS {
+                    // rmsnorm.
+                    let (xoff, woff, yoff) = (off, (off + 5) % 8, (3 * off + 1) % 8);
+                    let xb = f32_bytes(&simd_values(&mut rng, xoff + n, edges));
+                    let wb = f32_bytes(&simd_values(&mut rng, woff + n, None));
+                    let yb = f32_bytes(&simd_values(&mut rng, yoff + n + 1, None));
+                    let (x, w, y) = (
+                        from_bytes(F32, &xb),
+                        from_bytes(F32, &wb),
+                        from_bytes(F32, &yb),
+                    );
+                    let mut want = yb.clone();
+                    kernels::rmsnorm(
+                        &xb[4 * xoff..],
+                        &wb[4 * woff..],
+                        1e-5,
+                        &mut want[4 * yoff..],
+                        n,
+                        f32::sqrt,
+                    )
+                    .unwrap();
+                    let r = cirka_dense_rmsnorm(
+                        x,
+                        xoff as i64,
+                        w,
+                        woff as i64,
+                        y,
+                        yoff as i64,
+                        n as i64,
+                        1e-5,
+                    );
+                    assert_eq!(r, 0);
+                    no_error();
+                    assert!(same_f32s(&data(y), &want), "rmsnorm n {n} offset {off}");
+                    // rope, on an even length, with the values as the table.
+                    let m = n & !1;
+                    let yb = f32_bytes(&simd_values(&mut rng, yoff + m + 2, edges));
+                    let y2 = from_bytes(F32, &yb);
+                    let mut want = yb.clone();
+                    kernels::rope(&xb[4 * xoff..], &mut want[4 * yoff..], m).unwrap();
+                    assert_eq!(
+                        cirka_dense_rope(x, xoff as i64, y2, yoff as i64, m as i64),
+                        0
+                    );
+                    no_error();
+                    assert!(same_f32s(&data(y2), &want), "rope n {m} offset {off}");
+                    for o in [x, w, y, y2] {
+                        cirka_drop(o);
+                    }
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("rmsnorm-rope");
+}
+
+/// Special blocks for quantization, written over the first blocks of `v`
+/// (from element `at`): subnormals only, zeros of both signs, equal
+/// magnitudes of both signs (the first one decides `Q4_0`'s scale), a
+/// block with an infinity, and one with a NaN (the scalar block).
+fn special_blocks(v: &mut [f32], at: usize) {
+    let blocks: [fn(usize) -> f32; 5] = [
+        |j| f32::from_bits(1 + j as u32 * 977),
+        |j| if j.is_multiple_of(3) { -0.0 } else { 0.0 },
+        |j| if j.is_multiple_of(2) { -7.5 } else { 7.5 },
+        |j| {
+            if j == 9 {
+                f32::INFINITY
+            } else {
+                j as f32 - 4.0
+            }
+        },
+        |j| if j == 30 { f32::NAN } else { j as f32 * 0.25 },
+    ];
+    for (b, f) in blocks.iter().enumerate() {
+        for j in 0..32 {
+            if let Some(slot) = v.get_mut(at + 32 * b + j) {
+                *slot = f(j);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_conversions_match_the_scalar_ones() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(23);
+    let pairs = [
+        (F32, F16),
+        (F16, F32),
+        (F32, Bf16),
+        (Bf16, F32),
+        (F16, Bf16),
+        (Bf16, F16),
+        (F32, I8),
+        (F32, U8),
+        (F32, I32),
+        (I8, F32),
+        (U8, F32),
+        (I32, F32),
+        (F32, Q4_0),
+        (F32, Q8_0),
+        (Q4_0, F32),
+        (Q8_0, F32),
+    ];
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for (from, to) in pairs {
+            let quant = from.is_quantized() || to.is_quantized();
+            let ns = if quant {
+                vec![0, 32, 64, 96, 160, 192, 1024, 4096]
+            } else {
+                simd_lengths()
+            };
+            for n in ns {
+                for off in 0..8usize {
+                    let (xoff, yoff) = if quant {
+                        (32 * off, 32 * ((off + 3) % 8))
+                    } else {
+                        (off, (3 * off + 1) % 8)
+                    };
+                    let sources = if from == F32 { 3 } else { 1 };
+                    for source in 0..sources {
+                        let xb = if source == 0 {
+                            // Any bytes: NaN payloads, huge and tiny values.
+                            rng.bytes(from.bytes_for(xoff + n).unwrap())
+                        } else {
+                            let scale = match to {
+                                I8 => 150.0,
+                                U8 => 300.0,
+                                I32 => 6.0e8,
+                                _ => 1.0,
+                            };
+                            let edges = if source == 1 { &EDGES } else { &FINITE_EDGES };
+                            let mut v: Vec<f32> = simd_values(&mut rng, xoff + n, Some(edges))
+                                .iter()
+                                .map(|v| v * scale)
+                                .collect();
+                            if source == 2 {
+                                special_blocks(&mut v, xoff);
+                            }
+                            f32_bytes(&v)
+                        };
+                        let yb = rng.bytes(to.bytes_for(yoff + n + 32).unwrap());
+                        let (x, y) = (from_bytes(from, &xb), from_bytes(to, &yb));
+                        let mut want = yb.clone();
+                        let (xs, ys) = (from.bytes_for(xoff).unwrap(), to.bytes_for(yoff).unwrap());
+                        elem::convert(from, &xb[xs..], to, &mut want[ys..], n).unwrap();
+                        let r = cirka_dense_convert(x, xoff as i64, y, yoff as i64, n as i64);
+                        assert_eq!(r, 0);
+                        no_error();
+                        assert!(
+                            same_elems(to, &data(y), &want),
+                            "{} -> {}, n {n}, offset {off}, source {source}",
+                            from.name(),
+                            to.name()
+                        );
+                        cirka_drop(x);
+                        cirka_drop(y);
+                    }
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("conversions");
+}
+
+/// The vector `exp` gives the bits of the scalar one (§7.6) over the whole
+/// range, around its limits and on random bit patterns.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_exp_matches_the_scalar_exp() {
+    use cirka_kernels::math::exp_f32;
+    use core::arch::x86_64::{_mm256_loadu_ps, _mm256_storeu_ps};
+    let _g = crate::test_lock();
+    // The vector function itself needs the features, whatever the
+    // variable says.
+    if !simd_ready() || super::cpu::detect() != super::cpu::Path::Avx2 {
+        return;
+    }
+    let mut xs: Vec<f32> = Vec::new();
+    let mut v = -110.0f32;
+    while v < 95.0 {
+        xs.push(v);
+        v += 0.0137;
+    }
+    for limit in [
+        88.72284f32,
+        -103.972_084,
+        0.0,
+        -87.0,
+        0.5 * core::f32::consts::LN_2,
+    ] {
+        for d in -64..64 {
+            xs.push(f32::from_bits(limit.to_bits().wrapping_add_signed(d)));
+            xs.push(-f32::from_bits(limit.to_bits().wrapping_add_signed(d)));
+        }
+    }
+    let mut rng = Rng(24);
+    xs.extend((0..100_000).map(|_| f32::from_bits(rng.next() as u32)));
+    xs.extend(EDGES);
+    while !xs.len().is_multiple_of(8) {
+        xs.push(1.0);
+    }
+    for chunk in xs.as_chunks::<8>().0 {
+        let mut got = [0.0f32; 8];
+        // SAFETY: the CPU has AVX2, FMA and F16C (`cpu::detect`); the
+        // loads and stores cover the 8 f32 of `chunk` and `got`.
+        unsafe {
+            let r = super::x86::exp8(_mm256_loadu_ps(chunk.as_ptr()));
+            _mm256_storeu_ps(got.as_mut_ptr(), r);
+        }
+        for (x, g) in chunk.iter().zip(got) {
+            let want = exp_f32(*x);
+            assert!(same_f32(g, want), "exp({x:e}): {g:e}, scalar {want:e}");
+        }
+    }
+    ran("exp");
+}
+
+// ---- SIMD against scalar, within the bounds of §7.3 ---------------------------
+//
+// The kernels with fused multiply-add on the SIMD path (`dot`, `gemv`,
+// `gemm`, the quantized dot) differ from the scalar ones by rounding only.
+// The bound is computed in f64 from the same inputs; two NaNs agree, a NaN
+// never agrees with a number, and infinities must be equal.
+
+/// γₘ of §7.3: m·u / (1 − m·u), u = 2⁻²⁴.
+fn gamma(m: usize) -> f64 {
+    let mu = m as f64 * 2f64.powi(-24);
+    mu / (1.0 - mu)
+}
+
+/// 2⁻¹⁴⁹, the bound of one underflow.
+fn tiny() -> f64 {
+    2f64.powi(-149)
+}
+
+/// Whether the SIMD result `got` and the scalar result `want` agree within
+/// `bound`.
+fn within(got: f64, want: f64, bound: f64) -> bool {
+    if got.is_nan() || want.is_nan() {
+        return got.is_nan() && want.is_nan();
+    }
+    if got.is_infinite() || want.is_infinite() {
+        return got == want;
+    }
+    (got - want).abs() <= bound
+}
+
+/// The f32 element `i` of the bytes `b`, as f64.
+fn f32_at(b: &[u8], i: usize) -> f64 {
+    f64::from(f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap()))
+}
+
+/// The scale and the 32 integer values of a `Q4_0` or `Q8_0` block
+/// (independently of `cirka-kernels`).
+fn block_values(kind: ElemKind, b: &[u8]) -> (f64, [i64; 32]) {
+    let d = f64::from(cirka_kernels::half::f16_bits_to_f32(u16::from_le_bytes([
+        b[0], b[1],
+    ])));
+    let mut q = [0i64; 32];
+    for j in 0..32 {
+        q[j] = if kind == Q8_0 {
+            i64::from(b[2 + j] as i8)
+        } else if j < 16 {
+            i64::from(b[2 + j] & 15) - 8
+        } else {
+            i64::from(b[2 + j - 16] >> 4) - 8
+        };
+    }
+    (d, q)
+}
+
+/// Σ_b |dx_b·dy_b|·Σⱼ|qxⱼ·qyⱼ| over the blocks of `xs` (`kx`) and `ys`
+/// (`Q8_0`), and the number of blocks.
+fn quant_magnitude(kx: ElemKind, xs: &[u8], ys: &[u8], n: usize) -> (f64, usize) {
+    let nb = n / 32;
+    let mut sum = 0.0;
+    for b in 0..nb {
+        let (dx, qx) = block_values(kx, &xs[b * kx.unit_bytes()..]);
+        let (dy, qy) = block_values(Q8_0, &ys[b * 34..]);
+        let q: i64 = qx.iter().zip(qy).map(|(a, b)| (a * b).abs()).sum();
+        sum += (dx * dy).abs() * q as f64;
+    }
+    (sum, nb)
+}
+
+/// Random blocks of `kind` with finite scales (any values, −128 included).
+fn random_blocks(rng: &mut Rng, kind: ElemKind, blocks: usize) -> Vec<u8> {
+    let mut b = rng.bytes(kind.bytes_for(32 * blocks).unwrap());
+    for c in b.chunks_mut(kind.unit_bytes()) {
+        let d = rng.f32() / 16.0;
+        let h = cirka_kernels::half::f32_to_f16_bits(d);
+        c[..2].copy_from_slice(&h.to_le_bytes());
+    }
+    b
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_dot_is_within_the_bound() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(31);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // F32: m = ⌈n/16⌉ + 5.
+        for n in simd_lengths() {
+            for off in 0..8usize {
+                for edges in EDGE_SETS {
+                    let (xoff, yoff) = (off, (3 * off + 1) % 8);
+                    let xb = f32_bytes(&simd_values(&mut rng, xoff + n, edges));
+                    let yb = f32_bytes(&simd_values(&mut rng, yoff + n, edges));
+                    let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+                    let (xs, ys) = (&xb[4 * xoff..], &yb[4 * yoff..]);
+                    let want = f64::from(kernels::dot(F32, xs, F32, ys, n).unwrap());
+                    let got = cirka_dense_dot(x, xoff as i64, y, yoff as i64, n as i64);
+                    no_error();
+                    let mag: f64 = (0..n).map(|i| (f32_at(xs, i) * f32_at(ys, i)).abs()).sum();
+                    let bound = 2.0 * gamma(n.div_ceil(16) + 5) * mag + n as f64 * tiny();
+                    assert!(
+                        within(got, want, bound),
+                        "dot n {n} offset {off}: {got:e} {want:e} bound {bound:e}"
+                    );
+                    cirka_drop(x);
+                    cirka_drop(y);
+                }
+            }
+        }
+        // Quantized: m = nb + 3.
+        for kx in [Q4_0, Q8_0] {
+            for nb in (0..=20).chain([63, 64, 65, 130]) {
+                for off in 0..4usize {
+                    let (xoff, yoff) = (off, (off + 1) % 4);
+                    let xb = random_blocks(&mut rng, kx, xoff + nb);
+                    let yb = random_blocks(&mut rng, Q8_0, yoff + nb);
+                    let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+                    let (xs, ys) = (&xb[xoff * kx.unit_bytes()..], &yb[yoff * 34..]);
+                    let n = 32 * nb;
+                    let want = f64::from(kernels::dot(kx, xs, Q8_0, ys, n).unwrap());
+                    let got = cirka_dense_dot(x, 32 * xoff as i64, y, 32 * yoff as i64, n as i64);
+                    no_error();
+                    let (mag, nb) = quant_magnitude(kx, xs, ys, n);
+                    let bound = 2.0 * gamma(nb + 3) * mag + nb as f64 * tiny();
+                    assert!(
+                        within(got, want, bound),
+                        "{} dot of {nb} blocks: {got:e} {want:e} bound {bound:e}",
+                        kx.name()
+                    );
+                    cirka_drop(x);
+                    cirka_drop(y);
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("dot");
+}
+
+/// The blocks of the pairs one after the other, and their number.
+fn joined<'a>(pairs: impl Iterator<Item = &'a (Vec<u8>, Vec<u8>)>) -> (Vec<u8>, Vec<u8>, usize) {
+    let (mut xs, mut ys, mut nb) = (Vec::new(), Vec::new(), 0);
+    for (x, y) in pairs {
+        xs.extend_from_slice(x);
+        ys.extend_from_slice(y);
+        nb += 1;
+    }
+    (xs, ys, nb)
+}
+
+/// The quantized dot on raw blocks with −128 (§7.5, §9.2), built from
+/// bytes with the scale 1, so that every path must give the exact integer
+/// sum: all −128, −128 alternating with 127, in x and y or in one of them,
+/// and arrays that mix blocks with and without −128.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let all = |v: i8| q8_block(move |_| v);
+    let alternating = || q8_block(|j| if j.is_multiple_of(2) { -128 } else { 127 });
+    let ramp = || q8_block(|j| j as i8 - 16);
+    let blocks_q8: Vec<(Vec<u8>, Vec<u8>)> = vec![
+        (all(-128), all(-128)),
+        (alternating(), all(-128)),
+        (alternating(), alternating()),
+        (all(-128), ramp()),
+        (ramp(), all(-128)),
+        (all(127), all(-128)),
+        (ramp(), ramp()),
+        (q8_block(|j| if j < 16 { -128 } else { 5 }), alternating()),
+    ];
+    let blocks_q4: Vec<(Vec<u8>, Vec<u8>)> = vec![
+        (q4_block(0x00), all(-128)),
+        (q4_block(0xff), all(-128)),
+        (q4_block(0x0f), alternating()),
+        (q4_block(0x80), ramp()),
+        (q4_block(0x5a), all(127)),
+    ];
+    // The exact sum, from the bytes.
+    let exact = |kx: ElemKind, xb: &[u8], yb: &[u8], nb: usize| -> f64 {
+        let mut s = 0i64;
+        for b in 0..nb {
+            let (_, qx) = block_values(kx, &xb[b * kx.unit_bytes()..]);
+            let (_, qy) = block_values(Q8_0, &yb[b * 34..]);
+            s += qx.iter().zip(qy).map(|(a, b)| a * b).sum::<i64>();
+        }
+        s as f64
+    };
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for (kx, blocks) in [(Q8_0, &blocks_q8), (Q4_0, &blocks_q4)] {
+            // Each pair alone, then all pairs in one array (mixed blocks),
+            // then the array reversed.
+            let mut cases: Vec<(Vec<u8>, Vec<u8>, usize)> = blocks
+                .iter()
+                .map(|(x, y)| (x.clone(), y.clone(), 1))
+                .collect();
+            cases.push(joined(blocks.iter()));
+            cases.push(joined(blocks.iter().rev()));
+            for (xb, yb, nb) in cases {
+                let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+                let n = 32 * nb;
+                let got = cirka_dense_dot(x, 0, y, 0, n as i64);
+                no_error();
+                let want = exact(kx, &xb, &yb, nb);
+                assert_eq!(got, want, "{} of {nb} blocks", kx.name());
+                let scalar = f64::from(kernels::dot(kx, &xb, Q8_0, &yb, n).unwrap());
+                assert_eq!(scalar, want);
+                cirka_drop(x);
+                cirka_drop(y);
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("quantized-minus-128");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_gemv_is_within_the_bound() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(32);
+    let alpha = 1.5f64;
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        let shapes = [
+            (1usize, 1usize),
+            (3, 5),
+            (7, 17),
+            (16, 16),
+            (17, 33),
+            (33, 7),
+            (100, 129),
+            (5, 1000),
+            (129, 40),
+            (31, 8),
+        ];
+        for (si, &(rows, cols)) in shapes.iter().enumerate() {
+            for trans in [false, true] {
+                for beta in [0.0f64, 0.75] {
+                    let lda = cols + si % 3;
+                    let (aoff, xoff, yoff) = (si % 8, (si + 3) % 8, (si + 5) % 8);
+                    let (xn, yn) = if trans { (rows, cols) } else { (cols, rows) };
+                    let ab =
+                        f32_bytes(&simd_values(&mut rng, aoff + (rows - 1) * lda + cols, None));
+                    let xb = f32_bytes(&simd_values(&mut rng, xoff + xn, None));
+                    let mut yv = simd_values(&mut rng, yoff + yn, None);
+                    if beta == 0.0 {
+                        yv.fill(f32::NAN);
+                    }
+                    let yb = f32_bytes(&yv);
+                    let (a, x, y) = (
+                        from_bytes(F32, &ab),
+                        from_bytes(F32, &xb),
+                        from_bytes(F32, &yb),
+                    );
+                    let mut want = yb.clone();
+                    let (as_, xs) = (&ab[4 * aoff..], &xb[4 * xoff..]);
+                    kernels::gemv(
+                        trans,
+                        rows,
+                        cols,
+                        alpha as f32,
+                        F32,
+                        as_,
+                        lda,
+                        xs,
+                        beta as f32,
+                        &mut want[4 * yoff..],
+                    )
+                    .unwrap();
+                    let r = cirka_dense_gemv(
+                        trans as i64,
+                        rows as i64,
+                        cols as i64,
+                        alpha,
+                        a,
+                        aoff as i64,
+                        lda as i64,
+                        x,
+                        xoff as i64,
+                        beta,
+                        y,
+                        yoff as i64,
+                    );
+                    assert_eq!(r, 0);
+                    no_error();
+                    let got = data(y);
+                    let n = xn;
+                    for j in 0..yn {
+                        let mag: f64 = (0..n)
+                            .map(|i| {
+                                let at = if trans { i * lda + j } else { j * lda + i };
+                                (f32_at(as_, at) * f32_at(xs, i)).abs()
+                            })
+                            .sum();
+                        let old = if beta == 0.0 {
+                            0.0
+                        } else {
+                            (beta * f32_at(&yb, yoff + j)).abs()
+                        };
+                        let bound = 2.0 * gamma(n.div_ceil(16) + 7) * (alpha * mag + old)
+                            + n as f64 * tiny();
+                        let (g, w) = (f32_at(&got, yoff + j), f32_at(&want, yoff + j));
+                        assert!(
+                            !g.is_nan() && within(g, w, bound),
+                            "{rows}x{cols} trans {trans} beta {beta} y[{j}]: {g:e} {w:e}"
+                        );
+                    }
+                    // Outside the range, y is untouched.
+                    assert_eq!(got[..4 * yoff], yb[..4 * yoff]);
+                    for o in [a, x, y] {
+                        cirka_drop(o);
+                    }
+                }
+            }
+        }
+        // Quantized weights: m = nb + 3, plus 2 for β·y.
+        for ka in [Q4_0, Q8_0] {
+            for (rows, cols, extra) in [
+                (1usize, 32usize, 0usize),
+                (3, 64, 1),
+                (5, 96, 2),
+                (2, 320, 0),
+            ] {
+                let lda = cols + 32 * extra;
+                let nb = cols / 32;
+                let ab = random_blocks(&mut rng, ka, ((rows - 1) * lda + cols) / 32);
+                let xb = random_blocks(&mut rng, Q8_0, nb);
+                let yv = simd_values(&mut rng, rows, None);
+                let yb = f32_bytes(&yv);
+                let (a, x, y) = (
+                    from_bytes(ka, &ab),
+                    from_bytes(Q8_0, &xb),
+                    from_bytes(F32, &yb),
+                );
+                let beta = -0.5f64;
+                let mut want = yb.clone();
+                kernels::gemv(
+                    false,
+                    rows,
+                    cols,
+                    alpha as f32,
+                    ka,
+                    &ab,
+                    lda,
+                    &xb,
+                    beta as f32,
+                    &mut want,
+                )
+                .unwrap();
+                let r = cirka_dense_gemv(
+                    0,
+                    rows as i64,
+                    cols as i64,
+                    alpha,
+                    a,
+                    0,
+                    lda as i64,
+                    x,
+                    0,
+                    beta,
+                    y,
+                    0,
+                );
+                assert_eq!(r, 0);
+                no_error();
+                let got = data(y);
+                for j in 0..rows {
+                    let row = &ab[j * lda / 32 * ka.unit_bytes()..];
+                    let (mag, _) = quant_magnitude(ka, row, &xb, cols);
+                    let old = (beta * f32_at(&yb, j)).abs();
+                    let bound = 2.0 * gamma(nb + 5) * (alpha * mag + old) + nb as f64 * tiny();
+                    let (g, w) = (f32_at(&got, j), f32_at(&want, j));
+                    assert!(within(g, w, bound), "{} row {j}: {g:e} {w:e}", ka.name());
+                }
+                for o in [a, x, y] {
+                    cirka_drop(o);
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("gemv");
+}
+
+/// `sgemm` (§7.4) against the scalar kernel within the bound of §7.3:
+/// shapes around the micro-kernel (6x16), the block of `k` (256) and the
+/// blocks of A (168 rows) and B (4080 columns), the four transpositions,
+/// α and β, and β = 0 with NaN in C (C is not read).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_gemm_is_within_the_bound() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(33);
+    let shapes = [
+        (1usize, 1usize, 1usize),
+        (7, 17, 257),
+        (6, 16, 256),
+        (5, 15, 255),
+        (12, 32, 512),
+        (13, 33, 300),
+        (169, 20, 10),
+        (170, 3, 17),
+        (2, 4081, 3),
+        (3, 5, 1025),
+        (40, 48, 70),
+        (1, 31, 1),
+    ];
+    let alpha = -0.75f64;
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for (si, &(m, n, k)) in shapes.iter().enumerate() {
+            for (ta, tb) in [(false, false), (false, true), (true, false), (true, true)] {
+                for beta in [0.0f64, 1.25] {
+                    let (a_rows, a_cols) = if ta { (k, m) } else { (m, k) };
+                    let (b_rows, b_cols) = if tb { (n, k) } else { (k, n) };
+                    let (lda, ldb, ldc) = (a_cols + si % 2, b_cols + si % 3, n + si % 4);
+                    let (aoff, boff, coff) = (si % 8, (si + 3) % 8, (si + 6) % 8);
+                    let ab = f32_bytes(&simd_values(
+                        &mut rng,
+                        aoff + (a_rows - 1) * lda + a_cols,
+                        None,
+                    ));
+                    let bb = f32_bytes(&simd_values(
+                        &mut rng,
+                        boff + (b_rows - 1) * ldb + b_cols,
+                        None,
+                    ));
+                    let mut cv = simd_values(&mut rng, coff + (m - 1) * ldc + n + 2, None);
+                    if beta == 0.0 {
+                        cv.fill(f32::NAN);
+                    }
+                    let cb = f32_bytes(&cv);
+                    let (a, b, c) = (
+                        from_bytes(F32, &ab),
+                        from_bytes(F32, &bb),
+                        from_bytes(F32, &cb),
+                    );
+                    let (as_, bs) = (&ab[4 * aoff..], &bb[4 * boff..]);
+                    let mut want = cb.clone();
+                    kernels::gemm(
+                        ta,
+                        tb,
+                        m,
+                        n,
+                        k,
+                        alpha as f32,
+                        as_,
+                        lda,
+                        bs,
+                        ldb,
+                        beta as f32,
+                        &mut want[4 * coff..],
+                        ldc,
+                    )
+                    .unwrap();
+                    let r = cirka_dense_gemm(
+                        ta as i64,
+                        tb as i64,
+                        m as i64,
+                        n as i64,
+                        k as i64,
+                        alpha,
+                        a,
+                        aoff as i64,
+                        lda as i64,
+                        b,
+                        boff as i64,
+                        ldb as i64,
+                        beta,
+                        c,
+                        coff as i64,
+                        ldc as i64,
+                    );
+                    assert_eq!(r, 0);
+                    no_error();
+                    let got = data(c);
+                    let gm = k + 2 * k.div_ceil(256) + 2;
+                    let mut inside = vec![false; got.len() / 4];
+                    for i in 0..m {
+                        for j in 0..n {
+                            let mag: f64 = (0..k)
+                                .map(|p| {
+                                    let ai = if ta { p * lda + i } else { i * lda + p };
+                                    let bj = if tb { j * ldb + p } else { p * ldb + j };
+                                    (f32_at(as_, ai) * f32_at(bs, bj)).abs()
+                                })
+                                .sum();
+                            let at = coff + i * ldc + j;
+                            inside[at] = true;
+                            let old = if beta == 0.0 {
+                                0.0
+                            } else {
+                                (beta * f32_at(&cb, at)).abs()
+                            };
+                            let bound =
+                                2.0 * gamma(gm) * (alpha.abs() * mag + old) + k as f64 * tiny();
+                            let (g, w) = (f32_at(&got, at), f32_at(&want, at));
+                            assert!(
+                                !g.is_nan() && within(g, w, bound),
+                                "{m}x{n}x{k} ta {ta} tb {tb} beta {beta} c[{i}][{j}]: {g:e} {w:e} bound {bound:e}"
+                            );
+                        }
+                    }
+                    // The rest of C (the gaps between rows, before and
+                    // after) is untouched.
+                    for (e, &is_in) in inside.iter().enumerate() {
+                        if !is_in {
+                            assert_eq!(got[4 * e..4 * e + 4], cb[4 * e..4 * e + 4], "element {e}");
+                        }
+                    }
+                    for o in [a, b, c] {
+                        cirka_drop(o);
+                    }
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+    ran("gemm");
+}
+
+/// Non-finite values (§7.3): infinite and NaN scales of quantized blocks,
+/// and f32 inputs whose products overflow. The results may be non-finite
+/// and may differ between the paths, but every call succeeds, nothing
+/// panics, and nothing outside the output range changes.
+#[test]
+fn non_finite_inputs_stay_inside_their_ranges() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(34);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // The quantized dot and gemv with scales +∞, −∞ and NaN in every
+        // other block.
+        for kx in [Q4_0, Q8_0] {
+            for scale in [0x7c00u16, 0xfc00, 0x7e00] {
+                let mut xb = random_blocks(&mut rng, kx, 4);
+                for c in xb.chunks_mut(kx.unit_bytes()).step_by(2) {
+                    c[..2].copy_from_slice(&scale.to_le_bytes());
+                }
+                let yb = random_blocks(&mut rng, Q8_0, 2);
+                let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+                let got = cirka_dense_dot(x, 0, y, 0, 64);
+                no_error();
+                let want = f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 64).unwrap());
+                assert!(!got.is_finite() && !want.is_finite(), "{got} {want}");
+                // gemv: 2 rows of 64 into y[3..5] of 8.
+                let yv = f32_bytes(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+                let out = from_bytes(F32, &yv);
+                let r = cirka_dense_gemv(0, 2, 64, 1.0, x, 0, 64, y, 0, 0.5, out, 3);
+                assert_eq!(r, 0);
+                no_error();
+                let got = data(out);
+                assert_eq!(got[..12], yv[..12]);
+                assert_eq!(got[20..], yv[20..]);
+                for o in [x, y, out] {
+                    cirka_drop(o);
+                }
+            }
+        }
+        // F32 inputs whose products overflow: dot, gemv (both ways), gemm.
+        let big: Vec<f32> = (0..64)
+            .map(|i| {
+                if i % 3 == 1 {
+                    -3.0e38
+                } else {
+                    2.0e30 + i as f32
+                }
+            })
+            .collect();
+        let a = f32_array(&big);
+        let got = cirka_dense_dot(a, 1, a, 2, 40);
+        no_error();
+        assert!(!got.is_finite(), "{got}");
+        for trans in [false, true] {
+            let yv: Vec<f32> = (0..12).map(|i| i as f32).collect();
+            let y = f32_array(&yv);
+            let r = cirka_dense_gemv(trans as i64, 4, 4, 2.0, a, 3, 5, a, 40, 1.0, y, 4);
+            assert_eq!(r, 0);
+            no_error();
+            let got = data(y);
+            assert_eq!(got[..16], f32_bytes(&yv)[..16]);
+            assert_eq!(got[32..], f32_bytes(&yv)[32..]);
+            cirka_drop(y);
+        }
+        for (ta, tb) in [(false, false), (true, true)] {
+            // C is 3x5 with row distance 7 from element 2 of 40.
+            let cv: Vec<f32> = (0..40).map(|i| i as f32).collect();
+            let c = f32_array(&cv);
+            let r = cirka_dense_gemm(
+                ta as i64, tb as i64, 3, 5, 6, 1.5, a, 0, 8, a, 1, 8, 0.25, c, 2, 7,
+            );
+            assert_eq!(r, 0);
+            no_error();
+            let got = data(c);
+            for e in 0..40 {
+                let inside = e >= 2 && (e - 2) / 7 < 3 && (e - 2) % 7 < 5;
+                if !inside {
+                    assert_eq!(got[4 * e..4 * e + 4], cv[e].to_le_bytes(), "element {e}");
+                }
+            }
+            cirka_drop(c);
+        }
+        cirka_drop(a);
     }
     no_error();
     assert_eq!(live(), before);
