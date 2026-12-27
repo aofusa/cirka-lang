@@ -3484,6 +3484,7 @@ fn variances_of_primitive_types() {
         Prim::Borrow,
         Prim::BorrowIO,
         Prim::UArray,
+        Prim::Dense,
     ] {
         assert!(types.contains(&p), "{p:?}");
     }

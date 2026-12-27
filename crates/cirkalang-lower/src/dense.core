@@ -1,0 +1,25 @@
+; The runtime functions of the dense arrays (19-dense-simd.md §8.2). Unlike
+; support.core, a program gets only the declarations of the functions its
+; primitives call, so that a program without `Dense` declares none
+; (§8.8). `cirka_dense_unique` consumes its argument (`CONSUMING_EXTERNS`
+; of cirka-mir); the others borrow their objects.
+(extern cirka_dense_new (Int# Int#) Any)
+(extern cirka_dense_len (Any) Int#)
+(extern cirka_dense_bytes (Any) Int#)
+(extern cirka_dense_code (Any) Int#)
+(extern cirka_dense_unique (Any) Any)
+(extern cirka_dense_copy (Any) Any)
+(extern cirka_dense_get_f (Any Int#) Double#)
+(extern cirka_dense_get_i (Any Int#) Int#)
+(extern cirka_dense_set_f (Any Int# Double#) Int#)
+(extern cirka_dense_set_i (Any Int# Int#) Int#)
+(extern cirka_dense_byte (Any Int#) Int#)
+(extern cirka_dense_from_bytes (Int# Bytes) Any)
+(extern cirka_dense_from_words (Int# Bytes Int#) Any)
+(extern cirka_dense_to_words (Any Int#) Bytes)
+(extern cirka_dense_convert (Any Int# Any Int# Int#) Int#)
+(extern cirka_dense_addr (Any) Int#)
+(extern cirka_dense_touch (Any) Int#)
+(extern cirka_dense_store (Any Int# Int# Int#) Int#)
+(extern cirka_dense_load (Any Int# Int# Int#) Int#)
+(extern cirka_dense_kernels () Int#)

@@ -4844,3 +4844,132 @@ fn dense_borrowing_check_places_the_dup_after_the_check() {
     let (dup, call) = dense_dup_and_call(&text, "cirka_dense_writable(");
     assert!(dup > call, "the dup comes before the check:\n{text}");
 }
+
+/// The consuming extern of §8.1: `cirka_dense_unique` owns its argument
+/// (`CONSUMING_EXTERNS`), so Perceus puts the `dup` for the later read of
+/// `x` before the call, which then sees a count of 2 and copies. The other
+/// runtime functions borrow, and a user's C function of the same name (with
+/// a C signature) borrows too. Borrow inference makes the parameter of a
+/// function that passes it to the call owned.
+#[test]
+fn dense_unique_consumes_its_argument() {
+    let m = dense_check_mir(DENSE_CONSUMING_CHECK, false);
+    let text = func_text(&m, "main");
+    let (dup, call) = dense_dup_and_call(&text, "cirka_dense_unique(");
+    assert!(dup < call, "the dup comes after the call:\n{text}");
+    let own = |m: &Module, f: &str| m.extern_decl(f).unwrap().params[0].1;
+    assert_eq!(own(&m, "cirka_dense_unique"), Own::Owned);
+    assert_eq!(own(&m, "cirka_dense_copy"), Own::Borrowed);
+    assert_eq!(own(&m, "cirka_dense_get_f"), Own::Borrowed);
+    let user = cirka_core::parse_program(
+        FileId(0),
+        "(extern cirka_dense_unique (Any) Int# (c (ptr) i64))
+         (def main Int# 0)",
+    )
+    .unwrap();
+    let um = lower::lower_program(&user).unwrap();
+    assert_eq!(own(&um, "cirka_dense_unique"), Own::Borrowed);
+    let src = "(extern cirka_dense_new (Int# Int#) Any)
+         (extern cirka_dense_unique (Any) Any)
+         (extern cirka_dense_len (Any) Int#)
+         (def mk (-> Any Any) (lam ((x Any)) (extern cirka_dense_unique x)))
+         (def main Int#
+           (let! (u Any (mk (extern cirka_dense_new 0 4)))
+             (extern cirka_dense_len u)))";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    assert_eq!(m.func("mk").unwrap().params[0].own, Own::Owned);
+}
+
+/// The names of the dense entry points that `cirka_rt.h` declares.
+fn dense_header_names() -> Vec<String> {
+    let h = include_str!("../../cirka-runtime/include/cirka_rt.h");
+    let mut names: Vec<String> = Vec::new();
+    for l in h.lines() {
+        let Some(i) = l.find("cirka_dense_") else {
+            continue;
+        };
+        let rest = &l[i..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if rest[end..].starts_with('(') && !names.iter().any(|n| n == &rest[..end]) {
+            names.push(rest[..end].to_string());
+        }
+    }
+    names
+}
+
+/// The entry points of `dense/abi.rs` that report errors: those whose body
+/// goes through `status` or a `*_result` function (19-dense-simd.md §8.3).
+fn dense_abi_raising() -> Vec<String> {
+    let abi = include_str!("../../cirka-runtime/src/dense/abi.rs");
+    let mut out = Vec::new();
+    let mut lines = abi.lines();
+    while let Some(l) = lines.next() {
+        if l.trim() != "#[unsafe(no_mangle)]" {
+            continue;
+        }
+        let Some(sig) = lines.find(|l| l.contains("fn ")) else {
+            break;
+        };
+        let name = sig.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        let mut body = String::new();
+        if !sig.trim_end().ends_with('}') {
+            for b in lines.by_ref() {
+                body.push_str(b);
+                body.push('\n');
+                if b == "}" {
+                    break;
+                }
+            }
+        }
+        if body.contains("status(") || body.contains("_result(") {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Every one of the 28 dense entry points of `cirka_rt.h` is in exactly one
+/// of the effect tables of `ww.rs` (reads and makers quiet, writes not), and
+/// `raising_extern` names exactly those that report errors
+/// (19-dense-simd.md §8.1, §8.3).
+#[test]
+fn dense_entry_points_are_in_the_effect_and_raising_tables() {
+    use cirka_core::ww::{QUIET_EXTERNS, WRITE_EXTERNS};
+    let names = dense_header_names();
+    assert_eq!(names.len(), 28, "{names:?}");
+    let raising = dense_abi_raising();
+    assert_eq!(raising.len(), 25, "{raising:?}");
+    let writes = [
+        "cirka_dense_set_f",
+        "cirka_dense_set_i",
+        "cirka_dense_convert",
+        "cirka_dense_map",
+        "cirka_dense_rmsnorm",
+        "cirka_dense_rope_cache",
+        "cirka_dense_rope",
+        "cirka_dense_gemv",
+        "cirka_dense_gemm",
+        "cirka_dense_store",
+        "cirka_dense_load",
+    ];
+    for n in &names {
+        let quiet = QUIET_EXTERNS.contains(&n.as_str());
+        let write = WRITE_EXTERNS.contains(&n.as_str());
+        assert!(quiet != write, "`{n}`: quiet {quiet}, write {write}");
+        assert_eq!(write, writes.contains(&n.as_str()), "`{n}`");
+        assert_eq!(
+            crate::ir::raising_extern(n),
+            raising.contains(n),
+            "`{n}` and raising_extern"
+        );
+    }
+    for n in crate::ir::DENSE_RAISING_EXTERNS {
+        assert!(names.iter().any(|x| x == n), "`{n}` is not in cirka_rt.h");
+    }
+}

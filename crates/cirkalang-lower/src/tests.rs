@@ -611,3 +611,39 @@ fn main() -> IO () { pure () }
         assert!(!b.contains("internal error"), "{b}");
     }
 }
+
+/// The dense array primitives call the runtime functions of `dense.core`,
+/// and a program declares only those it calls; a program without them
+/// declares none (19-dense-simd.md §8.8).
+#[test]
+fn dense_primitives_declare_only_the_runtime_functions_they_call() {
+    let decls = c::parse_program(cirka_diagnostics::FileId(0), DENSE_SUPPORT).unwrap();
+    assert!(!decls.externs.is_empty());
+    for d in &decls.externs {
+        assert!(d.name.starts_with("cirka_dense_"), "{}", d.name);
+        assert!(d.c_sig.is_none(), "{}", d.name);
+    }
+    let dense_externs = |p: &c::Program| {
+        let mut v: Vec<String> = p
+            .externs
+            .iter()
+            .map(|e| e.name.clone())
+            .filter(|n| n.contains("dense"))
+            .collect();
+        v.sort();
+        v
+    };
+    let p = lower_src(
+        r#"
+prim Dense : Type -> Type
+prim primDenseNew : Int -> Int -> Dense Int
+prim primDenseLen : Dense Int -> Int
+
+main : IO ()
+main = printInt (primDenseLen (primDenseNew 0 4))
+"#,
+    );
+    assert_eq!(dense_externs(&p), ["cirka_dense_len", "cirka_dense_new"]);
+    let plain = lower_src("main : IO ()\nmain = printInt 1\n");
+    assert!(dense_externs(&plain).is_empty());
+}

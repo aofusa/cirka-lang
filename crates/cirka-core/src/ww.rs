@@ -152,7 +152,7 @@ struct Effects {
 /// [`WRITE_EXTERNS`]. Any other C function is an effect: input and output,
 /// clocks, random numbers, the end of the process, `cirka_errno` and the
 /// results the last call left, threads, and the functions of the user.
-const QUIET_EXTERNS: &[&str] = &[
+pub const QUIET_EXTERNS: &[&str] = &[
     // Failures, and the message of a failed output (BUG-0062).
     "cirka_panic_bytes",
     "cirka_std_put_message",
@@ -199,6 +199,26 @@ const QUIET_EXTERNS: &[&str] = &[
     "cirka_bytes_load",
     "cirka_cstring_new",
     "cirka_cstring_peek",
+    // Dense arrays (19-dense-simd.md §8.1): reads, and the functions that
+    // make an array (a new one, a copy, or the array itself when it may be
+    // written in place).
+    "cirka_dense_new",
+    "cirka_dense_len",
+    "cirka_dense_bytes",
+    "cirka_dense_code",
+    "cirka_dense_unique",
+    "cirka_dense_copy",
+    "cirka_dense_writable",
+    "cirka_dense_get_f",
+    "cirka_dense_get_i",
+    "cirka_dense_byte",
+    "cirka_dense_from_bytes",
+    "cirka_dense_from_words",
+    "cirka_dense_to_words",
+    "cirka_dense_dot",
+    "cirka_dense_addr",
+    "cirka_dense_touch",
+    "cirka_dense_kernels",
 ];
 
 /// The runtime's C functions that write to the program's memory (06-ir.md
@@ -213,7 +233,7 @@ const QUIET_EXTERNS: &[&str] = &[
 /// `cirka_bytes_fill` write a unique byte array, which only its own later
 /// uses read (as the unique stores of [`shared_store`]); they are counted
 /// too, to stay safe.
-const WRITE_EXTERNS: &[&str] = &[
+pub const WRITE_EXTERNS: &[&str] = &[
     "cirka_mutvar_write",
     "cirka_mem_write",
     "cirka_mem_write_f",
@@ -221,6 +241,19 @@ const WRITE_EXTERNS: &[&str] = &[
     "cirka_bytes_copy",
     "cirka_bytes_fill",
     "cirka_bytes_store",
+    // Dense arrays (19-dense-simd.md §8.1): the writes to an array made
+    // writable by `cirka_dense_unique`, and the copy to C memory.
+    "cirka_dense_set_f",
+    "cirka_dense_set_i",
+    "cirka_dense_convert",
+    "cirka_dense_map",
+    "cirka_dense_rmsnorm",
+    "cirka_dense_rope_cache",
+    "cirka_dense_rope",
+    "cirka_dense_gemv",
+    "cirka_dense_gemm",
+    "cirka_dense_store",
+    "cirka_dense_load",
 ];
 
 /// The primitive operations that write to memory another value shares: the

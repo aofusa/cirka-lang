@@ -1128,5 +1128,36 @@ pub fn raising_extern(name: &str) -> bool {
     matches!(
         name,
         "cirka_panic_bytes" | "cirka_bytes_copy" | "cirka_bytes_eq" | "cirka_bytes_index"
-    )
+    ) || DENSE_RAISING_EXTERNS.contains(&name)
 }
+
+/// The entry points of the dense arrays that report errors (19-dense-simd.md
+/// §8.3): all but `cirka_dense_writable`, `cirka_dense_touch` and
+/// `cirka_dense_kernels`. They return 0, 0.0 or null with the error pending.
+pub const DENSE_RAISING_EXTERNS: &[&str] = &[
+    "cirka_dense_new",
+    "cirka_dense_len",
+    "cirka_dense_bytes",
+    "cirka_dense_code",
+    "cirka_dense_unique",
+    "cirka_dense_copy",
+    "cirka_dense_get_f",
+    "cirka_dense_get_i",
+    "cirka_dense_set_f",
+    "cirka_dense_set_i",
+    "cirka_dense_byte",
+    "cirka_dense_from_bytes",
+    "cirka_dense_from_words",
+    "cirka_dense_to_words",
+    "cirka_dense_convert",
+    "cirka_dense_map",
+    "cirka_dense_rmsnorm",
+    "cirka_dense_rope_cache",
+    "cirka_dense_rope",
+    "cirka_dense_dot",
+    "cirka_dense_gemv",
+    "cirka_dense_gemm",
+    "cirka_dense_addr",
+    "cirka_dense_store",
+    "cirka_dense_load",
+];

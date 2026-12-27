@@ -1711,10 +1711,10 @@ impl<'r> Elab<'r> {
                     Prim::Int | Prim::UInt | Prim::Float | Prim::Char | Prim::String | Prim::Handle
                 )
             ),
-            // Unboxed arrays hold words; boxed ones hold their elements
-            // (spec-v0.0.2.md §7).
+            // Unboxed arrays hold words and dense arrays numbers; boxed
+            // ones hold their elements (spec-v0.0.2.md §7).
             Val::Neutral(Head::Global(g), sp) if sp.len() == 1 => match self.prog.prim_of(g) {
-                Some(Prim::UArray) => true,
+                Some(Prim::UArray | Prim::Dense) => true,
                 Some(Prim::Array) => match &sp[0] {
                     Elim::App(a, _) => self.resource_free_go(lvl, a, visiting, blocked),
                     _ => false,
