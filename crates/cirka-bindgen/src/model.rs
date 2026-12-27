@@ -119,8 +119,11 @@ impl Prim {
             "uint16_t" | "char16_t" => U16,
             "int32_t" => I32,
             "uint32_t" | "char32_t" => U32,
-            "int64_t" => I64,
-            "uint64_t" => U64,
+            // glibc's `int64_t` and `uint64_t` are these, which other
+            // typedefs reach (`int_least64_t`): 64 bits, not C `long`
+            // (FEAT-1049).
+            "int64_t" | "__int64_t" => I64,
+            "uint64_t" | "__uint64_t" => U64,
             "size_t" => Size,
             "ssize_t" => SSize,
             "intptr_t" => IntPtr,

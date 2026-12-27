@@ -1,9 +1,10 @@
 -- The SDL3 functions that `Gui.Sdl` calls (21-gui-input-audio.md §2.3,
 -- §6.1, FEAT-0335), declared by hand: SDL3's C signatures with
--- 08-ffi.md's types (`Uint32` is `CUInt`, `Uint64` is `CULong`, `int` and
--- `Sint32` are `CInt`, `bool` is `CBool`, a pointer is a `Ptr`). Only
--- opaque pointers, integers and pointers to memory that the caller fills
--- cross: no structure by value and no callback.
+-- 08-ffi.md's types (`Uint32` is `CUInt`; `Uint64` and the runtime's
+-- `uint64_t` are `CULLong`, 64 bits on every target, 08-ffi.md §7.5;
+-- `int` and `Sint32` are `CInt`, `bool` is `CBool`, a pointer is a
+-- `Ptr`). Only opaque pointers, integers and pointers to memory that the
+-- caller fills cross: no structure by value and no callback.
 --
 -- This is the only module that links SDL3: a program of `Gui.Headless`
 -- alone does not need it.
@@ -35,7 +36,7 @@ extern "C" link "SDL3" {
   fn sdlInitSubSystem(CUInt) -> IO CBool = "SDL_InitSubSystem";
   fn sdlQuitSubSystem(CUInt) -> IO () = "SDL_QuitSubSystem";
   -- The title (UTF-8), the size in points and the window flags.
-  fn createWindow(Ptr CChar, CInt, CInt, CULong) -> IO (Ptr SdlWindow) = "SDL_CreateWindow";
+  fn createWindow(Ptr CChar, CInt, CInt, CULLong) -> IO (Ptr SdlWindow) = "SDL_CreateWindow";
   fn destroyWindow(Ptr SdlWindow) -> IO () = "SDL_DestroyWindow";
   -- `bool`: keep the low 8 bits.
   fn setWindowTitle(Ptr SdlWindow, Ptr CChar) -> IO CBool = "SDL_SetWindowTitle";
@@ -50,7 +51,7 @@ extern "C" link "SDL3" {
     Ptr CInt
   ) -> IO CBool = "SDL_GetWindowSizeInPixels";
   -- The window's flags (`SDL_WindowFlags`, a `Uint64`): keep all 64 bits.
-  fn getWindowFlags(Ptr SdlWindow) -> IO CULong = "SDL_GetWindowFlags";
+  fn getWindowFlags(Ptr SdlWindow) -> IO CULLong = "SDL_GetWindowFlags";
   -- The next event into 128 bytes (`SDL_Event`). `bool`: keep the low 8
   -- bits.
   fn pollEvent(Ptr ()) -> IO CBool = "SDL_PollEvent";
@@ -75,12 +76,12 @@ extern "C" link "SDL3" {
     Ptr SdlWindow,
     Ptr (),
     Ptr (),
-    Ptr CULong
+    Ptr CULLong
   ) -> IO CBool = "SDL_Vulkan_CreateSurface";
   -- The message of the last error of this thread (SDL's memory).
   fn getError() -> IO (Ptr CChar) = "SDL_GetError";
   -- Nanoseconds since SDL started.
-  fn getTicksNS() -> IO CULong = "SDL_GetTicksNS";
+  fn getTicksNS() -> IO CULLong = "SDL_GetTicksNS";
   -- Waits the milliseconds (any thread, SDL need not be initialized).
   fn delay(CUInt) -> IO () = "SDL_Delay";
   -- The device (`SDL_AudioDeviceID`, a `Uint32`), the `SDL_AudioSpec` (12
@@ -105,9 +106,9 @@ extern "C" link "SDL3" {
   type VoidFn = FunPtr (IO ());
   type FlagsFn = FunPtr (CUInt -> IO ());
   type FlagsBoolFn = FunPtr (CUInt -> IO CBool);
-  type CreateWindowFn = FunPtr (Ptr CChar -> CInt -> CInt -> CULong -> IO (Ptr SdlWindow));
+  type CreateWindowFn = FunPtr (Ptr CChar -> CInt -> CInt -> CULLong -> IO (Ptr SdlWindow));
   type WindowFn = FunPtr (Ptr SdlWindow -> IO ());
-  type WindowFlagsFn = FunPtr (Ptr SdlWindow -> IO CULong);
+  type WindowFlagsFn = FunPtr (Ptr SdlWindow -> IO CULLong);
   type WindowBoolFn = FunPtr (Ptr SdlWindow -> IO CBool);
   type TitleFn = FunPtr (Ptr SdlWindow -> Ptr CChar -> IO CBool);
   type FullscreenFn = FunPtr (Ptr SdlWindow -> CBool -> IO CBool);
@@ -117,7 +118,7 @@ extern "C" link "SDL3" {
   type OpenGamepadFn = FunPtr (CUInt -> IO (Ptr SdlGamepad));
   type GamepadFn = FunPtr (Ptr SdlGamepad -> IO ());
   type ExtensionsFn = FunPtr (Ptr CUInt -> IO (Ptr (Ptr CChar)));
-  type SurfaceFn = FunPtr (Ptr SdlWindow -> Ptr () -> Ptr () -> Ptr CULong -> IO CBool);
+  type SurfaceFn = FunPtr (Ptr SdlWindow -> Ptr () -> Ptr () -> Ptr CULLong -> IO CBool);
   type ErrorFn = FunPtr (IO (Ptr CChar));
   fn sdlInitAddress() -> FlagsBoolFn = "&SDL_Init";
   fn sdlQuitAddress() -> VoidFn = "&SDL_Quit";
@@ -167,20 +168,20 @@ extern "C" link "SDL3" {
 -- bytes, before a UTF-8 character that the cut would split; a null string
 -- gives `""`.
 extern "C" {
-  fn mainThreadCall(Ptr (), CULong, CULong, CULong, CULong) -> IO CULong = "cirka_main_thread_call";
-  fn mainThreadCallCString(Ptr (), Ptr (), CULong) -> IO CULong = "cirka_main_thread_call_cstr";
+  fn mainThreadCall(Ptr (), CULLong, CULLong, CULLong, CULLong) -> IO CULLong = "cirka_main_thread_call";
+  fn mainThreadCallCString(Ptr (), Ptr (), CULLong) -> IO CULLong = "cirka_main_thread_call_cstr";
   fn mainThreadCallCopy(
     Ptr (),
-    CULong,
-    CULong,
-    CULong,
-    CULong,
+    CULLong,
+    CULLong,
+    CULLong,
+    CULLong,
     Ptr (),
     CUInt,
     Ptr (),
     Ptr (),
-    CULong
-  ) -> IO CULong = "cirka_main_thread_call_copy";
+    CULLong
+  ) -> IO CULLong = "cirka_main_thread_call_copy";
 }
 
 -- ---- constants (SDL3's) ----

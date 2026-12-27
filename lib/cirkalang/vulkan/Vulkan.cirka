@@ -1215,7 +1215,7 @@ private fn bufferInfo(bytes : Int) -> C.VkBufferCreateInfo {
     C.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
     nullPtr
     0
-    (MkCULong bytes)
+    (MkCULLong bytes)
     bufferUsage
     C.VK_SHARING_MODE_EXCLUSIVE
     0
@@ -1973,7 +1973,7 @@ private fn setAllocInfo(
 
 private fn bufferInfoOf[implicit s : _](x0 : Arg s) -> C.VkDescriptorBufferInfo {
   match x0 {
-    MkArg b bytes _ _ _ => C.MkVkDescriptorBufferInfo b 0 (MkCULong bytes);
+    MkArg b bytes _ _ _ => C.MkVkDescriptorBufferInfo b 0 (MkCULLong bytes);
   }
 }
 
@@ -2709,7 +2709,7 @@ private fn recordCopy(
   bytes : Int
 ) -> IO () {
   withValue
-    (C.MkVkBufferCopy 0 0 (MkCULong bytes))
+    (C.MkVkBufferCopy 0 0 (MkCULLong bytes))
     (\pRegion => C.vkCmdCopyBuffer cmd src dst 1 pRegion)
 }
 
@@ -2860,7 +2860,7 @@ private fn waitFence[implicit s : _](g : Gpu s, p : Pending s) -> VkIO s () do {
     "vkWaitForFences"
     (withValue
       (fenceOf p)
-      (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULong (0 - 1))));
+      (\pFence => C.vkWaitForFences (device g) 1 pFence C.VK_TRUE (MkCULLong (0 - 1))));
   finish g p
 }
 
@@ -5421,7 +5421,7 @@ private fn bindVertices[implicit s : _](cmd : C.VkCommandBuffer, vm : Mem s) -> 
   withValue
     (memBuffer vm)
     (\pBuffer =>
-      withValue (MkCULong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
+      withValue (MkCULLong 0) (\pOffset => C.vkCmdBindVertexBuffers cmd 0 1 pBuffer pOffset))
 }
 
 private fn bindTextureSet[implicit s : _](
@@ -6736,7 +6736,7 @@ private fn acquireAt[implicit s : _](
   fence : C.VkFence,
   pIndex : Ptr CUInt
 ) -> IO (Result VkError Outcome) do {
-  r <- C.vkAcquireNextImageKHR (device g) (swHandle sw) (MkCULong (0 - 1)) sem nullPtr pIndex;
+  r <- C.vkAcquireNextImageKHR (device g) (swHandle sw) (MkCULLong (0 - 1)) sem nullPtr pIndex;
   let c = code r;
   if (c == outOfDateCode) {
     stepsAlone (queueOf g) cmd fence

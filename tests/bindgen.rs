@@ -166,6 +166,59 @@ fn bindgen_golden() {
     });
 }
 
+/// A header with every kind of 8-byte integer (FEAT-1049, 08-ffi.md §7.5).
+const INT64_H: &str = "#include <stddef.h>\n#include <stdint.h>\n\
+typedef uint64_t VkDeviceSize;\n\
+struct wide {\n    long l;\n    unsigned long ul;\n    long long ll;\n    unsigned long long ull;\n    \
+int64_t i64;\n    uint64_t u64;\n    intptr_t ip;\n    uintptr_t up;\n    VkDeviceSize size;\n    \
+size_t sz;\n};\n\
+long f_long(long a, unsigned long b);\n\
+long long f_llong(long long a, unsigned long long b);\n\
+int64_t f_i64(int64_t a, uint64_t b, intptr_t c, uintptr_t d, VkDeviceSize e);\n";
+
+/// The 8-byte integers of a real header (FEAT-1049, 08-ffi.md §7.5): C
+/// `long` and `unsigned long` are `CLong` and `CULong`; `long long`,
+/// `int64_t`, `uint64_t`, `intptr_t`, `uintptr_t` and a typedef of
+/// `uint64_t` (`VkDeviceSize`), which are 64 bits on Windows too, are
+/// `CLLong` and `CULLong`, as fields and as parameters and results;
+/// `size_t` stays `CSize`. The output says so in its first lines.
+#[test]
+fn bindgen_64_bit_integers() {
+    cirka_testkit::init();
+    let env = Env::from_env();
+    let work = cirka_testkit::work_dir("bindgen-int64", "header");
+    let header = work.join("int64.h");
+    std::fs::write(&header, INT64_H).unwrap();
+    let opts = cirka_bindgen::Options {
+        header,
+        files: Some(cirka_bindgen::model::Globs::parse("*/int64.h")),
+        syntax: Syntax::V2,
+        ..Default::default()
+    };
+    let h = cirka_bindgen::generate(&env, &opts).unwrap_or_else(|es| panic!("{}", es.join("\n")));
+    let printed = cirka_bindgen::print(&h, &opts, Lang::Cirka, "int64.h");
+    let out = cirka::format_bindgen_v2(&printed).unwrap_or_else(|e| panic!("{e}\n{printed}"));
+    for line in [
+        "-- 64-bit integers are `CLLong` and `CULLong`, C `long` is `CLong` (08-ffi.md §7.5).",
+        "  type VkDeviceSize = CULLong;",
+        "    l : CLong;",
+        "    ul : CULong;",
+        "    ll : CLLong;",
+        "    ull : CULLong;",
+        "    i64 : CLLong;",
+        "    u64 : CULLong;",
+        "    ip : CLLong;",
+        "    up : CULLong;",
+        "    size : VkDeviceSize;",
+        "    sz : CSize;",
+        "  fn f_long(a : CLong, b : CULong) -> IO CLong;",
+        "  fn f_llong(a : CLLong, b : CULLong) -> IO CLLong;",
+        "  fn f_i64(a : CLLong, b : CULLong, c : CLLong, d : CULLong, e : VkDeviceSize) -> IO CLLong;",
+    ] {
+        assert!(out.lines().any(|l| l == line), "no `{line}` in:\n{out}");
+    }
+}
+
 /// The v2 output of bindgen is in the canonical form (FEAT-0306; `cirka
 /// bindgen` formats it, open item 32 of 12-cirkalang.md §9.1): the
 /// formatter leaves the goldens tests/bindgen/gen/*.v2.cirka as they are.

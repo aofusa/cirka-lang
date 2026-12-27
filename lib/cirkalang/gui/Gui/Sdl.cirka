@@ -38,8 +38,8 @@ import Foreign (
   MkCBool,
   MkCInt,
   MkCUInt,
-  CULong,
-  MkCULong,
+  CULLong,
+  MkCULLong,
   castPtr,
   castFunPtrToPtr,
   fromCInt,
@@ -73,9 +73,9 @@ fn delay(ms : Int) -> IO () { S.delay (MkCUInt (max 0 ms)) }
 
 -- ---- calls ----
 
-private fn ulong(x0 : CULong) -> Int {
+private fn ullong(x0 : CULLong) -> Int {
   match x0 {
-    MkCULong n => n;
+    MkCULLong n => n;
   }
 }
 
@@ -83,7 +83,7 @@ private fn ulong(x0 : CULong) -> Int {
 -- pointer arguments (unused ones 0), on the process's first thread: the
 -- 64 bits of its result (keep the width of the C result).
 private fn call(f : Ptr (), a : Int, b : Int, c : Int, d : Int) -> IO Int {
-  fmap ulong (S.mainThreadCall f (MkCULong a) (MkCULong b) (MkCULong c) (MkCULong d))
+  fmap ullong (S.mainThreadCall f (MkCULLong a) (MkCULLong b) (MkCULLong c) (MkCULLong d))
 }
 
 -- `call` of a function whose result is a C `bool`: its low 8 bits.
@@ -120,8 +120,8 @@ private fn mainError() -> IO String do {
   if (isNull p) {
     pure "(no memory for SDL's error text)"
   } else do {
-    n <- S.mainThreadCallCString (castFunPtrToPtr S.getErrorAddress) p (MkCULong errorTextSize);
-    msg <- peekCStringLen (castPtr p) (ulong n);
+    n <- S.mainThreadCallCString (castFunPtrToPtr S.getErrorAddress) p (MkCULLong errorTextSize);
+    msg <- peekCStringLen (castPtr p) (ullong n);
     freeBytes p;
     pure msg
   }
@@ -138,7 +138,7 @@ private fn quitSystems(flags : Int) -> IO () {
 }
 
 -- Microseconds since SDL started.
-private fn clock() -> IO Int { fmap (\t => ulong t / 1000) S.getTicksNS }
+private fn clock() -> IO Int { fmap (\t => ullong t / 1000) S.getTicksNS }
 
 -- ---- opening a window ----
 
@@ -440,16 +440,16 @@ private fn takeEvent(f : Ptr (), buf : Ptr (), ms : Int) -> IO Bool do {
   r <-
     S.mainThreadCallCopy
       f
-      (MkCULong (ptrAddress buf))
-      (MkCULong ms)
-      (MkCULong 0)
-      (MkCULong 0)
+      (MkCULLong (ptrAddress buf))
+      (MkCULLong ms)
+      (MkCULLong 0)
+      (MkCULLong 0)
       buf
       (MkCUInt D.eventTextInput)
       (plusPtr buf D.textTextOffset)
       (plusPtr buf textAt)
-      (MkCULong textSize);
-  pure (primAndInt (ulong r) 255 /= 0)
+      (MkCULLong textSize);
+  pure (primAndInt (ullong r) 255 /= 0)
 }
 
 -- The 128 bytes of the event in the buffer and, for a text event, its
