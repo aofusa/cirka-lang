@@ -1,6 +1,6 @@
 # BUG-0215: app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: BUG-0214 のレビュー (`tests/apps.rs` の `run_process`) (2026-12-25)
 - 関連: FEAT-0326, BUG-0214, FEAT-0319
@@ -37,3 +37,10 @@
 - 割り切り (b): 時間制限つきの実行は、子を別のグループに入れるので、`cargo test` の Ctrl-C が子に届かない。子は、自分で終わるか、標準入力が閉じたときに終わる。
 - `kill` を起動できない、または「そのプロセスがない」以外の理由で失敗したときは、標準エラーに書く (何も止まっていない)。
 - テストは、失敗しても `sleep 1000` を残さないよう、Drop で pid を止めるガードを持つ。`/proc` を見る testkit のテストは Linux だけ。
+- CI (2026-12-27):
+  - run 52041373224 (a314f412、全体): fmt・clippy・unit (testkit の新しい試験を含む)・runtime・achc・cirkalang・misc が通る。
+    `apps` の 530 件と `apps_harness_machinery` も通る。失敗は `tests/selfhost.rs` の 5 件だけで、セルフホストの Stage 1 の共有ビルドが
+    600 s の上限を超えたため。基の feat/phase3 には BUG-0281 の修正がなく (Phase 3 の最終で 484 s)、この走者は遅かった (`apps` の
+    バイナリが 1,714 s、Phase 3 では 1,300 s)。この枝の変更とは関係しない。
+  - run 52051954107 (961cd912 = この枝を fix/bug-0281 にマージした診断用の木、`apps`): すべて通る。`apps` 530 件 (400 s。BUG-0281 だけの木では
+    542〜583 s)、`tests/selfhost.rs` 8 件 (Stage 0 から Stage 1 まで 64.1 s)。ハーネスの変更で遅くならない。
