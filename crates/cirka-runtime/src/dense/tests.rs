@@ -8,7 +8,8 @@ use super::object::{self, HEAD, MAX_PAD, object_size};
 use crate::exception::{cirka_exception_enable, cirka_exception_take_pending};
 use crate::object::{DENSE, Obj, cirka_drop, cirka_dup, rc, word};
 use cirka_kernels::ElemKind::{self, Bf16, F16, F32, I8, I32, Q4_0, Q8_0, U8};
-use cirka_kernels::elem;
+use cirka_kernels::kernels::{self, LibmF32};
+use cirka_kernels::{KernelError, elem};
 
 /// Live objects of this thread.
 fn live() -> u64 {
@@ -705,4 +706,729 @@ fn out_of_bounds_without_unwinding() {
         cirka_drop(o);
     }
     panic!("the error did not end the program");
+}
+
+// ---- the kernels ------------------------------------------------------------
+
+#[test]
+fn convert_matches_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(1);
+    let pairs = [
+        (F32, F16, 37),
+        (F16, F32, 37),
+        (F32, Bf16, 37),
+        (Bf16, F32, 37),
+        (Bf16, F16, 37),
+        (F32, I8, 37),
+        (F32, U8, 37),
+        (F32, I32, 37),
+        (I8, F32, 37),
+        (U8, F32, 37),
+        (I32, F32, 37),
+        (U8, U8, 37),
+        (F32, Q4_0, 64),
+        (F32, Q8_0, 64),
+        (Q4_0, F32, 64),
+        (Q8_0, F32, 64),
+        (Q8_0, Q8_0, 64),
+    ];
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for (from, to, n) in pairs {
+            let (xoff, yoff) = if from.is_quantized() || to.is_quantized() {
+                (32, 32)
+            } else {
+                (3, 5)
+            };
+            let xb = if from == F32 && to.is_quantized() {
+                f32_bytes(&rng.f32s(xoff + n))
+            } else {
+                rng.bytes(from.bytes_for(xoff + n).unwrap())
+            };
+            let yb = rng.bytes(to.bytes_for(yoff + n + 32).unwrap());
+            let (x, y) = (from_bytes(from, &xb), from_bytes(to, &yb));
+            let mut want = yb.clone();
+            let (xs, ys) = (from.bytes_for(xoff).unwrap(), to.bytes_for(yoff).unwrap());
+            elem::convert(from, &xb[xs..], to, &mut want[ys..], n).unwrap();
+            let r = cirka_dense_convert(x, xoff as i64, y, yoff as i64, n as i64);
+            assert_eq!(r, 0);
+            no_error();
+            assert!(
+                same_elems(to, &data(y), &want),
+                "{} -> {}",
+                from.name(),
+                to.name()
+            );
+            cirka_drop(x);
+            cirka_drop(y);
+        }
+        // The pairs that do not convert, and the ranges.
+        for (from, to) in [(F16, I8), (Q4_0, Q8_0), (I8, U8), (Bf16, Q8_0)] {
+            let (x, y) = (
+                cirka_dense_new(code(from), 64),
+                cirka_dense_new(code(to), 64),
+            );
+            cirka_dense_convert(x, 0, y, 0, 32);
+            expect_error("dense: wrong element type");
+            cirka_drop(x);
+            cirka_drop(y);
+        }
+        let (x, y) = (cirka_dense_new(code(F32), 8), cirka_dense_new(code(F16), 8));
+        for (xoff, yoff, n) in [(1, 0, 8), (0, 1, 8), (i64::MAX, 0, 2), (0, 0, -1)] {
+            cirka_dense_convert(x, xoff, y, yoff, n);
+            expect_error("dense: out of bounds");
+        }
+        cirka_drop(x);
+        cirka_drop(y);
+        let (x, y) = (
+            cirka_dense_new(code(F32), 64),
+            cirka_dense_new(code(Q8_0), 64),
+        );
+        cirka_dense_convert(x, 0, y, 16, 32);
+        expect_error("dense: bad length");
+        cirka_dense_convert(x, 0, y, 0, 48);
+        expect_error("dense: bad length");
+        cirka_drop(x);
+        cirka_drop(y);
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+#[test]
+fn map_matches_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(2);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for op in [MAP_AXPY, MAP_SCALE, MAP_ADD, MAP_MUL, MAP_SOFTMAX] {
+            for special in [false, true] {
+                let (n, xoff, yoff) = (37, 2, 7);
+                let mut xv = rng.f32s(xoff + n + 1);
+                if special {
+                    xv[xoff + 3] = f32::INFINITY;
+                    xv[xoff + 5] = -0.0;
+                    xv[xoff + 9] = f32::from_bits(1);
+                }
+                let xb = f32_bytes(&xv);
+                let yb = f32_bytes(&rng.f32s(yoff + n + 3));
+                let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+                let alpha = 0.1f64;
+                let a = alpha as f32;
+                let mut want = yb.clone();
+                let (xs, ys) = (&xb[4 * xoff..], &mut want[4 * yoff..]);
+                let reference = match op {
+                    MAP_AXPY => kernels::axpy(a, xs, ys, n),
+                    MAP_SCALE => kernels::scale(a, xs, ys, n),
+                    MAP_ADD => kernels::add(xs, ys, n),
+                    MAP_MUL => kernels::mul(xs, ys, n),
+                    _ => kernels::softmax(xs, ys, n),
+                };
+                reference.unwrap();
+                let r = cirka_dense_map(op, alpha, x, xoff as i64, y, yoff as i64, n as i64);
+                assert_eq!(r, 0);
+                no_error();
+                assert!(same_f32s(&data(y), &want), "op {op}");
+                cirka_drop(x);
+                cirka_drop(y);
+            }
+        }
+        let (x, y) = (cirka_dense_new(code(F32), 4), cirka_dense_new(code(F16), 4));
+        cirka_dense_map(MAP_ADD, 0.0, x, 0, y, 0, 4);
+        expect_error("dense: wrong element type");
+        cirka_dense_map(5, 0.0, x, 0, x, 0, 0);
+        expect_error("dense: wrong element type");
+        cirka_dense_map(-1, 0.0, x, 0, x, 0, 0);
+        expect_error("dense: wrong element type");
+        cirka_drop(y);
+        let y = cirka_dense_new(code(F32), 4);
+        cirka_dense_map(MAP_ADD, 0.0, x, 1, y, 0, 4);
+        expect_error("dense: out of bounds");
+        cirka_dense_map(MAP_ADD, 0.0, x, 0, y, 0, -4);
+        expect_error("dense: out of bounds");
+        cirka_dup(y);
+        cirka_dense_map(MAP_ADD, 0.0, x, 0, y, 0, 4);
+        expect_error("dense: aliased output");
+        cirka_drop(y);
+        cirka_drop(y);
+        cirka_drop(x);
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+#[test]
+fn rmsnorm_and_rope_match_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(3);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // rmsnorm: the runtime's square root rounds as `f32::sqrt`.
+        let n = 45;
+        let (xb, wb, yb) = (
+            f32_bytes(&rng.f32s(n + 1)),
+            f32_bytes(&rng.f32s(n + 2)),
+            f32_bytes(&rng.f32s(n + 3)),
+        );
+        let (x, w, y) = (
+            from_bytes(F32, &xb),
+            from_bytes(F32, &wb),
+            from_bytes(F32, &yb),
+        );
+        let eps = 1e-5f64;
+        let mut want = yb.clone();
+        kernels::rmsnorm(
+            &xb[4..],
+            &wb[8..],
+            eps as f32,
+            &mut want[12..],
+            n,
+            f32::sqrt,
+        )
+        .unwrap();
+        let r = cirka_dense_rmsnorm(x, 1, w, 2, y, 3, n as i64, eps);
+        assert_eq!(r, 0);
+        no_error();
+        assert!(same_f32s(&data(y), &want));
+        cirka_dense_rmsnorm(x, 2, w, 2, y, 3, n as i64, eps);
+        expect_error("dense: out of bounds");
+        cirka_dense_rmsnorm(x, 0, y, 0, y, 3, n as i64, eps);
+        expect_error("dense: aliased output");
+        cirka_dense_rmsnorm(y, 0, w, 0, w, 0, 4, eps);
+        expect_error("dense: aliased output");
+
+        // rope_cache: the C library's functions, compared with a tolerance
+        // (19-dense-simd.md §7.6).
+        let (d, csoff) = (10usize, 2usize);
+        let cs = cirka_dense_new(code(F32), (csoff + d) as i64);
+        assert_eq!(
+            cirka_dense_rope_cache(cs, csoff as i64, 7, d as i64, 10000.0),
+            0
+        );
+        no_error();
+        let mut table = vec![0u8; 4 * d];
+        let libm = LibmF32 {
+            powf: f32::powf,
+            cosf: f32::cos,
+            sinf: f32::sin,
+        };
+        kernels::rope_cache(7.0, d, 10000.0, &mut table, &libm).unwrap();
+        let got = data(cs);
+        assert!(got[..4 * csoff].iter().all(|&b| b == 0), "before the range");
+        for (g, t) in got[4 * csoff..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(table.as_chunks::<4>().0)
+        {
+            let (g, t) = (f32::from_le_bytes(*g), f32::from_le_bytes(*t));
+            assert!((g - t).abs() <= 1e-6, "{g} {t}");
+        }
+        cirka_dense_rope_cache(cs, 0, 7, 9, 10000.0);
+        expect_error("dense: bad length");
+        cirka_dense_rope_cache(cs, 3, 7, d as i64, 10000.0);
+        expect_error("dense: out of bounds");
+
+        // rope: bit for bit.
+        let yb = f32_bytes(&rng.f32s(d + 4));
+        let y2 = from_bytes(F32, &yb);
+        let mut want = yb.clone();
+        let csb = data(cs);
+        kernels::rope(&csb[4 * csoff..], &mut want[16..], d).unwrap();
+        assert_eq!(cirka_dense_rope(cs, csoff as i64, y2, 4, d as i64), 0);
+        no_error();
+        assert!(same_f32s(&data(y2), &want));
+        cirka_dense_rope(cs, csoff as i64, y2, 4, 9);
+        expect_error("dense: bad length");
+        cirka_dense_rope(cs, csoff as i64, cs, 0, 4);
+        expect_error("dense: aliased output");
+        cirka_dense_rope(cs, csoff as i64, y2, 5, d as i64);
+        expect_error("dense: out of bounds");
+        for o in [x, w, y, cs, y2] {
+            cirka_drop(o);
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+#[test]
+fn dot_matches_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(4);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // F32, with the offsets.
+        let (xb, yb) = (f32_bytes(&rng.f32s(40)), f32_bytes(&rng.f32s(41)));
+        let (x, y) = (from_bytes(F32, &xb), from_bytes(F32, &yb));
+        let want = f64::from(kernels::dot(F32, &xb[4..], F32, &yb[16..], 35).unwrap());
+        assert!(same_f64(cirka_dense_dot(x, 1, y, 4, 35), want));
+        assert_eq!(cirka_dense_dot(x, 40, y, 0, 0), 0.0);
+        no_error();
+        cirka_drop(x);
+        cirka_drop(y);
+        // Quantized, random blocks.
+        for kx in [Q4_0, Q8_0] {
+            let xb = rng.bytes(kx.bytes_for(64).unwrap());
+            let mut yb = rng.bytes(Q8_0.bytes_for(64).unwrap());
+            // Keep the scales finite.
+            for b in yb.as_chunks_mut::<34>().0.iter_mut() {
+                b[..2].copy_from_slice(&ONE_F16);
+            }
+            let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+            let (xs, ys) = (kx.bytes_for(32).unwrap(), Q8_0.bytes_for(32).unwrap());
+            let want = f64::from(kernels::dot(kx, &xb[xs..], Q8_0, &yb[ys..], 32).unwrap());
+            assert!(same_f64(cirka_dense_dot(x, 32, y, 32, 32), want));
+            let want = f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 64).unwrap());
+            assert!(same_f64(cirka_dense_dot(x, 0, y, 0, 64), want));
+            no_error();
+            cirka_dense_dot(x, 16, y, 0, 32);
+            expect_error("dense: bad length");
+            cirka_dense_dot(x, 0, y, 0, 40);
+            expect_error("dense: bad length");
+            cirka_drop(x);
+            cirka_drop(y);
+        }
+        // Raw blocks with -128 (§7.5): the integer sums are exact.
+        let cases: [(ElemKind, Vec<u8>, Vec<u8>, f64); 4] = [
+            (Q8_0, q8_block(|_| -128), q8_block(|_| -128), 32.0 * 16384.0),
+            (
+                Q8_0,
+                q8_block(|j| if j % 2 == 0 { -128 } else { 127 }),
+                q8_block(|_| -128),
+                2048.0,
+            ),
+            (Q8_0, q8_block(|_| 1), q8_block(|_| -128), -4096.0),
+            (Q4_0, q4_block(0x00), q8_block(|_| -128), 32768.0),
+        ];
+        for (kx, xb, yb, exact) in cases {
+            let (x, y) = (from_bytes(kx, &xb), from_bytes(Q8_0, &yb));
+            let got = cirka_dense_dot(x, 0, y, 0, 32);
+            assert_eq!(got, exact);
+            assert_eq!(
+                got,
+                f64::from(kernels::dot(kx, &xb, Q8_0, &yb, 32).unwrap())
+            );
+            cirka_drop(x);
+            cirka_drop(y);
+        }
+        no_error();
+        // The errors.
+        let f = cirka_dense_new(code(F32), 32);
+        let q8 = cirka_dense_new(code(Q8_0), 32);
+        let q4 = cirka_dense_new(code(Q4_0), 32);
+        let i = cirka_dense_new(code(I8), 32);
+        for (a, b) in [(f, q8), (q8, q4), (q8, f), (i, i), (q4, q4)] {
+            assert_eq!(cirka_dense_dot(a, 0, b, 0, 32), 0.0);
+            expect_error("dense: wrong element type");
+        }
+        for (xoff, yoff, n) in [(1, 0, 32), (0, 0, 33), (i64::MAX, 0, 2), (0, -1, 1)] {
+            cirka_dense_dot(f, xoff, f, yoff, n);
+            expect_error("dense: out of bounds");
+        }
+        cirka_dense_dot(f, 0, f, 0, -1);
+        expect_error("dense: out of bounds");
+        for o in [f, q8, q4, i] {
+            cirka_drop(o);
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+#[test]
+fn gemv_matches_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(5);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        // F32, both ways, with row distances and offsets; β = 0 does not
+        // read y (NaN there).
+        for (trans, beta) in [(false, 0.5), (true, -1.0), (false, 0.0), (true, 0.0)] {
+            let (rows, cols, lda, aoff, xoff, yoff) =
+                (3usize, 5usize, 7usize, 2usize, 1usize, 4usize);
+            let (xn, yn) = if trans { (rows, cols) } else { (cols, rows) };
+            let ab = f32_bytes(&rng.f32s(aoff + (rows - 1) * lda + cols + 1));
+            let xb = f32_bytes(&rng.f32s(xoff + xn));
+            let mut yv = rng.f32s(yoff + yn + 2);
+            if beta == 0.0 {
+                yv.fill(f32::NAN);
+            }
+            let yb = f32_bytes(&yv);
+            let (a, x, y) = (
+                from_bytes(F32, &ab),
+                from_bytes(F32, &xb),
+                from_bytes(F32, &yb),
+            );
+            let mut want = yb.clone();
+            kernels::gemv(
+                trans,
+                rows,
+                cols,
+                1.5,
+                F32,
+                &ab[4 * aoff..],
+                lda,
+                &xb[4 * xoff..],
+                beta as f32,
+                &mut want[4 * yoff..],
+            )
+            .unwrap();
+            let r = cirka_dense_gemv(
+                trans as i64,
+                rows as i64,
+                cols as i64,
+                1.5,
+                a,
+                aoff as i64,
+                lda as i64,
+                x,
+                xoff as i64,
+                beta,
+                y,
+                yoff as i64,
+            );
+            assert_eq!(r, 0);
+            no_error();
+            let got = data(y);
+            assert!(same_f32s(&got, &want), "trans {trans} beta {beta}");
+            if beta == 0.0 {
+                let out = &got[4 * yoff..4 * (yoff + yn)];
+                assert!(
+                    out.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|c| f32::from_le_bytes(*c).is_finite())
+                );
+            }
+            for o in [a, x, y] {
+                cirka_drop(o);
+            }
+        }
+        // Quantized weights with Q8_0 activations.
+        for ka in [Q4_0, Q8_0] {
+            let (rows, cols, lda, aoff) = (2usize, 64usize, 96usize, 32usize);
+            let mut ab = rng.bytes(ka.bytes_for(aoff + (rows - 1) * lda + cols).unwrap());
+            for b in ab.chunks_mut(ka.unit_bytes()) {
+                b[..2].copy_from_slice(&ONE_F16);
+            }
+            let mut xb = rng.bytes(Q8_0.bytes_for(cols).unwrap());
+            for b in xb.as_chunks_mut::<34>().0.iter_mut() {
+                b[..2].copy_from_slice(&ONE_F16);
+            }
+            let yb = f32_bytes(&rng.f32s(rows));
+            let (a, x, y) = (
+                from_bytes(ka, &ab),
+                from_bytes(Q8_0, &xb),
+                from_bytes(F32, &yb),
+            );
+            let mut want = yb.clone();
+            let astart = ka.bytes_for(aoff).unwrap();
+            kernels::gemv(
+                false,
+                rows,
+                cols,
+                0.5,
+                ka,
+                &ab[astart..],
+                lda,
+                &xb,
+                2.0,
+                &mut want,
+            )
+            .unwrap();
+            let r = cirka_dense_gemv(
+                0,
+                rows as i64,
+                cols as i64,
+                0.5,
+                a,
+                aoff as i64,
+                lda as i64,
+                x,
+                0,
+                2.0,
+                y,
+                0,
+            );
+            assert_eq!(r, 0);
+            no_error();
+            assert!(same_f32s(&data(y), &want), "{}", ka.name());
+            cirka_dense_gemv(1, 2, 64, 1.0, a, 0, 96, x, 0, 0.0, y, 0);
+            expect_error("dense: wrong element type");
+            cirka_dense_gemv(0, 2, 48, 1.0, a, 0, 96, x, 0, 0.0, y, 0);
+            expect_error("dense: bad length");
+            cirka_dense_gemv(0, 2, 32, 1.0, a, 0, 48, x, 0, 0.0, y, 0);
+            expect_error("dense: bad length");
+            cirka_dense_gemv(0, 1, 32, 1.0, a, 16, 32, x, 0, 0.0, y, 0);
+            expect_error("dense: bad length");
+            cirka_dense_gemv(0, 1, 64, 1.0, a, 0, 64, y, 0, 0.0, y, 0);
+            expect_error("dense: wrong element type");
+            for o in [a, x, y] {
+                cirka_drop(o);
+            }
+        }
+        // The errors of the shapes and ranges.
+        let a = cirka_dense_new(code(F32), 64);
+        let x = cirka_dense_new(code(F32), 8);
+        let y = cirka_dense_new(code(F32), 8);
+        for (rows, cols, lda, aoff, msg) in [
+            (2, 5, 4, 0, "dense: shape mismatch"),
+            (-1, 5, 5, 0, "dense: shape mismatch"),
+            (2, 5, -5, 0, "dense: shape mismatch"),
+            (1 << 62, 2, 8, 0, "dense: too large"),
+            (3, 2, i64::MAX, 0, "dense: too large"),
+            (8, 8, 8, 1, "dense: out of bounds"),
+            (2, 4, 4, -1, "dense: out of bounds"),
+            (2, 4, 4, i64::MAX, "dense: out of bounds"),
+        ] {
+            cirka_dense_gemv(0, rows, cols, 1.0, a, aoff, lda, x, 0, 0.0, y, 0);
+            expect_error(msg);
+        }
+        cirka_dense_gemv(0, 2, 4, 1.0, a, 0, 4, x, 5, 0.0, y, 0);
+        expect_error("dense: out of bounds");
+        cirka_dense_gemv(0, 2, 4, 1.0, a, 0, 4, x, 0, 0.0, y, 7);
+        expect_error("dense: out of bounds");
+        cirka_dense_gemv(0, 2, 4, 1.0, a, 0, 4, x, 0, 0.0, x, 2);
+        expect_error("dense: aliased output");
+        cirka_dense_gemv(0, 2, 4, 1.0, a, 0, 4, x, 0, 0.0, a, 0);
+        expect_error("dense: aliased output");
+        cirka_dense_gemv(0, 2, 4, 1.0, a, 0, 4, x, 0, 0.0, x, 4);
+        no_error();
+        for o in [a, x, y] {
+            cirka_drop(o);
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+#[test]
+fn gemm_matches_the_kernels() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(6);
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        let shapes = [(3usize, 4usize, 5usize), (1, 1, 1), (7, 17, 257), (2, 3, 0)];
+        for (m, n, k) in shapes {
+            for (ta, tb) in [(false, false), (false, true), (true, false), (true, true)] {
+                for beta in [-1.25f64, 0.0] {
+                    let (a_rows, a_cols) = if ta { (k, m) } else { (m, k) };
+                    let (b_rows, b_cols) = if tb { (n, k) } else { (k, n) };
+                    let (lda, ldb, ldc) = (a_cols + 1, b_cols + 2, n + 3);
+                    let (aoff, boff, coff) = (1usize, 2usize, 3usize);
+                    let extent = |r: usize, c: usize, ld: usize| {
+                        if r == 0 || c == 0 {
+                            0
+                        } else {
+                            (r - 1) * ld + c
+                        }
+                    };
+                    let ab = f32_bytes(&rng.f32s(aoff + extent(a_rows, a_cols, lda)));
+                    let bb = f32_bytes(&rng.f32s(boff + extent(b_rows, b_cols, ldb)));
+                    let mut cv = rng.f32s(coff + extent(m, n, ldc) + 1);
+                    if beta == 0.0 {
+                        cv.fill(f32::NAN);
+                    }
+                    let cb = f32_bytes(&cv);
+                    let (a, b, c) = (
+                        from_bytes(F32, &ab),
+                        from_bytes(F32, &bb),
+                        from_bytes(F32, &cb),
+                    );
+                    let mut want = cb.clone();
+                    kernels::gemm(
+                        ta,
+                        tb,
+                        m,
+                        n,
+                        k,
+                        0.5,
+                        &ab[4 * aoff..],
+                        lda,
+                        &bb[4 * boff..],
+                        ldb,
+                        beta as f32,
+                        &mut want[4 * coff..],
+                        ldc,
+                    )
+                    .unwrap();
+                    let r = cirka_dense_gemm(
+                        ta as i64,
+                        tb as i64,
+                        m as i64,
+                        n as i64,
+                        k as i64,
+                        0.5,
+                        a,
+                        aoff as i64,
+                        lda as i64,
+                        b,
+                        boff as i64,
+                        ldb as i64,
+                        beta,
+                        c,
+                        coff as i64,
+                        ldc as i64,
+                    );
+                    assert_eq!(r, 0);
+                    no_error();
+                    let got = data(c);
+                    assert!(same_f32s(&got, &want), "{m}x{n}x{k} {ta} {tb} {beta}");
+                    if beta == 0.0 {
+                        for i in 0..m {
+                            for j in 0..n {
+                                let at = 4 * (coff + i * ldc + j);
+                                let v = f32::from_le_bytes(got[at..at + 4].try_into().unwrap());
+                                assert!(v.is_finite(), "C is not read when beta is 0");
+                            }
+                        }
+                    }
+                    for o in [a, b, c] {
+                        cirka_drop(o);
+                    }
+                }
+            }
+        }
+        // The errors.
+        let a = cirka_dense_new(code(F32), 64);
+        let b = cirka_dense_new(code(F32), 64);
+        let c = cirka_dense_new(code(F32), 64);
+        let i = cirka_dense_new(code(I32), 64);
+        let gemm = |m: i64,
+                    n: i64,
+                    k: i64,
+                    lda: i64,
+                    ldb: i64,
+                    ldc: i64,
+                    offs: [i64; 3],
+                    bo: Obj,
+                    co: Obj| {
+            cirka_dense_gemm(
+                0, 0, m, n, k, 1.0, a, offs[0], lda, bo, offs[1], ldb, 0.0, co, offs[2], ldc,
+            )
+        };
+        gemm(2, 2, 2, 2, 2, 2, [0; 3], b, c);
+        no_error();
+        for (m, n, k, lda, ldb, ldc, offs, msg) in [
+            (1 << 62, 2, 2, 8, 2, 2, [0; 3], "dense: too large"),
+            (4, 2, 1 << 62, 1 << 62, 2, 2, [0; 3], "dense: too large"),
+            (2, 2, 2, 1, 2, 2, [0; 3], "dense: shape mismatch"),
+            (2, 2, 2, 2, 2, 1, [0; 3], "dense: shape mismatch"),
+            (-2, 2, 2, 2, 2, 2, [0; 3], "dense: shape mismatch"),
+            (2, 2, 2, 2, 2, 2, [63, 0, 0], "dense: out of bounds"),
+            (2, 2, 2, 2, 2, 2, [0, 0, -1], "dense: out of bounds"),
+            (8, 8, 8, 8, 8, 9, [0; 3], "dense: out of bounds"),
+        ] {
+            gemm(m, n, k, lda, ldb, ldc, offs, b, c);
+            expect_error(msg);
+        }
+        gemm(2, 2, 2, 2, 2, 2, [0; 3], i, c);
+        expect_error("dense: wrong element type");
+        gemm(2, 2, 2, 2, 2, 2, [0; 3], b, a);
+        expect_error("dense: aliased output");
+        gemm(2, 2, 2, 2, 2, 2, [0, 0, 4], b, a);
+        no_error();
+        cirka_dup(c);
+        gemm(2, 2, 2, 2, 2, 2, [0; 3], b, c);
+        expect_error("dense: aliased output");
+        cirka_drop(c);
+        for o in [a, b, c, i] {
+            cirka_drop(o);
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+/// The O(1) test of overlap (§8.3): an output range that shares a byte with
+/// an input range of the same array is refused; disjoint ranges of one
+/// array are fine.
+#[test]
+fn an_output_overlapping_an_input_is_refused() {
+    let _g = crate::test_lock();
+    let _u = Unwinding::on();
+    let before = live();
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        let v: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let y = f32_array(&v);
+        cirka_dense_map(MAP_ADD, 0.0, y, 0, y, 4, 8);
+        expect_error("dense: aliased output");
+        cirka_dense_map(MAP_AXPY, 2.0, y, 3, y, 3, 1);
+        expect_error("dense: aliased output");
+        cirka_dense_convert(y, 0, y, 1, 2);
+        expect_error("dense: aliased output");
+        assert_eq!(data(y), f32_bytes(&v), "unchanged");
+        // Disjoint halves of one array.
+        assert_eq!(cirka_dense_map(MAP_ADD, 0.0, y, 0, y, 8, 8), 0);
+        no_error();
+        let want: Vec<f32> = (0..16)
+            .map(|i| if i < 8 { i as f32 } else { (i + i - 8) as f32 })
+            .collect();
+        assert_eq!(data(y), f32_bytes(&want));
+        // An empty range overlaps nothing.
+        assert_eq!(cirka_dense_map(MAP_ADD, 0.0, y, 0, y, 0, 0), 0);
+        no_error();
+        cirka_drop(y);
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+// ---- the header ---------------------------------------------------------------
+
+/// `cirka_rt.h` has the kind `DENSE` and declares every entry point.
+#[test]
+fn the_header_declares_the_dense_entry_points() {
+    let h = include_str!("../../include/cirka_rt.h");
+    let line = h.lines().find(|l| l.contains("CIRKA_KIND_DENSE ")).unwrap();
+    let n: u8 = line.split_whitespace().last().unwrap().parse().unwrap();
+    assert_eq!(n, DENSE);
+    let mut lines = include_str!("abi.rs").lines();
+    let mut count = 0;
+    while let Some(l) = lines.next() {
+        if l.trim() != "#[unsafe(no_mangle)]" {
+            continue;
+        }
+        let sig = lines.find(|l| l.contains("fn ")).unwrap();
+        let name = sig.split("fn ").nth(1).unwrap().split('(').next().unwrap();
+        assert!(
+            h.contains(&format!(" {name}(")) || h.contains(&format!("*{name}(")),
+            "`{name}` is not declared in cirka_rt.h"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 28);
+}
+
+/// The kernels' errors keep the runtime's messages.
+#[test]
+fn the_messages_are_those_of_the_kernels() {
+    for e in [
+        KernelError::BadLength,
+        KernelError::OutOfBounds,
+        KernelError::ShapeMismatch,
+        KernelError::WrongElem,
+        KernelError::TooLarge,
+    ] {
+        assert!(e.message().starts_with("dense: "));
+    }
+    assert_eq!(
+        KernelError::WrongElem.message(),
+        "dense: wrong element type"
+    );
 }
