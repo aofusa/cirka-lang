@@ -55,6 +55,11 @@ Phase 6 の LLM 推論 (重みを VRAM に置き、行列積と Attention を何
 | `DeviceBuffer s e` (新規) | device-local。マップしない | 見えない。`copyToDevice` / `copyFromDevice` の転送だけ |
 
 - どちらも usage は `STORAGE | TRANSFER_SRC | TRANSFER_DST`。シェーダへは `arg` / `deviceArg` で渡せる。
+- **大きさの上限 (ADR-373)**: バッファの大きさは、デバイスの `maxStorageBufferRange` (保証される最小は 128 MiB。`withGpu` が物理デバイスから読む) までに限る。
+  デスクリプタの範囲はバッファ全体なので、これを超えるバッファはシェーダに渡せないからである。
+  要素数 `n` と要素の大きさ `size` は、**掛け算の前に** `n > maxStorageBufferRange / size` を比べる (掛けると 64 ビットで丸められ、`2^62 + 1` 個の `CFloat` が 4 バイトになって、`write` の要素数の検査が確保した大きさを超える書き込みを許してしまう)。
+  `n < 1`、要素の大きさが 1 未満、上限を超える場合は `Invalid` で、Vulkan を呼ばない。`Buffer` も `DeviceBuffer` も同じ検査を通る。
+  Phase 6 の重みで 128 MiB を超えるテンソルは、複数のバッファに分ける (デバイスが大きい上限を持てばそのまま使える)。
 - メモリの型の選び方 (`vkGetBufferMemoryRequirements` の `memoryTypeBits` に含まれる型から、先頭の合うもの):
   - `DeviceBuffer`: `DEVICE_LOCAL` を持ち `HOST_VISIBLE` を持たない型を先に探す。なければ `DEVICE_LOCAL` を持つ型。
   - `Buffer` (ステージング): `HOST_VISIBLE | HOST_COHERENT` を持ち `DEVICE_LOCAL` を持たない型を先に探す。なければ `HOST_VISIBLE | HOST_COHERENT` を持つ型。
@@ -90,11 +95,17 @@ run     : Pipeline s -> List (Arg s) -> List Push -> Int -> Int -> Int -> Step s
 - `DeviceBuffer` に `read` / `write` はない (型が合わない)。ホストが device-local のメモリを直接さわる誤りは型で防ぐ。
 - 構成子はすべて非公開 (ADR-096) なので、`Pending` を偽造して `wait` を飛ばすことも、ハンドルを作ることもできない。
 
+**この保護の前提**: `argRead` / `deviceArgRead` は、シェーダがそのバッファを読むだけだという**利用者の宣言**で、シェーダが本当に書かないかは検査しない (SPIR-V の読み取りだけの印は見ない)。
+2.4.3 の「データ競合が起きない」は、宣言が正しいときに限る。読み取りと宣言して実際には書くシェーダを、同時に走らせた別の投入が読めば競合する。
+確実にしたい場合は `arg` / `deviceArg` (書き込みの宣言) を使う。
+
 実行時 (各バッファが持つ使用中の数。リージョンの可変参照 `RefIn s Int`):
 
 - 値は 0 (空き)、n > 0 (読み手 n 個)、-1 (書き手 1 つ)。`submit` は、その中で使うバッファを一度に確保する。
   書き込みに使う引数 (`arg`・`deviceArg`、転送の宛先) は空きを要し、読み取り専用の引数 (`argRead`・`deviceArgRead`、転送の元) は読み手として共有できる。
   確保できなければ何も変えずに `Invalid` で止める。同じ `submit` の中で同じバッファを何度使ってもよい (最も強い使い方に統合する)。
+  ただし、`copyDevice` の元と先が同じバッファなら、領域が重なる `vkCmdCopyBuffer` (Vulkan の規則に反する) になるので、統合ではなく `Invalid` にする。
+  `submit` は、フェンスが得られない (`vkCreateFence` が失敗する) ときも、確保した使用中の印を外してから失敗する (確保の前にフェンスを得ようとはしない。確保したあとの失敗はすべて同じ経路で巻き戻す)。
 - `read` はバッファに書き手がいないとき、`write` は空きのときだけ成功し、そうでなければ `Invalid "the buffer is in use by a submission in flight"`。
 - 確保した印は `wait` / `poll` が終わりを見つけたときに外す。印を外す前に別の `submit` が同じバッファを書くことはできない。
   これは Vulkan の規則 (同じバッファへの重なる書き込みはキューの順序だけでは保証されない) を、確保の規則に置き換えたものである。
@@ -124,7 +135,9 @@ run     : Pipeline s -> List (Arg s) -> List Push -> Int -> Int -> Int -> Step s
 #### 2.4.5 デスクリプタプールの再利用と構造を持つプッシュ定数 (ADR-373)
 
 - デスクリプタプールは `dispatch` ごとに作るのをやめ、`Gpu` が `withGpu` の中で 1 つ持つ。`FREE_DESCRIPTOR_SET_BIT` を付け、最大 64 セット・1024 記述子。
-  `Step` ごとにセットを 1 つ取り、終わりに `vkFreeDescriptorSets` で返す。同時に 64 を超える `Step` を投入するとプールが尽きて `Failed "vkAllocateDescriptorSets"` になる。1 つのパイプラインのバッファは 16 まで (`pipeline` が検査する)。
+  `Step` ごとにセットを 1 つ取り、終わりに `vkFreeDescriptorSets` で返す。1 つのパイプラインのバッファは 16 まで (`pipelineWith` が検査する)。
+  `Gpu` は、実行中の (`wait` / `poll` に見届けられていない) 投入が持つセットと記述子の数を数え、新しい `submit` が 64 セットか 1024 記述子を超えるときは、Vulkan を呼ぶ前に `Invalid` で止める (ドライバの失敗や検証レイヤーの誤りには頼らない)。
+  1 回の `submit` が 65 以上の `run` を持つときも同じ。待たれなかった `Pending` は `withGpu` の終わりまで数に残る。
 - プッシュ定数は 32 ビット語の並び (`PushInt Int` / `PushFloat Float`。`Float` は f32 に落として書く) で、128 バイト (32 語) まで。
   `pipelineWith g shader buffers kinds` は語ごとの種類 `WordInt` / `WordFloat` / `WordAny` (どちらも受ける) の並びで宣言し、`submit` は個数と種類を検査する (違えば `Invalid`)。
   `pipeline g shader buffers n` は `n` 個の `WordAny` で、既存の使い方を変えない。
@@ -141,6 +154,12 @@ run     : Pipeline s -> List (Arg s) -> List Push -> Int -> Int -> Int -> Step s
   行ごとに、スコアの最大値 → 指数の和 → 重み付きの和の 3 回走査 (安定な softmax。スコアは再計算する)。
   因果マスク (`causal != 0`): 行 `i` (0 起算) は、キーの位置 `j <= i + (S - T)` だけを見る (キャッシュの後ろの `T` 個が問い合わせの位置)。見えるキーが 0 個の行は 0 を書く。
   バッファ: Q・K・V・O。プッシュ: `T S D` (uint)、`scale` (float。普通は `1/sqrt(D)`)、`causal` (uint)。ワークグループ数: `ceil(T/64)`。
+
+**範囲外のアクセス (ADR-373)**: `matmul` や `attention` に、バッファが持つより大きい `m`・`n`・`k`・`t`・`s` を渡すと、シェーダはバッファの外を読み書きする。
+`Step` を作る側 (ライブラリ) はシェーダの意味を知らないので、大きさを検査できない。そこで、デバイスを作るときに **`robustBufferAccess`** (Vulkan 1.0 の必須機能) を有効にする:
+範囲外の読み取りは 0 (または、そのバッファに結び付いたメモリの中の値) になり、範囲外の書き込みは捨てられる (または、そのバッファのメモリの中に収まる)。バッファの外のメモリには触れない。
+範囲外の行の内容は仕様で決まらないので、試験は異常終了しないことだけを見る。範囲検査のぶん、アクセスは少し遅くなりうる。性能が要る利用者には、大きさを検査してから `Step` を作る関数を上に作ってもらう (Phase 6 の層)。
+機能が使えないデバイスでは `vkCreateDevice` が失敗し、`Failed "vkCreateDevice"` になる。
 
 #### 2.4.7 CPU の参照との許容誤差
 

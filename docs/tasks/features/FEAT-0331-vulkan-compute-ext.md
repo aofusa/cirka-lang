@@ -49,5 +49,7 @@ Phase 6 の LLM の推論に向けて、`lib/cirkalang/vulkan` のコンピュ�
 
 - CI での実行 (コンパイルと lavapipe での結果の確認。CI で出た誤りを直す)。
 - 壊れた SPIR-V の中身 (先頭の語は正しいが命令が不正) はドライバに渡る。lavapipe での挙動は試していない。
-- 同時に 64 を超える `Step` を投入するとデスクリプタプールが尽きる (`Failed "vkAllocateDescriptorSets"`)。検証レイヤーが誤りを出すので試験にしていない。
 
+### レビュー後の修正
+
+- バッファの大きさの掛け算の丸め (`maxStorageBufferRange` と掛け算の前に比べる)、フェンスの取得の失敗で確保が残る誤り、`copyDevice` の同じバッファ、デスクリプタプールの数え上げ (`Invalid`)、`robustBufferAccess`。`vulkan_errors` と `vulkan_matmul` に試験を足した。
