@@ -79,7 +79,9 @@ pub fn quantize_block_q4_0(x: &[f32; BLOCK_ELEMS]) -> BlockQ4_0 {
 
 /// Quantizes one block of 32 values to `block_q8_0` (§6.3).
 ///
-/// `amax = max |v|` (a NaN propagates, as in GGML's `MAX`), `d = amax / 127`,
+/// `amax = max |v|` computed as GGML's `MAX` does, `amax = amax > |v| ? amax : |v|`
+/// (a NaN becomes `amax` at its element, but the next element replaces it, so
+/// a NaN that is not the last element is dropped), `d = amax / 127`,
 /// `id = 1 / d` (0 if `d` is 0), each element is `roundf(v * id)` as an i8
 /// (saturating, NaN to 0) and the scale is stored as `f16(d)`.
 pub fn quantize_block_q8_0(x: &[f32; BLOCK_ELEMS]) -> BlockQ8_0 {

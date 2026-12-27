@@ -450,8 +450,8 @@ pub fn rmsnorm(
 
 /// yᵢ ← eᵢ · f32(1 / Σ eᵢ) with `m = max xᵢ` and `eᵢ = exp(xᵢ - m)` (§7.1).
 /// The `exp` is [`exp_f32`], and the sum is in f64 in the order of §7.2. A
-/// NaN in the input, or an input of only -∞, gives NaN everywhere. `n = 0`
-/// does nothing.
+/// NaN or +∞ in the input, or an input of only -∞, gives NaN everywhere
+/// (`+∞ - max` and `-∞ - (-∞)` are NaN). `n = 0` does nothing.
 pub fn softmax(x: &[u8], y: &mut [u8], n: usize) -> Result<(), KernelError> {
     let xs = f32_prefix(x, n)?;
     let ys = f32_prefix_mut(y, n)?;

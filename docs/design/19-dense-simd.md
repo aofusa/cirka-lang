@@ -303,7 +303,7 @@ x・y・w は切り出し (配列・先頭・長さ)、A・B・C は行列 (行�
 | `rope(cs, y)` | (y₂ᵢ, y₂ᵢ₊₁) ← (y₂ᵢc − y₂ᵢ₊₁s, y₂ᵢs + y₂ᵢ₊₁c) | F32 | FMA を使わない。一致 |
 
 - `rmsnorm` と `softmax` の式は GGML (`ggml_compute_forward_rms_norm` と、その後の `ggml_mul`、`ggml_vec_soft_max_f32`) と同じ形にする。GGML の Σ は `ggml_float` (f64) である。
-- `softmax` の入力に NaN があれば、出力はすべて NaN。入力がすべて −∞ なら、出力はすべて NaN (Σ = 0)。
+- `softmax` の入力に NaN か +∞ があれば、出力はすべて NaN (+∞ − m が NaN)。入力がすべて −∞ でも、出力はすべて NaN (−∞ − (−∞) が NaN)。
 - 長さ 0 の入力は何もしない (`dot` は 0)。
 - `gemv` の A が量子化なら、転置 (`trans`) は受け付けない (`WrongElem`)。行は 32 の倍数の列数で始まる (`cols`・`lda` が 32 の倍数)。転置した F32 の和は、行 i を §7.2 の部分和 `i mod 16` に足す。
 
