@@ -587,10 +587,7 @@ private fn notLost[implicit s : _](w : Window s) -> V.VkIO s () do {
 }
 
 -- The window is lost from now on.
-private fn lose[implicit s : _, implicit a : Type](
-  w : Window s,
-  e : V.VkError
-) -> V.VkIO s a do {
+private fn lose[implicit s : _, implicit a : Type](w : Window s, e : V.VkError) -> V.VkIO s a do {
   V.io (modifyMVar (lostOf w) (\_ => pure (Just e, ())));
   V.throw e
 }

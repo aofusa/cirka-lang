@@ -4052,48 +4052,54 @@ fn vulkan_shader_copies_match_the_library() {
 #[test]
 fn gui_sdl_programs_compile() {
     cirka_testkit::init();
-    let cfg = cirka_driver::Config::from_env();
-    let dir = repo_root().join("tests/cirkalang/gui");
-    let mut failed = Vec::new();
-    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
-        let path = dir.join(format!("{name}.cirka"));
-        let (core, warnings) =
-            match compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &[]) {
-                Ok(x) => x,
-                Err(e) => {
-                    failed.push(format!("{name}: {e}"));
-                    continue;
-                }
-            };
-        if !warnings.is_empty() {
-            failed.push(format!("{name}: unexpected warnings:\n{warnings}"));
-        }
-        for level in [0u8, 2] {
-            let mut opts = cirka_driver::pipeline::Options::new(name);
-            opts.opt_level = level;
-            opts.build_dir =
-                cirka_testkit::work_dir("gui-sdl-compile", &format!("{name}-O{level}"));
-            let out = match cirka_driver::pipeline::compile_core(core.clone(), name, &opts, false) {
-                Ok(o) => o,
-                Err(ds) => {
-                    let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
-                    failed.push(format!("{name} -O{level}: {}", msgs.join("\n")));
-                    continue;
-                }
-            };
-            if !out.mir.libs.iter().any(|l| l == "SDL3") {
-                failed.push(format!(
-                    "{name} -O{level}: SDL3 is not among the libraries {:?}",
-                    out.mir.libs
-                ));
+    // On the compiler's stack, as the CLI runs: the SPIR-V lists of the
+    // samples are long, and some passes recurse along a list.
+    let failed = on_stack(cirka_testkit::COMPILER_STACK, || {
+        let cfg = cirka_driver::Config::from_env();
+        let dir = repo_root().join("tests/cirkalang/gui");
+        let mut failed = Vec::new();
+        for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+            let path = dir.join(format!("{name}.cirka"));
+            let (core, warnings) =
+                match compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &[]) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        failed.push(format!("{name}: {e}"));
+                        continue;
+                    }
+                };
+            if !warnings.is_empty() {
+                failed.push(format!("{name}: unexpected warnings:\n{warnings}"));
             }
-            let ll = opts.build_dir.join("out.ll");
-            std::fs::write(&ll, &out.llvm).unwrap();
-            if let Err(e) = cirka_driver::native::verify_ir(&cfg, &ll) {
-                failed.push(format!("{name} -O{level}: opt -passes=verify failed:\n{e}"));
+            for level in [0u8, 2] {
+                let mut opts = cirka_driver::pipeline::Options::new(name);
+                opts.opt_level = level;
+                opts.build_dir =
+                    cirka_testkit::work_dir("gui-sdl-compile", &format!("{name}-O{level}"));
+                let out =
+                    match cirka_driver::pipeline::compile_core(core.clone(), name, &opts, false) {
+                        Ok(o) => o,
+                        Err(ds) => {
+                            let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                            failed.push(format!("{name} -O{level}: {}", msgs.join("\n")));
+                            continue;
+                        }
+                    };
+                if !out.mir.libs.iter().any(|l| l == "SDL3") {
+                    failed.push(format!(
+                        "{name} -O{level}: SDL3 is not among the libraries {:?}",
+                        out.mir.libs
+                    ));
+                }
+                let ll = opts.build_dir.join("out.ll");
+                std::fs::write(&ll, &out.llvm).unwrap();
+                if let Err(e) = cirka_driver::native::verify_ir(&cfg, &ll) {
+                    failed.push(format!("{name} -O{level}: opt -passes=verify failed:\n{e}"));
+                }
             }
         }
-    }
+        failed
+    });
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -4156,8 +4162,10 @@ fn gui_sdl_sample_shaders_match_glslc() {
             bytes.len()
         );
         let words: Vec<u64> = bytes
-            .chunks_exact(4)
-            .map(|c| u64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u64::from(u32::from_le_bytes(*c)))
             .collect();
         let path = gui.join(format!("{sample}.cirka"));
         let text = std::fs::read_to_string(&path).unwrap();

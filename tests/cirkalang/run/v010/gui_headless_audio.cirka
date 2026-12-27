@@ -65,7 +65,10 @@ fn nan() -> Float { sqrt (negateF 1.0) }
 -- How an opening went (an opened stream is closed again).
 fn openText(lin r : Result G.GuiError G.Audio) -> IO String {
   match r {
-    Ok a => G.closeAudio a >> pure "Ok";
+    Ok a => do {
+      G.closeAudio a;
+      pure "Ok"
+    };
     Err e => pure (errorText e);
   }
 }

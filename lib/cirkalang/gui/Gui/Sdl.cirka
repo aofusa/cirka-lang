@@ -193,8 +193,7 @@ private fn startVideo(
   buf : Ptr (),
   wo : G.WindowOptions
 ) -> IO (Result G.GuiError G.NativeWindow) do {
-  _set <-
-    withCString "SDL_QUIT_ON_LAST_WINDOW_CLOSE" (\n => withCString "0" (\v => S.setHint n v));
+  _set <- withCString "SDL_QUIT_ON_LAST_WINDOW_CLOSE" (\n => withCString "0" (\v => S.setHint n v));
   ok <- callBool (castFunPtrToPtr S.sdlInitAddress) windowSystems 0 0 0;
   if (ok) {
     makeWindow buf wo
@@ -238,12 +237,7 @@ private fn destroyWindow(win : Int) -> IO () {
 -- is never freed, so the names are read after the round trip (§6.1).
 private fn withExtensions(buf : Ptr (), win : Int) -> IO (Result G.GuiError G.NativeWindow) do {
   names <-
-    call
-      (castFunPtrToPtr S.vulkanGetInstanceExtensionsAddress)
-      (ptrAddress buf + outAt)
-      0
-      0
-      0;
+    call (castFunPtrToPtr S.vulkanGetInstanceExtensionsAddress) (ptrAddress buf + outAt) 0 0 0;
   if (names /= 0) {
     gotExtensions buf win names
   } else do {

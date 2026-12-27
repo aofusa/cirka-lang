@@ -6293,12 +6293,10 @@ private fn makeSw[implicit s : _](g : Gpu s, x1 : ChainSetup, old : C.VkSwapchai
       let lo = C.VkSurfaceCapabilitiesKHR.minImageExtent caps;
       let hi = C.VkSurfaceCapabilitiesKHR.maxImageExtent caps;
       let sz =
-        chainSize
-          (widthOf cur)
-          (heightOf cur)
-          wh
-          (widthOf lo, heightOf lo)
-          (widthOf hi, heightOf hi);
+        chainSize (widthOf cur) (heightOf cur) wh (widthOf lo, heightOf lo) (
+          widthOf hi,
+          heightOf hi
+        );
       if (fst sz == 0) {
         pure minimizedSw
       } else {
