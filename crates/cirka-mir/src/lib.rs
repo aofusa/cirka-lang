@@ -22,7 +22,9 @@ pub mod verify;
 pub use cirka_core::{
     CAgg, CLongUse, CModelInt, CSig, CTy, CType, CTypes, Export, ExternKind, Pass, Piece,
 };
-pub use interp::{Io, RunError, RunMode, Streams, execute, execute_with, execute_with_stack, vm};
+pub use interp::{
+    Io, RunError, RunMode, Streams, execute, execute_linked, execute_with, execute_with_stack, vm,
+};
 pub use ir::*;
 pub use parse::parse;
 pub use print::print_module;

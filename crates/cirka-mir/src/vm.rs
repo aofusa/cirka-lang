@@ -91,6 +91,24 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     )
 }
 
+/// Like [`run`], with the C libraries `libraries` that the program does
+/// not name (see [`super::run_linked`]).
+pub fn run_linked(
+    m: &Module,
+    libraries: &[std::path::PathBuf],
+    stdin: &[u8],
+    fuel: u64,
+) -> Result<RunResult, String> {
+    super::execute_linked::<&str>(
+        m,
+        super::RunMode::Fast,
+        &[],
+        super::Io::Captured(stdin),
+        fuel,
+        libraries,
+    )
+}
+
 /// Makes the machine `it` run the bytecode `prog`: every call of a
 /// function then runs its bytecode, and freed heap slots are used again.
 pub(super) fn attach(it: &mut Interp<'_>, prog: Program) -> Result<(), String> {
