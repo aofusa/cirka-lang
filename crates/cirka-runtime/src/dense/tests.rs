@@ -1247,7 +1247,7 @@ fn gemm_matches_the_kernels() {
                         from_bytes(F32, &cb),
                     );
                     let mut want = cb.clone();
-                    kernels::gemm(
+                    super::gemm(
                         ta,
                         tb,
                         m,
@@ -1397,9 +1397,11 @@ fn pinned_scalar() -> bool {
 /// runners have AVX2, FMA and F16C), or `CIRKA_DENSE_KERNELS=scalar` pins
 /// the scalar ones (the comparisons then compare the scalar kernels with
 /// themselves). On a CPU without the three features the detection must pick
-/// the scalar kernels, and the comparisons are skipped with a line on
-/// stderr that the test harness does not capture (§9.5); CI fails when
-/// that line appears.
+/// the scalar kernels, and the comparisons are skipped. Either way a line
+/// goes straight to stderr, which the test harness does not capture even
+/// for a passing test: `[dense-simd] SIMD comparison ran: avx2` or
+/// `[dense-simd] SIMD comparison skipped: ...`. CI's runtime shard fails
+/// without the first or with the second (§9.5).
 #[cfg(target_arch = "x86_64")]
 #[track_caller]
 fn simd_ready() -> bool {
@@ -1410,9 +1412,9 @@ fn simd_ready() -> bool {
     let has = std::is_x86_feature_detected!("avx2")
         && std::is_x86_feature_detected!("fma")
         && std::is_x86_feature_detected!("f16c");
+    use std::io::Write;
     if !has {
         assert_eq!(cirka_dense_kernels(), 0, "no AVX2: the scalar kernels");
-        use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
             "[dense-simd] SIMD comparison skipped: no AVX2, FMA or F16C on this CPU"
@@ -1420,6 +1422,7 @@ fn simd_ready() -> bool {
         return false;
     }
     assert_eq!(cirka_dense_kernels(), 1, "the AVX2 kernels run");
+    let _ = writeln!(std::io::stderr(), "[dense-simd] SIMD comparison ran: avx2");
     true
 }
 
@@ -2239,6 +2242,148 @@ fn simd_gemv_is_within_the_bound() {
                 }
                 for o in [a, x, y] {
                     cirka_drop(o);
+                }
+            }
+        }
+    }
+    no_error();
+    assert_eq!(live(), before);
+}
+
+/// `sgemm` (§7.4) against the scalar kernel within the bound of §7.3:
+/// shapes around the micro-kernel (6x16), the block of `k` (256) and the
+/// blocks of A (168 rows) and B (4080 columns), the four transpositions,
+/// α and β, and β = 0 with NaN in C (C is not read).
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_gemm_is_within_the_bound() {
+    let _g = crate::test_lock();
+    if !simd_ready() {
+        return;
+    }
+    let _u = Unwinding::on();
+    let before = live();
+    let mut rng = Rng(33);
+    let shapes = [
+        (1usize, 1usize, 1usize),
+        (7, 17, 257),
+        (6, 16, 256),
+        (5, 15, 255),
+        (12, 32, 512),
+        (13, 33, 300),
+        (169, 20, 10),
+        (170, 3, 17),
+        (2, 4081, 3),
+        (3, 5, 1025),
+        (40, 48, 70),
+        (1, 31, 1),
+    ];
+    let alpha = -0.75f64;
+    // SAFETY: the objects of this test, each dropped once.
+    unsafe {
+        for (si, &(m, n, k)) in shapes.iter().enumerate() {
+            for (ta, tb) in [(false, false), (false, true), (true, false), (true, true)] {
+                for beta in [0.0f64, 1.25] {
+                    let (a_rows, a_cols) = if ta { (k, m) } else { (m, k) };
+                    let (b_rows, b_cols) = if tb { (n, k) } else { (k, n) };
+                    let (lda, ldb, ldc) = (a_cols + si % 2, b_cols + si % 3, n + si % 4);
+                    let (aoff, boff, coff) = (si % 8, (si + 3) % 8, (si + 6) % 8);
+                    let ab = f32_bytes(&simd_values(
+                        &mut rng,
+                        aoff + (a_rows - 1) * lda + a_cols,
+                        None,
+                    ));
+                    let bb = f32_bytes(&simd_values(
+                        &mut rng,
+                        boff + (b_rows - 1) * ldb + b_cols,
+                        None,
+                    ));
+                    let mut cv = simd_values(&mut rng, coff + (m - 1) * ldc + n + 2, None);
+                    if beta == 0.0 {
+                        cv.fill(f32::NAN);
+                    }
+                    let cb = f32_bytes(&cv);
+                    let (a, b, c) = (
+                        from_bytes(F32, &ab),
+                        from_bytes(F32, &bb),
+                        from_bytes(F32, &cb),
+                    );
+                    let (as_, bs) = (&ab[4 * aoff..], &bb[4 * boff..]);
+                    let mut want = cb.clone();
+                    kernels::gemm(
+                        ta,
+                        tb,
+                        m,
+                        n,
+                        k,
+                        alpha as f32,
+                        as_,
+                        lda,
+                        bs,
+                        ldb,
+                        beta as f32,
+                        &mut want[4 * coff..],
+                        ldc,
+                    )
+                    .unwrap();
+                    let r = cirka_dense_gemm(
+                        ta as i64,
+                        tb as i64,
+                        m as i64,
+                        n as i64,
+                        k as i64,
+                        alpha,
+                        a,
+                        aoff as i64,
+                        lda as i64,
+                        b,
+                        boff as i64,
+                        ldb as i64,
+                        beta,
+                        c,
+                        coff as i64,
+                        ldc as i64,
+                    );
+                    assert_eq!(r, 0);
+                    no_error();
+                    let got = data(c);
+                    let gm = k + 2 * k.div_ceil(256) + 2;
+                    let mut inside = vec![false; got.len() / 4];
+                    for i in 0..m {
+                        for j in 0..n {
+                            let mag: f64 = (0..k)
+                                .map(|p| {
+                                    let ai = if ta { p * lda + i } else { i * lda + p };
+                                    let bj = if tb { j * ldb + p } else { p * ldb + j };
+                                    (f32_at(as_, ai) * f32_at(bs, bj)).abs()
+                                })
+                                .sum();
+                            let at = coff + i * ldc + j;
+                            inside[at] = true;
+                            let old = if beta == 0.0 {
+                                0.0
+                            } else {
+                                (beta * f32_at(&cb, at)).abs()
+                            };
+                            let bound =
+                                2.0 * gamma(gm) * (alpha.abs() * mag + old) + k as f64 * tiny();
+                            let (g, w) = (f32_at(&got, at), f32_at(&want, at));
+                            assert!(
+                                !g.is_nan() && within(g, w, bound),
+                                "{m}x{n}x{k} ta {ta} tb {tb} beta {beta} c[{i}][{j}]: {g:e} {w:e} bound {bound:e}"
+                            );
+                        }
+                    }
+                    // The rest of C (the gaps between rows, before and
+                    // after) is untouched.
+                    for (e, &is_in) in inside.iter().enumerate() {
+                        if !is_in {
+                            assert_eq!(got[4 * e..4 * e + 4], cb[4 * e..4 * e + 4], "element {e}");
+                        }
+                    }
+                    for o in [a, b, c] {
+                        cirka_drop(o);
+                    }
                 }
             }
         }

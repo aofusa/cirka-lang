@@ -187,5 +187,10 @@ pub fn gemm(
     c: &mut [u8],
     ldc: usize,
 ) -> Result<(), KernelError> {
+    #[cfg(target_arch = "x86_64")]
+    if avx2() {
+        // SAFETY: the CPU supports AVX2, FMA and F16C (`cpu::path`).
+        return unsafe { x86::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc) };
+    }
     kernels::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc)
 }

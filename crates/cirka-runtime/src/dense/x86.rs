@@ -1249,3 +1249,309 @@ fn gemv_t(
         st_f32(y, j, v);
     }
 }
+
+// ---- sgemm (§7.4) ------------------------------------------------------------
+
+/// Rows of the micro-kernel.
+pub const MR: usize = 6;
+/// Columns of the micro-kernel (two vectors of 8).
+pub const NR: usize = 16;
+/// The block of `k`: part of the definition (§7.4).
+pub const KC: usize = kernels::GEMM_KC;
+/// Rows of a packed block of A (a multiple of `MR`; for speed only).
+pub const MC: usize = 168;
+/// Columns of a packed block of B (a multiple of `NR`; for speed only).
+pub const NC: usize = 4080;
+
+/// Whether a `rows x cols` row-major f32 matrix (both at least 1) with row
+/// distance `ld` fits in `len` bytes.
+fn fits(rows: usize, cols: usize, ld: usize, len: usize) -> bool {
+    ld >= cols
+        && (rows - 1)
+            .checked_mul(ld)
+            .and_then(|e| e.checked_add(cols))
+            .and_then(|e| e.checked_mul(4))
+            .is_some_and(|bytes| bytes <= len)
+}
+
+/// Whether the arguments of `gemm` are a call with `m`, `n` and `k` at
+/// least 1 whose slices hold the three matrices. Anything else (empty
+/// sizes, `k = 0`, the errors) goes to the scalar kernel.
+fn gemm_ok(
+    ta: bool,
+    tb: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    a_len: usize,
+    lda: usize,
+    b_len: usize,
+    ldb: usize,
+    c_len: usize,
+    ldc: usize,
+) -> bool {
+    if m == 0 || n == 0 || k == 0 {
+        return false;
+    }
+    let (a_rows, a_cols) = if ta { (k, m) } else { (m, k) };
+    let (b_rows, b_cols) = if tb { (n, k) } else { (k, n) };
+    fits(a_rows, a_cols, lda, a_len) && fits(b_rows, b_cols, ldb, b_len) && fits(m, n, ldc, c_len)
+}
+
+/// The packing buffers of one `gemm` call: zero-filled f32 from the C
+/// library's `calloc`, 64-byte aligned, freed when dropped. Not an object,
+/// so the leak counts do not see it (§7.4); no memory is fatal, as for
+/// every allocation of the runtime.
+struct Workspace {
+    raw: *mut u8,
+    len: usize,
+}
+
+impl Workspace {
+    fn new(len: usize) -> Workspace {
+        let bytes = len.checked_mul(4).and_then(|b| b.checked_add(64));
+        let raw = match bytes {
+            // SAFETY: the C library's allocator; the result is checked.
+            Some(b) => unsafe { crate::sys::calloc(1, b) as *mut u8 },
+            None => core::ptr::null_mut(),
+        };
+        if raw.is_null() {
+            crate::io::fatal(b"out of memory", 2);
+        }
+        Workspace { raw, len }
+    }
+
+    /// The `len` f32 of the buffer.
+    fn floats(&mut self) -> &mut [f32] {
+        let p = self.raw.wrapping_add(self.raw.align_offset(64)) as *mut f32;
+        // SAFETY: the allocation holds 4·len + 64 zero-filled bytes, so the
+        // len f32 from the first 64-byte boundary lie in it, aligned and
+        // initialized; `&mut self` makes the slice the only access.
+        unsafe { core::slice::from_raw_parts_mut(p, self.len) }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `calloc` and is freed once.
+        unsafe { crate::sys::free(self.raw.cast()) }
+    }
+}
+
+/// Packs the block of op(B) of rows `pc .. pc + kc` and columns
+/// `jc .. jc + nc` into strips of `NR` columns: strip s holds, for each p,
+/// the `NR` values of row pc + p from column jc + s·NR, zeros past `nc`.
+fn pack_b(
+    tb: bool,
+    b: &[[u8; 4]],
+    ldb: usize,
+    pc: usize,
+    jc: usize,
+    kc: usize,
+    nc: usize,
+    bp: &mut [f32],
+) {
+    for (s, j0) in (0..nc).step_by(NR).enumerate() {
+        let w = NR.min(nc - j0);
+        let strip = &mut bp[s * kc * NR..][..kc * NR];
+        for (p, row) in strip.as_chunks_mut::<NR>().0.iter_mut().enumerate() {
+            let kk = pc + p;
+            if !tb && w == NR {
+                let at = kk * ldb + jc + j0;
+                for (d, v) in row.iter_mut().zip(&b[at..at + NR]) {
+                    *d = f32::from_le_bytes(*v);
+                }
+            } else {
+                for (col, d) in row.iter_mut().enumerate() {
+                    *d = if col < w {
+                        let j = jc + j0 + col;
+                        f32::from_le_bytes(b[if tb { j * ldb + kk } else { kk * ldb + j }])
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// Packs the block of op(A) of rows `ic .. ic + mc` and columns
+/// `pc .. pc + kc` into strips of `MR` rows: strip s holds, for each p, the
+/// `MR` values of column pc + p from row ic + s·MR, zeros past `mc`.
+fn pack_a(
+    ta: bool,
+    a: &[[u8; 4]],
+    lda: usize,
+    ic: usize,
+    pc: usize,
+    mc: usize,
+    kc: usize,
+    ap: &mut [f32],
+) {
+    for (s, i0) in (0..mc).step_by(MR).enumerate() {
+        let h = MR.min(mc - i0);
+        let strip = &mut ap[s * kc * MR..][..kc * MR];
+        for (p, col) in strip.as_chunks_mut::<MR>().0.iter_mut().enumerate() {
+            let kk = pc + p;
+            for (r, d) in col.iter_mut().enumerate() {
+                *d = if r < h {
+                    let i = ic + i0 + r;
+                    f32::from_le_bytes(a[if ta { kk * lda + i } else { i * lda + kk }])
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
+}
+
+/// The 6x16 micro-kernel: the sums over one block of `k` of a strip of A
+/// (`ap`, `MR` values per step) and a strip of B (`bp`, `NR` values per
+/// step), each from 0 in the order of `k`, one fused multiply-add per step
+/// (§7.4). Twelve accumulators, two loads of B and one broadcast of A fill
+/// the 16 vector registers. Row r is in vectors 2r and 2r + 1.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn micro_6x16(ap: &[f32], bp: &[f32]) -> [__m256; 2 * MR] {
+    let mut c = [_mm256_setzero_ps(); 2 * MR];
+    for (a, b) in ap.as_chunks::<MR>().0.iter().zip(bp.as_chunks::<NR>().0) {
+        // SAFETY: `b` holds 16 readable f32; the loads need no alignment.
+        let (b0, b1) = unsafe {
+            (
+                _mm256_loadu_ps(b.as_ptr()),
+                _mm256_loadu_ps(b.as_ptr().add(8)),
+            )
+        };
+        for r in 0..MR {
+            let ar = _mm256_set1_ps(a[r]);
+            c[2 * r] = _mm256_fmadd_ps(ar, b0, c[2 * r]);
+            c[2 * r + 1] = _mm256_fmadd_ps(ar, b1, c[2 * r + 1]);
+        }
+    }
+    c
+}
+
+/// Adds the sums of a tile to C (`rows x cols` from row `i0`, column `j0`):
+/// on the first block of `k`, c ← α·s + β·c (α·s without reading C when β
+/// is 0); on later blocks, c ← c + α·s (§7.4). A tile on the edge writes
+/// only its part inside C.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn update(
+    c: &mut [u8],
+    ldc: usize,
+    i0: usize,
+    j0: usize,
+    rows: usize,
+    cols: usize,
+    tile: &[__m256; 2 * MR],
+    first: bool,
+    alpha: f32,
+    beta: f32,
+) {
+    let va = _mm256_set1_ps(alpha);
+    let vb = _mm256_set1_ps(beta);
+    for r in 0..rows {
+        let at = (i0 + r) * ldc + j0;
+        if cols == NR {
+            for h in 0..2 {
+                let off = 4 * at + 32 * h;
+                let s = tile[2 * r + h];
+                let v = if first && beta == 0.0 {
+                    _mm256_mul_ps(va, s)
+                } else if first {
+                    let old = load(bytes32(c, off));
+                    _mm256_add_ps(_mm256_mul_ps(va, s), _mm256_mul_ps(vb, old))
+                } else {
+                    let old = load(bytes32(c, off));
+                    _mm256_add_ps(old, _mm256_mul_ps(va, s))
+                };
+                store_at(c, off, v);
+            }
+        } else {
+            let (lo, hi) = (lanes(tile[2 * r]), lanes(tile[2 * r + 1]));
+            for col in 0..cols {
+                let s = if col < 8 { lo[col] } else { hi[col - 8] };
+                let v = if first && beta == 0.0 {
+                    alpha * s
+                } else if first {
+                    alpha * s + beta * ld_f32(c, at + col)
+                } else {
+                    ld_f32(c, at + col) + alpha * s
+                };
+                st_f32(c, at + col, v);
+            }
+        }
+    }
+}
+
+/// `kernels::gemm`: C ← α·op(A)·op(B) + β·C in the form of BLIS (§7.4): C
+/// in blocks of `NC` columns, `k` in blocks of `KC`, A in blocks of `MC`
+/// rows; the blocks of B and A are packed into strips of `NR` columns and
+/// `MR` rows (zeros past the edges) and the 6x16 micro-kernel computes each
+/// tile of C. Element (i, j) is the definition of §7.4 with the sum of each
+/// block of `k` done by fused multiply-add.
+#[target_feature(enable = "avx2,fma,f16c")]
+pub fn gemm(
+    ta: bool,
+    tb: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: f32,
+    a: &[u8],
+    lda: usize,
+    b: &[u8],
+    ldb: usize,
+    beta: f32,
+    c: &mut [u8],
+    ldc: usize,
+) -> Result<(), KernelError> {
+    if !gemm_ok(ta, tb, m, n, k, a.len(), lda, b.len(), ldb, c.len(), ldc) {
+        return kernels::gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    }
+    let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    let kc_max = k.min(KC);
+    let a_len = m.min(MC).next_multiple_of(MR) * kc_max;
+    let b_len = n.min(NC).next_multiple_of(NR) * kc_max;
+    let mut ws = Workspace::new(a_len + b_len);
+    let (ap, bp) = ws.floats().split_at_mut(a_len);
+    let mut jc = 0;
+    while jc < n {
+        let nc = NC.min(n - jc);
+        let mut pc = 0;
+        while pc < k {
+            let kc = KC.min(k - pc);
+            pack_b(tb, b, ldb, pc, jc, kc, nc, bp);
+            let mut ic = 0;
+            while ic < m {
+                let mc = MC.min(m - ic);
+                pack_a(ta, a, lda, ic, pc, mc, kc, ap);
+                for jr in (0..nc).step_by(NR) {
+                    let bs = &bp[jr / NR * kc * NR..][..kc * NR];
+                    for ir in (0..mc).step_by(MR) {
+                        let as_ = &ap[ir / MR * kc * MR..][..kc * MR];
+                        let tile = micro_6x16(as_, bs);
+                        let (rows, cols) = (MR.min(mc - ir), NR.min(nc - jr));
+                        update(
+                            c,
+                            ldc,
+                            ic + ir,
+                            jc + jr,
+                            rows,
+                            cols,
+                            &tile,
+                            pc == 0,
+                            alpha,
+                            beta,
+                        );
+                    }
+                }
+                ic += mc;
+            }
+            pc += kc;
+        }
+        jc += nc;
+    }
+    Ok(())
+}
