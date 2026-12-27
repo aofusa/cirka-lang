@@ -28,3 +28,5 @@
 ## メモ
 
 - 2026-12-27: 設計 (20-net-http.md §12、ADR-381〜383) を書いた。レビューの後に実装する。
+- 2026-12-27: 実装と試験を書いた (Std.Net.Tls、Dialer に `erased clk`、試験 net_tls_capture / pure / basic / verify / close / concurrent / deadline と C の補助 net_tls_server.h、Dockerfile に libssl-dev)。ビルドと実行はまだ (Docker で走らせ、期待出力の bless が要るものを確認する)。鍵と証明書は試験の実行時にメモリ上で作り、git には入れない。
+- 2026-12-27: `SSL_CTX` は接続ごとに作って `SSL_new` の直後に解放している。同じ設定の接続で `SSL_CTX` (と読み込んだ信頼する認証局) を共有するのは Phase 5 の作業とする (バグチケットは起票しない)。
