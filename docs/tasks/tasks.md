@@ -188,6 +188,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
 | [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | todo | P2 | BUG-0322 |
+| [FEAT-1049](features/FEAT-1049-c-long-long.md) | どのターゲットでも 64 ビットの C の整数型 (`CLLong`・`CULLong`) と、Windows の GUI の見本のライブラリから C の `long` をなくす | done | P1 | BUG-0200 |
 
 
 ## aCHC
