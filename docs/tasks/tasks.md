@@ -566,5 +566,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0287](bugs/BUG-0287-validation-layer-output-not-checked-in-interpreter-pass.md) | 実行試験のインタプリタの実行では、Vulkan の検証レイヤーの出力が検査されない | todo | minor | FEAT-0251, FEAT-0331 |
 | [BUG-0285](bugs/BUG-0285-statement-if-in-do-with-implicit-region-ice.md) | `if` を文として置いた `do` ブロックで、暗黙のリージョンを持つ関数を呼ぶと ICE になる | done | major | FEAT-0331 |
 | [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | done | major | FEAT-0331, BUG-0287 |
+| [BUG-0300](bugs/BUG-0300-dense-kernel-prims-missing.md) | CirkaLang の prim 表と lowering に、密数値配列のカーネルの prim がない | in-progress | major | FEAT-0328 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

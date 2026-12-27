@@ -119,6 +119,7 @@ trait QuantElem(a)  { ... }         -- Q4_0, Q8_0: 一括の量子化・復元
 
   中身は `freeze`・`f` の適用・`thaw` で、`f` が配列を結果に入れて持ち出さなければ `thaw` は写さない (参照数が 1 に戻っている)。持ち出したら写す。どちらでも値の意味は正しい。
 - `Data.Borrow` の借用には、`UArray` と同じ形の `lengthB`・`readB`・`writeB` を用意する (`using`・`update` で書ける)。
+- U4 で決めた細部: `lend` は `let x = freeze u; let y = f x; (thaw x, y)` で、`thaw` は消費する `cirka_dense_unique` なので、`f` が `x` を持ち出せば写す (§8.1)。借用の関数は `lengthB`・`readB`・`writeB`・`modifyB` と、`Int` の種類の `readIB`・`writeIB`。
 
 ### 4.4 切り出し
 
@@ -133,6 +134,10 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 - 要素は写さない。値は元の配列を参照するので、元の配列の参照数が増え、元の配列への書き込みは写しになる (値の意味)。
 - カーネルは配列と先頭と長さを受け取る (§8.2)。切り出しのためのオブジェクトの確保はない。
 - 一意な配列の一部へその場で書くカーネルは、出力の配列と先頭を引数に取る (`axpyAt` など)。
+- U4 で決めた細部: 作る関数は `slice(arr, off, n)`・`whole(arr)`・`mat(arr, off, rows, cols, stride)`・`row(m, i)` で、`slice`・`mat`・`row` は `Result DenseError _` を返す。中身は `sliceArray`・`sliceStart`・`sliceLength`・`sliceToList`・`sliceToListI` と `matArray`・`matStart`・`matRows`・`matCols`・`matStride` で読む。
+  検査の順はランタイムの `check` (§8.3) に合わせる: 切り出しは範囲 (`OutOfBounds`、`先頭 + 長さ` は計算せず `先頭 > 長さ − n` で比べるので桁あふれしない) の後に量子化のブロックの境目 (`BadLength`)。行列は負の次元 (`ShapeMismatch`)、量子化の列数と行の間隔の 32 の倍数 (`BadLength`)、`stride < cols` (`ShapeMismatch`)、広がり `(rows − 1) × stride + cols` の桁あふれ (`TooLarge`、掛け算の前に `rows − 1 > maxInt / stride` を比べる)、範囲 (`OutOfBounds`) の順。空の行列 (`rows` か `cols` が 0) は広がり 0。
+  空の行 (`cols` が 0) は行列の先頭から始まる (`row(m, i)` は `先頭 + i × stride` を計算しない)。`mat` が確かめた先頭なので配列の中にあり、`i × stride` の桁あふれもない。
+  `Int` は 2⁶³ で、ランタイムの `usize` (2⁶⁴) より先に桁あふれするので、ライブラリが `TooLarge` と言う形でも、`OrFail` の版のランタイムは `OutOfBounds` と言うことがある。
 - 退けた案: 切り出しを、親を持ち主とするランタイムの見かけのオブジェクト (§5.3 の欄を使う) にする。切り出しごとに確保が要り、Phase 4 の用途 (行・ブロックの範囲) は先頭と長さの引数で足りる。欄は残すので、後で必要になれば足せる。
 
 ### 4.5 誤りの扱い
@@ -155,6 +160,9 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
   ```
 
 - `Made`・`Out` はこの形で U4 が使い、書き味を確かめる。
+- U4 で決めた細部: `Made` の構築子は `Made` ではなく `MadeOk` にした。型と構築子が 1 つの名前の表 (`cirkalang-resolve` の `own`) に入るので、型と同じ名前の構築子は置けない。
+  作る関数の誤りの版は `tryNew(n) -> Made a` (負か 32 の倍数でない `n` は `BadLength`、データのバイト数がランタイムの上限 `isize::MAX` の 8 の倍数 − 96 を超えれば `TooLarge`。トレイト `Elem` のメソッド `denseTryNew` が種類の番号を渡す)、
+  書き込みの誤りの版は `tryWrite`・`tryWriteI` (`Out a`、範囲の外は `OutOfBounds` で配列は変わらない)。`outArray` は `Out` の配列を、書けたかどうかによらず取り出す。
 - ライブラリは、ランタイムを呼ぶ前に、長さを読んで (`length`) 整数の算術で形を確かめ、誤りの値を返す。
 - 形を確かめ済みのプログラムのために、失敗で実行時の誤り (`index out of bounds` と同じ仕組み、05-runtime.md §6) を起こす版 (`!`・`orFail`) も置く。`UArray` の `!` と同じ扱いである。
 - ランタイムも入口ですべてを確かめる (§8.3)。正しく型のついたライブラリの呼び出しでは届かない安全網である。
@@ -174,6 +182,11 @@ data Mat(a : Type)   { private MkMat (Dense a) Int Int Int Int; } -- 配列・�
 | カーネル | `dot`・`axpy`・`scale`・`add`・`mul`・`gemv`・`gemm`・`rmsnorm`・`softmax`・`ropeCache`・`rope` | §7 |
 | FFI | `addr`・`touch`・`store`・`load` | C のメモリとの受け渡し (`UArray` の `primUArrayAddr` などと同じ。GPU への転送用) |
 | 情報 | `kernelPath` | 使っているカーネルの版 (`scalar`・`avx2`・`neon`)。計測の報告用 |
+
+- カーネルの API の細部 (U4 で決め、U4b が BUG-0300 の prim とともに入れた): 種類は型で決める (`dot`・`gemv`・`gemm` などは `F32`、`dotQ`・`gemvQ` は `QuantElem q` の重みと `Q8_0` の活性)。
+  名前の末尾が `At` のもの (`axpyAt`・`scaleAt`・`addAt`・`mulAt`・`softmaxAt`・`rmsnormAt`・`ropeCacheAt`・`ropeAt`) は入力を `Slice` で受け取り、出力の一意な配列に先頭 (`yoff`) から書く。付かないもの (`axpy` など) は配列全体で、長さが出力と違えば `ShapeMismatch`。`gemv` は出力の先頭、`gemm` は出力の先頭と行の間隔 (`coff`・`ldc`) を取る。
+  どれも先にライブラリで `Int` の算術で形と範囲を確かめ (§5.5)、誤りなら出力を変えずに `Failed` で返し、`dot` は `Result DenseError Float` を返す。
+  末尾が `OrFail` のものはランタイムの検査 (§8.3) に任せ、誤りで `dense: …` の実行時の誤りになる。ただし、ランタイムに見えない 2 つの切り出しの長さの違いだけは、ライブラリが同じ文 (`dense: shape mismatch`) で止める。
 
 ## 5. 記憶域 (ADR-367)
 
@@ -522,6 +535,8 @@ Phase 4 のカーネルは、呼んだスレッドだけで動く。スレッド
 - `dense_errors`: 範囲の外・形の不一致・種類の違い・桁あふれ (`new (2^62)`)・32 の倍数でない量子化で、誤りの値 (`DenseError`) が出て、配列が失われない (`Failed` の配列を読む)。`orFail` の版の実行時の誤りは別のプログラム (`.exitcode` つき)。
 - `dense_slice`: 切り出し・行列・`lend`。値の意味 (`lend` の中で持ち出した値に、後の書き込みが見えないこと) と漏れ 0 を確かめる。写さないことはランタイムの単体試験 (`array_copies` の数) で確かめる。
 - `dense_ffi`: `addr`・`store`・`load` と C の補助 (`.c` の同居のファイル)。
+- U4 で足したもの: `dense_slice` (切り出し・行列・行・`lend`・借用・`tryNew`・`tryWrite`)、`dense_thaw_failed` と `dense_thaw_out_of_range` (共有の `x` の `thaw` に範囲の外を書く。CirkaLang には FEAT-0302 まで `catch` がないので、`tryWrite` の形と、誤りで止まる形 (文は `dense_raw_write_reports_out_of_bounds` が確かめる) にした)、
+  `tests/core/run/dense_unwind_copy`・`dense_unwind_kind` (Core の `prim catch` の中で `cirka_dense_unique` の写しに範囲の外と種類の誤りの書き込みをし、アンワインドで写しが 1 回だけ解放され、元の配列が変わらないこと)。カーネルの試験は BUG-0300 の後 (U4b)。
 - `dense_alias` (一意性の健全性、§8.1): (1) `thaw x` の後に元の `x` を読む、(2) 同じ配列を 2 回 `thaw` して片方に書き、もう片方を読む、(3) `lend` の中で持ち出した値を、後の書き込みの後に読む。どれも元の値が見える。既存の `cirkalang_run` が -O0 と -O2、インタプリタ・VM・ネイティブで動かす。インライン化が起きるように、各場合を 1 つの関数の本体に直に書いたもの (補助の関数なし) と、小さな補助の関数を通すものの両方を置く。
 - `tests/cirkalang/fail/dense/` (`COMPILED_FAIL_DIRS` に足す): 量子化した要素への `write`・`Float` の配列への `Int` の書き込みなどの型の誤り。
 

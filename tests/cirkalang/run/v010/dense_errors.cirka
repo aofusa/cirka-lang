@@ -1,0 +1,84 @@
+-- The errors of the kernels of dense arrays (FEAT-0328, 19-dense-simd.md
+-- §4.5, §5.5): each check of each kernel gives its `DenseError`, and an
+-- in-place kernel gives its output back unchanged (`Failed`), so it is
+-- never lost. The kinds are in the types (fail/dense has those errors).
+-- The runtime's own checks, reached through the `OrFail` versions, are in
+-- dense_errors_fail. CirkaLang has no `catch` until FEAT-0302:
+-- dense_thaw_failed and tests/core/run/dense_unwind_* stand for a write
+-- out of range into `thaw x` inside a `catch` (FEAT-0302 adds it here).
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Q8_0, DenseError, Done, Failed);
+
+fn arr(xs : List Float) -> Dense F32 { freeze (D.fromList xs) }
+
+fn ones(n : Int) -> Unique (Dense F32) { D.fromList (replicateF 1.0 n) }
+
+fn replicateF(v : Float, n : Int) -> List Float {
+  if (n <= 0) { Nil } else { v :: replicateF v (n - 1) }
+}
+
+fn out(lin o : D.Out F32) -> String {
+  match o {
+    Done u => "done " ++ show (D.toList (freeze u));
+    Failed e u => show e ++ " " ++ show (D.toList (freeze u));
+  }
+}
+
+fn real(r : Result DenseError Float) -> String {
+  match r {
+    Ok v => show v;
+    Err e => show e;
+  }
+}
+
+fn whole(xs : List Float) -> D.Slice F32 { D.whole (arr xs) }
+
+fn mat(x : Dense F32, rows : Int, cols : Int) -> D.Mat F32 {
+  match D.mat x 0 rows cols cols {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+fn main() -> IO () do {
+  let x = arr [1.0, 2.0, 3.0];
+  putStrLn (real (D.dot (D.whole x) (whole [1.0, 2.0])));
+  putStrLn (out (D.axpy 1.0 x (ones 2)));
+  putStrLn (out (D.axpyAt 1.0 (D.whole x) (ones 4) 2));
+  putStrLn (out (D.axpyAt 1.0 (D.whole x) (ones 4) (0 - 1)));
+  putStrLn (out (D.scaleAt 2.0 (D.whole x) (ones 2) 0));
+  putStrLn (out (D.addAt (D.whole x) (ones 3) 1));
+  putStrLn (out (D.mulAt (D.whole x) (ones 3) 9223372036854775807));
+  putStrLn (out (D.softmax x (ones 4)));
+  putStrLn (out (D.rmsnorm x (arr [1.0, 1.0]) 0.0 (ones 3)));
+  putStrLn (out (D.rmsnormAt (D.whole x) (whole [1.0, 1.0]) 0.0 (ones 3) 0));
+  putStrLn (out (D.rmsnormAt (D.whole x) (D.whole x) 0.0 (ones 3) 1));
+  putStrLn (out (D.ropeCache 1 10000.0 (ones 3)));
+  putStrLn (out (D.ropeCacheAt 1 (0 - 2) 10000.0 (ones 2) 0));
+  putStrLn (out (D.ropeCacheAt 1 2 10000.0 (ones 2) 1));
+  putStrLn (out (D.ropeAt (D.whole x) (ones 3) 0));
+  putStrLn (out (D.ropeAt (whole [1.0, 0.0]) (ones 3) 2));
+  putStrLn (out (D.rope (arr [1.0, 0.0]) (ones 4)));
+  let a = mat (arr [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) 2 3;
+  putStrLn (out (D.gemv False 1.0 a (whole [1.0, 1.0]) 0.0 (ones 2) 0));
+  putStrLn (out (D.gemv True 1.0 a (D.whole x) 0.0 (ones 3) 0));
+  putStrLn (out (D.gemv False 1.0 a (D.whole x) 0.0 (ones 2) 1));
+  let b = mat (arr [1.0, 2.0, 3.0, 4.0]) 2 2;
+  putStrLn (out (D.gemm False False 1.0 a b 0.0 (ones 6) 0 3));
+  putStrLn (out (D.gemm False False 1.0 b b 0.0 (ones 4) 0 1));
+  putStrLn (out (D.gemm False False 1.0 b b 0.0 (ones 4) 1 2));
+  putStrLn (out (D.gemm False False 1.0 b b 0.0 (ones 4) 0 9223372036854775807));
+  putStrLn (out (D.gemm False False 1.0 b b 0.0 (ones 4) (0 - 1) 2));
+  let q : Dense Q8_0 = freeze (D.quantize (arr (replicateF 1.0 64)));
+  match D.mat q 0 2 32 32 {
+    Ok m => putStrLn (out (D.gemvQ 1.0 m (D.whole q) 0.0 (ones 2) 0));
+    Err e => print e;
+  };
+  match D.slice q 0 32 {
+    Ok s => putStrLn (real (D.dotQ (D.whole q) s));
+    Err e => print e;
+  };
+  print (D.toList x)
+}

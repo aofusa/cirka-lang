@@ -1,0 +1,86 @@
+-- An array as the input of a kernel and `thaw` of it as the output
+-- (BUG-0300, 19-dense-simd.md §8.1, §8.3): `thaw` copies the shared
+-- array, so every kernel that writes (the five operations of `map`,
+-- `rmsnorm`, `rope`, `gemv`, `gemm` and `convertInto`) gives the right
+-- result and the array keeps its values. In each helper the call is the
+-- last use of the array there. The inputs are small integers and binary
+-- fractions, so the results are exact on every path (with FMA or not).
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F32, Done, Failed);
+
+fn arr(xs : List Float) -> Dense F32 { freeze (D.fromList xs) }
+
+fn out(lin o : D.Out F32) -> String {
+  match o {
+    Done u => show (D.toList (freeze u));
+    Failed e u => show e ++ " " ++ show (D.toList (freeze u));
+  }
+}
+
+-- The 2 x 2 matrix of the four elements of `x`.
+fn square(x : Dense F32) -> D.Mat F32 {
+  match D.mat x 0 2 2 2 {
+    Ok m => m;
+    Err _ => panic "bad matrix";
+  }
+}
+
+-- The first two elements of `x`.
+fn front(x : Dense F32) -> D.Slice F32 {
+  match D.slice x 0 2 {
+    Ok s => s;
+    Err _ => panic "bad slice";
+  }
+}
+
+fn axpySelf(x : Dense F32) -> String { out (D.axpy 2.0 x (D.thaw x)) }
+
+fn scaleSelf(x : Dense F32) -> String { out (D.scale 0.5 x (D.thaw x)) }
+
+fn addSelf(x : Dense F32) -> String { out (D.add x (D.thaw x)) }
+
+fn mulSelf(x : Dense F32) -> String { out (D.mul x (D.thaw x)) }
+
+fn softmaxSelf(x : Dense F32) -> String { out (D.softmax x (D.thaw x)) }
+
+fn rmsnormSelf(x : Dense F32) -> String { out (D.rmsnorm x x 0.0 (D.thaw x)) }
+
+fn ropeSelf(x : Dense F32) -> String { out (D.rope x (D.thaw x)) }
+
+-- `A v` into the second half, `A` the matrix of `x` and `v` its front.
+fn gemvSelf(x : Dense F32) -> String {
+  out (D.gemv False 1.0 (square x) (front x) 0.0 (D.thaw x) 2)
+}
+
+-- `A A + C`, `C` the copy of `x` that `thaw` makes.
+fn gemmSelf(x : Dense F32) -> String {
+  out (D.gemm False False 1.0 (square x) (square x) 1.0 (D.thaw x) 0 2)
+}
+
+-- The front of `x` converted into its second half.
+fn convertSelf(x : Dense F32) -> String {
+  show (D.toList (freeze (D.convertInto x 0 (D.thaw x) 2 2)))
+}
+
+fn main() -> IO () do {
+  let x = arr [1.0, 2.0, 3.0, 4.0];
+  let c = arr [2.0, 2.0, 2.0, 2.0];
+  let r = arr [2.0, -2.0, 2.0, -2.0];
+  let cs = arr [0.0, 1.0, 1.0, 0.0];
+  putStrLn (axpySelf x);
+  putStrLn (scaleSelf x);
+  putStrLn (addSelf x);
+  putStrLn (mulSelf x);
+  putStrLn (softmaxSelf c);
+  putStrLn (rmsnormSelf r);
+  putStrLn (ropeSelf cs);
+  putStrLn (gemvSelf x);
+  putStrLn (gemmSelf x);
+  putStrLn (convertSelf x);
+  print (D.toList x);
+  print (D.toList c);
+  print (D.toList r);
+  print (D.toList cs)
+}

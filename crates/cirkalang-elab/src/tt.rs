@@ -467,6 +467,15 @@ pub enum Prim {
     DenseStore,
     DenseLoad,
     DenseKernels,
+    // The kernels (19-dense-simd.md §4.6, §8.2): the outputs go through
+    // `cirka_dense_unique` like `DenseConvert`; `DenseDot` is pure.
+    DenseMap,
+    DenseRmsnorm,
+    DenseRopeCache,
+    DenseRope,
+    DenseDot,
+    DenseGemv,
+    DenseGemm,
     // An `IO` action run as a pure value, for libraries whose actions only
     // touch memory that they allocate and free (spec-v0.0.6.md §4.3).
     UnsafeRunIO,
@@ -694,6 +703,13 @@ impl Prim {
         ("primDenseStore", Prim::DenseStore),
         ("primDenseLoad", Prim::DenseLoad),
         ("primDenseKernels", Prim::DenseKernels),
+        ("primDenseMap", Prim::DenseMap),
+        ("primDenseRmsnorm", Prim::DenseRmsnorm),
+        ("primDenseRopeCache", Prim::DenseRopeCache),
+        ("primDenseRope", Prim::DenseRope),
+        ("primDenseDot", Prim::DenseDot),
+        ("primDenseGemv", Prim::DenseGemv),
+        ("primDenseGemm", Prim::DenseGemm),
         ("primUnsafeRunIO", Prim::UnsafeRunIO),
         ("Region", Prim::Region),
         ("Ref", Prim::Ref),
