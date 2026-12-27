@@ -1,0 +1,3 @@
+check
+rmsnorm n=20 sum=-40710
+rmsnorm n=100 sum=-911550

@@ -249,10 +249,14 @@ st_runtime_tsan() {
         # Fail at the first report (TSan's exit code fails the test binary),
         # with both stacks of a lock-order inversion.
         export TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1"
+        # A test binary unwinds, and with -Zbuild-std a profile that says
+        # `panic = "abort"` (Cargo.toml's dev, which test inherits) builds
+        # core twice, once for each strategy: `duplicate lang item in crate
+        # core: sized` (CI run 52141553590). These builds unwind.
+        export CARGO_PROFILE_DEV_PANIC=unwind
         # -Zbuild-std rebuilds core, alloc, std and the panic runtimes from
         # the rust-src component (the Dockerfile), and libtest too, which
-        # cargo adds for a test harness; the test profile unwinds whatever
-        # profile.dev's `panic` says. Without an instrumented std, TSan
+        # cargo adds for a test harness. Without an instrumented std, TSan
         # reports false races in std's own synchronization (mpsc, thread
         # join) and in Arc's fence. -Zbuild-std needs an explicit --target,
         # which also keeps RUSTFLAGS off host code. The target directory of

@@ -8,6 +8,9 @@
 //! `-- achc: skip`), `main.cirka` (and `direct.cirka`, the version without
 //! the abstraction it measures) with CirkaLang. `rust/main.rs` must print
 //! the expectation too, and `plain.hs` under GHC when `CIRKA_GHC` is set.
+//! `bench/dense/<name>/check` (FEAT-0330) is checked the same way, with
+//! `main.cirka` also built natively and the C versions too
+//! ([`dense_programs`]).
 
 use cirka_diagnostics::{SourceMap, Style, render};
 use cirka_testkit::repo_root;
@@ -128,6 +131,116 @@ fn run_native(name: &str, core: cirka_core::Program, arg: &str) -> Result<String
     Ok(r.stdout)
 }
 
+/// The output of the C program `src` built with `$CIRKA_CLANG` (else
+/// `clang`) at -O2, run with `arg`. `Err("cannot run ...")` when the
+/// compiler cannot be started (it is optional outside the Docker image).
+fn run_c(name: &str, src: &Path, arg: &str) -> Result<String, String> {
+    let clang = std::env::var("CIRKA_CLANG").unwrap_or_else(|_| "clang".into());
+    let exe = cirka_testkit::work_dir("bench", name).join("c");
+    let st = std::process::Command::new(&clang)
+        .args(["-O2", "-o"])
+        .arg(&exe)
+        .arg(src)
+        .arg("-lm")
+        .status()
+        .map_err(|e| format!("cannot run {clang}: {e}"))?;
+    if !st.success() {
+        return Err(format!("{clang} failed"));
+    }
+    let out = std::process::Command::new(&exe)
+        .arg(arg)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "exit {:?}\n{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What `rust-intrin/main.rs` prints on a CPU without AVX2 and FMA.
+const NO_AVX2: &str = "rust-intrin: this CPU has no AVX2 and FMA\n";
+
+/// The signature of [`run_interp`] and [`run_native`].
+type Runner = fn(&str, cirka_core::Program, &str) -> Result<String, String>;
+
+/// The benchmarks of bench/dense (FEAT-0330, 19-dense-simd.md §10.3): the
+/// check of `main.cirka` on the MIR interpreter and natively (both without
+/// leaks), and those of the Rust and C versions (`rust-intrin/` and
+/// `naive/` too), against `<name>/check`. A compiler that cannot be started
+/// skips its versions with a note, as `run_rust` does. With `CIRKA_BLESS=1`
+/// the interpreter's output becomes the expectation. Returns the failures
+/// and the number of versions that ran.
+fn dense_programs() -> (Vec<String>, usize) {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo_root().join("bench/dense"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|d| d.join("check").exists())
+        .collect();
+    dirs.sort();
+    assert!(dirs.len() >= 6, "bench/dense programs with a `check` file");
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    let runners: [(&str, Runner); 2] = [("interp", run_interp), ("native", run_native)];
+    for dir in &dirs {
+        let bench = dir.file_name().unwrap().to_string_lossy().to_string();
+        let check = std::fs::read_to_string(dir.join("check")).unwrap();
+        let (arg, want) = check.split_once('\n').unwrap_or((check.trim_end(), ""));
+        let mut want = want.to_string();
+        let main = dir.join("main.cirka");
+        for (how, run) in runners {
+            let name = format!("dense-{bench}-{how}");
+            ran += 1;
+            match compile(&main).and_then(|core| run(&name, core, arg)) {
+                Ok(out) if out == want => {}
+                Ok(out) if how == "interp" && cirka_testkit::bless() => {
+                    std::fs::write(dir.join("check"), format!("{arg}\n{out}")).unwrap();
+                    want = out;
+                }
+                Ok(out) => failed.push(format!(
+                    "dense/{bench}/main.cirka ({how}): output differs\n{}",
+                    cirka_testkit::line_diff(&want, &out)
+                )),
+                Err(e) => failed.push(format!("dense/{bench}/main.cirka ({how}): {e}")),
+            }
+        }
+        let others = [
+            ("rust/main.rs", true),
+            ("rust-intrin/main.rs", true),
+            ("c/main.c", false),
+            ("naive/main.c", false),
+        ];
+        for (file, rust) in others {
+            let src = dir.join(file);
+            if !src.exists() {
+                continue;
+            }
+            let name = format!("dense-{bench}-{}", file.replace(['/', '.'], "-"));
+            let r = if rust {
+                run_rust(&name, &src, arg)
+            } else {
+                run_c(&name, &src, arg)
+            };
+            match r {
+                Ok(out) if out == want => ran += 1,
+                Ok(out) if out == NO_AVX2 => eprintln!("dense/{bench}/{file}: skipped (no AVX2)"),
+                Ok(out) => failed.push(format!(
+                    "dense/{bench}/{file}: output differs\n{}",
+                    cirka_testkit::line_diff(&want, &out)
+                )),
+                Err(e) if e.starts_with("cannot run") => {
+                    eprintln!("dense/{bench}/{file}: skipped ({e})");
+                }
+                Err(e) => failed.push(format!("dense/{bench}/{file}: {e}")),
+            }
+        }
+    }
+    (failed, ran)
+}
+
 fn skipped(path: &Path) -> bool {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -200,6 +313,10 @@ fn bench_programs() {
                         }
                     }
                 }
+                let (dense_failed, dense_ran) = dense_programs();
+                failed.extend(dense_failed);
+                // Six programs, each on the interpreter and natively.
+                assert!(dense_ran >= 12, "only {dense_ran} bench/dense versions ran");
             })
             .unwrap();
         h.join().unwrap();
