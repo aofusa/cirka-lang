@@ -1474,15 +1474,26 @@ fn the_checker_finds_a_slice_of_the_other_compiler() {
     );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
+    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 + 64)
+    // holds the other compiler's usage text; the x86_64 slice is right.
+    let swapped = |name: &str, other: &str| {
+        let mut v = macho_of(name, &both, true, 2, true);
+        let at = 0x2000 + 64;
+        v[at..at + 32].fill(0);
+        let text = usage_of(other);
+        v[at..at + text.len()].copy_from_slice(text);
+        v
+    };
     write_all(
         &d,
         &[
-            ("cirka", macho_of("achc", &both, true, 2, true)),
-            ("achc", macho_of("cirka", &both, true, 2, true)),
+            ("cirka", swapped("cirka", "achc")),
+            ("achc", swapped("achc", "cirka")),
         ],
     );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 1, "{out}");
+    assert!(!out.contains("x86_64 slice"), "{out}");
     assert!(out.contains("the arm64 slice of cirka is achc"), "{out}");
     assert!(out.contains("the arm64 slice of achc is cirka"), "{out}");
     assert!(!out.contains("Traceback"), "{out}");
