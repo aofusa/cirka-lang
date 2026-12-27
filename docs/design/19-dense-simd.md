@@ -598,6 +598,14 @@ bench/dense/
 - **CI**: 新しい制御行 `ci-dense-bench: 1` を、ジョブ `bench` に足す (`ci-bootstrap-measure` と同じ規則: bless なし・`ci-cross` と並べない・テストの並列を 1 つ減らす。`ci-bench` があればその後)。リリースのビルドで `bench/dense/run.sh` を動かし、`report.md`・`results.json` を成果物 `dense-bench` にする。失敗するのは上の検算の不一致・ビルドの失敗・道具の誤りのときだけ。`.github/workflows/ci.yml` の先頭の説明と `scripts/ci-plan.py`・`tests/cross_build.rs` の制御行の試験も足す。
 - **正しさの試験**: `tests/bench.rs` の `bench_programs` を `bench/dense/*/check` にも広げ、小さい引数で CirkaLang (インタプリタとネイティブ、漏れ 0) と Rust・C の検算が一致することを確かめる。`tests/ir_hashes.rs` の群に `bench/dense/*/main.cirka` を足す。
 - 結果は 16-performance.md §4 の表と、この文書の §10.4 (計測の後に作る) に書く。既存の `ci-bench` の非回帰も確かめる (受け入れ条件)。
+- U7a で決めた細部:
+  - **入力**: 値 i (流れ s) は `((3i + s) mod 5 − 2) / 4` (−0.5〜0.5 の 4 分の 1 刻み)。Rust と C は `common/` に 1 つずつ置き、`main.cirka` は同じ式を各自に持つ (プログラムのモジュールはそのディレクトリからしか読めない)。積の和は 1,048,576 要素でも f32 で正確なので、`sgemm`・`dot`・`q4gemv` の結果はどの順序・FMA の有無でも同じになる。`q4gemv` の重みは同じ流れを Q4_0 にし (各ブロックの尺度は ±1/16)、活性は `q / 256` (流れの −2 の所は q = −127、ほかは 32 倍) にして、Q8_0 の尺度がちょうど 1/256 になるようにした。
+  - **同じ演算**: `softmax` の Rust・C は、カーネルの `exp` (§7.6) を写して使い、f64 の Σ も §7.2 の順にするので、結果はカーネルとビット単位で同じになる。C は `-ffp-contract=on` で 1 つの式の中の `a*b+c` を FMA にするので、カーネルが積と和を別に丸める所 (`axpy`・`exp`・検算) は、積を別の文に分けた。
+  - **検算 (checksum)**: 出力 y の `Σ ((i mod 1009) + 1) · rnd(yᵢ · scale)` (整数。rnd は 0 から遠い方への丸めを、どの言語でも同じ式で書く)。scale は `sgemm` 16・`axpy` 8・`q4gemv` 4096 (どれも整数になる)、`softmax`・`rmsnorm` 1000 (3 桁に丸める)。`dot` は `rnd(結果 · 16)` で、計る回では各回の結果の平均 (正確) を使う。`axpy` は α = 0.5 と −0.5 を交互に呼ぶので、計る回の後の y は入力に戻る。計る回でも検算を出し、`run.sh` (`report.py`) は同じ大きさのすべての版で一致することを確かめる。一致しなければ失敗にする (結果の誤り)。
+  - **検算の回と計る回**: 引数が `check` なら小さい大きさの検算だけを出し (時間は出さない。`check` の 1 行目は `check`)、ほかの引数 (`args` は `measure`) なら計る。
+  - **行の形**: 計る回は大きさごとに `bench=<名前> size=<大きさ> calls=<回数> t_med=<ns> t_min=<ns> t_max=<ns> flops=<1 回の演算数> sum=<検算> kernel=<経路>` を 1 行出す (名前と経路のほかは整数。時間は `calls` 回の 1 回の計測)。`kernel` は CirkaLang では `kernelPath`、Rust・C では `plain`・`intrin`・`naive`。`flops` は `softmax`・`rmsnorm` では 0 (GFLOP/s を出さない)、`axpy` は 2n。
+  - **確保**: CirkaLang の版は、計測 1 回ごとに出力の配列を作る (`axpy` は入力の y を写す)。Rust・C も計測 1 回ごとに同じことをする。`sgemm` の作業領域は、ランタイムと同じく呼び出しごとに 0 で埋めて確保する。
+  - **条件**: どの版もスレッド 1 つ、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。`report.md` の先頭に、スレッド数・CPU の型・`kernelPath`・翻訳の旗を書き、各行に回数・中央値・最小・最大を書く。
 
 ## 11. aCHC と Linalg
 

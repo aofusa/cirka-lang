@@ -1,6 +1,6 @@
 # FEAT-0330: 密数値配列とカーネルの性能の計測 (Rust・C の -O3 との比較) (Phase 4 P4-1c)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -15,11 +15,11 @@ P4-1 のカーネルを使う CirkaLang のプログラムが、同じ算法を 
 
 U7 (19-dense-simd.md §10)。
 
-- [ ] `bench/dense/` (自前の `run.sh`・`report.py`): `sgemm` (64・256・512・1024 の正方)・`q4gemv` (4096×4096・11008×4096)・`dot`・`axpy` (16・64・256・4096・1,048,576)・`softmax`・`rmsnorm` (256・4096・32000) の、CirkaLang・Rust・C の版 (同じ算法、Rust は `-C opt-level=3 -C target-cpu=x86-64-v3`、C は `-O3 -march=x86-64-v3`)
-- [ ] `dot` と `Q4_0` の内積は、組み込み関数 (`std::arch`) で手で書いた Rust の版との比も記録する。`sgemm` は素朴な 3 重のループの C も記録する
+- [x] `bench/dense/` (自前の `run.sh`・`report.py`): `sgemm` (64・256・512・1024 の正方)・`q4gemv` (4096×4096・11008×4096)・`dot`・`axpy` (16・64・256・4096・1,048,576)・`softmax`・`rmsnorm` (256・4096・32000) の、CirkaLang・Rust・C の版 (同じ算法、Rust は `-C opt-level=3 -C target-cpu=x86-64-v3`、C は `-O3 -march=x86-64-v3`)
+- [x] `dot` と `Q4_0` の内積は、組み込み関数 (`std::arch`) で手で書いた Rust の版との比も記録する。`sgemm` は素朴な 3 重のループの C も記録する
 - [ ] 短い長さ (16・64・256) の 1 回あたりの ns を記録し、呼び出しの固定費を見る。すべてスレッド 1 つ (報告に書く)
 - [ ] CI: 新しい制御行 `ci-dense-bench: 1` をジョブ `bench` に足す (成果物 `dense-bench`。基準は報告だけで、下回る行は報告の先頭に出す。検算の不一致・ビルドの失敗はジョブを失敗にする)。`scripts/ci-plan.py`・`tests/cross_build.rs`・`ci.yml` の説明
-- [ ] 正しさ: `tests/bench.rs` を `bench/dense/*/check` に広げる (インタプリタとネイティブ、漏れ 0、Rust・C と同じ検算)。`tests/ir_hashes.rs` の群に足す
+- [x] 正しさ: `tests/bench.rs` を `bench/dense/*/check` に広げる (インタプリタとネイティブ、漏れ 0、Rust・C と同じ検算)。`tests/ir_hashes.rs` の群に足す
 - [ ] 結果を 16-performance.md と 19-dense-simd.md に書く
 
 ## 受け入れ条件
@@ -33,3 +33,6 @@ U7 (19-dense-simd.md §10)。
 - 2026-12-27 設計: 19-dense-simd.md §10 (ADR-369) に合わせて作業内容を詳しくした。受け入れ条件は変えない。
   区画に分けた `sgemm` は素直な Rust・C に勝ちやすいので、組み込み関数の版との比も記録する (門にはしない)。
 - 2026-12-27 レビュー: `ci-dense-bench` は報告だけにした (19-dense-simd.md §10.3)。受け入れ条件の 0.9 倍は、記録した計測で判断する。
+- 2026-12-27 U7a: `bench/dense/` の 6 つの計測 (`main.cirka`・`rust/`・`c/`・`args`・`check`、`sgemm/naive/`・`q4gemv/rust-intrin/`・`dot/rust-intrin/`)、`common/` (Rust と C)、`run.sh`・`report.py`、`tests/bench.rs` (`bench/dense/*/check` をインタプリタとネイティブ、Rust・C で確かめる。`CIRKA_BLESS=1` で書き換える) と `tests/ir_hashes.rs` の群を足した。細部は 19-dense-simd.md §10.3 の「U7a で決めた細部」。
+  条件: どの版もスレッド 1 つ (`run.sh` は `taskset -c` で 1 つのプロセッサに固定)、Rust と C は同じ命令セット (x86-64-v3: AVX2 と FMA)。計る回でも各版が検算を出し、`run.sh` は同じ大きさの全版で一致することを確かめる (不一致・ビルドの失敗・道具の誤りだけが失敗。遅い行は失敗にしない)。報告には CPU の型・`kernelPath`・回数・5 回の中央値と最小・最大を書く。
+  `sgemm` と `q4gemv` の `check` は CI の bless で作る (残りの 4 つは手で導いた)。CI の制御行と計測の記録は U7b。
