@@ -26,6 +26,9 @@ extern "C" link "SDL3" {
   type SdlAudioStream;
   -- A C `bool` result (`CBool`) is true when its low 8 bits are not 0:
   -- its upper bits are unspecified, also through `mainThreadCall`.
+  -- Sets a hint (its name and value, UTF-8) before `sdlInit`; safe on any
+  -- thread. `bool`: keep the low 8 bits.
+  fn setHint(Ptr CChar, Ptr CChar) -> IO CBool = "SDL_SetHint";
   fn sdlInit(CUInt) -> IO CBool = "SDL_Init";
   fn sdlQuit() -> IO () = "SDL_Quit";
   -- `bool`: keep the low 8 bits.
@@ -76,6 +79,8 @@ extern "C" link "SDL3" {
   fn getError() -> IO (Ptr CChar) = "SDL_GetError";
   -- Nanoseconds since SDL started.
   fn getTicksNS() -> IO CULong = "SDL_GetTicksNS";
+  -- Waits the milliseconds (any thread, SDL need not be initialized).
+  fn delay(CUInt) -> IO () = "SDL_Delay";
   -- The device (`SDL_AudioDeviceID`, a `Uint32`), the `SDL_AudioSpec` (12
   -- bytes, `audioSpecSize`), the callback (null: a push stream) and its
   -- data (null). The stream starts paused.
