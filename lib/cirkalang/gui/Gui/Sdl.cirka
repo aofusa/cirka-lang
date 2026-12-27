@@ -7,7 +7,8 @@
 -- window and decoded by `Gui.Sdl.Decode`; the text of a text event is
 -- copied before the next SDL call. A gamepad is opened when it is added
 -- and closed when it is removed or the window closes. While the window is
--- minimized, its drawing size is 0 x 0, so that no frame is drawn.
+-- minimized (`SDL_GetWindowFlags` has `SDL_WINDOW_MINIMIZED`), its drawing
+-- size is 0 x 0, so that no frame is drawn.
 --
 -- The SDL calls that must run on the process's first thread (§6.1) go
 -- through `mainThreadCall` with their addresses. A C `bool` result keeps
@@ -232,7 +233,7 @@ private fn gotExtensions(
 ) -> IO (Result G.GuiError G.NativeWindow) do {
   n <- peekInt32 buf (outAt / 4);
   exts <- namesFrom names (n - 1) Nil;
-  st <- newWin (MkWin Nil False Nil False);
+  st <- newWin (MkWin Nil Nil False);
   pure (Ok (nativeWindow buf win exts st))
 }
 
@@ -255,9 +256,9 @@ private fn nativeWindow(
   st : MVar Win
 ) -> G.NativeWindow {
   G.MkNativeWindow
-    (V.MkSurfaceSource exts (makeSurface buf win) (drawSize buf win st))
+    (V.MkSurfaceSource exts (makeSurface buf win) (drawSize buf win))
     (pollEvents buf win st)
-    (drawSize buf win st)
+    (drawSize buf win)
     (pixelScale buf win)
     (setTitle win)
     (setFullscreen win)
@@ -292,68 +293,59 @@ private fn surfaceAt(a : Int) -> C.VkSurfaceKHR { castPtr (charsAt a) }
 
 -- ---- the state of a window ----
 
--- The gamepads open (joystick id and handle), whether the window is
--- minimized, the events that `waitEvent` took (their bytes and copied
--- text, oldest first), and whether the window is closed.
-private data Win { MkWin (List (Int, Int)) Bool (List (List Int, String)) Bool; }
+-- The gamepads open (joystick id and handle), the events that `waitEvent`
+-- took (their bytes and copied text, oldest first), and whether the
+-- window is closed.
+private data Win { MkWin (List (Int, Int)) (List (List Int, String)) Bool; }
 
 private fn newWin(x : Win) -> IO (MVar Win) { newMVar x }
 
 private fn padsOf(x0 : Win) -> List (Int, Int) {
   match x0 {
-    MkWin pads _ _ _ => pads;
-  }
-}
-
-private fn minimizedOf(x0 : Win) -> Bool {
-  match x0 {
-    MkWin _ m _ _ => m;
+    MkWin pads _ _ => pads;
   }
 }
 
 private fn pendingOf(x0 : Win) -> List (List Int, String) {
   match x0 {
-    MkWin _ _ waited _ => waited;
+    MkWin _ waited _ => waited;
   }
 }
 
 private fn closedOf(x0 : Win) -> Bool {
   match x0 {
-    MkWin _ _ _ c => c;
+    MkWin _ _ c => c;
   }
 }
 
 private fn padsTo(pads : List (Int, Int), x1 : Win) -> Win {
   match x1 {
-    MkWin _ m waited c => MkWin pads m waited c;
-  }
-}
-
-private fn minimizedTo(m : Bool, x1 : Win) -> Win {
-  match x1 {
-    MkWin pads _ waited c => MkWin pads m waited c;
+    MkWin _ waited c => MkWin pads waited c;
   }
 }
 
 private fn pendingTo(waited : List (List Int, String), x1 : Win) -> Win {
   match x1 {
-    MkWin pads m _ c => MkWin pads m waited c;
+    MkWin pads _ c => MkWin pads waited c;
   }
 }
 
 private fn closedTo(x0 : Win) -> Win {
   match x0 {
-    MkWin pads m waited _ => MkWin pads m waited True;
+    MkWin pads waited _ => MkWin pads waited True;
   }
 }
 
 -- ---- sizes ----
 
 -- The drawing size in pixels; 0 x 0 while the window is minimized (SDL
--- keeps its size then, and the WSI takes 0 x 0 as minimized).
-private fn drawSize(buf : Ptr (), win : Int, st : MVar Win) -> IO (Int, Int) do {
-  x <- readMVar st;
-  if (minimizedOf x) {
+-- keeps its size then, and the WSI takes 0 x 0 as minimized). The state
+-- is read from the window's flags, not followed through events: the
+-- flags are SDL's own, so a missed or reordered event cannot leave the
+-- window believed minimized.
+private fn drawSize(buf : Ptr (), win : Int) -> IO (Int, Int) do {
+  flags <- call (castFunPtrToPtr S.getWindowFlagsAddress) win 0 0 0;
+  if (primAndInt flags S.windowMinimized /= 0) {
     pure (0, 0)
   } else {
     sizeWith (castFunPtrToPtr S.getWindowSizeInPixelsAddress) buf win
@@ -392,8 +384,7 @@ private fn ratio(px : Int, pt : Int) -> Float {
 private fn pollLimit() -> Int { 1024 }
 
 -- The events waiting now, oldest first: those that `waitEvent` took, then
--- those that SDL has. Gamepads are opened and closed, and the minimized
--- state follows them.
+-- those that SDL has. Gamepads are opened and closed as they come and go.
 private fn pollEvents(buf : Ptr (), win : Int, st : MVar Win) -> IO (List G.Event) do {
   waited <- modifyMVar st (\x => pure (pendingTo Nil x, pendingOf x));
   scale <- pixelScale buf win;
@@ -453,15 +444,11 @@ private fn followAll(x : Win, es : List G.Event) -> IO Win {
   }
 }
 
--- The state after an event. A window is restored by `Restored`, or by
--- `FocusGained` (SDL may restore a maximized window without `Restored`).
+-- The state after an event (gamepads come and go).
 private fn follow(x : Win, e : G.Event) -> IO Win {
   match e {
     G.PadAdded n => openPad x n;
     G.PadRemoved n => closePad x n;
-    G.Minimized => pure (minimizedTo True x);
-    G.Restored => pure (minimizedTo False x);
-    G.FocusGained => pure (minimizedTo False x);
     _ => pure x;
   }
 }

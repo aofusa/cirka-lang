@@ -49,6 +49,8 @@ extern "C" link "SDL3" {
     Ptr CInt,
     Ptr CInt
   ) -> IO CBool = "SDL_GetWindowSizeInPixels";
+  -- The window's flags (`SDL_WindowFlags`, a `Uint64`): keep all 64 bits.
+  fn getWindowFlags(Ptr SdlWindow) -> IO CULong = "SDL_GetWindowFlags";
   -- The next event into 128 bytes (`SDL_Event`). `bool`: keep the low 8
   -- bits.
   fn pollEvent(Ptr ()) -> IO CBool = "SDL_PollEvent";
@@ -105,6 +107,7 @@ extern "C" link "SDL3" {
   type FlagsBoolFn = FunPtr (CUInt -> IO CBool);
   type CreateWindowFn = FunPtr (Ptr CChar -> CInt -> CInt -> CULong -> IO (Ptr SdlWindow));
   type WindowFn = FunPtr (Ptr SdlWindow -> IO ());
+  type WindowFlagsFn = FunPtr (Ptr SdlWindow -> IO CULong);
   type WindowBoolFn = FunPtr (Ptr SdlWindow -> IO CBool);
   type TitleFn = FunPtr (Ptr SdlWindow -> Ptr CChar -> IO CBool);
   type FullscreenFn = FunPtr (Ptr SdlWindow -> CBool -> IO CBool);
@@ -126,6 +129,7 @@ extern "C" link "SDL3" {
   fn setWindowFullscreenAddress() -> FullscreenFn = "&SDL_SetWindowFullscreen";
   fn getWindowSizeAddress() -> SizeFn = "&SDL_GetWindowSize";
   fn getWindowSizeInPixelsAddress() -> SizeFn = "&SDL_GetWindowSizeInPixels";
+  fn getWindowFlagsAddress() -> WindowFlagsFn = "&SDL_GetWindowFlags";
   fn pollEventAddress() -> EventFn = "&SDL_PollEvent";
   fn waitEventTimeoutAddress() -> WaitEventFn = "&SDL_WaitEventTimeout";
   fn startTextInputAddress() -> WindowBoolFn = "&SDL_StartTextInput";
@@ -164,6 +168,8 @@ fn initEvents() -> Int { 16384 }
 fn windowFullscreen() -> Int { 1 }
 
 fn windowHidden() -> Int { 8 }
+
+fn windowMinimized() -> Int { 64 }
 
 fn windowResizable() -> Int { 32 }
 

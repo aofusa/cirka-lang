@@ -112,6 +112,7 @@ CHECK(SDL_INIT_GAMEPAD, 8192, "Gui.Sdl.Sys.initGamepad");
 CHECK(SDL_INIT_EVENTS, 16384, "Gui.Sdl.Sys.initEvents");
 CHECK(SDL_WINDOW_FULLSCREEN, 1, "Gui.Sdl.Sys.windowFullscreen");
 CHECK(SDL_WINDOW_HIDDEN, 8, "Gui.Sdl.Sys.windowHidden");
+CHECK(SDL_WINDOW_MINIMIZED, 64, "Gui.Sdl.Sys.windowMinimized");
 CHECK(SDL_WINDOW_RESIZABLE, 32, "Gui.Sdl.Sys.windowResizable");
 CHECK(SDL_WINDOW_HIGH_PIXEL_DENSITY, 8192, "Gui.Sdl.Sys.windowHighPixelDensity");
 CHECK(SDL_WINDOW_VULKAN, 268435456, "Gui.Sdl.Sys.windowVulkan");
