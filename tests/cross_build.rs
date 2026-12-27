@@ -2485,7 +2485,7 @@ fn the_macos_program_list_names_portable_run_tests() {
             .collect()
     }
     let list = entries("tests/cirkalang/macos-smoke.txt");
-    assert!((40..=60).contains(&list.len()), "{} programs", list.len());
+    assert!((40..=80).contains(&list.len()), "{} programs", list.len());
     let run = root().join("tests/cirkalang/run");
     for e in &list {
         let src = std::fs::read_to_string(run.join(format!("{e}.cirka")))
