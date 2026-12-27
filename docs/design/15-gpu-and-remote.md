@@ -504,8 +504,12 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
      ドライバは `CIRKA_WINDOWS_SDK_DIR` (xwin の CRT と SDK) があれば Linux の上で Windows の実行ファイルをリンクする
      ([07-backend.md](07-backend.md) §4.2、ADR-283)。テストのバイナリは §3.2.4 で作る。
   4. **遠隔ホストでの実行の確認** (P2C-4、`scripts/remote.sh`): クロスビルドした実行ファイルを送って動かす。
-- 遠隔ホストに必要なもの: Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。Rust と clang/LLVM は、クロスビルドが揃うまでの
-  確認に使う場合だけ要る。
+- 遠隔ホストに必要なもの (FEAT-0335、ADR-384):
+  - Vulkan: macOS は Vulkan SDK (MoltenVK を含む。環境変数 `VULKAN_SDK`)、Windows は GPU のドライバか Vulkan のランタイムが入れる `vulkan-1.dll`。
+  - **SDL3 (ウィンドウ・入力・音声) は遠隔ホストに入れない。** クロスビルドが公式の配布物を取得して SHA-256 を確かめ、成果物に入れる
+    (Windows は `tests-win/gui/SDL3.dll`、Mac は `sdl3/`)。遠隔ホストでは作業ディレクトリの中に置くだけで、何もインストールしない。
+  - clang: Mac は Apple のもの (Command Line Tools。見本を Mac の上でビルドする、§3.2.5)。Windows は要らない (リンクまで Docker で済む、§3.2.4)。
+    Rust は要らない。LLVM と Rust は、クロスビルドが揃うまでの確認に使う場合だけ要った。
 
 #### 3.2.1 ビルドの方法 (ADR-252)
 
@@ -527,10 +531,10 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
 
 | ファイル | 内容 |
 |----------|------|
-| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `tests` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` (`--runtime` で `rt/`、`--tests` で `tests-win/`、§3.2.4) |
-| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` (パッケージごとに 1 回ずつ作る。両方を 1 回で作ると、2 つのバイナリのスライスを作り終えた順に組み合わせ、arm64 のスライスが入れ替わった: BUG-0203。`--runtime` で `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a`、§3.2.5) |
+| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `tests` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` (`--runtime` で `rt/`、`--tests` で `tests-win/` と SDL3 の見本 `tests-win/gui/`、§3.2.4) |
+| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` (パッケージごとに 1 回ずつ作る。両方を 1 回で作ると、2 つのバイナリのスライスを作り終えた順に組み合わせ、arm64 のスライスが入れ替わった: BUG-0203。`--runtime` で `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a`、SDL3 の `sdl3/`、§3.2.5) |
 | `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime] [--tests]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
-| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること。`cirka`・`achc` のどのスライスも、自分の使い方の文 (`usage: cirka <`・`usage: achc <`) を持ち、もう一方の文を持たないこと (BUG-0203、BUG-0204。どちらの文もないスライスは第 3 のプログラムとして断る)。fat の各項は長さが 0 でなく、`オフセット + 長さ` がファイルの中に収まること (fat32・fat64 とも。超えると読み取りが黙って切り詰められる)。`.lib` は x86-64 の COFF のオブジェクトだけを持つこと。`libcirka_rt.a` (macOS) は triple の CPU の 64 ビットの Mach-O のオブジェクトだけを持ち、ELF・COFF がなく、目次 (`__.SYMDEF*`) がランタイムの入口 `_main`・`_cirka_panic` を載せること (`--runtime` で 4 つのアーカイブを求める)。`--tests` で `tests-win/` のマニフェストと各 `.exe` (デバッグの CRT の DLL も断る) |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること。`cirka`・`achc` のどのスライスも、自分の使い方の文 (`usage: cirka <`・`usage: achc <`) を持ち、もう一方の文を持たないこと (BUG-0203、BUG-0204。どちらの文もないスライスは第 3 のプログラムとして断る)。fat の各項は長さが 0 でなく、`オフセット + 長さ` がファイルの中に収まること (fat32・fat64 とも。超えると読み取りが黙って切り詰められる)。`.lib` は x86-64 の COFF のオブジェクトだけを持つこと。`libcirka_rt.a` (macOS) は triple の CPU の 64 ビットの Mach-O のオブジェクトだけを持ち、ELF・COFF がなく、目次 (`__.SYMDEF*`) がランタイムの入口 `_main`・`_cirka_panic` を載せること (`--runtime` で 4 つのアーカイブを求める)。`--tests` で `tests-win/` のマニフェストと各 `.exe` (デバッグの CRT の DLL も断る)、`tests-win/gui/` の 3 つの見本と `SDL3.dll`。`macos --runtime` で `sdl3/` (配置とインストール名、§3.2.5)。`sdl3 DIR` は `DIR` が `sdl3/` そのものの検査 (Docker のビルドが dmg の展開の後で使う) |
 
 - Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
 - ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
@@ -581,16 +585,30 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
   Linux の `cirka` をビルドし、`scripts/build-win-tests.sh` を動かす。`CIRKA_WINDOWS_SDK_DIR` は `XWIN_CACHE_DIR` の下の
   `crt/lib/x86_64/libcmt.lib` を持つディレクトリ、`CIRKA_RUNTIME_DIR` は前のステージの `rt/`。ログに clang・lld-link・rustc の版と、
   `find "$XWIN_CACHE_DIR" -maxdepth 4 -type d` を出す (パスが違うときに CI のログで分かる)。
+- 同じステージが SDL3 の見本をビルドする (FEAT-0335、[21-gui-input-audio.md](21-gui-input-audio.md) §8.2。`build-win-tests.sh` の続き):
+  - SDL3 の MSVC 用の開発パッケージ `SDL3-devel-3.2.30-VC.zip` を GitHub のリリースから取得し、大きさと SHA-256 (Dockerfile の `ARG` に固定。値は
+    最初にダウンロードしたときのもので、別の経路では確かめていない) を確かめる。合わなければビルドを止める。展開した `include/SDL3/` と
+    `lib/x64/SDL3.dll`・`SDL3.lib` を使う。
+  - `vulkan.lib` (`vulkan-1.dll` の取り込みライブラリ) は `llvm-dlltool` (apt の `llvm-<版>`) で作る。xwin の SDK に Vulkan はない。
+    `.def` は `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `link "vulkan"` のブロックの関数から作る (関数が増えても書き足さない)。
+    取り込みライブラリは名前を並べるだけで、リンカが取り込みを記録するのはプログラムが呼ぶ関数だけである。ローダが輸出しない拡張の関数は
+    名前が `.def` にあっても、呼べば起動時に見つからない。
+  - 3 つの見本を `tests-win/gui/<name>.exe` に `-L` で `SDL3.lib` と `vulkan.lib` のディレクトリを渡してリンクし、`SDL3.dll` を隣に置く。
+    ウィンドウを開くので `manifest.tsv` には載せない (主のセッションが対話のセッションで起動する、21 §8.3)。引数は `gui_triangle.exe [フレーム数] [--no-validation]`。
+  - `lib/cirkalang/gui/sdl/layout_check.c` を `clang --target=x86_64-pc-windows-msvc -fsyntax-only` で SDL3 のヘッダに対してコンパイルする
+    (xwin の `crt/include`・`sdk/include/{ucrt,um,shared}` を `-isystem` で渡す)。`_Static_assert` が外れればビルドが失敗する。
 - `tests-win/` の中身:
   - `bin/<name>.exe` (release のランタイム) と `bin/<name>-debug.exe` (debug のランタイム): `tests/cirkalang/windows-smoke.txt` の
     プログラム (run テストから 15〜30。移植していないもの・`/tmp` を使うもの・Z3 などを外し、分類をファイルに書く)。名前は
     `v001/fib` なら `v001_fib`。
   - `bin/runtime-cirka_rt.exe`: cirka-runtime の単体テスト (`cargo xwin test --no-run --release`、`+crt-static`)。
+  - `gui/<name>.exe` (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と `gui/SDL3.dll`。
   - `expected/<name>.stdout` (run のハーネスと同じく `<name>.windows.stdout` があればそれ)、`stdin/<name>.stdin`。
   - `manifest.tsv`: 名前・実行ファイル・期待する標準出力・終了コード・標準入力・引数 (タブ区切り、ないものは `-`、`#` で始まる行は注釈)。
     run のハーネスと同じく引数は渡さない。単体テストの引数は `--test-threads=1`。
 - CI: 先頭コミットに `ci-cross: windows-tests` を書くと、クロスのジョブが `--tests` で作り、`check-cross-artifacts.py --tests` で検査して
-  (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない)、成果物
+  (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない。`gui/` の見本は `SDL3.dll` と
+  `vulkan-1.dll` も import し、`SDL3.dll` が隣にある)、成果物
   `cross-windows-tests` に置く ([10-testing.md](10-testing.md) §6.3)。CI は動かさない。
 
 #### 3.2.5 Mac のテスト (FEAT-0053、ADR-286)
@@ -609,9 +627,24 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
     `docker/Dockerfile.macos` の `BUILD_RUNTIME` のステージが、`scripts/build-runtime.sh --target` と同じフラグ (空) で、release と
     `--features debug-rt` を別のターゲットのディレクトリに作る。`CIRKA_RUNTIME_DIR=rt/<triple>` のとき、ドライバは
     `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/libcirka_rt.a` を探す (`native.rs`)。
+  - `sdl3/` (FEAT-0335、[21-gui-input-audio.md](21-gui-input-audio.md) §8.2): SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。大きさと SHA-256 を `docker/Dockerfile.macos` に固定) を
+    取得して確かめ、Ubuntu 24.04 の段で 7-Zip 23 (`7zip`。p7zip は読めない) で展開し (dmg の中の HFS の像を、もう 1 度)、次の配置にする:
+    `sdl3/SDL3.framework/Versions/A/{SDL3,Headers/,Resources/}` と、`-lSDL3` が見つけられる `sdl3/libSDL3.dylib` (`SDL3` の複製)。
+    リンクは 1 つも持たない (CI の成果物のアップロードはシンボリックリンクを残さないため)。`SDL3` の install name は
+    `@rpath/SDL3.framework/Versions/A/SDL3` なので、`-L<sdl3> -lSDL3 -Wl,-rpath,<sdl3>` でリンクしたプログラムは実行時に `<sdl3>/SDL3.framework/...` を読む。
+    `check-cross-artifacts.py sdl3` がビルドの中で、x86_64 と arm64 (署名あり) の両方の install name・複製の一致・ヘッダ・リンクのないことを確かめる
+    (違う SDL3 ならビルドが失敗する)。`macos --runtime` も成果物の `sdl3/` に同じ検査をする。
+  - `layout_check.c` は builder のステージが、aarch64 と x86_64 の macOS 向けに `-fsyntax-only` でコンパイルする (ベースのイメージの macOS SDK と
+    フレームワークの `Headers/` を `SDL3` の名前で見せたディレクトリ)。
   - CI の検査 (`check-cross-artifacts.py macos --runtime`): 各アーカイブのメンバーが triple の CPU の 64 ビットの Mach-O のオブジェクトで、
     ELF・COFF がないこと。目次 (`__.SYMDEF`・`__.SYMDEF SORTED`・`__.SYMDEF_64`。ld64 が要る) があり、ランタイムの入口 `_main`・`_cirka_panic` を
     載せていること (別のものを作ったビルドや、小さなオブジェクト 1 つのアーカイブを通さない)。4 つがそろっていること。
+- SDL3 の見本 (FEAT-0335): `scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME…]` (POSIX `sh`。作業ディレクトリは `_remote/` の下だけ、ネットワークを使わない)。
+  Mac の上で Apple の clang と成果物の `cirka` で 3 つの見本をビルドし (`-L` と rpath に成果物の `sdl3/` と `$VULKAN_SDK/lib`。`VULKAN_SDK` が空なら
+  メッセージを出して止まる)、`gui_triangle` (120 フレーム、制限 90 秒、PNG が要る) と `gui_audio_tone` (30 秒) を動かす。`gui_input_echo` は対話なので、
+  名前を渡したときだけ動かす。合格は終了コードと PNG だけで、「不足 0」は条件にしない (21 §5.5)。結果は `WORK/results/` (標準出力・標準エラー・終了コード・
+  `gui_triangle.png`・`summary.tsv`) に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
+  ログイン中のセッションで動かす (ウィンドウを開く)。CI は動かさない。
 - 一覧 `tests/cirkalang/macos-smoke.txt`: run テストの 59 のプログラム。Windows の一覧 (30) を含み、Windows にないソケット (TCP・UDP、
   ループバックのアドレスのポート 0)・イベントループ (kqueue)・セッションのチャネルと、配列・文字列・C の呼び出し (libc、システムの zlib) を足す。
   外すもの (分類とプログラム名はファイルの先頭に書く): AArch64 で codegen が断るもの (C のコールバック、構造体の値渡し。実行する Mac が

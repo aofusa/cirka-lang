@@ -22,7 +22,7 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 - [x] P4-4c: 音声 (`Audio`・押し込み・統計) とヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク (`Chan`)。試験 `gui_headless_audio`・`gui_window_audio`・`gui_net_together` (依存: P4-4b)。期待出力は手書き。Docker での実行は統合のときに確かめる
 - [x] P4-4d: ランタイムの `cirka_main_thread_call` (`crates/cirka-runtime`)。macOS は最初のスレッドの頼みの繰り返し **[macOS だけの部分は CI ではクロスビルドだけ]**、Linux と Windows はそのまま呼ぶ。ランタイムの単体テストと IR のゲート
 - [x] P4-4e: SDL3 の裏方 (`Gui.Sdl`・`Gui.Sdl.Sys`・`Gui.Sdl.Decode`)、`layout_check.c`、見本 (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と SPIR-V の語の並び。試験 `gui_sdl_decode`・`gui_sdl_programs_compile` (依存: P4-4c・P4-4d)
-- [ ] P4-4f: クロスビルド。Windows (SDL3 の取得・`vulkan.lib`・見本のリンク・配置の検査) **[Windows だけ]**、macOS (`sdl3/`・配置の検査・`scripts/mac-gui-smoke.sh`) **[macOS だけ]**、成果物の検査、15-gpu-and-remote.md §3.2 の書き換え (依存: P4-4e)
+- [x] P4-4f: クロスビルド。Windows (SDL3 の取得・`vulkan.lib`・見本のリンク・配置の検査) **[Windows だけ]**、macOS (`sdl3/`・配置の検査・`scripts/mac-gui-smoke.sh`) **[macOS だけ]**、成果物の検査、15-gpu-and-remote.md §3.2 の書き換え (依存: P4-4e)
 - [ ] P4-4g: 遠隔の任意の確認 (主のセッションが `scripts/remote.sh` で行い、結論を FEAT-0290 に書く) **[Windows・macOS の実機]** (依存: P4-4f)
 
 ## 受け入れ条件
@@ -53,3 +53,9 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   起票: BUG-0318 (`currentExtent` が決まった面では最小化の 0 × 0 が効かない)、BUG-0319 (`Window` から作り直しの回数を読めないので、`gui_triangle` は大きさの変化の回数を印字する)。
 - 2026-12-27: P4-4e3。BUG-0318・BUG-0319 を直し (`sideOf`・`chainSize`、`windowStats`・`windowPresentName`)、レビューの指摘を入れた: `Gui.Sdl` の最小化は `SDL_GetWindowFlags` の `SDL_WINDOW_MINIMIZED` (64 ビットのまま) で読む (事象で追わない)、`gui_audio_tone` の待ちに上限 (5 秒)、`gui_triangle` は PNG を書けなければ終了コード 1。
   設計に書いた: 作り直しの回数の数え方 (§4.3)、不足は 0 にならないことと時計のずれ (§5.5)、`mainError` の既知の問題 (§6.1、BUG-0322 を起票)。試験は `gui_headless_stats`・`vulkan_side_of` (期待出力は手書き)。見本の SPIR-V の語は P4-4e2 のまま仮の値 (bless で入る)。
+- 2026-12-27: P4-4f (クロスビルド)。CI の走り (`ci-cross: windows-tests,macos-runtime`) の結果は主のセッションが確かめる。
+  - Windows: `tests` のステージが SDL3 3.2.30 の `SDL3-devel-3.2.30-VC.zip` を取得して大きさと SHA-256 を確かめ (値は最初のダウンロードのもの。別の経路では確かめていない)、`scripts/gen-vulkan-def.sh` が `Vulkan.Sys` の `link "vulkan"` のブロックから作った `.def` を `llvm-dlltool` で `vulkan.lib` にし、3 つの見本を `tests-win/gui/` にリンクして `SDL3.dll` を隣に置く。`layout_check.c` は xwin のヘッダとともに `-fsyntax-only` でコンパイルし、外れればビルドが失敗する。`check-cross-artifacts.py --tests` が 3 つの見本の import (`SDL3.dll`・`vulkan-1.dll` があり、C ランタイムはない) と隣の `SDL3.dll` を確かめる。
+  - macOS: Ubuntu 24.04 の段 `sdl3` が dmg (37,513,597 バイト、SHA-256 `ec6441cf…`) を確かめ、7-Zip 23 で展開し、`sdl3/SDL3.framework/Versions/A/{SDL3,Headers,Resources}` と `sdl3/libSDL3.dylib` (複製) に置く。**install name は `@rpath/SDL3.framework/Versions/A/SDL3`** (両方のスライス。設計 §8.2 に書いた)。リンクは 1 つも持たない (GitHub の成果物はリンクを残さない)。`check-cross-artifacts.py sdl3` がビルドの中と `macos --runtime` で、install name・arm64 の署名・複製の一致・ヘッダ・リンクのないことを確かめる。`layout_check.c` は builder のステージで aarch64 と x86_64 の macOS 向けにコンパイルする (ベースのイメージの macOS SDK と `Headers/`)。
+  - `scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME…]` を足した (POSIX `sh`、作業ディレクトリの中だけ、`VULKAN_SDK` が空なら止まる。`gui_triangle`・`gui_audio_tone` を時間の上限の下で動かし、`gui_input_echo` は名前を渡したときだけ。「不足 0」は合格の条件にしない)。`build-cross.sh` は `--runtime` で `sdl3/` も取り出す (新しいフラグはない)。15-gpu-and-remote.md §3.2 の「遠隔ホストに必要なもの」を書き換え (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)、§3.2.2・§3.2.4・§3.2.5 に足した。
+  - 試験 (`tests/cross_build.rs`、`misc`): `.def` の生成 (偽のソースと本物のソース)、Windows と macOS の Dockerfile の固定値と順序 (取得 → 大きさ → SHA-256 → 展開)、成果物の検査 (見本の import・`SDL3.dll`・install name・署名・複製・リンク)、`build-cross.sh` の `sdl3/` の取り出し、`mac-gui-smoke.sh` の形と偽の `cirka` での実行。
+  - 道具: `scripts/gen-vulkan-def.sh` を新しく足した (`.def` の生成を試験するため、`build-win-tests.sh` から分けた)。

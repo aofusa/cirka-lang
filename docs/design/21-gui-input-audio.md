@@ -470,15 +470,33 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
   - 3 つの見本を `tests-win/gui/<name>.exe` にリンクし、`SDL3.dll` を隣に置き、
   - `layout_check.c` を `clang --target=x86_64-pc-windows-msvc` で SDL3 のヘッダに対してコンパイルする (`_Static_assert` が配置と番号を確かめる)。
   `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` と `vulkan-1.dll` を import し、`VCRUNTIME140.dll` を import しないことを確かめる。
+  実装 (P4-4f) で決めた細部:
+  - **版と SHA-256**: SDL3 3.2.30 (`https://github.com/libsdl-org/SDL/releases/download/release-3.2.30/`)。VC のパッケージは 15,471,684 バイト、SHA-256 `3a93c2182ddaf64692a8907928e6a54467f0f7c1caddf3019cfa69fbf1dfe3f2`。
+    値は主のセッションが 2026-12-27 に最初にダウンロードしたもので、別の経路では確かめていない (`docker/Dockerfile.windows` の `ARG` に、そう書いて固定する)。大きさと SHA-256 は取得の直後に比べ、合わなければビルドが止まる。
+  - **`.def` の作り方**: `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `extern "C" link "vulkan"` のブロックの各 `fn` の記号 (名前、または `= "記号"`) を並べる。
+    コールバックの補助 (`= "dynamic"`・`= "wrapper"`) は含めない。並びは整列して重複を除き、ブロックも関数もなければ失敗する。`tests/cross_build.rs` が偽のソースと本物のソースで確かめる。
+    `.def` はローダが輸出しない拡張の関数の名前も含む (取り込みライブラリは名前を並べるだけで、プログラムが呼ぶ関数だけが取り込まれる)。
+  - **リンク**: `cirka build --target=x86_64-pc-windows-msvc` に `-L<SDL3 の lib/x64>` と `-L<vulkan.lib のディレクトリ>` を渡す (`link "SDL3"`・`link "vulkan"` が `SDL3.lib`・`vulkan.lib` になる)。
+    見本は `manifest.tsv` に載せない (ウィンドウを開くため、`win-run-tests.ps1` は動かさない)。
+  - **`layout_check.c`**: `-fsyntax-only` で、xwin の `crt/include` と `sdk/include/{ucrt,um,shared}` を `-isystem` に渡す。外れればビルドが失敗する。
+  - **検査**: 3 つの見本がそろい、どれも `SDL3.dll`・`vulkan-1.dll` を import し C ランタイムの DLL を import しないこと、隣の `SDL3.dll` が x86-64 の PE であること。
 - **macOS** (`ci-cross: macos-runtime` の既存の流れを広げる): `docker/Dockerfile.macos` が
   - ランタイム (P4-4d の `cirka_main_thread_call` を含む) を今までどおり 2 つのターゲットで作り、
-  - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。SHA-256 は P4-4f で主のセッションが取得して一致を確かめてから固定する。レビューの値は `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。
-    ベースのイメージで 7zip 23 以上が入らなければ、展開だけを Ubuntu 24.04 の段で行う。ソースからのビルドはしない (Docker の macOS の段は zig だけで、Cocoa のヘッダを持たない)。
-  - **成果物の形** (レビューの要求 7): dmg の中は `SDL3.xcframework` の `macos-arm64_x86_64/SDL3.framework` (x86_64 と arm64 の両方を持つ) で、`libSDL3.dylib` ではない。フレームワークをそのまま `sdl3/SDL3.framework` に置き、`link "SDL3"` (`-lSDL3`) が見つけられるように `sdl3/libSDL3.dylib` という名前のリンク (フレームワークの中の `SDL3` を指す相対のシンボリックリンク) を足す。
-    ビルドは `sdl3/` を `-L` と rpath (`-Wl,-rpath,<sdl3 の絶対パス>`、または `@executable_path` からの相対) に渡す。
-    フレームワークの install name (`otool -L` で読む。`@rpath/SDL3.framework/Versions/A/SDL3` と見込むが、レビューは確かめていない) は P4-4f で確かめてこの節とチケットに書く。install name が `@rpath/...` なら、rpath に `sdl3/` を入れれば実行時にフレームワークが見つかる。違えば、その名前に合わせて置き方を直す。
-  - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`)。
-  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足す (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
+  - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。37,513,597 バイト、SHA-256 `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`。レビューの値で、主のセッションのダウンロードも一致した) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。
+    ベースのイメージ (Debian) には 7zip 23 以上がないので、展開だけを Ubuntu 24.04 の段 (`sdl3`) で行う。ソースからのビルドはしない (Docker の macOS の段は zig だけで、Cocoa のヘッダを持たない)。
+  - **成果物の形** (レビューの要求 7): dmg の中は `SDL3.xcframework` の `macos-arm64_x86_64/SDL3.framework` (x86_64 と arm64 の両方を持つ) で、`libSDL3.dylib` ではない。フレームワークを `sdl3/SDL3.framework` に置き、`link "SDL3"` (`-lSDL3`) が見つけられるように `sdl3/libSDL3.dylib` を足す。
+    ビルドは `sdl3/` を `-L` と rpath (`-Wl,-rpath,<sdl3 の絶対パス>`) に渡す。
+    - **install name** (`LC_ID_DYLIB`。x86_64 と arm64 の両方) は `@rpath/SDL3.framework/Versions/A/SDL3` (P4-4f で確かめた)。フレームワーク自身の `LC_RPATH` は `@executable_path/../Frameworks` と `@loader_path/Frameworks`、arm64 のスライスは macOS 11.0 以上を要る。
+      rpath に `sdl3/` を入れたプログラムは、実行時に `sdl3/SDL3.framework/Versions/A/SDL3` を読む。`libSDL3.dylib` はリンクのためだけにある (記録される名前はいつも上の install name)。
+    - **配置は実ファイルだけ** (シンボリックリンクを 1 つも持たない): `sdl3/SDL3.framework/Versions/A/{SDL3,Headers/,Resources/}` と、`SDL3` の複製の `sdl3/libSDL3.dylib`。
+      GitHub の成果物はシンボリックリンクを残さない (複製になるか消える) ので、リンクで作ると「`libSDL3.dylib` がない」「`Versions/Current` がない」成果物になる。tar に包む案は取らなかった (展開の 1 手が増え、検査も面倒になる)。
+      フレームワークの `SDL3`・`Headers`・`Resources`・`Versions/Current` のリンクは複製しない (dyld は install name のパスを読むだけで、リンクを要らない)。
+    - 検査 (`check-cross-artifacts.py sdl3 DIR`。Docker のビルドが展開の直後に、`macos --runtime` が成果物に動かす): `SDL3` が x86_64 と arm64 (署名あり) の Mach-O の動的ライブラリで、両方の install name が上のとおりであること、
+      `libSDL3.dylib` が `SDL3` と 1 バイトも違わないこと、`Headers/SDL.h` があること、リンクがないこと。違う SDL3 に変えるとビルドが失敗する。
+  - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`。`-fsyntax-only`。ベースのイメージの macOS SDK を `-isysroot` に、`Headers/` を `SDL3` の名前で見せたディレクトリを `-I` に渡し、clang はイメージのもの (なければ apt))。
+  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足した (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
+    使い方: `sh scripts/mac-gui-smoke.sh WORK ARTIFACT [NAME…]`。3 つとも作り、`gui_triangle` (120 フレーム。`CIRKA_GUI_FRAMES` で変える。SDK に検証レイヤーがなければ `--no-validation`) と `gui_audio_tone` を時間の上限の下で動かす。`gui_input_echo` は名前を渡したときだけ動かす。
+    合格は終了コード (と `gui_triangle.png`) だけで、「不足 0」は条件にしない (§5.5)。`VULKAN_SDK` が空なら、メッセージを出して止まる。結果は `WORK/results/` に書き、最後の 1 行は `mac-gui-smoke: built B of 3; N run: P passed, F failed`。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
