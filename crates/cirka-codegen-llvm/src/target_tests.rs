@@ -409,6 +409,92 @@ fn win64_tailcc_functions_take_no_stack_arguments() {
     assert!(!linux.contains("@cirka.xargs"), "{linux}");
 }
 
+/// A function of nine arguments, one more than AArch64 has registers
+/// for, outside the unwinding mode.
+const NINE: &str = "type Int { I = 0 { v: i64 } }
+
+fn nine(a: ptr @owned, b: ptr @owned, c: ptr @owned, d: ptr @owned, e: ptr @owned, f: ptr @owned, g: ptr @owned, h: ptr @owned, i: ptr @owned) -> ptr {
+entry:
+  drop a
+  drop b
+  drop c
+  drop d
+  drop e
+  drop f
+  drop g
+  drop h
+  ret i
+}
+
+fn main() -> i64 {
+entry:
+  let a = alloc Int.I(1)
+  let b = alloc Int.I(2)
+  let c = alloc Int.I(3)
+  let d = alloc Int.I(4)
+  let e = alloc Int.I(5)
+  let f = alloc Int.I(6)
+  let g = alloc Int.I(7)
+  let h = alloc Int.I(8)
+  let i = alloc Int.I(9)
+  let r = call nine(a, b, c, d, e, f, g, h, i)
+  drop r
+  ret 0
+}
+";
+
+/// On AArch64 too no `tailcc` function takes stack arguments, also
+/// outside the unwinding mode: LLVM lowers a tail call from a `tailcc`
+/// function with stack arguments to a C function (`free`, the runtime)
+/// as a sibling call that does not pop them, while the caller expects
+/// them popped (BUG-0329, ADR-389). So the ninth argument goes to the
+/// overflow area and is loaded at the entry. System V keeps it on the
+/// stack, with no area.
+#[test]
+fn aarch64_tailcc_functions_take_no_stack_arguments() {
+    let arm = target("aarch64-apple-darwin");
+    let m = module(NINE);
+    assert!(cirka_mir::verify::verify_module(&m).is_empty());
+    let closure = closure_src();
+    for src in [LIST, closure.as_str(), NINE] {
+        let ir = emit_for(&module(src), Options::default(), arm).unwrap();
+        for l in ir
+            .lines()
+            .filter(|l| l.starts_with("define internal tailcc"))
+        {
+            assert!(param_count(l) <= 8, "{l}\n{ir}");
+        }
+    }
+    let nine = |ir: &str| -> String {
+        let at = ir
+            .find("define internal tailcc ptr @\"_C4nine\"(")
+            .unwrap_or_else(|| panic!("{ir}"));
+        let f = &ir[at..];
+        f[..f.find("\n}\n").unwrap()].to_string()
+    };
+    let ir = emit_for(&m, Options::default(), arm).unwrap();
+    let def = nine(&ir);
+    assert_eq!(param_count(def.lines().next().unwrap()), 8, "{def}");
+    assert!(
+        def.contains("%xin.xa = call ptr @llvm.threadlocal.address.p0(ptr @cirka.xargs)"),
+        "{def}"
+    );
+    assert!(
+        def.contains("%v8 = load ptr, ptr %xin.x0, align 8"),
+        "{def}"
+    );
+    assert!(
+        ir.contains(
+            "@cirka.xargs = internal thread_local global [1 x i64] zeroinitializer, align 8"
+        ),
+        "{ir}"
+    );
+    let linux = emit(&m, Options::default());
+    let def = nine(&linux);
+    assert_eq!(param_count(def.lines().next().unwrap()), 9, "{def}");
+    assert!(!linux.contains("@cirka.xargs"), "{linux}");
+}
+
 /// The attributes each target needs on its functions: unwind tables on
 /// Microsoft x64, a frame record on Apple's AArch64, none on Linux and
 /// Intel macOS (whose text is unchanged).
