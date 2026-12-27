@@ -134,13 +134,14 @@ fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
 /// reference interpreter printed (`r`), writes the same to stderr and exits
 /// with the same code, and it leaves as many objects alive (`leaked`) after
 /// an orderly end or not (`orderly`). The program must be one the interpreter
-/// ran.
+/// ran, with the same C libraries `libs` ([`helper_libraries`]).
 pub fn check_vm_agrees(
     m: &cirka_mir::Module,
+    libs: &[PathBuf],
     stdin: &[u8],
     r: &cirka_mir::interp::RunResult,
 ) -> Result<(), String> {
-    let v = cirka_mir::vm::run(m, stdin, u64::MAX).map_err(|e| format!("VM: {e}"))?;
+    let v = cirka_mir::vm::run_linked(m, libs, stdin, u64::MAX).map_err(|e| format!("VM: {e}"))?;
     if v.stdout != r.stdout {
         return Err(format!(
             "VM: stdout differs from the interpreter's:\n{}",
@@ -235,10 +236,14 @@ pub fn check_native_with(
 }
 
 /// The C helper of a test (FEAT-0047): `<name>.c` next to it, compiled into
-/// a shared library that the interpreter loads (`dlopen`, so that its
-/// foreign calls find the functions) and that native programs link with
-/// the returned linker flags (none without a `.c` file), which the CLIs
-/// also take.
+/// a shared library that native programs link with the returned linker
+/// flags (none without a `.c` file), which the CLIs also take. The
+/// in-process runs of the interpreter and the VM are given it with
+/// [`helper_libraries`]; it is never loaded for the whole process, where
+/// the runs of other tests would find its symbols (BUG-0290). The C
+/// libraries that the case requires (`-- requires: lib:<name>`) are in the
+/// helper's own link flags: the interpreter opens every library local
+/// (08-ffi.md §7.3), so a helper that uses one of them must depend on it.
 pub fn c_helper(cfg: &cirka_driver::Config, c: &Case, suite: &str) -> Result<Vec<String>, String> {
     let src = c.sibling("c");
     if !src.exists() {
@@ -247,15 +252,21 @@ pub fn c_helper(cfg: &cirka_driver::Config, c: &Case, suite: &str) -> Result<Vec
     let dir = cirka_testkit::work_dir(suite, &c.name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     shaders(c, &dir)?;
-    // Cases in directories have `/` in their names.
-    let name = c.name.replace('/', "__");
-    let lib = dir.join(format!("lib{name}.so"));
+    let (name, lib) = helper_library(c, suite);
+    let needs = c
+        .header
+        .get("requires")
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|r| r.strip_prefix("lib:"))
+        .map(|l| format!("-l{l}"));
     let out = std::process::Command::new(&cfg.clang)
         .args(["-O2", "-shared", "-fPIC", "-Wall", "-Werror"])
         .arg(format!("-I{}", dir.display()))
         .arg("-o")
         .arg(&lib)
         .arg(&src)
+        .args(needs)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
     if !out.status.success() {
@@ -265,12 +276,31 @@ pub fn c_helper(cfg: &cirka_driver::Config, c: &Case, suite: &str) -> Result<Vec
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    cirka_mir::ffi::load_library(&lib)?;
     Ok(vec![
         format!("-L{}", dir.display()),
         format!("-l{name}"),
         format!("-Wl,-rpath,{}", dir.display()),
     ])
+}
+
+/// The name of the C helper's library of a test in `suite` (`-l<name>`)
+/// and its path: cases in directories have `/` in their names.
+fn helper_library(c: &Case, suite: &str) -> (String, PathBuf) {
+    let name = c.name.replace('/', "__");
+    let lib = cirka_testkit::work_dir(suite, &c.name).join(format!("lib{name}.so"));
+    (name, lib)
+}
+
+/// The C helper's library of a test that [`c_helper`] built for `suite`
+/// (none without a `.c` file), for the in-process runs: each run that is
+/// given it (`cirka_mir::interp::run_linked`, `cirka_mir::vm::run_linked`)
+/// looks its foreign names up there first (08-ffi.md §7.3, ADR-357).
+pub fn helper_libraries(c: &Case, suite: &str) -> Vec<PathBuf> {
+    if c.sibling("c").exists() {
+        vec![helper_library(c, suite).1]
+    } else {
+        Vec::new()
+    }
 }
 
 /// `glslc` (`CIRKA_GLSLC`), which compiles GLSL shaders to SPIR-V.
@@ -304,10 +334,11 @@ pub fn missing_requirement(c: &Case) -> Option<String> {
     })
 }
 
-/// Why `lib<name>.so` cannot be used: it is loaded (with global symbols,
-/// as the interpreter loads the libraries of `link`).
+/// Why `lib<name>.so` cannot be used: it is opened as a run of the
+/// interpreter opens the libraries of `link` (local, so that no other run
+/// finds its symbols).
 fn library_missing(name: &str) -> Option<String> {
-    cirka_mir::ffi::load_library(std::path::Path::new(&format!("lib{name}.so"))).err()
+    cirka_mir::ffi::Libraries::open(&[format!("lib{name}.so")]).err()
 }
 
 /// Why a case with `-- requires: vulkan` (spec-v0.0.6.md §3) cannot run

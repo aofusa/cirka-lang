@@ -140,6 +140,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirka-kernels"
+version = "0.1.1-dev"
+
+[[package]]
 name = "cirka-mir"
 version = "0.1.1-dev"
 dependencies = [
@@ -153,6 +157,7 @@ name = "cirka-runtime"
 version = "0.1.1-dev"
 dependencies = [
  "cirka-bigint",
+ "cirka-kernels",
 ]
 
 [[package]]

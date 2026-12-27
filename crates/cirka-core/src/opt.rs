@@ -103,6 +103,138 @@ pub struct Stats {
     pub static_cons: usize,
     /// Bindings restored because Lint rejected them (release builds only).
     pub reverted: usize,
+    /// The binding that nests too deeply for the optimizations to recurse
+    /// over within the stack budget ([`too_deep_to_optimize`]): the
+    /// program was left unoptimized.
+    pub too_deep: Option<Deepest>,
+}
+
+/// The binding of a program that nests deepest, and how deeply
+/// ([`deepest`], BUG-0069).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deepest {
+    pub binding: String,
+    /// The levels of nesting below its expression ([`depth`]).
+    pub depth: usize,
+}
+
+/// The stack that the optimizations may need for each level of nesting of
+/// an expression (BUG-0069). They recurse over expressions unguarded,
+/// some passes more than once per level (the simplifier's continuations).
+/// In a debug build on a 16 MiB stack, a chain of 512 `+` went through and
+/// one of 1,024 overflowed: 16 to 32 KiB per term of the chain, which is
+/// at least one level. This leaves twice that, and release builds take
+/// less.
+pub const STACK_PER_LEVEL: usize = 64 << 10;
+
+/// How many levels of nesting the optimizations can recurse over on the
+/// current thread: `2 * room / STACK_PER_LEVEL`, where `room` is what is
+/// left of the front ends' half of the budget
+/// (`cirka_diagnostics::stack::room`) and the other half is below it.
+/// `None` when the thread declared no budget (no limit is known).
+pub fn levels_in_place() -> Option<usize> {
+    cirka_diagnostics::stack::room().map(|room| room.saturating_mul(2) / STACK_PER_LEVEL)
+}
+
+/// The stack on which the optimizations, and the passes after them, can
+/// recurse over a binding `depth` levels deep: [`STACK_PER_LEVEL`] for
+/// each level, twice over (room for what inlining adds and for the
+/// passes after it), plus two levels for the frames above them.
+pub fn stack_for_depth(depth: usize) -> usize {
+    depth
+        .saturating_add(2)
+        .saturating_mul(2)
+        .saturating_mul(STACK_PER_LEVEL)
+}
+
+/// The binding of `p` that nests deeper than the optimizations can
+/// recurse over within `limit` levels, if any: the deepest one. A long
+/// chain of operators or a long list literal nests as deeply as it is
+/// long in Core; the front ends let through as much as half their budget
+/// allows, and the optimizations need more stack per level than they do.
+pub fn deeper_than(p: &Program, limit: usize) -> Option<Deepest> {
+    if p.binds.iter().any(|b| nests_deeper(&b.expr, limit)) {
+        deepest(p)
+    } else {
+        None
+    }
+}
+
+/// [`deeper_than`] the levels the current thread allows
+/// ([`levels_in_place`]). Without a declared budget, never.
+fn too_deep_to_optimize(p: &Program) -> Option<Deepest> {
+    deeper_than(p, levels_in_place()?)
+}
+
+/// The binding of `p` that nests deepest (the first of those), found
+/// without recursion.
+pub fn deepest(p: &Program) -> Option<Deepest> {
+    let mut best: Option<Deepest> = None;
+    for b in &p.binds {
+        let depth = depth(&b.expr);
+        if best.as_ref().is_none_or(|d| depth > d.depth) {
+            best = Some(Deepest {
+                binding: b.name.clone(),
+                depth,
+            });
+        }
+    }
+    best
+}
+
+/// The levels of nesting below `e` (0 for a variable or a literal),
+/// found without recursion: [`nests_deeper`]`(e, limit)` is
+/// `depth(e) > limit`.
+pub fn depth(e: &Expr) -> usize {
+    let mut most = 0;
+    let mut todo = vec![(e, 0usize)];
+    while let Some((e, d)) = todo.pop() {
+        most = most.max(d);
+        push_children(e, d + 1, &mut todo);
+    }
+    most
+}
+
+/// Pushes the subexpressions of `e`, at depth `d`, onto `todo`.
+fn push_children<'e>(e: &'e Expr, d: usize, todo: &mut Vec<(&'e Expr, usize)>) {
+    match e {
+        Expr::Var(_) | Expr::Global(_) | Expr::Lit(_) | Expr::Panic(..) => {}
+        Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
+            todo.extend(a.iter().map(|x| (x, d)))
+        }
+        Expr::App(g, a) => {
+            todo.push((&**g, d));
+            todo.push((&**a, d));
+        }
+        Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) | Expr::Lam(_, x) => {
+            todo.push((&**x, d))
+        }
+        Expr::Let(Bind::NonRec(_, r), b) | Expr::LetStrict(_, r, b) => {
+            todo.push((&**r, d));
+            todo.push((&**b, d));
+        }
+        Expr::Let(Bind::Rec(bs), b) => {
+            todo.extend(bs.iter().map(|(_, r)| (r, d)));
+            todo.push((&**b, d));
+        }
+        Expr::Case(s, _, _, alts) => {
+            todo.push((&**s, d));
+            todo.extend(alts.iter().map(|a| (&a.rhs, d)));
+        }
+    }
+}
+
+/// Whether `e` nests more than `limit` levels deep, found without
+/// recursion.
+pub(crate) fn nests_deeper(e: &Expr, limit: usize) -> bool {
+    let mut todo = vec![(e, 0usize)];
+    while let Some((e, d)) = todo.pop() {
+        if d > limit {
+            return true;
+        }
+        push_children(e, d + 1, &mut todo);
+    }
+    false
 }
 
 /// Runs the optimization pipeline.
@@ -135,6 +267,18 @@ pub fn optimize_reporting(
     p: &mut Program,
     report: &mut dyn FnMut(&str, f64),
 ) -> Result<Stats, Diagnostic> {
+    // A program too deep to recurse over is compiled as without
+    // optimizations: they are optional, and that path recurses less
+    // (BUG-0069). The shared driver runs a deeper program on a thread
+    // with a stack sized for it (`stack_for_depth`); this is what is left
+    // when it cannot, and it warns of it.
+    if let Some(deep) = too_deep_to_optimize(p) {
+        crate::io::split_actions(p)?;
+        return Ok(Stats {
+            too_deep: Some(deep),
+            ..Stats::default()
+        });
+    }
     let mut laps = Laps {
         last: std::time::Instant::now(),
         report,

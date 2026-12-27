@@ -1,0 +1,25 @@
+-- syntax: v2
+-- requires: lib:openblas
+-- The C helper of this program (c_helper_needs_link_lib.c) calls
+-- `cblas_ddot` of OpenBLAS, a library that the program links as well
+-- (BUG-0290). The interpreter opens each library local, so the helper
+-- depends on OpenBLAS by its own link flags, and it loads and calls it as
+-- the native program does.
+module Main;
+
+import Foreign;
+
+extern "C" link "openblas" {
+  fn openblas_get_num_threads() -> IO CInt;
+}
+
+extern "C" {
+  fn bug0290_dot3() -> IO CDouble;
+}
+
+fn main() -> IO () do {
+  n <- openblas_get_num_threads;
+  putStrLn (if (fromCInt n >= 1) { "threads: some" } else { "threads: none" });
+  d <- bug0290_dot3;
+  putStrLn (if (fromCDouble d == 32.0) { "dot: 32" } else { "dot: wrong" })
+}

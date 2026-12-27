@@ -25,6 +25,7 @@ typedef struct cirka_header {
 #define CIRKA_KIND_FOREIGN   9
 #define CIRKA_KIND_MUTVAR    10
 #define CIRKA_KIND_MVAR      11
+#define CIRKA_KIND_DENSE     12
 
 /* allocation and reference counting */
 void *cirka_alloc(size_t size);
@@ -291,6 +292,54 @@ int64_t cirka_fs_rename(void *from, void *to);
 void   *cirka_os_getcwd(void);
 int64_t cirka_os_chdir(void *path);
 void   *cirka_os_hostname(void);
+
+/* Dense numeric arrays (kind DENSE, docs/design/19-dense-simd.md §8.2).
+ * Element codes: F32 0, F16 1, Q4_0 2, Q8_0 8, I8 24, I32 26, BF16 30,
+ * U8 0x8000. Arrays are borrowed unless noted; offsets and lengths count
+ * elements (a quantized range starts and ends on a block of 32). Every
+ * entry point checks its arguments first: on an error ("dense: bad length",
+ * "dense: out of bounds", "dense: shape mismatch", "dense: wrong element
+ * type", "dense: too large", "dense: aliased output") it ends the program,
+ * or, in a program that unwinds exceptions, returns 0 / 0.0 / NULL with the
+ * message pending and every array unchanged. An output must be writable
+ * (count 1, storage inside; see cirka_dense_unique) and overlap no input. */
+void   *cirka_dense_new(int64_t code, int64_t n);   /* zero-filled, owned */
+int64_t cirka_dense_len(void *o);
+int64_t cirka_dense_bytes(void *o);
+int64_t cirka_dense_code(void *o);
+void   *cirka_dense_unique(void *o);   /* consumes o: o if writable, else a copy */
+void   *cirka_dense_copy(void *o);     /* owned copy, storage inside */
+int64_t cirka_dense_writable(void *o);
+double  cirka_dense_get_f(void *o, int64_t i);
+int64_t cirka_dense_get_i(void *o, int64_t i);
+int64_t cirka_dense_set_f(void *o, int64_t i, double x);
+int64_t cirka_dense_set_i(void *o, int64_t i, int64_t x);
+int64_t cirka_dense_byte(void *o, int64_t i);
+void   *cirka_dense_from_bytes(int64_t code, void *bytes);
+void   *cirka_dense_from_words(int64_t code, void *bytes, int64_t is_float);
+void   *cirka_dense_to_words(void *o, int64_t is_float);   /* owned BYTES */
+int64_t cirka_dense_convert(void *x, int64_t xoff, void *y, int64_t yoff, int64_t n);
+/* op: 0 axpy, 1 scale, 2 add, 3 mul, 4 softmax */
+int64_t cirka_dense_map(int64_t op, double alpha, void *x, int64_t xoff, void *y,
+                        int64_t yoff, int64_t n);
+int64_t cirka_dense_rmsnorm(void *x, int64_t xoff, void *w, int64_t woff, void *y,
+                            int64_t yoff, int64_t n, double eps);
+int64_t cirka_dense_rope_cache(void *cs, int64_t csoff, int64_t pos, int64_t d,
+                               double base);
+int64_t cirka_dense_rope(void *cs, int64_t csoff, void *y, int64_t yoff, int64_t n);
+double  cirka_dense_dot(void *x, int64_t xoff, void *y, int64_t yoff, int64_t n);
+int64_t cirka_dense_gemv(int64_t trans, int64_t rows, int64_t cols, double alpha,
+                         void *a, int64_t aoff, int64_t lda, void *x, int64_t xoff,
+                         double beta, void *y, int64_t yoff);
+int64_t cirka_dense_gemm(int64_t ta, int64_t tb, int64_t m, int64_t n, int64_t k,
+                         double alpha, void *a, int64_t aoff, int64_t lda, void *b,
+                         int64_t boff, int64_t ldb, double beta, void *c,
+                         int64_t coff, int64_t ldc);
+int64_t cirka_dense_addr(void *o);
+int64_t cirka_dense_touch(void *o);
+int64_t cirka_dense_store(void *o, int64_t off, int64_t n, int64_t addr);
+int64_t cirka_dense_load(void *o, int64_t off, int64_t n, int64_t addr);
+int64_t cirka_dense_kernels(void);   /* 0 scalar, 1 AVX2, 2 NEON */
 
 /* provided by generated code */
 int64_t cirka_main(void);

@@ -109,6 +109,7 @@ fn core_run() {
             Ok(l) => l,
             Err(e) => return Outcome::Fail(e),
         };
+        let libs = cirka_integration::helper_libraries(c, "core-native");
         let mut m = match cirka_mir::lower::lower_program(&p) {
             Ok(m) => m,
             Err(errs) => return Outcome::Fail(cirka_core::lint::render_errors(&errs)),
@@ -144,7 +145,7 @@ fn core_run() {
                 &link,
             );
         }
-        let r = match cirka_mir::interp::run(&m, &stdin, u64::MAX) {
+        let r = match cirka_mir::interp::run_linked(&m, &libs, &stdin, u64::MAX) {
             Ok(r) => r,
             Err(e) => return Outcome::Fail(format!("{e}\n{}", cirka_mir::print_module(&m))),
         };
@@ -216,13 +217,15 @@ fn core_mir_roundtrip() {
     });
 }
 
-/// Interprets `p` after Core→MIR and Perceus.
+/// Interprets `p` after Core→MIR and Perceus, with the C helper's
+/// library `libs` ([`cirka_integration::helper_libraries`]).
 fn interp_core(
     p: &cirka_core::Program,
+    libs: &[std::path::PathBuf],
     stdin: &[u8],
 ) -> Result<cirka_mir::interp::RunResult, String> {
     let m = mir_of(p)?;
-    cirka_mir::interp::run(&m, stdin, u64::MAX).map_err(|e| e.to_string())
+    cirka_mir::interp::run_linked(&m, libs, stdin, u64::MAX).map_err(|e| e.to_string())
 }
 
 /// The verified MIR of `p` after Core→MIR and Perceus.
@@ -261,6 +264,7 @@ fn core_opt_reduces_allocations() {
             Ok(l) => l,
             Err(e) => return Outcome::Fail(e),
         };
+        let libs = cirka_integration::helper_libraries(c, "core-opt");
         let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
         if c.header.get("skip-backend") == Some("interp") {
             let mut q = p.clone();
@@ -291,7 +295,7 @@ fn core_opt_reduces_allocations() {
                 &link,
             );
         }
-        let before = match interp_core(&p, &stdin) {
+        let before = match interp_core(&p, &libs, &stdin) {
             Ok(r) => r,
             Err(e) => return Outcome::Fail(e),
         };
@@ -300,7 +304,7 @@ fn core_opt_reduces_allocations() {
             Ok(st) => st,
             Err(e) => return Outcome::Fail(e.message),
         };
-        let after = match interp_core(&q, &stdin) {
+        let after = match interp_core(&q, &libs, &stdin) {
             Ok(r) => r,
             Err(e) => return Outcome::Fail(format!("{e}\n{}", cirka_core::print_program(&q))),
         };

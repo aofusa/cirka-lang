@@ -145,6 +145,9 @@ pub struct Ev<'a> {
     /// lowering and the checker, which see elaborated programs, where
     /// `subsetOf a p` is `a`.
     pub strict_refinements: bool,
+    /// Set, besides `out_of_fuel`, when a walk stopped at the stack budget
+    /// ([`Ev::with_stack_flag`]).
+    pub stack_flag: Option<&'a Cell<bool>>,
     /// How many unfoldings ([`Ev::unfold`]) are under way: the reduction
     /// that a consumer demanded (BUG-0250). Inside one, a match whose
     /// scrutinee is headed by a definition or a primitive reduces the
@@ -174,7 +177,25 @@ impl<'a> Ev<'a> {
             fuel,
             out_of_fuel,
             strict_refinements: false,
+            stack_flag: None,
             demand: Cell::new(0),
+        }
+    }
+
+    /// The same evaluator, telling `flag` when a walk stopped at the stack
+    /// budget rather than for want of fuel: the elaborator reports that as
+    /// the definition nested too deeply (E1010), not as E1220 (BUG-0069).
+    pub fn with_stack_flag(mut self, flag: &'a Cell<bool>) -> Self {
+        self.stack_flag = Some(flag);
+        self
+    }
+
+    /// A walk stopped at the stack budget of the front end (BUG-0070): the
+    /// evaluation is out of fuel, and [`Ev::stack_flag`] is told.
+    fn stopped_by_stack(&self) {
+        self.out_of_fuel.set(true);
+        if let Some(f) = self.stack_flag {
+            f.set(true);
         }
     }
 
@@ -604,7 +625,7 @@ impl<'a> Ev<'a> {
         // past the stack budget of the front end (BUG-0070), as running out
         // of fuel (E1220).
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return None;
         }
         let v = self.unalias(v);
@@ -723,7 +744,8 @@ impl<'a> Ev<'a> {
     /// those in the solution of a base-only meta. Solved metas are looked
     /// through. Past the stack budget of the front end, the metas deeper in
     /// `v` would stay free to take refined types: the evaluation is then out
-    /// of fuel (E1220), as for the other walks over types.
+    /// of fuel, as for the other walks over types, and reported as nested
+    /// too deeply (E1010, `Ev::stopped_by_stack`, BUG-0069).
     ///
     /// The walk marks the metas of the value that `v` forces to, and of the
     /// bodies of its function types and lambdas instantiated with a fresh
@@ -733,7 +755,7 @@ impl<'a> Ev<'a> {
     /// meta is walked once ([`Metas::base_marked`]).
     pub fn mark_base_only(&self, lvl: u32, v: &Val) {
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return;
         }
         match v {
@@ -841,7 +863,7 @@ impl<'a> Ev<'a> {
     /// the metas marked are those of the value.
     fn mark_term(&self, env: &mut WalkEnv<'_>, lvl: u32, t: &Term) {
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return;
         }
         // A chain of binders (a solution `\x0 .. xk. t` over the variables
@@ -961,7 +983,7 @@ impl<'a> Ev<'a> {
     /// yes (and the evaluation is out of fuel, E1220).
     pub fn refined_anywhere(&self, lvl: u32, v: &Val) -> bool {
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return true;
         }
         let v = self.unalias(v);
@@ -1043,7 +1065,7 @@ impl<'a> Ev<'a> {
             return false;
         }
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return true;
         }
         match self.prog.get(g) {
@@ -2155,14 +2177,22 @@ impl<'a> Ev<'a> {
         }
         let m3 = self.metas.fresh();
         self.metas.pruned_from.borrow_mut().insert(m3, m2);
-        let n = vars.len() as u32;
+        // As in `prune_meta_var`: the solution of `?m2` takes the arguments
+        // up to the last one out of scope, and passes the others on to `?m3`
+        // (η-reduced), so that `?m2` applied to fewer arguments than `sp`
+        // has is not left as a lambda with no parameter type (BUG-0285).
+        let cut = vars
+            .iter()
+            .rposition(|(x, _)| !ren.contains_key(x))
+            .map_or(0, |p| p + 1);
+        let n = cut as u32;
         let mut body = Term::Meta(m3);
-        for (k, (x, i)) in vars.iter().enumerate() {
+        for (k, (x, i)) in vars[..cut].iter().enumerate() {
             if ren.contains_key(x) {
                 body = Term::App(Rc::new(body), Rc::new(Term::Var(n - 1 - k as u32)), *i);
             }
         }
-        for (k, (_, i)) in vars.iter().enumerate().rev() {
+        for (k, (_, i)) in vars[..cut].iter().enumerate().rev() {
             body = Term::Lam(
                 format!("x{k}").into(),
                 Mult::Many,
@@ -2232,9 +2262,19 @@ impl<'a> Ev<'a> {
         if keep.iter().all(|k| *k) || self.metas.sol.borrow()[m as usize].is_some() {
             return;
         }
+        // The solution takes the arguments up to the last one dropped; those
+        // after it are passed on to `?m'` as they are (η-reduced). A meta may
+        // be applied to more arguments than the variables it was made in
+        // (`?m ?a`, the monad of a statement of a `do` block): a solution
+        // taking those too would be left, where the meta stands alone (the
+        // implicit monad argument of `>>=`), as a lambda whose parameter has
+        // no type (`Term::Error`), and the TT Lint would fail (BUG-0285).
+        let cut = keep.iter().rposition(|k| !*k).map_or(0, |p| p + 1);
+        icits.truncate(cut);
+        keep.truncate(cut);
         let m3 = self.metas.fresh();
         self.metas.pruned_from.borrow_mut().insert(m3, m);
-        let n = sp.len() as u32;
+        let n = cut as u32;
         let mut body = Term::Meta(m3);
         for (k, i) in icits.iter().enumerate() {
             if keep[k] {

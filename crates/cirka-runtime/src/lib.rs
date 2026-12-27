@@ -432,6 +432,9 @@ pub unsafe extern "C" fn cirka_array_unique(a: object::Obj) -> object::Obj {
     }
 }
 
+/// Dense numeric arrays (`DENSE`, 19-dense-simd.md): the objects and the
+/// `cirka_dense_*` entry points, which alone call the kernels.
+pub mod dense;
 /// The C entries of exported functions (ADR-248): in every flavour.
 pub mod export;
 /// The C API of a library's runtime (ADR-238): `cirka_rt_init` and
