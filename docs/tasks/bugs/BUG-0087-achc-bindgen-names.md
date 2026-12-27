@@ -59,3 +59,6 @@ achc check Main.hs   # Main は import Names だけのプログラム
   `ascii_name` を通す。重なる名前は既存の `fresh` が `'` を足す。呼べない名前の関数は注釈で飛ばす。
 - 試験: 単体テスト `names_and_literals` に名前の対応を追加。`names.h` の `// achc:` の行を外した。`names.hs` は CI の `CIRKA_BLESS=1` で作り、
   `bindgen_golden` が `achc_accepts` で確かめる。
+- レビューの修正: C の関数名が `dynamic`・`wrapper` のとき、`foreign import ccall "dynamic"` は実体の種類と読まれるので、`"static dynamic"` と
+  書く (aCHC の `entity` が `static` を受け付ける)。`names.h` に `dynamic`・`wrapper` の関数と、名前が重なる宣言 (`E_A` と `E$A`、`K_1` と `K$1`、
+  `C_1abc` と `_1abc`) を加えた。CirkaLang の出力は `fresh` で重なりを避け、`dynamic`・`wrapper` は予約語でない。`.cirka`・`.v2.cirka` の期待出力も bless で変わる。

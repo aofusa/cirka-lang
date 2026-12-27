@@ -442,10 +442,16 @@ impl Printer<'_> {
                 } else {
                     let pure = f.sig.ret != Ty::Void
                         && opts.pure.as_ref().is_some_and(|p| p.matches(&it.name));
+                    // `dynamic` and `wrapper` alone are entity kinds, not C names.
+                    let entity = if matches!(it.name.as_str(), "dynamic" | "wrapper") {
+                        format!("static {}", it.name)
+                    } else {
+                        it.name.clone()
+                    };
                     writeln!(
                         o,
                         "foreign import ccall \"{}\" {} :: {}",
-                        it.name,
+                        entity,
                         self.n.values[&it.key],
                         self.sig(&f.sig, pure)
                     )
