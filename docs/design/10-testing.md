@@ -444,6 +444,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   ```
 
   `IRHASH-TOTAL` の最後のハッシュが同じなら、全行が同じ。**ゲートのコード (`tests/ir_hashes.rs` とそれが使う `tests/lib.rs`) を変えたときは、基準を同じ SHA でもう一度取り直す** (行の集合やラベルが変わるため)。
+- **差の中身を見る (`ir_text`、FEAT-0336)**: ハッシュが違うプログラムの IR の本文は、同じファイルの `ir_text` (`#[ignore]`) で取り出す。`ci-cases: <パスの一部>` で 1〜4 本を選び、`ci-filter: --release -- --ignored --test-threads=1 ir_text` で `misc` だけを動かす。変種ごとに、ハッシュと同じ正規化をした本文を base64 の行で `IRTEXT-BEGIN <ラベル> <バイト数>` と `IRTEXT-END <ラベル>` の間に出す (本文の文字列定数が `skipped` などを含んでも、ハーネスの行と取り違えられないため)。最後の `[ir-text] <n> passed, 0 failed, 0 skipped` の行が、`ci-cases` の実行の Counts の段が求める件数になる。比べる 2 つの木の両方に、このコミットを載せて取る。
 - **見えないもの (範囲外)**:
   - `clang` のコマンドライン (`--target`・`-O` の旗・`-fsanitize`・`-Wno-override-module`)、リンクの順序、ランタイムのライブラリ (PIC の版を含む)。IR が同じでも、これらが変われば実行ファイルは変わる。Linux の -O2 の性能の退行が、IR の同一のまま起きるなら、原因はここにある。
   - 手書きの MIR (`tests/mir/`・`bench/*/mir*`)、手書きの Core、診断のテスト、`cirkalang_packages_in_two_syntaxes`、`-O1`、`--unwind`・`--emit=lib` などの実行テストにないオプション。
