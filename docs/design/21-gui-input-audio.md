@@ -41,7 +41,7 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 
 - **SDL3 を使う。** ゲームパッド・高 DPI・全画面・音声・Vulkan の面を 1 つの zlib のライブラリで覆える。Phase 5 の文字の入力と IME も同じライブラリにある。
   GLFW は音声とゲームパッドの事象がなく、別のライブラリをもう 1 つ足すことになる。OS ごとのシムは OS ごとの細部 (DPI・IME・ゲームパッドの対応表) を自分で持つことになり、量が大きく、CI で試せない部分が増える。
-- **動的にリンクする** (Windows は `SDL3.dll` を実行ファイルの隣に置く、macOS は `libSDL3.dylib` を作業ディレクトリに置く)。SDL3 の推奨の形で、静的にするには SDL3 を Docker の中でソースからビルドする必要がある。zlib のライセンスはどちらでも条件が同じ (表示の義務がない)。
+- **動的にリンクする** (Windows は `SDL3.dll` を実行ファイルの隣に置く、macOS は `SDL3.framework` を作業ディレクトリの `sdl3/` に置き、`libSDL3.dylib` のリンクを足す。§8.2)。SDL3 の推奨の形で、静的にするには SDL3 を Docker の中でソースからビルドする必要がある。zlib のライセンスはどちらでも条件が同じ (表示の義務がない)。
 - 版は 3.2 系の 1 つに固定し、取得するファイルを SHA-256 で確かめる (§8.2)。
 - **Linux の CI のイメージ (`Dockerfile`) は変えない。** Ubuntu 24.04 に SDL3 のパッケージはなく、CI はヘッドレスの裏方で試す (§3)。SDL3 のある Linux の机上では `Gui.Sdl` がそのまま動く (確かめるのは Phase 5)。
 - FEAT-0290 の「GLFW のバインディング」は SDL3 に置き換える。15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの: GLFW」も SDL3 になる (遠隔ホストには何も入れず、作業ディレクトリに置く。§8.3)。§3.2 の書き換えは P4-4f で行う。
@@ -51,6 +51,9 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 - 宣言は手書きにする (`Gui.Sdl.Sys`)。bindgen は SDL3 のヘッダを CI で読めず (イメージにない)、要るのは一部である。
   宣言する型は不透明なポインタ (`Ptr ()`) と整数と `CFloat` だけで、構造体は `SDL_AudioSpec` (3 つの整数) をポインタで渡すだけにする。値渡しの構造体はない (System V 以外の値渡しはコード生成が断る、15-gpu-and-remote.md §3.2)。コールバックも使わない (AArch64 のコールバックはコード生成が断る)。
 - 事象は `SDL_PollEvent` で 128 バイトの領域 (`mallocBytes`) に受け、`Gui.Sdl.Decode` が型 (語 0) で分けて、決まった位置を `peekInt32`・`peekByte`・`CFloat` の `peekField` で読む。位置は §8.2 の `layout_check.c` が本物のヘッダで確かめる。
+  - `SDL_PollEvent` はどの OS でも `cirka_main_thread_call` で呼ぶ (§6.1。Linux と Windows ではその場で呼ぶだけなので費用がない)。`SDL_PeepEvents` を別のスレッドで呼ぶ形は採らない: 引数が 1 つで済み、`SDL_EVENT_TEXT_INPUT` の文字列 (SDL の一時的なメモリ) の寿命が「次の `SDL_PollEvent` まで」の 1 つの規則になる。代わりに macOS では事象ごとに 1 往復かかるが、1 フレームの事象は多くない。
+  - 文字の入力の事象の文字列は構造体の中のポインタ (`const char*`) である。裏方は次の事象を取り出す前に `peekCString` で写し、写した `String` を `Gui.Sdl.Decode` に渡す。`Decode` は 128 バイトと写した文字列だけを受け取る純粋な関数のままにする (レビューの要求 5)。
+  - 浮動小数を返す主スレッドだけの関数は `cirka_main_thread_call` で呼べない (結果は整数、§6.1)。そのため画素の倍率は `SDL_GetWindowPixelDensity` を使わず、`SDL_GetWindowSizeInPixels` と `SDL_GetWindowSize` (どちらも整数の出力引数) の比で求める (レビューの要求 4)。
 - Vulkan の面は `SDL_Vulkan_GetInstanceExtensions` の名前を `Vulkan` のインスタンスに足し、`SDL_Vulkan_CreateSurface` で作る。
 - 音声は `SDL_OpenAudioDeviceStream(既定の出力, &spec, NULL, NULL)` の押し込みの流れ。コールバックを渡さないので、SDL の音声のスレッドは CirkaLang に入らない (§6.3)。
 - macOS の主スレッドの制約は §6.1。
@@ -77,7 +80,8 @@ Phase 5 のゲームとブラウザが使う土台である。描画は P4-2b (F
 - 画素の検査は P4-2b の `readPixels` と §2.6.10 の規則がそのまま使える。
 - 写しの費用は 1 フレームに 1 回の同じ大きさの写しで、描画に比べて小さい。スワップチェーンへ直接描く形は Phase 5 の性能の項目にする (§10)。
 
-lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗にする (2.4.8 と同じ。イメージは固定されている)。P4-4a の最初の試験で拡張の有無を確かめる。
+lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗にする (2.4.8 と同じ。イメージは固定されている)。P4-4a の最初の試験 (`vulkan_headless_probe`: 拡張の列挙と面の作成) で拡張の有無を確かめる。
+レビューは、イメージと同じ Ubuntu 24.04 の `mesa-vulkan-drivers` 25.2.8 の `libvulkan_lvp.so` に `VK_EXT_headless_surface` と `vkCreateHeadlessSurfaceEXT` があることを見つけた (実行はしていない)。なければ (a) に切り替える。
 
 - `vkCreateHeadlessSurfaceEXT` はローダが公開しない拡張の関数なので、`vkGetInstanceProcAddr` で得たアドレスを `"dynamic"` の宣言で呼ぶ (`Vulkan.Sys` の宣言を直接呼ぶとリンクできない)。
 - ヘッドレスの面の `currentExtent` は「決まっていない」(`0xFFFFFFFF`) なので、大きさは裏方が持つ大きさ (台本で変わる) を使う (§4.2 の面の源の 3 つ目)。
@@ -141,19 +145,25 @@ swapchainStats   : Swapchain s -> VkIO s (Int, Int)          -- 作り直しの�
 - 画像の数: `minImageCount + 1` (`maxImageCount` が 0 でなければそれ以下)。用途は `TRANSFER_DST` (面が持たなければ `Invalid`) と、読み戻しを有効にしたときだけ `TRANSFER_SRC`。
 - 大きさ: `currentExtent` が決まっていればそれ、決まっていなければ面の源の大きさを `minImageExtent`..`maxImageExtent` に収めたもの。0 × 0 ならスワップチェーンを作らずに「最小化」の状態にする。
 - 提示の方式: `Vsync` は FIFO (どこでも使える)。`LowLatency` は MAILBOX があればそれ、なければ FIFO。
-- **作り直し**: `markStale` か、取得・提示が `OUT_OF_DATE` を返したとき、次の `present` の始めに作り直す。作り直す前に両方の枠のフェンスを待つ (`vkQueueWaitIdle`)。作り直しはまれで、待つ費用は問題にならない。
-  新しいスワップチェーンは古いものを `oldSwapchain` に渡して作り、作れたら古いものを壊す。大きさが変わったときはウィンドウの描画先 (§4.4) も作り直し、古い描画先を退役させる (§4.6)。
+- **作り直し (レビューの要求 1)**: `markStale` か、取得・提示が `OUT_OF_DATE` を返したか、取得の後の記録・投入が失敗したとき (要求 2) に古い印を付け、**次の `beginFrame` の始め** に作り直す。
+  作り直す前に両方の枠のフェンスを待つ (`vkQueueWaitIdle`)。作り直しはまれで、待つ費用は問題にならない。
+  新しいスワップチェーンは古いものを `oldSwapchain` に渡して作り、作れたら古いものを壊す。大きさが変わったときはウィンドウの描画先 (§4.4) も作り直し、古い描画先を退役させてから (§4.6)、**新しい描画先を `Frame` で渡す**。
+  したがって、利用者が `beginFrame` の後に作る `Step` の描画先は、その `present` の間に退役しない (`present` は描画先に触れない)。
+  `present` の始めに作り直す形は採らない: `Resized` の後のフレームで、`beginFrame` が渡した古い描画先を `present` が退役させ、そのフレームの `Step` がすべて `Invalid` になる。
+  取得の後に失敗したときは、枠の取得のセマフォ (合図されたまま待たれていないかもしれない) にも作り直しの印を付け、次の `beginFrame` が待った後に作り直す。
 
 ### 4.4 フレームの枠と提示
 
 - **枠は 2 つ** (同時に実行中のフレーム 2 つ)。枠ごとに、取得のセマフォ・フェンス・ウィンドウの描画先 (`RenderTarget s`、ウィンドウの大きさ) を持つ。提示のセマフォはスワップチェーンの画像ごとに持つ (提示が終わる前に同じセマフォを使い直すと検証レイヤーの誤りになるため)。
-- `beginFrame` は次の枠のフェンスを待ち、その枠の描画先を `Frame` で返す。描画先は前の前のフレームの内容を持つので、**フレームの始めの内容は決まっていないものとし、`ClearTo` で消してから描く** (前のフレームに重ねて描く `Keep` は、同じフレームの中のパスどうしにだけ使う)。
+- `beginFrame` は、古い印があれば両方の枠を待って作り直し (§4.3)、次の枠のフェンスを待ち、その枠の描画先を `Frame` で返す。大きさが 0 なら作り直さずに `Nothing`。描画先は前の前のフレームの内容を持つので、**フレームの始めの内容は決まっていないものとし、`ClearTo` で消してから描く** (前のフレームに重ねて描く `Keep` は、同じフレームの中のパスどうしにだけ使う)。
 - `present w f steps` の順序:
   1. `f` が今の枠のフレームでなければ (古いフレーム、別のウィンドウ) `Invalid "the frame is not the current frame of this swapchain"`。
-  2. 古ければ作り直す (§4.3)。大きさが 0 なら、取得も写しもせずに `steps` だけを投入して `False` を返す (利用者の計算は行う)。
-  3. `vkAcquireNextImageKHR` (時間切れなし) で画像を得る。`OUT_OF_DATE` なら作り直して 1 回だけやり直し、それでも得られなければ 2 と同じにする。`SUBOPTIMAL` はそのまま使い、提示の後で古い印を付ける。
-  4. 1 回の投入 (2.4.2 の `submit` の中の形) に、`steps`、描画先からスワップチェーンの画像への写し、(読み戻しを有効にしたとき) 写した画像のステージングへの写し、を並べる。待つセマフォは取得のセマフォ (段は `TRANSFER`)、合図するのは画像の提示のセマフォ、フェンスは枠のもの。
-  5. `vkQueuePresentKHR`。`OUT_OF_DATE`・`SUBOPTIMAL` は古い印を付けて `True` (提示は行われたか、次で作り直す)。
+  2. **取得の前に** (レビューの要求 2)、`steps` を 2.4.2 の `submit` と同じく解決し (退役の検査を含む、§4.6)、範囲と使用中を検査し、使用中の印を確保し、1 つ目のコマンドバッファに記録する。ここで誤りなら、何も取得せずに `Invalid` で返る (確保は巻き戻す)。
+     取得の後に `steps` が `Invalid` になると、取得した画像が提示されず、合図された取得のセマフォを次のフレームで使い直すことになり、検証レイヤーの誤りになるためである。
+  3. `vkAcquireNextImageKHR` (時間切れなし、枠の取得のセマフォ) で画像を得る。古い印がある・大きさが 0・`OUT_OF_DATE` なら、**描画先にも作り直しにも触れず**、1 つ目のコマンドバッファだけをセマフォなしで投入し、古い印を付けて `False` を返す (利用者の計算は行う。作り直しは次の `beginFrame`)。`SUBOPTIMAL` はそのまま使い、提示の後で古い印を付ける。
+  4. 画像の番号が要る写し (描画先からスワップチェーンの画像へ、読み戻しを有効にしたときはさらにステージングへ) を **2 つ目のコマンドバッファ** に記録し、2 つのコマンドバッファを 1 回の投入 (1 つの `VkSubmitInfo`) に並べる。待つセマフォは取得のセマフォ (段は `TRANSFER`)、合図するのは画像の提示のセマフォ、フェンスは枠のもの。
+     ここ (取得の後) の記録や投入が失敗したら、スワップチェーンと枠のセマフォに作り直しの印を付けて誤りを返す (§4.3)。
+  5. `vkQueuePresentKHR`。`SUBOPTIMAL` は古い印を付けて `True`。`OUT_OF_DATE` は古い印を付けて `False` (提示されなかったが、提示のセマフォの待ちは仕様どおり行われる)。
 - **写し**: 描画先は休む配置 `TRANSFER_SRC_OPTIMAL` (2.6.4) のまま元にする。スワップチェーンの画像は `UNDEFINED → TRANSFER_DST_OPTIMAL`、`vkCmdBlitImage` (同じ大きさ、`NEAREST`)、`TRANSFER_DST_OPTIMAL → PRESENT_SRC_KHR`。
   `vkCmdBlitImage` は形式を変換するので、`B8G8R8A8` の画像にも色の順が正しく入る。描画先の形式が `BLIT_SRC`、スワップチェーンの形式が `BLIT_DST` を `optimalTilingFeatures` に持たず、形式が同じなら `vkCmdCopyImage`、違えば `Invalid` (作るときに検査する)。
 - 同期: 描画先への書き込み (パス) → 写しの読み取りは、2.6.4 の `Step` の後の全体の障壁 (`COLOR_ATTACHMENT_WRITE → TRANSFER_READ`) で順が付く。写しと配置の移行は画像の障壁で書く。
@@ -168,7 +178,8 @@ swapchainStats   : Swapchain s -> VkIO s (Int, Int)          -- 作り直しの�
 
 - 破棄は 2.4.4 の一覧の規則に従う。積む順は、インスタンス → 面 → デバイス → (コマンドプールなど) → スワップチェーン → 枠の物 → 描画先。一覧は後ろから実行されるので、壊す順は **描画先 → スワップチェーン → デバイス → 面 → インスタンス** になり、Vulkan の規則 (スワップチェーンはデバイスより先、面はインスタンスより先かつスワップチェーンより後) を満たす。どの経路 (正常・`throw`・誤り) でも、`settle` が `vkDeviceWaitIdle` の後に一覧を実行する。
 - 作り直しで要らなくなった物 (古いスワップチェーン、古い大きさの描画先) は、待った後にすぐ壊す。一覧の中のその物の処理は、物ごとの「生きている」印 (`RefIn s Bool`) を見て、壊し済みなら何もしない。一覧から取り除かないので、壊すのは 1 回だけで、残ることもない。
-- 退役した描画先を利用者がまだ持っていて使うと、`pass`・`copyFromTarget`・`readPixels` が印を見て `Invalid "the render target was retired (the window was resized)"` にする。そのため `RenderTarget` の非公開の表現に印を足す (ふつうの描画先はいつも生きている)。
+- 退役した描画先を利用者がまだ持っていて使うと `Invalid "the render target was retired (the window was resized)"` にする。そのため `RenderTarget` の非公開の表現に印を足す (ふつうの描画先はいつも生きている)。
+  **印は投入のときに見る** (レビューの要求 3): `pass`・`copyFromTarget` は純粋で `Step` を返すだけなので、そこでは読めない。`submit` (と `present`) が `Step` を解決する `resolveStep` で、使う描画先ごとに 1 回読む。`readPixels` は中で `execute` するので同じ検査を通る。
 - 個別の破棄の一般の形 (2.6.11) は作らない。ここで壊すのはライブラリが作ったウィンドウの物だけである。
 - OS のウィンドウ (SDL のウィンドウ) は `withSurface` の外で作り、`withSurface` が返った後に閉じる (§5.2)。したがって面はウィンドウより先に壊れる。
 
@@ -197,7 +208,7 @@ data Event {
 - **1 つの型にする。** キー・マウス・ゲームパッド・ウィンドウの事象を 1 つの並びで、起きた順に受け取れる。
 - 番号は SDL3 と同じにする: 記号は SDL の keycode (印字できるキーは Unicode の符号位置、ほかは `0x40000000 | scancode`)、物理のキーは USB HID の使用番号 (SDL の scancode)、修飾キーは SDL の `SDL_Keymod` のビット、ゲームパッドのボタンと軸は `SDL_GamepadButton`・`SDL_GamepadAxis` の番号。`Gui` が名前の付いた定数 (`keyEscape`・`keyA`・`padSouth`・`axisLeftX` など) を公開する。
   SDL の裏方は番号を写さずに渡せ、ヘッドレスの台本も同じ定数で書ける。ゲームは物理のキー (配列に依らない) を、文字の入力は `TextInput` を使う。
-- 座標は **ウィンドウの画像の画素** (左上が 0, 0)。高 DPI では SDL の座標 (点) に `SDL_GetWindowPixelDensity` を掛ける。スプライトの座標 (2.6.7) と同じ単位なので、マウスの位置にそのまま描ける。
+- 座標は **ウィンドウの画像の画素** (左上が 0, 0)。高 DPI では SDL の座標 (点) に画素の倍率 (`SDL_GetWindowSizeInPixels` の幅 / `SDL_GetWindowSize` の幅、§2.3) を掛ける。スプライトの座標 (2.6.7) と同じ単位なので、マウスの位置にそのまま描ける。
 - ゲームパッドの軸の値は SDL の `Sint16` を 32767 で割り、−1..1 に収める。ゲームパッドは `PadAdded` のときに裏方が開き (`SDL_OpenGamepad`)、`PadRemoved` で閉じる。
 
 ### 5.2 ウィンドウ
@@ -215,7 +226,11 @@ setTitle   : Window s -> String -> VkIO s ()
 setFullscreen : Window s -> Bool -> VkIO s ()        -- 枠のない全画面 (画面の解像度を変えない)
 drawSize   : Window s -> VkIO s (Int, Int)           -- 画素
 pixelScale : Window s -> VkIO s Float                -- 画素 / 点
+setTextInput : Window s -> Bool -> VkIO s ()         -- 文字の入力の事象 (TextInput) を受けるか。既定は受けない
 ```
+
+- **`setTextInput`** (レビューの要求 5): SDL3 は `SDL_StartTextInput` を呼ぶまで `SDL_EVENT_TEXT_INPUT` を送らない。`setTextInput w True` は `SDL_StartTextInput`、`False` は `SDL_StopTextInput` を主スレッドで呼ぶ (§6.1)。既定は受けない (ゲームの操作でキーが文字になり、IME が開くのを避ける)。
+  ヘッドレスは印を覚えるだけで、印が立っていないときの台本の `TextInput` を届けない (実機と同じ振る舞いを試すため)。IME の変換中の表示と候補の位置は Phase 5 (§10)。
 
 - `withWindow` の流れ: 裏方が OS のウィンドウを開く (線形な値 `NativeWindow`) → その面の源で `withSurface` → 利用者の計算 → (リージョンの終わりに Vulkan の物がすべて壊れる) → OS のウィンドウを閉じる (線形な値を消費する) → 誤りを `GuiError` にして返す。
   OS のウィンドウは線形な値で、`withWindow` の中で必ず 1 回だけ閉じる。利用者の手にある `Window s` は `Gpu s` と同じリージョンの値で、`withWindow` の外へ出せない (E1200)。
@@ -282,8 +297,17 @@ data Backend { MkBackend BackendOps; }    -- 関数の表 (非線形)。Gui.Head
   - macOS では、最初のスレッドは `main` のスレッドを `join` する代わりに、頼みの待ち行列 (mutex と条件変数) を待つ繰り返しになる。`main` のスレッドが終われば今までどおり終了の処理に進む。
   - Linux と Windows では、呼んだスレッドでそのまま呼ぶ (ウィンドウに主スレッドの制約がない)。Linux の起動と生成コードは変わらない (IR のゲートで確かめる)。
   - 名前は何をするかで付け、フロントエンドを知らない (原則 6)。`f` は整数・ポインタの引数だけを取る C の関数に限る (浮動小数の引数と構造体は渡せない)。結果の上位のビットは決まっていないので、呼ぶ側が C の型の幅に切る (`bool` は下位 8 ビット)。`unsafe` はランタイムの中の 1 か所で、`// SAFETY:` に条件を書く。
-  - `Gui.Sdl` は、主スレッドでなければならない SDL の呼び出し (`SDL_Init`・ウィンドウの作成と破棄と設定・`SDL_PumpEvents`・`SDL_Vulkan_CreateSurface`・`SDL_GetError`) を、`"&SDL_…"` のアドレスとこの関数で呼ぶ。事象の取り出しはスレッド安全な `SDL_PeepEvents` を `main` のスレッドで呼ぶ (macOS ではフレームごとに `SDL_PumpEvents` の 1 往復)。`SDL_GetError` はスレッドごとの値なので、失敗した呼び出しと同じ往復の直後に最初のスレッドで読む。
-  - Vulkan の取得と提示は MoltenVK でどのスレッドからでもよいので、往復しない。
+  - **決して止まらない** (レビューの要求 6): 次の 2 つの場合は頼みを積まずに、呼んだスレッドでその場で呼ぶ。積むと永久に待つからである。
+    - 最初のスレッドが頼みの繰り返しに入っていない: ランタイムがプログラムを起動していない (ライブラリの出力で `main` が利用者のもの、05-runtime.md §7.1)、単体テストのハーネス、まだ繰り返しに入る前・終わった後。
+    - 呼んだのが最初のスレッド自身 (`main` がそこで動く場合、繰り返しの中から呼ばれた場合)。
+    繰り返しに入っているかは、最初のスレッドが繰り返しの前後で立てて落とす原子的な印で決め、印を見て積むまでを頼みの錠の中で行う (落とす側も同じ錠を取る)。
+  - **頼みは混ざらない**: 頼みは呼んだスレッドのスタックの上の枠 (関数・引数・結果・終わりの印) へのポインタで積み、最初のスレッドは 1 つずつ実行して、その枠に結果と終わりの印を書き、条件変数で全員を起こす。各スレッドは自分の枠の印だけを見て待つので、複数のスレッドが同時に呼んでも頼みと結果が入れ替わらない。
+  - `Gui.Sdl` は、主スレッドでなければならない SDL の呼び出しを、`"&SDL_…"` のアドレスとこの関数で呼ぶ (レビューの要求 4 で足したものを含む):
+    `SDL_Init`・`SDL_Quit`・`SDL_InitSubSystem`・`SDL_QuitSubSystem` (ビデオも音声も)・ウィンドウの作成と破棄と設定 (題・全画面)・`SDL_GetWindowSize`・`SDL_GetWindowSizeInPixels`・`SDL_PollEvent`・`SDL_WaitEventTimeout`・`SDL_StartTextInput`・`SDL_StopTextInput`・`SDL_OpenGamepad`・`SDL_CloseGamepad`・`SDL_Vulkan_GetInstanceExtensions`・`SDL_Vulkan_CreateSurface`・`SDL_GetError`。
+    どれも引数が 4 つ以下の整数・ポインタで、結果は整数・ポインタ・`bool` である。浮動小数の結果の関数は呼ばない (§2.3)。
+  - `SDL_GetError` はスレッドごとの値なので、失敗した呼び出しと同じスレッド (最初のスレッド。Linux と Windows では呼んだスレッド) で、その直後の往復で読む。**ほかのスレッドの SDL の呼び出しが間に入ると、文言は変わりうる** (誤りの値そのものは失敗した呼び出しの結果で決まり、変わらない)。`Gui` の SDL の呼び出しはウィンドウのスレッドと音声の利用者に限られ、文言は診断のためだけに使う。
+  - 音声の流れの関数 (`SDL_OpenAudioDeviceStream`・`SDL_PutAudioStreamData`・`SDL_GetAudioStreamQueued`・`SDL_ResumeAudioStreamDevice`・`SDL_DestroyAudioStream`) はスレッド安全なので往復しない。Vulkan の取得と提示も MoltenVK でどのスレッドからでもよいので、往復しない。
+  - レビューの条件: Linux の IR のゲートが通ること。macOS で、既存のプログラムの終了コードと、最初のスレッドがすべてのシグナルを塞いだまま待つ扱い (05-runtime.md §11.3) が変わらないこと (頼みの繰り返しはシグナルを塞いだまま条件変数で待つ)。
 - 却下した案: macOS で `main` を最初のスレッドで動かす (すべての macOS のプログラムのスタックの大きさがリンク時の固定になり (RLIMIT_STACK のハードの上限 64 MiB 弱)、シグナルのマスクの設計 (05-runtime.md §11.3) も変わる)。C のシムで主スレッドへ渡す (ライブラリの C をコンパイルする仕組みがドライバにない)。
 
 ### 6.2 事象が CirkaLang に届く道
@@ -319,7 +343,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | デバイスを失った (`VK_ERROR_DEVICE_LOST`: 取得・投入・提示・待ち) | `Err (DeviceLost 関数の名前)`。ウィンドウは失った状態になり、以後の `beginFrame`・`present` は Vulkan を呼ばずに同じ誤り。`withWindow` の終わりの破棄は行う (`vkDeviceWaitIdle` の結果は見ない。失った後の破棄は Vulkan の規則で有効) |
 | 面を失った (`VK_ERROR_SURFACE_LOST_KHR`) | `Err (SurfaceLost …)`。同じく以後は誤り。直すには `withWindow` をやり直す |
 | 最小化 (大きさ 0 のスワップチェーン) | 誤りではない。`beginFrame` が `Nothing`、`present` は描画先を写さずに `False`。大きさが戻ると作り直す |
-| フレームの実行中の大きさの変化 | 誤りではない。古い印を付けるだけで、作り直しは次の `present` の始めに両方の枠を待ってから行う (§4.3)。実行中の画像と描画先は壊さない |
+| フレームの実行中の大きさの変化 | 誤りではない。古い印を付けるだけで、作り直しは次の `beginFrame` の始めに両方の枠を待ってから行い、新しい描画先を渡す (§4.3)。実行中の画像と描画先、渡し済みの描画先は壊さない。`present` が途中で `OUT_OF_DATE` を受けたら、`steps` だけを投入して `False` |
 | 古いフレームの `present`・退役した描画先・最小化中の描画先の使用・別のスレッド | `Invalid …` |
 | 利用者の `Step` の誤り | 2.4・2.6 のとおり `Vk (Invalid …)` / `Vk (Failed …)` |
 
@@ -335,6 +359,8 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | 試験 | 単位 | 内容 |
 |---|---|---|
 | `vulkan_wsi_headless` | P4-4a | `withSurface` + `headlessSurface`。64×48 でスプライトを描いて提示し、`presentedPicture` が描画先の `readPixels` と一致する (`comparePictures` の差 0、違う画素 0。`B8G8R8A8` の色の順)。大きさを 37×23・1×1 に変えて作り直す、0×0 で `Nothing` が続き復帰する、100 フレームで作り直しの回数と生きている描画先の数が増えない、2 つのフレームを待たずに続けて出す |
+| `vulkan_headless_probe` | P4-4a | 最初の試験。インスタンスの拡張に `VK_EXT_headless_surface` があることと、`vkCreateHeadlessSurfaceEXT` で面を作れることを印字する |
+| `vulkan_wsi_resize` | P4-4a | レビューの要求 1・2: `markStale` (大きさの変化) の後のフレームでふつうに描き、`present` が `True` で画素が一致する。`Invalid` な `Step` の `present` (取得しない) の後で、正しい `present` が通り、検証レイヤーの誤りが 0 のまま |
 | `vulkan_wsi_errors` | P4-4a | 古いフレームの `present`、退役した描画先への `pass`、最小化中に描画先を使う、提示の方式の代わり (`LowLatency` → FIFO)。最後に正しい提示が今までどおり動く |
 | `gui_headless_frames` | P4-4b | `Gui.loop` で 2D (スプライト) と 3D (メッシュ) をウィンドウに描き、フレームの番号と仮想の時刻、代表の画素を印字 |
 | `gui_headless_input` | P4-4b | 台本のキー (記号・物理・修飾・繰り返し)・文字・マウス (ボタン・移動・ホイール)・ゲームパッド (追加・ボタン・軸・取り外し)・大きさの変化・最小化と復帰・閉じる要求を、届いた順に印字。マウスの位置にスプライトを描き、その画素を確かめる |
@@ -366,9 +392,13 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
   `scripts/check-cross-artifacts.py --tests` が、各 `.exe` が `SDL3.dll` と `vulkan-1.dll` を import し、`VCRUNTIME140.dll` を import しないことを確かめる。
 - **macOS** (`ci-cross: macos-runtime` の既存の流れを広げる): `docker/Dockerfile.macos` が
   - ランタイム (P4-4d の `cirka_main_thread_call` を含む) を今までどおり 2 つのターゲットで作り、
-  - SDL3 の公式の dmg を取得して SHA-256 を確かめ、`7z` で `SDL3.xcframework` の macOS の `libSDL3` (universal) とヘッダを取り出して成果物の `sdl3/` に置き (P4-4f の最初に取り出せることを確かめる。できなければ、ソースの tar から zig の clang で作る)、
-  - `layout_check.c` を 2 つのターゲットでコンパイルする。
-  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足す (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` で渡す。ネットワークを使わない)。
+  - SDL3 の公式の dmg (`SDL3-3.2.30.dmg`。SHA-256 は P4-4f で主のセッションが取得して一致を確かめてから固定する。レビューの値は `ec6441cf284a917f7034484e2d41230aae9299f5303cfb3a3affaa83b5fe2fcc`) を取得して確かめ、Ubuntu 24.04 の `7zip` (23.01 以上。p7zip ではない) で展開する。
+    ベースのイメージで 7zip 23 以上が入らなければ、展開だけを Ubuntu 24.04 の段で行う。ソースからのビルドはしない (Docker の macOS の段は zig だけで、Cocoa のヘッダを持たない)。
+  - **成果物の形** (レビューの要求 7): dmg の中は `SDL3.xcframework` の `macos-arm64_x86_64/SDL3.framework` (x86_64 と arm64 の両方を持つ) で、`libSDL3.dylib` ではない。フレームワークをそのまま `sdl3/SDL3.framework` に置き、`link "SDL3"` (`-lSDL3`) が見つけられるように `sdl3/libSDL3.dylib` という名前のリンク (フレームワークの中の `SDL3` を指す相対のシンボリックリンク) を足す。
+    ビルドは `sdl3/` を `-L` と rpath (`-Wl,-rpath,<sdl3 の絶対パス>`、または `@executable_path` からの相対) に渡す。
+    フレームワークの install name (`otool -L` で読む。`@rpath/SDL3.framework/Versions/A/SDL3` と見込むが、レビューは確かめていない) は P4-4f で確かめてこの節とチケットに書く。install name が `@rpath/...` なら、rpath に `sdl3/` を入れれば実行時にフレームワークが見つかる。違えば、その名前に合わせて置き方を直す。
+  - `layout_check.c` を 2 つのターゲットでコンパイルする (フレームワークの `Headers/`)。
+  見本のプログラムは、Mac の上で Apple の clang でビルドする (§3.2.5 と同じ方針)。そのための `scripts/mac-gui-smoke.sh` を足す (作業ディレクトリの中だけ、`$VULKAN_SDK` のローダと `sdl3/` を `-L` と rpath で渡す。ネットワークを使わない)。
 - `scripts/build-cross.sh` は既存の `--tests`・`--runtime` に含めて作る (新しいフラグは作らない)。
 - 15-gpu-and-remote.md §3.2 の「遠隔ホストに要るもの」を書き換える (GLFW → SDL3、遠隔ホストには入れず作業ディレクトリに置く)。
 
@@ -385,7 +415,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 | 単位 | 内容 | 変えるもの | 試験 | 依存 |
 |---|---|---|---|---|
-| P4-4a | Vulkan の WSI (§4): 拡張と移植性、`withSurface`・`headlessSurface`、スワップチェーンと作り直し、2 つの枠と提示 (写し)、退役の印、提示した画像の読み戻し | `lib/cirkalang/vulkan/Vulkan.cirka` (この単位が名指しで変える)、試験 | `vulkan_wsi_headless`・`vulkan_wsi_errors`、既存の vulkan の試験が変わらない | P4-2b |
+| P4-4a | Vulkan の WSI (§4): 拡張と移植性、`withSurface`・`headlessSurface`、スワップチェーンと作り直し、2 つの枠と提示 (写し)、退役の印、提示した画像の読み戻し | `lib/cirkalang/vulkan/Vulkan.cirka` (この単位が名指しで変える)、試験 | `vulkan_headless_probe` (最初のコミット)・`vulkan_wsi_headless`・`vulkan_wsi_resize`・`vulkan_wsi_errors`、既存の vulkan の試験 (P4-2a・P4-2b の期待出力) が変わらない | P4-2b |
 | P4-4b | `Gui` の核 (事象・定数・`GuiError`・`Backend`・`withWindow`・`loop`)、`Gui.Headless` のウィンドウ・台本・仮想の時計・故障の注入。ライブラリの根 | `lib/cirkalang/gui/`、`crates/cirka/src/lib.rs` の `lib_roots` の 1 行 (名指し) | `gui_headless_frames`・`gui_headless_input`・`gui_headless_errors` | P4-4a |
 | P4-4c | 音声 (`Audio`・`AudioSpec`・押し込み・統計)、ヘッドレスの受け皿、ウィンドウと音声、ウィンドウとネットワーク | `lib/cirkalang/gui/` | `gui_headless_audio`・`gui_window_audio`・`gui_net_together` | P4-4b |
 | P4-4d | ランタイムの `cirka_main_thread_call` (macOS は最初のスレッドの頼みの繰り返し、Linux と Windows はそのまま呼ぶ) **[macOS だけの部分は CI ではクロスビルドだけ]** | `crates/cirka-runtime` (名指し) | ランタイムの単体テスト (Linux: 呼んだスレッドで呼ぶ・結果の幅)、macOS のランタイムのクロスビルド、IR のゲート (Linux の起動が変わらない) | なし (P4-4e の前) |
@@ -398,7 +428,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 
 ## 10. Phase 5 に残すこと
 
-- 文字の入力の細部: IME の変換中の文字列と候補の位置 (`SDL_StartTextInput`・`SDL_SetTextInputArea`)、クリップボード、カーソルの形。
+- 文字の入力の細部: IME の変換中の文字列と候補の位置 (`SDL_SetTextInputArea`、変換中の事象)、クリップボード、カーソルの形。文字の入力そのものの開始と停止は P4-4 の `setTextInput` (§5.2)。
 - 複数のウィンドウ、ウィンドウの位置、画面の一覧と表示のモードの変更 (今は枠のない全画面だけ)。
 - スワップチェーンへ直接描く経路 (写しを省く。形式ごとのレンダーパスが要る)、sRGB と HDR の形式、上限の fps と遅れの調整。
 - 資源の個別の解放の一般の形 (2.6.11)。今はウィンドウの物だけを退役させる。
