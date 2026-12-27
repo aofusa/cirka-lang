@@ -352,7 +352,14 @@ fn run_checked(
     };
     let write = bless && expect == Expect::Owner;
     if let Err(e) = check_expect_with(&c.sibling("stdout"), &r.stdout, write) {
-        return Outcome::Fail(e);
+        return Outcome::Fail(match expect {
+            Expect::Owner => e,
+            // CIRKA_BLESS does not update the expectation of a copy.
+            Expect::Copy => e.replace(
+                "(set CIRKA_BLESS=1 to update)",
+                "(a copy of the module: bless the suite that owns the file)",
+            ),
+        });
     }
     if r.exit_code != expected_exit(c) {
         return Outcome::Fail(format!("exit code {} (stderr: {})", r.exit_code, r.stderr));
