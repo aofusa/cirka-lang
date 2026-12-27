@@ -1,6 +1,6 @@
 # BUG-0329: macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る
 
-- 状態: in-progress
+- 状態: done
 - 重大度: critical
 - 発見箇所: FEAT-0335 (P4-4g、CI の run 52150014118 (556312e3) の成果物を MoltenVK にリンクした `gui_triangle`)
 - 関連: ADR-243, ADR-389, BUG-0065, FEAT-0335
@@ -57,8 +57,8 @@ macOS arm64 で、整数 8 個 (または浮動小数点 8 個) を超える引�
   (`matches!(target.c_abi, CAbi::Win64 | CAbi::DarwinAarch64)`)。領域の使いどころを書いた文書コメント (`ArgRegs`・`arg_places_in`・
   `Gen::overflow`・`ffi::trampoline`) を直した
 - [x] 設計: ADR-389 (ADR-243 を広げる)、07-backend.md §6 と BUG-0065 の段落
-- [ ] Mac で gui_triangle が通る (P4-4g)
-- [ ] Mac で、修正の前のコンパイラでは `stack_args_c_tail_call` が壊れ、修正の後では通る。前で壊れないときは、前と後の逆アセンブルで
+- [x] Mac で gui_triangle が通る (P4-4g)
+- [x] Mac で、修正の前のコンパイラでは `stack_args_c_tail_call` が壊れ、修正の後では通る。前で壊れないときは、前と後の逆アセンブルで
   `b _free` と、`sp` を戻さないことを示す
 
 ## メモ
@@ -78,3 +78,8 @@ macOS arm64 で、整数 8 個 (または浮動小数点 8 個) を超える引�
   `scripts/mac-run-tests.sh` でビルドして動かすと、release と debug のランタイムのどちらも exit 139 (SIGSEGV) で落ち、標準出力も違った。
   修正の後の確認は、この枝の head の CI の成果物で行う。それまで状態は in-progress。
 - 影響: main の 2eff3f98 (Phase 4 の第 2 のまとまり) にもある。
+- 2026-12-27 (Mac、修正の後): この直しを含む枝の head 16846189 の CI の run 52168424786 の成果物 `cross-macos` で確かめた (checkout も 16846189)。
+  `tests/cirkalang/macos-smoke.txt` の 75 本 × release/debug は 150 本とも通った (118 秒)。`v010/stack_args_c_tail_call` は release と
+  debug のどちらも exit 0 で、標準出力も期待どおり (修正の前は 2 本とも 139)。`scripts/mac-gui-smoke.sh` では gui_triangle (120 フレーム、
+  PNG を書く) と gui_audio_tone が通った (ローダなしの MoltenVK 1.4.2、検証レイヤーなし)。結論は FEAT-0290 に書いた。
+  main には 16846189 (2026-12-27) で入った。

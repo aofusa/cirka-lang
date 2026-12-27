@@ -53,3 +53,5 @@ macOS (遠隔の確認、P4-4g)。ウィンドウを開く失敗の直後に、�
   - 最初の実行 (52141553590) は TSan の段の建て直しで止まった (`duplicate lang item in crate core: sized`)。`-Zbuild-std` と dev の `panic = "abort"` で core が 2 通り建っていた。de3f450a で建て直しを unwind にした (`CARGO_PROFILE_DEV_PANIC=unwind`)。
   - 2 回目は建て直しが通り (43 秒)、`main_thread::` の 12 本 (古い形を含む) を動かしたところで、ThreadSanitizer が `heap-use-after-free` を報告した (終了状態 66)。読みは `old_form_reads_the_string_after_the_round_trip` (main_thread.rs 1059 行の `CStr::from_ptr`)、その前の解放は待ち行列を受けるスレッドの `owned_free` (962 行。`owned_replace` の 941 行から)。
   - 直した形での TSan の結果 (`[tsan]` の件数と段の時間) は、TSan の段の直しを含む全体の実行で確かめる。
+- 2026-12-27: 直した形の TSan の結果 (batch 2、2eff3f98 の全体の run 52153325939): `[tsan]` は 11 passed、0 failed、0 ignored、
+  段の時間は 42.8 秒 (18:47:08.6–18:47:51.4)、報告 0 件。TSan で確認済み。

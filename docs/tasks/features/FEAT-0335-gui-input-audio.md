@@ -1,6 +1,6 @@
 # FEAT-0335: GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -23,13 +23,13 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
 - [x] P4-4d: ランタイムの `cirka_main_thread_call` (`crates/cirka-runtime`)。macOS は最初のスレッドの頼みの繰り返し **[macOS だけの部分は CI ではクロスビルドだけ]**、Linux と Windows はそのまま呼ぶ。ランタイムの単体テストと IR のゲート
 - [x] P4-4e: SDL3 の裏方 (`Gui.Sdl`・`Gui.Sdl.Sys`・`Gui.Sdl.Decode`)、`layout_check.c`、見本 (`gui_triangle`・`gui_input_echo`・`gui_audio_tone`) と SPIR-V の語の並び。試験 `gui_sdl_decode`・`gui_sdl_programs_compile` (依存: P4-4c・P4-4d)
 - [x] P4-4f: クロスビルド。Windows (SDL3 の取得・`vulkan.lib`・見本のリンク・配置の検査) **[Windows だけ]**、macOS (`sdl3/`・配置の検査・`scripts/mac-gui-smoke.sh`) **[macOS だけ]**、成果物の検査、15-gpu-and-remote.md §3.2 の書き換え (依存: P4-4e)
-- [ ] P4-4g: 遠隔の任意の確認 (主のセッションが `scripts/remote.sh` で行い、結論を FEAT-0290 に書く) **[Windows・macOS の実機]** (依存: P4-4f)
+- [x] P4-4g: 遠隔の任意の確認 (主のセッションが `scripts/remote.sh` で行い、結論を FEAT-0290 に書く) **[Windows・macOS の実機]** (依存: P4-4f)
 
 ## 受け入れ条件
 
-- [ ] Linux のヘッドレスの試験が CI で通り、リーク 0
-- [ ] Windows と macOS のクロスビルドが通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] Linux のヘッドレスの試験が CI で通り、リーク 0 (CI の run 52168424786 の cirkalang-run: `cirkalang_run` は 428 ケースが通り、失敗 0、飛ばし 0)
+- [x] Windows と macOS のクロスビルドが通る (CI の run 52168424786 の cross (windows)・cross (macos))
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI。run 52168424786、全ジョブ成功)
 
 ## メモ
 
@@ -72,3 +72,8 @@ Windows (Win32・WASAPI) と macOS (Cocoa・MoltenVK・CoreAudio) はクロス�
   - 原因: macOS の SDL3 は面の拡張に `VK_KHR_portability_enumeration` を返し、`instanceExtensions` は面の拡張をすべて必須にしていた。ローダなしの MoltenVK はこの拡張を列挙しない (ローダの拡張なので、なくてよい)。
   - 直し: この拡張は必須にせず、インスタンスが列挙したときだけフラグと共に 1 回有効にする。`VK_KHR_get_physical_device_properties2` は列挙されればいつも有効にする (ローダなしでもデバイスは `VK_KHR_portability_subset` を見せ、1.0 ではこれが要る)。選び方を純粋な `instanceExtensionsFor` (試験のために公開) に分けた。Linux (ローダあり) で有効にする拡張とフラグは変わらない (21 §4.1・§8.2)。
   - 試験: `tests/cirkalang/run/v010/vulkan_instance_extensions.cirka` (macOS のローダのあり・なし、計算だけ、面の拡張の欠け)。Mac で成果物の `cirka` でビルドし、期待出力と一致した。`cirka fmt --check --syntax=v2` も Mac で通した。
+- 2026-12-27: P4-4g を終え、このチケットを閉じた。遠隔の確認の結論は FEAT-0290 に書いた: macOS では gui_triangle と gui_audio_tone が
+  ローダなしの MoltenVK (直接リンク)・検証レイヤーなしで通り、描いた PNG が頂点のデータと合う。gui_input_echo はビルドだけ。
+  Windows の描画は未確認 (ウィンドウを出すにはタスクスケジューラが要り、作業ディレクトリの外に書くため)。
+  受け入れ条件は、16846189 の全体の CI の run 52168424786 で確かめた。ヘッドレスの試験 (`tests/cirkalang/run/v010/gui_*`。
+  `requires: vulkan` で、CI では lavapipe) は cirkalang-run の `cirkalang_run` の中で、実行テストの既定どおりリークの検査つきで動く。

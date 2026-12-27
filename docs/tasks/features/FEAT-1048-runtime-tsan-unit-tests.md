@@ -1,6 +1,6 @@
 # FEAT-1048: ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす
 
-- 状態: in-progress
+- 状態: done
 - トラック: 共通基盤
 - マイルストーン: P2
 - 優先度: P2
@@ -19,14 +19,14 @@ Phase 4 の条件ではない。
 
 - [x] `cirka-runtime` の単体テストのうち、スレッドをまたぐもの (`MVar`・チャネル・スレッド・イベントループの遠隔・`blocking` など) を洗い出す
 - [x] それらを `runtime-tsan` の絞り込みに足す (テストの名前の前置きか、モジュールごとの複数の実行)。TSan で動かないもの (`fork` など) は理由を書いて外す
-- [ ] 報告が出たら、本物の競合はバグとして直し、偽の報告は理由を書いて抑える
+- [x] 報告が出たら、本物の競合はバグとして直し、偽の報告は理由を書いて抑える (出た 1 件はテストの読みの競合で、テストを直した。抑えたものはない)
 - [x] `scripts/test-counts.py` の `[tsan]` の数え方と `--require-passed` が、足した実行でも働くことを確かめる
 
 ## 受け入れ条件
 
-- [ ] 洗い出した単体テストが `runtime` のジョブで ThreadSanitizer の下で通る
-- [ ] 10-testing.md・05-runtime.md §9.7 に、TSan で動かす単体テストの範囲を書く
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 洗い出した単体テストが `runtime` のジョブで ThreadSanitizer の下で通る (CI の run 52173195780: `[tsan]` 49 passed、報告 0 件)
+- [x] 10-testing.md・05-runtime.md §9.7 に、TSan で動かす単体テストの範囲を書く
+- [x] テストを追加し `scripts/ci.sh` が通る (lint と runtime は run 52173195780。全体は Phase 4 の batch 3b の全体の実行)
 
 ## メモ
 
@@ -53,3 +53,6 @@ Phase 4 の条件ではない。
   `cirka_drop` (`dec_dies` の `fetch_add`) と並んだ。テストの読みの競合で、ランタイムは数を `object::rc` (原子的な読み) で読む。
   テストを `rc(v)` に直した。ほかの対象テストの普通の読みは順序が付く: `shared_thunk_is_evaluated_once` の値の数と `kind` は
   全スレッドの join の後、`spawn_and_join` の結果の数は、結果が MVar の錠の下で渡され、渡したスレッドがその後は結果に触れない。
+- 2026-12-27 CI の run 52173195780 (41b59c27、lint と runtime): `[tsan]` は 49 passed、0 failed、0 ignored で、ThreadSanitizer の報告は 0 件。
+  段の時間は 43.7 秒 (段の始まりから test result まで。うちビルド 43.38 秒、49 本の実行 0.30 秒)。最初の実行 (52165080926) は、
+  上に書いたとおり、テストの読みの競合を 1 件見つけた。

@@ -187,7 +187,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
 | [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
-| [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | in-progress | P2 | BUG-0322 |
+| [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | done | P2 | BUG-0322 |
 | [FEAT-1049](features/FEAT-1049-c-long-long.md) | どのターゲットでも 64 ビットの C の整数型 (`CLLong`・`CULLong`) と、Windows の GUI の見本のライブラリから C の `long` をなくす | done | P1 | BUG-0200 |
 
 
@@ -365,7 +365,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 
 | ID | タイトル | 状態 | 優先度 | 依存 |
 |---|---|---|---|---|
-| [FEAT-0290](features/FEAT-0290-cl-remote-gui.md) | 遠隔環境での GUI サンプル (ウィンドウ + 描画) | todo | P2 | 0052, 0053, 0054, 0253 |
+| [FEAT-0290](features/FEAT-0290-cl-remote-gui.md) | 遠隔環境での GUI サンプル (ウィンドウ + 描画) | done | P2 | 0052, 0053, 0054, 0253 |
 
 
 ## 第二段階
@@ -409,7 +409,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0332](features/FEAT-0332-vulkan-offscreen-graphics.md) | オフスクリーンの Vulkan グラフィックス (2D スプライト・3D メッシュ・画像の試験) (Phase 4 P4-2b) | done | P1 | 0331 |
 | [FEAT-0333](features/FEAT-0333-http-client-url.md) | HTTP/1.1 のクライアントと URL (`Std.Net.Url`・`Std.Net.Http`) (Phase 4 P4-3a) | done | P1 | 0327 |
 | [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | done | P1 | 0333 |
-| [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | in-progress | P1 | 0332, 0290, 1043 |
+| [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | done | P1 | 0332, 0290, 1043 |
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | in-progress | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
 
 ## バグチケット
@@ -575,8 +575,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | done | major | FEAT-0335 |
 | [BUG-0327](bugs/BUG-0327-first-order-solution-kept-after-failure.md) | 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない) | todo | minor | FEAT-0335 |
 | [BUG-0328](bugs/BUG-0328-dense-rmsnorm-short-slow.md) | `Std.Dense` の `rmsnorm` が短い長さで Rust・C より遅い (256 で約 0.27 倍) | todo | minor | FEAT-0330 |
-| [BUG-0329](bugs/BUG-0329-aarch64-tailcc-sibcall-leaves-stack-args.md) | macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る | in-progress | critical | FEAT-0335 |
-| [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | todo | minor | FEAT-0328 |
+| [BUG-0329](bugs/BUG-0329-aarch64-tailcc-sibcall-leaves-stack-args.md) | macOS arm64 で、スタック引数を取る `tailcc` 関数が C の関数を末尾で呼ぶと、スタック引数が残る | done | critical | FEAT-0335 |
+| [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | done | minor | FEAT-0328 |
 | [BUG-0331](bugs/BUG-0331-windows-child-test-text-mode-stderr.md) | Windows で `dense::tests::an_error_ends_a_program_that_does_not_unwind` が落ちる (子の標準エラーがテキストモードのままで、改行が CRLF になる) | in-progress | minor | FEAT-0328, FEAT-0335, FEAT-0054 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
