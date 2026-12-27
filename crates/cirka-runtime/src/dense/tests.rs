@@ -1393,57 +1393,100 @@ fn pinned_scalar() -> bool {
     std::env::var("CIRKA_DENSE_KERNELS").as_deref() == Ok("scalar")
 }
 
-/// Whether the SIMD comparisons run here: the AVX2 kernels run (CI's
-/// runners have AVX2, FMA and F16C), or `CIRKA_DENSE_KERNELS=scalar` pins
-/// the scalar ones (the comparisons then compare the scalar kernels with
-/// themselves). On a CPU without the three features the detection must pick
-/// the scalar kernels, and the comparisons are skipped. Either way a line
-/// goes straight to stderr, which the test harness does not capture even
-/// for a passing test: `[dense-simd] SIMD comparison skipped: ...`, which
-/// CI's runtime shard forbids; each comparison prints its `ran` line when it
-/// has finished ([`ran`], §9.5).
+/// The SIMD kernels the entry points must run on this machine: the value
+/// of `cirka_dense_kernels` and the name of the path, or why there are
+/// none. x86_64: AVX2 when the CPU has AVX2, FMA and F16C.
 #[cfg(target_arch = "x86_64")]
+fn simd_expected() -> Result<(i64, &'static str), &'static str> {
+    let has = std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("fma")
+        && std::is_x86_feature_detected!("f16c");
+    if has {
+        Ok((1, "avx2"))
+    } else {
+        Err("no AVX2, FMA or F16C on this CPU")
+    }
+}
+
+/// The SIMD kernels the entry points must run on this machine: NEON on
+/// arm64 (§8.5).
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn simd_expected() -> Result<(i64, &'static str), &'static str> {
+    Ok((2, "neon"))
+}
+
+/// The SIMD kernels the entry points must run on this machine: none.
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
+fn simd_expected() -> Result<(i64, &'static str), &'static str> {
+    Err("no SIMD kernels for this architecture")
+}
+
+/// The name of the SIMD path the entry points run (`avx2` or `neon`), or
+/// `None` for the scalar kernels.
+fn simd_path_name() -> Option<&'static str> {
+    match cirka_dense_kernels() {
+        1 => Some("avx2"),
+        2 => Some("neon"),
+        _ => None,
+    }
+}
+
+/// Whether the SIMD comparisons run here: the SIMD kernels of the machine
+/// run (AVX2 on CI's runners, which have AVX2, FMA and F16C; NEON on
+/// arm64), or `CIRKA_DENSE_KERNELS=scalar` pins the scalar ones (the
+/// comparisons then compare the scalar kernels with themselves). The
+/// comparisons go through the entry points, so the same tests check both
+/// architectures. On an x86_64 CPU without the three features the
+/// detection must pick the scalar kernels, and the comparisons are skipped.
+/// Either way a line goes straight to stderr, which the test harness does
+/// not capture even for a passing test: `[dense-simd] SIMD comparison
+/// skipped: ...`, which CI's runtime shard forbids; each comparison prints
+/// its `ran` line when it has finished ([`ran`], §9.5).
 #[track_caller]
 fn simd_ready() -> bool {
     if pinned_scalar() {
         assert_eq!(cirka_dense_kernels(), 0);
         return true;
     }
-    let has = std::is_x86_feature_detected!("avx2")
-        && std::is_x86_feature_detected!("fma")
-        && std::is_x86_feature_detected!("f16c");
     use std::io::Write;
-    if !has {
-        assert_eq!(cirka_dense_kernels(), 0, "no AVX2: the scalar kernels");
-        let _ = writeln!(
-            std::io::stderr(),
-            "[dense-simd] SIMD comparison skipped: no AVX2, FMA or F16C on this CPU"
-        );
-        return false;
+    match simd_expected() {
+        Ok((code, name)) => {
+            assert_eq!(cirka_dense_kernels(), code, "the {name} kernels run");
+            true
+        }
+        Err(why) => {
+            assert_eq!(cirka_dense_kernels(), 0, "{why}: the scalar kernels");
+            let _ = writeln!(
+                std::io::stderr(),
+                "[dense-simd] SIMD comparison skipped: {why}"
+            );
+            false
+        }
     }
-    assert_eq!(cirka_dense_kernels(), 1, "the AVX2 kernels run");
-    true
 }
 
 /// Reports, straight to stderr (not captured by the harness), that the
-/// comparison of `group` ran on the AVX2 kernels and finished. CI's
-/// runtime shard requires one such line per group (§9.5).
-#[cfg(target_arch = "x86_64")]
+/// comparison of `group` ran on the SIMD kernels and finished:
+/// `[dense-simd] SIMD comparison ran: avx2 (<group>)` on x86_64, `neon`
+/// on arm64. CI's runtime shard requires one such line per group (§9.5).
 fn ran(group: &str) {
     use std::io::Write;
-    if cirka_dense_kernels() == 1 {
+    if let Some(name) = simd_path_name() {
         let _ = writeln!(
             std::io::stderr(),
-            "[dense-simd] SIMD comparison ran: avx2 ({group})"
+            "[dense-simd] SIMD comparison ran: {name} ({group})"
         );
     }
 }
 
-/// `kernelPath` reports the AVX2 kernels on a CPU with AVX2, FMA and F16C
-/// (CI's runners), the scalar ones otherwise.
-#[cfg(target_arch = "x86_64")]
+/// `kernelPath` reports the SIMD kernels of the machine (AVX2 on a CPU
+/// with AVX2, FMA and F16C, as CI's runners; NEON on arm64), the scalar
+/// ones otherwise.
 #[test]
-fn the_kernels_are_avx2_on_this_runner() {
+fn the_kernels_are_simd_on_this_runner() {
     let _g = crate::test_lock();
     simd_ready();
 }
@@ -1569,7 +1612,6 @@ fn simd_values(rng: &mut Rng, n: usize, edges: Option<&[f32; 8]>) -> Vec<f32> {
 /// The edge sets of the comparisons: none, all, the finite ones.
 const EDGE_SETS: [Option<&[f32; 8]>; 3] = [None, Some(&EDGES), Some(&FINITE_EDGES)];
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_element_wise_kernels_match_the_scalar_ones() {
     let _g = crate::test_lock();
@@ -1622,7 +1664,6 @@ fn simd_element_wise_kernels_match_the_scalar_ones() {
     ran("element-wise");
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_rmsnorm_and_rope_match_the_scalar_ones() {
     let _g = crate::test_lock();
@@ -1721,7 +1762,6 @@ fn special_blocks(v: &mut [f32], at: usize) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_conversions_match_the_scalar_ones() {
     let _g = crate::test_lock();
@@ -1813,17 +1853,40 @@ fn simd_conversions_match_the_scalar_ones() {
     ran("conversions");
 }
 
+/// The vector `exp` of the SIMD kernels on 8 values: `exp8` of the AVX2
+/// kernels when the CPU has the features (whatever the variable says);
+/// `None` otherwise.
+#[cfg(target_arch = "x86_64")]
+fn vector_exp8(chunk: &[f32; 8]) -> Option<[f32; 8]> {
+    use core::arch::x86_64::{_mm256_loadu_ps, _mm256_storeu_ps};
+    if super::cpu::detect() != super::cpu::Path::Avx2 {
+        return None;
+    }
+    let mut got = [0.0f32; 8];
+    // SAFETY: the CPU has AVX2, FMA and F16C (`cpu::detect`); the loads and
+    // stores cover the 8 f32 of `chunk` and `got`.
+    unsafe {
+        let r = super::x86::exp8(_mm256_loadu_ps(chunk.as_ptr()));
+        _mm256_storeu_ps(got.as_mut_ptr(), r);
+    }
+    Some(got)
+}
+
+/// The vector `exp` of the SIMD kernels: none on this architecture.
+#[cfg(not(target_arch = "x86_64"))]
+fn vector_exp8(_chunk: &[f32; 8]) -> Option<[f32; 8]> {
+    None
+}
+
 /// The vector `exp` gives the bits of the scalar one (§7.6) over the whole
 /// range, around its limits and on random bit patterns.
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_exp_matches_the_scalar_exp() {
     use cirka_kernels::math::exp_f32;
-    use core::arch::x86_64::{_mm256_loadu_ps, _mm256_storeu_ps};
     let _g = crate::test_lock();
-    // The vector function itself needs the features, whatever the
+    // The vector function itself needs the SIMD kernels, whatever the
     // variable says.
-    if !simd_ready() || super::cpu::detect() != super::cpu::Path::Avx2 {
+    if !simd_ready() || vector_exp8(&[0.0; 8]).is_none() {
         return;
     }
     let mut xs: Vec<f32> = Vec::new();
@@ -1851,13 +1914,7 @@ fn simd_exp_matches_the_scalar_exp() {
         xs.push(1.0);
     }
     for chunk in xs.as_chunks::<8>().0 {
-        let mut got = [0.0f32; 8];
-        // SAFETY: the CPU has AVX2, FMA and F16C (`cpu::detect`); the
-        // loads and stores cover the 8 f32 of `chunk` and `got`.
-        unsafe {
-            let r = super::x86::exp8(_mm256_loadu_ps(chunk.as_ptr()));
-            _mm256_storeu_ps(got.as_mut_ptr(), r);
-        }
+        let got = vector_exp8(chunk).unwrap();
         for (x, g) in chunk.iter().zip(got) {
             let want = exp_f32(*x);
             assert!(same_f32(g, want), "exp({x:e}): {g:e}, scalar {want:e}");
@@ -1945,7 +2002,6 @@ fn random_blocks(rng: &mut Rng, kind: ElemKind, blocks: usize) -> Vec<u8> {
     b
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_dot_is_within_the_bound() {
     let _g = crate::test_lock();
@@ -2026,7 +2082,6 @@ fn joined<'a>(pairs: impl Iterator<Item = &'a (Vec<u8>, Vec<u8>)>) -> (Vec<u8>, 
 /// bytes with the scale 1, so that every path must give the exact integer
 /// sum: all −128, −128 alternating with 127, in x and y or in one of them,
 /// and arrays that mix blocks with and without −128.
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128() {
     let _g = crate::test_lock();
@@ -2095,7 +2150,6 @@ fn simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128() {
     ran("quantized-minus-128");
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_gemv_is_within_the_bound() {
     let _g = crate::test_lock();
@@ -2274,7 +2328,6 @@ fn simd_gemv_is_within_the_bound() {
 /// shapes around the micro-kernel (6x16), the block of `k` (256) and the
 /// blocks of A (168 rows) and B (4080 columns), the four transpositions,
 /// α and β, and β = 0 with NaN in C (C is not read).
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn simd_gemm_is_within_the_bound() {
     let _g = crate::test_lock();
