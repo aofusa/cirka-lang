@@ -167,7 +167,7 @@ pub fn optimize_reporting(
     laps.lap("unpack and dictionary fields");
     // What the copies of case-of-case added to each binding, over all the
     // calls of the simplifier below (`Simp::case_allow`, BUG-0281).
-    let mut copied = HashMap::new();
+    let mut copied = CaseCopies::default();
     simplify_rounds(p, &mut st, &mut next, &mut copied)?;
     laps.lap("simplifier");
     // What the simplifier inlined at its only call is dead now. Only the
@@ -350,8 +350,9 @@ fn simplify_rounds(
     p: &mut Program,
     st: &mut Stats,
     next: &mut u32,
-    copied: &mut HashMap<String, usize>,
+    copied: &mut CaseCopies,
 ) -> Result<(), Diagnostic> {
+    copied.adopt(p);
     // Bindings the last round left unchanged, with the globals they name.
     let mut stable: HashMap<String, Vec<String>> = HashMap::new();
     let mut last: Option<(HashMap<String, Expr>, HashMap<String, KnownGlobal>)> = None;
@@ -387,7 +388,7 @@ fn simplify_rounds(
             let mut occ = HashMap::new();
             occ_analyze(&p.binds[i].expr, &mut occ);
             let work = p.binds[i].expr.clone();
-            let spent = copied.get(&p.binds[i].name).copied().unwrap_or(0);
+            let spent = copied.spent.get(&p.binds[i].name).copied().unwrap_or(0);
             let base = size(&work).saturating_sub(spent);
             let mut s = Simp {
                 p,
@@ -403,7 +404,7 @@ fn simplify_rounds(
                 changed: false,
                 st: Stats::default(),
                 copies: 0,
-                copied: &*copied,
+                copied: &copied.spent,
                 case_spent: spent,
                 case_allow: CASE_COPY_BUDGET + base,
             };
@@ -423,7 +424,7 @@ fn simplify_rounds(
             if errs.is_empty() {
                 changed = true;
                 add_stats(st, &local);
-                copied.insert(p.binds[i].name.clone(), spent);
+                copied.spent.insert(p.binds[i].name.clone(), spent);
             } else if cfg!(debug_assertions) {
                 return Err(ice("simplify", &p.binds[i].name, &errs, &p.binds[i].expr));
             } else {
@@ -437,6 +438,72 @@ fn simplify_rounds(
         last = Some((inl, kg));
     }
     Ok(())
+}
+
+/// What the copies of case-of-case have added to each binding
+/// (`Simp::case_allow`, BUG-0281), kept over the whole pipeline.
+#[derive(Default)]
+struct CaseCopies {
+    /// The size of the copies each binding holds, with those of the
+    /// functions inlined into it.
+    spent: HashMap<String, usize>,
+    /// The bindings of the program at the last call of [`Self::adopt`].
+    seen: HashSet<String>,
+}
+
+impl CaseCopies {
+    /// Carries the copies over to the bindings the passes made since the
+    /// last call from the body of another (06-ir.md §1.3). Each pass names
+    /// what it makes after its origin: `f$w` and `f$io` (worker/wrapper and
+    /// the state token), `f$c` (CPR), `f$s1` (specialization), `f$f1`
+    /// (function arguments, lambda lifting), `f$l1` and `f$x` (lambda
+    /// lifting), `f$k0_1` (unrolling). A new binding takes the copies of
+    /// the longest such prefix that names an older binding: a copy of a
+    /// body holds the copies of the body, and so does a lifted function,
+    /// which may hold any of its owner's (each is capped by its own size
+    /// when the simplifier reads it). A worker took the whole body away
+    /// from its origin, now a small wrapper that holds none.
+    fn adopt(&mut self, p: &Program) {
+        let mut wrappers = Vec::new();
+        for b in &p.binds {
+            if self.seen.contains(&b.name) {
+                continue;
+            }
+            let Some((origin, rest)) = origin_of(&b.name, &self.seen) else {
+                continue;
+            };
+            let spent = self.spent.get(origin).copied().unwrap_or(0);
+            if spent == 0 {
+                continue;
+            }
+            self.spent.insert(b.name.clone(), spent);
+            let worker = {
+                let seg = rest[1..].split('$').next().unwrap_or("");
+                seg == "w"
+                    || seg == "io"
+                    || seg
+                        .strip_prefix('c')
+                        .is_some_and(|d| d.bytes().all(|c| c.is_ascii_digit()))
+            };
+            if worker && p.bind(origin).is_some_and(|o| size(&o.expr) <= INLINE_SIZE) {
+                wrappers.push(origin.to_string());
+            }
+        }
+        for w in wrappers {
+            self.spent.remove(&w);
+        }
+        self.seen = p.binds.iter().map(|b| b.name.clone()).collect();
+    }
+}
+
+/// The longest prefix of `name` before a `$` that names a binding of
+/// `seen`, and the rest of `name` (starting with that `$`).
+fn origin_of<'n>(name: &'n str, seen: &HashSet<String>) -> Option<(&'n str, &'n str)> {
+    name.char_indices()
+        .rev()
+        .filter(|&(_, c)| c == '$')
+        .map(|(i, _)| name.split_at(i))
+        .find(|(o, _)| seen.contains(*o))
 }
 
 /// Globals bound to a constructor of atoms, possibly under type

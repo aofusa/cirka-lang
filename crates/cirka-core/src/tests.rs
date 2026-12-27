@@ -4503,3 +4503,56 @@ fn case_of_case_copies_of_conjunctions_are_bounded() {
     let text = print_program(&p);
     assert!(text.matches("(prim gt").count() >= 16, "{text}");
 }
+
+#[test]
+fn case_of_case_copies_follow_the_body_to_workers() {
+    // The chain of string tests in a function that worker/wrapper splits
+    // (strict in a boxed `Int`) and CPR splits again (it returns a
+    // product): the worker and its own worker take the copies of the body
+    // with it, so the steps the first binding refused stay refused, and
+    // the wrapper holds none (BUG-0281). The bound holds for the sum over
+    // every binding made from `pick`.
+    let chain = |first: usize, n: usize, default: &str| {
+        let mut e = default.to_string();
+        for k in (first..first + n).rev() {
+            e = format!(
+                "(case (cirka$bytes_eq s \"key{k}\") (k{k} Int#) Two (0 {e}) (_ (con Two () {} m)))",
+                k + 1
+            );
+        }
+        e
+    };
+    let src = format!(
+        "{STRICT_INT}{BYTES_EQ}(data Two () (Two Int# Int#))
+         (extern key () Bytes)
+         (extern arg () Int#)
+         (def more (-> Bytes Int# Two) (lam ((s Bytes) (m Int#)) {}))
+         (def pick (-> Bytes Int Two)
+           (lam ((s Bytes) (x Int)) (case x (xb Int) Two ((I# m) {}))))
+         (def main Int#
+           (prim add
+             (case (pick (extern key) (con I# () (extern arg))) (r Two) Int#
+               ((Two a b) (prim add a b)))
+             (case (pick (extern key) (con I# () (extern arg))) (q Two) Int#
+               ((Two c d) (prim sub c d)))))",
+        chain(10, 6, "(con Two () 0 m)"),
+        chain(0, 10, "(more s m)"),
+    );
+    let before = parse_program(FileId(0), &src).unwrap();
+    let start = total_size(&before);
+    let p = optimized(&src);
+    let total = total_size(&p);
+    assert!(
+        p.binds.iter().any(|b| b.name.starts_with("pick$")),
+        "{}",
+        print_program(&p)
+    );
+    assert!(
+        total <= 6 * start + 2 * opt::CASE_COPY_BUDGET,
+        "{total} nodes from {start}"
+    );
+    let text = print_program(&p);
+    for k in 0..16 {
+        assert!(text.contains(&format!("\"key{k}\"")), "key{k}: {text}");
+    }
+}
