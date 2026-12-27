@@ -25,3 +25,16 @@ Phase 5 のゲームとブラウザの描画の土台。ウィンドウを使わ
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
+
+### 2026-12-27 設計 (step 1) とレビュー
+
+- 設計は `docs/design/15-gpu-and-remote.md` §2.6 (ADR-378〜380)。レビューの 7 点の修正と 3 点の明記を反映した (EARLY_FRAGMENT_TESTS を src の段に含める、資源の検査を `Uniform`・`StorageBuffer` と `OpTypeImage` まで広げる、能力は `Shader` だけ、属性の位置は 4 の倍数、装置の上限の追加、作業用のステージングの使い回し、試験の追加)。
+
+### 2026-12-27 実装 (step 2、CI 未実行)
+
+- ライブラリ: `lib/cirkalang/vulkan/Vulkan.cirka` (描画先・テクスチャ・サンプラー・頂点とインデックスのバッファ・スプライトの一括・グラフィックスパイプライン・SPIR-V の反映・パスと読み戻しの `Step`・使用中の数を番号で比べる確保)、`Vulkan/Image.cirka` (`Picture`・比較・PPM・PNG)、`Vulkan/Linear.cirka` (4×4 行列)、組み込みのシェーダ `shaders/{sprite,mesh}.{vert,frag}`。
+- 試験の基盤: `tests/lib.rs` の `shaders()` が `.vert` / `.frag` を `<name>.vert.spv.inc` / `<name>.frag.spv.inc` にする。シェーダの写しの一致を `vulkan_shader_copies_match_the_library` に足した。
+- 試験 (`tests/cirkalang/run/v010/`): `vulkan_image_codecs` (GPU なし)・`vulkan_sprites`・`vulkan_texture`・`vulkan_readback`・`vulkan_mesh` (`Keep` のパスを含む)・`vulkan_graphics_errors`。C ヘルパの記号は試験の名前を頭に付けた (BUG-0290)。
+- 期待出力は手で書いた (PNG・CRC の値は Python の `zlib` で計算)。コンパイルと実行はまだしていないので、Docker と CI で型の誤りを直し、期待出力を bless で確かめる必要がある。特に `vulkan_graphics_errors` の誤りの文と順番、`vulkan_mesh` の見える面と中心の画素は、実際の出力で確かめる。
+- 立方体の光の値 (回転 Y −0.7・X 0.55、距離 5、視野 0.8、光 (−0.3, −0.5, −0.8)、環境光 0.3) は、見える 3 面のどのチャネルも小数部が 0.5 から 0.1 以上離れ、各面の中心の画素が縁から 3 画素以上内側にあるように選んだ。
+- 状態は `in-progress` のまま (受け入れ条件の CI と、描画が期待どおりであることの確認が残る)。
