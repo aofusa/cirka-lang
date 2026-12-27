@@ -568,6 +568,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0290](bugs/BUG-0290-interpreter-c-symbols-shared-across-tests.md) | ハーネスの中のインタプリタの実行で、試験どうしの C の補助の記号が衝突する | done | major | FEAT-0331, BUG-0287 |
 | [BUG-0318](bugs/BUG-0318-wsi-ignores-minimized-size-with-current-extent.md) | 面の currentExtent が決まっていると、最小化の 0 × 0 が効かない | done | minor | FEAT-0335 |
 | [BUG-0319](bugs/BUG-0319-gui-window-has-no-swapchain-stats.md) | `Gui` のウィンドウから作り直しの回数を読めない | done | minor | FEAT-0335 |
-| [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で `SDL_GetError` の文言を往復のあとに読む | todo | minor | FEAT-0335 |
+| [BUG-0322](bugs/BUG-0322-sdl-error-text-read-after-round-trip.md) | macOS で最初のスレッドが持つ文字列 (`SDL_GetError` の文言・文字入力の事象の文) を往復のあとに読む | in-progress | major | FEAT-0335 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
