@@ -188,16 +188,32 @@
   これを禁じるので、開発用コンテナはこれだけを許すプロファイル (`docker/seccomp.json`、FEAT-0084) で動かす。
   ハーネスは小さなプログラムで TSan が動くか試し、動かない環境 (既定のプロファイルのコンテナなど) では TSan の構成を飛ばす。
   `scripts/ci.sh` は TSan が動かなければ失敗する。
-- **ランタイムの単体テストの ThreadSanitizer** (`scripts/ci.sh runtime-tsan`、`runtime` のジョブ、BUG-0322): `cirka-runtime` の
-  `main_thread::` の単体テスト (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す 2 つの関数。05-runtime.md §9.7、
-  21-gui-input-audio.md §6.1) を `-Zsanitizer=thread` で動かす。`-Zbuild-std` で std も計装して建て直す (計装しない std では、std 自身の同期と
+- **ランタイムの単体テストの ThreadSanitizer** (`scripts/ci.sh runtime-tsan`、`runtime` のジョブ、BUG-0322・FEAT-1048): `cirka-runtime` の
+  単体テストのうち、ランタイムのコードを複数のスレッドで動かすもの、ランタイムのオブジェクトをスレッドの間で渡すものを
+  `-Zsanitizer=thread` で動かす (05-runtime.md §9.7)。`-Zbuild-std` で std も計装して建て直す (計装しない std では、std 自身の同期と
   `Arc` の fence に偽の競合が報告される)。そのために CI のイメージに `rust-src` を入れる (`rust-toolchain.toml` には書かない)。
   この建て直しは unwind で行う (`CARGO_PROFILE_DEV_PANIC=unwind`。テストの二進は unwind するので、dev の `panic = "abort"` のままだと core が 2 通り建ち、`duplicate lang item` で止まる。CI の実行 52141553590)。
-  std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` は
-  この二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける。テストを 1 つも通さなかった実行 (絞り込みが何にも当たらない) は失敗にする
-  (`--require-passed`)。ほかの同期の部分 (`MVar`・チャネルなど) の単体テストは FEAT-1048。
+  std の crates.io の依存は、ジョブのコンテナが実行時に取ってくる。
   前から使っているローカルのイメージには `rust-src` がないので、`docker compose build` で作り直すまで、この段 (と `scripts/ci.sh runtime`・`all`) は失敗する。
+  - 絞り込みは libtest の位置引数 (テストの名前の部分文字列) で、どれかに当たるテストを 1 つの二進の 1 回の実行で動かす。
+    `main_thread::` (最初のスレッドで呼ぶ待ち行列と、同じ頼みの中で文字列を写す 2 つの関数。21-gui-input-audio.md §6.1)、
+    `evloop::` (別のスレッドからの遠隔の投入、`blocking` のスレッドプールとその結果の受け口。1 つのスレッドで動く残りのテストも一緒に動く)、
+    `tls::` (スレッドごとの TLS のブロックと errno)、`library::` (8 つのスレッドから同時の init と shutdown、ホストのスレッドの終わり)、
+    `src/tests.rs` のスレッドを使う 7 つ (`MVar` とチャネル、ピンポン、共有のサンク、共有の `MUTVAR`、`spawn` と join、スレッドごとのアロケータの状態、
+    別のスレッドが解放するオブジェクト)、`alloc::tests::take_stats_counts_since_the_last_take` (終わったスレッドの統計)、
+    `dense::tests::the_detection_is_race_free` (同時に CPU を調べるスレッド)。
+    `src/tests.rs` のモジュールの名前 `tests::` はどのモジュールのテストの名前にも含まれるので、名前で 1 つずつ選ぶ。
+    `alloc::`・`dense::` の残りは 1 つのスレッドのテストで、`alloc::` の巨大ページのテストは glibc の `malloc` を前提にする (TSan は `malloc` を置き換える)。
+  - 外すもの: `os::` はスレッドを、試験のプロセスから fork した子で動かす (試験のハーネスのスレッドにシグナルを取らせないため)。
+    スレッドのあるプロセスの fork の後、TSan は子で何も検査せず、子がスレッドを作ると子を終える (`die_after_fork`)。
+    `exception::tests::the_hook_gets_a_new_stack_deep_in_one` のスレッドは、大きさの分かったスタックを与えるだけで何も共有しない。
+    `io::tests::stdin_characters`・`stdin_lines` の 2 つ目のスレッドは std でパイプに書くだけで、ランタイムは 1 つのスレッドで読む。
+    足したテストに、TSan の遅さ (5〜15 倍) で壊れる時間の条件はない (待つ時間の下限と、10 秒・60 秒の上限だけ)。
+  - 出力先は `target/rt-tsan-test` で、`scripts/test-counts.py` はこの二進を `cirka_rt <src/lib.rs> [tsan]` と数え、debug の実行と分ける (今は 49 のテスト)。
+    テストを 1 つも通さなかった実行 (どの絞り込みも何にも当たらない、二進が見つからない) は失敗にする (`--require-passed`)。
+    絞り込みのどれか 1 つが何にも当たらない実行も失敗にする (名前を変えたテストが、黙って段から落ちないように)。
 - `ACHC_BLESS=1` / `CIRKA_BLESS=1` で期待ファイルを更新。
+- MIR モジュールの写し (dup/drop を外して入れ直したもの。`mir_perceus_roundtrip`、`mir_borrow_inference`) の実行は、bless の実行でも比べるだけにする。期待出力は持ち主の試験が書く (`tests/mir/run` は `mir_run_interpreter`・`mir_run_vm`・`mir_run_native`、`tests/mir/perceus` は `mir_perceus`)。期待出力が正しく変わる bless の実行では、写しの試験が古い `.stdout` と比べて落ちることがある (同じ二進の中で並列に走るため)。この赤は、パッチを当てた後の bless なしの実行で判定する。
 - 失敗時は生成した `.ll`・ダンプを `_build/test-failures/<name>/` に残す。
 - 並列実行 (`CIRKA_TEST_JOBS`)。
 - ケースの時間とメモリの上限 (BUG-0041): コンパイラと MIR インタプリタはテストのプロセスの中で動くので、終わらないケースは
@@ -210,6 +226,7 @@
   標準入力を流し込む試験は `cirka_testkit::run_with_stdin_timeout` で、動いている間に入力を書く試験とウォッチの試験は自分の待ちで、それぞれ打ち切る。
 - CirkaLang のテストは版ごとのディレクトリに置き、古い版のテストも原則として通し続ける。
   版の変更で意図的に壊す場合は、リリースチケットと CHANGELOG に記録してテストを更新する。
+- Vulkan の検証レイヤーの出力 (BUG-0287): `-- requires: vulkan` の実行テストは検証レイヤーを有効にして走り、レイヤーは誤りをプロセスの標準出力 (記述子 1) に書く。インタプリタと VM の段階はハーネスと同じプロセスで走るので、その出力は `RunResult.stdout` に入らず、何も検査しなかった。`cirkalang_run` は、そのような試験のインタプリタ (-O0・-O2) と VM の実行の間、`cirka_testkit::capture_stdout_fd` で記述子 1 を一時ファイルへ向けて捕まえ、`Validation Error` か `VUID-` を含む行があれば段階の名前とその行 (20 行まで) を付けて失敗にする (`cirka_integration::run_watching_validation`)。記述子 1 はプロセス全体のものなので、捕まえている間は 1 つのロックを取り、Vulkan の試験のこの段階は互いに直列になる (コンパイル・リンク・ネイティブの段階はロックの外)。捕まえた出力は終わりに記述子 1 へそのまま書き戻す (他のスレッドが書いた行を失わない)。捕まえるのは記述子 1 だけで、標準エラーは捕まえない。Rust の標準エラーは無バッファで、`eprintln!` が複数回の書き込みになり、捕まえている間に他の試験の行が分かれてしまうことがあるためで、レイヤーは標準出力に書く。ライブラリ (`Vulkan`) にメッセンジャを足さず、C のヘルパも試験に足さない。回帰試験は `cirka-testkit` の単体試験と、わざと誤りを出す `tests/cirkalang/harness/vulkan_validation_error.cirka` を使う `cirkalang_run_fails_on_vulkan_validation_errors`。
 
 ## 3. aCHC: GHC との差分テスト
 
@@ -338,7 +355,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
 | `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
 | `runtime` | `cirka-runtime` の単体テスト (debug と最適化)、続けて `runtime-tsan` |
-| `runtime-tsan` | `cirka-runtime` の `main_thread::` の単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
+| `runtime-tsan` | `cirka-runtime` のスレッドをまたぐ単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
 | `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
 | `build`、`list`、`fresh` | CI のビルド・テスト一覧・再コンパイルの有無の確認 |
 
@@ -357,7 +374,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 |--------|------|---------------|
 | `lint` | fmt・clippy。test モードでは下の「lint を先に」のとおりテストの前の `fmt`・`clippy` のジョブになり、表のジョブとしては bless モードと調査用の実行でだけ動く | 数分 |
 | `unit` | 各クレートの単体テスト・ドキュメントテスト | 数分 |
-| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化・`main_thread::` を ThreadSanitizer で) | 数分 (TSan の std の建て直しを含む) |
+| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化・スレッドをまたぐものを ThreadSanitizer で) | 数分 (TSan の std の建て直しを含む) |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |
@@ -427,6 +444,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   ```
 
   `IRHASH-TOTAL` の最後のハッシュが同じなら、全行が同じ。**ゲートのコード (`tests/ir_hashes.rs` とそれが使う `tests/lib.rs`) を変えたときは、基準を同じ SHA でもう一度取り直す** (行の集合やラベルが変わるため)。
+- **差の中身を見る (`ir_text`、FEAT-0336)**: ハッシュが違うプログラムの IR の本文は、同じファイルの `ir_text` (`#[ignore]`) で取り出す。`ci-cases: <パスの一部>` で 1〜4 本を選び、`ci-filter: --release -- --ignored --test-threads=1 ir_text` で `misc` だけを動かす。変種ごとに、ハッシュと同じ正規化をした本文を base64 の行で `IRTEXT-BEGIN <ラベル> <バイト数>` と `IRTEXT-END <ラベル>` の間に出す (本文の文字列定数が `skipped` などを含んでも、ハーネスの行と取り違えられないため)。最後の `[ir-text] <n> passed, 0 failed, 0 skipped` の行が、`ci-cases` の実行の Counts の段が求める件数になる。比べる 2 つの木の両方に、このコミットを載せて取る。
 - **見えないもの (範囲外)**:
   - `clang` のコマンドライン (`--target`・`-O` の旗・`-fsanitize`・`-Wno-override-module`)、リンクの順序、ランタイムのライブラリ (PIC の版を含む)。IR が同じでも、これらが変われば実行ファイルは変わる。Linux の -O2 の性能の退行が、IR の同一のまま起きるなら、原因はここにある。
   - 手書きの MIR (`tests/mir/`・`bench/*/mir*`)、手書きの Core、診断のテスト、`cirkalang_packages_in_two_syntaxes`、`-O1`、`--unwind`・`--emit=lib` などの実行テストにないオプション。

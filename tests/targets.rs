@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The identity of an object file read from its header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,7 +276,10 @@ fn run_tests_compile_to_objects_for_each_target() {
     let cases = sweep_cases();
     assert!(cases.len() > 100, "{} programs", cases.len());
     let tallies: Mutex<BTreeMap<&'static str, Tally>> = Mutex::new(BTreeMap::new());
+    // The programs the suite runs: all, or those a case filter names.
+    let selected = AtomicUsize::new(0);
     run_suite("targets-sweep", &cases, |c| {
+        selected.fetch_add(1, Ordering::Relaxed);
         if let Some(why) = cirka_integration::missing_requirement(c) {
             return Outcome::Skip(why);
         }
@@ -328,11 +332,10 @@ fn run_tests_compile_to_objects_for_each_target() {
         Outcome::Pass
     });
     let tallies = tallies.into_inner().unwrap();
+    let empty = Tally::default();
     let mut report = String::new();
     for t in cross_targets() {
-        let Some(n) = tallies.get(t.triple) else {
-            panic!("{}: no program compiled or rejected", t.triple);
-        };
+        let n = tallies.get(t.triple).unwrap_or(&empty);
         report.push_str(&format!(
             "[targets-sweep] {}: {} objects ({} more of --runtime=debug --unwind), {} rejected\n",
             t.triple,
@@ -344,19 +347,114 @@ fn run_tests_compile_to_objects_for_each_target() {
             report.push_str(&format!("[targets-sweep]   rejected {r}\n"));
         }
     }
+    let selected = selected.into_inner();
+    if selected != cases.len() {
+        // The share that compiles is a property of all the programs: said,
+        // so that a full run without this line shows it was checked.
+        report.push_str(&format!(
+            "[targets-sweep] share not checked: {selected} of {} programs ran\n",
+            cases.len()
+        ));
+    }
     report.push_str(&format!(
         "[targets-sweep] took {:.1} s\n",
         start.elapsed().as_secs_f64()
     ));
     eprint!("{report}");
+    let problems = sweep_problems(&tallies, selected, cases.len());
+    assert!(problems.is_empty(), "{}\n{report}", problems.join("\n"));
+}
+
+/// What the sweep's tallies must show, given the programs the suite ran
+/// (`selected`) out of all of them (`total`). When it ran all, every target
+/// has a tally and most programs compile for it (most use no C struct by
+/// value, callback or `catch`). A target with the C convention and machine
+/// of Linux rejects none. A case filter (`CIRKA_TEST_FILTER`, CI's
+/// `ci-cases`) runs the programs whose name has it, maybe none: the share
+/// that compiles is a property of all the programs, not checked then
+/// (BUG-0332).
+fn sweep_problems(tallies: &BTreeMap<&str, Tally>, selected: usize, total: usize) -> Vec<String> {
+    let every = selected == total;
+    let mut problems = Vec::new();
     for t in cross_targets() {
-        let n = &tallies[t.triple];
-        // Most programs use no C struct by value, callback or `catch`.
-        assert!(n.objects * 2 > cases.len(), "{report}");
-        if t.c_abi == default_target().c_abi && t.arch == default_target().arch {
-            assert!(n.rejected.is_empty(), "{report}");
+        let Some(n) = tallies.get(t.triple) else {
+            if every {
+                problems.push(format!("{}: no program compiled or rejected", t.triple));
+            }
+            continue;
+        };
+        if every && n.objects * 2 <= total {
+            problems.push(format!(
+                "{}: {} of the {total} programs compiled, not most",
+                t.triple, n.objects
+            ));
+        }
+        if t.c_abi == default_target().c_abi
+            && t.arch == default_target().arch
+            && !n.rejected.is_empty()
+        {
+            problems.push(format!(
+                "{}: {} programs rejected, where none may be",
+                t.triple,
+                n.rejected.len()
+            ));
         }
     }
+    problems
+}
+
+/// The checks of the sweep's tallies (BUG-0332). Under a case filter the
+/// share of programs that compile is not checked (CI run 52187189534 ran
+/// 18 programs with `ci-cases: dense_` and failed); over all the programs
+/// it is. A target with Linux's C convention rejects none either way.
+#[test]
+fn sweep_checks_the_share_of_compiled_programs_only_over_all_of_them() {
+    let linux_like =
+        |t: &Target| t.c_abi == default_target().c_abi && t.arch == default_target().arch;
+    let tallies = |objects: usize, rejected: usize| -> BTreeMap<&'static str, Tally> {
+        cross_targets()
+            .into_iter()
+            .map(|t| {
+                let r = if linux_like(t) { 0 } else { rejected };
+                let tally = Tally {
+                    objects,
+                    debug_objects: 0,
+                    rejected: vec!["p: why".to_string(); r],
+                };
+                (t.triple, tally)
+            })
+            .collect()
+    };
+    let targets = cross_targets().len();
+    // Run 52187189534's counts: 15 objects and 3 rejected of 18 selected.
+    assert_eq!(
+        sweep_problems(&tallies(15, 3), 18, 400),
+        Vec::<String>::new()
+    );
+    // The same counts over all the programs: too few compile, on each target.
+    assert_eq!(sweep_problems(&tallies(15, 3), 400, 400).len(), targets);
+    // A filter that names no program passes; all programs without a tally do not.
+    assert_eq!(
+        sweep_problems(&BTreeMap::new(), 0, 400),
+        Vec::<String>::new()
+    );
+    assert_eq!(sweep_problems(&BTreeMap::new(), 400, 400).len(), targets);
+    // A rejection by the target with Linux's convention, with or without a filter.
+    let linux = cross_targets()
+        .into_iter()
+        .find(|&t| linux_like(t))
+        .expect("x86_64-apple-darwin has the C convention of Linux");
+    let mut one = tallies(300, 0);
+    one.get_mut(linux.triple)
+        .unwrap()
+        .rejected
+        .push("p: why".to_string());
+    assert_eq!(sweep_problems(&one, 400, 400).len(), 1);
+    assert_eq!(sweep_problems(&one, 10, 400).len(), 1);
+    assert_eq!(
+        sweep_problems(&tallies(300, 7), 400, 400),
+        Vec::<String>::new()
+    );
 }
 
 /// A scratch directory of the CLI checks.

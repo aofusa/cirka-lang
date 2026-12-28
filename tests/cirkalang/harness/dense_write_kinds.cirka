@@ -1,0 +1,93 @@
+-- Writes to dense arrays of the kinds F16, BF16, I8 and U8 through
+-- `Std.Dense`, and reads back (FEAT-0328, 19-dense-simd.md §4.1, §6.1,
+-- §6.2). It is not a run test (it has no `.stdout`): the test
+-- `dense_writes_every_element_kind` holds the expected text, derived by
+-- hand from the rules of those sections. A `Float` goes to f16 and bf16 by
+-- one rounding to nearest, ties to even; an `Int` goes to I8 and U8 by
+-- keeping its low 8 bits. The last element of each array is not written.
+module Main;
+
+import Std.Dense as D;
+import Std.Dense (Dense, F16, BF16, I8, U8);
+
+fn fillF16(xs : List Float, i : Int, lin u : Unique (Dense F16)) -> Unique (Dense F16) {
+  match xs {
+    Nil => u;
+    v :: rest => fillF16 rest (i + 1) (D.write u i v);
+  }
+}
+
+fn fillBF16(xs : List Float, i : Int, lin u : Unique (Dense BF16)) -> Unique (Dense BF16) {
+  match xs {
+    Nil => u;
+    v :: rest => fillBF16 rest (i + 1) (D.write u i v);
+  }
+}
+
+fn fillI8(xs : List Int, i : Int, lin u : Unique (Dense I8)) -> Unique (Dense I8) {
+  match xs {
+    Nil => u;
+    v :: rest => fillI8 rest (i + 1) (D.writeI u i v);
+  }
+}
+
+fn fillU8(xs : List Int, i : Int, lin u : Unique (Dense U8)) -> Unique (Dense U8) {
+  match xs {
+    Nil => u;
+    v :: rest => fillU8 rest (i + 1) (D.writeI u i v);
+  }
+}
+
+fn byteList[implicit a : Type](arr : Dense a, idx : List Int) -> List Int {
+  map (\i => D.byteAt arr i) idx
+}
+
+-- f16: ties to even in both directions, the largest finite value and
+-- values above it, -0, a tie in the subnormals, and an exact value.
+fn halfValues() -> List Float {
+  [
+    1.00048828125,
+    1.00146484375,
+    65504.0,
+    65520.0,
+    70000.0,
+    negateF 70000.0,
+    negateF 0.0,
+    0.5,
+    1.0 / 33554432.0,
+    1.5 / 16777216.0
+  ]
+}
+
+-- bf16: the same kinds of values at its own precision.
+fn brainValues() -> List Float {
+  [
+    1.00390625,
+    1.01171875,
+    3.4e38,
+    negateF 3.4e38,
+    negateF 0.0,
+    1.0 / 3.0,
+    2.5,
+    negateF 1.0,
+    65504.0
+  ]
+}
+
+-- i8 and u8: values inside and outside the range.
+fn int8Values() -> List Int { [127, 128, 300, -129, -128, 255, 256, -1, 1099511627777] }
+
+fn uint8Values() -> List Int { [255, 256, 263, -1, -256, 511, 0, 1099511627775, -129] }
+
+fn main() -> IO () do {
+  let h : Dense F16 = freeze (fillF16 halfValues 0 (D.new 11));
+  print (D.toList h);
+  print (byteList h [2, 3, 4, 5, 6, 7, 12, 13]);
+  let b : Dense BF16 = freeze (fillBF16 brainValues 0 (D.new 10));
+  print (D.toList b);
+  print (byteList b [2, 3, 4, 5, 8, 9]);
+  let n8 : Dense I8 = freeze (fillI8 int8Values 0 (D.new 10));
+  print (D.toListI n8);
+  let u8 : Dense U8 = freeze (fillU8 uint8Values 0 (D.new 10));
+  print (D.toListI u8)
+}

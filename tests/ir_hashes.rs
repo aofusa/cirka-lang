@@ -20,6 +20,9 @@
 //! with `ci-shards: misc` and `ci-filter: --release -- --ignored
 //! --test-threads=1 ir_hashes` (10-testing.md §6.2).
 //!
+//! `ir_text`, also `#[ignore]`, prints the IR text of a few programs, to see
+//! what changed where two builds' hashes differ (see its documentation).
+//!
 //! The groups (what each is compiled like):
 //!
 //! - `tests/cirkalang/run/**`: `cirkalang_run` (the syntax header, -O2);
@@ -548,9 +551,108 @@ fn ir_hashes() {
     );
 }
 
+/// The IR text of the programs that CIRKA_TEST_FILTER selects (one to four),
+/// to compare two builds by hand where their hashes differ: `ci-cases: <part
+/// of a path>` with `ci-filter: --release -- --ignored --test-threads=1
+/// ir_text` (10-testing.md §6.2). Each variant's text, normalised as for the
+/// hash, is printed in base64 lines between `IRTEXT-BEGIN <label> <bytes>`
+/// and `IRTEXT-END <label>`, so that no line of a program's text reads as a
+/// harness line (a string constant that says `skipped`, for example); a
+/// variant without IR gives `IRTEXT-NONE <label> <reason>`. The last line,
+/// `[ir-text] <n> passed, 0 failed, 0 skipped`, is the count that the Counts
+/// step of a `ci-cases` run requires.
+#[test]
+#[ignore = "prints IR texts; run by `ci-filter: ... --ignored ... ir_text` with `ci-cases` (10-testing.md)"]
+fn ir_text() {
+    cirka_testkit::init();
+    let filter = std::env::var("CIRKA_TEST_FILTER").unwrap_or_default();
+    assert!(
+        !filter.is_empty(),
+        "ir_text prints whole IR texts: choose the programs with CIRKA_TEST_FILTER (`ci-cases`)"
+    );
+    let root = format!("{}/", repo_root().display());
+    let cases: Vec<Case> = programs()
+        .into_iter()
+        .filter(|c| c.name.contains(&filter))
+        .collect();
+    assert!(
+        (1..=4).contains(&cases.len()),
+        "CIRKA_TEST_FILTER={filter} selects {} programs; ir_text prints 1 to 4",
+        cases.len()
+    );
+    let mut out = String::from("\n");
+    let mut printed = 0;
+    for c in &cases {
+        for (label, ir) in compile_all(c, &root, false) {
+            match ir {
+                Ok(ir) => {
+                    printed += 1;
+                    out.push_str(&format!("IRTEXT-BEGIN {label} {}\n", ir.len()));
+                    out.push_str(&base64_lines(ir.as_bytes()));
+                    out.push_str(&format!("IRTEXT-END {label}\n"));
+                }
+                Err(e) => {
+                    out.push_str(&format!("IRTEXT-NONE {label} {}\n", clip(e.lines().next())));
+                }
+            }
+        }
+    }
+    assert!(printed > 0, "no variant of the programs has IR:{out}");
+    out.push_str(&format!(
+        "[ir-text] {printed} passed, 0 failed, 0 skipped\n"
+    ));
+    print!("{out}");
+}
+
+/// `bytes` in base64 (RFC 4648, with padding), in lines of at most 76
+/// characters, each ended by a newline.
+fn base64_lines(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len() / 57 * 77 + 80);
+    for line in bytes.chunks(57) {
+        for g in line.chunks(3) {
+            let n = (u32::from(g[0]) << 16)
+                | (u32::from(g.get(1).copied().unwrap_or(0)) << 8)
+                | u32::from(g.get(2).copied().unwrap_or(0));
+            for i in 0..4 {
+                if i <= g.len() {
+                    out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RFC 4648's test vectors, and a line break after 57 bytes (76
+    /// characters).
+    #[test]
+    fn base64_lines_follow_rfc_4648() {
+        let cases = [
+            ("", ""),
+            ("f", "Zg==\n"),
+            ("fo", "Zm8=\n"),
+            ("foo", "Zm9v\n"),
+            ("foob", "Zm9vYg==\n"),
+            ("fooba", "Zm9vYmE=\n"),
+            ("foobar", "Zm9vYmFy\n"),
+        ];
+        for (plain, coded) in cases {
+            assert_eq!(base64_lines(plain.as_bytes()), coded, "{plain:?}");
+        }
+        let long = base64_lines(&[0xff; 58]);
+        let lines: Vec<&str> = long.lines().collect();
+        assert_eq!(lines.len(), 2, "{long}");
+        assert_eq!(lines[0], "/".repeat(76));
+        assert_eq!(lines[1], "/w==");
+    }
 
     fn case(name: &str, header: &str) -> Case {
         Case {
