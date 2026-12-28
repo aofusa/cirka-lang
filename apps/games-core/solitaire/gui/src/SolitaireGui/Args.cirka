@@ -1,0 +1,49 @@
+module SolitaireGui.Args;
+
+-- The seed of the deal and the number of cards drawn, as the two apps of
+-- the solitaire's GUI read them (22-games-2d.md §12.1.1, FEAT-0338): the
+-- seed (1 by default) and the draw (1 or 3, 1 by default), so that the
+-- window and the reference picture of the headless app start from the same
+-- position when they are given the same arguments, or none.
+import Data.String as S;
+
+-- The seed and the draw of the arguments, or the usage.
+data Choice deriving (Eq, Show) { Play Int Int; Usage; }
+
+fn numberOf(s : String) -> Maybe Int { S.toInt (S.toStr s) }
+
+-- `[SEED [DRAW]]`.
+fn chosen(xs : List String) -> Choice {
+  match xs {
+    Nil => Play 1 1;
+    a :: Nil => match numberOf a {
+      Just seed => Play seed 1;
+      Nothing => Usage;
+    };
+    a :: b :: Nil => match (numberOf a, numberOf b) {
+      (Just seed, Just draw) => if (draw == 1 || draw == 3) {
+        Play seed draw
+      } else {
+        Usage
+      };
+      _ => Usage;
+    };
+    _ => Usage;
+  }
+}
+
+tests {
+  test "no arguments: the seed 1 and the draw 1" { assert (chosen Nil == Play 1 1) "defaults" }
+
+  test "a seed, or a seed and a draw of 1 or 3" do {
+    assert (chosen ["7"] == Play 7 1) "a seed";
+    assert (chosen ["7", "3"] == Play 7 3) "a draw of 3";
+    assert (chosen ["7", "1"] == Play 7 1) "a draw of 1"
+  }
+
+  test "anything else is the usage" do {
+    assert (chosen ["x"] == Usage) "a seed that is not a number";
+    assert (chosen ["7", "2"] == Usage) "a draw of 2";
+    assert (chosen ["7", "3", "1"] == Usage) "three arguments"
+  }
+}

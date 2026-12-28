@@ -4187,6 +4187,64 @@ fn the_macos_runner_refuses_paths_outside_its_directories() {
     assert!(err.contains("debug/libcirka_rt.a"), "{err}");
 }
 
+// ---- the windowed apps of the games (FEAT-0338, 22-games-2d.md §10, §12.1.1) ----
+
+/// Every `Main.cirka` of a `gui/sdl` app under `apps/`.
+fn windowed_game_mains() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.ends_with("gui/sdl/src/Main.cirka") {
+                out.push(p);
+            }
+        }
+    }
+    let mut mains = Vec::new();
+    walk(&root().join("apps"), &mut mains);
+    mains
+}
+
+/// A windowed app of the games never asks for the validation layer: MoltenVK
+/// and most players' machines have none, and `Vulkan.options` makes the
+/// start fail where it is missing. The headless apps validate. A static
+/// check of the sources (comments left out): no `gui/sdl` app calls
+/// `Vulkan.options`, and each makes its options with `MkOptions ... False`.
+#[test]
+fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
+    let mains = windowed_game_mains();
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("solitaire/gui/sdl/src/Main.cirka")),
+        "the solitaire's windowed app is among {mains:?}"
+    );
+    for m in &mains {
+        let text = std::fs::read_to_string(m).unwrap();
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code.contains("Vk.options") && !code.contains("Vulkan.options"),
+            "{} asks for the validation layer",
+            m.display()
+        );
+        assert!(
+            code.lines()
+                .any(|l| l.contains("MkOptions") && l.trim_end().ends_with("False;")),
+            "{} makes its options with MkOptions ... False",
+            m.display()
+        );
+    }
+}
+
 // ---- scripts/mac-gui-smoke.sh (FEAT-0335) ----
 
 /// The smoke script works with the shell of macOS (bash 3.2 as `sh`): no
