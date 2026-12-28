@@ -1,0 +1,13 @@
+# The input of longrun with 100 pointer moves (22-games-2d.md §12.1.2),
+# under valgrind too. White below: the centre of square (f, r) is
+# (76 + 24 f, 188 - 24 r).
+# Frame 1: e2 pressed. Frames 2-101: 50 times two moves.
+# Frame 102: released on e4 (you e2e4); black's 20 root moves in frames
+# 103-122 (computer b8c6 at 122). The close at 123: 124 frames.
+depth 2
+side white
+press 172 164
+repeat 50 move 200 60; move 172 164
+release 172 116
+wait 20
+close

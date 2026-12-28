@@ -1,0 +1,166 @@
+module Headless.Script;
+
+-- The script of the headless chess (22-games-2d.md §12.1.2, FEAT-0339):
+-- setup lines (`fen`, `depth`, `side`), then the commands of
+-- `Game.Script` (`press`, `release`, `move`, `click`, `drag`, `wait`,
+-- `repeat`, `close`), as the cues of `Gui.Headless` with explicit frame
+-- numbers. Blank lines and lines that start with `#` are skipped. A
+-- `close` is added after the last command when the script has none. The
+-- commands and the `script line N: ...` errors are `Game.Script`'s; the
+-- setup lines are read here. A setup word given twice takes the later.
+import Chess.Board (parseFen, startPosition, toFen);
+import ChessGui.Play;
+import Data.String as S;
+import Game.Script as Sx;
+import Gui.Headless as H;
+
+-- A script read: how the game starts, the cues, and the frame of the
+-- `close`.
+data Script { MkScript Start (List H.Cue) Int; }
+
+fn scriptStart(x0 : Script) -> Start {
+  match x0 {
+    MkScript st _ _ => st;
+  }
+}
+
+fn scriptCues(x0 : Script) -> List H.Cue {
+  match x0 {
+    MkScript _ cs _ => cs;
+  }
+}
+
+fn closeFrame(x0 : Script) -> Int {
+  match x0 {
+    MkScript _ _ n => n;
+  }
+}
+
+-- The script of the lines, or `script line N: ...` for the first wrong one.
+-- Without setup lines: the start position, white below, the default depth.
+fn readScript(lines : List String) -> Result String Script {
+  let first = MkStart startPosition PlayWhite defaultDepth;
+  match Sx.readScript ("fen" :: "depth" :: "side" :: Nil) setting first lines {
+    Ok (st, sc) => Ok (MkScript st (Sx.scriptCues sc) (Sx.closeFrame sc));
+    Err m => Err m;
+  }
+}
+
+-- One setup line: the FEN (its words joined by one space), the depth (1
+-- to 4) or the side the user plays.
+private fn setting(w : String, rest : List String, x2 : Start) -> Result String Start {
+  match x2 {
+    MkStart pos sd depth => if (w == "fen") {
+      match parseFen (S.unwords rest) {
+        Just p => Ok (MkStart p sd depth);
+        Nothing => Err "fen: not a FEN of a legal position";
+      }
+    } else if (w == "depth") {
+      match Sx.numbers rest {
+        Just (d :: Nil) => if (d >= 1 && d <= 4) {
+          Ok (MkStart pos sd d)
+        } else {
+          Err "usage: depth N (1 to 4)"
+        };
+        _ => Err "usage: depth N (1 to 4)";
+      }
+    } else {
+      match sideNamed rest {
+        Just s => Ok (MkStart pos s depth);
+        Nothing => Err "usage: side white|black|both";
+      }
+    };
+  }
+}
+
+private fn sideNamed(ws : List String) -> Maybe Side {
+  match ws {
+    w :: Nil => if (w == "white") {
+      Just PlayWhite
+    } else if (w == "black") {
+      Just PlayBlack
+    } else if (w == "both") {
+      Just PlayBoth
+    } else {
+      Nothing
+    };
+    _ => Nothing;
+  }
+}
+
+tests {
+  fn frames(r : Result String Script) -> Int {
+    match r {
+      Ok s => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn cueCount(r : Result String Script) -> Int {
+    match r {
+      Ok s => length (scriptCues s);
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn message(r : Result String Script) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn hasSide(r : Result String Script, sd : Side) -> Bool {
+    match r {
+      Ok s => startSide (scriptStart s) == sd;
+      Err _ => False;
+    }
+  }
+
+  fn depthOf(r : Result String Script) -> Int {
+    match r {
+      Ok s => startDepth (scriptStart s);
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn fenOf(r : Result String Script) -> String {
+    match r {
+      Ok s => toFen (startFrom (scriptStart s));
+      Err m => m;
+    }
+  }
+
+  test "without setup lines: the start position, white, the default depth" do {
+    -- drag 1-3, wait 4-5, click 6-7: the close added at 8.
+    let r = readScript ["# a comment", "", "drag 172 164 172 116", "wait 2", "click 1 2"];
+    assertEqInt (frames r) 8;
+    assertEqInt (cueCount r) 6;
+    assert (hasSide r PlayWhite) "white";
+    assertEqInt (depthOf r) defaultDepth;
+    assertEq (fenOf r) "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+  }
+
+  test "the setup lines, the later of two" do {
+    let fen = "fen 6k1/5ppp/8/8/8/8/5PPP/R5K1   w - - 0 1";
+    let r = readScript [fen, "depth 1", "side both", "depth 3", "side black", "close"];
+    assertEqInt (frames r) 1;
+    assert (hasSide r PlayBlack) "black";
+    assertEqInt (depthOf r) 3;
+    assertEq (fenOf r) "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"
+  }
+
+  test "wrong lines are reported with their number" do {
+    let late = "script line 3: side must come before the first command";
+    assertEq (message (readScript ["depth 2", "click 76 20", "side black"])) late;
+    let kingless = "script line 2: fen: not a FEN of a legal position";
+    assertEq (message (readScript ["# no kings", "fen 8/8/8/8/8/8/8/8 w - - 0 1"])) kingless;
+    assertEq (message (readScript ["depth 5"])) "script line 1: usage: depth N (1 to 4)";
+    assertEq (message (readScript ["depth 0"])) "script line 1: usage: depth N (1 to 4)";
+    assertEq (message (readScript ["depth"])) "script line 1: usage: depth N (1 to 4)";
+    assertEq (message (readScript ["side red"])) "script line 1: usage: side white|black|both";
+    assertEq (message (readScript ["side"])) "script line 1: usage: side white|black|both";
+    assertEq (message (readScript ["fen"])) "script line 1: fen: not a FEN of a legal position";
+    assertEq (message (readScript ["jump 1 2"])) "script line 1: unknown command jump"
+  }
+}

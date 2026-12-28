@@ -1,0 +1,5 @@
+frame 3: refused: That move is not legal.
+frame 6: you e1g1
+frame 9: you e8c8
+fen: 2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2
+summary: moves 2, thinking no, banner no, frames 12

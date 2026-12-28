@@ -1,0 +1,23 @@
+# A new game drops the search under way (22-games-2d.md §12.1.2). This
+# case checks the generation: the two searches below both start from the
+# position after e2e4, so comparing the positions (toFen) cannot tell them
+# apart. Had the old search been kept, it would answer b8c6 at frame 23
+# (4 + 20 - 1), or the frames would differ.
+# Frames 1-3: e2e4 dragged (you e2e4 at 3); its search steps from frame 4.
+# Frames 4-9: six of its 20 root moves.
+# Frames 10-11: the button New (new game at 10).
+# Frames 12-14: e2e4 dragged again (you e2e4 at 14); the new search in
+# 15-34 (computer b8c6 at 34).
+# Frames 35-37: g1f3 dragged (you g1f3 at 37); black's 22 root moves would
+# take frames 38-59, but after frames 38-42 the close at 43 ends the run
+# with the search under way: 44 frames.
+depth 2
+side white
+drag 172 164 172 116
+wait 6
+click 288 16
+drag 172 164 172 116
+wait 20
+drag 220 188 196 140
+wait 5
+close

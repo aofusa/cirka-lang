@@ -1,0 +1,40 @@
+# Each refusal of 22-games-2d.md §12.1.2, and the presses that say
+# nothing. White below: the centre of square (f, r) is (76 + 24 f,
+# 188 - 24 r).
+# Frames 1-2: a black piece (e7): "It is White's turn." at 1.
+# Frames 3-4: an empty square (d4), nothing selected: no line.
+# Frames 5-6: the king on e1 has no move: "That piece cannot move." at 5.
+# Frames 7-10: e2 selected, then e5, not a target: "That move is not
+# legal." at 9.
+# Frames 11-14: e2 selected, then the black pawn on d7: "That move is not
+# legal." at 13.
+# Frames 15-18: e2 selected, then d2: d2 is selected instead (no line).
+# Frames 19-20: a press off the board clears the selection (no line).
+# Frames 21-23: e2 dragged out of the window: it goes back and stays
+# selected (no line).
+# Frames 24-25: e2 pressed and released again: no longer selected (no
+# line).
+# Frames 26-29: e2 selected, then e4 (you e2e4 at 28); black's 20 root
+# moves in frames 29-48 (computer b8c6 at 48).
+# Frames 30-31: a press while it thinks: "The computer is thinking." at
+# 30.
+# Frames 32-48: nothing. The close at 49: 50 frames.
+depth 2
+side white
+click 172 44
+click 148 116
+click 172 188
+click 172 164
+click 172 92
+click 172 164
+click 148 44
+click 172 164
+click 148 164
+click 20 120
+drag 172 164 330 120
+click 172 164
+click 172 164
+click 172 116
+click 100 100
+wait 17
+close

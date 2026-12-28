@@ -1,0 +1,6 @@
+frame 1: refused: The computer is thinking.
+frame 19: computer a1a8 after 20 frames
+frame 19: end: Checkmate. White wins.
+frame 23: refused: The game is over.
+fen: R5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 1 1
+summary: moves 1, thinking no, banner yes, frames 26

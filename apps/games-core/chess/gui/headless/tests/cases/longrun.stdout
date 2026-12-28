@@ -1,0 +1,4 @@
+frame 10000: you e2e4
+frame 10020: computer b8c6 after 20 frames
+fen: r1bqkbnr/pppppppp/2n5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2
+summary: moves 2, thinking no, banner no, frames 10022

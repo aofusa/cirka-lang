@@ -1,0 +1,22 @@
+# The computer's search runs one root move a frame (22-games-2d.md
+# §12.1.2), and presses are read in every frame of it. White below: the
+# centre of square (f, r) is (76 + 24 f, 188 - 24 r).
+# Frames 1-3: e2e4 dragged (you e2e4 at 3); black's 20 root moves are
+# searched in frames 4-23 (computer b8c6 at 23).
+# Frame 6: a press while it thinks is refused.
+# Frames 24-27: g1f3 with two presses (g1 selected at 24-25, you g1f3 at
+# 26); the 22 root moves in 27-48 (computer g8f6 at 48).
+# Frames 49-51: d2d4 dragged (you d2d4 at 51); the 24 root moves in 52-75
+# (computer f6e4 at 75). The close at 76: 77 frames.
+depth 2
+side white
+drag 172 164 172 116
+wait 2
+click 172 164
+wait 16
+click 220 188
+click 196 140
+wait 21
+drag 148 164 148 116
+wait 24
+close

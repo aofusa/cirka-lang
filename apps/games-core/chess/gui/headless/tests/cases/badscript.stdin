@@ -1,0 +1,4 @@
+# A setup line after the first command: the message, the exit code 2, no window.
+depth 2
+click 76 20
+side black

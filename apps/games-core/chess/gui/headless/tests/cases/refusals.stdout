@@ -1,0 +1,9 @@
+frame 1: refused: It is White's turn.
+frame 5: refused: That piece cannot move.
+frame 9: refused: That move is not legal.
+frame 13: refused: That move is not legal.
+frame 28: you e2e4
+frame 30: refused: The computer is thinking.
+frame 48: computer b8c6 after 20 frames
+fen: r1bqkbnr/pppppppp/2n5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2
+summary: moves 2, thinking no, banner no, frames 50

@@ -1,0 +1,246 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the chess board against the
+-- CPU's reference (22-games-2d.md §8 item 4, §12.1.2, FEAT-0339), drawn
+-- with the library's pictures, its layout and its atlas, at the scale 1
+-- with bars of 2 pixels on each side: squares and pieces with the marks,
+-- the chooser of a promotion at the bottom of the board, and the text of
+-- an ended game on its banner, which sticks out of the picture on both
+-- sides. For each: the comparison (every art pixel is opaque or
+-- transparent and every tint has the alpha 255, so none is blended and
+-- the tolerance is 0 everywhere), the bar pixels that are not opaque
+-- black, a few pixels picked by hand, and the hash of the reference.
+import Chess.Board (makePiece);
+import ChessGui.Art;
+import ChessGui.Layout;
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- The light square at (0, 0), the dark one at (24, 0), the selected one at
+-- (0, 24) and the one of a king in check at (24, 24); the black queen on
+-- the light square (2 pixels in) with the corners of a target over it;
+-- the dot of a target on the dark square (9 pixels in); the white knight
+-- on the selected square and the white king on the square in check.
+fn squares() -> Sc.Scene { Sc.MkScene squareDraws }
+
+fn squareDraws() -> List Sc.Draw {
+  [
+    Sc.draw lightPicture 0 0,
+    Sc.draw darkPicture 24 0,
+    Sc.draw selectedPicture 0 24,
+    Sc.draw checkPicture 24 24,
+    Sc.draw (piecePicture (makePiece 1 5)) pieceInset pieceInset,
+    Sc.draw cornersPicture 0 0,
+    Sc.draw dotPicture (24 + dotInset) dotInset,
+    Sc.draw (piecePicture (makePiece 0 2)) pieceInset (24 + pieceInset),
+    Sc.draw (piecePicture (makePiece 0 6)) (24 + pieceInset) (24 + pieceInset)
+  ]
+}
+
+-- The chooser of black's promotion on f1 with white below (at the bottom
+-- of the board) at (0, 0), and its four black pieces from its top, each 2
+-- pixels into its cell: knight, bishop, rook, queen.
+fn chooser() -> Sc.Scene {
+  Sc.MkScene (Sc.draw chooserPicture 0 0 :: chooserCells 2 (chooserKinds WhiteBelow 5))
+}
+
+private fn chooserCells(y : Int, kinds : List Int) -> List Sc.Draw {
+  match kinds {
+    Nil => Nil;
+    k :: rest => Sc.draw (piecePicture (makePiece 1 k)) 2 y :: chooserCells (y + 24) rest;
+  }
+}
+
+-- The banner at (-60, 4) and the longest end text at (-56, 12), as the
+-- board puts them 100 pixels further right.
+fn ending() -> Sc.Scene {
+  let said = "Stalemate. The game is drawn.";
+  Sc.MkScene (Sc.draw bannerPicture (0 - 60) 4 :: Font.text glyphFirst (0 - 56) 12 said)
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Shot { MkShot String Sc.Viewport Sc.Scene (List Probe); }
+
+fn shotLines(a : Sc.Atlas, c : Shot, gpu : I.Picture) -> List String {
+  match c {
+    MkShot label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let checks = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: checks) (hashLine (T.render a v sc) :: Nil)
+    };
+  }
+}
+
+-- The probes, worked out by hand from the layout and the art: in each
+-- window the picture is centred with bars of 2 pixels, so the window
+-- pixel of the logical pixel `(lx, ly)` is `(lx + 2, ly + 2)`.
+--
+-- The squares, 48 x 48 in 52 x 52: the corner texel of the corners' hook
+-- (0, 0) covers the light square and the queen's clear corner; the
+-- queen's row 1 has its edge in column 2 (at (4, 3), outside the hooks,
+-- which are 2 pixels thick), its row 5 its inside in column 3 (at
+-- (5, 7)); the light square shows at (12, 1), above the queen and between
+-- the hooks; the dot's row 2 is ink in column 2 (at (35, 11)), its clear
+-- corner (33, 9) shows the dark square; the selected square shows at
+-- (1, 25), left of the knight; the king's row 1 is its edge in column 9
+-- (at (35, 27), on the square in check); the knight's row 4 is its inside
+-- in column 8 (at (10, 30)).
+--
+-- The chooser, 24 x 96 in 28 x 100: its edge at (0, 0); the line under
+-- the first cell at y = 24 (at (12, 24), between the knight and the
+-- bishop, which start at y = 2 and 26) and the cell's inside just above
+-- it; the knight's row 1 is its edge in column 10 (at (12, 3)); the
+-- queen's row 5 (at (5, 79)) is its inside in column 3.
+--
+-- The ending, 120 x 32 in 124 x 36: the banner (-60 to 179) has its gold
+-- edge on its top row (y = 4) and its bottom row (y = 27), its dark blue
+-- inside at (10, 10) above the text; the `T` is character 11 of the text,
+-- at x = -56 + 88 = 32, with ink in column 3 of its row 3 (at (35, 15))
+-- and none in its row 7 (at (35, 19)), where the banner shows.
+fn shots() -> List Shot {
+  let squaresView = Sc.viewport (Sc.resolution 48 48) 52 52;
+  let chooserView = Sc.viewport (Sc.resolution 24 96) 28 100;
+  let endingView = Sc.viewport (Sc.resolution 120 32) 124 36;
+  MkShot "squares, 52x52" squaresView squares [
+    MkProbe "the corners' hook" 2 2,
+    MkProbe "the black queen's edge" 6 5,
+    MkProbe "the black queen's inside" 7 9,
+    MkProbe "the light square" 14 3,
+    MkProbe "the dot" 37 13,
+    MkProbe "the dot's clear corner, the dark square" 35 11,
+    MkProbe "the selected square" 3 27,
+    MkProbe "the white king's edge" 37 29,
+    MkProbe "the white knight's inside" 12 32,
+    MkProbe "left bar" 0 30
+  ]
+    :: MkShot "chooser, 28x100" chooserView chooser [
+      MkProbe "the chooser's edge" 2 2,
+      MkProbe "the line under the first cell" 14 26,
+      MkProbe "the first cell" 14 25,
+      MkProbe "the black knight's edge" 14 5,
+      MkProbe "the black queen's inside" 7 81,
+      MkProbe "bottom bar" 14 99
+    ]
+    :: MkShot "ending, 124x36" endingView ending [
+      MkProbe "the banner's top edge" 12 6,
+      MkProbe "the banner's inside" 12 12,
+      MkProbe "the banner's bottom edge" 52 29,
+      MkProbe "the T, white ink" 37 17,
+      MkProbe "the T's empty row, the banner" 37 21,
+      MkProbe "right bar" 122 20
+    ]
+    :: Nil
+}
+
+-- ---- the GPU ----
+
+fn shotsOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Shot
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkShot _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- shotsOn g pa a rest;
+        pure (append (shotLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "chess-pixels" 124 100;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "chess-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match boardAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      shotsOn g pa a shots
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "chess-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}

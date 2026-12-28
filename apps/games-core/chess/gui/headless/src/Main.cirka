@@ -1,0 +1,131 @@
+module Main;
+
+-- Chess on the headless backend (22-games-2d.md §12.1.2, FEAT-0339): the
+-- script on standard input (`Headless.Script`) plays the game in a
+-- 320 x 240 window (the scale 1, the corner at (0, 0), so the script's
+-- pixels are the logical pixels), with the validation layer on. It prints
+-- a line for each thing an update reported (a move of the user or of the
+-- computer, a refusal, the end of the game, a new game), headed by the
+-- number of its frame (from 0), then the last position and a summary.
+-- With the argument `pixels`, it compares the GPU's pictures of small
+-- scenes with the CPU's reference instead (`Headless.Pixels`).
+import Chess.Board (moveString, toFen);
+import ChessGui.Art;
+import ChessGui.Layout;
+import ChessGui.Play;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Gui as G;
+import Gui.Headless as H;
+import Headless.Pixels as Pixels;
+import Headless.Script;
+import Std.Env (args);
+import Std.IO (getLine);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- What the rounds showed: the frames, the lines (the latest first), and
+-- whether the last frame showed the banner.
+data Tally { MkTally Int (List String) Bool; }
+
+fn note(t : Tally, rd : R.Round Play) -> Tally {
+  match rd {
+    R.MkRound _ Nothing => t;
+    R.MkRound _ (Just fr) => match t {
+      MkTally n ls _ => {
+        let lead = "frame " ++ showInt n ++ ": ";
+        let rs = playReports (R.framedState fr);
+        let said = foldl (\acc, r => (lead ++ reportText r) :: acc) ls rs;
+        MkTally (n + 1) said (hasBanner (R.framedScene fr))
+      };
+    };
+  }
+}
+
+fn reportText(r : Report) -> String {
+  match r {
+    Played m => "you " ++ moveString m;
+    Answered m n => "computer " ++ moveString m ++ " after " ++ showInt n ++ " frames";
+    Said why => "refused: " ++ why;
+    Ended said => "end: " ++ said;
+    Restarted => "new game";
+  }
+}
+
+fn hasBanner(sc : Sc.Scene) -> Bool {
+  foldl (\b, d => b || pictureOf d == bannerPicture) False (Sc.sceneDraws sc)
+}
+
+fn pictureOf(d : Sc.Draw) -> Int {
+  match d {
+    Sc.MkDraw n _ _ _ _ _ => n;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+-- The lines, the last position and the summary; the exit code.
+fn report(r : Result G.GuiError (Play, Tally)) -> IO Int {
+  match r {
+    Err e => do {
+      putStrLn (R.errorText e);
+      pure 1
+    };
+    Ok (p, MkTally frames ls banner) => do {
+      mapM_ putStrLn (reverse ls);
+      putStrLn ("fen: " ++ toFen (playPosition p));
+      let moves = "moves " ++ showInt (playMoves p) ++ ", thinking " ++ yes (thinking p);
+      let shown = "banner " ++ yes banner ++ ", frames " ++ showInt frames;
+      putStrLn ("summary: " ++ moves ++ ", " ++ shown);
+      pure 0
+    };
+  }
+}
+
+fn playScript(sc : Script) -> IO Int {
+  let b = H.backend (scriptCues sc) H.settings;
+  let wo = G.windowOptions "chess" screenWidth screenHeight;
+  let o = Vk.options "chess-headless";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match boardAtlas {
+    Err m => do {
+      putStrLn m;
+      pure 1
+    };
+    Ok a => R.runWith su a (chessGame (scriptStart sc)) 1 (MkTally 0 Nil False) note >>= report;
+  }
+}
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+fn scripted() -> IO Int do {
+  ls <- readLines Nil;
+  match readScript ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok sc => playScript sc;
+  }
+}
+
+fn chosen(xs : List String) -> IO Int {
+  match xs {
+    x :: Nil => if (x == "pixels") { Pixels.comparePixels } else { scripted };
+    _ => scripted;
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  code <- chosen xs;
+  if (code == 0) { pure () } else { exitWith code }
+}

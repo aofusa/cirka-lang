@@ -1,0 +1,9 @@
+# 27 frames, no search (the user plays both sides). Estimated, not
+# measured: about 0.8 s in the debug run (0.7 s of start-up and 1.8 ms a
+# frame, as the solitaire's headless cases took on CI, and at most 10 ms
+# a search step, the bound of 22-games-2d.md §12.1.2), so 95 to 160 s
+# under valgrind (the solitaire's cases took 126 to 213 times as long
+# there, BUG-0335's check). Under valgrind the limit is 5 times the
+# timeout.
+requires: vulkan
+timeout: 90

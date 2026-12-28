@@ -1,0 +1,32 @@
+# The four promotions, once each, through the chooser (22-games-2d.md
+# §12.1.2). White below: the centre of square (f, r) is (76 + 24 f,
+# 188 - 24 r). At the top of the board the chooser's cells go down from
+# the square of the promotion: queen, rook, bishop, knight; at the bottom
+# they go up from it: queen on rank 1, rook on rank 2, bishop on rank 3,
+# knight on rank 4.
+# Frames 1-3: a7a8 dragged opens the chooser (no line).
+# Frames 4-5: a press off the chooser closes it: no move, no line, the
+# pawn stays on a7.
+# Frames 6-8: a7a8 dragged again; frames 9-10: the queen's cell on a8
+# (you a7a8q at 9).
+# Frames 11-13: f2f1 dragged; frames 14-15: the rook's cell on f2 (you
+# f2f1r at 14).
+# Frames 16-18: c7c8 dragged; frames 19-20: the knight's cell on c5 (you
+# c7c8n at 19).
+# Frames 21-23: h2h1 dragged; frames 24-25: the bishop's cell on h3 (you
+# h2h1b at 24).
+# The close at 26: 27 frames.
+depth 2
+side both
+fen 8/P1P5/4k3/8/3K4/8/5p1p/8 w - - 0 1
+drag 76 44 76 20
+click 220 116
+drag 76 44 76 20
+click 76 20
+drag 196 164 196 188
+click 196 164
+drag 124 44 124 20
+click 124 92
+drag 244 164 244 188
+click 244 140
+close

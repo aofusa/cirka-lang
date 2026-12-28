@@ -1,0 +1,8 @@
+[package]
+name = "chess-headless"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+chess = { path = "../.." }
+chess-gui = { path = ".." }

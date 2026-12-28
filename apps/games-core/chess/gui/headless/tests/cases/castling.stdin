@@ -1,0 +1,14 @@
+# Castling on both wings (22-games-2d.md §12.1.2). White below: the
+# centre of square (f, r) is (76 + 24 f, 188 - 24 r).
+# Frames 1-3: the king dragged from e1 to e3, not a target (refused at 3).
+# Frames 4-6: e1g1 dragged (you at 6).
+# Frames 7-10: e8c8 with two presses (e8 selected at 7-8, you at 9).
+# The close at 11: 12 frames.
+depth 2
+side both
+fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1
+drag 172 188 172 140
+drag 172 188 220 188
+click 172 20
+click 124 20
+close

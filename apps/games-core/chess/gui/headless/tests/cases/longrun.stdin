@@ -1,0 +1,14 @@
+# The e2 pawn held for 9998 frames of pointer moves (22-games-2d.md
+# §12.1.2), then dropped on e4. White below: the centre of square (f, r)
+# is (76 + 24 f, 188 - 24 r).
+# Frame 1: e2 pressed. Frames 2-9999: 4999 times two moves.
+# Frame 10000: released on e4 (you e2e4); black's 20 root moves in
+# frames 10001-10020 (computer b8c6 at 10020). The close at 10021: 10022
+# frames.
+depth 2
+side white
+press 172 164
+repeat 4999 move 200 60; move 172 164
+release 172 116
+wait 20
+close

@@ -1,0 +1,11 @@
+# 10022 frames and 20 search steps at depth 2. Estimated, not measured:
+# about 19 s in the debug run (the solitaire's longdrag, 10002 frames of
+# a held card, took 18.3 s on CI in BUG-0335's check). Fifty times that
+# is more than 5 minutes, so the rule of the solitaire's longdrag keeps
+# memcheck: skip (the other headless cases take 126 to 213 times as long
+# under valgrind: some 40 to 67 minutes); longrun-short runs the same
+# input under valgrind with 100 moves. To be decided again from the debug
+# time that CI measures.
+requires: vulkan
+timeout: 180
+memcheck: skip

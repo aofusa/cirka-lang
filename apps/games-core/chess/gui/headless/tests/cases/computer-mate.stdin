@@ -1,0 +1,14 @@
+# The computer plays white and mates in one; the depth is the default
+# (the output is the same at depth 2 and 3: the core's test "the player
+# finds a mate in one" gives a1a8 at both). Black below: the centre of
+# square (f, r) is (244 - 24 f, 20 + 24 r).
+# Frames 0-19: white's 20 root moves (computer a1a8 at 19, then the end).
+# Frames 1-2: a press while it thinks is refused (at 1).
+# Frames 3-22: nothing. Frames 23-24: a press after the end is refused
+# (at 23). The close at 25: 26 frames.
+fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1
+side black
+click 172 116
+wait 20
+click 172 116
+close

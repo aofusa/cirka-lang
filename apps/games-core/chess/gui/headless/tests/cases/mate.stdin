@@ -1,0 +1,18 @@
+# The shortest mate, both sides played by the user (22-games-2d.md
+# §12.1.2). White below: the centre of square (f, r) is (76 + 24 f,
+# 188 - 24 r).
+# Frames 1-3: f2f3 dragged (you at 3).
+# Frames 4-7: e7e5 with two presses (e7 selected at 4-5, you at 6).
+# Frames 8-10: g2g4 dragged (you at 10).
+# Frames 11-13: d8h4 dragged (you at 13, then the end).
+# Frames 14-15: a press after the end is refused (at 14). The close at
+# 16: 17 frames.
+depth 2
+side both
+drag 196 164 196 140
+click 172 44
+click 172 92
+drag 220 164 220 116
+drag 148 20 244 116
+click 172 164
+close

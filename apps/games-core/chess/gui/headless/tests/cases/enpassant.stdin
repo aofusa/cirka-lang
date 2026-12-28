@@ -1,0 +1,13 @@
+# Taking en passant (22-games-2d.md §12.1.2): the target d6 is an empty
+# square, marked with a dot. White below: the centre of square (f, r) is
+# (76 + 24 f, 188 - 24 r).
+# Frames 1-3: d7d5 dragged (you at 3).
+# Frames 4-7: e5d6 with two presses (e5 selected at 4-5, you at 6).
+# The close at 8: 9 frames.
+depth 2
+side both
+fen 4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1
+drag 148 44 148 92
+click 172 92
+click 148 68
+close
