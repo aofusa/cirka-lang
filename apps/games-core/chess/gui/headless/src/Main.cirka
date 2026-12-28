@@ -8,7 +8,12 @@ module Main;
 -- computer, a refusal, the end of the game, a new game), headed by the
 -- number of its frame (from 0), then the last position and a summary.
 -- With the argument `pixels`, it compares the GPU's pictures of small
--- scenes with the CPU's reference instead (`Headless.Pixels`).
+-- scenes with the CPU's reference instead (`Headless.Pixels`). With
+-- `reference PATH [SIDE] [DEPTH]` it writes the CPU's reference picture of
+-- the first position as a PNG, without the GPU (`Headless.Reference`). The
+-- environment variables CIRKA_GAME_FRAMES and CIRKA_GAME_PNG apply to the
+-- script's run as `Game.Run.withEnvironment` says (a bad CIRKA_GAME_FRAMES
+-- ends with exit code 2).
 import Chess.Board (moveString, toFen);
 import ChessGui.Art;
 import ChessGui.Layout;
@@ -19,6 +24,7 @@ import Game.Shaders as Shaders;
 import Gui as G;
 import Gui.Headless as H;
 import Headless.Pixels as Pixels;
+import Headless.Reference as Reference;
 import Headless.Script;
 import Std.Env (args);
 import Std.IO (getLine);
@@ -83,11 +89,23 @@ fn report(r : Result G.GuiError (Play, Tally)) -> IO Int {
   }
 }
 
-fn playScript(sc : Script) -> IO Int {
+fn playScript(erased env : Cap Environment, sc : Script) -> IO Int do {
   let b = H.backend (scriptCues sc) H.settings;
   let wo = G.windowOptions "chess" screenWidth screenHeight;
   let o = Vk.options "chess-headless";
   let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  e <- R.withEnvironment env su;
+  match e {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok su2 => opened su2 sc;
+  }
+}
+
+-- The script played in the window of the setup: the exit code.
+fn opened(su : R.Setup, sc : Script) -> IO Int {
   match boardAtlas {
     Err m => do {
       putStrLn m;
@@ -106,26 +124,32 @@ fn readLines(acc : List String) -> IO (List String) do {
   }
 }
 
-fn scripted() -> IO Int do {
+fn scripted(erased env : Cap Environment) -> IO Int do {
   ls <- readLines Nil;
   match readScript ls {
     Err m => do {
       putStrLn m;
       pure 2
     };
-    Ok sc => playScript sc;
+    Ok sc => playScript env sc;
   }
 }
 
-fn chosen(xs : List String) -> IO Int {
+fn chosen(erased env : Cap Environment, xs : List String) -> IO Int {
   match xs {
-    x :: Nil => if (x == "pixels") { Pixels.comparePixels } else { scripted };
-    _ => scripted;
+    Nil => scripted env;
+    x :: rest => if (x == "reference") {
+      Reference.reference rest
+    } else if (x == "pixels" && length rest == 0) {
+      Pixels.comparePixels
+    } else {
+      scripted env
+    };
   }
 }
 
-fn main() -> IO () do {
+fn main(env : Cap Environment) -> IO () do {
   xs <- args;
-  code <- chosen xs;
+  code <- chosen env xs;
   if (code == 0) { pure () } else { exitWith code }
 }

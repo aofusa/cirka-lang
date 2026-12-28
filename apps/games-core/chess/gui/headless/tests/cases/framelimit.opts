@@ -1,0 +1,5 @@
+# 5 frames: a few seconds in the debug run, about 40 s under valgrind (35 s of
+# start-up, BUG-0333). The script has 20 frames of waiting and more after
+# them, so the limit is what stops it.
+requires: vulkan
+timeout: 90

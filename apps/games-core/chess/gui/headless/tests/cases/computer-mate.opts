@@ -1,4 +1,4 @@
-# 26 frames and 20 search steps at the default depth (2). Estimated, not
+# 26 frames and 20 search steps at depth 2. Estimated, not
 # measured: about 1.0 s in the debug run (0.7 s of start-up and 1.8 ms a
 # frame, as the solitaire's headless cases took on CI, and at most 10 ms
 # a search step, the bound of 22-games-2d.md §12.1.2), so 120 to 205 s

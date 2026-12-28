@@ -56,7 +56,9 @@
 #                           scripts/gen-vulkan-def.sh (an import library for
 #                           vulkan-1.dll). gui/solitaire_sdl.exe is the
 #                           solitaire's SDL3 program (FEAT-0338), built from
-#                           apps/games-core/solitaire/gui/sdl the same way.
+#                           apps/games-core/solitaire/gui/sdl the same way,
+#                           and gui/chess_sdl.exe the chess's (FEAT-0339,
+#                           apps/games-core/chess/gui/sdl)
 #                           layout_check.c is compiled
 #                           against SDL3's headers (syntax only: its
 #                           `_Static_assert`s check the numbers the library
@@ -189,15 +191,19 @@ for name in gui_triangle gui_input_echo gui_audio_tone; do
     echo "==> gui/$name: $cirka ${args[*]} tests/cirkalang/gui/$name.cirka"
     "$cirka" "${args[@]}" "tests/cirkalang/gui/$name.cirka" || failed+=("gui/$name")
 done
-# The solitaire's SDL3 program (FEAT-0338, 22-games-2d.md section 10): a
-# project of apps/, linked like the samples. The Windows window is not
-# checked, only what the file imports (check-cross-artifacts.py).
-game=solitaire_sdl
-game_dir=apps/games-core/solitaire/gui/sdl
-args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
-    "-L$SDL3_DIR/lib/x64" "-L$work/vulkan" -o "$gui/$game.exe")
-echo "==> gui/$game: $cirka ${args[*]} $game_dir"
-"$cirka" "${args[@]}" "$game_dir" || failed+=("gui/$game")
+# The SDL3 programs of the games (FEAT-0338 the solitaire, FEAT-0339 the
+# chess; 22-games-2d.md section 10): projects of apps/, linked like the
+# samples. The Windows window is not checked, only what the file imports
+# (check-cross-artifacts.py, GUI_GAMES). A later game is added to this list
+# and to GUI_GAMES.
+for entry in solitaire_sdl:apps/games-core/solitaire/gui/sdl chess_sdl:apps/games-core/chess/gui/sdl; do
+    game=${entry%%:*}
+    game_dir=${entry#*:}
+    args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
+        "-L$SDL3_DIR/lib/x64" "-L$work/vulkan" -o "$gui/$game.exe")
+    echo "==> gui/$game: $cirka ${args[*]} $game_dir"
+    "$cirka" "${args[@]}" "$game_dir" || failed+=("gui/$game")
+done
 cp "$SDL3_DIR/lib/x64/SDL3.dll" "$gui/SDL3.dll"
 
 # The CUI app of each game (FEAT-0338, 22-games-2d.md section 10, item 1):

@@ -66,8 +66,11 @@ fn startDepth(x0 : Start) -> Int {
   }
 }
 
--- The depth of the computer's search when none is given.
-fn defaultDepth() -> Int { 2 }
+-- The depth of the computer's search when none is given: the deepest
+-- whose worst search step is under 4 ms on the CI's x86-64 machine
+-- (bench/chess-step, 22-games-2d.md §12.1.2): 3 (worst step about
+-- 3.4 ms). The Mac is not measured.
+fn defaultDepth() -> Int { 3 }
 
 -- The selection: none; a square selected; a piece held (its square,
 -- whether that square was selected before the press, and the pressed
@@ -1103,6 +1106,11 @@ tests {
     let progress = concat [before, [(0, 20)], after, [(0 - 1, 0 - 1)]];
     assert (map progressOf (statesOf fs) == progress) "the progress";
     assertEqInt (bestMove startPosition 1) b1c3
+  }
+
+  test "the default depth of the computer's search is 3" do {
+    assertEqInt defaultDepth 3;
+    assertEqInt (startDepth (MkStart startPosition PlayWhite defaultDepth)) 3
   }
 
   -- ---- the refusals ----

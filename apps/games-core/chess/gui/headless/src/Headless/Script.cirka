@@ -138,6 +138,7 @@ tests {
     assertEqInt (cueCount r) 6;
     assert (hasSide r PlayWhite) "white";
     assertEqInt (depthOf r) defaultDepth;
+    assertEqInt (depthOf r) 3;
     assertEq (fenOf r) "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
   }
 

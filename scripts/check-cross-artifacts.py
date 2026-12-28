@@ -29,8 +29,9 @@ C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
 bcrypt and the other system DLLs are fine. Each game's CUI app, bin/<game>_cui.exe and
 bin/<game>_cui-debug.exe (CUI_GAMES: FEAT-0338), must be there, and is checked the same way. DIR/tests-win/gui/ (FEAT-0335,
 the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
-gui_audio_tone.exe, each checked the same way, and solitaire_sdl.exe (FEAT-0338,
-apps/games-core/solitaire/gui/sdl, which imports SDL3.dll and vulkan-1.dll and, from
+gui_audio_tone.exe, each checked the same way, and the games' programs (GUI_GAMES):
+solitaire_sdl.exe (FEAT-0338, apps/games-core/solitaire/gui/sdl) and chess_sdl.exe
+(FEAT-0339, apps/games-core/chess/gui/sdl), which import SDL3.dll and vulkan-1.dll and, from
 vulkan-1.dll, only the functions below; the Windows window is not checked). The triangle and the echo
 also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
 audio and calls no Vulkan function: whether it imports vulkan-1.dll is
@@ -116,12 +117,13 @@ GUI_REQUIRED_DLLS = {
     "gui_input_echo": ("SDL3.dll", "vulkan-1.dll"),
     "gui_audio_tone": ("SDL3.dll",),
     "solitaire_sdl": ("SDL3.dll", "vulkan-1.dll"),
+    "chess_sdl": ("SDL3.dll", "vulkan-1.dll"),
 }
-# The games' SDL3 programs of tests-win/gui (FEAT-0338, 22-games-2d.md
+# The games' SDL3 programs of tests-win/gui (FEAT-0338, FEAT-0339, 22-games-2d.md
 # section 10): built from a project of apps/ with the same SDL3.lib and
 # vulkan.lib as the samples, so checked the same way. Only their imports are
 # checked: the Windows window is not (22 section 10).
-GUI_GAMES = ("solitaire_sdl",)
+GUI_GAMES = ("solitaire_sdl", "chess_sdl")
 # The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` (release
 # runtime) and `bin/<game>_cui-debug.exe` (debug runtime, the one with the leak
 # check) of build-win-tests.sh, for each apps/games-core/*/cui
@@ -1051,6 +1053,10 @@ def self_test():
     solitaire = GUI_REQUIRED_DLLS["solitaire_sdl"]
     expect("the solitaire needs both", missing_dlls(solitaire, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
     expect("the solitaire has both", missing_dlls(solitaire, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
+    chess = GUI_REQUIRED_DLLS["chess_sdl"]
+    expect("the chess needs both", missing_dlls(chess, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    expect("the chess has both", missing_dlls(chess, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
+    expect("every game of GUI_GAMES has its DLLs", all(g in GUI_REQUIRED_DLLS for g in GUI_GAMES), True)
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
     def ar(members):

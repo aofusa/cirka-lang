@@ -3265,8 +3265,9 @@ fn write_gui_samples(tests: &Path) {
     // The tone only opens audio: SDL3.dll is all it needs.
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
-    // The solitaire's program (FEAT-0338) imports both, like the triangle.
+    // The games' programs (FEAT-0338, FEAT-0339) import both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3589,6 +3590,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "gui_input_echo",
         "gui_audio_tone",
         "solitaire_sdl",
+        "chess_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3717,6 +3719,27 @@ fn the_checker_checks_the_windows_gui_samples() {
     );
     std::fs::write(
         gui.join("solitaire_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    // The chess's program is required too, with both DLLs (FEAT-0339).
+    std::fs::remove_file(gui.join("chess_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("chess_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("chess_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("chess_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("chess_sdl.exe"),
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
@@ -3915,16 +3938,20 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         checker
             .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
     );
-    // The solitaire's SDL3 program (FEAT-0338) is built from a project of
-    // apps/ the same way, and the checker requires it.
-    assert!(script.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
+    // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
+    // chess) are built from projects of apps/ the same way, and the checker
+    // requires them.
+    assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
+    assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
-    assert!(
-        root()
-            .join("apps/games-core/solitaire/gui/sdl/cirka.toml")
-            .is_file()
-    );
-    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\",)"));
+    for game in ["solitaire", "chess"] {
+        assert!(
+            root()
+                .join(format!("apps/games-core/{game}/gui/sdl/cirka.toml"))
+                .is_file()
+        );
+    }
+    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\")"));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
     let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
@@ -5042,9 +5069,10 @@ fn the_macos_runner_refuses_paths_outside_its_directories() {
 
 // ---- the windowed apps of the games (FEAT-0338, 22-games-2d.md §10, §12.1.1) ----
 
-/// Every `Main.cirka` of a `gui/sdl` app under `apps/`.
-fn windowed_game_mains() -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every `Main.cirka` of a `gui/<kind>` app (`sdl` or `headless`) under
+/// `apps/`.
+fn game_mains(kind: &str) -> Vec<PathBuf> {
+    fn walk(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -5052,15 +5080,68 @@ fn windowed_game_mains() -> Vec<PathBuf> {
         entries.sort();
         for p in entries {
             if p.is_dir() {
-                walk(&p, out);
-            } else if p.ends_with("gui/sdl/src/Main.cirka") {
+                walk(&p, suffix, out);
+            } else if p.ends_with(suffix) {
                 out.push(p);
             }
         }
     }
     let mut mains = Vec::new();
-    walk(&root().join("apps"), &mut mains);
+    walk(
+        &root().join("apps"),
+        &format!("gui/{kind}/src/Main.cirka"),
+        &mut mains,
+    );
     mains
+}
+
+/// Every `Main.cirka` of a `gui/sdl` app under `apps/`.
+fn windowed_game_mains() -> Vec<PathBuf> {
+    game_mains("sdl")
+}
+
+/// The source text without its comment lines (`--`).
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Rule 2 of 22-games-2d.md §9.3: a `Main.cirka` of a game's app runs its
+/// game through `Game.Run.withEnvironment`, so that `CIRKA_GAME_FRAMES` and
+/// `CIRKA_GAME_PNG` work (an unattended run, §10). `None` when it does,
+/// else what is wrong.
+fn environment_problem(main_text: &str) -> Option<String> {
+    let code = without_comments(main_text);
+    if !code.contains("R.withEnvironment env") && !code.contains("Run.withEnvironment env") {
+        return Some("does not run through Game.Run.withEnvironment".to_string());
+    }
+    if !code.contains("fn main(env : Cap Environment)") {
+        return Some("main does not take the Environment capability".to_string());
+    }
+    None
+}
+
+/// Rule 3 of §9.3: a `gui/headless` app has the `reference` mode, which
+/// writes the CPU's reference picture: its `Main.cirka` dispatches the word
+/// `reference`, and the module `Headless.Reference` renders with
+/// `Game.Test.render` (the CPU, no GPU) and writes a PNG. `None` when it
+/// does, else what is wrong.
+fn reference_problem(main_text: &str, reference_text: Option<&str>) -> Option<String> {
+    let code = without_comments(main_text);
+    if !code.contains("\"reference\"") || !code.contains("Reference.reference") {
+        return Some("main has no `reference` mode".to_string());
+    }
+    let Some(reference) = reference_text else {
+        return Some("no Headless/Reference.cirka".to_string());
+    };
+    let module = without_comments(reference);
+    if !module.contains("T.render") || !module.contains("I.png") || !module.contains("I.writeBytes")
+    {
+        return Some("Headless.Reference does not render and write a PNG".to_string());
+    }
+    None
 }
 
 /// A windowed app of the games never asks for the validation layer: MoltenVK
@@ -5076,6 +5157,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .iter()
             .any(|p| p.ends_with("solitaire/gui/sdl/src/Main.cirka")),
         "the solitaire's windowed app is among {mains:?}"
+    );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("chess/gui/sdl/src/Main.cirka")),
+        "the chess's windowed app is among {mains:?}"
     );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
@@ -5093,6 +5180,98 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             code.lines()
                 .any(|l| l.contains("MkOptions") && l.trim_end().ends_with("False;")),
             "{} makes its options with MkOptions ... False",
+            m.display()
+        );
+    }
+}
+
+/// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
+/// (at least the solitaire's and the chess's of each), and the checker
+/// itself on samples: a good `main`, one without `withEnvironment`, one that
+/// only mentions it in a comment, and one that does not take the
+/// capability. A later game cannot forget the environment.
+#[test]
+fn the_game_apps_run_through_the_environment() {
+    let good = "-- a comment\nfn main(env : Cap Environment) -> IO () do {\n  e <- R.withEnvironment env su;\n  pure ()\n}\n";
+    assert_eq!(environment_problem(good), None);
+    let missing = "fn main(env : Cap Environment) -> IO () do {\n  R.run su a g 1\n}\n";
+    assert!(
+        environment_problem(missing)
+            .unwrap()
+            .contains("withEnvironment")
+    );
+    let commented = "-- R.withEnvironment env su\nfn main(env : Cap Environment) -> IO () do {\n  R.run su a g 1\n}\n";
+    assert!(environment_problem(commented).is_some());
+    let no_capability = "fn main() -> IO () do {\n  e <- R.withEnvironment env su;\n  pure ()\n}\n";
+    assert!(
+        environment_problem(no_capability)
+            .unwrap()
+            .contains("capability")
+    );
+    for kind in ["sdl", "headless"] {
+        let mains = game_mains(kind);
+        for game in ["solitaire", "chess"] {
+            assert!(
+                mains
+                    .iter()
+                    .any(|p| p.ends_with(format!("{game}/gui/{kind}/src/Main.cirka"))),
+                "the {game}'s gui/{kind} app is among {mains:?}"
+            );
+        }
+        for m in &mains {
+            let text = std::fs::read_to_string(m).unwrap();
+            assert_eq!(environment_problem(&text), None, "{}", m.display());
+        }
+    }
+}
+
+/// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
+/// solitaire's and the chess's), and the checker on samples: a good pair, a
+/// `main` without the mode, a `main` that only names it in a comment, a
+/// missing module, and a module that does not write a PNG.
+#[test]
+fn the_headless_game_apps_have_the_reference_mode() {
+    let main = "if (x == \"reference\") {\n  Reference.reference rest\n} else { scripted env }\n";
+    let module = "fn picture() { T.render a v sc }\nfn w(pic) { I.writeBytes path (I.png pic) }\n";
+    assert_eq!(reference_problem(main, Some(module)), None);
+    assert!(
+        reference_problem("scripted env\n", Some(module))
+            .unwrap()
+            .contains("no `reference` mode")
+    );
+    assert!(
+        reference_problem(
+            "-- \"reference\" Reference.reference\nscripted env\n",
+            Some(module)
+        )
+        .is_some()
+    );
+    assert!(
+        reference_problem(main, None)
+            .unwrap()
+            .contains("no Headless/Reference.cirka")
+    );
+    assert!(
+        reference_problem(main, Some("fn picture() { T.render a v sc }\n"))
+            .unwrap()
+            .contains("write a PNG")
+    );
+    let mains = game_mains("headless");
+    for game in ["solitaire", "chess"] {
+        assert!(
+            mains
+                .iter()
+                .any(|p| p.ends_with(format!("{game}/gui/headless/src/Main.cirka"))),
+            "the {game}'s gui/headless app is among {mains:?}"
+        );
+    }
+    for m in &mains {
+        let text = std::fs::read_to_string(m).unwrap();
+        let reference = std::fs::read_to_string(m.with_file_name("Headless/Reference.cirka")).ok();
+        assert_eq!(
+            reference_problem(&text, reference.as_deref()),
+            None,
+            "{}",
             m.display()
         );
     }

@@ -1,0 +1,16 @@
+# No `depth` line: the computer searches to the default depth, 3 (22-games-2d.md
+# §12.1.2). White (the computer) has a king on a3 and a rook on e6, black a
+# king on b1: white mates in two with e6c6 (the black king can only go to
+# a1, as a2 and b2 are next to the white king and c1 and c2 are on the
+# rook's file; then c6c1 mates). Depth 3 (white, black, white) sees the mate
+# and plays it; at depth 2 all 17 moves are worth 500 (nothing is won or
+# lost), so the first, a move of the king on a3 (the lowest square), would
+# be played. So a depth of 2 would print a different move.
+# Black below: the board is turned, and nobody clicks.
+# Frames 0-16: white's 17 root moves (the king has a4, b3 and b4, since a2
+# and b2 touch the black king; the rook has 7 on its rank and 7 on its
+# file), one a frame: computer e6c6 at 16.
+# Frames 1-17: wait 17; the close at 18: 19 frames.
+fen 8/8/4R3/8/8/K7/8/1k6 w - - 0 1
+side black
+wait 17

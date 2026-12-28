@@ -1,0 +1,73 @@
+module Headless.Reference;
+
+-- The CPU's reference picture of the chess game's first position, written
+-- as a PNG (22-games-2d.md §12.1.2, FEAT-0339): the view of the start of a
+-- side and a depth, drawn by `Game.Test.render` at the scale 1 in a window
+-- of the logical size (320 x 240, the corner at (0, 0)). The GPU is not
+-- used. An unattended check of the window on a real machine compares the
+-- picture that the window's last frame wrote (`CIRKA_GAME_PNG`) with this
+-- one; the arguments default to the window app's, so none are needed
+-- there. (Only a game with white below stays on its first position while
+-- nobody plays: with black below the computer moves at once.)
+import ChessGui.Args;
+import ChessGui.Art;
+import ChessGui.Layout;
+import ChessGui.Play;
+import Game.Def as D;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Vulkan.Image as I;
+
+-- The picture of the first position of the start.
+fn picture(st : Start) -> Result String I.Picture {
+  match boardAtlas {
+    Err m => Err m;
+    Ok a => {
+      let d = chessGame st;
+      let v = Sc.viewport (D.defResolution d) screenWidth screenHeight;
+      T.render a v (D.defView d (D.defInit d 1))
+    };
+  }
+}
+
+fn usageLine() -> IO Int do {
+  putStrLn "usage: chess-headless reference PATH [white|black|both] [depth 1-4]";
+  pure 2
+}
+
+fn failed(m : String) -> IO Int do {
+  putStrLn m;
+  pure 1
+}
+
+-- `PATH [SIDE] [DEPTH]`: writes the picture of the position to `PATH` and
+-- prints `wrote PATH: W x H, side S, depth D`; the exit code is 0, 1 when
+-- the picture cannot be made or the file cannot be written (the message is
+-- printed), 2 for the usage.
+fn reference(xs : List String) -> IO Int {
+  match xs {
+    Nil => usageLine;
+    path :: rest => match picked rest {
+      Pick sd depth => written path sd depth;
+      Usage => usageLine;
+    };
+  }
+}
+
+fn written(path : String, sd : Side, depth : Int) -> IO Int {
+  match picture (startOf sd depth) {
+    Err m => failed m;
+    Ok pic => do {
+      w <- I.writeBytes path (I.png pic);
+      match w {
+        Err m => failed ("cannot write " ++ path ++ ": " ++ m);
+        Ok _ => do {
+          let size = showInt (I.pictureWidth pic) ++ " x " ++ showInt (I.pictureHeight pic);
+          let shown = ", side " ++ sideText sd ++ ", depth " ++ showInt depth;
+          putStrLn ("wrote " ++ path ++ ": " ++ size ++ shown);
+          pure 0
+        };
+      }
+    };
+  }
+}

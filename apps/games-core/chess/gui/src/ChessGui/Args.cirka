@@ -1,0 +1,96 @@
+module ChessGui.Args;
+
+-- How the chess game starts, as the two apps of the GUI read it from their
+-- arguments (22-games-2d.md §12.1.2, FEAT-0339): the side the user plays
+-- (`white`, `black` or `both`, white by default) and the depth of the
+-- computer's search (1 to 4, the default depth by default); a depth alone
+-- is allowed (the side is white). The window and
+-- the reference picture of the headless app start from the same position
+-- when they are given the same arguments, or none.
+import Chess.Board (startPosition);
+import ChessGui.Play;
+import Data.String as S;
+
+-- The start of the arguments, or the usage.
+data Pick deriving (Eq, Show) { Pick Side Int; Usage; }
+
+fn numberOf(s : String) -> Maybe Int { S.toInt (S.toStr s) }
+
+fn sideWord(w : String) -> Maybe Side {
+  if (w == "white") {
+    Just PlayWhite
+  } else if (w == "black") {
+    Just PlayBlack
+  } else if (w == "both") {
+    Just PlayBoth
+  } else {
+    Nothing
+  }
+}
+
+-- `[white|black|both] [DEPTH]`.
+fn picked(xs : List String) -> Pick {
+  match xs {
+    Nil => Pick PlayWhite defaultDepth;
+    a :: Nil => match sideWord a {
+      Just sd => Pick sd defaultDepth;
+      Nothing => depthOnly a;
+    };
+    a :: b :: Nil => match (sideWord a, numberOf b) {
+      (Just sd, Just d) => if (inRange d) { Pick sd d } else { Usage };
+      _ => Usage;
+    };
+    _ => Usage;
+  }
+}
+
+fn inRange(d : Int) -> Bool { d >= 1 && d <= 4 }
+
+-- A single argument that is not a side: a depth, with white.
+private fn depthOnly(a : String) -> Pick {
+  match numberOf a {
+    Just d => if (inRange d) { Pick PlayWhite d } else { Usage };
+    Nothing => Usage;
+  }
+}
+
+-- The side and the depth as a start from the first position.
+fn startOf(sd : Side, depth : Int) -> Start { MkStart startPosition sd depth }
+
+fn sideText(sd : Side) -> String {
+  match sd {
+    PlayWhite => "white";
+    PlayBlack => "black";
+    PlayBoth => "both";
+  }
+}
+
+tests {
+  test "no arguments: white and the default depth" do {
+    assert (picked Nil == Pick PlayWhite defaultDepth) "defaults";
+    assertEqInt defaultDepth 3
+  }
+
+  test "a side, or a side and a depth of 1 to 4" do {
+    assert (picked ["black"] == Pick PlayBlack defaultDepth) "black";
+    assert (picked ["both", "1"] == Pick PlayBoth 1) "both, depth 1";
+    assert (picked ["white", "4"] == Pick PlayWhite 4) "white, depth 4";
+    assert (picked ["2"] == Pick PlayWhite 2) "a depth alone"
+  }
+
+  test "anything else is the usage" do {
+    assert (picked ["red"] == Usage) "an unknown side";
+    assert (picked ["0"] == Usage) "a depth alone of 0";
+    assert (picked ["5"] == Usage) "a depth alone of 5";
+    assert (picked ["2", "white"] == Usage) "a depth before the side";
+    assert (picked ["white", "0"] == Usage) "depth 0";
+    assert (picked ["white", "5"] == Usage) "depth 5";
+    assert (picked ["white", "x"] == Usage) "a depth that is not a number";
+    assert (picked ["white", "2", "1"] == Usage) "three arguments"
+  }
+
+  test "the start of a side and a depth" do {
+    assertEq (sideText (startSide (startOf PlayBlack 2))) "black";
+    assertEqInt (startDepth (startOf PlayBlack 2)) 2
+  }
+}
