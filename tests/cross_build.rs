@@ -1452,6 +1452,22 @@ fn bench_compare_keeps_the_two_trees_apart() {
     assert!(sh.contains("declare -A tree_dir=([base]=\"$base_dir\" [head]=\"$root\")"));
 }
 
+/// `bench/<name>/llvm.keep` (bench/sprites): the IR after LLVM's
+/// optimization is made with the driver's own flags at `-O2`, so that it is
+/// the code that the timed executable runs.
+#[test]
+fn bench_compare_keeps_the_llvm_ir_with_the_drivers_flags() {
+    let sh = read("scripts/bench-compare.sh");
+    let flags = cirka_driver::native::llvm_opt_args(2).join(" ");
+    assert_eq!(flags, "-O3 -mllvm -force-ordered-reductions");
+    assert!(sh.contains(&format!(
+        "\"${{CIRKA_CLANG:-clang-23}}\" {flags} -Wno-override-module"
+    )));
+    assert!(sh.contains("build -O2 --emit=llvm -o \"$dir/$label.ll\" \"$src\""));
+    assert!(sh.contains("[ -f \"$root/bench/$name/llvm.keep\" ]"));
+    assert!(root().join("bench/sprites/llvm.keep").is_file());
+}
+
 /// The sizes of the smaller runs: numbers, shrinking from `args`.
 #[test]
 fn bench_args_small_and_wall_are_smaller_runs_of_args() {

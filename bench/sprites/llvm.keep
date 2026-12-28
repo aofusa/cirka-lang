@@ -1,0 +1,1 @@
+scripts/bench-compare.sh leaves the LLVM IR of this program in its report (ir/, before and after LLVM's optimization): the sprites of a frame must be made between the first two clock reads of `measured`, which the IR shows and the times alone do not (22-games-2d.md §8 item 9).

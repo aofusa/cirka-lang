@@ -25,6 +25,9 @@
 #      bench/mir*, the hand-written MIR, which the compilers do not build.
 #      bench/http-server is measured here: a loopback load of 16
 #      connections, requests/s in 6 rounds that alternate the order.
+#      A program with bench/<name>/llvm.keep also leaves this tree's LLVM
+#      IR in the report (ir/: before and after LLVM's optimization), for a
+#      reader to check what the timed code does (bench/sprites).
 #   4. Runs both executables once and compares exit code and stdout: a
 #      different one is reported, and the program is not timed. A program
 #      with bench/<name>/expect must print exactly that (a program whose
@@ -182,6 +185,28 @@ compile() {
     ) > "$exe.log" 2>&1
 }
 
+# bench/<name>/llvm.keep: this tree's LLVM IR of the program goes to the
+# report directory, as `cirka build --emit=llvm` writes it (ir/LABEL.ll) and
+# after LLVM's optimization with the driver's flags at -O2
+# (ir/LABEL.opt.ll; `llvm_opt_args`: -O3 and the ordered reductions), for a
+# reader to check what the timed code does (bench/sprites: the sprites are
+# made between the first two clock reads, 22-games-2d.md §8 item 9). Not a
+# failure when it cannot: the log says so.
+keep_llvm() { # LABEL SOURCE
+    local label=$1 src=$2 dir="$out/ir"
+    mkdir -p "$dir"
+    if (
+        cd "$root"
+        "$root/target/release/cirka" build -O2 --emit=llvm -o "$dir/$label.ll" "$src" &&
+            "${CIRKA_CLANG:-clang-23}" -O3 -mllvm -force-ordered-reductions -Wno-override-module \
+                -S -emit-llvm -o "$dir/$label.opt.ll" "$dir/$label.ll"
+    ) > "$dir/$label.log" 2>&1; then
+        say "$label: LLVM IR kept (ir/$label.ll, ir/$label.opt.ll)"
+    else
+        say "$label: the LLVM IR could not be kept (ir/$label.log)"
+    fi
+}
+
 selected() { # NAME
     [ -z "${CIRKA_BENCH_NAMES:-}" ] && return 0
     case " $CIRKA_BENCH_NAMES " in *" $1 "*) return 0 ;; esac
@@ -222,6 +247,9 @@ add_label() { # NAME IMPL COMPILER SOURCE (relative to the tree)
         cat "$work/bin/base/$label.log" >&2 || true
     else
         echo built > "$res/state"
+    fi
+    if [ "$sh" -eq 0 ] && [ "$compiler" = cirka ] && [ -f "$root/bench/$name/llvm.keep" ]; then
+        keep_llvm "$label" "$src"
     fi
 }
 

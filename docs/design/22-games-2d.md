@@ -345,6 +345,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
    - **測り方**: 単調な時計 (`Std.Time.monotonic`、`Cap Clock`) で、場面からスプライトまで・`setSprites`・その合計の 3 つをフレームごとに計り (マイクロ秒)、個数ごとの `Game.Stats` (大きさ 120 の環) に入れる。標準エラーに `bench: sprites <個数>, <何> (us): median …, p99 …, max …, frames over 16667: <数>` の行を 3 × 2 本出す。`scripts/bench-compare.sh` が `bench: ` で始まる行を、木ごとにログに書く。時間は標準出力に出さない。
    - **標準出力 (期待)**: 個数ごとの最後のフレームのスプライト (`Game.Scene.sprites` の列) の 32 ビットの FNV-1a の値の 2 行。`bench/sprites/expect` に、この文書の規則 (§6 の `spriteOf`、`ordered` の安定な整列、位置は `(7i + 5n) mod 300`・`(13i + 3n) mod 220`) から書いた Python のモデルで求めた値を書く。実行から写していない。`bench-compare.sh` は、`expect` のある題材の出力がそれと違えば失敗にする。
    - **ci-bench の使い方**: 基準のコミットにこの題材がなければ「no-base」になり時間が出ない。基準にはこの題材を含むコミットを選ぶ (同じ木との比で、絶対値を読む)。callgrind は走らせない (`bench/sprites/ir.skip`。GPU を開く題材の命令数はドライバの起動で決まる)。ハードウェアの GPU がない lavapipe (CPU で描く) の値であり、描画の費用は含まない。
+   - **測る区間の確かめ**: `let sp = Sc.sprites …` は純粋な式なので、最適化が時計の 2 回目の読みの後へ動かすと、場面からスプライトまでの時間が 0 に近くなり、その分が `setSprites` に入る。`bench/sprites/llvm.keep` で `ci-bench` の成果物の `ir/` に LLVM の IR (最適化の前と後) が残るので、スプライトを作る計算が 1 回目と 2 回目の読みの間にあることを、時間の値ではなくこの IR で確かめてから値を写す。
 
 ## 9. 規則 (ADR-394)
 

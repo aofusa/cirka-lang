@@ -516,6 +516,7 @@ ci-shards: none              # 比較だけを動かす (任意)
   2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。
   3. `bench/` の CirkaLang (`main.cirka`・`direct.cirka`) と aCHC (`own.chs`・`plain.hs`。`-- achc: skip` は除く) を、各木のコンパイラとランタイムで `-O2` で作る。ソースは各木のもの、引数は **この木の** `bench/<name>/args` で両方に同じ。
      作れない木があればその行は「build-failed」、基準の木にないプログラムは「no-base」。手書き MIR (`bench/*/mir*`) と `bench/ffi` (C のドライバが要る。`bench/ffi/run.sh` がある) は測らない。
+     - `bench/<name>/llvm.keep` があれば、この木の LLVM の IR を成果物の `ir/` に残す。`cirka build --emit=llvm` が書くもの (`<label>.ll`) と、ドライバの `-O2` のフラグ (`llvm_opt_args`: `-O3` と順を保つ縮約) で clang が最適化した後のもの (`<label>.opt.ll`) である。測る区間の中身を IR で確かめるため (`bench/sprites`: スプライトを作る計算が、時計の 1 回目と 2 回目の読みの間にあること。22 §8 の 9)。残せなくても失敗にはせず、ログの行で知らせる。
   4. 2 つの実行ファイルを 1 回ずつ動かし、終了コードと標準出力を比べる。違えば「mismatch」とし、時間は測らない。
      - `bench/<name>/expect` があれば、標準出力がそのファイルと同じでなければ「mismatch」とする (引数に依らない出力を持つ題材。`bench/sprites`。FEAT-0338 U1b、22 §8 の 9)。
      - プログラムが標準エラーに出した `bench: ` で始まる行は、木ごとにログに書く (題材自身の測定。`bench/sprites` の 1 フレームの CPU の時間。標準出力に時間を入れると 2 つの木の出力が違って失敗になるため)。
