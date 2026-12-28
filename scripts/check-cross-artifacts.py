@@ -26,8 +26,8 @@ windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
 manifest.tsv whose lines name files that exist, and every .exe under
 DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
-bcrypt and the other system DLLs are fine. Each game's CUI app, bin/<game>_cui.exe
-(CUI_GAMES: FEAT-0338), must be there, and is checked the same way. DIR/tests-win/gui/ (FEAT-0335,
+bcrypt and the other system DLLs are fine. Each game's CUI app, bin/<game>_cui.exe and
+bin/<game>_cui-debug.exe (CUI_GAMES: FEAT-0338), must be there, and is checked the same way. DIR/tests-win/gui/ (FEAT-0335,
 the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
 gui_audio_tone.exe, each checked the same way, and solitaire_sdl.exe (FEAT-0338,
 apps/games-core/solitaire/gui/sdl, which imports SDL3.dll and vulkan-1.dll and, from
@@ -122,10 +122,12 @@ GUI_REQUIRED_DLLS = {
 # vulkan.lib as the samples, so checked the same way. Only their imports are
 # checked: the Windows window is not (22 section 10).
 GUI_GAMES = ("solitaire_sdl",)
-# The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` of
-# build-win-tests.sh, one for each apps/games-core/*/cui (tests/cross_build.rs
-# compares this list with the directories). Each is a console PE like the other
-# bin/*.exe, and a missing one is an error, not a smaller test set.
+# The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` (release
+# runtime) and `bin/<game>_cui-debug.exe` (debug runtime, the one with the leak
+# check) of build-win-tests.sh, for each apps/games-core/*/cui
+# (tests/cross_build.rs compares this list with the directories). Each is a
+# console PE like the other bin/*.exe, and a missing one is an error, not a
+# smaller test set.
 CUI_GAMES = ("solitaire", "chess", "dungeon", "mahjong")
 GUI_DLL = "SDL3.dll"
 VULKAN_DLL = "vulkan-1.dll"
@@ -940,10 +942,11 @@ def check_tests(root):
     if not exes:
         results.append((bin_dir, "no .exe", None))
     for game in CUI_GAMES:
-        if f"{game}_cui.exe" not in exes:
-            results.append(
-                (os.path.join(bin_dir, f"{game}_cui.exe"), "missing (the CUI app of a game of apps/games-core, FEAT-0338)", None)
-            )
+        for exe in (f"{game}_cui.exe", f"{game}_cui-debug.exe"):
+            if exe not in exes:
+                results.append(
+                    (os.path.join(bin_dir, exe), "missing (the CUI app of a game of apps/games-core, FEAT-0338)", None)
+                )
     for name in exes:
         path = os.path.join(bin_dir, name)
         try:

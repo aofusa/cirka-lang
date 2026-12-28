@@ -2970,16 +2970,19 @@ fn write_gui_samples(tests: &Path) {
     write_cui_exes(tests);
 }
 
-/// The CUI apps of the games (FEAT-0338): `bin/<game>_cui.exe`, each a console
-/// PE with no import but KERNEL32.
+/// The CUI apps of the games (FEAT-0338): `bin/<game>_cui.exe` (release
+/// runtime) and `bin/<game>_cui-debug.exe`, each a console PE with no import
+/// but KERNEL32.
 fn write_cui_exes(tests: &Path) {
     std::fs::create_dir_all(tests.join("bin")).unwrap();
     for game in ["solitaire", "chess", "dungeon", "mahjong"] {
-        std::fs::write(
-            tests.join(format!("bin/{game}_cui.exe")),
-            pe(0x8664, 3, &["KERNEL32.dll"]),
-        )
-        .unwrap();
+        for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            std::fs::write(
+                tests.join("bin").join(exe),
+                pe(0x8664, 3, &["KERNEL32.dll"]),
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -3436,9 +3439,9 @@ fn the_checker_checks_the_windows_gui_samples() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` of each
-/// `apps/games-core/*/cui` must be there, and is checked like every
-/// `bin/*.exe` (a console PE, no C runtime DLL).
+/// The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` and
+/// `bin/<game>_cui-debug.exe` of each `apps/games-core/*/cui` must be there,
+/// and are checked like every `bin/*.exe` (a console PE, no C runtime DLL).
 #[test]
 fn the_checker_requires_the_cui_apps_of_the_games() {
     // The checker's list is the list of the projects.
@@ -3482,28 +3485,33 @@ fn the_checker_requires_the_cui_apps_of_the_games() {
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 0, "{out}");
     for game in &games {
-        assert!(out.contains(&format!("{game}_cui.exe")), "{game}: {out}");
+        for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            assert!(out.contains(&exe), "{exe}: {out}");
+        }
     }
-    // A missing one fails, naming the file.
+    // A missing one, release or debug, fails, naming the file.
     for game in &games {
-        let exe = t.join(format!("bin/{game}_cui.exe"));
-        let bytes = std::fs::read(&exe).unwrap();
-        std::fs::remove_file(&exe).unwrap();
-        let (code, out) = check("windows", &d, &["--tests"]);
-        assert_eq!(code, 1, "{game}: {out}");
-        assert!(
-            out.contains(&format!("{game}_cui.exe")) && out.contains("missing"),
-            "{game}: {out}"
-        );
-        std::fs::write(&exe, bytes).unwrap();
+        for name in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            let exe = t.join("bin").join(&name);
+            let bytes = std::fs::read(&exe).unwrap();
+            std::fs::remove_file(&exe).unwrap();
+            let (code, out) = check("windows", &d, &["--tests"]);
+            assert_eq!(code, 1, "{name}: {out}");
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(&name) && l.contains("missing")),
+                "{name}: {out}"
+            );
+            std::fs::write(&exe, bytes).unwrap();
+        }
     }
     // One that imports a C runtime DLL, or is not a console program, fails.
-    let exe = t.join("bin/chess_cui.exe");
+    let exe = t.join("bin/chess_cui-debug.exe");
     std::fs::write(&exe, pe(0x8664, 3, &["KERNEL32.dll", "VCRUNTIME140.dll"])).unwrap();
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("chess_cui.exe") && out.contains("VCRUNTIME140.dll"),
+        out.contains("chess_cui-debug.exe") && out.contains("VCRUNTIME140.dll"),
         "{out}"
     );
     std::fs::write(&exe, pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
@@ -3644,9 +3652,11 @@ fn cui_projects() -> Vec<String> {
 
 /// `build-win-tests.sh` builds the CUI app of every game (FEAT-0338, U1b-4):
 /// it finds the projects `apps/games-core/*/cui` (no list of games), builds
-/// each as `bin/<game>_cui.exe` with the release runtime, writes the manifest
-/// lines of its cases with `win-cui-manifest.sh`, and a failure of either
-/// fails the script.
+/// each twice, as `bin/<game>_cui.exe` (release runtime) and
+/// `bin/<game>_cui-debug.exe` (debug runtime, the one with the leak check),
+/// writes the manifest lines of its cases for each with `win-cui-manifest.sh`,
+/// counts the manifest of the game as a whole, and a failure of any fails the
+/// script.
 #[test]
 fn the_windows_test_script_builds_every_cui_app_of_the_games() {
     let script = read("scripts/build-win-tests.sh");
@@ -3654,11 +3664,15 @@ fn the_windows_test_script_builds_every_cui_app_of_the_games() {
         "for game_dir in apps/games-core/*/cui; do",
         "[ -f \"$game_dir/cirka.toml\" ] || continue",
         "game=$(basename \"$(dirname \"$game_dir\")\")_cui",
-        "args=(build \"--target=$triple\" --runtime=release \"--build-dir=$work/$game\"",
-        "-o \"$out/bin/$game.exe\")",
-        "bash scripts/win-cui-manifest.sh \"$game\" \"$game_dir/tests/cases\" \"$out\"",
-        "failed+=(\"$game cases\")",
-        "failed+=(\"$game\")",
+        "for runtime in release debug; do",
+        "[ \"$runtime\" = release ] || exe=\"$game-debug\"",
+        "args=(build \"--target=$triple\" \"--runtime=$runtime\" \"--build-dir=$work/$exe\"",
+        "-o \"$out/bin/$exe.exe\")",
+        "bash scripts/win-cui-manifest.sh \"$exe\" \"$game_dir/tests/cases\" \"$out\"",
+        "failed+=(\"$exe cases\")",
+        "failed+=(\"$exe\")",
+        "bash scripts/win-cui-manifest.sh --check \"$game\" \"$game_dir/tests/cases\" \"$out\"",
+        "failed+=(\"$game manifest\")",
         "no apps/games-core/*/cui project",
     ] {
         assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
@@ -3700,6 +3714,22 @@ fn the_windows_test_script_builds_every_cui_app_of_the_games() {
 fn cui_manifest(name: &str, cases: &Path, out: &Path) -> (i32, String) {
     let r = Command::new("bash")
         .arg(root().join("scripts/win-cui-manifest.sh"))
+        .arg(name)
+        .arg(cases)
+        .arg(out)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// Runs `scripts/win-cui-manifest.sh --check NAME CASES OUT`: status, stderr.
+fn cui_check(name: &str, cases: &Path, out: &Path) -> (i32, String) {
+    let r = Command::new("bash")
+        .arg(root().join("scripts/win-cui-manifest.sh"))
+        .arg("--check")
         .arg(name)
         .arg(cases)
         .arg(out)
@@ -3861,8 +3891,14 @@ fn the_cui_manifest_of_the_games_covers_every_case() {
         assert!(!names.is_empty(), "{game}: no cases");
         let out = fresh("cui-real");
         std::fs::write(out.join("manifest.tsv"), "").unwrap();
-        let name = format!("{game}_cui");
-        let (code, log) = cui_manifest(&name, &cases, &out);
+        // Both runtimes, into one manifest, as build-win-tests.sh does.
+        let release = format!("{game}_cui");
+        let debug = format!("{game}_cui-debug");
+        for name in [&release, &debug] {
+            let (code, log) = cui_manifest(name, &cases, &out);
+            assert_eq!(code, 0, "{game}: {log}");
+        }
+        let (code, log) = cui_check(&release, &cases, &out);
         assert_eq!(code, 0, "{game}: {log}");
         let manifest = std::fs::read_to_string(out.join("manifest.tsv")).unwrap();
         let lines: Vec<Vec<&str>> = manifest
@@ -3870,46 +3906,160 @@ fn the_cui_manifest_of_the_games_covers_every_case() {
             .filter(|l| !l.starts_with('#'))
             .map(|l| l.split('\t').collect())
             .collect();
-        let skipped = manifest
-            .lines()
-            .filter(|l| l.starts_with(&format!("# skipped {name}-")))
-            .count();
-        assert_eq!(lines.len() + skipped, names.len(), "{game}\n{manifest}");
-        for case in &names {
-            let base = cases.join(case);
-            let Some(cols) = lines.iter().find(|c| c[0] == format!("{name}-{case}")) else {
-                // Left out: the manifest says why.
-                assert!(
-                    manifest.contains(&format!("# skipped {name}-{case}: ")),
-                    "{game}/{case}"
+        for name in [&release, &debug] {
+            // The lines of this runtime: by the executable, not by a prefix of
+            // the name (`<game>_cui-` also starts the debug names).
+            let mine: Vec<&Vec<&str>> = lines
+                .iter()
+                .filter(|c| c[1] == format!("bin/{name}.exe"))
+                .collect();
+            let skipped = names
+                .iter()
+                .filter(|c| manifest.contains(&format!("\n# skipped {name}-{c}: ")))
+                .count();
+            assert_eq!(mine.len() + skipped, names.len(), "{name}\n{manifest}");
+            for case in &names {
+                let base = cases.join(case);
+                let Some(cols) = mine.iter().find(|c| c[0] == format!("{name}-{case}")) else {
+                    // Left out: the manifest says why.
+                    assert!(
+                        manifest.contains(&format!("\n# skipped {name}-{case}: ")),
+                        "{name}/{case}"
+                    );
+                    continue;
+                };
+                assert_eq!(cols.len(), 6, "{name}/{case}");
+                let stdout = std::fs::read(base.with_extension("stdout")).unwrap_or_default();
+                assert_eq!(
+                    std::fs::read(out.join(cols[2])).unwrap(),
+                    stdout,
+                    "{name}/{case}: expected stdout"
                 );
-                continue;
-            };
-            assert_eq!(cols.len(), 6, "{game}/{case}");
-            assert_eq!(cols[1], format!("bin/{name}.exe"));
-            let stdout = std::fs::read(base.with_extension("stdout")).unwrap_or_default();
-            assert_eq!(
-                std::fs::read(out.join(cols[2])).unwrap(),
-                stdout,
-                "{game}/{case}: expected stdout"
-            );
-            let code = std::fs::read_to_string(base.with_extension("exitcode"))
-                .map(|t| t.trim().to_string())
-                .unwrap_or_else(|_| "0".to_string());
-            assert_eq!(cols[3], code, "{game}/{case}: exit code");
-            assert_eq!(
-                cols[4] == "-",
-                !base.with_extension("stdin").exists(),
-                "{game}/{case}: stdin"
-            );
-            let args = std::fs::read_to_string(base.with_extension("args")).unwrap();
-            let want = if args.is_empty() {
-                "-".to_string()
-            } else {
-                args.trim_end_matches('\n').replace('\n', " ")
-            };
-            assert_eq!(cols[5], want, "{game}/{case}: arguments");
+                let code = std::fs::read_to_string(base.with_extension("exitcode"))
+                    .map(|t| t.trim().to_string())
+                    .unwrap_or_else(|_| "0".to_string());
+                assert_eq!(cols[3], code, "{name}/{case}: exit code");
+                assert_eq!(
+                    cols[4] == "-",
+                    !base.with_extension("stdin").exists(),
+                    "{name}/{case}: stdin"
+                );
+                let args = std::fs::read_to_string(base.with_extension("args")).unwrap();
+                let want = if args.is_empty() {
+                    "-".to_string()
+                } else {
+                    args.trim_end_matches('\n').replace('\n', " ")
+                };
+                assert_eq!(cols[5], want, "{name}/{case}: arguments");
+            }
         }
+        // Every test name is there once: the release and the debug names
+        // never meet.
+        let mut firsts: Vec<&str> = lines.iter().map(|c| c[0]).collect();
+        let total = firsts.len();
+        firsts.sort();
+        firsts.dedup();
+        assert_eq!(firsts.len(), total, "{game}: a name twice");
+    }
+}
+
+/// The count of the manifest as a whole, for the two runtimes of an app
+/// (`win-cui-manifest.sh --check`): the lines named `<game>_cui-<case>`, those
+/// named `<game>_cui-debug-<case>` and the `# skipped` lines of either add up to
+/// twice the cases, each name matched exactly (the prefix `<game>_cui-` alone
+/// also matches the debug names). A missing line, a name twice and a skipped
+/// line gone all fail; a case named `debug-...` is refused.
+#[test]
+fn the_cui_manifest_is_counted_for_both_runtimes() {
+    let cases = fresh("cui-both-cases");
+    let out = fresh("cui-both-out");
+    for (file, text) in [
+        ("a.args", "--x\n"),
+        ("b.args", ""),
+        ("c.args", ""),
+        ("c.environ", "A=1\n"),
+    ] {
+        std::fs::write(cases.join(file), text).unwrap();
+    }
+    let manifest = out.join("manifest.tsv");
+    std::fs::write(
+        &manifest,
+        "# name\texecutable\tstdout\texitcode\tstdin\targs\n",
+    )
+    .unwrap();
+    for name in ["fake_cui", "fake_cui-debug"] {
+        let (code, log) = cui_manifest(name, &cases, &out);
+        assert_eq!(code, 0, "{name}: {log}");
+    }
+    let whole = std::fs::read_to_string(&manifest).unwrap();
+    let want = "\
+# name\texecutable\tstdout\texitcode\tstdin\targs
+fake_cui-a\tbin/fake_cui.exe\texpected/fake_cui-a.stdout\t0\t-\t--x
+fake_cui-b\tbin/fake_cui.exe\texpected/fake_cui-b.stdout\t0\t-\t-
+# skipped fake_cui-c: has an .environ (the runner gives no per-case variables)
+fake_cui-debug-a\tbin/fake_cui-debug.exe\texpected/fake_cui-debug-a.stdout\t0\t-\t--x
+fake_cui-debug-b\tbin/fake_cui-debug.exe\texpected/fake_cui-debug-b.stdout\t0\t-\t-
+# skipped fake_cui-debug-c: has an .environ (the runner gives no per-case variables)
+";
+    // The two runs are appended one after the other: sort the lines to compare.
+    let sorted = |t: &str| {
+        let mut v: Vec<String> = t.lines().map(str::to_string).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(&whole), sorted(want));
+    let (code, log) = cui_check("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("3 cases, 2 runtimes: 6 of the 6 names once, 6 entries"),
+        "{log}"
+    );
+    // Each of these breaks the count: a debug line gone, a release line gone,
+    // a skipped line gone, a line twice, and the debug run missing.
+    let without = |prefix: &str| {
+        whole
+            .lines()
+            .filter(|l| !l.starts_with(prefix))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    };
+    let twice =
+        format!("{whole}fake_cui-b\tbin/fake_cui.exe\texpected/fake_cui-b.stdout\t0\t-\t-\n");
+    for (broken, why) in [
+        (without("fake_cui-debug-a\t"), "a debug line gone"),
+        (without("fake_cui-b\t"), "a release line gone"),
+        (
+            without("# skipped fake_cui-debug-c: "),
+            "a skipped line gone",
+        ),
+        (twice, "a name twice"),
+        (without("fake_cui-debug-"), "no debug lines"),
+    ] {
+        std::fs::write(&manifest, &broken).unwrap();
+        let (code, log) = cui_check("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{why}: {log}");
+        assert!(
+            log.contains("do not add up to twice the 3 cases"),
+            "{why}: {log}"
+        );
+    }
+    // Another app's lines do not count for this one.
+    std::fs::write(
+        &manifest,
+        format!("{whole}other_cui-a\tbin/other_cui.exe\te\t0\t-\t-\n"),
+    )
+    .unwrap();
+    let (code, log) = cui_check("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    // A case whose name starts with `debug-` is refused, for either name.
+    std::fs::write(cases.join("debug-a.args"), "").unwrap();
+    for name in ["fake_cui", "fake_cui-debug"] {
+        let (code, log) = cui_manifest(name, &cases, &out);
+        assert_eq!(code, 1, "{name}: {log}");
+        assert!(
+            log.contains("must not start with `debug-`"),
+            "{name}: {log}"
+        );
     }
 }
 

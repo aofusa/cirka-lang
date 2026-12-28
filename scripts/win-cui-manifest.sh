@@ -27,6 +27,23 @@
 # column's "none") cannot be written: the case fails the script (after the
 # others are done), it is not left out. No case has such an argument today.
 #
+# The script is run twice for an app: for NAME `<game>_cui` (the release
+# runtime) and for `<game>_cui-debug` (the debug runtime, the one with the
+# leak check, as the apps harness runs its cases), into the same manifest.
+# The names `<game>_cui-<case>` and `<game>_cui-debug-<case>` cannot be the
+# same, so a case name that starts with `debug-` is refused (it could collide
+# with the debug run of another case).
+#
+#   scripts/win-cui-manifest.sh --check NAME CASES_DIR OUT
+#
+# The second form changes nothing: after both runs for NAME `<game>_cui` it
+# checks the manifest as a whole. Each case must be there once for `NAME` and
+# once for `NAME-debug`, as a line or a `# skipped` line, each name matched
+# exactly (the prefix `NAME-` alone also matches the debug names), and
+# nothing else of that set may be there (a name twice): the sum of the lines
+# and the skipped lines is twice the number of `<case>.args` files. A
+# mismatch fails.
+#
 # Windows compares only the standard output and the exit code. A case that
 # has a `<case>.stderr` is still run, but its standard error is not compared
 # by the runner (the parent compares it from results/).
@@ -39,13 +56,52 @@
 # `signal: ok` in `<case>.opts`, and a `${...}` placeholder in the arguments
 # or the expected output (the apps harness expands and collapses paths).
 # `timeout:` and `memcheck:` in `.opts` do not make a case differ: `timeout:`
-# above the runner's 60 s is noted in the log (the case is kept). Any other
+# above the runner's 60 s is noted in the log (the case is kept; measured in
+# CI's full run 52280359725, the longest valgrind run of a CUI case is 4.4 s and
+# every debug run takes 0.0 to 0.1 s, `dungeon/starve` 0.0 s and 1.9 s). Any other
 # `.opts` key fails the script, as the apps harness refuses it.
 #
 # At the end the script counts again, from the manifest it wrote: the lines
 # of the app plus its `# skipped` lines must equal the number of
 # `<case>.args` files; the number is never written here.
 set -euo pipefail
+
+if [ "${1:-}" = --check ]; then
+    name=${2:?usage: scripts/win-cui-manifest.sh --check NAME CASES_DIR OUT}
+    cases=${3:?usage: scripts/win-cui-manifest.sh --check NAME CASES_DIR OUT}
+    out=${4:?usage: scripts/win-cui-manifest.sh --check NAME CASES_DIR OUT}
+    names=$(mktemp)
+    trap 'rm -f "$names"' EXIT
+    n=0
+    while IFS= read -r argsfile; do
+        c=$(basename "$argsfile" .args)
+        printf '%s\n%s\n' "$name-$c" "$name-debug-$c" >>"$names"
+        n=$((n + 1))
+    done < <(find "$cases" -maxdepth 1 -type f -name '*.args' | LC_ALL=C sort)
+    want=$((2 * n))
+    # `ok` is the number of expected names that are there exactly once, `all`
+    # the number of entries (lines and skipped lines) with an expected name.
+    read -r ok all < <(awk -F'\t' '
+        NR == FNR { want[$0] = 1; next }
+        NF == 6 && ($1 in want) { seen[$1]++; next }
+        /^# skipped / {
+            t = $0
+            sub(/^# skipped /, "", t)
+            sub(/: .*/, "", t)
+            if (t in want) seen[t]++
+        }
+        END {
+            for (k in want) if (seen[k] == 1) ok++
+            for (k in seen) all += seen[k]
+            print ok + 0, all + 0
+        }' "$names" "$out/manifest.tsv")
+    echo "win-cui-manifest: $name: $n cases, 2 runtimes: $ok of the $want names once, $all entries" >&2
+    if [ "$ok" != "$want" ] || [ "$all" != "$want" ]; then
+        echo "win-cui-manifest: $name: the manifest lines, the debug lines and the skipped lines do not add up to twice the $n cases" >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 name=${1:?usage: scripts/win-cui-manifest.sh NAME CASES_DIR OUT}
 cases=${2:?usage: scripts/win-cui-manifest.sh NAME CASES_DIR OUT}
@@ -130,6 +186,12 @@ while IFS= read -r argsfile; do
         ;;
     esac
     base="$cases/$cname"
+    case "$cname" in debug-*)
+        echo "win-cui-manifest: $test_name: a case name must not start with \`debug-\` (it could collide with the debug run of a case)" >&2
+        failed+=("$test_name")
+        continue
+        ;;
+    esac
 
     # What the Windows runner cannot do.
     reason=""
@@ -202,9 +264,18 @@ while IFS= read -r argsfile; do
     kept=$((kept + 1))
 done < <(find "$cases" -maxdepth 1 -type f -name '*.args' | LC_ALL=C sort)
 
-# The count again, from the manifest: the cases of the app are all there.
-lines=$(awk -F'\t' -v p="$name-" 'substr($1, 1, length(p)) == p && NF == 6' "$manifest" | wc -l)
-skips=$(grep -c "^# skipped $name-" "$manifest" || true)
+# The count again, from the manifest: each case of the app is there, as a line
+# (its name in the first column, and no other app's) or as a `# skipped` line.
+lines=0
+skips=0
+while IFS= read -r argsfile; do
+    t="$name-$(basename "$argsfile" .args)"
+    if awk -F'\t' -v n="$t" '$1 == n && NF == 6 { found = 1 } END { exit !found }' "$manifest"; then
+        lines=$((lines + 1))
+    elif awk -v n="# skipped $t: " 'index($0, n) == 1 { found = 1 } END { exit !found }' "$manifest"; then
+        skips=$((skips + 1))
+    fi
+done < <(find "$cases" -maxdepth 1 -type f -name '*.args' | LC_ALL=C sort)
 cases_n=$(find "$cases" -maxdepth 1 -type f -name '*.args' | wc -l)
 echo "win-cui-manifest: $name: $cases_n cases: $lines in the manifest, $skips skipped" >&2
 if [ "$((lines + skips + ${#failed[@]}))" != "$cases_n" ] || [ "$total" != "$cases_n" ]; then

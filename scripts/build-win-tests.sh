@@ -33,11 +33,14 @@
 #                           starting with `#` are comments
 #   bin/<game>_cui.exe      the CUI app of each game under apps/games-core/*/cui
 #                           (solitaire, chess, dungeon, mahjong today; found,
-#                           not listed here), built with the release runtime
-#                           (FEAT-0338, 22-games-2d.md section 10, item 1: the
+#                           not listed here), built with the release runtime,
+#                           and bin/<game>_cui-debug.exe with the debug runtime
+#                           (the leak report is the debug runtime's; each case
+#                           runs on both) (FEAT-0338, 22-games-2d.md section 10, item 1: the
 #                           rules and the state print the same output on
 #                           Windows as on Linux). Each case of the app's
-#                           tests/cases/ is one manifest line, `<game>_cui-<case>`,
+#                           tests/cases/ is one manifest line for each runtime, `<game>_cui-<case>` and
+#                           `<game>_cui-debug-<case>`,
 #                           written by scripts/win-cui-manifest.sh (its header
 #                           says how a case becomes a line, which cases are
 #                           left out with a `# skipped` comment, and what
@@ -198,21 +201,34 @@ echo "==> gui/$game: $cirka ${args[*]} $game_dir"
 cp "$SDL3_DIR/lib/x64/SDL3.dll" "$gui/SDL3.dll"
 
 # The CUI app of each game (FEAT-0338, 22-games-2d.md section 10, item 1):
-# every project apps/games-core/*/cui, as bin/<game>_cui.exe with the release
-# runtime, and the manifest line of each of its cases. The games are found,
-# not listed: a new game's CUI app is built by being there.
+# every project apps/games-core/*/cui, built twice as the smoke programs are:
+# bin/<game>_cui.exe with the release runtime (the output of the optimised
+# code) and bin/<game>_cui-debug.exe with the debug runtime (the one with the
+# leak check, as the apps harness runs its cases), and the manifest line of
+# each case for each (names <game>_cui-<case> and <game>_cui-debug-<case>).
+# The games are found, not listed: a new game's CUI app is built by being
+# there. After both, the manifest is counted as a whole.
 cui=0
 for game_dir in apps/games-core/*/cui; do
     [ -f "$game_dir/cirka.toml" ] || continue
     game=$(basename "$(dirname "$game_dir")")_cui
     cui=$((cui + 1))
-    args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
-        -o "$out/bin/$game.exe")
-    echo "==> $game: $cirka ${args[*]} $game_dir"
-    if "$cirka" "${args[@]}" "$game_dir"; then
-        bash scripts/win-cui-manifest.sh "$game" "$game_dir/tests/cases" "$out" || failed+=("$game cases")
-    else
-        failed+=("$game")
+    built=1
+    for runtime in release debug; do
+        exe=$game
+        [ "$runtime" = release ] || exe="$game-debug"
+        args=(build "--target=$triple" "--runtime=$runtime" "--build-dir=$work/$exe"
+            -o "$out/bin/$exe.exe")
+        echo "==> $exe: $cirka ${args[*]} $game_dir"
+        if "$cirka" "${args[@]}" "$game_dir"; then
+            bash scripts/win-cui-manifest.sh "$exe" "$game_dir/tests/cases" "$out" || failed+=("$exe cases")
+        else
+            failed+=("$exe")
+            built=0
+        fi
+    done
+    if [ "$built" = 1 ]; then
+        bash scripts/win-cui-manifest.sh --check "$game" "$game_dir/tests/cases" "$out" || failed+=("$game manifest")
     fi
 done
 if [ "$cui" = 0 ]; then
