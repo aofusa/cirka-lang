@@ -1,0 +1,58 @@
+# FEAT-0347: Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256)
+
+- 状態: todo
+- トラック: 第二段階
+- マイルストーン: P2
+- 優先度: P1
+- 依存: FEAT-0346, FEAT-0345, FEAT-0350 (D1)・FEAT-0351 (D2)・FEAT-0352 (D3)・FEAT-0353 (D4)・FEAT-0354 (D5 の確認。うまくいかなくても公開は止めない)
+- 設計: [23-distribution.md](../../design/23-distribution.md) §6・§8・§10 (ADR-405・406・408)
+
+## 概要
+
+`cirkalang-v0.x.y` のタグの push で、linux x86_64・windows x86_64・macos universal の `cirka` のアーカイブ (標準ライブラリ・ランタイム・clang と lld・ライセンス・例題を含む) と、それぞれの SHA-256 を作り、公開の前の検査を通ったものだけを GitHub の Release に付ける。`cirka`・標準ライブラリ・ランタイムは FEAT-0348 の 2 つのイメージ (軽い・クロス) と同じ 1 回のビルドから取る。**この実装は公開しない。公開はレビューとタグのあとに所有者が許したときだけ** (下の「公開」)。
+
+## 作業内容
+
+- [ ] `.github/workflows/release.yml` (`plan`・`products`・`archives`・`image-build` への受け渡し・`scan`・`test`・`publish-release`)。`workflow_dispatch` (公開しない) も。環境 `release` を使い、必須の承認者は置かない
+- [ ] `dist/pins.toml` (llvm-mingw のリリース・mingw-w64 の部品・Open SDK (リリース `c5f472a`・コミット・`MacOSX11.3-open-sdk-c5f472a.tar.xz` の URL・バイト数・SHA-256 `a9b04233…e038`)・取得するファイルの URL・バイト数・SHA-256)、`dist/manifest.txt` (許すパス)、`dist/external.files.sha256` (SHA-256 で固定した外部のファイルのパスとハッシュ)、`dist/open-sdk.files.sha256` (配布物の木。D4 が作る)
+- [ ] `scripts/dist-archive.sh` (3 つのアーカイブの組み立て、LLVM の道具と共有ライブラリの取り出し、`lib_roots()` からの標準ライブラリのディレクトリの取得、SHA-256 と `SHA256SUMS`)
+- [ ] Open SDK の組み込み (固定した配布物の SHA-256 の確認・展開・`lib/cirka/sysroot/macos/`)、`share/licenses/open-sdk/` (SDK の `usr/share/licenses/open-sdk/` とリポジトリの `LICENSE`) と `SOURCE-OFFER.txt` (リポジトリのコミット・`data/manifests/` の固定・LLVM と Swift と xz のタグ。配布を続ける間と最後の配布から 12 か月、入手先が使えることの確認)
+- [ ] mingw-w64 の部品の組み込みと `share/licenses/mingw-w64/` (D2 がファイルごとに確かめた一覧に従う)
+- [ ] z3 の組み込み: 3 つの OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` と `share/licenses/z3/` に置く。Linux のものが glibc 2.35 を超えるなら、`ubuntu:22.04` の上でビルドしたものを使う (23 §8.3)。版は 23 §8.3 の規則で 1 つに決め (第一の候補は開発用イメージと同じ版)、イメージ (FEAT-0348) も同じ z3 を使う。libclang は入れない
+- [ ] `scripts/dist-scan.py` (許す一覧・入れないファイル・ローカルのパスとホストの情報 (私たちが作ったファイルだけ。SHA-256 で固定した外部のファイルはハッシュで調べる)・Microsoft と Apple のファイル (名前とハッシュ。Open SDK の一覧を先に許し、一覧にないものだけをハッシュで拒む)・`.lib`・`.a` のメンバーと PE の中身・秘密の形・ライセンス文・ELF の `GLIBC_2.x` の最大)
+- [ ] ライセンス文の収集 (`share/licenses/`)、README (下限の glibc・隔離の属性・SmartScreen を含む)、例題
+- [ ] 版の確認 (タグ・`Cargo.toml`・`CHANGELOG.md`・`cirka --version`) と、`latest` を動かすかの判定 (既存の Release の最高の版か)
+- [ ] 試験 (`misc`): `plan` の入出力、アーカイブの配置、スキャンの失敗の例、ワークフローの権限と固定の検査
+
+## 受け入れ条件
+
+- [ ] `plan` が、`cirkalang-v0.0.3`・`cirkalang-v0.1.1`・`cirkalang-v0.7.12` を通し、`cirkalang-v1.0.0`・`cirkalang-v0.0.x`・`cirkalang-v0.01.2`・版が `Cargo.toml` や `CHANGELOG.md` と違うタグを拒む (試験)
+- [ ] `plan` が、既存の Release より低い版では `latest` を動かさない、と判定する (試験: 既存の版の集合を与えて、高い版・低い版・同じ版で判定が変わる)
+- [ ] `release.yml` の権限が、全体で `contents: read`、`contents: write` は `publish-release` の 1 ジョブだけであり、`packages: write` を持つのは FEAT-0348 の公開のジョブだけである (試験が YAML を読んで確かめる)
+- [ ] `release.yml` の `uses:` がすべて 40 桁の SHA で固定され、`actions/checkout`・`actions/upload-artifact`・`actions/download-artifact` 以外がない (試験)
+- [ ] 公開の 2 つのジョブが `scan`・`test` に依存し、環境 `release` を指し、`push` のタグのときだけ動く。必須の承認者を前提にしない。`workflow_dispatch` は何も公開しない (試験)
+- [ ] 3 つのアーカイブが `cirka-<版>-<os>-<arch>.{tar.xz,zip}` (macOS は `macos-universal`) の名前と、23 §8.2・§8.3 の配置で作られ、各 `.sha256` と `SHA256SUMS` が `sha256sum -c` で通る (`workflow_dispatch` の実行と配置の試験)
+- [ ] 各アーカイブの `lib/cirkalang/` の直下のディレクトリの集合が `crates/cirka/src/lib.rs` の `lib_roots()` と等しい (試験。手で書いた一覧を使わない)
+- [ ] 各アーカイブが持つランタイムが 23 §8.3 の表のとおり (Linux は 4 つの triple、Windows は windows だけ、macOS は 2 つの macos だけ)
+- [ ] 展開した Linux のアーカイブで、環境変数なしに hello と例題が linux・windows・macos 向けにビルドでき、linux 向けは実行できる。`ubuntu:22.04` と `debian:12` のコンテナの上で `cirka --version` と hello のビルドと実行が通る
+- [ ] 3 つのアーカイブに z3 があり、展開した Linux のアーカイブで、証明を使う例題が環境変数なしに検証される (`ubuntu:22.04` と `debian:12` の上でも)。Linux の z3 の `GLIBC_2.x` の最大が 2.35 以下 (`dist-scan.py`)
+- [ ] 公開の前に、配る z3 そのもの (3 つのアーカイブとイメージで同じ版) で、証明の試験 `cirkalang-verify-pass` と `cirkalang-verify-fail` を全部流し、期待と同じになる (`CIRKA_VERIFY_RLIMIT` は開発用と同じ値)。開発用と違う版を選んだときは、開発用イメージもそろえるかを決めて、メモに書く
+- [ ] 展開した macOS・Windows のアーカイブで、環境変数なしに、`cirka --version` と、自分の OS 向けの hello のビルドが動く (hosted のランナーまたは今の遠隔の手順。CI の条件にしない)
+- [ ] `dist-scan.py` が、`.env`・`/home/<名前>`・Microsoft の `libcmt.lib` 相当・Microsoft の CRT のオブジェクトを含む `.lib`・Apple の SDK のファイル (Open SDK の一覧にないもの。一覧と同じ名前でハッシュが違うもの。Apple の SDK と同じバイト列で一覧にないもの)・許す一覧にないファイル・ライセンス文の不足・`GLIBC_2.36` を要る ELF を入れたダミーの木を拒み、Open SDK の木そのものと正しい木を通す (試験。Apple・Microsoft のファイルの代わりに、試験が作るダミーを使う)
+- [ ] SHA-256 で固定した外部のファイルが、`/home/runner/…` のような文字列や IPv4 に見える版の番号を含んでも、文字列の検査で落ちず、ハッシュの不一致でだけ落ちる (試験)
+- [ ] Open SDK の組み込みで、固定した SHA-256 と違う配布物を拒み、`SOURCE-OFFER.txt` とライセンス文が欠けた木を `dist-scan.py` が拒む (試験)
+- [ ] アーカイブの大きさと、LLVM の道具の閉包・`lld-link` と `ld64.lld` の代わりが得られるかの結果が記録されている (23 §14 の要確認)
+- [ ] テストを追加し `scripts/ci.sh` が通る
+
+## 公開 (このチケットの完了の条件ではない。レビューのあと、所有者の許可が要る)
+
+- [ ] FEAT-0347・FEAT-0348 のレビューが通った
+- [ ] 環境 `release` を、設定できれば `cirkalang-v*` のタグに限った (所有者の設定。必須の承認者は置かない)
+- [ ] 所有者が許したタグを push した (タグは AGENTS.md の運用に従う)
+- [ ] Release ができ、SHA-256 を取り直して確かめた
+
+## メモ
+
+- Release を作ることは、これまでの運用 (タグだけ) と違う。所有者の 2026-12-28 の指示による。歯止めは所有者が許したタグの push (承認者を置く環境の承認は求めない)。
+- Windows は mingw-w64 (UCRT)。Microsoft の SDK も CRT も使わないので、配布のビルドに xwin はない。公開する `cirka.exe` は gnullvm で作る (D2)。
+- 「不明」(23 §14 の 1〜6) は、公開の前に所有者が確かめる。特に APSL 2.0 の義務 (4)・Open SDK の言明の確認 (3)・mingw-w64 の部品のライセンス (6) は、D4・D2 の結果とともに報告する。

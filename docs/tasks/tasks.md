@@ -411,7 +411,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | done | P1 | 0333 |
 | [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | done | P1 | 0332, 0290, 1043 |
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | done | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
-| [FEAT-0337](features/FEAT-0337-games-2d-design.md) | Phase 5 の節 (11-roadmap.md) と 2D のゲームの設計書 (`22-games-2d.md`) (Phase 5A U0) | in-progress | P1 | 0335, 0336 |
+| [FEAT-0337](features/FEAT-0337-games-2d-design.md) | Phase 5 の節 (11-roadmap.md) と 2D のゲームの設計書 (`22-games-2d.md`) (Phase 5A U0) | done | P1 | 0335, 0336 |
 | [FEAT-0338](features/FEAT-0338-games-common-and-solitaire-gui.md) | ゲームの共通の層 (`lib/cirkalang/game/`) とソリティアの GUI (Phase 5A U1a・U1b) | in-progress | P1 | 0337, 0335, 0324 |
 | [FEAT-0339](features/FEAT-0339-chess-gui.md) | チェスの GUI (Phase 5A U2) | todo | P1 | 0338, 0322 |
 | [FEAT-0340](features/FEAT-0340-shooter-fixed-screen.md) | 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3) | todo | P1 | 0338 |
@@ -420,6 +420,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | todo | P1 | 0340, 0338 |
 | [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
+| [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
+| [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
+| [FEAT-0348](features/FEAT-0348-distribution-image.md) | 配布のイメージ (linux・windows・macos 向けにクロスビルドできる 1 つの Docker イメージ) | todo | P1 | 0346, 0347, 0350, 0351, 0352, 0353 |
+| [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7: Rust のコードをすべて CirkaLang に移す (親チケット) | todo | P1 | 0346, 0348 |
+| [FEAT-0350](features/FEAT-0350-dist-driver-layout.md) | 配布 D1: インストール後の配置の探し方と LLVM の道具 | todo | P1 | 0346, 0345 |
+| [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | todo | P1 | 0346, 0345 |
+| [FEAT-0352](features/FEAT-0352-dist-macos-link.md) | 配布 D3: Linux から macOS へのリンク (Open SDK) | todo | P1 | 0346, 0345 |
+| [FEAT-0353](features/FEAT-0353-dist-macos-real-mac.md) | 配布 D4: Open SDK でリンクしたプログラムを本物の Mac で確かめる | todo | P1 | 0352 |
+| [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | todo | P1 | 0346, 0345 |
+| [FEAT-0355](features/FEAT-0355-ci-windows-mingw.md) | CI の Windows のビルドを mingw-w64 にする (配布 D6) | todo | P2 | 0351 |
 
 ## バグチケット
 
@@ -588,7 +598,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0330](bugs/BUG-0330-mir-roundtrip-tests-bless-wrong-output.md) | MIR の入れ直しの試験が、bless の実行で期待出力を誤った値に書き換えて通る | done | minor | FEAT-0328 |
 | [BUG-0331](bugs/BUG-0331-windows-child-test-text-mode-stderr.md) | Windows で `dense::tests::an_error_ends_a_program_that_does_not_unwind` が落ちる (子の標準エラーがテキストモードのままで、改行が CRLF になる) | done | minor | FEAT-0328, FEAT-0335, FEAT-0054 |
 | [BUG-0332](bugs/BUG-0332-targets-sweep-fails-under-case-filter.md) | 対象ごとのオブジェクトの試験が、ケースの絞り込み (`ci-cases`) のもとで、絞り込む前の件数と比べて落ちる | done | minor | FEAT-0054, FEAT-1047 |
-| [BUG-0333](bugs/BUG-0333-gui-net-together-times-out-under-valgrind.md) | `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる | in-progress | minor | FEAT-0335, FEAT-1047 |
+| [BUG-0333](bugs/BUG-0333-gui-net-together-times-out-under-valgrind.md) | `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる | done | minor | FEAT-0335, FEAT-1047 |
 | [BUG-0334](bugs/BUG-0334-arm64-tailcc-overflow-area-cost-unmeasured.md) | macOS arm64 で、`tailcc` の溢れた引数をスレッドの領域に置く分の性能が計られていない | todo | minor | BUG-0329 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

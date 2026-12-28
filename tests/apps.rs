@@ -28,8 +28,8 @@
 //! found as projects).
 
 use cirka_testkit::{
-    Case, Header, Outcome, RunOutput, VALGRIND_ERROR_CODE, VALGRIND_OPTIONS, bless,
-    check_expect_with, exit_code, line_diff, repo_root, run_suite, save_failure, work_dir,
+    Case, Header, Outcome, RunOutput, VALGRIND_ERROR_CODE, bless, check_expect_with, exit_code,
+    line_diff, repo_root, run_suite, save_failure, work_dir,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1041,10 +1041,8 @@ fn crash_of(e: &Ended) -> Option<String> {
 
 /// A run of the release program under valgrind (memcheck, not quiet, so
 /// that the summary is printed even when the program dies by a signal).
-/// `--error-exitcode` makes a normal exit with errors fail too; the other
-/// options are the testkit's (`cirka_testkit::VALGRIND_OPTIONS`: no leak
-/// check, fair scheduling of threads). The shell raises the soft limit of
-/// open descriptors to the hard one first (see
+/// `--error-exitcode` makes a normal exit with errors fail too. The shell
+/// raises the soft limit of open descriptors to the hard one first (see
 /// `cirka_testkit::valgrind_command`).
 fn valgrind_run(exe: &Path) -> Command {
     let mut cmd = Command::new("sh");
@@ -1055,7 +1053,7 @@ fn valgrind_run(exe: &Path) -> Command {
     ])
     .arg(valgrind_bin())
     .arg(format!("--error-exitcode={VALGRIND_ERROR_CODE}"))
-    .args(VALGRIND_OPTIONS)
+    .arg("--leak-check=no")
     .arg(exe);
     cmd
 }

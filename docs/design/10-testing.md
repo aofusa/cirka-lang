@@ -560,7 +560,6 @@ AGENTS.md §7 は、実行テストのネイティブのプログラムが valgr
 
 - `ci-memcheck: 1`: 統合テストのジョブ (`test <バイナリ>` を動かすジョブ。`lint`・`unit`・`runtime` は含まない) が、`scripts/memcheck.sh` と同じ設定で動く。
   - 環境変数: `CIRKA_ALLOC=system`、`CIRKA_VALGRIND=1`、`CIRKA_TEST_CASE_TIMEOUT` は既定の 1800 秒の 10 倍 (18000 秒)。これらは計画の表 (`matrix` の `valgrind`) から該当のジョブにだけ付き、動かさないときは設定しない (空の値は `ci-docker.sh` が渡さない)。
-  - valgrind の設定は、`-q`・`--error-exitcode=97` と `cirka_testkit::VALGRIND_OPTIONS` の `--leak-check=no` (リークはランタイムの検査 `CIRKA_LEAK_CHECK=1` に任せる)・`--fair-sched=yes`。`tests/apps.rs` の memcheck も同じものを使う。valgrind は一度に 1 つのスレッドしか動かさず、既定の錠では、動き続けるスレッド (窓の描画のループなど) が長く順番を持ち続けることがある。`--fair-sched=yes` は、待っているスレッドに順に回す。memcheck が確かめる中身は変わらない (BUG-0333)。
   - ジョブの `timeout-minutes` は 10 倍にし、GitHub の上限の 360 分で止める。全ジョブを動かすと長いので、`ci-shards` で絞る。
   - `ci-mode: bless`・`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` とは一緒に指定できない (計画が拒む)。`ci-shards`・`ci-filter`・`ci-cases` とは組み合わせられる。
 - `ci-cases: <部分文字列>`: 統合テストのジョブの `CIRKA_TEST_FILTER` (ハーネスのケース名の絞り込み) に渡す。文字の種類は `ci-filter` と同じ。完全な実行ではないので、`report` の「各テスト関数がちょうど 1 つのジョブで動いた」照合は `ci-filter` のときと同じく行わない。名前に合うケースがジョブ全体で 1 つもなければ失敗にする (下の「何も走らなかった実行」)。

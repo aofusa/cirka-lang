@@ -1,0 +1,603 @@
+# 23. 配布 (Release のアーカイブと Docker イメージ)
+
+`cirkalang-v*` のタグを push すると GitHub の Release に OS ごとの `cirka` のアーカイブを付け、同じ成果物から作った Docker イメージを GHCR に置く。
+利用者がすぐに試せることが目的である。イメージは 2 つ: **軽いイメージ** (cirka のコンパイラだけ。linux 向けにコンパイルして、できた実行ファイルをコンテナの中で動かせる) と、**クロスイメージ** (1 つで linux・windows・macos 向けにビルドできる。大きい)。
+設計は FEAT-0346、Release のワークフローは FEAT-0347、イメージは FEAT-0348。設計判断は [00-overview.md](00-overview.md) の ADR-401〜ADR-409。
+
+この文書は設計だけで、何も公開しない。公開は、配布の単位がレビューを通り、試験と検査が通り、所有者が許したタグが push されたときに限る (§10.6)。
+
+## 1. 今の状態 (調べたこと)
+
+### 1.1 リンク
+
+`cirka` は LLVM IR をテキストで書き、外部の道具で機械語にしてリンクする (07-backend.md §4、`crates/cirka-driver/src/native.rs`)。
+
+- 呼ぶ道具は `Config` の `clang` (`CIRKA_CLANG`)・`opt`・`llc`・`ar`・`objcopy`・`nm` と、SMT の `z3` (`CIRKA_Z3`)。
+  - 実行ファイルは `clang` 1 つでコンパイルとリンクをする。`opt`・`llc` はテストと診断だけ。ライブラリ (`staticlib`・`cdylib`) は `llvm-ar`・`llvm-nm`・`llvm-objcopy` も使う。
+  - `bindgen` は共有ライブラリの libclang を読み込む (`CIRKA_LIBCLANG`)。
+- 生成した IR は **clang と同じ LLVM の版でなければ読めない** (ADR-110、`CIRKA_LLVM_VERSION`。今は 23)。利用者の PATH の古い clang は使えない。配布が clang を含める最大の理由である。
+- Linux (`x86_64-unknown-linux-gnu`): `clang -O3 out.ll -lm libcirka_rt.a -lm -lpthread -Wl,--gc-sections`。システムの glibc と、clang が GCC の導入先から見つける `crtbeginS.o`・`libgcc` を使う。
+- macOS: `clang --target=<arm64|x86_64>-apple-macosx11.0.0 … -Wl,-dead_strip`。**その Mac の上でだけ** リンクできる。Linux からのリンクは今は誤り (`pipeline::check_linkable`、ADR-262)。
+- Windows (`x86_64-pc-windows-msvc`): Linux の上で `clang -fuse-ld=lld` (lld-link) が、静的な CRT (`libcmt`・`libvcruntime`・`libucrt`) と kernel32・bcrypt の import ライブラリにリンクする。`CIRKA_WINDOWS_SDK_DIR` (xwin の配置) がなければ誤り (ADR-283、07-backend.md §4.2)。
+
+### 1.2 クロスビルド (今の CI)
+
+- `cirka`・`achc` の Windows 版は `docker/Dockerfile.windows` (cargo-xwin)、macOS 版は `docker/Dockerfile.macos` (cargo-zigbuild、universal2) で作る。`scripts/build-cross.sh` が `docker build --target artifact` と `docker cp` で取り出し、`scripts/check-cross-artifacts.py` が PE・Mach-O のヘッダ、import 表、コード署名を検査する。CI では `ci-cross:` の制御行があるときだけ動く (10-testing.md §6.3、ADR-252〜254、ADR-284、ADR-286)。
+- `--runtime` で、ランタイム (`rt/x86_64-pc-windows-msvc/cirka_rt.lib`、`rt/<mac の triple>/libcirka_rt.a`。release と debug) も作る。`--tests` で Windows のテストの実行ファイル `tests-win/` を作る。
+- **Microsoft の CRT と Windows SDK は xwin が `/xwin-cache` に取得する。今の CI は xwin を使い、その条件は §3 の最初の行のとおり、配布には向かない。成果物には SDK を入れない。** (配布のための Windows のビルドは §4 の別の仕組みにする。) macOS の SDK (`MacOSX11.3.sdk`) はベースイメージ `messense/cargo-zigbuild` に入っていて、zig のリンカが libSystem の stub を読むのに使う。これも成果物に入れない。どちらの Dockerfile にも、その旨が書いてある。
+- SDL3 (zlib ライセンス) と MoltenVK (Apache-2.0) は、サイズと SHA-256 を固定して取得し、成果物の `sdl3/`・`moltenvk/` に入れている (Mac の GUI の試験のため)。
+- 通常の CI は `ci/**` ブランチの push だけで動く。タグを契機にするワークフローは今はない。
+
+### 1.3 ランタイムが Windows の CRT から何を使うか
+
+`cirka-runtime` は `no_std` の staticlib で、CRT の `/DEFAULTLIB` を書かない (07-backend.md §4.2)。ただし `sys/windows.rs` は **UCRT の関数を手で宣言して呼ぶ**。
+
+- UCRT: `_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`・`_open_osfhandle`・`_get_osfhandle`・`_setmode`・`_errno`・`_set_invalid_parameter_handler`・`memset` など。
+- Win32: `kernel32` と `bcrypt` (`#[link]`)。
+- 入口は CRT の `mainCRTStartup` で、ランタイムの C の `main` を呼ぶ。プログラムはランタイムが `CreateThread` で作る自分のスレッド (既定 512 MiB の予約) で走るので、PE のスタックの予約 (1 MiB) は効かない。
+- これらの UCRT の関数はどれも `ucrtbase.dll` が輸出する。**静的な CRT (`libucrt.lib`) である必要はなく、Windows 10・11 に標準の UCRT の DLL にリンクしてもよい。**
+- ランタイムは `+crt-static` で作る (`cfg(target_feature = "crt-static")`)。mingw-w64 で使うときの扱いは D2 が洗い出す (§4.3)。
+
+### 1.4 ファイルの探し方
+
+| もの | 今の探し方 | 配布のとき |
+|------|-----------|-----------|
+| 標準ライブラリ | `CIRKA_LIB_DIR` → `<cirka のある場所>/../lib/cirkalang` (`core/Prelude.cirka` があれば) → ソースの木 → チェックアウト (`crates/cirka/src/lib.rs` の `lib_dir`) | **そのまま使える** (インストール後の配置が既にある) |
+| ランタイム | `CIRKA_RUNTIME_DIR` (`libcirka_rt.a`、`debug/`、`pic/`、`pic-debug/`、`tsan/`。Windows は `<triple>/cirka_rt.lib`) → 実行ファイルの祖先の `target/rt/release/libcirka_rt.a` → ソースの木 | **インストール後の配置の探し方がない。D1 で足す** |
+| clang など | `CIRKA_CLANG` など (既定は PATH の `clang`・`llvm-ar`…) | **配置の探し方がない。D1 で足す** |
+| z3 | `CIRKA_Z3` (なければ検証しない) | D1 で足す |
+| Windows のライブラリ | `CIRKA_WINDOWS_SDK_DIR` (msvc の形。利用者が自分の SDK を持つとき) | これは **残す**。D2 が、同梱の mingw-w64 のライブラリ (`lib/cirka/sysroot/x86_64-w64-mingw32/`) の探し方を足す (§4) |
+
+目標は、**環境変数なしで** アーカイブを展開した場所とイメージの中で動くこと。順番は「環境変数 → インストール後の配置 → 今までの探し方」とし、今までの動きは変えない。
+
+### 1.5 バイナリに埋め込まれるパス
+
+`lib_dir` は `env!("CARGO_MANIFEST_DIR")` を使うので、ビルドした場所のパスが `cirka` に入る。クロスビルドは Docker の `/app` で行うので、入るのは `/app/...` だけである。
+公開の前の検査 (§10.5) は、`/app/` と `/work/` を既知の許す接頭辞とし、`/home/`・`/Users/`・`C:\Users\` を拒む。
+
+## 2. 方針 (ADR-401)
+
+- **同じ成果物。** `cirka`・標準ライブラリ・ランタイムは 1 回だけビルドし、アーカイブとイメージが同じものを取る。試験したものが公開される。
+- **今の Rust の `cirka` で作る。** Phase 7 が終わるまでの配布は今のコンパイラ (Stage 0) のビルドで、次のタグの前に出す。Phase 7 の最後に中身がセルフホストのビルドに替わる (§12)。
+- **Microsoft と Apple のファイルは配らない。** CRT・Windows SDK・Apple の SDK は、アーカイブにもイメージの層にも入れない。Windows は mingw-w64 (UCRT) でリンクし、利用者の受諾も取得も要らない (§4)。macOS は、出どころと各ファイルのライセンスが文書にある Open SDK (osxcross-open-sdk) を、コミットと SHA-256 で固定して同梱する (§5)。
+- **保守的に選ぶ。** 再配布してよいか不明なものは入れず、利用者が自分で用意する形 (または最後のリンクをその OS でする形) にし、目標 (イメージですぐ試せること) に何が足りなくなるかを書く。
+- **公開は最後の最後。** 配布の単位のレビュー・試験・公開の前の検査と、所有者が許したタグの push がそろったときだけ公開する (§10)。
+
+## 3. ライセンスの調査
+
+一次の資料を、**2026-12-28 に** 読んだ。読めなかったものと、読んでも決められなかったものは「不明」と書く。「不明」を「問題ない」と読み替えない。
+
+| 対象 | 読んだ URL (2026-12-28) | 読めたこと | 状態 |
+|------|--------------------------|-----------|------|
+| Visual Studio のビルドツールのライセンス (xwin が受諾を求める文書) | `https://go.microsoft.com/fwlink/?LinkId=2086102` → `https://visualstudio.microsoft.com/license-terms/mlt031519/` のページ (リンクされた docx `VS_2019_DiagnosticBuildTools_ENU.1033-2-1.docx`、SHA-256 `03c90f7595dd03827e3944af29c5647598a8ce3ef0c97d3e1f99342f73a786b1`)。**docx は私は読めず、査読者が 2026-12-28 に読んだ** | 査読者の記録による: 「Visual Studio Community・Professional・Enterprise と **併せてだけ** 使い、アプリを開発・試験する」。ビルドの機器では「そのソフトで開発したアプリを **コンパイル・ビルド・検証するためだけ**」に、自分が所有する・自分のために Azure に置かれた・自分に専用の機器で使う。してはならないこと: 「ソフトを **共有・公開・貸与しない**」「自分のアプリに **組み込んで他人に使わせない**」 | 査読者の読み (法的な判断ではない): 条件は Visual Studio と併せて使う前提で、Visual Studio を持たない人がすぐに試すことに合わない。静的な CRT を含む `cirka.exe` を公開してよい根拠も、この文書にはない。**よって Windows の既定は mingw-w64 にする** (§4)。xwin の同梱・取得の流れは作らない |
+| Windows SDK の使用許諾 | `https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools.MSIX/1.3.20250314.1/License` (「MICROSOFT WINDOWS SOFTWARE DEVELOPMENT KIT (SDK) FOR WINDOWS 10」、EULAID:WIN10SDK.RTM.AUG_2018。NuGet に載る版であり、xwin が取る版そのものではない) | 1.a「自分の機器に何部でもインストールして使ってよい。目的は、Microsoft の OS で動くプログラムを設計・開発・テストすること」。再配布してよいのは `REDIST.TXT` の一覧のコードで、`.lib` は「自分のプログラムとリンクした結果」だけ。「Microsoft の OS 以外で動かすために配布してはならない」。クロスコンパイルに触れる条文も、Windows 以外のホストを禁じる条文も **見つからなかった** | `.lib` を単体のファイルとして成果物・イメージの層に入れることは **できない**。**配布物は Microsoft のファイルを使わない** ので、この文書の設計には効かない。利用者が自分の SDK を `CIRKA_WINDOWS_SDK_DIR` で使うのは、その利用者の契約である |
+| xwin | `https://github.com/Jake-Shadle/xwin` (README、`src/main.rs`、`src/manifest.rs`、リリース API) | xwin 自体は MIT または Apache-2.0。受諾は `--accept-license` または `XWIN_ACCEPT_LICENSE=1`。受諾していなければ、上のビルドツールのライセンスの URL を標準入力に尋ねる | **配布には使わない** (同梱も、利用者の側での取得もしない)。今の CI は使っている。CI をやめられるかは別の単位 (D6、§4.6) |
+| macOS: osxcross-open-sdk | `https://github.com/tpoechtrager/osxcross-open-sdk` の `README.md`・`docs/SOURCES.md` (全 178 466 バイトのうち先頭の 100 000 文字だけ)・`docs/BUILDING.md`・`docs/FEATURES.md`、ファイルの一覧、リリース API (リリース `c5f472a`、2026-12-23)、`SHA256SUMS` | 「Apple の SDK にも製品にも由来するものを含まず、公開のコンテナイメージでも配れる」(作者の言明。本物の SDK は試験だけに使い、元にしない)。元は Apple の公開ソース (apple-oss-distributions のタグ)・LLVM・Swift・xz・自分で書いた 0BSD のファイル。libSystem の stub は、ヘッダの宣言を候補にし、プロジェクトのソースが名指すものだけを残す生成器の出力。一部は手で足され、各々に出どころが書かれ、「生成器が選んだ」値もある。READMEは「stub にある関数がある macOS にはなく、起動で止まりうる」と書く。ライセンスは §5.6。11.3 の full は 2 466 832 バイト、SHA-256 は `a9b04233…e038` | **作者の言明であり、私たちは確かめていない。** SOURCES.md の説明は読めたが、**stub のファイルそのものを開いての突き合わせはしていない** (ダウンロードしないという条件のため。D4 が配布物を開いて確かめる)。SOURCES.md の後半 (フレームワークの節) は読めていない。**不明**: `LICENSES.md` の所在、stub と SOURCES.md の一致、Apple のものを含まないこと |
+| APSL 2.0 | `https://opensource.apple.com/apsl/` (Version 2.0、2003-08-06。2007-01 の注記は社名と年だけの変更) | §5.6 の条項 (要約を読んだ。条項の番号は原文と突き合わせていない) | 実装のとき原文を読み直す。私たちの義務の範囲は **不明** |
+| macOS: zig の `libSystem.tbd` | `https://raw.githubusercontent.com/ziglang/zig/master/lib/libc/darwin/libSystem.tbd` (348 607 バイト。先頭の 100 000 文字だけ読んだ)、`https://raw.githubusercontent.com/ziglang/zig/master/LICENSE`、`https://ziglang.org/learn/overview/` | zig の LICENSE は MIT で、`lib/` に別の条件があるとは書いていない。`.tbd` の先頭に由来もライセンスの文もない。中身は `current-version: 1359.40.3` と 6 つの targets を持つ libSystem の stub で、形も数も Apple の SDK のものに見える。由来を書いたコミットは読めなかった | **由来は不明。使わない** (ADR-404) |
+| macOS: Apple の SDK の使用許諾 | Apple の条文そのものは **読めていない**。二次の資料 (Apple の開発者フォーラム、osxcross・xmac・tinygo の説明) は「SDK は再配布しない」とする | — | **不明**。Apple の SDK も、そこから写したファイルも **再配布しない** |
+| macOS の関数の availability | `spawn.h` (xnu・Libc の公開ソースの写し)、`time.h` (Libc-1353.41.1)、開発者の報告 (`clock_gettime` が 10.12 から) | §5.5 | Apple のドキュメントのページは読めていない |
+| lld の Mach-O の署名 | `https://reviews.llvm.org/D97994` とコミットの記録の検索結果 | arm64 の Mach-O はアドホックの署名がないと OS が拒む。lld は arm64 のバイナリに既定で署名する (`-adhoc_codesign`、`-no_adhoc_codesign`) | 動作は **要確認** (D3 の試験と実機) |
+| llvm-mingw | `https://github.com/mstorsjo/llvm-mingw` (README、`LICENSE.txt`、リリース `20261215` の API)。ビルドのスクリプト (`build-llvm.sh`・`strip-llvm.sh`) の既定は **査読者が読んだ** | 作りは ISC。道具は主に LLVM の Apache-2.0 (LLVM の例外付き)。LLVM 23.1.8。配布物 (圧縮): Linux x86_64 約 84 MB (Ubuntu 22.04 で作ったもの)、Linux aarch64 約 78 MB、macOS universal 約 125 MB、Windows x86_64 約 191 MB。査読者の読み: `build-llvm.sh` の既定は `LINK_DYLIB=ON` なので、道具は `libLLVM` などの共有ライブラリに動的にリンクされる。`strip-llvm.sh` は `lld-link` を消し、`ld64.lld` などを削る | LLVM の道具と mingw-w64 の部品の出所として使ってよい。**道具は静的ではなく、共有ライブラリも一緒に要る。`lld-link`・`ld64.lld` は配布物にない可能性がある** (§8.1)。含める部品のライセンス文は元のソースから集める (§8.4) |
+| LLVM 公式 | `https://api.github.com/repos/llvm/llvm-project/releases/latest` (`llvmorg-23.1.8`) | 見えた配布物は `LLVM-23.1.8-Linux-X64.tar.xz` (約 2.0 GB) など全部入りの大きなものだけ。macOS・Windows (x86_64) の小さな配布物は見つからなかった (一覧は不完全かもしれない) | Apache-2.0 + LLVM の例外。大きさのため丸ごとは使わない (§8.1) |
+| mingw-w64 (Windows の既定。§4) | `https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt` | BSD 風 (GPL と両立するとされる)・ISC・MIT 風・BSD 2 条項・gdtoa・Sun の数学ライブラリなどの混在。バイナリの再配布は、著作権表示と条件を付属の文書に載せれば許される。**Cephes の一部は条件が確認されていない (FIXME の注記)**。**ヘッダと IDL の一部は Wine 由来の LGPL 2.1 以降** | **ファイル単位で調べる** (§4.5)。ヘッダは入れない (LGPL の部分を避ける)。入れる `.a` のメンバー (`libmingwex.a` の数学関数など) に Cephes 由来のものがあるか、`libuuid` のような Wine 由来のものが入るかは **不明** (D2 が調べるまで、入れる一覧は確定しない) |
+| SDL3 (zlib)・MoltenVK (Apache-2.0) | 今の `docker/Dockerfile.macos`・`Dockerfile.windows` の記述 | 再配布できるライセンスと書いてある | 入れない (§9.5) |
+| z3 (公式の配布物) | — (一般に知られる MIT) | アーカイブとイメージに入れる、固定した公式の配布物の `LICENSE.txt` を `share/licenses/z3/` に置く (§8.3) | SBOM に載せる (§9.6) |
+
+## 4. Windows: mingw-w64 (UCRT) でリンクする (ADR-403)
+
+### 4.1 方針
+
+- **既定は mingw-w64 (UCRT)。** 理由は §3 の最初の行: Microsoft のビルドツールの条件は Visual Studio と併せて使う前提で、共有・公開・組み込みを禁じる。xwin の取得も、`cirka.exe` に静的な CRT を含めて公開することも、根拠がない。
+- 受諾の印・xwin の同梱・取得の流れは **作らない**。配布物のどこにも Microsoft のファイルを入れず、受諾も網も要らない。したがって、**linux・windows・macos の 3 つの OS 向けのビルドを、すべて `--network none` で試験できる**。
+- 今の `CIRKA_WINDOWS_SDK_DIR` (msvc の形、ADR-283) は **残す**。自分の SDK を持つ利用者は `x86_64-pc-windows-msvc` を今までどおり使える。
+- 公開する `cirka.exe` とランタイムも、Microsoft の CRT なしで作る (§4.4)。
+
+### 4.2 D2: 2 つの形を小さく試し、選ぶ
+
+ランタイムは `no_std` で、使うのは UCRT と Win32 だけ (§1.3)。UCRT の関数はどれも `ucrtbase.dll` が持つ。次の 2 つを小さく試す。
+
+| 形 | 内容 | 長所 | 短所・見るところ |
+|----|------|------|-----------------|
+| (i) `windows-gnu` | triple `x86_64-pc-windows-gnu` (clang の `--target=x86_64-w64-mingw32`) を足し、UCRT 版の mingw-w64 のライブラリにリンクする。ランタイムはこの triple で作り直す | 普通の mingw の形 | triple と試験が増える。`long double` が 80 ビット。IR が変わる |
+| (ii) msvc の IR・オブジェクト・ABI のまま | **リンクするライブラリと起動のコードだけを mingw-w64 のものに替える** | IR が変わらない (今の IR の門・試験がそのまま使える)。ランタイムも `cirka_rt.lib` のまま | mingw の起動コード (`crt2.o`) は GNU 流の約束 (`.refptr`・`__main`・`.ctors`) を持つので、msvc の triple のオブジェクトと混ぜて動くかを確かめる |
+
+**(ii) が動けば (ii)、動かなければ (i)** を選ぶ。選ぶ前に D2 が見ること:
+
+- **TLS:** `_tls_index` と、スレッドのブロックの降ろし方。clang が mingw で TLS をエミュレーションにするか。
+- **`__chkstk`:** msvc は `__chkstk`、mingw は `___chkstk_ms`。どちらが compiler-rt の builtins から来るか。ランタイム (Rust の compiler-builtins) と重複しないか。
+- **例外の巻き戻しの personality:** 私たちの例外の仕組み (ADR-282 のフックのファイバーを含む)。`uwtable` を付けていない (BUG-0159) ことと、mingw の巻き戻しの表の扱い。
+- **`memcpy` などの出どころ:** UCRT・mingw の `libmingwex`・compiler-builtins のどれから来るか。
+- **BUG-0028 の順序:** ランタイムのアーカイブの弱い数学関数が、C ライブラリのものより前に取られない順序 (UCRT・`-lmingwex` を、ランタイムの前に置く)。
+- **FFI の C の補助のファイルのヘッダ:** FFI で使う C ヘッダの扱い (`cirka bindgen` が読む `long`・`long double` など)。mingw のヘッダは入れない (§4.5) ので、どう扱うかを決める。
+- **ターゲットの名前:** (i) なら `x86_64-pc-windows-gnu`。(ii) なら今の `x86_64-pc-windows-msvc` のままで、`CIRKA_WINDOWS_SDK_DIR` がなければ同梱の mingw-w64 を使い、あれば今の msvc の形で自分の SDK を使う。イメージの使い方 (§9.3) の `--target` は、D2 が選んだ名前になる。
+- import 表 (**利用者のプログラム**、つまり cirka が作る `.exe` のもの): `api-ms-win-crt-*`・`ucrtbase.dll`・`kernel32`・`bcrypt` は許し、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll`・`libgcc_s_*`・`libwinpthread-*`・`libstdc++-*` を拒む (今の「`api-ms-win-crt-*` がない」を、この形に改める)。UCRT は Windows 10 以降に標準である。
+- **`cirka.exe` 自身の import 表は、別に決める。** `cirka.exe` は Rust の `std` を使うので、上の一覧のほかの Windows の DLL (`ntdll`・`ws2_32` など。どれが要るかは測る) も要る。D2 が、gnullvm で作った `cirka.exe` の import 表を測り、`cirka.exe` 用の許す一覧を決める。`libunwind` は **静的に入れるのを第一の案** とし、できないときは `libunwind.dll` とそのライセンスの文 (Apache-2.0 と LLVM の例外) を同梱する。
+
+### 4.3 リンク行 (案。(i) のとき)
+
+```
+clang -O3 --target=x86_64-w64-mingw32 -fuse-ld=lld --sysroot=<sysroot>/x86_64-w64-mingw32 \
+    -Wno-override-module out.ll -lmingwex -lucrt libcirka_rt.a -lkernel32 -lbcrypt <FFI の引数> \
+    -Wl,--gc-sections -Wl,--subsystem,console -o a.exe
+```
+
+(ii) のときは、msvc の行 (07-backend.md §4.2) の `-llibucrt -llibvcruntime -llibcmt` と `/libpath:` を、mingw-w64 のライブラリと起動のコードに替えたものになる。どちらでも、`-lmingwex -lucrt` (数学関数の順序) を `libcirka_rt` より前に置く。
+ランタイムの `cfg(target_feature = "crt-static")` の使われ方は、D2 が洗い出す。
+
+### 4.4 公開する `cirka.exe` とランタイム
+
+- **ランタイム** は、Microsoft の CRT を含まない: `no_std` で CRT の `/DEFAULTLIB` を書かず (§1.3)、(i)・(ii) のどちらでも Microsoft のライブラリのオブジェクトを取り込まない。公開の前の検査 (§10.5) が、`.lib`・`.a` のメンバーに Microsoft の CRT のオブジェクトがないことを見る。
+- **`cirka.exe`** は、Rust の `x86_64-pc-windows-gnullvm` (llvm-mingw の clang をリンカにする) で作り、UCRT の DLL にリンクする。今の xwin による msvc の `cirka.exe` (静的な CRT を含む) は公開しない。gnullvm の `std` が rustup で入ることと、ビルドが通ることは **要確認** (D2)。
+- 以前の「リンクの結果の `cirka.exe` の再配布が許されるか」の不明は、**これで消える** (Microsoft のファイルを使わないため)。
+
+### 4.5 mingw-w64 の部品とライセンス (ファイルごと)
+
+- 入れる候補: `libucrt.a`・`libmingw32.a`・`libmingwex.a`・`libmoldname.a`・`libkernel32.a`・`libbcrypt.a`・`libadvapi32.a`・`libuser32.a`・`libws2_32.a` などの import ライブラリと、`crt2.o`・`crtbegin.o`・`crtend.o`。出所の第一候補は llvm-mingw の sysroot (§8.1 と同じリリース)。ヘッダは入れない。
+- **ファイルごとに調べる (D2):** 入れる各 `.a` を `llvm-ar t` でメンバーに分け、各メンバーの元のソースの著作権表示を、固定したリリースの mingw-w64 のソースで読み、`share/licenses/mingw-w64/` に必要な表示と条件を置く。見るもの: (1) §3 の Cephes の FIXME の部分が `libmingwex.a` のメンバーに入るか、(2) Wine 由来 (LGPL 2.1 以降) のものが入るか (IDL・GUID の `libuuid` など)、(3) import ライブラリの元の `.def` のライセンス。
+- **Cephes や LGPL のメンバーが入ると分かったとき:** そのメンバーを含む `.a` は入れず、(a) 該当の関数を compiler-builtins か UCRT のものに替えられるか調べる、(b) 替えられなければ、その部品を配布から外し、利用者が自分で mingw-w64 を用意する (`CIRKA_WINDOWS_SDK_DIR` と同じ扱い) とする。LGPL の部分を入れる場合は、LGPL の条件 (ライセンスの写し・ソースの入手先・差し替えの余地) を満たす案を別に書く。それまで、この部品のライセンスは **不明** と書く。
+
+### 4.6 CI の xwin (別の単位)
+
+今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin) も、同じ Visual Studio のビルドツールの条件の下で使っている (§3)。これは配布の設計とは別に、**D2 のあとの別の単位 (D6)** として、CI の Windows のビルドも mingw-w64 に切り替えられるかを調べる。D6 までは今の CI を変えない。公開物に CI で取った SDK のファイルが入らないことは、今までどおり §9.7 と §10.5 が確かめる。
+
+### 4.7 Windows のアーカイブ
+
+Windows のアーカイブは Windows 向けのビルドだけを約束する (§8.3)。mingw-w64 のライブラリ・`lld-link` の役を持つリンカ・`clang` を持つ。Windows ホストで Visual Studio の開発用のプロンプトを使う利用者は、今までどおり `x86_64-pc-windows-msvc` で自分の SDK (`LIB`) を使える。
+
+## 5. macOS: Open SDK で Linux からリンクする (ADR-404)
+
+### 5.1 今の仕組みと、真似られないところ
+
+- 今の Mac 向けの `cirka`・ランタイムは cargo-zigbuild で作る。リンカは zig で、リンクに要る libSystem の stub は **アップストリームの Dockerfile が第三者の GitHub の置き場から取った `MacOSX11.3.sdk`** (`docker/Dockerfile.macos` の注記) から読む。**公開するイメージはこの部分を真似られない。**
+- 今のドライバは macOS へのリンクをその Mac の上でだけ許す (ADR-262)。Linux のイメージから macOS の実行ファイルを作るには、ドライバにそのリンクを足す。
+
+### 5.2 選択肢と採用
+
+| 案 | 内容 | 長所 | 短所 |
+|----|------|------|------|
+| A (採用) | **osxcross-open-sdk** (`https://github.com/tpoechtrager/osxcross-open-sdk`) の SDK を、コミットと SHA-256 で固定して同梱する。ドライバが `clang --target=… -isysroot <SDK> -fuse-ld=lld` を渡す | 出どころ (`docs/SOURCES.md`) とファイルごとのライセンスが文書にある。libSystem の stub のほか、フレームワークのリンク用 stub と CoreFoundation などのヘッダがある。小さい (11.3 の full で約 2.4 MB) | 公開から約 1 か月で、使う人が少ない。「Apple のものを含まない」は作者の言明。stub の一部の関数が古い macOS にない (§5.5)。APSL 2.0 の条件 (§5.6) |
+| B | zig の `libSystem.tbd` | 手間が少ない | **由来とライセンスが不明** (§3)。使わない |
+| C | 同じ形の `libSystem.tbd` を自分で生成する (私たちのビルドの成果物の `nm -u` から) | Apple のファイルも Open SDK も要らない | 一覧にない libSystem の関数は使えない。**自作の stub が Apple の条件に触れないかは不明** (§3) |
+| D | 利用者が自分の SDK を `SDKROOT` で渡す | 法的に最も安全 | イメージだけで試せるという目標を失う |
+| E | オブジェクトまでを作り、最後のリンクを Mac で行う | Apple のものが要らない | 1 コマンドで終わらない |
+
+**採用は A。** B は由来が不明な間は使わない。**A が使えないと分かったときの代案は C、次に D・E の順。** D (`SDKROOT`) は A とも併用できる (§5.7)。
+**OSXCross 本体は使わない。** 本体のコンパイラのラッパーは GPL-2.0、cctools・ld64 は APSL 2.0 で、今のドライバは clang を直接呼ぶ。`--target`・`-isysroot`・`-fuse-ld=lld` を渡すだけで足りる見込みで、D3 の試験で確かめる (**要確認**)。
+
+### 5.3 固定と再現
+
+- **固定:** リリース `c5f472a` (2026-12-23、コミット `c5f472a028b79d4e581631e7e65318e825786183`、同日の `SHA256SUMS` つき)。使う配布物は `MacOSX11.3-open-sdk-c5f472a.tar.xz` (2 466 832 バイト、SHA-256 `a9b04233059a7b96444553fd5c96095a20fc40a651eebd4351da6d4e4b71e038`)。URL・バイト数・SHA-256・コミットを `dist/pins.toml` に書く。
+- **作者のリポジトリの固定は、コミットのみで、ファイルのチェックサムではない** (`docs/BUILDING.md`): ビルドは固定したタグから約 450 MB を clone し、動いたタグを検出する。Swift の追加分にはチェックサムがない。配布物の tar.xz は tar と xz の版で変わりうる。
+- **再現 (可能なら):** 同じコミット・同じ macOS の版・同じオプションなら、2 回のビルドは同じファイルの木になる (コンパイラの版は影響しない)。`make-open-sdk.sh --tree-hash` が木のハッシュを出す。**配布物と自分のビルドを比べる命令は文書にない** ので、ファイルの木のハッシュを私たちが計算して比べる (D4 の単位)。比べられないとき (取得が要る・時間・Swift の追加分) は、**固定した SHA-256 だけを根拠にし、再現はしなかったと記録する**。
+- 取得は CI で、固定した SHA-256 を確かめてから使う (イメージのビルドは、固定したファイルしか取らない)。
+
+### 5.4 どの版の SDK か
+
+**11.3 (full) を選ぶ。**
+- 最低の配備目標が 10.9 で、私たちの対象 (`macosx11.0.0`、arm64 は 11.0 以上) を覆う。26.0・26.5 も最低が 11.0 で覆うが、**新しい SDK ほど、古い macOS にない関数が stub に載り、起動のときに「symbol not found」で止まりうる** (§5.5)。11.3 なら、載る関数は macOS 11.3 までに存在したものに限られ、最低の 11.0 との差が小さい。
+- 今の `docker/Dockerfile.macos` のベースイメージが持つ `MacOSX11.3.sdk` と **同じ版** なので、ビルド用のイメージでも置き換えられる (§5.8)。
+- x86_64 と arm64 の両方がある (配布物の一覧)。full は約 2.4 MB で、core (約 1.4 MB) にはフレームワークのリンク用 stub がない。
+- CoreFoundation のヘッダは 2018 年のもので、新しい関数は手で宣言が要る (README)。Foundation・AppKit のヘッダはない。これらを使う GUI は対象外 (§9.5)。
+
+### 5.5 ランタイムが macOS で使う記号と、11.0 での存在
+
+README は「stub にある関数が、ある macOS にはなく、起動で止まりうる」と警告する。ランタイムのソースの `extern` 宣言 (`sys/posix.rs`・`sys/macos.rs`・`os.rs`・`io.rs`・`net.rs`・`evloop.rs`・`bytes.rs`・`dense/abi.rs`・`exception.rs`) から、macOS で使う記号を拾った。
+
+| 種類 | 記号 | 11.0 での存在 |
+|------|------|--------------|
+| メモリ | `malloc`・`calloc`・`realloc`・`free`・`mmap`・`munmap`・`madvise`・`mprotect`・`memset`・`memchr`・`memcmp` | 古い (10.x) |
+| ファイルとディレクトリ | `open`・`close`・`read`・`write`・`unlink`・`rename`・`mkdir`・`rmdir`・`chdir`・`getcwd`・`dup`・`dup2`・`pipe`・`fcntl`・`isatty`・`fstat`・`stat`・`lstat`・`opendir`・`readdir`・`closedir` (x86_64 は `…$INODE64`) | 古い。`$INODE64` は x86_64 の 10.6 以降の記号 |
+| 時刻・乱数 | `clock_gettime` | **10.12 から** (ヘッダの availability と、10.12 の SDK での弱いリンクの報告による)。11.0 にある |
+| 時刻・乱数 | `getentropy` | **10.12 から** と読める (GNOME のバグの記述)。ヘッダの availability は読んでいない。11.0 にあるはず。**不明 (確定していない)** |
+| スレッド | `pthread_create`・`pthread_join`・`pthread_self`・`pthread_kill`・`pthread_sigmask`・`pthread_attr_*`・`pthread_mutex_*`・`pthread_cond_*`・`sched_yield` | 古い |
+| シグナル | `sigaction`・`sigaltstack`・`sigpending`・`sigwait`・`raise`・`kill`・`alarm`・`waitpid`・`fork` | 古い |
+| ソケット | `socket`・`bind`・`listen`・`accept`・`connect`・`shutdown`・`getsockname`・`getsockopt`・`setsockopt`・`send`・`sendto`・`recvfrom`・`socketpair`・`getaddrinfo`・`freeaddrinfo`・`gethostname`・`inet_ntop`・`inet_pton` | 古い |
+| イベント | `kqueue`・`kevent`・`poll` | 古い (10.3 以降) |
+| プロセス | `posix_spawn*` (`_adddup2`・`_addopen`・`attr_*`)、`posix_spawn_file_actions_addinherit_np` | `posix_spawn*` は古い。`addinherit_np` は xnu の `spawn.h` の availability で **10.7 から** |
+| その他 | `getenv`・`_exit`・`abort`・`sysconf`・`getrlimit`・`setrlimit`・`__error`・`_NSGetEnviron` | 古い |
+| 数学 | `sinf`・`cosf`・`powf`・`sqrtf`、IR が使う libm 一式 (`floor`・`fma`・`cbrt` など) | 古い (libSystem が持つ) |
+| 巻き戻し | `_Unwind_GetLanguageSpecificData`・`_Unwind_GetIPInfo`・`_Unwind_GetRegionStart`・`_Unwind_SetGR`・`_Unwind_SetIP` (と、`--unwind` のコードが使う `_Unwind_RaiseException` など) | libSystem が libunwind を再輸出する。SOURCES.md は libunwind を元に挙げる。11.0 にあるはずだが、**stub が持つかは確かめていない** (**不明**) |
+| テストだけ | `pthread_getattr_np`・`pthread_attr_getstack` (`exception.rs` の Linux の試験) | macOS にはない。macOS で使われないことを cfg で確かめる (**不明**: 今は確かめきれていない) |
+
+- 根拠の限界: Apple のドキュメントのページは読めず、`spawn.h`・`time.h` の availability の記述と、報告の記述から読んだ。表で「古い」と書いたものは、BSD の定番で 10.x にあるという一般の知識によるもので、**1 つずつの availability は確かめていない**。Open SDK の stub 自体 (ダウンロードが要る) も読んでいない。
+- よって **確定していないことを、D4 (実機で動かす単位) が確かめる**: (1) ランタイムの記号の一覧を `nm -u` で作る、(2) その全部が Open SDK の `libSystem.B.tbd` にあること、(3) macOS 11.0 以降の実機で hello・例題・ランタイムの試験が起動すること。
+- ランタイムが使う libSystem の記号を一覧にして保つ試験を、D3 が持つ (記号が増えたら、availability を確かめる)。
+
+### 5.6 ライセンスと APSL 2.0 の条件
+
+- SDK の中身のライセンス (READMEより): 生成器・`data/`・`tests/` は GPL-2.0-only (配布物には入らない)。Open SDK 用に書かれたファイルは 0BSD。ほかは各プロジェクトのライセンスのままで、**多くは APSL 2.0**、ほかに Apache-2.0 (LLVM の例外)・BSD・MIT・zlib・パブリックドメインがある。各 SDK は `usr/share/licenses/open-sdk/` にライセンス文を持つ。README は「事実の記述であり、法的な助言ではない」と書く。
+- **ファイルごとのライセンスの一覧 `LICENSES.md`** は README が挙げるが、リポジトリの上でも `docs/` でも見つけられなかった (**不明**。SDK の中にあるのかもしれない。実装のときに配布物を開いて確かめる)。
+- **APSL 2.0 の配布の条件** (`https://opensource.apple.com/apsl/` の本文を 2026-12-28 に読んだ。**条項の番号は、読んだ要約と原文で食い違いうるので、実装のときに原文を読み直す**):
+  - 「Covered Code」(オリジナルのコードと変更) を「Externally Deploy」(配る・提供する) するとき: ソースコードの複製ごとに **ライセンスの写しを付ける** (2.1(b))。
+  - 変更したファイルには、**変更の注記と日付** と Exhibit A の通知を付ける (2.2(b))。
+  - 変更のソースコードを、配った相手に、または公開して、**使えるようにし、最後に配ってから 12 か月か配っている間のどちらか長い間** 保つ (2.2(c))。
+  - **オブジェクトコードや実行形式だけを配るとき**、ソースがこのライセンスのもとで入手できること・入手の方法を、コードと文書に目立つ形で書く (2.3)。
+  - 条件を守らないと、30 日で直さなければライセンスが終わる (12.1(a))。
+- **私たちの義務 (案):**
+  1. 同梱する SDK の木は **変更しない** (固定した配布物のまま)。ライセンス文 (`usr/share/licenses/open-sdk/` と、リポジトリの `LICENSE`) を `share/licenses/open-sdk/` に写す。
+  2. `share/licenses/open-sdk/SOURCE-OFFER.txt` に、**ソースの入手先** を書く: 作者のリポジトリ (コミット `c5f472a028b7…`)、`data/manifests/` が固定する Apple の公開ソース (`github.com/apple-oss-distributions/*` のタグ)、LLVM・Swift・xz のタグ。**配布を続ける間と、最後の配布から 12 か月、これらの入手先が使えることを確かめる** (使えなくなったら、私たちがソースの写しを置く)。
+  3. 私たちが作る実行ファイル (`cirka`・ランタイム) は APSL のコードを含まない。ただし **リンクした利用者のプログラムに、SDK の APSL のオブジェクトが入るかは確かめていない**: SOURCES.md は起動のオブジェクト (`crt1.10.6.o` など。APSL 1.1・2.0) を挙げるが、配備目標が 10.8 以上なら通常は使われない。D3 が、出力の実行ファイルに SDK 由来のオブジェクトが入らないことを `nm` で確かめる (**要確認**)。入るなら、2.3 の通知を README に書く。
+  4. **どこまでが私たちの義務かは不明** (法務に聞く)。
+- **GPL**: 生成器 (GPL-2.0-only) は配らない。配るのは出力の木だけで、Open SDK 用に書かれたファイルは 0BSD。
+
+### 5.7 利用者の SDK と署名
+
+- フレームワークが要るプログラムなどは、利用者が **`SDKROOT`** に自分の SDK を渡せる。ドライバは `SDKROOT` があれば `-isysroot` に使い、なければ同梱の Open SDK を使う。新しい環境変数は作らない。
+- arm64 のアドホックの署名は、lld が arm64 で既定で行う (§3)。`check-cross-artifacts.py` が `LC_CODE_SIGNATURE` を検査する。
+- 隔離の属性・署名・公証は §5.9。
+
+### 5.8 ビルド用のイメージの SDK も置き換えられるか
+
+`docker/Dockerfile.macos` のベースイメージ (`messense/cargo-zigbuild`) が持つ `MacOSX11.3.sdk` は第三者の置き場から来たもので、由来が不明である。同じ 11.3 の Open SDK で置き換えられる可能性がある (**要確認**): `SDKROOT` を Open SDK に向けて `cargo zigbuild` を動かし、`cirka`・`achc`・ランタイムのビルドと `layout_check.c` (SDL3 のヘッダの配置の検査。libc のヘッダを SDK から読む) が通り、`check-cross-artifacts.py` の検査が同じ結果になるかを確かめる。通れば、`cirka` 自身のビルドにも出どころの不明な SDK が残らない。これは **別の単位 (D5、FEAT-0354)** とし、今の Dockerfile のステージは変えずに、Open SDK を使う引数を足す形にする。**D5 の確認は公開の前 (FEAT-0347 の前) に行う。** 検査が同じ結果になれば、公開する macOS の `cirka` とランタイムは Open SDK で作る (Windows で Microsoft のファイルを使わないことにした方針と合わせる)。うまくいかないときは公開を止める条件にせず、理由を書いて査読者に知らせ、今の SDK で作る。
+
+### 5.9 リンク行 (案)
+
+```
+clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-module out.ll \
+    -lm libcirka_rt.a <FFI の引数> -lm -lpthread -Wl,-dead_strip \
+    -isysroot <SDKROOT または同梱の Open SDK> -o a.out
+```
+
+- `ld64.lld` は `-dead_strip` を受ける。`-lm`・`-lpthread` は libSystem に解決される。`Target::llvm_triple` は今のまま。
+- `musttail` を壊す hot/cold の分割 (ADR-274、BUG-0172) は Apple の clang だけの動きなので、clang 23 + lld の組には要らないことを D3 で確かめる。
+- Mac の上のアーカイブも同じ SDK と lld で動く (Xcode が要らない)。ダウンロードしたファイルの隔離の属性は、README に解除の方法 (`xattr -d com.apple.quarantine`) と、署名・公証をしていないことを書く (**要確認**: 所有者の Apple の開発者アカウントで取るかどうか)。Windows の SmartScreen も同じ。
+
+## 6. Linux: glibc
+
+2 つの下限がある。**配布した道具そのもの (`cirka`・clang・lld) が動く下限** と、**それが作る実行ファイルが動く下限** である。
+
+### 6.1 配布した `cirka`・clang・lld が動く下限
+
+- 24.04 (glibc 2.39) の上でビルドした `cirka` は、古い配布で起動しない。llvm-mingw の Linux の配布物は Ubuntu 22.04 で作られている (§3) ので、その中の clang・lld の下限は glibc 2.35 (と、`libstdc++` の対応する版) である。
+- **選ぶ: 下限を glibc 2.35 にする** (Ubuntu 22.04 以降、Debian 12 以降など。RHEL 9 の 2.34 は含まない)。理由: 道具の側が 2.35 を要るので、それより下げるには LLVM を自分でビルドしなければならず (§8.1 の C)、費用が大きい。
+- そのため、**Linux の `cirka`・ランタイムは Ubuntu 22.04 の上でビルドする**。`docker/Dockerfile.linux` (§9.1) は、24.04 の開発用のイメージではなく `ubuntu:22.04` (digest で固定) を基にし、Rust (`rust-toolchain.toml` の版を同じ手順で固定) と LLVM 23 を入れる。最後のイメージも同じ 22.04。musl の静的なリンクは選ばない: `bindgen` が libclang を動的に読み込むことと、clang・lld が glibc に動的にリンクされていることによる。
+- **試験:** (1) `dist-scan.py` が、アーカイブとイメージのすべての ELF の `GLIBC_2.x` の最大を調べ、**2.35 を超えれば失敗にする**。(2) 下限の配布 (`ubuntu:22.04` と `debian:12`) のコンテナの上で、アーカイブを展開し、`cirka --version` と hello のビルドと実行が通る。
+
+### 6.2 出力が動く下限
+
+- イメージのリンクは 22.04 の glibc (2.35) とそのヘッダ・`libc.so` に対して行う。出力が参照する記号の版が、動く下限を決める。
+- 見込み: `pthread_*`・`__libc_start_main` などが `GLIBC_2.34` なので、**出力は glibc 2.34 以降で動く** (**要確認**: FEAT-0348 が `objdump -T` で hello の出力の `GLIBC_2.x` の最大を測り、その値を試験の定数にする。超えたら落ちる)。
+- さらに古い環境のための道 (`-static`・古い glibc の sysroot) は、今回は入れない。
+- Linux のアーカイブは、利用者のシステムの glibc の開発ファイル (`libc6-dev` など) と GCC の導入先 (`crtbeginS.o`・`libgcc`。clang が探す) を使う。ない環境では clang のドライバが誤りを出す。README に `apt install build-essential` 相当を書く。
+
+## 7. 外部の道具が足りないとき
+
+- clang がない (PATH にも同梱にもない): 誤りで止め、`CIRKA_CLANG` と配置を案内する。
+- clang の版が `CIRKA_LLVM_VERSION` と違う: **古い clang は IR を読めない** ので、リンクの前に `clang --version` の主版を確かめ、違えば誤りにする (D1)。今は読めずに clang の診断が出る。
+- **ターゲットの部品がない** (軽いイメージで windows・macos 向けを求めた。または、Windows・macOS のアーカイブで、自分の OS 以外を求めた): リンクの失敗にせず、リンクの前に誤りにする。D1 が、ターゲットごとに要る部品 (ランタイム・sysroot・リンカ) の有無を確かめ、ない部品を名指す。文言は、イメージにもアーカイブにも合う形にする:
+  `error: target `x86_64-pc-windows-gnu` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/x86_64-w64-mingw32. This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
+  (部品の名前は実際に欠けているものを並べる。「cross image」と「Linux archive」の案内は、約束する 2 つの配布物 (§8.3) を指す。)
+- z3 がない: 今のとおり、検証を使うプログラムは誤り (または検証を飛ばす設定) になる。
+- libclang がない: `bindgen` だけが誤りになる。
+
+## 8. 配置とアーカイブ (ADR-405・ADR-406)
+
+### 8.1 clang と lld
+
+必要な道具: `clang`・`ld.lld`・(Windows 向けに) `lld-link` の役のリンカ・(macOS 向けに) `ld64.lld` の役のリンカ・`llvm-ar`・`llvm-nm`・`llvm-objcopy`。
+
+| 案 | 内容 | 長所 | 短所 |
+|----|------|------|------|
+| A (第一候補) | **llvm-mingw のリリースの配布物から、必要な道具と、それが動的に要る共有ライブラリを取り出す** (リリースとファイルの SHA-256 を `dist/pins.toml` に固定)。LLVM 23.1.8 で、`CIRKA_LLVM_VERSION=23` と合う | 再現できる。出所が確かで、同じリリースから mingw-w64 の部品も取れる (§4.5) | **道具は静的ではない** (`LINK_DYLIB=ON`)。`libLLVM` などの共有ライブラリも要り、大きさが増える。`strip-llvm.sh` が `lld-link` を消し、`ld64.lld` を削っている。全ターゲットを持つかは **要確認** |
+| B | LLVM の公式の配布物 | 出所が一次 | 全部入りが約 2.0 GB (Linux)。小さな版は macOS・Windows では見つからなかった |
+| C | 自分で LLVM を最小の構成でビルドする (静的、`lld` に全フレーバー、古い glibc の基盤) | 内容と glibc の下限を決められる | CI の時間が大きい (OS ごと) |
+| D | apt.llvm.org のパッケージ (イメージだけ) | 手軽 | 版と内容が固定しにくい。共有ライブラリが大きい |
+
+- **D1 が最初に確かめること (A の可否):**
+  1. 3 つのホスト (Linux・macOS・Windows) の配布物にある道具と、`ldd`・`otool -L`・`dumpbin` 相当で分かる共有ライブラリの閉包、その大きさ。
+  2. **`lld-link` と `ld64.lld` が配布物になければ、`ld.lld` (または `lld`) を別の名前で呼んで同じ働きが得られるか。** lld は 1 つの実行ファイルで、名前 (`ld.lld`・`ld64.lld`・`lld-link`) か `-flavor` で動作を替える。ライブラリの側に COFF と Mach-O のフレーバーが残っているか (`clang --print-targets`・`ld.lld --version` と、ダミーのオブジェクトでのリンク) を確かめる。
+  3. 残っていなければ、C に進む (最小の構成の LLVM をビルドする)。
+- **llvm-mingw の設定ファイル (`*.cfg`) と compiler-rt は mingw 用である。** Linux と macOS のリンクに混ざらないことを確かめる (D1):
+  - clang は `--no-default-config` を付けて呼び、llvm-mingw の `<triple>-clang.cfg` が暗黙に読まれないようにする。
+  - **builtins が要るか:** Linux は、今のとおりシステムの `libgcc` (GCC の導入先) がコンパイラ補助関数 (`__udivti3` など) を与える。macOS は libSystem (libcompiler_rt を再輸出) が与える。ランタイムは Rust の compiler-builtins を持つ。よって、**Linux・macOS 向けには compiler-rt の builtins は同梱しない** (見込み)。Windows 向けは、`___chkstk_ms` などが要る形 ((i)) のときだけ、mingw 用の builtins を sysroot に含める。リンクの試験 (全例題のリンクで未解決の記号がないこと) で確かめる。
+
+A が使えないと分かったら C。サイズは **測って記録する (要確認)**。道具が見つからないときの動きは §7。**道具なしのアーカイブ (slim) は今回は作らない**。
+
+### 8.2 配置
+
+インストール後の配置は、`cirka` の位置を基準にした相対パスで決める (環境変数は要らない)。
+
+```
+cirka-<version>-<os>-<arch>/
+├── bin/cirka[.exe]
+├── lib/
+│   ├── cirkalang/<lib_roots の各ディレクトリ>/        # 既存の探し方 (<bin>/../lib/cirkalang)
+│   └── cirka/
+│       ├── rt/<triple>/{libcirka_rt.a|cirka_rt.lib, debug/, pic/, pic-debug/}   # アーカイブごとに §8.3 の表のとおり
+│       ├── include/cirka_lib.h
+│       └── sysroot/
+│           ├── x86_64-w64-mingw32/…                     # mingw-w64 のライブラリ (§4.5)
+│           └── macos/MacOSX11.3.sdk/…                   # Open SDK (§5)。ライセンス文は usr/share/licenses/open-sdk/
+├── libexec/
+│   ├── llvm/bin/…, llvm/lib/…                           # clang・lld・llvm-ar など (§8.1)。共有ライブラリを含む
+│   └── z3[.exe]                                        # §8.3
+├── share/
+│   ├── licenses/{…, open-sdk/SOURCE-OFFER.txt, mingw-w64/}   # 各部品のライセンス文 (§3、§8.4)、APSL のソースの入手先 (§5.6)
+│   └── examples/…                                      # 例題 (hello と標準ライブラリを使う 1 本)
+└── README.txt
+```
+
+- **標準ライブラリのディレクトリは、手で書いた一覧にしない。** `lib/cirkalang/` の下にある、`crates/cirka/src/lib.rs` の `lib_roots()` が返す各ディレクトリ (今は `core`・`std`・`vulkan`・`linalg`・`gui`、5A で `game` が加わる) を、`dist-archive.sh` が `lib_roots()` から取る。**試験が、アーカイブの `lib/cirkalang/` の直下のディレクトリの集合が `lib_roots()` と等しいことを確かめる** (`game` のような追加が漏れない)。
+- `debug` のランタイムは入れ、tsan は Linux の開発用なので入れない。
+- 探す順 (D1): 環境変数 → `<bin>/../lib/cirka/…`・`<bin>/../libexec/…` → 今までの探し方。
+
+### 8.3 アーカイブの種類・名前・対象
+
+| 名前 | ホスト | 作れる対象 | 持つランタイム・sysroot |
+|------|--------|-----------|------------------------|
+| `cirka-<version>-linux-x86_64.tar.xz` | Linux x86_64 | **linux・windows・macos の 3 つの OS すべて** (クロスビルドを約束する) | 4 つの triple (linux x86_64・windows x86_64・macos arm64・macos x86_64)・mingw-w64・Open SDK |
+| `cirka-<version>-windows-x86_64.zip` | Windows x86_64 | **windows だけ** (自分の OS) | windows のランタイム・mingw-w64。Open SDK なし |
+| `cirka-<version>-macos-universal.tar.xz` | macOS (arm64 と x86_64 の両方で動く `cirka`) | **macos の 2 つの CPU だけ** | macos arm64・x86_64 のランタイム・Open SDK。mingw-w64 なし |
+
+- 約束するクロスビルドは、**イメージと Linux のアーカイブだけ**である。Windows と macOS のアーカイブは自分の OS だけで、その OS に要るランタイムだけを持つ (大きさを抑える)。以前の「どのアーカイブも linux・macos 向けにビルドできる」は取り下げる。
+- **macOS は 1 つの `macos-universal` にする** (`cirka` は universal2 で作ってある。clang・lld は llvm-mingw の macOS の配布物が universal)。universal の道具が作れない・動かないと分かったら、`macos-arm64` と `macos-x86_64` に分ける (D1 で確かめる)。
+- それぞれに `<名前>.sha256` を付け、全部の一覧 `SHA256SUMS` も付ける。
+- **linux arm64 と windows arm64 は、ホストとしても対象としても未対応** (今のコンパイラの対象の表にない)。作るのは配布ではなくコンパイラの仕事なので、今回は含めない。
+- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
+- **z3 の版:** 開発用イメージ (Ubuntu 24.04 の `z3`) と同じ版を **第一の候補** にする。理由: 証明の資源の上限 `CIRKA_VERIFY_RLIMIT` (z3 の `rlimit`) の数え方は z3 の版で変わりうるので、版が違うと、試験で通る証明が利用者の手元で通らないことがある。その版の公式の配布物が 3 つの OS (macOS は 2 つの CPU) にそろわないか、Linux のものが glibc の下限を超えるなら、別の版を選ぶ。開発用と違う版を選ぶときは、開発用イメージも同じ版にそろえるかを、そのときに決める。どの版でも、公開の前に、配る z3 そのもので証明の試験を全部流す (FEAT-0347)。macOS の配布物が CPU ごとに分かれているときの `macos-universal` への入れ方 (1 つにまとめるか、2 つ置いて選ぶか) は D1 (FEAT-0350) で決める。
+- **libclang** (`bindgen`) は今回は入れない。**aCHC (`achc`) は入れない** (リリースの対象外、AGENTS.md)。
+
+### 8.4 ライセンス文
+
+`share/licenses/` に、`cirka` 自身 (MIT / Apache-2.0)、LLVM (Apache-2.0 + LLVM の例外)、mingw-w64 (§4.5 のとおり、入れる部品ごとの表示と条件)、Open SDK (§5.6。SDK の木の `usr/share/licenses/open-sdk/` と作者のリポジトリの `LICENSE`、`SOURCE-OFFER.txt`)、z3 (MIT)、Rust のランタイムが静的に含む compiler-builtins などの Rust の依存 (MIT / Apache-2.0) を置く。**入れた部品の全部の文が揃っていること** を、公開前の検査 (§10.5) が一覧と突き合わせる。
+
+## 9. Docker イメージ (ADR-407)
+
+### 9.1 2 つのイメージと組み立て: `docker buildx bake` と named context
+
+- **軽いイメージ** (`cirka:<版>`・`cirka:latest`): cirka・標準ライブラリ・linux x86_64 のランタイム・コンパイルとリンクに要る clang と lld と libc の開発ファイル・z3・ライセンス・例題。windows・macos のランタイム、sysroot、mingw-w64、Open SDK、それだけが要る道具は **入れない**。
+- **クロスイメージ** (`cirka:<版>-cross`・`cirka:cross`): 軽いイメージに、クロスの部品だけを足したもの。
+- **`docker/Dockerfile.dist` は 1 つで、ステージが 2 つ:** `light` と `full`。**`full` は `FROM light`** で、足すのはクロスの部品 (windows・macos のランタイム、mingw-w64、Open SDK、`lld-link`・`ld64.lld` の役のリンカなど) だけである。これにより、
+  - `cirka`・標準ライブラリ・linux のランタイムは **両方で同じファイル** (同じ層) になり、
+  - 共通の層は 1 回だけビルドされ、両方を pull する人が落とす量が減る。
+- 今の 3 つの Dockerfile (`Dockerfile`・`docker/Dockerfile.windows`・`docker/Dockerfile.macos`) の中身を写さず、**`docker buildx bake` の named context (`target:`) でつなぐ**。
+
+```
+docker/docker-bake.hcl
+  target "linux"    # docker/Dockerfile.linux (新規): ubuntu:22.04 を基に、cirka と linux x86_64 のランタイム (4 つの flavour) だけをビルドし、/out にだけ置く (§6.1)
+  target "windows"  # docker/Dockerfile.windows-gnu (新規、D2): mingw-w64 で cirka.exe (gnullvm) と Windows のランタイムをビルドし、/out にだけ置く
+  target "macos"    # docker/Dockerfile.macos --target artifact   (BUILD_RUNTIME=1)
+  target "light"    # docker/Dockerfile.dist --target light  contexts = { linux = "target:linux" }
+  target "full"     # docker/Dockerfile.dist --target full   contexts = { linux = "target:linux", windows = "target:windows", macos = "target:macos" }
+```
+
+- ルートの `Dockerfile` は開発用で、最後のステージが既定になる (compose がそれを使う)。成果物のステージを後ろに足すと既定が変わるので、**足さない**。24.04 の開発用のイメージは Linux の `cirka` の下限 (§6.1) に合わないので、`docker/Dockerfile.linux` は別の基盤から作る。
+- **今の `docker/Dockerfile.windows` は配布に使わない** (xwin で Microsoft の SDK を取り、静的な CRT を含む `cirka.exe` を作るため)。CI の `ci-cross` は今のまま動く。配布の Windows のビルドは新しい `docker/Dockerfile.windows-gnu` が行う。`docker/Dockerfile.macos` は今のまま named context で使う。
+- **`Dockerfile.dist` は、named context の成果物のうち、名指ししたファイルだけを `COPY --from` で取る** (`/cirka.exe`・`/rt/…`・`/cirka` など。`COPY --from=windows / /` のような丸ごとの取り込みはしない)。**`light` は windows・macos の named context を名指さない** (`light` のステージに `COPY --from=windows|macos` の行がない)。SDK やキャッシュを持つ途中のステージ (`docker/Dockerfile.macos` の `cacher` など) は、`artifact` (`FROM scratch`) の後ろにあり、最後のステージには **何も渡らない**。試験が、`COPY --from` の行がすべて名指しのパスであること、`light` にクロスの named context がないことを確かめる (`tests/dist_scan.rs` 相当)。
+- **Release のアーカイブも同じ `linux`・`windows`・`macos` の成果物から作る** (§10.2)。つまり `cirka`・標準ライブラリ・ランタイムは 1 回だけビルドされる。
+- **ランタイムは、その OS の target だけが作る。** `linux` は linux x86_64 のランタイムだけを、`windows` は windows のランタイムを、`macos` は macos の 2 つの CPU のランタイムを作る。Linux のアーカイブとクロスイメージ (`full`) は、windows・macos のランタイムを `windows`・`macos` の成果物から集める (どれも同じファイルで、二重にビルドしない)。
+
+**bake が使えないとき (代案)**: 3 つの成果物を `scripts/build-cross.sh` と同じ形の `docker build --target artifact` と `docker cp` で取り出し (今の仕組みそのまま)、CI が成果物のディレクトリ (`rt/`・`cirka` …) を **ビルドコンテキストに置いて**、`Dockerfile.dist` が `COPY` する。`light` と `full` の 2 ステージの形はそのまま使える。bake の named context が `target:` を使えるのは BuildKit の機能 (buildx 0.8 以降) で、CI の Docker で使えるかは FEAT-0348 の最初の確認で決める。代案は成果物がレイヤーでなくファイルになるので、キャッシュが弱くなる。
+
+### 9.2 最後のステージ (`light` と `full`)
+
+- ベース: `ubuntu:22.04` を **ダイジェストで固定** (リンクが glibc と GCC の導入先を使うため、Debian 系が要る。`scratch` や alpine は使えない。22.04 を選ぶ理由は §6.1)。
+- **`light` に入れるもの:** §8.2 の Linux の配置 `/opt/cirka` のうち、cirka・標準ライブラリ・**linux x86_64 のランタイム (release と debug)**・clang と lld (共有ライブラリを含む。linux 向けのコンパイルとリンクに要るものだけ)・ライセンス・例題。パッケージは `libc6-dev`・`libgcc-12-dev`・`libstdc++6`・`util-linux` の `setpriv`。**z3** は、Ubuntu のパッケージではなく、`linux` の成果物の固定した z3 (§8.3) を `libexec/z3` に置く (証明は cirka の中心の機能なので入れる。**大きさを測って記録し、目立って大きければ書く**)。
+- **`full` が足すもの (`FROM light`):** windows・macos のランタイム (`lib/cirka/rt/<triple>/`)、`lib/cirka/sysroot/` の mingw-w64 と Open SDK、`lld-link`・`ld64.lld` の役のリンカ、クロスだけが要る部品、そのライセンス文 (`share/licenses/mingw-w64/`・`open-sdk/`)。
+- **入れないもの (どちらも):** Rust・cargo・GHC・valgrind・ソース木・Docker のビルドの途中のもの・Microsoft と Apple の SDK のファイル。
+- `WORKDIR /work`。`ENV PATH` に `/opt/cirka/bin`。配置の探し方 (§8.2) が既定なので、**環境変数は要らない**。
+- **入口 (`ENTRYPOINT ["/opt/cirka/entry"]`、小さなシェルのスクリプト。`light` で作り、`full` は同じものを使う):** 固定した非 root のユーザでは、`docker run -v "$PWD:/work"` が利用者のディレクトリに書けない (持ち主が違う) ので、入口が **`/work` の持ち主の uid・gid に降りて** から `cirka` を動かす。
+  1. `--user` が付いていて、すでに root でないなら、そのまま `cirka` を動かす (`--user` に従う)。
+  2. root のとき、`/work` の持ち主の uid・gid を読み、**それが 0 でないなら**、`setpriv --reuid <uid> --regid <gid> --clear-groups` で降りてから動かす。出力は利用者のものになる。
+  3. **持ち主が 0 のとき** (rootless の Docker や Docker Desktop は、コンテナの root を利用者に対応づける。ネイティブの Linux で root の所有するディレクトリを渡した場合も含む) は、**降りずに root のまま動かす**。rootless・Docker Desktop では出力は利用者のものになる。ネイティブの root のディレクトリでは root のものになるが、それは利用者がそう渡したためである。README に書く。
+  4. **イメージ自身の `/work`** は、固定した非 root の uid・gid (`cirka`、例 10001:10001) の持ち物として作る (`RUN mkdir /work && chown 10001:10001 /work`)。マウントなしで同梱の例題を動かす (§9.3) とき、`/work` はイメージ自身のものなので、上の規則 (`/work` の持ち主に降りる) が **そのまま** その非 root のユーザに降ろす。root が持ち主のままだと、`cirka` が root で動いてしまうので、これを避ける。`-v` を付け忘れて `build` を動かしたときの出力は、コンテナの `/work` に書かれ、`--rm` で消える。README に書く。
+  4b. `/work` が読めない (`-w` で別の場所にした・権限がない) ときは、メッセージを出して終了コード 2 で止まる。
+  5. `HOME` は書ける場所 (`/tmp/cirka-home`) にする。実在しない uid でも動く。
+  - **試験 (§9.7):** **マウントなしで同梱の例題を `run` し、その中の `id -u` (または例題が出す uid) が 0 でない** こと。`--user` なしで、持ち主が実在しない uid (例 1234) のディレクトリに、出力がその uid で作られる。`--user 4321:4321` を付けた場合は、それに従う。持ち主が 0 のディレクトリでは root のまま動き、出力が 0 のものになる。`/work` がないときは終了コード 2。**どちらのイメージでも同じ結果になる。**
+
+### 9.3 使い方
+
+```
+# 軽いイメージ: コンパイルして、そのまま動かす (linux)
+docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version> run hello.cirka
+# 軽いイメージ: 同梱の例題を、何もマウントせずに動かす
+docker run --rm ghcr.io/<owner>/cirka run /opt/cirka/share/examples/hello.cirka
+# クロスイメージ: linux・windows・macos 向けにビルドする
+docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --target aarch64-apple-darwin hello.cirka
+docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --target x86_64-pc-windows-gnu hello.cirka
+```
+
+- **タグを指定しない人は、軽いイメージ (`latest`) を得る。** クロスは `:cross` か `:<版>-cross` を明示する。
+- 軽いイメージの `run` は、コンパイルして実行する (linux)。`build` で作った linux の実行ファイルも、コンテナの中で動く (`./a.out` を `docker run --entrypoint` か、`run` で)。README に、マウントなしで同梱の例題を動かす例を書く。
+- **軽いイメージで `--target` が windows・macos のとき**は、リンクの失敗ではなく、§7 の「部品がない」誤りが出る (クロスイメージを使うように案内する)。
+- linux・windows・macOS のどれも (クロスイメージで)、環境変数も `--user` も受諾も要らず、`docker run` だけで動き、**出力は実行した利用者のもの** になる (§9.2 の入口)。
+- フレームワークが要る macOS のプログラムは、`-e SDKROOT=/sdk-mac -v <自分の SDK>:/sdk-mac:ro` で利用者の SDK を渡す。自分の Windows の SDK (msvc の形) を持つ利用者は `-e CIRKA_WINDOWS_SDK_DIR=… -v …` で渡し、`--target x86_64-pc-windows-msvc` を使える (クロスイメージ)。
+- Apple Silicon の Mac の Docker Desktop では、どちらのイメージ (linux/amd64) もエミュレーションで動く (遅い)。**README にそう書く**。linux/arm64 のイメージは最初は作らない (arm64 の Linux はホストとしても未対応、§8.3)。
+
+### 9.4 サイズ
+
+- **測って記録する (FEAT-0348):** 2 つのイメージそれぞれの **圧縮したサイズ と 展開したサイズ** と、その内訳 (ベース・libc の開発ファイル・LLVM の道具と共有ライブラリ・ランタイム・z3・mingw-w64・Open SDK・例題など、層ごと)。`light` の層は `full` と共通なので、共通の層の分も数える。
+- 見込み: `light` の大半は LLVM である。**llvm-mingw の共有ライブラリは全ターゲットを含む** (§3、§8.1) ので、`light` が `full` よりほとんど小さくならないかもしれない。そのときは、`light` を小さくする案を比べる (**X86 だけの LLVM** (§8.1 の C: 最小の構成の LLVM)、clang が使わない共有ライブラリを外す、など)。クロスで足すのは、ランタイム・mingw-w64・Open SDK (約 2.4 MB)・リンカで、これらは LLVM に比べて小さい見込みである。
+- **X86 だけの LLVM を `light` に使うと、`FROM light` の `full` は、全ターゲットの LLVM をもう 1 つ持つ** (`full` は windows・macos 向けにそれが要る)。したがって、縮める案は **2 つのイメージの両方の大きさ** (と、両方を pull する人が落とす量) で比べ、`light` だけで比べない。
+- z3 (固定した公式の配布物) の大きさを測り、目立って大きいときは、そう書く。
+- **上限は測ったあとに決める。** 測る前の仮の上限は、`full` が展開後 2 GiB 以下とし、`light` は `full` より小さいことを失敗の条件にしない (差が小さいと分かったときの扱いは、測ったあとに決める)。
+
+### 9.5 GUI (SDL3・MoltenVK) は入れない
+
+- SDL3 (zlib) と MoltenVK (Apache-2.0) は再配布できるが、(1) Linux の Ubuntu 24.04 に SDL3 がなく Linux の GUI がイメージで動かない、(2) Windows・macOS の窓はイメージの中で試せない、(3) 合計で約 110 MB (SDL3 の dmg 約 37 MB・Windows 用の zip 約 15 MB・MoltenVK 約 59 MB) 増える。
+- よって **イメージはコンソールのプログラム向け** で、README に書く。GUI は利用者が SDL3 を用意する (`lib/cirkalang/gui/` の案内)。後で `-gui` のイメージを足せる。
+
+### 9.6 固定・SBOM・来歴
+
+- **固定:** ベースイメージはダイジェスト。取得するファイル (llvm-mingw の配布物・Open SDK など) は `dist/pins.toml` に URL・バイト数・SHA-256 (イメージのビルドは、これらの固定したファイルしか取らない。macOS の SDK を第三者の置き場から取ることはしない)。apt のパッケージの版はビルドのログと SBOM に記録する (apt の版は固定しない。要確認: 日付を指す snapshot の apt の URL を使うかどうか)。
+- **SBOM と来歴:** `docker buildx build --sbom=true --provenance=mode=max` で、OCI のイメージに SBOM と来歴の証明を付けられる。ただし、普通の `docker load` はこれらを落とす。**軽いイメージとクロスイメージの両方に付ける。**
+  - **公開するものそのものを試験するため、** ビルドのジョブは `light`・`full` のそれぞれを `--output type=oci,dest=<name>.tar` で 1 回だけ作り (共通の層は 1 回)、試験のジョブはそれを `docker load` して動かし、公開のジョブは **同じ tar を digest を保って** レジストリに置く (`skopeo copy --all oci-archive:image.tar docker://…`)。実行環境に `skopeo` があるかは **要確認** (なければ、公開の直前に取得して SHA-256 で固定する)。
+  - GitHub の成果物の証明 (artifact attestation) は、`id-token: write`・`attestations: write` を公開のジョブにだけ足せば付けられる。**今回は任意** (提案: 付けない。必要なら後で)。
+
+### 9.7 公開の前の試験 (そのイメージで)
+
+`docker run --rm --network none` で、**軽いイメージとクロスイメージの両方を**、公開するものそのもの (§9.6 の tar を load したもの) で試験する。**どちらかが落ちたら、どちらも公開しない。**
+
+**両方のイメージで:**
+
+- **入口 (§9.2):** **マウントなしで同梱の例題を動かし、cirka の uid が 0 でない。** `--user` なしで持ち主が 1234 のディレクトリに出力が 1234 のものになること、`--user 4321:4321` に従うこと、持ち主が 0 のときは root のままで出力が 0 のものになること、`/work` が読めないときに終了コード 2 になること。
+- **層と成果物の検査:** §10.5 の検査を、各イメージの **すべての層** のファイルに対して行う。Microsoft・Apple の SDK のファイルを、名前と **ハッシュ** で拒む。
+- SBOM・来歴・ライセンス文 (`share/licenses/`) が、各イメージにある。
+- **CI が取った SDK が残らないこと:** 配布のビルドは Microsoft の SDK を取らない。macOS のビルド用イメージの SDK と、CI の `ci-cross` が取る xwin のキャッシュは、成果物・`docker save` の出力・公開するキャッシュ (`--cache-to` は使わない)・層のどれにも入れない。
+- **非 root:** 既定で `cirka` の uid が 0 でない (マウントなし・マウントありの両方)。
+- **下限の配布 (§6.1):** `ubuntu:22.04` と `debian:12` のコンテナの上で、Linux のアーカイブを展開して `cirka --version`・hello のビルドと実行が通る。
+- **サイズ:** 測って記録した値 (圧縮・展開・内訳) が、§9.4 の上限以下。
+
+**軽いイメージ (`light`) で:**
+
+1. `--network none` で、`run` により、**hello・標準ライブラリを使う例題・証明を使う例題** をコンパイルして動かし、出力が合う (証明の例題は z3 を使う)。`build` で作った linux の実行ファイルがコンテナの中で動く。出力の `GLIBC_2.x` の最大が §6.2 の定数以下。
+2. **クロスのファイルがない:** イメージのファイルの一覧に、windows・macos のランタイム (`lib/cirka/rt/` の linux 以外の triple)・`lib/cirka/sysroot/`・mingw-w64・Open SDK・`lld-link`・`ld64.lld` の役のリンカ・それらのライセンス文がない (許す一覧にも、ない)。
+3. `--target` が windows・macos のとき、§7 の「部品がない」誤りが出る (リンクの失敗ではない。終了コードは 1、メッセージに「cross image」の案内を含む)。
+
+**クロスイメージ (`full`) で、軽いイメージの試験に加えて:**
+
+4. **windows (mingw-w64):** `--network none` で、hello と例題をビルドし、PE のヘッダ (x86-64・PE32+・コンソール)・import 表 (§4.2) を `check-cross-artifacts.py` の mingw の検査が確かめる。実機での実行は今の手順 (遠隔・手動)。**受諾も SDK のボリュームも要らない。**
+5. **macos (arm64・x86_64):** `--network none` で、hello と例題をビルドし、Mach-O のヘッダ・CPU・arm64 のコード署名・`LC_LOAD_DYLIB` が `/usr/lib/libSystem.B.dylib` だけであること・SDK 由来のオブジェクトが入っていないこと・`nm -u` の記号が §5.5 の一覧に収まることを見る。実機での実行は今の手順 (`scripts/mac-run-tests.sh`)。
+6. `cirka`・標準ライブラリ・linux のランタイムが、`light` と **同じファイル** (層の digest が同じ) であること。
+
+## 10. ワークフロー (ADR-408)
+
+### 10.1 ファイルとトリガー
+
+- 新しい `.github/workflows/release.yml`。**既存の `ci.yml` は変えない** (`ci/**` のブランチだけで動く)。
+- `on: push: tags: ["cirkalang-v*"]`。最初のジョブ `plan` が、タグが `^cirkalang-v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$` に合い (先頭の 0 は拒む) (**`0.x.y` のすべてを受け、1 以上の版は拒む**)、版 (`cirkalang-v` を除いた部分) が `Cargo.toml` のワークスペースの版 (`-dev` なし) と **`CHANGELOG.md` の節** と一致することを確かめる。合わなければ止める。
+- `on: workflow_dispatch` (入力 `dry_run`、既定 true): 同じ流れを、公開のジョブを除いて動かす。ワークフローの試験にだけ使う。**公開のジョブは `push` のタグのときだけ動く。**
+- `concurrency: release-${{ github.ref }}` (中止しない)。
+
+### 10.2 ジョブ
+
+| ジョブ | 権限 | 内容 |
+|--------|------|------|
+| `plan` | `contents: read` | タグと版の確認 |
+| `products` | `contents: read` | `docker buildx bake linux windows macos` を 1 回 (`--cache-to` は使わず、キャッシュを公開しない)。`cirka`・標準ライブラリ・ランタイムを成果物 `products` にする。ビルドは Docker の `/app` で行う (§1.5)。Windows は mingw-w64 で作るので、Microsoft の SDK は取らない (§4) |
+| `archives` | `contents: read` | `products` と `dist/pins.toml` の外部ファイルから 3 つのアーカイブと SHA-256 を作る (`scripts/dist-archive.sh`) |
+| `image-build` | `contents: read` | `docker buildx bake light full` を、それぞれ OCI の tar にする (共通の層は 1 回) |
+| `scan` | `contents: read` | §10.5 の検査 (アーカイブと 2 つのイメージ) |
+| `test` | `contents: read` | アーカイブ (Linux) を展開して hello・例題を動かす。2 つのイメージの試験 (§9.7)。hosted の Windows・macOS のランナーでの hello の実行は任意 (要確認: 費用) |
+| `publish-release` | **`contents: write`** | `gh release create` で Release を作り、アーカイブと `.sha256`・`SHA256SUMS` を付ける。環境 `release` を指す (§10.6) |
+| `publish-image` | **`packages: write`** (+ 任意で `id-token: write`・`attestations: write`) | 2 つの tar を GHCR に置く: 軽い `<version>` と、**最高の版のときだけ** `latest`。クロスの `<version>-cross` と、**最高の版のときだけ** `cross`。環境 `release` を指す (§10.6)。**2 つのイメージのどちらかの試験が落ちたら、どちらも置かない** (`needs` で 2 つの試験を共に要求する) |
+
+- ワークフロー全体の権限は `contents: read` (今の `ci.yml` と同じ)。**`contents: write` と `packages: write` は公開の 2 ジョブだけ。**
+- 公開の 2 ジョブは `needs: [scan, test]`。1 つでも落ちたら、何も作らない。
+- **歯止めはタグ。** 公開の 2 ジョブは、所有者が許して push したタグから始まる。承認者を置く環境の承認は **求めない** (所有者が許したタグの push が承認である)。環境 `release` は使うが、**必須の承認者は設定しない**。設定できるなら、環境がデプロイできるブランチ・タグを `cirkalang-v*` のタグに限る (**要確認**: リポジトリの設定)。
+- **Release の作成** は AGENTS.md の「タグとリリースの公開は利用者の確認を得てから」と、これまでの運用 (タグだけ。GitHub の Release は作らない) とは別の、所有者の今回の指示である。
+
+### 10.3 アクションの固定
+
+- 使うのは `actions/checkout`・`actions/upload-artifact`・`actions/download-artifact` だけ。**今の `ci.yml` と同じ SHA で固定する** (版はコメントに書く)。
+- Docker は runner の `docker`・`docker buildx` をそのまま使い、**第三者のアクションを足さない** (`docker/build-push-action` などを使わない)。GHCR へは `GITHUB_TOKEN` を標準入力で `docker login` に渡す。Release は runner の `gh` を使う。
+- 将来アクションを足すときは、40 桁の SHA で固定する。
+
+### 10.4 SHA-256
+
+- 各アーカイブの `<名前>.sha256` は `sha256sum` の形式 (`<hash>  <名前>`)。`SHA256SUMS` は 3 つの全部。
+- `publish-release` は、付けたあとに Release から取り直して `sha256sum -c` で確かめる。
+
+### 10.5 公開の前の検査 (`scripts/dist-scan.py`)
+
+アーカイブを展開したものと、イメージのファイルの一覧 (`docker export` 相当) に対して、すべて通ったときだけ次へ進む。
+
+1. **許す一覧。** `dist/manifest.txt` の許すパス (と許すパターン。アーカイブごと・`light`・`full` ごとに分ける) 以外のファイルがあれば失敗にする。これがいちばん強い歯止めである。
+2. **入れないファイル。** `.env`・`.env.*` (`.env.sample` も)・`.git`・`docs/artifacts/`・`target/`・`_build/`・`*.pem`・`id_*`・認証の情報。
+3. **局所のパスとホストの情報。** 私たちが作ったファイルの中身 (バイナリは文字列) に、`/home/<名前>`・`/Users/`・`C:\Users\`・IPv4 のアドレス・ssh のホスト名とユーザ名の形があれば失敗にする。許すのは `/app/`・`/work/` と、ライセンス文・例題の中の一般的な記述だけ。`CIRKA_REMOTE_*` の変数名は、`.env.sample` を含めないので、そもそも入らない。**SHA-256 で固定した外部のファイル** (LLVM の道具・共有ライブラリ・mingw-w64 の部品・Open SDK の木など。`dist/external.files.sha256` に、パスと SHA-256 を、固定した配布物から作って持つ) は、**この文字列の検査から外し、ハッシュの一致だけで調べる**: 一覧に載るパスのファイルのハッシュが一致することと、一覧にないファイルがないこと。外部のバイナリには、作った人の `/home/...` のパスや、IPv4 に見える版の番号が入っていることがあるため。
+4. **Microsoft・Apple のファイル。** (a) 名前: `libcmt*.lib`・`libucrt.lib`・`libvcruntime.lib`・`kernel32.lib`・`msvcrt*.lib`・`vcruntime*.dll`・`msvcp*.dll`・`*.sdk` (許すのは下の Open SDK の木だけ)・`MacOSX*`・`*.tbd` (同じ)。(b) **許す一覧とハッシュ:** Open SDK の木は、固定した配布物 (SHA-256 を確かめたもの) から作る **一覧 `dist/open-sdk.files.sha256` (パスと SHA-256)** とだけ一致してよい。`lib/cirka/sysroot/macos/` の下に、一覧にないファイル、または一覧と違うハッシュのファイルがあれば失敗にする。(c) **Apple の SDK のハッシュ:** `docker/Dockerfile.macos` のベースイメージの `MacOSX11.3.sdk` の全ファイル (配布のビルドの上にあるもの) と、CI の `ci-cross` が取った SDK がその場にあれば、その全ファイルの SHA-256 を一覧にする。**一覧 (b) にないファイルが、この一覧と同じハッシュなら失敗にする。** Open SDK のヘッダは Apple の公開ソースから来るので、Apple の SDK のファイルと **同じバイト列になりうる**。そのため (b) に載るファイルは (c) より先に許し、(b) に載らないものだけ (c) で拒む。(d) **`.lib`・`.a` のメンバーと PE の中身:** Microsoft の CRT のオブジェクト (メンバー名が `libcmt`・`libucrt`・`libvcruntime` などの由来) や、Microsoft の著作権表示の文字列がないこと。`cirka.exe` の import 表に `VCRUNTIME*`・`MSVCP*`・`msvcrt.dll` がないこと。
+5. **秘密の形。** トークン・秘密鍵の形の文字列。
+6. **ライセンス。** §8.4 の一覧の全部の文が `share/licenses/` にあること。
+6a. **軽いイメージにクロスのファイルがない。** `light` のファイルの一覧に、windows・macos のランタイム・`lib/cirka/sysroot/`・mingw-w64・Open SDK・クロスだけが要るリンカがあれば失敗にする (許す一覧 `dist/manifest.txt` が `light` 用と `full` 用に分かれる)。
+6b. **glibc の下限。** すべての ELF の `GLIBC_2.x` の最大が 2.35 以下 (§6.1)。
+7. 検査そのものの試験 (`tests/dist_scan.rs` 相当、`misc`): 禁止のファイルや文字列を入れたダミーの木が失敗すること。
+
+### 10.6 公開の時期
+
+Release とイメージは、(1) FEAT-0347・FEAT-0348 のチケットがレビューを通り、(2) `scan` と `test` が通り、(3) 所有者が許したタグが push されたとき**だけ**公開する。承認者を置く環境の承認は求めない (§10.2)。それまでは、`workflow_dispatch` の試験の実行でも、何も公開しない (成果物はワークフローの保存だけ)。
+
+### 10.7 版とタグ
+
+- 始まるタグ: **`cirkalang-v0.x.y` のすべて** (`x`・`y` は数字)。**1 以上の版 (`cirkalang-v1.0.0` など) は拒む** (仕様が固定されたあとの別の判断)。どのタグを打つかは、AGENTS.md の運用と所有者の許可に従う。
+- イメージのタグ: 軽いイメージは `<version>` (例 `0.1.1`) と `latest`、クロスイメージは `<version>-cross` と `cross`。**タグを指定しない人が軽いイメージを得る。`latest` と `cross` は、その版が、すでにある Release の中で最高のときだけ動かす** (`plan` が既存のタグを版の順に並べて比べる。古い版の再ビルドや、遅れて打った古い系列のタグでは `latest` を動かさない)。**既存の版のタグを上書きしない**。
+- イメージの名前: `ghcr.io/<owner>/cirka` (`<owner>` は `github.repository_owner` の小文字)。OCI のラベル (`org.opencontainers.image.source`・`version`・`licenses`) を付ける。パッケージの公開範囲は初回は非公開なので、所有者が公開に変える (**要確認**)。
+
+## 11. 実装の単位
+
+| 単位 | 内容 | 状態 |
+|------|------|------|
+| FEAT-0346 | この設計書 | done |
+| D1 (ドライバ) | インストール後の配置の探し方 (道具・共有ライブラリ・ランタイム・z3・sysroot)、LLVM の主版の確認、`--no-default-config`、lld の別名 (`lld-link`・`ld64.lld`) の確認と、LLVM の道具の取り出し (§8.1)、`.env.sample` | todo (FEAT-0350) |
+| D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | todo (FEAT-0351) |
+| D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld`・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | todo (FEAT-0352) |
+| D4 (実機) | Open SDK でリンクしたプログラムを **本物の Mac** (arm64 と x86_64。今の手順 `scripts/mac-run-tests.sh`) で動かす。ランタイムの記号の存在・stub と SOURCES.md の突き合わせ・配布物の木のハッシュの再現を確かめる。配布物の木から `dist/open-sdk.files.sha256` を作る | todo (FEAT-0353) |
+| D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | todo (FEAT-0354。FEAT-0347 の前に確かめる。うまくいかなくても公開は止めない) |
+| D6 (CI の Windows、D2 のあと) | 今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin。Visual Studio のビルドツールの条件の下) を mingw-w64 に切り替えられるか調べ、切り替える | todo (FEAT-0355。D2 のあと。配布の公開の条件ではない) |
+| FEAT-0347 | Release のワークフローとアーカイブ (`dist/`・`scripts/dist-*`) | todo (D1〜D4 = FEAT-0350〜0353 と、D5 (FEAT-0354) の確認に依存。D6 には依存しない) |
+| FEAT-0348 | `docker/Dockerfile.linux`・`Dockerfile.dist` (`light` と `full`)・`docker-bake.hcl` と、2 つのイメージの試験 | todo (FEAT-0347、D1〜D4 = FEAT-0350〜0353 に依存) |
+
+D1〜D6 は FEAT-0350〜0355 (2026-12-28 に起票)。D1〜D3 はコンパイラの実装で、AGENTS.md の作業フロー (テスト・ADR・設計書の更新) に従う。D2・D3 が通らない間は、アーカイブとイメージはその OS 向けの機能なしで作れる (OS ごとに外せる)。
+
+## 12. Phase 7 での切り替え (ADR-409)
+
+Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコードをすべて CirkaLang に移す。配布の中身も替わる。
+
+- **替わるもの:** `bin/cirka` はセルフホストのビルド。**`lib/cirka/rt/` のランタイムも CirkaLang で書いたものに替わる** (最初は境界を変えず、同じファイル名・同じ配置・同じ flavour (release・debug・pic・pic-debug)。Rust のものと同じ試験で比べる)。
+- **替わらないもの:** 配置 (§8.2)、アーカイブの名前、イメージの使い方、clang・lld・llvm-ar など (LLVM は C++ の外部の道具で、`cirka` が IR を渡す先であり、Phase 7 の移行の対象ではない。**所有者に査読側が伝える**: LLVM と z3 は Rust の `cirka` のコードではない外部の道具で、残る)、z3、mingw-w64 の部品、Open SDK。
+- **配布が種になる。** Phase 7 のブートストラップでは、各版を **前の版の配布物の `cirka`** でビルドする。公開された Release のアーカイブの SHA-256 を、リポジトリに種として固定する (`bootstrap/seed.toml` 相当。Phase 7 の単位が作る)。Rust も Cargo もない環境で全部がビルド・試験できることが、Phase 7 の完了の条件の 1 つである。
+- 期間中は、同じタグの Release に Rust のビルドとセルフホストのビルドの両方の内容を **作って比べる** (公開するのは 1 つ。どちらかは Phase 7 の切り替えの単位が決める)。Rust のビルドは凍結のあと、タグで残す。
+- 実行ファイルの `cirka` と同じく、`lib/cirka/rt/` のランタイムも置き換わる。配置・ファイル名・flavour が同じなので、`cirka` の探し方 (D1) は変わらない。
+- `docker/Dockerfile.windows`・`Dockerfile.macos`・`Dockerfile` の Rust のステージは、Phase 7 の切り替えのときに、セルフホストの種から作る形に替わる。`docker-bake.hcl` の named context の形は変わらない。
+
+## 13. 提案と、レビューの答え
+
+最初の版 (2026-12-28) の提案に、査読者が答えた。承認されたものは決定になった。
+
+| 提案 | 答え (2026-12-28) | この文書での扱い |
+|------|-------------------|------------------|
+| zig の `libSystem.tbd` を使わない。代案の順は、自分で生成する stub、`SDKROOT`、オブジェクトまで | 承認 | §5.2 |
+| 対象は linux x86_64・windows x86_64・macos の 2 つの CPU (arm64 の Linux・Windows は含めない) | 承認。macOS の詰め方は 1 つの `macos-universal` (可能なら) | §8.3 |
+| 新しい `docker/Dockerfile.linux` を足す | 承認 | §9.1。ただし 24.04 の開発用のイメージを基にせず、22.04 から作る (§6.1) |
+| 試験と公開で同じ OCI の tar を使う | 承認 | §9.6 |
+| 環境 `release` の承認を歯止めにする | **求めない** (承認者は置かない。歯止めは所有者が許したタグ) | §10.2・§10.6 |
+| LLVM と z3 が残る | 査読側が所有者に伝える。Rust の `cirka` のコードではない外部の道具なので、残るものとして書く。xwin は入らなくなった | §12 |
+
+この文書の改訂 (査読の第 1 回) で変えたこと:
+
+- Windows の既定を、xwin の取得から **mingw-w64 (UCRT)** に替えた (§3 の最初の行、§4)。
+- 入口で `/work` の持ち主に降りる (§9.2)。配布した `cirka`・clang・lld の glibc の下限を 2.35 にし、22.04 でビルドする (§6.1)。
+- llvm-mingw の道具が動的であることと、`lld-link`・`ld64.lld` が欠けうることを D1 の確認にした (§8.1)。
+- アーカイブの対象を、Linux のアーカイブとイメージだけがクロスビルドを約束する形にした。標準ライブラリのディレクトリは `lib_roots()` から取る (§8.2・§8.3)。
+- タグは `0.x.y` のすべて、`latest` は最高の版だけ (§10.7)。外部の固定したファイルは文字列の検査から外し、ハッシュで調べる (§10.5)。
+
+## 14. 不明と要確認の一覧
+
+「不明」は条文や出どころを読めなかったもの、「要確認」は作業の中で測る・試すもの。
+
+不明:
+1. Apple の Xcode and Apple SDKs Agreement の条文 (Apple の SDK は再配布しない)。
+2. zig の `libSystem.tbd` の由来とライセンス (使わない)。
+3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。
+4. APSL 2.0 で私たちに課される義務の範囲 (§5.6。原文を読み直す。必要なら法務)。
+5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。
+6. **mingw-w64 の入れる部品のライセンス:** Cephes の一部 (FIXME)・Wine 由来の LGPL 2.1 以降の部分が、入れる `.a` のメンバーにあるか。import ライブラリの元の `.def` (§4.5。D2 がファイルごとに調べる)。
+
+(解消したもの: 以前の 1〜3。Visual Studio のビルドツールの条文は査読者が読み、Windows の既定を mingw-w64 にしたので、配布には使わない。Microsoft のファイルを使わないので、`cirka.exe` の再配布の不明もなくなった。)
+
+要確認 (作業で確かめる):
+7. lld の arm64 のアドホック署名の動作と、OSXCross 本体を使わず `--target`・`-isysroot`・`-fuse-ld=lld` だけで足りること (D3 の試験と実機)。
+8. llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具 (D1)。
+9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
+10. 各配布物の実際の大きさ (FEAT-0347・FEAT-0348 が測る)。
+11. 出力が動く glibc の下限 (見込みは 2.34)、配布した道具の下限 2.35 の確認。
+12. `skopeo` が runner にあるか、`docker buildx bake` の `target:` が CI の Docker で使えるか (FEAT-0348 の最初の確認)。
+13. 代案 C (自作の stub) を使うことになったときだけ: その `compatibility-version` の値 (実機で動くこと)。
+14. 環境 `release` を `cirkalang-v*` のタグに限れるか、GHCR のパッケージの公開範囲 (所有者の設定)。
+15. コード署名・公証・SmartScreen (所有者の開発者アカウント)。
+16. z3 の版 (第一の候補は開発用イメージと同じ版。その版の公式の配布物が 3 つの OS と macOS の 2 つの CPU にそろうか、Linux のものが glibc 2.35 以下で動くか。§8.3) と大きさ。libclang は入れない (決めた)。
+17. 入口 (`setpriv`) が rootless の Docker・Docker Desktop で想定どおりに動くこと (FEAT-0348 の試験)。
+
+## 15. 一次の資料 (2026-12-28 に読んだ)
+
+- llvm-mingw: `https://github.com/mstorsjo/llvm-mingw` の README・`LICENSE.txt`、`https://api.github.com/repos/mstorsjo/llvm-mingw/releases/latest` (`20261215`、LLVM 23.1.8)。ビルドのスクリプトの既定 (`build-llvm.sh` の `LINK_DYLIB`、`strip-llvm.sh`) は査読者が読んだ。
+- mingw-w64: `https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt`。
+- Microsoft: `https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools.MSIX/1.3.20250314.1/License` (Windows SDK の使用許諾)。`https://go.microsoft.com/fwlink/?LinkId=2086102` → `https://visualstudio.microsoft.com/license-terms/mlt031519/` のページと、リンクされた docx (査読者が読んだ。SHA-256 `03c90f7595dd03827e3944af29c5647598a8ce3ef0c97d3e1f99342f73a786b1`)。
+- xwin: `https://github.com/Jake-Shadle/xwin` の README・`src/main.rs`・`src/manifest.rs` (配布には使わない)。
+- osxcross-open-sdk: `https://github.com/tpoechtrager/osxcross-open-sdk` の README・`docs/SOURCES.md`・`docs/BUILDING.md`・`docs/FEATURES.md`、リリース API (`c5f472a`)、`SHA256SUMS`、コミット API。
+- APSL 2.0: `https://opensource.apple.com/apsl/`。
+- Apple の公開ソースの availability: xnu の `spawn.h` と Libc の `time.h` の写し (opensource.apple.com)。
+- LLVM: `https://api.github.com/repos/llvm/llvm-project/releases/latest` (`llvmorg-23.1.8`)。
+- zig: `https://ziglang.org/learn/overview/`、`https://ziglang.org/download/index.json` (0.17.1)、`https://raw.githubusercontent.com/ziglang/zig/master/lib/libc/darwin/libSystem.tbd`、`https://raw.githubusercontent.com/ziglang/zig/master/LICENSE`。
+- LLVM の lld の Mach-O: `https://reviews.llvm.org/D97994`。
+- Apple: 使用許諾そのものは読めていない (§3)。
