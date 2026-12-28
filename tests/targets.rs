@@ -1415,3 +1415,152 @@ fn scene_sprites_check() {
         "no function of the conversion in the MIR\n{report}"
     );
 }
+
+// ---- the shooter's replay is integers only (FEAT-0340, 22-games-2d.md §12.2.1) ----
+
+/// The instructions of floating-point arithmetic, comparison and conversion
+/// that the replay app of the fixed-screen shooter must not have.
+const FLOAT_OPS: [&str; 13] = [
+    "fadd", "fsub", "fmul", "fdiv", "frem", "fcmp", "sitofp", "uitofp", "fptosi", "fptoui", "fneg",
+    "fpext", "fptrunc",
+];
+
+/// The instruction of a line of LLVM IR: the first word after `%x = `,
+/// else the first word (`store`, `call`, `ret`, ...).
+fn ir_opcode(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    let rest = match l.split_once(" = ") {
+        Some((lhs, rhs)) if lhs.starts_with('%') && !lhs.contains(' ') => rhs,
+        _ => l,
+    };
+    rest.split_whitespace().next()
+}
+
+/// The `@llvm.` function that a line calls (without `@`), if any.
+fn llvm_callee(line: &str) -> Option<&str> {
+    if !line.contains("call ") {
+        return None;
+    }
+    let at = line.find("@llvm.")?;
+    let rest = &line[at + 1..];
+    Some(&rest[..rest.find('(').unwrap_or(rest.len())])
+}
+
+/// Whether an intrinsic works on floating-point values: a part of its name
+/// after a dot is `f32` or `f64`, or a vector of them (`llvm.fmuladd.f64`,
+/// `llvm.sqrt.f64`, `llvm.fma.v2f64`). After optimization, arithmetic on
+/// floats can take this form instead of an instruction.
+fn float_intrinsic(name: &str) -> bool {
+    name.split('.')
+        .skip(1)
+        .any(|p| p.ends_with("f32") || p.ends_with("f64"))
+}
+
+/// The functions defined in the IR text whose bodies have a floating-point
+/// instruction of [`FLOAT_OPS`] (matched as the whole instruction name) or
+/// call a floating-point intrinsic: each name with the offending lines.
+/// `declare` lines (the runtime's functions) are not looked at.
+fn float_violations(ir: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for (name, body) in ir_defines(ir) {
+        let bad: Vec<String> = body
+            .iter()
+            .skip(1)
+            .filter(|l| {
+                ir_opcode(l).is_some_and(|op| FLOAT_OPS.contains(&op))
+                    || llvm_callee(l).is_some_and(float_intrinsic)
+            })
+            .map(|l| l.trim().to_string())
+            .collect();
+        if !bad.is_empty() {
+            out.push((name, bad));
+        }
+    }
+    out
+}
+
+/// 22-games-2d.md §12.2.1 ("Windows と arm64 でも同じ出力になる理由"): the
+/// core and the replay app of the fixed-screen shooter compute with
+/// integers only, so their output is the same on x86-64 and arm64. The
+/// replay app (apps/games-core/shooter/cui, a project that depends on the
+/// library `shooter`) is compiled as a package by `cirka`'s front end (the
+/// one `cirka build DIR` uses), at -O2 for aarch64-apple-darwin, and no
+/// function defined in the optimized IR may have a floating-point
+/// instruction (`fadd` ... `fneg`, `fpext`, `fptrunc`) or call an `@llvm.`
+/// function on `f32` or `f64` (`llvm.fmuladd.f64` ...). The checker is
+/// tried first on two planted violations, and the build must define
+/// functions at all. A static reason, not a run on arm64 (the Mac's
+/// optional `shooter_replay` of scripts/mac-gui-smoke.sh runs it there).
+#[test]
+fn the_shooter_replay_has_no_floating_point_on_aarch64() {
+    on_compiler_stack(shooter_replay_float_check);
+}
+
+fn shooter_replay_float_check() {
+    // The checker on planted violations: one `fmul`, one call of
+    // `@llvm.fmuladd.f64`. Declarations, integer code and names that only
+    // contain an instruction's name are not violations.
+    let clean = "define tailcc i64 @fmulCount(i64 %0) {\n  %2 = add i64 %0, 1\n  \
+                 %3 = call tailcc i64 @faddTotal(i64 %2)\n  ret i64 %3\n}\n";
+    let fmul = format!(
+        "declare double @llvm.fmuladd.f64(double, double, double)\n\n{clean}\n\
+         define tailcc i64 @plantedMul(i64 %0, double %1) {{\n  %3 = add i64 %0, 1\n  \
+         %4 = fmul double %1, 2.000000e+00\n  ret i64 %3\n}}\n"
+    );
+    assert_eq!(
+        float_violations(&fmul),
+        vec![(
+            "plantedMul".to_string(),
+            vec!["%4 = fmul double %1, 2.000000e+00".to_string()]
+        )]
+    );
+    let fused = format!(
+        "{clean}\ndefine tailcc double @plantedFused(double %0, double %1) {{\n  \
+         %3 = call double @llvm.fmuladd.f64(double %0, double %1, double %0)\n  \
+         ret double %3\n}}\n"
+    );
+    assert_eq!(
+        float_violations(&fused),
+        vec![(
+            "plantedFused".to_string(),
+            vec!["%3 = call double @llvm.fmuladd.f64(double %0, double %1, double %0)".to_string()]
+        )]
+    );
+    assert!(float_violations(clean).is_empty());
+    assert!(!float_intrinsic("llvm.memcpy.p0.p0.i64"));
+    assert!(float_intrinsic("llvm.fma.v2f64"));
+
+    let cfg = config();
+    let t = find("aarch64-apple-darwin").unwrap();
+    let dir = repo_root().join("apps/games-core/shooter/cui");
+    let name = "shooter-replay-floats";
+    let mir = cirka_mir_o2(&dir, name);
+    let opts = cirka_driver::native::RuntimeKind::Release.codegen_options();
+    let ir = cirka_codegen_llvm::emit_for(&mir, opts, t)
+        .unwrap_or_else(|us| panic!("shooter-cui: {us:?}"));
+    let work = cirka_testkit::work_dir("targets-floats", name);
+    let (opt, _) = optimized_for(&cfg, t, &ir, &work, "shooter_cui");
+    let defined = ir_defines(&opt).len();
+    eprintln!(
+        "[shooter-floats] shooter-cui for {}: {defined} functions defined in the optimized IR",
+        t.triple
+    );
+    assert!(
+        defined > 0,
+        "the optimized IR of shooter-cui defines no function ({})",
+        work.display()
+    );
+    let bad = float_violations(&opt);
+    assert!(
+        bad.is_empty(),
+        "the optimized IR of shooter-cui for {} has floating point in {} functions \
+         (22-games-2d.md §12.2.1; IR in {}):\n{}",
+        t.triple,
+        bad.len(),
+        work.display(),
+        bad.iter()
+            .map(|(n, ls)| format!("{n}:\n    {}", ls.join("\n    ")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
