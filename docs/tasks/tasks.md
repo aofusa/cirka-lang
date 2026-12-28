@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 1 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 34 / 37 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 34 / 46 |
 
 ## 共通基盤
 
@@ -411,6 +411,15 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0334](features/FEAT-0334-tls-https.md) | TLS の包みと HTTPS (`Std.Net.Tls`) (Phase 4 P4-3b) | done | P1 | 0333 |
 | [FEAT-0335](features/FEAT-0335-gui-input-audio.md) | GUI・入力・音声の共通層 (`lib/cirkalang/gui/`) (Phase 4 P4-4) | done | P1 | 0332, 0290, 1043 |
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | done | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
+| [FEAT-0337](features/FEAT-0337-games-2d-design.md) | Phase 5 の節 (11-roadmap.md) と 2D のゲームの設計書 (`22-games-2d.md`) (Phase 5A U0) | in-progress | P1 | 0335, 0336 |
+| [FEAT-0338](features/FEAT-0338-games-common-and-solitaire-gui.md) | ゲームの共通の層 (`lib/cirkalang/game/`) とソリティアの GUI (Phase 5A U1a・U1b) | todo | P1 | 0337, 0335, 0324 |
+| [FEAT-0339](features/FEAT-0339-chess-gui.md) | チェスの GUI (Phase 5A U2) | todo | P1 | 0338, 0322 |
+| [FEAT-0340](features/FEAT-0340-shooter-fixed-screen.md) | 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3) | todo | P1 | 0338 |
+| [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | todo | P1 | 0338, 0340, 0325 |
+| [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | todo | P1 | 0340, 0338 |
+| [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | todo | P1 | 0340, 0338 |
+| [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
+| [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 
 ## バグチケット
 
