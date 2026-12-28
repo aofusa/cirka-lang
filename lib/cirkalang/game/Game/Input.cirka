@@ -574,9 +574,8 @@ fn settled(x0 : Input) -> Input {
 -- (§5.3).
 fn joined(a : Input, b : Input) -> Input {
   match (a, b) {
-    (MkInput ea _ _ sa ca _, MkInput eb hb pb _ cb ob) => {
-      MkInput (append ea eb) hb pb sa (append ca cb) ob
-    };
+    (MkInput ea _ _ sa ca _, MkInput eb hb pb _ cb ob) =>
+      MkInput (append ea eb) hb pb sa (append ca cb) ob;
   }
 }
 
