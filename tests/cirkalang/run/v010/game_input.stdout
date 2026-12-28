@@ -20,3 +20,7 @@ frame 13: [press none, cancel, press (10, 10)], held yes, pointer (10, 10)
 frame 13: pressed yes, released yes, cancelled yes, first press none, last release none
 frame 14: [release (11, 10), press (12, 10), cancel], held no, pointer (12, 10)
 frame 14: pressed yes, released yes, cancelled yes, first press (12, 10), last release none
+carried 1: move 7 5 by 3 0, down 1 7 5
+carried 2: move 7 5 by 3 0, down 1 7 5, move 11 8 by 4 3, up 1 11 8, move 12 8 by 1 0
+carried 3: move 7 5 by 3 0, down 1 7 5, move 11 8 by 4 3, up 1 11 8, move 13 9 by 2 1
+carried frame: [press (2, 2), release (4, 3)], held no, pointer (5, 4)

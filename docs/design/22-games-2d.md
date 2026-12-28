@@ -107,6 +107,7 @@ main           ゲームごと・後端ごと               入出力 (小さい
 - **フレームのない回の事象は捨てない** (ADR-396)。`Tick` に `Frame` がない回 (最小化の間や、スワップチェーンを作り直している間) の事象は、届いた順に、次に `Frame` のある回まで持ち越す。その回の入力は、持ち越した事象の後にその回の事象を続けた列から作る。持ち越さないと、フレームのない回に届いた離す事象が失われ、ドラッグが終わらない。
   - フレームのない回は、`update` も `view` も呼ばない。
   - 持ち越した事象の位置は、それを読むフレームの拡大と帯 (§6) で論理の座標に直す。
+  - 持ち越しの列では、続いた `MouseMove` を 1 つ (後の位置、動きの和) にまとめる (`Game.Input.carry`)。入力が読むのはポインタの最後の位置だけなので、フレームの入力は変わらない。ほかの事象 (ボタン・焦点・窓の事象) はそのまま残す。これらは利用者の操作 1 回に 1 つで、最小化の間にはほとんど来ないので、列は長くならない。
 
 ### 4.5 U1a の API (ADR-396)
 
@@ -132,8 +133,8 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 - `data Atlas` (非公開): 1 枚の絵と、絵の番号 (0 から) ごとの矩形。
 - `atlas : Picture -> List Rect -> Result String Atlas`: 矩形はどれも 1×1 以上で、絵の中にあること。そうでない最初の矩形の番号を誤りの文に書く。
 - `atlasPicture : Atlas -> Picture`・`atlasRect : Atlas -> Int -> Maybe Rect`・`atlasSize : Atlas -> Int`
-- `spriteOf : Atlas -> Viewport -> Draw -> Maybe Sprite`: 位置 `(left + x·k, top + y·k)`、大きさ `(幅·k, 高さ·k)`、テクスチャ座標は矩形の角を絵の大きさで割った値 (反転で入れ替える)、色は `Draw` の色。番号の絵がなければ `Nothing`。`Float` になるのはここだけ (§9.2)。`Vulkan.MkSprite` を直接作る (`spriteUV` は引数が 9 個、§9.1)。
-- `sprites : Atlas -> Viewport -> Scene -> List Sprite`: `ordered` の順に `spriteOf` を並べる。絵のない番号の描くものは除く。
+- `spriteOf : Atlas -> Viewport -> Draw -> Maybe Sprite`: 描くものの矩形を窓の画素で `(left + x·k, top + y·k)` から `(幅·k, 高さ·k)` に置き、**絵の範囲で切る** (帯の上には描かない。§6)。テクスチャ座標は、残った部分の矩形の角を絵の大きさで割った値 (反転で入れ替える)、色は `Draw` の色。番号の絵がないときと、絵の中に残る部分がないときは `Nothing`。切るのは窓の画素の単位で、テクスチャ座標は「テクセルの位置 × `k`」を「絵の大きさ × `k`」で割るので、切られない描くものは矩形の角そのものになる。`Float` になるのはここだけ (§9.2)。`Vulkan.MkSprite` を直接作る (`spriteUV` は引数が 9 個、§9.1)。
+- `sprites : Atlas -> Viewport -> Scene -> List Sprite`: `ordered` の順に `spriteOf` を並べる。絵のない番号の描くものと、絵の外に全部はみ出した描くものは除く。
 
 **`Game.Input`** (純粋)
 
@@ -147,6 +148,7 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 - `data Devices` (非公開): フレームの間に持つもの。左ボタンを押しているかと、ポインタの最後の位置 (窓の画素)。
 - `devices : Devices`: 押していない・ポインタは不明。
 - `frameInput : Viewport -> Devices -> List Event -> (Input, Devices)`: 事象を順に読む。マウスの事象 (`MouseMove` と、どのボタンの `MouseDown`・`MouseUp` も) はポインタを動かす。左ボタンの `MouseDown` は押していないときだけ `Press`、`MouseUp` は押しているときだけ `Release`、`FocusLost` は押しているときだけ `Cancel` になる (§7.3)。ほかの事象は読み飛ばす。位置はそのフレームの `Viewport` で直す。
+- `carry : List Event -> List Event -> List Event`: フレームのない回の事象を、それまでに持ち越した事象の後に足す。続いた `MouseMove` は 1 つ (後の位置、動きの和) にする (§4.4)。`Game.Run` が使う。
 
 **`Game.Def`** (純粋)
 
@@ -180,9 +182,9 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 - `Game.Art`: `data Palette` (非公開)・`palette : List (Char, Rgba) -> Palette` (列にない文字は透明)・`art : Palette -> List String -> Result String Picture` (文字の行から絵。行の長さがそろわなければ誤り)・`packAtlas : Int -> List Picture -> Result String Atlas` (幅 `w` の 1 枚に、与えた順に棚の詰め方で、1 画素の余白をあけて詰める。絵の番号は列の順)。
 - `Game.Font`: `glyphs : List Picture` (自作の 8×8 の ASCII の 95 字、32 から 126 の順)・`text : Int -> Int -> Int -> String -> List Draw` (最初の字形の絵の番号・位置 x・y と文字列から、1 字ごとに 8 画素右へ並べた描くもの。ASCII の外の字は `?`)。
 - `Game.Stats`: `data Stats` (非公開。固定の大きさ)・`stats : Int -> Stats` (記録できるフレームの数)・`addFrame : Int -> Stats -> Stats` (1 フレームの時間、マイクロ秒。時刻は外から受け取る)・`data Summary { MkSummary Int Int Int Int Int Int; }` (中央値・p99・最大・予算を超えた数・捨てた刻みの数・切った時間の合計)・`summary : Int -> Stats -> Summary` (予算、マイクロ秒)。
-- `Game.Test`: `runFrames : Def st -> Viewport -> List (List Event) -> st -> List (Framed st)` (台本の入力で、フレームごとに `frame` を続ける)・`hashText : String -> Int` (状態や場面の要約)・`sceneLines : Scene -> List String` (`ordered` の順の描くものを 1 つ 1 行にする。期待の出力用)・`render : Atlas -> Viewport -> Scene -> Result String Picture` (CPU の参照の描画。黒で消し、最近傍でアルファを合成する)。
+- `Game.Test`: `runFrames : Def st -> Viewport -> List (List Event) -> st -> List (Framed st)` (台本の入力で、フレームごとに `frame` を続ける)・`hashText : String -> Int` (状態や場面の要約)・`sceneLines : Scene -> List String` (`ordered` の順の描くものを 1 つ 1 行にする。期待の出力用)・`render : Atlas -> Viewport -> Scene -> Result String Picture` (`sprites` と同じく絵の範囲で切り、帯は黒のまま) (CPU の参照の描画。黒で消し、最近傍でアルファを合成する)。
 
-§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個) だけである。`frameInput` は 3 個、`frame` は 5 個。
+§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。
 
 ## 5. `Game.Step`: 固定の刻み (ADR-392)
 
@@ -220,7 +222,8 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 - **場面 `Scene`**: 描くものの列。1 つの描くもの (`Draw`) は記録 `{ 絵の番号, x, y, 反転, 色, 層 }`。文字は `Game.Font` が描くものの列にする。論理の解像度 (ゲームごとに決める。例: 320×240) で書く。
 - **描く順**: 層の安定整列。同じ層の中では列の順 (後のものが上)。
 - **拡大**: 窓の大きさに収まる最大の整数倍で拡大し、黒い帯で中央に置く。マウスの位置は逆に写して論理の座標にする。整数倍なので、絵は最近傍で拡大してもにじまない。
-- **スプライトへの変換**: 場面の描くものを `Vulkan.Sprite` (`spriteUV` で絵の集まりの中の矩形を指す) の列にし、フレームごとに `setSprites` する。
+- **帯には描かない**: 絵の外にはみ出した描くものは、絵の縁で切る。描く順の一番上の描くものでも、帯は黒のままである。切るのは `Game.Scene.spriteOf` で、矩形とテクスチャ座標を窓の画素の単位で切る (GPU の切り抜きの矩形は使わず、`Vulkan` の層は変えない)。CPU の参照の描画 (`Game.Test.render`) も同じ規則で描き、画素の比較 (FEAT-0338) は、一番上の描くものが帯にはみ出す場面で帯が黒いことを確かめる。窓が論理の解像度より小さいとき (拡大 1 で切れる) は、絵の範囲が窓より大きく、窓の縁で切れる。
+- **スプライトへの変換**: 場面の描くものを `Vulkan.Sprite` (`Vulkan.MkSprite` のテクスチャ座標で絵の集まりの中の矩形を指す。`spriteUV` は引数が 9 個なので使わない、§9.1) の列にし、フレームごとに `setSprites` する。
   - ゲームごとに絵の集まりは 1 枚で、フォントも同じ絵の集まりに入れる。テクスチャを使う描画の同時の上限は 64 で (FEAT-0332)、資源は `withGpu` が終わるまで 1 つずつ解放できないので、起動のときに全部を作って使い回す。
   - 描画はフレームあたり 1〜2 回で足りる。
 - Vulkan の `Float` は描画の直前の変換だけで使う (§9.2)。

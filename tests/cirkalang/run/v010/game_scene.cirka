@@ -4,7 +4,8 @@
 -- windows of several sizes (an exact fit, larger, odd sizes, smaller),
 -- the logical pixel under window positions (inside, on the bars, on the
 -- edges, off the window), the stable order of the draws by layer, atlases
--- with a rectangle outside the picture, and the sprites of a few draws.
+-- with a rectangle outside the picture, the sprites of a few draws, and
+-- the cut at the picture's edges (nothing is drawn on the bars).
 import Game.Scene as Sc;
 import Vulkan as Vk;
 import Vulkan.Image as I;
@@ -106,6 +107,26 @@ fn spriteLine(s : Vk.Sprite) -> String {
   }
 }
 
+-- Draws at the picture's edges (§6): picture 1 at (28, 0), mirrored left to
+-- right, sticks out on the right; picture 2 at (0, 22) at the bottom;
+-- picture 0 at (-10, 0) is wholly on the left bar, and picture 0 at
+-- (-4, 0) ends where the picture starts.
+fn clipped() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.flipped Sc.FlipX (Sc.draw 1 28 0)
+      :: Sc.draw 2 0 22
+      :: Sc.draw 0 (0 - 10) 0
+      :: Sc.draw 0 (0 - 4) 0
+      :: Nil)
+}
+
+fn spriteLinesIn(r : Result String Sc.Atlas, v : Sc.Viewport, sc : Sc.Scene) -> List String {
+  match r {
+    Ok a => map spriteLine (Sc.sprites a v sc);
+    Err m => m :: Nil;
+  }
+}
+
 fn spriteLines(r : Result String Sc.Atlas) -> List String {
   match r {
     Ok a => map spriteLine (Sc.sprites a (Sc.viewport res 70 50) drawn);
@@ -178,13 +199,31 @@ fn main() -> IO () do {
   -- `sprites` (§4.5) in the 70x50 window (k = 2, corner (3, 1)), in the
   -- order of `ordered` (layer -1 first), without picture 7; the position
   -- is (3 + 2 x, 1 + 2 y), the size the rectangle's times 2, the uv the
-  -- rectangle's corners over 16x8, swapped by the mirroring.
+  -- rectangle's corners over 16x8, swapped by the mirroring; a draw is cut
+  -- at the picture's edges (x 3 to 67, y 1 to 49), its uv with it (a
+  -- texel is 2 window pixels).
   -- Picture 0 at (-2, 3), mirrored top to bottom: (3 - 4, 1 + 6) =
-  -- (-1, 7), 8x8, uv (0, 4 / 8) to (4 / 16, 0).
+  -- (-1, 7) to (7, 15), cut at x = 3: (3, 7), 4x8; uv from texel 2 (4
+  -- pixels in) to texel 4 across, texel 4 (mirrored) to 0 down:
+  -- (2 / 16, 4 / 8) to (4 / 16, 0).
   -- Picture 0 at (0, 0): (3, 1), 8x8, uv (0, 0) to (4 / 16, 4 / 8).
   -- Picture 1 at (10, 5), mirrored left to right: (3 + 20, 1 + 10) =
   -- (23, 11), 16x8, uv (12 / 16, 0) to (4 / 16, 4 / 8).
   -- Picture 2 at (31, 23), mirrored both ways: (3 + 62, 1 + 46) =
   -- (65, 47), 8x8, uv (16 / 16, 8 / 8) to (12 / 16, 4 / 8), the tint.
-  mapM_ putStrLn (spriteLines (atlasWith rects))
+  mapM_ putStrLn (spriteLines (atlasWith rects));
+  -- The cut (§6) in the 70x50 window.
+  -- Picture 1 at (28, 0), mirrored left to right: (59, 1) to (75, 9), cut
+  -- at x = 67: 8x8; uv from texel 12 (the mirrored left end) to texel 8
+  -- across, 0 to 4 down: (12 / 16, 0) to (8 / 16, 4 / 8).
+  -- Picture 2 at (0, 22): (3, 45) to (11, 53), cut at y = 49: 8x4; uv
+  -- (12 / 16, 4 / 8) to (16 / 16, 6 / 8).
+  -- Picture 0 at (-10, 0), (-17, 1) to (-9, 9), and at (-4, 0), (-5, 1)
+  -- to (3, 9): nothing is inside the picture, no sprite.
+  mapM_ putStrLn (spriteLinesIn (atlasWith rects) (Sc.viewport res 70 50) clipped);
+  -- In the 20x10 window (k = 1, corner (-6, -7)) the picture is larger than
+  -- the window: picture 0 at (0, 0) is inside the picture and not cut,
+  -- (-6, -7), 4x4, uv (0, 0) to (4 / 16, 4 / 8) (the window's edges cut it
+  -- when it is drawn).
+  mapM_ putStrLn (spriteLinesIn (atlasWith rects) (Sc.viewport res 20 10) (Sc.MkScene (Sc.draw 0 0 0 :: Nil)))
 }

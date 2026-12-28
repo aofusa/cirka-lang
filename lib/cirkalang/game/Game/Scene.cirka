@@ -3,8 +3,9 @@
 -- `Vulkan`. The picture of the logical resolution is shown at the largest
 -- whole scale that fits the window (at least 1), centred, with black bars
 -- around it; in a window smaller than the resolution it is shown at scale
--- 1, centred and cropped. `Float` appears only in the last conversion to
--- sprites (§9.2).
+-- 1, centred and cropped. Nothing is drawn on the bars: a draw that sticks
+-- out of the picture is cut at the picture's edges (`spriteOf`). `Float`
+-- appears only in the last conversion to sprites (§9.2).
 module Game.Scene;
 
 import Data.Array as A;
@@ -228,52 +229,64 @@ fn atlasSize(x0 : Atlas) -> Int {
   }
 }
 
--- The sprite of a draw (§6): its corner at window pixel `left + x * k`,
--- `top + y * k`, its size the rectangle's times the scale `k`, its
--- texture coordinates the rectangle's corners over the picture's size
--- (swapped by the mirroring), its colour the tint. `Nothing` when the
--- atlas has no picture of the draw's number.
+-- The sprite of a draw (§6): the draw's rectangle in window pixels, with
+-- its corner at `left + x * k`, `top + y * k` and the atlas rectangle's
+-- size times the scale `k`, cut to the picture (nothing is drawn on the
+-- bars); the texture coordinates of the part that is left, over the atlas
+-- picture's size (swapped by the mirroring); the tint as its colour.
+-- `Nothing` when the atlas has no picture of the draw's number, or when
+-- no part of the draw is inside the picture.
 fn spriteOf(a : Atlas, v : Viewport, d : Draw) -> Maybe Vk.Sprite {
   match d {
     MkDraw n _ _ _ _ _ => match atlasRect a n {
       Nothing => Nothing;
-      Just r => Just (placed (atlasPicture a) v r d);
+      Just r => placed (atlasPicture a) v r d;
     };
   }
 }
 
 -- `Vulkan.MkSprite` is made here directly: `spriteUV` takes 9 arguments
--- (§9.1).
-private fn placed(pic : I.Picture, v : Viewport, r : Rect, d : Draw) -> Vk.Sprite {
+-- (§9.1). The cut is in whole window pixels, and a texture coordinate is
+-- a texel position times `k` over the picture's size times `k`, so a draw
+-- that is not cut gets exactly the corners of its rectangle.
+private fn placed(pic : I.Picture, v : Viewport, r : Rect, d : Draw) -> Maybe Vk.Sprite {
   match d {
     MkDraw _ x y f c _ => match v {
-      MkViewport k ox oy _ _ _ _ => match r {
-        MkRect rx ry rw rh => {
-          let aw = toFloat (I.pictureWidth pic);
-          let ah = toFloat (I.pictureHeight pic);
-          let ua = toFloat rx / aw;
-          let ub = toFloat (rx + rw) / aw;
-          let va = toFloat ry / ah;
-          let vb = toFloat (ry + rh) / ah;
-          let sx = toFloat (ox + x * k);
-          let sy = toFloat (oy + y * k);
-          let sw = toFloat (rw * k);
-          let sh = toFloat (rh * k);
-          if (mirrorsX f) {
-            if (mirrorsY f) {
-              Vk.MkSprite sx sy sw sh ub vb ua va c
-            } else {
-              Vk.MkSprite sx sy sw sh ub va ua vb c
-            }
-          } else if (mirrorsY f) {
-            Vk.MkSprite sx sy sw sh ua vb ub va c
-          } else {
-            Vk.MkSprite sx sy sw sh ua va ub vb c
-          }
+      MkViewport k ox oy w h _ _ => match r {
+        MkRect rx ry rw rh => match span ox (ox + w * k) (ox + x * k) (ox + x * k + rw * k) {
+          Nothing => Nothing;
+          Just (cx0, cx1) => match span oy (oy + h * k) (oy + y * k) (oy + y * k + rh * k) {
+            Nothing => Nothing;
+            Just (cy0, cy1) => {
+              let aw = toFloat (I.pictureWidth pic * k);
+              let ah = toFloat (I.pictureHeight pic * k);
+              let u0 = toFloat (texel rx rw k (mirrorsX f) (cx0 - ox - x * k)) / aw;
+              let u1 = toFloat (texel rx rw k (mirrorsX f) (cx1 - ox - x * k)) / aw;
+              let v0 = toFloat (texel ry rh k (mirrorsY f) (cy0 - oy - y * k)) / ah;
+              let v1 = toFloat (texel ry rh k (mirrorsY f) (cy1 - oy - y * k)) / ah;
+              let sw = toFloat (cx1 - cx0);
+              let sh = toFloat (cy1 - cy0);
+              Just (Vk.MkSprite (toFloat cx0) (toFloat cy0) sw sh u0 v0 u1 v1 c)
+            };
+          };
         };
       };
     };
   }
+}
+
+-- The part of `[a, b)` inside `[lo, hi)`, if it is not empty.
+private fn span(lo : Int, hi : Int, a : Int, b : Int) -> Maybe (Int, Int) {
+  let s = max a lo;
+  let e = min b hi;
+  if (s < e) { Just (s, e) } else { Nothing }
+}
+
+-- The texel position times `k` at `off` window pixels into a draw that
+-- shows the texels `base` to `base + size` at the scale `k`: from the
+-- other end when it is mirrored.
+private fn texel(base : Int, size : Int, k : Int, mirrored : Bool, off : Int) -> Int {
+  if (mirrored) { (base + size) * k - off } else { base * k + off }
 }
 
 private fn mirrorsX(f : Flip) -> Bool { f == FlipX || f == FlipXY }
@@ -281,7 +294,8 @@ private fn mirrorsX(f : Flip) -> Bool { f == FlipX || f == FlipXY }
 private fn mirrorsY(f : Flip) -> Bool { f == FlipY || f == FlipXY }
 
 -- The sprites of a scene in the order of `ordered`, without the draws
--- whose picture the atlas does not have.
+-- whose picture the atlas does not have or that are wholly outside the
+-- picture.
 fn sprites(a : Atlas, v : Viewport, sc : Scene) -> List Vk.Sprite {
   justs (map (spriteOf a v) (ordered sc))
 }

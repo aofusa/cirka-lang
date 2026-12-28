@@ -195,14 +195,15 @@ private fn tick[implicit s : _, implicit st : Type, implicit r : Type](
   }
 }
 
--- The events of a round without a frame wait for the next frame.
+-- The events of a round without a frame wait for the next frame, in order
+-- (`Game.Input.carry`: a run of moves is kept as one).
 private fn carried[implicit s : _, implicit st : Type, implicit r : Type](
   sh : Shell s st r,
   t : G.Tick s,
   lp : Loop st r
 ) -> Loop st r {
   match lp {
-    MkLoop x dev es n z => MkLoop x dev (append es (G.tickEvents t)) n (noted sh z t Nothing);
+    MkLoop x dev es n z => MkLoop x dev (In.carry es (G.tickEvents t)) n (noted sh z t Nothing);
   }
 }
 

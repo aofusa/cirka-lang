@@ -53,6 +53,16 @@ fn summary(label : String, i : In.Input) -> String {
   label ++ ": " ++ flags ++ cancel ++ at
 }
 
+-- The mouse events that `carry` keeps.
+fn eventText(e : G.Event) -> String {
+  match e {
+    G.MouseMove x y dx dy => "move " ++ showFloat x ++ " " ++ showFloat y ++ " by " ++ showFloat dx ++ " " ++ showFloat dy;
+    G.MouseDown b x y => "down " ++ showInt b ++ " " ++ showFloat x ++ " " ++ showFloat y;
+    G.MouseUp b x y => "up " ++ showInt b ++ " " ++ showFloat x ++ " " ++ showFloat y;
+    _ => "other";
+  }
+}
+
 fn down(x : Float, y : Float) -> G.Event { G.MouseDown G.buttonLeft x y }
 
 fn up(x : Float, y : Float) -> G.Event { G.MouseUp G.buttonLeft x y }
@@ -127,5 +137,25 @@ fn main() -> IO () do {
   -- so it has no position.
   let f14 = In.frameInput v (snd f13) (up 25.0 21.0 :: down 27.0 21.0 :: G.FocusLost :: Nil);
   putStrLn (line "frame 14" (fst f14));
-  putStrLn (summary "frame 14" (fst f14))
+  putStrLn (summary "frame 14" (fst f14));
+  -- `carry` (§4.4): the events of rounds without a frame, in order; a move
+  -- right after a move becomes one move to the later position with the
+  -- motions added; the other events are kept.
+  -- Moves to (5, 5) by (1, 0) and to (7, 5) by (2, 0) become one to (7, 5)
+  -- by (3, 0); the press follows.
+  let c1 = In.carry Nil (G.MouseMove 5.0 5.0 1.0 0.0 :: G.MouseMove 7.0 5.0 2.0 0.0 :: down 7.0 5.0 :: Nil);
+  putStrLn ("carried 1: " ++ joined (map eventText c1));
+  -- After the press a move starts again: (9, 6) by (2, 1) and (11, 8) by
+  -- (2, 2) become (11, 8) by (4, 3); then the release and a move to
+  -- (12, 8) by (1, 0).
+  let more = G.MouseMove 9.0 6.0 2.0 1.0 :: G.MouseMove 11.0 8.0 2.0 2.0 :: up 11.0 8.0 :: G.MouseMove 12.0 8.0 1.0 0.0 :: Nil;
+  let c2 = In.carry c1 more;
+  putStrLn ("carried 2: " ++ joined (map eventText c2));
+  -- A move in the next round joins the last move kept: (13, 9) by (2, 1).
+  let c3 = In.carry c2 (G.MouseMove 13.0 9.0 1.0 1.0 :: Nil);
+  putStrLn ("carried 3: " ++ joined (map eventText c3));
+  -- A frame reading them sees the press at (7, 5), (2, 2), the release at
+  -- (11, 8), (4, 3), and the pointer at (13, 9), (5, 4): what it would see
+  -- from every move.
+  putStrLn (line "carried frame" (fst (In.frameInput v In.devices c3)))
 }

@@ -18,6 +18,7 @@
 - [x] `lib/cirkalang/game/` を作り、`lib_roots` に足す (`fmt`・`lint`・LSP も同じ一覧)
 - [ ] `Game.Def`・`Game.Input` (マウス)・`Game.Scene`・`Game.Art`・`Game.Font` (自作の 8×8 の ASCII)・`Game.Run`・`Game.Test`・`Game.Stats` の最小
 - [ ] `Game.Run` の刻みの決め方は `PerFrame` だけ (フレームに 1 回の `update`、22 §4.4)。ソリティアの `update` は時刻にも刻みの数にも依らない
+- [ ] 帯には描かない (22 §6): 絵の外にはみ出した描くものは絵の縁で切る (`spriteOf`)。画素の比較に、描く順の一番上の描くものが帯にはみ出す場面を入れ、GPU の読み戻しと CPU の参照の両方で帯が黒いことを確かめる
 - [ ] `apps/games-core/solitaire/gui/` (コアは変えない。`Gui.Headless` の `main` と SDL の `main`)
 - [ ] apps のハーネスで、画面なしの GUI のケースを書けるようにする (`tests/apps.rs`)
 - [ ] 画素の比較 (CPU の参照 対 GPU の読み戻し、`comparePictures`) と許しの決定 (期待は文字)
@@ -59,3 +60,4 @@
   - レビューの追記で、フレームのない回の事象を次のフレームに持ち越す規則 (22 §4.4・§5.3) と、焦点を失ったときに押しているボタンを取り消しの印で 1 回だけ離す規則 (§7.3) を足した。
   - 試験: `tests/cirkalang/run/v010/game_scene`・`game_input`・`game_run` (`requires: vulkan`)。期待の出力は規則から手で書いた (bless なし)。
   - `Game.Run` はスプライトの束を 2 つ持ち、見せたフレームの数の偶奇で交互に使う。2 フレームが同時に進むので、1 つの束に毎フレーム `setSprites` すると使用中の束への書き込みになる。
+  - レビュー (第 1 部): 絵の外にはみ出した描くものが帯の上に描かれていたので、`spriteOf` が絵の範囲で矩形とテクスチャ座標を切るようにした (`game_scene` に、右・下で切れるもの・全部が外のもの・縁で接するもの・窓より大きい絵のケースを足した)。持ち越しの列は、続いた `MouseMove` を 1 つにまとめる (`Game.Input.carry`、`game_input` に試験)。
