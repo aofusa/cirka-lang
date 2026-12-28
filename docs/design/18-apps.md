@@ -44,7 +44,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 |---|---|
 | `<プロジェクト>#fmt` | `cirka fmt --check` を `src/` に、`lib/` があればそれにも (セルフホスト自身のライブラリ `selfhost/lib/`、ADR-294。Stage 0 が読まず Prelude の名前を定義するので Linter は通さず、整形だけを検査する)。差があれば整形が要るファイルの差分を示す。テストの入力 (`tests/` の下) は、わざと誤ったものがあるので検査しない |
 | `<プロジェクト>#lint` | `cirka lint --error-format=json` を `src/` に。要約の誤り 0・警告 0 を求める (警告だけでは終了コードが 0 なので、数を読む) |
-| `<プロジェクト>#test` | ソースに `test` があるときだけ `cirka test`。各テストが別のプロセスでリーク検査つきで動く |
+| `<プロジェクト>#test` | ソースに `test` があるときだけ `cirka test`。各テストが別のプロセスでリーク検査つきで動く。標準エラーに `[apps-tests] <プロジェクト>: <N> passed, <M> failed` (`cirka test` の集計の行から読む。読めなければ `no summary`) を 1 行出す。合否には使わない情報の行で、テストが 0 件に減ったことに気づくためのもの。`scripts/test-counts.py` が数えるどの行の形にもならない |
 | `<プロジェクト>#build` | app を debug ランタイムでビルドする。valgrind のケースがあり、valgrind が入っていれば release ランタイムでもビルドする |
 | `<プロジェクト>#cases` | `tests/cases/` に、`.args` のない `.stdout` など、持ち主のないファイルや知らない拡張子がないこと。`.setup`・`.files` はディレクトリ、ほかは普通のファイルであること |
 | `<プロジェクト>/<ケース>` | app のケース。下に書く |

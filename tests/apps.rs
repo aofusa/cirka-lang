@@ -1579,8 +1579,38 @@ fn check_lint(project: &Project) -> Result<(), String> {
     ))
 }
 
+/// The counts of `cirka test`'s summary line (`test result: ok. N passed;
+/// M failed; K filtered out`): passed and failed.
+fn test_summary(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("test result: ")?;
+    let (_, counts) = rest.split_once(". ")?;
+    let mut parts = counts.split("; ");
+    let passed = parts.next()?.strip_suffix(" passed")?.parse().ok()?;
+    let failed = parts.next()?.strip_suffix(" failed")?.parse().ok()?;
+    Some((passed, failed))
+}
+
+/// The line of a project's unit tests, from the last summary on `cirka
+/// test`'s standard output: `[apps-tests] <project>: <N> passed, <M>
+/// failed`, or `[apps-tests] <project>: no summary` when there is none (so
+/// that a project whose tests drop to zero is noticed). Information only,
+/// never part of pass or fail. `scripts/test-counts.py` counts none of
+/// these lines: the tag is followed by the project's path and they never
+/// end in `skipped` (a suite's summary), never hold `] memcheck: ` (the
+/// memcheck lines) and never the word `skipped` (a skip line): a name with
+/// it is written `skipped_`.
+fn tests_line(label: &str, stdout: Option<&str>) -> String {
+    let name = label.replace("skipped", "skipped_");
+    match stdout.and_then(|out| out.lines().rev().find_map(test_summary)) {
+        Some((passed, failed)) => {
+            format!("[{SUITE}-tests] {name}: {passed} passed, {failed} failed\n")
+        }
+        None => format!("[{SUITE}-tests] {name}: no summary\n"),
+    }
+}
+
 /// `cirka test` on the package: each `test` runs in its own process with
-/// the leak check.
+/// the leak check. Writes the `[apps-tests]` line of the project.
 fn check_unit_tests(project: &Project) -> Result<(), String> {
     let (_, cirka) = cirka_integration::cli_bins();
     let out = work_dir(SUITE, &format!("{}#test", project.label));
@@ -1589,7 +1619,10 @@ fn check_unit_tests(project: &Project) -> Result<(), String> {
         .arg("test")
         .arg(format!("--build-dir={}", out.join("obj").display()))
         .arg(&project.dir);
-    let r = run_tool(cmd, "cirka test")?;
+    let r = run_tool(cmd, "cirka test");
+    let stdout = r.as_ref().ok().map(|o| o.stdout.as_str());
+    eprint!("{}", tests_line(&project.label, stdout));
+    let r = r?;
     if r.code != 0 {
         return Err(format!(
             "cirka test {} exited with {}:\n{}{}",
@@ -1722,6 +1755,44 @@ fn apps() {
 // ---------------------------------------------------------------------
 // The harness's own tests
 // ---------------------------------------------------------------------
+
+/// The `[apps-tests]` line: the counts of `cirka test`'s summary, or `no
+/// summary`; never a line that `scripts/test-counts.py` counts.
+#[test]
+fn apps_harness_tests_line() {
+    let out = "running 3 tests\ntest A \"x\" ... ok\n\ntest result: FAILED. 2 passed; 1 failed; 0 filtered out\n";
+    assert_eq!(
+        tests_line("apps/a", Some(out)),
+        "[apps-tests] apps/a: 2 passed, 1 failed\n"
+    );
+    let none = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 filtered out\n";
+    assert_eq!(
+        tests_line("apps/a", Some(none)),
+        "[apps-tests] apps/a: 0 passed, 0 failed\n"
+    );
+    assert_eq!(
+        tests_line("apps/a", Some("error: the build failed\n")),
+        "[apps-tests] apps/a: no summary\n"
+    );
+    assert_eq!(
+        tests_line("apps/a", None),
+        "[apps-tests] apps/a: no summary\n"
+    );
+    // Neither a summary, a memcheck line nor a skip line of
+    // scripts/test-counts.py, whatever the names.
+    let summary = "\ntest result: ok. 3 passed; 0 failed; 0 skipped\n";
+    for label in ["apps/a", "3", "apps/skipped", "selfhost/x-skipped-y"] {
+        for out in [Some(out), Some(summary), None] {
+            let line = tests_line(label, out);
+            let line = line.trim_end();
+            assert!(line.starts_with("[apps-tests] "), "{line}");
+            assert!(!line.ends_with(" skipped"), "{line}");
+            assert!(!line.contains("] memcheck: "), "{line}");
+            let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            assert!(!words.any(|w| w == "skipped"), "{line}");
+        }
+    }
+}
 
 /// The pure parts: the file formats, the placeholders, the leak rule, the
 /// lint summary, the discovery of projects.
