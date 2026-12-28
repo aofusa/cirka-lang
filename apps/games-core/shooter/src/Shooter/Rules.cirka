@@ -1,0 +1,606 @@
+module Shooter.Rules;
+
+-- One step of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340), in this order: the input, the ship, the enemies' moves, the
+-- random moves, the shots and explosions, the hits, the phase. A step
+-- gives the new world and what happened in it (`Note`, in the order it
+-- happened); the GUI turns the notes into sound cues. Integers only: the
+-- same steps give the same world on every CPU.
+import Game.Random as Rnd;
+import Shooter.Stages;
+import Shooter.Units;
+import Shooter.World;
+
+-- The input of a step: the actions held and those pressed in this step,
+-- as sets of bits (left 1, right 2, fire 4).
+data Pad { MkPad Int Int; }
+
+fn padHeld(x0 : Pad) -> Int {
+  match x0 {
+    MkPad h _ => h;
+  }
+}
+
+fn padPressed(x0 : Pad) -> Int {
+  match x0 {
+    MkPad _ p => p;
+  }
+}
+
+fn actionLeft() -> Int { 1 }
+
+fn actionRight() -> Int { 2 }
+
+fn actionFire() -> Int { 4 }
+
+-- Whether the set `mask` holds the action `bit`.
+fn holds(mask : Int, bit : Int) -> Bool { primAndInt mask bit /= 0 }
+
+-- What happened in a step.
+data Note deriving (Eq, Show) {
+  Fired;
+  Hit Int Int;
+  EnemyFired Int;
+  ShipDown Int;
+  Dived Int;
+  StageClear Int;
+  ExtraShip Int;
+  GameOver;
+  StageStart Int;
+  Returned Int;
+  Rammed Int;
+  ShotsMet;
+  Landed;
+  Respawned;
+  NoSlot Int;
+}
+
+-- One step: the new world and its notes, in the order they happened.
+fn step(pad : Pad, w : World) -> (World, List Note) {
+  let p0 = worldPhase w;
+  match shipRule pad w Nil {
+    (w1, n1) => match enemyRule w1 n1 {
+      (w2, n2) => match drawRule w2 n2 {
+        (w3, n3) => match hitRule (moveRule w3) n3 {
+          (w4, n4) => match phaseRule pad p0 w4 n4 {
+            (w5, n5) => (withSteps (worldSteps w5 + 1) w5, reverse n5);
+          };
+        };
+      };
+    };
+  }
+}
+
+-- (In the rules below, the notes are the latest first.)
+
+-- ---- 2. the ship ----
+
+private fn shipRule(pad : Pad, w : World, ns : List Note) -> (World, List Note) {
+  match worldShip w {
+    MkShip x wait down => if (down > 0) {
+      downRule w x wait (down - 1) ns
+    } else if (worldPhase w == Over) {
+      (w, ns)
+    } else {
+      fireRule pad w (steer pad x) (max 0 (wait - 1)) ns
+    };
+  }
+}
+
+-- A ship that is down counts down; at 0, with ships left, it comes back.
+private fn downRule(w : World, x : Int, wait : Int, d : Int, ns : List Note) -> (World, List Note) {
+  if (d == 0 && worldLives w >= 1) {
+    (withShip (MkShip (120 * unit) 0 0) w, Respawned :: ns)
+  } else {
+    (withShip (MkShip x wait d) w, ns)
+  }
+}
+
+-- The ship's left edge after the move: both sides held is no move.
+private fn steer(pad : Pad, x : Int) -> Int {
+  let h = padHeld pad;
+  let dx = bit h actionRight - bit h actionLeft;
+  clamp (4 * unit) (236 * unit) (x + shipSpeed * dx)
+}
+
+-- 1 when the set `mask` holds the action `b`, else 0.
+private fn bit(mask : Int, b : Int) -> Int { if (holds mask b) { 1 } else { 0 } }
+
+-- Fire held, in play, with the wait over and fewer than 2 shots: a shot.
+private fn fireRule(
+  pad : Pad,
+  w : World,
+  x : Int,
+  wait : Int,
+  ns : List Note
+) -> (World, List Note) {
+  let mine = worldMyShots w;
+  let ready = worldPhase w == Playing && holds (padHeld pad) actionFire && wait == 0;
+  if (ready && length mine < 2) {
+    let shot = MkShot (x + 7 * unit) (210 * unit);
+    (withShip (MkShip x 12 0) (withMyShots (append mine [shot]) w), Fired :: ns)
+  } else {
+    (withShip (MkShip x wait 0) w, ns)
+  }
+}
+
+-- ---- 3. the enemies' moves ----
+
+private fn enemyRule(w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing) {
+    let st = stageOf (worldStage w);
+    diveRule st (marchRule st w) ns
+  } else {
+    (w, ns)
+  }
+}
+
+-- The formation moves sideways and turns, one drop down, at a side.
+private fn marchRule(st : Stage, w : World) -> World {
+  let f = worldFormation w;
+  if (worldStill w || length f == 0) {
+    w
+  } else {
+    let v = stageBase st + (28 - length f - length (worldDivers w)) * stagePerKill st;
+    match worldMarch w {
+      MkMarch fx fy d => withMarch (turned f (MkMarch (fx + d * v) fy d)) w;
+    }
+  }
+}
+
+private fn turned(f : List Int, m : March) -> March {
+  match m {
+    MkMarch fx fy d => {
+      let cmin = foldl (\c, s => min c (slotColumn s)) 6 f;
+      let cmax = foldl (\c, s => max c (slotColumn s)) 0 f;
+      let px = pixel fx;
+      if (d == 1 && px + 20 * cmax + 12 > 248) {
+        MkMarch ((236 - 20 * cmax) * unit) (fy + marchDrop) (0 - 1)
+      } else if (d == 0 - 1 && px + 20 * cmin < 8) {
+        MkMarch ((8 - 20 * cmin) * unit) (fy + marchDrop) 1
+      } else {
+        m
+      }
+    };
+  }
+}
+
+-- The divers move down and towards the ship; one below the field goes back
+-- to its slot.
+private fn diveRule(st : Stage, w : World, ns : List Note) -> (World, List Note) {
+  let centre = shipX (worldShip w) + 8 * unit;
+  let moved = map (\d => diverStep (stageDiveSpeed st) centre d) (worldDivers w);
+  let back = filter outOfField moved;
+  let f = foldl (\acc, d => insertSlot (diverSlot d) acc) (worldFormation w) back;
+  let ns2 = foldl (\acc, d => Returned (diverSlot d) :: acc) ns back;
+  let ds = filter (\d => not (outOfField d)) moved;
+  (withFoes (MkFoes f (worldMarch w) ds) w, ns2)
+}
+
+private fn diverStep(speed : Int, centre : Int, d : Diver) -> Diver {
+  match d {
+    MkDiver s x y => MkDiver s (sideStep (x + 6 * unit) centre x) (y + speed);
+  }
+}
+
+-- The diver's left edge `x` after a step towards the ship's centre: by
+-- `diveSideSpeed` when its centre `c` is more than that from it.
+private fn sideStep(c : Int, centre : Int, x : Int) -> Int {
+  if (c < centre - diveSideSpeed) {
+    x + diveSideSpeed
+  } else if (c > centre + diveSideSpeed) {
+    x - diveSideSpeed
+  } else {
+    x
+  }
+}
+
+private fn outOfField(d : Diver) -> Bool { diverY d >= 240 * unit }
+
+-- ---- 4. the random moves ----
+
+private fn drawRule(w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing && shipDown (worldShip w) == 0) {
+    match forcedMoves (worldForced w) w ns {
+      (w1, n1) => match randomRule (stageOf (worldStage w1)) w1 n1 {
+        (w2, n2) => (unforced w2, n2);
+      };
+    }
+  } else {
+    (unforced w, ns)
+  }
+}
+
+private fn forcedMoves(fs : List Force, w : World, ns : List Note) -> (World, List Note) {
+  match fs {
+    Nil => (w, ns);
+    f :: rest => match forcedMove f w ns {
+      (w1, n1) => forcedMoves rest w1 n1;
+    };
+  }
+}
+
+private fn forcedMove(f : Force, w : World, ns : List Note) -> (World, List Note) {
+  match f {
+    ForceDive s => if (hasSlot s (worldFormation w)) {
+      (startDive s w, Dived s :: ns)
+    } else {
+      (w, NoSlot s :: ns)
+    };
+    ForceShot s => if (hasSlot s (worldFormation w)) {
+      (enemyFire s w, EnemyFired s :: ns)
+    } else {
+      (w, NoSlot s :: ns)
+    };
+  }
+}
+
+-- Slot `s` leaves the formation and dives from its place.
+private fn startDive(s : Int, w : World) -> World {
+  let m = worldMarch w;
+  let ds = append (worldDivers w) [MkDiver s (slotX m s) (slotY m s)];
+  withFoes (MkFoes (removeSlot s (worldFormation w)) m ds) w
+}
+
+-- The enemy of slot `s` fires from (5, 10) pixels of its corner.
+private fn enemyFire(s : Int, w : World) -> World {
+  let m = worldMarch w;
+  let shot = MkShot (slotX m s + 5 * unit) (slotY m s + 10 * unit);
+  withEnemyShots (append (worldEnemyShots w) [shot]) w
+}
+
+-- Two draws each step, then one for each move that they start.
+private fn randomRule(st : Stage, w : World, ns : List Note) -> (World, List Note) {
+  if (worldCalm w) {
+    (w, ns)
+  } else {
+    match Rnd.below 1000 (worldGen w) {
+      (r1, g1) => match Rnd.below 1000 g1 {
+        (r2, g2) => match randomDive st r1 (withGen g2 w) ns {
+          (w3, n3) => randomFire st r2 w3 n3;
+        };
+      };
+    }
+  }
+}
+
+private fn randomDive(st : Stage, r1 : Int, w : World, ns : List Note) -> (World, List Note) {
+  let f = worldFormation w;
+  let room = length (worldDivers w) < stageMaxDivers st;
+  if (r1 < stageDiveChance st && room && length f > 0) {
+    match Rnd.below (length f) (worldGen w) {
+      (k, g) => {
+        let s = slotAt f k;
+        (startDive s (withGen g w), Dived s :: ns)
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+private fn randomFire(st : Stage, r2 : Int, w : World, ns : List Note) -> (World, List Note) {
+  let f = worldFormation w;
+  let room = length (worldEnemyShots w) < stageMaxShots st;
+  if (r2 < stageFireChance st && room && length f > 0) {
+    let cols = sortSlots (map slotColumn f);
+    match Rnd.below (length cols) (worldGen w) {
+      (j, g) => {
+        let s = lowestIn (slotAt cols j) f;
+        (enemyFire s (withGen g w), EnemyFired s :: ns)
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+-- The `k`-th slot (from 0).
+private fn slotAt(ss : List Int, k : Int) -> Int {
+  match ss {
+    Nil => 0;
+    s :: rest => if (k <= 0) { s } else { slotAt rest (k - 1) };
+  }
+}
+
+-- The lowest enemy of the column `c` in the formation.
+private fn lowestIn(c : Int, f : List Int) -> Int {
+  foldl (\b, s => if (slotColumn s == c) { max b s } else { b }) c f
+}
+
+-- ---- 5. the shots and the explosions ----
+
+private fn moveRule(w : World) -> World {
+  let speed = stageShotSpeed (stageOf (worldStage w));
+  let up = map (\s => MkShot (shotX s) (shotY s - myShotSpeed)) (worldMyShots w);
+  let down = map (\s => MkShot (shotX s) (shotY s + speed)) (worldEnemyShots w);
+  let mine = filter (\s => shotY s > 10 * unit) up;
+  let theirs = filter (\s => shotY s < 240 * unit) down;
+  let bs = map (\b => MkBurst (burstX b) (burstY b) (burstLeft b - 1)) (worldBursts w);
+  withBursts (filter (\b => burstLeft b > 0) bs) (withShots (MkShots mine theirs) w)
+}
+
+-- ---- 6. the hits ----
+
+private fn hitRule(w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing) {
+    match metRule (worldMyShots w) Nil w ns {
+      (w1, n1) => match strikeRule (worldMyShots w1) Nil w1 n1 {
+        (w2, n2) => match shipHitRule w2 n2 {
+          (w3, n3) => match landRule w3 n3 {
+            (w4, n4) => clearRule w4 n4;
+          };
+        };
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+private fn shotBoxOf(s : Shot) -> Box { shotBox (shotX s) (shotY s) }
+
+-- 6.1: each ship's shot, in order, meets the first enemy shot it overlaps.
+private fn metRule(
+  mine : List Shot,
+  kept : List Shot,
+  w : World,
+  ns : List Note
+) -> (World, List Note) {
+  match mine {
+    Nil => (withMyShots (reverse kept) w, ns);
+    m :: rest => match firstShot (shotBoxOf m) (worldEnemyShots w) Nil {
+      Nothing => metRule rest (m :: kept) w ns;
+      Just es => metRule rest kept (withEnemyShots es w) (ShotsMet :: ns);
+    };
+  }
+}
+
+-- The shots without the first one that overlaps `b`, if one does.
+private fn firstShot(b : Box, ss : List Shot, before : List Shot) -> Maybe (List Shot) {
+  match ss {
+    Nil => Nothing;
+    s :: rest => if (overlap b (shotBoxOf s)) {
+      Just (append (reverse before) rest)
+    } else {
+      firstShot b rest (s :: before)
+    };
+  }
+}
+
+-- 6.2: each ship's shot, in order, hits the first enemy it overlaps: the
+-- formation's in the order of the slots, then the divers in order.
+private fn strikeRule(
+  mine : List Shot,
+  kept : List Shot,
+  w : World,
+  ns : List Note
+) -> (World, List Note) {
+  match mine {
+    Nil => (withMyShots (reverse kept) w, ns);
+    m :: rest => match strike (shotBoxOf m) w ns {
+      Just (w1, n1) => strikeRule rest kept w1 n1;
+      Nothing => strikeRule rest (m :: kept) w ns;
+    };
+  }
+}
+
+-- The enemy that a shot with the box `b` hits, taken away and scored.
+private fn strike(b : Box, w : World, ns : List Note) -> Maybe (World, List Note) {
+  let m = worldMarch w;
+  let f = worldFormation w;
+  match struckSlot b m f {
+    Just s => Just (award s 1 (slotX m s) (slotY m s) (withFormation (removeSlot s f) w) ns);
+    Nothing => match struckDiver b (worldDivers w) {
+      Just d => Just (award (diverSlot d) 2 (diverX d) (diverY d) (withoutDiver d w) ns);
+      Nothing => Nothing;
+    };
+  }
+}
+
+-- The first slot of `f` whose enemy overlaps `b`.
+private fn struckSlot(b : Box, m : March, f : List Int) -> Maybe Int {
+  match f {
+    Nil => Nothing;
+    s :: rest => if (overlap b (enemyBox (slotX m s) (slotY m s))) {
+      Just s
+    } else {
+      struckSlot b m rest
+    };
+  }
+}
+
+-- The first diver that overlaps `b`.
+private fn struckDiver(b : Box, ds : List Diver) -> Maybe Diver {
+  match ds {
+    Nil => Nothing;
+    d :: rest => if (overlap b (enemyBox (diverX d) (diverY d))) {
+      Just d
+    } else {
+      struckDiver b rest
+    };
+  }
+}
+
+-- Whether a shot of `ss` overlaps `b`.
+private fn hitBy(b : Box, ss : List Shot) -> Bool {
+  foldl (\hit, s => hit || overlap b (shotBoxOf s)) False ss
+}
+
+private fn withoutDiver(d : Diver, w : World) -> World {
+  withDivers (filter (\e => diverSlot e /= diverSlot d) (worldDivers w)) w
+}
+
+-- The points of slot `s` (`mult` times: 2 for a diver), the explosion at
+-- its corner `(x, y)` and, the first time the score reaches 5000, a ship.
+private fn award(
+  s : Int,
+  mult : Int,
+  x : Int,
+  y : Int,
+  w : World,
+  ns : List Note
+) -> (World, List Note) {
+  let p = slotPoints s * mult;
+  let w1 = withBursts (append (worldBursts w) [MkBurst (pixel x) (pixel y) 8]) w;
+  match worldStatus w1 {
+    MkStatus ph t n c l e => {
+      let c2 = min 999999 (c + p);
+      if (c2 >= 5000 && not e) {
+        let l2 = min 9 (l + 1);
+        (withStatus (MkStatus ph t n c2 l2 True) w1, ExtraShip l2 :: Hit s p :: ns)
+      } else {
+        (withStatus (MkStatus ph t n c2 l e) w1, Hit s p :: ns)
+      }
+    };
+  }
+}
+
+-- 6.3: the ship, if it is up, is hit by an enemy shot or, if none, by the
+-- first diver that overlaps it (that diver is destroyed).
+private fn shipHitRule(w : World, ns : List Note) -> (World, List Note) {
+  let x = shipX (worldShip w);
+  let b = shipBox x;
+  if (shipDown (worldShip w) > 0) {
+    (w, ns)
+  } else if (hitBy b (worldEnemyShots w)) {
+    shipLost w ns
+  } else {
+    match struckDiver b (worldDivers w) {
+      Nothing => (w, ns);
+      Just d => {
+        let burst = MkBurst (pixel (diverX d)) (pixel (diverY d)) 8;
+        let w1 = withBursts (append (worldBursts w) [burst]) (withoutDiver d w);
+        shipLost w1 (Rammed (diverSlot d) :: ns)
+      };
+    }
+  }
+}
+
+-- The ship is down: a ship less, 90 steps down, no enemy shots, every
+-- diver back in its slot, an explosion at the ship; with no ships left,
+-- the game is over.
+private fn shipLost(w : World, ns : List Note) -> (World, List Note) {
+  let x = shipX (worldShip w);
+  let f = foldl (\acc, d => insertSlot (diverSlot d) acc) (worldFormation w) (worldDivers w);
+  let w1 = withFoes (MkFoes f (worldMarch w) Nil) (withEnemyShots Nil w);
+  let bs = append (worldBursts w1) [MkBurst (pixel x) 216 8];
+  let w2 = withBursts bs (withShip (MkShip x (shipWait (worldShip w)) 90) w1);
+  match worldStatus w2 {
+    MkStatus ph t n c l e => if (l - 1 <= 0) {
+      (withStatus (MkStatus Over 0 n c 0 e) w2, GameOver :: ShipDown 0 :: ns)
+    } else {
+      (withStatus (MkStatus ph t n c (l - 1) e) w2, ShipDown (l - 1) :: ns)
+    };
+  }
+}
+
+-- 6.4: the formation reached the ship's row: the game is over.
+private fn landRule(w : World, ns : List Note) -> (World, List Note) {
+  let f = worldFormation w;
+  let lowest = foldl (\r, s => max r (slotRow s)) 0 f;
+  let bottom = pixel (marchY (worldMarch w)) + 16 * lowest + 10;
+  if (worldPhase w == Playing && length f > 0 && bottom >= 216) {
+    (over w, GameOver :: Landed :: ns)
+  } else {
+    (w, ns)
+  }
+}
+
+private fn over(w : World) -> World {
+  match worldStatus w {
+    MkStatus _ _ n c l e => withStatus (MkStatus Over 0 n c l e) w;
+  }
+}
+
+-- 6.5: no enemy left: the stage is clear, and the shots are gone.
+private fn clearRule(w : World, ns : List Note) -> (World, List Note) {
+  let none = length (worldFormation w) == 0 && length (worldDivers w) == 0;
+  if (worldPhase w == Playing && none) {
+    match worldStatus w {
+      MkStatus _ _ n c l e => {
+        let w1 = withShots (MkShots Nil Nil) w;
+        (withStatus (MkStatus Cleared 120 n c l e) w1, StageClear n :: ns)
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+-- ---- 7. the phase at the start of the step ----
+
+private fn phaseRule(pad : Pad, p0 : Phase, w : World, ns : List Note) -> (World, List Note) {
+  match worldStatus w {
+    MkStatus ph t n c l e => if (p0 == Cleared && t - 1 <= 0) {
+      let n2 = min 999 (n + 1);
+      let w1 = withFoes (freshFoes n2 Nothing) w;
+      (withStatus (MkStatus Playing 0 n2 c l e) w1, StageStart n2 :: ns)
+    } else if (p0 == Cleared) {
+      (withStatus (MkStatus ph (t - 1) n c l e) w, ns)
+    } else if (p0 == Over && t >= 120 && holds (padPressed pad) actionFire) {
+      (restart w, StageStart 1 :: ns)
+    } else if (p0 == Over) {
+      (withStatus (MkStatus ph (min 120 (t + 1)) n c l e) w, ns)
+    } else {
+      (w, ns)
+    };
+  }
+}
+
+-- A new game from stage 1; the random generator goes on.
+private fn restart(w : World) -> World {
+  let w1 = withShip (MkShip (120 * unit) 0 0) (withShots (MkShots Nil Nil) w);
+  withStatus (MkStatus Playing 0 1 0 3 False) (withBursts Nil (withFoes (freshFoes 1 Nothing) w1))
+}
+
+tests {
+  -- The start with `calm`, `still` and the slots `slots` kept.
+  fn kept(slots : List Int) -> World { start (MkStart 1 1 3 0 (Just slots) 30720 True True) }
+
+  fn idle() -> Pad { MkPad 0 0 }
+
+  -- The world after `n` steps with the pad `p`.
+  fn after(p : Pad, n : Int, w : World) -> World {
+    if (n <= 0) { w } else { after p (n - 1) (fst (step p w)) }
+  }
+
+  fn notesOf(p : Pad, w : World) -> List Note { snd (step p w) }
+
+  test "one shot of the ship hits the enemy of slot 24 on step 18" do {
+    let w0 = kept [24];
+    assert (notesOf (MkPad 4 4) w0 == [Fired]) "step 0 fires";
+    let w1 = after (MkPad 4 4) 1 w0;
+    assert (notesOf idle (after idle 16 w1) == Nil) "nothing on step 17";
+    let w18 = after idle 17 w1;
+    assertEqInt (length (worldMyShots w18)) 1;
+    assert (notesOf idle w18 == [Hit 24 10, StageClear 1]) "the hit on step 18";
+    let w19 = after idle 1 w18;
+    assert (worldPhase w19 == Cleared) "cleared";
+    assertEqInt (worldTimer w19) 120;
+    assertEqInt (worldScore w19) 10;
+    assert (map burstX (worldBursts w19) == [122]) "the explosion at the enemy"
+  }
+
+  test "a diver goes back to its slot when the ship is shot down" do {
+    let w0 = force (ForceShot 3) (force (ForceDive 0) (kept [0, 3]));
+    assert (notesOf idle w0 == [Dived 0, EnemyFired 3]) "step 0";
+    let w59 = after idle 59 w0;
+    assert (map diverX (worldDivers w59) == [120 * 256]) "x 120 after step 58";
+    let w81 = after idle 22 w59;
+    assert (map diverX (worldDivers w81) == [121 * 256]) "x 121 from step 59";
+    assert (map diverY (worldDivers w81) == [200 * 256]) "y 200 after step 80";
+    assert (map shotY (worldEnemyShots w81) == [212 * 256]) "the shot at 212 after step 80";
+    assert (notesOf idle w81 == [ShipDown 2]) "only the ship down on step 81";
+    let w = after idle 1 w81;
+    assert (worldFormation w == [0, 3]) "slot 0 is back";
+    assertEqInt (length (worldDivers w)) 0;
+    assertEqInt (length (worldEnemyShots w)) 0;
+    assertEqInt (worldLives w) 2;
+    assertEqInt (shipDown (worldShip w)) 90;
+    assert (map burstX (worldBursts w) == [120]) "one explosion at x 120";
+    assert (map burstY (worldBursts w) == [216]) "at y 216";
+    assert (map burstLeft (worldBursts w) == [8]) "8 steps left";
+    assertEqInt (worldScore w) 0
+  }
+}

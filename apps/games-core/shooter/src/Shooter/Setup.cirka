@@ -1,0 +1,174 @@
+module Shooter.Setup;
+
+-- The setup lines of the fixed-screen shooter's scripts (22-games-2d.md
+-- §12.2.1, FEAT-0340), which the replay app and the headless app share:
+-- `seed N` (0 to 999999999), `stage N` (1 to 999), `lives N` (1 to 9),
+-- `score N` (0 to 999999; 5000 or more starts with the extra ship given),
+-- `keep SLOT...` (the slots, 0 to 27, that the first stage keeps), `shipx N`
+-- (the ship's left edge in subpixels, 1024 to 60416), `calm` (no random
+-- draws) and `still` (the formation does not move sideways). A later line
+-- of the same word wins. A number is a decimal integer of at most 18
+-- characters (so that reading it cannot overflow).
+import Data.String as S;
+import Shooter.World;
+
+-- The words that start a setup line.
+fn setupWords() -> List String {
+  ["seed", "stage", "lives", "score", "keep", "shipx", "calm", "still"]
+}
+
+-- The number of a word: a decimal integer of at most 18 characters.
+fn wordNumber(w : String) -> Maybe Int {
+  if (strLength w > 18) { Nothing } else { S.toInt (S.toStr w) }
+}
+
+-- The number of the only word, if it is one from `lo` to `hi`.
+fn onlyNumber(ws : List String, lo : Int, hi : Int) -> Maybe Int {
+  match ws {
+    w :: Nil => match wordNumber w {
+      Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- `usage: W N (LO to HI)`.
+fn numberUsage(w : String, lo : Int, hi : Int) -> String {
+  "usage: " ++ w ++ " N (" ++ showInt lo ++ " to " ++ showInt hi ++ ")"
+}
+
+-- The numbers of the words, if each is one from `lo` to `hi`.
+private fn allNumbers(ws : List String, lo : Int, hi : Int) -> Maybe (List Int) {
+  match ws {
+    Nil => Just Nil;
+    w :: rest => match onlyNumber [w] lo hi {
+      Nothing => Nothing;
+      Just n => fmap (\more => n :: more) (allNumbers rest lo hi);
+    };
+  }
+}
+
+-- A setup line (its word `w` and the words `args` after it) read into the
+-- start `st`, or the usage of the word.
+fn readSetup(w : String, args : List String, st : Start) -> Result String Start {
+  match st {
+    MkStart seed n lives score keep x calm still => if (w == "calm") {
+      bare args "usage: calm" (MkStart seed n lives score keep x True still)
+    } else if (w == "still") {
+      bare args "usage: still" (MkStart seed n lives score keep x calm True)
+    } else if (w == "keep") {
+      match allNumbers args 0 27 {
+        Just (k :: ks) => Ok (MkStart seed n lives score (Just (k :: ks)) x calm still);
+        _ => Err "usage: keep SLOT... (SLOT is 0 to 27)";
+      }
+    } else {
+      numbered w args st
+    };
+  }
+}
+
+-- `st` when there are no words after the setup word, else its usage.
+private fn bare(args : List String, usage : String, st : Start) -> Result String Start {
+  match args {
+    Nil => Ok st;
+    _ => Err usage;
+  }
+}
+
+-- A setup word with one number (`seed`, `stage`, `lives`, `score`,
+-- `shipx`).
+private fn numbered(w : String, args : List String, st : Start) -> Result String Start {
+  match onlyNumber args (lowest w) (highest w) {
+    Just v => Ok (setNumber w v st);
+    Nothing => Err (numberUsage w (lowest w) (highest w));
+  }
+}
+
+private fn lowest(w : String) -> Int {
+  if (w == "stage" || w == "lives") { 1 } else if (w == "shipx") { 1024 } else { 0 }
+}
+
+private fn highest(w : String) -> Int {
+  if (w == "seed") {
+    999999999
+  } else if (w == "stage") {
+    999
+  } else if (w == "lives") {
+    9
+  } else if (w == "score") {
+    999999
+  } else {
+    60416
+  }
+}
+
+-- The start with the number `v` of the setup word `w`.
+private fn setNumber(w : String, v : Int, st : Start) -> Start {
+  match st {
+    MkStart seed n lives score keep x calm still => if (w == "seed") {
+      MkStart v n lives score keep x calm still
+    } else if (w == "stage") {
+      MkStart seed v lives score keep x calm still
+    } else if (w == "lives") {
+      MkStart seed n v score keep x calm still
+    } else if (w == "score") {
+      MkStart seed n lives v keep x calm still
+    } else {
+      MkStart seed n lives score keep v calm still
+    };
+  }
+}
+
+tests {
+  -- The setup lines read in order from the default start.
+  fn readAll(lines : List (List String)) -> String { shown (readFrom lines (Ok defaultStart)) }
+
+  fn readFrom(lines : List (List String), r : Result String Start) -> Result String Start {
+    match lines {
+      Nil => r;
+      l :: rest => match r {
+        Ok st => readFrom rest (readLine l st);
+        Err m => Err m;
+      };
+    }
+  }
+
+  fn readLine(l : List String, st : Start) -> Result String Start {
+    match l {
+      Nil => Ok st;
+      w :: args => readSetup w args st;
+    }
+  }
+
+  fn shown(r : Result String Start) -> String {
+    match r {
+      Err m => m;
+      Ok (MkStart seed n lives score _ x calm still) => {
+        let a = showInt seed ++ " " ++ showInt n ++ " " ++ showInt lives ++ " " ++ showInt score;
+        a ++ " " ++ showInt x ++ " " ++ show calm ++ " " ++ show still
+      };
+    }
+  }
+
+  test "the setup words" do {
+    assertEq (readAll [["seed", "7"], ["stage", "999"], ["calm"]]) "7 999 3 0 30720 True False";
+    let ls = [["lives", "9"], ["score", "4990"], ["shipx", "1024"]];
+    assertEq (readAll ls) "1 1 9 4990 1024 False False";
+    let later = [["still"], ["seed", "0"], ["seed", "999999999"]];
+    assertEq (readAll later) "999999999 1 3 0 30720 False True"
+  }
+
+  test "the usages" do {
+    assertEq (readAll [["seed", "1000000000"]]) "usage: seed N (0 to 999999999)";
+    assertEq (readAll [["stage", "0"]]) "usage: stage N (1 to 999)";
+    assertEq (readAll [["lives", "0"]]) "usage: lives N (1 to 9)";
+    assertEq (readAll [["score", "-1"]]) "usage: score N (0 to 999999)";
+    assertEq (readAll [["shipx", "60417"]]) "usage: shipx N (1024 to 60416)";
+    assertEq (readAll [["shipx"]]) "usage: shipx N (1024 to 60416)";
+    assertEq (readAll [["keep"]]) "usage: keep SLOT... (SLOT is 0 to 27)";
+    assertEq (readAll [["keep", "3", "28"]]) "usage: keep SLOT... (SLOT is 0 to 27)";
+    assertEq (readAll [["calm", "x"]]) "usage: calm";
+    assertEq (readAll [["seed", "1234567890123456789"]]) "usage: seed N (0 to 999999999)"
+  }
+}

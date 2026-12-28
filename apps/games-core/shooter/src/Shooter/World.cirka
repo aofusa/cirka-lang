@@ -1,0 +1,470 @@
+module Shooter.World;
+
+-- The state of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340) and the state it starts from. Everything is an `Int` (the
+-- positions and speeds in subpixels, `Shooter.Units`), a record of them or
+-- a list of them.
+--
+-- The formation has 28 slots, `s = 7 r + c` (row `r` 0 to 3, column `c` 0
+-- to 6). The enemy of slot `s` has its left top corner at
+-- `(fx + 20 * 256 * c, fy + 16 * 256 * r)` from the formation's origin
+-- `(fx, fy)`. Row 0 is the ember moth (50 points), row 1 the paper moth
+-- (30) and rows 2 and 3 the dust moth (10).
+import Game.Random as Rnd;
+import Shooter.Stages;
+import Shooter.Units;
+
+-- The ship: its left edge (subpixels), the steps before it can fire again
+-- and the steps it stays down (0: it can move).
+data Ship { MkShip Int Int Int; }
+
+-- A shot: its left top corner (subpixels).
+data Shot { MkShot Int Int; }
+
+-- The formation's origin (the left top corner of slot 0, subpixels) and
+-- its direction (1: right, -1: left).
+data March { MkMarch Int Int Int; }
+
+-- A diving enemy: its slot and its left top corner (subpixels).
+data Diver { MkDiver Int Int Int; }
+
+-- An explosion: its left top corner (pixels) and the steps it has left.
+data Burst { MkBurst Int Int Int; }
+
+data Phase deriving (Eq, Show) { Playing; Cleared; Over; }
+
+-- A move the replay forces on the next step (a tool of the tests).
+data Force { ForceDive Int; ForceShot Int; }
+
+-- The phase, the timer (the steps to the next stage when `Cleared`, the
+-- steps since the end when `Over`, up to 120), the stage, the score, the
+-- ships left and whether the extra ship was given.
+data Status { MkStatus Phase Int Int Int Int Bool; }
+
+-- The slots in the formation (in order), its march and the divers (in the
+-- order they started).
+data Foes { MkFoes (List Int) March (List Diver); }
+
+-- The ship's shots and the enemies' shots, each in the order fired.
+data Shots { MkShots (List Shot) (List Shot); }
+
+-- The settings `calm` (no random draws) and `still` (the formation does
+-- not move sideways), and the moves forced on the next step.
+data Controls { MkControls Bool Bool (List Force); }
+
+-- The status, the random generator, the ship, the shots, the enemies, the
+-- explosions, the number of steps and the controls.
+data World { MkWorld Status Rnd.Gen Ship Shots Foes (List Burst) Int Controls; }
+
+-- The start: the seed, the stage, the ships, the score, the slots to keep
+-- (the first stage only), the ship's left edge (subpixels), `calm` and
+-- `still`.
+data Start { MkStart Int Int Int Int (Maybe (List Int)) Int Bool Bool; }
+
+-- The start without setup lines.
+fn defaultStart() -> Start { MkStart 1 1 3 0 Nothing (120 * unit) False False }
+
+-- ---- the parts ----
+
+fn shipX(x0 : Ship) -> Int {
+  match x0 {
+    MkShip x _ _ => x;
+  }
+}
+
+fn shipWait(x0 : Ship) -> Int {
+  match x0 {
+    MkShip _ t _ => t;
+  }
+}
+
+fn shipDown(x0 : Ship) -> Int {
+  match x0 {
+    MkShip _ _ d => d;
+  }
+}
+
+fn shotX(x0 : Shot) -> Int {
+  match x0 {
+    MkShot x _ => x;
+  }
+}
+
+fn shotY(x0 : Shot) -> Int {
+  match x0 {
+    MkShot _ y => y;
+  }
+}
+
+fn marchX(x0 : March) -> Int {
+  match x0 {
+    MkMarch x _ _ => x;
+  }
+}
+
+fn marchY(x0 : March) -> Int {
+  match x0 {
+    MkMarch _ y _ => y;
+  }
+}
+
+fn marchDir(x0 : March) -> Int {
+  match x0 {
+    MkMarch _ _ d => d;
+  }
+}
+
+fn diverSlot(x0 : Diver) -> Int {
+  match x0 {
+    MkDiver s _ _ => s;
+  }
+}
+
+fn diverX(x0 : Diver) -> Int {
+  match x0 {
+    MkDiver _ x _ => x;
+  }
+}
+
+fn diverY(x0 : Diver) -> Int {
+  match x0 {
+    MkDiver _ _ y => y;
+  }
+}
+
+fn burstX(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst x _ _ => x;
+  }
+}
+
+fn burstY(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst _ y _ => y;
+  }
+}
+
+fn burstLeft(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst _ _ k => k;
+  }
+}
+
+-- ---- the slots ----
+
+fn slotRow(s : Int) -> Int { s / 7 }
+
+fn slotColumn(s : Int) -> Int { s % 7 }
+
+-- The left top corner of slot `s` in the formation (subpixels).
+fn slotX(m : March, s : Int) -> Int { marchX m + 20 * unit * slotColumn s }
+
+fn slotY(m : March, s : Int) -> Int { marchY m + 16 * unit * slotRow s }
+
+-- The points of the enemy of slot `s` (twice as many while it dives).
+fn slotPoints(s : Int) -> Int {
+  let r = slotRow s;
+  if (r == 0) { 50 } else if (r == 1) { 30 } else { 10 }
+}
+
+-- `s` put into the ordered slots `ss`, once.
+fn insertSlot(s : Int, ss : List Int) -> List Int {
+  match ss {
+    Nil => [s];
+    t :: rest => if (s < t) {
+      s :: ss
+    } else if (s == t) {
+      ss
+    } else {
+      t :: insertSlot s rest
+    };
+  }
+}
+
+-- The slots without `s`.
+fn removeSlot(s : Int, ss : List Int) -> List Int { filter (\t => t /= s) ss }
+
+fn hasSlot(s : Int, ss : List Int) -> Bool { foldl (\b, t => b || t == s) False ss }
+
+-- The slots in order, each once.
+fn sortSlots(ss : List Int) -> List Int { foldl (\acc, t => insertSlot t acc) Nil ss }
+
+-- The enemies of the stage `n` at its start: all 28, or the slots of
+-- `keep`; the origin at (62, y) pixels, marching right.
+fn freshFoes(n : Int, keep : Maybe (List Int)) -> Foes {
+  let m = MkMarch (62 * unit) (stageY (stageOf n) * unit) 1;
+  match keep {
+    Nothing => MkFoes (range 0 27) m Nil;
+    Just ks => MkFoes (sortSlots ks) m Nil;
+  }
+}
+
+-- The world at the start.
+fn start(st : Start) -> World {
+  match st {
+    MkStart seed n lives score keep x calm still => {
+      let status = MkStatus Playing 0 n score lives (score >= 5000);
+      let controls = MkControls calm still Nil;
+      let shots = MkShots Nil Nil;
+      MkWorld status (Rnd.gen seed) (MkShip x 0 0) shots (freshFoes n keep) Nil 0 controls
+    };
+  }
+}
+
+-- ---- the world's parts ----
+
+fn worldStatus(x0 : World) -> Status {
+  match x0 {
+    MkWorld s _ _ _ _ _ _ _ => s;
+  }
+}
+
+fn worldGen(x0 : World) -> Rnd.Gen {
+  match x0 {
+    MkWorld _ g _ _ _ _ _ _ => g;
+  }
+}
+
+fn worldShip(x0 : World) -> Ship {
+  match x0 {
+    MkWorld _ _ s _ _ _ _ _ => s;
+  }
+}
+
+private fn worldShots(x0 : World) -> Shots {
+  match x0 {
+    MkWorld _ _ _ s _ _ _ _ => s;
+  }
+}
+
+private fn worldFoes(x0 : World) -> Foes {
+  match x0 {
+    MkWorld _ _ _ _ f _ _ _ => f;
+  }
+}
+
+fn worldBursts(x0 : World) -> List Burst {
+  match x0 {
+    MkWorld _ _ _ _ _ bs _ _ => bs;
+  }
+}
+
+-- The steps played.
+fn worldSteps(x0 : World) -> Int {
+  match x0 {
+    MkWorld _ _ _ _ _ _ n _ => n;
+  }
+}
+
+private fn worldControls(x0 : World) -> Controls {
+  match x0 {
+    MkWorld _ _ _ _ _ _ _ c => c;
+  }
+}
+
+fn worldPhase(w : World) -> Phase {
+  match worldStatus w {
+    MkStatus p _ _ _ _ _ => p;
+  }
+}
+
+fn worldTimer(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ t _ _ _ _ => t;
+  }
+}
+
+fn worldStage(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ n _ _ _ => n;
+  }
+}
+
+fn worldScore(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ c _ _ => c;
+  }
+}
+
+fn worldLives(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ _ l _ => l;
+  }
+}
+
+-- Whether the extra ship was given.
+fn worldExtra(w : World) -> Bool {
+  match worldStatus w {
+    MkStatus _ _ _ _ _ e => e;
+  }
+}
+
+fn worldMyShots(w : World) -> List Shot {
+  match worldShots w {
+    MkShots m _ => m;
+  }
+}
+
+fn worldEnemyShots(w : World) -> List Shot {
+  match worldShots w {
+    MkShots _ e => e;
+  }
+}
+
+-- The slots in the formation, in order.
+fn worldFormation(w : World) -> List Int {
+  match worldFoes w {
+    MkFoes f _ _ => f;
+  }
+}
+
+fn worldMarch(w : World) -> March {
+  match worldFoes w {
+    MkFoes _ m _ => m;
+  }
+}
+
+fn worldDivers(w : World) -> List Diver {
+  match worldFoes w {
+    MkFoes _ _ ds => ds;
+  }
+}
+
+fn worldCalm(w : World) -> Bool {
+  match worldControls w {
+    MkControls c _ _ => c;
+  }
+}
+
+fn worldStill(w : World) -> Bool {
+  match worldControls w {
+    MkControls _ s _ => s;
+  }
+}
+
+-- The moves forced on the next step, in the order given.
+fn worldForced(w : World) -> List Force {
+  match worldControls w {
+    MkControls _ _ fs => fs;
+  }
+}
+
+-- ---- changes ----
+
+fn withStatus(s : Status, x1 : World) -> World {
+  match x1 {
+    MkWorld _ g sh ss f bs n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withGen(g : Rnd.Gen, x1 : World) -> World {
+  match x1 {
+    MkWorld s _ sh ss f bs n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withShip(sh : Ship, x1 : World) -> World {
+  match x1 {
+    MkWorld s g _ ss f bs n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withShots(ss : Shots, x1 : World) -> World {
+  match x1 {
+    MkWorld s g sh _ f bs n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withFoes(f : Foes, x1 : World) -> World {
+  match x1 {
+    MkWorld s g sh ss _ bs n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withBursts(bs : List Burst, x1 : World) -> World {
+  match x1 {
+    MkWorld s g sh ss f _ n c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withSteps(n : Int, x1 : World) -> World {
+  match x1 {
+    MkWorld s g sh ss f bs _ c => MkWorld s g sh ss f bs n c;
+  }
+}
+
+fn withMyShots(ms : List Shot, w : World) -> World {
+  withShots (MkShots ms (worldEnemyShots w)) w
+}
+
+fn withEnemyShots(es : List Shot, w : World) -> World {
+  withShots (MkShots (worldMyShots w) es) w
+}
+
+fn withFormation(ss : List Int, w : World) -> World {
+  withFoes (MkFoes ss (worldMarch w) (worldDivers w)) w
+}
+
+fn withMarch(m : March, w : World) -> World {
+  withFoes (MkFoes (worldFormation w) m (worldDivers w)) w
+}
+
+fn withDivers(ds : List Diver, w : World) -> World {
+  withFoes (MkFoes (worldFormation w) (worldMarch w) ds) w
+}
+
+-- The world with a move forced on the next step (after those given).
+fn force(f : Force, w : World) -> World {
+  match worldControls w {
+    MkControls c s fs => withControls (MkControls c s (append fs [f])) w;
+  }
+}
+
+-- The world with no forced moves.
+fn unforced(w : World) -> World {
+  match worldControls w {
+    MkControls c s _ => withControls (MkControls c s Nil) w;
+  }
+}
+
+private fn withControls(c : Controls, x1 : World) -> World {
+  match x1 {
+    MkWorld s g sh ss f bs n _ => MkWorld s g sh ss f bs n c;
+  }
+}
+
+tests {
+  test "the default start" do {
+    let w = start defaultStart;
+    assert (worldPhase w == Playing) "playing";
+    assertEqInt (worldTimer w) 0;
+    assertEqInt (worldStage w) 1;
+    assertEqInt (worldScore w) 0;
+    assertEqInt (worldLives w) 3;
+    assert (not (worldExtra w)) "no extra ship";
+    assertEqInt (Rnd.genState (worldGen w)) 1;
+    assertEqInt (shipX (worldShip w)) 30720;
+    assertEqInt (length (worldFormation w)) 28;
+    assertEqInt (marchX (worldMarch w)) (62 * 256);
+    assertEqInt (marchY (worldMarch w)) (40 * 256);
+    assertEqInt (marchDir (worldMarch w)) 1;
+    assertEqInt (worldSteps w) 0
+  }
+
+  test "the slots" do {
+    let m = MkMarch (62 * 256) (40 * 256) 1;
+    assertEqInt (slotX m 24) (122 * 256);
+    assertEqInt (slotY m 24) (88 * 256);
+    assertEqInt (slotX m 27) (182 * 256);
+    assertEqInt (slotPoints 3) 50;
+    assertEqInt (slotPoints 7) 30;
+    assertEqInt (slotPoints 14) 10;
+    assertEqInt (slotPoints 27) 10;
+    assertEqInt (length (insertSlot 3 [1, 3, 5])) 3;
+    assertEqInt (length (sortSlots [5, 3, 5, 0])) 3
+  }
+
+  test "a score of 5000 starts with the extra ship given" {
+    assert (worldExtra (start (MkStart 1 1 3 5000 Nothing 30720 False False))) "given"
+  }
+}

@@ -1,0 +1,188 @@
+module Shooter.Stages;
+
+-- The stage data of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340). There are four designed stages; stage `n` plays the designed
+-- stage `(n - 1) mod 4` of the lap `(n - 1) div 4`, and each lap is faster:
+-- `base` + 16 a lap (to 256), the dive and fire chances + 2 a lap (to 30 and
+-- 40 in 1000), the shot and dive speeds + 64 a lap (to 1024). The tests
+-- check, for every stage from 1 to 999, that nothing moves through
+-- anything in one step (the inequalities of §12.2.1's table).
+import Shooter.Units;
+
+-- How often the enemies act, each step: the dive chance (in 1000), the most
+-- divers, the fire chance (in 1000) and the most enemy shots.
+data Odds { MkOdds Int Int Int Int; }
+
+-- A stage: the formation's first y (pixels), `base`, `perKill`, the odds,
+-- the enemy shots' speed and the divers' speed (subpixels a step).
+data Stage { MkStage Int Int Int Odds Int Int; }
+
+-- The stage `n` (1 or more).
+fn stageOf(n : Int) -> Stage { designed ((n - 1) % 4) ((n - 1) / 4) }
+
+private fn designed(d : Int, lap : Int) -> Stage {
+  if (d == 0) {
+    looped lap 40 64 8 (MkOdds 4 1 10 2) 512
+  } else if (d == 1) {
+    looped lap 48 80 9 (MkOdds 6 1 14 2) 576
+  } else if (d == 2) {
+    looped lap 56 96 10 (MkOdds 8 2 18 3) 640
+  } else {
+    looped lap 64 112 11 (MkOdds 10 2 22 3) 704
+  }
+}
+
+-- A designed stage in the lap `lap` (the shot and dive speeds are the same
+-- number in every designed stage).
+private fn looped(lap : Int, y : Int, base : Int, per : Int, o : Odds, speed : Int) -> Stage {
+  let s = min 1024 (speed + 64 * lap);
+  MkStage y (min 256 (base + 16 * lap)) per (lapOdds lap o) s s
+}
+
+private fn lapOdds(lap : Int, o : Odds) -> Odds {
+  match o {
+    MkOdds dc md fc ms => MkOdds (min 30 (dc + 2 * lap)) md (min 40 (fc + 2 * lap)) ms;
+  }
+}
+
+-- The formation's first y, in pixels.
+fn stageY(x0 : Stage) -> Int {
+  match x0 {
+    MkStage y _ _ _ _ _ => y;
+  }
+}
+
+-- The formation's speed is `base + (28 - left) * perKill`.
+fn stageBase(x0 : Stage) -> Int {
+  match x0 {
+    MkStage _ b _ _ _ _ => b;
+  }
+}
+
+fn stagePerKill(x0 : Stage) -> Int {
+  match x0 {
+    MkStage _ _ p _ _ _ => p;
+  }
+}
+
+private fn oddsOf(x0 : Stage) -> Odds {
+  match x0 {
+    MkStage _ _ _ o _ _ => o;
+  }
+}
+
+fn stageDiveChance(st : Stage) -> Int {
+  match oddsOf st {
+    MkOdds dc _ _ _ => dc;
+  }
+}
+
+fn stageMaxDivers(st : Stage) -> Int {
+  match oddsOf st {
+    MkOdds _ md _ _ => md;
+  }
+}
+
+fn stageFireChance(st : Stage) -> Int {
+  match oddsOf st {
+    MkOdds _ _ fc _ => fc;
+  }
+}
+
+fn stageMaxShots(st : Stage) -> Int {
+  match oddsOf st {
+    MkOdds _ _ _ ms => ms;
+  }
+}
+
+fn stageShotSpeed(x0 : Stage) -> Int {
+  match x0 {
+    MkStage _ _ _ _ s _ => s;
+  }
+}
+
+fn stageDiveSpeed(x0 : Stage) -> Int {
+  match x0 {
+    MkStage _ _ _ _ _ s => s;
+  }
+}
+
+-- The fastest the formation moves: with one enemy left.
+fn fastestMarch(st : Stage) -> Int { stageBase st + 27 * stagePerKill st }
+
+tests {
+  -- Whether nothing passes through anything in one step on the stage `n`:
+  -- each relative speed is strictly below the sum of the two lengths in
+  -- the direction of the move (§12.2.1's table): the ship's shot and the
+  -- formation (6 + 10 pixels down, 2 + 12 across), the ship's shot and a
+  -- diver (6 + 10), the ship's shot and an enemy shot (6 + 6), an enemy
+  -- shot and the ship (6 + 6), a diver and the ship (10 + 6 down, 12 + 12
+  -- across).
+  fn safe(n : Int) -> Bool {
+    let st = stageOf n;
+    let dive = stageDiveSpeed st;
+    let vertical = myShotSpeed + marchDrop < 16 * unit && myShotSpeed + dive < 16 * unit;
+    let across = fastestMarch st < 14 * unit && diveSideSpeed + shipSpeed < 24 * unit;
+    let shots = myShotSpeed + stageShotSpeed st < 12 * unit && stageShotSpeed st < 12 * unit;
+    vertical && across && shots && dive < 16 * unit
+  }
+
+  -- Whether the speeds stay in their ranges on the stage `n`.
+  fn ranged(n : Int) -> Bool {
+    let st = stageOf n;
+    let shot = stageShotSpeed st;
+    let dive = stageDiveSpeed st;
+    shot >= 512 && shot <= 1024 && dive >= 512 && dive <= 1024 && fastestMarch st <= 553
+  }
+
+  -- The stages from `n` to 999 that fail `ok`.
+  fn failing(ok : Int -> Bool, n : Int, acc : Int) -> Int {
+    if (n > 999) { acc } else { failing ok (n + 1) (if (ok n) { acc } else { acc + 1 }) }
+  }
+
+  fn fastestOf(n : Int, acc : Int) -> Int {
+    if (n > 999) { acc } else { fastestOf (n + 1) (max acc (fastestMarch (stageOf n))) }
+  }
+
+  test "the designed stages" do {
+    assertEqInt (stageY (stageOf 1)) 40;
+    assertEqInt (stageBase (stageOf 1)) 64;
+    assertEqInt (stagePerKill (stageOf 1)) 8;
+    assertEqInt (stageDiveChance (stageOf 1)) 4;
+    assertEqInt (stageMaxDivers (stageOf 1)) 1;
+    assertEqInt (stageFireChance (stageOf 1)) 10;
+    assertEqInt (stageMaxShots (stageOf 1)) 2;
+    assertEqInt (stageShotSpeed (stageOf 1)) 512;
+    assertEqInt (stageDiveSpeed (stageOf 1)) 512;
+    assertEqInt (stageY (stageOf 2)) 48;
+    assertEqInt (stageBase (stageOf 3)) 96;
+    assertEqInt (stageMaxDivers (stageOf 3)) 2;
+    assertEqInt (stageY (stageOf 4)) 64;
+    assertEqInt (stagePerKill (stageOf 4)) 11;
+    assertEqInt (stageShotSpeed (stageOf 4)) 704
+  }
+
+  test "the laps are faster up to their limits" do {
+    -- Stage 5 is the designed stage 0 of lap 1.
+    assertEqInt (stageY (stageOf 5)) 40;
+    assertEqInt (stageBase (stageOf 5)) 80;
+    assertEqInt (stageDiveChance (stageOf 5)) 6;
+    assertEqInt (stageFireChance (stageOf 5)) 12;
+    assertEqInt (stageShotSpeed (stageOf 5)) 576;
+    -- Stage 999 is the designed stage 2 of lap 249: every limit is reached.
+    assertEqInt (stageY (stageOf 999)) 56;
+    assertEqInt (stageBase (stageOf 999)) 256;
+    assertEqInt (stageDiveChance (stageOf 999)) 30;
+    assertEqInt (stageFireChance (stageOf 999)) 40;
+    assertEqInt (stageShotSpeed (stageOf 999)) 1024;
+    assertEqInt (stageDiveSpeed (stageOf 999)) 1024;
+    assertEqInt (stageMaxShots (stageOf 999)) 3
+  }
+
+  test "nothing passes through anything on any stage from 1 to 999" do {
+    assertEqInt (failing safe 1 0) 0;
+    assertEqInt (failing ranged 1 0) 0;
+    -- The fastest formation: base 256 and 27 kills at 11.
+    assertEqInt (fastestOf 1 0) 553
+  }
+}

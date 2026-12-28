@@ -1,0 +1,129 @@
+module Shooter.Digest;
+
+-- The text and the hash of the fixed-screen shooter's state
+-- (22-games-2d.md §12.2.1, FEAT-0340): the line of a note, the summary
+-- line, the end line and the hash of a world. The hash is the 32-bit
+-- FNV-1a of `Game.Hash.fnvInts` over the world's numbers in a fixed order
+-- (each as 8 bytes of its two's complement, the lowest first), so a
+-- replay's hash is the same on every CPU. The settings (`calm`, `still`)
+-- and the forced moves are not in it: the script decides them.
+import Game.Hash (fnvInts);
+import Game.Random as Rnd;
+import Shooter.Rules;
+import Shooter.Units;
+import Shooter.World;
+
+-- The line of a note in the replay's output.
+fn noteText(n : Note) -> String {
+  match n {
+    Fired => "shot";
+    Hit s p => "hit slot " ++ showInt s ++ " for " ++ showInt p;
+    EnemyFired s => "fire from slot " ++ showInt s;
+    ShipDown l => "ship down, ships " ++ showInt l;
+    Dived s => "dive slot " ++ showInt s;
+    StageClear k => "stage " ++ showInt k ++ " clear";
+    ExtraShip l => "extra ship, ships " ++ showInt l;
+    GameOver => "game over";
+    StageStart k => "stage " ++ showInt k ++ " start";
+    Returned s => "return slot " ++ showInt s;
+    Rammed s => "rammed by slot " ++ showInt s;
+    ShotsMet => "shots met";
+    Landed => "landed";
+    Respawned => "ship back";
+    NoSlot s => "no slot " ++ showInt s ++ " to force";
+  }
+}
+
+-- 0 playing, 1 cleared, 2 over.
+fn phaseCode(p : Phase) -> Int {
+  match p {
+    Playing => 0;
+    Cleared => 1;
+    Over => 2;
+  }
+}
+
+fn phaseName(p : Phase) -> String {
+  match p {
+    Playing => "playing";
+    Cleared => "cleared";
+    Over => "over";
+  }
+}
+
+-- `at S: stage T, phase P, score C, ships L, ship X (XS), march MX,MY,
+-- enemies E, divers D, shots A/B`.
+fn summaryLine(w : World) -> String {
+  let x = shipX (worldShip w);
+  let m = worldMarch w;
+  let divers = length (worldDivers w);
+  let head = "at " ++ showInt (worldSteps w) ++ ": stage " ++ showInt (worldStage w);
+  let state = ", phase " ++ phaseName (worldPhase w) ++ ", score " ++ showInt (worldScore w);
+  let ship = ", ships " ++ showInt (worldLives w) ++ ", ship " ++ showInt (pixel x);
+  let march = " (" ++ showInt x ++ "), march " ++ showInt (pixel (marchX m)) ++ ",";
+  let count = length (worldFormation w) + divers;
+  let enemies = showInt (pixel (marchY m)) ++ ", enemies " ++ showInt count;
+  let shots = showInt (length (worldMyShots w)) ++ "/" ++ showInt (length (worldEnemyShots w));
+  head ++ state ++ ship ++ march ++ enemies ++ ", divers " ++ showInt divers ++ ", shots " ++ shots
+}
+
+-- `end: steps S, stage T, score C, ships L, phase P, hash H`.
+fn endLine(w : World) -> String {
+  let head = "end: steps " ++ showInt (worldSteps w) ++ ", stage " ++ showInt (worldStage w);
+  let score = ", score " ++ showInt (worldScore w) ++ ", ships " ++ showInt (worldLives w);
+  head ++ score ++ ", phase " ++ phaseName (worldPhase w) ++ ", hash " ++ showInt (hash w)
+}
+
+-- The numbers of a world, in the order of the hash: the steps, the phase,
+-- the timer, the stage, the score, the ships, the extra ship (0 or 1), the
+-- generator's state; the ship (x, wait, down); the formation's origin, its
+-- direction, the number of its slots and the slots; the number of divers
+-- and each one's slot, x and y; the number of the ship's shots and each
+-- one's x and y, the same for the enemies' shots; the number of
+-- explosions and each one's x, y and steps left.
+fn hashValues(w : World) -> List Int {
+  let sh = worldShip w;
+  let m = worldMarch w;
+  let f = worldFormation w;
+  let extra = if (worldExtra w) { 1 } else { 0 };
+  let status = [worldSteps w, phaseCode (worldPhase w), worldTimer w, worldStage w];
+  let more = [worldScore w, worldLives w, extra, Rnd.genState (worldGen w)];
+  let ship = [shipX sh, shipWait sh, shipDown sh, marchX m, marchY m, marchDir m, length f];
+  let parts = [status, more, ship, f, diverValues (worldDivers w)];
+  let shots = [shotValues (worldMyShots w), shotValues (worldEnemyShots w)];
+  concat (append parts (append shots [burstValues (worldBursts w)]))
+}
+
+private fn diverValues(ds : List Diver) -> List Int {
+  length ds :: concatMap (\d => [diverSlot d, diverX d, diverY d]) ds
+}
+
+private fn shotValues(ss : List Shot) -> List Int {
+  length ss :: concatMap (\s => [shotX s, shotY s]) ss
+}
+
+private fn burstValues(bs : List Burst) -> List Int {
+  length bs :: concatMap (\b => [burstX b, burstY b, burstLeft b]) bs
+}
+
+-- The hash of a world.
+fn hash(w : World) -> Int { fnvInts (hashValues w) }
+
+tests {
+  test "the lines of the notes" do {
+    assertEq (noteText (Hit 24 10)) "hit slot 24 for 10";
+    assertEq (noteText (ShipDown 2)) "ship down, ships 2";
+    assertEq (noteText (StageClear 1)) "stage 1 clear";
+    assertEq (noteText (NoSlot 5)) "no slot 5 to force";
+    assertEq (noteText Respawned) "ship back"
+  }
+
+  test "the summary and the end of the start" do {
+    let w = start defaultStart;
+    let line0 = "at 0: stage 1, phase playing, score 0, ships 3, ship 120 (30720), march 62,40, ";
+    assertEq (summaryLine w) (line0 ++ "enemies 28, divers 0, shots 0/0");
+    assertEqInt (length (hashValues w)) (8 + 3 + 4 + 28 + 1 + 1 + 1 + 1);
+    -- From the Python model of the rules (outside git).
+    assertEqInt (hash w) 923113161
+  }
+}

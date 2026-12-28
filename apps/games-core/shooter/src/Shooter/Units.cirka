@@ -1,0 +1,111 @@
+module Shooter.Units;
+
+-- The units of the fixed-screen shooter (22-games-2d.md §12.2.1, FEAT-0340):
+-- every position and speed is an `Int` of subpixels, 256 to a pixel, so
+-- that a replay gives the same numbers on every CPU (§9.2). A box is a
+-- left top corner and a size in subpixels; it holds its left and top edges
+-- and not its right and bottom ones, so two boxes that only touch do not
+-- overlap. No `Float` here.
+
+-- The subpixels of a pixel.
+fn unit() -> Int { 256 }
+
+-- The pixel of a subpixel position: an arithmetic shift, so it rounds down
+-- for a negative position too (-1 is -1, -257 is -2).
+fn pixel(p : Int) -> Int { primShrInt p 8 }
+
+-- `v` kept within `lo` to `hi`.
+fn clamp(lo : Int, hi : Int, v : Int) -> Int { max lo (min hi v) }
+
+-- A box: left, top, width and height, in subpixels.
+data Box { MkBox Int Int Int Int; }
+
+-- Whether two boxes overlap: each holds its left and top edges and not its
+-- right and bottom ones.
+fn overlap(a : Box, b : Box) -> Bool {
+  match a {
+    MkBox ax ay aw ah => match b {
+      MkBox bx bt bw bh => ax < bx + bw && bx < ax + aw && ay < bt + bh && bt < ay + ah;
+    };
+  }
+}
+
+-- A shot (the ship's or an enemy's) at its left top corner: 2 x 6 pixels.
+fn shotBox(x : Int, y : Int) -> Box { MkBox x y (2 * unit) (6 * unit) }
+
+-- An enemy at its left top corner: 12 x 10 pixels.
+fn enemyBox(x : Int, y : Int) -> Box { MkBox x y (12 * unit) (10 * unit) }
+
+-- The ship whose picture (16 x 10, its top at 216) has its left edge at
+-- `x`: the box of 12 x 6 pixels from (2, 3) of the picture.
+fn shipBox(x : Int) -> Box { MkBox (x + 2 * unit) (219 * unit) (12 * unit) (6 * unit) }
+
+-- The speeds, in subpixels a step.
+fn shipSpeed() -> Int { 384 }
+
+fn myShotSpeed() -> Int { 1536 }
+
+-- The drop of the formation when it turns at a side.
+fn marchDrop() -> Int { 2048 }
+
+-- The sideways speed of a diving enemy (towards the ship).
+fn diveSideSpeed() -> Int { 256 }
+
+tests {
+  -- The enemy of slot 24 of the first stage, at (122, 88) pixels.
+  fn ex() -> Int { 122 * 256 }
+
+  fn ey() -> Int { 88 * 256 }
+
+  fn hits(x : Int, y : Int) -> Bool { overlap (shotBox x y) (enemyBox ex ey) }
+
+  test "the pixel of a subpixel rounds down" do {
+    assertEqInt (pixel 0) 0;
+    assertEqInt (pixel 255) 0;
+    assertEqInt (pixel 256) 1;
+    assertEqInt (pixel (0 - 1)) (0 - 1);
+    assertEqInt (pixel (0 - 256)) (0 - 1);
+    assertEqInt (pixel (0 - 257)) (0 - 2)
+  }
+
+  test "a shot that touches the enemy's left edge misses, one subpixel more hits" do {
+    assert (not (hits (ex - 512) ey)) "x + 512 = the enemy's x";
+    assert (hits (ex - 511) ey) "x + 512 = the enemy's x + 1"
+  }
+
+  test "a shot that touches the enemy's right edge misses, one subpixel more hits" do {
+    assert (not (hits (ex + 3072) ey)) "x = the enemy's x + 3072";
+    assert (hits (ex + 3071) ey) "x = the enemy's x + 3071"
+  }
+
+  test "a shot that touches the enemy's top edge misses, one subpixel more hits" do {
+    assert (not (hits ex (ey - 1536))) "y + 1536 = the enemy's y";
+    assert (hits ex (ey - 1535)) "y + 1536 = the enemy's y + 1"
+  }
+
+  test "a shot that touches the enemy's bottom edge misses, one subpixel more hits" do {
+    assert (not (hits ex (ey + 2560))) "y = the enemy's y + 2560";
+    assert (hits ex (ey + 2559)) "y = the enemy's y + 2559"
+  }
+
+  test "a shot one subpixel above the enemy misses" {
+    assert (not (hits ex (ey - 1537))) "y + 1536 = the enemy's y - 1"
+  }
+
+  test "a shot as fast as the two lengths passes through, the real speed hits" do {
+    -- At 4096 (6 + 10 pixels) a step, the shot goes from touching the
+    -- enemy's bottom edge to touching its top edge: no step overlaps.
+    let y0 = ey + 2560;
+    assert (not (hits ex y0)) "touching the bottom";
+    assert (not (hits ex (y0 - 4096))) "touching the top";
+    -- At 1536 the step between them overlaps.
+    assert (hits ex (y0 - myShotSpeed)) "the real speed"
+  }
+
+  test "the ship's box" do {
+    assert (overlap (shipBox (120 * 256)) (shotBox (122 * 256) (214 * 256))) "a shot at 214";
+    assert (not (overlap (shipBox (120 * 256)) (shotBox (122 * 256) (213 * 256)))) "213";
+    assert (not (overlap (shipBox (120 * 256)) (enemyBox (120 * 256) (209 * 256)))) "209";
+    assert (overlap (shipBox (120 * 256)) (enemyBox (120 * 256) (210 * 256))) "210"
+  }
+}
