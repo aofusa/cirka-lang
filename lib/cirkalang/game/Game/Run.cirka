@@ -6,14 +6,20 @@
 -- draws them, which `Gui.loop` presents. A round without a frame calls
 -- nothing and carries its events. The cues of the steps are collected,
 -- not played (U3 plays them). The loop ends at a request to close the
--- window. `frame` is the pure part of a round.
+-- window, or after the number of frames that `withFrameLimit` names;
+-- `withLastFrame` writes the last frame's picture as a PNG before the
+-- window closes, and `withEnvironment` sets both from the environment
+-- (22-games-2d.md §10, an unattended check). `frame` is the pure part of a
+-- round.
 module Game.Run;
 
 import Data.Borrow (Region);
+import Data.String as S;
 import Game.Def as D;
 import Game.Input as In;
 import Game.Scene as Sc;
 import Gui as G;
+import Std.Env as Env;
 import Std.IO (errorCode);
 import Vulkan as Vk;
 import Vulkan.Image as I;
@@ -75,29 +81,143 @@ data Round(st : Type) { MkRound Int (Maybe (Framed st)); }
 
 -- How a game is opened: the window's backend and options, the options of
 -- `Vulkan`, the sprite shaders (`sprite.vert` and `sprite.frag` of the
--- library, as the SPIR-V that the program has) and the most sprites that
--- a frame draws.
-data Setup { private MkSetup G.Backend G.WindowOptions Vk.Options Vk.Shader Vk.Shader Int; }
+-- library, as the SPIR-V that the program has), the most sprites that a
+-- frame draws, the number of frames after which the loop closes the window
+-- (if any) and the file that the last frame is written to (if any).
+data Setup {
+  private MkSetup
+    G.Backend
+    G.WindowOptions
+    Vk.Options
+    Vk.Shader
+    Vk.Shader
+    Int
+    (Maybe Int)
+    (Maybe String);
+}
 
--- A setup of at most 4096 sprites a frame.
+-- A setup of at most 4096 sprites a frame, with no limit of frames and no
+-- file for the last frame.
 fn setup(
   b : G.Backend,
   wo : G.WindowOptions,
   o : Vk.Options,
   vert : Vk.Shader,
   frag : Vk.Shader
-) -> Setup { MkSetup b wo o vert frag 4096 }
+) -> Setup { MkSetup b wo o vert frag 4096 Nothing Nothing }
 
 -- At most `n` sprites a frame (at least 1): a scene with more is an error
 -- of the run (`Vk (Invalid ...)`, from `Vulkan.setSprites`).
 fn withMaxSprites(n : Int, x1 : Setup) -> Setup {
   match x1 {
-    MkSetup b wo o vert frag _ => MkSetup b wo o vert frag (max 1 n);
+    MkSetup b wo o vert frag _ fl png => MkSetup b wo o vert frag (max 1 n) fl png;
+  }
+}
+
+-- The loop closes the window after `n` frames (at least 1) have been
+-- drawn. Only frames count: a round without a frame (a minimized window)
+-- does not, and neither does the start-up. A request to close the window
+-- ends the loop sooner.
+fn withFrameLimit(n : Int, x1 : Setup) -> Setup {
+  match x1 {
+    MkSetup b wo o vert frag k _ png => MkSetup b wo o vert frag k (Just (max 1 n)) png;
+  }
+}
+
+-- After the last frame and before the window closes, the run waits for the
+-- frames in flight, reads the last frame's picture back and writes it to
+-- `path` as a PNG. If it cannot (or no frame was drawn), the run ends with
+-- `Vk (Invalid ...)`, which `errorText` names, and a program ends with exit
+-- code 1.
+fn withLastFrame(path : String, x1 : Setup) -> Setup {
+  match x1 {
+    MkSetup b wo o vert frag k fl _ => MkSetup b wo o vert frag k fl (Just path);
+  }
+}
+
+-- The frame limit of a setup (`withFrameLimit`), if any.
+fn setupFrameLimit(x1 : Setup) -> Maybe Int {
+  match x1 {
+    MkSetup _ _ _ _ _ _ fl _ => fl;
+  }
+}
+
+-- The file of the last frame of a setup (`withLastFrame`), if any.
+fn setupLastFrame(x1 : Setup) -> Maybe String {
+  match x1 {
+    MkSetup _ _ _ _ _ _ _ png => png;
+  }
+}
+
+-- ---- the environment ----
+
+-- `withFrameLimit` from `CIRKA_GAME_FRAMES` and `withLastFrame` from
+-- `CIRKA_GAME_PNG`, for the programs of the games (22-games-2d.md §10): an
+-- unset variable changes nothing, and so does an empty one (a value of
+-- length 0; `VAR=` in a `.env` file). A non-empty `CIRKA_GAME_FRAMES` that
+-- is not a whole number from 1 to 999999999 (a value of only spaces
+-- included) is an error: its text, for the program to print before it ends
+-- with exit code 2. A non-empty `CIRKA_GAME_PNG` is a path as it is.
+fn withEnvironment(erased env : Cap Environment, su : Setup) -> IO (Result String Setup) do {
+  frames <- Env.getEnv env "CIRKA_GAME_FRAMES";
+  png <- Env.getEnv env "CIRKA_GAME_PNG";
+  pure (applyEnvironment frames png su)
+}
+
+-- `withEnvironment` for the values of the two variables (`Nothing` and
+-- `Just ""`: not used).
+fn applyEnvironment(frames : Maybe String, png : Maybe String, su : Setup) -> Result String Setup {
+  match framesOf (nonEmpty frames) {
+    Err m => Err m;
+    Ok limit => Ok (lastFrameOf (nonEmpty png) (limitOf limit su));
+  }
+}
+
+-- `Just ""` is `Nothing`.
+private fn nonEmpty(x0 : Maybe String) -> Maybe String {
+  match x0 {
+    Just s => if (strLength s == 0) { Nothing } else { x0 };
+    Nothing => Nothing;
+  }
+}
+
+private fn framesOf(x0 : Maybe String) -> Result String (Maybe Int) {
+  match x0 {
+    Nothing => Ok Nothing;
+    Just s => match S.toInt (S.toStr s) {
+      Just n => whole s n;
+      Nothing => Err (badFrames s);
+    };
+  }
+}
+
+-- The number `n` that the text `s` gives, if it is from 1 to 999999999 (the
+-- most that cannot overflow, whatever the digits).
+private fn whole(s : String, n : Int) -> Result String (Maybe Int) {
+  if (n >= 1 && strLength s <= 9) { Ok (Just n) } else { Err (badFrames s) }
+}
+
+private fn badFrames(s : String) -> String {
+  "CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '" ++ s ++ "'"
+}
+
+private fn limitOf(x0 : Maybe Int, su : Setup) -> Setup {
+  match x0 {
+    Nothing => su;
+    Just n => withFrameLimit n su;
+  }
+}
+
+private fn lastFrameOf(x0 : Maybe String, su : Setup) -> Setup {
+  match x0 {
+    Nothing => su;
+    Just path => withLastFrame path su;
   }
 }
 
 -- Runs the game from the seed until the window is asked to close
--- (`CloseRequested`): the last state.
+-- (`CloseRequested`) or the frame limit of the setup is reached: the last
+-- state.
 fn run[implicit st : Type](
   su : Setup,
   a : Sc.Atlas,
@@ -118,7 +238,7 @@ fn runWith[implicit st : Type, implicit r : Type](
   note : r -> Round st -> r
 ) -> IO (Result G.GuiError (st, r)) {
   match su {
-    MkSetup b wo o _ _ _ => G.withWindow b wo o (shell su a d (D.defInit d seed) z note);
+    MkSetup b wo o _ _ _ _ _ => G.withWindow b wo o (shell su a d (D.defInit d seed) z note);
   }
 }
 
@@ -150,15 +270,17 @@ private data Kit(s : Region) {
 }
 
 -- The parts of the loop that do not change: the GPU, the kit, the atlas,
--- the game and the observer.
+-- the game, the observer and the frame limit.
 private data Shell(s : Region, st : Type, r : Type) {
-  MkShell (Vk.Gpu s) (Kit s) Sc.Atlas (D.Def st) (r -> Round st -> r);
+  MkShell (Vk.Gpu s) (Kit s) Sc.Atlas (D.Def st) (r -> Round st -> r) (Maybe Int);
 }
 
 -- The state of the loop: the game's state, the devices, the events carried
--- from rounds without a frame (in order), the number of frames shown and
--- the observer's fold.
-private data Loop(st : Type, r : Type) { MkLoop st In.Devices (List G.Event) Int r; }
+-- from rounds without a frame (in order), the number of frames shown, the
+-- observer's fold and the last frame's render target.
+private data Loop(s : Region, st : Type, r : Type) {
+  MkLoop st In.Devices (List G.Event) Int r (Maybe (Vk.RenderTarget s));
+}
 
 -- In the window: the pipeline, the atlas's texture, a sampler of the
 -- nearest pixel and two sprite batches, then the loop.
@@ -174,13 +296,15 @@ private fn shell[implicit st : Type, implicit r : Type](
   g : Vk.Gpu s
 ) -> Vk.VkIO s (st, r) do {
   k <- kit su a g;
-  lp <- G.loop w (MkLoop x In.devices Nil 0 z) (tick (MkShell g k a d note));
+  let sh = MkShell g k a d note (setupFrameLimit su);
+  lp <- G.loop w (MkLoop x In.devices Nil 0 z Nothing) (tick sh);
+  saveLast su w g lp;
   pure (ending lp)
 }
 
 private fn kit[implicit s : _](su : Setup, a : Sc.Atlas, g : Vk.Gpu s) -> Vk.VkIO s (Kit s) {
   match su {
-    MkSetup _ _ _ vert frag n => do {
+    MkSetup _ _ _ vert frag n _ _ => do {
       p <- Vk.spritePipeline g vert frag;
       t <- Vk.texture g (Sc.atlasPicture a);
       smp <- Vk.sampler g Vk.Nearest;
@@ -191,9 +315,65 @@ private fn kit[implicit s : _](su : Setup, a : Sc.Atlas, g : Vk.Gpu s) -> Vk.VkI
   }
 }
 
-private fn ending[implicit st : Type, implicit r : Type](x0 : Loop st r) -> (st, r) {
+private fn ending[implicit s : _, implicit st : Type, implicit r : Type](
+  x0 : Loop s st r
+) -> (st, r) {
   match x0 {
-    MkLoop x _ _ _ z => (x, z);
+    MkLoop x _ _ _ z _ => (x, z);
+  }
+}
+
+-- With `withLastFrame`: waits for the frames in flight (the two frames
+-- begun first wait for both slots; they are not presented), reads the last
+-- frame's render target back and writes it as a PNG.
+private fn saveLast[implicit s : _, implicit st : Type, implicit r : Type](
+  su : Setup,
+  w : G.Window s,
+  g : Vk.Gpu s,
+  lp : Loop s st r
+) -> Vk.VkIO s () {
+  match setupLastFrame su {
+    Nothing => pure ();
+    Just path => match lp {
+      MkLoop _ _ _ _ _ shot => saveTarget w g path shot;
+    };
+  }
+}
+
+private fn saveTarget[implicit s : _](
+  w : G.Window s,
+  g : Vk.Gpu s,
+  path : String,
+  x4 : Maybe (Vk.RenderTarget s)
+) -> Vk.VkIO s () {
+  match x4 {
+    Nothing => Vk.throw (Vk.Invalid ("no frame was drawn, so there is no picture for " ++ path));
+    Just t => do {
+      _next <- G.beginFrame w;
+      _after <- G.beginFrame w;
+      r <- Vk.attempt (readBack g t path);
+      written path r
+    };
+  }
+}
+
+private fn readBack[implicit s : _](
+  g : Vk.Gpu s,
+  t : Vk.RenderTarget s,
+  path : String
+) -> Vk.VkIO s (Result String ()) do {
+  pic <- Vk.readPixels g t;
+  Vk.io (I.writeBytes path (I.png pic))
+}
+
+private fn written[implicit s : _](
+  path : String,
+  x1 : Result Vk.VkError (Result String ())
+) -> Vk.VkIO s () {
+  match x1 {
+    Ok (Ok _) => pure ();
+    Ok (Err m) => Vk.throw (Vk.Invalid ("cannot write the last frame to " ++ path ++ ": " ++ m));
+    Err e => Vk.throw (Vk.Invalid ("cannot read the last frame: " ++ errorText (G.fromVkError e)));
   }
 }
 
@@ -202,8 +382,8 @@ private fn ending[implicit st : Type, implicit r : Type](x0 : Loop st r) -> (st,
 private fn tick[implicit s : _, implicit st : Type, implicit r : Type](
   sh : Shell s st r,
   t : G.Tick s,
-  lp : Loop st r
-) -> Vk.VkIO s (Loop st r, List (Vk.Step s), G.Control) {
+  lp : Loop s st r
+) -> Vk.VkIO s (Loop s st r, List (Vk.Step s), G.Control) {
   match G.tickFrame t {
     Nothing => pure (carried sh t lp, Nil, control t);
     Just f => drawn sh t f lp;
@@ -215,33 +395,38 @@ private fn tick[implicit s : _, implicit st : Type, implicit r : Type](
 private fn carried[implicit s : _, implicit st : Type, implicit r : Type](
   sh : Shell s st r,
   t : G.Tick s,
-  lp : Loop st r
-) -> Loop st r {
+  lp : Loop s st r
+) -> Loop s st r {
   match lp {
-    MkLoop x dev es n z => MkLoop x dev (In.carry es (G.tickEvents t)) n (noted sh z t Nothing);
+    MkLoop x dev es n z shot =>
+      MkLoop x dev (In.carry es (G.tickEvents t)) n (noted sh z t Nothing) shot;
   }
 }
 
 -- A round with a frame (§4.4): the frame computed from the carried and
 -- the new events, its sprites put in the frame's batch, and the pass that
--- clears the frame's target to black and draws them.
+-- clears the frame's target to black and draws them. The loop stops after
+-- this frame at a request to close the window, or when the frame is the
+-- last that the setup's limit allows.
 private fn drawn[implicit s : _, implicit st : Type, implicit r : Type](
   sh : Shell s st r,
   t : G.Tick s,
   f : Vk.Frame s,
-  lp : Loop st r
-) -> Vk.VkIO s (Loop st r, List (Vk.Step s), G.Control) {
+  lp : Loop s st r
+) -> Vk.VkIO s (Loop s st r, List (Vk.Step s), G.Control) {
   match sh {
-    MkShell g k a d _ => match lp {
-      MkLoop x dev es n z => do {
+    MkShell g k a d _ limit => match lp {
+      MkLoop x dev es n z _ => do {
         let v = viewOf (D.defResolution d) f;
         let fd = frame d v dev (append es (G.tickEvents t)) x;
         let fr = fst fd;
         let b = batchOf k n;
         Vk.setSprites g b (Sc.sprites a v (framedScene fr));
-        let next = MkLoop (framedState fr) (snd fd) Nil (n + 1) (noted sh z t (Just fr));
+        let kept = Just (Vk.frameTarget f);
+        let next = MkLoop (framedState fr) (snd fd) Nil (n + 1) (noted sh z t (Just fr)) kept;
         let drawing = Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) (drawOf k b :: Nil);
-        pure (next, drawing :: Nil, control t)
+        let c = if (reached limit (n + 1)) { G.Quit } else { control t };
+        pure (next, drawing :: Nil, c)
       };
     };
   }
@@ -255,7 +440,7 @@ private fn noted[implicit s : _, implicit st : Type, implicit r : Type](
   m : Maybe (Framed st)
 ) -> r {
   match sh {
-    MkShell _ _ _ _ note => note z (MkRound (G.tickNumber t) m);
+    MkShell _ _ _ _ note _ => note z (MkRound (G.tickNumber t) m);
   }
 }
 
@@ -274,6 +459,14 @@ private fn batchOf[implicit s : _](k : Kit s, n : Int) -> Vk.SpriteBatch s {
 private fn drawOf[implicit s : _](k : Kit s, b : Vk.SpriteBatch s) -> Vk.Draw s {
   match k {
     MkKit p t smp _ _ => Vk.drawSprites p t smp b;
+  }
+}
+
+-- Whether `shown` frames have been drawn that the limit allows.
+private fn reached(limit : Maybe Int, shown : Int) -> Bool {
+  match limit {
+    Nothing => False;
+    Just m => shown >= m;
   }
 }
 

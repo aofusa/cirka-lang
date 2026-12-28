@@ -1,8 +1,8 @@
-# 10002 frames: estimated at about 30 s in the debug run (a frame of the
-# deal and a dragged card, and the backend's cues). Under valgrind that is
-# some 25 minutes (about 50 times slower, plus 35 s of start-up,
-# BUG-0333), longer than the suite allows: longdrag-short runs the same
-# input under valgrind with 100 moves.
+# 10002 frames: 18.3 s in the debug run on CI (BUG-0335's check). The
+# other headless cases take 126 to 213 times as long under valgrind, so
+# this one would take some 38 to 65 minutes there, longer than the suite
+# allows: longdrag-short runs the same input under valgrind with 100
+# moves.
 requires: vulkan
 timeout: 180
 memcheck: skip

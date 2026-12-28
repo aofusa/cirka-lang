@@ -3268,6 +3268,23 @@ fn write_gui_samples(tests: &Path) {
     // The solitaire's program (FEAT-0338) imports both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+    write_cui_exes(tests);
+}
+
+/// The CUI apps of the games (FEAT-0338): `bin/<game>_cui.exe` (release
+/// runtime) and `bin/<game>_cui-debug.exe`, each a console PE with no import
+/// but KERNEL32.
+fn write_cui_exes(tests: &Path) {
+    std::fs::create_dir_all(tests.join("bin")).unwrap();
+    for game in ["solitaire", "chess", "dungeon", "mahjong"] {
+        for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            std::fs::write(
+                tests.join("bin").join(exe),
+                pe(0x8664, 3, &["KERNEL32.dll"]),
+            )
+            .unwrap();
+        }
+    }
 }
 
 /// `--tests`: the manifest of tests-win names files that exist, and each
@@ -3723,6 +3740,87 @@ fn the_checker_checks_the_windows_gui_samples() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` and
+/// `bin/<game>_cui-debug.exe` of each `apps/games-core/*/cui` must be there,
+/// and are checked like every `bin/*.exe` (a console PE, no C runtime DLL).
+#[test]
+fn the_checker_requires_the_cui_apps_of_the_games() {
+    // The checker's list is the list of the projects.
+    let mut games: Vec<String> = std::fs::read_dir(root().join("apps/games-core"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("cui/cirka.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    games.sort();
+    let checker = read("scripts/check-cross-artifacts.py");
+    let line = checker
+        .lines()
+        .find_map(|l| l.strip_prefix("CUI_GAMES = ("))
+        .expect("CUI_GAMES in the checker");
+    let mut listed: Vec<String> = line
+        .trim_end_matches(')')
+        .split(',')
+        .map(|w| w.trim().trim_matches('"').to_string())
+        .filter(|w| !w.is_empty())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, games, "CUI_GAMES and apps/games-core/*/cui");
+
+    let d = fresh("tests-win-cui");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    for game in &games {
+        for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            assert!(out.contains(&exe), "{exe}: {out}");
+        }
+    }
+    // A missing one, release or debug, fails, naming the file.
+    for game in &games {
+        for name in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
+            let exe = t.join("bin").join(&name);
+            let bytes = std::fs::read(&exe).unwrap();
+            std::fs::remove_file(&exe).unwrap();
+            let (code, out) = check("windows", &d, &["--tests"]);
+            assert_eq!(code, 1, "{name}: {out}");
+            assert!(
+                out.lines()
+                    .any(|l| l.contains(&name) && l.contains("missing")),
+                "{name}: {out}"
+            );
+            std::fs::write(&exe, bytes).unwrap();
+        }
+    }
+    // One that imports a C runtime DLL, or is not a console program, fails.
+    let exe = t.join("bin/chess_cui-debug.exe");
+    std::fs::write(&exe, pe(0x8664, 3, &["KERNEL32.dll", "VCRUNTIME140.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("chess_cui-debug.exe") && out.contains("VCRUNTIME140.dll"),
+        "{out}"
+    );
+    std::fs::write(&exe, pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("subsystem 2"), "{out}");
+}
+
 // ---- the SDL3 samples for Windows (FEAT-0335) ----
 
 /// The Windows image fetches SDL3's MSVC package with its size and SHA-256
@@ -3839,6 +3937,431 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         .output()
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// The directories `apps/games-core/<game>/cui` that hold a project.
+fn cui_projects() -> Vec<String> {
+    let mut games: Vec<String> = std::fs::read_dir(root().join("apps/games-core"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("cui/cirka.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    games.sort();
+    games
+}
+
+/// `build-win-tests.sh` builds the CUI app of every game (FEAT-0338, U1b-4):
+/// it finds the projects `apps/games-core/*/cui` (no list of games), builds
+/// each twice, as `bin/<game>_cui.exe` (release runtime) and
+/// `bin/<game>_cui-debug.exe` (debug runtime, the one with the leak check),
+/// writes the manifest lines of its cases for each with `win-cui-manifest.sh`,
+/// counts the manifest of the game as a whole, and a failure of any fails the
+/// script.
+#[test]
+fn the_windows_test_script_builds_every_cui_app_of_the_games() {
+    let script = read("scripts/build-win-tests.sh");
+    for want in [
+        "for game_dir in apps/games-core/*/cui; do",
+        "[ -f \"$game_dir/cirka.toml\" ] || continue",
+        "game=$(basename \"$(dirname \"$game_dir\")\")_cui",
+        "for runtime in release debug; do",
+        "[ \"$runtime\" = release ] || exe=\"$game-debug\"",
+        "args=(build \"--target=$triple\" \"--runtime=$runtime\" \"--build-dir=$work/$exe\"",
+        "-o \"$out/bin/$exe.exe\")",
+        "bash scripts/win-cui-manifest.sh \"$exe\" \"$game_dir/tests/cases\" \"$out\"",
+        "failed+=(\"$exe cases\")",
+        "failed+=(\"$exe\")",
+        "bash scripts/win-cui-manifest.sh --check \"$game\" \"$game_dir/tests/cases\" \"$out\"",
+        "failed+=(\"$game manifest\")",
+        "no apps/games-core/*/cui project",
+    ] {
+        assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+    // The loop does not name a game.
+    let at = script.find("for game_dir in").unwrap();
+    let end = script[at..]
+        .find("# The unit tests of the runtime")
+        .unwrap();
+    for game in cui_projects() {
+        assert!(
+            !script[at..at + end].contains(&game),
+            "the loop names {game}"
+        );
+    }
+    // There are projects, and each has cases and a `Main.cirka`.
+    let games = cui_projects();
+    assert!(games.len() >= 4, "{games:?}");
+    for game in &games {
+        let dir = root().join(format!("apps/games-core/{game}/cui"));
+        assert!(dir.join("src/Main.cirka").is_file(), "{game}");
+        assert!(dir.join("tests/cases").is_dir(), "{game}");
+    }
+    for sh in ["scripts/win-cui-manifest.sh", "scripts/build-win-tests.sh"] {
+        let r = Command::new("bash")
+            .arg("-n")
+            .arg(root().join(sh))
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{sh}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+}
+
+/// Runs `scripts/win-cui-manifest.sh NAME CASES OUT`: status, stderr.
+fn cui_manifest(name: &str, cases: &Path, out: &Path) -> (i32, String) {
+    let r = Command::new("bash")
+        .arg(root().join("scripts/win-cui-manifest.sh"))
+        .arg(name)
+        .arg(cases)
+        .arg(out)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// Runs `scripts/win-cui-manifest.sh --check NAME CASES OUT`: status, stderr.
+fn cui_check(name: &str, cases: &Path, out: &Path) -> (i32, String) {
+    let r = Command::new("bash")
+        .arg(root().join("scripts/win-cui-manifest.sh"))
+        .arg("--check")
+        .arg(name)
+        .arg(cases)
+        .arg(out)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// How the cases of a CUI app become manifest lines, on a small fake
+/// `tests/cases/` (the expected values are written by hand from the rules in
+/// the header of `win-cui-manifest.sh`): the arguments, the stdin, the exit
+/// code, a case with no `.stdout` (an empty expected file), the cases left
+/// out with a `# skipped` line, and the argument that cannot be written.
+#[test]
+fn the_cui_manifest_has_a_line_for_each_case() {
+    let cases = fresh("cui-cases");
+    let out = fresh("cui-out");
+    let put = |file: &str, text: &str| {
+        let path = cases.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // Arguments, stdin, an exit code, and the standard error that Windows does not compare.
+    put("run.args", "--seed\n7\n--dump-screen\n");
+    put("run.stdin", "go\n");
+    put("run.stdout", "board\n");
+    put("run.stderr", "warning\n");
+    put("run.exitcode", "3\n");
+    // No arguments, no stdin, no exit code, no stdout.
+    put("quiet.args", "");
+    // An argument error: no stdout, exit code 2 (as `dungeon/badopt`).
+    put("bad.args", "--wat\n");
+    put("bad.exitcode", "2\n");
+    // Options that change nothing here (a long timeout is noted, kept).
+    put("slow.args", "--scenario\ncell\n");
+    put("slow.opts", "# a comment\ntimeout: 120\nmemcheck: skip\n");
+    put("slow.stdout", "slow\n");
+    // The cases that stay out.
+    put("env.args", "");
+    put("env.environ", "A=1\n");
+    put("dir.args", "");
+    put("dir.setup/seed.txt", "x\n");
+    put("fil.args", "");
+    put("fil.files/out.txt", "x\n");
+    put("vk.args", "");
+    put("vk.opts", "requires: vulkan\n");
+    put("sig.args", "");
+    put("sig.opts", "signal: ok\n");
+    put("ph.args", "${WORK}/x\n");
+    std::fs::write(
+        out.join("manifest.tsv"),
+        "# name\texecutable\tstdout\texitcode\tstdin\targs\n",
+    )
+    .unwrap();
+    let (code, log) = cui_manifest("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    let want = "\
+# name\texecutable\tstdout\texitcode\tstdin\targs
+fake_cui-bad\tbin/fake_cui.exe\texpected/fake_cui-bad.stdout\t2\t-\t--wat
+# skipped fake_cui-dir: has a .setup/ (the runner's work directory starts empty)
+# skipped fake_cui-env: has an .environ (the runner gives no per-case variables)
+# skipped fake_cui-fil: has a .files/ (the runner does not check files)
+# skipped fake_cui-ph: has a ${...} placeholder in its arguments or output (paths of the apps harness)
+fake_cui-quiet\tbin/fake_cui.exe\texpected/fake_cui-quiet.stdout\t0\t-\t-
+fake_cui-run\tbin/fake_cui.exe\texpected/fake_cui-run.stdout\t3\tstdin/fake_cui-run.stdin\t--seed 7 --dump-screen
+# skipped fake_cui-sig: `signal: ok` (a crash's exit code differs on Windows)
+fake_cui-slow\tbin/fake_cui.exe\texpected/fake_cui-slow.stdout\t0\t-\t--scenario cell
+# skipped fake_cui-vk: `requires: vulkan`
+";
+    assert_eq!(
+        std::fs::read_to_string(out.join("manifest.tsv")).unwrap(),
+        want
+    );
+    assert!(
+        log.contains("note: fake_cui-slow has timeout: 120 s"),
+        "{log}"
+    );
+    assert!(log.contains("skipped fake_cui-env"), "{log}");
+    assert!(
+        log.contains("10 cases: 4 in the manifest, 6 skipped"),
+        "{log}"
+    );
+    // The files the lines name: a copy of the output, an empty file where
+    // there is none, the input.
+    let file = |rel: &str| std::fs::read(out.join(rel)).unwrap();
+    assert_eq!(file("expected/fake_cui-run.stdout"), b"board\n");
+    assert_eq!(file("expected/fake_cui-slow.stdout"), b"slow\n");
+    assert_eq!(file("expected/fake_cui-bad.stdout"), b"");
+    assert_eq!(file("expected/fake_cui-quiet.stdout"), b"");
+    assert_eq!(file("stdin/fake_cui-run.stdin"), b"go\n");
+    assert!(!out.join("stdin/fake_cui-quiet.stdin").exists());
+    assert!(!out.join("expected/fake_cui-env.stdout").exists());
+
+    // An argument with a space (and an empty one, a quote, a lone `-`) cannot
+    // be written: the script fails after the other cases, and names the case.
+    for (args, shown) in [
+        ("two words\n", "[two words]"),
+        ("--x\n\n", "[]"),
+        ("it's\n", "[it's]"),
+        ("-\n", "[-]"),
+    ] {
+        let cases = fresh("cui-cases-bad");
+        let out = fresh("cui-out-bad");
+        std::fs::write(cases.join("good.args"), "--ok\n").unwrap();
+        std::fs::write(cases.join("bad.args"), args).unwrap();
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        let (code, log) = cui_manifest("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{args:?}: {log}");
+        assert!(
+            log.contains(&format!(
+                "fake_cui-bad: the argument {shown} cannot be written"
+            )),
+            "{args:?}: {log}"
+        );
+        assert!(log.contains("failed: fake_cui-bad"), "{args:?}: {log}");
+        let manifest = std::fs::read_to_string(out.join("manifest.tsv")).unwrap();
+        assert_eq!(
+            manifest,
+            "fake_cui-good\tbin/fake_cui.exe\texpected/fake_cui-good.stdout\t0\t-\t--ok\n",
+            "{args:?}"
+        );
+    }
+    // An `.opts` key or an exit code that the apps harness refuses.
+    for (file, text, why) in [
+        ("bad.opts", "color: red\n", "unknown option `color`"),
+        ("bad.opts", "timeout: soon\n", "not a number of seconds"),
+        ("bad.exitcode", "two\n", "not an exit code"),
+    ] {
+        let cases = fresh("cui-cases-opt");
+        let out = fresh("cui-out-opt");
+        std::fs::write(cases.join("bad.args"), "").unwrap();
+        std::fs::write(cases.join(file), text).unwrap();
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        let (code, log) = cui_manifest("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{file}: {log}");
+        assert!(log.contains(why), "{file}: {log}");
+    }
+}
+
+/// The manifest lines of the real apps: the lines of each game plus its
+/// `# skipped` lines are the cases of `tests/cases/` (counted from the
+/// `.args` files, no number written here), a case without `.stdout` has an
+/// empty expected file, and the exit code and the arguments are the files'.
+#[test]
+fn the_cui_manifest_of_the_games_covers_every_case() {
+    for game in cui_projects() {
+        let cases = root().join(format!("apps/games-core/{game}/cui/tests/cases"));
+        let mut names: Vec<String> = std::fs::read_dir(&cases)
+            .unwrap()
+            .filter_map(|e| {
+                let n = e.unwrap().file_name().into_string().unwrap();
+                n.strip_suffix(".args").map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        assert!(!names.is_empty(), "{game}: no cases");
+        let out = fresh("cui-real");
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        // Both runtimes, into one manifest, as build-win-tests.sh does.
+        let release = format!("{game}_cui");
+        let debug = format!("{game}_cui-debug");
+        for name in [&release, &debug] {
+            let (code, log) = cui_manifest(name, &cases, &out);
+            assert_eq!(code, 0, "{game}: {log}");
+        }
+        let (code, log) = cui_check(&release, &cases, &out);
+        assert_eq!(code, 0, "{game}: {log}");
+        let manifest = std::fs::read_to_string(out.join("manifest.tsv")).unwrap();
+        let lines: Vec<Vec<&str>> = manifest
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').collect())
+            .collect();
+        for name in [&release, &debug] {
+            // The lines of this runtime: by the executable, not by a prefix of
+            // the name (`<game>_cui-` also starts the debug names).
+            let mine: Vec<&Vec<&str>> = lines
+                .iter()
+                .filter(|c| c[1] == format!("bin/{name}.exe"))
+                .collect();
+            let skipped = names
+                .iter()
+                .filter(|c| manifest.contains(&format!("\n# skipped {name}-{c}: ")))
+                .count();
+            assert_eq!(mine.len() + skipped, names.len(), "{name}\n{manifest}");
+            for case in &names {
+                let base = cases.join(case);
+                let Some(cols) = mine.iter().find(|c| c[0] == format!("{name}-{case}")) else {
+                    // Left out: the manifest says why.
+                    assert!(
+                        manifest.contains(&format!("\n# skipped {name}-{case}: ")),
+                        "{name}/{case}"
+                    );
+                    continue;
+                };
+                assert_eq!(cols.len(), 6, "{name}/{case}");
+                let stdout = std::fs::read(base.with_extension("stdout")).unwrap_or_default();
+                assert_eq!(
+                    std::fs::read(out.join(cols[2])).unwrap(),
+                    stdout,
+                    "{name}/{case}: expected stdout"
+                );
+                let code = std::fs::read_to_string(base.with_extension("exitcode"))
+                    .map(|t| t.trim().to_string())
+                    .unwrap_or_else(|_| "0".to_string());
+                assert_eq!(cols[3], code, "{name}/{case}: exit code");
+                assert_eq!(
+                    cols[4] == "-",
+                    !base.with_extension("stdin").exists(),
+                    "{name}/{case}: stdin"
+                );
+                let args = std::fs::read_to_string(base.with_extension("args")).unwrap();
+                let want = if args.is_empty() {
+                    "-".to_string()
+                } else {
+                    args.trim_end_matches('\n').replace('\n', " ")
+                };
+                assert_eq!(cols[5], want, "{name}/{case}: arguments");
+            }
+        }
+        // Every test name is there once: the release and the debug names
+        // never meet.
+        let mut firsts: Vec<&str> = lines.iter().map(|c| c[0]).collect();
+        let total = firsts.len();
+        firsts.sort();
+        firsts.dedup();
+        assert_eq!(firsts.len(), total, "{game}: a name twice");
+    }
+}
+
+/// The count of the manifest as a whole, for the two runtimes of an app
+/// (`win-cui-manifest.sh --check`): the lines named `<game>_cui-<case>`, those
+/// named `<game>_cui-debug-<case>` and the `# skipped` lines of either add up to
+/// twice the cases, each name matched exactly (the prefix `<game>_cui-` alone
+/// also matches the debug names). A missing line, a name twice and a skipped
+/// line gone all fail; a case named `debug-...` is refused.
+#[test]
+fn the_cui_manifest_is_counted_for_both_runtimes() {
+    let cases = fresh("cui-both-cases");
+    let out = fresh("cui-both-out");
+    for (file, text) in [
+        ("a.args", "--x\n"),
+        ("b.args", ""),
+        ("c.args", ""),
+        ("c.environ", "A=1\n"),
+    ] {
+        std::fs::write(cases.join(file), text).unwrap();
+    }
+    let manifest = out.join("manifest.tsv");
+    std::fs::write(
+        &manifest,
+        "# name\texecutable\tstdout\texitcode\tstdin\targs\n",
+    )
+    .unwrap();
+    for name in ["fake_cui", "fake_cui-debug"] {
+        let (code, log) = cui_manifest(name, &cases, &out);
+        assert_eq!(code, 0, "{name}: {log}");
+    }
+    let whole = std::fs::read_to_string(&manifest).unwrap();
+    let want = "\
+# name\texecutable\tstdout\texitcode\tstdin\targs
+fake_cui-a\tbin/fake_cui.exe\texpected/fake_cui-a.stdout\t0\t-\t--x
+fake_cui-b\tbin/fake_cui.exe\texpected/fake_cui-b.stdout\t0\t-\t-
+# skipped fake_cui-c: has an .environ (the runner gives no per-case variables)
+fake_cui-debug-a\tbin/fake_cui-debug.exe\texpected/fake_cui-debug-a.stdout\t0\t-\t--x
+fake_cui-debug-b\tbin/fake_cui-debug.exe\texpected/fake_cui-debug-b.stdout\t0\t-\t-
+# skipped fake_cui-debug-c: has an .environ (the runner gives no per-case variables)
+";
+    // The two runs are appended one after the other: sort the lines to compare.
+    let sorted = |t: &str| {
+        let mut v: Vec<String> = t.lines().map(str::to_string).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(&whole), sorted(want));
+    let (code, log) = cui_check("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    assert!(
+        log.contains("3 cases, 2 runtimes: 6 of the 6 names once, 6 entries"),
+        "{log}"
+    );
+    // Each of these breaks the count: a debug line gone, a release line gone,
+    // a skipped line gone, a line twice, and the debug run missing.
+    let without = |prefix: &str| {
+        whole
+            .lines()
+            .filter(|l| !l.starts_with(prefix))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    };
+    let twice =
+        format!("{whole}fake_cui-b\tbin/fake_cui.exe\texpected/fake_cui-b.stdout\t0\t-\t-\n");
+    for (broken, why) in [
+        (without("fake_cui-debug-a\t"), "a debug line gone"),
+        (without("fake_cui-b\t"), "a release line gone"),
+        (
+            without("# skipped fake_cui-debug-c: "),
+            "a skipped line gone",
+        ),
+        (twice, "a name twice"),
+        (without("fake_cui-debug-"), "no debug lines"),
+    ] {
+        std::fs::write(&manifest, &broken).unwrap();
+        let (code, log) = cui_check("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{why}: {log}");
+        assert!(
+            log.contains("do not add up to twice the 3 cases"),
+            "{why}: {log}"
+        );
+    }
+    // Another app's lines do not count for this one.
+    std::fs::write(
+        &manifest,
+        format!("{whole}other_cui-a\tbin/other_cui.exe\te\t0\t-\t-\n"),
+    )
+    .unwrap();
+    let (code, log) = cui_check("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    // A case whose name starts with `debug-` is refused, for either name.
+    std::fs::write(cases.join("debug-a.args"), "").unwrap();
+    for name in ["fake_cui", "fake_cui-debug"] {
+        let (code, log) = cui_manifest(name, &cases, &out);
+        assert_eq!(code, 1, "{name}: {log}");
+        assert!(
+            log.contains("must not start with `debug-`"),
+            "{name}: {log}"
+        );
+    }
 }
 
 /// Runs `scripts/gen-vulkan-def.sh` on `src`: status, stdout, stderr.
@@ -4043,6 +4566,35 @@ fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
     // The manifest's columns are the ones build-win-tests.sh writes.
     let build = read("scripts/build-win-tests.sh");
     assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
+}
+
+/// The leak rule of the apps harness (a `objects leaked` line on standard
+/// error fails a case) is in the runner for the games' CUI cases only: the
+/// runtime's test executables and the smoke programs keep the results they
+/// have (the unit branch comes first and does not look at standard error
+/// for it), and the runner still compares only the standard output and the
+/// exit code.
+#[test]
+fn the_windows_runner_applies_the_leak_rule_to_the_cui_cases_only() {
+    let ps = read("scripts/win-run-tests.ps1");
+    let rule = "if ($name -match '_cui-' -and $stderrText -match '(?m)objects leaked|leak check skipped') {";
+    assert_eq!(ps.matches(rule).count(), 1);
+    let at = |want: &str| {
+        ps.find(want)
+            .unwrap_or_else(|| panic!("win-run-tests.ps1 lacks {want:?}"))
+    };
+    // After the unit branch and the unsupported skip, in the last `else`,
+    // before the verdict.
+    assert!(at("if ($unit) {") < at(rule));
+    assert!(at("-match 'is not supported on Windows yet'") < at(rule));
+    assert!(at("$why = \"exit code $code (expected $want)\"") < at(rule));
+    assert!(ps[at(rule)..].contains("if ($reason -eq '') { $result = 'pass' }"));
+    // The branch for a unit test is as before.
+    assert!(ps.contains("if ($code -eq '0') { $result = 'pass' }"));
+    assert!(ps.contains("$unit = $name.StartsWith('runtime-')"));
+    // The standard error is not compared.
+    assert!(!ps.contains("SameBytes $err"));
+    assert!(ps.contains("the standard error is not compared"));
 }
 
 // ---- the macOS programs and their runner (ADR-286) ----
@@ -4488,6 +5040,64 @@ fn the_macos_runner_refuses_paths_outside_its_directories() {
     assert!(err.contains("debug/libcirka_rt.a"), "{err}");
 }
 
+// ---- the windowed apps of the games (FEAT-0338, 22-games-2d.md §10, §12.1.1) ----
+
+/// Every `Main.cirka` of a `gui/sdl` app under `apps/`.
+fn windowed_game_mains() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.ends_with("gui/sdl/src/Main.cirka") {
+                out.push(p);
+            }
+        }
+    }
+    let mut mains = Vec::new();
+    walk(&root().join("apps"), &mut mains);
+    mains
+}
+
+/// A windowed app of the games never asks for the validation layer: MoltenVK
+/// and most players' machines have none, and `Vulkan.options` makes the
+/// start fail where it is missing. The headless apps validate. A static
+/// check of the sources (comments left out): no `gui/sdl` app calls
+/// `Vulkan.options`, and each makes its options with `MkOptions ... False`.
+#[test]
+fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
+    let mains = windowed_game_mains();
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("solitaire/gui/sdl/src/Main.cirka")),
+        "the solitaire's windowed app is among {mains:?}"
+    );
+    for m in &mains {
+        let text = std::fs::read_to_string(m).unwrap();
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code.contains("Vk.options") && !code.contains("Vulkan.options"),
+            "{} asks for the validation layer",
+            m.display()
+        );
+        assert!(
+            code.lines()
+                .any(|l| l.contains("MkOptions") && l.trim_end().ends_with("False;")),
+            "{} makes its options with MkOptions ... False",
+            m.display()
+        );
+    }
+}
+
 // ---- scripts/mac-gui-smoke.sh (FEAT-0335) ----
 
 /// The smoke script works with the shell of macOS (bash 3.2 as `sh`): no
@@ -4582,10 +5192,17 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The names it builds are the files of tests/cirkalang/gui/, and it
     // links SDL3 and the Vulkan loader by the names the libraries give.
     assert!(sh.contains("samples=\"gui_triangle gui_input_echo gui_audio_tone\""));
-    // The solitaire's program is built and run only when named (FEAT-0338).
-    assert!(sh.contains("game=solitaire_sdl"));
+    // The solitaire's programs are built and run only when named (FEAT-0338):
+    // the windowed app unattended (frames and PNG from the environment), the
+    // headless app's reference picture, and the window played by a person.
+    assert!(sh.contains("games=\"solitaire_sdl solitaire_reference solitaire_play\""));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
-    assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 300 ;;"));
+    assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
+    assert!(sh.contains("game_frames=180"));
+    assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/solitaire_sdl.png"));
+    assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
+    assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
+    assert!(sh.contains("run_sample solitaire_reference 120 reference "));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -4618,7 +5235,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 name=${src##*/}
-name=${name%.cirka}
+# A sample is a file of tests/cirkalang/gui/; a project of apps/ is a
+# directory, named for the program that it is built to.
+case $name in *.cirka) name=${name%.cirka} ;; *) name=${out##*/} ;; esac
 if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; exit 1; fi
 {
     echo '#!/bin/sh'
@@ -4636,6 +5255,17 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
             ;;
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
+            ;;
+        solitaire_sdl)
+            echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
+            ;;
+        solitaire_play)
+            echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            ;;
+        solitaire_reference)
+            echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
     esac
     echo 'exit 0'
@@ -4957,6 +5587,153 @@ fn the_macos_smoke_script_links_moltenvk_from_the_artifact_without_an_sdk() {
     assert_eq!(
         made,
         ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
+/// The solitaire's programs (FEAT-0338, 22-games-2d.md §10): `solitaire_sdl`
+/// runs the windowed app unattended, with CIRKA_GAME_FRAMES=180 and
+/// CIRKA_GAME_PNG set by the script whatever the caller has, and passes on
+/// the exit code and the PNG; naming it also builds and runs the headless
+/// app's reference picture (`reference PATH`), with neither variable;
+/// `solitaire_play` is the window played by a person, run only when named,
+/// with both variables unset. The pictures go to results/; they are not
+/// compared.
+#[test]
+fn the_macos_smoke_script_runs_the_solitaire_unattended_and_plays_only_when_named() {
+    let co = gui_smoke_checkout("mac-gui-smoke-game");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/solitaire/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/solitaire/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  solitaire_sdl (0)\n",
+        "pass  solitaire_reference (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!out.contains("solitaire_play ("), "{out}");
+    // The windowed run: the script's frames and PNG, not the caller's; the
+    // reference run: no variable, the PNG named as its argument.
+    let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+    assert_eq!(
+        game_log,
+        format!(
+            "sdl frames=180 png={r}/_remote/g/runs/solitaire_sdl/solitaire_sdl.png args=\n\
+             reference frames=unset png=unset args=reference {r}/_remote/g/runs/solitaire_reference/solitaire_reference.png\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read(results.join("solitaire_sdl.png")).unwrap(),
+        b"gamepng"
+    );
+    assert_eq!(
+        std::fs::read(results.join("solitaire_reference.png")).unwrap(),
+        b"refpng"
+    );
+    // Built with the samples' flags, each under its own name: the windowed
+    // app from gui/sdl, the reference from gui/headless.
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-o {r}/_remote/g/bin/solitaire_sdl {r}/apps/games-core/solitaire/gui/sdl"),
+        format!(
+            "-o {r}/_remote/g/bin/solitaire_reference {r}/apps/games-core/solitaire/gui/headless"
+        ),
+        format!("-L{r}/art/sdl3 -L{r}/vk/lib "),
+    ] {
+        assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+    }
+    assert_eq!(build_log.lines().count(), 5, "{build_log}");
+    let summary = std::fs::read_to_string(results.join("summary.tsv")).unwrap();
+    assert!(summary.contains("solitaire_sdl\t0\tpass\t"), "{summary}");
+    assert!(
+        summary.contains("solitaire_reference\t0\tpass\t"),
+        "{summary}"
+    );
+
+    // Named: the window played by a person, alone; the caller's variables
+    // are unset, and no picture is judged.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_play"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  solitaire_play (0)\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "play frames=unset png=unset args=\n"
+    );
+    assert!(!results.join("solitaire_sdl.png").exists());
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/solitaire_play {r}/apps/games-core/solitaire/gui/sdl"
+        )),
+        "{build_log}"
+    );
+
+    // The reference alone does not run the window; the samples' own runs
+    // have the variables unset too.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_reference", "gui_audio_tone"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("2 run: 2 passed, 0 failed"), "{out}");
+    assert!(!out.contains("solitaire_sdl ("), "{out}");
+
+    // Neither PNG written: both runs fail, though their exit codes are 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_GAME_PNG", "1")],
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  solitaire_sdl (0): no solitaire_sdl.png\n",
+        "fail  solitaire_reference (0): no solitaire_reference.png\n",
+        "2 run: 0 passed, 2 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    // A windowed run with a bad exit code fails; the reference still runs.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_FAIL", "solitaire_sdl")],
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  solitaire_sdl (3): exit code 3; no solitaire_sdl.png\n")
+            && out.contains("pass  solitaire_reference (0)\n"),
+        "{out}"
     );
 }
 

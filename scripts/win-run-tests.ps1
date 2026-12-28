@@ -36,7 +36,19 @@ something failed, else 0.
 The arguments column is split at spaces and passed to Start-Process
 -ArgumentList without quoting, so the manifest must not hold an argument
 with a space or a quote; a line with a quote or other whitespace in its
-arguments is a failure, with the reason. No program has arguments today.
+arguments is a failure, with the reason. Only the games' CUI cases have arguments.
+
+The runner compares only the standard output and the exit code:
+the standard error is not compared. The cases of the games' CUI apps
+(`<game>_cui-<case>` and `<game>_cui-debug-<case>`) may have a `.stderr`
+on Linux; it is written to results/ for a later comparison. The one thing
+it reads from the standard error of those cases
+is the apps harness's leak rule: a line with `objects leaked` or `leak check
+skipped` fails the case. Only the debug runtime prints such a line (the release
+runtime has no leak check), so only the `<game>_cui-debug-<case>` cases can
+fail by it; the rule is the same text for both names (`_cui-`), and the release
+cases only check the output. The other programs, whose results must not change,
+are not checked for it.
 
 A crash's exit code is written in decimal; when it is negative or above 255
 it is also written as 8 hex digits (0xC0000005) in the summary's reason.
@@ -205,6 +217,14 @@ try {
                 }
                 if ($code -ne [string]$want) {
                     $why = "exit code $code (expected $want)"
+                    $reason = if ($reason -eq '') { $why } else { "$reason; $why" }
+                }
+                # The apps harness fails a case whose standard error has a leak
+                # report. Only the debug runtime writes one, so only the
+                # `_cui-debug-` cases can fail here; the rule is for the games'
+                # CUI cases (`_cui-`, release and debug), and only for them.
+                if ($name -match '_cui-' -and $stderrText -match '(?m)objects leaked|leak check skipped') {
+                    $why = 'the standard error has a leak report'
                     $reason = if ($reason -eq '') { $why } else { "$reason; $why" }
                 }
                 if ($reason -eq '') { $result = 'pass' }

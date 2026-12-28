@@ -170,7 +170,11 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `setup : Backend -> WindowOptions -> Options -> Shader -> Shader -> Setup`: 上限は 4096。
   - C の補助を持てないプログラム (apps の app。`cirka.toml` に C の補助の鍵がない) は、`Game.Shaders` の `spriteVertex`・`spriteFragment` を渡す (下)。
 - `withMaxSprites : Int -> Setup -> Setup`: 上限 (1 以上)。超える場面は実行の誤り (`Vk (Invalid …)`、`Vulkan.setSprites` から)。
-- `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) まで回し、最後の状態を返す。
+- `withFrameLimit : Int -> Setup -> Setup`: `n` フレーム (1 以上) を描いたら、ループが窓を閉じる。数えるのは描いた (見せた) フレームだけで、フレームのない回 (最小化) と起動は数えない。窓を閉じる要求はそれより先にループを終える (その回のフレームは描く)。
+- `withLastFrame : String -> Setup -> Setup`: 最後のフレームの後、窓を閉じる前に、飛行中のフレームを待ち、最後のフレームの描画の的を読み戻して PNG で書く (`tests/cirkalang/gui/gui_triangle.cirka` と同じ手順: `Vulkan.readPixels`・`Vulkan.attempt`・`Vulkan.Image.png`)。書けなければ (フレームを 1 つも描かなかった場合を含む) 実行の誤り `Vk (Invalid "cannot write the last frame to …")` で、プログラムは終了コード 1 で終える。
+- `setupFrameLimit`・`setupLastFrame`: その 2 つの設定 (`Maybe`)。どちらも付けない `Setup` の挙動は、これまでと同じ。
+- `withEnvironment : Cap Environment -> Setup -> IO (Result String Setup)`: 環境変数で上の 2 つを付ける。7 本のゲームが同じ関数を使う (ゲームごとに書かない)。`CIRKA_GAME_FRAMES` があれば `withFrameLimit`、`CIRKA_GAME_PNG` があれば `withLastFrame`。ない変数と、長さ 0 の空の値は何も変えない (空白だけの値は空ではない: `CIRKA_GAME_FRAMES` なら誤り、`CIRKA_GAME_PNG` なら書き先の名前)。`CIRKA_GAME_FRAMES` が空でなく 1 以上 999999999 以下の整数でなければ `Err` (`CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '…'`) で、`main` は印字して終了コード 2 で終える。`applyEnvironment : Maybe String -> Maybe String -> Setup -> Result String Setup` は同じ規則の純粋な部分 (試験用。`Just ""` は `Nothing` と同じ)。
+- `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) か `withFrameLimit` の数まで回し、最後の状態を返す。
 - `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
 - `errorText : GuiError -> String`: 実行の誤りを 1 行の文字にする (構築子の名前と、持っているもの)。ゲームの `main` が印字に使う (ソリティアの 2 つの `main` が同じものを持っていたので、ここに移した。std の `Gui` には足さない: 足すと `Gui` を取り込む既存のプログラムの IR が変わる)。
 
@@ -379,24 +383,42 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 8. **apps のハーネス**: 画面なしの GUI のケース (`Gui.Headless` の台本で動かす) を書けるように、U1a でハーネスを広げる (`tests/apps.rs`、18 §1.2)。
 9. **スプライトの数のベンチ** (U1b): 画面なしで 2000 個と 5000 個のスプライトを、フレームごとの `setSprites` で描き、1 フレームあたりの CPU の時間を測る。弾幕 (FEAT-0342) の危険を先に測るためのもの。
    - **置き場: `bench/sprites/main.cirka`、`ci-bench` で測る。** apps のケースにしない理由: apps のハーネスは標準出力と標準エラーの両方を期待のファイルと比べ (`.stderr` がなければ空であること)、通ったケースの出力は CI のログに出ない。時間の行を出す場所がなく、期待の出力に時間を入れることもできない。さらに apps の実行は debug のランタイムのリーク検査と valgrind の下で動くので、時間に意味がない。`ci-bench` は `-O2` とリリースのランタイムで作り、標準出力が決まっていれば時間を標準エラーに出せる。
-   - **何を測るか**: 窓 (320×240、倍率 1) の 1 つの `Gui.loop` を、`Gui.Headless` の空の台本 (入力の合図なし。後端が残りの合図の列を毎フレーム走査する既知の費用を測りに入れない) で回す。プログラム自身が 120 フレームで終わらせる。前半 120 フレームは 2000 個、後半 120 フレームは 5000 個。個数ごとに、毎フレーム: 場面 (`i` 番目の描くものは絵 `i mod 4`・層 `i mod 3`・位置が `n` で動く) → `Game.Scene.sprites` → `Vulkan.setSprites`。描くものは毎フレーム全部動くので、使い回せるものがない。描画の段 (`drawSprites`) は返さない (描く段階と待ちを測りに入れない)。ただし `setSprites` は、ステージングのバッファへの書き込みと、その複写の提出と待ちを中に持つので、これは測りに入る。
+   - **何を測るか**: 窓 (320×240、倍率 1) の 1 つの `Gui.loop` を、`Gui.Headless` の空の台本 (入力の合図なし。台本の事象の扱いを測りに入れない。BUG-0335 で直すまでは、後端が残りの合図の列を毎フレーム走査していた) で回す。プログラム自身が 120 フレームで終わらせる。前半 120 フレームは 2000 個、後半 120 フレームは 5000 個。個数ごとに、毎フレーム: 場面 (`i` 番目の描くものは絵 `i mod 4`・層 `i mod 3`・位置が `n` で動く) → `Game.Scene.sprites` → `Vulkan.setSprites`。描くものは毎フレーム全部動くので、使い回せるものがない。描画の段 (`drawSprites`) は返さない (描く段階と待ちを測りに入れない)。ただし `setSprites` は、ステージングのバッファへの書き込みと、その複写の提出と待ちを中に持つので、これは測りに入る。
    - **測り方**: 単調な時計 (`Std.Time.monotonic`、`Cap Clock`) で、場面からスプライトまで・`setSprites`・その合計の 3 つをフレームごとに計り (マイクロ秒)、個数ごとの `Game.Stats` (大きさ 120 の環) に入れる。標準エラーに `bench: sprites <個数>, <何> (us): median …, p99 …, max …, frames over 16667: <数>` の行を 3 × 2 本出す。`scripts/bench-compare.sh` が `bench: ` で始まる行を、木ごとにログに書く。時間は標準出力に出さない。
    - **標準出力 (期待)**: 個数ごとの最後のフレームのスプライト (`Game.Scene.sprites` の列) の 32 ビットの FNV-1a の値の 2 行。`bench/sprites/expect` に、この文書の規則 (§6 の `spriteOf`、`ordered` の安定な整列、位置は `(7i + 5n) mod 300`・`(13i + 3n) mod 220`) から書いた Python のモデルで求めた値を書く。実行から写していない。`bench-compare.sh` は、`expect` のある題材の出力がそれと違えば失敗にする。
    - **ci-bench の使い方**: 基準のコミットにこの題材がなければ「no-base」になり時間が出ない。基準にはこの題材を含むコミットを選ぶ (同じ木との比で、絶対値を読む)。callgrind は走らせない (`bench/sprites/ir.skip`。GPU を開く題材の命令数はドライバの起動で決まる)。ハードウェアの GPU がない lavapipe (CPU で描く) の値であり、描画の費用は含まない。
    - **測る区間の確かめ**: `let sp = Sc.sprites …` は純粋な式なので、最適化が時計の 2 回目の読みの後へ動かすと、場面からスプライトまでの時間が 0 に近くなり、その分が `setSprites` に入る。`bench/sprites/llvm.keep` で `ci-bench` の成果物の `ir/` に LLVM の IR (最適化の前と後) が残るので、スプライトを作る計算が 1 回目と 2 回目の読みの間にあることを、時間の値ではなくこの IR で確かめてから値を写す。
+   - **値** (ci-bench 52268170302。値は head の側で、基準も同じ木。CI の機械の lavapipe の値で、実機の GPU ではない): 1 フレームあたりのマイクロ秒で、中央値・p99・最大の順。場面を作る費用 (`sceneAt`・整列・`spriteOf`) を含み、描画は含まない。
+     - 2000 個: 場面からスプライトまで 535・629・642、`setSprites` 662・776・1129、合計 1196・1352・1758。
+     - 5000 個: 場面からスプライトまで 1639・1758・2042、`setSprites` 1993・2147・3044、合計 3634・3904・5087。
+     - 16667 マイクロ秒を超えたフレームは、どちらの個数でも 0。
+     - 基準も同じ木なので、中央値の違い (5000 個の場面からスプライトまでで 1639 と 1675、約 2 %) が揺れの目安になる。
+     - 5000 個の合計は、中央値 3.6 ミリ秒・最大 5.1 ミリ秒で、1 フレーム (16.7 ミリ秒) の約 22 % と 31 %。弾幕 (FEAT-0342、U5) では、この上に更新と描画が加わる。
+     - IR: 計る関数は `_C18main$lam110$lam111` に展開されている。場面からスプライトまでの呼び出しは、最適化の前 (`.ll`) と後 (`.opt.ll`) のどちらでも、時計の 1 回目と 2 回目の読みの間にある。
 
 ## 9. 規則 (ADR-394)
 
 ### 9.1 引数は 8 個以下
 
 - スプライト 1 個ごと、描くもの 1 個ごとに呼ぶ関数は、引数を 8 個以下にし、多いものは記録で渡す。
-- macOS arm64 では、9 個目からの引数が `@cirka.xargs` (スレッドの領域) を通る (ADR-389)。その費用は BUG-0334 で測るが、結果を待たずに避けておく。
+- macOS arm64 では、9 個目からの引数が `@cirka.xargs` (スレッドの領域) を通る (ADR-389)。その費用は BUG-0334 で測った (揺れを超える遅れは見つからなかった。この節の最後の項目と 16-performance.md §4.3)。規則は、測る前に決めたとおり残す。
 - 既存の `Vulkan.Sprite` の構成子 `MkSprite` は、欄が 9 つある (`Float` が 8 つと `Rgba`)。場面からスプライトへの変換でこれを作る部分が、arm64 で `@cirka.xargs` を通っていないかを、U1b の逆アセンブルで見る。
+  構成子を作ること自体は確保で、呼び出しではないので、領域を通らない。通りうるのは、変換の関数 (`spriteOf`・`placed`) のワーカーが、記録の欄をほどいて 9 個以上の引数を取る場合である。`tests/targets.rs` の `scene_sprites_and_the_overflow_area_on_aarch64` が、`tests/cirkalang/run/v010/game_scene.cirka` を aarch64-apple-darwin 向けに -O2 で作り、変換の MIR の関数の引数の数と、最適化の後の IR で `@cirka.xargs` を使う関数を `[tailcc-xargs]` の行に出す (結果の記録で、規則の検査ではない)。
+- 8 個の規則は、ソースの関数の引数の数で見る。特殊化は捕まえた値を引数に足すので、規則を守った関数でも arm64 で溢れることがある。U1b の `game_scene` では、`Prelude.map` を特殊化した `map$f6$w$w` と `map$f8$w$w` が、それぞれ `@cirka.xargs` に 2 回書いて 2 回読む (`[tailcc-xargs]` の行)。
+- その費用の基準: BUG-0334 の 1 回あたりの差 (A と B の大きいほう) に 5000 を掛け、1 フレーム (16667 µs) の 1 % (167 µs) を超えるか (1 回あたり約 33 ns が境)。超えたら、何を捕まえたかを MIR で調べる単位を起票し、U5 の前に直す。結果 (2026-12-28): 1 回目の A の 0.526 ns で 2.6 µs、合わせた値の 95 % の範囲の上の端の約 0.9 ns で約 4.6 µs。どちらも 167 µs よりずっと小さいので、単位は作らない。
 
 ### 9.2 アクションの位置と速さは整数の副画素
 
 - シューティング 2 本とアクションは、位置と速さを整数の副画素 (例: 1/256 画素) で持つ。x86-64 と arm64 で結果がビットまで同じになり、再生の結果を OS の間で比べられる。
 - `Float` は、描画の直前の変換だけで使う。
+
+### 9.3 窓の app と画面なしの app の共通の規則 (U1b)
+
+7 本のゲームの app (チェスの GUI と後のゲームを含む) は、次の 3 つに従う。
+
+1. **`gui/sdl` の app は検証の層を要求しない。** `Vulkan.options` ではなく `Vulkan.MkOptions "<名前>" False` で設定を作る。`Vulkan.options` は検証の層を要求し、層がなければ `Invalid "the validation layer VK_LAYER_KHRONOS_validation is not installed"` で起動に失敗する。MoltenVK に層はなく、利用者の機械にも普通はない。検証は `gui/headless` の app (CI の lavapipe。`Vulkan.options`) と画面なしの試験が受け持つ。`tests/cross_build.rs` の `the_windowed_game_apps_never_ask_for_the_validation_layer` が、`apps/**/gui/sdl/src/Main.cirka` のどれも (注釈を除いて) `Vk.options` を持たず、`MkOptions … False` で作ることを静的に確かめる。
+2. **`gui/sdl` と `gui/headless` の台本の実行は、`Game.Run.withEnvironment` を通す。** `CIRKA_GAME_FRAMES` (そのフレーム数で窓を閉じる) と `CIRKA_GAME_PNG` (最後のフレームの PNG の書き先) で、人のいない確認ができる (§10)。変数は `.env.sample` に空の値で書いてある (空は設定しないのと同じ。他の変数の「`VAR=` は使わない」と同じ規則で、compose が `.env` をコンテナに渡しても、ゲームは変わらない)。引数 (シードなど) は変えない。
+3. **`gui/headless` の app は、論理の大きさの CPU の参照の絵を PNG に書く方法を持つ** (ソリティアは §12.1.1 の `reference`)。GPU を使わず、窓の app の既定のシードと引く枚数で同じ配りの絵が得られる。
 
 ## 10. 対象の OS と Windows の完了の条件 (ADR-393 の一部)
 
@@ -404,13 +426,35 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - Windows は、今の遠隔の規則では窓を確かめられない (15 §3.4、21 §8.3、FEAT-0290: ssh から起動したプログラムは利用者の画面に出ず、出すには作業ディレクトリの外に書く登録が要る)。
 - **5A の Windows の完了の条件は、次の 3 つだけ**とする。
   1. 規則と状態 (コアと再生の app) が、Windows でも Linux と同じ出力を出す。Windows 向けの試験の実行ファイルに入れ、`scripts/win-run-tests.ps1` で動かす。アクションの 3 本は整数の副画素なので、ハッシュまで同じになる。
+     - 一覧への足し方 (U1b-4): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/*/cui` のプロジェクトを (名前を書かずに探して) 2 回作る (今はソリティア・チェス・ローグライク・麻雀): `bin/<ゲーム>_cui.exe` を release のランタイムで、`bin/<ゲーム>_cui-debug.exe` を debug のランタイムで (煙の試験の `-debug` と同じ)。各 app の `tests/cases/` の 1 ケース (`<ケース>.args` の 1 つ) が、`scripts/win-cui-manifest.sh` によって、実行ファイルごとにマニフェストの 1 行 `<ゲーム>_cui-<ケース>` と `<ゲーム>_cui-debug-<ケース>` になる。
+       - **各ケースを 2 つのランタイムで動かす理由**: 漏れの報告 (`objects leaked`) は debug のランタイムだけが出し (`cfg!(feature = "debug-rt")`)、apps のハーネスも debug のビルドでケースを動かす (`builds.debug()`)。release の行は、最適化したコードの出力を確かめる。2 つの名前は重ならない (`debug-` で始まるケースの名前は拒む)。
+       - 期待の出力は `.stdout` の写し。`.stdout` のないケースは空のファイル (apps のハーネスは、無い `.stdout` を「出力は空」と読む。今は、引数の誤りで終了コード 2 のケースが 12 本ある)。終了コードは `.exitcode` (無ければ 0)、標準入力は `.stdin` (無ければなし)、引数は `.args` の行を空白でつないだもの。
+       - 引数が空・空白・引用符を含む、または `-` だけのケースは、マニフェストに書けないのでビルドを失敗させる (今は 0 本)。
+       - **Windows が比べるのは、標準出力と終了コードだけ**。`.stderr` のあるケースも、標準エラーは比べない (実行は `results/` に残し、親が `.stderr` と比べる)。ただし、標準エラーに `objects leaked` または `leak check skipped` の行があれば、`win-run-tests.ps1` は `_cui-` のケースを失敗にする (apps のハーネスの規則と同じ。`runtime-*` と煙の試験の結果は変えない)。漏れの報告を出すのは debug のランタイムだけなので、規則が働くのは `<ゲーム>_cui-debug-<ケース>` の行だけである (規則の文字列は両方の名前に同じ `_cui-`)。
+       - Windows と同じには動かせないケースは、マニフェストに入れず、コメントの行 `# skipped <名前>: <理由>` とビルドのログに残す: `.environ` (ランタイムは 1 ケースごとの環境変数を渡さない)・`.setup/`・`.files/` (作業のディレクトリは空で始まり、ファイルは調べない)・`.opts` の `requires:` と `signal: ok`・引数か期待の出力に `${...}` の置き換えがあるもの。今は 0 本。マニフェストの行と `# skipped` の行の和が、`tests/cases/` のケースの数 (ファイルから数える) と等しいことを、実行ファイルごとに `win-cui-manifest.sh` が、ゲームごとに (release の名前 + debug の名前 + `# skipped` の行 = ケースの数の 2 倍、名前は完全に一致させる。接頭辞 `<ゲーム>_cui-` だけでは debug の名前にも合う) `build-win-tests.sh` が確かめ、合わなければ失敗する。
+       - `dungeon/starve` の `.opts` (`timeout: 120`) は、Linux の valgrind の余裕のための値。実測 (CI の全体の実行 52280359725 の apps のログの `[apps-time]` の行): `dungeon/starve` は debug の実行が 0.0 秒、valgrind の実行が 1.9 秒。CUI のどのケースも debug の実行は 0.0〜0.1 秒で、valgrind の実行で最も長いのは 4.4 秒。Windows の上限 60 秒に十分収まるので、ケースは残し、マニフェストの時間の列は足さない。
+       - `check-cross-artifacts.py --tests` は `bin/<ゲーム>_cui.exe` と `bin/<ゲーム>_cui-debug.exe` (`CUI_GAMES` の各ゲーム) を必須にし、他の `bin/*.exe` と同じく、コンソールの PE で C ランタイムの DLL を取り込まないことを確かめる。
   2. GUI の実行ファイルが Windows 向けに作れ、取り込む DLL (`SDL3.dll`・`vulkan-1.dll`) と記号が想定どおりである。CI で PE の取り込みの表を静的に確かめる (実行はしない)。
      - 一覧への足し方 (U1b): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` に、見本と同じ `SDL3.lib`・`vulkan.lib` でリンクする。`scripts/check-cross-artifacts.py --tests` は、この実行ファイルを必須にし (`GUI_GAMES`)、`SDL3.dll` と `vulkan-1.dll` を取り込むこと、C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がローダの輸出するものだけ (核の関数と `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個) であること、`SDL3.dll` が隣にあることを確かめる。後の単位のゲームは、この一覧 (`GUI_GAMES` とスクリプトの 1 ブロック) に足す。
-     - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす (窓を閉じるまで遊ぶ。終了コード 0 で合格)。CI は動かさない。
+     - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす。CI は動かさない。動かし方は下の「Mac の無人の確認」。
      - Windows の窓は確かめない (取り込みの表だけ)。
   3. 同じ GUI のコードが、Linux の画面なし (lavapipe) と Mac の実機 (MoltenVK) で動く。窓・入力・音の OS の差は SDL3 が吸収するが、Windows で同じように動くことの証明にはならない。
 - 5A の最終の報告には、**「Windows の窓は未確認」** と書く。窓・入力・実機のドライバでの描画・音・フレームの時間は、確かめていないこととして報告する。残る危険は、DLL の置き場所、SDL3 の Windows の層と実機のドライバの組み合わせ、時計の精度。
-- 所有者に手動で確かめてもらう手順の表 (7 本、各 10 分ほど: 起動・操作・音・終了) は U8 で用意するが、**任意** であり、完了の条件ではない。タスクスケジューラを使う確認は、遠隔の規則を変えるので 5A に入れない。
+- 所有者に手動で確かめてもらう手順の表 (7 本、各 10 分ほど: 起動・操作・音・終了) は U8 で用意するが、**任意** であり、完了の条件ではない (人が遊んで確かめるのは、この任意の表と `solitaire_play` だけ)。タスクスケジューラを使う確認は、遠隔の規則を変えるので 5A に入れない。
+
+### Mac の無人の確認 (U1b、U8 の 7 本も同じ形)
+
+Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0 は人が閉じたとき) では合格しないので、窓の app が自分で閉じ、自分の絵を残す (§9.3)。
+
+- `sh scripts/mac-gui-smoke.sh WORK ARTIFACT solitaire_sdl`:
+  - `solitaire_sdl` (窓の app) を `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/solitaire_sdl.png` で動かす。時間の上限は 120 秒。終了コード 0 と PNG があることで合格。PNG は `results/` に写す。検証の層は要求しない (§9.3)。
+  - 続けて `solitaire_reference` (画面なしの app の `reference`、§12.1.1) を、同じシードと引く枚数 (どちらも既定) で動かし、CPU の参照の PNG を `results/` に写す。**2 つの絵の比較はスクリプトではしない** (違っても失敗にしない)。比べるのは、回収した後で Mac の外でする。窓の絵は的の画素の大きさ (窓の倍率と HiDPI の分だけ参照より大きいことがある) で、参照は倍率 1 の論理の大きさ (320 × 272)。
+  - 人が遊ぶ実行は `solitaire_play` に残した (名前を指したときだけ。窓を閉じると終了コード 0。上限 300 秒)。
+- **確かめること**: ソリティアが本物の Mac で作れ、窓を開き、180 フレームを描き、読み戻した絵が正しい (参照と比べる)。
+- **確かめないこと**:
+  - 窓が本当に画面に見えていたか (絵は描画の的から読む。画面からではない)。
+  - マウスで遊べるか。
+- 人が遊んで確かめるのは任意のまま (上) で、完了の条件ではない。U8 の 7 本も同じ形で (`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG`、各ゲームの参照の絵)、同じ「確かめること・確かめないこと」を書く。
 
 ## 11. 単位と順番 (ADR-395)
 
@@ -420,19 +464,19 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 |---|---|---|
 | U0 | 文書: 11-roadmap.md の Phase 5 の節、この設計書、ADR、チケット | FEAT-0337 |
 | U1a | 共通の層の最小 (`Game.Def`・`Input` のマウス・`Scene`・`Art`・`Font`・`Run` (`PerFrame` だけ)・`Test`・`Stats`)、ソリティアの GUI、画面なしの試験、apps のハーネスの画面なしの GUI のケース | FEAT-0338 |
-| U1b | スプライトの数のベンチ (画面なし、2000 と 5000 個、1 フレームの CPU の時間)、クロスビルドの一覧への追加と Windows の取り込みの表の静的な確認、最初の Mac の確認 (ソリティアを本物の窓で)、BUG-0334 | FEAT-0338 |
+| U1b | スプライトの数のベンチ (画面なし、2000 と 5000 個、1 フレームの CPU の時間)、クロスビルドの一覧への追加と Windows の取り込みの表の静的な確認、最初の Mac の確認 (ソリティアを本物の窓で。無人: 180 フレームを描いて最後の絵を PNG に書き、画面なしの参照と比べる。§10)、BUG-0334 | FEAT-0338 |
 | U2 | チェスの GUI。駒の自作の絵、マウスでの指し手、成り。探索がフレームを止めないこと | FEAT-0339 |
 | U3 | 固定画面のシューティング (新しいコアと再生の app と GUI)。`Game.Step`・`Game.Synth`・`Game.Random`・キーとパッドの割り当てを足す | FEAT-0340 |
 | U4 | ローグライクの GUI。タイルの地図、視界、ログの文字 | FEAT-0341 |
 | U5 | 弾幕シューティング。弾の模様を時刻の純粋な関数にする。多数のスプライトと当たりの判定の速さ | FEAT-0342 |
 | U6 | 横スクロールのアクション。タイルとの当たり、重力と跳躍、画面の追いかけ、自作の面のデータ | FEAT-0343 |
 | U7 | 麻雀の GUI。牌 34 種と裏の自作の絵、手牌・河・鳴き・リーチ・点数の表示 | FEAT-0344 |
-| U8 | 5A の統合・最終の検証・報告。Mac で 7 本の実機の確認。Windows の完了の条件 (§10)。報告書 | FEAT-0345 |
+| U8 | 5A の統合・最終の検証・報告。Mac で 7 本の実機の確認 (U1b と同じ無人の形、§10)。Windows の完了の条件 (§10)。報告書 | FEAT-0345 |
 
 - 順番の考え方: 既存のコアの GUI と新しいコアを交互にし、共通の層の部品は、初めて要る単位で足す。麻雀は UI の量が一番多いので、共通の層が固まってから行い、必要なら 2 つの単位に割る。
 - 最初のゲームをソリティアにする理由: コアがあり (974 行)、7 本の中で一番小さい。入力はマウスだけで、時間の刻みも音も要らない。それでも、素材 → 絵の集まり → 場面 → 描画 → 読み戻しの比較 → Mac の実機 → Windows のビルドの流れを端から端まで通せる。弾幕の数の危険は、U1b のベンチで先に測る。
 - U1 を U1a と U1b に分ける理由: 共通の層とソリティアは、画面なしの試験だけで閉じられる。ベンチ・クロスビルド・Mac の実機・BUG-0334 は、遠隔と CI の待ちが多く、別の区切りにしたほうが、U1a を早く統合できる。FEAT-0338 の作業内容は、2 つのチェックボックスの群に分ける。
-- Mac の確認は U1b・U4 の後・U8 の 3 回にまとめる。Windows で動かすのは U1b の後と U8 の 2 回。
+- Mac の確認は U1b・U4 の後・U8 の 3 回にまとめる。どれも人のいない形 (§10 の「Mac の無人の確認」)。Windows で動かすのは U1b の後と U8 の 2 回。
 
 ### 11.1 BUG-0334 の測り方 (U1b)
 
@@ -440,14 +484,15 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 
 | プログラム | 中身 | 溢れる引数 |
 |---|---|---|
-| A | 10 個の `Int` を取る関数が、値を回しながら自分を末尾で 2 億回呼ぶ。1 周ごとに `@cirka.xargs` への書き込みと読み込みが 2 つずつある、はずである (測る前に確かめる。下) | 2 |
-| B | 10 個の `Int` を取る木の形の再帰 (fib の形)。呼び出しと戻りの両方を含む | 2 |
-| C | 基準。A と同じ計算を 8 個の `Int` でする | 0 |
-| D (任意) | A を 10 個の `Float` でする | 2 |
+| A | 10 個の `Int` (回数と値 9 個) を取る 2 つの関数が、値を回しながら互いを末尾で呼び、合わせて 2 億歩進む (1 歩に値を混ぜる計算 2 回)。1 歩ごとに `@cirka.xargs` への書き込みと読み込みがある | 2 |
+| B | 10 個の `Int` (深さと値 9 個) を取る木の形の再帰 (fib の形)。呼び出しと戻りの両方を含む | 2 |
+| C | 基準。A と同じ形を 8 個の `Int` (回数と値 7 個) でする | 0 |
+| D (任意) | A を回数と 10 個の `Float` でする (`%` は `fmod` の呼び出しになるので使わず、重みの和が 1 の平均) | 2 |
 
-- A は自己の末尾呼び出しなので、LLVM が単なる繰り返しに変える (末尾再帰の除去) 可能性がある。そうなると溢れる引数が `@cirka.xargs` を通らなくなり、費用がないという誤った結果になる。そのため、時間を測る前に、修正の後のコンパイラの IR と arm64 の逆アセンブルで、熱い部分が `@cirka.xargs` を書き読みしていることを確かめる (A・B・D)。していなければ、本物の呼び出しが残る形に変える。例: 互いに末尾で呼ぶ 2 つの関数で、どちらも大きすぎてインライン化されないもの (`tests/cirkalang/run/v010/stack_args_c_tail_call.cirka` の `stamp` と同じ)。B は、インライン化で再帰の形が変わっていないことを確かめる。C は、両方のコンパイラの IR と逆アセンブルが同じでなければならない。
+- A を互いに呼ぶ 2 つの関数にしたのは、自己の末尾呼び出しが、LLVM より前にコード生成でループになる (FEAT-0066) からである (U1b で分かった。初めの案は自分を呼ぶ 1 つの関数だった)。1 つの関数では、呼び出しも `@cirka.xargs` も残らず、費用がないという誤った結果になる。2 つの関数は、Core のインライン化 (ラッパーだけが呼ぶワーカーを、写しの数 n と大きさ size が `(n − 1) × size ≤ 500` のあいだ呼び出し元に写す) で 1 つにならないように、`main` から 3 回ずつ呼ばれ (n = 4)、1 歩に計算を 2 回して大きくした (CI の 1 回目で、A と C が 1 つになってループになった。BUG-0334 のメモ)。`tests/targets.rs` の `tailcc_xargs_programs_use_the_overflow_area_on_aarch64` (CI の misc の組) が、今のコンパイラで aarch64-apple-darwin 向けに -O2 で作り、LLVM の最適化の後の IR で、A・B・D の熱い関数が `@cirka.xargs` に書き込んで読み込むこと、C が使わないこと、A・C・D の 2 つの関数がどちらも残り互いを `musttail` で呼びループ (ブロックの閉路) がないこと、B が自分をちょうど 2 回呼ぶこと、熱い関数が相手のほかに何も呼ばないこと、浮動小数点の演算に `contract`・`fast` の印も積和の融合もないことを確かめる。clang の出すアセンブリでも、TLV の読み (`@TLVPPAGE`) と相手への分岐 (`b`) を確かめる。オブジェクトの逆アセンブルでの読み書きの確認は、Mac (`otool -tV`) に残す。短い実行の検査値は `tests/bench.rs` の `tailcc_xargs_programs` が Linux x86-64 で確かめる。
+- 初めの案の注意: A を自己の末尾呼び出しにすると、LLVM が単なる繰り返しに変える (末尾再帰の除去) 可能性もある。そうなると溢れる引数が `@cirka.xargs` を通らなくなり、費用がないという誤った結果になる。そのため、時間を測る前に、修正の後のコンパイラの IR と arm64 の逆アセンブルで、熱い部分が `@cirka.xargs` を書き読みしていることを確かめる (A・B・D)。していなければ、本物の呼び出しが残る形に変える。例: 互いに末尾で呼ぶ 2 つの関数で、どちらも大きすぎてインライン化されないもの (`tests/cirkalang/run/v010/stack_args_c_tail_call.cirka` の `stamp` と同じ)。B は、インライン化で再帰の形が変わっていないことを確かめる。C は、両方のコンパイラの IR と逆アセンブルが同じでなければならない。
 - 比べる相手: f6a8ba19 (修正) とその親 6ee8e541。CI の `ci-cross: macos-runtime` と `ci-shards: none` で 2 回作る (成果物 `cross-macos`)。
-- 測り方は BUG-0334 のとおり (Mac の実機で `scripts/remote.sh`、作業ディレクトリの中だけ、前後を交互に 11 回ずつ、中央値の比)。
+- 測り方は BUG-0334 のとおり (Mac の実機で `scripts/remote.sh`、作業ディレクトリの中だけ、前後を交互に 11 回ずつ、中央値の比)。時間の前に、両方の版の `otool -tV` で形が同じこと (インライン化もループもないこと) を確かめる。片方だけが違えば測らない。比のほかに 1 回あたりの差 `(後 − 前) / 回数` (ns) も記録する (回数は A・C・D が歩の数、B が呼び出しの数 `2 F(d + 1) − 1`)。比は本体の重さで薄まるので、ゲームの中の費用の見積もりには差を使う。
 - 判断: A か B の遅れが 3 % と C の揺れの大きいほうを超えたら、直す案を別のチケットにする。超えなければ BUG-0334 を閉じ、16-performance.md に値を書く。§9.1 により、5A の進み方は結果に左右されない。
 
 ## 12. 7 つのゲーム
@@ -469,9 +514,9 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 
 | パス | パッケージ | 中身 |
 |---|---|---|
-| `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
-| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下) |
-| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `solitaire_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
+| `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験)・`SolitaireGui.Args` (2 つの app が共有する引数 `[SEED [DRAW]]` の読み: 既定のシード 1・引く枚数 1) |
+| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下)、引数 `reference` で CPU の参照の絵の PNG (`Headless.Reference`、下)。台本の実行は `CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受ける (`Game.Run.withEnvironment`、§9.3)。検証の層は要求する (`Vulkan.options`) |
+| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。**検証の層は要求しない** (`Vulkan.MkOptions "solitaire" False`、§9.3)。`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受け (`Game.Run.withEnvironment`)、`CIRKA_GAME_FRAMES` が誤りなら終了コード 2、最後の絵が書けなければ 1。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `solitaire_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
 
 - `main` は小さく、後端・窓・シェーダ (`Game.Shaders`)・`Game.Run` の呼び出しだけを持つ。
 - コア (`solitaire` の `src/` と `cui/`) は変えない。手はすべてコアの `Session` の `play` (中は `applyMove`) にかけ、GUI は規則を書き直さない。コアが断った理由 (`Blocked`) をそのまま状態の行に出す。
@@ -535,7 +580,13 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - 混ぜる画素はないので、比較は全体で許し 0 になる (`0 blended`)。手で選んだ画素と理由は `Headless/Pixels.cirka` の注釈に書く。ハッシュは、§8 の規則の Python のモデル (`game_pixels` のハッシュを再現するもの) で求め、実行から写していない。
 - 卓全体は画素ではなく場面の単体の試験 (`SolitaireGui.Table`) で確かめる。
 
-**ケース** (`gui/headless/tests/cases/`。`badscript` のほかは `requires: vulkan`、18 §1.2)
+**参照の絵** (`main` の引数 `reference PATH [SEED [DRAW]]`、`Headless.Reference`): 配りの直後の場面 (`seededGame DRAW` の `defInit` のシードの状態の `defView`) を、`Game.Test.render` (CPU) で倍率 1・窓が論理の大きさ (320 × 272、帯なし) として描き、`PATH` に PNG で書く。GPU は使わない。`SEED` と `DRAW` の既定と検査は窓の app と同じ (`SolitaireGui.Args`: 既定は 1 と 1、`DRAW` は 1 か 3)。
+
+- 出力 (標準出力): `wrote PATH: 320 x 272, seed S, draw D`。
+- 終了コード: 0 は書けた。1 は絵が作れない (絵の集まりの誤り) か、`PATH` に書けない (`cannot write PATH: cannot open PATH`)。2 は使い方の誤り (`usage: solitaire-headless reference PATH [SEED [DRAW]] (DRAW is 1 or 3)`、`PATH` がない・数でない・`DRAW` が 1 か 3 でない・引数が多い)。どの誤りも標準出力に 1 行出す (この app の他の誤りと同じ)。
+- 使い道は §10 の Mac の無人の確認: 窓の app が `CIRKA_GAME_PNG` に書いた最後のフレームの絵と比べる。
+
+**ケース** (`gui/headless/tests/cases/`。`requires: vulkan` なのは `won`・`refusals`・`longdrag`・`longdrag-short`・`pixels`・`framelimit`、18 §1.2)
 
 | ケース | 中身 | 見積もり (debug / valgrind) |
 |---|---|---|
@@ -545,8 +596,14 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 4 秒 / 60 秒 |
 | `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 窓を開かない |
 | `pixels` | 上の画素の比較 | 5 秒 / 90 秒 |
+| `reference` | `reference /dev/null`: `wrote /dev/null: 320 x 272, seed 1, draw 1`。GPU を使わない | 数秒 / — |
+| `reference-unwritable` | 作れない場所 (`/nonexistent-solitaire-reference/x.png`): 終了コード 1 と上の 1 行 | 数秒 / — |
+| `reference-usage`・`reference-baddraw` | 引数なし、`DRAW` が 2: 使い方の 1 行と終了コード 2 | 窓を開かない |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: … frames 5` (数は期待どおり 5。環境の読みと上限の経路を通す) | 数秒 / 40 秒 |
+| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 窓を開かない |
 
 - valgrind の時間の大半は、窓と GPU の起動 (35 秒ほど、BUG-0333) である。
+- `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 #### 12.1.2 チェスの GUI (FEAT-0339、ADR-410)
 

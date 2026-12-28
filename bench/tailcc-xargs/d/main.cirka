@@ -1,0 +1,134 @@
+-- bench/tailcc-xargs D (BUG-0334, 22-games-2d.md §11.1): A with ten `Float`
+-- values besides the count. AArch64 has eight floating-point argument
+-- registers, so two of the values pass through the overflow area
+-- (`@cirka.xargs`) since BUG-0329's fix. A round sets each value to a mean
+-- of three with weights that sum to 1 (no call, no fused multiply-add, so
+-- the same result on every machine), and the values stay in their range.
+-- Prints a checksum of every value to standard output and the time of the
+-- steps (ns) to standard error. Usage: main [n] (default 200000000).
+module Main;
+
+import Std.IO as IO;
+import Std.Time as T;
+
+-- A value of the start: 20 bits, so that the sums and products of the steps
+-- stay far from overflow.
+fn seedOf(n : Int, z : Int, k : Int) -> Int {
+  primAndInt (n * (2 * k + 1) + k * k * 7919 + z) 1048575
+}
+
+-- One step of the checksums, kept below 2^31.
+fn fold31(acc : Int, v : Int) -> Int { primAndInt (acc * 31 + v) 2147483647 }
+
+fn fold37(acc : Int, v : Int) -> Int { primAndInt (acc * 37 + v) 2147483647 }
+
+fn seedF(n : Int, z : Int, k : Int) -> Float { toFloat (seedOf n z k) }
+
+fn foldF31(acc : Int, v : Float) -> Int { fold31 acc (truncate v) }
+
+fn foldF37(acc : Int, v : Float) -> Int { fold37 acc (truncate v) }
+
+-- `n` steps, every other one by `xdPong`, and the checksum of the values
+-- after them.
+fn xdPing(
+  n : Int,
+  a : Float,
+  b : Float,
+  c : Float,
+  d : Float,
+  e : Float,
+  f : Float,
+  g : Float,
+  h : Float,
+  i : Float,
+  j : Float
+) -> Int {
+  if (n <= 0) {
+    let acc = foldF31 (foldF31 (foldF31 (foldF31 (foldF31 0 a) b) c) d) e;
+    foldF31 (foldF31 (foldF31 (foldF31 (foldF31 acc f) g) h) i) j
+  } else {
+    let a1 = a * 0.5 + b * 0.25 + d * 0.25;
+    let b1 = b * 0.5 + c * 0.25 + e * 0.25;
+    let c1 = c * 0.5 + d * 0.25 + f * 0.25;
+    let d1 = d * 0.5 + e * 0.25 + g * 0.25;
+    let e1 = e * 0.5 + f * 0.25 + h * 0.25;
+    let f1 = f * 0.5 + g * 0.25 + i * 0.25;
+    let g1 = g * 0.5 + h * 0.25 + j * 0.25;
+    let h1 = h * 0.5 + i * 0.25 + a * 0.25;
+    let i1 = i * 0.5 + j * 0.25 + b * 0.25;
+    let j1 = j * 0.5 + a * 0.25 + c * 0.25;
+    let a2 = a1 * 0.5 + b1 * 0.25 + d1 * 0.25;
+    let b2 = b1 * 0.5 + c1 * 0.25 + e1 * 0.25;
+    let c2 = c1 * 0.5 + d1 * 0.25 + f1 * 0.25;
+    let d2 = d1 * 0.5 + e1 * 0.25 + g1 * 0.25;
+    let e2 = e1 * 0.5 + f1 * 0.25 + h1 * 0.25;
+    let f2 = f1 * 0.5 + g1 * 0.25 + i1 * 0.25;
+    let g2 = g1 * 0.5 + h1 * 0.25 + j1 * 0.25;
+    let h2 = h1 * 0.5 + i1 * 0.25 + a1 * 0.25;
+    let i2 = i1 * 0.5 + j1 * 0.25 + b1 * 0.25;
+    let j2 = j1 * 0.5 + a1 * 0.25 + c1 * 0.25;
+    xdPong (n - 1) a2 b2 c2 d2 e2 f2 g2 h2 i2 j2
+  }
+}
+
+fn xdPong(
+  n : Int,
+  a : Float,
+  b : Float,
+  c : Float,
+  d : Float,
+  e : Float,
+  f : Float,
+  g : Float,
+  h : Float,
+  i : Float,
+  j : Float
+) -> Int {
+  if (n <= 0) {
+    let acc = foldF37 (foldF37 (foldF37 (foldF37 (foldF37 7 a) b) c) d) e;
+    foldF37 (foldF37 (foldF37 (foldF37 (foldF37 acc f) g) h) i) j
+  } else {
+    let a1 = a * 0.25 + c * 0.5 + f * 0.25;
+    let b1 = b * 0.25 + d * 0.5 + g * 0.25;
+    let c1 = c * 0.25 + e * 0.5 + h * 0.25;
+    let d1 = d * 0.25 + f * 0.5 + i * 0.25;
+    let e1 = e * 0.25 + g * 0.5 + j * 0.25;
+    let f1 = f * 0.25 + h * 0.5 + a * 0.25;
+    let g1 = g * 0.25 + i * 0.5 + b * 0.25;
+    let h1 = h * 0.25 + j * 0.5 + c * 0.25;
+    let i1 = i * 0.25 + a * 0.5 + d * 0.25;
+    let j1 = j * 0.25 + b * 0.5 + e * 0.25;
+    let a2 = a1 * 0.25 + c1 * 0.5 + f1 * 0.25;
+    let b2 = b1 * 0.25 + d1 * 0.5 + g1 * 0.25;
+    let c2 = c1 * 0.25 + e1 * 0.5 + h1 * 0.25;
+    let d2 = d1 * 0.25 + f1 * 0.5 + i1 * 0.25;
+    let e2 = e1 * 0.25 + g1 * 0.5 + j1 * 0.25;
+    let f2 = f1 * 0.25 + h1 * 0.5 + a1 * 0.25;
+    let g2 = g1 * 0.25 + i1 * 0.5 + b1 * 0.25;
+    let h2 = h1 * 0.25 + j1 * 0.5 + c1 * 0.25;
+    let i2 = i1 * 0.25 + a1 * 0.5 + d1 * 0.25;
+    let j2 = j1 * 0.25 + b1 * 0.5 + e1 * 0.25;
+    xdPing (n - 1) a2 b2 c2 d2 e2 f2 g2 h2 i2 j2
+  }
+}
+
+fn main(erased clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "200000000" };
+  let n = parseInt arg;
+  t0 <- T.monotonic clk;
+  -- 0, since the clock is never negative, but unknown to the optimizer: the
+  -- work below starts after the first reading.
+  let z = if (t0 < 0) { 1 } else { 0 };
+  let s = seedF n z;
+  let q = primShrInt n 3;
+  let r1 = xdPing q (s 1) (s 2) (s 3) (s 4) (s 5) (s 6) (s 7) (s 8) (s 9) (s 10);
+  let r2 = xdPong q (s 11) (s 12) (s 13) (s 14) (s 15) (s 16) (s 17) (s 18) (s 19) (s 20);
+  let r3 = xdPing q (s 21) (s 22) (s 23) (s 24) (s 25) (s 26) (s 27) (s 28) (s 29) (s 30);
+  let r4 = xdPong q (s 31) (s 32) (s 33) (s 34) (s 35) (s 36) (s 37) (s 38) (s 39) (s 40);
+  let r5 = xdPing q (s 41) (s 42) (s 43) (s 44) (s 45) (s 46) (s 47) (s 48) (s 49) (s 50);
+  let r6 = xdPong (n - 5 * q) (s 51) (s 52) (s 53) (s 54) (s 55) (s 56) (s 57) (s 58) (s 59) (s 60);
+  putStrLn ("D n=" ++ showInt n ++ " sum=" ++ showInt (r1 + r2 + r3 + r4 + r5 + r6));
+  t1 <- T.monotonic clk;
+  IO.ePutStrLn ("D ns=" ++ showInt (t1 - t0))
+}

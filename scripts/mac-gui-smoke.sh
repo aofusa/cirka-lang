@@ -16,10 +16,12 @@
 #             `sdl3/` (`SDL3.framework` and `libSDL3.dylib`) and `moltenvk/`
 #             (`libMoltenVK.dylib` and its LICENSE)
 #   NAME...   the samples to run, of gui_triangle, gui_input_echo and
-#             gui_audio_tone, or solitaire_sdl (FEAT-0338: built and run only
-#             when named; it plays until its window is closed, time limit 300 s). Without any: gui_triangle, then gui_audio_tone.
-#             gui_input_echo is interactive (it prints events until its
-#             window is closed): it is built always and run only when named
+#             gui_audio_tone, or the solitaire's programs solitaire_sdl,
+#             solitaire_reference and solitaire_play (FEAT-0338, below: built
+#             and run only when named). Without any: gui_triangle, then
+#             gui_audio_tone. gui_input_echo is interactive (it prints events
+#             until its window is closed): it is built always and run only
+#             when named
 #
 # The Mac needs Apple's clang (the Command Line Tools) and perl (the time
 # limits). Neither SDL3 nor Vulkan has to be installed on it; nothing is
@@ -61,6 +63,30 @@
 # - gui_audio_tone: time limit 30 s; it passes when the exit code is 0
 # - gui_input_echo (only when named): time limit 300 s; it passes when the
 #   exit code is 0 (the window was closed)
+# - solitaire_sdl (only when named; FEAT-0338, 22-games-2d.md section 10):
+#   the windowed solitaire (apps/games-core/solitaire/gui/sdl), unattended:
+#   CIRKA_GAME_FRAMES=180 closes the window after 180 drawn frames and
+#   CIRKA_GAME_PNG=<its run directory>/solitaire_sdl.png makes it write the
+#   last frame's picture, read back from the render target, before the window
+#   closes (Game.Run); time limit 120 s. It passes when the exit code is 0
+#   and it wrote solitaire_sdl.png (copied to <WORK>/results/). The program
+#   never asks for the validation layer, so it needs no flag here. Naming
+#   solitaire_sdl also runs solitaire_reference
+# - solitaire_reference (run after solitaire_sdl, or when named): the headless
+#   app (apps/games-core/solitaire/gui/headless) with `reference PATH`, the
+#   CPU's reference picture of the first position (the sdl app's default seed
+#   and draw), at the scale 1 and the logical size; no GPU; time limit 120 s.
+#   It passes when the exit code is 0 and it wrote solitaire_reference.png
+#   (copied to <WORK>/results/). The script does not compare the two
+#   pictures: that is done afterwards, off the Mac. The window's picture is
+#   the render target (the window's size in pixels), not the screen: whether
+#   the window was visible, and whether it can be played with the mouse, this
+#   run does not show
+# - solitaire_play (only when named): the same windowed program built under
+#   this name, with CIRKA_GAME_FRAMES and CIRKA_GAME_PNG unset, played until
+#   its window is closed by a person: time limit 300 s; it passes when the
+#   exit code is 0. CIRKA_GAME_FRAMES and CIRKA_GAME_PNG are unset for every
+#   other run, too
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -74,10 +100,12 @@
 # runtime does not see).
 #
 # Writes <WORK>/results/<name>.build.out, .build.err, .stdout, .stderr and
-# .exit, <WORK>/results/gui_triangle.png, <WORK>/results/vulkan.txt (the Vulkan way,
-# as the `Vulkan:` line says) and <WORK>/results/summary.tsv
+# .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png and
+# solitaire_reference.png, <WORK>/results/vulkan.txt (the Vulkan way, as the
+# `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
-# built B of 3; N run: P passed, F failed (results in DIR)`; the exit status
+# built B of 3; N run: P passed, F failed (results in DIR)` (the solitaire's
+# programs are not counted in the 3 builds); the exit status
 # is 1 when a build or a run failed, 2 for a wrong use or a missing tool,
 # else 0.
 #
@@ -107,23 +135,44 @@ art_arg=$2
 shift 2
 
 samples="gui_triangle gui_input_echo gui_audio_tone"
-# The solitaire (FEAT-0338, 22-games-2d.md section 10): a project of apps/,
-# built with the samples' flags and run only when named, like gui_input_echo
-# (it plays until its window is closed; exit code 0 is the pass). It is not
+# The solitaire (FEAT-0338, 22-games-2d.md section 10): projects of apps/,
+# built with the samples' flags and run only when named, like gui_input_echo.
+# solitaire_sdl and solitaire_play are the windowed app (gui/sdl) under two
+# names, solitaire_reference is the headless app (gui/headless). They are not
 # counted in the "of 3" of the last line.
-game=solitaire_sdl
+games="solitaire_sdl solitaire_reference solitaire_play"
 game_dir=apps/games-core/solitaire/gui/sdl
+ref_dir=apps/games-core/solitaire/gui/headless
+# The frames of the unattended windowed run.
+game_frames=180
 if [ "$#" = 0 ]; then
     to_run="gui_triangle gui_audio_tone"
 else
     to_run=
     for want in "$@"; do
-        case " $samples $game " in
+        case " $samples $games " in
             *" $want "*) to_run="$to_run $want" ;;
-            *) die "unknown sample $want (one of $samples $game)" ;;
+            *) die "unknown sample $want (one of $samples $games)" ;;
         esac
     done
+    # The reference picture is made after the window's, to be compared with it.
+    case "$to_run " in
+        *" solitaire_sdl "*)
+            case "$to_run " in
+                *" solitaire_reference "*) ;;
+                *) to_run="$to_run solitaire_reference" ;;
+            esac
+            ;;
+    esac
 fi
+
+# is_game NAME: whether NAME is one of the solitaire's programs.
+is_game() {
+    case " $games " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
 
 [ "$(uname -s)" = Darwin ] || die "this runs on macOS only"
 case $(uname -m) in
@@ -338,7 +387,10 @@ exit_note() {
 build_sample() {
     bs_name=$1
     bs_src=$root/tests/cirkalang/gui/$bs_name.cirka
-    [ "$bs_name" != "$game" ] || bs_src=$root/$game_dir
+    case $bs_name in
+        solitaire_sdl | solitaire_play) bs_src=$root/$game_dir ;;
+        solitaire_reference) bs_src=$root/$ref_dir ;;
+    esac
     bs_res=$work/results/$bs_name
     built_ok=0
     if [ ! -f "$bs_src" ] && [ ! -d "$bs_src" ]; then
@@ -363,12 +415,14 @@ build_sample() {
         record "$bs_name" build fail "the build made no executable"
         return
     fi
-    [ "$bs_name" = "$game" ] || built=$((built + 1))
+    is_game "$bs_name" || built=$((built + 1))
     built_ok=1
 }
 
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
-# limit and judges its exit code (and the PNG of gui_triangle).
+# limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl
+# and solitaire_reference). Only solitaire_sdl gets CIRKA_GAME_FRAMES and
+# CIRKA_GAME_PNG; the others have them unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -377,8 +431,17 @@ run_sample() {
     rs_dir=$work/runs/$rs_name
     mkdir -p "$rs_dir"
     ran=$((ran + 1))
-    (cd "$rs_dir" && with_timeout "$rs_secs" env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/$rs_name" "$@") \
-        </dev/null >"$rs_res.stdout" 2>"$rs_res.stderr"
+    (
+        cd "$rs_dir" || exit 1
+        if [ "$rs_name" = solitaire_sdl ]; then
+            CIRKA_GAME_FRAMES=$game_frames
+            CIRKA_GAME_PNG=$rs_dir/solitaire_sdl.png
+            export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+        else
+            unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+        fi
+        with_timeout "$rs_secs" env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/$rs_name" "$@"
+    ) </dev/null >"$rs_res.stdout" 2>"$rs_res.stderr"
     rs_code=$?
     printf '%s\n' "$rs_code" >"$rs_res.exit"
     rs_result=pass
@@ -388,14 +451,16 @@ run_sample() {
         exit_note "$rs_code"
         rs_reason="exit code $rs_code$note"
     fi
-    if [ "$rs_name" = gui_triangle ]; then
-        if [ -s "$rs_dir/gui_triangle.png" ]; then
-            cp "$rs_dir/gui_triangle.png" "$work/results/gui_triangle.png"
-        else
-            rs_result=fail
-            rs_reason="${rs_reason:+$rs_reason; }no gui_triangle.png"
-        fi
-    fi
+    case $rs_name in
+        gui_triangle | solitaire_sdl | solitaire_reference)
+            if [ -s "$rs_dir/$rs_name.png" ]; then
+                cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
+            else
+                rs_result=fail
+                rs_reason="${rs_reason:+$rs_reason; }no $rs_name.png"
+            fi
+            ;;
+    esac
     if grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr"; then
         rs_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr" | cut -c1-120)
         rs_reason="${rs_reason:+$rs_reason; }runtime report (not judged): $rs_leak"
@@ -413,7 +478,7 @@ for name in $samples; do
     build_sample "$name"
 done
 for name in $to_run; do
-    if [ "$name" = "$game" ]; then
+    if is_game "$name"; then
         build_sample "$name"
         [ "$built_ok" = 1 ] || continue
     fi
@@ -422,7 +487,11 @@ for name in $to_run; do
         gui_triangle) run_sample gui_triangle 90 "$frames" $no_validation ;;
         gui_audio_tone) run_sample gui_audio_tone 30 ;;
         gui_input_echo) run_sample gui_input_echo 300 ;;
-        solitaire_sdl) run_sample solitaire_sdl 300 ;;
+        solitaire_sdl) run_sample solitaire_sdl 120 ;;
+        solitaire_reference)
+            run_sample solitaire_reference 120 reference "$work/runs/$name/$name.png"
+            ;;
+        solitaire_play) run_sample solitaire_play 300 ;;
     esac
 done
 end=$(date +%s)

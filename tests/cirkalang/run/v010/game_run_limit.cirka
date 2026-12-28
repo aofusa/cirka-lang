@@ -1,0 +1,253 @@
+-- requires: vulkan
+-- The frame limit, the last frame's picture and the environment of
+-- `Game.Run` (FEAT-0338, 22-games-2d.md §10, §12.1.1), on a headless
+-- window. A game that counts its updates and always draws a white 4x4
+-- square at the logical pixel (4, 4) of a 32x24 picture. The window is
+-- 70x50: scale 2, the corner at (3, 1), so the square covers the window
+-- pixels 11 to 18 across and 9 to 16 down. Each expected line is worked
+-- out by hand from the rules in the comments at the scripts.
+--
+-- Without any of the options the shell behaves as it did: the test
+-- `game_run` (which does not use them) stays the same.
+import Foreign;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&game_run_limit_sprite_vert_spv";
+  fn game_run_limit_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&game_run_limit_sprite_frag_spv";
+  fn game_run_limit_sprite_frag_spv_size() -> IO CSize;
+  fn game_run_limit_png_path() -> IO (Ptr CChar);
+  fn removeFile(Ptr CChar) -> IO CInt = "remove";
+}
+
+fn shader(code : Ptr CUInt, size : IO CSize) -> IO Vk.Shader {
+  fmap (\n => Vk.spirv code (fromCSize n)) size
+}
+
+-- ---- the game ----
+
+-- The state is the number of calls of `update`; the scene is the same
+-- whatever the state.
+fn start(_seed : Int) -> Int { 0 }
+
+fn update(_i : In.Input, n : Int) -> (Int, List D.Cue) { (n + 1, Nil) }
+
+fn scene() -> Sc.Scene { Sc.MkScene (Sc.draw 0 4 4 :: Nil) }
+
+fn view(_n : Int) -> Sc.Scene { scene }
+
+fn countGame() -> D.Def Int { D.game (Sc.resolution 32 24) start update view }
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- A white 4x4 picture, picture 0 of the atlas.
+fn atlas() -> Result String Sc.Atlas {
+  I.picture 4 4 (\_, _ => white) >>= (\pic => Sc.atlas pic (Sc.MkRect 0 0 4 4 :: Nil))
+}
+
+fn viewport() -> Sc.Viewport { Sc.viewport (Sc.resolution 32 24) 70 50 }
+
+-- ---- a run ----
+
+-- The observer: one word for each round, the last first.
+fn note(acc : List String, rd : R.Round Int) -> List String {
+  match rd {
+    R.MkRound _ Nothing => "none" :: acc;
+    R.MkRound _ (Just _) => "frame" :: acc;
+  }
+}
+
+fn joined(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ " " ++ joined rest;
+  }
+}
+
+fn report(label : String, r : Result G.GuiError (Int, List String)) -> String {
+  match r {
+    Err e => label ++ ": " ++ R.errorText e;
+    Ok (n, rev) => {
+      let updates = showInt n ++ " updates in " ++ showInt (length rev) ++ " rounds";
+      label ++ ": " ++ joined (reverse rev) ++ "; " ++ updates
+    };
+  }
+}
+
+-- Runs the game on a headless window whose script is `script`, with the
+-- options that `opts` puts on the setup.
+fn play(
+  vert : Vk.Shader,
+  frag : Vk.Shader,
+  script : List H.Cue,
+  opts : R.Setup -> R.Setup
+) -> IO (Result G.GuiError (Int, List String)) {
+  let wo = G.windowOptions "game_run_limit" 70 50;
+  let b = H.backend script H.settings;
+  let su = opts (R.setup b wo (Vk.options "game_run_limit") vert frag);
+  match atlas {
+    Err m => pure (Err (G.Invalid m));
+    Ok a => R.runWith su a countGame 0 Nil note;
+  }
+}
+
+-- Minimized in round 2 and restored in round 4: rounds 2 and 3 have no
+-- frame. The frames are those of rounds 0, 1, 4, 5 and 6; the fifth is the
+-- last that the limit 5 allows, so the loop ends after round 6 (7 rounds,
+-- 5 updates).
+fn minimizedScript() -> List H.Cue {
+  H.At 2 (G.Minimized :: Nil) :: H.At 4 (G.Restored :: Nil) :: Nil
+}
+
+-- A request to close in round 2: the frames of rounds 0, 1 and 2 (the round
+-- with the request draws its frame, as in `game_run`), 3 updates, before
+-- the limit 6.
+fn closeScript() -> List H.Cue { H.At 2 (G.CloseRequested :: Nil) :: Nil }
+
+-- ---- the picture ----
+
+fn byteAt(bs : List Int, i : Int) -> Int {
+  match bs {
+    Nil => 0 - 1;
+    b :: rest => if (i == 0) { b } else { byteAt rest (i - 1) };
+  }
+}
+
+-- The big-endian number of the four bytes at `i`.
+fn wordAt(bs : List Int, i : Int) -> Int {
+  ((byteAt bs i * 256 + byteAt bs (i + 1)) * 256 + byteAt bs (i + 2)) * 256 + byteAt bs (i + 3)
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => joined (map showInt [r, g, b, a]);
+  }
+}
+
+fn probe(pic : I.Picture, x : Int, y : Int) -> String {
+  "(" ++ showInt x ++ ", " ++ showInt y ++ "): " ++ pixelText (I.pixel pic x y)
+}
+
+-- The file the run wrote: the size in its header (the width at byte 16, the
+-- height at byte 20), whether it is the PNG of the CPU's reference of the
+-- scene, and a few pixels of the reference.
+fn fileLines(path : String) -> IO (List String) do {
+  r <- I.readBytes path;
+  match r {
+    Err m => pure (m :: Nil);
+    Ok bs => pure (checked bs);
+  }
+}
+
+fn checked(bs : List Int) -> List String {
+  let size = "png: " ++ showInt (wordAt bs 16) ++ " x " ++ showInt (wordAt bs 20);
+  match atlas {
+    Err m => m :: Nil;
+    Ok a => match T.render a viewport scene {
+      Err m => m :: Nil;
+      Ok ref => size
+        :: ("the bytes of the reference's png: " ++ yes (bs == I.png ref))
+        :: ("reference " ++ probe ref 10 9)
+        :: ("reference " ++ probe ref 11 9)
+        :: ("reference " ++ probe ref 18 16)
+        :: ("reference " ++ probe ref 19 16)
+        :: ("reference " ++ probe ref 18 17)
+        :: Nil;
+    };
+  }
+}
+
+-- ---- the environment ----
+
+fn limitText(m : Maybe Int) -> String {
+  match m {
+    Nothing => "none";
+    Just n => showInt n;
+  }
+}
+
+fn fileText(m : Maybe String) -> String {
+  match m {
+    Nothing => "none";
+    Just p => p;
+  }
+}
+
+fn quoted(m : Maybe String) -> String {
+  match m {
+    Nothing => "unset";
+    Just s => "'" ++ s ++ "'";
+  }
+}
+
+fn setupText(su : R.Setup) -> String {
+  "limit " ++ limitText (R.setupFrameLimit su) ++ ", file " ++ fileText (R.setupLastFrame su)
+}
+
+-- What `applyEnvironment` makes of the two values.
+fn envLine(su : R.Setup, frames : Maybe String, png : Maybe String) -> String {
+  let lead = "CIRKA_GAME_FRAMES " ++ quoted frames ++ ", CIRKA_GAME_PNG " ++ quoted png ++ ": ";
+  match R.applyEnvironment frames png su {
+    Err m => lead ++ m;
+    Ok s2 => lead ++ setupText s2;
+  }
+}
+
+fn envLines(su : R.Setup) -> List String {
+  [
+    envLine su Nothing Nothing,
+    envLine su (Just "180") (Just "last.png"),
+    envLine su (Just "+7") Nothing,
+    envLine su (Just "999999999") Nothing,
+    envLine su Nothing (Just "only.png"),
+    envLine su (Just "0") Nothing,
+    envLine su (Just "-3") (Just "last.png"),
+    envLine su (Just "abc") Nothing,
+    envLine su (Just "") Nothing,
+    envLine su Nothing (Just ""),
+    envLine su (Just "") (Just ""),
+    envLine su (Just " ") Nothing,
+    envLine su Nothing (Just " "),
+    envLine su (Just "12x") Nothing,
+    envLine su (Just " 5") Nothing,
+    envLine su (Just "3.5") Nothing,
+    envLine su (Just "1000000000") Nothing,
+    "withFrameLimit 0: " ++ setupText (R.withFrameLimit 0 su),
+    "withFrameLimit -4: " ++ setupText (R.withFrameLimit (0 - 4) su),
+    "both kept by withMaxSprites: "
+      ++ setupText (R.withMaxSprites 9 (R.withLastFrame "k.png" (R.withFrameLimit 3 su)))
+  ]
+}
+
+fn main() -> IO () do {
+  vert <- shader spriteVertCode game_run_limit_sprite_vert_spv_size;
+  frag <- shader spriteFragCode game_run_limit_sprite_frag_spv_size;
+  cpath <- game_run_limit_png_path;
+  path <- peekCString cpath;
+  a <- play vert frag minimizedScript (R.withFrameLimit 5);
+  putStrLn (report "limit 5, minimized in rounds 2 and 3" a);
+  b <- play vert frag closeScript (\su => R.withLastFrame path (R.withFrameLimit 6 su));
+  putStrLn (report "limit 6, a request to close in round 2, last frame" b);
+  shown <- fileLines path;
+  mapM_ putStrLn shown;
+  _done <- removeFile cpath;
+  let bad = "/nonexistent-game-run-limit/last.png";
+  c <- play vert frag Nil (\su => R.withLastFrame bad (R.withFrameLimit 1 su));
+  putStrLn (report "limit 1, a path that cannot be written" c);
+  let wo = G.windowOptions "env" 70 50;
+  let base = R.setup (H.backend Nil H.settings) wo (Vk.options "env") vert frag;
+  mapM_ putStrLn (envLines base)
+}

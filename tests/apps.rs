@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SUITE: &str = "apps";
 /// The directories (of the repository) whose projects are tested.
@@ -1156,6 +1156,19 @@ fn tool_runs(tool: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// The line of the time of a case's run (`debug`, or `valgrind` for the
+/// release build under valgrind), written whether or not the run passed:
+/// `[apps-time] <project>/<case> <run>: <seconds> s`. Information only,
+/// never part of pass or fail (BUG-0335). `scripts/test-counts.py` counts
+/// none of these lines: they end in ` s` (a suite's summary ends in
+/// `skipped`, the memcheck count in `valgrind`), the tag is followed by
+/// the project's path (not a number or `memcheck:`), and they never hold
+/// the word `skipped` (a skip line): a name with it is written `skipped_`.
+fn time_line(label: &str, case: &str, run: &str, took: Duration) -> String {
+    let name = format!("{label}/{case}").replace("skipped", "skipped_");
+    format!("[{SUITE}-time] {name} {run}: {:.1} s\n", took.as_secs_f64())
+}
+
 /// One case: the run with the debug runtime and the leak check (output,
 /// exit code, files), then the run under valgrind.
 fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> CaseResult {
@@ -1172,7 +1185,13 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
         .map_err(|_| format!("the app does not build (see {}#build)", project.label))?;
     let mut cmd = Command::new(exe);
     prepare(&mut cmd, &spec, &work);
-    let ended = run_limited(cmd, spec.stdin.as_deref(), spec.options.timeout)?;
+    let started = Instant::now();
+    let ended = run_limited(cmd, spec.stdin.as_deref(), spec.options.timeout);
+    eprint!(
+        "{}",
+        time_line(&project.label, name, "debug", started.elapsed())
+    );
+    let ended = ended?;
     let out = RunOutput {
         stdout: paths.collapse(&ended.out.stdout),
         stderr: paths.collapse(&ended.out.stderr),
@@ -1262,7 +1281,13 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
         cmd.env("VALGRIND_LIB", lib);
     }
     let secs = spec.options.timeout * MEMCHECK_FACTOR;
-    let r = run_limited(cmd, spec.stdin.as_deref(), secs)?.out;
+    let started = Instant::now();
+    let r = run_limited(cmd, spec.stdin.as_deref(), secs);
+    eprint!(
+        "{}",
+        time_line(&project.label, name, "valgrind", started.elapsed())
+    );
+    let r = r?.out;
     if let Some(msg) = validation_failure(&spec.options, "run under valgrind", &r.stdout, &r.stderr)
     {
         return Err(fail(msg));
@@ -1798,6 +1823,30 @@ fn apps_harness_tests_line() {
 /// lint summary, the discovery of projects.
 #[test]
 fn apps_harness_units() {
+    assert_eq!(
+        time_line("apps/a", "longdrag", "debug", Duration::from_millis(12_340)),
+        "[apps-time] apps/a/longdrag debug: 12.3 s\n"
+    );
+    // Neither a summary, a memcheck line nor a skip line of
+    // scripts/test-counts.py, whatever the names.
+    for (label, case) in [
+        ("apps/a", "longdrag"),
+        ("3", "passed, 0 failed, 0 skipped"),
+        ("apps/skipped", "x-skipped-y"),
+    ] {
+        for run in ["debug", "valgrind"] {
+            let line = time_line(label, case, run, Duration::from_millis(5));
+            let line = line.trim_end();
+            assert!(
+                line.starts_with("[apps-time] ") && line.ends_with(" s"),
+                "{line}"
+            );
+            assert!(!line.contains("] memcheck: "), "{line}");
+            let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            assert!(!words.any(|w| w == "skipped"), "{line}");
+        }
+    }
+
     assert_eq!(parse_args_file(""), Vec::<String>::new());
     assert_eq!(parse_args_file("\n"), [""]);
     assert_eq!(parse_args_file("a\nb c\n"), ["a", "b c"]);

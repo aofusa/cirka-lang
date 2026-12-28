@@ -1,0 +1,109 @@
+-- requires: vulkan
+-- The order of a script's events (BUG-0335, 21-gui-input-audio.md §3.3):
+-- the script is not in the order of the frames. It begins with a cue of
+-- frame 4, has four cues for frame 0 (of frames 0, -3, -1 and 0, far
+-- apart: a frame before 0 is frame 0), two cues each for frames 2 and 4
+-- with others between them, and a loss that never comes due. Text input
+-- is turned on after frame 0, off after frame 2 and on again after frame
+-- 3. Each frame gives the events of its cues in the order of the script,
+-- a `TextInput` only while text input is on: the text of frames 0 and 3
+-- is not delivered. The loop stops at the request to close in frame 5.
+-- The expected output is written by hand from these rules.
+import Data.Borrow (Region);
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn eventText(e : G.Event) -> String {
+  match e {
+    G.KeyDown k _ _ _ => "KeyDown " ++ showInt k;
+    G.KeyUp k _ _ => "KeyUp " ++ showInt k;
+    G.TextInput text => "TextInput " ++ text;
+    G.FocusGained => "FocusGained";
+    G.FocusLost => "FocusLost";
+    G.CloseRequested => "CloseRequested";
+    _ => "another event";
+  }
+}
+
+fn script() -> List H.Cue {
+  H.At 4 (G.TextInput "d" :: G.KeyDown G.keySpace G.scanSpace G.modNone False :: Nil)
+    :: H.At 0 (G.TextInput "zero" :: G.KeyDown G.keyA G.scanA G.modNone False :: Nil)
+    :: H.FaultAt 100 H.LoseDevice
+    :: H.At 2 (G.TextInput "b1" :: Nil)
+    :: H.At (0 - 3) (G.KeyDown G.keyEscape G.scanEscape G.modNone False :: Nil)
+    :: H.At 1 (G.TextInput "a" :: Nil)
+    :: H.At 2 (G.KeyUp G.keyA G.scanA G.modNone :: G.TextInput "b2" :: Nil)
+    :: H.At (0 - 1) (G.FocusGained :: Nil)
+    :: H.At 3 (G.TextInput "c" :: Nil)
+    :: H.At 5 (G.CloseRequested :: Nil)
+    :: H.At 4 (G.TextInput "e" :: Nil)
+    :: H.At 0 (G.FocusLost :: Nil)
+    :: Nil
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+-- A frame is cleared and presented.
+fn clear[implicit s : _](x0 : Maybe (Vk.Frame s)) -> List (Vk.Step s) {
+  match x0 {
+    Just f => Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) Nil :: Nil;
+    Nothing => Nil;
+  }
+}
+
+fn label(n : Int, text : String) -> String { "frame " ++ showInt n ++ ": " ++ text }
+
+-- A line for each event of the frame, or `no events`.
+fn eventLines(n : Int, es : List G.Event) -> List String {
+  match es {
+    Nil => label n "no events" :: Nil;
+    _ :: _ => map (\e => label n (eventText e)) es;
+  }
+}
+
+-- Text input after frame `n`: on after frames 0 and 3, off after frame 2.
+fn switchText[implicit s : _](w : G.Window s, n : Int) -> Vk.VkIO s (List String) {
+  if (n == 2) { turn w n False } else if (n == 0 || n == 3) { turn w n True } else { pure Nil }
+}
+
+fn turn[implicit s : _](w : G.Window s, n : Int, on : Bool) -> Vk.VkIO s (List String) do {
+  G.setTextInput w on;
+  pure (label n (if (on) { "text input on" } else { "text input off" }) :: Nil)
+}
+
+fn control(es : List G.Event) -> G.Control {
+  if (foldl (\acc, e => acc || e == G.CloseRequested) False es) { G.Quit } else { G.Continue }
+}
+
+-- A round of the loop: the events, then the switch of text input.
+fn frame[implicit s : _](
+  w : G.Window s,
+  tick : G.Tick s,
+  lines : List String
+) -> Vk.VkIO s (List String, List (Vk.Step s), G.Control) {
+  match tick {
+    G.MkTick es mf n _ => do {
+      switched <- switchText w n;
+      pure (append lines (append (eventLines n es) switched), clear mf, control es)
+    };
+  }
+}
+
+fn run(erased s : Region, w : G.Window s, _g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  G.loop w Nil (frame w)
+}
+
+fn main() -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend script H.settings)
+      (G.windowOptions "gui_headless_order" 32 24)
+      (Vk.options "gui_headless_order")
+      run;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err _ => putStrLn "the window failed";
+  }
+}

@@ -1,0 +1,30 @@
+limit 5, minimized in rounds 2 and 3: frame frame none none frame frame frame; 5 updates in 7 rounds
+limit 6, a request to close in round 2, last frame: frame frame frame; 3 updates in 3 rounds
+png: 70 x 50
+the bytes of the reference's png: yes
+reference (10, 9): 0 0 0 255
+reference (11, 9): 255 255 255 255
+reference (18, 16): 255 255 255 255
+reference (19, 16): 0 0 0 255
+reference (18, 17): 0 0 0 255
+limit 1, a path that cannot be written: Vk (Invalid cannot write the last frame to /nonexistent-game-run-limit/last.png: cannot open /nonexistent-game-run-limit/last.png)
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG unset: limit none, file none
+CIRKA_GAME_FRAMES '180', CIRKA_GAME_PNG 'last.png': limit 180, file last.png
+CIRKA_GAME_FRAMES '+7', CIRKA_GAME_PNG unset: limit 7, file none
+CIRKA_GAME_FRAMES '999999999', CIRKA_GAME_PNG unset: limit 999999999, file none
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG 'only.png': limit none, file only.png
+CIRKA_GAME_FRAMES '0', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'
+CIRKA_GAME_FRAMES '-3', CIRKA_GAME_PNG 'last.png': CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '-3'
+CIRKA_GAME_FRAMES 'abc', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not 'abc'
+CIRKA_GAME_FRAMES '', CIRKA_GAME_PNG unset: limit none, file none
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG '': limit none, file none
+CIRKA_GAME_FRAMES '', CIRKA_GAME_PNG '': limit none, file none
+CIRKA_GAME_FRAMES ' ', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not ' '
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG ' ': limit none, file  
+CIRKA_GAME_FRAMES '12x', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '12x'
+CIRKA_GAME_FRAMES ' 5', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not ' 5'
+CIRKA_GAME_FRAMES '3.5', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '3.5'
+CIRKA_GAME_FRAMES '1000000000', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '1000000000'
+withFrameLimit 0: limit 1, file none
+withFrameLimit -4: limit 1, file none
+both kept by withMaxSprites: limit 3, file k.png

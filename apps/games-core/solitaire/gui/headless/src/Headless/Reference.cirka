@@ -1,0 +1,71 @@
+module Headless.Reference;
+
+-- The CPU's reference picture of the solitaire's first position, written as
+-- a PNG (22-games-2d.md §12.1.1, FEAT-0338): the scene of the deal of a
+-- seed and a draw, drawn by `Game.Test.render` at the scale 1 in a window
+-- of the logical size (320 x 272, the corner at (0, 0)). The GPU is not
+-- used. An unattended check of the window on a real machine compares the
+-- picture that the window's last frame wrote (`CIRKA_GAME_PNG`) with this
+-- one; the arguments default to the window app's, so none are needed there.
+import Game.Def as D;
+import Game.Scene as Sc;
+import Game.Test as T;
+import SolitaireGui.Args;
+import SolitaireGui.Art;
+import SolitaireGui.Layout;
+import SolitaireGui.Table;
+import Vulkan.Image as I;
+
+-- The picture of the deal of the seed, drawing `draw` cards.
+fn picture(seed : Int, draw : Int) -> Result String I.Picture {
+  match tableAtlas {
+    Err m => Err m;
+    Ok a => {
+      let d = seededGame draw;
+      let v = Sc.viewport (D.defResolution d) tableWidth tableHeight;
+      T.render a v (D.defView d (D.defInit d seed))
+    };
+  }
+}
+
+fn usageLine() -> IO Int do {
+  putStrLn "usage: solitaire-headless reference PATH [SEED [DRAW]] (DRAW is 1 or 3)";
+  pure 2
+}
+
+fn failed(m : String) -> IO Int do {
+  putStrLn m;
+  pure 1
+}
+
+-- `PATH [SEED [DRAW]]`: writes the picture of the position to `PATH` and
+-- prints `wrote PATH: W x H, seed S, draw D`; the exit code is 0, 1 when
+-- the picture cannot be made or the file cannot be written (the message is
+-- printed), 2 for the usage.
+fn reference(xs : List String) -> IO Int {
+  match xs {
+    Nil => usageLine;
+    path :: rest => match chosen rest {
+      Play seed draw => written path seed draw;
+      Usage => usageLine;
+    };
+  }
+}
+
+fn written(path : String, seed : Int, draw : Int) -> IO Int {
+  match picture seed draw {
+    Err m => failed m;
+    Ok pic => do {
+      w <- I.writeBytes path (I.png pic);
+      match w {
+        Err m => failed ("cannot write " ++ path ++ ": " ++ m);
+        Ok _ => do {
+          let size = showInt (I.pictureWidth pic) ++ " x " ++ showInt (I.pictureHeight pic);
+          let shown = ", seed " ++ showInt seed ++ ", draw " ++ showInt draw;
+          putStrLn ("wrote " ++ path ++ ": " ++ size ++ shown);
+          pure 0
+        };
+      }
+    };
+  }
+}

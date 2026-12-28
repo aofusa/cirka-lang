@@ -114,7 +114,8 @@ lavapipe がこの拡張を持たない場合、CI は飛ばしにせず失敗�
 ### 3.3 入力の注入
 
 - **注入は `Gui.Headless` だけの公開の API にする。** 実機の裏方には注入がない (OS の事象を偽る必要がない)。`Gui` の型 (`Event`) は共通なので、注入した事象は実機と同じ経路で利用者に届く。
-- 台本は純粋な値: `data Cue { At Int (List Event); FaultAt Int Fault; }`、`data Fault { LoseDevice; LoseSurface; }`。`At n es` はフレーム `n` の `events` に `es` を順に渡す (`events` を呼ばずに過ぎたフレームの分は、次の `events` が台本の順に渡す)。
+- 台本は純粋な値: `data Cue { At Int (List Event); FaultAt Int Fault; }`、`data Fault { LoseDevice; LoseSurface; }`。`At n es` はフレーム `n` の `events` に `es` を順に渡す。同じフレームの `At` は台本の順に渡し、0 より前のフレームの `At` はフレーム 0 が渡す。フレームは `events` ごとに 1 つずつ進む (§3.2) ので、`events` を呼ばずに過ぎるフレームはない。
+  実装 (BUG-0335): 窓を作るときに、`At` を鍵 max(n, 0) で安定に並べ (マージソート)、`FaultAt` は台本の順のまま別の列にする。`events` は並べた列の頭から期限の来た分だけを取り、故障の注入は故障の列だけを見る。1 フレームの費用は、そのフレームに届く事象の数と故障の数に比例する (台本の残りの全体をたどらない)。フレームの番号を変えるのは `events` の `n + 1` だけ (`advanceAudio` は音の装置だけを進める) なので、各フレームに届くのは鍵がそのフレームの番号に等しい `At` で、安定に並べた順は台本の順と同じになる。
   構成子は `Fault` ではなく `FaultAt` にする: 型と構成子の名前は同じ名前空間にあり、`Fault Int Fault` は E1103 になる (P4-4b)。
 - 裏方は `backend : List Cue -> Settings -> Backend` で作る。`settings` が既定 (`fps` 60・表示あり)、`withFps n` が `fps` を変え (1 未満は 1)、`noDisplay` が表示のない設定にする。ヘッドレスの画素の倍率は 1 で、題と全画面の設定は何もしない。
   大きさの変化 (`Resized w h`)・最小化 (`Minimized`、大きさ 0 × 0)・復帰 (`Restored`)・閉じる要求 (`CloseRequested`) も台本で起こせ、裏方の大きさを変えるので、スワップチェーンの作り直しと最小化の経路が CI で動く。
@@ -450,6 +451,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
 | `gui_headless_frames` | P4-4b | `Gui.loop` で 2D (スプライト) と 3D (メッシュ) をウィンドウに描き、フレームの番号と仮想の時刻、代表の画素を印字 |
 | `gui_headless_input` | P4-4b | 台本のキー (記号・物理・修飾・繰り返し)・文字・マウス (ボタン・移動・ホイール)・ゲームパッド (追加・ボタン・軸・取り外し)・大きさの変化・最小化と復帰・閉じる要求を、届いた順に印字。マウスの位置にスプライトを描き、その画素を確かめる |
 | `gui_headless_errors` | P4-4b | `noDisplay` の `NoWindowSystem`、`FaultAt` によるデバイスと面の喪失 (以後も誤り、漏れ 0)、実行中の大きさの変化。別のスレッドから使う試験は書けない (§5.2) |
+| `gui_headless_order` | BUG-0335 | 台本の順がフレームの順と違う台本: 後のフレームの事象が先に書かれ、フレーム 0 以下の事象が離れて 4 つあり、期限の来ない故障が間にある。`TextInput` のあるフレームの間で `setTextInput` を切り替える。フレームごとに届いた事象を印字する (各フレームで台本の順、0 以下はフレーム 0)。期待出力は手書き |
 | `gui_headless_stats` | P4-4e3 | `windowStats`・`windowPresentName`: 最初のフレーム (作り直し 0・描画先 2・FIFO)、大きさの変化 (1)、最小化 (2、フレームなし・方式は `none`)、最小化のまま (2)、復帰 (3、描画先は 2 のまま)。期待出力は手書き |
 | `vulkan_side_of` | P4-4e3 | `sideOf`・`chainSize` (BUG-0318): `currentExtent` が決まった面でも、源の幅か高さが 0 以下なら 0 × 0 (片方だけが 0 でも)。決まっていない面は源の大きさを限界に収める。`currentExtent` が 0 × 0 の面は 0 × 0。ヘッドレスの面は `currentExtent` を決めないので、判断だけを試す |
 | `gui_headless_long_loop` | P4-4b | `skip-backend: interp`、`CIRKA_STACK_SIZE=4M`。最小化のまま `loop` を 400000 回り回し、回りの数・フレームの数 (0)・最後の時刻を印字する (スタックが回りごとに伸びない) |
