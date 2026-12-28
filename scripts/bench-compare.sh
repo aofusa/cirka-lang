@@ -26,10 +26,14 @@
 #      bench/http-server is measured here: a loopback load of 16
 #      connections, requests/s in 6 rounds that alternate the order.
 #   4. Runs both executables once and compares exit code and stdout: a
-#      different one is reported, and the program is not timed.
+#      different one is reported, and the program is not timed. A program
+#      with bench/<name>/expect must print exactly that (a program whose
+#      output does not depend on its arguments). The lines that start with
+#      `bench: ` on its standard error go to the log (bench/sprites).
 #   5. Wall-clock: hyperfine with both executables in one invocation
 #      (--warmup 2, at least 10 runs), twice with the order reversed.
-#   6. Instructions: valgrind --tool=callgrind on each executable once, with
+#   6. Instructions (not for a program with bench/<name>/ir.skip, which
+#      opens the GPU): valgrind --tool=callgrind on each executable once, with
 #      args.small when the program has it (about 0.2 s natively, 100 to 300
 #      million instructions), under
 #      CIRKA_ALLOC=system (the default allocator's 64 GiB reservation fails
@@ -290,6 +294,20 @@ for label in "${labels[@]}"; do
         echo "the two trees print different output (arguments: $args)" > "$res/detail"
         continue
     fi
+    # bench/<name>/expect: the exact output of the program, for a program
+    # whose output does not depend on its arguments (bench/sprites).
+    if [ -f "bench/$name/expect" ] && ! cmp -s "bench/$name/expect" "$res/out.head"; then
+        echo mismatch > "$res/state"
+        echo "the output differs from bench/$name/expect (arguments: $args)" > "$res/detail"
+        continue
+    fi
+    # Lines `bench: ...` on a program's standard error are its own
+    # measurements (bench/sprites): they go to the log, tree by tree.
+    for t in base head; do
+        { grep '^bench: ' "$res/out.$t.err" || true; } | while IFS= read -r line; do
+            say "$label ($t): $line"
+        done
+    done
     echo ok > "$res/state"
     echo "$args" > "$res/args_wall"
     echo "${small:-$args}" > "$res/args_cg"
@@ -356,6 +374,13 @@ for label in "${labels[@]}"; do
     if [ "$SECONDS" -gt "$cg_deadline" ]; then
         echo "skipped" > "$res/cg"
         say "$label: callgrind skipped (budget)"
+        continue
+    fi
+    # bench/<name>/ir.skip: no callgrind run (a program that opens the GPU,
+    # whose count is the driver's start-up; bench/sprites).
+    if [ -f "bench/$(cat "$res/name")/ir.skip" ]; then
+        echo "skipped" > "$res/cg"
+        say "$label: callgrind skipped (ir.skip)"
         continue
     fi
     args=$(cat "$res/args_cg")

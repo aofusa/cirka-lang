@@ -1,0 +1,244 @@
+module Main;
+
+-- The sprite-count bench (22-games-2d.md §8 item 9, FEAT-0338 U1b): how
+-- long the program's own side of a frame takes when it draws 2000 and then
+-- 5000 sprites that all move every frame, so that nothing can be reused.
+-- Each frame turns a scene of `count` draws into sprites (`Game.Scene`)
+-- and puts them in a sprite batch with `Vulkan.setSprites`. The loop runs
+-- on the headless backend with an empty script (no cue for the backend to
+-- scan, no input) and ends by its own count: 120 frames of 2000 sprites,
+-- then 120 frames of 5000. No pass is drawn, so the draw and the wait for
+-- the display are not in the time; `setSprites` has its own copy and wait
+-- (it copies through a staging buffer and waits), which is in it.
+--
+-- Standard output is deterministic: a checksum of the sprites of the last
+-- frame of each size (bench/sprites/expect, from a Python model of the
+-- rules of `Game.Scene`, not from a run). The times go to standard error,
+-- in lines that start with `bench: ` (scripts/bench-compare.sh puts them
+-- in its log): the median, the p99 and the maximum, in microseconds, of
+-- the scene to sprites step, of `setSprites` and of both together, and the
+-- number of frames over a budget of 16667 microseconds (60 frames a
+-- second).
+import Data.Borrow (Region);
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Stats as St;
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (ePutStrLn);
+import Std.Process (exitWith);
+import Std.Time (monotonic);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- The logical picture, which is also the window: the scale is 1.
+fn picW() -> Int { 320 }
+
+fn picH() -> Int { 240 }
+
+-- Frames of each size, and the two sizes.
+fn framesPerSize() -> Int { 120 }
+
+fn smallCount() -> Int { 2000 }
+
+fn largeCount() -> Int { 5000 }
+
+-- The time of a frame at 60 frames a second, in microseconds.
+fn budgetUs() -> Int { 16667 }
+
+-- ---- the scene ----
+
+-- Four 8 x 8 pictures in a 16 x 16 atlas.
+fn rects() -> List Sc.Rect {
+  [Sc.MkRect 0 0 8 8, Sc.MkRect 8 0 8 8, Sc.MkRect 0 8 8 8, Sc.MkRect 8 8 8 8]
+}
+
+fn benchAtlas() -> Result String Sc.Atlas {
+  match I.picture 16 16 (\x, y => I.rgba (16 * x) (16 * y) 128 255) {
+    Err m => Err m;
+    Ok pic => Sc.atlas pic rects;
+  }
+}
+
+fn benchView() -> Sc.Viewport { Sc.viewport (Sc.resolution picW picH) picW picH }
+
+-- Draw `i` of frame `n`: picture `i mod 4` on layer `i mod 3`, at a place
+-- that moves with `n` (a draw is at most at (299, 219), so none is cut).
+fn drawAt(n : Int, i : Int) -> Sc.Draw {
+  Sc.onLayer (i % 3) (Sc.draw (i % 4) ((7 * i + 5 * n) % 300) ((13 * i + 3 * n) % 220))
+}
+
+fn sceneAt(n : Int, count : Int) -> Sc.Scene { Sc.MkScene (map (drawAt n) (range 0 (count - 1))) }
+
+-- Frames before `framesPerSize` have the small number of sprites.
+fn countAt(n : Int) -> Int { if (n < framesPerSize) { smallCount } else { largeCount } }
+
+-- ---- the times ----
+
+-- The microseconds of the scene to sprites step, of `setSprites` and of
+-- both.
+data Timing { MkTiming Int Int Int; }
+
+-- The three rings of one size.
+data Rec { MkRec St.Stats St.Stats St.Stats; }
+
+-- The rings of the small size and of the large size.
+data Bench { MkBench Rec Rec; }
+
+fn blank() -> Rec {
+  MkRec (St.stats framesPerSize) (St.stats framesPerSize) (St.stats framesPerSize)
+}
+
+fn micros(ns : Int) -> Int { ns / 1000 }
+
+fn addTiming(m : Timing, r : Rec) -> Rec {
+  match m {
+    MkTiming a b c => match r {
+      MkRec x y z => MkRec (St.addFrame a x) (St.addFrame b y) (St.addFrame c z);
+    };
+  }
+}
+
+fn record(n : Int, m : Timing, bn : Bench) -> Bench {
+  match bn {
+    MkBench r0 r1 => if (n < framesPerSize) {
+      MkBench (addTiming m r0) r1
+    } else {
+      MkBench r0 (addTiming m r1)
+    };
+  }
+}
+
+-- ---- the loop ----
+
+-- One frame's own work: the sprites of the scene, then `setSprites`, each
+-- timed by the clock.
+fn measured[implicit s : _](
+  clock : IO Int,
+  a : Sc.Atlas,
+  g : Vk.Gpu s,
+  b : Vk.SpriteBatch s,
+  n : Int
+) -> Vk.VkIO s Timing do {
+  t0 <- Vk.io clock;
+  let sp = Sc.sprites a benchView (sceneAt n (countAt n));
+  t1 <- Vk.io clock;
+  Vk.setSprites g b sp;
+  t2 <- Vk.io clock;
+  pure (MkTiming (micros (t1 - t0)) (micros (t2 - t1)) (micros (t2 - t0)))
+}
+
+fn control(n : Int) -> G.Control { if (n >= 2 * framesPerSize - 1) { G.Quit } else { G.Continue } }
+
+-- A round: frame `n` fills batch `n mod 2` (two frames are in flight in
+-- `Game.Run`, which does the same), and no step is returned.
+fn tickOf[implicit s : _](
+  clock : IO Int,
+  a : Sc.Atlas,
+  g : Vk.Gpu s,
+  b0 : Vk.SpriteBatch s,
+  b1 : Vk.SpriteBatch s,
+  t : G.Tick s,
+  bn : Bench
+) -> Vk.VkIO s (Bench, List (Vk.Step s), G.Control) do {
+  let n = G.tickNumber t;
+  let b = if (n % 2 == 0) { b0 } else { b1 };
+  m <- measured clock a g b n;
+  pure (record n m bn, Nil, control n)
+}
+
+fn inWindow(
+  clock : IO Int,
+  a : Sc.Atlas,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s Bench do {
+  b0 <- Vk.spriteBatch g largeCount;
+  b1 <- Vk.spriteBatch g largeCount;
+  G.loop w (MkBench blank blank) (tickOf clock a g b0 b1)
+}
+
+-- ---- the checksum ----
+
+-- A 32-bit FNV-1a step over the low 16 bits of `w`: `acc` stays below
+-- 2^32 and the product below 2^56.
+fn mix(acc : Int, w : Int) -> Int { (primXorInt acc (primAndInt w 65535) * 16777619) % 4294967296 }
+
+fn mixAll(acc : Int, ws : List Int) -> Int { foldl mix acc ws }
+
+-- A texture coordinate in 256ths (the atlas is 16 wide, so they are exact).
+fn texelOf(f : Float) -> Int { truncate (f *. 256.0) }
+
+-- The position, the size, the texture coordinates and the color word.
+fn spriteHash(acc : Int, sp : Vk.Sprite) -> Int {
+  match sp {
+    Vk.MkSprite x y w h u0 v0 u1 v1 c => {
+      let geometry = mixAll acc [truncate x, truncate y, truncate w, truncate h];
+      mixAll geometry [texelOf u0, texelOf v0, texelOf u1, texelOf v1, I.rgbaWord c]
+    };
+  }
+}
+
+fn checksum(sps : List Vk.Sprite) -> Int { foldl spriteHash 2166136261 sps }
+
+fn checksumLine(a : Sc.Atlas, count : Int, frame : Int) -> String {
+  let sps = Sc.sprites a benchView (sceneAt frame count);
+  let lead = "sprites " ++ showInt count ++ ": frames " ++ showInt framesPerSize;
+  lead ++ ", checksum " ++ showInt (checksum sps)
+}
+
+-- ---- the report ----
+
+fn timingLine(count : Int, what : String, st : St.Stats) -> String {
+  match St.summary budgetUs st {
+    St.MkSummary med p99 mx late _ _ => {
+      let lead = "bench: sprites " ++ showInt count ++ ", " ++ what ++ " (us): ";
+      let nums = "median " ++ showInt med ++ ", p99 " ++ showInt p99 ++ ", max " ++ showInt mx;
+      lead ++ nums ++ ", frames over " ++ showInt budgetUs ++ ": " ++ showInt late
+    };
+  }
+}
+
+fn timingLines(count : Int, r : Rec) -> IO () {
+  match r {
+    MkRec a b c => do {
+      ePutStrLn (timingLine count "scene to sprites" a);
+      ePutStrLn (timingLine count "setSprites" b);
+      ePutStrLn (timingLine count "scene to sprites and setSprites" c)
+    };
+  }
+}
+
+fn finish(a : Sc.Atlas, r : Result G.GuiError Bench) -> IO () {
+  match r {
+    Err e => do {
+      ePutStrLn (R.errorText e);
+      exitWith 1
+    };
+    Ok (MkBench r0 r1) => do {
+      putStrLn (checksumLine a smallCount (framesPerSize - 1));
+      putStrLn (checksumLine a largeCount (2 * framesPerSize - 1));
+      timingLines smallCount r0;
+      timingLines largeCount r1
+    };
+  }
+}
+
+fn main(clk : Cap Clock) -> IO () do {
+  match benchAtlas {
+    Err m => do {
+      ePutStrLn m;
+      exitWith 1
+    };
+    Ok a => do {
+      r <-
+        G.withWindow
+          (H.backend Nil H.settings)
+          (G.windowOptions "bench-sprites" picW picH)
+          (Vk.MkOptions "bench-sprites" False)
+          (\s, w, g => inWindow (monotonic clk) a s w g);
+      finish a r
+    };
+  }
+}
