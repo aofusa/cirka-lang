@@ -452,7 +452,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 ### 10.1 ファイルとトリガー
 
 - 新しい `.github/workflows/release.yml`。**既存の `ci.yml` は変えない** (`ci/**` のブランチだけで動く)。
-- `on: push: tags: ["cirkalang-v*"]`。最初のジョブ `plan` が、タグが `^cirkalang-v0\.[0-9]+\.[0-9]+$` に合い (**`0.x.y` のすべてを受け、1 以上の版は拒む**)、版 (`cirkalang-v` を除いた部分) が `Cargo.toml` のワークスペースの版 (`-dev` なし) と **`CHANGELOG.md` の節** と一致することを確かめる。合わなければ止める。
+- `on: push: tags: ["cirkalang-v*"]`。最初のジョブ `plan` が、タグが `^cirkalang-v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$` に合い (先頭の 0 は拒む) (**`0.x.y` のすべてを受け、1 以上の版は拒む**)、版 (`cirkalang-v` を除いた部分) が `Cargo.toml` のワークスペースの版 (`-dev` なし) と **`CHANGELOG.md` の節** と一致することを確かめる。合わなければ止める。
 - `on: workflow_dispatch` (入力 `dry_run`、既定 true): 同じ流れを、公開のジョブを除いて動かす。ワークフローの試験にだけ使う。**公開のジョブは `push` のタグのときだけ動く。**
 - `concurrency: release-${{ github.ref }}` (中止しない)。
 
