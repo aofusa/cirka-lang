@@ -1,0 +1,420 @@
+module DungeonGui.Art;
+
+-- The pictures of the roguelike, drawn for it as rows of text
+-- (`Game.Art`), their colours and their atlas (22-games-2d.md §12.1.3,
+-- FEAT-0341). Every pixel is opaque or wholly transparent and every
+-- colour has the alpha 255, so no pixel is blended. The pictures, in the
+-- order of the atlas (`packAtlas 480`): the 95 glyphs of `Game.Font` (0 to
+-- 94), the tiles (95 to 99: rock, room floor, corridor, stairs, the
+-- Lantern Heart), the hero (100), the monsters (101 to 105, the core's
+-- kinds 0 to 4) and the items (106 to 113, the core's items 0 to 7), all
+-- 8 x 8, and the banner of a finished game (114, 352 x 40).
+--
+-- The tiles fill all 64 pixels, so the colour of a remembered tile
+-- darkens them without holes: the rock is a wall of laid stones, the
+-- floors are dotted ground, the stairs are four steps that narrow to the
+-- lower right and the heart is a hanging lantern. The hero, the monsters
+-- and the items have a transparent ground, so the tile shows around them:
+-- the hero is a hooded figure holding a candle; the slug has two horns,
+-- the rat a pink tail, the moth wide wings, the crab claws and legs, the
+-- wraith a lamp inside it. The banner is rows of one character made by a
+-- function.
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+-- The picture of the core's tile `t`: 0 rock, 1 room floor, 2 corridor,
+-- 3 stairs, 4 the Lantern Heart.
+fn tilePicture(t : Int) -> Int { 95 + t }
+
+fn heroPicture() -> Int { 100 }
+
+-- The picture of the core's monster kind `k` (0 to 4).
+fn monsterPicture(k : Int) -> Int { 101 + k }
+
+-- The picture of the core's item `k` (0 to 7).
+fn itemPicture(k : Int) -> Int { 106 + k }
+
+fn bannerPicture() -> Int { 114 }
+
+-- ---- the colours of the scene (tints) ----
+
+fn grey() -> I.Rgba { I.rgba 136 136 136 255 }
+
+fn yellow() -> I.Rgba { I.rgba 255 224 96 255 }
+
+fn red() -> I.Rgba { I.rgba 224 72 64 255 }
+
+-- The words of hunger: `Fed`, `Hungry` and `Weak` (`Starving` is red).
+fn fedColour() -> I.Rgba { I.rgba 144 208 120 255 }
+
+fn hungryColour() -> I.Rgba { I.rgba 232 200 96 255 }
+
+fn weakColour() -> I.Rgba { I.rgba 232 144 64 255 }
+
+-- A tile remembered but not in view.
+fn rememberedColour() -> I.Rgba { I.rgba 160 160 176 255 }
+
+-- ---- the palettes (`.` and any other character are transparent) ----
+
+-- `m` the mortar, `s` the stones.
+fn wallPalette() -> Art.Palette {
+  Art.palette [('m', I.rgba 56 52 64 255), ('s', I.rgba 112 108 124 255)]
+}
+
+-- `g` the ground and `d` its dots (also the ground of the stairs and the
+-- heart).
+fn floorPalette() -> Art.Palette {
+  Art.palette [('g', I.rgba 44 40 48 255), ('d', I.rgba 76 70 82 255)]
+}
+
+-- `c` the ground and `e` its dots.
+fn corridorPalette() -> Art.Palette {
+  Art.palette [('c', I.rgba 58 50 40 255), ('e', I.rgba 90 78 60 255)]
+}
+
+-- `l` the light and `k` the dark of a step.
+fn stairsPalette() -> Art.Palette {
+  let steps = [('l', I.rgba 176 168 148 255), ('k', I.rgba 96 90 80 255)];
+  Art.palette (('g', I.rgba 44 40 48 255) :: steps)
+}
+
+-- `f` the frame, `h` the glass and `c` the core of the flame.
+fn heartPalette() -> Art.Palette {
+  let lamp = [('h', I.rgba 255 208 96 255), ('c', I.rgba 255 248 200 255)];
+  Art.palette (('g', I.rgba 44 40 48 255) :: ('f', I.rgba 120 88 40 255) :: lamp)
+}
+
+-- `b` the hood and the cloak, `f` the face, `w` the candle, `y` its flame.
+fn heroPalette() -> Art.Palette {
+  let candle = [('w', I.rgba 240 236 220 255), ('y', I.rgba 255 224 96 255)];
+  Art.palette (('b', I.rgba 72 120 200 255) :: ('f', I.rgba 232 196 160 255) :: candle)
+}
+
+-- Two colours of a picture: `a` and `b`.
+fn twoColours(a : (Char, I.Rgba), b : (Char, I.Rgba)) -> Art.Palette { Art.palette [a, b] }
+
+fn slugPalette() -> Art.Palette {
+  twoColours ('g', I.rgba 96 168 72 255) ('h', I.rgba 40 88 32 255)
+}
+
+fn ratPalette() -> Art.Palette {
+  twoColours ('r', I.rgba 150 146 140 255) ('t', I.rgba 208 140 140 255)
+}
+
+fn mothPalette() -> Art.Palette {
+  twoColours ('w', I.rgba 148 112 196 255) ('b', I.rgba 72 56 96 255)
+}
+
+fn crabPalette() -> Art.Palette {
+  twoColours ('c', I.rgba 228 220 196 255) ('s', I.rgba 150 140 120 255)
+}
+
+fn wraithPalette() -> Art.Palette {
+  twoColours ('p', I.rgba 176 220 236 255) ('l', I.rgba 255 240 160 255)
+}
+
+fn breadPalette() -> Art.Palette {
+  twoColours ('c', I.rgba 176 112 48 255) ('l', I.rgba 224 176 104 255)
+}
+
+-- `b` the bottle, `r` the tonic, `k` the cork.
+fn tonicPalette() -> Art.Palette {
+  let cork = ('k', I.rgba 140 100 60 255);
+  Art.palette [('b', I.rgba 170 200 220 255), ('r', I.rgba 208 48 64 255), cork]
+}
+
+fn daggerPalette() -> Art.Palette {
+  twoColours ('w', I.rgba 236 236 228 255) ('h', I.rgba 120 84 48 255)
+}
+
+fn hammerPalette() -> Art.Palette {
+  twoColours ('a', I.rgba 180 150 70 255) ('h', I.rgba 120 84 48 255)
+}
+
+fn coatPalette() -> Art.Palette {
+  twoColours ('c', I.rgba 120 72 120 255) ('s', I.rgba 180 130 180 255)
+}
+
+fn platePalette() -> Art.Palette {
+  twoColours ('p', I.rgba 176 184 196 255) ('r', I.rgba 96 100 112 255)
+}
+
+fn chartPalette() -> Art.Palette {
+  twoColours ('p', I.rgba 232 216 168 255) ('l', I.rgba 96 72 48 255)
+}
+
+fn bellPalette() -> Art.Palette {
+  twoColours ('b', I.rgba 212 180 80 255) ('k', I.rgba 120 96 40 255)
+}
+
+-- `#` the banner's edge, `o` its inside.
+fn bannerPalette() -> Art.Palette {
+  twoColours ('#', I.rgba 200 160 72 255) ('o', I.rgba 24 20 48 255)
+}
+
+-- ---- the tiles (95 to 99) ----
+
+fn wallRows() -> List String {
+  ["sssmssss", "sssmssss", "sssmssss", "mmmmmmmm", "sssssssm", "sssssssm", "sssssssm", "mmmmmmmm"]
+}
+
+fn floorRows() -> List String {
+  ["gggggggg", "gdgggggg", "ggggggdg", "gggggggg", "gggdgggg", "gggggggg", "gggggdgg", "dggggggg"]
+}
+
+fn corridorRows() -> List String {
+  ["cccccccc", "cceccccc", "cccccecc", "cccccccc", "eccccccc", "cccceccc", "cccccccc", "ccccccec"]
+}
+
+fn stairsRows() -> List String {
+  ["llllllll", "kkkkkkkk", "ggllllll", "ggkkkkkk", "ggggllll", "ggggkkkk", "ggggggll", "ggggggkk"]
+}
+
+fn heartRows() -> List String {
+  ["gggffggg", "ggffffgg", "gfhhhhfg", "gfhcchfg", "gfhcchfg", "gfhhhhfg", "ggffffgg", "gggggggg"]
+}
+
+-- ---- the hero (100) ----
+
+fn heroRows() -> List String {
+  ["..bbb...", ".bbbbb.y", ".bfffb.w", ".bfffb.w", "bbbbbbbw", "bbbbbb..", ".bbbbb..", ".bb.bb.."]
+}
+
+-- ---- the monsters (101 to 105) ----
+
+fn slugRows() -> List String {
+  ["........", "........", "h.h.....", ".gg.....", "gggg....", "gggggg..", ".ggggggg", "........"]
+}
+
+fn ratRows() -> List String {
+  ["........", ".r......", "rrr.....", "rrrrrr..", ".rrrrrr.", "..r..r.t", "......t.", "........"]
+}
+
+fn mothRows() -> List String {
+  ["..b.b...", "ww.b.ww.", "wwwbwww.", "wwwbwww.", ".wwbww..", ".w.b.w..", "...b....", "........"]
+}
+
+fn crabRows() -> List String {
+  ["........", "c......c", "cc....cc", ".cccccc.", "cccccccc", ".sccccs.", "s.s..s.s", "........"]
+}
+
+fn wraithRows() -> List String {
+  ["..pppp..", ".pppppp.", ".p.pp.p.", ".pppppp.", "pppllppp", "pppllppp", ".pppppp.", "p.p..p.p"]
+}
+
+-- ---- the items (106 to 113) ----
+
+fn breadRows() -> List String {
+  ["........", "........", "..cccc..", ".cllllc.", "clclclcc", "cccccccc", "........", "........"]
+}
+
+fn tonicRows() -> List String {
+  ["...kk...", "...kk...", "...bb...", "..bbbb..", ".brrrrb.", ".brrrrb.", ".brrrrb.", "..bbbb.."]
+}
+
+fn daggerRows() -> List String {
+  ["......ww", ".....ww.", "....ww..", ".h.ww...", "..hw....", "..hh....", ".h..h...", "h......."]
+}
+
+fn hammerRows() -> List String {
+  ["..aaa...", ".aaaaa..", ".aaaaa..", "...h....", "...h....", "...h....", "...h....", "...h...."]
+}
+
+fn coatRows() -> List String {
+  ["........", ".cc..cc.", "ccccsccc", "c.ccsc.c", "..ccsc..", "..ccsc..", "..ccsc..", "........"]
+}
+
+fn plateRows() -> List String {
+  ["........", ".pppppp.", ".rppppr.", ".pppppp.", ".pppppp.", ".rppppr.", "..pppp..", "........"]
+}
+
+fn chartRows() -> List String {
+  ["........", "pppppppp", "plpppppp", "ppllpppp", "pppplllp", "pppppplp", "pppppppp", "........"]
+}
+
+fn bellRows() -> List String {
+  ["...bb...", "..bbbb..", "..bbbb..", ".bbbbbb.", ".bbbbbb.", "bbbbbbbb", "...kk...", "........"]
+}
+
+-- ---- the banner (114): rows of one character ----
+
+-- `n` copies of a row.
+fn rowsOf(n : Int, row : String) -> List String {
+  if (n <= 0) {
+    Nil
+  } else {
+    row :: rowsOf (n - 1) row
+  }
+}
+
+-- The banner (352 x 40): an edge of 2 pixels around its inside.
+fn bannerRows() -> List String {
+  let edge = rowsOf 2 (S.replicate 352 "#");
+  let inside = rowsOf 36 ("##" ++ S.replicate 348 "o" ++ "##");
+  concat [edge, inside, edge]
+}
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The tiles, in the order of their numbers.
+fn tilePictures() -> List (Result String I.Picture) {
+  [
+    Art.art wallPalette wallRows,
+    Art.art floorPalette floorRows,
+    Art.art corridorPalette corridorRows,
+    Art.art stairsPalette stairsRows,
+    Art.art heartPalette heartRows
+  ]
+}
+
+-- The hero and the monsters, in the order of their numbers.
+fn figurePictures() -> List (Result String I.Picture) {
+  [
+    Art.art heroPalette heroRows,
+    Art.art slugPalette slugRows,
+    Art.art ratPalette ratRows,
+    Art.art mothPalette mothRows,
+    Art.art crabPalette crabRows,
+    Art.art wraithPalette wraithRows
+  ]
+}
+
+-- The items, in the order of their numbers.
+fn itemPictures() -> List (Result String I.Picture) {
+  [
+    Art.art breadPalette breadRows,
+    Art.art tonicPalette tonicRows,
+    Art.art daggerPalette daggerRows,
+    Art.art hammerPalette hammerRows,
+    Art.art coatPalette coatRows,
+    Art.art platePalette plateRows,
+    Art.art chartPalette chartRows,
+    Art.art bellPalette bellRows
+  ]
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn gamePictures() -> List (Result String I.Picture) {
+  let banner = Art.art bannerPalette bannerRows;
+  concat [tilePictures, figurePictures, itemPictures, [banner]]
+}
+
+-- The atlas of the game: `Game.Art.packAtlas 480` of the glyphs and the
+-- pictures above.
+fn dungeonAtlas() -> Result String Sc.Atlas {
+  allOk gamePictures >>= \pics => Art.packAtlas 480 (append Font.glyphs pics)
+}
+
+tests {
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  fn pixelOf(r : Result String I.Picture, x : Int, y : Int) -> Maybe I.Rgba {
+    match r {
+      Ok pic => I.pixel pic x y;
+      Err _ => Nothing;
+    }
+  }
+
+  fn alphaOf(w : Int) -> Int {
+    match I.wordRgba w {
+      I.MkRgba _ _ _ a => a;
+    }
+  }
+
+  -- The alphas of the pixels of a picture (none for an error).
+  fn alphas(r : Result String I.Picture) -> List Int {
+    match r {
+      Ok pic => map alphaOf (I.pictureWords pic);
+      Err _ => Nil;
+    }
+  }
+
+  fn colour(r : Int, g : Int, b : Int) -> Maybe I.Rgba { Just (I.rgba r g b 255) }
+
+  test "the pictures and their sizes, in the order of the numbers" do {
+    let sizes = map sizeOf gamePictures;
+    assertEqInt (length sizes) 20;
+    assertEqInt (length (filter (\s => s == (8, 8)) sizes)) 19;
+    assert (sizeOf (Art.art bannerPalette bannerRows) == (352, 40)) "the banner"
+  }
+
+  test "the atlas is 480 x 58: 53 glyphs a shelf, the banner at (72, 18)" {
+    -- `packAtlas 480` (22 §12.1.3): a picture of 8 takes 9 pixels, so a
+    -- shelf has floor((480 + 1) / 9) = 53: the glyphs 0 to 52 at y = 0,
+    -- the glyphs 53 to 94 and the pictures 95 to 105 at y = 9 (95 at x =
+    -- 42 * 9 = 378), the items and the banner at y = 18 (113 at x = 63,
+    -- the banner at 72, which ends at 72 + 352 = 424 and at y = 58).
+    match dungeonAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 115;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 480;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 58;
+        assert (rectOf a 52 == Sc.MkRect 468 0 8 8) "the last glyph of the first shelf";
+        assert (rectOf a 53 == Sc.MkRect 0 9 8 8) "the first glyph of the second shelf";
+        assert (rectOf a 94 == Sc.MkRect 369 9 8 8) "the last glyph";
+        assert (rectOf a 95 == Sc.MkRect 378 9 8 8) "the rock";
+        assert (rectOf a 100 == Sc.MkRect 423 9 8 8) "the hero";
+        assert (rectOf a 105 == Sc.MkRect 468 9 8 8) "the wraith";
+        assert (rectOf a 106 == Sc.MkRect 0 18 8 8) "the bread";
+        assert (rectOf a 113 == Sc.MkRect 63 18 8 8) "the bell";
+        assert (rectOf a 114 == Sc.MkRect 72 18 352 40) "the banner"
+      };
+    }
+  }
+
+  test "every pixel of a tile is opaque" do {
+    let opaque = concatMap alphas tilePictures;
+    assertEqInt (length opaque) 320;
+    assertEqInt (length (filter (\a => a /= 255) opaque)) 0
+  }
+
+  test "the hero, the monsters and the items are opaque or wholly clear" do {
+    let pixels = concatMap alphas (append figurePictures itemPictures);
+    assertEqInt (length pixels) 896;
+    assertEqInt (length (filter (\a => a /= 255 && a /= 0) pixels)) 0;
+    assert (length (filter (\a => a == 0) pixels) > 0) "a clear ground"
+  }
+
+  test "the colours of a few pixels" do {
+    let banner = Art.art bannerPalette bannerRows;
+    assert (pixelOf (Art.art wallPalette wallRows) 3 0 == colour 56 52 64) "the mortar";
+    assert (pixelOf (Art.art wallPalette wallRows) 0 0 == colour 112 108 124) "a stone";
+    assert (pixelOf (Art.art heartPalette heartRows) 3 3 == colour 255 248 200) "the core";
+    assert (pixelOf (Art.art heroPalette heroRows) 2 2 == colour 232 196 160) "the face";
+    assert (pixelOf (Art.art heroPalette heroRows) 0 0 == Just (I.rgba 0 0 0 0)) "clear";
+    assert (pixelOf banner 1 1 == colour 200 160 72) "the banner's edge";
+    assert (pixelOf banner 2 2 == colour 24 20 48) "the banner's inside";
+    assert (pixelOf banner 349 37 == colour 24 20 48) "the inside's last pixel";
+    assert (pixelOf banner 350 37 == colour 200 160 72) "the right edge"
+  }
+}
