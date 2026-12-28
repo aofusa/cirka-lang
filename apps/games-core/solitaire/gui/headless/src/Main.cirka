@@ -19,7 +19,7 @@ import SolitaireGui.Art;
 import SolitaireGui.Layout;
 import SolitaireGui.Table;
 import Std.Env (args);
-import Std.IO (errorCode, getLine);
+import Std.IO (getLine);
 import Std.Process (exitWith);
 import Vulkan as Vk;
 
@@ -57,23 +57,11 @@ fn pictureOf(d : Sc.Draw) -> Int {
 
 fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
 
-fn errorText(e : G.GuiError) -> String {
-  match e {
-    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
-    G.DeviceLost what => "DeviceLost " ++ what;
-    G.SurfaceLost what => "SurfaceLost " ++ what;
-    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
-    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
-    G.AudioFailed m => "AudioFailed " ++ m;
-    G.Invalid m => "Invalid " ++ m;
-  }
-}
-
 -- The lines and the summary; the exit code.
 fn report(r : Result G.GuiError (Table, Tally)) -> IO Int {
   match r {
     Err e => do {
-      putStrLn (errorText e);
+      putStrLn (R.errorText e);
       pure 1
     };
     Ok (t, MkTally frames _ ls banner) => do {

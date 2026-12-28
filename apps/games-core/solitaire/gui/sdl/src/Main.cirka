@@ -14,7 +14,7 @@ import SolitaireGui.Art;
 import SolitaireGui.Layout;
 import SolitaireGui.Table;
 import Std.Env (args);
-import Std.IO (ePutStrLn, errorCode);
+import Std.IO (ePutStrLn);
 import Std.Process (exitWith);
 import Vulkan as Vk;
 
@@ -42,24 +42,12 @@ fn chosen(xs : List String) -> Choice {
   }
 }
 
-fn errorText(e : G.GuiError) -> String {
-  match e {
-    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
-    G.DeviceLost what => "DeviceLost " ++ what;
-    G.SurfaceLost what => "SurfaceLost " ++ what;
-    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
-    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
-    G.AudioFailed m => "AudioFailed " ++ m;
-    G.Invalid m => "Invalid " ++ m;
-  }
-}
-
 -- The exit code of the game's end.
 fn ended(r : Result G.GuiError Table) -> IO Int {
   match r {
     Ok _ => pure 0;
     Err e => do {
-      ePutStrLn (errorText e);
+      ePutStrLn (R.errorText e);
       pure 1
     };
   }

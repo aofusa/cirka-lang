@@ -14,6 +14,7 @@ import Game.Def as D;
 import Game.Input as In;
 import Game.Scene as Sc;
 import Gui as G;
+import Std.IO (errorCode);
 import Vulkan as Vk;
 import Vulkan.Image as I;
 
@@ -118,6 +119,20 @@ fn runWith[implicit st : Type, implicit r : Type](
 ) -> IO (Result G.GuiError (st, r)) {
   match su {
     MkSetup b wo o _ _ _ => G.withWindow b wo o (shell su a d (D.defInit d seed) z note);
+  }
+}
+
+-- The error of a run as one line of text, for a program to print (the
+-- name of the constructor and what it holds).
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
   }
 }
 
