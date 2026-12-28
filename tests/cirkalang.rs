@@ -4741,8 +4741,11 @@ fn gui_sdl_sample_shaders_match_glslc() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !runs {
+        // A `skipped` line: CI's Counts step forbids a skip that names
+        // glslc, so there the words are always compared.
         eprintln!(
-            "{glslc} (CIRKA_GLSLC) cannot run: the SPIR-V words of the samples are not checked"
+            "skipped: {glslc} (CIRKA_GLSLC) cannot run, so the SPIR-V words of the samples and \
+             of Game.Shaders are not compared with its output"
         );
         return;
     }
