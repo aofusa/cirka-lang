@@ -758,7 +758,26 @@ private fn fixedWithSound[implicit st : Type, implicit r : Type](
   (au, res) <-
     G.withWindowAudio (setupBackend su) (setupWindow su) (setupOptions su) au (soundShell su pl);
   G.closeAudio au;
-  pure res
+  freeResult res
+}
+
+-- The game's result comes out of the window in `Ur` (`soundShell`): a part
+-- of a linear pair is linear, and `pure` takes its argument many times, so
+-- it cannot take `res` as it is (E0303). `MkUr`'s field is `many`, and the
+-- error holds no resource (strings and numbers), so both may be given on.
+private fn freeResult[implicit a : Type](
+  lin x0 : Result G.GuiError (Ur a)
+) -> IO (Result G.GuiError a) {
+  match x0 {
+    Ok u => freeOk u;
+    Err e => pure (Err e);
+  }
+}
+
+private fn freeOk[implicit a : Type](lin x0 : Ur a) -> IO (Result G.GuiError a) {
+  match x0 {
+    MkUr v => pure (Ok v);
+  }
 }
 
 private fn quietShell[implicit st : Type, implicit r : Type](
@@ -778,8 +797,8 @@ private fn soundShell[implicit st : Type, implicit r : Type](
   w : G.Window s,
   g : Vk.Gpu s,
   sd : G.Sound s
-) -> Vk.VkIO s (st, r) {
-  fixedShell su pl w g (Just sd)
+) -> Vk.VkIO s (Ur (st, r)) {
+  fmap (\x => MkUr x) (fixedShell su pl w g (Just sd))
 }
 
 -- The parts of a fixed loop that do not change: the GPU, the kit, the
