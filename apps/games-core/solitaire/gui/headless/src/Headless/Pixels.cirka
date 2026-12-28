@@ -31,9 +31,12 @@ import Vulkan.Image as I;
 -- it, 4 pixels a back and 10 a face.
 fn pile() -> Sc.Scene {
   Sc.MkScene
-    (concatMap
-      laidDraws
-      [MkLaid 0 False 4 4, MkLaid 1 False 4 8, MkLaid 34 True 4 12, MkLaid 46 True 4 22])
+    (concatMap laidDraws [
+      MkLaid 0 False 4 4,
+      MkLaid 1 False 4 8,
+      MkLaid 34 True 4 12,
+      MkLaid 46 True 4 22
+    ])
 }
 
 -- The king of clubs (card 12) at (2, 2), and on it the queen of hearts
@@ -138,39 +141,27 @@ fn cases() -> List Case {
   let pileView = Sc.viewport (Sc.resolution 40 70) 44 74;
   let dragView = Sc.viewport (Sc.resolution 48 80) 50 82;
   let winView = Sc.viewport (Sc.resolution 120 32) 124 36;
-  MkCase
-    "pile, 44x74"
-    pileView
-    pile
-    [
-      MkProbe "the back's corner, clear" 6 6,
-      MkProbe "the back's edge" 7 6,
-      MkProbe "the 9, red ink" 9 16,
-      MkProbe "the nine's paper" 22 15,
-      MkProbe "the eight's large spade, black ink" 21 50,
-      MkProbe "left bar" 1 30
+  MkCase "pile, 44x74" pileView pile [
+    MkProbe "the back's corner, clear" 6 6,
+    MkProbe "the back's edge" 7 6,
+    MkProbe "the 9, red ink" 9 16,
+    MkProbe "the nine's paper" 22 15,
+    MkProbe "the eight's large spade, black ink" 21 50,
+    MkProbe "left bar" 1 30
+  ]
+    :: MkCase "drag, 50x82" dragView dragOver [
+      MkProbe "the queen's edge over the king" 11 31,
+      MkProbe "the king's paper" 6 31,
+      MkProbe "the J, black ink" 15 33,
+      MkProbe "the queen's small heart, red ink" 35 24,
+      MkProbe "bottom bar" 20 81
     ]
-    :: MkCase
-      "drag, 50x82"
-      dragView
-      dragOver
-      [
-        MkProbe "the queen's edge over the king" 11 31,
-        MkProbe "the king's paper" 6 31,
-        MkProbe "the J, black ink" 15 33,
-        MkProbe "the queen's small heart, red ink" 35 24,
-        MkProbe "bottom bar" 20 81
-      ]
-    :: MkCase
-      "win, 124x36"
-      winView
-      winning
-      [
-        MkProbe "the banner's edge" 2 6,
-        MkProbe "the banner's inside" 52 10,
-        MkProbe "the 7, white ink" 71 14,
-        MkProbe "right bar" 122 20
-      ]
+    :: MkCase "win, 124x36" winView winning [
+      MkProbe "the banner's edge" 2 6,
+      MkProbe "the banner's inside" 52 10,
+      MkProbe "the 7, white ink" 71 14,
+      MkProbe "right bar" 122 20
+    ]
     :: Nil
 }
 

@@ -214,12 +214,15 @@ tests {
 
   test "the piles of a deal are laid from the bottom" do {
     let p3 = laidPile 3 (pileAt (tableauOf dealt) 3);
-    assert (p3 == [
-      MkLaid 6 False 144 60,
-      MkLaid 7 False 144 64,
-      MkLaid 8 False 144 68,
-      MkLaid 9 True 144 72
-    ]) "pile 3";
+    assert
+      (p3
+        == [
+          MkLaid 6 False 144 60,
+          MkLaid 7 False 144 64,
+          MkLaid 8 False 144 68,
+          MkLaid 9 True 144 72
+        ])
+      "pile 3";
     assert (laidPile 0 (pileAt (tableauOf dealt) 0) == [MkLaid 0 True 12 60]) "pile 0"
   }
 

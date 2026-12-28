@@ -470,40 +470,44 @@ tests {
     -- x = 12 + 44 * 3 = 144; the backs at 60, 64, 68; the face at 72;
     -- `1` and `0` (glyphs 17 and 16) at (145, 74) and (153, 74); the
     -- small mark at (168, 74), the large one at (153, 92).
-    assert (pileDraws (tableGame (dealt 1)) Nothing 3 == [
-      pic 96 144 60,
-      pic 96 144 64,
-      pic 96 144 68,
-      pic 95 144 72,
-      black 17 145 74,
-      black 16 153 74,
-      black 98 168 74,
-      black 102 153 92
-    ]) "pile 3"
+    assert
+      (pileDraws (tableGame (dealt 1)) Nothing 3
+        == [
+          pic 96 144 60,
+          pic 96 144 64,
+          pic 96 144 68,
+          pic 95 144 72,
+          black 17 145 74,
+          black 16 153 74,
+          black 98 168 74,
+          black 102 153 92
+        ])
+      "pile 3"
   }
 
   test "the deal: the tops of piles 0 and 6" do {
     -- Pile 0: the ace of clubs (`A` is glyph 33) at (12, 60). Pile 6: six
     -- backs from (276, 60) by 4, then the two of hearts (card 27, glyph
     -- 18, red, the marks 100 and 104) at (276, 84).
-    assert (pileDraws (tableGame (dealt 1)) Nothing 0 == [
-      pic 95 12 60,
-      black 33 13 62,
-      black 98 36 62,
-      black 102 21 80
-    ]) "pile 0";
-    assert (pileDraws (tableGame (dealt 1)) Nothing 6 == [
-      pic 96 276 60,
-      pic 96 276 64,
-      pic 96 276 68,
-      pic 96 276 72,
-      pic 96 276 76,
-      pic 96 276 80,
-      pic 95 276 84,
-      red 18 277 86,
-      red 100 300 86,
-      red 104 285 104
-    ]) "pile 6"
+    assert
+      (pileDraws (tableGame (dealt 1)) Nothing 0
+        == [pic 95 12 60, black 33 13 62, black 98 36 62, black 102 21 80])
+      "pile 0";
+    assert
+      (pileDraws (tableGame (dealt 1)) Nothing 6
+        == [
+          pic 96 276 60,
+          pic 96 276 64,
+          pic 96 276 68,
+          pic 96 276 72,
+          pic 96 276 76,
+          pic 96 276 80,
+          pic 95 276 84,
+          red 18 277 86,
+          red 100 300 86,
+          red 104 285 104
+        ])
+      "pile 6"
   }
 
   test "the deal: the order of the scene" do {
@@ -531,30 +535,31 @@ tests {
     -- Draw 3 turns the cards 28, 29, 30 (3H, 4H, 5H: glyphs 19, 20, 21)
     -- over; shown from the deepest at x = 56, 68 and 80.
     let t1 = pressAt (dealt 3) 20 30;
-    assert (wasteDraws (tableGame t1) Nothing == [
-      pic 95 56 8,
-      red 19 57 10,
-      red 100 80 10,
-      red 104 65 28,
-      pic 95 68 8,
-      red 20 69 10,
-      red 100 92 10,
-      red 104 77 28,
-      pic 95 80 8,
-      red 21 81 10,
-      red 100 104 10,
-      red 104 89 28
-    ]) "the waste";
+    assert
+      (wasteDraws (tableGame t1) Nothing
+        == [
+          pic 95 56 8,
+          red 19 57 10,
+          red 100 80 10,
+          red 104 65 28,
+          pic 95 68 8,
+          red 20 69 10,
+          red 100 92 10,
+          red 104 77 28,
+          pic 95 80 8,
+          red 21 81 10,
+          red 100 104 10,
+          red 104 89 28
+        ])
+      "the waste";
     assert (stockDraws (tableGame t1) == [pic 96 12 8]) "the stock";
     -- The ace of clubs then goes to its foundation at (144, 8), and pile 0
     -- shows its frame.
     let t2 = releaseAt (pressAt t1 20 70) 150 30;
-    assert (foundationDraws (tableGame t2) Nothing 0 == [
-      pic 95 144 8,
-      black 33 145 10,
-      black 98 168 10,
-      black 102 153 28
-    ]) "the ace on its foundation";
+    assert
+      (foundationDraws (tableGame t2) Nothing 0
+        == [pic 95 144 8, black 33 145 10, black 98 168 10, black 102 153 28])
+      "the ace on its foundation";
     assert (pileDraws (tableGame t2) Nothing 0 == [pic 97 12 60]) "an empty pile"
   }
 
@@ -562,29 +567,35 @@ tests {
     -- A press at (150, 80) on the ten of clubs at (144, 72): the offset is
     -- (6, 8). With the pointer at (200, 150) its corner is (194, 142).
     let t = pointAt (pressAt (dealt 1) 150 80) 200 150;
-    assert (lastDraws 5 (drawsOf t) == [
-      pic 95 194 142,
-      black 17 195 144,
-      black 16 203 144,
-      black 98 218 144,
-      black 102 203 162
-    ]) "the dragged card";
+    assert
+      (lastDraws 5 (drawsOf t)
+        == [
+          pic 95 194 142,
+          black 17 195 144,
+          black 16 203 144,
+          black 98 218 144,
+          black 102 203 162
+        ])
+      "the dragged card";
     let backs = [pic 96 144 60, pic 96 144 64, pic 96 144 68];
     assert (pileDraws (tableGame t) (tableDrag t) 3 == backs) "the pile without it"
   }
 
   test "a dragged stack: ten pixels a card" {
     -- The ace of clubs (card 0) with the ace of diamonds (card 13) on it.
-    assert (dragged 10 20 0 [0, 13] == [
-      pic 95 10 20,
-      black 33 11 22,
-      black 98 34 22,
-      black 102 19 40,
-      pic 95 10 30,
-      red 33 11 32,
-      red 99 34 32,
-      red 103 19 50
-    ]) "two cards"
+    assert
+      (dragged 10 20 0 [0, 13]
+        == [
+          pic 95 10 20,
+          black 33 11 22,
+          black 98 34 22,
+          black 102 19 40,
+          pic 95 10 30,
+          red 33 11 32,
+          red 99 34 32,
+          red 103 19 50
+        ])
+      "two cards"
   }
 
   test "moves go through the core, and refusals say why" do {
