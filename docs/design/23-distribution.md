@@ -517,17 +517,17 @@ Release とイメージは、(1) FEAT-0347・FEAT-0348 のチケットがレビ�
 
 | 単位 | 内容 | 状態 |
 |------|------|------|
-| FEAT-0346 | この設計書 | in-progress |
-| D1 (ドライバ) | インストール後の配置の探し方 (道具・共有ライブラリ・ランタイム・z3・sysroot)、LLVM の主版の確認、`--no-default-config`、lld の別名 (`lld-link`・`ld64.lld`) の確認と、LLVM の道具の取り出し (§8.1)、`.env.sample` | 起票予定 |
-| D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | 起票予定 |
-| D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld`・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | 起票予定 |
-| D4 (実機) | Open SDK でリンクしたプログラムを **本物の Mac** (arm64 と x86_64。今の手順 `scripts/mac-run-tests.sh`) で動かす。ランタイムの記号の存在・stub と SOURCES.md の突き合わせ・配布物の木のハッシュの再現を確かめる。配布物の木から `dist/open-sdk.files.sha256` を作る | 起票予定 |
-| D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | 起票予定 (配布の公開の条件ではない) |
-| D6 (CI の Windows、D2 のあと) | 今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin。Visual Studio のビルドツールの条件の下) を mingw-w64 に切り替えられるか調べ、切り替える | 起票予定 (D2 のあと。配布の公開の条件ではない) |
-| FEAT-0347 | Release のワークフローとアーカイブ (`dist/`・`scripts/dist-*`) | todo (D1〜D4 に依存。D5・D6 には依存しない) |
-| FEAT-0348 | `docker/Dockerfile.linux`・`Dockerfile.dist` (`light` と `full`)・`docker-bake.hcl` と、2 つのイメージの試験 | todo (FEAT-0347、D1〜D4 に依存) |
+| FEAT-0346 | この設計書 | done |
+| D1 (ドライバ) | インストール後の配置の探し方 (道具・共有ライブラリ・ランタイム・z3・sysroot)、LLVM の主版の確認、`--no-default-config`、lld の別名 (`lld-link`・`ld64.lld`) の確認と、LLVM の道具の取り出し (§8.1)、`.env.sample` | todo (FEAT-0350) |
+| D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | todo (FEAT-0351) |
+| D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld`・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | todo (FEAT-0352) |
+| D4 (実機) | Open SDK でリンクしたプログラムを **本物の Mac** (arm64 と x86_64。今の手順 `scripts/mac-run-tests.sh`) で動かす。ランタイムの記号の存在・stub と SOURCES.md の突き合わせ・配布物の木のハッシュの再現を確かめる。配布物の木から `dist/open-sdk.files.sha256` を作る | todo (FEAT-0353) |
+| D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | todo (FEAT-0354。配布の公開の条件ではない) |
+| D6 (CI の Windows、D2 のあと) | 今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin。Visual Studio のビルドツールの条件の下) を mingw-w64 に切り替えられるか調べ、切り替える | todo (FEAT-0355。D2 のあと。配布の公開の条件ではない) |
+| FEAT-0347 | Release のワークフローとアーカイブ (`dist/`・`scripts/dist-*`) | todo (D1〜D4 = FEAT-0350〜0353 に依存。D5・D6 には依存しない) |
+| FEAT-0348 | `docker/Dockerfile.linux`・`Dockerfile.dist` (`light` と `full`)・`docker-bake.hcl` と、2 つのイメージの試験 | todo (FEAT-0347、D1〜D4 = FEAT-0350〜0353 に依存) |
 
-D1〜D6 の番号は、FEAT-0346 のレビューのあとに起票して決める。D1〜D3 はコンパイラの実装で、AGENTS.md の作業フロー (テスト・ADR・設計書の更新) に従う。D2・D3 が通らない間は、アーカイブとイメージはその OS 向けの機能なしで作れる (OS ごとに外せる)。
+D1〜D6 は FEAT-0350〜0355 (2026-12-28 に起票)。D1〜D3 はコンパイラの実装で、AGENTS.md の作業フロー (テスト・ADR・設計書の更新) に従う。D2・D3 が通らない間は、アーカイブとイメージはその OS 向けの機能なしで作れる (OS ごとに外せる)。
 
 ## 12. Phase 7 での切り替え (ADR-409)
 
