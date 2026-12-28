@@ -589,6 +589,676 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - **弾幕シューティング** (`bullet-hell`、FEAT-0342): 縦の画面。弾の模様を時刻の純粋な関数にし、多数のスプライト (U1b のベンチの値を目安にする) と当たりの判定の速さを扱う。
 - **横スクロールのアクション** (`platformer`、FEAT-0343): タイルとの当たり、重力と跳躍、画面の追いかけ、自作の面のデータ。
 
+#### 12.2.1 固定画面のシューティング (FEAT-0340、ADR-411)
+
+§12.1.1・§12.1.2 と同じ形で作る。ここに書いていない点は §12.1.1 に従う。新しいコアなので、コアと再生の app もこの節で決める。U3 の単位の分け方は FEAT-0340 のメモに書く。
+
+**プロジェクト** (`apps/games-core/shooter/`)
+
+| パス | パッケージ | 中身 |
+|---|---|---|
+| `shooter/` | ライブラリ `shooter` | 名前空間は `Shooter`。`Shooter.Units` (副画素・箱・重なり)・`Shooter.Stages` (面のデータ)・`Shooter.World` (状態と初めの状態)・`Shooter.Rules` (1 刻みの規則)・`Shooter.Setup` (設定の行の読み。2 つの app が共有する)・`Shooter.Digest` (要約の行・事象の行・ハッシュ)。コアの `test` のブロックもここ |
+| `shooter/cui/` | app `shooter-cui` (`shooter` に依存) | 再生の app。台本を標準入力から読み、刻みを進め、事象・要約・ハッシュを出す。モジュールは `Main`・`Replay.Script`・`Replay.Report`。引数は取らない |
+| `shooter/gui/` | ライブラリ `shooter-gui` (`shooter` に依存) | 名前空間は `ShooterGui`。`ShooterGui.Art` (絵と絵の集まり)・`ShooterGui.Look` (場面)・`ShooterGui.Sound` (音の表と曲)・`ShooterGui.Play` (状態・`update`・`view`・割り当て・`Game.Def`・場面と 3 通りの試験)・`ShooterGui.Args` (シードの引数の読み) |
+| `shooter/gui/headless/` | app `shooter-headless` (`shooter`・`shooter-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`: 設定の行は `Shooter.Setup`、命令は `Game.Script`)。引数 `pixels` で画素の比較 (`Headless.Pixels`)、`reference` で CPU の参照の絵 (`Headless.Reference`)。検証の層を要求する (`Vulkan.options`) |
+| `shooter/gui/sdl/` | app `shooter-sdl` (`shooter-gui` に依存) | `Gui.Sdl` の `main`。引数はシード。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`) |
+
+- **コアと再生の app が取り込むもの**: Prelude と `Data.String`・`Data.List` のほかは、`Game.Random`・`Game.Hash` (どちらも新しい純粋なモジュールで、`Gui`・`Vulkan`・`Float` を使わない、下) と、再生の app の `Std.IO` だけ。`Game.Def`・`Game.Input`・`Game.Test` は `Gui` を取り込むので、コアと再生の app は使わない。コアの音は合図の番号ではなく事象 (`Note`、下) で返し、GUI が合図に変える。
+- 題名は造語の **Vellumoth** (窓の題名だけに出す)。自機は灯りを積んだ小舟 (以下「自機」)、敵は 3 種の蛾 (塵の蛾・紙の蛾・燠の蛾)。どれも自作で、既存の作品の姿・配色・隊列・画面の並びをまねない。U3a のレビューで、同じ題名の作品がないことを確かめる (§1)。
+
+**画面** (論理の画素。原点は左上)
+
+- 論理の解像度は **256 × 240**。
+- 状態の行: `y = 0`〜15。`Game.Font` の文字で、`SCORE dddddd` (6 桁、0 で埋める) を `(8, 4)`、`STAGE n` を `(112, 4)`、`SHIPS n` を `(200, 4)` に置く (どれも白)。`STAGE 999` (9 字、72 画素) は 112〜183 で `SHIPS` (200〜255) に届かない。
+- 遊び場: `x = 0`〜255、`y = 16`〜239。地面の線 (256 × 2) を `(0, 230)` に描く (飾りで、当たりはない)。
+- 自機の行: 自機の絵 (16 × 10) の上端は **216** で固定。
+
+**単位: 整数の副画素** (§9.2)
+
+- 1 画素 = **256 副画素** (`Shooter.Units.unit`)。位置と速さはすべて副画素の `Int` で持つ。
+- 副画素 `p` の画素は `p >> 8` (`primShrInt p 8`。算術の右シフトなので、負の値も切り捨て: −1 → −1、−256 → −1、−257 → −2)。`p / 256` は 0 に向けて切るので使わない。CirkaLang の `>>` は LLVM の `ashr` (シフトの量は `and 63`)、`/` と `%` は `sdiv`・`srem` で、どの CPU でも同じ値になる (§4.4 の再生の決定性、下)。
+- 速さ (副画素 / 刻み):
+
+| もの | 速さ | 画素 / 刻み |
+|---|---|---|
+| 自機 (左右) | 384 | 1.5 |
+| 自機の弾 (上へ) | 1536 | 6 |
+| 隊列 (横) | 面のデータ: `base + (28 − 残り) × perKill` (残りは隊列と急降下の敵の数) | 0.25〜2.2 |
+| 隊列の折り返しの下降 | 2048 (1 刻みで) | 8 |
+| 敵の弾 (下へ) | 面のデータ `shotSpeed` (512〜1024) | 2〜4 |
+| 急降下 (下へ) | 面のデータ `diveSpeed` (512〜1024) | 2〜4 |
+| 急降下 (横、自機へ寄る) | 256 | 1 |
+
+**状態** (`Shooter.World`。すべて `Int` と、その記録と列)
+
+- `data Ship { MkShip Int Int Int; }`: 左端の x (副画素)・連射の待ち (刻み)・倒れている残り (刻み、0 は動ける)。
+- `data Shot { MkShot Int Int; }`: 左上の x・y (副画素)。自機の弾と敵の弾は別の列。
+- `data March { MkMarch Int Int Int; }`: 隊列の原点 (枠 0 の左上) の x・y (副画素) と向き (1 か −1)。
+- 隊列の枠は `s = 7 r + c` (行 `r` 0〜3、列 `c` 0〜6) の 28 個。枠 `s` の敵の左上は `(fx + 20·256·c, fy + 16·256·r)`。種類は行で決まる: 行 0 は燠の蛾 (30 点)、行 1 は紙の蛾 (20 点)、行 2・3 は塵の蛾 (10 点)。
+- `formation : List Int`: 隊列にいる枠 (小さい順)。
+- `data Diver { MkDiver Int Int Int; }`: 急降下している敵の枠・左上の x・y (副画素)。列は急降下を始めた順。
+- `data Burst { MkBurst Int Int Int; }`: 爆発の絵の左上 (画素) と残りの刻み (8 から)。
+- `data Phase { Playing; Cleared; Over; }` と `timer` (`Cleared` は次の面までの残り、`Over` は経った刻み (120 で止まる))。
+- `data World`: 段階・`timer`・面・点数・残機・増えた印 (1 回だけ)・乱数 (`Game.Random.Gen`)・自機・自機の弾・敵の弾・隊列・`March`・急降下・爆発・刻みの数・設定 (`calm`・`still`、下)・次の刻みに強いる動き (再生の試験用、下)。
+- `data Start { MkStart Int Int Int Int (Maybe (List Int)) Int Bool Bool; }`: シード・面・残機・点数・`keep`・自機の x・`calm`・`still` (`Shooter.Setup` が設定の行から作る。既定は 1・1・3・0・`Nothing`・`120 × 256`・`False`・`False`)。
+- `start : Start -> World`: 段階 `Playing`、`timer` 0、自機は x・待ち 0・倒れ 0、弾と急降下と爆発はなし、隊列は面のデータから (`keep` があればその枠だけ)、乱数は `Game.Random.gen シード`、刻みの数 0。
+
+**入力**: `data Pad { MkPad Int Int; }`: 押している動作と、この刻みで押した動作のビットの集合。動作は 3 つで、左 (ビット 1)・右 (2)・発射 (4)。再生の app は台本から、GUI は `Game.Input` の割り当てから作る (下)。焦点を失った取り消しは、離したのと同じに扱う。
+
+**1 刻みの規則** (`Shooter.Rules.step : Pad -> World -> (World, List Note)`。この順に行う。事象 `Note` は起きた順に並べる)
+
+1. **入力**: `Pad` の `held` と `pressed`。
+2. **自機**:
+   - 倒れているとき (`down > 0`): `down` から 1 を引く。0 になり、残機が 1 以上なら、自機を x = 120 × 256・待ち 0 に戻す (`Respawned`)。動かず撃たない。
+   - `Over` の段階: 何もしない。
+   - ほかは、左右: `dx` = (右を押していれば 1) − (左を押していれば 1)。x を `clamp(4 × 256, 236 × 256, x + 384 dx)` にする (左右を両方押すと止まる)。
+   - 発射: まず待ちが 1 以上なら 1 を引く。次に、段階が `Playing`・発射を押している・待ちが 0・自機の弾が 2 つ未満なら、弾を `(x + 7 × 256, 210 × 256)` に足し、待ちを 12 にする (`Fired`)。押し続けると 12 刻みごとに撃つ (画面の弾が 2 つなら、1 つ消えるまで待つ)。
+3. **敵の動き** (`Playing` だけ):
+   - 隊列 (`still` でなく、隊列が空でないとき): `v = base + (28 − 隊列の数 − 急降下の数) × perKill`。`fx += 向き × v`。次に、隊列にいる敵の列の最小 `cmin` と最大 `cmax` で、左端 `L = (fx >> 8) + 20 cmin`、右端 `R = (fx >> 8) + 20 cmax + 12` (右端は含まない)。向きが 1 で `R > 248` なら、`fx = (236 − 20 cmax) × 256`・向き −1・`fy += 2048`。向きが −1 で `L < 8` なら、`fx = (8 − 20 cmin) × 256`・向き 1・`fy += 2048`。
+   - 急降下 (列の順): `y += diveSpeed`。中心を比べ (`x + 6 × 256` と自機の `x + 8 × 256`)、自機より 256 を超えて左なら `x += 256`、右なら `x −= 256`。`y ≥ 240 × 256` (遊び場の下に出た) なら、その枠を隊列に戻す (`Returned s`。位置は隊列の枠の位置になる)。
+4. **乱数** (`Playing` で、自機が倒れていないときだけ):
+   - 強いる動き (再生の app の `dive S`・`shoot S`、台本の順): 枠 `S` が隊列にいれば、急降下を始める (`Dived S`) か、弾を撃つ (`EnemyFired S`)。いなければ `NoSlot S`。これは試験の道具で、GUI からは作れない。
+   - `calm` でなければ、2 回引く: `r1 = below 1000`、続いて `r2 = below 1000` (`Game.Random`)。
+     - `r1 < diveChance`、急降下の数が `maxDivers` 未満、隊列が空でない: `k = below (隊列の数)`、隊列の `k` 番目 (小さい順、0 から) の枠が急降下を始める (隊列から除き、隊列の位置から。`Dived s`)。
+     - `r2 < fireChance`、敵の弾が `maxShots` 未満、隊列が空でない: `j = below (敵のいる列の数)`、敵のいる列の `j` 番目 (小さい順) の、一番下の敵が撃つ。弾は敵の左上 `+ (5 × 256, 10 × 256)` (`EnemyFired s`)。
+     - 引く回数は、1 刻みに 2 回と、成り立ったものごとに 1 回 (と、`below` の棄却、下)。条件が成り立たなくても 2 回は引く。
+   - 強いる動きは、この刻みで使わなくても消す。
+5. **弾と爆発の動き** (どの段階でも): 自機の弾は `y −= 1536` で、`y ≤ 10 × 256` (下端が 16 以下) なら消す。敵の弾は `y += shotSpeed` で、`y ≥ 240 × 256` なら消す。爆発は残りから 1 を引き、0 なら消す。この刻みに足した弾も動く。
+6. **当たり** (`Playing` だけ、この順):
+   1. 自機の弾と敵の弾 (自機の弾の順に、最初に重なる敵の弾): 両方を消す (`ShotsMet`)。
+   2. 自機の弾と敵 (自機の弾の順に、隊列の枠の小さい順、次に急降下の列の順で、最初に重なる敵 1 つ): 弾と敵を消し、点を足し (急降下の敵は 2 倍)、爆発を敵の左上 (画素) に 8 で足す (`Hit s 点`)。点が 5000 以上になった最初のときに残機を 1 足す (9 まで。`ExtraShip 残機`)。
+   3. 自機が倒れていなければ、自機の箱と敵の弾 (どれか 1 つでも)、次に急降下の敵 (列の順で最初の 1 つ。その敵は消え、爆発を足す: `Rammed s`): どちらかが当たれば、残機を 1 引き、`down = 90`、敵の弾をすべて消し、急降下の敵をすべて隊列に戻し、爆発を `(x >> 8, 216)` に足す (`ShipDown 残機`)。残機が 0 なら `Over` (`timer` 0、`GameOver`)。
+   4. まだ `Playing` で、隊列が自機の行に着いた: 隊列にいる敵の下端 `(fy >> 8) + 16 r + 10` の最大が 216 以上なら `Over` (`Landed`・`GameOver`)。
+   5. まだ `Playing` で、隊列も急降下もなくなった: `Cleared` (`timer` 120)。自機の弾と敵の弾を消す (`StageClear 面`)。
+7. **段階**:
+   - `Cleared`: `timer` から 1 を引く。0 になったら、面に 1 を足し (999 で止まる)、隊列・`March`・急降下を新しい面のデータで作り直し (`keep` は最初の面だけ)、`Playing` にする (`StageStart 面`)。
+   - `Over`: `timer ≥ 120` で、発射を押した (`pressed`) なら、点数 0・残機 3・面 1・増えた印なし・自機は初めの位置・弾と急降下と爆発なし・隊列は面 1 で作り直して `Playing` (`StageStart 1`)。乱数は続ける (作り直さない)。ほかは `timer = min(120, timer + 1)`。
+8. **合図**: 事象の列をそのまま返す。刻みの数に 1 を足す。GUI は事象を合図に変える (`ShooterGui.Sound`、下)。
+
+- 事象 `data Note` と、再生の app の行の書き方 (`Shooter.Digest.noteText`):
+
+| 事象 | 行 | 合図 |
+|---|---|---|
+| `Fired` | `shot` | 0 |
+| `Hit s p` | `hit slot S for P` | 1 |
+| `EnemyFired s` | `fire from slot S` | 2 |
+| `ShipDown n` | `ship down, ships N` | 3 |
+| `Dived s` | `dive slot S` | 4 |
+| `StageClear n` | `stage N clear` | 5 |
+| `ExtraShip n` | `extra ship, ships N` | 6 |
+| `GameOver` | `game over` | 7 |
+| `StageStart n` | `stage N start` | 8 |
+| `Returned s`・`Rammed s`・`ShotsMet`・`Landed`・`Respawned`・`NoSlot s` | `return slot S`・`rammed by slot S`・`shots met`・`landed`・`ship back`・`no slot S to force` | なし |
+
+**当たり** (`Shooter.Units`)
+
+- 箱は副画素の左上と幅・高さ。`overlap a b` は、`ax < bx + bw` かつ `bx < ax + aw` かつ `ay < by + bh` かつ `by < ay + ah` (どの辺も、左と上を含み右と下を含まない)。辺が接するだけ (`ax + aw = bx`) は当たらない。
+
+| もの | 箱 (画素。左上からの位置と大きさ) |
+|---|---|
+| 自機 | 絵 (16 × 10) の `(2, 3)` から 12 × 6 |
+| 自機の弾・敵の弾 | 2 × 6 (絵と同じ) |
+| 敵 (隊列と急降下) | 12 × 10 (絵と同じ) |
+
+- **すり抜けない**: 1 刻みに動く量の差 (2 つのものの相対の速さ) が、動く向きの 2 つの箱の長さの和より **真に小さい** ことを、すべての組と面で保つ (等しいと、`y` と `y − v` がちょうど両側に接して、どちらの刻みでも当たらない)。区間を掃く判定はしない。
+
+| 組 | 最大の相対の速さ (副画素) | 長さの和 (副画素) |
+|---|---|---|
+| 自機の弾と隊列 (縦) | 1536 + 2048 (折り返しの下降) = 3584 | (6 + 10) × 256 = 4096 |
+| 自機の弾と急降下 (縦) | 1536 + 1024 = 2560 | 4096 |
+| 自機の弾と隊列 (横) | 553 (隊列の最速、下。弾は横に動かない) | (2 + 12) × 256 = 3584 |
+| 自機の弾と敵の弾 (縦) | 1536 + 1024 = 2560 | (6 + 6) × 256 = 3072 |
+| 敵の弾と自機 (縦) | 1024 | (6 + 6) × 256 = 3072 |
+| 急降下と自機 (縦・横) | 1024・256 + 384 = 640 | (10 + 6) × 256 = 4096・(12 + 12) × 256 = 6144 |
+
+  - `Shooter.Stages` の試験が、面 1〜999 のどの面のデータでも、この表の不等式が成り立つことを確かめる (速さの上限は下の「面」で決める)。
+- **単体の試験** (`Shooter.Units` と `Shooter.Rules` の `test`):
+  - 接する: 弾 `(x, y)` の右端が敵の左端にちょうど接する (`x + 512 = 敵の x`) と当たらない。1 副画素重ねる (`x + 512 = 敵の x + 1`) と当たる。右・上・下の辺も同じ (4 辺 × 2)。
+  - 1 副画素離す: 弾の下端が敵の上端の 1 副画素上 (`y + 1536 = 敵の y − 1`) は当たらない。
+  - 速い弾: 弾の速さを長さの和 (4096) にした仮の規則では、`y = 敵の y + 2560` (敵の下端に接する) から `y − 4096 = 敵の y − 1536` (敵の上端に接する) へ動き、どちらでも当たらない (すり抜ける) ことを示し、本物の速さ 1536 ではその間の刻みで当たることを示す。
+  - 自機の弾 1 発の当たりの刻み (下の `hit` のケースと同じ値)。
+
+**点数・面・終わり**
+
+- 点: 燠の蛾 30・紙の蛾 20・塵の蛾 10。急降下の敵は 2 倍。点数は 999999 で止まる。5000 で残機が 1 増える (1 回だけ)。残機は 3 から、9 まで。
+- 面のデータ (`Shooter.Stages`、ソースの表。面 `n` の設計の面は `d = (n − 1) mod 4`、周回は `L = (n − 1) div 4`):
+
+| 設計の面 `d` | 隊列の初めの y (画素) | `base` | `perKill` | `diveChance` (/1000) | `maxDivers` | `fireChance` (/1000) | `maxShots` | `shotSpeed` | `diveSpeed` |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 40 | 64 | 8 | 4 | 1 | 10 | 2 | 512 | 512 |
+| 1 | 48 | 80 | 9 | 6 | 1 | 14 | 2 | 576 | 576 |
+| 2 | 56 | 96 | 10 | 8 | 2 | 18 | 3 | 640 | 640 |
+| 3 | 64 | 112 | 11 | 10 | 2 | 22 | 3 | 704 | 704 |
+
+  - 周回 `L` では速くする: `base` は `min(256, base + 16 L)`、`diveChance` は `min(30, + 2 L)`、`fireChance` は `min(40, + 2 L)`、`shotSpeed` と `diveSpeed` は `min(1024, + 64 L)`。ほかは変えない。最後の設計の面 (4) の後は、面 5 が周回 1 の設計の面 0 になる (最後の画面は作らない)。
+  - 隊列の初めは、どの面も 28 体、原点は `(62 × 256, y × 256)` (幅 132 を中央に: `(256 − 132) / 2 = 62`)、向きは右。
+  - 隊列の最速は `256 + 27 × 11 = 553` (周回で `base` が 256 に達し、残り 1 体)。
+- 終わり: 残機が 0 になる (`ShipDown` の後の `GameOver`) か、隊列が自機の行に着く (`Landed`)。`Over` は 120 刻みの後、発射を押すと面 1 から始め直す。
+
+**あふれ** (`Int` は 64 ビットで、`+`・`−`・`×` はラップする (spec-v0.0.1.md の `Int` の行。コード生成の `add`・`mul` に `nsw` はない)。ラップには頼らず、どの値も `2^62` より十分小さく保つ)
+
+- 点数 ≤ 999999、面 ≤ 999、残機 ≤ 9、`timer` ≤ 120、乱数の状態 < 2^32 (`1664525 × 状態 + 1013904223 < 2^53`)。
+- 位置: x は遊び場の近く (自機は 1024〜60416、急降下は自機へ寄るので遊び場の中、隊列は折り返しで 8〜248 画素)、y は `fy` が 216 画素 (着いて `Over`) まで、弾と急降下は 240 画素で消える。どれも `2^17` 未満。
+- 刻みの数: 1 刻みに 1 足す。2^62 に届くのは 60 刻み毎秒で約 24 億年後。
+- ハッシュ (FNV-1a): `h < 2^32`、積は `2^56` 未満 (§4.5 の `hashText` と同じ)。
+
+**共通の層に足すもの** (U3-0a・U3-0b。§4.5 と同じく 1 行に 1 つ。型の `[implicit …]` は省く)
+
+**`Game.Hash`** (新規、純粋。`Data.String` のほかは取り込まない)
+
+- `fnvStart : Int` は 2166136261。`fnvByte : Int -> Int -> Int` は `((h xor b) × 16777619) mod 2^32` (§4.5 の `hashText` と同じ式)。
+- `fnvInt : Int -> Int -> Int`: `n` の 64 ビットの 2 の補数を、下のバイトから 8 バイト (`k` 番目は `primAndInt (primShrInt n (8 k)) 255`) かける。負の値も同じ式でよい (算術の右シフトと `and`)。
+- `fnvInts : List Int -> Int`: `fnvStart` から列の順に `fnvInt`。
+- `hashText : String -> Int`: `Game.Test.hashText` と同じ値 (`Game.Test` は変えない。写しは 5 行)。
+
+**`Game.Random`** (新規、純粋。§7.4)
+
+- `data Gen deriving (Eq, Show) { private MkGen Int; }`: 状態は 32 ビット (`0 ≤ s < 2^32`)。
+- `gen : Int -> Gen`: `((seed % 4294967296) + 4294967296) % 4294967296` (`%` は被除数の符号を持つので、負のシードも 0〜2^32 − 1 にする: −1 は 4294967295)。
+- `genState : Gen -> Int`
+- `next : Gen -> (Int, Gen)`: 線形合同法 `s' = (1664525 s + 1013904223) mod 2^32`。出力は上の 16 ビット `s' >> 16` (0〜65535)。下のビットは周期が短いので出さない。積は `2^32 × 2^21 = 2^53` 未満で、ラップしない。
+- `below : Int -> Gen -> (Int, Gen)`: `0 ≤ r < n` を偏りなく。`n ≤ 1` は引かずに 0。`n > 65536` は 65536 とする。`limit = 65536 − (65536 % n)` とし、`next` の出力 `x` が `limit` 以上なら捨てて引き直し、`x % n` を返す (棄却法。`n = 1000` なら `limit = 65000` で、捨てる確率は 0.8 %)。
+- 最初の値 (シード 1、scratchpad の Python のモデルで求め、最初の 1 つは手でも確かめた: `1664525 + 1013904223 = 1015568748`、`1015568748 div 65536 = 15496`):
+  - 状態: 1015568748、1586005467、2165703038、3027450565、217083232、1587069247。
+  - `next` の出力: 15496、24200、33046、46195、3312、24216。
+  - `below 1000` を 6 回: 496、200、46、195、312、216 (どれも 65000 未満で、棄却はない)。
+- 試験 (`tests/cirkalang/run/v010/game_step.cirka`): 上の値、`gen (0 − 1)` の状態 4294967295、`below 1`・`below 0` が引かないこと、`below 3` を 3 万回引いた各値の数が 9000〜11000 にあること、棄却が起きる状態 (出力 65000 以上を作る状態を 1 つ探して書く) で引き直すこと。
+
+**`Game.Step`** (新規、純粋。§5)
+
+- `data Config { private MkConfig Int Int Int; }`: `rate`・`maxSteps`・`maxElapsedUs`。
+- `config : Int -> Int -> Int -> Result String Config`: 誤りは、この順に最初のもの:
+  - `the rate must be 1 or more, not N`
+  - `the most steps of a frame must be 1 or more, not N`
+  - `the longest elapsed time must be 1 or more microseconds, not N`
+  - `R steps a second for E microseconds does not fit in Int` (`E > (9223372036854775807 − 1000000) div R` のとき。§5.1 の `maxElapsedUs × rate + 1 000 000` が収まることを、掛けずに確かめる)
+- `defaultConfig : Config`: 60・5・10 000 000。`configRate`・`configMaxSteps`・`configMaxElapsed`: その欄。
+- `halfStep : Int` は 500000: 刻みの位相の初め (`Game.Run` の `Fixed` の最初の持ち越し、下)。
+- `data Advance deriving (Eq, Show) { MkAdvance Int Int Int Int; }`: 刻み・持ち越し・捨てた刻み・切った時間 (§5.1 の 3)。`advanceSteps`・`advanceCarry`・`advanceDropped`・`advanceClipped`。
+- `advance : Config -> Int -> Int -> Advance`: 持ち越しと経過 (マイクロ秒) から §5.1 のとおり。持ち越しが 0〜999999 の外なら、その範囲に切ってから使う。
+- `idle : Int -> Advance`: 刻み 0・持ち越しそのまま・0・0 (フレームのない回の値)。
+- `data Tally deriving (Eq, Show) { MkTally Int Int; }`: 捨てた刻みの合計と切った時間の合計。`tally : Tally` (0, 0)。`tallied : Advance -> Tally -> Tally`。
+- **試験** (`game_step.cirka`、§5.4。数はどれも規則から手で書く):
+  - 性質 1: `Game.Random.gen 20261228` から 300 回、`carry0 = below 1000 × 1000 + below 1000` (0〜999999)、部分の数 `k = below 8 + 1`、各部分 `e_i = below 65536` (0〜65535 マイクロ秒。`rate` 60 で `(999999 + 65535 × 60) div 10^6 = 4 ≤ maxSteps 5` なので捨てず、`maxElapsedUs` も超えない)。部分ごとに `advance` を続けた刻みの合計と最後の持ち越しが、`(carry0 + 60 Σe) div 10^6` と `mod 10^6` に等しく、`Σe` を `config 60 (5 k) 10000000` に 1 回で渡した結果とも等しい (合計は `(999999 + 3932100 k) div 10^6 ≤ 5 k` なので捨てない)。
+  - 性質 2: `advance defaultConfig 0 100000` は刻み 5・持ち越し 0・捨てた 1・切った 0 (`100000 × 60 = 6 000 000`)。
+  - 性質 3: `advance defaultConfig 0 20000000` は刻み 5・持ち越し 0・捨てた 595・切った 10 000 000。`advance defaultConfig 123 9000000000000000000` は刻み 5・持ち越し 123・捨てた 595・切った `9 × 10^18 − 10^7` (切ってから掛けるので、あふれない)。
+  - 経過が 0 以下: `advance defaultConfig 999999 0` と `… (0 − 5)` は刻み 0・持ち越し 999999・0・0。
+  - `halfStep` の性質: `Gui.Headless` の時計 (フレーム `n` は `n × 10^6 div fps`) で `fps = rate = 60` なら、フレーム `n` までの刻みの合計はちょうど `n` (`60 × floor(n × 10^6 / 60)` は `n × 10^6 − 59` 以上 `n × 10^6` 以下で、`500000` を足して `div 10^6` は `n`)。試験は `n` = 1〜1000 で確かめる。持ち越しが `rate − 1` 以上 `10^6 − 1` 以下ならどれも同じで、半分を選んだ。
+  - `config` の 4 つの誤りの文と、`config 1 1 9223372036853775807` が通り `config 2 1 4611686018426887904` が通らないこと (境目)。
+
+**`Game.Input` にキーとパッドを足す** (U3-0a。§7.3。`Input` と `Devices` の非公開の欄を足す。マウスの欄と規則は変えない)
+
+- `data Source deriving (Eq, Show) { Key Int; Button Int; AxisLow Int; AxisHigh Int; }`: キー (SDL3 のスキャンコード: 物理の位置なので、配列が変わっても同じ場所)、パッドのボタン、軸の負と正の向き。
+- `data Change deriving (Eq, Show) { Down Source; Up Source; Dropped Source; }`: 押した・離した・焦点を失って取り消した。
+- `Input` に、フレームの初めに押していた元・変化の列 (届いた順)・終わりに押している元 (押した順) を足す。`Devices` に、押している元 (パッドの番号つき。キーボードは −1) と、軸ごとの状態を足す。
+- `sourcesAtStart`・`sourceChanges`・`sourcesHeld : Input -> …`: その欄。
+- `frameInput` が、マウスの事象に加えて次の事象を読む (どれも、ほかの事象と同じ 1 回の走査の中で、届いた順):
+  - `KeyDown _ sc _ False`: `Key sc` を押す。`KeyDown … True` (繰り返し) は、押していても押していなくても変化にしない。`KeyUp _ sc _`: `Key sc` を離す。
+  - `PadDown p b`・`PadUp p b`: パッド `p` の `Button b`。`PadRemoved p`: パッド `p` が押している元をすべて離し (`Up`)、その軸の状態を消す。`PadAdded p` は何もしない。
+  - `PadAxis p a v`: `m = axisLevel v`。パッド `p` の軸 `a` の状態 (`Neutral`・`Low`・`High`・`Latched`) を変える。`Neutral` から: `m ≤ −500` で `Low` (`AxisLow a` を押す)、`m ≥ 500` で `High`。`Low` から: `m > −250` で `AxisLow a` を離し、続けて `m ≥ 500` なら `High`、ほかは `Neutral`。`High` も同じ (向きを逆に)。`Latched` から: `|m| < 250` で `Neutral`、ほかは変えない。
+  - `FocusLost`: 押している元をすべて、押した順に `Dropped` にして離す。`Low`・`High` の軸は `Latched` にする (戻すには一度不感帯に入れる)。マウスの左ボタンの `Cancel` も今までどおり。`FocusGained` は何もしない。
+  - 元は、どれかのパッド (またはキーボード) が押していれば押している。`Down` は押していない元が押されたとき、`Up`・`Dropped` は押している元が離れたときだけ変化になる。押していない元の `KeyUp`・`PadUp` は変化にしない (焦点を失った後の離す事象もこれ。§7.3)。
+- `axisLevel : Float -> Int`: `floor(v × 1000 + 0.5)` を −1000〜1000 に切る。NaN は 0。`axisDeadZone : Int` は 250、`axisThreshold : Int` は 500 (どのゲームも同じ)。`Float` を整数に直すのはここだけで、ゲームの論理には整数だけが届く。台本の値 `v/1000` (`Game.Script` の `axis`、下) は、この式でちょうど `v` に戻る (`|v| ≤ 1000` で、`v/1000 × 1000` の誤差は 10^−12 より小さい)。
+- `data Binding { Bind Int Source; }`: 動作の番号 (0〜62) と元。1 つの動作に元をいくつ結んでもよい。
+- `heldMask : List Binding -> Input -> Int`: 終わりに押している動作のビット (動作 `a` はビット `2^a`)。`startMask` は初めの。
+- `pressedMask`・`releasedMask`・`cancelledMask : List Binding -> Input -> Int`: 初めの元の集合から変化を順にたどり、動作が押していない → 押している、になったことがあればそのビット (`pressedMask`)。押している → 押していない、が `Up` によるなら `releasedMask`、`Dropped` によるなら `cancelledMask`。
+- `settled : Input -> Input`: 変化 (マウスの `edges` も元の変化も) をなくし、初めを終わりと同じにしたもの (§5.3 の「押し続けているキーは、すべての刻みに効く」)。
+- `joined : Input -> Input -> Input`: `a` の後に `b` が届いたものとして、変化を `a` の後に `b` を続け、初めは `a` の、終わりとポインタは `b` の (`b` のポインタが `Nothing` なら `a` の) ものにする。`Game.Run` が、刻みを実行しなかったフレームの入力を次のフレームに持ち越すのに使う (§5.3)。
+- `holding : List Binding -> Int -> Int -> Input`: 前の刻みの動作 `prev` と今の `now` から、1 刻みの入力を作る (試験と 3 通りの試験用)。初めは `prev` の各動作の最初の元、変化は `prev` にあって `now` にない動作の `Up` (動作の番号の順)、次に `now` にあって `prev` にない動作の `Down`、終わりは `now` の各動作の最初の元。マウスは変化なし・押していない・ポインタなし。
+- 試験 (`tests/cirkalang/run/v010/game_keys.cirka`。期待は規則から手で書く): キーの押す・繰り返し・離す、2 つのパッドが同じボタンを押して片方だけ離す (変化なし)、`PadRemoved`、軸の不感帯と閾値 (−400 は変化なし、−600 で `Down (AxisLow 0)`、−300 は押したまま、−200 で `Up`、600 で `Down (AxisHigh 0)`)、軸を −600 から 600 に 1 回で動かす (`Up (AxisLow 0)`、`Down (AxisHigh 0)` の順)、`FocusLost` (キー 2 つと軸を `Dropped`、その後の `KeyUp` は変化なし、`KeyDown … True` は変化なし、`KeyDown … False` で `Down`、`Latched` の軸は 0 を通るまで押せない)、`heldMask`・`pressedMask`・`cancelledMask`、`joined` と `settled`、`holding`。マウスの規則の既存の試験 (`game_run.cirka` などの期待の出力) は変えない。
+- ソリティアとチェスの挙動は変わらない: どちらもキーとパッドの関数を使わず、マウスの欄の計算は同じ関数で同じ順に行う。新しい事象 (キー・パッド) を読んでも、マウスの欄は変わらない (今は読み飛ばしている事象)。両方の画面なしのケースの期待の出力は、この単位の前後で同じであること (FEAT-0340 の受け入れ条件)。
+
+**`Game.Script` にキーとパッドの命令を足す** (U3-0a。U2-0 の `Game.Script` の命令の表の後に足す。どのゲームでも使える。どれも 1 フレームに事象 1 つ、§12.1.1 の規則に従う)
+
+| 命令 | フレーム | 事象 |
+|---|---|---|
+| `key NAME` | 1 | `KeyDown k sc 0 False` |
+| `keyup NAME` | 1 | `KeyUp k sc 0` |
+| `keyrepeat NAME` | 1 | `KeyDown k sc 0 True` |
+| `tap NAME` | 2 | `key NAME`、`keyup NAME` |
+| `pad BUTTON` | 1 | `PadDown 0 b` |
+| `padup BUTTON` | 1 | `PadUp 0 b` |
+| `axis AXIS V` | 1 | `PadAxis 0 a (toFloat V / 1000.0)` (`V` は −1000〜1000 の整数) |
+| `padadd`・`padremove` | 1 | `PadAdded 0`・`PadRemoved 0` |
+| `unfocus`・`focus` | 1 | `FocusLost`・`FocusGained` |
+
+- `NAME` は `left right up down space return escape backspace tab a d s w` で、`k` と `sc` は `Gui` の `keyLeft`・`scanLeft` など (同じ名前の 2 つ)。`BUTTON` は `south east west north back guide start leftstick rightstick leftshoulder rightshoulder dpadup dpaddown dpadleft dpadright` (`Gui.padSouth` など)、`AXIS` は `leftx lefty rightx righty lefttrigger righttrigger`。パッドの番号はいつも 0。
+- 誤り (`script line N: …`): `unknown key X`、`unknown button X`、`unknown axis X`、`usage: key NAME` (語の数の誤り。`keyup`・`keyrepeat`・`tap`・`pad`・`padup` も同じ形で自分の名前)、`usage: axis AXIS VALUE (VALUE is -1000 to 1000)`、`usage: padadd` など引数を取らない命令に語があるとき。
+- `repeat` の中にも書ける。今の命令 (マウスと `wait`・`repeat`・`close`) は変えないので、ソリティアとチェスの台本の読みは同じ。
+- 試験は U2-0 の `Game.Script` の試験に足す (各命令の事象とフレーム、誤りの文)。
+
+**`Game.Synth`** (新規、純粋。U3-0b。§7.1 の音。整数で合成し、`Float` にするのは `pushAudio` に渡す直前の 1 回だけ)
+
+- 標本の速さは **48000 Hz**、モノラル (`Gui.audioSpec 48000 1`、待ち行列の容量は 4800 フレーム = 100 ミリ秒)。標本は `−32767`〜`32767` の `Int`。
+- `toFloats : List Int -> List Float`: `toFloat s / 32768.0`。分母が 2 の冪で、`|s| < 2^24` なので、f64 でも f32 (`pushAudio` が丸める) でも割り算は丸めを含まず、どの CPU でも同じ値になる。逆は `floor(x × 32768.0 + 0.5)` でちょうど戻る (画面なしの試験が使う)。
+- 音の高さ: MIDI の番号 `n` (24〜108) から千分の 1 Hz: C4〜B4 (60〜71) の表 `261626 277183 293665 311127 329628 349228 369994 391995 415305 440000 466164 493883` (平均律の値を整数に丸めたもの) を `o = (n − 60)` の 12 での切り捨ての商、`i = (n − 60) − 12 o` で引き、`o ≥ 0` なら `表[i] << o`、負なら `表[i] >> (−o)`。位相の増分は `mHz × 2^32 div 48000000` (積は `2^22 × 2^32 = 2^54` 未満)。例: 84 は 1046504 mHz で増分 93639592、72 は 46819796、69 は 39370533。
+- 波 (位相 `p` は 32 ビット、`w` は −32767〜32767):
+  - `Square d` (`d` は 1〜7、8 分の `d` の幅): `(p >> 29) < d` なら 32767、ほかは −32767。
+  - `Triangle`: `q = p >> 16`。`q < 32768` なら `2q − 32767`、ほかは `32767 − 2 (q − 32768)`。
+  - `Noise`: 15 ビットの LFSR `z` (初め 1)。`z` の最下位ビットが 1 なら 32767、ほかは −32767。位相が 2^32 を越えて回るたびに、`b = (z xor (z >> 1)) and 1`、`z = (z >> 1) or (b << 14)`。
+- `data Wave deriving (Eq, Show) { Square Int; Triangle; Noise; }`
+- `data Effect { MkEffect Int Wave Int Int Int Int Int; }`: 声 (0〜2)・波・始めの音の高さ・終わりの音の高さ・立ち上がり `A` (標本、1 以上)・減衰 `D` (標本、1 以上)・音量 `g` (0〜256)。
+  - 標本 `t` (0 から) の包絡線は、`t < A` で `256 t div A`、`t < A + D` で `256 − quot(256 (t − A), D)`、それより後は音が終わる (声が空く)。
+  - 増分は、始め `i0` と終わり `i1` の間を直線で: `i0 + quot((i1 − i0) t, A + D)` (`quot` は 0 に向けて切る CirkaLang の `/`。差が負でも同じ。積は `2^31 × 2^20` 未満)。
+  - 標本 `t` の値は `(w × env × g) >> 16` (算術の右シフト。積は `32767 × 256 × 256 < 2^31`)。値を出した後に位相に増分を足す (`t = 0` の位相は 0)。
+- `data Note { MkNote Int Int; }`: 音の高さ (0 は休み) と長さ (刻み 1 つ = 3000 標本、1 秒に 16)。曲の音は声 3 で、`Square 2`・音量 96・立ち上がり 96・減衰 `長さ × 3000 − 96` の `Effect` と同じ式で鳴らす (高さは変えない)。
+- `data Sound { Plays Effect; Tune (List Note); Quiet; }`
+- `data Bank` (非公開)・`bank : List Sound -> Bank`: 合図の番号 `c` の音は列の `c` 番目。範囲の外は `Quiet`。
+- `data Synth` (非公開): 声 4 つ (効果 0〜2、曲 3。それぞれ鳴っている音・`t`・位相・LFSR)・待っている合図 (残りの遅れ・番号) の列 (足した順)。
+- `synth : Bank -> Synth`: 何も鳴らない。
+- `cue : Int -> Int -> Synth -> Synth`: 遅れ (標本) と番号。
+- `render : Int -> Synth -> (List Int, Synth)`: `n` 標本。各標本 `j` で、まず遅れが `j` の合図を足した順に始め (`Plays` はその声の音を替え、`t` と位相を 0、`Noise` の LFSR を 1 にする。`Tune` は声 3 を替える。`Quiet` は何もしない)、次に 4 つの声の値の和を `−32767`〜`32767` に切って出す。`n` で始まらなかった合図は、遅れから `n` を引いて残す。
+- `hashSamples : List Int -> Int`: 標本ごとに 16 ビットの 2 の補数 (`s and 65535`) の下のバイト、上のバイトの順に FNV-1a (`Game.Hash`)。
+- 例 (scratchpad の Python のモデル。最初の値は手でも確かめた): `Plays (MkEffect 0 (Square 4) 84 72 48 2400 64)` を遅れ 0 で始めると、標本は 0、159、319、511、671、831 (`t = 1` は `32767 × 5 × 64 >> 16 = 159`)、`t = 48`〜 は 8191 (`32767 × 256 × 64 >> 16`)、最後の `t = 2447` は 31。この 2448 標本の `hashSamples` は 1254731641。U3-0b の試験 (`tests/cirkalang/run/v010/game_synth.cirka`) は、これと、合図の列 (遅れの違う 3 つ、同じ声の上書き、曲、範囲の外の番号) から作った標本のハッシュを、この規則の Python のモデル (git の外) で求めた値と比べる。実行から写さない。
+
+**`Game.Run` の `Fixed`** (U3-0b。§4.3・§4.4・§5.3。モジュールの末尾に足す)
+
+- `pacing` は `Def` の欄ではなく、**入口の関数で選ぶ**。`run`・`runWith`・`frame` (`PerFrame`) は変えず、`Fixed` は新しい関数 `runFixed`・`runFixedWith`・`fixedFrame` にする。`Game.Def` の `Pacing` に `Fixed` を足すと、`Def` の表現と `game` が変わり、`Game.Def` を取り込むすべてのプログラムの IR が変わる。§4.2・§4.5 の「`Def` が `pacing` を持ち、U3 が `Fixed` を足す」は、レビューで認められたら U3-0b がこの形に書き直す。
+- `data Pace { private MkPace Step.Config Int (Maybe In.Input) (Maybe Int); }`: 設定・持ち越し・刻みを実行しなかったフレームから持ち越した入力・前のフレームの時刻 (マイクロ秒)。
+- `pace : Step.Config -> Pace`: 持ち越し `Step.halfStep`、持ち越しの入力なし、時刻なし。
+- `data Fixed st { MkFixed (Framed st) Pace In.Devices Step.Advance; }`: 1 フレームの結果。`fixedFramed`・`fixedPace`・`fixedDevices`・`fixedAdvance`。
+- `fixedFrame : D.Def st -> Sc.Viewport -> Pace -> In.Devices -> List G.Event -> Int -> st -> Fixed st` (最後の `Int` はその回の時刻 `tickTime`):
+  1. `(i, dev') = frameInput v dev es`。持ち越しの入力 `p` があれば `i' = joined p i`、なければ `i' = i`。
+  2. 経過 `e` は、前のフレームの時刻があれば `時刻 − 前の時刻`、なければ 0。`a = advance cfg 持ち越し e`、`n = advanceSteps a`。
+  3. `n = 0`: `update` を呼ばない。状態はそのまま、場面は `view x`、合図なし。持ち越しの入力を `i'` にする (§5.3: 印を次に実行される刻みに渡す)。
+  4. `n ≥ 1`: 入力の列 `i' :: (settled i' を n − 1 個)` で `fixedSteps` を呼び、場面は最後の状態の `view`。持ち越しの入力をなくす。
+  5. `Framed` の入力は `i'`、合図は刻みの番号 (フレームの中で 0 から) つき。次の `Pace` は持ち越し `advanceCarry a` と、この回の時刻。
+- `fixedSteps : D.Def st -> List In.Input -> st -> (st, List (Int, D.Cue))`: 入力の列の順に `update` を呼び、`k` 番目の刻みの合図に `k` を付けて順に並べる。`fixedFrame` と `Game.Test.runPaced` (下) が同じ関数を使う。
+- 最初のフレームの経過は 0 なので、`halfStep` から刻みは 0 で、フレーム 0 は初めの状態を見せる (`PerFrame` のフレーム 0 と同じ)。`Gui.Headless` (60 fps) と `rate` 60 では、フレーム `F ≥ 1` がちょうど 1 刻み (全体で `F − 1` 番目の刻み) を実行する (`Game.Step` の試験の性質)。
+- `data Paced st { MkPaced Int (Maybe (Framed st)) Step.Advance; }`: 観測者が見る 1 回。回の番号・フレームの計算・その回の `Advance` (フレームのない回は `Step.idle`)。
+- `runFixed : Setup -> Sc.Atlas -> D.Def st -> Step.Config -> Synth.Bank -> Int -> IO (Result G.GuiError st)`
+- `runFixedWith : Setup -> Sc.Atlas -> D.Def st -> Step.Config -> Synth.Bank -> Int -> r -> (r -> Paced st -> r) -> IO (Result G.GuiError (st, r))` (引数 8 個)。
+  - 窓の開き方・絵の集まり・スプライトの束 2 つ・`withFrameLimit`・`withLastFrame`・窓を閉じる要求は `runWith` と同じ (同じ非公開の関数を使う)。
+  - 音: `Setup` の後端で `G.openAudio b (G.audioSpec 48000 1)` を開き、`G.withWindowAudio` で窓に貸す。開けなければ (`AudioFailed`、音の装置のない後端) 音なしで `withWindow` を使い、ゲームは同じに動く。
+  - フレームのある回: `fixedFrame` の後、そのフレームの合図 `(k, PlaySound c)` を順に `Synth.cue (k × perStep) c` に渡す (`perStep = 48000 div rate`、60 なら 800)。続いて `q = queuedSound`、`need = max(0, 2400 − q)` (目標は `3 × perStep`、約 50 ミリ秒の遅れ)、`render need` を `toFloats` にして `pushSound`。`need` は容量 4800 より小さいので、押し込みはすべて入る (入らなかった分は捨て、試験の対象にしない)。待ち行列が空 (アンダーラン) なら 2400 を作る。多ければ作らない (`Synth` の時間は進まず、合図は待つ)。
+  - フレームのない回: 事象を持ち越す (`PerFrame` と同じ)。音も作らない (待ち行列が尽きれば、装置が無音を鳴らしてアンダーランに数える)。
+  - 統計: `Paced` の `Advance` を観測者が `Step.tallied` で足し、`Game.Stats.withTally` (下) で要約に入れる。
+- 画面なしの音の流れ (`Gui.Headless` の `Sink`、60 fps): フレーム 0 で 2400、後はフレームごとに 800 を作り、装置はフレーム 1 から毎フレーム 800 を鳴らす。全体で `g` 番目の刻み (フレーム `g + 1`) の合図は、標本 `2400 + 800 g` から始まる。`F` フレームの実行で `Sink` に入るのは最初の `800 F` 標本 (§12.2.1 の画面なしのケースは、これを手で数える)。
+- 試験 (`tests/cirkalang/run/v010/game_fixed.cirka`、GPU なし。`fixedFrame` を直接呼ぶ。期待は規則から手で書く):
+  - §4.3: 時刻 0 のフレーム (刻み 0) の次に、1 フレームに 3 刻み (時刻 50000、経過 50000、`rate` 60: `(500000 + 3 000 000) div 10^6 = 3`) 進み、2 番目と 3 番目の刻みが合図を出す `update` で、合図は `[(1, c1), (2, c2)]` の順に 1 回ずつ。次のフレーム (経過 0) は刻み 0 で合図なし。
+  - §5.3: 刻み 0 のフレームで押したキーは、次の刻みのあるフレームの最初の刻みにだけ `pressed` で届き、2 番目の刻みには `held` だけが届く。押したまま 2 フレーム続けても `pressed` は 1 回。
+  - 最初のフレームの経過は 0。大きな経過 (最小化の後) で `Advance` が捨てた刻みと切った時間を返す。
+  - `tests/cirkalang/run/v010/game_fixed_run.cirka` (`requires: vulkan`): `Gui.Headless` の `Sink` で 5 フレーム回し、各回の刻みが 0・1・1・1・1、`Sink` の標本が `800 × 4 = 3200`、合図の音 (最初の刻みの合図 1 つ) の始まりが標本 2400 であること。
+
+**`Game.Stats`** (末尾に足す): `withTally : Step.Tally -> Summary -> Summary`: 捨てた刻みと切った時間の欄 (§4.5 で 0 にしていた 2 つ) を替える。`Stats` と `summary` は変えない (`bench/sprites` の IR を変えないため)。
+
+**`Game.Test`** (末尾に足す。3 通りの試験の道具、§5.4)
+
+- `data PacedRun st { MkPacedRun st (List (Int, D.Cue)) Int; }`: 最後の状態・合図 (全体の刻みの番号つき)・フレームの数。
+- `runPaced : D.Def st -> Step.Config -> List Int -> List In.Input -> st -> Result String (PacedRun st)`: フレームごとの経過の列と、刻みごとの入力の列。フレームごとに `advance` で刻みの数 `n` を決め、入力の列から次の `n` 個を取って `Game.Run.fixedSteps` に渡す。合図の番号は、それまでの刻みの数を足して全体の番号にする。持ち越しの初めは `halfStep`。捨てた刻みか切った時間が出たら `Err "frame F dropped steps"`・`Err "frame F clipped time"` (性質 1 の条件の外)、入力が足りなければ `Err "frame F needs more inputs"`、最後に入力が残れば `Err "inputs left"`。
+- `oneByOne : Step.Config -> Int -> List Int`・`randomSplit : Step.Config -> Int -> Int -> List Int`・`allAtOnce : Step.Config -> Int -> List Int`: `L` 刻みの経過の列。
+  - (a) `oneByOne`: `e_k = floor((k + 1) × 10^6 / rate) − floor(k × 10^6 / rate)` (`k` = 0〜`L` − 1。各フレームちょうど 1 刻み)。
+  - (b) `randomSplit cfg seed L`: `Game.Random.gen seed` から各フレームの刻みの数 `s = below (maxSteps + 1)` (0 も出る) を引き、残りの刻みを超えれば残りにし、合計が `L` になるまで。経過は、そのときの持ち越し `c` から、`s = 0` なら 0、ほかは `ceil((s × 10^6 − c) / rate)` (`c + rate × e` は `s × 10^6` 以上 `s × 10^6 + rate − 1` 以下なので、ちょうど `s` 刻み)。
+  - (c) `allAtOnce`: 1 フレームで `ceil((L × 10^6 − halfStep) / rate)`。設定は試験の側で `config rate L (その経過)` にし、両方の上限を外す (§5.4)。
+- (a)・(b) は `defaultConfig` で捨ても切りもない。3 つとも、最後の状態と合図の列 (全体の番号つき) が同じになる。
+
+**IR の門** (§8.7)
+
+- `Game.Input` の `Input` と `Devices` の欄が増えるので、`frameInput` を通るプログラムの IR は変わる: IR の門の `game_run`・`game_test`・`game_pixels`・`game_run_limit` (どれも `Game.Run.frame` か `Game.Test.runFrames` から `frameInput` を呼ぶ)、`bench/sprites` (`frameInput` に届くなら)、apps のソリティアとチェスの GUI の 3 つずつ。変わるのは記録の大きさとキー・パッドの事象の分岐で、出力は変わらない。U3-0a は `Game.Input` の変更を 1 つのコミットにし、門の結果 (変わったプログラムと、変わった関数が `frameInput` と `Input`・`Devices` を作る関数だけであること) を FEAT-0340 のメモに書く。
+- ほかの追加 (`Game.Hash`・`Random`・`Step`・`Synth` は新しいモジュール、`Game.Run`・`Stats`・`Test` は末尾に足す、`Game.Def` は変えない) では、それらを使わない既存のプログラムの IR は変わらない (第 2 部 (a) と同じ形)。門がほかの違いを見せたら、その単位で理由を書く。
+
+**再生の app** (`shooter-cui`。Vulkan なし・`Float` なし・時刻なし・OS の乱数なし)
+
+- 台本 (標準入力、1 行に 1 つ。前後の空白は無視し、空の行と `#` で始まる行は読み飛ばす。語は空白で分ける):
+  - **設定の行** (最初の命令より前だけ。同じ語が 2 度あれば後のもの。`Shooter.Setup` が読み、画面なしの app も同じものを使う): `seed N` (0〜999999999、既定 1)、`stage N` (1〜999、既定 1)、`lives N` (1〜9、既定 3)、`score N` (0〜999999、既定 0。5000 以上なら増えた印を付けて始める)、`keep S…` (隊列に残す枠、0〜27 を 1 つ以上。最初の面だけ)、`shipx N` (自機の左端の副画素、1024〜60416、既定 30720)、`calm` (乱数を引かない: 急降下も敵の弾も強いたものだけ)、`still` (隊列が横に動かない)。再生の app だけの設定 `every N` (0〜10000000、既定 0: `N` 刻みごとに要約の行を出す。0 は出さない)。
+  - **命令**:
+
+| 命令 | 刻み | 中身 |
+|---|---|---|
+| `hold ACTIONS [N]` | N (既定 1) | `ACTIONS` は `L`・`R`・`F` の 1 字以上の並び (順は問わない、同じ字の重なりも可) か `-` (何も押さない)。その動作を押したまま `N` 刻み (0 以上) |
+| `repeat N C1; C2; …` | N × (各命令の刻み) | Game.Script の `repeat` と同じ規則 (行は先に `;` で分け、中の `repeat` はその区切りだけを繰り返す。設定の語は入れられない) |
+| `show` | 0 | その時点の要約の行を出す |
+| `dive S`・`shoot S` | 0 | 次の刻みで、枠 `S` (0〜27) に急降下か弾を強いる (上の 1 刻みの規則の 4。`calm` でも効く) |
+
+  - 刻みの入力: 刻み `i` の `held` はその刻みの動作、`pressed` は `held` のうち刻み `i − 1` (最初の刻みは何も押していない) で押していなかった動作。
+  - 刻みの合計は 10 000 000 まで (超えると誤り)。台本を全部読んで誤りがないことを確かめてから、刻みを進める (途中まで動いた出力は出さない)。
+- 出力 (標準出力、1 行ずつ):
+  - 事象: `step S: <事象の行>` (`S` は 0 から数えた刻み。事象の行は上の表)。1 刻みの事象は起きた順。
+  - 要約 (`show` と `every`): `at S: stage T, phase P, score C, ships L, ship X (XS), march MX,MY, enemies E, divers D, shots A/B` (`S` はそれまでの刻みの数、`P` は `playing`・`cleared`・`over`、`X` は自機の画素・`XS` は副画素、`MX,MY` は隊列の原点の画素、`E` は隊列と急降下の敵の数、`D` は急降下の数、`A`・`B` は自機の弾と敵の弾の数)。`every` の行は、その刻みの事象の行の後。
+  - 最後に `end: steps S, stage T, score C, ships L, phase P, hash H`。
+- **ハッシュ** (`Shooter.Digest.hash`): `Game.Hash.fnvInts` (各値を 8 バイトの 2 の補数、下のバイトから。32 ビットの FNV-1a) に、次の値をこの順に渡す。
+  1. 刻みの数、段階 (0 `playing`・1 `cleared`・2 `over`)、`timer`、面、点数、残機、増えた印 (0/1)、乱数の状態 (`genState`)。
+  2. 自機の x・待ち・倒れの残り。
+  3. 隊列の原点の x・y (副画素)・向き、隊列の数と各枠 (小さい順)。
+  4. 急降下の数と、各々の枠・x・y (列の順)。
+  5. 自機の弾の数と各々の x・y、敵の弾の数と各々の x・y (列の順)。
+  6. 爆発の数と各々の x・y (画素)・残り。
+  - 設定 (`calm`・`still`) と強いる動きは入れない (台本で決まり、状態ではないため)。Python のモデルは同じ値の列を作り、`(n mod 2^64)` のバイトにかける。
+- **誤り** (台本の誤りは、何も動かさず `script line N: <理由>` を標準出力に 1 行出し、終了コード 2。`N` は空の行と注釈の行も数えた行の番号):
+  - `unknown command X`
+  - `X must come before the first command` (命令の後の設定の語)
+  - `usage: seed N (0 to 999999999)`・`usage: stage N (1 to 999)`・`usage: lives N (1 to 9)`・`usage: score N (0 to 999999)`・`usage: keep SLOT... (SLOT is 0 to 27)`・`usage: shipx N (1024 to 60416)`・`usage: every N (0 to 10000000)`・`usage: calm`・`usage: still`
+  - `usage: hold ACTIONS [N] (ACTIONS of L, R and F, or -)`・`usage: repeat N C1; C2; ...`・`usage: show`・`usage: dive SLOT (SLOT is 0 to 27)`・`usage: shoot SLOT (SLOT is 0 to 27)`
+  - `the script has more than 10000000 steps`
+  - 引数があれば `usage: shooter-cui < SCRIPT` と終了コード 2。
+- **Windows と arm64 でも同じ出力になる理由**:
+  - コアと再生の app は整数だけで計算する。`Float` を使わない (取り込みは上のとおりで、`Game.Random`・`Game.Hash` も整数だけ)。`+`・`−`・`×` は 64 ビットのラップ (実際にはあふれない、上)、`/`・`%` は `sdiv`・`srem`、`>>` は `ashr` で、LLVM の意味は CPU に依らない。0 での割り算はない (`below` の `n ≥ 2`)。
+  - 乱数は `Game.Random` だけで、シードは台本から。時刻も OS の乱数も環境変数も読まない。標準入力のほかに入力はない。
+  - 出力の行は `showInt` と固定の文字だけ。
+  - **静的な確かめ** (U3a、`tests/cross_build.rs` の `the_shooter_replay_uses_integers_only`): `apps/games-core/shooter/src/**`・`shooter/cui/src/**` と `lib/cirkalang/game/Game/{Random,Hash}.cirka` が、注釈の外に `Float`・`toFloat`・`floor`・`Std.Random`・`Std.Time`・`Std.Env`・`Cap Clock`・`Gui`・`Vulkan` を持たず、`import` が許した表 (`Data.String`・`Data.List`・`Game.Random`・`Game.Hash`・`Shooter.*`・`Replay.*`、再生の app の `Std.IO`・`Std.Process`) の中だけであることを確かめる。U3c は `tests/targets.rs` に、再生の app を aarch64-apple-darwin 向けに -O2 で作り、最適化の後の IR の `define` の本体に浮動小数点の命令 (`fadd`・`fsub`・`fmul`・`fdiv`・`frem`・`fcmp`・`sitofp`・`uitofp`・`fptosi`・`fptoui`・`fneg`) がないことを確かめる試験を足す (`game_scene` の試験と同じ作り方。ランタイムの宣言 `declare` は見ない)。
+- **x86-64 と arm64 の一致の確かめ方** (CI のクロスのジョブは作るだけで、arm64 の実行機はない):
+  - Linux x86-64 (CI): apps のハーネスが `cui/tests/cases/` を動かし、標準出力を期待と比べる (期待は規則と Python のモデルから書き、実行から写さない)。
+  - Windows x86-64 (CI): U1b-4 の仕組みがそのまま拾う。`build-win-tests.sh` が `apps/games-core/shooter/cui` を `bin/shooter_cui.exe`・`bin/shooter_cui-debug.exe` に作り、`win-cui-manifest.sh` が各ケースをマニフェストに足す (`.environ`・`requires:` のないケースだけなので、全部入る)。U3a は `check-cross-artifacts.py` の `CUI_GAMES` に `shooter` を足す。
+  - macOS arm64 (任意、AGENTS.md §4): `scripts/mac-gui-smoke.sh` に名前 `shooter_replay` を足す (名指ししたときだけ、U3c)。`cross-macos` の成果物の `cirka` で `apps/games-core/shooter/cui` を Mac の上で作り (arm64)、`cui/tests/cases/` の各ケースを `.stdin` と `.args` で動かし、標準出力と終了コードを `.stdout`・`.exitcode` と比べる。結果は `results/shooter_replay.tsv` (ケース・合否) で、全部が合えば合格。結論は FEAT-0340 のメモに書く。CI と完了の条件には入れない。
+  - CI が静的に確かめるのは、上の 2 つ (整数だけの源と、aarch64 の IR に浮動小数点の命令がないこと)。これは「同じになるはず」の根拠で、arm64 で動かした証明ではない。動かした一致は Mac の任意の確認だけが示す。
+
+**GUI** (`shooter-gui`)
+
+- `ShooterGui.Play`:
+  - 状態は `Shooter.World` と、最後の刻みの事象 (`List Note`、画面なしの `main` が出す)。
+  - `update : Input -> Play -> (Play, List Cue)`: 割り当て (下) で `Pad` (`held = heldMask`、`pressed = pressedMask`) を作り、`Shooter.Rules.step` を 1 回。合図は事象の順に `PlaySound` (上の表の番号。合図のない事象は飛ばす)。
+  - `view`: `ShooterGui.Look.scene`。
+  - `shooter : Start -> Def Play`: 解像度 256 × 240。`init s` は `Start` のシードを `s` に替えて `start` する。`main` は `Start` のシードを `runFixed` に渡す。
+  - `stepConfig : Step.Config` は `Step.defaultConfig` (60・5・10 秒)。
+  - `bindings : List Binding`:
+
+| 動作 (番号) | キー (スキャンコード) | パッドのボタン | スティック |
+|---|---|---|---|
+| 左 (0) | `scanLeft` (80)・`scanA` (4) | `padDpadLeft` (13) | `AxisLow axisLeftX` (左のスティックを左へ) |
+| 右 (1) | `scanRight` (79)・`scanD` (7) | `padDpadRight` (14) | `AxisHigh axisLeftX` |
+| 発射 (2) | `scanSpace` (44)・`scanUp` (82)・`scanW` (26) | `padSouth` (0)・`padWest` (2) | なし |
+
+  - スティックの不感帯 250・閾値 500 (`Game.Input`、千分の 1)。
+- `ShooterGui.Sound`: `bank` (合図の番号の順の `Sound`)。どれも自作の短い音で、曲は既存の旋律に似せない (U3b のレビューで確かめる)。
+
+| 合図 | 音 |
+|---|---|
+| 0 発射 | `Plays (MkEffect 0 (Square 4) 84 72 48 2400 64)` |
+| 1 敵に当てた | `Plays (MkEffect 1 Noise 100 88 24 4800 96)` |
+| 2 敵の弾 | `Plays (MkEffect 2 Triangle 60 48 48 3600 80)` |
+| 3 自機が倒れた | `Plays (MkEffect 1 Noise 76 52 48 28800 128)` |
+| 4 急降下 | `Plays (MkEffect 2 (Square 2) 72 84 96 9600 56)` |
+| 5 面を越えた | `Tune` 76/2・79/2・81/2・86/4・84/2・79/2・81/6 (高さ/刻み) |
+| 6 残機が増えた | `Plays (MkEffect 0 (Square 4) 84 96 48 7200 64)` |
+| 7 終わり | `Tune` 69/4・65/4・62/4・57/8 |
+| 8 面の始め | `Tune` 64/2・67/2・69/2・74/3・72/1・67/2・69/4 |
+
+**絵の集まり** (`ShooterGui.Art`。`packAtlas 256` でこの順に詰める。絵はすべて不透明か完全に透明で、色のアルファは 255。混ぜる画素はなく、画素の比較は全体を許し 0、§8 の 4)
+
+| 番号 | 絵 | 大きさ | 絵の集まりの中 (Python で詰め方を写して確かめた) |
+|---|---|---|---|
+| 0〜94 | 字形 (`Game.Font`、空白が 0) | 8 × 8 | 1 棚に `floor((256 + 1) / 9) = 28` 字。94 は (90, 27) |
+| 95 | 自機 | 16 × 10 | (99, 27) |
+| 96・97 | 自機の爆発の 2 枚 | 16 × 10 | (116, 27)・(133, 27) |
+| 98 | 自機の弾 | 2 × 6 | (150, 27) |
+| 99 | 敵の弾 | 2 × 6 | (153, 27) |
+| 100・101 | 塵の蛾 (翅が上・下) | 12 × 10 | (156, 27)・(169, 27) |
+| 102・103 | 紙の蛾 | 12 × 10 | (182, 27)・(195, 27) |
+| 104・105 | 燠の蛾 | 12 × 10 | (208, 27)・(221, 27) |
+| 106 | 敵の爆発 | 12 × 10 | (234, 27) |
+| 107 | 星 | 1 × 1 | (247, 27) |
+| 108 | 地面の線 | 256 × 2 | (0, 38) |
+| 109 | 帯 (縁 2 画素 `(200, 160, 72)`、中 `(24, 20, 48)`) | 160 × 24 | (0, 41) |
+| 110 | 背景 `(8, 8, 24)` | 256 × 240 | (0, 66) |
+
+- 絵の集まりは 256 × 306。地面・帯・背景・星は、同じ色の文字を並べた行を関数で作る (ソースに 240 行を書かない)。
+- パレット (文字 → 色。どれもアルファ 255。`.` は透明):
+  - 自機: `#` 真鍮 `(200, 160, 72)`、`o` 灯り `(255, 224, 120)`、`w` 船体 `(120, 132, 156)`。
+  - 爆発 (自機と敵): `x` `(255, 200, 96)`、`y` `(255, 255, 200)`。
+  - 自機の弾: `s` `(255, 240, 180)`。敵の弾: `r` `(255, 96, 64)`。
+  - 塵の蛾: `b` 胴 `(150, 140, 120)`、`w` 翅 `(200, 190, 160)`。紙の蛾: `b` `(90, 90, 110)`、`w` `(230, 230, 240)`。燠の蛾: `b` `(120, 40, 20)`、`w` `(255, 120, 40)`、`e` 目 `(255, 240, 160)`。星 `(200, 200, 220)`、地面 `(72, 64, 96)`。
+- 文字の行 (名前・幅・高さの後に行。U3b はこれをソースに写す):
+
+```
+ship 16 10
+.......##.......
+......#oo#......
+......#oo#......
+.....##oo##.....
+....#wwwwww#....
+...#wwwwwwww#...
+..#ww#wwww#ww#..
+.#wwwwwwwwwwww#.
+#wwwwwwwwwwwwww#
+.##..........##.
+down1 16 10
+..x.....x....x..
+...x...x...x....
+x...x.yy..x...x.
+.x...yyyy....x..
+..xyyyyyyyyx....
+.x...yyyy....x..
+x...x.yy..x...x.
+...x...x...x....
+..x.....x....x..
+................
+down2 16 10
+....x...x...x...
+x....x..x..x....
+.x....yyyy.....x
+..x..yyyyyy...x.
+....yyyyyyyy....
+..x..yyyyyy...x.
+.x....yyyy.....x
+x....x..x..x....
+....x...x...x...
+................
+pshot 2 6
+ss
+ss
+ss
+ss
+ss
+ss
+eshot 2 6
+r.
+.r
+r.
+.r
+r.
+.r
+mothA1 12 10
+w..........w
+ww........ww
+www..bb..www
+wwww.bb.wwww
+.wwwbbbbwww.
+..wwbbbbww..
+....bbbb....
+.....bb.....
+....b..b....
+............
+mothA2 12 10
+............
+............
+.....bb.....
+....bbbb....
+.wwwbbbbwww.
+wwwwbbbbwwww
+www..bb..www
+ww...bb...ww
+w...b..b...w
+............
+mothB1 12 10
+.w........w.
+www......www
+wwww.bb.wwww
+wwwwwbbwwwww
+.wwwbbbbwww.
+.wwwbbbbwww.
+..w.bbbb.w..
+.....bb.....
+.....bb.....
+............
+mothB2 12 10
+............
+.....bb.....
+.....bb.....
+.wwwbbbbwww.
+wwwwbbbbwwww
+wwwwwbbwwwww
+wwww.bb.wwww
+www..bb..www
+.w...bb...w.
+............
+mothC1 12 10
+w...b..b...w
+ww...bb...ww
+www.beeb.www
+wwwwbbbbwwww
+wwwwbbbbwwww
+.wwwbbbbwww.
+..w.bbbb.w..
+....b..b....
+............
+............
+mothC2 12 10
+............
+.....bb.....
+....beeb....
+....bbbb....
+.wwwbbbbwww.
+wwwwbbbbwwww
+wwwwbbbbwwww
+www.b..b.www
+ww........ww
+w..........w
+burst 12 10
+x....x....x.
+.x...x...x..
+..x..y..x...
+...x.y.x....
+xxyyyyyyyxxx
+...x.y.x....
+..x..y..x...
+.x...x...x..
+x....x....x.
+............
+```
+
+**場面** (`ShooterGui.Look.scene`。どれも層 0、列の順に描く。位置は画素で、副画素の位置は `>> 8`)
+
+1. 背景 (110) を `(0, 0)`。
+2. 星 (107) を 12 個、この順に: (20, 30)・(52, 180)・(90, 60)・(140, 22)・(200, 48)・(236, 130)・(30, 120)・(110, 150)・(170, 96)・(222, 200)・(76, 210)・(160, 190)。
+3. 地面の線 (108) を `(0, 230)`。
+4. 隊列の敵 (枠の小さい順): 枠 `s` を `((fx >> 8) + 20 c, (fy >> 8) + 16 r)` に、絵は種類 (燠 104・紙 102・塵 100) + 翅 `(刻みの数 >> 4) and 1`。
+5. 急降下の敵 (列の順): `(x >> 8, y >> 8)` に、同じ絵。
+6. 敵の爆発 (106) (列の順)。自機の爆発 (自機の倒れで足したもの) も同じ絵 106 で、`(x, 216)` に。
+7. 敵の弾 (99)、8. 自機の弾 (98) (列の順)。
+9. 自機: 段階が `Over` でなく倒れていなければ 95 を `(x >> 8, 216)`。倒れていれば (どの段階でも) `96 + (down div 8) and 1` を同じ所に。`Over` で倒れていなければ描かない。
+10. 状態の行: `SCORE dddddd` `(8, 4)`、`STAGE n` `(112, 4)`、`SHIPS n` `(200, 4)` (白)。
+11. 段階の表示: `Cleared` なら帯 (109) を `(48, 100)` と `STAGE n CLEAR` を `(128 − 4 · 字数, 108)` に。`Over` なら帯と `GAME OVER` を `(92, 103)`、`timer = 120` なら `FIRE TO RESTART` (15 字) を `(68, 113)` に (白)。
+
+- 1 フレームの描くものは多くて 1 + 12 + 1 + 28 (敵) + 29 (爆発) + 3 + 2 + 1 + 28 (状態の行) + 1 + 24 (帯の文) = 130。`setup` の上限 4096 より十分少ない。
+
+**画面なしの `main`** (`shooter-headless`。窓は 256 × 240 で倍率 1・左上 (0, 0)。`Gui.Headless` の `Sink` (`H.newSink (H.withSinkLimit 1048576 H.settings)`) を後端にし、`runFixedWith` で回す)
+
+- 台本: 設定の行 (`Shooter.Setup` の `seed`・`stage`・`lives`・`score`・`keep`・`shipx`・`calm`・`still`。`every` と `dive`・`shoot` は再生の app だけ) の後に、`Game.Script` の命令 (マウスの命令と、上で足したキー・パッドの命令)。誤りは窓を開かずに `script line N: …` と終了コード 2。
+- フレーム `F ≥ 1` が刻み `F − 1` を実行する (上)。観測者は、刻みを実行したフレームごとに、その刻みの事象を `frame F: step S: <事象の行>` で出す。あるフレームの刻みの数が、フレーム 0 で 0・ほかで 1 でなければ `pacing: frame F ran N steps` を出す (起きないはずの印)。
+- 最後に、再生の app と同じ `end: …` の行 (同じハッシュ) と、`summary: frames F, audio N samples, audio hash A` (`F` は描いたフレームの数、`N` は `Sink` の標本の数、`A` はそれを整数に戻した `Synth.hashSamples`)。
+- 期待の出力は台本とコアの規則から書く。`end:` の行は、同じ刻みの入力を持つ再生の app のケース (下の「双子」) と同じ文字列で、2 つの app の入力の経路 (台本 → 事象 → `Game.Input` → `Pad` と、台本 → `Pad`) が同じになることを確かめる。音のハッシュは、ケースの事象の行から合図の始まりの標本 (`2400 + 800 S`) を決め、`Synth` の Python のモデルで求める。
+
+**参照の絵** (`reference PATH [SEED [STEPS]]`、`Headless.Reference`。§9.3 の 3): シード `SEED` (既定 1) の初めの状態から、何も押さずに `STEPS` 刻み (0〜1000000、既定 0) 進めた状態の場面を、`Game.Test.render` で倍率 1・窓が論理の大きさ (256 × 240、帯なし) として描き、PNG で書く。GPU は使わない。
+- 出力: `wrote PATH: 256 x 240, seed S, steps K`。終了コード: 0、1 (`cannot write PATH: …` か絵の集まりの誤り)、2 (`usage: shooter-headless reference PATH [SEED [STEPS]]`)。
+- 使い道: Mac の無人の確認。窓の app は実時間で刻むので、180 フレームで何刻み進むかは機械で決まる。窓の app は終わりに刻みの数を出し (下)、`mac-gui-smoke.sh` はその数を `STEPS` に渡して参照を作る。何も押さない実行なので、同じシードと刻みの数なら同じ状態になる。
+
+**窓の app** (`shooter-sdl`。§9.3 の 1・2)
+
+- 引数 `[SEED]` (0〜999999999、既定 1)。ほかは `usage: shooter-sdl [SEED] (SEED is 0 to 999999999)` と終了コード 2。
+- 窓は 512 × 480 (倍率 2)、題名 `Vellumoth`。`Vulkan.MkOptions "shooter" False`。`Game.Run.withEnvironment` を通し、`CIRKA_GAME_FRAMES` の誤りは終了コード 2。後端は `Gui.Sdl.backend` (音も SDL3)。
+- 終わりに標準出力へ `shooter-sdl: seed S, steps K, score C` (`K` は最後の状態の刻みの数) を出す。実行の誤りは `Game.Run.errorText` と終了コード 1。
+- Mac の無人の確認 (U3c が `mac-gui-smoke.sh` に足す。名指ししたときだけ): `shooter_sdl` を `CIRKA_GAME_FRAMES=180`・`CIRKA_GAME_PNG` で動かし (上限 120 秒、終了コード 0 と PNG で合格)、標準出力の `steps K` を読んで `shooter_reference` (`reference PATH 1 K`) を動かす。2 つの絵の比較はスクリプトでしない (§10 と同じ)。確かめること・確かめないことも §10 と同じで、さらに音が鳴ったかは確かめない (`AudioStats` は測るだけ)。
+
+**画素の比較** (引数 `pixels`): 小さな場面 3 つを `Game.Test.gpuRender` で描き、`agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で、上下左右に 2 画素の帯がある。
+
+| 場面 | 論理 / 窓 | 中身 | 画素 × 描く数 |
+|---|---|---|---|
+| 自機と弾 | 40 × 24 / 44 × 28 | 自機 (95) を (2, 2)、自機の弾 (98) を (20, 2)、敵の弾 (99) を (24, 2)、爆発 96 を (2, 13)・97 を (20, 13) | 1232 × 5 = 約 0.6 万 |
+| 蛾 | 80 × 24 / 84 × 28 | 100〜105 を `(1 + 13 i, 1)` (`i` = 0〜5)、敵の爆発 (106) を (1, 13)、星 (107) を (20, 15) | 2352 × 8 = 約 1.9 万 |
+| 帯 | 120 × 32 / 124 × 36 | 帯 (109) を `(−20, 4)` (左右にはみ出す)、`FIRE TO RESTART` を `(−4, 12)` (左にはみ出す) | 4464 × 16 = 約 7.1 万 |
+
+- 混ぜる画素はないので、比較は全体で許し 0 (`0 blended`)。手で選んだ画素 (自機の灯りと縁、弾、蛾の翅と胴と目、爆発の中心、帯の縁と中、字のインク、帯の画素) と理由は `Headless/Pixels.cirka` の注釈に書く。
+- ハッシュは、§8 の規則の Python のモデル (U1a の第 2 部 (b) の `pixels.py` と同じもの。絵の行は `ShooterGui.Art` のソースから読む) で求め、実行から写さない。
+
+**3 通りの試験** (`ShooterGui.Play` の `test`、§5.4。FEAT-0340 の受け入れ条件の 3 と 4)
+
+- 刻みごとの入力の台本: `seed 7` の初め (`calm` なし) から 600 刻み、`repeat 10 hold RF 30; hold LF 30` と同じ動作の列 (再生の app のケース `seeded` と同じ)。`Game.Input.holding bindings prev now` で刻みごとの `Input` にする。
+- (a) `oneByOne`、(b) `randomSplit defaultConfig 20261228 600`、(c) `allAtOnce` (設定は `config 60 600 (その経過)`) で `Game.Test.runPaced` を動かし、3 つの最後の状態の `Shooter.Digest.hash` と合図の列 (全体の刻みの番号つき) が同じこと。(a) の合図の列の刻みの番号と、再生の app の `seeded` の事象の行の刻みの番号が合うこと (合図のある事象だけ) も確かめる。
+- 別に、(b) で刻み 0 のフレームが 1 つ以上あり、1 フレームに 2 刻み以上のフレームも 1 つ以上あることを確かめる (分け方が本当に違うことの確かめ。ないなら試験のシードを替える)。
+
+**場面の単体の試験** (`ShooterGui.Look` の `test`。描くものの位置・絵の番号・順を、上の規則から手で書く)
+
+1. 初め (シード 1、面 1): 描くものは 69 (背景 1・星 12・地面 1・蛾 28・自機 1・`SCORE 000000` 12・`STAGE 1` 7・`SHIPS 3` 7)。最初の蛾は燠の蛾 (104) を (62, 40)、枠 7 は紙の蛾 (102) を (62, 56)、最後の蛾 (枠 27) は塵の蛾 (100) を (182, 88)。自機は 95 を (120, 216)。`S` (51) を (8, 4)、`1` (17) を (160, 4) (`STAGE 1` の 7 字目)。
+2. `calm`・`still` で 16 刻みの後: 蛾の絵がそれぞれ 1 大きい (105・103・101)。
+3. `calm`・`still`・`keep 24` で `hold F` の 1 刻みの後: 蛾 1 つ (100 を (122, 88))、自機の弾 (98) を (127, 204)、自機は (120, 216)。描く順は背景・星・地面・蛾・弾・自機・文字。
+4. 同じ設定で 19 刻みの後 (刻み 18 で当てて `Cleared`): 蛾なし、敵の爆発 (106) を (122, 88)、帯 (109) を (48, 100)、`STAGE 1 CLEAR` (13 字) を (76, 108)、`SCORE 000010`。
+5. `lives 1` で倒れた直後 (下の `over` のケースの刻み 81 の後): 自機の絵は `96 + ((90 div 8) and 1) = 97` (倒れの残りは 90) を (120, 216)、爆発 106 を (120, 216)、帯と `GAME OVER` を (92, 103)。`FIRE TO RESTART` はまだない (`timer` 0)。
+6. `Over` で `timer` 120 のとき: `FIRE TO RESTART` を (68, 113)。自機は倒れが 0 になった後は描かない。
+7. 急降下: 下の `dive` のケースの 2 刻みの後 (刻み 0 で隊列の位置 (122, 88) から始め、刻み 1 で 2 画素下がる)、急降下の敵 (塵の蛾、枠 24) を (122, 90)、隊列の枠 23 を (102, 88)。
+
+**ケース**
+
+期待の出力は規則から手で書く。事象の行と要約の行は下の導きで、`end:` のハッシュと、乱数を引くケース (`seeded`・`long`・`longrun`) の行は、U3a が scratchpad に書く Python のモデル (この節の規則を写したもの。実行から写さない) で求める。導きは、この設計を書くときに同じ規則の Python のモデル (scratchpad) でも確かめた。見積もりは CI の全体の実行の `[apps-time]` の行 (U1b-3 の実行) から推したもので、測っていない: CUI のケースは debug で 0.0〜0.2 秒、valgrind で 2.8〜7.1 秒 (起動が約 3 秒)。画面なしのケースは、valgrind の起動 (窓と GPU) が約 105 秒 (ソリティアの `framelimit` の 5 フレームで 108.9 秒)、1 フレームが debug で約 3.6 ミリ秒・valgrind で約 0.35 秒 (`longdrag` 10002 フレームで 35.6 秒、`longdrag-short` 102 フレームで 142.2 秒)。シューティングは 1 フレームに音の 800 標本を作るので、1 フレームを debug で 5 ミリ秒・valgrind で 0.5 秒と見る。U3a・U3b の最初の CI の実行で直し、`.opts` の注釈に書く。
+
+**再生の app のケース** (`cui/tests/cases/`。どれも `.args` は空、`.stdin` に台本。`requires:` も `.environ` もないので、すべて Windows の一覧に入る)
+
+| ケース | 台本と確かめること | 見積もり (debug / valgrind) |
+|---|---|---|
+| `move` | `calm`・`still`・`keep 0`。`hold L 77`・`show`・`hold L`・`show`・`hold L 22`・`show`・`hold R 155`・`show`・`hold R 45`・`show`・`hold LR 10`・`show`。左右の端と両押し | 0.0 秒 / 3 秒 |
+| `fire` | `calm`・`still`・`keep 0`、`hold F 70`。連射の待ちと画面の弾 2 つの上限 | 0.0 / 3 |
+| `hit` | `calm`・`still`・`keep 24`。`hold F`・`hold - 17`・`show`・`hold -`・`show`・`hold - 120`・`show` (`at 18`・`at 19`・`at 139`)。当てる刻み・面を越える・次の面 | 0.0 / 3 |
+| `edge-left-miss`・`edge-left-hit`・`edge-right-miss`・`edge-right-hit` | `calm`・`still`・`keep 24`・`shipx 28928` (`28929`・`32512`・`32511`)、`hold F`・`hold - 40`・`show`。箱の辺: 接すると外れ、1 副画素重なると当たる | 0.0 / 3 (各) |
+| `march` | `calm` (`still` なし)。`hold - 219`・`show`・`hold -`・`show`・`hold - 432`・`show`・`hold -`・`show`。折り返しと下降 | 0.0 / 3 |
+| `dive` | `calm`・`still`・`keep 23 24`・`dive 24`・`hold - 2`・`show`・`hold - 60`・`show`。急降下と体当たり | 0.0 / 3 |
+| `down` | `calm`・`still`・`keep 3`・`shoot 3`・`hold - 82`・`show`・`hold - 90`・`show`。倒れて戻る | 0.0 / 3 |
+| `over` | `lives 1` のほかは `down` と同じ設定。`shoot 3`・`hold - 182`・`hold F`・`hold - 30`・`hold F`・`hold -`・`show`。終わり、120 刻みの前の発射は効かない、始め直し | 0.0 / 3 |
+| `landed` | `stage 4`・`calm`・`keep 21`、`hold - 1700`。隊列が自機の行に着いて終わる | 0.0 / 4 |
+| `extra` | `score 4990`・`calm`・`still`・`keep 24`、`hold F`・`hold - 19`・`show`。5000 で残機が増える | 0.0 / 3 |
+| `loop` | `stage 5`・`calm`、`hold - 10`・`show`。周回 1 の速さ | 0.0 / 3 |
+| `seeded` | `seed 7`・`every 100`、`repeat 10 hold RF 30; hold LF 30` (600 刻み)。乱数の急降下と敵の弾 (3 通りの試験と同じ入力) | 0.0 / 4 |
+| `keys-twin`・`pad-twin`・`focus-twin` | 画面なしの `keys`・`pad`・`focus` と同じ刻みの入力 (下)。`end:` の行が同じ | 0.0 / 3 (各) |
+| `long` | `seed 1`・`every 1000`、`repeat 250 hold RF 20; hold LF 20` (10000 刻み、§8 の 5 の長い回し)。debug の時間の 50 倍が 5 分以下なので、valgrind でも動かす (`timeout: 120`)。debug が 6 秒を超えたら `memcheck: skip` にし、同じ入力の 1000 刻みの `long-short` を足す | 0.5 / 30 |
+| `badcommand` | 2 行目の `jump 3`: `script line 2: unknown command jump`、終了コード 2 | 0.0 / 3 |
+| `badactions` | `hold LX 3`: `script line 1: usage: hold ACTIONS [N] (ACTIONS of L, R and F, or -)` | 0.0 / 3 |
+| `latesetup` | `calm`・`hold -`・`seed 2`: `script line 3: seed must come before the first command` | 0.0 / 3 |
+| `badlives`・`badslot` | `lives 0`・`keep 28`: `usage: lives N (1 to 9)`・`usage: keep SLOT... (SLOT is 0 to 27)` (どちらも `script line 1: `) | 0.0 / 3 |
+| `toolong` | `hold - 10000001`: `script line 1: the script has more than 10000000 steps` | 0.0 / 3 |
+| `badargs` | 引数 `x`: `usage: shooter-cui < SCRIPT`、終了コード 2 | 0.0 / 3 |
+
+導き (隊列の原点は `(62, 40)`、自機は x = 30720 (120 画素)、自機の箱は `(x + 2, 219)` から 12 × 6、自機の弾は `(x + 7, 210)` から上へ 6 画素):
+
+- `move`: 左へ 1 刻みに 384。77 刻みで `30720 − 384 × 77 = 1152` (画素 4)、78 刻み目で 768 になり 1024 に切る (`at 78: … ship 4 (1024)`)。右へ 1024 から 154 刻みで 60160、155 刻み目 (全体の 255 刻み) で 60544 を 60416 (画素 236) に切る。両押しは動かない (`at 310` も 236)。`end: steps 310, stage 1, score 0, ships 3, phase playing, hash …`。
+- `fire`: 待ちは 12。刻み 0 で撃ち、刻み 12 で待ちが 0 になって撃つ。弾は `210 − 6k` 画素 (`k` は動いた回数、撃った刻みも動く) で、`y ≤ 10` で消えるのは `k = 34`、撃った刻み `s` の弾は刻み `s + 33` で消える。刻み 24 は画面に 2 つあるので撃てず、刻み 33 は撃つ判定 (規則の 2) が消す動き (5) より先なのでまだ 2 つ、刻み 34 で撃つ。続いて 46 (刻み 45 で 12 の弾が消え、待ちも 0)、68 (刻み 67 で 34 の弾が消える)。行は `step 0: shot`・`step 12: shot`・`step 34: shot`・`step 46: shot`・`step 68: shot`。
+- `hit`: 枠 24 (行 3・列 3) の敵は `(62 + 60, 40 + 48) = (122, 88)` から 12 × 10。弾の x は 127〜128 で重なる。縦は `[y, y + 6)` と `[88, 98)` が重なるのは `82 < y < 98` で、`y = 210 − 6k` が初めて 98 を下回るのは `k = 19` (`y = 96`)。19 回目の動きは刻み 18: `step 18: hit slot 24 for 10`・`step 18: stage 1 clear`。`at 18` は `enemies 1`・`score 0`、`at 19` は `phase cleared`・`enemies 0`・`score 10`。`timer` 120 は刻み 19〜138 で 0 になり `step 138: stage 2 start`、`at 139: stage 2, phase playing, …, march 62,48, enemies 28` (面 2 の初めの y は 48)。
+- `edge-*`: 弾の x は `shipx + 1792`、敵の箱の x は `[31232, 34304)`。`28928`: 弾の右端 `28928 + 1792 + 512 = 31232` が敵の左端に接するだけで外れる (`at 41: … enemies 1, … score 0`)。`28929` は 1 副画素重なり、刻み 18 で当たる。`32512`: 弾の左端 `34304` が敵の右端に接するだけで外れる。`32511` は当たる。自機の画素は 113・113・127・126 (`32511 >> 8 = 126`)。
+- `march`: 残り 28 で `v = 64`。原点の x は `15872 + 64 n` (`n` 刻みの後)。右端 `(fx >> 8) + 132` が 248 を超えるのは `fx ≥ 117 × 256 = 29952`、`n = 220`: 刻み 219 で `fx = (236 − 120) × 256` (画素 116)・向き −1・y 48。`at 219: … march 116,40`、`at 220: … march 116,48`。左へは `29696 − 64 j` で、左端 `fx >> 8` が 8 を下回るのは `j = 433` (`1984`、画素 7)、全体の 653 刻み目 (刻み 652): `fx = 8 × 256`・y 56。`at 652: … march 8,48`、`at 653: … march 8,56`。
+- `dive`: 刻み 0 の規則の 4 で、枠 24 が隊列の位置 `(122, 88)` から急降下を始める (この刻みでは動かない、規則の 3 は先)。刻み `k ≥ 1` の後の y は `88 + 2k` 画素、中心はどちらも 128 で横に動かない。自機の箱の y `[219, 225)` と `[y, y + 10)` が重なるのは `y ≥ 210`、`k = 61`: `step 0: dive slot 24`・`step 61: rammed by slot 24`・`step 61: ship down, ships 2`。枠 23 が残るので面は越えない。`at 2: … enemies 2, divers 1`、`at 62: … ships 2, … enemies 1, divers 0`。
+- `down`: 枠 3 は `(122, 40)`、弾は `(127, 50)` から 1 刻みに 2 画素 (撃った刻みも動く): 刻み `k` の後 `50 + 2 (k + 1)`。自機の箱と重なるのは `y + 6 > 219`、`y ≥ 214`、`k = 81`: `step 0: fire from slot 3`・`step 81: ship down, ships 2`。倒れの 90 は刻み 82〜171 で 0 になり `step 171: ship back`。
+- `over`: 刻み 81 で `ship down, ships 0`・`game over`。`timer` は刻み 82 から 1 ずつ増え、刻み 182 の発射の判定のときは 100 で効かない (`timer` は 101 になる)。刻み 213 の判定のときは 120 (刻み 201 で 120 に止まる) で、`step 213: stage 1 start`。`at 215: stage 1, phase playing, score 0, ships 3, …, enemies 28`。
+- `landed`: 1 体 (枠 21: 行 3・列 0) の隊列の速さは `112 + 27 × 11 = 409`。下端 `y + 48 + 10` が 216 以上になるのは y が 158 以上で、64 から 8 ずつの下降の 12 回目 (y = 160)。刻みの番号 (1687) は Python のモデルで数えた: `step 1687: landed`・`step 1687: game over`。
+- `extra`: `hit` と同じ刻み 18 で点数が 5000: `step 18: hit slot 24 for 10`・`step 18: extra ship, ships 4`・`step 18: stage 1 clear`。
+- `loop`: 面 5 は周回 1 の設計の面 0 で、`base = 64 + 16 = 80`。10 刻みで `15872 + 800 = 16672` (画素 65): `at 10: stage 5, …, march 65,40`。
+- 双子: `keys-twin` は `calm`・`still`・`keep 24`、`hold F`・`hold - 21`・`hold L 10`・`hold - 2` (34 刻み): 刻み 18 で当てて面を越え、自機は `30720 − 3840 = 26880` (画素 105)。`pad-twin` は `calm`・`still`・`keep 0`、`hold -`・`hold L 4`・`hold -`・`hold F`・`hold -`・`hold R`・`hold - 2` (11 刻み): 刻み 6 で撃ち、自機は `30720 − 1536 + 384 = 29568` (画素 115)。`focus-twin` は同じ設定で `hold L`・`hold LF 4`・`hold - 4`・`hold L`・`hold - 2` (12 刻み): 刻み 1 で撃ち、自機は `30720 − 6 × 384 = 28416` (画素 111)。
+
+**画面なしのケース** (`gui/headless/tests/cases/`。`badscript`・`badkey`・`badframes`・`reference-usage` のほかは `requires: vulkan`。`reference` の 2 つは GPU を使わないが、窓を開かないので `requires:` は付けない)
+
+| ケース | 台本と確かめること | 見積もり (debug / valgrind) |
+|---|---|---|
+| `keys` | `calm`・`still`・`keep 24`。`key space` (フレーム 1)・`keyup space` (2)・`wait 20` (3〜22)・`key left` (23)・`wait 9` (24〜32)・`keyup left` (33)・`close` (34)。キーの押す・離す。出力は `frame 1: step 0: shot`・`frame 19: step 18: hit slot 24 for 10`・`frame 19: step 18: stage 1 clear`、`end:` は `keys-twin` と同じ、`summary: frames 35, audio 27200 samples, audio hash …` (`Sink` は 34 × 800。合図は刻み 0 の 0 番が標本 2400、刻み 18 の 1 番と 5 番が標本 16800 から) | 1 秒 / 125 秒 |
+| `pad` | `calm`・`still`・`keep 0`。`axis leftx -400` (1、変化なし)・`axis leftx -600` (2、左)・`axis leftx -300` (3、押したまま)・`wait 2` (4・5)・`axis leftx -200` (6、離す)・`pad south` (7、撃つ)・`padup south` (8)・`pad dpadright` (9、右)・`padup dpadright` (10)・`close` (11)。不感帯と閾値。`frame 7: step 6: shot`、`end:` は `pad-twin` と同じ、`frames 12, audio 8800 samples` | 1 / 115 |
+| `focus` | `calm`・`still`・`keep 0`。`key left` (1)・`key space` (2)・`wait 3` (3〜5)・`unfocus` (6、左と発射を取り消す)・`keyup left` (7、変化なし)・`keyrepeat left` (8、繰り返しは押下でない)・`focus` (9)・`key left` (10、また押す)・`keyup left` (11)・`close` (12)。`frame 2: step 1: shot`、`end:` は `focus-twin` と同じ、`frames 13, audio 9600 samples` | 1 / 115 |
+| `longrun` | `seed 1`、`repeat 2499 key space; wait 2; keyup space` (9996 フレーム) と `close` (9997)。§8 の 5 の長い回し。`memcheck: skip` (valgrind では 80 分ほど)、`timeout: 180` | 50 / — |
+| `longrun-short` | 同じ台本の `repeat 24` (96 フレームと `close`)。valgrind でも動かす | 1 / 155 |
+| `badscript` | `calm`・`wait 1`・`seed 2`: `script line 3: seed must come before the first command`、終了コード 2 | 窓を開かない |
+| `badkey` | `key ctrl`: `script line 1: unknown key ctrl`、終了コード 2 | 窓を開かない |
+| `pixels` | 上の画素の比較 | 1 / 110 |
+| `reference` | `reference /dev/null`: `wrote /dev/null: 256 x 240, seed 1, steps 0` | 1 / 20 |
+| `reference-steps` | `reference /dev/null 7 300`: `wrote /dev/null: 256 x 240, seed 7, steps 300` (乱数を引いて 300 刻み進める経路) | 1 / 25 |
+| `reference-usage` | 引数 `reference`: 使い方の 1 行と終了コード 2 | 窓を開かない |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5`、`calm`・`wait 20`: `end: steps 4, …`・`summary: frames 5, audio 3200 samples, audio hash …` (無音の 3200 標本のハッシュ) | 1 / 110 |
+| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: §12.1.1 と同じ文と終了コード 2 | 窓を開かない |
+
+- `longrun` の `memcheck: skip` は §12.1.2 の規則で決める (debug の時間の 50 倍が 5 分以下なら外す)。
+- `.opts` の `timeout` は、ソリティアと同じく valgrind の時間 (上限は 5 倍) で決める: `keys`・`pad`・`focus`・`pixels`・`framelimit` は 120、`longrun-short` は 120、`longrun` は 180。
+
+**Windows (§10 の 1〜3)**
+
+1. 規則と状態: 再生の app のケースは、U1b-4 の `build-win-tests.sh` と `win-cui-manifest.sh` で、新しいコードなしに `shooter_cui-<ケース>` と `shooter_cui-debug-<ケース>` になる (`.environ`・`requires:` のケースがないので `# skipped` は 0)。U3a は `check-cross-artifacts.py` の `CUI_GAMES` に `shooter` を足す。`long` は release と debug のどちらも 60 秒の上限に十分収まる (Linux の debug で 0.5 秒の見込み)。整数だけの計算なので、ハッシュまで Linux と同じになる。
+2. `shooter-sdl` を `tests-win/gui/shooter_sdl.exe` に作り (U3c が `build-win-tests.sh` に 1 ブロック足す)、`check-cross-artifacts.py` の `GUI_GAMES`・`GUI_REQUIRED_DLLS` に足して、`SDL3.dll` と `vulkan-1.dll` だけを取り込み C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がソリティアと同じ 10 個であることを確かめる。音は SDL3 の中なので DLL は増えない。`tests/cross_build.rs` の検証の層の試験 (§9.3 の 1) は、`apps/**/gui/sdl` をすべて見るので、足すものはない。
+3. 同じ `shooter-gui` のコードを、Linux の画面なし (lavapipe) と Mac の実機 (`shooter_sdl`、名指ししたときだけ) で動かす。Windows の窓・音・入力は未確認と報告する。
+
+**引数は 8 個以下 (§9.1)**: 描くもの 1 つごとに呼ぶ関数は、隊列の敵 (`March`・枠・翅、3 個)、急降下 (翅・`Diver`、2 個)、弾 (絵・`Shot`、2 個)、爆発 (`Burst`、1 個)、自機 (`World`、1 個) と `Game.Font.text` (4 個)。当たりの組ごとの関数は `overlap` (箱 2 つ、2 個) と、弾ごとに敵を探す関数 (`Shot`・隊列・`March`・急降下、4 個)。標本ごとの関数 (`Game.Synth`) は、声 1 つの値 (声、1 個) と混ぜる関数 (声の列、1 個)。`fixedFrame` は 7 個、`runFixedWith` は 8 個 (どちらもフレームに 1 回)。
+
 ## 13. 未決のこと
 
 - 弾幕の目標の値: 目安は、Mac の実機で、一番重い場面 (弾の数の上限) の CPU の時間の p99 が 8 ミリ秒以下。最終の値は U5 で決める。
@@ -596,3 +1266,4 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - 並列の数 (U0 と U1 の消費を測ってから決める)。
 - 外の素材を使うか (使う場合は §7.1 の条件で、そのときのレビューで決める)。
 - 5B 以降の分け方 ([11-roadmap.md](11-roadmap.md) §5.1)。
+- `Fixed` の選び方 (§12.2.1): `Game.Def` の `Pacing` に `Fixed` を足す代わりに、`Game.Run` の入口の関数 (`runFixed`) で選ぶ。レビューが認めたら、U3-0b が §4.2・§4.5 をこの形に書き直す。
