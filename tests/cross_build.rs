@@ -693,7 +693,7 @@ fn a_run_without_ci_cross_is_unchanged() {
     assert_eq!(p["parallel"], "3");
     assert_eq!(p["tests"], "1");
     assert_eq!(p["early"], "1");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 10);
     assert_eq!(plan("x", "ci/run").unwrap()["parallel"], "6");
     // Naming no system is no request.
     assert_eq!(plan("ci-cross: none", "ci/run").unwrap()["cross"], "");
@@ -877,11 +877,11 @@ fn ci_memcheck_marks_the_integration_shards_and_scales_the_timeouts() {
     assert_eq!(p["case_timeout"], "18000");
     assert_eq!(p["full"], "true");
     let entries = matrix_entries(&p["matrix"]);
-    assert_eq!(entries.len(), 9);
+    assert_eq!(entries.len(), 10);
     for (name, timeout, valgrind, _) in entries {
         if ["unit", "runtime"].contains(&name.as_str()) {
             assert_eq!((timeout, valgrind.as_str()), (45, ""), "{name}");
-        } else if name == "apps" {
+        } else if name == "apps" || name == "apps-gui" {
             // Its own harness runs valgrind: neither the variables nor the
             // longer timeout.
             assert_eq!((timeout, valgrind.as_str()), (60, ""), "{name}");
@@ -896,11 +896,76 @@ fn ci_memcheck_marks_the_integration_shards_and_scales_the_timeouts() {
         [("achc-rest".to_string(), 360, "1".to_string(), String::new())]
     );
     // The apps harness always runs valgrind itself: no memcheck variables.
-    let p = plan("ci-memcheck: 1\nci-shards: apps", "ci/run").unwrap();
+    let p = plan("ci-memcheck: 1\nci-shards: apps,apps-gui", "ci/run").unwrap();
     assert_eq!(
         matrix_entries(&p["matrix"]),
-        [("apps".to_string(), 60, String::new(), String::new())]
+        [
+            ("apps".to_string(), 60, String::new(), String::new()),
+            ("apps-gui".to_string(), 60, String::new(), String::new())
+        ]
     );
+}
+
+/// `tests/apps.rs` is split in two shards by test name (FEAT-0339): `apps`
+/// skips `apps_gui` and nothing else, `apps-gui` runs it alone, and every
+/// run that selects no shard (a full run, a memcheck run) has both.
+#[test]
+fn apps_gui_is_a_shard_of_its_own_and_apps_skips_only_it() {
+    // The test functions of the binary, from the source.
+    let src = read("tests/apps.rs");
+    let mut tests: Vec<String> = Vec::new();
+    let mut lines = src.lines();
+    while let Some(l) = lines.next() {
+        if l.trim() == "#[test]" {
+            let f = lines.next().unwrap_or("");
+            let name = f.strip_prefix("fn ").and_then(|r| r.split('(').next());
+            tests.push(
+                name.unwrap_or_else(|| panic!("no fn after #[test]: {f}"))
+                    .to_string(),
+            );
+        }
+    }
+    tests.sort();
+    assert_eq!(
+        tests,
+        [
+            "apps",
+            "apps_gui",
+            "apps_harness_machinery",
+            "apps_harness_selftest",
+            "apps_harness_tests_line",
+            "apps_harness_units"
+        ]
+    );
+    for msg in ["test commit", "ci-memcheck: 1", "ci-bench: none"] {
+        let p = plan(msg, "ci/run").unwrap();
+        let names = matrix_names(&p["matrix"], "name");
+        let cmds = matrix_names(&p["matrix"], "cmds");
+        let cmd_of = |shard: &str| {
+            let i = names
+                .iter()
+                .position(|n| n == shard)
+                .unwrap_or_else(|| panic!("{msg}: no shard {shard} in {names:?}"));
+            cmds[i].clone()
+        };
+        let apps = cmd_of("apps");
+        let gui = cmd_of("apps-gui");
+        assert!(
+            apps.contains("test apps -- --exact --skip apps_gui"),
+            "{apps}"
+        );
+        assert!(apps.contains("test selfhost"), "{apps}");
+        assert!(gui.contains("test apps -- --exact apps_gui"), "{gui}");
+        assert!(
+            !gui.contains("--skip") && !gui.contains("selfhost"),
+            "{gui}"
+        );
+        // `--exact --skip apps_gui` leaves out only `apps_gui` (the other
+        // five names are not equal to it); `--exact apps_gui` runs only it.
+        let skipped: Vec<&String> = tests.iter().filter(|t| *t == "apps_gui").collect();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(tests.len() - skipped.len(), 5);
+    }
 }
 
 /// It works with the shards, the filter and the case filter, and the case
@@ -927,7 +992,7 @@ fn ci_cases_sets_the_case_filter_and_ends_the_full_run() {
     assert_eq!((p["full"].as_str(), p["memcheck"].as_str()), ("false", "0"));
     for (name, _, valgrind, cases) in matrix_entries(&p["matrix"]) {
         // apps's harness does not read the case filter (9d3100ca).
-        let want = if ["lint", "unit", "runtime", "apps"].contains(&name.as_str()) {
+        let want = if ["lint", "unit", "runtime", "apps", "apps-gui"].contains(&name.as_str()) {
             ""
         } else {
             "net_tls_"
@@ -1110,7 +1175,7 @@ fn a_run_without_ci_bench_is_unchanged() {
     let p = plan("test commit", "ci/lane-x").unwrap();
     assert_eq!(p["bench"], "");
     assert_eq!(p["full"], "true");
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 10);
     assert_eq!(plan("ci-bench: none", "ci/run").unwrap()["bench"], "");
     assert_eq!(plan("ci-bench:", "ci/run").unwrap()["bench"], "");
 }
@@ -1166,7 +1231,7 @@ fn ci_bench_with_shards_gives_up_one_test_job() {
         "ci/lane-x",
     )
     .unwrap();
-    assert_eq!(matrix_names(&p["matrix"], "name").len(), 9);
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 10);
     assert_eq!(p["parallel"], "2");
 }
 
