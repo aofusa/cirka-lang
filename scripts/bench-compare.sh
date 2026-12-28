@@ -191,7 +191,7 @@ full_lines() { # BENCHDIR RES HEAD_EXE ARGS BASE_RC
 # the arguments of the wall-clock and of callgrind are chosen. The state
 # goes to RES/state (ok, too-slow, run-failed or mismatch).
 check_outputs() { # BENCHDIR RES BASE_EXE HEAD_EXE
-    local bdir=$1 res=$2 hb=$3 hh=$4 label args small alt base_ms full= full_rc=0
+    local bdir=$1 res=$2 hb=$3 hh=$4 label args small alt base_ms head_ms full= full_rc=0
     label=$(basename "$res")
     args=$(cat "$bdir/args" 2> /dev/null || true)
     small=
@@ -231,6 +231,8 @@ check_outputs() { # BENCHDIR RES BASE_EXE HEAD_EXE
         tail -n 5 "$res/out.head.err" >&2 || true
         return 0
     fi
+    # Kept here: the run with the full arguments below sets run_ms again.
+    head_ms=$run_ms
     if ! cmp -s "$res/out.base" "$res/out.head"; then
         echo mismatch > "$res/state"
         echo "the two trees print different output (arguments: $args)" > "$res/detail"
@@ -252,7 +254,7 @@ check_outputs() { # BENCHDIR RES BASE_EXE HEAD_EXE
     echo ok > "$res/state"
     echo "$args" > "$res/args_wall"
     echo "${small:-$args}" > "$res/args_cg"
-    say "$label: same output, base run $base_ms ms, head run $run_ms ms (arguments: ${args:-none})"
+    say "$label: same output, base run $base_ms ms, head run $head_ms ms (arguments: ${args:-none})"
 }
 
 # For the tests (tests/cross_build.rs): step 4 alone for one program, with

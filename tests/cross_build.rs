@@ -1678,6 +1678,24 @@ fn bench_compare_logs_the_bench_lines_of_the_full_arguments() {
         o.log
     );
     assert!(!o.dir.join("res/prog.cirka/full.head").exists());
+    // The head run time of the summary line is that of the wall-clock's
+    // arguments, not of the later run with the full arguments (1 s here).
+    let slow_head =
+        "if [ \"$1\" = 5 ]; then sleep 1; fi\necho \"bench: runs $1 head\" >&2\necho 'roots 3'";
+    let o = check_outputs("full-time", &expect, &fake_bench("base"), slow_head, "0");
+    assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
+    let line = o
+        .log
+        .lines()
+        .find(|l| l.contains("same output"))
+        .unwrap_or_else(|| panic!("{}", o.log));
+    let ms: u64 = line
+        .split("head run ")
+        .nth(1)
+        .and_then(|r| r.split(" ms").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(ms < 900, "{line}");
 }
 
 /// A full run that times out (exit 124) or fails gives no `bench:` lines,
