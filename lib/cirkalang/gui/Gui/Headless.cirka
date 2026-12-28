@@ -74,10 +74,12 @@ private fn noSink(_spec : AudioSpec) -> IO (Result GuiError AudioOps) {
   pure (Err (AudioFailed "Gui.Headless: no audio device (the backend has no sink)"))
 }
 
--- The state of a window: the cues not played yet, the current frame (-1
--- before the first `events`), the size in pixels, the size to restore
--- after `Minimized`, and whether text input is on.
-private data State { MkState (List Cue) Int (Int, Int) (Int, Int) Bool; }
+-- The state of a window: the `At` cues not played yet (by frame,
+-- `timedCues`), the `FaultAt` cues not taken yet (in the order of the
+-- script), the current frame (-1 before the first `events`), the size in
+-- pixels, the size to restore after `Minimized`, and whether text input
+-- is on.
+private data State { MkState (List Cue) (List Cue) Int (Int, Int) (Int, Int) Bool; }
 
 private fn newState(x : State) -> IO (MVar State) { newMVar x }
 
@@ -104,7 +106,7 @@ private fn headlessWindow(
   wo : WindowOptions
 ) -> IO NativeWindow do {
   let wh = (windowWidth wo, windowHeight wo);
-  st <- newState (MkState script (0 - 1) wh wh False);
+  st <- newState (MkState (timedCues script) (faultCues script) (0 - 1) wh wh False);
   pure
     (MkNativeWindow
       (V.headlessSurface (sizeNow st))
@@ -124,7 +126,7 @@ private fn sizeNow(st : MVar State) -> IO (Int, Int) { fmap sizeOfState (readMVa
 
 private fn sizeOfState(x0 : State) -> (Int, Int) {
   match x0 {
-    MkState _ _ wh _ _ => wh;
+    MkState _ _ _ wh _ _ => wh;
   }
 }
 
@@ -133,7 +135,7 @@ private fn clock(fps : Int, st : MVar State) -> IO Int { fmap (timeOf fps) (read
 
 private fn timeOf(fps : Int, x1 : State) -> Int {
   match x1 {
-    MkState _ n _ _ _ => max 0 n * 1000000 / fps;
+    MkState _ _ n _ _ _ => max 0 n * 1000000 / fps;
   }
 }
 
@@ -143,7 +145,59 @@ private fn setText(st : MVar State, on : Bool) -> IO () {
 
 private fn textTo(on : Bool, x0 : State) -> State {
   match x0 {
-    MkState cues n wh back _ => MkState cues n wh back on;
+    MkState timed faults n wh back _ => MkState timed faults n wh back on;
+  }
+}
+
+-- ---- the script ----
+
+-- The `At` cues of a script by frame (a frame before 0 is frame 0), in
+-- the order of the script within a frame: a stable merge sort.
+private fn timedCues(script : List Cue) -> List Cue {
+  mergeAll (map (\c => c :: Nil) (filter isAt script))
+}
+
+-- The `FaultAt` cues of a script, in its order.
+private fn faultCues(script : List Cue) -> List Cue { filter (\c => not (isAt c)) script }
+
+private fn isAt(x0 : Cue) -> Bool {
+  match x0 {
+    At _ _ => True;
+    FaultAt _ _ => False;
+  }
+}
+
+-- The key of a cue: the frame that delivers it (frame 0 for a frame
+-- before 0).
+private fn keyOf(x0 : Cue) -> Int {
+  match x0 {
+    At k _ => max k 0;
+    FaultAt k _ => max k 0;
+  }
+}
+
+private fn mergeAll(xs : List (List Cue)) -> List Cue {
+  match xs {
+    Nil => Nil;
+    x :: Nil => x;
+    _ => mergeAll (mergePairs xs);
+  }
+}
+
+private fn mergePairs(xs : List (List Cue)) -> List (List Cue) {
+  match xs {
+    a :: b :: rest => merge a b :: mergePairs rest;
+    _ => xs;
+  }
+}
+
+-- Takes from the right only when its frame is earlier: the cues of one
+-- frame keep the order of the script.
+private fn merge(xs : List Cue, ys : List Cue) -> List Cue {
+  match (xs, ys) {
+    (Nil, _) => ys;
+    (_, Nil) => xs;
+    (x :: xt, y :: yt) => if (keyOf y < keyOf x) { y :: merge xs yt } else { x :: merge xt ys };
   }
 }
 
@@ -164,34 +218,53 @@ private fn tickFrom(n : Int, onTick : IO ()) -> IO () { if (n >= 1) { onTick } e
 
 private fn frameNow(x0 : State) -> Int {
   match x0 {
-    MkState _ n _ _ _ => n;
+    MkState _ _ n _ _ _ => n;
   }
 }
 
 -- The events of the cues due by frame `n + 1`, in the order of the
--- script; the size follows them.
+-- script; the size follows them. This is the only change of the frame:
+-- it starts the frames one by one from 0, so the cues due in frame `n + 1`
+-- are those of that frame (of frame 0 for the first, with those before
+-- it), at the head of the cues by frame (BUG-0335).
 private fn advance(x0 : State) -> (State, List Event) {
   match x0 {
-    MkState cues n wh back text => deliver (n + 1) cues wh back text;
+    MkState timed faults n wh back text => deliver (n + 1) timed faults wh back text;
   }
 }
 
+-- Looks only at the cues due (a head of `timed`), not at the later ones.
 private fn deliver(
   n : Int,
-  cues : List Cue,
+  timed : List Cue,
+  faults : List Cue,
   wh : (Int, Int),
   back : (Int, Int),
   text : Bool
 ) -> (State, List Event) {
-  let later = filter (\c => not (due n c)) cues;
-  let now = concatMap cueEvents (filter (due n) cues);
-  applyAll (MkState later n wh back text) now
+  applyAll (MkState (dropDue n timed) faults n wh back text) (dueEvents n timed)
 }
 
 private fn due(n : Int, x1 : Cue) -> Bool {
   match x1 {
     At k _ => k <= n;
     FaultAt _ _ => False;
+  }
+}
+
+-- The events of the cues due by frame `n` at the head of `x1`, in order.
+private fn dueEvents(n : Int, x1 : List Cue) -> List Event {
+  match x1 {
+    Nil => Nil;
+    c :: rest => if (due n c) { append (cueEvents c) (dueEvents n rest) } else { Nil };
+  }
+}
+
+-- `x1` without the cues due by frame `n` at its head.
+private fn dropDue(n : Int, x1 : List Cue) -> List Cue {
+  match x1 {
+    Nil => Nil;
+    c :: rest => if (due n c) { dropDue n rest } else { x1 };
   }
 }
 
@@ -226,7 +299,7 @@ private fn delivered(x0 : State, e : Event) -> Bool {
 
 private fn textOn(x0 : State) -> Bool {
   match x0 {
-    MkState _ _ _ _ text => text;
+    MkState _ _ _ _ _ text => text;
   }
 }
 
@@ -234,10 +307,10 @@ private fn textOn(x0 : State) -> Bool {
 -- restore.
 private fn applyOne(x0 : State, e : Event) -> State {
   match x0 {
-    MkState cues n wh back text => match e {
-      Resized w h => MkState cues n (w, h) (w, h) text;
-      Minimized => MkState cues n (0, 0) (restoreTo wh back) text;
-      Restored => MkState cues n back back text;
+    MkState timed faults n wh back text => match e {
+      Resized w h => MkState timed faults n (w, h) (w, h) text;
+      Minimized => MkState timed faults n (0, 0) (restoreTo wh back) text;
+      Restored => MkState timed faults n back back text;
       _ => x0;
     };
   }
@@ -251,13 +324,13 @@ private fn restoreTo(wh : (Int, Int), back : (Int, Int)) -> (Int, Int) {
 -- ---- injected losses ----
 
 -- The `VkResult` of the first loss due by the current frame (taken from
--- the script), or 0.
+-- the script), or 0. It looks only at the losses, not at the `At` cues.
 private fn takeFault(st : MVar State) -> IO Int { modifyMVar st (\x => pure (firstFault x)) }
 
 private fn firstFault(x0 : State) -> (State, Int) {
   match x0 {
-    MkState cues n wh back text => match pickFault n cues {
-      (rest, v) => (MkState rest n wh back text, v);
+    MkState timed faults n wh back text => match pickFault n faults {
+      (rest, v) => (MkState timed rest n wh back text, v);
     };
   }
 }
