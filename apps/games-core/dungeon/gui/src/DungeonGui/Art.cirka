@@ -207,7 +207,7 @@ fn crabRows() -> List String {
 }
 
 fn wraithRows() -> List String {
-  ["..pppp..", ".pppppp.", ".p.pp.p.", ".pppppp.", "pppllppp", "pppllppp", ".pppppp.", "p.p..p.p"]
+  ["...ppp..", "..ppppp.", ".pp.p.p.", ".pppppp.", ".ppllpp.", "..pllp..", "..ppp...", ".pp....."]
 }
 
 -- ---- the items (106 to 113) ----
@@ -225,7 +225,7 @@ fn daggerRows() -> List String {
 }
 
 fn hammerRows() -> List String {
-  ["..aaa...", ".aaaaa..", ".aaaaa..", "...h....", "...h....", "...h....", "...h....", "...h...."]
+  ["aa....aa", "aaaaaaaa", "aaaaaaaa", "aa.hh.aa", "...hh...", "...hh...", "...hh...", "...hh..."]
 }
 
 fn coatRows() -> List String {
