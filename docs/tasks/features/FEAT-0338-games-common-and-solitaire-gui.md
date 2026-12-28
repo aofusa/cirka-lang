@@ -27,7 +27,7 @@
 
 - [ ] スプライトの数のベンチ (画面なし、2000 個と 5000 個、1 フレームあたりの CPU の時間)。結果を 22 と FEAT-0342 に記録する
 - [ ] クロスビルドの一覧にゲームを足し、Windows の PE の取り込みの表 (`SDL3.dll`・`vulkan-1.dll` と記号) を CI で静的に確かめる
-- [ ] 最初の Mac の確認: ソリティアを本物の窓で動かす (`scripts/remote.sh`、作業ディレクトリの中だけ)
+- [ ] 最初の Mac の確認: ソリティアを本物の窓で動かす (`scripts/remote.sh`、作業ディレクトリの中だけ)。人のいない形 (180 フレームを描いて、最後の絵を PNG に書いて自分で閉じる。22 §10)
 - [ ] BUG-0334: `bench/tailcc-xargs/` のプログラム A〜D を、確認を先にしてから測り、結果を記録する (BUG-0334 の「測るもの」)
 
 ## 受け入れ条件
@@ -56,7 +56,7 @@
 - [ ] スプライトの数のベンチの値が記録されている (2000・5000 個)
 - [ ] Windows 向けのビルドと PE の取り込みの表の確認が CI で通る (Windows の窓は未確認)
 - [ ] Windows (22 §10 の 1〜3): コアと再生の app の出力が Linux と同じ (該当するもの)、GUI の実行ファイルが Windows 向けに作れて PE の取り込みの表が想定どおり、同じ GUI のコードが Linux の画面なしで動く。窓は未確認と報告する
-- [ ] Mac の実機でソリティアが動き、結論をチケットに書く
+- [ ] Mac の実機でソリティアが動き (作れる・窓を開く・180 フレームを描く・読み戻した絵が画面なしの参照と合う)、結論をチケットに書く。窓が画面に見えたか・マウスで遊べるかは確かめない (22 §10)
 - [ ] BUG-0334 が、A・B・D の熱い部分の `@cirka.xargs` の使用の確認つきで測られ、結果が記録されている (閉じるか、直す案を別のチケットにする)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
@@ -90,3 +90,12 @@
   - **既知の費用 (測りに入れていない)**: 画面なしの後端は、残りの合図の列を毎フレーム走査する。空の台本なので、この測りには入らない。バグとして起票するのは親。(BUG-0335 として起票し、直しは U1b の統合の枝 `feat/p5-u1b` で U1b と一緒に入る。)
   - **クロスの一覧**: `scripts/build-win-tests.sh` が `apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` にリンクし、`scripts/check-cross-artifacts.py --tests` が必須にして取り込みの表を静的に確かめる (`SDL3.dll`・`vulkan-1.dll`、`vulkan-1.dll` からはローダが輸出する関数だけ)。**Windows の窓は未確認** (取り込みの表だけ、22 §10)。`tests/cross_build.rs` の試験の固定の入力にも足した。macOS は、CI のクロスのジョブがプログラムをリンクしないので、`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で作り、名前を指したときだけ動かす (最初の Mac の確認で使う)。
   - **`errorText`**: `Game.Run.errorText` に移した。2 つの `main` はこれを使う。期待の出力は変わらない。std の `Gui` には足していない。
+- 2026-12-28: U1b の第 3 部 (人のいない Mac の確認)。担当はビルドも実行もしていない。チェックボックスは付けない (CI と Mac の実行の後に付ける)。
+  - **理由**: 最初の Mac の確認 (`scripts/mac-gui-smoke.sh WORK ART solitaire_sdl`) は、人が窓を閉じたとき (終了コード 0) だけ合格する形で、Mac の前に誰もいない。7 本のゲームの U8 も同じ。さらに `solitaire-sdl` は `Vulkan.options` で検証の層を要求するので、層のない MoltenVK では起動に失敗した (`Invalid "the validation layer … is not installed"`)。
+  - **窓の app は検証を要求しない**: `solitaire-sdl` は `Vk.MkOptions "solitaire" False`。規則は 22 §9.3 (`gui/sdl` の app は要求しない。検証は画面なしの app と試験が受け持つ)。`tests/cross_build.rs` の `the_windowed_game_apps_never_ask_for_the_validation_layer` が、`apps/**/gui/sdl/src/Main.cirka` を静的に確かめる (チェスの GUI と後のゲームも従う)。
+  - **`Game.Run`**: `withFrameLimit n` (描いたフレームだけ数える。最小化の回と起動は数えない)、`withLastFrame path` (最後のフレームの後、窓を閉じる前に、飛行中のフレームを待って読み戻し、PNG で書く。書けなければ実行の誤りで終了コード 1)、`withEnvironment` (`CIRKA_GAME_FRAMES` と `CIRKA_GAME_PNG`。ゲームごとに書かない共通の関数。`CIRKA_GAME_FRAMES` の誤りは `Err` で、`main` が印字して終了コード 2)。2 つの `main` が使う。`Setup` の欄は 8 つ (22 §9.1 の上限)。
+  - **参照の絵**: 画面なしの app の `reference PATH [SEED [DRAW]]` (22 §12.1.1)。`Game.Test.render` の CPU の絵を倍率 1・論理の大きさで PNG にする。シードと引く枚数の読みは `SolitaireGui.Args` に移し、2 つの app が同じ既定 (1 と 1) を持つ。
+  - **`scripts/mac-gui-smoke.sh`**: `solitaire_sdl` は `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG` で動き、終了コード 0 と PNG で合格 (上限 120 秒)。名前を指すと続けて `solitaire_reference` (画面なしの app の参照の絵) を動かし、2 つの PNG を `results/` に写す (比較はしない。親が回収した後に比べる)。人が遊ぶ実行は `solitaire_play` (名前を指したときだけ)。
+  - **この確認が示すこと**: ソリティアが本物の Mac で作れ、窓を開き、180 フレームを描き、読み戻した絵が正しい (参照と比べる)。**示さないこと**: 窓が本当に画面に見えていたか (絵は描画の的から読む)、マウスで遊べるか。人が遊ぶのは任意のまま (22 §10) で、完了の条件ではない。U8 の 7 本も同じ形。
+  - **試験** (期待の出力は規則から手で書いた): `tests/cirkalang/run/v010/game_run_limit` (上限・最後の PNG・環境の読み。`requires: vulkan`)、apps の `solitaire-headless` のケース `reference`・`reference-unwritable`・`reference-usage`・`reference-baddraw`・`framelimit`・`badframes`、`solitaire-gui` の `#test` (`SolitaireGui.Args`)、`tests/cross_build.rs` の静的な検査と偽の Mac の試験 (`the_macos_smoke_script_runs_the_solitaire_unattended_and_plays_only_when_named`)。
+  - **IR の門**: `Game.Run` を取り込む既存のプログラム (`game_run`・`game_test`・`game_pixels`・`bench/sprites`・ソリティアの 2 つの app) の IR は変わりうる。取り込まないものは変わらない。整形 (`cirka fmt`) は手で書いたので、CI の bless の結果を確かめる。

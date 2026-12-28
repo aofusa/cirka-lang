@@ -169,7 +169,11 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `setup : Backend -> WindowOptions -> Options -> Shader -> Shader -> Setup`: 上限は 4096。
   - C の補助を持てないプログラム (apps の app。`cirka.toml` に C の補助の鍵がない) は、`Game.Shaders` の `spriteVertex`・`spriteFragment` を渡す (下)。
 - `withMaxSprites : Int -> Setup -> Setup`: 上限 (1 以上)。超える場面は実行の誤り (`Vk (Invalid …)`、`Vulkan.setSprites` から)。
-- `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) まで回し、最後の状態を返す。
+- `withFrameLimit : Int -> Setup -> Setup`: `n` フレーム (1 以上) を描いたら、ループが窓を閉じる。数えるのは描いた (見せた) フレームだけで、フレームのない回 (最小化) と起動は数えない。窓を閉じる要求はそれより先にループを終える (その回のフレームは描く)。
+- `withLastFrame : String -> Setup -> Setup`: 最後のフレームの後、窓を閉じる前に、飛行中のフレームを待ち、最後のフレームの描画の的を読み戻して PNG で書く (`tests/cirkalang/gui/gui_triangle.cirka` と同じ手順: `Vulkan.readPixels`・`Vulkan.attempt`・`Vulkan.Image.png`)。書けなければ (フレームを 1 つも描かなかった場合を含む) 実行の誤り `Vk (Invalid "cannot write the last frame to …")` で、プログラムは終了コード 1 で終える。
+- `setupFrameLimit`・`setupLastFrame`: その 2 つの設定 (`Maybe`)。どちらも付けない `Setup` の挙動は、これまでと同じ。
+- `withEnvironment : Cap Environment -> Setup -> IO (Result String Setup)`: 環境変数で上の 2 つを付ける。7 本のゲームが同じ関数を使う (ゲームごとに書かない)。`CIRKA_GAME_FRAMES` があれば `withFrameLimit`、`CIRKA_GAME_PNG` があれば `withLastFrame`。ない変数は何も変えない。`CIRKA_GAME_FRAMES` があって 1 以上 999999999 以下の整数でなければ `Err` (`CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '…'`) で、`main` は印字して終了コード 2 で終える。`applyEnvironment : Maybe String -> Maybe String -> Setup -> Result String Setup` は同じ規則の純粋な部分 (試験用)。
+- `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) か `withFrameLimit` の数まで回し、最後の状態を返す。
 - `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
 - `errorText : GuiError -> String`: 実行の誤りを 1 行の文字にする (構築子の名前と、持っているもの)。ゲームの `main` が印字に使う (ソリティアの 2 つの `main` が同じものを持っていたので、ここに移した。std の `Gui` には足さない: 足すと `Gui` を取り込む既存のプログラムの IR が変わる)。
 
@@ -361,6 +365,14 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - シューティング 2 本とアクションは、位置と速さを整数の副画素 (例: 1/256 画素) で持つ。x86-64 と arm64 で結果がビットまで同じになり、再生の結果を OS の間で比べられる。
 - `Float` は、描画の直前の変換だけで使う。
 
+### 9.3 窓の app と画面なしの app の共通の規則 (U1b)
+
+7 本のゲームの app (チェスの GUI と後のゲームを含む) は、次の 3 つに従う。
+
+1. **`gui/sdl` の app は検証の層を要求しない。** `Vulkan.options` ではなく `Vulkan.MkOptions "<名前>" False` で設定を作る。`Vulkan.options` は検証の層を要求し、層がなければ `Invalid "the validation layer VK_LAYER_KHRONOS_validation is not installed"` で起動に失敗する。MoltenVK に層はなく、利用者の機械にも普通はない。検証は `gui/headless` の app (CI の lavapipe。`Vulkan.options`) と画面なしの試験が受け持つ。`tests/cross_build.rs` の `the_windowed_game_apps_never_ask_for_the_validation_layer` が、`apps/**/gui/sdl/src/Main.cirka` のどれも (注釈を除いて) `Vk.options` を持たず、`MkOptions … False` で作ることを静的に確かめる。
+2. **`gui/sdl` と `gui/headless` の台本の実行は、`Game.Run.withEnvironment` を通す。** `CIRKA_GAME_FRAMES` (そのフレーム数で窓を閉じる) と `CIRKA_GAME_PNG` (最後のフレームの PNG の書き先) で、人のいない確認ができる (§10)。変数は `.env.sample` に書いてある (コメントにしてあり、設定しないのが既定)。引数 (シードなど) は変えない。
+3. **`gui/headless` の app は、論理の大きさの CPU の参照の絵を PNG に書く方法を持つ** (ソリティアは §12.1.1 の `reference`)。GPU を使わず、窓の app の既定のシードと引く枚数で同じ配りの絵が得られる。
+
 ## 10. 対象の OS と Windows の完了の条件 (ADR-393 の一部)
 
 - 開発と CI は Linux の画面なし。macOS は、実機 (遠隔、`scripts/mac-gui-smoke.sh` の仲間) で窓・入力・音を確かめる。
@@ -369,11 +381,25 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
   1. 規則と状態 (コアと再生の app) が、Windows でも Linux と同じ出力を出す。Windows 向けの試験の実行ファイルに入れ、`scripts/win-run-tests.ps1` で動かす。アクションの 3 本は整数の副画素なので、ハッシュまで同じになる。
   2. GUI の実行ファイルが Windows 向けに作れ、取り込む DLL (`SDL3.dll`・`vulkan-1.dll`) と記号が想定どおりである。CI で PE の取り込みの表を静的に確かめる (実行はしない)。
      - 一覧への足し方 (U1b): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` に、見本と同じ `SDL3.lib`・`vulkan.lib` でリンクする。`scripts/check-cross-artifacts.py --tests` は、この実行ファイルを必須にし (`GUI_GAMES`)、`SDL3.dll` と `vulkan-1.dll` を取り込むこと、C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がローダの輸出するものだけ (核の関数と `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個) であること、`SDL3.dll` が隣にあることを確かめる。後の単位のゲームは、この一覧 (`GUI_GAMES` とスクリプトの 1 ブロック) に足す。
-     - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす (窓を閉じるまで遊ぶ。終了コード 0 で合格)。CI は動かさない。
+     - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす。CI は動かさない。動かし方は下の「Mac の無人の確認」。
      - Windows の窓は確かめない (取り込みの表だけ)。
   3. 同じ GUI のコードが、Linux の画面なし (lavapipe) と Mac の実機 (MoltenVK) で動く。窓・入力・音の OS の差は SDL3 が吸収するが、Windows で同じように動くことの証明にはならない。
 - 5A の最終の報告には、**「Windows の窓は未確認」** と書く。窓・入力・実機のドライバでの描画・音・フレームの時間は、確かめていないこととして報告する。残る危険は、DLL の置き場所、SDL3 の Windows の層と実機のドライバの組み合わせ、時計の精度。
-- 所有者に手動で確かめてもらう手順の表 (7 本、各 10 分ほど: 起動・操作・音・終了) は U8 で用意するが、**任意** であり、完了の条件ではない。タスクスケジューラを使う確認は、遠隔の規則を変えるので 5A に入れない。
+- 所有者に手動で確かめてもらう手順の表 (7 本、各 10 分ほど: 起動・操作・音・終了) は U8 で用意するが、**任意** であり、完了の条件ではない (人が遊んで確かめるのは、この任意の表と `solitaire_play` だけ)。タスクスケジューラを使う確認は、遠隔の規則を変えるので 5A に入れない。
+
+### Mac の無人の確認 (U1b、U8 の 7 本も同じ形)
+
+Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0 は人が閉じたとき) では合格しないので、窓の app が自分で閉じ、自分の絵を残す (§9.3)。
+
+- `sh scripts/mac-gui-smoke.sh WORK ARTIFACT solitaire_sdl`:
+  - `solitaire_sdl` (窓の app) を `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/solitaire_sdl.png` で動かす。時間の上限は 120 秒。終了コード 0 と PNG があることで合格。PNG は `results/` に写す。検証の層は要求しない (§9.3)。
+  - 続けて `solitaire_reference` (画面なしの app の `reference`、§12.1.1) を、同じシードと引く枚数 (どちらも既定) で動かし、CPU の参照の PNG を `results/` に写す。**2 つの絵の比較はスクリプトではしない** (違っても失敗にしない)。比べるのは、回収した後で Mac の外でする。窓の絵は的の画素の大きさ (窓の倍率と HiDPI の分だけ参照より大きいことがある) で、参照は倍率 1 の論理の大きさ (320 × 272)。
+  - 人が遊ぶ実行は `solitaire_play` に残した (名前を指したときだけ。窓を閉じると終了コード 0。上限 300 秒)。
+- **確かめること**: ソリティアが本物の Mac で作れ、窓を開き、180 フレームを描き、読み戻した絵が正しい (参照と比べる)。
+- **確かめないこと**:
+  - 窓が本当に画面に見えていたか (絵は描画の的から読む。画面からではない)。
+  - マウスで遊べるか。
+- 人が遊んで確かめるのは任意のまま (上) で、完了の条件ではない。U8 の 7 本も同じ形で (`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG`、各ゲームの参照の絵)、同じ「確かめること・確かめないこと」を書く。
 
 ## 11. 単位と順番 (ADR-395)
 
@@ -383,19 +409,19 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 |---|---|---|
 | U0 | 文書: 11-roadmap.md の Phase 5 の節、この設計書、ADR、チケット | FEAT-0337 |
 | U1a | 共通の層の最小 (`Game.Def`・`Input` のマウス・`Scene`・`Art`・`Font`・`Run` (`PerFrame` だけ)・`Test`・`Stats`)、ソリティアの GUI、画面なしの試験、apps のハーネスの画面なしの GUI のケース | FEAT-0338 |
-| U1b | スプライトの数のベンチ (画面なし、2000 と 5000 個、1 フレームの CPU の時間)、クロスビルドの一覧への追加と Windows の取り込みの表の静的な確認、最初の Mac の確認 (ソリティアを本物の窓で)、BUG-0334 | FEAT-0338 |
+| U1b | スプライトの数のベンチ (画面なし、2000 と 5000 個、1 フレームの CPU の時間)、クロスビルドの一覧への追加と Windows の取り込みの表の静的な確認、最初の Mac の確認 (ソリティアを本物の窓で。無人: 180 フレームを描いて最後の絵を PNG に書き、画面なしの参照と比べる。§10)、BUG-0334 | FEAT-0338 |
 | U2 | チェスの GUI。駒の自作の絵、マウスでの指し手、成り。探索がフレームを止めないこと | FEAT-0339 |
 | U3 | 固定画面のシューティング (新しいコアと再生の app と GUI)。`Game.Step`・`Game.Synth`・`Game.Random`・キーとパッドの割り当てを足す | FEAT-0340 |
 | U4 | ローグライクの GUI。タイルの地図、視界、ログの文字 | FEAT-0341 |
 | U5 | 弾幕シューティング。弾の模様を時刻の純粋な関数にする。多数のスプライトと当たりの判定の速さ | FEAT-0342 |
 | U6 | 横スクロールのアクション。タイルとの当たり、重力と跳躍、画面の追いかけ、自作の面のデータ | FEAT-0343 |
 | U7 | 麻雀の GUI。牌 34 種と裏の自作の絵、手牌・河・鳴き・リーチ・点数の表示 | FEAT-0344 |
-| U8 | 5A の統合・最終の検証・報告。Mac で 7 本の実機の確認。Windows の完了の条件 (§10)。報告書 | FEAT-0345 |
+| U8 | 5A の統合・最終の検証・報告。Mac で 7 本の実機の確認 (U1b と同じ無人の形、§10)。Windows の完了の条件 (§10)。報告書 | FEAT-0345 |
 
 - 順番の考え方: 既存のコアの GUI と新しいコアを交互にし、共通の層の部品は、初めて要る単位で足す。麻雀は UI の量が一番多いので、共通の層が固まってから行い、必要なら 2 つの単位に割る。
 - 最初のゲームをソリティアにする理由: コアがあり (974 行)、7 本の中で一番小さい。入力はマウスだけで、時間の刻みも音も要らない。それでも、素材 → 絵の集まり → 場面 → 描画 → 読み戻しの比較 → Mac の実機 → Windows のビルドの流れを端から端まで通せる。弾幕の数の危険は、U1b のベンチで先に測る。
 - U1 を U1a と U1b に分ける理由: 共通の層とソリティアは、画面なしの試験だけで閉じられる。ベンチ・クロスビルド・Mac の実機・BUG-0334 は、遠隔と CI の待ちが多く、別の区切りにしたほうが、U1a を早く統合できる。FEAT-0338 の作業内容は、2 つのチェックボックスの群に分ける。
-- Mac の確認は U1b・U4 の後・U8 の 3 回にまとめる。Windows で動かすのは U1b の後と U8 の 2 回。
+- Mac の確認は U1b・U4 の後・U8 の 3 回にまとめる。どれも人のいない形 (§10 の「Mac の無人の確認」)。Windows で動かすのは U1b の後と U8 の 2 回。
 
 ### 11.1 BUG-0334 の測り方 (U1b)
 
@@ -432,9 +458,9 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 
 | パス | パッケージ | 中身 |
 |---|---|---|
-| `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
-| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下) |
-| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `solitaire_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
+| `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験)・`SolitaireGui.Args` (2 つの app が共有する引数 `[SEED [DRAW]]` の読み: 既定のシード 1・引く枚数 1) |
+| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下)、引数 `reference` で CPU の参照の絵の PNG (`Headless.Reference`、下)。台本の実行は `CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受ける (`Game.Run.withEnvironment`、§9.3)。検証の層は要求する (`Vulkan.options`) |
+| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。**検証の層は要求しない** (`Vulkan.MkOptions "solitaire" False`、§9.3)。`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受け (`Game.Run.withEnvironment`)、`CIRKA_GAME_FRAMES` が誤りなら終了コード 2、最後の絵が書けなければ 1。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `solitaire_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
 
 - `main` は小さく、後端・窓・シェーダ (`Game.Shaders`)・`Game.Run` の呼び出しだけを持つ。
 - コア (`solitaire` の `src/` と `cui/`) は変えない。手はすべてコアの `Session` の `play` (中は `applyMove`) にかけ、GUI は規則を書き直さない。コアが断った理由 (`Blocked`) をそのまま状態の行に出す。
@@ -513,7 +539,13 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - 混ぜる画素はないので、比較は全体で許し 0 になる (`0 blended`)。手で選んだ画素と理由は `Headless/Pixels.cirka` の注釈に書く。ハッシュは、§8 の規則の Python のモデル (`game_pixels` のハッシュを再現するもの) で求め、実行から写していない。
 - 卓全体は画素ではなく場面の単体の試験 (`SolitaireGui.Table`) で確かめる。
 
-**ケース** (`gui/headless/tests/cases/`。`badscript` のほかは `requires: vulkan`、18 §1.2)
+**参照の絵** (`main` の引数 `reference PATH [SEED [DRAW]]`、`Headless.Reference`): 配りの直後の場面 (`seededGame DRAW` の `defInit` のシードの状態の `defView`) を、`Game.Test.render` (CPU) で倍率 1・窓が論理の大きさ (320 × 272、帯なし) として描き、`PATH` に PNG で書く。GPU は使わない。`SEED` と `DRAW` の既定と検査は窓の app と同じ (`SolitaireGui.Args`: 既定は 1 と 1、`DRAW` は 1 か 3)。
+
+- 出力 (標準出力): `wrote PATH: 320 x 272, seed S, draw D`。
+- 終了コード: 0 は書けた。1 は絵が作れない (絵の集まりの誤り) か、`PATH` に書けない (`cannot write PATH: cannot open PATH`)。2 は使い方の誤り (`usage: solitaire-headless reference PATH [SEED [DRAW]] (DRAW is 1 or 3)`、`PATH` がない・数でない・`DRAW` が 1 か 3 でない・引数が多い)。どの誤りも標準出力に 1 行出す (この app の他の誤りと同じ)。
+- 使い道は §10 の Mac の無人の確認: 窓の app が `CIRKA_GAME_PNG` に書いた最後のフレームの絵と比べる。
+
+**ケース** (`gui/headless/tests/cases/`。`requires: vulkan` なのは `won`・`refusals`・`longdrag`・`longdrag-short`・`pixels`・`framelimit`、18 §1.2)
 
 | ケース | 中身 | 見積もり (debug / valgrind) |
 |---|---|---|
@@ -523,8 +555,14 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 4 秒 / 60 秒 |
 | `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 窓を開かない |
 | `pixels` | 上の画素の比較 | 5 秒 / 90 秒 |
+| `reference` | `reference /dev/null`: `wrote /dev/null: 320 x 272, seed 1, draw 1`。GPU を使わない | 数秒 / — |
+| `reference-unwritable` | 作れない場所 (`/nonexistent-solitaire-reference/x.png`): 終了コード 1 と上の 1 行 | 数秒 / — |
+| `reference-usage`・`reference-baddraw` | 引数なし、`DRAW` が 2: 使い方の 1 行と終了コード 2 | 窓を開かない |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: … frames 5` (数は期待どおり 5。環境の読みと上限の経路を通す) | 数秒 / 40 秒 |
+| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 窓を開かない |
 
 - valgrind の時間の大半は、窓と GPU の起動 (35 秒ほど、BUG-0333) である。
+- `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 
