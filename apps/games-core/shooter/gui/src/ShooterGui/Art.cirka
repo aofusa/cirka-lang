@@ -1,0 +1,405 @@
+module ShooterGui.Art;
+
+-- The pictures of the fixed-screen shooter, drawn for it as rows of text
+-- (`Game.Art`), and their atlas (22-games-2d.md §12.2.1, FEAT-0340). Every
+-- pixel is opaque or wholly transparent and every colour has the alpha
+-- 255, so no pixel is blended. The pictures, in the order of the atlas
+-- (`packAtlas 256`): the 95 glyphs of `Game.Font` (0 to 94), the ship
+-- (95), the two pictures of its explosion (96, 97), the ship's shot (98),
+-- the enemies' shot (99), the dust moth with its wings up and down (100,
+-- 101), the paper moth (102, 103), the ember moth (104, 105), the enemies'
+-- explosion (106), a star (107), the ground line (108), the banner (109)
+-- and the backdrop (110).
+--
+-- The ship is a small boat that carries a lamp: a brass mast with the lamp
+-- on top of a grey hull. The three moths are drawn for this game: the dust
+-- moth with wide pointed wings, the paper moth with rounder pale wings and
+-- the ember moth with orange wings and two bright eyes. The rows are the
+-- design's (§12.2.1); the ground, the banner, the backdrop and the star
+-- are rows of one character made by functions, so the source has no 240
+-- rows.
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+fn shipPicture() -> Int { 95 }
+
+-- The first picture of the ship's explosion (96 and 97).
+fn shipDownPicture() -> Int { 96 }
+
+fn myShotPicture() -> Int { 98 }
+
+fn enemyShotPicture() -> Int { 99 }
+
+-- The first picture of each moth (the wings up; one more is the wings
+-- down).
+fn dustMothPicture() -> Int { 100 }
+
+fn paperMothPicture() -> Int { 102 }
+
+fn emberMothPicture() -> Int { 104 }
+
+fn burstPicture() -> Int { 106 }
+
+fn starPicture() -> Int { 107 }
+
+fn groundPicture() -> Int { 108 }
+
+fn bannerPicture() -> Int { 109 }
+
+fn backdropPicture() -> Int { 110 }
+
+-- ---- the colours ----
+
+fn brass() -> I.Rgba { I.rgba 200 160 72 255 }
+
+fn lamp() -> I.Rgba { I.rgba 255 224 120 255 }
+
+fn hull() -> I.Rgba { I.rgba 120 132 156 255 }
+
+fn flame() -> I.Rgba { I.rgba 255 200 96 255 }
+
+fn flash() -> I.Rgba { I.rgba 255 255 200 255 }
+
+fn myShotColour() -> I.Rgba { I.rgba 255 240 180 255 }
+
+fn enemyShotColour() -> I.Rgba { I.rgba 255 96 64 255 }
+
+fn starColour() -> I.Rgba { I.rgba 200 200 220 255 }
+
+fn groundColour() -> I.Rgba { I.rgba 72 64 96 255 }
+
+fn bannerInside() -> I.Rgba { I.rgba 24 20 48 255 }
+
+fn backdropColour() -> I.Rgba { I.rgba 8 8 24 255 }
+
+-- ---- the palettes (`.` and any other character are transparent) ----
+
+-- `#` brass, `o` the lamp, `w` the hull.
+fn shipPalette() -> Art.Palette { Art.palette [('#', brass), ('o', lamp), ('w', hull)] }
+
+-- `x` the flame, `y` the flash (both explosions).
+fn burstPalette() -> Art.Palette { Art.palette [('x', flame), ('y', flash)] }
+
+fn myShotPalette() -> Art.Palette { Art.palette [('s', myShotColour)] }
+
+fn enemyShotPalette() -> Art.Palette { Art.palette [('r', enemyShotColour)] }
+
+-- `b` the body, `w` the wings (and `e` the ember moth's eyes).
+fn dustPalette() -> Art.Palette {
+  Art.palette [('b', I.rgba 150 140 120 255), ('w', I.rgba 200 190 160 255)]
+}
+
+fn paperPalette() -> Art.Palette {
+  Art.palette [('b', I.rgba 90 90 110 255), ('w', I.rgba 230 230 240 255)]
+}
+
+fn emberPalette() -> Art.Palette {
+  let eyes = ('e', I.rgba 255 240 160 255);
+  Art.palette [('b', I.rgba 120 40 20 255), ('w', I.rgba 255 120 40 255), eyes]
+}
+
+-- `s` the star, `g` the ground, `k` the backdrop, `#` the banner's edge
+-- and `o` its inside.
+fn fieldPalette() -> Art.Palette {
+  let edges = [('#', brass), ('o', bannerInside), ('k', backdropColour)];
+  Art.palette (('s', starColour) :: ('g', groundColour) :: edges)
+}
+
+-- ---- the ship and its explosion (16 x 10) ----
+
+fn shipRows() -> List String {
+  [
+    ".......##.......",
+    "......#oo#......",
+    "......#oo#......",
+    ".....##oo##.....",
+    "....#wwwwww#....",
+    "...#wwwwwwww#...",
+    "..#ww#wwww#ww#..",
+    ".#wwwwwwwwwwww#.",
+    "#wwwwwwwwwwwwww#",
+    ".##..........##."
+  ]
+}
+
+fn downRows1() -> List String {
+  [
+    "..x.....x....x..",
+    "...x...x...x....",
+    "x...x.yy..x...x.",
+    ".x...yyyy....x..",
+    "..xyyyyyyyyx....",
+    ".x...yyyy....x..",
+    "x...x.yy..x...x.",
+    "...x...x...x....",
+    "..x.....x....x..",
+    "................"
+  ]
+}
+
+fn downRows2() -> List String {
+  [
+    "....x...x...x...",
+    "x....x..x..x....",
+    ".x....yyyy.....x",
+    "..x..yyyyyy...x.",
+    "....yyyyyyyy....",
+    "..x..yyyyyy...x.",
+    ".x....yyyy.....x",
+    "x....x..x..x....",
+    "....x...x...x...",
+    "................"
+  ]
+}
+
+-- ---- the shots (2 x 6) ----
+
+fn myShotRows() -> List String { ["ss", "ss", "ss", "ss", "ss", "ss"] }
+
+fn enemyShotRows() -> List String { ["r.", ".r", "r.", ".r", "r.", ".r"] }
+
+-- ---- the moths and their explosion (12 x 10) ----
+
+fn dustRows1() -> List String {
+  [
+    "w..........w",
+    "ww........ww",
+    "www..bb..www",
+    "wwww.bb.wwww",
+    ".wwwbbbbwww.",
+    "..wwbbbbww..",
+    "....bbbb....",
+    ".....bb.....",
+    "....b..b....",
+    "............"
+  ]
+}
+
+fn dustRows2() -> List String {
+  [
+    "............",
+    "............",
+    ".....bb.....",
+    "....bbbb....",
+    ".wwwbbbbwww.",
+    "wwwwbbbbwwww",
+    "www..bb..www",
+    "ww...bb...ww",
+    "w...b..b...w",
+    "............"
+  ]
+}
+
+fn paperRows1() -> List String {
+  [
+    ".w........w.",
+    "www......www",
+    "wwww.bb.wwww",
+    "wwwwwbbwwwww",
+    ".wwwbbbbwww.",
+    ".wwwbbbbwww.",
+    "..w.bbbb.w..",
+    ".....bb.....",
+    ".....bb.....",
+    "............"
+  ]
+}
+
+fn paperRows2() -> List String {
+  [
+    "............",
+    ".....bb.....",
+    ".....bb.....",
+    ".wwwbbbbwww.",
+    "wwwwbbbbwwww",
+    "wwwwwbbwwwww",
+    "wwww.bb.wwww",
+    "www..bb..www",
+    ".w...bb...w.",
+    "............"
+  ]
+}
+
+fn emberRows1() -> List String {
+  [
+    "w...b..b...w",
+    "ww...bb...ww",
+    "www.beeb.www",
+    "wwwwbbbbwwww",
+    "wwwwbbbbwwww",
+    ".wwwbbbbwww.",
+    "..w.bbbb.w..",
+    "....b..b....",
+    "............",
+    "............"
+  ]
+}
+
+fn emberRows2() -> List String {
+  [
+    "............",
+    ".....bb.....",
+    "....beeb....",
+    "....bbbb....",
+    ".wwwbbbbwww.",
+    "wwwwbbbbwwww",
+    "wwwwbbbbwwww",
+    "www.b..b.www",
+    "ww........ww",
+    "w..........w"
+  ]
+}
+
+fn burstRows() -> List String {
+  [
+    "x....x....x.",
+    ".x...x...x..",
+    "..x..y..x...",
+    "...x.y.x....",
+    "xxyyyyyyyxxx",
+    "...x.y.x....",
+    "..x..y..x...",
+    ".x...x...x..",
+    "x....x....x.",
+    "............"
+  ]
+}
+
+-- ---- the field: rows of one character ----
+
+-- `n` copies of a row.
+fn rowsOf(n : Int, row : String) -> List String {
+  if (n <= 0) {
+    Nil
+  } else {
+    row :: rowsOf (n - 1) row
+  }
+}
+
+-- The banner (160 x 24): an edge of 2 pixels around its inside.
+fn bannerRows() -> List String {
+  let edge = rowsOf 2 (S.replicate 160 "#");
+  let inside = rowsOf 20 ("##" ++ S.replicate 156 "o" ++ "##");
+  concat [edge, inside, edge]
+}
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn gamePictures() -> List (Result String I.Picture) {
+  [
+    Art.art shipPalette shipRows,
+    Art.art burstPalette downRows1,
+    Art.art burstPalette downRows2,
+    Art.art myShotPalette myShotRows,
+    Art.art enemyShotPalette enemyShotRows,
+    Art.art dustPalette dustRows1,
+    Art.art dustPalette dustRows2,
+    Art.art paperPalette paperRows1,
+    Art.art paperPalette paperRows2,
+    Art.art emberPalette emberRows1,
+    Art.art emberPalette emberRows2,
+    Art.art burstPalette burstRows,
+    Art.art fieldPalette ["s"],
+    Art.art fieldPalette (rowsOf 2 (S.replicate 256 "g")),
+    Art.art fieldPalette bannerRows,
+    Art.art fieldPalette (rowsOf 240 (S.replicate 256 "k"))
+  ]
+}
+
+-- The atlas of the game: `Game.Art.packAtlas 256` of the glyphs and the
+-- pictures above.
+fn shooterAtlas() -> Result String Sc.Atlas {
+  allOk gamePictures >>= \pics => Art.packAtlas 256 (append Font.glyphs pics)
+}
+
+tests {
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  fn pixelOf(r : Result String I.Picture, x : Int, y : Int) -> Maybe I.Rgba {
+    match r {
+      Ok pic => I.pixel pic x y;
+      Err _ => Nothing;
+    }
+  }
+
+  fn clear() -> Maybe I.Rgba { Just (I.rgba 0 0 0 0) }
+
+  test "the pictures and their sizes, in the order of the numbers" do {
+    let sizes = map sizeOf gamePictures;
+    assertEqInt (length sizes) 16;
+    let ship = [(16, 10), (16, 10), (16, 10), (2, 6), (2, 6)];
+    let moths = [(12, 10), (12, 10), (12, 10), (12, 10), (12, 10), (12, 10), (12, 10)];
+    let field = [(1, 1), (256, 2), (160, 24), (256, 240)];
+    assert (sizes == concat [ship, moths, field]) "the sizes"
+  }
+
+  test "the atlas is 256 x 306, the backdrop last at (0, 66)" {
+    -- `packAtlas 256` (22 §12.2.1): 28 glyphs a shelf (9 pixels each), so
+    -- the fourth shelf (y = 27) has the glyphs 84 to 94 (94 at x = 90),
+    -- then the ship at x = 99 and the pictures up to the star at x = 247.
+    -- The ground (256 wide) starts the fifth shelf at y = 27 + 10 + 1 =
+    -- 38, the banner the sixth at 41 and the backdrop the seventh at 66,
+    -- which ends at 306.
+    match shooterAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 111;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 256;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 306;
+        assert (rectOf a 94 == Sc.MkRect 90 27 8 8) "the last glyph";
+        assert (rectOf a 95 == Sc.MkRect 99 27 16 10) "the ship";
+        assert (rectOf a 97 == Sc.MkRect 133 27 16 10) "the ship's second explosion";
+        assert (rectOf a 98 == Sc.MkRect 150 27 2 6) "the ship's shot";
+        assert (rectOf a 99 == Sc.MkRect 153 27 2 6) "the enemies' shot";
+        assert (rectOf a 100 == Sc.MkRect 156 27 12 10) "the dust moth";
+        assert (rectOf a 105 == Sc.MkRect 221 27 12 10) "the ember moth, wings down";
+        assert (rectOf a 106 == Sc.MkRect 234 27 12 10) "the explosion";
+        assert (rectOf a 107 == Sc.MkRect 247 27 1 1) "the star";
+        assert (rectOf a 108 == Sc.MkRect 0 38 256 2) "the ground";
+        assert (rectOf a 109 == Sc.MkRect 0 41 160 24) "the banner";
+        assert (rectOf a 110 == Sc.MkRect 0 66 256 240) "the backdrop"
+      };
+    }
+  }
+
+  test "the colours of a few pixels" do {
+    let banner = Art.art fieldPalette bannerRows;
+    assert (pixelOf (Art.art shipPalette shipRows) 7 1 == Just lamp) "the lamp";
+    assert (pixelOf (Art.art shipPalette shipRows) 0 0 == clear) "the ship's corner";
+    assert (pixelOf (Art.art shipPalette shipRows) 7 0 == Just brass) "the mast";
+    assert (pixelOf banner 1 1 == Just brass) "the banner's edge";
+    assert (pixelOf banner 2 2 == Just bannerInside) "the banner's inside";
+    assert (pixelOf banner 157 21 == Just bannerInside) "the inside's last pixel";
+    assert (pixelOf banner 158 21 == Just brass) "the right edge"
+  }
+}

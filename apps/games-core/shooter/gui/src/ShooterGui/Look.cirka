@@ -1,0 +1,300 @@
+module ShooterGui.Look;
+
+-- The scene of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340): what a world shows, as draws on layer 0 in the order of the
+-- list. The positions are pixels: a subpixel position is shifted right by
+-- 8 (`Shooter.Units.pixel`). The order: the backdrop, the 12 stars, the
+-- ground line, the moths of the formation (by slot), the diving moths (in
+-- the order they dived), the explosions, the enemies' shots, the ship's
+-- shots, the ship, the status row and the banner of a cleared stage or of
+-- the end. A frame draws at most 130 pictures.
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Shooter.Rules (MkPad, Pad, step);
+import Shooter.Units;
+import Shooter.World;
+import ShooterGui.Art;
+
+-- ---- the field ----
+
+-- The stars, in the order they are drawn.
+fn stars() -> List (Int, Int) {
+  [
+    (20, 30),
+    (52, 180),
+    (90, 60),
+    (140, 22),
+    (200, 48),
+    (236, 130),
+    (30, 120),
+    (110, 150),
+    (170, 96),
+    (222, 200),
+    (76, 210),
+    (160, 190)
+  ]
+}
+
+fn starDraw(p : (Int, Int)) -> Sc.Draw { Sc.draw starPicture (fst p) (snd p) }
+
+-- The backdrop, the stars and the ground line.
+fn fieldDraws() -> List Sc.Draw {
+  let ground = Sc.draw groundPicture 0 230;
+  Sc.draw backdropPicture 0 0 :: append (map starDraw stars) [ground]
+}
+
+-- ---- the moths ----
+
+-- The first picture of the moth of slot `s`: row 0 the ember moth, row 1
+-- the paper moth, rows 2 and 3 the dust moth.
+fn mothPicture(s : Int) -> Int {
+  let r = slotRow s;
+  if (r == 0) { emberMothPicture } else if (r == 1) { paperMothPicture } else { dustMothPicture }
+}
+
+-- The wings: up (0) for 16 steps, then down (1) for 16.
+fn wingOf(w : World) -> Int { primAndInt (primShrInt (worldSteps w) 4) 1 }
+
+-- The moth of slot `s` in the formation.
+fn slotDraw(m : March, wing : Int, s : Int) -> Sc.Draw {
+  Sc.draw (mothPicture s + wing) (pixel (slotX m s)) (pixel (slotY m s))
+}
+
+fn diverDraw(wing : Int, d : Diver) -> Sc.Draw {
+  Sc.draw (mothPicture (diverSlot d) + wing) (pixel (diverX d)) (pixel (diverY d))
+}
+
+-- An explosion (of a moth or of the ship): its corner is in pixels.
+fn burstDraw(b : Burst) -> Sc.Draw { Sc.draw burstPicture (burstX b) (burstY b) }
+
+fn shotDraw(n : Int, s : Shot) -> Sc.Draw { Sc.draw n (pixel (shotX s)) (pixel (shotY s)) }
+
+-- ---- the ship ----
+
+-- While the ship is down (in any phase), its explosion `96 + ((down div 8)
+-- and 1)`; else the ship, unless the game is over.
+fn shipDraws(w : World) -> List Sc.Draw {
+  let sh = worldShip w;
+  let x = pixel (shipX sh);
+  let d = shipDown sh;
+  if (d > 0) {
+    [Sc.draw (shipDownPicture + primAndInt (d / 8) 1) x 216]
+  } else if (worldPhase w == Over) {
+    Nil
+  } else {
+    [Sc.draw shipPicture x 216]
+  }
+}
+
+-- ---- the text ----
+
+-- `n` with zeros before it, at least `width` characters.
+fn zeroPadded(width : Int, s : String) -> String {
+  if (strLength s >= width) {
+    s
+  } else {
+    zeroPadded width ("0" ++ s)
+  }
+}
+
+-- `SCORE dddddd` at (8, 4), `STAGE n` at (112, 4) and `SHIPS n` at (200,
+-- 4), white.
+fn statusDraws(w : World) -> List Sc.Draw {
+  let score = Font.text glyphFirst 8 4 ("SCORE " ++ zeroPadded 6 (showInt (worldScore w)));
+  let stage = Font.text glyphFirst 112 4 ("STAGE " ++ showInt (worldStage w));
+  let ships = Font.text glyphFirst 200 4 ("SHIPS " ++ showInt (worldLives w));
+  concat [score, stage, ships]
+}
+
+-- The banner at (48, 100) and `STAGE n CLEAR` centred at y = 108.
+fn clearedDraws(n : Int) -> List Sc.Draw {
+  let said = "STAGE " ++ showInt n ++ " CLEAR";
+  Sc.draw bannerPicture 48 100 :: Font.text glyphFirst (128 - 4 * strLength said) 108 said
+}
+
+-- The banner at (48, 100), `GAME OVER` at (92, 103) and, once the timer
+-- is 120, `FIRE TO RESTART` at (68, 113).
+fn overDraws(timer : Int) -> List Sc.Draw {
+  let restart = if (timer == 120) { Font.text glyphFirst 68 113 "FIRE TO RESTART" } else { Nil };
+  Sc.draw bannerPicture 48 100 :: append (Font.text glyphFirst 92 103 "GAME OVER") restart
+}
+
+fn phaseDraws(w : World) -> List Sc.Draw {
+  match worldPhase w {
+    Playing => Nil;
+    Cleared => clearedDraws (worldStage w);
+    Over => overDraws (worldTimer w);
+  }
+}
+
+-- ---- the scene ----
+
+fn scene(w : World) -> Sc.Scene {
+  let m = worldMarch w;
+  let wing = wingOf w;
+  let formation = map (slotDraw m wing) (worldFormation w);
+  let divers = map (diverDraw wing) (worldDivers w);
+  let theirs = map (shotDraw enemyShotPicture) (worldEnemyShots w);
+  let ours = map (shotDraw myShotPicture) (worldMyShots w);
+  let bursts = map burstDraw (worldBursts w);
+  let texts = append (statusDraws w) (phaseDraws w);
+  Sc.MkScene (concat [fieldDraws, formation, divers, bursts, theirs, ours, shipDraws w, texts])
+}
+
+tests {
+  -- Every expected draw below is worked out by hand from the rules of
+  -- 22-games-2d.md §12.2.1: the draws 0 to 13 are the backdrop, the 12
+  -- stars and the ground; slot `s` of the formation is at `(62 + 20 c,
+  -- 40 + 16 r)` at the start of stage 1 (`c = s mod 7`, `r = s div 7`); a
+  -- glyph is its character's code less 32, 8 pixels apart.
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  -- Glyphs `ns` from `x` by 8 at `y`.
+  fn glyphRow(x : Int, y : Int, ns : List Int) -> List Sc.Draw {
+    match ns {
+      Nil => Nil;
+      n :: rest => pic n x y :: glyphRow (x + 8) y rest;
+    }
+  }
+
+  fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+    }
+  }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  fn lastN[implicit a : Type](n : Int, xs : List a) -> List a {
+    reverse (firstN n (reverse xs))
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstN 1 (afterN n ds) }
+
+  fn drawsOf(w : World) -> List Sc.Draw { Sc.sceneDraws (scene w) }
+
+  -- Seed 1, stage 1, `calm` and `still`, with the ships and the slots.
+  fn quiet(lives : Int, keep : Maybe (List Int)) -> World {
+    start (MkStart 1 1 lives 0 keep (120 * unit) True True)
+  }
+
+  -- `n` steps with the same pad.
+  fn stepped(n : Int, pad : Pad, w : World) -> World {
+    if (n <= 0) {
+      w
+    } else {
+      stepped (n - 1) pad (fst (step pad w))
+    }
+  }
+
+  fn idle() -> Pad { MkPad 0 0 }
+
+  -- `SCORE 000000` (12), `STAGE 1` (7) and `SHIPS 3` (7).
+  fn startStatus() -> List Sc.Draw {
+    let score = glyphRow 8 4 [51, 35, 47, 50, 37, 0, 16, 16, 16, 16, 16, 16];
+    let stage = glyphRow 112 4 [51, 52, 33, 39, 37, 0, 17];
+    concat [score, stage, glyphRow 200 4 [51, 40, 41, 48, 51, 0, 19]]
+  }
+
+  test "1. the start: 69 draws in the order of the rules" do {
+    -- The backdrop, 12 stars, the ground, 28 moths (slot 0 the ember moth
+    -- at (62, 40), slot 7 the paper moth at (62, 56), slot 27 a dust moth
+    -- at (62 + 120, 40 + 48)), the ship at (120, 216) and 26 glyphs.
+    let ds = drawsOf (start defaultStart);
+    assertEqInt (length ds) 69;
+    assert (firstN 3 ds == [pic 110 0 0, pic 107 20 30, pic 107 52 180]) "the backdrop";
+    assert (drawAt 12 ds == [pic 107 160 190]) "the last star";
+    assert (drawAt 13 ds == [pic 108 0 230]) "the ground";
+    assert (drawAt 14 ds == [pic 104 62 40]) "slot 0";
+    assert (drawAt 21 ds == [pic 102 62 56]) "slot 7";
+    assert (drawAt 41 ds == [pic 100 182 88]) "slot 27";
+    assert (drawAt 42 ds == [pic 95 120 216]) "the ship";
+    assert (drawAt 43 ds == [pic 51 8 4]) "the S of SCORE";
+    assert (drawAt 61 ds == [pic 17 160 4]) "the 1 of STAGE 1";
+    assert (afterN 43 ds == startStatus) "the status row"
+  }
+
+  test "2. after 16 steps the wings are down" do {
+    let ds = drawsOf (stepped 16 idle (quiet 3 Nothing));
+    assertEqInt (length ds) 69;
+    assert (drawAt 14 ds == [pic 105 62 40]) "slot 0";
+    assert (drawAt 21 ds == [pic 103 62 56]) "slot 7";
+    assert (drawAt 41 ds == [pic 101 182 88]) "slot 27";
+    assert (drawAt 42 ds == [pic 95 120 216]) "the ship"
+  }
+
+  test "3. one step with fire held: a moth, the shot and the ship" do {
+    -- Slot 24 (row 3, column 3) at (122, 88); the shot fired at
+    -- (120 + 7, 210) and moved 6 up in the same step.
+    let ds = drawsOf (stepped 1 (MkPad 4 4) (quiet 3 (Just [24])));
+    assertEqInt (length ds) 43;
+    let middle = [pic 108 0 230, pic 100 122 88, pic 98 127 204, pic 95 120 216];
+    assert (firstN 4 (afterN 13 ds) == middle) "the ground, the moth, the shot, the ship";
+    assert (afterN 17 ds == startStatus) "the status row"
+  }
+
+  test "4. the stage cleared in step 18: the explosion and the banner" do {
+    -- The banner at (48, 100) and `STAGE 1 CLEAR` (13 characters) at
+    -- (128 - 52, 108); the score 10 is `000010`.
+    let w = stepped 18 idle (stepped 1 (MkPad 4 4) (quiet 3 (Just [24])));
+    let ds = drawsOf w;
+    assertEqInt (length ds) 56;
+    assert (worldPhase w == Cleared) "cleared";
+    assert (firstN 2 (afterN 14 ds) == [pic 106 122 88, pic 95 120 216]) "the explosion";
+    assert (drawAt 26 ds == [pic 17 88 4]) "the 1 of the score";
+    assert (drawAt 42 ds == [pic 109 48 100]) "the banner";
+    let said = glyphRow 76 108 [51, 52, 33, 39, 37, 0, 17, 0, 35, 44, 37, 33, 50];
+    assert (afterN 43 ds == said) "STAGE 1 CLEAR"
+  }
+
+  test "5. the last ship down: its explosion and GAME OVER" do {
+    -- The `over` case: slot 3 (an ember moth, its wings down after 82
+    -- steps) shoots in step 0 and the shot hits the ship in step 81. Down
+    -- 90: the picture 96 + ((90 div 8) and 1) = 97, after the explosion
+    -- at (120, 216). `SHIPS 0`; no `FIRE TO RESTART` with the timer 0.
+    let w = stepped 82 idle (force (ForceShot 3) (quiet 1 (Just [3])));
+    let ds = drawsOf w;
+    assertEqInt (length ds) 53;
+    assert (worldPhase w == Over) "over";
+    assertEqInt (worldTimer w) 0;
+    let ship = [pic 105 122 40, pic 106 120 216, pic 97 120 216];
+    assert (firstN 3 (afterN 14 ds) == ship) "the moth, the explosion, the ship down";
+    assert (drawAt 42 ds == [pic 16 248 4]) "SHIPS 0";
+    assert (drawAt 43 ds == [pic 109 48 100]) "the banner";
+    assert (afterN 44 ds == glyphRow 92 103 [39, 33, 45, 37, 0, 47, 54, 37, 50]) "GAME OVER"
+  }
+
+  test "6. over with the timer at 120: FIRE TO RESTART, and no ship" do {
+    -- Down from 90 in step 81 to 0 in step 171; the timer stops at 120 in
+    -- step 201.
+    let w = stepped 300 idle (force (ForceShot 3) (quiet 1 (Just [3])));
+    let ds = drawsOf w;
+    assertEqInt (worldTimer w) 120;
+    assertEqInt (length ds) 66;
+    assert (firstN 2 (afterN 14 ds) == [pic 104 122 40, pic 51 8 4]) "the moth, then the text";
+    let restart = [38, 41, 50, 37, 0, 52, 47, 0, 50, 37, 51, 52, 33, 50, 52];
+    assert (lastN 15 ds == glyphRow 68 113 restart) "FIRE TO RESTART"
+  }
+
+  test "7. a dive: the diver after the formation" do {
+    -- The `dive` case: slot 24 dives from (122, 88) in step 0 and moves 2
+    -- down in step 1; slot 23 stays at (102, 88).
+    let w = stepped 2 idle (force (ForceDive 24) (quiet 3 (Just [23, 24])));
+    let ds = drawsOf w;
+    assertEqInt (length ds) 43;
+    let moths = [pic 100 102 88, pic 100 122 90, pic 95 120 216];
+    assert (firstN 3 (afterN 14 ds) == moths) "slot 23, the diver, the ship"
+  }
+
+  test "the score has six digits" do {
+    assertEq (zeroPadded 6 "4990") "004990";
+    assertEq (zeroPadded 6 "999999") "999999"
+  }
+}

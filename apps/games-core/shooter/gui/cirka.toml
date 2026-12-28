@@ -1,0 +1,7 @@
+[package]
+name = "shooter-gui"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+shooter = { path = ".." }
