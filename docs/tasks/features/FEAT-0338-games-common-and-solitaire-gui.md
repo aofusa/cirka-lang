@@ -61,3 +61,9 @@
   - 試験: `tests/cirkalang/run/v010/game_scene`・`game_input`・`game_run` (`requires: vulkan`)。期待の出力は規則から手で書いた (bless なし)。
   - `Game.Run` はスプライトの束を 2 つ持ち、見せたフレームの数の偶奇で交互に使う。2 フレームが同時に進むので、1 つの束に毎フレーム `setSprites` すると使用中の束への書き込みになる。
   - レビュー (第 1 部): 絵の外にはみ出した描くものが帯の上に描かれていたので、`spriteOf` が絵の範囲で矩形とテクスチャ座標を切るようにした (`game_scene` に、右・下で切れるもの・全部が外のもの・縁で接するもの・窓より大きい絵のケースを足した)。持ち越しの列は、続いた `MouseMove` を 1 つにまとめる (`Game.Input.carry`、`game_input` に試験)。
+- U1a の第 2 部 (a) (2026-12-28): `Game.Art`・`Game.Font`・`Game.Stats`・`Game.Test` を作り、規則を 22 §4.5・§7・§8 の 4 に書いた (ADR-397・398)。
+  - `Game.Scene` の末尾に `viewWindow`・`viewResolution` を、`Game.Run` の末尾に `Painter`・`painter`・`paint` を足した (既存の行は変えていない)。`Game.Test.gpuRender` は `paint` で、`run` と同じパイプライン・テクスチャ・サンプラ・束で描く。
+  - 字形 95 字は、このライブラリのために文字の行で描いた (既存のフォントを写していない)。
+  - ハッシュは 32 ビットの FNV-1a。std にも apps の再生にも共有のハッシュがなかった。64 ビットの `Int` (演算はラップする) でもあふれない形にした。
+  - **差の許し**: 半透明の描くものが混ぜた画素だけ 1、ほかは 0。混ぜた画素は場面から決める。理由: GPU は色 × テクスチャと合成を浮動小数で計算し、最後に 1 回だけ丸める。CPU の参照は元の色と元のアルファを先に丸めるので、半透明の画素では 1 だけ違いうる。不透明・透明の画素は、元の値がそのまま残り、`t·x / 255` は半分にならないので、最も近い値への丸めで同じになる。全体を許し 1 にすると、不透明な部分の 1 画素のずれが見えなくなる。
+  - 試験: `tests/cirkalang/run/v010/game_art`・`game_font`・`game_stats`・`game_test` (純粋) と `game_pixels` (`requires: vulkan`)。期待の出力は規則から手で書き、ハッシュは 22 の規則から書いた Python のモデル (git の外) で計算した (bless なし)。`game_pixels` の GPU の結果は CI (lavapipe) でまだ確かめていない。
