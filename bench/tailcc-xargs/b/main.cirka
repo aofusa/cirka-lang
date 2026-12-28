@@ -1,0 +1,79 @@
+-- bench/tailcc-xargs B (BUG-0334, 22-games-2d.md §11.1): a tree of calls of
+-- the shape of fib, of a function of ten `Int` arguments (the depth and
+-- nine values) that calls itself twice, not in tail position: calls and
+-- returns. On AArch64 two of the arguments go past the eight registers and
+-- pass through the thread's overflow area (`@cirka.xargs`) since
+-- BUG-0329's fix. Prints a checksum of every value to standard output and
+-- the time of the calls (ns) to standard error.
+-- Usage: main [depth] (default 34).
+module Main;
+
+import Std.IO as IO;
+import Std.Time as T;
+
+-- A value of the start: 20 bits, so that the sums and products of the steps
+-- stay far from overflow.
+fn seedOf(n : Int, z : Int, k : Int) -> Int {
+  primAndInt (n * (2 * k + 1) + k * k * 7919 + z) 1048575
+}
+
+-- One step of the checksums, kept below 2^31.
+fn fold31(acc : Int, v : Int) -> Int { primAndInt (acc * 31 + v) 2147483647 }
+
+fn fold37(acc : Int, v : Int) -> Int { primAndInt (acc * 37 + v) 2147483647 }
+
+-- The checksum of the leaves of the tree of depth `depth`.
+fn xbTree(
+  depth : Int,
+  a : Int,
+  b : Int,
+  c : Int,
+  d : Int,
+  e : Int,
+  f : Int,
+  g : Int,
+  h : Int,
+  i : Int
+) -> Int {
+  if (depth < 2) {
+    let acc = fold31 (fold31 (fold31 (fold31 (fold31 depth a) b) c) d) e;
+    fold31 (fold31 (fold31 (fold31 acc f) g) h) i
+  } else {
+    let a1 = primAndInt (primXorInt (a * 5 + b) (primShrInt d 2)) 1048575;
+    let b1 = primAndInt (primXorInt (b * 5 + c) (primShrInt e 2)) 1048575;
+    let c1 = primAndInt (primXorInt (c * 5 + d) (primShrInt f 2)) 1048575;
+    let d1 = primAndInt (primXorInt (d * 5 + e) (primShrInt g 2)) 1048575;
+    let e1 = primAndInt (primXorInt (e * 5 + f) (primShrInt h 2)) 1048575;
+    let f1 = primAndInt (primXorInt (f * 5 + g) (primShrInt i 2)) 1048575;
+    let g1 = primAndInt (primXorInt (g * 5 + h) (primShrInt a 2)) 1048575;
+    let h1 = primAndInt (primXorInt (h * 5 + i) (primShrInt b 2)) 1048575;
+    let i1 = primAndInt (primXorInt (i * 5 + a) (primShrInt c 2)) 1048575;
+    let a2 = primAndInt (primXorInt (a * 3 + c) (primShrInt e 3)) 1048575;
+    let b2 = primAndInt (primXorInt (b * 3 + d) (primShrInt f 3)) 1048575;
+    let c2 = primAndInt (primXorInt (c * 3 + e) (primShrInt g 3)) 1048575;
+    let d2 = primAndInt (primXorInt (d * 3 + f) (primShrInt h 3)) 1048575;
+    let e2 = primAndInt (primXorInt (e * 3 + g) (primShrInt i 3)) 1048575;
+    let f2 = primAndInt (primXorInt (f * 3 + h) (primShrInt a 3)) 1048575;
+    let g2 = primAndInt (primXorInt (g * 3 + i) (primShrInt b 3)) 1048575;
+    let h2 = primAndInt (primXorInt (h * 3 + a) (primShrInt c 3)) 1048575;
+    let i2 = primAndInt (primXorInt (i * 3 + b) (primShrInt d 3)) 1048575;
+    let left = xbTree (depth - 1) a1 b1 c1 d1 e1 f1 g1 h1 i1;
+    let right = xbTree (depth - 2) a2 b2 c2 d2 e2 f2 g2 h2 i2;
+    primAndInt (left * 3 + right) 2147483647
+  }
+}
+
+fn main(erased clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "34" };
+  let n = parseInt arg;
+  t0 <- T.monotonic clk;
+  -- 0, since the clock is never negative, but unknown to the optimizer: the
+  -- work below starts after the first reading.
+  let z = if (t0 < 0) { 1 } else { 0 };
+  let s = seedOf n z;
+  let r = xbTree n (s 1) (s 2) (s 3) (s 4) (s 5) (s 6) (s 7) (s 8) (s 9);
+  putStrLn ("B d=" ++ showInt n ++ " sum=" ++ showInt r);
+  t1 <- T.monotonic clk;
+  IO.ePutStrLn ("B ns=" ++ showInt (t1 - t0))
+}

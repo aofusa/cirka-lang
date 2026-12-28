@@ -1,0 +1,103 @@
+-- bench/tailcc-xargs A (BUG-0334, 22-games-2d.md §11.1): two functions of
+-- ten `Int` arguments (the count and nine values) that call each other in
+-- tail position, `n` steps in all. On AArch64 two of the arguments go past
+-- the eight registers: since BUG-0329's fix they pass through the thread's
+-- overflow area (`@cirka.xargs`), before it on the stack. Not one function
+-- that calls itself: the code generator makes a self tail call a jump back
+-- (FEAT-0066), with no call and no overflow area. Each function is larger
+-- than the inlining limits of the compiler and of LLVM and has two callers,
+-- so that neither is inlined into the other (tests/targets.rs checks it).
+-- Prints a checksum of every value to standard output and the time of the
+-- steps (ns) to standard error. Usage: main [n] (default 200000000).
+module Main;
+
+import Std.IO as IO;
+import Std.Time as T;
+
+-- A value of the start: 20 bits, so that the sums and products of the steps
+-- stay far from overflow.
+fn seedOf(n : Int, z : Int, k : Int) -> Int {
+  primAndInt (n * (2 * k + 1) + k * k * 7919 + z) 1048575
+}
+
+-- One step of the checksums, kept below 2^31.
+fn fold31(acc : Int, v : Int) -> Int { primAndInt (acc * 31 + v) 2147483647 }
+
+fn fold37(acc : Int, v : Int) -> Int { primAndInt (acc * 37 + v) 2147483647 }
+
+-- `n` steps, every other one by `xaPong`, and the checksum of the values
+-- after them.
+fn xaPing(
+  n : Int,
+  a : Int,
+  b : Int,
+  c : Int,
+  d : Int,
+  e : Int,
+  f : Int,
+  g : Int,
+  h : Int,
+  i : Int
+) -> Int {
+  if (n <= 0) {
+    let acc = fold31 (fold31 (fold31 (fold31 (fold31 0 a) b) c) d) e;
+    fold31 (fold31 (fold31 (fold31 acc f) g) h) i
+  } else {
+    let a1 = primAndInt (primXorInt (a * 5 + b) (primShrInt c 3 + e)) 1048575;
+    let b1 = primAndInt (primXorInt (b * 5 + c) (primShrInt d 3 + f)) 1048575;
+    let c1 = primAndInt (primXorInt (c * 5 + d) (primShrInt e 3 + g)) 1048575;
+    let d1 = primAndInt (primXorInt (d * 5 + e) (primShrInt f 3 + h)) 1048575;
+    let e1 = primAndInt (primXorInt (e * 5 + f) (primShrInt g 3 + i)) 1048575;
+    let f1 = primAndInt (primXorInt (f * 5 + g) (primShrInt h 3 + a)) 1048575;
+    let g1 = primAndInt (primXorInt (g * 5 + h) (primShrInt i 3 + b)) 1048575;
+    let h1 = primAndInt (primXorInt (h * 5 + i) (primShrInt a 3 + c)) 1048575;
+    let i1 = primAndInt (primXorInt (i * 5 + a) (primShrInt b 3 + d)) 1048575;
+    xaPong (n - 1) a1 b1 c1 d1 e1 f1 g1 h1 i1
+  }
+}
+
+fn xaPong(
+  n : Int,
+  a : Int,
+  b : Int,
+  c : Int,
+  d : Int,
+  e : Int,
+  f : Int,
+  g : Int,
+  h : Int,
+  i : Int
+) -> Int {
+  if (n <= 0) {
+    let acc = fold37 (fold37 (fold37 (fold37 (fold37 7 a) b) c) d) e;
+    fold37 (fold37 (fold37 (fold37 acc f) g) h) i
+  } else {
+    let a1 = primAndInt (primXorInt (a * 3 + c) (primShrInt f 2 + b)) 1048575;
+    let b1 = primAndInt (primXorInt (b * 3 + d) (primShrInt g 2 + c)) 1048575;
+    let c1 = primAndInt (primXorInt (c * 3 + e) (primShrInt h 2 + d)) 1048575;
+    let d1 = primAndInt (primXorInt (d * 3 + f) (primShrInt i 2 + e)) 1048575;
+    let e1 = primAndInt (primXorInt (e * 3 + g) (primShrInt a 2 + f)) 1048575;
+    let f1 = primAndInt (primXorInt (f * 3 + h) (primShrInt b 2 + g)) 1048575;
+    let g1 = primAndInt (primXorInt (g * 3 + i) (primShrInt c 2 + h)) 1048575;
+    let h1 = primAndInt (primXorInt (h * 3 + a) (primShrInt d 2 + i)) 1048575;
+    let i1 = primAndInt (primXorInt (i * 3 + b) (primShrInt e 2 + a)) 1048575;
+    xaPing (n - 1) a1 b1 c1 d1 e1 f1 g1 h1 i1
+  }
+}
+
+fn main(erased clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "200000000" };
+  let n = parseInt arg;
+  t0 <- T.monotonic clk;
+  -- 0, since the clock is never negative, but unknown to the optimizer: the
+  -- work below starts after the first reading.
+  let z = if (t0 < 0) { 1 } else { 0 };
+  let s = seedOf n z;
+  let h = primShrInt n 1;
+  let r1 = xaPing h (s 1) (s 2) (s 3) (s 4) (s 5) (s 6) (s 7) (s 8) (s 9);
+  let r2 = xaPong (n - h) (s 10) (s 11) (s 12) (s 13) (s 14) (s 15) (s 16) (s 17) (s 18);
+  putStrLn ("A n=" ++ showInt n ++ " sum=" ++ showInt (r1 * 3 + r2));
+  t1 <- T.monotonic clk;
+  IO.ePutStrLn ("A ns=" ++ showInt (t1 - t0))
+}
