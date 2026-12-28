@@ -1,0 +1,41 @@
+key 1: start [], changes [down key 80], end [key 80]
+key 2: start [key 80], changes [], end [key 80]
+key 3: start [key 80], changes [up key 80], end []
+key 4: start [], changes [], end []
+pads 1: start [], changes [down button 0], end [button 0]
+pads 2: start [button 0], changes [], end [button 0]
+pads 3: start [button 0], changes [up button 0], end []
+pads 4: start [], changes [], end []
+removed 1: start [], changes [down button 1, down button 2, down low 0], end [button 1, button 2, low 0]
+removed 2: start [button 1, button 2, low 0], changes [up button 2, up low 0], end [button 1]
+removed 3: start [button 1], changes [down low 0], end [button 1, low 0]
+axis 1: start [], changes [], end []
+axis 2: start [], changes [down low 0], end [low 0]
+axis 3: start [low 0], changes [], end [low 0]
+axis 4: start [low 0], changes [up low 0], end []
+axis 5: start [], changes [down high 0], end [high 0]
+axis 6: start [high 0], changes [up high 0], end []
+axis 7: start [], changes [down low 0], end [low 0]
+axis 8: start [low 0], changes [up low 0, down high 0], end [high 0]
+focus 1: start [], changes [down key 4, down key 7, down low 0], end [key 4, key 7, low 0]
+focus 2: start [key 4, key 7, low 0], changes [dropped key 4, dropped key 7, dropped low 0], end []
+focus 3: start [], changes [], end []
+focus 4: start [], changes [down key 4], end [key 4]
+focus 5: start [key 4], changes [], end [key 4]
+focus 6: start [key 4], changes [], end [key 4]
+focus 7: start [key 4], changes [down low 0], end [key 4, low 0]
+nothing 1: start [], changes [], end []
+mixed: start [], changes [down key 79], end [key 79]
+mixed: edges 1, mouse held
+masks 1: start 0, held 5, pressed 5, released 4, cancelled 0
+masks 2: start [key 80, button 0], changes [down key 4, dropped key 80, dropped button 0, dropped key 4], end []
+masks 2: start 5, held 0, pressed 0, released 0, cancelled 5
+joined: start [], changes [down key 80, up key 80, down key 79], end [key 79]
+joined: start 0, held 2, pressed 3, released 1, cancelled 0
+settled: start [key 79], changes [], end [key 79]
+settled: start 2, held 2, pressed 0, released 0, cancelled 0
+holding: start [key 80, key 44], changes [up key 80, down key 79], end [key 79, key 44]
+holding: start 5, held 6, pressed 2, released 1, cancelled 0
+levels: 600, -600, 250, -250, 1000, -1000, 1000, 0
+levels back: 2001
+dead zone 250, threshold 500

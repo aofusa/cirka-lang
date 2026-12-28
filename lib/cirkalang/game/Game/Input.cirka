@@ -2,8 +2,13 @@
 -- FEAT-0338): the window's events become the changes of the left mouse
 -- button in the order they came, whether it is held, and the pointer's
 -- logical pixel. Positions are mapped back through the scale and the bars
--- of the frame's viewport (`Game.Scene.toLogical`). U3 adds keys and
--- gamepads; the record's constructor is private, so it can grow.
+-- of the frame's viewport (`Game.Scene.toLogical`). Keys and gamepads
+-- (U3, FEAT-0340, §12.2.1) are sources: a key by its scancode, a pad's
+-- button, or a stick pushed past its threshold one way or the other. A
+-- frame's input has the sources held at its start, their changes in the
+-- order they came and the sources held at its end; bindings turn them
+-- into the bits of a game's actions. The mouse's fields and rules do not
+-- change.
 module Game.Input;
 
 import Game.Scene as Sc;
@@ -17,29 +22,65 @@ import Gui as G;
 -- finished there.
 data Edge deriving (Eq, Show) { Press (Maybe (Int, Int)); Release (Maybe (Int, Int)); Cancel; }
 
+-- A source of an action: a key by its scancode (SDL3's: the physical
+-- place, the same on every layout), a pad's button, or an axis pushed to
+-- its low or its high end.
+data Source deriving (Eq, Show) { Key Int; Button Int; AxisLow Int; AxisHigh Int; }
+
+-- A change of a source: pressed, released, or let go because the window
+-- lost the focus (§7.3).
+data Change deriving (Eq, Show) { Down Source; Up Source; Dropped Source; }
+
 -- The input of a frame: the changes of the left button in order, whether
 -- it is held at the end, and the pointer's logical pixel at the end
--- (`Nothing` off the picture, or before the pointer was seen).
-data Input { private MkInput (List Edge) Bool (Maybe (Int, Int)); }
+-- (`Nothing` off the picture, or before the pointer was seen); then the
+-- sources held at the start, their changes in order and the sources held
+-- at the end (in the order they were pressed).
+data Input {
+  private MkInput (List Edge) Bool (Maybe (Int, Int)) (List Source) (List Change) (List Source);
+}
 
 -- No changes, nothing held, no pointer.
-fn noInput() -> Input { MkInput Nil False Nothing }
+fn noInput() -> Input { MkInput Nil False Nothing Nil Nil Nil }
 
 fn edges(x0 : Input) -> List Edge {
   match x0 {
-    MkInput es _ _ => es;
+    MkInput es _ _ _ _ _ => es;
   }
 }
 
 fn held(x0 : Input) -> Bool {
   match x0 {
-    MkInput _ h _ => h;
+    MkInput _ h _ _ _ _ => h;
   }
 }
 
 fn pointer(x0 : Input) -> Maybe (Int, Int) {
   match x0 {
-    MkInput _ _ p => p;
+    MkInput _ _ p _ _ _ => p;
+  }
+}
+
+-- The sources held at the start of the frame, in the order they were
+-- pressed.
+fn sourcesAtStart(x0 : Input) -> List Source {
+  match x0 {
+    MkInput _ _ _ ss _ _ => ss;
+  }
+}
+
+-- The changes of the sources, in the order they came.
+fn sourceChanges(x0 : Input) -> List Change {
+  match x0 {
+    MkInput _ _ _ _ cs _ => cs;
+  }
+}
+
+-- The sources held at the end of the frame, in the order they were
+-- pressed.
+fn sourcesHeld(x0 : Input) -> List Source {
+  match x0 {
+    MkInput _ _ _ _ _ ss => ss;
   }
 }
 
@@ -100,12 +141,28 @@ private fn lastRelease(acc : Maybe (Int, Int), e : Edge) -> Maybe (Int, Int) {
 
 -- ---- from events ----
 
+-- A source held, and who holds it: the pads by number, the keyboard as
+-- -1, in the order they pressed it.
+private data Holder { MkHolder Source (List Int); }
+
+-- An axis of a pad away from the middle: the pad, the axis, and 1 (low,
+-- its `AxisLow` held), 2 (high, its `AxisHigh` held) or 3 (latched: the
+-- focus was lost while it was low or high, and it holds nothing until it
+-- comes back into the dead zone). An axis in the middle has no entry.
+private data Lean { MkLean Int Int Int; }
+
 -- What the input keeps from frame to frame: whether the left button is
--- held, and the pointer's last position in window pixels.
-data Devices { private MkDevices Bool (Maybe (Float, Float)); }
+-- held, the pointer's last position in window pixels, the sources held
+-- (in the order they were pressed) and the axes away from the middle.
+data Devices { private MkDevices Bool (Maybe (Float, Float)) (List Holder) (List Lean); }
+
+-- The keys and pads read so far: the sources held at the start, the
+-- changes so far (the last first), the sources held and the axes off the
+-- middle.
+private data Keys { MkKeys (List Source) (List Change) (List Holder) (List Lean); }
 
 -- Nothing held, the pointer not seen yet.
-fn devices() -> Devices { MkDevices False Nothing }
+fn devices() -> Devices { MkDevices False Nothing Nil Nil }
 
 -- The input of a frame from its events, read in order, and what is kept
 -- for the next frame. Each mouse event moves the pointer. The left
@@ -115,9 +172,24 @@ fn devices() -> Devices { MkDevices False Nothing }
 -- `MouseUp` is no change. Other events are skipped. Positions are mapped
 -- through `v`, the viewport of the frame; `Game.Run` gives the events of
 -- the rounds without a frame first (§4.4).
+--
+-- In the same pass, keys and pads (§7.3, §12.2.1): `KeyDown` (not a
+-- repeat) presses `Key sc` and `KeyUp` releases it; `PadDown` and `PadUp`
+-- press and release a pad's `Button`; `PadRemoved` releases everything
+-- that pad holds and forgets its axes; `PadAxis` moves an axis
+-- (`axisLevel`): from the middle, -500 or below holds `AxisLow`, 500 or
+-- above `AxisHigh`; a held end is released when the axis comes back past
+-- the dead zone (above -250, or below 250), and the other end is held at
+-- once when the axis is already past its threshold. `FocusLost` lets go
+-- of every source held, in the order they were pressed (`Dropped`), and
+-- latches the axes off the middle until they come back into the dead
+-- zone. A source is held while any pad (or the keyboard) holds it; only
+-- a source that was not held can be `Down`, and only a held one `Up` or
+-- `Dropped`, so the release of a source that is not held is no change.
+-- A key's repeat, `PadAdded` and `FocusGained` change nothing.
 fn frameInput(v : Sc.Viewport, d : Devices, es : List G.Event) -> (Input, Devices) {
   match d {
-    MkDevices down seen => readEvents v Nil down seen es;
+    MkDevices down seen hs ls => readEvents v Nil down seen (MkKeys (sourcesOf hs) Nil hs ls) es;
   }
 }
 
@@ -127,31 +199,248 @@ private fn readEvents(
   rev : List Edge,
   down : Bool,
   seen : Maybe (Float, Float),
+  ks : Keys,
   es : List G.Event
 ) -> (Input, Devices) {
   match es {
-    Nil => (MkInput (reverse rev) down (logical v seen), MkDevices down seen);
+    Nil => match ks {
+      MkKeys start cs hs ls => {
+        let i = MkInput (reverse rev) down (logical v seen) start (reverse cs) (sourcesOf hs);
+        (i, MkDevices down seen hs ls)
+      };
+    };
     e :: rest => match e {
-      G.MouseMove x y _ _ => readEvents v rev down (Just (x, y)) rest;
+      G.MouseMove x y _ _ => readEvents v rev down (Just (x, y)) ks rest;
       G.MouseDown b x y => if (b == G.buttonLeft && not down) {
-        readEvents v (Press (Sc.toLogical v x y) :: rev) True (Just (x, y)) rest
+        readEvents v (Press (Sc.toLogical v x y) :: rev) True (Just (x, y)) ks rest
       } else {
-        readEvents v rev down (Just (x, y)) rest
+        readEvents v rev down (Just (x, y)) ks rest
       };
       G.MouseUp b x y => if (b == G.buttonLeft && down) {
-        readEvents v (Release (Sc.toLogical v x y) :: rev) False (Just (x, y)) rest
+        readEvents v (Release (Sc.toLogical v x y) :: rev) False (Just (x, y)) ks rest
       } else {
-        readEvents v rev down (Just (x, y)) rest
+        readEvents v rev down (Just (x, y)) ks rest
       };
       G.FocusLost => if (down) {
-        readEvents v (Cancel :: rev) False seen rest
+        readEvents v (Cancel :: rev) False seen (focusLost ks) rest
       } else {
-        readEvents v rev down seen rest
+        readEvents v rev down seen (focusLost ks) rest
       };
-      _ => readEvents v rev down seen rest;
+      G.KeyDown _ sc _ again => if (again) {
+        readEvents v rev down seen ks rest
+      } else {
+        readEvents v rev down seen (pressed1 (0 - 1) (Key sc) ks) rest
+      };
+      G.KeyUp _ sc _ => readEvents v rev down seen (released1 (0 - 1) (Key sc) ks) rest;
+      G.PadDown p b => readEvents v rev down seen (pressed1 p (Button b) ks) rest;
+      G.PadUp p b => readEvents v rev down seen (released1 p (Button b) ks) rest;
+      G.PadRemoved p => readEvents v rev down seen (padRemoved p ks) rest;
+      G.PadAxis p a x => readEvents v rev down seen (axisMoved p a (axisLevel x) ks) rest;
+      _ => readEvents v rev down seen ks rest;
     };
   }
 }
+
+-- ---- keys and pads ----
+
+private fn holderSource(x0 : Holder) -> Source {
+  match x0 {
+    MkHolder s _ => s;
+  }
+}
+
+private fn sourcesOf(hs : List Holder) -> List Source { map holderSource hs }
+
+private fn isHeld(s : Source, hs : List Holder) -> Bool {
+  foldl (\b, h => b || holderSource h == s) False hs
+}
+
+private fn heldBy(p : Int, s : Source, hs : List Holder) -> Bool {
+  foldl (\b, h => b || holds p s h) False hs
+}
+
+private fn holds(p : Int, s : Source, h : Holder) -> Bool {
+  match h {
+    MkHolder t ps => t == s && hasInt p ps;
+  }
+}
+
+private fn hasInt(n : Int, ns : List Int) -> Bool { foldl (\b, m => b || m == n) False ns }
+
+-- `p` (a pad, or -1 for the keyboard) presses `s`: a change only when no
+-- one held `s`.
+private fn pressed1(p : Int, s : Source, ks : Keys) -> Keys {
+  match ks {
+    MkKeys start cs hs ls => if (heldBy p s hs) {
+      ks
+    } else if (isHeld s hs) {
+      MkKeys start cs (map (\h => joinedBy p s h) hs) ls
+    } else {
+      MkKeys start (Down s :: cs) (append hs (MkHolder s (p :: Nil) :: Nil)) ls
+    };
+  }
+}
+
+private fn joinedBy(p : Int, s : Source, h : Holder) -> Holder {
+  match h {
+    MkHolder t ps => if (t == s) { MkHolder t (append ps (p :: Nil)) } else { h };
+  }
+}
+
+-- `p` releases `s`: no change unless `p` held it, and a change only when
+-- no one holds it after.
+private fn released1(p : Int, s : Source, ks : Keys) -> Keys {
+  match ks {
+    MkKeys start cs hs ls => if (heldBy p s hs) {
+      match foldl (\acc, h => letGo p (Just s) acc h) (cs, Nil) hs {
+        (cs1, kept) => MkKeys start cs1 (reverse kept) ls;
+      }
+    } else {
+      ks
+    };
+  }
+}
+
+-- Pad `p` removed: everything it holds is released, in the order the
+-- sources were pressed, and its axes are forgotten.
+private fn padRemoved(p : Int, ks : Keys) -> Keys {
+  match ks {
+    MkKeys start cs hs ls => match foldl (\acc, h => letGo p Nothing acc h) (cs, Nil) hs {
+      (cs1, kept) => MkKeys start cs1 (reverse kept) (filter (\l => leanPad l /= p) ls);
+    };
+  }
+}
+
+-- One holder after `p` lets go of the source `only` (or of every source,
+-- with `Nothing`): the changes (the last first) and the holders kept
+-- (the last first).
+private fn letGo(
+  p : Int,
+  only : Maybe Source,
+  acc : (List Change, List Holder),
+  h : Holder
+) -> (List Change, List Holder) {
+  match (acc, h) {
+    ((cs, kept), MkHolder s ps) => if (holds p s h && fromMaybe s only == s) {
+      match filter (\q => q /= p) ps {
+        Nil => (Up s :: cs, kept);
+        left => (cs, MkHolder s left :: kept);
+      }
+    } else {
+      (cs, h :: kept)
+    };
+  }
+}
+
+-- The focus lost: every source held is `Dropped`, in the order they were
+-- pressed, and the axes off the middle are latched.
+private fn focusLost(ks : Keys) -> Keys {
+  match ks {
+    MkKeys start cs hs ls => {
+      let dropped = foldl (\acc, h => Dropped (holderSource h) :: acc) cs hs;
+      MkKeys start dropped Nil (map latched ls)
+    };
+  }
+}
+
+private fn latched(l : Lean) -> Lean {
+  match l {
+    MkLean p a _ => MkLean p a 3;
+  }
+}
+
+private fn leanPad(l : Lean) -> Int {
+  match l {
+    MkLean p _ _ => p;
+  }
+}
+
+-- The state of pad `p`'s axis `a`: 0 in the middle, or that of its entry.
+private fn leanOf(p : Int, a : Int, ls : List Lean) -> Int {
+  match ls {
+    Nil => 0;
+    MkLean q b k :: rest => if (q == p && b == a) { k } else { leanOf p a rest };
+  }
+}
+
+-- Pad `p`'s axis `a` set to the state `k` (0: no entry).
+private fn leaning(p : Int, a : Int, k : Int, ks : Keys) -> Keys {
+  match ks {
+    MkKeys start cs hs ls => {
+      let others = filter (\l => not (isLean p a l)) ls;
+      if (k == 0) {
+        MkKeys start cs hs others
+      } else {
+        MkKeys start cs hs (append others (MkLean p a k :: Nil))
+      }
+    };
+  }
+}
+
+private fn isLean(p : Int, a : Int, l : Lean) -> Bool {
+  match l {
+    MkLean q b _ => q == p && b == a;
+  }
+}
+
+private fn leansOf(ks : Keys) -> List Lean {
+  match ks {
+    MkKeys _ _ _ ls => ls;
+  }
+}
+
+-- Pad `p`'s axis `a` moved to the level `m` (§12.2.1).
+private fn axisMoved(p : Int, a : Int, m : Int, ks : Keys) -> Keys {
+  let k = leanOf p a (leansOf ks);
+  if (k == 1) {
+    if (m > 0 - axisDeadZone) { fromMiddle p a m (released1 p (AxisLow a) ks) } else { ks }
+  } else if (k == 2) {
+    if (m < axisDeadZone) { fromMiddle p a m (released1 p (AxisHigh a) ks) } else { ks }
+  } else if (k == 3) {
+    if (m > 0 - axisDeadZone && m < axisDeadZone) { leaning p a 0 ks } else { ks }
+  } else {
+    fromMiddle p a m ks
+  }
+}
+
+-- From the middle: past the threshold one way holds that end.
+private fn fromMiddle(p : Int, a : Int, m : Int, ks : Keys) -> Keys {
+  if (m <= 0 - axisThreshold) {
+    leaning p a 1 (pressed1 p (AxisLow a) ks)
+  } else if (m >= axisThreshold) {
+    leaning p a 2 (pressed1 p (AxisHigh a) ks)
+  } else {
+    leaning p a 0 ks
+  }
+}
+
+-- An axis's level in thousandths: `floor(v * 1000 + 0.5)`, kept within
+-- -1000 to 1000; NaN is 0. This is the only place where a pad's `Float`
+-- becomes an integer, so the logic of a game sees integers only. A
+-- script's `v / 1000` (`Game.Script`'s `axis`) comes back as `v` exactly.
+fn axisLevel(v : Float) -> Int {
+  let y = (v *. 1000.0) +. 0.5;
+  if (not (y ==. y)) {
+    0
+  } else if (y >=. 1000.0) {
+    1000
+  } else if (y <=. (0.0 -. 1000.0)) {
+    0 - 1000
+  } else {
+    floorOf y
+  }
+}
+
+private fn floorOf(y : Float) -> Int {
+  let t = truncate y;
+  if (toFloat t >. y) { t - 1 } else { t }
+}
+
+-- The level within which an axis is in the middle (in thousandths).
+fn axisDeadZone() -> Int { 250 }
+
+-- The level past which an axis holds an end (in thousandths).
+fn axisThreshold() -> Int { 500 }
 
 private fn logical(v : Sc.Viewport, seen : Maybe (Float, Float)) -> Maybe (Int, Int) {
   match seen {
@@ -177,5 +466,153 @@ private fn pushEvent(rev : List G.Event, e : G.Event) -> List G.Event {
       _ => e :: rev;
     };
     _ => e :: rev;
+  }
+}
+
+-- ---- bindings ----
+
+-- An action (0 to 62, its bit `2^a`) bound to a source. An action may
+-- have any number of sources.
+data Binding { Bind Int Source; }
+
+-- The actions held at the end of the frame, as bits.
+fn heldMask(bs : List Binding, i : Input) -> Int { maskOf bs (sourcesHeld i) }
+
+-- The actions held at the start of the frame, as bits.
+fn startMask(bs : List Binding, i : Input) -> Int { maskOf bs (sourcesAtStart i) }
+
+-- The actions that went from not held to held during the frame.
+fn pressedMask(bs : List Binding, i : Input) -> Int {
+  match walked bs i {
+    MkWalk _ p _ _ => p;
+  }
+}
+
+-- The actions that went from held to not held by an `Up`.
+fn releasedMask(bs : List Binding, i : Input) -> Int {
+  match walked bs i {
+    MkWalk _ _ r _ => r;
+  }
+}
+
+-- The actions that went from held to not held by a `Dropped`.
+fn cancelledMask(bs : List Binding, i : Input) -> Int {
+  match walked bs i {
+    MkWalk _ _ _ c => c;
+  }
+}
+
+-- The bit of action `a`, or 0 outside 0 to 62.
+private fn actionBit(a : Int) -> Int {
+  if (a >= 0 && a <= 62) { primShlInt 1 a } else { 0 }
+}
+
+-- The actions with a source in `ss`.
+private fn maskOf(bs : List Binding, ss : List Source) -> Int {
+  foldl (\m, b => primOrInt m (boundBit ss b)) 0 bs
+}
+
+private fn boundBit(ss : List Source, b : Binding) -> Int {
+  match b {
+    Bind a s => if (hasSource s ss) { actionBit a } else { 0 };
+  }
+}
+
+private fn hasSource(s : Source, ss : List Source) -> Bool {
+  foldl (\b, t => b || t == s) False ss
+}
+
+-- The sources held after each change from the start, and the actions
+-- pressed, released and cancelled on the way.
+private data Walk { MkWalk (List Source) Int Int Int; }
+
+private fn walked(bs : List Binding, i : Input) -> Walk {
+  foldl (\w, c => walkStep bs w c) (MkWalk (sourcesAtStart i) 0 0 0) (sourceChanges i)
+}
+
+private fn walkStep(bs : List Binding, w : Walk, c : Change) -> Walk {
+  match w {
+    MkWalk ss p r k => {
+      let after = changed c ss;
+      let was = maskOf bs ss;
+      let now = maskOf bs after;
+      let came = primAndInt now (primXorInt was now);
+      let went = primAndInt was (primXorInt was now);
+      match c {
+        Down _ => MkWalk after (primOrInt p came) r k;
+        Up _ => MkWalk after p (primOrInt r went) k;
+        Dropped _ => MkWalk after p r (primOrInt k went);
+      }
+    };
+  }
+}
+
+private fn changed(c : Change, ss : List Source) -> List Source {
+  match c {
+    Down s => if (hasSource s ss) { ss } else { append ss (s :: Nil) };
+    Up s => filter (\t => t /= s) ss;
+    Dropped s => filter (\t => t /= s) ss;
+  }
+}
+
+-- ---- inputs for steps ----
+
+-- The input with no changes (of the mouse or of the sources), held at
+-- its start as at its end (§5.3: what is held is held in every step).
+fn settled(x0 : Input) -> Input {
+  match x0 {
+    MkInput _ h p _ _ ss => MkInput Nil h p ss Nil ss;
+  }
+}
+
+-- `a` and then `b`, as if `b`'s events came after `a`'s: the changes of
+-- `a` then of `b`, the start of `a`, the end of `b`, and `b`'s pointer
+-- (`a`'s when `b` has none). `Game.Run` carries the input of a frame that
+-- ran no step to the next one this way (§5.3).
+fn joined(a : Input, b : Input) -> Input {
+  match (a, b) {
+    (MkInput ea _ pa sa ca _, MkInput eb hb pb _ cb ob) => {
+      let p = match pb {
+        Nothing => pa;
+        Just _ => pb;
+      };
+      MkInput (append ea eb) hb p sa (append ca cb) ob
+    };
+  }
+}
+
+-- The input of one step whose actions held were `prev` and are `now`
+-- (for tests and the three runs of §5.4): held at the start, the first
+-- source of each action of `prev`; then `Up` for each action of `prev`
+-- not in `now` and `Down` for each action of `now` not in `prev` (each
+-- in the order of the actions); held at the end, the first source of each
+-- action of `now`. The mouse has no changes, is not held and has no
+-- pointer.
+fn holding(bs : List Binding, prev : Int, now : Int) -> Input {
+  let ups = map Up (firstSources bs (primAndInt prev (primXorInt prev now)));
+  let downs = map Down (firstSources bs (primAndInt now (primXorInt prev now)));
+  MkInput Nil False Nothing (firstSources bs prev) (append ups downs) (firstSources bs now)
+}
+
+-- The first source of each action of `mask` that has one, in the order of
+-- the actions.
+private fn firstSources(bs : List Binding, mask : Int) -> List Source {
+  concatMap (\a => firstSource bs mask a) (range 0 62)
+}
+
+private fn firstSource(bs : List Binding, mask : Int, a : Int) -> List Source {
+  if (primAndInt (primShrInt mask a) 1 == 1) {
+    match filter (\b => bindAction b == a) bs {
+      Nil => Nil;
+      Bind _ s :: _ => s :: Nil;
+    }
+  } else {
+    Nil
+  }
+}
+
+private fn bindAction(b : Binding) -> Int {
+  match b {
+    Bind a _ => a;
   }
 }

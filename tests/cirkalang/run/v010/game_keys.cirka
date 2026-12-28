@@ -1,0 +1,166 @@
+-- The keys and pads of `Game.Input` (FEAT-0340, 22-games-2d.md §7.3,
+-- §12.2.1). Each expected line is worked out by hand from the rule that
+-- the comment at its frame names. A frame prints the sources held at its
+-- start, their changes in order and the sources held at its end; each
+-- frame reads its events with the devices that the frame before left.
+-- Cases: a key pressed, repeated and released; two pads holding one
+-- button; a pad removed; an axis through its dead zone and threshold; the
+-- focus lost (sources dropped, late releases ignored, an axis latched);
+-- the masks of bindings; `joined`, `settled` and `holding`; `axisLevel`.
+-- The mouse's rules are those of `game_input`, and a frame with mouse and
+-- key events shows that each keeps its own fields.
+import Game.Input as In;
+import Game.Scene as Sc;
+import Gui as G;
+
+fn sourceText(s : In.Source) -> String {
+  match s {
+    In.Key k => "key " ++ showInt k;
+    In.Button b => "button " ++ showInt b;
+    In.AxisLow a => "low " ++ showInt a;
+    In.AxisHigh a => "high " ++ showInt a;
+  }
+}
+
+fn changeText(c : In.Change) -> String {
+  match c {
+    In.Down s => "down " ++ sourceText s;
+    In.Up s => "up " ++ sourceText s;
+    In.Dropped s => "dropped " ++ sourceText s;
+  }
+}
+
+fn joinedText(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ ", " ++ joinedText rest;
+  }
+}
+
+fn listed(xs : List String) -> String { "[" ++ joinedText xs ++ "]" }
+
+fn line(label : String, i : In.Input) -> String {
+  let start = "start " ++ listed (map sourceText (In.sourcesAtStart i));
+  let changes = ", changes " ++ listed (map changeText (In.sourceChanges i));
+  label ++ ": " ++ start ++ changes ++ ", end " ++ listed (map sourceText (In.sourcesHeld i))
+}
+
+fn masks(label : String, bs : List In.Binding, i : In.Input) -> String {
+  let ends = "start " ++ showInt (In.startMask bs i) ++ ", held " ++ showInt (In.heldMask bs i);
+  let ups = ", released " ++ showInt (In.releasedMask bs i);
+  let marks = ", pressed " ++ showInt (In.pressedMask bs i) ++ ups;
+  label ++ ": " ++ ends ++ marks ++ ", cancelled " ++ showInt (In.cancelledMask bs i)
+}
+
+fn key(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+fn again(sc : Int) -> G.Event { G.KeyDown 0 sc 0 True }
+
+fn keyUp(sc : Int) -> G.Event { G.KeyUp 0 sc 0 }
+
+-- Pad 0's axis `a` at `v` thousandths.
+fn axis(a : Int, v : Int) -> G.Event { G.PadAxis 0 a (toFloat v / 1000.0) }
+
+-- Left (0): left, A, the pad's left, the left stick left. Right (1):
+-- right, D, the pad's right, the left stick right. Fire (2): space, up,
+-- W, south, west.
+fn bindings() -> List In.Binding {
+  let left = [In.Bind 0 (In.Key 80), In.Bind 0 (In.Key 4), In.Bind 0 (In.Button 13)];
+  let right = [In.Bind 1 (In.Key 79), In.Bind 1 (In.Key 7), In.Bind 1 (In.Button 14)];
+  let fire = [In.Bind 2 (In.Key 44), In.Bind 2 (In.Key 82), In.Bind 2 (In.Key 26)];
+  let pads = [In.Bind 2 (In.Button 0), In.Bind 2 (In.Button 2)];
+  let sticks = [In.Bind 0 (In.AxisLow 0), In.Bind 1 (In.AxisHigh 0)];
+  append left (append right (append fire (append pads sticks)))
+}
+
+-- The frames of a list of event lists from `devices`, printed in order.
+fn frames(
+  v : Sc.Viewport,
+  label : String,
+  d : In.Devices,
+  n : Int,
+  ess : List (List G.Event)
+) -> IO () {
+  match ess {
+    Nil => pure ();
+    es :: rest => match In.frameInput v d es {
+      (i, next) => do {
+        putStrLn (line (label ++ " " ++ showInt n) i);
+        frames v label next (n + 1) rest
+      };
+    };
+  }
+}
+
+fn main() -> IO () do {
+  let v = Sc.viewport (Sc.resolution 32 24) 32 24;
+  let bs = bindings;
+  -- A key: pressed (down), repeated (no change, still held), released
+  -- (up), released again (not held: no change).
+  frames v "key" In.devices 1 [[key 80], [again 80], [keyUp 80], [keyUp 80]];
+  -- Two pads press button 0: one change. Pad 0 lets go: pad 1 still
+  -- holds it, no change. Pad 1 lets go: up. Pad 0's late release: none.
+  let two = [[G.PadDown 0 0, G.PadDown 1 0], [G.PadUp 0 0], [G.PadUp 1 0], [G.PadUp 0 0]];
+  frames v "pads" In.devices 1 two;
+  -- Pad 0 holds buttons 1 and 2 and its axis 0 low, pad 1 holds button
+  -- 1. Pad 0 removed: button 2 and low 0 go up, in the order they were
+  -- pressed; button 1 stays (pad 1). The axis is forgotten, so -600 holds
+  -- low 0 again from the middle.
+  let held = [G.PadDown 0 1, G.PadDown 1 1, G.PadDown 0 2, axis 0 (0 - 600)];
+  frames v "removed" In.devices 1 [held, [G.PadRemoved 0], [axis 0 (0 - 600)]];
+  -- The axis: -400 is within the threshold (nothing), -600 past it (low
+  -- 0 down), -300 still past the dead zone (held), -200 inside it (up),
+  -- 600 (high 0 down), 0 (up), -600 (low 0 down), then 600 in one event:
+  -- low 0 up, then high 0 down at once.
+  let steps = [0 - 400, 0 - 600, 0 - 300, 0 - 200, 600, 0, 0 - 600, 600];
+  frames v "axis" In.devices 1 (map (\m => [axis 0 m]) steps);
+  -- The focus: A, D and the stick held; the focus lost drops all three in
+  -- the order they were pressed. A's late release and a repeat change
+  -- nothing; A pressed again is down. The stick is latched: -700 holds
+  -- nothing, -100 brings it back to the middle, -600 holds low 0 again.
+  let focus = [[key 4, key 7, axis 0 (0 - 600)], [G.FocusLost], [keyUp 4, again 4], [key 4]];
+  let latched = [[axis 0 (0 - 700)], [axis 0 (0 - 100)], [axis 0 (0 - 600)]];
+  frames v "focus" In.devices 1 (append focus latched);
+  -- Pads added and the focus gained change nothing.
+  frames v "nothing" In.devices 1 [[G.PadAdded 0, G.FocusGained, G.PadAxis 0 0 0.3]];
+  -- The mouse and the keys keep their own fields: a press at (5, 6), then
+  -- the right key; one edge and one change.
+  let mixed = In.frameInput v In.devices [G.MouseDown G.buttonLeft 5.0 6.0, key 79];
+  putStrLn (line "mixed" (fst mixed));
+  let mouse = if (In.held (fst mixed)) { "held" } else { "not held" };
+  putStrLn ("mixed: edges " ++ showInt (length (In.edges (fst mixed))) ++ ", mouse " ++ mouse);
+  -- Masks. Frame 1: left (80) down, fire (44) down then up, south down:
+  -- held left and fire (1 + 4 = 5), pressed left and fire (5), fire
+  -- released by its up (4).
+  let m1 = In.frameInput v In.devices [key 80, key 44, keyUp 44, G.PadDown 0 0];
+  putStrLn (masks "masks 1" bs (fst m1));
+  -- Frame 2: A (left again: no change of the action), then the focus
+  -- lost: left and fire held at the start (5), nothing at the end, and
+  -- both cancelled (5), not released.
+  let m2 = In.frameInput v (snd m1) [key 4, G.FocusLost];
+  putStrLn (line "masks 2" (fst m2));
+  putStrLn (masks "masks 2" bs (fst m2));
+  -- `joined`: frame a presses left (80); frame b lets it go and presses
+  -- right (79). Joined: the start of a, the changes of both, the end of b;
+  -- pressed left and right (3), released left (1).
+  let ja = In.frameInput v In.devices [key 80];
+  let jb = In.frameInput v (snd ja) [keyUp 80, key 79];
+  let j = In.joined (fst ja) (fst jb);
+  putStrLn (line "joined" j);
+  putStrLn (masks "joined" bs j);
+  -- `settled`: b without its changes, held at the start as at the end.
+  putStrLn (line "settled" (In.settled (fst jb)));
+  putStrLn (masks "settled" bs (In.settled (fst jb)));
+  -- `holding`: left and fire (5) before, right and fire (6) now: the
+  -- first sources of the actions, left's up then right's down.
+  putStrLn (line "holding" (In.holding bs 5 6));
+  putStrLn (masks "holding" bs (In.holding bs 5 6));
+  -- `axisLevel`: floor(v * 1000 + 0.5) within -1000 to 1000; NaN is 0;
+  -- every script value v / 1000 comes back as v.
+  let levels = [0.6, 0.0 - 0.6, 0.2504, 0.0 - 0.2496, 2.0, 0.0 - 3.0, 0.9999, 0.0 / 0.0];
+  putStrLn ("levels: " ++ joinedText (map (\x => showInt (In.axisLevel x)) levels));
+  let back = filter (\n => In.axisLevel (toFloat n / 1000.0) == n) (range (0 - 1000) 1000);
+  putStrLn ("levels back: " ++ showInt (length back));
+  putStrLn ("dead zone " ++ showInt In.axisDeadZone ++ ", threshold " ++ showInt In.axisThreshold)
+}
