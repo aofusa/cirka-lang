@@ -882,7 +882,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `shooter/gui/headless/` | app `shooter-headless` (`shooter`・`shooter-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`: 設定の行は `Shooter.Setup`、命令は `Game.Script`)。引数 `pixels` で画素の比較 (`Headless.Pixels`)、`reference` で CPU の参照の絵 (`Headless.Reference`)。検証の層を要求する (`Vulkan.options`) |
 | `shooter/gui/sdl/` | app `shooter-sdl` (`shooter-gui` に依存) | `Gui.Sdl` の `main`。引数はシード。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`) |
 
-- **コアと再生の app が取り込むもの**: Prelude と `Data.String`・`Data.List` のほかは、`Game.Random`・`Game.Hash` (どちらも新しい純粋なモジュールで、`Gui`・`Vulkan`・`Float` を使わない、下) と、再生の app の `Std.IO` だけ。`Game.Def`・`Game.Input`・`Game.Test` は `Gui` を取り込むので、コアと再生の app は使わない。コアの音は合図の番号ではなく事象 (`Note`、下) で返し、GUI が合図に変える。
+- **コアと再生の app が取り込むもの**: Prelude と `Data.String` のほかは、`Game.Random`・`Game.Hash` (どちらも新しい純粋なモジュールで、`Gui`・`Vulkan`・`Float` を使わない、下) と、再生の app の `Std.IO`・`Std.Process` だけ。`Game.Def`・`Game.Input`・`Game.Test` は `Gui` を取り込むので、コアと再生の app は使わない。コアの音は合図の番号ではなく事象 (`Note`、下) で返し、GUI が合図に変える。
 - 題名は付けず、ジャンルの言葉で呼ぶ (窓の題名は `Fixed Shooter`)。自機は灯りを積んだ小舟 (以下「自機」)、敵は 3 種の蛾 (塵の蛾・紙の蛾・燠の蛾)。どれも自作で、既存の作品の姿・配色・隊列・画面の並びをまねない。
 
 **画面** (論理の画素。原点は左上)
@@ -936,16 +936,17 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
    - 隊列 (`still` でなく、隊列が空でないとき): `v = base + (28 − 隊列の数 − 急降下の数) × perKill`。`fx += 向き × v`。次に、隊列にいる敵の列の最小 `cmin` と最大 `cmax` で、左端 `L = (fx >> 8) + 20 cmin`、右端 `R = (fx >> 8) + 20 cmax + 12` (右端は含まない)。向きが 1 で `R > 248` なら、`fx = (236 − 20 cmax) × 256`・向き −1・`fy += 2048`。向きが −1 で `L < 8` なら、`fx = (8 − 20 cmin) × 256`・向き 1・`fy += 2048`。
    - 急降下 (列の順): `y += diveSpeed`。中心を比べ (`x + 6 × 256` と自機の `x + 8 × 256`)、自機より 256 を超えて左なら `x += 256`、右なら `x −= 256`。`y ≥ 240 × 256` (遊び場の下に出た) なら、その枠を隊列に戻す (`Returned s`。位置は隊列の枠の位置になる)。
 4. **乱数** (`Playing` で、自機が倒れていないときだけ):
-   - 強いる動き (再生の app の `dive S`・`shoot S`、台本の順): 枠 `S` が隊列にいれば、急降下を始める (`Dived S`) か、弾を撃つ (`EnemyFired S`)。いなければ `NoSlot S`。これは試験の道具で、GUI からは作れない。
+   - 強いる動き (再生の app の `dive S`・`shoot S`、台本の順): 枠 `S` が隊列にいれば、急降下を始める (`Dived S`) か、弾を撃つ (`EnemyFired S`)。いなければ `NoSlot S`。これは試験の道具で、GUI からは作れない。この規則 4 の条件 (`Playing` で、自機が倒れていない) の刻みでだけ働き、ほかの刻みでは何もせず事象も出さずに消える。`maxDivers`・`maxShots` の上限は見ない (隊列にいる枠なら、上限を超えても急降下を始め、弾を撃つ)。
    - `calm` でなければ、2 回引く: `r1 = below 1000`、続いて `r2 = below 1000` (`Game.Random`)。
      - `r1 < diveChance`、急降下の数が `maxDivers` 未満、隊列が空でない: `k = below (隊列の数)`、隊列の `k` 番目 (小さい順、0 から) の枠が急降下を始める (隊列から除き、隊列の位置から。`Dived s`)。
      - `r2 < fireChance`、敵の弾が `maxShots` 未満、隊列が空でない: `j = below (敵のいる列の数)`、敵のいる列の `j` 番目 (小さい順) の、一番下の敵が撃つ。弾は敵の左上 `+ (5 × 256, 10 × 256)` (`EnemyFired s`)。
+     - 発射の条件 (`maxShots` と、隊列が空でないこと) は、この刻みの乱数の急降下 (上) の後に見る。急降下で隊列が空になれば撃たない。
      - 引く回数は、1 刻みに 2 回と、成り立ったものごとに 1 回 (と、`below` の棄却、下)。条件が成り立たなくても 2 回は引く。
    - 強いる動きは、この刻みで使わなくても消す。
 5. **弾と爆発の動き** (どの段階でも): 自機の弾は `y −= 1536` で、`y ≤ 10 × 256` (下端が 16 以下) なら消す。敵の弾は `y += shotSpeed` で、`y ≥ 240 × 256` なら消す。爆発は残りから 1 を引き、0 なら消す。この刻みに足した弾も動く。
 6. **当たり** (`Playing` だけ、この順):
    1. 自機の弾と敵の弾 (自機の弾の順に、最初に重なる敵の弾): 両方を消す (`ShotsMet`)。
-   2. 自機の弾と敵 (自機の弾の順に、隊列の枠の小さい順、次に急降下の列の順で、最初に重なる敵 1 つ): 弾と敵を消し、点を足し (急降下の敵は 2 倍)、爆発を敵の左上 (画素) に 8 で足す (`Hit s 点`)。点が 5000 以上になった最初のときに残機を 1 足す (9 まで。`ExtraShip 残機`)。
+   2. 自機の弾と敵 (自機の弾の順に、隊列の枠の小さい順、次に急降下の列の順で、最初に重なる敵 1 つ): 弾と敵を消し、点を足し (急降下の敵は 2 倍)、爆発を敵の左上 (画素) に 8 で足す (`Hit s 点`)。点が 5000 以上になった最初のときに残機を 1 足す (9 まで。`ExtraShip 残機`。残機がすでに 9 でも、印を付けて `ExtraShip 9` を出す)。
    3. 自機が倒れていなければ、自機の箱と敵の弾 (どれか 1 つでも)、次に急降下の敵 (列の順で最初の 1 つ。その敵は消え、爆発を足す: `Rammed s`): どちらかが当たれば、残機を 1 引き、`down = 90`、敵の弾をすべて消し、急降下の敵をすべて隊列の枠に戻し (`Returned` の事象は出さない。`ShipDown` がこの戻りも表す。`Returned` は規則の 3 で遊び場の下に出たときだけ)、爆発を `(x >> 8, 216)` に足す (`ShipDown 残機`)。残機が 0 なら `Over` (`timer` 0、`GameOver`)。
    4. まだ `Playing` で、隊列が自機の行に着いた: 隊列にいる敵の下端 `(fy >> 8) + 16 r + 10` の最大が 216 以上なら `Over` (`Landed`・`GameOver`)。
    5. まだ `Playing` で、隊列も急降下もなくなった: `Cleared` (`timer` 120)。自機の弾と敵の弾を消す (`StageClear 面`)。
@@ -1184,8 +1185,8 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **再生の app** (`shooter-cui`。Vulkan なし・`Float` なし・時刻なし・OS の乱数なし)
 
-- 台本 (標準入力、1 行に 1 つ。前後の空白は無視し、空の行と `#` で始まる行は読み飛ばす。語は空白で分ける):
-  - **設定の行** (最初の命令より前だけ。同じ語が 2 度あれば後のもの。`Shooter.Setup` が読み、画面なしの app も同じものを使う): `seed N` (0〜999999999、既定 1)、`stage N` (1〜999、既定 1)、`lives N` (1〜9、既定 3)、`score N` (0〜999999、既定 0。5000 以上なら増えた印を付けて始める)、`keep S…` (隊列に残す枠、0〜27 を 1 つ以上。最初の面だけ)、`shipx N` (自機の左端の副画素、1024〜60416、既定 30720)、`calm` (乱数を引かない: 急降下も敵の弾も強いたものだけ)、`still` (隊列が横に動かない)。再生の app だけの設定 `every N` (0〜10000000、既定 0: `N` 刻みごとに要約の行を出す。0 は出さない)。
+- 台本 (標準入力、1 行に 1 つ。前後の空白は無視し、空の行と `#` で始まる行は読み飛ばす。語は空白で分ける。数の語 (設定の行・`hold`・`repeat`・`dive`・`shoot`) は、符号を含めて 18 字までの 10 進の整数 (読むときにあふれないため)。それより長い語は数ではなく、その語の `usage: …` の誤りになる。`hold` と `repeat` の数は 18 字までならいくつでもよく、10 000 000 刻みを超えれば下の `the script has more than 10000000 steps`):
+  - **設定の行** (最初の命令より前だけ。同じ語が 2 度あれば後のもの。`Shooter.Setup` が読み、画面なしの app も同じものを使う): `seed N` (0〜999999999、既定 1)、`stage N` (1〜999、既定 1)、`lives N` (1〜9、既定 3)、`score N` (0〜999999、既定 0。5000 以上なら増えた印を付けて始める)、`keep S…` (隊列に残す枠、0〜27 を 1 つ以上。最初の面だけ。同じ枠を重ねて書いても 1 つと数える)、`shipx N` (自機の左端の副画素、1024〜60416、既定 30720)、`calm` (乱数を引かない: 急降下も敵の弾も強いたものだけ)、`still` (隊列が横に動かない)。再生の app だけの設定 `every N` (0〜10000000、既定 0: `N` 刻みごとに要約の行を出す。0 は出さない)。
   - **命令**:
 
 | 命令 | 刻み | 中身 |
@@ -1213,14 +1214,14 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
   - `unknown command X`
   - `X must come before the first command` (命令の後の設定の語)
   - `usage: seed N (0 to 999999999)`・`usage: stage N (1 to 999)`・`usage: lives N (1 to 9)`・`usage: score N (0 to 999999)`・`usage: keep SLOT... (SLOT is 0 to 27)`・`usage: shipx N (1024 to 60416)`・`usage: every N (0 to 10000000)`・`usage: calm`・`usage: still`
-  - `usage: hold ACTIONS [N] (ACTIONS of L, R and F, or -)`・`usage: repeat N C1; C2; ...`・`usage: show`・`usage: dive SLOT (SLOT is 0 to 27)`・`usage: shoot SLOT (SLOT is 0 to 27)`
+  - `usage: hold ACTIONS [N] (ACTIONS of L, R and F, or -)`・`usage: repeat N C1; C2; ...` (`repeat` の中の空の命令と設定の語もこの文。`Game.Script` の `repeat: …` の文とは違ってよい)・`usage: show`・`usage: dive SLOT (SLOT is 0 to 27)`・`usage: shoot SLOT (SLOT is 0 to 27)`
   - `the script has more than 10000000 steps`
-  - 引数があれば `usage: shooter-cui < SCRIPT` と終了コード 2。
+  - 引数があれば `usage: shooter-cui < SCRIPT` と終了コード 2。引数は Prelude の `argCount` で数える (`Std.Env` は環境変数を読む道も持つので、再生の app は取り込まない。静的な確かめも `Std.Env` を禁じたまま)。
 - **Windows と arm64 でも同じ出力になる理由**:
   - コアと再生の app は整数だけで計算する。`Float` を使わない (取り込みは上のとおりで、`Game.Random`・`Game.Hash` も整数だけ)。`+`・`−`・`×` は 64 ビットのラップ (実際にはあふれない、上)、`/`・`%` は `sdiv`・`srem`、`>>` は `ashr` で、LLVM の意味は CPU に依らない。0 での割り算はない (`below` の `n ≥ 2`)。
   - 乱数は `Game.Random` だけで、シードは台本から。時刻も OS の乱数も環境変数も読まない。標準入力のほかに入力はない。
   - 出力の行は `showInt` と固定の文字だけ。
-  - **静的な確かめ** (U3a、`tests/cross_build.rs` の `the_shooter_replay_uses_integers_only`): `apps/games-core/shooter/src/**`・`shooter/cui/src/**` と `lib/cirkalang/game/Game/{Random,Hash}.cirka` が、注釈の外に `Float`・`toFloat`・`floor`・`Std.Random`・`Std.Time`・`Std.Env`・`Cap Clock`・`Gui`・`Vulkan` を持たず、`import` が許した表 (`Data.String`・`Data.List`・`Game.Random`・`Game.Hash`・`Shooter.*`・`Replay.*`、再生の app の `Std.IO`・`Std.Process`) の中だけであることを確かめる。U3c は `tests/targets.rs` に、再生の app を aarch64-apple-darwin 向けに -O2 で作り、最適化の後の IR の `define` の本体に浮動小数点の命令 (`fadd`・`fsub`・`fmul`・`fdiv`・`frem`・`fcmp`・`sitofp`・`uitofp`・`fptosi`・`fptoui`・`fneg`) がないことを確かめる試験を足す (`game_scene` の試験と同じ作り方。ランタイムの宣言 `declare` は見ない)。
+  - **静的な確かめ** (U3a、`tests/cross_build.rs` の `the_shooter_replay_uses_integers_only`): `apps/games-core/shooter/src/**`・`shooter/cui/src/**` と `lib/cirkalang/game/Game/{Random,Hash}.cirka` が、注釈の外に `Float`・`toFloat`・`floor`・`Std.Random`・`Std.Time`・`Std.Env`・`Cap Clock`・`Gui`・`Vulkan` を持たず、`import` が許した表 (`Data.String`・`Game.Random`・`Game.Hash`・`Shooter.*`・`Replay.*`、再生の app の `Std.IO`・`Std.Process`) の中だけであることを確かめる。U3c は `tests/targets.rs` に、再生の app を aarch64-apple-darwin 向けに -O2 で作り、最適化の後の IR の `define` の本体に浮動小数点の命令 (`fadd`・`fsub`・`fmul`・`fdiv`・`frem`・`fcmp`・`sitofp`・`uitofp`・`fptosi`・`fptoui`・`fneg`) がないことを確かめる試験を足す (`game_scene` の試験と同じ作り方。ランタイムの宣言 `declare` は見ない)。
 - **x86-64 と arm64 の一致の確かめ方** (CI のクロスのジョブは作るだけで、arm64 の実行機はない):
   - Linux x86-64 (CI): apps のハーネスが `cui/tests/cases/` を動かし、標準出力を期待と比べる (期待は規則と Python のモデルから書き、実行から写さない)。
   - Windows x86-64 (CI): U1b-4 の仕組みがそのまま拾う。`build-win-tests.sh` が `apps/games-core/shooter/cui` を `bin/shooter_cui.exe`・`bin/shooter_cui-debug.exe` に作り、`win-cui-manifest.sh` が各ケースをマニフェストに足す (`.environ`・`requires:` のないケースだけなので、全部入る)。U3a は `check-cross-artifacts.py` の `CUI_GAMES` に `shooter` を足す。
