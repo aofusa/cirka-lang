@@ -708,7 +708,7 @@ fn ci_cross_asks_for_the_job_and_gives_up_one_test_job() {
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows"]);
     assert_eq!(
         matrix_names(&p["matrix"], "name").len(),
-        10,
+        11,
         "every shard still runs"
     );
     let p = plan("ci-cross: macos,windows", "ci/run").unwrap();
