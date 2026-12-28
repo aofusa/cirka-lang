@@ -18,6 +18,7 @@
 
 ## 作業内容
 
+- [ ] **最初の確認 (本体の前に):** (1) bake の named context (`target:`) が CI の Docker で使えるか (23 §14 の 12)。(2) `docker/Dockerfile.linux` の `ubuntu:22.04` に、ビルドと試験に要る LLVM 23 (clang・lld) を入れられるか (第一の候補は 23 §8.1 の llvm-mingw の Linux の配布物)。結果をメモに書き、使えないときの扱いを決めてから本体に進む
 - [ ] `docker/docker-bake.hcl` (`linux`・`windows`・`macos`・`light`・`full`)、`docker/Dockerfile.linux` (`ubuntu:22.04` を digest で固定)、`docker/Dockerfile.windows-gnu` (D2 と共同)、`docker/Dockerfile.dist` (ステージ `light` と、`FROM light` の `full`)
   - 今の `Dockerfile`・`docker/Dockerfile.windows`・`docker/Dockerfile.macos` の中身を写さない。既存のステージを変えない (`docker/Dockerfile.windows` は配布に使わない)
   - `light` は windows・macos の named context を名指さない

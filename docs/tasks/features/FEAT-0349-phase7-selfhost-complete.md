@@ -18,7 +18,7 @@
 - 全部の crate: `cirka`・`achc`・共有の crate (`cirka-core`・`cirka-mir`・`cirka-codegen-llvm`・`cirka-driver`・`cirka-diagnostics`・`cirka-bindgen`・`cirka-smt` など)・`cirkalang-*`・`achc-*`・ランタイム (`cirka-runtime`)・`cirka-bigint`・`cirka-kernels` (行列のカーネル)・LSP・fmt・lint・`cirka-testkit`。Rust の約 265 000 行 (テストを含む) が対象で、`cirka` の全コマンドと言語の全体 (トレイト・依存型・証明 (SMT)・線形性・効果・FFI・最適化・クロスビルド) を含む。
 - crate の外: `tests/` のハーネス (約 30 000 行)・`bench/`・`examples/`・Rust で書かれた `scripts/` の部分。
 - 移す先は CirkaLang。C など別の言語には置き換えない。アセンブリが要るところは、CirkaLang から書けるようにすることを最初の案にする。
-- 残るもの (外部の道具): LLVM (clang・lld・llvm-ar など)・z3・xwin。**要確認**: 所有者がこれを認めること (23 §14)。
+- 残るもの (外部の道具): LLVM (clang・lld・llvm-ar など)・z3。xwin は配布では使わない (23 §4.1)。CI の Windows のビルドが今使う xwin は、D6 (23 §4.6) で扱う。**要確認**: 所有者がこれを認めること (23 §14。2026-12-28 に査読側が所有者に伝えた)。
 - 17-selfhost.md の「v2 の部分集合だけを受け付ける」方針 (§1、ADR-293 とそれに続く ADR)・`selfhost/lib` (ADR-294) は、7A で改める。`lib/cirkalang` をそのまま読み、`selfhost/lib` は何も要らなくなってから消す。
 
 ## 小段階 (名前と大まかな中身だけ。それぞれが単独で main に入り、どの時点でも Rust のビルドと CirkaLang のビルドの両方が動く)

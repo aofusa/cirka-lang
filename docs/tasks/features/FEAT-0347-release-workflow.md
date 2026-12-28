@@ -18,6 +18,7 @@
 - [ ] `scripts/dist-archive.sh` (3 つのアーカイブの組み立て、LLVM の道具と共有ライブラリの取り出し、`lib_roots()` からの標準ライブラリのディレクトリの取得、SHA-256 と `SHA256SUMS`)
 - [ ] Open SDK の組み込み (固定した配布物の SHA-256 の確認・展開・`lib/cirka/sysroot/macos/`)、`share/licenses/open-sdk/` (SDK の `usr/share/licenses/open-sdk/` とリポジトリの `LICENSE`) と `SOURCE-OFFER.txt` (リポジトリのコミット・`data/manifests/` の固定・LLVM と Swift と xz のタグ。配布を続ける間と最後の配布から 12 か月、入手先が使えることの確認)
 - [ ] mingw-w64 の部品の組み込みと `share/licenses/mingw-w64/` (D2 がファイルごとに確かめた一覧に従う)
+- [ ] z3 の組み込み: 3 つの OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` と `share/licenses/z3/` に置く。Linux のものが glibc 2.35 を超えるなら、`ubuntu:22.04` の上でビルドしたものを使う (23 §8.3)。libclang は入れない
 - [ ] `scripts/dist-scan.py` (許す一覧・入れないファイル・ローカルのパスとホストの情報 (私たちが作ったファイルだけ。SHA-256 で固定した外部のファイルはハッシュで調べる)・Microsoft と Apple のファイル (名前とハッシュ。Open SDK の一覧を先に許し、一覧にないものだけをハッシュで拒む)・`.lib`・`.a` のメンバーと PE の中身・秘密の形・ライセンス文・ELF の `GLIBC_2.x` の最大)
 - [ ] ライセンス文の収集 (`share/licenses/`)、README (下限の glibc・隔離の属性・SmartScreen を含む)、例題
 - [ ] 版の確認 (タグ・`Cargo.toml`・`CHANGELOG.md`・`cirka --version`) と、`latest` を動かすかの判定 (既存の Release の最高の版か)
@@ -25,7 +26,7 @@
 
 ## 受け入れ条件
 
-- [ ] `plan` が、`cirkalang-v0.0.3`・`cirkalang-v0.1.1`・`cirkalang-v0.7.12` を通し、`cirkalang-v1.0.0`・`cirkalang-v0.0.x`・版が `Cargo.toml` や `CHANGELOG.md` と違うタグを拒む (試験)
+- [ ] `plan` が、`cirkalang-v0.0.3`・`cirkalang-v0.1.1`・`cirkalang-v0.7.12` を通し、`cirkalang-v1.0.0`・`cirkalang-v0.0.x`・`cirkalang-v0.01.2`・版が `Cargo.toml` や `CHANGELOG.md` と違うタグを拒む (試験)
 - [ ] `plan` が、既存の Release より低い版では `latest` を動かさない、と判定する (試験: 既存の版の集合を与えて、高い版・低い版・同じ版で判定が変わる)
 - [ ] `release.yml` の権限が、全体で `contents: read`、`contents: write` は `publish-release` の 1 ジョブだけであり、`packages: write` を持つのは FEAT-0348 の公開のジョブだけである (試験が YAML を読んで確かめる)
 - [ ] `release.yml` の `uses:` がすべて 40 桁の SHA で固定され、`actions/checkout`・`actions/upload-artifact`・`actions/download-artifact` 以外がない (試験)
@@ -34,6 +35,7 @@
 - [ ] 各アーカイブの `lib/cirkalang/` の直下のディレクトリの集合が `crates/cirka/src/lib.rs` の `lib_roots()` と等しい (試験。手で書いた一覧を使わない)
 - [ ] 各アーカイブが持つランタイムが 23 §8.3 の表のとおり (Linux は 4 つの triple、Windows は windows だけ、macOS は 2 つの macos だけ)
 - [ ] 展開した Linux のアーカイブで、環境変数なしに hello と例題が linux・windows・macos 向けにビルドでき、linux 向けは実行できる。`ubuntu:22.04` と `debian:12` のコンテナの上で `cirka --version` と hello のビルドと実行が通る
+- [ ] 3 つのアーカイブに z3 があり、展開した Linux のアーカイブで、証明を使う例題が環境変数なしに検証される (`ubuntu:22.04` と `debian:12` の上でも)。Linux の z3 の `GLIBC_2.x` の最大が 2.35 以下 (`dist-scan.py`)
 - [ ] 展開した macOS・Windows のアーカイブで、環境変数なしに、`cirka --version` と、自分の OS 向けの hello のビルドが動く (hosted のランナーまたは今の遠隔の手順。CI の条件にしない)
 - [ ] `dist-scan.py` が、`.env`・`/home/<名前>`・Microsoft の `libcmt.lib` 相当・Microsoft の CRT のオブジェクトを含む `.lib`・Apple の SDK のファイル (Open SDK の一覧にないもの。一覧と同じ名前でハッシュが違うもの。Apple の SDK と同じバイト列で一覧にないもの)・許す一覧にないファイル・ライセンス文の不足・`GLIBC_2.36` を要る ELF を入れたダミーの木を拒み、Open SDK の木そのものと正しい木を通す (試験。Apple・Microsoft のファイルの代わりに、試験が作るダミーを使う)
 - [ ] SHA-256 で固定した外部のファイルが、`/home/runner/…` のような文字列や IPv4 に見える版の番号を含んでも、文字列の検査で落ちず、ハッシュの不一致でだけ落ちる (試験)
