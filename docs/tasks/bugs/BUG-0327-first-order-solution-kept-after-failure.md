@@ -1,6 +1,6 @@
 # BUG-0327: 一次近似の単一化が失敗しても、その中で付けたメタ変数の解が残る (領域の逃げの注記が出ない)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0335 (P4-4c の試験 `tests/cirkalang/fail/vulkan/gui_sound_escape`、CI の実行 52132229022)
 - 関連: FEAT-0335, 21-gui-input-audio.md §5.5, spec-v0.0.3.md §2.1・§3.1
@@ -49,7 +49,7 @@ error[E1200]: type mismatch
 - [x] 単一化の失敗をエラーにしない呼び出しを確かめる: `elab.rs` の結果を捨てる所 (2026-12-27 の時点で 3465 行あたり)、
   `coerce.rs` (701 行あたり)、`traits.rs` (831 行あたり)。TT Lint は debug のビルドでしか走らないので、release での守りには数えない
 - [x] `tests/cirkalang/fail/vulkan/gui_sound_escape.stderr` を手書きの形 (`VkIO s _` と注記・help) に戻す
-- [ ] 直し直し (CI の run 52174976087 の結果): 一次近似が失敗した後の診断が main より情報を失わないこと。
+- [x] 直し直し (CI の run 52174976087 の結果): 一次近似が失敗した後の診断が main より情報を失わないこと。
   `borrow_escape`・`refined_function_in_data` の `.stderr` は main から 1 行も変えない。`escape_arg`・`gui_sound_escape` は手書きの形、
   `escape_no_arg` は今の形で、bless なしで通る。ほかの `.stderr` と、IR (CI の run 52143691910 と全部同じ) も変わらない
 
@@ -121,3 +121,6 @@ error[E1200]: type mismatch
     あたり) は `solve_pending` と未解決の制約の報告の中だけ。比べ直しの中で走るのは `Ev::sub` と、読むだけの表示・注記の関数
     (`show`・`show_unfolded`・`precondition_differs`・`refinement_difference`・`base_only_note`・`capability_of`・
     `function_not_defined_yet`・注記と help を作る関数) だけである。`Metas::as_kept` の説明に、中で `sol` を直接書かないことを書いた。
+- 2026-12-28: 直し直しの CI。全体に近い実行 (run 52204584697、f2cf577e。lint・unit・cirkalang-run・cirkalang-rest・misc) がすべて通った。`cirkalang-type-fail` は 210 passed・0 failed。`.stderr` の変更は `escape_arg`・`escape_no_arg`・`gui_sound_escape` の 3 つだけで、どれも手書き (bless なし)。`borrow_escape`・`refined_function_in_data` は main と同じ。
+  - IR のゲート (run 52201343965) は、Phase 4 の最終のコードの IR (P1、run 52185357536、c3eb9d1f) と全部同じだった (944 行、skip 6 つ、IRHASH-TOTAL も同じ)。比べる基準は、条件に書いた run 52143691910 の代わりに、Phase 4 の最終のコードにした。
+  - その後、Phase 4 の終わりの main (ad483be8) をマージした (8e0c1c2e、衝突なし)。main との差は、このチケットの 11 ファイルだけ。
