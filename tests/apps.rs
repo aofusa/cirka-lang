@@ -53,14 +53,17 @@ const SUITE: &str = "apps";
 /// The suite name of `apps_gui` (the summary line and the memcheck lines).
 const SUITE_GUI: &str = "apps-gui";
 /// What `apps_gui` must find (an empty or wrong set fails): the GUI
-/// projects of the solitaire and the chess.
-const REQUIRED_GUI: [&str; 6] = [
+/// projects of the solitaire and the chess, and the shooter's library and
+/// headless app (its `gui/sdl` comes with FEAT-0340's U3c).
+const REQUIRED_GUI: [&str; 8] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
     "apps/games-core/chess/gui",
     "apps/games-core/chess/gui/headless",
     "apps/games-core/chess/gui/sdl",
+    "apps/games-core/shooter/gui",
+    "apps/games-core/shooter/gui/headless",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];
