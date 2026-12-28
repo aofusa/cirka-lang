@@ -3330,9 +3330,11 @@ fn write_gui_samples(tests: &Path) {
     // The tone only opens audio: SDL3.dll is all it needs.
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
-    // The games' programs (FEAT-0338, FEAT-0339) import both, like the triangle.
+    // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340) import both, like
+    // the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("shooter_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3656,6 +3658,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "gui_audio_tone",
         "solitaire_sdl",
         "chess_sdl",
+        "shooter_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3805,6 +3808,27 @@ fn the_checker_checks_the_windows_gui_samples() {
     );
     std::fs::write(
         gui.join("chess_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    // And the fixed-screen shooter's, with both DLLs (FEAT-0340).
+    std::fs::remove_file(gui.join("shooter_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("shooter_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("shooter_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("shooter_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("shooter_sdl.exe"),
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
@@ -4004,19 +4028,20 @@ fn the_windows_test_script_links_the_sdl3_samples() {
             .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
     );
     // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
-    // chess) are built from projects of apps/ the same way, and the checker
-    // requires them.
+    // chess, FEAT-0340 the fixed-screen shooter) are built from projects of
+    // apps/ the same way, and the checker requires them.
     assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
     assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
+    assert!(script.contains("shooter_sdl:apps/games-core/shooter/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
-    for game in ["solitaire", "chess"] {
+    for game in ["solitaire", "chess", "shooter"] {
         assert!(
             root()
                 .join(format!("apps/games-core/{game}/gui/sdl/cirka.toml"))
                 .is_file()
         );
     }
-    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\")"));
+    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\")"));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
     let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
