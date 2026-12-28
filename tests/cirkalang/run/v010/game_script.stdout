@@ -52,3 +52,89 @@ repeat close: script line 1: repeat: close cannot be repeated
 repeat inner: script line 1: wait: the arguments are numbers
 close: script line 1: usage: close
 closed: script line 2: nothing may follow close
+keys: close at frame 8
+  frame 1: keydown 1073741904 80 0
+  frame 2: keydown 1073741904 80 0 repeat
+  frame 3: keyup 1073741904 80 0
+  frame 4: keydown 32 44 0
+  frame 5: keyup 32 44 0
+  frame 6: keydown 97 4 0
+  frame 7: keyup 119 26 0
+  frame 8: close
+key names: close at frame 14
+  frame 1: keydown 1073741904 80 0
+  frame 2: keydown 1073741903 79 0
+  frame 3: keydown 1073741906 82 0
+  frame 4: keydown 1073741905 81 0
+  frame 5: keydown 32 44 0
+  frame 6: keydown 13 40 0
+  frame 7: keydown 27 41 0
+  frame 8: keydown 8 42 0
+  frame 9: keydown 9 43 0
+  frame 10: keydown 97 4 0
+  frame 11: keydown 100 7 0
+  frame 12: keydown 115 22 0
+  frame 13: keydown 119 26 0
+  frame 14: close
+buttons: close at frame 17
+  frame 1: paddown 0 0
+  frame 2: paddown 0 1
+  frame 3: paddown 0 2
+  frame 4: paddown 0 3
+  frame 5: paddown 0 4
+  frame 6: paddown 0 5
+  frame 7: paddown 0 6
+  frame 8: paddown 0 7
+  frame 9: paddown 0 8
+  frame 10: paddown 0 9
+  frame 11: paddown 0 10
+  frame 12: paddown 0 11
+  frame 13: paddown 0 12
+  frame 14: paddown 0 13
+  frame 15: paddown 0 14
+  frame 16: padup 0 0
+  frame 17: close
+axes: close at frame 7
+  frame 1: padaxis 0 0 -1000
+  frame 2: padaxis 0 1 1000
+  frame 3: padaxis 0 2 0
+  frame 4: padaxis 0 3 -600
+  frame 5: padaxis 0 4 250
+  frame 6: padaxis 0 5 999
+  frame 7: close
+pads: close at frame 5
+  frame 1: padadded 0
+  frame 2: padremoved 0
+  frame 3: focus lost
+  frame 4: focus gained
+  frame 5: close
+repeat keys: close at frame 7
+  frame 1: keydown 97 4 0
+  frame 2: keyup 97 4 0
+  frame 3: paddown 0 0
+  frame 4: keydown 97 4 0
+  frame 5: keyup 97 4 0
+  frame 6: paddown 0 0
+  frame 7: close
+mouse and keys: close at frame 3
+  frame 1: down 1 1 2
+  frame 2: keydown 1073741903 79 0
+  frame 3: close
+key none: script line 1: usage: key NAME
+keyup two: script line 1: usage: keyup NAME
+keyrepeat none: script line 1: usage: keyrepeat NAME
+tap none: script line 2: usage: tap NAME
+key unknown: script line 1: unknown key q
+pad none: script line 1: usage: pad BUTTON
+padup two: script line 1: usage: padup BUTTON
+pad unknown: script line 1: unknown button x
+axis one: script line 1: usage: axis AXIS VALUE (VALUE is -1000 to 1000)
+axis unknown: script line 1: unknown axis upx
+axis high: script line 1: usage: axis AXIS VALUE (VALUE is -1000 to 1000)
+axis low: script line 1: usage: axis AXIS VALUE (VALUE is -1000 to 1000)
+axis word: script line 1: usage: axis AXIS VALUE (VALUE is -1000 to 1000)
+padadd one: script line 1: usage: padadd
+padremove one: script line 1: usage: padremove
+unfocus one: script line 1: usage: unfocus
+focus one: script line 1: usage: focus
+repeat unknown: script line 1: unknown key q

@@ -32,6 +32,19 @@
 -- - a wrong line stops the reading with `script line N: <why>` (`N`
 --   counts all the lines from 1, blank and comment lines too).
 --
+-- The keys and pads (FEAT-0340, 22 §12.2.1), one event in one frame each:
+-- `key NAME` (`KeyDown`), `keyup NAME` (`KeyUp`), `keyrepeat NAME` (a
+-- repeated `KeyDown`), `tap NAME` (`key` then `keyup`, 2 frames), `pad
+-- BUTTON` and `padup BUTTON` (pad 0's `PadDown` and `PadUp`), `axis AXIS
+-- V` (pad 0's `PadAxis` at `V / 1000`, `V` from -1000 to 1000),
+-- `padadd`, `padremove` (pad 0), `unfocus` (`FocusLost`) and `focus`
+-- (`FocusGained`). A key's `NAME` is one of `left right up down space
+-- return escape backspace tab a d s w` (its `Gui` keycode and scancode),
+-- a `BUTTON` one of `south east west north back guide start leftstick
+-- rightstick leftshoulder rightshoulder dpadup dpaddown dpadleft
+-- dpadright`, an `AXIS` one of `leftx lefty rightx righty lefttrigger
+-- righttrigger`. They can be repeated.
+--
 -- The positions are given to the game as window pixels, so a game whose
 -- window shows its logical picture at scale 1 in the corner (0, 0) reads
 -- the script's pixels as logical pixels.
@@ -221,6 +234,8 @@ private fn command(
 ) -> Result String (List Beat) {
   if (w == "repeat") {
     repeated words rest
+  } else if (isWord deviceCommands w) {
+    deviced w rest
   } else {
     match numbers rest {
       Nothing => Err (w ++ ": the arguments are numbers");
@@ -310,6 +325,130 @@ private fn isWord(words : List String, w : String) -> Bool {
 
 private fn copies(k : Int, bs : List Beat) -> List (List Beat) {
   if (k <= 0) { Nil } else { bs :: copies (k - 1) bs }
+}
+
+-- ---- keys and pads (FEAT-0340) ----
+
+private fn deviceCommands() -> List String {
+  let taking = ["key", "keyup", "keyrepeat", "tap", "pad", "padup", "axis"];
+  append taking ["padadd", "padremove", "unfocus", "focus"]
+}
+
+-- The frames of a key or pad command, or why it is wrong.
+private fn deviced(w : String, rest : List String) -> Result String (List Beat) {
+  if (w == "key" || w == "keyup" || w == "keyrepeat" || w == "tap") {
+    match rest {
+      n :: Nil => match named n keyNames {
+        Just (k, sc) => Ok (keyBeats w k sc);
+        Nothing => Err ("unknown key " ++ n);
+      };
+      _ => Err ("usage: " ++ w ++ " NAME");
+    }
+  } else if (w == "pad" || w == "padup") {
+    match rest {
+      n :: Nil => match named n buttonNames {
+        Just b => Ok (Frame (padButton w b :: Nil) :: Nil);
+        Nothing => Err ("unknown button " ++ n);
+      };
+      _ => Err ("usage: " ++ w ++ " BUTTON");
+    }
+  } else if (w == "axis") {
+    axisBeats rest
+  } else {
+    match rest {
+      Nil => Ok (Frame (bare w :: Nil) :: Nil);
+      _ => Err ("usage: " ++ w);
+    }
+  }
+}
+
+private fn keyBeats(w : String, k : Int, sc : Int) -> List Beat {
+  if (w == "key") {
+    Frame (G.KeyDown k sc 0 False :: Nil) :: Nil
+  } else if (w == "keyup") {
+    Frame (G.KeyUp k sc 0 :: Nil) :: Nil
+  } else if (w == "keyrepeat") {
+    Frame (G.KeyDown k sc 0 True :: Nil) :: Nil
+  } else {
+    Frame (G.KeyDown k sc 0 False :: Nil) :: Frame (G.KeyUp k sc 0 :: Nil) :: Nil
+  }
+}
+
+private fn padButton(w : String, b : Int) -> G.Event {
+  if (w == "pad") { G.PadDown 0 b } else { G.PadUp 0 b }
+}
+
+-- The event of a command without arguments.
+private fn bare(w : String) -> G.Event {
+  if (w == "padadd") {
+    G.PadAdded 0
+  } else if (w == "padremove") {
+    G.PadRemoved 0
+  } else if (w == "unfocus") {
+    G.FocusLost
+  } else {
+    G.FocusGained
+  }
+}
+
+-- `axis AXIS V`: pad 0's axis at `V / 1000`.
+private fn axisBeats(rest : List String) -> Result String (List Beat) {
+  match rest {
+    n :: v :: Nil => match named n axisNames {
+      Nothing => Err ("unknown axis " ++ n);
+      Just a => match S.toInt (S.toStr v) {
+        Just x => if (x >= 0 - 1000 && x <= 1000) {
+          Ok (Frame (G.PadAxis 0 a (toFloat x / 1000.0) :: Nil) :: Nil)
+        } else {
+          Err axisUsage
+        };
+        Nothing => Err axisUsage;
+      };
+    };
+    _ => Err axisUsage;
+  }
+}
+
+private fn axisUsage() -> String { "usage: axis AXIS VALUE (VALUE is -1000 to 1000)" }
+
+-- The value of a name in a table.
+private fn named[implicit a : Type](n : String, xs : List (String, a)) -> Maybe a {
+  match xs {
+    Nil => Nothing;
+    (m, x) :: rest => if (m == n) { Just x } else { named n rest };
+  }
+}
+
+-- The keys: their keycode and scancode.
+private fn keyNames() -> List (String, (Int, Int)) {
+  let arrows = [("left", (G.keyLeft, G.scanLeft)), ("right", (G.keyRight, G.scanRight))];
+  let more = [("up", (G.keyUp, G.scanUp)), ("down", (G.keyDown, G.scanDown))];
+  let wide = [("space", (G.keySpace, G.scanSpace)), ("return", (G.keyReturn, G.scanReturn))];
+  let edits = [("escape", (G.keyEscape, G.scanEscape)), ("tab", (G.keyTab, G.scanTab))];
+  let back = [("backspace", (G.keyBackspace, G.scanBackspace))];
+  let letters = [("a", (G.keyA, G.scanA)), ("d", (G.keyD, G.scanD))];
+  let others = [("s", (G.keyS, G.scanS)), ("w", (G.keyW, G.scanW))];
+  let keys = append edits (append back (append letters others));
+  append arrows (append more (append wide keys))
+}
+
+private fn buttonNames() -> List (String, Int) {
+  let faces = [("south", G.padSouth), ("east", G.padEast)];
+  let others = [("west", G.padWest), ("north", G.padNorth)];
+  let middle = [("back", G.padBack), ("guide", G.padGuide), ("start", G.padStart)];
+  let sticks = [("leftstick", G.padLeftStick), ("rightstick", G.padRightStick)];
+  let shoulders = [("leftshoulder", G.padLeftShoulder), ("rightshoulder", G.padRightShoulder)];
+  let dpad = [("dpadup", G.padDpadUp), ("dpaddown", G.padDpadDown)];
+  let sides = [("dpadleft", G.padDpadLeft), ("dpadright", G.padDpadRight)];
+  let ends = append sticks (append shoulders (append dpad sides));
+  append faces (append others (append middle ends))
+}
+
+private fn axisNames() -> List (String, Int) {
+  let left = [("leftx", G.axisLeftX), ("lefty", G.axisLeftY)];
+  let right = [("rightx", G.axisRightX), ("righty", G.axisRightY)];
+  let triggers = [("lefttrigger", G.axisLeftTrigger), ("righttrigger", G.axisRightTrigger)];
+  append left (append right triggers)
 }
 
 tests {

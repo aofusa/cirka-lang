@@ -9,6 +9,13 @@
 -- own function, and a wrong line stops the reading with `script line N:`
 -- and the line's number (blank and comment lines counted). No command
 -- puts two events in one frame, so every cue has exactly one event.
+--
+-- The key and pad commands (FEAT-0340, 22 §12.2.1) are printed the same
+-- way: each name's keycode and scancode, button or axis number is that
+-- of `Gui` (`keyLeft` 1073741904, `scanLeft` 80, ...), and an axis's
+-- value `V / 1000` is printed through `Game.Input.axisLevel`, which gives
+-- `V` back.
+import Game.Input as In;
 import Game.Script as Sc;
 import Gui as G;
 import Gui.Headless as H;
@@ -23,9 +30,26 @@ fn eventText(e : G.Event) -> String {
     G.MouseUp b x y => "up " ++ showInt b ++ " " ++ pair x y;
     G.MouseMove x y dx dy => "move " ++ pair x y ++ " " ++ pair dx dy;
     G.CloseRequested => "close";
+    G.KeyDown k sc m r => "keydown " ++ keyText k sc m ++ again r;
+    G.KeyUp k sc m => "keyup " ++ keyText k sc m;
+    G.PadDown p b => "paddown " ++ showInt p ++ " " ++ showInt b;
+    G.PadUp p b => "padup " ++ showInt p ++ " " ++ showInt b;
+    G.PadAxis p a v => "padaxis " ++ showInt p ++ " " ++ showInt a ++ " " ++ level v;
+    G.PadAdded p => "padadded " ++ showInt p;
+    G.PadRemoved p => "padremoved " ++ showInt p;
+    G.FocusLost => "focus lost";
+    G.FocusGained => "focus gained";
     _ => "other";
   }
 }
+
+fn keyText(k : Int, sc : Int, m : Int) -> String {
+  showInt k ++ " " ++ showInt sc ++ " " ++ showInt m
+}
+
+fn level(v : Float) -> String { showInt (In.axisLevel v) }
+
+fn again(r : Bool) -> String { if (r) { " repeat" } else { "" } }
 
 fn eventsText(es : List G.Event) -> String {
   match es {
@@ -113,5 +137,46 @@ fn main() -> IO () do {
   show "repeat close" (Sc.readCommands ["repeat 2 close"]);
   show "repeat inner" (Sc.readCommands ["repeat 1 move 1 1; wait x"]);
   show "close" (Sc.readCommands ["close 1"]);
-  show "closed" (Sc.readCommands ["close", "press 1 1"])
+  show "closed" (Sc.readCommands ["close", "press 1 1"]);
+  -- Keys: key 1, keyrepeat 2, keyup 3, tap 4-5, key 6, keyup 7 (of a key
+  -- that is not down: the script does not care), close 8.
+  let keys = ["key left", "keyrepeat left", "keyup left", "tap space", "key a", "keyup w"];
+  show "keys" (Sc.readCommands keys);
+  -- Every key name, one a frame (1-13), close 14.
+  let names = ["left", "right", "up", "down", "space", "return", "escape", "backspace", "tab"];
+  show "key names" (Sc.readCommands (map (\n => "key " ++ n) (append names ["a", "d", "s", "w"])));
+  -- Every button of pad 0, one a frame (1-15, buttons 0 to 14), then a
+  -- padup (16), close 17.
+  let faces = ["south", "east", "west", "north", "back", "guide", "start", "leftstick"];
+  let rest = ["rightstick", "leftshoulder", "rightshoulder", "dpadup", "dpaddown", "dpadleft"];
+  let buttons = map (\n => "pad " ++ n) (append faces (append rest ["dpadright"]));
+  show "buttons" (Sc.readCommands (append buttons ["padup south"]));
+  -- Every axis (0 to 5) of pad 0, at V / 1000; V comes back.
+  let sticks = ["axis leftx -1000", "axis lefty 1000", "axis rightx 0", "axis righty -600"];
+  show "axes" (Sc.readCommands (append sticks ["axis lefttrigger 250", "axis righttrigger 999"]));
+  -- The commands without arguments, 1-4, close 5.
+  show "pads" (Sc.readCommands ["padadd", "padremove", "unfocus", "focus"]);
+  -- Repeated: tap a (2 frames) and pad south (1), twice: 1-6, close 7.
+  show "repeat keys" (Sc.readCommands ["repeat 2 tap a; pad south"]);
+  -- With the mouse: press 1, key 2, close 3.
+  show "mouse and keys" (Sc.readCommands ["press 1 2", "key right"]);
+  -- Errors of the key and pad commands.
+  show "key none" (Sc.readCommands ["key"]);
+  show "keyup two" (Sc.readCommands ["keyup a b"]);
+  show "keyrepeat none" (Sc.readCommands ["keyrepeat"]);
+  show "tap none" (Sc.readCommands ["", "tap"]);
+  show "key unknown" (Sc.readCommands ["key q"]);
+  show "pad none" (Sc.readCommands ["pad"]);
+  show "padup two" (Sc.readCommands ["padup south north"]);
+  show "pad unknown" (Sc.readCommands ["pad x"]);
+  show "axis one" (Sc.readCommands ["axis leftx"]);
+  show "axis unknown" (Sc.readCommands ["axis upx 5"]);
+  show "axis high" (Sc.readCommands ["axis leftx 1001"]);
+  show "axis low" (Sc.readCommands ["axis leftx -1001"]);
+  show "axis word" (Sc.readCommands ["axis leftx a"]);
+  show "padadd one" (Sc.readCommands ["padadd 1"]);
+  show "padremove one" (Sc.readCommands ["padremove x"]);
+  show "unfocus one" (Sc.readCommands ["unfocus 1"]);
+  show "focus one" (Sc.readCommands ["focus now"]);
+  show "repeat unknown" (Sc.readCommands ["repeat 2 key q"])
 }
