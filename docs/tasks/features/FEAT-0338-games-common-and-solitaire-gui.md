@@ -46,8 +46,10 @@
   - 字形・カード・帯・卓の絵は、このために文字の行で描いた。外の素材は使っていない。
 - [x] スプライトや描くもの 1 個ごとに呼ぶ関数の引数が 8 個以下 (22 §9.1)
   - ソースの関数 338 個 (`lib/cirkalang/game/` とソリティアの GUI) に、引数が 9 個以上のものはない。コンパイルの後のワーカーが記録をほどいて 9 個以上を取るか (`MkSprite` の道) は、U1b の BUG-0334 の試験で見る。
-- [ ] `lib/cirkalang/game/` を使わない既存のプログラムの IR が変わらない (IR の門)
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI。U1a を統合する前)
+- [x] `lib/cirkalang/game/` を使わない既存のプログラムの IR が変わらない (IR の門)
+  - u1a-ir (run 52250474641、頭 5d7ab8f4): 97c (run 52229306732) の 944 行がすべて同じで、増えたのは game_* の 8 つの試験の 16 行 (release と `#debug`) だけ。
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI。U1a を統合する前)
+  - u1a-full (run 52250922219、bless なし、`ci-cross: windows-tests`): bench のほかの全ジョブが成功した。94 との差は harness の項目の +53 だけ (cirkalang-run +8、cirkalang-fmt-v2 の 2 つの組が +9 ずつ、targets-sweep +8、apps +19)。
 
 ### U1b
 
@@ -80,3 +82,4 @@
   - ハーネス: `.opts` の `requires: vulkan` (なければ理由つきのスキップ、`VK_DRIVER_FILES`・`VK_ICD_FILENAMES` をハーネスから渡す、検証の層の行で失敗し bless しない)、`tests/build.opts` の `link: no` (`--emit=llvm` と `opt -passes=verify`、ケースを持てない)、見本 `tests/apps-harness/link_only` (どのライブラリにもない C の関数を呼ぶので、リンクすれば失敗する)。
   - 数が変わるもの: apps のスイートの項目 (3 つのプロジェクトの `#fmt`・`#lint`・`#cases`、ライブラリと `headless` の `#test`、2 つの app の `#build`、6 つのケース)、ライブラリのモジュール (`Game.Shaders` で 1 つ増える)。
 - 2026-12-28: U1a の第 2 部 (b) のレビュー (Antigravity の代わりのセッション) の合格 (確認の実行 52243696232 が緑なら)。直しは 3 点: `tests/apps.rs` の説明の行の位置、22 §12.1.1 の入れ子の `repeat` の規則、このメモ。IR の門と全体の実行は、main と統合した頭で行い、その後に残りの 2 つの印を付ける。
+- 2026-12-28: U1a を main に入れた (5d7ab8f4。全体の実行 52250922219、IR の門 52250474641)。レビューで見つかった画面なしの窓の事象の走査 (フレームの数 × 事象の数) は、BUG-0335 として起票した (U2 の前に直す)。

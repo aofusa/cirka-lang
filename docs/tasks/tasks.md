@@ -600,5 +600,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0332](bugs/BUG-0332-targets-sweep-fails-under-case-filter.md) | 対象ごとのオブジェクトの試験が、ケースの絞り込み (`ci-cases`) のもとで、絞り込む前の件数と比べて落ちる | done | minor | FEAT-0054, FEAT-1047 |
 | [BUG-0333](bugs/BUG-0333-gui-net-together-times-out-under-valgrind.md) | `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる | done | minor | FEAT-0335, FEAT-1047 |
 | [BUG-0334](bugs/BUG-0334-arm64-tailcc-overflow-area-cost-unmeasured.md) | macOS arm64 で、`tailcc` の溢れた引数をスレッドの領域に置く分の性能が計られていない | todo | minor | BUG-0329 |
+| [BUG-0335](bugs/BUG-0335-headless-cues-scanned-every-frame.md) | 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる | todo | minor | FEAT-0335 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
