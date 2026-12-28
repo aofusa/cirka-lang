@@ -1,0 +1,325 @@
+module ChessGui.Layout;
+
+-- Where the chess board is on its 320 x 240 logical pixels, and which
+-- square or control a pixel is on (22-games-2d.md §12.1.2, FEAT-0339).
+-- The board is 8 squares of 24 x 24 from (64, 8): x 64 to 255, y 8 to
+-- 199. A square is the core's number `sq` (file `sq mod 8`, rank
+-- `sq div 8`, a1 is 0). The side below is white for the white player and
+-- for two players, black for the black player. On the screen, column `c`
+-- (0 at the left) and row `w` (0 at the top) are file `c` and rank
+-- `7 - w` with white below, file `7 - c` and rank `w` with black below.
+-- The labels of the ranks are left of the board, those of the files
+-- under it; the button of a new game is right of the board; the status
+-- line is at the bottom. The chooser of a promotion is four cells in the
+-- column of the square of the promotion, from that square into the board.
+
+-- ---- the numbers ----
+
+fn screenWidth() -> Int { 320 }
+
+fn screenHeight() -> Int { 240 }
+
+fn boardLeft() -> Int { 64 }
+
+fn boardTop() -> Int { 8 }
+
+fn squareSize() -> Int { 24 }
+
+-- A piece's picture (20 x 20) is 2 pixels in from the square's corner, the
+-- dot of an empty target (6 x 6) 9 pixels.
+fn pieceInset() -> Int { 2 }
+
+fn dotInset() -> Int { 9 }
+
+-- The labels: the rank of screen row `w` at (52, 16 + 24 w), the file of
+-- screen column `c` at (72 + 24 c, 204).
+fn rankLabelX() -> Int { 52 }
+
+fn rankLabelY(w : Int) -> Int { 16 + 24 * w }
+
+fn fileLabelX(c : Int) -> Int { 72 + 24 * c }
+
+fn fileLabelY() -> Int { 204 }
+
+-- The button of a new game (48 x 16) and its text `New`.
+fn buttonX() -> Int { 264 }
+
+fn buttonY() -> Int { 8 }
+
+fn buttonWidth() -> Int { 48 }
+
+fn buttonHeight() -> Int { 16 }
+
+fn buttonTextX() -> Int { 276 }
+
+fn buttonTextY() -> Int { 12 }
+
+-- The status line.
+fn statusX() -> Int { 4 }
+
+fn statusY() -> Int { 224 }
+
+-- The banner of an ended game (240 x 24), and its text, centred on
+-- x = 160 at y = 100.
+fn bannerX() -> Int { 40 }
+
+fn bannerY() -> Int { 92 }
+
+fn bannerTextY() -> Int { 100 }
+
+fn bannerTextX(n : Int) -> Int { 160 - 4 * n }
+
+-- ---- squares and pixels ----
+
+-- The colour below: white for the white player and for two players.
+data Facing deriving (Eq, Show) { WhiteBelow; BlackBelow; }
+
+-- The screen column of square `sq`, 0 at the left.
+fn screenColumn(fc : Facing, sq : Int) -> Int {
+  match fc {
+    WhiteBelow => sq % 8;
+    BlackBelow => 7 - sq % 8;
+  }
+}
+
+-- The screen row of square `sq`, 0 at the top.
+fn screenRow(fc : Facing, sq : Int) -> Int {
+  match fc {
+    WhiteBelow => 7 - sq / 8;
+    BlackBelow => sq / 8;
+  }
+}
+
+-- The square at screen column `c` and screen row `w` (each 0 to 7).
+fn squareOnScreen(fc : Facing, c : Int, w : Int) -> Int {
+  match fc {
+    WhiteBelow => 8 * (7 - w) + c;
+    BlackBelow => 8 * w + 7 - c;
+  }
+}
+
+-- The top left corner of square `sq`.
+fn squareCorner(fc : Facing, sq : Int) -> (Int, Int) {
+  (boardLeft + squareSize * screenColumn fc sq, boardTop + squareSize * screenRow fc sq)
+}
+
+-- The squares in the order they are drawn: the screen rows from the top,
+-- each from the left.
+fn screenSquares(fc : Facing) -> List Int {
+  concatMap (\w => map (\c => squareOnScreen fc c w) (range 0 7)) (range 0 7)
+}
+
+-- Whether `(x, y)` is on the board.
+fn onTheBoard(x : Int, y : Int) -> Bool { x >= 64 && x < 256 && y >= 8 && y < 200 }
+
+-- The square under `(x, y)`, or `Nothing` off the board.
+fn squareAt(fc : Facing, x : Int, y : Int) -> Maybe Int {
+  if (onTheBoard x y) { Just (squareOnScreen fc ((x - 64) / 24) ((y - 8) / 24)) } else { Nothing }
+}
+
+-- The square under a pointer, or `Nothing` off the board and off the
+-- window.
+fn squareAtPoint(fc : Facing, pt : Maybe (Int, Int)) -> Maybe Int {
+  match pt {
+    Just (x, y) => squareAt fc x y;
+    Nothing => Nothing;
+  }
+}
+
+-- The label of screen row `w`: `8` to `1` from the top with white below,
+-- `1` to `8` with black below.
+fn rankLabel(fc : Facing, w : Int) -> String {
+  match fc {
+    WhiteBelow => showInt (8 - w);
+    BlackBelow => showInt (w + 1);
+  }
+}
+
+-- The label of screen column `c`: `a` to `h` from the left with white
+-- below, `h` to `a` with black below.
+fn fileLabel(fc : Facing, c : Int) -> String {
+  match fc {
+    WhiteBelow => showChar (chr (97 + c));
+    BlackBelow => showChar (chr (104 - c));
+  }
+}
+
+-- Whether `(x, y)` is on the button of a new game.
+fn onButton(x : Int, y : Int) -> Bool {
+  x >= buttonX && x < buttonX + buttonWidth && y >= buttonY && y < buttonY + buttonHeight
+}
+
+-- Whether a pointer is on the button.
+fn onButtonAt(pt : Maybe (Int, Int)) -> Bool {
+  match pt {
+    Just (x, y) => onButton x y;
+    Nothing => False;
+  }
+}
+
+-- ---- the chooser of a promotion ----
+
+-- The kinds of the four cells, from the cell on the square of the
+-- promotion into the board: queen, rook, bishop, knight (the core's
+-- numbers).
+fn promotionKinds() -> List Int { [5, 4, 3, 2] }
+
+-- Whether the chooser of a promotion on `t` opens at the top of the board
+-- (`t` on screen row 0), else at its bottom (`t` on row 7).
+fn chooserAtTop(fc : Facing, t : Int) -> Bool { screenRow fc t == 0 }
+
+-- The top left corner of the chooser (24 x 96) of a promotion on `t`: in
+-- the column of `t`, at y = 8 at the top or y = 104 at the bottom.
+fn chooserLeft(fc : Facing, t : Int) -> Int { boardLeft + squareSize * screenColumn fc t }
+
+fn chooserTop(fc : Facing, t : Int) -> Int { if (chooserAtTop fc t) { 8 } else { 104 } }
+
+-- The kinds of the cells from the chooser's top: queen to knight at the
+-- top of the board, knight to queen at its bottom.
+fn chooserKinds(fc : Facing, t : Int) -> List Int {
+  if (chooserAtTop fc t) { promotionKinds } else { reverse promotionKinds }
+}
+
+-- The kind of the cell under `(x, y)`, or `Nothing` off the chooser.
+fn chooserKindAt(fc : Facing, t : Int, x : Int, y : Int) -> Maybe Int {
+  let left = chooserLeft fc t;
+  let top = chooserTop fc t;
+  if (x >= left && x < left + 24 && y >= top && y < top + 96) {
+    Just (kindAt ((y - top) / 24) (chooserKinds fc t))
+  } else {
+    Nothing
+  }
+}
+
+private fn kindAt(i : Int, ks : List Int) -> Int {
+  match ks {
+    Nil => 0;
+    k :: rest => if (i <= 0) { k } else { kindAt (i - 1) rest };
+  }
+}
+
+tests {
+  fn corners(fc : Facing, sq : Int) -> List (Int, Int) {
+    match squareCorner fc sq {
+      (l, t) => [(l + 12, t + 12), (l, t), (l + 23, t), (l, t + 23), (l + 23, t + 23)];
+    }
+  }
+
+  -- Every pixel of the list is on square `sq`.
+  fn allOn(fc : Facing, sq : Int, ps : List (Int, Int)) -> Bool {
+    match ps {
+      Nil => True;
+      (x, y) :: rest => squareAt fc x y == Just sq && allOn fc sq rest;
+    }
+  }
+
+  fn roundTrips(fc : Facing) -> Bool {
+    length (filter (\sq => allOn fc sq (corners fc sq)) (range 0 63)) == 64
+  }
+
+  -- No pixel of the list is on a square.
+  fn noneOn(fc : Facing, ps : List (Int, Int)) -> Bool {
+    length (filter (\p => squareAtPoint fc (Just p) /= Nothing) ps) == 0
+  }
+
+  -- The pixels just outside the board: x = 63 and x = 256 on every row of
+  -- it, y = 7 and y = 200 on every column.
+  fn outside() -> List (Int, Int) {
+    let sides = concatMap (\y => [(63, y), (256, y)]) (range 8 199);
+    append sides (concatMap (\x => [(x, 7), (x, 200)]) (range 64 255))
+  }
+
+  test "every square's centre and corners map back to it, in both facings" do {
+    assert (roundTrips WhiteBelow) "white below";
+    assert (roundTrips BlackBelow) "black below"
+  }
+
+  test "the pixels just outside the board are on no square" do {
+    assertEqInt (length outside) 768;
+    assert (noneOn WhiteBelow outside) "white below";
+    assert (noneOn BlackBelow outside) "black below";
+    assert (squareAtPoint WhiteBelow Nothing == Nothing) "off the window"
+  }
+
+  test "the corners of squares, white below" do {
+    -- (64 + 24 f, 8 + 24 (7 - r)): e2 (f 4, r 1) at (160, 152), a8 at
+    -- (64, 8), h1 at (232, 176); the centres e2 (172, 164), e4 (172, 116),
+    -- g1 (220, 188) and a8 (76, 20).
+    assert (squareCorner WhiteBelow 12 == (160, 152)) "e2";
+    assert (squareCorner WhiteBelow 56 == (64, 8)) "a8";
+    assert (squareCorner WhiteBelow 7 == (232, 176)) "h1";
+    assert (squareAt WhiteBelow 172 164 == Just 12) "e2's centre";
+    assert (squareAt WhiteBelow 172 116 == Just 28) "e4's centre";
+    assert (squareAt WhiteBelow 220 188 == Just 6) "g1's centre";
+    assert (squareAt WhiteBelow 76 20 == Just 56) "a8's centre"
+  }
+
+  test "the corners of squares, black below" do {
+    -- (64 + 24 (7 - f), 8 + 24 r): a1 at (232, 8), h8 at (64, 176); the
+    -- centres d2 (172, 44), e7 (148, 164) and e5 (148, 116).
+    assert (squareCorner BlackBelow 0 == (232, 8)) "a1";
+    assert (squareCorner BlackBelow 63 == (64, 176)) "h8";
+    assert (squareAt BlackBelow 172 44 == Just 11) "d2";
+    assert (squareAt BlackBelow 148 164 == Just 52) "e7";
+    assert (squareAt BlackBelow 148 116 == Just 36) "e5"
+  }
+
+  test "the squares in the order of the screen" do {
+    let white = screenSquares WhiteBelow;
+    let black = screenSquares BlackBelow;
+    assertEqInt (length white) 64;
+    assert (takeTwo white == [56, 57]) "a8 b8 first, white below";
+    assert (takeTwo (reverse white) == [7, 6]) "h1 last, white below";
+    assert (takeTwo black == [7, 6]) "h1 g1 first, black below";
+    assert (takeTwo (reverse black) == [56, 57]) "a8 last, black below"
+  }
+
+  fn takeTwo(xs : List Int) -> List Int {
+    match xs {
+      a :: b :: _ => [a, b];
+      _ => xs;
+    }
+  }
+
+  test "the labels" do {
+    assertEq (rankLabel WhiteBelow 0) "8";
+    assertEq (rankLabel WhiteBelow 7) "1";
+    assertEq (rankLabel BlackBelow 0) "1";
+    assertEq (fileLabel WhiteBelow 0) "a";
+    assertEq (fileLabel WhiteBelow 7) "h";
+    assertEq (fileLabel BlackBelow 0) "h";
+    assertEqInt (rankLabelY 7) 184;
+    assertEqInt (fileLabelX 7) 240
+  }
+
+  test "the button" do {
+    assert (onButton 264 8) "its top left";
+    assert (onButton 311 23) "its bottom right";
+    assert (not (onButton 312 16)) "right of it";
+    assert (not (onButton 288 24)) "under it";
+    assert (onButtonAt (Just (288, 16))) "its middle";
+    assert (not (onButtonAt Nothing)) "off the window"
+  }
+
+  test "the chooser opens from the square of the promotion" do {
+    -- a8 (white below, row 0): from (64, 8), the queen at its top. f1
+    -- (white below, row 7, column 5): from (184, 104), the queen in the
+    -- cell of f1 (y 176 to 199), the knight at y 104 to 127.
+    assertEqInt (chooserLeft WhiteBelow 56) 64;
+    assertEqInt (chooserTop WhiteBelow 56) 8;
+    assert (chooserKindAt WhiteBelow 56 76 20 == Just 5) "the queen";
+    assert (chooserKindAt WhiteBelow 56 76 44 == Just 4) "the rook";
+    assert (chooserKindAt WhiteBelow 56 87 103 == Just 2) "the knight's last pixel";
+    assert (chooserKindAt WhiteBelow 56 76 104 == Nothing) "under the chooser";
+    assert (chooserKindAt WhiteBelow 56 88 20 == Nothing) "right of it";
+    assertEqInt (chooserLeft WhiteBelow 5) 184;
+    assertEqInt (chooserTop WhiteBelow 5) 104;
+    assert (chooserKindAt WhiteBelow 5 196 188 == Just 5) "f1's queen";
+    assert (chooserKindAt WhiteBelow 5 196 164 == Just 4) "f2's rook";
+    assert (chooserKindAt WhiteBelow 5 184 104 == Just 2) "the knight at the top";
+    assert (chooserKindAt WhiteBelow 5 196 103 == Nothing) "above the chooser";
+    -- Black below, a white pawn on e8 (row 7, column 3): from (136, 104).
+    assertEqInt (chooserLeft BlackBelow 60) 136;
+    assertEqInt (chooserTop BlackBelow 60) 104
+  }
+}

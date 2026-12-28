@@ -1,0 +1,380 @@
+module ChessGui.Art;
+
+-- The pictures of the chess board, drawn for it as rows of text
+-- (`Game.Art`) or as functions of the pixel, and their atlas
+-- (22-games-2d.md §12.1.2, FEAT-0339). Every pixel is opaque or wholly
+-- transparent and every tint has the alpha 255, so no pixel is blended.
+-- The pictures, in the order of the atlas (`packAtlas 320`): the 95
+-- glyphs of `Game.Font` (0 to 94), the light square (95), the dark square
+-- (96), the selected square (97), a square of the last move (98), the
+-- square of a king in check (99), the dot of an empty target (100), the
+-- corners of a target with a piece (101), the white pieces (102 to 107:
+-- pawn, knight, bishop, rook, queen, king), the black pieces (108 to
+-- 113), the chooser of a promotion (114), the banner of an ended game
+-- (115), the button of a new game (116) and the table (117).
+--
+-- The pieces are pixel art made for this game: one set of rows for each
+-- kind, `#` the edge, `o` the inside and `.` transparent, with the ink in
+-- the rows 1 to 18 and the columns 2 to 17 and a stand 14 wide in the
+-- rows 16 to 18. White and black differ only in the palette. The pawn has
+-- a round head on a thin neck, the knight is a horse's head looking left,
+-- the bishop a pointed hat with a cut, the rook has three blocks on top,
+-- the queen a crown of five points and the king a cross.
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+fn lightPicture() -> Int { 95 }
+
+fn darkPicture() -> Int { 96 }
+
+fn selectedPicture() -> Int { 97 }
+
+fn lastPicture() -> Int { 98 }
+
+fn checkPicture() -> Int { 99 }
+
+fn dotPicture() -> Int { 100 }
+
+fn cornersPicture() -> Int { 101 }
+
+-- The picture of the core's piece `p` (1 to 6 white, 7 to 12 black).
+fn piecePicture(p : Int) -> Int { 101 + p }
+
+fn chooserPicture() -> Int { 114 }
+
+fn bannerPicture() -> Int { 115 }
+
+fn buttonPicture() -> Int { 116 }
+
+fn tablePicture() -> Int { 117 }
+
+-- ---- the colours ----
+
+-- The labels of the files and the ranks.
+fn labelColour() -> I.Rgba { I.rgba 200 200 184 255 }
+
+-- The status line when a move is refused.
+fn reasonColour() -> I.Rgba { I.rgba 255 224 96 255 }
+
+fn transparent() -> I.Rgba { I.rgba 0 0 0 0 }
+
+-- The marks of the targets.
+fn markColour() -> I.Rgba { I.rgba 48 64 56 255 }
+
+-- The dark edge of the chooser and of the white pieces.
+fn darkEdge() -> I.Rgba { I.rgba 32 28 24 255 }
+
+-- ---- the squares and the marks (24 x 24, the dot 6 x 6) ----
+
+fn squareColours() -> List I.Rgba {
+  [
+    I.rgba 220 212 188 255,
+    I.rgba 124 148 116 255,
+    I.rgba 240 216 96 255,
+    I.rgba 184 200 120 255,
+    I.rgba 216 72 64 255
+  ]
+}
+
+-- The dot: a disc, `m` the mark's colour.
+fn dotRows() -> List String { [".mmmm.", "mmmmmm", "mmmmmm", "mmmmmm", "mmmmmm", ".mmmm."] }
+
+fn markPalette() -> Art.Palette { Art.palette (('m', markColour) :: Nil) }
+
+-- The corners: in each corner a hook of two arms 6 long and 2 thick.
+private fn cornerAt(x : Int, y : Int) -> I.Rgba {
+  let nearX = x < 6 || x >= 18;
+  let nearY = y < 6 || y >= 18;
+  let edgeX = x < 2 || x >= 22;
+  let edgeY = y < 2 || y >= 22;
+  if (nearX && edgeY || nearY && edgeX) { markColour } else { transparent }
+}
+
+-- ---- the pieces (20 x 20) ----
+
+-- The rows of the kinds, in the core's order: pawn, knight, bishop, rook,
+-- queen, king.
+fn pieceRows() -> List (List String) {
+  [
+    [
+      "....................",
+      "........####........",
+      ".......#oooo#.......",
+      "......#oooooo#......",
+      "......#oooooo#......",
+      "......#oooooo#......",
+      ".......#oooo#.......",
+      "........#oo#........",
+      "........#oo#........",
+      ".......#oooo#.......",
+      "......#oooooo#......",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "....#oooooooooo#....",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ],
+    [
+      "....................",
+      "..........##.#......",
+      ".........#oo#o#.....",
+      "........#oooooo#....",
+      ".......#oooooooo#...",
+      "......#oo#oooooo#...",
+      ".....#ooooooooooo#..",
+      "....#oooooooooooo#..",
+      "...#ooooooooooooo#..",
+      "..#oooo####oooooo#..",
+      "..#ooo#...#oooooo#..",
+      "...###...#ooooooo#..",
+      ".........#oooooo#...",
+      "........#ooooooo#...",
+      ".......#oooooooo#...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ],
+    [
+      "....................",
+      ".........##.........",
+      "........#oo#........",
+      ".......#oooo#.......",
+      "......#ooo#oo#......",
+      "......#oo#ooo#......",
+      "......#o#oooo#......",
+      ".......#oooo#.......",
+      "........#oo#........",
+      ".......######.......",
+      "........#oo#........",
+      ".......#oooo#.......",
+      "......#oooooo#......",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ],
+    [
+      "....................",
+      "....###.####.###....",
+      "....#o#.#oo#.#o#....",
+      "....#o###oo###o#....",
+      "....#oooooooooo#....",
+      "....############....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "....#oooooooooo#....",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ],
+    [
+      "....................",
+      "..#...#..##..#...#..",
+      "..##..##.##.##..##..",
+      "..#o#.#o#oo#o#.#o#..",
+      "..#oo#oooooooo#oo#..",
+      "..#oooooooooooooo#..",
+      "...#oooooooooooo#...",
+      "....#oooooooooo#....",
+      "....############....",
+      ".....#oooooooo#.....",
+      ".....#oooooooo#.....",
+      "......#oooooo#......",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "....#oooooooooo#....",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ],
+    [
+      "....................",
+      ".........##.........",
+      ".......######.......",
+      ".......######.......",
+      ".........##.........",
+      ".........##.........",
+      "......########......",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "....#oooooooooo#....",
+      "....#oooooooooo#....",
+      ".....#oooooooo#.....",
+      "......#oooooo#......",
+      ".....#oooooooo#.....",
+      "....#oooooooooo#....",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...#oooooooooooo#...",
+      "...##############...",
+      "...................."
+    ]
+  ]
+}
+
+-- White: a dark edge around near white. Black: a light edge around near
+-- black.
+fn whitePalette() -> Art.Palette {
+  Art.palette (('#', darkEdge) :: ('o', I.rgba 248 244 232 255) :: Nil)
+}
+
+fn blackPalette() -> Art.Palette {
+  Art.palette (('#', I.rgba 200 196 188 255) :: ('o', I.rgba 40 36 44 255) :: Nil)
+}
+
+-- ---- the chooser, the banner, the button and the table ----
+
+-- The chooser (24 x 96): an edge 2 pixels wide and a line 1 pixel wide on
+-- the first row of the cells 1 to 3 (y = 24, 48 and 72), dark, around
+-- the light inside of the four cells.
+private fn chooserAt(x : Int, y : Int) -> I.Rgba {
+  let edge = x < 2 || x >= 22 || y < 2 || y >= 94;
+  let line = y == 24 || y == 48 || y == 72;
+  if (edge || line) { darkEdge } else { I.rgba 236 232 220 255 }
+}
+
+-- The banner (240 x 24): a gold edge 2 pixels wide around dark blue.
+private fn bannerAt(x : Int, y : Int) -> I.Rgba {
+  if (x < 2 || x >= 238 || y < 2 || y >= 22) {
+    I.rgba 255 208 64 255
+  } else {
+    I.rgba 24 32 80 255
+  }
+}
+
+-- The button (48 x 16): a light edge 1 pixel wide around slate.
+private fn buttonAt(x : Int, y : Int) -> I.Rgba {
+  if (x == 0 || x == 47 || y == 0 || y == 15) {
+    I.rgba 200 200 184 255
+  } else {
+    I.rgba 60 70 90 255
+  }
+}
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+private fn plain(w : Int, h : Int, c : I.Rgba) -> Result String I.Picture {
+  I.picture w h (\_, _ => c)
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn boardPictures() -> List (Result String I.Picture) {
+  concat [
+    map (plain 24 24) squareColours,
+    Art.art markPalette dotRows :: I.picture 24 24 cornerAt :: Nil,
+    map (Art.art whitePalette) pieceRows,
+    map (Art.art blackPalette) pieceRows,
+    I.picture 24 96 chooserAt :: I.picture 240 24 bannerAt :: I.picture 48 16 buttonAt :: Nil,
+    plain 320 240 (I.rgba 40 44 52 255) :: Nil
+  ]
+}
+
+-- The atlas of the chess board: `Game.Art.packAtlas 320` of the glyphs
+-- and the pictures above.
+fn boardAtlas() -> Result String Sc.Atlas {
+  allOk boardPictures >>= \pics => Art.packAtlas 320 (append Font.glyphs pics)
+}
+
+tests {
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  test "the pictures and their sizes, in the order of the numbers" do {
+    let sizes = map sizeOf boardPictures;
+    assertEqInt (length sizes) 23;
+    assert (sizes == concat [squares, marks, pieces, others]) "the sizes"
+  }
+
+  fn squares() -> List (Int, Int) { [(24, 24), (24, 24), (24, 24), (24, 24), (24, 24)] }
+
+  fn marks() -> List (Int, Int) { [(6, 6), (24, 24)] }
+
+  fn pieces() -> List (Int, Int) { map (\_ => (20, 20)) (range 102 113) }
+
+  fn others() -> List (Int, Int) { [(24, 96), (240, 24), (48, 16), (320, 240)] }
+
+  test "the atlas is 320 x 422, the table last at (0, 182)" {
+    -- `packAtlas 320` (22 §4.5): 35 glyphs a shelf (9 pixels each), the
+    -- third shelf (y = 18) has 25 and then the squares 95 to 97 at x = 225,
+    -- 250 and 275. The fourth shelf (y = 43): 98, 99, the dot, the
+    -- corners, then the pieces 102 to 112 from x = 82 by 21. The fifth
+    -- (y = 68): the black king, the chooser at x = 21, the banner at
+    -- x = 46. The sixth (y = 165): the button. The table (320 wide) is
+    -- the seventh, at y = 165 + 16 + 1 = 182, and ends at 422.
+    match boardAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 118;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 320;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 422;
+        assert (rectOf a 95 == Sc.MkRect 225 18 24 24) "the light square";
+        assert (rectOf a 98 == Sc.MkRect 0 43 24 24) "the last move's square";
+        assert (rectOf a 100 == Sc.MkRect 50 43 6 6) "the dot";
+        assert (rectOf a 102 == Sc.MkRect 82 43 20 20) "the white pawn";
+        assert (rectOf a 112 == Sc.MkRect 292 43 20 20) "the black queen";
+        assert (rectOf a 113 == Sc.MkRect 0 68 20 20) "the black king";
+        assert (rectOf a 114 == Sc.MkRect 21 68 24 96) "the chooser";
+        assert (rectOf a 115 == Sc.MkRect 46 68 240 24) "the banner";
+        assert (rectOf a 116 == Sc.MkRect 0 165 48 16) "the button";
+        assert (rectOf a 117 == Sc.MkRect 0 182 320 240) "the table"
+      };
+    }
+  }
+
+  test "the corners and the chooser's lines" do {
+    assert (cornerAt 0 0 == markColour) "a corner";
+    assert (cornerAt 5 1 == markColour) "the end of an arm";
+    assert (cornerAt 6 1 == transparent) "past the arm";
+    assert (cornerAt 2 2 == transparent) "inside the hook";
+    assert (cornerAt 23 18 == markColour) "the bottom right hook";
+    assert (cornerAt 12 12 == transparent) "the middle";
+    assert (chooserAt 12 24 == darkEdge) "the line under the first cell";
+    assert (chooserAt 12 23 /= darkEdge) "the first cell"
+  }
+}
