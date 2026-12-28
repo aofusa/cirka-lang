@@ -48,3 +48,17 @@ cargo test --test apps
   2. **IR の門:** IR が変わるプログラムが `Gui.Headless` を使うものだけであることを、IR の門で示す。
 - **時間の行:** 前と後を比べるため、apps のハーネスにケースごとの時間の行を足す。時間は環境で変わるので、合否には使わない。
 - **優先度:** U2 (FEAT-0339、チェス) の前。U1b のスプライトのベンチは、台本を終わりだけにして、この費用を測定に入れない。
+- **直したこと** (fix/p5-bug0335):
+  - `lib/cirkalang/gui/Gui/Headless.cirka`: 窓の状態 `State` が、`At` の列 (`timedCues`: 鍵 max(k, 0) の安定なマージソート) と `FaultAt` の列 (`faultCues`: 台本の順) を別に持つ。`deliver` は並べた列の頭から期限の来た分だけをたどり (`dueEvents`・`dropDue`)、`takeFault` (`pickFault`) は故障の列だけを見る。並べるのは窓を作るときの 1 回だけ (C log C)。
+  - 21-gui-input-audio.md §3.3 に実装を書いた。§3.3 にあった「`events` を呼ばずに過ぎたフレームの分は、次の `events` が台本の順に渡す」は、下の確認のとおりそういうフレームがないので、「0 より前のフレームの `At` はフレーム 0 が渡す」と「過ぎるフレームはない」に書き換えた。
+- **フレームの番号の確認** (コードで確かめた):
+  - 窓の `State` のフレームの番号を変えるのは `advance` (`deliver (n + 1)`) だけで、`advance` を呼ぶのは `poll` → `pollTicking` (窓の `events`) だけである。`textTo`・`applyOne`・`firstFault` は番号をそのまま写す。`advanceAudio` と `onTick` が進めるのは音の装置 (`Device`) だけで、窓の `State` に触れない。最初の `events` が -1 から 0 にする。
+  - `Gui.loop` (`loopFrom`) は 1 回りに `events` を 1 回呼び、`idle` の待ち (`waitOf`) はヘッドレスでは何もしない。窓を作り直す経路はなく、窓ごとに台本の全体から始める。
+  - よって番号は飛ばず、フレーム n に届くのは鍵がちょうど n の `At` (前のフレームはすべて訪れたので、鍵が n 未満のものは残っていない) で、安定に並べた順は今の `filter` の順 (台本の順) と同じである。飛ぶ経路がないので、飛んだときのための別の処理は足していない。
+  - `TextInput` を届けるかどうかは `State` の印だけで決まり、印を変えるのは `setTextInput` (`textTo`) だけ (`applyOne` は変えない) なので、フレームの中の順は印に効かない。フレームの間の切り替えは回帰の試験で確かめる。
+- **回帰の試験:** `tests/cirkalang/run/v010/gui_headless_order.cirka` (`requires: vulkan`、期待出力は手書き)。台本はフレーム 4 の事象で始まり、フレーム 0 の事象が 4 つ (フレーム 0・-3・-1・0) 離れてあり、フレーム 2 と 4 の事象が 2 つずつ間を置いてあり、期限の来ない故障 (`FaultAt 100`) が間にある。`setTextInput` をフレーム 0 の後で入れ、2 の後で切り、3 の後でまた入れる。フレームごとに届いた事象を印字する: フレーム 0 の `TextInput "zero"` と 3 の `TextInput "c"` は届かない。期待出力は、規則 (各フレームで鍵の等しい事象を台本の順に、`TextInput` は印が立っているときだけ) から手で書いた。直す前のコードでも同じ出力になるはずである (順を守ることの試験)。
+- **時間の行:** `tests/apps.rs` が、ケースの実行ごとに `[apps-time] <プロジェクト>/<ケース> <debug|valgrind>: <秒> s` を標準エラーに出す (18-apps.md §1.2)。合否には使わない。`scripts/test-counts.py` の要約の正規表現 (`skipped` で終わる)・memcheck の行・スキップの行 (語の `skipped`) のどれにも合わない (名前の中の `skipped` は `skipped_` と書く)。ハーネスの単体の試験 `apps_harness_units` が確かめる。数は変わらない。
+- **IR が変わるはずのプログラム** (`Gui.Headless` を取り込むものだけ。`lib/cirkalang/` のモジュールで `Gui.Headless` を取り込むものはなく、`Game.Test`・`Game.Run` などを通した間接の取り込みもない):
+  - 実行の試験 `tests/cirkalang/run/v010/`: `game_pixels`・`game_run`・`gui_headless_audio`・`gui_headless_errors`・`gui_headless_frames`・`gui_headless_input`・`gui_headless_long_loop`・`gui_headless_stats`・`gui_net_together`・`gui_window_audio` (と新しい `gui_headless_order`)
+  - 診断の試験 `tests/cirkalang/fail/vulkan/gui_sound_escape` (型の誤りで止まるなら IR はない)
+  - アプリ `apps/games-core/solitaire/gui/headless` (`solitaire-headless`。`Main`・`Headless.Pixels`・`Headless.Script` が取り込む)
