@@ -1,6 +1,6 @@
 # BUG-0335: 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-0338 の U1a のレビュー (`apps/games-core/solitaire/gui/headless` のケース `longdrag`、10002 フレーム)、`lib/cirkalang/gui/Gui/Headless.cirka` (533cc830、FEAT-0335 から変わっていない)
 - 関連: FEAT-0335, FEAT-0338, FEAT-0339
@@ -62,3 +62,7 @@ cargo test --test apps
   - 実行の試験 `tests/cirkalang/run/v010/`: `game_pixels`・`game_run`・`gui_headless_audio`・`gui_headless_errors`・`gui_headless_frames`・`gui_headless_input`・`gui_headless_long_loop`・`gui_headless_stats`・`gui_net_together`・`gui_window_audio` (と新しい `gui_headless_order`)
   - 診断の試験 `tests/cirkalang/fail/vulkan/gui_sound_escape` (型の誤りで止まるなら IR はない)
   - アプリ `apps/games-core/solitaire/gui/headless` (`solitaire-headless`。`Main`・`Headless.Pixels`・`Headless.Script` が取り込む)
+- **時間** (確認の実行 52262888056。CI の機械の値で、時間は環境で変わるので合否には使わない):
+  - `longdrag` (10002 フレーム) は debug で 18.3 秒。`longdrag-short` (100 回の移動) は debug で 0.8 秒、valgrind で 142.2 秒。
+  - apps の組の全体は 854.76 秒 (libtest の 4 項目。ほかの 8 項目は 119.19 秒)。U1a の第 2 部 (b) の確認 (52243696232) は 681 秒、U1a の全体の実行 (52250922219) は 675.53 秒、この直しを含まない U1b の第 1 部の確認 (52255175452) は 855.21 秒だった。組の時間は valgrind のケース (`won` 164.0 秒・`longdrag-short` 142.2 秒・`refusals` 120.5 秒・`pixels` 106.3 秒) で決まり、debug の `longdrag` はそれと並んで走るので、直しは組の時間には表れない。
+- **`longdrag` の `memcheck: skip` は残す:** debug の 18.3 秒の 50 倍は 915 秒で、5 分を超える。ソリティアのほかのケースは、valgrind では debug の 126〜213 倍の時間がかかるので、`longdrag` は 38〜65 分ほどかかる見込みである。valgrind で動かすのは `longdrag-short` だけで、1 万の事象を並べるマージソートと、並べた列の頭から長く取り続ける場合は、debug の実行だけで確かめる。2 つのケースの `.opts` の注釈を、測った値に直した。
