@@ -2948,6 +2948,8 @@ fn write_gui_samples(tests: &Path) {
     // The tone only opens audio: SDL3.dll is all it needs.
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
+    // The solitaire's program (FEAT-0338) imports both, like the triangle.
+    std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
 }
 
@@ -3248,7 +3250,12 @@ fn the_checker_checks_the_windows_gui_samples() {
     write_gui_samples(&t);
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 0, "{out}");
-    for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
+    for name in [
+        "gui_triangle",
+        "gui_input_echo",
+        "gui_audio_tone",
+        "solitaire_sdl",
+    ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
     assert!(out.contains("SDL3.dll: PE x86-64 DLL"), "{out}");
@@ -3355,6 +3362,27 @@ fn the_checker_checks_the_windows_gui_samples() {
     assert!(out.contains("gui_input_echo.exe: missing"), "{out}");
     std::fs::write(
         gui.join("gui_input_echo.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    // The solitaire's program is required too, with both DLLs (FEAT-0338).
+    std::fs::remove_file(gui.join("solitaire_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("solitaire_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("solitaire_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("solitaire_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("solitaire_sdl.exe"),
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
@@ -3472,6 +3500,16 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         checker
             .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
     );
+    // The solitaire's SDL3 program (FEAT-0338) is built from a project of
+    // apps/ the same way, and the checker requires it.
+    assert!(script.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
+    assert!(script.contains("-o \"$gui/$game.exe\")"));
+    assert!(
+        root()
+            .join("apps/games-core/solitaire/gui/sdl/cirka.toml")
+            .is_file()
+    );
+    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\",)"));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
     let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
@@ -4227,6 +4265,10 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The names it builds are the files of tests/cirkalang/gui/, and it
     // links SDL3 and the Vulkan loader by the names the libraries give.
     assert!(sh.contains("samples=\"gui_triangle gui_input_echo gui_audio_tone\""));
+    // The solitaire's program is built and run only when named (FEAT-0338).
+    assert!(sh.contains("game=solitaire_sdl"));
+    assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
+    assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 300 ;;"));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()

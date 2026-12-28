@@ -40,7 +40,10 @@
 #                           They link `SDL3.lib` of the package and a
 #                           `vulkan.lib` made here by `llvm-dlltool` from
 #                           scripts/gen-vulkan-def.sh (an import library for
-#                           vulkan-1.dll). layout_check.c is compiled
+#                           vulkan-1.dll). gui/solitaire_sdl.exe is the
+#                           solitaire's SDL3 program (FEAT-0338), built from
+#                           apps/games-core/solitaire/gui/sdl the same way.
+#                           layout_check.c is compiled
 #                           against SDL3's headers (syntax only: its
 #                           `_Static_assert`s check the numbers the library
 #                           uses), and a failure fails the script
@@ -170,6 +173,15 @@ for name in gui_triangle gui_input_echo gui_audio_tone; do
     echo "==> gui/$name: $cirka ${args[*]} tests/cirkalang/gui/$name.cirka"
     "$cirka" "${args[@]}" "tests/cirkalang/gui/$name.cirka" || failed+=("gui/$name")
 done
+# The solitaire's SDL3 program (FEAT-0338, 22-games-2d.md section 10): a
+# project of apps/, linked like the samples. The Windows window is not
+# checked, only what the file imports (check-cross-artifacts.py).
+game=solitaire_sdl
+game_dir=apps/games-core/solitaire/gui/sdl
+args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
+    "-L$SDL3_DIR/lib/x64" "-L$work/vulkan" -o "$gui/$game.exe")
+echo "==> gui/$game: $cirka ${args[*]} $game_dir"
+"$cirka" "${args[@]}" "$game_dir" || failed+=("gui/$game")
 cp "$SDL3_DIR/lib/x64/SDL3.dll" "$gui/SDL3.dll"
 
 # The unit tests of the runtime, built as Windows executables with the

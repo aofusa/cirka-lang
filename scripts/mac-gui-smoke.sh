@@ -16,7 +16,8 @@
 #             `sdl3/` (`SDL3.framework` and `libSDL3.dylib`) and `moltenvk/`
 #             (`libMoltenVK.dylib` and its LICENSE)
 #   NAME...   the samples to run, of gui_triangle, gui_input_echo and
-#             gui_audio_tone. Without any: gui_triangle, then gui_audio_tone.
+#             gui_audio_tone, or solitaire_sdl (FEAT-0338: built and run only
+#             when named; it plays until its window is closed, time limit 300 s). Without any: gui_triangle, then gui_audio_tone.
 #             gui_input_echo is interactive (it prints events until its
 #             window is closed): it is built always and run only when named
 #
@@ -106,14 +107,20 @@ art_arg=$2
 shift 2
 
 samples="gui_triangle gui_input_echo gui_audio_tone"
+# The solitaire (FEAT-0338, 22-games-2d.md section 10): a project of apps/,
+# built with the samples' flags and run only when named, like gui_input_echo
+# (it plays until its window is closed; exit code 0 is the pass). It is not
+# counted in the "of 3" of the last line.
+game=solitaire_sdl
+game_dir=apps/games-core/solitaire/gui/sdl
 if [ "$#" = 0 ]; then
     to_run="gui_triangle gui_audio_tone"
 else
     to_run=
     for want in "$@"; do
-        case " $samples " in
+        case " $samples $game " in
             *" $want "*) to_run="$to_run $want" ;;
-            *) die "unknown sample $want (one of $samples)" ;;
+            *) die "unknown sample $want (one of $samples $game)" ;;
         esac
     done
 fi
@@ -331,9 +338,10 @@ exit_note() {
 build_sample() {
     bs_name=$1
     bs_src=$root/tests/cirkalang/gui/$bs_name.cirka
+    [ "$bs_name" != "$game" ] || bs_src=$root/$game_dir
     bs_res=$work/results/$bs_name
     built_ok=0
-    if [ ! -f "$bs_src" ]; then
+    if [ ! -f "$bs_src" ] && [ ! -d "$bs_src" ]; then
         failed=$((failed + 1))
         record "$bs_name" none fail "no $bs_src"
         return
@@ -355,7 +363,7 @@ build_sample() {
         record "$bs_name" build fail "the build made no executable"
         return
     fi
-    built=$((built + 1))
+    [ "$bs_name" = "$game" ] || built=$((built + 1))
     built_ok=1
 }
 
@@ -405,11 +413,16 @@ for name in $samples; do
     build_sample "$name"
 done
 for name in $to_run; do
+    if [ "$name" = "$game" ]; then
+        build_sample "$name"
+        [ "$built_ok" = 1 ] || continue
+    fi
     [ -x "$work/bin/$name" ] || continue
     case $name in
         gui_triangle) run_sample gui_triangle 90 "$frames" $no_validation ;;
         gui_audio_tone) run_sample gui_audio_tone 30 ;;
         gui_input_echo) run_sample gui_input_echo 300 ;;
+        solitaire_sdl) run_sample solitaire_sdl 300 ;;
     esac
 done
 end=$(date +%s)
