@@ -15,7 +15,7 @@
 
 ### U1a: 共通の層の最小・ソリティアの GUI・画面なしの試験・apps のハーネス
 
-- [ ] `lib/cirkalang/game/` を作り、`lib_roots` に足す (`fmt`・`lint`・LSP も同じ一覧)
+- [x] `lib/cirkalang/game/` を作り、`lib_roots` に足す (`fmt`・`lint`・LSP も同じ一覧)
 - [ ] `Game.Def`・`Game.Input` (マウス)・`Game.Scene`・`Game.Art`・`Game.Font` (自作の 8×8 の ASCII)・`Game.Run`・`Game.Test`・`Game.Stats` の最小
 - [ ] `Game.Run` の刻みの決め方は `PerFrame` だけ (フレームに 1 回の `update`、22 §4.4)。ソリティアの `update` は時刻にも刻みの数にも依らない
 - [ ] `apps/games-core/solitaire/gui/` (コアは変えない。`Gui.Headless` の `main` と SDL の `main`)
@@ -55,3 +55,7 @@
 
 - 順番の理由: コアがあり (974 行)、入力はマウスだけで、時間の刻みも音も要らないので、流れを通す最初に向く (22 §11)。
 - 実装の担当を 1 体にするか 2 体にするかは、U0 と U1 の消費を測ってから決め直す。
+- U1a の第 1 部 (2026-12-28): `lib_roots` に `game` を足した (一覧はここだけで、`fmt`・`lint`・LSP・REPL・試験はこれを使う)。`Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` を作り、API を 22 §4.5 に書いた (ADR-396)。`Game.Art`・`Game.Font`・`Game.Stats`・`Game.Test` は型だけで、第 2 部で作る。
+  - レビューの追記で、フレームのない回の事象を次のフレームに持ち越す規則 (22 §4.4・§5.3) と、焦点を失ったときに押しているボタンを取り消しの印で 1 回だけ離す規則 (§7.3) を足した。
+  - 試験: `tests/cirkalang/run/v010/game_scene`・`game_input`・`game_run` (`requires: vulkan`)。期待の出力は規則から手で書いた (bless なし)。
+  - `Game.Run` はスプライトの束を 2 つ持ち、見せたフレームの数の偶奇で交互に使う。2 フレームが同時に進むので、1 つの束に毎フレーム `setSprites` すると使用中の束への書き込みになる。
