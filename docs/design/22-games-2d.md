@@ -421,7 +421,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | パス | パッケージ | 中身 |
 |---|---|---|
 | `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
-| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (下)。引数 `pixels` で画素の比較 (下) |
+| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下) |
 | `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2) |
 
 - `main` は小さく、後端・窓・シェーダ (`Game.Shaders`)・`Game.Run` の呼び出しだけを持つ。
@@ -482,7 +482,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回 (`repeat` は入れ子にできる) |
 | `close` | 1 | `CloseRequested`。台本の終わり (後に命令を書けない)。書かなければ最後の命令の次のフレームに足す |
 
-- 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 0 以上の 10 進の整数 (`x`・`y` は負でもよい。窓の外の位置になる)。
+- 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 10 進の整数 (`wait`・`repeat` の数は 0 以上。`x`・`y` は負でもよく、窓の外の位置になる)。`repeat` の命令は `;` で分け、`close` と設定の行は入れられない。
 - 誤り (知らない命令、数の誤り、命令の後の設定、`close` の後の行、52 枚でない `deck`) は、`script line N: …` を出して終了コード 2 で終える (窓を開かない)。
 - 出力: 各フレームの `update` が記録したことを、起きた順に 1 行ずつ。
   - コアの手: `move N: <手>` (`N` は 1 から数えた手の番号。手は CUI の書き方で、山の番号は 1 から: `draw`・`wf`・`wt N`・`tf N`・`tt A B K`・`ft S N`)。
@@ -490,7 +490,29 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
   - 最後に `summary: won yes|no, moves N, banner yes|no, frames F` (`moves` はコアの `movesMade`、`banner` は最後のフレームの場面に勝ちの帯 (絵 106) があるか、`F` は描いたフレームの数)。
 - 期待の出力は台本とコアの規則から書き、実行の結果から写さない。
 
-**画素の比較** (`main` の引数 `pixels`): ライブラリの札の描き方で作った小さな場面 3 つを、`Game.Test.gpuRender` で描き、`Game.Test.agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す (場面と期待は FEAT-0338 のケースの注釈に書く)。卓全体は画素ではなく場面の単体の試験で確かめる。
+**画素の比較** (`main` の引数 `pixels`): ライブラリの札の描き方 (`laidDraws`・`faceDraws`) と絵の集まりで作った小さな場面 3 つを、`Game.Test.gpuRender` で描き、`Game.Test.agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で上下左右に帯がある。
+
+| 場面 | 論理 / 窓 | 中身 | 画素 × 描く数 |
+|---|---|---|---|
+| 重なった山 | 40 × 70 / 44 × 74 | 裏 2 枚 (4 画素ずつ)、ハートの 9 とスペードの 8 (10 画素) | 約 3.3 万 |
+| ドラッグ | 48 × 80 / 50 × 82 | クラブの K の上にハートの Q とスペードの J | 約 4.9 万 |
+| 勝ち | 120 × 32 / 124 × 36 | 帯を `(−40, 4)`、`You won in 76 moves!` を `(−20, 12)` (左右にはみ出す) | 約 9.4 万 |
+
+- 混ぜる画素はないので、比較は全体で許し 0 になる (`0 blended`)。手で選んだ画素と理由は `Headless/Pixels.cirka` の注釈に書く。ハッシュは、§8 の規則の Python のモデル (`game_pixels` のハッシュを再現するもの) で求め、実行から写していない。
+- 卓全体は画素ではなく場面の単体の試験 (`SolitaireGui.Table`) で確かめる。
+
+**ケース** (`gui/headless/tests/cases/`。`badscript` のほかは `requires: vulkan`、18 §1.2)
+
+| ケース | 中身 | 見積もり (debug / valgrind) |
+|---|---|---|
+| `won` | CUI の `won.stdin` の配りと 76 手を、ドラッグとクリックにしたもの (206 フレーム) | 6 秒 / 100 秒 |
+| `refusals` | シード 1 の配りで、コアの断り 4 種・GUI の断り 2 種・黙って戻す場合・伏せた札・絵の外 (41 フレーム) | 4 秒 / 50 秒 |
+| `longdrag` | 札を持ったまま 9998 フレーム動かして落とす (10002 フレーム、§8 の 5)。`memcheck: skip` (valgrind では 25 分ほど) | 30 秒 / — |
+| `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 4 秒 / 60 秒 |
+| `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 窓を開かない |
+| `pixels` | 上の画素の比較 | 5 秒 / 90 秒 |
+
+- valgrind の時間の大半は、窓と GPU の起動 (35 秒ほど、BUG-0333) である。
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 
