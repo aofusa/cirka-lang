@@ -1,0 +1,29 @@
+# Refusals on the deal of seed 1, draw 1 (the default): the piles' top
+# cards are 5C, AC, 6D, KD, 7S, 9D, KS; the stock's first card is 5H.
+# The places are those of 22-games-2d.md §12.1.1.
+# 5C (pile 1, at (12, 60)) onto KD (the column of pile 4): the core refuses.
+drag 28 80 160 150
+# 5C onto empty space, a foundation, then the stock.
+drag 28 80 128 30
+drag 28 80 160 30
+drag 28 80 28 30
+# A draw: 5H on the waste (at (56, 8)).
+click 28 30
+# 5H onto 5C: the core refuses; then back on the waste: nothing.
+drag 72 30 28 100
+drag 72 30 80 40
+# AC (pile 2, face up at (56, 64)) to a foundation: tf 2.
+drag 72 90 160 30
+# 5C onto 6D (pile 3): tt 1 3 1.
+drag 28 80 116 150
+# 6D with 5C on it (6D's strip from y = 68) to a foundation: one card only.
+drag 116 72 200 30
+# The two cards released off the window (it is 320 wide).
+drag 116 72 400 100
+# A press on a face-down card of pile 7 (only its top 4 rows show): nothing.
+click 290 61
+# AC from its foundation onto 9D (pile 6): the core refuses.
+drag 160 30 248 150
+# A press off the window, then a release with nothing dragged: nothing.
+press 330 30
+release 28 80

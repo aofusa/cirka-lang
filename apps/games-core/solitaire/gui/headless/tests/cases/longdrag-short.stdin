@@ -1,0 +1,7 @@
+# The short form of longdrag (22-games-2d.md §8 item 5), run under valgrind too: 5C (pile 1)
+# is held and moved back and forth for 100 frames, then dropped on 6D
+# (pile 3). Frames: the press 1, the moves 2 to 101, the release 102,
+# the close 103.
+press 28 80
+repeat 50 move 200 200; move 28 80
+release 116 150

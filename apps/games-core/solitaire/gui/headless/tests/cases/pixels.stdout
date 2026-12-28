@@ -1,0 +1,27 @@
+pile, 44x74: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 456
+the back's corner, clear (6, 6): 0 0 0 255
+the back's edge (7, 6): 48 48 48 255
+the 9, red ink (9, 16): 200 32 32 255
+the nine's paper (22, 15): 248 248 240 255
+the eight's large spade, black ink (21, 50): 24 24 24 255
+left bar (1, 30): 0 0 0 255
+reference hash 2198221653
+drag, 50x82: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 260
+the queen's edge over the king (11, 31): 48 48 48 255
+the king's paper (6, 31): 248 248 240 255
+the J, black ink (15, 33): 24 24 24 255
+the queen's small heart, red ink (35, 24): 200 32 32 255
+bottom bar (20, 81): 0 0 0 255
+reference hash 3247800861
+win, 124x36: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 624
+the banner's edge (2, 6): 255 208 64 255
+the banner's inside (52, 10): 24 32 80 255
+the 7, white ink (71, 14): 255 255 255 255
+right bar (122, 20): 0 0 0 255
+reference hash 2813278812

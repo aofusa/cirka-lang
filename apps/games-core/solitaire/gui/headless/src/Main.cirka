@@ -1,0 +1,134 @@
+module Main;
+
+-- The solitaire on the headless backend (22-games-2d.md §12.1.1,
+-- FEAT-0338): the script on standard input (`Headless.Script`) plays the
+-- game in a 320 x 272 window (the scale 1, the corner at (0, 0), so the
+-- script's pixels are the logical pixels), with the validation layer on.
+-- It prints a line for each move the core made and each refusal, then a
+-- summary. With the argument `pixels`, it compares the GPU's pictures of
+-- small scenes with the CPU's reference instead (`Headless.Pixels`).
+import Game.Run as R;
+import Game.Shaders as Shaders;
+import Game.Scene as Sc;
+import Gui as G;
+import Gui.Headless as H;
+import Headless.Pixels as Pixels;
+import Headless.Script;
+import Solitaire.Game;
+import SolitaireGui.Art;
+import SolitaireGui.Layout;
+import SolitaireGui.Table;
+import Std.Env (args);
+import Std.IO (errorCode, getLine);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- What the rounds showed: the frames, the moves made, the lines (the
+-- latest first), and whether the last frame showed the banner.
+data Tally { MkTally Int Int (List String) Bool; }
+
+fn note(t : Tally, rd : R.Round Table) -> Tally {
+  match rd {
+    R.MkRound _ Nothing => t;
+    R.MkRound _ (Just fr) => match t {
+      MkTally n moves ls _ => match foldl reported (moves, ls) (tableReports (R.framedState fr)) {
+        (m2, ls2) => MkTally (n + 1) m2 ls2 (hasBanner (R.framedScene fr));
+      };
+    };
+  }
+}
+
+fn reported(acc : (Int, List String), r : Report) -> (Int, List String) {
+  match (acc, r) {
+    ((n, ls), Made m) => (n + 1, ("move " ++ showInt (n + 1) ++ ": " ++ moveName m) :: ls);
+    ((n, ls), Said why) => (n, ("refused: " ++ why) :: ls);
+  }
+}
+
+fn hasBanner(sc : Sc.Scene) -> Bool {
+  foldl (\b, d => b || pictureOf d == bannerPicture) False (Sc.sceneDraws sc)
+}
+
+fn pictureOf(d : Sc.Draw) -> Int {
+  match d {
+    Sc.MkDraw n _ _ _ _ _ => n;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- The lines and the summary; the exit code.
+fn report(r : Result G.GuiError (Table, Tally)) -> IO Int {
+  match r {
+    Err e => do {
+      putStrLn (errorText e);
+      pure 1
+    };
+    Ok (t, MkTally frames _ ls banner) => do {
+      mapM_ putStrLn (reverse ls);
+      let moves = showInt (movesMade (tableSession t));
+      let shown = "banner " ++ yes banner ++ ", frames " ++ showInt frames;
+      putStrLn ("summary: won " ++ yes (won (tableGame t)) ++ ", moves " ++ moves ++ ", " ++ shown);
+      pure 0
+    };
+  }
+}
+
+fn playScript(sc : Script) -> IO Int {
+  let b = H.backend (scriptCues sc) H.settings;
+  let wo = G.windowOptions "solitaire" tableWidth tableHeight;
+  let o = Vk.options "solitaire-headless";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match tableAtlas {
+    Err m => do {
+      putStrLn m;
+      pure 1
+    };
+    Ok a => R.runWith su a (dealtGame (scriptGame sc)) 1 (MkTally 0 0 Nil False) note >>= report;
+  }
+}
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+fn scripted() -> IO Int do {
+  ls <- readLines Nil;
+  match readScript ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok sc => playScript sc;
+  }
+}
+
+fn chosen(xs : List String) -> IO Int {
+  match xs {
+    x :: Nil => if (x == "pixels") { Pixels.comparePixels } else { scripted };
+    _ => scripted;
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  code <- chosen xs;
+  if (code == 0) { pure () } else { exitWith code }
+}

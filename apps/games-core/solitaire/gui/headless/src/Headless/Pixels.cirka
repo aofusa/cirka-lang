@@ -1,0 +1,224 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the solitaire against the
+-- CPU's reference (22-games-2d.md §8 item 4, §12.1.1, FEAT-0338), drawn
+-- with the library's card-drawing functions and its atlas, at the scale 1
+-- with bars: an overlapped pile (two backs, a red and a black card), a
+-- dragged stack over a pile, and the text of a won game on its banner,
+-- which sticks out of the picture on both sides. For each: the comparison
+-- (every art pixel is opaque or transparent and every tint has the alpha
+-- 255, so none is blended and the tolerance is 0 everywhere), the bar
+-- pixels that are not opaque black, a few pixels picked by hand, and the
+-- hash of the reference.
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import SolitaireGui.Art;
+import SolitaireGui.Layout;
+import SolitaireGui.Table;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- Two backs at (4, 4) and (4, 8), the nine of hearts (card 34) at (4, 12)
+-- and the eight of spades (card 46) at (4, 22): a pile as the table lays
+-- it, 4 pixels a back and 10 a face.
+fn pile() -> Sc.Scene {
+  Sc.MkScene
+    (concatMap
+      laidDraws
+      [MkLaid 0 False 4 4, MkLaid 1 False 4 8, MkLaid 34 True 4 12, MkLaid 46 True 4 22])
+}
+
+-- The king of clubs (card 12) at (2, 2), and on it the queen of hearts
+-- (card 37) at (10, 20) with the jack of spades (card 49) at (10, 30).
+fn dragOver() -> Sc.Scene {
+  Sc.MkScene (concat [faceDraws 12 2 2, faceDraws 37 10 20, faceDraws 49 10 30])
+}
+
+-- The banner at (-40, 4) and the text of a won game at (-20, 12).
+fn winning() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.draw bannerPicture (0 - 40) 4 :: Font.text glyphFirst (0 - 20) 12 "You won in 76 moves!")
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Case { MkCase String Sc.Viewport Sc.Scene (List Probe); }
+
+fn caseLines(a : Sc.Atlas, c : Case, gpu : I.Picture) -> List String {
+  match c {
+    MkCase label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let checks = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: checks) (hashLine (T.render a v sc) :: Nil)
+    };
+  }
+}
+
+-- The probes, worked out by hand from the layout and the art: the window
+-- pixel of the logical pixel `(lx, ly)` is `(left + lx, top + ly)` at the
+-- scale 1.
+--
+-- The pile, 40 x 70 in 44 x 74 (the corner at (2, 2)): the back's corner
+-- texel is transparent (black below it), the next one on its top row is
+-- its edge; the `9` (its cell at (5, 14)) has ink in column 2 of row 0;
+-- the face of the nine at (20, 13) is paper; the eight's large spade (at
+-- (13, 42)) is ink in all of its row 6.
+--
+-- The drag, 48 x 80 in 50 x 82 (the corner at (1, 1)): the queen's left
+-- edge at (10, 30) lies over the king; the king's paper at (5, 30) is
+-- left of it; the `J` of the jack (its cell at (11, 32)) has ink in
+-- column 3 of row 0; the queen's small heart (at (34, 22)) is ink in all
+-- of its row 1.
+--
+-- The win, 120 x 32 in 124 x 36 (the corner at (2, 2)): the banner's top
+-- row is its gold edge, its inside dark blue; the `7` is character 11 of
+-- the text, at x = -20 + 88 = 68, with ink in column 1 of row 0.
+fn cases() -> List Case {
+  let pileView = Sc.viewport (Sc.resolution 40 70) 44 74;
+  let dragView = Sc.viewport (Sc.resolution 48 80) 50 82;
+  let winView = Sc.viewport (Sc.resolution 120 32) 124 36;
+  MkCase
+    "pile, 44x74"
+    pileView
+    pile
+    [
+      MkProbe "the back's corner, clear" 6 6,
+      MkProbe "the back's edge" 7 6,
+      MkProbe "the 9, red ink" 9 16,
+      MkProbe "the nine's paper" 22 15,
+      MkProbe "the eight's large spade, black ink" 21 50,
+      MkProbe "left bar" 1 30
+    ]
+    :: MkCase
+      "drag, 50x82"
+      dragView
+      dragOver
+      [
+        MkProbe "the queen's edge over the king" 11 31,
+        MkProbe "the king's paper" 6 31,
+        MkProbe "the J, black ink" 15 33,
+        MkProbe "the queen's small heart, red ink" 35 24,
+        MkProbe "bottom bar" 20 81
+      ]
+    :: MkCase
+      "win, 124x36"
+      winView
+      winning
+      [
+        MkProbe "the banner's edge" 2 6,
+        MkProbe "the banner's inside" 52 10,
+        MkProbe "the 7, white ink" 71 14,
+        MkProbe "right bar" 122 20
+      ]
+    :: Nil
+}
+
+-- ---- the GPU ----
+
+fn casesOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Case
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCase _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- casesOn g pa a rest;
+        pure (append (caseLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "solitaire-pixels" 124 82;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "solitaire-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match tableAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      casesOn g pa a cases
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "solitaire-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}

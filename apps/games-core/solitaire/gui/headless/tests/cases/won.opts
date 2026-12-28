@@ -1,0 +1,4 @@
+# 206 frames: about 6 s in the debug run and 100 s under valgrind, 35 s
+# of it the GPU start-up (BUG-0333). The timeout 120 gives valgrind 600 s.
+requires: vulkan
+timeout: 120

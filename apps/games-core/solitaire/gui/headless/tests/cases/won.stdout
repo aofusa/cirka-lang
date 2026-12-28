@@ -1,0 +1,77 @@
+move 1: tf 1
+move 2: tf 2
+move 3: tf 2
+move 4: tf 3
+move 5: tf 3
+move 6: tf 3
+move 7: tf 4
+move 8: tf 4
+move 9: tf 4
+move 10: tf 4
+move 11: tf 5
+move 12: tf 5
+move 13: tf 5
+move 14: tf 5
+move 15: tf 5
+move 16: tf 6
+move 17: tf 6
+move 18: tf 6
+move 19: tf 6
+move 20: tf 6
+move 21: tf 6
+move 22: tf 7
+move 23: tf 7
+move 24: tf 7
+move 25: tf 7
+move 26: tf 7
+move 27: tf 7
+move 28: tf 7
+move 29: draw
+move 30: wf
+move 31: draw
+move 32: wf
+move 33: draw
+move 34: wf
+move 35: draw
+move 36: wf
+move 37: draw
+move 38: wf
+move 39: draw
+move 40: wf
+move 41: draw
+move 42: wf
+move 43: draw
+move 44: wf
+move 45: draw
+move 46: wf
+move 47: draw
+move 48: wf
+move 49: draw
+move 50: wf
+move 51: draw
+move 52: wf
+move 53: draw
+move 54: wf
+move 55: draw
+move 56: wf
+move 57: draw
+move 58: wf
+move 59: draw
+move 60: wf
+move 61: draw
+move 62: wf
+move 63: draw
+move 64: wf
+move 65: draw
+move 66: wf
+move 67: draw
+move 68: wf
+move 69: draw
+move 70: wf
+move 71: draw
+move 72: wf
+move 73: draw
+move 74: wf
+move 75: draw
+move 76: wf
+summary: won yes, moves 76, banner yes, frames 206

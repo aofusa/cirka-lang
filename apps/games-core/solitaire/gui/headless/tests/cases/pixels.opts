@@ -1,0 +1,6 @@
+# The three scenes (pixels x draws about 33 000, 49 000 and 94 000): about
+# 5 s in the debug run, 90 s under valgrind (35 s of GPU start-up,
+# BUG-0333). The hashes come from a Python model of the rules of
+# 22-games-2d.md §8 and §12.1.1, not from a run.
+requires: vulkan
+timeout: 120

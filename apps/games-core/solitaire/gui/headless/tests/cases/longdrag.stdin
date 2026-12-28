@@ -1,0 +1,7 @@
+# A long run (22-games-2d.md §8 item 5): on the deal of seed 1, 5C (pile 1)
+# is held and moved back and forth for 9998 frames, then dropped on 6D
+# (pile 3). Frames: the press 1, the moves 2 to 9999, the release 10000,
+# the close 10001.
+press 28 80
+repeat 4999 move 200 200; move 28 80
+release 116 150

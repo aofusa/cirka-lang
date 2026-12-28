@@ -1,0 +1,12 @@
+refused: Those cards do not fit on that pile.
+refused: Cards cannot go there.
+refused: That card does not fit on a foundation.
+refused: Cards cannot go there.
+move 1: draw
+refused: That card does not fit on that pile.
+move 2: tf 2
+move 3: tt 1 3 1
+refused: Only one card goes there.
+refused: Cards cannot go there.
+refused: That card does not fit on that pile.
+summary: won no, moves 3, banner no, frames 41

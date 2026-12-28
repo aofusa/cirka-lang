@@ -1,0 +1,3 @@
+# A wrong script: the message and the exit code 2, no window.
+press 10 10
+bogus 3 4

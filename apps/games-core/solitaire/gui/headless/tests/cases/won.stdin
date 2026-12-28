@@ -1,0 +1,83 @@
+# The CUI's fixed deck of won.stdin and its 76 moves as mouse input
+# (22-games-2d.md §12.1.1): each `tf N` drags the top card of pile N
+# (its corner at x = 12 + 44 (N - 1), y = 60 + 4 d with d face-down
+# cards under it) to the first foundation at (160, 30); each `draw` is
+# a click on the stock at (28, 30); each `wf` drags the waste's top
+# card (at (56, 8), draw 1) from (72, 30) to (160, 30).
+deck AC 3C 2C 6C 5C 4C TC 9C 8C 7C 2D AD KC QC JC 8D 7D 6D 5D 4D 3D 2H AH KD QD JD TD 9D 3H 4H 5H 6H 7H 8H 9H TH JH QH KH AS 2S 3S 4S 5S 6S 7S 8S 9S TS JS QS KS
+drag 28 80 160 30
+drag 72 84 160 30
+drag 72 80 160 30
+drag 116 88 160 30
+drag 116 84 160 30
+drag 116 80 160 30
+drag 160 92 160 30
+drag 160 88 160 30
+drag 160 84 160 30
+drag 160 80 160 30
+drag 204 96 160 30
+drag 204 92 160 30
+drag 204 88 160 30
+drag 204 84 160 30
+drag 204 80 160 30
+drag 248 100 160 30
+drag 248 96 160 30
+drag 248 92 160 30
+drag 248 88 160 30
+drag 248 84 160 30
+drag 248 80 160 30
+drag 292 104 160 30
+drag 292 100 160 30
+drag 292 96 160 30
+drag 292 92 160 30
+drag 292 88 160 30
+drag 292 84 160 30
+drag 292 80 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
+click 28 30
+drag 72 30 160 30
