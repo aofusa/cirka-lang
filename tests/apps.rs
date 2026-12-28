@@ -16,22 +16,24 @@
 //! layer in either run. An app whose `tests/build.opts` says `link: no` is
 //! built to LLVM IR and verified, not linked, and has no cases.
 //!
-//! Every check and every case is one entry of the suite `apps` or `apps-gui`
-//! (see below), so a failure names `<project>#fmt`, `<project>#lint`, `<project>#test`,
+//! Every check and every case is one entry of the suite `apps`, `apps-gui-1`
+//! or `apps-gui-2` (see below), so a failure names `<project>#fmt`, `<project>#lint`, `<project>#test`,
 //! `<project>#build`, `<project>#cases` or `<project>/<case>`.
 //! `CIRKA_BLESS=1` writes the expected files from the run (never for a
 //! leak) and formats the sources.
 //!
-//! The projects are split in two test functions, so that CI runs them in
-//! two shards (FEAT-0339, 10-testing.md §6): `apps_gui` (the suite
-//! `apps-gui`) takes the projects of a game's GUI, `apps/games-core/<game>/gui`
-//! and everything under it (`is_game_gui`); `apps` takes every other
-//! project, so a new project that is not a game's GUI lands there. Each
-//! checks that it found the projects it must (`REQUIRED_*`): neither passes
-//! on an empty set. Only the summary and the `memcheck` lines carry the
-//! suite name of the function; the `[apps-time]` and `[apps-tests]` lines
-//! (and the work and failure directories) keep `apps`, since the project's
-//! path in them says which half it belongs to.
+//! The projects are split in three test functions, so that CI runs them in
+//! three shards (FEAT-0339, FEAT-0341, 10-testing.md §6): `apps_gui_1` and
+//! `apps_gui_2` (the suites `apps-gui-1` and `apps-gui-2`) take the projects
+//! of a game's GUI, `apps/games-core/<game>/gui` and everything under it
+//! (`is_game_gui`); the table `GUI_SHARDS` says which of the two takes a game
+//! (a GUI project of a game that is not in the table fails both). `apps`
+//! takes every other project, so a new project that is not a game's GUI lands
+//! there. Each checks that it found the projects it must (`REQUIRED_*`):
+//! none passes on an empty set. Only the summary and the `memcheck` lines
+//! carry the suite name of the function; the `[apps-time]` and `[apps-tests]`
+//! lines (and the work and failure directories) keep `apps`, since the
+//! project's path in them says which half it belongs to.
 //!
 //! The apps use POSIX calls: on a system other than Linux the tests skip,
 //! with a line that says why. `apps_harness_*` test the harness itself on
@@ -50,11 +52,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SUITE: &str = "apps";
-/// The suite name of `apps_gui` (the summary line and the memcheck lines).
-const SUITE_GUI: &str = "apps-gui";
-/// What `apps_gui` must find (an empty or wrong set fails): the GUI
-/// projects of the solitaire, the chess and the shooter (its `gui/sdl`
-/// came with FEAT-0340's U3c).
+/// The shard (1 or 2: the function `apps_gui_<n>`) of each game's GUI
+/// projects, the only place that decides it (FEAT-0341's U4-s). A GUI project
+/// of a game that is not here fails both functions: add the game, by the
+/// valgrind time of its cases, so that neither shard passes about 1000 s.
+const GUI_SHARDS: [(&str, usize); 3] = [("chess", 1), ("shooter", 2), ("solitaire", 2)];
+/// The number of the GUI shards: the shards of `GUI_SHARDS` are 1 to this.
+const GUI_SHARD_COUNT: usize = 2;
+/// What the GUI functions must find together (an empty or wrong set fails;
+/// each function requires the entries of its games): the GUI projects of the
+/// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
+/// U3c).
 const REQUIRED_GUI: [&str; 9] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
@@ -175,22 +183,80 @@ fn all_projects() -> Vec<Project> {
 
 /// Whether the project at `label` (a path from the repository, with `/`) is
 /// a game's GUI: `apps/games-core/<game>/gui`, or a project under it
-/// (`gui/headless`, `gui/sdl`). The one rule of the split: `apps_gui` takes
-/// these projects and `apps` takes the others.
-fn is_game_gui(label: &str) -> bool {
+/// (`gui/headless`, `gui/sdl`): the game, or `None` for any other project.
+/// The one rule of the split: the GUI functions take the projects that have a
+/// game and `apps` takes the others.
+fn game_of(label: &str) -> Option<&str> {
     let mut parts = label.split('/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("apps"), Some("games-core"), Some(game), Some("gui")) if !game.is_empty()
-    )
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("apps"), Some("games-core"), Some(game), Some("gui")) if !game.is_empty() => {
+            Some(game)
+        }
+        _ => None,
+    }
 }
 
-/// The projects of one half of the split: the GUI projects of the games
-/// (`gui`) or all the others.
-fn half_of(all: Vec<Project>, gui: bool) -> Vec<Project> {
-    all.into_iter()
-        .filter(|p| is_game_gui(&p.label) == gui)
+/// Whether the project at `label` is a game's GUI (see `game_of`).
+fn is_game_gui(label: &str) -> bool {
+    game_of(label).is_some()
+}
+
+/// The shard of a game's GUI projects, from `GUI_SHARDS`.
+fn gui_shard_of(game: &str) -> Option<usize> {
+    GUI_SHARDS.iter().find(|(g, _)| *g == game).map(|(_, n)| *n)
+}
+
+/// The suite name of the GUI function `apps_gui_<shard>` (the summary line
+/// and the memcheck lines).
+fn gui_suite(shard: usize) -> String {
+    format!("apps-gui-{shard}")
+}
+
+/// The entries of `REQUIRED_GUI` that the GUI function `shard` must find:
+/// those of its games.
+fn required_gui_of(shard: usize) -> Vec<&'static str> {
+    REQUIRED_GUI
+        .iter()
+        .copied()
+        .filter(|l| game_of(l).and_then(gui_shard_of) == Some(shard))
         .collect()
+}
+
+/// One part of the split: the GUI projects of the games of one shard, or all
+/// the other projects.
+#[derive(Clone, Copy, Debug)]
+enum Half {
+    Gui(usize),
+    Rest,
+}
+
+/// The projects of one part of the split. A GUI project of a game that is not
+/// in `GUI_SHARDS` is an error for every GUI shard (never a default).
+fn half_of(all: Vec<Project>, half: Half) -> Result<Vec<Project>, String> {
+    let mut out = Vec::new();
+    for p in all {
+        let Some(game) = game_of(&p.label) else {
+            if matches!(half, Half::Rest) {
+                out.push(p);
+            }
+            continue;
+        };
+        let Half::Gui(n) = half else {
+            continue;
+        };
+        match gui_shard_of(game) {
+            Some(s) if s == n => out.push(p),
+            Some(_) => {}
+            None => {
+                return Err(format!(
+                    "[{}] the GUI project {} is of the game `{game}`, which is not in GUI_SHARDS of tests/apps.rs: add the game to GUI_SHARDS",
+                    gui_suite(n),
+                    p.label
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Fails (with the missing labels) unless `found` holds every label of
@@ -1826,16 +1892,19 @@ fn on_linux(what: &str) -> bool {
     false
 }
 
-/// One half of the split: fmt, lint, `cirka test`, the build and the cases
+/// One part of the split: fmt, lint, `cirka test`, the build and the cases
 /// of its projects (`CIRKA_BLESS=1` writes the expected files). With the
 /// projects of `apps/` and `selfhost/` found by `all_projects`, there is no
 /// "no project yet" case any more: an empty half fails `require_labels`.
-fn check_half(suite: &str, gui: bool, required: &[&str], what: &str) {
+fn check_half(suite: &str, half: Half, required: &[&str], what: &str) {
     cirka_testkit::init();
     if !on_linux(what) {
         return;
     }
-    let projects = half_of(all_projects(), gui);
+    let projects = match half_of(all_projects(), half) {
+        Ok(ps) => ps,
+        Err(e) => panic!("{e}"),
+    };
     let labels: Vec<&str> = projects.iter().map(|p| p.label.as_str()).collect();
     if let Err(e) = require_labels(suite, &labels, required) {
         panic!("{e}");
@@ -1846,17 +1915,33 @@ fn check_half(suite: &str, gui: bool, required: &[&str], what: &str) {
     run_projects(suite, &projects, bless());
 }
 
-/// The projects of the games' GUIs (`apps/games-core/<game>/gui` and under
-/// it): about half of the time of the whole suite, so a shard of its own.
+/// The projects of the GUIs (`apps/games-core/<game>/gui` and under it) of
+/// the games that `GUI_SHARDS` gives to the shard 1: a shard of its own.
 #[test]
-fn apps_gui() {
-    check_half(SUITE_GUI, true, &REQUIRED_GUI, "apps_gui");
+fn apps_gui_1() {
+    check_half(
+        &gui_suite(1),
+        Half::Gui(1),
+        &required_gui_of(1),
+        "apps_gui_1",
+    );
+}
+
+/// The same for the games of the shard 2.
+#[test]
+fn apps_gui_2() {
+    check_half(
+        &gui_suite(2),
+        Half::Gui(2),
+        &required_gui_of(2),
+        "apps_gui_2",
+    );
 }
 
 /// Every other project of `apps/` and `selfhost/`.
 #[test]
 fn apps() {
-    check_half(SUITE, false, &REQUIRED_REST, "apps");
+    check_half(SUITE, Half::Rest, &REQUIRED_REST, "apps");
 }
 
 // ---------------------------------------------------------------------
@@ -1966,6 +2051,7 @@ fn apps_harness_units() {
         "apps/games-core/chess/cui",
         "apps/games-core/chess/gui",
         "apps/games-core/chess/gui/sdl",
+        "apps/games-core/solitaire/gui",
         "selfhost",
     ]
     .iter()
@@ -1975,45 +2061,120 @@ fn apps_harness_units() {
     })
     .collect();
     let labels = |ps: &[Project]| -> Vec<String> { ps.iter().map(|p| p.label.clone()).collect() };
-    let gui = half_of(sample.clone(), true);
-    let rest = half_of(sample.clone(), false);
+    let gui1 = half_of(sample.clone(), Half::Gui(1)).unwrap();
+    let gui2 = half_of(sample.clone(), Half::Gui(2)).unwrap();
+    let rest = half_of(sample.clone(), Half::Rest).unwrap();
     assert_eq!(
-        labels(&gui),
+        labels(&gui1),
         ["apps/games-core/chess/gui", "apps/games-core/chess/gui/sdl"]
     );
-    // Every project is in exactly one half.
-    assert_eq!(gui.len() + rest.len(), sample.len());
-    assert!(rest.iter().all(|p| !gui.iter().any(|g| g.label == p.label)));
-    // A half that found nothing, or the other half's projects, fails.
-    let gui_labels: Vec<&str> = gui.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels(&gui2), ["apps/games-core/solitaire/gui"]);
+    // Every project is in exactly one part.
+    assert_eq!(gui1.len() + gui2.len() + rest.len(), sample.len());
+    assert!(
+        rest.iter()
+            .all(|p| { !gui1.iter().chain(&gui2).any(|g| g.label == p.label) })
+    );
+    // A part that found nothing, or the other parts' projects, fails.
+    let gui1_labels: Vec<&str> = gui1.iter().map(|p| p.label.as_str()).collect();
     let rest_labels: Vec<&str> = rest.iter().map(|p| p.label.as_str()).collect();
-    assert!(require_labels("apps-gui", &[], &REQUIRED_GUI).is_err());
+    let req1 = required_gui_of(1);
+    assert!(require_labels("apps-gui-1", &[], &req1).is_err());
     assert!(require_labels("apps", &[], &REQUIRED_REST).is_err());
-    assert!(require_labels("apps-gui", &rest_labels, &REQUIRED_GUI).is_err());
-    assert!(require_labels("apps", &gui_labels, &REQUIRED_REST).is_err());
-    // The sample has the chess's GUI only: the solitaire's is missing.
-    let err = require_labels("apps-gui", &gui_labels, &REQUIRED_GUI).unwrap_err();
+    assert!(require_labels("apps-gui-1", &rest_labels, &req1).is_err());
+    assert!(require_labels("apps", &gui1_labels, &REQUIRED_REST).is_err());
+    // The sample has the chess's `gui` and `gui/sdl` only: the rest of the
+    // chess's GUI projects is missing.
+    let err = require_labels("apps-gui-1", &gui1_labels, &req1).unwrap_err();
     assert!(
-        err.starts_with("[apps-gui] found 2 projects, but not "),
+        err.starts_with("[apps-gui-1] found 2 projects, but not "),
         "{err}"
     );
-    assert!(
-        err.contains("apps/games-core/solitaire/gui/headless"),
-        "{err}"
-    );
+    assert!(err.contains("apps/games-core/chess/gui/headless"), "{err}");
     assert!(!err.contains("apps/games-core/chess/gui/sdl"), "{err}");
     assert!(require_labels("apps", &rest_labels, &REQUIRED_REST).is_ok());
-    // The real repository: both halves find what they must, together they
-    // are all the projects, and neither holds a project of the other.
+
+    // The table of the games: every required GUI project is of a game of the
+    // table, every game of the table has a required project, and each shard
+    // has a game and no more than `GUI_SHARD_COUNT` shards exist.
+    for l in REQUIRED_GUI {
+        let game = game_of(l).unwrap_or_else(|| panic!("{l} is not a game's GUI"));
+        assert!(
+            gui_shard_of(game).is_some(),
+            "{l}: {game} is not in GUI_SHARDS"
+        );
+    }
+    for (game, shard) in GUI_SHARDS {
+        assert!(
+            REQUIRED_GUI.iter().any(|l| game_of(l) == Some(game)),
+            "{game} has no entry of REQUIRED_GUI"
+        );
+        assert!((1..=GUI_SHARD_COUNT).contains(&shard), "{game}: {shard}");
+        assert_eq!(
+            GUI_SHARDS.iter().filter(|(g, _)| *g == game).count(),
+            1,
+            "{game} is twice in GUI_SHARDS"
+        );
+    }
+    for n in 1..=GUI_SHARD_COUNT {
+        assert!(
+            GUI_SHARDS.iter().any(|(_, s)| *s == n),
+            "no game in shard {n}"
+        );
+        assert!(!required_gui_of(n).is_empty(), "shard {n} requires nothing");
+    }
+    // Each required project goes to exactly one shard.
+    let required: usize = (1..=GUI_SHARD_COUNT)
+        .map(|n| required_gui_of(n).len())
+        .sum();
+    assert_eq!(required, REQUIRED_GUI.len());
+    // The assignment of a few labels (a game's `gui`, `gui/headless`,
+    // `gui/sdl`).
+    for (label, shard) in [
+        ("apps/games-core/chess/gui", 1),
+        ("apps/games-core/chess/gui/headless", 1),
+        ("apps/games-core/chess/gui/sdl", 1),
+        ("apps/games-core/shooter/gui", 2),
+        ("apps/games-core/shooter/gui/headless", 2),
+        ("apps/games-core/solitaire/gui/sdl", 2),
+    ] {
+        let game = game_of(label).unwrap();
+        assert_eq!(gui_shard_of(game), Some(shard), "{label}");
+        assert!(required_gui_of(shard).contains(&label), "{label}");
+        assert!(!required_gui_of(3 - shard).contains(&label), "{label}");
+    }
+    assert_eq!(game_of("apps/games-core/chess/gui/sdl"), Some("chess"));
+    assert_eq!(game_of("apps/games-core/chess/cui"), None);
+    assert_eq!(gui_shard_of("nogame"), None);
+    // A GUI project of a game that is not in the table is an error for both
+    // GUI shards (naming the project and the table), and not for `apps`.
+    let unknown = vec![Project {
+        dir: PathBuf::from("apps/games-core/nogame/gui"),
+        label: "apps/games-core/nogame/gui".to_string(),
+    }];
+    for n in 1..=GUI_SHARD_COUNT {
+        let err = half_of(unknown.clone(), Half::Gui(n)).unwrap_err();
+        assert!(err.starts_with(&format!("[apps-gui-{n}] ")), "{err}");
+        assert!(err.contains("apps/games-core/nogame/gui"), "{err}");
+        assert!(err.contains("GUI_SHARDS"), "{err}");
+    }
+    assert!(half_of(unknown, Half::Rest).unwrap().is_empty());
+    // The real repository: every part finds what it must, together they are
+    // all the projects, and none holds a project of another.
     let all = all_projects();
     let n = all.len();
-    let (g, r) = (half_of(all.clone(), true), half_of(all, false));
-    assert_eq!(g.len() + r.len(), n);
-    let g: Vec<&str> = g.iter().map(|p| p.label.as_str()).collect();
+    let g1 = half_of(all.clone(), Half::Gui(1)).unwrap();
+    let g2 = half_of(all.clone(), Half::Gui(2)).unwrap();
+    let r = half_of(all, Half::Rest).unwrap();
+    assert_eq!(g1.len() + g2.len() + r.len(), n);
+    let g1: Vec<&str> = g1.iter().map(|p| p.label.as_str()).collect();
+    let g2: Vec<&str> = g2.iter().map(|p| p.label.as_str()).collect();
     let r: Vec<&str> = r.iter().map(|p| p.label.as_str()).collect();
-    require_labels("apps-gui", &g, &REQUIRED_GUI).unwrap();
+    require_labels("apps-gui-1", &g1, &required_gui_of(1)).unwrap();
+    require_labels("apps-gui-2", &g2, &required_gui_of(2)).unwrap();
     require_labels("apps", &r, &REQUIRED_REST).unwrap();
-    assert!(g.iter().all(|l| is_game_gui(l)));
+    assert!(g1.iter().chain(&g2).all(|l| is_game_gui(l)));
+    assert!(g1.iter().all(|l| !g2.contains(l)));
     assert!(r.iter().all(|l| !is_game_gui(l)));
 
     assert_eq!(parse_args_file(""), Vec::<String>::new());
