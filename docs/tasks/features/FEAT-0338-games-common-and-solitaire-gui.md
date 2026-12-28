@@ -25,10 +25,10 @@
 
 ### U1b: ベンチ・クロスビルド・最初の Mac の確認・BUG-0334
 
-- [ ] スプライトの数のベンチ (画面なし、2000 個と 5000 個、1 フレームあたりの CPU の時間)。結果を 22 と FEAT-0342 に記録する
-- [ ] クロスビルドの一覧にゲームを足し、Windows の PE の取り込みの表 (`SDL3.dll`・`vulkan-1.dll` と記号) を CI で静的に確かめる
+- [x] スプライトの数のベンチ (画面なし、2000 個と 5000 個、1 フレームあたりの CPU の時間)。結果を 22 と FEAT-0342 に記録する
+- [x] クロスビルドの一覧にゲームを足し、Windows の PE の取り込みの表 (`SDL3.dll`・`vulkan-1.dll` と記号) を CI で静的に確かめる
 - [ ] 最初の Mac の確認: ソリティアを本物の窓で動かす (`scripts/remote.sh`、作業ディレクトリの中だけ)。人のいない形 (180 フレームを描いて、最後の絵を PNG に書いて自分で閉じる。22 §10)
-- [ ] BUG-0334: `bench/tailcc-xargs/` のプログラム A〜D を、確認を先にしてから測り、結果を記録する (BUG-0334 の「測るもの」)
+- [x] BUG-0334: `bench/tailcc-xargs/` のプログラム A〜D を、確認を先にしてから測り、結果を記録する (BUG-0334 の「測るもの」)
 
 ## 受け入れ条件
 
@@ -53,11 +53,11 @@
 
 ### U1b
 
-- [ ] スプライトの数のベンチの値が記録されている (2000・5000 個)
-- [ ] Windows 向けのビルドと PE の取り込みの表の確認が CI で通る (Windows の窓は未確認)
+- [x] スプライトの数のベンチの値が記録されている (2000・5000 個)
+- [x] Windows 向けのビルドと PE の取り込みの表の確認が CI で通る (Windows の窓は未確認)
 - [ ] Windows (22 §10 の 1〜3): コアと再生の app の出力が Linux と同じ (該当するもの)、GUI の実行ファイルが Windows 向けに作れて PE の取り込みの表が想定どおり、同じ GUI のコードが Linux の画面なしで動く。窓は未確認と報告する
 - [ ] Mac の実機でソリティアが動き (作れる・窓を開く・180 フレームを描く・読み戻した絵が画面なしの参照と合う)、結論をチケットに書く。窓が画面に見えたか・マウスで遊べるかは確かめない (22 §10)
-- [ ] BUG-0334 が、A・B・D の熱い部分の `@cirka.xargs` の使用の確認つきで測られ、結果が記録されている (閉じるか、直す案を別のチケットにする)
+- [x] BUG-0334 が、A・B・D の熱い部分の `@cirka.xargs` の使用の確認つきで測られ、結果が記録されている (閉じるか、直す案を別のチケットにする)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
@@ -99,4 +99,6 @@
   - **この確認が示すこと**: ソリティアが本物の Mac で作れ、窓を開き、180 フレームを描き、読み戻した絵が正しい (参照と比べる)。**示さないこと**: 窓が本当に画面に見えていたか (絵は描画の的から読む)、マウスで遊べるか。人が遊ぶのは任意のまま (22 §10) で、完了の条件ではない。U8 の 7 本も同じ形。
   - **試験** (期待の出力は規則から手で書いた): `tests/cirkalang/run/v010/game_run_limit` (上限・最後の PNG・環境の読み。`requires: vulkan`)、apps の `solitaire-headless` のケース `reference`・`reference-unwritable`・`reference-usage`・`reference-baddraw`・`framelimit`・`badframes`、`solitaire-gui` の `#test` (`SolitaireGui.Args`)、`tests/cross_build.rs` の静的な検査と偽の Mac の試験 (`the_macos_smoke_script_runs_the_solitaire_unattended_and_plays_only_when_named`)。
   - **IR の門**: `Game.Run` を取り込む既存のプログラム (`game_run`・`game_test`・`game_pixels`・`bench/sprites`・ソリティアの 2 つの app) の IR は変わりうる。取り込まないものは変わらない。整形 (`cirka fmt`) は手で書いたので、CI の bless の結果を確かめる。
+- 2026-12-28: U1b の第 1 部 (ベンチ・クロスの一覧)・第 2 部 (BUG-0334 のプログラム) と BUG-0335 を main に入れた (80ab5e0a。全体の実行 52280359725、IR の門 52274400280)。初めの全体の実行 (52271405962、8ad8864f) は、unit の `lint_sweep` が `bench/sprites/main.cirka` の 1 つの式だけの `do` (W1408) で落ちたので、直して流し直した。スプライトのベンチ (52268170302) の値と IR での確かめは、22 §8 の 9 と FEAT-0342 に書いた。Windows の PE の取り込みの表は、52271405962 の cross (windows) で、`solitaire_sdl.exe` が 3 つの DLL (`vulkan-1.dll`・`SDL3.dll`・`KERNEL32.dll`)、C ランタイムの DLL なし、`vulkan-1.dll` の関数 91 で通った (22 §10 の 2)。
+- 2026-12-28: BUG-0334 を Mac の実機で測った。A と B に、揺れを超える遅れは見つからなかった (3 % の遅れがないことを示したのではない)。BUG-0334 を閉じ、16-performance.md §4.3 と 22 §9.1 に書いた。残りは、最初の Mac の確認 (U1b-3、窓のソリティアを人なしで動かす) と、Windows の 22 §10 の 1 (試験の実行ファイルで、コアの app を動かす)。
 - 2026-12-28: U1b-4 (ゲームの CUI app を Windows の試験の一覧に入れる。22 §10 の 1)。`build-win-tests.sh` が `apps/games-core/*/cui` を `bin/<ゲーム>_cui.exe` に作り、`win-cui-manifest.sh` が各ケースをマニフェストの 1 行にする。release と debug の 2 回作る (漏れの報告は debug だけ)。担当はビルドも実行もしていない。チェックボックスは付けない (`ci-cross: windows-tests` と Windows の実行の後に付ける)。
