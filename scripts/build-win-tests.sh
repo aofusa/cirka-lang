@@ -31,6 +31,17 @@
 #                           code, stdin file, arguments (space separated);
 #                           `-` for none. Paths are relative to OUT. Lines
 #                           starting with `#` are comments
+#   bin/<game>_cui.exe      the CUI app of each game under apps/games-core/*/cui
+#                           (solitaire, chess, dungeon, mahjong today; found,
+#                           not listed here), built with the release runtime
+#                           (FEAT-0338, 22-games-2d.md section 10, item 1: the
+#                           rules and the state print the same output on
+#                           Windows as on Linux). Each case of the app's
+#                           tests/cases/ is one manifest line, `<game>_cui-<case>`,
+#                           written by scripts/win-cui-manifest.sh (its header
+#                           says how a case becomes a line, which cases are
+#                           left out with a `# skipped` comment, and what
+#                           Windows does not compare: a case's .stderr)
 #   gui/<name>.exe          the SDL3 samples of tests/cirkalang/gui/
 #                           (gui_triangle, gui_input_echo, gui_audio_tone;
 #                           FEAT-0335, 21-gui-input-audio.md §8.2) and
@@ -48,7 +59,9 @@
 #                           `_Static_assert`s check the numbers the library
 #                           uses), and a failure fails the script
 #
-# The programs get no arguments, as in the run harness; the runner sets
+# The programs of the smoke list get no arguments, as in the run harness; a
+# CUI app's cases have the arguments of their .args, which must not hold a
+# space (scripts/win-cui-manifest.sh fails the build on one); the runner sets
 # CIRKA_LEAK_CHECK=1 and CIRKA_STATS=1 as the harness does. A program that
 # fails to build is reported, the others are still built, and the script
 # then fails.
@@ -184,6 +197,29 @@ echo "==> gui/$game: $cirka ${args[*]} $game_dir"
 "$cirka" "${args[@]}" "$game_dir" || failed+=("gui/$game")
 cp "$SDL3_DIR/lib/x64/SDL3.dll" "$gui/SDL3.dll"
 
+# The CUI app of each game (FEAT-0338, 22-games-2d.md section 10, item 1):
+# every project apps/games-core/*/cui, as bin/<game>_cui.exe with the release
+# runtime, and the manifest line of each of its cases. The games are found,
+# not listed: a new game's CUI app is built by being there.
+cui=0
+for game_dir in apps/games-core/*/cui; do
+    [ -f "$game_dir/cirka.toml" ] || continue
+    game=$(basename "$(dirname "$game_dir")")_cui
+    cui=$((cui + 1))
+    args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
+        -o "$out/bin/$game.exe")
+    echo "==> $game: $cirka ${args[*]} $game_dir"
+    if "$cirka" "${args[@]}" "$game_dir"; then
+        bash scripts/win-cui-manifest.sh "$game" "$game_dir/tests/cases" "$out" || failed+=("$game cases")
+    else
+        failed+=("$game")
+    fi
+done
+if [ "$cui" = 0 ]; then
+    echo "build-win-tests: no apps/games-core/*/cui project" >&2
+    failed+=("cui apps")
+fi
+
 # The unit tests of the runtime, built as Windows executables with the
 # image's +crt-static (`--message-format=json` gives their paths). Each is
 # run with `--test-threads=1` (the tests that use descriptors take a lock,
@@ -205,7 +241,7 @@ done < <(grep '"reason":"compiler-artifact"' "$work/rt-tests.json" | grep '"test
     sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
 rm -rf "$work"
 
-echo "==> $out: $programs programs, $units runtime test executables"
+echo "==> $out: $programs programs, $cui CUI apps, $units runtime test executables"
 if [ "$units" = 0 ]; then
     echo "build-win-tests: no test executable of cirka-runtime in cargo's output" >&2
     failed+=("cirka-runtime tests")
