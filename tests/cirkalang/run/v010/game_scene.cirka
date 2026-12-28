@@ -220,10 +220,10 @@ fn main() -> IO () do {
   -- (12 / 16, 4 / 8) to (16 / 16, 6 / 8).
   -- Picture 0 at (-10, 0), (-17, 1) to (-9, 9), and at (-4, 0), (-5, 1)
   -- to (3, 9): nothing is inside the picture, no sprite.
-  mapM_ putStrLn (spriteLinesIn (atlasWith rects) (Sc.viewport res 70 50) clipped);
+  mapM_ putStrLn (spriteLinesIn (atlasWith rects) v clipped);
   -- In the 20x10 window (k = 1, corner (-6, -7)) the picture is larger than
   -- the window: picture 0 at (0, 0) is inside the picture and not cut,
   -- (-6, -7), 4x4, uv (0, 0) to (4 / 16, 4 / 8) (the window's edges cut it
   -- when it is drawn).
-  mapM_ putStrLn (spriteLinesIn (atlasWith rects) (Sc.viewport res 20 10) (Sc.MkScene (Sc.draw 0 0 0 :: Nil)))
+  mapM_ putStrLn (spriteLinesIn (atlasWith rects) small (Sc.MkScene (Sc.draw 0 0 0 :: Nil)))
 }

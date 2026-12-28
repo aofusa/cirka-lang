@@ -165,7 +165,9 @@ private fn logical(v : Sc.Viewport, seen : Maybe (Float, Float)) -> Maybe (Int, 
 -- becomes one move to the later position with the two motions added (the
 -- input reads only where the pointer ends up), so a long run of rounds
 -- without a frame keeps one move, not every move.
-fn carry(kept : List G.Event, es : List G.Event) -> List G.Event { reverse (foldl pushEvent (reverse kept) es) }
+fn carry(kept : List G.Event, es : List G.Event) -> List G.Event {
+  reverse (foldl pushEvent (reverse kept) es)
+}
 
 -- `rev` has the events so far, the last first.
 private fn pushEvent(rev : List G.Event, e : G.Event) -> List G.Event {

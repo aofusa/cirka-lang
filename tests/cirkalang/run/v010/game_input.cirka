@@ -53,15 +53,21 @@ fn summary(label : String, i : In.Input) -> String {
   label ++ ": " ++ flags ++ cancel ++ at
 }
 
+-- Two numbers with a space between them.
+fn twoFloats(a : Float, b : Float) -> String { showFloat a ++ " " ++ showFloat b }
+
 -- The mouse events that `carry` keeps.
 fn eventText(e : G.Event) -> String {
   match e {
-    G.MouseMove x y dx dy => "move " ++ showFloat x ++ " " ++ showFloat y ++ " by " ++ showFloat dx ++ " " ++ showFloat dy;
-    G.MouseDown b x y => "down " ++ showInt b ++ " " ++ showFloat x ++ " " ++ showFloat y;
-    G.MouseUp b x y => "up " ++ showInt b ++ " " ++ showFloat x ++ " " ++ showFloat y;
+    G.MouseMove x y dx dy => "move " ++ twoFloats x y ++ " by " ++ twoFloats dx dy;
+    G.MouseDown b x y => "down " ++ showInt b ++ " " ++ twoFloats x y;
+    G.MouseUp b x y => "up " ++ showInt b ++ " " ++ twoFloats x y;
     _ => "other";
   }
 }
+
+-- A move of the pointer to (x, y) by (dx, dy).
+fn moveBy(x : Float, y : Float, dx : Float, dy : Float) -> G.Event { G.MouseMove x y dx dy }
 
 fn down(x : Float, y : Float) -> G.Event { G.MouseDown G.buttonLeft x y }
 
@@ -143,16 +149,16 @@ fn main() -> IO () do {
   -- motions added; the other events are kept.
   -- Moves to (5, 5) by (1, 0) and to (7, 5) by (2, 0) become one to (7, 5)
   -- by (3, 0); the press follows.
-  let c1 = In.carry Nil (G.MouseMove 5.0 5.0 1.0 0.0 :: G.MouseMove 7.0 5.0 2.0 0.0 :: down 7.0 5.0 :: Nil);
+  let c1 = In.carry Nil (moveBy 5.0 5.0 1.0 0.0 :: moveBy 7.0 5.0 2.0 0.0 :: down 7.0 5.0 :: Nil);
   putStrLn ("carried 1: " ++ joined (map eventText c1));
   -- After the press a move starts again: (9, 6) by (2, 1) and (11, 8) by
   -- (2, 2) become (11, 8) by (4, 3); then the release and a move to
   -- (12, 8) by (1, 0).
-  let more = G.MouseMove 9.0 6.0 2.0 1.0 :: G.MouseMove 11.0 8.0 2.0 2.0 :: up 11.0 8.0 :: G.MouseMove 12.0 8.0 1.0 0.0 :: Nil;
-  let c2 = In.carry c1 more;
+  let more = moveBy 9.0 6.0 2.0 1.0 :: moveBy 11.0 8.0 2.0 2.0 :: up 11.0 8.0 :: Nil;
+  let c2 = In.carry c1 (append more (moveBy 12.0 8.0 1.0 0.0 :: Nil));
   putStrLn ("carried 2: " ++ joined (map eventText c2));
   -- A move in the next round joins the last move kept: (13, 9) by (2, 1).
-  let c3 = In.carry c2 (G.MouseMove 13.0 9.0 1.0 1.0 :: Nil);
+  let c3 = In.carry c2 (moveBy 13.0 9.0 1.0 1.0 :: Nil);
   putStrLn ("carried 3: " ++ joined (map eventText c3));
   -- A frame reading them sees the press at (7, 5), (2, 2), the release at
   -- (11, 8), (4, 3), and the pointer at (13, 9), (5, 4): what it would see
