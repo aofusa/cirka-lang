@@ -88,7 +88,7 @@ fn packAtlas(w : Int, pics : List I.Picture) -> Result String Sc.Atlas {
         Just n => Err (tooWideText n w);
         Nothing => packed w pics (rectsOf (foldl (place w) (MkShelf 0 0 0 Nil) pics));
       };
-    };
+    }
   }
 }
 
@@ -129,7 +129,7 @@ private fn packed(w : Int, pics : List I.Picture, rs : List Sc.Rect) -> Result S
   let h = foldl (\m, r => max m (bottomOf r)) 0 rs;
   let items = pairs rs pics;
   let ws = concatMap (\y => rowFrom 0 w y (filter (covers y) items)) (range 0 (h - 1));
-  I.pictureFrom w h ws >>= (\pic => Sc.atlas pic rs)
+  I.pictureFrom w h ws >>= \pic => Sc.atlas pic rs
 }
 
 private fn bottomOf(x0 : Sc.Rect) -> Int {
@@ -165,7 +165,7 @@ private fn rowFrom(x : Int, w : Int, y : Int, items : List (Sc.Rect, I.Picture))
       } else {
         append (map (\i => wordAt pic i (y - ry)) (range 0 (rw - 1))) (rowFrom (rx + rw) w y rest)
       };
-    };
+    }
   }
 }
 
