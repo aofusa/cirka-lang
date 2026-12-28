@@ -210,7 +210,10 @@ fn main() -> IO () do {
   -- Picture 1 at (10, 5), mirrored left to right: (3 + 20, 1 + 10) =
   -- (23, 11), 16x8, uv (12 / 16, 0) to (4 / 16, 4 / 8).
   -- Picture 2 at (31, 23), mirrored both ways: (3 + 62, 1 + 46) =
-  -- (65, 47), 8x8, uv (16 / 16, 8 / 8) to (12 / 16, 4 / 8), the tint.
+  -- (65, 47) to (73, 55), cut at x = 67 and y = 49: 2x2, its one logical
+  -- pixel inside the picture; uv from texel 16 (the mirrored left end) to
+  -- 15 across and from 8 (the mirrored top) to 7 down: (16 / 16, 8 / 8)
+  -- to (15 / 16, 7 / 8), the tint.
   mapM_ putStrLn (spriteLines (atlasWith rects));
   -- The cut (§6) in the 70x50 window.
   -- Picture 1 at (28, 0), mirrored left to right: (59, 1) to (75, 9), cut
