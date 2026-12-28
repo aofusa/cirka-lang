@@ -1,0 +1,50 @@
+-- A small random generator with a seed (22-games-2d.md §7.4, §12.2.1,
+-- FEAT-0340), so that a replay is the same every time: `Std.Random` reads
+-- the system's random numbers and takes no seed. The state is 32 bits;
+-- a step is the linear congruence `s' = (1664525 s + 1013904223) mod 2^32`
+-- and gives the upper 16 bits of `s'` (the lower bits have short
+-- periods). The product stays below 2^53, so nothing wraps. Pure,
+-- integers only.
+module Game.Random;
+
+-- The state, from 0 to 2^32 - 1.
+data Gen deriving (Eq, Show) { private MkGen Int; }
+
+-- The generator of a seed: the seed mod 2^32, a negative seed too (-1
+-- is 4294967295; `%` keeps the dividend's sign, so 2^32 is added once).
+fn gen(seed : Int) -> Gen { MkGen (((seed % 4294967296) + 4294967296) % 4294967296) }
+
+fn genState(x0 : Gen) -> Int {
+  match x0 {
+    MkGen s => s;
+  }
+}
+
+-- The next number, from 0 to 65535, and the generator after it.
+fn next(x0 : Gen) -> (Int, Gen) {
+  match x0 {
+    MkGen s => {
+      let s1 = (1664525 * s + 1013904223) % 4294967296;
+      (primShrInt s1 16, MkGen s1)
+    };
+  }
+}
+
+-- A number `r` with `0 <= r < n`, each as likely as the others: a number
+-- `x` of `next` at or above `65536 - (65536 % n)` is thrown away and
+-- another drawn, and `x % n` is given. `n` above 65536 is taken as 65536;
+-- `n` of 1 or less draws nothing and gives 0.
+fn below(n : Int, g : Gen) -> (Int, Gen) {
+  if (n <= 1) {
+    (0, g)
+  } else {
+    let m = min n 65536;
+    drawBelow m (65536 - (65536 % m)) g
+  }
+}
+
+private fn drawBelow(m : Int, limit : Int, g : Gen) -> (Int, Gen) {
+  match next g {
+    (x, g1) => if (x >= limit) { drawBelow m limit g1 } else { (x % m, g1) };
+  }
+}

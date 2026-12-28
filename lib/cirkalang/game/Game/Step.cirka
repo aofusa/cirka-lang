@@ -1,0 +1,127 @@
+-- Fixed steps (22-games-2d.md §5, §12.2.1, ADR-392, FEAT-0340): how many
+-- steps of a game a frame runs, from the time since the frame before.
+-- The carry is in microseconds times the rate, from 0 to 999999, so
+-- 60 steps a second are exact (no rounding to 16667 microseconds).
+-- `advance cfg carry elapsed`:
+-- 1. `e = max 0 elapsed`; the time above `maxElapsedUs` is cut
+--    (`clipped`), and `e'` is the rest;
+-- 2. `total = carry + e' * rate`, `n = total div 10^6`, the new carry
+--    `total mod 10^6`;
+-- 3. the steps are `min n maxSteps`, and the steps above it are dropped,
+--    not carried to a later frame.
+-- A config is checked when it is made: `maxElapsedUs * rate + 10^6`
+-- fits in `Int`, so no step of `advance` overflows. Pure, integers only.
+module Game.Step;
+
+-- ---- the config ----
+
+-- The steps a second, the most steps of a frame, and the longest time
+-- of a frame (microseconds).
+data Config { private MkConfig Int Int Int; }
+
+-- A config, or the first thing wrong with it.
+fn config(rate : Int, most : Int, longest : Int) -> Result String Config {
+  if (rate < 1) {
+    Err ("the rate must be 1 or more, not " ++ showInt rate)
+  } else if (most < 1) {
+    Err ("the most steps of a frame must be 1 or more, not " ++ showInt most)
+  } else if (longest < 1) {
+    Err ("the longest elapsed time must be 1 or more microseconds, not " ++ showInt longest)
+  } else if (longest > (9223372036854775807 - 1000000) / rate) {
+    let what = showInt rate ++ " steps a second for " ++ showInt longest;
+    Err (what ++ " microseconds does not fit in Int")
+  } else {
+    Ok (MkConfig rate most longest)
+  }
+}
+
+-- 60 steps a second, at most 5 a frame, at most 10 seconds a frame.
+fn defaultConfig() -> Config { MkConfig 60 5 10000000 }
+
+fn configRate(x0 : Config) -> Int {
+  match x0 {
+    MkConfig r _ _ => r;
+  }
+}
+
+fn configMaxSteps(x0 : Config) -> Int {
+  match x0 {
+    MkConfig _ m _ => m;
+  }
+}
+
+fn configMaxElapsed(x0 : Config) -> Int {
+  match x0 {
+    MkConfig _ _ e => e;
+  }
+}
+
+-- The carry to start with: half a step, so that frame `n` of a clock of
+-- `rate` frames a second (`n * 10^6 div rate` microseconds) has run
+-- exactly `n` steps.
+fn halfStep() -> Int { 500000 }
+
+-- ---- advancing ----
+
+-- What a frame does: its steps, the carry after it, the steps dropped
+-- (above the most of a frame) and the time cut (above the longest).
+data Advance deriving (Eq, Show) { MkAdvance Int Int Int Int; }
+
+fn advanceSteps(x0 : Advance) -> Int {
+  match x0 {
+    MkAdvance n _ _ _ => n;
+  }
+}
+
+fn advanceCarry(x0 : Advance) -> Int {
+  match x0 {
+    MkAdvance _ c _ _ => c;
+  }
+}
+
+fn advanceDropped(x0 : Advance) -> Int {
+  match x0 {
+    MkAdvance _ _ d _ => d;
+  }
+}
+
+fn advanceClipped(x0 : Advance) -> Int {
+  match x0 {
+    MkAdvance _ _ _ t => t;
+  }
+}
+
+-- The steps of a frame from the carry and the time elapsed
+-- (microseconds), as the header says. A carry outside 0 to 999999 is
+-- first brought into it. The time is cut before it is multiplied, so a
+-- huge time does not overflow.
+fn advance(cfg : Config, carry : Int, elapsed : Int) -> Advance {
+  match cfg {
+    MkConfig rate most longest => {
+      let c0 = max 0 (min 999999 carry);
+      let e = max 0 elapsed;
+      let clipped = max 0 (e - longest);
+      let amount = c0 + (e - clipped) * rate;
+      let n = amount / 1000000;
+      let steps = min n most;
+      MkAdvance steps (amount % 1000000) (n - steps) clipped
+    };
+  }
+}
+
+-- A round without a frame: no steps, the carry kept.
+fn idle(carry : Int) -> Advance { MkAdvance 0 carry 0 0 }
+
+-- ---- the tally ----
+
+-- The steps dropped and the time cut, added up.
+data Tally deriving (Eq, Show) { MkTally Int Int; }
+
+fn tally() -> Tally { MkTally 0 0 }
+
+-- The tally with a frame's drops and cuts added.
+fn tallied(a : Advance, t : Tally) -> Tally {
+  match t {
+    MkTally d c => MkTally (d + advanceDropped a) (c + advanceClipped a);
+  }
+}

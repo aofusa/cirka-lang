@@ -1,0 +1,34 @@
+-- The 32-bit FNV-1a hash of the 2D games (22-games-2d.md §4.5, §12.2.1,
+-- FEAT-0340): from 2166136261, each byte `b` makes `h` into
+-- `((h xor b) * 16777619) mod 2^32`. `h` stays below 2^32 and the product
+-- below 2^57, so no `Int` overflows. The integer form hashes the 8 bytes
+-- of a value's 64-bit two's complement, the lowest byte first, so that a
+-- replay's hash is the same on every CPU. Pure, integers only.
+module Game.Hash;
+
+import Data.String as S;
+
+-- The start of the hash.
+fn fnvStart() -> Int { 2166136261 }
+
+-- One byte (0 to 255) more.
+fn fnvByte(h : Int, b : Int) -> Int { (primXorInt h b * 16777619) % 4294967296 }
+
+-- The 8 bytes of `n`'s two's complement, the lowest first: byte `k` is
+-- `(n >> 8k) and 255` (an arithmetic shift, so a negative `n` works too).
+fn fnvInt(h : Int, n : Int) -> Int { intBytes h n 0 }
+
+private fn intBytes(h : Int, n : Int, k : Int) -> Int {
+  if (k >= 8) { h } else { intBytes (fnvByte h (primAndInt (primShrInt n (8 * k)) 255)) n (k + 1) }
+}
+
+-- The values in order, from the start.
+fn fnvInts(ns : List Int) -> Int { foldl fnvInt fnvStart ns }
+
+-- The hash of the UTF-8 bytes of a string: the same value as
+-- `Game.Test.hashText`.
+fn hashText(s : String) -> Int { textFrom (S.toStr s) 0 (strLength s) fnvStart }
+
+private fn textFrom(v : S.Str, i : Int, n : Int, h : Int) -> Int {
+  if (i >= n) { h } else { textFrom v (i + 1) n (fnvByte h (S.byteAt v i)) }
+}
