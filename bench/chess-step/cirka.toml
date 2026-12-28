@@ -1,0 +1,8 @@
+[package]
+name = "chess-step"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+chess = { path = "../../apps/games-core/chess" }
+chess-gui = { path = "../../apps/games-core/chess/gui" }

@@ -1,0 +1,10 @@
+depth 2, start: roots 20, agrees yes
+depth 2, middlegame-48: roots 48, agrees yes
+depth 2, middlegame-46: roots 46, agrees yes
+depth 2, captures: roots 41, agrees yes
+depth 2, endgame: roots 14, agrees yes
+depth 3, start: roots 20, agrees yes
+depth 3, middlegame-48: roots 48, agrees yes
+depth 3, middlegame-46: roots 46, agrees yes
+depth 3, captures: roots 41, agrees yes
+depth 3, endgame: roots 14, agrees yes

@@ -1,0 +1,191 @@
+module Main;
+
+-- The step bench of the chess GUI (22-games-2d.md §12.1.2, ADR-410,
+-- FEAT-0339): how long one step of the computer's search takes, a step
+-- being what a frame of the game runs (`ChessGui.Think.stepSearch 1`, the
+-- subtree of one root move). For depths 2 and 3 and five positions, the
+-- search runs step by step `runs` times (the first argument, 5 by
+-- default); each step is timed with `Std.Time.monotonic`. The time of a
+-- root move is the median over the runs, and the worst step of a position
+-- is the largest of those medians: the largest that was measured, not a
+-- bound (another position can be heavier).
+--
+-- Standard output is deterministic (bench/chess-step/expect, written by
+-- hand): per depth and position the number of root moves and whether the
+-- move of the steps is `bestMove`'s. The moves themselves are not printed.
+-- The times go to standard error, in lines that start with `bench: `
+-- (scripts/bench-compare.sh puts them in its log), in microseconds: per
+-- position the worst step with its root move (from 1) and the median time
+-- of the whole search; per depth the worst step of all its positions.
+import Chess.Board (Position, parseFen);
+import Chess.Search (bestMove);
+import ChessGui.Think (Search, searchDone, searchMove, searchProgress, startSearch, stepSearch);
+import Std.IO (ePutStrLn);
+import Std.Time (monotonic);
+
+-- ---- the positions ----
+
+fn startFen() -> String { "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
+
+-- The middlegame of the core's perft tests: 48 moves, 8 of them captures.
+fn middlegame48() -> String {
+  "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+}
+
+fn middlegame46() -> String {
+  "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"
+}
+
+-- 41 moves, 14 of them pawns that take: the 8 pairs of pawns face to face.
+fn captures() -> String { "rnbqkbnr/8/8/pppppppp/PPPPPPPP/8/8/RNBQKBNR w KQkq - 0 1" }
+
+-- The endgame of the core's perft tests: 14 moves.
+fn endgame() -> String { "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1" }
+
+fn positions() -> List (String, String) {
+  [
+    ("start", startFen),
+    ("middlegame-48", middlegame48),
+    ("middlegame-46", middlegame46),
+    ("captures", captures),
+    ("endgame", endgame)
+  ]
+}
+
+fn positionOf(fen : String) -> Position {
+  match parseFen fen {
+    Just pos => pos;
+    Nothing => panic "a FEN of the bench does not parse";
+  }
+}
+
+-- ---- the numbers ----
+
+-- Element `i` (from 0), or 0 past the end.
+fn nth(i : Int, xs : List Int) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => if (i <= 0) { x } else { nth (i - 1) rest };
+  }
+}
+
+fn insert(x : Int, ys : List Int) -> List Int {
+  match ys {
+    Nil => [x];
+    y :: rest => if (x <= y) { x :: ys } else { y :: insert x rest };
+  }
+}
+
+fn sorted(xs : List Int) -> List Int { foldl (\acc, x => insert x acc) Nil xs }
+
+-- The lower median: element `(n - 1) / 2` of the sorted list.
+fn median(xs : List Int) -> Int { nth ((length xs - 1) / 2) (sorted xs) }
+
+-- The largest element and its place (from 1): the first of equal ones.
+fn worstOf(xs : List Int) -> (Int, Int) { worstFrom xs 1 0 0 }
+
+fn worstFrom(xs : List Int, i : Int, best : Int, at : Int) -> (Int, Int) {
+  match xs {
+    Nil => (best, at);
+    x :: rest => if (at == 0 || x > best) {
+      worstFrom rest (i + 1) x i
+    } else {
+      worstFrom rest (i + 1) best at
+    };
+  }
+}
+
+fn micros(ns : Int) -> Int { ns / 1000 }
+
+-- ---- the runs ----
+
+-- The search to its end, a root move a step: the nanoseconds of each step
+-- (the first first) and the search at its end. The second clock read
+-- waits for the step's result, so the step is between the two reads.
+fn timedSteps(clock : IO Int, s : Search, rev : List Int) -> IO (List Int, Search) {
+  if (searchDone s) { pure (reverse rev, s) } else { timedStep clock s rev }
+}
+
+fn timedStep(clock : IO Int, s : Search, rev : List Int) -> IO (List Int, Search) do {
+  t0 <- clock;
+  let next = stepSearch 1 s;
+  t1 <- if (searchMove next >= 0 - 1) { clock } else { pure t0 };
+  timedSteps clock next (t1 - t0 :: rev)
+}
+
+-- `k` runs (at least 1) of the search `s0`: the step times of each run,
+-- the last run first, and the search at the end of a run.
+fn timedRuns(
+  clock : IO Int,
+  k : Int,
+  s0 : Search,
+  rev : List (List Int)
+) -> IO (List (List Int), Search) do {
+  run <- timedSteps clock s0 Nil;
+  match run {
+    (ts, s) => if (k <= 1) {
+      pure (ts :: rev, s)
+    } else {
+      timedRuns clock (k - 1) s0 (ts :: rev)
+    };
+  }
+}
+
+-- The lines of a position at depth `d` from its runs; its worst step.
+fn report(
+  d : Int,
+  name : String,
+  pos : Position,
+  times : List (List Int),
+  s : Search
+) -> IO Int do {
+  let n = snd (searchProgress s);
+  let medians = map (\i => median (map (nth i) times)) (range 0 (n - 1));
+  let worst = worstOf medians;
+  let total = median (map sum times);
+  let agrees = if (searchMove s == bestMove pos d) { "yes" } else { "no" };
+  let lead = "depth " ++ showInt d ++ ", " ++ name;
+  putStrLn (lead ++ ": roots " ++ showInt n ++ ", agrees " ++ agrees);
+  let at = " us at root " ++ showInt (snd worst) ++ " of " ++ showInt n;
+  let step = "bench: " ++ lead ++ ": worst step " ++ showInt (micros (fst worst));
+  ePutStrLn (step ++ at ++ ", search " ++ showInt (micros total) ++ " us");
+  pure (fst worst)
+}
+
+fn benchPosition(clock : IO Int, runs : Int, d : Int, name : String, fen : String) -> IO Int do {
+  let pos = positionOf fen;
+  result <- timedRuns clock runs (startSearch pos d) Nil;
+  match result {
+    (times, s) => report d name pos times s;
+  }
+}
+
+-- The positions at depth `d`, and the worst step of them and of `worst`.
+fn benchPositions(
+  clock : IO Int,
+  runs : Int,
+  d : Int,
+  cases : List (String, String),
+  worst : Int
+) -> IO Int {
+  match cases {
+    Nil => pure worst;
+    (name, fen) :: rest => do {
+      w <- benchPosition clock runs d name fen;
+      benchPositions clock runs d rest (max w worst)
+    };
+  }
+}
+
+fn benchDepth(clock : IO Int, runs : Int, d : Int) -> IO () do {
+  worst <- benchPositions clock runs d positions 0;
+  ePutStrLn ("bench: depth " ++ showInt d ++ ": worst step " ++ showInt (micros worst) ++ " us")
+}
+
+fn main(clk : Cap Clock) -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "5" };
+  let runs = if (parseInt arg > 0) { parseInt arg } else { 1 };
+  benchDepth (monotonic clk) runs 2;
+  benchDepth (monotonic clk) runs 3
+}
