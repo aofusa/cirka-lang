@@ -1044,26 +1044,64 @@ fn xargs_accesses(body: &[&str]) -> (usize, usize) {
     (stores, loads)
 }
 
-/// Whether an IR function has a loop: a branch (`label %x`) to its own
-/// block or to one before it. The entry block has no label line.
-fn has_back_edge(body: &[&str]) -> bool {
-    let mut seen: Vec<&str> = Vec::new();
-    for l in body.iter().skip(1) {
+/// Whether an IR function has a loop: a cycle in the graph of its blocks
+/// (the targets of the `label %x` of each block), searched from the entry.
+/// Not the order of the blocks in the text: LLVM may print a block before
+/// the blocks that branch to it (a shared `common.ret`).
+fn has_loop(body: &[&str]) -> bool {
+    let mut names: Vec<&str> = vec![""];
+    let mut succ: Vec<Vec<&str>> = vec![Vec::new()];
+    for (k, l) in body.iter().enumerate().skip(1) {
         if !l.starts_with(char::is_whitespace)
             && let Some((name, _)) = l.split_once(':')
             && !name.is_empty()
         {
-            seen.push(name.trim_matches('"'));
+            let name = name.trim_matches('"');
+            if k == 1 {
+                // The entry block's own label.
+                names[0] = name;
+            } else {
+                names.push(name);
+                succ.push(Vec::new());
+            }
             continue;
         }
-        for t in l.split("label %").skip(1) {
-            let t = t
-                .split([',', ' ', ']'])
-                .next()
-                .unwrap_or("")
-                .trim_matches('"');
-            if seen.contains(&t) {
-                return true;
+        if let Some(last) = succ.last_mut() {
+            for t in l.split("label %").skip(1) {
+                last.push(
+                    t.split([',', ' ', ']'])
+                        .next()
+                        .unwrap_or("")
+                        .trim_matches('"'),
+                );
+            }
+        }
+    }
+    let index = |n: &str| names.iter().position(|x| *x == n);
+    // 0: not reached, 1: on the path from the entry, 2: done.
+    let mut color = vec![0u8; names.len()];
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    color[0] = 1;
+    while let Some(&(v, i)) = stack.last() {
+        match succ[v].get(i) {
+            Some(t) => {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                if let Some(w) = index(t) {
+                    match color[w] {
+                        1 => return true,
+                        0 => {
+                            color[w] = 1;
+                            stack.push((w, 0));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None => {
+                color[v] = 2;
+                stack.pop();
             }
         }
     }
@@ -1078,6 +1116,61 @@ fn calls_of(body: &[&str], name: &str, musttail: bool) -> usize {
         .filter(|l| l.contains("call ") && l.contains(name))
         .filter(|l| !musttail || l.contains("musttail call"))
         .count()
+}
+
+/// What each call in an IR function calls: the name after `@` (without
+/// the quotes), or the operand of an indirect call (`%5`).
+fn callees<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for &l in body.iter().skip(1) {
+        let Some(at) = l.find("call ") else { continue };
+        let rest = &l[at..];
+        let head = &rest[..rest.find('(').unwrap_or(rest.len())];
+        let callee = head.rsplit(' ').next().unwrap_or("");
+        out.push(callee.trim_start_matches('@').trim_matches('"'));
+    }
+    out
+}
+
+/// The floating-point operations of an IR function that may round
+/// otherwise than IEEE's operations one by one: flags that allow
+/// contraction into a fused multiply-add or other rewrites, and the fused
+/// intrinsics themselves.
+fn loose_float_ops<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    const OPS: [&str; 5] = ["fadd ", "fsub ", "fmul ", "fdiv ", "fneg "];
+    const FLAGS: [&str; 7] = [
+        "fast ",
+        "contract ",
+        "reassoc ",
+        "afn ",
+        "arcp ",
+        "nnan ",
+        "ninf ",
+    ];
+    body.iter()
+        .skip(1)
+        .copied()
+        .filter(|l| {
+            let float = OPS.iter().any(|o| l.contains(o));
+            (float && FLAGS.iter().any(|f| l.contains(f)))
+                || l.contains("@llvm.fma")
+                || l.contains("@llvm.fmuladd")
+        })
+        .collect()
+}
+
+/// Runs `f` on a thread with the stack the compiler needs (as tests/bench.rs
+/// compiles), and passes its panic on.
+fn on_compiler_stack(f: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, f)
+            .unwrap();
+        if let Err(e) = h.join() {
+            std::panic::resume_unwind(e);
+        }
+    });
 }
 
 /// The functions of AArch64 assembly for Mach-O (`;` comments): each symbol
@@ -1109,19 +1202,27 @@ fn asm_functions(asm: &str) -> Vec<(String, Vec<&str>)> {
 ///   overflow area (`@cirka.xargs`, ADR-389), reached through Mach-O's TLV
 ///   access (`@TLVPPAGE`); C, the baseline of eight arguments, never
 ///   touches it.
-/// - A, C and D: each of the two functions has a `musttail` call of the
-///   other, compiled to a branch (`b`), no call of itself and no loop:
-///   neither was inlined into the other, and LLVM's tail recursion
-///   elimination made no loop that would pass the arguments past the
-///   area. (A function that calls itself in tail position is a loop
-///   already in the IR of the code generator, FEAT-0066, so A is two
-///   functions.)
+/// - A, C and D: both functions are there, each has a `musttail` call of
+///   the other, compiled to a branch (`b`), no call of itself and no loop:
+///   neither optimizer inlined one into the other. (A function that calls
+///   itself in tail position is a loop already in the IR of the code
+///   generator, FEAT-0066, so A is two functions. The compiler's inliner
+///   merges them when it may copy one into the callers of its wrapper:
+///   `(copies - 1) * size <= COPY_BUDGET`; see BUG-0334's notes.)
 /// - B: the function calls itself twice (calls and returns), with no loop.
+/// - All: the hot functions call nothing else (LLVM's intrinsics aside),
+///   and no floating-point operation may be contracted or reassociated
+///   (no fused multiply-add in the assembly either), so D's checksum is
+///   the same on every machine.
 ///
 /// The loads and stores of the area in the disassembly of the object are
 /// checked on the Mac (`otool -tV`, bench/tailcc-xargs/README.md).
 #[test]
 fn tailcc_xargs_programs_use_the_overflow_area_on_aarch64() {
+    on_compiler_stack(tailcc_xargs_check);
+}
+
+fn tailcc_xargs_check() {
     let cfg = config();
     let t = find("aarch64-apple-darwin").unwrap();
     let root = repo_root().join("bench/tailcc-xargs");
@@ -1170,26 +1271,35 @@ fn tailcc_xargs_programs_use_the_overflow_area_on_aarch64() {
                 ));
                 let mut wrong = Vec::new();
                 if area && (stores == 0 || loads == 0) {
-                    wrong.push("does not both store to and load from @cirka.xargs");
+                    wrong.push("does not both store to and load from @cirka.xargs".to_string());
                 }
                 if !area && body.iter().any(|l| l.contains("@cirka.xargs")) {
-                    wrong.push("uses @cirka.xargs, which the baseline must not");
+                    wrong.push("uses @cirka.xargs, which the baseline must not".to_string());
                 }
-                if has_back_edge(body) {
-                    wrong.push("has a loop");
+                if has_loop(body) {
+                    wrong.push("has a loop".to_string());
+                }
+                let allowed = partner.unwrap_or(f);
+                for c in callees(body) {
+                    if !c.starts_with("llvm.") && !c.contains(allowed) {
+                        wrong.push(format!("calls `{c}`"));
+                    }
+                }
+                for l in loose_float_ops(body) {
+                    wrong.push(format!("a loose floating-point operation: {}", l.trim()));
                 }
                 match partner {
                     Some(p) => {
                         if calls_of(body, p, true) == 0 {
-                            wrong.push("has no musttail call of the other function");
+                            wrong.push("has no musttail call of the other function".to_string());
                         }
                         if calls_of(body, f, false) > 0 {
-                            wrong.push("calls itself (the other function was inlined)");
+                            wrong.push("calls itself (the other function was inlined)".to_string());
                         }
                     }
                     None => {
-                        if calls_of(body, f, false) < 2 {
-                            wrong.push("calls itself fewer than twice");
+                        if calls_of(body, f, false) != 2 {
+                            wrong.push("does not call itself exactly twice".to_string());
                         }
                     }
                 }
@@ -1215,10 +1325,17 @@ fn tailcc_xargs_programs_use_the_overflow_area_on_aarch64() {
                         (l.starts_with("b\t") || l.starts_with("b ")) && l.contains(p)
                     })
                 });
-                if tlv != area || !branch {
+                let fused = body.iter().any(|l| {
+                    let l = l.trim_start();
+                    ["fmadd", "fmsub", "fnmadd", "fnmsub"]
+                        .iter()
+                        .any(|o| l.starts_with(o))
+                });
+                if tlv != area || !branch || fused {
                     problems.push(format!(
                         "{prog} {n} (assembly): TLV access of @cirka.xargs {tlv} (expected \
-                         {area}), tail branch to the other function {branch}\n{}",
+                         {area}), tail branch to the other function {branch}, fused \
+                         multiply-add {fused}\n{}",
                         body.join("\n")
                     ));
                 }
@@ -1246,6 +1363,10 @@ const SCENE_SPRITES: [&str; 4] = ["spriteOf", "placed", "sprites", "justs"];
 /// found is asserted.
 #[test]
 fn scene_sprites_and_the_overflow_area_on_aarch64() {
+    on_compiler_stack(scene_sprites_check);
+}
+
+fn scene_sprites_check() {
     let cfg = config();
     let t = find("aarch64-apple-darwin").unwrap();
     let path = repo_root().join("tests/cirkalang/run/v010/game_scene.cirka");
