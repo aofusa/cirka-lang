@@ -87,6 +87,7 @@ main           ゲームごと・後端ごと               入出力 (小さい
 | `Game.Stats` (新規) | フレームの時間を固定の大きさの配列に記録し、中央値・p99・最大・予算を超えた数・捨てた刻みの数・切った時間の合計を出す。時刻は外から受け取る | 純粋 |
 | `Game.Run` (新規) | 殻。`Gui.loop` の上で、入力 → 刻みの数 (§4.4) → その回数の `update` → `view` → スプライト → `setSprites`・`drawSprites`、合図 → 音 → `pushAudio`、統計 | 入出力 |
 | `Game.Test` (新規) | 試験の道具: 台本の入力で n 刻み動かす。状態と場面の要約 (ハッシュ)。CPU の参照の描画 (場面 + 絵の集まり → `Picture`)。場面の描くものの並びを取り出す関数 | 純粋 |
+| `Game.Script` (FEAT-0339) | 画面なしの `main` の台本の共通の命令 (`press`・`click`・`drag`・`wait`・`repeat`・`close` など) を、`Gui.Headless` の台本 (`Cue`) にする。ゲームの設定の行はゲームが読む (§4.6) | 純粋 |
 
 - `Game.Run` は音を `Gui.pushAudio` の押し込みに渡す。1 フレームに作る標本の数は、`Gui.queuedAudio` が返す待ち行列の量から決める (足りなければ足す、多ければ作らない)。
 - `Game.Def` の `update` の引数と結果は小さな記録にし、§9.1 の 8 個以下の規則を守る。
@@ -241,7 +242,44 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `bars : Viewport -> Picture -> (Int, Int)`: 窓の絵の帯の画素 (`Viewport` の左上・倍率・解像度から決める。スプライトからは決めない) のうち不透明の黒でないものの数と、帯の画素の数。
 - `gpuRender : Gpu s -> Painter s -> Viewport -> Scene -> VkIO s Picture`: 窓の大きさのオフスクリーンの的に、`Game.Run.paint` で `run` のフレームと同じく描き、`execute` して `readPixels` で読み戻す。
 
+**`Game.Script`** (純粋、FEAT-0339、U2-0): 画面なしの `main` の台本の共通の命令。`readScript`・`readCommands`・`scriptCues`・`closeFrame`・`numbers`。型・規則・試験は §4.6。
+
 §9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。`render` と `agreement` の画素ごと・描くものごとの関数は、`rowWords` (3 個)・`pixelAt` (4 個)・`painted` (5 個)・`texelOf` (4 個)・`along` (4 個)・`blend` (3 個)・`blendedAt` (4 個)・`partialAt` (4 個) で、窓の中の位置と倍率は記録 (`Canvas`) で渡す。
+
+### 4.6 `Game.Script`: 画面なしの台本の共通の命令 (FEAT-0339)
+
+ソリティアの画面なしの `main` (§12.1.1) が持っていた台本の命令は、ゲームによらないので `lib/cirkalang/game/Game/Script.cirka` に移した。チェス・麻雀など後のゲームの `main` も同じ命令を使う。ゲームが持つのは設定の行だけである。`Game.Script` は `Gui.Headless` の `Cue` を作るので、`Gui.Headless` を取り込む (`lib/cirkalang` の中で `Gui.Headless` を取り込むのはこのモジュールだけ)。
+
+**API** (純粋。規則はモジュールの先頭の注釈にも書く)
+
+- `data Script { MkScript (List Cue) Int; }`: 読んだ台本。`scriptCues : Script -> List Cue` (`Gui.Headless.backend` に渡す列、フレーム順)・`closeFrame : Script -> Int` (`close` のフレーム。台本のものか、足したもの)。
+- `readScript : List String -> (String -> List String -> st -> Result String st) -> st -> List String -> Result String (st, Script)`: 設定の最初の語の一覧 `words`・設定の 1 行を読む関数 `setup w args s` (語 `w`・その後の語 `args`・それまでの設定 `s` から、新しい設定か誤りの文)・最初の設定・標準入力の行。最初の誤りは `script line N: <文>` (`N` は 1 から数え、空の行と `#` の行も数える)。ゲームは、返った設定 (配りや局面の元) と `Script` から自分の台本の型を作る。
+- `readCommands : List String -> Result String Script`: 設定の行のないゲーム用。
+- `numbers : List String -> Maybe (List Int)`: 語がすべて 10 進の整数なら、その数 (ゲームの設定の行が使う)。
+
+**規則**
+
+- 1 行は、空・注釈 (最初の語が `#` で始まる)・設定の行・命令のどれか。空と注釈は読み飛ばし、語は空白で分ける。
+- 設定の行はゲームが `words` に挙げた語で始まる行で、最初の命令より前だけ。命令の後なら `<語> must come before the first command`。`close` の後は、設定の行も含め何も書けない (`nothing may follow close`。空と注釈は除く)。設定の語が命令の名前と重なれば設定が先になる。
+- 命令はフレーム 1 から順にフレームを使う (フレーム 0 は事象なしで始まりを見せる):
+
+| 命令 | フレーム | 事象 |
+|---|---|---|
+| `press x y` | 1 | 左ボタンの `MouseDown` (x, y) |
+| `release x y` | 1 | 左ボタンの `MouseUp` (x, y) |
+| `move x y` | 1 | `MouseMove x y 0 0` |
+| `click x y` | 2 | `press x y`、`release x y` |
+| `drag x1 y1 x2 y2` | 3 | `press x1 y1`、`move x2 y2`、`release x2 y2` |
+| `wait n` | n | なし |
+| `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回。行は先に `;` で分けるので、中に書いた `repeat` が繰り返すのは、その区切りの 1 つの命令だけ (`repeat 2 a; repeat 3 b; c` は a、b、b、b、c を 2 回) |
+| `close` | 1 | `CloseRequested`。台本の終わり (後に命令を書けない)。書かなければ最後の命令の次のフレームに足す |
+
+- 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 10 進の整数 (`wait`・`repeat` の数は 0 以上。`x`・`y` は負でもよく、窓の外の位置になる)。`repeat` の命令は `;` で分け、`close` と設定の語は入れられない (`repeat: <語> cannot be repeated`)。
+- どの命令も 1 フレームに事象を 1 つしか入れない (`click` と `drag` は事象ごとに別のフレーム)。1 フレームに複数の事象を入れる命令はない。
+- 位置は窓の画素で渡す。窓が論理の絵を倍率 1・左上 (0, 0) に置くなら、台本の画素が論理の画素になる。
+- 誤りの文: 引数の数が違う `usage: press X Y` (`release`・`move`・`click` も同じ形)・`usage: drag X1 Y1 X2 Y2`・`usage: wait N (N >= 0)`・`usage: repeat N COMMAND; COMMAND ...`・`usage: close`、数でない引数 `<命令>: the arguments are numbers`、`unknown command <語>`、`repeat: an empty command`。
+
+**試験**: `Game.Script` の `tests { }` (`cirka test` が、このモジュールを取り込む app の試験とともに動かす。ソリティアの `solitaire-headless` が取り込む) と、`tests/cirkalang/run/v010/game_script.cirka` (すべての命令・`repeat` の規則・足した `close`・設定の行・すべての誤りを、窓なしで `Cue` の列として印字し、期待は規則から手で書く)。
 
 ## 5. `Game.Step`: 固定の刻み (ADR-392)
 
@@ -477,23 +515,8 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 
 **画面なしの `main` の台本** (標準入力、1 行に 1 つ。窓は 320 × 272 で倍率 1・左上 (0, 0) なので、台本の画素は論理の画素)
 
-- 前後の空白は無視し、空の行と `#` で始まる行は読み飛ばす。
-- 設定の行 (最初の命令より前だけ): `deck <52 枚>` (CUI と同じ書き方、`AC 2C … KS`)、`seed <n>` (既定 1、`deck` があれば使わない)、`draw <1|3>` (既定 1)。配りはコアの `dealDeck` か `dealSeed`。
-- 命令 (フレーム 1 から順にフレームを使う。フレーム 0 は事象なしで配りを見せる):
-
-| 命令 | フレーム | 事象 |
-|---|---|---|
-| `press x y` | 1 | 左ボタンの `MouseDown` (x, y) |
-| `release x y` | 1 | 左ボタンの `MouseUp` (x, y) |
-| `move x y` | 1 | `MouseMove x y 0 0` |
-| `click x y` | 2 | `press x y`、`release x y` |
-| `drag x1 y1 x2 y2` | 3 | `press x1 y1`、`move x2 y2`、`release x2 y2` |
-| `wait n` | n | なし |
-| `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回。行は先に `;` で分けるので、中に書いた `repeat` が繰り返すのは、その区切りの 1 つの命令だけ (`repeat 2 a; repeat 3 b; c` は a、b、b、b、c を 2 回) |
-| `close` | 1 | `CloseRequested`。台本の終わり (後に命令を書けない)。書かなければ最後の命令の次のフレームに足す |
-
-- 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 10 進の整数 (`wait`・`repeat` の数は 0 以上。`x`・`y` は負でもよく、窓の外の位置になる)。`repeat` の命令は `;` で分け、`close` と設定の行は入れられない。
-- 誤り (知らない命令、数の誤り、命令の後の設定、`close` の後の行、52 枚でない `deck`) は、`script line N: …` を出して終了コード 2 で終える (窓を開かない)。
+- 命令・フレームの数え方・`repeat` の規則・`close`・`script line N: …` の誤りは、ゲームによらない共通のもので、`Game.Script` が読む (§4.6。`Headless.Script` はこれを使う)。
+- 設定の行 (最初の命令より前だけ。`Headless.Script` が読む): `deck <52 枚>` (CUI と同じ書き方、`AC 2C … KS`)、`seed <n>` (既定 1、`deck` があれば使わない)、`draw <1|3>` (既定 1)。配りはコアの `dealDeck` か `dealSeed`。設定の誤り (命令の後の設定、52 枚でない `deck`、`seed`・`draw` の引数) も `script line N: …` で、終了コード 2 で終える (窓を開かない)。
 - 出力: 各フレームの `update` が記録したことを、起きた順に 1 行ずつ。
   - コアの手: `move N: <手>` (`N` は 1 から数えた手の番号。手は CUI の書き方で、山の番号は 1 から: `draw`・`wf`・`wt N`・`tf N`・`tt A B K`・`ft S N`)。
   - 断り: `refused: <理由>` (コアの理由か、上の GUI の 2 つ)。
