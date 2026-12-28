@@ -1,0 +1,81 @@
+module Headless.Reference;
+
+-- The CPU's reference picture of the fixed-screen shooter, written as a
+-- PNG (22-games-2d.md §12.2.1 and §9.3 item 3, FEAT-0340): the view of
+-- the game from the seed `SEED` (1 by default) after `STEPS` steps with
+-- nothing pressed (0 by default), drawn by `Game.Test.render` at the
+-- scale 1 in a window of the logical size (256 x 240, no bars). The GPU is
+-- not used. The window app runs its steps in real time, so how many steps
+-- a run of 180 frames takes depends on the machine: the window app prints
+-- that number at its end, and the unattended check of a real machine
+-- passes it here as `STEPS`. With nothing pressed, the same seed and the
+-- same steps give the same world.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Shooter.World (defaultStart);
+import ShooterGui.Args;
+import ShooterGui.Art;
+import ShooterGui.Play;
+import Vulkan.Image as I;
+
+-- `k` steps with nothing pressed.
+fn idle(d : D.Def Play, k : Int, p : Play) -> Play {
+  if (k <= 0) {
+    p
+  } else {
+    idle d (k - 1) (fst (D.defUpdate d In.noInput p))
+  }
+}
+
+-- The picture of the game from the seed after the steps.
+fn picture(seed : Int, steps : Int) -> Result String I.Picture {
+  match shooterAtlas {
+    Err m => Err m;
+    Ok a => {
+      let d = shooter defaultStart;
+      let v = Sc.viewport (D.defResolution d) 256 240;
+      T.render a v (D.defView d (idle d steps (D.defInit d seed)))
+    };
+  }
+}
+
+fn usageLine() -> IO Int do {
+  putStrLn "usage: shooter-headless reference PATH [SEED [STEPS]]";
+  pure 2
+}
+
+fn failed(m : String) -> IO Int do {
+  putStrLn m;
+  pure 1
+}
+
+-- `PATH [SEED [STEPS]]`: writes the picture to `PATH` and prints `wrote
+-- PATH: W x H, seed S, steps K`; the exit code is 0, 1 when the picture
+-- cannot be made or the file cannot be written (the message is printed),
+-- 2 for the usage.
+fn reference(xs : List String) -> IO Int {
+  match referenceOf xs {
+    Nothing => usageLine;
+    Just (MkPicked path seed steps) => written path seed steps;
+  }
+}
+
+fn written(path : String, seed : Int, steps : Int) -> IO Int {
+  match picture seed steps {
+    Err m => failed m;
+    Ok pic => do {
+      w <- I.writeBytes path (I.png pic);
+      match w {
+        Err m => failed ("cannot write " ++ path ++ ": " ++ m);
+        Ok _ => do {
+          let size = showInt (I.pictureWidth pic) ++ " x " ++ showInt (I.pictureHeight pic);
+          let shown = ", seed " ++ showInt seed ++ ", steps " ++ showInt steps;
+          putStrLn ("wrote " ++ path ++ ": " ++ size ++ shown);
+          pure 0
+        };
+      }
+    };
+  }
+}

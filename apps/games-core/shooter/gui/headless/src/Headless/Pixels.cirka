@@ -1,0 +1,252 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the fixed-screen shooter
+-- against the CPU's reference (22-games-2d.md §8 item 4, §12.2.1,
+-- FEAT-0340), drawn with the library's pictures and atlas, at the scale 1
+-- with bars of 2 pixels on each side: the ship with the shots and its
+-- explosion, the moths with an explosion and a star, and the banner with
+-- the text of the end, which sticks out of the picture on both sides (the
+-- text on the left). For each: the comparison (every art pixel is opaque
+-- or transparent and every draw is white, so none is blended and the
+-- tolerance is 0 everywhere), the bar pixels that are not opaque black, a
+-- few pixels picked by hand, and the hash of the reference.
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import ShooterGui.Art;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- The ship at (2, 2), the ship's shot at (20, 2), the enemies' shot at
+-- (24, 2), the ship's explosions at (2, 13) and (20, 13).
+fn shipAndShots() -> Sc.Scene { Sc.MkScene shipAndShotDraws }
+
+fn shipAndShotDraws() -> List Sc.Draw {
+  [
+    Sc.draw shipPicture 2 2,
+    Sc.draw myShotPicture 20 2,
+    Sc.draw enemyShotPicture 24 2,
+    Sc.draw shipDownPicture 2 13,
+    Sc.draw (shipDownPicture + 1) 20 13
+  ]
+}
+
+-- The six moths (100 to 105) at `(1 + 13 i, 1)`, the explosion at
+-- (1, 13) and a star at (20, 15).
+fn moths() -> Sc.Scene {
+  let six = map (\i => Sc.draw (dustMothPicture + i) (1 + 13 * i) 1) (range 0 5);
+  Sc.MkScene (append six [Sc.draw burstPicture 1 13, Sc.draw starPicture 20 15])
+}
+
+-- The banner at (-20, 4) and `FIRE TO RESTART` at (-4, 12).
+fn banner() -> Sc.Scene {
+  let restart = Font.text glyphFirst (0 - 4) 12 "FIRE TO RESTART";
+  Sc.MkScene (Sc.draw bannerPicture (0 - 20) 4 :: restart)
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Check { MkCheck String Sc.Viewport Sc.Scene (List Probe); }
+
+fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
+  match c {
+    MkCheck label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let looked = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: looked) [hashLine (T.render a v sc)]
+    };
+  }
+}
+
+-- The probes, worked out by hand from the art: in each window the
+-- picture is centred with bars of 2 pixels, so the window pixel of the
+-- logical pixel `(lx, ly)` is `(lx + 2, ly + 2)`.
+--
+-- The ship and the shots, 40 x 24 in 44 x 28: the ship's row 0 is clear
+-- in column 0 (at (4, 4), black: there is no backdrop) and brass in
+-- column 7 (the top of the mast, at (11, 4)); its row 1 has the lamp in
+-- column 7 (at (11, 5)) and its row 5 the hull in column 6 (at (10, 9));
+-- the ship's shot fills its 2 x 6 (at (22, 4)); the enemies' shot is red
+-- in column 0 of its row 0 (at (26, 4)) and clear in column 1 (at (27, 4));
+-- the first explosion's row 4 is the flash in columns 3 to 10 (at
+-- (7, 19) and (10, 19), its middle); the second's row 0 has a flame in
+-- column 4 (at (26, 15)) and its row 4 the flash in column 8 (at (30, 19)).
+--
+-- The moths, 80 x 24 in 84 x 28: the dust moth's row 0 has a wing in
+-- column 0 (at (3, 3)) and its row 2 the body in column 5 (at (8, 5)); the
+-- paper moth (at x = 27) has a wing in column 0 of its row 3 (at (29, 6));
+-- the ember moth (at x = 53) has, in its row 2, a wing in column 0 (at
+-- (55, 5)), the body in column 4 (at (59, 5)) and an eye in column 5 (at
+-- (60, 5)); its wings-down picture (at x = 66) has an eye in column 5 of
+-- its row 2 (at (73, 5)); the explosion's row 4 is the flash in column 5
+-- (at (8, 19)); the star is at (22, 17).
+--
+-- The banner, 120 x 32 in 124 x 36: the banner (-20 to 139) has its brass
+-- edge on its row 0 (y = 4, at (2, 6)) and its row 22 (y = 26, at
+-- (52, 28)), and its dark inside at (12, 12) above the text; the `T` is
+-- character 5 of the text, at x = -4 + 40 = 36, with ink in column 3 of
+-- its row 3 (at (41, 17)) and none in its row 7 (at (41, 21)), where the
+-- banner shows; the top row of the `F` (columns 1 to 5, x = -3 to 1) is
+-- ink at x = 0 (at (2, 14)) and stays off the left bar (at (1, 14)).
+fn checks() -> List Check {
+  let shipView = Sc.viewport (Sc.resolution 40 24) 44 28;
+  let mothView = Sc.viewport (Sc.resolution 80 24) 84 28;
+  let bannerView = Sc.viewport (Sc.resolution 120 32) 124 36;
+  let ship = MkCheck "ship and shots, 44x28" shipView shipAndShots shipProbes;
+  let moth = MkCheck "moths, 84x28" mothView moths mothProbes;
+  [ship, moth, MkCheck "banner, 124x36" bannerView banner bannerProbes]
+}
+
+fn shipProbes() -> List Probe {
+  [
+    MkProbe "the ship's clear corner" 4 4,
+    MkProbe "the mast, brass" 11 4,
+    MkProbe "the lamp" 11 5,
+    MkProbe "the hull" 10 9,
+    MkProbe "the ship's shot" 22 4,
+    MkProbe "the enemies' shot" 26 4,
+    MkProbe "the enemies' shot, clear" 27 4,
+    MkProbe "the explosion's flash" 7 19,
+    MkProbe "the explosion's middle" 10 19,
+    MkProbe "the second explosion's flame" 26 15,
+    MkProbe "the second explosion's flash" 30 19,
+    MkProbe "left bar" 0 14
+  ]
+}
+
+fn mothProbes() -> List Probe {
+  [
+    MkProbe "the dust moth's wing" 3 3,
+    MkProbe "the dust moth's body" 8 5,
+    MkProbe "the paper moth's wing" 29 6,
+    MkProbe "the ember moth's wing" 55 5,
+    MkProbe "the ember moth's body" 59 5,
+    MkProbe "the ember moth's eye" 60 5,
+    MkProbe "the eye, wings down" 73 5,
+    MkProbe "the explosion's middle" 8 19,
+    MkProbe "the star" 22 17,
+    MkProbe "right bar" 83 10
+  ]
+}
+
+fn bannerProbes() -> List Probe {
+  [
+    MkProbe "the banner's top edge" 2 6,
+    MkProbe "the banner's inside" 12 12,
+    MkProbe "the banner's bottom edge" 52 28,
+    MkProbe "the T, white ink" 41 17,
+    MkProbe "the T's empty row, the banner" 41 21,
+    MkProbe "the F's top at the edge" 2 14,
+    MkProbe "left bar, past the F" 1 14,
+    MkProbe "right bar" 123 20
+  ]
+}
+
+-- ---- the GPU ----
+
+fn checksOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Check
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCheck _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- checksOn g pa a rest;
+        pure (append (checkLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "shooter-pixels" 124 36;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "shooter-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match shooterAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      checksOn g pa a checks
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "shooter-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}
