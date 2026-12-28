@@ -1,0 +1,105 @@
+module DungeonGui.Args;
+
+-- The options of the roguelike's two GUI apps (22-games-2d.md §12.1.3,
+-- FEAT-0341): the window app's `[--seed N] [--floors N] [--no-monsters]
+-- [--scenario NAME]` and the headless app's `reference PATH [OPTIONS]`,
+-- with the names, the ranges and the defaults of the text app (seed 0 to
+-- 999999999, 1 by default; floors 1 to 9, 5 by default; monsters by
+-- default; no scenario by default). A number is at most 9 decimal digits,
+-- read as the text app reads it (`Dungeon.Util.parseNumber`). When an
+-- option comes twice, the later one counts. Anything else is the usage.
+import Dungeon.Scenario (isScenario);
+import Dungeon.Util (bytesOf, parseNumber);
+import DungeonGui.Play;
+
+-- The options as a start, or `Nothing` for the usage.
+fn optionsOf(xs : List String) -> Maybe Start { optionsFrom xs defaultStart }
+
+fn optionsFrom(xs : List String, st : Start) -> Maybe Start {
+  match xs {
+    Nil => Just st;
+    x :: rest => if (x == "--no-monsters") {
+      optionsFrom rest (MkStart (startSeed st) (startFloors st) False (startScenario st))
+    } else {
+      match rest {
+        Nil => Nothing;
+        v :: more => valued x v more st;
+      }
+    };
+  }
+}
+
+-- The option `x` with its value `v`, then the options `more`.
+fn valued(x : String, v : String, more : List String, st : Start) -> Maybe Start {
+  let n = parseNumber (bytesOf v);
+  let armed = startArmed st;
+  if (x == "--seed" && n >= 0) {
+    optionsFrom more (reseeded n st)
+  } else if (x == "--floors" && n >= 1 && n <= 9) {
+    optionsFrom more (MkStart (startSeed st) n armed (startScenario st))
+  } else if (x == "--scenario" && isScenario v) {
+    optionsFrom more (MkStart (startSeed st) (startFloors st) armed (Just v))
+  } else {
+    Nothing
+  }
+}
+
+-- The usage of the options.
+fn optionsUsage() -> String { "[--seed N] [--floors N] [--no-monsters] [--scenario NAME]" }
+
+-- What `reference` draws: the file and the start.
+data Picked deriving (Eq, Show) { MkPicked String Start; }
+
+-- `PATH [OPTIONS]`, or `Nothing` for the usage.
+fn referenceOf(xs : List String) -> Maybe Picked {
+  match xs {
+    Nil => Nothing;
+    path :: rest => fmap (\st => MkPicked path st) (optionsOf rest);
+  }
+}
+
+-- `seed S, floors N, monsters yes|no, scenario NAME|none`.
+fn startText(st : Start) -> String {
+  let monsters = if (startArmed st) { "yes" } else { "no" };
+  let name = fromMaybe "none" (startScenario st);
+  let numbers = "seed " ++ showInt (startSeed st) ++ ", floors " ++ showInt (startFloors st);
+  numbers ++ ", monsters " ++ monsters ++ ", scenario " ++ name
+}
+
+tests {
+  test "no options: seed 1, 5 floors, monsters, no scenario" do {
+    assert (optionsOf Nil == Just (MkStart 1 5 True Nothing)) "the defaults";
+    assertEq (startText defaultStart) "seed 1, floors 5, monsters yes, scenario none"
+  }
+
+  test "each option, and the later of two" do {
+    let opts = ["--seed", "7", "--floors", "2", "--no-monsters", "--scenario", "arena"];
+    assert (optionsOf opts == Just (MkStart 7 2 False (Just "arena"))) "all of them";
+    assert (optionsOf ["--seed", "0"] == Just (MkStart 0 5 True Nothing)) "the least seed";
+    let most = Just (MkStart 999999999 5 True Nothing);
+    assert (optionsOf ["--seed", "999999999"] == most) "the most seed";
+    let one = Just (MkStart 1 1 True Nothing);
+    assert (optionsOf ["--floors", "9", "--floors", "1"] == one) "the later counts";
+    let text = "seed 7, floors 2, monsters no, scenario arena";
+    assertEq (startText (MkStart 7 2 False (Just "arena"))) text
+  }
+
+  test "anything else is the usage" do {
+    assert (optionsOf ["--seed", "1000000000"] == Nothing) "a seed too big";
+    assert (optionsOf ["--seed", "-1"] == Nothing) "a negative seed";
+    assert (optionsOf ["--seed"] == Nothing) "no value";
+    assert (optionsOf ["--floors", "0"] == Nothing) "no floors";
+    assert (optionsOf ["--floors", "10"] == Nothing) "too many floors";
+    assert (optionsOf ["--scenario", "moon"] == Nothing) "an unknown scenario";
+    assert (optionsOf ["--monsters"] == Nothing) "an unknown option";
+    assert (optionsOf ["7"] == Nothing) "a bare number"
+  }
+
+  test "the arguments of the reference" do {
+    assert (referenceOf Nil == Nothing) "no path";
+    assert (referenceOf ["a.png"] == Just (MkPicked "a.png" defaultStart)) "a path";
+    let calm = Just (MkPicked "a.png" (MkStart 1 5 False Nothing));
+    assert (referenceOf ["a.png", "--no-monsters"] == calm) "an option";
+    assert (referenceOf ["a.png", "--floors", "x"] == Nothing) "a bad option"
+  }
+}
