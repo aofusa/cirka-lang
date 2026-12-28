@@ -662,10 +662,23 @@ pub fn under_valgrind() -> bool {
     std::env::var("CIRKA_VALGRIND").is_ok_and(|v| v == "1")
 }
 
+/// The options of every memcheck run besides its exit code: the runs of
+/// [`valgrind_command`] and those of the apps harness (`tests/apps.rs`).
+///
+/// Leaks are left to the runtime's own check (`CIRKA_LEAK_CHECK=1`).
+/// Valgrind runs one thread at a time. Under its default lock, a thread
+/// that keeps running (a window's frame loop) can keep the turn for long
+/// stretches while the others wait; `--fair-sched=yes` passes the turn to
+/// the waiting threads in order (BUG-0333: under memcheck the window loop
+/// of `gui_net_together` got no reply from its network thread within the
+/// program's limit). The option changes only the order in which threads
+/// run, not what memcheck checks.
+pub const VALGRIND_OPTIONS: [&str; 2] = ["--leak-check=no", "--fair-sched=yes"];
+
 /// A command running `exe` under valgrind's memcheck (`CIRKA_VALGRIND_BIN`):
 /// errors (invalid reads and writes, uses of uninitialized values, bad
-/// frees) make it exit with [`VALGRIND_ERROR_CODE`]. Leaks are left to
-/// the runtime's own check (`CIRKA_LEAK_CHECK=1`).
+/// frees) make it exit with [`VALGRIND_ERROR_CODE`]. The other options are
+/// [`VALGRIND_OPTIONS`].
 ///
 /// Valgrind fixes the program's limit of open descriptors (soft and hard)
 /// at the soft limit it starts with, keeping the ones above for itself, so
@@ -685,8 +698,8 @@ pub fn valgrind_command(exe: &Path) -> Command {
         &bin,
         "-q",
         &format!("--error-exitcode={VALGRIND_ERROR_CODE}"),
-        "--leak-check=no",
     ])
+    .args(VALGRIND_OPTIONS)
     .arg(exe);
     cmd
 }
@@ -1545,6 +1558,21 @@ mod tests {
             validation_errors(b"x\nVUID-a\ny\n"),
             vec!["VUID-a".to_string()]
         );
+    }
+
+    #[test]
+    fn memcheck_runs_give_threads_their_turn_in_order() {
+        // BUG-0333: every memcheck run schedules its threads fairly, and
+        // keeps the exit code of errors and the leak setting.
+        let args: Vec<String> = valgrind_command(Path::new("prog"))
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let code_opt = format!("--error-exitcode={VALGRIND_ERROR_CODE}");
+        for opt in ["--fair-sched=yes", "--leak-check=no", code_opt.as_str()] {
+            assert!(args.iter().any(|a| a == opt), "{opt} missing: {args:?}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("prog"));
     }
 
     #[test]
