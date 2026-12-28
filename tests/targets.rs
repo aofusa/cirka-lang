@@ -900,3 +900,518 @@ fn wide_result_tail_calls_lower_on_every_target() {
         let _ = std::fs::remove_file(&obj);
     }
 }
+
+// ---- the overflow area on AArch64 (BUG-0334, 22-games-2d.md §9.1, §11.1) ----
+
+/// The MIR of the CirkaLang program `path` at -O2, as `cirka build -O2`
+/// makes it (in the syntax of its header).
+fn cirka_mir_o2(path: &Path, name: &str) -> cirka_mir::Module {
+    let mut opts = cirka_driver::pipeline::Options::new(name);
+    opts.opt_level = 2;
+    opts.skip_llvm = true;
+    opts.build_dir = cirka_testkit::work_dir("targets-xargs", name);
+    opts.frontend_flags
+        .extend(cirka_integration::syntax_flag(path));
+    let render = |sm: &cirka_diagnostics::SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
+        ds.iter()
+            .map(|d| cirka_diagnostics::render(d, sm, cirka_diagnostics::Style::Plain))
+            .collect::<String>()
+    };
+    let mut sm = cirka_diagnostics::SourceMap::new();
+    let program = match cirka::frontend(&mut sm, path, &opts) {
+        Some(Ok(o)) => o.program,
+        Some(Err(ds)) => panic!("{}:\n{}", path.display(), render(&sm, &ds)),
+        None => panic!("no front end for {}", path.display()),
+    };
+    cirka_driver::pipeline::compile_core(program, name, &opts, false)
+        .unwrap_or_else(|ds| panic!("{}:\n{}", path.display(), render(&sm, &ds)))
+        .mir
+}
+
+/// The IR that `cirka build -O2 --target=<t>` hands to LLVM's back end for
+/// the module `ir` (clang's `-S -emit-llvm` with the options of the object:
+/// `llvm_opt_args(2)` and `clang_target_args`), and the assembly that
+/// clang makes of `ir` with the same options (`-S`), written to `work`.
+fn optimized_for(
+    cfg: &cirka_driver::Config,
+    t: &Target,
+    ir: &str,
+    work: &Path,
+    stem: &str,
+) -> (String, String) {
+    std::fs::create_dir_all(work).unwrap();
+    let ll = work.join(format!("{stem}.ll"));
+    std::fs::write(&ll, ir).unwrap();
+    let run = |extra: &[&str], out: PathBuf| -> String {
+        let o = Command::new(&cfg.clang)
+            .args(cirka_driver::native::llvm_opt_args(2))
+            .args(cirka_driver::native::clang_target_args(
+                &cfg.clang, t.triple,
+            ))
+            .args(extra)
+            .arg(&ll)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run {}: {e}", cfg.clang));
+        assert!(
+            o.status.success(),
+            "{} {extra:?} {} failed:\n{}",
+            cfg.clang,
+            ll.display(),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let opt = run(&["-S", "-emit-llvm"], work.join(format!("{stem}.opt.ll")));
+    let asm = run(&["-S"], work.join(format!("{stem}.s")));
+    (opt, asm)
+}
+
+/// The functions defined in LLVM IR text: each name (without `@` and the
+/// quotes) and its lines, from the `define` line to the one before `}`.
+fn ir_defines(ir: &str) -> Vec<(String, Vec<&str>)> {
+    let mut out = Vec::new();
+    let mut lines = ir.lines();
+    while let Some(l) = lines.next() {
+        if !l.starts_with("define ") {
+            continue;
+        }
+        let Some(at) = l.find('@') else { continue };
+        let rest = &l[at + 1..];
+        let name = match rest.strip_prefix('"') {
+            Some(q) => q[..q.find('"').unwrap_or(q.len())].to_string(),
+            None => rest[..rest.find('(').unwrap_or(rest.len())].to_string(),
+        };
+        let mut body = vec![l];
+        for b in lines.by_ref() {
+            if b == "}" {
+                break;
+            }
+            body.push(b);
+        }
+        out.push((name, body));
+    }
+    out
+}
+
+/// Whether the pointer operand `p` (`%5, align 8`) is in the overflow
+/// area: `@cirka.xargs` itself or a pointer made from it (`area`).
+fn in_area(p: &str, area: &std::collections::HashSet<&str>) -> bool {
+    p.contains("@cirka.xargs") || area.contains(p.split([',', ' ']).next().unwrap_or(""))
+}
+
+/// The stores to and the loads from the thread's overflow area
+/// (`@cirka.xargs`) in the lines of an IR function: through the pointer
+/// that `llvm.threadlocal.address` gives and the `getelementptr`s from it.
+fn xargs_accesses(body: &[&str]) -> (usize, usize) {
+    let mut area = std::collections::HashSet::new();
+    let (mut stores, mut loads) = (0, 0);
+    for l in body {
+        let l = l.trim();
+        if let Some(rest) = l.strip_prefix("store ") {
+            if rest
+                .split_once(", ptr ")
+                .is_some_and(|(_, p)| in_area(p, &area))
+            {
+                stores += 1;
+            }
+            continue;
+        }
+        let Some((lhs, rhs)) = l.split_once(" = ") else {
+            continue;
+        };
+        if !lhs.starts_with('%') {
+            continue;
+        }
+        if rhs.contains("@llvm.threadlocal.address") && rhs.contains("@cirka.xargs") {
+            area.insert(lhs);
+        } else if rhs.starts_with("getelementptr") {
+            if rhs
+                .split([' ', ',', '(', ')'])
+                .any(|w| w == "@cirka.xargs" || area.contains(w))
+            {
+                area.insert(lhs);
+            }
+        } else if let Some(rest) = rhs.strip_prefix("load ")
+            && rest
+                .split_once(", ptr ")
+                .is_some_and(|(_, p)| in_area(p, &area))
+        {
+            loads += 1;
+        }
+    }
+    (stores, loads)
+}
+
+/// Whether an IR function has a loop: a cycle in the graph of its blocks
+/// (the targets of the `label %x` of each block), searched from the entry.
+/// Not the order of the blocks in the text: LLVM may print a block before
+/// the blocks that branch to it (a shared `common.ret`).
+fn has_loop(body: &[&str]) -> bool {
+    let mut names: Vec<&str> = vec![""];
+    let mut succ: Vec<Vec<&str>> = vec![Vec::new()];
+    for (k, l) in body.iter().enumerate().skip(1) {
+        if !l.starts_with(char::is_whitespace)
+            && let Some((name, _)) = l.split_once(':')
+            && !name.is_empty()
+        {
+            let name = name.trim_matches('"');
+            if k == 1 {
+                // The entry block's own label.
+                names[0] = name;
+            } else {
+                names.push(name);
+                succ.push(Vec::new());
+            }
+            continue;
+        }
+        if let Some(last) = succ.last_mut() {
+            for t in l.split("label %").skip(1) {
+                last.push(
+                    t.split([',', ' ', ']'])
+                        .next()
+                        .unwrap_or("")
+                        .trim_matches('"'),
+                );
+            }
+        }
+    }
+    let index = |n: &str| names.iter().position(|x| *x == n);
+    // 0: not reached, 1: on the path from the entry, 2: done.
+    let mut color = vec![0u8; names.len()];
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    color[0] = 1;
+    while let Some(&(v, i)) = stack.last() {
+        match succ[v].get(i) {
+            Some(t) => {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+                if let Some(w) = index(t) {
+                    match color[w] {
+                        1 => return true,
+                        0 => {
+                            color[w] = 1;
+                            stack.push((w, 0));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None => {
+                color[v] = 2;
+                stack.pop();
+            }
+        }
+    }
+    false
+}
+
+/// The calls in an IR function of functions whose name contains `name`
+/// (only the `musttail` ones with `musttail`).
+fn calls_of(body: &[&str], name: &str, musttail: bool) -> usize {
+    body.iter()
+        .skip(1)
+        .filter(|l| l.contains("call ") && l.contains(name))
+        .filter(|l| !musttail || l.contains("musttail call"))
+        .count()
+}
+
+/// What each call in an IR function calls: the name after `@` (without
+/// the quotes), or the operand of an indirect call (`%5`).
+fn callees<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for &l in body.iter().skip(1) {
+        let Some(at) = l.find("call ") else { continue };
+        let rest = &l[at..];
+        let head = &rest[..rest.find('(').unwrap_or(rest.len())];
+        let callee = head.rsplit(' ').next().unwrap_or("");
+        out.push(callee.trim_start_matches('@').trim_matches('"'));
+    }
+    out
+}
+
+/// The floating-point operations of an IR function that may round
+/// otherwise than IEEE's operations one by one: flags that allow
+/// contraction into a fused multiply-add or other rewrites, and the fused
+/// intrinsics themselves.
+fn loose_float_ops<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    const OPS: [&str; 5] = ["fadd ", "fsub ", "fmul ", "fdiv ", "fneg "];
+    const FLAGS: [&str; 7] = [
+        "fast ",
+        "contract ",
+        "reassoc ",
+        "afn ",
+        "arcp ",
+        "nnan ",
+        "ninf ",
+    ];
+    body.iter()
+        .skip(1)
+        .copied()
+        .filter(|l| {
+            let float = OPS.iter().any(|o| l.contains(o));
+            (float && FLAGS.iter().any(|f| l.contains(f)))
+                || l.contains("@llvm.fma")
+                || l.contains("@llvm.fmuladd")
+        })
+        .collect()
+}
+
+/// Runs `f` on a thread with the stack the compiler needs (as tests/bench.rs
+/// compiles), and passes its panic on.
+fn on_compiler_stack(f: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, f)
+            .unwrap();
+        if let Err(e) = h.join() {
+            std::panic::resume_unwind(e);
+        }
+    });
+}
+
+/// The functions of AArch64 assembly for Mach-O (`;` comments): each symbol
+/// label (not a local `L`/`l` label) and the lines up to the next one.
+fn asm_functions(asm: &str) -> Vec<(String, Vec<&str>)> {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    for l in asm.lines() {
+        let code = l.split(';').next().unwrap_or("").trim_end();
+        let symbol = code.ends_with(':')
+            && !code.starts_with(|c: char| c.is_whitespace() || matches!(c, 'L' | 'l' | '.' | '#'));
+        if symbol {
+            out.push((
+                code.trim_end_matches(':').trim_matches('"').to_string(),
+                Vec::new(),
+            ));
+        } else if let Some((_, b)) = out.last_mut() {
+            b.push(l);
+        }
+    }
+    out
+}
+
+/// The programs of bench/tailcc-xargs (BUG-0334, 22-games-2d.md §11.1),
+/// compiled for aarch64-apple-darwin at -O2 by this compiler, exercise
+/// what they measure, in the IR that LLVM's back end gets (after LLVM's
+/// optimizations) and in the assembly made from it:
+///
+/// - A, B and D: every hot function stores to and loads from the thread's
+///   overflow area (`@cirka.xargs`, ADR-389), reached through Mach-O's TLV
+///   access (`@TLVPPAGE`); C, the baseline of eight arguments, never
+///   touches it.
+/// - A, C and D: both functions are there, each has a `musttail` call of
+///   the other, compiled to a branch (`b`), no call of itself and no loop:
+///   neither optimizer inlined one into the other. (A function that calls
+///   itself in tail position is a loop already in the IR of the code
+///   generator, FEAT-0066, so A is two functions. The compiler's inliner
+///   merges them when it may copy one into the callers of its wrapper:
+///   `(copies - 1) * size <= COPY_BUDGET`; see BUG-0334's notes.)
+/// - B: the function calls itself twice (calls and returns), with no loop.
+/// - All: the hot functions call nothing else (LLVM's intrinsics aside),
+///   and no floating-point operation may be contracted or reassociated
+///   (no fused multiply-add in the assembly either), so D's checksum is
+///   the same on every machine.
+///
+/// The loads and stores of the area in the disassembly of the object are
+/// checked on the Mac (`otool -tV`, bench/tailcc-xargs/README.md).
+#[test]
+fn tailcc_xargs_programs_use_the_overflow_area_on_aarch64() {
+    on_compiler_stack(tailcc_xargs_check);
+}
+
+fn tailcc_xargs_check() {
+    let cfg = config();
+    let t = find("aarch64-apple-darwin").unwrap();
+    let root = repo_root().join("bench/tailcc-xargs");
+    type Hot = &'static [(&'static str, Option<&'static str>)];
+    // The program, its hot functions with the one each calls in tail
+    // position, and whether they pass arguments in the overflow area.
+    let programs: [(&str, Hot, bool); 4] = [
+        (
+            "a",
+            &[("xaPing", Some("xaPong")), ("xaPong", Some("xaPing"))],
+            true,
+        ),
+        ("b", &[("xbTree", None)], true),
+        (
+            "c",
+            &[("xcPing", Some("xcPong")), ("xcPong", Some("xcPing"))],
+            false,
+        ),
+        (
+            "d",
+            &[("xdPing", Some("xdPong")), ("xdPong", Some("xdPing"))],
+            true,
+        ),
+    ];
+    let opts = cirka_driver::native::RuntimeKind::Release.codegen_options();
+    let mut problems = Vec::new();
+    let mut report = String::new();
+    for (prog, hot, area) in programs {
+        let name = format!("tailcc-xargs-{prog}");
+        let mir = cirka_mir_o2(&root.join(prog).join("main.cirka"), &name);
+        let ir = cirka_codegen_llvm::emit_for(&mir, opts, t)
+            .unwrap_or_else(|us| panic!("{prog}: {us:?}"));
+        let work = cirka_testkit::work_dir("targets-xargs", &name);
+        let (opt, asm) = optimized_for(&cfg, t, &ir, &work, prog);
+        let defs = ir_defines(&opt);
+        let funcs = asm_functions(&asm);
+        for &(f, partner) in hot {
+            let found: Vec<_> = defs.iter().filter(|(n, _)| n.contains(f)).collect();
+            if found.is_empty() {
+                problems.push(format!("{prog}: no function `{f}` in the optimized IR"));
+            }
+            for (n, body) in found {
+                let (stores, loads) = xargs_accesses(body);
+                report.push_str(&format!(
+                    "[tailcc-xargs] {prog} {n}: {stores} stores and {loads} loads of @cirka.xargs\n"
+                ));
+                let mut wrong = Vec::new();
+                if area && (stores == 0 || loads == 0) {
+                    wrong.push("does not both store to and load from @cirka.xargs".to_string());
+                }
+                if !area && body.iter().any(|l| l.contains("@cirka.xargs")) {
+                    wrong.push("uses @cirka.xargs, which the baseline must not".to_string());
+                }
+                if has_loop(body) {
+                    wrong.push("has a loop".to_string());
+                }
+                let allowed = partner.unwrap_or(f);
+                for c in callees(body) {
+                    if !c.starts_with("llvm.") && !c.contains(allowed) {
+                        wrong.push(format!("calls `{c}`"));
+                    }
+                }
+                for l in loose_float_ops(body) {
+                    wrong.push(format!("a loose floating-point operation: {}", l.trim()));
+                }
+                match partner {
+                    Some(p) => {
+                        if calls_of(body, p, true) == 0 {
+                            wrong.push("has no musttail call of the other function".to_string());
+                        }
+                        if calls_of(body, f, false) > 0 {
+                            wrong.push("calls itself (the other function was inlined)".to_string());
+                        }
+                    }
+                    None => {
+                        if calls_of(body, f, false) != 2 {
+                            wrong.push("does not call itself exactly twice".to_string());
+                        }
+                    }
+                }
+                if !wrong.is_empty() {
+                    problems.push(format!(
+                        "{prog} {n}: {}\n{}",
+                        wrong.join("; "),
+                        body.join("\n")
+                    ));
+                }
+            }
+            let found: Vec<_> = funcs.iter().filter(|(n, _)| n.contains(f)).collect();
+            if found.is_empty() {
+                problems.push(format!("{prog}: no function `{f}` in the assembly"));
+            }
+            for (n, body) in found {
+                let tlv = body
+                    .iter()
+                    .any(|l| l.contains("cirka.xargs") && l.contains("TLVPPAGE"));
+                let branch = partner.is_none_or(|p| {
+                    body.iter().any(|l| {
+                        let l = l.trim_start();
+                        (l.starts_with("b\t") || l.starts_with("b ")) && l.contains(p)
+                    })
+                });
+                let fused = body.iter().any(|l| {
+                    let l = l.trim_start();
+                    ["fmadd", "fmsub", "fnmadd", "fnmsub"]
+                        .iter()
+                        .any(|o| l.starts_with(o))
+                });
+                if tlv != area || !branch || fused {
+                    problems.push(format!(
+                        "{prog} {n} (assembly): TLV access of @cirka.xargs {tlv} (expected \
+                         {area}), tail branch to the other function {branch}, fused \
+                         multiply-add {fused}\n{}",
+                        body.join("\n")
+                    ));
+                }
+            }
+        }
+    }
+    eprint!("{report}");
+    assert!(problems.is_empty(), "{}\n{report}", problems.join("\n\n"));
+}
+
+/// The functions of the conversion of a scene to sprites (`Game.Scene`).
+const SCENE_SPRITES: [&str; 4] = ["spriteOf", "placed", "sprites", "justs"];
+
+/// 22-games-2d.md §9.1: `Vulkan.MkSprite` has nine fields. Whether the
+/// conversion of a scene to sprites (`Game.Scene.sprites`, `spriteOf` and
+/// what it calls, which `Game.Run` calls each frame) passes arguments in
+/// the overflow area on aarch64-apple-darwin, in the optimized IR of
+/// tests/cirkalang/run/v010/game_scene.cirka (which calls `Sc.sprites`):
+/// reported with the `[tailcc-xargs]` lines (the MIR functions of the
+/// conversion with their parameters, the IR functions with their accesses
+/// of `@cirka.xargs`, and every function of the program that has some).
+/// A finding, not a rule: §9.1 asks the library to keep such functions at
+/// eight arguments or fewer, and BUG-0334 says what the area costs. Only
+/// that the program compiles for the target and that the conversion is
+/// found is asserted.
+#[test]
+fn scene_sprites_and_the_overflow_area_on_aarch64() {
+    on_compiler_stack(scene_sprites_check);
+}
+
+fn scene_sprites_check() {
+    let cfg = config();
+    let t = find("aarch64-apple-darwin").unwrap();
+    let path = repo_root().join("tests/cirkalang/run/v010/game_scene.cirka");
+    let name = "tailcc-xargs-game-scene";
+    let mir = cirka_mir_o2(&path, name);
+    let mut report = String::new();
+    let mut found = 0;
+    for f in &mir.funcs {
+        if SCENE_SPRITES.iter().any(|s| f.name.contains(s)) {
+            found += 1;
+            report.push_str(&format!(
+                "[tailcc-xargs] game_scene MIR {}: {} parameters\n",
+                f.name,
+                f.params.len()
+            ));
+        }
+    }
+    let opts = cirka_driver::native::RuntimeKind::Release.codegen_options();
+    let ir = cirka_codegen_llvm::emit_for(&mir, opts, t)
+        .unwrap_or_else(|us| panic!("game_scene: {us:?}"));
+    let work = cirka_testkit::work_dir("targets-xargs", name);
+    let (opt, _) = optimized_for(&cfg, t, &ir, &work, "game_scene");
+    let mut users = Vec::new();
+    for (n, body) in ir_defines(&opt) {
+        let (stores, loads) = xargs_accesses(&body);
+        if SCENE_SPRITES.iter().any(|s| n.contains(s)) {
+            report.push_str(&format!(
+                "[tailcc-xargs] game_scene IR {n}: {stores} stores and {loads} loads of @cirka.xargs\n"
+            ));
+        }
+        if stores + loads > 0 {
+            users.push(format!("{n} ({stores} stores, {loads} loads)"));
+        }
+    }
+    report.push_str(&format!(
+        "[tailcc-xargs] game_scene: the functions with @cirka.xargs: {}\n",
+        if users.is_empty() {
+            "none".to_string()
+        } else {
+            users.join(", ")
+        }
+    ));
+    eprint!("{report}");
+    assert!(
+        found > 0,
+        "no function of the conversion in the MIR\n{report}"
+    );
+}

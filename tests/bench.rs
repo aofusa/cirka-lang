@@ -325,6 +325,52 @@ fn bench_programs() {
     assert!(ran >= 12, "only {ran} implementations ran");
 }
 
+/// The programs of bench/tailcc-xargs (BUG-0334, 22-games-2d.md §11.1),
+/// which measure on a Mac what the overflow area of `tailcc` costs on
+/// AArch64 (`README.md` there): each `<x>/main.cirka`, given the count on
+/// the first line of `<x>/check`, prints the rest of that file, on the MIR
+/// interpreter and natively at -O2, without leaks. Short runs of the
+/// programs that the Mac runs long, on Linux x86-64, where the overflow
+/// area is not used: they check the checksums, which the timing runs
+/// compare between the two compilers. The expected lines come from a model
+/// of the programs, not from a bless: there is no `CIRKA_BLESS` here.
+/// tests/targets.rs checks that the programs use the area on AArch64.
+#[test]
+fn tailcc_xargs_programs() {
+    cirka_testkit::init();
+    let dir = repo_root().join("bench/tailcc-xargs");
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, || {
+                let runners: [(&str, Runner); 2] = [("interp", run_interp), ("native", run_native)];
+                for prog in ["a", "b", "c", "d"] {
+                    let check = std::fs::read_to_string(dir.join(prog).join("check")).unwrap();
+                    let (arg, want) = check.split_once('\n').unwrap();
+                    let main = dir.join(prog).join("main.cirka");
+                    for (how, run) in runners {
+                        let name = format!("tailcc-xargs-{prog}-{how}");
+                        ran += 1;
+                        match compile(&main).and_then(|core| run(&name, core, arg)) {
+                            Ok(out) if out == want => {}
+                            Ok(out) => failed.push(format!(
+                                "tailcc-xargs/{prog} ({how}): output differs\n{}",
+                                cirka_testkit::line_diff(want, &out)
+                            )),
+                            Err(e) => failed.push(format!("tailcc-xargs/{prog} ({how}): {e}")),
+                        }
+                    }
+                }
+            })
+            .unwrap();
+        h.join().unwrap();
+    });
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(ran, 8);
+}
+
 /// The answer of the HTTP benchmark's servers to `GET` (FEAT-0243).
 const HTTP_HELLO: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, World!";
