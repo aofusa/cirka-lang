@@ -225,7 +225,7 @@ fn finish(a : Sc.Atlas, r : Result G.GuiError Bench) -> IO () {
   }
 }
 
-fn main(clk : Cap Clock) -> IO () do {
+fn main(clk : Cap Clock) -> IO () {
   match benchAtlas {
     Err m => do {
       ePutStrLn m;
