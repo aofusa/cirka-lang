@@ -2,7 +2,7 @@
 
 FEAT-0337 の設計。Phase 5A で、2D の GUI ゲーム 7 種を作り、macOS で動かし、Windows ではビルドと論理までを確かめる。
 土台は Phase 4 の GUI・入力・音声の層 ([21-gui-input-audio.md](21-gui-input-audio.md)) と、オフスクリーンの描画 ([15-gpu-and-remote.md](15-gpu-and-remote.md) §2.6)。規則と状態のコアは Phase 3 のもの ([18-apps.md](18-apps.md) §1) を変えずに使う。
-決めたこと: ADR-390 (層の分けと置き場)、ADR-391 (素材)、ADR-392 (`Game.Step`)、ADR-393 (試験と Windows の完了の条件)、ADR-394 (引数の数と整数の副画素)、ADR-395 (単位の分け方と BUG-0334 の測り方)。
+決めたこと: ADR-390 (層の分けと置き場)、ADR-391 (素材)、ADR-392 (`Game.Step`)、ADR-393 (試験と Windows の完了の条件)、ADR-394 (引数の数と整数の副画素)、ADR-395 (単位の分け方と BUG-0334 の測り方)、ADR-396 (U1a の第 1 部の API)、ADR-397 (絵・字形・統計の規則)、ADR-398 (試験の道具・CPU の参照・画素の比較の許し)。
 
 ## 1. 目的と範囲
 
@@ -111,7 +111,7 @@ main           ゲームごと・後端ごと               入出力 (小さい
 
 ### 4.5 U1a の API (ADR-396)
 
-U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` の型と関数を、1 行に 1 つずつ書く。`Game.Art`・`Game.Font`・`Game.Stats`・`Game.Test` は型だけを決め、第 2 部で作る。型の `[implicit …]` は省く。`Rgba`・`Picture` は `Vulkan.Image`、`Sprite`・`Shader`・`Options` は `Vulkan`、`Event`・`Backend`・`WindowOptions`・`GuiError` は `Gui` のもの。
+U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` と、第 2 部 (a) で作った `Game.Art`・`Game.Font`・`Game.Stats`・`Game.Test` の型と関数を、1 行に 1 つずつ書く (ADR-396〜398)。型の `[implicit …]` は省く。`Rgba`・`Picture` は `Vulkan.Image`、`Sprite`・`Shader`・`Options` は `Vulkan`、`Event`・`Backend`・`WindowOptions`・`GuiError` は `Gui` のもの。
 
 **`Game.Scene`** (純粋)
 
@@ -177,14 +177,62 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 - スプライトの束は 2 つで、見せたフレームの数 (0 から) の偶奇で交互に使う。2 フレームが同時に進み (`Vulkan.beginFrame` が待つのは 2 つ前のフレームだけ)、前のフレームがまだ束を読んでいることがある。1 つの束に毎フレーム `setSprites` すると、使用中の束への書き込みとして誤りになる。
 - その回の事象に `CloseRequested` があれば、その回で終える。
 
-**第 2 部で作るもの** (型だけ)
+**第 2 部 (a) で `Game.Scene`・`Game.Run` に足したもの** (どちらもモジュールの末尾に足した)
 
-- `Game.Art`: `data Palette` (非公開)・`palette : List (Char, Rgba) -> Palette` (列にない文字は透明)・`art : Palette -> List String -> Result String Picture` (文字の行から絵。行の長さがそろわなければ誤り)・`packAtlas : Int -> List Picture -> Result String Atlas` (幅 `w` の 1 枚に、与えた順に棚の詰め方で、1 画素の余白をあけて詰める。絵の番号は列の順)。
-- `Game.Font`: `glyphs : List Picture` (自作の 8×8 の ASCII の 95 字、32 から 126 の順)・`text : Int -> Int -> Int -> String -> List Draw` (最初の字形の絵の番号・位置 x・y と文字列から、1 字ごとに 8 画素右へ並べた描くもの。ASCII の外の字は `?`)。
-- `Game.Stats`: `data Stats` (非公開。固定の大きさ)・`stats : Int -> Stats` (記録できるフレームの数)・`addFrame : Int -> Stats -> Stats` (1 フレームの時間、マイクロ秒。時刻は外から受け取る)・`data Summary { MkSummary Int Int Int Int Int Int; }` (中央値・p99・最大・予算を超えた数・捨てた刻みの数・切った時間の合計)・`summary : Int -> Stats -> Summary` (予算、マイクロ秒)。
-- `Game.Test`: `runFrames : Def st -> Viewport -> List (List Event) -> st -> List (Framed st)` (台本の入力で、フレームごとに `frame` を続ける)・`hashText : String -> Int` (状態や場面の要約)・`sceneLines : Scene -> List String` (`ordered` の順の描くものを 1 つ 1 行にする。期待の出力用)・`render : Atlas -> Viewport -> Scene -> Result String Picture` (`sprites` と同じく絵の範囲で切り、帯は黒のまま) (CPU の参照の描画。黒で消し、最近傍でアルファを合成する)。
+- `viewWindow : Viewport -> (Int, Int)`: 窓の幅と高さ (画素)。
+- `viewResolution : Viewport -> Resolution`: 論理の解像度。
+- `data Painter s` (非公開): `run` と同じ作り方の、フレームを描く道具 (スプライトのパイプライン・絵の集まりのテクスチャ・最近傍のサンプラ・スプライトの束 2 つ) と絵の集まり。
+- `painter : Setup -> Atlas -> Gpu s -> VkIO s (Painter s)`: `run` の中と同じ関数 (`kit`) で作る。
+- `paint : Gpu s -> Painter s -> Viewport -> Scene -> RenderTarget s -> VkIO s (Step s)`: `run` のフレームと同じく、場面の `sprites` を 1 つ目の束に `setSprites` し、的を黒で消して `drawSprites` を 1 つ持つパスを返す。次の `paint` の前に `execute` する (束を使い回すため)。
 
-§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。
+**`Game.Art`** (純粋、ADR-397)
+
+- `data Palette` (非公開)・`palette : List (Char, Rgba) -> Palette`: 文字と色。同じ文字が 2 度あれば、最初の色を使う。
+- `art : Palette -> List String -> Result String Picture`: 行 `y` の `x` 番目の文字 (コードポイント、`Data.String.chars`) が画素 `(x, y)`。パレットにない文字は透明 (`rgba 0 0 0 0`)。誤り: 行がない、最初の行が空、最初の行と長さの違う行がある (その最初の行の番号を書く)。
+- `packAtlas : Int -> List Picture -> Result String Atlas`: 幅 `w` の 1 枚に、列の順に棚の詰め方で詰め、`Game.Scene.atlas` で絵の集まりにする。絵 `n` は列の `n` 番目。
+  - 最初の棚は (0, 0) から始まる。絵は、前の絵の右に 1 画素あけて置く (次の位置は `x + 幅 + 1`)。
+  - 棚の最初の絵でなく、`x + 幅 > w` なら、新しい棚を始める: `x = 0`、`y` = 前の棚の `y` + 前の棚で一番高い絵の高さ + 1。`x + 幅 = w` はちょうど収まる。
+  - 縁には余白を置かない。絵の集まりの高さは、一番下の絵の下端。絵の間と、棚の中で低い絵の下は透明。
+  - 誤り: `w < 1`、絵がない、幅が `w` を超える絵 (その最初の番号を書く)。
+
+**`Game.Font`** (純粋、ADR-397)
+
+- `glyphs : List Picture`: 自作の 95 字 (ASCII の 32〜126 の順)、どれも 8×8。`Game.Art` の文字の行 (`#` が白のインク、`.` が透明) で書き、色は `Draw` の色で付ける。字形の配置は §7.2。
+- `text : Int -> Int -> Int -> String -> List Draw`: 最初の字形 (空白) の絵の番号 `first`・`x`・`y` と文字列から、`i` 番目の字 (コードポイント、`Data.String.chars`) を、絵 `first + c − 32` として `(x + 8i, y)` に置く。32〜126 の外の字は `?` (63)。
+
+**`Game.Stats`** (純粋、ADR-397)
+
+- `data Stats` (非公開): 固定の大きさの輪。`Data.Array` の配列と、次に書く場所・記録した数を持つ。
+- `stats : Int -> Stats`: 記録できるフレームの数 (1 未満は 1)。
+- `addFrame : Int -> Stats -> Stats`: 1 フレームの時間 (マイクロ秒。時刻は外から受け取る)。満ちていれば一番古いものに上書きする。
+- `frames : Stats -> List Int`: 記録している時間、古い順 (試験用に足した)。
+- `data Summary { MkSummary Int Int Int Int Int Int; }`: 中央値・p99・最大・予算を超えた数・捨てた刻みの数・切った時間の合計。
+- `summary : Int -> Stats -> Summary` (予算、マイクロ秒)。
+  - 百分位は、並べた時間の最近順位 (nearest rank): `n` 個の `p` 百分位は、小さい順で `ceil(p·n / 100)` 番目 (1 から。1 未満は 1)。中央値は `p = 50` (偶数個なら下の真ん中)、p99 は `p = 99`、最大は `p = 100`。
+  - 予算を超えた数は、予算より大きい時間の数。
+  - 捨てた刻みと切った時間は、`Game.Step` (U3) ができるまで 0。記録の形が U3 で変わらないよう、欄は残す。
+  - 記録がなければ、すべて 0。
+
+**`Game.Test`** (`gpuRender` のほかは純粋、ADR-398)
+
+- `runFrames : Def st -> Viewport -> List (List Event) -> st -> List (Framed st)`: 台本の項目ごとに 1 フレーム。前のフレームの状態と `Devices` から `Game.Run.frame` を続ける (最初は `x` と `Game.Input.devices`)。
+- `sceneLines : Scene -> List String`: `ordered` の順に 1 つ 1 行。形は `picture 3 at (4, -2), FlipX, tint 255 255 255 255, layer 0`。
+- `hashText : String -> Int`: UTF-8 のバイトの 32 ビットの FNV-1a。`h = 2166136261` から、バイト `b` ごとに `h = ((h xor b) × 16777619) mod 2^32`。`h < 2^32` なので積は `2^56` 未満で、`Int` (64 ビット。演算はラップする) はあふれない。apps の再生と std には使えるハッシュがなかったので、これに決めた。
+- `hashPicture : Picture -> Int`: 同じハッシュを、画素を左上から行ごとに、各画素の赤・緑・青・アルファの 4 バイトにかける。
+- `render : Atlas -> Viewport -> Scene -> Result String Picture`: CPU の参照の描画。大きさは窓の大きさ。`spriteOf` と `sprites` を使わない (それらの切り方の誤りが両方の絵に入り、比較で見えなくなるため)。
+  - 窓の画素 `(px, py)` が絵の上 (`left ≤ px < left + w·k`、`top ≤ py < top + h·k`) なら、論理の画素 `((px − left) div k, (py − top) div k)` を見る。
+  - `ordered` の順の描くものごとに、その論理の画素が描くものの矩形 (絵の集まりの矩形の大きさ) の中なら、絵の集まりのテクセル (反転で向こうの端から数える) を取り、`blend` で重ねる。始めは不透明の黒。
+  - 絵の外の画素 (帯) は、すべて不透明の黒 `(0, 0, 0, 255)`。
+- `blend : Rgba -> Rgba -> Rgba -> Rgba`: 色 `t`・テクセル `x`・下の色 `d` から。`sprite.frag` (色 × テクスチャ) と `AlphaBlend` (色は `src·a + dst·(1 − a)`、アルファは `src_a + dst_a·(1 − src_a)`) を整数で丸めたもの。
+  - 元の色 `s = round(t·x / 255)` (各チャネル)、元のアルファ `sa = round(t_a·x_a / 255)`。
+  - 色は `round((s·sa + d·(255 − sa)) / 255)`、アルファは `round((255·sa + d_a·(255 − sa)) / 255)`。
+  - `round(n / 255) = (n + 127) div 255` (`n ≥ 0`)。255 は奇数なので、`n / 255` がちょうど半分になることはない。
+- `data Agreement { MkAgreement Int Diff Diff; }`: 混ぜた画素の数、全体を許し 1 で比べた結果、混ぜた画素の外を許し 0 で比べた結果。
+- `agreement : Atlas -> Viewport -> Scene -> Picture -> Result String Agreement`: GPU の絵と `render` を比べる (§8 の 4)。混ぜた画素の集合は場面から決める: 窓の画素の上に、テクセルのアルファ × 描くものの色のアルファが 0 でも 255·255 でもない描くものがある画素。許し 0 の比較は、混ぜた画素だけを GPU の値にした参照と比べる。
+- `bars : Viewport -> Picture -> (Int, Int)`: 窓の絵の帯の画素 (`Viewport` の左上・倍率・解像度から決める。スプライトからは決めない) のうち不透明の黒でないものの数と、帯の画素の数。
+- `gpuRender : Gpu s -> Painter s -> Viewport -> Scene -> VkIO s Picture`: 窓の大きさのオフスクリーンの的に、`Game.Run.paint` で `run` のフレームと同じく描き、`execute` して `readPixels` で読み戻す。
+
+§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。`render` と `agreement` の画素ごと・描くものごとの関数は、`rowWords` (3 個)・`pixelAt` (4 個)・`painted` (5 個)・`texelOf` (4 個)・`along` (4 個)・`blend` (3 個)・`blendedAt` (4 個)・`partialAt` (4 個) で、窓の中の位置と倍率は記録 (`Canvas`) で渡す。
 
 ## 5. `Game.Step`: 固定の刻み (ADR-392)
 
@@ -241,6 +289,11 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 ### 7.2 文字
 
 - 自作の 8×8 の ASCII の字形 (95 字) を、ソースの中のデータとして持つ。既存のビットマップのフォントを写さない。日本語の文字は 5A の外。
+- 作ったもの (`Game.Font`、ADR-397): 字形はこのライブラリのために、文字の行で 1 字ずつ描いた。
+  - インクは列 1〜5 に置き、列 0・6・7 は空ける (並べた字の間は 3 画素)。
+  - 大文字・数字・記号の多くは行 0〜6、小文字は行 2〜6 (上に伸びる部分は行 0 から)。
+  - 行 7 は、`g j p q y` の下に伸びる部分と、`,`・`_` だけが使う。次の行の字との間が 1 行あく。
+  - `0` は斜めの線で `O` と、`1`・`l`・`I` は形で分ける。
 - 画面に出す文はすべて ASCII (英語か記号) にする。
 
 ### 7.3 入力の割り当て
@@ -258,6 +311,7 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 ### 7.5 統計
 
 - `Game.Stats` が、フレームの初めから `present` の直前までの CPU の時間を `Std.Time.monotonic` で測った値の中央値・p99・最大と、予算 (16.7 ミリ秒の 1.5 倍) を超えたフレームの数、`Game.Step` が捨てた刻みの数と、切った時間の合計を出す。
+- 作ったもの (ADR-397): 記録は固定の大きさの輪 (`Data.Array`)。百分位は並べた時間の最近順位 (`ceil(p·n / 100)` 番目)。捨てた刻みと切った時間は U3 まで 0 (§4.5)。時刻を測るのは `Game.Run` を使う側で、`Game.Stats` は値を受け取るだけ。
 
 ## 8. 試験 (ADR-393)
 
@@ -266,7 +320,11 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
    - 画素の比較 (3) は、CPU の参照と GPU が同じ `Scene` を使うので、場面が間違っていても (札が違う場所にある、重なりの順が違う) 見つけられない。これを補うための試験である。
    - 例: ソリティアの配り直しの直後の場に、場札の列ごとの x と y、重なりの順、伏せた札の絵が、規則から計算した値どおりに並ぶこと。
 3. **再生の app (新しい 3 本)**: 台本の入力を読み、n 刻み動かして、状態の要約とハッシュを出す。Vulkan を使わないふつうの app のケースなので、memcheck の対象になり、Windows でも動かせる (§10)。
-4. **画面なしの画素の比較** (`requires: vulkan`、CI は lavapipe): `Game.Test` の CPU の参照の描画 (最近傍、アルファの合成) と、GPU で描いて読み戻した絵を `comparePictures` で比べる。差の許しは U1a で決める。期待の出力は文字 (参照の絵のハッシュ、代表の画素、比較の結果) で、PNG は git に入れない。同じ参照の描画を Mac の実機でも使う。
+4. **画面なしの画素の比較** (`requires: vulkan`、CI は lavapipe): `Game.Test` の CPU の参照の描画 (最近傍、アルファの合成) と、GPU で描いて読み戻した絵を `comparePictures` で比べる。期待の出力は文字 (参照の絵のハッシュ、代表の画素、比較の結果) で、PNG は git に入れない。同じ参照の描画を Mac の実機でも使う。
+   - **差の許し (ADR-398)**: 混ぜた画素 (テクセルのアルファ × 描くものの色のアルファが 0 でも 255·255 でもない描くものがある画素。場面から決め、結果からは決めない) だけ 1、ほかは 0。`Game.Test.agreement` が、全体を許し 1 で、混ぜた画素の外を許し 0 で比べる (`vulkan_sprites` と同じ 2 つの比較)。
+   - 理由: GPU は、色 × テクスチャとアルファの合成を浮動小数で計算し、最後に 1 回だけ整数に丸める。CPU の参照は `s` と `sa` を先に丸めるので、半透明の画素では 1 だけ違いうる。不透明な画素 (`sa = 255`) と透明な画素 (`sa = 0`) は、GPU でも `s` と下の色がそのまま残り、`t·x / 255` は半分にならない (255 は奇数) ので、最も近い値への丸め (Vulkan の浮動小数から UNORM への変換) で同じになる。許しを全体で 1 にすると、不透明な部分の 1 画素のずれ (切り方やテクスチャ座標の誤り) が見えなくなる。
+   - 確かめること (`game_pixels`): (i) 比較の結果。(ii) GPU の絵の帯の画素 (`Viewport` から決める) がすべて `(0, 0, 0, 255)` であること。黒でない画素の数 (0 のはず) と帯の画素の数を出す。(iii) 切れた描くものの、絵の縁の内側の画素が、手で決めた値であること。(iv) 参照の絵のハッシュ。ハッシュは、この文書の規則から書いた Python のモデル (git の外) で計算し、実行の結果から写さない。
+   - 場面: 描く順の一番上の描くものが、左・右・上・下の 4 つの縁から帯にはみ出す (14×10 の枠を (−1, −1) に置く)、反転 (FlipX・FlipY・FlipXY)、倍率 2 と 3、全部が帯の上の描くもの、半透明の描くもの。
 5. **リーク 0**: すべてのケースで有効 (既定)。長い回し (例: 画面なしで 10000 刻み) のケースで、フレームごとのリークを見つける。スレッドを使うもの (チェスの探索) は終わる前に合流させる (apps のハーネスは「leak check skipped: N threads」を失敗にする)。
 6. **フレームの時間**: `Game.Stats` の値を報告する。CI の画面なしの値は目安で、門にはしない (lavapipe は CPU で描く)。
 7. **IR の門**: `lib/cirkalang/game/` が新しいので、5A の単位ごとの IR の比較で、これを使わない既存のプログラムの IR が変わらないことを確かめる。
@@ -356,7 +414,6 @@ U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` 
 
 ## 13. 未決のこと
 
-- 画素の比較の差の許し (U1a)。
 - 弾幕の目標の値: 目安は、Mac の実機で、一番重い場面 (弾の数の上限) の CPU の時間の p99 が 8 ミリ秒以下。最終の値は U5 で決める。
 - 麻雀を 2 つの単位に割るか (U7 の前に決める)。
 - 並列の数 (U0 と U1 の消費を測ってから決める)。
