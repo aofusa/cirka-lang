@@ -1,0 +1,1 @@
+scripts/bench-compare.sh leaves the LLVM IR of this program in its report (ir/, before and after LLVM's optimization): each step (`stepSearch 1`) must be computed between the two clock reads of `timedStep`, which the IR shows and the times alone do not (22-games-2d.md §12.1.2).

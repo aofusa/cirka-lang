@@ -37,7 +37,16 @@
 #      different one is reported, and the program is not timed. A program
 #      with bench/<name>/expect must print exactly that (a program whose
 #      output does not depend on its arguments). The lines that start with
-#      `bench: ` on its standard error go to the log (bench/sprites).
+#      `bench: ` on its standard error go to the log (bench/sprites), each
+#      with its tree and arguments: `(base, arguments 5)`. When the full run
+#      is too long and the wall-clock takes the shorter arguments, the lines
+#      still come from the full arguments: base's first run, and one more
+#      run of head with them, made only when base's printed such lines (a
+#      full run that timed out or failed gives none; the log says why).
+#      With bench/<name>/expect, head's output with the full arguments must
+#      be it as well (bench/chess-step: 5 runs and 1 print the same).
+#      `scripts/bench-compare.sh --check-outputs BENCHDIR RESDIR BASE HEAD`
+#      runs this step alone for two executables (tests/cross_build.rs).
 #   5. Wall-clock: hyperfine with both executables in one invocation
 #      (--warmup 2, at least 10 runs), twice with the order reversed.
 #   6. Instructions (not for a program with bench/<name>/ir.skip, which
@@ -100,6 +109,7 @@ unset CIRKA_RUNTIME_DIR CARGO_TARGET_DIR CIRKA_LIB_DIR ACHC_LIB_DIR CIRKA_ALLOC 
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 say() { echo "bench-compare: $*"; }
+wall_max=${CIRKA_BENCH_WALL_MAX:-2}
 die() { echo "bench-compare: error: $*" >&2; exit 2; }
 
 # The programs of bench/ in the order of the directories, one line
@@ -124,6 +134,136 @@ bench_programs() {
     done
 }
 
+# ---- the outputs of a program (step 4) --------------------------------------
+
+# One run of EXE with ARGS, its stdout in OUT: the milliseconds in $run_ms
+# and the exit code in $run_rc (124: it took longer than 60 s). Not called
+# in a command substitution, which would lose the variables.
+run_once() { # EXE ARGS OUT
+    local s e
+    s=$(date +%s%N)
+    run_rc=0
+    # shellcheck disable=SC2086
+    timeout 60 "$1" $2 < /dev/null > "$3" 2> "$3.err" || run_rc=$?
+    e=$(date +%s%N)
+    run_ms=$(((e - s) / 1000000))
+}
+
+# Lines `bench: ...` on a program's standard error are its own
+# measurements (bench/sprites, bench/chess-step): they go to the log as
+# `LABEL (TREE, arguments ARGS): bench: ...`.
+log_lines() { # LABEL TREE ARGS ERR
+    { grep '^bench: ' "$4" || true; } | while IFS= read -r line; do
+        say "$1 ($2, arguments ${3:-none}): $line"
+    done
+}
+
+# When the wall-clock uses shorter arguments, the `bench:` lines still come
+# from the full arguments (the medians of bench/chess-step's 5 runs): the
+# base tree's first run, and one more run of the head tree. Only when that
+# base run printed such lines; a full run that timed out or failed gives
+# none, and the log says why. With bench/<name>/expect, the head tree's
+# output with the full arguments must be it too (else 1: a mismatch).
+full_lines() { # BENCHDIR RES HEAD_EXE ARGS BASE_RC
+    local bdir=$1 res=$2 hh=$3 full=$4 rc=$5 label
+    label=$(basename "$res")
+    if [ "$rc" -ne 0 ]; then
+        say "$label: no bench: lines from arguments $full (the base run exits with $rc; 124: over 60 s)"
+        return 0
+    fi
+    grep -q '^bench: ' "$res/full.base.err" || return 0
+    log_lines "$label" base "$full" "$res/full.base.err"
+    run_once "$hh" "$full" "$res/full.head"
+    if [ "$run_rc" -ne 0 ]; then
+        say "$label: no head bench: lines from arguments $full (the head run exits with $run_rc; 124: over 60 s)"
+        return 0
+    fi
+    if [ -f "$bdir/expect" ] && ! cmp -s "$bdir/expect" "$res/full.head"; then
+        echo mismatch > "$res/state"
+        echo "the output differs from $bdir/expect (arguments: $full)" > "$res/detail"
+        return 1
+    fi
+    log_lines "$label" head "$full" "$res/full.head.err"
+}
+
+# Step 4 for one program whose two executables are built: both run once
+# and must give the same exit code and output (and bench/<name>/expect);
+# the arguments of the wall-clock and of callgrind are chosen. The state
+# goes to RES/state (ok, too-slow, run-failed or mismatch).
+check_outputs() { # BENCHDIR RES BASE_EXE HEAD_EXE
+    local bdir=$1 res=$2 hb=$3 hh=$4 label args small alt base_ms full= full_rc=0
+    label=$(basename "$res")
+    args=$(cat "$bdir/args" 2> /dev/null || true)
+    small=
+    [ -f "$bdir/args.small" ] && small=$(cat "$bdir/args.small")
+    # What the wall-clock uses when the full run is too long: args.wall (a
+    # run of about a second), else args.small.
+    alt=$small
+    [ -f "$bdir/args.wall" ] && alt=$(cat "$bdir/args.wall")
+    run_once "$hb" "$args" "$res/out.base"
+    # A run of more than CIRKA_BENCH_WALL_MAX seconds makes 20 or more runs
+    # of two executables too long: the shorter arguments do for it.
+    if [ "$run_rc" -eq 124 ] || { [ "$run_ms" -gt $((wall_max * 1000)) ] && [ -n "$alt" ]; }; then
+        if [ -z "$alt" ]; then
+            echo too-slow > "$res/state"
+            echo "a run takes more than 60 s and there is no args.wall or args.small" > "$res/detail"
+            return 0
+        fi
+        # The full run is kept for its `bench:` lines (full_lines).
+        full=$args
+        full_rc=$run_rc
+        mv "$res/out.base" "$res/full.base"
+        mv "$res/out.base.err" "$res/full.base.err"
+        args=$alt
+        run_once "$hb" "$args" "$res/out.base"
+    fi
+    if [ "$run_rc" -ne 0 ]; then
+        echo run-failed > "$res/state"
+        echo "the base executable exits with $run_rc (arguments: $args)" > "$res/detail"
+        tail -n 5 "$res/out.base.err" >&2 || true
+        return 0
+    fi
+    base_ms=$run_ms
+    run_once "$hh" "$args" "$res/out.head"
+    if [ "$run_rc" -ne 0 ]; then
+        echo run-failed > "$res/state"
+        echo "the head executable exits with $run_rc (arguments: $args)" > "$res/detail"
+        tail -n 5 "$res/out.head.err" >&2 || true
+        return 0
+    fi
+    if ! cmp -s "$res/out.base" "$res/out.head"; then
+        echo mismatch > "$res/state"
+        echo "the two trees print different output (arguments: $args)" > "$res/detail"
+        return 0
+    fi
+    # bench/<name>/expect: the exact output of the program, for a program
+    # whose output does not depend on its arguments (bench/sprites).
+    if [ -f "$bdir/expect" ] && ! cmp -s "$bdir/expect" "$res/out.head"; then
+        echo mismatch > "$res/state"
+        echo "the output differs from $bdir/expect (arguments: $args)" > "$res/detail"
+        return 0
+    fi
+    if [ -n "$full" ]; then
+        full_lines "$bdir" "$res" "$hh" "$full" "$full_rc" || return 0
+    else
+        log_lines "$label" base "$args" "$res/out.base.err"
+        log_lines "$label" head "$args" "$res/out.head.err"
+    fi
+    echo ok > "$res/state"
+    echo "$args" > "$res/args_wall"
+    echo "${small:-$args}" > "$res/args_cg"
+    say "$label: same output, base run $base_ms ms, head run $run_ms ms (arguments: ${args:-none})"
+}
+
+# For the tests (tests/cross_build.rs): step 4 alone for one program, with
+# the files of BENCHDIR (args, args.small, args.wall, expect) and the two
+# executables; the state is in RESDIR/state, the log on stdout.
+if [ "$#" -eq 5 ] && [ "$1" = --check-outputs ]; then
+    mkdir -p "$3"
+    check_outputs "$2" "$3" "$4" "$5"
+    exit 0
+fi
+
 if [ "$#" -eq 1 ] && [ "$1" = --list ]; then
     bench_programs
     exit 0
@@ -142,7 +282,6 @@ done
 
 min_runs=${CIRKA_BENCH_MIN_RUNS:-10}
 max_runs=${CIRKA_BENCH_MAX_RUNS:-20}
-wall_max=${CIRKA_BENCH_WALL_MAX:-2}
 wall_budget=${CIRKA_BENCH_WALL_BUDGET:-1500}
 cg_budget=${CIRKA_BENCH_CG_BUDGET:-900}
 cg_timeout=${CIRKA_BENCH_CG_TIMEOUT:-240}
@@ -292,81 +431,12 @@ done 3< <(bench_programs)
 
 # ---- 4. the same output ----------------------------------------------------
 
-# One run of EXE with ARGS, its stdout in OUT: the milliseconds in $run_ms
-# and the exit code in $run_rc (124: it took longer than 60 s). Not called
-# in a command substitution, which would lose the variables.
-run_once() { # EXE ARGS OUT
-    local s e
-    s=$(date +%s%N)
-    run_rc=0
-    # shellcheck disable=SC2086
-    timeout 60 "$1" $2 < /dev/null > "$3" 2> "$3.err" || run_rc=$?
-    e=$(date +%s%N)
-    run_ms=$(((e - s) / 1000000))
-}
-
+# (run_once, check_outputs and the functions they call are at the top, so
+# that --check-outputs can run them alone.)
 for label in "${labels[@]}"; do
     res="$work/res/$label"
     [ "$(cat "$res/state")" = built ] || continue
-    name=$(cat "$res/name")
-    args=$(cat "bench/$name/args" 2> /dev/null || true)
-    small=
-    [ -f "bench/$name/args.small" ] && small=$(cat "bench/$name/args.small")
-    # What the wall-clock uses when the full run is too long: args.wall (a
-    # run of about a second), else args.small.
-    alt=$small
-    [ -f "bench/$name/args.wall" ] && alt=$(cat "bench/$name/args.wall")
-    hb="$work/bin/base/$label"
-    hh="$work/bin/head/$label"
-    run_once "$hb" "$args" "$res/out.base"
-    # A run of more than CIRKA_BENCH_WALL_MAX seconds makes 20 or more runs
-    # of two executables too long: the shorter arguments do for it.
-    if [ "$run_rc" -eq 124 ] || { [ "$run_ms" -gt $((wall_max * 1000)) ] && [ -n "$alt" ]; }; then
-        if [ -z "$alt" ]; then
-            echo too-slow > "$res/state"
-            echo "a run takes more than 60 s and there is no args.wall or args.small" > "$res/detail"
-            continue
-        fi
-        args=$alt
-        run_once "$hb" "$args" "$res/out.base"
-    fi
-    if [ "$run_rc" -ne 0 ]; then
-        echo run-failed > "$res/state"
-        echo "the base executable exits with $run_rc (arguments: $args)" > "$res/detail"
-        tail -n 5 "$res/out.base.err" >&2 || true
-        continue
-    fi
-    base_ms=$run_ms
-    run_once "$hh" "$args" "$res/out.head"
-    if [ "$run_rc" -ne 0 ]; then
-        echo run-failed > "$res/state"
-        echo "the head executable exits with $run_rc (arguments: $args)" > "$res/detail"
-        tail -n 5 "$res/out.head.err" >&2 || true
-        continue
-    fi
-    if ! cmp -s "$res/out.base" "$res/out.head"; then
-        echo mismatch > "$res/state"
-        echo "the two trees print different output (arguments: $args)" > "$res/detail"
-        continue
-    fi
-    # bench/<name>/expect: the exact output of the program, for a program
-    # whose output does not depend on its arguments (bench/sprites).
-    if [ -f "bench/$name/expect" ] && ! cmp -s "bench/$name/expect" "$res/out.head"; then
-        echo mismatch > "$res/state"
-        echo "the output differs from bench/$name/expect (arguments: $args)" > "$res/detail"
-        continue
-    fi
-    # Lines `bench: ...` on a program's standard error are its own
-    # measurements (bench/sprites): they go to the log, tree by tree.
-    for t in base head; do
-        { grep '^bench: ' "$res/out.$t.err" || true; } | while IFS= read -r line; do
-            say "$label ($t): $line"
-        done
-    done
-    echo ok > "$res/state"
-    echo "$args" > "$res/args_wall"
-    echo "${small:-$args}" > "$res/args_cg"
-    say "$label: same output, base run $base_ms ms, head run $run_ms ms (arguments: ${args:-none})"
+    check_outputs "bench/$(cat "$res/name")" "$res" "$work/bin/base/$label" "$work/bin/head/$label"
 done
 
 # ---- 5. wall-clock ---------------------------------------------------------

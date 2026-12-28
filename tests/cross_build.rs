@@ -1552,6 +1552,185 @@ fn bench_compare_builds_a_project_directory_and_the_files_as_before() {
     assert!(sh.contains("\"$d/target/release/$compiler\" build -O2 -o \"$exe\" \"$src\""));
 }
 
+/// The result of step 4 of `scripts/bench-compare.sh` alone
+/// (`--check-outputs`) for one program: its state, its detail and the log.
+struct Outputs {
+    state: String,
+    detail: String,
+    log: String,
+    dir: Tmp,
+}
+
+/// Step 4 for a fake program `prog` whose bench files are `files`
+/// (`args` 5, `args.small` 1 and these), the base and the head executables
+/// being shell scripts with these bodies (`$1` is the argument). A run of
+/// more than `wall_max` seconds takes the shorter arguments.
+fn check_outputs(
+    tag: &str,
+    files: &[(&str, &str)],
+    base: &str,
+    head: &str,
+    wall_max: &str,
+) -> Outputs {
+    use std::os::unix::fs::PermissionsExt;
+    let t = fresh(tag);
+    let bench = t.join("bench/prog");
+    let mut all = vec![
+        ("args", "5\n".to_string()),
+        ("args.small", "1\n".to_string()),
+    ];
+    all.extend(files.iter().map(|(f, x)| (*f, x.to_string())));
+    write_texts(&bench, &all);
+    for (name, body) in [("base", base), ("head", head)] {
+        let exe = t.join(name);
+        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let res = t.join("res/prog.cirka");
+    let out = Command::new("bash")
+        .arg(root().join("scripts/bench-compare.sh"))
+        .arg("--check-outputs")
+        .arg(&bench)
+        .arg(&res)
+        .arg(t.join("base"))
+        .arg(t.join("head"))
+        .env("CIRKA_ROOT", root())
+        .env("CIRKA_BENCH_WALL_MAX", wall_max)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let get = |f: &str| {
+        std::fs::read_to_string(res.join(f))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    Outputs {
+        state: get("state"),
+        detail: get("detail"),
+        log: String::from_utf8_lossy(&out.stdout).into_owned(),
+        dir: t,
+    }
+}
+
+/// A fake bench program of `tree`: with the full argument 5 it takes 50 ms
+/// and prints `bench: runs 5 <tree>`, with 1 `bench: runs 1 <tree>`; its
+/// output is `roots 3` either way.
+fn fake_bench(tree: &str) -> String {
+    format!(
+        "if [ \"$1\" = 5 ]; then sleep 0.05; fi\necho \"bench: runs $1 {tree}\" >&2\necho 'roots 3'"
+    )
+}
+
+/// The `bench:` lines come from the full arguments even when the
+/// wall-clock takes the shorter ones (bench/chess-step's 5 runs), each tree
+/// once, with its arguments named; with time to spare, from the one run.
+#[test]
+fn bench_compare_logs_the_bench_lines_of_the_full_arguments() {
+    let expect = [("expect", "roots 3\n")];
+    let o = check_outputs(
+        "full",
+        &expect,
+        &fake_bench("base"),
+        &fake_bench("head"),
+        "0",
+    );
+    assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
+    assert!(
+        o.log
+            .contains("prog.cirka (base, arguments 5): bench: runs 5 base"),
+        "{}",
+        o.log
+    );
+    assert!(
+        o.log
+            .contains("prog.cirka (head, arguments 5): bench: runs 5 head"),
+        "{}",
+        o.log
+    );
+    assert!(!o.log.contains("bench: runs 1"), "{}", o.log);
+    // The wall-clock and callgrind take the shorter arguments.
+    let wall = std::fs::read_to_string(o.dir.join("res/prog.cirka/args_wall")).unwrap();
+    assert_eq!(wall.trim(), "1");
+    // A program that is not too long: its lines from its one run.
+    let o = check_outputs(
+        "full-fast",
+        &expect,
+        &fake_bench("base"),
+        &fake_bench("head"),
+        "60",
+    );
+    assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
+    assert!(
+        o.log
+            .contains("prog.cirka (base, arguments 5): bench: runs 5 base"),
+        "{}",
+        o.log
+    );
+    assert!(
+        o.log
+            .contains("prog.cirka (head, arguments 5): bench: runs 5 head"),
+        "{}",
+        o.log
+    );
+    assert!(!o.dir.join("res/prog.cirka/full.head").exists());
+}
+
+/// A full run that times out (exit 124) or fails gives no `bench:` lines,
+/// and the log says why; when base's fails, head's full run is not made.
+#[test]
+fn bench_compare_takes_no_lines_from_a_full_run_that_fails() {
+    for (rc, tag) in [(124, "full-timeout"), (3, "full-fails")] {
+        let base = format!(
+            "if [ \"$1\" = 5 ]; then sleep 0.05; echo 'bench: runs 5 base' >&2; exit {rc}; fi\n{}",
+            fake_bench("base")
+        );
+        let o = check_outputs(tag, &[], &base, &fake_bench("head"), "0");
+        assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
+        assert!(!o.log.contains("bench: runs"), "{}", o.log);
+        let why = format!("no bench: lines from arguments 5 (the base run exits with {rc}");
+        assert!(o.log.contains(&why), "{}", o.log);
+        assert!(!o.dir.join("res/prog.cirka/full.head").exists());
+    }
+    // Head's full run fails: base's lines are kept, head's are not.
+    let head = format!(
+        "if [ \"$1\" = 5 ]; then echo 'bench: runs 5 head' >&2; exit 7; fi\n{}",
+        fake_bench("head")
+    );
+    let o = check_outputs("full-head-fails", &[], &fake_bench("base"), &head, "0");
+    assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
+    assert!(
+        o.log.contains("(base, arguments 5): bench: runs 5 base"),
+        "{}",
+        o.log
+    );
+    assert!(!o.log.contains("bench: runs 5 head"), "{}", o.log);
+    assert!(o.log.contains("the head run exits with 7"), "{}", o.log);
+}
+
+/// With `expect`, head's output with the full arguments must be it too: a
+/// program whose 5 runs print other than its 1 run fails.
+#[test]
+fn bench_compare_checks_the_full_output_against_expect() {
+    let head = format!(
+        "if [ \"$1\" = 5 ]; then echo 'roots 4'; echo 'bench: runs 5 head' >&2; exit 0; fi\n{}",
+        fake_bench("head")
+    );
+    let o = check_outputs(
+        "full-expect",
+        &[("expect", "roots 3\n")],
+        &fake_bench("base"),
+        &head,
+        "0",
+    );
+    assert_eq!(o.state, "mismatch", "{}", o.log);
+    assert!(o.detail.contains("expect (arguments: 5)"), "{}", o.detail);
+}
+
 /// The sizes of the smaller runs: numbers, shrinking from `args`.
 #[test]
 fn bench_args_small_and_wall_are_smaller_runs_of_args() {
