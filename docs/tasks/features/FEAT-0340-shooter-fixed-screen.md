@@ -1,15 +1,15 @@
 # FEAT-0340: 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
 - 依存: FEAT-0338
-- 設計: [22-games-2d.md](../../design/22-games-2d.md) (ADR-390〜395)
+- 設計: [22-games-2d.md](../../design/22-games-2d.md) §12.2.1 (ADR-390〜395、ADR-411)
 
 ## 概要
 
-新しいコア `apps/games-core/shooter/` (状態・1 刻みの更新・当たりの判定・敵と弾の動き・面のデータ)、再生の app `shooter/replay/`、GUI `shooter/gui/` を作る。共通の層に `Game.Step`・`Game.Synth`・`Game.Random`・キーとパッドの割り当てを足す。
+新しいコア `apps/games-core/shooter/` (状態・1 刻みの更新・当たりの判定・敵と弾の動き・面のデータ)、再生の app `shooter/cui/`、GUI `shooter/gui/` を作る。共通の層に `Game.Step`・`Game.Synth`・`Game.Random`・キーとパッドの割り当てを足す。
 
 ## 作業内容
 
@@ -25,7 +25,7 @@
 - [ ] 同じ刻みごとの入力の台本を、1 フレーム 1 刻み・ランダムな分割・両方の上限を試験の設定で外したまとめて、の 3 通りで動かし、最後の状態のハッシュが同じになる試験
 - [ ] 音の合図の決まり (22 §4.3) の試験: 1 フレームに複数の刻みが進むと、各刻みの合図が順に 1 回ずつ渡る。刻みのないフレームでは何も渡らない。3 通りの動かし方で、合図の列が同じ
 - [ ] `Fixed` を足しても `PerFrame` の経路は変わらない: ソリティアの画面なしのケースの期待の出力が、この単位の前後で同じ (22 §4.4)
-- [ ] 再生の app (`<genre>/replay/`) が、台本の入力から状態の要約とハッシュを出す (Vulkan なし。memcheck と Windows で動く)
+- [ ] 再生の app (`shooter/cui/`) が、台本の入力から状態の要約とハッシュを出す (Vulkan なし。memcheck と Windows で動く)
 - [ ] 位置と速さが整数の副画素で、再生のハッシュが x86-64 と arm64 (と Windows) で同じ (22 §9.2)
 - [ ] 当たりの判定の境目 (触れる・触れない・すり抜けない) の単体の試験
 - [ ] 場面の単体の試験: 代表の場面で、`view` が作る描くものの列 (位置・絵の番号・描く順) を、ゲームの規則から手で書いた期待と比べる (画素の比較は同じ場面を使うので、場面の誤りを見つけられない。22 §8)
@@ -37,4 +37,19 @@
 
 ## メモ
 
+### 単位の分け方 (2026-12-28、設計の単位 U3-d)
+
+設計は 22 §12.2.1 (ADR-411)。U3 は 5 つの単位に分け、この順に 1 つずつ行う (どれも約 100 ターン。ビルドの道は 1 本)。U3-0a は U2 (チェスの GUI と `Game.Script`) が main に入った後に始める。
+
+| 単位 | 中身 | 閉じる作業内容 | 閉じる受け入れ条件 |
+|---|---|---|---|
+| U3-0a | 共通の層の 1: `Game.Hash`・`Game.Random`・`Game.Step` (試験 `game_step`)、`Game.Input` のキーとパッド (試験 `game_keys`)、`Game.Script` のキーとパッドの命令、`Game.Stats.withTally`、`Game.Test` の `runPaced`・`oneByOne`・`randomSplit`・`allAtOnce`、`Game.Input.holding`。IR の門 (`Input` の変更を 1 コミットにし、変わったプログラムをこのメモに書く) | 1 の一部 (`Game.Step`・`Game.Random`・割り当て) | 1、2 |
+| U3-0b | 共通の層の 2: `Game.Synth` (試験 `game_synth`、Python のモデル)、`Game.Run` の `Fixed` (`fixedFrame`・`fixedSteps`・`runFixed`・`runFixedWith`・音の押し込み。試験 `game_fixed`・`game_fixed_run`)。22 §4.2・§4.5 の `Pacing` の記述を入口の関数の形に書き直す (`runFixed` は `defPacing` を見ない)。IR の門の 3 つの条件 (22 §12.2.1: ソリティアとチェスの期待の出力が 1 バイトも変わらない、変わるのは `Game.Input` を取り込むものだけ、`bench/sprites` に遅れがない) は U3-0a と U3-0b の両方で確かめる | 1 (残り: `Game.Synth`) | 4 の §4.3 の部分、5 |
+| U3a | コア `shooter` (`Shooter.*` と `test`、当たりの境目、面のデータの不等式の試験)、再生の app `shooter/cui` とそのケース (22 §12.2.1 の表)、scratchpad の Python のモデル (ハッシュと乱数を引くケースの期待)、`the_shooter_replay_uses_integers_only` (`tests/cross_build.rs`)、`check-cross-artifacts.py` の `CUI_GAMES` に `shooter` | 2、3 の再生の app | 6、8、10 の CUI の部分、12 の 1 |
+| U3b | GUI `shooter-gui` (`ShooterGui.*`、絵・場面・音の表と曲・割り当て)、画面なしの app とそのケース、画素の比較 (Python のモデルのハッシュ)、参照の絵、3 通りの試験、場面の単体の試験。曲と絵が既存の作品に似ていないことのレビュー | 3 の画面なしの app、4 | 3、4 の 3 通りの部分、9、10、13 |
+| U3c | 窓の app `shooter/gui/sdl`、`build-win-tests.sh` の GUI のブロックと `check-cross-artifacts.py` の `GUI_GAMES`、`tests/targets.rs` の aarch64 の IR の浮動小数点の試験、`mac-gui-smoke.sh` の `shooter_sdl`・`shooter_reference`・`shooter_replay` (名指ししたときだけ)、Mac の任意の確認 (できれば)、文書とチケットを閉じる | 3 (残り: SDL) | 7、11、12 の 2・3、14 |
+
+- 受け入れ条件の番号は、上の一覧の順 (1 が `Game.Step` の性質 1、14 が `scripts/ci.sh`)。14 (CI が通る) は各単位で満たし、U3c で閉じる。
+- 7 (x86-64 と arm64 と Windows で同じハッシュ) は、Linux と Windows の一致 (U3a の CI の実行) と、静的な確かめ 2 つ (U3a・U3c) で閉じる。arm64 で動かした一致は Mac の任意の確認 (`shooter_replay`) だけが示し、行えなかったときは「arm64 の実行は未確認」と書く。
+- 設計で決めきれなかったこと: なし。レビュー (2026-12-28) で、`Fixed` を入口の関数で選ぶこと、キーとパッドを `Input`・`Devices` の欄に足すこと (IR の門の 3 つの条件で)、題名を付けないこと (窓は `Fixed Shooter`)、点を 50・30・10 にすることを決めた。
 
