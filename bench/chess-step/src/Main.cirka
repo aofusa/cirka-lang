@@ -142,13 +142,13 @@ fn report(
   let n = snd (searchProgress s);
   let medians = map (\i => median (map (nth i) times)) (range 0 (n - 1));
   let worst = worstOf medians;
-  let total = median (map sum times);
+  let whole = median (map sum times);
   let agrees = if (searchMove s == bestMove pos d) { "yes" } else { "no" };
   let lead = "depth " ++ showInt d ++ ", " ++ name;
   putStrLn (lead ++ ": roots " ++ showInt n ++ ", agrees " ++ agrees);
   let at = " us at root " ++ showInt (snd worst) ++ " of " ++ showInt n;
   let step = "bench: " ++ lead ++ ": worst step " ++ showInt (micros (fst worst));
-  ePutStrLn (step ++ at ++ ", search " ++ showInt (micros total) ++ " us");
+  ePutStrLn (step ++ at ++ ", search " ++ showInt (micros whole) ++ " us");
   pure (fst worst)
 }
 
