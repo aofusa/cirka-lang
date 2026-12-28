@@ -84,10 +84,16 @@ makes the formatting patch). `tests=0` when no test job is left (only lint
 was selected); the matrix then holds a placeholder, since GitHub refuses an
 empty one.
 
-The shard `apps` (FEAT-0326) runs `tests/apps.rs`: the build, the formatting,
-the Linter and the cases of the projects under `apps/` and `selfhost/`, and
-the self-test of that harness. A run that wants only these says
-`ci-shards: lint,apps` (`apps` alone skips fmt and clippy).
+The shards `apps` and `apps-gui` (FEAT-0326, FEAT-0339) run `tests/apps.rs`:
+the build, the formatting, the Linter and the cases of the projects under
+`apps/` and `selfhost/`, and the self-test of that harness. `apps-gui` is the
+one test `apps_gui`: the projects `apps/games-core/<game>/gui` and under it
+(about half of the valgrind time, 2097 s of 3988 s in run 52318771023);
+`apps` is the rest of the binary and `selfhost`, with the projects that are
+no game's GUI. A run that wants only these says `ci-shards: lint,apps,apps-gui`
+(without `lint` it skips fmt and clippy). Both start at once up to the
+`parallel` jobs of the run: the split adds a job to the queue, not to the
+jobs at a time (the limit of 6 is `max-parallel`, 3 on a lane).
 
 Every test function of an integration binary runs in exactly one shard:
 a binary split by test names has a last shard that runs "all the others"
@@ -154,9 +160,16 @@ SHARDS = {
     ),
     # The tests of apps/ and selfhost/ (FEAT-0326, 18-apps.md §1.2): the
     # harness of the Phase 3 projects, with its self-test, and the checks of
-    # the selfhost compiler's library (FEAT-0314). Its own shard, so that a
-    # unit of Phase 3 can run `ci-shards: apps` alone.
-    "apps": (60, [CHECKS, "test apps", "test selfhost"]),
+    # the selfhost compiler's library (FEAT-0314). Their own shards, so that
+    # a unit of Phase 3 can run `ci-shards: apps,apps-gui` alone. tests/apps.rs
+    # has 6 test functions: `apps_gui` (the projects of the games' GUIs, about
+    # half of the time, FEAT-0339) is the shard `apps-gui`; the other 5 (the
+    # other projects and the harness's self-tests) are `apps`, with selfhost.
+    "apps": (
+        60,
+        [CHECKS, "test apps -- --exact --skip apps_gui", "test selfhost"],
+    ),
+    "apps-gui": (60, [CHECKS, "test apps -- --exact apps_gui"]),
 }
 # Nothing to bless in these.
 NO_BLESS = {"runtime"}
@@ -169,10 +182,11 @@ FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
 NOCAPTURE = "--nocapture"
 # Shards whose native programs the harness's suites run (`run_suite`), and
 # so count the runs under valgrind: a memcheck run must have at least one
-# per shard (scripts/test-counts.py --require-valgrind). `apps` has its own
-# harness, which always runs valgrind (tests/apps.rs); the guide's programs
+# per shard (scripts/test-counts.py --require-valgrind). `apps` and
+# `apps-gui` have their own harness, which always runs valgrind
+# (tests/apps.rs); the guide's programs
 # (`cirkalang-rest`) and `achc-rest` do not go through the counted suites.
-NO_VALGRIND = {"apps"}
+NO_VALGRIND = {"apps", "apps-gui"}
 COUNTS_VALGRIND = {"achc-run", "achc-diff", "cirkalang-run", "misc"}
 # Under memcheck the programs run tens of times slower (BUG-0041): the
 # harness's case timeout (its default is 1800 seconds, as in memcheck.sh) and
@@ -399,7 +413,8 @@ def main():
             if memcheck and is_integration(SHARDS[n][1]) and n not in NO_VALGRIND
             else "",
             "need_runs": "1" if memcheck and n in COUNTS_VALGRIND else "",
-            # apps has its own harness, which does not read the filter.
+            # apps and apps-gui have their own harness, which does not read
+            # the filter.
             "cases": cases if is_integration(SHARDS[n][1]) and n not in NO_VALGRIND else "",
             "cmds": "\n".join(
                 with_filter(c, flt)

@@ -1,4 +1,6 @@
-# 41 frames: about 4 s in the debug run, 50 s under valgrind (35 s of
-# start-up, BUG-0333).
+# 41 frames. Measured: 0.9 s in the debug run and 123.4 s under valgrind (CI
+# run 52285589031, the `[apps-time]` lines), most of the valgrind time the
+# window's and the GPU's start-up (BUG-0333). Under valgrind the limit is 5
+# times the timeout.
 requires: vulkan
 timeout: 90

@@ -1,8 +1,7 @@
-# The three scenes (pixels x draws about 24 000, 14 000 and 134 000, as
-# the solitaire's 176 000 in all): estimated at about 0.5 s in the debug
-# run and 110 s under valgrind, as the solitaire's pixels took on CI
-# (0.5 s and 106 s, most of it the GPU's start-up, BUG-0333). The hashes
-# come from a Python model of the rules of 22-games-2d.md §8 and
-# §12.1.2, not from a run.
+# The three scenes (pixels x draws about 24 000, 14 000 and 134 000, as the
+# solitaire's 176 000 in all). The hashes come from a Python model of the
+# rules of 22-games-2d.md §8 and §12.1.2, not from a run. Measured: 0.7 s in
+# the debug run and 104.2 s under valgrind (CI run 52318771023, the `[apps-
+# time]` lines), most of it the GPU's start-up (BUG-0333).
 requires: vulkan
 timeout: 90
