@@ -653,8 +653,9 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
   - フレームの数は `ceil(N / k)`。1 にするのは、1 フレームの費用が最小で (フレームの予算を守りやすい)、ふつうの局面 (48 手まで) の待ちが 1 秒を下回り、探索のフレームの数が根の手の数そのものになって、期待の出力を手で書けるからである。218 手の局面は作った局面で、対局にはまず出ない。
   - 1 フレームの根の手の数を実時間で変えない (例えば「8 ミリ秒まで進める」)。そうすると、選ぶ手は同じでも、探索のフレームの数と出力が機械に依り、画面なしの試験が時間に依る。
 - **既定の深さ**: `ChessGui.Play.defaultDepth` は **2** (CUI と同じ)。下のベンチの CI の実行の後、最悪の刻みが CI の機械で 4 ミリ秒未満の、一番深い深さ (2 か 3) にする。値を変えるのは 1 つの定数だけで、期待の出力は変わらない (ケースはどれも深さを明示し、既定を使う 1 つは深さ 2 と 3 で同じ出力、下)。測った値と決めた深さは FEAT-0339 のメモに書く。
+  - 4 ミリ秒の規則が覆うのは既定の深さだけである。`chess-sdl` と台本は深さ 1〜4 を受け付けるが、既定より深い探索では刻み 1 つ (根の手 1 つの部分木) が 1 フレームより長くなりえ、絵がつかえる (止まりはせず、手は `bestMove` と同じ)。FEAT-0339 の「探索がフレームを止めない」は、既定の深さまでの約束とする。
 - **ベンチ `bench/chess-step/`** (`ci-bench` で動かす。`bench/sprites` と同じく `expect` と `bench:` の行):
-  - プロジェクトにする (`cirka.toml` で `chess-gui = { path = "../../apps/games-core/chess/gui" }` に依存し、`ChessGui.Think` の `stepSearch` そのものを測る)。今の `scripts/bench-compare.sh` は `bench/<name>/main.cirka` の 1 つのファイルを作るので、`bench/<name>/cirka.toml` があればそのディレクトリを `cirka build -O2` するように U2a が広げる (GPU を開かないので `ir.skip` は要らない)。
+  - プロジェクトにする (`cirka.toml` で `chess-gui = { path = "../../apps/games-core/chess/gui" }` に依存し、`ChessGui.Think` の `stepSearch` そのものを測る)。今の `scripts/bench-compare.sh` は `bench/<name>/main.cirka` の 1 つのファイルを作るので、`bench/<name>/cirka.toml` があればそのディレクトリを `cirka build -O2` するように U2a が広げる (GPU を開かないので `ir.skip` は要らない)。広げるときは、ほかのベンチ (`main.cirka` の 1 つのファイルのもの) が前と同じく作られ報告されることを示す試験を付ける。
   - 局面: 始めの局面 (20 手)、コアの perft の試験の 48 手の中盤 (`r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1`、取る手 8)、同じく 46 手の中盤 (`r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10`)、取る手の多い局面 (`rnbqkbnr/8/8/pppppppp/PPPPPPPP/8/8/RNBQKBNR w KQkq - 0 1`: 41 手のうち歩の取る手 14。手の数は scratchpad の Python の手の生成のモデルで数えた。14 は向かい合った歩 8 組の斜めで `2 × 6 + 2 × 1` と手でも数えられる)、コアの perft の試験の 14 手の終盤 (`8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1`)。手の数は 20・48・46・14 がコアの `perft 1` の試験の値。
   - 深さ 2 と 3 で、各局面を 5 回探す。刻みごとの時間 (`Std.Time.monotonic`) の 5 回の中央値を取り、その最大を最悪の刻みとする。**これは測った最大で、上限ではない** (選んだ局面の中の最大であり、ほかの局面ではもっと重くなりうる)。4 ミリ秒は CI の機械での値で、Mac の実機などの値ではない。
   - 標準出力 (`expect`、手で書く): 深さと局面ごとに `depth D, <名前>: roots N, agrees yes` (`N` は根の手の数、`agrees` はフレームに分けた手と `bestMove` が同じか)。手そのものは出さない (手で書けないので)。
@@ -696,14 +697,14 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | ケース | 中身 | 見積もり (debug / valgrind) |
 |---|---|---|
 | `thinking` | `depth 2`・`side white`。e2e4 をドラッグ (フレーム 1〜3、`frame 3: you e2e4`)。探索はフレーム 4〜23 (黒の根の手 20)。その間のクリック (フレーム 6) が `frame 6: refused: The computer is thinking.`、`frame 23: computer b8c6 after 20 frames` (押下はその回の刻みより先に読むので、フレーム 23 の押下はまだ断られる。次の命令は 24 から)。g1f3 を 2 回の押下で (24〜27、`frame 26: you g1f3`)、探索 27〜48 (22 手) で `frame 48: computer g8f6 after 22 frames`。d2d4 をドラッグ (49〜51)、探索 52〜75 (24 手) で `frame 75: computer f6e4 after 24 frames`。`close` は 76。`fen: r1bqkb1r/pppppppp/2n5/8/3Pn3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4`、`summary: moves 6, thinking no, banner no, frames 77`。手は CUI の `game` のケース (深さ 2) と同じ。状態の行の `Black is thinking: D of N.` が進むことは場面の単体の試験で確かめる | 4 秒 / 90 秒 |
-| `newgame` | `depth 2`・`side white`。e2e4 (フレーム 3) の探索の途中 (フレーム 10) にボタンを押す: `frame 10: new game` で、古い探索の手 (b8c6) は出ない。もう一度 e2e4 をドラッグ (フレーム 12〜14、`frame 14: you e2e4`) し、探索の途中 (フレーム 20) で `close`: `fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1`、`summary: moves 1, thinking yes, banner no, frames 21` | 3 秒 / 50 秒 |
+| `newgame` | `depth 2`・`side white`。e2e4 をドラッグ (フレーム 1〜3、`frame 3: you e2e4`)、古い探索はフレーム 4 から刻む。`wait 6` (4〜9、6 手まで) の後、ボタン (288, 16) をクリック (10・11): `frame 10: new game`。もう一度 e2e4 をドラッグ (12〜14、`frame 14: you e2e4`)、新しい探索は 15〜34 で `frame 34: computer b8c6 after 20 frames` (`wait 20` が 15〜34)。g1f3 をドラッグ (35〜37、`frame 37: you g1f3`)、その探索 (黒の根の手 22) はフレーム 38 から 59 までかかるが、`wait 5` (38〜42) の後の `close` (43) で途中で終わる。`fen: r1bqkbnr/pppppppp/2n5/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 2 2` (コアの `toFen`: Nf3 は歩の 2 歩でないので e.p. の升は `-`、半手は e4 で 0・Nc6 で 1・Nf3 で 2、手数は黒の Nc6 の後の 2。scratchpad の Python のモデルでも確かめた)、`summary: moves 3, thinking yes, banner no, frames 44`。**このケースが確かめるのは代の比べ**: 2 つの探索はどちらも e2e4 の後の同じ局面から始まるので、`toFen` の比べでは区別できない。古い探索を捨て忘れると、それがフレーム 23 (4 + 20 − 1) に b8c6 を出すか、フレームの数が変わる。`.stdin` の注釈にそう書く | 4 秒 / 70 秒 |
 | `computer-mate` | 既定の深さ・`side black`・`fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1` (黒が下)。探索はフレーム 0〜19 (白の根の手 20)。フレーム 1 のクリックは `refused: The computer is thinking.`、`frame 19: computer a1a8 after 20 frames`・`frame 19: end: Checkmate. White wins.`、その後のクリック (フレーム 23) は `refused: The game is over.`。`close` は 25。`fen: R5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 1 1`、`summary: moves 1, thinking no, banner yes, frames 26` | 3 秒 / 50 秒 |
 | `mate` | `depth 2`・`side both`。短い対局の詰み: f2f3 (ドラッグ)・e7e5 (2 回の押下)・g2g4・d8h4 で `end: Checkmate. Black wins.`。その後の押下は `refused: The game is over.`。`fen: rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3` (コアの試験の詰みの局面)、`moves 4`、`banner yes` | 3 秒 / 50 秒 |
 | `castling` | `depth 2`・`side both`・`fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1`。e1 から e3 へのドラッグは `refused: That move is not legal.`。e1g1 をドラッグ、e8c8 を 2 回の押下で。`fen: 2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2` | 3 秒 / 45 秒 |
 | `enpassant` | `depth 2`・`side both`・`fen 4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1`。d7d5、e5d6 (アンパッサン。行き先 d6 は点)。`fen: 4k3/8/3P4/8/8/8/8/4K3 b - - 0 2` | 3 秒 / 45 秒 |
 | `promotion` | `depth 2`・`side both`・`fen 8/P1P5/4k3/8/3K4/8/5p1p/8 w - - 0 1`。a7a8 で枠を開き、枠の外を押して取りやめる (行なし、歩は a7 のまま)。もう一度 a7a8 で女王 (上の端)、f2f1 でルーク (下の端の枠: 区画は f1 が女王、f2 がルーク)、c7c8 でナイト、h2h1 でビショップ。4 種を 1 回ずつ。`fen: Q1N5/8/4k3/8/3K4/8/8/5r1b w - - 0 3` | 3 秒 / 50 秒 |
 | `refusals` | `depth 2`・`side white`・始めの局面。黒の駒 (e7) の押下 `It is White's turn.`、空いた升 (d4) の押下は行なし、e1 の押下 `That piece cannot move.`、e2 を選んで e5 `That move is not legal.`、e2 を選んで黒の駒 d7 `That move is not legal.`、e2 を選んで d2 を押すと選び直し (行なし)、盤の外の押下で選びを消す (行なし)、e2 を窓の外へドラッグ (戻って選んだまま、行なし)、e2 をもう一度押して離す (選びをやめる、行なし)、e2 を選んで e4 を押す (`you e2e4`)、探索の間の押下 `The computer is thinking.`、`computer b8c6 after 20 frames` | 4 秒 / 60 秒 |
-| `longrun` | `depth 2`・`side white`。e2 の歩を持ったまま 9998 フレーム動かし (`repeat 4999 move 200 60; move 172 164`)、e4 で離す (フレーム 10000、`you e2e4`)、探索 10001〜10020 で `frame 10020: computer b8c6 after 20 frames`、`wait 20` の後の `close` は 10021 (フレーム 10022)。`memcheck: skip` (valgrind では 25 分を超える) | 30 秒 / — |
+| `longrun` | `depth 2`・`side white`。e2 の歩を持ったまま 9998 フレーム動かし (`repeat 4999 move 200 60; move 172 164`)、e4 で離す (フレーム 10000、`you e2e4`)、探索 10001〜10020 で `frame 10020: computer b8c6 after 20 frames`、`wait 20` の後の `close` は 10021 (フレーム 10022)。初めは `memcheck: skip` | 30 秒 / — |
 | `longrun-short` | 同じ入力を 100 回の移動で (離すのはフレーム 102、計算機の手はフレーム 122、`close` は 123、フレーム 124)。valgrind でも動かす | 4 秒 / 75 秒 |
 | `badscript` | `depth 2`、`click 76 20`、`side black` の順: `script line 4: side must come before the first command`、終了コード 2 (1 行目は注釈) | 窓を開かない |
 | `badfen` | `fen 8/8/8/8/8/8/8/8 w - - 0 1` (王がない): `script line 2: fen: not a FEN of a legal position`、終了コード 2 | 窓を開かない |
@@ -712,6 +713,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - 計算機の手と探索のフレームの数: 始めの局面から e2e4 の後の黒の合法手は 20 (`b8c6`)、1. e4 Nc6 2. Nf3 の後は 22 (歩 7 本 × 2、c6 のナイト 5、g8 のナイト 2、a8 のルーク 1。`g8f6`)、3. d4 の後は 24 (歩 6 本 × 2、c6 のナイト 5、f6 のナイト 5、a8 と h8 のルーク 1 ずつ。`f6e4`)、詰みの局面の白は 20 (a1 のルーク 12、王 2、歩 6。`a1a8`)。手は CUI の `game` と `goundo` のケースの値。
 - 台本の画素は、白が下の升の中央 `(76 + 24 f, 188 − 24 r)` (黒が下は `(244 − 24 f, 20 + 24 r)`)。各ケースのフレームの番号は `Game.Script` の命令の表から数え、`.stdin` の注釈に書く。
 - 各ケースの `.opts` には、§12.1.1 と同じく見積もりと `timeout` を書く (`thinking` は 120、`longrun` は 180)。
+- `longrun` の `memcheck: skip` は、ソリティアの `longdrag` と同じ規則で決める: debug の時間の 50 倍が 5 分以下なら skip を外し、余裕のある `timeout` を付ける。前の「valgrind で 25 分ほど」は、BUG-0335 の修正 (`Gui.Headless` が毎フレーム残りの台本をすべて読んでいた) の前の見積もりである。修正の入った木で debug の時間を測ってから決める。
 
 **場面の単体の試験** (`ChessGui.Play` の `tests`。描くものの位置・絵の番号・順を、上の規則から手で書く)
 
@@ -719,10 +721,16 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 2. e2 を押して離した後: e2 の升 (160, 152) が選んだ升 (97)、点が (169, 137) (e3) と (169, 113) (e4) の 2 つ、四隅はなし。
 3. e2 を (172, 164) で押し、(180, 100) へ動かした後: e2 の升は選んだ升で、そこに歩を描かない。最後の描くものは白の歩 (102) を (170, 90) (`(dx, dy) = (10, 10)`)。
 4. 黒が下・始めの局面: a1 の升は (232, 8)、h8 の升は (64, 176)。段は上から `1`〜`8`、筋は左から `h`〜`a`。
+   - 黒が下で利用者が指す (`ChessGui.Play` の試験、`Game.Test.runFrames`、窓は 320 × 240 で倍率 1): `side black`・深さ 1・局面 `rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1`。黒が下の升の中央は `(244 − 24 f, 20 + 24 r)`。フレーム 0 は事象なし (`Starting` を解いて `Waiting`)。フレーム 1 は白の歩 e2 (148, 44) の押下と離す: 記録は `Said "It is Black's turn."`。フレーム 2 は e7 (148, 164) の押下、フレーム 3 は e5 (148, 116) で離す: 記録は `Played e7e5` (`moveString` が `e7e5`)、局面の `toFen` は `rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2` (Python のモデルでも確かめた)、段階は `Thinking` で探し終えた数は 0 (このフレームでは刻まない)、場面では e7 の升 (136, 152) と e5 の升 (136, 104) が最後の手の升 (98)。
 5. 成りの選び: `promotion` の局面で a7a8 の後、枠 (114) を (64, 8)、女王 (106)・ルーク (105)・ビショップ (104)・ナイト (103) を (66, 10)・(66, 34)・(66, 58)・(66, 82)、状態は `Choose a piece.`。黒の f2f1 の後は、枠を (184, 104)、ナイト (109)・ビショップ (110)・ルーク (111)・女王 (112) を (186, 106)・(186, 130)・(186, 154)・(186, 178)。
 6. 詰みの後 (`mate` の最後の局面): d8 (136, 8) と h4 (232, 104) が最後の手の升 (98)、e1 (160, 176) が王手の升 (99)、帯 (115) を (40, 92)、`Checkmate. Black wins.` (22 字) を (72, 100)、状態の行も同じ文。
 7. 探索の途中: `thinking` の e2e4 の後、3 フレームの後の状態の行は `Black is thinking: 3 of 20.`。
 8. 結果を捨てる: 古い代の探索を持つ `Thinking` の状態で探索を終えると、手を指さず、記録もなく、`Waiting` に戻る。新しい対局のボタンの後は、前の探索の手が指されない。
+
+**`ChessGui.Layout` の試験** (画素と升の変換)
+
+- 両方の `Facing` で、64 升のどれも: 升 → 左上 `(l, t)` → その升の中央 `(l + 12, t + 12)` と四隅の画素 `(l, t)`・`(l + 23, t)`・`(l, t + 23)`・`(l + 23, t + 23)` → 升が、元の升に戻る。
+- 盤のすぐ外は升なし (`Nothing`): 各行の `y` (8〜199) で `x = 63` と `x = 256`、各列の `x` (64〜255) で `y = 7` と `y = 200`。
 
 **`ChessGui.Think` の試験** (フレームに分けた手 = `bestMove`)
 

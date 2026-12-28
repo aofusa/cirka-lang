@@ -41,3 +41,5 @@
   - **U2a** (レビューが U2-d を通した後): `chess-gui`・`chess-headless`・ケース (手で書いた期待の出力)・場面の単体の試験・`ChessGui.Think` の試験・`bench/chess-step/` (`scripts/bench-compare.sh` がプロジェクトのベンチを作れるように広げる)。画素のハッシュは scratchpad の Python のモデルで求める。閉じるもの: 作業内容の「ライブラリと画面なしの app」「探索」「画面なしの試験と画素の比較」、受け入れ条件の「マウスの台本」「場面の単体の試験」「リーク 0」「独自」「引数は 8 個以下」「探索の間もフレームが進む」。
   - **U2b**: `chess-sdl`、`scripts/build-win-tests.sh`・`scripts/check-cross-artifacts.py` (`GUI_GAMES`・`GUI_REQUIRED_DLLS`)・`tests/cross_build.rs` (ソリティアの U1b-1 と同じ)、`scripts/mac-gui-smoke.sh` (名指ししたときだけ動かす)、22 とこのメモ。閉じるもの: 作業内容の「`gui/sdl/` とクロスビルド」と「既定の深さ」(U2a の後の `ci-bench` の値)、受け入れ条件の「Windows」と「`scripts/ci.sh` が通る」。
   - 設計で決めたことのうち、実装で問題が見つかったものは、コードに入れずに親に戻す。
+- 「探索がフレームを止めない」(受け入れ条件) は、既定の深さまでの約束とする。既定の深さは `bench/chess-step/` の CI での最悪の刻みが 4 ミリ秒未満になる深さで、`chess-sdl` で既定より深くすると、刻み 1 つが 1 フレームより長くなり絵がつかえうる (22 §12.1.2)。
+- U2a が `scripts/bench-compare.sh` を `cirka.toml` のあるベンチのディレクトリに広げるときは、ほかのベンチが前と同じく作られ報告されることを示す試験を付ける。
