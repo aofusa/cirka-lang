@@ -19,7 +19,9 @@
 #             gui_audio_tone, or the solitaire's programs solitaire_sdl,
 #             solitaire_reference and solitaire_play (FEAT-0338, below: built
 #             and run only when named), or the chess's programs chess_sdl,
-#             chess_reference and chess_play (FEAT-0339, the same way).
+#             chess_reference and chess_play (FEAT-0339, the same way), or
+#             the fixed-screen shooter's shooter_sdl, shooter_reference and
+#             shooter_replay (FEAT-0340, the same way).
 #             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
@@ -97,6 +99,31 @@
 #   frame is the first position), chess_reference is the headless app's
 #   `reference PATH` of the same start; naming chess_sdl also runs
 #   chess_reference
+# - shooter_sdl, shooter_reference (only when named; FEAT-0340,
+#   22-games-2d.md section 12.2.1): the fixed-screen shooter's window
+#   (apps/games-core/shooter/gui/sdl, seed 1 by default) the same way as
+#   solitaire_sdl (180 frames, its PNG, 120 s; exit code 0 and the PNG).
+#   The window steps in real time, so the number of steps of 180 frames
+#   depends on the machine: its last line `shooter-sdl: seed S, steps K,
+#   score C` gives K, and shooter_reference (the headless app,
+#   apps/games-core/shooter/gui/headless) then draws `reference PATH 1 K`,
+#   the CPU's picture after K steps with nothing pressed from seed 1, the
+#   same state. Naming shooter_sdl also runs shooter_reference, after it;
+#   without a line of steps, shooter_reference fails without running.
+#   shooter_reference named alone draws `reference PATH 1 0` (the first
+#   picture). The pictures are not compared here either; whether the sound
+#   was heard is not checked
+# - shooter_replay (only when named; FEAT-0340, 22-games-2d.md section
+#   12.2.1): the shooter's replay app (apps/games-core/shooter/cui, no
+#   window and no Vulkan) built for this Mac, run on each case of its
+#   tests/cases/ (a file <case>.args) in <WORK>/runs/shooter_replay, with
+#   its .stdin (else no input) and the lines of its .args as arguments,
+#   time limit 120 s each. A case passes when the standard output is its
+#   .stdout (empty without one) and the exit code its .exitcode (0
+#   without one), and, for a case with a .stderr, the standard error
+#   without the `cirka-stats:` lines is that too. Writes
+#   <WORK>/results/shooter_replay.tsv (case, pass|fail); the run passes
+#   when every case does (and there is at least one)
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -111,7 +138,9 @@
 #
 # Writes <WORK>/results/<name>.build.out, .build.err, .stdout, .stderr and
 # .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png,
-# solitaire_reference.png, chess_sdl.png and chess_reference.png, <WORK>/results/vulkan.txt (the Vulkan way, as the
+# solitaire_reference.png, chess_sdl.png, chess_reference.png,
+# shooter_sdl.png and shooter_reference.png, shooter_replay.tsv,
+# <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
 # built B of 3; N run: P passed, F failed (results in DIR)` (the games'
@@ -150,12 +179,19 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # solitaire_sdl and solitaire_play are the windowed app (gui/sdl) under two
 # names, solitaire_reference is the headless app (gui/headless). They are not
 # counted in the "of 3" of the last line. The chess (FEAT-0339) is the same
-# three under its own names.
-games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play"
+# three under its own names. The fixed-screen shooter (FEAT-0340) has its
+# window and its reference, and its replay app run on its cases.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
 chess_dir=apps/games-core/chess/gui/sdl
 chess_ref_dir=apps/games-core/chess/gui/headless
+shooter_dir=apps/games-core/shooter/gui/sdl
+shooter_ref_dir=apps/games-core/shooter/gui/headless
+shooter_cui_dir=apps/games-core/shooter/cui
+# The steps of the shooter's reference picture: 0 unless shooter_sdl runs,
+# whose output gives them.
+shooter_steps=0
 # The frames of the unattended windowed run.
 game_frames=180
 if [ "$#" = 0 ]; then
@@ -183,6 +219,17 @@ else
                 *" chess_reference "*) ;;
                 *) to_run="$to_run chess_reference" ;;
             esac
+            ;;
+    esac
+    # The shooter's reference takes the window's steps: it runs after it.
+    case "$to_run " in
+        *" shooter_sdl "*)
+            kept=
+            for want in $to_run; do
+                [ "$want" = shooter_reference ] || kept="$kept $want"
+            done
+            to_run="$kept shooter_reference"
+            shooter_steps=
             ;;
     esac
 fi
@@ -413,6 +460,9 @@ build_sample() {
         solitaire_reference) bs_src=$root/$ref_dir ;;
         chess_sdl | chess_play) bs_src=$root/$chess_dir ;;
         chess_reference) bs_src=$root/$chess_ref_dir ;;
+        shooter_sdl) bs_src=$root/$shooter_dir ;;
+        shooter_reference) bs_src=$root/$shooter_ref_dir ;;
+        shooter_replay) bs_src=$root/$shooter_cui_dir ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -444,9 +494,9 @@ build_sample() {
 
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
 # limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
-# solitaire_reference, chess_sdl and chess_reference). Only solitaire_sdl and
-# chess_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG; the others have them
-# unset.
+# solitaire_reference, chess_sdl, chess_reference, shooter_sdl and
+# shooter_reference). Only solitaire_sdl, chess_sdl and shooter_sdl get
+# CIRKA_GAME_FRAMES and CIRKA_GAME_PNG; the others have them unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -458,7 +508,7 @@ run_sample() {
     (
         cd "$rs_dir" || exit 1
         case $rs_name in
-            solitaire_sdl | chess_sdl)
+            solitaire_sdl | chess_sdl | shooter_sdl)
                 CIRKA_GAME_FRAMES=$game_frames
                 CIRKA_GAME_PNG=$rs_dir/$rs_name.png
                 export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
@@ -477,7 +527,8 @@ run_sample() {
         rs_reason="exit code $rs_code$note"
     fi
     case $rs_name in
-        gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference)
+        gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference | \
+            shooter_sdl | shooter_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -496,6 +547,73 @@ run_sample() {
         failed=$((failed + 1))
     fi
     record "$rs_name" "$rs_code" "$rs_result" "$rs_reason"
+}
+
+# run_replay: runs the built shooter_replay on each case of the replay app's
+# tests/cases/ (a file <case>.args), as the header says: one line of
+# results/shooter_replay.tsv a case, and one result for all of them.
+run_replay() {
+    rr_cases=$root/$shooter_cui_dir/tests/cases
+    rr_dir=$work/runs/shooter_replay
+    rr_tsv=$work/results/shooter_replay.tsv
+    mkdir -p "$rr_dir"
+    ran=$((ran + 1))
+    printf 'case\tresult\n' >"$rr_tsv"
+    rr_n=0
+    rr_bad=0
+    rr_first=
+    for rr_args in "$rr_cases"/*.args; do
+        [ -f "$rr_args" ] || continue
+        rr_case=${rr_args##*/}
+        rr_case=${rr_case%.args}
+        rr_base=$rr_cases/$rr_case
+        rr_out=$rr_dir/$rr_case
+        rr_in=/dev/null
+        [ -f "$rr_base.stdin" ] && rr_in=$rr_base.stdin
+        (
+            cd "$rr_dir" || exit 1
+            unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+            set --
+            while IFS= read -r rr_a || [ -n "$rr_a" ]; do
+                set -- "$@" "$rr_a"
+            done <"$rr_args"
+            with_timeout 120 env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/shooter_replay" "$@"
+        ) <"$rr_in" >"$rr_out.stdout" 2>"$rr_out.stderr"
+        rr_code=$?
+        rr_want=0
+        if [ -f "$rr_base.exitcode" ]; then
+            rr_want=$(tr -d ' \t\r\n' <"$rr_base.exitcode")
+        fi
+        rr_why=
+        [ "$rr_code" = "$rr_want" ] || rr_why="exit code $rr_code, not $rr_want"
+        if [ -f "$rr_base.stdout" ]; then
+            cmp -s "$rr_out.stdout" "$rr_base.stdout" || rr_why="${rr_why:+$rr_why; }standard output"
+        elif [ -s "$rr_out.stdout" ]; then
+            rr_why="${rr_why:+$rr_why; }standard output (expected none)"
+        fi
+        if [ -f "$rr_base.stderr" ]; then
+            grep -v '^cirka-stats:' "$rr_out.stderr" >"$rr_out.stderr.seen"
+            cmp -s "$rr_out.stderr.seen" "$rr_base.stderr" || rr_why="${rr_why:+$rr_why; }standard error"
+        fi
+        rr_n=$((rr_n + 1))
+        if [ -z "$rr_why" ]; then
+            printf '%s\tpass\n' "$rr_case" >>"$rr_tsv"
+        else
+            printf '%s\tfail\n' "$rr_case" >>"$rr_tsv"
+            rr_bad=$((rr_bad + 1))
+            [ -n "$rr_first" ] || rr_first="$rr_case ($rr_why)"
+        fi
+    done
+    if [ "$rr_n" = 0 ]; then
+        failed=$((failed + 1))
+        record shooter_replay none fail "no case in $rr_cases"
+    elif [ "$rr_bad" = 0 ]; then
+        passed=$((passed + 1))
+        record shooter_replay 0 pass "$rr_n cases passed"
+    else
+        failed=$((failed + 1))
+        record shooter_replay 1 fail "$rr_bad of $rr_n cases failed, the first $rr_first"
+    fi
 }
 
 start=$(date +%s)
@@ -522,6 +640,20 @@ for name in $to_run; do
             run_sample chess_reference 120 reference "$work/runs/$name/$name.png"
             ;;
         chess_play) run_sample chess_play 300 ;;
+        shooter_sdl)
+            run_sample shooter_sdl 120
+            shooter_steps=$(sed -n 's/^shooter-sdl: seed [0-9][0-9]*, steps \([0-9][0-9]*\), score [0-9][0-9]*$/\1/p' \
+                "$work/results/shooter_sdl.stdout" | sed -n '1p')
+            ;;
+        shooter_reference)
+            if [ -n "$shooter_steps" ]; then
+                run_sample shooter_reference 120 reference "$work/runs/$name/$name.png" 1 "$shooter_steps"
+            else
+                failed=$((failed + 1))
+                record shooter_reference none fail "no line 'shooter-sdl: seed S, steps K, score C' from shooter_sdl"
+            fi
+            ;;
+        shooter_replay) run_replay ;;
     esac
 done
 end=$(date +%s)

@@ -5688,9 +5688,11 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The solitaire's programs are built and run only when named (FEAT-0338):
     // the windowed app unattended (frames and PNG from the environment), the
     // headless app's reference picture, and the window played by a person.
-    // The chess's are the same three under their own names (FEAT-0339).
+    // The chess's are the same three under their own names (FEAT-0339); the
+    // fixed-screen shooter has its window, its reference and its replay app
+    // (FEAT-0340).
     assert!(sh.contains(
-        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play\""
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay\""
     ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
@@ -5698,13 +5700,23 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("chess_ref_dir=apps/games-core/chess/gui/headless"));
     assert!(sh.contains("game_frames=180"));
     assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
-    assert!(sh.contains("solitaire_sdl | chess_sdl)"));
+    assert!(sh.contains("solitaire_sdl | chess_sdl | shooter_sdl)"));
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
     assert!(sh.contains("run_sample solitaire_reference 120 reference "));
     assert!(sh.contains("chess_sdl) run_sample chess_sdl 120 ;;"));
     assert!(sh.contains("chess_play) run_sample chess_play 300 ;;"));
     assert!(sh.contains("run_sample chess_reference 120 reference "));
+    assert!(sh.contains("shooter_dir=apps/games-core/shooter/gui/sdl"));
+    assert!(sh.contains("shooter_ref_dir=apps/games-core/shooter/gui/headless"));
+    assert!(sh.contains("shooter_cui_dir=apps/games-core/shooter/cui"));
+    assert!(sh.contains("run_sample shooter_sdl 120\n"));
+    assert!(sh.contains(
+        "run_sample shooter_reference 120 reference \"$work/runs/$name/$name.png\" 1 \"$shooter_steps\""
+    ));
+    assert!(sh.contains("shooter_replay) run_replay ;;"));
+    assert!(sh.contains("grep -v '^cirka-stats:'"));
+    assert!(sh.contains("rr_tsv=$work/results/shooter_replay.tsv"));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -5758,14 +5770,25 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl | chess_sdl)
+        solitaire_sdl | chess_sdl | shooter_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
+            if [ "$name" = shooter_sdl ]; then
+                echo 'case ${FAKE_NO_STEPS-} in "") echo "shooter-sdl: seed 1, steps 171, score 0" ;; esac'
+            fi
+            ;;
+        shooter_replay)
+            echo 'echo "replay frames=${CIRKA_GAME_FRAMES-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'cat'
+            echo 'echo "args=$*"'
+            echo 'echo "cirka-stats: allocs=1" >&2'
+            echo 'echo "replay error" >&2'
+            echo '[ "$#" = 0 ] || exit 2'
             ;;
         solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference | chess_reference)
+        solitaire_reference | chess_reference | shooter_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -6332,6 +6355,192 @@ fn the_macos_smoke_script_runs_the_chess_unattended_and_plays_only_when_named() 
     ] {
         assert!(out.contains(want), "no {want:?} in\n{out}");
     }
+}
+
+/// The fixed-screen shooter's window (FEAT-0340, 22-games-2d.md §12.2.1):
+/// `shooter_sdl` runs unattended like the other games' windows, and
+/// `shooter_reference` runs after it (also when named first) with the steps
+/// that the window's last line gives (`reference PATH 1 K`); named alone it
+/// draws the first picture (`1 0`); without the line it fails unrun.
+#[test]
+fn the_macos_smoke_script_runs_the_shooter_and_its_reference_after_the_steps() {
+    let co = gui_smoke_checkout("mac-gui-smoke-shooter");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/shooter/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/shooter/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let both = format!(
+        "sdl frames=180 png={r}/_remote/g/runs/shooter_sdl/shooter_sdl.png args=\n\
+         reference frames=unset png=unset args=reference {r}/_remote/g/runs/shooter_reference/shooter_reference.png 1 171\n"
+    );
+    for args in [
+        &["_remote/g", "art", "shooter_sdl"][..],
+        &["_remote/g", "art", "shooter_reference", "shooter_sdl"][..],
+    ] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &callers, args);
+        assert_eq!(code, 0, "{args:?}: {out}\n{err}");
+        for want in [
+            "pass  shooter_sdl (0)\n",
+            "pass  shooter_reference (0)\n",
+            "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+        ] {
+            assert!(out.contains(want), "{args:?}: no {want:?} in\n{out}");
+        }
+        assert!(!out.contains("shooter_replay"), "{out}");
+        let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+        assert_eq!(game_log, both, "{args:?}");
+        assert_eq!(
+            std::fs::read(results.join("shooter_sdl.png")).unwrap(),
+            b"gamepng"
+        );
+        assert_eq!(
+            std::fs::read(results.join("shooter_reference.png")).unwrap(),
+            b"refpng"
+        );
+        let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+        for want in [
+            format!("-o {r}/_remote/g/bin/shooter_sdl {r}/apps/games-core/shooter/gui/sdl"),
+            format!(
+                "-o {r}/_remote/g/bin/shooter_reference {r}/apps/games-core/shooter/gui/headless"
+            ),
+        ] {
+            assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+        }
+        assert_eq!(build_log.lines().count(), 5, "{build_log}");
+    }
+
+    // The reference alone: the first picture, no window.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "shooter_reference"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("1 run: 1 passed, 0 failed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        format!(
+            "reference frames=unset png=unset args=reference {r}/_remote/g/runs/shooter_reference/shooter_reference.png 1 0\n"
+        )
+    );
+
+    // A window without its line of steps: the reference fails, unrun.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_STEPS", "1")],
+        &["_remote/g", "art", "shooter_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "pass  shooter_sdl (0)\n",
+        "fail  shooter_reference (none): no line 'shooter-sdl: seed S, steps K, score C' from shooter_sdl\n",
+        "1 run: 1 passed, 1 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!results.join("shooter_reference.png").exists());
+}
+
+/// The shooter's replay app (FEAT-0340, 22-games-2d.md §12.2.1) is built
+/// from apps/games-core/shooter/cui and run on each case of its
+/// tests/cases/ with the case's standard input and arguments; the standard
+/// output and the exit code are compared with `.stdout` and `.exitcode`
+/// (empty and 0 without them), and the standard error, without the
+/// `cirka-stats:` lines, with `.stderr` when there is one. Each case is a
+/// line of results/shooter_replay.tsv; one failing case fails the run.
+#[test]
+fn the_macos_smoke_script_replays_the_shooter_cases() {
+    let co = gui_smoke_checkout("mac-gui-smoke-replay");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/shooter/cui/cirka.toml", "x\n");
+    let cases = "apps/games-core/shooter/cui/tests/cases";
+    put(&co, &format!("{cases}/plain.args"), "");
+    put(&co, &format!("{cases}/plain.stdin"), "hit\n");
+    put(&co, &format!("{cases}/plain.stdout"), "hit\nargs=\n");
+    put(&co, &format!("{cases}/badargs.args"), "x\n");
+    put(&co, &format!("{cases}/badargs.stdout"), "args=x\n");
+    put(&co, &format!("{cases}/badargs.exitcode"), "2\n");
+    put(&co, &format!("{cases}/noisy.args"), "");
+    put(&co, &format!("{cases}/noisy.stdout"), "args=\n");
+    put(&co, &format!("{cases}/noisy.stderr"), "replay error\n");
+    put(&co, &format!("{cases}/wrong.args"), "");
+    put(&co, &format!("{cases}/wrong.stdout"), "other\n");
+    let work = co.join("_remote/g");
+    let tsv = work.join("results/shooter_replay.tsv");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("CIRKA_GAME_FRAMES", "5")],
+        &["_remote/g", "art", "shooter_replay"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  shooter_replay (1): 1 of 4 cases failed, the first wrong (standard output)\n",
+        "built 3 of 3; 1 run: 0 passed, 1 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&tsv).unwrap(),
+        "case\tresult\nbadargs\tpass\nnoisy\tpass\nplain\tpass\nwrong\tfail\n"
+    );
+    // Each case ran once, with its arguments and no frame limit.
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "replay frames=unset args=x\nreplay frames=unset args=\n\
+         replay frames=unset args=\nreplay frames=unset args=\n"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/shooter_replay {r}/apps/games-core/shooter/cui"
+        )),
+        "{build_log}"
+    );
+
+    // Without the failing case, the run passes.
+    for ext in ["args", "stdout"] {
+        std::fs::remove_file(co.join(format!("{cases}/wrong.{ext}"))).unwrap();
+    }
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "shooter_replay"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  shooter_replay (0): 3 cases passed\n")
+            && out.contains("1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+
+    // A standard error that differs (beyond the stats lines) fails the case.
+    put(&co, &format!("{cases}/noisy.stderr"), "another error\n");
+    let (code, out, _) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "shooter_replay"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("1 of 3 cases failed, the first noisy (standard error)"),
+        "{out}"
+    );
 }
 
 /// A sample that exits with a code, a triangle without its PNG and a build
