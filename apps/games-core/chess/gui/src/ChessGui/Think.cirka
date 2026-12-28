@@ -1,0 +1,221 @@
+module ChessGui.Think;
+
+-- The computer's search spread over frames (22-games-2d.md §12.1.2,
+-- ADR-410, FEAT-0339): no thread. `Chess.Search.bestMove` folds the root
+-- moves (the legal moves, the captures first) with `rootSearch`; a step
+-- here is one turn of that fold, the same expression with the same
+-- `alpha`: the score of a root move `m` is
+-- `0 - negamax (makeMove pos m) (depth - 1) (0 - infinity) (0 - alpha) 1`,
+-- and a score above the chosen one makes `m` the chosen move and its
+-- score the new `alpha`. So the move chosen after the last step is
+-- `bestMove pos depth`, whatever the number of root moves of each step
+-- (the tests below check that over many positions and depths). A frame of
+-- the game runs `rootsPerFrame` root moves: its cost is the subtree of one
+-- root move, `negamax child (depth - 1)`.
+import Chess.Board (Position, mkMove, parseFen, startPosition);
+import Chess.Rules (legalMoves, makeMove);
+import Chess.Search (bestMove, infinity, negamax, orderMoves);
+
+-- The position searched, the root moves left, the depth (1 or more),
+-- `alpha`, the move chosen (-1 for none) and its score, the number of
+-- root moves and the number searched.
+data Search { MkSearch Position (List Int) Int Int Int Int Int Int; }
+
+-- The root moves of one frame.
+fn rootsPerFrame() -> Int { 1 }
+
+-- A search of `depth` plies (at least 1) from `pos`, as `bestMove` starts
+-- it: `alpha` and the score are `0 - infinity`, no move is chosen.
+fn startSearch(pos : Position, depth : Int) -> Search {
+  let ms = orderMoves pos (legalMoves pos);
+  MkSearch pos ms (max 1 depth) (0 - infinity) (0 - 1) (0 - infinity) (length ms) 0
+}
+
+-- The search after `k` more root moves (at least 1); nothing when none is
+-- left.
+fn stepSearch(k : Int, s : Search) -> Search { stepRoots (max 1 k) s }
+
+private fn stepRoots(k : Int, s : Search) -> Search {
+  match s {
+    MkSearch pos ms depth alpha chosen score n done => match ms {
+      Nil => s;
+      m :: rest => {
+        let v = 0 - negamax (makeMove pos m) (depth - 1) (0 - infinity) (0 - alpha) 1;
+        let next = if (v > score) {
+          MkSearch pos rest depth v m v n (done + 1)
+        } else {
+          MkSearch pos rest depth alpha chosen score n (done + 1)
+        };
+        if (k > 1) { stepRoots (k - 1) next } else { next }
+      };
+    };
+  }
+}
+
+-- Whether every root move is searched.
+fn searchDone(x0 : Search) -> Bool {
+  match x0 {
+    MkSearch _ ms _ _ _ _ _ _ => match ms {
+      Nil => True;
+      _ => False;
+    };
+  }
+}
+
+-- The move chosen so far: after the last step, the move to play (-1 when
+-- the position has none).
+fn searchMove(x0 : Search) -> Int {
+  match x0 {
+    MkSearch _ _ _ _ chosen _ _ _ => chosen;
+  }
+}
+
+-- The root moves searched, and all of them.
+fn searchProgress(x0 : Search) -> (Int, Int) {
+  match x0 {
+    MkSearch _ _ _ _ _ _ n done => (done, n);
+  }
+}
+
+fn searchPosition(x0 : Search) -> Position {
+  match x0 {
+    MkSearch pos _ _ _ _ _ _ _ => pos;
+  }
+}
+
+tests {
+  -- `bestMove` is the spec of the steps: the tests use it, the steps do not.
+  fn positionOf(fen : String) -> Position {
+    match parseFen fen {
+      Just p => p;
+      Nothing => panic "the FEN does not parse";
+    }
+  }
+
+  -- The search to its end, `k` root moves a step, and the number of steps.
+  fn finished(k : Int, s : Search, steps : Int) -> (Search, Int) {
+    if (searchDone s) { (s, steps) } else { finished k (stepSearch k s) (steps + 1) }
+  }
+
+  fn moveBy(k : Int, pos : Position, depth : Int) -> Int {
+    searchMove (fst (finished k (startSearch pos depth) 0))
+  }
+
+  -- The move of the steps is `bestMove`'s, a root move a step, two, and
+  -- all of them at once (1000 is more than any position has).
+  fn agrees(pos : Position, depth : Int) -> Bool {
+    let want = bestMove pos depth;
+    moveBy 1 pos depth == want && moveBy 2 pos depth == want && moveBy 1000 pos depth == want
+  }
+
+  -- The FENs that fail to agree at the depths 0, 1 and 2 (0 is 1, as in
+  -- `bestMove`).
+  fn disagreeing(fens : List String) -> List String {
+    filter (\fen => not (allDepths (positionOf fen))) fens
+  }
+
+  fn allDepths(pos : Position) -> Bool { agrees pos 0 && agrees pos 1 && agrees pos 2 }
+
+  fn afterE4() -> String { "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1" }
+
+  fn mateInOne() -> String { "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1" }
+
+  fn stalemate() -> String { "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1" }
+
+  fn mated() -> String { "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3" }
+
+  fn fifty() -> String { "4k3/8/8/8/8/8/8/4K2Q w - - 100 80" }
+
+  -- The positions of the core's tests of `Chess.Search` and of `perft`
+  -- (48, 14 and 6 moves; the last one in check).
+  fn searchFens() -> List String {
+    [
+      mateInOne,
+      "4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1",
+      "4k3/8/8/8/3q4/8/8/3QK3 w - - 0 1",
+      stalemate,
+      mated,
+      fifty
+    ]
+  }
+
+  fn perftFens() -> List String {
+    [
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+      "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+    ]
+  }
+
+  test "the steps choose bestMove's move from the start and after e2e4" do {
+    assert (allDepths startPosition) "the start position";
+    assert (allDepths (positionOf afterE4)) "after e2e4"
+  }
+
+  test "the steps choose bestMove's move in the positions of the core's search tests" {
+    assert (disagreeing searchFens == Nil) "every one agrees"
+  }
+
+  test "the steps choose bestMove's move in the positions of perft" {
+    assert (disagreeing perftFens == Nil) "every one agrees"
+  }
+
+  test "the steps choose bestMove's move at depth 3" do {
+    assert (agrees startPosition 3) "the start position";
+    assert (agrees (positionOf mateInOne) 3) "the mate in one"
+  }
+
+  test "a position without moves is done at once, with no move" do {
+    let s1 = startSearch (positionOf stalemate) 2;
+    let s2 = startSearch (positionOf mated) 2;
+    assert (searchDone s1 && searchDone s2) "done";
+    assertEqInt (searchMove s1) (0 - 1);
+    assertEqInt (searchMove s2) (0 - 1);
+    assert (searchProgress s1 == (0, 0)) "no root move";
+    assert (searchDone (stepSearch 1 s1)) "a step does nothing"
+  }
+
+  test "a tie goes to the first move: b1c3 before g1f3 at depth 1" do {
+    -- At depth 1 the score of a move is white's material and position
+    -- after it. A knight from b1 or g1 (5 x 1 for the centre) to c3 or f3
+    -- (5 x 4) gains 15; a3 and h3 (5 x 2) 5; a pawn two squares forward 8.
+    -- b1 (square 1) comes before g1 (square 6), so b1c3 is chosen.
+    let b1c3 = mkMove 1 18 0;
+    let g1f3 = mkMove 6 21 0;
+    let score = \m => 0 - negamax (makeMove startPosition m) 0 (0 - infinity) infinity 1;
+    assertEqInt (score b1c3) 15;
+    assertEqInt (score g1f3) 15;
+    assertEqInt (moveBy 1 startPosition 1) b1c3;
+    assertEqInt (bestMove startPosition 1) b1c3
+  }
+
+  test "the fifty-move position: every score is 0, the first move is chosen" do {
+    -- Every child has a legal move and a half-move clock of 101 (or 0
+    -- after a capture, which there is none of): 0 points, so the first of
+    -- the ordered moves is chosen.
+    let pos = positionOf fifty;
+    assertEqInt (moveBy 1 pos 2) (headOr (orderMoves pos (legalMoves pos)));
+    assert (agrees pos 2) "bestMove's"
+  }
+
+  fn headOr(ms : List Int) -> Int {
+    match ms {
+      m :: _ => m;
+      Nil => 0 - 1;
+    }
+  }
+
+  test "the number of steps is the number of root moves over k, rounded up" do {
+    -- The start position has 20 root moves: 20 steps of 1, 10 of 2, 7 of 3
+    -- and 1 of 1000. The progress counts the root moves searched.
+    let s = startSearch startPosition 1;
+    assert (searchProgress s == (0, 20)) "the start";
+    assertEqInt (snd (finished 1 s 0)) 20;
+    assertEqInt (snd (finished 2 s 0)) 10;
+    assertEqInt (snd (finished 3 s 0)) 7;
+    assertEqInt (snd (finished 1000 s 0)) 1;
+    assert (searchProgress (stepSearch 3 s) == (3, 20)) "three searched";
+    assert (searchProgress (fst (finished 3 s 0)) == (20, 20)) "all searched";
+    assertEqInt (snd (finished 1 (startSearch (positionOf afterE4) 2) 0)) 20
+  }
+}
