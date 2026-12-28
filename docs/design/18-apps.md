@@ -103,7 +103,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - ケースの規則 (引数・標準入力・環境・`.setup/`・`.files/`・プレースホルダ・終了コード・リーク・bless・タイムアウト・要るもの・検証の層の行) は、アプリの代わりの shell スクリプトでも確かめる。
 - `link_only`: `tests/build.opts` に `link: no` のある小さな app。`#build` が IR まで作って通り、ケースを足すと `#cases` が失敗する。
 
-実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps,apps-gui` で、整形・clippy とこの 2 つのシャードだけが動く (`ci-shards: apps,apps-gui` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。`tests/apps.rs` は 2 つのテスト関数に分かれている (FEAT-0339、10-testing.md §6): `apps_gui` (シャード `apps-gui`) はゲームの GUI のプロジェクト (パスが `apps/games-core/<ゲーム>/gui` かその下) を、`apps` はそれ以外のすべてを検査する。実行 52318771023 で 1 つの関数が 1438.79 秒かかり、取り決めた 1300 秒を超えたための分割である。どちらも見つけるべきプロジェクトを確かめ、空の集合では通らない。
+実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps,apps-gui-1,apps-gui-2` で、整形・clippy とこの 3 つのシャードだけが動く (`ci-shards: apps,apps-gui-1,apps-gui-2` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。`tests/apps.rs` は 3 つの組に分かれている (FEAT-0339、FEAT-0341、10-testing.md §6): `apps_gui_1` と `apps_gui_2` (シャード `apps-gui-1` と `apps-gui-2`) はゲームの GUI のプロジェクト (パスが `apps/games-core/<ゲーム>/gui` かその下) を、どちらが取るかをゲームの名前から `tests/apps.rs` の表 `GUI_SHARDS` で決めて検査し、`apps` はそれ以外のすべてを検査する。実行 52318771023 で 1 つの関数が 1438.79 秒かかり、取り決めた 1300 秒を超えたための分割 (GUI とそれ以外) と、実行 52372117204 で GUI の関数が 1108 秒 / 限度 1300 秒に達したための GUI の 2 分割である。新しいゲームの GUI は表に 1 行足す (足さないと両方の GUI の関数が失敗する)。どれも見つけるべきプロジェクトを確かめ、空の集合では通らない。
 Linux 以外 (macOS・Windows) では、アプリが POSIX の呼び出しを使うので、テストはスキップの行を出して通る。
 
 ## 2. シェル (`apps/shell/`)

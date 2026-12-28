@@ -17,8 +17,9 @@
 //! built to LLVM IR and verified, not linked, and has no cases.
 //!
 //! Every check and every case is one entry of the suite `apps`, `apps-gui-1`
-//! or `apps-gui-2` (see below), so a failure names `<project>#fmt`, `<project>#lint`, `<project>#test`,
-//! `<project>#build`, `<project>#cases` or `<project>/<case>`.
+//! or `apps-gui-2` (see below), so a failure names `<project>#fmt`,
+//! `<project>#lint`, `<project>#test`, `<project>#build`, `<project>#cases` or
+//! `<project>/<case>`.
 //! `CIRKA_BLESS=1` writes the expected files from the run (never for a
 //! leak) and formats the sources.
 //!
