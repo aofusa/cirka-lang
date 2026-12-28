@@ -1,6 +1,6 @@
 # FEAT-0329: SIMD の数値カーネル (Phase 4 P4-1b)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -26,13 +26,13 @@
 
 ## 受け入れ条件
 
-- [ ] SIMD の版とスカラーの版が、乱数の入力 (固定の種)・端数の長さ・揃っていない先頭で一致する (f32 の許す誤差は設計に書く)
+- [x] SIMD の版とスカラーの版が、乱数の入力 (固定の種)・端数の長さ・揃っていない先頭で一致する (f32 の許す誤差は設計に書く)
   - `crates/cirka-runtime/src/dense/tests.rs` の群 (`runtime` の段、debug と release。入力は固定の種の `Rng`、長さは 0〜67・127・128・129・1000・4099 (`simd_lengths`)、先頭は 64 バイト境界から 0〜7 要素ずらす、端の値を含む): ビット単位は `simd_element_wise_kernels_match_the_scalar_ones`・`simd_rmsnorm_and_rope_match_the_scalar_ones`・`simd_conversions_match_the_scalar_ones`・`simd_exp_matches_the_scalar_exp`・`the_integer_f16_conversions_of_the_neon_kernels_match_the_scalar_ones` (arm64 の経路)、§7.3 の上限は `simd_dot_is_within_the_bound`・`simd_gemv_is_within_the_bound`・`simd_gemm_is_within_the_bound`、−128 を含む生のブロックは `simd_quantized_dot_is_exact_on_raw_blocks_with_minus_128`、範囲は `non_finite_inputs_stay_inside_their_ranges`。
   - どれも `#[ignore]` ではなく、AVX2 のない走者では飛ばす。CI は走者が AVX2 を持つので、`.github/workflows/ci.yml` の `runtime` の段が、群ごとに `[dense-simd] SIMD comparison ran: avx2 (<群>)` の行を求め、`skipped` の行があれば失敗にする。`the_kernels_are_simd_on_this_runner` が `kernelPath` を確かめる。AVX-512 は使わないので、AVX-512 のない走者で変わらない。f32 の許す誤差は 19-dense-simd.md §7.3。
-  - 通ることは <<FULL>> で確かめる。arm64 の実行は U6 のメモ (遠隔の Mac で 35 passed)。
+  - 通ることは c3eb9d1f の全体の実行 run 52178708894 で確かめた (dense-simd の 8 つの群の行がすべて出た。その後の変更は試験と文書だけ)。arm64 の実行は U6 のメモ (遠隔の Mac で 35 passed)。
 - [x] arm64 の版が macOS のクロスビルドで通る (実行は遠隔の Mac を使えるときだけ)
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
-  - 試験は U5・U6 のメモのとおり (`dense/tests.rs` の SIMD の群、`cpu.rs` の値の解釈の単体)。<<FULL>> の後にチェックする。
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+  - 試験は U5・U6 のメモのとおり (`dense/tests.rs` の SIMD の群、`cpu.rs` の値の解釈の単体)。c3eb9d1f の全体の実行 run 52178708894 で通った (その後の変更は試験と文書だけ)。
 
 ## メモ
 
