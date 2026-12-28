@@ -1,0 +1,117 @@
+-- The headless script of `Game.Script` (FEAT-0339, 22-games-2d.md §4.5,
+-- §12.1.1). The cues of scripts are printed without a window, one line
+-- for each cue, and each expected line is worked out by hand from the
+-- rules in the header of the module: the commands take their frames from
+-- frame 1 (`press`, `release`, `move` 1 frame, `click` 2, `drag` 3,
+-- `wait n` n frames without events, `repeat` its `;`-separated commands
+-- n times, `close` 1), a `close` is added after the last command in the
+-- next frame, a game's setup lines come first and are read by the game's
+-- own function, and a wrong line stops the reading with `script line N:`
+-- and the line's number (blank and comment lines counted). No command
+-- puts two events in one frame, so every cue has exactly one event.
+import Game.Script as Sc;
+import Gui as G;
+import Gui.Headless as H;
+
+fn whole(x : Float) -> String { showInt (truncate x) }
+
+fn pair(x : Float, y : Float) -> String { whole x ++ " " ++ whole y }
+
+fn eventText(e : G.Event) -> String {
+  match e {
+    G.MouseDown b x y => "down " ++ showInt b ++ " " ++ pair x y;
+    G.MouseUp b x y => "up " ++ showInt b ++ " " ++ pair x y;
+    G.MouseMove x y dx dy => "move " ++ pair x y ++ " " ++ pair dx dy;
+    G.CloseRequested => "close";
+    _ => "other";
+  }
+}
+
+fn eventsText(es : List G.Event) -> String {
+  match es {
+    Nil => "none";
+    e :: Nil => eventText e;
+    e :: rest => eventText e ++ ", " ++ eventsText rest;
+  }
+}
+
+fn cueText(c : H.Cue) -> String {
+  match c {
+    H.At n es => "  frame " ++ showInt n ++ ": " ++ eventsText es;
+    H.FaultAt n _ => "  fault " ++ showInt n;
+  }
+}
+
+-- The script's cues, or the error, of the lines read without setup lines.
+fn show(title : String, r : Result String Sc.Script) -> IO () {
+  match r {
+    Err m => putStrLn (title ++ ": " ++ m);
+    Ok s => do {
+      putStrLn (title ++ ": close at frame " ++ showInt (Sc.closeFrame s));
+      mapM_ (\c => putStrLn (cueText c)) (Sc.scriptCues s)
+    };
+  }
+}
+
+-- The setup lines `lives N` and `level N`: each is a number that is 0 or
+-- more, and the setup is `n * 10 + k` after each, so that the order of
+-- the lines shows.
+fn setup(w : String, args : List String, n : Int) -> Result String Int {
+  match Sc.numbers args {
+    Just (k :: Nil) => if (k >= 0) { Ok (n * 10 + k) } else { Err (w ++ ": not below 0") };
+    _ => Err ("usage: " ++ w ++ " N");
+  }
+}
+
+fn closeText(s : Sc.Script) -> String { showInt (Sc.closeFrame s) }
+
+fn withSetup(title : String, ls : List String) -> IO () {
+  match Sc.readScript ("lives" :: "level" :: Nil) setup 0 ls {
+    Err m => putStrLn (title ++ ": " ++ m);
+    Ok (n, s) => putStrLn (title ++ ": setup " ++ showInt n ++ ", close at " ++ closeText s);
+  }
+}
+
+fn main() -> IO () do {
+  -- Every command. press 1, release 2, move 3, click 4-5, drag 6-8, wait 2
+  -- (9 and 10, no events), move 11 (the negative position stays), close
+  -- 12. The blank and comment lines and the white space around a line
+  -- change nothing.
+  let first = ["# every command", "", "  press 1 2", "release 3 4", "move 5 6", "click 7 8"];
+  let second = ["drag 9 10 11 12", "wait 2", "move -1 -2", "close"];
+  show "commands" (Sc.readCommands (append first second));
+  -- wait 3 takes 1-3, press 4, and the close is added at 5.
+  show "added" (Sc.readCommands ["wait 3", "press 5 5"]);
+  -- No lines: only the added close, at frame 1.
+  show "empty" (Sc.readCommands Nil);
+  -- Lines after the close that are blank or comments are allowed.
+  show "after" (Sc.readCommands ["press 1 1", "close", "", "# done"]);
+  -- Line 1: click 1-2, move 3, again 4-6. Line 2: per round move 3 3, then
+  -- `repeat 2 move 4 4` (2 frames), then wait 1: 4 frames, twice, 7-14.
+  -- Line 3: no round. The close is added at 15.
+  let outer = ["repeat 2 click 1 1; move 2 2", "repeat 2 move 3 3; repeat 2 move 4 4; wait 1"];
+  show "repeat" (Sc.readCommands (append outer ["repeat 0 press 9 9"]));
+  -- Setup lines: 0 -> 3 -> 34, then press 1, close 2.
+  withSetup "setup" ["# setup first", "lives 3", "", "level 4", "press 1 1"];
+  withSetup "setup late" ["press 1 1", "level 2"];
+  withSetup "setup bad" ["lives x"];
+  withSetup "setup negative" ["", "lives -1"];
+  withSetup "setup repeat" ["repeat 2 lives 1"];
+  -- Errors, each with its line's number.
+  show "press" (Sc.readCommands ["press 1"]);
+  show "release" (Sc.readCommands ["release 1 2 3"]);
+  show "move" (Sc.readCommands ["move"]);
+  show "click" (Sc.readCommands ["click 1 x"]);
+  show "drag" (Sc.readCommands ["drag 1 2 3"]);
+  show "wait" (Sc.readCommands ["wait -1"]);
+  show "wait 2" (Sc.readCommands ["wait 1 2"]);
+  show "unknown" (Sc.readCommands ["", "# c", "", "bogus 1 2"]);
+  show "repeat none" (Sc.readCommands ["repeat"]);
+  show "repeat count" (Sc.readCommands ["repeat x press 1 1"]);
+  show "repeat negative" (Sc.readCommands ["repeat -1 press 1 1"]);
+  show "repeat empty" (Sc.readCommands ["repeat 2 press 1 1;; move 2 2"]);
+  show "repeat close" (Sc.readCommands ["repeat 2 close"]);
+  show "repeat inner" (Sc.readCommands ["repeat 1 move 1 1; wait x"]);
+  show "close" (Sc.readCommands ["close 1"]);
+  show "closed" (Sc.readCommands ["close", "press 1 1"])
+}

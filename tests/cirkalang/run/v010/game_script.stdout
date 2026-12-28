@@ -1,0 +1,54 @@
+commands: close at frame 12
+  frame 1: down 1 1 2
+  frame 2: up 1 3 4
+  frame 3: move 5 6 0 0
+  frame 4: down 1 7 8
+  frame 5: up 1 7 8
+  frame 6: down 1 9 10
+  frame 7: move 11 12 0 0
+  frame 8: up 1 11 12
+  frame 11: move -1 -2 0 0
+  frame 12: close
+added: close at frame 5
+  frame 4: down 1 5 5
+  frame 5: close
+empty: close at frame 1
+  frame 1: close
+after: close at frame 2
+  frame 1: down 1 1 1
+  frame 2: close
+repeat: close at frame 15
+  frame 1: down 1 1 1
+  frame 2: up 1 1 1
+  frame 3: move 2 2 0 0
+  frame 4: down 1 1 1
+  frame 5: up 1 1 1
+  frame 6: move 2 2 0 0
+  frame 7: move 3 3 0 0
+  frame 8: move 4 4 0 0
+  frame 9: move 4 4 0 0
+  frame 11: move 3 3 0 0
+  frame 12: move 4 4 0 0
+  frame 13: move 4 4 0 0
+  frame 15: close
+setup: setup 34, close at 2
+setup late: script line 2: level must come before the first command
+setup bad: script line 1: usage: lives N
+setup negative: script line 2: lives: not below 0
+setup repeat: script line 1: repeat: lives cannot be repeated
+press: script line 1: usage: press X Y
+release: script line 1: usage: release X Y
+move: script line 1: usage: move X Y
+click: script line 1: click: the arguments are numbers
+drag: script line 1: usage: drag X1 Y1 X2 Y2
+wait: script line 1: usage: wait N (N >= 0)
+wait 2: script line 1: usage: wait N (N >= 0)
+unknown: script line 4: unknown command bogus
+repeat none: script line 1: usage: repeat N COMMAND; COMMAND ...
+repeat count: script line 1: usage: repeat N COMMAND; COMMAND ...
+repeat negative: script line 1: usage: repeat N COMMAND; COMMAND ...
+repeat empty: script line 1: repeat: an empty command
+repeat close: script line 1: repeat: close cannot be repeated
+repeat inner: script line 1: wait: the arguments are numbers
+close: script line 1: usage: close
+closed: script line 2: nothing may follow close

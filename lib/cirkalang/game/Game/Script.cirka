@@ -1,0 +1,419 @@
+-- The headless script of the 2D games (22-games-2d.md §4.5, §12.1.1,
+-- FEAT-0339): the commands that every game's headless `main` reads from
+-- standard input, as the cues of `Gui.Headless` with explicit frame
+-- numbers. A game reads its own setup lines (its first words, such as
+-- `seed 3`) through the function it gives to `readScript`, and the rest
+-- of the lines are the common commands.
+--
+-- The rules of a script:
+-- - one line is blank, a comment (its first word starts with `#`), a
+--   setup line or a command; blank and comment lines are skipped, and
+--   the words of a line are split at white space;
+-- - the setup lines come first: a word that the game named as a setup
+--   word, after the first command, is `<word> must come before the first
+--   command`; the game's function reads the line (its word, its other
+--   words and the setup so far) and says why it is wrong, if it is;
+-- - the commands take the frames from frame 1 on (frame 0 shows the game
+--   as it starts, with no events); each one is a number of frames:
+--   `press x y`, `release x y`, `move x y` (1 frame), `click x y` (2),
+--   `drag x1 y1 x2 y2` (3), `wait n` (n frames without events),
+--   `repeat n c1; c2; ...` (the commands n times) and `close` (1);
+-- - the numbers are decimal integers (`x` and `y` may be negative: a
+--   position off the window); `wait` and `repeat` take 0 or more;
+-- - `repeat` splits its line at `;` first, so a `repeat` inside it
+--   repeats only the one command of its own part (`repeat 2 a; repeat 3
+--   b; c` is a, b, b, b, c twice); `close` and the setup words cannot be
+--   repeated;
+-- - `close` sends `CloseRequested` and ends the script: nothing may
+--   follow it. When the script has no `close`, one is added after the
+--   last command, in the next frame;
+-- - each command gives the events of one frame to one frame, in the
+--   order of the script; no command puts two events in one frame;
+-- - a wrong line stops the reading with `script line N: <why>` (`N`
+--   counts all the lines from 1, blank and comment lines too).
+--
+-- The positions are given to the game as window pixels, so a game whose
+-- window shows its logical picture at scale 1 in the corner (0, 0) reads
+-- the script's pixels as logical pixels.
+module Game.Script;
+
+import Data.String as S;
+import Gui as G;
+import Gui.Headless as H;
+
+-- What a command does to the frames: one frame with these events, or a
+-- number of frames without events.
+data Beat { Frame (List G.Event); Rest Int; }
+
+-- A script read: the cues and the frame of the `close`.
+data Script { MkScript (List H.Cue) Int; }
+
+-- The cues, in the order of their frames, for `Gui.Headless.backend`.
+fn scriptCues(x0 : Script) -> List H.Cue {
+  match x0 {
+    MkScript cs _ => cs;
+  }
+}
+
+-- The frame of the `close`, the one given or the one added.
+fn closeFrame(x0 : Script) -> Int {
+  match x0 {
+    MkScript _ n => n;
+  }
+}
+
+-- Reading: the game's setup so far, whether a command came, the next
+-- frame, the cues (the latest first), and the frame of the `close` (-1
+-- before it).
+private data Reading(st : Type) { MkReading st Bool Int (List H.Cue) Int; }
+
+-- The setup words of the game and the function that reads one setup line.
+private data Rules(st : Type) {
+  MkRules (List String) (String -> List String -> st -> Result String st);
+}
+
+-- The script of a game with no setup lines, or `script line N: ...` for
+-- the first wrong line.
+fn readCommands(lines : List String) -> Result String Script {
+  fmap snd (readScript Nil (\_, _, s => Ok s) () lines)
+}
+
+-- The script of the lines, with the setup that the game's lines made from
+-- `s`, or `script line N: ...` for the first wrong line. `words` are the
+-- words that start a setup line, and `setup w args s` reads one of them
+-- (`w` and the words `args` after it) into the setup `s`, or says why it
+-- is wrong (the text that follows `script line N: `).
+fn readScript[implicit st : Type](
+  words : List String,
+  setup : String -> List String -> st -> Result String st,
+  s : st,
+  lines : List String
+) -> Result String (st, Script) {
+  readFrom (MkRules words setup) (MkReading s False 1 Nil (0 - 1)) 1 lines
+}
+
+private fn readFrom[implicit st : Type](
+  rules : Rules st,
+  r : Reading st,
+  n : Int,
+  lines : List String
+) -> Result String (st, Script) {
+  match lines {
+    Nil => Ok (finished r);
+    l :: rest => match readLine rules r (map S.fromStr (S.words (S.toStr l))) {
+      Ok next => readFrom rules next (n + 1) rest;
+      Err m => Err ("script line " ++ showInt n ++ ": " ++ m);
+    };
+  }
+}
+
+-- The setup and the script, with the `close` added when there is none.
+private fn finished[implicit st : Type](x0 : Reading st) -> (st, Script) {
+  match x0 {
+    MkReading s _ frame cues closed => if (closed >= 0) {
+      (s, MkScript (reverse cues) closed)
+    } else {
+      (s, MkScript (reverse (H.At frame (G.CloseRequested :: Nil) :: cues)) frame)
+    };
+  }
+}
+
+private fn readLine[implicit st : Type](
+  rules : Rules st,
+  r : Reading st,
+  ws : List String
+) -> Result String (Reading st) {
+  match ws {
+    Nil => Ok r;
+    w :: rest => if (S.startsWith (S.toStr w) "#") { Ok r } else { readWord rules r w rest };
+  }
+}
+
+private fn readWord[implicit st : Type](
+  rules : Rules st,
+  r : Reading st,
+  w : String,
+  rest : List String
+) -> Result String (Reading st) {
+  match r {
+    MkReading s started frame cues closed => if (closed >= 0) {
+      Err "nothing may follow close"
+    } else if (isSetup rules w) {
+      if (started) {
+        Err (w ++ " must come before the first command")
+      } else {
+        fmap (\t => MkReading t started frame cues closed) (setupLine rules w rest s)
+      }
+    } else if (w == "close") {
+      match rest {
+        Nil => Ok (MkReading s True (frame + 1) (closing frame :: cues) frame);
+        _ => Err "usage: close";
+      }
+    } else {
+      fmap (beaten (MkReading s True frame cues closed)) (command (setupWords rules) w rest)
+    };
+  }
+}
+
+private fn setupWords[implicit st : Type](x0 : Rules st) -> List String {
+  match x0 {
+    MkRules ws _ => ws;
+  }
+}
+
+private fn setupLine[implicit st : Type](
+  x0 : Rules st,
+  w : String,
+  rest : List String,
+  s : st
+) -> Result String st {
+  match x0 {
+    MkRules _ f => f w rest s;
+  }
+}
+
+private fn isSetup[implicit st : Type](rules : Rules st, w : String) -> Bool {
+  isWord (setupWords rules) w
+}
+
+private fn closing(frame : Int) -> H.Cue { H.At frame (G.CloseRequested :: Nil) }
+
+-- The frames of a command after those read so far.
+private fn beaten[implicit st : Type](r : Reading st, bs : List Beat) -> Reading st {
+  foldl beat r bs
+}
+
+private fn beat[implicit st : Type](r : Reading st, b : Beat) -> Reading st {
+  match r {
+    MkReading s started frame cues closed => match b {
+      Frame es => MkReading s started (frame + 1) (H.At frame es :: cues) closed;
+      Rest k => MkReading s started (frame + k) cues closed;
+    };
+  }
+}
+
+-- The numbers of the words, if each is a decimal integer. A game's setup
+-- lines can use it.
+fn numbers(ws : List String) -> Maybe (List Int) {
+  match ws {
+    Nil => Just Nil;
+    w :: rest => match S.toInt (S.toStr w) {
+      Nothing => Nothing;
+      Just n => fmap (\more => n :: more) (numbers rest);
+    };
+  }
+}
+
+private fn at(x : Int) -> Float { toFloat x }
+
+private fn down(x : Int, y : Int) -> Beat { Frame (G.MouseDown G.buttonLeft (at x) (at y) :: Nil) }
+
+private fn up(x : Int, y : Int) -> Beat { Frame (G.MouseUp G.buttonLeft (at x) (at y) :: Nil) }
+
+private fn moved(x : Int, y : Int) -> Beat { Frame (G.MouseMove (at x) (at y) 0.0 0.0 :: Nil) }
+
+-- The frames of a command, or why it is wrong. `words` are the setup
+-- words, which a `repeat` cannot hold.
+private fn command(
+  words : List String,
+  w : String,
+  rest : List String
+) -> Result String (List Beat) {
+  if (w == "repeat") {
+    repeated words rest
+  } else {
+    match numbers rest {
+      Nothing => Err (w ++ ": the arguments are numbers");
+      Just ns => pointed w ns;
+    }
+  }
+}
+
+private fn pointed(w : String, ns : List Int) -> Result String (List Beat) {
+  match ns {
+    x :: y :: Nil => if (w == "press") {
+      Ok (down x y :: Nil)
+    } else if (w == "release") {
+      Ok (up x y :: Nil)
+    } else if (w == "move") {
+      Ok (moved x y :: Nil)
+    } else if (w == "click") {
+      Ok (down x y :: up x y :: Nil)
+    } else {
+      unknown w
+    };
+    x1 :: y1 :: x2 :: y2 :: Nil => if (w == "drag") {
+      Ok (down x1 y1 :: moved x2 y2 :: up x2 y2 :: Nil)
+    } else {
+      unknown w
+    };
+    k :: Nil => if (w == "wait" && k >= 0) { Ok (Rest k :: Nil) } else { unknown w };
+    _ => unknown w;
+  }
+}
+
+private fn unknown(w : String) -> Result String (List Beat) {
+  if (w == "press" || w == "release" || w == "move" || w == "click") {
+    Err ("usage: " ++ w ++ " X Y")
+  } else if (w == "drag") {
+    Err "usage: drag X1 Y1 X2 Y2"
+  } else if (w == "wait") {
+    Err "usage: wait N (N >= 0)"
+  } else {
+    Err ("unknown command " ++ w)
+  }
+}
+
+-- `repeat N c1; c2; ...`: the commands, separated by `;`, N times.
+private fn repeated(words : List String, rest : List String) -> Result String (List Beat) {
+  match rest {
+    n :: more => match S.toInt (S.toStr n) {
+      Just k => if (k >= 0) {
+        repeating words k (S.splitOn ";" (S.toStr (S.unwords more)))
+      } else {
+        Err "usage: repeat N COMMAND; COMMAND ..."
+      };
+      Nothing => Err "usage: repeat N COMMAND; COMMAND ...";
+    };
+    Nil => Err "usage: repeat N COMMAND; COMMAND ...";
+  }
+}
+
+private fn repeating(
+  words : List String,
+  k : Int,
+  parts : List S.Str
+) -> Result String (List Beat) {
+  fmap (\bs => concat (copies k bs)) (commands words parts)
+}
+
+private fn commands(words : List String, parts : List S.Str) -> Result String (List Beat) {
+  match parts {
+    Nil => Ok Nil;
+    p :: rest => match map S.fromStr (S.words p) {
+      Nil => Err "repeat: an empty command";
+      w :: args => if (w == "close" || isWord words w) {
+        Err ("repeat: " ++ w ++ " cannot be repeated")
+      } else {
+        match command words w args {
+          Err m => Err m;
+          Ok bs => fmap (\more => append bs more) (commands words rest);
+        }
+      };
+    };
+  }
+}
+
+private fn isWord(words : List String, w : String) -> Bool {
+  foldl (\b, x => b || x == w) False words
+}
+
+private fn copies(k : Int, bs : List Beat) -> List (List Beat) {
+  if (k <= 0) { Nil } else { bs :: copies (k - 1) bs }
+}
+
+tests {
+  fn message(r : Result String Script) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn frames(r : Result String Script) -> Int {
+    match r {
+      Ok s => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn cuesOf(r : Result String Script) -> List H.Cue {
+    match r {
+      Ok s => scriptCues s;
+      Err _ => Nil;
+    }
+  }
+
+  fn seedSetup(w : String, args : List String, n : Int) -> Result String Int {
+    if (w == "seed") {
+      match numbers args {
+        Just (k :: Nil) => Ok (n + k);
+        _ => Err "usage: seed N";
+      }
+    } else {
+      Err "unknown setup"
+    }
+  }
+
+  fn seedOf(r : Result String (Int, Script)) -> Int {
+    match r {
+      Ok (n, _) => n;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn setupFrames(r : Result String (Int, Script)) -> Int {
+    match r {
+      Ok (_, s) => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn setupMessage(r : Result String (Int, Script)) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn left(x : Float, y : Float) -> List G.Event { G.MouseUp G.buttonLeft x y :: Nil }
+
+  test "a command takes its frames from frame 1, and close is added" do {
+    -- press 1, drag 2-4, wait 5-9, click 10-11: the close at 12.
+    let r = readCommands ["# a comment", "", "  press 1 2", "drag 1 2 3 4", "wait 5", "click 5 6"];
+    assertEqInt (frames r) 12;
+    assertEqInt (length (cuesOf r)) 7
+  }
+
+  test "the events of a command are in its frames, in order" do {
+    let r = readCommands ["click 3 4", "wait 1", "release 5 6", "move 7 -8", "close"];
+    let first = H.At 1 (G.MouseDown G.buttonLeft 3.0 4.0 :: Nil) :: H.At 2 (left 3.0 4.0) :: Nil;
+    let last = H.At 4 (left 5.0 6.0) :: H.At 5 (G.MouseMove 7.0 (0.0 - 8.0) 0.0 0.0 :: Nil) :: Nil;
+    assertEq (cuesOf r) (append first (append last (H.At 6 (G.CloseRequested :: Nil) :: Nil)));
+    assertEqInt (frames r) 6
+  }
+
+  test "repeat takes its commands n times, and splits at ;" do {
+    -- press 1, the moves 2-7, release 8, close 9.
+    let r = readCommands ["press 10 10", "repeat 3 move 1 1; move 2 2", "release 2 2", "close"];
+    assertEqInt (frames r) 9;
+    assertEqInt (length (cuesOf r)) 9;
+    -- a, b, b, b, c twice: 5 frames each, the close at 11.
+    let nested = readCommands ["repeat 2 move 1 1; repeat 3 move 2 2; move 3 3"];
+    assertEqInt (frames nested) 11;
+    assertEqInt (frames (readCommands ["repeat 0 move 1 1"])) 1
+  }
+
+  test "a setup line is read by the game, before the first command" do {
+    let ok = readScript ["seed", "level"] seedSetup 0 ["# setup", "seed 7", "", "move 1 1"];
+    assertEqInt (seedOf ok) 7;
+    assertEqInt (setupFrames ok) 2;
+    let late = readScript ["seed"] seedSetup 0 ["move 1 1", "seed 7"];
+    assertEq (setupMessage late) "script line 2: seed must come before the first command";
+    let bad = readScript ["seed"] seedSetup 0 ["", "seed x"];
+    assertEq (setupMessage bad) "script line 2: usage: seed N";
+    let held = readScript ["seed"] seedSetup 0 ["repeat 2 seed 1"];
+    assertEq (setupMessage held) "script line 1: repeat: seed cannot be repeated"
+  }
+
+  test "wrong lines are reported with their number" do {
+    assertEq (message (readCommands ["press 1"])) "script line 1: usage: press X Y";
+    let after = "script line 2: nothing may follow close";
+    assertEq (message (readCommands ["close", "press 1 2"])) after;
+    assertEq (message (readCommands ["close", "", "# a comment"])) "ok";
+    assertEq (message (readCommands ["jump 1 2"])) "script line 1: unknown command jump";
+    assertEq (message (readCommands ["", "wait -1"])) "script line 2: usage: wait N (N >= 0)";
+    assertEq (message (readCommands ["close 1"])) "script line 1: usage: close";
+    assertEq (message (readCommands ["move a b"])) "script line 1: move: the arguments are numbers"
+  }
+}
