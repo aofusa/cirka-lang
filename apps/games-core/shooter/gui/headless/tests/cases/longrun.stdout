@@ -746,8 +746,7 @@ frame 7467: step 7466: shot
 frame 7489: step 7488: shot
 frame 7501: step 7500: shot
 frame 7523: step 7522: shot
-frame 7535: step 7534: shotexit 0
-
+frame 7535: step 7534: shot
 frame 7545: step 7544: fire from slot 20
 frame 7557: step 7556: shot
 frame 7569: step 7568: shot
