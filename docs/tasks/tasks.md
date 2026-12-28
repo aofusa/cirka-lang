@@ -415,7 +415,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0338](features/FEAT-0338-games-common-and-solitaire-gui.md) | ゲームの共通の層 (`lib/cirkalang/game/`) とソリティアの GUI (Phase 5A U1a・U1b) | done | P1 | 0337, 0335, 0324 |
 | [FEAT-0339](features/FEAT-0339-chess-gui.md) | チェスの GUI (Phase 5A U2) | done | P1 | 0338, 0322 |
 | [FEAT-0340](features/FEAT-0340-shooter-fixed-screen.md) | 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3) | in-progress | P1 | 0338 |
-| [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | todo | P1 | 0338, 0340, 0325 |
+| [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | in-progress | P1 | 0338, 0340, 0325 |
 | [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | todo | P1 | 0340, 0338 |
 | [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | todo | P1 | 0340, 0338 |
 | [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
