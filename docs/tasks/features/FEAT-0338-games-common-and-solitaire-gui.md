@@ -16,12 +16,12 @@
 ### U1a: 共通の層の最小・ソリティアの GUI・画面なしの試験・apps のハーネス
 
 - [x] `lib/cirkalang/game/` を作り、`lib_roots` に足す (`fmt`・`lint`・LSP も同じ一覧)
-- [ ] `Game.Def`・`Game.Input` (マウス)・`Game.Scene`・`Game.Art`・`Game.Font` (自作の 8×8 の ASCII)・`Game.Run`・`Game.Test`・`Game.Stats` の最小
-- [ ] `Game.Run` の刻みの決め方は `PerFrame` だけ (フレームに 1 回の `update`、22 §4.4)。ソリティアの `update` は時刻にも刻みの数にも依らない
-- [ ] 帯には描かない (22 §6): 絵の外にはみ出した描くものは絵の縁で切る (`spriteOf`)。画素の比較に、描く順の一番上の描くものが帯にはみ出す場面を入れ、GPU の読み戻しと CPU の参照の両方で帯が黒いことを確かめる
-- [ ] `apps/games-core/solitaire/gui/` (コアは変えない。`Gui.Headless` の `main` と SDL の `main`)
-- [ ] apps のハーネスで、画面なしの GUI のケースを書けるようにする (`tests/apps.rs`)
-- [ ] 画素の比較 (CPU の参照 対 GPU の読み戻し、`comparePictures`) と許しの決定 (期待は文字)
+- [x] `Game.Def`・`Game.Input` (マウス)・`Game.Scene`・`Game.Art`・`Game.Font` (自作の 8×8 の ASCII)・`Game.Run`・`Game.Test`・`Game.Stats` の最小
+- [x] `Game.Run` の刻みの決め方は `PerFrame` だけ (フレームに 1 回の `update`、22 §4.4)。ソリティアの `update` は時刻にも刻みの数にも依らない
+- [x] 帯には描かない (22 §6): 絵の外にはみ出した描くものは絵の縁で切る (`spriteOf`)。画素の比較に、描く順の一番上の描くものが帯にはみ出す場面を入れ、GPU の読み戻しと CPU の参照の両方で帯が黒いことを確かめる
+- [x] `apps/games-core/solitaire/gui/` (コアは変えない。`Gui.Headless` の `main` と SDL の `main`)
+- [x] apps のハーネスで、画面なしの GUI のケースを書けるようにする (`tests/apps.rs`)
+- [x] 画素の比較 (CPU の参照 対 GPU の読み戻し、`comparePictures`) と許しの決定 (期待は文字)
 
 ### U1b: ベンチ・クロスビルド・最初の Mac の確認・BUG-0334
 
@@ -34,12 +34,18 @@
 
 ### U1a
 
-- [ ] ソリティアが画面なしの試験で、台本のマウスの入力から勝ちまで動く
-- [ ] 画面なしの GUI のケースが apps のハーネスで動く
-- [ ] 場面の単体の試験: 代表の場面で、`view` が作る描くものの列 (位置・絵の番号・描く順) を、ゲームの規則から手で書いた期待と比べる (画素の比較は同じ場面を使うので、場面の誤りを見つけられない。22 §8)
-- [ ] リーク 0 (すべてのケース。長い回しのケースを含む)
-- [ ] 名前・登場するもの・絵・曲・面・見た目が独自で、既存の作品の名前をどこにも書いていない。外の素材を使わない (使う場合は CC0・OFL・MIT、ライセンスの文と出どころを記録してレビューで決める)
-- [ ] スプライトや描くもの 1 個ごとに呼ぶ関数の引数が 8 個以下 (22 §9.1)
+- [x] ソリティアが画面なしの試験で、台本のマウスの入力から勝ちまで動く
+  - `won` (76 手、206 フレーム) が、確認の実行 (run 52243696232) で通った。
+- [x] 画面なしの GUI のケースが apps のハーネスで動く
+  - 6 つのケース (`won`・`refusals`・`longdrag`・`longdrag-short`・`badscript`・`pixels`)。`requires: vulkan` の 5 つも skip なしで動いた。
+- [x] 場面の単体の試験: 代表の場面で、`view` が作る描くものの列 (位置・絵の番号・描く順) を、ゲームの規則から手で書いた期待と比べる (画素の比較は同じ場面を使うので、場面の誤りを見つけられない。22 §8)
+  - `SolitaireGui.Table` の `#test` (配り・山札・ドラッグ・勝ちの場面の描くものの列) と、`game_scene` (22 §6 の切り方)。
+- [x] リーク 0 (すべてのケース。長い回しのケースを含む)
+  - すべてのケースを、debug のランタイムとリーク検査 (`CIRKA_LEAK_CHECK=1`) で動かし、リークの行で失敗させる (`tests/apps.rs`)。`longdrag` (10002 フレーム) も、この debug の実行のリーク検査で確かめた。valgrind は `longdrag-short` (`longdrag` は `memcheck: skip`)。
+- [x] 名前・登場するもの・絵・曲・面・見た目が独自で、既存の作品の名前をどこにも書いていない。外の素材を使わない (使う場合は CC0・OFL・MIT、ライセンスの文と出どころを記録してレビューで決める)
+  - 字形・カード・帯・卓の絵は、このために文字の行で描いた。外の素材は使っていない。
+- [x] スプライトや描くもの 1 個ごとに呼ぶ関数の引数が 8 個以下 (22 §9.1)
+  - ソースの関数 338 個 (`lib/cirkalang/game/` とソリティアの GUI) に、引数が 9 個以上のものはない。コンパイルの後のワーカーが記録をほどいて 9 個以上を取るか (`MkSprite` の道) は、U1b の BUG-0334 の試験で見る。
 - [ ] `lib/cirkalang/game/` を使わない既存のプログラムの IR が変わらない (IR の門)
 - [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI。U1a を統合する前)
 
@@ -66,10 +72,11 @@
   - 字形 95 字は、このライブラリのために文字の行で描いた (既存のフォントを写していない)。
   - ハッシュは 32 ビットの FNV-1a。std にも apps の再生にも共有のハッシュがなかった。64 ビットの `Int` (演算はラップする) でもあふれない形にした。
   - **差の許し**: 半透明の描くものが混ぜた画素だけ 1、ほかは 0。混ぜた画素は場面から決める。理由: GPU は色 × テクスチャと合成を浮動小数で計算し、最後に 1 回だけ丸める。CPU の参照は元の色と元のアルファを先に丸めるので、半透明の画素では 1 だけ違いうる。不透明・透明の画素は、元の値がそのまま残り、`t·x / 255` は半分にならないので、最も近い値への丸めで同じになる。全体を許し 1 にすると、不透明な部分の 1 画素のずれが見えなくなる。
-  - 試験: `tests/cirkalang/run/v010/game_art`・`game_font`・`game_stats`・`game_test` (純粋) と `game_pixels` (`requires: vulkan`)。期待の出力は規則から手で書き、ハッシュは 22 の規則から書いた Python のモデル (git の外) で計算した (bless なし)。`game_pixels` の GPU の結果は CI (lavapipe) でまだ確かめていない。
-- U1a の第 2 部 (b) (2026-12-28): ソリティアの GUI (`apps/games-core/solitaire/gui/`)・`Game.Shaders`・apps のハーネスの追加を作った (ADR-399、22 §4.5・§12.1.1、18 §1.2)。ビルドも実行もしていない (すべて CI で初めて確かめる)。作業の項目と受け入れ条件の印は、CI の結果を見てから付ける。
+  - 試験: `tests/cirkalang/run/v010/game_art`・`game_font`・`game_stats`・`game_test` (純粋) と `game_pixels` (`requires: vulkan`)。期待の出力は規則から手で書き、ハッシュは 22 の規則から書いた Python のモデル (git の外) で計算した (bless なし)。`game_pixels` の GPU の結果は、確認の実行 (run 52243696232) の lavapipe で確かめた (skip 0)。
+- U1a の第 2 部 (b) (2026-12-28): ソリティアの GUI (`apps/games-core/solitaire/gui/`)・`Game.Shaders`・apps のハーネスの追加を作った (ADR-399、22 §4.5・§12.1.1、18 §1.2)。担当はビルドも実行もしていない。CI の bless (run 52240212900) から整形と `Game.Shaders` の語だけを取り (ケースの出力は取らない)、確認の実行 (run 52243696232: lint・unit・cirkalang-run・cirkalang-rest・apps・misc) ですべてが通った。apps は 91 の 533 から 552 になり、増えたのは下の 19 項目。cirkalang-run は 228 で skip 0。
   - ライブラリの名前空間は `SolitaireGui` (`namespace_of`: パッケージ名 `solitaire-gui` の PascalCase)。モジュールは `SolitaireGui.Layout`・`Art`・`Table`。`main` は `gui/headless/` (`Headless.Script`・`Headless.Pixels`) と `gui/sdl/`。
-  - `Game.Shaders`: `sprite.vert`・`sprite.frag` の SPIR-V の語の並び。並びは空のままで、CI の bless (`gui_sdl_sample_shaders_match_glslc`) が glslc の出力で埋める。bless でない実行は、glslc があれば必ず比べて、違えば失敗する (飛ばす道はない)。glslc がなければそう言うだけ。並びが空のうちは、`Game.Shaders` を使うケース (画面なしの GUI) はパイプラインを作れずに失敗する。
+  - `Game.Shaders`: `sprite.vert`・`sprite.frag` の SPIR-V の語の並び。語は、CI の bless (run 52240212900) で `gui_sdl_sample_shaders_match_glslc` が glslc (`--target-env=vulkan1.0 -O`) の出力から書いた。bless でない実行は、毎回 glslc の出力と比べ、違えば失敗する。glslc が動かなければ `skipped:` の行を出し、CI の Counts の段は glslc を名指す skip を禁じるので、CI では必ず比べる。
   - ケース: `won`・`refusals`・`longdrag` (10002 フレーム、`memcheck: skip`。valgrind では 25 分ほどかかるため)・`longdrag-short` (同じ入力を 100 回の移動で、valgrind でも動かす)・`badscript`・`pixels`。期待の出力は台本とコアの規則から Python (`python3 -I`、標準ライブラリだけ、git の外) で書き、実行から写していない。`pixels` のハッシュは、`game_pixels` の 3633761581 を再現する Python のモデルで求めた。
   - ハーネス: `.opts` の `requires: vulkan` (なければ理由つきのスキップ、`VK_DRIVER_FILES`・`VK_ICD_FILENAMES` をハーネスから渡す、検証の層の行で失敗し bless しない)、`tests/build.opts` の `link: no` (`--emit=llvm` と `opt -passes=verify`、ケースを持てない)、見本 `tests/apps-harness/link_only` (どのライブラリにもない C の関数を呼ぶので、リンクすれば失敗する)。
   - 数が変わるもの: apps のスイートの項目 (3 つのプロジェクトの `#fmt`・`#lint`・`#cases`、ライブラリと `headless` の `#test`、2 つの app の `#build`、6 つのケース)、ライブラリのモジュール (`Game.Shaders` で 1 つ増える)。
+- 2026-12-28: U1a の第 2 部 (b) のレビュー (Antigravity の代わりのセッション) の合格 (確認の実行 52243696232 が緑なら)。直しは 3 点: `tests/apps.rs` の説明の行の位置、22 §12.1.1 の入れ子の `repeat` の規則、このメモ。IR の門と全体の実行は、main と統合した頭で行い、その後に残りの 2 つの印を付ける。

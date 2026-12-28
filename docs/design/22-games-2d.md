@@ -479,7 +479,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 | `click x y` | 2 | `press x y`、`release x y` |
 | `drag x1 y1 x2 y2` | 3 | `press x1 y1`、`move x2 y2`、`release x2 y2` |
 | `wait n` | n | なし |
-| `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回 (`repeat` は入れ子にできる) |
+| `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回。行は先に `;` で分けるので、中に書いた `repeat` が繰り返すのは、その区切りの 1 つの命令だけ (`repeat 2 a; repeat 3 b; c` は a、b、b、b、c を 2 回) |
 | `close` | 1 | `CloseRequested`。台本の終わり (後に命令を書けない)。書かなければ最後の命令の次のフレームに足す |
 
 - 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 10 進の整数 (`wait`・`repeat` の数は 0 以上。`x`・`y` は負でもよく、窓の外の位置になる)。`repeat` の命令は `;` で分け、`close` と設定の行は入れられない。

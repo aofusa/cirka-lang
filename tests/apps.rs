@@ -54,12 +54,12 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(1500);
 /// one process. A process that writes more is stopped (an endless loop)
 /// instead of filling the memory of the harness (BUG-0214).
 const OUTPUT_CAP: usize = 16 << 20;
-/// The extensions of the files of a case in `tests/cases/`.
 /// The words of `requires:` (as the `-- requires:` header of the run tests).
 const REQUIREMENTS: [&str; 1] = ["vulkan"];
 /// The variables that pick the Vulkan driver (scripts/env.sh sets them from
 /// `CIRKA_VULKAN_ICD`): a `vulkan` case gets them from the harness.
 const VULKAN_ENV: [&str; 2] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
+/// The extensions of the files of a case in `tests/cases/`.
 const CASE_FILES: [&str; 9] = [
     "args", "stdin", "stdout", "stderr", "exitcode", "environ", "setup", "files", "opts",
 ];
