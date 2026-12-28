@@ -1,6 +1,6 @@
 # BUG-0333: `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: P4-5 の memcheck の CI run 52193857077 (c3eb9d1f、`ci-cases: net_`、`ci-memcheck: 1`、shard cirkalang-run)、`tests/cirkalang/run/v010/gui_net_together.cirka`
 - 関連: FEAT-0335, FEAT-1047, FEAT-0336
@@ -38,3 +38,10 @@ valgrind のもとでも、返事が上限の中に届いて通るか、valgrind
 ## メモ
 
 - 2026-12-27: P4-5 の memcheck で見つかった。P4-5 では run の試験を変えない (守る範囲の差分を空のままにするため)。`net_` の対象として決めていた v010 の 17 本と `net_tcp`・`net_udp`・`net_recv_empty` は通った。`requires: vulkan` の試験は、もともと報告書で「valgrind は未実施」と書く扱いで、Phase 4 の条件には影響しない。
+- 2026-12-28: 修正の案 1 (`--fair-sched=yes`) を、`gui_net_together` だけでなく、すべての memcheck の実行に付ける (`cirka_testkit::VALGRIND_OPTIONS`。`valgrind_command` と `tests/apps.rs` の memcheck が使う)。理由:
+  - この設定が変えるのは、valgrind がスレッドを動かす順番だけで、memcheck が確かめる中身は変わらない。
+  - スレッドを使い、時間の上限を持つ試験はほかにもある (ネットワークのサーバと相手のスレッド、音声のスレッドなど)。どれも同じ理由で落ちうるので、memcheck の実行の条件をそろえておく。
+  - 試験ごとに付けるには、見出しの行を増やして解析と試験を足すことになる。valgrind の下で窓のループを回す試験が増えるたびに、付け忘れも起きうる。
+  - 1 つのスレッドだけのプログラムでは順番を争わないので、時間は変わらない見込み。確かめるために、見つけた実行と同じ範囲 (`ci-cases: net_`、cirkalang-run) をもう一度動かし、件数と時間を run 52193857077 と比べる。
+  - `--fair-sched=try` ではなく `yes` にする。対象の x86-64 Linux の valgrind では使えるので、使えない valgrind では、黙って元の錠に戻らずに起動の誤りで止まるほうがよい。ふつうの全体の実行でも、`misc` の `tests/harness_selftest.rs` の valgrind の試験が、この設定で valgrind を動かす。
+  - callgrind の命令数 (`tests/bench.rs`、性能の門) は memcheck ではないので変えない。
