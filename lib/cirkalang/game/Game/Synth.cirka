@@ -1,0 +1,298 @@
+-- The sounds of the 2D games (22-games-2d.md §7.1, §12.2.1, FEAT-0340):
+-- waves, envelopes, voices, the mix and tunes, made at run time, down to
+-- a list of samples. Pure, integers only: 48000 samples a second, mono,
+-- each sample from -32767 to 32767. `toFloats` is the one place where a
+-- sample becomes a `Float`, just before `Gui.pushAudio`.
+-- - A pitch is a MIDI number `n` (24 to 108; others are brought into that
+--   range): the table of C4 to B4 in thousandths of a hertz, shifted left
+--   by the octaves above C4 or right by those below. A voice adds
+--   `mHz * 2^32 div 48000000` to its 32-bit phase each sample.
+-- - An effect sweeps its increment in a line from its first pitch to its
+--   last over its attack `A` and decay `D` (1 to 524288 samples each, so
+--   `t < 2^20`); its envelope rises from 0 to 256 over `A` and falls back
+--   over `D`, and then the voice is free. A sample is
+--   `(wave * envelope * volume) >> 16`, with the volume from 0 to 256; the
+--   phase moves after the sample (it is 0 at `t = 0`).
+-- - A tune plays on voice 3 a note after another, each one an effect of
+--   `Square 2`, volume 96, attack 96 and decay `length * 3000 - 96` (a
+--   length of 1 to 174 sixteenths of a second); a pitch of 0 is a rest.
+-- No product overflows: the increment is below 2^30 and `t` below 2^20,
+-- and `32767 * 256 * 256` is below 2^31.
+module Game.Synth;
+
+import Game.Hash as Hs;
+
+-- ---- what a sound is ----
+
+-- A wave: a square high for `d` eighths of its period (1 to 7), a
+-- triangle, or noise from a 15-bit LFSR that moves each period.
+data Wave deriving (Eq, Show) { Square Int; Triangle; Noise; }
+
+-- An effect: its voice (0 to 2), its wave, its first and last pitch, its
+-- attack and decay (samples, 1 or more) and its volume (0 to 256).
+data Effect { MkEffect Int Wave Int Int Int Int Int; }
+
+-- A note of a tune: its pitch (0 is a rest) and its length in sixteenths
+-- of a second (3000 samples each).
+data Note { MkNote Int Int; }
+
+-- The sound of a cue: an effect on its voice, a tune on voice 3, or
+-- nothing.
+data Sound { Plays Effect; Tune (List Note); Quiet; }
+
+-- The sounds of the cues: the cue `c` plays the `c`-th sound (from 0).
+data Bank { private MkBank (List Sound); }
+
+fn bank(sounds : List Sound) -> Bank { MkBank sounds }
+
+-- The sound of the cue `c`: `Quiet` out of the bank.
+private fn soundAt(x0 : List Sound, c : Int) -> Sound {
+  match x0 {
+    Nil => Quiet;
+    s :: rest => if (c < 0) { Quiet } else if (c == 0) { s } else { soundAt rest (c - 1) };
+  }
+}
+
+-- ---- pitches ----
+
+-- C4 to B4 in thousandths of a hertz (equal temperament, rounded).
+private fn tableAt(i : Int) -> Int {
+  if (i == 0) {
+    261626
+  } else if (i == 1) {
+    277183
+  } else if (i == 2) {
+    293665
+  } else if (i == 3) {
+    311127
+  } else if (i == 4) {
+    329628
+  } else if (i == 5) {
+    349228
+  } else if (i == 6) {
+    369994
+  } else if (i == 7) {
+    391995
+  } else if (i == 8) {
+    415305
+  } else if (i == 9) {
+    440000
+  } else if (i == 10) {
+    466164
+  } else {
+    493883
+  }
+}
+
+-- The pitch `n` (brought into 24 to 108) in thousandths of a hertz.
+fn milliHertz(n : Int) -> Int {
+  let d = max 24 (min 108 n) - 60;
+  let o = if (d >= 0) { d / 12 } else { 0 - ((11 - d) / 12) };
+  let i = d - 12 * o;
+  if (o >= 0) { primShlInt (tableAt i) o } else { primShrInt (tableAt i) (0 - o) }
+}
+
+-- What the phase of the pitch `n` moves in a sample:
+-- `mHz * 2^32 div 48000000`.
+fn increment(n : Int) -> Int { milliHertz n * 4294967296 / 48000000 }
+
+-- ---- voices ----
+
+-- What a voice plays: its wave, its first and last increment, its attack
+-- and decay, and its volume (all within their bounds).
+private data Tone { MkTone Wave Int Int Int Int Int; }
+
+-- A voice: the tone it plays (if any), the notes of a tune after it, the
+-- sample `t` of the tone, the phase and the LFSR of the noise.
+private data Voice { MkVoice (Maybe Tone) (List Note) Int Int Int; }
+
+private fn silent() -> Voice { MkVoice Nothing Nil 0 0 1 }
+
+private fn span(n : Int) -> Int { max 1 (min 524288 n) }
+
+private fn toneOf(e : Effect) -> Tone {
+  match e {
+    MkEffect _ w n0 n1 a d g => {
+      let volume = max 0 (min 256 g);
+      MkTone w (increment n0) (increment n1) (span a) (span d) volume
+    };
+  }
+}
+
+-- A note as a tone: a rest has the volume 0.
+private fn noteTone(nt : Note) -> Tone {
+  match nt {
+    MkNote p len => {
+      let d = max 1 (min 174 len) * 3000 - 96;
+      if (p == 0) {
+        MkTone (Square 2) (increment 60) (increment 60) 96 d 0
+      } else {
+        MkTone (Square 2) (increment p) (increment p) 96 d 96
+      }
+    };
+  }
+}
+
+-- A voice that plays the notes from the first.
+private fn tuneVoice(x0 : List Note) -> Voice {
+  match x0 {
+    Nil => silent;
+    nt :: rest => MkVoice (Just (noteTone nt)) rest 0 0 1;
+  }
+}
+
+-- The wave at the phase `p` with the LFSR `z`.
+private fn waveAt(w : Wave, p : Int, z : Int) -> Int {
+  match w {
+    Square d => if (primShrInt p 29 < d) { 32767 } else { 0 - 32767 };
+    Triangle => {
+      let q = primShrInt p 16;
+      if (q < 32768) { 2 * q - 32767 } else { 32767 - 2 * (q - 32768) }
+    };
+    Noise => if (primAndInt z 1 == 1) { 32767 } else { 0 - 32767 };
+  }
+}
+
+-- The LFSR after a period: `b = (z xor (z >> 1)) and 1`, then
+-- `(z >> 1) or (b << 14)`.
+private fn shifted(z : Int) -> Int {
+  let b = primAndInt (primXorInt z (primShrInt z 1)) 1;
+  primOrInt (primShrInt z 1) (primShlInt b 14)
+}
+
+-- The envelope at `t` (below `a + d`).
+private fn envelope(a : Int, d : Int, t : Int) -> Int {
+  if (t < a) { 256 * t / a } else { 256 - 256 * (t - a) / d }
+}
+
+-- A voice's sample now, and the voice after it. A tone that has ended
+-- frees the voice, or gives it the next note of its tune.
+private fn voiceSample(vo : Voice) -> (Int, Voice) {
+  match vo {
+    MkVoice Nothing _ _ _ _ => (0, vo);
+    MkVoice (Just tn) rest t p z => match tn {
+      MkTone w i0 i1 a d g => if (t >= a + d) {
+        voiceSample (tuneVoice rest)
+      } else {
+        let x = primShrInt (waveAt w p z * envelope a d t * g) 16;
+        let p1 = p + i0 + (i1 - i0) * t / (a + d);
+        if (p1 >= 4294967296) {
+          (x, MkVoice (Just tn) rest (t + 1) (p1 - 4294967296) (shifted z))
+        } else {
+          (x, MkVoice (Just tn) rest (t + 1) p1 z)
+        }
+      };
+    };
+  }
+}
+
+-- ---- the synth ----
+
+-- The bank, the four voices (effects on 0 to 2, the tune on 3) and the
+-- cues waiting, each with the samples until it starts, in the order
+-- they were given.
+data Synth { private MkSynth Bank Voice Voice Voice Voice (List (Int, Int)); }
+
+-- A synth of the bank that plays nothing.
+fn synth(b : Bank) -> Synth { MkSynth b silent silent silent silent Nil }
+
+-- The cue `c` starts after `delay` samples (0 or more) of the renders
+-- to come.
+fn cue(delay : Int, c : Int, sy : Synth) -> Synth {
+  match sy {
+    MkSynth b v0 v1 v2 v3 ws => MkSynth b v0 v1 v2 v3 (append ws ((max 0 delay, c) :: Nil));
+  }
+}
+
+-- The synth with the cue `c` started: an effect takes its voice from the
+-- start (`t`, the phase and the LFSR as new), a tune takes voice 3, and
+-- `Quiet` (a cue out of the bank too) does nothing.
+private fn started(c : Int, sy : Synth) -> Synth {
+  match sy {
+    MkSynth (MkBank ss) v0 v1 v2 v3 ws => match soundAt ss c {
+      Plays e => match e {
+        MkEffect v _ _ _ _ _ _ => {
+          let nv = MkVoice (Just (toneOf e)) Nil 0 0 1;
+          if (v <= 0) {
+            MkSynth (MkBank ss) nv v1 v2 v3 ws
+          } else if (v == 1) {
+            MkSynth (MkBank ss) v0 nv v2 v3 ws
+          } else {
+            MkSynth (MkBank ss) v0 v1 nv v3 ws
+          }
+        };
+      };
+      Tune notes => MkSynth (MkBank ss) v0 v1 v2 (tuneVoice notes) ws;
+      Quiet => sy;
+    };
+  }
+}
+
+-- The synth with the cues due at the sample `j` started, in order.
+private fn due(j : Int, sy : Synth) -> Synth {
+  match sy {
+    MkSynth _ _ _ _ _ ws => foldl (\acc, w => startedAt j w acc) sy ws;
+  }
+}
+
+private fn startedAt(j : Int, w : (Int, Int), sy : Synth) -> Synth {
+  if (fst w == j) { started (snd w) sy } else { sy }
+}
+
+-- The sum of the voices' samples, within -32767 to 32767, and the synth
+-- after it.
+private fn mixed(sy : Synth) -> (Int, Synth) {
+  match sy {
+    MkSynth b v0 v1 v2 v3 ws => match voiceSample v0 {
+      (x0, w0) => match voiceSample v1 {
+        (x1, w1) => match voiceSample v2 {
+          (x2, w2) => match voiceSample v3 {
+            (x3, w3) => (max (0 - 32767) (min 32767 (x0 + x1 + x2 + x3)), MkSynth b w0 w1 w2 w3 ws);
+          };
+        };
+      };
+    };
+  }
+}
+
+-- `n` samples (0 or more). At each sample `j`, the cues due at `j` start
+-- in the order they were given, then the voices are mixed. The cues not
+-- started wait `n` samples less.
+fn render(n : Int, sy : Synth) -> (List Int, Synth) { renderFrom 0 (max 0 n) sy Nil }
+
+-- `rev` has the samples so far, the last first.
+private fn renderFrom(j : Int, n : Int, sy : Synth, rev : List Int) -> (List Int, Synth) {
+  if (j >= n) {
+    (reverse rev, later n sy)
+  } else {
+    match mixed (due j sy) {
+      (x, sy1) => renderFrom (j + 1) n sy1 (x :: rev);
+    }
+  }
+}
+
+private fn later(n : Int, sy : Synth) -> Synth {
+  match sy {
+    MkSynth b v0 v1 v2 v3 ws => {
+      let waiting = filter (\w => fst w >= n) ws;
+      MkSynth b v0 v1 v2 v3 (map (\w => (fst w - n, snd w)) waiting)
+    };
+  }
+}
+
+-- ---- out of the synth ----
+
+-- The samples as `Float`s for `Gui.pushAudio`: `s / 32768`. The divisor is
+-- a power of 2 and `|s| < 2^24`, so the value is exact in f64 and in f32,
+-- the same on every CPU; `floor(x * 32768 + 0.5)` gives `s` back.
+fn toFloats(xs : List Int) -> List Float { map (\s => toFloat s / 32768.0) xs }
+
+-- The 32-bit FNV-1a hash (`Game.Hash`) of the samples: of each one's
+-- 16-bit two's complement (`s and 65535`), the low byte, then the high.
+fn hashSamples(xs : List Int) -> Int {
+  foldl (\h, s => sampleBytes h (primAndInt s 65535)) Hs.fnvStart xs
+}
+
+private fn sampleBytes(h : Int, u : Int) -> Int {
+  Hs.fnvByte (Hs.fnvByte h (primAndInt u 255)) (primShrInt u 8)
+}

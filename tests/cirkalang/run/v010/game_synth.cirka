@@ -1,0 +1,238 @@
+-- The synth of the 2D games (`Game.Synth`; FEAT-0340, 22-games-2d.md
+-- §12.2.1): the increments of pitches, the samples of an effect of each
+-- wave, a list of cues (three delays, a voice taken over, a tune, a cue
+-- out of the bank and a cue that waits for the next render), the two cues
+-- of a frame that runs two steps (the second one 800 samples later), a
+-- cue carried over renders, the clamp of the mix, and `toFloats` and back.
+-- The values and the hashes come from a Python model of the rules
+-- outside git, not from a run; the first ones are worked out by hand too
+-- (the example of §12.2.1: `t = 1` is `32767 * 5 * 64 >> 16 = 159`, and
+-- `t = 48` is `32767 * 256 * 64 >> 16 = 8191`).
+import Game.Synth as Sy;
+
+fn ints(ns : List Int) -> String {
+  match ns {
+    Nil => "";
+    n :: Nil => showInt n;
+    n :: rest => showInt n ++ " " ++ ints rest;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn takeInts(n : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: takeInts (n - 1) rest };
+  }
+}
+
+fn dropInts(n : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    _ :: rest => if (n <= 0) { xs } else { dropInts (n - 1) rest };
+  }
+}
+
+-- The samples `from` to `from + n - 1`.
+fn slice(from : Int, n : Int, xs : List Int) -> List Int { takeInts n (dropInts from xs) }
+
+-- The index of the first sample that is not 0 (-1 if none).
+fn firstSound(i : Int, xs : List Int) -> Int {
+  match xs {
+    Nil => 0 - 1;
+    x :: rest => if (x /= 0) { i } else { firstSound (i + 1) rest };
+  }
+}
+
+fn sameInts(xs : List Int, ys : List Int) -> Bool {
+  match xs {
+    Nil => match ys {
+      Nil => True;
+      _ :: _ => False;
+    };
+    x :: xt => match ys {
+      Nil => False;
+      y :: yt => x == y && sameInts xt yt;
+    };
+  }
+}
+
+-- The sums of two lists of samples, each within -32767 to 32767.
+fn added(xs : List Int, ys : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: xt => match ys {
+      Nil => Nil;
+      y :: yt => max (0 - 32767) (min 32767 (x + y)) :: added xt yt;
+    };
+  }
+}
+
+fn zeros(n : Int) -> List Int { if (n <= 0) { Nil } else { 0 :: zeros (n - 1) } }
+
+-- ---- the sounds ----
+
+-- The example of §12.2.1: voice 0, a square of half its period, from 84
+-- down to 72, attack 48, decay 2400, volume 64.
+fn example() -> Sy.Effect { Sy.MkEffect 0 (Sy.Square 4) 84 72 48 2400 64 }
+
+fn triangleOne() -> Sy.Effect { Sy.MkEffect 1 Sy.Triangle 69 69 1 1000 256 }
+
+fn noiseTwo() -> Sy.Effect { Sy.MkEffect 2 Sy.Noise 108 96 10 500 128 }
+
+-- On voice 0 too: it takes the voice over from `example`.
+fn overOne() -> Sy.Effect { Sy.MkEffect 0 (Sy.Square 1) 60 64 20 300 200 }
+
+-- A sixteenth of 72, a sixteenth of rest, two sixteenths of 76.
+fn tune() -> List Sy.Note { Sy.MkNote 72 1 :: Sy.MkNote 0 1 :: Sy.MkNote 76 2 :: Nil }
+
+-- The first `n` samples of the effect alone, cued at 0.
+fn alone(e : Sy.Effect, n : Int) -> List Int {
+  fst (Sy.render n (Sy.cue 0 0 (Sy.synth (Sy.bank (Sy.Plays e :: Nil)))))
+}
+
+-- ---- the cases ----
+
+fn increments() -> String {
+  let ns = 84 :: 72 :: 69 :: 60 :: 24 :: 108 :: 23 :: 109 :: 59 :: 48 :: Nil;
+  "increments of 84 72 69 60 24 108 23 109 59 48: " ++ ints (map Sy.increment ns)
+}
+
+fn exampleLines() -> List String {
+  let xs = alone example 2449;
+  ("example: the first six " ++ ints (takeInts 6 xs))
+    :: ("example: t = 47, 48: " ++ ints (slice 47 2 xs))
+    :: ("example: t = 2447, 2448: " ++ ints (slice 2447 2 xs))
+    :: ("example: the hash of t = 0 to 2447: " ++ showInt (Sy.hashSamples (takeInts 2448 xs)))
+    :: Nil
+}
+
+fn waveLines() -> List String {
+  let t = alone triangleOne 1002;
+  let z = alone noiseTwo 512;
+  ("triangle: the first eight " ++ ints (takeInts 8 t))
+    :: ("triangle: t = 1000, 1001: " ++ ints (slice 1000 2 t))
+    :: ("triangle: the hash of 1002 samples: " ++ showInt (Sy.hashSamples t))
+    :: ("noise: the first twelve " ++ ints (takeInts 12 z))
+    :: ("noise: the hash of 512 samples: " ++ showInt (Sy.hashSamples z))
+    :: Nil
+}
+
+-- Sound 0 at 0, 1 at 100, 4 at 250 (voice 0 again), the tune at 300, 9
+-- (out of the bank) at 400, and 2 at 5000, after the first render.
+fn sounds() -> List Sy.Sound {
+  Sy.Plays example
+    :: Sy.Plays triangleOne
+    :: Sy.Plays noiseTwo
+    :: Sy.Tune tune
+    :: Sy.Plays overOne
+    :: Nil
+}
+
+fn cued() -> Sy.Synth {
+  let sy = Sy.cue 0 0 (Sy.cue 100 1 (Sy.cue 250 4 (Sy.synth (Sy.bank sounds))));
+  Sy.cue 5000 2 (Sy.cue 400 9 (Sy.cue 300 3 sy))
+}
+
+fn cueLines() -> List String {
+  match Sy.render 4000 cued {
+    (a, s1) => match Sy.render 12000 s1 {
+      (b, s2) => match Sy.render 400 s2 {
+        (c, _) => {
+          let whole = fst (Sy.render 16400 cued);
+          let parts = append a (append b c);
+          ("cues: samples 0, 100, 250, 300 and on: "
+            ++ ints (takeInts 3 a)
+            ++ ", "
+            ++ ints (slice 100 3 a)
+            ++ ", "
+            ++ ints (slice 250 3 a)
+            ++ ", "
+            ++ ints (slice 300 3 a))
+            :: ("cues: the noise at 5000 and on: " ++ ints (slice 1000 3 b))
+            :: ("cues: the hashes of the renders: "
+              ++ ints (map Sy.hashSamples (a :: b :: c :: Nil)))
+            :: ("cues: the hash of all: " ++ showInt (Sy.hashSamples parts))
+            :: ("cues: one render of 16400 is the same: " ++ yes (sameInts whole parts))
+            :: Nil
+        };
+      };
+    };
+  }
+}
+
+-- Voice 1: a triangle from 72 down to 60.
+fn second() -> Sy.Effect { Sy.MkEffect 1 Sy.Triangle 72 60 30 900 200 }
+
+fn frameBank() -> Sy.Bank { Sy.bank (Sy.Plays example :: Sy.Plays second :: Nil) }
+
+-- A frame that runs two steps at 60 steps a second: the cue of step 0 at
+-- 0 and that of step 1 at 800 (`k * 48000 div 60`). The frame is the
+-- example alone, plus from sample 800 on the second sound alone.
+fn twoStepLines() -> List String {
+  let frame = fst (Sy.render 2400 (Sy.cue 800 1 (Sy.cue 0 0 (Sy.synth frameBank))));
+  let one = alone example 2400;
+  let two = fst (Sy.render 1600 (Sy.cue 0 1 (Sy.synth frameBank)));
+  let want = append (takeInts 800 one) (added (dropInts 800 one) two);
+  let late = fst (Sy.render 2400 (Sy.cue 800 1 (Sy.synth frameBank)));
+  ("two steps: the second cue starts at sample 800: " ++ yes (sameInts frame want))
+    :: ("two steps: samples 799 to 802: " ++ ints (slice 799 4 frame))
+    :: ("two steps: the hash of the frame: " ++ showInt (Sy.hashSamples frame))
+    :: ("two steps: the second alone, its first sound at "
+      ++ showInt (firstSound 0 late)
+      ++ " (t = 0 is 0): "
+      ++ ints (slice 800 3 late))
+    :: Nil
+}
+
+-- A cue at 1000 waits through a render of 800 and starts at 200 of the
+-- next one.
+fn carriedLines() -> List String {
+  match Sy.render 800 (Sy.cue 1000 1 (Sy.synth frameBank)) {
+    (r1, s1) => {
+      let r2 = fst (Sy.render 800 s1);
+      ("carried: the first render is silent: " ++ yes (sameInts r1 (zeros 800)))
+        :: ("carried: the first sound of the second at " ++ showInt (firstSound 0 r2))
+        :: Nil
+    };
+  }
+}
+
+-- Two full squares at once: their sum is clamped to 32767.
+fn clampLines() -> List String {
+  let l0 = Sy.MkEffect 0 (Sy.Square 7) 60 60 1 100 256;
+  let l1 = Sy.MkEffect 1 (Sy.Square 7) 60 60 1 100 256;
+  let b = Sy.bank (Sy.Plays l0 :: Sy.Plays l1 :: Nil);
+  let both = fst (Sy.render 4 (Sy.cue 0 1 (Sy.cue 0 0 (Sy.synth b))));
+  ("clamp: both " ++ ints both ++ ", one " ++ ints (alone l0 4))
+    :: ("nothing cued: " ++ ints (fst (Sy.render 5 (Sy.synth (Sy.bank Nil)))))
+    :: ("no samples: " ++ showInt (length (fst (Sy.render (0 - 3) cued))))
+    :: Nil
+}
+
+fn floorOf(y : Float) -> Int {
+  let t = truncate y;
+  if (toFloat t >. y) { t - 1 } else { t }
+}
+
+fn floatLines() -> List String {
+  let xs = 0 - 32767 :: 0 - 1 :: 0 :: 1 :: 16384 :: 32767 :: Nil;
+  let back = map (\x => floorOf ((x *. 32768.0) +. 0.5)) (Sy.toFloats xs);
+  ("toFloats and back: " ++ ints back) :: Nil
+}
+
+fn main() -> IO () {
+  mapM_
+    putStrLn
+    (increments
+      :: concat
+        (exampleLines
+          :: waveLines
+          :: cueLines
+          :: twoStepLines
+          :: carriedLines
+          :: clampLines
+          :: floatLines
+          :: Nil))
+}

@@ -1,0 +1,25 @@
+increments of 84 72 69 60 24 108 23 109 59 48: 93639592 46819796 39370533 23409898 2926214 374558371 2926214 374558371 22095906 11704949
+example: the first six 0 159 319 511 671 831
+example: t = 47, 48: 7999 8191
+example: t = 2447, 2448: 31 0
+example: the hash of t = 0 to 2447: 1254731641
+triangle: the first eight 0 -31567 -30365 -29163 -27963 -26657 -25460 -24262
+triangle: t = 1000, 1001: -43 0
+triangle: the hash of 1002 samples: 194999112
+noise: the first twelve 0 1599 3263 4863 6527 8191 9791 11455 13055 14719 16383 16383
+noise: the hash of 512 samples: 2890740065
+cues: samples 0, 100, 250, 300 and on: 0 159 319, 8031 -23536 -22334, 13951 16173 18497, -31890 -32615 -32767
+cues: the noise at 5000 and on: 0 1599 3263
+cues: the hashes of the renders: 806133867 2860842683 1202225221
+cues: the hash of all: 2472253721
+cues: one render of 16400 is the same: yes
+two steps: the second cue starts at sample 800: yes
+two steps: samples 799 to 802: 5631 5631 4865 4079
+two steps: the hash of the frame: 2169306924
+two steps: the second alone, its first sound at 801 (t = 0 is 0): 0 -766 -1552
+carried: the first render is silent: yes
+carried: the first sound of the second at 201
+clamp: both 0 32767 32767 32767, one 0 32767 32511 32127
+nothing cued: 0 0 0 0 0
+no samples: 0
+toFloats and back: -32767 -1 0 1 16384 32767
