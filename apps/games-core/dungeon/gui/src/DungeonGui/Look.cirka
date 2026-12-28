@@ -432,6 +432,11 @@ tests {
     filter (\d => drawY d == y && drawX d >= 372) ds
   }
 
+  -- The draws of a row of the log, all of them: a line of the log runs
+  -- on under the panel (59 characters, to x = 468), and the rows of the
+  -- log (178 + 10k) meet no row of the panel (4 + 10i).
+  fn logRow(y : Int, ds : List Sc.Draw) -> List Sc.Draw { filter (\d => drawY d == y) ds }
+
   fn scenario(name : String, seed : Int, floors : Int, armed : Bool) -> Game {
     match scenarioGame name seed floors armed {
       Just g => g;
@@ -520,14 +525,14 @@ tests {
     let calm = withPack (scenario "arena" 1 2 False) [7];
     let rung = drawsOf (actedAll calm [Apply 1]) 0;
     let top = "The hush bell rings; every monster on the floor falls";
-    assert (leftRow 178 rung == says 4 178 top) "the first line, new";
-    assert (leftRow 188 rung == says 4 188 "asleep.") "the next line, new";
+    assert (logRow 178 rung == says 4 178 top) "the first line, new";
+    assert (logRow 188 rung == says 4 188 "asleep.") "the next line, new";
     let later = drawsOf (actedAll calm [Apply 1, north, north, north, north]) 0;
     let bump = "You bump into the rock.";
-    assert (leftRow 178 later == map greyed (says 4 178 "asleep.")) "line 1, old";
-    assert (leftRow 188 later == map greyed (says 4 188 bump)) "line 2, old";
-    assert (leftRow 198 later == map greyed (says 4 198 bump)) "line 3, old";
-    assert (leftRow 208 later == says 4 208 bump) "line 4, new"
+    assert (logRow 178 later == map greyed (says 4 178 "asleep.")) "line 1, old";
+    assert (logRow 188 later == map greyed (says 4 188 bump)) "line 2, old";
+    assert (logRow 198 later == map greyed (says 4 198 bump)) "line 3, old";
+    assert (logRow 208 later == says 4 208 bump) "line 4, new"
   }
 
   test "5. the pack with the cursor on slot 2" do {
@@ -560,7 +565,7 @@ tests {
   test "7. won in heart: the message, the banner and the hero on the heart" do {
     let won = drawsOf (actedAll (scenario "heart" 1 5 True) [east, east, east, east]) 0;
     let lifted = "You lift the Lantern Heart. Its light fills the vault.";
-    assert (leftRow 178 won == says 4 178 lifted) "the log, new";
+    assert (logRow 178 won == says 4 178 lifted) "the log, new";
     assert (hasDraw (pic 114 8 68) won) "the banner";
     assert (leftRow 74 won == says 76 74 "The Lantern Heart is yours!") "the first line";
     assert (leftRow 84 won == says 48 84 "Floor 1, turn 3, level 1, kills 0.") "the numbers";
