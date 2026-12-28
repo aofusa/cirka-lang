@@ -415,6 +415,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 
   実行テストのプログラムは、最後のレベルのリリース用ランタイムの IR (ラベルは相対パスのまま)、デバッグ用ランタイム (`#debug`)、`-- tsan: 1` なら ThreadSanitizer (`#tsan`) を出す。
   インタプリタで動かせないプログラムは、スイートがネイティブで全レベルを作るので、前のレベルは `#O<n>` が付く。ベンチマークはリリースのランタイムだけ。
+  プロジェクトの形のベンチ (`bench/<名前>/cirka.toml` を持つもの。`bench/chess-step`) は、`bench/*` と `bench/dense/*` の直下にプログラムのファイルがないので、このゲートの対象外である。`bench/tailcc-xargs/<a〜d>/main.cirka` のように 1 段深いものも同じ。
 - **出力** (標準出力、ラベルの順。最初に改行を出すので、`--nocapture` で libtest の `test ir_hashes ... ` に続いても、1 行目は行頭から始まる):
 
   ```text
