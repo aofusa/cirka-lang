@@ -1,0 +1,61 @@
+count 0, [], picture 0 at (0, 0), NoFlip, tint 255 255 255 255, layer 0
+count 1, [press (1, 1)], picture 0 at (1, 0), NoFlip, tint 255 255 255 255, layer 0
+count 1, [release (1, 1)], picture 0 at (1, 0), NoFlip, tint 255 255 255 255, layer 0
+count 2, [press none], picture 0 at (2, 0), NoFlip, tint 255 255 255 255, layer 0
+picture 0 at (0, 0), NoFlip, tint 255 255 255 255, layer 0
+picture 1 at (2, -2), FlipX, tint 1 2 3 4, layer 1
+2166136261
+3826002220
+3262522151
+2821410889
+1778765015
+blend: 227 50 25 255
+blend: 10 20 30 255
+blend: 125 125 124 100
+opaque: 10x8
+opaque (3, 3): 255 0 0 255
+opaque (5, 3): 0 255 0 255
+opaque (3, 5): 0 0 255 255
+opaque (6, 6): 255 255 255 255
+opaque (1, 1): 0 0 0 255
+opaque (0, 0): 0 0 0 255
+opaque (9, 4): 0 0 0 255
+bars not black: 0 of 32
+hash 3531595813
+flips: 10x8
+flips (1, 1): 0 255 0 255
+flips (3, 1): 255 0 0 255
+flips (5, 1): 0 0 255 255
+flips (5, 3): 255 0 0 255
+flips (1, 5): 255 255 255 255
+flips (3, 5): 0 0 255 255
+flips (1, 7): 0 0 0 255
+bars not black: 0 of 32
+hash 1779447997
+tinted: 10x8
+tinted (3, 3): 100 0 0 255
+tinted (5, 3): 0 200 0 255
+tinted (6, 6): 100 200 50 255
+tinted (7, 1): 78 78 10 255
+bars not black: 0 of 32
+hash 1777705989
+partial: 10x8
+partial (3, 3): 227 50 25 255
+partial (1, 1): 100 50 25 255
+partial (5, 5): 255 255 255 255
+bars not black: 0 of 32
+hash 264645245
+cut: 10x8
+cut (1, 1): 0 255 0 255
+cut (7, 1): 255 0 0 255
+cut (9, 1): 0 0 0 255
+cut (3, 1): 0 0 255 255
+cut (5, 1): 255 255 255 255
+cut (3, 5): 255 0 0 255
+cut (5, 5): 0 255 0 255
+cut (3, 7): 0 0 0 255
+cut (0, 1): 0 0 0 255
+cut (3, 0): 0 0 0 255
+bars not black: 0 of 32
+hash 576441349
+with itself: 8 blended, whole 0 over, largest 0, outside 0 over, largest 0

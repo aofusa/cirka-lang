@@ -1,0 +1,290 @@
+-- The pure test tools of `Game.Test` (FEAT-0338, 22-games-2d.md §4.5,
+-- §8): frames run from a script, the lines of a scene, the hash of a
+-- text, the blend, and the CPU's reference picture of small scenes. The
+-- logical picture is 4 x 3 in a 10 x 8 window: scale 2, the corner at
+-- (1, 1), so the window pixel (px, py) on the picture (x 1 to 8, y 1 to
+-- 6) shows the logical pixel ((px - 1) / 2, (py - 1) / 2), and the 32
+-- other pixels are the bars. The atlas (`packAtlas 8`) has picture 0, 2 x 2
+-- at (0, 0) with the rows `r g` and `b w` (red, green, blue, white), and
+-- picture 1, 1 x 1 at (3, 0), the colour 200 100 50. Each expected pixel
+-- is worked out by hand from the rule that the comment at its print
+-- names. The hashes are computed by a Python model of the rules of 22
+-- §4.5 and §8 (FNV-1a, the rasterization by logical pixel, the tint and
+-- the blend with its rounding), written from the document.
+import Game.Art as Art;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+import Vulkan.Image as I;
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn colourText(c : I.Rgba) -> String {
+  match c {
+    I.MkRgba r g b a => numbers (r :: g :: b :: a :: Nil);
+  }
+}
+
+fn pos(m : Maybe (Int, Int)) -> String {
+  match m {
+    Nothing => "none";
+    Just (x, y) => "(" ++ showInt x ++ ", " ++ showInt y ++ ")";
+  }
+}
+
+fn joined(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ "; " ++ joined rest;
+  }
+}
+
+-- ---- frames ----
+
+-- The state counts the presses; the scene is picture 0 at (count, 0).
+fn start(seed : Int) -> Int { seed }
+
+fn isPress(e : In.Edge) -> Bool {
+  match e {
+    In.Press _ => True;
+    _ => False;
+  }
+}
+
+fn update(i : In.Input, n : Int) -> (Int, List D.Cue) {
+  (n + length (filter isPress (In.edges i)), Nil)
+}
+
+fn view(n : Int) -> Sc.Scene { Sc.MkScene (Sc.draw 0 n 0 :: Nil) }
+
+fn counter() -> D.Def Int { D.game (Sc.resolution 4 3) start update view }
+
+fn edgeText(e : In.Edge) -> String {
+  match e {
+    In.Press p => "press " ++ pos p;
+    In.Release p => "release " ++ pos p;
+    In.Cancel => "cancel";
+  }
+}
+
+fn framedText(fr : R.Framed Int) -> String {
+  let changes = "[" ++ joined (map edgeText (In.edges (R.framedInput fr))) ++ "]";
+  let scene = joined (T.sceneLines (R.framedScene fr));
+  "count " ++ showInt (R.framedState fr) ++ ", " ++ changes ++ ", " ++ scene
+}
+
+fn script() -> List (List G.Event) {
+  Nil
+    :: (G.MouseDown G.buttonLeft 3.0 3.0 :: Nil)
+    :: (G.MouseUp G.buttonLeft 3.0 3.0 :: Nil)
+    :: (G.MouseDown G.buttonLeft 0.0 0.0 :: Nil)
+    :: Nil
+}
+
+-- ---- the atlas and the scenes ----
+
+fn colours() -> Art.Palette {
+  Art.palette
+    (('r', I.rgba 255 0 0 255)
+      :: ('g', I.rgba 0 255 0 255)
+      :: ('b', I.rgba 0 0 255 255)
+      :: ('w', I.rgba 255 255 255 255)
+      :: ('h', I.rgba 200 100 50 255)
+      :: Nil)
+}
+
+fn oks(x1 : List (Result String I.Picture)) -> List I.Picture {
+  match x1 {
+    Nil => Nil;
+    Ok pic :: rest => pic :: oks rest;
+    Err _ :: rest => oks rest;
+  }
+}
+
+fn atlas() -> Result String Sc.Atlas {
+  let pics = oks (Art.art colours ("rg" :: "bw" :: Nil) :: Art.art colours ("h" :: Nil) :: Nil);
+  Art.packAtlas 8 pics
+}
+
+fn vp() -> Sc.Viewport { Sc.viewport (Sc.resolution 4 3) 10 8 }
+
+fn opaque() -> Sc.Scene { Sc.MkScene (Sc.draw 0 1 1 :: Nil) }
+
+fn flips() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.flipped Sc.FlipX (Sc.draw 0 0 0)
+      :: Sc.flipped Sc.FlipY (Sc.draw 0 2 0)
+      :: Sc.flipped Sc.FlipXY (Sc.draw 0 0 2)
+      :: Nil)
+}
+
+fn tint() -> I.Rgba { I.rgba 100 200 50 255 }
+
+fn tintedScene() -> Sc.Scene {
+  Sc.MkScene (Sc.tinted tint (Sc.draw 0 1 1) :: Sc.tinted tint (Sc.draw 1 3 0) :: Nil)
+}
+
+fn half() -> I.Rgba { I.rgba 255 255 255 128 }
+
+-- The first draw is on layer 1: it is drawn after the second.
+fn halfAlpha() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.onLayer 1 (Sc.tinted half (Sc.draw 1 1 1))
+      :: Sc.draw 0 1 1
+      :: Sc.tinted half (Sc.draw 1 0 0)
+      :: Nil)
+}
+
+-- Picture 0 cut at the left, right, top and bottom edges.
+fn cut() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.draw 0 (0 - 1) 0 :: Sc.draw 0 3 0 :: Sc.draw 0 1 (0 - 1) :: Sc.draw 0 1 2 :: Nil)
+}
+
+-- Picture 1 at (2, -2), mirrored, tinted 1 2 3 4, on layer 1; picture 0
+-- at (0, 0) on layer 0.
+fn layered() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.onLayer 1 (Sc.tinted (I.rgba 1 2 3 4) (Sc.flipped Sc.FlipX (Sc.draw 1 2 (0 - 2))))
+      :: Sc.draw 0 0 0
+      :: Nil)
+}
+
+fn pixelLine(pic : I.Picture, label : String, x : Int, y : Int) -> String {
+  let place = label ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+  match I.pixel pic x y {
+    Nothing => place ++ "none";
+    Just c => place ++ colourText c;
+  }
+}
+
+fn barsLine(pic : I.Picture) -> String {
+  match T.bars vp pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(pic : I.Picture) -> String { "hash " ++ showInt (T.hashPicture pic) }
+
+fn diffText(d : I.Diff) -> String {
+  match d {
+    I.MkDiff over most => showInt over ++ " over, largest " ++ showInt most;
+  }
+}
+
+fn agreementLine(a : Sc.Atlas, sc : Sc.Scene, pic : I.Picture) -> String {
+  match T.agreement a vp sc pic {
+    Err m => m;
+    Ok (T.MkAgreement n whole outside) => {
+      let both = "whole " ++ diffText whole ++ ", outside " ++ diffText outside;
+      "with itself: " ++ showInt n ++ " blended, " ++ both
+    };
+  }
+}
+
+-- The lines of a reference picture: the size, the pixels asked for, the
+-- bars and the hash.
+fn renderLines(a : Sc.Atlas, sc : Sc.Scene, label : String, xs : List (Int, Int)) -> List String {
+  match T.render a vp sc {
+    Err m => m :: Nil;
+    Ok pic => {
+      let size = label ++ ": " ++ sizeText pic;
+      let probes = map (\p => pixelLine pic label (fst p) (snd p)) xs;
+      append (size :: probes) (barsLine pic :: hashLine pic :: Nil)
+    };
+  }
+}
+
+fn sizeText(pic : I.Picture) -> String {
+  showInt (I.pictureWidth pic) ++ "x" ++ showInt (I.pictureHeight pic)
+}
+
+fn blendLine(t : I.Rgba, x : I.Rgba, d : I.Rgba) -> String {
+  "blend: " ++ colourText (T.blend t x d)
+}
+
+fn scenes(a : Sc.Atlas) -> IO () do {
+  -- Picture 0 at (1, 1): the logical pixels 1 and 2 across and down, the
+  -- window pixels 3 to 6. (3, 3) is texel (0, 0), red; (5, 3) is texel
+  -- (1, 0), green; (3, 5) is texel (0, 1), blue; (6, 6) is texel (1, 1),
+  -- white. (1, 1) is the logical (0, 0), not drawn: black. (0, 0) and
+  -- (9, 4) are on the bars: black.
+  let at1 = (3, 3) :: (5, 3) :: (3, 5) :: (6, 6) :: (1, 1) :: (0, 0) :: (9, 4) :: Nil;
+  mapM_ putStrLn (renderLines a opaque "opaque" at1);
+  -- FlipX at (0, 0): (1, 1) is dx 0, the texel 2 - 1 - 0 = 1 across: green;
+  -- (3, 1) is dx 1, texel 0: red. FlipY at (2, 0): (5, 1) is dy 0, the
+  -- texel row 1: blue; (5, 3) is dy 1, row 0: red. FlipXY at (0, 2), cut
+  -- at the bottom (logical row 3 is off the picture): (1, 5) is texel
+  -- (1, 1), white; (3, 5) is texel (0, 1), blue; (1, 7) is the bottom bar.
+  let at2 = (1, 1) :: (3, 1) :: (5, 1) :: (5, 3) :: (1, 5) :: (3, 5) :: (1, 7) :: Nil;
+  mapM_ putStrLn (renderLines a flips "flips" at2);
+  -- The tint 100 200 50 (opaque) times the texel, round(t * x / 255): red
+  -- gives 100 0 0, green 0 200 0, white 100 200 50. Picture 1 at (3, 0),
+  -- the window pixel (7, 1): 200 100 50 gives round(20000 / 255) = 78,
+  -- round(20000 / 255) = 78, round(2500 / 255) = 10.
+  let at3 = (3, 3) :: (5, 3) :: (6, 6) :: (7, 1) :: Nil;
+  mapM_ putStrLn (renderLines a tintedScene "tinted" at3);
+  -- Picture 1 with the alpha 128 over the red texel at the logical (1, 1)
+  -- (it is on layer 1, so after picture 0): sa = round(128 * 255 / 255) =
+  -- 128, round((200 * 128 + 255 * 127) / 255) = round(57985 / 255) = 227,
+  -- round(12800 / 255) = 50, round(6400 / 255) = 25, alpha
+  -- round((255 * 128 + 255 * 127) / 255) = 255. Over black at (0, 0):
+  -- round(25600 / 255) = 100, 50, 25. (5, 5) is picture 0's white texel.
+  mapM_ putStrLn (renderLines a halfAlpha "partial" ((3, 3) :: (1, 1) :: (5, 5) :: Nil));
+  -- Cut at the edges: at (-1, 0) only dx 1 is on the picture: (1, 1) is
+  -- texel (1, 0), green. At (3, 0) only dx 0: (7, 1) is red, and (9, 1)
+  -- (dx 1) is the right bar. At (1, -1) only dy 1: (3, 1) is blue, (5, 1)
+  -- white. At (1, 2) only dy 0: (3, 5) is red, (5, 5) green, and (3, 7)
+  -- (dy 1) is the bottom bar. (0, 1) is the left bar, (3, 0) the top bar.
+  let at5 = (1, 1) :: (7, 1) :: (9, 1) :: (3, 1) :: (5, 1) :: (3, 5) :: (5, 5) :: (3, 7) :: Nil;
+  mapM_ putStrLn (renderLines a cut "cut" (append at5 ((0, 1) :: (3, 0) :: Nil)));
+  -- `agreement` of the reference with itself: the blended pixels are those
+  -- of the two draws with the alpha 128, 2 x 2 window pixels each, 8; no
+  -- pixel differs.
+  match T.render a vp halfAlpha {
+    Err m => putStrLn m;
+    Ok pic => putStrLn (agreementLine a halfAlpha pic);
+  }
+}
+
+fn main() -> IO () do {
+  -- `runFrames` (§4.5) from the count 0 in the 10 x 8 window. Frame 0: no
+  -- events. Frame 1: a press at (3, 3), the logical ((3 - 1) / 2,
+  -- (3 - 1) / 2) = (1, 1): the count is 1, the picture at (1, 0). Frame 2:
+  -- the release there. Frame 3: a press at (0, 0), on the bar: a press
+  -- off the picture, still a press: the count is 2.
+  mapM_ putStrLn (map framedText (T.runFrames counter vp script 0));
+  -- `sceneLines` (§4.5): in the order of `ordered` (layer 0 first).
+  mapM_ putStrLn (T.sceneLines layered);
+  -- `hashText` (§4.5, 32-bit FNV-1a of the UTF-8 bytes): the empty text is
+  -- the offset basis 2166136261; the others are from the Python model.
+  putStrLn (showInt (T.hashText ""));
+  putStrLn (showInt (T.hashText "a"));
+  putStrLn (showInt (T.hashText "Game"));
+  putStrLn (showInt (T.hashText "caf\u{e9}"));
+  putStrLn (showInt (T.hashText "picture 0 at (1, 1), NoFlip, tint 255 255 255 255, layer 0"));
+  -- `blend` (§8): the alpha 128 of 200 100 50 over red, as above:
+  -- 227 50 25 255.
+  putStrLn (blendLine half (I.rgba 200 100 50 255) (I.rgba 255 0 0 255));
+  -- The alpha 0 keeps what is below: 10 20 30 255.
+  putStrLn (blendLine (I.rgba 255 255 255 0) (I.rgba 200 100 50 255) (I.rgba 10 20 30 255));
+  -- A texel of alpha 100 over 200 200 200 with alpha 0: sa = 100,
+  -- round((9 * 100 + 200 * 155) / 255) = round(31900 / 255) = 125,
+  -- round(31800 / 255) = 125, round(31700 / 255) = 124, alpha
+  -- round(255 * 100 / 255) = 100.
+  putStrLn (blendLine (I.rgba 255 255 255 255) (I.rgba 9 8 7 100) (I.rgba 200 200 200 0));
+  match atlas {
+    Err m => putStrLn m;
+    Ok a => scenes a;
+  }
+}

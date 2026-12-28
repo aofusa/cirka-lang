@@ -1,0 +1,380 @@
+-- The test tools of the 2D games (22-games-2d.md §4.5, §8, FEAT-0338):
+-- frames run from a script of events, the lines and the hash of a scene,
+-- the CPU's reference picture of a scene, its comparison with the GPU's,
+-- and the GPU's picture of a scene drawn as `Game.Run` draws a frame.
+--
+-- The reference (`render`) does not use `Game.Scene.spriteOf` or
+-- `sprites`: it finds the texel of each window pixel from the rules of
+-- the draws themselves, so a wrong cut in the sprites shows up as a
+-- difference. A window pixel `(px, py)` on the picture shows the logical
+-- pixel `((px - left) div k, (py - top) div k)`; every draw over that
+-- logical pixel, in the order of `ordered`, puts its atlas texel there
+-- (mirrored by its flip), times its tint as `sprite.frag` does, blended
+-- over what is below as the sprite pipeline's `AlphaBlend` does, rounded
+-- to whole values (`blend`). Every pixel off the picture is opaque black.
+module Game.Test;
+
+import Data.String as S;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Gui as G;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- frames and lines ----
+
+-- The frames of a script: frame `i` reads the events of item `i` through
+-- the viewport (`Game.Run.frame`), from the state and the devices that
+-- the frame before it left (the first from `x` and no devices).
+fn runFrames[implicit st : Type](
+  d : D.Def st,
+  v : Sc.Viewport,
+  script : List (List G.Event),
+  x : st
+) -> List (R.Framed st) {
+  framesFrom d v In.devices script x
+}
+
+private fn framesFrom[implicit st : Type](
+  d : D.Def st,
+  v : Sc.Viewport,
+  dev : In.Devices,
+  script : List (List G.Event),
+  x : st
+) -> List (R.Framed st) {
+  match script {
+    Nil => Nil;
+    es :: rest => match R.frame d v dev es x {
+      (fr, next) => fr :: framesFrom d v next rest (R.framedState fr);
+    };
+  }
+}
+
+-- The draws of a scene in the order of `ordered`, one line each:
+-- `picture 3 at (4, -2), FlipX, tint 255 255 255 255, layer 0`.
+fn sceneLines(sc : Sc.Scene) -> List String { map drawLine (Sc.ordered sc) }
+
+private fn drawLine(d : Sc.Draw) -> String {
+  match d {
+    Sc.MkDraw n x y f (I.MkRgba r g b a) l => {
+      let place = "picture " ++ showInt n ++ " at (" ++ showInt x ++ ", " ++ showInt y ++ ")";
+      let tint = ", tint " ++ showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+      place ++ ", " ++ flipName f ++ tint ++ ", layer " ++ showInt l
+    };
+  }
+}
+
+private fn flipName(f : Sc.Flip) -> String {
+  match f {
+    Sc.NoFlip => "NoFlip";
+    Sc.FlipX => "FlipX";
+    Sc.FlipY => "FlipY";
+    Sc.FlipXY => "FlipXY";
+  }
+}
+
+-- ---- hashes ----
+
+-- The 32-bit FNV-1a hash of the UTF-8 bytes of a string: from 2166136261,
+-- each byte `b` makes `h` into `((h xor b) * 16777619) mod 2^32`. `h` stays
+-- below 2^32 and the product below 2^56, so no `Int` overflows.
+fn hashText(s : String) -> Int { hashFrom (S.toStr s) 0 (strLength s) fnvBasis }
+
+private fn hashFrom(v : S.Str, i : Int, n : Int, h : Int) -> Int {
+  if (i >= n) { h } else { hashFrom v (i + 1) n (fnvStep h (S.byteAt v i)) }
+}
+
+private fn fnvBasis() -> Int { 2166136261 }
+
+private fn fnvStep(h : Int, b : Int) -> Int { (primXorInt h b * 16777619) % 4294967296 }
+
+-- The same hash of the bytes of a picture: its pixels row by row from the
+-- top left, each as its red, green, blue and alpha bytes.
+fn hashPicture(pic : I.Picture) -> Int { foldl fnvWord fnvBasis (I.pictureWords pic) }
+
+private fn fnvWord(h : Int, w : Int) -> Int {
+  let h1 = fnvStep h (primAndInt w 255);
+  let h2 = fnvStep h1 (primAndInt (primShrInt w 8) 255);
+  let h3 = fnvStep h2 (primAndInt (primShrInt w 16) 255);
+  fnvStep h3 (primAndInt (primShrInt w 24) 255)
+}
+
+-- ---- the CPU's reference ----
+
+-- A draw whose picture the atlas has: its logical `x` and `y`, its atlas
+-- rectangle, its flip and its tint.
+private data Placed { MkPlaced Int Int Sc.Rect Sc.Flip I.Rgba; }
+
+-- Where the picture is in the window: the atlas's picture, the scale, the
+-- window pixel of the picture's top left corner, the picture's size in
+-- window pixels, and the window's width.
+private data Canvas { MkCanvas I.Picture Int Int Int Int Int Int; }
+
+-- The reference picture of a scene, of the window's size (§4.5, §6, §8).
+fn render(a : Sc.Atlas, v : Sc.Viewport, sc : Sc.Scene) -> Result String I.Picture {
+  let cv = canvasOf a v;
+  let ps = placedOf a (Sc.ordered sc);
+  match Sc.viewWindow v {
+    (ww, wh) => I.pictureFrom ww wh (concatMap (rowWords cv ps) (range 0 (wh - 1)));
+  }
+}
+
+private fn canvasOf(a : Sc.Atlas, v : Sc.Viewport) -> Canvas {
+  let r = Sc.viewResolution v;
+  let k = Sc.viewScale v;
+  let pw = Sc.resolutionWidth r * k;
+  let ph = Sc.resolutionHeight r * k;
+  MkCanvas (Sc.atlasPicture a) k (Sc.viewLeft v) (Sc.viewTop v) pw ph (fst (Sc.viewWindow v))
+}
+
+-- The draws whose picture the atlas has, in order.
+private fn placedOf(a : Sc.Atlas, x1 : List Sc.Draw) -> List Placed {
+  match x1 {
+    Nil => Nil;
+    Sc.MkDraw n x y f c _ :: rest => match Sc.atlasRect a n {
+      Nothing => placedOf a rest;
+      Just r => MkPlaced x y r f c :: placedOf a rest;
+    };
+  }
+}
+
+-- The packed pixels of window row `py`: black off the picture; on it, the
+-- draws that have a row at the logical row are painted in order.
+private fn rowWords(cv : Canvas, ps : List Placed, py : Int) -> List Int {
+  match cv {
+    MkCanvas _ k _ top _ ph ww => if (onSpan py top ph) {
+      let ly = (py - top) / k;
+      let here = filter (hasRow ly) ps;
+      map (\px => I.rgbaWord (pixelAt cv here px ly)) (range 0 (ww - 1))
+    } else {
+      map (\_ => blackWord) (range 0 (ww - 1))
+    };
+  }
+}
+
+private fn blackWord() -> Int { I.rgbaWord black }
+
+private fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+private fn hasRow(ly : Int, x1 : Placed) -> Bool {
+  match x1 {
+    MkPlaced _ y (Sc.MkRect _ _ _ rh) _ _ => ly >= y && ly < y + rh;
+  }
+}
+
+-- The colour of window column `px` at the logical row `ly`.
+private fn pixelAt(cv : Canvas, ps : List Placed, px : Int, ly : Int) -> I.Rgba {
+  match cv {
+    MkCanvas pic k left _ pw _ _ => if (onSpan px left pw) {
+      let lx = (px - left) / k;
+      foldl (\c, p => painted pic lx ly c p) black ps
+    } else {
+      black
+    };
+  }
+}
+
+-- The colour `c` with the draw `p` blended over it at the logical pixel
+-- `(lx, ly)`, if the draw is over that pixel.
+private fn painted(pic : I.Picture, lx : Int, ly : Int, c : I.Rgba, p : Placed) -> I.Rgba {
+  if (isOver p lx ly) { blend (tintOf p) (texelOf pic p lx ly) c } else { c }
+}
+
+-- Whether the draw is over the logical pixel `(lx, ly)`.
+private fn isOver(p : Placed, lx : Int, ly : Int) -> Bool {
+  match p {
+    MkPlaced x y (Sc.MkRect _ _ rw rh) _ _ => lx >= x && lx < x + rw && ly >= y && ly < y + rh;
+  }
+}
+
+private fn tintOf(x0 : Placed) -> I.Rgba {
+  match x0 {
+    MkPlaced _ _ _ _ t => t;
+  }
+}
+
+-- The atlas texel of the draw at the logical pixel `(lx, ly)` (over it).
+private fn texelOf(pic : I.Picture, p : Placed, lx : Int, ly : Int) -> I.Rgba {
+  match p {
+    MkPlaced x y (Sc.MkRect rx ry rw rh) f _ => {
+      let tx = along rx rw (mirrorsX f) (lx - x);
+      let ty = along ry rh (mirrorsY f) (ly - y);
+      fromMaybe clear (I.pixel pic tx ty)
+    };
+  }
+}
+
+-- The texel `off` into a run of `size` texels from `base`: from the other
+-- end when it is mirrored.
+private fn along(base : Int, size : Int, mirrored : Bool, off : Int) -> Int {
+  if (mirrored) { base + size - 1 - off } else { base + off }
+}
+
+private fn mirrorsX(f : Sc.Flip) -> Bool { f == Sc.FlipX || f == Sc.FlipXY }
+
+private fn mirrorsY(f : Sc.Flip) -> Bool { f == Sc.FlipY || f == Sc.FlipXY }
+
+private fn clear() -> I.Rgba { I.rgba 0 0 0 0 }
+
+-- A texel `x` with the tint `t` over the colour `d` (§8): the source is
+-- `s = round(t * x / 255)` for each channel, alpha too (`sa`); the colour
+-- is `round((s * sa + d * (255 - sa)) / 255)` for each channel and
+-- `round((255 * sa + da * (255 - sa)) / 255)` for alpha (the pipeline
+-- blends alpha with ONE and ONE_MINUS_SRC_ALPHA). `round(n / 255)` is
+-- `(n + 127) div 255`; `n / 255` is never a half, as 255 is odd.
+fn blend(t : I.Rgba, x : I.Rgba, d : I.Rgba) -> I.Rgba {
+  match (t, x) {
+    (I.MkRgba tr tg tb ta, I.MkRgba xr xg xb xa) => match d {
+      I.MkRgba dr dg db da => {
+        let sa = div255 (ta * xa);
+        let r = mix (div255 (tr * xr)) dr sa;
+        let g = mix (div255 (tg * xg)) dg sa;
+        let b = mix (div255 (tb * xb)) db sa;
+        I.MkRgba r g b (mix 255 da sa)
+      };
+    };
+  }
+}
+
+private fn mix(s : Int, d : Int, sa : Int) -> Int { div255 (s * sa + d * (255 - sa)) }
+
+private fn div255(n : Int) -> Int { (n + 127) / 255 }
+
+-- ---- the comparison ----
+
+-- How the GPU's picture agrees with the reference: the number of blended
+-- pixels, the comparison of the whole pictures with the tolerance 1, and
+-- the comparison with the tolerance 0 outside the blended pixels (§8).
+data Agreement deriving (Eq, Show) { MkAgreement Int I.Diff I.Diff; }
+
+-- Compares the GPU's picture of a scene with the reference. A window
+-- pixel is blended when a draw over it has a texel whose alpha times the
+-- draw's tint alpha is neither 0 nor 255 * 255: only there may the GPU's
+-- rounding differ, by at most 1. The set is taken from the scene, not
+-- from the pictures. Everywhere else the pictures must be equal.
+fn agreement(
+  a : Sc.Atlas,
+  v : Sc.Viewport,
+  sc : Sc.Scene,
+  gpu : I.Picture
+) -> Result String Agreement {
+  match render a v sc {
+    Err m => Err m;
+    Ok ref => agreeWith (MkSides (canvasOf a v) (placedOf a (Sc.ordered sc)) gpu ref);
+  }
+}
+
+-- What a comparison reads: the canvas, the draws, the GPU's picture and
+-- the reference.
+private data Sides { MkSides Canvas (List Placed) I.Picture I.Picture; }
+
+private fn agreeWith(sd : Sides) -> Result String Agreement {
+  match sd {
+    MkSides _ _ gpu ref => match I.picture (I.pictureWidth ref) (I.pictureHeight ref) (chosen sd) {
+      Err m => Err m;
+      Ok exact => match (I.comparePictures gpu ref 1, I.comparePictures gpu exact 0) {
+        (Ok whole, Ok outside) => Ok (MkAgreement (blendedCount sd) whole outside);
+        (Err m, _) => Err m;
+        (_, Err m) => Err m;
+      };
+    };
+  }
+}
+
+-- The GPU's pixel where it is blended, else the reference's.
+private fn chosen(sd : Sides, px : Int, py : Int) -> I.Rgba {
+  match sd {
+    MkSides cv ps gpu ref => {
+      let source = if (blendedAt cv ps px py) { gpu } else { ref };
+      fromMaybe black (I.pixel source px py)
+    };
+  }
+}
+
+private fn blendedCount(sd : Sides) -> Int {
+  match sd {
+    MkSides _ _ _ ref => {
+      let ww = I.pictureWidth ref;
+      length (filter (blendedIndex sd ww) (range 0 (ww * I.pictureHeight ref - 1)))
+    };
+  }
+}
+
+private fn blendedIndex(sd : Sides, ww : Int, i : Int) -> Bool {
+  match sd {
+    MkSides cv ps _ _ => blendedAt cv ps (i % ww) (i / ww);
+  }
+}
+
+-- Whether a draw with partial alpha is over the window pixel.
+private fn blendedAt(cv : Canvas, ps : List Placed, px : Int, py : Int) -> Bool {
+  match cv {
+    MkCanvas pic k left top pw ph _ => if (onSpan px left pw && onSpan py top ph) {
+      let lx = (px - left) / k;
+      let ly = (py - top) / k;
+      foldl (\b, p => b || partialAt pic p lx ly) False ps
+    } else {
+      False
+    };
+  }
+}
+
+-- `lo <= p < lo + n`.
+private fn onSpan(p : Int, lo : Int, n : Int) -> Bool { p >= lo && p < lo + n }
+
+private fn partialAt(pic : I.Picture, p : Placed, lx : Int, ly : Int) -> Bool {
+  if (isOver p lx ly) {
+    let alphas = alphaOf (tintOf p) * alphaOf (texelOf pic p lx ly);
+    alphas > 0 && alphas < 255 * 255
+  } else {
+    False
+  }
+}
+
+private fn alphaOf(x0 : I.Rgba) -> Int {
+  match x0 {
+    I.MkRgba _ _ _ al => al;
+  }
+}
+
+-- The bar pixels of a picture of the window (those off the picture of the
+-- viewport, from its corner, scale and resolution, not from any sprite)
+-- that are not opaque black, and the number of bar pixels.
+fn bars(v : Sc.Viewport, pic : I.Picture) -> (Int, Int) {
+  let ww = I.pictureWidth pic;
+  let cells = filter (onBar v ww) (range 0 (ww * I.pictureHeight pic - 1));
+  (length (filter (notBlack pic ww) cells), length cells)
+}
+
+-- Whether the window pixel `i` (row by row, `ww` a row) is on a bar.
+private fn onBar(v : Sc.Viewport, ww : Int, i : Int) -> Bool {
+  let r = Sc.viewResolution v;
+  let k = Sc.viewScale v;
+  let across = onSpan (i % ww) (Sc.viewLeft v) (Sc.resolutionWidth r * k);
+  let down = onSpan (i / ww) (Sc.viewTop v) (Sc.resolutionHeight r * k);
+  not (across && down)
+}
+
+private fn notBlack(pic : I.Picture, ww : Int, i : Int) -> Bool {
+  I.pixel pic (i % ww) (i / ww) /= Just black
+}
+
+-- ---- the GPU's picture ----
+
+-- The scene drawn on an offscreen target of the window's size as
+-- `Game.Run` draws a frame (`Game.Run.paint`: the sprites of the scene in
+-- one batch, the target cleared to black, one `drawSprites`), and read
+-- back.
+fn gpuRender[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  v : Sc.Viewport,
+  sc : Sc.Scene
+) -> Vk.VkIO s I.Picture do {
+  t <- Vk.renderTarget g (fst (Sc.viewWindow v)) (snd (Sc.viewWindow v));
+  drawing <- R.paint g pa v sc t;
+  Vk.execute g (drawing :: Nil);
+  Vk.readPixels g t
+}

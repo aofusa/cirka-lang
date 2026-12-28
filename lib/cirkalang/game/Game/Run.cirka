@@ -276,3 +276,35 @@ private fn closing(x1 : List G.Event) -> Bool {
 }
 
 private fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+-- ---- a scene drawn once (FEAT-0338, part 2; `Game.Test`) ----
+
+-- What a frame of `run` is drawn with (the pipeline, the atlas's texture,
+-- the sampler of the nearest pixel and the sprite batches, made as `run`
+-- makes them), and the atlas.
+data Painter(s : Region) { private MkPainter (Kit s) Sc.Atlas; }
+
+fn painter[implicit s : _](su : Setup, a : Sc.Atlas, g : Vk.Gpu s) -> Vk.VkIO s (Painter s) do {
+  k <- kit su a g;
+  pure (MkPainter k a)
+}
+
+-- The pass that draws a scene on the target `t` as `run` draws a frame:
+-- the scene's sprites put in the first batch, the target cleared to black
+-- and the sprites drawn. Run it (`Vulkan.execute`) before the next `paint`
+-- with the same painter.
+fn paint[implicit s : _](
+  g : Vk.Gpu s,
+  pa : Painter s,
+  v : Sc.Viewport,
+  sc : Sc.Scene,
+  t : Vk.RenderTarget s
+) -> Vk.VkIO s (Vk.Step s) {
+  match pa {
+    MkPainter k a => do {
+      let b = batchOf k 0;
+      Vk.setSprites g b (Sc.sprites a v sc);
+      pure (Vk.pass t (Vk.ClearTo black) (drawOf k b :: Nil))
+    };
+  }
+}

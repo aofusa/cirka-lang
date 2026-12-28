@@ -1,0 +1,44 @@
+frame, 30x20: scale 2
+60 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 216
+left edge, red (3, 8): 255 0 0 255
+right edge, green (26, 8): 0 255 0 255
+top edge, blue (15, 2): 0 0 255 255
+bottom edge, yellow (15, 17): 255 255 0 255
+top left corner, blue (3, 2): 0 0 255 255
+left bar (2, 8): 0 0 0 255
+bottom bar (15, 18): 0 0 0 255
+reference hash 3633761581
+frame, 40x29: scale 3
+135 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 296
+left edge, red (2, 11): 255 0 0 255
+right edge, green (37, 11): 0 255 0 255
+top edge, blue (20, 2): 0 0 255 255
+bottom edge, yellow (20, 25): 255 255 0 255
+top left corner, blue (2, 2): 0 0 255 255
+left bar (1, 11): 0 0 0 255
+bottom bar (20, 26): 0 0 0 255
+reference hash 999534893
+mirrored frame, 30x20: scale 2
+60 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 216
+left edge, green (3, 8): 0 255 0 255
+right edge, red (26, 8): 255 0 0 255
+top edge, yellow (15, 2): 255 255 0 255
+bottom edge, blue (15, 17): 0 0 255 255
+top left corner, yellow (3, 2): 255 255 0 255
+left bar (2, 8): 0 0 0 255
+bottom bar (15, 18): 0 0 0 255
+reference hash 1027882061
+mirrored frame, 40x29: scale 3
+135 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 296
+left edge, green (2, 11): 0 255 0 255
+right edge, red (37, 11): 255 0 0 255
+top edge, yellow (20, 2): 255 255 0 255
+bottom edge, blue (20, 25): 0 0 255 255
+top left corner, yellow (2, 2): 255 255 0 255
+left bar (1, 11): 0 0 0 255
+bottom bar (20, 26): 0 0 0 255
+reference hash 719703641

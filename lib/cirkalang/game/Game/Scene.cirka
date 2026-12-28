@@ -307,3 +307,19 @@ private fn justs(x1 : List (Maybe Vk.Sprite)) -> List Vk.Sprite {
     Nothing :: rest => justs rest;
   }
 }
+
+-- ---- more of the viewport (FEAT-0338, part 2) ----
+
+-- The window's width and height in pixels.
+fn viewWindow(x0 : Viewport) -> (Int, Int) {
+  match x0 {
+    MkViewport _ _ _ _ _ ww wh => (ww, wh);
+  }
+}
+
+-- The logical resolution of the picture.
+fn viewResolution(x0 : Viewport) -> Resolution {
+  match x0 {
+    MkViewport _ _ _ w h _ _ => MkResolution w h;
+  }
+}

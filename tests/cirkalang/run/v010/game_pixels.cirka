@@ -1,0 +1,277 @@
+-- requires: vulkan
+-- The GPU's picture of a scene against the CPU's reference (FEAT-0338,
+-- 22-games-2d.md §4.5, §6, §8 item 4). The logical picture is 12 x 8,
+-- drawn at scale 2 in a 30 x 20 window (the corner at (3, 2)) and at scale
+-- 3 in a 40 x 29 window (the corner at (2, 2); the odd row goes to the
+-- bottom bar), each by `Game.Test.gpuRender` as `Game.Run` draws a frame,
+-- on an offscreen target read back. The scene has mirrored draws (FlipX,
+-- FlipY, FlipXY), a draw with the alpha 96 over another, a tinted draw
+-- with a texel of alpha 160, two draws wholly on the bars, and last (on
+-- top of everything) a 14 x 10 frame at (-1, -1) that sticks out of the
+-- picture on all four edges: its outer ring (white) is off the picture,
+-- and its inner ring is red on the left, green on the right, blue at the
+-- top and yellow at the bottom. A second scene mirrors the frame both
+-- ways. For each: (i) the comparison, the tolerance 1 only on the blended
+-- pixels (taken from the scene) and 0 elsewhere; (ii) the bar pixels (from
+-- the viewport) that are not opaque black, out of all of them; (iii) the
+-- GPU's pixels at the picture's edges, worked out by hand; (iv) the hash
+-- of the reference, from a Python model of the rules of 22 §4.5 and §8.
+-- The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Game.Art as Art;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&game_pixels_sprite_vert_spv";
+  fn game_pixels_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&game_pixels_sprite_frag_spv";
+  fn game_pixels_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+-- ---- the atlas and the scenes ----
+
+-- `k` is a dark grey; `h` is white with the alpha 160; `.` is transparent.
+fn colours() -> Art.Palette {
+  Art.palette
+    (('r', I.rgba 255 0 0 255)
+      :: ('g', I.rgba 0 255 0 255)
+      :: ('b', I.rgba 0 0 255 255)
+      :: ('y', I.rgba 255 255 0 255)
+      :: ('c', I.rgba 0 255 255 255)
+      :: ('m', I.rgba 255 0 255 255)
+      :: ('w', I.rgba 255 255 255 255)
+      :: ('k', I.rgba 40 40 40 255)
+      :: ('h', I.rgba 255 255 255 160)
+      :: Nil)
+}
+
+fn oks(x1 : List (Result String I.Picture)) -> List I.Picture {
+  match x1 {
+    Nil => Nil;
+    Ok pic :: rest => pic :: oks rest;
+    Err _ :: rest => oks rest;
+  }
+}
+
+fn inside() -> String { "wr..........gw" }
+
+-- The rows of the 14 x 10 frame.
+fn frameRows() -> List String {
+  "wwwwwwwwwwwwww"
+    :: "wbbbbbbbbbbbbw"
+    :: inside
+    :: inside
+    :: inside
+    :: inside
+    :: inside
+    :: inside
+    :: "wyyyyyyyyyyyyw"
+    :: "wwwwwwwwwwwwww"
+    :: Nil
+}
+
+-- Picture 0 (4 x 3) at (0, 0), picture 1 (2 x 2) at (5, 0), and the frame
+-- (14 x 10) on a new shelf at (0, 4): `packAtlas 16`.
+fn atlas() -> Result String Sc.Atlas {
+  let p0 = Art.art colours ("rgby" :: "cm.w" :: "kybr" :: Nil);
+  let p1 = Art.art colours ("wy" :: "hb" :: Nil);
+  Art.packAtlas 16 (oks (p0 :: p1 :: Art.art colours frameRows :: Nil))
+}
+
+fn base() -> List Sc.Draw {
+  Sc.draw 0 4 2
+    :: Sc.flipped Sc.FlipX (Sc.draw 1 1 1)
+    :: Sc.flipped Sc.FlipY (Sc.draw 1 9 1)
+    :: Sc.flipped Sc.FlipXY (Sc.draw 1 1 5)
+    :: Sc.tinted (I.rgba 255 255 255 96) (Sc.draw 0 5 3)
+    :: Sc.tinted (I.rgba 100 200 50 255) (Sc.draw 1 9 5)
+    :: Sc.draw 1 (0 - 5) 0
+    :: Sc.draw 1 12 3
+    :: Nil
+}
+
+fn framed() -> Sc.Scene { Sc.MkScene (append base (Sc.draw 2 (0 - 1) (0 - 1) :: Nil)) }
+
+fn mirrored() -> Sc.Scene {
+  Sc.MkScene (append base (Sc.flipped Sc.FlipXY (Sc.draw 2 (0 - 1) (0 - 1)) :: Nil))
+}
+
+fn res() -> Sc.Resolution { Sc.resolution 12 8 }
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers (r :: g :: b :: a :: Nil);
+  }
+}
+
+-- A pixel to look at: what it is, x and y.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: what it is called, its viewport and the pixels to
+-- look at.
+data Case { MkCase String Sc.Viewport Sc.Scene (List Probe); }
+
+fn caseLines(a : Sc.Atlas, c : Case, gpu : I.Picture) -> List String {
+  match c {
+    MkCase label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let checks = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: checks) (hashLine (T.render a v sc) :: Nil)
+    };
+  }
+}
+
+-- The probes, worked out by hand. At scale `k` with the corner
+-- `(left, top)`, the logical pixel `(lx, ly)` starts at the window pixel
+-- `(left + k * lx, top + k * ly)`; the picture's last column is
+-- `left + 12 k - 1` and its last row `top + 8 k - 1`. The frame at (-1,
+-- -1) shows its texel `(lx + 1, ly + 1)` there: the column 1 (red) at
+-- lx = 0, the column 12 (green) at lx = 11, the row 1 (blue) at ly = 0,
+-- the row 8 (yellow) at ly = 7, and the row 1 at the top left corner.
+-- Mirrored both ways it shows `(12 - lx, 8 - ly)`: green on the left, red
+-- on the right, yellow at the top, blue at the bottom, yellow in the
+-- corner. One pixel further out is a bar: black.
+fn probes(k : Int, left : Int, top : Int, sides : List String) -> List Probe {
+  let right = left + 12 * k - 1;
+  let bottom = top + 8 * k - 1;
+  MkProbe ("left edge, " ++ nthName 0 sides) left (top + 3 * k)
+    :: MkProbe ("right edge, " ++ nthName 1 sides) right (top + 3 * k)
+    :: MkProbe ("top edge, " ++ nthName 2 sides) (left + 6 * k) top
+    :: MkProbe ("bottom edge, " ++ nthName 3 sides) (left + 6 * k) bottom
+    :: MkProbe ("top left corner, " ++ nthName 2 sides) left top
+    :: MkProbe "left bar" (left - 1) (top + 3 * k)
+    :: MkProbe "bottom bar" (left + 6 * k) (bottom + 1)
+    :: Nil
+}
+
+-- The colours of the frame's inner ring on the left, right, top and
+-- bottom edges, as drawn and mirrored both ways.
+fn plain() -> List String { "red" :: "green" :: "blue" :: "yellow" :: Nil }
+
+fn swapped() -> List String { "green" :: "red" :: "yellow" :: "blue" :: Nil }
+
+fn nthName(n : Int, xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: rest => if (n <= 0) { x } else { nthName (n - 1) rest };
+  }
+}
+
+fn cases() -> List Case {
+  let v2 = Sc.viewport res 30 20;
+  let v3 = Sc.viewport res 40 29;
+  MkCase "frame, 30x20" v2 framed (probes 2 3 2 plain)
+    :: MkCase "frame, 40x29" v3 framed (probes 3 2 2 plain)
+    :: MkCase "mirrored frame, 30x20" v2 mirrored (probes 2 3 2 swapped)
+    :: MkCase "mirrored frame, 40x29" v3 mirrored (probes 3 2 2 swapped)
+    :: Nil
+}
+
+-- ---- the GPU ----
+
+fn caseOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  c : Case
+) -> Vk.VkIO s (List String) {
+  match c {
+    MkCase _ v sc _ => fmap (caseLines a c) (T.gpuRender g pa v sc);
+  }
+}
+
+fn casesOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Case
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => do {
+      here <- caseOn g pa a c;
+      more <- casesOn g pa a rest;
+      pure (append here more)
+    };
+  }
+}
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode game_pixels_sprite_vert_spv_size;
+  frag <- shader spriteFragCode game_pixels_sprite_frag_spv_size;
+  let wo = G.windowOptions "game_pixels" 40 29;
+  let b = H.backend Nil H.settings;
+  let su = R.withMaxSprites 64 (R.setup b wo (Vk.options "game_pixels") vert frag);
+  match atlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      casesOn g pa a cases
+    };
+  }
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "game_pixels") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}
