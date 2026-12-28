@@ -21,7 +21,7 @@
 - [x] `gui/sdl/`、クロスビルドの一覧と Windows の PE の取り込みの表、`scripts/mac-gui-smoke.sh` (U2b)
   - u2-full3 (実行 52328220121) の cross (windows) と cross (macos) が成功した。`chess_sdl.exe` の取り込みは vulkan-1・SDL3・KERNEL32 の 3 つ (C のランタイムの DLL なし、vulkan-1 の関数 91)。`scripts/mac-gui-smoke.sh` の `chess_sdl` は、main に入った後の 2026-12-28 19:35 UTC に Mac で動かした (下のメモの「未確認のこと」の結果)。
 - [x] `bench/chess-step/` の CI の値で既定の深さを決め、値をこのメモに書く (U2a の後の CI の実行。U2b で閉じる)
-  - 既定の深さは 3 (9y = 実行 52299499670 の値、下のメモ)。根拠は CI の x86-64 の値だけで、Mac (arm64) の値はない。
+  - 既定の深さは 3 (9y = 実行 52299499670 の値、下のメモ)。根拠は CI の x86-64 の値と、main に入った後に Mac (arm64) で 1 回測った値 (深さ 3 の最悪の刻み 3130 マイクロ秒、下のメモ)。
 
 ## 受け入れ条件
 
@@ -56,7 +56,7 @@
 - U2a が `scripts/bench-compare.sh` を `cirka.toml` のあるベンチのディレクトリに広げるときは、ほかのベンチが前と同じく作られ報告されることを示す試験を付ける。
 - 2026-12-28 U2-0 (a9dcdf3b、実行 52269852491): `Game.Script` の 5 つの試験が `solitaire-headless` の `cirka test` の中で走ったことを示す行は、ログにない。走ると見る根拠はコードである: 名前の解決は読み込んだモジュールすべての `tests` を展開して `test_decls` に入れ (`crates/cirkalang-resolve/src/lib.rs` の `testing::expand`)、260 行目の `r.tests(&st.order)` がそれらをすべて集める。U2a-2 が `[apps-tests]` の集計の行を足したら、数で確かめる。
 - 2026-12-28 U2b: `gui/sdl/` (`chess-sdl`、`Vulkan.MkOptions "chess" False`、`Game.Run.withEnvironment`)、`ChessGui.Args` (2 つの app が共有する引数 `[white|black|both] [深さ]`)、`chess-headless` の `Game.Run.withEnvironment` と `reference PATH [持つ側] [深さ]` (`Headless.Reference`)、そのケース (`reference`・`reference-black`・`reference-unwritable`・`reference-usage`・`reference-baddepth`・`framelimit`・`badframes`)、`build-win-tests.sh` の `chess_sdl.exe` と `GUI_GAMES`・`GUI_REQUIRED_DLLS` と `scripts/mac-gui-smoke.sh` の `chess_sdl`・`chess_reference`・`chess_play`、`tests/cross_build.rs` の試験 (規則 2・3 の静的な試験は、悪い例で落ちることを確かめ、ソリティアとチェスの app が見つかることも確かめる)。コードを書いただけで、CI の実行は親が走らせる (shards: lint・unit・cirkalang-run・cirkalang-rest・apps・misc、`ci-cross: windows-tests,macos-runtime`)。
-- **既定の深さは 3** (レビューの決定、9y = 実行 52299499670 の `ci-bench` の値): 最悪の刻みは深さ 2 で 761 / 738 マイクロ秒、深さ 3 で 3397 / 3346 マイクロ秒 (48 手の中盤、根の手 45 番目)。4 ミリ秒を満たす一番深い深さが 3。余裕は約 15 %。CI の x86-64 の実時間での値で、Mac の実機は測っていない。`defaultDepth` を 3 にし、計算機が指す台本の `depth` を明示するよう `computer-mate` に `depth 2` を足した。既定を使う台本は `defaultdepth` の 1 つで、深さ 2 では別の手 (2 手詰めを見つけない) になる局面を使う (手で導き、Python のモデルでも確かめた)。
+- **既定の深さは 3** (レビューの決定、9y = 実行 52299499670 の `ci-bench` の値): 最悪の刻みは深さ 2 で 761 / 738 マイクロ秒、深さ 3 で 3397 / 3346 マイクロ秒 (48 手の中盤、根の手 45 番目)。4 ミリ秒を満たす一番深い深さが 3。余裕は約 15 %。CI の x86-64 の実時間での値で、このときは Mac の実機は測っていない (後に Mac で測った値は、下の「未確認のこと」の結果)。`defaultDepth` を 3 にし、計算機が指す台本の `depth` を明示するよう `computer-mate` に `depth 2` を足した。既定を使う台本は `defaultdepth` の 1 つで、深さ 2 では別の手 (2 手詰めを見つけない) になる局面を使う (手で導き、Python のモデルでも確かめた)。
 - 作業内容の「`gui/sdl/` とクロスビルド」と「既定の深さ」は U2b のコードで足したが、チェックを入れるのは CI の実行が通った後 (親が行う)。
 - 2026-12-28 U2-s (`apps` のシャードを 2 つに分ける): CI の実行 52318771023 で `tests/apps.rs` の `apps` が 1438.79 秒かかり、取り決めた 1300 秒を超えた。valgrind の時間の合計は 3988 秒 (ハーネスは約 2.8 件を同時に動かす)。うちゲームの GUI (`apps/games-core/<ゲーム>/gui/` の下) が 2097 秒 (52.6 %: チェス 1447 秒、ソリティア 650 秒)、それ以外が 1891 秒 (47.4 %: エディタ 406、電卓 333、シェル 306、ゲームの `cui` 約 240、`selfhost` とハーネス約 600)。規則は `tests/apps.rs` の `is_game_gui` の 1 つ: パスが `apps/games-core/<ゲーム>/gui` かその下なら `apps_gui` (シャード `apps-gui`、まとめの行は `[apps-gui]`)、そうでなければ `apps` (その否定。新しい GUI でないプロジェクトは必ずここに入る)。どちらも見つけるべきプロジェクトを確かめ (`apps_gui` はソリティアとチェスの `gui`・`gui/headless`・`gui/sdl`、`apps` は `apps/calc` と `selfhost`)、空の集合では通らない。`scripts/ci-plan.py` は `apps` を `test apps -- --exact --skip apps_gui` と `test selfhost`、`apps-gui` を `test apps -- --exact apps_gui` にする (`tests/apps.rs` の 6 関数のうち、`apps` が 5、`apps-gui` が 1)。`.cirka` を変える単位の小さな CI は `ci-shards: lint,unit,apps,apps-gui` になる。期待する時間は 2 つのジョブで valgrind の時間が 2097 秒と 1891 秒。ほぼ半分ずつなので、それぞれ 1 関数あたり 700 秒前後と見る (CI の実行で確かめる)。画面なしのケースの実測 (debug と valgrind の時間) は `.opts` のコメントと 22 §12.1.1・§12.1.2 に書いた。
 - 2026-12-28 CI の記録 (U2):
@@ -68,6 +68,7 @@
 - 2026-12-28 未確認のこと:
   - **Mac のチェスは未確認** (2026-12-28 16:58 UTC に接続できなかった)。窓の開き方、絵の一致、マウス、`bench/chess-step` の arm64 の値は、どれも確かめていない。届いたら u2-full3 の成果物で確かめ、結論をここに足す。絵に違いが出たら、バグとして起票する。
     - **結果** (2026-12-28 19:34 UTC、30 分ごとの 6 回目の試みで接続できた): u2-full3 (実行 52328220121) の成果物で `scripts/mac-gui-smoke.sh chess_sdl` を動かし、`chess_sdl` と `chess_reference` が通った (作ったのは 3 つ中 3 つ、動かした 2 つがどちらも終了コード 0、63 秒。Vulkan は成果物の MoltenVK 1.4.2 を直接リンク、検証の層なし)。窓の絵 (1280 × 960) と参照 (320 × 240) は倍率 4 で画素まで同じで、違いは 0 (余白は 0 なので、余白が黒いことは確かめていない)。参照の絵は初期配置の盤・`New` のボタン・`White to move.` を描いている。窓の開き方と絵の一致は確かめた。バグの起票はない。
-    - まだ確かめていないこと: マウス (`chess_play` は人が窓を閉じるまで遊ぶ実行で、無人ではできない)、`bench/chess-step` の arm64 の値。
+    - `bench/chess-step` の Mac (arm64) の値 (2026-12-28 19:49 UTC、1 回の実行。u2-full3 の成果物の `cirka` で CI の bench-compare と同じく `-O2`・release の実行時で作り、引数 5、標準出力は `expect` と同じ): 深さ 2 の最悪の刻みは 1090 マイクロ秒 (48 手の中盤、根の手 1 番目)、深さ 3 は 3130 マイクロ秒 (46 手の中盤、根の手 30 番目。48 手の中盤は 3023、根の手 45 番目)。深さ 3 は 4 ミリ秒を満たし、余裕は約 22 %。CI の x86-64 (9y) の 3397 / 3346 より約 7 % 短い。深さ 2 は CI (761 / 738) より長いが、最初の根の手で、4 ミリ秒から遠い。5 回の中央値を 1 回だけ測ったもので、Mac の上でのばらつきは測っていない。
+    - まだ確かめていないこと: マウス (`chess_play` は人が窓を閉じるまで遊ぶ実行で、無人ではできない)。
   - **Windows の窓とマウスも未確認。**
-  - 既定の深さ 3 の根拠は、CI の x86-64 の値 (9y) だけ。
+  - 既定の深さ 3 の根拠は、CI の x86-64 の値 (9y) と、Mac (arm64) での 1 回の実行 (上)。
