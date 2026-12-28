@@ -413,7 +413,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0336](features/FEAT-0336-phase4-integration.md) | Phase 4 の統合・最終の検証・報告 | done | P1 | 0328, 0329, 0330, 0331, 0332, 0333, 0334, 0335 |
 | [FEAT-0337](features/FEAT-0337-games-2d-design.md) | Phase 5 の節 (11-roadmap.md) と 2D のゲームの設計書 (`22-games-2d.md`) (Phase 5A U0) | done | P1 | 0335, 0336 |
 | [FEAT-0338](features/FEAT-0338-games-common-and-solitaire-gui.md) | ゲームの共通の層 (`lib/cirkalang/game/`) とソリティアの GUI (Phase 5A U1a・U1b) | in-progress | P1 | 0337, 0335, 0324 |
-| [FEAT-0339](features/FEAT-0339-chess-gui.md) | チェスの GUI (Phase 5A U2) | todo | P1 | 0338, 0322 |
+| [FEAT-0339](features/FEAT-0339-chess-gui.md) | チェスの GUI (Phase 5A U2) | in-progress | P1 | 0338, 0322 |
 | [FEAT-0340](features/FEAT-0340-shooter-fixed-screen.md) | 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3) | todo | P1 | 0338 |
 | [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | todo | P1 | 0338, 0340, 0325 |
 | [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | todo | P1 | 0340, 0338 |
@@ -600,5 +600,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0332](bugs/BUG-0332-targets-sweep-fails-under-case-filter.md) | 対象ごとのオブジェクトの試験が、ケースの絞り込み (`ci-cases`) のもとで、絞り込む前の件数と比べて落ちる | done | minor | FEAT-0054, FEAT-1047 |
 | [BUG-0333](bugs/BUG-0333-gui-net-together-times-out-under-valgrind.md) | `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる | done | minor | FEAT-0335, FEAT-1047 |
 | [BUG-0334](bugs/BUG-0334-arm64-tailcc-overflow-area-cost-unmeasured.md) | macOS arm64 で、`tailcc` の溢れた引数をスレッドの領域に置く分の性能が計られていない | todo | minor | BUG-0329 |
+| [BUG-0335](bugs/BUG-0335-headless-cues-scanned-every-frame.md) | 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる | todo | minor | FEAT-0335 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
