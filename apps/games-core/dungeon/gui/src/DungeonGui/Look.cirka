@@ -1,0 +1,598 @@
+module DungeonGui.Look;
+
+-- The scene of the roguelike (22-games-2d.md §12.1.3, FEAT-0341): what a
+-- game, the GUI's log and the cursor of the pack show, as draws on layer 0
+-- in the order of the list. Logical pixels, the origin at the top left.
+-- The order: the tiles of the map that the hero remembers (by rows from
+-- the top, each row from the left), what stands on the tiles in view (a
+-- monster, else the first item; never under the hero), the hero, the 16
+-- rows of the panel, the 4 lines of the log, the 8 slots of the pack and,
+-- when the game is over, the banner with its 3 lines. The tile `(x, y)`
+-- has its corner at `(4 + 8x, 4 + 8y)`; the floor is not scrolled.
+--
+-- What is in view and what is remembered are the core's
+-- (`Dungeon.Game.visibleAt` and `exploredOf`), chosen as the text app's
+-- `Dungeon.View.cellCode` chooses them. The GUI does not import the text
+-- modules of the core (`Dungeon.View`, `Dungeon.Keys`): the words of
+-- hunger and the name of what ended the game are copied from
+-- `Dungeon.View` below.
+import Data.String as S;
+import Dungeon.Game (
+  Action,
+  Apply,
+  Game,
+  Rest,
+  Walk,
+  clearLog,
+  exploredOf,
+  floorOf,
+  getS,
+  heroAtk,
+  heroDef,
+  itemName,
+  logOf,
+  mKind,
+  monsterIndexAt,
+  monsterName,
+  monstersOf,
+  newGame,
+  nthMonster,
+  nthPickup,
+  packLimit,
+  packOf,
+  pickupIndexAt,
+  pickupItem,
+  pickupsOf,
+  play,
+  sArmour,
+  sFloor,
+  sFloors,
+  sFood,
+  sHp,
+  sKiller,
+  sKills,
+  sLevel,
+  sMaxHp,
+  sTurn,
+  sWeapon,
+  sX,
+  sXp,
+  sY,
+  status,
+  visibleAt,
+  withPack
+);
+import Dungeon.Map (tilesOf, widthOf);
+import Dungeon.Scenario (scenarioGame);
+import Dungeon.Util (at);
+import DungeonGui.Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the log ----
+
+-- A message of the log, and whether it came from the last action of the
+-- core (new: white) or from an earlier one (old: grey).
+data Message deriving (Eq, Show) { MkMessage String Bool; }
+
+fn messageText(x0 : Message) -> String {
+  match x0 {
+    MkMessage s _ => s;
+  }
+}
+
+fn messageNew(x0 : Message) -> Bool {
+  match x0 {
+    MkMessage _ fresh => fresh;
+  }
+}
+
+-- The number of messages that the log keeps, and of the lines it shows.
+fn logSize() -> Int { 4 }
+
+-- The first `n` of a list.
+fn firstOf[implicit a : Type](n : Int, xs : List a) -> List a {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: firstOf (n - 1) rest };
+  }
+}
+
+-- The last `n` of a list.
+fn lastOf[implicit a : Type](n : Int, xs : List a) -> List a { reverse (firstOf n (reverse xs)) }
+
+-- The log after an action of the core: every message it had is old, the
+-- messages of the action (in the order they came) are new after them, and
+-- the last 4 are kept.
+fn logged(ms : List Message, said : List String) -> List Message {
+  let old = map (\m => MkMessage (messageText m) False) ms;
+  lastOf logSize (append old (map (\s => MkMessage s True) said))
+}
+
+-- The most characters of a line of the log (472 pixels).
+fn lineWidth() -> Int { 59 }
+
+-- The words of a message, separated by spaces, each cut to 59 characters.
+fn wordsOf(s : String) -> List String {
+  map (\w => S.fromStr (S.take lineWidth w)) (S.words (S.toStr s))
+}
+
+-- The lines of a message: a word goes on the line when the line stays
+-- within 59 characters with it, else it starts the next line.
+fn wrapped(s : String) -> List String {
+  match wordsOf s {
+    Nil => Nil;
+    w :: ws => wrapFrom w ws;
+  }
+}
+
+fn wrapFrom(line : String, ws : List String) -> List String {
+  match ws {
+    Nil => [line];
+    w :: rest => if (strLength line + 1 + strLength w <= lineWidth) {
+      wrapFrom (line ++ " " ++ w) rest
+    } else {
+      line :: wrapFrom w rest
+    };
+  }
+}
+
+-- The lines of a message, each with whether the message is new.
+fn messageLines(m : Message) -> List (String, Bool) {
+  map (\l => (l, messageNew m)) (wrapped (messageText m))
+}
+
+-- The last 4 lines of the messages, from the top.
+fn logLines(ms : List Message) -> List (String, Bool) { lastOf logSize (concatMap messageLines ms) }
+
+-- Line `k` (0 to 3) at (4, 178 + 10k): white when new, else grey.
+fn lineDraws(k : Int, ls : List (String, Bool)) -> List Sc.Draw {
+  match ls {
+    Nil => Nil;
+    (s, fresh) :: rest => append (lineText k s fresh) (lineDraws (k + 1) rest);
+  }
+}
+
+fn lineText(k : Int, s : String, fresh : Bool) -> List Sc.Draw {
+  let ds = Font.text glyphFirst 4 (178 + 10 * k) s;
+  if (fresh) { ds } else { coloured grey ds }
+}
+
+fn logDraws(ms : List Message) -> List Sc.Draw { lineDraws 0 (logLines ms) }
+
+-- ---- the panel ----
+
+fn coloured(c : I.Rgba, ds : List Sc.Draw) -> List Sc.Draw { map (Sc.tinted c) ds }
+
+-- Row `i` (0 to 15) of the panel at (372, 4 + 10i), white.
+fn panelRow(i : Int, s : String) -> List Sc.Draw { Font.text glyphFirst 372 (4 + 10 * i) s }
+
+-- The word of the food `f`, copied from the core's text module
+-- (`Dungeon.View.hungerWord`, the thresholds 100, 30 and 0).
+fn hungerWord(f : Int) -> String {
+  if (f > 100) {
+    "Fed"
+  } else if (f > 30) {
+    "Hungry"
+  } else if (f > 0) {
+    "Weak"
+  } else {
+    "Starving"
+  }
+}
+
+-- The colour of the word of the food `f`.
+fn hungerColour(f : Int) -> I.Rgba {
+  if (f > 100) {
+    fedColour
+  } else if (f > 30) {
+    hungryColour
+  } else if (f > 0) {
+    weakColour
+  } else {
+    red
+  }
+}
+
+-- `a/b`.
+fn ratio(a : Int, b : Int) -> String { showInt a ++ "/" ++ showInt b }
+
+-- The rows 0 to 3: the floor, the hit points (red at a quarter or less),
+-- the level and the experience.
+fn statRows(g : Game) -> List Sc.Draw {
+  let hp = getS g sHp;
+  let most = getS g sMaxHp;
+  let level = getS g sLevel;
+  let hpText = panelRow 1 ("HP " ++ ratio hp most);
+  let hpRow = if (4 * hp <= most) { coloured red hpText } else { hpText };
+  let floors = panelRow 0 ("Floor " ++ ratio (getS g sFloor) (getS g sFloors));
+  let levels = panelRow 2 ("Lv " ++ showInt level);
+  concat [floors, hpRow, levels, panelRow 3 ("Xp " ++ ratio (getS g sXp) (10 * level))]
+}
+
+-- The rows 4 to 10: the attack, the defense, the food and its word, the
+-- turn, the kills and the pack.
+fn countRows(g : Game) -> List Sc.Draw {
+  let food = getS g sFood;
+  let attack = panelRow 4 ("Atk " ++ showInt (heroAtk g));
+  let defense = panelRow 5 ("Def " ++ showInt (heroDef g));
+  let word = coloured (hungerColour food) (panelRow 7 (hungerWord food));
+  let turns = panelRow 8 ("Turn " ++ showInt (getS g sTurn));
+  let kills = panelRow 9 ("Kills " ++ showInt (getS g sKills));
+  let pack = panelRow 10 ("Pack " ++ ratio (length (packOf g)) packLimit);
+  concat [attack, defense, panelRow 6 ("Food " ++ showInt food), word, turns, kills, pack]
+}
+
+-- The name of what the hero carries in a slot (-1: nothing).
+fn carriedName(item : Int) -> String { if (item < 0) { "none" } else { itemName item } }
+
+-- The rows 12 to 15: the weapon and the armour, their labels grey.
+fn gearRows(g : Game) -> List Sc.Draw {
+  let weapon = panelRow 13 (carriedName (getS g sWeapon));
+  let armour = panelRow 15 (carriedName (getS g sArmour));
+  let weaponLabel = coloured grey (panelRow 12 "Weapon");
+  concat [weaponLabel, weapon, coloured grey (panelRow 14 "Armour"), armour]
+}
+
+fn panelDraws(g : Game) -> List Sc.Draw { concat [statRows g, countRows g, gearRows g] }
+
+-- ---- the pack ----
+
+-- Slot `s` (0 to 7) holding `item` (-1: empty), with the cursor at `c`:
+-- the mark (yellow), the number (white, grey when empty), the item's
+-- picture and its name.
+fn slotDraws(s : Int, item : Int, c : Int) -> List Sc.Draw {
+  let x0 = 4 + 240 * (s / 4);
+  let y = 226 + 10 * (s % 4);
+  let mark = if (s == c) { coloured yellow (Font.text glyphFirst x0 y ">") } else { Nil };
+  let number = Font.text glyphFirst (x0 + 8) y (showInt (s + 1));
+  if (item < 0) {
+    append mark (coloured grey number)
+  } else {
+    let name = Font.text glyphFirst (x0 + 40) y (itemName item);
+    concat [mark, number, [Sc.draw (itemPicture item) (x0 + 24) y], name]
+  }
+}
+
+fn packDraws(g : Game, c : Int) -> List Sc.Draw {
+  concatMap (\s => slotDraws s (at (packOf g) s) c) (range 0 7)
+}
+
+-- ---- the banner ----
+
+-- The name of what ended the game, copied from `Dungeon.View.killerText`.
+fn killerText(k : Int) -> String {
+  if (k == 0 - 1) { "hunger" } else if (k >= 0) { "the " ++ monsterName k } else { "nothing" }
+}
+
+-- The first line: the end of the game.
+fn endText(g : Game) -> String {
+  if (status g == 2) {
+    "The Lantern Heart is yours!"
+  } else if (getS g sKiller == 0 - 1) {
+    "You starved to death."
+  } else {
+    "You were slain by " ++ killerText (getS g sKiller) ++ "."
+  }
+}
+
+-- The second line: the numbers of the game.
+fn numbersText(g : Game) -> String {
+  let fl = "Floor " ++ showInt (getS g sFloor);
+  let turns = ", turn " ++ showInt (getS g sTurn);
+  let levels = ", level " ++ showInt (getS g sLevel);
+  fl ++ turns ++ levels ++ ", kills " ++ showInt (getS g sKills) ++ "."
+}
+
+-- A line centred on x = 184 (the middle of the map), white.
+fn centred(y : Int, s : String) -> List Sc.Draw {
+  Font.text glyphFirst (184 - 4 * strLength s) y s
+}
+
+-- The banner at (8, 68) and its 3 lines at y = 74, 84 and 94, when the
+-- game is over.
+fn bannerDraws(g : Game) -> List Sc.Draw {
+  if (status g == 0) {
+    Nil
+  } else {
+    let said = append (centred 74 (endText g)) (centred 84 (numbersText g));
+    Sc.draw bannerPicture 8 68 :: append said (centred 94 "Press Return for a new game.")
+  }
+}
+
+-- ---- the map ----
+
+-- Picture `n` on the tile `(x, y)`.
+fn cornerDraw(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n (4 + 8 * x) (4 + 8 * y) }
+
+-- A remembered tile: white in view, else in the remembered colour.
+fn tileDraw(x : Int, y : Int, t : Int, shown : Bool) -> Sc.Draw {
+  let d = cornerDraw (tilePicture t) x y;
+  if (shown) { d } else { Sc.tinted rememberedColour d }
+}
+
+-- What stands on a tile in view: nothing under the hero, else a monster,
+-- else the first item lying there.
+fn thingDraws(g : Game, x : Int, y : Int) -> List Sc.Draw {
+  let mi = monsterIndexAt (monstersOf g) x y;
+  let pi = pickupIndexAt (pickupsOf g) x y;
+  if (x == getS g sX && y == getS g sY) {
+    Nil
+  } else if (mi >= 0) {
+    [cornerDraw (monsterPicture (mKind (nthMonster (monstersOf g) mi))) x y]
+  } else if (pi >= 0) {
+    [cornerDraw (itemPicture (pickupItem (nthPickup (pickupsOf g) pi))) x y]
+  } else {
+    Nil
+  }
+}
+
+-- The tiles from `(x, y)` on, with their remembered marks (`exploredOf`),
+-- walked together once: the draws of the remembered tiles, and of what
+-- stands on the tiles in view. Only the tiles with `x < 45` and `y < 21`
+-- are drawn.
+fn mapDraws(
+  g : Game,
+  y : Int,
+  x : Int,
+  ts : List Int,
+  es : List Int
+) -> (List Sc.Draw, List Sc.Draw) {
+  match (ts, es) {
+    (t :: tiles, e :: marks) => {
+      let wraps = x + 1 >= widthOf (floorOf g);
+      let ny = if (wraps) { y + 1 } else { y };
+      let nx = if (wraps) { 0 } else { x + 1 };
+      match mapDraws g ny nx tiles marks {
+        (below, above) => if (e == 1 && x < 45 && y < 21) {
+          let shown = visibleAt g x y;
+          let things = if (shown) { thingDraws g x y } else { Nil };
+          (tileDraw x y t shown :: below, append things above)
+        } else {
+          (below, above)
+        };
+      }
+    };
+    _ => (Nil, Nil);
+  }
+}
+
+-- ---- the scene ----
+
+-- The scene of a game, the GUI's log and the cursor of the pack.
+fn scene(g : Game, ms : List Message, c : Int) -> Sc.Scene {
+  match mapDraws g 0 0 (tilesOf (floorOf g)) (exploredOf g) {
+    (tiles, things) => {
+      let hero = cornerDraw heroPicture (getS g sX) (getS g sY);
+      let texts = concat [panelDraws g, logDraws ms, packDraws g c, bannerDraws g];
+      Sc.MkScene (concat [tiles, things, [hero], texts])
+    };
+  }
+}
+
+tests {
+  -- Every expected draw below is worked out by hand from the rules of
+  -- 22-games-2d.md §12.1.3: the tile (x, y) at (4 + 8x, 4 + 8y); the
+  -- tiles first (by rows), then what stands on the tiles in view, the
+  -- hero, the panel (row i at (372, 4 + 10i)), the log (line k at (4, 178
+  -- + 10k)), the pack (slot s at (4 + 240 (s div 4), 226 + 10 (s mod 4)))
+  -- and the banner. A glyph is its character's code less 32 (`Game.Font`).
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn greyed(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 136 136 136 255) d }
+
+  fn yellowed(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 255 224 96 255) d }
+
+  fn reddened(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 224 72 64 255) d }
+
+  fn dimmed(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 160 160 176 255) d }
+
+  -- The white glyphs of `s` from (x, y), 8 pixels apart.
+  fn says(x : Int, y : Int, s : String) -> List Sc.Draw { Font.text 0 x y s }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstOf 1 (afterN n ds) }
+
+  fn pictureOf(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw n _ _ _ _ _ => n;
+    }
+  }
+
+  fn drawX(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw _ x _ _ _ _ => x;
+    }
+  }
+
+  fn drawY(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw _ _ y _ _ _ => y;
+    }
+  }
+
+  fn isTile(d : Sc.Draw) -> Bool { pictureOf d >= 95 && pictureOf d <= 99 }
+
+  fn hasDraw(d : Sc.Draw, ds : List Sc.Draw) -> Bool { length (filter (\e => e == d) ds) > 0 }
+
+  -- The draws at `y` left of the panel, and from the panel's left.
+  fn leftRow(y : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    filter (\d => drawY d == y && drawX d < 372) ds
+  }
+
+  fn panelLine(y : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    filter (\d => drawY d == y && drawX d >= 372) ds
+  }
+
+  fn scenario(name : String, seed : Int, floors : Int, armed : Bool) -> Game {
+    match scenarioGame name seed floors armed {
+      Just g => g;
+      Nothing => panic "no such scenario";
+    }
+  }
+
+  -- A game and the GUI's log after an action of the core, as `Play` does
+  -- it: the core's log cleared, the action, its messages logged.
+  fn acted(st : (Game, List Message), a : Action) -> (Game, List Message) {
+    match st {
+      (g, ms) => {
+        let next = play (clearLog g) a;
+        (next, logged ms (reverse (logOf next)))
+      };
+    }
+  }
+
+  fn actedAll(g : Game, acts : List Action) -> (Game, List Message) { foldl acted (g, Nil) acts }
+
+  fn drawsOf(st : (Game, List Message), c : Int) -> List Sc.Draw {
+    match st {
+      (g, ms) => Sc.sceneDraws (scene g ms c);
+    }
+  }
+
+  fn north() -> Action { Walk 0 (0 - 1) }
+
+  fn east() -> Action { Walk 1 0 }
+
+  test "1. heart at the start: 121 draws in the order of the rules" do {
+    -- The map 7 x 3 is all in view (its room is the inside 5 x 1, seen
+    -- with its walls): 21 tiles, the hero, 90 glyphs of the panel, the
+    -- mark and the 8 numbers of the empty pack. The hero's floor is the
+    -- tile (1, 1), draw 8; the heart (5, 1) is draw 12.
+    let ds = drawsOf (scenario "heart" 1 5 True, Nil) 0;
+    assertEqInt (length ds) 121;
+    assert (drawAt 0 ds == [pic 95 4 4]) "the first rock";
+    assert (drawAt 8 ds == [pic 96 12 12]) "the floor under the hero";
+    assert (drawAt 12 ds == [pic 99 44 12]) "the heart";
+    assert (drawAt 21 ds == [pic 100 12 12]) "the hero after the tiles";
+    assert (drawAt 22 ds == [pic 38 372 4]) "the F of Floor";
+    assert (drawAt 112 ds == [yellowed (pic 30 4 226)]) "the mark";
+    assert (drawAt 113 ds == [greyed (pic 17 12 226)]) "slot 1, empty";
+    assert (drawAt 117 ds == [greyed (pic 21 252 226)]) "slot 5, empty";
+    let fed = map (Sc.tinted (I.rgba 144 208 120 255)) (says 372 74 "Fed");
+    assert (panelLine 74 ds == fed) "the word of hunger";
+    assert (panelLine 124 ds == map greyed (says 372 124 "Weapon")) "row 12, grey";
+    assert (panelLine 134 ds == says 372 134 "none") "row 13"
+  }
+
+  test "2. arena at the start: the slug and the items after the tiles" do {
+    -- 66 tiles, the slug (3, 2), the bread (6, 2), the dagger (7, 2), the
+    -- hero (2, 2), 90 glyphs of the panel and 9 of the pack. The stairs
+    -- (8, 4) are draw 4 * 11 + 8 = 52.
+    let ds = drawsOf (scenario "arena" 7 2 True, Nil) 0;
+    assertEqInt (length ds) 169;
+    assert (drawAt 52 ds == [pic 98 68 36]) "the stairs";
+    let middle = [pic 101 28 20, pic 106 52 20, pic 108 60 20, pic 100 20 20];
+    assert (firstOf 4 (afterN 66 ds) == middle) "the slug, the bread, the dagger, the hero"
+  }
+
+  test "3. seed 3 after 4 steps east: remembered tiles and the 9 in view" do {
+    -- The state of the second screen of the text app's case `seed3`: 41
+    -- remembered tiles (the characters of its map that are not blank),
+    -- the hero in the corridor at (24, 16), the 9 tiles around it in view
+    -- (white), the room behind it remembered (dimmed), and its bread (18,
+    -- 16) and chart (19, 16) out of view, so not drawn. 41 + 1 + 90 + 20
+    -- draws (the pack: the mark, 8 numbers, the bread and `bread loaf`).
+    let g = foldl (\h, _ => play h east) (newGame 3 3 True) (range 1 4);
+    let ds = drawsOf (g, Nil) 0;
+    assertEqInt (length ds) 152;
+    assertEqInt (length (filter isTile (firstOf 41 ds))) 41;
+    assert (drawAt 41 ds == [pic 100 196 132]) "the hero after the tiles";
+    assert (hasDraw (pic 97 188 132) ds) "the corridor to the west, in view";
+    assert (hasDraw (pic 97 204 132) ds) "the corridor to the east, in view";
+    assert (hasDraw (pic 95 188 124) ds) "the rock to the north-west, in view";
+    assert (hasDraw (dimmed (pic 96 148 124)) ds) "the room's floor (18, 15), remembered";
+    assert (not (hasDraw (pic 96 148 124) ds)) "not in view"
+  }
+
+  test "4. the log wraps, and the lines of older actions are grey" do {
+    -- The hush bell's message (61 characters) wraps after `falls` (53).
+    -- Then a step north (no message) and 3 bumps into the rock: 4
+    -- messages, 5 lines, the last 4 shown.
+    let calm = withPack (scenario "arena" 1 2 False) [7];
+    let rung = drawsOf (actedAll calm [Apply 1]) 0;
+    let top = "The hush bell rings; every monster on the floor falls";
+    assert (leftRow 178 rung == says 4 178 top) "the first line, new";
+    assert (leftRow 188 rung == says 4 188 "asleep.") "the next line, new";
+    let later = drawsOf (actedAll calm [Apply 1, north, north, north, north]) 0;
+    let bump = "You bump into the rock.";
+    assert (leftRow 178 later == map greyed (says 4 178 "asleep.")) "line 1, old";
+    assert (leftRow 188 later == map greyed (says 4 188 bump)) "line 2, old";
+    assert (leftRow 198 later == map greyed (says 4 198 bump)) "line 3, old";
+    assert (leftRow 208 later == says 4 208 bump) "line 4, new"
+  }
+
+  test "5. the pack with the cursor on slot 2" do {
+    let g = withPack (scenario "heart" 1 5 True) [0, 2, 6];
+    let ds = drawsOf (g, Nil) 1;
+    let slot1 = concat [says 12 226 "1", [pic 106 28 226], says 44 226 "bread loaf"];
+    let mark = [yellowed (pic 30 4 236)];
+    let slot2 = concat [mark, says 12 236 "2", [pic 108 28 236], says 44 236 "chalk dagger"];
+    let slot3 = concat [says 12 246 "3", [pic 112 28 246], says 44 246 "surveyor's chart"];
+    let column = concat [says 252 226 "5", says 252 236 "6", says 252 246 "7", says 252 256 "8"];
+    let blanks = map greyed (append (says 12 256 "4") column);
+    assert (filter (\d => drawY d >= 226) ds == concat [slot1, slot2, slot3, blanks]) "the pack";
+    assert (panelLine 104 ds == says 372 104 "Pack 3/8") "row 10"
+  }
+
+  test "6. slain in ambush: the banner, its lines and the red hit points" do {
+    -- The text app's case `ambush`: 5 rests, slain on turn 5. The banner
+    -- and 34 + 34 + 28 glyphs centred on 184 are the last 97 draws.
+    let dead = actedAll (scenario "ambush" 1 5 True) [Rest, Rest, Rest, Rest, Rest];
+    let ds = drawsOf dead 0;
+    let slain = says 48 74 "You were slain by the lamp wraith.";
+    let numbers = says 48 84 "Floor 1, turn 5, level 1, kills 0.";
+    let again = says 72 94 "Press Return for a new game.";
+    assert (lastOf 97 ds == pic 114 8 68 :: concat [slain, numbers, again]) "the banner";
+    assert (panelLine 14 ds == map reddened (says 372 14 "HP 0/20")) "the hit points, red";
+    assert (drawAt 21 ds == [pic 105 20 12]) "the wraith after the tiles";
+    assert (drawAt 22 ds == [pic 100 12 12]) "the hero"
+  }
+
+  test "7. won in heart: the message, the banner and the hero on the heart" do {
+    let won = drawsOf (actedAll (scenario "heart" 1 5 True) [east, east, east, east]) 0;
+    let lifted = "You lift the Lantern Heart. Its light fills the vault.";
+    assert (leftRow 178 won == says 4 178 lifted) "the log, new";
+    assert (hasDraw (pic 114 8 68) won) "the banner";
+    assert (leftRow 74 won == says 76 74 "The Lantern Heart is yours!") "the first line";
+    assert (leftRow 84 won == says 48 84 "Floor 1, turn 3, level 1, kills 0.") "the numbers";
+    assert (drawAt 12 won == [pic 99 44 12]) "the heart's tile";
+    assert (drawAt 21 won == [pic 100 44 12]) "the hero on it"
+  }
+
+  test "the words of hunger at their thresholds" do {
+    -- Copied from the core's `Dungeon.View.hungerWord`: when that function
+    -- changes its thresholds, this test tells.
+    assertEq (hungerWord 101) "Fed";
+    assertEq (hungerWord 100) "Hungry";
+    assertEq (hungerWord 31) "Hungry";
+    assertEq (hungerWord 30) "Weak";
+    assertEq (hungerWord 1) "Weak";
+    assertEq (hungerWord 0) "Starving";
+    assert (hungerColour 0 == I.rgba 224 72 64 255) "starving is red"
+  }
+
+  test "a message wraps at a space, and a word longer than a line is cut" do {
+    let bell = wrapped "The hush bell rings; every monster on the floor falls asleep.";
+    assert (bell == ["The hush bell rings; every monster on the floor falls", "asleep."]) "2 lines";
+    assert (wrapped ("a " ++ S.replicate 61 "x") == ["a", S.replicate 59 "x"]) "cut to 59";
+    assert (wrapped "" == Nil) "no words";
+    assertEq (killerText 4) "the lamp wraith";
+    assertEq (killerText (0 - 1)) "hunger"
+  }
+
+  test "the log keeps the last 4 messages, the earlier ones old" do {
+    let three = map (\k => MkMessage (showInt k) True) (range 1 3);
+    let kept = logged three ["a", "b"];
+    let old = [MkMessage "2" False, MkMessage "3" False];
+    assert (kept == append old [MkMessage "a" True, MkMessage "b" True]) "the last 4"
+  }
+}
