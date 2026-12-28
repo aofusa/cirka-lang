@@ -1468,6 +1468,90 @@ fn bench_compare_keeps_the_llvm_ir_with_the_drivers_flags() {
     assert!(root().join("bench/sprites/llvm.keep").is_file());
 }
 
+/// A directory with a `cirka.toml` (bench/chess-step, 22-games-2d.md
+/// §12.1.2) is one program, built as a whole from the directory; the other
+/// programs are listed, and so built and reported, from their files as
+/// before (`main.cirka`, `direct.cirka`, `own.chs`, and `plain.hs` unless it
+/// says `-- achc: skip` in its first 5 lines).
+#[test]
+fn bench_compare_builds_a_project_directory_and_the_files_as_before() {
+    let out = Command::new("bash")
+        .arg(root().join("scripts/bench-compare.sh"))
+        .arg("--list")
+        .env("CIRKA_ROOT", root())
+        .env_remove("CIRKA_BENCH_NAMES")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut listed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    listed.sort();
+    // The same list, worked out here from the files.
+    let files = [
+        ("main.cirka", "cirka", "cirka"),
+        ("direct.cirka", "cirka-direct", "cirka"),
+        ("own.chs", "achc-own", "achc"),
+        ("plain.hs", "achc-plain", "achc"),
+    ];
+    let mut want = Vec::new();
+    for d in std::fs::read_dir(root().join("bench")).unwrap() {
+        let d = d.unwrap().path();
+        if !d.is_dir() {
+            continue;
+        }
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        if d.join("cirka.toml").is_file() {
+            want.push(format!("{name} cirka cirka bench/{name}"));
+            continue;
+        }
+        for (file, imp, compiler) in files {
+            let p = d.join(file);
+            if !p.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            if file == "plain.hs" && text.lines().take(5).any(|l| l.starts_with("-- achc: skip")) {
+                continue;
+            }
+            want.push(format!("{name} {imp} {compiler} bench/{name}/{file}"));
+        }
+    }
+    want.sort();
+    assert_eq!(listed, want);
+    for line in [
+        "chess-step cirka cirka bench/chess-step",
+        "sprites cirka cirka bench/sprites/main.cirka",
+        "n-body cirka cirka bench/n-body/main.cirka",
+        "n-body achc-own achc bench/n-body/own.chs",
+        "effects cirka-direct cirka bench/effects/direct.cirka",
+    ] {
+        assert!(listed.iter().any(|l| l == line), "{line} in {listed:?}");
+    }
+    let projects = listed.iter().filter(|l| l.starts_with("chess-step "));
+    assert_eq!(projects.count(), 1, "the project is one program");
+    let dir = root().join("bench/chess-step");
+    for f in [
+        "cirka.toml",
+        "src/Main.cirka",
+        "expect",
+        "args",
+        "args.small",
+    ] {
+        assert!(dir.join(f).is_file(), "bench/chess-step/{f}");
+    }
+    // The builds take the project directory as the file before.
+    let sh = read("scripts/bench-compare.sh");
+    assert!(sh.contains("[ -f \"$d/$src\" ] || [ -f \"$d/$src/cirka.toml\" ] || return 3"));
+    assert!(sh.contains("done 3< <(bench_programs)"));
+    assert!(sh.contains("\"$d/target/release/$compiler\" build -O2 -o \"$exe\" \"$src\""));
+}
+
 /// The sizes of the smaller runs: numbers, shrinking from `args`.
 #[test]
 fn bench_args_small_and_wall_are_smaller_runs_of_args() {

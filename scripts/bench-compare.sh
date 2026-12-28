@@ -17,7 +17,12 @@
 #   3. Builds every program of bench/ with each tree's own compiler and
 #      runtime at -O2, the way bench/run.sh does: main.cirka and direct.cirka
 #      (cirka), own.chs and plain.hs (achc; not a plain.hs that says
-#      `-- achc: skip`). The two trees run with the same arguments: the
+#      `-- achc: skip`). A directory with a cirka.toml (bench/chess-step) is
+#      one project instead, built as a whole by `cirka build -O2 <dir>`
+#      (label <name>.cirka); its files are not looked at one by one.
+#      `scripts/bench-compare.sh --list` prints these programs, one line
+#      `NAME IMPL COMPILER SOURCE` each, and stops (it needs no base
+#      commit and no tool). The two trees run with the same arguments: the
 #      arguments of THIS tree (bench/<name>/args, or args.wall (else
 #      args.small) when the full run is slower than CIRKA_BENCH_WALL_MAX
 #      seconds: binary-trees at depth 21 takes 19 s).
@@ -96,6 +101,33 @@ export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 say() { echo "bench-compare: $*"; }
 die() { echo "bench-compare: error: $*" >&2; exit 2; }
+
+# The programs of bench/ in the order of the directories, one line
+# `NAME IMPL COMPILER SOURCE` each (SOURCE relative to the tree): a
+# directory with a cirka.toml is one project (cirka, the directory); in the
+# others each of main.cirka, direct.cirka, own.chs and plain.hs that is
+# there (not a plain.hs that says `-- achc: skip` in its first 5 lines).
+bench_programs() {
+    local dir name
+    for dir in bench/*/; do
+        name=$(basename "$dir")
+        if [ -f "bench/$name/cirka.toml" ]; then
+            echo "$name cirka cirka bench/$name"
+            continue
+        fi
+        [ -f "bench/$name/main.cirka" ] && echo "$name cirka cirka bench/$name/main.cirka"
+        [ -f "bench/$name/direct.cirka" ] && echo "$name cirka-direct cirka bench/$name/direct.cirka"
+        [ -f "bench/$name/own.chs" ] && echo "$name achc-own achc bench/$name/own.chs"
+        if [ -f "bench/$name/plain.hs" ] && ! head -n 5 "bench/$name/plain.hs" | grep -q '^-- achc: skip'; then
+            echo "$name achc-plain achc bench/$name/plain.hs"
+        fi
+    done
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --list ]; then
+    bench_programs
+    exit 0
+fi
 
 [ "$#" -eq 1 ] || die "usage: scripts/bench-compare.sh <base-sha> (a full 40-hex commit SHA)"
 base=$1
@@ -178,7 +210,8 @@ mkdir -p "$work/bin/base" "$work/bin/head" "$work/res" "$work/log"
 # own compiler and runtime, in the tree's directory. 0 when it built.
 compile() {
     local t=$1 compiler=$2 src=$3 exe=$4 d=${tree_dir[$1]}
-    [ -f "$d/$src" ] || return 3
+    # A file, or a project directory (bench/<name>/cirka.toml).
+    [ -f "$d/$src" ] || [ -f "$d/$src/cirka.toml" ] || return 3
     (
         cd "$d"
         CIRKA_RUNTIME_DIR="$d/target/rt/release" "$d/target/release/$compiler" build -O2 -o "$exe" "$src"
@@ -214,13 +247,9 @@ selected() { # NAME
 }
 
 labels=()
-add_label() { # NAME IMPL COMPILER SOURCE (relative to the tree)
+add_label() { # NAME IMPL COMPILER SOURCE (relative to the tree; from bench_programs)
     local name=$1 impl=$2 compiler=$3 src=$4 label res rb rh
     label="$name.$impl"
-    [ -f "$root/$src" ] || return 0
-    if [ "$impl" = achc-plain ] && head -n 5 "$root/$src" | grep -q '^-- achc: skip'; then
-        return 0
-    fi
     res="$work/res/$label"
     mkdir -p "$res"
     labels+=("$label")
@@ -253,14 +282,12 @@ add_label() { # NAME IMPL COMPILER SOURCE (relative to the tree)
     fi
 }
 
-for dir in bench/*/; do
-    name=$(basename "$dir")
+# The list is read from file descriptor 3, so that the builds do not read
+# it from their standard input.
+while read -r -u 3 name impl compiler src; do
     selected "$name" || continue
-    add_label "$name" cirka cirka "bench/$name/main.cirka"
-    add_label "$name" cirka-direct cirka "bench/$name/direct.cirka"
-    add_label "$name" achc-own achc "bench/$name/own.chs"
-    add_label "$name" achc-plain achc "bench/$name/plain.hs"
-done
+    add_label "$name" "$impl" "$compiler" "$src"
+done 3< <(bench_programs)
 [ ${#labels[@]} -gt 0 ] || [ "$with_http" = 1 ] || die "no program selected"
 
 # ---- 4. the same output ----------------------------------------------------
