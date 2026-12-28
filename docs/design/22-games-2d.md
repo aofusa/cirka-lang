@@ -37,7 +37,7 @@ FEAT-0337 の設計。Phase 5A で、2D の GUI ゲーム 7 種を作り、macOS
 | `apps/games-core/<game>/gui/headless/`・`gui/sdl/` | GUI 版の 2 つの app (ADR-399)。`gui/` は後端に依存しない部分 (状態・`update`・`view`・配置・絵・場面の単体の試験) を持つライブラリのパッケージ (`src/Main.cirka` なし) で、`headless/` は `Gui.Headless` の `main` (台本を標準入力から読む。apps のハーネスのケースを持つ)、`sdl/` は `Gui.Sdl` の `main` (Linux では SDL3 がないので、ハーネスはリンクせずにコンパイルだけする) |
 | `apps/games-core/<genre>/` | 新しいコア 3 本 (`shooter`・`bullet-hell`・`platformer`)。純粋なコア |
 | `apps/games-core/<genre>/gui/` | 新しいコアの GUI 版 |
-| `apps/games-core/<genre>/replay/` | 新しいコアの再生の app。画面なし・Vulkan なし (§8.2) |
+| `apps/games-core/<genre>/cui/` | 新しいコアの再生の app。画面なし・Vulkan なし (§8.3)。既存のコアの CUI の app と同じ置き場なので、`scripts/build-win-tests.sh` が `apps/games-core/*/cui` として探して Windows の試験の一覧に入れる (§10 の 1、U1b-4) |
 
 - ディレクトリの名前もジャンルの言葉にする。
 - `lib/cirkalang/game/` は新しいので、5A の単位が IR の比較の門を通すときは、これを使わない既存のプログラムの IR が変わらないことを必ず確かめる (§8.7)。
@@ -583,7 +583,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 
-どれも、`apps/games-core/<genre>/` に純粋なコアを置く。中身: 状態、1 刻みの更新、当たりの判定、敵と弾の動き、面のデータ、コアの `test` のブロック。再生の app は `<genre>/replay/`、GUI は `<genre>/gui/`。位置と速さは整数の副画素 (§9.2)。
+どれも、`apps/games-core/<genre>/` に純粋なコアを置く。中身: 状態、1 刻みの更新、当たりの判定、敵と弾の動き、面のデータ、コアの `test` のブロック。再生の app は `<genre>/cui/` (既存のコアの CUI と同じ置き場。§10 の 1 の一覧に、新しいコードなしで入る)、GUI は `<genre>/gui/`。位置と速さは整数の副画素 (§9.2)。
 
 - **固定画面のシューティング** (`shooter`、FEAT-0340): 固定の画面で、自機・敵の隊列・弾・点数。`Game.Step`・`Game.Synth`・`Game.Random`・キーとパッドの割り当てを、この単位で共通の層に足す。
 - **弾幕シューティング** (`bullet-hell`、FEAT-0342): 縦の画面。弾の模様を時刻の純粋な関数にし、多数のスプライト (U1b のベンチの値を目安にする) と当たりの判定の速さを扱う。
