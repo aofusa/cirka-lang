@@ -4339,10 +4339,17 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The names it builds are the files of tests/cirkalang/gui/, and it
     // links SDL3 and the Vulkan loader by the names the libraries give.
     assert!(sh.contains("samples=\"gui_triangle gui_input_echo gui_audio_tone\""));
-    // The solitaire's program is built and run only when named (FEAT-0338).
-    assert!(sh.contains("game=solitaire_sdl"));
+    // The solitaire's programs are built and run only when named (FEAT-0338):
+    // the windowed app unattended (frames and PNG from the environment), the
+    // headless app's reference picture, and the window played by a person.
+    assert!(sh.contains("games=\"solitaire_sdl solitaire_reference solitaire_play\""));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
-    assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 300 ;;"));
+    assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
+    assert!(sh.contains("game_frames=180"));
+    assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/solitaire_sdl.png"));
+    assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
+    assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
+    assert!(sh.contains("run_sample solitaire_reference 120 reference "));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -4375,7 +4382,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 name=${src##*/}
-name=${name%.cirka}
+# A sample is a file of tests/cirkalang/gui/; a project of apps/ is a
+# directory, named for the program that it is built to.
+case $name in *.cirka) name=${name%.cirka} ;; *) name=${out##*/} ;; esac
 if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; exit 1; fi
 {
     echo '#!/bin/sh'
@@ -4393,6 +4402,17 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
             ;;
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
+            ;;
+        solitaire_sdl)
+            echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
+            ;;
+        solitaire_play)
+            echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            ;;
+        solitaire_reference)
+            echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
     esac
     echo 'exit 0'
@@ -4714,6 +4734,153 @@ fn the_macos_smoke_script_links_moltenvk_from_the_artifact_without_an_sdk() {
     assert_eq!(
         made,
         ["_remote", "art", "bin", "lib", "scripts", "tests", "vk"]
+    );
+}
+
+/// The solitaire's programs (FEAT-0338, 22-games-2d.md §10): `solitaire_sdl`
+/// runs the windowed app unattended, with CIRKA_GAME_FRAMES=180 and
+/// CIRKA_GAME_PNG set by the script whatever the caller has, and passes on
+/// the exit code and the PNG; naming it also builds and runs the headless
+/// app's reference picture (`reference PATH`), with neither variable;
+/// `solitaire_play` is the window played by a person, run only when named,
+/// with both variables unset. The pictures go to results/; they are not
+/// compared.
+#[test]
+fn the_macos_smoke_script_runs_the_solitaire_unattended_and_plays_only_when_named() {
+    let co = gui_smoke_checkout("mac-gui-smoke-game");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/solitaire/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/solitaire/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  solitaire_sdl (0)\n",
+        "pass  solitaire_reference (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!out.contains("solitaire_play ("), "{out}");
+    // The windowed run: the script's frames and PNG, not the caller's; the
+    // reference run: no variable, the PNG named as its argument.
+    let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+    assert_eq!(
+        game_log,
+        format!(
+            "sdl frames=180 png={r}/_remote/g/runs/solitaire_sdl/solitaire_sdl.png args=\n\
+             reference frames=unset png=unset args=reference {r}/_remote/g/runs/solitaire_reference/solitaire_reference.png\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read(results.join("solitaire_sdl.png")).unwrap(),
+        b"gamepng"
+    );
+    assert_eq!(
+        std::fs::read(results.join("solitaire_reference.png")).unwrap(),
+        b"refpng"
+    );
+    // Built with the samples' flags, each under its own name: the windowed
+    // app from gui/sdl, the reference from gui/headless.
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-o {r}/_remote/g/bin/solitaire_sdl {r}/apps/games-core/solitaire/gui/sdl"),
+        format!(
+            "-o {r}/_remote/g/bin/solitaire_reference {r}/apps/games-core/solitaire/gui/headless"
+        ),
+        format!("-L{r}/art/sdl3 -L{r}/vk/lib "),
+    ] {
+        assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+    }
+    assert_eq!(build_log.lines().count(), 5, "{build_log}");
+    let summary = std::fs::read_to_string(results.join("summary.tsv")).unwrap();
+    assert!(summary.contains("solitaire_sdl\t0\tpass\t"), "{summary}");
+    assert!(
+        summary.contains("solitaire_reference\t0\tpass\t"),
+        "{summary}"
+    );
+
+    // Named: the window played by a person, alone; the caller's variables
+    // are unset, and no picture is judged.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_play"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  solitaire_play (0)\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "play frames=unset png=unset args=\n"
+    );
+    assert!(!results.join("solitaire_sdl.png").exists());
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/solitaire_play {r}/apps/games-core/solitaire/gui/sdl"
+        )),
+        "{build_log}"
+    );
+
+    // The reference alone does not run the window; the samples' own runs
+    // have the variables unset too.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "solitaire_reference", "gui_audio_tone"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("2 run: 2 passed, 0 failed"), "{out}");
+    assert!(!out.contains("solitaire_sdl ("), "{out}");
+
+    // Neither PNG written: both runs fail, though their exit codes are 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_GAME_PNG", "1")],
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  solitaire_sdl (0): no solitaire_sdl.png\n",
+        "fail  solitaire_reference (0): no solitaire_reference.png\n",
+        "2 run: 0 passed, 2 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    // A windowed run with a bad exit code fails; the reference still runs.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_FAIL", "solitaire_sdl")],
+        &["_remote/g", "art", "solitaire_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  solitaire_sdl (3): exit code 3; no solitaire_sdl.png\n")
+            && out.contains("pass  solitaire_reference (0)\n"),
+        "{out}"
     );
 }
 
