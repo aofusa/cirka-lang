@@ -2967,6 +2967,20 @@ fn write_gui_samples(tests: &Path) {
     // The solitaire's program (FEAT-0338) imports both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+    write_cui_exes(tests);
+}
+
+/// The CUI apps of the games (FEAT-0338): `bin/<game>_cui.exe`, each a console
+/// PE with no import but KERNEL32.
+fn write_cui_exes(tests: &Path) {
+    std::fs::create_dir_all(tests.join("bin")).unwrap();
+    for game in ["solitaire", "chess", "dungeon", "mahjong"] {
+        std::fs::write(
+            tests.join(format!("bin/{game}_cui.exe")),
+            pe(0x8664, 3, &["KERNEL32.dll"]),
+        )
+        .unwrap();
+    }
 }
 
 /// `--tests`: the manifest of tests-win names files that exist, and each
@@ -3422,6 +3436,82 @@ fn the_checker_checks_the_windows_gui_samples() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` of each
+/// `apps/games-core/*/cui` must be there, and is checked like every
+/// `bin/*.exe` (a console PE, no C runtime DLL).
+#[test]
+fn the_checker_requires_the_cui_apps_of_the_games() {
+    // The checker's list is the list of the projects.
+    let mut games: Vec<String> = std::fs::read_dir(root().join("apps/games-core"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("cui/cirka.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    games.sort();
+    let checker = read("scripts/check-cross-artifacts.py");
+    let line = checker
+        .lines()
+        .find_map(|l| l.strip_prefix("CUI_GAMES = ("))
+        .expect("CUI_GAMES in the checker");
+    let mut listed: Vec<String> = line
+        .trim_end_matches(')')
+        .split(',')
+        .map(|w| w.trim().trim_matches('"').to_string())
+        .filter(|w| !w.is_empty())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, games, "CUI_GAMES and apps/games-core/*/cui");
+
+    let d = fresh("tests-win-cui");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("expected_fib"), "55\n").unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "v001_fib\tbin/v001_fib.exe\texpected_fib\t0\t-\t-\n",
+    )
+    .unwrap();
+    write_gui_samples(&t);
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    for game in &games {
+        assert!(out.contains(&format!("{game}_cui.exe")), "{game}: {out}");
+    }
+    // A missing one fails, naming the file.
+    for game in &games {
+        let exe = t.join(format!("bin/{game}_cui.exe"));
+        let bytes = std::fs::read(&exe).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{game}: {out}");
+        assert!(
+            out.contains(&format!("{game}_cui.exe")) && out.contains("missing"),
+            "{game}: {out}"
+        );
+        std::fs::write(&exe, bytes).unwrap();
+    }
+    // One that imports a C runtime DLL, or is not a console program, fails.
+    let exe = t.join("bin/chess_cui.exe");
+    std::fs::write(&exe, pe(0x8664, 3, &["KERNEL32.dll", "VCRUNTIME140.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("chess_cui.exe") && out.contains("VCRUNTIME140.dll"),
+        "{out}"
+    );
+    std::fs::write(&exe, pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("subsystem 2"), "{out}");
+}
+
 // ---- the SDL3 samples for Windows (FEAT-0335) ----
 
 /// The Windows image fetches SDL3's MSVC package with its size and SHA-256
@@ -3538,6 +3628,289 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         .output()
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// The directories `apps/games-core/<game>/cui` that hold a project.
+fn cui_projects() -> Vec<String> {
+    let mut games: Vec<String> = std::fs::read_dir(root().join("apps/games-core"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("cui/cirka.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    games.sort();
+    games
+}
+
+/// `build-win-tests.sh` builds the CUI app of every game (FEAT-0338, U1b-4):
+/// it finds the projects `apps/games-core/*/cui` (no list of games), builds
+/// each as `bin/<game>_cui.exe` with the release runtime, writes the manifest
+/// lines of its cases with `win-cui-manifest.sh`, and a failure of either
+/// fails the script.
+#[test]
+fn the_windows_test_script_builds_every_cui_app_of_the_games() {
+    let script = read("scripts/build-win-tests.sh");
+    for want in [
+        "for game_dir in apps/games-core/*/cui; do",
+        "[ -f \"$game_dir/cirka.toml\" ] || continue",
+        "game=$(basename \"$(dirname \"$game_dir\")\")_cui",
+        "args=(build \"--target=$triple\" --runtime=release \"--build-dir=$work/$game\"",
+        "-o \"$out/bin/$game.exe\")",
+        "bash scripts/win-cui-manifest.sh \"$game\" \"$game_dir/tests/cases\" \"$out\"",
+        "failed+=(\"$game cases\")",
+        "failed+=(\"$game\")",
+        "no apps/games-core/*/cui project",
+    ] {
+        assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+    // The loop does not name a game.
+    let at = script.find("for game_dir in").unwrap();
+    let end = script[at..]
+        .find("# The unit tests of the runtime")
+        .unwrap();
+    for game in cui_projects() {
+        assert!(
+            !script[at..at + end].contains(&game),
+            "the loop names {game}"
+        );
+    }
+    // There are projects, and each has cases and a `Main.cirka`.
+    let games = cui_projects();
+    assert!(games.len() >= 4, "{games:?}");
+    for game in &games {
+        let dir = root().join(format!("apps/games-core/{game}/cui"));
+        assert!(dir.join("src/Main.cirka").is_file(), "{game}");
+        assert!(dir.join("tests/cases").is_dir(), "{game}");
+    }
+    for sh in ["scripts/win-cui-manifest.sh", "scripts/build-win-tests.sh"] {
+        let r = Command::new("bash")
+            .arg("-n")
+            .arg(root().join(sh))
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{sh}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+}
+
+/// Runs `scripts/win-cui-manifest.sh NAME CASES OUT`: status, stderr.
+fn cui_manifest(name: &str, cases: &Path, out: &Path) -> (i32, String) {
+    let r = Command::new("bash")
+        .arg(root().join("scripts/win-cui-manifest.sh"))
+        .arg(name)
+        .arg(cases)
+        .arg(out)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// How the cases of a CUI app become manifest lines, on a small fake
+/// `tests/cases/` (the expected values are written by hand from the rules in
+/// the header of `win-cui-manifest.sh`): the arguments, the stdin, the exit
+/// code, a case with no `.stdout` (an empty expected file), the cases left
+/// out with a `# skipped` line, and the argument that cannot be written.
+#[test]
+fn the_cui_manifest_has_a_line_for_each_case() {
+    let cases = fresh("cui-cases");
+    let out = fresh("cui-out");
+    let put = |file: &str, text: &str| {
+        let path = cases.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // Arguments, stdin, an exit code, and the standard error that Windows does not compare.
+    put("run.args", "--seed\n7\n--dump-screen\n");
+    put("run.stdin", "go\n");
+    put("run.stdout", "board\n");
+    put("run.stderr", "warning\n");
+    put("run.exitcode", "3\n");
+    // No arguments, no stdin, no exit code, no stdout.
+    put("quiet.args", "");
+    // An argument error: no stdout, exit code 2 (as `dungeon/badopt`).
+    put("bad.args", "--wat\n");
+    put("bad.exitcode", "2\n");
+    // Options that change nothing here (a long timeout is noted, kept).
+    put("slow.args", "--scenario\ncell\n");
+    put("slow.opts", "# a comment\ntimeout: 120\nmemcheck: skip\n");
+    put("slow.stdout", "slow\n");
+    // The cases that stay out.
+    put("env.args", "");
+    put("env.environ", "A=1\n");
+    put("dir.args", "");
+    put("dir.setup/seed.txt", "x\n");
+    put("fil.args", "");
+    put("fil.files/out.txt", "x\n");
+    put("vk.args", "");
+    put("vk.opts", "requires: vulkan\n");
+    put("sig.args", "");
+    put("sig.opts", "signal: ok\n");
+    put("ph.args", "${WORK}/x\n");
+    std::fs::write(
+        out.join("manifest.tsv"),
+        "# name\texecutable\tstdout\texitcode\tstdin\targs\n",
+    )
+    .unwrap();
+    let (code, log) = cui_manifest("fake_cui", &cases, &out);
+    assert_eq!(code, 0, "{log}");
+    let want = "\
+# name\texecutable\tstdout\texitcode\tstdin\targs
+fake_cui-bad\tbin/fake_cui.exe\texpected/fake_cui-bad.stdout\t2\t-\t--wat
+# skipped fake_cui-dir: has a .setup/ (the runner's work directory starts empty)
+# skipped fake_cui-env: has an .environ (the runner gives no per-case variables)
+# skipped fake_cui-fil: has a .files/ (the runner does not check files)
+# skipped fake_cui-ph: has a ${...} placeholder in its arguments or output (paths of the apps harness)
+fake_cui-quiet\tbin/fake_cui.exe\texpected/fake_cui-quiet.stdout\t0\t-\t-
+fake_cui-run\tbin/fake_cui.exe\texpected/fake_cui-run.stdout\t3\tstdin/fake_cui-run.stdin\t--seed 7 --dump-screen
+# skipped fake_cui-sig: `signal: ok` (a crash's exit code differs on Windows)
+fake_cui-slow\tbin/fake_cui.exe\texpected/fake_cui-slow.stdout\t0\t-\t--scenario cell
+# skipped fake_cui-vk: `requires: vulkan`
+";
+    assert_eq!(
+        std::fs::read_to_string(out.join("manifest.tsv")).unwrap(),
+        want
+    );
+    assert!(
+        log.contains("note: fake_cui-slow has timeout: 120 s"),
+        "{log}"
+    );
+    assert!(log.contains("skipped fake_cui-env"), "{log}");
+    assert!(
+        log.contains("10 cases: 4 in the manifest, 6 skipped"),
+        "{log}"
+    );
+    // The files the lines name: a copy of the output, an empty file where
+    // there is none, the input.
+    let file = |rel: &str| std::fs::read(out.join(rel)).unwrap();
+    assert_eq!(file("expected/fake_cui-run.stdout"), b"board\n");
+    assert_eq!(file("expected/fake_cui-slow.stdout"), b"slow\n");
+    assert_eq!(file("expected/fake_cui-bad.stdout"), b"");
+    assert_eq!(file("expected/fake_cui-quiet.stdout"), b"");
+    assert_eq!(file("stdin/fake_cui-run.stdin"), b"go\n");
+    assert!(!out.join("stdin/fake_cui-quiet.stdin").exists());
+    assert!(!out.join("expected/fake_cui-env.stdout").exists());
+
+    // An argument with a space (and an empty one, a quote, a lone `-`) cannot
+    // be written: the script fails after the other cases, and names the case.
+    for (args, shown) in [
+        ("two words\n", "[two words]"),
+        ("--x\n\n", "[]"),
+        ("it's\n", "[it's]"),
+        ("-\n", "[-]"),
+    ] {
+        let cases = fresh("cui-cases-bad");
+        let out = fresh("cui-out-bad");
+        std::fs::write(cases.join("good.args"), "--ok\n").unwrap();
+        std::fs::write(cases.join("bad.args"), args).unwrap();
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        let (code, log) = cui_manifest("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{args:?}: {log}");
+        assert!(
+            log.contains(&format!(
+                "fake_cui-bad: the argument {shown} cannot be written"
+            )),
+            "{args:?}: {log}"
+        );
+        assert!(log.contains("failed: fake_cui-bad"), "{args:?}: {log}");
+        let manifest = std::fs::read_to_string(out.join("manifest.tsv")).unwrap();
+        assert_eq!(
+            manifest,
+            "fake_cui-good\tbin/fake_cui.exe\texpected/fake_cui-good.stdout\t0\t-\t--ok\n",
+            "{args:?}"
+        );
+    }
+    // An `.opts` key or an exit code that the apps harness refuses.
+    for (file, text, why) in [
+        ("bad.opts", "color: red\n", "unknown option `color`"),
+        ("bad.opts", "timeout: soon\n", "not a number of seconds"),
+        ("bad.exitcode", "two\n", "not an exit code"),
+    ] {
+        let cases = fresh("cui-cases-opt");
+        let out = fresh("cui-out-opt");
+        std::fs::write(cases.join("bad.args"), "").unwrap();
+        std::fs::write(cases.join(file), text).unwrap();
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        let (code, log) = cui_manifest("fake_cui", &cases, &out);
+        assert_eq!(code, 1, "{file}: {log}");
+        assert!(log.contains(why), "{file}: {log}");
+    }
+}
+
+/// The manifest lines of the real apps: the lines of each game plus its
+/// `# skipped` lines are the cases of `tests/cases/` (counted from the
+/// `.args` files, no number written here), a case without `.stdout` has an
+/// empty expected file, and the exit code and the arguments are the files'.
+#[test]
+fn the_cui_manifest_of_the_games_covers_every_case() {
+    for game in cui_projects() {
+        let cases = root().join(format!("apps/games-core/{game}/cui/tests/cases"));
+        let mut names: Vec<String> = std::fs::read_dir(&cases)
+            .unwrap()
+            .filter_map(|e| {
+                let n = e.unwrap().file_name().into_string().unwrap();
+                n.strip_suffix(".args").map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        assert!(!names.is_empty(), "{game}: no cases");
+        let out = fresh("cui-real");
+        std::fs::write(out.join("manifest.tsv"), "").unwrap();
+        let name = format!("{game}_cui");
+        let (code, log) = cui_manifest(&name, &cases, &out);
+        assert_eq!(code, 0, "{game}: {log}");
+        let manifest = std::fs::read_to_string(out.join("manifest.tsv")).unwrap();
+        let lines: Vec<Vec<&str>> = manifest
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').collect())
+            .collect();
+        let skipped = manifest
+            .lines()
+            .filter(|l| l.starts_with(&format!("# skipped {name}-")))
+            .count();
+        assert_eq!(lines.len() + skipped, names.len(), "{game}\n{manifest}");
+        for case in &names {
+            let base = cases.join(case);
+            let Some(cols) = lines.iter().find(|c| c[0] == format!("{name}-{case}")) else {
+                // Left out: the manifest says why.
+                assert!(
+                    manifest.contains(&format!("# skipped {name}-{case}: ")),
+                    "{game}/{case}"
+                );
+                continue;
+            };
+            assert_eq!(cols.len(), 6, "{game}/{case}");
+            assert_eq!(cols[1], format!("bin/{name}.exe"));
+            let stdout = std::fs::read(base.with_extension("stdout")).unwrap_or_default();
+            assert_eq!(
+                std::fs::read(out.join(cols[2])).unwrap(),
+                stdout,
+                "{game}/{case}: expected stdout"
+            );
+            let code = std::fs::read_to_string(base.with_extension("exitcode"))
+                .map(|t| t.trim().to_string())
+                .unwrap_or_else(|_| "0".to_string());
+            assert_eq!(cols[3], code, "{game}/{case}: exit code");
+            assert_eq!(
+                cols[4] == "-",
+                !base.with_extension("stdin").exists(),
+                "{game}/{case}: stdin"
+            );
+            let args = std::fs::read_to_string(base.with_extension("args")).unwrap();
+            let want = if args.is_empty() {
+                "-".to_string()
+            } else {
+                args.trim_end_matches('\n').replace('\n', " ")
+            };
+            assert_eq!(cols[5], want, "{game}/{case}: arguments");
+        }
+    }
 }
 
 /// Runs `scripts/gen-vulkan-def.sh` on `src`: status, stdout, stderr.
@@ -3742,6 +4115,35 @@ fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
     // The manifest's columns are the ones build-win-tests.sh writes.
     let build = read("scripts/build-win-tests.sh");
     assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
+}
+
+/// The leak rule of the apps harness (a `objects leaked` line on standard
+/// error fails a case) is in the runner for the games' CUI cases only: the
+/// runtime's test executables and the smoke programs keep the results they
+/// have (the unit branch comes first and does not look at standard error
+/// for it), and the runner still compares only the standard output and the
+/// exit code.
+#[test]
+fn the_windows_runner_applies_the_leak_rule_to_the_cui_cases_only() {
+    let ps = read("scripts/win-run-tests.ps1");
+    let rule = "if ($name -match '_cui-' -and $stderrText -match '(?m)objects leaked|leak check skipped') {";
+    assert_eq!(ps.matches(rule).count(), 1);
+    let at = |want: &str| {
+        ps.find(want)
+            .unwrap_or_else(|| panic!("win-run-tests.ps1 lacks {want:?}"))
+    };
+    // After the unit branch and the unsupported skip, in the last `else`,
+    // before the verdict.
+    assert!(at("if ($unit) {") < at(rule));
+    assert!(at("-match 'is not supported on Windows yet'") < at(rule));
+    assert!(at("$why = \"exit code $code (expected $want)\"") < at(rule));
+    assert!(ps[at(rule)..].contains("if ($reason -eq '') { $result = 'pass' }"));
+    // The branch for a unit test is as before.
+    assert!(ps.contains("if ($code -eq '0') { $result = 'pass' }"));
+    assert!(ps.contains("$unit = $name.StartsWith('runtime-')"));
+    // The standard error is not compared.
+    assert!(!ps.contains("SameBytes $err"));
+    assert!(ps.contains("the standard error is not compared"));
 }
 
 // ---- the macOS programs and their runner (ADR-286) ----
