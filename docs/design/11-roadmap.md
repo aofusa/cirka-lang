@@ -100,7 +100,7 @@ SX の各チケットを必要とする時点:
 設計は [23-distribution.md](23-distribution.md)。
 
 - **Release**: `cirkalang-v0.x.y` のタグの push で動くワークフローが、linux x86_64・windows x86_64・macos universal の `cirka` のアーカイブ (標準ライブラリ・ランタイム・clang と lld・ライセンスを含む) と、それぞれの SHA-256 を付ける。
-- **イメージ**: GHCR に版と `latest` で置く。1 つのイメージで linux・windows・macos 向けにビルドできる。`docker buildx bake` の named context で今の Dockerfile をつなぎ、新しい `docker/Dockerfile.dist` は成果物だけを取る。
+- **イメージ**: GHCR に 2 つ置く。**軽いイメージ** (`cirka:<版>`・`cirka:latest`。cirka だけで、linux 向けにコンパイルして、できたものをコンテナの中で動かせる。z3 を含む) と、**クロスイメージ** (`cirka:<版>-cross`・`cirka:cross`。1 つで linux・windows・macos 向けにビルドできる。大きい)。`latest` と `cross` は最高の版のときだけ動く。1 つの `docker/Dockerfile.dist` の 2 つのステージで、クロスは軽いイメージに足す形。`docker buildx bake` の named context で今の Dockerfile をつなぎ、新しい `docker/Dockerfile.dist` は成果物だけを取る。
 - **ライセンス**: Microsoft の CRT・Windows SDK と Apple の SDK は、配布物にもイメージの層にも入れない。Windows は mingw-w64 (UCRT) でリンクする (Visual Studio のビルドツールの使用許諾が、共有・公開・組み込みを禁じるため。xwin は配布に使わない)。macOS は出どころの文書がある osxcross-open-sdk (コミットと SHA-256 で固定、APSL 2.0 の条件を守る) を同梱する。
 - **単位**:
 

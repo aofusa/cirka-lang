@@ -15,7 +15,7 @@
 
 - [x] 今のリンク・クロスビルド・ランタイムの Windows の依存・ファイルの探し方を調べ、`23-distribution.md` §1 に書く
 - [x] ライセンスの一次の資料を読み、URL と読んだ日を `23-distribution.md` §3 に書く (読めなかった条文は「不明」)
-- [x] Windows (mingw-w64 (UCRT) を既定にした選択・(i) windows-gnu と (ii) msvc の IR のままの形の試し方・`cirka.exe` の gnullvm でのビルド・部品のファイルごとのライセンス・CI の xwin の別の単位)、macOS (osxcross-open-sdk を第一案にした選択肢・固定と再現・SDK の版の選択・ランタイムの記号の 11.0 での存在・APSL 2.0 の条件・ビルド用イメージの SDK の置き換え・公開前の検査の許す一覧・zig を丸ごと入れるかの判断・代案・`SDKROOT`)、Linux の glibc の下限 (配布した道具と出力)、LLVM の道具 (動的であること)、配置とアーカイブ (対象の分け方)、イメージ (bake・入口で持ち主に降りる・最後のステージ・使い方・試験・層の検査)、ワークフロー (権限・固定・検査・版とタグ・`latest`)、Phase 7 での切り替え、実装の単位を設計する
+- [x] Windows (mingw-w64 (UCRT) を既定にした選択・(i) windows-gnu と (ii) msvc の IR のままの形の試し方・`cirka.exe` の gnullvm でのビルド・部品のファイルごとのライセンス・CI の xwin の別の単位)、macOS (osxcross-open-sdk を第一案にした選択肢・固定と再現・SDK の版の選択・ランタイムの記号の 11.0 での存在・APSL 2.0 の条件・ビルド用イメージの SDK の置き換え・公開前の検査の許す一覧・zig を丸ごと入れるかの判断・代案・`SDKROOT`)、Linux の glibc の下限 (配布した道具と出力)、LLVM の道具 (動的であること)、配置とアーカイブ (対象の分け方)、イメージ (軽いイメージとクロスイメージの 2 つ・bake・入口で持ち主に降りる (イメージ自身の `/work` は非 root の持ち物)・最後のステージ・使い方・試験・層の検査・サイズの計測)、ワークフロー (権限・固定・検査・版とタグ・`latest`)、Phase 7 での切り替え、実装の単位を設計する
 - [x] `docs/design/11-roadmap.md` に §5.2〜§5.4 (順番・配布・Phase 7) と、ランタイムの記述を最大のリスクとして足す
 - [x] `docs/design/00-overview.md` に ADR-401〜409 を足す
 - [x] `docs/design/17-selfhost.md` の頭に、部分集合の方針を Phase 7 で改める旨を足す
