@@ -1,0 +1,1136 @@
+module ChessGui.Play;
+
+-- Chess as a 2D game (22-games-2d.md §12.1.2, FEAT-0339): its state,
+-- `update` (mouse only: press a piece and release it on a square, or
+-- press a piece and then a square; a promotion opens a chooser of four
+-- pieces), `view`, and the computer's turn spread over frames
+-- (`ChessGui.Think`, one root move a frame, no thread). Whether a move is
+-- legal is decided by the core's `legalMoves` only. A press that cannot
+-- move shows the reason on the status line. `update` depends neither on
+-- the time nor on the number of steps, and asks for no sounds.
+import Chess.Board (
+  Position,
+  boardOf,
+  findPiece,
+  inCheck,
+  makePiece,
+  mkMove,
+  moveFrom,
+  movePromo,
+  moveTo,
+  parseFen,
+  pieceColor,
+  sideOf,
+  startPosition,
+  toFen
+);
+import Chess.Rules (gameStatus, legalMoves, makeMove);
+import Chess.Search (bestMove);
+import ChessGui.Art;
+import ChessGui.Layout;
+import ChessGui.Think;
+import Data.Array.Unboxed (UArray, (!));
+import Game.Def as D;
+import Game.Font as Font;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+import Vulkan.Image as I;
+
+-- ---- the state ----
+
+-- The colour that the user plays: white, black, or both (no computer).
+data Side deriving (Eq, Show) { PlayWhite; PlayBlack; PlayBoth; }
+
+-- How a game starts: the position, the side the user plays and the depth
+-- of the computer's search.
+data Start { MkStart Position Side Int; }
+
+fn startFrom(x0 : Start) -> Position {
+  match x0 {
+    MkStart pos _ _ => pos;
+  }
+}
+
+fn startSide(x0 : Start) -> Side {
+  match x0 {
+    MkStart _ sd _ => sd;
+  }
+}
+
+fn startDepth(x0 : Start) -> Int {
+  match x0 {
+    MkStart _ _ d => d;
+  }
+}
+
+-- The depth of the computer's search when none is given.
+fn defaultDepth() -> Int { 2 }
+
+-- The selection: none; a square selected; a piece held (its square,
+-- whether that square was selected before the press, and the pressed
+-- point less the piece's corner); a promotion being chosen (from, to).
+data Choice deriving (Eq, Show) { Idle; Selected Int; Held Int Bool Int Int; Choosing Int Int; }
+
+-- The stage: before the first update; the user's turn; the computer's
+-- search (with the generation it started in); the game ended.
+data Stage { Starting; Waiting; Thinking Int Search; Over; }
+
+-- What an update did: a move of the user, a move of the computer with
+-- the frames its search took, a refusal, the end of the game, a new game.
+data Report deriving (Eq, Show) {
+  Played Int;
+  Answered Int Int;
+  Said String;
+  Ended String;
+  Restarted;
+}
+
+-- The course of the game: the position, the last move (-1 for none), the
+-- generation (one more at each move and each new game) and the moves
+-- played in this game.
+data Course { MkCourse Position Int Int Int; }
+
+-- The start, the course, the stage, the selection, the pointer while a
+-- piece is held, the reason of the last refusal ("" when none) and the
+-- reports of the last update.
+data Play { MkPlay Start Course Stage Choice (Maybe (Int, Int)) String (List Report); }
+
+-- A game before its first update.
+fn newPlay(st : Start) -> Play {
+  MkPlay st (MkCourse (startFrom st) (0 - 1) 0 0) Starting Idle Nothing "" Nil
+}
+
+fn playStart(x0 : Play) -> Start {
+  match x0 {
+    MkPlay st _ _ _ _ _ _ => st;
+  }
+}
+
+fn playCourse(x0 : Play) -> Course {
+  match x0 {
+    MkPlay _ c _ _ _ _ _ => c;
+  }
+}
+
+fn playStage(x0 : Play) -> Stage {
+  match x0 {
+    MkPlay _ _ sg _ _ _ _ => sg;
+  }
+}
+
+fn playChoice(x0 : Play) -> Choice {
+  match x0 {
+    MkPlay _ _ _ ch _ _ _ => ch;
+  }
+}
+
+fn playPointer(x0 : Play) -> Maybe (Int, Int) {
+  match x0 {
+    MkPlay _ _ _ _ pt _ _ => pt;
+  }
+}
+
+fn playReason(x0 : Play) -> String {
+  match x0 {
+    MkPlay _ _ _ _ _ why _ => why;
+  }
+}
+
+-- What the last update did, in order.
+fn playReports(x0 : Play) -> List Report {
+  match x0 {
+    MkPlay _ _ _ _ _ _ rs => rs;
+  }
+}
+
+fn playPosition(p : Play) -> Position {
+  match playCourse p {
+    MkCourse pos _ _ _ => pos;
+  }
+}
+
+fn playLast(p : Play) -> Int {
+  match playCourse p {
+    MkCourse _ m _ _ => m;
+  }
+}
+
+fn playGeneration(p : Play) -> Int {
+  match playCourse p {
+    MkCourse _ _ g _ => g;
+  }
+}
+
+-- The moves played in this game, by both sides.
+fn playMoves(p : Play) -> Int {
+  match playCourse p {
+    MkCourse _ _ _ n => n;
+  }
+}
+
+-- Whether the computer is searching.
+fn thinking(p : Play) -> Bool {
+  match playStage p {
+    Thinking _ _ => True;
+    _ => False;
+  }
+}
+
+-- The colour below: black for the black player, else white.
+fn facingOf(sd : Side) -> Facing {
+  match sd {
+    PlayBlack => BlackBelow;
+    _ => WhiteBelow;
+  }
+}
+
+fn playFacing(p : Play) -> Facing { facingOf (startSide (playStart p)) }
+
+-- The computer's colour (0 white, 1 black), -1 when the user plays both.
+fn computerColour(sd : Side) -> Int {
+  match sd {
+    PlayWhite => 1;
+    PlayBlack => 0;
+    PlayBoth => 0 - 1;
+  }
+}
+
+private fn withCourse(c : Course, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st _ sg ch pt why rs => MkPlay st c sg ch pt why rs;
+  }
+}
+
+private fn withStage(sg : Stage, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st c _ ch pt why rs => MkPlay st c sg ch pt why rs;
+  }
+}
+
+private fn withChoice(ch : Choice, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st c sg _ pt why rs => MkPlay st c sg ch pt why rs;
+  }
+}
+
+private fn withPointer(pt : Maybe (Int, Int), x1 : Play) -> Play {
+  match x1 {
+    MkPlay st c sg ch _ why rs => MkPlay st c sg ch pt why rs;
+  }
+}
+
+private fn withReason(why : String, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st c sg ch pt _ rs => MkPlay st c sg ch pt why rs;
+  }
+}
+
+private fn withReports(rs : List Report, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st c sg ch pt why _ => MkPlay st c sg ch pt why rs;
+  }
+}
+
+-- The play with one more report.
+private fn report(r : Report, p : Play) -> Play {
+  withReports (append (playReports p) (r :: Nil)) p
+}
+
+-- A refusal: the reason on the status line, and its report.
+private fn say(why : String, p : Play) -> Play { report (Said why) (withReason why p) }
+
+-- ---- the texts ----
+
+fn sideName(colour : Int) -> String { if (colour == 0) { "White" } else { "Black" } }
+
+-- The text of an ended game (`gameStatus` 1, 2 or 3), as the text game
+-- writes it.
+fn endText(pos : Position, status : Int) -> String {
+  if (status == 1) {
+    "Checkmate. " ++ sideName (1 - sideOf pos) ++ " wins."
+  } else if (status == 2) {
+    "Stalemate. The game is drawn."
+  } else {
+    "Draw by the fifty-move rule."
+  }
+}
+
+fn turnText(colour : Int) -> String { "It is " ++ sideName colour ++ "'s turn." }
+
+fn thinkingText(colour : Int, progress : (Int, Int)) -> String {
+  match progress {
+    (d, n) => sideName colour ++ " is thinking: " ++ showInt d ++ " of " ++ showInt n ++ ".";
+  }
+}
+
+fn toMoveText(pos : Position) -> String {
+  let check = if (inCheck pos) { "Check. " } else { "" };
+  check ++ sideName (sideOf pos) ++ " to move."
+}
+
+-- The text of the status line when no move was refused: the end of the
+-- game, the chooser, the computer's search, or the side to move.
+fn statusText(p : Play) -> String {
+  let pos = playPosition p;
+  match playStage p {
+    Over => endText pos (gameStatus pos);
+    Thinking _ s => thinkingText (sideOf pos) (searchProgress s);
+    _ => match playChoice p {
+      Choosing _ _ => "Choose a piece.";
+      _ => toMoveText pos;
+    };
+  }
+}
+
+-- ---- the moves ----
+
+-- The squares that the piece on `s` can move to (a promotion's four
+-- moves give one square).
+fn targetsOf(pos : Position, s : Int) -> List Int {
+  map moveTo (filter (\m => moveFrom m == s) (legalMoves pos))
+}
+
+fn hasSquare(sq : Int, sqs : List Int) -> Bool {
+  match sqs {
+    Nil => False;
+    x :: rest => x == sq || hasSquare sq rest;
+  }
+}
+
+-- Whether the moves from `s` to `t` are promotions.
+fn promotes(pos : Position, s : Int, t : Int) -> Bool {
+  let ms = filter (\m => moveFrom m == s && moveTo m == t) (legalMoves pos);
+  length (filter (\m => movePromo m > 0) ms) > 0
+}
+
+-- The stage of the position as it is: the end of the game (reported),
+-- the computer's search when it is the computer's turn, else the user's
+-- turn. What starts a game, a new game, a move and a dropped search.
+fn settled(p : Play) -> Play {
+  let pos = playPosition p;
+  let status = gameStatus pos;
+  let st = playStart p;
+  if (status /= 0) {
+    report (Ended (endText pos status)) (withStage Over p)
+  } else if (sideOf pos == computerColour (startSide st)) {
+    withStage (Thinking (playGeneration p) (startSearch pos (startDepth st))) p
+  } else {
+    withStage Waiting p
+  }
+}
+
+-- The course after move `m`: the move is the last, the generation and
+-- the count one more; the selection goes.
+private fn moved(m : Int, p : Play) -> Play {
+  match playCourse p {
+    MkCourse pos _ g n => {
+      let course = MkCourse (makeMove pos m) m (g + 1) (n + 1);
+      withChoice Idle (withCourse course p)
+    };
+  }
+}
+
+-- The user's move, then the stage after it.
+fn userMove(m : Int, p : Play) -> Play { settled (report (Played m) (moved m p)) }
+
+-- A new game: the start's position, no selection, no last move, no
+-- reason and no move played, the next generation; the search is dropped.
+fn restarted(p : Play) -> Play {
+  let st = playStart p;
+  let course = MkCourse (startFrom st) (0 - 1) (playGeneration p + 1) 0;
+  settled (report Restarted (MkPlay st course Waiting Idle Nothing "" (playReports p)))
+}
+
+-- The move from `s` to `t`, or the chooser when it is a promotion.
+private fn playTo(s : Int, t : Int, p : Play) -> Play {
+  if (promotes (playPosition p) s t) {
+    withChoice (Choosing s t) p
+  } else {
+    userMove (mkMove s t 0) p
+  }
+}
+
+-- ---- the computer ----
+
+-- One frame of the search: `rootsPerFrame` root moves. At its end the
+-- move is played if the search is of this generation and of this
+-- position; else it is dropped and the stage is found again.
+fn think(p : Play) -> Play {
+  match playStage p {
+    Thinking g s => {
+      let next = stepSearch rootsPerFrame s;
+      if (searchDone next) { answer g next p } else { withStage (Thinking g next) p }
+    };
+    _ => p;
+  }
+}
+
+private fn answer(g : Int, s : Search, p : Play) -> Play {
+  let m = searchMove s;
+  let same = g == playGeneration p && toFen (searchPosition s) == toFen (playPosition p);
+  if (same && m >= 0) {
+    let frames = (fst (searchProgress s) + rootsPerFrame - 1) / rootsPerFrame;
+    settled (report (Answered m frames) (withReason "" (moved m p)))
+  } else {
+    settled p
+  }
+}
+
+-- ---- the input ----
+
+-- A press: the reason goes first. The button starts a new game in any
+-- stage; the rest depends on the stage.
+fn pressAt(pt : Maybe (Int, Int), p0 : Play) -> Play {
+  let p = withReason "" p0;
+  if (onButtonAt pt) {
+    restarted p
+  } else {
+    match playStage p {
+      Waiting => waitingPress pt p;
+      Thinking _ _ => say "The computer is thinking." p;
+      Over => say "The game is over." p;
+      Starting => p;
+    }
+  }
+}
+
+-- A press on the user's turn: in the chooser it promotes, anywhere else
+-- it closes the chooser; off the board it clears the selection.
+private fn waitingPress(pt : Maybe (Int, Int), p : Play) -> Play {
+  match (playChoice p, pt) {
+    (Choosing s t, Just (x, y)) => match chooserKindAt (playFacing p) t x y {
+      Just kind => userMove (mkMove s t kind) p;
+      Nothing => withChoice Idle p;
+    };
+    (_, Just (x, y)) => match squareAt (playFacing p) x y {
+      Just q => squarePress q x y p;
+      Nothing => withChoice Idle p;
+    };
+    (_, Nothing) => withChoice Idle p;
+  }
+}
+
+-- The square selected, or -1.
+fn selectedSquare(ch : Choice) -> Int {
+  match ch {
+    Selected s => s;
+    _ => 0 - 1;
+  }
+}
+
+-- A press at `(x, y)` on square `q`, in the order of §12.1.2: a target
+-- of the selected piece moves it; a piece of the side to move is held
+-- (or refused when it has no move); another square is refused when a
+-- piece is selected; an empty square does nothing; a piece of the other
+-- side is refused.
+private fn squarePress(q : Int, x : Int, y : Int, p : Play) -> Play {
+  let pos = playPosition p;
+  let piece = boardOf pos ! q;
+  let sel = selectedSquare (playChoice p);
+  if (sel >= 0 && hasSquare q (targetsOf pos sel)) {
+    playTo sel q p
+  } else if (piece /= 0 && pieceColor piece == sideOf pos) {
+    hold q (sel == q) x y p
+  } else if (sel >= 0) {
+    say "That move is not legal." (withChoice Idle p)
+  } else if (piece == 0) {
+    p
+  } else {
+    say (turnText (sideOf pos)) p
+  }
+}
+
+-- Holds the piece on `q`, pressed at `(x, y)`, if it has a move.
+private fn hold(q : Int, wasSel : Bool, x : Int, y : Int, p : Play) -> Play {
+  match (targetsOf (playPosition p) q, squareCorner (playFacing p) q) {
+    (Nil, _) => say "That piece cannot move." (withChoice Idle p);
+    (_, (l, t)) => {
+      let held = Held q wasSel (x - l - pieceInset) (y - t - pieceInset);
+      withPointer (Just (x, y)) (withChoice held p)
+    };
+  }
+}
+
+-- A release: it ends a hold. On the held piece's square it selects the
+-- piece, or unselects it when it was selected before the press; on a
+-- target it moves; on another square it is refused; off the board the
+-- piece goes back and stays selected. Without a hold it does nothing.
+fn releaseAt(pt : Maybe (Int, Int), p : Play) -> Play {
+  match playChoice p {
+    Held q wasSel _ _ => match squareAtPoint (playFacing p) pt {
+      Just t => dropOn q wasSel t p;
+      Nothing => withChoice (Selected q) p;
+    };
+    _ => p;
+  }
+}
+
+private fn dropOn(q : Int, wasSel : Bool, t : Int, p : Play) -> Play {
+  if (t == q && wasSel) {
+    withChoice Idle p
+  } else if (t == q) {
+    withChoice (Selected q) p
+  } else if (hasSquare t (targetsOf (playPosition p) q)) {
+    playTo q t p
+  } else {
+    say "That move is not legal." (withChoice Idle p)
+  }
+}
+
+-- A cancel (the focus lost): a hold ends and the selection goes, without
+-- a word. The chooser stays.
+fn cancelled(p : Play) -> Play {
+  match playChoice p {
+    Held _ _ _ _ => withChoice Idle p;
+    _ => p;
+  }
+}
+
+-- The pointer while a piece is held.
+fn pointAt(pt : Maybe (Int, Int), p : Play) -> Play {
+  match (playChoice p, pt) {
+    (Held _ _ _ _, Just _) => withPointer pt p;
+    (_, _) => p;
+  }
+}
+
+private fn edge(p : Play, e : In.Edge) -> Play {
+  match e {
+    In.Press pt => pressAt pt p;
+    In.Release pt => releaseAt pt p;
+    In.Cancel => cancelled p;
+  }
+}
+
+-- One frame: the first update settles the start (a search that starts
+-- there is stepped in it); then the changes of the button in order, then
+-- the pointer; then one step of the search, unless this update made a
+-- move or a new game (the search that starts then is first stepped in the
+-- next frame, so that the frame shows the move at once). No cues.
+fn update(i : In.Input, p : Play) -> (Play, List D.Cue) {
+  let fresh = withReports Nil p;
+  let begun = match playStage fresh {
+    Starting => settled fresh;
+    _ => fresh;
+  };
+  let pressed = foldl edge begun (In.edges i);
+  let pointed = pointAt (In.pointer i) pressed;
+  let same = playGeneration pointed == playGeneration begun;
+  let next = if (same) { think pointed } else { pointed };
+  (next, Nil)
+}
+
+fn resolution() -> Sc.Resolution { Sc.resolution screenWidth screenHeight }
+
+-- The game of a start (the seed is not used).
+fn chessGame(st : Start) -> D.Def Play { D.game resolution (\_ => newPlay st) update view }
+
+-- ---- the view ----
+
+-- What the squares show: the facing, the board, the square selected or
+-- held from (-1 for none), the square whose piece is held (-1), the two
+-- squares of the last move (-1), the square of a king in check (-1) and
+-- the targets of the piece selected or held.
+data Look { MkLook Facing (UArray Int) Int Int Int Int Int (List Int); }
+
+private fn heldSquare(ch : Choice) -> Int {
+  match ch {
+    Held q _ _ _ => q;
+    _ => 0 - 1;
+  }
+}
+
+-- The square whose piece is selected or held, or -1.
+private fn activeSquare(ch : Choice) -> Int {
+  match ch {
+    Selected s => s;
+    Held q _ _ _ => q;
+    _ => 0 - 1;
+  }
+}
+
+fn lookOf(p : Play) -> Look {
+  let pos = playPosition p;
+  let b = boardOf pos;
+  let last = playLast p;
+  let from = activeSquare (playChoice p);
+  let lastFrom = if (last >= 0) { moveFrom last } else { 0 - 1 };
+  let lastTo = if (last >= 0) { moveTo last } else { 0 - 1 };
+  let king = if (inCheck pos) { findPiece b (makePiece (sideOf pos) 6) 0 } else { 0 - 1 };
+  let targets = if (from >= 0) { targetsOf pos from } else { Nil };
+  MkLook (playFacing p) b from (heldSquare (playChoice p)) lastFrom lastTo king targets
+}
+
+-- The picture of square `sq`: selected (also the square a piece is held
+-- from), else the king in check, else the last move, else its colour
+-- (light when its file and rank add up to an odd number).
+fn squarePicture(lk : Look, sq : Int) -> Int {
+  match lk {
+    MkLook _ _ sel _ lf lt king _ => if (sq == sel) {
+      selectedPicture
+    } else if (sq == king) {
+      checkPicture
+    } else if (sq == lf || sq == lt) {
+      lastPicture
+    } else if ((sq % 8 + sq / 8) % 2 == 1) {
+      lightPicture
+    } else {
+      darkPicture
+    };
+  }
+}
+
+fn squareDraw(lk : Look, sq : Int) -> Sc.Draw {
+  match lk {
+    MkLook fc _ _ _ _ _ _ _ => match squareCorner fc sq {
+      (x, y) => Sc.draw (squarePicture lk sq) x y;
+    };
+  }
+}
+
+-- The piece on `sq` 2 pixels in, but not the piece held.
+fn pieceDraws(lk : Look, sq : Int) -> List Sc.Draw {
+  match lk {
+    MkLook fc b _ held _ _ _ _ => {
+      let piece = b ! sq;
+      if (piece == 0 || sq == held) { Nil } else { pieceAt fc sq piece }
+    };
+  }
+}
+
+private fn pieceAt(fc : Facing, sq : Int, piece : Int) -> List Sc.Draw {
+  match squareCorner fc sq {
+    (x, y) => Sc.draw (piecePicture piece) (x + pieceInset) (y + pieceInset) :: Nil;
+  }
+}
+
+-- The mark of a target: the dot on an empty square (9 pixels in), the
+-- corners on a square with a piece.
+fn targetDraws(lk : Look, sq : Int) -> List Sc.Draw {
+  match lk {
+    MkLook fc b _ _ _ _ _ targets => if (hasSquare sq targets) {
+      markAt fc sq (b ! sq == 0)
+    } else {
+      Nil
+    };
+  }
+}
+
+private fn markAt(fc : Facing, sq : Int, empty : Bool) -> List Sc.Draw {
+  match squareCorner fc sq {
+    (x, y) => if (empty) {
+      Sc.draw dotPicture (x + dotInset) (y + dotInset) :: Nil
+    } else {
+      Sc.draw cornersPicture x y :: Nil
+    };
+  }
+}
+
+-- The ranks from the top, then the files from the left, in the labels'
+-- colour.
+fn labelDraws(fc : Facing) -> List Sc.Draw {
+  let ranks = concatMap (rankDraws fc) (range 0 7);
+  let files = concatMap (fileDraws fc) (range 0 7);
+  map (Sc.tinted labelColour) (append ranks files)
+}
+
+private fn rankDraws(fc : Facing, w : Int) -> List Sc.Draw {
+  Font.text glyphFirst rankLabelX (rankLabelY w) (rankLabel fc w)
+}
+
+private fn fileDraws(fc : Facing, c : Int) -> List Sc.Draw {
+  Font.text glyphFirst (fileLabelX c) fileLabelY (fileLabel fc c)
+}
+
+-- The reason of a refusal in its colour, else the status in white.
+fn statusDraws(p : Play) -> List Sc.Draw {
+  let why = playReason p;
+  if (why == "") {
+    Font.text glyphFirst statusX statusY (statusText p)
+  } else {
+    map (Sc.tinted reasonColour) (Font.text glyphFirst statusX statusY why)
+  }
+}
+
+fn buttonDraws() -> List Sc.Draw {
+  Sc.draw buttonPicture buttonX buttonY :: Font.text glyphFirst buttonTextX buttonTextY "New"
+}
+
+-- The chooser of a promotion, then its four pieces from its top, in the
+-- colour that promotes.
+fn chooserDraws(p : Play) -> List Sc.Draw {
+  match playChoice p {
+    Choosing _ t => {
+      let fc = playFacing p;
+      let left = chooserLeft fc t;
+      let top = chooserTop fc t;
+      let colour = sideOf (playPosition p);
+      Sc.draw chooserPicture left top :: cells colour (left + 2) (top + 2) (chooserKinds fc t)
+    };
+    _ => Nil;
+  }
+}
+
+-- The pieces of the kinds, of colour `colour`, from `(x, y)` down by 24.
+private fn cells(colour : Int, x : Int, y : Int, kinds : List Int) -> List Sc.Draw {
+  match kinds {
+    Nil => Nil;
+    k :: rest => Sc.draw (piecePicture (makePiece colour k)) x y :: cells colour x (y + 24) rest;
+  }
+}
+
+-- The banner and the text of an ended game, centred on x = 160.
+fn bannerDraws(p : Play) -> List Sc.Draw {
+  match playStage p {
+    Over => {
+      let pos = playPosition p;
+      let said = endText pos (gameStatus pos);
+      let x = bannerTextX (strLength said);
+      Sc.draw bannerPicture bannerX bannerY :: Font.text glyphFirst x bannerTextY said
+    };
+    _ => Nil;
+  }
+}
+
+-- The piece held, its corner at the pointer less the offset.
+fn heldDraws(p : Play) -> List Sc.Draw {
+  match (playChoice p, playPointer p) {
+    (Held q _ dx dy, Just (x, y)) => {
+      let piece = boardOf (playPosition p) ! q;
+      Sc.draw (piecePicture piece) (x - dx) (y - dy) :: Nil
+    };
+    (_, _) => Nil;
+  }
+}
+
+-- The board (§12.1.2), in this order: the table, the 64 squares, the
+-- pieces, the marks of the targets, the labels, the status line, the
+-- button, the chooser, the banner and the piece held on top. The squares
+-- go by screen rows from the top, each from the left.
+fn view(p : Play) -> Sc.Scene {
+  let lk = lookOf p;
+  let order = screenSquares (playFacing p);
+  Sc.MkScene
+    (concat [
+      Sc.draw tablePicture 0 0 :: Nil,
+      map (squareDraw lk) order,
+      concatMap (pieceDraws lk) order,
+      concatMap (targetDraws lk) order,
+      labelDraws (playFacing p),
+      statusDraws p,
+      buttonDraws,
+      chooserDraws p,
+      bannerDraws p,
+      heldDraws p
+    ])
+}
+
+tests {
+  -- Every expected draw below is worked out from the numbers of
+  -- 22-games-2d.md §12.1.2. With white below, square (f, r) has its corner
+  -- at (64 + 24 f, 8 + 24 (7 - r)) and its centre at (76 + 24 f,
+  -- 188 - 24 r); the draws are the table (0), the squares by screen rows
+  -- (1 to 64), the pieces, the marks, the 16 labels, the status line, the
+  -- button, the chooser, the banner and the piece held. A glyph is its
+  -- character's code less 32.
+  fn positionOf(fen : String) -> Position {
+    match parseFen fen {
+      Just pos => pos;
+      Nothing => panic "the FEN does not parse";
+    }
+  }
+
+  fn afterE4() -> String { "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1" }
+
+  fn promotion() -> String { "8/P1P5/4k3/8/3K4/8/5p1p/8 w - - 0 1" }
+
+  -- A game as its first update leaves it without input.
+  fn begin(sd : Side, depth : Int, pos : Position) -> Play {
+    settled (newPlay (MkStart pos sd depth))
+  }
+
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn label(n : Int, x : Int, y : Int) -> Sc.Draw {
+    Sc.tinted (I.rgba 200 200 184 255) (Sc.draw n x y)
+  }
+
+  -- White glyphs `ns` from `x` by 8 at `y`.
+  fn glyphRow(x : Int, y : Int, ns : List Int) -> List Sc.Draw {
+    match ns {
+      Nil => Nil;
+      n :: rest => pic n x y :: glyphRow (x + 8) y rest;
+    }
+  }
+
+  fn drawsOf(p : Play) -> List Sc.Draw { Sc.sceneDraws (view p) }
+
+  fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+    }
+  }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  fn lastN[implicit a : Type](n : Int, xs : List a) -> List a {
+    reverse (firstN n (reverse xs))
+  }
+
+  fn copies[implicit a : Type](n : Int, x : a) -> List a {
+    if (n <= 0) { Nil } else { x :: copies (n - 1) x }
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstN 1 (afterN n ds) }
+
+  fn pictureOf(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw n _ _ _ _ _ => n;
+    }
+  }
+
+  fn count(n : Int, ds : List Sc.Draw) -> Int { length (filter (\d => pictureOf d == n) ds) }
+
+  fn hasDraw(d : Sc.Draw, ds : List Sc.Draw) -> Bool { length (filter (\e => e == d) ds) > 0 }
+
+  -- A press and a release at one point, and a drag from one to another.
+  fn click(x : Int, y : Int, p : Play) -> Play {
+    releaseAt (Just (x, y)) (pressAt (Just (x, y)) p)
+  }
+
+  fn dragTo(x1 : Int, y1 : Int, x2 : Int, y2 : Int, p : Play) -> Play {
+    releaseAt (Just (x2, y2)) (pressAt (Just (x1, y1)) p)
+  }
+
+  -- The progress of the search, or (-1, -1) when there is none.
+  fn progressOf(p : Play) -> (Int, Int) {
+    match playStage p {
+      Thinking _ s => searchProgress s;
+      _ => (0 - 1, 0 - 1);
+    }
+  }
+
+  fn isWaiting(p : Play) -> Bool {
+    match playStage p {
+      Waiting => True;
+      _ => False;
+    }
+  }
+
+  fn isOver(p : Play) -> Bool {
+    match playStage p {
+      Over => True;
+      _ => False;
+    }
+  }
+
+  -- The window of the headless game: 320 x 240 at scale 1, so a window
+  -- pixel is a logical pixel.
+  fn screen() -> Sc.Viewport { Sc.viewport resolution 320 240 }
+
+  fn down(x : Float, y : Float) -> G.Event { G.MouseDown G.buttonLeft x y }
+
+  fn up(x : Float, y : Float) -> G.Event { G.MouseUp G.buttonLeft x y }
+
+  fn framesOf(st : Start, script : List (List G.Event)) -> List (R.Framed Play) {
+    T.runFrames (chessGame st) screen script (newPlay st)
+  }
+
+  fn statesOf(fs : List (R.Framed Play)) -> List Play { map R.framedState fs }
+
+  fn reportsOf(fs : List (R.Framed Play)) -> List (List Report) {
+    map (\f => playReports (R.framedState f)) fs
+  }
+
+  -- ---- 1 to 4: the start ----
+
+  -- `8` to `1` at (52, 16 + 24 w), `a` to `h` at (72 + 24 c, 204).
+  fn whiteLabels() -> List Sc.Draw {
+    [
+      label 24 52 16,
+      label 23 52 40,
+      label 22 52 64,
+      label 21 52 88,
+      label 20 52 112,
+      label 19 52 136,
+      label 18 52 160,
+      label 17 52 184,
+      label 65 72 204,
+      label 66 96 204,
+      label 67 120 204,
+      label 68 144 204,
+      label 69 168 204,
+      label 70 192 204,
+      label 71 216 204,
+      label 72 240 204
+    ]
+  }
+
+  -- Black below: `1` to `8` from the top, `h` to `a` from the left.
+  fn blackLabels() -> List Sc.Draw {
+    [
+      label 17 52 16,
+      label 18 52 40,
+      label 19 52 64,
+      label 20 52 88,
+      label 21 52 112,
+      label 22 52 136,
+      label 23 52 160,
+      label 24 52 184,
+      label 72 72 204,
+      label 71 96 204,
+      label 70 120 204,
+      label 69 144 204,
+      label 68 168 204,
+      label 67 192 204,
+      label 66 216 204,
+      label 65 240 204
+    ]
+  }
+
+  -- `White to move.` at (4, 224), then the button and `New` at (276, 12).
+  fn startTail() -> List Sc.Draw {
+    let status = glyphRow 4 224 [55, 72, 73, 84, 69, 0, 84, 79, 0, 77, 79, 86, 69, 14];
+    concat [whiteLabels, status, pic 116 264 8 :: glyphRow 276 12 [46, 69, 87]]
+  }
+
+  test "1. the start, white below: 131 draws in the order of the rules" do {
+    -- The table, 64 squares, 32 pieces, 8 + 8 labels, 14 glyphs of the
+    -- status line, the button and 3 glyphs. a8 (f + r = 7, odd) is light,
+    -- b8 dark; the first piece is the black rook on a8, the last the white
+    -- rook on h1 at (232 + 2, 176 + 2).
+    let ds = drawsOf (begin PlayWhite 2 startPosition);
+    assertEqInt (length ds) 131;
+    assert (firstN 3 ds == [pic 117 0 0, pic 95 64 8, pic 96 88 8]) "the table, a8 and b8";
+    assert (drawAt 65 ds == [pic 111 66 10]) "the first piece";
+    assert (drawAt 96 ds == [pic 105 234 178]) "the last piece";
+    assert (afterN 97 ds == startTail) "the labels, the status line and the button"
+  }
+
+  test "2. e2 pressed and released: selected, with dots on its targets" do {
+    -- e2 is screen row 6, column 4: draw 1 + 52, at (160, 152). Its
+    -- targets e3 (row 5) and e4 (row 4) are empty: dots at the corners
+    -- (160, 128) and (160, 104) plus 9, right after the 32 pieces. (Their
+    -- order is not checked: §12.1.2 says "in the order of the squares".)
+    let p = click 172 164 (begin PlayWhite 2 startPosition);
+    let ds = drawsOf p;
+    let dots = firstN 2 (afterN 97 ds);
+    assert (playChoice p == Selected 12) "e2 selected";
+    assertEqInt (length ds) 133;
+    assert (drawAt 53 ds == [pic 97 160 152]) "e2's square";
+    assert (hasDraw (pic 100 169 137) dots && hasDraw (pic 100 169 113) dots) "the dots";
+    assertEqInt (count 101 ds) 0
+  }
+
+  test "3. e2 held and moved to (180, 100): the pawn at the pointer, on top" do {
+    -- Pressed at (172, 164), 10 and 10 from the pawn's corner (162, 154):
+    -- with the pointer at (180, 100) the pawn's corner is (170, 90). Not
+    -- drawn on e2, whose square shows the selection.
+    let pressed = pressAt (Just (172, 164)) (begin PlayWhite 2 startPosition);
+    let p = pointAt (Just (180, 100)) pressed;
+    let ds = drawsOf p;
+    assert (playChoice p == Held 12 False 10 10) "held";
+    assertEqInt (length ds) 133;
+    assert (drawAt 53 ds == [pic 97 160 152]) "e2's square";
+    assert (not (hasDraw (pic 102 162 154) ds)) "no pawn on e2";
+    assertEqInt (count 102 ds) 8;
+    assert (lastN 1 ds == [pic 102 170 90]) "the pawn held"
+  }
+
+  test "4. the start, black below: h1 at the top left, a1 at (232, 8)" do {
+    -- (64 + 24 (7 - f), 8 + 24 r): h1 (f + r = 7, light) is draw 1, a1
+    -- draw 8, h8 (dark) draw 1 + 56 at (64, 176). The first piece is the
+    -- white rook on h1. The computer (white) is to move: the status line
+    -- is `White is thinking: 0 of 20.` (27 glyphs).
+    let ds = drawsOf (begin PlayBlack 2 startPosition);
+    assertEqInt (length ds) 144;
+    assert (drawAt 1 ds == [pic 95 64 8]) "h1";
+    assert (drawAt 8 ds == [pic 96 232 8]) "a1";
+    assert (drawAt 57 ds == [pic 96 64 176]) "h8";
+    assert (drawAt 65 ds == [pic 105 66 10]) "the rook on h1";
+    assert (firstN 16 (afterN 97 ds) == blackLabels) "the labels"
+  }
+
+  test "black below: the presses read the squares of the facing" do {
+    -- Black below, square (f, r) has its centre at (244 - 24 f, 20 + 24 r).
+    -- Frame 0 settles the start (black, the user, to move). Frame 1: a
+    -- press and a release on d2 (172, 44), a white pawn: the turn is
+    -- refused (read with white below, (172, 44) is e7, a black pawn, and
+    -- nothing would be said). Frame 2: a press on e7 (148, 164); frame 3:
+    -- the release on e5 (148, 116) plays e7e5. White (the computer) then
+    -- has 29 moves; its search starts in frame 3 and is not stepped there.
+    let st = MkStart (positionOf afterE4) PlayBlack 1;
+    let script = [Nil, [down 172.0 44.0, up 172.0 44.0], [down 148.0 164.0], [up 148.0 116.0]];
+    let fs = framesOf st script;
+    let want = [Nil, [Said "It is Black's turn."], Nil, [Played (mkMove 52 36 0)]];
+    assert (reportsOf fs == want) "the reports";
+    let ends = lastN 1 (statesOf fs);
+    let fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2";
+    assert (map (\p => toFen (playPosition p)) ends == [fen]) "the position";
+    assert (map progressOf ends == [(0, 29)]) "the search, not stepped";
+    -- e7 is screen row 6, column 3 (draw 1 + 51, at (136, 152)); e5 row 4,
+    -- column 3 (draw 1 + 35, at (136, 104)).
+    let ds = concatMap (\f => Sc.sceneDraws (R.framedScene f)) (lastN 1 fs);
+    assert (drawAt 52 ds == [pic 98 136 152]) "e7, a square of the last move";
+    assert (drawAt 36 ds == [pic 98 136 104]) "e5"
+  }
+
+  -- ---- 5 and 6: the chooser and the mate ----
+
+  test "5. the chooser: at the top for white, at the bottom for black" do {
+    -- a7 (76, 44) dragged to a8 (76, 20) opens the chooser at (64, 8): the
+    -- white queen, rook, bishop and knight 2 pixels into the rows 0 to 3.
+    -- The pawn stays on a7 (its corner (66, 34)) under it.
+    let p1 = dragTo 76 44 76 20 (begin PlayBoth 2 (positionOf promotion));
+    assert (playChoice p1 == Choosing 48 56) "choosing";
+    assertEq (statusText p1) "Choose a piece.";
+    let ds1 = drawsOf p1;
+    let white = [pic 114 64 8, pic 106 66 10, pic 105 66 34, pic 104 66 58, pic 103 66 82];
+    assert (lastN 5 ds1 == white) "the white chooser";
+    assert (hasDraw (pic 102 66 34) ds1) "the pawn on a7";
+    let choose = glyphRow 4 224 [35, 72, 79, 79, 83, 69, 0, 65, 0, 80, 73, 69, 67, 69, 14];
+    -- Six pieces: the status line is draw 1 + 64 + 6 + 16.
+    assert (firstN 15 (afterN 87 ds1) == choose) "Choose a piece.";
+    -- The queen's cell plays a7a8q. Then f2 (196, 164) dragged to f1
+    -- (196, 188), screen row 7 and column 5: the chooser at (184, 104),
+    -- the black knight, bishop, rook and queen from its top (the queen on
+    -- f1).
+    let p2 = pressAt (Just (76, 20)) p1;
+    assert (playReports p2 == [Played (mkMove 48 56 5)]) "a7a8q";
+    let p3 = dragTo 196 164 196 188 p2;
+    assert (playChoice p3 == Choosing 13 5) "choosing for black";
+    let frame = pic 114 184 104;
+    let black = [frame, pic 109 186 106, pic 110 186 130, pic 111 186 154, pic 112 186 178];
+    assert (lastN 5 (drawsOf p3) == black) "the black chooser"
+  }
+
+  test "6. the mate: the last move, the king in check and the banner" do {
+    -- f2f3 by a drag, e7e5 by two presses (e7 selected, then e5), g2g4,
+    -- then d8h4 mates. d8 is draw 1 + 3 at (136, 8), h4 draw 1 + 39 at
+    -- (232, 104), e1 (the king in check) draw 1 + 60 at (160, 176). The
+    -- banner at (40, 92) and `Checkmate. Black wins.` (22 glyphs) at
+    -- (160 - 88, 100) are the last draws; the status line says the same.
+    let p1 = dragTo 196 164 196 140 (begin PlayBoth 2 startPosition);
+    let p2 = pressAt (Just (172, 92)) (click 172 44 p1);
+    let p3 = dragTo 220 164 220 116 p2;
+    let p4 = dragTo 148 20 244 116 p3;
+    let moves = [mkMove 13 21 0, mkMove 52 36 0, mkMove 14 30 0, mkMove 59 31 0];
+    let text = "Checkmate. Black wins.";
+    assert (playReports p4 == append (map Played moves) [Ended text]) "the reports";
+    assert (isOver p4) "over";
+    assertEqInt (playMoves p4) 4;
+    let mated = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+    assertEq (toFen (playPosition p4)) mated;
+    let ds = drawsOf p4;
+    assertEqInt (length ds) 162;
+    assert (drawAt 4 ds == [pic 98 136 8]) "d8";
+    assert (drawAt 40 ds == [pic 98 232 104]) "h4";
+    assert (drawAt 61 ds == [pic 99 160 176]) "e1";
+    let checkmate = [35, 72, 69, 67, 75, 77, 65, 84, 69, 14];
+    let glyphs = append checkmate [0, 34, 76, 65, 67, 75, 0, 87, 73, 78, 83, 14];
+    assert (lastN 23 ds == pic 115 40 92 :: glyphRow 72 100 glyphs) "the banner";
+    assert (firstN 22 (afterN 113 ds) == glyphRow 4 224 glyphs) "the status line";
+    let p5 = click 100 100 p4;
+    assertEq (playReason p5) "The game is over."
+  }
+
+  -- ---- 7 and 8: the search ----
+
+  test "7. the search steps a root move a frame, and the status line counts" do {
+    -- Frame 1 plays e2e4 (a press on e2 and a release on e4); black's
+    -- search of 20 root moves starts and is first stepped in frame 2.
+    let st = MkStart startPosition PlayWhite 2;
+    let fs = framesOf st [Nil, [down 172.0 164.0, up 172.0 116.0], Nil, Nil, Nil];
+    assert (reportsOf fs == [Nil, [Played (mkMove 12 28 0)], Nil, Nil, Nil]) "the reports";
+    let progress = [(0 - 1, 0 - 1), (0, 20), (1, 20), (2, 20), (3, 20)];
+    assert (map progressOf (statesOf fs) == progress) "a root move a frame";
+    let ds = concatMap (\f => Sc.sceneDraws (R.framedScene f)) (lastN 1 fs);
+    let lead = [34, 76, 65, 67, 75, 0, 73, 83, 0];
+    let verb = [84, 72, 73, 78, 75, 73, 78, 71, 26, 0];
+    let thinkingRow = glyphRow 4 224 (concat [lead, verb, [19, 0, 79, 70, 0, 18, 16, 14]]);
+    assert (firstN 27 (afterN 113 ds) == thinkingRow) "Black is thinking: 3 of 20."
+  }
+
+  -- A search of the start position that its play does not match: of
+  -- generation 0 in a play of generation 1, or of another position.
+  fn staleSearch(g : Int, searched : Position) -> Play {
+    let st = MkStart startPosition PlayWhite 1;
+    let course = MkCourse startPosition (0 - 1) g 0;
+    MkPlay st course (Thinking 0 (startSearch searched 1)) Idle Nothing "" Nil
+  }
+
+  fn dropsIt(p : Play) -> Bool {
+    let fs = T.runFrames (chessGame (playStart p)) screen (copies 20 Nil) p;
+    let states = statesOf fs;
+    let quiet = concat (reportsOf fs) == Nil;
+    let still = map (\q => toFen (playPosition q)) (lastN 1 states) == [startText];
+    quiet && still && map isWaiting (lastN 2 states) == [False, True]
+  }
+
+  fn startText() -> String { "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
+
+  test "8. a search of an old generation or of another position is dropped" do {
+    -- 20 root moves: the 20th frame ends the search, plays nothing,
+    -- reports nothing, and the user (white) is to move.
+    assert (dropsIt (staleSearch 1 startPosition)) "an old generation";
+    assert (dropsIt (staleSearch 0 (positionOf afterE4))) "another position"
+  }
+
+  test "8. the button drops the search, and the new one starts again" do {
+    -- Black below; white (the computer) searches from frame 0, a root move
+    -- a frame. Frame 5 clicks the button (288, 16) after 5 steps: a new
+    -- game, its search started and not stepped. Frames 6 to 25 step it: in
+    -- frame 25 the computer plays b1c3 (`bestMove` at depth 1) after 20
+    -- frames.
+    let st = MkStart startPosition PlayBlack 1;
+    let button = [down 288.0 16.0, up 288.0 16.0];
+    let fs = framesOf st (append (copies 5 Nil) (button :: copies 20 Nil));
+    let b1c3 = mkMove 1 18 0;
+    let reports = concat [copies 5 Nil, [[Restarted]], copies 19 Nil, [[Answered b1c3 20]]];
+    assert (reportsOf fs == reports) "the reports";
+    let steps = \k => (k, 20);
+    let before = map steps (range 1 5);
+    let after = map steps (range 1 19);
+    let progress = concat [before, [(0, 20)], after, [(0 - 1, 0 - 1)]];
+    assert (map progressOf (statesOf fs) == progress) "the progress";
+    assertEqInt (bestMove startPosition 1) b1c3
+  }
+
+  -- ---- the refusals ----
+
+  test "the refusals and the selection, white below" do {
+    -- e7 (172, 44) is black's; d4 (148, 116) is empty; e1 (172, 188) has
+    -- no move; e5 (172, 92) and d7 (148, 44) are no targets of e2
+    -- (172, 164); d2 (148, 164) selects another piece; (20, 20) is off
+    -- the board; e2 released off the window goes back, still selected; e2
+    -- pressed again unselects; then e2e4 by two presses, and a press while
+    -- black thinks.
+    let p1 = click 148 116 (click 172 44 (begin PlayWhite 2 startPosition));
+    let p2 = click 172 92 (click 172 164 (click 172 188 p1));
+    let p3 = click 148 164 (click 172 164 (click 148 44 (click 172 164 p2)));
+    assert (playChoice p3 == Selected 11) "d2 selected";
+    let p4 = releaseAt Nothing (pressAt (Just (172, 164)) (click 20 20 p3));
+    assert (playChoice p4 == Selected 12) "e2 back and selected";
+    let p5 = click 172 164 p4;
+    assert (playChoice p5 == Idle) "e2 unselected";
+    let p6 = click 172 44 (pressAt (Just (172, 116)) (click 172 164 p5));
+    let turn = Said "It is White's turn.";
+    let cannot = Said "That piece cannot move.";
+    let illegal = Said "That move is not legal.";
+    let busy = Said "The computer is thinking.";
+    let want = [turn, cannot, illegal, illegal, Played (mkMove 12 28 0), busy];
+    assert (playReports p6 == want) "the reports";
+    assertEq (playReason p6) "The computer is thinking.";
+    assertEq (playReason (pressAt Nothing p6)) "The computer is thinking."
+  }
+}
