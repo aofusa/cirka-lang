@@ -76,7 +76,7 @@ main           ゲームごと・後端ごと               入出力 (小さい
 
 | モジュール | 中身 | 純粋か |
 |---|---|---|
-| `Game.Def` (新規) | ゲームの定義の記録: `init : シード -> 状態`、`update : 入力 -> 状態 -> (状態, 合図の列)` (1 刻み。その刻みで鳴らす音の合図も返す、§4.3)、`view : 状態 -> Scene`、刻みの決め方 `pacing` (`PerFrame` か `Fixed 設定`、§4.4) | 純粋 |
+| `Game.Def` (新規) | ゲームの定義の記録: `init : シード -> 状態`、`update : 入力 -> 状態 -> (状態, 合図の列)` (1 刻み。その刻みで鳴らす音の合図も返す、§4.3)、`view : 状態 -> Scene`。刻みの決め方 (§4.4) は `Def` に持たせず、`Game.Run` の入口の関数で選ぶ: `run`・`runWith` は `PerFrame`、`runFixed`・`runFixedWith` は `Fixed` (設定は `Game.Step.Config`、§12.2.1) | 純粋 |
 | `Game.Input` (新規) | 割り当て (動作 → キー・パッドのボタン・軸) と、事象の列から 1 刻みの入力の記録を作る関数。押した瞬間・押している間・離した瞬間を持つ。マウスの位置は論理の解像度に直したものを持つ | 純粋 |
 | `Game.Step` (新規) | 固定の刻みの計算 (§5) | 純粋 |
 | `Game.Scene` (新規) | 場面と、拡大・中央寄せ・場面からスプライトの列への変換 (§6) | 純粋 |
@@ -155,8 +155,8 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 **`Game.Def`** (純粋)
 
 - `data Cue { PlaySound Int; }`: 音の合図 (番号)。U1a の `Game.Run` は集めるだけで鳴らさない。U3 の `Game.Synth` が音を付ける。
-- `data Pacing { PerFrame; }`: U3 が `Fixed` を足す (§5)。
-- `data Def st` (非公開): 解像度・`init`・`update`・`view`・`pacing`。
+- `data Pacing { PerFrame; }`: `PerFrame` だけで、U3 も変えない。`Fixed` は `Def` の欄ではなく、`Game.Run` の入口の関数 `runFixed`・`runFixedWith`・`fixedFrame` を呼んで選ぶ (§12.2.1)。これらは `defPacing` を見ない。`Pacing` に `Fixed` を足すと `Def` の表現と `game` が変わり、`Game.Def` を取り込むすべてのプログラムの IR が変わるからである。
+- `data Def st` (非公開): 解像度・`init`・`update`・`view`・`pacing` (いつも `PerFrame`)。
 - `game : Resolution -> (Int -> st) -> (Input -> st -> (st, List Cue)) -> (st -> Scene) -> Def st`: `pacing` は `PerFrame`。
 - `defResolution : Def st -> Resolution`・`defInit : Def st -> Int -> st`・`defUpdate : Def st -> Input -> st -> (st, List Cue)`・`defView : Def st -> st -> Scene`・`defPacing : Def st -> Pacing`
 
