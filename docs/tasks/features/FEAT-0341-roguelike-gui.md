@@ -38,3 +38,17 @@
   - 目安: 普通の速さの実行機で、1 つの組は 1000 秒以下。超えそうになったら 3 つに増やす。
 - 2026-12-28 ゲームごとの時間 (レビューの決定。設計の単位 U4-d で決める): 画面なしの 1 ケースは valgrind の起動だけで約 100 秒かかる。U4 から、valgrind で動かす Vulkan のケースは 1 つのゲームで 6 つまでを目安にする。残りのケースは debug のリーク検査だけにし、`memcheck: skip` の理由を `.opts` に書く。まとめられる確かめは 1 つのケースにまとめる。シューティングの今のケースは変えない。
 
+### 単位の分け方 (2026-12-28、設計の単位 U4-d)
+
+設計は 22 §12.1.3 (ADR-412)。U4 は 4 つの単位に分け、この順に 1 つずつ行う (どれも約 100 ターン。ビルドの道は 1 本)。どの単位も `lib/cirkalang` の `.cirka` を変えないので、`cirkalang-rest` と IR の門の比べは要らない (レビューで `Game.Script` にキーの名前を足すと決めたら、その単位が `cirkalang-rest` と IR の門を通す)。
+
+| 単位 | 中身 | 閉じる作業内容 | 閉じる受け入れ条件 | CI |
+|---|---|---|---|---|
+| U4-s | `apps-gui` の組を 2 つに分ける (上の 2026-12-28 のメモ、レビューの決定のとおり): `tests/apps.rs` の `GUI_SHARDS`、`apps_gui_1`・`apps_gui_2`、`scripts/ci-plan.py` の `apps-gui-1`・`apps-gui-2`、組の名前を書いているところすべて | 1 | なし | `ci-shards: lint,unit,misc,apps,apps-gui-1,apps-gui-2` |
+| U4a | ライブラリ `dungeon-gui`: `DungeonGui.Art` (20 の絵の文字の行と帯、480 × 58 の絵の集まり)・`Look` (地図・視界・欄・ログの折り返し・持ち物・帯と、場面の単体の試験 7 つ)・`Controls` (割り当て・命令・斜めの切り替え・繰り返し・枠と、その試験)・`Play` (状態・記録・`Game.Def`・新しいゲームと、その試験)・`Args`。`dungeon/gui` を作るコミットで `GUI_SHARDS` に `("dungeon", 2)` と `REQUIRED_GUI` に `gui` を足す。絵が既存の作品に似ていないことのレビュー | 2 (ライブラリの部分)、3 | 2、4 (絵)、6 | `ci-shards: lint,unit,apps,apps-gui-1,apps-gui-2` |
+| U4b | 画面なしの app `dungeon-headless` (`Headless.Script`・`Report`・`Pixels`・`Reference`・`Main`)、ケース 15 本と `.opts` (valgrind の窓のケースは 6 つ)、`REQUIRED_GUI` に `gui/headless`。scratchpad のコアと GUI の Python のモデル (CUI の 20 のケースの出力を 1 バイトも違わずに再現することを先に確かめる) と `pixels.py` で期待を求める。`apps-gui-2` の時間を測り、1000 秒を超えたら 3 つ目の組を足す | 2 (残り)、4 | 1、3 | `ci-shards: lint,unit,misc,apps,apps-gui-1,apps-gui-2` (`misc` は §9.3 の静的な試験が新しい画面なしの app を見るため) |
+| U4c | 窓の app `dungeon-sdl`、`REQUIRED_GUI` に `gui/sdl`、Windows の一覧 (`build-win-tests.sh` の対 `dungeon_sdl:apps/games-core/dungeon/gui/sdl`、`GUI_GAMES`・`GUI_REQUIRED_DLLS`)、`tests/cross_build.rs` がローグライクの app を見つけること、`mac-gui-smoke.sh` の `dungeon_sdl`・`dungeon_reference` (名指ししたときだけ)、22 §12.1.3 を作ったとおりに直し、チケットを閉じる。最後に全体の実行を 1 回 | なし (5 は U4c の後) | 5、7 | `ci-shards: lint,unit,misc,apps,apps-gui-1,apps-gui-2` と `ci-cross: windows-tests,macos-runtime`、最後に全体の実行 |
+
+- 作業内容と受け入れ条件の番号は、上の一覧の順 (受け入れ条件の 1 がキーの台本、7 が `scripts/ci.sh`)。7 (CI が通る) は各単位で満たし、U4c で閉じる。4 (独自の名前と絵) は U4a で絵を、U4c で名前と全体を確かめる。
+- 作業内容の 5 (U4 の後の Mac の確認、22 §11) は、U4c が main に入った後に `dungeon_sdl`・`dungeon_reference` で行い (任意、AGENTS.md §4)、結論をこのメモに書く。窓の絵と参照の比較は Mac の外で行う。
+- 設計で決めきれなかったこと: 22 §12.1.3 の「レビューに回す点」の 13 項目 (画面の形、台本で押せないキー、斜めの切り替え、フレームで数える繰り返しと音なし、新しいゲームのシード、ログの 12 個の上限、1 タイルに 1 つ、`View` から写す語、窓の題名、valgrind の 6 つの数え方、時間の見積もり、Python のモデル)。コアに足りない関数はなく、コアは変えない。
