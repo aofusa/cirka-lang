@@ -31,7 +31,8 @@
 #             in Docker with the Linux cirka, clang and lld-link of the dev
 #             image's LLVM (ARG LLVM_VERSION of ./Dockerfile, passed as
 #             LLVM_VERSION; ADR-284), and the SDL3 samples tests-win/gui/
-#             (the .exe files with SDL3.dll beside them). scripts/win-run-tests.ps1
+#             (the .exe files with SDL3.dll beside them) and the solitaire,
+#             tests-win/gui/solitaire_sdl.exe (FEAT-0338). scripts/win-run-tests.ps1
 #             runs the first on the Windows host (15-gpu-and-remote.md §3.3)
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and

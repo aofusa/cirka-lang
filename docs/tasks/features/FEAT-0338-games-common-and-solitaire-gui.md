@@ -83,3 +83,10 @@
   - 数が変わるもの: apps のスイートの項目 (3 つのプロジェクトの `#fmt`・`#lint`・`#cases`、ライブラリと `headless` の `#test`、2 つの app の `#build`、6 つのケース)、ライブラリのモジュール (`Game.Shaders` で 1 つ増える)。
 - 2026-12-28: U1a の第 2 部 (b) のレビュー (Antigravity の代わりのセッション) の合格 (確認の実行 52243696232 が緑なら)。直しは 3 点: `tests/apps.rs` の説明の行の位置、22 §12.1.1 の入れ子の `repeat` の規則、このメモ。IR の門と全体の実行は、main と統合した頭で行い、その後に残りの 2 つの印を付ける。
 - 2026-12-28: U1a を main に入れた (5d7ab8f4。全体の実行 52250922219、IR の門 52250474641)。レビューで見つかった画面なしの窓の事象の走査 (フレームの数 × 事象の数) は、BUG-0335 として起票した (U2 の前に直す)。
+- 2026-12-28: U1b の第 1 部 (ベンチ・クロスの一覧・`errorText`)。担当はビルドも実行もしていない。チェックボックスは付けない (CI の後に付ける)。
+  - **スプライトの数のベンチ** (22 §8 の 9): `bench/sprites/main.cirka` (`ci-bench` で測る。apps のケースにしない理由は 22 §8 の 9)。2000 個の 120 フレームの後に 5000 個の 120 フレームを、`Gui.Headless` の空の台本で回し、場面からスプライトまで・`setSprites`・その合計の中央値・p99・最大 (マイクロ秒) を `Game.Stats` で求めて、標準エラーの `bench: ` の行に出す。標準出力は最後のフレームのスプライトのチェックサムの 2 行 (`bench/sprites/expect`)。値は規則から書いた Python のモデルで求めた (`2000: 507880425`、`5000: 1054909485`)。実行から写していない。
+  - `scripts/bench-compare.sh` に 3 つ足した: `bench/<name>/expect` (出力の完全な期待)、標準エラーの `bench: ` の行をログに写す、`bench/<name>/ir.skip` (callgrind を走らせない)。ほかの題材は変わらない。10 §6.4 に書いた。
+  - **使い方**: `ci-bench: <この題材を含むコミットの SHA>` と `ci-shards: none`。基準にこの題材がないと「no-base」で時間が出ない。時間はジョブのログ (`bench-compare.log`、成果物 `bench-compare`) の `bench:` の行を読む。値が出たら、22 §8 の 9 と FEAT-0342 に書き写す。
+  - **既知の費用 (測りに入れていない)**: 画面なしの後端は、残りの合図の列を毎フレーム走査する。空の台本なので、この測りには入らない。バグとして起票するのは親。
+  - **クロスの一覧**: `scripts/build-win-tests.sh` が `apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` にリンクし、`scripts/check-cross-artifacts.py --tests` が必須にして取り込みの表を静的に確かめる (`SDL3.dll`・`vulkan-1.dll`、`vulkan-1.dll` からはローダが輸出する関数だけ)。**Windows の窓は未確認** (取り込みの表だけ、22 §10)。`tests/cross_build.rs` の試験の固定の入力にも足した。macOS は、CI のクロスのジョブがプログラムをリンクしないので、`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で作り、名前を指したときだけ動かす (最初の Mac の確認で使う)。
+  - **`errorText`**: `Game.Run.errorText` に移した。2 つの `main` はこれを使う。期待の出力は変わらない。std の `Gui` には足していない。

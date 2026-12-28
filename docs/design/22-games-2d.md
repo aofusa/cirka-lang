@@ -171,6 +171,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `withMaxSprites : Int -> Setup -> Setup`: 上限 (1 以上)。超える場面は実行の誤り (`Vk (Invalid …)`、`Vulkan.setSprites` から)。
 - `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) まで回し、最後の状態を返す。
 - `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
+- `errorText : GuiError -> String`: 実行の誤りを 1 行の文字にする (構築子の名前と、持っているもの)。ゲームの `main` が印字に使う (ソリティアの 2 つの `main` が同じものを持っていたので、ここに移した。std の `Gui` には足さない: 足すと `Gui` を取り込む既存のプログラムの IR が変わる)。
 
 `Game.Run` の 1 回は次のとおり。
 
@@ -339,6 +340,12 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 7. **IR の門**: `lib/cirkalang/game/` が新しいので、5A の単位ごとの IR の比較で、これを使わない既存のプログラムの IR が変わらないことを確かめる。
 8. **apps のハーネス**: 画面なしの GUI のケース (`Gui.Headless` の台本で動かす) を書けるように、U1a でハーネスを広げる (`tests/apps.rs`、18 §1.2)。
 9. **スプライトの数のベンチ** (U1b): 画面なしで 2000 個と 5000 個のスプライトを、フレームごとの `setSprites` で描き、1 フレームあたりの CPU の時間を測る。弾幕 (FEAT-0342) の危険を先に測るためのもの。
+   - **置き場: `bench/sprites/main.cirka`、`ci-bench` で測る。** apps のケースにしない理由: apps のハーネスは標準出力と標準エラーの両方を期待のファイルと比べ (`.stderr` がなければ空であること)、通ったケースの出力は CI のログに出ない。時間の行を出す場所がなく、期待の出力に時間を入れることもできない。さらに apps の実行は debug のランタイムのリーク検査と valgrind の下で動くので、時間に意味がない。`ci-bench` は `-O2` とリリースのランタイムで作り、標準出力が決まっていれば時間を標準エラーに出せる。
+   - **何を測るか**: 窓 (320×240、倍率 1) の 1 つの `Gui.loop` を、`Gui.Headless` の空の台本 (入力の合図なし。後端が残りの合図の列を毎フレーム走査する既知の費用を測りに入れない) で回す。プログラム自身が 120 フレームで終わらせる。前半 120 フレームは 2000 個、後半 120 フレームは 5000 個。個数ごとに、毎フレーム: 場面 (`i` 番目の描くものは絵 `i mod 4`・層 `i mod 3`・位置が `n` で動く) → `Game.Scene.sprites` → `Vulkan.setSprites`。描くものは毎フレーム全部動くので、使い回せるものがない。描画の段 (`drawSprites`) は返さない (描く段階と待ちを測りに入れない)。ただし `setSprites` は、ステージングのバッファへの書き込みと、その複写の提出と待ちを中に持つので、これは測りに入る。
+   - **測り方**: 単調な時計 (`Std.Time.monotonic`、`Cap Clock`) で、場面からスプライトまで・`setSprites`・その合計の 3 つをフレームごとに計り (マイクロ秒)、個数ごとの `Game.Stats` (大きさ 120 の環) に入れる。標準エラーに `bench: sprites <個数>, <何> (us): median …, p99 …, max …, frames over 16667: <数>` の行を 3 × 2 本出す。`scripts/bench-compare.sh` が `bench: ` で始まる行を、木ごとにログに書く。時間は標準出力に出さない。
+   - **標準出力 (期待)**: 個数ごとの最後のフレームのスプライト (`Game.Scene.sprites` の列) の 32 ビットの FNV-1a の値の 2 行。`bench/sprites/expect` に、この文書の規則 (§6 の `spriteOf`、`ordered` の安定な整列、位置は `(7i + 5n) mod 300`・`(13i + 3n) mod 220`) から書いた Python のモデルで求めた値を書く。実行から写していない。`bench-compare.sh` は、`expect` のある題材の出力がそれと違えば失敗にする。
+   - **ci-bench の使い方**: 基準のコミットにこの題材がなければ「no-base」になり時間が出ない。基準にはこの題材を含むコミットを選ぶ (同じ木との比で、絶対値を読む)。callgrind は走らせない (`bench/sprites/ir.skip`。GPU を開く題材の命令数はドライバの起動で決まる)。ハードウェアの GPU がない lavapipe (CPU で描く) の値であり、描画の費用は含まない。
+   - **測る区間の確かめ**: `let sp = Sc.sprites …` は純粋な式なので、最適化が時計の 2 回目の読みの後へ動かすと、場面からスプライトまでの時間が 0 に近くなり、その分が `setSprites` に入る。`bench/sprites/llvm.keep` で `ci-bench` の成果物の `ir/` に LLVM の IR (最適化の前と後) が残るので、スプライトを作る計算が 1 回目と 2 回目の読みの間にあることを、時間の値ではなくこの IR で確かめてから値を写す。
 
 ## 9. 規則 (ADR-394)
 
@@ -360,6 +367,9 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - **5A の Windows の完了の条件は、次の 3 つだけ**とする。
   1. 規則と状態 (コアと再生の app) が、Windows でも Linux と同じ出力を出す。Windows 向けの試験の実行ファイルに入れ、`scripts/win-run-tests.ps1` で動かす。アクションの 3 本は整数の副画素なので、ハッシュまで同じになる。
   2. GUI の実行ファイルが Windows 向けに作れ、取り込む DLL (`SDL3.dll`・`vulkan-1.dll`) と記号が想定どおりである。CI で PE の取り込みの表を静的に確かめる (実行はしない)。
+     - 一覧への足し方 (U1b): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` に、見本と同じ `SDL3.lib`・`vulkan.lib` でリンクする。`scripts/check-cross-artifacts.py --tests` は、この実行ファイルを必須にし (`GUI_GAMES`)、`SDL3.dll` と `vulkan-1.dll` を取り込むこと、C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がローダの輸出するものだけ (核の関数と `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個) であること、`SDL3.dll` が隣にあることを確かめる。後の単位のゲームは、この一覧 (`GUI_GAMES` とスクリプトの 1 ブロック) に足す。
+     - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす (窓を閉じるまで遊ぶ。終了コード 0 で合格)。CI は動かさない。
+     - Windows の窓は確かめない (取り込みの表だけ)。
   3. 同じ GUI のコードが、Linux の画面なし (lavapipe) と Mac の実機 (MoltenVK) で動く。窓・入力・音の OS の差は SDL3 が吸収するが、Windows で同じように動くことの証明にはならない。
 - 5A の最終の報告には、**「Windows の窓は未確認」** と書く。窓・入力・実機のドライバでの描画・音・フレームの時間は、確かめていないこととして報告する。残る危険は、DLL の置き場所、SDL3 の Windows の層と実機のドライバの組み合わせ、時計の精度。
 - 所有者に手動で確かめてもらう手順の表 (7 本、各 10 分ほど: 起動・操作・音・終了) は U8 で用意するが、**任意** であり、完了の条件ではない。タスクスケジューラを使う確認は、遠隔の規則を変えるので 5A に入れない。
@@ -422,7 +432,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 |---|---|---|
 | `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
 | `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`、下) |
-| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2) |
+| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `solitaire_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
 
 - `main` は小さく、後端・窓・シェーダ (`Game.Shaders`)・`Game.Run` の呼び出しだけを持つ。
 - コア (`solitaire` の `src/` と `cui/`) は変えない。手はすべてコアの `Session` の `play` (中は `applyMove`) にかけ、GUI は規則を書き直さない。コアが断った理由 (`Blocked`) をそのまま状態の行に出す。

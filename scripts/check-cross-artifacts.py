@@ -28,7 +28,9 @@ DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
 bcrypt and the other system DLLs are fine. DIR/tests-win/gui/ (FEAT-0335,
 the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
-gui_audio_tone.exe, each checked the same way. The triangle and the echo
+gui_audio_tone.exe, each checked the same way, and solitaire_sdl.exe (FEAT-0338,
+apps/games-core/solitaire/gui/sdl, which imports SDL3.dll and vulkan-1.dll and, from
+vulkan-1.dll, only the functions below; the Windows window is not checked). The triangle and the echo
 also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
 audio and calls no Vulkan function: whether it imports vulkan-1.dll is
 printed in its line, not judged). SDL3.dll is beside them (an x86-64 PE).
@@ -112,7 +114,13 @@ GUI_REQUIRED_DLLS = {
     "gui_triangle": ("SDL3.dll", "vulkan-1.dll"),
     "gui_input_echo": ("SDL3.dll", "vulkan-1.dll"),
     "gui_audio_tone": ("SDL3.dll",),
+    "solitaire_sdl": ("SDL3.dll", "vulkan-1.dll"),
 }
+# The games' SDL3 programs of tests-win/gui (FEAT-0338, 22-games-2d.md
+# section 10): built from a project of apps/ with the same SDL3.lib and
+# vulkan.lib as the samples, so checked the same way. Only their imports are
+# checked: the Windows window is not (22 section 10).
+GUI_GAMES = ("solitaire_sdl",)
 GUI_DLL = "SDL3.dll"
 VULKAN_DLL = "vulkan-1.dll"
 # What the Windows loader (vulkan-1.dll) exports besides the core functions:
@@ -953,8 +961,8 @@ def check_gui_exe(path, required):
 
 
 def check_gui(tests):
-    """DIR/tests-win/gui of the SDL3 samples (FEAT-0335): each of
-    [`GUI_SAMPLES`] is a PE that imports its [`GUI_REQUIRED_DLLS`] and no C
+    """DIR/tests-win/gui of the SDL3 samples (FEAT-0335) and the games
+    (FEAT-0338): each of [`GUI_SAMPLES`] and [`GUI_GAMES`] is a PE that imports its [`GUI_REQUIRED_DLLS`] and no C
     runtime DLL, and [`GUI_DLL`] is beside them."""
     results = []
     gui = os.path.join(tests, "gui")
@@ -964,6 +972,10 @@ def check_gui(tests):
         path = os.path.join(gui, name + ".exe")
         if not os.path.isfile(path):
             results.append((path, "missing (a sample of tests/cirkalang/gui/)", None))
+    for name in GUI_GAMES:
+        path = os.path.join(gui, name + ".exe")
+        if not os.path.isfile(path):
+            results.append((path, "missing (a game of apps/, FEAT-0338)", None))
     for name in sorted(n for n in os.listdir(gui) if n.lower().endswith(".exe")):
         path = os.path.join(gui, name)
         try:
@@ -1022,6 +1034,9 @@ def self_test():
         expect(f"refused {name}", vulkan_import_problem(name) is not None, True)
     expect("refused ordinal", "ordinal 7" in (vulkan_import_problem(7) or ""), True)
     expect("the tone needs SDL3 only", missing_dlls(GUI_REQUIRED_DLLS["gui_audio_tone"], ["KERNEL32.dll", "SDL3.dll"]), [])
+    solitaire = GUI_REQUIRED_DLLS["solitaire_sdl"]
+    expect("the solitaire needs both", missing_dlls(solitaire, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    expect("the solitaire has both", missing_dlls(solitaire, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 
     def ar(members):

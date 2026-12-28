@@ -516,10 +516,13 @@ ci-shards: none              # 比較だけを動かす (任意)
   2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。
   3. `bench/` の CirkaLang (`main.cirka`・`direct.cirka`) と aCHC (`own.chs`・`plain.hs`。`-- achc: skip` は除く) を、各木のコンパイラとランタイムで `-O2` で作る。ソースは各木のもの、引数は **この木の** `bench/<name>/args` で両方に同じ。
      作れない木があればその行は「build-failed」、基準の木にないプログラムは「no-base」。手書き MIR (`bench/*/mir*`) と `bench/ffi` (C のドライバが要る。`bench/ffi/run.sh` がある) は測らない。
+     - `bench/<name>/llvm.keep` があれば、この木の LLVM の IR を成果物の `ir/` に残す。`cirka build --emit=llvm` が書くもの (`<label>.ll`) と、ドライバの `-O2` のフラグ (`llvm_opt_args`: `-O3` と順を保つ縮約) で clang が最適化した後のもの (`<label>.opt.ll`) である。測る区間の中身を IR で確かめるため (`bench/sprites`: スプライトを作る計算が、時計の 1 回目と 2 回目の読みの間にあること。22 §8 の 9)。残せなくても失敗にはせず、ログの行で知らせる。
   4. 2 つの実行ファイルを 1 回ずつ動かし、終了コードと標準出力を比べる。違えば「mismatch」とし、時間は測らない。
+     - `bench/<name>/expect` があれば、標準出力がそのファイルと同じでなければ「mismatch」とする (引数に依らない出力を持つ題材。`bench/sprites`。FEAT-0338 U1b、22 §8 の 9)。
+     - プログラムが標準エラーに出した `bench: ` で始まる行は、木ごとにログに書く (題材自身の測定。`bench/sprites` の 1 フレームの CPU の時間。標準出力に時間を入れると 2 つの木の出力が違って失敗になるため)。
   5. **時間**: hyperfine を、2 つの実行ファイルを 1 つの呼び出しに入れて、`--warmup 2`・`--min-runs 10`・`--max-runs 20` で動かす。**順を逆にしてもう 1 回** (基準・この木、この木・基準)。
      最初の実行が 2 秒を超えるプログラムは `args.wall` (なければ `args.small`) の引数で測る (binary-trees の深さ 21 は 19 秒かかる)。
-  6. **命令数**: `valgrind --tool=callgrind` を実行ファイルごとに 1 回。引数は `args.small` (あれば。ネイティブで 0.2 秒ほど、1〜3 億命令)。`CIRKA_ALLOC=system` で動かす
+  6. **命令数**: (`bench/<name>/ir.skip` がある題材は走らせない。GPU を開く題材で、命令数がドライバの起動で決まる)。`valgrind --tool=callgrind` を実行ファイルごとに 1 回。引数は `args.small` (あれば。ネイティブで 0.2 秒ほど、1〜3 億命令)。`CIRKA_ALLOC=system` で動かす
      (既定のアロケータの 64 GiB の予約は valgrind の下で失敗する。§5)。2 つの実行ファイルは名前の長さが同じディレクトリ (`bin/base`・`bin/head`) に置き、パスや環境が数を動かさないようにする。
      1 回が 240 秒を超えたら「timeout」とし、失敗にはしない。
   7. **HTTP サーバ** (`bench/http-server`): 各木の `server.cirka` を 16 接続・10 万要求の同じ負荷 (`load.rs`) で 6 ラウンド、順を交互にして測る。奇数ラウンドが 1 つ目の、偶数ラウンドが 2 つ目の組。時間は 1 要求あたりの秒 (要求/s の逆数) で扱う。
