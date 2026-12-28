@@ -104,6 +104,85 @@ main           ゲームごと・後端ごと               入出力 (小さい
   - これらのゲームの `update` は、時刻にも刻みの数にも依らない。U1a のソリティアは、時間で動く表示 (札が滑る動きなど) を持たない。
 - `Fixed 設定`: §5 の `Game.Step` で、フレームごとの刻みの数を決める。U3 (FEAT-0340) で足す。
 - U3 で `Fixed` を足しても、`PerFrame` の経路は変えない。ソリティアの画面なしのケースの期待の出力 (場面の要約・画素の比較の結果) が U3 の前後で同じであることを、FEAT-0340 の受け入れ条件にする。
+- **フレームのない回の事象は捨てない** (ADR-396)。`Tick` に `Frame` がない回 (最小化の間や、スワップチェーンを作り直している間) の事象は、届いた順に、次に `Frame` のある回まで持ち越す。その回の入力は、持ち越した事象の後にその回の事象を続けた列から作る。持ち越さないと、フレームのない回に届いた離す事象が失われ、ドラッグが終わらない。
+  - フレームのない回は、`update` も `view` も呼ばない。
+  - 持ち越した事象の位置は、それを読むフレームの拡大と帯 (§6) で論理の座標に直す。
+
+### 4.5 U1a の API (ADR-396)
+
+U1a の第 1 部で作る `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Run` の型と関数を、1 行に 1 つずつ書く。`Game.Art`・`Game.Font`・`Game.Stats`・`Game.Test` は型だけを決め、第 2 部で作る。型の `[implicit …]` は省く。`Rgba`・`Picture` は `Vulkan.Image`、`Sprite`・`Shader`・`Options` は `Vulkan`、`Event`・`Backend`・`WindowOptions`・`GuiError` は `Gui` のもの。
+
+**`Game.Scene`** (純粋)
+
+- `data Resolution` (構築子は非公開): 論理の解像度。
+- `resolution : Int -> Int -> Resolution`: 幅と高さ。1 未満は 1 にする。
+- `resolutionWidth : Resolution -> Int`・`resolutionHeight : Resolution -> Int`
+- `data Viewport` (非公開): 窓の中の絵の置き場。倍率・左上の窓の画素・解像度・窓の大きさを持つ。
+- `viewport : Resolution -> Int -> Int -> Viewport`: 窓 `ww × wh` で `w·k ≤ ww` かつ `h·k ≤ wh` となる最大の整数 `k` (1 以上)。左上は `(floor((ww − w·k) / 2), floor((wh − h·k) / 2))` で、余る奇数の 1 画素は右か下の帯に入る。窓が解像度より小さいときは `k = 1` で中央に置き、はみ出た分は切れる (左上が負になる)。
+- `viewScale : Viewport -> Int`・`viewLeft : Viewport -> Int`・`viewTop : Viewport -> Int`
+- `toLogical : Viewport -> Float -> Float -> Maybe (Int, Int)`: 窓の画素の位置 (`Gui` の事象の位置) を論理の画素にする。位置を切り捨てて整数にし、左上を引き、`k` で割る (切り捨て)。窓の外 (0 未満か、幅・高さ以上。NaN も) と帯の上は `Nothing`。
+- `data Flip { NoFlip; FlipX; FlipY; FlipXY; }`: 反転なし・左右・上下・両方。
+- `data Draw { MkDraw Int Int Int Flip Rgba Int; }`: 絵の番号・x・y (左上の論理の画素)・反転・色 (絵の色に掛ける。白は変えない)・層。
+- `draw : Int -> Int -> Int -> Draw`: 番号と位置。反転なし・白・層 0。
+- `flipped : Flip -> Draw -> Draw`・`tinted : Rgba -> Draw -> Draw`・`onLayer : Int -> Draw -> Draw`・`drawLayer : Draw -> Int`
+- `data Scene { MkScene (List Draw); }`: 1 フレームに描くもの。フレームは黒で消し (帯も黒)、背景はほかと同じ描くもので描く。
+- `sceneDraws : Scene -> List Draw`
+- `ordered : Scene -> List Draw`: 層の小さい順の安定な整列。同じ層は列の順で、後のものが上になる。
+- `data Rect { MkRect Int Int Int Int; }`: 絵の集まりの絵の中の矩形 (左・上・幅・高さ、画素)。
+- `data Atlas` (非公開): 1 枚の絵と、絵の番号 (0 から) ごとの矩形。
+- `atlas : Picture -> List Rect -> Result String Atlas`: 矩形はどれも 1×1 以上で、絵の中にあること。そうでない最初の矩形の番号を誤りの文に書く。
+- `atlasPicture : Atlas -> Picture`・`atlasRect : Atlas -> Int -> Maybe Rect`・`atlasSize : Atlas -> Int`
+- `spriteOf : Atlas -> Viewport -> Draw -> Maybe Sprite`: 位置 `(left + x·k, top + y·k)`、大きさ `(幅·k, 高さ·k)`、テクスチャ座標は矩形の角を絵の大きさで割った値 (反転で入れ替える)、色は `Draw` の色。番号の絵がなければ `Nothing`。`Float` になるのはここだけ (§9.2)。`Vulkan.MkSprite` を直接作る (`spriteUV` は引数が 9 個、§9.1)。
+- `sprites : Atlas -> Viewport -> Scene -> List Sprite`: `ordered` の順に `spriteOf` を並べる。絵のない番号の描くものは除く。
+
+**`Game.Input`** (純粋)
+
+- `data Edge { Press (Maybe (Int, Int)); Release (Maybe (Int, Int)); Cancel; }`: 左ボタンの変化。位置は論理の画素で、絵の外は `Nothing`。`Cancel` は焦点を失って離したもの (§7.3)。
+- `data Input` (非公開。U3 でキーとパッドを足す): 1 フレームの入力。変化の列 (届いた順)・終わりに押しているか・終わりのポインタの論理の画素。
+- `noInput : Input`: 変化なし・押していない・ポインタなし。
+- `edges : Input -> List Edge`・`held : Input -> Bool`・`pointer : Input -> Maybe (Int, Int)`
+- `pressed : Input -> Bool`・`released : Input -> Bool`・`cancelled : Input -> Bool`: `Press` があるか・`Release` か `Cancel` があるか・`Cancel` があるか。
+- `pressedAt : Input -> Maybe (Int, Int)`: 最初の `Press` の位置。
+- `releasedAt : Input -> Maybe (Int, Int)`: 最後の `Release` の位置。その後に `Cancel` があれば `Nothing`。
+- `data Devices` (非公開): フレームの間に持つもの。左ボタンを押しているかと、ポインタの最後の位置 (窓の画素)。
+- `devices : Devices`: 押していない・ポインタは不明。
+- `frameInput : Viewport -> Devices -> List Event -> (Input, Devices)`: 事象を順に読む。マウスの事象 (`MouseMove` と、どのボタンの `MouseDown`・`MouseUp` も) はポインタを動かす。左ボタンの `MouseDown` は押していないときだけ `Press`、`MouseUp` は押しているときだけ `Release`、`FocusLost` は押しているときだけ `Cancel` になる (§7.3)。ほかの事象は読み飛ばす。位置はそのフレームの `Viewport` で直す。
+
+**`Game.Def`** (純粋)
+
+- `data Cue { PlaySound Int; }`: 音の合図 (番号)。U1a の `Game.Run` は集めるだけで鳴らさない。U3 の `Game.Synth` が音を付ける。
+- `data Pacing { PerFrame; }`: U3 が `Fixed` を足す (§5)。
+- `data Def st` (非公開): 解像度・`init`・`update`・`view`・`pacing`。
+- `game : Resolution -> (Int -> st) -> (Input -> st -> (st, List Cue)) -> (st -> Scene) -> Def st`: `pacing` は `PerFrame`。
+- `defResolution : Def st -> Resolution`・`defInit : Def st -> Int -> st`・`defUpdate : Def st -> Input -> st -> (st, List Cue)`・`defView : Def st -> st -> Scene`・`defPacing : Def st -> Pacing`
+
+**`Game.Run`** (`frame` は純粋、`run`・`runWith` は入出力)
+
+- `data Framed st { MkFramed Input st Scene (List (Int, Cue)); }`: 1 フレームが計算したもの。入力・次の状態・その状態の場面・合図 (フレームの中の刻みの番号つき。`PerFrame` は 0 だけ、§4.3)。
+- `framedInput`・`framedState`・`framedScene`・`framedCues`: その欄。
+- `frame : Def st -> Viewport -> Devices -> List Event -> st -> (Framed st, Devices)`: GPU なしの 1 フレーム。入力を作り、`update` を 1 回、新しい状態の `view` を 1 回呼ぶ。
+- `data Round st { MkRound Int (Maybe (Framed st)); }`: 観測者が見る 1 回。回の番号 (`Gui.tickNumber`) と、フレームがあればその計算。`Nothing` は、ゲームの関数を何も呼ばなかった回。
+- `data Setup` (非公開): 後端・窓の設定・Vulkan の設定・スプライトのシェーダ 2 つ (ライブラリの `sprite.vert`・`sprite.frag` を、プログラムが SPIR-V にして持つ)・1 フレームのスプライトの上限。
+- `setup : Backend -> WindowOptions -> Options -> Shader -> Shader -> Setup`: 上限は 4096。
+- `withMaxSprites : Int -> Setup -> Setup`: 上限 (1 以上)。超える場面は実行の誤り (`Vk (Invalid …)`、`Vulkan.setSprites` から)。
+- `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) まで回し、最後の状態を返す。
+- `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
+
+`Game.Run` の 1 回は次のとおり。
+
+- `Frame` がない回: ゲームの関数を何も呼ばず、その回の事象を持ち越す (§4.4)。
+- `Frame` がある回: フレームの大きさから `Viewport` を作り、持ち越した事象とその回の事象で `frame` を計算する。`sprites` をそのフレームの束に `setSprites` し、フレームの的を黒で消して `drawSprites` するパスを 1 つ返す。`Gui.loop` がそれを `present` する。
+- スプライトの束は 2 つで、見せたフレームの数 (0 から) の偶奇で交互に使う。2 フレームが同時に進み (`Vulkan.beginFrame` が待つのは 2 つ前のフレームだけ)、前のフレームがまだ束を読んでいることがある。1 つの束に毎フレーム `setSprites` すると、使用中の束への書き込みとして誤りになる。
+- その回の事象に `CloseRequested` があれば、その回で終える。
+
+**第 2 部で作るもの** (型だけ)
+
+- `Game.Art`: `data Palette` (非公開)・`palette : List (Char, Rgba) -> Palette` (列にない文字は透明)・`art : Palette -> List String -> Result String Picture` (文字の行から絵。行の長さがそろわなければ誤り)・`packAtlas : Int -> List Picture -> Result String Atlas` (幅 `w` の 1 枚に、与えた順に棚の詰め方で、1 画素の余白をあけて詰める。絵の番号は列の順)。
+- `Game.Font`: `glyphs : List Picture` (自作の 8×8 の ASCII の 95 字、32 から 126 の順)・`text : Int -> Int -> Int -> String -> List Draw` (最初の字形の絵の番号・位置 x・y と文字列から、1 字ごとに 8 画素右へ並べた描くもの。ASCII の外の字は `?`)。
+- `Game.Stats`: `data Stats` (非公開。固定の大きさ)・`stats : Int -> Stats` (記録できるフレームの数)・`addFrame : Int -> Stats -> Stats` (1 フレームの時間、マイクロ秒。時刻は外から受け取る)・`data Summary { MkSummary Int Int Int Int Int Int; }` (中央値・p99・最大・予算を超えた数・捨てた刻みの数・切った時間の合計)・`summary : Int -> Stats -> Summary` (予算、マイクロ秒)。
+- `Game.Test`: `runFrames : Def st -> Viewport -> List (List Event) -> st -> List (Framed st)` (台本の入力で、フレームごとに `frame` を続ける)・`hashText : String -> Int` (状態や場面の要約)・`sceneLines : Scene -> List String` (`ordered` の順の描くものを 1 つ 1 行にする。期待の出力用)・`render : Atlas -> Viewport -> Scene -> Result String Picture` (CPU の参照の描画。黒で消し、最近傍でアルファを合成する)。
+
+§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個) だけである。`frameInput` は 3 個、`frame` は 5 個。
 
 ## 5. `Game.Step`: 固定の刻み (ADR-392)
 
@@ -127,6 +206,7 @@ main           ゲームごと・後端ごと               入出力 (小さい
 ### 5.3 入力の端
 
 - 押した・離したの印は、次に実行される刻みに 1 回だけ渡す。刻みが 1 つも実行されないフレームは、その印を次のフレームに持ち越す。押し続けているキーは、すべての刻みに効く。`PerFrame` (§4.4) では、そのフレームの印をそのフレームの `update` に渡す。
+- 持ち越した印は、届いた順を保つ。`PerFrame` では、フレームのない回から持ち越した事象の印が先に、そのフレームの事象の印が後に、届いた順に並ぶ (`Game.Input` の `edges`、§4.5)。`Fixed` でも、持ち越した印は順を保ったまま、次に実行される刻みに渡す。
 
 ### 5.4 試験
 
@@ -164,6 +244,9 @@ main           ゲームごと・後端ごと               入出力 (小さい
 
 - `Game.Input` が、動作 (左・右・決定・取り消し・発射など) をキー・パッドのボタン・軸・マウスのボタンに割り当てる。ゲームごとに既定の割り当てを持つ。
 - 軸は不感帯と閾値を持ち、押している・離したに変える。
+- **焦点を失ったとき** (`FocusLost`、ADR-396): 押している間のボタンは、すべて離したことにする。その離した印は 1 回だけ渡し、取り消しの印 (`Cancel`) にする。ゲームはそれを見て、ドラッグなどを最後のポインタの位置で終えずに取り消せる (ソリティアは札を元の場所に戻す)。
+  - その後に届く、そのボタンの離す事象は変化にしない (押していないので)。焦点が戻っても押している状態には戻さず、次の押す事象から数える。
+  - U1a はマウスの左ボタンだけを持つ。U3 で足すキーとパッドのボタンも、同じ規則に従う。
 
 ### 7.4 乱数
 
