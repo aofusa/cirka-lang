@@ -1,0 +1,406 @@
+module DungeonGui.Play;
+
+-- The roguelike as a 2D game (22-games-2d.md §12.1.3, FEAT-0341): its
+-- start, its state (the core's game, the GUI's log, the cursor of the
+-- pack, the key repeat and the notes of the frame), `update` (the presses
+-- of the frame in order, each a command: an action of the core is one call
+-- of its `play`; or, in a frame without a press, the key repeat), `view`
+-- (`DungeonGui.Look.scene`) and the game for `Game.Run.run`, paced
+-- `PerFrame`: the state changes only at a press or a repeat, and nothing
+-- depends on the time. No cues: the game is silent. The rules are the
+-- core's only; the GUI shows the core's own messages, also for an action
+-- that the core refuses (a wall, an empty slot, no stairs).
+import Dungeon.Game (
+  Game,
+  clearLog,
+  getS,
+  logOf,
+  newGame,
+  packOf,
+  play,
+  sFloors,
+  sSeed,
+  sX,
+  status,
+  withPack
+);
+import Dungeon.Scenario (scenarioGame);
+import DungeonGui.Controls;
+import DungeonGui.Look;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+
+-- ---- the start ----
+
+-- How a game starts: the seed (0 to 999999999, 1 by default), the number
+-- of floors (1 to 9, 5 by default), whether there are monsters (by
+-- default) and the name of a scenario (none by default), as the text app's
+-- `--seed`, `--floors`, `--no-monsters` and `--scenario`.
+data Start deriving (Eq, Show) { MkStart Int Int Bool (Maybe String); }
+
+fn defaultStart() -> Start { MkStart 1 5 True Nothing }
+
+fn startSeed(x0 : Start) -> Int {
+  match x0 {
+    MkStart seed _ _ _ => seed;
+  }
+}
+
+fn startFloors(x0 : Start) -> Int {
+  match x0 {
+    MkStart _ floors _ _ => floors;
+  }
+}
+
+fn startArmed(x0 : Start) -> Bool {
+  match x0 {
+    MkStart _ _ armed _ => armed;
+  }
+}
+
+fn startScenario(x0 : Start) -> Maybe String {
+  match x0 {
+    MkStart _ _ _ name => name;
+  }
+}
+
+-- The start with the seed `s`.
+fn reseeded(s : Int, x1 : Start) -> Start {
+  match x1 {
+    MkStart _ floors armed name => MkStart s floors armed name;
+  }
+}
+
+-- The game of a start: the scenario of that name with the seed, or a
+-- generated game.
+fn startGame(st : Start) -> Game {
+  match st {
+    MkStart seed floors armed name => match name {
+      Nothing => newGame seed floors armed;
+      Just n => match scenarioGame n seed floors armed {
+        Just g => g;
+        Nothing => newGame seed floors armed;
+      };
+    };
+  }
+}
+
+-- ---- the state ----
+
+-- What a frame did, in the order it happened: a command of the core (its
+-- name, ` (repeat)` after it for a repeat), a message of the core (in the
+-- order it came), the cursor moved (to the slot, from 1) and a new game
+-- (its seed).
+data Note deriving (Eq, Show) { Did String; Said String; Slot Int; Restarted Int; }
+
+-- The start (its seed changes with each new game), the core's game, the
+-- GUI's log, the cursor of the pack (from 0), the key repeat and the
+-- notes of the last frame.
+data Play { MkPlay Start Game (List Message) Int Repeat (List Note); }
+
+-- A game before its first frame.
+fn newPlay(st : Start) -> Play { MkPlay st (startGame st) Nil 0 NoRepeat Nil }
+
+fn playStart(x0 : Play) -> Start {
+  match x0 {
+    MkPlay st _ _ _ _ _ => st;
+  }
+}
+
+fn playGame(x0 : Play) -> Game {
+  match x0 {
+    MkPlay _ g _ _ _ _ => g;
+  }
+}
+
+fn playLog(x0 : Play) -> List Message {
+  match x0 {
+    MkPlay _ _ ms _ _ _ => ms;
+  }
+}
+
+fn playCursor(x0 : Play) -> Int {
+  match x0 {
+    MkPlay _ _ _ c _ _ => c;
+  }
+}
+
+fn playRepeat(x0 : Play) -> Repeat {
+  match x0 {
+    MkPlay _ _ _ _ r _ => r;
+  }
+}
+
+fn playNotes(x0 : Play) -> List Note {
+  match x0 {
+    MkPlay _ _ _ _ _ ns => ns;
+  }
+}
+
+-- The state without notes.
+fn unnoted(x1 : Play) -> Play {
+  match x1 {
+    MkPlay st g ms c r _ => MkPlay st g ms c r Nil;
+  }
+}
+
+-- The state with the notes `ns` after its own.
+fn noted(ns : List Note, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st g ms c r old => MkPlay st g ms c r (append old ns);
+  }
+}
+
+fn withRepeat(r : Repeat, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st g ms c _ ns => MkPlay st g ms c r ns;
+  }
+}
+
+-- The cursor on slot `k`: a note when it moves.
+fn cursorAt(k : Int, x1 : Play) -> Play {
+  match x1 {
+    MkPlay st g ms c r ns => if (k == c) {
+      x1
+    } else {
+      MkPlay st g ms k r (append ns [Slot (k + 1)])
+    };
+  }
+}
+
+-- ---- the commands ----
+
+-- ` (repeat)` after the name of a repeated command.
+fn repeatMark(again : Bool) -> String { if (again) { " (repeat)" } else { "" } }
+
+-- The command `c` of the core (pressed by the action `a`, or repeated):
+-- the core's log cleared, one call of `play`, its messages (in the order
+-- they came) logged and noted, and the cursor kept within the pack. A
+-- press of a repeatable command starts the repeat, and a repeat goes on,
+-- when the call says nothing and the game is not over.
+fn coreCommand(a : Int, c : Int, again : Bool, p : Play) -> Play {
+  match coreAction c (playCursor p) {
+    Nothing => p;
+    Just act => {
+      let g = play (clearLog (playGame p)) act;
+      let said = reverse (logOf g);
+      let quiet = length said == 0 && status g == 0;
+      let r = if (quiet && again) {
+        playRepeat p
+      } else if (quiet && repeatable c) {
+        Repeating a c 0
+      } else {
+        NoRepeat
+      };
+      let name = commandName c (playCursor p) ++ repeatMark again;
+      let ms = logged (playLog p) said;
+      let next = MkPlay (playStart p) g ms (playCursor p) r (playNotes p);
+      let done = noted (Did name :: map Said said) next;
+      cursorAt (keptSlot (playCursor p) (length (packOf g))) done
+    };
+  }
+}
+
+-- The command `c` of a press of the action `a` while the game is on: the
+-- cursor of the pack, or an action of the core.
+fn commanded(a : Int, c : Int, p : Play) -> Play {
+  let items = length (packOf (playGame p));
+  let k = playCursor p;
+  if (c == 13) {
+    cursorAt (nextSlot k items) p
+  } else if (c == 14) {
+    cursorAt (previousSlot k items) p
+  } else if (c >= 15) {
+    cursorAt (pickedSlot (c - 14) k items) p
+  } else {
+    coreCommand a c False p
+  }
+}
+
+-- A new game: the same start with the seed `(seed + 1) mod 10^9`, the
+-- cursor on slot 1, the log empty and no repeat.
+fn restarted(p : Play) -> Play {
+  let seed = (startSeed (playStart p) + 1) % 1000000000;
+  let st = reseeded seed (playStart p);
+  MkPlay st (startGame st) Nil 0 NoRepeat (append (playNotes p) [Restarted seed])
+}
+
+-- A press: it stops the repeat and does its command. After the end of the
+-- game only descend (10) works, as a new game; the other presses do
+-- nothing.
+fn onPush(p : Play, x : Push) -> Play {
+  if (status (playGame p) /= 0) {
+    if (pushCommand x == 10) { restarted p } else { p }
+  } else {
+    commanded (pushAction x) (pushCommand x) (withRepeat NoRepeat p)
+  }
+}
+
+-- A frame without a press: the repeat counted on, and its command done
+-- when it repeats. The core is not called otherwise: the monsters wait.
+fn repeated(mask : Int, p : Play) -> Play {
+  match ticked (playRepeat p) mask {
+    (r, Nothing) => withRepeat r p;
+    (r, Just c) => coreCommand c c True (withRepeat r p);
+  }
+}
+
+-- ---- the game ----
+
+-- One frame: the notes emptied, then the presses in order, or the repeat.
+-- No cues.
+fn update(i : In.Input, p : Play) -> (Play, List D.Cue) {
+  let fresh = unnoted p;
+  match pushesOf i {
+    Nil => (repeated (In.heldMask bindings i) fresh, Nil);
+    xs => (foldl onPush fresh xs, Nil);
+  }
+}
+
+fn view(p : Play) -> Sc.Scene { scene (playGame p) (playLog p) (playCursor p) }
+
+fn resolution() -> Sc.Resolution { Sc.resolution 480 270 }
+
+-- The game of a start: `init s` starts it with the seed `s` (the window
+-- passes the start's own seed).
+fn dungeon(st : Start) -> D.Def Play {
+  D.game resolution (\s => newPlay (reseeded s st)) update view
+}
+
+tests {
+  -- The notes of each frame are worked out by hand from the rules of
+  -- 22-games-2d.md §12.1.3 and of the core: in the calm arena the hero
+  -- starts at (2, 2) and the bread lies at (6, 2), so walking east says
+  -- nothing until the step onto the bread. A frame is a list of events;
+  -- the window is 480 x 270 at scale 1.
+  fn screenOf() -> Sc.Viewport { Sc.viewport resolution 480 270 }
+
+  fn keyDown(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+  -- A key pressed and released in one frame.
+  fn tap(sc : Int) -> List G.Event { [keyDown sc, G.KeyUp 0 sc 0] }
+
+  -- `n` frames without events.
+  fn idle(n : Int) -> List (List G.Event) { map (\_ => Nil) (range 1 n) }
+
+  fn statesOf(p : Play, script : List (List G.Event)) -> List Play {
+    map R.framedState (T.runFrames (dungeon (playStart p)) screenOf script p)
+  }
+
+  fn notesOf(p : Play, script : List (List G.Event)) -> List (List Note) {
+    map playNotes (statesOf p script)
+  }
+
+  -- The state after the script.
+  fn finalOf(p : Play, script : List (List G.Event)) -> Play {
+    match reverse (statesOf p script) {
+      Nil => p;
+      q :: _ => q;
+    }
+  }
+
+  -- The notes of frame `k` (from 0).
+  fn frameNotes(k : Int, ns : List (List Note)) -> List Note {
+    match ns {
+      Nil => Nil;
+      n :: rest => if (k <= 0) { n } else { frameNotes (k - 1) rest };
+    }
+  }
+
+  fn isDid(n : Note) -> Bool {
+    match n {
+      Did _ => True;
+      _ => False;
+    }
+  }
+
+  -- The frames (from `k`) whose notes have a command.
+  fn commandFrames(k : Int, ns : List (List Note)) -> List Int {
+    match ns {
+      Nil => Nil;
+      n :: rest => if (length (filter isDid n) > 0) {
+        k :: commandFrames (k + 1) rest
+      } else {
+        commandFrames (k + 1) rest
+      };
+    }
+  }
+
+  fn calmArena() -> Play { newPlay (MkStart 1 2 False (Just "arena")) }
+
+  fn scenarioPlay(name : String) -> Play { newPlay (MkStart 1 5 True (Just name)) }
+
+  test "a key held for 40 frames: the press and the repeats at the counts 30 and 36" do {
+    let ns = notesOf calmArena ([keyDown 79] :: idle 39);
+    assert (commandFrames 0 ns == [0, 30, 36]) "three commands";
+    assert (frameNotes 0 ns == [Did "east"]) "the press";
+    assert (frameNotes 30 ns == [Did "east (repeat)"]) "the first repeat";
+    assertEqInt (getS (playGame (finalOf calmArena ([keyDown 79] :: idle 39))) sX) 5
+  }
+
+  test "a message stops the repeat" do {
+    -- The repeat of frame 42 steps onto the bread at (6, 2).
+    let ns = notesOf calmArena ([keyDown 79] :: idle 59);
+    assert (commandFrames 0 ns == [0, 30, 36, 42]) "no repeat after the message";
+    let bread = [Did "east (repeat)", Said "You see a bread loaf here."];
+    assert (frameNotes 42 ns == bread) "the message"
+  }
+
+  test "a key's repeat is no press; the focus lost stops; the toggle does not" do {
+    let again = map (\_ => [G.KeyDown 0 79 0 True]) (range 1 39);
+    assert (commandFrames 0 (notesOf calmArena ([keyDown 79] :: again)) == [0, 30, 36]) "OS";
+    let lost = [keyDown 79] :: append (idle 9) ([G.FocusLost] :: idle 35);
+    assert (commandFrames 0 (notesOf calmArena lost) == [0]) "the focus lost";
+    let shift = [keyDown 79] :: append (idle 9) ([keyDown 225] :: idle 29);
+    assert (commandFrames 0 (notesOf calmArena shift) == [0, 30, 36]) "the toggle"
+  }
+
+  test "two presses in one frame are two commands, in order" do {
+    let ns = notesOf calmArena [[keyDown 79, G.KeyUp 0 79 0, keyDown 80]];
+    assert (ns == [[Did "east", Did "west"]]) "east, then west"
+  }
+
+  test "the cursor goes round the pack; a use of the last item moves it up" do {
+    -- The pack: the bread, the dagger, the chart. Tab 3 times, Backspace,
+    -- the digit 5 (more than the items: nothing), the digit 2, Tab, A: the
+    -- chart (slot 3) is used and the cursor goes up to slot 2.
+    let p = newPlay (MkStart 1 5 True (Just "heart"));
+    let packed = MkPlay (playStart p) (withPack (playGame p) [0, 2, 6]) Nil 0 NoRepeat Nil;
+    let script = [tap 43, tap 43, tap 43, tap 42, tap 34, tap 31, tap 43, tap 4];
+    let ns = notesOf packed script;
+    let moves = [[Slot 2], [Slot 3], [Slot 1], [Slot 3], Nil, [Slot 2], [Slot 3]];
+    assert (firstOf 7 ns == moves) "the cursor";
+    let chart = [Did "use 3", Said "The chart unrolls and shows the whole floor.", Slot 2];
+    assert (frameNotes 7 ns == chart) "the use";
+    let empty = notesOf (scenarioPlay "heart") [tap 43, tap 42];
+    assert (empty == [Nil, Nil]) "an empty pack: the cursor stays on slot 1"
+  }
+
+  test "after the end only Return works: a new game with the seed + 1" do {
+    -- Slain by the fifth rest (the text app's case `ambush`); then A and
+    -- the right arrow do nothing, and Return starts the game of seed 2.
+    let script = [tap 22, tap 22, tap 22, tap 22, tap 22, tap 4, tap 79, tap 40];
+    let ns = notesOf (scenarioPlay "ambush") script;
+    assert (lastOf 1 (frameNotes 4 ns) == [Said "You die."]) "slain";
+    assert (lastOf 3 ns == [Nil, Nil, [Restarted 2]]) "only Return";
+    let q = finalOf (scenarioPlay "ambush") script;
+    assertEqInt (startSeed (playStart q)) 2;
+    assertEqInt (getS (playGame q) sSeed) 2;
+    assertEqInt (status (playGame q)) 0;
+    assert (playLog q == Nil) "the log is empty";
+    assert (startScenario (playStart q) == Just "ambush") "the same scenario"
+  }
+
+  test "the start, the seed of init and no cues" do {
+    assertEqInt (getS (startGame defaultStart) sFloors) 5;
+    assertEqInt (getS (startGame (MkStart 1 3 True (Just "moon"))) sFloors) 3;
+    let p = D.defInit (dungeon defaultStart) 7;
+    assertEqInt (startSeed (playStart p)) 7;
+    assert (snd (update In.noInput p) == Nil) "no cues";
+    assertEqInt (startSeed (playStart (restarted (newPlay (reseeded 999999999 defaultStart))))) 0
+  }
+}
