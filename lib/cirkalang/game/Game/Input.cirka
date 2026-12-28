@@ -1,0 +1,161 @@
+-- The input of a frame (22-games-2d.md §4.4, §4.5, §5.3, §7.3,
+-- FEAT-0338): the window's events become the changes of the left mouse
+-- button in the order they came, whether it is held, and the pointer's
+-- logical pixel. Positions are mapped back through the scale and the bars
+-- of the frame's viewport (`Game.Scene.toLogical`). U3 adds keys and
+-- gamepads; the record's constructor is private, so it can grow.
+module Game.Input;
+
+import Game.Scene as Sc;
+import Gui as G;
+
+-- ---- the input of a frame ----
+
+-- A change of the left button: pressed or released at a logical pixel
+-- (`Nothing` off the picture), or let go because the window lost the
+-- focus (`Cancel`, §7.3): what the button was doing is cancelled, not
+-- finished there.
+data Edge deriving (Eq, Show) { Press (Maybe (Int, Int)); Release (Maybe (Int, Int)); Cancel; }
+
+-- The input of a frame: the changes of the left button in order, whether
+-- it is held at the end, and the pointer's logical pixel at the end
+-- (`Nothing` off the picture, or before the pointer was seen).
+data Input { private MkInput (List Edge) Bool (Maybe (Int, Int)); }
+
+-- No changes, nothing held, no pointer.
+fn noInput() -> Input { MkInput Nil False Nothing }
+
+fn edges(x0 : Input) -> List Edge {
+  match x0 {
+    MkInput es _ _ => es;
+  }
+}
+
+fn held(x0 : Input) -> Bool {
+  match x0 {
+    MkInput _ h _ => h;
+  }
+}
+
+fn pointer(x0 : Input) -> Maybe (Int, Int) {
+  match x0 {
+    MkInput _ _ p => p;
+  }
+}
+
+-- Whether the button went down in the frame.
+fn pressed(i : Input) -> Bool { anyEdge isPress (edges i) }
+
+-- Whether it went up: released or cancelled.
+fn released(i : Input) -> Bool { anyEdge isUp (edges i) }
+
+-- Whether it was let go because the focus was lost.
+fn cancelled(i : Input) -> Bool { anyEdge isCancel (edges i) }
+
+-- Where it went down first in the frame.
+fn pressedAt(i : Input) -> Maybe (Int, Int) { firstPress (edges i) }
+
+-- Where it was released last in the frame; `Nothing` also when a `Cancel`
+-- came after that release.
+fn releasedAt(i : Input) -> Maybe (Int, Int) { foldl lastRelease Nothing (edges i) }
+
+private fn anyEdge(p : Edge -> Bool, x1 : List Edge) -> Bool {
+  match x1 {
+    Nil => False;
+    e :: rest => p e || anyEdge p rest;
+  }
+}
+
+private fn isPress(e : Edge) -> Bool {
+  match e {
+    Press _ => True;
+    _ => False;
+  }
+}
+
+private fn isUp(e : Edge) -> Bool { not (isPress e) }
+
+private fn isCancel(e : Edge) -> Bool {
+  match e {
+    Cancel => True;
+    _ => False;
+  }
+}
+
+private fn firstPress(x1 : List Edge) -> Maybe (Int, Int) {
+  match x1 {
+    Nil => Nothing;
+    Press p :: _ => p;
+    _ :: rest => firstPress rest;
+  }
+}
+
+private fn lastRelease(acc : Maybe (Int, Int), e : Edge) -> Maybe (Int, Int) {
+  match e {
+    Press _ => acc;
+    Release p => p;
+    Cancel => Nothing;
+  }
+}
+
+-- ---- from events ----
+
+-- What the input keeps from frame to frame: whether the left button is
+-- held, and the pointer's last position in window pixels.
+data Devices { private MkDevices Bool (Maybe (Float, Float)); }
+
+-- Nothing held, the pointer not seen yet.
+fn devices() -> Devices { MkDevices False Nothing }
+
+-- The input of a frame from its events, read in order, and what is kept
+-- for the next frame. Each mouse event moves the pointer. The left
+-- button's `MouseDown` is a `Press` unless the button is held, its
+-- `MouseUp` a `Release` only while it is held, and `FocusLost` while it
+-- is held a `Cancel` (§7.3): after that the button is not held, and its
+-- `MouseUp` is no change. Other events are skipped. Positions are mapped
+-- through `v`, the viewport of the frame; `Game.Run` gives the events of
+-- the rounds without a frame first (§4.4).
+fn frameInput(v : Sc.Viewport, d : Devices, es : List G.Event) -> (Input, Devices) {
+  match d {
+    MkDevices down seen => readEvents v Nil down seen es;
+  }
+}
+
+-- `rev` has the changes so far, the last first.
+private fn readEvents(
+  v : Sc.Viewport,
+  rev : List Edge,
+  down : Bool,
+  seen : Maybe (Float, Float),
+  es : List G.Event
+) -> (Input, Devices) {
+  match es {
+    Nil => (MkInput (reverse rev) down (logical v seen), MkDevices down seen);
+    e :: rest => match e {
+      G.MouseMove x y _ _ => readEvents v rev down (Just (x, y)) rest;
+      G.MouseDown b x y => if (b == G.buttonLeft && not down) {
+        readEvents v (Press (Sc.toLogical v x y) :: rev) True (Just (x, y)) rest
+      } else {
+        readEvents v rev down (Just (x, y)) rest
+      };
+      G.MouseUp b x y => if (b == G.buttonLeft && down) {
+        readEvents v (Release (Sc.toLogical v x y) :: rev) False (Just (x, y)) rest
+      } else {
+        readEvents v rev down (Just (x, y)) rest
+      };
+      G.FocusLost => if (down) {
+        readEvents v (Cancel :: rev) False seen rest
+      } else {
+        readEvents v rev down seen rest
+      };
+      _ => readEvents v rev down seen rest;
+    };
+  }
+}
+
+private fn logical(v : Sc.Viewport, seen : Maybe (Float, Float)) -> Maybe (Int, Int) {
+  match seen {
+    Nothing => Nothing;
+    Just (x, y) => Sc.toLogical v x y;
+  }
+}

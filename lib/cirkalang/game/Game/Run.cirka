@@ -1,0 +1,277 @@
+-- The shell of a 2D game (22-games-2d.md §4.3-§4.5, FEAT-0338): a loop
+-- over `Gui.loop`, paced `PerFrame`. A round with a frame builds the input
+-- from its events, after those carried from the rounds before it that had
+-- no frame (§4.4), calls `update` once and `view` once, turns the scene
+-- into sprites, puts them in a sprite batch and returns the pass that
+-- draws them, which `Gui.loop` presents. A round without a frame calls
+-- nothing and carries its events. The cues of the steps are collected,
+-- not played (U3 plays them). The loop ends at a request to close the
+-- window. `frame` is the pure part of a round.
+module Game.Run;
+
+import Data.Borrow (Region);
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Gui as G;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- a frame, without the GPU ----
+
+-- What a frame computed: its input, the next state, the scene of that
+-- state, and the cues of its steps, each with the number of its step in
+-- the frame (`PerFrame` has one step, 0; §4.3).
+data Framed(st : Type) { MkFramed In.Input st Sc.Scene (List (Int, D.Cue)); }
+
+fn framedInput[implicit st : Type](x0 : Framed st) -> In.Input {
+  match x0 {
+    MkFramed i _ _ _ => i;
+  }
+}
+
+fn framedState[implicit st : Type](x0 : Framed st) -> st {
+  match x0 {
+    MkFramed _ x _ _ => x;
+  }
+}
+
+fn framedScene[implicit st : Type](x0 : Framed st) -> Sc.Scene {
+  match x0 {
+    MkFramed _ _ sc _ => sc;
+  }
+}
+
+fn framedCues[implicit st : Type](x0 : Framed st) -> List (Int, D.Cue) {
+  match x0 {
+    MkFramed _ _ _ cs => cs;
+  }
+}
+
+-- A frame paced `PerFrame` (§4.4): the input from the events through the
+-- viewport `v`, `update` once with it, `view` once of the new state; and
+-- the devices for the next frame.
+fn frame[implicit st : Type](
+  d : D.Def st,
+  v : Sc.Viewport,
+  dev : In.Devices,
+  es : List G.Event,
+  x : st
+) -> (Framed st, In.Devices) {
+  match In.frameInput v dev es {
+    (i, next) => match D.defUpdate d i x {
+      (y, cues) => (MkFramed i y (D.defView d y) (map (\c => (0, c)) cues), next);
+    };
+  }
+}
+
+-- A round of the loop as the observer of `runWith` sees it: its number
+-- (`Gui.tickNumber`) and, if it had a frame, what the frame computed
+-- (`Nothing`: no function of the game was called).
+data Round(st : Type) { MkRound Int (Maybe (Framed st)); }
+
+-- ---- running ----
+
+-- How a game is opened: the window's backend and options, the options of
+-- `Vulkan`, the sprite shaders (`sprite.vert` and `sprite.frag` of the
+-- library, as the SPIR-V that the program has) and the most sprites that
+-- a frame draws.
+data Setup { private MkSetup G.Backend G.WindowOptions Vk.Options Vk.Shader Vk.Shader Int; }
+
+-- A setup of at most 4096 sprites a frame.
+fn setup(
+  b : G.Backend,
+  wo : G.WindowOptions,
+  o : Vk.Options,
+  vert : Vk.Shader,
+  frag : Vk.Shader
+) -> Setup { MkSetup b wo o vert frag 4096 }
+
+-- At most `n` sprites a frame (at least 1): a scene with more is an error
+-- of the run (`Vk (Invalid ...)`, from `Vulkan.setSprites`).
+fn withMaxSprites(n : Int, x1 : Setup) -> Setup {
+  match x1 {
+    MkSetup b wo o vert frag _ => MkSetup b wo o vert frag (max 1 n);
+  }
+}
+
+-- Runs the game from the seed until the window is asked to close
+-- (`CloseRequested`): the last state.
+fn run[implicit st : Type](
+  su : Setup,
+  a : Sc.Atlas,
+  d : D.Def st,
+  seed : Int
+) -> IO (Result G.GuiError st) {
+  fmap (fmap fst) (runWith su a d seed () const)
+}
+
+-- `run` with an observer: `note` folds each round into `z` (tests and
+-- statistics see the rounds so); the last state and the fold.
+fn runWith[implicit st : Type, implicit r : Type](
+  su : Setup,
+  a : Sc.Atlas,
+  d : D.Def st,
+  seed : Int,
+  z : r,
+  note : r -> Round st -> r
+) -> IO (Result G.GuiError (st, r)) {
+  match su {
+    MkSetup b wo o _ _ _ => G.withWindow b wo o (shell su a d (D.defInit d seed) z note);
+  }
+}
+
+-- What the loop draws with. Frame `n` (counted from 0) fills batch
+-- `n mod 2`: the frame before it may still be drawing from the other one
+-- (two frames are in flight; `Vulkan.beginFrame` waits only for the frame
+-- before that).
+private data Kit(s : Region) {
+  MkKit
+    (Vk.GraphicsPipeline s Vk.SpriteVertex)
+    (Vk.Texture s)
+    (Vk.Sampler s)
+    (Vk.SpriteBatch s)
+    (Vk.SpriteBatch s);
+}
+
+-- The parts of the loop that do not change: the GPU, the kit, the atlas,
+-- the game and the observer.
+private data Shell(s : Region, st : Type, r : Type) {
+  MkShell (Vk.Gpu s) (Kit s) Sc.Atlas (D.Def st) (r -> Round st -> r);
+}
+
+-- The state of the loop: the game's state, the devices, the events carried
+-- from rounds without a frame (in order), the number of frames shown and
+-- the observer's fold.
+private data Loop(st : Type, r : Type) { MkLoop st In.Devices (List G.Event) Int r; }
+
+-- In the window: the pipeline, the atlas's texture, a sampler of the
+-- nearest pixel and two sprite batches, then the loop.
+private fn shell[implicit st : Type, implicit r : Type](
+  su : Setup,
+  a : Sc.Atlas,
+  d : D.Def st,
+  x : st,
+  z : r,
+  note : r -> Round st -> r,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s (st, r) do {
+  k <- kit su a g;
+  lp <- G.loop w (MkLoop x In.devices Nil 0 z) (tick (MkShell g k a d note));
+  pure (ending lp)
+}
+
+private fn kit[implicit s : _](su : Setup, a : Sc.Atlas, g : Vk.Gpu s) -> Vk.VkIO s (Kit s) {
+  match su {
+    MkSetup _ _ _ vert frag n => do {
+      p <- Vk.spritePipeline g vert frag;
+      t <- Vk.texture g (Sc.atlasPicture a);
+      smp <- Vk.sampler g Vk.Nearest;
+      b0 <- Vk.spriteBatch g n;
+      b1 <- Vk.spriteBatch g n;
+      pure (MkKit p t smp b0 b1)
+    };
+  }
+}
+
+private fn ending[implicit st : Type, implicit r : Type](x0 : Loop st r) -> (st, r) {
+  match x0 {
+    MkLoop x _ _ _ z => (x, z);
+  }
+}
+
+-- A round: without a frame it carries its events and calls nothing; with
+-- one it computes and draws the frame.
+private fn tick[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : Shell s st r,
+  t : G.Tick s,
+  lp : Loop st r
+) -> Vk.VkIO s (Loop st r, List (Vk.Step s), G.Control) {
+  match G.tickFrame t {
+    Nothing => pure (carried sh t lp, Nil, control t);
+    Just f => drawn sh t f lp;
+  }
+}
+
+-- The events of a round without a frame wait for the next frame.
+private fn carried[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : Shell s st r,
+  t : G.Tick s,
+  lp : Loop st r
+) -> Loop st r {
+  match lp {
+    MkLoop x dev es n z => MkLoop x dev (append es (G.tickEvents t)) n (noted sh z t Nothing);
+  }
+}
+
+-- A round with a frame (§4.4): the frame computed from the carried and
+-- the new events, its sprites put in the frame's batch, and the pass that
+-- clears the frame's target to black and draws them.
+private fn drawn[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : Shell s st r,
+  t : G.Tick s,
+  f : Vk.Frame s,
+  lp : Loop st r
+) -> Vk.VkIO s (Loop st r, List (Vk.Step s), G.Control) {
+  match sh {
+    MkShell g k a d _ => match lp {
+      MkLoop x dev es n z => do {
+        let v = viewOf (D.defResolution d) f;
+        let fd = frame d v dev (append es (G.tickEvents t)) x;
+        let fr = fst fd;
+        let b = batchOf k n;
+        Vk.setSprites g b (Sc.sprites a v (framedScene fr));
+        let next = MkLoop (framedState fr) (snd fd) Nil (n + 1) (noted sh z t (Just fr));
+        let drawing = Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) (drawOf k b :: Nil);
+        pure (next, drawing :: Nil, control t)
+      };
+    };
+  }
+}
+
+-- The observer's fold after the round `t`.
+private fn noted[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : Shell s st r,
+  z : r,
+  t : G.Tick s,
+  m : Maybe (Framed st)
+) -> r {
+  match sh {
+    MkShell _ _ _ _ note => note z (MkRound (G.tickNumber t) m);
+  }
+}
+
+private fn viewOf[implicit s : _](r : Sc.Resolution, f : Vk.Frame s) -> Sc.Viewport {
+  match Vk.frameSize f {
+    (ww, wh) => Sc.viewport r ww wh;
+  }
+}
+
+private fn batchOf[implicit s : _](k : Kit s, n : Int) -> Vk.SpriteBatch s {
+  match k {
+    MkKit _ _ _ b0 b1 => if (n % 2 == 0) { b0 } else { b1 };
+  }
+}
+
+private fn drawOf[implicit s : _](k : Kit s, b : Vk.SpriteBatch s) -> Vk.Draw s {
+  match k {
+    MkKit p t smp _ _ => Vk.drawSprites p t smp b;
+  }
+}
+
+-- `Quit` at a request to close the window.
+private fn control[implicit s : _](t : G.Tick s) -> G.Control {
+  if (closing (G.tickEvents t)) { G.Quit } else { G.Continue }
+}
+
+private fn closing(x1 : List G.Event) -> Bool {
+  match x1 {
+    Nil => False;
+    G.CloseRequested :: _ => True;
+    _ :: rest => closing rest;
+  }
+}
+
+private fn black() -> I.Rgba { I.rgba 0 0 0 255 }

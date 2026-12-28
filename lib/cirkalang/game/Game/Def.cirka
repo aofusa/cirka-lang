@@ -1,0 +1,68 @@
+-- The definition of a 2D game (22-games-2d.md §4.2-§4.5, FEAT-0338): its
+-- logical resolution, its first state from a seed, its step (the input of
+-- a frame and the state give the next state and the cues of the step),
+-- its view (a state gives its scene) and how its steps are paced. All of
+-- it is pure; `Game.Run` runs it.
+module Game.Def;
+
+import Game.Input as In;
+import Game.Scene as Sc;
+
+-- A cue of a sound that a step asks for, by number (§4.3). U1a collects
+-- the cues of each frame (`Game.Run`) and does not play them; U3
+-- (`Game.Synth`) gives them sounds.
+data Cue deriving (Eq, Show) { PlaySound Int; }
+
+-- How the steps are paced (§4.4): one step for each frame shown. U3 adds
+-- `Fixed` (§5).
+data Pacing deriving (Eq, Show) { PerFrame; }
+
+-- A game whose state is `st`.
+data Def(st : Type) {
+  private MkDef
+    Sc.Resolution
+    (Int -> st)
+    (In.Input -> st -> (st, List Cue))
+    (st -> Sc.Scene)
+    Pacing;
+}
+
+-- A game paced `PerFrame`: its resolution, `init` (a seed gives the first
+-- state), `update` (the input of a frame and the state give the next
+-- state and the cues of the step) and `view` (a state gives its scene).
+fn game[implicit st : Type](
+  r : Sc.Resolution,
+  init : Int -> st,
+  update : In.Input -> st -> (st, List Cue),
+  view : st -> Sc.Scene
+) -> Def st { MkDef r init update view PerFrame }
+
+fn defResolution[implicit st : Type](x0 : Def st) -> Sc.Resolution {
+  match x0 {
+    MkDef r _ _ _ _ => r;
+  }
+}
+
+fn defInit[implicit st : Type](x0 : Def st) -> Int -> st {
+  match x0 {
+    MkDef _ i _ _ _ => i;
+  }
+}
+
+fn defUpdate[implicit st : Type](x0 : Def st) -> In.Input -> st -> (st, List Cue) {
+  match x0 {
+    MkDef _ _ u _ _ => u;
+  }
+}
+
+fn defView[implicit st : Type](x0 : Def st) -> st -> Sc.Scene {
+  match x0 {
+    MkDef _ _ _ w _ => w;
+  }
+}
+
+fn defPacing[implicit st : Type](x0 : Def st) -> Pacing {
+  match x0 {
+    MkDef _ _ _ _ p => p;
+  }
+}

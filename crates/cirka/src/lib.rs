@@ -62,13 +62,15 @@ pub fn lib_dir() -> PathBuf {
 pub fn lib_roots() -> Vec<PathBuf> {
     // `vulkan`: `Vulkan` and the bindings `Vulkan.Sys` (spec-v0.0.6.md §3);
     // `linalg`: `Linalg` on OpenBLAS and LAPACKE (§4.2); `gui`: `Gui` and
-    // its backends (21-gui-input-audio.md §1).
+    // its backends (21-gui-input-audio.md §1); `game`: `Game.*`, the common
+    // layer of the 2D games (22-games-2d.md §2).
     vec![
         lib_dir().join("core"),
         lib_dir().join("std"),
         lib_dir().join("vulkan"),
         lib_dir().join("linalg"),
         lib_dir().join("gui"),
+        lib_dir().join("game"),
     ]
 }
 

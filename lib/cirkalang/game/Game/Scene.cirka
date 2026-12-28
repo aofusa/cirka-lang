@@ -1,0 +1,295 @@
+-- The scenes of the 2D games (22-games-2d.md §4.5, §6, FEAT-0338): what a
+-- frame shows, in whole logical pixels, and how it becomes the sprites of
+-- `Vulkan`. The picture of the logical resolution is shown at the largest
+-- whole scale that fits the window (at least 1), centred, with black bars
+-- around it; in a window smaller than the resolution it is shown at scale
+-- 1, centred and cropped. `Float` appears only in the last conversion to
+-- sprites (§9.2).
+module Game.Scene;
+
+import Data.Array as A;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the resolution and the viewport ----
+
+-- The size of the picture in logical pixels, each at least 1.
+data Resolution { private MkResolution Int Int; }
+
+-- `w x h` logical pixels; a size below 1 is 1.
+fn resolution(w : Int, h : Int) -> Resolution { MkResolution (max 1 w) (max 1 h) }
+
+fn resolutionWidth(x0 : Resolution) -> Int {
+  match x0 {
+    MkResolution w _ => w;
+  }
+}
+
+fn resolutionHeight(x0 : Resolution) -> Int {
+  match x0 {
+    MkResolution _ h => h;
+  }
+}
+
+-- Where the picture is in a window: the scale, the window pixel of its top
+-- left corner (negative when the picture is cropped), the resolution and
+-- the window's size.
+data Viewport { private MkViewport Int Int Int Int Int Int Int; }
+
+-- The viewport in a window of `ww x wh` pixels: the largest whole scale
+-- `k` with `w * k <= ww` and `h * k <= wh`, but at least 1, and the corner
+-- `floor((ww - w * k) / 2)`, `floor((wh - h * k) / 2)` (an odd pixel left
+-- over goes to the bar on the right or at the bottom).
+fn viewport(r : Resolution, ww : Int, wh : Int) -> Viewport {
+  match r {
+    MkResolution w h => {
+      let k = max 1 (min (ww / w) (wh / h));
+      MkViewport k (half (ww - w * k)) (half (wh - h * k)) w h ww wh
+    };
+  }
+}
+
+-- `floor(d / 2)` (`/` rounds towards 0).
+private fn half(d : Int) -> Int { if (d >= 0) { d / 2 } else { 0 - (1 - d) / 2 } }
+
+fn viewScale(x0 : Viewport) -> Int {
+  match x0 {
+    MkViewport k _ _ _ _ _ _ => k;
+  }
+}
+
+fn viewLeft(x0 : Viewport) -> Int {
+  match x0 {
+    MkViewport _ x _ _ _ _ _ => x;
+  }
+}
+
+fn viewTop(x0 : Viewport) -> Int {
+  match x0 {
+    MkViewport _ _ y _ _ _ _ => y;
+  }
+}
+
+-- The logical pixel under a position in window pixels (as `Gui` events
+-- give it): the position cut to whole pixels, less the corner, divided by
+-- the scale. `Nothing` off the window, on a bar, or for NaN.
+fn toLogical(v : Viewport, x : Float, y : Float) -> Maybe (Int, Int) {
+  match v {
+    MkViewport k ox oy w h ww wh => if (within x ww && within y wh) {
+      inside k (truncate x - ox) (truncate y - oy) (w * k) (h * k)
+    } else {
+      Nothing
+    };
+  }
+}
+
+-- `0 <= x < n` (False for NaN).
+private fn within(x : Float, n : Int) -> Bool { x >= 0.0 && x < toFloat n }
+
+private fn inside(k : Int, dx : Int, dy : Int, pw : Int, ph : Int) -> Maybe (Int, Int) {
+  if (dx >= 0 && dy >= 0 && dx < pw && dy < ph) { Just (dx / k, dy / k) } else { Nothing }
+}
+
+-- ---- scenes ----
+
+-- The mirroring of a picture: none, left to right, top to bottom, both.
+data Flip deriving (Eq, Show) { NoFlip; FlipX; FlipY; FlipXY; }
+
+-- A picture of the atlas with its top left corner at a logical pixel: the
+-- picture's number, `x`, `y`, the mirroring, the tint (times the colours
+-- of the picture; white keeps them) and the layer.
+data Draw deriving (Eq, Show) { MkDraw Int Int Int Flip I.Rgba Int; }
+
+-- The picture `n` at `(x, y)`, not mirrored, white, on layer 0.
+fn draw(n : Int, x : Int, y : Int) -> Draw { MkDraw n x y NoFlip white 0 }
+
+private fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+fn flipped(f : Flip, x1 : Draw) -> Draw {
+  match x1 {
+    MkDraw n x y _ c l => MkDraw n x y f c l;
+  }
+}
+
+fn tinted(c : I.Rgba, x1 : Draw) -> Draw {
+  match x1 {
+    MkDraw n x y f _ l => MkDraw n x y f c l;
+  }
+}
+
+fn onLayer(l : Int, x1 : Draw) -> Draw {
+  match x1 {
+    MkDraw n x y f c _ => MkDraw n x y f c l;
+  }
+}
+
+fn drawLayer(x0 : Draw) -> Int {
+  match x0 {
+    MkDraw _ _ _ _ _ l => l;
+  }
+}
+
+-- What a frame shows. The frame is cleared to black, the bars too; a
+-- background is a draw like the others.
+data Scene deriving (Eq, Show) { MkScene (List Draw); }
+
+fn sceneDraws(x0 : Scene) -> List Draw {
+  match x0 {
+    MkScene ds => ds;
+  }
+}
+
+-- The draws from the lowest layer to the highest, in the order of the
+-- scene within a layer (a stable merge sort): a later draw is on top.
+fn ordered(x0 : Scene) -> List Draw {
+  match x0 {
+    MkScene ds => mergeAll (map (\d => d :: Nil) ds);
+  }
+}
+
+private fn mergeAll(xs : List (List Draw)) -> List Draw {
+  match xs {
+    Nil => Nil;
+    x :: Nil => x;
+    _ => mergeAll (mergePairs xs);
+  }
+}
+
+private fn mergePairs(xs : List (List Draw)) -> List (List Draw) {
+  match xs {
+    a :: b :: rest => merge a b :: mergePairs rest;
+    _ => xs;
+  }
+}
+
+-- Takes from the right only when its layer is lower: draws of one layer
+-- keep their order.
+private fn merge(xs : List Draw, ys : List Draw) -> List Draw {
+  match (xs, ys) {
+    (Nil, _) => ys;
+    (_, Nil) => xs;
+    (x :: xt, y :: yt) => if (drawLayer y < drawLayer x) {
+      y :: merge xs yt
+    } else {
+      x :: merge xt ys
+    };
+  }
+}
+
+-- ---- the atlas and the sprites ----
+
+-- A rectangle of the atlas's picture in pixels: left, top, width, height.
+data Rect deriving (Eq, Show) { MkRect Int Int Int Int; }
+
+-- The pictures of a game in one picture (one texture, §6): picture `n` is
+-- the `n`-th rectangle, from 0.
+data Atlas { private MkAtlas I.Picture (A.Array Rect); }
+
+-- The atlas of a picture and its rectangles, each at least 1 x 1 and
+-- inside the picture; else an error naming the first that is not.
+fn atlas(pic : I.Picture, rects : List Rect) -> Result String Atlas {
+  match badRect (I.pictureWidth pic) (I.pictureHeight pic) 0 rects {
+    Nothing => Ok (MkAtlas pic (A.fromList rects));
+    Just n => Err ("Game.Scene.atlas: rectangle " ++ showInt n ++ " is not inside the picture");
+  }
+}
+
+-- The number of the first rectangle that is empty or not inside `w x h`.
+private fn badRect(w : Int, h : Int, n : Int, x1 : List Rect) -> Maybe Int {
+  match x1 {
+    Nil => Nothing;
+    r :: rest => if (fitsIn w h r) { badRect w h (n + 1) rest } else { Just n };
+  }
+}
+
+private fn fitsIn(w : Int, h : Int, x1 : Rect) -> Bool {
+  match x1 {
+    MkRect x y rw rh => rw >= 1 && rh >= 1 && x >= 0 && y >= 0 && x + rw <= w && y + rh <= h;
+  }
+}
+
+fn atlasPicture(x0 : Atlas) -> I.Picture {
+  match x0 {
+    MkAtlas pic _ => pic;
+  }
+}
+
+-- The rectangle of picture `n`, if the atlas has it.
+fn atlasRect(a : Atlas, n : Int) -> Maybe Rect {
+  match a {
+    MkAtlas _ rs => A.get rs n;
+  }
+}
+
+-- The number of pictures.
+fn atlasSize(x0 : Atlas) -> Int {
+  match x0 {
+    MkAtlas _ rs => A.size rs;
+  }
+}
+
+-- The sprite of a draw (§6): its corner at window pixel `left + x * k`,
+-- `top + y * k`, its size the rectangle's times the scale `k`, its
+-- texture coordinates the rectangle's corners over the picture's size
+-- (swapped by the mirroring), its colour the tint. `Nothing` when the
+-- atlas has no picture of the draw's number.
+fn spriteOf(a : Atlas, v : Viewport, d : Draw) -> Maybe Vk.Sprite {
+  match d {
+    MkDraw n _ _ _ _ _ => match atlasRect a n {
+      Nothing => Nothing;
+      Just r => Just (placed (atlasPicture a) v r d);
+    };
+  }
+}
+
+-- `Vulkan.MkSprite` is made here directly: `spriteUV` takes 9 arguments
+-- (§9.1).
+private fn placed(pic : I.Picture, v : Viewport, r : Rect, d : Draw) -> Vk.Sprite {
+  match d {
+    MkDraw _ x y f c _ => match v {
+      MkViewport k ox oy _ _ _ _ => match r {
+        MkRect rx ry rw rh => {
+          let aw = toFloat (I.pictureWidth pic);
+          let ah = toFloat (I.pictureHeight pic);
+          let ua = toFloat rx / aw;
+          let ub = toFloat (rx + rw) / aw;
+          let va = toFloat ry / ah;
+          let vb = toFloat (ry + rh) / ah;
+          let sx = toFloat (ox + x * k);
+          let sy = toFloat (oy + y * k);
+          let sw = toFloat (rw * k);
+          let sh = toFloat (rh * k);
+          if (mirrorsX f) {
+            if (mirrorsY f) {
+              Vk.MkSprite sx sy sw sh ub vb ua va c
+            } else {
+              Vk.MkSprite sx sy sw sh ub va ua vb c
+            }
+          } else if (mirrorsY f) {
+            Vk.MkSprite sx sy sw sh ua vb ub va c
+          } else {
+            Vk.MkSprite sx sy sw sh ua va ub vb c
+          }
+        };
+      };
+    };
+  }
+}
+
+private fn mirrorsX(f : Flip) -> Bool { f == FlipX || f == FlipXY }
+
+private fn mirrorsY(f : Flip) -> Bool { f == FlipY || f == FlipXY }
+
+-- The sprites of a scene in the order of `ordered`, without the draws
+-- whose picture the atlas does not have.
+fn sprites(a : Atlas, v : Viewport, sc : Scene) -> List Vk.Sprite {
+  justs (map (spriteOf a v) (ordered sc))
+}
+
+private fn justs(x1 : List (Maybe Vk.Sprite)) -> List Vk.Sprite {
+  match x1 {
+    Nil => Nil;
+    Just s :: rest => s :: justs rest;
+    Nothing :: rest => justs rest;
+  }
+}
