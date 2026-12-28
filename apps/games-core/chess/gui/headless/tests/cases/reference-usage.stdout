@@ -1,1 +1,1 @@
-usage: chess-headless reference PATH [white|black|both] [depth 1-4]
+usage: chess-headless reference PATH [white|black|both] [DEPTH] (DEPTH is 1 to 4)

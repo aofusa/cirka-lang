@@ -1,5 +1,8 @@
-# 5 frames: a few seconds in the debug run, about 40 s under valgrind (35 s of
-# start-up, BUG-0333). The script has 20 frames of waiting and more after
-# them, so the limit is what stops it.
+# 5 frames. The chess's own times are not measured yet: they come from the
+# next CI run (the `[apps-time]` line). The solitaire's framelimit, the same
+# 5 frames, took 0.5 s in the debug run and 108.9 s under valgrind (CI run
+# 52285589031), nearly all of it the window's and the GPU's start-up
+# (BUG-0333). The script has 20 frames of waiting and more after them, so the
+# limit is what stops it.
 requires: vulkan
 timeout: 90

@@ -589,21 +589,21 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **ケース** (`gui/headless/tests/cases/`。`requires: vulkan` なのは `won`・`refusals`・`longdrag`・`longdrag-short`・`pixels`・`framelimit`、18 §1.2)
 
-| ケース | 中身 | `.opts` の `timeout` |
+| ケース | 中身 | `.opts` の `timeout` (`.opts` がなければ既定の 60 秒、`tests/apps.rs` の `DEFAULT_TIMEOUT_SECS`) |
 |---|---|---|
-| `won` | CUI の `won.stdin` の配りと 76 手を、ドラッグとクリックにしたもの (206 フレーム) | 6 秒 / 100 秒 |
+| `won` | CUI の `won.stdin` の配りと 76 手を、ドラッグとクリックにしたもの (206 フレーム) | 120 秒 |
 | `refusals` | シード 1 の配りで、コアの断り 4 種・GUI の断り 2 種・黙って戻す場合・伏せた札・絵の外 (41 フレーム) | 90 秒 |
-| `longdrag` | 札を持ったまま 9998 フレーム動かして落とす (10002 フレーム、§8 の 5)。`memcheck: skip` (valgrind では 25 分ほど) | 30 秒 / — |
-| `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 4 秒 / 60 秒 |
-| `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 窓を開かない |
-| `pixels` | 上の画素の比較 | 90 秒 |
-| `reference` | `reference /dev/null`: `wrote /dev/null: 320 x 272, seed 1, draw 1`。GPU を使わない | 数秒 / — |
-| `reference-unwritable` | 作れない場所 (`/nonexistent-solitaire-reference/x.png`): 終了コード 1 と上の 1 行 | 数秒 / — |
-| `reference-usage`・`reference-baddraw` | 引数なし、`DRAW` が 2: 使い方の 1 行と終了コード 2 | 窓を開かない |
-| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: … frames 5` (数は期待どおり 5。環境の読みと上限の経路を通す) | 数秒 / 40 秒 |
-| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 窓を開かない |
+| `longdrag` | 札を持ったまま 9998 フレーム動かして落とす (10002 フレーム、§8 の 5)。`memcheck: skip` (valgrind では 25 分ほど) | 180 秒 (`memcheck: skip`) |
+| `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 90 秒 |
+| `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 60 秒 (`.opts` なし。既定) |
+| `pixels` | 上の画素の比較 | 120 秒 |
+| `reference` | `reference /dev/null`: `wrote /dev/null: 320 x 272, seed 1, draw 1`。GPU を使わない | 120 秒 |
+| `reference-unwritable` | 作れない場所 (`/nonexistent-solitaire-reference/x.png`): 終了コード 1 と上の 1 行 | 120 秒 |
+| `reference-usage`・`reference-baddraw` | 引数なし、`DRAW` が 2: 使い方の 1 行と終了コード 2 | 60 秒 (`.opts` なし。既定) |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: … frames 5` (数は期待どおり 5。環境の読みと上限の経路を通す) | 90 秒 |
+| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
 
-- valgrind の時間の大半は、窓と GPU の起動 (35 秒ほど、BUG-0333) である。
+- valgrind の時間の大半は、窓と GPU の起動である。5 フレームだけの `framelimit` が、debug で 0.5 秒、valgrind で 108.9 秒かかった (CI の実行 52285589031 の `[apps-time]` の行。BUG-0333 の見積もりの 35 秒より大きい)。チェスの画面なしのケースの実測は、次の CI の実行の `[apps-time]` から書く (今は書かない)。
 - `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 #### 12.1.2 チェスの GUI (FEAT-0339、ADR-410)
@@ -616,7 +616,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|
 | `gui/` | ライブラリ `chess-gui` (`chess = { path = ".." }`) | 名前空間は `ChessGui`。`ChessGui.Layout` (配置・升と画素の変換・当たり)・`ChessGui.Art` (絵と絵の集まり)・`ChessGui.Think` (フレームに分けた探索)・`ChessGui.Play` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
 | `gui/headless/` | app `chess-headless` (`chess`・`chess-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (`Headless.Script`。設定の行はこのモジュール、命令は `Game.Script`、下)。引数 `pixels` で画素の比較 (`Headless.Pixels`)、引数 `reference` で CPU の参照の絵の PNG (`Headless.Reference`、下)。台本の実行は `CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受ける (`Game.Run.withEnvironment`、§9.3 の規則 2)。検証の層は要求する (`Vulkan.options`) |
-| `gui/sdl/` | app `chess-sdl` (`chess-gui` に依存) | `Gui.Sdl` の `main`。引数は持つ側 (`white`・`black`・`both`、既定 `white`) と深さ (1〜4、既定 3)。持つ側だけ、深さだけ (持つ側は白)、両方の 3 通りで、ほかの引数は `usage: chess-sdl [white\|black\|both] [depth 1-4]` を出して終了コード 2 (読みは `ChessGui.Args`、`chess-headless` の `reference` と共有する)。窓は論理の大きさの 2 倍 (640 × 480、倍率 2)。**検証の層は要求しない** (`Vulkan.MkOptions "chess" False`、§9.3 の規則 1)。`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受け (`Game.Run.withEnvironment`、規則 2)、`CIRKA_GAME_FRAMES` が誤りなら終了コード 2、最後の絵が書けなければ 1。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `chess_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
+| `gui/sdl/` | app `chess-sdl` (`chess-gui` に依存) | `Gui.Sdl` の `main`。引数は持つ側 (`white`・`black`・`both`、既定 `white`) と深さ (1〜4、既定 3)。持つ側だけ、深さだけ (持つ側は白)、両方の 3 通りで、ほかの引数は `usage: chess-sdl [white\|black\|both] [DEPTH] (DEPTH is 1 to 4)` を出して終了コード 2 (読みは `ChessGui.Args`、`chess-headless` の `reference` と共有する)。窓は論理の大きさの 2 倍 (640 × 480、倍率 2)。**検証の層は要求しない** (`Vulkan.MkOptions "chess" False`、§9.3 の規則 1)。`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG` を受け (`Game.Run.withEnvironment`、規則 2)、`CIRKA_GAME_FRAMES` が誤りなら終了コード 2、最後の絵が書けなければ 1。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2)。Windows 向けは `build-win-tests.sh` が `chess_sdl.exe` にリンクし、取り込みの表を静的に確かめる (§10) |
 
 - コア (`chess` の `src/` と `cui/`) は変えない。GUI は `Chess.Game` を使わず (取り消しの履歴は要らない)、局面 `Position` を持って、`Chess.Board` と `Chess.Rules` の公開の関数 (`legalMoves`・`makeMove`・`gameStatus`・`inCheck`・`sideOf`・`boardOf`・`pieceColor`・`pieceType`・`makePiece`・`findPiece`・`mkMove`・`moveFrom`・`moveTo`・`movePromo`・`moveString`・`parseFen`・`toFen`・`startPosition`) と `Chess.Search` の公開の関数 (`orderMoves`・`negamax`・`infinity`・`bestMove` は試験だけ) を呼ぶ。手の合法かどうかは `legalMoves` だけで決め、規則を書き直さない。これらの関数はどれも `private` でない (`private` なのは `Chess.Rules.applyUnchecked` と `Chess.Text` の一部だけで、GUI は使わない)。
 - 持つ側 `data Side { PlayWhite; PlayBlack; PlayBoth; }`: 利用者が指す色。`PlayBoth` は両方の色を利用者が指し、計算機は指さない (試験で特殊な手を計算機の答えなしに並べるためと、1 台で 2 人が指すため)。
@@ -778,7 +778,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 **参照の絵** (`main` の引数 `reference PATH [持つ側] [深さ]`、`Headless.Reference`、§9.3 の規則 3): 始めの局面の場面 (`chessGame` の `defInit` の状態の `defView`) を、`Game.Test.render` (CPU) で倍率 1・窓が論理の大きさ (320 × 240、帯なし) として描き、`PATH` に PNG で書く。GPU は使わない。持つ側と深さの既定と検査は窓の app と同じ (`ChessGui.Args`: 既定は白と 3、深さは 1〜4)。
 
 - 出力 (標準出力): `wrote PATH: 320 x 240, side S, depth D` (`S` は `white`・`black`・`both`)。
-- 終了コード: 0 は書けた。1 は絵が作れない (絵の集まりの誤り) か、`PATH` に書けない (`cannot write PATH: cannot open PATH`)。2 は使い方の誤り (`usage: chess-headless reference PATH [white|black|both] [depth 1-4]`、`PATH` がない・持つ側が違う・深さが 1〜4 でない・引数が多い)。どの誤りも標準出力に 1 行出す。
+- 終了コード: 0 は書けた。1 は絵が作れない (絵の集まりの誤り) か、`PATH` に書けない (`cannot write PATH: cannot open PATH`)。2 は使い方の誤り (`usage: chess-headless reference PATH [white|black|both] [DEPTH] (DEPTH is 1 to 4)`、`PATH` がない・持つ側が違う・深さが 1〜4 でない・引数が多い)。どの誤りも標準出力に 1 行出す。
 - **窓の app の絵と一致するのは、既定 (白が下) のとき**: 窓の app は 180 フレームを描くが、白が下なら誰も指さない間は状態が変わらず、最後のフレームは始めの局面である。黒が下だと計算機が白を指し始めるので、窓の絵は始めの局面ではなくなる (参照の絵は始めの局面のまま)。使い道は §10 の Mac の無人の確認で、引数を付けない実行を比べる。
 
 **画素の比較** (引数 `pixels`): ライブラリの描き方と絵の集まりで作った小さな場面 3 つを `Game.Test.gpuRender` で描き、`agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で、上下左右に 2 画素の帯がある。
@@ -798,7 +798,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 `.opts` の `timeout` は、ソリティアの画面なしのケースの CI の実測 (debug の実行 0.5〜1.3 秒、valgrind の実行は 126〜213 倍、BUG-0335 の確認) から決めた値で、valgrind の上限は `timeout` の 5 倍 (`tests/apps.rs` の `MEMCHECK_FACTOR`)。ケースごとの実測は CI の実行の後に親が加える (この表には書かない)。
 
-| ケース | 中身 | 見積もり (debug / valgrind) |
+| ケース | 中身 | `.opts` の `timeout` (`.opts` がなければ既定の 60 秒、`tests/apps.rs` の `DEFAULT_TIMEOUT_SECS`) |
 |---|---|---|
 | `thinking` | `depth 2`・`side white`。e2e4 をドラッグ (フレーム 1〜3、`frame 3: you e2e4`)。探索はフレーム 4〜23 (黒の根の手 20)。その間のクリック (フレーム 6) が `frame 6: refused: The computer is thinking.`、`frame 23: computer b8c6 after 20 frames` (押下はその回の刻みより先に読むので、フレーム 23 の押下はまだ断られる。次の命令は 24 から)。g1f3 を 2 回の押下で (24〜27、`frame 26: you g1f3`)、探索 27〜48 (22 手) で `frame 48: computer g8f6 after 22 frames`。d2d4 をドラッグ (49〜51)、探索 52〜75 (24 手) で `frame 75: computer f6e4 after 24 frames`。`close` は 76。`fen: r1bqkb1r/pppppppp/2n5/8/3Pn3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4`、`summary: moves 6, thinking no, banner no, frames 77`。手は CUI の `game` のケース (深さ 2) と同じ。状態の行の `Black is thinking: D of N.` が進むことは場面の単体の試験で確かめる | 120 秒 |
 | `newgame` | `depth 2`・`side white`。e2e4 をドラッグ (フレーム 1〜3、`frame 3: you e2e4`)、古い探索はフレーム 4 から刻む。`wait 6` (4〜9、6 手まで) の後、ボタン (288, 16) をクリック (10・11): `frame 10: new game`。もう一度 e2e4 をドラッグ (12〜14、`frame 14: you e2e4`)、新しい探索は 15〜34 で `frame 34: computer b8c6 after 20 frames` (`wait 20` が 15〜34)。g1f3 をドラッグ (35〜37、`frame 37: you g1f3`)、その探索 (黒の根の手 22) はフレーム 38 から 59 までかかるが、`wait 5` (38〜42) の後の `close` (43) で途中で終わる。`fen: r1bqkbnr/pppppppp/2n5/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 2 2` (コアの `toFen`: Nf3 は歩の 2 歩でないので e.p. の升は `-`、半手は e4 で 0・Nc6 で 1・Nf3 で 2、手数は黒の Nc6 の後の 2。scratchpad の Python のモデルでも確かめた)、`summary: moves 3, thinking yes, banner no, frames 44`。**このケースが確かめるのは代の比べ**: 2 つの探索はどちらも e2e4 の後の同じ局面から始まるので、`toFen` の比べでは区別できない。古い探索を捨て忘れると、それがフレーム 23 (4 + 20 − 1) に b8c6 を出すか、フレームの数が変わる。`.stdin` の注釈にそう書く | 90 秒 |
@@ -807,19 +807,19 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `castling` | `depth 2`・`side both`・`fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1`。e1 から e3 へのドラッグは `refused: That move is not legal.`。e1g1 をドラッグ、e8c8 を 2 回の押下で。`fen: 2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2` | 90 秒 |
 | `enpassant` | `depth 2`・`side both`・`fen 4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1`。d7d5、e5d6 (アンパッサン。行き先 d6 は点)。`fen: 4k3/8/3P4/8/8/8/8/4K3 b - - 0 2` | 90 秒 |
 | `promotion` | `depth 2`・`side both`・`fen 8/P1P5/4k3/8/3K4/8/5p1p/8 w - - 0 1`。a7a8 で枠を開き、枠の外を押して取りやめる (行なし、歩は a7 のまま)。もう一度 a7a8 で女王 (上の端)、f2f1 でルーク (下の端の枠: 区画は f1 が女王、f2 がルーク)、c7c8 でナイト、h2h1 でビショップ。4 種を 1 回ずつ。`fen: Q1N5/8/4k3/8/3K4/8/8/5r1b w - - 0 3` | 90 秒 |
-| `refusals` | `depth 2`・`side white`・始めの局面。黒の駒 (e7) の押下 `It is White's turn.`、空いた升 (d4) の押下は行なし、e1 の押下 `That piece cannot move.`、e2 を選んで e5 `That move is not legal.`、e2 を選んで黒の駒 d7 `That move is not legal.`、e2 を選んで d2 を押すと選び直し (行なし)、盤の外の押下で選びを消す (行なし)、e2 を窓の外へドラッグ (戻って選んだまま、行なし)、e2 をもう一度押して離す (選びをやめる、行なし)、e2 を選んで e4 を押す (`you e2e4`)、探索の間の押下 `The computer is thinking.`、`computer b8c6 after 20 frames` | 4 秒 / 60 秒 |
+| `refusals` | `depth 2`・`side white`・始めの局面。黒の駒 (e7) の押下 `It is White's turn.`、空いた升 (d4) の押下は行なし、e1 の押下 `That piece cannot move.`、e2 を選んで e5 `That move is not legal.`、e2 を選んで黒の駒 d7 `That move is not legal.`、e2 を選んで d2 を押すと選び直し (行なし)、盤の外の押下で選びを消す (行なし)、e2 を窓の外へドラッグ (戻って選んだまま、行なし)、e2 をもう一度押して離す (選びをやめる、行なし)、e2 を選んで e4 を押す (`you e2e4`)、探索の間の押下 `The computer is thinking.`、`computer b8c6 after 20 frames` | 90 秒 |
 | `longrun` | `depth 2`・`side white`。e2 の歩を持ったまま 9998 フレーム動かし (`repeat 4999 move 200 60; move 172 164`)、e4 で離す (フレーム 10000、`you e2e4`)、探索 10001〜10020 で `frame 10020: computer b8c6 after 20 frames`、`wait 20` の後の `close` は 10021 (フレーム 10022)。初めは `memcheck: skip` | 180 秒 (`memcheck: skip`) |
 | `longrun-short` | 同じ入力を 100 回の移動で (離すのはフレーム 102、計算機の手はフレーム 122、`close` は 123、フレーム 124)。valgrind でも動かす | 90 秒 |
-| `badscript` | `depth 2`、`click 76 20`、`side black` の順: `script line 4: side must come before the first command`、終了コード 2 (1 行目は注釈) | 窓を開かない |
-| `badfen` | `fen 8/8/8/8/8/8/8/8 w - - 0 1` (王がない): `script line 2: fen: not a FEN of a legal position`、終了コード 2 | 窓を開かない |
+| `badscript` | `depth 2`、`click 76 20`、`side black` の順: `script line 4: side must come before the first command`、終了コード 2 (1 行目は注釈) | 60 秒 (`.opts` なし。既定) |
+| `badfen` | `fen 8/8/8/8/8/8/8/8 w - - 0 1` (王がない): `script line 2: fen: not a FEN of a legal position`、終了コード 2 | 60 秒 (`.opts` なし。既定) |
 | `defaultdepth` | **`depth` の行がない** (既定の深さ 3 を `chess-headless` が使うことを示す)・`side black`・`fen 8/8/4R3/8/8/K7/8/1k6 w - - 0 1` (白の王 a3・ルーク e6、黒の王 b1。計算機は白)。白の合法手は 17 (王 3: a4・b3・b4 (a2・b2 は黒の王に隣り合う)、ルーク 14)。深さ 3 (白・黒・白) は 2 手詰め `e6c6` (黒の王は a1 しかない: a2・b2 は白の王の隣、c1・c2 はルークの c ファイル。次に c6c1 で詰み) を見つけて指す。深さ 2 では 17 手とも 500 点 (駒の取り合いがない) で、先に来る手 (起点の升が一番小さい a3 の王の手) を指すので、**既定が 2 のままなら別の手になる**。`frame 16: computer e6c6 after 17 frames`、`fen: 8/8/2R5/8/8/K7/8/1k6 b - - 1 1`、`summary: moves 1, thinking no, banner no, frames 19` (`wait 17`、`close` は 18)。2 手詰めが唯一であることと、深さ 2 の違いは、scratchpad の Python の探索のモデル (`Chess.Search` と同じ規則。歩・キャスリング・アンパッサンなし) でも確かめた | 90 秒 |
 | `reference` | `reference /dev/null`: `wrote /dev/null: 320 x 240, side white, depth 3`。GPU を使わない (`requires: vulkan` なし) | 120 秒 |
 | `reference-black` | `reference /dev/null black 2`: `wrote /dev/null: 320 x 240, side black, depth 2` | 120 秒 |
 | `reference-unwritable` | 作れない場所 (`/nonexistent-chess-reference/x.png`): 終了コード 1 と `cannot write … : cannot open …` の 1 行 | 120 秒 |
-| `reference-usage`・`reference-baddepth` | 引数なし、`reference /dev/null black 5` (深さが 1〜4 でない): `usage: chess-headless reference PATH [white\|black\|both] [depth 1-4]` と終了コード 2 | 窓を開かない |
+| `reference-usage`・`reference-baddepth` | 引数なし、`reference /dev/null black 5` (深さが 1〜4 でない): `usage: chess-headless reference PATH [white\|black\|both] [DEPTH] (DEPTH is 1 to 4)` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
 | `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: moves 0, thinking no, banner no, frames 5` (その前の `fen:` 行は始めの局面)。環境の読みと上限の経路を通す | 90 秒 |
-| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 窓を開かない |
-| `pixels` | 上の画素の比較 | 5 秒 / 80 秒 |
+| `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
+| `pixels` | 上の画素の比較 | 90 秒 |
 
 - 計算機の手と探索のフレームの数: 始めの局面から e2e4 の後の黒の合法手は 20 (`b8c6`)、1. e4 Nc6 2. Nf3 の後は 22 (歩 7 本 × 2、c6 のナイト 5、g8 のナイト 2、a8 のルーク 1。`g8f6`)、3. d4 の後は 24 (歩 6 本 × 2、c6 のナイト 5、f6 のナイト 5、a8 と h8 のルーク 1 ずつ。`f6e4`)、詰みの局面の白は 20 (a1 のルーク 12、王 2、歩 6。`a1a8`)。手は CUI の `game` と `goundo` のケースの値。
 - 台本の画素は、白が下の升の中央 `(76 + 24 f, 188 − 24 r)` (黒が下は `(244 − 24 f, 20 + 24 r)`)。各ケースのフレームの番号は `Game.Script` の命令の表から数え、`.stdin` の注釈に書く。

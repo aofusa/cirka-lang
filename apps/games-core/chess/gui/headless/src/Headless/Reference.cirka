@@ -31,7 +31,7 @@ fn picture(st : Start) -> Result String I.Picture {
 }
 
 fn usageLine() -> IO Int do {
-  putStrLn "usage: chess-headless reference PATH [white|black|both] [depth 1-4]";
+  putStrLn "usage: chess-headless reference PATH [white|black|both] [DEPTH] (DEPTH is 1 to 4)";
   pure 2
 }
 
