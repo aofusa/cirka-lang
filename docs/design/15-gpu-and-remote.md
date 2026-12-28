@@ -595,6 +595,7 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
     `.def` は `scripts/gen-vulkan-def.sh` が `lib/cirkalang/vulkan/Vulkan/Sys.cirka` の `link "vulkan"` のブロックの関数から作る (関数が増えても書き足さない)。
     取り込みライブラリは名前を並べるだけで、リンカが取り込みを記録するのはプログラムが呼ぶ関数だけである。ローダが輸出しない拡張の関数は
     名前が `.def` にあっても、その関数を呼ぶ呼び出しが 1 つでもプログラムにあると、Windows ではそのプログラムが起動しない (PE の import は読み込み時に結ばれる)。
+  - ソリティアの SDL3 のプログラム (`apps/games-core/solitaire/gui/sdl`、FEAT-0338) も、見本と同じ `-L` で `tests-win/gui/solitaire_sdl.exe` にリンクする。`check-cross-artifacts.py --tests` は、見本と同じに取り込みの表を確かめる (22 §10。Windows の窓は確かめない)。
   - 3 つの見本を `tests-win/gui/<name>.exe` に `-L` で `SDL3.lib` と `vulkan.lib` のディレクトリを渡してリンクし、`SDL3.dll` を隣に置く。
     ウィンドウを開くので `manifest.tsv` には載せない (主のセッションが対話のセッションで起動する、21 §8.3)。引数は `gui_triangle.exe [フレーム数] [--no-validation]`。
   - `lib/cirkalang/gui/sdl/layout_check.c` を `clang --target=x86_64-pc-windows-msvc -fsyntax-only` で SDL3 のヘッダに対してコンパイルする
