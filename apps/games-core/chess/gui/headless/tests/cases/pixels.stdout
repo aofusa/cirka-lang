@@ -1,0 +1,34 @@
+squares, 52x52: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 400
+the corners' hook (2, 2): 48 64 56 255
+the black queen's edge (6, 5): 200 196 188 255
+the black queen's inside (7, 9): 40 36 44 255
+the light square (14, 3): 220 212 188 255
+the dot (37, 13): 48 64 56 255
+the dot's clear corner, the dark square (35, 11): 124 148 116 255
+the selected square (3, 27): 240 216 96 255
+the white king's edge (37, 29): 32 28 24 255
+the white knight's inside (12, 32): 248 244 232 255
+left bar (0, 30): 0 0 0 255
+reference hash 2872624661
+chooser, 28x100: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 496
+the chooser's edge (2, 2): 32 28 24 255
+the line under the first cell (14, 26): 32 28 24 255
+the first cell (14, 25): 236 232 220 255
+the black knight's edge (14, 5): 200 196 188 255
+the black queen's inside (7, 81): 40 36 44 255
+bottom bar (14, 99): 0 0 0 255
+reference hash 82525557
+ending, 124x36: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 624
+the banner's top edge (12, 6): 255 208 64 255
+the banner's inside (12, 12): 24 32 80 255
+the banner's bottom edge (52, 29): 255 208 64 255
+the T, white ink (37, 17): 255 255 255 255
+the T's empty row, the banner (37, 21): 24 32 80 255
+right bar (122, 20): 0 0 0 255
+reference hash 1429212789
