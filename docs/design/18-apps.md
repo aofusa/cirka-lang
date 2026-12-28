@@ -103,7 +103,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - ケースの規則 (引数・標準入力・環境・`.setup/`・`.files/`・プレースホルダ・終了コード・リーク・bless・タイムアウト・要るもの・検証の層の行) は、アプリの代わりの shell スクリプトでも確かめる。
 - `link_only`: `tests/build.opts` に `link: no` のある小さな app。`#build` が IR まで作って通り、ケースを足すと `#cases` が失敗する。
 
-実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps` で、整形・clippy とこのシャードだけが動く (`ci-shards: apps` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。
+実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps,apps-gui` で、整形・clippy とこの 2 つのシャードだけが動く (`ci-shards: apps,apps-gui` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。`tests/apps.rs` は 2 つのテスト関数に分かれている (FEAT-0339、10-testing.md §6): `apps_gui` (シャード `apps-gui`) はゲームの GUI のプロジェクト (パスが `apps/games-core/<ゲーム>/gui` かその下) を、`apps` はそれ以外のすべてを検査する。実行 52318771023 で 1 つの関数が 1438.79 秒かかり、取り決めた 1300 秒を超えたための分割である。どちらも見つけるべきプロジェクトを確かめ、空の集合では通らない。
 Linux 以外 (macOS・Windows) では、アプリが POSIX の呼び出しを使うので、テストはスキップの行を出して通る。
 
 ## 2. シェル (`apps/shell/`)

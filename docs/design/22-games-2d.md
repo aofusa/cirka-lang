@@ -594,7 +594,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|
 | `won` | CUI の `won.stdin` の配りと 76 手を、ドラッグとクリックにしたもの (206 フレーム) | 120 秒 |
 | `refusals` | シード 1 の配りで、コアの断り 4 種・GUI の断り 2 種・黙って戻す場合・伏せた札・絵の外 (41 フレーム) | 90 秒 |
-| `longdrag` | 札を持ったまま 9998 フレーム動かして落とす (10002 フレーム、§8 の 5)。`memcheck: skip` (valgrind では 25 分ほど) | 180 秒 (`memcheck: skip`) |
+| `longdrag` | 札を持ったまま 9998 フレーム動かして落とす (10002 フレーム、§8 の 5)。`memcheck: skip` (debug で 35.6 秒、50 倍で約 30 分。CI の実行 52285589031) | 180 秒 (`memcheck: skip`) |
 | `longdrag-short` | 同じ入力を 100 回の移動で。valgrind でも動かす | 90 秒 |
 | `badscript` | 台本の誤り: `script line 3: unknown command bogus`、終了コード 2 | 60 秒 (`.opts` なし。既定) |
 | `pixels` | 上の画素の比較 | 120 秒 |
@@ -604,7 +604,8 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `framelimit` | 環境 `CIRKA_GAME_FRAMES=5` で `wait 20` の台本: `summary: … frames 5` (数は期待どおり 5。環境の読みと上限の経路を通す) | 90 秒 |
 | `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
 
-- valgrind の時間の大半は、窓と GPU の起動である。5 フレームだけの `framelimit` が、debug で 0.5 秒、valgrind で 108.9 秒かかった (CI の実行 52285589031 の `[apps-time]` の行。BUG-0333 の見積もりの 35 秒より大きい)。チェスの画面なしのケースの実測は、次の CI の実行の `[apps-time]` から書く (今は書かない)。
+- valgrind の時間の大半は、窓と GPU の起動である。5 フレームだけの `framelimit` が、debug で 0.5 秒、valgrind で 108.9 秒かかった (CI の実行 52285589031 の `[apps-time]` の行。BUG-0333 の見積もりの 35 秒より大きい)。チェスの画面なしのケースは、CI の実行 52318771023 の `[apps-time]` の行で、debug が 0.7〜1.0 秒、valgrind が 104〜125 秒 (`longrun-short` は 1.2 秒と 138.1 秒) だった。`reference*` は GPU を使わないので valgrind でも 15〜18 秒、`badfen` などの誤りのケースは 3〜4 秒である。ケースごとの値は各 `.opts` のコメントに書いてある。
+- **`apps` の時間と分割** (FEAT-0339): この 2 つの GUI の app (`gui`・`gui/headless`・`gui/sdl`) の検査は、`apps` のテストの valgrind の時間 3988 秒のうち 2097 秒 (52.6 %。チェス 1447 秒、ソリティア 650 秒) を占め、1 つの関数で 1438.79 秒かかって、取り決めた 1300 秒を超えた。ゲームが増えるたびに伸びるので、`tests/apps.rs` を `apps_gui` (パスが `apps/games-core/<ゲーム>/gui` かその下のプロジェクト) とそれ以外の `apps` に分け、CI のシャード `apps-gui` と `apps` で動かす (10-testing.md §6)。残りは 1891 秒 (47.4 %) で、ほぼ半分ずつになる。
 - `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 #### 12.1.2 チェスの GUI (FEAT-0339、ADR-410)
@@ -797,7 +798,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 どの台本も `depth` を書く (出力を既定の深さに依らせないため)。書かないのは、計算機が指さない `badfen`・`framelimit`・`badframes` と、**`defaultdepth`** だけ (既定の深さ 3 を `chess-headless` が使うことを示す。深さ 2 と 3 で違う手になる局面を選んだ)。`computer-mate` は、既定の深さが 2 から 3 になったとき、`depth 2` の行を足した (その出力は深さ 2 でも 3 でも同じ: コアの試験 `the player finds a mate in one` が両方で `a1a8` だが、既定を使うケースは `defaultdepth` に任せる)。`depth` の行を足しても `script line N` の番号は変わらない: 番号を期待する `badscript` は `depth 2` を持ち (4 行目の `side black` が誤り)、`badfen` は `depth` の行を持たず、誤りは `fen` の行 (2 行目) である。
 
-`.opts` の `timeout` は、ソリティアの画面なしのケースの CI の実測 (debug の実行 0.5〜1.3 秒、valgrind の実行は 126〜213 倍、BUG-0335 の確認) から決めた値で、valgrind の上限は `timeout` の 5 倍 (`tests/apps.rs` の `MEMCHECK_FACTOR`)。ケースごとの実測は CI の実行の後に親が加える (この表には書かない)。
+`.opts` の `timeout` は、ソリティアの画面なしのケースの CI の実測 (debug の実行 0.5〜1.3 秒、valgrind の実行は 126〜213 倍、BUG-0335 の確認) から決めた値で、valgrind の上限は `timeout` の 5 倍 (`tests/apps.rs` の `MEMCHECK_FACTOR`)。チェスのケースの実測 (CI の実行 52318771023、debug が 0.7〜1.0 秒、valgrind が 104〜125 秒で、どれも上限の 450〜600 秒に収まる) は、各 `.opts` のコメントにある (この表には書かない)。
 
 | ケース | 中身 | `.opts` の `timeout` (`.opts` がなければ既定の 60 秒、`tests/apps.rs` の `DEFAULT_TIMEOUT_SECS`) |
 |---|---|---|
@@ -824,8 +825,8 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 - 計算機の手と探索のフレームの数: 始めの局面から e2e4 の後の黒の合法手は 20 (`b8c6`)、1. e4 Nc6 2. Nf3 の後は 22 (歩 7 本 × 2、c6 のナイト 5、g8 のナイト 2、a8 のルーク 1。`g8f6`)、3. d4 の後は 24 (歩 6 本 × 2、c6 のナイト 5、f6 のナイト 5、a8 と h8 のルーク 1 ずつ。`f6e4`)、詰みの局面の白は 20 (a1 のルーク 12、王 2、歩 6。`a1a8`)。手は CUI の `game` と `goundo` のケースの値。
 - 台本の画素は、白が下の升の中央 `(76 + 24 f, 188 − 24 r)` (黒が下は `(244 − 24 f, 20 + 24 r)`)。各ケースのフレームの番号は `Game.Script` の命令の表から数え、`.stdin` の注釈に書く。
-- 各ケースの `.opts` には、§12.1.1 と同じく見積もりと `timeout` を書く (`thinking` は 120、`longrun` は 180)。
-- `longrun` の `memcheck: skip` は、ソリティアの `longdrag` と同じ規則で決める: debug の時間の 50 倍が 5 分以下なら skip を外し、余裕のある `timeout` を付ける。前の「valgrind で 25 分ほど」は、BUG-0335 の修正 (`Gui.Headless` が毎フレーム残りの台本をすべて読んでいた) の前の見積もりである。修正の入った木で debug の時間を測ってから決める。
+- 各ケースの `.opts` には、§12.1.1 と同じく実測 (debug と valgrind の時間と CI の実行の番号) と `timeout` を書く (`thinking` は 120、`longrun` は 180)。
+- `longrun` の `memcheck: skip` は、ソリティアの `longdrag` と同じ規則で決める: debug の時間の 50 倍が 5 分以下なら skip を外し、余裕のある `timeout` を付ける。前の「valgrind で 25 分ほど」は、BUG-0335 の修正 (`Gui.Headless` が毎フレーム残りの台本をすべて読んでいた) の前の見積もりである。測った結果 (CI の実行 52318771023): `longrun` は debug で 42.1 秒で、50 倍は約 35 分と 5 分を大きく超えるので、`memcheck: skip` のままにする。同じ入力の `longrun-short` (debug で 1.2 秒、valgrind で 138.1 秒) が valgrind を受け持つ。
 
 **場面の単体の試験** (`ChessGui.Play` の `tests`。描くものの位置・絵の番号・順を、上の規則から手で書く)
 

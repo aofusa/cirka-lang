@@ -1,5 +1,6 @@
-# The input of longdrag with 100 moves, under valgrind too: 0.8 s in the
-# debug run and 142 s under valgrind on CI, with the start-up (BUG-0333,
-# BUG-0335's check). Under valgrind the limit is 5 times the timeout.
+# The input of longdrag with 100 moves, under valgrind too. Measured: 1.1 s in
+# the debug run and 142.2 s under valgrind (CI run 52285589031, the `[apps-
+# time]` lines), most of the valgrind time the window's and the GPU's start-up
+# (BUG-0333). Under valgrind the limit is 5 times the timeout.
 requires: vulkan
 timeout: 90

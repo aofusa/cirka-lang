@@ -1,8 +1,6 @@
-# 77 frames and 66 search steps at depth 2. Estimated, not measured:
-# about 1.5 s in the debug run (0.7 s of start-up and 1.8 ms a frame, as
-# the solitaire's headless cases took on CI, and at most 10 ms a search
-# step, the bound of 22-games-2d.md §12.1.2), so 190 to 320 s under
-# valgrind (the solitaire's cases took 126 to 213 times as long there,
-# BUG-0335's check). Under valgrind the limit is 5 times the timeout.
+# 77 frames and 66 search steps at depth 2. Measured: 1.0 s in the debug run
+# and 124.9 s under valgrind (CI run 52318771023, the `[apps-time]` lines),
+# most of the valgrind time the window's and the GPU's start-up (BUG-0333).
+# Under valgrind the limit is 5 times the timeout.
 requires: vulkan
 timeout: 120

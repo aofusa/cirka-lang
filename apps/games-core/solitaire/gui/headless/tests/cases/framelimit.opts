@@ -1,6 +1,7 @@
-# 5 frames. Measured on CI (run 52285589031, the `[apps-time]` line): 0.5 s in
-# the debug run and 108.9 s under valgrind, nearly all of it the window's and
-# the GPU's start-up (BUG-0333). The script has 20 frames of waiting and more
-# after them, so the limit is what stops it.
+# 5 frames. The script has 20 frames of waiting and more after them, so the
+# limit is what stops it. Measured: 0.5 s in the debug run and 108.9 s under
+# valgrind (CI run 52285589031, the `[apps-time]` lines), most of the valgrind
+# time the window's and the GPU's start-up (BUG-0333). Under valgrind the
+# limit is 5 times the timeout.
 requires: vulkan
 timeout: 90
