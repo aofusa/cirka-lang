@@ -172,7 +172,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `withFrameLimit : Int -> Setup -> Setup`: `n` フレーム (1 以上) を描いたら、ループが窓を閉じる。数えるのは描いた (見せた) フレームだけで、フレームのない回 (最小化) と起動は数えない。窓を閉じる要求はそれより先にループを終える (その回のフレームは描く)。
 - `withLastFrame : String -> Setup -> Setup`: 最後のフレームの後、窓を閉じる前に、飛行中のフレームを待ち、最後のフレームの描画の的を読み戻して PNG で書く (`tests/cirkalang/gui/gui_triangle.cirka` と同じ手順: `Vulkan.readPixels`・`Vulkan.attempt`・`Vulkan.Image.png`)。書けなければ (フレームを 1 つも描かなかった場合を含む) 実行の誤り `Vk (Invalid "cannot write the last frame to …")` で、プログラムは終了コード 1 で終える。
 - `setupFrameLimit`・`setupLastFrame`: その 2 つの設定 (`Maybe`)。どちらも付けない `Setup` の挙動は、これまでと同じ。
-- `withEnvironment : Cap Environment -> Setup -> IO (Result String Setup)`: 環境変数で上の 2 つを付ける。7 本のゲームが同じ関数を使う (ゲームごとに書かない)。`CIRKA_GAME_FRAMES` があれば `withFrameLimit`、`CIRKA_GAME_PNG` があれば `withLastFrame`。ない変数は何も変えない。`CIRKA_GAME_FRAMES` があって 1 以上 999999999 以下の整数でなければ `Err` (`CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '…'`) で、`main` は印字して終了コード 2 で終える。`applyEnvironment : Maybe String -> Maybe String -> Setup -> Result String Setup` は同じ規則の純粋な部分 (試験用)。
+- `withEnvironment : Cap Environment -> Setup -> IO (Result String Setup)`: 環境変数で上の 2 つを付ける。7 本のゲームが同じ関数を使う (ゲームごとに書かない)。`CIRKA_GAME_FRAMES` があれば `withFrameLimit`、`CIRKA_GAME_PNG` があれば `withLastFrame`。ない変数と、長さ 0 の空の値は何も変えない (空白だけの値は空ではない: `CIRKA_GAME_FRAMES` なら誤り、`CIRKA_GAME_PNG` なら書き先の名前)。`CIRKA_GAME_FRAMES` が空でなく 1 以上 999999999 以下の整数でなければ `Err` (`CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '…'`) で、`main` は印字して終了コード 2 で終える。`applyEnvironment : Maybe String -> Maybe String -> Setup -> Result String Setup` は同じ規則の純粋な部分 (試験用。`Just ""` は `Nothing` と同じ)。
 - `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) か `withFrameLimit` の数まで回し、最後の状態を返す。
 - `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
 - `errorText : GuiError -> String`: 実行の誤りを 1 行の文字にする (構築子の名前と、持っているもの)。ゲームの `main` が印字に使う (ソリティアの 2 つの `main` が同じものを持っていたので、ここに移した。std の `Gui` には足さない: 足すと `Gui` を取り込む既存のプログラムの IR が変わる)。
@@ -370,7 +370,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 7 本のゲームの app (チェスの GUI と後のゲームを含む) は、次の 3 つに従う。
 
 1. **`gui/sdl` の app は検証の層を要求しない。** `Vulkan.options` ではなく `Vulkan.MkOptions "<名前>" False` で設定を作る。`Vulkan.options` は検証の層を要求し、層がなければ `Invalid "the validation layer VK_LAYER_KHRONOS_validation is not installed"` で起動に失敗する。MoltenVK に層はなく、利用者の機械にも普通はない。検証は `gui/headless` の app (CI の lavapipe。`Vulkan.options`) と画面なしの試験が受け持つ。`tests/cross_build.rs` の `the_windowed_game_apps_never_ask_for_the_validation_layer` が、`apps/**/gui/sdl/src/Main.cirka` のどれも (注釈を除いて) `Vk.options` を持たず、`MkOptions … False` で作ることを静的に確かめる。
-2. **`gui/sdl` と `gui/headless` の台本の実行は、`Game.Run.withEnvironment` を通す。** `CIRKA_GAME_FRAMES` (そのフレーム数で窓を閉じる) と `CIRKA_GAME_PNG` (最後のフレームの PNG の書き先) で、人のいない確認ができる (§10)。変数は `.env.sample` に書いてある (コメントにしてあり、設定しないのが既定)。引数 (シードなど) は変えない。
+2. **`gui/sdl` と `gui/headless` の台本の実行は、`Game.Run.withEnvironment` を通す。** `CIRKA_GAME_FRAMES` (そのフレーム数で窓を閉じる) と `CIRKA_GAME_PNG` (最後のフレームの PNG の書き先) で、人のいない確認ができる (§10)。変数は `.env.sample` に空の値で書いてある (空は設定しないのと同じ。他の変数の「`VAR=` は使わない」と同じ規則で、compose が `.env` をコンテナに渡しても、ゲームは変わらない)。引数 (シードなど) は変えない。
 3. **`gui/headless` の app は、論理の大きさの CPU の参照の絵を PNG に書く方法を持つ** (ソリティアは §12.1.1 の `reference`)。GPU を使わず、窓の app の既定のシードと引く枚数で同じ配りの絵が得られる。
 
 ## 10. 対象の OS と Windows の完了の条件 (ADR-393 の一部)
@@ -562,7 +562,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 窓を開かない |
 
 - valgrind の時間の大半は、窓と GPU の起動 (35 秒ほど、BUG-0333) である。
-- `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
+- `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 

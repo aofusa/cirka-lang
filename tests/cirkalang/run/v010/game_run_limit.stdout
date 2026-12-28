@@ -16,7 +16,11 @@ CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG 'only.png': limit none, file only.png
 CIRKA_GAME_FRAMES '0', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'
 CIRKA_GAME_FRAMES '-3', CIRKA_GAME_PNG 'last.png': CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '-3'
 CIRKA_GAME_FRAMES 'abc', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not 'abc'
-CIRKA_GAME_FRAMES '', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not ''
+CIRKA_GAME_FRAMES '', CIRKA_GAME_PNG unset: limit none, file none
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG '': limit none, file none
+CIRKA_GAME_FRAMES '', CIRKA_GAME_PNG '': limit none, file none
+CIRKA_GAME_FRAMES ' ', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not ' '
+CIRKA_GAME_FRAMES unset, CIRKA_GAME_PNG ' ': limit none, file  
 CIRKA_GAME_FRAMES '12x', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '12x'
 CIRKA_GAME_FRAMES ' 5', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not ' 5'
 CIRKA_GAME_FRAMES '3.5', CIRKA_GAME_PNG unset: CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '3.5'

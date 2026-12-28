@@ -153,21 +153,31 @@ fn setupLastFrame(x1 : Setup) -> Maybe String {
 
 -- `withFrameLimit` from `CIRKA_GAME_FRAMES` and `withLastFrame` from
 -- `CIRKA_GAME_PNG`, for the programs of the games (22-games-2d.md §10): an
--- unset variable changes nothing. A `CIRKA_GAME_FRAMES` that is set but is
--- not a whole number from 1 to 999999999 is an error: its text, for the
--- program to print before it ends with exit code 2.
+-- unset variable changes nothing, and so does an empty one (a value of
+-- length 0; `VAR=` in a `.env` file). A non-empty `CIRKA_GAME_FRAMES` that
+-- is not a whole number from 1 to 999999999 (a value of only spaces
+-- included) is an error: its text, for the program to print before it ends
+-- with exit code 2. A non-empty `CIRKA_GAME_PNG` is a path as it is.
 fn withEnvironment(erased env : Cap Environment, su : Setup) -> IO (Result String Setup) do {
   frames <- Env.getEnv env "CIRKA_GAME_FRAMES";
   png <- Env.getEnv env "CIRKA_GAME_PNG";
   pure (applyEnvironment frames png su)
 }
 
--- `withEnvironment` for the values of the two variables (`Nothing`: not
--- set).
+-- `withEnvironment` for the values of the two variables (`Nothing` and
+-- `Just ""`: not used).
 fn applyEnvironment(frames : Maybe String, png : Maybe String, su : Setup) -> Result String Setup {
-  match framesOf frames {
+  match framesOf (nonEmpty frames) {
     Err m => Err m;
-    Ok limit => Ok (lastFrameOf png (limitOf limit su));
+    Ok limit => Ok (lastFrameOf (nonEmpty png) (limitOf limit su));
+  }
+}
+
+-- `Just ""` is `Nothing`.
+private fn nonEmpty(x0 : Maybe String) -> Maybe String {
+  match x0 {
+    Just s => if (strLength s == 0) { Nothing } else { x0 };
+    Nothing => Nothing;
   }
 }
 
