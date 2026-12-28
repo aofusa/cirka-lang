@@ -1,0 +1,488 @@
+module DungeonGui.Controls;
+
+-- The controls of the roguelike (22-games-2d.md §12.1.3, FEAT-0341): the
+-- bindings of the keys and the pad to its actions (`Game.Input`), the
+-- presses of a frame in the order they came (a direction turned 45
+-- degrees to the right while the diagonal toggle is held), the commands
+-- of the actions, the cursor of the pack and the key repeat, counted in
+-- frames (the first repeat 30 frames after the press, then every 6). The
+-- mouse is not used. The keys are SDL3's scancodes (where the key is, not
+-- what it prints); those that `Gui` has no name for are numbers here.
+import Dungeon.Game (Action, Apply, Descend, Grab, Rest, Toss, Walk);
+import Game.Input as In;
+import Game.Scene as Sc;
+import Gui as G;
+
+-- ---- the actions ----
+
+-- The actions: west (0), east (1), north (2), south (3), north-west (4),
+-- north-east (5), south-west (6), south-east (7), rest (8), grab (9),
+-- descend (10), use (11), drop (12), the next slot (13), the slot before
+-- (14), the slots 1 to 8 (15 to 22) and the diagonal toggle (23).
+fn toggleAction() -> Int { 23 }
+
+-- The scancodes of the letters H, J, K, L, Y, U, B, N and G.
+fn keyH() -> Int { 11 }
+
+fn keyJ() -> Int { 13 }
+
+fn keyK() -> Int { 14 }
+
+fn keyL() -> Int { 15 }
+
+fn keyY() -> Int { 28 }
+
+fn keyU() -> Int { 24 }
+
+fn keyB() -> Int { 5 }
+
+fn keyN() -> Int { 17 }
+
+fn keyG() -> Int { 10 }
+
+-- The comma and the full stop.
+fn keyComma() -> Int { 54 }
+
+fn keyStop() -> Int { 55 }
+
+-- The digit `k` (1 to 9) of the number row: 30 to 38.
+fn keyDigit(k : Int) -> Int { 29 + k }
+
+-- The digit `k` (1 to 9) of the keypad: 89 to 97; its Enter is 88.
+fn keypad(k : Int) -> Int { 88 + k }
+
+fn keypadEnter() -> Int { 88 }
+
+-- The left and the right Shift.
+fn keyLeftShift() -> Int { 225 }
+
+fn keyRightShift() -> Int { 229 }
+
+-- The four directions: the arrows, the letters, the keypad, the pad's
+-- cross and the left stick.
+fn straightBindings() -> List In.Binding {
+  [
+    In.Bind 0 (In.Key G.scanLeft),
+    In.Bind 0 (In.Key keyH),
+    In.Bind 0 (In.Key (keypad 4)),
+    In.Bind 0 (In.Button G.padDpadLeft),
+    In.Bind 0 (In.AxisLow G.axisLeftX),
+    In.Bind 1 (In.Key G.scanRight),
+    In.Bind 1 (In.Key keyL),
+    In.Bind 1 (In.Key (keypad 6)),
+    In.Bind 1 (In.Button G.padDpadRight),
+    In.Bind 1 (In.AxisHigh G.axisLeftX),
+    In.Bind 2 (In.Key G.scanUp),
+    In.Bind 2 (In.Key keyK),
+    In.Bind 2 (In.Key (keypad 8)),
+    In.Bind 2 (In.Button G.padDpadUp),
+    In.Bind 2 (In.AxisLow G.axisLeftY),
+    In.Bind 3 (In.Key G.scanDown),
+    In.Bind 3 (In.Key keyJ),
+    In.Bind 3 (In.Key (keypad 2)),
+    In.Bind 3 (In.Button G.padDpadDown),
+    In.Bind 3 (In.AxisHigh G.axisLeftY)
+  ]
+}
+
+-- The diagonals (the letters and the keypad; the pad turns a direction
+-- with the toggle), rest, grab, descend, use and drop.
+fn actionBindings() -> List In.Binding {
+  [
+    In.Bind 4 (In.Key keyY),
+    In.Bind 4 (In.Key (keypad 7)),
+    In.Bind 5 (In.Key keyU),
+    In.Bind 5 (In.Key (keypad 9)),
+    In.Bind 6 (In.Key keyB),
+    In.Bind 6 (In.Key (keypad 1)),
+    In.Bind 7 (In.Key keyN),
+    In.Bind 7 (In.Key (keypad 3)),
+    In.Bind 8 (In.Key G.scanS),
+    In.Bind 8 (In.Key G.scanSpace),
+    In.Bind 8 (In.Key keyStop),
+    In.Bind 8 (In.Key (keypad 5)),
+    In.Bind 8 (In.Button G.padNorth),
+    In.Bind 9 (In.Key keyG),
+    In.Bind 9 (In.Key keyComma),
+    In.Bind 9 (In.Button G.padSouth),
+    In.Bind 10 (In.Key G.scanReturn),
+    In.Bind 10 (In.Key keypadEnter),
+    In.Bind 10 (In.Button G.padEast),
+    In.Bind 11 (In.Key G.scanA),
+    In.Bind 11 (In.Button G.padWest),
+    In.Bind 12 (In.Key G.scanD),
+    In.Bind 12 (In.Button G.padBack)
+  ]
+}
+
+-- The slots: the next and the one before (Tab, Backspace and the pad's
+-- shoulders).
+fn slotBindings() -> List In.Binding {
+  [
+    In.Bind 13 (In.Key G.scanTab),
+    In.Bind 13 (In.Button G.padRightShoulder),
+    In.Bind 14 (In.Key G.scanBackspace),
+    In.Bind 14 (In.Button G.padLeftShoulder)
+  ]
+}
+
+-- The digits 1 to 8 pick the slots 1 to 8; either Shift, or the pad's left
+-- trigger, is the toggle.
+fn pickBindings() -> List In.Binding {
+  let digits = map (\k => In.Bind (14 + k) (In.Key (keyDigit k))) (range 1 8);
+  let toggles = [In.Key keyLeftShift, In.Key keyRightShift, In.AxisHigh G.axisLeftTrigger];
+  append digits (map (\s => In.Bind toggleAction s) toggles)
+}
+
+-- Every binding: a source is bound to one action only.
+fn bindings() -> List In.Binding {
+  concat [straightBindings, actionBindings, slotBindings, pickBindings]
+}
+
+-- The action of a source, or -1 when it is not bound.
+fn actionOf(s : In.Source) -> Int { actionIn s bindings }
+
+fn actionIn(s : In.Source, bs : List In.Binding) -> Int {
+  match bs {
+    Nil => 0 - 1;
+    In.Bind a t :: rest => if (t == s) { a } else { actionIn s rest };
+  }
+}
+
+-- A direction turned 45 degrees to the right: west (0) to north-west (4),
+-- east (1) to south-east (7), north (2) to north-east (5) and south (3) to
+-- south-west (6). The other actions are not turned.
+fn turned(a : Int) -> Int {
+  if (a == 0) {
+    4
+  } else if (a == 1) {
+    7
+  } else if (a == 2) {
+    5
+  } else if (a == 3) {
+    6
+  } else {
+    a
+  }
+}
+
+-- ---- the presses of a frame ----
+
+-- A press: the action whose source was pressed (its bit is the one held
+-- while the key repeats) and the command, the action turned when the
+-- toggle was held.
+data Push deriving (Eq, Show) { MkPush Int Int; }
+
+fn pushAction(x0 : Push) -> Int {
+  match x0 {
+    MkPush a _ => a;
+  }
+}
+
+fn pushCommand(x0 : Push) -> Int {
+  match x0 {
+    MkPush _ c => c;
+  }
+}
+
+-- The presses of a frame, in the order they came: a `Down` of a bound
+-- source, but not of the toggle. `Up` and `Dropped` are no press; a key's
+-- repeat is no change (`Game.Input`). Whether the toggle is held at a
+-- press is read from the sources held at the start of the frame and the
+-- changes before the press.
+fn pushesOf(i : In.Input) -> List Push { pushesFrom (In.sourcesAtStart i) (In.sourceChanges i) }
+
+fn pushesFrom(down : List In.Source, cs : List In.Change) -> List Push {
+  match cs {
+    Nil => Nil;
+    In.Down s :: rest => {
+      let more = pushesFrom (s :: down) rest;
+      let a = actionOf s;
+      if (a < 0 || a == toggleAction) {
+        more
+      } else if (a <= 3 && toggled down) {
+        MkPush a (turned a) :: more
+      } else {
+        MkPush a a :: more
+      }
+    };
+    In.Up s :: rest => pushesFrom (filter (\t => t /= s) down) rest;
+    In.Dropped s :: rest => pushesFrom (filter (\t => t /= s) down) rest;
+  }
+}
+
+-- Whether a source of the toggle is held.
+fn toggled(down : List In.Source) -> Bool {
+  length (filter (\s => actionOf s == toggleAction) down) > 0
+}
+
+-- ---- the commands ----
+
+-- The action of the core of a command, with the cursor on slot `c` (the
+-- core's slot `c + 1`); `Nothing` for the commands of the slots, which
+-- are the GUI's only.
+fn coreAction(a : Int, c : Int) -> Maybe Action {
+  if (a == 0) {
+    Just (Walk (0 - 1) 0)
+  } else if (a == 1) {
+    Just (Walk 1 0)
+  } else if (a == 2) {
+    Just (Walk 0 (0 - 1))
+  } else if (a == 3) {
+    Just (Walk 0 1)
+  } else if (a == 4) {
+    Just (Walk (0 - 1) (0 - 1))
+  } else if (a == 5) {
+    Just (Walk 1 (0 - 1))
+  } else if (a == 6) {
+    Just (Walk (0 - 1) 1)
+  } else if (a == 7) {
+    Just (Walk 1 1)
+  } else if (a == 8) {
+    Just Rest
+  } else if (a == 9) {
+    Just Grab
+  } else if (a == 10) {
+    Just Descend
+  } else if (a == 11) {
+    Just (Apply (c + 1))
+  } else if (a == 12) {
+    Just (Toss (c + 1))
+  } else {
+    Nothing
+  }
+}
+
+-- The names of the directions 0 to 7.
+fn directionNames() -> List String {
+  ["west", "east", "north", "south", "north-west", "north-east", "south-west", "south-east"]
+}
+
+-- The name of a command of the core, with the cursor on slot `c`.
+fn commandName(a : Int, c : Int) -> String {
+  if (a <= 7) {
+    nameAt a directionNames
+  } else if (a == 8) {
+    "rest"
+  } else if (a == 9) {
+    "grab"
+  } else if (a == 10) {
+    "descend"
+  } else if (a == 11) {
+    "use " ++ showInt (c + 1)
+  } else {
+    "drop " ++ showInt (c + 1)
+  }
+}
+
+-- Name `n` of a list (from 0).
+fn nameAt(n : Int, xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: rest => if (n <= 0) { x } else { nameAt (n - 1) rest };
+  }
+}
+
+-- Whether a command repeats while its key is held: the directions and
+-- rest.
+fn repeatable(a : Int) -> Bool { a >= 0 && a <= 8 }
+
+-- ---- the cursor of the pack ----
+
+-- The slots that the cursor goes round: the items, at least 1.
+fn slotCount(items : Int) -> Int { max 1 items }
+
+fn nextSlot(c : Int, items : Int) -> Int { (c + 1) % slotCount items }
+
+fn previousSlot(c : Int, items : Int) -> Int { (c + slotCount items - 1) % slotCount items }
+
+-- The digit `k` picks the slot `k - 1` when the pack has `k` items or
+-- more; else the cursor stays.
+fn pickedSlot(k : Int, c : Int, items : Int) -> Int { if (k <= items) { k - 1 } else { c } }
+
+-- The cursor after a turn of the core: on the last item or before it.
+fn keptSlot(c : Int, items : Int) -> Int { min c (max 0 (items - 1)) }
+
+-- ---- the key repeat ----
+
+-- None, or the action whose source is held (for its bit), the command
+-- that repeats and the frames counted since the press.
+data Repeat deriving (Eq, Show) { NoRepeat; Repeating Int Int Int; }
+
+-- The count of the first repeat, and of the repeats after it.
+fn repeatFirst() -> Int { 30 }
+
+fn repeatEvery() -> Int { 6 }
+
+-- Whether the count `n` repeats: 30, 36, 42, ...
+fn repeatsAt(n : Int) -> Bool { n >= repeatFirst && (n - repeatFirst) % repeatEvery == 0 }
+
+-- A frame without a press: while the action's bit is in `mask` (the
+-- actions held at the end of the frame) the count goes up by 1, and the
+-- command repeats when the count repeats; without the bit (released, or
+-- the focus lost) the repeat stops.
+fn ticked(r : Repeat, mask : Int) -> (Repeat, Maybe Int) {
+  match r {
+    NoRepeat => (NoRepeat, Nothing);
+    Repeating a c n => if (primAndInt (primShrInt mask a) 1 == 0) {
+      (NoRepeat, Nothing)
+    } else if (repeatsAt (n + 1)) {
+      (Repeating a c (n + 1), Just c)
+    } else {
+      (Repeating a c (n + 1), Nothing)
+    };
+  }
+}
+
+tests {
+  -- The sources of the table of 22-games-2d.md §12.1.3, by hand: each key
+  -- (scancode), button and stick with its action. The inputs are read from
+  -- events (`Game.Input.frameInput`) in a window of 480 x 270 at scale 1.
+  fn screen() -> Sc.Viewport { Sc.viewport (Sc.resolution 480 270) 480 270 }
+
+  fn press(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+  fn release(sc : Int) -> G.Event { G.KeyUp 0 sc 0 }
+
+  -- The presses of one frame of events, from nothing held.
+  fn pushed(es : List G.Event) -> List Push { pushesOf (fst (In.frameInput screen In.devices es)) }
+
+  -- The presses of the second of two frames.
+  fn pushedAfter(before : List G.Event, es : List G.Event) -> List Push {
+    match In.frameInput screen In.devices before {
+      (_, d) => pushesOf (fst (In.frameInput screen d es));
+    }
+  }
+
+  -- The actions and their keys: the arrows, H L K J and the keypad's 4 6
+  -- 8 2; Y U B N and the keypad's 7 9 1 3; S, space, the full stop and the
+  -- keypad's 5; G and the comma; Return and the keypad's Enter; A; D; Tab;
+  -- Backspace; the digits 1 to 8.
+  fn keyTable() -> List (Int, List Int) {
+    [
+      (0, [80, 11, 92]),
+      (1, [79, 15, 94]),
+      (2, [82, 14, 96]),
+      (3, [81, 13, 90]),
+      (4, [28, 95]),
+      (5, [24, 97]),
+      (6, [5, 89]),
+      (7, [17, 91]),
+      (8, [22, 44, 55, 93]),
+      (9, [10, 54]),
+      (10, [40, 88]),
+      (11, [4]),
+      (12, [7]),
+      (13, [43]),
+      (14, [42]),
+      (15, [30]),
+      (16, [31]),
+      (17, [32]),
+      (18, [33]),
+      (19, [34]),
+      (20, [35]),
+      (21, [36]),
+      (22, [37])
+    ]
+  }
+
+  -- The pad's buttons and their actions: the cross (13 14 11 12), north,
+  -- south, east, west, back and the shoulders (right, left).
+  fn padTable() -> List (Int, Int) {
+    [(13, 0), (14, 1), (11, 2), (12, 3), (3, 8), (0, 9), (1, 10), (2, 11), (4, 12), (10, 13)]
+  }
+
+  fn sourceOf(b : In.Binding) -> In.Source {
+    match b {
+      In.Bind _ s => s;
+    }
+  }
+
+  test "every key of the table presses its action, and Shift none" do {
+    let pairs = concatMap (\e => map (\k => (k, fst e)) (snd e)) keyTable;
+    assertEqInt (length pairs) 40;
+    let wrong = filter (\p => pushed [press (fst p)] /= [MkPush (snd p) (snd p)]) pairs;
+    assertEqInt (length wrong) 0;
+    assert (pushed [press 225] == Nil) "the left Shift";
+    assert (pushed [press 229] == Nil) "the right Shift"
+  }
+
+  test "every button and stick of the table presses its action" do {
+    let wrong = filter (\p => pushed [G.PadDown 0 (fst p)] /= [MkPush (snd p) (snd p)]) padTable;
+    assertEqInt (length wrong) 0;
+    assert (pushed [G.PadDown 0 9] == [MkPush 14 14]) "the left shoulder";
+    assert (pushed [G.PadAxis 0 0 (0.0 -. 1.0)] == [MkPush 0 0]) "the stick to the left";
+    assert (pushed [G.PadAxis 0 0 1.0] == [MkPush 1 1]) "the stick to the right";
+    assert (pushed [G.PadAxis 0 1 (0.0 -. 1.0)] == [MkPush 2 2]) "the stick up";
+    assert (pushed [G.PadAxis 0 1 1.0] == [MkPush 3 3]) "the stick down";
+    assert (pushed [G.PadAxis 0 4 1.0] == Nil) "the left trigger, the toggle"
+  }
+
+  test "a source is bound to one action only" do {
+    let sources = map sourceOf bindings;
+    assertEqInt (length sources) 58;
+    let twice = filter (\s => length (filter (\t => t == s) sources) /= 1) sources;
+    assertEqInt (length twice) 0
+  }
+
+  test "the toggle turns a direction 45 degrees to the right" do {
+    let shift = [press 225];
+    let turns = pushedAfter shift [press 80, press 79, press 82, press 81];
+    assert (turns == [MkPush 0 4, MkPush 1 7, MkPush 2 5, MkPush 3 6]) "Shift held before";
+    assert (pushed [press 229, press 82] == [MkPush 2 5]) "pressed first in the frame";
+    assert (pushed [press 82, press 229] == [MkPush 2 2]) "pressed after it: not turned";
+    assert (pushedAfter [G.PadAxis 0 4 1.0] [G.PadDown 0 13] == [MkPush 0 4]) "the trigger";
+    assert (pushed [press 225, release 225, press 82] == [MkPush 2 2]) "released before";
+    assert (pushed [press 225, press 28] == [MkPush 4 4]) "a diagonal is not turned"
+  }
+
+  test "two presses in a frame, in order; a key's repeat is no press" do {
+    assert (pushed [press 79, release 79, press 80] == [MkPush 1 1, MkPush 0 0]) "two";
+    assert (pushed [release 79] == Nil) "a release";
+    assert (pushedAfter [press 79] [G.KeyDown 0 79 0 True] == Nil) "a repeat";
+    assert (pushed [press 41] == Nil) "Escape is not bound"
+  }
+
+  -- The ticks `k` to `n` after a press, with the mask: those at which the
+  -- command repeats.
+  fn repeatFrames(n : Int, k : Int, r : Repeat, mask : Int) -> List Int {
+    if (k > n) {
+      Nil
+    } else {
+      match ticked r mask {
+        (next, Nothing) => repeatFrames n (k + 1) next mask;
+        (next, Just _) => k :: repeatFrames n (k + 1) next mask;
+      }
+    }
+  }
+
+  test "a held key repeats 30 frames after its press, then every 6" do {
+    -- Held for 40 frames: the press in frame 0, then the frames 1 to 39.
+    assert (repeatFrames 39 1 (Repeating 1 7 0) 2 == [30, 36]) "the frames 30 and 36";
+    let every = [30, 36, 42, 48, 54, 60, 66, 72, 78];
+    assert (repeatFrames 80 1 (Repeating 1 7 0) 2 == every) "every 6";
+    assert (ticked (Repeating 1 7 3) 1 == (NoRepeat, Nothing)) "released: it stops";
+    assert (ticked (Repeating 1 7 29) 2 == (Repeating 1 7 30, Just 7)) "the command";
+    assert (ticked NoRepeat 2 == (NoRepeat, Nothing)) "no repeat"
+  }
+
+  test "the cursor goes round the items" do {
+    assertEqInt (nextSlot 2 3) 0;
+    assertEqInt (previousSlot 0 3) 2;
+    assertEqInt (nextSlot 0 0) 0;
+    assertEqInt (previousSlot 0 0) 0;
+    assertEqInt (pickedSlot 3 0 3) 2;
+    assertEqInt (pickedSlot 4 0 3) 0;
+    assertEqInt (keptSlot 2 2) 1;
+    assertEqInt (keptSlot 0 0) 0
+  }
+
+  test "the commands and their names" do {
+    assertEq (commandName 6 0) "south-west";
+    assertEq (commandName 11 2) "use 3";
+    assertEq (commandName 12 0) "drop 1";
+    assert (isJust (coreAction 12 0)) "drop";
+    assert (isNothing (coreAction 13 0)) "a slot is the GUI's only";
+    assert (repeatable 8 && not (repeatable 9)) "rest repeats, grab does not"
+  }
+}
