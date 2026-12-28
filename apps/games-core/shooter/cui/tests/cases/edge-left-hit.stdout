@@ -1,0 +1,5 @@
+step 0: shot
+step 18: hit slot 24 for 10
+step 18: stage 1 clear
+at 41: stage 1, phase cleared, score 10, ships 3, ship 113 (28929), march 62,40, enemies 0, divers 0, shots 0/0
+end: steps 41, stage 1, score 10, ships 3, phase cleared, hash 3773361303

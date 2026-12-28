@@ -1,0 +1,6 @@
+step 0: fire from slot 3
+step 81: ship down, ships 2
+at 82: stage 1, phase playing, score 0, ships 2, ship 120 (30720), march 62,40, enemies 1, divers 0, shots 0/0
+step 171: ship back
+at 172: stage 1, phase playing, score 0, ships 2, ship 120 (30720), march 62,40, enemies 1, divers 0, shots 0/0
+end: steps 172, stage 1, score 0, ships 2, phase playing, hash 1909064198

@@ -1,0 +1,52 @@
+module Main;
+
+-- The replay of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340): the script on standard input (`Replay.Script`) plays the
+-- rules of the `shooter` library step by step and prints the notes, the
+-- summaries and the end line with the hash (`Replay.Report`). Integers
+-- only: no `Float`, no clock, no random numbers of the system, so that the
+-- output is the same on every system. A wrong script prints
+-- `script line N: <why>` and ends with the exit code 2, before any step;
+-- an argument prints the usage and ends with 2.
+import Replay.Report;
+import Replay.Script;
+import Std.IO (getLine);
+import Std.Process (exitWith);
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+-- The replay of the script: the exit code.
+fn replay() -> IO Int do {
+  ls <- readLines Nil;
+  match readPlan ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok p => do {
+      mapM_ putStrLn (replayLines p);
+      pure 0
+    };
+  }
+}
+
+fn usage() -> IO Int do {
+  putStrLn "usage: shooter-cui < SCRIPT";
+  pure 2
+}
+
+-- The replay, or the usage when there is an argument: the exit code.
+fn chosen(n : Int) -> IO Int { if (n > 0) { usage } else { replay } }
+
+fn main() -> IO () do {
+  n <- argCount;
+  code <- chosen n;
+  if (code == 0) { pure () } else { exitWith code }
+}

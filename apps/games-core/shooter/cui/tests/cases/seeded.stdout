@@ -1,0 +1,77 @@
+step 0: shot
+step 12: shot
+step 18: hit slot 24 for 10
+step 24: shot
+step 34: fire from slot 27
+step 42: hit slot 25 for 10
+step 43: shot
+step 55: shot
+step 64: hit slot 17 for 10
+step 67: shot
+step 73: hit slot 23 for 10
+step 79: shot
+step 88: hit slot 16 for 10
+step 91: shot
+step 91: dive slot 15
+step 95: fire from slot 18
+at 100: stage 1, phase playing, score 50, ships 3, ship 150 (38400), march 93,40, enemies 23, divers 1, shots 2/2
+step 103: hit slot 10 for 30
+step 104: shot
+step 117: hit slot 3 for 50
+step 118: shot
+step 127: hit slot 15 for 20
+step 128: hit slot 9 for 30
+step 129: fire from slot 22
+step 130: shot
+step 142: shot
+step 148: hit slot 22 for 10
+step 154: shot
+step 176: shot
+step 177: shots met
+step 188: shot
+at 200: stage 1, phase playing, score 190, ships 3, ship 150 (38400), march 87,48, enemies 18, divers 0, shots 1/0
+step 200: shot
+step 220: hit slot 18 for 10
+step 221: shot
+step 222: fire from slot 21
+step 233: shot
+step 234: fire from slot 2
+step 255: shot
+step 255: hit slot 11 for 30
+step 267: shot
+step 272: hit slot 26 for 10
+step 279: shot
+step 294: dive slot 2
+step 296: hit slot 27 for 10
+step 297: shot
+at 300: stage 1, phase playing, score 250, ships 3, ship 120 (30720), march 26,48, enemies 14, divers 1, shots 2/1
+step 309: shot
+step 320: hit slot 13 for 30
+step 321: shot
+step 329: hit slot 20 for 10
+step 330: fire from slot 6
+step 333: shot
+step 355: shot
+step 359: hit slot 2 for 100
+step 367: shot
+step 379: shot
+step 383: dive slot 8
+step 389: fire from slot 19
+step 391: hit slot 4 for 50
+step 392: shot
+at 400: stage 1, phase playing, score 440, ships 3, ship 150 (38400), march 64,56, enemies 10, divers 1, shots 2/2
+step 413: shot
+step 426: shot
+step 446: ship down, ships 2
+step 450: hit slot 1 for 50
+at 500: stage 1, phase playing, score 490, ships 2, ship 160 (41088), march 86,64, enemies 9, divers 0, shots 0/0
+step 536: ship back
+step 537: shot
+step 549: shot
+step 551: fire from slot 6
+step 566: hit slot 19 for 10
+step 567: shot
+step 579: shot
+step 595: dive slot 5
+at 600: stage 1, phase playing, score 500, ships 2, ship 115 (29568), march 14,72, enemies 8, divers 1, shots 2/1
+end: steps 600, stage 1, score 500, ships 2, phase playing, hash 2402898013

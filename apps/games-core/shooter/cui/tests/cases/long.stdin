@@ -1,0 +1,3 @@
+seed 1
+every 1000
+repeat 250 hold RF 20; hold LF 20

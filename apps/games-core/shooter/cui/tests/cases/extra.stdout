@@ -1,0 +1,6 @@
+step 0: shot
+step 18: hit slot 24 for 10
+step 18: extra ship, ships 4
+step 18: stage 1 clear
+at 20: stage 1, phase cleared, score 5000, ships 4, ship 120 (30720), march 62,40, enemies 0, divers 0, shots 0/0
+end: steps 20, stage 1, score 5000, ships 4, phase cleared, hash 104227596

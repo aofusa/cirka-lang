@@ -1,0 +1,78 @@
+module Replay.Report;
+
+-- The replay of a script (22-games-2d.md §12.2.1, FEAT-0340): the steps
+-- in order, with the lines they print. Step `i` holds the actions of its
+-- command; the actions pressed are those held now and not in step
+-- `i - 1` (none before the first step). Each note of a step is the line
+-- `step S: <note>` (`S` from 0); `show`, and `every N` after each N-th
+-- step, print the summary line; the last line is the end line with the
+-- hash.
+import Replay.Script;
+import Shooter.Digest;
+import Shooter.Rules;
+import Shooter.World;
+
+-- The world, the steps between summaries (0: none), the actions held in
+-- the last step and the lines printed (the latest first).
+data Replay { MkReplay World Int Int (List String); }
+
+-- The lines of a replay of the plan, in order.
+fn replayLines(p : Plan) -> List String {
+  match runOrders (MkReplay (start (planStart p)) (planEvery p) 0 Nil) (planOrders p) {
+    MkReplay w _ _ ls => reverse (endLine w :: ls);
+  }
+}
+
+private fn runOrders(r : Replay, os : List Order) -> Replay {
+  match os {
+    Nil => r;
+    o :: rest => runOrders (runOrder r o) rest;
+  }
+}
+
+private fn runOrder(r : Replay, o : Order) -> Replay {
+  match o {
+    HoldFor m n => holding r m n;
+    Again k os => again r k os;
+    ShowNow => summarised r;
+    DiveAt s => forced (ForceDive s) r;
+    ShootAt s => forced (ForceShot s) r;
+  }
+}
+
+private fn holding(r : Replay, m : Int, n : Int) -> Replay {
+  if (n <= 0) { r } else { holding (oneStep r m) m (n - 1) }
+}
+
+private fn again(r : Replay, k : Int, os : List Order) -> Replay {
+  if (k <= 0) { r } else { again (runOrders r os) (k - 1) os }
+}
+
+private fn summarised(r : Replay) -> Replay {
+  match r {
+    MkReplay w e h ls => MkReplay w e h (summaryLine w :: ls);
+  }
+}
+
+private fn forced(f : Force, r : Replay) -> Replay {
+  match r {
+    MkReplay w e h ls => MkReplay (force f w) e h ls;
+  }
+}
+
+-- One step with the actions `held`.
+private fn oneStep(r : Replay, held : Int) -> Replay {
+  match r {
+    MkReplay w e prev ls => {
+      let s = worldSteps w;
+      let pressed = primAndInt held (primXorInt prev 7);
+      match step (MkPad held pressed) w {
+        (w2, ns) => {
+          let said = foldl (\acc, n => ("step " ++ showInt s ++ ": " ++ noteText n) :: acc) ls ns;
+          let every = e > 0 && worldSteps w2 % e == 0;
+          MkReplay w2 e held (if (every) { summaryLine w2 :: said } else { said })
+        };
+      }
+    };
+  }
+}

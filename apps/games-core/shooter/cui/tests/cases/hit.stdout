@@ -1,0 +1,8 @@
+step 0: shot
+at 18: stage 1, phase playing, score 0, ships 3, ship 120 (30720), march 62,40, enemies 1, divers 0, shots 1/0
+step 18: hit slot 24 for 10
+step 18: stage 1 clear
+at 19: stage 1, phase cleared, score 10, ships 3, ship 120 (30720), march 62,40, enemies 0, divers 0, shots 0/0
+step 138: stage 2 start
+at 139: stage 2, phase playing, score 10, ships 3, ship 120 (30720), march 62,48, enemies 28, divers 0, shots 0/0
+end: steps 139, stage 2, score 10, ships 3, phase playing, hash 2127179075

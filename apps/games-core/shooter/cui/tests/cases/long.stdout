@@ -1,0 +1,304 @@
+step 0: shot
+step 12: shot
+step 18: hit slot 24 for 10
+step 24: shot
+step 36: fire from slot 17
+step 46: shot
+step 58: shot
+step 58: shots met
+step 70: shot
+step 70: fire from slot 22
+step 79: hit slot 17 for 10
+step 82: shot
+step 94: hit slot 9 for 30
+step 95: shot
+step 100: hit slot 23 for 10
+step 107: shot
+step 123: hit slot 2 for 50
+step 124: shot
+step 128: hit slot 16 for 10
+step 136: shot
+step 142: hit slot 22 for 10
+step 148: shot
+step 148: fire from slot 25
+step 168: hit slot 15 for 10
+step 169: shot
+step 181: shot
+step 188: fire from slot 25
+step 203: shot
+step 204: hit slot 10 for 30
+step 215: shot
+step 224: fire from slot 25
+step 237: shot
+step 249: shot
+step 262: hit slot 3 for 50
+step 263: shot
+step 266: hit slot 25 for 10
+step 275: shot
+step 283: hit slot 19 for 10
+step 287: shot
+step 295: hit slot 18 for 10
+step 299: shot
+step 304: hit slot 26 for 10
+step 311: shot
+step 316: hit slot 27 for 10
+step 323: shot
+step 331: hit slot 20 for 10
+step 335: shot
+step 345: hit slot 13 for 30
+step 347: shot
+step 369: shot
+step 371: hit slot 6 for 50
+step 381: shot
+step 390: hit slot 12 for 30
+step 393: shot
+step 405: hit slot 5 for 50
+step 406: shot
+step 427: shot
+step 427: fire from slot 21
+step 440: shot
+step 456: dive slot 4
+step 461: shot
+step 461: hit slot 8 for 30
+step 473: shot
+step 485: hit slot 1 for 50
+step 486: shot
+step 489: hit slot 21 for 10
+step 498: shot
+step 505: hit slot 4 for 100
+step 510: shot
+step 522: shot
+step 532: hit slot 0 for 50
+step 534: shot
+step 542: hit slot 7 for 30
+step 546: shot
+step 568: shot
+step 580: shot
+step 600: hit slot 11 for 30
+step 601: shot
+step 613: shot
+step 635: shot
+step 647: shot
+step 669: shot
+step 681: shot
+step 703: shot
+step 715: shot
+step 737: shot
+step 749: shot
+step 771: shot
+step 783: shot
+step 783: fire from slot 14
+step 794: shots met
+step 795: shot
+step 805: fire from slot 14
+step 807: shot
+step 829: shot
+step 841: shot
+step 863: shot
+step 875: shot
+step 883: dive slot 14
+step 897: shot
+step 909: shot
+step 931: shot
+step 939: rammed by slot 14
+step 939: ship down, ships 2
+step 939: stage 1 clear
+at 1000: stage 1, phase cleared, score 740, ships 2, ship 150 (38400), march 218,80, enemies 0, divers 0, shots 0/0
+step 1029: ship back
+step 1059: stage 2 start
+step 1060: shot
+step 1072: shot
+step 1080: hit slot 17 for 10
+step 1084: shot
+step 1089: hit slot 23 for 10
+step 1096: shot
+step 1104: hit slot 16 for 10
+step 1108: shot
+step 1130: shot
+step 1130: hit slot 9 for 30
+step 1135: fire from slot 22
+step 1142: shot
+step 1147: dive slot 2
+step 1150: hit slot 15 for 10
+step 1154: shot
+step 1167: hit slot 1 for 50
+step 1168: shot
+step 1170: hit slot 2 for 100
+step 1180: shot
+step 1185: hit slot 21 for 10
+step 1192: shot
+step 1196: hit slot 22 for 10
+step 1204: shot
+step 1213: hit slot 8 for 30
+step 1216: shot
+step 1238: shot
+step 1250: shot
+step 1250: dive slot 27
+step 1266: hit slot 24 for 10
+step 1267: shot
+step 1279: shot
+step 1286: hit slot 18 for 10
+step 1291: shot
+step 1299: rammed by slot 27
+step 1299: ship down, ships 1
+step 1300: hit slot 10 for 30
+step 1312: hit slot 12 for 30
+step 1389: ship back
+step 1390: shot
+step 1402: shot
+step 1424: shot
+step 1436: shot
+step 1456: hit slot 7 for 30
+step 1457: shot
+step 1469: shot
+step 1491: shot
+step 1503: shot
+step 1517: fire from slot 3
+step 1522: fire from slot 26
+step 1524: hit slot 3 for 50
+step 1525: shot
+step 1537: shot
+step 1537: dive slot 13
+step 1546: shots met
+step 1549: shot
+step 1561: shot
+step 1570: fire from slot 26
+step 1570: hit slot 5 for 50
+step 1573: shot
+step 1574: hit slot 25 for 10
+step 1581: shots met
+step 1585: shot
+step 1585: hit slot 13 for 60
+step 1597: shot
+step 1609: shot
+step 1614: hit slot 11 for 30
+step 1621: shot
+step 1622: dive slot 6
+step 1629: hit slot 4 for 50
+step 1633: shot
+step 1655: shot
+step 1660: hit slot 6 for 100
+step 1667: shot
+step 1679: shot
+step 1683: dive slot 19
+step 1697: hit slot 0 for 50
+step 1698: shot
+step 1710: shot
+step 1731: fire from slot 26
+step 1732: shot
+step 1740: return slot 19
+step 1744: shot
+step 1750: fire from slot 14
+step 1766: shot
+step 1776: hit slot 26 for 10
+step 1778: shot
+step 1790: shot
+step 1790: hit slot 20 for 10
+step 1802: shot
+step 1802: hit slot 19 for 10
+step 1814: shot
+step 1836: shot
+step 1848: shot
+step 1854: fire from slot 14
+step 1870: shot
+step 1882: shot
+step 1904: shot
+step 1916: shot
+step 1938: shot
+step 1950: shot
+step 1972: shot
+step 1984: shot
+at 2000: stage 2, phase playing, score 1550, ships 1, ship 105 (26880), march 198,104, enemies 1, divers 0, shots 2/0
+step 2000: fire from slot 14
+step 2006: shot
+step 2018: shot
+step 2019: fire from slot 14
+step 2040: shot
+step 2052: shot
+step 2074: shot
+step 2086: shot
+step 2108: shot
+step 2120: shot
+step 2133: fire from slot 14
+step 2142: shot
+step 2154: shot
+step 2176: shot
+step 2188: shot
+step 2210: shot
+step 2222: shot
+step 2244: shot
+step 2256: shot
+step 2278: shot
+step 2288: fire from slot 14
+step 2290: shot
+step 2312: shot
+step 2324: shot
+step 2346: shot
+step 2352: fire from slot 14
+step 2355: dive slot 14
+step 2358: shot
+step 2380: shot
+step 2392: shot
+step 2395: return slot 14
+step 2414: shot
+step 2426: shot
+step 2448: shot
+step 2460: shot
+step 2482: shot
+step 2494: shot
+step 2516: shot
+step 2528: shot
+step 2542: fire from slot 14
+step 2549: fire from slot 14
+step 2550: shot
+step 2562: shot
+step 2570: dive slot 14
+step 2584: shot
+step 2596: shot
+step 2606: return slot 14
+step 2618: shot
+step 2630: shot
+step 2652: shot
+step 2664: shot
+step 2683: dive slot 14
+step 2686: shot
+step 2690: hit slot 14 for 20
+step 2690: stage 2 clear
+step 2810: stage 3 start
+step 2811: shot
+step 2818: fire from slot 24
+step 2823: shot
+step 2823: shots met
+step 2835: shot
+step 2839: hit slot 24 for 10
+step 2847: shot
+step 2851: hit slot 23 for 10
+step 2859: shot
+step 2865: hit slot 16 for 10
+step 2871: shot
+step 2880: hit slot 9 for 30
+step 2883: shot
+step 2887: hit slot 22 for 10
+step 2895: shot
+step 2907: hit slot 0 for 50
+step 2908: shot
+step 2913: hit slot 15 for 10
+step 2915: dive slot 11
+step 2920: shot
+step 2934: hit slot 21 for 10
+step 2935: shot
+step 2947: shot
+step 2957: hit slot 2 for 50
+step 2959: shot
+step 2971: rammed by slot 11
+step 2971: ship down, ships 0
+step 2971: game over
+at 3000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 4000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 5000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 6000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 7000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 8000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 9000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+at 10000: stage 3, phase over, score 1760, ships 0, ship 123 (31488), march 83,64, enemies 18, divers 0, shots 0/0
+end: steps 10000, stage 3, score 1760, ships 0, phase over, hash 2972060016
