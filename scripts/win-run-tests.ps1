@@ -38,11 +38,11 @@ The arguments column is split at spaces and passed to Start-Process
 with a space or a quote; a line with a quote or other whitespace in its
 arguments is a failure, with the reason. Only the games' CUI cases have arguments.
 
-The runner compares only the standard output and the exit code; the standard
-error is not compared (the cases of the games' CUI apps, `<game>_cui-<case>` and
-`<game>_cui-debug-<case>`,
-may have a `.stderr` on Linux: it is written to results/ for a later
-comparison). The one thing it reads from the standard error of those cases
+The runner compares only the standard output and the exit code:
+the standard error is not compared. The cases of the games' CUI apps
+(`<game>_cui-<case>` and `<game>_cui-debug-<case>`) may have a `.stderr`
+on Linux; it is written to results/ for a later comparison. The one thing
+it reads from the standard error of those cases
 is the apps harness's leak rule: a line with `objects leaked` or `leak check
 skipped` fails the case. Only the debug runtime prints such a line (the release
 runtime has no leak check), so only the `<game>_cui-debug-<case>` cases can
