@@ -1,0 +1,16 @@
+# The focus lost (22-games-2d.md §12.2.1): left from frame 1, fire in frame 2
+# (step 1); the focus lost in frame 6 drops both; the key up after it and the
+# repeated key down are no changes; left again in frame 10 only.
+calm
+still
+keep 0
+key left
+key space
+wait 3
+unfocus
+keyup left
+keyrepeat left
+focus
+key left
+keyup left
+close

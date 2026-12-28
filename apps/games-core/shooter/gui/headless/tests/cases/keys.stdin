@@ -1,0 +1,13 @@
+# Keys (22-games-2d.md §12.2.1): the space pressed in frame 1 fires in step 0;
+# released in frame 2. The shot meets the dust moth of slot 24 in step 18
+# (frame 19), which clears the stage. Left from frame 23 to 32 (10 steps).
+calm
+still
+keep 24
+key space
+keyup space
+wait 20
+key left
+wait 9
+keyup left
+close

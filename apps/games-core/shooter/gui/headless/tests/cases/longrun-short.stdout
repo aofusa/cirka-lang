@@ -1,0 +1,15 @@
+frame 1: step 0: shot
+frame 13: step 12: shot
+frame 19: step 18: hit slot 24 for 10
+frame 25: step 24: shot
+frame 37: step 36: fire from slot 17
+frame 47: step 46: shot
+frame 49: step 48: hit slot 9 for 30
+frame 59: step 58: shot
+frame 65: step 64: hit slot 23 for 10
+frame 71: step 70: shot
+frame 71: step 70: fire from slot 22
+frame 80: step 79: hit slot 16 for 10
+frame 83: step 82: shot
+end: steps 97, stage 1, score 60, ships 3, phase playing, hash 1199880886
+summary: frames 98, audio 77600 samples, audio hash 605567012

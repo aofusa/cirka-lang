@@ -1,0 +1,5 @@
+# 98 frames: the input of longrun with 24 presses, under valgrind too. The
+# lines and the hashes come from a Python model, not from a run. Estimated
+# (not measured): 1 s in the debug run and 155 s under valgrind.
+requires: vulkan
+timeout: 120

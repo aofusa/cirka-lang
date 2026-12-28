@@ -1,0 +1,977 @@
+frame 1: step 0: shot
+frame 13: step 12: shot
+frame 19: step 18: hit slot 24 for 10
+frame 25: step 24: shot
+frame 37: step 36: fire from slot 17
+frame 47: step 46: shot
+frame 49: step 48: hit slot 9 for 30
+frame 59: step 58: shot
+frame 65: step 64: hit slot 23 for 10
+frame 71: step 70: shot
+frame 71: step 70: fire from slot 22
+frame 80: step 79: hit slot 16 for 10
+frame 83: step 82: shot
+frame 105: step 104: shot
+frame 107: step 106: hit slot 8 for 30
+frame 117: step 116: shot
+frame 123: step 122: hit slot 22 for 10
+frame 129: step 128: shot
+frame 138: step 137: hit slot 15 for 10
+frame 141: step 140: shot
+frame 149: step 148: fire from slot 17
+frame 153: step 152: hit slot 7 for 30
+frame 154: step 153: shot
+frame 175: step 174: shot
+frame 179: step 178: hit slot 1 for 50
+frame 187: step 186: shot
+frame 189: step 188: fire from slot 25
+frame 209: step 208: shot
+frame 212: step 211: hit slot 2 for 50
+frame 221: step 220: shot
+frame 243: step 242: shot
+frame 244: step 243: hit slot 10 for 30
+frame 255: step 254: shot
+frame 263: step 262: hit slot 17 for 10
+frame 267: step 266: shot
+frame 277: step 276: hit slot 11 for 30
+frame 279: step 278: shot
+frame 284: step 283: hit slot 25 for 10
+frame 291: step 290: shot
+frame 308: step 307: hit slot 26 for 10
+frame 309: step 308: shot
+frame 320: step 319: fire from slot 18
+frame 321: step 320: shot
+frame 335: step 334: hit slot 6 for 50
+frame 337: step 336: shot
+frame 337: step 336: hit slot 27 for 10
+frame 349: step 348: shot
+frame 355: step 354: hit slot 19 for 10
+frame 361: step 360: shot
+frame 373: step 372: hit slot 4 for 50
+frame 374: step 373: shot
+frame 379: step 378: hit slot 18 for 10
+frame 386: step 385: shot
+frame 398: step 397: hit slot 3 for 50
+frame 399: step 398: shot
+frame 421: step 420: shot
+frame 428: step 427: fire from slot 21
+frame 433: step 432: shot
+frame 455: step 454: shot
+frame 457: step 456: dive slot 20
+frame 467: step 466: shot
+frame 489: step 488: shot
+frame 501: step 500: shot
+frame 523: step 522: shot
+frame 533: step 532: return slot 20
+frame 535: step 534: shot
+frame 557: step 556: shot
+frame 559: step 558: hit slot 5 for 50
+frame 569: step 568: shot
+frame 589: step 588: hit slot 12 for 30
+frame 590: step 589: shot
+frame 602: step 601: shot
+frame 625: step 624: shot
+frame 637: step 636: shot
+frame 659: step 658: shot
+frame 671: step 670: shot
+frame 692: step 691: hit slot 0 for 50
+frame 693: step 692: shot
+frame 705: step 704: shot
+frame 727: step 726: shot
+frame 739: step 738: shot
+frame 761: step 760: shot
+frame 773: step 772: shot
+frame 784: step 783: fire from slot 20
+frame 795: step 794: shot
+frame 806: step 805: dive slot 21
+frame 807: step 806: shot
+frame 829: step 828: shot
+frame 841: step 840: shot
+frame 858: step 857: return slot 21
+frame 863: step 862: shot
+frame 875: step 874: shot
+frame 883: step 882: dive slot 20
+frame 897: step 896: shot
+frame 909: step 908: shot
+frame 911: step 910: hit slot 14 for 10
+frame 921: step 920: shot
+frame 943: step 942: shot
+frame 943: step 942: return slot 20
+frame 955: step 954: shot
+frame 977: step 976: shot
+frame 989: step 988: shot
+frame 1011: step 1010: shot
+frame 1023: step 1022: shot
+frame 1027: step 1026: dive slot 21
+frame 1045: step 1044: shot
+frame 1057: step 1056: shot
+frame 1071: step 1070: return slot 21
+frame 1079: step 1078: shot
+frame 1091: step 1090: shot
+frame 1113: step 1112: shot
+frame 1121: step 1120: hit slot 21 for 10
+frame 1125: step 1124: shot
+frame 1130: step 1129: dive slot 20
+frame 1137: step 1136: shot
+frame 1159: step 1158: shot
+frame 1171: step 1170: shot
+frame 1178: step 1177: return slot 20
+frame 1193: step 1192: shot
+frame 1205: step 1204: shot
+frame 1227: step 1226: shot
+frame 1236: step 1235: hit slot 20 for 10
+frame 1239: step 1238: shot
+frame 1251: step 1250: shot
+frame 1273: step 1272: shot
+frame 1285: step 1284: shot
+frame 1307: step 1306: shot
+frame 1308: step 1307: fire from slot 13
+frame 1319: step 1318: shot
+frame 1327: step 1326: fire from slot 13
+frame 1341: step 1340: shot
+frame 1353: step 1352: shot
+frame 1375: step 1374: shot
+frame 1387: step 1386: shot
+frame 1409: step 1408: shot
+frame 1415: step 1414: dive slot 13
+frame 1421: step 1420: shot
+frame 1443: step 1442: shot
+frame 1444: step 1443: hit slot 13 for 60
+frame 1444: step 1443: stage 1 clear
+frame 1564: step 1563: stage 2 start
+frame 1565: step 1564: shot
+frame 1577: step 1576: shot
+frame 1582: step 1581: hit slot 24 for 10
+frame 1589: step 1588: shot
+frame 1596: step 1595: fire from slot 17
+frame 1606: step 1605: hit slot 23 for 10
+frame 1607: step 1606: shot
+frame 1619: step 1618: shot
+frame 1627: step 1626: hit slot 16 for 10
+frame 1631: step 1630: shot
+frame 1645: step 1644: dive slot 9
+frame 1651: step 1650: hit slot 9 for 60
+frame 1653: step 1652: shot
+frame 1665: step 1664: shot
+frame 1670: step 1669: hit slot 22 for 10
+frame 1677: step 1676: shot
+frame 1697: step 1696: hit slot 14 for 10
+frame 1698: step 1697: shot
+frame 1710: step 1709: shot
+frame 1716: step 1715: hit slot 15 for 10
+frame 1722: step 1721: shot
+frame 1731: step 1730: hit slot 8 for 30
+frame 1734: step 1733: shot
+frame 1757: step 1756: shot
+frame 1758: step 1757: hit slot 2 for 50
+frame 1768: step 1767: fire from slot 26
+frame 1769: step 1768: shot
+frame 1781: step 1780: hit slot 3 for 50
+frame 1782: step 1781: shot
+frame 1787: step 1786: hit slot 17 for 10
+frame 1794: step 1793: shot
+frame 1806: step 1805: fire from slot 26
+frame 1810: step 1809: hit slot 25 for 10
+frame 1811: step 1810: shot
+frame 1823: step 1822: shot
+frame 1839: step 1838: hit slot 26 for 10
+frame 1841: step 1840: shot
+frame 1853: step 1852: shot
+frame 1863: step 1862: hit slot 13 for 30
+frame 1865: step 1864: shot
+frame 1874: step 1873: hit slot 12 for 30
+frame 1877: step 1876: shot
+frame 1882: step 1881: hit slot 19 for 10
+frame 1889: step 1888: shot
+frame 1897: step 1896: hit slot 11 for 30
+frame 1901: step 1900: shot
+frame 1906: step 1905: hit slot 18 for 10
+frame 1913: step 1912: shot
+frame 1913: step 1912: fire from slot 5
+frame 1921: step 1920: hit slot 10 for 30
+frame 1925: step 1924: shot
+frame 1947: step 1946: shot
+frame 1959: step 1958: shot
+frame 1969: step 1968: hit slot 1 for 50
+frame 1971: step 1970: shot
+frame 1975: step 1974: fire from slot 27
+frame 1980: step 1979: hit slot 7 for 30
+frame 1983: step 1982: shot
+frame 2005: step 2004: shot
+frame 2017: step 2016: shot
+frame 2039: step 2038: shot
+frame 2045: step 2044: fire from slot 4
+frame 2051: step 2050: shot
+frame 2072: step 2071: hit slot 5 for 50
+frame 2073: step 2072: shot
+frame 2085: step 2084: shot
+frame 2085: step 2084: hit slot 27 for 10
+frame 2097: step 2096: shot
+frame 2113: step 2112: fire from slot 20
+frame 2117: step 2116: hit slot 4 for 50
+frame 2118: step 2117: shot
+frame 2130: step 2129: shot
+frame 2153: step 2152: shot
+frame 2165: step 2164: shot
+frame 2187: step 2186: shot
+frame 2199: step 2198: shot
+frame 2199: step 2198: fire from slot 21
+frame 2221: step 2220: shot
+frame 2233: step 2232: shot
+frame 2255: step 2254: shot
+frame 2265: step 2264: fire from slot 21
+frame 2267: step 2266: shot
+frame 2274: step 2273: hit slot 6 for 50
+frame 2279: step 2278: shot
+frame 2301: step 2300: shot
+frame 2302: step 2301: dive slot 21
+frame 2313: step 2312: shot
+frame 2335: step 2334: shot
+frame 2345: step 2344: return slot 21
+frame 2347: step 2346: shot
+frame 2365: step 2364: hit slot 0 for 50
+frame 2366: step 2365: shot
+frame 2378: step 2377: shot
+frame 2397: step 2396: fire from slot 21
+frame 2401: step 2400: shot
+frame 2413: step 2412: shot
+frame 2435: step 2434: shot
+frame 2447: step 2446: shot
+frame 2451: step 2450: fire from slot 21
+frame 2456: step 2455: hit slot 20 for 10
+frame 2458: step 2457: dive slot 21
+frame 2459: step 2458: shot
+frame 2471: step 2470: shot
+frame 2493: step 2492: shot
+frame 2494: step 2493: return slot 21
+frame 2505: step 2504: shot
+frame 2527: step 2526: shot
+frame 2539: step 2538: shot
+frame 2561: step 2560: shot
+frame 2573: step 2572: shot
+frame 2579: step 2578: hit slot 21 for 10
+frame 2579: step 2578: stage 2 clear
+frame 2699: step 2698: stage 3 start
+frame 2701: step 2700: shot
+frame 2711: step 2710: fire from slot 26
+frame 2713: step 2712: shot
+frame 2717: step 2716: hit slot 24 for 10
+frame 2725: step 2724: shot
+frame 2726: step 2725: fire from slot 17
+frame 2733: step 2732: hit slot 16 for 10
+frame 2737: step 2736: shot
+frame 2741: step 2740: hit slot 23 for 10
+frame 2749: step 2748: shot
+frame 2758: step 2757: hit slot 9 for 30
+frame 2761: step 2760: shot
+frame 2773: step 2772: hit slot 1 for 50
+frame 2774: step 2773: shot
+frame 2777: step 2776: hit slot 22 for 10
+frame 2786: step 2785: shot
+frame 2792: step 2791: hit slot 15 for 10
+frame 2798: step 2797: shot
+frame 2805: step 2804: hit slot 14 for 10
+frame 2810: step 2809: shot
+frame 2819: step 2818: hit slot 8 for 30
+frame 2822: step 2821: shot
+frame 2823: step 2822: dive slot 7
+frame 2836: step 2835: hit slot 7 for 60
+frame 2837: step 2836: shot
+frame 2849: step 2848: shot
+frame 2859: step 2858: hit slot 2 for 50
+frame 2861: step 2860: shot
+frame 2871: step 2870: hit slot 3 for 50
+frame 2873: step 2872: shot
+frame 2878: step 2877: hit slot 17 for 10
+frame 2885: step 2884: shot
+frame 2894: step 2893: hit slot 11 for 30
+frame 2895: step 2894: fire from slot 26
+frame 2897: step 2896: shot
+frame 2899: step 2898: hit slot 25 for 10
+frame 2909: step 2908: shot
+frame 2915: step 2914: hit slot 19 for 10
+frame 2921: step 2920: shot
+frame 2923: step 2922: hit slot 26 for 10
+frame 2933: step 2932: shot
+frame 2935: step 2934: hit slot 27 for 10
+frame 2945: step 2944: shot
+frame 2951: step 2950: hit slot 12 for 30
+frame 2957: step 2956: shot
+frame 2961: step 2960: hit slot 18 for 10
+frame 2969: step 2968: shot
+frame 2987: step 2986: hit slot 10 for 30
+frame 2989: step 2988: shot
+frame 3001: step 3000: shot
+frame 3023: step 3022: shot
+frame 3033: step 3032: fire from slot 21
+frame 3035: step 3034: shot
+frame 3057: step 3056: shot
+frame 3063: step 3062: dive slot 5
+frame 3069: step 3068: shot
+frame 3089: step 3088: hit slot 4 for 50
+frame 3090: step 3089: shot
+frame 3102: step 3101: shot
+frame 3115: step 3114: rammed by slot 5
+frame 3115: step 3114: ship down, ships 2
+frame 3120: step 3119: hit slot 13 for 30
+frame 3205: step 3204: ship back
+frame 3206: step 3205: shot
+frame 3218: step 3217: shot
+frame 3221: step 3220: fire from slot 20
+frame 3241: step 3240: shot
+frame 3253: step 3252: shot
+frame 3258: step 3257: fire from slot 20
+frame 3275: step 3274: shot
+frame 3287: step 3286: shot
+frame 3287: step 3286: hit slot 20 for 10
+frame 3299: step 3298: shot
+frame 3299: step 3298: fire from slot 6
+frame 3321: step 3320: shot
+frame 3324: step 3323: fire from slot 21
+frame 3333: step 3332: shot
+frame 3355: step 3354: shot
+frame 3361: step 3360: fire from slot 21
+frame 3367: step 3366: shot
+frame 3369: step 3368: hit slot 0 for 50
+frame 3377: step 3376: fire from slot 21
+frame 3379: step 3378: shot
+frame 3391: step 3390: dive slot 21
+frame 3401: step 3400: shot
+frame 3413: step 3412: shot
+frame 3416: step 3415: rammed by slot 21
+frame 3416: step 3415: ship down, ships 1
+frame 3506: step 3505: ship back
+frame 3507: step 3506: shot
+frame 3519: step 3518: shot
+frame 3529: step 3528: fire from slot 6
+frame 3541: step 3540: shot
+frame 3553: step 3552: shot
+frame 3575: step 3574: shot
+frame 3587: step 3586: shot
+frame 3609: step 3608: shot
+frame 3621: step 3620: shot
+frame 3623: step 3622: fire from slot 6
+frame 3643: step 3642: shot
+frame 3655: step 3654: shot
+frame 3677: step 3676: shot
+frame 3682: step 3681: dive slot 6
+frame 3689: step 3688: shot
+frame 3711: step 3710: shot
+frame 3723: step 3722: shot
+frame 3730: step 3729: return slot 6
+frame 3745: step 3744: shot
+frame 3757: step 3756: shot
+frame 3773: step 3772: fire from slot 6
+frame 3779: step 3778: shot
+frame 3791: step 3790: shot
+frame 3813: step 3812: shot
+frame 3825: step 3824: shot
+frame 3827: step 3826: fire from slot 6
+frame 3847: step 3846: shot
+frame 3859: step 3858: shot
+frame 3865: step 3864: fire from slot 6
+frame 3881: step 3880: shot
+frame 3889: step 3888: fire from slot 6
+frame 3893: step 3892: shot
+frame 3915: step 3914: shot
+frame 3927: step 3926: shot
+frame 3937: step 3936: fire from slot 6
+frame 3949: step 3948: shot
+frame 3961: step 3960: shot
+frame 3983: step 3982: shot
+frame 3995: step 3994: shot
+frame 4017: step 4016: shot
+frame 4029: step 4028: shot
+frame 4051: step 4050: shot
+frame 4063: step 4062: shot
+frame 4067: step 4066: fire from slot 6
+frame 4085: step 4084: shot
+frame 4097: step 4096: shot
+frame 4107: step 4106: fire from slot 6
+frame 4119: step 4118: shot
+frame 4131: step 4130: shot
+frame 4140: step 4139: hit slot 6 for 50
+frame 4140: step 4139: stage 3 clear
+frame 4260: step 4259: stage 4 start
+frame 4261: step 4260: shot
+frame 4273: step 4272: shot
+frame 4275: step 4274: hit slot 24 for 10
+frame 4285: step 4284: shot
+frame 4289: step 4288: hit slot 23 for 10
+frame 4294: step 4293: fire from slot 17
+frame 4297: step 4296: shot
+frame 4302: step 4301: hit slot 16 for 10
+frame 4309: step 4308: shot
+frame 4324: step 4323: fire from slot 22
+frame 4325: step 4324: hit slot 22 for 10
+frame 4326: step 4325: shot
+frame 4334: step 4333: fire from slot 15
+frame 4338: step 4337: shot
+frame 4339: step 4338: shots met
+frame 4342: step 4341: dive slot 9
+frame 4350: step 4349: shot
+frame 4358: step 4357: hit slot 7 for 30
+frame 4361: step 4360: hit slot 9 for 60
+frame 4362: step 4361: shot
+frame 4374: step 4373: shot
+frame 4378: step 4377: hit slot 15 for 10
+frame 4386: step 4385: shot
+frame 4404: step 4403: fire from slot 21
+frame 4407: step 4406: hit slot 2 for 50
+frame 4409: step 4408: shot
+frame 4421: step 4420: shot
+frame 4421: step 4420: fire from slot 26
+frame 4425: step 4424: hit slot 17 for 10
+frame 4433: step 4432: shot
+frame 4439: step 4438: hit slot 10 for 30
+frame 4445: step 4444: shot
+frame 4449: step 4448: hit slot 18 for 10
+frame 4457: step 4456: shot
+frame 4458: step 4457: hit slot 25 for 10
+frame 4469: step 4468: shot
+frame 4470: step 4469: hit slot 26 for 10
+frame 4481: step 4480: shot
+frame 4490: step 4489: hit slot 6 for 50
+frame 4493: step 4492: shot
+frame 4498: step 4497: hit slot 12 for 30
+frame 4505: step 4504: shot
+frame 4507: step 4506: hit slot 19 for 10
+frame 4517: step 4516: shot
+frame 4522: step 4521: hit slot 11 for 30
+frame 4529: step 4528: shot
+frame 4534: step 4533: fire from slot 8
+frame 4537: step 4536: hit slot 3 for 50
+frame 4541: step 4540: shot
+frame 4563: step 4562: shot
+frame 4575: step 4574: shot
+frame 4583: step 4582: hit slot 0 for 50
+frame 4585: step 4584: hit slot 21 for 10
+frame 4587: step 4586: shot
+frame 4599: step 4598: shot
+frame 4602: step 4601: fire from slot 5
+frame 4621: step 4620: shot
+frame 4633: step 4632: shot
+frame 4639: step 4638: hit slot 4 for 50
+frame 4645: step 4644: shot
+frame 4649: step 4648: fire from slot 14
+frame 4652: step 4651: hit slot 5 for 50
+frame 4657: step 4656: shot
+frame 4661: step 4660: fire from slot 14
+frame 4667: step 4666: hit slot 27 for 10
+frame 4669: step 4668: shot
+frame 4671: step 4670: fire from slot 20
+frame 4681: step 4680: shot
+frame 4703: step 4702: shot
+frame 4712: step 4711: fire from slot 8
+frame 4715: step 4714: shot
+frame 4729: step 4728: hit slot 8 for 30
+frame 4730: step 4729: shot
+frame 4742: step 4741: shot
+frame 4742: step 4741: hit slot 14 for 10
+frame 4754: step 4753: shot
+frame 4760: step 4759: fire from slot 1
+frame 4766: step 4765: dive slot 13
+frame 4777: step 4776: shot
+frame 4779: step 4778: fire from slot 1
+frame 4789: step 4788: shot
+frame 4809: step 4808: fire from slot 20
+frame 4810: step 4809: return slot 13
+frame 4811: step 4810: shot
+frame 4821: step 4820: hit slot 20 for 10
+frame 4823: step 4822: shot
+frame 4823: step 4822: fire from slot 1
+frame 4835: step 4834: shot
+frame 4835: step 4834: hit slot 13 for 30
+frame 4845: step 4844: fire from slot 1
+frame 4847: step 4846: shot
+frame 4852: step 4851: fire from slot 1
+frame 4869: step 4868: shot
+frame 4881: step 4880: shot
+frame 4896: step 4895: hit slot 1 for 50
+frame 4896: step 4895: stage 4 clear
+frame 5016: step 5015: stage 5 start
+frame 5017: step 5016: shot
+frame 5029: step 5028: shot
+frame 5035: step 5034: hit slot 24 for 10
+frame 5041: step 5040: shot
+frame 5056: step 5055: hit slot 2 for 50
+frame 5057: step 5056: shot
+frame 5059: step 5058: hit slot 23 for 10
+frame 5069: step 5068: shot
+frame 5075: step 5074: fire from slot 26
+frame 5078: step 5077: hit slot 16 for 10
+frame 5081: step 5080: shot
+frame 5103: step 5102: shot
+frame 5105: step 5104: fire from slot 26
+frame 5105: step 5104: hit slot 8 for 30
+frame 5115: step 5114: shot
+frame 5121: step 5120: hit slot 22 for 10
+frame 5127: step 5126: shot
+frame 5145: step 5144: hit slot 21 for 10
+frame 5146: step 5145: shot
+frame 5158: step 5157: shot
+frame 5166: step 5165: hit slot 15 for 10
+frame 5167: step 5166: fire from slot 25
+frame 5170: step 5169: shot
+frame 5183: step 5182: hit slot 1 for 50
+frame 5185: step 5184: shot
+frame 5205: step 5204: shot
+frame 5207: step 5206: hit slot 9 for 30
+frame 5217: step 5216: shot
+frame 5230: step 5229: hit slot 3 for 50
+frame 5231: step 5230: shot
+frame 5232: step 5231: dive slot 26
+frame 5237: step 5236: hit slot 17 for 10
+frame 5243: step 5242: shot
+frame 5260: step 5259: hit slot 25 for 10
+frame 5261: step 5260: shot
+frame 5273: step 5272: shot
+frame 5274: step 5273: hit slot 26 for 20
+frame 5285: step 5284: shot
+frame 5287: step 5286: hit slot 5 for 50
+frame 5297: step 5296: shot
+frame 5300: step 5299: dive slot 6
+frame 5314: step 5313: hit slot 27 for 10
+frame 5315: step 5314: shot
+frame 5327: step 5326: shot
+frame 5329: step 5328: hit slot 6 for 100
+frame 5339: step 5338: shot
+frame 5347: step 5346: hit slot 18 for 10
+frame 5351: step 5350: shot
+frame 5360: step 5359: hit slot 11 for 30
+frame 5363: step 5362: shot
+frame 5372: step 5371: hit slot 10 for 30
+frame 5375: step 5374: shot
+frame 5397: step 5396: shot
+frame 5409: step 5408: shot
+frame 5419: step 5418: dive slot 7
+frame 5431: step 5430: shot
+frame 5434: step 5433: hit slot 0 for 50
+frame 5443: step 5442: shot
+frame 5443: step 5442: hit slot 7 for 60
+frame 5453: step 5452: fire from slot 4
+frame 5455: step 5454: shot
+frame 5477: step 5476: shot
+frame 5489: step 5488: shot
+frame 5511: step 5510: shot
+frame 5511: step 5510: hit slot 4 for 50
+frame 5523: step 5522: shot
+frame 5528: step 5527: hit slot 19 for 10
+frame 5535: step 5534: shot
+frame 5543: step 5542: hit slot 13 for 30
+frame 5547: step 5546: shot
+frame 5553: step 5552: hit slot 12 for 30
+frame 5559: step 5558: shot
+frame 5581: step 5580: shot
+frame 5593: step 5592: shot
+frame 5615: step 5614: shot
+frame 5627: step 5626: shot
+frame 5641: step 5640: hit slot 14 for 10
+frame 5642: step 5641: shot
+frame 5654: step 5653: shot
+frame 5677: step 5676: shot
+frame 5689: step 5688: shot
+frame 5711: step 5710: shot
+frame 5723: step 5722: shot
+frame 5730: step 5729: dive slot 20
+frame 5735: step 5734: hit slot 20 for 20
+frame 5735: step 5734: stage 5 clear
+frame 5855: step 5854: stage 6 start
+frame 5857: step 5856: shot
+frame 5867: step 5866: fire from slot 25
+frame 5868: step 5867: dive slot 22
+frame 5869: step 5868: shot
+frame 5890: step 5889: hit slot 16 for 10
+frame 5891: step 5890: shot
+frame 5897: step 5896: hit slot 22 for 20
+frame 5903: step 5902: shot
+frame 5915: step 5914: shot
+frame 5920: step 5919: hit slot 23 for 10
+frame 5927: step 5926: shot
+frame 5935: step 5934: hit slot 15 for 10
+frame 5939: step 5938: shot
+frame 5949: step 5948: hit slot 8 for 30
+frame 5951: step 5950: shot
+frame 5972: step 5971: hit slot 14 for 10
+frame 5973: step 5972: shot
+frame 5985: step 5984: shot
+frame 5997: step 5996: hit slot 1 for 50
+frame 5998: step 5997: shot
+frame 6010: step 6009: dive slot 9
+frame 6017: step 6016: hit slot 9 for 60
+frame 6018: step 6017: shot
+frame 6030: step 6029: shot
+frame 6051: step 6050: hit slot 10 for 30
+frame 6053: step 6052: shot
+frame 6065: step 6064: shot
+frame 6069: step 6068: hit slot 24 for 10
+frame 6077: step 6076: shot
+frame 6081: step 6080: hit slot 25 for 10
+frame 6089: step 6088: shot
+frame 6095: step 6094: hit slot 18 for 10
+frame 6099: step 6098: dive slot 11
+frame 6101: step 6100: shot
+frame 6105: step 6104: hit slot 26 for 10
+frame 6113: step 6112: shot
+frame 6115: step 6114: hit slot 11 for 60
+frame 6125: step 6124: shot
+frame 6128: step 6127: fire from slot 17
+frame 6129: step 6128: hit slot 27 for 10
+frame 6132: step 6131: fire from slot 19
+frame 6137: step 6136: shot
+frame 6142: step 6141: hit slot 19 for 10
+frame 6149: step 6148: shot
+frame 6160: step 6159: hit slot 4 for 50
+frame 6161: step 6160: shot
+frame 6177: step 6176: dive slot 13
+frame 6183: step 6182: shot
+frame 6183: step 6182: hit slot 3 for 50
+frame 6195: step 6194: shot
+frame 6205: step 6204: hit slot 2 for 50
+frame 6207: step 6206: shot
+frame 6229: step 6228: shot
+frame 6229: step 6228: rammed by slot 13
+frame 6229: step 6228: ship down, ships 0
+frame 6229: step 6228: game over
+frame 6353: step 6352: stage 1 start
+frame 6354: step 6353: shot
+frame 6366: step 6365: shot
+frame 6372: step 6371: hit slot 24 for 10
+frame 6378: step 6377: shot
+frame 6397: step 6396: dive slot 0
+frame 6401: step 6400: shot
+frame 6402: step 6401: hit slot 9 for 30
+frame 6413: step 6412: shot
+frame 6419: step 6418: hit slot 23 for 10
+frame 6425: step 6424: shot
+frame 6434: step 6433: hit slot 16 for 10
+frame 6437: step 6436: shot
+frame 6439: step 6438: hit slot 0 for 100
+frame 6449: step 6448: shot
+frame 6458: step 6457: hit slot 15 for 10
+frame 6461: step 6460: shot
+frame 6467: step 6466: hit slot 22 for 10
+frame 6473: step 6472: shot
+frame 6485: step 6484: hit slot 8 for 30
+frame 6486: step 6485: shot
+frame 6504: step 6503: hit slot 21 for 10
+frame 6505: step 6504: shot
+frame 6517: step 6516: shot
+frame 6530: step 6529: hit slot 1 for 50
+frame 6531: step 6530: shot
+frame 6551: step 6550: shot
+frame 6556: step 6555: hit slot 2 for 50
+frame 6563: step 6562: shot
+frame 6567: step 6566: dive slot 27
+frame 6585: step 6584: shot
+frame 6588: step 6587: hit slot 3 for 50
+frame 6592: step 6591: fire from slot 17
+frame 6597: step 6596: shot
+frame 6605: step 6604: hit slot 17 for 10
+frame 6609: step 6608: shot
+frame 6619: step 6618: hit slot 11 for 30
+frame 6621: step 6620: shot
+frame 6626: step 6625: hit slot 25 for 10
+frame 6633: step 6632: shot
+frame 6639: step 6638: return slot 27
+frame 6647: step 6646: hit slot 5 for 50
+frame 6649: step 6648: shot
+frame 6650: step 6649: hit slot 26 for 10
+frame 6653: step 6652: ship down, ships 2
+frame 6673: step 6672: hit slot 13 for 30
+frame 6743: step 6742: ship back
+frame 6745: step 6744: shot
+frame 6757: step 6756: shot
+frame 6779: step 6778: shot
+frame 6791: step 6790: shot
+frame 6791: step 6790: fire from slot 14
+frame 6809: step 6808: hit slot 14 for 10
+frame 6810: step 6809: shot
+frame 6822: step 6821: shot
+frame 6845: step 6844: shot
+frame 6857: step 6856: shot
+frame 6865: step 6864: hit slot 10 for 30
+frame 6869: step 6868: shot
+frame 6891: step 6890: shot
+frame 6891: step 6890: hit slot 4 for 50
+frame 6903: step 6902: shot
+frame 6911: step 6910: hit slot 12 for 30
+frame 6915: step 6914: shot
+frame 6916: step 6915: dive slot 7
+frame 6920: step 6919: hit slot 19 for 10
+frame 6927: step 6926: shot
+frame 6931: step 6930: hit slot 27 for 10
+frame 6936: step 6935: fire from slot 20
+frame 6939: step 6938: shot
+frame 6941: step 6940: shots met
+frame 6951: step 6950: shot
+frame 6973: step 6972: shot
+frame 6985: step 6984: shot
+frame 6996: step 6995: return slot 7
+frame 7007: step 7006: shot
+frame 7019: step 7018: shot
+frame 7035: step 7034: hit slot 18 for 10
+frame 7037: step 7036: shot
+frame 7042: step 7041: fire from slot 20
+frame 7049: step 7048: shot
+frame 7071: step 7070: shot
+frame 7079: step 7078: fire from slot 20
+frame 7083: step 7082: shot
+frame 7102: step 7101: hit slot 7 for 30
+frame 7103: step 7102: shot
+frame 7115: step 7114: shot
+frame 7137: step 7136: shot
+frame 7149: step 7148: shot
+frame 7161: step 7160: dive slot 6
+frame 7171: step 7170: shot
+frame 7183: step 7182: shot
+frame 7205: step 7204: shot
+frame 7209: step 7208: hit slot 6 for 100
+frame 7217: step 7216: shot
+frame 7229: step 7228: shot
+frame 7251: step 7250: shot
+frame 7263: step 7262: shot
+frame 7285: step 7284: shot
+frame 7297: step 7296: shot
+frame 7319: step 7318: shot
+frame 7331: step 7330: shot
+frame 7353: step 7352: shot
+frame 7365: step 7364: shot
+frame 7387: step 7386: shot
+frame 7399: step 7398: shot
+frame 7421: step 7420: shot
+frame 7433: step 7432: shot
+frame 7455: step 7454: shot
+frame 7467: step 7466: shot
+frame 7489: step 7488: shot
+frame 7501: step 7500: shot
+frame 7523: step 7522: shot
+frame 7535: step 7534: shotexit 0
+
+frame 7545: step 7544: fire from slot 20
+frame 7557: step 7556: shot
+frame 7569: step 7568: shot
+frame 7591: step 7590: shot
+frame 7603: step 7602: shot
+frame 7617: step 7616: fire from slot 20
+frame 7625: step 7624: shot
+frame 7626: step 7625: fire from slot 20
+frame 7637: step 7636: shot
+frame 7659: step 7658: shot
+frame 7663: step 7662: ship down, ships 1
+frame 7753: step 7752: ship back
+frame 7754: step 7753: shot
+frame 7766: step 7765: shot
+frame 7787: step 7786: fire from slot 20
+frame 7789: step 7788: shot
+frame 7801: step 7800: shot
+frame 7823: step 7822: shot
+frame 7833: step 7832: hit slot 20 for 10
+frame 7833: step 7832: stage 1 clear
+frame 7953: step 7952: stage 2 start
+frame 7954: step 7953: shot
+frame 7966: step 7965: shot
+frame 7971: step 7970: hit slot 24 for 10
+frame 7976: step 7975: fire from slot 23
+frame 7978: step 7977: shot
+frame 7995: step 7994: hit slot 23 for 10
+frame 7997: step 7996: shot
+frame 8009: step 8008: shot
+frame 8013: step 8012: fire from slot 16
+frame 8015: step 8014: shots met
+frame 8021: step 8020: shot
+frame 8029: step 8028: hit slot 16 for 10
+frame 8033: step 8032: shot
+frame 8044: step 8043: hit slot 8 for 30
+frame 8045: step 8044: shot
+frame 8050: step 8049: fire from slot 17
+frame 8050: step 8049: hit slot 22 for 10
+frame 8057: step 8056: shot
+frame 8065: step 8064: hit slot 15 for 10
+frame 8069: step 8068: shot
+frame 8086: step 8085: hit slot 21 for 10
+frame 8087: step 8086: shot
+frame 8099: step 8098: shot
+frame 8111: step 8110: hit slot 1 for 50
+frame 8113: step 8112: shot
+frame 8133: step 8132: shot
+frame 8135: step 8134: hit slot 9 for 30
+frame 8145: step 8144: shot
+frame 8157: step 8156: hit slot 2 for 50
+frame 8158: step 8157: shot
+frame 8167: step 8166: hit slot 10 for 30
+frame 8170: step 8169: shot
+frame 8176: step 8175: hit slot 17 for 10
+frame 8182: step 8181: shot
+frame 8194: step 8193: hit slot 4 for 50
+frame 8195: step 8194: shot
+frame 8198: step 8197: hit slot 25 for 10
+frame 8207: step 8206: shot
+frame 8219: step 8218: hit slot 5 for 50
+frame 8221: step 8220: shot
+frame 8223: step 8222: hit slot 26 for 10
+frame 8233: step 8232: shot
+frame 8242: step 8241: hit slot 13 for 30
+frame 8245: step 8244: shot
+frame 8253: step 8252: dive slot 27
+frame 8253: step 8252: hit slot 12 for 30
+frame 8257: step 8256: shot
+frame 8262: step 8261: hit slot 19 for 10
+frame 8266: step 8265: hit slot 27 for 20
+frame 8269: step 8268: shot
+frame 8281: step 8280: shot
+frame 8286: step 8285: hit slot 18 for 10
+frame 8293: step 8292: shot
+frame 8303: step 8302: hit slot 3 for 50
+frame 8305: step 8304: shot
+frame 8327: step 8326: shot
+frame 8339: step 8338: shot
+frame 8348: step 8347: hit slot 7 for 30
+frame 8349: step 8348: dive slot 20
+frame 8351: step 8350: shot
+frame 8373: step 8372: shot
+frame 8385: step 8384: shot
+frame 8407: step 8406: shot
+frame 8413: step 8412: return slot 20
+frame 8419: step 8418: shot
+frame 8434: step 8433: fire from slot 20
+frame 8441: step 8440: shot
+frame 8453: step 8452: shot
+frame 8463: step 8462: fire from slot 11
+frame 8475: step 8474: shot
+frame 8487: step 8486: shot
+frame 8507: step 8506: fire from slot 14
+frame 8509: step 8508: shot
+frame 8521: step 8520: shot
+frame 8536: step 8535: fire from slot 20
+frame 8543: step 8542: shot
+frame 8555: step 8554: shot
+frame 8560: step 8559: dive slot 11
+frame 8563: step 8562: fire from slot 20
+frame 8577: step 8576: shot
+frame 8589: step 8588: shot
+frame 8607: step 8606: rammed by slot 11
+frame 8607: step 8606: ship down, ships 0
+frame 8607: step 8606: game over
+frame 8729: step 8728: stage 1 start
+frame 8730: step 8729: shot
+frame 8742: step 8741: shot
+frame 8748: step 8747: hit slot 24 for 10
+frame 8754: step 8753: shot
+frame 8777: step 8776: shot
+frame 8778: step 8777: hit slot 9 for 30
+frame 8789: step 8788: shot
+frame 8795: step 8794: hit slot 23 for 10
+frame 8801: step 8800: shot
+frame 8810: step 8809: hit slot 16 for 10
+frame 8813: step 8812: shot
+frame 8835: step 8834: shot
+frame 8835: step 8834: hit slot 15 for 10
+frame 8847: step 8846: shot
+frame 8853: step 8852: hit slot 22 for 10
+frame 8854: step 8853: fire from slot 26
+frame 8859: step 8858: shot
+frame 8881: step 8880: shot
+frame 8883: step 8882: hit slot 7 for 30
+frame 8893: step 8892: shot
+frame 8903: step 8902: hit slot 8 for 30
+frame 8905: step 8904: shot
+frame 8916: step 8915: dive slot 10
+frame 8918: step 8917: hit slot 1 for 50
+frame 8919: step 8918: shot
+frame 8939: step 8938: shot
+frame 8944: step 8943: hit slot 2 for 50
+frame 8950: step 8949: hit slot 10 for 60
+frame 8951: step 8950: shot
+frame 8963: step 8962: shot
+frame 8976: step 8975: hit slot 3 for 50
+frame 8977: step 8976: shot
+frame 8983: step 8982: hit slot 17 for 10
+frame 8984: step 8983: fire from slot 21
+frame 8989: step 8988: shot
+frame 9006: step 9005: hit slot 25 for 10
+frame 9007: step 9006: shot
+frame 9019: step 9018: shot
+frame 9036: step 9035: hit slot 26 for 10
+frame 9037: step 9036: shot
+frame 9048: step 9047: fire from slot 18
+frame 9049: step 9048: shot
+frame 9063: step 9062: hit slot 6 for 50
+frame 9065: step 9064: shot
+frame 9065: step 9064: hit slot 27 for 10
+frame 9077: step 9076: shot
+frame 9083: step 9082: hit slot 19 for 10
+frame 9089: step 9088: shot
+frame 9099: step 9098: hit slot 11 for 30
+frame 9101: step 9100: shot
+frame 9107: step 9106: hit slot 18 for 10
+frame 9113: step 9112: shot
+frame 9135: step 9134: shot
+frame 9147: step 9146: shot
+frame 9169: step 9168: shot
+frame 9172: step 9171: fire from slot 20
+frame 9180: step 9179: fire from slot 12
+frame 9181: step 9180: shot
+frame 9193: step 9192: hit slot 0 for 50
+frame 9194: step 9193: shot
+frame 9215: step 9214: shot
+frame 9229: step 9228: shot
+frame 9249: step 9248: shot
+frame 9263: step 9262: shot
+frame 9271: step 9270: hit slot 4 for 50
+frame 9274: step 9273: dive slot 20
+frame 9275: step 9274: shot
+frame 9295: step 9294: hit slot 12 for 30
+frame 9297: step 9296: shot
+frame 9309: step 9308: shot
+frame 9313: step 9312: hit slot 20 for 20
+frame 9319: step 9318: hit slot 5 for 50
+frame 9321: step 9320: shot
+frame 9333: step 9332: shot
+frame 9337: step 9336: fire from slot 13
+frame 9355: step 9354: shot
+frame 9367: step 9366: shot
+frame 9389: step 9388: shot
+frame 9401: step 9400: shot
+frame 9417: step 9416: hit slot 14 for 10
+frame 9418: step 9417: shot
+frame 9430: step 9429: shot
+frame 9453: step 9452: shot
+frame 9465: step 9464: shot
+frame 9487: step 9486: shot
+frame 9499: step 9498: shot
+frame 9521: step 9520: shot
+frame 9529: step 9528: fire from slot 13
+frame 9533: step 9532: shot
+frame 9555: step 9554: shot
+frame 9567: step 9566: shot
+frame 9589: step 9588: shot
+frame 9601: step 9600: shot
+frame 9623: step 9622: shot
+frame 9635: step 9634: shot
+frame 9657: step 9656: shot
+frame 9669: step 9668: shot
+frame 9691: step 9690: shot
+frame 9702: step 9701: dive slot 13
+frame 9703: step 9702: shot
+frame 9725: step 9724: shot
+frame 9730: step 9729: hit slot 13 for 60
+frame 9737: step 9736: shot
+frame 9748: step 9747: fire from slot 21
+frame 9749: step 9748: shot
+frame 9771: step 9770: shot
+frame 9783: step 9782: shot
+frame 9793: step 9792: fire from slot 21
+frame 9805: step 9804: shot
+frame 9817: step 9816: shot
+frame 9825: step 9824: hit slot 21 for 10
+frame 9825: step 9824: stage 1 clear
+frame 9945: step 9944: stage 2 start
+frame 9946: step 9945: shot
+frame 9958: step 9957: shot
+frame 9963: step 9962: hit slot 24 for 10
+frame 9970: step 9969: shot
+frame 9987: step 9986: hit slot 23 for 10
+frame 9989: step 9988: shot
+end: steps 9997, stage 2, score 790, ships 3, phase playing, hash 803294491
+summary: frames 9998, audio 1048576 samples, audio hash 3453028765

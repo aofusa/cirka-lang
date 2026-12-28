@@ -1,0 +1,9 @@
+# 35 frames. The expected output is worked out from the rules of
+# 22-games-2d.md §12.2.1; the end line is the replay case keys-twin's, and
+# the audio hash (the cue 0 at sample 2400, the cues 1 and 5 at 16800) comes
+# from a Python model of the synth and the sink, not from a run. Estimated
+# (not measured): 1 s in the debug run and 125 s under valgrind, most of it
+# the window's and the GPU's start-up. Under valgrind the limit is 5 times
+# the timeout.
+requires: vulkan
+timeout: 120

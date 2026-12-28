@@ -1,0 +1,5 @@
+# 12 frames. The end line is the replay case pad-twin's; the audio hash comes
+# from a Python model, not from a run. Estimated (not measured): 1 s in the
+# debug run and 115 s under valgrind.
+requires: vulkan
+timeout: 120

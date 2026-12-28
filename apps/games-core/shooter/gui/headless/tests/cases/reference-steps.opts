@@ -1,0 +1,4 @@
+# 300 steps from seed 7 with nothing pressed (the random draws run), then the
+# CPU renders 256 x 240 pixels. Estimated (not measured): 1 s in the debug
+# run and 25 s under valgrind.
+timeout: 120

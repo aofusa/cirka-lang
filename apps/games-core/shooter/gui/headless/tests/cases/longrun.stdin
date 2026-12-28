@@ -1,0 +1,8 @@
+# The long run of 22-games-2d.md §8 item 5 and §12.2.1: from seed 1, the
+# space pressed for 3 frames and released, 2499 times (frames 1 to 9996),
+# then the close (frame 9997): 9998 frames and 9997 steps, the formation
+# moving, diving and shooting at random. The sink keeps its first 1048576
+# samples.
+seed 1
+repeat 2499 key space; wait 2; keyup space
+close

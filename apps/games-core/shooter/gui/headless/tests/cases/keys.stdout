@@ -1,0 +1,5 @@
+frame 1: step 0: shot
+frame 19: step 18: hit slot 24 for 10
+frame 19: step 18: stage 1 clear
+end: steps 34, stage 1, score 10, ships 3, phase cleared, hash 802845758
+summary: frames 35, audio 27200 samples, audio hash 390036789

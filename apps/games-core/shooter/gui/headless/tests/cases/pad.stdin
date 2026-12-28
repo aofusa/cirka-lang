@@ -1,0 +1,17 @@
+# The left stick and the buttons of pad 0 (22-games-2d.md §12.2.1): -400 is in
+# the dead zone (no change), -600 presses left (frame 2), -300 keeps it held,
+# -200 lets it go (frame 6). South fires in frame 7 (step 6), the right of the
+# d-pad moves right in frame 9 (step 8).
+calm
+still
+keep 0
+axis leftx -400
+axis leftx -600
+axis leftx -300
+wait 2
+axis leftx -200
+pad south
+padup south
+pad dpadright
+padup dpadright
+close

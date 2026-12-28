@@ -1,0 +1,6 @@
+# 5 frames (4 steps). The script would run 22 frames, so the limit is
+# what stops it. The sink holds 4 x 800 silent samples
+# (the device plays from frame 1); their hash comes from a Python model.
+# Estimated (not measured): 1 s in the debug run and 110 s under valgrind.
+requires: vulkan
+timeout: 120

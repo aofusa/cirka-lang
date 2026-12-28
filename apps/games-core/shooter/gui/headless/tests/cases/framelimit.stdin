@@ -1,0 +1,5 @@
+# CIRKA_GAME_FRAMES=5 (22-games-2d.md §12.2.1): the script would run 22
+# frames (20 of waiting, then the close added at frame 21), so the limit
+# stops it after frame 4.
+calm
+wait 20
