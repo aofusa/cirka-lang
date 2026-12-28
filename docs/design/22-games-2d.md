@@ -1547,7 +1547,7 @@ x....x....x.
 **Windows (§10 の 1〜3)**
 
 1. 規則と状態: 再生の app のケースは、U1b-4 の `build-win-tests.sh` と `win-cui-manifest.sh` で、新しいコードなしに `shooter_cui-<ケース>` と `shooter_cui-debug-<ケース>` になる (`.environ`・`requires:` のケースがないので `# skipped` は 0)。U3a は `check-cross-artifacts.py` の `CUI_GAMES` に `shooter` を足す。`long` は release と debug のどちらも 60 秒の上限に十分収まる (Linux の debug で 0.5 秒の見込み)。整数だけの計算なので、ハッシュまで Linux と同じになる。
-2. `shooter-sdl` を `tests-win/gui/shooter_sdl.exe` に作り (U3c が `build-win-tests.sh` の GUI のゲームの一覧に対 `shooter_sdl:apps/games-core/shooter/gui/sdl` を足す)、`check-cross-artifacts.py` の `GUI_GAMES`・`GUI_REQUIRED_DLLS` (`SDL3.dll`・`vulkan-1.dll`) に足して、次を確かめる。
+2. `shooter-sdl` を `tests-win/gui/shooter_sdl.exe` に作り (U3c が `build-win-tests.sh` の GUI のゲームの一覧に、名前と場所の対 `shooter_sdl:apps/games-core/shooter/gui/sdl` を足す)、`check-cross-artifacts.py` の `GUI_GAMES`・`GUI_REQUIRED_DLLS` (`SDL3.dll`・`vulkan-1.dll`) に足して、次を確かめる。
    - 取り込む DLL: `SDL3.dll` と `vulkan-1.dll` を取り込み、C ランタイムの DLL を取り込まない。ソリティアとチェスの実行ファイルは、この 2 つと `KERNEL32.dll` の 3 つを取り込む (`KERNEL32.dll` はどの Windows の実行ファイルも取り込み、`crt_problem` が要求する)。シューティングも同じ 3 つになる見込み (C ランタイムの DLL はなし)。
    - `vulkan-1.dll` から取り込む関数: どれも、核の関数 (拡張の接尾辞のない名前) か、`VK_KHR_surface`・`VK_KHR_swapchain` の 10 個 (`VULKAN_LOADER_KHR`) のどれかである。それ以外の名前と序数での取り込みは失敗にする。数は決めず、その行に出す (チェスは 91 個)。
    - 音は SDL3 の中なので DLL は増えない。`tests/cross_build.rs` の §9.3 の 3 つの規則の試験は、`apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則の検査に足すものはない (U3c は、シューティングの app が見つかることを足した)。
