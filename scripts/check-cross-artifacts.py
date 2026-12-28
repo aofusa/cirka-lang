@@ -130,7 +130,7 @@ GUI_GAMES = ("solitaire_sdl", "chess_sdl")
 # (tests/cross_build.rs compares this list with the directories). Each is a
 # console PE like the other bin/*.exe, and a missing one is an error, not a
 # smaller test set.
-CUI_GAMES = ("solitaire", "chess", "dungeon", "mahjong")
+CUI_GAMES = ("solitaire", "chess", "dungeon", "mahjong", "shooter")
 GUI_DLL = "SDL3.dll"
 VULKAN_DLL = "vulkan-1.dll"
 # What the Windows loader (vulkan-1.dll) exports besides the core functions:

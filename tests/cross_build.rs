@@ -3277,7 +3277,7 @@ fn write_gui_samples(tests: &Path) {
 /// but KERNEL32.
 fn write_cui_exes(tests: &Path) {
     std::fs::create_dir_all(tests.join("bin")).unwrap();
-    for game in ["solitaire", "chess", "dungeon", "mahjong"] {
+    for game in ["solitaire", "chess", "dungeon", "mahjong", "shooter"] {
         for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
             std::fs::write(
                 tests.join("bin").join(exe),
@@ -5273,6 +5273,224 @@ fn the_headless_game_apps_have_the_reference_mode() {
             None,
             "{}",
             m.display()
+        );
+    }
+}
+
+// ---- the shooter's replay (FEAT-0340, 22-games-2d.md §12.2.1) ----
+
+/// What the core and the replay app of the shooter, and the two modules of
+/// the common layer that they use, must not name outside comments: floating
+/// point, the system's random numbers, the clock, the environment and the
+/// GPU or window (22-games-2d.md §12.2.1, "the same output on Windows and
+/// arm64").
+const SHOOTER_FORBIDDEN: [&str; 9] = [
+    "Float",
+    "toFloat",
+    "floor",
+    "Std.Random",
+    "Std.Time",
+    "Std.Env",
+    "Cap Clock",
+    "Gui",
+    "Vulkan",
+];
+
+/// The modules that they may import (`Shooter.*` and `Replay.*` too); the
+/// replay app may also import `SHOOTER_APP_IMPORTS`.
+const SHOOTER_IMPORTS: [&str; 4] = ["Data.String", "Data.List", "Game.Random", "Game.Hash"];
+const SHOOTER_APP_IMPORTS: [&str; 2] = ["Std.IO", "Std.Process"];
+
+/// The source text with its comments left out: each line up to `--`
+/// outside a string literal.
+fn code_of(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut prev = ' ';
+        let mut cut = line.len();
+        for (i, c) in line.char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_string = false;
+                }
+            } else if c == '"' {
+                in_string = true;
+            } else if c == '-' && prev == '-' {
+                cut = i - 1;
+                break;
+            }
+            prev = if in_string { ' ' } else { c };
+        }
+        out.push_str(&line[..cut]);
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether `word` occurs in `code` as a whole name: not inside a longer
+/// name (`ShooterGui` does not hold `Gui`, `Gui.Headless` does).
+fn names(code: &str, word: &str) -> bool {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    code.match_indices(word).any(|(i, _)| {
+        let before = code[..i].chars().next_back();
+        let after = code[i + word.len()..].chars().next();
+        !before.is_some_and(is_name) && !after.is_some_and(is_name)
+    })
+}
+
+/// The problems of one source file of the shooter's replay (`app`: of the
+/// replay app, which may also import `Std.IO` and `Std.Process`): the
+/// forbidden names and the imports outside the allowed table, each as
+/// `<what>`. Empty when there are none.
+fn integer_only_problems(text: &str, app: bool) -> Vec<String> {
+    let code = code_of(text);
+    let mut problems = Vec::new();
+    for w in SHOOTER_FORBIDDEN {
+        if names(&code, w) {
+            problems.push(format!("names `{w}`"));
+        }
+    }
+    for line in code.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("import ") else {
+            continue;
+        };
+        let module: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_')
+            .collect();
+        let allowed = SHOOTER_IMPORTS.contains(&module.as_str())
+            || module.starts_with("Shooter.")
+            || module.starts_with("Replay.")
+            || (app && SHOOTER_APP_IMPORTS.contains(&module.as_str()));
+        if !allowed {
+            problems.push(format!("imports `{module}`"));
+        }
+    }
+    problems
+}
+
+/// The `.cirka` files under `dir`, sorted.
+fn cirka_files(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "cirka") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out
+}
+
+/// The core and the replay app of the shooter compute with integers only,
+/// so that a replay prints the same lines and hash on Linux, Windows and
+/// arm64 (22-games-2d.md §12.2.1): `apps/games-core/shooter/src/**`,
+/// `apps/games-core/shooter/cui/src/**` and `Game/{Random,Hash}.cirka` of
+/// the common layer name nothing of `SHOOTER_FORBIDDEN` outside comments
+/// and import only the allowed modules. The checker is tried on samples
+/// first (a planted violation fails it, one in a comment does not), and
+/// the sources must be there: a missing core or app fails the test.
+#[test]
+fn the_shooter_replay_uses_integers_only() {
+    let good = "module Shooter.X;\n\n-- toFloat in a comment, import Gui;\nimport Game.Random as Rnd;\nimport Shooter.Units;\nfn f(s : String) -> String { s ++ \"--\" } -- Float\n";
+    assert_eq!(integer_only_problems(good, false), Vec::<String>::new());
+    // A `--` in a string does not start a comment.
+    let after_string = "fn f() -> String { \"--\" }\nfn g(s : String) -> String { s ++ \"--\" ++ s } fn h() -> Float { 1.0 }\n";
+    assert_eq!(
+        integer_only_problems(after_string, false),
+        vec!["names `Float`".to_string()]
+    );
+    let float = "import Shooter.Units;\nfn f(x : Int) -> Float { toFloat x }\n";
+    assert_eq!(
+        integer_only_problems(float, false),
+        vec!["names `Float`".to_string(), "names `toFloat`".to_string()]
+    );
+    let clock = "fn now(erased c : Cap Clock) -> IO Int { pure 0 }\n";
+    assert_eq!(
+        integer_only_problems(clock, false),
+        vec!["names `Cap Clock`".to_string()]
+    );
+    let gui = "import Gui.Headless as H;\nimport ShooterGui.Art;\n";
+    let problems = integer_only_problems(gui, false);
+    assert!(
+        problems.contains(&"names `Gui`".to_string()),
+        "{problems:?}"
+    );
+    assert!(
+        problems.contains(&"imports `Gui.Headless`".to_string()),
+        "{problems:?}"
+    );
+    assert!(
+        problems.contains(&"imports `ShooterGui.Art`".to_string()),
+        "{problems:?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p == "names `ShooterGui`"),
+        "{problems:?}"
+    );
+    let io = "import Std.IO (getLine);\nimport Std.Process (exitWith);\n";
+    assert_eq!(integer_only_problems(io, true), Vec::<String>::new());
+    assert_eq!(
+        integer_only_problems(io, false),
+        vec![
+            "imports `Std.IO`".to_string(),
+            "imports `Std.Process`".to_string()
+        ]
+    );
+    let env = "import Std.Env (args);\n";
+    assert_eq!(
+        integer_only_problems(env, true),
+        vec![
+            "names `Std.Env`".to_string(),
+            "imports `Std.Env`".to_string()
+        ]
+    );
+
+    let core = cirka_files(&root().join("apps/games-core/shooter/src"));
+    let app = cirka_files(&root().join("apps/games-core/shooter/cui/src"));
+    for want in [
+        "Shooter/Units.cirka",
+        "Shooter/Rules.cirka",
+        "Shooter/Digest.cirka",
+    ] {
+        assert!(
+            core.iter().any(|p| p.ends_with(want)),
+            "the shooter's core has {want}: {core:?}"
+        );
+    }
+    for want in ["Main.cirka", "Replay/Script.cirka", "Replay/Report.cirka"] {
+        assert!(
+            app.iter().any(|p| p.ends_with(want)),
+            "the shooter's replay app has {want}: {app:?}"
+        );
+    }
+    let game = root().join("lib/cirkalang/game/Game");
+    let mut files: Vec<(PathBuf, bool)> = core.into_iter().map(|p| (p, false)).collect();
+    files.extend(app.into_iter().map(|p| (p, true)));
+    files.push((game.join("Random.cirka"), false));
+    files.push((game.join("Hash.cirka"), false));
+    for (path, is_app) in &files {
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            integer_only_problems(&text, *is_app),
+            Vec::<String>::new(),
+            "{}",
+            path.display()
         );
     }
 }
