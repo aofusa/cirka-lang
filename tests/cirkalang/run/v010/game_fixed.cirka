@@ -1,0 +1,172 @@
+-- Frames paced `Fixed` without the GPU (`Game.Run.fixedFrame`; FEAT-0340,
+-- 22-games-2d.md §4.3, §5.3, §12.2.1), at 60 steps a second, at most 5 a
+-- frame, at most 10 seconds a frame (`Game.Step.defaultConfig`). Each
+-- frame is given its events and its time in microseconds. The game counts
+-- its steps and logs each step's input of the fire key (the space, scan
+-- code 44): `P` pressed, `R` released, `H` held at the end, `.` none. Its
+-- second step cues the sound 11 and its third the sound 12. Each line
+-- prints a frame's `Advance` (steps, carry, dropped, clipped), the log so
+-- far and the frame's cues (`k:c`, the step in the frame and the sound).
+-- Every value is worked out by hand from the rules in the comments.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Step as Sp;
+import Gui as G;
+
+fn bindings() -> List In.Binding { In.Bind 0 (In.Key 44) :: Nil }
+
+-- The steps so far and the log of their inputs, the last first.
+data Count { MkCount Int (List String); }
+
+fn start(_seed : Int) -> Count { MkCount 0 Nil }
+
+fn stepText(i : In.Input) -> String {
+  let p = if (In.pressedMask bindings i > 0) { "P" } else { "" };
+  let r = if (In.releasedMask bindings i > 0) { "R" } else { "" };
+  let h = if (In.heldMask bindings i > 0) { "H" } else { "" };
+  let marks = p ++ r ++ h;
+  if (strLength marks == 0) { "." } else { marks }
+}
+
+fn update(i : In.Input, x : Count) -> (Count, List D.Cue) {
+  match x {
+    MkCount n log => {
+      let y = MkCount (n + 1) (stepText i :: log);
+      if (n == 1) {
+        (y, D.PlaySound 11 :: Nil)
+      } else if (n == 2) {
+        (y, D.PlaySound 12 :: Nil)
+      } else {
+        (y, Nil)
+      }
+    };
+  }
+}
+
+fn view(x : Count) -> Sc.Scene {
+  match x {
+    MkCount n _ => Sc.MkScene (Sc.draw 0 n 0 :: Nil);
+  }
+}
+
+fn counter() -> D.Def Count { D.game (Sc.resolution 16 16) start update view }
+
+fn screen() -> Sc.Viewport { Sc.viewport (Sc.resolution 16 16) 16 16 }
+
+fn keyDown() -> G.Event { G.KeyDown 0 44 0 False }
+
+fn keyUp() -> G.Event { G.KeyUp 0 44 0 }
+
+-- ---- what a frame shows ----
+
+fn words(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ " " ++ words rest;
+  }
+}
+
+fn cueText(kc : (Int, D.Cue)) -> String {
+  match kc {
+    (k, D.PlaySound c) => showInt k ++ ":" ++ showInt c;
+  }
+}
+
+fn advanceText(a : Sp.Advance) -> String {
+  "steps "
+    ++ showInt (Sp.advanceSteps a)
+    ++ ", carry "
+    ++ showInt (Sp.advanceCarry a)
+    ++ ", dropped "
+    ++ showInt (Sp.advanceDropped a)
+    ++ ", clipped "
+    ++ showInt (Sp.advanceClipped a)
+}
+
+fn countText(x : Count) -> String {
+  match x {
+    MkCount n log => showInt n ++ " steps, log [" ++ words (reverse log) ++ "]";
+  }
+}
+
+fn fixedText(label : String, f : Int, fx : R.Fixed Count) -> String {
+  let fr = R.fixedFramed fx;
+  let cues = "cues [" ++ words (map cueText (R.framedCues fr)) ++ "]";
+  let title = label ++ " frame " ++ showInt f ++ ": " ++ advanceText (R.fixedAdvance fx);
+  title ++ "; " ++ countText (R.framedState fr) ++ "; " ++ cues
+}
+
+-- The frames of a run, each its events and its time, from the first
+-- state, the pace of the default config and no devices held.
+fn frames(label : String, xs : List (List G.Event, Int)) -> List String {
+  framesFrom label 0 (R.pace Sp.defaultConfig) In.devices (start 0) xs
+}
+
+fn framesFrom(
+  label : String,
+  f : Int,
+  pc : R.Pace,
+  dev : In.Devices,
+  x : Count,
+  xs : List (List G.Event, Int)
+) -> List String {
+  match xs {
+    Nil => Nil;
+    e :: rest => match e {
+      (es, now) => {
+        let fx = R.fixedFrame counter screen pc dev es now x;
+        let y = R.framedState (R.fixedFramed fx);
+        let later = framesFrom label (f + 1) (R.fixedPace fx) (R.fixedDevices fx) y rest;
+        fixedText label f fx :: later
+      };
+    };
+  }
+}
+
+-- ---- the cases ----
+
+-- §4.3: frame 0 (elapsed 0) runs no step: 500000 is below 10^6. Frame 1,
+-- 50000 microseconds later: 500000 + 50000 * 60 = 3500000, 3 steps and
+-- the carry 500000; the second and the third step cue 11 and 12, given
+-- once each, in order. Frame 2, with no time since: no step, no cue.
+fn cuesOfSteps() -> List String {
+  frames "4.3" ((Nil, 0) :: (Nil, 50000) :: (Nil, 50000) :: Nil)
+}
+
+-- §5.3: the key pressed in frame 0 (no step) is carried. Frame 1, 30000
+-- later: 500000 + 1800000 = 2300000, 2 steps (carry 300000); the first
+-- has the press (P, H), the second only holds it (H). Frame 2, 16667
+-- later: 300000 + 1000020 = 1300020, 1 step (carry 300020), held, not
+-- pressed again. Frame 3, 16667 later, releases it: 1300040, 1 step
+-- (carry 300040), R.
+fn carriedPress() -> List String {
+  frames
+    "5.3"
+    ((keyDown :: Nil, 0)
+      :: (Nil, 30000)
+      :: (Nil, 46667)
+      :: (keyUp :: Nil, 63334)
+      :: Nil)
+}
+
+-- A tap within frames that run no step: the press (frame 0) and the
+-- release (frame 1, elapsed 0) are both carried, in order, to the step
+-- of frame 2 (500000 + 1200000 = 1700000: 1 step, carry 700000): P and R.
+fn carriedTap() -> List String {
+  frames "tap" ((keyDown :: Nil, 0) :: (keyUp :: Nil, 0) :: (Nil, 20000) :: Nil)
+}
+
+-- The first frame's elapsed time is 0 whatever its time. Then 20 seconds
+-- (after a minimized window): 10 seconds are clipped, and the other 10
+-- give 500000 + 600000000 = 600500000, 600 steps: 5 run, 595 dropped,
+-- the carry 500000. The second and the third step cue.
+fn longPause() -> List String {
+  frames "pause" ((Nil, 123456) :: (Nil, 20123456) :: Nil)
+}
+
+fn main() -> IO () {
+  mapM_ putStrLn (concat (cuesOfSteps :: carriedPress :: carriedTap :: longPause :: Nil))
+}

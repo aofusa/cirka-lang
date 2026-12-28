@@ -10,7 +10,8 @@
 -- `withLastFrame` writes the last frame's picture as a PNG before the
 -- window closes, and `withEnvironment` sets both from the environment
 -- (22-games-2d.md §10, an unattended check). `frame` is the pure part of a
--- round.
+-- round. The games paced `Fixed` (U3, §12.2.1) run with `runFixed` and
+-- `runFixedWith` instead, at the end of this module; they play the cues.
 module Game.Run;
 
 import Data.Borrow (Region);
@@ -18,6 +19,8 @@ import Data.String as S;
 import Game.Def as D;
 import Game.Input as In;
 import Game.Scene as Sc;
+import Game.Step as Sp;
+import Game.Synth as Sy;
 import Gui as G;
 import Std.Env as Env;
 import Std.IO (errorCode);
@@ -544,5 +547,389 @@ private fn fixedFrom[implicit st : Type](
     i :: rest => match D.defUpdate d i x {
       (y, cues) => fixedFrom d (k + 1) rest y (append (reverse (map (\c => (k, c)) cues)) rev);
     };
+  }
+}
+
+-- ---- the fixed pace (U3-0b, FEAT-0340) ----
+
+-- `Fixed` is chosen by calling `runFixed`, `runFixedWith` or `fixedFrame`
+-- (22 §12.2.1); `run`, `runWith` and `frame` stay `PerFrame`, and a
+-- `Def`'s `pacing` is not looked at. Each frame runs the steps that
+-- `Game.Step.advance` gives for the time since the frame before (§5); a
+-- frame that runs none carries its input to the next frame that runs one
+-- (§5.3). The cues of a frame's steps start in `Game.Synth` one step's
+-- samples apart, and the samples go to the window's audio stream.
+
+-- How a game is paced from frame to frame: the config, the carry, the
+-- input of the frames that ran no step (if any) and the time of the frame
+-- before (microseconds; none before the first frame).
+data Pace { private MkPace Sp.Config Int (Maybe In.Input) (Maybe Int); }
+
+-- Before the first frame: the carry `Game.Step.halfStep`, no input
+-- carried and no time.
+fn pace(cfg : Sp.Config) -> Pace { MkPace cfg Sp.halfStep Nothing Nothing }
+
+private fn paceConfig(x0 : Pace) -> Sp.Config {
+  match x0 {
+    MkPace cfg _ _ _ => cfg;
+  }
+}
+
+private fn paceCarry(x0 : Pace) -> Int {
+  match x0 {
+    MkPace _ c _ _ => c;
+  }
+}
+
+-- What a frame paced `Fixed` computed: the frame (its input, the last
+-- state, its scene and the cues of its steps, each with the number of its
+-- step in the frame), the pace and the devices for the next frame, and
+-- the steps of the frame (`Game.Step.Advance`).
+data Fixed(st : Type) { MkFixed (Framed st) Pace In.Devices Sp.Advance; }
+
+fn fixedFramed[implicit st : Type](x0 : Fixed st) -> Framed st {
+  match x0 {
+    MkFixed fr _ _ _ => fr;
+  }
+}
+
+fn fixedPace[implicit st : Type](x0 : Fixed st) -> Pace {
+  match x0 {
+    MkFixed _ pc _ _ => pc;
+  }
+}
+
+fn fixedDevices[implicit st : Type](x0 : Fixed st) -> In.Devices {
+  match x0 {
+    MkFixed _ _ dev _ => dev;
+  }
+}
+
+fn fixedAdvance[implicit st : Type](x0 : Fixed st) -> Sp.Advance {
+  match x0 {
+    MkFixed _ _ _ a => a;
+  }
+}
+
+-- A frame paced `Fixed`, without the GPU, at the time `now` (`tickTime`):
+-- 1. the input `i` of the events through `v`, after the input carried
+--    from the frames that ran no step, if any (`Game.Input.joined`);
+-- 2. the steps `n` that `Game.Step.advance` gives for the time since the
+--    frame before (0 for the first frame);
+-- 3. with no step: no `update`, the state as it was, its `view`, no cues,
+--    and `i` carried to the next frame (§5.3);
+-- 4. with steps: `update` with `i` first and then `n - 1` times with
+--    `Game.Input.settled i` (what is held is held in every step; a press
+--    is given once), the `view` of the last state, and nothing carried.
+-- The frame's input is `i`; the next pace has the carry of `advance` and
+-- this frame's time.
+fn fixedFrame[implicit st : Type](
+  d : D.Def st,
+  v : Sc.Viewport,
+  pc : Pace,
+  dev : In.Devices,
+  es : List G.Event,
+  now : Int,
+  x : st
+) -> Fixed st {
+  match pc {
+    MkPace cfg carry kept prior => match In.frameInput v dev es {
+      (i0, dev1) => {
+        let i = joinedTo kept i0;
+        let a = Sp.advance cfg carry (elapsedSince prior now);
+        let n = Sp.advanceSteps a;
+        if (n <= 0) {
+          let fr = MkFramed i x (D.defView d x) Nil;
+          MkFixed fr (MkPace cfg (Sp.advanceCarry a) (Just i) (Just now)) dev1 a
+        } else {
+          match fixedSteps d (i :: copies (n - 1) (In.settled i)) x {
+            (y, cs) => {
+              let fr = MkFramed i y (D.defView d y) cs;
+              MkFixed fr (MkPace cfg (Sp.advanceCarry a) Nothing (Just now)) dev1 a
+            };
+          }
+        }
+      };
+    };
+  }
+}
+
+private fn joinedTo(kept : Maybe In.Input, i : In.Input) -> In.Input {
+  match kept {
+    Nothing => i;
+    Just p => In.joined p i;
+  }
+}
+
+private fn elapsedSince(prior : Maybe Int, now : Int) -> Int {
+  match prior {
+    Nothing => 0;
+    Just t => now - t;
+  }
+}
+
+private fn copies(n : Int, i : In.Input) -> List In.Input {
+  if (n <= 0) { Nil } else { i :: copies (n - 1) i }
+}
+
+-- A round of a `Fixed` loop as the observer of `runFixedWith` sees it: its
+-- number (`Gui.tickNumber`), what its frame computed (`Nothing`: no frame,
+-- no function of the game was called), and its steps (`Game.Step.idle`
+-- for a round without a frame).
+data Paced(st : Type) { MkPaced Int (Maybe (Framed st)) Sp.Advance; }
+
+-- Runs the game paced by `cfg` from the seed, as `run` does, and plays
+-- the cues with the sounds of `bk`: the last state.
+fn runFixed[implicit st : Type](
+  su : Setup,
+  a : Sc.Atlas,
+  d : D.Def st,
+  cfg : Sp.Config,
+  bk : Sy.Bank,
+  seed : Int
+) -> IO (Result G.GuiError st) {
+  fmap (fmap fst) (runFixedWith su a d cfg bk seed () const)
+}
+
+-- `runFixed` with an observer, as `runWith`. The window, the atlas, the
+-- two sprite batches, the frame limit, the last frame and a request to
+-- close are as in `runWith`. The sound: a mono stream at 48000 Hz of the
+-- setup's backend, lent to the window (`Gui.withWindowAudio`); a backend
+-- that cannot open one runs the same game without sound. After each frame
+-- its cues `(k, PlaySound c)` start `k * (48000 div rate)` samples on
+-- (`Game.Synth.cue`), and the synth renders what tops the queue up to
+-- 2400 samples (none when it holds more). A round without a frame carries
+-- its events and makes no sound.
+fn runFixedWith[implicit st : Type, implicit r : Type](
+  su : Setup,
+  a : Sc.Atlas,
+  d : D.Def st,
+  cfg : Sp.Config,
+  bk : Sy.Bank,
+  seed : Int,
+  z : r,
+  note : r -> Paced st -> r
+) -> IO (Result G.GuiError (st, r)) do {
+  opened <- G.openAudio (setupBackend su) (G.audioSpec 48000 1);
+  fixedOpened su (MkPlan a d cfg bk (D.defInit d seed) z note) opened
+}
+
+-- What a fixed run starts from: the atlas, the game, the config, the
+-- sounds, the first state, the observer's start and the observer.
+private data Plan(st : Type, r : Type) {
+  MkPlan Sc.Atlas (D.Def st) Sp.Config Sy.Bank st r (r -> Paced st -> r);
+}
+
+private fn setupBackend(x0 : Setup) -> G.Backend {
+  match x0 {
+    MkSetup b _ _ _ _ _ _ _ => b;
+  }
+}
+
+private fn setupWindow(x0 : Setup) -> G.WindowOptions {
+  match x0 {
+    MkSetup _ wo _ _ _ _ _ _ => wo;
+  }
+}
+
+private fn setupOptions(x0 : Setup) -> Vk.Options {
+  match x0 {
+    MkSetup _ _ o _ _ _ _ _ => o;
+  }
+}
+
+-- With the stream, if it opened; else without sound.
+private fn fixedOpened[implicit st : Type, implicit r : Type](
+  su : Setup,
+  pl : Plan st r,
+  lin opened : Result G.GuiError G.Audio
+) -> IO (Result G.GuiError (st, r)) {
+  match opened {
+    Ok au => fixedWithSound su pl au;
+    Err _ => G.withWindow (setupBackend su) (setupWindow su) (setupOptions su) (quietShell su pl);
+  }
+}
+
+private fn fixedWithSound[implicit st : Type, implicit r : Type](
+  su : Setup,
+  pl : Plan st r,
+  lin au : G.Audio
+) -> IO (Result G.GuiError (st, r)) do {
+  (au, res) <-
+    G.withWindowAudio (setupBackend su) (setupWindow su) (setupOptions su) au (soundShell su pl);
+  G.closeAudio au;
+  pure res
+}
+
+private fn quietShell[implicit st : Type, implicit r : Type](
+  su : Setup,
+  pl : Plan st r,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s (st, r) {
+  fixedShell su pl w g Nothing
+}
+
+private fn soundShell[implicit st : Type, implicit r : Type](
+  su : Setup,
+  pl : Plan st r,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s,
+  sd : G.Sound s
+) -> Vk.VkIO s (st, r) {
+  fixedShell su pl w g (Just sd)
+}
+
+-- The parts of a fixed loop that do not change: the GPU, the kit, the
+-- atlas, the game, the observer, the frame limit and the sound (if any).
+private data FixedShell(s : Region, st : Type, r : Type) {
+  MkFixedShell
+    (Vk.Gpu s)
+    (Kit s)
+    Sc.Atlas
+    (D.Def st)
+    (r -> Paced st -> r)
+    (Maybe Int)
+    (Maybe (G.Sound s));
+}
+
+-- The state of a fixed loop: the game's state, the pace, the devices,
+-- the events carried from rounds without a frame, the number of frames
+-- shown, the observer's fold, the last frame's render target and the
+-- synth.
+private data Fixing(s : Region, st : Type, r : Type) {
+  MkFixing st Pace In.Devices (List G.Event) Int r (Maybe (Vk.RenderTarget s)) Sy.Synth;
+}
+
+-- In the window: the kit as `run` makes it, then the loop.
+private fn fixedShell[implicit s : _, implicit st : Type, implicit r : Type](
+  su : Setup,
+  pl : Plan st r,
+  w : G.Window s,
+  g : Vk.Gpu s,
+  ms : Maybe (G.Sound s)
+) -> Vk.VkIO s (st, r) {
+  match pl {
+    MkPlan a d cfg bk x z note => do {
+      k <- kit su a g;
+      let sh = MkFixedShell g k a d note (setupFrameLimit su) ms;
+      let start = MkFixing x (pace cfg) In.devices Nil 0 z Nothing (Sy.synth bk);
+      lp <- G.loop w start (fixedTick sh);
+      match lp {
+        MkFixing y _ _ _ _ z1 shot _ => saveShot su w g shot >> pure (y, z1);
+      }
+    };
+  }
+}
+
+-- `saveLast` of a fixed loop.
+private fn saveShot[implicit s : _](
+  su : Setup,
+  w : G.Window s,
+  g : Vk.Gpu s,
+  shot : Maybe (Vk.RenderTarget s)
+) -> Vk.VkIO s () {
+  match setupLastFrame su {
+    Nothing => pure ();
+    Just path => saveTarget w g path shot;
+  }
+}
+
+-- A round: without a frame it carries its events and calls nothing; with
+-- one it computes, sounds and draws the frame.
+private fn fixedTick[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : FixedShell s st r,
+  t : G.Tick s,
+  lp : Fixing s st r
+) -> Vk.VkIO s (Fixing s st r, List (Vk.Step s), G.Control) {
+  match G.tickFrame t {
+    Nothing => pure (fixedCarried sh t lp, Nil, control t);
+    Just f => fixedDrawn sh t f lp;
+  }
+}
+
+private fn fixedCarried[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : FixedShell s st r,
+  t : G.Tick s,
+  lp : Fixing s st r
+) -> Fixing s st r {
+  match lp {
+    MkFixing x pc dev es n z shot sy => {
+      let seen = MkPaced (G.tickNumber t) Nothing (Sp.idle (paceCarry pc));
+      MkFixing x pc dev (In.carry es (G.tickEvents t)) n (fixedNoted sh z seen) shot sy
+    };
+  }
+}
+
+-- A round with a frame: `fixedFrame` of the carried and the new events at
+-- the round's time, the frame's cues to the synth and its samples to the
+-- stream, and the frame drawn as `run` draws it.
+private fn fixedDrawn[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : FixedShell s st r,
+  t : G.Tick s,
+  f : Vk.Frame s,
+  lp : Fixing s st r
+) -> Vk.VkIO s (Fixing s st r, List (Vk.Step s), G.Control) {
+  match sh {
+    MkFixedShell g k a d _ limit ms => match lp {
+      MkFixing x pc dev es n z _ sy => do {
+        let v = viewOf (D.defResolution d) f;
+        let fx = fixedFrame d v pc dev (append es (G.tickEvents t)) (G.tickTime t) x;
+        let fr = fixedFramed fx;
+        let b = batchOf k n;
+        Vk.setSprites g b (Sc.sprites a v (framedScene fr));
+        sy1 <- sounded ms (Sp.configRate (paceConfig pc)) (framedCues fr) sy;
+        let seen = MkPaced (G.tickNumber t) (Just fr) (fixedAdvance fx);
+        let z1 = fixedNoted sh z seen;
+        let kept = Just (Vk.frameTarget f);
+        let y = framedState fr;
+        let next = MkFixing y (fixedPace fx) (fixedDevices fx) Nil (n + 1) z1 kept sy1;
+        let drawing = Vk.pass (Vk.frameTarget f) (Vk.ClearTo black) (drawOf k b :: Nil);
+        let c = if (reached limit (n + 1)) { G.Quit } else { control t };
+        pure (next, drawing :: Nil, c)
+      };
+    };
+  }
+}
+
+private fn fixedNoted[implicit s : _, implicit st : Type, implicit r : Type](
+  sh : FixedShell s st r,
+  z : r,
+  seen : Paced st
+) -> r {
+  match sh {
+    MkFixedShell _ _ _ _ note _ _ => note z seen;
+  }
+}
+
+-- The cues of a frame to the synth, each `k * (48000 div rate)` samples
+-- on, then the samples that top the queue up to 2400 (`3 * 800` at 60
+-- steps a second, about 50 milliseconds), pushed as `Float`s. The push is
+-- below the capacity (4800), so it is all taken. Without a stream, the
+-- synth stays as it is.
+private fn sounded[implicit s : _](
+  ms : Maybe (G.Sound s),
+  rate : Int,
+  cs : List (Int, D.Cue),
+  sy : Sy.Synth
+) -> Vk.VkIO s Sy.Synth {
+  match ms {
+    Nothing => pure sy;
+    Just sd => do {
+      q <- G.queuedSound sd;
+      let perStep = 48000 / rate;
+      let cued = foldl (\acc, kc => cueOf perStep kc acc) sy cs;
+      let made = Sy.render (max 0 (2400 - q)) cued;
+      _taken <- G.pushSound sd (Sy.toFloats (fst made));
+      pure (snd made)
+    };
+  }
+}
+
+private fn cueOf(perStep : Int, kc : (Int, D.Cue), sy : Sy.Synth) -> Sy.Synth {
+  match kc {
+    (k, D.PlaySound c) => Sy.cue (k * perStep) c sy;
   }
 }
