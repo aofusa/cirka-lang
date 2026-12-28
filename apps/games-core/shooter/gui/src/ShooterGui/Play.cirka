@@ -1,0 +1,230 @@
+module ShooterGui.Play;
+
+-- The fixed-screen shooter as a 2D game (22-games-2d.md §12.2.1,
+-- FEAT-0340): its state (the core's world and the notes of the last
+-- step), `update` (one step of `Shooter.Rules.step` from the actions that
+-- the bindings read from the input), `view` (`ShooterGui.Look.scene`), the
+-- bindings of the keys and the pad, and the game for `Game.Run.runFixed`
+-- (60 steps a second, `Game.Step.defaultConfig`). The cues are the notes'
+-- (`ShooterGui.Sound`), in the order of the notes.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Game.Step as Sp;
+import Game.Test as T;
+import Gui as G;
+import Shooter.Digest (hash);
+import Shooter.Rules;
+import Shooter.World;
+import ShooterGui.Look;
+import ShooterGui.Sound;
+
+-- ---- the state ----
+
+-- The world and the notes of its last step.
+data Play { MkPlay World (List Note); }
+
+fn newPlay(st : Start) -> Play { MkPlay (start st) Nil }
+
+fn playWorld(x0 : Play) -> World {
+  match x0 {
+    MkPlay w _ => w;
+  }
+}
+
+fn playNotes(x0 : Play) -> List Note {
+  match x0 {
+    MkPlay _ ns => ns;
+  }
+}
+
+-- ---- the bindings ----
+
+-- The actions: left (0), right (1) and fire (2), so their bits are the
+-- core's (1, 2 and 4). Left: the left arrow, A, the pad's left and the
+-- left stick to the left; right: the right arrow, D, the pad's right and
+-- the left stick to the right; fire: space, the up arrow, W and the pad's
+-- south and west buttons. The keys are scancodes (where the key is, not
+-- what it prints).
+fn bindings() -> List In.Binding {
+  [
+    In.Bind 0 (In.Key G.scanLeft),
+    In.Bind 0 (In.Key G.scanA),
+    In.Bind 0 (In.Button G.padDpadLeft),
+    In.Bind 0 (In.AxisLow G.axisLeftX),
+    In.Bind 1 (In.Key G.scanRight),
+    In.Bind 1 (In.Key G.scanD),
+    In.Bind 1 (In.Button G.padDpadRight),
+    In.Bind 1 (In.AxisHigh G.axisLeftX),
+    In.Bind 2 (In.Key G.scanSpace),
+    In.Bind 2 (In.Key G.scanUp),
+    In.Bind 2 (In.Key G.scanW),
+    In.Bind 2 (In.Button G.padSouth),
+    In.Bind 2 (In.Button G.padWest)
+  ]
+}
+
+-- The actions held at the end of a step's input, and those that went from
+-- not held to held in it. A press cancelled by the focus lost is a
+-- release.
+fn padOf(i : In.Input) -> Pad { MkPad (In.heldMask bindings i) (In.pressedMask bindings i) }
+
+-- ---- the game ----
+
+-- One step: the cues of its notes, in order.
+fn update(i : In.Input, p : Play) -> (Play, List D.Cue) {
+  match step (padOf i) (playWorld p) {
+    (w, ns) => (MkPlay w ns, map (\c => D.PlaySound c) (concatMap cueNumbers ns));
+  }
+}
+
+fn view(p : Play) -> Sc.Scene { scene (playWorld p) }
+
+fn resolution() -> Sc.Resolution { Sc.resolution 256 240 }
+
+fn startSeed(x0 : Start) -> Int {
+  match x0 {
+    MkStart seed _ _ _ _ _ _ _ => seed;
+  }
+}
+
+-- The start with the seed `s`.
+fn reseeded(s : Int, x1 : Start) -> Start {
+  match x1 {
+    MkStart _ n lives score keep x calm still => MkStart s n lives score keep x calm still;
+  }
+}
+
+-- The game of a start: `init s` starts it with the seed `s` (the window
+-- passes the start's own seed).
+fn shooter(st : Start) -> D.Def Play {
+  D.game resolution (\s => newPlay (reseeded s st)) update view
+}
+
+-- 60 steps a second, at most 5 a frame and 10 s of elapsed time.
+fn stepConfig() -> Sp.Config { Sp.defaultConfig }
+
+tests {
+  -- The three runs of 22 §5.4 and §12.2.1 (acceptance 3 and 4 of
+  -- FEAT-0340): the input of the replay case `seeded` (`seed 7`, `repeat
+  -- 10 hold RF 30; hold LF 30`, 600 steps) as one input a step, run one
+  -- step a frame, split at random and all in one frame.
+  fn copies(n : Int, x : Int) -> List Int {
+    if (n <= 0) {
+      Nil
+    } else {
+      x :: copies (n - 1) x
+    }
+  }
+
+  -- The actions held in the 600 steps: right and fire (6) for 30, then
+  -- left and fire (5) for 30, ten times.
+  fn masks() -> List Int { concatMap (\_ => append (copies 30 6) (copies 30 5)) (range 1 10) }
+
+  -- One input a step from nothing held (`Game.Input.holding`).
+  fn inputs(prev : Int, ms : List Int) -> List In.Input {
+    match ms {
+      Nil => Nil;
+      m :: rest => In.holding bindings prev m :: inputs m rest;
+    }
+  }
+
+  fn cueText(kc : (Int, D.Cue)) -> String {
+    match kc {
+      (k, D.PlaySound c) => showInt k ++ ":" ++ showInt c;
+    }
+  }
+
+  fn joined(xs : List String) -> String {
+    match xs {
+      Nil => "";
+      x :: Nil => x;
+      x :: rest => x ++ " " ++ joined rest;
+    }
+  }
+
+  -- The last world's hash and the cues of a run, or its error.
+  fn outcome(r : Result String (T.PacedRun Play)) -> String {
+    match r {
+      Err m => m;
+      Ok (T.MkPacedRun p cs _) => showInt (hash (playWorld p)) ++ " " ++ joined (map cueText cs);
+    }
+  }
+
+  -- The steps of each frame of the elapsed times `es`, from `carry`.
+  fn stepsOf(cfg : Sp.Config, carry : Int, es : List Int) -> List Int {
+    match es {
+      Nil => Nil;
+      e :: rest => {
+        let a = Sp.advance cfg carry e;
+        Sp.advanceSteps a :: stepsOf cfg (Sp.advanceCarry a) rest
+      };
+    }
+  }
+
+  -- The cues of `seeded`, `step:cue`: the steps of the lines of its
+  -- expected output (apps/games-core/shooter/cui/tests/cases/
+  -- seeded.stdout) whose notes have a cue, with the cue of the note.
+  fn seededCues() -> List String {
+    [
+      "0:0 12:0 18:1 24:0 34:2 42:1 43:0 55:0 64:1 67:0 73:1 79:0 88:1 91:0 91:4 95:2",
+      "103:1 104:0 117:1 118:0 127:1 128:1 129:2 130:0 142:0 148:1 154:0 176:0 188:0",
+      "200:0 220:1 221:0 222:2 233:0 234:2 255:0 255:1 267:0 272:1 279:0 294:4 296:1",
+      "297:0 309:0 320:1 321:0 329:1 330:2 333:0 355:0 359:1 367:0 379:0 383:4 389:2",
+      "391:1 392:0 413:0 426:0 446:3 450:1 537:0 549:0 551:2 566:1 567:0 579:0 595:4"
+    ]
+  }
+
+  test "the three runs give the same last world and cues as the replay" do {
+    let cfg = stepConfig;
+    let d = shooter (MkStart 1 1 3 0 Nothing (120 * 256) False False);
+    let x = D.defInit d 7;
+    let ins = inputs 0 masks;
+    assertEqInt (length ins) 600;
+    let once = T.allAtOnce cfg 600;
+    let wide = match Sp.config 60 600 (sum once) {
+      Ok wider => wider;
+      Err _ => cfg;
+    };
+    let a = outcome (T.runPaced d cfg (T.oneByOne cfg 600) ins x);
+    let b = outcome (T.runPaced d cfg (T.randomSplit cfg 20261228 600) ins x);
+    let c = outcome (T.runPaced d wide once ins x);
+    -- The hash of the end line of `seeded` (2402898013), then its cues.
+    assertEq a ("2402898013 " ++ joined seededCues);
+    assertEq b a;
+    assertEq c a
+  }
+
+  test "the random split has frames of no step and frames of several" do {
+    -- From the seed 20261228 the split has 247 frames, 43 of them with no
+    -- step and 167 with 2 or more (a Python model of `Game.Random` and
+    -- `Game.Step`, outside git).
+    let cfg = stepConfig;
+    let ss = stepsOf cfg Sp.halfStep (T.randomSplit cfg 20261228 600);
+    assertEqInt (length ss) 247;
+    assertEqInt (sum ss) 600;
+    assertEqInt (length (filter (\n => n == 0) ss)) 43;
+    assertEqInt (length (filter (\n => n >= 2) ss)) 167
+  }
+
+  test "the bindings read the keys, the pad and the stick" do {
+    assertEqInt (In.heldMask bindings (In.holding bindings 0 7)) 7;
+    let fire = In.holding bindings 0 4;
+    assertEqInt (padHeld (padOf fire)) 4;
+    assertEqInt (padPressed (padOf fire)) 4;
+    let still = In.holding bindings 4 4;
+    assertEqInt (padPressed (padOf still)) 0;
+    assertEqInt (padHeld (padOf still)) 4
+  }
+
+  test "an update steps the world once and cues its notes" do {
+    let p = newPlay (MkStart 1 1 3 0 (Just [24]) (120 * 256) True True);
+    match update (In.holding bindings 0 4) p {
+      (q, cues) => do {
+        assertEqInt (worldSteps (playWorld q)) 1;
+        assert (cues == [D.PlaySound 0]) "the shot's cue";
+        assert (playNotes q == [Fired]) "the note"
+      };
+    }
+  }
+}

@@ -1,0 +1,68 @@
+module ShooterGui.Args;
+
+-- The arguments of the fixed-screen shooter's two GUI apps
+-- (22-games-2d.md §12.2.1, FEAT-0340): the window app's `[SEED]` (0 to
+-- 999999999, 1 by default) and the headless app's `reference PATH [SEED
+-- [STEPS]]` (STEPS 0 to 1000000, 0 by default). A number is a decimal
+-- integer of at most 18 characters, as in the setup lines
+-- (`Shooter.Setup.wordNumber`).
+import Shooter.Setup (wordNumber);
+
+-- The number of `w`, if it is one from `lo` to `hi`.
+fn numberIn(lo : Int, hi : Int, w : String) -> Maybe Int {
+  match wordNumber w {
+    Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+    Nothing => Nothing;
+  }
+}
+
+fn seedWord(w : String) -> Maybe Int { numberIn 0 999999999 w }
+
+fn stepsWord(w : String) -> Maybe Int { numberIn 0 1000000 w }
+
+-- `[SEED]`: the seed, 1 without one; `Nothing` for anything else.
+fn seedOf(xs : List String) -> Maybe Int {
+  match xs {
+    Nil => Just 1;
+    w :: Nil => seedWord w;
+    _ => Nothing;
+  }
+}
+
+-- What `reference` draws: the file, the seed and the steps.
+data Picked deriving (Eq, Show) { MkPicked String Int Int; }
+
+-- `PATH [SEED [STEPS]]`, or `Nothing` for the usage.
+fn referenceOf(xs : List String) -> Maybe Picked {
+  match xs {
+    path :: Nil => Just (MkPicked path 1 0);
+    path :: s :: Nil => fmap (\n => MkPicked path n 0) (seedWord s);
+    path :: s :: k :: Nil => match (seedWord s, stepsWord k) {
+      (Just n, Just m) => Just (MkPicked path n m);
+      _ => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+tests {
+  test "the seed of the window app" do {
+    assert (seedOf Nil == Just 1) "no seed";
+    assert (seedOf ["0"] == Just 0) "the least";
+    assert (seedOf ["999999999"] == Just 999999999) "the most";
+    assert (seedOf ["1000000000"] == Nothing) "too big";
+    assert (seedOf ["-1"] == Nothing) "negative";
+    assert (seedOf ["x"] == Nothing) "not a number";
+    assert (seedOf ["1", "2"] == Nothing) "two arguments"
+  }
+
+  test "the arguments of the reference" do {
+    assert (referenceOf Nil == Nothing) "no path";
+    assert (referenceOf ["a.png"] == Just (MkPicked "a.png" 1 0)) "a path";
+    assert (referenceOf ["a.png", "7"] == Just (MkPicked "a.png" 7 0)) "a seed";
+    assert (referenceOf ["a.png", "7", "300"] == Just (MkPicked "a.png" 7 300)) "steps";
+    assert (referenceOf ["a.png", "7", "1000001"] == Nothing) "too many steps";
+    assert (referenceOf ["a.png", "x"] == Nothing) "a bad seed";
+    assert (referenceOf ["a.png", "1", "2", "3"] == Nothing) "four arguments"
+  }
+}
