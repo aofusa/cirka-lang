@@ -1,0 +1,98 @@
+module Main;
+
+-- The fixed-screen shooter in an SDL window (22-games-2d.md §12.2.1,
+-- FEAT-0340): the same game as the headless app, played with the keys or
+-- a pad, paced by `Game.Run.runFixed` at 60 steps a second, with its sound
+-- through SDL3. The argument is the seed (0 to 999999999; 1 by default):
+-- `shooter-sdl [SEED]`. At the end it prints `shooter-sdl: seed S, steps
+-- K, score C` (K is the last state's number of steps). The environment
+-- variables CIRKA_GAME_FRAMES (close the window after that many frames)
+-- and CIRKA_GAME_PNG (write the last frame there as a PNG) make an
+-- unattended run (`Game.Run`, 22-games-2d.md §10); a bad CIRKA_GAME_FRAMES
+-- ends with exit code 2. A windowed app never asks for the validation
+-- layer (§9.3): a player's machine, and MoltenVK, have none; the headless
+-- tests validate. Linux has no SDL3 here: tests/build.opts says `link:
+-- no`, and the cross builds link it.
+import Game.Run as R;
+import Game.Shaders as Shaders;
+import Gui as G;
+import Gui.Sdl as Sdl;
+import Shooter.World (defaultStart, worldScore, worldSteps);
+import ShooterGui.Args (seedOf);
+import ShooterGui.Art;
+import ShooterGui.Play;
+import ShooterGui.Sound;
+import Std.Env (args);
+import Std.IO (ePutStrLn);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- The line of the game's end: the seed, the steps and the score.
+fn endText(seed : Int, p : Play) -> String {
+  let w = playWorld p;
+  let k = showInt (worldSteps w);
+  let c = showInt (worldScore w);
+  "shooter-sdl: seed " ++ showInt seed ++ ", steps " ++ k ++ ", score " ++ c
+}
+
+-- The exit code of the game's end, after its line.
+fn ended(seed : Int, r : Result G.GuiError Play) -> IO Int {
+  match r {
+    Ok p => do {
+      putStrLn (endText seed p);
+      pure 0
+    };
+    Err e => do {
+      ePutStrLn (R.errorText e);
+      pure 1
+    };
+  }
+}
+
+-- The window is twice the screen's size (256 x 240 at the scale 2); the
+-- validation layer is off (`Vulkan.MkOptions` with `False`, not
+-- `Vulkan.options`). The variables of the environment, if set, limit the
+-- frames and name the file of the last frame; a bad one ends with exit
+-- code 2.
+fn played(erased env : Cap Environment, seed : Int) -> IO Int do {
+  let wo = G.windowOptions "Fixed Shooter" 512 480;
+  let o = Vk.MkOptions "shooter" False;
+  let su = R.setup Sdl.backend wo o Shaders.spriteVertex Shaders.spriteFragment;
+  e <- R.withEnvironment env su;
+  match e {
+    Err m => do {
+      ePutStrLn m;
+      pure 2
+    };
+    Ok su2 => opened su2 seed;
+  }
+}
+
+-- The game in the window of the setup, from the default start with the
+-- seed: the exit code.
+fn opened(su : R.Setup, seed : Int) -> IO Int {
+  match shooterAtlas {
+    Err m => do {
+      ePutStrLn m;
+      pure 1
+    };
+    Ok a => R.runFixed su a (shooter defaultStart) stepConfig bank seed >>= ended seed;
+  }
+}
+
+-- The game of the arguments, or the usage: the exit code.
+fn started(erased env : Cap Environment, c : Maybe Int) -> IO Int {
+  match c {
+    Just seed => played env seed;
+    Nothing => do {
+      ePutStrLn "usage: shooter-sdl [SEED] (SEED is 0 to 999999999)";
+      pure 2
+    };
+  }
+}
+
+fn main(env : Cap Environment) -> IO () do {
+  xs <- args;
+  code <- started env (seedOf xs);
+  if (code == 0) { pure () } else { exitWith code }
+}

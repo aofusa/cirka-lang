@@ -5229,6 +5229,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .any(|p| p.ends_with("chess/gui/sdl/src/Main.cirka")),
         "the chess's windowed app is among {mains:?}"
     );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("shooter/gui/sdl/src/Main.cirka")),
+        "the shooter's windowed app is among {mains:?}"
+    );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
         let code: String = text
@@ -5251,7 +5257,7 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
 }
 
 /// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
-/// (at least the solitaire's and the chess's of each), and the checker
+/// (at least the solitaire's, the chess's and the shooter's of each), and the checker
 /// itself on samples: a good `main`, one without `withEnvironment`, one that
 /// only mentions it in a comment, and one that does not take the
 /// capability. A later game cannot forget the environment.
@@ -5275,7 +5281,7 @@ fn the_game_apps_run_through_the_environment() {
     );
     for kind in ["sdl", "headless"] {
         let mains = game_mains(kind);
-        for game in ["solitaire", "chess"] {
+        for game in ["solitaire", "chess", "shooter"] {
             assert!(
                 mains
                     .iter()
@@ -5291,7 +5297,7 @@ fn the_game_apps_run_through_the_environment() {
 }
 
 /// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
-/// solitaire's and the chess's), and the checker on samples: a good pair, a
+/// solitaire's, the chess's and the shooter's), and the checker on samples: a good pair, a
 /// `main` without the mode, a `main` that only names it in a comment, a
 /// missing module, and a module that does not write a PNG.
 #[test]
@@ -5322,7 +5328,7 @@ fn the_headless_game_apps_have_the_reference_mode() {
             .contains("write a PNG")
     );
     let mains = game_mains("headless");
-    for game in ["solitaire", "chess"] {
+    for game in ["solitaire", "chess", "shooter"] {
         assert!(
             mains
                 .iter()
