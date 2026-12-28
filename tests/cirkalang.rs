@@ -4575,7 +4575,10 @@ fn cirkalang_json_diagnostics() {
 /// The shaders of the Vulkan library (`lib/cirkalang/vulkan/shaders/`,
 /// FEAT-0331) and the copies that the Vulkan tests compile
 /// (`<test>.<name>.comp` / `.vert` / `.frag` next to a test, which the
-/// harness compiles for the test's C helper) are the same files.
+/// harness compiles for the test's C helper) are the same files. Every
+/// copy is in the list: a file `<test>.<name>` of tests/cirkalang/run/v010
+/// whose `<name>` is a shader of the library and that the list leaves out
+/// fails the test.
 #[test]
 fn vulkan_shader_copies_match_the_library() {
     let root = repo_root();
@@ -4621,6 +4624,27 @@ fn vulkan_shader_copies_match_the_library() {
             "{copy} differs from lib/cirkalang/vulkan/shaders/{original}"
         );
     }
+    let names = |dir: &std::path::Path| -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let library = names(originals.as_path());
+    let listed: std::collections::BTreeSet<&str> = copies.iter().map(|&(_, c)| c).collect();
+    let unlisted: Vec<String> = names(tests.as_path())
+        .into_iter()
+        .filter(|f| {
+            f.split_once('.')
+                .is_some_and(|(_, shader)| library.contains(shader))
+                && !listed.contains(f.as_str())
+        })
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "copies of the library's shaders that the list leaves out: {}",
+        unlisted.join(", ")
+    );
 }
 
 /// The SDL3 samples of tests/cirkalang/gui/ (docs/design/21-gui-input-audio.md
