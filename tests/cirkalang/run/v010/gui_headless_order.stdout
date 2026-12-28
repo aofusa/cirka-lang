@@ -1,0 +1,16 @@
+frame 0: KeyDown 97
+frame 0: KeyDown 27
+frame 0: FocusGained
+frame 0: FocusLost
+frame 0: text input on
+frame 1: TextInput a
+frame 2: TextInput b1
+frame 2: KeyUp 97
+frame 2: TextInput b2
+frame 2: text input off
+frame 3: no events
+frame 3: text input on
+frame 4: TextInput d
+frame 4: KeyDown 32
+frame 4: TextInput e
+frame 5: CloseRequested
