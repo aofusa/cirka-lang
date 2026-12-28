@@ -2,7 +2,7 @@
 
 FEAT-0337 の設計。Phase 5A で、2D の GUI ゲーム 7 種を作り、macOS で動かし、Windows ではビルドと論理までを確かめる。
 土台は Phase 4 の GUI・入力・音声の層 ([21-gui-input-audio.md](21-gui-input-audio.md)) と、オフスクリーンの描画 ([15-gpu-and-remote.md](15-gpu-and-remote.md) §2.6)。規則と状態のコアは Phase 3 のもの ([18-apps.md](18-apps.md) §1) を変えずに使う。
-決めたこと: ADR-390 (層の分けと置き場)、ADR-391 (素材)、ADR-392 (`Game.Step`)、ADR-393 (試験と Windows の完了の条件)、ADR-394 (引数の数と整数の副画素)、ADR-395 (単位の分け方と BUG-0334 の測り方)、ADR-396 (U1a の第 1 部の API)、ADR-397 (絵・字形・統計の規則)、ADR-398 (試験の道具・CPU の参照・画素の比較の許し)。
+決めたこと: ADR-390 (層の分けと置き場)、ADR-391 (素材)、ADR-392 (`Game.Step`)、ADR-393 (試験と Windows の完了の条件)、ADR-394 (引数の数と整数の副画素)、ADR-395 (単位の分け方と BUG-0334 の測り方)、ADR-396 (U1a の第 1 部の API)、ADR-397 (絵・字形・統計の規則)、ADR-398 (試験の道具・CPU の参照・画素の比較の許し)、ADR-399 (ソリティアの GUI の 3 つのプロジェクト・`Game.Shaders`・apps のハーネスの GUI のケース)。
 
 ## 1. 目的と範囲
 
@@ -34,6 +34,7 @@ FEAT-0337 の設計。Phase 5A で、2D の GUI ゲーム 7 種を作り、macOS
 |---|---|
 | `lib/cirkalang/game/` | 共通の層。名前空間は `Game.*`。`lib/cirkalang/gui/` と同じ並び。標準ライブラリの根に足す (`crates/cirka/src/lib.rs` の `lib_roots`、21 §1 と同じ) |
 | `apps/games-core/<game>/gui/` | 既存のコア 4 本の GUI 版 (`cirka.toml` と `src/`)。`cui/` と同じく `{ path = ".." }` でコアに依存し、コアは変えない |
+| `apps/games-core/<game>/gui/headless/`・`gui/sdl/` | GUI 版の 2 つの app (ADR-399)。`gui/` は後端に依存しない部分 (状態・`update`・`view`・配置・絵・場面の単体の試験) を持つライブラリのパッケージ (`src/Main.cirka` なし) で、`headless/` は `Gui.Headless` の `main` (台本を標準入力から読む。apps のハーネスのケースを持つ)、`sdl/` は `Gui.Sdl` の `main` (Linux では SDL3 がないので、ハーネスはリンクせずにコンパイルだけする) |
 | `apps/games-core/<genre>/` | 新しいコア 3 本 (`shooter`・`bullet-hell`・`platformer`)。純粋なコア |
 | `apps/games-core/<genre>/gui/` | 新しいコアの GUI 版 |
 | `apps/games-core/<genre>/replay/` | 新しいコアの再生の app。画面なし・Vulkan なし (§8.2) |
@@ -166,6 +167,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `data Round st { MkRound Int (Maybe (Framed st)); }`: 観測者が見る 1 回。回の番号 (`Gui.tickNumber`) と、フレームがあればその計算。`Nothing` は、ゲームの関数を何も呼ばなかった回。
 - `data Setup` (非公開): 後端・窓の設定・Vulkan の設定・スプライトのシェーダ 2 つ (ライブラリの `sprite.vert`・`sprite.frag` を、プログラムが SPIR-V にして持つ)・1 フレームのスプライトの上限。
 - `setup : Backend -> WindowOptions -> Options -> Shader -> Shader -> Setup`: 上限は 4096。
+  - C の補助を持てないプログラム (apps の app。`cirka.toml` に C の補助の鍵がない) は、`Game.Shaders` の `spriteVertex`・`spriteFragment` を渡す (下)。
 - `withMaxSprites : Int -> Setup -> Setup`: 上限 (1 以上)。超える場面は実行の誤り (`Vk (Invalid …)`、`Vulkan.setSprites` から)。
 - `run : Setup -> Atlas -> Def st -> Int -> IO (Result GuiError st)`: シードから、窓を閉じる要求 (`CloseRequested`) まで回し、最後の状態を返す。
 - `runWith : Setup -> Atlas -> Def st -> Int -> r -> (r -> Round st -> r) -> IO (Result GuiError (st, r))`: 各回を観測者で畳み込む (試験と統計)。
@@ -184,6 +186,12 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `data Painter s` (非公開): `run` と同じ作り方の、フレームを描く道具 (スプライトのパイプライン・絵の集まりのテクスチャ・最近傍のサンプラ・スプライトの束 2 つ) と絵の集まり。
 - `painter : Setup -> Atlas -> Gpu s -> VkIO s (Painter s)`: `run` の中と同じ関数 (`kit`) で作る。
 - `paint : Gpu s -> Painter s -> Viewport -> Scene -> RenderTarget s -> VkIO s (Step s)`: `run` のフレームと同じく、場面の `sprites` を 1 つ目の束に `setSprites` し、的を黒で消して `drawSprites` を 1 つ持つパスを返す。次の `paint` の前に `execute` する (束を使い回すため)。
+
+**`Game.Shaders`** (純粋、第 2 部 (b) で足した、ADR-399)
+
+- ライブラリの `lib/cirkalang/vulkan/shaders/sprite.vert`・`sprite.frag` を glslc にかけた SPIR-V の語を、`-- BEGIN SPIR-V lib/cirkalang/vulkan/shaders/<file>` と `-- END SPIR-V …` の印の間に `fn spriteVertWords() -> List (List Int)`・`fn spriteFragWords() -> List (List Int)` (1 行に 6 語) で持つ。関数の名前には数字を入れない (試験は印の間の数字を読む)。
+- `spriteVertex : Shader`・`spriteFragment : Shader`: `Vulkan.spirvWords (map MkCUInt (concat …))`。
+- 語の列は `tests/cirkalang.rs` の `gui_sdl_sample_shaders_match_glslc` が確かめる。ライブラリの元のシェーダ (写しではない) を glslc にかけ、違えば失敗する (`CIRKA_BLESS=1` で書く)。glslc がなければ、そう言うだけで比べない (SDL の見本と同じ)。glslc は CI の像の中にしかないので、最初の語は CI の bless で入れる。
 
 **`Game.Art`** (純粋、ADR-397)
 
@@ -401,9 +409,88 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - コアは変えず、`Text`・`View` など CUI のモジュールは使わない。`<game>/gui/` が、コアの状態と規則の関数を呼び、`view` で場面を作り、マウスやキーを規則の入力に変える。
 - 規則は伝統的なもので、権利はない。絵・名前・見た目は自作する (18 §1.1)。
 - ソリティア (FEAT-0338): 入力はマウスだけ。札の自作の絵、場と山と捨て札の配置、ドラッグか 2 回の押下による移動、勝ちの表示。
+  - 作り (FEAT-0338 の第 2 部 (b)、ADR-399) は §12.1.1。
 - チェス (FEAT-0339): マウスでの指し手、成りの選択、駒の自作の絵。エンジンの探索がフレームを止めないこと (別のスレッド、または探索の量の上限。スレッドは終わる前に合流させる)。
 - ローグライク (FEAT-0341): タイルの地図、視界、ログの文字、キーの割り当て (U3 の割り当てを使う)。
 - 麻雀 (FEAT-0344): 牌 34 種と裏の絵、手牌・河・鳴き・リーチ・点数の表示。UI の量が最大。
+
+#### 12.1.1 ソリティアの GUI (FEAT-0338、ADR-399)
+
+**プロジェクト** (`apps/games-core/solitaire/gui/`)
+
+| パス | パッケージ | 中身 |
+|---|---|---|
+| `gui/` | ライブラリ `solitaire-gui` (`solitaire = { path = ".." }`) | 名前空間は `SolitaireGui` (`crates/cirka/src/package.rs` の `namespace_of`: パッケージ名の PascalCase。依存のモジュールはその名前空間の中になければならない)。`SolitaireGui.Layout` (配置と当たりの規則)・`SolitaireGui.Art` (絵と絵の集まり)・`SolitaireGui.Table` (状態・`update`・`view`・`Game.Def`・場面の単体の試験) |
+| `gui/headless/` | app `solitaire-headless` (`solitaire`・`solitaire-gui` に依存) | `Gui.Headless` の `main`。台本を標準入力から読む (下)。引数 `pixels` で画素の比較 (下) |
+| `gui/sdl/` | app `solitaire-sdl` (`solitaire-gui` に依存) | `Gui.Sdl` の `main`。引数はシード (既定 1) と引く枚数 (1 か 3、既定 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`、18 §1.2) |
+
+- `main` は小さく、後端・窓・シェーダ (`Game.Shaders`)・`Game.Run` の呼び出しだけを持つ。
+- コア (`solitaire` の `src/` と `cui/`) は変えない。手はすべてコアの `Session` の `play` (中は `applyMove`) にかけ、GUI は規則を書き直さない。コアが断った理由 (`Blocked`) をそのまま状態の行に出す。
+- `update` は時刻にも刻みの数にも依らない (`PerFrame`、§4.4)。音の合図は出さない。
+
+**配置** (論理の画素。原点は左上)
+
+- 論理の解像度は **320 × 272**。
+- 札は **32 × 44**。列 `c` (0〜6) の左は `x_c = 12 + 44 c` (12・56・100・144・188・232・276。札の間は 12、左右の余白は 12)。
+- 上の段は `y = 8`:
+  - 山札: 列 0 の `(12, 8)`。札があれば裏、なければ空の枠。
+  - 捨て札: 列 1 の `(56, 8)` から。見せる枚数 `shown` は、引く枚数 (コアの `drawOf`) が 1 なら 1 枚、3 なら `min(3, 捨て札の数)`。見せる札は下のものから `(56 + 12 k, 8)` (`k = 0 … shown − 1`) に置き、一番上の札は `(56 + 12 (shown − 1), 8)`。捨て札がなければ何も描かない。
+  - 組札: スート `s` (0 クラブ・1 ダイヤ・2 ハート・3 スペード、コアの番号) を列 `3 + s` の `(144 + 44 s, 8)` に置く。札があれば一番上の札、なければ空の枠とそのスートの大きな印 (枠の色)。
+- 場札: 列 `c` の山 `c` は `y = 60` から。伏せた札の数を `d` として、下から `j` 番目 (0 から) の札の上端は `60 + 4 j` (`j < d`、伏せた札) と `60 + 4 d + 10 (j − d)` (表の札)。札のない山は `(x_c, 60)` に空の枠。
+  - 一番長い山 (伏せた 6 枚と K から A までの表の 13 枚) の最後の札の上端は `60 + 24 + 120 = 204`、下端は 248 で、状態の行 (256) の上に収まる。縮める規則は要らない。
+- 状態の行: `(4, 256)` に `Game.Font` の文字。コアか GUI が手を断ったときはその理由 (黄色)、ほかは `Moves: N` (白、`N` は `movesMade`)。理由は次に押すまで残る。一番長い理由 `That card does not fit on a foundation.` は 39 字 (312 画素) で、`x = 4` から 316 までに収まる。
+- 勝ちの表示 (`won` のとき): 200 × 24 の帯の絵を `(60, 124)` に、`You won in N moves!` (`N` は `movesMade`) を白で `(160 − 4 · 字数, 132)` に (中央 160 に揃える)。
+- 札 1 枚の描くもの (この順):
+  - 表: 札の表 `(x, y)`、位の文字 `(x + 1, y + 2)` (`A 2 … 9 10 J Q K`、`10` は 2 字)、小さな印 (7 × 7) `(x + 24, y + 2)`、大きな印 (13 × 13) `(x + 9, y + 20)`。文字と印は白いインクの絵で、赤 (ダイヤとハート) は色 `(200, 32, 32, 255)`、黒 (クラブとスペード) は `(24, 24, 24, 255)`。
+  - 裏: 札の裏 `(x, y)` だけ。表の札の重なりから見える 10 画素の帯に、位と小さな印 (行 2〜8) が入る。
+- 描く順 (どれも層 0、列の順): 台の絵 `(0, 0)` → 山札 → 捨て札 → 組札 (0〜3) → 場札 (山 0〜6、各山は下から) → 状態の行 → 勝ちの表示 → ドラッグ中の札 (一番上)。ドラッグ中の札は、元の場所には描かない (その下の札か空の枠が見える)。
+- 絵の集まりの絵の番号: 字形 0〜94 (`Game.Font`、空白が 0)、札の表 95、裏 96、空の枠 97、小さな印 98〜101 (スートの順)、大きな印 102〜105、勝ちの帯 106、台 107 (320 × 272)。`packAtlas 320` でこの順に詰める。
+- 絵はすべて不透明か完全に透明の画素だけで、色はどれもアルファ 255。混ぜる画素がないので、画素の比較は全体を許し 0 で比べられる (混ぜた画素の数は 0、§8 の 4)。
+
+**当たりの規則** (論理の画素 `(x, y)`。矩形は左上 `(l, t)`・幅 `w`・高さ `h` で `l ≤ x < l + w`・`t ≤ y < t + h`)
+
+- 押す (`Press`) と、まず前の理由を消し、次の順に場所を探す。
+  1. 山札の矩形 `(12, 8, 32, 44)`: コアの `DrawStock` (山札がなければ捨て札を返す。どちらもなければコアが断る)。
+  2. 捨て札があり、一番上の札の矩形の中: その 1 枚のドラッグを始める。
+  3. 組札 `s` の矩形 `(144 + 44 s, 8, 32, 44)` の中で、その組札に札がある: 一番上の 1 枚のドラッグ。
+  4. 場札の列 `c` で、`x_c ≤ x < x_c + 32`: その山の札のうち、矩形 (32 × 44) が点を含む一番上の札 (下から数えて一番後のもの)。表の札なら、その札から山の上までのドラッグを始める。伏せた札なら何もしない。
+  5. ほかの場所 (絵の外も) は何もしない。
+- ドラッグは、元の場所・枚数・押した点と拾った札の左上の差 (`dx`, `dy`)・ポインタを持つ。押している間、拾った札の左上を `ポインタ − (dx, dy)` に、その上の札を 10 画素ずつ下に描く。
+- 離す (`Release`) と、離した点の落とし先を次の矩形で決める: 山札 `(12, 8, 32, 44)`、捨て札 `(56, 8, 56, 44)`、組札 `s` の矩形、場札の列 `c` の `(x_c, 60, 32, 196)` (`y` は 60 から 255)。
+  - 落とし先が元の場所なら、黙って戻す。
+  - 落とし先がない (絵の外も) か、手のない組み合わせ (山札・捨て札への落とし、組札から組札へ): `Cards cannot go there.`
+  - 場札から 2 枚以上を組札へ: `Only one card goes there.`
+  - ほかはコアの手: 捨て札 → 場札 `WasteToTableau c`・組札 `WasteToFoundation`、場札 `a` (n 枚) → 場札 `b` `TableauToTableau a b n`・組札 `TableauToFoundation a`、組札 `s` → 場札 `c` `FoundationToTableau s c`。組札の矩形はどれでも「組札へ」で、どの組札に載るかはコアがスートで決める。コアが断れば、その理由。
+  - どの場合も、ドラッグは終わり、手が通らなければ札は元の場所に描かれる。
+- 取り消し (`Cancel`、焦点を失った) はドラッグを黙って終える。
+- 2 回の押下 (選んでから落とす) は作らない。
+
+**画面なしの `main` の台本** (標準入力、1 行に 1 つ。窓は 320 × 272 で倍率 1・左上 (0, 0) なので、台本の画素は論理の画素)
+
+- 前後の空白は無視し、空の行と `#` で始まる行は読み飛ばす。
+- 設定の行 (最初の命令より前だけ): `deck <52 枚>` (CUI と同じ書き方、`AC 2C … KS`)、`seed <n>` (既定 1、`deck` があれば使わない)、`draw <1|3>` (既定 1)。配りはコアの `dealDeck` か `dealSeed`。
+- 命令 (フレーム 1 から順にフレームを使う。フレーム 0 は事象なしで配りを見せる):
+
+| 命令 | フレーム | 事象 |
+|---|---|---|
+| `press x y` | 1 | 左ボタンの `MouseDown` (x, y) |
+| `release x y` | 1 | 左ボタンの `MouseUp` (x, y) |
+| `move x y` | 1 | `MouseMove x y 0 0` |
+| `click x y` | 2 | `press x y`、`release x y` |
+| `drag x1 y1 x2 y2` | 3 | `press x1 y1`、`move x2 y2`、`release x2 y2` |
+| `wait n` | n | なし |
+| `repeat n c1; c2; …` | n × (c1、c2、… のフレーム) | 命令の並びを n 回 (`repeat` は入れ子にできる) |
+| `close` | 1 | `CloseRequested`。台本の終わり (後に命令を書けない)。書かなければ最後の命令の次のフレームに足す |
+
+- 各命令は、明示したフレームの番号の `Gui.Headless.At n` になる。数は 0 以上の 10 進の整数 (`x`・`y` は負でもよい。窓の外の位置になる)。
+- 誤り (知らない命令、数の誤り、命令の後の設定、`close` の後の行、52 枚でない `deck`) は、`script line N: …` を出して終了コード 2 で終える (窓を開かない)。
+- 出力: 各フレームの `update` が記録したことを、起きた順に 1 行ずつ。
+  - コアの手: `move N: <手>` (`N` は 1 から数えた手の番号。手は CUI の書き方で、山の番号は 1 から: `draw`・`wf`・`wt N`・`tf N`・`tt A B K`・`ft S N`)。
+  - 断り: `refused: <理由>` (コアの理由か、上の GUI の 2 つ)。
+  - 最後に `summary: won yes|no, moves N, banner yes|no, frames F` (`moves` はコアの `movesMade`、`banner` は最後のフレームの場面に勝ちの帯 (絵 106) があるか、`F` は描いたフレームの数)。
+- 期待の出力は台本とコアの規則から書き、実行の結果から写さない。
+
+**画素の比較** (`main` の引数 `pixels`): ライブラリの札の描き方で作った小さな場面 3 つを、`Game.Test.gpuRender` で描き、`Game.Test.agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す (場面と期待は FEAT-0338 のケースの注釈に書く)。卓全体は画素ではなく場面の単体の試験で確かめる。
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 

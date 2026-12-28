@@ -62,7 +62,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 | `<名前>.environ` | 足す環境変数。1 行に `KEY=VALUE` |
 | `<名前>.setup/` | 実行の前に作業ディレクトリへ写すディレクトリ (実行権限も写る) |
 | `<名前>.files/` | 実行の後に作業ディレクトリにあるべきファイル。同じ相対パスのファイルを、バイト単位で比べる (ほかのファイルは見ない) |
-| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip`、`signal: ok` (異常終了してよい。下を見よ) |
+| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip`、`signal: ok` (異常終了してよい。下を見よ)、`requires: <語>` (要るもの。下を見よ) |
 
 - 各ケースは新しい作業ディレクトリ (`_build/test-work/apps/` の下) をカレントディレクトリにして動く。環境は空にしてから `PATH=/usr/local/bin:/usr/bin:/bin`・`HOME=<作業ディレクトリ>`・`LANG=C.UTF-8`・`TERM=dumb`・`CIRKA_LEAK_CHECK=1` と `.environ` だけを置く。
 - 引数・`.environ` の値・`.setup/` のファイル名の `${PROJECT}`・`${REPO}`・`${WORK}` は、プロジェクト・リポジトリ・作業ディレクトリの絶対パスになる。`${RUNTIME_DIR}` はアプリがリンクするランタイムのディレクトリ (`CIRKA_RUNTIME_DIR` の形: 直下に release の `libcirka_rt.a`、`debug/` の下に debug のもの。`CIRKA_RUNTIME_DIR` がなければ、見つけたライブラリを写したディレクトリ)、`${CLANG}` はビルドが使う clang (`CIRKA_CLANG`、なければ `clang`) を、ハーネス自身の `PATH` から探した絶対パス (ケースの `PATH` は短く、clang を含まないことがある。見つからなければ `${CLANG}` を使うケースが、そう書いて失敗する)。セルフホストのコンパイラが clang を自分で動かすケースで使う。標準出力・標準エラー・`.files/` の中のそれらのパスは、比べる前にこの印へ戻す (期待のファイルにマシンのパスを書かない)。戻すのは、パス全体と一致するものだけ (`/work` で `/workspace` の前半は戻さない。`.` の後に英数字が続かなければ `.` はパスの終わり)。絶対パスでない clang は戻さない。
@@ -72,6 +72,12 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - タイムアウトを超えたケースは、プロセスを止めて失敗にする (valgrind の実行は 5 倍まで待つ)。
 - ハーネスは、1 つのプロセスの標準出力と標準エラーを、それぞれ 16 MiB までしか受け取らない。超えたらプロセスを止めて失敗にする (終わらないループの出力でハーネスのメモリを使い切らないため。BUG-0214)。`cirka` の実行 (`#build`・`#test` など) も同じ。
 - ハーネスは、プログラム (とコンパイラなどの道具) を新しいプロセスグループで起動する (BUG-0215、ADR-363)。止めるときはグループごと止め、プログラムが終わったあとも、グループに残ったプロセスを止める。読む側は、プログラムが終わってから 5 秒だけ待つ。それでもパイプが閉じなければ (後ろのジョブが標準出力か標準エラーを持っている)、グループを止め、読めた分を示して「ケースが起動したプロセスが出力を持ったままである」として失敗にする (結果は時間に左右されない)。パイプを閉じた後ろのジョブは、止めるだけで失敗にしない。
+
+- **要るもの** (`requires:`、FEAT-0338、ADR-399): 空白で分けた語。意味は実行の試験の見出し (`-- requires:`) と同じで、いまは `vulkan` だけ (glslc と Vulkan の装置。`cirka_integration::vulkan_missing`)。知らない語は `.opts` の誤り。要るものがなければ、ケースは理由つきのスキップになる (CI の像にはすべてある)。
+  - `vulkan` のケースのプログラムは、実行の試験と同じく検証の層を有効にする (`Vulkan.options`)。層の文は標準出力に出るので、期待の `.stdout` と合わなくなるが、ハーネスはそれとは別に、標準出力か標準エラーに層の行 (`Validation Error`・`VUID-` を含む行、`cirka_testkit::validation_errors`) があれば失敗にし、bless もしない。valgrind の実行も同じ。
+  - Vulkan のローダーは、像の中では変数なしで lavapipe と検証の層を見つける (`/usr/share/vulkan/` の既定の場所)。`.env` の `CIRKA_VULKAN_ICD` (scripts/env.sh が `VK_DRIVER_FILES`・`VK_ICD_FILENAMES` にする) で装置を選んだときは、ハーネスが `vulkan` のケースにだけ、その 2 つをハーネス自身の環境から渡す。ケースのファイルには書かない。
+  - 時間: 画面なしの窓と GPU の起動だけで、valgrind の下では 35 秒ほどかかる (BUG-0333)。`vulkan` のケースには、見積もりの 3 倍以上の `timeout:` を書く (valgrind は 5 倍まで待つ)。
+- **リンクしないプロジェクト** (FEAT-0338): app の `tests/build.opts` に `link: no` と書くと、`#build` は `cirka build --emit=llvm` で LLVM IR まで作り、`opt -passes=verify` で確かめるだけで、リンクしない (Linux に SDL3 がない `Gui.Sdl` の `main`。クロスビルドがリンクする)。何から作られたかでは決めず、このファイルで明示する。そのようなプロジェクトにケース (`tests/cases/`) があるのは `#cases` の誤り。`tests/build.opts` の鍵は `link` だけで、値は `no` だけ。
 
 **リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`main` から返るときも、`exit`・`Std.Process.exitWith`・panic で終わるときも数える (ランタイムの `exit_sequence`)。`exit` の時点で呼び出し元に生きているオブジェクトもリークとして報告されるので、`exit` は `main` の最後に 1 回だけ、ほかの値をすべて解放した状態で呼ぶ (エラーの経路も同じ。`ok` の見本の `fail` がその形である)。
 スレッドが動いたままだとリーク検査が飛ばされ、`cirka: leak check skipped: N threads still running` が標準エラーに出る。何も確かめていないので、これもリークと同じく失敗にする (bless もしない)。終わる前にスレッドを join する。
@@ -93,7 +99,8 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 
 - `ok`: 全部が通る小さなアプリ。`.args`・`.stdin`・`.environ`・`.setup/`・`.files/`・`${WORK}`・`${PROJECT}`・0 でない `.exitcode` を使う。
 - `bad_format` (整形の違反)・`bad_lint` (使わない局所変数の W1402)・`bad_stdout` (出力と終了コードの違い。bless で直る)・`leak` (コールバックを解放せず、`objects leaked` が出る): それぞれ 1 つの項目だけが、期待した理由で失敗する。
-- ケースの規則 (引数・標準入力・環境・`.setup/`・`.files/`・プレースホルダ・終了コード・リーク・bless・タイムアウト) は、アプリの代わりの shell スクリプトでも確かめる。
+- ケースの規則 (引数・標準入力・環境・`.setup/`・`.files/`・プレースホルダ・終了コード・リーク・bless・タイムアウト・要るもの・検証の層の行) は、アプリの代わりの shell スクリプトでも確かめる。
+- `link_only`: `tests/build.opts` に `link: no` のある小さな app。`#build` が IR まで作って通り、ケースを足すと `#cases` が失敗する。
 
 実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps` で、整形・clippy とこのシャードだけが動く (`ci-shards: apps` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。
 Linux 以外 (macOS・Windows) では、アプリが POSIX の呼び出しを使うので、テストはスキップの行を出して通る。
