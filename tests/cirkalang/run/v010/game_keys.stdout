@@ -36,6 +36,12 @@ settled: start [key 79], changes [], end [key 79]
 settled: start 2, held 2, pressed 0, released 0, cancelled 0
 holding: start [key 80, key 44], changes [up key 80, down key 79], end [key 79, key 44]
 holding: start 5, held 6, pressed 2, released 1, cancelled 0
+pair 1 joined: edges [press (5, 6), release none], held no, pointer none, start [], changes [down key 80], end [key 80]
+pair 1 one frame: edges [press (5, 6), release none], held no, pointer none, start [], changes [down key 80], end [key 80]
+pair 1 the same: yes
+pair 2 joined: edges [], held no, pointer (3, 4), start [], changes [down key 79, up key 79, down key 44], end [key 44]
+pair 2 one frame: edges [], held no, pointer (3, 4), start [], changes [down key 79, up key 79, down key 44], end [key 44]
+pair 2 the same: yes
 levels: 600, -600, 250, -250, 1000, -1000, 1000, 0
 levels back: 2001
 dead zone 250, threshold 500

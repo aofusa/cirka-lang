@@ -40,10 +40,48 @@ fn joinedText(xs : List String) -> String {
 
 fn listed(xs : List String) -> String { "[" ++ joinedText xs ++ "]" }
 
-fn line(label : String, i : In.Input) -> String {
+fn sourcesText(i : In.Input) -> String {
   let start = "start " ++ listed (map sourceText (In.sourcesAtStart i));
   let changes = ", changes " ++ listed (map changeText (In.sourceChanges i));
-  label ++ ": " ++ start ++ changes ++ ", end " ++ listed (map sourceText (In.sourcesHeld i))
+  start ++ changes ++ ", end " ++ listed (map sourceText (In.sourcesHeld i))
+}
+
+fn line(label : String, i : In.Input) -> String { label ++ ": " ++ sourcesText i }
+
+fn pos(m : Maybe (Int, Int)) -> String {
+  match m {
+    Nothing => "none";
+    Just (x, y) => "(" ++ showInt x ++ ", " ++ showInt y ++ ")";
+  }
+}
+
+fn edgeText(e : In.Edge) -> String {
+  match e {
+    In.Press p => "press " ++ pos p;
+    In.Release p => "release " ++ pos p;
+    In.Cancel => "cancel";
+  }
+}
+
+fn yesNo(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+-- All six fields: the mouse's, then the sources'.
+fn whole(label : String, i : In.Input) -> String {
+  let mouse = "edges " ++ listed (map edgeText (In.edges i)) ++ ", held " ++ yesNo (In.held i);
+  label ++ ": " ++ mouse ++ ", pointer " ++ pos (In.pointer i) ++ ", " ++ sourcesText i
+}
+
+-- `a` and `b` read one frame each and joined, against `a` then `b` read
+-- in one frame: the six fields of both, and whether they are the same.
+fn compared(v : Sc.Viewport, label : String, a : List G.Event, b : List G.Event) -> IO () do {
+  let fa = In.frameInput v In.devices a;
+  let fb = In.frameInput v (snd fa) b;
+  let j = In.joined (fst fa) (fst fb);
+  let o = fst (In.frameInput v In.devices (append a b));
+  putStrLn (whole (label ++ " joined") j);
+  putStrLn (whole (label ++ " one frame") o);
+  let same = whole "" j == whole "" o;
+  putStrLn (label ++ " the same: " ++ yesNo same)
 }
 
 fn masks(label : String, bs : List In.Binding, i : In.Input) -> String {
@@ -156,6 +194,16 @@ fn main() -> IO () do {
   -- first sources of the actions, left's up then right's down.
   putStrLn (line "holding" (In.holding bs 5 6));
   putStrLn (masks "holding" bs (In.holding bs 5 6));
+  -- `joined` is `b` after `a`. Pair 1: a presses the button at (5, 6) and
+  -- the left key; b moves the pointer to (40, 6), off the 32 x 24
+  -- picture, and releases the button there. Both ways: the press at
+  -- (5, 6) and a release without a position, not held, no pointer (b's),
+  -- the left key down and held.
+  let a1 = [G.MouseDown G.buttonLeft 5.0 6.0, key 80];
+  compared v "pair 1" a1 [G.MouseMove 40.0 6.0 35.0 0.0, G.MouseUp G.buttonLeft 40.0 6.0];
+  -- Pair 2: a moves to (3, 4) and presses right; b releases right and
+  -- presses fire, with no mouse event: the pointer stays (3, 4).
+  compared v "pair 2" [G.MouseMove 3.0 4.0 0.0 0.0, key 79] [keyUp 79, key 44];
   -- `axisLevel`: floor(v * 1000 + 0.5) within -1000 to 1000; NaN is 0;
   -- every script value v / 1000 comes back as v.
   let levels = [0.6, 0.0 - 0.6, 0.2504, 0.0 - 0.2496, 2.0, 0.0 - 3.0, 0.9999, 0.0 / 0.0];

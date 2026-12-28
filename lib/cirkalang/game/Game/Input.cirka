@@ -566,17 +566,16 @@ fn settled(x0 : Input) -> Input {
 }
 
 -- `a` and then `b`, as if `b`'s events came after `a`'s: the changes of
--- `a` then of `b`, the start of `a`, the end of `b`, and `b`'s pointer
--- (`a`'s when `b` has none). `Game.Run` carries the input of a frame that
--- ran no step to the next one this way (§5.3).
+-- `a` then of `b`, the start of `a`, the end of `b`, and always `b`'s
+-- pointer: `b`'s devices remember the last position, so `b` has none only
+-- when the pointer was never seen or has left the picture, and reading
+-- both frames' events in one frame gives none then too. `Game.Run`
+-- carries the input of a frame that ran no step to the next one this way
+-- (§5.3).
 fn joined(a : Input, b : Input) -> Input {
   match (a, b) {
-    (MkInput ea _ pa sa ca _, MkInput eb hb pb _ cb ob) => {
-      let p = match pb {
-        Nothing => pa;
-        Just _ => pb;
-      };
-      MkInput (append ea eb) hb p sa (append ca cb) ob
+    (MkInput ea _ _ sa ca _, MkInput eb hb pb _ cb ob) => {
+      MkInput (append ea eb) hb pb sa (append ca cb) ob
     };
   }
 }
