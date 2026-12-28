@@ -1,0 +1,127 @@
+-- Three runs of fixed steps (`Game.Test.runPaced`, `oneByOne`,
+-- `randomSplit`, `allAtOnce` and `Game.Run.fixedSteps`; FEAT-0340,
+-- 22-games-2d.md §5.4, §12.2.1). A small game of 12 steps runs one step a
+-- frame, in a random split and all in one frame; the last state, the cues
+-- (numbered in the whole run) and the number of frames are printed. The
+-- three give the same state and cues. The game: the state `x` becomes
+-- `(31 x + 7 held + 3 pressed + 1) mod 1000003` each step, where `held`
+-- and `pressed` are the masks of its actions, and a step with actions
+-- pressed cues the sound `pressed`. The splits and the elapsed times are
+-- worked out by hand in the comments; the state, the cues and the random
+-- split come from a Python model of the rules outside git, not from a run.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Game.Step as St;
+import Game.Test as T;
+
+-- Left (0) is the key 80, right (1) 79, fire (2) 44.
+fn bindings() -> List In.Binding {
+  [In.Bind 0 (In.Key 80), In.Bind 1 (In.Key 79), In.Bind 2 (In.Key 44)]
+}
+
+fn start(seed : Int) -> Int { seed }
+
+fn update(i : In.Input, x : Int) -> (Int, List D.Cue) {
+  let held = In.heldMask bindings i;
+  let pressed = In.pressedMask bindings i;
+  let y = (x * 31 + held * 7 + pressed * 3 + 1) % 1000003;
+  if (pressed > 0) { (y, D.PlaySound pressed :: Nil) } else { (y, Nil) }
+}
+
+fn view(x : Int) -> Sc.Scene { Sc.MkScene (Sc.draw 0 x 0 :: Nil) }
+
+fn counter() -> D.Def Int { D.game (Sc.resolution 4 3) start update view }
+
+-- The inputs of the steps whose actions held are `masks`, from nothing.
+fn inputs(prev : Int, masks : List Int) -> List In.Input {
+  match masks {
+    Nil => Nil;
+    m :: rest => In.holding bindings prev m :: inputs m rest;
+  }
+}
+
+fn ints(ns : List Int) -> String {
+  match ns {
+    Nil => "";
+    n :: Nil => showInt n;
+    n :: rest => showInt n ++ " " ++ ints rest;
+  }
+}
+
+fn cueText(kc : (Int, D.Cue)) -> String {
+  match kc {
+    (k, D.PlaySound n) => showInt k ++ ":" ++ showInt n;
+  }
+}
+
+fn cuesText(cs : List (Int, D.Cue)) -> String {
+  match cs {
+    Nil => "none";
+    c :: Nil => cueText c;
+    c :: rest => cueText c ++ " " ++ cuesText rest;
+  }
+}
+
+-- The state and the cues of a run, without its frames.
+fn outcome(r : Result String (T.PacedRun Int)) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkPacedRun x cs _) => "state " ++ showInt x ++ ", cues " ++ cuesText cs;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn runText(title : String, r : Result String (T.PacedRun Int)) -> String {
+  match r {
+    Err m => title ++ ": " ++ m;
+    Ok (T.MkPacedRun x cs n) => {
+      let frames = ", frames " ++ showInt n;
+      title ++ ": state " ++ showInt x ++ ", cues " ++ cuesText cs ++ frames
+    };
+  }
+}
+
+fn main() -> IO () do {
+  let cfg = St.defaultConfig;
+  -- The actions held in steps 0 to 11 (left 1, right 2, fire 4).
+  let ins = inputs 0 [0, 1, 1, 3, 2, 0, 4, 4, 5, 1, 0, 2];
+  -- (a) floor((k + 1) * 10^6 / 60) - floor(k * 10^6 / 60): 16666 16667
+  -- 16667 16666 for the first 4 frames (16666, 33333, 50000, 66666).
+  putStrLn ("one by one " ++ ints (T.oneByOne cfg 4));
+  -- (b) From seed 7, the steps drawn are 0, 4, 0, 0, 5, 2, 1: frame 1
+  -- takes ceil((4000000 - 500000) / 60) = 58334, the carry then
+  -- 500000 + 58334 * 60 - 4000000 = 40; frame 4 takes
+  -- ceil((5000000 - 40) / 60) = 83333, and so on.
+  putStrLn ("random split " ++ ints (T.randomSplit cfg 7 12));
+  -- (c) ceil((12 * 10^6 - 500000) / 60) = ceil(191666.7) = 191667.
+  let once = T.allAtOnce cfg 12;
+  putStrLn ("all at once " ++ ints once);
+  let wide = match St.config 60 12 (sum once) {
+    Ok c => c;
+    Err _ => cfg;
+  };
+  let a = T.runPaced counter cfg (T.oneByOne cfg 12) ins 0;
+  let b = T.runPaced counter cfg (T.randomSplit cfg 7 12) ins 0;
+  let c = T.runPaced counter wide once ins 0;
+  putStrLn (runText "one by one" a);
+  putStrLn (runText "random split" b);
+  putStrLn (runText "all at once" c);
+  let same = outcome a == outcome b && outcome b == outcome c;
+  putStrLn ("the same state and cues: " ++ yes same);
+  -- Errors. 100000 * 60 + 500000 is 6 steps, above 5.
+  putStrLn (runText "dropped" (T.runPaced counter cfg [100000] ins 0));
+  -- At most 1000 microseconds a frame: 2000 is clipped.
+  let short = match St.config 60 5 1000 {
+    Ok c1 => c1;
+    Err _ => cfg;
+  };
+  putStrLn (runText "clipped" (T.runPaced counter short [2000] ins 0));
+  -- Three steps one by one with two inputs: frame 2 has none.
+  putStrLn (runText "short" (T.runPaced counter cfg (T.oneByOne cfg 3) (inputs 0 [1, 0]) 0));
+  -- Two steps with three inputs.
+  putStrLn (runText "long" (T.runPaced counter cfg (T.oneByOne cfg 2) (inputs 0 [1, 0, 1]) 0));
+  -- No frames and no inputs: the first state, no cues, 0 frames.
+  putStrLn (runText "empty" (T.runPaced counter cfg Nil Nil 5))
+}

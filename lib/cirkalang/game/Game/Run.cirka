@@ -516,3 +516,33 @@ fn paint[implicit s : _](
     };
   }
 }
+
+-- ---- fixed steps (U3, FEAT-0340) ----
+
+-- Steps of a game paced by `Game.Step` (22 §12.2.1): `update` once for
+-- each input, in order, from `x`; the last state, and the cues of the
+-- `k`-th step (from 0) each with `k`, in order. Pure; the frames of
+-- `Fixed` and `Game.Test.runPaced` both use it.
+fn fixedSteps[implicit st : Type](
+  d : D.Def st,
+  ins : List In.Input,
+  x : st
+) -> (st, List (Int, D.Cue)) {
+  fixedFrom d 0 ins x Nil
+}
+
+-- `rev` has the cues so far, the last first.
+private fn fixedFrom[implicit st : Type](
+  d : D.Def st,
+  k : Int,
+  ins : List In.Input,
+  x : st,
+  rev : List (Int, D.Cue)
+) -> (st, List (Int, D.Cue)) {
+  match ins {
+    Nil => (x, reverse rev);
+    i :: rest => match D.defUpdate d i x {
+      (y, cues) => fixedFrom d (k + 1) rest y (append (reverse (map (\c => (k, c)) cues)) rev);
+    };
+  }
+}

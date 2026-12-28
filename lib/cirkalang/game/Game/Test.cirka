@@ -17,8 +17,10 @@ module Game.Test;
 import Data.String as S;
 import Game.Def as D;
 import Game.Input as In;
+import Game.Random as Rn;
 import Game.Run as R;
 import Game.Scene as Sc;
+import Game.Step as Step;
 import Gui as G;
 import Vulkan as Vk;
 import Vulkan.Image as I;
@@ -377,4 +379,133 @@ fn gpuRender[implicit s : _](
   drawing <- R.paint g pa v sc t;
   Vk.execute g (drawing :: Nil);
   Vk.readPixels g t
+}
+
+-- ---- three runs of fixed steps (U3, FEAT-0340, 22 §5.4) ----
+
+-- A paced run: the last state, the cues (each with the number of its step
+-- in the whole run, from 0) and the number of frames.
+data PacedRun(st : Type) { MkPacedRun st (List (Int, D.Cue)) Int; }
+
+-- Where a paced run is: the frame (from 0), the carry, the steps run, the
+-- state, and the cues so far (the last first).
+private data Course(st : Type) { MkCourse Int Int Int st (List (Int, D.Cue)); }
+
+-- The steps of a game from `x`, paced by the elapsed times `es` of the
+-- frames (microseconds), with one input for each step: each frame takes
+-- its number of steps from `Game.Step.advance` (the carry starts at
+-- `halfStep`) and the next inputs for them (`Game.Run.fixedSteps`). The
+-- cues are numbered in the whole run. A frame that drops steps or clips
+-- time is outside property 1: `frame F dropped steps`, `frame F clipped
+-- time`; too few inputs are `frame F needs more inputs`, and inputs left
+-- at the end are `inputs left` (`F` counts the frames from 0).
+fn runPaced[implicit st : Type](
+  d : D.Def st,
+  cfg : Step.Config,
+  es : List Int,
+  ins : List In.Input,
+  x : st
+) -> Result String (PacedRun st) {
+  pacedFrom d cfg (MkCourse 0 Step.halfStep 0 x Nil) es ins
+}
+
+private fn pacedFrom[implicit st : Type](
+  d : D.Def st,
+  cfg : Step.Config,
+  c : Course st,
+  es : List Int,
+  ins : List In.Input
+) -> Result String (PacedRun st) {
+  match c {
+    MkCourse f carry done x rev => match es {
+      Nil => match ins {
+        Nil => Ok (MkPacedRun x (reverse rev) f);
+        _ => Err "inputs left";
+      };
+      e :: more => {
+        let a = Step.advance cfg carry e;
+        let n = Step.advanceSteps a;
+        let which = "frame " ++ showInt f;
+        if (Step.advanceDropped a > 0) {
+          Err (which ++ " dropped steps")
+        } else if (Step.advanceClipped a > 0) {
+          Err (which ++ " clipped time")
+        } else {
+          match splitInputs n ins Nil {
+            Nothing => Err (which ++ " needs more inputs");
+            Just (now, later) => match R.fixedSteps d now x {
+              (y, cs) => {
+                let cues = append (reverse (map (\kc => shifted done kc) cs)) rev;
+                let next = MkCourse (f + 1) (Step.advanceCarry a) (done + n) y cues;
+                pacedFrom d cfg next more later
+              };
+            };
+          }
+        }
+      };
+    };
+  }
+}
+
+-- The first `n` inputs and the rest, or `Nothing` when there are fewer.
+private fn splitInputs(
+  n : Int,
+  ins : List In.Input,
+  rev : List In.Input
+) -> Maybe (List In.Input, List In.Input) {
+  if (n <= 0) {
+    Just (reverse rev, ins)
+  } else {
+    match ins {
+      Nil => Nothing;
+      i :: rest => splitInputs (n - 1) rest (i :: rev);
+    }
+  }
+}
+
+private fn shifted(done : Int, kc : (Int, D.Cue)) -> (Int, D.Cue) {
+  match kc {
+    (k, cue) => (done + k, cue);
+  }
+}
+
+-- (a) One step a frame for `L` steps: the frame `k` (0 to `L - 1`) takes
+-- `floor((k + 1) * 10^6 / rate) - floor(k * 10^6 / rate)` microseconds.
+fn oneByOne(cfg : Step.Config, steps : Int) -> List Int {
+  let rate = Step.configRate cfg;
+  map (\k => (k + 1) * 1000000 / rate - k * 1000000 / rate) (range 0 (steps - 1))
+}
+
+-- (b) `L` steps split at random from `seed`: each frame draws its steps
+-- `s = below (maxSteps + 1)` (0 too), at most the steps left, and takes 0
+-- microseconds for no step, or `ceil((s * 10^6 - c) / rate)` from the
+-- carry `c` then, which is exactly `s` steps; until `L` steps are run.
+fn randomSplit(cfg : Step.Config, seed : Int, steps : Int) -> List Int {
+  splitFrom cfg (Rn.gen seed) Step.halfStep steps
+}
+
+private fn splitFrom(cfg : Step.Config, g : Rn.Gen, c : Int, left : Int) -> List Int {
+  if (left <= 0) {
+    Nil
+  } else {
+    match Rn.below (Step.configMaxSteps cfg + 1) g {
+      (drawn, g1) => {
+        let s = min drawn left;
+        let e = if (s == 0) { 0 } else { ceilDiv (s * 1000000 - c) (Step.configRate cfg) };
+        e :: splitFrom cfg g1 (Step.advanceCarry (Step.advance cfg c e)) (left - s)
+      };
+    }
+  }
+}
+
+-- (c) `L` steps in one frame: `ceil((L * 10^6 - halfStep) / rate)`
+-- microseconds (0 for no steps). The test's config takes at least `L`
+-- steps and that time a frame (`Game.Step.config rate L e`).
+fn allAtOnce(cfg : Step.Config, steps : Int) -> List Int {
+  ceilDiv (steps * 1000000 - Step.halfStep) (Step.configRate cfg) :: Nil
+}
+
+-- `ceil(n / m)` for `m >= 1`; 0 for `n <= 0`.
+private fn ceilDiv(n : Int, m : Int) -> Int {
+  if (n <= 0) { 0 } else { (n + m - 1) / m }
 }
