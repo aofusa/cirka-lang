@@ -52,6 +52,7 @@
 - [ ] 2 つのイメージに `share/licenses/` があり、クロスイメージには `share/licenses/open-sdk/` (ライセンス文と `SOURCE-OFFER.txt`)・`share/licenses/mingw-w64/` がある。SBOM と来歴が両方に付く。試験したものと公開するものの digest が同じ
 - [ ] CI が取った SDK (macOS のビルド用イメージの SDK と、`ci-cross` の xwin のキャッシュ) が、成果物・公開するキャッシュ・層に入らない
 - [ ] イメージに Rust・cargo・GHC・valgrind・ソース木・`.env` がない (試験)
+- [ ] 2 つのイメージの z3 が、Linux のアーカイブと同じファイル (同じ SHA-256) で、Ubuntu の `z3` のパッケージが入っていない (試験。23 §8.3)
 - [ ] **サイズ:** 2 つのイメージの圧縮・展開したサイズと層ごとの内訳が記録され、z3 の大きさが書かれ、上限が測ったあとに決められて試験になっている (仮: クロスイメージが展開後 2 GiB 以下)
 - [ ] テストを追加し `scripts/ci.sh` が通る
 

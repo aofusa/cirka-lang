@@ -82,7 +82,7 @@
 | LLVM 公式 | `https://api.github.com/repos/llvm/llvm-project/releases/latest` (`llvmorg-23.1.8`) | 見えた配布物は `LLVM-23.1.8-Linux-X64.tar.xz` (約 2.0 GB) など全部入りの大きなものだけ。macOS・Windows (x86_64) の小さな配布物は見つからなかった (一覧は不完全かもしれない) | Apache-2.0 + LLVM の例外。大きさのため丸ごとは使わない (§8.1) |
 | mingw-w64 (Windows の既定。§4) | `https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt` | BSD 風 (GPL と両立するとされる)・ISC・MIT 風・BSD 2 条項・gdtoa・Sun の数学ライブラリなどの混在。バイナリの再配布は、著作権表示と条件を付属の文書に載せれば許される。**Cephes の一部は条件が確認されていない (FIXME の注記)**。**ヘッダと IDL の一部は Wine 由来の LGPL 2.1 以降** | **ファイル単位で調べる** (§4.5)。ヘッダは入れない (LGPL の部分を避ける)。入れる `.a` のメンバー (`libmingwex.a` の数学関数など) に Cephes 由来のものがあるか、`libuuid` のような Wine 由来のものが入るかは **不明** (D2 が調べるまで、入れる一覧は確定しない) |
 | SDL3 (zlib)・MoltenVK (Apache-2.0) | 今の `docker/Dockerfile.macos`・`Dockerfile.windows` の記述 | 再配布できるライセンスと書いてある | 入れない (§9.5) |
-| z3・Ubuntu のパッケージ | — (一般に知られる MIT・パッケージごとの条件) | イメージに入れる分は `copyright` ファイルを残す。アーカイブに入れる公式の配布物は、その `LICENSE.txt` を `share/licenses/z3/` に置く (§8.3) | SBOM に載せる (§9.6) |
+| z3 (公式の配布物) | — (一般に知られる MIT) | アーカイブとイメージに入れる、固定した公式の配布物の `LICENSE.txt` を `share/licenses/z3/` に置く (§8.3) | SBOM に載せる (§9.6) |
 
 ## 4. Windows: mingw-w64 (UCRT) でリンクする (ADR-403)
 
@@ -334,7 +334,8 @@ cirka-<version>-<os>-<arch>/
 - **macOS は 1 つの `macos-universal` にする** (`cirka` は universal2 で作ってある。clang・lld は llvm-mingw の macOS の配布物が universal)。universal の道具が作れない・動かないと分かったら、`macos-arm64` と `macos-x86_64` に分ける (D1 で確かめる)。
 - それぞれに `<名前>.sha256` を付け、全部の一覧 `SHA256SUMS` も付ける。
 - **linux arm64 と windows arm64 は、ホストとしても対象としても未対応** (今のコンパイラの対象の表にない)。作るのは配布ではなくコンパイラの仕事なので、今回は含めない。
-- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。イメージには今のとおり入れる (Ubuntu のパッケージ)。
+- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
+- **z3 の版:** 開発用イメージ (Ubuntu 24.04 の `z3`) と同じ版を **第一の候補** にする。理由: 証明の資源の上限 `CIRKA_VERIFY_RLIMIT` (z3 の `rlimit`) の数え方は z3 の版で変わりうるので、版が違うと、試験で通る証明が利用者の手元で通らないことがある。その版の公式の配布物が 3 つの OS (macOS は 2 つの CPU) にそろわないか、Linux のものが glibc の下限を超えるなら、別の版を選ぶ。開発用と違う版を選ぶときは、開発用イメージも同じ版にそろえるかを、そのときに決める。どの版でも、公開の前に、配る z3 そのもので証明の試験を全部流す (FEAT-0347)。macOS の配布物が CPU ごとに分かれているときの `macos-universal` への入れ方 (1 つにまとめるか、2 つ置いて選ぶか) は D1 (FEAT-0350) で決める。
 - **libclang** (`bindgen`) は今回は入れない。**aCHC (`achc`) は入れない** (リリースの対象外、AGENTS.md)。
 
 ### 8.4 ライセンス文
@@ -372,7 +373,7 @@ docker/docker-bake.hcl
 ### 9.2 最後のステージ (`light` と `full`)
 
 - ベース: `ubuntu:22.04` を **ダイジェストで固定** (リンクが glibc と GCC の導入先を使うため、Debian 系が要る。`scratch` や alpine は使えない。22.04 を選ぶ理由は §6.1)。
-- **`light` に入れるもの:** §8.2 の Linux の配置 `/opt/cirka` のうち、cirka・標準ライブラリ・**linux x86_64 のランタイム (release と debug)**・clang と lld (共有ライブラリを含む。linux 向けのコンパイルとリンクに要るものだけ)・ライセンス・例題。パッケージは `libc6-dev`・`libgcc-12-dev`・`libstdc++6`・**`z3`** (証明は cirka の中心の機能なので入れる。**大きさを測って記録し、目立って大きければ書く**)・`util-linux` の `setpriv`。
+- **`light` に入れるもの:** §8.2 の Linux の配置 `/opt/cirka` のうち、cirka・標準ライブラリ・**linux x86_64 のランタイム (release と debug)**・clang と lld (共有ライブラリを含む。linux 向けのコンパイルとリンクに要るものだけ)・ライセンス・例題。パッケージは `libc6-dev`・`libgcc-12-dev`・`libstdc++6`・`util-linux` の `setpriv`。**z3** は、Ubuntu のパッケージではなく、`linux` の成果物の固定した z3 (§8.3) を `libexec/z3` に置く (証明は cirka の中心の機能なので入れる。**大きさを測って記録し、目立って大きければ書く**)。
 - **`full` が足すもの (`FROM light`):** windows・macos のランタイム (`lib/cirka/rt/<triple>/`)、`lib/cirka/sysroot/` の mingw-w64 と Open SDK、`lld-link`・`ld64.lld` の役のリンカ、クロスだけが要る部品、そのライセンス文 (`share/licenses/mingw-w64/`・`open-sdk/`)。
 - **入れないもの (どちらも):** Rust・cargo・GHC・valgrind・ソース木・Docker のビルドの途中のもの・Microsoft と Apple の SDK のファイル。
 - `WORKDIR /work`。`ENV PATH` に `/opt/cirka/bin`。配置の探し方 (§8.2) が既定なので、**環境変数は要らない**。
@@ -409,7 +410,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - **測って記録する (FEAT-0348):** 2 つのイメージそれぞれの **圧縮したサイズ と 展開したサイズ** と、その内訳 (ベース・libc の開発ファイル・LLVM の道具と共有ライブラリ・ランタイム・z3・mingw-w64・Open SDK・例題など、層ごと)。`light` の層は `full` と共通なので、共通の層の分も数える。
 - 見込み: `light` の大半は LLVM である。**llvm-mingw の共有ライブラリは全ターゲットを含む** (§3、§8.1) ので、`light` が `full` よりほとんど小さくならないかもしれない。そのときは、`light` を小さくする案を比べる (**X86 だけの LLVM** (§8.1 の C: 最小の構成の LLVM)、clang が使わない共有ライブラリを外す、など)。クロスで足すのは、ランタイム・mingw-w64・Open SDK (約 2.4 MB)・リンカで、これらは LLVM に比べて小さい見込みである。
 - **X86 だけの LLVM を `light` に使うと、`FROM light` の `full` は、全ターゲットの LLVM をもう 1 つ持つ** (`full` は windows・macos 向けにそれが要る)。したがって、縮める案は **2 つのイメージの両方の大きさ** (と、両方を pull する人が落とす量) で比べ、`light` だけで比べない。
-- z3 (Ubuntu のパッケージと共有ライブラリ) の大きさを測り、目立って大きいときは、そう書く。
+- z3 (固定した公式の配布物) の大きさを測り、目立って大きいときは、そう書く。
 - **上限は測ったあとに決める。** 測る前の仮の上限は、`full` が展開後 2 GiB 以下とし、`light` は `full` より小さいことを失敗の条件にしない (差が小さいと分かったときの扱いは、測ったあとに決める)。
 
 ### 9.5 GUI (SDL3・MoltenVK) は入れない
@@ -584,7 +585,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 13. 代案 C (自作の stub) を使うことになったときだけ: その `compatibility-version` の値 (実機で動くこと)。
 14. 環境 `release` を `cirkalang-v*` のタグに限れるか、GHCR のパッケージの公開範囲 (所有者の設定)。
 15. コード署名・公証・SmartScreen (所有者の開発者アカウント)。
-16. z3 の公式の配布物の版と大きさ、Linux のものが glibc 2.35 以下で動くか (超えれば `ubuntu:22.04` の上でビルドする。§8.3)。libclang は入れない (決めた)。
+16. z3 の版 (第一の候補は開発用イメージと同じ版。その版の公式の配布物が 3 つの OS と macOS の 2 つの CPU にそろうか、Linux のものが glibc 2.35 以下で動くか。§8.3) と大きさ。libclang は入れない (決めた)。
 17. 入口 (`setpriv`) が rootless の Docker・Docker Desktop で想定どおりに動くこと (FEAT-0348 の試験)。
 
 ## 15. 一次の資料 (2026-12-28 に読んだ)
