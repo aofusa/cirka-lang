@@ -1,0 +1,115 @@
+-- The frame times of a 2D game (22-games-2d.md §4.5, §7.5, FEAT-0338): a
+-- ring of fixed size holds the times of the last frames, in microseconds
+-- that the caller measures (`Std.Time.monotonic`); the summary gives
+-- their median, p99 and maximum and the number over a budget. The
+-- percentiles are by nearest rank on the sorted times: the `p`-th
+-- percentile of `n` times is the time of rank `ceil(p * n / 100)` (from
+-- 1), so the median of an even number of times is the lower middle one.
+module Game.Stats;
+
+import Data.Array as A;
+
+-- ---- the ring ----
+
+-- The times of the last frames: the size of the ring, how many it holds,
+-- the slot of the next time, and the slots.
+data Stats { private MkStats Int Int Int (A.Array Int); }
+
+-- A ring of the last `n` frames (at least 1).
+fn stats(n : Int) -> Stats {
+  let size = max 1 n;
+  MkStats size 0 0 (freeze (A.new size 0))
+}
+
+-- One more frame of `t` microseconds: when the ring is full, it takes the
+-- place of the oldest.
+fn addFrame(t : Int, x1 : Stats) -> Stats {
+  match x1 {
+    MkStats size count next slots => {
+      let more = freeze (A.write (A.thaw slots) next t);
+      MkStats size (min size (count + 1)) ((next + 1) % size) more
+    };
+  }
+}
+
+-- The times held, the oldest first.
+fn frames(x0 : Stats) -> List Int {
+  match x0 {
+    MkStats size count next slots => if (count < size) {
+      takeN count (A.toList slots)
+    } else {
+      append (dropN next (A.toList slots)) (takeN next (A.toList slots))
+    };
+  }
+}
+
+private fn takeN(n : Int, x1 : List Int) -> List Int {
+  match x1 {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: takeN (n - 1) rest };
+  }
+}
+
+private fn dropN(n : Int, x1 : List Int) -> List Int {
+  match x1 {
+    Nil => Nil;
+    _ :: rest => if (n <= 0) { x1 } else { dropN (n - 1) rest };
+  }
+}
+
+-- ---- the summary ----
+
+-- The median, p99 and maximum of the times held, the number of them over
+-- the budget (more than it), the steps dropped and the time cut. The last
+-- two are 0 until `Game.Step` exists (U3, 22 §5): its fields are kept so
+-- that the record does not change then. With no times, everything is 0.
+data Summary deriving (Eq, Show) { MkSummary Int Int Int Int Int Int; }
+
+-- The summary of the times held, against a budget in microseconds.
+fn summary(budget : Int, st : Stats) -> Summary {
+  let ts = frames st;
+  let sorted = sortInts ts;
+  let n = length ts;
+  let over = length (filter (\t => t > budget) ts);
+  MkSummary (rank sorted n 50) (rank sorted n 99) (rank sorted n 100) over 0 0
+}
+
+-- The time of rank `ceil(p * n / 100)` (at least 1) of `n` sorted times;
+-- 0 when there are none.
+private fn rank(sorted : List Int, n : Int, p : Int) -> Int {
+  let r = max 1 ((p * n + 99) / 100);
+  if (n == 0) { 0 } else { nthInt (r - 1) sorted }
+}
+
+private fn nthInt(i : Int, x1 : List Int) -> Int {
+  match x1 {
+    Nil => 0;
+    x :: rest => if (i <= 0) { x } else { nthInt (i - 1) rest };
+  }
+}
+
+-- Ascending, by merging runs of one.
+private fn sortInts(xs : List Int) -> List Int { mergeAll (map (\x => x :: Nil) xs) }
+
+private fn mergeAll(xs : List (List Int)) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: Nil => x;
+    _ => mergeAll (mergePairs xs);
+  }
+}
+
+private fn mergePairs(xs : List (List Int)) -> List (List Int) {
+  match xs {
+    a :: b :: rest => mergeInts a b :: mergePairs rest;
+    _ => xs;
+  }
+}
+
+private fn mergeInts(xs : List Int, ys : List Int) -> List Int {
+  match (xs, ys) {
+    (Nil, _) => ys;
+    (_, Nil) => xs;
+    (x :: xt, y :: yt) => if (y < x) { y :: mergeInts xs yt } else { x :: mergeInts xt ys };
+  }
+}

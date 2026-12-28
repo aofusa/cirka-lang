@@ -1,0 +1,127 @@
+-- The glyphs and the text of `Game.Font` (FEAT-0338, 22-games-2d.md §4.5,
+-- §7.2). Each expected line is worked out by hand from the rule that the
+-- comment at its print names: 95 glyphs of 8 x 8 for ASCII 32 to 126, the
+-- draws of a string (the glyph of code `c` is picture `first + c - 32`,
+-- 8 logical pixels apart, `?` outside ASCII 32 to 126), the glyphs in an
+-- atlas of `Game.Art.packAtlas`, and three glyphs as rows (`#` is ink,
+-- `.` transparent), as they are written in Font.cirka.
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Fnt;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+fn isCell(pic : I.Picture) -> Bool { I.pictureWidth pic == 8 && I.pictureHeight pic == 8 }
+
+fn pos(x : Int, y : Int) -> String { "(" ++ showInt x ++ ", " ++ showInt y ++ ")" }
+
+fn drawText(d : Sc.Draw) -> String {
+  match d {
+    Sc.MkDraw n x y _ _ _ => "picture " ++ showInt n ++ " at " ++ pos x y;
+  }
+}
+
+fn textLines(label : String, ds : List Sc.Draw) -> List String {
+  (label ++ ": " ++ showInt (length ds) ++ " draws") :: map drawText ds
+}
+
+fn nthPicture(n : Int, x1 : List I.Picture) -> Maybe I.Picture {
+  match x1 {
+    Nil => Nothing;
+    pic :: rest => if (n <= 0) { Just pic } else { nthPicture (n - 1) rest };
+  }
+}
+
+-- `#` where the pixel is opaque, `.` where it is transparent.
+fn cell(pic : I.Picture, x : Int, y : Int) -> String {
+  match I.pixel pic x y {
+    Just (I.MkRgba _ _ _ a) => if (a == 255) { "#" } else { "." };
+    Nothing => ".";
+  }
+}
+
+fn rowText(pic : I.Picture, y : Int) -> String { S.concat (map (\x => cell pic x y) (range 0 7)) }
+
+fn glyphLines(c : Char) -> List String {
+  match nthPicture (ord c - 32) Fnt.glyphs {
+    Nothing => "no glyph" :: Nil;
+    Just pic => showChar c :: map (rowText pic) (range 0 7);
+  }
+}
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers (r :: g :: b :: a :: Nil);
+  }
+}
+
+fn glyphPixel(c : Char, x : Int, y : Int) -> String {
+  let place = showChar c ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+  match nthPicture (ord c - 32) Fnt.glyphs {
+    Nothing => place ++ "no glyph";
+    Just pic => place ++ showPixel (I.pixel pic x y);
+  }
+}
+
+fn rectText(m : Maybe Sc.Rect) -> String {
+  match m {
+    Nothing => "none";
+    Just (Sc.MkRect x y w h) => pos x y ++ " " ++ showInt w ++ "x" ++ showInt h;
+  }
+}
+
+fn atlasLines(r : Result String Sc.Atlas) -> List String {
+  match r {
+    Err m => m :: Nil;
+    Ok a => {
+      let pic = Sc.atlasPicture a;
+      let size = showInt (I.pictureWidth pic) ++ "x" ++ showInt (I.pictureHeight pic);
+      let first = "glyph 13: " ++ rectText (Sc.atlasRect a 13);
+      let second = "glyph 14: " ++ rectText (Sc.atlasRect a 14);
+      let lastOne = "glyph 94: " ++ rectText (Sc.atlasRect a 94);
+      (showInt (Sc.atlasSize a) ++ " glyphs in " ++ size) :: first :: second :: lastOne :: Nil
+    };
+  }
+}
+
+fn main() -> IO () do {
+  -- `glyphs` (§7.2): 95 glyphs, for the codes 32 to 126.
+  putStrLn ("glyphs: " ++ showInt (length Fnt.glyphs));
+  -- Each of them is 8 x 8.
+  putStrLn ("8 x 8: " ++ showInt (length (filter isCell Fnt.glyphs)));
+  -- `text 10 4 2` (§4.5): `H` (72) is picture 10 + 72 - 32 = 50 at (4, 2),
+  -- `i` (105) is 83 at (12, 2), `?` (63) is 41 at (20, 2), `é` (233, one
+  -- code point of 2 bytes) is outside ASCII: `?`, 41 at (28, 2); `~` (126)
+  -- is 104 at (36, 2).
+  mapM_ putStrLn (textLines "Hi?\u{e9}~" (Fnt.text 10 4 2 "Hi?\u{e9}~"));
+  -- `text 0 (-3) 7`: `A` (65) is 33 at (-3, 7), the space (32) is 0 at
+  -- (5, 7), `b` (98) is 66 at (13, 7), a tab (9) is outside 32 to 126:
+  -- `?`, 31 at (21, 7).
+  mapM_ putStrLn (textLines "A b, tab" (Fnt.text 0 (0 - 3) 7 "A b\t"));
+  -- An empty string draws nothing.
+  mapM_ putStrLn (textLines "empty" (Fnt.text 0 0 0 ""));
+  -- The ink is opaque white: `A` row 0 is `...#....`.
+  putStrLn (glyphPixel 'A' 3 0);
+  -- Elsewhere transparent.
+  putStrLn (glyphPixel 'A' 0 0);
+  -- `packAtlas 128` (§4.5): a glyph fits on a shelf while 9 i + 8 <= 128,
+  -- so 14 a shelf (x = 0, 9, ..., 117); 95 = 6 * 14 + 11 needs 7 shelves,
+  -- 9 apart: 6 * 9 + 8 = 62 high. Glyph 13 is the last of shelf 0 at
+  -- (117, 0), glyph 14 starts shelf 1 at (0, 9), glyph 94 (`~`) is the
+  -- 11th of shelf 6 at (10 * 9, 6 * 9) = (90, 54).
+  mapM_ putStrLn (atlasLines (Art.packAtlas 128 Fnt.glyphs));
+  -- Three glyphs as rows, as written in Font.cirka (ink in the columns 1
+  -- to 5; `g` uses row 7 for its descender).
+  mapM_ putStrLn (glyphLines 'A');
+  mapM_ putStrLn (glyphLines 'g');
+  mapM_ putStrLn (glyphLines '?')
+}

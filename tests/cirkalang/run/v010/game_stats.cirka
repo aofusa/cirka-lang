@@ -1,0 +1,54 @@
+-- The frame statistics of `Game.Stats` (FEAT-0338, 22-games-2d.md §4.5,
+-- §7.5). Each expected line is worked out by hand from the rules that the
+-- comment at its print names: a ring of the last `n` frame times (a full
+-- ring drops the oldest), the percentiles by nearest rank on the sorted
+-- times (rank `ceil(p * n / 100)` from 1), the maximum, the frames over
+-- the budget (more than it), and the dropped steps and cut time, which
+-- stay 0 until `Game.Step` exists.
+import Game.Stats as St;
+
+fn filled(n : Int, ts : List Int) -> St.Stats { foldl (\st, t => St.addFrame t st) (St.stats n) ts }
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn summaryText(s : St.Summary) -> String {
+  match s {
+    St.MkSummary med p99 most over dropped cut => {
+      let first = "median " ++ showInt med ++ ", p99 " ++ showInt p99 ++ ", max " ++ showInt most;
+      let rest = ", dropped " ++ showInt dropped ++ ", cut " ++ showInt cut;
+      first ++ ", over " ++ showInt over ++ rest
+    };
+  }
+}
+
+fn line(label : String, budget : Int, st : St.Stats) -> String {
+  label ++ ": [" ++ numbers (St.frames st) ++ "] " ++ summaryText (St.summary budget st)
+}
+
+fn main() -> IO () do {
+  -- 5 times, sorted 100 200 300 400 500: the median is rank
+  -- ceil(50 * 5 / 100) = 3, 300; p99 rank ceil(4.95) = 5, 500; over 250:
+  -- 300, 500 and 400.
+  putStrLn (line "five" 250 (filled 10 (300 :: 100 :: 500 :: 200 :: 400 :: Nil)));
+  -- 4 times, sorted 10 20 30 40: the median is rank 2 (the lower middle),
+  -- 20; p99 rank ceil(3.96) = 4, 40; none is more than 40.
+  putStrLn (line "four" 40 (filled 4 (40 :: 10 :: 30 :: 20 :: Nil)));
+  -- The ring of 4 after 1000 1 2 3 4: 1000, the oldest, is dropped; median
+  -- rank 2 of 1 2 3 4, 2; p99 and max 4; over 2: 3 and 4.
+  putStrLn (line "dropped" 2 (filled 4 (1000 :: 1 :: 2 :: 3 :: 4 :: Nil)));
+  -- Two more (5 6) drop 1 and 2: 3 4 5 6, the oldest first; median 4.
+  putStrLn (line "wrapped" 4 (filled 4 (1000 :: 1 :: 2 :: 3 :: 4 :: 5 :: 6 :: Nil)));
+  -- The times 1 to 200 in a ring of 200: median rank 100, 100; p99 rank
+  -- ceil(99 * 200 / 100) = 198, 198; max 200; over 150: 151 to 200, 50.
+  putStrLn (summaryText (St.summary 150 (filled 200 (range 1 200))));
+  -- No times: everything is 0.
+  putStrLn (line "none" 100 (St.stats 3));
+  -- A ring of 0 holds 1 (at least 1): only the last time.
+  putStrLn (line "one" 7 (filled 0 (7 :: 8 :: Nil)))
+}

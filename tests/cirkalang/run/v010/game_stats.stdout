@@ -1,0 +1,7 @@
+five: [300 100 500 200 400] median 300, p99 500, max 500, over 3, dropped 0, cut 0
+four: [40 10 30 20] median 20, p99 40, max 40, over 0, dropped 0, cut 0
+dropped: [1 2 3 4] median 2, p99 4, max 4, over 2, dropped 0, cut 0
+wrapped: [3 4 5 6] median 4, p99 6, max 6, over 2, dropped 0, cut 0
+median 100, p99 198, max 200, over 50, dropped 0, cut 0
+none: [] median 0, p99 0, max 0, over 0, dropped 0, cut 0
+one: [8] median 8, p99 8, max 8, over 1, dropped 0, cut 0

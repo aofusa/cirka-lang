@@ -1,0 +1,177 @@
+-- Pictures written as text (22-games-2d.md §4.5, §7.1, FEAT-0338): a
+-- palette gives the colours of characters, and rows of text become a
+-- picture, one pixel a character (a character that the palette does not
+-- have is transparent). `packAtlas` packs pictures into the one picture
+-- of an atlas, on shelves, in the order given.
+module Game.Art;
+
+import Data.String as S;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- pictures from text ----
+
+-- The colours of the characters of a picture written as text.
+data Palette { private MkPalette (List (Char, I.Rgba)); }
+
+-- A palette of characters and their colours. When a character is in the
+-- list twice, its first colour is used.
+fn palette(cs : List (Char, I.Rgba)) -> Palette { MkPalette cs }
+
+-- Transparent black: the colour of a character not in the palette and of
+-- the pixels of an atlas between its pictures.
+private fn clear() -> I.Rgba { I.rgba 0 0 0 0 }
+
+private fn colourOf(cs : List (Char, I.Rgba), c : Char) -> I.Rgba {
+  match cs {
+    Nil => clear;
+    (d, col) :: rest => if (d == c) { col } else { colourOf rest c };
+  }
+}
+
+-- The picture of rows of text: row `y` is the pixels of row `y` of the
+-- picture, a character (a code point, `Data.String.chars`) a pixel, from
+-- the left. Every row is as long as the first; else an error naming the
+-- first row that is not. No rows, or empty rows, are an error too.
+fn art(p : Palette, rows : List String) -> Result String I.Picture {
+  match p {
+    MkPalette cs => match map charsOf rows {
+      Nil => Err "Game.Art.art: a picture has at least one row";
+      first :: rest => if (length first == 0) {
+        Err "Game.Art.art: row 0 is empty"
+      } else {
+        match unevenRow (length first) 1 rest {
+          Just n => Err ("Game.Art.art: row " ++ showInt n ++ " is not as long as row 0");
+          Nothing => I.pictureFrom (length first) (length rows) (wordsOf cs (first :: rest));
+        }
+      };
+    };
+  }
+}
+
+private fn charsOf(s : String) -> List Char { S.chars (S.toStr s) }
+
+-- The number of the first row whose length is not `w`.
+private fn unevenRow(w : Int, n : Int, x2 : List (List Char)) -> Maybe Int {
+  match x2 {
+    Nil => Nothing;
+    r :: rest => if (length r == w) { unevenRow w (n + 1) rest } else { Just n };
+  }
+}
+
+private fn wordsOf(cs : List (Char, I.Rgba), grid : List (List Char)) -> List Int {
+  concatMap (\r => map (\c => I.rgbaWord (colourOf cs c)) r) grid
+}
+
+-- ---- the atlas ----
+
+-- Where the next picture goes: `x` and `y` of the shelf's next place, the
+-- height of the shelf so far, and the rectangles placed, the last first.
+private data Shelf { MkShelf Int Int Int (List Sc.Rect); }
+
+-- The pictures packed into one picture `w` pixels wide, on shelves, in the
+-- order of the list (§4.5): picture `n` of the atlas is the `n`-th of the
+-- list. The first shelf starts at (0, 0). A picture goes to the right of
+-- the one before it, one pixel apart; when it does not fit within `w`, it
+-- starts a new shelf at the left edge, one pixel below the tallest
+-- picture of the shelf before. There is no gap at the edges: the atlas is
+-- as tall as the bottom of the lowest picture. The pixels between the
+-- pictures are transparent. Errors: a width below 1, no pictures, a
+-- picture wider than `w` (the first is named).
+fn packAtlas(w : Int, pics : List I.Picture) -> Result String Sc.Atlas {
+  if (w < 1) {
+    Err "Game.Art.packAtlas: the width is below 1"
+  } else {
+    match pics {
+      Nil => Err "Game.Art.packAtlas: there are no pictures";
+      _ => match tooWide w 0 pics {
+        Just n => Err (tooWideText n w);
+        Nothing => packed w pics (rectsOf (foldl (place w) (MkShelf 0 0 0 Nil) pics));
+      };
+    };
+  }
+}
+
+-- The number of the first picture wider than `w`.
+private fn tooWide(w : Int, n : Int, x2 : List I.Picture) -> Maybe Int {
+  match x2 {
+    Nil => Nothing;
+    pic :: rest => if (I.pictureWidth pic > w) { Just n } else { tooWide w (n + 1) rest };
+  }
+}
+
+private fn tooWideText(n : Int, w : Int) -> String {
+  "Game.Art.packAtlas: picture " ++ showInt n ++ " is wider than " ++ showInt w
+}
+
+-- One picture on the shelves: on this shelf if it is the shelf's first or
+-- fits within `w`, else at the left of a new shelf.
+private fn place(w : Int, s : Shelf, pic : I.Picture) -> Shelf {
+  let pw = I.pictureWidth pic;
+  let ph = I.pictureHeight pic;
+  match s {
+    MkShelf x y sh rs => if (x > 0 && x + pw > w) {
+      MkShelf (pw + 1) (y + sh + 1) ph (Sc.MkRect 0 (y + sh + 1) pw ph :: rs)
+    } else {
+      MkShelf (x + pw + 1) y (max sh ph) (Sc.MkRect x y pw ph :: rs)
+    };
+  }
+}
+
+private fn rectsOf(x0 : Shelf) -> List Sc.Rect {
+  match x0 {
+    MkShelf _ _ _ rs => reverse rs;
+  }
+}
+
+-- The atlas of the pictures at their rectangles.
+private fn packed(w : Int, pics : List I.Picture, rs : List Sc.Rect) -> Result String Sc.Atlas {
+  let h = foldl (\m, r => max m (bottomOf r)) 0 rs;
+  let items = pairs rs pics;
+  let ws = concatMap (\y => rowFrom 0 w y (filter (covers y) items)) (range 0 (h - 1));
+  I.pictureFrom w h ws >>= (\pic => Sc.atlas pic rs)
+}
+
+private fn bottomOf(x0 : Sc.Rect) -> Int {
+  match x0 {
+    Sc.MkRect _ y _ rh => y + rh;
+  }
+}
+
+private fn pairs(x1 : List Sc.Rect, x2 : List I.Picture) -> List (Sc.Rect, I.Picture) {
+  match (x1, x2) {
+    (r :: rs, pic :: more) => (r, pic) :: pairs rs more;
+    (_, _) => Nil;
+  }
+}
+
+-- Whether the rectangle has a row at `y`.
+private fn covers(y : Int, x1 : (Sc.Rect, I.Picture)) -> Bool {
+  match x1 {
+    (Sc.MkRect _ ry _ rh, _) => y >= ry && y < ry + rh;
+  }
+}
+
+-- The pixels of row `y` from `x` to `w`, with the pictures that have a row
+-- there from left to right (they are on one shelf, in the order placed).
+private fn rowFrom(x : Int, w : Int, y : Int, items : List (Sc.Rect, I.Picture)) -> List Int {
+  if (x >= w) {
+    Nil
+  } else {
+    match items {
+      Nil => 0 :: rowFrom (x + 1) w y Nil;
+      (Sc.MkRect rx ry rw _, pic) :: rest => if (x < rx) {
+        0 :: rowFrom (x + 1) w y items
+      } else {
+        append (map (\i => wordAt pic i (y - ry)) (range 0 (rw - 1))) (rowFrom (rx + rw) w y rest)
+      };
+    };
+  }
+}
+
+private fn wordAt(pic : I.Picture, x : Int, y : Int) -> Int {
+  match I.pixel pic x y {
+    Just c => I.rgbaWord c;
+    Nothing => 0;
+  }
+}

@@ -1,0 +1,28 @@
+small: 3x2
+(0, 0) 255 0 0 255
+(1, 0) 0 0 0 0
+(2, 0) 0 0 255 128
+(1, 1) 255 0 0 255
+(2, 1) 255 255 255 255
+code points: 2x2
+uneven: Game.Art.art: row 1 is not as long as row 0
+no rows: Game.Art.art: a picture has at least one row
+empty: Game.Art.art: row 0 is empty
+5 pictures in 10x11
+picture 0: (0, 0) 4x3
+picture 1: (5, 0) 3x2
+picture 2: (0, 4) 2x4
+picture 3: (3, 4) 7x1
+picture 4: (0, 9) 10x2
+(4, 0) 0 0 0 0
+(5, 0) 0 255 0 255
+(5, 2) 0 0 0 0
+(0, 3) 0 0 0 0
+(1, 7) 0 0 255 128
+(9, 4) 255 255 255 255
+(9, 5) 0 0 0 0
+(9, 10) 0 255 0 255
+Game.Art.packAtlas: the width is below 1
+Game.Art.packAtlas: there are no pictures
+Game.Art.packAtlas: picture 0 is wider than 3
+Game.Art.packAtlas: picture 3 is wider than 6

@@ -1,0 +1,177 @@
+-- Pictures from text and atlases of `Game.Art` (FEAT-0338, 22-games-2d.md
+-- §4.5, §7.1). Each expected line is worked out by hand from the rule that
+-- the comment at its print names: the colours of a palette (a character
+-- not in it is transparent, the first colour of a character wins), the
+-- errors of rows of text, and the shelves of `packAtlas` (in the order of
+-- the list, 1 pixel apart, a new shelf when a picture does not fit, no gap
+-- at the edges), its pixels and its errors.
+import Game.Art as Art;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- `r` red, `g` green, `b` blue at half alpha, `w` white, and `r` again
+-- (green), which is not used: the first colour of a character wins.
+fn colours() -> Art.Palette {
+  Art.palette
+    (('r', I.rgba 255 0 0 255)
+      :: ('g', I.rgba 0 255 0 255)
+      :: ('b', I.rgba 0 0 255 128)
+      :: ('w', I.rgba 255 255 255 255)
+      :: ('r', I.rgba 0 255 0 255)
+      :: Nil)
+}
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers (r :: g :: b :: a :: Nil);
+  }
+}
+
+fn sizeText(pic : I.Picture) -> String {
+  showInt (I.pictureWidth pic) ++ "x" ++ showInt (I.pictureHeight pic)
+}
+
+fn artLine(label : String, r : Result String I.Picture) -> String {
+  match r {
+    Ok pic => label ++ ": " ++ sizeText pic;
+    Err m => label ++ ": " ++ m;
+  }
+}
+
+fn pixelLine(r : Result String I.Picture, x : Int, y : Int) -> String {
+  let place = "(" ++ showInt x ++ ", " ++ showInt y ++ ") ";
+  match r {
+    Ok pic => place ++ showPixel (I.pixel pic x y);
+    Err m => m;
+  }
+}
+
+fn small() -> Result String I.Picture { Art.art colours ("r.b" :: ".rw" :: Nil) }
+
+fn rowsOf(n : Int, row : String) -> List String {
+  if (n <= 0) { Nil } else { row :: rowsOf (n - 1) row }
+}
+
+fn oks(x1 : List (Result String I.Picture)) -> List I.Picture {
+  match x1 {
+    Nil => Nil;
+    Ok pic :: rest => pic :: oks rest;
+    Err _ :: rest => oks rest;
+  }
+}
+
+-- Picture 0 is 4x3 red, 1 is 3x2 green, 2 is 2x4 blue, 3 is 7x1 white,
+-- 4 is 10x2 (a red row over a green row).
+fn packed() -> List I.Picture {
+  oks
+    (Art.art colours (rowsOf 3 "rrrr")
+      :: Art.art colours (rowsOf 2 "ggg")
+      :: Art.art colours (rowsOf 4 "bb")
+      :: Art.art colours ("wwwwwww" :: Nil)
+      :: Art.art colours ("rrrrrrrrrr" :: "gggggggggg" :: Nil)
+      :: Nil)
+}
+
+fn rectText(m : Maybe Sc.Rect) -> String {
+  match m {
+    Nothing => "none";
+    Just (Sc.MkRect x y w h) => {
+      let place = "(" ++ showInt x ++ ", " ++ showInt y ++ ") ";
+      place ++ showInt w ++ "x" ++ showInt h
+    };
+  }
+}
+
+fn rectLine(a : Sc.Atlas, n : Int) -> String {
+  "picture " ++ showInt n ++ ": " ++ rectText (Sc.atlasRect a n)
+}
+
+fn atlasLines(r : Result String Sc.Atlas) -> List String {
+  match r {
+    Err m => m :: Nil;
+    Ok a => {
+      let header = showInt (Sc.atlasSize a) ++ " pictures in " ++ sizeText (Sc.atlasPicture a);
+      header :: map (rectLine a) (range 0 4)
+    };
+  }
+}
+
+fn atlasPixel(r : Result String Sc.Atlas, x : Int, y : Int) -> String {
+  match r {
+    Ok a => pixelLine (Ok (Sc.atlasPicture a)) x y;
+    Err m => m;
+  }
+}
+
+fn atlasError(r : Result String Sc.Atlas) -> String {
+  match r {
+    Ok _ => "an atlas";
+    Err m => m;
+  }
+}
+
+fn main() -> IO () do {
+  -- `art` (§4.5): 3 characters a row, 2 rows.
+  putStrLn (artLine "small" small);
+  -- `r` is red.
+  putStrLn (pixelLine small 0 0);
+  -- `.` is not in the palette: transparent black.
+  putStrLn (pixelLine small 1 0);
+  -- `b` keeps its alpha of 128.
+  putStrLn (pixelLine small 2 0);
+  -- `r` again: the first colour of `r` (red), not the later green.
+  putStrLn (pixelLine small 1 1);
+  -- `w` is white.
+  putStrLn (pixelLine small 2 1);
+  -- A character is a code point: `é` (2 bytes) is one pixel, transparent.
+  putStrLn (artLine "code points" (Art.art colours ("\u{e9}r" :: "rr" :: Nil)));
+  -- Row 1 has 1 character, row 0 has 2: the first uneven row is named.
+  putStrLn (artLine "uneven" (Art.art colours ("rr" :: "r" :: "rr" :: Nil)));
+  -- No rows.
+  putStrLn (artLine "no rows" (Art.art colours Nil));
+  -- An empty first row.
+  putStrLn (artLine "empty" (Art.art colours ("" :: "" :: Nil)));
+  let a = Art.packAtlas 10 packed;
+  -- `packAtlas 10` (§4.5), the shelves in the order of the list:
+  -- picture 0 at (0, 0); the next place is 4 + 1 = 5 across.
+  -- Picture 1 fits (5 + 3 = 8 <= 10): (5, 0); next 9.
+  -- Picture 2 does not (9 + 2 = 11 > 10): a new shelf at y = 0 + 3 + 1 = 4
+  -- (the shelf's tallest is 3): (0, 4); next 3.
+  -- Picture 3 fits exactly (3 + 7 = 10): (3, 4); next 11.
+  -- Picture 4 does not: a new shelf at y = 4 + 4 + 1 = 9: (0, 9).
+  -- The atlas is 10 wide and as tall as the bottom of picture 4: 9 + 2 = 11.
+  mapM_ putStrLn (atlasLines a);
+  -- The gap after picture 0 is transparent.
+  putStrLn (atlasPixel a 4 0);
+  -- Picture 1 starts at x = 5: green.
+  putStrLn (atlasPixel a 5 0);
+  -- Below picture 1 (2 high) on the shelf of height 3: transparent.
+  putStrLn (atlasPixel a 5 2);
+  -- The gap row between the shelves: transparent.
+  putStrLn (atlasPixel a 0 3);
+  -- Picture 2: blue at half alpha.
+  putStrLn (atlasPixel a 1 7);
+  -- The last column of the atlas is picture 3's (no gap at the edge).
+  putStrLn (atlasPixel a 9 4);
+  -- Below picture 3 (1 high): transparent.
+  putStrLn (atlasPixel a 9 5);
+  -- Picture 4's second row, at the bottom of the atlas: green.
+  putStrLn (atlasPixel a 9 10);
+  -- Errors: a width below 1.
+  putStrLn (atlasError (Art.packAtlas 0 packed));
+  -- No pictures.
+  putStrLn (atlasError (Art.packAtlas 10 Nil));
+  -- Picture 0 (4 wide) is wider than 3.
+  putStrLn (atlasError (Art.packAtlas 3 packed));
+  -- Picture 3 (7 wide) is the first wider than 6.
+  putStrLn (atlasError (Art.packAtlas 6 packed))
+}
