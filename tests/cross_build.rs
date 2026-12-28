@@ -5298,7 +5298,7 @@ const SHOOTER_FORBIDDEN: [&str; 9] = [
 
 /// The modules that they may import (`Shooter.*` and `Replay.*` too); the
 /// replay app may also import `SHOOTER_APP_IMPORTS`.
-const SHOOTER_IMPORTS: [&str; 4] = ["Data.String", "Data.List", "Game.Random", "Game.Hash"];
+const SHOOTER_IMPORTS: [&str; 3] = ["Data.String", "Game.Random", "Game.Hash"];
 const SHOOTER_APP_IMPORTS: [&str; 2] = ["Std.IO", "Std.Process"];
 
 /// The source text with its comments left out: each line up to `--`
