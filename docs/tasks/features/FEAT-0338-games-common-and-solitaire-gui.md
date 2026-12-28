@@ -17,6 +17,7 @@
 
 - [ ] `lib/cirkalang/game/` を作り、`lib_roots` に足す (`fmt`・`lint`・LSP も同じ一覧)
 - [ ] `Game.Def`・`Game.Input` (マウス)・`Game.Scene`・`Game.Art`・`Game.Font` (自作の 8×8 の ASCII)・`Game.Run`・`Game.Test`・`Game.Stats` の最小
+- [ ] `Game.Run` の刻みの決め方は `PerFrame` だけ (フレームに 1 回の `update`、22 §4.4)。ソリティアの `update` は時刻にも刻みの数にも依らない
 - [ ] `apps/games-core/solitaire/gui/` (コアは変えない。`Gui.Headless` の `main` と SDL の `main`)
 - [ ] apps のハーネスで、画面なしの GUI のケースを書けるようにする (`tests/apps.rs`)
 - [ ] 画素の比較 (CPU の参照 対 GPU の読み戻し、`comparePictures`) と許しの決定 (期待は文字)
