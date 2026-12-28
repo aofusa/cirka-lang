@@ -4599,6 +4599,8 @@ fn vulkan_shader_copies_match_the_library() {
         ("sprite.frag", "gui_headless_frames.sprite.frag"),
         ("sprite.vert", "game_run.sprite.vert"),
         ("sprite.frag", "game_run.sprite.frag"),
+        ("sprite.vert", "game_fixed_run.sprite.vert"),
+        ("sprite.frag", "game_fixed_run.sprite.frag"),
         ("sprite.vert", "game_run_limit.sprite.vert"),
         ("sprite.frag", "game_run_limit.sprite.frag"),
         ("sprite.vert", "game_pixels.sprite.vert"),

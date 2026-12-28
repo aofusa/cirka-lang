@@ -1,0 +1,11 @@
+round 0: steps 0, cues []
+round 1: steps 1, cues [0:0]
+round 2: steps 1, cues []
+round 3: steps 1, cues []
+round 4: steps 1, cues []
+last: 4 steps
+the sink: 3200 samples
+samples 0 to 2399 are silent: yes
+the first sound at sample 2401
+samples 2400 to 2405: 0 159 319 511 671 831
+the hash of the sink: 61705028

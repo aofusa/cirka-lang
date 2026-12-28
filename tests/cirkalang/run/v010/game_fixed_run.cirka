@@ -1,0 +1,181 @@
+-- requires: vulkan
+-- A game paced `Fixed` on a headless window with sound (`Game.Run.
+-- runFixedWith`; FEAT-0340, 22-games-2d.md §12.2.1). The headless clock
+-- runs 60 frames a second (frame `n` at `n * 10^6 div 60` microseconds)
+-- and `Game.Step.defaultConfig` 60 steps a second: frame 0 runs no step
+-- (its elapsed time is 0), and each later frame exactly one. The game's
+-- first step cues the sound 0, the example effect of §12.2.1. The setup
+-- draws 5 frames. The sound: frame 0 renders 2400 samples (the queue is
+-- empty) and each later frame 800, since the device plays 800 at the
+-- start of frames 1 to 4. So the cue of step `g` (frame `g + 1`) starts
+-- at sample `2400 + 800 g`: the first step's at 2400, the first sound at
+-- 2401 (`t = 0` is 0). The sink holds the 3200 samples played. The hash
+-- and the samples come from a Python model of the loop and the synth
+-- outside git, not from a run. The validation layer is on.
+import Foreign;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Step as Sp;
+import Game.Synth as Sy;
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&game_fixed_run_sprite_vert_spv";
+  fn game_fixed_run_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&game_fixed_run_sprite_frag_spv";
+  fn game_fixed_run_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader(code : Ptr CUInt, size : IO CSize) -> IO Vk.Shader {
+  fmap (\n => Vk.spirv code (fromCSize n)) size
+}
+
+-- ---- the game: it counts its steps ----
+
+fn start(_seed : Int) -> Int { 0 }
+
+fn update(_i : In.Input, n : Int) -> (Int, List D.Cue) {
+  if (n == 0) { (n + 1, D.PlaySound 0 :: Nil) } else { (n + 1, Nil) }
+}
+
+fn view(n : Int) -> Sc.Scene { Sc.MkScene (Sc.draw 0 n 0 :: Nil) }
+
+fn stepper() -> D.Def Int { D.game (Sc.resolution 32 24) start update view }
+
+fn sounds() -> Sy.Bank {
+  Sy.bank (Sy.Plays (Sy.MkEffect 0 (Sy.Square 4) 84 72 48 2400 64) :: Nil)
+}
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- A white 4x4 picture, picture 0 of the atlas.
+fn atlas() -> Result String Sc.Atlas {
+  I.picture 4 4 (\_, _ => white) >>= (\pic => Sc.atlas pic (Sc.MkRect 0 0 4 4 :: Nil))
+}
+
+-- ---- what the run shows ----
+
+fn ints(ns : List Int) -> String {
+  match ns {
+    Nil => "";
+    n :: Nil => showInt n;
+    n :: rest => showInt n ++ " " ++ ints rest;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn cueText(kc : (Int, D.Cue)) -> String {
+  match kc {
+    (k, D.PlaySound c) => showInt k ++ ":" ++ showInt c;
+  }
+}
+
+fn words(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ " " ++ words rest;
+  }
+}
+
+fn frameText(m : Maybe (R.Framed Int)) -> String {
+  match m {
+    Nothing => "no frame";
+    Just fr => "cues [" ++ words (map cueText (R.framedCues fr)) ++ "]";
+  }
+}
+
+fn roundText(p : R.Paced Int) -> String {
+  match p {
+    R.MkPaced n m a => {
+      let steps = "steps " ++ showInt (Sp.advanceSteps a);
+      "round " ++ showInt n ++ ": " ++ steps ++ ", " ++ frameText m
+    };
+  }
+}
+
+-- The observer: the lines so far, the last first.
+fn note(rev : List String, p : R.Paced Int) -> List String { roundText p :: rev }
+
+fn floorOf(y : Float) -> Int {
+  let t = truncate y;
+  if (toFloat t >. y) { t - 1 } else { t }
+}
+
+-- A sample of the sink back as the synth's integer (exact: `s / 32768`).
+fn sampleOf(x : Float) -> Int { floorOf ((x *. 32768.0) +. 0.5) }
+
+fn dropInts(n : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    _ :: rest => if (n <= 0) { xs } else { dropInts (n - 1) rest };
+  }
+}
+
+fn takeInts(n : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: takeInts (n - 1) rest };
+  }
+}
+
+fn firstSound(i : Int, xs : List Int) -> Int {
+  match xs {
+    Nil => 0 - 1;
+    x :: rest => if (x /= 0) { i } else { firstSound (i + 1) rest };
+  }
+}
+
+fn soundLines(xs : List Int) -> List String {
+  ("the sink: " ++ showInt (length xs) ++ " samples")
+    :: ("samples 0 to 2399 are silent: " ++ yes (firstSound 0 (takeInts 2400 xs) < 0))
+    :: ("the first sound at sample " ++ showInt (firstSound 0 xs))
+    :: ("samples 2400 to 2405: " ++ ints (takeInts 6 (dropInts 2400 xs)))
+    :: ("the hash of the sink: " ++ showInt (Sy.hashSamples xs))
+    :: Nil
+}
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn report(sink : H.Sink, r : Result G.GuiError (Int, List String)) -> IO () {
+  match r {
+    Err e => putStrLn (errorText e);
+    Ok (n, rev) => do {
+      mapM_ putStrLn (reverse rev);
+      putStrLn ("last: " ++ showInt n ++ " steps");
+      xs <- H.sinkSamples sink;
+      mapM_ putStrLn (soundLines (map sampleOf xs))
+    };
+  }
+}
+
+fn main() -> IO () do {
+  vert <- shader spriteVertCode game_fixed_run_sprite_vert_spv_size;
+  frag <- shader spriteFragCode game_fixed_run_sprite_frag_spv_size;
+  sink <- H.newSink H.settings;
+  let wo = G.windowOptions "game_fixed_run" 32 24;
+  let b = H.sinkBackend Nil sink;
+  let o = Vk.options "game_fixed_run";
+  let su = R.withFrameLimit 5 (R.withMaxSprites 16 (R.setup b wo o vert frag));
+  match atlas {
+    Err m => putStrLn m;
+    Ok a => R.runFixedWith su a stepper Sp.defaultConfig sounds 7 Nil note >>= report sink;
+  }
+}
