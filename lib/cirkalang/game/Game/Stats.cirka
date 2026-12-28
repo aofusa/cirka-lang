@@ -8,6 +8,7 @@
 module Game.Stats;
 
 import Data.Array as A;
+import Game.Step as Step;
 
 -- ---- the ring ----
 
@@ -111,5 +112,15 @@ private fn mergeInts(xs : List Int, ys : List Int) -> List Int {
     (Nil, _) => ys;
     (_, Nil) => xs;
     (x :: xt, y :: yt) => if (y < x) { y :: mergeInts xs yt } else { x :: mergeInts xt ys };
+  }
+}
+
+-- ---- the steps (U3, FEAT-0340) ----
+
+-- The summary with the steps dropped and the time cut of a tally
+-- (`Game.Step`) in its last two fields; the others are kept.
+fn withTally(t : Step.Tally, s : Summary) -> Summary {
+  match (t, s) {
+    (Step.MkTally d c, MkSummary m p x o _ _) => MkSummary m p x o d c;
   }
 }

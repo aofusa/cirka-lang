@@ -9,6 +9,7 @@
 -- 1015568748 div 65536 = 15496.
 import Game.Hash as Hs;
 import Game.Random as Rn;
+import Game.Stats as Ss;
 import Game.Step as St;
 
 fn ints(ns : List Int) -> String {
@@ -252,7 +253,15 @@ fn main() -> IO () do {
   -- The tally of the two frames above with drops: 1 + 595 dropped,
   -- 0 + 10000000 clipped.
   let t1 = St.tallied (St.advance St.defaultConfig 0 100000) St.tally;
-  putStrLn (tallyText (St.tallied (St.advance St.defaultConfig 0 20000000) t1));
+  let t2 = St.tallied (St.advance St.defaultConfig 0 20000000) t1;
+  putStrLn (tallyText t2);
+  -- `Game.Stats.withTally`: the tally in the last two fields of a
+  -- summary, the others kept. The times 300 100 500: median rank 2, 300;
+  -- p99 and max 500; over 250: 300 and 500.
+  let ring = Ss.addFrame 500 (Ss.addFrame 100 (Ss.addFrame 300 (Ss.stats 10)));
+  match Ss.withTally t2 (Ss.summary 250 ring) {
+    Ss.MkSummary m p x o d c => putStrLn ("summary " ++ ints [m, p, x, o, d, c]);
+  };
   -- Property 1: 300 trials from seed 20261228.
   match trials 300 (MkTrials 0 0 (Rn.gen 20261228)) {
     MkTrials ok n _ => putStrLn ("property 1: " ++ showInt ok ++ " of 300, steps " ++ showInt n);

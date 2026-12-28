@@ -30,5 +30,6 @@ steps 1, carry 20, dropped 0, clipped 0
 steps 1, carry 499960, dropped 0, clipped 0
 steps 0, carry 4321, dropped 0, clipped 0
 dropped 596, clipped 10000000
+summary 300 500 500 2 596 10000000
 property 1: 300 of 300, steps 2688
 half step: 1000 of 1000, carry 499960
