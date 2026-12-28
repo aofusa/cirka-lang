@@ -101,7 +101,7 @@ SX の各チケットを必要とする時点:
 
 - **Release**: `cirkalang-v*` のタグの push で動くワークフローが、linux x86_64・windows x86_64・macos arm64・macos x86_64 の `cirka` のアーカイブ (標準ライブラリ・ランタイム・clang と lld・ライセンスを含む) と、それぞれの SHA-256 を付ける。
 - **イメージ**: GHCR に版と `latest` で置く。1 つのイメージで linux・windows・macos 向けにビルドできる。`docker buildx bake` の named context で今の Dockerfile をつなぎ、新しい `docker/Dockerfile.dist` は成果物だけを取る。
-- **ライセンス**: Microsoft の CRT・Windows SDK と Apple の SDK は、配布物にもイメージの層にも入れない。Windows は利用者が受諾したときに利用者の側で取得する (xwin)。macOS は同じ形の `libSystem.tbd` を自分で生成する。
+- **ライセンス**: Microsoft の CRT・Windows SDK と Apple の SDK は、配布物にもイメージの層にも入れない。Windows は利用者が受諾したときに利用者の側で取得する (xwin)。macOS は出どころの文書がある osxcross-open-sdk (コミットと SHA-256 で固定、APSL 2.0 の条件を守る) を同梱する。
 - **単位**:
 
   | 単位 | 内容 |
@@ -109,11 +109,13 @@ SX の各チケットを必要とする時点:
   | FEAT-0346 | 配布の設計書・ロードマップ・Phase 7 の範囲 |
   | ドライバ D1 | インストール後の配置の探し方 (道具・ランタイム・z3・xwin)、LLVM の版の確認 |
   | ドライバ D2 | Windows 向けの SDK を利用者の側で取る流れ (受諾・xwin の呼び出し・受諾がないときの停止) |
-  | ドライバ D3 | Linux から macOS へのリンク (`ld64.lld`・自作の `libSystem.tbd`・`SDKROOT`・署名) |
+  | ドライバ D3 | Linux から macOS へのリンク (Open SDK・`-isysroot`・`ld64.lld`・`SDKROOT`・署名) |
+  | D4 | Open SDK でリンクしたプログラムを本物の Mac で動かす確認 (記号・stub の突き合わせ・木のハッシュの再現) |
+  | D5 | ビルド用イメージの `MacOSX11.3.sdk` を Open SDK で置き換える (別の単位。配布の公開の条件ではない) |
   | FEAT-0347 | Release のワークフロー・アーカイブ・公開の前の検査 |
   | FEAT-0348 | イメージ (bake・`Dockerfile.dist`・試験) |
 
-  D1〜D3 はコンパイラの実装で、チケットは FEAT-0346 のレビューのあとに起票する。FEAT-0347・FEAT-0348 は D1〜D3 に依存してよい。
+  D1〜D5 のチケットは FEAT-0346 のレビューのあとに起票する。D1〜D3 はコンパイラの実装で、FEAT-0347・FEAT-0348 は D1〜D4 に依存してよい (D5 には依存しない)。
 - **公開の時期**: 配布の単位がレビューを通り、所有者が許したタグが push され、環境 `release` が承認されたときだけ公開する。それまでは何も公開しない。
 
 ### 5.4 Phase 7: セルフホストへの全面の移行 (FEAT-0349、ADR-409)
