@@ -12,7 +12,7 @@ import ChessGui.Play;
 import Data.String as S;
 
 -- The start of the arguments, or the usage.
-data Pick deriving (Eq, Show) { Pick Side Int; Usage; }
+data Pick deriving (Eq, Show) { MkPick Side Int; Usage; }
 
 fn numberOf(s : String) -> Maybe Int { S.toInt (S.toStr s) }
 
@@ -31,13 +31,13 @@ fn sideWord(w : String) -> Maybe Side {
 -- `[white|black|both] [DEPTH]`.
 fn picked(xs : List String) -> Pick {
   match xs {
-    Nil => Pick PlayWhite defaultDepth;
+    Nil => MkPick PlayWhite defaultDepth;
     a :: Nil => match sideWord a {
-      Just sd => Pick sd defaultDepth;
+      Just sd => MkPick sd defaultDepth;
       Nothing => depthOnly a;
     };
     a :: b :: Nil => match (sideWord a, numberOf b) {
-      (Just sd, Just d) => if (inRange d) { Pick sd d } else { Usage };
+      (Just sd, Just d) => if (inRange d) { MkPick sd d } else { Usage };
       _ => Usage;
     };
     _ => Usage;
@@ -49,7 +49,7 @@ fn inRange(d : Int) -> Bool { d >= 1 && d <= 4 }
 -- A single argument that is not a side: a depth, with white.
 private fn depthOnly(a : String) -> Pick {
   match numberOf a {
-    Just d => if (inRange d) { Pick PlayWhite d } else { Usage };
+    Just d => if (inRange d) { MkPick PlayWhite d } else { Usage };
     Nothing => Usage;
   }
 }
@@ -67,15 +67,15 @@ fn sideText(sd : Side) -> String {
 
 tests {
   test "no arguments: white and the default depth" do {
-    assert (picked Nil == Pick PlayWhite defaultDepth) "defaults";
+    assert (picked Nil == MkPick PlayWhite defaultDepth) "defaults";
     assertEqInt defaultDepth 3
   }
 
   test "a side, or a side and a depth of 1 to 4" do {
-    assert (picked ["black"] == Pick PlayBlack defaultDepth) "black";
-    assert (picked ["both", "1"] == Pick PlayBoth 1) "both, depth 1";
-    assert (picked ["white", "4"] == Pick PlayWhite 4) "white, depth 4";
-    assert (picked ["2"] == Pick PlayWhite 2) "a depth alone"
+    assert (picked ["black"] == MkPick PlayBlack defaultDepth) "black";
+    assert (picked ["both", "1"] == MkPick PlayBoth 1) "both, depth 1";
+    assert (picked ["white", "4"] == MkPick PlayWhite 4) "white, depth 4";
+    assert (picked ["2"] == MkPick PlayWhite 2) "a depth alone"
   }
 
   test "anything else is the usage" do {

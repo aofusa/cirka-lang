@@ -48,7 +48,7 @@ fn reference(xs : List String) -> IO Int {
   match xs {
     Nil => usageLine;
     path :: rest => match picked rest {
-      Pick sd depth => written path sd depth;
+      MkPick sd depth => written path sd depth;
       Usage => usageLine;
     };
   }

@@ -68,7 +68,7 @@ fn opened(su : R.Setup, st : Start) -> IO Int {
 -- The game of the arguments, or the usage: the exit code.
 fn started(erased env : Cap Environment, c : Pick) -> IO Int {
   match c {
-    Pick sd depth => played env (startOf sd depth);
+    MkPick sd depth => played env (startOf sd depth);
     Usage => do {
       ePutStrLn "usage: chess-sdl [white|black|both] [DEPTH] (DEPTH is 1 to 4)";
       pure 2
