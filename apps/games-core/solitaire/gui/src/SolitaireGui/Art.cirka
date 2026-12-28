@@ -1,0 +1,227 @@
+module SolitaireGui.Art;
+
+-- The pictures of the solitaire, drawn for it as rows of text
+-- (`Game.Art`), and their atlas (22-games-2d.md §12.1.1, FEAT-0338).
+-- Every pixel is opaque or wholly transparent and every tint has the
+-- alpha 255, so no pixel is blended. The rank text and the suit marks are
+-- white ink, tinted red or black by the draws. The pictures, in the order
+-- of the atlas: the 95 glyphs of `Game.Font` (0 to 94), the card's face
+-- (95), its back (96), the frame of an empty place (97), the small marks
+-- of the four suits (98 to 101), their large marks (102 to 105), the
+-- banner of a won game (106) and the table (107).
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+fn facePicture() -> Int { 95 }
+
+fn backPicture() -> Int { 96 }
+
+fn slotPicture() -> Int { 97 }
+
+-- The 7 x 7 mark of suit `s` (0 clubs, 1 diamonds, 2 hearts, 3 spades).
+fn smallSuit(s : Int) -> Int { 98 + s }
+
+-- The 13 x 13 mark of suit `s`.
+fn bigSuit(s : Int) -> Int { 102 + s }
+
+fn bannerPicture() -> Int { 106 }
+
+fn tablePicture() -> Int { 107 }
+
+-- ---- the colours ----
+
+-- The ink of the red suits (diamonds and hearts) and of the black ones.
+fn redInk() -> I.Rgba { I.rgba 200 32 32 255 }
+
+fn blackInk() -> I.Rgba { I.rgba 24 24 24 255 }
+
+-- The frame of an empty place, and the mark of an empty foundation.
+fn slotColour() -> I.Rgba { I.rgba 88 160 112 255 }
+
+-- The status line when a move is refused.
+fn reasonColour() -> I.Rgba { I.rgba 255 224 96 255 }
+
+fn tableColour() -> I.Rgba { I.rgba 16 96 56 255 }
+
+fn bannerFill() -> I.Rgba { I.rgba 24 32 80 255 }
+
+fn bannerEdge() -> I.Rgba { I.rgba 255 208 64 255 }
+
+-- `k` the card's edge, `w` its paper, `b` and `l` the two blues of the
+-- back, `g` the frame of an empty place, `#` white ink.
+fn cardColours() -> Art.Palette {
+  Art.palette
+    (('k', I.rgba 48 48 48 255)
+      :: ('w', I.rgba 248 248 240 255)
+      :: ('b', I.rgba 40 72 160 255)
+      :: ('l', I.rgba 120 160 230 255)
+      :: ('g', slotColour)
+      :: ('#', I.rgba 255 255 255 255)
+      :: Nil)
+}
+
+-- ---- the cards (32 x 44) ----
+
+-- The top and bottom rows: the corners are transparent.
+private fn edgeRow(c : String) -> String { "." ++ S.replicate 30 c ++ "." }
+
+private fn sideRow(edge : String, fill : String) -> String { edge ++ S.replicate 30 fill ++ edge }
+
+private fn isEdge(y : Int) -> Bool { y == 0 || y == 43 }
+
+-- The face: a dark edge around white paper.
+fn faceRows() -> List String {
+  map (\y => if (isEdge y) { edgeRow "k" } else { sideRow "k" "w" }) (range 0 43)
+}
+
+-- The frame of an empty place: the edge only.
+fn slotRows() -> List String {
+  map (\y => if (isEdge y) { edgeRow "g" } else { sideRow "g" "." }) (range 0 43)
+}
+
+-- The back: the edge, a white margin and a lattice of two blues, light
+-- where `x + y` or `x - y` is a multiple of 4.
+fn backRows() -> List String { map backRow (range 0 43) }
+
+private fn backRow(y : Int) -> String {
+  if (isEdge y) {
+    edgeRow "k"
+  } else if (y == 1 || y == 42) {
+    sideRow "k" "w"
+  } else {
+    "kw" ++ S.fromChars (map (\x => lattice x y) (range 2 29)) ++ "wk"
+  }
+}
+
+private fn lattice(x : Int, y : Int) -> Char {
+  if ((x + y) % 4 == 0 || (x - y + 64) % 4 == 0) { 'l' } else { 'b' }
+}
+
+-- ---- the suits ----
+
+-- The small marks, in the order of the suits.
+fn smallSuitRows() -> List (List String) {
+  [
+    ["..###..", "..###..", "#######", "#######", "##.#.##", "...#...", "..###.."],
+    ["...#...", "..###..", ".#####.", "#######", ".#####.", "..###..", "...#..."],
+    [".##.##.", "#######", "#######", ".#####.", "..###..", "...#...", "......."],
+    ["...#...", "..###..", ".#####.", "#######", "##.#.##", "...#...", "..###.."]
+  ]
+}
+
+-- The large marks, in the order of the suits.
+fn bigSuitRows() -> List (List String) {
+  [
+    [
+      ".....###.....",
+      "....#####....",
+      "....#####....",
+      "....#####....",
+      ".###..#..###.",
+      "#####.#.#####",
+      "#############",
+      "#####.#.#####",
+      ".###..#..###.",
+      "......#......",
+      ".....###.....",
+      "....#####....",
+      "............."
+    ],
+    [
+      "......#......",
+      ".....###.....",
+      "....#####....",
+      "...#######...",
+      "..#########..",
+      ".###########.",
+      "#############",
+      ".###########.",
+      "..#########..",
+      "...#######...",
+      "....#####....",
+      ".....###.....",
+      "......#......"
+    ],
+    [
+      ".............",
+      "..###...###..",
+      ".#####.#####.",
+      "#############",
+      "#############",
+      ".###########.",
+      "..#########..",
+      "...#######...",
+      "....#####....",
+      ".....###.....",
+      "......#......",
+      ".............",
+      "............."
+    ],
+    [
+      "......#......",
+      ".....###.....",
+      "....#####....",
+      "...#######...",
+      "..#########..",
+      ".###########.",
+      "#############",
+      "#############",
+      ".####.#.####.",
+      "......#......",
+      ".....###.....",
+      "....#####....",
+      "............."
+    ]
+  ]
+}
+
+-- ---- the banner and the table ----
+
+-- A gold edge one pixel wide around dark blue.
+private fn bannerAt(x : Int, y : Int) -> I.Rgba {
+  if (x == 0 || y == 0 || x == bannerWide - 1 || y == bannerHigh - 1) {
+    bannerEdge
+  } else {
+    bannerFill
+  }
+}
+
+private fn bannerWide() -> Int { 200 }
+
+private fn bannerHigh() -> Int { 24 }
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn cardPictures() -> List (Result String I.Picture) {
+  concat [
+    map (Art.art cardColours) (faceRows :: backRows :: slotRows :: Nil),
+    map (Art.art cardColours) smallSuitRows,
+    map (Art.art cardColours) bigSuitRows,
+    I.picture bannerWide bannerHigh bannerAt :: Nil,
+    I.picture 320 272 (\_, _ => tableColour) :: Nil
+  ]
+}
+
+-- The atlas of the solitaire: `Game.Art.packAtlas 320` of the glyphs and
+-- the pictures above.
+fn tableAtlas() -> Result String Sc.Atlas {
+  allOk cardPictures >>= \pics => Art.packAtlas 320 (append Font.glyphs pics)
+}

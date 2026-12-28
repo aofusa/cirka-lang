@@ -1,0 +1,616 @@
+module SolitaireGui.Table;
+
+-- The solitaire as a 2D game (22-games-2d.md §12.1.1, FEAT-0338): its
+-- state, `update` (mouse only: a press on the stock draws, a press on a
+-- face-up card drags it with the cards on it, a release drops them) and
+-- `view`. Every move goes through the core's `play`; a move that the core
+-- refuses, or a release where no move goes, puts the cards back and shows
+-- the reason on the status line. `update` depends neither on the time nor
+-- on the number of steps, and asks for no sounds.
+import Game.Def as D;
+import Game.Font as Font;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Solitaire.Cards;
+import Solitaire.Game;
+import SolitaireGui.Art;
+import SolitaireGui.Layout;
+import Vulkan.Image as I;
+
+-- ---- the state ----
+
+-- Cards being dragged: where they come from, how many, the pressed point
+-- less the corner of the card pressed, and the pointer.
+data Drag deriving (Eq, Show) { MkDrag Place Int Int Int Int Int; }
+
+-- What an update did: a move that the core made, or the reason that a
+-- move was not made.
+data Report { Made Move; Said String; }
+
+-- The session of the core, the cards being dragged, the text of the status
+-- line when a move was refused ("" when none), and the reports of the
+-- last update.
+data Table { MkTable Session (Maybe Drag) String (List Report); }
+
+-- The table of a dealt game.
+fn newTable(g : Game) -> Table { MkTable (newSession g) Nothing "" Nil }
+
+fn tableSession(x0 : Table) -> Session {
+  match x0 {
+    MkTable s _ _ _ => s;
+  }
+}
+
+fn tableDrag(x0 : Table) -> Maybe Drag {
+  match x0 {
+    MkTable _ d _ _ => d;
+  }
+}
+
+fn tableMessage(x0 : Table) -> String {
+  match x0 {
+    MkTable _ _ m _ => m;
+  }
+}
+
+-- What the last update did, in order.
+fn tableReports(x0 : Table) -> List Report {
+  match x0 {
+    MkTable _ _ _ rs => rs;
+  }
+}
+
+fn tableGame(t : Table) -> Game { currentOf (tableSession t) }
+
+private fn withDrag(d : Maybe Drag, x1 : Table) -> Table {
+  match x1 {
+    MkTable s _ m rs => MkTable s d m rs;
+  }
+}
+
+-- The table after a move that the core made, or with its reason.
+private fn played(t : Table, m : Move) -> Table {
+  match t {
+    MkTable s d _ rs => match play s m {
+      Blocked why => say t why;
+      Stepped s2 => MkTable s2 d "" (append rs (Made m :: Nil));
+    };
+  }
+}
+
+private fn say(t : Table, why : String) -> Table {
+  match t {
+    MkTable s d _ rs => MkTable s d why (append rs (Said why :: Nil));
+  }
+}
+
+-- ---- the game ----
+
+-- The game of a dealt game (the seed is not used).
+fn dealtGame(g : Game) -> D.Def Table { D.game resolution (\_ => newTable g) update view }
+
+-- The game of a seed (`Solitaire.Game.dealSeed`), drawing `draw` cards.
+fn seededGame(draw : Int) -> D.Def Table {
+  D.game resolution (\seed => newTable (dealSeed seed draw)) update view
+}
+
+fn resolution() -> Sc.Resolution { Sc.resolution tableWidth tableHeight }
+
+-- One step: the changes of the button in order, then the pointer. No cues.
+fn update(i : In.Input, t : Table) -> (Table, List D.Cue) {
+  match t {
+    MkTable s d m _ => {
+      let after = foldl edge (MkTable s d m Nil) (In.edges i);
+      let next = if (In.held i) { pointed after (In.pointer i) } else { after };
+      (next, Nil)
+    };
+  }
+}
+
+private fn edge(t : Table, e : In.Edge) -> Table {
+  match e {
+    In.Press p => match p {
+      Just (x, y) => pressAt t x y;
+      Nothing => pressOff t;
+    };
+    In.Release p => match p {
+      Just (x, y) => releaseAt t x y;
+      Nothing => releaseOff t;
+    };
+    In.Cancel => withDrag Nothing t;
+  }
+}
+
+private fn pointed(t : Table, p : Maybe (Int, Int)) -> Table {
+  match p {
+    Just (x, y) => pointAt t x y;
+    Nothing => t;
+  }
+}
+
+-- A press off the picture: the reason goes, nothing is picked.
+fn pressOff(t : Table) -> Table {
+  match t {
+    MkTable s _ _ rs => MkTable s Nothing "" rs;
+  }
+}
+
+-- A press at `(x, y)`: the reason goes; the stock draws, or the cards
+-- picked start a drag (`SolitaireGui.Layout.pick`).
+fn pressAt(t : Table, x : Int, y : Int) -> Table {
+  let cleared = pressOff t;
+  match pick (tableGame t) x y {
+    PickStock => played cleared DrawStock;
+    PickCards from n cx cy => withDrag (Just (MkDrag from n (x - cx) (y - cy) x y)) cleared;
+    PickNone => cleared;
+  }
+}
+
+-- The pointer at `(x, y)` while the button is held: the cards follow it.
+fn pointAt(t : Table, x : Int, y : Int) -> Table {
+  match tableDrag t {
+    Just (MkDrag from n dx dy _ _) => withDrag (Just (MkDrag from n dx dy x y)) t;
+    Nothing => t;
+  }
+}
+
+private fn cannotGo() -> String { "Cards cannot go there." }
+
+-- A release off the picture: the cards go back, with the reason.
+fn releaseOff(t : Table) -> Table {
+  match tableDrag t {
+    Just _ => say (withDrag Nothing t) cannotGo;
+    Nothing => t;
+  }
+}
+
+-- A release at `(x, y)`: the move from the drag's place to the place
+-- under the pixel (`SolitaireGui.Layout.dropAt`). Back to its own place,
+-- the cards go back without a word.
+fn releaseAt(t : Table, x : Int, y : Int) -> Table {
+  match tableDrag t {
+    Nothing => t;
+    Just (MkDrag from n _ _ _ _) => {
+      let back = withDrag Nothing t;
+      match dropAt x y {
+        Nothing => say back cannotGo;
+        Just to => if (to == from) {
+          back
+        } else {
+          match moveFor from n to {
+            Ok m => played back m;
+            Err why => say back why;
+          }
+        };
+      }
+    };
+  }
+}
+
+-- The core's move of `n` cards from one place to another, or why there is
+-- none. Any foundation stands for "to a foundation": the core puts a card
+-- on the foundation of its suit.
+fn moveFor(from : Place, n : Int, to : Place) -> Result String Move {
+  match (from, to) {
+    (Waste, Tableau c) => Ok (WasteToTableau c);
+    (Waste, Foundation _) => Ok WasteToFoundation;
+    (Tableau a, Tableau b) => Ok (TableauToTableau a b n);
+    (Tableau a, Foundation _) => if (n == 1) {
+      Ok (TableauToFoundation a)
+    } else {
+      Err "Only one card goes there."
+    };
+    (Foundation s, Tableau c) => Ok (FoundationToTableau s c);
+    (_, _) => Err cannotGo;
+  }
+}
+
+-- A move as the text game writes it, the piles from 1: `draw`, `wf`,
+-- `wt N`, `tf N`, `tt A B K`, `ft S N`.
+fn moveName(m : Move) -> String {
+  match m {
+    DrawStock => "draw";
+    WasteToFoundation => "wf";
+    WasteToTableau c => "wt " ++ showInt (c + 1);
+    TableauToFoundation c => "tf " ++ showInt (c + 1);
+    TableauToTableau a b n => "tt " ++ spaced [a + 1, b + 1, n];
+    FoundationToTableau s c => "ft " ++ suitName s ++ " " ++ showInt (c + 1);
+  }
+}
+
+-- Numbers with a space between them.
+private fn spaced(ns : List Int) -> String {
+  match ns {
+    Nil => "";
+    n :: Nil => showInt n;
+    n :: rest => showInt n ++ " " ++ spaced rest;
+  }
+}
+
+-- ---- the view ----
+
+-- The table (§12.1.1), in this order: the table's picture, the stock, the
+-- waste, the foundations, the piles, the status line, the banner of a won
+-- game, and the cards being dragged on top. The dragged cards are not
+-- drawn at their place.
+fn view(t : Table) -> Sc.Scene {
+  let g = tableGame t;
+  let d = tableDrag t;
+  Sc.MkScene
+    (concat [
+      Sc.draw tablePicture 0 0 :: Nil,
+      stockDraws g,
+      wasteDraws g d,
+      concatMap (foundationDraws g d) (range 0 3),
+      concatMap (pileDraws g d) (range 0 6),
+      statusDraws t,
+      winDraws (tableSession t),
+      dragDraws g d
+    ])
+}
+
+-- The rank as text: `A`, `2` to `10`, `J`, `Q`, `K`.
+fn rankText(card : Int) -> String {
+  let r = rankOf card;
+  if (r == 1) {
+    "A"
+  } else if (r == 11) {
+    "J"
+  } else if (r == 12) {
+    "Q"
+  } else if (r == 13) {
+    "K"
+  } else {
+    showInt r
+  }
+}
+
+fn inkOf(card : Int) -> I.Rgba { if (isRed card) { redInk } else { blackInk } }
+
+-- A face-up card at `(x, y)`: its face, its rank at `(x + 1, y + 2)`, its
+-- small mark at `(x + 24, y + 2)` and its large mark at `(x + 9, y + 20)`,
+-- the text and the marks in the card's ink.
+fn faceDraws(card : Int, x : Int, y : Int) -> List Sc.Draw {
+  let ink = inkOf card;
+  let rank = map (Sc.tinted ink) (Font.text glyphFirst (x + 1) (y + 2) (rankText card));
+  let small = Sc.tinted ink (Sc.draw (smallSuit (suitOf card)) (x + 24) (y + 2));
+  let large = Sc.tinted ink (Sc.draw (bigSuit (suitOf card)) (x + 9) (y + 20));
+  Sc.draw facePicture x y :: append rank (small :: large :: Nil)
+}
+
+fn laidDraws(l : Laid) -> List Sc.Draw {
+  match l {
+    MkLaid card up x y => if (up) { faceDraws card x y } else { Sc.draw backPicture x y :: Nil };
+  }
+}
+
+-- The back of the stock's cards, or the frame when it is empty.
+fn stockDraws(g : Game) -> List Sc.Draw {
+  match stockOf g {
+    Nil => Sc.draw slotPicture stockX topY :: Nil;
+    _ => Sc.draw backPicture stockX topY :: Nil;
+  }
+}
+
+-- Whether the drag takes cards from the place.
+private fn liftsFrom(d : Maybe Drag, p : Place) -> Bool {
+  match d {
+    Just (MkDrag from _ _ _ _ _) => from == p;
+    Nothing => False;
+  }
+}
+
+-- The waste cards shown, but the top one while it is dragged.
+fn wasteDraws(g : Game, d : Maybe Drag) -> List Sc.Draw {
+  let laid = laidWaste g;
+  let shown = if (liftsFrom d Waste) { firstLaid (length laid - 1) laid } else { laid };
+  concatMap laidDraws shown
+}
+
+private fn firstLaid(n : Int, xs : List Laid) -> List Laid {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      x :: rest => x :: firstLaid (n - 1) rest;
+    }
+  }
+}
+
+-- The top card of foundation `s` (the one under it while it is dragged),
+-- or the frame and the suit's large mark in the frame's colour.
+fn foundationDraws(g : Game, d : Maybe Drag, s : Int) -> List Sc.Draw {
+  let h = nthOr (foundationsOf g) s;
+  let top = if (liftsFrom d (Foundation s)) { h - 1 } else { h };
+  let x = foundationX s;
+  if (top >= 1) {
+    faceDraws (mkCard s top) x topY
+  } else {
+    let mark = Sc.tinted slotColour (Sc.draw (bigSuit s) (x + 9) (topY + 20));
+    Sc.draw slotPicture x topY :: mark :: Nil
+  }
+}
+
+-- The cards of pile `c` from the bottom, without those dragged, or the
+-- frame when none is left.
+fn pileDraws(g : Game, d : Maybe Drag, c : Int) -> List Sc.Draw {
+  let laid = laidPile c (pileAt (tableauOf g) c);
+  let lifted = match d {
+    Just (MkDrag from n _ _ _ _) => if (from == Tableau c) { n } else { 0 };
+    Nothing => 0;
+  };
+  match firstLaid (length laid - lifted) laid {
+    Nil => Sc.draw slotPicture (columnX c) pileY :: Nil;
+    shown => concatMap laidDraws shown;
+  }
+}
+
+-- The reason of a refused move in its colour, else the number of moves.
+fn statusDraws(t : Table) -> List Sc.Draw {
+  let why = tableMessage t;
+  if (why == "") {
+    Font.text glyphFirst statusX statusY ("Moves: " ++ showInt (movesMade (tableSession t)))
+  } else {
+    map (Sc.tinted reasonColour) (Font.text glyphFirst statusX statusY why)
+  }
+}
+
+-- The text of a won game.
+fn winText(s : Session) -> String { "You won in " ++ showInt (movesMade s) ++ " moves!" }
+
+-- The banner at (60, 124) and the text centred on x = 160 at y = 132,
+-- when the game is won.
+fn winDraws(s : Session) -> List Sc.Draw {
+  if (won (currentOf s)) {
+    let text = winText s;
+    let x = 160 - 4 * strLength text;
+    Sc.draw bannerPicture bannerX bannerY :: Font.text glyphFirst x 132 text
+  } else {
+    Nil
+  }
+}
+
+-- The cards dragged, from the one pressed: its corner at the pointer less
+-- the offset, each card on it 10 pixels lower.
+fn dragDraws(g : Game, d : Maybe Drag) -> List Sc.Draw {
+  match d {
+    Nothing => Nil;
+    Just (MkDrag from n dx dy px py) => dragged (px - dx) (py - dy) 0 (liftedCards g from n);
+  }
+}
+
+private fn dragged(x : Int, y : Int, k : Int, cards : List Int) -> List Sc.Draw {
+  match cards {
+    Nil => Nil;
+    c :: rest => append (faceDraws c x (y + upStep * k)) (dragged x y (k + 1) rest);
+  }
+}
+
+-- The cards that a drag lifts, from the one pressed up.
+fn liftedCards(g : Game, from : Place, n : Int) -> List Int {
+  match from {
+    Waste => takeN 1 (wasteOf g);
+    Foundation s => mkCard s (nthOr (foundationsOf g) s) :: Nil;
+    Tableau c => reverse (takeN n (upOf (pileAt (tableauOf g) c)));
+    Stock => Nil;
+  }
+}
+
+tests {
+  -- The sorted deck dealt (`Solitaire.Game.dealDeck`): pile `c` holds the
+  -- cards `c (c + 1) / 2` to `c (c + 1) / 2 + c`, the last face up; the
+  -- stock is the cards 28 to 51, 28 on top. Every expected draw below is
+  -- worked out from the numbers of 22-games-2d.md §12.1.1.
+  fn dealt(draw : Int) -> Table { newTable (dealDeck sortedDeck draw) }
+
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn inked(c : I.Rgba, n : Int, x : Int, y : Int) -> Sc.Draw { Sc.tinted c (Sc.draw n x y) }
+
+  fn black(n : Int, x : Int, y : Int) -> Sc.Draw { inked (I.rgba 24 24 24 255) n x y }
+
+  fn red(n : Int, x : Int, y : Int) -> Sc.Draw { inked (I.rgba 200 32 32 255) n x y }
+
+  fn framed(n : Int, x : Int, y : Int) -> Sc.Draw { inked (I.rgba 88 160 112 255) n x y }
+
+  -- White glyphs `ns` from `x` by 8 at `y`.
+  fn glyphRow(x : Int, y : Int, ns : List Int) -> List Sc.Draw {
+    match ns {
+      Nil => Nil;
+      n :: rest => pic n x y :: glyphRow (x + 8) y rest;
+    }
+  }
+
+  fn drawsOf(t : Table) -> List Sc.Draw { Sc.sceneDraws (view t) }
+
+  fn pictureOf(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw n _ _ _ _ _ => n;
+    }
+  }
+
+  fn count(n : Int, ds : List Sc.Draw) -> Int { length (filter (\d => pictureOf d == n) ds) }
+
+  fn firstDraws(n : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    if (n <= 0) {
+      Nil
+    } else {
+      match ds {
+        Nil => Nil;
+        d :: rest => d :: firstDraws (n - 1) rest;
+      }
+    }
+  }
+
+  fn lastDraws(n : Int, ds : List Sc.Draw) -> List Sc.Draw { reverse (firstDraws n (reverse ds)) }
+
+  fn withoutReports(t : Table) -> Table {
+    match t {
+      MkTable s d m _ => MkTable s d m Nil;
+    }
+  }
+
+  fn reportText(r : Report) -> String {
+    match r {
+      Made m => "move " ++ moveName m;
+      Said why => "refused " ++ why;
+    }
+  }
+
+  fn reportsText(t : Table) -> List String { map reportText (tableReports t) }
+
+  fn copies(n : Int, g : Game) -> List Game { if (n <= 0) { Nil } else { g :: copies (n - 1) g } }
+
+  fn emptyPiles(n : Int) -> List Pile {
+    if (n <= 0) { Nil } else { emptyPile :: emptyPiles (n - 1) }
+  }
+
+  test "the deal: pile 3 is three backs and the ten of clubs" {
+    -- x = 12 + 44 * 3 = 144; the backs at 60, 64, 68; the face at 72;
+    -- `1` and `0` (glyphs 17 and 16) at (145, 74) and (153, 74); the
+    -- small mark at (168, 74), the large one at (153, 92).
+    assert (pileDraws (tableGame (dealt 1)) Nothing 3 == [
+      pic 96 144 60,
+      pic 96 144 64,
+      pic 96 144 68,
+      pic 95 144 72,
+      black 17 145 74,
+      black 16 153 74,
+      black 98 168 74,
+      black 102 153 92
+    ]) "pile 3"
+  }
+
+  test "the deal: the tops of piles 0 and 6" do {
+    -- Pile 0: the ace of clubs (`A` is glyph 33) at (12, 60). Pile 6: six
+    -- backs from (276, 60) by 4, then the two of hearts (card 27, glyph
+    -- 18, red, the marks 100 and 104) at (276, 84).
+    assert (pileDraws (tableGame (dealt 1)) Nothing 0 == [
+      pic 95 12 60,
+      black 33 13 62,
+      black 98 36 62,
+      black 102 21 80
+    ]) "pile 0";
+    assert (pileDraws (tableGame (dealt 1)) Nothing 6 == [
+      pic 96 276 60,
+      pic 96 276 64,
+      pic 96 276 68,
+      pic 96 276 72,
+      pic 96 276 76,
+      pic 96 276 80,
+      pic 95 276 84,
+      red 18 277 86,
+      red 100 300 86,
+      red 104 285 104
+    ]) "pile 6"
+  }
+
+  test "the deal: the order of the scene" do {
+    -- The table, the stock's back, no waste, four empty foundations (a
+    -- frame and a mark each), 21 backs and 7 faces (4 draws each, one more
+    -- for the 10), then `Moves: 0` (8 glyphs); no banner, no drag.
+    let ds = drawsOf (dealt 1);
+    assertEqInt (length ds) 68;
+    assert (firstDraws 3 ds == [pic 107 0 0, pic 96 12 8, pic 97 144 8]) "the first draws";
+    assertEqInt (count 96 ds) 22;
+    assertEqInt (count 95 ds) 7;
+    assertEqInt (count 106 ds) 0;
+    assert (lastDraws 1 ds == [pic 16 60 256]) "the status line last"
+  }
+
+  test "the deal: empty foundations and the status line" do {
+    let g = tableGame (dealt 1);
+    assert (foundationDraws g Nothing 0 == [pic 97 144 8, framed 102 153 28]) "clubs";
+    assert (foundationDraws g Nothing 3 == [pic 97 276 8, framed 105 285 28]) "spades";
+    -- `Moves: 0`: M o v e s : (space) 0 are the glyphs 45 79 86 69 83 26 0 16.
+    assert (statusDraws (dealt 1) == glyphRow 4 256 [45, 79, 86, 69, 83, 26, 0, 16]) "Moves: 0"
+  }
+
+  test "the stock, a waste of three and a foundation" do {
+    -- Draw 3 turns the cards 28, 29, 30 (3H, 4H, 5H: glyphs 19, 20, 21)
+    -- over; shown from the deepest at x = 56, 68 and 80.
+    let t1 = pressAt (dealt 3) 20 30;
+    assert (wasteDraws (tableGame t1) Nothing == [
+      pic 95 56 8,
+      red 19 57 10,
+      red 100 80 10,
+      red 104 65 28,
+      pic 95 68 8,
+      red 20 69 10,
+      red 100 92 10,
+      red 104 77 28,
+      pic 95 80 8,
+      red 21 81 10,
+      red 100 104 10,
+      red 104 89 28
+    ]) "the waste";
+    assert (stockDraws (tableGame t1) == [pic 96 12 8]) "the stock";
+    -- The ace of clubs then goes to its foundation at (144, 8), and pile 0
+    -- shows its frame.
+    let t2 = releaseAt (pressAt t1 20 70) 150 30;
+    assert (foundationDraws (tableGame t2) Nothing 0 == [
+      pic 95 144 8,
+      black 33 145 10,
+      black 98 168 10,
+      black 102 153 28
+    ]) "the ace on its foundation";
+    assert (pileDraws (tableGame t2) Nothing 0 == [pic 97 12 60]) "an empty pile"
+  }
+
+  test "a drag in progress: the card at the pointer, drawn last" do {
+    -- A press at (150, 80) on the ten of clubs at (144, 72): the offset is
+    -- (6, 8). With the pointer at (200, 150) its corner is (194, 142).
+    let t = pointAt (pressAt (dealt 1) 150 80) 200 150;
+    assert (lastDraws 5 (drawsOf t) == [
+      pic 95 194 142,
+      black 17 195 144,
+      black 16 203 144,
+      black 98 218 144,
+      black 102 203 162
+    ]) "the dragged card";
+    let backs = [pic 96 144 60, pic 96 144 64, pic 96 144 68];
+    assert (pileDraws (tableGame t) (tableDrag t) 3 == backs) "the pile without it"
+  }
+
+  test "a dragged stack: ten pixels a card" {
+    -- The ace of clubs (card 0) with the ace of diamonds (card 13) on it.
+    assert (dragged 10 20 0 [0, 13] == [
+      pic 95 10 20,
+      black 33 11 22,
+      black 98 34 22,
+      black 102 19 40,
+      pic 95 10 30,
+      red 33 11 32,
+      red 99 34 32,
+      red 103 19 50
+    ]) "two cards"
+  }
+
+  test "moves go through the core, and refusals say why" do {
+    -- The ace of clubs (pile 0) to a foundation.
+    let t1 = releaseAt (pressAt (dealt 1) 20 70) 150 30;
+    assert (reportsText t1 == ["move tf 1"]) "tf 1";
+    -- The three of clubs (pile 1, at (56, 64)) onto the ten (pile 3).
+    let t2 = releaseAt (pressAt (withoutReports t1) 70 80) 150 150;
+    assert (reportsText t2 == ["refused Those cards do not fit on that pile."]) "refused";
+    assertEq (tableMessage t2) "Those cards do not fit on that pile.";
+    -- A release on empty space, and one back on its own pile.
+    let t3 = releaseAt (pressAt (withoutReports t2) 70 80) 128 30;
+    assert (reportsText t3 == ["refused Cards cannot go there."]) "empty space";
+    let t4 = releaseAt (pressAt (withoutReports t3) 70 80) 70 200;
+    assertEqInt (length (tableReports t4)) 0;
+    assertEq (tableMessage t4) ""
+  }
+
+  test "the win display: the banner and the text, drawn last" do {
+    -- Every card on the foundations after 76 moves. `You won in 76 moves!`
+    -- is 20 glyphs: x = 160 - 4 * 20 = 80, then by 8, at y = 132.
+    let g = MkGame Nil Nil [13, 13, 13, 13] (emptyPiles 7) 1;
+    let s = MkSession g (copies 76 g);
+    let text = [57, 79, 85, 0, 87, 79, 78, 0, 73, 78, 0, 23, 22, 0, 77, 79, 86, 69, 83, 1];
+    let want = pic 106 60 124 :: glyphRow 80 132 text;
+    assert (winDraws s == want) "the banner";
+    assert (lastDraws 21 (drawsOf (MkTable s Nothing "" Nil)) == want) "drawn last"
+  }
+}

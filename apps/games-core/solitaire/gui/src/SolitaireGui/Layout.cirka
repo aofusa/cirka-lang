@@ -1,0 +1,252 @@
+module SolitaireGui.Layout;
+
+-- Where the cards of the solitaire are on its 320 x 272 logical pixels,
+-- and which place a pixel picks or drops on (22-games-2d.md §12.1.1,
+-- FEAT-0338). A card is 32 x 44; column `c` (0 to 6) starts at
+-- `12 + 44 c`. The stock is at column 0, the waste from column 1 and the
+-- foundations at the columns 3 to 6 of the top row (`y = 8`); the tableau
+-- piles start at `y = 60`, a face-down card 4 pixels below the one under
+-- it and a face-up card 10 pixels below.
+import Solitaire.Cards;
+import Solitaire.Game;
+
+-- ---- the numbers ----
+
+fn tableWidth() -> Int { 320 }
+
+fn tableHeight() -> Int { 272 }
+
+fn cardWidth() -> Int { 32 }
+
+fn cardHeight() -> Int { 44 }
+
+-- The left edge of column `c`.
+fn columnX(c : Int) -> Int { 12 + 44 * c }
+
+-- The top of the stock, the waste and the foundations.
+fn topY() -> Int { 8 }
+
+-- The top of the tableau piles.
+fn pileY() -> Int { 60 }
+
+-- How far a card is below the one under it in a pile: face down, face up.
+fn downStep() -> Int { 4 }
+
+fn upStep() -> Int { 10 }
+
+-- How far a waste card shown is right of the one under it (draw 3).
+fn wasteStep() -> Int { 12 }
+
+fn stockX() -> Int { columnX 0 }
+
+fn wasteX() -> Int { columnX 1 }
+
+-- The foundation of suit `s` (0 clubs, 1 diamonds, 2 hearts, 3 spades).
+fn foundationX(s : Int) -> Int { columnX (3 + s) }
+
+-- The status line, and the banner of a won game (200 x 24).
+fn statusX() -> Int { 4 }
+
+fn statusY() -> Int { 256 }
+
+fn bannerX() -> Int { 60 }
+
+fn bannerY() -> Int { 124 }
+
+fn bannerWidth() -> Int { 200 }
+
+fn bannerHeight() -> Int { 24 }
+
+-- ---- the cards where they are drawn ----
+
+-- A place of the table.
+data Place deriving (Eq, Show) { Stock; Waste; Foundation Int; Tableau Int; }
+
+-- A card where it is drawn: the card, whether it is face up, and the
+-- logical pixel of its top left corner.
+data Laid deriving (Eq, Show) { MkLaid Int Bool Int Int; }
+
+-- The top of card `j` (from 0 at the bottom) of a pile with `d` face-down
+-- cards.
+fn cardY(d : Int, j : Int) -> Int {
+  if (j < d) { pileY + downStep * j } else { pileY + downStep * d + upStep * (j - d) }
+}
+
+-- The cards of pile `c`, from the bottom: its face-down cards (the last to
+-- be turned over first), then its face-up cards.
+fn laidPile(c : Int, p : Pile) -> List Laid {
+  let cards = append (reverse (downOf p)) (reverse (upOf p));
+  laidCards (columnX c) (length (downOf p)) 0 cards
+}
+
+private fn laidCards(x : Int, d : Int, j : Int, cs : List Int) -> List Laid {
+  match cs {
+    Nil => Nil;
+    c :: rest => MkLaid c (j >= d) x (cardY d j) :: laidCards x d (j + 1) rest;
+  }
+}
+
+-- How many waste cards are shown: the top one when the game draws one
+-- card at a time, else up to three.
+fn wasteShown(g : Game) -> Int {
+  let n = length (wasteOf g);
+  if (drawOf g == 3) { min 3 n } else { min 1 n }
+}
+
+-- The waste cards shown, from the deepest: card `k` at `56 + 12 k`. The
+-- last is the top card.
+fn laidWaste(g : Game) -> List Laid { laidFan 0 (reverse (takeN (wasteShown g) (wasteOf g))) }
+
+private fn laidFan(k : Int, cs : List Int) -> List Laid {
+  match cs {
+    Nil => Nil;
+    c :: rest => MkLaid c True (wasteX + wasteStep * k) topY :: laidFan (k + 1) rest;
+  }
+}
+
+-- The left edge of the waste's top card.
+fn wasteTopX(g : Game) -> Int { wasteX + wasteStep * (wasteShown g - 1) }
+
+-- ---- what a pixel picks and where it drops ----
+
+-- `l <= x < l + w` and `t <= y < t + h`.
+fn inRect(x : Int, y : Int, l : Int, t : Int, w : Int, h : Int) -> Bool {
+  x >= l && x < l + w && y >= t && y < t + h
+}
+
+-- Whether `(x, y)` is on a card whose top left corner is `(l, t)`.
+fn onCard(x : Int, y : Int, l : Int, t : Int) -> Bool { inRect x y l t cardWidth cardHeight }
+
+-- What a press picks: the stock (a draw), cards to drag (where from, how
+-- many, and the top left corner of the card pressed), or nothing.
+data Pick deriving (Eq, Show) { PickStock; PickCards Place Int Int Int; PickNone; }
+
+-- The place of a press at `(x, y)` (§12.1.1): the stock; the waste's top
+-- card; the top card of a foundation that has one; or in a pile, the top
+-- card of those whose rectangle holds the pixel, if it is face up, with
+-- the cards on it.
+fn pick(g : Game, x : Int, y : Int) -> Pick {
+  if (onCard x y stockX topY) {
+    PickStock
+  } else if (length (wasteOf g) > 0 && onCard x y (wasteTopX g) topY) {
+    PickCards Waste 1 (wasteTopX g) topY
+  } else {
+    match foundationAt x y {
+      Just s => if (nthOr (foundationsOf g) s > 0) {
+        PickCards (Foundation s) 1 (foundationX s) topY
+      } else {
+        PickNone
+      };
+      Nothing => pickInPile g x y;
+    }
+  }
+}
+
+private fn pickInPile(g : Game, x : Int, y : Int) -> Pick {
+  match columnAt x {
+    Nothing => PickNone;
+    Just c => {
+      let laid = laidPile c (pileAt (tableauOf g) c);
+      match topmostAt x y 0 laid Nothing {
+        Nothing => PickNone;
+        Just (j, MkLaid _ up lx ly) => if (up) {
+          PickCards (Tableau c) (length laid - j) lx ly
+        } else {
+          PickNone
+        };
+      }
+    };
+  }
+}
+
+-- The last card of the list (the topmost) on the pixel, with its index.
+private fn topmostAt(
+  x : Int,
+  y : Int,
+  j : Int,
+  laid : List Laid,
+  found : Maybe (Int, Laid)
+) -> Maybe (Int, Laid) {
+  match laid {
+    Nil => found;
+    l :: rest => match l {
+      MkLaid _ _ lx ly => if (onCard x y lx ly) {
+        topmostAt x y (j + 1) rest (Just (j, l))
+      } else {
+        topmostAt x y (j + 1) rest found
+      };
+    };
+  }
+}
+
+-- The column whose cards span `x`.
+fn columnAt(x : Int) -> Maybe Int {
+  firstOf (\c => x >= columnX c && x < columnX c + cardWidth) 0 6
+}
+
+-- The foundation whose card rectangle holds `(x, y)`.
+fn foundationAt(x : Int, y : Int) -> Maybe Int {
+  firstOf (\s => onCard x y (foundationX s) topY) 0 3
+}
+
+private fn firstOf(p : Int -> Bool, i : Int, last : Int) -> Maybe Int {
+  if (i > last) { Nothing } else if (p i) { Just i } else { firstOf p (i + 1) last }
+}
+
+-- Where a release at `(x, y)` drops (§12.1.1): the stock's rectangle, the
+-- waste's (56 x 44 from (56, 8)), a foundation's, or a pile's column from
+-- `y = 60` to the status line.
+fn dropAt(x : Int, y : Int) -> Maybe Place {
+  if (onCard x y stockX topY) {
+    Just Stock
+  } else if (inRect x y wasteX topY (cardWidth + 2 * wasteStep) cardHeight) {
+    Just Waste
+  } else {
+    match foundationAt x y {
+      Just s => Just (Foundation s);
+      Nothing => if (y >= pileY && y < statusY) { fmap Tableau (columnAt x) } else { Nothing };
+    }
+  }
+}
+
+tests {
+  fn dealt() -> Game { dealDeck sortedDeck 1 }
+
+  test "the piles of a deal are laid from the bottom" do {
+    let p3 = laidPile 3 (pileAt (tableauOf dealt) 3);
+    assert (p3 == [
+      MkLaid 6 False 144 60,
+      MkLaid 7 False 144 64,
+      MkLaid 8 False 144 68,
+      MkLaid 9 True 144 72
+    ]) "pile 3";
+    assert (laidPile 0 (pileAt (tableauOf dealt) 0) == [MkLaid 0 True 12 60]) "pile 0"
+  }
+
+  test "the longest pile ends above the status line" do {
+    assertEqInt (cardY 6 18) 204;
+    assert (cardY 6 18 + cardHeight <= statusY) "fits"
+  }
+
+  test "a press picks the top card on the pixel, face up only" do {
+    assert (pick dealt 150 80 == PickCards (Tableau 3) 1 144 72) "the face-up card";
+    assert (pick dealt 150 61 == PickNone) "a face-down card";
+    assert (pick dealt 150 115 == PickCards (Tableau 3) 1 144 72) "its last row";
+    assert (pick dealt 150 116 == PickNone) "below the pile";
+    assert (pick dealt 20 30 == PickStock) "the stock";
+    assert (pick dealt 70 30 == PickNone) "an empty waste";
+    assert (pick dealt 150 30 == PickNone) "an empty foundation"
+  }
+
+  test "a release drops on the place under the pixel" do {
+    assert (dropAt 144 60 == Just (Tableau 3)) "a pile's top left";
+    assert (dropAt 175 255 == Just (Tableau 3)) "a pile's last pixel";
+    assert (dropAt 176 100 == Nothing) "between columns";
+    assert (dropAt 144 256 == Nothing) "the status line";
+    assert (dropAt 144 51 == Just (Foundation 0)) "a foundation";
+    assert (dropAt 144 52 == Nothing) "below the foundations";
+    assert (dropAt 111 30 == Just Waste) "the waste's last column";
+    assert (dropAt 112 30 == Nothing) "right of the waste";
+    assert (dropAt 12 8 == Just Stock) "the stock"
+  }
+}
