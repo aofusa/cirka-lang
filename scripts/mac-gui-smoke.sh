@@ -18,7 +18,9 @@
 #   NAME...   the samples to run, of gui_triangle, gui_input_echo and
 #             gui_audio_tone, or the solitaire's programs solitaire_sdl,
 #             solitaire_reference and solitaire_play (FEAT-0338, below: built
-#             and run only when named). Without any: gui_triangle, then
+#             and run only when named), or the chess's programs chess_sdl,
+#             chess_reference and chess_play (FEAT-0339, the same way).
+#             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
 #             when named
@@ -87,6 +89,14 @@
 #   its window is closed by a person: time limit 300 s; it passes when the
 #   exit code is 0. CIRKA_GAME_FRAMES and CIRKA_GAME_PNG are unset for every
 #   other run, too
+# - chess_sdl, chess_reference, chess_play (only when named; FEAT-0339,
+#   22-games-2d.md sections 10 and 12.1.2): the same three for the chess
+#   (apps/games-core/chess/gui/sdl and gui/headless), with the same frames,
+#   time limits and rules. chess_sdl is the window with its default start
+#   (white below, depth 3: nothing moves while nobody plays, so its last
+#   frame is the first position), chess_reference is the headless app's
+#   `reference PATH` of the same start; naming chess_sdl also runs
+#   chess_reference
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -100,11 +110,11 @@
 # runtime does not see).
 #
 # Writes <WORK>/results/<name>.build.out, .build.err, .stdout, .stderr and
-# .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png and
-# solitaire_reference.png, <WORK>/results/vulkan.txt (the Vulkan way, as the
+# .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png,
+# solitaire_reference.png, chess_sdl.png and chess_reference.png, <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
-# built B of 3; N run: P passed, F failed (results in DIR)` (the solitaire's
+# built B of 3; N run: P passed, F failed (results in DIR)` (the games'
 # programs are not counted in the 3 builds); the exit status
 # is 1 when a build or a run failed, 2 for a wrong use or a missing tool,
 # else 0.
@@ -139,10 +149,13 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # built with the samples' flags and run only when named, like gui_input_echo.
 # solitaire_sdl and solitaire_play are the windowed app (gui/sdl) under two
 # names, solitaire_reference is the headless app (gui/headless). They are not
-# counted in the "of 3" of the last line.
-games="solitaire_sdl solitaire_reference solitaire_play"
+# counted in the "of 3" of the last line. The chess (FEAT-0339) is the same
+# three under its own names.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
+chess_dir=apps/games-core/chess/gui/sdl
+chess_ref_dir=apps/games-core/chess/gui/headless
 # The frames of the unattended windowed run.
 game_frames=180
 if [ "$#" = 0 ]; then
@@ -164,9 +177,17 @@ else
             esac
             ;;
     esac
+    case "$to_run " in
+        *" chess_sdl "*)
+            case "$to_run " in
+                *" chess_reference "*) ;;
+                *) to_run="$to_run chess_reference" ;;
+            esac
+            ;;
+    esac
 fi
 
-# is_game NAME: whether NAME is one of the solitaire's programs.
+# is_game NAME: whether NAME is one of the games' programs.
 is_game() {
     case " $games " in
         *" $1 "*) return 0 ;;
@@ -390,6 +411,8 @@ build_sample() {
     case $bs_name in
         solitaire_sdl | solitaire_play) bs_src=$root/$game_dir ;;
         solitaire_reference) bs_src=$root/$ref_dir ;;
+        chess_sdl | chess_play) bs_src=$root/$chess_dir ;;
+        chess_reference) bs_src=$root/$chess_ref_dir ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -420,9 +443,10 @@ build_sample() {
 }
 
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
-# limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl
-# and solitaire_reference). Only solitaire_sdl gets CIRKA_GAME_FRAMES and
-# CIRKA_GAME_PNG; the others have them unset.
+# limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
+# solitaire_reference, chess_sdl and chess_reference). Only solitaire_sdl and
+# chess_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG; the others have them
+# unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -433,13 +457,14 @@ run_sample() {
     ran=$((ran + 1))
     (
         cd "$rs_dir" || exit 1
-        if [ "$rs_name" = solitaire_sdl ]; then
-            CIRKA_GAME_FRAMES=$game_frames
-            CIRKA_GAME_PNG=$rs_dir/solitaire_sdl.png
-            export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
-        else
-            unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG
-        fi
+        case $rs_name in
+            solitaire_sdl | chess_sdl)
+                CIRKA_GAME_FRAMES=$game_frames
+                CIRKA_GAME_PNG=$rs_dir/$rs_name.png
+                export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+                ;;
+            *) unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG ;;
+        esac
         with_timeout "$rs_secs" env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/$rs_name" "$@"
     ) </dev/null >"$rs_res.stdout" 2>"$rs_res.stderr"
     rs_code=$?
@@ -452,7 +477,7 @@ run_sample() {
         rs_reason="exit code $rs_code$note"
     fi
     case $rs_name in
-        gui_triangle | solitaire_sdl | solitaire_reference)
+        gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -492,6 +517,11 @@ for name in $to_run; do
             run_sample solitaire_reference 120 reference "$work/runs/$name/$name.png"
             ;;
         solitaire_play) run_sample solitaire_play 300 ;;
+        chess_sdl) run_sample chess_sdl 120 ;;
+        chess_reference)
+            run_sample chess_reference 120 reference "$work/runs/$name/$name.png"
+            ;;
+        chess_play) run_sample chess_play 300 ;;
     esac
 done
 end=$(date +%s)

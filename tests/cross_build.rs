@@ -5374,14 +5374,23 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The solitaire's programs are built and run only when named (FEAT-0338):
     // the windowed app unattended (frames and PNG from the environment), the
     // headless app's reference picture, and the window played by a person.
-    assert!(sh.contains("games=\"solitaire_sdl solitaire_reference solitaire_play\""));
+    // The chess's are the same three under their own names (FEAT-0339).
+    assert!(sh.contains(
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play\""
+    ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
+    assert!(sh.contains("chess_dir=apps/games-core/chess/gui/sdl"));
+    assert!(sh.contains("chess_ref_dir=apps/games-core/chess/gui/headless"));
     assert!(sh.contains("game_frames=180"));
-    assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/solitaire_sdl.png"));
+    assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
+    assert!(sh.contains("solitaire_sdl | chess_sdl)"));
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
     assert!(sh.contains("run_sample solitaire_reference 120 reference "));
+    assert!(sh.contains("chess_sdl) run_sample chess_sdl 120 ;;"));
+    assert!(sh.contains("chess_play) run_sample chess_play 300 ;;"));
+    assert!(sh.contains("run_sample chess_reference 120 reference "));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -5435,14 +5444,14 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl)
+        solitaire_sdl | chess_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
             ;;
-        solitaire_play)
+        solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference)
+        solitaire_reference | chess_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -5914,6 +5923,101 @@ fn the_macos_smoke_script_runs_the_solitaire_unattended_and_plays_only_when_name
             && out.contains("pass  solitaire_reference (0)\n"),
         "{out}"
     );
+}
+
+/// The chess's programs (FEAT-0339) go the same way as the solitaire's:
+/// `chess_sdl` runs the windowed app unattended with CIRKA_GAME_FRAMES=180
+/// and its own CIRKA_GAME_PNG, whatever the caller has; naming it also runs
+/// `chess_reference` (`reference PATH`, no variable) from gui/headless;
+/// `chess_play` is run only when named, with both variables unset. The
+/// solitaire's programs are neither built nor run for them.
+#[test]
+fn the_macos_smoke_script_runs_the_chess_unattended_and_plays_only_when_named() {
+    let co = gui_smoke_checkout("mac-gui-smoke-chess");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/chess/gui/sdl/cirka.toml", "x\n");
+    put(&co, "apps/games-core/chess/gui/headless/cirka.toml", "x\n");
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "chess_sdl"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  chess_sdl (0)\n",
+        "pass  chess_reference (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!out.contains("chess_play ("), "{out}");
+    assert!(!out.contains("solitaire"), "{out}");
+    let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+    assert_eq!(
+        game_log,
+        format!(
+            "sdl frames=180 png={r}/_remote/g/runs/chess_sdl/chess_sdl.png args=\n\
+             reference frames=unset png=unset args=reference {r}/_remote/g/runs/chess_reference/chess_reference.png\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read(results.join("chess_sdl.png")).unwrap(),
+        b"gamepng"
+    );
+    assert_eq!(
+        std::fs::read(results.join("chess_reference.png")).unwrap(),
+        b"refpng"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-o {r}/_remote/g/bin/chess_sdl {r}/apps/games-core/chess/gui/sdl"),
+        format!("-o {r}/_remote/g/bin/chess_reference {r}/apps/games-core/chess/gui/headless"),
+    ] {
+        assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+    }
+    assert_eq!(build_log.lines().count(), 5, "{build_log}");
+
+    // Named: the window played by a person, alone, with both unset.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "chess_play"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  chess_play (0)\n") && out.contains("1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "play frames=unset png=unset args=\n"
+    );
+    assert!(!results.join("chess_sdl.png").exists());
+
+    // No picture written: both runs fail, though their exit codes are 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_GAME_PNG", "1")],
+        &["_remote/g", "art", "chess_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  chess_sdl (0): no chess_sdl.png\n",
+        "fail  chess_reference (0): no chess_reference.png\n",
+        "2 run: 0 passed, 2 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
 }
 
 /// A sample that exits with a code, a triangle without its PNG and a build
