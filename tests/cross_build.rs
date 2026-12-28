@@ -1700,6 +1700,8 @@ fn bench_compare_logs_the_bench_lines_of_the_full_arguments() {
 
 /// A full run that times out (exit 124) or fails gives no `bench:` lines,
 /// and the log says why; when base's fails, head's full run is not made.
+/// When base's succeeded, head's full run that fails (not 124) is
+/// run-failed.
 #[test]
 fn bench_compare_takes_no_lines_from_a_full_run_that_fails() {
     for (rc, tag) in [(124, "full-timeout"), (3, "full-fails")] {
@@ -1714,12 +1716,13 @@ fn bench_compare_takes_no_lines_from_a_full_run_that_fails() {
         assert!(o.log.contains(&why), "{}", o.log);
         assert!(!o.dir.join("res/prog.cirka/full.head").exists());
     }
-    // Head's full run fails: base's lines are kept, head's are not.
+    // Head's full run times out (124): base's lines are kept, head's are
+    // not, and the program is still timed.
     let head = format!(
-        "if [ \"$1\" = 5 ]; then echo 'bench: runs 5 head' >&2; exit 7; fi\n{}",
+        "if [ \"$1\" = 5 ]; then echo 'bench: runs 5 head' >&2; exit 124; fi\n{}",
         fake_bench("head")
     );
-    let o = check_outputs("full-head-fails", &[], &fake_bench("base"), &head, "0");
+    let o = check_outputs("full-head-times-out", &[], &fake_bench("base"), &head, "0");
     assert_eq!(o.state, "ok", "{}\n{}", o.detail, o.log);
     assert!(
         o.log.contains("(base, arguments 5): bench: runs 5 base"),
@@ -1727,7 +1730,24 @@ fn bench_compare_takes_no_lines_from_a_full_run_that_fails() {
         o.log
     );
     assert!(!o.log.contains("bench: runs 5 head"), "{}", o.log);
-    assert!(o.log.contains("the head run exits with 7"), "{}", o.log);
+    assert!(o.log.contains("the head run exits with 124"), "{}", o.log);
+    // Head's full run fails with another code while base's succeeded: a
+    // broken head, run-failed, not timed.
+    let head = format!(
+        "if [ \"$1\" = 5 ]; then echo 'bench: runs 5 head' >&2; exit 7; fi\n{}",
+        fake_bench("head")
+    );
+    let o = check_outputs("full-head-fails", &[], &fake_bench("base"), &head, "0");
+    assert_eq!(o.state, "run-failed", "{}\n{}", o.detail, o.log);
+    assert!(
+        o.detail
+            .contains("the head executable exits with 7 (arguments: 5)"),
+        "{}",
+        o.detail
+    );
+    assert!(!o.log.contains("bench: runs 5 head"), "{}", o.log);
+    assert!(!o.log.contains("same output"), "{}", o.log);
+    assert!(!o.dir.join("res/prog.cirka/args_wall").exists());
 }
 
 /// With `expect`, head's output with the full arguments must be it too: a

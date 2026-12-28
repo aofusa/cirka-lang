@@ -43,8 +43,11 @@
 #      still come from the full arguments: base's first run, and one more
 #      run of head with them, made only when base's printed such lines (a
 #      full run that timed out or failed gives none; the log says why).
-#      With bench/<name>/expect, head's output with the full arguments must
-#      be it as well (bench/chess-step: 5 runs and 1 print the same).
+#      Head's full run must not fail: an exit code other than 0 and 124 (a
+#      time-out, which only costs the lines) is run-failed, as a failure of
+#      the wall-clock's run is. With bench/<name>/expect, head's output with
+#      the full arguments must be it as well (bench/chess-step: 5 runs and 1
+#      print the same).
 #      `scripts/bench-compare.sh --check-outputs BENCHDIR RESDIR BASE HEAD`
 #      runs this step alone for two executables (tests/cross_build.rs).
 #   5. Wall-clock: hyperfine with both executables in one invocation
@@ -162,8 +165,10 @@ log_lines() { # LABEL TREE ARGS ERR
 # from the full arguments (the medians of bench/chess-step's 5 runs): the
 # base tree's first run, and one more run of the head tree. Only when that
 # base run printed such lines; a full run that timed out or failed gives
-# none, and the log says why. With bench/<name>/expect, the head tree's
-# output with the full arguments must be it too (else 1: a mismatch).
+# none, and the log says why. Head's full run that fails with another code
+# than 124 (a time-out) is run-failed (1), so that a broken head does not
+# pass. With bench/<name>/expect, the head tree's output with the full
+# arguments must be it too (else 1: a mismatch).
 full_lines() { # BENCHDIR RES HEAD_EXE ARGS BASE_RC
     local bdir=$1 res=$2 hh=$3 full=$4 rc=$5 label
     label=$(basename "$res")
@@ -176,7 +181,13 @@ full_lines() { # BENCHDIR RES HEAD_EXE ARGS BASE_RC
     run_once "$hh" "$full" "$res/full.head"
     if [ "$run_rc" -ne 0 ]; then
         say "$label: no head bench: lines from arguments $full (the head run exits with $run_rc; 124: over 60 s)"
-        return 0
+        if [ "$run_rc" -eq 124 ]; then
+            return 0
+        fi
+        echo run-failed > "$res/state"
+        echo "the head executable exits with $run_rc (arguments: $full)" > "$res/detail"
+        tail -n 5 "$res/full.head.err" >&2 || true
+        return 1
     fi
     if [ -f "$bdir/expect" ] && ! cmp -s "$bdir/expect" "$res/full.head"; then
         echo mismatch > "$res/state"
