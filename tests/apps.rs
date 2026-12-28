@@ -10,7 +10,11 @@
 //! `.exitcode`, `.environ`, `.setup/`, `.files/`, `.opts`). A run has the
 //! leak check on (`CIRKA_LEAK_CHECK=1`; a line `objects leaked` fails the
 //! case), and unless the case opts out it also runs once with the release
-//! runtime under valgrind (`CIRKA_ALLOC=system`).
+//! runtime under valgrind (`CIRKA_ALLOC=system`). A case that says
+//! `requires: vulkan` is skipped, with the reason, where there is no
+//! Vulkan device, and fails (never blessed) on a line of the validation
+//! layer in either run. An app whose `tests/build.opts` says `link: no` is
+//! built to LLVM IR and verified, not linked, and has no cases.
 //!
 //! Every check and every case is one entry of the suite `apps`, so a
 //! failure names `<project>#fmt`, `<project>#lint`, `<project>#test`,
@@ -51,6 +55,11 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(1500);
 /// instead of filling the memory of the harness (BUG-0214).
 const OUTPUT_CAP: usize = 16 << 20;
 /// The extensions of the files of a case in `tests/cases/`.
+/// The words of `requires:` (as the `-- requires:` header of the run tests).
+const REQUIREMENTS: [&str; 1] = ["vulkan"];
+/// The variables that pick the Vulkan driver (scripts/env.sh sets them from
+/// `CIRKA_VULKAN_ICD`): a `vulkan` case gets them from the harness.
+const VULKAN_ENV: [&str; 2] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
 const CASE_FILES: [&str; 9] = [
     "args", "stdin", "stdout", "stderr", "exitcode", "environ", "setup", "files", "opts",
 ];
@@ -200,7 +209,8 @@ fn case_names(project: &Project) -> Result<Vec<String>, String> {
 
 /// The check of `tests/cases/` itself: a file that no case owns (a typo
 /// like `x.stdou`, or an `.stdout` without its `.args`), and cases in a
-/// library, are mistakes that would pass silently.
+/// library or in an app that is not linked, are mistakes that would pass
+/// silently.
 fn check_cases_dir(project: &Project) -> Result<(), String> {
     let dir = project.cases_dir();
     if !dir.is_dir() {
@@ -209,6 +219,13 @@ fn check_cases_dir(project: &Project) -> Result<(), String> {
     if !project.is_app() {
         return Err(format!(
             "{} has tests/cases/ but no src/Main.cirka: only an app has cases",
+            project.label
+        ));
+    }
+    if !links(project)? {
+        return Err(format!(
+            "{} has tests/cases/ but tests/build.opts says `link: no`: an app that is not \
+             linked has no cases",
             project.label
         ));
     }
@@ -260,6 +277,8 @@ struct Options {
     memcheck: bool,
     /// `signal: ok`: the program may end by a signal (exit code 128 + N).
     signal_ok: bool,
+    /// `requires: <word>...`: what the case needs (`REQUIREMENTS`).
+    requires: Vec<String>,
 }
 
 impl Default for Options {
@@ -268,12 +287,14 @@ impl Default for Options {
             timeout: DEFAULT_TIMEOUT_SECS,
             memcheck: true,
             signal_ok: false,
+            requires: Vec::new(),
         }
     }
 }
 
-/// `key: value` lines: `timeout: <seconds>`, `memcheck: skip` and
-/// `signal: ok`. Blank lines and lines that start with `#` are ignored.
+/// `key: value` lines: `timeout: <seconds>`, `memcheck: skip`, `signal: ok`
+/// and `requires: <word>...`. Blank lines and lines that start with `#` are
+/// ignored.
 fn parse_opts(text: &str) -> Result<Options, String> {
     let mut o = Options::default();
     for line in text.lines() {
@@ -307,9 +328,20 @@ fn parse_opts(text: &str) -> Result<Options, String> {
                     return Err(format!("signal: `{v}` (only `ok` is known)"));
                 }
             }
+            "requires" => {
+                if v.is_empty() {
+                    return Err("requires: no word (only `vulkan` is known)".to_string());
+                }
+                for w in v.split_whitespace() {
+                    if !REQUIREMENTS.contains(&w) {
+                        return Err(format!("requires: `{w}` (only `vulkan` is known)"));
+                    }
+                    o.requires.push(w.to_string());
+                }
+            }
             other => {
                 return Err(format!(
-                    "unknown option `{other}` (timeout, memcheck, signal)"
+                    "unknown option `{other}` (timeout, memcheck, signal, requires)"
                 ));
             }
         }
@@ -691,9 +723,49 @@ fn prepare(cmd: &mut Command, spec: &CaseSpec, work: &Path) {
         .env("LANG", "C.UTF-8")
         .env("TERM", "dumb")
         .env("CIRKA_LEAK_CHECK", "1");
+    for (k, v) in vulkan_env(&spec.options) {
+        cmd.env(k, v);
+    }
     for (k, v) in &spec.environ {
         cmd.env(k, v);
     }
+}
+
+/// The variables of `VULKAN_ENV` that the harness has, for a `vulkan` case;
+/// none for another.
+fn vulkan_env(o: &Options) -> Vec<(&'static str, std::ffi::OsString)> {
+    if !o.requires.iter().any(|w| w == "vulkan") {
+        return Vec::new();
+    }
+    VULKAN_ENV
+        .iter()
+        .filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
+        .collect()
+}
+
+/// Why a case cannot run here, if something it requires is missing.
+fn missing_requirement(o: &Options) -> Option<String> {
+    if o.requires.iter().any(|w| w == "vulkan") {
+        return cirka_integration::vulkan_missing().map(|why| format!("requires vulkan: {why}"));
+    }
+    None
+}
+
+/// The lines of the validation layer in a run's output (a `vulkan` case),
+/// as a failure.
+fn validation_failure(o: &Options, run: &str, stdout: &str, stderr: &str) -> Option<String> {
+    if !o.requires.iter().any(|w| w == "vulkan") {
+        return None;
+    }
+    let mut lines = cirka_testkit::validation_errors(stdout.as_bytes());
+    lines.extend(cirka_testkit::validation_errors(stderr.as_bytes()));
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the validation layer reported in the {run} (never blessed):\n{}",
+        lines.join("\n")
+    ))
 }
 
 /// A finished process: its output, and the signal that ended it, if one did.
@@ -1089,14 +1161,17 @@ fn tool_runs(tool: &str) -> bool {
 /// One case: the run with the debug runtime and the leak check (output,
 /// exit code, files), then the run under valgrind.
 fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> CaseResult {
-    let exe = builds
-        .debug()
-        .map_err(|_| format!("the app does not build (see {}#build)", project.label))?;
     let cases = project.cases_dir();
     let setup = cases.join(format!("{name}.setup"));
     let work_raw = work_dir(SUITE, &format!("{}/{}", project.label, name));
     let (work, paths) = start_fresh(&work_raw, &setup, project)?;
     let spec = load_spec(&cases, name, &paths)?;
+    if let Some(why) = missing_requirement(&spec.options) {
+        return Ok(Some(why));
+    }
+    let exe = builds
+        .debug()
+        .map_err(|_| format!("the app does not build (see {}#build)", project.label))?;
     let mut cmd = Command::new(exe);
     prepare(&mut cmd, &spec, &work);
     let ended = run_limited(cmd, spec.stdin.as_deref(), spec.options.timeout)?;
@@ -1114,6 +1189,9 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
         msg,
         artifacts: artifacts.clone(),
     };
+    if let Some(msg) = validation_failure(&spec.options, "debug run", &out.stdout, &out.stderr) {
+        return Err(fail(msg));
+    }
     if leak_report(&out.stderr).is_some() {
         return Err(fail(format!(
             "the debug runtime reports a leak, or no leak check (never blessed; `exit` and panics \
@@ -1187,6 +1265,10 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
     }
     let secs = spec.options.timeout * MEMCHECK_FACTOR;
     let r = run_limited(cmd, spec.stdin.as_deref(), secs)?.out;
+    if let Some(msg) = validation_failure(&spec.options, "run under valgrind", &r.stdout, &r.stderr)
+    {
+        return Err(fail(msg));
+    }
     if let Some(report) = valgrind_problem(&r.stderr) {
         return Err(fail(format!(
             "valgrind (release runtime, CIRKA_ALLOC=system) reported {report}"
@@ -1284,6 +1366,68 @@ fn build_app(project: &Project, runtime: &str) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
+/// `tests/build.opts` of an app: `link: no` builds it to LLVM IR only.
+fn parse_build_opts(text: &str) -> Result<bool, String> {
+    let mut link = true;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (k, v) = line
+            .split_once(':')
+            .ok_or_else(|| format!("`{line}` is not `key: value`"))?;
+        match (k.trim(), v.trim()) {
+            ("link", "no") => link = false,
+            ("link", v) => return Err(format!("link: `{v}` (only `no` is known)")),
+            (other, _) => return Err(format!("unknown option `{other}` (link)")),
+        }
+    }
+    Ok(link)
+}
+
+/// Whether the app is linked: not when `tests/build.opts` says `link: no`.
+fn links(project: &Project) -> Result<bool, String> {
+    let path = project.dir.join("tests/build.opts");
+    match read_optional(&path)? {
+        None => Ok(true),
+        Some(t) => parse_build_opts(&t).map_err(|e| format!("{}: {e}", path.display())),
+    }
+}
+
+/// `cirka build --emit=llvm` of the package, and `opt -passes=verify` of the
+/// IR: the build of an app that is not linked (`link: no`).
+fn build_ir(project: &Project) -> Result<PathBuf, String> {
+    let (_, cirka) = cirka_integration::cli_bins();
+    let out = work_dir(SUITE, &format!("{}#build-ir", project.label));
+    let ll = out.join("app.ll");
+    let _ = std::fs::remove_file(&ll);
+    let mut cmd = Command::new(cirka);
+    cmd.current_dir(repo_root())
+        .arg("build")
+        .arg("--emit=llvm")
+        .arg(format!("--build-dir={}", out.join("obj").display()))
+        .arg("-o")
+        .arg(&ll)
+        .arg(&project.dir);
+    let r = run_tool(cmd, "cirka build --emit=llvm")?;
+    if r.code != 0 {
+        return Err(format!(
+            "cirka build --emit=llvm {} exited with {}:\n{}{}",
+            project.label, r.code, r.stdout, r.stderr
+        ));
+    }
+    if !ll.is_file() {
+        return Err(format!(
+            "cirka build --emit=llvm {} wrote no IR",
+            project.label
+        ));
+    }
+    cirka_driver::native::verify_ir(&cirka_driver::Config::from_env(), &ll)
+        .map_err(|e| format!("the IR of {} does not verify: {e}", project.label))?;
+    Ok(ll)
+}
+
 /// Whether some case of the project runs under valgrind.
 fn needs_memcheck(project: &Project, names: &[String]) -> bool {
     names.iter().any(|n| {
@@ -1297,8 +1441,12 @@ fn needs_memcheck(project: &Project, names: &[String]) -> bool {
 }
 
 /// The entry `#build`: the debug build, and the release build when a case
-/// runs under valgrind and valgrind is there.
+/// runs under valgrind and valgrind is there; for an app with `link: no`,
+/// the IR only.
 fn check_build(project: &Project, builds: &Builds) -> Result<(), String> {
+    if !links(project)? {
+        return build_ir(project).map(|_| ());
+    }
     builds.debug()?;
     let names = case_names(project)?;
     if needs_memcheck(project, &names) && tool_runs(&valgrind_bin()) {
@@ -1508,8 +1656,14 @@ fn run_projects(projects: &[Project], bless: bool) {
         add(i, format!("{label}#cases"), Task::CasesDir);
         if p.is_app() {
             add(i, format!("{label}#build"), Task::Build);
-            // A case list that cannot be read is the failure of `#cases`.
-            for n in case_names(p).unwrap_or_default() {
+            // A case list that cannot be read, and cases of an app that is
+            // not linked, are the failure of `#cases`.
+            let names = if links(p).unwrap_or(true) {
+                case_names(p).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for n in names {
                 add(i, format!("{label}/{n}"), Task::Case(n));
             }
         }
@@ -1594,7 +1748,27 @@ fn apps_harness_units() {
     assert_eq!(parse_opts("").unwrap(), Options::default());
     let o = parse_opts("# a comment\ntimeout: 5\nmemcheck: skip\n").unwrap();
     assert_eq!((o.timeout, o.memcheck), (5, false));
+    let o = parse_opts("requires: vulkan\n").unwrap();
+    assert_eq!(o.requires, ["vulkan"]);
+    assert!(vulkan_env(&Options::default()).is_empty());
+    assert_eq!(missing_requirement(&Options::default()), None);
+    assert_eq!(
+        validation_failure(&Options::default(), "debug run", "VUID-x\n", ""),
+        None,
+        "only a vulkan case is checked for the layer's lines"
+    );
+    let v = validation_failure(&o, "debug run", "ok\n", "Validation Error: [ VUID-x ]\n");
+    assert!(v.is_some_and(|m| m.contains("VUID-x") && m.contains("never blessed")));
+    assert_eq!(validation_failure(&o, "debug run", "ok\n", ""), None);
+    assert_eq!(parse_build_opts(""), Ok(true));
+    assert_eq!(parse_build_opts("# the IR only\nlink: no\n"), Ok(false));
+    for bad in ["link: yes", "strip: no", "link"] {
+        assert!(parse_build_opts(bad).is_err(), "{bad}");
+    }
     for bad in [
+        "requires: opengl",
+        "requires:",
+        "requires: vulkan sdl",
         "timeout: 0",
         "timeout: x",
         "memcheck: no",
@@ -1812,7 +1986,7 @@ fn apps_harness_selftest() {
     // A bless run formats the sources of the fixtures that are meant to be
     // formatted (not `bad_format`); the checks below then read them.
     if bless() {
-        for n in ["ok", "bad_lint", "bad_stdout", "leak"] {
+        for n in ["ok", "bad_lint", "bad_stdout", "leak", "link_only"] {
             if let Err(e) = check_fmt(&fixture(n), true) {
                 problems.push(format!("{n}: cannot format: {e}"));
             }
@@ -1933,12 +2107,37 @@ fn apps_harness_selftest() {
         problems.push("leak: a bless run wrote a .stderr".to_string());
     }
 
+    // An app with `link: no`: `#build` makes the IR and verifies it (a link
+    // would fail: it calls a C function that no library has), and a case
+    // added to it is the failure of `#cases`.
+    let lo = fixture("link_only");
+    assert!(lo.is_app());
+    assert_eq!(links(&lo), Ok(false));
+    for (what, r) in [
+        ("fmt", check_fmt(&lo, false)),
+        ("lint", check_lint(&lo)),
+        ("cases dir", check_cases_dir(&lo)),
+        ("build", check_build(&lo, &Builds::new(&lo))),
+    ] {
+        if let Err(e) = r {
+            problems.push(format!("link_only: {what} should pass: {e}"));
+        }
+    }
+    let copy = copy_fixture("link_only");
+    std::fs::create_dir_all(copy.cases_dir()).unwrap();
+    std::fs::write(copy.cases_dir().join("run.args"), "").unwrap();
+    match check_cases_dir(&copy) {
+        Err(e) if e.contains("`link: no`") => {}
+        other => problems.push(format!("link_only: a case should fail #cases: {other:?}")),
+    }
+
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The case machinery on a shell script in place of an app: arguments,
 /// standard input, the environment, `.setup/`, `.files/`, the placeholders,
-/// the exit code, the leak rule, bless and the timeout.
+/// the exit code, the leak rule, bless, the timeout, `requires:` and the
+/// validation layer's lines.
 #[cfg(unix)]
 #[test]
 fn apps_harness_machinery() {
@@ -2156,6 +2355,36 @@ fn apps_harness_machinery() {
         verdict(&check_case(&project, &builds, "usage", false)),
         "pass"
     );
+
+    // A `vulkan` case: skipped with the reason where there is no Vulkan
+    // device; else a line of the validation layer fails it, in bless mode
+    // too, though `.stdout` holds the line.
+    let line = "Validation Error: [ VUID-vkCmdDraw-None-02699 ] a test line";
+    let layer = script("layer.sh", &format!("echo '{line}'\n"));
+    write("layer.args", "");
+    write("layer.opts", "requires: vulkan\nmemcheck: skip\n");
+    write("layer.stdout", &format!("{line}\n"));
+    let builds = Builds::fixed(&project, &layer);
+    for bless in [false, true] {
+        let v = verdict(&check_case(&project, &builds, "layer", bless));
+        match cirka_integration::vulkan_missing() {
+            Some(why) => assert_eq!(v, format!("pass (requires vulkan: {why})")),
+            None => assert!(
+                v.contains("the validation layer reported") && v.contains(line),
+                "{v}"
+            ),
+        }
+    }
+    // An unknown requirement is an error of the case.
+    write("needs.args", "");
+    write("needs.opts", "requires: opengl\n");
+    let v = verdict(&check_case(&project, &builds, "needs", false));
+    assert!(v.contains("needs.opts: requires: `opengl`"), "{v}");
+    // Cases of an app that is not linked are the failure of `#cases`.
+    std::fs::write(dir.join("tests/build.opts"), "link: no\n").unwrap();
+    let e = check_cases_dir(&project).unwrap_err();
+    assert!(e.contains("`link: no`"), "{e}");
+    std::fs::remove_file(dir.join("tests/build.opts")).unwrap();
 
     // The timeout.
     let slow = script("slow.sh", "exec sleep 30\n");

@@ -1,0 +1,2 @@
+# The IR only: the app calls a C function that no library has.
+link: no

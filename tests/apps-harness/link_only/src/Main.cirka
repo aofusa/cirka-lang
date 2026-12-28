@@ -1,0 +1,13 @@
+-- The app of the self-test of tests/apps.rs (FEAT-0338): tests/build.opts
+-- says `link: no`, so `#build` makes its LLVM IR and verifies it without
+-- linking. It calls a C function that no library has: a link would fail.
+module Main;
+
+extern "C" {
+  fn harness_link_only_nowhere() -> IO ();
+}
+
+fn main() -> IO () do {
+  putStrLn "never linked";
+  harness_link_only_nowhere
+}
