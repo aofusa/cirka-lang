@@ -1,0 +1,98 @@
+module Main;
+
+-- The solitaire in an SDL window (22-games-2d.md §12.1.1, FEAT-0338): the
+-- same table as the headless app, played with the mouse. The arguments are
+-- the seed of the deal (1 by default) and the draw (1 or 3, 1 by default):
+-- `solitaire-sdl [SEED [DRAW]]`. Linux has no SDL3 here: tests/build.opts
+-- says `link: no`, and the cross builds link it.
+import Data.String as S;
+import Game.Run as R;
+import Game.Shaders as Shaders;
+import Gui as G;
+import Gui.Sdl as Sdl;
+import SolitaireGui.Art;
+import SolitaireGui.Layout;
+import SolitaireGui.Table;
+import Std.Env (args);
+import Std.IO (ePutStrLn, errorCode);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- The seed and the draw of the arguments, or the usage.
+data Choice { Play Int Int; Usage; }
+
+fn numberOf(s : String) -> Maybe Int { S.toInt (S.toStr s) }
+
+fn chosen(xs : List String) -> Choice {
+  match xs {
+    Nil => Play 1 1;
+    a :: Nil => match numberOf a {
+      Just seed => Play seed 1;
+      Nothing => Usage;
+    };
+    a :: b :: Nil => match (numberOf a, numberOf b) {
+      (Just seed, Just draw) => if (draw == 1 || draw == 3) {
+        Play seed draw
+      } else {
+        Usage
+      };
+      _ => Usage;
+    };
+    _ => Usage;
+  }
+}
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+-- The exit code of the game's end.
+fn ended(r : Result G.GuiError Table) -> IO Int {
+  match r {
+    Ok _ => pure 0;
+    Err e => do {
+      ePutStrLn (errorText e);
+      pure 1
+    };
+  }
+}
+
+-- The window is twice the table's size (the scale 2); the validation layer
+-- is on, as `Vulkan.options` makes it.
+fn played(seed : Int, draw : Int) -> IO Int {
+  let wo = G.windowOptions "Solitaire" (2 * tableWidth) (2 * tableHeight);
+  let o = Vk.options "solitaire";
+  let su = R.setup Sdl.backend wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match tableAtlas {
+    Err m => do {
+      ePutStrLn m;
+      pure 1
+    };
+    Ok a => R.run su a (seededGame draw) seed >>= ended;
+  }
+}
+
+-- The game of the arguments, or the usage: the exit code.
+fn started(c : Choice) -> IO Int {
+  match c {
+    Play seed draw => played seed draw;
+    Usage => do {
+      ePutStrLn "usage: solitaire-sdl [SEED [DRAW]] (DRAW is 1 or 3)";
+      pure 2
+    };
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  code <- started (chosen xs);
+  if (code == 0) { pure () } else { exitWith code }
+}
