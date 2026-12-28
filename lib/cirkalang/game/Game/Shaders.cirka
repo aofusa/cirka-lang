@@ -1,0 +1,27 @@
+-- The sprite shaders of the 2D games as SPIR-V words (22-games-2d.md
+-- §4.5, FEAT-0338): what glslc makes of the library's
+-- lib/cirkalang/vulkan/shaders/sprite.vert and sprite.frag, for programs
+-- that have no C helper to hold the SPIR-V (the apps). Pass them to
+-- `Game.Run.setup`. The test `gui_sdl_sample_shaders_match_glslc`
+-- (tests/cirkalang.rs) compiles those shaders and checks the words
+-- between the markers, six a line; `CIRKA_BLESS=1` writes them. The names
+-- of the functions have no digits: the test reads the digits between the
+-- markers.
+module Game.Shaders;
+
+import Foreign;
+import Vulkan as Vk;
+
+-- The vertex shader of `Vulkan.spritePipeline`.
+fn spriteVertex() -> Vk.Shader { Vk.spirvWords (map MkCUInt (concat spriteVertWords)) }
+
+-- The fragment shader of `Vulkan.spritePipeline`.
+fn spriteFragment() -> Vk.Shader { Vk.spirvWords (map MkCUInt (concat spriteFragWords)) }
+
+-- BEGIN SPIR-V lib/cirkalang/vulkan/shaders/sprite.vert
+fn spriteVertWords() -> List (List Int) { Nil }
+-- END SPIR-V lib/cirkalang/vulkan/shaders/sprite.vert
+
+-- BEGIN SPIR-V lib/cirkalang/vulkan/shaders/sprite.frag
+fn spriteFragWords() -> List (List Int) { Nil }
+-- END SPIR-V lib/cirkalang/vulkan/shaders/sprite.frag

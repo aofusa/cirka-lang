@@ -4714,9 +4714,13 @@ fn gui_sdl_programs_compile() {
 /// the library's. Each list stands between `-- BEGIN SPIR-V
 /// shaders/<file>` and `-- END SPIR-V shaders/<file>` as `fn <name>() ->
 /// List (List Int)`, six words a line, so that the samples need neither
-/// glslc nor a C helper on Windows and macOS. With CIRKA_BLESS=1 the test
-/// writes the lists that differ. Without glslc, only the copies are
-/// checked.
+/// glslc nor a C helper on Windows and macOS. The library module
+/// `Game.Shaders` (docs/design/22-games-2d.md §4.5, FEAT-0338) holds the
+/// words of the library's own sprite shaders the same way, between
+/// `-- BEGIN SPIR-V lib/cirkalang/vulkan/shaders/<file>` and its `END`
+/// marker, compiled from lib/cirkalang/vulkan/shaders/ itself (no copy).
+/// With CIRKA_BLESS=1 the test writes the lists that differ; otherwise a
+/// difference fails. Without glslc, only the copies are checked.
 #[test]
 fn gui_sdl_sample_shaders_match_glslc() {
     let root = repo_root();
@@ -4743,27 +4747,57 @@ fn gui_sdl_sample_shaders_match_glslc() {
         return;
     }
     let work = cirka_testkit::work_dir("gui-sdl-shaders", "spirv");
+    let library = root.join("lib/cirkalang/vulkan/shaders");
+    let game = root.join("lib/cirkalang/game/Game");
     let mut problems = Vec::new();
-    for (sample, file, func) in [
-        ("gui_triangle", "mesh.vert", "meshVertWords"),
-        ("gui_triangle", "mesh.frag", "meshFragWords"),
+    // The program that holds a list (its directory and name), the shader
+    // as the markers name it, the shader's source, and the list's function.
+    for (dir, sample, file, source, func) in [
+        (
+            &gui,
+            "gui_triangle",
+            "shaders/mesh.vert",
+            shaders.join("mesh.vert"),
+            "meshVertWords",
+        ),
+        (
+            &gui,
+            "gui_triangle",
+            "shaders/mesh.frag",
+            shaders.join("mesh.frag"),
+            "meshFragWords",
+        ),
+        (
+            &game,
+            "Shaders",
+            "lib/cirkalang/vulkan/shaders/sprite.vert",
+            library.join("sprite.vert"),
+            "spriteVertWords",
+        ),
+        (
+            &game,
+            "Shaders",
+            "lib/cirkalang/vulkan/shaders/sprite.frag",
+            library.join("sprite.frag"),
+            "spriteFragWords",
+        ),
     ] {
-        let spv = work.join(format!("{file}.spv"));
+        let spv = work.join(format!("{sample}-{func}.spv"));
         let out = std::process::Command::new(&glslc)
             .args(["--target-env=vulkan1.0", "-O", "-Werror", "-o"])
             .arg(&spv)
-            .arg(shaders.join(file))
+            .arg(&source)
             .output()
             .unwrap();
         assert!(
             out.status.success(),
-            "glslc failed on shaders/{file}:\n{}",
+            "glslc failed on {file}:\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
         let bytes = std::fs::read(&spv).unwrap();
         assert!(
             !bytes.is_empty() && bytes.len().is_multiple_of(4),
-            "shaders/{file}: {} bytes",
+            "{file}: {} bytes",
             bytes.len()
         );
         let words: Vec<u64> = bytes
@@ -4772,18 +4806,18 @@ fn gui_sdl_sample_shaders_match_glslc() {
             .iter()
             .map(|c| u64::from(u32::from_le_bytes(*c)))
             .collect();
-        let path = gui.join(format!("{sample}.cirka"));
+        let path = dir.join(format!("{sample}.cirka"));
         let text = std::fs::read_to_string(&path).unwrap();
-        let begin = format!("-- BEGIN SPIR-V shaders/{file}\n");
-        let end = format!("-- END SPIR-V shaders/{file}\n");
+        let begin = format!("-- BEGIN SPIR-V {file}\n");
+        let end = format!("-- END SPIR-V {file}\n");
         let (Some(b), Some(e)) = (text.find(&begin), text.find(&end)) else {
-            problems.push(format!("{sample}.cirka: no markers for shaders/{file}"));
+            problems.push(format!("{sample}.cirka: no markers for {file}"));
             continue;
         };
         let start = b + begin.len();
         if e < start {
             problems.push(format!(
-                "{sample}.cirka: the markers of shaders/{file} are out of order"
+                "{sample}.cirka: the markers of {file} are out of order"
             ));
             continue;
         }
@@ -4801,8 +4835,8 @@ fn gui_sdl_sample_shaders_match_glslc() {
             std::fs::write(&path, format!("{}{list}{}", &text[..start], &text[e..])).unwrap();
         } else {
             problems.push(format!(
-                "{sample}.cirka: the words of shaders/{file} are not glslc's ({} words, glslc \
-                 makes {}); CIRKA_BLESS=1 writes them",
+                "{sample}.cirka: the words of {file} are not glslc's ({} words, glslc makes {}); \
+                 CIRKA_BLESS=1 writes them",
                 got.len(),
                 words.len()
             ));
