@@ -1491,6 +1491,7 @@ x....x....x.
 | `extra` | `score 4990`・`calm`・`still`・`keep 24`、`hold F`・`hold - 19`・`show`。5000 で残機が増える | 0.0 / 3 |
 | `loop` | `stage 5`・`calm`、`hold - 10`・`show`。周回 1 の速さ | 0.0 / 3 |
 | `seeded` | `seed 7`・`every 100`、`repeat 10 hold RF 30; hold LF 30` (600 刻み)。乱数の急降下と敵の弾 (3 通りの試験と同じ入力) | 0.0 / 4 |
+| `mixed` | `seed 286`・`stage 8`・`lives 1`・`score 4950`・`keep 2 22`・`every 500`、`hold`・`shoot`・`dive` の 20 行 (950 刻み)。急降下 2 体・敵の弾 3 発までの面 (面 8・9) での乱数、`no slot` の行、`landed` のほかの 14 種の事象が 1 回の実行に出る。最後は `end: steps 950, stage 9, score 5070, ships 0, phase over, hash 1048194435` (U3a のモデルとレビューの独立のモデルが一致) | 0.0 / 4 |
 | `keys-twin`・`pad-twin`・`focus-twin` | 画面なしの `keys`・`pad`・`focus` と同じ刻みの入力 (下)。`end:` の行が同じ | 0.0 / 3 (各) |
 | `long` | `seed 1`・`every 1000`、`repeat 250 hold RF 20; hold LF 20` (10000 刻み、§8 の 5 の長い回し)。debug の時間の 50 倍が 5 分以下なので、valgrind でも動かす (`timeout: 120`)。debug が 6 秒を超えたら `memcheck: skip` にし、同じ入力の 1000 刻みの `long-short` を足す | 0.5 / 30 |
 | `badcommand` | 2 行目の `jump 3`: `script line 2: unknown command jump`、終了コード 2 | 0.0 / 3 |

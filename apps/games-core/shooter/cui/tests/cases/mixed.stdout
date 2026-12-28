@@ -1,0 +1,54 @@
+step 3: fire from slot 22
+step 18: fire from slot 22
+step 23: fire from slot 22
+step 28: dive slot 22
+step 43: fire from slot 2
+step 47: shot
+step 48: shots met
+step 59: shot
+step 59: hit slot 22 for 20
+step 71: shot
+step 83: shot
+step 86: fire from slot 2
+step 89: no slot 26 to force
+step 89: fire from slot 2
+step 98: dive slot 2
+step 105: shot
+step 117: shot
+step 154: return slot 2
+step 160: fire from slot 2
+step 180: fire from slot 2
+step 218: fire from slot 2
+step 255: dive slot 2
+step 292: shot
+step 294: hit slot 2 for 100
+step 294: extra ship, ships 2
+step 294: stage 8 clear
+step 414: stage 9 start
+step 474: fire from slot 24
+step 497: shot
+at 500: stage 9, phase playing, score 5070, ships 2, ship 4 (1024), march 93,40, enemies 28, divers 0, shots 1/1
+step 509: shot
+step 531: shot
+step 543: shot
+step 565: shot
+step 577: shot
+step 594: fire from slot 22
+step 598: fire from slot 26
+step 599: shot
+step 611: shot
+step 633: shot
+step 645: shot
+step 667: shot
+step 679: shot
+step 698: dive slot 21
+step 701: fire from slot 24
+step 708: fire from slot 25
+step 745: rammed by slot 21
+step 745: ship down, ships 1
+step 835: ship back
+step 857: dive slot 25
+step 900: rammed by slot 25
+step 900: ship down, ships 0
+step 900: game over
+end: steps 950, stage 9, score 5070, ships 0, phase over, hash 1048194435

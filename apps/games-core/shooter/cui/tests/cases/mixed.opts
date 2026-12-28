@@ -1,0 +1,3 @@
+# 950 steps on stages 8 and 9 (22-games-2d.md section 12.2.1): about as long as
+# the other cases, within the default.
+timeout: 60
