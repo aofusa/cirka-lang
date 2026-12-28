@@ -1,22 +1,19 @@
 module Headless.Script;
 
 -- The script of the headless solitaire (22-games-2d.md §12.1.1,
--- FEAT-0338): setup lines (`deck`, `seed`, `draw`), then one command a
--- line, each taking one or more frames from frame 1 on (`press`,
--- `release`, `move`, `click`, `drag`, `wait`, `repeat`, `close`), as the
--- cues of `Gui.Headless` with explicit frame numbers. Blank lines and
--- lines that start with `#` are skipped. A `close` is added after the
--- last command when the script has none.
+-- FEAT-0338): setup lines (`deck`, `seed`, `draw`), then the commands of
+-- `Game.Script` (`press`, `release`, `move`, `click`, `drag`, `wait`,
+-- `repeat`, `close`), as the cues of `Gui.Headless` with explicit frame
+-- numbers. Blank lines and lines that start with `#` are skipped. A
+-- `close` is added after the last command when the script has none. The
+-- commands and the `script line N: ...` errors are `Game.Script`'s; the
+-- setup lines are read here.
 import Data.String as S;
-import Gui as G;
+import Game.Script as Sx;
 import Gui.Headless as H;
 import Solitaire.Cards;
 import Solitaire.Game;
 import Solitaire.Text;
-
--- What a command does to the frames: one frame with these events, or a
--- number of frames without events.
-data Beat { Frame (List G.Event); Rest Int; }
 
 -- A script read: the game dealt, the cues, and the frame of the `close`.
 data Script { MkScript Game (List H.Cue) Int; }
@@ -39,89 +36,46 @@ fn closeFrame(x0 : Script) -> Int {
   }
 }
 
--- Reading: the deck given, the seed, the draw, whether a command came,
--- the next frame, the cues (the latest first), and the frame of the
--- `close` (-1 before it).
-private data Reading { MkReading (Maybe (List Int)) Int Int Bool Int (List H.Cue) Int; }
-
-private fn start() -> Reading { MkReading Nothing 1 1 False 1 Nil (0 - 1) }
+-- The setup lines: the deck given, the seed and the draw.
+private data Setup { MkSetup (Maybe (List Int)) Int Int; }
 
 -- The script of the lines, or `script line N: ...` for the first wrong one.
-fn readScript(lines : List String) -> Result String Script { readFrom start 1 lines }
-
-private fn readFrom(r : Reading, n : Int, lines : List String) -> Result String Script {
-  match lines {
-    Nil => Ok (finished r);
-    l :: rest => match readLine r (map S.fromStr (S.words (S.toStr l))) {
-      Ok next => readFrom next (n + 1) rest;
-      Err m => Err ("script line " ++ showInt n ++ ": " ++ m);
-    };
+fn readScript(lines : List String) -> Result String Script {
+  match Sx.readScript ("deck" :: "seed" :: "draw" :: Nil) setting (MkSetup Nothing 1 1) lines {
+    Ok (su, sc) => Ok (dealt su sc);
+    Err m => Err m;
   }
 }
 
--- The deal, and the `close` added when there is none.
-private fn finished(x0 : Reading) -> Script {
+-- The deal, as the script's setup says.
+private fn dealt(x0 : Setup, sc : Sx.Script) -> Script {
   match x0 {
-    MkReading deck seed draw _ frame cues closed => {
+    MkSetup deck seed draw => {
       let g = match deck {
         Just cards => dealDeck cards draw;
         Nothing => dealSeed seed draw;
       };
-      if (closed >= 0) {
-        MkScript g (reverse cues) closed
-      } else {
-        MkScript g (reverse (H.At frame (G.CloseRequested :: Nil) :: cues)) frame
-      }
+      MkScript g (Sx.scriptCues sc) (Sx.closeFrame sc)
     };
   }
 }
 
-private fn readLine(r : Reading, ws : List String) -> Result String Reading {
-  match ws {
-    Nil => Ok r;
-    w :: rest => if (S.startsWith (S.toStr w) "#") { Ok r } else { readWord r w rest };
-  }
-}
-
-private fn readWord(r : Reading, w : String, rest : List String) -> Result String Reading {
-  match r {
-    MkReading deck seed draw started frame cues closed => if (closed >= 0) {
-      Err "nothing may follow close"
-    } else if (w == "deck" || w == "seed" || w == "draw") {
-      if (started) {
-        Err (w ++ " must come before the first command")
-      } else {
-        setting r w rest
-      }
-    } else if (w == "close") {
-      match rest {
-        Nil => Ok (MkReading deck seed draw True (frame + 1) (closing frame :: cues) frame);
-        _ => Err "usage: close";
-      }
-    } else {
-      fmap (beaten (MkReading deck seed draw True frame cues closed)) (command w rest)
-    };
-  }
-}
-
-private fn closing(frame : Int) -> H.Cue { H.At frame (G.CloseRequested :: Nil) }
-
-private fn setting(r : Reading, w : String, rest : List String) -> Result String Reading {
-  match r {
-    MkReading _ seed draw started frame cues closed => if (w == "deck") {
+private fn setting(w : String, rest : List String, x2 : Setup) -> Result String Setup {
+  match x2 {
+    MkSetup _ seed draw => if (w == "deck") {
       match parseDeck (bytesOf (S.unwords rest)) {
-        Just cards => Ok (MkReading (Just cards) seed draw started frame cues closed);
+        Just cards => Ok (MkSetup (Just cards) seed draw);
         Nothing => Err "deck: give the 52 cards once each, for example AC 2C ... KS";
       }
     } else if (w == "seed") {
-      match numbers rest {
-        Just (s :: Nil) => if (s >= 0) { Ok (withSeed s r) } else { Err "usage: seed N" };
+      match Sx.numbers rest {
+        Just (s :: Nil) => if (s >= 0) { Ok (withSeed s x2) } else { Err "usage: seed N" };
         _ => Err "usage: seed N";
       }
     } else {
-      match numbers rest {
+      match Sx.numbers rest {
         Just (d :: Nil) => if (d == 1 || d == 3) {
-          Ok (withDraw d r)
+          Ok (withDraw d x2)
         } else {
           Err "usage: draw 1|3"
         };
@@ -131,132 +85,16 @@ private fn setting(r : Reading, w : String, rest : List String) -> Result String
   }
 }
 
-private fn withSeed(s : Int, x1 : Reading) -> Reading {
+private fn withSeed(s : Int, x1 : Setup) -> Setup {
   match x1 {
-    MkReading deck _ draw started frame cues closed =>
-      MkReading deck s draw started frame cues closed;
+    MkSetup deck _ draw => MkSetup deck s draw;
   }
 }
 
-private fn withDraw(d : Int, x1 : Reading) -> Reading {
+private fn withDraw(d : Int, x1 : Setup) -> Setup {
   match x1 {
-    MkReading deck seed _ started frame cues closed =>
-      MkReading deck seed d started frame cues closed;
+    MkSetup deck seed _ => MkSetup deck seed d;
   }
-}
-
--- The frames of a command after those read so far.
-private fn beaten(r : Reading, bs : List Beat) -> Reading { foldl beat r bs }
-
-private fn beat(r : Reading, b : Beat) -> Reading {
-  match r {
-    MkReading deck seed draw started frame cues closed => match b {
-      Frame es => MkReading deck seed draw started (frame + 1) (H.At frame es :: cues) closed;
-      Rest k => MkReading deck seed draw started (frame + k) cues closed;
-    };
-  }
-}
-
--- The numbers of the words, if each is a decimal integer.
-private fn numbers(ws : List String) -> Maybe (List Int) {
-  match ws {
-    Nil => Just Nil;
-    w :: rest => match S.toInt (S.toStr w) {
-      Nothing => Nothing;
-      Just n => fmap (\more => n :: more) (numbers rest);
-    };
-  }
-}
-
-private fn at(x : Int) -> Float { toFloat x }
-
-private fn down(x : Int, y : Int) -> Beat { Frame (G.MouseDown G.buttonLeft (at x) (at y) :: Nil) }
-
-private fn up(x : Int, y : Int) -> Beat { Frame (G.MouseUp G.buttonLeft (at x) (at y) :: Nil) }
-
-private fn moved(x : Int, y : Int) -> Beat { Frame (G.MouseMove (at x) (at y) 0.0 0.0 :: Nil) }
-
--- The frames of a command (§12.1.1), or why it is wrong.
-fn command(w : String, rest : List String) -> Result String (List Beat) {
-  if (w == "repeat") {
-    repeated rest
-  } else {
-    match numbers rest {
-      Nothing => Err (w ++ ": the arguments are numbers");
-      Just ns => pointed w ns;
-    }
-  }
-}
-
-private fn pointed(w : String, ns : List Int) -> Result String (List Beat) {
-  match ns {
-    x :: y :: Nil => if (w == "press") {
-      Ok (down x y :: Nil)
-    } else if (w == "release") {
-      Ok (up x y :: Nil)
-    } else if (w == "move") {
-      Ok (moved x y :: Nil)
-    } else if (w == "click") {
-      Ok (down x y :: up x y :: Nil)
-    } else {
-      unknown w
-    };
-    x1 :: y1 :: x2 :: y2 :: Nil => if (w == "drag") {
-      Ok (down x1 y1 :: moved x2 y2 :: up x2 y2 :: Nil)
-    } else {
-      unknown w
-    };
-    k :: Nil => if (w == "wait" && k >= 0) { Ok (Rest k :: Nil) } else { unknown w };
-    _ => unknown w;
-  }
-}
-
-private fn unknown(w : String) -> Result String (List Beat) {
-  if (w == "press" || w == "release" || w == "move" || w == "click") {
-    Err ("usage: " ++ w ++ " X Y")
-  } else if (w == "drag") {
-    Err "usage: drag X1 Y1 X2 Y2"
-  } else if (w == "wait") {
-    Err "usage: wait N (N >= 0)"
-  } else {
-    Err ("unknown command " ++ w)
-  }
-}
-
--- `repeat N c1; c2; ...`: the commands, separated by `;`, N times.
-private fn repeated(rest : List String) -> Result String (List Beat) {
-  match rest {
-    n :: more => match S.toInt (S.toStr n) {
-      Just k => if (k >= 0) {
-        fmap (\bs => concat (copies k bs)) (commands (S.splitOn ";" (S.toStr (S.unwords more))))
-      } else {
-        Err "usage: repeat N COMMAND; COMMAND ..."
-      };
-      Nothing => Err "usage: repeat N COMMAND; COMMAND ...";
-    };
-    Nil => Err "usage: repeat N COMMAND; COMMAND ...";
-  }
-}
-
-private fn commands(parts : List S.Str) -> Result String (List Beat) {
-  match parts {
-    Nil => Ok Nil;
-    p :: rest => match map S.fromStr (S.words p) {
-      Nil => Err "repeat: an empty command";
-      w :: args => if (w == "close" || w == "deck" || w == "seed" || w == "draw") {
-        Err ("repeat: " ++ w ++ " cannot be repeated")
-      } else {
-        match command w args {
-          Err m => Err m;
-          Ok bs => fmap (\more => append bs more) (commands rest);
-        }
-      };
-    };
-  }
-}
-
-private fn copies(k : Int, bs : List Beat) -> List (List Beat) {
-  if (k <= 0) { Nil } else { bs :: copies (k - 1) bs }
 }
 
 tests {
