@@ -1,0 +1,190 @@
+-- The scenes of `Game.Scene` (FEAT-0338, 22-games-2d.md §4.5, §6). Each
+-- expected line is worked out by hand from the rule that the comment at
+-- its print names: the scale and the corner of a 32x24 resolution in
+-- windows of several sizes (an exact fit, larger, odd sizes, smaller),
+-- the logical pixel under window positions (inside, on the bars, on the
+-- edges, off the window), the stable order of the draws by layer, atlases
+-- with a rectangle outside the picture, and the sprites of a few draws.
+import Game.Scene as Sc;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn pos(m : Maybe (Int, Int)) -> String {
+  match m {
+    Nothing => "none";
+    Just (x, y) => "(" ++ showInt x ++ ", " ++ showInt y ++ ")";
+  }
+}
+
+fn res() -> Sc.Resolution { Sc.resolution 32 24 }
+
+-- The scale and the corner of the viewport in a `ww x wh` window.
+fn viewLine(ww : Int, wh : Int) -> String {
+  let v = Sc.viewport res ww wh;
+  let corner = pos (Just (Sc.viewLeft v, Sc.viewTop v));
+  showInt ww ++ "x" ++ showInt wh ++ ": scale " ++ showInt (Sc.viewScale v) ++ ", corner " ++ corner
+}
+
+-- The logical pixel under a window position (`label` spells it).
+fn atLine(v : Sc.Viewport, label : String, x : Float, y : Float) -> String {
+  label ++ " -> " ++ pos (Sc.toLogical v x y)
+}
+
+fn pictureOf(x0 : Sc.Draw) -> Int {
+  match x0 {
+    Sc.MkDraw n _ _ _ _ _ => n;
+  }
+}
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn orderLine(label : String, sc : Sc.Scene) -> String {
+  label ++ ": " ++ numbers (map pictureOf (Sc.ordered sc))
+}
+
+-- Pictures numbered 0 to 5 on the layers 2, 0, 1, 0, 2, -1.
+fn layered() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.onLayer 2 (Sc.draw 0 0 0)
+      :: Sc.draw 1 0 0
+      :: Sc.onLayer 1 (Sc.draw 2 0 0)
+      :: Sc.draw 3 0 0
+      :: Sc.onLayer 2 (Sc.draw 4 0 0)
+      :: Sc.onLayer (0 - 1) (Sc.draw 5 0 0)
+      :: Nil)
+}
+
+fn oneLayer() -> Sc.Scene { Sc.MkScene (Sc.draw 0 0 0 :: Sc.draw 1 0 0 :: Sc.draw 2 0 0 :: Nil) }
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- A 16x8 picture with the rectangles 0: (0, 0) 4x4, 1: (4, 0) 8x4 and
+-- 2: (12, 4) 4x4.
+fn rects() -> List Sc.Rect { Sc.MkRect 0 0 4 4 :: Sc.MkRect 4 0 8 4 :: Sc.MkRect 12 4 4 4 :: Nil }
+
+fn atlasWith(rs : List Sc.Rect) -> Result String Sc.Atlas {
+  I.picture 16 8 (\_, _ => white) >>= (\pic => Sc.atlas pic rs)
+}
+
+fn atlasLine(r : Result String Sc.Atlas) -> String {
+  match r {
+    Ok a => "atlas of " ++ showInt (Sc.atlasSize a) ++ " pictures";
+    Err m => m;
+  }
+}
+
+-- Draws 1 to 4 on layer 0, draw 5 on layer -1: picture 0 at (0, 0);
+-- picture 1 at (10, 5) mirrored left to right; picture 2 at (31, 23)
+-- mirrored both ways and tinted 255 0 0 128; picture 7 (not in the
+-- atlas); picture 0 at (-2, 3) mirrored top to bottom.
+fn drawn() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.draw 0 0 0
+      :: Sc.flipped Sc.FlipX (Sc.draw 1 10 5)
+      :: Sc.tinted (I.rgba 255 0 0 128) (Sc.flipped Sc.FlipXY (Sc.draw 2 31 23))
+      :: Sc.draw 7 0 0
+      :: Sc.onLayer (0 - 1) (Sc.flipped Sc.FlipY (Sc.draw 0 (0 - 2) 3))
+      :: Nil)
+}
+
+fn spriteLine(s : Vk.Sprite) -> String {
+  match s {
+    Vk.MkSprite x y w h u0 v0 u1 v1 (I.MkRgba r g b a) => {
+      let place = "sprite (" ++ showFloat x ++ ", " ++ showFloat y ++ ") ";
+      let wh = showFloat w ++ "x" ++ showFloat h;
+      let from = ", uv (" ++ showFloat u0 ++ ", " ++ showFloat v0 ++ ")";
+      let to = " to (" ++ showFloat u1 ++ ", " ++ showFloat v1 ++ ")";
+      let colour = ", colour " ++ numbers (r :: g :: b :: a :: Nil);
+      place ++ wh ++ from ++ to ++ colour
+    };
+  }
+}
+
+fn spriteLines(r : Result String Sc.Atlas) -> List String {
+  match r {
+    Ok a => map spriteLine (Sc.sprites a (Sc.viewport res 70 50) drawn);
+    Err m => m :: Nil;
+  }
+}
+
+fn main() -> IO () do {
+  -- `viewport` (§4.5): the scale k = max 1 (min (ww / 32) (wh / 24)), the
+  -- corner (floor((ww - 32 k) / 2), floor((wh - 24 k) / 2)).
+  -- An exact fit: k = 2, nothing left over.
+  putStrLn (viewLine 64 48);
+  -- Larger: k = min 2 2 = 2, corner (6 / 2, 2 / 2) = (3, 1).
+  putStrLn (viewLine 70 50);
+  -- Wider: k = min 3 2 = 2, corner (36 / 2, 2 / 2) = (18, 1).
+  putStrLn (viewLine 100 50);
+  -- Odd: k = min 3 3 = 3, corner (floor(3 / 2), 8 / 2) = (1, 4).
+  putStrLn (viewLine 99 80);
+  -- One pixel more each way: k = 1, corner (floor(1 / 2), floor(1 / 2)) =
+  -- (0, 0): the odd pixel goes to the right and the bottom.
+  putStrLn (viewLine 33 25);
+  -- One pixel narrower: k = max 1 0 = 1, corner (floor(-1 / 2), 0) =
+  -- (-1, 0): centred and cropped.
+  putStrLn (viewLine 31 24);
+  -- Smaller: k = 1, corner (floor(-12 / 2), floor(-14 / 2)) = (-6, -7).
+  putStrLn (viewLine 20 10);
+  let v = Sc.viewport res 70 50;
+  -- `toLogical` (§4.5) in the 70x50 window (k = 2, corner (3, 1)): cut to
+  -- whole pixels, less the corner, divided by 2; the picture is the window
+  -- pixels 3 to 66 across and 1 to 48 down.
+  -- The top left corner: (3 - 3, 1 - 1) / 2 = (0, 0).
+  putStrLn (atLine v "3.0, 1.0" 3.0 1.0);
+  -- The bottom right edge: (66 - 3, 48 - 1) / 2 = (31, 23).
+  putStrLn (atLine v "66.9, 48.9" 66.9 48.9);
+  -- Inside: (20 - 3, 30 - 1) / 2 = (8, 14).
+  putStrLn (atLine v "20.7, 30.2" 20.7 30.2);
+  -- On the left bar: 2 - 3 = -1 is off the picture.
+  putStrLn (atLine v "2.9, 10.0" 2.9 10.0);
+  -- On the right bar: 67 - 3 = 64 is not below 32 * 2.
+  putStrLn (atLine v "67.0, 10.0" 67.0 10.0);
+  -- On the top bar: 0 - 1 = -1.
+  putStrLn (atLine v "10.0, 0.5" 10.0 0.5);
+  -- On the bottom bar: 49 - 1 = 48 is not below 24 * 2.
+  putStrLn (atLine v "10.0, 49.0" 10.0 49.0);
+  -- Off the window: x is not below 70.
+  putStrLn (atLine v "70.0, 10.0" 70.0 10.0);
+  -- Off the window: x is below 0 (cut, it would be 0).
+  putStrLn (atLine v "-0.5, 10.0" (0.0 - 0.5) 10.0);
+  let small = Sc.viewport res 20 10;
+  -- The 20x10 window (k = 1, corner (-6, -7)) shows a part of the picture.
+  -- Its top left pixel: (0 + 6, 0 + 7) = (6, 7).
+  putStrLn (atLine small "cropped 0.0, 0.0" 0.0 0.0);
+  -- Its bottom right pixel: (19 + 6, 9 + 7) = (25, 16).
+  putStrLn (atLine small "cropped 19.5, 9.5" 19.5 9.5);
+  -- Off the window, though the picture goes on there: x is not below 20.
+  putStrLn (atLine small "cropped 20.0, 5.0" 20.0 5.0);
+  -- Off the window: x is below 0.
+  putStrLn (atLine small "cropped -0.5, 5.0" (0.0 - 0.5) 5.0);
+  -- `ordered` (§6): by layer -1, 0, 0, 1, 2, 2; within a layer in the
+  -- order of the scene (1 before 3, 0 before 4).
+  putStrLn (orderLine "layers" layered);
+  -- One layer keeps the order of the scene.
+  putStrLn (orderLine "one layer" oneLayer);
+  -- `atlas` (§4.5): three rectangles inside the 16x8 picture.
+  putStrLn (atlasLine (atlasWith rects));
+  -- Rectangle 1 ends at 14 + 4 = 18 > 16.
+  putStrLn (atlasLine (atlasWith (Sc.MkRect 0 0 4 4 :: Sc.MkRect 14 0 4 4 :: Nil)));
+  -- Rectangle 0 is 0 pixels wide.
+  putStrLn (atlasLine (atlasWith (Sc.MkRect 0 0 0 4 :: Nil)));
+  -- `sprites` (§4.5) in the 70x50 window (k = 2, corner (3, 1)), in the
+  -- order of `ordered` (layer -1 first), without picture 7; the position
+  -- is (3 + 2 x, 1 + 2 y), the size the rectangle's times 2, the uv the
+  -- rectangle's corners over 16x8, swapped by the mirroring.
+  -- Picture 0 at (-2, 3), mirrored top to bottom: (3 - 4, 1 + 6) =
+  -- (-1, 7), 8x8, uv (0, 4 / 8) to (4 / 16, 0).
+  -- Picture 0 at (0, 0): (3, 1), 8x8, uv (0, 0) to (4 / 16, 4 / 8).
+  -- Picture 1 at (10, 5), mirrored left to right: (3 + 20, 1 + 10) =
+  -- (23, 11), 16x8, uv (12 / 16, 0) to (4 / 16, 4 / 8).
+  -- Picture 2 at (31, 23), mirrored both ways: (3 + 62, 1 + 46) =
+  -- (65, 47), 8x8, uv (16 / 16, 8 / 8) to (12 / 16, 4 / 8), the tint.
+  mapM_ putStrLn (spriteLines (atlasWith rects))
+}

@@ -1,0 +1,22 @@
+no input: [], held no, pointer none
+frame 1: [press (10, 10), release (11, 10)], held no, pointer (11, 10)
+frame 1: pressed yes, released yes, cancelled no, first press (10, 10), last release (11, 10)
+frame 2: [press (2, 2)], held yes, pointer (2, 2)
+frame 3: [], held yes, pointer (2, 2)
+frame 3: pressed no, released no, cancelled no, first press none, last release none
+frame 4: [], held yes, pointer (19, 15)
+frame 5: [], held yes, pointer none
+frame 6: [release none], held no, pointer none
+frame 6: pressed no, released yes, cancelled no, first press none, last release none
+frame 7: [], held no, pointer (20, 16)
+frame 8: [press (20, 16)], held yes, pointer (20, 16)
+frame 9: [cancel], held no, pointer (20, 16)
+frame 9: pressed no, released yes, cancelled yes, first press none, last release none
+frame 10: [], held no, pointer (21, 17)
+frame 11: [press (10, 10), release (11, 10), press (12, 10)], held yes, pointer (12, 10)
+frame 11: pressed yes, released yes, cancelled no, first press (10, 10), last release (11, 10)
+frame 12: [release (13, 10)], held no, pointer (13, 10)
+frame 13: [press none, cancel, press (10, 10)], held yes, pointer (10, 10)
+frame 13: pressed yes, released yes, cancelled yes, first press none, last release none
+frame 14: [release (11, 10), press (12, 10), cancel], held no, pointer (12, 10)
+frame 14: pressed yes, released yes, cancelled yes, first press (12, 10), last release none

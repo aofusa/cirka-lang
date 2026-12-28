@@ -1,0 +1,12 @@
+round 0: update 1, square (4, 4) still, [], held no, pointer none, cues []
+round 1: update 2, square (10, 10) dragged, [press (10, 10)], held yes, pointer (10, 10), cues [sound 1 in step 0]
+round 2: update 3, square (19, 15) dragged, [], held yes, pointer (19, 15), cues []
+round 3: no frame
+round 4: no frame
+round 5: update 4, square (19, 15) still, [release (20, 16)], held no, pointer (20, 16), cues [sound 2 in step 0]
+round 6: update 5, square (2, 2) dragged, [press (2, 2)], held yes, pointer (2, 2), cues [sound 1 in step 0]
+round 7: no frame
+round 8: no frame
+round 9: update 6, square (5, 5) dragged, [release (3, 3), press (4, 4)], held yes, pointer (5, 5), cues [sound 2 in step 0, sound 1 in step 0]
+round 10: update 7, square (5, 5) dragged, [], held yes, pointer (5, 5), cues []
+last: update 7, square (5, 5) dragged; 7 frames shown in 11 rounds

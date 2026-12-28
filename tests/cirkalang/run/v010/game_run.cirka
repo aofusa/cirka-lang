@@ -1,0 +1,234 @@
+-- requires: vulkan
+-- The shell `Game.Run` on a headless window (FEAT-0338, 22-games-2d.md
+-- §4.3-§4.5). A tiny game on a 32x24 picture: a press moves a 4x4 square
+-- to the logical pixel pressed and starts a drag, the square follows the
+-- pointer while the button is held in a drag, and a release ends the
+-- drag. The state counts the calls of `update`; each change asks for a
+-- sound (1 a press, 2 a release, 3 a cancel). The window is 70x50: scale
+-- 2, the corner at (3, 1), so the window pixel (x, y) is the logical pixel
+-- ((x - 3) / 2, (y - 1) / 2). Each expected line is worked out by hand
+-- from the rules that the comment at the script names. The validation
+-- layer is on.
+import Foreign;
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Gui as G;
+import Gui.Headless as H;
+import Std.IO (errorCode);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&game_run_sprite_vert_spv";
+  fn game_run_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&game_run_sprite_frag_spv";
+  fn game_run_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader(code : Ptr CUInt, size : IO CSize) -> IO Vk.Shader {
+  fmap (\n => Vk.spirv code (fromCSize n)) size
+}
+
+-- ---- the game ----
+
+-- The square's logical pixel, whether it is dragged, and the number of
+-- calls of `update`.
+data Square deriving (Eq, Show) { MkSquare Int Int Bool Int; }
+
+fn start(seed : Int) -> Square { MkSquare seed seed False 0 }
+
+-- The changes in order, then the pointer, then the count.
+fn update(i : In.Input, sq : Square) -> (Square, List D.Cue) {
+  (counted (follow i (foldl change sq (In.edges i))), map cueOf (In.edges i))
+}
+
+-- A press on the picture moves the square there and starts a drag; a
+-- release (or a cancel) ends it.
+fn change(sq : Square, e : In.Edge) -> Square {
+  match e {
+    In.Press (Just (px, py)) => MkSquare px py True (calls sq);
+    In.Press Nothing => sq;
+    _ => stopped sq;
+  }
+}
+
+fn calls(x0 : Square) -> Int {
+  match x0 {
+    MkSquare _ _ _ n => n;
+  }
+}
+
+fn stopped(x0 : Square) -> Square {
+  match x0 {
+    MkSquare x y _ n => MkSquare x y False n;
+  }
+}
+
+-- While the button is held in a drag, the square is at the pointer.
+fn follow(i : In.Input, x0 : Square) -> Square {
+  match x0 {
+    MkSquare _ _ drag n => match In.pointer i {
+      Just (px, py) => if (drag && In.held i) { MkSquare px py drag n } else { x0 };
+      Nothing => x0;
+    };
+  }
+}
+
+fn counted(x0 : Square) -> Square {
+  match x0 {
+    MkSquare x y drag n => MkSquare x y drag (n + 1);
+  }
+}
+
+fn cueOf(e : In.Edge) -> D.Cue {
+  match e {
+    In.Press _ => D.PlaySound 1;
+    In.Release _ => D.PlaySound 2;
+    In.Cancel => D.PlaySound 3;
+  }
+}
+
+fn view(sq : Square) -> Sc.Scene {
+  match sq {
+    MkSquare x y _ _ => Sc.MkScene (Sc.draw 0 x y :: Nil);
+  }
+}
+
+fn squareGame() -> D.Def Square { D.game (Sc.resolution 32 24) start update view }
+
+fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+-- A white 4x4 picture, picture 0 of the atlas.
+fn atlas() -> Result String Sc.Atlas {
+  I.picture 4 4 (\_, _ => white) >>= (\pic => Sc.atlas pic (Sc.MkRect 0 0 4 4 :: Nil))
+}
+
+-- The seed is 4: the square starts at (4, 4). Rounds 3 and 4, 7 and 8 have
+-- no frame (minimized, §4.4): `update` is not called, and their events
+-- come, in order, before those of the next round with a frame.
+-- Round 0: no events; `update` 1.
+-- Round 1: a press at (23, 21), (10, 10): the square goes there, dragged.
+-- Round 2: a move to (41, 31), (19, 15): the square follows.
+-- Round 3: minimized. Round 4: the release at (43, 33), (20, 16), comes
+-- while minimized.
+-- Round 5: restored: the frame's input has the release of round 4, the
+-- drag ends (`update` 4), the square stays at (19, 15).
+-- Round 6: a press at (7, 5), (2, 2).
+-- Round 7: minimized. Round 8: a release at (9, 7), (3, 3), and a press
+-- at (11, 9), (4, 4), while minimized.
+-- Round 9: restored with a move to (13, 11), (5, 5): the release and the
+-- press of round 8 in order (the drag ends, then starts at (4, 4)), then
+-- the square follows to (5, 5); the cues 2 and 1 in that order.
+-- Round 10: the request to close: one more `update` (7), then the end.
+fn script() -> List H.Cue {
+  H.At 1 (G.MouseDown G.buttonLeft 23.0 21.0 :: Nil)
+    :: H.At 2 (G.MouseMove 41.0 31.0 18.0 10.0 :: Nil)
+    :: H.At 3 (G.Minimized :: Nil)
+    :: H.At 4 (G.MouseUp G.buttonLeft 43.0 33.0 :: Nil)
+    :: H.At 5 (G.Restored :: Nil)
+    :: H.At 6 (G.MouseDown G.buttonLeft 7.0 5.0 :: Nil)
+    :: H.At 7 (G.Minimized :: Nil)
+    :: H.At 8 (G.MouseUp G.buttonLeft 9.0 7.0 :: G.MouseDown G.buttonLeft 11.0 9.0 :: Nil)
+    :: H.At 9 (G.Restored :: G.MouseMove 13.0 11.0 2.0 2.0 :: Nil)
+    :: H.At 10 (G.CloseRequested :: Nil)
+    :: Nil
+}
+
+-- ---- what the rounds show ----
+
+fn pos(m : Maybe (Int, Int)) -> String {
+  match m {
+    Nothing => "none";
+    Just (x, y) => "(" ++ showInt x ++ ", " ++ showInt y ++ ")";
+  }
+}
+
+fn joined(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => x;
+    x :: rest => x ++ ", " ++ joined rest;
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+fn edgeText(e : In.Edge) -> String {
+  match e {
+    In.Press p => "press " ++ pos p;
+    In.Release p => "release " ++ pos p;
+    In.Cancel => "cancel";
+  }
+}
+
+fn inputText(i : In.Input) -> String {
+  let changes = "[" ++ joined (map edgeText (In.edges i)) ++ "]";
+  changes ++ ", held " ++ yes (In.held i) ++ ", pointer " ++ pos (In.pointer i)
+}
+
+fn squareText(sq : Square) -> String {
+  match sq {
+    MkSquare x y drag n => {
+      let how = if (drag) { " dragged" } else { " still" };
+      "update " ++ showInt n ++ ", square " ++ pos (Just (x, y)) ++ how
+    };
+  }
+}
+
+fn cueText(x0 : (Int, D.Cue)) -> String {
+  match x0 {
+    (k, D.PlaySound n) => "sound " ++ showInt n ++ " in step " ++ showInt k;
+  }
+}
+
+fn framedText(fr : R.Framed Square) -> String {
+  let cues = "cues [" ++ joined (map cueText (R.framedCues fr)) ++ "]";
+  squareText (R.framedState fr) ++ ", " ++ inputText (R.framedInput fr) ++ ", " ++ cues
+}
+
+-- The observer: the frames shown and the lines so far, the last first.
+fn note(acc : (Int, List String), rd : R.Round Square) -> (Int, List String) {
+  match rd {
+    R.MkRound n Nothing => (fst acc, roundText n "no frame" :: snd acc);
+    R.MkRound n (Just fr) => (fst acc + 1, roundText n (framedText fr) :: snd acc);
+  }
+}
+
+fn roundText(n : Int, what : String) -> String { "round " ++ showInt n ++ ": " ++ what }
+
+fn errorText(e : G.GuiError) -> String {
+  match e {
+    G.NoWindowSystem ioe msg => "NoWindowSystem " ++ showInt (errorCode ioe) ++ " " ++ msg;
+    G.DeviceLost what => "DeviceLost " ++ what;
+    G.SurfaceLost what => "SurfaceLost " ++ what;
+    G.Vk (Vk.Failed what c) => "Vk (Failed " ++ what ++ " " ++ showInt c ++ ")";
+    G.Vk (Vk.Invalid m) => "Vk (Invalid " ++ m ++ ")";
+    G.AudioFailed m => "AudioFailed " ++ m;
+    G.Invalid m => "Invalid " ++ m;
+  }
+}
+
+fn report(r : Result G.GuiError (Square, (Int, List String))) -> IO () {
+  match r {
+    Err e => putStrLn (errorText e);
+    Ok (sq, (shown, rev)) => do {
+      mapM_ putStrLn (reverse rev);
+      let rounds = showInt (length rev) ++ " rounds";
+      putStrLn ("last: " ++ squareText sq ++ "; " ++ showInt shown ++ " frames shown in " ++ rounds)
+    };
+  }
+}
+
+fn main() -> IO () do {
+  vert <- shader spriteVertCode game_run_sprite_vert_spv_size;
+  frag <- shader spriteFragCode game_run_sprite_frag_spv_size;
+  let wo = G.windowOptions "game_run" 70 50;
+  let b = H.backend script H.settings;
+  let su = R.withMaxSprites 16 (R.setup b wo (Vk.options "game_run") vert frag);
+  match atlas {
+    Err m => putStrLn m;
+    Ok a => R.runWith su a squareGame 4 (0, Nil) note >>= report;
+  }
+}

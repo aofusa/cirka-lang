@@ -1,0 +1,29 @@
+64x48: scale 2, corner (0, 0)
+70x50: scale 2, corner (3, 1)
+100x50: scale 2, corner (18, 1)
+99x80: scale 3, corner (1, 4)
+33x25: scale 1, corner (0, 0)
+31x24: scale 1, corner (-1, 0)
+20x10: scale 1, corner (-6, -7)
+3.0, 1.0 -> (0, 0)
+66.9, 48.9 -> (31, 23)
+20.7, 30.2 -> (8, 14)
+2.9, 10.0 -> none
+67.0, 10.0 -> none
+10.0, 0.5 -> none
+10.0, 49.0 -> none
+70.0, 10.0 -> none
+-0.5, 10.0 -> none
+cropped 0.0, 0.0 -> (6, 7)
+cropped 19.5, 9.5 -> (25, 16)
+cropped 20.0, 5.0 -> none
+cropped -0.5, 5.0 -> none
+layers: 5 1 3 2 0 4
+one layer: 0 1 2
+atlas of 3 pictures
+Game.Scene.atlas: rectangle 1 is not inside the picture
+Game.Scene.atlas: rectangle 0 is not inside the picture
+sprite (-1, 7) 8x8, uv (0, 0.5) to (0.25, 0), colour 255 255 255 255
+sprite (3, 1) 8x8, uv (0, 0) to (0.25, 0.5), colour 255 255 255 255
+sprite (23, 11) 16x8, uv (0.75, 0) to (0.25, 0.5), colour 255 255 255 255
+sprite (65, 47) 8x8, uv (1, 1) to (0.75, 0.5), colour 255 0 0 128
