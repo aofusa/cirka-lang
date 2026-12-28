@@ -1,0 +1,133 @@
+module ShooterGui.Sound;
+
+-- The sounds of the fixed-screen shooter (22-games-2d.md §12.2.1,
+-- FEAT-0340): the bank of `Game.Synth`, in the order of the cue numbers,
+-- and the cue of each note of the core. All are short sounds made for
+-- this game:
+--
+-- 0 a shot: a square wave falling an octave (84 to 72) in 50 ms;
+-- 1 a moth hit: noise falling from 100 to 88 in 0.1 s;
+-- 2 an enemy's shot: a triangle falling an octave (60 to 48);
+-- 3 the ship down: low noise falling two octaves in 0.6 s;
+-- 4 a dive: a thin square rising an octave (72 to 84);
+-- 5 a stage cleared, 7 the end, 8 a stage started: the tunes below;
+-- 6 an extra ship: a square rising an octave (84 to 96).
+--
+-- How the tunes were made. The notes are MIDI numbers and the lengths are
+-- steps (16 a second).
+-- - The scale of the two stage tunes is the pentatonic scale on C (C D E G
+--   A), so no two notes are a semitone apart.
+-- - The rhythm: notes of 2 steps, one held note on the highest pitch, and
+--   a long last note.
+-- - The rule that chose the notes: start on E, climb the scale (E G A),
+--   leap a fourth up to D, step back down through C and G, and end on A,
+--   the sixth of the scale, so that the tune ends open rather than on C.
+-- - The tune of a stage cleared does this from E5 (76 79 81 86 84 79 81;
+--   2 2 2 4 2 2 6 steps). The tune of a stage started does it an octave
+--   lower (64 67 69 74 72 67 69), with the high note cut short (3 then a
+--   C of 1) and the last note 4: 2 2 2 3 1 2 4 steps.
+-- - The tune of the end falls by the notes of the chord of D minor from A4
+--   (69 65 62 57), 4 steps each and the last 8.
+import Game.Synth as Sy;
+import Shooter.Rules;
+
+-- The notes of a tune: (pitch, steps).
+fn tuneOf(ns : List (Int, Int)) -> Sy.Sound {
+  Sy.Tune (map (\n => Sy.MkNote (fst n) (snd n)) ns)
+}
+
+fn clearTune() -> Sy.Sound {
+  tuneOf [(76, 2), (79, 2), (81, 2), (86, 4), (84, 2), (79, 2), (81, 6)]
+}
+
+fn overTune() -> Sy.Sound { tuneOf [(69, 4), (65, 4), (62, 4), (57, 8)] }
+
+fn startTune() -> Sy.Sound {
+  tuneOf [(64, 2), (67, 2), (69, 2), (74, 3), (72, 1), (67, 2), (69, 4)]
+}
+
+-- The sounds of the cues 0 to 8.
+fn sounds() -> List Sy.Sound {
+  [
+    Sy.Plays (Sy.MkEffect 0 (Sy.Square 4) 84 72 48 2400 64),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 100 88 24 4800 96),
+    Sy.Plays (Sy.MkEffect 2 Sy.Triangle 60 48 48 3600 80),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 76 52 48 28800 128),
+    Sy.Plays (Sy.MkEffect 2 (Sy.Square 2) 72 84 96 9600 56),
+    clearTune,
+    Sy.Plays (Sy.MkEffect 0 (Sy.Square 4) 84 96 48 7200 64),
+    overTune,
+    startTune
+  ]
+}
+
+fn bank() -> Sy.Bank { Sy.bank sounds }
+
+-- The cue of a note, if it has one: a shot 0, a hit 1, an enemy's shot 2,
+-- the ship down 3, a dive 4, a stage cleared 5, an extra ship 6, the end
+-- 7, a stage started 8. The other notes are silent.
+fn cueNumbers(n : Note) -> List Int {
+  match n {
+    Fired => [0];
+    Hit _ _ => [1];
+    EnemyFired _ => [2];
+    ShipDown _ => [3];
+    Dived _ => [4];
+    StageClear _ => [5];
+    ExtraShip _ => [6];
+    GameOver => [7];
+    StageStart _ => [8];
+    Returned _ => Nil;
+    Rammed _ => Nil;
+    ShotsMet => Nil;
+    Landed => Nil;
+    Respawned => Nil;
+    NoSlot _ => Nil;
+  }
+}
+
+tests {
+  -- The samples of cue `c` started at once, for `n` samples.
+  fn samplesOf(c : Int, n : Int) -> List Int { fst (Sy.render n (Sy.cue 0 c (Sy.synth bank))) }
+
+  fn hashOf(c : Int, n : Int) -> Int { Sy.hashSamples (samplesOf c n) }
+
+  test "the cues of the notes" do {
+    let ns = [Fired, Hit 3 50, EnemyFired 2, ShipDown 1, Dived 4, StageClear 1, ExtraShip 4];
+    assert (concatMap cueNumbers ns == [0, 1, 2, 3, 4, 5, 6]) "the cues 0 to 6";
+    assert (concatMap cueNumbers [GameOver, StageStart 2] == [7, 8]) "the cues 7 and 8";
+    let silent = [Returned 1, Rammed 2, ShotsMet, Landed, Respawned, NoSlot 5];
+    assertEqInt (length (concatMap cueNumbers silent)) 0;
+    assertEqInt (length sounds) 9
+  }
+
+  test "the samples of each sound, to its end" do {
+    -- Each sound for its length: an effect `A + D` samples, a tune 3000
+    -- a step. The hashes come from a Python model of `Game.Synth` (the
+    -- rules of 22-games-2d.md §12.2.1) outside git, not from a run; the
+    -- shot's is the design's example.
+    assertEqInt (hashOf 0 2448) 1254731641;
+    assertEqInt (hashOf 1 4824) 2607515271;
+    assertEqInt (hashOf 2 3648) 4252224995;
+    assertEqInt (hashOf 3 28848) 484376621;
+    assertEqInt (hashOf 4 9696) 3992994201;
+    assertEqInt (hashOf 5 60000) 1360409355;
+    assertEqInt (hashOf 6 7248) 1193020467;
+    assertEqInt (hashOf 7 60000) 2566080261;
+    assertEqInt (hashOf 8 48000) 2811815685
+  }
+
+  test "a sound is silent after its end" do {
+    -- The next sample after each sound's length is 0.
+    let ends = [(0, 2448), (3, 28848), (5, 60000), (8, 48000)];
+    let after = map (\e => lastOf (samplesOf (fst e) (snd e + 1))) ends;
+    assert (after == [0, 0, 0, 0]) "silent"
+  }
+
+  fn lastOf(xs : List Int) -> Int {
+    match reverse xs {
+      Nil => 0 - 1;
+      x :: _ => x;
+    }
+  }
+}
