@@ -421,14 +421,14 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
-| [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353 |
+| [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
 | [FEAT-0348](features/FEAT-0348-distribution-image.md) | 配布のイメージ (linux・windows・macos 向けにクロスビルドできる 1 つの Docker イメージ) | todo | P1 | 0346, 0347, 0350, 0351, 0352, 0353 |
 | [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7: Rust のコードをすべて CirkaLang に移す (親チケット) | todo | P1 | 0346, 0348 |
 | [FEAT-0350](features/FEAT-0350-dist-driver-layout.md) | 配布 D1: インストール後の配置の探し方と LLVM の道具 | todo | P1 | 0346, 0345 |
 | [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | todo | P1 | 0346, 0345 |
 | [FEAT-0352](features/FEAT-0352-dist-macos-link.md) | 配布 D3: Linux から macOS へのリンク (Open SDK) | todo | P1 | 0346, 0345 |
 | [FEAT-0353](features/FEAT-0353-dist-macos-real-mac.md) | 配布 D4: Open SDK でリンクしたプログラムを本物の Mac で確かめる | todo | P1 | 0352 |
-| [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | todo | P2 | 0346, 0345 |
+| [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | todo | P1 | 0346, 0345 |
 | [FEAT-0355](features/FEAT-0355-ci-windows-mingw.md) | CI の Windows のビルドを mingw-w64 にする (配布 D6) | todo | P2 | 0351 |
 
 ## バグチケット

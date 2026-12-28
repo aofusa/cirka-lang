@@ -4,7 +4,7 @@
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
-- 依存: FEAT-0346, FEAT-0345, FEAT-0350 (D1)・FEAT-0351 (D2)・FEAT-0352 (D3)・FEAT-0353 (D4)
+- 依存: FEAT-0346, FEAT-0345, FEAT-0350 (D1)・FEAT-0351 (D2)・FEAT-0352 (D3)・FEAT-0353 (D4)・FEAT-0354 (D5 の確認。うまくいかなくても公開は止めない)
 - 設計: [23-distribution.md](../../design/23-distribution.md) §6・§8・§10 (ADR-405・406・408)
 
 ## 概要

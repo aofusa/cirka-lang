@@ -32,6 +32,7 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
 - [ ] `cirka.exe` (gnullvm) がビルドでき、その import 表が測って決めた一覧に収まる
 - [ ] ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験)
 - [ ] 入れる mingw-w64 の部品のファイルごとのライセンスが、メモと `share/licenses/mingw-w64/` にあり、Cephes・LGPL の扱いが決まっている
+- [ ] リンクと起動のコードが替わるので、今 Windows で流している試験の **全部** (ランタイムの試験、スレッド・例外・TLS・数学関数を使うものを含む) を、新しい形で遠隔の手順 (`scripts/remote.sh`) で流し、msvc の形の結果と比べる。違いがあれば、その理由をメモに書く
 - [ ] `CIRKA_WINDOWS_SDK_DIR` の msvc の形が、今までどおり動く
 - [ ] (ii) を選んだときは、既存のプログラムの IR が変わらない (IR の門)
 - [ ] テストを追加し `scripts/ci.sh` が通る

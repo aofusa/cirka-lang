@@ -229,7 +229,7 @@ README は「stub にある関数が、ある macOS にはなく、起動で止�
 
 ### 5.8 ビルド用のイメージの SDK も置き換えられるか
 
-`docker/Dockerfile.macos` のベースイメージ (`messense/cargo-zigbuild`) が持つ `MacOSX11.3.sdk` は第三者の置き場から来たもので、由来が不明である。同じ 11.3 の Open SDK で置き換えられる可能性がある (**要確認**): `SDKROOT` を Open SDK に向けて `cargo zigbuild` を動かし、`cirka`・`achc`・ランタイムのビルドと `layout_check.c` (SDL3 のヘッダの配置の検査。libc のヘッダを SDK から読む) が通り、`check-cross-artifacts.py` の検査が同じ結果になるかを確かめる。通れば、`cirka` 自身のビルドにも出どころの不明な SDK が残らない。これは **別の単位 (D5)** とし、今の Dockerfile のステージは変えずに、Open SDK を使う引数を足す形にする。
+`docker/Dockerfile.macos` のベースイメージ (`messense/cargo-zigbuild`) が持つ `MacOSX11.3.sdk` は第三者の置き場から来たもので、由来が不明である。同じ 11.3 の Open SDK で置き換えられる可能性がある (**要確認**): `SDKROOT` を Open SDK に向けて `cargo zigbuild` を動かし、`cirka`・`achc`・ランタイムのビルドと `layout_check.c` (SDL3 のヘッダの配置の検査。libc のヘッダを SDK から読む) が通り、`check-cross-artifacts.py` の検査が同じ結果になるかを確かめる。通れば、`cirka` 自身のビルドにも出どころの不明な SDK が残らない。これは **別の単位 (D5、FEAT-0354)** とし、今の Dockerfile のステージは変えずに、Open SDK を使う引数を足す形にする。**D5 の確認は公開の前 (FEAT-0347 の前) に行う。** 検査が同じ結果になれば、公開する macOS の `cirka` とランタイムは Open SDK で作る (Windows で Microsoft のファイルを使わないことにした方針と合わせる)。うまくいかないときは公開を止める条件にせず、理由を書いて査読者に知らせ、今の SDK で作る。
 
 ### 5.9 リンク行 (案)
 
@@ -522,9 +522,9 @@ Release とイメージは、(1) FEAT-0347・FEAT-0348 のチケットがレビ�
 | D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | todo (FEAT-0351) |
 | D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld`・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | todo (FEAT-0352) |
 | D4 (実機) | Open SDK でリンクしたプログラムを **本物の Mac** (arm64 と x86_64。今の手順 `scripts/mac-run-tests.sh`) で動かす。ランタイムの記号の存在・stub と SOURCES.md の突き合わせ・配布物の木のハッシュの再現を確かめる。配布物の木から `dist/open-sdk.files.sha256` を作る | todo (FEAT-0353) |
-| D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | todo (FEAT-0354。配布の公開の条件ではない) |
+| D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | todo (FEAT-0354。FEAT-0347 の前に確かめる。うまくいかなくても公開は止めない) |
 | D6 (CI の Windows、D2 のあと) | 今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin。Visual Studio のビルドツールの条件の下) を mingw-w64 に切り替えられるか調べ、切り替える | todo (FEAT-0355。D2 のあと。配布の公開の条件ではない) |
-| FEAT-0347 | Release のワークフローとアーカイブ (`dist/`・`scripts/dist-*`) | todo (D1〜D4 = FEAT-0350〜0353 に依存。D5・D6 には依存しない) |
+| FEAT-0347 | Release のワークフローとアーカイブ (`dist/`・`scripts/dist-*`) | todo (D1〜D4 = FEAT-0350〜0353 と、D5 (FEAT-0354) の確認に依存。D6 には依存しない) |
 | FEAT-0348 | `docker/Dockerfile.linux`・`Dockerfile.dist` (`light` と `full`)・`docker-bake.hcl` と、2 つのイメージの試験 | todo (FEAT-0347、D1〜D4 = FEAT-0350〜0353 に依存) |
 
 D1〜D6 は FEAT-0350〜0355 (2026-12-28 に起票)。D1〜D3 はコンパイラの実装で、AGENTS.md の作業フロー (テスト・ADR・設計書の更新) に従う。D2・D3 が通らない間は、アーカイブとイメージはその OS 向けの機能なしで作れる (OS ごとに外せる)。
