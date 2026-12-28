@@ -919,16 +919,15 @@ tests {
 
   test "2. e2 pressed and released: selected, with dots on its targets" do {
     -- e2 is screen row 6, column 4: draw 1 + 52, at (160, 152). Its
-    -- targets e3 (row 5) and e4 (row 4) are empty: dots at the corners
-    -- (160, 128) and (160, 104) plus 9, right after the 32 pieces. (Their
-    -- order is not checked: §12.1.2 says "in the order of the squares".)
+    -- targets e4 (row 4) and e3 (row 5) are empty: dots at the corners
+    -- (160, 104) and (160, 128) plus 9, right after the 32 pieces, in the
+    -- order of the screen (e4 first).
     let p = click 172 164 (begin PlayWhite 2 startPosition);
     let ds = drawsOf p;
-    let dots = firstN 2 (afterN 97 ds);
     assert (playChoice p == Selected 12) "e2 selected";
     assertEqInt (length ds) 133;
     assert (drawAt 53 ds == [pic 97 160 152]) "e2's square";
-    assert (hasDraw (pic 100 169 137) dots && hasDraw (pic 100 169 113) dots) "the dots";
+    assert (firstN 2 (afterN 97 ds) == [pic 100 169 113, pic 100 169 137]) "the dots, e4 first";
     assertEqInt (count 101 ds) 0
   }
 
