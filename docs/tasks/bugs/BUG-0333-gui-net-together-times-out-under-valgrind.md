@@ -1,6 +1,6 @@
 # BUG-0333: `gui_net_together` が valgrind のもとで、返事を待つ 30 秒の上限を過ぎて落ちる
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: P4-5 の memcheck の CI run 52193857077 (c3eb9d1f、`ci-cases: net_`、`ci-memcheck: 1`、shard cirkalang-run)、`tests/cirkalang/run/v010/gui_net_together.cirka`
 - 関連: FEAT-0335, FEAT-1047, FEAT-0336
@@ -41,10 +41,15 @@ valgrind のもとでも、返事が上限の中に届いて通るか、valgrind
   - `withWindow` が失敗したときは、`main` が最後に送る「stop」で、ネットワークのスレッドが止まる (前と同じ)。
   - 上限の長さ (30 秒・4000 回) と期待の出力は変えない。
 - [x] `--fair-sched=yes` を戻した (効いた証拠がないため。メモの 2026-12-28)。
-- [ ] 回帰テストを追加 (上の再現手順の CI の実行が通ること): `ci-cases: gui_net_together` と `ci-cases: net_` の memcheck で、debug と release の両方が valgrind の誤りなしに通る。
-- [ ] IR の門で、変わるのが `gui_net_together` の 2 行 (release と `#debug`) だけである。
+- [x] 回帰テストを追加 (上の再現手順の CI の実行が通ること): `ci-cases: gui_net_together` と `ci-cases: net_` の memcheck で、debug と release の両方が valgrind の誤りなしに通る。
+  - `gui_net_together` だけ (97、run 52227333570): debug と release が通り、valgrind 2 回、誤り 0。
+  - `net_` (97b、run 52228039031): 21 ケースが通り、valgrind 42 回、誤り 0。ほかの 20 ケースは run 52193857077 と同じ。
+- [x] IR の門で、変わるのが `gui_net_together` の 2 行 (release と `#debug`) だけである。
+  - 97c (run 52229306732): main 1320fbf5 の 92 と比べ、変わったのはこの 2 行だけで、ほかの 942 行は同じ。
 
 ## メモ
 
+- この memcheck で確かめられるのは、TCP と `Chan` の往復 (窓の回からネットワークのスレッドへ、サーバとの ping と pong、窓の回へ戻る返事) が valgrind の下で通ることである。窓と GPU の用意の時間は、上限に入れていない (それは valgrind の下では 35 秒かかる。原因の節)。
 - 2026-12-27: P4-5 の memcheck で見つかった。P4-5 では run の試験を変えない (守る範囲の差分を空のままにするため)。`net_` の対象として決めていた v010 の 17 本と `net_tcp`・`net_udp`・`net_recv_empty` は通った。`requires: vulkan` の試験は、もともと報告書で「valgrind は未実施」と書く扱いで、Phase 4 の条件には影響しない。
 - 2026-12-28: 修正の案 1 として、すべての memcheck の実行に `--fair-sched=yes` を付けた (bc4f49b9)。`ci-cases: net_` (93、run 52218923936) と `gui_net_together` だけ (93b、run 52219006368) の memcheck は、前と同じく debug の `no reply within the limit` で落ちた (ほかの 20 件は通り、valgrind の実行は 40 回)。時刻の診断 (原因) で、失敗は窓と GPU の用意の時間で説明でき、スケジューラの公平さは関係しなかったので、戻した。memcheck の実行の valgrind の設定は、Phase 4 と同じく `--leak-check=no` だけである。
+- 2026-12-28: 直しの確認。97 (run 52227333570) と 97b (run 52228039031) の memcheck が通り、97c (run 52229306732) の IR の門で変わったのは `gui_net_together` の 2 行だけだった。閉じる。
