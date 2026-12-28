@@ -43,7 +43,7 @@
 
 | 単位 | 中身 | 閉じる作業内容 | 閉じる受け入れ条件 |
 |---|---|---|---|
-| U3-0a | 共通の層の 1: `Game.Hash`・`Game.Random`・`Game.Step` (試験 `game_step`)、`Game.Input` のキーとパッド (試験 `game_keys`)、`Game.Script` のキーとパッドの命令、`Game.Stats.withTally`、`Game.Test` の `runPaced`・`oneByOne`・`randomSplit`・`allAtOnce`、`Game.Input.holding`。IR の門 (`Input` の変更を 1 コミットにし、変わったプログラムをこのメモに書く) | 1 の一部 (`Game.Step`・`Game.Random`・割り当て) | 1、2 |
+| U3-0a | 共通の層の 1: `Game.Hash`・`Game.Random`・`Game.Step` (試験 `game_step`)、`Game.Input` のキーとパッド (試験 `game_keys`)、`Game.Script` のキーとパッドの命令、`Game.Stats.withTally`、`Game.Test` の `runPaced`・`oneByOne`・`randomSplit`・`allAtOnce`、`Game.Input.holding`。IR の門 (`Input` の変更を 1 コミットにし、変わったプログラムをこのメモに書く)。実装は U2 の CI を待つ間に始めた。main に入れるのは U2 の後 | 1 の一部 (`Game.Step`・`Game.Random`・割り当て) | 1、2 |
 | U3-0b | 共通の層の 2: `Game.Synth` (試験 `game_synth`、Python のモデル)、`Game.Run` の `Fixed` (`fixedFrame`・`fixedSteps`・`runFixed`・`runFixedWith`・音の押し込み。試験 `game_fixed`・`game_fixed_run`)。22 §4.2・§4.5 の `Pacing` の記述を入口の関数の形に書き直す (`runFixed` は `defPacing` を見ない)。IR の門の 3 つの条件 (22 §12.2.1: ソリティアとチェスの期待の出力が 1 バイトも変わらない、変わるのは `Game.Input` を取り込むものだけ、`bench/sprites` に遅れがない) は U3-0a と U3-0b の両方で確かめる | 1 (残り: `Game.Synth`) | 4 の §4.3 の部分、5 |
 | U3a | コア `shooter` (`Shooter.*` と `test`、当たりの境目、面のデータの不等式の試験)、再生の app `shooter/cui` とそのケース (22 §12.2.1 の表)、scratchpad の Python のモデル (ハッシュと乱数を引くケースの期待)、`the_shooter_replay_uses_integers_only` (`tests/cross_build.rs`)、`check-cross-artifacts.py` の `CUI_GAMES` に `shooter` | 2、3 の再生の app | 6、8、10 の CUI の部分、12 の 1 |
 | U3b | GUI `shooter-gui` (`ShooterGui.*`、絵・場面・音の表と曲・割り当て)、画面なしの app とそのケース、画素の比較 (Python のモデルのハッシュ)、参照の絵、3 通りの試験、場面の単体の試験。曲と絵が既存の作品に似ていないことのレビュー | 3 の画面なしの app、4 | 3、4 の 3 通りの部分、9、10、13 |
@@ -51,5 +51,6 @@
 
 - 受け入れ条件の番号は、上の一覧の順 (1 が `Game.Step` の性質 1、14 が `scripts/ci.sh`)。14 (CI が通る) は各単位で満たし、U3c で閉じる。
 - 7 (x86-64 と arm64 と Windows で同じハッシュ) は、Linux と Windows の一致 (U3a の CI の実行) と、静的な確かめ 2 つ (U3a・U3c) で閉じる。arm64 で動かした一致は Mac の任意の確認 (`shooter_replay`) だけが示し、行えなかったときは「arm64 の実行は未確認」と書く。
+- 2026-12-28 U3-0a (`feat/p5-u30a`、U2 の b1651ab6 から): `Game.Hash`・`Game.Random`・`Game.Step` (試験 `game_step`。`Game.Stats.withTally` の試験も、`game_stats` の IR を変えないようここに置いた)、`Game.Input` のキーとパッド・割り当て・`axisLevel`・`settled`・`joined`・`holding` (試験 `game_keys`。`Input`・`Devices` の変更はコミット eeb0ddfa だけ)、`Game.Script` のキーとパッドの命令 (`game_script` に足した)、`Game.Stats.withTally`、`Game.Run.fixedSteps` (`Fixed` のうちこの純粋な関数だけ)、`Game.Test` の `PacedRun`・`runPaced`・`oneByOne`・`randomSplit`・`allAtOnce` (新しい試験 `game_paced`) を足した。期待は規則から手で書き、長い計算 (乱数の最初の値・3 万回の数・性質 1 の 300 回・3 通りの状態と合図) は scratchpad の Python のモデルで求めた (実行から写していない)。未決: どれも CI で初めてコンパイルする。IR の門の結果 (変わったプログラムと関数) と `bench/sprites` の比較は CI の後にここに書く。`pad`・`padup` の語の数の誤りは `usage: pad BUTTON`・`usage: padup BUTTON` とした (§12.2.1 は「`usage: key NAME` と同じ形で自分の名前」)。
 - 設計で決めきれなかったこと: なし。レビュー (2026-12-28) で、`Fixed` を入口の関数で選ぶこと、キーとパッドを `Input`・`Devices` の欄に足すこと (IR の門の 3 つの条件で)、題名を付けないこと (窓は `Fixed Shooter`)、点を 50・30・10 にすることを決めた。
 
