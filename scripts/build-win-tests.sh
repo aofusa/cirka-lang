@@ -32,7 +32,7 @@
 #                           `-` for none. Paths are relative to OUT. Lines
 #                           starting with `#` are comments
 #   bin/<game>_cui.exe      the CUI app of each game under apps/games-core/*/cui
-#                           (solitaire, chess, dungeon, mahjong, shooter today; found,
+#                           (solitaire, chess, dungeon, mahjong, shooter, bullet-hell; found,
 #                           not listed here), built with the release runtime,
 #                           and bin/<game>_cui-debug.exe with the debug runtime
 #                           (the leak report is the debug runtime's; each case
