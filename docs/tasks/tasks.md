@@ -189,8 +189,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
 | [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | done | P2 | BUG-0322 |
 | [FEAT-1049](features/FEAT-1049-c-long-long.md) | どのターゲットでも 64 ビットの C の整数型 (`CLLong`・`CULLong`) と、Windows の GUI の見本のライブラリから C の `long` をなくす | done | P1 | BUG-0200 |
-| [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339 |
+| [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339, BUG-0342 |
 | [FEAT-1051](features/FEAT-1051-unit-stage-no-fail-fast.md) | CI の `unit` の段は、落ちたテストがあっても残りを動かし、最後にまとめて失敗にする (`cargo test --no-fail-fast`) | done | P2 | BUG-0339 |
+| [FEAT-1052](features/FEAT-1052-closed-instance-dictionaries-at-top-level.md) | 引数がすべて定数の文脈つきインスタンスの辞書を、使う所で毎回組み立てず、トップレベルに 1 つだけ置く | todo | P2 | なし |
 
 
 ## aCHC
@@ -608,5 +609,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0339](bugs/BUG-0339-cirkalang-specialized-copies-make-thunks.md) | CirkaLang の `foldl` の特化の写し (FEAT-0061) が、積み上げ値を 1 要素ごとにサンクにする (評価でリストの長さの深さの再帰になる) | in-progress | critical | BUG-0338, FEAT-0061 |
 | [BUG-0340](bugs/BUG-0340-strict-field-variables-assumed-evaluated.md) | 変数をすべて評価済みとみなすため、正格なフィールドにサンクでありうる変数を持つ構築子の `let!` が、その変数を評価しなくなる (aCHC の `let !w = W x`。float-in・辞書の `let` の大域化・単純化器の既知の構築子) | in-progress | critical | BUG-0339 |
 | [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
+| [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | todo | critical | BUG-0339, FEAT-1050 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
