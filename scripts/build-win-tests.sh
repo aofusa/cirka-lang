@@ -58,9 +58,11 @@
 #                           solitaire's SDL3 program (FEAT-0338), built from
 #                           apps/games-core/solitaire/gui/sdl the same way,
 #                           gui/chess_sdl.exe the chess's (FEAT-0339,
-#                           apps/games-core/chess/gui/sdl) and
+#                           apps/games-core/chess/gui/sdl),
 #                           gui/shooter_sdl.exe the fixed-screen shooter's
-#                           (FEAT-0340, apps/games-core/shooter/gui/sdl)
+#                           (FEAT-0340, apps/games-core/shooter/gui/sdl) and
+#                           gui/dungeon_sdl.exe the roguelike's (FEAT-0341,
+#                           apps/games-core/dungeon/gui/sdl)
 #                           layout_check.c is compiled
 #                           against SDL3's headers (syntax only: its
 #                           `_Static_assert`s check the numbers the library
@@ -194,13 +196,14 @@ for name in gui_triangle gui_input_echo gui_audio_tone; do
     "$cirka" "${args[@]}" "tests/cirkalang/gui/$name.cirka" || failed+=("gui/$name")
 done
 # The SDL3 programs of the games (FEAT-0338 the solitaire, FEAT-0339 the
-# chess, FEAT-0340 the fixed-screen shooter; 22-games-2d.md section 10):
+# chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike;
+# 22-games-2d.md section 10):
 # projects of apps/, linked like the
 # samples. The Windows window is not checked, only what the file imports
 # (check-cross-artifacts.py, GUI_GAMES). A later game is added to this list
 # and to GUI_GAMES.
 for entry in solitaire_sdl:apps/games-core/solitaire/gui/sdl chess_sdl:apps/games-core/chess/gui/sdl \
-    shooter_sdl:apps/games-core/shooter/gui/sdl; do
+    shooter_sdl:apps/games-core/shooter/gui/sdl dungeon_sdl:apps/games-core/dungeon/gui/sdl; do
     game=${entry%%:*}
     game_dir=${entry#*:}
     args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
