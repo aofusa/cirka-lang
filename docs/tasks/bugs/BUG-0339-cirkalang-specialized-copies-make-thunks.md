@@ -34,11 +34,39 @@ CirkaLang のプログラムでは、`Lazy` のほかにサンクを作らない
 
 ## 原因
 
-<判明したら記入>
+a50 (実行 52554034293、BUG-0338 の修正と stderr の末尾を出す試験の枠 b14682bc、`vulkan_image_png_stack` だけ) で、
+ネイティブの debug の実行が `stack overflow` (終了コード 2) で止まることを確かめた。IR が示すとおり、サンクの鎖を
+`cirka_force` が再帰でたどり、スタック (4 MiB) を使い切る。
+
+サンクを作るのは Core → MIR (`crates/cirka-mir/src/lower.rs`) である。遅延の位置 (呼び出しの引数・遅延 `let`) の
+構成子は、正格なフィールドの値が評価済みと分かるときだけその場で作り (`Lowerer::builds_now` / `safe_now`)、
+そうでなければ `Lowerer::thunk` でサンクにする。`safe_now` と `builds_value` は大域変数のうちトップレベルの関数
+(`Top::Fun`) だけを評価済みとし、関数でない大域変数 (`Top::Caf`) はまだ評価されていないかもしれない値とみなす。
+
+- 最初の原因は **statics** (`crates/cirka-core/src/statics.rs` の `static_cons`、BUG-0048、Core の最後のパス) である。
+  リテラルだけの構成子 (`I# 255`) を大域変数 `$staticN` に置き換える。置き換える前は、それを正格なフィールドに持つ
+  構成子 (`255 :: rest`) は値だった (`safe_now` が `I# 255` を受け付ける)。置き換えた後は、フィールドが `Top::Caf` の
+  大域変数になり、値でなくなる。`$staticN` は MIR で静的な構成子のオブジェクト (`Module::static_globals`) になり、
+  評価済みなのに、そう扱われない。
+- 同じ判定が `ww::is_value` / `safe` (`crates/cirka-core/src/ww.rs`) にもあり、`whnf_params` (MIR が `force` を
+  省く仮引数、FEAT-0066) もそのような構成子や `$staticN` そのものを渡す呼び出しを「評価済みでない引数」と数える。
+- `foldl$f2` (`revOnto` の `\r, x => x :: r` の写し) の呼び出しには、`storedBack$w` の `1 :: le16 n` などの
+  `$staticN` を頭に持つ cons (`$thk38`〜`$thk41`。入れ子の `revOnto` の呼び出しではなく、この cons である) と、
+  `png` の `120 :: 1 :: Nil`・`137 :: 80 :: …` から来る積み上げ値がある。そのため `whnf_params` の最大不動点で、
+  `foldl$f2` の 2 つの仮引数はどちらも評価済みでなくなる。すると本体の `x :: z` (末尾のフィールドが正格で、`z` が
+  評価済みと分からない) は作れず、1 要素ごとにサンク `foldl$f2$thk1` になる。`Nil` でそれを `cirka_force` すると、
+  鎖の長さの深さの再帰になる。
+- `foldl$f3` は `reverse` (`\acc, x => x :: acc`) の写しで、呼び出しは `Nil` と呼び出しの結果 (評価済み) だけを
+  渡す。仮引数は評価済みになり、cons をその場で作る。
+- `main$init$lam2` の 35 個のサンクも同じで、`$staticN` を頭に持つ cons と、そのサンクを末尾に持つ次の cons である。
+- 関連して、**float-in** (`crates/cirka-core/src/strict.rs` の `float_expr`) は、アトムだけの構成子の `let!` を
+  「値なので遅延と同じ」として遅延 `let` にする。アトムが失敗しうる CAF (関数でない大域変数) で、正格なフィールドに
+  入るときは値ではない。構成子が使われなければ、CAF の評価 (と失敗) が起こらなくなり、正格な言語の評価の順序が
+  変わる (`tests/cirkalang/run/v010/strict_copy_argument_error.cirka`)。
 
 ## 修正
 
-- [ ] 回帰テストを追加
+- [ ] 回帰テストを追加 (6d5ea8e4: `static_constructor_globals_are_values`・`float_in_keeps_strict_constructors_of_unevaluated_globals`・run v010 の `strict_fold_copies_stack`・`strict_copy_argument_error`。`tests/ir_hashes.rs` の `IRTHUNKS`)
 - [ ] 修正
 
 ## メモ
