@@ -99,7 +99,10 @@ tests {
     assertEq (message (readScript ["key ctrl"])) "script line 1: unknown key ctrl";
     assertEq (message (readScript ["every 5"])) "script line 1: unknown command every";
     assertEq (message (readScript ["lives 0"])) "script line 1: usage: lives N (1 to 9)";
-    assertEq (message (readScript ["place small 0 0"])) "script line 1: unknown command place";
+    -- For a word that is not a setting, `repeat`, a key or a pad command,
+    -- `Game.Script` checks that the arguments are numbers before the word itself.
+    let placed = "script line 1: place: the arguments are numbers";
+    assertEq (message (readScript ["place small 0 0"])) placed;
     assertEq (message (readScript ["wave 1000"])) "script line 1: usage: wave N (0 to 999)"
   }
 }
