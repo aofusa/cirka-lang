@@ -2,7 +2,8 @@
 //! FEAT-0101).
 
 use cirka_diagnostics::{SourceMap, Style, render};
-use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
+use cirka_testkit::{Case, Outcome, check_expect, discover, repo_root, run_suite};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn render_all(name: &str, src: &str, errs: &[cirka_diagnostics::Diagnostic]) -> String {
     let mut sm = SourceMap::new();
@@ -338,7 +339,7 @@ fn achc_run() {
 
 /// The differential corpus under tests/achc/diff/ (FEAT-0117): checked like
 /// the run tests. The expectations were produced by GHC 9.4 (`-O0`) and are
-/// compared with GHC again when `CIRKA_GHC` is set.
+/// compared with GHC again (`CIRKA_GHC` unset means `ghc`; empty means none).
 #[test]
 fn achc_diff() {
     // Optimized builds only: the run tests cover -O0, and the interpreter
@@ -371,7 +372,12 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
         })
         .collect();
     assert!(!cases.is_empty());
-    run_suite(suite, &cases, |c| {
+    cirka_testkit::announce_ghc_comparisons(suite);
+    // The cases GHC compared, and those it did not: `-- ghc: skip` and `.chs`.
+    let compared = AtomicUsize::new(0);
+    let marked = AtomicUsize::new(0);
+    let chs = AtomicUsize::new(0);
+    let case = |c: &Case| -> Outcome {
         let mut sm = SourceMap::new();
         let mut opts = cirka_driver::pipeline::Options::new(&c.name);
         // `-- flags: --ownership=…` are frontend options.
@@ -407,15 +413,22 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
         let want_err = std::fs::read_to_string(c.sibling("stderr")).ok();
         // `-- ghc: skip` in the header: the program uses aCHC extensions
         // beyond GHC (e.g. inferred let multiplicities, FEAT-0120).
-        let ghc_skip = std::fs::read_to_string(&c.path)
+        let marked_skip = std::fs::read_to_string(&c.path)
             .unwrap_or_default()
             .lines()
             .take(5)
-            .any(|l| l.trim() == "-- ghc: skip")
-            || c.path.extension().is_some_and(|e| e == "chs");
+            .any(|l| l.trim() == "-- ghc: skip");
+        let is_chs = c.path.extension().is_some_and(|e| e == "chs");
+        if is_chs {
+            chs.fetch_add(1, Ordering::Relaxed);
+        } else if marked_skip {
+            marked.fetch_add(1, Ordering::Relaxed);
+        }
+        let ghc_skip = marked_skip || is_chs;
         if !ghc_skip && let Some(r) = cirka_testkit::ghc_reference(&c.path, Some(&stdin), &[]) {
             match r {
                 Ok(g) => {
+                    compared.fetch_add(1, Ordering::Relaxed);
                     let want = std::fs::read_to_string(c.sibling("stdout")).unwrap_or_default();
                     if g.stdout != want || g.code != want_code {
                         return Outcome::Fail(format!(
@@ -435,8 +448,10 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                         }
                     }
                 }
-                // GHC is optional outside the Docker image.
-                Err(e) if e.starts_with("cannot run") => {}
+                // GHC is optional outside the Docker image: a GHC that
+                // cannot run is skipped only when the probe found none (the
+                // suite's line says so); once it did, it is a failure (BUG-0341).
+                Err(e) if e.starts_with("cannot run") && cirka_testkit::ghc_probe().is_err() => {}
                 Err(e) => return Outcome::Fail(e),
             }
         }
@@ -597,7 +612,24 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             return Outcome::Fail(e);
         }
         Outcome::Pass
-    });
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_suite(suite, &cases, case)
+    }));
+    // The count line comes even when cases failed (run_suite panics).
+    let extra = format!(
+        ", {} marked ghc: skip, {} .chs",
+        marked.load(Ordering::Relaxed),
+        chs.load(Ordering::Relaxed)
+    );
+    let counted =
+        cirka_testkit::report_ghc_compared(suite, compared.load(Ordering::Relaxed), &extra);
+    if let Err(p) = ran {
+        std::panic::resume_unwind(p);
+    }
+    if let Err(m) = counted {
+        panic!("[{suite}] {m}");
+    }
 }
 
 /// The release program that [`cirka_integration::check_native_linked`]

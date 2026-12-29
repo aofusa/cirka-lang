@@ -35,6 +35,15 @@ cirka_build() { # SRC OUT
   failed+=("$1")
   return 1
 }
+# GHC -O2: CIRKA_GHC unset means `ghc`, empty means none (the rule of CIRKA_Z3
+# and of the tests, BUG-0341). When it is not used, say so once.
+ghc="${CIRKA_GHC-ghc}"
+if [ -z "$ghc" ]; then
+  echo "bench: skipped the GHC -O2 runs: CIRKA_GHC is empty" >&2
+elif ! command -v "$ghc" >/dev/null; then
+  echo "bench: skipped the GHC -O2 runs: cannot run $ghc" >&2
+  ghc=
+fi
 names=("$@")
 if [ ${#names[@]} -eq 0 ]; then
   for d in bench/*/; do names+=("$(basename "$d")"); done
@@ -65,8 +74,8 @@ for name in "${names[@]}"; do
     if target/release/achc build -O2 -o "$bin/$name-achc" "$dir/plain.hs" 2>/dev/null; then
       cmds+=(-n achc-plain "$bin/$name-achc $args")
     fi
-    if [ -n "${CIRKA_GHC:-}" ] && command -v "$CIRKA_GHC" >/dev/null; then
-      "$CIRKA_GHC" -O2 -v0 -outputdir "$bin/ghc-$name" -o "$bin/$name-ghc" "$dir/plain.hs"
+    if [ -n "$ghc" ]; then
+      "$ghc" -O2 -v0 -outputdir "$bin/ghc-$name" -o "$bin/$name-ghc" "$dir/plain.hs"
       cmds+=(-n ghc-O2 "$bin/$name-ghc $args")
     fi
   fi

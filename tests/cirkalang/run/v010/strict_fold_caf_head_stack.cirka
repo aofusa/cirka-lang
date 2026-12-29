@@ -1,0 +1,38 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- A fold with a known lambda whose first accumulator is a cons with a
+-- top-level value computed at run time (a CAF) at its head runs in
+-- constant stack (BUG-0339): `width` is neither a function nor a
+-- constant, so it is not inlined and stays a CAF, and its value is the
+-- length of a string made at run time (the simplifier does not fold
+-- `show`, as in v007/concat_empty), which no pass can know. Building
+-- `width :: Nil` evaluates the CAF, so the cons is not a value: its strict
+-- binding stays `let!`, and the copy of `foldl` for `\r, x => x :: r`
+-- (FEAT-0061) gets an evaluated accumulator at every call. A thunk per
+-- element would be a chain that forcing the result walks recursively, a
+-- stack frame per element: a million of them need more than the stack of
+-- 4 MiB (see strict_fold_copies_stack). The expected lines, by hand:
+-- `show 12345` has 5 characters, so `ys` is 1000000, ..., 1 and then 5:
+-- its length is 1000001, and its sum 1000000 * 1000001 / 2 + 5 =
+-- 500000500005. Native code only: the interpreter runs with its own stack
+-- of 1 GiB, whatever `CIRKA_STACK_SIZE` says, so it would not test the
+-- stack.
+module Main;
+
+-- 5, computed when the program first uses it.
+fn width() -> Int { strLength (show 12345) }
+
+-- The elements of `xs` reversed in front of `acc`.
+fn revOnto(acc : List Int, xs : List Int) -> List Int { foldl (\r, x => x :: r) acc xs }
+
+-- 1, 2, ..., n in front of `acc`.
+fn upTo(n : Int, acc : List Int) -> List Int {
+  if (n <= 0) { acc } else { upTo (n - 1) (n :: acc) }
+}
+
+fn main() -> IO () do {
+  let xs = upTo 1000000 Nil;
+  let ys = revOnto (width :: Nil) xs;
+  printInt (length ys);
+  printInt (sum ys)
+}

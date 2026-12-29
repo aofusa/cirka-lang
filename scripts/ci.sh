@@ -212,14 +212,26 @@ st_runtime_release() {
 # whose unit tests are the `runtime` stage. (The integration tests of tests/,
 # the package cirka-integration, are `test`.)
 st_unit() {
+    # Each `cargo test` runs all of its test binaries (`--no-fail-fast`),
+    # and a call that fails does not stop the ones after it: the stage
+    # fails at its end when any did, so one run shows the failures of
+    # every crate (FEAT-1051).
+    local failed=()
     stage "unit tests"
-    cargo_test --workspace --exclude cirka-runtime --lib --bins
+    cargo_test --no-fail-fast --workspace --exclude cirka-runtime --lib --bins ||
+        failed+=("unit tests")
     stage "integration tests of the crates"
-    cargo_test "${crate_tests[@]}"
+    cargo_test --no-fail-fast "${crate_tests[@]}" ||
+        failed+=("integration tests of the crates")
     stage "doc tests"
     # cirka-bigint has `doctest = false`, which `cargo test` respects and
     # `--doc` does not.
-    cargo_test --workspace --exclude cirka-runtime --exclude cirka-bigint --doc
+    cargo_test --no-fail-fast --workspace --exclude cirka-runtime --exclude cirka-bigint --doc ||
+        failed+=("doc tests")
+    if [ "${#failed[@]}" -gt 0 ]; then
+        stage "unit: failed: $(printf '%s; ' "${failed[@]}")"
+        return 1
+    fi
 }
 
 st_runtime() {

@@ -15,7 +15,7 @@
 | bindgen | `tests/bindgen/gen/*.h` + `.hs`・`.cirka`・`.v2.cirka` (`.stderr`)、`tests/bindgen/run/<ケース>/` (ヘッダ・C のライブラリ・`Main.hs`/`Main.cirka`/`Main.v2.cirka`・`Main.stdout`)、`math.h` と `vulkan_core.h` の全体 | 共通基盤 (FEAT-0048) | 生成した宣言が期待どおりで aCHC と CirkaLang のフロントエンドを通る (`.v2.cirka` は `cirka bindgen --syntax=v2` の出力で、legacy の出力と同じ AST になる。予約語の名前を変える `keywords.h` を除く。FEAT-0306。`// achc: <バグ>` のケースは aCHC がまだ読めないので `.hs` を作らない)。`.v2.cirka` は整形した形 (`cirka bindgen --syntax=v2` が `cirka fmt` の正規の形で書く。FEAT-0307、ADR-179) で、`bindgen_v2_output_passes_fmt_check` が `cirka bindgen --syntax=v2 -o` の出力を `.v2.cirka` と比べ、`cirka fmt --check` を通すことと、標準エラーが空 (警告なし) のことを確かめる。`wide.h` は表示したままでは 100 桁を超える入力で、整形しなければ落ちる。整形できないときの経路 (表示したままの文と警告) は `cirka-bindgen` の単体テスト `v2_output_falls_back_to_the_printed_text`。生成したモジュールを使うプログラムが両 CLI の -O0/-O2 (と GHC) で期待どおりに動きリーク 0 (`Main.v2.cirka` は v2 で生成したモジュールを使い、`Main.cirka` と同じ出力)。システムのヘッダ全体を不透明型への後退なしに変換できる (両構文の出力が同じ宣言 (`print::print_module`) で、`vulkan_core.h` の v2 の出力は整形して比べ、もう一度整形しても変わらず、検査を通る。ライブラリの `Vulkan/Sys.cirka` はこの整形した v2 の出力と同じ)。bindgen は字句解析器のすべての予約語を名前に使わない (`bindgen_reserves_every_keyword`)。`CIRKA_LLVM_VERSION` の LLVM がなくても `CIRKA_CLANG` の LLVM の libclang を読み込む (`bindgen_finds_the_libclang_of_cirka_clang`、BUG-0086)。`requires: <ヘッダ>` のケースはそのヘッダがなければスキップする (Vulkan のヘッダは Docker イメージにあり、`scripts/ci.sh` はそれを要求する) |
 | aCHC 実行 | `tests/achc/run/**/*.{hs,chs}` + `.stdout` (`.stdin`, `.args`, `.exitcode`, `.stderr`, `.warn`)。`Main.hs` のあるディレクトリは複数モジュールの一つのプログラム (他のモジュールはテストにしない) | aCHC | 出力一致、debug ランタイムでリーク 0 (終わり方が整ったもの: `main` が返ったか、捕まらなかった例外がアンワインドした。`exit`・`error`・中止の様式の例外 (`exitSuccess` を含む) でその場で終わったものはフレームが持つオブジェクトが残るので数えない。BUG-0067) |
 | aCHC エラー | `tests/achc/fail/**/*.{hs,chs}` + `.stderr` | aCHC | 診断コードとメッセージが一致 |
-| aCHC 差分 | `tests/achc/diff/**/*.hs` + `.stdout` (`.exitcode`) | aCHC | 期待値は GHC 9.4 (`-O0`) の出力。実行テストと同じ検査 (リーク 0・ネイティブとの一致) を -O2 だけで行い、`CIRKA_GHC` があれば GHC とも比べる (FEAT-0117) |
+| aCHC 差分 | `tests/achc/diff/**/*.hs` + `.stdout` (`.exitcode`) | aCHC | 期待値は GHC 9.4 (`-O0`) の出力。実行テストと同じ検査 (リーク 0・ネイティブとの一致) を -O2 だけで行い、GHC とも比べる (FEAT-0117)。`CIRKA_GHC` は未設定なら `ghc` で、空のときだけ比べない (`CIRKA_Z3` と同じ)。始める前に `[achc-diff] GHC comparisons with ghc <版>` か `[achc-diff] skipped the GHC comparisons: <理由>` を 1 行出し、CI は後者を許さない (BUG-0341) |
 | aCHC 互換計測 | `tests/achc/compat/` (GHC testsuite / nofib の一部) | aCHC | 合格率は目標にせず、失敗理由の分類を記録 (ADR-025) |
 | aCHC 検証 (後期) | `tests/achc/verify/{pass,fail}/**/*.{hs,chs}` | aCHC (H6〜) | 洗練型・契約・全域性が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ) |
 | CirkaLang 実行 | `tests/cirkalang/run/v0.0.N/**/*.cirka` + `.stdout` | CirkaLang | 出力一致、リーク 0。版ごとにディレクトリを分ける (v0.1.0 で加えたものは `run/v010/`。ソースの構文は下のヘッダ `-- syntax:` で決まる。legacy のものは `-- syntax: legacy` を書く)。C ライブラリの結果が OS で違うときは、OS ごとの期待の出力 `<名前>.<os>.stdout` (と `.exitcode`) を置く。`<os>` は `macos` か `windows` で、その OS で走るときに `<名前>.stdout` の代わりに使う (`Case::expect_file`)。Linux では使わない。bless はそのとき使ったファイルを書き換えるので、OS ごとのファイルは手で作る (例: `v006/libm_link.macos.stdout`。Apple の libm の `cbrt 27.0` は 3。BUG-0182) |
@@ -236,6 +236,16 @@ GHC (Docker イメージに同梱、Ubuntu 24.04 の `ghc` パッケージ) を�
 2. aCHC でコンパイル・実行した結果と比較。
 3. 差分が出たら、まず MIR インタプリタで再現するか確認し、フロントエンド/バックエンドどちらのバグかを切り分ける。
 
+GHC は `CIRKA_GHC` で決まる。未設定なら `ghc` を探し (`CIRKA_Z3` と同じ)、空のときだけ使わない。
+コンテナに環境変数が渡らない CI でも比べるためである。GHC と比べるスイート (`achc-run`・`achc-diff`・`bench`・`bindgen-run`) は、
+ケースを始める前に `ghc --numeric-version` を 1 度確かめ、`[<スイート>] GHC comparisons with ghc <版>` か
+`[<スイート>] skipped the GHC comparisons: <理由>` を 1 行 (1 回の書き込みで) 出す。CI の `Counts` は後者の行を許さない
+(`CIRKA_Z3` の行などと同じ。BUG-0341)。
+終わりには `[<スイート>] compared <n> with GHC` (aCHC の 2 つは続けて `, <m> marked ghc: skip, <k> .chs`) を出す。n は GHC が結果を出して比べたケースの数 (一致しても違っても数える)。
+ケースが落ちたときも出す。GHC が使えるのに、`CIRKA_TEST_FILTER` がなく n が 0 ならスイートを落とす。
+CI の `Counts` は、走ったスイートについて、始めの行と終わりの行の両方を必須にする (`ci-cases` がないときは n が 0 の行も許さない)。
+`bench/run.sh` の GHC -O2 の計時も同じ決まりで、使わないときは `bench: skipped the GHC -O2 runs: <理由>` を 1 度出す。
+
 ## 4. aCHC: 互換性の計測
 
 - GHC の `testsuite/tests/**/should_run/*.hs` と `nofib/{imaginary,spectral}` の一部を取り込み (BSD ライセンス表記を保持)、
@@ -274,7 +284,7 @@ bench/binary-trees/
   先頭に 0/16/32/48 バイトの詰め物を置いてリンクした 4 通りの平均で確かめる。valgrind の下では既定のアロケータの 64 GiB の予約が
   失敗して `malloc` に切り替わるので、既定のアロケータの命令数は予約を小さくしたランタイムで数える。
 - 正しさ: `bench/<name>/check` (1 行目が小さい引数、続きが期待出力 = Rust 版の出力) に対し、`tests/bench.rs` が各実装を
-  `-O2` の MIR インタプリタでリークなしに実行して比較する (`rust/main.rs` と、`CIRKA_GHC` があれば GHC の `plain.hs` も)。
+  `-O2` の MIR インタプリタでリークなしに実行して比較する (`rust/main.rs` と、GHC の `plain.hs` も。`CIRKA_GHC` は未設定なら `ghc`、空なら比べない。始める前に `[bench] GHC comparisons with ghc <版>` か `[bench] skipped the GHC comparisons: <理由>` を出し、CI は後者を許さない。BUG-0341)。
   スレッドを使う題材 (`bench/session`) は先頭に `-- skip-backend: interp` と書き、ネイティブで実行して比較する。
   in-place 更新が共有の配列を複製しないこと (インタプリタの `array_copies` が 0) も確かめる (BUG-0032)。
   aCHC で作れない `plain.hs` (例: `Data.Array.ST` を使う GHC 専用の基準) は先頭に `-- achc: skip` と書く (FEAT-0043)。
@@ -338,7 +348,7 @@ cargo build -p cirka-runtime --profile release   (+ debug runtime)
 ThreadSanitizer と vulkan_core.h があることの確認 (ないと失敗。テスト側はなければスキップする)
 cargo test --workspace                           (ユニット・スナップショット・mir・core・bindgen・achc run/fail・cirkalang run/fail)
 cargo test --release -p cirka-runtime --lib      (ランタイムの単体テストを最適化ビルドでも。BUG-0025)
-cargo test --workspace の achc_diff               (GHC との比較は CIRKA_GHC があれば)
+cargo test --workspace の achc_diff               (GHC との比較。CIRKA_GHC は未設定なら ghc。比べないと `skipped the GHC comparisons` の行が出て CI が落ちる。BUG-0341)
 cargo test --test cirkalang_verify               (CIRKA_Z3 があれば)
 cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があれば)
 ```
@@ -353,7 +363,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `build-runtime` | ランタイムの 3 種 (release・debug・tsan) |
 | `env-checks` (`tsan`、`vulkan-headers`、`vulkan-compute`、`blas`) | TSan・Vulkan・BLAS の確認 (なければ失敗) |
 | `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
-| `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
+| `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト。3 つの `cargo test` を `--no-fail-fast` で動かし、落ちた呼び出しがあっても残りを動かして、最後にまとめて失敗にする (FEAT-1051) |
 | `runtime` | `cirka-runtime` の単体テスト (debug と最適化)、続けて `runtime-tsan` |
 | `runtime-tsan` | `cirka-runtime` のスレッドをまたぐ単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
 | `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
@@ -422,7 +432,16 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   IRHASH <相対パス>[#variant] <バイト数> <16 桁の 16 進数>
   IRHASH-SKIP <ラベル> <理由>           (IR にできないプログラム。黙って落とさない)
   IRHASH-TOTAL <プログラム数> <スキップ数> <上の全行のハッシュ>
+  IRTHUNKS <ラベル> <サンクの関数の数>
+  IRTHUNKFN <ラベル> <持ち上げた元の関数> <サンクの関数の数>
+  IRFLOATIN-ROUNDS <ラベル> <ラウンド数> <仕事量> <first>
+  IRFLOATIN-WORK <ラベル> <ラウンド数> <仕事量> <first>
+  IRFLOATIN-MAX <変種の数> <最多のラウンド数> <そのラベル> <work/first の最大 (小数 2 桁)> <そのラベル>
   ```
+
+  `IRTHUNKS` と `IRTHUNKFN` は合計の後に出し、合計には入らない (`IRHASH` の行と合計は、その前のログと比べられる。BUG-0339)。`IRTHUNKS` は変種ごとに、Core → MIR が持ち上げたサンクの本体 (`…$thk<n>`。コード生成が足す C のスタブ `…$thk<n>$thk` は数えない) の数。`IRTHUNKFN` は CirkaLang のプログラムのリリースのビルドごとに、サンクを持ち上げた元の関数 (サンクの名前から `$thk<n>` を除いたもの) とその数で、正格なプログラムに残ったサンクの出どころを見るためのもの。
+
+  `IRFLOATIN` の行 (BUG-0339) はその後に出し、これも合計には入らない。Core の最適化を通った変種 (-O0 以外。`compile_core` の `core_stats` がある変種) ごとに、float-in が使う「評価済みの引数と結果の同時の最大不動点」(`ww::whnf_params_and_results_counted`) の費用を `opt::Stats` から取る。`<ラウンド数>` は float-in の 1 回の呼び出しでの最多のラウンド数、`<仕事量>` は全呼び出し・全ラウンドでの二つの解析の仕事量の和、`<first>` は各呼び出しの最初のラウンドの引数の解析だけの仕事量の和 (すべて評価済みから始めるので `whnf_params` と同じで、BUG-0339 の修正の前の費用に当たる)。`IRFLOATIN-ROUNDS` はラウンド数の多い順 (同じならば仕事量の多い順、次にラベルの順) の上位 5 件、`IRFLOATIN-WORK` は仕事量の多い順 (同じならばラベルの順) の上位 5 件。`IRFLOATIN-MAX` の 1 行は、上位 5 件だけでなく全変種について、変種の数、最多のラウンド数とそのラベル (`IRFLOATIN-ROUNDS` の順で先頭のもの)、`work / first` の最大とそのラベル (同じならばラベルの順で先頭) を出す。`first` が 0 の変種の比は 0 とする。ラウンド数が 5 を超えるか、仕事量が `first` の 10 倍を超えるプログラムがあれば、後続のチケットを起こす。対象の変種がなければ `IRFLOATIN` の行は出ない。
 
 - **正規化**: リポジトリの絶対パス (`<root>/`) だけを除く。ほかは何も変えない (バイト列のまま)。除いたあとの IR にリポジトリの絶対パスか一時ディレクトリが残っていれば (プログラム自身のソースに書いてあるものを除く) 失敗にする。
 - **決定性の確認**: 全バリアントを 2 回コンパイルする。2 回目は、プログラムもバリアントも逆の順で、スレッドの割り当ても変わる (順序・スレッドの動き・プロセスの大域のカウンター `NEXT_TYVAR` への依存があれば見える)。

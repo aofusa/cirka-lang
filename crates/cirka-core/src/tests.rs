@@ -841,6 +841,353 @@ fn strictify_does_not_move_evaluation_before_a_catch() {
     assert!(m.contains("(let! (x"), "{m}");
 }
 
+/// A strict binding of a constructor of atoms is a value only when its
+/// strict fields are (BUG-0339): a global that is not a function may be a
+/// CAF that fails, which building the constructor evaluates, so float-in
+/// keeps its `let!`. A global bound to a constructor of literals (a static
+/// object, BUG-0048) is a value, and the binding still becomes lazy.
+/// `main` names `f` so that float-in works on it (BUG-0339).
+#[test]
+fn float_in_keeps_strict_constructors_of_unevaluated_globals() {
+    let src = |field: &str| {
+        format!(
+            "(data Box () (B Int#))
+             (data W () (W (! Box)))
+             (extern arg () Int#)
+             (def bad Box
+               (case (extern arg) (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1))))
+             (def good Box (con B () 5))
+             (def f Int# (let! (w W (con W () {field})) 3))
+             (def main Int# f)"
+        )
+    };
+    let floated = |field: &str| {
+        let mut p = parse_program(FileId(0), &src(field)).unwrap();
+        let mut next = p.max_id() + 1;
+        strict::float_in(&mut p, &mut next);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        print::print_expr(&p.bind("f").unwrap().expr)
+    };
+    let m = floated("bad");
+    assert!(m.contains("(let! (w"), "{m}");
+    let m = floated("good");
+    assert!(m.contains("(let ((w"), "{m}");
+}
+
+/// `let! b = K (K2 bad)` evaluates `bad`, a CAF that may fail, even when
+/// nothing uses `b` (BUG-0339): `K2 bad` holds `bad` in a strict field, so
+/// it is not a value, and the simplifier's `let_strict` binds it strictly
+/// instead of lazily (a lazy binding nothing used would be dropped, and
+/// `bad` never evaluated). After the optimizations `main` still evaluates
+/// `bad`. `Box` has two constructors, so that no strict field of it is
+/// unpacked (which would take `bad` apart with a `case`).
+#[test]
+fn let_strict_keeps_constructors_of_unevaluated_globals_strict() {
+    let src = "(data Box () (B Int#) (E))
+         (data K2T () (K2 (! Box)))
+         (data KT () (K (! K2T)))
+         (extern arg () Int#)
+         (def bad Box
+           (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1))))
+         (def main Int# (let! (b KT (con K () (con K2 () bad))) 3))";
+    let mut p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("bad"), "{all}");
+}
+
+/// The Core of a global `wbad = W bad`, a constructor of atoms (a known
+/// global) whose strict field holds `bad`, a CAF that may fail
+/// (BUG-0339): `wbad` is a CAF, not a value, so evaluating it may fail.
+/// `body` uses it in `main` without using what it gives.
+fn known_global_shape(body: &str) -> String {
+    format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def bad Box
+           (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1))))
+         (def wbad W (con W () bad))
+         (def main Int# {body})"
+    )
+}
+
+/// `main` still evaluates `wbad` after the optimizations of `body`.
+fn keeps_known_global(body: &str) {
+    let mut p = parse_program(FileId(0), &known_global_shape(body)).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("wbad"), "{all}");
+}
+
+/// `let! x = wbad` with `x` unused evaluates `wbad` (BUG-0339): a known
+/// global is not evaluated already unless it is a value, so the strict
+/// binding is no plain substitution.
+#[test]
+fn let_strict_of_a_known_global_keeps_its_evaluation() {
+    keeps_known_global("(let! (x W wbad) 3)");
+}
+
+/// `case wbad of W y -> 3` with `y` unused forces `wbad` (BUG-0339): a
+/// known global that is not a value is not taken apart without its
+/// evaluation.
+#[test]
+fn case_of_a_known_global_keeps_its_force() {
+    keeps_known_global("(case wbad (s W) Int# ((W y) 3))");
+}
+
+/// Known globals are those whose building evaluates nothing (BUG-0339): a
+/// dictionary of functions (lazy fields) stays known, so the method is
+/// still selected statically, and `wbad = W bad` (a CAF in a strict field)
+/// is not known.
+#[test]
+fn known_globals_are_values() {
+    let src = known_global_shape("(case d (s Dict) Int# ((Dict f) (f 2)))").replace(
+        "(def main",
+        "(data Dict () (Dict (-> Int# Int#)))
+         (def inc (-> Int# Int#) (lam ((n Int#)) (prim add n 1)))
+         (def d Dict (con Dict () inc))
+         (def main",
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let kg = opt::known_globals(&p, &value::Values::new(&p));
+    assert!(kg.contains_key("d"), "{kg:?}");
+    assert!(!kg.contains_key("wbad"), "{kg:?}");
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(!m.contains("case d"), "{all}");
+}
+
+/// A dictionary reached through `let`s keeps a strict `let` of a
+/// constructor whose strict field holds a lazily bound non-value
+/// (BUG-0340): building it evaluates that variable, so it is no value, and
+/// moved to a global it would be evaluated when first used, not where the
+/// dictionary is built.
+#[test]
+fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
+    let src = "(data Box () (B Int#))
+         (data W () (W (! Box)))
+         (data D () (D$Dict (-> Int# Int#)))
+         (extern arg () Int#)
+         (def d D
+           (let ((x Box (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1)))))
+             (let! (w W (con W () x))
+               (con D$Dict () (lam ((n Int#)) n)))))
+         (def main Int# 0)";
+    let mut p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    strict::float_dict_fields(&mut p);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let d = print::print_expr(&p.bind("d").unwrap().expr);
+    assert!(d.contains("(con W"), "{all}");
+}
+
+/// A loop over a worker returning an unboxed tuple (CPR), as the inlined
+/// wrappers leave it (BUG-0339's a56: `owned_loop`): `loop` takes the
+/// result of `step` apart, rebuilds the box `P v k` strictly, and uses it
+/// only on its exit. `RET` is what `step` returns on its exit, with the
+/// array `u` it was passed. `main` passes `loop` an evaluated array, and
+/// `loop` passes `step` and itself the arrays they get.
+fn cpr_loop(ret: &str) -> String {
+    cpr_loop_with(ret, CPR_MAIN)
+}
+
+/// The `main` of [`cpr_loop`]: it passes `loop` an evaluated array.
+const CPR_MAIN: &str = "(def main Int#
+       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
+
+/// The return of `step` in [`cpr_loop`] that gives back the array it was
+/// passed, evaluated when that is.
+const CPR_RET: &str = "(con UTup2 (Bytes Int#) u 0)";
+
+/// [`cpr_loop`] with `rest` (more top-level forms, `main` among them or
+/// not) in place of its `main`.
+fn cpr_loop_with(ret: &str, rest: &str) -> String {
+    let src = "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data P () (P (! Bytes) Int#))
+     (extern arg () Int#)
+     (def step (-> Bytes Int# (UTup2 Bytes Int#))
+       (lam ((u Bytes) (i Int#))
+         (case i (c Int#) (UTup2 Bytes Int#)
+           (0 RET)
+           (_ (step u (prim sub i 1))))))
+     (def loop (-> Bytes Int# Int#)
+       (lam ((a Bytes) (n Int#))
+         (case (step a n) (r (UTup2 Bytes Int#)) Int#
+           ((UTup2 v k)
+             (let! (b P (con P () v k))
+               (case (prim eq k 0) (d Int#) Int#
+                 (0 (loop v (prim sub n 1)))
+                 (_ (case b (s P) Int# ((P w j) (prim bytes_len w))))))))))
+     ";
+    format!("{}{rest}", src.replace("RET", ret))
+}
+
+/// An entry of [`cpr_loop_with`] that returns a closure passing `loop` its
+/// parameter `w`, which may be a thunk (BUG-0339: `Main.sink$w`, the
+/// closure of the Borrow monad). The closure stays under a `let`, so `w`
+/// is no parameter of `entry`.
+const CLOSURE_ENTRY: &str = "(def entry (-> Int# (-> Bytes Int#))
+       (lam ((n Int#))
+         (let ((g (-> Bytes Int#) (lam ((w Bytes)) (loop w n)))) g)))
+     ";
+
+/// A `main` for [`cpr_loop_with`] that calls [`CLOSURE_ENTRY`]'s closure
+/// with a lazily bound thunk that may fail: `loop`'s array may be that
+/// thunk.
+const CLOSURE_MAIN: &str = "(def main Int#
+       (let ((t Bytes (case (extern arg) (e Int#) Bytes
+                        (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+         (let! (g (-> Bytes Int#) (entry (extern arg)))
+           (g t))))";
+
+/// `loop` after float-in.
+fn floated_cpr_loop(ret: &str) -> String {
+    floated_loop(&cpr_loop(ret))
+}
+
+/// `loop` of the program `src` after float-in, with Core Lint before and
+/// after.
+fn floated_loop(src: &str) -> String {
+    let mut p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    strict::float_in(&mut p, &mut next);
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    print::print_expr(&p.bind("loop").unwrap().expr)
+}
+
+/// The boxed field `v` of the unboxed tuple that `step` returns is
+/// evaluated (BUG-0339's a56): `step` returns the array it was passed,
+/// and every call passes it an evaluated one: `main`'s `let!`, and what
+/// an earlier call of `step` returned. So `P v k` is a value, and
+/// float-in sinks its binding into the only alternative that uses it
+/// instead of building the box on every step of the loop. Knowing `v`
+/// takes the parameters and the results together: `loop`'s array is
+/// evaluated only if `step`'s result is, and that only if `step`'s
+/// parameter is, which `loop` passes.
+#[test]
+fn float_in_sinks_constructors_of_evaluated_cpr_fields() {
+    let m = floated_cpr_loop("(con UTup2 (Bytes Int#) u 0)");
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{m}");
+    assert!(!m.contains("(let! (b"), "{m}");
+}
+
+/// The same loop where `step` returns a lazily bound thunk that may fail
+/// in the boxed field (BUG-0340): `v` may be a thunk, which building
+/// `P v k` evaluates, so its `let!` stays.
+#[test]
+fn float_in_keeps_constructors_of_lazy_cpr_fields() {
+    let m = floated_cpr_loop(
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+           (con UTup2 (Bytes Int#) t 0))",
+    );
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
+/// [`cpr_loop`] with an entry that `main` does not reach, passing `loop`
+/// the parameter of a closure (BUG-0339: `borrow_loop`, whose dead
+/// entries `Main.sink$w` → … → `Main.sink$io$w` pass the Borrow monad's
+/// array to the loop). No run calls `entry`, so its call does not count:
+/// `loop`'s array is still evaluated, and float-in sinks `P v k` as in
+/// [`float_in_sinks_constructors_of_evaluated_cpr_fields`].
+#[test]
+fn float_in_sinks_constructors_past_calls_main_does_not_reach() {
+    let m = floated_loop(&cpr_loop_with(
+        CPR_RET,
+        &format!("{CLOSURE_ENTRY}{CPR_MAIN}"),
+    ));
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{m}");
+    assert!(!m.contains("(let! (b"), "{m}");
+}
+
+/// The same entry, reached: `main` calls its closure with a lazily bound
+/// thunk that may fail ([`CLOSURE_MAIN`]), so `loop`'s array may be that
+/// thunk, which building `P v k` evaluates: its `let!` stays.
+#[test]
+fn float_in_keeps_constructors_of_closure_parameters_main_reaches() {
+    let m = floated_loop(&cpr_loop_with(
+        CPR_RET,
+        &format!("{CLOSURE_ENTRY}{CLOSURE_MAIN}"),
+    ));
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
+/// A callback handler is a root as `main` is (BUG-0339): C calls it, and
+/// what it reaches runs. `hentry`, which `main` does not reach but the
+/// handler `env_h` does, passes `loop` a lazily bound thunk that may fail,
+/// so `loop`'s array may be one and the `let!` of `P v k` stays.
+#[test]
+fn float_in_counts_the_calls_callback_handlers_reach() {
+    let m = floated_loop(&cpr_loop_with(CPR_RET, CALLBACK_ENTRY));
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
+/// The forms of [`float_in_counts_the_calls_callback_handlers_reach`]:
+/// [`CPR_MAIN`], and a callback handler that calls `hentry`.
+const CALLBACK_ENTRY: &str = "(data Env () (Env Int#))
+     (extern env_fn (Env) Int# (c (i64) i64) :callback env_h)
+     (def env_h (-> Env Int# Int#) (lam ((e Env) (i Int#)) (hentry i)))
+     (def hentry (-> Int# Int#)
+       (lam ((m Int#))
+         (let ((t Bytes (case m (c2 Int#) Bytes
+                          (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+           (loop t m))))
+     (def main Int#
+       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
+
+/// A function nothing calls, whose `let!` of `P x n` float-in would make
+/// lazy and sink if it took `x` for evaluated (vacuously: no call passes
+/// it anything).
+const DEAD_FN: &str = "(def dead (-> Bytes Int# Int#)
+       (lam ((x Bytes) (q Int#))
+         (let! (cb P (con P () x q))
+           (case (prim eq q 0) (dq Int#) Int#
+             (0 q)
+             (_ (case cb (sb P) Int# ((P y z) (prim bytes_len y))))))))
+     ";
+
+/// Float-in leaves the bindings that `main` does not reach as they are
+/// (BUG-0339): their facts are vacuous, not proven, and a body rewritten
+/// with them would keep a changed meaning for a later pass. `dead`'s
+/// `x` would count as evaluated, and its `let!` become lazy; it stays.
+/// Float-in still works on `loop` in the same program.
+#[test]
+fn float_in_leaves_bindings_main_does_not_reach() {
+    let src = cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{DEAD_FN}{CPR_MAIN}"));
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let before = print::print_expr(&p.bind("dead").unwrap().expr);
+    let entry = print::print_expr(&p.bind("entry").unwrap().expr);
+    let mut next = p.max_id() + 1;
+    assert!(strict::float_in(&mut p, &mut next) > 0);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert_eq!(
+        print::print_expr(&p.bind("dead").unwrap().expr),
+        before,
+        "{all}"
+    );
+    assert_eq!(
+        print::print_expr(&p.bind("entry").unwrap().expr),
+        entry,
+        "{all}"
+    );
+    let m = print::print_expr(&p.bind("loop").unwrap().expr);
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{all}");
+}
+
+/// `main` names `f` so that float-in works on it (BUG-0339).
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
@@ -850,7 +1197,7 @@ fn float_in_moves_lets_into_their_only_alternative() {
              (let ((b Int (con I# () x)))
                (let! (c Int# (prim eq x 0))
                  (case c (k Int#) Int (0 b) (_ (con I# () 1)))))))
-         (def main Int# 0)"
+         (def main Int# (case f (r Int) Int# ((I# v) v)))"
     );
     let mut p = parse_program(FileId(0), &src).unwrap();
     let mut next = p.max_id() + 1;
@@ -2035,6 +2382,7 @@ fn opt_floats_strict_case_into_a_later_scrutinizing_let() {
 fn float_in_passes_lazy_lets_and_copies_forced_bindings() {
     // `b` moves past the lazy `y` into its only alternative; `s` is used by
     // both alternatives and scrutinized by one, so each gets a copy.
+    // `main` names `f` so that float-in works on it (BUG-0339).
     let src = format!(
         "{PRELUDE}(extern arg () Int#)
          (def f Int
@@ -2046,7 +2394,7 @@ fn float_in_passes_lazy_lets_and_copies_forced_bindings() {
                      (case c (k Int#) Int
                        (0 (case s (s3 Int) Int ((I# z) (con I# () (prim add z 1)))))
                        (_ (case b (s4 Int) Int ((I# q) (case y (s5 Int) Int ((I# r) s))))))))))))
-         (def main Int# 0)"
+         (def main Int# (case f (t Int) Int# ((I# v) v)))"
     );
     let mut p = parse_program(FileId(0), &src).unwrap();
     let mut next = p.max_id() + 1;
@@ -2692,6 +3040,208 @@ fn opt_floats_single_alternative_cases_out_of_strict_lets() {
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     let all = print_program(&p);
     assert!(!all.contains("con I#"), "{all}");
+}
+
+/// The parameters and results together (BUG-0339's a56): in
+/// [`cpr_loop`], `loop` passes itself the array `step` returned, and
+/// `step` returns the array `loop` passed it. Each fact needs the other,
+/// so the two analyses alone prove neither; together they prove both. A
+/// thunk that may fail in the result proves neither.
+#[test]
+fn whnf_params_and_results_prove_each_other() {
+    let p = parse_program(FileId(0), &cpr_loop("(con UTup2 (Bytes Int#) u 0)")).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+    assert_eq!(crate::ww::whnf_results(&p)["step"], vec![false, true]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![true, true]);
+    let p = parse_program(
+        FileId(0),
+        &cpr_loop(
+            "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+               (con UTup2 (Bytes Int#) t 0))",
+        ),
+    )
+    .unwrap();
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![false, true]);
+}
+
+/// The parameters and the results of the joint analysis.
+type JointFacts = (
+    std::collections::HashMap<String, Vec<bool>>,
+    std::collections::HashMap<String, Vec<bool>>,
+);
+
+/// Parses `src` and runs the joint analysis warm, as float-in does
+/// (`ww::whnf_params_and_results_counted`), and cold, every round from
+/// everything evaluated (`ww::whnf_params_and_results_cold`), both with
+/// the same bindings that `main` reaches (`opt::live_globals`): the facts,
+/// which must be the same (BUG-0339), with the cost of the warm one. On a
+/// large stack: the `case`s of [`cpr_chain`] nest as deep as it is long.
+fn joint_warm_and_cold(src: String) -> (JointFacts, crate::ww::JointCost) {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let p = parse_program(FileId(0), &src).unwrap();
+            assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+            let mut cost = crate::ww::JointCost::default();
+            let live = crate::opt::live_globals(&p);
+            let warm = crate::ww::whnf_params_and_results_counted(&p, live.as_ref(), &mut cost);
+            let cold = crate::ww::whnf_params_and_results_cold(&p, live.as_ref());
+            assert_eq!(warm, cold, "the warm start changed the facts");
+            (warm, cost)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A chain of `n` CPR steps threading an array (BUG-0339): `main` takes
+/// `s1 a0 0` apart into `a1 k1`, passes them to `s2`, and so on, and
+/// returns the length of `an`; every `si` returns its parameters. `a0` is
+/// evaluated (a `let!` of `bytes_new`), or with `lazy` a lazily bound
+/// thunk that may fail (as in [`float_in_keeps_constructors_of_lazy_cpr_fields`]).
+fn cpr_chain(n: usize, lazy: bool) -> String {
+    let mut src = String::from("(data UTup2 (t0 t1) (UTup2 t0 t1))\n(extern arg () Int#)\n");
+    for i in 1..=n {
+        src.push_str(&format!(
+            "(def s{i} (-> Bytes Int# (UTup2 Bytes Int#))
+               (lam ((u{i} Bytes) (j{i} Int#)) (con UTup2 (Bytes Int#) u{i} j{i})))\n"
+        ));
+    }
+    let mut body = format!("(prim bytes_len a{n})");
+    for i in (1..=n).rev() {
+        let k = if i == 1 {
+            "0".to_string()
+        } else {
+            format!("k{}", i - 1)
+        };
+        body = format!(
+            "(case (s{i} a{} {k}) (r{i} (UTup2 Bytes Int#)) Int# ((UTup2 a{i} k{i}) {body}))",
+            i - 1
+        );
+    }
+    let main = if lazy {
+        format!(
+            "(let ((a0 Bytes (case (extern arg) (e Int#) Bytes
+                                (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+               {body})"
+        )
+    } else {
+        format!("(let! (a0 Bytes (prim bytes_new 3)) {body})")
+    };
+    src.push_str(&format!("(def main Int# {main})\n"));
+    src
+}
+
+/// The warm start of the joint analysis (each round from the last one's
+/// facts) gives the facts of starting every round from everything
+/// evaluated (BUG-0339): on [`cpr_loop`] with both returns.
+#[test]
+fn joint_analysis_warm_start_gives_the_cold_facts() {
+    for ret in [
+        "(con UTup2 (Bytes Int#) u 0)",
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+           (con UTup2 (Bytes Int#) t 0))",
+    ] {
+        joint_warm_and_cold(cpr_loop(ret));
+    }
+}
+
+/// The joint analysis counts only the calls in the bindings that `main`
+/// and the callback handlers reach (BUG-0339): with [`CLOSURE_ENTRY`]
+/// unreached, `loop`'s array is evaluated, while Core → MIR's
+/// `ww::whnf_params`, which counts every call, does not take it for one.
+/// With the entry reached ([`CLOSURE_MAIN`]), or a handler passing a
+/// thunk ([`CALLBACK_ENTRY`]), neither does. The warm and the cold joint
+/// analyses agree on all of them.
+#[test]
+fn joint_analysis_counts_the_calls_the_roots_reach() {
+    let dead = cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{CPR_MAIN}"));
+    let p = parse_program(FileId(0), &dead).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![true, true]);
+    for src in [
+        cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{CLOSURE_MAIN}")),
+        cpr_loop_with(CPR_RET, CALLBACK_ENTRY),
+    ] {
+        let p = parse_program(FileId(0), &src).unwrap();
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+        let (params, results) = crate::ww::whnf_params_and_results(&p);
+        assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+        assert_eq!(results["step"], vec![false, true]);
+        joint_warm_and_cold(src);
+    }
+    joint_warm_and_cold(dead);
+}
+
+/// A program without `main` keeps every binding (`opt::dce_globals`
+/// removes none), and the joint analysis counts every call, as before
+/// BUG-0339: [`CLOSURE_ENTRY`]'s call lowers `loop`'s array.
+#[test]
+fn joint_analysis_without_main_counts_every_call() {
+    let p = parse_program(FileId(0), &cpr_loop_with(CPR_RET, CLOSURE_ENTRY)).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert!(!params["loop"][0], "{params:?}");
+}
+
+/// The rounds of the joint analysis on [`cpr_chain`] (BUG-0339). With
+/// `a0` evaluated, every fact holds from the start: one round. With `a0`
+/// a thunk, round `i` finds that `si`'s parameter and so its result are
+/// not evaluated (`s(i+1)`'s parameter is the field of `si`'s result), one
+/// link per round, and round `n + 1` changes nothing.
+#[test]
+fn joint_analysis_rounds_on_cpr_chains() {
+    for n in [1, 5, 100] {
+        let ((params, results), cost) = joint_warm_and_cold(cpr_chain(n, false));
+        assert_eq!(cost.rounds, 1, "n = {n}: {cost:?}");
+        for i in 1..=n {
+            let s = format!("s{i}");
+            assert_eq!(params[&s], vec![true, true], "n = {n}, {s}");
+            assert_eq!(results[&s], vec![true, true], "n = {n}, {s}");
+        }
+        let ((params, results), cost) = joint_warm_and_cold(cpr_chain(n, true));
+        assert_eq!(cost.rounds, n + 1, "n = {n}: {cost:?}");
+        for i in 1..=n {
+            let s = format!("s{i}");
+            assert_eq!(params[&s], vec![false, true], "n = {n}, {s}");
+            assert_eq!(results[&s], vec![false, true], "n = {n}, {s}");
+        }
+    }
+}
+
+/// The joint analysis of an evaluated [`cpr_chain`] takes work in
+/// proportion to its length (BUG-0339): one round of each analysis. A
+/// lazy chain is the worst case, a link per round, and so in the square
+/// of its length even with the warm start; its work goes to the log only.
+#[test]
+fn joint_analysis_of_evaluated_chains_takes_linear_work() {
+    const N: usize = 100;
+    let (_, small) = joint_warm_and_cold(cpr_chain(N, false));
+    let (_, large) = joint_warm_and_cold(cpr_chain(2 * N, false));
+    assert!(
+        large.work * 10 <= small.work * 22,
+        "work {} for {N} steps, {} for {}",
+        small.work,
+        large.work,
+        2 * N
+    );
+    for n in [N, 2 * N] {
+        let (_, lazy) = joint_warm_and_cold(cpr_chain(n, true));
+        eprintln!(
+            "joint analysis of a lazy chain of {n} steps: {} rounds, work {}, first round's \
+             parameters {}",
+            lazy.rounds, lazy.work, lazy.first
+        );
+    }
 }
 
 #[test]

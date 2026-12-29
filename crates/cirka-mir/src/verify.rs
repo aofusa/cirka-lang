@@ -46,12 +46,34 @@ mod varmap;
 
 /// Verifies a whole module; returns all errors found.
 pub fn verify_module(m: &Module) -> Vec<Diagnostic> {
-    let errs = check_module(m);
+    let mut errs = check_module(m);
     // In this crate's tests, every module verified is also verified by
     // the reference copy of the old verifier (BUG-0281).
     #[cfg(test)]
     tests::assert_same_diagnostics(m, &errs);
+    errs.extend(check_unforced(m));
     errs
+}
+
+/// Every global that Core → MIR used without `force` (`Module::unforced`)
+/// is a static constructor object (BUG-0339): the backends make those from
+/// [`Module::static_globals`] after every MIR pass, and a CAF used so would
+/// be used unevaluated, which breaks memory safety. Linear in the globals.
+fn check_unforced(m: &Module) -> Vec<Diagnostic> {
+    if m.unforced.is_empty() {
+        return Vec::new();
+    }
+    let made = m.static_globals();
+    m.unforced
+        .iter()
+        .filter(|g| !made.contains_key(g.as_str()))
+        .map(|g| {
+            Diagnostic::error(format!(
+                "global `{g}` is used without `force`, but it is not a static constructor object"
+            ))
+            .with_code("M0104")
+        })
+        .collect()
 }
 
 fn check_module(m: &Module) -> Vec<Diagnostic> {

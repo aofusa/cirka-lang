@@ -746,6 +746,8 @@ pub(crate) struct Spec<'a> {
     pub(crate) p: &'a Program,
     /// Top-level functions: their value is a closure, never a thunk.
     funs: HashSet<&'a str>,
+    /// What the one judgment of values knows of the program (BUG-0339).
+    pub(crate) values: crate::value::Values,
 }
 
 impl<'a> Spec<'a> {
@@ -756,7 +758,11 @@ impl<'a> Spec<'a> {
             .filter(|b| !split_fun(&b.expr).1.is_empty())
             .map(|b| b.name.as_str())
             .collect();
-        Spec { p, funs }
+        Spec {
+            p,
+            funs,
+            values: crate::value::Values::new(p),
+        }
     }
 
     /// Whether evaluating `e` (to WHNF) now is cheap and certainly
@@ -919,7 +925,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false, &mut 0)
+    params_at_calls(p, false, None, None, None, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -934,10 +940,164 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// variables they added to their set of evaluated variables (BUG-0129:
 /// Core to MIR counts its work in tests).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true, work)
+    params_at_calls(p, true, None, None, None, work)
 }
 
-fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String, Vec<bool>> {
+/// [`whnf_params`] and [`whnf_results`] as one greatest fixed point
+/// (BUG-0339's a56): a call also passes evaluated a field of an unboxed
+/// tuple that the function it took apart returns evaluated, so a loop
+/// that passes on the array a worker returned it keeps its parameter
+/// evaluated, and the worker, passed it, its result. Both start from
+/// everything evaluated and only lose facts, alternately, until neither
+/// changes: the pair is then consistent, and it holds at every call and
+/// return for the same reason each one alone does (by induction over the
+/// steps of a run, from `main`). Separately, neither sees the other's
+/// facts, and each loses what only the other could prove. For float-in;
+/// Core → MIR keeps the two separately.
+///
+/// Only the calls and returns in the bindings that the roots reach count
+/// (`main`, the callback handlers and, when something they reach raises
+/// a value, the uncaught-exception hook: `opt::live_globals`, as
+/// `opt::dce_globals` and the simplifier judge them; BUG-0339's
+/// `borrow_loop`, whose dead entries passed a closure's parameter to the
+/// loop). The same induction holds: a run starts at a root, and a binding
+/// that the roots reach names only bindings they reach, so every call
+/// that runs is in a live binding, and the facts of a live function hold
+/// at all of them. The facts of a dead binding stay where they start
+/// (evaluated), as those of a function nothing calls: they are vacuous,
+/// mean nothing, and must not be used (float-in leaves those bindings as
+/// they are). This rests on no later pass making a new reference to a
+/// dead binding: new references come only from inlining or copying
+/// bindings that live code names, and the lookups by name (worker/wrapper
+/// skipping `f` when `f$w` exists, the wrapper test of the simplifier)
+/// only skip work. Without `main` every binding counts, as before.
+pub fn whnf_params_and_results(
+    p: &Program,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    let live = crate::opt::live_globals(p);
+    whnf_params_and_results_counted(p, live.as_ref(), &mut JointCost::default())
+}
+
+/// The cost of [`whnf_params_and_results`] (BUG-0339): what the IR gate
+/// prints, to see how many rounds the joint fixed point takes on real
+/// programs and what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JointCost {
+    /// The rounds of the joint loop (each one both analyses).
+    pub rounds: usize,
+    /// The work of both analyses in all rounds: the nodes their walks
+    /// visited and the variables they added to their sets of evaluated
+    /// variables (as [`whnf_params_counted`] and [`whnf_results_counted`]).
+    pub work: u64,
+    /// The work of the first round's parameter analysis alone. It starts
+    /// from everything evaluated, like [`whnf_params`], so it stands for
+    /// what float-in spent before the joint analysis; it walks only the
+    /// live bindings (those [`whnf_params_and_results_counted`] is given),
+    /// where [`whnf_params`] walks them all.
+    pub first: u64,
+}
+
+/// [`whnf_params_and_results`], adding its rounds and work to `cost`
+/// (`rounds` adds too; a caller wanting the most of several calls keeps
+/// them apart). `live`: the bindings the roots reach
+/// (`opt::live_globals`), the only ones whose calls and returns
+/// count; `None` (no `main`) counts every binding. The facts it gives for
+/// the other bindings are vacuous ([`whnf_params_and_results`]): the
+/// caller must not use them, and should take `live` from the same
+/// program it then rewrites (float-in computes it once for both).
+///
+/// Each round starts both analyses from the last round's facts instead of
+/// everything evaluated (the warm start). The two only ever turn facts
+/// false, and each is monotone in the other's facts: fewer evaluated
+/// results prove fewer evaluated parameters, and fewer parameters fewer
+/// results. The results only shrink from round to round, so the greatest
+/// fixed point of a round's parameter analysis is at most the last
+/// round's, and that of its result analysis at most the last round's
+/// results. A chaotic iteration of a monotone analysis that only lowers
+/// facts, started from any point at or above its greatest fixed point,
+/// stays at or above it and stops at a fixed point: at that greatest
+/// fixed point. So the warm start gives exactly the facts of starting
+/// every round from everything evaluated, with less work.
+pub fn whnf_params_and_results_counted(
+    p: &Program,
+    live: Option<&HashSet<String>>,
+    cost: &mut JointCost,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    let mut res = utup_results(p);
+    let mut params: Option<HashMap<String, Vec<bool>>> = None;
+    loop {
+        cost.rounds += 1;
+        let mut work = 0;
+        let now = params_at_calls(p, true, params.as_ref(), Some(&res), live, &mut work);
+        if params.is_none() {
+            cost.first += work;
+        }
+        let next = results_from(p, &now, res.clone(), live, &mut work);
+        cost.work += work;
+        // Never a fact back: the warm start only lowers facts.
+        debug_assert!(below(&now, params.as_ref()), "parameter facts grew");
+        debug_assert!(below(&next, Some(&res)), "result facts grew");
+        if next == res {
+            return (now, res);
+        }
+        res = next;
+        params = Some(now);
+    }
+}
+
+/// Whether every fact of `new` holds in `old` too (`None`: everything
+/// evaluated), with the same functions.
+fn below(new: &HashMap<String, Vec<bool>>, old: Option<&HashMap<String, Vec<bool>>>) -> bool {
+    let Some(old) = old else { return true };
+    new.len() == old.len()
+        && new.iter().all(|(f, n)| {
+            old.get(f)
+                .is_some_and(|o| o.len() == n.len() && n.iter().zip(o).all(|(x, y)| !*x || *y))
+        })
+}
+
+/// [`whnf_params_and_results`] as it was before the warm start: every
+/// round starts both analyses from everything evaluated, and the results
+/// are intersected with the last round's. For the test that the warm start
+/// gives the same facts; `live` as for [`whnf_params_and_results_counted`]
+/// (the test gives both the same set).
+#[cfg(test)]
+pub(crate) fn whnf_params_and_results_cold(
+    p: &Program,
+    live: Option<&HashSet<String>>,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    let mut res = utup_results(p);
+    loop {
+        let params = params_at_calls(p, true, None, Some(&res), live, &mut 0);
+        let mut next = results_from(p, &params, utup_results(p), live, &mut 0);
+        for (f, r) in next.iter_mut() {
+            if let Some(old) = res.get(f) {
+                r.iter_mut().zip(old).for_each(|(x, y)| *x &= *y);
+            }
+        }
+        if next == res {
+            return (params, res);
+        }
+        res = next;
+    }
+}
+
+/// `start`: the facts to start from (a greatest fixed point at most
+/// them, [`whnf_params_and_results_counted`]); `None` starts from every
+/// parameter evaluated. `results`: the evaluated results of the functions
+/// returning unboxed tuples, whose fields a `case` taking a call apart
+/// binds evaluated ([`whnf_params_and_results`]); `None` counts no such
+/// field. `live`: only the calls in these bindings count (the bindings the
+/// roots reach, [`whnf_params_and_results`]); the others keep their
+/// entries, unwalked; `None` walks every binding.
+fn params_at_calls(
+    p: &Program,
+    values: bool,
+    start: Option<&HashMap<String, Vec<bool>>>,
+    results: Option<&HashMap<String, Vec<bool>>>,
+    live: Option<&HashSet<String>>,
+    work: &mut u64,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let none = HashSet::new();
     let mut arity: HashMap<&str, usize> = HashMap::new();
@@ -947,14 +1107,24 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
             arity.insert(&b.name, xs.len());
         }
     }
-    let mut ev: HashMap<String, Vec<bool>> = arity
-        .iter()
-        .map(|(n, k)| (n.to_string(), vec![true; *k]))
-        .collect();
+    let mut ev: HashMap<String, Vec<bool>> = match start {
+        Some(s) => s.clone(),
+        None => arity
+            .iter()
+            .map(|(n, k)| (n.to_string(), vec![true; *k]))
+            .collect(),
+    };
+    debug_assert!(
+        ev.len() == arity.len()
+            && arity
+                .iter()
+                .all(|(n, k)| ev.get(*n).is_some_and(|e| e.len() == *k)),
+        "the start is not of this program's functions"
+    );
     // C calls the handlers of callbacks (08-ffi.md §7.2), and the runtime
     // the uncaught-exception hook, with the raised value as it is: maybe a
     // thunk or an indirection (05-runtime.md §6.5). No Core call shows
-    // what they are passed.
+    // what they are passed. (Again on a warm start: it changes nothing.)
     for h in p.callback_handlers().chain(p.uncaught_hook.as_deref()) {
         if let Some(e) = ev.get_mut(h) {
             e.fill(false);
@@ -963,6 +1133,9 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
     loop {
         let mut changed = false;
         for b in &p.binds {
+            if live.is_some_and(|l| !l.contains(&b.name)) {
+                continue;
+            }
             let (_, xs, body) = split_fun(&b.expr);
             let mut env = HashSet::new();
             if let Some(e) = ev.get(&b.name) {
@@ -974,13 +1147,13 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
                 }
             }
             let mut w = CallWalk {
-                p,
                 spec: &spec,
                 none: &none,
                 arity: &arity,
                 ev: &mut ev,
                 changed: false,
                 values,
+                results,
                 work: 0,
             };
             w.expr(if xs.is_empty() { &b.expr } else { body }, &mut env);
@@ -993,35 +1166,14 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
     }
 }
 
-/// A literal, lambda or constructor: built as a value, not a thunk (a
-/// newtype constructor is its field), or a variable of `env` (evaluated).
-/// A constructor is built in a lazy position only when its strict fields
-/// are safe to compute now (BUG-0014, the code generator's `builds_now`):
-/// values, or operations that cannot fail on values.
-pub(crate) fn is_value(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
-    match e {
-        Expr::Lit(_) | Expr::Lam(..) => true,
-        Expr::Var(x) => env.contains(&x.id),
-        Expr::Con(c, _, args) => match p.ctor(c) {
-            Some((d, _)) if d.newtype => args.first().is_some_and(|a| is_value(p, a, env)),
-            Some((d, i)) => args
-                .iter()
-                .enumerate()
-                .all(|(j, a)| !d.ctors[i].computes(j) || safe(p, a, env)),
-            None => false,
-        },
-        _ => false,
-    }
-}
-
-/// Computing `e` now cannot fail: a value, or a primitive operation that
-/// cannot fail on such operands.
-fn safe(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
-    match e {
-        Expr::Prim(op, _, args) => total_prim(*op) && args.iter().all(|a| safe(p, a, env)),
-        Expr::Cast(x, _) => safe(p, x, env),
-        _ => is_value(p, e, env),
-    }
+/// The one judgment of values ([`crate::value::Values::value`], BUG-0339)
+/// with the variables of `env` evaluated: a literal, a lambda, a function
+/// or a static constant, or a constructor whose strict fields get values
+/// (or total operations on values, the code generator builds it in a lazy
+/// position right away). A global that may be an unevaluated CAF is not
+/// one, nor a constructor that holds one in a strict field.
+pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -> bool {
+    v.value(e, &|x: &Id| env.contains(&x.id))
 }
 
 /// Which results of each function returning an unboxed tuple (CPR,
@@ -1056,22 +1208,29 @@ pub fn whnf_results_counted(
     params: &HashMap<String, Vec<bool>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
+    results_from(p, params, utup_results(p), None, work)
+}
+
+/// The greatest fixed point of [`whnf_results_counted`] at most `res`,
+/// starting from it: [`utup_results`], or the last round's results of
+/// [`whnf_params_and_results_counted`] (which are at or above the fixed
+/// point of its new parameters). `live`: only the returns of these
+/// bindings count, as in [`params_at_calls`]; the others keep their
+/// results; `None` walks every binding.
+fn results_from(
+    p: &Program,
+    params: &HashMap<String, Vec<bool>>,
+    mut res: HashMap<String, Vec<bool>>,
+    live: Option<&HashSet<String>>,
+    work: &mut u64,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
-    let mut res: HashMap<String, Vec<bool>> = HashMap::new();
-    for b in &p.binds {
-        let mut t = &b.ty;
-        while let Type::Forall(_, _, x) | Type::Fun(_, _, x) = t {
-            t = x;
-        }
-        if let Type::Con(c, ts) = t
-            && crate::cpr::is_utup(c)
-        {
-            res.insert(b.name.clone(), vec![true; ts.len()]);
-        }
-    }
     loop {
         let mut changed = false;
         for b in &p.binds {
+            if live.is_some_and(|l| !l.contains(&b.name)) {
+                continue;
+            }
             let Some(cur) = res.get(&b.name).cloned() else {
                 continue;
             };
@@ -1103,6 +1262,46 @@ pub fn whnf_results_counted(
     }
 }
 
+/// Every result of every function returning an unboxed tuple, evaluated:
+/// where the greatest fixed points start.
+fn utup_results(p: &Program) -> HashMap<String, Vec<bool>> {
+    let mut res: HashMap<String, Vec<bool>> = HashMap::new();
+    for b in &p.binds {
+        let mut t = &b.ty;
+        while let Type::Forall(_, _, x) | Type::Fun(_, _, x) = t {
+            t = x;
+        }
+        if let Type::Con(c, ts) = t
+            && crate::cpr::is_utup(c)
+        {
+            res.insert(b.name.clone(), vec![true; ts.len()]);
+        }
+    }
+    res
+}
+
+/// The results in `res` of the function returning an unboxed tuple that
+/// `e` calls saturated (after the bindings Core Lint allows before it);
+/// `arity` gives the number of parameters of a top-level function.
+pub(crate) fn taken_results<'r>(
+    e: &Expr,
+    arity: impl Fn(&str) -> Option<usize>,
+    res: &'r HashMap<String, Vec<bool>>,
+) -> Option<&'r Vec<bool>> {
+    let mut e = e;
+    while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
+        e = b;
+    }
+    let (mut h, args) = e.collect_args();
+    while let Expr::TyApp(x, _) = h {
+        h = x;
+    }
+    let Expr::Global(g) = h else { return None };
+    (arity(g.as_str())? == args.len())
+        .then(|| res.get(g.as_str()))
+        .flatten()
+}
+
 /// The walk of [`whnf_results`] over the returns of a function body.
 struct RetWalk<'a> {
     p: &'a Program,
@@ -1116,19 +1315,12 @@ impl RetWalk<'_> {
     /// The results of the function returning an unboxed tuple that `e`
     /// calls saturated (after the bindings Core Lint allows before it).
     fn call(&self, e: &Expr) -> Option<&Vec<bool>> {
-        let mut e = e;
-        while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
-            e = b;
-        }
-        let (mut h, args) = e.collect_args();
-        while let Expr::TyApp(x, _) = h {
-            h = x;
-        }
-        let Expr::Global(g) = h else { return None };
-        let b = self.p.bind(g)?;
-        (split_fun(&b.expr).1.len() == args.len())
-            .then(|| self.res.get(g))
-            .flatten()
+        let p = self.p;
+        taken_results(
+            e,
+            |g| p.bind(g).map(|b| split_fun(&b.expr).1.len()),
+            self.res,
+        )
     }
 
     /// Walks `e` with `x` added to `env`, then takes `x` out again unless
@@ -1151,7 +1343,8 @@ impl RetWalk<'_> {
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 // Lowered as a value in a lazy position, not a thunk.
-                if (is_value(self.p, r, env) && !matches!(&**r, Expr::Lam(..))) || b.ty.is_unboxed()
+                if (is_value(&self.spec.values, r, env) && !matches!(&**r, Expr::Lam(..)))
+                    || b.ty.is_unboxed()
                 {
                     self.ret_with(body, env, b.id.id, flags);
                 } else {
@@ -1197,7 +1390,7 @@ impl RetWalk<'_> {
                 for (i, a) in args.iter().enumerate() {
                     let unboxed = ts.get(i).is_some_and(Type::is_unboxed);
                     if !unboxed
-                        && !value_through_casts(self.p, a, env)
+                        && !value_through_casts(&self.spec.values, a, env)
                         && let Some(f) = flags.get_mut(i)
                     {
                         *f = false;
@@ -1218,15 +1411,14 @@ impl RetWalk<'_> {
 
 /// [`is_value`] behind casts (the zeros of the other constructors of a
 /// sum are casts of a literal).
-pub(crate) fn value_through_casts(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
+pub(crate) fn value_through_casts(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -> bool {
     match e {
-        Expr::Cast(x, _) => value_through_casts(p, x, env),
-        e => is_value(p, e, env),
+        Expr::Cast(x, _) => value_through_casts(v, x, env),
+        e => is_value(v, e, env),
     }
 }
 
 struct CallWalk<'a> {
-    p: &'a Program,
     spec: &'a Spec<'a>,
     none: &'a HashSet<u32>,
     arity: &'a HashMap<&'a str, usize>,
@@ -1234,13 +1426,16 @@ struct CallWalk<'a> {
     changed: bool,
     /// Only values count (not speculatable expressions).
     values: bool,
+    /// The evaluated results of the functions returning unboxed tuples
+    /// ([`whnf_params_and_results`]), if known.
+    results: Option<&'a HashMap<String, Vec<bool>>>,
     /// Nodes visited and variables added to `env` (BUG-0129).
     work: u64,
 }
 
 impl CallWalk<'_> {
     fn is_value(&self, e: &Expr, env: &HashSet<u32>) -> bool {
-        is_value(self.p, e, env)
+        is_value(&self.spec.values, e, env)
     }
 
     fn clear(&mut self, f: &str, from: usize) {
@@ -1344,12 +1539,26 @@ impl CallWalk<'_> {
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
                 let scrut_added = env.insert(b.id.id);
+                let arity = self.arity;
+                let taken = self
+                    .results
+                    .and_then(|r| taken_results(scrut, |g| arity.get(g).copied(), r));
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
                     // strict field was evaluated before construction, and
-                    // a value of an unboxed type cannot be a thunk.
+                    // a value of an unboxed type cannot be a thunk. A
+                    // field of an unboxed tuple is what the call returns.
                     let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
+                        if crate::cpr::is_utup(c)
+                            && let Some(t) = taken
+                        {
+                            for (f, ok) in fs.iter().zip(t) {
+                                if *ok && env.insert(f.id.id) {
+                                    added.push(f.id.id);
+                                }
+                            }
+                        }
                         for f in self.spec.evaluated_binders(c, fs) {
                             if env.insert(f.id.id) {
                                 added.push(f.id.id);

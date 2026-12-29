@@ -1,3 +1,4 @@
+-- max-allocs: 100
 -- borrow_loop.cirka with the array threaded by hand.
 import Data.Array.Unboxed as U;
 

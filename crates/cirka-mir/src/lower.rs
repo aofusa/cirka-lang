@@ -15,7 +15,11 @@
 //!   called directly when saturated. Top-level functions keep native
 //!   representations and get a `$clo` wrapper when used as values.
 //! - Top-level non-functions become CAFs (`global`), except unboxed ones,
-//!   which are recomputed by a parameterless function.
+//!   which are recomputed by a parameterless function. A constant that
+//!   Core counts as static (`cirka_core::value::static_globals`) becomes a
+//!   static constructor object and is used without `force` (BUG-0339);
+//!   `Module::unforced` names them, and the verifier checks that every
+//!   one is a static object.
 
 use crate::ir::{
     self, Block, BlockId, Const, CtorRef, Function, Instr, Module, Operand, Own, Rhs, Terminator,
@@ -217,6 +221,10 @@ struct Lowerer<'p> {
     /// predicates and the free-variable walk, environment entries copied,
     /// and the work of the analyses of `ww` run first. Read by the tests.
     work: Cell<u64>,
+    /// The one judgment of values of Core (BUG-0339): which expressions
+    /// are built as values in a lazy position, and which globals are
+    /// static constructor objects (taken without `force`).
+    values: core::value::Values,
 }
 
 struct Pending<'p> {
@@ -412,6 +420,20 @@ fn spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
     (e, args)
 }
 
+/// Whether variable `x` is known to be evaluated in `env`: not a pointer
+/// that may still be a thunk (a local function is a closure).
+fn var_whnf(env: &Env, x: &Id) -> bool {
+    match env.get(&x.id) {
+        Some(Bound::Val {
+            op: Operand::Var(_),
+            whnf: false,
+            ..
+        }) => false,
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn strip_fun(t: &Type) -> &Type {
     match t {
         Type::Forall(_, _, b) => strip_fun(b),
@@ -443,6 +465,7 @@ impl<'p> Lowerer<'p> {
             fv_memo: HashMap::new(),
             lifted: HashMap::new(),
             work: Cell::new(0),
+            values: core::value::Values::new(p),
         };
         for d in &p.datas {
             datas.insert(d.name.clone(), DataInfo { newtype: d.newtype });
@@ -1167,16 +1190,23 @@ impl<'p> Lowerer<'p> {
                 }
             },
             Expr::Global(g) if matches!(self.tops.get(g), Some(Top::Caf { .. })) => {
-                // The CAF itself (evaluated on first use).
+                // The CAF itself (evaluated on first use). A static
+                // constant is a static constructor object, which its users
+                // count as evaluated (`builds_value`, and the parameters of
+                // `whnf_params`): it is used without `force` as in `whnf`,
+                // and the verifier checks that it is one (BUG-0339).
                 let Some(Top::Caf { global }) = self.tops.get(g).cloned() else {
                     unreachable!()
                 };
+                if self.values.is_static(&global) {
+                    self.m.unforced.insert(global.clone());
+                }
                 Some(Operand::Var(fb.let_("caf", Ty::Ptr, Rhs::Global(global))))
             }
             Expr::Lit(_) | Expr::Lam(..) | Expr::Global(_) => self.whnf(fb, env, e),
             Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => self.lazy(fb, env, x),
             Expr::Con(c, _, args) if self.is_newtype_ctor(c) => self.lazy(fb, env, &args[0]),
-            Expr::Con(c, _, args) if self.builds_now(fb, env, c, args) => self.whnf(fb, env, e),
+            Expr::Con(..) if self.builds_value(env, e) => self.whnf(fb, env, e),
             _ => {
                 let mut extra = HashMap::new();
                 let t = self.type_of(env, &mut extra, e);
@@ -1188,62 +1218,18 @@ impl<'p> Lowerer<'p> {
         }
     }
 
-    /// Whether `lazy` lowers `e` to an evaluated value (not a thunk / CAF).
-    fn builds_value(&self, fb: &Fb, env: &Env, e: &Expr) -> bool {
+    /// Whether `lazy` lowers `e` to an evaluated value (not a thunk or an
+    /// unevaluated CAF): the one judgment of values of Core
+    /// ([`core::value::Values::value`], BUG-0339). A constructor in a lazy
+    /// position is built right away only then: building it evaluates its
+    /// strict fields, which nothing has demanded yet, so they must be
+    /// values or total operations on values (BUG-0014). A variable counts
+    /// when it is known to be evaluated (BUG-0020): a parameter or a
+    /// captured variable may be a thunk that nothing has demanded yet; a
+    /// global when it is a function or a static constant.
+    fn builds_value(&self, env: &Env, e: &Expr) -> bool {
         self.count(1);
-        match e {
-            Expr::Lit(_) | Expr::Lam(..) => true,
-            Expr::Con(c, _, args) if self.is_newtype_ctor(c) => {
-                self.builds_value(fb, env, &args[0])
-            }
-            Expr::Con(c, _, args) => self.builds_now(fb, env, c, args),
-            Expr::Global(g) => matches!(self.tops.get(g), Some(Top::Fun { .. })),
-            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => {
-                self.builds_value(fb, env, x)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a constructor in a lazy position can be built right away.
-    /// Building it evaluates its strict fields, which nothing has demanded
-    /// yet: they must be safe to compute now (BUG-0014).
-    fn builds_now(&self, fb: &Fb, env: &Env, c: &str, args: &[Expr]) -> bool {
-        let Some((_, strict)) = self.ctors.get(c) else {
-            return true;
-        };
-        args.iter()
-            .zip(strict)
-            .all(|(a, st)| !*st || self.safe_now(fb, env, a))
-    }
-
-    /// Whether computing `e` now can neither fail nor run long. A variable
-    /// counts when it is known to be evaluated (BUG-0020): a parameter or a
-    /// captured variable may be a thunk that nothing has demanded yet.
-    fn safe_now(&self, fb: &Fb, env: &Env, e: &Expr) -> bool {
-        self.count(1);
-        match e {
-            Expr::Lit(_) | Expr::Lam(..) => true,
-            Expr::Var(i) => match env.get(&i.id) {
-                Some(Bound::Val {
-                    op: Operand::Var(_),
-                    whnf: false,
-                    ..
-                }) => false,
-                Some(_) => true,
-                None => false,
-            },
-            Expr::Global(g) => matches!(self.tops.get(g), Some(Top::Fun { .. })),
-            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => {
-                self.safe_now(fb, env, x)
-            }
-            Expr::Con(c, _, args) if self.is_newtype_ctor(c) => self.safe_now(fb, env, &args[0]),
-            Expr::Con(c, _, args) => self.builds_now(fb, env, c, args),
-            Expr::Prim(op, _, args) => {
-                core::ww::total_prim(*op) && args.iter().all(|a| self.safe_now(fb, env, a))
-            }
-            _ => false,
-        }
+        self.values.value(e, &|x: &Id| var_whnf(env, x))
     }
 
     fn is_newtype_ctor(&self, c: &str) -> bool {
@@ -1309,7 +1295,17 @@ impl<'p> Lowerer<'p> {
             Expr::Global(g) => match self.tops.get(g).cloned() {
                 Some(Top::Fun { .. }) => self.closure_of(fb, env, e),
                 Some(Top::Caf { global }) => {
+                    // A static constructor object is evaluated (BUG-0339):
+                    // the init of a static constant whose strict fields are
+                    // such globals stays one too.
+                    let st = self.values.is_static(&global);
+                    if st {
+                        self.m.unforced.insert(global.clone());
+                    }
                     let t = fb.let_("caf", Ty::Ptr, Rhs::Global(global));
+                    if st {
+                        return Some(Operand::Var(t));
+                    }
                     Some(Operand::Var(fb.let_("ev", Ty::Ptr, Rhs::Force(t))))
                 }
                 Some(Top::Const { mir }) => {
@@ -1652,7 +1648,7 @@ impl<'p> Lowerer<'p> {
                     // Values are built eagerly; other boxed rhs are thunks.
                     self.op_ty(fb, &v) != Ty::Ptr
                         || matches!(&v, Operand::Const(_))
-                        || self.builds_value(fb, env, rhs)
+                        || self.builds_value(env, rhs)
                 };
                 env.insert(
                     b.id.id,

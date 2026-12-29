@@ -215,7 +215,7 @@ Phase 5 のゲームとブラウザのために、ウィンドウなしの描画
 | `GraphicsPipeline s v` | `VkPipeline`・パイプラインレイアウト・デスクリプタセットレイアウト (テクスチャを使うときだけ)・2 つのシェーダモジュール・テクスチャの数・プッシュ定数の種類 | `graphicsPipeline g desc` (2.6.3) |
 | `VertexBuffer s v` | device-local の `VkBuffer` とメモリ・頂点の数・通し番号・使用中の数 | `vertexBuffer g xs` (`List v` から。ステージングで転送して待つ) |
 | `IndexBuffer s` | device-local の `VkBuffer` (`UINT32`)・インデックスの数・最大のインデックス・通し番号・使用中の数 | `indexBuffer g is` (`List Int` から) |
-| `SpriteBatch s` | `VertexBuffer s SpriteVertex`・`IndexBuffer s`・ステージングの `Buffer s SpriteVertex`・容量・今の数 (`RefIn s Int`) | `spriteBatch g capacity`・`setSprites g batch sprites` |
+| `SpriteBatch s` | `VertexBuffer s SpriteVertex` (頂点は host-visible・coherent のメモリに置き、バッチがある間マップしたまま。マップした指し先を `VertexBuffer` の中に持つ。BUG-0337)・`IndexBuffer s`・容量・今の数 (`RefIn s Int`) | `spriteBatch g capacity`・`setSprites g batch sprites` |
 
 - `v` は利用者の頂点の型で、`Storable` な構造体 (`extern "C" { struct … }` で宣言する。配置が C と同じ)。ライブラリは 2 つを公開する:
   `SpriteVertex` (`x y u v : CFloat`、`color : CUInt`。20 バイト) と `MeshVertex` (`px py pz nx ny nz : CFloat`、`color : CUInt`。28 バイト)。`color` は `Rgba` を 1 語に詰めた値。
@@ -230,7 +230,7 @@ Phase 5 のゲームとブラウザのために、ウィンドウなしの描画
 - `open` は、グラフィックスの族が選ばれ、`R8G8B8A8_UNORM` が `COLOR_ATTACHMENT | SAMPLED_IMAGE` を、`D32_SFLOAT` が `DEPTH_STENCIL_ATTACHMENT` を `optimalTilingFeatures` に持つとき (`vkGetPhysicalDeviceFormatProperties`)、レンダーパスを 2 つ作る (2.6.4)。
   そうでないときは理由の文字列を持ち、グラフィックスの関数は `Invalid "the device cannot draw: …"` で止める (計算だけの利用者は今までどおり動く)。`D16_UNORM` への切り替えはしない (深度の精度が変わり、試験の結果が環境で変わるため)。
 - 物理デバイスから `maxImageDimension2D` (保証の最小は 4096)・`maxFramebufferWidth` / `maxFramebufferHeight`・`maxViewportDimensions`・`maxDrawIndexedIndexValue` を読む。描画先の幅と高さの上限は、前の 3 つの小さい方にする。
-- ライブラリの中で使うステージング (`texture`・`vertexBuffer`・`indexBuffer`・`setSprites`・`readPixels`) は、`Gpu` が持つ 1 つの作業用のバッファを使い回す。足りないときは、要る大きさと今の 2 倍の大きい方 (`maxStorageBufferRange` まで) で作り直す。
+- ライブラリの中で使うステージング (`texture`・`vertexBuffer`・`indexBuffer`・`readPixels`) は、`Gpu` が持つ 1 つの作業用のバッファを使い回す。`setSprites` はステージングを使わない (頂点を直接書く。2.6.3、BUG-0337)。足りないときは、要る大きさと今の 2 倍の大きい方 (`maxStorageBufferRange` まで) で作り直す。
   古いものは `withGpu` の終わりまで残るが、倍々で大きくなるので、合計は最大の要求の 2 倍程度に収まる。`readPixels` を毎フレーム呼んでも、バッファの数は増えない。中の転送はどれも同期 (`execute`) なので、返るときには作業用のバッファは空いている。
 - 資源の通し番号の数 (`RefIn s Int`) と、画像のデスクリプタの使用数 (`RefIn s Int`) を `Budget` に足す。
 
@@ -286,7 +286,7 @@ sprite     : Float -> Float -> Float -> Float -> Rgba -> Sprite    -- テクス�
 spriteUV   : Float -> Float -> Float -> Float -> Float -> Float -> Float -> Float -> Rgba -> Sprite
 ```
 
-`setSprites g batch sprites` は、1 つのスプライトを 4 頂点にして (左上・右上・右下・左下)、作業用のステージングから頂点バッファへ写して待つ。転送が成功してから「今の数」を書き換え、`submit` はその時点の数を読んで描画のインデックスの数にする (転送に失敗すれば、前の数と前の頂点のまま)。数が 0 のスプライトの描画は、記録しない (パスの消去は行う)。インデックスは `spriteBatch` が作るときに `4i, 4i+1, 4i+2, 4i+2, 4i+3, 4i` を書いておき、変えない。容量を超えると `Invalid`。
+`setSprites g batch sprites` は、1 つのスプライトを 4 頂点にして (左上・右上・右下・左下)、バッチの host-visible な頂点のメモリへ直接書く (BUG-0337)。`i` 番目のスプライトの頂点は `4i` から `4i+3` で、頂点の列は作らず、末尾で自分を呼ぶ繰り返しで書く (スタックは伸びない)。複写・`submit`・待ち・ステージングはない。書く前に使用中の数を見て (2.4.3 の書き手の規則)、バッチを描く投入が実行中なら `Invalid "the buffer is in use by a submission in flight"` で止める (前の数と前の頂点のまま)。書けてから「今の数」を書き換え、`submit` はその時点の数を読んで描画のインデックスの数にする。数が 0 のスプライトの描画は、記録しない (パスの消去は行う)。インデックスは `spriteBatch` が作るときに `4i, 4i+1, 4i+2, 4i+2, 4i+3, 4i` を書いておき、変えない。容量を超えると `Invalid`。
 
 #### 2.6.4 レンダーパス・描画の `Step` と同期 (ADR-378)
 
@@ -367,7 +367,7 @@ readPixels  : Gpu s -> RenderTarget s -> VkIO s Picture         -- ステージ�
   | `copyFromTarget` | 宛先の `Buffer` | 描画先 |
   | `copyToTexture` | テクスチャ | 元の `Buffer` |
 
-  `setSprites`・作るときの転送も、この確保を通る (中で `execute` する)。描画先を `pass` で書いている間に、別の投入がそれを読み戻すことも書くこともできない。
+  作るときの転送も、この確保を通る (中で `execute` する)。`setSprites` は投入せずにホストが頂点を直接書くので、2.4.3 の書き手の規則で調べる: バッチを描く投入が実行中なら `Invalid "the buffer is in use by a submission in flight"` (BUG-0337。前は中の複写の `submit` が `Invalid "submit: a buffer is in use by a submission in flight"` にした)。描画先を `pass` で書いている間に、別の投入がそれを読み戻すことも書くこともできない。
   ホストが読み戻しの `Buffer` を待つ前に `read` すると、2.4.3 どおり `Invalid` になる。
 - **同一性**: 確保をまとめる (同じ資源を 2 回使えば 1 回の確保にする) とき、今は `VkBuffer` のアドレスで比べている。非ディスパッチのハンドルは型をまたいで (仕様上は同じ型の中でも) 一意とは限らないので、
   資源ごとに `Gpu` の数から通し番号を振り、番号で比べるように改める (`Mem` に番号を足す。2.4 の振る舞いは変わらない)。
@@ -390,7 +390,7 @@ readPixels  : Gpu s -> RenderTarget s -> VkIO s Picture         -- ステージ�
 | プッシュ定数 | `graphicsPipeline` と `submit` | 32 語まで、シェーダのプッシュ定数のブロックの大きさ (反映で、メンバの `Offset` と型の大きさから求める。行列は `MatrixStride` × 列の数、`RowMajor` (4) の行列は `MatrixStride` × 行の数 (列のベクトルの成分の数)、配列は `ArrayStride` × 長さ。途中の値は 128 バイトを超えたところで止めて (129 に飽和させて) 桁あふれさせない。構造体の入れ子は 8 段まで (自分を含む壊れた構造体で止まらなくならない)) ≤ 4 × 宣言した語の数。`submit` は 2.4.5 の個数と種類の検査 |
 | 画像の大きさ | `renderTarget` / `texture` | 幅と高さは 1 以上で、`maxImageDimension2D`・`maxFramebufferWidth` / `Height`・`maxViewportDimensions` 以下。読み戻しの要素の数 `w*h` は、掛け算の前に `h > (maxStorageBufferRange / 4) / w` を比べる (2.4.1 と同じ) |
 | 読み戻し・写し直し | `submit` | `Buffer` の要素の数が `w*h` と等しい |
-| スプライト | `spriteBatch` / `setSprites` | 容量は 1 以上で、`4 × 容量` 個の頂点がバッファの上限に収まる。`setSprites` の数は容量以下 |
+| スプライト | `spriteBatch` / `setSprites` | 容量は 1 以上で、`4 × 容量` 個の頂点がバッファの上限に収まる。`setSprites` の数は容量以下で、バッチを描く投入が実行中でない (頂点を直接書くため。BUG-0337) |
 | `Picture` | `pictureFrom` / 符号化 | 幅と高さは 1 以上 2²⁴ 以下、要素の数は `w*h` |
 
 **SPIR-V の反映**: SPIR-V の語の並びを 1 回走査して、`OpCapability` (17)・`OpEntryPoint` (15)・`OpDecorate` (71: `Location` 30・`Component` 31・`BuiltIn` 11・`DescriptorSet` 34・`Binding` 33・`ArrayStride` 6)・`OpMemberDecorate` (72: `Offset` 35・`MatrixStride` 7・`RowMajor` 4・`BuiltIn` 11)・`OpVariable` (59: 記憶域 `UniformConstant` 0・`Input` 1・`Uniform` 2・`Output` 3・`PushConstant` 9・`StorageBuffer` 12)・`OpTypePointer` (32)・`OpTypeFloat` (22)・`OpTypeInt` (21)・`OpTypeVector` (23)・`OpTypeMatrix` (24)・`OpTypeImage` (25)・`OpTypeSampledImage` (27)・`OpTypeArray` (28)・`OpTypeStruct` (30)・`OpConstant` (43) を読む。

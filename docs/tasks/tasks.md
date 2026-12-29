@@ -189,6 +189,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
 | [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | done | P2 | BUG-0322 |
 | [FEAT-1049](features/FEAT-1049-c-long-long.md) | どのターゲットでも 64 ビットの C の整数型 (`CLLong`・`CULLong`) と、Windows の GUI の見本のライブラリから C の `long` をなくす | done | P1 | BUG-0200 |
+| [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339 |
+| [FEAT-1051](features/FEAT-1051-unit-stage-no-fail-fast.md) | CI の `unit` の段は、落ちたテストがあっても残りを動かし、最後にまとめて失敗にする (`cargo test --no-fail-fast`) | done | P2 | BUG-0339 |
 
 
 ## aCHC
@@ -417,7 +419,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0340](features/FEAT-0340-shooter-fixed-screen.md) | 固定画面のシューティング (新しいコア・再生の app・GUI) (Phase 5A U3) | done | P1 | 0338 |
 | [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | done | P1 | 0338, 0340, 0325 |
 | [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | done | P1 | 0340, 0338 |
-| [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | todo | P1 | 0340, 0338 |
+| [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | done | P1 | 0340, 0338 |
 | [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
@@ -602,7 +604,10 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0334](bugs/BUG-0334-arm64-tailcc-overflow-area-cost-unmeasured.md) | macOS arm64 で、`tailcc` の溢れた引数をスレッドの領域に置く分の性能が計られていない | done | minor | BUG-0329 |
 | [BUG-0335](bugs/BUG-0335-headless-cues-scanned-every-frame.md) | 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる | done | minor | FEAT-0335 |
 | [BUG-0336](bugs/BUG-0336-table-pipes-cut-columns.md) | 表のセルの中の縦線が、GitHub で表の列を切る | done | minor | FEAT-0342, FEAT-0308 |
-| [BUG-0337](bugs/BUG-0337-bullet-hell-mac-frame-time.md) | 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`) | todo | major | FEAT-0342 |
+| [BUG-0337](bugs/BUG-0337-bullet-hell-mac-frame-time.md) | 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`) | done | major | FEAT-0342 |
 | [BUG-0338](bugs/BUG-0338-png-writer-stack-per-byte.md) | 最後のフレームを PNG に書くと、1920×1440 の絵で Mac のスタックがあふれる (`Vulkan.Image.png` がバイトごとに再帰する) | in-progress | major | FEAT-0343, FEAT-0342 |
+| [BUG-0339](bugs/BUG-0339-cirkalang-specialized-copies-make-thunks.md) | CirkaLang の `foldl` の特化の写し (FEAT-0061) が、積み上げ値を 1 要素ごとにサンクにする (評価でリストの長さの深さの再帰になる) | in-progress | critical | BUG-0338, FEAT-0061 |
+| [BUG-0340](bugs/BUG-0340-strict-field-variables-assumed-evaluated.md) | 変数をすべて評価済みとみなすため、正格なフィールドにサンクでありうる変数を持つ構築子の `let!` が、その変数を評価しなくなる (aCHC の `let !w = W x`。float-in・辞書の `let` の大域化・単純化器の既知の構築子) | in-progress | critical | BUG-0339 |
+| [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

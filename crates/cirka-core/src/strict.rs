@@ -21,6 +21,7 @@
 use crate::expr::*;
 use crate::opt::{free_vars, freshen, map_children, replace_var, walk};
 use crate::ty::*;
+use crate::value::{Values, any_var};
 use crate::ww::{Analysis, analysis, split_fun};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -120,8 +121,9 @@ fn free_tyvars(e: &Expr, out: &mut Vec<TyVar>) {
 /// context (FEAT-0210). Returns the number moved.
 pub fn float_dict_fields(p: &mut Program) -> usize {
     let mut new = Vec::new();
+    let values = Values::new(p);
     for i in 0..p.binds.len() {
-        float_dict_lets(p, i, &mut new);
+        float_dict_lets(p, i, &mut new, &values);
         let mut tvs: Vec<(TyVar, Kind)> = Vec::new();
         let mut e = &p.binds[i].expr;
         while let Expr::TyLam(v, k, x) = e {
@@ -181,10 +183,16 @@ pub fn float_dict_fields(p: &mut Program) -> usize {
 }
 
 /// Moves the `let`s around the dictionary constructor of bind `i` to globals.
-/// A strict `let` must bind a value, so that nothing runs earlier or later.
-fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>) {
+/// A strict `let` must bind a value, so that nothing runs earlier or later
+/// (one that building evaluates nothing, [`Values::value`], BUG-0339: a
+/// global evaluates when first used, not where the binding was). The only
+/// variables there are the chain's own bindings: a strict one, and a lazy
+/// one of a value, are evaluated; a lazy one of anything else may be a
+/// thunk, which a strict field would evaluate (BUG-0340).
+fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>, values: &Values) {
     let mut tvs: Vec<(TyVar, Kind)> = Vec::new();
     let mut lets: Vec<(Binder, Expr)> = Vec::new();
+    let mut ev: HashSet<u32> = HashSet::new();
     let mut e = &p.binds[i].expr;
     while let Expr::TyLam(v, k, x) = e {
         tvs.push((v.clone(), k.clone()));
@@ -193,10 +201,16 @@ fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>) {
     loop {
         match e {
             Expr::Let(Bind::NonRec(b, rhs), body) => {
+                if values.value(rhs, &|x: &Id| ev.contains(&x.id)) {
+                    ev.insert(b.id.id);
+                }
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
-            Expr::LetStrict(b, rhs, body) if rhs.is_value() => {
+            Expr::LetStrict(b, rhs, body)
+                if rhs.is_value() && values.value(rhs, &|x: &Id| ev.contains(&x.id)) =>
+            {
+                ev.insert(b.id.id);
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
@@ -580,11 +594,13 @@ fn saturated(e: &Expr, arity: &HashMap<u32, usize>) -> bool {
 /// thunks avoided.
 pub fn strictify(p: &mut Program, next: &mut u32) -> usize {
     let a = analysis(p);
+    let values = Values::new(p);
     let mut out = Vec::new();
     let mut n = 0;
     for b in &p.binds {
         let mut s = Strictifier {
             a: &a,
+            values: &values,
             tys: binder_types(&b.expr),
             next: *next,
             count: 0,
@@ -601,19 +617,29 @@ pub fn strictify(p: &mut Program, next: &mut u32) -> usize {
 
 struct Strictifier<'a, 'p> {
     a: &'a Analysis<'p>,
+    /// The one judgment of values (BUG-0339).
+    values: &'a Values,
     tys: HashMap<u32, Binder>,
     next: u32,
     count: usize,
 }
 
 impl Strictifier<'_, '_> {
+    /// A value that needs no evaluation ([`Expr::is_value`] in form, and
+    /// building it evaluates nothing, [`Values::value`], BUG-0339): a
+    /// constructor holding a CAF in a strict field is evaluated as early
+    /// as any other expression its context forces.
+    fn value(&self, e: &Expr) -> bool {
+        e.is_value() && self.values.value(e, &any_var)
+    }
+
     fn expr(&mut self, e: Expr) -> Expr {
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 let r = self.expr(*r);
                 let body = self.expr(*body);
                 let forced = self.a.expr(&body).is_none_or(|s| s.contains(&b.id.id));
-                if forced && b.mult == Mult::Many && !r.is_value() && !b.ty.is_unboxed() {
+                if forced && b.mult == Mult::Many && !self.value(&r) && !b.ty.is_unboxed() {
                     self.count += 1;
                     Expr::LetStrict(b, Box::new(r), Box::new(body))
                 } else {
@@ -657,7 +683,7 @@ impl Strictifier<'_, '_> {
         let mut call = h;
         for (i, a) in args.into_iter().enumerate() {
             let a = self.expr(a);
-            let eager = strict.get(i).copied().unwrap_or(false) && !a.is_atom() && !a.is_value();
+            let eager = strict.get(i).copied().unwrap_or(false) && !a.is_atom() && !self.value(&a);
             let a = match params.get(i) {
                 Some((Mult::Many, t)) if eager && !t.is_unboxed() && no_forall(t) => {
                     let x = Binder::new(Id::new("s", self.next), Mult::Many, t.clone());
@@ -752,6 +778,12 @@ struct Speculator<'a, 'p> {
 }
 
 impl Speculator<'_, '_> {
+    /// A value in form whose building evaluates nothing (BUG-0339), as
+    /// [`Strictifier::value`].
+    fn value(&self, e: &Expr) -> bool {
+        e.is_value() && self.spec.values.value(e, &any_var)
+    }
+
     /// Records that `b` is bound to an evaluated value. A linear variable
     /// is left out: a speculated expression never uses one, so that it
     /// can be bound to an unrestricted variable.
@@ -795,7 +827,8 @@ impl Speculator<'_, '_> {
                 if cheap || b.ty.is_unboxed() {
                     self.evaluated(&b);
                 }
-                let strict = cheap && !r.is_value() && !self.built_anyway(&r) && !b.ty.is_unboxed();
+                let strict =
+                    cheap && !self.value(&r) && !self.built_anyway(&r) && !b.ty.is_unboxed();
                 if strict {
                     self.count += 1;
                     self.done.insert(b.id.id);
@@ -882,7 +915,7 @@ impl Speculator<'_, '_> {
     /// `a` in a lazy position: a fresh variable bound to it in `binds`
     /// when it would be a thunk and is cheap.
     fn bind_cheap(&mut self, a: Expr, binds: &mut Vec<(Binder, Expr)>) -> Expr {
-        if a.is_atom() || a.is_value() || self.built_anyway(&a) || !self.cheap(&a) {
+        if a.is_atom() || self.value(&a) || self.built_anyway(&a) || !self.cheap(&a) {
             return a;
         }
         let Some(t) = type_of(self.spec.p, &self.tys, &a) else {
@@ -925,12 +958,71 @@ fn wrap_strict(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
 /// either (BUG-0032): it removes a dead lazy binding, but not a dead strict
 /// one, which would keep the values of its fields shared.
 pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
+    float_in_counted(p, next, &mut crate::ww::JointCost::default())
+}
+
+/// [`float_in`], adding the rounds and work of its analysis of evaluated
+/// parameters and results to `cost`
+/// ([`crate::ww::whnf_params_and_results_counted`], BUG-0339).
+///
+/// Only the bindings that `main` and the callback handlers reach
+/// (`opt::live_globals`, one set per call) are analysed and rewritten:
+/// the calls in the others never run, so they do not count, and the facts
+/// the analysis gives for the others are vacuous. Rewritten with them, a
+/// dead body would stay in the program with its meaning changed (a later
+/// pass using it would be BUG-0340's hole again); it stays as it is, as
+/// the simplifier leaves it, until `opt::dce_globals` removes it.
+pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::JointCost) -> usize {
     let mut n = 0;
+    let values = Values::new(p);
+    // The bindings that can run; the same set for the analysis and the
+    // rewrite below.
+    let live = crate::opt::live_globals(p);
+    // With the results: a loop passes on what a worker returned it
+    // (BUG-0339's a56).
+    let (whnf, results) = crate::ww::whnf_params_and_results_counted(p, live.as_ref(), cost);
+    let arity: HashMap<String, usize> = p
+        .binds
+        .iter()
+        .map(|b| (b.name.clone(), split_fun(&b.expr).1.len()))
+        .filter(|(_, k)| *k > 0)
+        .collect();
+    let k = Known {
+        values: &values,
+        arity: &arity,
+        results: &results,
+    };
     for b in &mut p.binds {
+        // Dead: its facts mean nothing, and it keeps its body.
+        if live.as_ref().is_some_and(|l| !l.contains(&b.name)) {
+            continue;
+        }
+        // The variables known to be evaluated (binders are unique, so the
+        // set needs no scopes): the parameters every call passes
+        // evaluated (FEAT-0066), and what the walk binds evaluated.
+        let mut ev: HashSet<u32> = HashSet::new();
+        if let Some(w) = whnf.get(&b.name) {
+            let (_, xs, _) = split_fun(&b.expr);
+            for (x, ok) in xs.iter().zip(w) {
+                if *ok {
+                    ev.insert(x.id.id);
+                }
+            }
+        }
         let e = std::mem::replace(&mut b.expr, Expr::Lit(Lit::Unit));
-        b.expr = float_expr(e, &mut n, next);
+        b.expr = float_expr(e, &mut n, next, &k, &mut ev);
     }
     n
+}
+
+/// What float-in knows of the program: the one judgment of values, and
+/// the evaluated results of the functions returning unboxed tuples
+/// ([`crate::ww::whnf_params_and_results`]) with the number of parameters
+/// of each top-level function, to find the calls a `case` takes apart.
+struct Known<'a> {
+    values: &'a Values,
+    arity: &'a HashMap<String, usize>,
+    results: &'a HashMap<String, Vec<bool>>,
 }
 
 /// Bindings at most this large (Core nodes) are copied into alternatives
@@ -941,25 +1033,94 @@ const COPY_SIZE: usize = 40;
 /// that some path does not use (BUG-0035).
 const COPY_BUDGET: usize = 240;
 
-fn float_expr(e: Expr, n: &mut usize, next: &mut u32) -> Expr {
+/// `ev` holds the variables known to be evaluated where `e` is (binders
+/// are unique); the walk adds those it binds evaluated.
+fn float_expr(
+    e: Expr,
+    n: &mut usize,
+    next: &mut u32,
+    k: &Known<'_>,
+    ev: &mut HashSet<u32>,
+) -> Expr {
+    let values = k.values;
     match e {
         Expr::Let(Bind::NonRec(b, r), body) if b.mult == Mult::Many => {
-            let r = float_expr(*r, n, next);
-            let body = float_expr(*body, n, next);
+            let r = float_expr(*r, n, next, k, ev);
+            // A value bound lazily is built as one; an unboxed value is
+            // computed.
+            if b.ty.is_unboxed() || values.value(&r, &|x: &Id| ev.contains(&x.id)) {
+                ev.insert(b.id.id);
+            }
+            let body = float_expr(*body, n, next, k, ev);
             sink(b, r, body, n, next)
         }
-        // A constructor of atoms is a value: binding it strictly or lazily
-        // is the same (FEAT-0065: the boxes rebuilt by a product wrapper).
-        // Made lazy, it is a change even when it stays in place (BUG-0032).
-        Expr::LetStrict(b, r, body)
-            if b.mult == Mult::Many
-                && matches!(&*r, Expr::Con(_, _, a) if a.iter().all(Expr::is_atom)) =>
-        {
-            *n += 1;
-            let body = float_expr(*body, n, next);
-            sink(b, *r, body, n, next)
+        // A constructor of atoms that is a value: binding it strictly or
+        // lazily is the same (FEAT-0065: the boxes rebuilt by a product
+        // wrapper). Made lazy, it is a change even when it stays in place
+        // (BUG-0032). Not when building it evaluates something (BUG-0339):
+        // a CAF in a strict field may fail, and so may a variable that may
+        // be a thunk (a parameter, a lazy field), and a lazy binding nothing
+        // uses would never evaluate it.
+        Expr::LetStrict(b, r, body) => {
+            let lazy = b.mult == Mult::Many
+                && matches!(&*r, Expr::Con(_, _, a) if a.iter().all(Expr::is_atom))
+                && values.value(&r, &|x: &Id| ev.contains(&x.id));
+            let r = if lazy {
+                *r
+            } else {
+                float_expr(*r, n, next, k, ev)
+            };
+            ev.insert(b.id.id);
+            let body = float_expr(*body, n, next, k, ev);
+            if lazy {
+                *n += 1;
+                sink(b, r, body, n, next)
+            } else {
+                Expr::LetStrict(b, Box::new(r), Box::new(body))
+            }
         }
-        e => map_children(e, &mut |c| float_expr(c, n, next)),
+        Expr::Lam(b, body) => {
+            if b.ty.is_unboxed() {
+                ev.insert(b.id.id);
+            }
+            Expr::Lam(b, Box::new(float_expr(*body, n, next, k, ev)))
+        }
+        Expr::Case(s, cb, t, alts) => {
+            let s = float_expr(*s, n, next, k, ev);
+            ev.insert(cb.id.id);
+            // The results of the call an unboxed tuple's `case` takes
+            // apart, which it returns evaluated.
+            let taken = crate::ww::taken_results(&s, |g| k.arity.get(g).copied(), k.results);
+            let alts = alts
+                .into_iter()
+                .map(|a| {
+                    if let AltCon::Con(c, fs) = &a.con {
+                        // The fields its building computed, the field of a
+                        // newtype (the evaluated scrutinee), and the fields
+                        // of an unboxed tuple that the call returns
+                        // evaluated.
+                        let computed = values.computed_fields(c);
+                        let newtype = values.is_newtype_ctor(c);
+                        let tuple = crate::cpr::is_utup(c);
+                        for (j, f) in fs.iter().enumerate() {
+                            let comp =
+                                computed.is_some_and(|cs| cs.get(j).copied().unwrap_or(false));
+                            let returned =
+                                tuple && taken.is_some_and(|t| t.get(j).copied().unwrap_or(false));
+                            if newtype || comp || returned || f.ty.is_unboxed() {
+                                ev.insert(f.id.id);
+                            }
+                        }
+                    }
+                    Alt {
+                        con: a.con,
+                        rhs: float_expr(a.rhs, n, next, k, ev),
+                    }
+                })
+                .collect();
+            Expr::Case(Box::new(s), cb, t, alts)
+        }
+        e => map_children(e, &mut |c| float_expr(c, n, next, k, ev)),
     }
 }
 

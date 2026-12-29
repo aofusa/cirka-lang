@@ -94,6 +94,17 @@ pub struct Stats {
     /// Lazy bindings moved into the only `case` alternative using them, and
     /// strict bindings of constructor values made lazy (`float_in`).
     pub floated_in: usize,
+    /// The most rounds that one call of float-in took for its joint fixed
+    /// point of evaluated parameters and results
+    /// (`ww::whnf_params_and_results_counted`, BUG-0339).
+    pub float_in_rounds: usize,
+    /// The work of that fixed point (`ww::JointCost::work`), summed over
+    /// the calls of float-in.
+    pub float_in_work: u64,
+    /// The work of the first round's parameter analysis alone
+    /// (`ww::JointCost::first`, what it cost before BUG-0339's joint
+    /// analysis), summed over the calls of float-in.
+    pub float_in_first_work: u64,
     /// Thunks replaced by evaluating cheap expressions now (`speculate`).
     pub speculated: usize,
     /// Copies of loops specialized to literal arguments (`unroll`).
@@ -421,7 +432,11 @@ pub fn optimize_reporting(
     // simplifier runs after any change, also when float-in only made
     // constructor bindings lazy: the dead ones go then (BUG-0032).
     for _ in 0..2 {
-        let n = crate::strict::float_in(p, &mut next);
+        let mut cost = crate::ww::JointCost::default();
+        let n = crate::strict::float_in_counted(p, &mut next, &mut cost);
+        st.float_in_rounds = st.float_in_rounds.max(cost.rounds);
+        st.float_in_work += cost.work;
+        st.float_in_first_work += cost.first;
         if n == 0 {
             break;
         }
@@ -485,7 +500,7 @@ pub fn optimize_reporting(
 }
 
 /// A global bound to `Λtvs. K ts args` (atoms).
-type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
+pub(crate) type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
 
 /// Runs the simplifier to a fixed point (at most [`MAX_ITERS`] rounds).
 ///
@@ -511,7 +526,8 @@ fn simplify_rounds(
     for _ in 0..MAX_ITERS {
         st.iterations += 1;
         let inl = inline_candidates(p);
-        let kg = known_globals(p);
+        let values = crate::value::Values::new(p);
+        let kg = known_globals(p, &values);
         // The globals whose candidate or known value changed.
         let moved: HashSet<&str> = match &last {
             Some((inl0, kg0)) => changed_keys(inl0, &inl)
@@ -561,6 +577,7 @@ fn simplify_rounds(
                 known: HashMap::new(),
                 evaluated: HashSet::new(),
                 known_globals: &kg,
+                values: &values,
                 next: *next,
                 changed: false,
                 st: Stats::default(),
@@ -689,8 +706,16 @@ fn origin_of<'n>(name: &'n str, seen: &HashSet<String>) -> Option<(&'n str, &'n 
 /// Globals bound to a constructor of atoms, possibly under type
 /// abstractions (`$fMonad = Λr. Monad$Dict …`, the dictionary of a class
 /// instance for a type constructor): known under the corresponding type
-/// application (BUG-0011).
-fn known_globals(p: &Program) -> HashMap<String, KnownGlobal> {
+/// application (BUG-0011). Only those whose building evaluates nothing
+/// ([`crate::value::Values::value`], BUG-0339): the simplifier takes a
+/// known global as evaluated (a strict binding of it is a substitution,
+/// a `case` on it picks the alternative). A dictionary has only lazy
+/// fields and stays known; `w = W bad` with a strict field and a CAF
+/// `bad` is a CAF whose evaluation may fail, and is not.
+pub(crate) fn known_globals(
+    p: &Program,
+    values: &crate::value::Values,
+) -> HashMap<String, KnownGlobal> {
     p.binds
         .iter()
         .filter_map(|b| {
@@ -701,7 +726,9 @@ fn known_globals(p: &Program) -> HashMap<String, KnownGlobal> {
                 e = x;
             }
             match e {
-                Expr::Con(k, ts, a) if a.iter().all(|e| e.is_atom()) => {
+                Expr::Con(k, ts, a)
+                    if a.iter().all(|e| e.is_atom()) && values.value(e, &crate::value::any_var) =>
+                {
                     Some((b.name.clone(), (tvs, k.clone(), ts.clone(), a.clone())))
                 }
                 _ => None,
@@ -1555,7 +1582,14 @@ pub fn dce_globals(p: &mut Program) -> usize {
 /// live as well: the runtime calls it, and no binding names it. A program
 /// whose failures are all messages of the runtime (`panic`, `error` through
 /// `cirka_panic_bytes`, runtime errors) keeps no hook.
-fn live_globals(p: &Program) -> Option<HashSet<String>> {
+///
+/// One judgment for every pass that leaves the dead bindings alone:
+/// [`dce_globals`] removes them, the simplifier skips them, and float-in's
+/// joint analysis of evaluated parameters and results
+/// (`ww::whnf_params_and_results`) counts only the calls and returns of
+/// the live ones, and float-in rewrites only those (BUG-0339). A binding
+/// in this set names only bindings in it.
+pub(crate) fn live_globals(p: &Program) -> Option<HashSet<String>> {
     p.bind("main")?;
     let index: HashMap<&str, &TopBind> = p.binds.iter().map(|b| (b.name.as_str(), b)).collect();
     let mut live: HashSet<String> = HashSet::new();
@@ -1701,6 +1735,8 @@ struct Simp<'a> {
     /// Top-level bindings that are constructors applied to atoms
     /// (e.g. type-class dictionaries).
     known_globals: &'a HashMap<String, KnownGlobal>,
+    /// The one judgment of values (BUG-0339).
+    values: &'a crate::value::Values,
     next: u32,
     changed: bool,
     st: Stats,
@@ -2333,7 +2369,7 @@ impl Simp<'_> {
             && args.iter().any(|a| !a.is_atom())
             && args
                 .iter()
-                .all(|a| a.is_atom() || (matches!(a, Expr::Con(..)) && a.is_value()) || is_lam(a))
+                .all(|a| a.is_atom() || self.con_value(a) || is_lam(a))
             && !args.iter().any(|a| self.uses_linear(a))
             && let Some(fts) = self.field_types(c, ts)
         {
@@ -2369,7 +2405,7 @@ impl Simp<'_> {
             && args.iter().any(|a| !a.is_atom())
             && args
                 .iter()
-                .all(|a| a.is_atom() || (matches!(a, Expr::Con(..)) && a.is_value()) || is_lam(a))
+                .all(|a| a.is_atom() || self.con_value(a) || is_lam(a))
             && !args.iter().any(|a| self.uses_linear(a))
             && let Some(fts) = self.field_types(c, ts)
         {
@@ -2955,6 +2991,15 @@ impl Simp<'_> {
         Some(k.fields.iter().map(|f| f.subst_all(&s)).collect())
     }
 
+    /// A constructor of atoms that is a value (BUG-0339): building it
+    /// evaluates nothing, so it may be bound lazily in front of the strict
+    /// binding that holds it. One that holds a CAF in a strict field is
+    /// not: bound lazily, it would not be evaluated when the strict
+    /// binding is dropped unused.
+    fn con_value(&self, a: &Expr) -> bool {
+        matches!(a, Expr::Con(..)) && a.is_value() && self.values.value(a, &crate::value::any_var)
+    }
+
     /// Evaluating `e` terminates without effects (so an unused `let!` of it
     /// can be removed).
     fn total(&self, e: &Expr) -> bool {
@@ -3480,6 +3525,7 @@ mod room_tests {
         let p = Program::default();
         let inl: HashMap<String, Expr> = HashMap::new();
         let kg: HashMap<String, KnownGlobal> = HashMap::new();
+        let values = crate::value::Values::default();
         let copied: HashMap<String, usize> = HashMap::new();
         let s = Simp {
             p: &p,
@@ -3491,6 +3537,7 @@ mod room_tests {
             known: HashMap::new(),
             evaluated: HashSet::new(),
             known_globals: &kg,
+            values: &values,
             next: 0,
             changed: false,
             st: Stats::default(),

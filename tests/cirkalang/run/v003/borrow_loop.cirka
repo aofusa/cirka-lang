@@ -1,7 +1,7 @@
 -- same-cost-as: owned_loop.cirka
--- Insertion sort through a borrow (spec-v0.0.3.md §2.5): it costs no more
--- than threading the array by hand (owned_loop.cirka): no more
--- allocations, instructions or reference-count operations (FEAT-0061).
+-- max-allocs: 100
+-- Insertion sort through a borrow (spec-v0.0.3.md §2.5): it costs no more than threading the
+-- array by hand (owned_loop.cirka): no more allocations, instructions or reference-count operations (FEAT-0061).
 import Data.Array.Unboxed as U;
 import Data.Borrow;
 

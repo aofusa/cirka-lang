@@ -4372,6 +4372,175 @@ entry:
     assert!(ok.is_empty(), "{ok}");
 }
 
+// ---- BUG-0339: constant constructors in strict fields ----
+
+/// The Core of a fold like the copy `foldl$f2` of `Vulkan.Image.revOnto`
+/// (`\r, x => x :: r`, FEAT-0061) after `statics::static_cons`
+/// (BUG-0048): `k` is a global bound to a constructor of literals (a
+/// static object, a value), and `main` passes `go` cells holding it in a
+/// strict field. Such a cell is a value, so every call passes `go`
+/// evaluated arguments: `go` forces neither, builds `C x acc` at once and
+/// makes no thunk (a thunk per element is a chain that forcing walks
+/// recursively, as deep as the list is long). `main` binds the result of
+/// `go` strictly: a call in a lazy position (the argument of `total`)
+/// would be a thunk of its own.
+#[test]
+fn static_constructor_globals_are_values() {
+    let src = "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def k Box (con B () 5))
+         (def go (-> L L L)
+           (lam ((acc L) (xs L))
+             (case xs (s L) L
+               ((N) acc)
+               ((C x r) (go (con C () x acc) r)))))
+         (def total (-> L Int# Int#)
+           (lam ((l L) (a Int#))
+             (case l (s L) Int#
+               ((N) a)
+               ((C x r) (case x (b Box) Int# ((B v) (total r (prim add a v))))))))
+         (def main Int#
+           (let! (l L (go (con C () k (con N ())) (con C () k (con C () k (con N ())))))
+             (total l 0)))";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let whnf = cirka_core::ww::whnf_params(&core);
+    assert_eq!(whnf.get("go"), Some(&vec![true, true]), "{whnf:?}");
+    let mut m = lower::lower_program(&core).unwrap();
+    let thunks: Vec<&str> = m
+        .funcs
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|n| n.contains("$thk"))
+        .collect();
+    assert!(
+        thunks.is_empty(),
+        "thunks: {thunks:?}\n{}",
+        print_module(&m)
+    );
+    let go = crate::print::print_function(&m, m.func("go").unwrap());
+    assert!(!go.contains("force "), "{go}");
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (15, 0));
+}
+
+/// Static constants nested through strict fields (BUG-0339), as
+/// `statics::static_cons` makes them of a list literal: `s1` is a
+/// constructor of a literal, and `s2` and `s3` hold such globals and a
+/// constructor without fields in strict fields. Each is a static object:
+/// its init takes the globals of its strict fields without forcing them
+/// (they are evaluated), also after Perceus. `ones` holds itself in a
+/// strict field: building it would evaluate it, so it stays a CAF.
+#[test]
+fn nested_static_constants_are_static_objects() {
+    let src = "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def s1 Box (con B () 5))
+         (def s2 L (con C () s1 (con N ())))
+         (def s3 L (con C () s1 s2))
+         (def ones L (con C () s1 ones))
+         (def main Int# 0)";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let mut m = lower::lower_program(&core).unwrap();
+    let names = |m: &Module| {
+        let mut n: Vec<String> = m.static_globals().into_keys().collect();
+        n.sort();
+        n
+    };
+    assert_eq!(names(&m), ["s1", "s2", "s3"], "{}", print_module(&m));
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    assert_eq!(names(&m), ["s1", "s2", "s3"], "{}", print_module(&m));
+}
+
+/// The verifier checks that every global Core → MIR used without `force`
+/// (`Module::unforced`, BUG-0339) is a static constructor object: `k` is
+/// one, and `loud`, whose init calls a C function, is a CAF that needs
+/// evaluating (M0104). Core → MIR records the static constants it used so.
+#[test]
+fn unforced_globals_must_be_static_objects() {
+    let src = "type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+global k = k_init
+global loud = loud_init
+
+fn k_init() -> ptr {
+entry:
+  let r = alloc Int.I(7)
+  ret r
+}
+
+fn loud_init() -> ptr {
+entry:
+  let _ = extern cirka_write_i64(1)
+  let r = alloc Int.I(5)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    m.unforced.insert("k".into());
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    m.unforced.insert("loud".into());
+    let errs = crate::verify::verify_module(&m);
+    assert_eq!(errs.len(), 1, "{}", crate::verify::render_errors(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("M0104"));
+    let text = crate::verify::render_errors(&errs);
+    assert!(text.contains("`loud`"), "{text}");
+    // Core → MIR names the static constants it takes without `force`.
+    let core = cirka_core::parse_program(
+        FileId(0),
+        "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def s1 Box (con B () 5))
+         (def s2 L (con C () s1 (con N ())))
+         (def main Int# 0)",
+    )
+    .unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    assert!(m.unforced.contains("s1"), "{:?}", m.unforced);
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+}
+
+/// A static constant in a lazy position is recorded in `Module::unforced`
+/// too (BUG-0339): `lazy` passes the static object as it is, and the
+/// callee counts its parameter evaluated (`whnf_params`: every call passes
+/// a value), so it is used without `force` all the same. `s1` is used only
+/// as the argument of `f`.
+#[test]
+fn static_constants_in_lazy_positions_are_unforced() {
+    let core = cirka_core::parse_program(
+        FileId(0),
+        "(data Box () (B Int#))
+         (def s1 Box (con B () 5))
+         (def f (-> Box Int#) (lam ((b Box)) (case b (c Box) Int# ((B n) n))))
+         (def main Int# (f s1))",
+    )
+    .unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    assert!(
+        m.unforced.contains("s1"),
+        "{:?}\n{}",
+        m.unforced,
+        print_module(&m)
+    );
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as

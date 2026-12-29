@@ -1,0 +1,8 @@
+setSprites while a draw is in flight: Invalid "the buffer is in use by a submission in flight"
+sprites after the refused call: 1
+first draw, left (1, 4): 255 0 0 255
+first draw, right (6, 4): 0 0 0 255
+sprites after the wait: 2
+second draw, left (1, 4): 255 0 0 255
+second draw, right (6, 4): 0 255 0 255
+staging buffers added by 3 setSprites of 100 sprites: 0
