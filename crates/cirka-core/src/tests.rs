@@ -966,6 +966,31 @@ fn known_globals_are_values() {
     assert!(!m.contains("case d"), "{all}");
 }
 
+/// A dictionary reached through `let`s keeps a strict `let` of a
+/// constructor whose strict field holds a lazily bound non-value
+/// (BUG-0340): building it evaluates that variable, so it is no value, and
+/// moved to a global it would be evaluated when first used, not where the
+/// dictionary is built.
+#[test]
+fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
+    let src = "(data Box () (B Int#))
+         (data W () (W (! Box)))
+         (data D () (D$Dict (-> Int# Int#)))
+         (extern arg () Int#)
+         (def d D
+           (let ((x Box (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1)))))
+             (let! (w W (con W () x))
+               (con D$Dict () (lam ((n Int#)) n)))))
+         (def main Int# 0)";
+    let mut p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    strict::float_dict_fields(&mut p);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let d = print::print_expr(&p.bind("d").unwrap().expr);
+    assert!(d.contains("(con W"), "{all}");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
