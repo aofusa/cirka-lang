@@ -1515,6 +1515,18 @@ fn the_bullet_hell_replay_has_no_floating_point_on_aarch64() {
     });
 }
 
+/// 22-games-2d.md §12.2.3 (FEAT-0343): the same for the side-scrolling
+/// platformer's replay app (apps/games-core/platformer/cui, a project that
+/// depends on the library `platformer`), with the same checker and the same
+/// prohibitions. The Mac's optional `platformer_replay` runs it there.
+#[test]
+fn the_platformer_replay_has_no_floating_point_on_aarch64() {
+    on_compiler_stack(|| {
+        float_checker_on_planted_violations();
+        replay_float_check("platformer", "platformer-replay-floats", "platformer-cui");
+    });
+}
+
 fn float_checker_on_planted_violations() {
     // The checker on planted violations: one `fmul`, one call of
     // `@llvm.fmuladd.f64`. Declarations, integer code and names that only
