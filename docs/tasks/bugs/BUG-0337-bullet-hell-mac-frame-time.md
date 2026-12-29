@@ -70,6 +70,7 @@ WORK/bin/bullet_hell_bench 600 cpu   # 6 回目
 - `sleep` は `lib` を変えずに書けた (`Std.Async` の `runLoop` と `after`)。
 - 写した道 (`split`) が本物と同じ振る舞いかは、引数なしの回と、`total` の中央値・p99・超えた数を並べて判断し、大きく違えば分割の値は使わず「分からない」と書く。
 - 引数の読みは純粋な関数 (`planOf : List String -> Maybe Plan`) で、`Main.cirka` の `test` が 29 個ある (引数なし、FRAMES だけ、Mac の 11 のセルを `trace` 付きで、断る引数、`interval` の次の目標と待ちの長さ、`sleep` の眠るミリ秒)。`tests/bench.rs` の `bench_bullet_hell_argument_tests` が `cirka test` を `bench/bullet-hell` に動かし、29 通って 0 失敗を求める (数は `BULLET_HELL_ARGUMENT_TESTS`。`test` を足し引きしたら直す)。
+- 語の実行は `tests/bench.rs` の `bench_bullet_hell_runs_its_words` が CI で確かめる: `bench/bullet-hell` を `-O0 --runtime=debug` と `-O2 --runtime=release` で作り、どちらでも `3 cpu interval 50000 trace`・`3 cpu interval 50000 sleep`・`5 split interval 16667 trace`・`5 nopresent`・`5 split nopresent`・`5 bare`・`5 sprites 256`・`21 cpu interval 50000` を `CIRKA_LEAK_CHECK=1` で動かす。終了コード 0、標準出力が `expect` と同じ、リークと検証層の行がない、標準エラーの行の名前の順 (数は比べない。`over 8000` と `split` の切った数の行は除く)、時間の下限 (`3 cpu interval 50000` の 2 つは 100 ミリ秒、`21 cpu interval 50000` は 1000 ミリ秒) を見る。`interval` の spin (`IO` の `do` の末尾で自分を何十万回も呼ぶ) でスタックが伸びないこと、`split` の使用中の検査、`nopresent` で一度も提示せずに窓を閉じる後始末を、Mac の前に見るため。GPU を開く 5 つは、Vulkan の装置がなければ (`vulkan_missing`) 失敗にする。
 
 Mac でのセルは 11 個: 引数なし・`sprites 256`・`sprites 512`・`split`・`interval 16667`・`split interval 16667`・`nopresent`・`bare`・`cpu`・`cpu interval 16667`・`interval 16667 sleep`。どれにも `trace` を付ける。600 フレームで全部のセルを 1 周し、それを 3 周する (温度や裏の処理の偏りを避ける)。3000 フレームの回は最後にまとめる。どの回も並べて書き、良い回だけを選ばない。
 

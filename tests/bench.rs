@@ -2031,3 +2031,185 @@ fn bench_bullet_hell_argument_tests() {
          failed\n{stdout}{stderr}"
     );
 }
+
+/// The names of the standard error's lines of a bench/bullet-hell run without GPU (`cpu`).
+const BULLET_HELL_CPU: &[&str] = &["cell", "step", "scene", "total (no GPU)"];
+/// ... with `setSprites`.
+const BULLET_HELL_GPU: &[&str] = &["cell", "step", "scene", "setSprites", "total"];
+/// ... with `split`.
+const BULLET_HELL_SPLIT: &[&str] = &[
+    "cell",
+    "step",
+    "scene",
+    "setSprites",
+    "total",
+    "split vertices",
+    "split write",
+    "split submit",
+    "split wait",
+];
+/// ... with `bare`.
+const BULLET_HELL_BARE: &[&str] = &["cell", "step", "scene", "total (no setSprites)"];
+
+/// The cells of [`bench_bullet_hell_runs_its_words`]: the arguments, whether the cell opens
+/// the GPU, the names of its standard error's lines in order (without the lines that depend
+/// on the machine's speed: `over 8000` and `split`'s frames with more than 1034 sprites) and
+/// the least wall-clock time of the run in milliseconds (0 for none). `21 cpu interval 50000`
+/// waits 20 times 50 ms, more than the start and the 200 unmeasured steps take.
+const BULLET_HELL_CELLS: [(&str, bool, &[&str], u64); 8] = [
+    ("3 cpu interval 50000 trace", false, BULLET_HELL_CPU, 100),
+    ("3 cpu interval 50000 sleep", false, BULLET_HELL_CPU, 100),
+    ("5 split interval 16667 trace", true, BULLET_HELL_SPLIT, 0),
+    ("5 nopresent", true, BULLET_HELL_GPU, 0),
+    ("5 split nopresent", true, BULLET_HELL_SPLIT, 0),
+    ("5 bare", true, BULLET_HELL_BARE, 0),
+    ("5 sprites 256", true, BULLET_HELL_GPU, 0),
+    ("21 cpu interval 50000", false, BULLET_HELL_CPU, 1000),
+];
+
+/// The name of a line of bench/bullet-hell's standard error: the part between
+/// `bench: bullet-hell ` and ` (us):` of a timing line, else the word before the first `:`
+/// (`cell`). `None` for the lines that may or may not appear (`over 8000` and `split`'s count
+/// of the frames it cut); any other line is named as unexpected.
+fn bullet_hell_line_name(line: &str) -> Option<String> {
+    let Some(rest) = line.strip_prefix("bench: bullet-hell ") else {
+        return Some(format!("unexpected line `{line}`"));
+    };
+    let cut = rest.starts_with("split: ") && rest.ends_with(" frames had more than 1034 sprites");
+    if rest.starts_with("over 8000: ") || cut {
+        return None;
+    }
+    if let Some((name, _)) = rest.split_once(" (us): ") {
+        return Some(name.to_string());
+    }
+    Some(
+        rest.split_once(':')
+            .map_or(rest, |(name, _)| name)
+            .to_string(),
+    )
+}
+
+/// One run of a cell of [`BULLET_HELL_CELLS`]: what differs, if anything.
+fn run_bullet_hell_cell(
+    exe: &Path,
+    args: &str,
+    expect: &str,
+    names: &[&str],
+    floor_ms: u64,
+) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args.split(' '))
+        .env("CIRKA_LEAK_CHECK", "1")
+        .env_remove("CIRKA_GAME_FRAMES")
+        .env_remove("CIRKA_GAME_PNG");
+    let started = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(300);
+    let out = cirka_testkit::run_with_stdin_timeout(cmd, None, limit)
+        .map_err(|e| format!("cannot run it: {e}"))?;
+    let ms = started.elapsed().as_millis();
+    let mut problems = Vec::new();
+    if out.code != 0 {
+        problems.push(format!("exit code {}", out.code));
+    }
+    if out.stdout != expect {
+        problems.push(format!(
+            "standard output is not bench/bullet-hell/expect:\n{}",
+            cirka_testkit::line_diff(expect, &out.stdout)
+        ));
+    }
+    if out.stderr.lines().any(|l| l.contains("objects leaked")) {
+        problems.push("the debug runtime reports a leak".to_string());
+    }
+    let mut validation = cirka_testkit::validation_errors(out.stdout.as_bytes());
+    validation.extend(cirka_testkit::validation_errors(out.stderr.as_bytes()));
+    if !validation.is_empty() {
+        problems.push(format!(
+            "the validation layer reported:\n{}",
+            validation.join("\n")
+        ));
+    }
+    let got: Vec<String> = out
+        .stderr
+        .lines()
+        .filter_map(bullet_hell_line_name)
+        .collect();
+    if got != names {
+        problems.push(format!(
+            "the lines of standard error are {got:?}, expected {names:?}"
+        ));
+    }
+    if ms < u128::from(floor_ms) {
+        problems.push(format!("it took {ms} ms, less than {floor_ms} ms"));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}\n-- standard error\n{}",
+            problems.join("\n"),
+            out.stderr
+        ))
+    }
+}
+
+/// The words of bench/bullet-hell (BUG-0337), which CI's bench job does not run: each cell of
+/// [`BULLET_HELL_CELLS`] on a build at -O0 with the debug runtime and one at -O2 with the
+/// release runtime (`interval`'s spin calls itself at the end of an `IO` `do` hundreds of
+/// thousands of times, which must not grow the stack in either), with the leak check: exit
+/// code 0, the standard output of `expect`, no leak, nothing from the validation layer, the
+/// names of the standard error's lines (never the numbers) and the least time of the waits.
+/// The cells that open the GPU fail when there is no Vulkan device: CI's image has one.
+#[test]
+fn bench_bullet_hell_runs_its_words() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let pkg = repo_root().join("bench/bullet-hell");
+    let expect = std::fs::read_to_string(pkg.join("expect")).unwrap();
+    let vulkan = cirka_integration::vulkan_missing();
+    let mut failed = Vec::new();
+    for (opt, runtime) in [("-O0", "debug"), ("-O2", "release")] {
+        let build = format!("{opt} --runtime={runtime}");
+        let work = cirka_testkit::work_dir("bench", &format!("bullet-hell-words{opt}"));
+        let exe = work.join("bullet-hell-bench");
+        let _ = std::fs::remove_file(&exe);
+        let mut cmd = std::process::Command::new(cirka);
+        cmd.current_dir(repo_root())
+            .arg("build")
+            .arg(opt)
+            .arg(format!("--runtime={runtime}"))
+            .arg(format!("--build-dir={}", work.join("obj").display()))
+            .arg("-o")
+            .arg(&exe)
+            .arg(&pkg);
+        let limit = std::time::Duration::from_secs(900);
+        match cirka_testkit::run_group_with_timeout(cmd, None, limit) {
+            Err(e) => {
+                failed.push(format!("cirka build {build}: cannot run it: {e}"));
+                continue;
+            }
+            Ok(r) if r.code != 0 || !exe.is_file() => {
+                failed.push(format!(
+                    "cirka build {build} exited with {} (an executable: {}):\n{}{}",
+                    r.code,
+                    exe.is_file(),
+                    r.stdout,
+                    r.stderr
+                ));
+                continue;
+            }
+            Ok(_) => {}
+        }
+        for &(args, gpu, names, floor_ms) in &BULLET_HELL_CELLS {
+            let what = format!("{build}, `{args}`");
+            if gpu && let Some(why) = &vulkan {
+                failed.push(format!("{what}: no Vulkan device: {why}"));
+                continue;
+            }
+            if let Err(e) = run_bullet_hell_cell(&exe, args, &expect, names, floor_ms) {
+                failed.push(format!("{what}: {e}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
