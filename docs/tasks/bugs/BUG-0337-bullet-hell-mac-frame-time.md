@@ -1,6 +1,6 @@
 # BUG-0337: 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0342 (U5c の Mac の確認、`bullet_hell_bench`、2026-12-29)
 - 関連: FEAT-0342
@@ -169,12 +169,29 @@ a43 (実行 52526374591) の `bench-compare` (CI の lavapipe の機械、`600`�
 - この直しで消えるのは、プログラムの側の待ちだけ。GPU の側の遅れは残り、実際のゲームでは `beginFrame` の待ちに出ることがある。そこは 2 フレーム分の余裕があるが、測っていない。
 - BUG-0338 が main に入ってから、別の単位で始める。
 
+## 直した後の測り直し (2026-12-29、Mac)
+
+main の 000bacb7 (a57x = 実行 52577680467 の `cross-macos`) で bench を Mac で作り、上の「直し方」で決めた 5 つのセルを、同じ周の中で 600 フレームで 3 周と、3000 フレームで 1 回ずつ動かした。変更前の bench は、前の測りの対照と同じ実行ファイル。`total` の中央値・p99・最大 (マイクロ秒。1 周目・2 周目・3 周目・3000 の順):
+
+| セル | 中央値 | p99 | 最大 |
+|---|---|---|---|
+| 変更前の bench (語なし) | 2675・2477・2301・2717 | 10581・10528・8207・11716 | 14078・13486・10358・191045 |
+| 語なし | 519・499・451・279 | 1170・806・704・1240 | 1361・1002・890・1505 |
+| `split` (古い道) | 2914・2822・2686・2948 | 10972・10271・10099・10608 | 11860・11578・11994・13051 |
+| `interval 16667` | 413・437・467・477 | 574・657・597・661 | 642・689・699・853 |
+| `cpu` (GPU なしの `total`) | 432・378・243・372 | 533・469・300・509 | 541・476・310・530 |
+
+- 8 ミリ秒を超えたフレームは、変更前の bench が 19・23・8・123、`split` が 34・23・20・115。ほかのセルは、どの回も 0。
+- `setSprites` の中央値は、語なしで 54・53・47・32 (p99 125・86・78・131)。変更前の bench は 1667・1609・1546・1693、`split` は 1915・1875・1872・1940。
+- 機械はこの時、古い道が跳ねる状態だった (`split` と変更前の bench が跳ねた)。同じ周の語なしは跳ねていない。上の「直し方」の判定のとおり、直った。
+- Mac の負荷: 各周の始めと終わりの load average は 4 前後。熱の警告はない。
+
 ## 修正
 
 - [x] 上の 1〜3 を測り、結果をこの票に書く
 - [x] 直し方と上限をレビューで決める (上の「直し方」)
-- [ ] 直す (ADR-417): 試験 `tests/cirkalang/run/v010/vulkan_sprite_writes` の (1) 描画を提出して待つ前の `setSprites` が `Invalid "the buffer is in use by a submission in flight"` になり、待った後は通って 2 回目の描画が新しい内容になる、(2) 容量 100 のバッチに 100 枚の `setSprites` を 3 回呼んでも `stagingCount` が増えない (先に赤を見る)。変更は `lib/cirkalang/vulkan/Vulkan.cirka` だけ: `spriteBatch` が頂点を host-visible・coherent のメモリに置いてマップしたままにし (指し先はバッチの `VertexBuffer` の 3 つ目の欄)、`setSprites` は `hostAccess (memFlight m) True` の中で末尾の自己呼び出しの繰り返し (`pokeSprites`) で 4 頂点ずつ `pokeElemOff` で直接書く (複写・`submit`・待ち・ステージングなし)。`spriteQuad`・`spriteVertices`・`fillSprites` は消した。印は、9 組の CI・IR の門・全体の実行が通ったら付ける
-- [ ] 回帰の確かめ: Mac の `bullet_hell_bench` を `600` で 3 回以上、`3000` で 1 回動かし、どの回も `total` の p99 が 8000 以下
+- [x] 直す (ADR-417): 試験 `tests/cirkalang/run/v010/vulkan_sprite_writes` の (1) 描画を提出して待つ前の `setSprites` が `Invalid "the buffer is in use by a submission in flight"` になり、待った後は通って 2 回目の描画が新しい内容になる、(2) 容量 100 のバッチに 100 枚の `setSprites` を 3 回呼んでも `stagingCount` が増えない (先に赤を見る)。変更は `lib/cirkalang/vulkan/Vulkan.cirka` だけ: `spriteBatch` が頂点を host-visible・coherent のメモリに置いてマップしたままにし (指し先はバッチの `VertexBuffer` の 3 つ目の欄)、`setSprites` は `hostAccess (memFlight m) True` の中で末尾の自己呼び出しの繰り返し (`pokeSprites`) で 4 頂点ずつ `pokeElemOff` で直接書く (複写・`submit`・待ち・ステージングなし)。`spriteQuad`・`spriteVertices`・`fillSprites` は消した。9 組の CI (a54 = 実行 52563753871)・IR の門と `ci-bench` (a57y = 実行 52580870645)・全体の実行 (a57x = 実行 52577680467) が通った
+- [x] 回帰の確かめ: Mac の `bullet_hell_bench` を `600` で 3 回以上、`3000` で 1 回動かし、どの回も `total` の p99 が 8000 以下 (上の「直した後の測り直し」: 語なしの p99 は 1170・806・704 と、3000 で 1240)
 
 ## メモ
 
@@ -184,3 +201,5 @@ a43 (実行 52526374591) の `bench-compare` (CI の lavapipe の機械、`600`�
 - 2026-12-29 Mac で測った (上の「測った結果」。a42 = 実行 52521592183 の `cross-macos`、bench は 9e3f8d48)。記録は git の外の `docs/artifacts/remote/mac/b337-results/` (`cells/` にセルごとの標準出力・標準エラーと `runs.tsv`・`load.txt`)・`b337-logs/` と、main の bench の単独の回の `u6c-logs/b337-oldbench.txt`。直し方と上限は、この結果でレビューが決める。
 - 2026-12-29 レビューで結果が合格し、直し方と上限が決まった (上の「直し方」)。仮説 4 は否定。
 - 2026-12-29 直した (上の「修正」の 3 つ目、ADR-417)。`bench/bullet-hell` の見出しの注釈の `split` を「BUG-0337 の前の道」に直した (コードは変えない)。回帰の確かめ (Mac) はこれから。
+- 2026-12-29 CI が通った (上の「修正」の 3 つ目に印)。IR の門 (a57y) を a53 (cb129ebd、main と同じコンパイラ) と比べると、変わったのは 29 本で、どれも `Vulkan` に届くプログラム (届かないものは 0)。足されたのは `vulkan_sprite_writes` の 2 本、消えたのは BUG-0339 の試験の 4 本 (この枝にない)。`ci-bench` の最適化後の IR で、`Vulkan.pokeSprites$io$w` は 1 つの繰り返しで、確保・`force`・サンクの呼び出しがない (1 回に `cirka_mem_write_f` 16 と `cirka_mem_write` 4)。`setSprites` は frame の関数の中に展開されている。元の `setSprites`・`writeSprites`・`hostAccess` は提出も待ちもしない (`hostAccess` は飛んでいる数を読み、0 でなければ `Invalid`)。`ci-bench` (lavapipe) の bullet-hell (600 フレーム): `setSprites` の中央値 465 → 54 µs (p99 530 → 81)、`total` の中央値 768 → 323 µs (p99 899 → 407)、実行の時間 797 → 527 ms (比 0.662)。`sprites` は 2000 枚の `setSprites` の中央値 867 → 108 µs、5000 枚 2529 → 294 µs、実行の時間の比 0.559。CI は lavapipe で測るので、Mac の回帰の確かめ (上の 4 つ目) の代わりにはならない。
+- 2026-12-29 Mac で測り直した (上の「直した後の測り直し」、回帰の確かめに印)。記録は git の外の `docs/artifacts/remote/mac/b337r-results/` (`cells/` にセルごとの標準出力・標準エラーと `runs.tsv`・`load.txt`) と `b337r-logs/`。受け入れ条件がすべて満たされたので done にした。

@@ -602,6 +602,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0334](bugs/BUG-0334-arm64-tailcc-overflow-area-cost-unmeasured.md) | macOS arm64 で、`tailcc` の溢れた引数をスレッドの領域に置く分の性能が計られていない | done | minor | BUG-0329 |
 | [BUG-0335](bugs/BUG-0335-headless-cues-scanned-every-frame.md) | 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる | done | minor | FEAT-0335 |
 | [BUG-0336](bugs/BUG-0336-table-pipes-cut-columns.md) | 表のセルの中の縦線が、GitHub で表の列を切る | done | minor | FEAT-0342, FEAT-0308 |
-| [BUG-0337](bugs/BUG-0337-bullet-hell-mac-frame-time.md) | 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`) | in-progress | major | FEAT-0342 |
+| [BUG-0337](bugs/BUG-0337-bullet-hell-mac-frame-time.md) | 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`) | done | major | FEAT-0342 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
