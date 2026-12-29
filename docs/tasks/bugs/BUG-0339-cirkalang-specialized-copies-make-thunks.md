@@ -23,6 +23,17 @@ BUG-0338 の修正 (6ec23649) の後も、`vulkan_image_png_stack` (`CIRKA_STACK
 `strict_fold_copies_stack` のネイティブの debug は何も出さなかった。a50 (実行 52554034293) では `vulkan_image_png_stack` のネイティブの
 debug が `stack overflow` (終了コード 2) で止まった (下の原因)。
 
+a55 (実行 52568637263、d9ed6586 に FEAT-1051 を足した 1a6b37cb) では、d9ed6586 の試験も含めて、足した試験がすべて赤になった:
+
+- run v010 の 4 つ:
+  - `strict_copy_argument_error` は -O2 で `+6` と `+9`;
+  - `strict_let_nested_constructor_error` は -O2 で `+9`;
+  - `strict_fold_caf_head_stack` と `strict_fold_copies_stack` は、debug のネイティブの出力がインタプリタと違う (何も出さない)。
+- core の 2 つと mir の 2 つ (FEAT-1051 の記録)。
+- achc diff の `strict_bang_constructor_error` は、-O2 で `+unreachable`。
+
+CI はコンテナに `CIRKA_GHC` を渡さないので、achc diff の GHC との突き合わせは CI では動いていない (BUG-0341)。
+
 06-ir.md の決まりでは、CirkaLang の `let` はすべて `let!` (正格) になり、`Lazy` だけがサンクになる。正格の言語のコードに、`Lazy` でないサンクができている。
 
 BUG-0338 の修正は、PNG の各段を `foldl` (`revOnto`・`reverse`・`crc32`・`length`) で書いた。そのため、末尾呼び出しなら一定のスタックで回るという前提が、この写しでは成り立たない。
