@@ -459,6 +459,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - **結果** (U2、2026-12-28、FEAT-0339): Mac には 16:58 UTC に接続できず、main に入った後の 19:34 UTC に接続できた。u2-full3 (実行 52328220121) の成果物で `chess_sdl` と `chess_reference` が通り、窓の絵 (1280 × 960) と参照 (320 × 240) は倍率 4 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。`bench/chess-step` は Mac (arm64) で 1 回測り、深さ 3 の最悪の刻みは 3130 マイクロ秒 (4 ミリ秒未満) だった (FEAT-0339)。確かめていないのは、マウス (`chess_play`、人が遊ぶ)。Windows で確かめたのは、CUI の 181 件と `chess_sdl.exe` の取り込みの表まで (窓とマウスは未確認)。
 - シューティング (U3c、FEAT-0340): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT shooter_sdl` が窓の app を同じ形で動かし、続けて `shooter_reference` を、窓の app が出した刻みの数で動かす。`shooter_replay` は再生の app を Mac で作ってケースを比べる (§12.2.1 の「窓の app」と「x86-64 と arm64 の一致の確かめ方」)。人が遊ぶ名前 (`shooter_play`) は足していない。
 - **結果** (U3c、2026-12-28、FEAT-0340): a16 (実行 52380660983) の成果物で、21:52 UTC に `shooter_sdl`・`shooter_replay`・`shooter_reference` が通った。窓の絵 (1024 × 960) と参照 (256 × 240) は倍率 4 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。`shooter_replay` は再生の 27 本がすべて期待の出力と同じで、arm64 で動かしたハッシュが x86-64 と同じことを示した。確かめていないのは、窓が画面に見えたか・キーとパッドで遊べるか・音が聞こえるか。Windows で確かめたのは、235 件 (再生の 54 行を含む) と `shooter_sdl.exe` の取り込みの表まで (窓・キー・パッド・音は未確認)。
+- ローグライク (U4c、FEAT-0341): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT dungeon_sdl` が、`dungeon_sdl` (`apps/games-core/dungeon/gui/sdl`、引数なし = シード 1・5 階・怪物あり) を同じ `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/dungeon_sdl.png` で動かし (上限 120 秒、終了コード 0 と PNG で合格)、続けて `dungeon_reference` (画面なしの app の `reference PATH`、引数なし = 同じ既定) を動かして CPU の参照の PNG を `results/` に写す。比較はここでもスクリプトではしない。手番の遊びで押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (窓の絵は的の画素の大きさ、参照は 480 × 270)。再生の名前 (`shooter_replay` の形) と人が遊ぶ名前は足していない (§12.1.3 の「Mac」)。確かめないことはシューティングと同じ (窓が画面に見えたか・キーとパッドで遊べるか)。
 - 人が遊んで確かめるのは任意のまま (上) で、完了の条件ではない。U8 の 7 本も同じ形で (`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG`、各ゲームの参照の絵)、同じ「確かめること・確かめないこと」を書く。
 
 ## 11. 単位と順番 (ADR-395)
@@ -875,7 +876,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|
 | `gui/` | ライブラリ `dungeon-gui` (`dungeon = { path = ".." }`) | 名前空間は `DungeonGui`。`DungeonGui.Art` (絵と絵の集まり)・`DungeonGui.Look` (場面: 地図・欄・ログ・持ち物・終わりの帯。場面の単体の試験)・`DungeonGui.Controls` (割り当てと、入力から命令への変換と繰り返し)・`DungeonGui.Play` (状態・`update`・`view`・`Game.Def`・記録)・`DungeonGui.Args` (窓の app と `reference` が共有する引数の読み) |
 | `gui/headless/` | app `dungeon-headless` (`dungeon`・`dungeon-gui` に依存) | `Gui.Headless` の `main`。モジュールは `Main`・`Headless.Script` (設定の行。命令は `Game.Script`)・`Headless.Report` (要約の行とハッシュ)・`Headless.Pixels`・`Headless.Reference`。検証の層を要求する (`Vulkan.options`) |
-| `gui/sdl/` | app `dungeon-sdl` (`dungeon-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が `Dungeon.*` を取り込むなら `dungeon` にも依存する (パッケージは直接の依存のモジュールだけを取り込める。U3c) |
+| `gui/sdl/` | app `dungeon-sdl` (`dungeon-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が `Dungeon.*` を取り込むなら `dungeon` にも依存する (パッケージは直接の依存のモジュールだけを取り込める。U3c)。作った形 (U4c): `Main` は `DungeonGui.*` だけを取り込むので、依存は `dungeon-gui` だけ |
 
 - コア (`dungeon` の `src/` と `cui/`) は変えない。GUI が使うのは、`Dungeon.Game` (`newGame`・`play`・`Action` の構成子・`clearLog`・`logOf`・`getS` と `sX` などの欄・`status`・`packOf`・`floorOf`・`exploredOf`・`monstersOf`・`pickupsOf`・`mKind`・`mX`・`mY`・`mHp`・`mSleep`・`pickupItem`・`pickupX`・`pickupY`・`nthMonster`・`nthPickup`・`monsterIndexAt`・`pickupIndexAt`・`visibleAt`・`heroAtk`・`heroDef`・`monsterName`・`itemName`・`packLimit`)、`Dungeon.Map` (`widthOf`・`heightOf`・`tilesOf`・`tileAt`)、`Dungeon.Scenario` (`scenarioGame`・`isScenario`・`scenarioNames`) の公開の関数だけ。コアに `private` の関数はない。
 - 文字のモジュールは使わない: `Dungeon.View` (地図の文字・状態の行・終わりの文・持ち物の文) と、`Dungeon.View` を取り込む `Dungeon.Keys` (1 バイトのキーの読み)。`Dungeon.Scenario` は `Dungeon.Game` だけを取り込む地図のデータなので使う。
@@ -1028,6 +1029,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 - 引数 `[--seed N] [--floors N] [--no-monsters] [--scenario NAME]` (`DungeonGui.Args`。CUI と同じ名前・範囲・既定で、同じ名前が 2 度あれば後のもの)。ほかは `usage: dungeon-sdl [--seed N] [--floors N] [--no-monsters] [--scenario NAME]` と終了コード 2。
 - 窓は 960 × 540 (倍率 2)、題名 `Dungeon`。`Vulkan.MkOptions "dungeon" False`。`Game.Run.withEnvironment` を通し、`CIRKA_GAME_FRAMES` の誤りは終了コード 2、最後の絵が書けなければ 1。実行の誤りは `Game.Run.errorText` と終了コード 1。終わりに何も出さない (参照の絵に刻みの数は要らない)。
+- 作った形 (U4c): ゲームは画面なしの app と同じ `DungeonGui.Play.dungeon` の `Def` と `DungeonGui.Art.dungeonAtlas` で、`Game.Run.run` (`PerFrame`) に始めのシード (`startSeed`) を渡す。使い方の行・`CIRKA_GAME_FRAMES` の誤り・絵の集まりの誤り (終了コード 1)・実行の誤りは、チェスとシューティングの窓の app と同じく標準エラーに 1 行で出す。
 
 **画素の比較** (引数 `pixels`): 小さな場面 3 つを `Game.Test.gpuRender` で描き、`agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で、上下左右に 2 画素の帯がある。
 
@@ -1099,7 +1101,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 2. `dungeon-sdl` を `tests-win/gui/dungeon_sdl.exe` に作る (U4c が `build-win-tests.sh` の対の並びに `dungeon_sdl:apps/games-core/dungeon/gui/sdl` を足し、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `dungeon_sdl` を足す)。確かめること (§12.2.1 の U3c の形): 取り込む DLL は `KERNEL32.dll`・`SDL3.dll`・`vulkan-1.dll` の 3 つで、C ランタイムの DLL はない。`vulkan-1.dll` から取り込む関数は、どれも核の関数か `VULKAN_LOADER_KHR` の 10 個で、それ以外の名前と序数での取り込みは失敗にする (数は決めず、その行に出す)。`tests/cross_build.rs` の §9.3 の 3 つの静的な試験は `apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則に足すものはなく、ローグライクの app が見つかることだけを足す。
 3. 同じ `dungeon-gui` のコードを、Linux の画面なし (lavapipe) と Mac の実機で動かす。Windows の窓・入力は未確認と報告する。
 
-**Mac** (§10 の「Mac の無人の確認」、22 §11 の U4 の後の確認): U4c が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。
+**Mac** (§10 の「Mac の無人の確認」、22 §11 の U4 の後の確認): U4c が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。作った形 (U4c): `dungeon_sdl` を名指しすると、チェスと同じく `dungeon_reference` も後に動く (`dungeon_reference` だけを名指しすれば、それだけが動く)。名前の一覧にない `dungeon_play`・`dungeon_replay` は使い方の誤り (終了コード 2)。
 
 - `dungeon_sdl`: 窓の app を引数なし (シード 1・5 階・怪物あり) で `CIRKA_GAME_FRAMES=180`・`CIRKA_GAME_PNG` で動かす (上限 120 秒、終了コード 0 と PNG で合格)。
 - `dungeon_reference`: 画面なしの app の `reference PATH` (同じ既定) で CPU の参照の PNG を `results/` に写す。押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (比較は Mac の外で。窓の絵は的の画素の大きさ、参照は 480 × 270)。
