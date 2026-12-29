@@ -1,0 +1,21 @@
+-- A strict binding of a constructor stops the program when building it
+-- fails, also when nothing uses the binding (BUG-0339): `_b` is `(bad ::
+-- Nil) :: Nil`, and `bad` is a top-level value (a CAF) that fails. The
+-- head of a cons is a strict field, so building the outer cons builds the
+-- inner one, which evaluates `bad`: the program prints `1`, then stops
+-- with `too big` (exit code 1), and the last line is never printed. The
+-- inner cons holds a CAF in a strict field, so it is not a value: a
+-- simplifier that bound it lazily as one, and then dropped the unused
+-- bindings, would let the program go on. The interpreter and native code
+-- agree.
+module Main;
+
+fn check(n : Int) -> Int { if (n > 3) { panic "too big" } else { n } }
+
+fn bad() -> Int { check 5 }
+
+fn main() -> IO () do {
+  printInt 1;
+  let _b = (bad :: Nil) :: Nil;
+  printInt 9
+}

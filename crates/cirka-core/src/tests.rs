@@ -873,6 +873,31 @@ fn float_in_keeps_strict_constructors_of_unevaluated_globals() {
     assert!(m.contains("(let ((w"), "{m}");
 }
 
+/// `let! b = K (K2 bad)` evaluates `bad`, a CAF that may fail, even when
+/// nothing uses `b` (BUG-0339): `K2 bad` holds `bad` in a strict field, so
+/// it is not a value, and the simplifier's `let_strict` binds it strictly
+/// instead of lazily (a lazy binding nothing used would be dropped, and
+/// `bad` never evaluated). After the optimizations `main` still evaluates
+/// `bad`. `Box` has two constructors, so that no strict field of it is
+/// unpacked (which would take `bad` apart with a `case`).
+#[test]
+fn let_strict_keeps_constructors_of_unevaluated_globals_strict() {
+    let src = "(data Box () (B Int#) (E))
+         (data K2T () (K2 (! Box)))
+         (data KT () (K (! K2T)))
+         (extern arg () Int#)
+         (def bad Box
+           (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1))))
+         (def main Int# (let! (b KT (con K () (con K2 () bad))) 3))";
+    let mut p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("bad"), "{all}");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(

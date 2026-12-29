@@ -4381,7 +4381,9 @@ entry:
 /// strict field. Such a cell is a value, so every call passes `go`
 /// evaluated arguments: `go` forces neither, builds `C x acc` at once and
 /// makes no thunk (a thunk per element is a chain that forcing walks
-/// recursively, as deep as the list is long).
+/// recursively, as deep as the list is long). `main` binds the result of
+/// `go` strictly: a call in a lazy position (the argument of `total`)
+/// would be a thunk of its own.
 #[test]
 fn static_constructor_globals_are_values() {
     let src = "(data Box () (B Int#))
@@ -4398,7 +4400,8 @@ fn static_constructor_globals_are_values() {
                ((N) a)
                ((C x r) (case x (b Box) Int# ((B v) (total r (prim add a v))))))))
          (def main Int#
-           (total (go (con C () k (con N ())) (con C () k (con C () k (con N ())))) 0))";
+           (let! (l L (go (con C () k (con N ())) (con C () k (con C () k (con N ())))))
+             (total l 0)))";
     let core = cirka_core::parse_program(FileId(0), src).unwrap();
     assert!(cirka_core::lint::lint_program(&core).is_empty());
     let whnf = cirka_core::ww::whnf_params(&core);
@@ -4422,6 +4425,37 @@ fn static_constructor_globals_are_values() {
     assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
     let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
     assert_eq!((r.exit_code, r.leaked), (15, 0));
+}
+
+/// Static constants nested through strict fields (BUG-0339), as
+/// `statics::static_cons` makes them of a list literal: `s1` is a
+/// constructor of a literal, and `s2` and `s3` hold such globals and a
+/// constructor without fields in strict fields. Each is a static object:
+/// its init takes the globals of its strict fields without forcing them
+/// (they are evaluated), also after Perceus. `ones` holds itself in a
+/// strict field: building it would evaluate it, so it stays a CAF.
+#[test]
+fn nested_static_constants_are_static_objects() {
+    let src = "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def s1 Box (con B () 5))
+         (def s2 L (con C () s1 (con N ())))
+         (def s3 L (con C () s1 s2))
+         (def ones L (con C () s1 ones))
+         (def main Int# 0)";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let mut m = lower::lower_program(&core).unwrap();
+    let names = |m: &Module| {
+        let mut n: Vec<String> = m.static_globals().into_keys().collect();
+        n.sort();
+        n
+    };
+    assert_eq!(names(&m), ["s1", "s2", "s3"], "{}", print_module(&m));
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    assert_eq!(names(&m), ["s1", "s2", "s3"], "{}", print_module(&m));
 }
 
 // ---- BUG-0129: Core to MIR on long list literals ----
