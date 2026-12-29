@@ -19,12 +19,14 @@
 #   ci-shards: a,b | all | none
 #                            run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
-#                            cirkalang-rest, misc, apps, apps-gui-1, apps-gui-2
-#                            (scripts/ci-plan.py --list; apps-gui-1 and
-#                            apps-gui-2 are the tests apps_gui_1 and
-#                            apps_gui_2, the games' GUI projects by the table
-#                            GUI_SHARDS of tests/apps.rs, apps the other
-#                            tests of tests/apps.rs and selfhost);
+#                            cirkalang-rest, misc, apps, apps-gui-1, apps-gui-2,
+#                            apps-gui-3
+#                            (scripts/ci-plan.py --list; apps-gui-1, apps-gui-2
+#                            and apps-gui-3 are the tests apps_gui_1,
+#                            apps_gui_2 and apps_gui_3, the games' GUI
+#                            projects by the table GUI_SHARDS of
+#                            tests/apps.rs, apps the other tests of
+#                            tests/apps.rs and selfhost);
 #                            none runs no test job, no image, no lint (only
 #                            with ci-cross)
 #   ci-parallel: <1-6>       test jobs at once (default: 3 on a lane branch,
@@ -132,8 +134,8 @@
 #                            job summary lists them.
 #                            A shard of achc-run, achc-diff, cirkalang-run or
 #                            misc with 0 runs under valgrind fails. `apps`,
-#                            `apps-gui-1` and `apps-gui-2` are not run under ci-memcheck (their
-#                            harness always runs valgrind)
+#                            `apps-gui-1`, `apps-gui-2` and `apps-gui-3` are not run under
+#                            ci-memcheck (their harness always runs valgrind)
 #   ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
 #                            harness runs only the cases whose name contains
 #                            the text (tests/lib.rs, cirka-testkit). Not a
@@ -620,8 +622,8 @@ jobs:
           log="$RUNNER_TEMP/ci-logs/$SHARD.log"
           [ -f "$log" ] || exit 0
           # The configurations CI requires must not be skipped by the harness.
-          # `memcheck skipped`: the apps harness (the shards apps, apps-gui-1 and apps-gui-2) runs
-          # valgrind (tests/apps.rs).
+          # `memcheck skipped`: the apps harness (the shards apps, apps-gui-1,
+          # apps-gui-2 and apps-gui-3) runs valgrind (tests/apps.rs).
           forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3|memcheck skipped'
           # A memcheck run (ci-memcheck, FEAT-1047) needs valgrind and the C
           # compiler of the harness's self-test of the memcheck wrapper. The
