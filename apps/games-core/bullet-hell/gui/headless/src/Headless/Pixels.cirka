@@ -1,0 +1,294 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the bullet-hell shooter
+-- against the CPU's reference (22-games-2d.md §8 item 4, §12.2.2,
+-- FEAT-0342), drawn with the library's pictures and atlas, at the scale 1
+-- with bars of 2 pixels on each side: the crane with its hit dot, its
+-- needles, the bullets and an explosion that sticks out on the right; the
+-- enemies, with the small top mirrored, the drum tinted and a drum that
+-- sticks out on the right; and the field's backdrop that sticks out on
+-- every side, 64 overlapping grains, the panel's backdrop, `BULLETS` and
+-- the band that sticks out on both sides. For each: the comparison (every
+-- art pixel is opaque or transparent and every draw's colour has the
+-- alpha 255, so none is blended and the tolerance is 0 everywhere), the
+-- bar pixels that are not opaque black, a few pixels picked by hand, and
+-- the hash of the reference.
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import BulletHellGui.Art;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- The crane at (2, 2), its hit dot at (9, 9) (on the crane's middle),
+-- needles at (22, 2) and (28, 2), a grain at (22, 14), a diamond at
+-- (32, 12) and an explosion at (36, 4), whose 4 right columns are cut.
+fn craneAndBullets() -> Sc.Scene {
+  let crane = [Sc.draw cranePicture 2 2, Sc.draw dotPicture 9 9];
+  let needles = [Sc.draw needlePicture 22 2, Sc.draw needlePicture 28 2];
+  let bullets = [Sc.draw grainPicture 22 14, Sc.draw diamondPicture 32 12];
+  Sc.MkScene (concat [crane, needles, bullets, [Sc.draw burstPicture 36 4]])
+}
+
+-- The small top at (2, 2) and mirrored at (2, 20), the large top at
+-- (20, 2), the drum tinted (255, 200, 200) at (46, 2) and white at
+-- (80, 2), whose 16 right columns are cut, and a star at (20, 30).
+fn enemies() -> Sc.Scene {
+  let tops = [Sc.draw smallTopPicture 2 2, Sc.flipped Sc.FlipX (Sc.draw smallTopPicture 2 20)];
+  let pink = Sc.tinted (I.rgba 255 200 200 255) (Sc.draw drumPicture 46 2);
+  let drums = [pink, Sc.draw drumPicture 80 2, Sc.draw starPicture 20 30];
+  Sc.MkScene (append tops (Sc.draw bigTopPicture 20 2 :: drums))
+}
+
+-- Grain `i` (0 to 63) of the 8 x 8 at `(4 + 5c, 4 + 5r)`, row by row
+-- from the left: each overlaps the one before it by a pixel.
+fn grainAt(i : Int) -> Sc.Draw { Sc.draw grainPicture (4 + 5 * (i % 8)) (4 + 5 * (i / 8)) }
+
+-- The field at (-40, -100) (cut on every side), the 64 grains, the panel
+-- at (88, -10), `BULLETS` at (90, 20) (cut on the right) and the band at
+-- (-20, 44) (cut on both sides).
+fn panelAndGrains() -> Sc.Scene {
+  let field = Sc.draw fieldPicture (0 - 40) (0 - 100);
+  let said = Sc.draw panelPicture 88 (0 - 10) :: Font.text glyphFirst 90 20 "BULLETS";
+  let band = Sc.draw bandPicture (0 - 20) 44;
+  Sc.MkScene (field :: concat [map grainAt (range 0 63), said, [band]])
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Check { MkCheck String Sc.Viewport Sc.Scene (List Probe); }
+
+fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
+  match c {
+    MkCheck label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let looked = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: looked) [hashLine (T.render a v sc)]
+    };
+  }
+}
+
+-- The probes, worked out by hand from the rows and the palettes of
+-- 22-games-2d.md §12.2.2: in each window the picture is centred with bars
+-- of 2 pixels, so the window pixel of the logical pixel `(lx, ly)` is
+-- `(lx + 2, ly + 2)`.
+--
+-- The crane and the bullets, 48 x 24 in 52 x 28: the crane's row 0 is
+-- clear in column 0 (at (4, 4), black: there is no backdrop) and its red
+-- crown in column 7 (at (11, 4)); its row 5 starts with a wing (at
+-- (4, 9)). The hit dot at (9, 9) is drawn after the crane: its middle
+-- (row 1, column 1) is white (at (12, 12)), its row 0 has the red ring in
+-- column 1 (at (12, 11)) and is clear in column 0, where the crane's fold
+-- of its row 7, column 7, shows (at (11, 11)), so the dot is above the
+-- crane and transparent around its ring. The needle at (22, 2) has its
+-- white core in column 1 of its row 2 (at (25, 6)) and its pale edge in
+-- column 0 (at (24, 6)); the grain at (22, 14) has its ring in column 1 of
+-- its row 0 (at (25, 16)) and its middle in column 2 of its row 2 (at
+-- (26, 18)); the diamond at (32, 12) has its edge in column 0 of its row 3
+-- (at (34, 17)) and its middle in column 3 (at (37, 17)). The explosion at
+-- (36, 4) has its flash in the middle (row 7, column 7, at (45, 13)) and a
+-- flame in column 11 (logical x = 47, the last of the picture, at
+-- (49, 13)); its columns 12 to 15 are cut, so the bar after it (at
+-- (50, 13)) is black.
+--
+-- The enemies, 96 x 36 in 100 x 40: the small top's row 2 is a blade
+-- (`s`) in column 5, at the logical (7, 4) (at (9, 6)), and the top (`t`)
+-- in column 10; the mirrored top at (2, 20) shows its column 10 there, at
+-- the logical (7, 22) (at (9, 24)); its row 7, column 7 is the axle (at
+-- (11, 11)). The large top at (20, 2) has its dark rim in column 10 of its
+-- row 0 (at (32, 4)), a stripe in column 12 of its row 3 (at (34, 7)) and
+-- its axle in column 11 of its row 11 (at (33, 15)). The drum tinted
+-- (255, 200, 200) at (46, 2) has its skin in column 12 of its row 3 (at
+-- (60, 7)): `round(c t / 255)` of (235, 215, 170) is (235, 169, 133); its
+-- middle in column 15 of its row 15 (at (63, 19)) and a stud in column 12
+-- of its row 1 (at (60, 5)) are tinted the same way. The white drum at
+-- (80, 2) has its skin at (94, 7); its column 15 is the last on the
+-- picture (the logical x = 95, its row 14 the middle, at (97, 18)) and the
+-- bar after it (at (98, 18)) is black. The star is at (22, 32).
+--
+-- The panel and the grains, 120 x 64 in 124 x 68: the field covers the
+-- picture (the logical (0, 0), at (2, 2)). The grains overlap by a pixel:
+-- at the logical (9, 6) the second grain's ring is drawn over the first's
+-- (at (11, 8)); at the logical (9, 9) four grains meet with their clear
+-- corners, so the field shows (at (11, 11)); the second grain's middle is
+-- at the logical (11, 8) (at (13, 10)). The panel at (88, -10) has its
+-- brass edge in its column 0 (at (90, 12)) and its inside further right
+-- (at (102, 7)). The `B` of `BULLETS` (x = 90 to 97, y = 20) has ink in
+-- column 1 of its row 0 (at (93, 22)) and none in column 0 of its row 3,
+-- where the panel shows (at (92, 25)). The band at (-20, 44) has its
+-- brass edge in its row 0 (y = 44), over the last row of the grains of
+-- row 7 (at (12, 46)), and its inside at (52, 52). The bars on the right
+-- (at (123, 30)) and at the bottom (at (60, 67)) are black.
+fn checks() -> List Check {
+  let craneView = Sc.viewport (Sc.resolution 48 24) 52 28;
+  let enemyView = Sc.viewport (Sc.resolution 96 36) 100 40;
+  let panelView = Sc.viewport (Sc.resolution 120 64) 124 68;
+  let crane = MkCheck "the crane and the bullets, 52x28" craneView craneAndBullets craneProbes;
+  let foes = MkCheck "the enemies, 100x40" enemyView enemies enemyProbes;
+  [crane, foes, MkCheck "the panel and the grains, 124x68" panelView panelAndGrains panelProbes]
+}
+
+fn craneProbes() -> List Probe {
+  [
+    MkProbe "the crane's clear corner" 4 4,
+    MkProbe "the crane's crown" 11 4,
+    MkProbe "the crane's wing" 4 9,
+    MkProbe "the hit dot's middle" 12 12,
+    MkProbe "the hit dot's ring" 12 11,
+    MkProbe "the dot's clear corner, the crane" 11 11,
+    MkProbe "the needle's core" 25 6,
+    MkProbe "the needle's edge" 24 6,
+    MkProbe "the grain's ring" 25 16,
+    MkProbe "the grain's middle" 26 18,
+    MkProbe "the diamond's edge" 34 17,
+    MkProbe "the diamond's middle" 37 17,
+    MkProbe "the explosion's middle" 45 13,
+    MkProbe "the explosion's last column" 49 13,
+    MkProbe "right bar, past the explosion" 50 13,
+    MkProbe "left bar" 0 14
+  ]
+}
+
+fn enemyProbes() -> List Probe {
+  [
+    MkProbe "the small top's blade" 9 6,
+    MkProbe "the mirrored top, no blade" 9 24,
+    MkProbe "the small top's axle" 11 11,
+    MkProbe "the large top's rim" 32 4,
+    MkProbe "the large top's stripe" 34 7,
+    MkProbe "the large top's axle" 33 15,
+    MkProbe "the tinted drum's skin" 60 7,
+    MkProbe "the tinted drum's middle" 63 19,
+    MkProbe "the tinted drum's stud" 60 5,
+    MkProbe "the white drum's skin" 94 7,
+    MkProbe "the white drum's last column" 97 18,
+    MkProbe "right bar, past the drum" 98 18,
+    MkProbe "the star" 22 32
+  ]
+}
+
+fn panelProbes() -> List Probe {
+  [
+    MkProbe "the field" 2 2,
+    MkProbe "two grains' boundary" 11 8,
+    MkProbe "four grains' corners, the field" 11 11,
+    MkProbe "a grain's middle" 13 10,
+    MkProbe "the panel's edge" 90 12,
+    MkProbe "the panel's inside" 102 7,
+    MkProbe "the B, white ink" 93 22,
+    MkProbe "the B's empty column, the panel" 92 25,
+    MkProbe "the band's edge over a grain" 12 46,
+    MkProbe "the band's inside" 52 52,
+    MkProbe "right bar" 123 30,
+    MkProbe "bottom bar" 60 67
+  ]
+}
+
+-- ---- the GPU ----
+
+fn checksOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Check
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCheck _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- checksOn g pa a rest;
+        pure (append (checkLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "bullet-hell-pixels" 124 68;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "bullet-hell-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match bulletHellAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      checksOn g pa a checks
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "bullet-hell-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}

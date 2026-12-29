@@ -71,8 +71,8 @@ const GUI_SHARD_COUNT: usize = 2;
 /// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
 /// U3c), the roguelike's library (FEAT-0341's U4a) and its `gui/headless`
 /// (U4b; its `gui/sdl` comes with U4c), and the bullet-hell shooter's library
-/// (FEAT-0342's U5b).
-const REQUIRED_GUI: [&str; 12] = [
+/// and its `gui/headless` (FEAT-0342's U5b; its `gui/sdl` comes with U5c).
+const REQUIRED_GUI: [&str; 13] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -85,6 +85,7 @@ const REQUIRED_GUI: [&str; 12] = [
     "apps/games-core/dungeon/gui",
     "apps/games-core/dungeon/gui/headless",
     "apps/games-core/bullet-hell/gui",
+    "apps/games-core/bullet-hell/gui/headless",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];
@@ -2037,6 +2038,7 @@ fn apps_harness_units() {
         "apps/games-core/chess/gui/sdl",
         "apps/games-core/dungeon/gui",
         "apps/games-core/bullet-hell/gui",
+        "apps/games-core/bullet-hell/gui/headless",
     ] {
         assert!(is_game_gui(gui), "{gui}");
     }
@@ -2152,6 +2154,7 @@ fn apps_harness_units() {
         ("apps/games-core/solitaire/gui/sdl", 2),
         ("apps/games-core/dungeon/gui", 1),
         ("apps/games-core/bullet-hell/gui", 2),
+        ("apps/games-core/bullet-hell/gui/headless", 2),
     ] {
         let game = game_of(label).unwrap();
         assert_eq!(gui_shard_of(game), Some(shard), "{label}");
