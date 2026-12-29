@@ -1,0 +1,42 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- A fold with a known lambda that builds a list runs in constant stack
+-- (BUG-0339): `revOnto` is the `revOnto` of `Vulkan.Image`, which
+-- specializes `foldl` for `\r, x => x :: r` (FEAT-0061), and `stored` has
+-- the shape of its `storedBack`: the inner call is the argument of the
+-- outer one, and the lists in front hold literals (made static objects,
+-- BUG-0048). The fold runs over a million elements. A thunk per element
+-- would be a chain that forcing the result walks recursively, a stack
+-- frame per element: the smallest frame of a call that is not a tail call
+-- on x86-64 is 16 bytes, so a million of them need over 15 MiB, more than
+-- the stack of 4 MiB. The expected lines, by hand: `ys` is `120 :: 1 ::
+-- Nil` (2), the header `1`, `le16 1000000` = 64, 66 (3) and the million
+-- elements, 1000005 in all; its sum is 121 + 131 + 1000000 * 1000001 / 2
+-- = 500000500252 (1000000 = 3906 * 256 + 64, and 3906 = 15 * 256 + 66).
+-- Native code only: the interpreter runs with its own stack of 1 GiB,
+-- whatever `CIRKA_STACK_SIZE` says, so it would not test the stack.
+module Main;
+
+-- The elements of `xs` reversed in front of `acc`.
+fn revOnto(acc : List Int, xs : List Int) -> List Int { foldl (\r, x => x :: r) acc xs }
+
+-- `n` in two bytes, the low one first.
+fn le16(n : Int) -> List Int { primAndInt n 255 :: primAndInt (primShrInt n 8) 255 :: Nil }
+
+-- A header for the `n` elements of `xs`, then `xs`, backwards in front of
+-- `acc`.
+fn stored(acc : List Int, n : Int, xs : List Int) -> List Int {
+  revOnto (revOnto acc (1 :: le16 n)) xs
+}
+
+-- 1, 2, ..., n in front of `acc`.
+fn upTo(n : Int, acc : List Int) -> List Int {
+  if (n <= 0) { acc } else { upTo (n - 1) (n :: acc) }
+}
+
+fn main() -> IO () do {
+  let xs = upTo 1000000 Nil;
+  let ys = stored (120 :: 1 :: Nil) 1000000 xs;
+  printInt (length ys);
+  printInt (sum ys)
+}

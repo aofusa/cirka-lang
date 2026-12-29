@@ -841,6 +841,38 @@ fn strictify_does_not_move_evaluation_before_a_catch() {
     assert!(m.contains("(let! (x"), "{m}");
 }
 
+/// A strict binding of a constructor of atoms is a value only when its
+/// strict fields are (BUG-0339): a global that is not a function may be a
+/// CAF that fails, which building the constructor evaluates, so float-in
+/// keeps its `let!`. A global bound to a constructor of literals (a static
+/// object, BUG-0048) is a value, and the binding still becomes lazy.
+#[test]
+fn float_in_keeps_strict_constructors_of_unevaluated_globals() {
+    let src = |field: &str| {
+        format!(
+            "(data Box () (B Int#))
+             (data W () (W (! Box)))
+             (extern arg () Int#)
+             (def bad Box
+               (case (extern arg) (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1))))
+             (def good Box (con B () 5))
+             (def f Int# (let! (w W (con W () {field})) 3))
+             (def main Int# 0)"
+        )
+    };
+    let floated = |field: &str| {
+        let mut p = parse_program(FileId(0), &src(field)).unwrap();
+        let mut next = p.max_id() + 1;
+        strict::float_in(&mut p, &mut next);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        print::print_expr(&p.bind("f").unwrap().expr)
+    };
+    let m = floated("bad");
+    assert!(m.contains("(let! (w"), "{m}");
+    let m = floated("good");
+    assert!(m.contains("(let ((w"), "{m}");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(

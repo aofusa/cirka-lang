@@ -10,11 +10,18 @@
 //! IRHASH <repo-relative path>[#variant] <bytes> <fnv-1a 64>
 //! IRHASH-SKIP <label> <reason>
 //! IRHASH-TOTAL <programs> <skipped> <hash of all the lines above>
+//! IRTHUNKS <repo-relative path>[#variant] <thunk functions>
 //! ```
 //!
 //! The output starts with a newline: with `--nocapture` libtest has already
 //! printed `test ir_hashes ... ` on the line, and `grep -a -o 'IRHASH.*'`
 //! finds every line either way.
+//!
+//! The `IRTHUNKS` lines (BUG-0339) follow the total, one per variant with
+//! IR, sorted by label: the number of thunk functions the IR defines (the
+//! bodies `…$thk<n>` that Core to MIR lifts, not the C stubs `…$thk<n>$thk`
+//! that code generation adds for them). They are not part of the total, so
+//! the `IRHASH` lines and the total stay those of the logs before them.
 //!
 //! The test is `#[ignore]` (it is a measuring tool, not a check). CI runs it
 //! with `ci-shards: misc` and `ci-filter: --release -- --ignored
@@ -342,6 +349,27 @@ fn compile_all(c: &Case, root: &str, reverse: bool) -> Irs {
         .collect()
 }
 
+/// The number of thunk functions that the LLVM IR `ir` defines: the
+/// functions whose name ends in `$thk` and a number (`Lowerer::thunk` of
+/// Core to MIR names them `<function>$thk<n>`). The C stub of a thunk,
+/// `<thunk>$thk`, is not counted, nor is a declaration.
+fn thunk_functions(ir: &str) -> usize {
+    ir.lines()
+        .filter(|l| l.starts_with("define "))
+        .filter_map(|l| {
+            let name = &l[l.find('@')? + 1..];
+            let name = &name[..name.find('(')?];
+            Some(name.trim_matches('"').to_string())
+        })
+        .filter(|name| {
+            name.rfind("$thk").is_some_and(|i| {
+                let n = &name[i + "$thk".len()..];
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        .count()
+}
+
 /// A line cut at 160 characters.
 fn clip(s: Option<&str>) -> String {
     match s {
@@ -532,10 +560,25 @@ fn ir_hashes() {
         all.push('\n');
         all
     });
+    // The thunk counts, after the total (not part of it).
+    let mut counts: Vec<(String, usize)> = firsts
+        .values()
+        .flatten()
+        .filter_map(|(label, ir)| {
+            ir.as_ref()
+                .ok()
+                .map(|ir| (label.clone(), thunk_functions(ir)))
+        })
+        .collect();
+    counts.sort();
+    let thunks: String = counts
+        .iter()
+        .map(|(label, n)| format!("\nIRTHUNKS {label} {n}"))
+        .collect();
     // One write, after a newline: the lines are read from a log, where the
     // first one would follow libtest's `test ir_hashes ... `.
     println!(
-        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}",
+        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}",
         fnv64(all.as_bytes())
     );
     let mut problems = problems.into_inner().unwrap();
@@ -664,6 +707,25 @@ mod tests {
 
     fn labels(c: &Case) -> Vec<String> {
         variants(c).unwrap().into_iter().map(|v| v.label).collect()
+    }
+
+    /// Thunk bodies count; their C stubs, other functions and declarations
+    /// do not.
+    #[test]
+    fn thunk_functions_are_the_lifted_bodies() {
+        let ir = "declare ptr @cirka_force(ptr)\n\
+                  define internal tailcc ptr @\"_C16Prelude.foldl$f2\"(ptr %v0.in, ptr %v1.in) #0 {\n\
+                  }\n\
+                  define internal tailcc ptr @\"_C21Prelude.foldl$f2$thk1\"(ptr %v0, ptr %v1) #0 {\n\
+                  }\n\
+                  define internal ptr @\"_C21Prelude.foldl$f2$thk1$thk\"(ptr %t) #0 {\n\
+                  }\n\
+                  define internal tailcc ptr @\"_C24Main.main$init$lam2$thk37\"(ptr %v0) #0 {\n\
+                  }\n\
+                  define internal tailcc ptr @\"_C9Main.f$thkx\"() #0 {\n\
+                  }\n";
+        assert_eq!(thunk_functions(ir), 2);
+        assert_eq!(thunk_functions(""), 0);
     }
 
     #[test]

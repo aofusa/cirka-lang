@@ -1,0 +1,27 @@
+-- The fields of a constructor are evaluated when it is built, also when
+-- it is the argument of a specialized copy (FEAT-0061) that never uses it
+-- (BUG-0339): `f` is a known lambda, so the calls get a copy of `steps`,
+-- and `unused` is only passed on unchanged, so the copy's worker does not
+-- receive it (absent arguments). `bad` is a top-level value (a CAF) that
+-- fails; building `bad :: Nil` evaluates it, so the second call stops the
+-- program with `too big` (exit code 1) after the first line, `6` (0 + 2 +
+-- 2 + 2), and the third line is never printed. A constructor whose strict
+-- field waits for `bad` as a thunk would never be forced here, and the
+-- program would go on. The interpreter and native code agree.
+module Main;
+
+fn check(n : Int) -> Int { if (n > 3) { panic "too big" } else { n } }
+
+fn good() -> Int { check 1 }
+
+fn bad() -> Int { check 5 }
+
+fn steps(f : Int -> Int, unused : List Int, n : Int, acc : Int) -> Int {
+  if (n <= 0) { acc } else { steps f unused (n - 1) (f acc) }
+}
+
+fn main() -> IO () do {
+  printInt (steps (\x => x + 2) (good :: Nil) 3 0);
+  printInt (steps (\x => x + 2) (bad :: Nil) 3 0);
+  printInt 9
+}

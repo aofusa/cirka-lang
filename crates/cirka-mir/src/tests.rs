@@ -4372,6 +4372,58 @@ entry:
     assert!(ok.is_empty(), "{ok}");
 }
 
+// ---- BUG-0339: constant constructors in strict fields ----
+
+/// The Core of a fold like the copy `foldl$f2` of `Vulkan.Image.revOnto`
+/// (`\r, x => x :: r`, FEAT-0061) after `statics::static_cons`
+/// (BUG-0048): `k` is a global bound to a constructor of literals (a
+/// static object, a value), and `main` passes `go` cells holding it in a
+/// strict field. Such a cell is a value, so every call passes `go`
+/// evaluated arguments: `go` forces neither, builds `C x acc` at once and
+/// makes no thunk (a thunk per element is a chain that forcing walks
+/// recursively, as deep as the list is long).
+#[test]
+fn static_constructor_globals_are_values() {
+    let src = "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def k Box (con B () 5))
+         (def go (-> L L L)
+           (lam ((acc L) (xs L))
+             (case xs (s L) L
+               ((N) acc)
+               ((C x r) (go (con C () x acc) r)))))
+         (def total (-> L Int# Int#)
+           (lam ((l L) (a Int#))
+             (case l (s L) Int#
+               ((N) a)
+               ((C x r) (case x (b Box) Int# ((B v) (total r (prim add a v))))))))
+         (def main Int#
+           (total (go (con C () k (con N ())) (con C () k (con C () k (con N ())))) 0))";
+    let core = cirka_core::parse_program(FileId(0), src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let whnf = cirka_core::ww::whnf_params(&core);
+    assert_eq!(whnf.get("go"), Some(&vec![true, true]), "{whnf:?}");
+    let mut m = lower::lower_program(&core).unwrap();
+    let thunks: Vec<&str> = m
+        .funcs
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|n| n.contains("$thk"))
+        .collect();
+    assert!(
+        thunks.is_empty(),
+        "thunks: {thunks:?}\n{}",
+        print_module(&m)
+    );
+    let go = crate::print::print_function(&m, m.func("go").unwrap());
+    assert!(!go.contains("force "), "{go}");
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (15, 0));
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as
