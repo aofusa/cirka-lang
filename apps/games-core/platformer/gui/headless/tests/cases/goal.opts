@@ -1,0 +1,6 @@
+# 114 frames. The end line is the replay case goal-twin's; the audio hash
+# (the jump, the tune of a level cleared and the tune of a level started)
+# comes from a Python model, not from a run. Estimated (not measured): 0.8 s
+# in the debug run and 105 s under valgrind.
+requires: vulkan
+timeout: 120

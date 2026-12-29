@@ -1,0 +1,13 @@
+# The replay case play's game (22-games-2d.md §12.2.3) in frames. Frame F
+# runs step F - 1 with what is held at its end, and a frame has one event.
+# Right is pressed in frame 1 and held to the end (step 0 holds right).
+# Then twenty times, from k = 0 to 19, a round of 30 frames: frame
+# 30k + 2 waits (step 30k + 1 holds right), space is pressed in frame
+# 30k + 3 and held for 27 more frames (steps 30k + 2 to 30k + 29 hold right
+# and jump, 28 steps), and released in frame 30k + 31 (step 30k + 30 holds
+# right). The close is frame 602, whose step 601 holds right. The steps:
+# R 2, RJ 28, twenty times, then R 2: 602 steps, the input of the replay
+# case play-twin (the case play's 600 steps and two more).
+key right
+repeat 20 wait 1; key space; wait 27; keyup space
+close

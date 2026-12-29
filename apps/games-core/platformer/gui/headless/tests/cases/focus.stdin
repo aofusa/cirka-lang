@@ -1,0 +1,20 @@
+# The focus (22-games-2d.md §12.2.3): right in frame 1 (step 0), space in
+# frame 2 (the jump of step 1) and both held to frame 5 (steps 1 to 4);
+# the focus lost in frame 6 lets both go (step 5); the release of right in
+# frame 7 and the repeated right in frame 8 change nothing (steps 6 and
+# 7); the focus comes back in frame 9 (step 8); right in frame 10 (step 9)
+# and released in frame 11; the close is frame 42 (step 41). The steps'
+# input is the replay case focus-twin's: R, RJ 4, - 4, R, - 32.
+level 0
+calm
+key right
+key space
+wait 3
+unfocus
+keyup right
+keyrepeat right
+focus
+key right
+keyup right
+wait 30
+close

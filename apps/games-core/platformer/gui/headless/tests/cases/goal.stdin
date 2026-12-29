@@ -1,0 +1,13 @@
+# The goal (22-games-2d.md §12.2.3): at the right end of level 0, space
+# held from frame 1 to frame 111 (steps 0 to 110) jumps in step 0 and
+# reaches the lantern stone in step 3 (the tune of a level cleared at the
+# sample 2400 + 800 x 3); level 1 starts in step 93 (its tune), where the
+# held jump does not jump again; the close is frame 113. The steps' input
+# is the replay case goal-twin's: J 111, - 2.
+level 0
+calm
+at 128000 45568
+key space
+wait 110
+keyup space
+close

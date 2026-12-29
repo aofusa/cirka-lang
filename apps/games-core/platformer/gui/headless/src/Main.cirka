@@ -1,0 +1,170 @@
+module Main;
+
+-- The side-scrolling platformer on the headless backend (22-games-2d.md
+-- §12.2.3, FEAT-0343): the script on standard input (`Headless.Script`)
+-- plays the game in a 320 x 240 window (the scale 1, the corner at
+-- (0, 0)), with the validation layer on, paced by `Game.Run.runFixedWith`
+-- at 60 steps a second. The headless clock also runs 60 frames a second,
+-- so frame `F >= 1` runs step `F - 1` and frame 0 none. The sound plays
+-- into a sink (`Gui.Headless.Sink`) of at most 1048576 samples. It prints
+-- `frame F: step S: <note>` for each note of a frame's step (every note
+-- has a line, as in the replay app), `pacing: frame F ran N steps` for a
+-- frame whose steps are not those (never expected), then the replay app's
+-- end line (the same hash) and `summary: frames F, audio N samples, audio
+-- hash A` (the samples that the sink kept, as the synth's integers, and
+-- their `Game.Synth.hashSamples`). With the argument `pixels`, it compares
+-- the GPU's pictures of small scenes with the CPU's reference instead
+-- (`Headless.Pixels`). With `reference PATH [LEVEL [STEPS]]` it writes the
+-- CPU's reference picture as a PNG, without the GPU
+-- (`Headless.Reference`). The environment variables CIRKA_GAME_FRAMES and
+-- CIRKA_GAME_PNG apply to the script's run as `Game.Run.withEnvironment`
+-- says (a bad CIRKA_GAME_FRAMES ends with exit code 2).
+import Game.Run as R;
+import Game.Shaders as Shaders;
+import Game.Step as Sp;
+import Game.Synth as Sy;
+import Gui as G;
+import Gui.Headless as H;
+import Headless.Pixels as Pixels;
+import Headless.Reference as Reference;
+import Headless.Script;
+import Platformer.Digest (endLine, noteText);
+import Platformer.World (worldSteps);
+import PlatformerGui.Art;
+import PlatformerGui.Play;
+import PlatformerGui.Sound;
+import Std.Env (args);
+import Std.IO (getLine);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- What the frames showed: the number of frames and the lines (the latest
+-- first).
+data Tally { MkTally Int (List String); }
+
+-- The steps a frame runs at 60 steps a second on the headless clock.
+fn expectedSteps(n : Int) -> Int { if (n == 0) { 0 } else { 1 } }
+
+fn pacingLine(n : Int, ran : Int) -> String {
+  "pacing: frame " ++ showInt n ++ " ran " ++ showInt ran ++ " steps"
+}
+
+-- The lines of the notes of the last step of the frame `n`, before `ls`.
+fn noteLines(n : Int, p : Play, ls : List String) -> List String {
+  let s = worldSteps (playWorld p) - 1;
+  let lead = "frame " ++ showInt n ++ ": step " ++ showInt s ++ ": ";
+  foldl (\acc, nt => (lead ++ noteText nt) :: acc) ls (playNotes p)
+}
+
+fn note(t : Tally, pd : R.Paced Play) -> Tally {
+  match pd {
+    R.MkPaced _ Nothing _ => t;
+    R.MkPaced _ (Just fr) a => match t {
+      MkTally n ls => {
+        let ran = Sp.advanceSteps a;
+        let paced = if (ran == expectedSteps n) { ls } else { pacingLine n ran :: ls };
+        let said = if (ran > 0) { noteLines n (R.framedState fr) paced } else { paced };
+        MkTally (n + 1) said
+      };
+    };
+  }
+}
+
+fn floorOf(y : Float) -> Int {
+  let t = truncate y;
+  if (toFloat t >. y) { t - 1 } else { t }
+}
+
+-- A sample of the sink back as the synth's integer (exact: `s / 32768`).
+fn sampleOf(x : Float) -> Int { floorOf ((x *. 32768.0) +. 0.5) }
+
+fn audioText(xs : List Int) -> String {
+  "audio " ++ showInt (length xs) ++ " samples, audio hash " ++ showInt (Sy.hashSamples xs)
+}
+
+-- The lines, the end line and the summary; the exit code.
+fn report(sink : H.Sink, r : Result G.GuiError (Play, Tally)) -> IO Int {
+  match r {
+    Err e => do {
+      putStrLn (R.errorText e);
+      pure 1
+    };
+    Ok (p, MkTally frames ls) => do {
+      mapM_ putStrLn (reverse ls);
+      putStrLn (endLine (playWorld p));
+      xs <- H.sinkSamples sink;
+      putStrLn ("summary: frames " ++ showInt frames ++ ", " ++ audioText (map sampleOf xs));
+      pure 0
+    };
+  }
+}
+
+fn playScript(erased env : Cap Environment, sc : Script) -> IO Int do {
+  sink <- H.newSink (H.withSinkLimit 1048576 H.settings);
+  let b = H.sinkBackend (scriptCues sc) sink;
+  let wo = G.windowOptions "Platformer" 320 240;
+  let o = Vk.options "platformer-headless";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  e <- R.withEnvironment env su;
+  match e {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok su2 => opened su2 sc sink;
+  }
+}
+
+-- The script played in the window of the setup: the exit code. The game
+-- does not use the seed.
+fn opened(su : R.Setup, sc : Script, sink : H.Sink) -> IO Int {
+  match platformerAtlas {
+    Err m => do {
+      putStrLn m;
+      pure 1
+    };
+    Ok a => {
+      let d = platformer (scriptStart sc);
+      R.runFixedWith su a d stepConfig bank 0 (MkTally 0 Nil) note >>= report sink
+    };
+  }
+}
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+fn scripted(erased env : Cap Environment) -> IO Int do {
+  ls <- readLines Nil;
+  match readScript ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok sc => playScript env sc;
+  }
+}
+
+fn chosen(erased env : Cap Environment, xs : List String) -> IO Int {
+  match xs {
+    Nil => scripted env;
+    x :: rest => if (x == "reference") {
+      Reference.reference rest
+    } else if (x == "pixels" && length rest == 0) {
+      Pixels.comparePixels
+    } else {
+      scripted env
+    };
+  }
+}
+
+fn main(env : Cap Environment) -> IO () do {
+  xs <- args;
+  code <- chosen env xs;
+  if (code == 0) { pure () } else { exitWith code }
+}

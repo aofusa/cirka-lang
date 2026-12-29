@@ -1,0 +1,7 @@
+# The three scenes (pixels x draws about 48 000, 30 000 and 195 000). The
+# colours of the probes and the hashes come from a Python model of the rules
+# of 22-games-2d.md §8 and §12.2.3 (the rows of the design, which
+# PlatformerGui.Art copies), not from a run. Estimated (not measured): 0.5 s
+# in the debug run and 82 s under valgrind, most of it the GPU's start-up.
+requires: vulkan
+timeout: 120

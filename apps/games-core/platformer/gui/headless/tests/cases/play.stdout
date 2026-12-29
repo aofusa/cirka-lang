@@ -1,0 +1,31 @@
+frame 3: step 2: jump
+frame 45: step 44: land
+frame 63: step 62: jump
+frame 95: step 94: seed at 10,9
+frame 103: step 102: stomp moss for 100
+frame 117: step 116: seed at 13,9
+frame 130: step 129: land
+frame 153: step 152: jump
+frame 195: step 194: land
+frame 213: step 212: jump
+frame 220: step 219: bonk
+frame 236: step 235: land
+frame 243: step 242: jump
+frame 250: step 249: bonk
+frame 275: step 274: died (fall), lives 2
+frame 335: step 334: level 1 start
+frame 363: step 362: jump
+frame 405: step 404: land
+frame 423: step 422: jump
+frame 427: step 426: seed at 10,9
+frame 455: step 454: seed at 13,9
+frame 465: step 464: land
+frame 483: step 482: jump
+frame 525: step 524: land
+frame 543: step 542: jump
+frame 550: step 549: bonk
+frame 566: step 565: land
+frame 573: step 572: jump
+frame 580: step 579: bonk
+end: steps 602, level 1, score 140, lives 2, phase playing, hash 1930584534
+summary: frames 603, audio 481600 samples, audio hash 98825299

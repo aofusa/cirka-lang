@@ -1,0 +1,7 @@
+# A short long run (22-games-2d.md §12.2.3): level 1 with its enemies,
+# right held from frame 1 on, and 24 times space pressed, held for 3
+# frames and released (frames 2 to 97); the close is frame 98: 99 frames
+# and 98 steps.
+key right
+repeat 24 key space; wait 2; keyup space
+close
