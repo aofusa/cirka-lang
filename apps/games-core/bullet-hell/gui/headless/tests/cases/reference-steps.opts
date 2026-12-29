@@ -1,4 +1,4 @@
 # 300 steps of wave 4 (the drum) with nothing pressed, then the CPU renders
-# 256 x 320 pixels. Estimated (not measured): 0.6 s in the debug run and 16
-# s under valgrind.
+# 256 x 320 pixels. Measured: 0.7 s in the debug run and 12.9 s under valgrind
+# (CI run 52449117851, the `[apps-time]` lines).
 timeout: 120

@@ -1,5 +1,5 @@
 # 42 frames, 17 of them with 1024 bullets. The end line comes from a Python
-# model of the core, not from a run. Estimated (not measured): 1 s in the
-# debug run and 126 s under valgrind (a heavy frame about 0.5 s).
+# model of the core, not from a run. Measured: 0.9 s in the debug run and 97.1
+# s under valgrind (CI run 52449117851, the `[apps-time]` lines).
 requires: vulkan
 timeout: 120

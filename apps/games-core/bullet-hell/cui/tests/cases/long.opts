@@ -1,3 +1,4 @@
 # The longest replay: 10000 steps with `ghost` (22-games-2d.md section 12.2.2).
-# Estimated (not measured): 0.3 s debug, 15 s under valgrind.
+# Measured: 0.2 s debug, 9.1 s under valgrind (CI run 52449117851, the
+# `[apps-time]` lines).
 timeout: 120

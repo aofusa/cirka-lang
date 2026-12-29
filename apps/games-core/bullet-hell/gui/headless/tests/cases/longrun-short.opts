@@ -1,5 +1,6 @@
 # 98 frames: the input of longrun with 24 presses, under valgrind too. The
-# lines and the hashes come from a Python model, not from a run. Estimated
-# (not measured): 1 s in the debug run and 135 s under valgrind.
+# lines and the hashes come from a Python model, not from a run. Measured: 1.0
+# s in the debug run and 99.5 s under valgrind (CI run 52449117851, the
+# `[apps-time]` lines).
 requires: vulkan
 timeout: 120

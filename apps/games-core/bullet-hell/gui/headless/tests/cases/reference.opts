@@ -1,3 +1,4 @@
-# The CPU renders 256 x 320 pixels, no GPU is used. Estimated (not
-# measured): 0.6 s in the debug run and 14 s under valgrind.
+# The CPU renders 256 x 320 pixels, no GPU is used. Measured: 0.7 s in the
+# debug run and 12.7 s under valgrind (CI run 52449117851, the `[apps-time]`
+# lines).
 timeout: 120

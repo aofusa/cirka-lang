@@ -1,9 +1,9 @@
 # 5 frames (4 steps). The sink holds 4 x 800 silent samples (the device
-# plays from frame 1); their hash comes from a Python model. Estimated (not
-# measured): 0.6 s in the debug run. memcheck is skipped: the valgrind cases
-# with a window are the six that 22-games-2d.md §12.2.2 names, and
-# `withEnvironment` and the limit run under valgrind in the framelimit cases
-# of the other games.
+# plays from frame 1); their hash comes from a Python model. Measured: 0.7 s
+# in the debug run (CI run 52449117851, the `[apps-time]` line). memcheck is
+# skipped: the valgrind cases with a window are the six that 22-games-2d.md
+# §12.2.2 names, and `withEnvironment` and the limit run under valgrind in the
+# framelimit cases of the other games.
 requires: vulkan
 timeout: 120
 memcheck: skip
