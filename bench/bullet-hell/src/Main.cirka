@@ -16,10 +16,38 @@ module Main;
 --   total       the sum of the three.
 -- No pass is drawn, so the draw and the wait for the display are not in
 -- the times. The loop runs on the headless backend with an empty script (a
--- window of 256 x 320 at the scale 1), as bench/sprites does. With the
--- second argument `cpu` the GPU is not opened and only the step and the
--- scene are timed (`total` is the sum of the two): for a machine whose
--- GPU layer does not run.
+-- window of 256 x 320 at the scale 1), as bench/sprites does.
+--
+-- Words after `N`, each at most once and in any order, make a cell of the
+-- measurements of BUG-0337 (without a word the run is the one above, and
+-- its output does not change):
+--   cpu          the GPU is not opened and only the step and the scene are
+--                timed (`total (no GPU)` is the sum of the two): also for a
+--                machine whose GPU layer does not run;
+--   sprites N    only the first N sprites of the scene (1 to 4096) go to
+--                `setSprites`: whether its time follows their number;
+--   split        instead of `Vulkan.setSprites`, the same path through
+--                public functions here, with its four parts timed: the
+--                vertices (always 4136: those of the first 1034 sprites,
+--                then zero ones), `Vulkan.write` to a staging buffer,
+--                `Vulkan.submit` of the copy to one of two device buffers
+--                (by the frame's parity) and `Vulkan.wait` for it;
+--   interval US  each frame starts at least US microseconds (1 to 1000000)
+--                after the actual start of the one before, spinning on the
+--                clock (a late frame starts at once); the wait is in no
+--                part;
+--   sleep        with `interval`: the whole milliseconds of the wait but
+--                one are slept (a timer of `Std.Async`), the rest is spun;
+--   nopresent    the frames run in a loop of the bench's own in the same
+--                window: no `Gui.events`, `Gui.beginFrame` or `Gui.present`;
+--   bare         `Gui.loop` as without a word, but no `setSprites`: whether
+--                the step and the scene are slower beside the GPU (`total
+--                (no setSprites)`);
+--   trace        after the summary, a line for each frame over the budget
+--                with its parts (at most 200, then the number of the rest).
+-- `cpu` goes with neither `sprites`, `split`, `nopresent` nor `bare`,
+-- `bare` with neither `sprites`, `split` nor `nopresent`, and `sleep`
+-- needs `interval`. The first line of standard error names the cell.
 --
 -- Standard output is one line that does not depend on the arguments
 -- (bench/bullet-hell/expect, from the Python model of the core, not from a
@@ -34,16 +62,19 @@ import BulletHell.World as W;
 import BulletHellGui.Art (bulletHellAtlas);
 import BulletHellGui.Look (scene);
 import Data.Borrow (Region);
+import Foreign (MkCUInt);
 import Game.Run as R;
 import Game.Scene as Sc;
 import Game.Stats as St;
 import Gui as G;
 import Gui.Headless as H;
+import Std.Async (after, runLoop);
 import Std.Env (args);
 import Std.IO (ePutStrLn);
 import Std.Process (exitWith);
 import Std.Time (monotonic);
 import Vulkan as Vk;
+import Vulkan.Image as I;
 
 -- The frames of the plan, the sprites a batch holds (as `Game.Run`'s
 -- default) and the time of the budget in microseconds.
@@ -55,29 +86,156 @@ fn batchSize() -> Int { 4096 }
 
 fn budgetUs() -> Int { 8000 }
 
+-- The sprites of `split`'s copy (those of the heaviest scene), its
+-- vertices, and the lines of `trace` at most.
+fn splitSprites() -> Int { 1034 }
+
+fn splitVertexCount() -> Int { 4 * splitSprites }
+
+fn traceMost() -> Int { 200 }
+
 -- ---- the plan ----
 
--- The frames to run, and whether to leave the GPU out.
-data Plan { MkPlan Int Bool; }
+-- A word after FRAMES with its number (0 for a word without one).
+data Given { MkGiven String Int; }
 
-fn framesIn(w : String) -> Maybe Int {
+-- The frames to run and the words.
+data Plan { MkPlan Int (List Given); }
+
+-- The words, in the order of the usage and of the cell's line.
+fn wordNames() -> List String {
+  ["cpu", "sprites", "split", "interval", "sleep", "nopresent", "bare", "trace"]
+}
+
+fn hasWord(w : String, ws : List String) -> Bool {
+  match ws {
+    Nil => False;
+    x :: rest => x == w || hasWord w rest;
+  }
+}
+
+fn givenName(g : Given) -> String {
+  match g {
+    MkGiven w _ => w;
+  }
+}
+
+fn hasGiven(w : String, gs : List Given) -> Bool {
+  match gs {
+    Nil => False;
+    g :: rest => givenName g == w || hasGiven w rest;
+  }
+}
+
+-- The number of the word `w`: 0 when it is not given or has none.
+fn numberOf(w : String, gs : List Given) -> Int {
+  match gs {
+    Nil => 0;
+    g :: rest => match g {
+      MkGiven x k => if (x == w) { k } else { numberOf w rest };
+    };
+  }
+}
+
+-- A number from 1 to `hi`.
+fn inRange(w : String, hi : Int) -> Maybe Int {
   match wordNumber w {
-    Just n => if (n >= 1 && n <= mostFrames) { Just n } else { Nothing };
+    Just n => if (n >= 1 && n <= hi) { Just n } else { Nothing };
     Nothing => Nothing;
   }
 }
 
--- `[FRAMES [cpu]]`, or `Nothing` for the usage.
-fn planOf(xs : List String) -> Maybe Plan {
+-- The words of `xs` after those of `seen`, or `Nothing` for an unknown
+-- word, a repeated word or a missing or bad number.
+fn wordsOf(seen : List Given, xs : List String) -> Maybe (List Given) {
   match xs {
-    Nil => Just (MkPlan defaultFrames False);
-    f :: Nil => fmap (\n => MkPlan n False) (framesIn f);
-    f :: w :: Nil => if (w == "cpu") { fmap (\n => MkPlan n True) (framesIn f) } else { Nothing };
-    _ => Nothing;
+    Nil => Just seen;
+    w :: rest => if (hasGiven w seen || not (hasWord w wordNames)) {
+      Nothing
+    } else if (w == "sprites") {
+      numbered seen w batchSize rest
+    } else if (w == "interval") {
+      numbered seen w 1000000 rest
+    } else {
+      wordsOf (MkGiven w 0 :: seen) rest
+    };
   }
 }
 
-fn usageText() -> String { "usage: bullet-hell-bench [FRAMES [cpu]] (FRAMES is 1 to 100000)" }
+-- The word `w` with the number that follows it (1 to `hi`).
+fn numbered(seen : List Given, w : String, hi : Int, xs : List String) -> Maybe (List Given) {
+  match xs {
+    Nil => Nothing;
+    x :: rest => match inRange x hi {
+      Just n => wordsOf (MkGiven w n :: seen) rest;
+      Nothing => Nothing;
+    };
+  }
+}
+
+-- The words that do not go together: `cpu` with those of the GPU, `bare`
+-- with those of the copy, and `sleep` without `interval`.
+fn clashes(gs : List Given) -> Bool {
+  let copy = hasGiven "sprites" gs || hasGiven "split" gs || hasGiven "nopresent" gs;
+  let cpu = hasGiven "cpu" gs && (copy || hasGiven "bare" gs);
+  let bare = hasGiven "bare" gs && copy;
+  cpu || bare || (hasGiven "sleep" gs && not (hasGiven "interval" gs))
+}
+
+-- `[FRAMES [WORD ...]]`, or `Nothing` for the usage.
+fn planOf(xs : List String) -> Maybe Plan {
+  match xs {
+    Nil => Just (MkPlan defaultFrames Nil);
+    f :: ws => match inRange f mostFrames {
+      Nothing => Nothing;
+      Just n => match wordsOf Nil ws {
+        Nothing => Nothing;
+        Just gs => if (clashes gs) { Nothing } else { Just (MkPlan n gs) };
+      };
+    };
+  }
+}
+
+fn usageText() -> String {
+  let lead = "usage: bullet-hell-bench [FRAMES [WORD ...]] (FRAMES is 1 to 100000)";
+  let some = "WORD is cpu, sprites N (1 to 4096), split, interval US (1 to 1000000),";
+  let rest = " sleep (with interval), nopresent, bare or trace, each at most once";
+  lead ++ "; " ++ some ++ rest
+}
+
+-- The word `w` as the cell's line names it: with its number, if any.
+fn givenWord(w : String, gs : List Given) -> List String {
+  if (not (hasGiven w gs)) {
+    Nil
+  } else if (numberOf w gs > 0) {
+    [w ++ " " ++ showInt (numberOf w gs)]
+  } else {
+    [w]
+  }
+}
+
+-- The words given, in the order of the usage.
+fn cellWords(gs : List Given) -> List String { concatMap (\w => givenWord w gs) wordNames }
+
+fn joined(sep : String, ws : List String) -> String {
+  match ws {
+    Nil => "";
+    w :: Nil => w;
+    w :: rest => w ++ sep ++ joined sep rest;
+  }
+}
+
+-- The frames and the words of a plan, or `usage` (for the tests).
+fn planText(p : Maybe Plan) -> String {
+  match p {
+    Nothing => "usage";
+    Just (MkPlan n gs) => showInt n ++ ": " ++ joined " " (cellWords gs);
+  }
+}
+
+fn planFor(xs : List String) -> String { planText (planOf xs) }
+
+fn refused(xs : List String) -> Bool { planFor xs == "usage" }
 
 -- ---- the heaviest scene ----
 
@@ -107,36 +265,206 @@ fn viewOf() -> Sc.Viewport { Sc.viewport (Sc.resolution 256 320) 256 320 }
 
 -- ---- the times ----
 
--- The rings of the four parts: step, scene, setSprites and total.
-data Rec { MkRec St.Stats St.Stats St.Stats St.Stats; }
+-- The rings of the parts: step, scene, setSprites and total, then the
+-- four parts of `split` (vertices, write, submit and wait; 0 without it).
+data Rec { MkRec St.Stats St.Stats St.Stats St.Stats St.Stats St.Stats St.Stats St.Stats; }
 
--- One frame: the next world and the microseconds of the four parts.
-data Parts { MkParts W.World Int Int Int Int; }
+-- The microseconds of the four parts of `split`, and 1 when the frame had
+-- more sprites than its copy holds (else 0).
+data Laps { MkLaps Int Int Int Int Int; }
 
--- The state of the loop: the world and the rings.
-data Run { MkRun W.World Rec; }
+-- One frame: the next world, the microseconds of step, scene, setSprites
+-- and total, and the laps of `split`.
+data Parts { MkParts W.World Int Int Int Int Laps; }
 
-fn blank(n : Int) -> Rec { MkRec (St.stats n) (St.stats n) (St.stats n) (St.stats n) }
+-- A frame over the budget (`trace`): its number and its parts, in the
+-- order of the rings.
+data Over { MkOver Int (List Int); }
+
+-- The state of the loop: the world, the rings, the time at which the next
+-- frame may start (`interval`), the frames that `split` cut and the
+-- frames over the budget, the last first.
+data Run { MkRun W.World Rec Int Int (List Over); }
+
+fn ring(n : Int) -> St.Stats { St.stats n }
+
+fn blank(n : Int) -> Rec {
+  MkRec (ring n) (ring n) (ring n) (ring n) (ring n) (ring n) (ring n) (ring n)
+}
+
+fn fresh(w0 : W.World, n : Int) -> Run { MkRun w0 (blank n) 0 0 Nil }
+
+fn noLaps() -> Laps { MkLaps 0 0 0 0 0 }
 
 fn micros(ns : Int) -> Int { ns / 1000 }
 
 fn partsWorld(p : Parts) -> W.World {
   match p {
-    MkParts w _ _ _ _ => w;
+    MkParts w _ _ _ _ _ => w;
   }
 }
 
-fn runRec(r : Run) -> Rec {
-  match r {
-    MkRun _ rec => rec;
+fn partsTotal(p : Parts) -> Int {
+  match p {
+    MkParts _ _ _ _ d _ => d;
+  }
+}
+
+fn partsCut(p : Parts) -> Int {
+  match p {
+    MkParts _ _ _ _ _ l => match l {
+      MkLaps _ _ _ _ k => k;
+    };
+  }
+}
+
+fn partsValues(p : Parts) -> List Int {
+  match p {
+    MkParts _ a b c d l => match l {
+      MkLaps e f g h _ => [a, b, c, d, e, f, g, h];
+    };
   }
 }
 
 fn record(p : Parts, r : Rec) -> Rec {
   match p {
-    MkParts _ a b c d => match r {
-      MkRec ra rb rc rd =>
-        MkRec (St.addFrame a ra) (St.addFrame b rb) (St.addFrame c rc) (St.addFrame d rd);
+    MkParts _ a b c d l => match l {
+      MkLaps e f g h _ => match r {
+        MkRec ra rb rc rd re rf rg rh =>
+          MkRec
+            (St.addFrame a ra)
+            (St.addFrame b rb)
+            (St.addFrame c rc)
+            (St.addFrame d rd)
+            (St.addFrame e re)
+            (St.addFrame f rf)
+            (St.addFrame g rg)
+            (St.addFrame h rh);
+      };
+    };
+  }
+}
+
+-- The frames over the budget with frame `n`, when it is.
+fn noted(n : Int, p : Parts, os : List Over) -> List Over {
+  if (partsTotal p > budgetUs) { MkOver n (partsValues p) :: os } else { os }
+}
+
+-- ---- the cell ----
+
+-- What every frame uses: the clock, the atlas, the sprites passed (0 for
+-- all), the interval in microseconds (0 for none), `sleep` and `bare`.
+data Ctx { MkCtx (IO Int) Sc.Atlas Int Int Bool Bool; }
+
+fn ctxOf(clock : IO Int, a : Sc.Atlas, gs : List Given) -> Ctx {
+  let sleeps = hasGiven "sleep" gs;
+  let bare = hasGiven "bare" gs;
+  MkCtx clock a (numberOf "sprites" gs) (numberOf "interval" gs) sleeps bare
+}
+
+fn clockOf(c : Ctx) -> IO Int {
+  match c {
+    MkCtx k _ _ _ _ _ => k;
+  }
+}
+
+fn atlasOf(c : Ctx) -> Sc.Atlas {
+  match c {
+    MkCtx _ a _ _ _ _ => a;
+  }
+}
+
+fn ctxSprites(c : Ctx) -> Int {
+  match c {
+    MkCtx _ _ k _ _ _ => k;
+  }
+}
+
+fn ctxBare(c : Ctx) -> Bool {
+  match c {
+    MkCtx _ _ _ _ _ b => b;
+  }
+}
+
+-- The staging buffer of `split` and its two destinations, used in turn.
+data Split(s : Region) {
+  MkSplit
+    (Vk.Buffer s Vk.SpriteVertex)
+    (Vk.DeviceBuffer s Vk.SpriteVertex)
+    (Vk.DeviceBuffer s Vk.SpriteVertex);
+}
+
+-- The device, the two batches, and the buffers of `split` when it is on.
+data Gear(s : Region) {
+  MkGear (Vk.Gpu s) (Vk.SpriteBatch s) (Vk.SpriteBatch s) (Maybe (Split s));
+}
+
+fn stagingOf[implicit s : _](g : Vk.Gpu s) -> Vk.VkIO s (Vk.Buffer s Vk.SpriteVertex) {
+  Vk.buffer g splitVertexCount
+}
+
+fn deviceOf[implicit s : _](g : Vk.Gpu s) -> Vk.VkIO s (Vk.DeviceBuffer s Vk.SpriteVertex) {
+  Vk.deviceBuffer g splitVertexCount
+}
+
+fn splitOf[implicit s : _](g : Vk.Gpu s, on : Bool) -> Vk.VkIO s (Maybe (Split s)) {
+  if (on) { newSplit g } else { pure Nothing }
+}
+
+fn newSplit[implicit s : _](g : Vk.Gpu s) -> Vk.VkIO s (Maybe (Split s)) do {
+  src <- stagingOf g;
+  d0 <- deviceOf g;
+  d1 <- deviceOf g;
+  pure (Just (MkSplit src d0 d1))
+}
+
+-- ---- the wait of `interval` ----
+
+-- The time at which the next frame may start: the actual start of this
+-- one plus the interval. A late frame moves the next one with it: the
+-- frames never aim at a fixed grid (the first start plus k intervals),
+-- so no wait is shortened to catch up after a slow frame.
+fn nextTarget(start : Int, ns : Int) -> Int { start + ns }
+
+-- The nanoseconds left at `now` until `target`: 0 when the clock is past
+-- it (a late frame starts at once).
+fn waitLeft(now : Int, target : Int) -> Int { if (now >= target) { 0 } else { target - now } }
+
+-- The whole milliseconds of a wait of `left` nanoseconds that `sleep`
+-- sleeps: all but one, which is spun with the rest.
+fn sleepMs(left : Int) -> Int { max 0 (left / 1000000 - 1) }
+
+-- Blocks the thread for `ms` milliseconds (none for 0): a timer in an
+-- event loop of its own.
+fn napFor(ms : Int) -> IO () {
+  if (ms > 0) { runLoop (after ms (pure ())) } else { pure () }
+}
+
+-- Spins on the clock until `target`: the time it read then.
+fn spinUntil(clock : IO Int, target : Int) -> IO Int do {
+  now <- clock;
+  if (waitLeft now target == 0) { pure now } else { spinUntil clock target }
+}
+
+-- Waits until `target` (with `sleeps`, the thread first sleeps), then
+-- gives the time at which the next frame may start.
+fn turnAt(clock : IO Int, ns : Int, sleeps : Bool, target : Int) -> IO Int do {
+  now <- clock;
+  let ms = if (sleeps) { sleepMs (waitLeft now target) } else { 0 };
+  napFor ms;
+  start <- spinUntil clock target;
+  pure (nextTarget start ns)
+}
+
+-- The wait before a frame's first clock read, so it is in no part and not
+-- in `total`: none without `interval` (the clock is not read), else until
+-- `target` (0 for the first frame, which does not wait).
+fn waitTurn(c : Ctx, target : Int) -> IO Int {
+  match c {
+    MkCtx clock _ _ us sleeps _ => if (us == 0) {
+      pure 0
+    } else {
+      turnAt clock (1000 * us) sleeps target
     };
   }
 }
@@ -159,6 +487,101 @@ fn timedSprites(clock : IO Int, a : Sc.Atlas, w : W.World) -> IO (List Vk.Sprite
   pure (sp, micros (t1 - t0))
 }
 
+fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+  }
+}
+
+-- The sprites passed: the first `k`, or all for 0.
+fn shownOf(k : Int, sps : List Vk.Sprite) -> List Vk.Sprite {
+  if (k == 0) { sps } else { firstN k sps }
+}
+
+-- The four vertices of a sprite, as `spriteVertices` and `spriteQuad` of
+-- lib/cirkalang/vulkan/Vulkan.cirka make them (both `private` there).
+fn quadOf(x0 : Vk.Sprite) -> List Vk.SpriteVertex {
+  match x0 {
+    Vk.MkSprite x y w h u0 v0 u1 v1 c => {
+      let k = MkCUInt (I.rgbaWord c);
+      Vk.spriteVertex x y u0 v0 k
+        :: Vk.spriteVertex (x + w) y u1 v0 k
+        :: Vk.spriteVertex (x + w) (y + h) u1 v1 k
+        :: Vk.spriteVertex x (y + h) u0 v1 k
+        :: Nil
+    };
+  }
+}
+
+fn zeroVertex() -> Vk.SpriteVertex { Vk.spriteVertex 0.0 0.0 0.0 0.0 (MkCUInt 0) }
+
+fn padded(n : Int, vs : List Vk.SpriteVertex) -> List Vk.SpriteVertex {
+  if (n <= 0) { vs } else { padded (n - 1) (zeroVertex :: vs) }
+}
+
+-- The vertices of `split`: those of the first 1034 sprites, then zero
+-- ones up to 4136.
+fn splitVertices(sps : List Vk.Sprite) -> List Vk.SpriteVertex {
+  let shown = firstN splitSprites sps;
+  append (concatMap quadOf shown) (padded (4 * (splitSprites - length shown)) Nil)
+}
+
+-- The vertices of `split`, timed: the vertices and the microseconds.
+fn timedVertices(clock : IO Int, sps : List Vk.Sprite) -> IO (List Vk.SpriteVertex, Int) do {
+  t0 <- clock;
+  let vs = splitVertices sps;
+  t1 <- clock;
+  pure (vs, micros (t1 - t0))
+}
+
+-- `split`'s path for frame `n`, each part between clock reads: the
+-- vertices, the write to the staging buffer, the submission of the copy
+-- to the destination of `n`'s parity and the wait for it.
+fn splitCopy[implicit s : _](
+  clock : IO Int,
+  g : Vk.Gpu s,
+  sp : Split s,
+  n : Int,
+  sps : List Vk.Sprite
+) -> Vk.VkIO s Laps do {
+  r <- Vk.io (timedVertices clock sps);
+  match r {
+    (vs, us1) => match sp {
+      MkSplit src d0 d1 => do {
+        let dst = if (n % 2 == 0) { d0 } else { d1 };
+        t1 <- Vk.io clock;
+        Vk.write src vs;
+        t2 <- Vk.io clock;
+        p <- Vk.submit g [Vk.copyToDevice src dst];
+        t3 <- Vk.io clock;
+        Vk.wait g p;
+        t4 <- Vk.io clock;
+        let cut = if (length sps > splitSprites) { 1 } else { 0 };
+        pure (MkLaps us1 (micros (t2 - t1)) (micros (t3 - t2)) (micros (t4 - t3)) cut)
+      };
+    };
+  }
+}
+
+-- `setSprites` of the batch of `n`'s parity (two frames are in flight in
+-- `Game.Run`, which does the same), or `split`'s path.
+fn copyOf[implicit s : _](
+  clock : IO Int,
+  gear : Gear s,
+  n : Int,
+  sps : List Vk.Sprite
+) -> Vk.VkIO s Laps {
+  match gear {
+    MkGear g b0 b1 Nothing => do {
+      let b = if (n % 2 == 0) { b0 } else { b1 };
+      Vk.setSprites g b sps;
+      pure noLaps
+    };
+    MkGear g _ _ (Just sp) => splitCopy clock g sp n sps;
+  }
+}
+
 -- A frame without the GPU: the step and the scene.
 fn cpuFrame(clock : IO Int, a : Sc.Atlas, w : W.World) -> IO Parts do {
   r1 <- timedStep clock w;
@@ -166,87 +589,125 @@ fn cpuFrame(clock : IO Int, a : Sc.Atlas, w : W.World) -> IO Parts do {
     (w2, us1) => do {
       r2 <- timedSprites clock a w2;
       match r2 {
-        (_, us2) => pure (MkParts w2 us1 us2 0 (us1 + us2));
+        (_, us2) => pure (MkParts w2 us1 us2 0 (us1 + us2) noLaps);
       }
     };
   }
 }
 
--- A frame: the step, the scene and `setSprites` of the batch.
-fn gpuFrame[implicit s : _](
-  clock : IO Int,
-  a : Sc.Atlas,
-  g : Vk.Gpu s,
-  b : Vk.SpriteBatch s,
-  w : W.World
-) -> Vk.VkIO s Parts do {
+-- A frame: the step, the scene and `setSprites` (or `split`'s path) of
+-- frame `n`.
+fn copyFrame[implicit s : _](c : Ctx, gear : Gear s, n : Int, w : W.World) -> Vk.VkIO s Parts do {
+  let clock = clockOf c;
   r1 <- Vk.io (timedStep clock w);
   match r1 {
     (w2, us1) => do {
-      r2 <- Vk.io (timedSprites clock a w2);
+      r2 <- Vk.io (timedSprites clock (atlasOf c) w2);
       match r2 {
         (sp, us2) => do {
+          let shown = shownOf (ctxSprites c) sp;
           t2 <- Vk.io clock;
-          Vk.setSprites g b sp;
+          l <- copyOf clock gear n shown;
           t3 <- Vk.io clock;
           let us3 = micros (t3 - t2);
-          pure (MkParts w2 us1 us2 us3 (us1 + us2 + us3))
+          pure (MkParts w2 us1 us2 us3 (us1 + us2 + us3) l)
         };
       }
     };
   }
 }
 
--- ---- the loops ----
-
-fn cpuLoop(clock : IO Int, a : Sc.Atlas, n : Int, k : Int, w : W.World, r : Rec) -> IO Rec {
-  if (k >= n) { pure r } else { cpuNext clock a n k w r }
+-- A frame on the GPU's side: with `bare`, the step and the scene only.
+fn gpuFrame[implicit s : _](c : Ctx, gear : Gear s, n : Int, w : W.World) -> Vk.VkIO s Parts {
+  if (ctxBare c) { Vk.io (cpuFrame (clockOf c) (atlasOf c) w) } else { copyFrame c gear n w }
 }
 
-fn cpuNext(clock : IO Int, a : Sc.Atlas, n : Int, k : Int, w : W.World, r : Rec) -> IO Rec do {
-  p <- cpuFrame clock a w;
-  cpuLoop clock a n (k + 1) (partsWorld p) (record p r)
+-- ---- the loops ----
+
+fn cpuLoop(c : Ctx, n : Int, k : Int, run : Run) -> IO Run {
+  if (k >= n) { pure run } else { cpuNext c n k run }
+}
+
+fn cpuNext(c : Ctx, n : Int, k : Int, run : Run) -> IO Run {
+  match run {
+    MkRun w rec target cut os => do {
+      next <- waitTurn c target;
+      p <- cpuFrame (clockOf c) (atlasOf c) w;
+      cpuLoop c n (k + 1) (MkRun (partsWorld p) (record p rec) next cut (noted k p os))
+    };
+  }
+}
+
+-- Frame `n` after its wait, recorded.
+fn frameRound[implicit s : _](c : Ctx, gear : Gear s, n : Int, run : Run) -> Vk.VkIO s Run {
+  match run {
+    MkRun w rec target cut os => do {
+      next <- Vk.io (waitTurn c target);
+      p <- gpuFrame c gear n w;
+      pure (MkRun (partsWorld p) (record p rec) next (cut + partsCut p) (noted n p os))
+    };
+  }
 }
 
 fn control(frames : Int, n : Int) -> G.Control {
   if (n >= frames - 1) { G.Quit } else { G.Continue }
 }
 
--- A round: frame `n` fills batch `n mod 2` (two frames are in flight in
--- `Game.Run`, which does the same), and no step is returned.
+-- A round of `G.loop`: frame `n`, and no step is returned.
 fn tickOf[implicit s : _](
-  clock : IO Int,
-  a : Sc.Atlas,
-  g : Vk.Gpu s,
-  b0 : Vk.SpriteBatch s,
-  b1 : Vk.SpriteBatch s,
+  c : Ctx,
+  gear : Gear s,
   frames : Int,
   t : G.Tick s,
   run : Run
 ) -> Vk.VkIO s (Run, List (Vk.Step s), G.Control) do {
   let n = G.tickNumber t;
-  let b = if (n % 2 == 0) { b0 } else { b1 };
-  match run {
-    MkRun w rec => do {
-      p <- gpuFrame clock a g b w;
-      pure (MkRun (partsWorld p) (record p rec), Nil, control frames n)
-    };
-  }
+  r <- frameRound c gear n run;
+  pure (r, Nil, control frames n)
+}
+
+-- `nopresent`: the frames in a loop of the bench's own, in the same
+-- window but without `G.loop`, so without `G.events`, `G.beginFrame` and
+-- `G.present`.
+fn ownLoop[implicit s : _](
+  c : Ctx,
+  gear : Gear s,
+  frames : Int,
+  k : Int,
+  run : Run
+) -> Vk.VkIO s Run {
+  if (k >= frames) { pure run } else { ownNext c gear frames k run }
+}
+
+fn ownNext[implicit s : _](
+  c : Ctx,
+  gear : Gear s,
+  frames : Int,
+  k : Int,
+  run : Run
+) -> Vk.VkIO s Run do {
+  r <- frameRound c gear k run;
+  ownLoop c gear frames (k + 1) r
 }
 
 fn inWindow(
-  clock : IO Int,
-  a : Sc.Atlas,
+  c : Ctx,
+  gs : List Given,
   n : Int,
   w0 : W.World,
   erased s : Region,
   w : G.Window s,
   g : Vk.Gpu s
-) -> Vk.VkIO s Rec do {
+) -> Vk.VkIO s Run do {
   b0 <- Vk.spriteBatch g batchSize;
   b1 <- Vk.spriteBatch g batchSize;
-  r <- G.loop w (MkRun w0 (blank n)) (tickOf clock a g b0 b1 n);
-  pure (runRec r)
+  sp <- splitOf g (hasGiven "split" gs);
+  let gear = MkGear g b0 b1 sp;
+  if (hasGiven "nopresent" gs) {
+    ownLoop c gear n 0 (fresh w0 n)
+  } else {
+    G.loop w (fresh w0 n) (tickOf c gear n)
+  }
 }
 
 -- ---- the report ----
@@ -263,7 +724,7 @@ fn timingLine(what : String, st : St.Stats) -> String {
 
 fn gpuLines(r : Rec) -> IO () {
   match r {
-    MkRec a b c d => do {
+    MkRec a b c d _ _ _ _ => do {
       ePutStrLn (timingLine "step" a);
       ePutStrLn (timingLine "scene" b);
       ePutStrLn (timingLine "setSprites" c);
@@ -272,42 +733,118 @@ fn gpuLines(r : Rec) -> IO () {
   }
 }
 
-fn cpuLines(r : Rec) -> IO () {
+fn splitLines(r : Rec) -> IO () {
   match r {
-    MkRec a b _ d => do {
-      ePutStrLn (timingLine "step" a);
-      ePutStrLn (timingLine "scene" b);
-      ePutStrLn (timingLine "total (no GPU)" d)
+    MkRec _ _ _ _ e f g h => do {
+      ePutStrLn (timingLine "split vertices" e);
+      ePutStrLn (timingLine "split write" f);
+      ePutStrLn (timingLine "split submit" g);
+      ePutStrLn (timingLine "split wait" h)
     };
   }
 }
 
-fn finish(r : Result G.GuiError Rec) -> IO () {
+-- The lines of `cpu` and `bare`: the step, the scene and their sum.
+fn cpuLines(last : String, r : Rec) -> IO () {
+  match r {
+    MkRec a b _ d _ _ _ _ => do {
+      ePutStrLn (timingLine "step" a);
+      ePutStrLn (timingLine "scene" b);
+      ePutStrLn (timingLine last d)
+    };
+  }
+}
+
+fn partLines(gs : List Given, r : Rec) -> IO () {
+  if (hasGiven "cpu" gs) {
+    cpuLines "total (no GPU)" r
+  } else if (hasGiven "bare" gs) {
+    cpuLines "total (no setSprites)" r
+  } else if (hasGiven "split" gs) {
+    gpuLines r >> splitLines r
+  } else {
+    gpuLines r
+  }
+}
+
+fn cutLine(k : Int) -> IO () {
+  let lead = "bench: bullet-hell split: " ++ showInt k ++ " frames had more than ";
+  if (k > 0) { ePutStrLn (lead ++ showInt splitSprites ++ " sprites") } else { pure () }
+}
+
+-- The parts that `trace` names, in the order of the rings.
+fn traceLabels(split : Bool) -> List String {
+  let base = ["step", "scene", "setSprites", "total"];
+  if (split) { append base ["vertices", "write", "submit", "wait"] } else { base }
+}
+
+fn labelled(ls : List String, vs : List Int) -> List String {
+  match ls {
+    Nil => Nil;
+    l :: lrest => match vs {
+      Nil => Nil;
+      v :: vrest => (l ++ " " ++ showInt v) :: labelled lrest vrest;
+    };
+  }
+}
+
+fn overLine(ls : List String, o : Over) -> String {
+  match o {
+    MkOver k vs => {
+      let lead = "bench: bullet-hell over " ++ showInt budgetUs ++ ": frame " ++ showInt k;
+      lead ++ ": " ++ joined ", " (labelled ls vs)
+    };
+  }
+}
+
+-- The lines of `trace`: the first 200 frames over the budget, in order,
+-- then the number of the others.
+fn overText(ls : List String, os : List Over) -> List String {
+  let shown = map (overLine ls) (firstN traceMost os);
+  let more = length os - traceMost;
+  let tail = "bench: bullet-hell over " ++ showInt budgetUs ++ ": " ++ showInt more;
+  if (more > 0) { append shown [tail ++ " more frames"] } else { shown }
+}
+
+-- The summary lines of the cell's parts, then the frames that `split`
+-- cut and the lines of `trace`.
+fn report(gs : List Given, run : Run) -> IO () {
+  match run {
+    MkRun _ rec _ cut os => do {
+      partLines gs rec;
+      cutLine cut;
+      let ls = traceLabels (hasGiven "split" gs);
+      if (hasGiven "trace" gs) { mapM_ ePutStrLn (overText ls (reverse os)) } else { pure () }
+    };
+  }
+}
+
+fn finish(gs : List Given, r : Result G.GuiError Run) -> IO () {
   match r {
     Err e => do {
       ePutStrLn (R.errorText e);
       exitWith 1
     };
-    Ok rec => gpuLines rec;
+    Ok run => report gs run;
   }
 }
 
-fn onGpu(clock : IO Int, a : Sc.Atlas, n : Int, w0 : W.World) -> IO () do {
+fn onGpu(c : Ctx, gs : List Given, n : Int, w0 : W.World) -> IO () do {
   r <-
     G.withWindow
       (H.backend Nil H.settings)
       (G.windowOptions "bench-bullet-hell" 256 320)
       (Vk.MkOptions "bench-bullet-hell" False)
-      (\s, w, g => inWindow clock a n w0 s w g);
-  finish r
+      (\s, w, g => inWindow c gs n w0 s w g);
+  finish gs r
 }
 
-fn onCpu(clock : IO Int, a : Sc.Atlas, n : Int, w0 : W.World) -> IO () do {
-  r <- cpuLoop clock a n 0 w0 (blank n);
-  cpuLines r
+fn onCpu(c : Ctx, gs : List Given, n : Int, w0 : W.World) -> IO () do {
+  r <- cpuLoop c n 0 (fresh w0 n);
+  report gs r
 }
 
-fn benched(clock : IO Int, n : Int, cpu : Bool) -> IO () {
+fn benched(clock : IO Int, n : Int, gs : List Given) -> IO () {
   match bulletHellAtlas {
     Err m => do {
       ePutStrLn m;
@@ -316,8 +853,17 @@ fn benched(clock : IO Int, n : Int, cpu : Bool) -> IO () {
     Ok a => do {
       let w0 = warmed;
       putStrLn (heaviestLine w0);
-      if (cpu) { onCpu clock a n w0 } else { onGpu clock a n w0 }
+      let c = ctxOf clock a gs;
+      if (hasGiven "cpu" gs) { onCpu c gs n w0 } else { onGpu c gs n w0 }
     };
+  }
+}
+
+-- The cell's line: the words in the order of the usage, none without one.
+fn cellLine(gs : List Given) -> IO () {
+  match gs {
+    Nil => pure ();
+    _ :: _ => ePutStrLn ("bench: bullet-hell cell: " ++ joined " " (cellWords gs));
   }
 }
 
@@ -328,6 +874,133 @@ fn main(clk : Cap Clock) -> IO () do {
       ePutStrLn usageText;
       exitWith 2
     };
-    Just (MkPlan n cpu) => benched (monotonic clk) n cpu;
+    Just (MkPlan n gs) => do {
+      cellLine gs;
+      benched (monotonic clk) n gs
+    };
   }
+}
+
+-- ---- the tests of the arguments (BUG-0337) ----
+
+test "no argument: 600 frames and no word" {
+  assert (planFor [] == "600: ") "no argument"
+}
+
+test "FRAMES alone" {
+  assert (planFor ["3000"] == "3000: ") "frames"
+}
+
+test "the cell without a word, traced" {
+  assert (planFor ["600", "trace"] == "600: trace") "trace"
+}
+
+test "the cell sprites 256" {
+  assert (planFor ["600", "sprites", "256", "trace"] == "600: sprites 256 trace") "256"
+}
+
+test "the cell sprites 512" {
+  assert (planFor ["600", "trace", "sprites", "512"] == "600: sprites 512 trace") "512"
+}
+
+test "the cell split" {
+  assert (planFor ["600", "split", "trace"] == "600: split trace") "split"
+}
+
+test "the cell interval 16667" {
+  assert (planFor ["600", "interval", "16667", "trace"] == "600: interval 16667 trace") "interval"
+}
+
+test "the cell split interval 16667, in another order" {
+  let want = "600: split interval 16667 trace";
+  assert (planFor ["600", "trace", "interval", "16667", "split"] == want) "split interval"
+}
+
+test "the cell nopresent" {
+  assert (planFor ["600", "nopresent", "trace"] == "600: nopresent trace") "nopresent"
+}
+
+test "the cell bare" {
+  assert (planFor ["600", "trace", "bare"] == "600: bare trace") "bare"
+}
+
+test "the cell cpu" {
+  assert (planFor ["600", "cpu", "trace"] == "600: cpu trace") "cpu"
+}
+
+test "the cell cpu interval 16667" {
+  let want = "600: cpu interval 16667 trace";
+  assert (planFor ["600", "interval", "16667", "trace", "cpu"] == want) "cpu interval"
+}
+
+test "the cell interval 16667 sleep" {
+  let want = "600: interval 16667 sleep trace";
+  assert (planFor ["600", "sleep", "interval", "16667", "trace"] == want) "sleep"
+}
+
+test "an unknown word is refused" {
+  assert (refused ["600", "fast"] && refused ["600", "trace", "Trace"]) "unknown"
+}
+
+test "a word before FRAMES is refused" {
+  assert (refused ["trace"] && refused ["trace", "600"]) "no frames"
+}
+
+test "a repeated word is refused" {
+  let again = refused ["600", "sprites", "1", "sprites", "2"];
+  assert (refused ["600", "trace", "trace"] && again) "twice"
+}
+
+test "a missing number is refused" {
+  assert (refused ["600", "sprites"] && refused ["600", "trace", "interval"]) "missing"
+}
+
+test "a bad number is refused" {
+  let sprites = refused ["600", "sprites", "0"] && refused ["600", "sprites", "4097"];
+  let interval = refused ["600", "interval", "0"] && refused ["600", "interval", "1000001"];
+  assert (sprites && interval && refused ["600", "interval", "x"]) "bad number"
+}
+
+test "cpu with sprites is refused" {
+  assert (refused ["600", "cpu", "sprites", "256"]) "cpu sprites"
+}
+
+test "cpu with split is refused" {
+  assert (refused ["600", "split", "cpu"]) "cpu split"
+}
+
+test "cpu with nopresent is refused" {
+  assert (refused ["600", "cpu", "nopresent"]) "cpu nopresent"
+}
+
+test "cpu with bare is refused" {
+  assert (refused ["600", "bare", "cpu"]) "cpu bare"
+}
+
+test "bare with sprites is refused" {
+  assert (refused ["600", "bare", "sprites", "512"]) "bare sprites"
+}
+
+test "bare with split is refused" {
+  assert (refused ["600", "split", "bare"]) "bare split"
+}
+
+test "bare with nopresent is refused" {
+  assert (refused ["600", "bare", "nopresent"]) "bare nopresent"
+}
+
+test "sleep without interval is refused" {
+  assert (refused ["600", "sleep"] && refused ["600", "sleep", "trace"]) "sleep"
+}
+
+test "a late frame starts at once and moves the next target with it" {
+  assert (waitLeft 5000 3000 == 0 && nextTarget 5000 1000 == 6000) "late"
+}
+
+test "an early frame waits until its target" {
+  assert (waitLeft 1000 3000 == 2000 && nextTarget 3000 1000 == 4000) "early"
+}
+
+test "sleep leaves the last millisecond to the spin" {
+  assert (sleepMs 16667000 == 15 && sleepMs 1999999 == 0 && sleepMs 0 == 0) "sleep"
 }

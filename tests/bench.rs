@@ -2000,3 +2000,34 @@ fn frontend_profile() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The number of `test` blocks in bench/bullet-hell/src/Main.cirka (BUG-0337): a change that
+/// adds or removes one must update it here.
+const BULLET_HELL_ARGUMENT_TESTS: usize = 29;
+
+/// The reading of bench/bullet-hell's arguments (BUG-0337): `cirka test` on the package runs
+/// the `test` blocks of its `Main.cirka`, each in its own process with the leak check, and all
+/// [`BULLET_HELL_ARGUMENT_TESTS`] of them pass.
+#[test]
+fn bench_bullet_hell_argument_tests() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let pkg = repo_root().join("bench/bullet-hell");
+    let work = cirka_testkit::work_dir("bench", "bullet-hell-tests");
+    let bd = format!("--build-dir={}", work.display());
+    let out = std::process::Command::new(cirka)
+        .args(["test", bd.as_str(), pkg.to_str().unwrap()])
+        .current_dir(&work)
+        .env("CIRKA_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!("test result: ok. {BULLET_HELL_ARGUMENT_TESTS} passed; 0 failed;");
+    assert!(
+        out.status.success() && stdout.lines().any(|l| l.starts_with(&want)),
+        "cirka test bench/bullet-hell: expected {BULLET_HELL_ARGUMENT_TESTS} passed and 0 \
+         failed\n{stdout}{stderr}"
+    );
+}
