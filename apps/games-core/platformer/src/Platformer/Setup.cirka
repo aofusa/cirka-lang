@@ -1,0 +1,195 @@
+module Platformer.Setup;
+
+-- The setup lines of the platformer's scripts (22-games-2d.md §12.2.3,
+-- FEAT-0343), which the replay app and the headless app share: `level N`
+-- (0 to 999), `lives N` (1 to 9), `score N` (0 to 999999), `at X Y` (the
+-- hero's box at (X, Y) subpixels instead of the level's start) and `calm`
+-- (no enemies). A later line of the same word wins. A number is a decimal
+-- integer of at most 18 characters (so that reading it cannot overflow).
+-- `at` is checked after the whole script is read, on the level of the
+-- script (`placeFits`): the box inside the level and clear of solid tiles.
+import Data.String as S;
+import Platformer.Tiles;
+import Platformer.Units;
+import Platformer.World;
+
+-- The words that start a setup line.
+fn setupWords() -> List String { ["level", "lives", "score", "at", "calm"] }
+
+-- The number of a word: a decimal integer of at most 18 characters.
+fn wordNumber(w : String) -> Maybe Int {
+  if (strLength w > 18) { Nothing } else { S.toInt (S.toStr w) }
+}
+
+-- The number of the only word, if it is one from `lo` to `hi`.
+fn onlyNumber(ws : List String, lo : Int, hi : Int) -> Maybe Int {
+  match ws {
+    w :: Nil => match wordNumber w {
+      Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- `usage: W N (LO to HI)`.
+fn numberUsage(w : String, lo : Int, hi : Int) -> String {
+  "usage: " ++ w ++ " N (" ++ showInt lo ++ " to " ++ showInt hi ++ ")"
+}
+
+-- The usage of `at` (the words, the numbers, the range and the overlap).
+fn atUsage() -> String {
+  "usage: at X Y (the hero's box inside the level and clear of solid tiles)"
+}
+
+-- A setup line (its word `w` and the words `args` after it) read into the
+-- start `st`, or the usage of the word.
+fn readSetup(w : String, args : List String, st : Start) -> Result String Start {
+  match st {
+    MkStart n lives score place calm => if (w == "calm") {
+      match args {
+        Nil => Ok (MkStart n lives score place True);
+        _ => Err "usage: calm";
+      }
+    } else if (w == "at") {
+      match twoNumbers args {
+        Just p => Ok (MkStart n lives score (Just p) calm);
+        Nothing => Err atUsage;
+      }
+    } else {
+      numbered w args st
+    };
+  }
+}
+
+-- The two numbers of `at X Y` (their range is checked later).
+private fn twoNumbers(args : List String) -> Maybe (Int, Int) {
+  match args {
+    a :: b :: Nil => match wordNumber a {
+      Just x => fmap (\y => (x, y)) (wordNumber b);
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- Whether the start's `at` (if any) fits its level: the hero's box inside
+-- the level (`0 <= X <= width x 4096 - 3072`, `0 <= Y <= 57344 - 3584`)
+-- and clear of solid tiles.
+fn placeFits(st : Start) -> Bool {
+  match st {
+    MkStart n _ _ place _ => match place {
+      Nothing => True;
+      Just p => fitsIn (gridOf n) (fst p) (snd p);
+    };
+  }
+}
+
+private fn fitsIn(g : Grid, x : Int, y : Int) -> Bool {
+  let inside = x >= 0 && x <= gridWidth g * tile - heroW && y >= 0 && y <= bottom - heroH;
+  if (inside) { not (overlapsSolid g x y heroW heroH) } else { False }
+}
+
+-- A setup word with one number (`level`, `lives`, `score`).
+private fn numbered(w : String, args : List String, st : Start) -> Result String Start {
+  match onlyNumber args (lowest w) (highest w) {
+    Just v => Ok (setNumber w v st);
+    Nothing => Err (numberUsage w (lowest w) (highest w));
+  }
+}
+
+private fn lowest(w : String) -> Int { if (w == "lives") { 1 } else { 0 } }
+
+private fn highest(w : String) -> Int {
+  if (w == "level") { 999 } else if (w == "lives") { 9 } else { 999999 }
+}
+
+-- The start with the number `v` of the setup word `w`.
+private fn setNumber(w : String, v : Int, st : Start) -> Start {
+  match st {
+    MkStart n lives score place calm => if (w == "level") {
+      MkStart v lives score place calm
+    } else if (w == "lives") {
+      MkStart n v score place calm
+    } else {
+      MkStart n lives v place calm
+    };
+  }
+}
+
+tests {
+  -- The setup lines read in order from the default start.
+  fn readAll(lines : List (List String)) -> String { shown (readFrom lines (Ok defaultStart)) }
+
+  fn readFrom(lines : List (List String), r : Result String Start) -> Result String Start {
+    match lines {
+      Nil => r;
+      l :: rest => match r {
+        Ok st => readFrom rest (readLine l st);
+        Err m => Err m;
+      };
+    }
+  }
+
+  fn readLine(l : List String, st : Start) -> Result String Start {
+    match l {
+      Nil => Ok st;
+      w :: args => readSetup w args st;
+    }
+  }
+
+  fn shown(r : Result String Start) -> String {
+    match r {
+      Err m => m;
+      Ok (MkStart n lives score place calm) => {
+        let a = showInt n ++ " " ++ showInt lives ++ " " ++ showInt score;
+        a ++ " " ++ placeText place ++ " " ++ show calm
+      };
+    }
+  }
+
+  fn placeText(place : Maybe (Int, Int)) -> String {
+    match place {
+      Nothing => "-";
+      Just p => showInt (fst p) ++ "," ++ showInt (snd p);
+    }
+  }
+
+  fn fits(n : Int, x : Int, y : Int) -> Bool { placeFits (MkStart n 3 0 (Just (x, y)) False) }
+
+  test "the setup words" do {
+    assertEq (readAll [["level", "0"], ["calm"]]) "0 3 0 - True";
+    let ls = [["lives", "9"], ["score", "999999"], ["at", "0", "53760"]];
+    assertEq (readAll ls) "1 9 999999 0,53760 False";
+    let later = [["level", "5"], ["level", "999"], ["at", "1", "2"], ["at", "-5", "+7"]];
+    assertEq (readAll later) "999 3 0 -5,7 False"
+  }
+
+  test "the usages" do {
+    assertEq (readAll [["level", "1000"]]) "usage: level N (0 to 999)";
+    assertEq (readAll [["lives", "0"]]) "usage: lives N (1 to 9)";
+    assertEq (readAll [["score", "-1"]]) "usage: score N (0 to 999999)";
+    assertEq (readAll [["level"]]) "usage: level N (0 to 999)";
+    assertEq (readAll [["at", "1"]]) atUsage;
+    assertEq (readAll [["at", "1", "x"]]) atUsage;
+    assertEq (readAll [["at", "1", "2", "3"]]) atUsage;
+    assertEq (readAll [["at", "1234567890123456789", "0"]]) atUsage;
+    assertEq (readAll [["calm", "x"]]) "usage: calm";
+    assertEq (readAll [["level", "1234567890123456789"]]) "usage: level N (0 to 999)"
+  }
+
+  test "a place fits inside the level and clear of solid tiles" do {
+    assert (fits 0 0 0) "the top left";
+    assert (fits 0 (32 * 4096 - 3072) 0) "the right edge";
+    assert (fits 0 0 (45568 - 4096)) "a tile above the floor";
+    assert (not (fits 0 (0 - 1) 0)) "left of the level";
+    assert (not (fits 0 (32 * 4096 - 3071) 0)) "right of the level";
+    assert (not (fits 0 0 53761)) "below the level";
+    assert (not (fits 0 0 (0 - 1))) "above the level";
+    assert (not (fits 0 32768 45568)) "in the wall";
+    assert (fits 0 29696 45568) "touching the wall";
+    assert (not (fits 0 8704 45569)) "in the floor";
+    assert (fits 1 (48 * 4096 - 3072) 0) "level 1 is 48 wide";
+    assert (placeFits defaultStart) "no place"
+  }
+}

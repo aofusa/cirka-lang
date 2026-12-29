@@ -1,0 +1,412 @@
+module Platformer.World;
+
+-- The state of the side-scrolling platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343), the state it starts from and the camera. Everything is an
+-- `Int` (the positions in subpixels, `Platformer.Units`), a record of them
+-- or a list of them, and the level's grid (`Platformer.Tiles`).
+import Platformer.Levels;
+import Platformer.Tiles;
+import Platformer.Units;
+
+-- The hero (the clay bell child): the top left corner of its box (x, y),
+-- its speeds `vx` and `vy`, whether it stands on the ground and the way it
+-- faces (1 right, -1 left).
+data Hero { MkHero Int Int Int Int Bool Int; }
+
+data Kind deriving (Eq, Show) { Moss; Beetle; }
+
+-- An enemy: its kind, the top left corner of its box (x, y), the way it
+-- walks (1 or -1), its `vy` and whether it stands on the ground.
+data Enemy { MkEnemy Kind Int Int Int Int Bool; }
+
+-- The puff of a stomped enemy: where it is drawn (the top left corner, in
+-- the level's pixels) and the steps it has left (from 16).
+data Puff { MkPuff Int Int Int; }
+
+data Phase deriving (Eq, Show) { Playing; Dying; Cleared; Over; }
+
+-- The phase, the timer (the steps left when `Dying` or `Cleared`, the
+-- steps since the end when `Over`, up to 120), the steps played, the
+-- level, the score and the lives.
+data Status { MkStatus Phase Int Int Int Int Int; }
+
+-- The status, the hero, the enemies (in the order of the level's text),
+-- the seeds left (their tiles (c, r), in the same order), the puffs, the
+-- level's grid and the setting `calm` (no enemies).
+data World { MkWorld Status Hero (List Enemy) (List (Int, Int)) (List Puff) Grid Bool; }
+
+-- The start: the level, the lives, the score, the hero's box at (x, y)
+-- instead of the level's start (`at`), and `calm`.
+data Start { MkStart Int Int Int (Maybe (Int, Int)) Bool; }
+
+-- The start without setup lines.
+fn defaultStart() -> Start { MkStart 1 3 0 Nothing False }
+
+-- The world at the start: playing, no step yet, the level built (no
+-- note). With `at`, the hero's box is there instead (standing if the
+-- ground is under it); a rebuild after a death goes back to the start.
+fn start(st : Start) -> World {
+  match st {
+    MkStart n lives score place calm => {
+      let w = built (MkStatus Playing 0 0 n score lives) calm;
+      match place {
+        Nothing => w;
+        Just p => withHero (heroAt (worldGrid w) (fst p) (snd p)) w;
+      }
+    };
+  }
+}
+
+-- The world with its level built again: the grid, the hero at the start
+-- (still, standing, facing right), every seed, every enemy (none when
+-- `calm`) and no puffs. The score and the lives stay.
+fn resetLevel(w : World) -> World { built (worldStatus w) (worldCalm w) }
+
+private fn built(s : Status, calm : Bool) -> World {
+  let n = statusLevel s;
+  let cells = levelCells n;
+  let hero = foldl (\h, c => if (cellByte c == byteStart) { startOf c } else { h }) still cells;
+  let seeds = map (\c => (cellCol c, cellRow c)) (filter (\c => cellByte c == byteSeed) cells);
+  let enemies = if (calm) { Nil } else { concatMap enemyOf cells };
+  MkWorld s hero enemies seeds Nil (gridOf n) calm
+}
+
+-- A hero at (0, 0), only until the start is found.
+private fn still() -> Hero { MkHero 0 0 0 0 True 1 }
+
+-- The hero at the start `S`: its feet on the tile's bottom.
+private fn startOf(c : Cell) -> Hero {
+  MkHero (cellCol c * tile + 512) ((cellRow c + 1) * tile - heroH) 0 0 True 1
+}
+
+-- The hero still at (x, y), standing if the ground is under it.
+private fn heroAt(g : Grid, x : Int, y : Int) -> Hero {
+  MkHero x y 0 0 (grounded g x y heroW heroH) 1
+}
+
+-- The enemy of a cell `m` or `b`, facing left on its tile's bottom.
+private fn enemyOf(c : Cell) -> List Enemy {
+  let x = cellCol c * tile + 256;
+  let y = (cellRow c + 1) * tile - enemyH;
+  if (cellByte c == byteMoss) {
+    [MkEnemy Moss x y (0 - 1) 0 True]
+  } else if (cellByte c == byteBeetle) {
+    [MkEnemy Beetle x y (0 - 1) 0 True]
+  } else {
+    Nil
+  }
+}
+
+-- The camera: the left edge of the screen in the level's pixels, the
+-- centre of the hero's box at the screen's centre (160), kept inside the
+-- level. A pure function of the hero's x: the world does not hold it.
+fn camera(w : World) -> Int {
+  let right = 16 * gridWidth (worldGrid w) - 320;
+  clamp 0 right (pixel (heroX (worldHero w)) + 6 - 160)
+}
+
+-- ---- the parts ----
+
+fn heroX(x0 : Hero) -> Int {
+  match x0 {
+    MkHero x _ _ _ _ _ => x;
+  }
+}
+
+fn heroY(x0 : Hero) -> Int {
+  match x0 {
+    MkHero _ y _ _ _ _ => y;
+  }
+}
+
+fn heroVx(x0 : Hero) -> Int {
+  match x0 {
+    MkHero _ _ v _ _ _ => v;
+  }
+}
+
+fn heroVy(x0 : Hero) -> Int {
+  match x0 {
+    MkHero _ _ _ v _ _ => v;
+  }
+}
+
+fn heroGround(x0 : Hero) -> Bool {
+  match x0 {
+    MkHero _ _ _ _ g _ => g;
+  }
+}
+
+fn heroFacing(x0 : Hero) -> Int {
+  match x0 {
+    MkHero _ _ _ _ _ f => f;
+  }
+}
+
+-- The hero's box.
+fn heroBox(h : Hero) -> Box { MkBox (heroX h) (heroY h) heroW heroH }
+
+fn enemyKind(x0 : Enemy) -> Kind {
+  match x0 {
+    MkEnemy k _ _ _ _ _ => k;
+  }
+}
+
+fn enemyX(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ x _ _ _ _ => x;
+  }
+}
+
+fn enemyY(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ _ y _ _ _ => y;
+  }
+}
+
+fn enemyDir(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ _ _ d _ _ => d;
+  }
+}
+
+fn enemyVy(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ _ _ _ v _ => v;
+  }
+}
+
+fn enemyGround(x0 : Enemy) -> Bool {
+  match x0 {
+    MkEnemy _ _ _ _ _ g => g;
+  }
+}
+
+-- An enemy's box.
+fn enemyBox(e : Enemy) -> Box { MkBox (enemyX e) (enemyY e) enemyW enemyH }
+
+fn puffX(x0 : Puff) -> Int {
+  match x0 {
+    MkPuff x _ _ => x;
+  }
+}
+
+fn puffY(x0 : Puff) -> Int {
+  match x0 {
+    MkPuff _ y _ => y;
+  }
+}
+
+fn puffLeft(x0 : Puff) -> Int {
+  match x0 {
+    MkPuff _ _ k => k;
+  }
+}
+
+fn statusLevel(x0 : Status) -> Int {
+  match x0 {
+    MkStatus _ _ _ n _ _ => n;
+  }
+}
+
+-- ---- the world's parts ----
+
+fn worldStatus(x0 : World) -> Status {
+  match x0 {
+    MkWorld s _ _ _ _ _ _ => s;
+  }
+}
+
+fn worldHero(x0 : World) -> Hero {
+  match x0 {
+    MkWorld _ h _ _ _ _ _ => h;
+  }
+}
+
+fn worldEnemies(x0 : World) -> List Enemy {
+  match x0 {
+    MkWorld _ _ es _ _ _ _ => es;
+  }
+}
+
+-- The seeds left: their tiles (c, r).
+fn worldSeeds(x0 : World) -> List (Int, Int) {
+  match x0 {
+    MkWorld _ _ _ ss _ _ _ => ss;
+  }
+}
+
+fn worldPuffs(x0 : World) -> List Puff {
+  match x0 {
+    MkWorld _ _ _ _ ps _ _ => ps;
+  }
+}
+
+fn worldGrid(x0 : World) -> Grid {
+  match x0 {
+    MkWorld _ _ _ _ _ g _ => g;
+  }
+}
+
+fn worldCalm(x0 : World) -> Bool {
+  match x0 {
+    MkWorld _ _ _ _ _ _ c => c;
+  }
+}
+
+fn worldPhase(w : World) -> Phase {
+  match worldStatus w {
+    MkStatus p _ _ _ _ _ => p;
+  }
+}
+
+fn worldTimer(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ t _ _ _ _ => t;
+  }
+}
+
+-- The steps played.
+fn worldSteps(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ n _ _ _ => n;
+  }
+}
+
+fn worldLevel(w : World) -> Int { statusLevel (worldStatus w) }
+
+fn worldScore(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ _ c _ => c;
+  }
+}
+
+fn worldLives(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ _ _ l => l;
+  }
+}
+
+-- ---- changes ----
+
+fn withStatus(s : Status, x1 : World) -> World {
+  match x1 {
+    MkWorld _ h es ss ps g c => MkWorld s h es ss ps g c;
+  }
+}
+
+fn withHero(h : Hero, x1 : World) -> World {
+  match x1 {
+    MkWorld s _ es ss ps g c => MkWorld s h es ss ps g c;
+  }
+}
+
+fn withEnemies(es : List Enemy, x1 : World) -> World {
+  match x1 {
+    MkWorld s h _ ss ps g c => MkWorld s h es ss ps g c;
+  }
+}
+
+fn withSeeds(ss : List (Int, Int), x1 : World) -> World {
+  match x1 {
+    MkWorld s h es _ ps g c => MkWorld s h es ss ps g c;
+  }
+}
+
+fn withPuffs(ps : List Puff, x1 : World) -> World {
+  match x1 {
+    MkWorld s h es ss _ g c => MkWorld s h es ss ps g c;
+  }
+}
+
+-- The world in the phase `p` with the timer `t`.
+fn withPhase(p : Phase, t : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus _ _ n lv c l => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+fn withTimer(t : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus p _ n lv c l => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+fn withSteps(n : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus p t _ lv c l => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+fn withLevel(lv : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus p t n _ c l => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+fn withScore(c : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus p t n lv _ l => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+fn withLives(l : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus p t n lv c _ => withStatus (MkStatus p t n lv c l) w;
+  }
+}
+
+tests {
+  fn startAt(n : Int, x : Int, y : Int) -> World { start (MkStart n 3 0 (Just (x, y)) True) }
+
+  test "the default start" do {
+    let w = start defaultStart;
+    assert (worldPhase w == Playing) "playing";
+    assertEqInt (worldTimer w) 0;
+    assertEqInt (worldSteps w) 0;
+    assertEqInt (worldLevel w) 1;
+    assertEqInt (worldScore w) 0;
+    assertEqInt (worldLives w) 3;
+    -- `S` at (2, 11): x = 2 x 4096 + 512, y = 12 x 4096 - 3584.
+    let h = worldHero w;
+    assert ([heroX h, heroY h, heroVx h, heroVy h, heroFacing h] == [8704, 45568, 0, 0, 1]) "hero";
+    assert (heroGround h) "standing";
+    assert (worldSeeds w == [(19, 7), (21, 7), (10, 9), (13, 9)]) "the seeds of level 1";
+    assertEqInt (length (worldEnemies w)) 3;
+    assertEqInt (length (worldPuffs w)) 0;
+    assertEqInt (camera w) 0
+  }
+
+  test "the enemies of level 0 in the order of the text, none when calm" do {
+    let es = worldEnemies (start (MkStart 0 3 0 Nothing False));
+    assert (map enemyKind es == [Beetle, Moss]) "the kinds";
+    assert (map enemyX es == [65792, 110848]) "x = c x 4096 + 256";
+    assert (map enemyY es == [37888, 46080]) "y = (r + 1) x 4096 - 3072";
+    assert (map enemyDir es == [0 - 1, 0 - 1]) "facing left";
+    assertEqInt (length (worldEnemies (start (MkStart 0 3 0 Nothing True)))) 0
+  }
+
+  test "a start at a place stands only on the ground" do {
+    assert (heroGround (worldHero (startAt 0 81919 45568))) "on the ledge";
+    assert (not (heroGround (worldHero (startAt 0 81920 45568)))) "past the ledge";
+    assert (not (heroGround (worldHero (startAt 0 29697 24576)))) "in the air";
+    assertEqInt (heroX (worldHero (startAt 0 81920 45568))) 81920
+  }
+
+  test "the camera follows the hero inside the level" do {
+    assertEqInt (camera (startAt 0 8704 45568)) 0;
+    assertEqInt (camera (startAt 0 46080 45568)) 26;
+    assertEqInt (camera (startAt 0 81919 45568)) 165;
+    assertEqInt (camera (startAt 0 128000 45568)) 192
+  }
+
+  test "a rebuilt level puts the hero back at its start and keeps the score" do {
+    let w = withScore 120 (withLives 2 (startAt 0 81920 45568));
+    let r = resetLevel w;
+    assertEqInt (heroX (worldHero r)) 8704;
+    assertEqInt (worldScore r) 120;
+    assertEqInt (worldLives r) 2;
+    assertEqInt (length (worldEnemies r)) 0;
+    assertEqInt (length (worldSeeds r)) 1
+  }
+}

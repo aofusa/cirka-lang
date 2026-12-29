@@ -1,0 +1,126 @@
+module Platformer.Units;
+
+-- The units of the side-scrolling platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343): every position and speed is an `Int` of subpixels, 256 to a
+-- pixel and 4096 to a tile (16 pixels), so that a replay gives the same
+-- numbers on every CPU (§9.2). A position is the top left corner of a box;
+-- a box `[x, x + w) x [y, y + h)` holds its left and top edges and not its
+-- right and bottom ones, so two boxes that only touch do not overlap. The
+-- pixel and the tile of a position are arithmetic shifts (they round down,
+-- also for a negative position); `/` and `%` round towards 0 and are not
+-- used for positions. The physics is in subpixels a step, 60 steps a
+-- second. No `Float` here.
+
+-- The subpixels of a pixel.
+fn unit() -> Int { 256 }
+
+-- The subpixels of a tile.
+fn tile() -> Int { 4096 }
+
+-- The pixel of a subpixel position: -1 is -1, -257 is -2.
+fn pixel(p : Int) -> Int { primShrInt p 8 }
+
+-- The tile (column or row) of a subpixel position.
+fn tileOf(p : Int) -> Int { primShrInt p 12 }
+
+-- `v` kept within `lo` to `hi`.
+fn clamp(lo : Int, hi : Int, v : Int) -> Int { max lo (min hi v) }
+
+-- The rows of every level (the play field, 224 pixels).
+fn rowCount() -> Int { 14 }
+
+-- The y where a box's top edge is below the level (14 tiles).
+fn bottom() -> Int { 57344 }
+
+-- ---- the physics ----
+
+-- The highest horizontal speed.
+fn run() -> Int { 384 }
+
+-- The change of the horizontal speed on a step with left or right held.
+fn accel() -> Int { 32 }
+
+-- The slowing on a step with neither (or both) held.
+fn friction() -> Int { 48 }
+
+-- The upward speed of a jump.
+fn jumpSpeed() -> Int { 1408 }
+
+-- The highest upward speed once the jump is let go.
+fn cutSpeed() -> Int { 512 }
+
+-- The downward pull of every step.
+fn gravity() -> Int { 64 }
+
+-- The highest downward speed.
+fn fallMax() -> Int { 1536 }
+
+-- The upward speed after stomping an enemy.
+fn bounce() -> Int { 768 }
+
+-- The horizontal speeds of the moss ball and the stone beetle.
+fn mossSpeed() -> Int { 128 }
+
+fn beetleSpeed() -> Int { 256 }
+
+-- ---- the boxes ----
+
+-- The hero's box: 12 x 14 pixels.
+fn heroW() -> Int { 3072 }
+
+fn heroH() -> Int { 3584 }
+
+-- An enemy's box: 14 x 12 pixels.
+fn enemyW() -> Int { 3584 }
+
+fn enemyH() -> Int { 3072 }
+
+-- A box: its top left corner (x, y), its width and its height, in
+-- subpixels.
+data Box { MkBox Int Int Int Int; }
+
+-- Whether two boxes overlap.
+fn overlap(a : Box, b : Box) -> Bool {
+  match a {
+    MkBox ax ay aw ah => match b {
+      MkBox bx by bw bh => ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+    };
+  }
+}
+
+tests {
+  -- The hero's box at (x, y) against a seed's box at the tile (4, 11).
+  fn hitsSeed(x : Int, y : Int) -> Bool {
+    overlap (MkBox x y heroW heroH) (MkBox (4 * 4096 + 1024) (11 * 4096 + 1024) 2048 2048)
+  }
+
+  test "the pixel and the tile of a subpixel round down" do {
+    assertEqInt (pixel 255) 0;
+    assertEqInt (pixel 256) 1;
+    assertEqInt (pixel (0 - 1)) (0 - 1);
+    assertEqInt (pixel (0 - 257)) (0 - 2);
+    assertEqInt (tileOf 4095) 0;
+    assertEqInt (tileOf 4096) 1;
+    assertEqInt (tileOf (0 - 1)) (0 - 1);
+    assertEqInt (tileOf (0 - 4097)) (0 - 2)
+  }
+
+  test "boxes that touch do not overlap, one subpixel more does" do {
+    -- The seed's box is x [17408, 19456) and y [46080, 48128).
+    assert (not (hitsSeed (17408 - 3072) 45568)) "left, touching";
+    assert (hitsSeed (17409 - 3072) 45568) "left, one subpixel in";
+    assert (not (hitsSeed 19456 45568)) "right, touching";
+    assert (hitsSeed 19455 45568) "right, one subpixel in";
+    assert (not (hitsSeed 17408 (46080 - 3584))) "above, touching";
+    assert (hitsSeed 17408 (46081 - 3584)) "above, one subpixel in"
+  }
+
+  test "a jump held to its top rises 14784, three tiles and a bit" do {
+    -- The k-th step of a jump moves 1408 - 64 k up, for k = 1 to 21.
+    let rises = map (\k => jumpSpeed - gravity * k) (range 1 21);
+    assertEqInt (sum rises) 14784;
+    assert (sum rises > 3 * tile && sum rises < 4 * tile) "between 3 and 4 tiles";
+    assertEqInt (clamp 0 192 346) 192;
+    assertEqInt (clamp 0 192 (0 - 86)) 0
+  }
+}

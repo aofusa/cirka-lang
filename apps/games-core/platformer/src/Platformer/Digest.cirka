@@ -1,0 +1,194 @@
+module Platformer.Digest;
+
+-- The text and the hash of the platformer's state (22-games-2d.md
+-- §12.2.3, FEAT-0343): the line of a note, the summary line, the enemies'
+-- lines, the end line and the hash of a world. The hash is the 32-bit
+-- FNV-1a of `Game.Hash.fnvInts` over the world's numbers in a fixed order
+-- (each as 8 bytes of its two's complement, the lowest first), so a
+-- replay's hash is the same on every CPU. The grid and the width (the
+-- level decides them), `calm` and the actions of the last step are not in
+-- it.
+import Game.Hash (fnvInts);
+import Platformer.Rules;
+import Platformer.Units;
+import Platformer.World;
+
+fn kindName(k : Kind) -> String {
+  match k {
+    Moss => "moss";
+    Beetle => "beetle";
+  }
+}
+
+-- 0 the moss ball, 1 the stone beetle.
+fn kindCode(k : Kind) -> Int {
+  match k {
+    Moss => 0;
+    Beetle => 1;
+  }
+}
+
+fn causeName(c : Cause) -> String {
+  match c {
+    Hurt k => kindName k;
+    Thorns => "spikes";
+    Fall => "fall";
+  }
+}
+
+-- The line of a note in the replay's output.
+fn noteText(n : Note) -> String {
+  match n {
+    Jumped => "jump";
+    Landed => "land";
+    Bonked => "bonk";
+    Picked c r => "seed at " ++ showInt c ++ "," ++ showInt r;
+    Stomped k p => "stomp " ++ kindName k ++ " for " ++ showInt p;
+    Died c l => "died (" ++ causeName c ++ "), lives " ++ showInt l;
+    LevelClear l => "level " ++ showInt l ++ " clear";
+    LevelStart l => "level " ++ showInt l ++ " start";
+    GameOver => "game over";
+    Restarted => "restart";
+  }
+}
+
+-- 0 playing, 1 dying, 2 cleared, 3 over.
+fn phaseCode(p : Phase) -> Int {
+  match p {
+    Playing => 0;
+    Dying => 1;
+    Cleared => 2;
+    Over => 3;
+  }
+}
+
+fn phaseName(p : Phase) -> String {
+  match p {
+    Playing => "playing";
+    Dying => "dying";
+    Cleared => "cleared";
+    Over => "over";
+  }
+}
+
+fn yesNo(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+-- `X,Y (XS,YS)`: the pixels and the subpixels of a position.
+fn placeText(x : Int, y : Int) -> String {
+  let px = showInt (pixel x) ++ "," ++ showInt (pixel y);
+  px ++ " (" ++ showInt x ++ "," ++ showInt y ++ ")"
+}
+
+-- `at S: level N, phase P, score C, lives L, hero X,Y (XS,YS), speed
+-- VX,VY, ground yes|no, camera CX, enemies E, seeds K`.
+fn summaryLine(w : World) -> String {
+  let h = worldHero w;
+  let head = "at " ++ showInt (worldSteps w) ++ ": level " ++ showInt (worldLevel w);
+  let state = ", phase " ++ phaseName (worldPhase w) ++ ", score " ++ showInt (worldScore w);
+  let lives = ", lives " ++ showInt (worldLives w) ++ ", hero " ++ placeText (heroX h) (heroY h);
+  let speed = ", speed " ++ showInt (heroVx h) ++ "," ++ showInt (heroVy h);
+  let ground = ", ground " ++ yesNo (heroGround h) ++ ", camera " ++ showInt (camera w);
+  let counts = ", enemies " ++ showInt (length (worldEnemies w));
+  let seeds = ", seeds " ++ showInt (length (worldSeeds w));
+  head ++ state ++ lives ++ speed ++ ground ++ counts ++ seeds
+}
+
+-- `enemies at S: N`, then `enemy I: KIND X,Y (XS,YS), dir D, ground
+-- yes|no` for each enemy in order (`I` from 0).
+fn enemyLines(w : World) -> List String {
+  let es = worldEnemies w;
+  let head = "enemies at " ++ showInt (worldSteps w) ++ ": " ++ showInt (length es);
+  head :: map enemyLine (indexed 0 es)
+}
+
+private fn indexed(i : Int, es : List Enemy) -> List (Int, Enemy) {
+  match es {
+    Nil => Nil;
+    e :: rest => (i, e) :: indexed (i + 1) rest;
+  }
+}
+
+private fn enemyLine(p : (Int, Enemy)) -> String {
+  let e = snd p;
+  let head = "enemy " ++ showInt (fst p) ++ ": " ++ kindName (enemyKind e) ++ " ";
+  let at = placeText (enemyX e) (enemyY e) ++ ", dir " ++ showInt (enemyDir e);
+  head ++ at ++ ", ground " ++ yesNo (enemyGround e)
+}
+
+-- `end: steps S, level N, score C, lives L, phase P, hash H`.
+fn endLine(w : World) -> String {
+  let head = "end: steps " ++ showInt (worldSteps w) ++ ", level " ++ showInt (worldLevel w);
+  let score = ", score " ++ showInt (worldScore w) ++ ", lives " ++ showInt (worldLives w);
+  head ++ score ++ ", phase " ++ phaseName (worldPhase w) ++ ", hash " ++ showInt (hash w)
+}
+
+-- The numbers of a world, in the order of the hash: the steps, the phase,
+-- the timer, the level, the score, the lives; the hero (x, y, `vx`, `vy`,
+-- ground 0 or 1, facing); the number of enemies and each one's kind, x, y,
+-- direction, `vy` and ground; the number of seeds and each one's tile
+-- (c, r); the number of puffs and each one's x, y and steps left.
+fn hashValues(w : World) -> List Int {
+  let h = worldHero w;
+  let status = [worldSteps w, phaseCode (worldPhase w), worldTimer w, worldLevel w];
+  let counts = [worldScore w, worldLives w];
+  let hero = [heroX h, heroY h, heroVx h, heroVy h, flag (heroGround h), heroFacing h];
+  let es = worldEnemies w;
+  let ss = worldSeeds w;
+  let ps = worldPuffs w;
+  let enemies = length es :: concatMap enemyNumbers es;
+  let seeds = length ss :: concatMap (\s => [fst s, snd s]) ss;
+  let puffs = length ps :: concatMap (\p => [puffX p, puffY p, puffLeft p]) ps;
+  concat [status, counts, hero, enemies, seeds, puffs]
+}
+
+private fn flag(b : Bool) -> Int { if (b) { 1 } else { 0 } }
+
+private fn enemyNumbers(e : Enemy) -> List Int {
+  let kind = kindCode (enemyKind e);
+  [kind, enemyX e, enemyY e, enemyDir e, enemyVy e, flag (enemyGround e)]
+}
+
+-- The hash of a world.
+fn hash(w : World) -> Int { fnvInts (hashValues w) }
+
+tests {
+  test "the lines of the notes" do {
+    assertEq (noteText Jumped) "jump";
+    assertEq (noteText Landed) "land";
+    assertEq (noteText Bonked) "bonk";
+    assertEq (noteText (Picked 4 11)) "seed at 4,11";
+    assertEq (noteText (Stomped Moss 100)) "stomp moss for 100";
+    assertEq (noteText (Stomped Beetle 200)) "stomp beetle for 200";
+    assertEq (noteText (Died (Hurt Beetle) 2)) "died (beetle), lives 2";
+    assertEq (noteText (Died Thorns 1)) "died (spikes), lives 1";
+    assertEq (noteText (Died Fall 0)) "died (fall), lives 0";
+    assertEq (noteText (LevelClear 3)) "level 3 clear";
+    assertEq (noteText (LevelStart 4)) "level 4 start";
+    assertEq (noteText GameOver) "game over";
+    assertEq (noteText Restarted) "restart"
+  }
+
+  test "the summary, the enemies, the end and the hash of the start" do {
+    let w = start defaultStart;
+    let line0 = "at 0: level 1, phase playing, score 0, lives 3, hero 34,178 (8704,45568), ";
+    let line1 = "speed 0,0, ground yes, camera 0, enemies 3, seeds 4";
+    assertEq (summaryLine w) (line0 ++ line1);
+    -- 6 + 6 + 1 + 3 x 6 + 1 + 4 x 2 + 1.
+    assertEqInt (length (hashValues w)) 41;
+    -- From the Python model of the rules (outside git).
+    assertEqInt (hash w) 3827285229;
+    let end0 = "end: steps 0, level 1, score 0, lives 3, phase playing, hash 3827285229";
+    assertEq (endLine w) end0
+  }
+
+  test "the enemies' lines" do {
+    let w = start (MkStart 0 3 0 Nothing False);
+    let ls = [
+      "enemies at 0: 2",
+      "enemy 0: beetle 257,148 (65792,37888), dir -1, ground yes",
+      "enemy 1: moss 433,180 (110848,46080), dir -1, ground yes"
+    ];
+    assert (enemyLines w == ls) "level 0";
+    assert (enemyLines (start (MkStart 0 3 0 Nothing True)) == ["enemies at 0: 0"]) "calm"
+  }
+}

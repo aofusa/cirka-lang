@@ -1,0 +1,340 @@
+module Platformer.Levels;
+
+-- The levels of the side-scrolling platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343): rows of text in the source, one character a tile and row 0
+-- at the top. `.` is empty, `#` earth and `=` stonework (both solid), `^`
+-- thorns (deadly in the lower half of the tile), `G` the lantern stone
+-- (the goal), `S` the hero's start, `o` a glowing seed, `m` a moss ball and
+-- `b` a stone beetle (the last four on an empty tile). There are four
+-- designs: the trial level 0 (only by the setup line `level 0`) and the
+-- play levels 1 to 3; a level `n >= 1` is the design `(n - 1) mod 3 + 1`.
+-- The checks of the data (`levelProblems`) run on every design in the
+-- tests below.
+import Data.String as S;
+
+-- A tile of a level's text: its column, its row and its character's byte.
+data Cell { MkCell Int Int Int; }
+
+fn cellCol(x0 : Cell) -> Int {
+  match x0 {
+    MkCell c _ _ => c;
+  }
+}
+
+fn cellRow(x0 : Cell) -> Int {
+  match x0 {
+    MkCell _ r _ => r;
+  }
+}
+
+fn cellByte(x0 : Cell) -> Int {
+  match x0 {
+    MkCell _ _ b => b;
+  }
+}
+
+-- The bytes of the characters.
+fn byteEarth() -> Int { 35 }
+
+fn byteStone() -> Int { 61 }
+
+fn byteThorns() -> Int { 94 }
+
+fn byteGoal() -> Int { 71 }
+
+fn byteStart() -> Int { 83 }
+
+fn byteSeed() -> Int { 111 }
+
+fn byteMoss() -> Int { 109 }
+
+fn byteBeetle() -> Int { 98 }
+
+-- The design of the level `n` (0 to 999; 0 is the trial level).
+fn designOf(n : Int) -> Int { if (n <= 0) { 0 } else { (n - 1) % 3 + 1 } }
+
+-- The rows of the level `n`.
+fn levelRows(n : Int) -> List String { designRows (designOf n) }
+
+-- The width of the level `n`, in tiles.
+fn levelWidth(n : Int) -> Int { rowsWidth (levelRows n) }
+
+-- The cells of the level `n`, row by row from the top, each row from the
+-- left.
+fn levelCells(n : Int) -> List Cell { cellsOf (levelRows n) }
+
+-- The tile codes of the level `n` in the order of its cells: 0 empty, 1
+-- earth, 2 stonework, 3 thorns, 4 the lantern stone (`S`, `o`, `m` and `b`
+-- are 0).
+fn levelCodes(n : Int) -> List Int { map (\c => tileCode (cellByte c)) (levelCells n) }
+
+-- The tile code of a character's byte.
+fn tileCode(b : Int) -> Int {
+  if (b == byteEarth) {
+    1
+  } else if (b == byteStone) {
+    2
+  } else if (b == byteThorns) {
+    3
+  } else if (b == byteGoal) {
+    4
+  } else {
+    0
+  }
+}
+
+private fn designRows(d : Int) -> List String {
+  if (d == 1) { design1 } else if (d == 2) { design2 } else if (d == 3) { design3 } else { design0 }
+}
+
+-- The width of the first row.
+private fn rowsWidth(rows : List String) -> Int {
+  match rows {
+    Nil => 0;
+    r :: _ => strLength r;
+  }
+}
+
+-- The cells of the rows.
+fn cellsOf(rows : List String) -> List Cell { rowCells rows 0 }
+
+private fn rowCells(rows : List String, r : Int) -> List Cell {
+  match rows {
+    Nil => Nil;
+    row :: rest => append (cellsIn (S.toStr row) r 0) (rowCells rest (r + 1));
+  }
+}
+
+private fn cellsIn(v : S.Str, r : Int, c : Int) -> List Cell {
+  if (c >= S.length v) { Nil } else { MkCell c r (S.byteAt v c) :: cellsIn v r (c + 1) }
+}
+
+-- ---- the checks of the data ----
+
+-- What is wrong with the rows of a level (nothing for a good level): 14
+-- rows of one width from 20 to 200, the legend's characters only, one
+-- start, a goal or more, solid ground right under the start and under
+-- every enemy, at most 16 enemies and at most 64 seeds.
+fn levelProblems(rows : List String) -> List String {
+  let cells = cellsOf rows;
+  let w = rowsWidth rows;
+  let shape = [
+    problem (length rows /= 14) "not 14 rows",
+    problem (anyRow (\r => strLength r /= w) rows) "rows of different widths",
+    problem (w < 20 || w > 200) "a width outside 20 to 200",
+    problem (anyCell (\c => not (inLegend (cellByte c))) cells) "a character outside the legend"
+  ];
+  let things = [
+    problem (countOf byteStart cells /= 1) "not one start",
+    problem (countOf byteGoal cells < 1) "no goal",
+    problem (anyCell (\c => standing (cellByte c) && not (onGround rows c)) cells) "nothing under",
+    problem (countOf byteMoss cells + countOf byteBeetle cells > 16) "more than 16 enemies",
+    problem (countOf byteSeed cells > 64) "more than 64 seeds"
+  ];
+  concat (append shape things)
+}
+
+-- `[why]` when `bad`, else nothing.
+private fn problem(bad : Bool, why : String) -> List String { if (bad) { [why] } else { Nil } }
+
+-- Whether any row passes `p`.
+private fn anyRow(p : String -> Bool, xs : List String) -> Bool {
+  foldl (\b, x => b || p x) False xs
+}
+
+-- Whether any cell passes `p`.
+private fn anyCell(p : Cell -> Bool, xs : List Cell) -> Bool { foldl (\b, x => b || p x) False xs }
+
+private fn countOf(b : Int, cells : List Cell) -> Int {
+  length (filter (\c => cellByte c == b) cells)
+}
+
+private fn inLegend(b : Int) -> Bool {
+  b == 46 || tileCode b /= 0 || standing b || b == byteSeed
+}
+
+-- The start and the enemies stand on the tile under them.
+private fn standing(b : Int) -> Bool { b == byteStart || b == byteMoss || b == byteBeetle }
+
+-- Whether the tile right under the cell is in the level and solid.
+private fn onGround(rows : List String, c : Cell) -> Bool {
+  let r = cellRow c + 1;
+  if (r >= 14) { False } else { isSolidByte (charByte rows (cellCol c) r) }
+}
+
+private fn isSolidByte(b : Int) -> Bool { b == byteEarth || b == byteStone }
+
+-- The byte of the character at the column `c` of the row `r` (a `.` outside).
+private fn charByte(rows : List String, c : Int, r : Int) -> Int {
+  match rows {
+    Nil => 46;
+    row :: rest => if (r > 0) {
+      charByte rest c (r - 1)
+    } else if (c < 0 || c >= strLength row) {
+      46
+    } else {
+      S.byteAt (S.toStr row) c
+    };
+  }
+}
+
+-- ---- the four designs (22-games-2d.md §12.2.3) ----
+
+fn design0() -> List String {
+  [
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "...........===..................",
+    "...............................G",
+    "........=.......b..............G",
+    "........=......====.............",
+    "..S.o...=..............^.=.m.=..",
+    "####################..##########",
+    "####################..##########"
+  ]
+}
+
+fn design1() -> List String {
+  [
+    "................................................",
+    "................................................",
+    "................................................",
+    "................................................",
+    "................................................",
+    "................................................",
+    "................................................",
+    "...................o.o..........................",
+    "..................=====.................b.......",
+    "..........o..o........................=====.....",
+    "...............................................G",
+    "..S............m............^^.m............##.G",
+    "#######################..#########..############",
+    "#######################..#########..############"
+  ]
+}
+
+fn design2() -> List String {
+  [
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "................................................................",
+    "........................o.b.o...................................",
+    "............oo..........=====...................b...............",
+    "............##...###.................o...==...=====.............",
+    "..........####...###................====.................##...G.",
+    "..S.....######...###.m........^^.m..................m..^.##...G.",
+    "##############...#######################....####################",
+    "##############...#######################....####################"
+  ]
+}
+
+fn design3() -> List String {
+  [
+    "................................................................................",
+    "................................................................................",
+    "................................................................................",
+    "................................................................................",
+    "................................................................................",
+    "................................................................................",
+    ".....................o.o........................................................",
+    "....................=====.........................b.....................ooo.....",
+    "......ooo......................b.........oo......====.....o.............===.....",
+    ".....=====...................=====.......##..............===....................",
+    "..............###......................####....................##.............G.",
+    "..S.....m.....###..b..^.......m...m..######.^......m..^^.......##..m..b.......G.",
+    "###########..############...#################...############...#################",
+    "###########..############...#################...############...#################"
+  ]
+}
+
+tests {
+  -- The rows of a level with the row `r` changed.
+  fn changed(rows : List String, r : Int, row : String) -> List String {
+    map (\i => if (i == r) { row } else { rowOf rows i }) (range 0 (length rows - 1))
+  }
+
+  fn rowOf(rows : List String, i : Int) -> String {
+    match rows {
+      Nil => "";
+      row :: rest => if (i <= 0) { row } else { rowOf rest (i - 1) };
+    }
+  }
+
+  -- The cells of the level `n` with the byte `b`.
+  fn countIn(n : Int, b : Int) -> Int { length (filter (\c => cellByte c == b) (levelCells n)) }
+
+  fn enemiesIn(n : Int) -> Int { countIn n byteMoss + countIn n byteBeetle }
+
+  -- The tile code at (c, r) of level 0 (32 wide).
+  fn codeAt(c : Int, r : Int) -> Int { cellCode (levelCells 0) (r * 32 + c) }
+
+  fn cellCode(cells : List Cell, i : Int) -> Int {
+    match cells {
+      Nil => 0 - 1;
+      c :: rest => if (i <= 0) { tileCode (cellByte c) } else { cellCode rest (i - 1) };
+    }
+  }
+
+  fn has(x : String, xs : List String) -> Bool { foldl (\b, y => b || y == x) False xs }
+
+  test "the four designs pass the checks of the data" do {
+    assert (levelProblems design0 == Nil) "level 0";
+    assert (levelProblems design1 == Nil) "level 1";
+    assert (levelProblems design2 == Nil) "level 2";
+    assert (levelProblems design3 == Nil) "level 3"
+  }
+
+  test "the sizes and the contents of the designs" do {
+    assert (map levelWidth [0, 1, 2, 3] == [32, 48, 64, 80]) "the widths";
+    assert (map (\n => length (levelRows n)) [0, 1, 2, 3] == [14, 14, 14, 14]) "the rows";
+    assert (map (\n => countIn n byteSeed) [0, 1, 2, 3] == [1, 4, 5, 11]) "the seeds";
+    assert (map enemiesIn [0, 1, 2, 3] == [2, 3, 5, 9]) "the enemies";
+    assert (map (\n => countIn n byteGoal) [0, 1, 2, 3] == [2, 2, 2, 2]) "the goals";
+    assertEqInt (length (levelCodes 3)) (80 * 14)
+  }
+
+  test "a level n is the design (n - 1) mod 3 + 1, level 0 the trial level" do {
+    let ns = [0, 1, 2, 3, 4, 5, 6, 7, 998, 999];
+    assert (map designOf ns == [0, 1, 2, 3, 1, 2, 3, 1, 2, 3]) "the designs";
+    assert (levelRows 4 == design1) "level 4 is level 1"
+  }
+
+  test "the tile codes of the legend" do {
+    let row = S.toStr ".#=^GSomb";
+    let codes = map (\i => tileCode (S.byteAt row i)) (range 0 8);
+    assert (codes == [0, 1, 2, 3, 4, 0, 0, 0, 0]) "the codes";
+    -- Level 0: the wall, the thorns, the goal, the start, the pit, the floor.
+    assertEqInt (codeAt 8 9) 2;
+    assertEqInt (codeAt 23 11) 3;
+    assertEqInt (codeAt 31 8) 4;
+    assertEqInt (codeAt 2 11) 0;
+    assertEqInt (codeAt 20 12) 0;
+    assertEqInt (codeAt 19 12) 1
+  }
+
+  test "the checks catch a wrong level" do {
+    let rows = design0;
+    let blank = S.replicate 32 ".";
+    assert (levelProblems (changed rows 3 "...") == ["rows of different widths"]) "width";
+    let odd = changed rows 3 "..............x.................";
+    assert (levelProblems odd == ["a character outside the legend"]) "legend";
+    let two = changed rows 3 ("S" ++ S.replicate 31 ".");
+    assert (levelProblems two == ["not one start", "nothing under"]) "two starts";
+    let none = changed (changed rows 8 blank) 9 "........=.......b...............";
+    assert (levelProblems none == ["no goal"]) "no goal";
+    let floating = changed rows 9 "........=.......b..m...........G";
+    assert (levelProblems floating == ["nothing under"]) "an enemy in the air";
+    assert (levelProblems (append rows [blank]) == ["not 14 rows"]) "15 rows";
+    let narrow = map (\_ => S.replicate 19 ".") rows;
+    assert (has "a width outside 20 to 200" (levelProblems narrow)) "19 wide"
+  }
+}
