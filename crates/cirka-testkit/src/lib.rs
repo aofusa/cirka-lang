@@ -11,10 +11,11 @@
 //! every crate can use it as a dev-dependency.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Root of the repository (the workspace directory).
@@ -938,8 +939,62 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| 128 + signal)
 }
 
-/// Runs a Haskell program with GHC (`CIRKA_GHC`) and caches the result under
-/// `_build/ghc-cache/`. Returns `None` when `CIRKA_GHC` is unset or empty.
+/// The GHC program named by the value of `CIRKA_GHC`: `ghc` when unset, none
+/// when empty, the value otherwise (the rule of `CIRKA_Z3`; BUG-0341). A
+/// container started without the variable must still compare with GHC.
+pub fn ghc_program(var: Option<OsString>) -> Option<OsString> {
+    match var {
+        None => Some(OsString::from("ghc")),
+        Some(s) if s.is_empty() => None,
+        Some(s) => Some(s),
+    }
+}
+
+/// The GHC of this process: the program named by `CIRKA_GHC` and its
+/// version, or why GHC cannot be used (`CIRKA_GHC` is empty, or the program
+/// cannot run). Probed once with `<program> --numeric-version`.
+pub fn ghc_probe() -> &'static Result<(String, String), String> {
+    static PROBE: OnceLock<Result<(String, String), String>> = OnceLock::new();
+    PROBE.get_or_init(|| {
+        let Some(program) = ghc_program(std::env::var_os("CIRKA_GHC")) else {
+            return Err("CIRKA_GHC is empty".to_string());
+        };
+        let name = program.to_string_lossy().into_owned();
+        match Command::new(&program).arg("--numeric-version").output() {
+            Ok(o) if o.status.success() => {
+                let version = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                Ok((name, version))
+            }
+            Ok(o) => Err(format!(
+                "{name} --numeric-version failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+            Err(e) => Err(format!("cannot run {name}: {e}")),
+        }
+    })
+}
+
+/// The line a suite prints before its cases to say whether it compares with
+/// GHC (ending in a newline, so that it can be written in one piece).
+pub fn ghc_probe_line(suite: &str, probe: &Result<(String, String), String>) -> String {
+    match probe {
+        Ok((program, version)) => {
+            format!("[{suite}] GHC comparisons with {program} {version}\n")
+        }
+        Err(why) => format!("[{suite}] skipped the GHC comparisons: {why}\n"),
+    }
+}
+
+/// Prints [`ghc_probe_line`] for `suite`, in one write (see [`run_suite`]).
+/// `scripts/test-counts.py` reads the `skipped` line, and CI forbids it.
+pub fn announce_ghc_comparisons(suite: &str) {
+    let line = ghc_probe_line(suite, ghc_probe());
+    eprint!("{line}");
+}
+
+/// Runs a Haskell program with GHC (`CIRKA_GHC`, see [`ghc_program`]) and
+/// caches the result under `_build/ghc-cache/`. Returns `None` when
+/// `CIRKA_GHC` is empty.
 pub fn ghc_reference(
     src: &Path,
     stdin: Option<&[u8]>,
@@ -957,7 +1012,7 @@ pub fn ghc_reference_with(
     args: &[String],
     ghc_args: &[String],
 ) -> Option<Result<RunOutput, String>> {
-    let ghc = std::env::var("CIRKA_GHC").ok().filter(|s| !s.is_empty())?;
+    let ghc = ghc_program(std::env::var_os("CIRKA_GHC"))?;
     let text = std::fs::read(src).ok()?;
     let mut key = text.clone();
     // A `Main.hs` is a program of several modules: the other modules of
@@ -1014,7 +1069,9 @@ pub fn ghc_reference_with(
         .output();
     let out = match out {
         Ok(o) => o,
-        Err(e) => return Some(Err(format!("cannot run {ghc}: {e}"))),
+        Err(e) => {
+            return Some(Err(format!("cannot run {}: {e}", ghc.to_string_lossy())));
+        }
     };
     if !out.status.success() {
         return Some(Err(format!(
@@ -1279,6 +1336,31 @@ pub fn validation_errors(captured: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ghc_program_follows_the_rule_of_cirka_z3() {
+        // Unset: `ghc`. Empty: none. Otherwise the value (BUG-0341).
+        assert_eq!(ghc_program(None), Some(OsString::from("ghc")));
+        assert_eq!(ghc_program(Some(OsString::new())), None);
+        assert_eq!(
+            ghc_program(Some(OsString::from("/opt/ghc/bin/ghc"))),
+            Some(OsString::from("/opt/ghc/bin/ghc"))
+        );
+    }
+
+    #[test]
+    fn ghc_probe_lines_end_in_a_newline_and_say_why() {
+        let ok = Ok(("ghc".to_string(), "9.4.7".to_string()));
+        assert_eq!(
+            ghc_probe_line("achc-diff", &ok),
+            "[achc-diff] GHC comparisons with ghc 9.4.7\n"
+        );
+        let no = Err("CIRKA_GHC is empty".to_string());
+        assert_eq!(
+            ghc_probe_line("achc-diff", &no),
+            "[achc-diff] skipped the GHC comparisons: CIRKA_GHC is empty\n"
+        );
+    }
 
     #[test]
     fn thread_cpu_time_reads_the_stat_line() {

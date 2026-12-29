@@ -338,7 +338,7 @@ fn achc_run() {
 
 /// The differential corpus under tests/achc/diff/ (FEAT-0117): checked like
 /// the run tests. The expectations were produced by GHC 9.4 (`-O0`) and are
-/// compared with GHC again when `CIRKA_GHC` is set.
+/// compared with GHC again (`CIRKA_GHC` unset means `ghc`; empty means none).
 #[test]
 fn achc_diff() {
     // Optimized builds only: the run tests cover -O0, and the interpreter
@@ -371,6 +371,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
         })
         .collect();
     assert!(!cases.is_empty());
+    cirka_testkit::announce_ghc_comparisons(suite);
     run_suite(suite, &cases, |c| {
         let mut sm = SourceMap::new();
         let mut opts = cirka_driver::pipeline::Options::new(&c.name);

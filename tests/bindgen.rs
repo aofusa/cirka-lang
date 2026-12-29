@@ -847,6 +847,7 @@ fn bindgen_run() {
     let (achc, cirka) = cirka_integration::cli_bins();
     let cases = discover(&repo_root().join("tests/bindgen/run"), &["h"]);
     assert!(!cases.is_empty());
+    cirka_testkit::announce_ghc_comparisons("bindgen-run");
     run_suite("bindgen-run", &cases, |c| {
         if let Some(why) = missing_requirement(&cfg, c) {
             return Outcome::Skip(why);

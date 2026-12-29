@@ -62,3 +62,5 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 ## メモ
 
 - 2026-12-29: a55 の確かめで見つけた。コンテナの `docker run` は、ホストの環境を引き継がない。そのため、渡す変数の一覧に無い値は、コンテナの中では決まらない。
+- 2026-12-29: 偽のログで確かめた。`[achc-diff] skipped the GHC comparisons: CIRKA_GHC is empty` の行を含むログは、`python3 -I scripts/test-counts.py --forbid-skip '...|CIRKA_Z3|GHC comparisons|memcheck skipped'` が終了コード 1 (`forbidden skip`) で落とし、`[achc-diff] GHC comparisons with ghc 9.4.7` の行だけのログは終了コード 0 で通す (`skipped` の語を含まないので、スキップの行に数えない)。
+- 2026-12-29: 実装は `achc_diff` に加え、同じ `run_programs` を使う `achc_run` も (GHC と比べるので) 行を出す。bench の行のスイート名は `bench` (`bench_programs` は `run_suite` を使わないので決めた名前)。

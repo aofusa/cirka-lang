@@ -259,6 +259,7 @@ fn bench_programs() {
         .collect();
     dirs.sort();
     assert!(dirs.len() >= 6, "bench programs with a `check` file");
+    cirka_testkit::announce_ghc_comparisons("bench");
     let mut failed = Vec::new();
     let mut ran = 0;
     std::thread::scope(|s| {
