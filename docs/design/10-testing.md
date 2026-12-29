@@ -353,7 +353,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `build-runtime` | ランタイムの 3 種 (release・debug・tsan) |
 | `env-checks` (`tsan`、`vulkan-headers`、`vulkan-compute`、`blas`) | TSan・Vulkan・BLAS の確認 (なければ失敗) |
 | `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
-| `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
+| `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト。3 つの `cargo test` を `--no-fail-fast` で動かし、落ちた呼び出しがあっても残りを動かして、最後にまとめて失敗にする (FEAT-1051) |
 | `runtime` | `cirka-runtime` の単体テスト (debug と最適化)、続けて `runtime-tsan` |
 | `runtime-tsan` | `cirka-runtime` のスレッドをまたぐ単体テストを ThreadSanitizer で (上の「ランタイムの単体テストの ThreadSanitizer」) |
 | `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
