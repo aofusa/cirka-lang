@@ -102,8 +102,9 @@ pub(crate) fn split_fun(e: &Expr) -> (Vec<(TyVar, Kind)>, Vec<Binder>, &Expr) {
 /// where the MIR counts two (CirkaLang makes this shape when a type
 /// binder of multiplicity 0 comes after a value parameter).
 ///
-/// The analyses whose facts Core → MIR trusts ([`whnf_params`],
-/// [`whnf_results`], [`whnf_params_and_results`]) count a function's
+/// The analyses whose facts Core → MIR and float-in trust
+/// ([`whnf_params_and_results`], and the walks it shares with
+/// [`whnf_params`] and [`whnf_results`]) count a function's
 /// parameters with this, and take calls apart with [`value_spine`], never
 /// with `split_fun` (BUG-0339). The MIR drops the facts of a function
 /// whose number of facts differs from its number of parameters, so it
@@ -990,14 +991,17 @@ pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// For every top-level function, the parameters that every call passes
 /// already evaluated (FEAT-0066): an evaluated variable, a literal, a
 /// lambda or a constructor (not of a newtype), never an expression to
-/// evaluate first. Code generation then skips forcing them.
+/// evaluate first. Alone, it proves nothing through the results of the
+/// functions returning unboxed tuples; float-in and Core → MIR take the
+/// joint facts ([`whnf_params_and_results`], BUG-0339).
 pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
     whnf_params_counted(p, &mut 0)
 }
 
 /// [`whnf_params`], adding to `work` the nodes its walks visited and the
-/// variables they added to their set of evaluated variables (BUG-0129:
-/// Core to MIR counts its work in tests).
+/// variables they added to their set of evaluated variables (BUG-0129;
+/// Core → MIR counts the work of the joint analysis instead,
+/// [`JointCost::work`]).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
     params_at_calls(p, true, None, None, None, work)
 }
@@ -1011,8 +1015,14 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 /// changes: the pair is then consistent, and it holds at every call and
 /// return for the same reason each one alone does (by induction over the
 /// steps of a run, from `main`). Separately, neither sees the other's
-/// facts, and each loses what only the other could prove. For float-in;
-/// Core → MIR keeps the two separately.
+/// facts, and each loses what only the other could prove. Float-in and
+/// Core → MIR both take these joint facts (BUG-0339's second unit), and
+/// the MIR checks them at every call and return that trusts them, against
+/// its own judgment of the value passed or returned, in every build: the
+/// guard (`check_param_fact`, `check_no_closure`, `check_result_fact`,
+/// `check_tail_results` and, for the functions that C or the runtime
+/// calls, `check_entry_facts`, in `cirka-mir`'s `lower.rs`), which stops
+/// with an internal error wherever the two disagree.
 ///
 /// Only the calls and returns in the bindings that the roots reach count
 /// (`main`, the callback handlers and, when something they reach raises
@@ -1063,7 +1073,11 @@ pub struct JointCost {
 /// count; `None` (no `main`) counts every binding. The facts it gives for
 /// the other bindings are vacuous ([`whnf_params_and_results`]): the
 /// caller must not use them, and should take `live` from the same
-/// program it then rewrites (float-in computes it once for both).
+/// program it then rewrites (float-in computes it once for both). Core →
+/// MIR passes `None`: it lowers every binding it is given, so none of its
+/// facts may be vacuous; after the last `opt::dce_globals` every binding
+/// is live and the facts are float-in's, and with dead bindings left they
+/// are only weaker (more calls and returns count).
 ///
 /// Each round starts both analyses from the last round's facts instead of
 /// everything evaluated (the warm start). The two only ever turn facts
@@ -1237,8 +1251,8 @@ pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -
 }
 
 /// Which results of each function returning an unboxed tuple (CPR,
-/// 06-ir.md §1.7) are evaluated at every return, so that MIR does not
-/// `force` them where a `case` takes the call apart (FEAT-1012: the boxed
+/// 06-ir.md §1.7) are evaluated at every return, so that the code does
+/// not `force` them where a `case` takes the call apart (FEAT-1012: the boxed
 /// fields of a strict constructor). A result is evaluated when every
 /// return gives it a value ([`is_value`], through casts) or a variable
 /// known to be evaluated: a parameter every call passes evaluated
@@ -1246,7 +1260,9 @@ pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -
 /// field, a lazily bound value, or an evaluated result of a call taken
 /// apart. A return that calls such a function shares its results. A
 /// greatest fixed point; anything else in return position makes every
-/// result unknown. Results of unboxed types are always evaluated.
+/// result unknown. Results of unboxed types are always evaluated. Core →
+/// MIR and float-in take these results from the joint fixed point with
+/// the parameters ([`whnf_params_and_results`], BUG-0339).
 pub fn whnf_results(p: &Program) -> HashMap<String, Vec<bool>> {
     whnf_results_with(p, &whnf_params(p))
 }
@@ -1261,8 +1277,9 @@ pub fn whnf_results_with(
 }
 
 /// [`whnf_results_with`], adding to `work` the nodes its walk visited and
-/// the variables it added to its set of evaluated variables (BUG-0193:
-/// Core to MIR counts its work in tests).
+/// the variables it added to its set of evaluated variables (BUG-0193;
+/// Core → MIR counts the work of the joint analysis instead,
+/// [`JointCost::work`]).
 pub fn whnf_results_counted(
     p: &Program,
     params: &HashMap<String, Vec<bool>>,

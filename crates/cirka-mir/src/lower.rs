@@ -70,10 +70,11 @@ pub(crate) fn lower_program_counted_unguarded(
     l.finish()
 }
 
-/// The facts Core → MIR takes from the analyses of `ww` (BUG-0339): per
-/// top-level function, the parameters that every call passes evaluated
-/// (`whnf_params`), and per function returning an unboxed tuple, the
-/// results that every return gives evaluated (`whnf_results`).
+/// The facts Core → MIR takes from the joint analysis of `ww`
+/// (`whnf_params_and_results_counted`, BUG-0339): per top-level function,
+/// the parameters that every call passes evaluated, and per function
+/// returning an unboxed tuple, the results that every return gives
+/// evaluated.
 type Facts = (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>);
 
 impl Lowerer<'_> {
@@ -240,14 +241,15 @@ struct Lowerer<'p> {
     /// 06-ir.md §1.7) and their result types.
     multi: HashMap<String, Vec<Ty>>,
     /// Per function of `multi`, which results every return gives
-    /// evaluated (`whnf_results`, FEAT-1012): not forced where a case
+    /// evaluated (FEAT-1012; the joint analysis since BUG-0339,
+    /// `ww::whnf_params_and_results_counted`): not forced where a case
     /// takes the call apart. Read only through [`Lowerer::result_facts`],
     /// which the guard at the returns reads too (BUG-0339).
     multi_whnf: HashMap<String, Vec<bool>>,
     /// Per top-level function (by its MIR name) whose body trusts
-    /// parameter facts (`whnf_params`, FEAT-0066): those facts, as its
-    /// body takes them (`Pending::whnf`), and its parameters' names. The
-    /// guard checks them at every call (BUG-0339).
+    /// parameter facts (FEAT-0066; the joint analysis since BUG-0339):
+    /// those facts, as its body takes them (`Pending::whnf`), and its
+    /// parameters' names. The guard checks them at every call (BUG-0339).
     param_facts: HashMap<String, (Vec<bool>, Vec<String>)>,
     /// Whether the guard runs (always but in the test of its cost). Each
     /// check adds one unit of work per argument or field it checks, in
@@ -767,14 +769,74 @@ impl<'p> Lowerer<'p> {
         // stops with an internal error wherever the two disagree, in every
         // build (BUG-0339). The functions that C or the runtime calls are
         // checked once, here (`check_entry_facts`).
+        //
+        // The facts are those of the joint analysis
+        // (`ww::whnf_params_and_results_counted`, BUG-0339): the
+        // parameters and the results as one greatest fixed point, as
+        // float-in takes them. A loop that conses onto the array a worker
+        // returned it in the boxed field of an unboxed tuple keeps its
+        // parameter evaluated only with both (`Prelude.foldl`'s copies,
+        // `Vulkan.parseOne$w`); with the two analyses apart, the MIR made
+        // a thunk of each cons that float-in had made lazy, one per
+        // element, a chain that forcing walks as deep as the list is long.
+        //
+        // `live = None`: every binding of `p` counts. The MIR lowers every
+        // binding it is given, so no fact may be vacuous here, and it does
+        // not matter whether a binding is left that the roots do not
+        // reach. Float-in gives the analysis the bindings the roots reach
+        // (`opt::live_globals`); after the last `opt::dce_globals`, which
+        // ends the optimizations, no binding of `p` is unreachable, and
+        // the two compute the same facts. Where they could differ (dead
+        // bindings left in `p`), the MIR counts more calls and returns, so
+        // its greatest fixed point is at most float-in's: its facts are
+        // only weaker, which costs a thunk of what float-in made lazy,
+        // never soundness.
+        //
+        // Why the facts the lowering trusts hold:
+        // - A parameter fact of `f` is trusted only in `f`'s body
+        //   (`Pending::whnf`). Every saturated direct call of `f` lowers
+        //   its arguments in `call_args`, which checks each one against
+        //   the lowering's own judgment (`lazy_judged`) in
+        //   `check_param_fact`; a closure of `f` requires no fact
+        //   (`check_no_closure`), nor does a function that C or the
+        //   runtime calls (`check_entry_facts`). That judgment counts a
+        //   variable evaluated from how it was bound: a parameter with a
+        //   fact, a `let!`, a case binder, a strict or unboxed field, a
+        //   value bound lazily, a field of a call taken apart by
+        //   `case_multi` (`LetMulti`) whose result fact is true, or a
+        //   parameter of a join block that every jump passes evaluated
+        //   (`join_case`: the lowering's own judgment alone). The analysis
+        //   adds a field of an unboxed tuple to its evaluated variables
+        //   only where `case_multi` binds one from the same result facts:
+        //   a `case` of a saturated call of a top-level function returning
+        //   an unboxed tuple, behind the `let`s Core Lint allows
+        //   (`ww::taken_results`, counting parameters and arguments with
+        //   `value_params` and `value_spine`, as `lam_chain` and `spine`
+        //   do); the branches `join_case` joins give it no such field. So
+        //   a parameter fact that is true is one the analysis proved from
+        //   the facts the lowering's judgment uses too, and the lowering
+        //   judges the argument evaluated at every call it lowers.
+        // - A result fact of `f` is trusted only where a caller takes a
+        //   call of `f` apart (`case_multi`: the field is bound without
+        //   `force`). Every return of `f` is a `retmulti` in `tail`, whose
+        //   fields `check_result_fact` checks against the same judgment,
+        //   or a tail call of a function with the same results, whose
+        //   facts must cover `f`'s (`check_tail_results`). The analysis
+        //   (`results_from`) judges each returned field with the parameter
+        //   facts of `f` and the result facts of the calls `f` takes
+        //   apart: those `f`'s body is lowered with.
+        // By induction over the steps of a run, every fact holds where it
+        // is trusted: each one is used only after a call or a return that
+        // was checked, with facts that held before it. Wherever the
+        // analysis and the lowering disagree, the guard stops with an
+        // internal error instead of letting a thunk be read as a value.
         let (evaluated, multi_whnf) = match given {
             Some(f) => f,
             None => {
-                let mut ww_work = 0;
-                let evaluated = core::ww::whnf_params_counted(p, &mut ww_work);
-                let res = core::ww::whnf_results_counted(p, &evaluated, &mut ww_work);
-                self.work.set(self.work.get() + ww_work);
-                (evaluated, res)
+                let mut cost = core::ww::JointCost::default();
+                let facts = core::ww::whnf_params_and_results_counted(p, None, &mut cost);
+                self.work.set(self.work.get() + cost.work);
+                facts
             }
         };
         self.multi_whnf = multi_whnf;
