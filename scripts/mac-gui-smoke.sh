@@ -22,7 +22,10 @@
 #             chess_reference and chess_play (FEAT-0339, the same way), or
 #             the fixed-screen shooter's shooter_sdl, shooter_reference and
 #             shooter_replay (FEAT-0340, the same way), or the roguelike's
-#             dungeon_sdl and dungeon_reference (FEAT-0341, the same way).
+#             dungeon_sdl and dungeon_reference (FEAT-0341, the same way),
+#             or the bullet-hell shooter's bullet_hell_sdl,
+#             bullet_hell_reference, bullet_hell_replay and
+#             bullet_hell_bench (FEAT-0342, the same way).
 #             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
@@ -136,6 +139,37 @@
 #   the start too. Naming dungeon_sdl also runs dungeon_reference, after
 #   it. The pictures are not compared here either. There is no replay and
 #   no name for a person to play
+# - bullet_hell_sdl, bullet_hell_reference (only when named; FEAT-0342,
+#   22-games-2d.md section 12.2.2): the bullet-hell shooter's window
+#   (apps/games-core/bullet-hell/gui/sdl, wave 1 by default) the same way as
+#   shooter_sdl (180 frames, its PNG, 120 s; exit code 0 and the PNG). The
+#   window steps in real time, so the number of steps of 180 frames depends
+#   on the machine: its last line `bullet-hell-sdl: wave W, steps K, score
+#   C` gives K, and bullet_hell_reference (the headless app,
+#   apps/games-core/bullet-hell/gui/headless) then draws `reference PATH 1
+#   K`, the CPU's picture after K steps with nothing pressed from wave 1,
+#   the same state. Naming bullet_hell_sdl also runs bullet_hell_reference,
+#   after it; without a line of steps, bullet_hell_reference fails without
+#   running. bullet_hell_reference named alone draws `reference PATH 1 0`
+#   (the first picture). The pictures are not compared here either; whether
+#   the sound was heard is not checked
+# - bullet_hell_replay (only when named; FEAT-0342): the bullet-hell
+#   shooter's replay app (apps/games-core/bullet-hell/cui, no window and no
+#   Vulkan) built for this Mac and run on each case of its tests/cases/ as
+#   shooter_replay is, in <WORK>/runs/bullet_hell_replay; writes
+#   <WORK>/results/bullet_hell_replay.tsv. It is integers only, so its
+#   output is the same on arm64 as on x86-64
+# - bullet_hell_bench (only when named; FEAT-0342, 22-games-2d.md section
+#   12.2.2): the frame-time bench bench/bullet-hell (a project) built with
+#   -O2 and the release runtime, and run with `600` (frames) under 300 s. It
+#   passes when the exit code is 0 and its standard output is the file
+#   bench/bullet-hell/expect. When the exit code is not 0 it runs again
+#   with `600 cpu` (no GPU: only the step and the scene are timed), and the
+#   result is a failure that names the GPU layer's exit code and its first
+#   line of standard error (a bug to file); the cpu run's lines are kept
+#   all the same. Writes <WORK>/results/bullet_hell_bench.txt: the
+#   standard output and the standard error of each run (the `bench:` lines
+#   are the times)
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -152,7 +186,9 @@
 # .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png,
 # solitaire_reference.png, chess_sdl.png, chess_reference.png,
 # shooter_sdl.png and shooter_reference.png, shooter_replay.tsv,
-# dungeon_sdl.png and dungeon_reference.png,
+# dungeon_sdl.png and dungeon_reference.png, bullet_hell_sdl.png,
+# bullet_hell_reference.png, bullet_hell_replay.tsv and
+# bullet_hell_bench.txt,
 # <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
@@ -194,8 +230,10 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # counted in the "of 3" of the last line. The chess (FEAT-0339) is the same
 # three under its own names. The fixed-screen shooter (FEAT-0340) has its
 # window and its reference, and its replay app run on its cases. The
-# roguelike (FEAT-0341) has its window and its reference.
-games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference"
+# roguelike (FEAT-0341) has its window and its reference. The bullet-hell
+# shooter (FEAT-0342) has its window, its reference, its replay app and its
+# bench.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
 chess_dir=apps/games-core/chess/gui/sdl
@@ -205,9 +243,15 @@ shooter_ref_dir=apps/games-core/shooter/gui/headless
 shooter_cui_dir=apps/games-core/shooter/cui
 dungeon_dir=apps/games-core/dungeon/gui/sdl
 dungeon_ref_dir=apps/games-core/dungeon/gui/headless
+bullet_hell_dir=apps/games-core/bullet-hell/gui/sdl
+bullet_hell_ref_dir=apps/games-core/bullet-hell/gui/headless
+bullet_hell_cui_dir=apps/games-core/bullet-hell/cui
+bullet_hell_bench_dir=bench/bullet-hell
 # The steps of the shooter's reference picture: 0 unless shooter_sdl runs,
 # whose output gives them.
 shooter_steps=0
+# The same for the bullet-hell shooter's reference picture.
+bullet_hell_steps=0
 # The frames of the unattended windowed run.
 game_frames=180
 if [ "$#" = 0 ]; then
@@ -254,6 +298,17 @@ else
             done
             to_run="$kept shooter_reference"
             shooter_steps=
+            ;;
+    esac
+    # So is the bullet-hell shooter's.
+    case "$to_run " in
+        *" bullet_hell_sdl "*)
+            kept=
+            for want in $to_run; do
+                [ "$want" = bullet_hell_reference ] || kept="$kept $want"
+            done
+            to_run="$kept bullet_hell_reference"
+            bullet_hell_steps=
             ;;
     esac
 fi
@@ -479,6 +534,7 @@ exit_note() {
 build_sample() {
     bs_name=$1
     bs_src=$root/tests/cirkalang/gui/$bs_name.cirka
+    bs_opt=
     case $bs_name in
         solitaire_sdl | solitaire_play) bs_src=$root/$game_dir ;;
         solitaire_reference) bs_src=$root/$ref_dir ;;
@@ -489,6 +545,13 @@ build_sample() {
         shooter_replay) bs_src=$root/$shooter_cui_dir ;;
         dungeon_sdl) bs_src=$root/$dungeon_dir ;;
         dungeon_reference) bs_src=$root/$dungeon_ref_dir ;;
+        bullet_hell_sdl) bs_src=$root/$bullet_hell_dir ;;
+        bullet_hell_reference) bs_src=$root/$bullet_hell_ref_dir ;;
+        bullet_hell_replay) bs_src=$root/$bullet_hell_cui_dir ;;
+        bullet_hell_bench)
+            bs_src=$root/$bullet_hell_bench_dir
+            bs_opt=-O2
+            ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -497,7 +560,7 @@ build_sample() {
         record "$bs_name" none fail "no $bs_src"
         return
     fi
-    (cd "$work" && with_timeout 600 "$cirka" build --runtime=release \
+    (cd "$work" && with_timeout 600 "$cirka" build $bs_opt --runtime=release \
         "--build-dir=$work/build/$bs_name" \
         "-L$sdl3" "-L$vk_lib" "-Wl,-rpath,$sdl3" "-Wl,-rpath,$vk_lib" \
         -o "$work/bin/$bs_name" "$bs_src") </dev/null >"$bs_res.build.out" 2>"$bs_res.build.err"
@@ -521,9 +584,10 @@ build_sample() {
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
 # limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
 # solitaire_reference, chess_sdl, chess_reference, shooter_sdl,
-# shooter_reference, dungeon_sdl and dungeon_reference). Only solitaire_sdl,
-# chess_sdl, shooter_sdl and dungeon_sdl get CIRKA_GAME_FRAMES and
-# CIRKA_GAME_PNG; the others have them unset.
+# shooter_reference, dungeon_sdl, dungeon_reference, bullet_hell_sdl and
+# bullet_hell_reference). Only solitaire_sdl, chess_sdl, shooter_sdl,
+# dungeon_sdl and bullet_hell_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG;
+# the others have them unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -535,7 +599,7 @@ run_sample() {
     (
         cd "$rs_dir" || exit 1
         case $rs_name in
-            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)
+            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)
                 CIRKA_GAME_FRAMES=$game_frames
                 CIRKA_GAME_PNG=$rs_dir/$rs_name.png
                 export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
@@ -555,7 +619,8 @@ run_sample() {
     fi
     case $rs_name in
         gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference | \
-            shooter_sdl | shooter_reference | dungeon_sdl | dungeon_reference)
+            shooter_sdl | shooter_reference | dungeon_sdl | dungeon_reference | \
+            bullet_hell_sdl | bullet_hell_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -576,13 +641,15 @@ run_sample() {
     record "$rs_name" "$rs_code" "$rs_result" "$rs_reason"
 }
 
-# run_replay: runs the built shooter_replay on each case of the replay app's
-# tests/cases/ (a file <case>.args), as the header says: one line of
-# results/shooter_replay.tsv a case, and one result for all of them.
+# run_replay NAME DIR: runs the built replay app NAME (shooter_replay, or
+# bullet_hell_replay) on each case of the tests/cases/ of its project DIR
+# (a file <case>.args), as the header says: one line of results/NAME.tsv a
+# case, and one result for all of them.
 run_replay() {
-    rr_cases=$root/$shooter_cui_dir/tests/cases
-    rr_dir=$work/runs/shooter_replay
-    rr_tsv=$work/results/shooter_replay.tsv
+    rr_name=$1
+    rr_cases=$root/$2/tests/cases
+    rr_dir=$work/runs/$rr_name
+    rr_tsv=$work/results/$rr_name.tsv
     mkdir -p "$rr_dir"
     ran=$((ran + 1))
     printf 'case\tresult\n' >"$rr_tsv"
@@ -604,7 +671,7 @@ run_replay() {
             while IFS= read -r rr_a || [ -n "$rr_a" ]; do
                 set -- "$@" "$rr_a"
             done <"$rr_args"
-            with_timeout 120 env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/shooter_replay" "$@"
+            with_timeout 120 env CIRKA_LEAK_CHECK=1 CIRKA_STATS=1 "$work/bin/$rr_name" "$@"
         ) <"$rr_in" >"$rr_out.stdout" 2>"$rr_out.stderr"
         rr_code=$?
         rr_want=0
@@ -633,13 +700,88 @@ run_replay() {
     done
     if [ "$rr_n" = 0 ]; then
         failed=$((failed + 1))
-        record shooter_replay none fail "no case in $rr_cases"
+        record "$rr_name" none fail "no case in $rr_cases"
     elif [ "$rr_bad" = 0 ]; then
         passed=$((passed + 1))
-        record shooter_replay 0 pass "$rr_n cases passed"
+        record "$rr_name" 0 pass "$rr_n cases passed"
     else
         failed=$((failed + 1))
-        record shooter_replay 1 fail "$rr_bad of $rr_n cases failed, the first $rr_first"
+        record "$rr_name" 1 fail "$rr_bad of $rr_n cases failed, the first $rr_first"
+    fi
+}
+
+# run_bench: the bench bench/bullet-hell, as the header says: `600` frames,
+# and when that exits with a code other than 0 `600 cpu` too (the GPU
+# layer's failure is the result). It passes when the exit code is 0 and the
+# standard output is the file `expect` of the bench. The standard output
+# and the standard error of each run go to results/bullet_hell_bench.txt.
+run_bench() {
+    rb_dir=$work/runs/bullet_hell_bench
+    rb_res=$work/results/bullet_hell_bench
+    rb_want=$root/$bullet_hell_bench_dir/expect
+    mkdir -p "$rb_dir"
+    ran=$((ran + 1))
+    (
+        cd "$rb_dir" || exit 1
+        unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+        with_timeout 300 "$work/bin/bullet_hell_bench" 600
+    ) </dev/null >"$rb_res.stdout" 2>"$rb_res.stderr"
+    rb_code=$?
+    rb_exit=$rb_code
+    rb_gpu=
+    rb_mode=
+    if [ "$rb_code" != 0 ]; then
+        exit_note "$rb_code"
+        rb_line=$(grep -v '^cirka-stats:' "$rb_res.stderr" | sed -n '1p' | cut -c1-120)
+        rb_gpu="the GPU layer failed (exit code $rb_code$note${rb_line:+: $rb_line})"
+        mv "$rb_res.stdout" "$rb_res.gpu.stdout"
+        mv "$rb_res.stderr" "$rb_res.gpu.stderr"
+        (
+            cd "$rb_dir" || exit 1
+            unset CIRKA_GAME_FRAMES CIRKA_GAME_PNG
+            with_timeout 300 "$work/bin/bullet_hell_bench" 600 cpu
+        ) </dev/null >"$rb_res.stdout" 2>"$rb_res.stderr"
+        rb_code=$?
+        rb_mode=" cpu"
+    fi
+    {
+        if [ -n "$rb_gpu" ]; then
+            echo "== bullet_hell_bench 600: $rb_gpu"
+            echo "-- standard output"
+            cat "$rb_res.gpu.stdout"
+            echo "-- standard error"
+            cat "$rb_res.gpu.stderr"
+        fi
+        echo "== bullet_hell_bench 600$rb_mode: exit code $rb_code"
+        echo "-- standard output"
+        cat "$rb_res.stdout"
+        echo "-- standard error"
+        cat "$rb_res.stderr"
+    } >"$work/results/bullet_hell_bench.txt"
+    rb_why=
+    if [ "$rb_code" != 0 ]; then
+        exit_note "$rb_code"
+        rb_why="exit code $rb_code$note"
+    elif cmp -s "$rb_res.stdout" "$rb_want"; then
+        rb_why=
+    else
+        rb_why="standard output is not bench/bullet-hell/expect"
+    fi
+    if [ -n "$rb_gpu" ]; then
+        if [ -n "$rb_why" ]; then
+            rb_why="with cpu: $rb_why"
+        else
+            rb_why="with cpu: exit code 0 and the expected standard output"
+        fi
+        failed=$((failed + 1))
+        record bullet_hell_bench "$rb_exit" fail "$rb_gpu; $rb_why"
+    elif [ -n "$rb_why" ]; then
+        failed=$((failed + 1))
+        record bullet_hell_bench "$rb_exit" fail "$rb_why"
+    else
+        rb_total=$(grep -m 1 '^bench: bullet-hell total' "$rb_res.stderr" | cut -c1-150)
+        passed=$((passed + 1))
+        record bullet_hell_bench "$rb_exit" pass "$rb_total"
     fi
 }
 
@@ -680,11 +822,26 @@ for name in $to_run; do
                 record shooter_reference none fail "no line 'shooter-sdl: seed S, steps K, score C' from shooter_sdl"
             fi
             ;;
-        shooter_replay) run_replay ;;
+        shooter_replay) run_replay shooter_replay "$shooter_cui_dir" ;;
         dungeon_sdl) run_sample dungeon_sdl 120 ;;
         dungeon_reference)
             run_sample dungeon_reference 120 reference "$work/runs/$name/$name.png"
             ;;
+        bullet_hell_sdl)
+            run_sample bullet_hell_sdl 120
+            bullet_hell_steps=$(sed -n 's/^bullet-hell-sdl: wave [0-9][0-9]*, steps \([0-9][0-9]*\), score [0-9][0-9]*$/\1/p' \
+                "$work/results/bullet_hell_sdl.stdout" | sed -n '1p')
+            ;;
+        bullet_hell_reference)
+            if [ -n "$bullet_hell_steps" ]; then
+                run_sample bullet_hell_reference 120 reference "$work/runs/$name/$name.png" 1 "$bullet_hell_steps"
+            else
+                failed=$((failed + 1))
+                record bullet_hell_reference none fail "no line 'bullet-hell-sdl: wave W, steps K, score C' from bullet_hell_sdl"
+            fi
+            ;;
+        bullet_hell_replay) run_replay bullet_hell_replay "$bullet_hell_cui_dir" ;;
+        bullet_hell_bench) run_bench ;;
     esac
 done
 end=$(date +%s)

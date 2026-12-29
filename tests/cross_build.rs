@@ -5949,9 +5949,10 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // The chess's are the same three under their own names (FEAT-0339); the
     // fixed-screen shooter has its window, its reference and its replay app
     // (FEAT-0340); the roguelike has its window and its reference
-    // (FEAT-0341).
+    // (FEAT-0341); the bullet-hell shooter has its window, its reference,
+    // its replay app and its bench (FEAT-0342).
     assert!(sh.contains(
-        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference\""
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench\""
     ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
@@ -5959,7 +5960,9 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("chess_ref_dir=apps/games-core/chess/gui/headless"));
     assert!(sh.contains("game_frames=180"));
     assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
-    assert!(sh.contains("solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)"));
+    assert!(
+        sh.contains("solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)")
+    );
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
     assert!(sh.contains("run_sample solitaire_reference 120 reference "));
@@ -5973,15 +5976,36 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains(
         "run_sample shooter_reference 120 reference \"$work/runs/$name/$name.png\" 1 \"$shooter_steps\""
     ));
-    assert!(sh.contains("shooter_replay) run_replay ;;"));
+    assert!(sh.contains("shooter_replay) run_replay shooter_replay \"$shooter_cui_dir\" ;;"));
     assert!(sh.contains("grep -v '^cirka-stats:'"));
-    assert!(sh.contains("rr_tsv=$work/results/shooter_replay.tsv"));
+    assert!(sh.contains("rr_tsv=$work/results/$rr_name.tsv"));
     assert!(sh.contains("dungeon_dir=apps/games-core/dungeon/gui/sdl"));
     assert!(sh.contains("dungeon_ref_dir=apps/games-core/dungeon/gui/headless"));
     assert!(sh.contains("dungeon_sdl) run_sample dungeon_sdl 120 ;;"));
     assert!(
         sh.contains("run_sample dungeon_reference 120 reference \"$work/runs/$name/$name.png\"\n")
     );
+    // The bullet-hell shooter's: the window and its reference the shooter's
+    // way (the steps of the window's last line), the replay app on its cases,
+    // and the bench built with -O2, run with 600 frames and, when that
+    // fails, with `cpu` (FEAT-0342).
+    assert!(sh.contains("bullet_hell_dir=apps/games-core/bullet-hell/gui/sdl"));
+    assert!(sh.contains("bullet_hell_ref_dir=apps/games-core/bullet-hell/gui/headless"));
+    assert!(sh.contains("bullet_hell_cui_dir=apps/games-core/bullet-hell/cui"));
+    assert!(sh.contains("bullet_hell_bench_dir=bench/bullet-hell"));
+    assert!(sh.contains("run_sample bullet_hell_sdl 120\n"));
+    assert!(sh.contains(
+        "run_sample bullet_hell_reference 120 reference \"$work/runs/$name/$name.png\" 1 \"$bullet_hell_steps\""
+    ));
+    assert!(
+        sh.contains(
+            "bullet_hell_replay) run_replay bullet_hell_replay \"$bullet_hell_cui_dir\" ;;"
+        )
+    );
+    assert!(sh.contains("bullet_hell_bench) run_bench ;;"));
+    assert!(sh.contains("bs_opt=-O2"));
+    assert!(sh.contains("\"$work/bin/bullet_hell_bench\" 600 cpu"));
+    assert!(sh.contains("$work/results/bullet_hell_bench.txt"));
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -6035,14 +6059,23 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)
+        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
             if [ "$name" = shooter_sdl ]; then
                 echo 'case ${FAKE_NO_STEPS-} in "") echo "shooter-sdl: seed 1, steps 171, score 0" ;; esac'
             fi
+            if [ "$name" = bullet_hell_sdl ]; then
+                echo 'case ${FAKE_NO_STEPS-} in "") echo "bullet-hell-sdl: wave 1, steps 233, score 0" ;; esac'
+            fi
             ;;
-        shooter_replay)
+        bullet_hell_bench)
+            echo 'echo "bench frames=${CIRKA_GAME_FRAMES-unset} args=$*" >> "$TMPDIR/game.log"'
+            echo 'case "$*" in *cpu*) ;; *) [ -z "${FAKE_BENCH_NO_GPU-}" ] || { echo "no GPU here" >&2; exit 4; } ;; esac'
+            echo 'echo "${FAKE_BENCH_STDOUT-heaviest: fake line}"'
+            echo 'echo "bench: bullet-hell total (us): median 1, p99 2, max 3, frames over 8000: 0" >&2'
+            ;;
+        shooter_replay | bullet_hell_replay)
             echo 'echo "replay frames=${CIRKA_GAME_FRAMES-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'cat'
             echo 'echo "args=$*"'
@@ -6053,7 +6086,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference | chess_reference | shooter_reference | dungeon_reference)
+        solitaire_reference | chess_reference | shooter_reference | dungeon_reference | bullet_hell_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -6826,6 +6859,290 @@ fn the_macos_smoke_script_runs_the_roguelike_and_its_reference() {
         assert_eq!(code, 2, "{name}: {out}\n{err}");
         assert!(err.contains(&format!("unknown sample {name}")), "{err}");
     }
+}
+
+/// The bullet-hell shooter's window (FEAT-0342, 22-games-2d.md §12.2.2):
+/// `bullet_hell_sdl` runs unattended like the other games' windows, and
+/// `bullet_hell_reference` runs after it (also when named first) with the
+/// steps that the window's last line gives (`reference PATH 1 K`); named
+/// alone it draws the first picture (`1 0`); without the line it fails
+/// unrun.
+#[test]
+fn the_macos_smoke_script_runs_the_bullet_hell_and_its_reference_after_the_steps() {
+    let co = gui_smoke_checkout("mac-gui-smoke-bullet-hell");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/bullet-hell/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/bullet-hell/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let both = format!(
+        "sdl frames=180 png={r}/_remote/g/runs/bullet_hell_sdl/bullet_hell_sdl.png args=\n\
+         reference frames=unset png=unset args=reference {r}/_remote/g/runs/bullet_hell_reference/bullet_hell_reference.png 1 233\n"
+    );
+    for args in [
+        &["_remote/g", "art", "bullet_hell_sdl"][..],
+        &[
+            "_remote/g",
+            "art",
+            "bullet_hell_reference",
+            "bullet_hell_sdl",
+        ][..],
+    ] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &callers, args);
+        assert_eq!(code, 0, "{args:?}: {out}\n{err}");
+        for want in [
+            "pass  bullet_hell_sdl (0)\n",
+            "pass  bullet_hell_reference (0)\n",
+            "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+        ] {
+            assert!(out.contains(want), "{args:?}: no {want:?} in\n{out}");
+        }
+        for other in ["shooter_", "bullet_hell_replay", "bullet_hell_bench"] {
+            assert!(!out.contains(other), "{other}: {out}");
+        }
+        let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+        assert_eq!(game_log, both, "{args:?}");
+        assert_eq!(
+            std::fs::read(results.join("bullet_hell_sdl.png")).unwrap(),
+            b"gamepng"
+        );
+        assert_eq!(
+            std::fs::read(results.join("bullet_hell_reference.png")).unwrap(),
+            b"refpng"
+        );
+        let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+        for want in [
+            format!("-o {r}/_remote/g/bin/bullet_hell_sdl {r}/apps/games-core/bullet-hell/gui/sdl"),
+            format!(
+                "-o {r}/_remote/g/bin/bullet_hell_reference {r}/apps/games-core/bullet-hell/gui/headless"
+            ),
+        ] {
+            assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+        }
+        assert!(!build_log.contains("-O2"), "{build_log}");
+        assert_eq!(build_log.lines().count(), 5, "{build_log}");
+    }
+
+    // The reference alone: the first picture, no window.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "bullet_hell_reference"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("1 run: 1 passed, 0 failed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        format!(
+            "reference frames=unset png=unset args=reference {r}/_remote/g/runs/bullet_hell_reference/bullet_hell_reference.png 1 0\n"
+        )
+    );
+
+    // A window without its line of steps: the reference fails, unrun.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_STEPS", "1")],
+        &["_remote/g", "art", "bullet_hell_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "pass  bullet_hell_sdl (0)\n",
+        "fail  bullet_hell_reference (none): no line 'bullet-hell-sdl: wave W, steps K, score C' from bullet_hell_sdl\n",
+        "1 run: 1 passed, 1 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!results.join("bullet_hell_reference.png").exists());
+
+    // No name for a person to play.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "bullet_hell_play"],
+    );
+    assert_eq!(code, 2, "{out}\n{err}");
+    assert!(err.contains("unknown sample bullet_hell_play"), "{err}");
+}
+
+/// The bullet-hell shooter's replay app (FEAT-0342) is built from
+/// apps/games-core/bullet-hell/cui and run on each case of its tests/cases/
+/// as the shooter's is, in its own directory and with its own results file;
+/// naming it does not run the shooter's.
+#[test]
+fn the_macos_smoke_script_replays_the_bullet_hell_cases() {
+    let co = gui_smoke_checkout("mac-gui-smoke-bullet-hell-replay");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/bullet-hell/cui/cirka.toml", "x\n");
+    let cases = "apps/games-core/bullet-hell/cui/tests/cases";
+    put(&co, &format!("{cases}/plain.args"), "");
+    put(&co, &format!("{cases}/plain.stdin"), "hit\n");
+    put(&co, &format!("{cases}/plain.stdout"), "hit\nargs=\n");
+    put(&co, &format!("{cases}/badargs.args"), "x\n");
+    put(&co, &format!("{cases}/badargs.stdout"), "args=x\n");
+    put(&co, &format!("{cases}/badargs.exitcode"), "2\n");
+    let work = co.join("_remote/g");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("CIRKA_GAME_FRAMES", "5")],
+        &["_remote/g", "art", "bullet_hell_replay"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  bullet_hell_replay (0): 2 cases passed\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert!(!out.contains("shooter_replay"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("results/bullet_hell_replay.tsv")).unwrap(),
+        "case\tresult\nbadargs\tpass\nplain\tpass\n"
+    );
+    assert!(!work.join("results/shooter_replay.tsv").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "replay frames=unset args=x\nreplay frames=unset args=\n"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/bullet_hell_replay {r}/apps/games-core/bullet-hell/cui"
+        )),
+        "{build_log}"
+    );
+    // A case that differs fails the run.
+    put(&co, &format!("{cases}/plain.stdout"), "other\n");
+    let (code, out, _) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "bullet_hell_replay"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "fail  bullet_hell_replay (1): 1 of 2 cases failed, the first plain (standard output)"
+        ),
+        "{out}"
+    );
+}
+
+/// The bullet-hell shooter's bench (FEAT-0342, 22-games-2d.md §12.2.2):
+/// `bullet_hell_bench` builds bench/bullet-hell with -O2 and the release
+/// runtime and runs it with `600` and no variable of the game. It passes on
+/// exit code 0 and the standard output of `expect`; both streams go to
+/// results/bullet_hell_bench.txt. When the first run exits with another
+/// code, `600 cpu` runs too and the result is a failure that names the GPU
+/// layer's exit code and its first line.
+#[test]
+fn the_macos_smoke_script_runs_the_bullet_hell_bench_and_falls_back_to_cpu() {
+    let co = gui_smoke_checkout("mac-gui-smoke-bullet-hell-bench");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "bench/bullet-hell/cirka.toml", "x\n");
+    put(&co, "bench/bullet-hell/expect", "heaviest: fake line\n");
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let named = &["_remote/g", "art", "bullet_hell_bench"][..];
+
+    // The run passes: one run, with 600 and no variable of the game.
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &callers, named);
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  bullet_hell_bench (0): bench: bullet-hell total (us): median 1, p99 2, max 3, frames over 8000: 0\n",
+        "built 3 of 3; 1 run: 1 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "bench frames=unset args=600\n"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "build -O2 --runtime=release --build-dir={r}/_remote/g/build/bullet_hell_bench"
+        )) && build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/bullet_hell_bench {r}/bench/bullet-hell"
+        )),
+        "{build_log}"
+    );
+    // The other programs are not built with -O2.
+    assert_eq!(build_log.matches("-O2").count(), 1, "{build_log}");
+    let text = std::fs::read_to_string(results.join("bullet_hell_bench.txt")).unwrap();
+    assert!(
+        text.starts_with("== bullet_hell_bench 600: exit code 0\n-- standard output\nheaviest: fake line\n-- standard error\nbench: bullet-hell total"),
+        "{text}"
+    );
+    assert!(!text.contains("cpu"), "{text}");
+
+    // Another standard output fails it, with the exit code 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_BENCH_STDOUT", "heaviest: other")],
+        named,
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains(
+            "fail  bullet_hell_bench (0): standard output is not bench/bullet-hell/expect\n"
+        ),
+        "{out}"
+    );
+
+    // The GPU layer fails: the cpu run is made and kept, and the result
+    // names the failure.
+    let (code, out, err) = gui_smoke(&co, Some("vk"), &[("FAKE_BENCH_NO_GPU", "1")], named);
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  bullet_hell_bench (4): the GPU layer failed (exit code 4: no GPU here); with cpu: exit code 0 and the expected standard output\n",
+        "1 run: 0 passed, 1 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "bench frames=unset args=600\nbench frames=unset args=600 cpu\n"
+    );
+    let text = std::fs::read_to_string(results.join("bullet_hell_bench.txt")).unwrap();
+    for want in [
+        "== bullet_hell_bench 600: the GPU layer failed (exit code 4: no GPU here)\n",
+        "== bullet_hell_bench 600 cpu: exit code 0\n",
+        "-- standard error\nno GPU here\n",
+    ] {
+        assert!(text.contains(want), "no {want:?} in\n{text}");
+    }
+
+    // Both runs fail (here by the exit code 3 of the fake).
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_FAIL", "bullet_hell_bench")],
+        named,
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        out.contains("fail  bullet_hell_bench (3): the GPU layer failed (exit code 3); with cpu: exit code 3\n"),
+        "{out}"
+    );
 }
 
 /// The shooter's replay app (FEAT-0340, 22-games-2d.md §12.2.1) is built
