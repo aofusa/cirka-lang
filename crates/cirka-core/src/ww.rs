@@ -925,7 +925,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false, None, &mut 0)
+    params_at_calls(p, false, None, None, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -940,7 +940,7 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// variables they added to their set of evaluated variables (BUG-0129:
 /// Core to MIR counts its work in tests).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true, None, work)
+    params_at_calls(p, true, None, None, work)
 }
 
 /// [`whnf_params`] and [`whnf_results`] as one greatest fixed point
@@ -957,12 +957,91 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 pub fn whnf_params_and_results(
     p: &Program,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    whnf_params_and_results_counted(p, &mut JointCost::default())
+}
+
+/// The cost of [`whnf_params_and_results`] (BUG-0339): what the IR gate
+/// prints, to see how many rounds the joint fixed point takes on real
+/// programs and what they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JointCost {
+    /// The rounds of the joint loop (each one both analyses).
+    pub rounds: usize,
+    /// The work of both analyses in all rounds: the nodes their walks
+    /// visited and the variables they added to their sets of evaluated
+    /// variables (as [`whnf_params_counted`] and [`whnf_results_counted`]).
+    pub work: u64,
+    /// The work of the first round's parameter analysis alone. It starts
+    /// from everything evaluated, like [`whnf_params`], so it stands for
+    /// what float-in spent before the joint analysis.
+    pub first: u64,
+}
+
+/// [`whnf_params_and_results`], adding its rounds and work to `cost`
+/// (`rounds` adds too; a caller wanting the most of several calls keeps
+/// them apart).
+///
+/// Each round starts both analyses from the last round's facts instead of
+/// everything evaluated (the warm start). The two only ever turn facts
+/// false, and each is monotone in the other's facts: fewer evaluated
+/// results prove fewer evaluated parameters, and fewer parameters fewer
+/// results. The results only shrink from round to round, so the greatest
+/// fixed point of a round's parameter analysis is at most the last
+/// round's, and that of its result analysis at most the last round's
+/// results. A chaotic iteration of a monotone analysis that only lowers
+/// facts, started from any point at or above its greatest fixed point,
+/// stays at or above it and stops at a fixed point: at that greatest
+/// fixed point. So the warm start gives exactly the facts of starting
+/// every round from everything evaluated, with less work.
+pub fn whnf_params_and_results_counted(
+    p: &Program,
+    cost: &mut JointCost,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    let mut res = utup_results(p);
+    let mut params: Option<HashMap<String, Vec<bool>>> = None;
+    loop {
+        cost.rounds += 1;
+        let mut work = 0;
+        let now = params_at_calls(p, true, params.as_ref(), Some(&res), &mut work);
+        if params.is_none() {
+            cost.first += work;
+        }
+        let next = results_from(p, &now, res.clone(), &mut work);
+        cost.work += work;
+        // Never a fact back: the warm start only lowers facts.
+        debug_assert!(below(&now, params.as_ref()), "parameter facts grew");
+        debug_assert!(below(&next, Some(&res)), "result facts grew");
+        if next == res {
+            return (now, res);
+        }
+        res = next;
+        params = Some(now);
+    }
+}
+
+/// Whether every fact of `new` holds in `old` too (`None`: everything
+/// evaluated), with the same functions.
+fn below(new: &HashMap<String, Vec<bool>>, old: Option<&HashMap<String, Vec<bool>>>) -> bool {
+    let Some(old) = old else { return true };
+    new.len() == old.len()
+        && new.iter().all(|(f, n)| {
+            old.get(f)
+                .is_some_and(|o| o.len() == n.len() && n.iter().zip(o).all(|(x, y)| !*x || *y))
+        })
+}
+
+/// [`whnf_params_and_results`] as it was before the warm start: every
+/// round starts both analyses from everything evaluated, and the results
+/// are intersected with the last round's. For the test that the warm start
+/// gives the same facts.
+#[cfg(test)]
+pub(crate) fn whnf_params_and_results_cold(
+    p: &Program,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
     let mut res = utup_results(p);
     loop {
-        let params = params_at_calls(p, true, Some(&res), &mut 0);
+        let params = params_at_calls(p, true, None, Some(&res), &mut 0);
         let mut next = whnf_results_with(p, &params);
-        // Never a fact back: the facts only shrink, so the loop ends (they
-        // do anyway, both analyses being monotone).
         for (f, r) in next.iter_mut() {
             if let Some(old) = res.get(f) {
                 r.iter_mut().zip(old).for_each(|(x, y)| *x &= *y);
@@ -975,12 +1054,16 @@ pub fn whnf_params_and_results(
     }
 }
 
-/// `results`: the evaluated results of the functions returning unboxed
-/// tuples, whose fields a `case` taking a call apart binds evaluated
-/// ([`whnf_params_and_results`]); `None` counts no such field.
+/// `start`: the facts to start from (a greatest fixed point at most
+/// them, [`whnf_params_and_results_counted`]); `None` starts from every
+/// parameter evaluated. `results`: the evaluated results of the functions
+/// returning unboxed tuples, whose fields a `case` taking a call apart
+/// binds evaluated ([`whnf_params_and_results`]); `None` counts no such
+/// field.
 fn params_at_calls(
     p: &Program,
     values: bool,
+    start: Option<&HashMap<String, Vec<bool>>>,
     results: Option<&HashMap<String, Vec<bool>>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
@@ -993,14 +1076,24 @@ fn params_at_calls(
             arity.insert(&b.name, xs.len());
         }
     }
-    let mut ev: HashMap<String, Vec<bool>> = arity
-        .iter()
-        .map(|(n, k)| (n.to_string(), vec![true; *k]))
-        .collect();
+    let mut ev: HashMap<String, Vec<bool>> = match start {
+        Some(s) => s.clone(),
+        None => arity
+            .iter()
+            .map(|(n, k)| (n.to_string(), vec![true; *k]))
+            .collect(),
+    };
+    debug_assert!(
+        ev.len() == arity.len()
+            && arity
+                .iter()
+                .all(|(n, k)| ev.get(*n).is_some_and(|e| e.len() == *k)),
+        "the start is not of this program's functions"
+    );
     // C calls the handlers of callbacks (08-ffi.md §7.2), and the runtime
     // the uncaught-exception hook, with the raised value as it is: maybe a
     // thunk or an indirection (05-runtime.md §6.5). No Core call shows
-    // what they are passed.
+    // what they are passed. (Again on a warm start: it changes nothing.)
     for h in p.callback_handlers().chain(p.uncaught_hook.as_deref()) {
         if let Some(e) = ev.get_mut(h) {
             e.fill(false);
@@ -1081,8 +1174,20 @@ pub fn whnf_results_counted(
     params: &HashMap<String, Vec<bool>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
+    results_from(p, params, utup_results(p), work)
+}
+
+/// The greatest fixed point of [`whnf_results_counted`] at most `res`,
+/// starting from it: [`utup_results`], or the last round's results of
+/// [`whnf_params_and_results_counted`] (which are at or above the fixed
+/// point of its new parameters).
+fn results_from(
+    p: &Program,
+    params: &HashMap<String, Vec<bool>>,
+    mut res: HashMap<String, Vec<bool>>,
+    work: &mut u64,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
-    let mut res = utup_results(p);
     loop {
         let mut changed = false;
         for b in &p.binds {

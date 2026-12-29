@@ -94,6 +94,17 @@ pub struct Stats {
     /// Lazy bindings moved into the only `case` alternative using them, and
     /// strict bindings of constructor values made lazy (`float_in`).
     pub floated_in: usize,
+    /// The most rounds that one call of float-in took for its joint fixed
+    /// point of evaluated parameters and results
+    /// (`ww::whnf_params_and_results_counted`, BUG-0339).
+    pub float_in_rounds: usize,
+    /// The work of that fixed point (`ww::JointCost::work`), summed over
+    /// the calls of float-in.
+    pub float_in_work: u64,
+    /// The work of the first round's parameter analysis alone
+    /// (`ww::JointCost::first`, what it cost before BUG-0339's joint
+    /// analysis), summed over the calls of float-in.
+    pub float_in_first_work: u64,
     /// Thunks replaced by evaluating cheap expressions now (`speculate`).
     pub speculated: usize,
     /// Copies of loops specialized to literal arguments (`unroll`).
@@ -421,7 +432,11 @@ pub fn optimize_reporting(
     // simplifier runs after any change, also when float-in only made
     // constructor bindings lazy: the dead ones go then (BUG-0032).
     for _ in 0..2 {
-        let n = crate::strict::float_in(p, &mut next);
+        let mut cost = crate::ww::JointCost::default();
+        let n = crate::strict::float_in_counted(p, &mut next, &mut cost);
+        st.float_in_rounds = st.float_in_rounds.max(cost.rounds);
+        st.float_in_work += cost.work;
+        st.float_in_first_work += cost.first;
         if n == 0 {
             break;
         }

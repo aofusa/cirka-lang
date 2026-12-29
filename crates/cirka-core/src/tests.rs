@@ -2937,6 +2937,137 @@ fn whnf_params_and_results_prove_each_other() {
     assert_eq!(results["step"], vec![false, true]);
 }
 
+/// The parameters and the results of the joint analysis.
+type JointFacts = (
+    std::collections::HashMap<String, Vec<bool>>,
+    std::collections::HashMap<String, Vec<bool>>,
+);
+
+/// Parses `src` and runs the joint analysis warm, as float-in does
+/// (`ww::whnf_params_and_results_counted`), and cold, every round from
+/// everything evaluated (`ww::whnf_params_and_results_cold`): the facts,
+/// which must be the same (BUG-0339), with the cost of the warm one. On a
+/// large stack: the `case`s of [`cpr_chain`] nest as deep as it is long.
+fn joint_warm_and_cold(src: String) -> (JointFacts, crate::ww::JointCost) {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let p = parse_program(FileId(0), &src).unwrap();
+            assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+            let mut cost = crate::ww::JointCost::default();
+            let warm = crate::ww::whnf_params_and_results_counted(&p, &mut cost);
+            let cold = crate::ww::whnf_params_and_results_cold(&p);
+            assert_eq!(warm, cold, "the warm start changed the facts");
+            (warm, cost)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A chain of `n` CPR steps threading an array (BUG-0339): `main` takes
+/// `s1 a0 0` apart into `a1 k1`, passes them to `s2`, and so on, and
+/// returns the length of `an`; every `si` returns its parameters. `a0` is
+/// evaluated (a `let!` of `bytes_new`), or with `lazy` a lazily bound
+/// thunk that may fail (as in [`float_in_keeps_constructors_of_lazy_cpr_fields`]).
+fn cpr_chain(n: usize, lazy: bool) -> String {
+    let mut src = String::from("(data UTup2 (t0 t1) (UTup2 t0 t1))\n(extern arg () Int#)\n");
+    for i in 1..=n {
+        src.push_str(&format!(
+            "(def s{i} (-> Bytes Int# (UTup2 Bytes Int#))
+               (lam ((u{i} Bytes) (j{i} Int#)) (con UTup2 (Bytes Int#) u{i} j{i})))\n"
+        ));
+    }
+    let mut body = format!("(prim bytes_len a{n})");
+    for i in (1..=n).rev() {
+        let k = if i == 1 {
+            "0".to_string()
+        } else {
+            format!("k{}", i - 1)
+        };
+        body = format!(
+            "(case (s{i} a{} {k}) (r{i} (UTup2 Bytes Int#)) Int# ((UTup2 a{i} k{i}) {body}))",
+            i - 1
+        );
+    }
+    let main = if lazy {
+        format!(
+            "(let ((a0 Bytes (case (extern arg) (e Int#) Bytes
+                                (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+               {body})"
+        )
+    } else {
+        format!("(let! (a0 Bytes (prim bytes_new 3)) {body})")
+    };
+    src.push_str(&format!("(def main Int# {main})\n"));
+    src
+}
+
+/// The warm start of the joint analysis (each round from the last one's
+/// facts) gives the facts of starting every round from everything
+/// evaluated (BUG-0339): on [`cpr_loop`] with both returns.
+#[test]
+fn joint_analysis_warm_start_gives_the_cold_facts() {
+    for ret in [
+        "(con UTup2 (Bytes Int#) u 0)",
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+           (con UTup2 (Bytes Int#) t 0))",
+    ] {
+        joint_warm_and_cold(cpr_loop(ret));
+    }
+}
+
+/// The rounds of the joint analysis on [`cpr_chain`] (BUG-0339). With
+/// `a0` evaluated, every fact holds from the start: one round. With `a0`
+/// a thunk, round `i` finds that `si`'s parameter and so its result are
+/// not evaluated (`s(i+1)`'s parameter is the field of `si`'s result), one
+/// link per round, and round `n + 1` changes nothing.
+#[test]
+fn joint_analysis_rounds_on_cpr_chains() {
+    for n in [1, 5, 100] {
+        let ((params, results), cost) = joint_warm_and_cold(cpr_chain(n, false));
+        assert_eq!(cost.rounds, 1, "n = {n}: {cost:?}");
+        for i in 1..=n {
+            let s = format!("s{i}");
+            assert_eq!(params[&s], vec![true, true], "n = {n}, {s}");
+            assert_eq!(results[&s], vec![true, true], "n = {n}, {s}");
+        }
+        let ((params, results), cost) = joint_warm_and_cold(cpr_chain(n, true));
+        assert_eq!(cost.rounds, n + 1, "n = {n}: {cost:?}");
+        for i in 1..=n {
+            let s = format!("s{i}");
+            assert_eq!(params[&s], vec![false, true], "n = {n}, {s}");
+            assert_eq!(results[&s], vec![false, true], "n = {n}, {s}");
+        }
+    }
+}
+
+/// The joint analysis of an evaluated [`cpr_chain`] takes work in
+/// proportion to its length (BUG-0339): one round of each analysis. A
+/// lazy chain is the worst case, a link per round, and so in the square
+/// of its length even with the warm start; its work goes to the log only.
+#[test]
+fn joint_analysis_of_evaluated_chains_takes_linear_work() {
+    const N: usize = 100;
+    let (_, small) = joint_warm_and_cold(cpr_chain(N, false));
+    let (_, large) = joint_warm_and_cold(cpr_chain(2 * N, false));
+    assert!(
+        large.work * 10 <= small.work * 22,
+        "work {} for {N} steps, {} for {}",
+        small.work,
+        large.work,
+        2 * N
+    );
+    for n in [N, 2 * N] {
+        let (_, lazy) = joint_warm_and_cold(cpr_chain(n, true));
+        eprintln!(
+            "joint analysis of a lazy chain of {n} steps: {} rounds, work {}, first round's \
+             parameters {}",
+            lazy.rounds, lazy.work, lazy.first
+        );
+    }
+}
+
 #[test]
 fn whnf_params_need_values_at_every_call() {
     // `go` gets an evaluated `W` from `main` and itself (through a newtype

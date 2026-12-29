@@ -958,11 +958,18 @@ fn wrap_strict(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
 /// either (BUG-0032): it removes a dead lazy binding, but not a dead strict
 /// one, which would keep the values of its fields shared.
 pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
+    float_in_counted(p, next, &mut crate::ww::JointCost::default())
+}
+
+/// [`float_in`], adding the rounds and work of its analysis of evaluated
+/// parameters and results to `cost`
+/// ([`crate::ww::whnf_params_and_results_counted`], BUG-0339).
+pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::JointCost) -> usize {
     let mut n = 0;
     let values = Values::new(p);
     // With the results: a loop passes on what a worker returned it
     // (BUG-0339's a56).
-    let (whnf, results) = crate::ww::whnf_params_and_results(p);
+    let (whnf, results) = crate::ww::whnf_params_and_results_counted(p, cost);
     let arity: HashMap<String, usize> = p
         .binds
         .iter()
