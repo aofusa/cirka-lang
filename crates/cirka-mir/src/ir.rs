@@ -561,6 +561,12 @@ pub struct Module {
     /// (`Program::c_long_uses`, BUG-0200): the backend refuses them for a
     /// target whose C `long` is 32 bits. Not part of the text form.
     pub c_long_uses: Vec<cirka_core::CLongUse>,
+    /// The globals that Core → MIR used without `force`, as static
+    /// constants of Core (`cirka_core::value::static_globals`, BUG-0339):
+    /// the verifier checks that each is a static constructor object
+    /// ([`Module::static_globals`]), since a CAF used so would be used
+    /// unevaluated. Not part of the text form.
+    pub unforced: std::collections::BTreeSet<String>,
 }
 
 impl Module {

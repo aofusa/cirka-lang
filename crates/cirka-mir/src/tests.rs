@@ -4458,6 +4458,62 @@ fn nested_static_constants_are_static_objects() {
     assert_eq!(names(&m), ["s1", "s2", "s3"], "{}", print_module(&m));
 }
 
+/// The verifier checks that every global Core → MIR used without `force`
+/// (`Module::unforced`, BUG-0339) is a static constructor object: `k` is
+/// one, and `loud`, whose init calls a C function, is a CAF that needs
+/// evaluating (M0104). Core → MIR records the static constants it used so.
+#[test]
+fn unforced_globals_must_be_static_objects() {
+    let src = "type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+global k = k_init
+global loud = loud_init
+
+fn k_init() -> ptr {
+entry:
+  let r = alloc Int.I(7)
+  ret r
+}
+
+fn loud_init() -> ptr {
+entry:
+  let _ = extern cirka_write_i64(1)
+  let r = alloc Int.I(5)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    m.unforced.insert("k".into());
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    m.unforced.insert("loud".into());
+    let errs = crate::verify::verify_module(&m);
+    assert_eq!(errs.len(), 1, "{}", crate::verify::render_errors(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("M0104"));
+    let text = crate::verify::render_errors(&errs);
+    assert!(text.contains("`loud`"), "{text}");
+    // Core → MIR names the static constants it takes without `force`.
+    let core = cirka_core::parse_program(
+        FileId(0),
+        "(data Box () (B Int#))
+         (data L () (N) (C (! Box) (! L)))
+         (def s1 Box (con B () 5))
+         (def s2 L (con C () s1 (con N ())))
+         (def main Int# 0)",
+    )
+    .unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    assert!(m.unforced.contains("s1"), "{:?}", m.unforced);
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as

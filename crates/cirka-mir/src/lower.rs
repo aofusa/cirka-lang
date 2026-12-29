@@ -18,7 +18,8 @@
 //!   which are recomputed by a parameterless function. A constant that
 //!   Core counts as static (`cirka_core::value::static_globals`) becomes a
 //!   static constructor object and is used without `force` (BUG-0339);
-//!   debug builds check that every such global is one.
+//!   `Module::unforced` names them, and the verifier checks that every
+//!   one is a static object.
 
 use crate::ir::{
     self, Block, BlockId, Const, CtorRef, Function, Instr, Module, Operand, Own, Rhs, Terminator,
@@ -40,8 +41,6 @@ pub fn lower_program(p: &Program) -> Result<Module, Vec<Diagnostic>> {
 pub(crate) fn lower_program_counted(p: &Program) -> (Result<Module, Vec<Diagnostic>>, u64) {
     let mut l = Lowerer::new(p);
     l.run();
-    #[cfg(debug_assertions)]
-    l.check_statics();
     l.m.collect_cycles = p.collect_cycles;
     l.m.libs = p.libs.clone();
     l.m.uncaught_hook = p.uncaught_hook.clone();
@@ -1226,32 +1225,6 @@ impl<'p> Lowerer<'p> {
         self.values.value(e, &|x: &Id| var_whnf(env, x))
     }
 
-    /// In debug builds, after lowering: every global that Core counts as a
-    /// static constant (a value, taken without `force`) is a static
-    /// constructor object of the module (BUG-0339). One that is not would
-    /// be an unevaluated CAF used as evaluated: an internal error.
-    #[cfg(debug_assertions)]
-    fn check_statics(&mut self) {
-        if !self.errors.is_empty() {
-            return;
-        }
-        let made = self.m.static_globals();
-        let mut missing: Vec<&String> = self
-            .values
-            .statics()
-            .iter()
-            .filter(|g| !made.contains_key(*g))
-            .collect();
-        missing.sort();
-        let missing: Vec<String> = missing.into_iter().cloned().collect();
-        for g in missing {
-            self.error(format!(
-                "ICE: Core counts `{g}` as a static constant, but its MIR is not a static \
-                 constructor object (BUG-0339)"
-            ));
-        }
-    }
-
     fn is_newtype_ctor(&self, c: &str) -> bool {
         self.p.ctor(c).is_some_and(|(d, _)| d.newtype)
     }
@@ -1319,6 +1292,9 @@ impl<'p> Lowerer<'p> {
                     // the init of a static constant whose strict fields are
                     // such globals stays one too.
                     let st = self.values.is_static(&global);
+                    if st {
+                        self.m.unforced.insert(global.clone());
+                    }
                     let t = fb.let_("caf", Ty::Ptr, Rhs::Global(global));
                     if st {
                         return Some(Operand::Var(t));
