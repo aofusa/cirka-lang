@@ -362,7 +362,7 @@ tests {
     assert (heroOf (after jumpHeld 1 w21) == [8704, 30784, 0, 0]) "the top";
     let w42 = after jumpHeld 20 (after jumpHeld 1 w21);
     assert (notesOf jumpHeld w42 == [Landed]) "the landing on step 42";
-    assert (heroOf (after jumpHeld 1 w42) == [8704, 45568, 0, 0]) "on the floor"
+    assert (heroOf (after jumpHeld 1 w42) == [8704, 45568, 0, 0]) "on the ground"
   }
 
   test "a jump let go at once lands on step 18" do {
@@ -382,7 +382,7 @@ tests {
     assert (notesOf idle (after idle 15 over) == [Landed]) "on the wall";
     assertEqInt (heroY (worldHero (after idle 16 over))) 33280;
     let beside = trialAt 29696 24576;
-    assert (notesOf idle (after idle 25 beside) == [Landed]) "on the floor";
+    assert (notesOf idle (after idle 25 beside) == [Landed]) "on the ground";
     assertEqInt (heroY (worldHero (after idle 26 beside))) 45568
   }
 

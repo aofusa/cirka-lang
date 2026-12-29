@@ -175,7 +175,7 @@ tests {
     -- The floor ends at the column 19 (x 81920); the pit is 20 to 21.
     assert (stands 81919 45568) "on the last subpixel";
     assert (not (stands 81920 45568)) "past the ledge";
-    assert (stands 8704 45568) "on the floor";
+    assert (stands 8704 45568) "on the ground";
     -- In the air, the row of `y + h` is inside the box.
     assert (not (stands 8704 45567)) "one subpixel up"
   }
@@ -185,7 +185,7 @@ tests {
     assert (down 29697 33000 1536 == (33280, True)) "on the wall";
     assert (stands 29697 33280) "standing on the wall";
     assert (down 29696 33000 1536 == (34536, False)) "beside the wall";
-    assert (down 29696 44100 1536 == (45568, True)) "on the floor"
+    assert (down 29696 44100 1536 == (45568, True)) "on the ground"
   }
 
   test "a head stops under the ceiling" do {
@@ -195,7 +195,7 @@ tests {
     assert (down 46080 34176 (0 - 1408) == (32768, False)) "just short"
   }
 
-  test "a fall faster than the rules allow passes through a one-tile floor" do {
+  test "a fall faster than the rules allow passes through a one-tile platform" do {
     -- Above the ceiling (row 7), the feet one subpixel above its top.
     assert (down 46080 25087 8192 == (33279, False)) "8192 a step passes through";
     assert (down 46080 25087 1536 == (25088, True)) "1536 a step stops";

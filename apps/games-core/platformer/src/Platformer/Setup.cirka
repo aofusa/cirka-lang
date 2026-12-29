@@ -181,14 +181,14 @@ tests {
   test "a place fits inside the level and clear of solid tiles" do {
     assert (fits 0 0 0) "the top left";
     assert (fits 0 (32 * 4096 - 3072) 0) "the right edge";
-    assert (fits 0 0 (45568 - 4096)) "a tile above the floor";
+    assert (fits 0 0 (45568 - 4096)) "a tile above the ground";
     assert (not (fits 0 (0 - 1) 0)) "left of the level";
     assert (not (fits 0 (32 * 4096 - 3071) 0)) "right of the level";
     assert (not (fits 0 0 53761)) "below the level";
     assert (not (fits 0 0 (0 - 1))) "above the level";
     assert (not (fits 0 32768 45568)) "in the wall";
     assert (fits 0 29696 45568) "touching the wall";
-    assert (not (fits 0 8704 45569)) "in the floor";
+    assert (not (fits 0 8704 45569)) "in the ground";
     assert (fits 1 (48 * 4096 - 3072) 0) "level 1 is 48 wide";
     assert (placeFits defaultStart) "no place"
   }
