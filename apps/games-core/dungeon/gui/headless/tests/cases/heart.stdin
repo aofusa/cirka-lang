@@ -1,0 +1,9 @@
+# Winning twice (22-games-2d.md §12.1.3): in the scenario heart, east 4
+# times reaches the Lantern Heart at frame 7; the fifth east (frame 9) does
+# nothing, as the game is over; return (frame 11) starts a new game with the
+# seed 2; east 4 times wins again at frame 19. The banner is on the last
+# frame. The close at 21: 22 frames.
+scenario heart
+repeat 5 tap right
+tap return
+repeat 4 tap right

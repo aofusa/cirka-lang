@@ -1,0 +1,50 @@
+frame 1: east
+frame 31: east (repeat)
+frame 37: east (repeat)
+frame 43: east (repeat)
+frame 43: say You see a bread loaf here.
+frame 51: grab
+frame 51: say You pick up the bread loaf.
+frame 53: east
+frame 53: say You see a chalk dagger here.
+frame 55: grab
+frame 55: say You pick up the chalk dagger.
+frame 57: slot 2
+frame 59: slot 1
+frame 61: slot 2
+frame 63: slot 1
+frame 65: slot 2
+frame 67: use 2
+frame 67: say You wield the chalk dagger.
+frame 67: slot 1
+frame 69: drop 1
+frame 69: say You drop the bread loaf.
+frame 71: drop 1
+frame 71: say You have no item 1.
+frame 73: use 1
+frame 73: say You have no item 1.
+frame 75: west
+frame 77: north
+frame 79: east
+frame 80: west
+frame 82: south
+frame 83: north
+frame 85: south
+frame 87: west
+frame 89: north
+frame 91: south
+frame 93: rest
+frame 95: rest
+frame 97: rest
+frame 100: south-east
+frame 103: descend
+frame 103: say There are no stairs down here.
+frame 105: east
+frame 144: south
+frame 146: east
+frame 146: say Stairs lead down here.
+frame 148: descend
+frame 148: say You descend to floor 2.
+end: floor 2/5, at 20,18, hp 20/20, level 1, xp 0, food 273, turn 27, kills 0, status playing, seen 66, hash 2664807613
+pack: empty; wield chalk dagger; wear nothing
+summary: frames 151, banner no

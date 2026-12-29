@@ -1,0 +1,71 @@
+frame 1: east
+frame 1: say You hit the moss slug for 3.
+frame 1: say The moss slug misses you.
+frame 3: east
+frame 3: say You miss the moss slug.
+frame 3: say The moss slug hits you for 3.
+frame 5: east
+frame 5: say You hit the moss slug for 2.
+frame 5: say The moss slug hits you for 4.
+frame 7: east
+frame 7: say You hit the moss slug for 4. It falls.
+frame 9: grab
+frame 9: say There is nothing here to pick up.
+frame 11: east
+frame 13: grab
+frame 13: say There is nothing here to pick up.
+frame 15: east
+frame 17: grab
+frame 17: say There is nothing here to pick up.
+frame 19: east
+frame 21: grab
+frame 21: say There is nothing here to pick up.
+frame 23: east
+frame 23: say You see a bread loaf here.
+frame 25: grab
+frame 25: say You pick up the bread loaf.
+frame 27: east
+frame 27: say You see a chalk dagger here.
+frame 29: grab
+frame 29: say You pick up the chalk dagger.
+frame 31: east
+frame 33: grab
+frame 33: say There is nothing here to pick up.
+frame 35: east
+frame 37: grab
+frame 37: say There is nothing here to pick up.
+frame 39: east
+frame 39: say You bump into the rock.
+frame 41: grab
+frame 41: say There is nothing here to pick up.
+frame 43: east
+frame 43: say You bump into the rock.
+frame 45: grab
+frame 45: say There is nothing here to pick up.
+frame 47: east
+frame 47: say You bump into the rock.
+frame 49: grab
+frame 49: say There is nothing here to pick up.
+frame 51: east
+frame 51: say You bump into the rock.
+frame 53: grab
+frame 53: say There is nothing here to pick up.
+frame 55: east
+frame 55: say You bump into the rock.
+frame 57: grab
+frame 57: say There is nothing here to pick up.
+frame 59: east
+frame 59: say You bump into the rock.
+frame 61: use 1
+frame 61: say You eat the bread loaf.
+frame 63: use 1
+frame 63: say You wield the chalk dagger.
+frame 65: south
+frame 67: south
+frame 69: west
+frame 69: say Stairs lead down here.
+frame 71: descend
+frame 71: say You descend to floor 2.
+end: floor 2/2, at 4,3, hp 14/20, level 1, xp 3, food 294, turn 19, kills 1, status playing, seen 45, hash 2263013314
+pack: empty; wield chalk dagger; wear nothing
+summary: frames 74, banner no

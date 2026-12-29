@@ -1,0 +1,14 @@
+frame 1: rest
+frame 1: say The lamp wraith misses you.
+frame 3: rest
+frame 3: say The lamp wraith hits you for 8.
+frame 5: rest
+frame 5: say The lamp wraith misses you.
+frame 7: rest
+frame 7: say The lamp wraith hits you for 8.
+frame 9: rest
+frame 9: say The lamp wraith hits you for 8.
+frame 9: say You die.
+end: floor 1/5, at 1,1, hp 0/20, level 1, xp 0, food 295, turn 5, kills 0, status dead, seen 21, hash 3991857285
+pack: empty; wield nothing; wear nothing
+summary: frames 14, banner yes

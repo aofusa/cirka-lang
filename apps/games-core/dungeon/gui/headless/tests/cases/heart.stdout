@@ -1,0 +1,14 @@
+frame 1: east
+frame 3: east
+frame 5: east
+frame 7: east
+frame 7: say You lift the Lantern Heart. Its light fills the vault.
+frame 11: new game, seed 2
+frame 13: east
+frame 15: east
+frame 17: east
+frame 19: east
+frame 19: say You lift the Lantern Heart. Its light fills the vault.
+end: floor 1/5, at 5,1, hp 20/20, level 1, xp 0, food 297, turn 3, kills 0, status won, seen 21, hash 2659428471
+pack: empty; wield nothing; wear nothing
+summary: frames 22, banner yes
