@@ -1,0 +1,14 @@
+# The replay case play's game (22-games-2d.md §12.2.2) in frames. Frame F
+# runs step F - 1 with what is held at its end, and a frame has one event.
+# The space pressed in frame 1 is held to the end, so every step fires. Then
+# ten times, from k = 0 to 9: right pressed in frame 60k + 2 (step 60k + 1),
+# 28 frames of waiting, right released in frame 60k + 31 (step 60k + 30
+# holds fire only), left pressed in frame 60k + 32, 28 frames, left
+# released in frame 60k + 61 (fire only again). The close is frame 602, whose
+# step 601 holds fire. The steps: F; ten times RF 29, F, LF 29, F; F: 602
+# steps, the input of the replay case play-twin (the case play's RF 30 and
+# LF 30 from step 0 cannot be pressed: one event a frame cannot start right
+# and fire in one step, nor turn right into left).
+key space
+repeat 10 key right; wait 28; keyup right; key left; wait 28; keyup left
+close

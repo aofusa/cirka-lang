@@ -1,0 +1,11 @@
+frame 33: step 32: defeated small top for 100
+frame 50: step 49: defeated small top for 100
+frame 159: step 158: defeated small top for 100
+frame 232: step 231: defeated small top for 100
+frame 277: step 276: hit, lives 2
+frame 352: step 351: wave 1 clear
+frame 442: step 441: wave 2 start
+frame 559: step 558: defeated small top for 100
+frame 601: step 600: defeated big top for 1000
+end: steps 602, wave 2, score 1500, lives 2, phase playing, dropped 0, hash 4283531007
+summary: frames 603, audio 481600 samples, audio hash 3940649917

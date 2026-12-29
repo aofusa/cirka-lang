@@ -1,0 +1,64 @@
+frame 33: step 32: defeated small top for 100
+frame 159: step 158: defeated small top for 100
+frame 352: step 351: wave 1 clear
+frame 442: step 441: wave 2 start
+frame 498: step 497: defeated big top for 1000
+frame 665: step 664: wave 2 clear
+frame 755: step 754: wave 3 start
+frame 1156: step 1155: wave 3 clear
+frame 1246: step 1245: wave 4 start
+frame 1845: step 1844: defeated drum for 10000
+frame 1845: step 1844: wave 4 clear
+frame 1935: step 1934: wave 5 start
+frame 1943: step 1942: defeated small top for 100
+frame 2094: step 2093: defeated small top for 100
+frame 2286: step 2285: wave 5 clear
+frame 2376: step 2375: wave 6 start
+frame 2431: step 2430: defeated big top for 1000
+frame 2599: step 2598: wave 6 clear
+frame 2689: step 2688: wave 7 start
+frame 3090: step 3089: wave 7 clear
+frame 3180: step 3179: wave 8 start
+frame 3777: step 3776: defeated drum for 10000
+frame 3777: step 3776: wave 8 clear
+frame 3867: step 3866: wave 9 start
+frame 3875: step 3874: defeated small top for 100
+frame 4026: step 4025: defeated small top for 100
+frame 4218: step 4217: wave 9 clear
+frame 4308: step 4307: wave 10 start
+frame 4363: step 4362: defeated big top for 1000
+frame 4531: step 4530: wave 10 clear
+frame 4621: step 4620: wave 11 start
+frame 5022: step 5021: wave 11 clear
+frame 5112: step 5111: wave 12 start
+frame 5709: step 5708: defeated drum for 10000
+frame 5709: step 5708: wave 12 clear
+frame 5799: step 5798: wave 13 start
+frame 5807: step 5806: defeated small top for 100
+frame 5958: step 5957: defeated small top for 100
+frame 6150: step 6149: wave 13 clear
+frame 6240: step 6239: wave 14 start
+frame 6295: step 6294: defeated big top for 1000
+frame 6463: step 6462: wave 14 clear
+frame 6553: step 6552: wave 15 start
+frame 6954: step 6953: wave 15 clear
+frame 7044: step 7043: wave 16 start
+frame 7641: step 7640: defeated drum for 10000
+frame 7641: step 7640: wave 16 clear
+frame 7731: step 7730: wave 17 start
+frame 7739: step 7738: defeated small top for 100
+frame 7890: step 7889: defeated small top for 100
+frame 8082: step 8081: wave 17 clear
+frame 8172: step 8171: wave 18 start
+frame 8227: step 8226: defeated big top for 1000
+frame 8395: step 8394: wave 18 clear
+frame 8485: step 8484: wave 19 start
+frame 8886: step 8885: wave 19 clear
+frame 8976: step 8975: wave 20 start
+frame 9573: step 9572: defeated drum for 10000
+frame 9573: step 9572: wave 20 clear
+frame 9663: step 9662: wave 21 start
+frame 9671: step 9670: defeated small top for 100
+frame 9822: step 9821: defeated small top for 100
+end: steps 9997, wave 21, score 56200, lives 3, phase playing, dropped 0, hash 1204835547
+summary: frames 9998, audio 1048576 samples, audio hash 4229389305

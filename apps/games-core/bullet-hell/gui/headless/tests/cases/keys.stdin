@@ -1,0 +1,14 @@
+# Keys (22-games-2d.md §12.2.2): the space pressed in frame 1 fires in step 0
+# (the cue 0 at the sample 2400) and is released in frame 2; left from frame
+# 3 to frame 12 (10 steps), up from frame 14 to frame 18 (5 steps), the close
+# in frame 20. The steps' input is the replay case keys-twin's.
+empty
+key space
+keyup space
+key left
+wait 9
+keyup left
+key up
+wait 4
+keyup up
+close

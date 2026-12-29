@@ -1,0 +1,9 @@
+# 603 frames: waves 1 and 2 played. The end line is the replay case
+# play-twin's; the lines and the audio hash come from a Python model, not
+# from a run. Estimated (not measured): 4 s in the debug run. memcheck is
+# skipped: the valgrind cases with a window are the six that 22-games-2d.md
+# §12.2.2 names (the window's and the GPU's start-up costs about 105 s
+# each), and longrun-short runs the same path under valgrind.
+requires: vulkan
+timeout: 120
+memcheck: skip

@@ -1,0 +1,17 @@
+# The left stick and the buttons of pad 0 (22-games-2d.md §12.2.2): -400 is
+# in the dead zone (no change), -600 presses left (frame 2, step 1), -200
+# lets it go (frame 5). East is slow (frames 6 to 8), with the d-pad's up in
+# frame 7; south fires in frame 10 (step 9). The steps' input is the replay
+# case pad-twin's.
+empty
+axis leftx -400
+axis leftx -600
+wait 2
+axis leftx -200
+pad east
+pad dpadup
+padup dpadup
+padup east
+pad south
+padup south
+close

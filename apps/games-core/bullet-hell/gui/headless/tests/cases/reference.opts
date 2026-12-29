@@ -1,0 +1,3 @@
+# The CPU renders 256 x 320 pixels, no GPU is used. Estimated (not
+# measured): 0.6 s in the debug run and 14 s under valgrind.
+timeout: 120

@@ -1,0 +1,53 @@
+the crane and the bullets, 52x28: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 304
+the crane's clear corner (4, 4): 0 0 0 255
+the crane's crown (11, 4): 220 60 70 255
+the crane's wing (4, 9): 236 236 244 255
+the hit dot's middle (12, 12): 255 255 255 255
+the hit dot's ring (12, 11): 255 64 64 255
+the dot's clear corner, the crane (11, 11): 150 160 190 255
+the needle's core (25, 6): 255 255 255 255
+the needle's edge (24, 6): 200 240 255 255
+the grain's ring (25, 16): 255 120 60 255
+the grain's middle (26, 18): 255 236 180 255
+the diamond's edge (34, 17): 90 140 255 255
+the diamond's middle (37, 17): 220 235 255 255
+the explosion's middle (45, 13): 255 255 200 255
+the explosion's last column (49, 13): 255 200 96 255
+right bar, past the explosion (50, 13): 0 0 0 255
+left bar (0, 14): 0 0 0 255
+reference hash 1832443318
+the enemies, 100x40: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 544
+the small top's blade (9, 6): 250 210 90 255
+the mirrored top, no blade (9, 24): 200 90 40 255
+the small top's axle (11, 11): 60 40 30 255
+the large top's rim (32, 4): 40 40 40 255
+the large top's stripe (34, 7): 230 230 140 255
+the large top's axle (33, 15): 40 40 40 255
+the tinted drum's skin (60, 7): 235 169 133 255
+the tinted drum's middle (63, 19): 40 24 24 255
+the tinted drum's stud (60, 5): 220 141 55 255
+the white drum's skin (94, 7): 235 215 170 255
+the white drum's last column (97, 18): 40 30 30 255
+right bar, past the drum (98, 18): 0 0 0 255
+the star (22, 32): 200 200 220 255
+reference hash 2548339309
+the panel and the grains, 124x68: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 752
+the field (2, 2): 12 12 30 255
+two grains' boundary (11, 8): 255 120 60 255
+four grains' corners, the field (11, 11): 12 12 30 255
+a grain's middle (13, 10): 255 236 180 255
+the panel's edge (90, 12): 200 160 72 255
+the panel's inside (102, 7): 28 24 44 255
+the B, white ink (93, 22): 255 255 255 255
+the B's empty column, the panel (92, 25): 28 24 44 255
+the band's edge over a grain (12, 46): 200 160 72 255
+the band's inside (52, 52): 24 20 48 255
+right bar (123, 30): 0 0 0 255
+bottom bar (60, 67): 0 0 0 255
+reference hash 3239841644

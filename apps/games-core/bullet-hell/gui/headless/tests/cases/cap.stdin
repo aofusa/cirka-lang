@@ -1,0 +1,9 @@
+# The cap (22-games-2d.md §12.2.2): the test wave 0 with four drums firing
+# rings of 64 every 8 steps, as a ghost. The bullets reach the cap of 1024 on
+# step 24 (frame 25) and stay there to step 40, so the GPU draws more than
+# 1000 sprites in the 17 frames 25 to 41; 512 bullets are dropped (steps 32
+# and 40). No note has a cue: the audio is silent.
+wave 0
+ghost
+wait 40
+close

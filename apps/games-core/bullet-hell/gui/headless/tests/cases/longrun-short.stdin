@@ -1,0 +1,5 @@
+# The input of longrun with 24 presses instead of 2499 (frames 1 to 96, the
+# close at 97: 98 frames), under valgrind too: wave 1 played as a ghost.
+ghost
+repeat 24 key space; wait 2; keyup space
+close
