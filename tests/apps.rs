@@ -69,10 +69,10 @@ const GUI_SHARD_COUNT: usize = 2;
 /// What the GUI functions must find together (an empty or wrong set fails;
 /// each function requires the entries of its games): the GUI projects of the
 /// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
-/// U3c), the roguelike's library (FEAT-0341's U4a) and its `gui/headless`
-/// (U4b; its `gui/sdl` comes with U4c), and the bullet-hell shooter's library
-/// and its `gui/headless` (FEAT-0342's U5b; its `gui/sdl` comes with U5c).
-const REQUIRED_GUI: [&str; 13] = [
+/// U3c), the roguelike's library (FEAT-0341's U4a), its `gui/headless` (U4b)
+/// and its `gui/sdl` (U4c), and the bullet-hell shooter's library and its
+/// `gui/headless` (FEAT-0342's U5b; its `gui/sdl` comes with U5c).
+const REQUIRED_GUI: [&str; 14] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -84,6 +84,7 @@ const REQUIRED_GUI: [&str; 13] = [
     "apps/games-core/shooter/gui/sdl",
     "apps/games-core/dungeon/gui",
     "apps/games-core/dungeon/gui/headless",
+    "apps/games-core/dungeon/gui/sdl",
     "apps/games-core/bullet-hell/gui",
     "apps/games-core/bullet-hell/gui/headless",
 ];
@@ -2153,6 +2154,7 @@ fn apps_harness_units() {
         ("apps/games-core/shooter/gui/headless", 2),
         ("apps/games-core/solitaire/gui/sdl", 2),
         ("apps/games-core/dungeon/gui", 1),
+        ("apps/games-core/dungeon/gui/sdl", 1),
         ("apps/games-core/bullet-hell/gui", 2),
         ("apps/games-core/bullet-hell/gui/headless", 2),
     ] {

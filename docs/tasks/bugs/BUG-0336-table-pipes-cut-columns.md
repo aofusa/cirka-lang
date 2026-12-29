@@ -1,6 +1,6 @@
 # BUG-0336: 表のセルの中の縦線が、GitHub で表の列を切る
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0342 の ADR-413 の行 (`docs/design/00-overview.md`) を読んだとき (2026-12-29、main 614995b4)
 - 関連: FEAT-0342, FEAT-0308
@@ -34,7 +34,9 @@ GitHub で `docs/guide/README.md` を開き、77 行目の表の行が途中で�
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`tests/workspace.rs`: 見出しよりセルが多い表の行で落ちる。わざと壊した行で落ちることを試験の中で確かめる)
-- [ ] 修正 (上の行の縦線を `\|` にし、表示が変わらないことを確かめる)
+- [x] 回帰テストを追加 (`tests/workspace.rs`: 見出しよりセルが多い表の行で落ちる。わざと壊した行で落ちることを試験の中で確かめる)
+- [x] 修正 (上の行の縦線を `\|` にし、表示が変わらないことを確かめる)
 
 ## メモ
+
+- 2026-12-29: 回帰テストは `tests/workspace.rs` の `doc_table_rows_fit_their_headers` (読み取りは `tests/markdown.rs` の `tables`)。見出しよりセルが多い 18 行 (上の一覧) を直した: 内容の縦線は `\|` にし、ADR-300〜303 は余ったセル (5 つ目の ` CirkaLang`。見出しは 4 列なので GitHub では元から表示されていなかった。判断の文に `cirka-sh`・`cirka-calc` とあり、失う情報はない) を取り除いた。親が `ci-shards: lint,misc` で確かめる。

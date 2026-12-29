@@ -348,6 +348,51 @@ fn doc_links_resolve() {
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
 }
 
+/// BUG-0336: GitHub cuts a table row at every `|` that is not written `\|`
+/// (also inside a code span) and drops the cells beyond the header's. No row
+/// of a page may have more cells than its header.
+#[test]
+fn doc_table_rows_fit_their_headers() {
+    use cirka_integration::markdown;
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if !p.ends_with("artifacts") {
+                    walk(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "md") {
+                out.push(p);
+            }
+        }
+    }
+    // The check itself must fail on a planted page, and must see tables.
+    let planted = "| a | b |\n| - | - |\n| `x|y` | 2 |\n";
+    assert_eq!(markdown::tables(planted).1.len(), 1, "a wide row is missed");
+    assert_eq!(markdown::tables("no table\n").0, 0);
+    let mut files = Vec::new();
+    walk(&root().join("docs"), &mut files);
+    files.push(root().join("AGENTS.md"));
+    let (mut tables, mut wide) = (0, Vec::new());
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        let shown = f.strip_prefix(root()).unwrap().display().to_string();
+        let (n, rows) = markdown::tables(&text);
+        tables += n;
+        for r in rows {
+            wide.push(format!(
+                "{shown}:{}: {} cells under a header of {}",
+                r.line, r.cells, r.header
+            ));
+        }
+    }
+    assert!(
+        tables > 0,
+        "no table found in the docs: the reader is broken"
+    );
+    assert!(wide.is_empty(), "wide table rows:\n{}", wide.join("\n"));
+}
+
 /// BUG-0151: with `--nocapture`, libtest's result word and a harness summary
 /// can share a line; scripts/test-counts.py must still count the summary.
 #[test]
