@@ -36,8 +36,8 @@
   - 計算機の手は、コアの `humanDiscard`・`humanPass`・`newTable` が `settle` でまとめて進めるので、GUI の道では呼ばず、`aiTurn`・`discardTile`・`scanRon`・`drawTile` で 1 手ずつ進める。待ちは直前の 1 手から 24 フレーム。コアと同じ結果になることを `MahjongGui.Rules` の試験が確かめる。
   - 回し方は `PerFrame`、音は鳴らさない。入力はマウスと `Game.Input` の割り当て (左・右・決める・和了・リーチ・カン・見送り)。1 つの入力がコアの 1 手。
   - 終わりの画面は、終わった卓から `scoreFor` で役・翻・符を求め直し、点の変化は 1 手の前の点との差で求める (コアは結果の構造を持たない)。
-  - valgrind で動かす窓のケースは 6 つ (`pon`・`riichi`・`ron`・`tsumo`・`chikan`・`pixels`、約 855 秒)。ほかの窓のケース (`ronpass`・`ponpass`・`dealer`・`seed`・`exhaust`・`longrun`・`framelimit`) は debug のリーク検査だけ。窓を開かないケースは 10 本 (約 70 秒)。
-  - 組は `apps-gui-2` (見積もり約 846 秒、`("mahjong", 2)`)。4 つ目の組は足さない (全体の実行が 7 ジョブになり、6 の上限を超える)。1000 秒を超えたらソリティアを組 3 に移す。
+  - valgrind で動かす窓のケースは 6 つ (`pon`・`riichi`・`ron`・`tsumo`・`chi-ankan`・`pixels`、約 855 秒)。ほかの窓のケース (`ronpass`・`ponpass`・`dealer`・`seed`・`exhaust`・`longrun`・`framelimit`) は debug のリーク検査だけ。窓を開かないケースは 10 本 (約 70 秒)。
+  - 組は `apps-gui-2` (見積もり約 846 秒、`("mahjong", 2)`)。4 つ目の組は足さない (組 2 で 1000 秒に収まる見込み。テストの行列は組の数によらず 1 つのレーンで同時に 3 ジョブなので、組を足しても同時のジョブは増えないが、足すには U4-s・U5-s の形の単位が 1 つ要る)。1000 秒を超えたらソリティアを組 3 に移す。
   - `lib/cirkalang` は変えない (IR の門は変わらない)。`tests/cross_build.rs`・`scripts/*`・Windows の一覧は U7w だけが変える。
 - 単位 (どれも約 100 ターン。期待の出力は、22 §12.1.4 の文から書いた、コアの Python のモデル (CUI の 19 のケースを 1 バイトも違わずに再現するもの。git の外) で求め、コードと実行から写さない。受け入れ条件の番号は上の一覧の順で、7 が `scripts/ci.sh`。7 は各単位で満たし、U7w で閉じる。CI は、どの単位も `ci-shards: lint,unit,apps,apps-gui-1,apps-gui-2,apps-gui-3` で絞った実行を 2〜3 回、最後に全体の実行 1 回):
 
@@ -45,7 +45,7 @@
 |---|---|---|---|
 | U7a | `mahjong/gui` ライブラリ `mahjong-gui` の前半: `MahjongGui.State` (型)・`Layout` (配置・当たり)・`Art` (34 種と裏の絵の文字の行と合成・回転、480 × 631 の絵の集まり)・`Result` (終わった卓から役・翻・符・点の変化)・`Look` (場面と、場面の単体の試験 9 つ)。`GUI_SHARDS` に `("mahjong", 2)`、`REQUIRED_GUI` に `gui` (19 個)。絵の集まりの位置・場面の描くものの位置は、22 §12.1.4 の文から Python で求める。絵が独自であることはレビューで確かめる。CI の絞り: `ci-shards: lint,unit,apps,apps-gui-1,apps-gui-2,apps-gui-3` | 1 (牌 34 種と裏の絵)、2 の表示 | 2、4 の絵、6 の表示の関数 |
 | U7b | 後半: `Rules` (`startTable`・`aiStep`・`discardStep`・`discardProblem`・`passStep` と、コアとの一致の試験)・`Controls` (割り当て・命令・焦点)・`Play` (状態・`update`・待ち・`afterStep`・記録・`Game.Def`・新しい局)・`Args` (引数の読み、`--wall` の検査)。試験: 一致 (CUI の壁とシード 1〜20)、割り当て、待ち 24 フレーム、申し出、リーチ、河の最大 21 以下、ログの折り返し。CI の絞り: U7a と同じ | 2 の操作 | 1 のうちライブラリの単体の試験の部分、6 の更新の関数 |
-| U7c | 画面なしの app `mahjong-headless` (`gui/headless`。台本の設定の行・`Report`・`Pixels`・`Reference`) と 23 のケース (valgrind の窓 6・debug のみの窓 7・窓なし 10)。`REQUIRED_GUI` に `gui/headless` (20 個)。コアの Python のモデルと、`chikan` の壁の探索 (モデルの試験)。見積もりの時間は最初の CI の実行で直す。CI の絞り: U7a と同じ | 3 | 1 (台本の入力)、3 (画面なしの画素の比較・リーク 0・長い回し)、6 の全体 |
+| U7c | 画面なしの app `mahjong-headless` (`gui/headless`。台本の設定の行・`Report`・`Pixels`・`Reference`) と 23 のケース (valgrind の窓 6・debug のみの窓 7・窓なし 10)。`REQUIRED_GUI` に `gui/headless` (20 個)。コアの Python のモデルと、`chi-ankan` の壁の探索 (モデルの試験)。見積もりの時間は最初の CI の実行で直す。CI の絞り: U7a と同じ | 3 | 1 (台本の入力)、3 (画面なしの画素の比較・リーク 0・長い回し)、6 の全体 |
 | U7w | 窓の app `mahjong-sdl` (`gui/sdl`、`REQUIRED_GUI` に `gui/sdl` で 21 個)、Windows の GUI の一覧 (`build-win-tests.sh` の対・`GUI_GAMES`・`GUI_REQUIRED_DLLS` と自己の試験の行・`tests/cross_build.rs`)、§9.3 の 3 つの静的な試験に `mahjong`、`mac-gui-smoke.sh` の名前 (`mahjong_sdl`・`mahjong_reference`)。22 の §10・§11・§12.1 の文書。CI の絞り: U7a の組に `misc` (`tests/cross_build.rs` を変える) を足し、`ci-cross: windows-tests,macos-runtime` (`macos-runtime` は Mac の成果物 `cross-macos` のため)。続けて全体の実行 1 回 | 残り | 5、7 (全体で `scripts/ci.sh`) |
 
   - U7a→U7b→U7c→U7w の順に 1 本のビルドのレーンで進める (AGENTS.md §5 のエージェントの運用)。U7a のあとは、`Play` が `Look` を使うので並べられない。
