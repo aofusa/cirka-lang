@@ -1,0 +1,6 @@
+layers, 20x12: scale 1
+layered: 96 deep, deepest 2, 0 over, within: True
+reference hash 4110590533
+depth 0 (11, 5): reference 0 255 0 255, gpu within 0: True
+depth 1 (15, 5): reference 0 155 100 255, gpu within 1: True
+depth 2 (7, 5): reference 64 0 128 255, gpu within 2: True

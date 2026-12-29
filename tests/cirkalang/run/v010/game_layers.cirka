@@ -1,0 +1,173 @@
+-- requires: vulkan
+-- The layered tolerance (FEAT-0342, 22-games-2d.md §12.2.2): the GPU's
+-- picture of a scene whose translucent draws overlap, against the CPU's
+-- reference, each pixel with its depth `k` (the translucent draws over it
+-- above the top opaque draw) as the tolerance (`Game.Test.layered`). The
+-- logical picture is 16 x 8, drawn at scale 1 in a 20 x 12 window (the
+-- corner at (2, 2)) by `Game.Test.gpuRender` as `Game.Run` draws a frame,
+-- on an offscreen target read back. The pictures are 8 x 8, each of one
+-- colour: red with the alpha 128, blue with the alpha 128 and opaque green.
+-- The draws, white unless named: red at (0, 0) (x 0-3: depth 1), blue at
+-- (4, 0) (x 4-7: over the red, depth 2), green at (8, 0) (x 8-11: opaque
+-- over the blue, depth 0), and blue again at (12, 0) with the tint alpha
+-- 200 (x 12-15: over the green, depth 1; its right 4 columns are off the
+-- picture). Printed: the 4 numbers of `layered` (the largest difference
+-- only as whether it is within the deepest depth), the hash of the
+-- reference, and at a pixel of depth 0, 1 and 2 the reference's colour and
+-- whether the GPU's is within the depth. The expected lines are from a
+-- Python model of the rules of 22 §4.5, §8 item 4 and §12.2.2, not from a
+-- run. The validation layer is on.
+import Foreign;
+import Data.Borrow (Region);
+import Game.Art as Art;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn spriteVertCode() -> Ptr CUInt = "&game_layers_sprite_vert_spv";
+  fn game_layers_sprite_vert_spv_size() -> IO CSize;
+  fn spriteFragCode() -> Ptr CUInt = "&game_layers_sprite_frag_spv";
+  fn game_layers_sprite_frag_spv_size() -> IO CSize;
+}
+
+fn shader[implicit s : _](code : Ptr CUInt, size : IO CSize) -> Vk.VkIO s Vk.Shader do {
+  n <- Vk.io size;
+  pure (Vk.spirv code (fromCSize n))
+}
+
+-- ---- the atlas and the scene ----
+
+fn colours() -> Art.Palette {
+  Art.palette
+    (('r', I.rgba 255 0 0 128) :: ('b', I.rgba 0 0 255 128) :: ('g', I.rgba 0 255 0 255) :: Nil)
+}
+
+fn oks(x1 : List (Result String I.Picture)) -> List I.Picture {
+  match x1 {
+    Nil => Nil;
+    Ok pic :: rest => pic :: oks rest;
+    Err _ :: rest => oks rest;
+  }
+}
+
+-- An 8 x 8 picture of the colour `c`.
+fn square(c : String) -> Result String I.Picture {
+  let row = c ++ c ++ c ++ c ++ c ++ c ++ c ++ c;
+  Art.art colours (row :: row :: row :: row :: row :: row :: row :: row :: Nil)
+}
+
+-- Picture 0 (red), 1 (blue) and 2 (green), one shelf: `packAtlas 26`.
+fn atlas() -> Result String Sc.Atlas {
+  Art.packAtlas 26 (oks (square "r" :: square "b" :: square "g" :: Nil))
+}
+
+fn scene() -> Sc.Scene {
+  Sc.MkScene
+    (Sc.draw 0 0 0
+      :: Sc.draw 1 4 0
+      :: Sc.draw 2 8 0
+      :: Sc.tinted (I.rgba 255 255 255 200) (Sc.draw 1 12 0)
+      :: Nil)
+}
+
+fn view() -> Sc.Viewport { Sc.viewport (Sc.resolution 16 8) 20 12 }
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn colourText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers (r :: g :: b :: a :: Nil);
+  }
+}
+
+-- Whether every channel of `x` is within `k` of `y`'s.
+fn within(k : Int, x : Maybe I.Rgba, y : Maybe I.Rgba) -> Bool {
+  match (x, y) {
+    (Just (I.MkRgba xr xg xb xa), Just (I.MkRgba yr yg yb ya)) => {
+      near k xr yr && near k xg yg && near k xb yb && near k xa ya
+    };
+    _ => False;
+  }
+}
+
+fn near(k : Int, p : Int, q : Int) -> Bool { abs (p - q) <= k }
+
+-- A pixel to look at: its depth, x and y, worked out by hand: the logical
+-- pixel `(lx, ly)` is the window pixel `(lx + 2, ly + 2)`, so the window x
+-- 2-5 has the depth 1, 6-9 the depth 2, 10-13 the depth 0 and 14-17 the
+-- depth 1, on the rows 2-9.
+data Probe { MkProbe Int Int Int; }
+
+fn probes() -> List Probe { MkProbe 0 11 5 :: MkProbe 1 15 5 :: MkProbe 2 7 5 :: Nil }
+
+fn probeLine(ref : I.Picture, gpu : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe k x y => {
+      let place = "depth " ++ showInt k ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      let fits = within k (I.pixel gpu x y) (I.pixel ref x y);
+      let close = "gpu within " ++ showInt k ++ ": " ++ show fits;
+      place ++ "reference " ++ colourText (I.pixel ref x y) ++ ", " ++ close
+    };
+  }
+}
+
+fn layeredLine(r : Result String T.Layered) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkLayered deep deepest over worst) => {
+      let counts = showInt deep ++ " deep, deepest " ++ showInt deepest ++ ", ";
+      counts ++ showInt over ++ " over, within: " ++ show (worst <= deepest)
+    };
+  }
+}
+
+fn checkLines(a : Sc.Atlas, gpu : I.Picture) -> List String {
+  let header = "layers, 20x12: scale " ++ showInt (Sc.viewScale view);
+  let compared = "layered: " ++ layeredLine (T.layered a view scene gpu);
+  match T.render a view scene {
+    Err m => header :: compared :: m :: Nil;
+    Ok ref => {
+      let hash = "reference hash " ++ showInt (T.hashPicture ref);
+      append (header :: compared :: hash :: Nil) (map (probeLine ref gpu) probes)
+    };
+  }
+}
+
+-- ---- the GPU ----
+
+fn draw(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  vert <- shader spriteVertCode game_layers_sprite_vert_spv_size;
+  frag <- shader spriteFragCode game_layers_sprite_frag_spv_size;
+  let wo = G.windowOptions "game_layers" 20 12;
+  let b = H.backend Nil H.settings;
+  let su = R.withMaxSprites 64 (R.setup b wo (Vk.options "game_layers") vert frag);
+  match atlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      fmap (checkLines a) (T.gpuRender g pa view scene)
+    };
+  }
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "game_layers") draw;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}
