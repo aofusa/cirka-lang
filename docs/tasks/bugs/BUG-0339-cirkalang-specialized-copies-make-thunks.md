@@ -1,7 +1,7 @@
 # BUG-0339: CirkaLang の `foldl` の特化の写し (FEAT-0061) が、積み上げ値を 1 要素ごとにサンクにする (評価でリストの長さの深さの再帰になる)
 
 - 状態: in-progress
-- 重大度: major
+- 重大度: critical
 - 発見箇所: BUG-0338 の a47 (実行 52542517792、`tests/cirkalang/run/v010/vulkan_image_png_stack.cirka` のネイティブの debug の実行)
 - 関連: BUG-0338, FEAT-0061, FEAT-0112
 
@@ -12,9 +12,16 @@ BUG-0338 の修正 (6ec23649) の後も、`vulkan_image_png_stack` (`CIRKA_STACK
 その試験の LLVM IR (a47 の失敗の資料の `out.ll`) では:
 
 - `Prelude.foldl$f2` は、FEAT-0061 の写し (静的な関数の引数の特化) で、`Vulkan.Image.revOnto` の `\r, x => x :: r` のものである。1 要素ごとに、新しい積み上げ値をサンク (`Prelude.foldl$f2$thk1`) にして、末尾呼び出しで回る。そのサンクは、前の積み上げ値を `cirka_force` してから cons を作る。`Nil` で最後の積み上げ値を `cirka_force` すると、サンクの鎖を再帰でたどり、深さがリストの長さになる。リストの引数も、評価済みと分からない値として `cirka_force` で確かめている。
-- `Vulkan.Image.storedBack$w` は、入れ子の `revOnto` の呼び出しをサンク (`$thk38`〜`$thk41`) にして `foldl$f2` に渡す。
+- `Vulkan.Image.storedBack$w` は、`$staticN` を頭に持つ cons (`1 :: le16 n` など) をサンク (`$thk38`〜`$thk41`) にして `foldl$f2` に渡す (入れ子の `revOnto` の呼び出しではない)。
 - 同じ形の `Prelude.foldl$f3` は、サンクを作らずに cons を作る。
 - `Main.main` の中にも、同じ形のサンクが 35 ある (`Main.main$init$lam2$thk3`〜`$thk37`。どれも `cirka_force` と構成子の割り当てだけをする)。
+
+正格な言語の評価の順序も変わる。a51 (実行 52558290380、試験のコミット cb129ebd) で、`strict_copy_argument_error`
+(`too big` で止まるべきプログラム) は、期待の `6` の後に `6` と `9` を出した (ログの `+6` と `+9`)。失敗する CAF を正格なフィールドに持つ
+構築子を、使われないからと評価せずに捨て、プログラムが何も知らせずに先へ進んだ (結果が黙って変わるので、重大度を critical とする)。
+同じ a51 で `float_in_keeps_strict_constructors_of_unevaluated_globals` は `(let ((w W (con W () bad))) 3)` で失敗し、
+`strict_fold_copies_stack` のネイティブの debug は何も出さなかった。a50 (実行 52554034293) では `vulkan_image_png_stack` のネイティブの
+debug が `stack overflow` (終了コード 2) で止まった (下の原因)。
 
 06-ir.md の決まりでは、CirkaLang の `let` はすべて `let!` (正格) になり、`Lazy` だけがサンクになる。正格の言語のコードに、`Lazy` でないサンクができている。
 
@@ -59,14 +66,46 @@ a50 (実行 52554034293、BUG-0338 の修正と stderr の末尾を出す試験�
 - `foldl$f3` は `reverse` (`\acc, x => x :: acc`) の写しで、呼び出しは `Nil` と呼び出しの結果 (評価済み) だけを
   渡す。仮引数は評価済みになり、cons をその場で作る。
 - `main$init$lam2` の 35 個のサンクも同じで、`$staticN` を頭に持つ cons と、そのサンクを末尾に持つ次の cons である。
+- **`Expr::is_value` の穴** (`crates/cirka-core/src/expr.rs`): アトムだけの構築子を、正格なフィールドが CAF でも値とする。
+  大域変数もすべて値とする。float-in と同じ誤りを、それを使うパスが持つ。単純化器の `let_strict` は `let! b = K (K2 bad)` の内側の
+  `K2 bad` を「値なので」遅延の `let` に浮かせ、`b` が使われなければ両方を捨てる (`bad` は評価されない)。
 - 関連して、**float-in** (`crates/cirka-core/src/strict.rs` の `float_expr`) は、アトムだけの構成子の `let!` を
   「値なので遅延と同じ」として遅延 `let` にする。アトムが失敗しうる CAF (関数でない大域変数) で、正格なフィールドに
   入るときは値ではない。構成子が使われなければ、CAF の評価 (と失敗) が起こらなくなり、正格な言語の評価の順序が
   変わる (`tests/cirkalang/run/v010/strict_copy_argument_error.cirka`)。
 
+### `Expr::is_value` とその判定を使う箇所
+
+修正で、構築が何も評価しないかの判定を 1 つにした (`cirka_core::value::Values::value`。06-ir.md §3)。各箇所:
+
+- 変えた: `strict.rs` の float-in (`float_expr`)。CAF を正格なフィールドに持つ構築子の `let!` を遅延にしない。
+- 変えた: `strict.rs` の `float_dict_lets`。そのような `let!` を大域変数に移さない (大域変数は初めて使うときに評価され、順序が変わる)。
+- 変えた: `strict.rs` の正格化 (`Strictifier` の `let` と正格な引数、616・660 行付近)。そのような値を「もう値」として遅延のままにしない。
+- 変えた: `strict.rs` の先行評価 (`Speculator` の `let` と `bind_cheap`、798・885 行付近)。同じ判定に揃えた (`Spec::ok` が先に関数でない大域変数を断るので、結果は変わらない)。
+- 変えた: `opt.rs` の `let_strict` の 2 つの浮上 (2336・2372 行付近)。CAF を正格なフィールドに持つ内側の構築子は遅延に浮かせず、次の規則で `let!` に束縛する。
+- 変えた: `ww::is_value` / `safe` (`whnf_params`・`whnf_results`) と `value_through_casts`、`cpr.rs` の `shape_of` と `Rets`。静的な定数と関数を値とし、CAF を値としない。
+- 変えた: `lower.rs` の `builds_value` / `builds_now` / `safe_now` (1 つの `builds_value` にした)。
+- 変えない: `opt.rs` の `beta` (2125 行付近) と `unroll.rs` の `bindable` (351 行付近)。線形の仮引数を遅延の `let` に束縛できるかで、Core Lint の Strict-Linear と同じ形の判定でなければならない。遅延の束縛は何も評価しない (MIR は作るかサンクにする)。
+- 変えない: `opt.rs` の既知の構築子の `case` (3284 行付近)。線形のフィールドの束縛の可否で、評価の判定ではない。
+- 変えない: `ww.rs` の `Spec::ok` の遅延の `let` (891 行付近)。遅延の束縛は MIR が作るかサンクにするかで、どちらも評価しない。変数が評価済みかは `ok` が別に決める。
+- 変えない: `lint.rs` (876・911 行付近)。Lint は形の規則 (遅延の束縛が線形の値を捕まえない、unboxed の再帰の束縛がない) を検査する。
+- 変数の扱いは、判定を使う Core のパスでは前と同じ (評価済みとみなす)。`ww` と Core → MIR は評価済みと分かる変数だけを値とする。
+
 ## 修正
 
-- [ ] 回帰テストを追加 (6d5ea8e4: `static_constructor_globals_are_values`・`float_in_keeps_strict_constructors_of_unevaluated_globals`・run v010 の `strict_fold_copies_stack`・`strict_copy_argument_error`。`tests/ir_hashes.rs` の `IRTHUNKS`)
-- [ ] 修正
+- [x] 回帰テストを追加 (6d5ea8e4: `static_constructor_globals_are_values`・`float_in_keeps_strict_constructors_of_unevaluated_globals`・run v010 の `strict_fold_copies_stack`・`strict_copy_argument_error`。`tests/ir_hashes.rs` の `IRTHUNKS`)
+- [x] 回帰テストを追加 (d9ed6586: run v010 の `strict_fold_caf_head_stack` (頭が実行時に計算する CAF の積み上げ値)・`strict_let_nested_constructor_error`、core の `let_strict_keeps_constructors_of_unevaluated_globals_strict`、mir の `nested_static_constants_are_static_objects`、achc diff の `strict_bang_constructor_error`。`static_constructor_globals_are_values` は `main` で `go` の結果を `let!` に束縛するように直した: `total` の引数の呼び出しは遅延の位置で、それ自体がサンクになるため)
+- [x] 修正 (23c8e29b): 1 つの判定 `cirka_core::value::Values::value` と、MIR の静的なオブジェクトと同じ規則の `value::static_globals` (最小不動点)。上の箇所がそれを使う。Core → MIR は静的な大域変数を `force` せずに使い、入れ子の静的な定数も静的なオブジェクトになる。debug ビルドでは Core → MIR の後に、Core が静的と数えた大域変数がすべて `Module::static_globals` にあることを確かめる (ない場合は ICE)
 
 ## メモ
+
+- MIR の検証器での確かめ (MIR のサンクごとの出所と、モジュールの正格の印) は FEAT-1050 で行う。
+- 変わると見込む IR: (1) 定数のリストのリテラルを持つプログラムすべて。正格なフィールドに静的な定数を持つ `$staticN` の初期化が `force` を
+  しなくなり、静的なオブジェクトになる (確保と `force` が減る。CirkaLang の `List` はフィールドが正格)。`$staticN` を頭に持つ cons は遅延の
+  位置でその場で作り、サンクにならない (`main$init$lam2` の 35 個、`storedBack$w` の 4 個、`foldl$f2` の要素ごとのサンク)。(2) 関数でない
+  大域変数を正格なフィールドに持つ構築子の `let!` が残る (float-in が遅延にしない)。(3) `whnf_params` が関数と静的な定数の引数を評価済みと
+  数え、その仮引数の `force` が消える (aCHC の高階関数の引数など)。
+- 変わると見込む snapshot (`*.snap`): CirkaLang と aCHC の MIR・LLVM IR のダンプのうち、文字列以外のリテラルの構築子を入れ子にした定数を
+  正格なフィールドに持つもの (`$staticN` の初期化の `force` が消え、LLVM では静的なデータになる)、トップレベルの関数を引数に渡すもの
+  (仮引数の `force` が消える)、関数でない大域変数を正格なフィールドに持つ構築子を束縛するもの (`let!` が残る)。Core のダンプは、
+  float-in の変化がある所だけ変わる。aCHC の正格なフィールドはまれなので、aCHC の変化は主に (1) と (3) である。
