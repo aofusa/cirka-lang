@@ -16,19 +16,20 @@
 //! layer in either run. An app whose `tests/build.opts` says `link: no` is
 //! built to LLVM IR and verified, not linked, and has no cases.
 //!
-//! Every check and every case is one entry of the suite `apps`, `apps-gui-1`
-//! or `apps-gui-2` (see below), so a failure names `<project>#fmt`,
+//! Every check and every case is one entry of the suite `apps`, `apps-gui-1`,
+//! `apps-gui-2` or `apps-gui-3` (see below), so a failure names `<project>#fmt`,
 //! `<project>#lint`, `<project>#test`, `<project>#build`, `<project>#cases` or
 //! `<project>/<case>`.
 //! `CIRKA_BLESS=1` writes the expected files from the run (never for a
 //! leak) and formats the sources.
 //!
-//! The projects are split in three test functions, so that CI runs them in
-//! three shards (FEAT-0339, FEAT-0341, 10-testing.md §6): `apps_gui_1` and
-//! `apps_gui_2` (the suites `apps-gui-1` and `apps-gui-2`) take the projects
-//! of a game's GUI, `apps/games-core/<game>/gui` and everything under it
-//! (`is_game_gui`); the table `GUI_SHARDS` says which of the two takes a game
-//! (a GUI project of a game that is not in the table fails both). `apps`
+//! The projects are split in four test functions, so that CI runs them in
+//! four shards (FEAT-0339, FEAT-0341, FEAT-0342, 10-testing.md §6):
+//! `apps_gui_1`, `apps_gui_2` and `apps_gui_3` (the suites `apps-gui-1`,
+//! `apps-gui-2` and `apps-gui-3`) take the projects of a game's GUI,
+//! `apps/games-core/<game>/gui` and everything under it (`is_game_gui`); the
+//! table `GUI_SHARDS` says which of the three takes a game (a GUI project of
+//! a game that is not in the table fails all three). `apps`
 //! takes every other project, so a new project that is not a game's GUI lands
 //! there. Each checks that it found the projects it must (`REQUIRED_*`):
 //! none passes on an empty set. Only the summary and the `memcheck` lines
@@ -53,19 +54,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SUITE: &str = "apps";
-/// The shard (1 or 2: the function `apps_gui_<n>`) of each game's GUI
-/// projects, the only place that decides it (FEAT-0341's U4-s). A GUI project
-/// of a game that is not here fails both functions: add the game, by the
-/// valgrind time of its cases, so that neither shard passes about 1000 s.
+/// The shard (1 to `GUI_SHARD_COUNT`: the function `apps_gui_<n>`) of each
+/// game's GUI projects, the only place that decides it (FEAT-0341's U4-s,
+/// FEAT-0342's U5-s). A GUI project of a game that is not here fails every
+/// GUI function: add the game, by the valgrind time of its cases, so that no
+/// shard passes about 1000 s. At the speed of CI run 52449117851 the case
+/// lines of the shards sum to about 1605 s, 1057 s and 596 s; the platformer
+/// (U6) is planned for the shard 3, and the mahjong's GUI (U7) is placed by
+/// the time of its first CI run.
 const GUI_SHARDS: [(&str, usize); 5] = [
-    ("bullet-hell", 2),
+    ("bullet-hell", 3),
     ("chess", 1),
     ("dungeon", 1),
     ("shooter", 2),
     ("solitaire", 2),
 ];
 /// The number of the GUI shards: the shards of `GUI_SHARDS` are 1 to this.
-const GUI_SHARD_COUNT: usize = 2;
+const GUI_SHARD_COUNT: usize = 3;
 /// What the GUI functions must find together (an empty or wrong set fails;
 /// each function requires the entries of its games): the GUI projects of the
 /// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
@@ -1953,6 +1958,17 @@ fn apps_gui_2() {
     );
 }
 
+/// The same for the games of the shard 3.
+#[test]
+fn apps_gui_3() {
+    check_half(
+        &gui_suite(3),
+        Half::Gui(3),
+        &required_gui_of(3),
+        "apps_gui_3",
+    );
+}
+
 /// Every other project of `apps/` and `selfhost/`.
 #[test]
 fn apps() {
@@ -2070,6 +2086,8 @@ fn apps_harness_units() {
         "apps/games-core/chess/gui",
         "apps/games-core/chess/gui/sdl",
         "apps/games-core/solitaire/gui",
+        "apps/games-core/bullet-hell/gui",
+        "apps/games-core/bullet-hell/gui/sdl",
         "selfhost",
     ]
     .iter()
@@ -2081,18 +2099,32 @@ fn apps_harness_units() {
     let labels = |ps: &[Project]| -> Vec<String> { ps.iter().map(|p| p.label.clone()).collect() };
     let gui1 = half_of(sample.clone(), Half::Gui(1)).unwrap();
     let gui2 = half_of(sample.clone(), Half::Gui(2)).unwrap();
+    let gui3 = half_of(sample.clone(), Half::Gui(3)).unwrap();
     let rest = half_of(sample.clone(), Half::Rest).unwrap();
     assert_eq!(
         labels(&gui1),
         ["apps/games-core/chess/gui", "apps/games-core/chess/gui/sdl"]
     );
     assert_eq!(labels(&gui2), ["apps/games-core/solitaire/gui"]);
-    // Every project is in exactly one part.
-    assert_eq!(gui1.len() + gui2.len() + rest.len(), sample.len());
-    assert!(
-        rest.iter()
-            .all(|p| { !gui1.iter().chain(&gui2).any(|g| g.label == p.label) })
+    assert_eq!(
+        labels(&gui3),
+        [
+            "apps/games-core/bullet-hell/gui",
+            "apps/games-core/bullet-hell/gui/sdl"
+        ]
     );
+    // Every project is in exactly one part.
+    assert_eq!(
+        gui1.len() + gui2.len() + gui3.len() + rest.len(),
+        sample.len()
+    );
+    assert!(rest.iter().all(|p| {
+        !gui1
+            .iter()
+            .chain(&gui2)
+            .chain(&gui3)
+            .any(|g| g.label == p.label)
+    }));
     // A part that found nothing, or the other parts' projects, fails.
     let gui1_labels: Vec<&str> = gui1.iter().map(|p| p.label.as_str()).collect();
     let rest_labels: Vec<&str> = rest.iter().map(|p| p.label.as_str()).collect();
@@ -2157,20 +2189,22 @@ fn apps_harness_units() {
         ("apps/games-core/solitaire/gui/sdl", 2),
         ("apps/games-core/dungeon/gui", 1),
         ("apps/games-core/dungeon/gui/sdl", 1),
-        ("apps/games-core/bullet-hell/gui", 2),
-        ("apps/games-core/bullet-hell/gui/headless", 2),
-        ("apps/games-core/bullet-hell/gui/sdl", 2),
+        ("apps/games-core/bullet-hell/gui", 3),
+        ("apps/games-core/bullet-hell/gui/headless", 3),
+        ("apps/games-core/bullet-hell/gui/sdl", 3),
     ] {
         let game = game_of(label).unwrap();
         assert_eq!(gui_shard_of(game), Some(shard), "{label}");
         assert!(required_gui_of(shard).contains(&label), "{label}");
-        assert!(!required_gui_of(3 - shard).contains(&label), "{label}");
+        for other in (1..=GUI_SHARD_COUNT).filter(|n| *n != shard) {
+            assert!(!required_gui_of(other).contains(&label), "{label}");
+        }
     }
     assert_eq!(game_of("apps/games-core/chess/gui/sdl"), Some("chess"));
     assert_eq!(game_of("apps/games-core/chess/cui"), None);
     assert_eq!(gui_shard_of("nogame"), None);
-    // A GUI project of a game that is not in the table is an error for both
-    // GUI shards (naming the project and the table), and not for `apps`.
+    // A GUI project of a game that is not in the table is an error for every
+    // GUI shard (naming the project and the table), and not for `apps`.
     let unknown = vec![Project {
         dir: PathBuf::from("apps/games-core/nogame/gui"),
         label: "apps/games-core/nogame/gui".to_string(),
@@ -2188,16 +2222,20 @@ fn apps_harness_units() {
     let n = all.len();
     let g1 = half_of(all.clone(), Half::Gui(1)).unwrap();
     let g2 = half_of(all.clone(), Half::Gui(2)).unwrap();
+    let g3 = half_of(all.clone(), Half::Gui(3)).unwrap();
     let r = half_of(all, Half::Rest).unwrap();
-    assert_eq!(g1.len() + g2.len() + r.len(), n);
+    assert_eq!(g1.len() + g2.len() + g3.len() + r.len(), n);
     let g1: Vec<&str> = g1.iter().map(|p| p.label.as_str()).collect();
     let g2: Vec<&str> = g2.iter().map(|p| p.label.as_str()).collect();
+    let g3: Vec<&str> = g3.iter().map(|p| p.label.as_str()).collect();
     let r: Vec<&str> = r.iter().map(|p| p.label.as_str()).collect();
     require_labels("apps-gui-1", &g1, &required_gui_of(1)).unwrap();
     require_labels("apps-gui-2", &g2, &required_gui_of(2)).unwrap();
+    require_labels("apps-gui-3", &g3, &required_gui_of(3)).unwrap();
     require_labels("apps", &r, &REQUIRED_REST).unwrap();
-    assert!(g1.iter().chain(&g2).all(|l| is_game_gui(l)));
-    assert!(g1.iter().all(|l| !g2.contains(l)));
+    assert!(g1.iter().chain(&g2).chain(&g3).all(|l| is_game_gui(l)));
+    assert!(g1.iter().all(|l| !g2.contains(l) && !g3.contains(l)));
+    assert!(g2.iter().all(|l| !g3.contains(l)));
     assert!(r.iter().all(|l| !is_game_gui(l)));
 
     assert_eq!(parse_args_file(""), Vec::<String>::new());
