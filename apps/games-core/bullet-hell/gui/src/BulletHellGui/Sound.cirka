@@ -1,0 +1,108 @@
+module BulletHellGui.Sound;
+
+-- The sounds of the bullet-hell shooter (22-games-2d.md §12.2.2,
+-- FEAT-0342): the bank of `Game.Synth`, in the order of the cue numbers,
+-- and the cue of each note of the core. All are short sounds made for
+-- this game, the design's table:
+--
+-- 0 a shot: a thin square falling half an octave (96 to 90) in 26 ms;
+-- 1 a small or large top defeated: noise falling from 96 to 84 in 0.1 s;
+-- 2 the crane hit: low noise falling two octaves (72 to 48) in 0.5 s;
+-- 3 a wave starts, 4 a wave cleared, 5 the end: the tunes below;
+-- 6 the drum defeated: a low triangle falling an octave (48 to 36) in
+--   0.6 s.
+--
+-- The tunes (MIDI numbers and steps, 16 a second): a wave starts with the
+-- chord of C climbed from C5 (72 76 79) to the octave (84), 2 2 2 4
+-- steps; a wave cleared turns around G5 (79 77 79) and ends on C6 (84),
+-- 2 2 2 6 steps; the end falls by the chord of C minor (67 63 60), 4 4 8
+-- steps.
+import Game.Synth as Sy;
+import BulletHell.Rules;
+import BulletHell.Waves;
+
+-- The notes of a tune: (pitch, steps).
+fn tuneOf(ns : List (Int, Int)) -> Sy.Sound {
+  Sy.Tune (map (\n => Sy.MkNote (fst n) (snd n)) ns)
+}
+
+fn startTune() -> Sy.Sound { tuneOf [(72, 2), (76, 2), (79, 2), (84, 4)] }
+
+fn clearTune() -> Sy.Sound { tuneOf [(79, 2), (77, 2), (79, 2), (84, 6)] }
+
+fn overTune() -> Sy.Sound { tuneOf [(67, 4), (63, 4), (60, 8)] }
+
+-- The sounds of the cues 0 to 6.
+fn sounds() -> List Sy.Sound {
+  [
+    Sy.Plays (Sy.MkEffect 0 (Sy.Square 2) 96 90 24 1200 32),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 96 84 24 4800 96),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 72 48 48 24000 128),
+    startTune,
+    clearTune,
+    overTune,
+    Sy.Plays (Sy.MkEffect 2 Sy.Triangle 48 36 96 28800 128)
+  ]
+}
+
+fn bank() -> Sy.Bank { Sy.bank sounds }
+
+-- The cue of a note, if it has one: a shot 0, a small or large top
+-- defeated 1, the drum defeated 6, the crane hit 2, a wave started 3, a
+-- wave cleared 4, the end 5. A restart is silent (its wave's start cues
+-- 3).
+fn cueNumbers(n : Note) -> List Int {
+  match n {
+    Fired => [0];
+    Defeated k _ => if (k == Drum) { [6] } else { [1] };
+    PlayerHit _ => [2];
+    WaveStart _ => [3];
+    WaveClear _ => [4];
+    GameOver => [5];
+    Restarted => Nil;
+  }
+}
+
+tests {
+  -- The samples of cue `c` started at once, for `n` samples.
+  fn samplesOf(c : Int, n : Int) -> List Int { fst (Sy.render n (Sy.cue 0 c (Sy.synth bank))) }
+
+  fn hashOf(c : Int, n : Int) -> Int { Sy.hashSamples (samplesOf c n) }
+
+  fn lastOf(xs : List Int) -> Int {
+    match reverse xs {
+      Nil => 0 - 1;
+      x :: _ => x;
+    }
+  }
+
+  test "the cues of the notes" do {
+    let ns = [Fired, Defeated SmallTop 100, PlayerHit 2, WaveStart 2, WaveClear 1, GameOver];
+    assert (concatMap cueNumbers ns == [0, 1, 2, 3, 4, 5]) "the cues 0 to 5";
+    let bosses = [Defeated BigTop 1000, Defeated Drum 10000];
+    assert (concatMap cueNumbers bosses == [1, 6]) "the large top 1, the drum 6";
+    assertEqInt (length (cueNumbers Restarted)) 0;
+    assertEqInt (length sounds) 7
+  }
+
+  test "the samples of each sound, to its end" do {
+    -- Each sound for its length: an effect `A + D` samples, a tune 3000
+    -- a step. The hashes come from a Python model of `Game.Synth` (the
+    -- rules of 22-games-2d.md §12.2.1, with the bank of §12.2.2) outside
+    -- git, not from a run.
+    assertEqInt (hashOf 0 1224) 2091103445;
+    assertEqInt (hashOf 1 4824) 3094562595;
+    assertEqInt (hashOf 2 24048) 1508031725;
+    assertEqInt (hashOf 3 30000) 4004075619;
+    assertEqInt (hashOf 4 36000) 1076216947;
+    assertEqInt (hashOf 5 48000) 1467941767;
+    assertEqInt (hashOf 6 28896) 1355306582
+  }
+
+  test "a sound is silent after its end" do {
+    -- The next sample after each sound's length is 0.
+    let ends = [(0, 1224), (2, 24048), (5, 48000), (6, 28896)];
+    let after = map (\e => lastOf (samplesOf (fst e) (snd e + 1))) ends;
+    assert (after == [0, 0, 0, 0]) "silent"
+  }
+}

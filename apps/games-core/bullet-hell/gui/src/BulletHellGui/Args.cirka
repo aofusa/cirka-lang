@@ -1,0 +1,74 @@
+module BulletHellGui.Args;
+
+-- The arguments of the bullet-hell shooter's two GUI apps
+-- (22-games-2d.md §12.2.2, FEAT-0342): the window app's `[WAVE]` (1 to
+-- 999, 1 by default: the wave 0 is the test wave, which the window app
+-- does not offer) and the headless app's `reference PATH [WAVE [STEPS]]`
+-- (WAVE 0 to 999, 1 by default; STEPS 0 to 1000000, 0 by default). A
+-- number is a decimal integer of at most 18 characters, as in the setup
+-- lines (`BulletHell.Setup.wordNumber`).
+import BulletHell.Setup (wordNumber);
+
+-- The number of `w`, if it is one from `lo` to `hi`.
+fn numberIn(lo : Int, hi : Int, w : String) -> Maybe Int {
+  match wordNumber w {
+    Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+    Nothing => Nothing;
+  }
+}
+
+fn stepsWord(w : String) -> Maybe Int { numberIn 0 1000000 w }
+
+-- `[WAVE]` of the window app: the wave, 1 without one; `Nothing` for
+-- anything else.
+fn waveOf(xs : List String) -> Maybe Int {
+  match xs {
+    Nil => Just 1;
+    w :: Nil => numberIn 1 999 w;
+    _ => Nothing;
+  }
+}
+
+-- The window app's usage line.
+fn windowUsage() -> String { "usage: bullet-hell-sdl [WAVE] (WAVE is 1 to 999)" }
+
+-- What `reference` draws: the file, the wave and the steps.
+data Picked deriving (Eq, Show) { MkPicked String Int Int; }
+
+-- `PATH [WAVE [STEPS]]`, or `Nothing` for the usage.
+fn referenceOf(xs : List String) -> Maybe Picked {
+  match xs {
+    path :: Nil => Just (MkPicked path 1 0);
+    path :: w :: Nil => fmap (\n => MkPicked path n 0) (numberIn 0 999 w);
+    path :: w :: k :: Nil => match (numberIn 0 999 w, stepsWord k) {
+      (Just n, Just m) => Just (MkPicked path n m);
+      _ => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+tests {
+  test "the wave of the window app" do {
+    assert (waveOf Nil == Just 1) "no wave";
+    assert (waveOf ["1"] == Just 1) "the least";
+    assert (waveOf ["999"] == Just 999) "the most";
+    assert (waveOf ["0"] == Nothing) "the test wave";
+    assert (waveOf ["1000"] == Nothing) "too big";
+    assert (waveOf ["-1"] == Nothing) "negative";
+    assert (waveOf ["x"] == Nothing) "not a number";
+    assert (waveOf ["1", "2"] == Nothing) "two arguments"
+  }
+
+  test "the arguments of the reference" do {
+    assert (referenceOf Nil == Nothing) "no path";
+    assert (referenceOf ["a.png"] == Just (MkPicked "a.png" 1 0)) "a path";
+    assert (referenceOf ["a.png", "0"] == Just (MkPicked "a.png" 0 0)) "the test wave";
+    assert (referenceOf ["a.png", "4", "300"] == Just (MkPicked "a.png" 4 300)) "steps";
+    assert (referenceOf ["a.png", "999", "1000000"] == Just (MkPicked "a.png" 999 1000000)) "most";
+    assert (referenceOf ["a.png", "1000"] == Nothing) "too big a wave";
+    assert (referenceOf ["a.png", "4", "1000001"] == Nothing) "too many steps";
+    assert (referenceOf ["a.png", "x"] == Nothing) "a bad wave";
+    assert (referenceOf ["a.png", "1", "2", "3"] == Nothing) "four arguments"
+  }
+}

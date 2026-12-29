@@ -1,0 +1,366 @@
+module BulletHellGui.Look;
+
+-- The scene of the bullet-hell shooter (22-games-2d.md §12.2.2,
+-- FEAT-0342): what a world shows, as draws on layer 0 in the order of the
+-- list. The positions are pixels: a subpixel position is shifted right by
+-- 8 (`BulletHell.Units.pixel`), and what moves with the time is drawn
+-- where it was on the world's last step `t = s - 1` (a world of `s = 0`
+-- steps has no enemies, shots or bullets). The order: the field's
+-- backdrop, the 12 stars, the enemies, the crane's needles, the crane, the
+-- explosions, the enemies' bullets (above the crane, so that none is
+-- missed), the hit dot, the panel's backdrop (which hides what sticks out
+-- of the field), the panel's text, and the band of a cleared wave or of
+-- the end. A frame draws at most 1180 pictures; the bullets are walked
+-- once, one draw each.
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+import BulletHell.Patterns;
+import BulletHell.Rules;
+import BulletHell.Units;
+import BulletHell.Waves;
+import BulletHell.World;
+import BulletHellGui.Art;
+
+-- ---- the field ----
+
+-- The stars, in the order they are drawn.
+fn stars() -> List (Int, Int) {
+  [
+    (14, 22),
+    (40, 140),
+    (66, 260),
+    (90, 40),
+    (118, 190),
+    (150, 300),
+    (176, 70),
+    (30, 210),
+    (104, 110),
+    (160, 160),
+    (180, 240),
+    (60, 84)
+  ]
+}
+
+fn starDraw(p : (Int, Int)) -> Sc.Draw { Sc.draw starPicture (fst p) (snd p) }
+
+-- The field's backdrop and the stars.
+fn fieldDraws() -> List Sc.Draw { Sc.draw fieldPicture 0 0 :: map starDraw stars }
+
+-- ---- the enemies ----
+
+-- Whether bit `n` of the step `t` is 1: the small top is mirrored every 4
+-- steps (`n = 2`), the large top and the drum's colour change every 8
+-- (`n = 3`).
+fn spins(t : Int, n : Int) -> Bool { primAndInt (primShrInt t n) 1 == 1 }
+
+fn spun(b : Bool, d : Sc.Draw) -> Sc.Draw { if (b) { Sc.flipped Sc.FlipX d } else { d } }
+
+fn drumTint(t : Int) -> I.Rgba {
+  if (spins t 3) { I.rgba 255 200 200 255 } else { I.rgba 255 255 255 255 }
+}
+
+-- An enemy at its centre's pixel, less half its picture: the small top
+-- (16 x 16) mirrored on bit 2 of the step, the large top (24 x 24)
+-- mirrored on bit 3, the drum (32 x 32) pink on bit 3.
+fn enemyDraw(t : Int, e : Enemy) -> Sc.Draw {
+  let x = pixel (enemyX t e);
+  let y = pixel (enemyY t e);
+  match enemyKind e {
+    SmallTop => spun (spins t 2) (Sc.draw smallTopPicture (x - 8) (y - 8));
+    BigTop => spun (spins t 3) (Sc.draw bigTopPicture (x - 12) (y - 12));
+    Drum => Sc.tinted (drumTint t) (Sc.draw drumPicture (x - 16) (y - 16));
+  }
+}
+
+-- ---- the crane, its needles, the explosions and the bullets ----
+
+-- A needle (4 x 8) at its y of the step `t`.
+fn shotDraw(t : Int, s : Shot) -> Sc.Draw {
+  Sc.draw needlePicture (pixel (shotX s) - 2) (pixel (shotYAt t s) - 4)
+}
+
+-- The crane (16 x 16) while playing, unless it blinks: while invincible
+-- (`n` steps left), it is drawn when `(n >> 2) and 1` is 0.
+fn craneDraws(w : World) -> List Sc.Draw {
+  let p = worldPlayer w;
+  let n = playerInvincible p;
+  let shown = n == 0 || primAndInt (primShrInt n 2) 1 == 0;
+  if (worldPhase w == Playing && shown) {
+    [Sc.draw cranePicture (pixel (playerX p) - 8) (pixel (playerY p) - 8)]
+  } else {
+    Nil
+  }
+}
+
+-- An explosion (16 x 16): its centre is in pixels. Not mirrored: the
+-- picture is the same mirrored either way.
+fn burstDraw(b : Burst) -> Sc.Draw { Sc.draw burstPicture (burstX b - 8) (burstY b - 8) }
+
+-- A grain (6 x 6) or a diamond (8 x 8) at its place of the step `t`.
+fn bulletDraw(t : Int, b : Bullet) -> Sc.Draw {
+  let x = pixel (bulletXAt t b);
+  let y = pixel (bulletYAt t b);
+  match bulletSize b {
+    Small => Sc.draw grainPicture (x - 3) (y - 3);
+    Big => Sc.draw diamondPicture (x - 4) (y - 4);
+  }
+}
+
+-- The hit dot (3 x 3) while playing with the slow action held in the last
+-- step, also on the steps the crane blinks.
+fn dotDraws(w : World) -> List Sc.Draw {
+  let p = worldPlayer w;
+  if (worldPhase w == Playing && playerSlow p) {
+    [Sc.draw dotPicture (pixel (playerX p) - 1) (pixel (playerY p) - 1)]
+  } else {
+    Nil
+  }
+}
+
+-- ---- the text ----
+
+-- `s` with zeros before it, at least `width` characters.
+fn zeroPadded(width : Int, s : String) -> String {
+  if (strLength s >= width) {
+    s
+  } else {
+    zeroPadded width ("0" ++ s)
+  }
+}
+
+-- A line of the panel at `x = 196`, white.
+fn said(y : Int, s : String) -> List Sc.Draw { Font.text glyphFirst 196 y s }
+
+-- The panel: `SCORE` and the score in 7 digits, `LIVES` and the lives,
+-- `WAVE` and the wave, `BULLETS` and the enemies' bullets in 4 digits.
+fn panelDraws(w : World) -> List Sc.Draw {
+  let score = said 20 (zeroPadded 7 (showInt (worldScore w)));
+  let lives = said 52 (showInt (worldLives w));
+  let wave = said 84 (showInt (worldWave w));
+  let bullets = said 116 (zeroPadded 4 (showInt (length (worldBullets w))));
+  let words = [said 8 "SCORE", score, said 40 "LIVES", lives, said 72 "WAVE", wave];
+  append (concat words) (append (said 104 "BULLETS") bullets)
+}
+
+-- The band at (16, 148) and `WAVE W CLEAR` centred on the field at
+-- y = 156.
+fn clearedDraws(n : Int) -> List Sc.Draw {
+  let s = "WAVE " ++ showInt n ++ " CLEAR";
+  Sc.draw bandPicture 16 148 :: Font.text glyphFirst (96 - 4 * strLength s) 156 s
+}
+
+-- The band at (16, 148), `GAME OVER` at (60, 151) and, once the timer is
+-- 120, `PRESS FIRE` at (56, 161).
+fn overDraws(timer : Int) -> List Sc.Draw {
+  let again = if (timer == 120) { Font.text glyphFirst 56 161 "PRESS FIRE" } else { Nil };
+  Sc.draw bandPicture 16 148 :: append (Font.text glyphFirst 60 151 "GAME OVER") again
+}
+
+-- The end first; a cleared wave only while playing.
+fn phaseDraws(w : World) -> List Sc.Draw {
+  match worldPhase w {
+    Over => overDraws (worldTimer w);
+    Playing => match worldWaveState w {
+      Gap _ => clearedDraws (worldWave w);
+      InWave _ => Nil;
+    };
+  }
+}
+
+-- ---- the scene ----
+
+fn scene(w : World) -> Sc.Scene {
+  let t = worldSteps w - 1;
+  let enemies = map (enemyDraw t) (worldEnemies w);
+  let shots = map (shotDraw t) (worldShots w);
+  let bursts = map burstDraw (worldBursts w);
+  let bullets = map (bulletDraw t) (worldBullets w);
+  let panel = Sc.draw panelPicture 192 0 :: panelDraws w;
+  let front = concat [bursts, bullets, dotDraws w, panel, phaseDraws w];
+  Sc.MkScene (concat [fieldDraws, enemies, shots, craneDraws w, front])
+}
+
+tests {
+  -- Every expected draw below is worked out by hand from the rules of
+  -- 22-games-2d.md §12.2.2: the draws 0 to 12 are the field and the 12
+  -- stars; the crane starts at (96, 280) pixels, drawn at (88, 272); a
+  -- glyph is its character's code less 32, 8 pixels apart. The worlds are
+  -- made with `start` and `step` (and the forced moves of the replay).
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn white() -> I.Rgba { I.rgba 255 255 255 255 }
+
+  fn mirrored(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.flipped Sc.FlipX (pic n x y) }
+
+  fn pink(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.tinted (I.rgba 255 200 200 255) (pic n x y) }
+
+  -- Glyphs `ns` from `x` by 8 at `y`.
+  fn glyphRow(x : Int, y : Int, ns : List Int) -> List Sc.Draw {
+    match ns {
+      Nil => Nil;
+      n :: rest => pic n x y :: glyphRow (x + 8) y rest;
+    }
+  }
+
+  fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+    }
+  }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  fn lastN[implicit a : Type](n : Int, xs : List a) -> List a {
+    reverse (firstN n (reverse xs))
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstN 1 (afterN n ds) }
+
+  fn drawsOf(w : World) -> List Sc.Draw { Sc.sceneDraws (scene w) }
+
+  -- `n` steps with the same actions held (pressed on the first only).
+  fn stepped(n : Int, held : Int, w : World) -> World {
+    if (n <= 0) {
+      w
+    } else {
+      let pressed = held - primAndInt held (worldHeld w);
+      stepped (n - 1) held (fst (step (MkPad held pressed) w))
+    }
+  }
+
+  -- `empty` (no waves) with `lives` lives.
+  fn emptyWorld(lives : Int) -> World { start (MkStart 1 lives 0 24576 71680 False False True) }
+
+  -- A grain straight down from (25343, 51200): it meets the crane's side
+  -- by one subpixel on step 78 (the replay case edge-hit).
+  fn grainDown(lives : Int) -> World {
+    forceVolley (MkVolley 25343 51200 0 (Line 256 256 1 0 Small)) (emptyWorld lives)
+  }
+
+  -- The panel at the start of wave 1: `SCORE` (5), `0000000` (7),
+  -- `LIVES` (5), `3` (1), `WAVE` (4), `1` (1), `BULLETS` (7), `0000` (4).
+  fn startPanel() -> List Sc.Draw {
+    let score = glyphRow 196 20 [16, 16, 16, 16, 16, 16, 16];
+    let lives = glyphRow 196 40 [44, 41, 54, 37, 51];
+    let wave = glyphRow 196 72 [55, 33, 54, 37];
+    let bullets = glyphRow 196 104 [34, 53, 44, 44, 37, 52, 51];
+    let head = concat [glyphRow 196 8 [51, 35, 47, 50, 37], score, lives, [pic 19 196 52]];
+    let zeros = glyphRow 196 116 [16, 16, 16, 16];
+    concat [head, wave, [pic 17 196 84], bullets, zeros]
+  }
+
+  test "1. the start: 49 draws in the order of the rules" do {
+    let ds = drawsOf (start defaultStart);
+    assertEqInt (length ds) 49;
+    assert (firstN 3 ds == [pic 107 0 0, pic 104 14 22, pic 104 40 140]) "the field";
+    assert (drawAt 12 ds == [pic 104 60 84]) "the last star";
+    assert (drawAt 13 ds == [pic 95 88 272]) "the crane";
+    assert (drawAt 14 ds == [pic 106 192 0]) "the panel";
+    assert (drawAt 15 ds == [pic 51 196 8]) "the S of SCORE";
+    assert (drawAt 32 ds == [pic 19 196 52]) "the 3 of the lives";
+    assert (afterN 15 ds == startPanel) "the panel's text"
+  }
+
+  test "2. a ring of 8 grains after 11 steps, after the crane" do {
+    -- The case ring's pixels less 3, in the order of the volley.
+    let w = stepped 11 0 (forceVolley (MkVolley 24576 40960 0 (Ring 8 256 0 Small)) (emptyWorld 3));
+    let ds = drawsOf w;
+    assertEqInt (length ds) 57;
+    let ring1 = [pic 98 103 157, pic 98 100 164, pic 98 93 167, pic 98 85 164];
+    let ring2 = [pic 98 83 157, pic 98 85 149, pic 98 93 147, pic 98 100 149];
+    assert (drawAt 13 ds == [pic 95 88 272]) "the crane";
+    assert (firstN 8 (afterN 14 ds) == append ring1 ring2) "the grains";
+    assert (drawAt 22 ds == [pic 106 192 0]) "the panel";
+    assert (lastN 4 ds == glyphRow 196 116 [16, 16, 16, 24]) "BULLETS 0008"
+  }
+
+  test "3. slow held for a step: the hit dot after the crane" do {
+    let ds = drawsOf (stepped 1 32 (emptyWorld 3));
+    assertEqInt (length ds) 50;
+    assert (firstN 3 (afterN 13 ds) == [pic 95 88 272, pic 96 95 279, pic 106 192 0]) "the dot"
+  }
+
+  test "4. the small top mirrored on step 4, the drum pink on step 8" do {
+    let small = forcePlace (MkPlace SmallTop 24576 25600) (emptyWorld 3);
+    let drum = forcePlace (MkPlace Drum 24576 25600) (emptyWorld 3);
+    let first = drawsOf (stepped 1 0 small);
+    assertEqInt (length first) 50;
+    let both = [pic 100 88 92, pic 95 88 272];
+    assert (firstN 2 (afterN 13 first) == both) "the top, then the crane";
+    assert (drawAt 13 (drawsOf (stepped 5 0 small)) == [mirrored 100 88 92]) "mirrored, t = 4";
+    assert (drawAt 13 (drawsOf (stepped 9 0 drum)) == [pink 102 80 84]) "the drum, t = 8"
+  }
+
+  test "5. fire held for a step: the two needles before the crane" do {
+    -- The needles leave (x -+ 1280, y - 2048): 23296 >> 8 = 91 and
+    -- 25856 >> 8 = 101, 69632 >> 8 = 272.
+    let ds = drawsOf (stepped 1 16 (emptyWorld 3));
+    assertEqInt (length ds) 51;
+    let middle = [pic 104 60 84, pic 97 89 268, pic 97 99 268, pic 95 88 272, pic 106 192 0];
+    assert (firstN 5 (afterN 12 ds) == middle) "the stars, the needles, the crane, the panel"
+  }
+
+  test "6. hit on step 78: the explosion, then the crane blinks" do {
+    -- Invincible 120 after step 78 ((120 >> 2) and 1 = 0, drawn), 119
+    -- after step 79 (29 and 1 = 1, not drawn); the bullets are gone.
+    let w79 = stepped 79 0 (grainDown 3);
+    let ds = drawsOf w79;
+    assertEqInt (length ds) 50;
+    assert (firstN 3 (afterN 13 ds) == [pic 95 88 272, pic 103 88 272, pic 106 192 0]) "hit";
+    let later = drawsOf (stepped 1 0 w79);
+    assertEqInt (length later) 49;
+    assert (firstN 2 (afterN 13 later) == [pic 103 88 272, pic 106 192 0]) "blinking"
+  }
+
+  test "7. the end: the band and GAME OVER, then PRESS FIRE" do {
+    -- `lives 1`: over after step 78 (the explosion stays 16 steps), the
+    -- timer 120 after step 198.
+    let w79 = stepped 79 0 (grainDown 1);
+    let ds = drawsOf w79;
+    assertEqInt (length ds) 59;
+    assert (worldPhase w79 == Over) "over";
+    assert (firstN 2 (afterN 13 ds) == [pic 103 88 272, pic 106 192 0]) "no crane";
+    let over = glyphRow 60 151 [39, 33, 45, 37, 0, 47, 54, 37, 50];
+    assert (lastN 10 ds == pic 105 16 148 :: over) "the band and GAME OVER";
+    let w199 = stepped 120 0 w79;
+    assertEqInt (worldTimer w199) 120;
+    let later = drawsOf w199;
+    assertEqInt (length later) 68;
+    let again = glyphRow 56 161 [48, 50, 37, 51, 51, 0, 38, 41, 50, 37];
+    assert (lastN 10 later == again) "PRESS FIRE"
+  }
+
+  test "8. wave 1 cleared on step 375: the band and WAVE 1 CLEAR" do {
+    -- `quiet`; `WAVE 1 CLEAR` (12 characters) at (96 - 48, 156).
+    let w = stepped 376 0 (start (MkStart 1 3 0 24576 71680 False True False));
+    let ds = drawsOf w;
+    assertEqInt (length ds) 62;
+    let cleared = glyphRow 48 156 [55, 33, 54, 37, 0, 17, 0, 35, 44, 37, 33, 50];
+    assert (lastN 13 ds == pic 105 16 148 :: cleared) "the band and the text"
+  }
+
+  test "9. a grain at the panel's edge is drawn before the panel" do {
+    -- Its centre at 190 pixels: the picture spans 187 to 192, one column
+    -- on the panel, which is drawn after it.
+    let v = MkVolley 48640 40960 0 (Line 256 64 1 0 Small);
+    let ds = drawsOf (stepped 1 0 (forceVolley v (emptyWorld 3)));
+    assertEqInt (length ds) 50;
+    assert (firstN 3 (afterN 13 ds) == [pic 95 88 272, pic 98 187 157, pic 106 192 0]) "the grain"
+  }
+
+  test "the score has seven digits, the bullets four" do {
+    assertEq (zeroPadded 7 "4990") "0004990";
+    assertEq (zeroPadded 7 "9999999") "9999999";
+    assertEq (zeroPadded 4 "1024") "1024";
+    assert (drumTint 8 == I.rgba 255 200 200 255) "pink on bit 3";
+    assert (drumTint 16 == white) "white without it"
+  }
+}

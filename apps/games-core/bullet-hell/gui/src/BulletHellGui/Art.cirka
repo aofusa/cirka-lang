@@ -1,0 +1,429 @@
+module BulletHellGui.Art;
+
+-- The pictures of the bullet-hell shooter, drawn for it as rows of text
+-- (`Game.Art`), and their atlas (22-games-2d.md §12.2.2, FEAT-0342).
+-- Every pixel is opaque or wholly transparent and every colour has the
+-- alpha 255, so no pixel is blended. The pictures, in the order of the
+-- atlas (`packAtlas 256`): the 95 glyphs of `Game.Font` (0 to 94), the
+-- ship (the paper crane, 95), its hit dot (96), its shot (the needle,
+-- 97), the enemies' bullets (the grain, 98, and the diamond, 99), the
+-- small top (100), the large top (101), the big drum (102), the explosion
+-- (103), a star (104), the band of a cleared wave or of the end (105),
+-- the panel's backdrop (106) and the field's backdrop (107).
+--
+-- The rows are the design's (§12.2.2): the crane with its red crown and
+-- grey folds; the small top with four blades that bend with the radius,
+-- so that its mirror differs (it seems to spin); the large top with its
+-- dark rim and its axle; the drum with its skin, its rim and its studs;
+-- the explosion, the same mirrored either way. The star, the band, the
+-- panel and the field are rows of one character made by functions, so the
+-- source has no 640 rows.
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+fn cranePicture() -> Int { 95 }
+
+fn dotPicture() -> Int { 96 }
+
+fn needlePicture() -> Int { 97 }
+
+fn grainPicture() -> Int { 98 }
+
+fn diamondPicture() -> Int { 99 }
+
+fn smallTopPicture() -> Int { 100 }
+
+fn bigTopPicture() -> Int { 101 }
+
+fn drumPicture() -> Int { 102 }
+
+fn burstPicture() -> Int { 103 }
+
+fn starPicture() -> Int { 104 }
+
+fn bandPicture() -> Int { 105 }
+
+fn panelPicture() -> Int { 106 }
+
+fn fieldPicture() -> Int { 107 }
+
+-- ---- the colours of the field ----
+
+fn brass() -> I.Rgba { I.rgba 200 160 72 255 }
+
+fn starColour() -> I.Rgba { I.rgba 200 200 220 255 }
+
+fn bandInside() -> I.Rgba { I.rgba 24 20 48 255 }
+
+fn panelInside() -> I.Rgba { I.rgba 28 24 44 255 }
+
+fn fieldColour() -> I.Rgba { I.rgba 12 12 30 255 }
+
+-- ---- the palettes (`.` and any other character are transparent) ----
+
+-- `w` the paper, `g` the folds, `r` the crown.
+fn cranePalette() -> Art.Palette {
+  let paper = ('w', I.rgba 236 236 244 255);
+  Art.palette [paper, ('g', I.rgba 150 160 190 255), ('r', I.rgba 220 60 70 255)]
+}
+
+-- `r` the ring, `w` the middle.
+fn dotPalette() -> Art.Palette {
+  Art.palette [('r', I.rgba 255 64 64 255), ('w', I.rgba 255 255 255 255)]
+}
+
+-- `n` the edge, `c` the core.
+fn needlePalette() -> Art.Palette {
+  Art.palette [('n', I.rgba 200 240 255 255), ('c', I.rgba 255 255 255 255)]
+}
+
+-- `o` the ring, `y` the middle.
+fn grainPalette() -> Art.Palette {
+  Art.palette [('o', I.rgba 255 120 60 255), ('y', I.rgba 255 236 180 255)]
+}
+
+-- `b` the edge, `c` the middle.
+fn diamondPalette() -> Art.Palette {
+  Art.palette [('b', I.rgba 90 140 255 255), ('c', I.rgba 220 235 255 255)]
+}
+
+-- `t` the top, `s` the blades, `k` the axle.
+fn smallTopPalette() -> Art.Palette {
+  let top = ('t', I.rgba 200 90 40 255);
+  Art.palette [top, ('s', I.rgba 250 210 90 255), ('k', I.rgba 60 40 30 255)]
+}
+
+fn bigTopPalette() -> Art.Palette {
+  let top = ('t', I.rgba 60 130 90 255);
+  Art.palette [top, ('s', I.rgba 230 230 140 255), ('k', I.rgba 40 40 40 255)]
+}
+
+-- `d` the shell, `m` the skin, `k` the middle, `y` the studs.
+fn drumPalette() -> Art.Palette {
+  let shell = [('d', I.rgba 150 60 40 255), ('m', I.rgba 235 215 170 255)];
+  Art.palette (append shell [('k', I.rgba 40 30 30 255), ('y', I.rgba 220 180 70 255)])
+}
+
+-- `x` the flame, `y` the flash.
+fn burstPalette() -> Art.Palette {
+  Art.palette [('x', I.rgba 255 200 96 255), ('y', I.rgba 255 255 200 255)]
+}
+
+-- `s` the star, `#` brass (the edges of the band and of the panel), `o`
+-- the band's inside, `p` the panel's inside, `f` the field.
+fn fieldPalette() -> Art.Palette {
+  let insides = [('o', bandInside), ('p', panelInside), ('f', fieldColour)];
+  Art.palette (('s', starColour) :: ('#', brass) :: insides)
+}
+
+-- ---- the rows (22-games-2d.md §12.2.2) ----
+
+fn craneRows() -> List String {
+  [
+    ".......rr.......",
+    ".......ww.......",
+    "......wwww......",
+    "......wggw......",
+    ".....wwggww.....",
+    "w....wwggww....w",
+    "ww..wwwggwww..ww",
+    "wwwwwwwggwwwwwww",
+    ".wwwwwwggwwwwww.",
+    "..wwwwwggwwwww..",
+    "....wwwggwww....",
+    "......wggw......",
+    "......wggw......",
+    ".....ww..ww.....",
+    "....ww....ww....",
+    "................"
+  ]
+}
+
+fn coreRows() -> List String {
+  [".r.", "rwr", ".r."]
+}
+
+fn needleRows() -> List String {
+  [".cc.", ".cc.", "nccn", "nccn", "nccn", "nccn", ".nn.", ".nn."]
+}
+
+fn grainRows() -> List String {
+  [".oooo.", "oyyyyo", "oyyyyo", "oyyyyo", "oyyyyo", ".oooo."]
+}
+
+fn diamondRows() -> List String {
+  ["...bb...", "..bccb..", ".bccccb.", "bccccccb", "bccccccb", ".bccccb.", "..bccb..", "...bb..."]
+}
+
+fn smallTopRows() -> List String {
+  [
+    ".......tt.......",
+    "....tttttttt....",
+    "...ttsssttttt...",
+    "..tsssssstttst..",
+    ".tttttttssttstt.",
+    ".ttttttttsttsst.",
+    ".tttssskksttsst.",
+    "tttsstkkkkttsstt",
+    "ttssttkkkktssttt",
+    ".tssttskksssttt.",
+    ".tssttstttttttt.",
+    ".ttsttssttttttt.",
+    "..tstttsssssst..",
+    "...tttttssstt...",
+    "....tttttttt....",
+    ".......tt......."
+  ]
+}
+
+fn bigTopRows() -> List String {
+  [
+    "..........kkkk..........",
+    ".......kkkkttkkkk.......",
+    ".....kkttttttttttkk.....",
+    "....kkttttttssssttkk....",
+    "...kktttttttsssssstkk...",
+    "..kktttttttsssssssttkk..",
+    "..ktssttssstsssssttttk..",
+    ".kttssssstttssssstttttk.",
+    ".ktsssssttttssstssttttk.",
+    ".ktssssssttttttttsttttk.",
+    "kktsssssstkkkktttsttttkk",
+    "kttsssssstkkkkttttsttttk",
+    "kttttsttttkkkktssssssttk",
+    "kkttttstttkkkktsssssstkk",
+    ".kttttsttttttttsssssstk.",
+    ".kttttsstsssttttssssstk.",
+    ".ktttttssssstttsssssttk.",
+    "..kttttssssstsssttsstk..",
+    "..kkttssssssstttttttkk..",
+    "...kktsssssstttttttkk...",
+    "....kkttssssttttttkk....",
+    ".....kkttttttttttkk.....",
+    ".......kkkkttkkkk.......",
+    "..........kkkk.........."
+  ]
+}
+
+fn drumRows() -> List String {
+  [
+    "..............dddd..............",
+    "..........ddyddddddydd..........",
+    "........dddyyddddddyyddd........",
+    ".......dddddmmmmmmmmddddd.......",
+    ".....dddddmmmmmmmmmmmmddddd.....",
+    "....dyydmmmmmmmmmmmmmmmmdyyd....",
+    "....dydmmmmmmmmmmmmmmmmmmdyd....",
+    "...dddmmmmmmmmmmmmmmmmmmmmddd...",
+    "..dddmmmmmmmmmmddmmmmmmmmmmddd..",
+    "..dddmmmmmmmddddddddmmmmmmmddd..",
+    ".dddmmmmmmmddmmmmmmddmmmmmmmddd.",
+    ".dydmmmmmmddmmmmmmmmddmmmmmmdyd.",
+    ".yymmmmmmddmmmmmmmmmmddmmmmmmyy.",
+    ".ddmmmmmmdmmmmmmmmmmmmdmmmmmmdd.",
+    "dddmmmmmmdmmmmmkkmmmmmdmmmmmmddd",
+    "dddmmmmmddmmmmkkkkmmmmddmmmmmddd",
+    "dddmmmmmddmmmmkkkkmmmmddmmmmmddd",
+    "dddmmmmmmdmmmmmkkmmmmmdmmmmmmddd",
+    ".ddmmmmmmdmmmmmmmmmmmmdmmmmmmdd.",
+    ".yymmmmmmddmmmmmmmmmmddmmmmmmyy.",
+    ".dydmmmmmmddmmmmmmmmddmmmmmmdyd.",
+    ".dddmmmmmmmddmmmmmmddmmmmmmmddd.",
+    "..dddmmmmmmmddddddddmmmmmmmddd..",
+    "..dddmmmmmmmmmmddmmmmmmmmmmddd..",
+    "...dddmmmmmmmmmmmmmmmmmmmmddd...",
+    "....dydmmmmmmmmmmmmmmmmmmdyd....",
+    "....dyydmmmmmmmmmmmmmmmmdyyd....",
+    ".....dddddmmmmmmmmmmmmddddd.....",
+    ".......dddddmmmmmmmmddddd.......",
+    "........dddyyddddddyyddd........",
+    "..........ddyddddddydd..........",
+    "..............dddd.............."
+  ]
+}
+
+fn burstRows() -> List String {
+  [
+    ".......xx.......",
+    ".......xx.......",
+    "..xx...xx...xx..",
+    "..xxx..yy..xxx..",
+    "...xy.xxxx.yx...",
+    ".....xxxxxx.....",
+    "....xxyyyyxx....",
+    "xxxyxxyyyyxxyxxx",
+    "xxxyxxyyyyxxyxxx",
+    "....xxyyyyxx....",
+    ".....xxxxxx.....",
+    "...xy.xxxx.yx...",
+    "..xxx..yy..xxx..",
+    "..xx...xx...xx..",
+    ".......xx.......",
+    ".......xx......."
+  ]
+}
+
+-- ---- the field: rows of one character ----
+
+-- `n` copies of a row.
+fn rowsOf(n : Int, row : String) -> List String {
+  if (n <= 0) {
+    Nil
+  } else {
+    row :: rowsOf (n - 1) row
+  }
+}
+
+-- The band (160 x 24): an edge of 2 pixels around its inside.
+fn bandRows() -> List String {
+  let edge = rowsOf 2 (S.replicate 160 "#");
+  let inside = rowsOf 20 ("##" ++ S.replicate 156 "o" ++ "##");
+  concat [edge, inside, edge]
+}
+
+-- The panel (64 x 320): its two left columns brass, the rest its inside.
+fn panelRows() -> List String { rowsOf 320 ("##" ++ S.replicate 62 "p") }
+
+-- The field (192 x 320), one colour.
+fn fieldRows() -> List String { rowsOf 320 (S.replicate 192 "f") }
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn gamePictures() -> List (Result String I.Picture) {
+  [
+    Art.art cranePalette craneRows,
+    Art.art dotPalette coreRows,
+    Art.art needlePalette needleRows,
+    Art.art grainPalette grainRows,
+    Art.art diamondPalette diamondRows,
+    Art.art smallTopPalette smallTopRows,
+    Art.art bigTopPalette bigTopRows,
+    Art.art drumPalette drumRows,
+    Art.art burstPalette burstRows,
+    Art.art fieldPalette ["s"],
+    Art.art fieldPalette bandRows,
+    Art.art fieldPalette panelRows,
+    Art.art fieldPalette fieldRows
+  ]
+}
+
+-- The atlas of the game: `Game.Art.packAtlas 256` of the glyphs and the
+-- pictures above (256 x 701).
+fn bulletHellAtlas() -> Result String Sc.Atlas {
+  allOk gamePictures >>= \pics => Art.packAtlas 256 (append Font.glyphs pics)
+}
+
+tests {
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  fn pixelOf(r : Result String I.Picture, x : Int, y : Int) -> Maybe I.Rgba {
+    match r {
+      Ok pic => I.pixel pic x y;
+      Err _ => Nothing;
+    }
+  }
+
+  fn clear() -> Maybe I.Rgba { Just (I.rgba 0 0 0 0) }
+
+  fn colour(r : Int, g : Int, b : Int) -> Maybe I.Rgba { Just (I.rgba r g b 255) }
+
+  test "the pictures and their sizes, in the order of the numbers" do {
+    let sizes = map sizeOf gamePictures;
+    assertEqInt (length sizes) 13;
+    let small = [(16, 16), (3, 3), (4, 8), (6, 6), (8, 8)];
+    let enemies = [(16, 16), (24, 24), (32, 32), (16, 16)];
+    let field = [(1, 1), (160, 24), (64, 320), (192, 320)];
+    assert (sizes == concat [small, enemies, field]) "the sizes"
+  }
+
+  test "the atlas is 256 x 701, the field last at (0, 381)" {
+    -- `packAtlas 256` (22 §12.2.2): 28 glyphs a shelf (9 pixels each), so
+    -- the fourth shelf (y = 27) has the glyphs 84 to 94 (94 at x = 90),
+    -- then the crane at x = 99 and the pictures up to the star at x = 233.
+    -- The tallest of that shelf is the drum (32), so the band starts the
+    -- fifth shelf at y = 27 + 32 + 1 = 60 and the panel follows it at
+    -- x = 161; the field (192 wide) starts the sixth at 60 + 320 + 1 = 381
+    -- and ends at 701.
+    match bulletHellAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 108;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 256;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 701;
+        assert (rectOf a 94 == Sc.MkRect 90 27 8 8) "the last glyph";
+        assert (rectOf a 95 == Sc.MkRect 99 27 16 16) "the crane";
+        assert (rectOf a 96 == Sc.MkRect 116 27 3 3) "the hit dot";
+        assert (rectOf a 97 == Sc.MkRect 120 27 4 8) "the needle";
+        assert (rectOf a 98 == Sc.MkRect 125 27 6 6) "the grain";
+        assert (rectOf a 99 == Sc.MkRect 132 27 8 8) "the diamond";
+        assert (rectOf a 100 == Sc.MkRect 141 27 16 16) "the small top";
+        assert (rectOf a 101 == Sc.MkRect 158 27 24 24) "the large top";
+        assert (rectOf a 102 == Sc.MkRect 183 27 32 32) "the drum";
+        assert (rectOf a 103 == Sc.MkRect 216 27 16 16) "the explosion";
+        assert (rectOf a 104 == Sc.MkRect 233 27 1 1) "the star";
+        assert (rectOf a 105 == Sc.MkRect 0 60 160 24) "the band";
+        assert (rectOf a 106 == Sc.MkRect 161 60 64 320) "the panel";
+        assert (rectOf a 107 == Sc.MkRect 0 381 192 320) "the field"
+      };
+    }
+  }
+
+  test "the colours of a few pixels" do {
+    let crane = Art.art cranePalette craneRows;
+    let band = Art.art fieldPalette bandRows;
+    let panel = Art.art fieldPalette panelRows;
+    assert (pixelOf crane 7 0 == colour 220 60 70) "the crown";
+    assert (pixelOf crane 0 0 == clear) "the crane's corner";
+    assert (pixelOf crane 7 3 == colour 150 160 190) "a fold";
+    assert (pixelOf (Art.art dotPalette coreRows) 1 1 == colour 255 255 255) "the dot";
+    assert (pixelOf band 1 1 == colour 200 160 72) "the band's edge";
+    assert (pixelOf band 2 2 == colour 24 20 48) "the band's inside";
+    assert (pixelOf band 158 21 == colour 200 160 72) "the band's right edge";
+    assert (pixelOf panel 1 319 == colour 200 160 72) "the panel's edge";
+    assert (pixelOf panel 2 0 == colour 28 24 44) "the panel's inside";
+    assert (pixelOf (Art.art fieldPalette fieldRows) 191 319 == colour 12 12 30) "the field"
+  }
+
+  test "the small top differs from its mirror, the explosion does not" do {
+    -- Row 2 of the small top is `...ttsssttttt...`: column 5 is a blade
+    -- (`s`) and column 10, its mirror, is the top (`t`).
+    let top = Art.art smallTopPalette smallTopRows;
+    assert (pixelOf top 5 2 == colour 250 210 90) "a blade";
+    assert (pixelOf top 10 2 == colour 200 90 40) "the top";
+    let burst = Art.art burstPalette burstRows;
+    assert (pixelOf burst 3 4 == pixelOf burst 12 4) "row 4, mirrored left to right";
+    assert (pixelOf burst 4 3 == pixelOf burst 4 12) "column 4, mirrored top to bottom";
+    assert (pixelOf burst 3 4 == colour 255 200 96) "a flame";
+    assert (pixelOf burst 4 4 == colour 255 255 200) "a flash"
+  }
+}

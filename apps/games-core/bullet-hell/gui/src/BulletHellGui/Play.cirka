@@ -1,0 +1,284 @@
+module BulletHellGui.Play;
+
+-- The bullet-hell shooter as a 2D game (22-games-2d.md §12.2.2,
+-- FEAT-0342): its state (the core's world and the notes of the last
+-- step), `update` (one step of `BulletHell.Rules.step` from the actions
+-- that the bindings read from the input), `view`
+-- (`BulletHellGui.Look.scene`), the bindings of the keys, the pad and the
+-- sticks, and the game for `Game.Run.runFixed` (60 steps a second,
+-- `Game.Step.defaultConfig`). The cues are the notes'
+-- (`BulletHellGui.Sound`), in the order of the notes. There are no random
+-- numbers: the game starts from its `Start`, and the seed of `init` is
+-- not used.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Game.Step as Sp;
+import Game.Test as T;
+import Gui as G;
+import BulletHell.Digest (hash);
+import BulletHell.Rules;
+import BulletHell.World;
+import BulletHellGui.Look;
+import BulletHellGui.Sound;
+
+-- ---- the state ----
+
+-- The world and the notes of its last step.
+data Play { MkPlay World (List Note); }
+
+fn newPlay(st : Start) -> Play { MkPlay (start st) Nil }
+
+fn playWorld(x0 : Play) -> World {
+  match x0 {
+    MkPlay w _ => w;
+  }
+}
+
+fn playNotes(x0 : Play) -> List Note {
+  match x0 {
+    MkPlay _ ns => ns;
+  }
+}
+
+-- ---- the bindings ----
+
+-- The actions: left (0), right (1), up (2), down (3), fire (4) and slow
+-- (5), so their bits are the core's (1, 2, 4, 8, 16 and 32). Each source
+-- is bound to one action. The keys are scancodes (where the key is, not
+-- what it prints): the arrows and A, D, W, S move; space and Z (29) fire;
+-- the left and the right Shift (225, 229) are slow. The pad: the d-pad
+-- moves, south fires, east and the right shoulder are slow; the left stick
+-- moves, the right trigger fires and the left trigger is slow (the dead
+-- zone 250 and the threshold 500 of `Game.Input`).
+fn bindings() -> List In.Binding {
+  [
+    In.Bind 0 (In.Key G.scanLeft),
+    In.Bind 0 (In.Key G.scanA),
+    In.Bind 0 (In.Button G.padDpadLeft),
+    In.Bind 0 (In.AxisLow G.axisLeftX),
+    In.Bind 1 (In.Key G.scanRight),
+    In.Bind 1 (In.Key G.scanD),
+    In.Bind 1 (In.Button G.padDpadRight),
+    In.Bind 1 (In.AxisHigh G.axisLeftX),
+    In.Bind 2 (In.Key G.scanUp),
+    In.Bind 2 (In.Key G.scanW),
+    In.Bind 2 (In.Button G.padDpadUp),
+    In.Bind 2 (In.AxisLow G.axisLeftY),
+    In.Bind 3 (In.Key G.scanDown),
+    In.Bind 3 (In.Key G.scanS),
+    In.Bind 3 (In.Button G.padDpadDown),
+    In.Bind 3 (In.AxisHigh G.axisLeftY),
+    In.Bind 4 (In.Key G.scanSpace),
+    In.Bind 4 (In.Key scanZ),
+    In.Bind 4 (In.Button G.padSouth),
+    In.Bind 4 (In.AxisHigh G.axisRightTrigger),
+    In.Bind 5 (In.Key scanLeftShift),
+    In.Bind 5 (In.Key scanRightShift),
+    In.Bind 5 (In.Button G.padEast),
+    In.Bind 5 (In.Button G.padRightShoulder),
+    In.Bind 5 (In.AxisHigh G.axisLeftTrigger)
+  ]
+}
+
+-- The scancodes that `Gui` does not name (SDL3's): Z and the two Shifts.
+fn scanZ() -> Int { 29 }
+
+fn scanLeftShift() -> Int { 225 }
+
+fn scanRightShift() -> Int { 229 }
+
+-- The actions held at the end of a step's input, and those that went from
+-- not held to held in it. A press cancelled by the focus lost is a
+-- release.
+fn padOf(i : In.Input) -> Pad { MkPad (In.heldMask bindings i) (In.pressedMask bindings i) }
+
+-- ---- the game ----
+
+-- One step: the cues of its notes, in order.
+fn update(i : In.Input, p : Play) -> (Play, List D.Cue) {
+  match step (padOf i) (playWorld p) {
+    (w, ns) => (MkPlay w ns, map (\c => D.PlaySound c) (concatMap cueNumbers ns));
+  }
+}
+
+fn view(p : Play) -> Sc.Scene { scene (playWorld p) }
+
+fn resolution() -> Sc.Resolution { Sc.resolution 256 320 }
+
+-- The game of a start; `init` does not use its seed.
+fn bulletHell(st : Start) -> D.Def Play { D.game resolution (\_ => newPlay st) update view }
+
+-- 60 steps a second, at most 5 a frame and 10 s of elapsed time.
+fn stepConfig() -> Sp.Config { Sp.defaultConfig }
+
+tests {
+  -- The three runs of 22 §5.4 and §12.2.2: the input of the replay case
+  -- `play` (wave 1, `repeat 10 hold RF 30; hold LF 30`, 600 steps) as one
+  -- input a step, run one step a frame, split at random and all in one
+  -- frame.
+  fn copies(n : Int, x : Int) -> List Int {
+    if (n <= 0) {
+      Nil
+    } else {
+      x :: copies (n - 1) x
+    }
+  }
+
+  -- The actions held in the 600 steps: right and fire (18) for 30, then
+  -- left and fire (17) for 30, ten times.
+  fn masks() -> List Int { concatMap (\_ => append (copies 30 18) (copies 30 17)) (range 1 10) }
+
+  -- One input a step from nothing held (`Game.Input.holding`).
+  fn inputs(prev : Int, ms : List Int) -> List In.Input {
+    match ms {
+      Nil => Nil;
+      m :: rest => In.holding bindings prev m :: inputs m rest;
+    }
+  }
+
+  fn cueText(kc : (Int, D.Cue)) -> String {
+    match kc {
+      (k, D.PlaySound c) => showInt k ++ ":" ++ showInt c;
+    }
+  }
+
+  fn joined(xs : List String) -> String {
+    match xs {
+      Nil => "";
+      x :: Nil => x;
+      x :: rest => x ++ " " ++ joined rest;
+    }
+  }
+
+  -- The last world's hash and the cues of a run, or its error.
+  fn outcome(r : Result String (T.PacedRun Play)) -> String {
+    match r {
+      Err m => m;
+      Ok (T.MkPacedRun p cs _) => showInt (hash (playWorld p)) ++ " " ++ joined (map cueText cs);
+    }
+  }
+
+  -- The steps of each frame of the elapsed times `es`, from `carry`.
+  fn stepsOf(cfg : Sp.Config, carry : Int, es : List Int) -> List Int {
+    match es {
+      Nil => Nil;
+      e :: rest => {
+        let a = Sp.advance cfg carry e;
+        Sp.advanceSteps a :: stepsOf cfg (Sp.advanceCarry a) rest
+      };
+    }
+  }
+
+  -- The notes of `play` that have a line, with their cues: the steps of
+  -- the lines of its expected output (apps/games-core/bullet-hell/cui/
+  -- tests/cases/play.stdout): four small tops defeated (1), the crane hit
+  -- (2), wave 1 cleared (4), wave 2 started (3), a small top defeated.
+  fn lineCues() -> List (Int, Int) {
+    [(32, 1), (49, 1), (158, 1), (231, 1), (276, 2), (351, 4), (441, 3), (562, 1)]
+  }
+
+  -- The cues of step `k`: fire is held in every step and the crane is
+  -- never out, so it fires on the steps 0, 4, 8, ... (the shot first: rule
+  -- 2), then the cues of the lines.
+  fn cuesAt(k : Int) -> List String {
+    let shot = if (k % 4 == 0) { [showInt k ++ ":0"] } else { Nil };
+    let lines = filter (\kc => fst kc == k) lineCues;
+    append shot (map (\kc => showInt k ++ ":" ++ showInt (snd kc)) lines)
+  }
+
+  test "the three runs give the same last world and cues as the replay" do {
+    let cfg = stepConfig;
+    let d = bulletHell defaultStart;
+    let x = D.defInit d 0;
+    let ins = inputs 0 masks;
+    assertEqInt (length ins) 600;
+    let once = T.allAtOnce cfg 600;
+    let wide = match Sp.config 60 600 (sum once) {
+      Ok wider => wider;
+      Err _ => cfg;
+    };
+    let a = outcome (T.runPaced d cfg (T.oneByOne cfg 600) ins x);
+    let b = outcome (T.runPaced d cfg (T.randomSplit cfg 20261228 600) ins x);
+    let c = outcome (T.runPaced d wide once ins x);
+    -- The hash of the end line of `play` (1867057486), then its cues.
+    assertEq a ("1867057486 " ++ joined (concatMap cuesAt (range 0 599)));
+    assertEq b a;
+    assertEq c a
+  }
+
+  test "the random split has frames of no step and frames of several" do {
+    -- From the seed 20261228 the split has 247 frames, 43 of them with no
+    -- step and 167 with 2 or more (the same split as the fixed-screen
+    -- shooter's: it does not depend on the game).
+    let cfg = stepConfig;
+    let ss = stepsOf cfg Sp.halfStep (T.randomSplit cfg 20261228 600);
+    assertEqInt (length ss) 247;
+    assertEqInt (sum ss) 600;
+    assertEqInt (length (filter (\n => n == 0) ss)) 43;
+    assertEqInt (length (filter (\n => n >= 2) ss)) 167
+  }
+
+  -- The events of one frame read in a window of 256 x 320 at the scale 1,
+  -- from nothing held (`Game.Input.frameInput`): the sources that a script
+  -- cannot press (Z, the Shifts, the triggers) are tested here.
+  fn screen() -> Sc.Viewport { Sc.viewport resolution 256 320 }
+
+  fn padOfEvents(es : List G.Event) -> Pad { padOf (fst (In.frameInput screen In.devices es)) }
+
+  fn heldBy(es : List G.Event) -> Int { padHeld (padOfEvents es) }
+
+  fn pressedBy(es : List G.Event) -> Int { padPressed (padOfEvents es) }
+
+  fn press(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+  test "Z fires and the Shifts are slow" do {
+    assertEqInt (heldBy [press 29]) 16;
+    assertEqInt (pressedBy [press 29]) 16;
+    assertEqInt (heldBy [press 225]) 32;
+    assertEqInt (heldBy [press 229]) 32;
+    assertEqInt (pressedBy [press 229]) 32;
+    assertEqInt (heldBy [press 29, press 225]) 48;
+    assertEqInt (heldBy [press 29, G.KeyUp 0 29 0]) 0;
+    assertEqInt (pressedBy [press 29, G.KeyUp 0 29 0]) 16
+  }
+
+  test "the keys, the buttons and the sticks of each action" do {
+    let lefts = [press 80, press 4, G.PadDown 0 13, G.PadAxis 0 0 (0.0 -. 1.0)];
+    assert (map (\e => heldBy [e]) lefts == [1, 1, 1, 1]) "left";
+    let rights = [press 79, press 7, G.PadDown 0 14, G.PadAxis 0 0 1.0];
+    assert (map (\e => heldBy [e]) rights == [2, 2, 2, 2]) "right";
+    let ups = [press 82, press 26, G.PadDown 0 11, G.PadAxis 0 1 (0.0 -. 1.0)];
+    assert (map (\e => heldBy [e]) ups == [4, 4, 4, 4]) "up";
+    let downs = [press 81, press 22, G.PadDown 0 12, G.PadAxis 0 1 1.0];
+    assert (map (\e => heldBy [e]) downs == [8, 8, 8, 8]) "down";
+    let fires = [press 44, G.PadDown 0 0, G.PadAxis 0 5 1.0];
+    assert (map (\e => heldBy [e]) fires == [16, 16, 16]) "fire";
+    let slows = [G.PadDown 0 1, G.PadDown 0 10, G.PadAxis 0 4 1.0];
+    assert (map (\e => heldBy [e]) slows == [32, 32, 32]) "slow";
+    assertEqInt (heldBy [G.PadAxis 0 4 0.4]) 0;
+    assertEqInt (heldBy [G.PadAxis 0 0 (0.0 -. 0.4)]) 0;
+    assertEqInt (heldBy [press 41, G.PadDown 0 2]) 0
+  }
+
+  test "the bindings give the core's bits" do {
+    assertEqInt (In.heldMask bindings (In.holding bindings 0 63)) 63;
+    let fire = In.holding bindings 0 16;
+    assertEqInt (padHeld (padOf fire)) 16;
+    assertEqInt (padPressed (padOf fire)) 16;
+    let still = In.holding bindings 16 16;
+    assertEqInt (padPressed (padOf still)) 0;
+    assertEqInt (padHeld (padOf still)) 16
+  }
+
+  test "an update steps the world once and cues its notes" do {
+    let p = newPlay (MkStart 1 3 0 24576 71680 False False True);
+    match update (In.holding bindings 0 16) p {
+      (q, cues) => do {
+        assertEqInt (worldSteps (playWorld q)) 1;
+        assert (cues == [D.PlaySound 0]) "the shot's cue";
+        assert (playNotes q == [Fired]) "the note"
+      };
+    }
+  }
+}
