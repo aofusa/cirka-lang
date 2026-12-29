@@ -1,0 +1,16 @@
+# The pad (22-games-2d.md §12.2.3): the left stick at 400 in frame 1 is
+# under the threshold 500 (step 0 holds nothing); at 600 in frame 2 it
+# holds right (steps 1 to 4); at 200 in frame 6 it is under the dead zone
+# 250 and lets go (step 5); south pressed in frame 7 jumps (step 6) and is
+# released in frame 8; the close is frame 39 (step 38). The steps' input
+# is the replay case pad-twin's: -, R 4, -, J, - 32.
+level 0
+calm
+axis leftx 400
+axis leftx 600
+wait 3
+axis leftx 200
+pad south
+padup south
+wait 30
+close

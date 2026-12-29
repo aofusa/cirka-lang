@@ -1,0 +1,7 @@
+# The long run (22-games-2d.md §8 item 5, §12.2.3): the input of
+# longrun-short, 2499 times: 9999 frames and 9998 steps. The hero dies
+# (the first time on step 250, by a fall), the game ends, and a press of
+# the jump starts it again, over and over.
+key right
+repeat 2499 key space; wait 2; keyup space
+close

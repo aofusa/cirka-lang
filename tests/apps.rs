@@ -60,12 +60,13 @@ const SUITE: &str = "apps";
 /// GUI function: add the game, by the valgrind time of its cases, so that no
 /// shard passes about 1000 s. At the speed of CI run 52449117851 the case
 /// lines of the shards sum to about 1605 s, 1057 s and 596 s; the platformer
-/// (U6) is planned for the shard 3, and the mahjong's GUI (U7) is placed by
-/// the time of its first CI run.
-const GUI_SHARDS: [(&str, usize); 5] = [
+/// (FEAT-0343's U6b, about 627 s by its estimates) is in the shard 3, and the
+/// mahjong's GUI (U7) is placed by the time of its first CI run.
+const GUI_SHARDS: [(&str, usize); 6] = [
     ("bullet-hell", 3),
     ("chess", 1),
     ("dungeon", 1),
+    ("platformer", 3),
     ("shooter", 2),
     ("solitaire", 2),
 ];
@@ -75,9 +76,11 @@ const GUI_SHARD_COUNT: usize = 3;
 /// each function requires the entries of its games): the GUI projects of the
 /// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
 /// U3c), the roguelike's library (FEAT-0341's U4a), its `gui/headless` (U4b)
-/// and its `gui/sdl` (U4c), and the bullet-hell shooter's library, its
-/// `gui/headless` (FEAT-0342's U5b) and its `gui/sdl` (U5c).
-const REQUIRED_GUI: [&str; 15] = [
+/// and its `gui/sdl` (U4c), the bullet-hell shooter's library, its
+/// `gui/headless` (FEAT-0342's U5b) and its `gui/sdl` (U5c), and the
+/// platformer's library, its `gui/headless` (FEAT-0343's U6b) and its
+/// `gui/sdl` (U6c).
+const REQUIRED_GUI: [&str; 18] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -93,6 +96,9 @@ const REQUIRED_GUI: [&str; 15] = [
     "apps/games-core/bullet-hell/gui",
     "apps/games-core/bullet-hell/gui/headless",
     "apps/games-core/bullet-hell/gui/sdl",
+    "apps/games-core/platformer/gui",
+    "apps/games-core/platformer/gui/headless",
+    "apps/games-core/platformer/gui/sdl",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];
@@ -2058,6 +2064,9 @@ fn apps_harness_units() {
         "apps/games-core/bullet-hell/gui",
         "apps/games-core/bullet-hell/gui/headless",
         "apps/games-core/bullet-hell/gui/sdl",
+        "apps/games-core/platformer/gui",
+        "apps/games-core/platformer/gui/headless",
+        "apps/games-core/platformer/gui/sdl",
     ] {
         assert!(is_game_gui(gui), "{gui}");
     }
@@ -2192,6 +2201,9 @@ fn apps_harness_units() {
         ("apps/games-core/bullet-hell/gui", 3),
         ("apps/games-core/bullet-hell/gui/headless", 3),
         ("apps/games-core/bullet-hell/gui/sdl", 3),
+        ("apps/games-core/platformer/gui", 3),
+        ("apps/games-core/platformer/gui/headless", 3),
+        ("apps/games-core/platformer/gui/sdl", 3),
     ] {
         let game = game_of(label).unwrap();
         assert_eq!(gui_shard_of(game), Some(shard), "{label}");

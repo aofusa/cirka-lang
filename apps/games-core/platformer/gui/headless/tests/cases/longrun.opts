@@ -1,0 +1,9 @@
+# 9999 frames and 9998 steps (22-games-2d.md §8 item 5). The lines and the
+# hashes come from a Python model of the rules, not from a run; the sink
+# keeps its limit of 1048576 samples. Estimated (not measured): 37 s in the
+# debug run. Fifty times that is far over 5 minutes, so by the rule of
+# §12.1.2 memcheck is skipped; longrun-short runs the same input under
+# valgrind with 24 presses.
+requires: vulkan
+timeout: 180
+memcheck: skip

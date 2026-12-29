@@ -1,0 +1,26 @@
+the figures, 100x44: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 560
+the hero's eye (14, 9): 24 20 28 255
+the mirrored running hero's eye (27, 9): 24 20 28 255
+the moss ball's eye (7, 32): 240 240 210 255
+the mirrored moss ball's eye (34, 32): 240 240 210 255
+the beetle's eye (41, 33): 220 60 60 255
+the mirrored beetle's eye (72, 33): 220 60 60 255
+the seed's last column (97, 30): 250 210 80 255
+reference hash 120238109
+the tiles, 84x44: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 496
+the cut earth's grass (2, 10): 80 160 70 255
+the thorns' clear pixel, black (57, 34): 0 0 0 255
+the overlapping stonework's edge (81, 6): 60 60 76 255
+reference hash 4255857177
+the status bar, 164x44: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 816
+the bar's brass row (2, 17): 200 160 72 255
+the cut band's edge (161, 18): 200 160 72 255
+left bar, black (1, 20): 0 0 0 255
+the S, white ink (11, 7): 255 255 255 255
+reference hash 4041668917

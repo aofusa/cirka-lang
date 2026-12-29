@@ -1,0 +1,253 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the side-scrolling
+-- platformer against the CPU's reference (22-games-2d.md §8 item 4,
+-- §12.2.3, FEAT-0343), drawn with the library's pictures and atlas, at
+-- the scale 1 with bars of 2 pixels on each side: the hero's five
+-- pictures, the enemies' four, the puff and the seed, some mirrored, the
+-- seed cut on the right; the tiles, an earth cut on the left and a
+-- stonework over a lantern stone, cut on the right; and the status bar
+-- cut on both sides, `SCORE 000100`, the band cut on the right and
+-- `LEVEL 1 CLEAR` over it. For each: the comparison (every art pixel is
+-- opaque or transparent and every draw's colour is white with the alpha
+-- 255, so none is blended and the tolerance is 0 everywhere), the bar
+-- pixels that are not opaque black, a few pixels picked by hand, and the
+-- hash of the reference.
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import PlatformerGui.Art;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+fn mirror(d : Sc.Draw) -> Sc.Draw { Sc.flipped Sc.FlipX d }
+
+-- The hero's pictures in a row from (2, 2), 18 apart: standing, running 1
+-- mirrored, running 2, in the air, dead. Below them from (2, 22): the moss
+-- ball 1, the moss ball 2 mirrored, the beetle 1, the beetle 2 mirrored,
+-- the puff; the seed at (90, 26), whose 2 right columns are cut.
+fn figures() -> Sc.Scene {
+  let run2 = Sc.draw (runPicture + 1) 38 2;
+  let heroes = [Sc.draw heroPicture 2 2, mirror (Sc.draw runPicture 20 2), run2];
+  let air = [Sc.draw airPicture 56 2, Sc.draw deadPicture 74 2];
+  let moss = [Sc.draw mossPicture 2 22, mirror (Sc.draw (mossPicture + 1) 20 22)];
+  let beetles = [Sc.draw beetlePicture 38 22, mirror (Sc.draw (beetlePicture + 1) 56 22)];
+  let last = [Sc.draw puffPicture 74 22, Sc.draw seedPicture 90 26];
+  Sc.MkScene (concat [heroes, air, moss, beetles, last])
+}
+
+-- The earth at (-8, 8) (its 8 left columns cut), (0, 24) and (16, 24),
+-- the stonework at (32, 24), the thorns at (48, 24), the lantern stone at
+-- (64, 8) and (64, 24), and the stonework at (72, 4) over the upper
+-- lantern stone, its 8 right columns cut.
+fn tiles() -> Sc.Scene {
+  let earth = [Sc.draw earthPicture (0 - 8) 8, Sc.draw earthPicture 0 24];
+  let row = [Sc.draw earthPicture 16 24, Sc.draw stonePicture 32 24, Sc.draw thornsPicture 48 24];
+  let lanterns = [Sc.draw lanternPicture 64 8, Sc.draw lanternPicture 64 24];
+  Sc.MkScene (concat [earth, row, lanterns, [Sc.draw stonePicture 72 4]])
+}
+
+-- The status bar at (-80, 0) (cut on both sides), `SCORE 000100` at
+-- (8, 4), the band at (40, 16) (its 40 right columns cut) and
+-- `LEVEL 1 CLEAR` at (36, 24) over it.
+fn statusBar() -> Sc.Scene {
+  let bar = Sc.draw barPicture (0 - 80) 0 :: Font.text glyphFirst 8 4 "SCORE 000100";
+  let band = Sc.draw bandPicture 40 16 :: Font.text glyphFirst 36 24 "LEVEL 1 CLEAR";
+  Sc.MkScene (append bar band)
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Check { MkCheck String Sc.Viewport Sc.Scene (List Probe); }
+
+fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
+  match c {
+    MkCheck label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let looked = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: looked) [hashLine (T.render a v sc)]
+    };
+  }
+}
+
+-- The probes, worked out by hand from the rows and the palettes of
+-- 22-games-2d.md §12.2.3: in each window the picture is centred with bars
+-- of 2 pixels, so the window pixel of the logical pixel `(lx, ly)` is
+-- `(lx + 2, ly + 2)`. A transparent pixel with nothing under it is the
+-- opaque black of the clear colour.
+--
+-- The figures, 96 x 40 in 100 x 44: the standing hero at (2, 2) has an
+-- eye in column 10 of its row 5 (`..kclllccceeck..`), at the logical
+-- (12, 7) (at (14, 9)). The running hero 1 mirrored at (20, 2) shows its
+-- column 15 - u at the logical x = 20 + u, so its eye of column 10 is at
+-- u = 5, the logical (25, 7) (at (27, 9)); not mirrored, its eyes would be
+-- at (32, 9) and (33, 9). The moss ball 1 at (2, 22) has an eye's white in
+-- column 3 of its row 8 (`..keeggeeggggk..`), at the logical (5, 30) (at
+-- (7, 32)); the moss ball 2 mirrored at (20, 22) shows it at u = 12, the
+-- logical (32, 30) (at (34, 32)). The beetle 1 at (38, 22) has its red eye
+-- in column 1 of its row 9 (`.ekkkkkkkkkkkk..`), at the logical (39, 31)
+-- (at (41, 33)); the beetle 2 mirrored at (56, 22) shows it at u = 14, the
+-- logical (70, 31) (at (72, 33)). The seed at (90, 26) has its glow `y`
+-- in column 5 of its row 2 (`.wyyyyo.`), at the logical (95, 28), the last
+-- column of the picture (at (97, 30)); its columns 6 and 7 are cut.
+--
+-- The tiles, 80 x 40 in 84 x 44: the earth at (-8, 8) shows its columns 8
+-- to 15; its row 0 is grass, at the logical (0, 8) (at (2, 10)). The
+-- thorns at (48, 24) are clear in column 7 of their row 8
+-- (`..p.....p.....p.`), at the logical (55, 32), so the black shows (at
+-- (57, 34)). The stonework at (72, 4) has its joints `k` in its row 0, at
+-- the logical (79, 4), the last column of the picture (at (81, 6)); it is
+-- drawn after the lantern stones and over the upper one.
+--
+-- The status bar, 160 x 40 in 164 x 44: the bar at (-80, 0) has brass in
+-- its row 15, at the logical (0, 15) (at (2, 17)). The band at (40, 16)
+-- has its brass edge in its row 0, at the logical (159, 16), the last
+-- column of the picture (at (161, 18)); the left bar at (1, 20) is black.
+-- The `S` of `SCORE` at (8, 4) has ink in column 1 of its row 1, at the
+-- logical (9, 5) (at (11, 7)).
+fn checks() -> List Check {
+  let figureView = Sc.viewport (Sc.resolution 96 40) 100 44;
+  let tileView = Sc.viewport (Sc.resolution 80 40) 84 44;
+  let barView = Sc.viewport (Sc.resolution 160 40) 164 44;
+  let figs = MkCheck "the figures, 100x44" figureView figures figureProbes;
+  let tiled = MkCheck "the tiles, 84x44" tileView tiles tileProbes;
+  [figs, tiled, MkCheck "the status bar, 164x44" barView statusBar barProbes]
+}
+
+fn figureProbes() -> List Probe {
+  [
+    MkProbe "the hero's eye" 14 9,
+    MkProbe "the mirrored running hero's eye" 27 9,
+    MkProbe "the moss ball's eye" 7 32,
+    MkProbe "the mirrored moss ball's eye" 34 32,
+    MkProbe "the beetle's eye" 41 33,
+    MkProbe "the mirrored beetle's eye" 72 33,
+    MkProbe "the seed's last column" 97 30
+  ]
+}
+
+fn tileProbes() -> List Probe {
+  [
+    MkProbe "the cut earth's grass" 2 10,
+    MkProbe "the thorns' clear pixel, black" 57 34,
+    MkProbe "the overlapping stonework's edge" 81 6
+  ]
+}
+
+fn barProbes() -> List Probe {
+  [
+    MkProbe "the bar's brass row" 2 17,
+    MkProbe "the cut band's edge" 161 18,
+    MkProbe "left bar, black" 1 20,
+    MkProbe "the S, white ink" 11 7
+  ]
+}
+
+-- ---- the GPU ----
+
+fn checksOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Check
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCheck _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- checksOn g pa a rest;
+        pure (append (checkLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "platformer-pixels" 164 44;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "platformer-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match platformerAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      checksOn g pa a checks
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "platformer-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}

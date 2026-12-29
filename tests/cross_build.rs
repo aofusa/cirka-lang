@@ -3380,12 +3380,13 @@ fn write_gui_samples(tests: &Path) {
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
     // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340, FEAT-0341,
-    // FEAT-0342) import both, like the triangle.
+    // FEAT-0342, FEAT-0343) import both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("shooter_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("dungeon_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("bullet_hell_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("platformer_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3720,6 +3721,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "shooter_sdl",
         "dungeon_sdl",
         "bullet_hell_sdl",
+        "platformer_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3936,6 +3938,28 @@ fn the_checker_checks_the_windows_gui_samples() {
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
+    // And the side-scrolling platformer's: the three DLLs, no C runtime DLL,
+    // and the count of its vulkan-1.dll functions printed (FEAT-0343).
+    std::fs::remove_file(gui.join("platformer_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("platformer_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("platformer_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("platformer_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("platformer_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
     std::fs::remove_file(gui.join("SDL3.dll")).unwrap();
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 1, "{out}");
@@ -4133,15 +4157,24 @@ fn the_windows_test_script_links_the_sdl3_samples() {
     );
     // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
     // chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike,
-    // FEAT-0342 the bullet-hell shooter) are built from projects of apps/ the
-    // same way, and the checker requires them.
+    // FEAT-0342 the bullet-hell shooter, FEAT-0343 the side-scrolling
+    // platformer) are built from projects of apps/ the same way, and the
+    // checker requires them.
     assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
     assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
     assert!(script.contains("shooter_sdl:apps/games-core/shooter/gui/sdl"));
     assert!(script.contains("dungeon_sdl:apps/games-core/dungeon/gui/sdl"));
     assert!(script.contains("bullet_hell_sdl:apps/games-core/bullet-hell/gui/sdl"));
+    assert!(script.contains("platformer_sdl:apps/games-core/platformer/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
-    for game in ["solitaire", "chess", "shooter", "dungeon", "bullet-hell"] {
+    for game in [
+        "solitaire",
+        "chess",
+        "shooter",
+        "dungeon",
+        "bullet-hell",
+        "platformer",
+    ] {
         assert!(
             root()
                 .join(format!("apps/games-core/{game}/gui/sdl/cirka.toml"))
@@ -4149,7 +4182,7 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         );
     }
     assert!(checker.contains(
-        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\")"
+        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\", \"platformer_sdl\")"
     ));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
@@ -5381,6 +5414,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .any(|p| p.ends_with("bullet-hell/gui/sdl/src/Main.cirka")),
         "the bullet-hell shooter's windowed app is among {mains:?}"
     );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("platformer/gui/sdl/src/Main.cirka")),
+        "the side-scrolling platformer's windowed app is among {mains:?}"
+    );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
         let code: String = text
@@ -5403,8 +5442,9 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
 }
 
 /// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
-/// (at least the solitaire's, the chess's, the shooter's, the roguelike's
-/// and the bullet-hell shooter's of each), and the checker itself on samples: a good `main`, one without
+/// (at least the solitaire's, the chess's, the shooter's, the roguelike's,
+/// the bullet-hell shooter's and the side-scrolling platformer's of each),
+/// and the checker itself on samples: a good `main`, one without
 /// `withEnvironment`, one that only mentions it in a comment, and one that
 /// does not take the capability. A later game cannot forget the environment.
 #[test]
@@ -5427,7 +5467,14 @@ fn the_game_apps_run_through_the_environment() {
     );
     for kind in ["sdl", "headless"] {
         let mains = game_mains(kind);
-        for game in ["solitaire", "chess", "shooter", "dungeon", "bullet-hell"] {
+        for game in [
+            "solitaire",
+            "chess",
+            "shooter",
+            "dungeon",
+            "bullet-hell",
+            "platformer",
+        ] {
             assert!(
                 mains
                     .iter()
@@ -5443,8 +5490,9 @@ fn the_game_apps_run_through_the_environment() {
 }
 
 /// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
-/// solitaire's, the chess's, the shooter's, the roguelike's and the
-/// bullet-hell shooter's), and the checker on samples: a good pair, a `main` without the mode, a `main` that
+/// solitaire's, the chess's, the shooter's, the roguelike's, the bullet-hell
+/// shooter's and the side-scrolling platformer's), and the checker on
+/// samples: a good pair, a `main` without the mode, a `main` that
 /// only names it in a comment, a missing module, and a module that does not
 /// write a PNG.
 #[test]
@@ -5475,7 +5523,14 @@ fn the_headless_game_apps_have_the_reference_mode() {
             .contains("write a PNG")
     );
     let mains = game_mains("headless");
-    for game in ["solitaire", "chess", "shooter", "dungeon", "bullet-hell"] {
+    for game in [
+        "solitaire",
+        "chess",
+        "shooter",
+        "dungeon",
+        "bullet-hell",
+        "platformer",
+    ] {
         assert!(
             mains
                 .iter()
@@ -6092,9 +6147,11 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // fixed-screen shooter has its window, its reference and its replay app
     // (FEAT-0340); the roguelike has its window and its reference
     // (FEAT-0341); the bullet-hell shooter has its window, its reference,
-    // its replay app and its bench (FEAT-0342).
+    // its replay app and its bench (FEAT-0342); the side-scrolling
+    // platformer has its window, its reference and its replay app, and no
+    // bench (FEAT-0343).
     assert!(sh.contains(
-        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench\""
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay\""
     ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
@@ -6102,9 +6159,9 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("chess_ref_dir=apps/games-core/chess/gui/headless"));
     assert!(sh.contains("game_frames=180"));
     assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
-    assert!(
-        sh.contains("solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)")
-    );
+    assert!(sh.contains(
+        "solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)"
+    ));
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
     assert!(sh.contains("run_sample solitaire_reference 120 reference "));
@@ -6148,6 +6205,27 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("bs_opt=-O2"));
     assert!(sh.contains("\"$work/bin/bullet_hell_bench\" 600 cpu"));
     assert!(sh.contains("$work/results/bullet_hell_bench.txt"));
+    // The side-scrolling platformer's: the window and its reference the
+    // bullet-hell's way, and the replay app on its cases (FEAT-0343).
+    assert!(sh.contains("platformer_dir=apps/games-core/platformer/gui/sdl"));
+    assert!(sh.contains("platformer_ref_dir=apps/games-core/platformer/gui/headless"));
+    assert!(sh.contains("platformer_cui_dir=apps/games-core/platformer/cui"));
+    assert!(sh.contains("run_sample platformer_sdl 120\n"));
+    assert!(sh.contains(
+        "run_sample platformer_reference 120 reference \"$work/runs/$name/$name.png\" 1 \"$platformer_steps\""
+    ));
+    assert!(
+        sh.contains("platformer_replay) run_replay platformer_replay \"$platformer_cui_dir\" ;;")
+    );
+    assert!(!sh.contains("platformer_bench"));
+    for dir in ["gui/sdl", "gui/headless", "cui"] {
+        assert!(
+            root()
+                .join(format!("apps/games-core/platformer/{dir}/cirka.toml"))
+                .is_file(),
+            "{dir}"
+        );
+    }
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -6201,7 +6279,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)
+        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
             if [ "$name" = shooter_sdl ]; then
@@ -6210,6 +6288,9 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
             if [ "$name" = bullet_hell_sdl ]; then
                 echo 'case ${FAKE_NO_STEPS-} in "") echo "bullet-hell-sdl: wave 1, steps 233, score 0" ;; esac'
             fi
+            if [ "$name" = platformer_sdl ]; then
+                echo 'case ${FAKE_NO_STEPS-} in "") echo "platformer-sdl: level 1, steps 177, score 0" ;; esac'
+            fi
             ;;
         bullet_hell_bench)
             echo 'echo "bench frames=${CIRKA_GAME_FRAMES-unset} args=$*" >> "$TMPDIR/game.log"'
@@ -6217,7 +6298,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
             echo 'echo "${FAKE_BENCH_STDOUT-heaviest: fake line}"'
             echo 'echo "bench: bullet-hell total (us): median 1, p99 2, max 3, frames over 8000: 0" >&2'
             ;;
-        shooter_replay | bullet_hell_replay)
+        shooter_replay | bullet_hell_replay | platformer_replay)
             echo 'echo "replay frames=${CIRKA_GAME_FRAMES-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'cat'
             echo 'echo "args=$*"'
@@ -6228,7 +6309,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference | chess_reference | shooter_reference | dungeon_reference | bullet_hell_reference)
+        solitaire_reference | chess_reference | shooter_reference | dungeon_reference | bullet_hell_reference | platformer_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -7283,6 +7364,179 @@ fn the_macos_smoke_script_runs_the_bullet_hell_bench_and_falls_back_to_cpu() {
     assert_eq!(code, 1, "{out}\n{err}");
     assert!(
         out.contains("fail  bullet_hell_bench (3): the GPU layer failed (exit code 3); with cpu: exit code 3\n"),
+        "{out}"
+    );
+}
+
+/// The side-scrolling platformer's window (FEAT-0343, 22-games-2d.md
+/// §12.2.3): `platformer_sdl` runs unattended like the bullet-hell
+/// shooter's window, and `platformer_reference` runs after it (also when
+/// named first) with the steps that the window's last line gives
+/// (`reference PATH 1 K`); named alone it draws the first picture (`1 0`);
+/// without the line it fails unrun. There is no bench name.
+#[test]
+fn the_macos_smoke_script_runs_the_platformer_and_its_reference_after_the_steps() {
+    let co = gui_smoke_checkout("mac-gui-smoke-platformer");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/platformer/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/platformer/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let both = format!(
+        "sdl frames=180 png={r}/_remote/g/runs/platformer_sdl/platformer_sdl.png args=\n\
+         reference frames=unset png=unset args=reference {r}/_remote/g/runs/platformer_reference/platformer_reference.png 1 177\n"
+    );
+    for args in [
+        &["_remote/g", "art", "platformer_sdl"][..],
+        &["_remote/g", "art", "platformer_reference", "platformer_sdl"][..],
+    ] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &callers, args);
+        assert_eq!(code, 0, "{args:?}: {out}\n{err}");
+        for want in [
+            "pass  platformer_sdl (0)\n",
+            "pass  platformer_reference (0)\n",
+            "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+        ] {
+            assert!(out.contains(want), "{args:?}: no {want:?} in\n{out}");
+        }
+        for other in ["shooter_", "bullet_hell_", "platformer_replay"] {
+            assert!(!out.contains(other), "{other}: {out}");
+        }
+        let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+        assert_eq!(game_log, both, "{args:?}");
+        assert_eq!(
+            std::fs::read(results.join("platformer_sdl.png")).unwrap(),
+            b"gamepng"
+        );
+        assert_eq!(
+            std::fs::read(results.join("platformer_reference.png")).unwrap(),
+            b"refpng"
+        );
+        let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+        for want in [
+            format!("-o {r}/_remote/g/bin/platformer_sdl {r}/apps/games-core/platformer/gui/sdl"),
+            format!(
+                "-o {r}/_remote/g/bin/platformer_reference {r}/apps/games-core/platformer/gui/headless"
+            ),
+        ] {
+            assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+        }
+        assert!(!build_log.contains("-O2"), "{build_log}");
+        assert_eq!(build_log.lines().count(), 5, "{build_log}");
+    }
+
+    // The reference alone: the first picture, no window.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "platformer_reference"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("1 run: 1 passed, 0 failed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        format!(
+            "reference frames=unset png=unset args=reference {r}/_remote/g/runs/platformer_reference/platformer_reference.png 1 0\n"
+        )
+    );
+
+    // A window without its line of steps: the reference fails, unrun.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_STEPS", "1")],
+        &["_remote/g", "art", "platformer_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "pass  platformer_sdl (0)\n",
+        "fail  platformer_reference (none): no line 'platformer-sdl: level N, steps K, score C' from platformer_sdl\n",
+        "1 run: 1 passed, 1 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    assert!(!results.join("platformer_reference.png").exists());
+
+    // No name for a person to play, and no bench.
+    for name in ["platformer_play", "platformer_bench"] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art", name]);
+        assert_eq!(code, 2, "{name}: {out}\n{err}");
+        assert!(err.contains(&format!("unknown sample {name}")), "{err}");
+    }
+}
+
+/// The side-scrolling platformer's replay app (FEAT-0343) is built from
+/// apps/games-core/platformer/cui and run on each case of its tests/cases/
+/// as the bullet-hell shooter's is, in its own directory and with its own
+/// results file; naming it runs no other replay app.
+#[test]
+fn the_macos_smoke_script_replays_the_platformer_cases() {
+    let co = gui_smoke_checkout("mac-gui-smoke-platformer-replay");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/platformer/cui/cirka.toml", "x\n");
+    let cases = "apps/games-core/platformer/cui/tests/cases";
+    put(&co, &format!("{cases}/plain.args"), "");
+    put(&co, &format!("{cases}/plain.stdin"), "hold R 3\n");
+    put(&co, &format!("{cases}/plain.stdout"), "hold R 3\nargs=\n");
+    put(&co, &format!("{cases}/badargs.args"), "x\n");
+    put(&co, &format!("{cases}/badargs.stdout"), "args=x\n");
+    put(&co, &format!("{cases}/badargs.exitcode"), "2\n");
+    let work = co.join("_remote/g");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("CIRKA_GAME_FRAMES", "5")],
+        &["_remote/g", "art", "platformer_replay"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  platformer_replay (0): 2 cases passed\n")
+            && out.contains("built 3 of 3; 1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert!(!out.contains("shooter_replay"), "{out}");
+    assert!(!out.contains("bullet_hell_replay"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("results/platformer_replay.tsv")).unwrap(),
+        "case\tresult\nbadargs\tpass\nplain\tpass\n"
+    );
+    assert!(!work.join("results/shooter_replay.tsv").exists());
+    assert!(!work.join("results/bullet_hell_replay.tsv").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        "replay frames=unset args=x\nreplay frames=unset args=\n"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    assert!(
+        build_log.contains(&format!(
+            "-o {r}/_remote/g/bin/platformer_replay {r}/apps/games-core/platformer/cui"
+        )),
+        "{build_log}"
+    );
+    // A case that differs fails the run.
+    put(&co, &format!("{cases}/plain.stdout"), "other\n");
+    let (code, out, _) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[],
+        &["_remote/g", "art", "platformer_replay"],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "fail  platformer_replay (1): 1 of 2 cases failed, the first plain (standard output)"
+        ),
         "{out}"
     );
 }

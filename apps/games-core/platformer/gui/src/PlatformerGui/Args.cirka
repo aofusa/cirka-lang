@@ -1,0 +1,74 @@
+module PlatformerGui.Args;
+
+-- The arguments of the side-scrolling platformer's two GUI apps
+-- (22-games-2d.md §12.2.3, FEAT-0343): the window app's `[LEVEL]` (1 to
+-- 999, 1 by default: the level 0 is the test level, which the window app
+-- does not offer) and the headless app's `reference PATH [LEVEL [STEPS]]`
+-- (LEVEL 0 to 999, 1 by default; STEPS 0 to 1000000, 0 by default). A
+-- number is a decimal integer of at most 18 characters, as in the setup
+-- lines (`Platformer.Setup.wordNumber`).
+import Platformer.Setup (wordNumber);
+
+-- The number of `w`, if it is one from `lo` to `hi`.
+fn numberIn(lo : Int, hi : Int, w : String) -> Maybe Int {
+  match wordNumber w {
+    Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+    Nothing => Nothing;
+  }
+}
+
+fn stepsWord(w : String) -> Maybe Int { numberIn 0 1000000 w }
+
+-- `[LEVEL]` of the window app: the level, 1 without one; `Nothing` for
+-- anything else.
+fn levelOf(xs : List String) -> Maybe Int {
+  match xs {
+    Nil => Just 1;
+    w :: Nil => numberIn 1 999 w;
+    _ => Nothing;
+  }
+}
+
+-- The window app's usage line.
+fn windowUsage() -> String { "usage: platformer-sdl [LEVEL] (LEVEL is 1 to 999)" }
+
+-- What `reference` draws: the file, the level and the steps.
+data Picked deriving (Eq, Show) { MkPicked String Int Int; }
+
+-- `PATH [LEVEL [STEPS]]`, or `Nothing` for the usage.
+fn referenceOf(xs : List String) -> Maybe Picked {
+  match xs {
+    path :: Nil => Just (MkPicked path 1 0);
+    path :: w :: Nil => fmap (\n => MkPicked path n 0) (numberIn 0 999 w);
+    path :: w :: k :: Nil => match (numberIn 0 999 w, stepsWord k) {
+      (Just n, Just m) => Just (MkPicked path n m);
+      _ => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+tests {
+  test "the level of the window app" do {
+    assert (levelOf Nil == Just 1) "no level";
+    assert (levelOf ["1"] == Just 1) "the least";
+    assert (levelOf ["999"] == Just 999) "the most";
+    assert (levelOf ["0"] == Nothing) "the test level";
+    assert (levelOf ["1000"] == Nothing) "too big";
+    assert (levelOf ["-1"] == Nothing) "negative";
+    assert (levelOf ["x"] == Nothing) "not a number";
+    assert (levelOf ["1", "2"] == Nothing) "two arguments"
+  }
+
+  test "the arguments of the reference" do {
+    assert (referenceOf Nil == Nothing) "no path";
+    assert (referenceOf ["a.png"] == Just (MkPicked "a.png" 1 0)) "a path";
+    assert (referenceOf ["a.png", "0"] == Just (MkPicked "a.png" 0 0)) "the test level";
+    assert (referenceOf ["a.png", "4", "300"] == Just (MkPicked "a.png" 4 300)) "steps";
+    assert (referenceOf ["a.png", "999", "1000000"] == Just (MkPicked "a.png" 999 1000000)) "most";
+    assert (referenceOf ["a.png", "1000"] == Nothing) "too big a level";
+    assert (referenceOf ["a.png", "4", "1000001"] == Nothing) "too many steps";
+    assert (referenceOf ["a.png", "x"] == Nothing) "a bad level";
+    assert (referenceOf ["a.png", "1", "2", "3"] == Nothing) "four arguments"
+  }
+}

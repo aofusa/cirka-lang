@@ -1,0 +1,16 @@
+# Keys (22-games-2d.md §12.2.3): frame F runs step F - 1 with what is held
+# at its end. Right is held from frame 1 to frame 15 (steps 0 to 14) and
+# released in frame 16 (step 15); space is pressed in frame 17 (the jump
+# of step 16, the cue 0 at the sample 2400 + 800 x 16) and held to frame
+# 21 (steps 16 to 20); the close is frame 53 (step 52). The steps' input
+# is the replay case keys-twin's: R 15, -, J 5, - 32.
+level 0
+calm
+key right
+wait 14
+keyup right
+key space
+wait 4
+keyup space
+wait 30
+close

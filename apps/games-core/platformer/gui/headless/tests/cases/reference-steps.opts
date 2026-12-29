@@ -1,0 +1,5 @@
+# 300 steps of level 3 with nothing pressed (the enemies walk, the hero is
+# hit by a moss ball on step 166 and starts again on step 226), then the CPU
+# renders 320 x 240 pixels. Estimated (not measured): 0.6 s in the debug run
+# and 14 s under valgrind.
+timeout: 120

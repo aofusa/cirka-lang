@@ -1,0 +1,160 @@
+module Headless.Script;
+
+-- The script of the headless platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343): the setup lines of `Platformer.Setup` (`level`, `lives`,
+-- `score`, `at` and `calm`; the replay app's `every` and its commands
+-- `hold`, `show` and `enemies` are not here), then the commands of
+-- `Game.Script` (the keys, the pad, the focus, `wait`, `repeat`, `close`
+-- and the mouse), as the cues of `Gui.Headless` with explicit frame
+-- numbers. Blank lines and lines that start with `#` are skipped. A
+-- `close` is added after the last command when the script has none. The
+-- errors are `script line N: ...`; a place `at` that does not fit the
+-- script's level (checked once every line is read, as in the replay app)
+-- is the error of the last `at` line.
+import Data.String as S;
+import Game.Script as Sx;
+import Gui.Headless as H;
+import Platformer.Setup (atUsage, placeFits, readSetup, setupWords);
+import Platformer.World (MkStart, Start, defaultStart);
+
+-- A script read: how the game starts, the cues, and the frame of the
+-- `close`.
+data Script { MkScript Start (List H.Cue) Int; }
+
+fn scriptStart(x0 : Script) -> Start {
+  match x0 {
+    MkScript st _ _ => st;
+  }
+}
+
+fn scriptCues(x0 : Script) -> List H.Cue {
+  match x0 {
+    MkScript _ cs _ => cs;
+  }
+}
+
+fn closeFrame(x0 : Script) -> Int {
+  match x0 {
+    MkScript _ _ n => n;
+  }
+}
+
+-- The script of the lines, or `script line N: ...` for the first wrong one.
+-- Without setup lines: level 1, 3 lives, the score 0, the hero at the
+-- level's start, the enemies.
+fn readScript(lines : List String) -> Result String Script {
+  match Sx.readScript setupWords readSetup defaultStart lines {
+    Ok (st, sc) => placed lines (MkScript st (Sx.scriptCues sc) (Sx.closeFrame sc));
+    Err m => Err m;
+  }
+}
+
+-- The script, unless its place `at` does not fit its level.
+fn placed(lines : List String, sc : Script) -> Result String Script {
+  if (placeFits (scriptStart sc)) {
+    Ok sc
+  } else {
+    Err ("script line " ++ showInt (lastAt 1 0 lines) ++ ": " ++ atUsage)
+  }
+}
+
+-- The number of the last line whose first word is `at`, from the line `n`
+-- on (`found` before it). A setup line after the first command is an
+-- error already, so this is the last `at` that was read.
+fn lastAt(n : Int, found : Int, lines : List String) -> Int {
+  match lines {
+    Nil => found;
+    l :: rest => {
+      let later = if (firstWord l == "at") { n } else { found };
+      lastAt (n + 1) later rest
+    };
+  }
+}
+
+fn firstWord(l : String) -> String {
+  match S.words (S.toStr l) {
+    Nil => "";
+    w :: _ => S.fromStr w;
+  }
+}
+
+tests {
+  fn frames(r : Result String Script) -> Int {
+    match r {
+      Ok s => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn cueCount(r : Result String Script) -> Int {
+    match r {
+      Ok s => length (scriptCues s);
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn message(r : Result String Script) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn placeText(p : Maybe (Int, Int)) -> String {
+    match p {
+      Nothing => "start";
+      Just (x, y) => showInt x ++ "," ++ showInt y;
+    }
+  }
+
+  -- The level, the lives, the score, the place and whether it is `calm`.
+  fn startText(r : Result String Script) -> String {
+    match r {
+      Err m => m;
+      Ok s => match scriptStart s {
+        MkStart n lives score place calm => {
+          let numbers = showInt n ++ " " ++ showInt lives ++ " " ++ showInt score;
+          numbers ++ " " ++ placeText place ++ " " ++ show calm
+        };
+      };
+    }
+  }
+
+  test "the setup lines and the keys" do {
+    -- key 1, keyup 2, wait 3-22: the close added at 23.
+    let r = readScript ["# keys", "", "level 0", "calm", "key space", "keyup space", "wait 20"];
+    assertEqInt (frames (readScript ["key space", "keyup space", "wait 20", "tap a"])) 25;
+    assertEqInt (cueCount r) 3;
+    assertEqInt (frames r) 23;
+    assertEq (startText r) "0 3 0 start True";
+    let others = readScript ["lives 1", "score 900", "level 0", "at 29696 45568"];
+    assertEq (startText others) "0 1 900 29696,45568 False";
+    assertEq (startText (readScript Nil)) "1 3 0 start False"
+  }
+
+  test "wrong lines are reported with their number" do {
+    let late = "script line 3: level must come before the first command";
+    assertEq (message (readScript ["calm", "wait 1", "level 2"])) late;
+    assertEq (message (readScript ["key ctrl"])) "script line 1: unknown key ctrl";
+    assertEq (message (readScript ["every 5"])) "script line 1: unknown command every";
+    assertEq (message (readScript ["lives 0"])) "script line 1: usage: lives N (1 to 9)";
+    -- For a word that is not a setting, `repeat`, a key or a pad command,
+    -- `Game.Script` checks that the arguments are numbers before the word
+    -- itself.
+    let held = "script line 1: hold: the arguments are numbers";
+    assertEq (message (readScript ["hold R 3"])) held;
+    assertEq (message (readScript ["level 1000"])) "script line 1: usage: level N (0 to 999)"
+  }
+
+  test "a place that does not fit is the error of the last at line" do {
+    -- The box at x = 32768 is in the wall of the column 8 of level 0 (the
+    -- replay case badat); the first `at` (the start of level 0) is
+    -- replaced by it.
+    let bad = "script line 3: " ++ atUsage;
+    let lines = ["at 8704 45568", "level 0", "at 32768 45568", "# the wall", "key space"];
+    assertEq (message (readScript lines)) bad;
+    assertEq (message (readScript ["at 1"])) ("script line 1: " ++ atUsage);
+    assertEq (message (readScript ["level 0", "at 29696 45568", "key space"])) "ok";
+    assertEqInt (lastAt 1 0 ["calm", " at 1 2", "at"]) 3
+  }
+}

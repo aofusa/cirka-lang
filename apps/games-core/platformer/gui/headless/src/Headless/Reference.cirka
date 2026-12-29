@@ -1,0 +1,83 @@
+module Headless.Reference;
+
+-- The CPU's reference picture of the side-scrolling platformer, written
+-- as a PNG (22-games-2d.md §12.2.3 and §9.3 item 3, FEAT-0343): the view
+-- of the game from the start of the level `LEVEL` (1 by default; the
+-- other settings are the defaults) after `STEPS` steps with nothing
+-- pressed (0 by default), drawn by `Game.Test.render` at the scale 1 in a
+-- window of the logical size (320 x 240, no bars). The GPU is not used.
+-- The window app runs its steps in real time, so how many steps a run of
+-- 180 frames takes depends on the machine: the window app prints that
+-- number at its end, and the unattended check of a real machine passes it
+-- here as `STEPS`. There are no random numbers, so with nothing pressed
+-- the same level and the same steps give the same world: the enemies
+-- walk, and the hero dies when one meets it and starts the level again.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Scene as Sc;
+import Game.Test as T;
+import Platformer.World (MkStart);
+import PlatformerGui.Args;
+import PlatformerGui.Art;
+import PlatformerGui.Play;
+import Vulkan.Image as I;
+
+-- `k` steps with nothing pressed.
+fn idle(d : D.Def Play, k : Int, p : Play) -> Play {
+  if (k <= 0) {
+    p
+  } else {
+    idle d (k - 1) (fst (D.defUpdate d In.noInput p))
+  }
+}
+
+-- The picture of the game from the start of the level after the steps.
+fn picture(level : Int, steps : Int) -> Result String I.Picture {
+  match platformerAtlas {
+    Err m => Err m;
+    Ok a => {
+      let d = platformer (MkStart level 3 0 Nothing False);
+      let v = Sc.viewport (D.defResolution d) 320 240;
+      T.render a v (D.defView d (idle d steps (D.defInit d 0)))
+    };
+  }
+}
+
+fn usageLine() -> IO Int do {
+  putStrLn "usage: platformer-headless reference PATH [LEVEL [STEPS]]";
+  pure 2
+}
+
+fn failed(m : String) -> IO Int do {
+  putStrLn m;
+  pure 1
+}
+
+-- `PATH [LEVEL [STEPS]]`: writes the picture to `PATH` and prints `wrote
+-- PATH: W x H, level N, steps K`; the exit code is 0, 1 when the picture
+-- cannot be made or the file cannot be written (the message is printed),
+-- 2 for the usage.
+fn reference(xs : List String) -> IO Int {
+  match referenceOf xs {
+    Nothing => usageLine;
+    Just (MkPicked path level steps) => written path level steps;
+  }
+}
+
+fn written(path : String, level : Int, steps : Int) -> IO Int {
+  match picture level steps {
+    Err m => failed m;
+    Ok pic => do {
+      w <- I.writeBytes path (I.png pic);
+      match w {
+        Err m => failed ("cannot write " ++ path ++ ": " ++ m);
+        Ok _ => do {
+          let size = showInt (I.pictureWidth pic) ++ " x " ++ showInt (I.pictureHeight pic);
+          let shown = ", level " ++ showInt level ++ ", steps " ++ showInt steps;
+          putStrLn ("wrote " ++ path ++ ": " ++ size ++ shown);
+          pure 0
+        };
+      }
+    };
+  }
+}

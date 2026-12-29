@@ -25,7 +25,10 @@
 #             dungeon_sdl and dungeon_reference (FEAT-0341, the same way),
 #             or the bullet-hell shooter's bullet_hell_sdl,
 #             bullet_hell_reference, bullet_hell_replay and
-#             bullet_hell_bench (FEAT-0342, the same way).
+#             bullet_hell_bench (FEAT-0342, the same way), or the
+#             side-scrolling platformer's platformer_sdl,
+#             platformer_reference and platformer_replay (FEAT-0343, the
+#             same way).
 #             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
@@ -170,6 +173,27 @@
 #   all the same. Writes <WORK>/results/bullet_hell_bench.txt: the
 #   standard output and the standard error of each run (the `bench:` lines
 #   are the times)
+# - platformer_sdl, platformer_reference (only when named; FEAT-0343,
+#   22-games-2d.md section 12.2.3): the side-scrolling platformer's window
+#   (apps/games-core/platformer/gui/sdl, level 1 by default) the same way
+#   as bullet_hell_sdl (180 frames, its PNG, 120 s; exit code 0 and the
+#   PNG). Its last line `platformer-sdl: level N, steps K, score C` gives
+#   K, and platformer_reference (the headless app,
+#   apps/games-core/platformer/gui/headless) then draws `reference PATH 1
+#   K`, the CPU's picture after K steps with nothing pressed from level 1,
+#   the same state (the enemies walk, and the hero dies when one meets it
+#   and starts the level again). Naming platformer_sdl also runs
+#   platformer_reference, after it; without a line of steps,
+#   platformer_reference fails without running. platformer_reference named
+#   alone draws `reference PATH 1 0` (the first picture). The pictures are
+#   not compared here either; whether the sound was heard is not checked
+# - platformer_replay (only when named; FEAT-0343): the platformer's replay
+#   app (apps/games-core/platformer/cui, no window and no Vulkan) built for
+#   this Mac and run on each case of its tests/cases/ as shooter_replay is,
+#   in <WORK>/runs/platformer_replay; writes
+#   <WORK>/results/platformer_replay.tsv. It is integers only, so its
+#   output is the same on arm64 as on x86-64. There is no bench name: the
+#   design has no bench for this game
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -187,8 +211,9 @@
 # solitaire_reference.png, chess_sdl.png, chess_reference.png,
 # shooter_sdl.png and shooter_reference.png, shooter_replay.tsv,
 # dungeon_sdl.png and dungeon_reference.png, bullet_hell_sdl.png,
-# bullet_hell_reference.png, bullet_hell_replay.tsv and
-# bullet_hell_bench.txt,
+# bullet_hell_reference.png, bullet_hell_replay.tsv,
+# bullet_hell_bench.txt, platformer_sdl.png, platformer_reference.png and
+# platformer_replay.tsv,
 # <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
@@ -232,8 +257,9 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # window and its reference, and its replay app run on its cases. The
 # roguelike (FEAT-0341) has its window and its reference. The bullet-hell
 # shooter (FEAT-0342) has its window, its reference, its replay app and its
-# bench.
-games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench"
+# bench. The side-scrolling platformer (FEAT-0343) has its window, its
+# reference and its replay app.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
 chess_dir=apps/games-core/chess/gui/sdl
@@ -247,11 +273,16 @@ bullet_hell_dir=apps/games-core/bullet-hell/gui/sdl
 bullet_hell_ref_dir=apps/games-core/bullet-hell/gui/headless
 bullet_hell_cui_dir=apps/games-core/bullet-hell/cui
 bullet_hell_bench_dir=bench/bullet-hell
+platformer_dir=apps/games-core/platformer/gui/sdl
+platformer_ref_dir=apps/games-core/platformer/gui/headless
+platformer_cui_dir=apps/games-core/platformer/cui
 # The steps of the shooter's reference picture: 0 unless shooter_sdl runs,
 # whose output gives them.
 shooter_steps=0
 # The same for the bullet-hell shooter's reference picture.
 bullet_hell_steps=0
+# And for the side-scrolling platformer's.
+platformer_steps=0
 # The frames of the unattended windowed run.
 game_frames=180
 if [ "$#" = 0 ]; then
@@ -309,6 +340,17 @@ else
             done
             to_run="$kept bullet_hell_reference"
             bullet_hell_steps=
+            ;;
+    esac
+    # And the side-scrolling platformer's.
+    case "$to_run " in
+        *" platformer_sdl "*)
+            kept=
+            for want in $to_run; do
+                [ "$want" = platformer_reference ] || kept="$kept $want"
+            done
+            to_run="$kept platformer_reference"
+            platformer_steps=
             ;;
     esac
 fi
@@ -552,6 +594,9 @@ build_sample() {
             bs_src=$root/$bullet_hell_bench_dir
             bs_opt=-O2
             ;;
+        platformer_sdl) bs_src=$root/$platformer_dir ;;
+        platformer_reference) bs_src=$root/$platformer_ref_dir ;;
+        platformer_replay) bs_src=$root/$platformer_cui_dir ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -584,9 +629,10 @@ build_sample() {
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
 # limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
 # solitaire_reference, chess_sdl, chess_reference, shooter_sdl,
-# shooter_reference, dungeon_sdl, dungeon_reference, bullet_hell_sdl and
-# bullet_hell_reference). Only solitaire_sdl, chess_sdl, shooter_sdl,
-# dungeon_sdl and bullet_hell_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG;
+# shooter_reference, dungeon_sdl, dungeon_reference, bullet_hell_sdl,
+# bullet_hell_reference, platformer_sdl and platformer_reference). Only
+# solitaire_sdl, chess_sdl, shooter_sdl, dungeon_sdl, bullet_hell_sdl and
+# platformer_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG;
 # the others have them unset.
 run_sample() {
     rs_name=$1
@@ -599,7 +645,7 @@ run_sample() {
     (
         cd "$rs_dir" || exit 1
         case $rs_name in
-            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl)
+            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)
                 CIRKA_GAME_FRAMES=$game_frames
                 CIRKA_GAME_PNG=$rs_dir/$rs_name.png
                 export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
@@ -620,7 +666,7 @@ run_sample() {
     case $rs_name in
         gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference | \
             shooter_sdl | shooter_reference | dungeon_sdl | dungeon_reference | \
-            bullet_hell_sdl | bullet_hell_reference)
+            bullet_hell_sdl | bullet_hell_reference | platformer_sdl | platformer_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -641,10 +687,10 @@ run_sample() {
     record "$rs_name" "$rs_code" "$rs_result" "$rs_reason"
 }
 
-# run_replay NAME DIR: runs the built replay app NAME (shooter_replay, or
-# bullet_hell_replay) on each case of the tests/cases/ of its project DIR
-# (a file <case>.args), as the header says: one line of results/NAME.tsv a
-# case, and one result for all of them.
+# run_replay NAME DIR: runs the built replay app NAME (shooter_replay,
+# bullet_hell_replay or platformer_replay) on each case of the tests/cases/
+# of its project DIR (a file <case>.args), as the header says: one line of
+# results/NAME.tsv a case, and one result for all of them.
 run_replay() {
     rr_name=$1
     rr_cases=$root/$2/tests/cases
@@ -842,6 +888,20 @@ for name in $to_run; do
             ;;
         bullet_hell_replay) run_replay bullet_hell_replay "$bullet_hell_cui_dir" ;;
         bullet_hell_bench) run_bench ;;
+        platformer_sdl)
+            run_sample platformer_sdl 120
+            platformer_steps=$(sed -n 's/^platformer-sdl: level [0-9][0-9]*, steps \([0-9][0-9]*\), score [0-9][0-9]*$/\1/p' \
+                "$work/results/platformer_sdl.stdout" | sed -n '1p')
+            ;;
+        platformer_reference)
+            if [ -n "$platformer_steps" ]; then
+                run_sample platformer_reference 120 reference "$work/runs/$name/$name.png" 1 "$platformer_steps"
+            else
+                failed=$((failed + 1))
+                record platformer_reference none fail "no line 'platformer-sdl: level N, steps K, score C' from platformer_sdl"
+            fi
+            ;;
+        platformer_replay) run_replay platformer_replay "$platformer_cui_dir" ;;
     esac
 done
 end=$(date +%s)

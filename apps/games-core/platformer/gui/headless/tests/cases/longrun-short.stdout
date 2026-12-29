@@ -1,0 +1,10 @@
+frame 2: step 1: jump
+frame 25: step 24: land
+frame 26: step 25: jump
+frame 49: step 48: land
+frame 50: step 49: jump
+frame 73: step 72: land
+frame 74: step 73: jump
+frame 97: step 96: land
+end: steps 98, level 1, score 0, lives 3, phase playing, hash 2668657424
+summary: frames 99, audio 78400 samples, audio hash 419657517

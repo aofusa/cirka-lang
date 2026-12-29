@@ -1,0 +1,620 @@
+module PlatformerGui.Art;
+
+-- The pictures of the side-scrolling platformer, drawn for it as rows of
+-- text (`Game.Art`), and their atlas (22-games-2d.md §12.2.3, FEAT-0343).
+-- Every pixel is opaque or wholly transparent and every colour has the
+-- alpha 255, so no pixel is blended. The pictures, in the order of the
+-- atlas (`packAtlas 320`): the 95 glyphs of `Game.Font` (0 to 94), the
+-- hero (the clay bell child: standing 95, running 96 and 97, in the air
+-- 98, dead 99), the moss ball (100, 101), the stone beetle (102, 103),
+-- the puff of a stomped enemy (104), the glowing seed (105), the tiles
+-- (earth 106, stonework 107, thorns 108, the lantern stone 109), the band
+-- of a cleared level or of the end (110), the status bar (111) and the sky
+-- (112).
+--
+-- The rows are the design's (§12.2.3): the hero faces right and the moss
+-- ball and the beetle face left (a draw mirrored by `FlipX` faces the
+-- other way); the hero's five pictures share the body (rows 0 to 12) and
+-- differ in the feet (rows 13 to 15) and the eyes. The band, the status
+-- bar and the sky are rows of a few characters made by functions, so the
+-- source has no 280 rows.
+import Data.String as S;
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+fn heroPicture() -> Int { 95 }
+
+-- The first of the two running pictures (96 and 97).
+fn runPicture() -> Int { 96 }
+
+fn airPicture() -> Int { 98 }
+
+fn deadPicture() -> Int { 99 }
+
+-- The first of the moss ball's two pictures (100 and 101).
+fn mossPicture() -> Int { 100 }
+
+-- The first of the beetle's two pictures (102 and 103).
+fn beetlePicture() -> Int { 102 }
+
+fn puffPicture() -> Int { 104 }
+
+fn seedPicture() -> Int { 105 }
+
+fn earthPicture() -> Int { 106 }
+
+fn stonePicture() -> Int { 107 }
+
+fn thornsPicture() -> Int { 108 }
+
+fn lanternPicture() -> Int { 109 }
+
+fn bandPicture() -> Int { 110 }
+
+fn barPicture() -> Int { 111 }
+
+fn skyPicture() -> Int { 112 }
+
+-- ---- the colours of the band, the bar and the sky ----
+
+fn brass() -> I.Rgba { I.rgba 200 160 72 255 }
+
+fn bandInside() -> I.Rgba { I.rgba 24 20 48 255 }
+
+fn barInside() -> I.Rgba { I.rgba 20 16 36 255 }
+
+fn skyColour() -> I.Rgba { I.rgba 40 36 80 255 }
+
+-- ---- the palettes (`.` and any other character are transparent) ----
+
+-- The hero: `k` the outline, `c` the clay, `l` the glaze, `e` the eyes,
+-- `s` the slit, `f` the feet.
+fn heroPalette() -> Art.Palette {
+  let clay = [('k', I.rgba 54 34 28 255), ('c', I.rgba 196 112 64 255)];
+  let face = [('l', I.rgba 236 176 112 255), ('e', I.rgba 24 20 28 255)];
+  Art.palette (concat [clay, face, [('s', I.rgba 110 58 36 255), ('f', I.rgba 90 60 44 255)]])
+}
+
+-- The moss ball: `k` the outline, `g` the moss, `l` the light moss and
+-- its sprouts, `e` the eyes' white, `p` the pupils.
+fn mossPalette() -> Art.Palette {
+  let moss = [('k', I.rgba 30 50 30 255), ('g', I.rgba 70 140 60 255)];
+  let eyes = [('l', I.rgba 140 200 90 255), ('e', I.rgba 240 240 210 255)];
+  Art.palette (concat [moss, eyes, [('p', I.rgba 20 20 20 255)]])
+}
+
+-- The stone beetle: `k` the outline, `s` the shell, `l` its light, `e`
+-- the eye, `f` the legs.
+fn beetlePalette() -> Art.Palette {
+  let shell = [('k', I.rgba 40 40 48 255), ('s', I.rgba 120 124 140 255)];
+  let eye = [('l', I.rgba 176 180 196 255), ('e', I.rgba 220 60 60 255)];
+  Art.palette (concat [shell, eye, [('f', I.rgba 60 60 70 255)]])
+}
+
+-- The puff: `w` the smoke, `y` the spark.
+fn puffPalette() -> Art.Palette {
+  Art.palette [('w', I.rgba 240 236 220 255), ('y', I.rgba 250 220 120 255)]
+}
+
+-- The seed: `y` the glow, `o` its shade, `w` the shine.
+fn seedPalette() -> Art.Palette {
+  let glow = [('y', I.rgba 250 210 80 255), ('o', I.rgba 200 140 40 255)];
+  Art.palette (append glow [('w', I.rgba 255 250 220 255)])
+}
+
+-- The earth: `g` the grass, `d` the dark grass, `b` the soil, `m` the
+-- dark soil, `s` the pebbles.
+fn earthPalette() -> Art.Palette {
+  let grass = [('g', I.rgba 80 160 70 255), ('d', I.rgba 50 110 50 255)];
+  let soil = [('b', I.rgba 120 80 50 255), ('m', I.rgba 90 58 38 255)];
+  Art.palette (concat [grass, soil, [('s', I.rgba 150 130 110 255)]])
+}
+
+-- The stonework: `k` the joints, `a` the light edges, `b` the stones.
+fn stonePalette() -> Art.Palette {
+  let joints = [('k', I.rgba 60 60 76 255), ('a', I.rgba 150 150 170 255)];
+  Art.palette (append joints [('b', I.rgba 110 110 130 255)])
+}
+
+-- The thorns: `k` the dark stems, `t` the stems, `p` the points.
+fn thornsPalette() -> Art.Palette {
+  let stems = [('k', I.rgba 30 60 30 255), ('t', I.rgba 60 120 60 255)];
+  Art.palette (append stems [('p', I.rgba 220 220 200 255)])
+}
+
+-- The lantern stone: `k` the outline, `s` the stone, `y` the light, `w`
+-- its middle.
+fn lanternPalette() -> Art.Palette {
+  let stone = [('k', I.rgba 50 46 60 255), ('s', I.rgba 150 146 160 255)];
+  let light = [('y', I.rgba 255 230 140 255), ('w', I.rgba 255 255 230 255)];
+  Art.palette (append stone light)
+}
+
+-- `#` brass (the edges of the band and of the bar), `o` the band's
+-- inside, `p` the bar's inside, `s` the sky.
+fn fieldPalette() -> Art.Palette {
+  let insides = [('o', bandInside), ('p', barInside), ('s', skyColour)];
+  Art.palette (('#', brass) :: insides)
+}
+
+-- ---- the rows (22-games-2d.md §12.2.3) ----
+
+fn heroRows() -> List String {
+  [
+    "......kkkk......",
+    "......kkkk......",
+    "....kkcccckk....",
+    "...klllccccck...",
+    "..kclllcccccck..",
+    "..kclllccceeck..",
+    ".kcccccccceecck.",
+    ".kcccccccccccck.",
+    ".kcccccccccccck.",
+    "..kcccccccccck..",
+    "..kccsssssscck..",
+    "...kcccccccck...",
+    "....kkcccckk....",
+    "....ff....ff....",
+    "...fff....fff...",
+    "................"
+  ]
+}
+
+fn runOneRows() -> List String {
+  [
+    "......kkkk......",
+    "......kkkk......",
+    "....kkcccckk....",
+    "...klllccccck...",
+    "..kclllcccccck..",
+    "..kclllccceeck..",
+    ".kcccccccceecck.",
+    ".kcccccccccccck.",
+    ".kcccccccccccck.",
+    "..kcccccccccck..",
+    "..kccsssssscck..",
+    "...kcccccccck...",
+    "....kkcccckk....",
+    "...ff......ff...",
+    "..fff.......fff.",
+    "................"
+  ]
+}
+
+fn runTwoRows() -> List String {
+  [
+    "......kkkk......",
+    "......kkkk......",
+    "....kkcccckk....",
+    "...klllccccck...",
+    "..kclllcccccck..",
+    "..kclllccceeck..",
+    ".kcccccccceecck.",
+    ".kcccccccccccck.",
+    ".kcccccccccccck.",
+    "..kcccccccccck..",
+    "..kccsssssscck..",
+    "...kcccccccck...",
+    "....kkcccckk....",
+    ".....ff..ff.....",
+    ".....ff..ff.....",
+    "................"
+  ]
+}
+
+fn jumpRows() -> List String {
+  [
+    "......kkkk......",
+    "......kkkk......",
+    "....kkcccckk....",
+    "...klllccccck...",
+    "..kclllcccccck..",
+    "..kclllccceeck..",
+    ".kcccccccceecck.",
+    ".kcccccccccccck.",
+    ".kcccccccccccck.",
+    "..kcccccccccck..",
+    "..kccsssssscck..",
+    "...kcccccccck...",
+    "....kkcccckk....",
+    ".....ff..ff.....",
+    "................",
+    "................"
+  ]
+}
+
+fn deadRows() -> List String {
+  [
+    "......kkkk......",
+    "......kkkk......",
+    "....kkcccckk....",
+    "...klllccccck...",
+    "..kclllcccccck..",
+    "..kclllccececk..",
+    ".kcccccccceccck.",
+    ".kcccccccececck.",
+    ".kcccccccccccck.",
+    "..kcccccccccck..",
+    "..kccsssssscck..",
+    "...kcccccccck...",
+    "....kkcccckk....",
+    "...ff......ff...",
+    "................",
+    "................"
+  ]
+}
+
+fn mossOneRows() -> List String {
+  [
+    ".......l........",
+    ".....l.l.l......",
+    ".....l.l.l......",
+    ".....kkkkkk.....",
+    "....kkggggkk....",
+    "...klllgggggk...",
+    "..kglllggggggk..",
+    "..kglllggggggk..",
+    "..keeggeeggggk..",
+    ".kgepggepgggggk.",
+    "..kggggggggggk..",
+    "..kggggggggggk..",
+    "..kggggggggggk..",
+    "...kggggggggk...",
+    "....kkggggkk....",
+    ".....kkkkkk....."
+  ]
+}
+
+fn mossTwoRows() -> List String {
+  [
+    "........l.......",
+    "....l..l..l.....",
+    ".....l.l.l......",
+    ".....kkkkkk.....",
+    "....kkggggkk....",
+    "...klllgggggk...",
+    "..kglllggggggk..",
+    "..kglllggggggk..",
+    "..keeggeeggggk..",
+    ".kgepggepgggggk.",
+    "..kggggggggggk..",
+    "..kggggggggggk..",
+    "..kggggggggggk..",
+    "...kggggggggk...",
+    "....kkggggkk....",
+    ".....kkkkkk....."
+  ]
+}
+
+fn beetleOneRows() -> List String {
+  [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....kkkkkk.....",
+    "...kkkkkkkkkk...",
+    "...klllsssssk...",
+    "..kslllssssssk..",
+    ".ekkkkkkkkkkkk..",
+    ".essssssssssssk.",
+    ".kssssssssssssk.",
+    ".kkkkkkkkkkkkkk.",
+    "..f...f...f..f..",
+    ".f...f...f..f...",
+    "................"
+  ]
+}
+
+fn beetleTwoRows() -> List String {
+  [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....kkkkkk.....",
+    "...kkkkkkkkkk...",
+    "...klllsssssk...",
+    "..kslllssssssk..",
+    ".ekkkkkkkkkkkk..",
+    ".essssssssssssk.",
+    ".kssssssssssssk.",
+    ".kkkkkkkkkkkkkk.",
+    "...f...f...f..f.",
+    "..f...f...f..f..",
+    "................"
+  ]
+}
+
+fn puffRows() -> List String {
+  [
+    "................",
+    ".......w.w......",
+    "....w.w.w.w.....",
+    "...w.w.....w....",
+    "..w.........w...",
+    "...w..yyyy...w..",
+    "..w..yy..yy...w.",
+    ".w...y....y..w..",
+    "..w..y....y...w.",
+    ".w...yy..yy..w..",
+    "..w...yyyy..w...",
+    "...w.........w..",
+    "....w.....w.w...",
+    ".....w.w.w.w....",
+    "......w.w.......",
+    "................"
+  ]
+}
+
+fn seedRows() -> List String {
+  ["...ww...", "..wyyo..", ".wyyyyo.", ".yyyyyo.", ".yyyyoo.", ".oyyooo.", "..oooo..", "...oo..."]
+}
+
+fn earthRows() -> List String {
+  [
+    "gggggggggggggggg",
+    "gdgggdggggdgggdg",
+    "ddgdddgdddgdddgd",
+    "bdbbbdbbbdbbbdbb",
+    "bbbbbbbbbbbbbbbb",
+    "bbbmbbbbbbbbmbbb",
+    "bbbbbbbsbbbbbbbb",
+    "bmbbbbbbbbbbbbmb",
+    "bbbbbbbbbbmbbbbb",
+    "bbbbsbbbbbbbbbbb",
+    "bbbbbbbbbbbbbsbb",
+    "bbmbbbbbmbbbbbbb",
+    "bbbbbbbbbbbbbbbb",
+    "bbbbbbsbbbbbmbbb",
+    "bmbbbbbbbbbbbbbb",
+    "bbbbbbbbbbbbbbbb"
+  ]
+}
+
+fn stoneRows() -> List String {
+  [
+    "kkkkkkkkkkkkkkkk",
+    "kaaaaaakaaaaaaak",
+    "kabbbbbkabbbbbbk",
+    "kabbbbbkabbbbbbk",
+    "kabbbbbkabbbbbbk",
+    "kabbbbbkabbbbbbk",
+    "kbbbbbbkbbbbbbbk",
+    "kkkkkkkkkkkkkkkk",
+    "kaaakaaaaaaakaak",
+    "kabbkabbbbbbkabk",
+    "kabbkabbbbbbkabk",
+    "kabbkabbbbbbkabk",
+    "kabbkabbbbbbkabk",
+    "kabbkabbbbbbkabk",
+    "kbbbkbbbbbbbkbbk",
+    "kkkkkkkkkkkkkkkk"
+  ]
+}
+
+fn thornsRows() -> List String {
+  [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..p.....p.....p.",
+    "..p.....p.....p.",
+    ".ktk...ktk...ktk",
+    ".ktk...ktk...ktk",
+    "kttk..kttk..kttk",
+    "ttttkkttttkktttt",
+    "tttttttttttttttt",
+    "kkkkkkkkkkkkkkkk"
+  ]
+}
+
+fn lanternRows() -> List String {
+  [
+    "......kkkk......",
+    ".....kssssk.....",
+    "....kkkkkkkk....",
+    "....kywwwwyk....",
+    "....kwwyywwk....",
+    "....kwyyyywk....",
+    "....kwwyywwk....",
+    "....kywwwwyk....",
+    "....kkkkkkkk....",
+    ".....kssssk.....",
+    "......kssk......",
+    "......kssk......",
+    "......kssk......",
+    ".....kssssk.....",
+    "....kssssssk....",
+    "...kkkkkkkkkk..."
+  ]
+}
+
+-- ---- the band, the bar and the sky: rows of a few characters ----
+
+-- `n` copies of a row.
+fn rowsOf(n : Int, row : String) -> List String {
+  if (n <= 0) {
+    Nil
+  } else {
+    row :: rowsOf (n - 1) row
+  }
+}
+
+-- The band (160 x 24): an edge of 2 pixels around its inside.
+fn bandRows() -> List String {
+  let edge = rowsOf 2 (S.replicate 160 "#");
+  let inside = rowsOf 20 ("##" ++ S.replicate 156 "o" ++ "##");
+  concat [edge, inside, edge]
+}
+
+-- The status bar (320 x 16): its rows 0 to 13 its inside, 14 and 15 brass.
+fn barRows() -> List String {
+  append (rowsOf 14 (S.replicate 320 "p")) (rowsOf 2 (S.replicate 320 "#"))
+}
+
+-- The sky (320 x 240), one colour.
+fn skyRows() -> List String { rowsOf 240 (S.replicate 320 "s") }
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+private fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The pictures after the glyphs, in the order of their numbers.
+fn gamePictures() -> List (Result String I.Picture) {
+  [
+    Art.art heroPalette heroRows,
+    Art.art heroPalette runOneRows,
+    Art.art heroPalette runTwoRows,
+    Art.art heroPalette jumpRows,
+    Art.art heroPalette deadRows,
+    Art.art mossPalette mossOneRows,
+    Art.art mossPalette mossTwoRows,
+    Art.art beetlePalette beetleOneRows,
+    Art.art beetlePalette beetleTwoRows,
+    Art.art puffPalette puffRows,
+    Art.art seedPalette seedRows,
+    Art.art earthPalette earthRows,
+    Art.art stonePalette stoneRows,
+    Art.art thornsPalette thornsRows,
+    Art.art lanternPalette lanternRows,
+    Art.art fieldPalette bandRows,
+    Art.art fieldPalette barRows,
+    Art.art fieldPalette skyRows
+  ]
+}
+
+-- The atlas of the game: `Game.Art.packAtlas 320` of the glyphs and the
+-- pictures above (320 x 334).
+fn platformerAtlas() -> Result String Sc.Atlas {
+  allOk gamePictures >>= \pics => Art.packAtlas 320 (append Font.glyphs pics)
+}
+
+tests {
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  fn pixelOf(r : Result String I.Picture, x : Int, y : Int) -> Maybe I.Rgba {
+    match r {
+      Ok pic => I.pixel pic x y;
+      Err _ => Nothing;
+    }
+  }
+
+  fn clear() -> Maybe I.Rgba { Just (I.rgba 0 0 0 0) }
+
+  fn colour(r : Int, g : Int, b : Int) -> Maybe I.Rgba { Just (I.rgba r g b 255) }
+
+  test "the pictures and their sizes, in the order of the numbers" do {
+    let sizes = map sizeOf gamePictures;
+    assertEqInt (length sizes) 18;
+    let figures = map (\_ => (16, 16)) (range 1 10);
+    let tiles = [(8, 8), (16, 16), (16, 16), (16, 16), (16, 16)];
+    let field = [(160, 24), (320, 16), (320, 240)];
+    assert (sizes == concat [figures, tiles, field]) "the sizes"
+  }
+
+  test "the atlas is 320 x 334, the sky last at (0, 94)" {
+    -- `packAtlas 320` (22 §12.2.3): 35 glyphs a shelf (9 pixels each), so
+    -- the third shelf (y = 18) has the glyphs 70 to 94 (94 at x = 216),
+    -- then the hero's five pictures from x = 225 to 309. The moss ball (16
+    -- wide) does not fit after them, so it starts the fourth shelf at
+    -- y = 18 + 16 + 1 = 35, with the pictures up to the lantern stone at
+    -- x = 145. The band starts the fifth at 35 + 16 + 1 = 52, the bar the
+    -- sixth at 52 + 24 + 1 = 77 and the sky the seventh at 77 + 16 + 1 = 94,
+    -- which ends at 334.
+    match platformerAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 113;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 320;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 334;
+        assert (rectOf a 94 == Sc.MkRect 216 18 8 8) "the last glyph";
+        assert (rectOf a 95 == Sc.MkRect 225 18 16 16) "the hero";
+        assert (rectOf a 96 == Sc.MkRect 242 18 16 16) "running 1";
+        assert (rectOf a 97 == Sc.MkRect 259 18 16 16) "running 2";
+        assert (rectOf a 98 == Sc.MkRect 276 18 16 16) "in the air";
+        assert (rectOf a 99 == Sc.MkRect 293 18 16 16) "dead";
+        assert (rectOf a 100 == Sc.MkRect 0 35 16 16) "the moss ball 1";
+        assert (rectOf a 101 == Sc.MkRect 17 35 16 16) "the moss ball 2";
+        assert (rectOf a 102 == Sc.MkRect 34 35 16 16) "the beetle 1";
+        assert (rectOf a 103 == Sc.MkRect 51 35 16 16) "the beetle 2";
+        assert (rectOf a 104 == Sc.MkRect 68 35 16 16) "the puff";
+        assert (rectOf a 105 == Sc.MkRect 85 35 8 8) "the seed";
+        assert (rectOf a 106 == Sc.MkRect 94 35 16 16) "the earth";
+        assert (rectOf a 107 == Sc.MkRect 111 35 16 16) "the stonework";
+        assert (rectOf a 108 == Sc.MkRect 128 35 16 16) "the thorns";
+        assert (rectOf a 109 == Sc.MkRect 145 35 16 16) "the lantern stone";
+        assert (rectOf a 110 == Sc.MkRect 0 52 160 24) "the band";
+        assert (rectOf a 111 == Sc.MkRect 0 77 320 16) "the bar";
+        assert (rectOf a 112 == Sc.MkRect 0 94 320 240) "the sky"
+      };
+    }
+  }
+
+  test "the colours of a few pixels" do {
+    let hero = Art.art heroPalette heroRows;
+    let band = Art.art fieldPalette bandRows;
+    let bar = Art.art fieldPalette barRows;
+    assert (pixelOf hero 0 0 == clear) "the hero's corner";
+    assert (pixelOf hero 6 0 == colour 54 34 28) "the hero's outline";
+    assert (pixelOf hero 11 5 == colour 24 20 28) "the hero's eye";
+    assert (pixelOf hero 4 13 == colour 90 60 44) "a foot";
+    assert (pixelOf (Art.art seedPalette seedRows) 3 0 == colour 255 250 220) "the seed's shine";
+    assert (pixelOf (Art.art earthPalette earthRows) 0 0 == colour 80 160 70) "the grass";
+    assert (pixelOf (Art.art thornsPalette thornsRows) 0 0 == clear) "above the thorns";
+    assert (pixelOf band 1 1 == colour 200 160 72) "the band's edge";
+    assert (pixelOf band 2 2 == colour 24 20 48) "the band's inside";
+    assert (pixelOf band 158 21 == colour 200 160 72) "the band's right edge";
+    assert (pixelOf bar 319 13 == colour 20 16 36) "the bar's inside";
+    assert (pixelOf bar 0 14 == colour 200 160 72) "the bar's edge";
+    assert (pixelOf (Art.art fieldPalette skyRows) 319 239 == colour 40 36 80) "the sky"
+  }
+
+  test "the hero's pictures share the body and differ in the feet" do {
+    -- Row 13 of standing is `....ff....ff....` and of running 1
+    -- `...ff......ff...`: column 3 is clear standing and a foot running;
+    -- the dead hero's row 5 has an eye at column 11 like the others and
+    -- one at column 9 where the others have clay.
+    let stand = Art.art heroPalette heroRows;
+    let run1 = Art.art heroPalette runOneRows;
+    let dead = Art.art heroPalette deadRows;
+    assert (pixelOf stand 3 13 == clear) "standing";
+    assert (pixelOf run1 3 13 == colour 90 60 44) "running";
+    assert (pixelOf run1 7 7 == pixelOf stand 7 7) "the same clay";
+    assert (pixelOf dead 9 5 == colour 24 20 28) "the dead eye";
+    assert (pixelOf stand 9 5 == colour 196 112 64) "clay"
+  }
+}

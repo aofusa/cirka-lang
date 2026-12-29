@@ -1,0 +1,6 @@
+# 43 frames. The end line is the replay case focus-twin's; the audio hash
+# (the cue 0 at the sample 2400 + 800 x 1) comes from a Python model, not
+# from a run. Estimated (not measured): 0.6 s in the debug run and 84 s under
+# valgrind.
+requires: vulkan
+timeout: 120
