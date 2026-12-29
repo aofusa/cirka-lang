@@ -992,6 +992,41 @@ fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
     assert!(d.contains("(con W"), "{all}");
 }
 
+/// A `case` of a lazily bound constructor whose strict field holds a
+/// variable that may be a thunk forces that variable (BUG-0340, the
+/// simplifier's known constructors): `g x = let w = W x in case w of …`
+/// (aCHC's ``w `seq` 3``), with `x` a lazy parameter. `main` passes `g`
+/// the same lazily bound thunk `t`, which may fail, twice, so that `t`
+/// stays a variable where `g` is inlined, as a parameter does where it is
+/// not. Building `W t` evaluates `t`, so `w` is no evaluated constructor:
+/// the `case` keeps its force, and `main` still evaluates `t`, with the
+/// default alternative and with the constructor's.
+#[test]
+fn case_of_a_lazy_constructor_keeps_the_force_of_its_strict_fields() {
+    for alt in ["(_ 3)", "((W y) 3)"] {
+        let src = format!(
+            "(data Box () (B Int#) (E))
+             (data W () (W (! Box)))
+             (extern arg () Int#)
+             (def g (-> Box Int#)
+               (lam ((x Box))
+                 (let ((w W (con W () x)))
+                   (case w (s W) Int# {alt}))))
+             (def main Int#
+               (let ((t Box (case (extern arg) (k Int#) Box
+                              (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+                 (prim add (g t) (g t))))"
+        );
+        let mut p = parse_program(FileId(0), &src).unwrap();
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        opt::optimize(&mut p).unwrap();
+        let all = print_program(&p);
+        assert!(lint::lint_program(&p).is_empty(), "{all}");
+        let m = print::print_expr(&p.bind("main").unwrap().expr);
+        assert!(m.contains("panic"), "{alt}:\n{all}");
+    }
+}
+
 /// A loop over a worker returning an unboxed tuple (CPR), as the inlined
 /// wrappers leave it (BUG-0339's a56: `owned_loop`): `loop` takes the
 /// result of `step` apart, rebuilds the box `P v k` strictly, and uses it
