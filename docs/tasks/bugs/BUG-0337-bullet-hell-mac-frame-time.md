@@ -173,7 +173,7 @@ a43 (実行 52526374591) の `bench-compare` (CI の lavapipe の機械、`600`�
 
 - [x] 上の 1〜3 を測り、結果をこの票に書く
 - [x] 直し方と上限をレビューで決める (上の「直し方」)
-- [x] 直す (ADR-417): 試験 `tests/cirkalang/run/v010/vulkan_sprite_writes` の (1) 描画を提出して待つ前の `setSprites` が `Invalid "the buffer is in use by a submission in flight"` になり、待った後は通って 2 回目の描画が新しい内容になる、(2) 容量 100 のバッチに 100 枚の `setSprites` を 3 回呼んでも `stagingCount` が増えない (先に赤を見る)。変更は `lib/cirkalang/vulkan/Vulkan.cirka` だけ: `spriteBatch` が頂点を host-visible・coherent のメモリに置いてマップしたままにし (指し先はバッチの `VertexBuffer` の 3 つ目の欄)、`setSprites` は `hostAccess (memFlight m) True` の中で末尾の自己呼び出しの繰り返し (`pokeSprites`) で 4 頂点ずつ `pokeElemOff` で直接書く (複写・`submit`・待ち・ステージングなし)。`spriteQuad`・`spriteVertices`・`fillSprites` は消した
+- [ ] 直す (ADR-417): 試験 `tests/cirkalang/run/v010/vulkan_sprite_writes` の (1) 描画を提出して待つ前の `setSprites` が `Invalid "the buffer is in use by a submission in flight"` になり、待った後は通って 2 回目の描画が新しい内容になる、(2) 容量 100 のバッチに 100 枚の `setSprites` を 3 回呼んでも `stagingCount` が増えない (先に赤を見る)。変更は `lib/cirkalang/vulkan/Vulkan.cirka` だけ: `spriteBatch` が頂点を host-visible・coherent のメモリに置いてマップしたままにし (指し先はバッチの `VertexBuffer` の 3 つ目の欄)、`setSprites` は `hostAccess (memFlight m) True` の中で末尾の自己呼び出しの繰り返し (`pokeSprites`) で 4 頂点ずつ `pokeElemOff` で直接書く (複写・`submit`・待ち・ステージングなし)。`spriteQuad`・`spriteVertices`・`fillSprites` は消した。印は、9 組の CI・IR の門・全体の実行が通ったら付ける
 - [ ] 回帰の確かめ: Mac の `bullet_hell_bench` を `600` で 3 回以上、`3000` で 1 回動かし、どの回も `total` の p99 が 8000 以下
 
 ## メモ
