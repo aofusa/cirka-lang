@@ -603,5 +603,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0335](bugs/BUG-0335-headless-cues-scanned-every-frame.md) | 画面なしの窓 (`Gui.Headless`) が、フレームごとに台本の残りの事象をすべてたどる | done | minor | FEAT-0335 |
 | [BUG-0336](bugs/BUG-0336-table-pipes-cut-columns.md) | 表のセルの中の縦線が、GitHub で表の列を切る | done | minor | FEAT-0342, FEAT-0308 |
 | [BUG-0337](bugs/BUG-0337-bullet-hell-mac-frame-time.md) | 弾幕の一番重い場面で、Mac の実機のフレームの時間の p99 が回によって 8 ミリ秒を超える (`setSprites`) | todo | major | FEAT-0342 |
+| [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | in-progress | major | FEAT-1036 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
