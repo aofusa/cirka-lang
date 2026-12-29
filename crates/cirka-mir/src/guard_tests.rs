@@ -207,3 +207,122 @@ fn guard_costs_one_unit_per_checked_operand() {
         "work {with} with the guard, {without} without"
     );
 }
+
+/// Lowers `p`, inserts the reference counts and runs it: its exit code
+/// (the `Int#` of `main`), with nothing leaked.
+fn run_exit(p: &cirka_core::Program) -> i32 {
+    let mut m = lower::lower_program(p).unwrap_or_else(|errs| {
+        let msgs: Vec<_> = errs.iter().map(|e| e.message.clone()).collect();
+        panic!("the lowering failed: {msgs:?}")
+    });
+    crate::perceus::run(&mut m);
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!(r.leaked, 0, "{}", print_module(&m));
+    r.exit_code
+}
+
+/// `f` has a type binder between its value parameters (`λx. Λb. λy.`,
+/// what CirkaLang makes of a type parameter of multiplicity 0 after a
+/// value parameter) and passes `x` on to `g`.
+const TYPE_BINDER_BETWEEN: &str = "(data Box () (B Int#))
+     (def g (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+     (def f (-> Box (forall (b) (-> b Int#)))
+       (lam ((x Box)) (tlam (b) (lam ((y b)) (g x)))))";
+
+/// The analyses count the parameters of a function with a type binder
+/// between its value parameters as the MIR does (two here, not one), so
+/// the MIR keeps its facts and checks them: `f a @T b` is one saturated
+/// call, which passes `x` evaluated, and `f` passes it on to `g` as such.
+/// Counted as one, the facts of `f` (length 1) were dropped by the MIR,
+/// which passed `x` to `g` as it is, while `g`'s fact took it evaluated
+/// (an internal error of the guard on a program that worked).
+#[test]
+fn a_type_binder_between_parameters_counts_as_in_the_mir() {
+    let p = core(&format!(
+        "{TYPE_BINDER_BETWEEN}
+         (def main Int# ((@ (f (con B () 4)) Box) (con B () 5)))"
+    ));
+    let ev = cirka_core::ww::whnf_params(&p);
+    assert_eq!(ev["f"], vec![true, true], "{ev:?}");
+    assert_eq!(ev["g"], vec![true], "{ev:?}");
+    let (joint, _) = cirka_core::ww::whnf_params_and_results(&p);
+    assert_eq!(joint["f"], vec![true, true], "{joint:?}");
+    assert_eq!(run_exit(&p), 4);
+}
+
+/// `f` applied to `x` only is a partial application for the MIR (a
+/// closure, `pap`) and so for the analyses: no parameter fact of `f` (nor
+/// of `g`, passed `f`'s `x`), and the guard does not stop.
+#[test]
+fn a_type_binder_between_parameters_leaves_a_partial_application() {
+    let p = core(&format!(
+        "{TYPE_BINDER_BETWEEN}
+         (def main Int#
+           (let ((h (forall (b) (-> b Int#)) (f (con B () 4))))
+             ((@ h Box) (con B () 5))))"
+    ));
+    let ev = cirka_core::ww::whnf_params(&p);
+    assert_eq!(ev["f"], vec![false, false], "{ev:?}");
+    assert_eq!(ev["g"], vec![false], "{ev:?}");
+    let (joint, _) = cirka_core::ww::whnf_params_and_results(&p);
+    assert_eq!(joint["f"], vec![false, false], "{joint:?}");
+    assert_eq!(joint["g"], vec![false], "{joint:?}");
+    assert_eq!(run_exit(&p), 4);
+}
+
+/// The one internal error of lowering `p` with the wrong parameter fact
+/// `fact` of `f`, which C or the runtime calls.
+fn entry_error(p: &cirka_core::Program, f: &str, fact: &[bool]) -> String {
+    let errs = guard_errors(p, facts(&[(f, fact)]), HashMap::new());
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    errs.into_iter().next().unwrap()
+}
+
+/// A callback handler, an exported function and the uncaught-exception
+/// hook are called from C or the runtime, never by a Core call or a
+/// `pap`, so no check at a call sees their facts: the lowering checks
+/// them once where it computes the facts, and a parameter fact of one of
+/// them stops it, naming the function and the parameter.
+#[test]
+fn guard_stops_parameter_facts_of_functions_called_from_c() {
+    let p = core(
+        "(data Env () (Env Int#))
+         (extern env_fn (Env) Int# (c (i64) i64) :callback env_h)
+         (def env_h (-> Env Int# Int#)
+           (lam ((e Env) (n Int#)) (case e (s Env) Int# ((Env v) (prim add v n)))))
+         (def main Int# 0)",
+    );
+    let err = entry_error(&p, "env_h", &[true, false]);
+    assert!(
+        err.contains("parameter 0 (`e`) of `env_h`") && err.contains("C or the runtime"),
+        "{err}"
+    );
+    let mut p = core(
+        "(data Box () (B Int#))
+         (def ex (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def main Int# 0)",
+    );
+    p.exports.push(cirka_core::Export {
+        symbol: "ex_c".into(),
+        handler: "ex".into(),
+        c_sig: cirka_core::CSig::scalars(&[cirka_core::CTy::I64], cirka_core::CTy::I64),
+    });
+    assert_eq!(cirka_core::ww::whnf_params(&p)["ex"], vec![false]);
+    let err = entry_error(&p, "ex", &[true]);
+    assert!(
+        err.contains("parameter 0 (`a`) of `ex`") && err.contains("C or the runtime"),
+        "{err}"
+    );
+    let mut p = core(
+        "(data Int () (I# Int#))
+         (def hook (-> Any Int#)
+           (lam ((e Any)) (case (cast e Int) (s Int) Int# ((I# v) v))))
+         (def main Int# 0)",
+    );
+    p.uncaught_hook = Some("hook".into());
+    let err = entry_error(&p, "hook", &[true]);
+    assert!(
+        err.contains("parameter 0 (`e`) of `hook`") && err.contains("C or the runtime"),
+        "{err}"
+    );
+}
