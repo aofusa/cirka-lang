@@ -846,6 +846,7 @@ fn strictify_does_not_move_evaluation_before_a_catch() {
 /// CAF that fails, which building the constructor evaluates, so float-in
 /// keeps its `let!`. A global bound to a constructor of literals (a static
 /// object, BUG-0048) is a value, and the binding still becomes lazy.
+/// `main` names `f` so that float-in works on it (BUG-0339).
 #[test]
 fn float_in_keeps_strict_constructors_of_unevaluated_globals() {
     let src = |field: &str| {
@@ -857,7 +858,7 @@ fn float_in_keeps_strict_constructors_of_unevaluated_globals() {
                (case (extern arg) (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1))))
              (def good Box (con B () 5))
              (def f Int# (let! (w W (con W () {field})) 3))
-             (def main Int# 0)"
+             (def main Int# f)"
         )
     };
     let floated = |field: &str| {
@@ -998,6 +999,20 @@ fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
 /// array `u` it was passed. `main` passes `loop` an evaluated array, and
 /// `loop` passes `step` and itself the arrays they get.
 fn cpr_loop(ret: &str) -> String {
+    cpr_loop_with(ret, CPR_MAIN)
+}
+
+/// The `main` of [`cpr_loop`]: it passes `loop` an evaluated array.
+const CPR_MAIN: &str = "(def main Int#
+       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
+
+/// The return of `step` in [`cpr_loop`] that gives back the array it was
+/// passed, evaluated when that is.
+const CPR_RET: &str = "(con UTup2 (Bytes Int#) u 0)";
+
+/// [`cpr_loop`] with `rest` (more top-level forms, `main` among them or
+/// not) in place of its `main`.
+fn cpr_loop_with(ret: &str, rest: &str) -> String {
     let src = "(data UTup2 (t0 t1) (UTup2 t0 t1))
      (data P () (P (! Bytes) Int#))
      (extern arg () Int#)
@@ -1014,14 +1029,37 @@ fn cpr_loop(ret: &str) -> String {
                (case (prim eq k 0) (d Int#) Int#
                  (0 (loop v (prim sub n 1)))
                  (_ (case b (s P) Int# ((P w j) (prim bytes_len w))))))))))
-     (def main Int#
-       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
-    src.replace("RET", ret)
+     ";
+    format!("{}{rest}", src.replace("RET", ret))
 }
+
+/// An entry of [`cpr_loop_with`] that returns a closure passing `loop` its
+/// parameter `w`, which may be a thunk (BUG-0339: `Main.sink$w`, the
+/// closure of the Borrow monad). The closure stays under a `let`, so `w`
+/// is no parameter of `entry`.
+const CLOSURE_ENTRY: &str = "(def entry (-> Int# (-> Bytes Int#))
+       (lam ((n Int#))
+         (let ((g (-> Bytes Int#) (lam ((w Bytes)) (loop w n)))) g)))
+     ";
+
+/// A `main` for [`cpr_loop_with`] that calls [`CLOSURE_ENTRY`]'s closure
+/// with a lazily bound thunk that may fail: `loop`'s array may be that
+/// thunk.
+const CLOSURE_MAIN: &str = "(def main Int#
+       (let ((t Bytes (case (extern arg) (e Int#) Bytes
+                        (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+         (let! (g (-> Bytes Int#) (entry (extern arg)))
+           (g t))))";
 
 /// `loop` after float-in.
 fn floated_cpr_loop(ret: &str) -> String {
-    let mut p = parse_program(FileId(0), &cpr_loop(ret)).unwrap();
+    floated_loop(&cpr_loop(ret))
+}
+
+/// `loop` of the program `src` after float-in, with Core Lint before and
+/// after.
+fn floated_loop(src: &str) -> String {
+    let mut p = parse_program(FileId(0), src).unwrap();
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     let mut next = p.max_id() + 1;
     strict::float_in(&mut p, &mut next);
@@ -1057,6 +1095,99 @@ fn float_in_keeps_constructors_of_lazy_cpr_fields() {
     assert!(m.contains("(let! (b P"), "{m}");
 }
 
+/// [`cpr_loop`] with an entry that `main` does not reach, passing `loop`
+/// the parameter of a closure (BUG-0339: `borrow_loop`, whose dead
+/// entries `Main.sink$w` → … → `Main.sink$io$w` pass the Borrow monad's
+/// array to the loop). No run calls `entry`, so its call does not count:
+/// `loop`'s array is still evaluated, and float-in sinks `P v k` as in
+/// [`float_in_sinks_constructors_of_evaluated_cpr_fields`].
+#[test]
+fn float_in_sinks_constructors_past_calls_main_does_not_reach() {
+    let m = floated_loop(&cpr_loop_with(
+        CPR_RET,
+        &format!("{CLOSURE_ENTRY}{CPR_MAIN}"),
+    ));
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{m}");
+    assert!(!m.contains("(let! (b"), "{m}");
+}
+
+/// The same entry, reached: `main` calls its closure with a lazily bound
+/// thunk that may fail ([`CLOSURE_MAIN`]), so `loop`'s array may be that
+/// thunk, which building `P v k` evaluates: its `let!` stays.
+#[test]
+fn float_in_keeps_constructors_of_closure_parameters_main_reaches() {
+    let m = floated_loop(&cpr_loop_with(
+        CPR_RET,
+        &format!("{CLOSURE_ENTRY}{CLOSURE_MAIN}"),
+    ));
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
+/// A callback handler is a root as `main` is (BUG-0339): C calls it, and
+/// what it reaches runs. `hentry`, which `main` does not reach but the
+/// handler `env_h` does, passes `loop` a lazily bound thunk that may fail,
+/// so `loop`'s array may be one and the `let!` of `P v k` stays.
+#[test]
+fn float_in_counts_the_calls_callback_handlers_reach() {
+    let m = floated_loop(&cpr_loop_with(CPR_RET, CALLBACK_ENTRY));
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
+/// The forms of [`float_in_counts_the_calls_callback_handlers_reach`]:
+/// [`CPR_MAIN`], and a callback handler that calls `hentry`.
+const CALLBACK_ENTRY: &str = "(data Env () (Env Int#))
+     (extern env_fn (Env) Int# (c (i64) i64) :callback env_h)
+     (def env_h (-> Env Int# Int#) (lam ((e Env) (i Int#)) (hentry i)))
+     (def hentry (-> Int# Int#)
+       (lam ((m Int#))
+         (let ((t Bytes (case m (c2 Int#) Bytes
+                          (0 (panic \"bad\" Bytes)) (_ (prim bytes_new 3)))))
+           (loop t m))))
+     (def main Int#
+       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
+
+/// A function nothing calls, whose `let!` of `P x n` float-in would make
+/// lazy and sink if it took `x` for evaluated (vacuously: no call passes
+/// it anything).
+const DEAD_FN: &str = "(def dead (-> Bytes Int# Int#)
+       (lam ((x Bytes) (q Int#))
+         (let! (cb P (con P () x q))
+           (case (prim eq q 0) (dq Int#) Int#
+             (0 q)
+             (_ (case cb (sb P) Int# ((P y z) (prim bytes_len y))))))))
+     ";
+
+/// Float-in leaves the bindings that `main` does not reach as they are
+/// (BUG-0339): their facts are vacuous, not proven, and a body rewritten
+/// with them would keep a changed meaning for a later pass. `dead`'s
+/// `x` would count as evaluated, and its `let!` become lazy; it stays.
+/// Float-in still works on `loop` in the same program.
+#[test]
+fn float_in_leaves_bindings_main_does_not_reach() {
+    let src = cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{DEAD_FN}{CPR_MAIN}"));
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let before = print::print_expr(&p.bind("dead").unwrap().expr);
+    let entry = print::print_expr(&p.bind("entry").unwrap().expr);
+    let mut next = p.max_id() + 1;
+    assert!(strict::float_in(&mut p, &mut next) > 0);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert_eq!(
+        print::print_expr(&p.bind("dead").unwrap().expr),
+        before,
+        "{all}"
+    );
+    assert_eq!(
+        print::print_expr(&p.bind("entry").unwrap().expr),
+        entry,
+        "{all}"
+    );
+    let m = print::print_expr(&p.bind("loop").unwrap().expr);
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{all}");
+}
+
+/// `main` names `f` so that float-in works on it (BUG-0339).
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
@@ -1066,7 +1197,7 @@ fn float_in_moves_lets_into_their_only_alternative() {
              (let ((b Int (con I# () x)))
                (let! (c Int# (prim eq x 0))
                  (case c (k Int#) Int (0 b) (_ (con I# () 1)))))))
-         (def main Int# 0)"
+         (def main Int# (case f (r Int) Int# ((I# v) v)))"
     );
     let mut p = parse_program(FileId(0), &src).unwrap();
     let mut next = p.max_id() + 1;
@@ -2251,6 +2382,7 @@ fn opt_floats_strict_case_into_a_later_scrutinizing_let() {
 fn float_in_passes_lazy_lets_and_copies_forced_bindings() {
     // `b` moves past the lazy `y` into its only alternative; `s` is used by
     // both alternatives and scrutinized by one, so each gets a copy.
+    // `main` names `f` so that float-in works on it (BUG-0339).
     let src = format!(
         "{PRELUDE}(extern arg () Int#)
          (def f Int
@@ -2262,7 +2394,7 @@ fn float_in_passes_lazy_lets_and_copies_forced_bindings() {
                      (case c (k Int#) Int
                        (0 (case s (s3 Int) Int ((I# z) (con I# () (prim add z 1)))))
                        (_ (case b (s4 Int) Int ((I# q) (case y (s5 Int) Int ((I# r) s))))))))))))
-         (def main Int# 0)"
+         (def main Int# (case f (t Int) Int# ((I# v) v)))"
     );
     let mut p = parse_program(FileId(0), &src).unwrap();
     let mut next = p.max_id() + 1;
@@ -3015,6 +3147,48 @@ fn joint_analysis_warm_start_gives_the_cold_facts() {
     ] {
         joint_warm_and_cold(cpr_loop(ret));
     }
+}
+
+/// The joint analysis counts only the calls in the bindings that `main`
+/// and the callback handlers reach (BUG-0339): with [`CLOSURE_ENTRY`]
+/// unreached, `loop`'s array is evaluated, while Core → MIR's
+/// `ww::whnf_params`, which counts every call, does not take it for one.
+/// With the entry reached ([`CLOSURE_MAIN`]), or a handler passing a
+/// thunk ([`CALLBACK_ENTRY`]), neither does. The warm and the cold joint
+/// analyses agree on all of them.
+#[test]
+fn joint_analysis_counts_the_calls_the_roots_reach() {
+    let dead = cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{CPR_MAIN}"));
+    let p = parse_program(FileId(0), &dead).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![true, true]);
+    for src in [
+        cpr_loop_with(CPR_RET, &format!("{CLOSURE_ENTRY}{CLOSURE_MAIN}")),
+        cpr_loop_with(CPR_RET, CALLBACK_ENTRY),
+    ] {
+        let p = parse_program(FileId(0), &src).unwrap();
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+        let (params, results) = crate::ww::whnf_params_and_results(&p);
+        assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+        assert_eq!(results["step"], vec![false, true]);
+        joint_warm_and_cold(src);
+    }
+    joint_warm_and_cold(dead);
+}
+
+/// A program without `main` keeps every binding (`opt::dce_globals`
+/// removes none), and the joint analysis counts every call, as before
+/// BUG-0339: [`CLOSURE_ENTRY`]'s call lowers `loop`'s array.
+#[test]
+fn joint_analysis_without_main_counts_every_call() {
+    let p = parse_program(FileId(0), &cpr_loop_with(CPR_RET, CLOSURE_ENTRY)).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert!(!params["loop"][0], "{params:?}");
 }
 
 /// The rounds of the joint analysis on [`cpr_chain`] (BUG-0339). With
