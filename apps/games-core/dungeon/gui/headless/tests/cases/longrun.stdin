@@ -1,0 +1,12 @@
+# A long run (22-games-2d.md §8 item 5, §12.1.3): in the scenario arena
+# without monsters, up once (frames 1-2) to the wall's side, then 2499 times
+# up (into the wall: `You bump into the rock.`, which takes no turn, so the
+# hero never starves) and 2 frames of waiting (frames 3-9998), then tab
+# (frames 9999-10000; the pack is empty, so the slot stays). The log keeps
+# turning over and every frame draws the scene. The close at 10001: 10002
+# frames.
+scenario arena
+calm
+tap up
+repeat 2499 tap up; wait 2
+tap tab

@@ -1,0 +1,9 @@
+# 5 frames. The script has 20 frames of waiting and more after them, so the
+# limit is what stops it: the start of seed 1 with 5 floors. Measured: 0.4 s
+# in the debug run (CI run 52416313500, the `[apps-time]` line). memcheck is
+# skipped: the valgrind cases of the roguelike are the six that 22-games-2d.md
+# §12.1.3 names, and `withEnvironment` and the limit run under valgrind in the
+# framelimit cases of the other three games.
+requires: vulkan
+timeout: 120
+memcheck: skip

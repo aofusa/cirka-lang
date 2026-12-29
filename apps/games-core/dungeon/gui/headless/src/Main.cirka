@@ -1,0 +1,162 @@
+module Main;
+
+-- The roguelike on the headless backend (22-games-2d.md §12.1.3,
+-- FEAT-0341): the script on standard input (`Headless.Script`) plays the
+-- game in a 480 x 270 window (the scale 1, the corner at (0, 0)), with the
+-- validation layer on, paced `PerFrame` by `Game.Run.runWith` (a game of
+-- turns: the state changes only at a press or a key repeat). It prints a
+-- line for each note of a frame (a command, a message of the core, the
+-- slot chosen, a new game), headed by the number of its frame (from 0),
+-- then the last state, the pack and a summary (`Headless.Report`). With
+-- the argument `pixels`, it compares the GPU's pictures of small scenes
+-- with the CPU's reference instead (`Headless.Pixels`). With `reference
+-- PATH [OPTIONS]` it writes the CPU's reference picture of the start as a
+-- PNG, without the GPU (`Headless.Reference`). The environment variables
+-- CIRKA_GAME_FRAMES and CIRKA_GAME_PNG apply to the script's run as
+-- `Game.Run.withEnvironment` says (a bad CIRKA_GAME_FRAMES ends with exit
+-- code 2).
+import DungeonGui.Art (bannerPicture, dungeonAtlas);
+import DungeonGui.Play (
+  Did,
+  Note,
+  Play,
+  Restarted,
+  Said,
+  Slot,
+  dungeon,
+  playGame,
+  playNotes,
+  startSeed
+);
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Gui as G;
+import Gui.Headless as H;
+import Headless.Pixels as Pixels;
+import Headless.Reference as Reference;
+import Headless.Report (endLines, summaryLine);
+import Headless.Script;
+import Std.Env (args);
+import Std.IO (getLine);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- What the rounds showed: the frames, the lines (the latest first), and
+-- whether the last frame showed the banner.
+data Tally { MkTally Int (List String) Bool; }
+
+fn noteText(x0 : Note) -> String {
+  match x0 {
+    Did name => name;
+    Said m => "say " ++ m;
+    Slot k => "slot " ++ showInt k;
+    Restarted s => "new game, seed " ++ showInt s;
+  }
+}
+
+fn note(t : Tally, rd : R.Round Play) -> Tally {
+  match rd {
+    R.MkRound _ Nothing => t;
+    R.MkRound _ (Just fr) => match t {
+      MkTally n ls _ => {
+        let lead = "frame " ++ showInt n ++ ": ";
+        let ns = playNotes (R.framedState fr);
+        let said = foldl (\acc, x => (lead ++ noteText x) :: acc) ls ns;
+        MkTally (n + 1) said (hasBanner (R.framedScene fr))
+      };
+    };
+  }
+}
+
+fn hasBanner(sc : Sc.Scene) -> Bool {
+  foldl (\b, d => b || pictureOf d == bannerPicture) False (Sc.sceneDraws sc)
+}
+
+fn pictureOf(d : Sc.Draw) -> Int {
+  match d {
+    Sc.MkDraw n _ _ _ _ _ => n;
+  }
+}
+
+-- The lines, the last state and the summary; the exit code.
+fn report(r : Result G.GuiError (Play, Tally)) -> IO Int {
+  match r {
+    Err e => do {
+      putStrLn (R.errorText e);
+      pure 1
+    };
+    Ok (p, MkTally frames ls banner) => do {
+      mapM_ putStrLn (reverse ls);
+      mapM_ putStrLn (endLines (playGame p));
+      putStrLn (summaryLine frames banner);
+      pure 0
+    };
+  }
+}
+
+fn playScript(erased env : Cap Environment, sc : Script) -> IO Int do {
+  let b = H.backend (scriptCues sc) H.settings;
+  let wo = G.windowOptions "Dungeon" 480 270;
+  let o = Vk.options "dungeon-headless";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  e <- R.withEnvironment env su;
+  match e {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok su2 => opened su2 sc;
+  }
+}
+
+-- The script played in the window of the setup: the exit code.
+fn opened(su : R.Setup, sc : Script) -> IO Int {
+  let st = scriptStart sc;
+  match dungeonAtlas {
+    Err m => do {
+      putStrLn m;
+      pure 1
+    };
+    Ok a => R.runWith su a (dungeon st) (startSeed st) (MkTally 0 Nil False) note >>= report;
+  }
+}
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+fn scripted(erased env : Cap Environment) -> IO Int do {
+  ls <- readLines Nil;
+  match readScript ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok sc => playScript env sc;
+  }
+}
+
+fn chosen(erased env : Cap Environment, xs : List String) -> IO Int {
+  match xs {
+    Nil => scripted env;
+    x :: rest => if (x == "reference") {
+      Reference.reference rest
+    } else if (x == "pixels" && length rest == 0) {
+      Pixels.comparePixels
+    } else {
+      scripted env
+    };
+  }
+}
+
+fn main(env : Cap Environment) -> IO () do {
+  xs <- args;
+  code <- chosen env xs;
+  if (code == 0) { pure () } else { exitWith code }
+}

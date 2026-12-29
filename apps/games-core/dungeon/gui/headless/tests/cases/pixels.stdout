@@ -1,0 +1,76 @@
+tiles, 44x20: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 240
+the wall's mortar (2, 5): 56 52 64 255
+the wall's stone (2, 2): 112 108 124 255
+the remembered stone (2, 10): 70 68 86 255
+the remembered mortar (2, 13): 35 33 44 255
+the remembered floor (10, 10): 28 25 33 255
+the remembered floor's dot (11, 11): 48 44 57 255
+the corridor's dot (20, 3): 90 78 60 255
+the stairs' light step (26, 2): 176 168 148 255
+the stairs' dark step (26, 3): 96 90 80 255
+the remembered light step (26, 10): 110 105 102 255
+the heart's core (37, 5): 255 248 200 255
+the remembered core (37, 13): 160 156 138 255
+the heart's frame (37, 2): 120 88 40 255
+left bar (0, 10): 0 0 0 255
+bottom bar (30, 19): 0 0 0 255
+reference hash 1743865253
+figures, 116x12: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 496
+the hero's clear corner (2, 2): 0 0 0 255
+the hero's face (4, 4): 232 196 160 255
+the hero's cloak (2, 6): 72 120 200 255
+the candle's flame (9, 3): 255 224 96 255
+the slug (10, 6): 96 168 72 255
+the slug's horn (10, 4): 40 88 32 255
+the rat (18, 4): 150 146 140 255
+the rat's tail (25, 7): 208 140 140 255
+the moth's wing (26, 3): 148 112 196 255
+the moth's body (28, 2): 72 56 96 255
+the crab's claw (34, 3): 228 220 196 255
+the crab's leg (35, 7): 150 140 120 255
+the wraith (45, 2): 176 220 236 255
+the wraith's lamp (45, 6): 255 240 160 255
+the wraith's eye, clear (45, 4): 0 0 0 255
+the wraith's tail (43, 9): 176 220 236 255
+the bread's crust (52, 4): 176 112 48 255
+the bread's light (52, 5): 224 176 104 255
+the tonic (60, 6): 208 48 64 255
+the tonic's cork (61, 2): 140 100 60 255
+the tonic's bottle (61, 4): 170 200 220 255
+the dagger's blade (72, 2): 236 236 228 255
+the dagger's hilt (66, 9): 120 84 48 255
+the hammer's head (74, 2): 180 150 70 255
+the hammer's handle (77, 6): 120 84 48 255
+the hammer's clear notch (76, 5): 0 0 0 255
+the coat (82, 4): 120 72 120 255
+the coat's seam (86, 4): 180 130 180 255
+the plate (91, 3): 176 184 196 255
+the plate's rivet (91, 4): 96 100 112 255
+the chart's paper (98, 3): 232 216 168 255
+the chart's line (99, 4): 96 72 48 255
+the bell (107, 5): 212 180 80 255
+the bell's clapper (109, 8): 120 96 40 255
+right bar (115, 6): 0 0 0 255
+reference hash 2658490712
+banner, 124x52: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 688
+the banner's top edge (12, 6): 200 160 72 255
+the banner's inside (12, 12): 24 20 48 255
+the banner's bottom edge (52, 45): 200 160 72 255
+below the banner (52, 46): 0 0 0 255
+above the banner (52, 5): 0 0 0 255
+the right end, inside (121, 20): 24 20 48 255
+the f, white ink (57, 32): 255 255 255 255
+the f's clear corner, the banner (54, 32): 24 20 48 255
+the R's top at the edge (2, 32): 255 255 255 255
+left bar, past the R (1, 32): 0 0 0 255
+left bar (0, 20): 0 0 0 255
+right bar (123, 30): 0 0 0 255
+top bar (60, 0): 0 0 0 255
+bottom bar (60, 51): 0 0 0 255
+reference hash 1607960464

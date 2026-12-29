@@ -611,7 +611,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
 
 - valgrind の時間の大半は、窓と GPU の起動である。5 フレームだけの `framelimit` が、debug で 0.5 秒、valgrind で 108.9 秒かかった (CI の実行 52285589031 の `[apps-time]` の行。BUG-0333 の見積もりの 35 秒より大きい)。チェスの画面なしのケースは、CI の実行 52318771023 の `[apps-time]` の行で、debug が 0.7〜1.0 秒、valgrind が 104〜125 秒 (`longrun-short` は 1.2 秒と 138.1 秒) だった。`reference*` は GPU を使わないので valgrind でも 15〜18 秒、`badfen` などの誤りのケースは 3〜4 秒である。ケースごとの値は各 `.opts` のコメントに書いてある。
-- **`apps` の時間と分割** (FEAT-0339): この 2 つの GUI の app (`gui`・`gui/headless`・`gui/sdl`) の検査は、`apps` のテストの valgrind の時間 3988 秒のうち 2097 秒 (52.6 %。チェス 1447 秒、ソリティア 650 秒) を占め、1 つの関数で 1438.79 秒かかって、取り決めた 1300 秒を超えた。ゲームが増えるたびに伸びるので、`tests/apps.rs` を `apps_gui` (パスが `apps/games-core/<ゲーム>/gui` かその下のプロジェクト) とそれ以外の `apps` に分け、CI のシャード `apps-gui` と `apps` で動かす (10-testing.md §6)。残りは 1891 秒 (47.4 %) で、ほぼ半分ずつになる。その後 GUI の関数が実行 52372117204 で 1108 秒 / 限度 1300 秒に達したので、`apps_gui` を `apps_gui_1` と `apps_gui_2` に分け (シャード `apps-gui-1` と `apps-gui-2`)、どちらが取るかをゲームの名前から `tests/apps.rs` の表 `GUI_SHARDS` だけで決める (FEAT-0341 の U4-s。今は `chess` が 1、`dungeon`・`shooter`・`solitaire` が 2)。
+- **`apps` の時間と分割** (FEAT-0339): この 2 つの GUI の app (`gui`・`gui/headless`・`gui/sdl`) の検査は、`apps` のテストの valgrind の時間 3988 秒のうち 2097 秒 (52.6 %。チェス 1447 秒、ソリティア 650 秒) を占め、1 つの関数で 1438.79 秒かかって、取り決めた 1300 秒を超えた。ゲームが増えるたびに伸びるので、`tests/apps.rs` を `apps_gui` (パスが `apps/games-core/<ゲーム>/gui` かその下のプロジェクト) とそれ以外の `apps` に分け、CI のシャード `apps-gui` と `apps` で動かす (10-testing.md §6)。残りは 1891 秒 (47.4 %) で、ほぼ半分ずつになる。その後 GUI の関数が実行 52372117204 で 1108 秒 / 限度 1300 秒に達したので、`apps_gui` を `apps_gui_1` と `apps_gui_2` に分け (シャード `apps-gui-1` と `apps-gui-2`)、どちらが取るかをゲームの名前から `tests/apps.rs` の表 `GUI_SHARDS` だけで決める (FEAT-0341 の U4-s。今は `chess`・`dungeon` が 1、`shooter`・`solitaire` が 2)。
 - `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 #### 12.1.2 チェスの GUI (FEAT-0339、ADR-410)
@@ -1089,9 +1089,9 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **`apps` の組と時間** (FEAT-0341 の U4-s の表 `GUI_SHARDS`)
 
-- ローグライクは **`apps-gui-2`** (シューティングとソリティア、約 570 秒) に入れる: `GUI_SHARDS` に `("dungeon", 2)`。見積もりは (valgrind 約 852 秒 + debug 約 78 秒) ÷ 同時の約 2.8 = 約 332 秒に、プロジェクトの段 (fmt・lint・test・build) の約 30 秒で、約 362 秒。組は約 **932 秒** で、目安の 1000 秒以下 (`apps-gui-1` に入れると約 972 秒)。レビューは約 925 秒の見積もりで受け入れ、3 つ目の組は U4b の測った時間の後、U5 か U6 の前に決める。
+- ローグライクは **`apps-gui-1`** (チェス) に入れる: `GUI_SHARDS` に `("dungeon", 1)` (レビューの決定、2026-12-29。U4a のコミットでは `("dungeon", 2)` だった)。ローグライクの見積もりは (valgrind 約 852 秒 + debug 約 78 秒) ÷ 同時の約 2.8 = 約 332 秒に、プロジェクトの段 (fmt・lint・test・build) の約 30 秒で、約 362 秒 (U4-d)。`apps-gui-2` は、U4a のライブラリの段を足した実行 52409208248 で 648.52 秒で、組 2 のままだと 1000 秒に近い。`apps-gui-1` (チェス) は 302〜423 秒なので、組 1 に入れると約 750 秒と約 640 秒で釣り合う。
 - `dungeon/gui` のディレクトリを作るコミットで、`GUI_SHARDS` の行も足す (表にないゲームの GUI は試験を失敗にする。U4-s の決まり)。`REQUIRED_GUI` には、プロジェクトができる単位ごとに `gui`・`gui/headless`・`gui/sdl` を足す (12 個になる)。
-- U4b の最初の CI の実行で `apps-gui-2` が 1000 秒を超えたら、U4-s の決まりどおり 3 つ目の組を足す。
+- 3 つ目の組は、U5 (FEAT-0342) の実測を見てから決める。
 
 **IR の門**: `lib/cirkalang` を変えないので、既存のプログラムの IR は変わらない (新しい app が増えるだけ)。
 

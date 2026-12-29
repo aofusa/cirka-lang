@@ -1,0 +1,87 @@
+# The bindings that a script can press, the key repeat and the slots
+# (22-games-2d.md §12.1.3), in the scenario arena without monsters: the
+# hero at (2, 2), the bread loaf at (6, 2), the chalk dagger at (7, 2), the
+# stairs at (8, 4).
+# Frames 1-50: right held. The press moves east (frame 1), and as it said
+# nothing the repeat counts the frames without a press while right is held:
+# a `keyrepeat` (frame 22) is not a press, so the count goes on; east again
+# at the counts 30 and 36 (frames 31 and 37: 3 commands in 40 frames) and
+# 42 (frame 43), onto the bread, whose message stops the repeat (nothing at
+# the count 48, frame 49). Released at frame 50.
+# Frames 51-56: grab (pad south), east (the pad's right), grab: the pack is
+# the bread and the dagger. Frames 57-66: the slots: tab (slot 2),
+# backspace (slot 1), backspace (round to slot 2), the left shoulder (slot
+# 1), the right shoulder (slot 2). Frames 67-68: use 2 (pad west) wields
+# the dagger; the slot goes up to 1. Frames 69-74: drop 1 (d), then drop 1
+# (pad back) and use 1 (a) with an empty pack (the core's refusals).
+# Frames 75-78: left and up (the arrows). Frames 79-84: the left stick:
+# right (east), left in one move (its high side released, its low side
+# pressed: west), back to the middle; down (south), up (north), the middle.
+# Frames 85-90: the pad's down, left and up. Frames 91-92: down (arrow).
+# Frames 93-98: rest with s, space and the pad's north. Frames 99-102: the
+# left trigger held (the diagonal switch) and the pad's right: south-east;
+# the trigger released. Frames 103-104: return, no stairs here.
+# Frames 105-143: right pressed (east, the repeat starts), the focus lost at
+# frame 106 (right is dropped, the repeat stops), 35 frames without a
+# repeat (frames 107-141), the focus back, and the release of a key that is
+# no longer held (no change). Frames 144-149: down, right onto the stairs,
+# and descend with the pad's east. The close at 150: 151 frames.
+scenario arena
+calm
+key right
+wait 20
+keyrepeat right
+wait 27
+keyup right
+pad south
+padup south
+pad dpadright
+padup dpadright
+pad south
+padup south
+tap tab
+tap backspace
+tap backspace
+pad leftshoulder
+padup leftshoulder
+pad rightshoulder
+padup rightshoulder
+pad west
+padup west
+tap d
+pad back
+padup back
+tap a
+tap left
+tap up
+axis leftx 1000
+axis leftx -1000
+axis leftx 0
+axis lefty 1000
+axis lefty -1000
+axis lefty 0
+pad dpaddown
+padup dpaddown
+pad dpadleft
+padup dpadleft
+pad dpadup
+padup dpadup
+tap down
+tap s
+tap space
+pad north
+padup north
+axis lefttrigger 1000
+pad dpadright
+padup dpadright
+axis lefttrigger 0
+tap return
+key right
+unfocus
+wait 35
+focus
+keyup right
+tap down
+tap right
+pad east
+padup east

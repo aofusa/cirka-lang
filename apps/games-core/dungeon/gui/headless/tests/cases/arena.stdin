@@ -1,0 +1,21 @@
+# The text app's case arena with the GUI's keys (22-games-2d.md §12.1.3):
+# the same actions in the same order, so the end line's numbers are the
+# text app's last status line (floor 2/2, hp 14/20, level 1, xp 3, food
+# 294, turn 19). A tap is a press and a release (2 frames).
+# Frames 1-6: east 3 times, the three hits on the moss slug (the text
+# app's `l`, `l` and the first `l` of its third line). Frames 7-58: 13
+# times grab (pad south, released) and east, as the text app's `,l` 13
+# times: the first east kills the slug at frame 9, the bread loaf at frame
+# 27, the chalk dagger at 31, then the wall. Frames 59-62: use slot 1
+# twice (eat the bread, wield the dagger). Frames 63-68: south twice and
+# west (onto the stairs). Frames 69-70: descend to floor 2. The close at
+# 71: 72 frames.
+scenario arena
+seed 7
+floors 2
+repeat 3 tap right
+repeat 13 pad south; padup south; tap right
+repeat 2 tap a
+repeat 2 tap down
+tap left
+tap return

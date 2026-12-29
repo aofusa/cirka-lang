@@ -1,0 +1,69 @@
+frame 1: east
+frame 1: say You hit the moss slug for 3.
+frame 1: say The moss slug misses you.
+frame 3: east
+frame 3: say You miss the moss slug.
+frame 3: say The moss slug hits you for 3.
+frame 5: east
+frame 5: say You hit the moss slug for 2.
+frame 5: say The moss slug hits you for 4.
+frame 7: grab
+frame 7: say There is nothing here to pick up.
+frame 9: east
+frame 9: say You hit the moss slug for 4. It falls.
+frame 11: grab
+frame 11: say There is nothing here to pick up.
+frame 13: east
+frame 15: grab
+frame 15: say There is nothing here to pick up.
+frame 17: east
+frame 19: grab
+frame 19: say There is nothing here to pick up.
+frame 21: east
+frame 23: grab
+frame 23: say There is nothing here to pick up.
+frame 25: east
+frame 25: say You see a bread loaf here.
+frame 27: grab
+frame 27: say You pick up the bread loaf.
+frame 29: east
+frame 29: say You see a chalk dagger here.
+frame 31: grab
+frame 31: say You pick up the chalk dagger.
+frame 33: east
+frame 35: grab
+frame 35: say There is nothing here to pick up.
+frame 37: east
+frame 39: grab
+frame 39: say There is nothing here to pick up.
+frame 41: east
+frame 41: say You bump into the rock.
+frame 43: grab
+frame 43: say There is nothing here to pick up.
+frame 45: east
+frame 45: say You bump into the rock.
+frame 47: grab
+frame 47: say There is nothing here to pick up.
+frame 49: east
+frame 49: say You bump into the rock.
+frame 51: grab
+frame 51: say There is nothing here to pick up.
+frame 53: east
+frame 53: say You bump into the rock.
+frame 55: grab
+frame 55: say There is nothing here to pick up.
+frame 57: east
+frame 57: say You bump into the rock.
+frame 59: use 1
+frame 59: say You eat the bread loaf.
+frame 61: use 1
+frame 61: say You wield the chalk dagger.
+frame 63: south
+frame 65: south
+frame 67: west
+frame 67: say Stairs lead down here.
+frame 69: descend
+frame 69: say You descend to floor 2.
+end: floor 2/2, at 4,3, hp 14/20, level 1, xp 3, food 294, turn 19, kills 1, status playing, seen 45, hash 2263013314
+pack: empty; wield chalk dagger; wear nothing
+summary: frames 72, banner no

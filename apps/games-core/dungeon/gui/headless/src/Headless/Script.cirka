@@ -1,0 +1,172 @@
+module Headless.Script;
+
+-- The script of the headless roguelike (22-games-2d.md §12.1.3,
+-- FEAT-0341): the setup lines `seed N` (0 to 999999999), `floors N` (1 to
+-- 9), `calm` (no monsters, the text app's `--no-monsters`) and `scenario
+-- NAME` (`Dungeon.Scenario.scenarioNames`), then the commands of
+-- `Game.Script` (the keys, the pad, the focus, `wait`, `repeat`, `close`),
+-- as the cues of `Gui.Headless` with explicit frame numbers. Blank lines
+-- and lines that start with `#` are skipped. A `close` is added after the
+-- last command when the script has none. A setup word given twice takes
+-- the later. The errors are `script line N: ...`.
+import Dungeon.Scenario (isScenario, scenarioNames);
+import DungeonGui.Play (
+  MkStart,
+  Start,
+  defaultStart,
+  reseeded,
+  startArmed,
+  startFloors,
+  startScenario,
+  startSeed
+);
+import Game.Script as Sx;
+import Gui.Headless as H;
+
+-- A script read: how the game starts, the cues, and the frame of the
+-- `close`.
+data Script { MkScript Start (List H.Cue) Int; }
+
+fn scriptStart(x0 : Script) -> Start {
+  match x0 {
+    MkScript st _ _ => st;
+  }
+}
+
+fn scriptCues(x0 : Script) -> List H.Cue {
+  match x0 {
+    MkScript _ cs _ => cs;
+  }
+}
+
+fn closeFrame(x0 : Script) -> Int {
+  match x0 {
+    MkScript _ _ n => n;
+  }
+}
+
+-- The script of the lines, or `script line N: ...` for the first wrong one.
+-- Without setup lines: seed 1, 5 floors, monsters, no scenario.
+fn readScript(lines : List String) -> Result String Script {
+  let words = ["seed", "floors", "calm", "scenario"];
+  match Sx.readScript words setting defaultStart lines {
+    Ok (st, sc) => Ok (MkScript st (Sx.scriptCues sc) (Sx.closeFrame sc));
+    Err m => Err m;
+  }
+}
+
+-- The one number of the words, if it is from `lo` to `hi` (a word longer
+-- than 18 characters is not read, so the number cannot wrap).
+private fn onlyNumber(ws : List String, lo : Int, hi : Int) -> Maybe Int {
+  match ws {
+    w :: Nil => if (strLength w > 18) {
+      Nothing
+    } else {
+      match Sx.numbers ws {
+        Just (n :: Nil) => if (n >= lo && n <= hi) { Just n } else { Nothing };
+        _ => Nothing;
+      }
+    };
+    _ => Nothing;
+  }
+}
+
+-- One setup line: its word `w`, the words after it and the setup so far.
+private fn setting(w : String, rest : List String, st : Start) -> Result String Start {
+  if (w == "seed") {
+    match onlyNumber rest 0 999999999 {
+      Just n => Ok (reseeded n st);
+      Nothing => Err "usage: seed N (0 to 999999999)";
+    }
+  } else if (w == "floors") {
+    match onlyNumber rest 1 9 {
+      Just n => Ok (MkStart (startSeed st) n (startArmed st) (startScenario st));
+      Nothing => Err "usage: floors N (1 to 9)";
+    }
+  } else if (w == "calm") {
+    match rest {
+      Nil => Ok (MkStart (startSeed st) (startFloors st) False (startScenario st));
+      _ => Err "usage: calm";
+    }
+  } else {
+    scenarioSetting rest st
+  }
+}
+
+-- `scenario NAME`.
+private fn scenarioSetting(rest : List String, st : Start) -> Result String Start {
+  match rest {
+    name :: Nil => if (isScenario name) {
+      Ok (MkStart (startSeed st) (startFloors st) (startArmed st) (Just name))
+    } else {
+      Err ("unknown scenario " ++ name ++ " (known: " ++ scenarioNames ++ ")")
+    };
+    _ => Err "usage: scenario NAME";
+  }
+}
+
+tests {
+  fn frames(r : Result String Script) -> Int {
+    match r {
+      Ok s => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn cueCount(r : Result String Script) -> Int {
+    match r {
+      Ok s => length (scriptCues s);
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn message(r : Result String Script) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn startOf(r : Result String Script) -> Maybe Start {
+    match r {
+      Ok s => Just (scriptStart s);
+      Err _ => Nothing;
+    }
+  }
+
+  test "without setup lines: seed 1, 5 floors, monsters, no scenario" do {
+    -- tap 1-2, wait 3-5, pad 6: the close added at 7.
+    let r = readScript ["# keys", "", "tap right", "wait 3", "pad south"];
+    assertEqInt (frames r) 7;
+    assertEqInt (cueCount r) 4;
+    assert (startOf r == Just (MkStart 1 5 True Nothing)) "the defaults"
+  }
+
+  test "the setup lines, the later of two" do {
+    let ls = ["seed 7", "floors 2", "calm", "scenario heart", "scenario arena", "seed 0", "close"];
+    let r = readScript ls;
+    assertEqInt (frames r) 1;
+    assert (startOf r == Just (MkStart 0 2 False (Just "arena"))) "all of them";
+    let most = Just (MkStart 999999999 9 True Nothing);
+    assert (startOf (readScript ["seed 999999999", "floors 9"]) == most) "the most"
+  }
+
+  test "wrong lines are reported with their number" do {
+    let late = "script line 3: seed must come before the first command";
+    assertEq (message (readScript ["calm", "tap right", "seed 2"])) late;
+    let moon = "script line 1: unknown scenario moon (known: cell, heart, arena, ambush)";
+    assertEq (message (readScript ["scenario moon"])) moon;
+    let seedUsage = "script line 2: usage: seed N (0 to 999999999)";
+    assertEq (message (readScript ["", "seed 1000000000"])) seedUsage;
+    assertEq (message (readScript ["seed -1"])) "script line 1: usage: seed N (0 to 999999999)";
+    let wide = "seed 1234567890123456789012";
+    assertEq (message (readScript [wide])) "script line 1: usage: seed N (0 to 999999999)";
+    assertEq (message (readScript ["floors 0"])) "script line 1: usage: floors N (1 to 9)";
+    assertEq (message (readScript ["floors 10"])) "script line 1: usage: floors N (1 to 9)";
+    assertEq (message (readScript ["floors"])) "script line 1: usage: floors N (1 to 9)";
+    assertEq (message (readScript ["calm 1"])) "script line 1: usage: calm";
+    assertEq (message (readScript ["scenario"])) "script line 1: usage: scenario NAME";
+    assertEq (message (readScript ["scenario a b"])) "script line 1: usage: scenario NAME";
+    assertEq (message (readScript ["key ctrl"])) "script line 1: unknown key ctrl"
+  }
+}

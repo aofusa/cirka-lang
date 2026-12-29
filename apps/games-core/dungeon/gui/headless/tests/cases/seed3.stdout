@@ -1,0 +1,69 @@
+frame 1: east
+frame 3: east
+frame 5: east
+frame 7: east
+frame 9: west
+frame 11: west
+frame 13: west
+frame 15: west
+frame 17: south
+frame 19: south
+frame 19: say You bump into the rock.
+frame 21: south
+frame 21: say You bump into the rock.
+frame 23: south
+frame 23: say You bump into the rock.
+frame 25: north
+frame 27: north
+frame 29: north
+frame 29: say You bump into the rock.
+frame 31: north
+frame 31: say You bump into the rock.
+frame 33: rest
+frame 35: rest
+frame 37: rest
+frame 39: rest
+frame 41: rest
+frame 43: rest
+frame 45: rest
+frame 47: rest
+frame 49: rest
+frame 51: rest
+frame 53: grab
+frame 53: say There is nothing here to pick up.
+frame 55: descend
+frame 55: say There are no stairs down here.
+frame 58: north-east
+frame 58: say You bump into the rock.
+frame 60: north-east
+frame 60: say You bump into the rock.
+frame 62: north-east
+frame 62: say You bump into the rock.
+frame 64: north-east
+frame 64: say You bump into the rock.
+frame 66: south-west
+frame 66: say You see a surveyor's chart here.
+frame 68: south-west
+frame 70: south-west
+frame 70: say You bump into the rock.
+frame 72: south-west
+frame 72: say You bump into the rock.
+frame 74: south-east
+frame 74: say You bump into the rock.
+frame 76: south-east
+frame 76: say You bump into the rock.
+frame 78: south-east
+frame 78: say You bump into the rock.
+frame 80: south-east
+frame 80: say You bump into the rock.
+frame 82: north-west
+frame 82: say You bump into the rock.
+frame 84: north-west
+frame 84: say You bump into the rock.
+frame 86: north-west
+frame 86: say You bump into the rock.
+frame 88: north-west
+frame 88: say You bump into the rock.
+end: floor 1/3, at 18,17, hp 20/20, level 1, xp 0, food 277, turn 23, kills 0, status playing, seen 41, hash 2218423484
+pack: bread loaf; wield nothing; wear nothing
+summary: frames 91, banner no

@@ -1,0 +1,8 @@
+[package]
+name = "dungeon-headless"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+dungeon = { path = "../.." }
+dungeon-gui = { path = ".." }

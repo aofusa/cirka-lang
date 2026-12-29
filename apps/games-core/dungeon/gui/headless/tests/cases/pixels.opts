@@ -1,0 +1,8 @@
+# The three scenes (pixels x draws about 9 000, 19 000 and 187 000). The
+# colours of the probes and the hashes come from a Python model of the rules
+# of 22-games-2d.md §8 and §12.1.3 (the pictures' rows read from
+# DungeonGui/Art.cirka), not from a run. Measured: 0.4 s in the debug run and
+# 97.9 s under valgrind (CI run 52416313500, the `[apps-time]` lines), most of
+# it the GPU's start-up.
+requires: vulkan
+timeout: 120

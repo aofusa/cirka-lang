@@ -1,0 +1,150 @@
+module Headless.Report;
+
+-- The last lines of the headless roguelike (22-games-2d.md §12.1.3,
+-- FEAT-0341): `end: ...` (the floor, the place, the hero's numbers, the
+-- status, the remembered tiles and the hash of the game), `pack: ...` and
+-- `summary: frames F, banner yes|no`. The hash is `Game.Hash.fnvInts` of
+-- the 18 slots (the random state among them), the pack's count and its
+-- items, the floor's width, height and tiles, the remembered tiles, the
+-- monsters' count and each one's kind, x, y, hit points and sleep, and the
+-- pickups' count and each one's item, x and y, in this order. The log is
+-- not in it.
+import Data.String as S;
+import Dungeon.Game (
+  Game,
+  Monster,
+  Pickup,
+  exploredOf,
+  floorOf,
+  getS,
+  itemName,
+  mHp,
+  mKind,
+  mSleep,
+  mX,
+  mY,
+  monstersOf,
+  newGame,
+  packOf,
+  pickupItem,
+  pickupX,
+  pickupY,
+  pickupsOf,
+  sArmour,
+  sFloor,
+  sFloors,
+  sFood,
+  sHp,
+  sKills,
+  sLevel,
+  sMaxHp,
+  sTurn,
+  sWeapon,
+  sX,
+  sXp,
+  sY,
+  slotsOf,
+  status,
+  withPack
+);
+import Dungeon.Map (heightOf, tilesOf, widthOf);
+import Dungeon.Scenario (scenarioGame);
+import Game.Hash as Hs;
+
+fn monsterInts(m : Monster) -> List Int { [mKind m, mX m, mY m, mHp m, mSleep m] }
+
+fn pickupInts(p : Pickup) -> List Int { [pickupItem p, pickupX p, pickupY p] }
+
+-- The numbers of the hash, in its order.
+fn hashInts(g : Game) -> List Int {
+  let fl = floorOf g;
+  let pack = packOf g;
+  let ms = monstersOf g;
+  let ps = pickupsOf g;
+  concat [
+    slotsOf g,
+    length pack :: pack,
+    widthOf fl :: heightOf fl :: tilesOf fl,
+    exploredOf g,
+    length ms :: concatMap monsterInts ms,
+    length ps :: concatMap pickupInts ps
+  ]
+}
+
+fn stateHash(g : Game) -> Int { Hs.fnvInts (hashInts g) }
+
+fn statusWord(g : Game) -> String {
+  let s = status g;
+  if (s == 1) { "dead" } else if (s == 2) { "won" } else { "playing" }
+}
+
+fn ratio(a : Int, b : Int) -> String { showInt a ++ "/" ++ showInt b }
+
+-- `end: floor F/N, at X,Y, hp H/M, level L, xp X, food D, turn T, kills K,
+-- status playing|dead|won, seen E, hash H`.
+fn endLine(g : Game) -> String {
+  let lead = "end: floor " ++ ratio (getS g sFloor) (getS g sFloors);
+  let place = ", at " ++ showInt (getS g sX) ++ "," ++ showInt (getS g sY);
+  let hp = ", hp " ++ ratio (getS g sHp) (getS g sMaxHp);
+  let hero = ", level " ++ showInt (getS g sLevel) ++ ", xp " ++ showInt (getS g sXp);
+  let food = ", food " ++ showInt (getS g sFood) ++ ", turn " ++ showInt (getS g sTurn);
+  let kills = ", kills " ++ showInt (getS g sKills) ++ ", status " ++ statusWord g;
+  let seen = ", seen " ++ showInt (sum (exploredOf g)) ++ ", hash " ++ showInt (stateHash g);
+  S.concat [lead, place, hp, hero, food, kills, seen]
+}
+
+-- The name of the item `k`, or `nothing` (`k` is -1).
+fn heldName(k : Int) -> String { if (k < 0) { "nothing" } else { itemName k } }
+
+-- `pack: <name>, <name>, ... | empty; wield <name|nothing>; wear <name|nothing>`.
+fn packLine(g : Game) -> String {
+  let items = if (length (packOf g) == 0) {
+    "empty"
+  } else {
+    S.intercalate ", " (map itemName (packOf g))
+  };
+  let gear = "; wield " ++ heldName (getS g sWeapon) ++ "; wear " ++ heldName (getS g sArmour);
+  "pack: " ++ items ++ gear
+}
+
+fn endLines(g : Game) -> List String { [endLine g, packLine g] }
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+-- `summary: frames F, banner yes|no`.
+fn summaryLine(frames : Int, banner : Bool) -> String {
+  "summary: frames " ++ showInt frames ++ ", banner " ++ yes banner
+}
+
+tests {
+  -- The numbers below come from the Python model of the core and of these
+  -- rules (FEAT-0341's memo), not from a run.
+  test "the scenario heart at its start" do {
+    let g = fromMaybe (newGame 1 5 True) (scenarioGame "heart" 1 5 True);
+    -- 18 slots, the pack's count, the width and the height, 21 tiles,
+    -- 21 remembered tiles, no monsters, no pickups.
+    assertEqInt (length (hashInts g)) 65;
+    let end1 = "end: floor 1/5, at 1,1, hp 20/20, level 1, xp 0, food 300, turn 0, kills 0";
+    let end2 = ", status playing, seen 21, hash 1551500153";
+    assertEq (endLine g) (end1 ++ end2);
+    assertEq (packLine g) "pack: empty; wield nothing; wear nothing";
+    let packed = withPack g [0, 2, 6];
+    let names = "pack: bread loaf, chalk dagger, surveyor's chart; wield nothing; wear nothing";
+    assertEq (packLine packed) names;
+    assertEqInt (stateHash packed) 1219284990
+  }
+
+  test "the scenario arena at its start" do {
+    let g = fromMaybe (newGame 7 2 True) (scenarioGame "arena" 7 2 True);
+    -- 18 + 1 + 2 + 66 + 66 + one monster (1 + 5) + two pickups (1 + 6).
+    assertEqInt (length (hashInts g)) 166;
+    assertEqInt (stateHash g) 2486161739
+  }
+
+  test "the words" do {
+    assertEq (summaryLine 14 True) "summary: frames 14, banner yes";
+    assertEq (summaryLine 5 False) "summary: frames 5, banner no";
+    assertEq (heldName (0 - 1)) "nothing";
+    assertEq (heldName 2) "chalk dagger"
+  }
+}
