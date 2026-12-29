@@ -12,6 +12,9 @@
 //! IRHASH-TOTAL <programs> <skipped> <hash of all the lines above>
 //! IRTHUNKS <repo-relative path>[#variant] <thunk functions>
 //! IRTHUNKFN <repo-relative path>[#variant] <function> <thunk functions>
+//! IRFLOATIN-ROUNDS <label> <rounds> <work> <first>
+//! IRFLOATIN-WORK <label> <rounds> <work> <first>
+//! IRFLOATIN-MAX <variants> <most rounds> <its label> <highest work/first> <its label>
 //! ```
 //!
 //! The output starts with a newline: with `--nocapture` libtest has already
@@ -27,6 +30,23 @@
 //! build, the functions its thunks are lifted from (the name of a thunk
 //! without `$thk<n>`) and how many each has, sorted, to tell where the
 //! thunks left in a strict program come from.
+//!
+//! The `IRFLOATIN` lines (BUG-0339) follow, for the variants whose Core
+//! was optimized (not at -O0): what float-in's joint fixed point of
+//! evaluated parameters and results cost (`cirka_core::opt::Stats`).
+//! `<rounds>` is the most rounds of one call of float-in, `<work>` the
+//! work of both analyses over all rounds and calls, and `<first>` that of
+//! the first rounds' parameter analyses alone (what float-in spent before
+//! the joint analysis). `IRFLOATIN-ROUNDS` lists the five variants with
+//! the most rounds (ties: more work, then the label), `IRFLOATIN-WORK` the
+//! five with the most work (ties: the label), and the one `IRFLOATIN-MAX`
+//! line the number of such variants, the most rounds with its label and
+//! the highest `work / first` (two decimals; 0 where `first` is 0) with
+//! its label (ties: the first in the order of `IRFLOATIN-ROUNDS`; for the
+//! ratio, the first label), over all of them:
+//! a follow-up ticket is due when some program takes more than 5 rounds
+//! or its work exceeds 10 times its `first`. Without such variants there
+//! are no `IRFLOATIN` lines.
 //!
 //! The test is `#[ignore]` (it is a measuring tool, not a check). CI runs it
 //! with `ci-shards: misc` and `ci-filter: --release -- --ignored
@@ -83,6 +103,21 @@ use std::sync::Mutex;
 
 /// The IR of each variant of a program (or why it has none), by label.
 type Irs = Vec<(String, Result<String, String>)>;
+
+/// What float-in's joint analysis cost a variant (BUG-0339,
+/// `cirka_core::opt::Stats::float_in_rounds` and the others): the most
+/// rounds of one call, the work of all, and the work of the first rounds'
+/// parameter analyses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FloatIn {
+    rounds: usize,
+    work: u64,
+    first: u64,
+}
+
+/// The costs of float-in of the variants whose Core was optimized, by
+/// label.
+type FloatIns = Vec<(String, FloatIn)>;
 
 /// The groups of programs (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,14 +353,27 @@ fn core_of(c: &Case) -> Result<cirka_core::Program, String> {
     }
 }
 
-/// The normalised LLVM IR of `core` for a variant.
-fn ir_of(c: &Case, core: &cirka_core::Program, v: &Variant, root: &str) -> Result<String, String> {
+/// The normalised LLVM IR of `core` for a variant, with what float-in
+/// cost when the Core optimizations ran.
+fn ir_of(
+    c: &Case,
+    core: &cirka_core::Program,
+    v: &Variant,
+    root: &str,
+) -> Result<(String, Option<FloatIn>), String> {
     let mut opts = Options::new(&c.name);
     opts.opt_level = v.level;
     opts.runtime = v.runtime;
     opts.build_dir = work_dir("ir-hashes", &c.name);
     compile_core(core.clone(), &c.name, &opts, false)
-        .map(|out| out.llvm.replace(root, ""))
+        .map(|out| {
+            let cost = out.core_stats.as_ref().map(|st| FloatIn {
+                rounds: st.float_in_rounds,
+                work: st.float_in_work,
+                first: st.float_in_first_work,
+            });
+            (out.llvm.replace(root, ""), cost)
+        })
         .map_err(|ds| {
             ds.iter()
                 .map(|d| d.message.clone())
@@ -336,22 +384,83 @@ fn ir_of(c: &Case, core: &cirka_core::Program, v: &Variant, root: &str) -> Resul
 
 /// Compiles the program once: the label and the IR (or the reason it has
 /// none) of each variant, in the order of `variants` (reversed with
-/// `reverse`). A program that does not compile has one entry.
-fn compile_all(c: &Case, root: &str, reverse: bool) -> Irs {
+/// `reverse`), and what float-in cost the variants with Core statistics.
+/// A program that does not compile has one entry.
+fn compile_all(c: &Case, root: &str, reverse: bool) -> (Irs, FloatIns) {
     let mut vs = match variants(c) {
         Ok(vs) => vs,
-        Err(e) => return vec![(c.name.clone(), Err(e))],
+        Err(e) => return (vec![(c.name.clone(), Err(e))], Vec::new()),
     };
     if reverse {
         vs.reverse();
     }
     let core = match core_of(c) {
         Ok(core) => core,
-        Err(e) => return vec![(c.name.clone(), Err(e.replace(root, "")))],
+        Err(e) => return (vec![(c.name.clone(), Err(e.replace(root, "")))], Vec::new()),
     };
-    vs.iter()
-        .map(|v| (v.label.clone(), ir_of(c, &core, v, root)))
-        .collect()
+    let mut irs = Vec::new();
+    let mut costs = Vec::new();
+    for v in &vs {
+        match ir_of(c, &core, v, root) {
+            Ok((ir, cost)) => {
+                if let Some(cost) = cost {
+                    costs.push((v.label.clone(), cost));
+                }
+                irs.push((v.label.clone(), Ok(ir)));
+            }
+            Err(e) => irs.push((v.label.clone(), Err(e))),
+        }
+    }
+    (irs, costs)
+}
+
+/// `work / first` of a cost, 0 when `first` is 0.
+fn work_ratio(c: &FloatIn) -> f64 {
+    if c.first == 0 {
+        0.0
+    } else {
+        c.work as f64 / c.first as f64
+    }
+}
+
+/// The `IRFLOATIN` lines of `costs` (see the module documentation), each
+/// after a newline; none when `costs` is empty.
+fn float_in_lines(costs: &[(String, FloatIn)]) -> String {
+    if costs.is_empty() {
+        return String::new();
+    }
+    let line = |kind: &str, (label, c): &(String, FloatIn)| {
+        format!(
+            "\nIRFLOATIN-{kind} {label} {} {} {}",
+            c.rounds, c.work, c.first
+        )
+    };
+    let mut by_rounds = costs.to_vec();
+    by_rounds.sort_by(|(la, a), (lb, b)| {
+        b.rounds
+            .cmp(&a.rounds)
+            .then(b.work.cmp(&a.work))
+            .then(la.cmp(lb))
+    });
+    let mut by_work = costs.to_vec();
+    by_work.sort_by(|(la, a), (lb, b)| b.work.cmp(&a.work).then(la.cmp(lb)));
+    let mut by_ratio = costs.to_vec();
+    by_ratio.sort_by(|(la, a), (lb, b)| work_ratio(b).total_cmp(&work_ratio(a)).then(la.cmp(lb)));
+    let mut out: String = by_rounds
+        .iter()
+        .take(5)
+        .map(|c| line("ROUNDS", c))
+        .collect();
+    out.extend(by_work.iter().take(5).map(|c| line("WORK", c)));
+    let (most, m) = &by_rounds[0];
+    let (high, h) = &by_ratio[0];
+    out.push_str(&format!(
+        "\nIRFLOATIN-MAX {} {} {most} {:.2} {high}",
+        costs.len(),
+        m.rounds,
+        work_ratio(h)
+    ));
+    out
 }
 
 /// The thunk functions that the LLVM IR `ir` defines: the functions whose
@@ -534,8 +643,10 @@ fn ir_hashes() {
 
     // Pass 1, in the order of the paths.
     let firsts: Mutex<HashMap<String, Irs>> = Mutex::new(HashMap::new());
+    let float_ins: Mutex<FloatIns> = Mutex::new(Vec::new());
     let rep1 = run_cases(&cases, |c| {
-        let irs = compile_all(c, &root, false);
+        let (irs, costs) = compile_all(c, &root, false);
+        float_ins.lock().unwrap().extend(costs);
         // The program's own text may name such a path itself.
         let source = std::fs::read_to_string(&c.path).unwrap_or_default();
         for (label, ir) in &irs {
@@ -556,11 +667,12 @@ fn ir_hashes() {
         Outcome::Pass
     });
     let firsts = firsts.into_inner().unwrap();
+    let float_ins = float_in_lines(&float_ins.into_inner().unwrap());
 
     // Pass 2, in the reverse order, the variants too.
     let reversed: Vec<Case> = cases.iter().rev().cloned().collect();
     let rep2 = run_cases(&reversed, |c| {
-        let second = compile_all(c, &root, true);
+        let (second, _) = compile_all(c, &root, true);
         let Some(first) = firsts.get(&c.name) else {
             return Outcome::Fail("no result of the first compilation".into());
         };
@@ -634,7 +746,7 @@ fn ir_hashes() {
     // One write, after a newline: the lines are read from a log, where the
     // first one would follow libtest's `test ir_hashes ... `.
     println!(
-        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}{owners}",
+        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}{owners}{float_ins}",
         fnv64(all.as_bytes())
     );
     let mut problems = problems.into_inner().unwrap();
@@ -682,7 +794,7 @@ fn ir_text() {
     let mut out = String::from("\n");
     let mut printed = 0;
     for c in &cases {
-        for (label, ir) in compile_all(c, &root, false) {
+        for (label, ir) in compile_all(c, &root, false).0 {
             match ir {
                 Ok(ir) => {
                     printed += 1;
@@ -803,6 +915,49 @@ mod tests {
         assert!(cirkalang_label("tests/cirkalang/packages/diamond#debug"));
         assert!(!cirkalang_label("bench/sprites/own.chs"));
         assert!(!cirkalang_label("tests/achc/run/h2/prelude.hs#O0"));
+    }
+
+    /// The two top-5 lists and the most over all variants, with their
+    /// ties; a `first` of 0 counts as a ratio of 0.
+    #[test]
+    fn float_in_lines_list_the_most_rounds_and_work() {
+        let cost = |label: &str, rounds, work, first| {
+            (
+                label.to_string(),
+                FloatIn {
+                    rounds,
+                    work,
+                    first,
+                },
+            )
+        };
+        let costs = [
+            cost("a", 3, 100, 50),
+            cost("b", 3, 200, 10),
+            cost("c", 1, 50, 0),
+            cost("d", 7, 70, 70),
+            cost("f", 2, 10, 5),
+            cost("e", 2, 10, 5),
+        ];
+        assert_eq!(
+            float_in_lines(&costs),
+            "\nIRFLOATIN-ROUNDS d 7 70 70\
+             \nIRFLOATIN-ROUNDS b 3 200 10\
+             \nIRFLOATIN-ROUNDS a 3 100 50\
+             \nIRFLOATIN-ROUNDS e 2 10 5\
+             \nIRFLOATIN-ROUNDS f 2 10 5\
+             \nIRFLOATIN-WORK b 3 200 10\
+             \nIRFLOATIN-WORK a 3 100 50\
+             \nIRFLOATIN-WORK d 7 70 70\
+             \nIRFLOATIN-WORK c 1 50 0\
+             \nIRFLOATIN-WORK e 2 10 5\
+             \nIRFLOATIN-MAX 6 7 d 20.00 b"
+        );
+        assert_eq!(
+            float_in_lines(&[cost("c", 1, 50, 0)]),
+            "\nIRFLOATIN-ROUNDS c 1 50 0\nIRFLOATIN-WORK c 1 50 0\nIRFLOATIN-MAX 1 1 c 0.00 c"
+        );
+        assert_eq!(float_in_lines(&[]), "");
     }
 
     #[test]
