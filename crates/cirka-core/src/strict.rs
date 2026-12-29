@@ -950,9 +950,22 @@ fn wrap_strict(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
 pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
     let mut n = 0;
     let values = Values::new(p);
+    let whnf = crate::ww::whnf_params(p);
     for b in &mut p.binds {
+        // The variables known to be evaluated (binders are unique, so the
+        // set needs no scopes): the parameters every call passes
+        // evaluated (FEAT-0066), and what the walk binds evaluated.
+        let mut ev: HashSet<u32> = HashSet::new();
+        if let Some(w) = whnf.get(&b.name) {
+            let (_, xs, _) = split_fun(&b.expr);
+            for (x, ok) in xs.iter().zip(w) {
+                if *ok {
+                    ev.insert(x.id.id);
+                }
+            }
+        }
         let e = std::mem::replace(&mut b.expr, Expr::Lit(Lit::Unit));
-        b.expr = float_expr(e, &mut n, next, &values);
+        b.expr = float_expr(e, &mut n, next, &values, &mut ev);
     }
     n
 }
@@ -965,29 +978,85 @@ const COPY_SIZE: usize = 40;
 /// that some path does not use (BUG-0035).
 const COPY_BUDGET: usize = 240;
 
-fn float_expr(e: Expr, n: &mut usize, next: &mut u32, values: &Values) -> Expr {
+/// `ev` holds the variables known to be evaluated where `e` is (binders
+/// are unique); the walk adds those it binds evaluated.
+fn float_expr(
+    e: Expr,
+    n: &mut usize,
+    next: &mut u32,
+    values: &Values,
+    ev: &mut HashSet<u32>,
+) -> Expr {
     match e {
         Expr::Let(Bind::NonRec(b, r), body) if b.mult == Mult::Many => {
-            let r = float_expr(*r, n, next, values);
-            let body = float_expr(*body, n, next, values);
+            let r = float_expr(*r, n, next, values, ev);
+            // A value bound lazily is built as one; an unboxed value is
+            // computed.
+            if b.ty.is_unboxed() || values.value(&r, &|x: &Id| ev.contains(&x.id)) {
+                ev.insert(b.id.id);
+            }
+            let body = float_expr(*body, n, next, values, ev);
             sink(b, r, body, n, next)
         }
         // A constructor of atoms that is a value: binding it strictly or
         // lazily is the same (FEAT-0065: the boxes rebuilt by a product
         // wrapper). Made lazy, it is a change even when it stays in place
         // (BUG-0032). Not when building it evaluates something (BUG-0339):
-        // a CAF in a strict field may fail, and a lazy binding nothing
+        // a CAF in a strict field may fail, and so may a variable that may
+        // be a thunk (a parameter, a lazy field), and a lazy binding nothing
         // uses would never evaluate it.
-        Expr::LetStrict(b, r, body)
-            if b.mult == Mult::Many
+        Expr::LetStrict(b, r, body) => {
+            let lazy = b.mult == Mult::Many
                 && matches!(&*r, Expr::Con(_, _, a) if a.iter().all(Expr::is_atom))
-                && values.value(&r, &any_var) =>
-        {
-            *n += 1;
-            let body = float_expr(*body, n, next, values);
-            sink(b, *r, body, n, next)
+                && values.value(&r, &|x: &Id| ev.contains(&x.id));
+            let r = if lazy {
+                *r
+            } else {
+                float_expr(*r, n, next, values, ev)
+            };
+            ev.insert(b.id.id);
+            let body = float_expr(*body, n, next, values, ev);
+            if lazy {
+                *n += 1;
+                sink(b, r, body, n, next)
+            } else {
+                Expr::LetStrict(b, Box::new(r), Box::new(body))
+            }
         }
-        e => map_children(e, &mut |c| float_expr(c, n, next, values)),
+        Expr::Lam(b, body) => {
+            if b.ty.is_unboxed() {
+                ev.insert(b.id.id);
+            }
+            Expr::Lam(b, Box::new(float_expr(*body, n, next, values, ev)))
+        }
+        Expr::Case(s, cb, t, alts) => {
+            let s = float_expr(*s, n, next, values, ev);
+            ev.insert(cb.id.id);
+            let alts = alts
+                .into_iter()
+                .map(|a| {
+                    if let AltCon::Con(c, fs) = &a.con {
+                        // The fields its building computed, and the field
+                        // of a newtype (the evaluated scrutinee).
+                        let computed = values.computed_fields(c);
+                        let newtype = values.is_newtype_ctor(c);
+                        for (j, f) in fs.iter().enumerate() {
+                            let comp =
+                                computed.is_some_and(|cs| cs.get(j).copied().unwrap_or(false));
+                            if newtype || comp || f.ty.is_unboxed() {
+                                ev.insert(f.id.id);
+                            }
+                        }
+                    }
+                    Alt {
+                        con: a.con,
+                        rhs: float_expr(a.rhs, n, next, values, ev),
+                    }
+                })
+                .collect();
+            Expr::Case(Box::new(s), cb, t, alts)
+        }
+        e => map_children(e, &mut |c| float_expr(c, n, next, values, ev)),
     }
 }
 

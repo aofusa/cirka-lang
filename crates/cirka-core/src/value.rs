@@ -68,6 +68,17 @@ impl Values {
         }
     }
 
+    /// Which fields building constructor `c` computes (`None` for a
+    /// newtype's or an unknown constructor).
+    pub fn computed_fields(&self, c: &str) -> Option<&[bool]> {
+        self.computes.get(c).map(|v| v.as_slice())
+    }
+
+    /// Whether `c` is the constructor of a newtype.
+    pub fn is_newtype_ctor(&self, c: &str) -> bool {
+        self.newtypes.contains(c)
+    }
+
     /// Whether global `g` is a value: a function or a static constant.
     pub fn global(&self, g: &str) -> bool {
         self.funs.contains(g) || self.statics.contains(g)
