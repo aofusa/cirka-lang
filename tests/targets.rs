@@ -1493,10 +1493,29 @@ fn float_violations(ir: &str) -> Vec<(String, Vec<String>)> {
 /// optional `shooter_replay` of scripts/mac-gui-smoke.sh runs it there).
 #[test]
 fn the_shooter_replay_has_no_floating_point_on_aarch64() {
-    on_compiler_stack(shooter_replay_float_check);
+    on_compiler_stack(|| {
+        float_checker_on_planted_violations();
+        replay_float_check("shooter", "shooter-replay-floats", "shooter-cui");
+    });
 }
 
-fn shooter_replay_float_check() {
+/// 22-games-2d.md §12.2.2 (FEAT-0342): the same for the bullet-hell
+/// shooter's replay app (apps/games-core/bullet-hell/cui, a project that
+/// depends on the library `bullet-hell`), with the same checker and the same
+/// prohibitions. The Mac's optional `bullet_hell_replay` runs it there.
+#[test]
+fn the_bullet_hell_replay_has_no_floating_point_on_aarch64() {
+    on_compiler_stack(|| {
+        float_checker_on_planted_violations();
+        replay_float_check(
+            "bullet-hell",
+            "bullet-hell-replay-floats",
+            "bullet-hell-cui",
+        );
+    });
+}
+
+fn float_checker_on_planted_violations() {
     // The checker on planted violations: one `fmul`, one call of
     // `@llvm.fmuladd.f64`. Declarations, integer code and names that only
     // contain an instruction's name are not violations.
@@ -1529,32 +1548,36 @@ fn shooter_replay_float_check() {
     assert!(float_violations(clean).is_empty());
     assert!(!float_intrinsic("llvm.memcpy.p0.p0.i64"));
     assert!(float_intrinsic("llvm.fma.v2f64"));
+}
 
+/// The replay app of `apps/games-core/<game>/cui` at -O2 for
+/// aarch64-apple-darwin has no floating point in the functions its optimized
+/// IR defines. `name` names the build, `app` the app in the messages.
+fn replay_float_check(game: &str, name: &str, app: &str) {
     let cfg = config();
     let t = find("aarch64-apple-darwin").unwrap();
-    let dir = repo_root().join("apps/games-core/shooter/cui");
-    let name = "shooter-replay-floats";
+    let dir = repo_root().join(format!("apps/games-core/{game}/cui"));
     let mir = cirka_mir_o2(&dir, name);
     let opts = cirka_driver::native::RuntimeKind::Release.codegen_options();
-    let ir = cirka_codegen_llvm::emit_for(&mir, opts, t)
-        .unwrap_or_else(|us| panic!("shooter-cui: {us:?}"));
+    let ir =
+        cirka_codegen_llvm::emit_for(&mir, opts, t).unwrap_or_else(|us| panic!("{app}: {us:?}"));
     let work = cirka_testkit::work_dir("targets-floats", name);
-    let (opt, _) = optimized_for(&cfg, t, &ir, &work, "shooter_cui");
+    let (opt, _) = optimized_for(&cfg, t, &ir, &work, &app.replace('-', "_"));
     let defined = ir_defines(&opt).len();
     eprintln!(
-        "[shooter-floats] shooter-cui for {}: {defined} functions defined in the optimized IR",
+        "[{game}-floats] {app} for {}: {defined} functions defined in the optimized IR",
         t.triple
     );
     assert!(
         defined > 0,
-        "the optimized IR of shooter-cui defines no function ({})",
+        "the optimized IR of {app} defines no function ({})",
         work.display()
     );
     let bad = float_violations(&opt);
     assert!(
         bad.is_empty(),
-        "the optimized IR of shooter-cui for {} has floating point in {} functions \
-         (22-games-2d.md §12.2.1; IR in {}):\n{}",
+        "the optimized IR of {app} for {} has floating point in {} functions \
+         (22-games-2d.md §12.2; IR in {}):\n{}",
         t.triple,
         bad.len(),
         work.display(),
