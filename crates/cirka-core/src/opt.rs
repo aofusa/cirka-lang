@@ -485,7 +485,7 @@ pub fn optimize_reporting(
 }
 
 /// A global bound to `Λtvs. K ts args` (atoms).
-type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
+pub(crate) type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
 
 /// Runs the simplifier to a fixed point (at most [`MAX_ITERS`] rounds).
 ///
@@ -511,8 +511,8 @@ fn simplify_rounds(
     for _ in 0..MAX_ITERS {
         st.iterations += 1;
         let inl = inline_candidates(p);
-        let kg = known_globals(p);
         let values = crate::value::Values::new(p);
+        let kg = known_globals(p, &values);
         // The globals whose candidate or known value changed.
         let moved: HashSet<&str> = match &last {
             Some((inl0, kg0)) => changed_keys(inl0, &inl)
@@ -691,8 +691,16 @@ fn origin_of<'n>(name: &'n str, seen: &HashSet<String>) -> Option<(&'n str, &'n 
 /// Globals bound to a constructor of atoms, possibly under type
 /// abstractions (`$fMonad = Λr. Monad$Dict …`, the dictionary of a class
 /// instance for a type constructor): known under the corresponding type
-/// application (BUG-0011).
-fn known_globals(p: &Program) -> HashMap<String, KnownGlobal> {
+/// application (BUG-0011). Only those whose building evaluates nothing
+/// ([`crate::value::Values::value`], BUG-0339): the simplifier takes a
+/// known global as evaluated (a strict binding of it is a substitution,
+/// a `case` on it picks the alternative). A dictionary has only lazy
+/// fields and stays known; `w = W bad` with a strict field and a CAF
+/// `bad` is a CAF whose evaluation may fail, and is not.
+pub(crate) fn known_globals(
+    p: &Program,
+    values: &crate::value::Values,
+) -> HashMap<String, KnownGlobal> {
     p.binds
         .iter()
         .filter_map(|b| {
@@ -703,7 +711,9 @@ fn known_globals(p: &Program) -> HashMap<String, KnownGlobal> {
                 e = x;
             }
             match e {
-                Expr::Con(k, ts, a) if a.iter().all(|e| e.is_atom()) => {
+                Expr::Con(k, ts, a)
+                    if a.iter().all(|e| e.is_atom()) && values.value(e, &crate::value::any_var) =>
+                {
                     Some((b.name.clone(), (tvs, k.clone(), ts.clone(), a.clone())))
                 }
                 _ => None,

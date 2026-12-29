@@ -941,6 +941,31 @@ fn case_of_a_known_global_keeps_its_force() {
     keeps_known_global("(case wbad (s W) Int# ((W y) 3))");
 }
 
+/// Known globals are those whose building evaluates nothing (BUG-0339): a
+/// dictionary of functions (lazy fields) stays known, so the method is
+/// still selected statically, and `wbad = W bad` (a CAF in a strict field)
+/// is not known.
+#[test]
+fn known_globals_are_values() {
+    let src = known_global_shape("(case d (s Dict) Int# ((Dict f) (f 2)))").replace(
+        "(def main",
+        "(data Dict () (Dict (-> Int# Int#)))
+         (def inc (-> Int# Int#) (lam ((n Int#)) (prim add n 1)))
+         (def d Dict (con Dict () inc))
+         (def main",
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let kg = opt::known_globals(&p, &value::Values::new(&p));
+    assert!(kg.contains_key("d"), "{kg:?}");
+    assert!(!kg.contains_key("wbad"), "{kg:?}");
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(!m.contains("case d"), "{all}");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
