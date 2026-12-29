@@ -245,10 +245,12 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 - `agreement : Atlas -> Viewport -> Scene -> Picture -> Result String Agreement`: GPU の絵と `render` を比べる (§8 の 4)。混ぜた画素の集合は場面から決める: 窓の画素の上に、テクセルのアルファ × 描くものの色のアルファが 0 でも 255·255 でもない描くものがある画素。許し 0 の比較は、混ぜた画素だけを GPU の値にした参照と比べる。
 - `bars : Viewport -> Picture -> (Int, Int)`: 窓の絵の帯の画素 (`Viewport` の左上・倍率・解像度から決める。スプライトからは決めない) のうち不透明の黒でないものの数と、帯の画素の数。
 - `gpuRender : Gpu s -> Painter s -> Viewport -> Scene -> VkIO s Picture`: 窓の大きさのオフスクリーンの的に、`Game.Run.paint` で `run` のフレームと同じく描き、`execute` して `readPixels` で読み戻す。
+- `data Layered { MkLayered Int Int Int Int; }` (U5-0、§12.2.2): 深さ 1 以上の画素の数、一番深い `k`、許しを超えた画素の数、差の最大 (チャネルの差の最大)。
+- `layered : Atlas -> Viewport -> Scene -> Picture -> Result String Layered` (U5-0、§12.2.2): GPU の絵と `render` を、画素ごとの深さ `k` を許しにして比べる。`k` は、`ordered` の順で、その画素の一番上の不透明な描くもの (テクセルのアルファ × 色のアルファが 255·255) より上の半透明の描くもの (0 でも 255·255 でもない) の数。完全に透明な描くもの (0) は数えない。場面から決め、帯の画素は 0。大きさが違えば `the pictures differ in size`。合格は許しを超えた画素の数が 0。
 
 **`Game.Script`** (純粋、FEAT-0339、U2-0): 画面なしの `main` の台本の共通の命令。`readScript`・`readCommands`・`scriptCues`・`closeFrame`・`numbers`。型・規則・試験は §4.6。
 
-§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。`render` と `agreement` の画素ごと・描くものごとの関数は、`rowWords` (3 個)・`pixelAt` (4 個)・`painted` (5 個)・`texelOf` (4 個)・`along` (4 個)・`blend` (3 個)・`blendedAt` (4 個)・`partialAt` (4 個) で、窓の中の位置と倍率は記録 (`Canvas`) で渡す。
+§9.1 との関係: 描くもの 1 つごとに呼ぶ関数は `spriteOf` (引数 3 個) と、その中の `placed` (4 個)・`span` (4 個)・`texel` (5 個) だけである。`frameInput` は 3 個、`frame` は 5 個。`render` と `agreement` の画素ごと・描くものごとの関数は、`rowWords` (3 個)・`pixelAt` (4 個)・`painted` (5 個)・`texelOf` (4 個)・`along` (4 個)・`blend` (3 個)・`blendedAt` (4 個)・`partialAt` (4 個) で、`layered` のものは `layeredStep` (4 個)・`depthAt` (4 個)・`deeper` (5 個)。窓の中の位置と倍率は記録 (`Canvas`) で渡す。
 
 ### 4.6 `Game.Script`: 画面なしの台本の共通の命令 (FEAT-0339)
 
@@ -374,7 +376,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
 4. **画面なしの画素の比較** (`requires: vulkan`、CI は lavapipe): `Game.Test` の CPU の参照の描画 (最近傍、アルファの合成) と、GPU で描いて読み戻した絵を `comparePictures` で比べる。期待の出力は文字 (参照の絵のハッシュ、代表の画素、比較の結果) で、PNG は git に入れない。同じ参照の描画を Mac の実機でも使う。
    - **差の許し (ADR-398)**: 混ぜた画素 (テクセルのアルファ × 描くものの色のアルファが 0 でも 255·255 でもない描くものがある画素。場面から決め、結果からは決めない) だけ 1、ほかは 0。`Game.Test.agreement` が、全体を許し 1 で、混ぜた画素の外を許し 0 で比べる (`vulkan_sprites` と同じ 2 つの比較)。
    - 理由: GPU は、色 × テクスチャとアルファの合成を浮動小数で計算し、最後に 1 回だけ整数に丸める。CPU の参照は `s` と `sa` を先に丸めるので、半透明の描くものが 1 枚だけ重なる画素では、差は 1 以下である (`s` と `sa` の丸めの誤差を合わせて 1 以下)。不透明な画素 (`sa = 255`) と透明な画素 (`sa = 0`) は、GPU でも `s` と下の色がそのまま残り、`t·x / 255` は半分にならない (255 は奇数) ので、最も近い値への丸め (Vulkan の浮動小数から UNORM への変換) で同じになる。許しを全体で 1 にすると、不透明な部分の 1 画素のずれ (切り方やテクスチャ座標の誤り) が見えなくなる。
-   - **半透明が重なる画素**: 半透明の描くものが 2 枚以上重なると、下の色に残った差の上に次の丸めの誤差が足されるので、差が 2 になりうる。U1a の画素の比較は、半透明の描くものを重ねない場面だけを使う (`game_pixels` は、どの画素も半透明は 1 枚まで)。重なる場面の決まりは §12.2.2 の初めで決めた (ADR-413): CPU の参照の式は変えず、画素ごとの許しを、一番上の不透明な描くものより上の半透明の描くものの数 `k` にする (`Game.Test.layered`)。
+   - **半透明が重なる画素**: 半透明の描くものが 2 枚以上重なると、下の色に残った差の上に次の丸めの誤差が足されるので、差が 2 になりうる。U1a の画素の比較は、半透明の描くものを重ねない場面だけを使う (`game_pixels` は、どの画素も半透明は 1 枚まで)。重なる場面の決まりは §12.2.2 の初めで決めた (ADR-413): CPU の参照の式は変えず、画素ごとの許しを、一番上の不透明な描くものより上の半透明の描くものの数 `k` にする (`Game.Test.layered`)。`game_layers` (U5-0) が、半透明が 2 枚重なる画素 (深さ 2)・不透明の上に半透明が 1 枚の画素 (深さ 1)・半透明の上に不透明の画素 (深さ 0) を含む場面で確かめる。
    - 確かめること (`game_pixels`): (i) 比較の結果。(ii) GPU の絵の帯の画素 (`Viewport` から決める) がすべて `(0, 0, 0, 255)` であること。黒でない画素の数 (0 のはず) と帯の画素の数を出す。(iii) 切れた描くものの、絵の縁の内側の画素が、手で決めた値であること。(iv) 参照の絵のハッシュ。ハッシュは、この文書の規則から書いた Python のモデル (git の外) で計算し、実行の結果から写さない。
    - 場面: 描く順の一番上の描くものが、左・右・上・下の 4 つの縁から帯にはみ出す (14×10 の枠を (−1, −1) に置く)、反転 (FlipX・FlipY・FlipXY)、倍率 2 と 3、全部が帯の上の描くもの、半透明の描くもの。
 5. **リーク 0**: すべてのケースで有効 (既定)。長い回し (例: 画面なしで 10000 刻み) のケースで、フレームごとのリークを見つける。チェスの探索はスレッドを使わず、フレームに分けて `update` の中で進める (§12.1.2、ADR-410)。スレッドを使うものを足すときは、終わる前に合流させる (apps のハーネスは「leak check skipped: N threads」を失敗にする)。
@@ -459,6 +461,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - **結果** (U2、2026-12-28、FEAT-0339): Mac には 16:58 UTC に接続できず、main に入った後の 19:34 UTC に接続できた。u2-full3 (実行 52328220121) の成果物で `chess_sdl` と `chess_reference` が通り、窓の絵 (1280 × 960) と参照 (320 × 240) は倍率 4 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。`bench/chess-step` は Mac (arm64) で 1 回測り、深さ 3 の最悪の刻みは 3130 マイクロ秒 (4 ミリ秒未満) だった (FEAT-0339)。確かめていないのは、マウス (`chess_play`、人が遊ぶ)。Windows で確かめたのは、CUI の 181 件と `chess_sdl.exe` の取り込みの表まで (窓とマウスは未確認)。
 - シューティング (U3c、FEAT-0340): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT shooter_sdl` が窓の app を同じ形で動かし、続けて `shooter_reference` を、窓の app が出した刻みの数で動かす。`shooter_replay` は再生の app を Mac で作ってケースを比べる (§12.2.1 の「窓の app」と「x86-64 と arm64 の一致の確かめ方」)。人が遊ぶ名前 (`shooter_play`) は足していない。
 - **結果** (U3c、2026-12-28、FEAT-0340): a16 (実行 52380660983) の成果物で、21:52 UTC に `shooter_sdl`・`shooter_replay`・`shooter_reference` が通った。窓の絵 (1024 × 960) と参照 (256 × 240) は倍率 4 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。`shooter_replay` は再生の 27 本がすべて期待の出力と同じで、arm64 で動かしたハッシュが x86-64 と同じことを示した。確かめていないのは、窓が画面に見えたか・キーとパッドで遊べるか・音が聞こえるか。Windows で確かめたのは、235 件 (再生の 54 行を含む) と `shooter_sdl.exe` の取り込みの表まで (窓・キー・パッド・音は未確認)。
+- ローグライク (U4c、FEAT-0341): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT dungeon_sdl` が、`dungeon_sdl` (`apps/games-core/dungeon/gui/sdl`、引数なし = シード 1・5 階・怪物あり) を同じ `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/dungeon_sdl.png` で動かし (上限 120 秒、終了コード 0 と PNG で合格)、続けて `dungeon_reference` (画面なしの app の `reference PATH`、引数なし = 同じ既定) を動かして CPU の参照の PNG を `results/` に写す。比較はここでもスクリプトではしない。手番の遊びで押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (窓の絵は的の画素の大きさ、参照は 480 × 270)。再生の名前 (`shooter_replay` の形) と人が遊ぶ名前は足していない (§12.1.3 の「Mac」)。確かめないことはシューティングと同じ (窓が画面に見えたか・キーとパッドで遊べるか)。
 - 人が遊んで確かめるのは任意のまま (上) で、完了の条件ではない。U8 の 7 本も同じ形で (`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG`、各ゲームの参照の絵)、同じ「確かめること・確かめないこと」を書く。
 
 ## 11. 単位と順番 (ADR-395)
@@ -875,7 +878,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|
 | `gui/` | ライブラリ `dungeon-gui` (`dungeon = { path = ".." }`) | 名前空間は `DungeonGui`。`DungeonGui.Art` (絵と絵の集まり)・`DungeonGui.Look` (場面: 地図・欄・ログ・持ち物・終わりの帯。場面の単体の試験)・`DungeonGui.Controls` (割り当てと、入力から命令への変換と繰り返し)・`DungeonGui.Play` (状態・`update`・`view`・`Game.Def`・記録)・`DungeonGui.Args` (窓の app と `reference` が共有する引数の読み) |
 | `gui/headless/` | app `dungeon-headless` (`dungeon`・`dungeon-gui` に依存) | `Gui.Headless` の `main`。モジュールは `Main`・`Headless.Script` (設定の行。命令は `Game.Script`)・`Headless.Report` (要約の行とハッシュ)・`Headless.Pixels`・`Headless.Reference`。検証の層を要求する (`Vulkan.options`) |
-| `gui/sdl/` | app `dungeon-sdl` (`dungeon-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が `Dungeon.*` を取り込むなら `dungeon` にも依存する (パッケージは直接の依存のモジュールだけを取り込める。U3c) |
+| `gui/sdl/` | app `dungeon-sdl` (`dungeon-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が `Dungeon.*` を取り込むなら `dungeon` にも依存する (パッケージは直接の依存のモジュールだけを取り込める。U3c)。作った形 (U4c): `Main` は `DungeonGui.*` だけを取り込むので、依存は `dungeon-gui` だけ |
 
 - コア (`dungeon` の `src/` と `cui/`) は変えない。GUI が使うのは、`Dungeon.Game` (`newGame`・`play`・`Action` の構成子・`clearLog`・`logOf`・`getS` と `sX` などの欄・`status`・`packOf`・`floorOf`・`exploredOf`・`monstersOf`・`pickupsOf`・`mKind`・`mX`・`mY`・`mHp`・`mSleep`・`pickupItem`・`pickupX`・`pickupY`・`nthMonster`・`nthPickup`・`monsterIndexAt`・`pickupIndexAt`・`visibleAt`・`heroAtk`・`heroDef`・`monsterName`・`itemName`・`packLimit`)、`Dungeon.Map` (`widthOf`・`heightOf`・`tilesOf`・`tileAt`)、`Dungeon.Scenario` (`scenarioGame`・`isScenario`・`scenarioNames`) の公開の関数だけ。コアに `private` の関数はない。
 - 文字のモジュールは使わない: `Dungeon.View` (地図の文字・状態の行・終わりの文・持ち物の文) と、`Dungeon.View` を取り込む `Dungeon.Keys` (1 バイトのキーの読み)。`Dungeon.Scenario` は `Dungeon.Game` だけを取り込む地図のデータなので使う。
@@ -1028,6 +1031,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 - 引数 `[--seed N] [--floors N] [--no-monsters] [--scenario NAME]` (`DungeonGui.Args`。CUI と同じ名前・範囲・既定で、同じ名前が 2 度あれば後のもの)。ほかは `usage: dungeon-sdl [--seed N] [--floors N] [--no-monsters] [--scenario NAME]` と終了コード 2。
 - 窓は 960 × 540 (倍率 2)、題名 `Dungeon`。`Vulkan.MkOptions "dungeon" False`。`Game.Run.withEnvironment` を通し、`CIRKA_GAME_FRAMES` の誤りは終了コード 2、最後の絵が書けなければ 1。実行の誤りは `Game.Run.errorText` と終了コード 1。終わりに何も出さない (参照の絵に刻みの数は要らない)。
+- 作った形 (U4c): ゲームは画面なしの app と同じ `DungeonGui.Play.dungeon` の `Def` と `DungeonGui.Art.dungeonAtlas` で、`Game.Run.run` (`PerFrame`) に始めのシード (`startSeed`) を渡す。使い方の行・`CIRKA_GAME_FRAMES` の誤り・絵の集まりの誤り (終了コード 1)・実行の誤りは、チェスとシューティングの窓の app と同じく標準エラーに 1 行で出す。
 
 **画素の比較** (引数 `pixels`): 小さな場面 3 つを `Game.Test.gpuRender` で描き、`agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で、上下左右に 2 画素の帯がある。
 
@@ -1099,7 +1103,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 2. `dungeon-sdl` を `tests-win/gui/dungeon_sdl.exe` に作る (U4c が `build-win-tests.sh` の対の並びに `dungeon_sdl:apps/games-core/dungeon/gui/sdl` を足し、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `dungeon_sdl` を足す)。確かめること (§12.2.1 の U3c の形): 取り込む DLL は `KERNEL32.dll`・`SDL3.dll`・`vulkan-1.dll` の 3 つで、C ランタイムの DLL はない。`vulkan-1.dll` から取り込む関数は、どれも核の関数か `VULKAN_LOADER_KHR` の 10 個で、それ以外の名前と序数での取り込みは失敗にする (数は決めず、その行に出す)。`tests/cross_build.rs` の §9.3 の 3 つの静的な試験は `apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則に足すものはなく、ローグライクの app が見つかることだけを足す。
 3. 同じ `dungeon-gui` のコードを、Linux の画面なし (lavapipe) と Mac の実機で動かす。Windows の窓・入力は未確認と報告する。
 
-**Mac** (§10 の「Mac の無人の確認」、22 §11 の U4 の後の確認): U4c が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。
+**Mac** (§10 の「Mac の無人の確認」、22 §11 の U4 の後の確認): U4c が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。作った形 (U4c): `dungeon_sdl` を名指しすると、チェスと同じく `dungeon_reference` も後に動く (`dungeon_reference` だけを名指しすれば、それだけが動く)。名前の一覧にない `dungeon_play`・`dungeon_replay` は使い方の誤り (終了コード 2)。
 
 - `dungeon_sdl`: 窓の app を引数なし (シード 1・5 階・怪物あり) で `CIRKA_GAME_FRAMES=180`・`CIRKA_GAME_PNG` で動かす (上限 120 秒、終了コード 0 と PNG で合格)。
 - `dungeon_reference`: 画面なしの app の `reference PATH` (同じ既定) で CPU の参照の PNG を `results/` に写す。押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (比較は Mac の外で。窓の絵は的の画素の大きさ、参照は 480 × 270)。
@@ -1843,7 +1847,7 @@ x....x....x.
   - `layered : Sc.Atlas -> Sc.Viewport -> Sc.Scene -> I.Picture -> Result String Layered`: `render` の参照と GPU の絵を、画素ごとの深さ `k` を許しにして比べる。画素ごとの関数は `agreement` と同じく `Canvas` の記録で位置と倍率を渡し、引数は 8 個以下 (§9.1)。
   - 合格は「許しを超えた画素の数が 0」。`game_pixels` と各ゲームの `pixels` は今のまま `agreement` を使う (どれも半透明を重ねない)。
 - **変わる既存の出力**: なし。`game_pixels` (`tests/cirkalang/run/v010/game_pixels.cirka`) と、ソリティア・チェス・シューティング・ローグライクの画面なしの `pixels` のケース (どれも `0 blended` か 1 枚だけ) の期待の出力は変わらない (`agreement` と `blend` を変えないため)。IR の門で `Game.Test` を取り込むのは `game_test`・`game_pixels`・`game_paced`・`game_run_limit` で、`Game.Test` の末尾に関数を足すだけなので、これらの IR は変わらない (§12.2.1 の「IR の門」の末尾に足す形と同じ。門で確かめる)。門に増えるのは、新しい試験 `game_layers` の release と `#debug` の 2 行だけ。
-- **試験** (`tests/cirkalang/run/v010/game_layers.cirka`、`requires: vulkan`): 倍率 1、窓 `20 × 12`、論理 `16 × 8` (上下左右に 2 画素の帯)。絵の集まりは、8 × 8 の 3 枚 (`(255, 0, 0, 128)` の一色・`(0, 0, 255, 128)` の一色・`(0, 255, 0, 255)` の一色)。描くもの (色は白 `(255, 255, 255, 255)`、指定のあるものを除く): 赤を (0, 0)、青を (4, 0) (赤と 4 × 8 が重なる、深さ 2)、緑を (8, 0) (x 8〜11 は青の上に不透明で深さ 0)、青をもう 1 つ (12, 0) に色 `(255, 255, 255, 200)` で (x 12〜15 は緑の上の半透明で深さ 1。右の 4 列は論理の画面の外で切れる。x 0〜3 は赤だけで深さ 1)。出力は `layered` の 4 つの数、参照の絵のハッシュ、手で選んだ画素 (深さ 0・1・2 の各 1 つ) の参照と GPU の値。期待は上の規則の Python のモデルで求め、実行から写さない (GPU の値は出力に書かず、`layered` の数だけを書く)。`Game.Test` の `tests { }` には、深さを数える関数を手で書いた場面 (不透明で 0 に戻る・透明で変わらない・帯は 0) で試す。
+- **試験** (`tests/cirkalang/run/v010/game_layers.cirka`、`requires: vulkan`): 倍率 1、窓 `20 × 12`、論理 `16 × 8` (上下左右に 2 画素の帯)。絵の集まりは、8 × 8 の 3 枚 (`(255, 0, 0, 128)` の一色・`(0, 0, 255, 128)` の一色・`(0, 255, 0, 255)` の一色)。描くもの (色は白 `(255, 255, 255, 255)`、指定のあるものを除く): 赤を (0, 0)、青を (4, 0) (赤と 4 × 8 が重なる、深さ 2)、緑を (8, 0) (x 8〜11 は青の上に不透明で深さ 0)、青をもう 1 つ (12, 0) に色 `(255, 255, 255, 200)` で (x 12〜15 は緑の上の半透明で深さ 1。右の 4 列は論理の画面の外で切れる。x 0〜3 は赤だけで深さ 1)。出力は `layered` の初めの 3 つの数と、4 つ目 (差の最大) が一番深い `k` 以下か、参照の絵のハッシュ、手で選んだ画素 (深さ 0・1・2 の各 1 つ) の参照の値と、GPU の値がその深さの許しの中か。差の最大と GPU の値そのものは GPU で変わるので、出力に書かない (U5-0 で決めた)。期待は上の規則の Python のモデルで求め、実行から写さない。`Game.Test` の `tests { }` には、深さを数える関数を手で書いた場面 (不透明で 0 に戻る・透明で変わらない・帯は 0) で試す。
 - **作る単位**: U5-0 (FEAT-0342 のメモ)。弾幕の絵は、どれも不透明か完全に透明の画素だけで、描くものの色のアルファもいつも 255 なので (下の「絵の集まり」)、弾幕の画素の比較は `agreement` で全体を許し 0 (`0 blended`) のままでよい。U5-0 は、効果と後のゲーム (重なる半透明を描くもの) のために、決まりを先に入れておく単位で、U5a〜U5c はこれに依らない。
 
 **プロジェクト** (`apps/games-core/bullet-hell/`。パッケージの名前は `cirka.toml` の規則 (`-` と `_` で分けた各部分が英字で始まり英数字だけ) に合い、名前空間は `namespace_of` で `BulletHell`・`BulletHellGui` になる。どちらも既存の名前空間と重ならない)

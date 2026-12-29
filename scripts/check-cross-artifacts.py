@@ -31,8 +31,9 @@ bin/<game>_cui-debug.exe (CUI_GAMES: FEAT-0338), must be there, and is checked t
 the SDL3 samples) holds gui_triangle.exe, gui_input_echo.exe and
 gui_audio_tone.exe, each checked the same way, and the games' programs (GUI_GAMES):
 solitaire_sdl.exe (FEAT-0338, apps/games-core/solitaire/gui/sdl), chess_sdl.exe
-(FEAT-0339, apps/games-core/chess/gui/sdl) and shooter_sdl.exe (FEAT-0340,
-apps/games-core/shooter/gui/sdl), which import SDL3.dll and vulkan-1.dll and, from
+(FEAT-0339, apps/games-core/chess/gui/sdl), shooter_sdl.exe (FEAT-0340,
+apps/games-core/shooter/gui/sdl) and dungeon_sdl.exe (FEAT-0341,
+apps/games-core/dungeon/gui/sdl), which import SDL3.dll and vulkan-1.dll and, from
 vulkan-1.dll, only the functions below; the Windows window is not checked). The triangle and the echo
 also import SDL3.dll and vulkan-1.dll; the tone only needs SDL3.dll (it opens
 audio and calls no Vulkan function: whether it imports vulkan-1.dll is
@@ -120,12 +121,13 @@ GUI_REQUIRED_DLLS = {
     "solitaire_sdl": ("SDL3.dll", "vulkan-1.dll"),
     "chess_sdl": ("SDL3.dll", "vulkan-1.dll"),
     "shooter_sdl": ("SDL3.dll", "vulkan-1.dll"),
+    "dungeon_sdl": ("SDL3.dll", "vulkan-1.dll"),
 }
 # The games' SDL3 programs of tests-win/gui (FEAT-0338, FEAT-0339, FEAT-0340,
-# 22-games-2d.md section 10): built from a project of apps/ with the same SDL3.lib and
+# FEAT-0341, 22-games-2d.md section 10): built from a project of apps/ with the same SDL3.lib and
 # vulkan.lib as the samples, so checked the same way. Only their imports are
 # checked: the Windows window is not (22 section 10).
-GUI_GAMES = ("solitaire_sdl", "chess_sdl", "shooter_sdl")
+GUI_GAMES = ("solitaire_sdl", "chess_sdl", "shooter_sdl", "dungeon_sdl")
 # The CUI apps of the games (FEAT-0338, U1b-4): `bin/<game>_cui.exe` (release
 # runtime) and `bin/<game>_cui-debug.exe` (debug runtime, the one with the leak
 # check) of build-win-tests.sh, for each apps/games-core/*/cui
@@ -1061,6 +1063,9 @@ def self_test():
     shooter = GUI_REQUIRED_DLLS["shooter_sdl"]
     expect("the shooter needs both", missing_dlls(shooter, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
     expect("the shooter has both", missing_dlls(shooter, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
+    dungeon = GUI_REQUIRED_DLLS["dungeon_sdl"]
+    expect("the roguelike needs both", missing_dlls(dungeon, ["KERNEL32.dll", "SDL3.dll"]), ["vulkan-1.dll"])
+    expect("the roguelike has both", missing_dlls(dungeon, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
     expect("every game of GUI_GAMES has its DLLs", all(g in GUI_REQUIRED_DLLS for g in GUI_GAMES), True)
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
 

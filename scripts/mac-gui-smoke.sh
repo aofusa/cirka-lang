@@ -21,7 +21,8 @@
 #             and run only when named), or the chess's programs chess_sdl,
 #             chess_reference and chess_play (FEAT-0339, the same way), or
 #             the fixed-screen shooter's shooter_sdl, shooter_reference and
-#             shooter_replay (FEAT-0340, the same way).
+#             shooter_replay (FEAT-0340, the same way), or the roguelike's
+#             dungeon_sdl and dungeon_reference (FEAT-0341, the same way).
 #             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
@@ -124,6 +125,17 @@
 #   without the `cirka-stats:` lines is that too. Writes
 #   <WORK>/results/shooter_replay.tsv (case, pass|fail); the run passes
 #   when every case does (and there is at least one)
+# - dungeon_sdl, dungeon_reference (only when named; FEAT-0341,
+#   22-games-2d.md section 12.1.3): the roguelike's window
+#   (apps/games-core/dungeon/gui/sdl) with no arguments (seed 1, 5 floors,
+#   monsters) the same way as solitaire_sdl (180 frames, its PNG, 120 s;
+#   exit code 0 and the PNG), and dungeon_reference, the headless app's
+#   (apps/games-core/dungeon/gui/headless) `reference PATH` of the same
+#   defaults: the CPU's 480 x 270 picture of the start. A game of turns
+#   does not change while nothing is pressed, so the window's last frame is
+#   the start too. Naming dungeon_sdl also runs dungeon_reference, after
+#   it. The pictures are not compared here either. There is no replay and
+#   no name for a person to play
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -140,6 +152,7 @@
 # .exit, <WORK>/results/gui_triangle.png, solitaire_sdl.png,
 # solitaire_reference.png, chess_sdl.png, chess_reference.png,
 # shooter_sdl.png and shooter_reference.png, shooter_replay.tsv,
+# dungeon_sdl.png and dungeon_reference.png,
 # <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
@@ -180,8 +193,9 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # names, solitaire_reference is the headless app (gui/headless). They are not
 # counted in the "of 3" of the last line. The chess (FEAT-0339) is the same
 # three under its own names. The fixed-screen shooter (FEAT-0340) has its
-# window and its reference, and its replay app run on its cases.
-games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay"
+# window and its reference, and its replay app run on its cases. The
+# roguelike (FEAT-0341) has its window and its reference.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
 chess_dir=apps/games-core/chess/gui/sdl
@@ -189,6 +203,8 @@ chess_ref_dir=apps/games-core/chess/gui/headless
 shooter_dir=apps/games-core/shooter/gui/sdl
 shooter_ref_dir=apps/games-core/shooter/gui/headless
 shooter_cui_dir=apps/games-core/shooter/cui
+dungeon_dir=apps/games-core/dungeon/gui/sdl
+dungeon_ref_dir=apps/games-core/dungeon/gui/headless
 # The steps of the shooter's reference picture: 0 unless shooter_sdl runs,
 # whose output gives them.
 shooter_steps=0
@@ -218,6 +234,14 @@ else
             case "$to_run " in
                 *" chess_reference "*) ;;
                 *) to_run="$to_run chess_reference" ;;
+            esac
+            ;;
+    esac
+    case "$to_run " in
+        *" dungeon_sdl "*)
+            case "$to_run " in
+                *" dungeon_reference "*) ;;
+                *) to_run="$to_run dungeon_reference" ;;
             esac
             ;;
     esac
@@ -463,6 +487,8 @@ build_sample() {
         shooter_sdl) bs_src=$root/$shooter_dir ;;
         shooter_reference) bs_src=$root/$shooter_ref_dir ;;
         shooter_replay) bs_src=$root/$shooter_cui_dir ;;
+        dungeon_sdl) bs_src=$root/$dungeon_dir ;;
+        dungeon_reference) bs_src=$root/$dungeon_ref_dir ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -494,9 +520,10 @@ build_sample() {
 
 # run_sample NAME SECONDS [ARGUMENT...]: runs the built sample under the time
 # limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
-# solitaire_reference, chess_sdl, chess_reference, shooter_sdl and
-# shooter_reference). Only solitaire_sdl, chess_sdl and shooter_sdl get
-# CIRKA_GAME_FRAMES and CIRKA_GAME_PNG; the others have them unset.
+# solitaire_reference, chess_sdl, chess_reference, shooter_sdl,
+# shooter_reference, dungeon_sdl and dungeon_reference). Only solitaire_sdl,
+# chess_sdl, shooter_sdl and dungeon_sdl get CIRKA_GAME_FRAMES and
+# CIRKA_GAME_PNG; the others have them unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -508,7 +535,7 @@ run_sample() {
     (
         cd "$rs_dir" || exit 1
         case $rs_name in
-            solitaire_sdl | chess_sdl | shooter_sdl)
+            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)
                 CIRKA_GAME_FRAMES=$game_frames
                 CIRKA_GAME_PNG=$rs_dir/$rs_name.png
                 export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
@@ -528,7 +555,7 @@ run_sample() {
     fi
     case $rs_name in
         gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference | \
-            shooter_sdl | shooter_reference)
+            shooter_sdl | shooter_reference | dungeon_sdl | dungeon_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -654,6 +681,10 @@ for name in $to_run; do
             fi
             ;;
         shooter_replay) run_replay ;;
+        dungeon_sdl) run_sample dungeon_sdl 120 ;;
+        dungeon_reference)
+            run_sample dungeon_reference 120 reference "$work/runs/$name/$name.png"
+            ;;
     esac
 done
 end=$(date +%s)

@@ -3371,11 +3371,12 @@ fn write_gui_samples(tests: &Path) {
     // The tone only opens audio: SDL3.dll is all it needs.
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
-    // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340) import both, like
-    // the triangle.
+    // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340, FEAT-0341) import
+    // both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("shooter_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("dungeon_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3700,6 +3701,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "solitaire_sdl",
         "chess_sdl",
         "shooter_sdl",
+        "dungeon_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3870,6 +3872,27 @@ fn the_checker_checks_the_windows_gui_samples() {
     );
     std::fs::write(
         gui.join("shooter_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
+    // And the roguelike's, with both DLLs (FEAT-0341).
+    std::fs::remove_file(gui.join("dungeon_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("dungeon_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("dungeon_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("dungeon_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("dungeon_sdl.exe"),
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
@@ -4069,20 +4092,24 @@ fn the_windows_test_script_links_the_sdl3_samples() {
             .contains("GUI_SAMPLES = (\"gui_triangle\", \"gui_input_echo\", \"gui_audio_tone\")")
     );
     // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
-    // chess, FEAT-0340 the fixed-screen shooter) are built from projects of
-    // apps/ the same way, and the checker requires them.
+    // chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike) are
+    // built from projects of apps/ the same way, and the checker requires
+    // them.
     assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
     assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
     assert!(script.contains("shooter_sdl:apps/games-core/shooter/gui/sdl"));
+    assert!(script.contains("dungeon_sdl:apps/games-core/dungeon/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
-    for game in ["solitaire", "chess", "shooter"] {
+    for game in ["solitaire", "chess", "shooter", "dungeon"] {
         assert!(
             root()
                 .join(format!("apps/games-core/{game}/gui/sdl/cirka.toml"))
                 .is_file()
         );
     }
-    assert!(checker.contains("GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\")"));
+    assert!(checker.contains(
+        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\")"
+    ));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
     let layout = read("lib/cirkalang/gui/sdl/layout_check.c");
@@ -5301,6 +5328,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .any(|p| p.ends_with("shooter/gui/sdl/src/Main.cirka")),
         "the shooter's windowed app is among {mains:?}"
     );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("dungeon/gui/sdl/src/Main.cirka")),
+        "the roguelike's windowed app is among {mains:?}"
+    );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
         let code: String = text
@@ -5323,10 +5356,10 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
 }
 
 /// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
-/// (at least the solitaire's, the chess's and the shooter's of each), and the checker
-/// itself on samples: a good `main`, one without `withEnvironment`, one that
-/// only mentions it in a comment, and one that does not take the
-/// capability. A later game cannot forget the environment.
+/// (at least the solitaire's, the chess's, the shooter's and the roguelike's
+/// of each), and the checker itself on samples: a good `main`, one without
+/// `withEnvironment`, one that only mentions it in a comment, and one that
+/// does not take the capability. A later game cannot forget the environment.
 #[test]
 fn the_game_apps_run_through_the_environment() {
     let good = "-- a comment\nfn main(env : Cap Environment) -> IO () do {\n  e <- R.withEnvironment env su;\n  pure ()\n}\n";
@@ -5347,7 +5380,7 @@ fn the_game_apps_run_through_the_environment() {
     );
     for kind in ["sdl", "headless"] {
         let mains = game_mains(kind);
-        for game in ["solitaire", "chess", "shooter"] {
+        for game in ["solitaire", "chess", "shooter", "dungeon"] {
             assert!(
                 mains
                     .iter()
@@ -5363,9 +5396,10 @@ fn the_game_apps_run_through_the_environment() {
 }
 
 /// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
-/// solitaire's, the chess's and the shooter's), and the checker on samples: a good pair, a
-/// `main` without the mode, a `main` that only names it in a comment, a
-/// missing module, and a module that does not write a PNG.
+/// solitaire's, the chess's, the shooter's and the roguelike's), and the
+/// checker on samples: a good pair, a `main` without the mode, a `main` that
+/// only names it in a comment, a missing module, and a module that does not
+/// write a PNG.
 #[test]
 fn the_headless_game_apps_have_the_reference_mode() {
     let main = "if (x == \"reference\") {\n  Reference.reference rest\n} else { scripted env }\n";
@@ -5394,7 +5428,7 @@ fn the_headless_game_apps_have_the_reference_mode() {
             .contains("write a PNG")
     );
     let mains = game_mains("headless");
-    for game in ["solitaire", "chess", "shooter"] {
+    for game in ["solitaire", "chess", "shooter", "dungeon"] {
         assert!(
             mains
                 .iter()
@@ -5731,9 +5765,10 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // headless app's reference picture, and the window played by a person.
     // The chess's are the same three under their own names (FEAT-0339); the
     // fixed-screen shooter has its window, its reference and its replay app
-    // (FEAT-0340).
+    // (FEAT-0340); the roguelike has its window and its reference
+    // (FEAT-0341).
     assert!(sh.contains(
-        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay\""
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference\""
     ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
@@ -5741,7 +5776,7 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("chess_ref_dir=apps/games-core/chess/gui/headless"));
     assert!(sh.contains("game_frames=180"));
     assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
-    assert!(sh.contains("solitaire_sdl | chess_sdl | shooter_sdl)"));
+    assert!(sh.contains("solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)"));
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
     assert!(sh.contains("run_sample solitaire_reference 120 reference "));
@@ -5758,6 +5793,12 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("shooter_replay) run_replay ;;"));
     assert!(sh.contains("grep -v '^cirka-stats:'"));
     assert!(sh.contains("rr_tsv=$work/results/shooter_replay.tsv"));
+    assert!(sh.contains("dungeon_dir=apps/games-core/dungeon/gui/sdl"));
+    assert!(sh.contains("dungeon_ref_dir=apps/games-core/dungeon/gui/headless"));
+    assert!(sh.contains("dungeon_sdl) run_sample dungeon_sdl 120 ;;"));
+    assert!(
+        sh.contains("run_sample dungeon_reference 120 reference \"$work/runs/$name/$name.png\"\n")
+    );
     for name in ["gui_triangle", "gui_input_echo", "gui_audio_tone"] {
         assert!(
             root()
@@ -5811,7 +5852,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl | chess_sdl | shooter_sdl)
+        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
             if [ "$name" = shooter_sdl ]; then
@@ -5829,7 +5870,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference | chess_reference | shooter_reference)
+        solitaire_reference | chess_reference | shooter_reference | dungeon_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -6492,6 +6533,116 @@ fn the_macos_smoke_script_runs_the_shooter_and_its_reference_after_the_steps() {
         assert!(out.contains(want), "no {want:?} in\n{out}");
     }
     assert!(!results.join("shooter_reference.png").exists());
+}
+
+/// The roguelike's window (FEAT-0341, 22-games-2d.md §12.1.3): `dungeon_sdl`
+/// runs the windowed app with no arguments, unattended like the other games'
+/// windows (CIRKA_GAME_FRAMES=180 and its own CIRKA_GAME_PNG, whatever the
+/// caller has); naming it also runs `dungeon_reference` after it, the
+/// headless app's `reference PATH` with the same defaults and no variable.
+/// Named alone, the reference runs alone. There is no replay and no name for
+/// a person to play.
+#[test]
+fn the_macos_smoke_script_runs_the_roguelike_and_its_reference() {
+    let co = gui_smoke_checkout("mac-gui-smoke-dungeon");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/dungeon/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/dungeon/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "dungeon_sdl"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  dungeon_sdl (0)\npass  dungeon_reference (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    for other in ["solitaire_", "chess_", "shooter_"] {
+        assert!(!out.contains(other), "{other}: {out}");
+    }
+    let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+    assert_eq!(
+        game_log,
+        format!(
+            "sdl frames=180 png={r}/_remote/g/runs/dungeon_sdl/dungeon_sdl.png args=\n\
+             reference frames=unset png=unset args=reference {r}/_remote/g/runs/dungeon_reference/dungeon_reference.png\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read(results.join("dungeon_sdl.png")).unwrap(),
+        b"gamepng"
+    );
+    assert_eq!(
+        std::fs::read(results.join("dungeon_reference.png")).unwrap(),
+        b"refpng"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-o {r}/_remote/g/bin/dungeon_sdl {r}/apps/games-core/dungeon/gui/sdl"),
+        format!("-o {r}/_remote/g/bin/dungeon_reference {r}/apps/games-core/dungeon/gui/headless"),
+    ] {
+        assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+    }
+    assert_eq!(build_log.lines().count(), 5, "{build_log}");
+
+    // Named alone, the reference runs alone, with no variable.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "dungeon_reference"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  dungeon_reference (0)\n") && out.contains("1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert!(!out.contains("dungeon_sdl ("), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        format!(
+            "reference frames=unset png=unset args=reference {r}/_remote/g/runs/dungeon_reference/dungeon_reference.png\n"
+        )
+    );
+    assert!(!results.join("dungeon_sdl.png").exists());
+
+    // No picture written: both runs fail, though their exit codes are 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_GAME_PNG", "1")],
+        &["_remote/g", "art", "dungeon_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  dungeon_sdl (0): no dungeon_sdl.png\n",
+        "fail  dungeon_reference (0): no dungeon_reference.png\n",
+        "2 run: 0 passed, 2 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+
+    // No replay and no name to play.
+    for name in ["dungeon_play", "dungeon_replay"] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art", name]);
+        assert_eq!(code, 2, "{name}: {out}\n{err}");
+        assert!(err.contains(&format!("unknown sample {name}")), "{err}");
+    }
 }
 
 /// The shooter's replay app (FEAT-0340, 22-games-2d.md §12.2.1) is built

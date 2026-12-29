@@ -4605,6 +4605,8 @@ fn vulkan_shader_copies_match_the_library() {
         ("sprite.frag", "game_run_limit.sprite.frag"),
         ("sprite.vert", "game_pixels.sprite.vert"),
         ("sprite.frag", "game_pixels.sprite.frag"),
+        ("sprite.vert", "game_layers.sprite.vert"),
+        ("sprite.frag", "game_layers.sprite.frag"),
         ("sprite.vert", "gui_headless_input.sprite.vert"),
         ("sprite.frag", "gui_headless_input.sprite.frag"),
         ("sprite.vert", "vulkan_wsi_errors.sprite.vert"),

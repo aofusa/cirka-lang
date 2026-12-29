@@ -509,3 +509,231 @@ fn allAtOnce(cfg : Step.Config, steps : Int) -> List Int {
 private fn ceilDiv(n : Int, m : Int) -> Int {
   if (n <= 0) { 0 } else { (n + m - 1) / m }
 }
+
+-- ---- the layered tolerance (U5-0, FEAT-0342, 22 §12.2.2) ----
+
+-- How the GPU's picture agrees with the reference when translucent draws
+-- overlap: the number of pixels of depth 1 or more, the deepest depth,
+-- the number of pixels where a channel differs by more than the pixel's
+-- depth, and the largest difference of a channel.
+data Layered deriving (Eq, Show) { MkLayered Int Int Int Int; }
+
+-- Compares the GPU's picture of a scene with the reference (`render`),
+-- each pixel with its depth `k` as the tolerance. The depth of a window
+-- pixel is the number of translucent draws over it above the top opaque
+-- draw, in the order of `ordered`: a draw whose texel's alpha times its
+-- tint's alpha is 255 * 255 is opaque (the depth goes back to 0), one
+-- whose product is 0 is clear (no change), any other is translucent (1
+-- more). The depth is taken from the scene, not from the pictures; the
+-- bar pixels have the depth 0. It passes when no pixel is over.
+fn layered(
+  a : Sc.Atlas,
+  v : Sc.Viewport,
+  scene : Sc.Scene,
+  gpu : I.Picture
+) -> Result String Layered {
+  match render a v scene {
+    Err m => Err m;
+    Ok ref => layeredWith (MkSides (canvasOf a v) (placedOf a (Sc.ordered scene)) gpu ref);
+  }
+}
+
+private fn layeredWith(sd : Sides) -> Result String Layered {
+  match sd {
+    MkSides _ _ gpu ref => {
+      let ww = I.pictureWidth ref;
+      let wh = I.pictureHeight ref;
+      let cells = range 0 (ww * wh - 1);
+      if (I.pictureWidth gpu /= ww || I.pictureHeight gpu /= wh) {
+        Err "the pictures differ in size"
+      } else {
+        Ok (foldl (\acc, i => layeredStep sd ww acc i) (MkLayered 0 0 0 0) cells)
+      }
+    };
+  }
+}
+
+-- The counts with the window pixel `i` (row by row, `ww` a row) added.
+private fn layeredStep(sd : Sides, ww : Int, acc : Layered, i : Int) -> Layered {
+  match sd {
+    MkSides cv ps gpu ref => {
+      let px = i % ww;
+      let py = i / ww;
+      let g = fromMaybe black (I.pixel gpu px py);
+      let r = fromMaybe black (I.pixel ref px py);
+      layeredCount acc (depthAt cv ps px py) (rgbaDiff g r)
+    };
+  }
+}
+
+private fn layeredCount(acc : Layered, k : Int, d : Int) -> Layered {
+  match acc {
+    MkLayered deep deepest over worst => {
+      let deep1 = if (k >= 1) { deep + 1 } else { deep };
+      let over1 = if (d > k) { over + 1 } else { over };
+      MkLayered deep1 (max deepest k) over1 (max worst d)
+    };
+  }
+}
+
+-- The largest difference of a channel of two colours.
+private fn rgbaDiff(x : I.Rgba, y : I.Rgba) -> Int {
+  match (x, y) {
+    (I.MkRgba xr xg xb xa, I.MkRgba yr yg yb ya) => {
+      let rg = max (abs (xr - yr)) (abs (xg - yg));
+      max rg (max (abs (xb - yb)) (abs (xa - ya)))
+    };
+  }
+}
+
+-- The depth of the window pixel `(px, py)`: 0 on the bars.
+private fn depthAt(cv : Canvas, ps : List Placed, px : Int, py : Int) -> Int {
+  match cv {
+    MkCanvas pic k left top pw ph _ => if (onSpan px left pw && onSpan py top ph) {
+      let lx = (px - left) / k;
+      let ly = (py - top) / k;
+      foldl (\n, p => deeper pic p lx ly n) 0 ps
+    } else {
+      0
+    };
+  }
+}
+
+-- The depth `n` with the draw `p` at the logical pixel `(lx, ly)` counted.
+private fn deeper(pic : I.Picture, p : Placed, lx : Int, ly : Int, n : Int) -> Int {
+  if (isOver p lx ly) {
+    let alphas = alphaOf (tintOf p) * alphaOf (texelOf pic p lx ly);
+    if (alphas == 255 * 255) { 0 } else if (alphas == 0) { n } else { n + 1 }
+  } else {
+    n
+  }
+}
+
+tests {
+  -- A 4 x 3 atlas: row 0 translucent (alpha 128), row 1 opaque, row 2
+  -- clear. Pictures 0 to 3 are translucent, 4 x 1 to 1 x 1; picture 4 is
+  -- opaque, 3 x 1; picture 5 is clear, 1 x 1; picture 6 is opaque, 1 x 1.
+  fn texels() -> Result String I.Picture {
+    let t = I.rgbaWord (I.rgba 200 100 50 128);
+    let o = I.rgbaWord (I.rgba 10 20 30 255);
+    let c = I.rgbaWord (I.rgba 0 0 0 0);
+    I.pictureFrom 4 3 [t, t, t, t, o, o, o, o, c, c, c, c]
+  }
+
+  fn shelf() -> Result String Sc.Atlas {
+    match texels {
+      Err m => Err m;
+      Ok pic => {
+        let wide = [Sc.MkRect 0 0 4 1, Sc.MkRect 0 0 3 1, Sc.MkRect 0 0 2 1, Sc.MkRect 0 0 1 1];
+        Sc.atlas pic (append wide [Sc.MkRect 0 1 3 1, Sc.MkRect 0 2 1 1, Sc.MkRect 0 1 1 1])
+      };
+    }
+  }
+
+  -- 4 x 1 logical pixels at scale 1 in 6 x 3 (the corner at (1, 1)), and
+  -- at scale 2 in 10 x 2 (the corner at (1, 0)).
+  fn small() -> Sc.Viewport { Sc.viewport (Sc.resolution 4 1) 6 3 }
+
+  fn doubled() -> Sc.Viewport { Sc.viewport (Sc.resolution 4 1) 10 2 }
+
+  -- The depths of the window row `py`.
+  fn depths(v : Sc.Viewport, ds : List Sc.Draw, py : Int) -> List Int {
+    match shelf {
+      Err _ => Nil;
+      Ok a => {
+        let cv = canvasOf a v;
+        let ps = placedOf a (Sc.ordered (Sc.MkScene ds));
+        map (\px => depthAt cv ps px py) (range 0 (fst (Sc.viewWindow v) - 1))
+      };
+    }
+  }
+
+  -- 1, 2 and 3 translucent layers at the logical x 1, 2 and 3; the draws
+  -- at x -1 and 4 and the one at y -1 are only over the bars.
+  fn stacked() -> List Sc.Draw {
+    let bars = [Sc.draw 3 (0 - 1) 0, Sc.draw 3 4 0, Sc.draw 0 0 (0 - 1)];
+    append [Sc.draw 1 1 0, Sc.draw 2 2 0, Sc.draw 3 3 0] bars
+  }
+
+  -- x 0: translucent, a clear tint, an opaque texel with a translucent
+  -- tint (2); x 1: opaque over translucent (0); x 2: translucent over
+  -- opaque (1); x 3: the same and a clear texel (1).
+  fn reset() -> List Sc.Draw {
+    let clearTint = Sc.tinted (I.rgba 255 255 255 0) (Sc.draw 3 0 0);
+    let halfTint = Sc.tinted (I.rgba 255 255 255 128) (Sc.draw 6 0 0);
+    [Sc.draw 0 0 0, Sc.draw 4 1 0, Sc.draw 2 2 0, Sc.draw 5 3 0, clearTint, halfTint]
+  }
+
+  fn outcome(r : Result String Layered) -> Layered {
+    match r {
+      Ok l => l;
+      Err _ => MkLayered (0 - 1) 0 0 0;
+    }
+  }
+
+  fn sizeMessage(r : Result String Layered) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  -- The reference with the red of (4, 1) raised by 3 and of (1, 1) by 1.
+  fn nudged(ref : I.Picture, x : Int, y : Int) -> I.Rgba {
+    match fromMaybe black (I.pixel ref x y) {
+      I.MkRgba r g b al => {
+        let up = if (x == 4 && y == 1) { 3 } else if (x == 1 && y == 1) { 1 } else { 0 };
+        I.MkRgba (r + up) g b al
+      };
+    }
+  }
+
+  fn same(ref : I.Picture) -> Result String I.Picture { Ok ref }
+
+  fn bumped(ref : I.Picture) -> Result String I.Picture {
+    I.picture 6 3 (\x, y => nudged ref x y)
+  }
+
+  fn narrow(ref : I.Picture) -> Result String I.Picture {
+    I.picture 5 3 (\x, y => nudged ref x y)
+  }
+
+  -- `layered` of the stacked scene in the small window, with the GPU's
+  -- picture made from the reference by `f`.
+  fn compared(f : I.Picture -> Result String I.Picture) -> Result String Layered {
+    let sc = Sc.MkScene stacked;
+    match shelf {
+      Err m => Err m;
+      Ok a => match render a small sc {
+        Err m => Err m;
+        Ok ref => match f ref {
+          Err m => Err m;
+          Ok gpu => layered a small sc gpu;
+        };
+      };
+    }
+  }
+
+  test "the depth counts the translucent layers, and is 0 on the bars" do {
+    assertEq (depths small stacked 0) [0, 0, 0, 0, 0, 0];
+    assertEq (depths small stacked 1) [0, 0, 1, 2, 3, 0];
+    assertEq (depths small stacked 2) [0, 0, 0, 0, 0, 0];
+    assertEq (depths doubled stacked 0) [0, 0, 0, 1, 1, 2, 2, 3, 3, 0];
+    assertEq (depths doubled stacked 1) [0, 0, 0, 1, 1, 2, 2, 3, 3, 0]
+  }
+
+  test "an opaque draw resets the depth, and a clear one leaves it" do {
+    assertEq (depths small reset 1) [0, 2, 0, 1, 1, 0];
+    assertEq (depths doubled reset 0) [0, 2, 2, 0, 0, 1, 1, 1, 1, 0];
+    -- the opaque draw is on layer 1, so above the translucent one.
+    let layered1 = [Sc.onLayer 1 (Sc.draw 4 0 0), Sc.draw 3 0 0];
+    assertEq (depths small layered1 1) [0, 0, 0, 0, 0, 0]
+  }
+
+  test "each pixel may differ by its depth, and no more" do {
+    -- the reference's row 1: black, black, 100 50 25, 150 75 38, 175 88 44, black.
+    assertEq (outcome (compared same)) (MkLayered 3 3 0 0);
+    assertEq (outcome (compared bumped)) (MkLayered 3 3 1 3);
+    assertEq (sizeMessage (compared narrow)) "the pictures differ in size"
+  }
+}
