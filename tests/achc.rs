@@ -614,7 +614,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
         Outcome::Pass
     };
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_suite(suite, &cases, &case)
+        run_suite(suite, &cases, case)
     }));
     // The count line comes even when cases failed (run_suite panics).
     let extra = format!(

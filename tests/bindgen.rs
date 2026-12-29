@@ -942,7 +942,7 @@ fn bindgen_run() {
         Outcome::Pass
     };
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_suite("bindgen-run", &cases, &case)
+        run_suite("bindgen-run", &cases, case)
     }));
     // The count line comes even when cases failed (run_suite panics).
     let counted = cirka_testkit::report_ghc_compared(
