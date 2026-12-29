@@ -517,12 +517,12 @@ tests {
   fn grainFrom(x : Int) -> Volley { MkVolley x 51200 0 (Line 256 256 1 0 Small) }
 
   test "the 1024th bullet is added, the 1025th is dropped and counted" do {
-    let many = map (\i => makeBullet i 0 0 0 64 Small) (range 1 1023);
-    let w0 = withBullets many (emptyStart 3);
+    let grains = map (\i => makeBullet i 0 0 0 64 Small) (range 1 1023);
+    let w0 = withBullets grains (emptyStart 3);
     let w1 = addBullets [makeBullet 0 1 0 0 64 Small, makeBullet 0 2 0 0 64 Big] w0;
     assertEqInt (length (worldBullets w1)) 1024;
     assertEqInt (worldDropped w1) 1;
-    assert (map bulletOy (worldBullets w1) == append (map (\_ => 0) many) [1]) "the first i";
+    assert (map bulletOy (worldBullets w1) == append (map (\_ => 0) grains) [1]) "the first i";
     let w2 = addBullets [makeBullet 0 3 0 0 64 Small] w1;
     assertEqInt (length (worldBullets w2)) 1024;
     assertEqInt (worldDropped w2) 2
