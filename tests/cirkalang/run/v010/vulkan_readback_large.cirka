@@ -1,0 +1,47 @@
+-- requires: vulkan
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- `readPixels` reads a large render target back in constant stack
+-- (BUG-0338): a target of 1024 x 1024 pixels cleared to one color is read
+-- back, and the number of its pixels and its first and last pixel are
+-- printed. A stack frame per pixel would overflow the stack of 4 MiB: the
+-- smallest frame of a call that is not a tail call on x86-64 is 16 bytes,
+-- and the target has 1048576 pixels. Native code only: the interpreter
+-- runs with its own stack of 1 GiB, whatever `CIRKA_STACK_SIZE` says, so
+-- it would not test the stack, and its four runs over a million pixels
+-- would take too long; `vulkan_readback` reads targets back in it.
+import Data.Borrow (Region);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn showRgba(c : I.Rgba) -> String {
+  match c {
+    I.MkRgba r g b a => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just c => showRgba c;
+  }
+}
+
+fn readBack(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  t <- Vk.renderTarget g 1024 1024;
+  Vk.execute g (Vk.pass t (Vk.ClearTo (I.rgba 20 40 60 255)) Nil :: Nil);
+  pic <- Vk.readPixels g t;
+  pure
+    (("pixels: " ++ showInt (length (I.pictureWords pic)))
+      :: ("first: " ++ showPixel (I.pixel pic 0 0))
+      :: ("last: " ++ showPixel (I.pixel pic 1023 1023))
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_readback_large") readBack;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}

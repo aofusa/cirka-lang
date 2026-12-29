@@ -1,0 +1,88 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- `Vulkan.Image` makes, encodes, writes and reads back a picture in
+-- constant stack (BUG-0338): a picture of 512 x 512 pixels whose bytes all
+-- vary is made with `picture`, encoded with `png` (1049236 bytes), written
+-- with `writeBytes` and read back with `readBytes`. A stack frame per
+-- pixel or per byte would overflow the stack of 4 MiB: the smallest frame
+-- of a call that is not a tail call on x86-64 is 16 bytes, and the file
+-- has over a million bytes. The length and CRC-32 were computed by an
+-- independent model in Python (standard library): the same pixels, filter
+-- 0 on each row, stored deflate blocks of at most 65535 bytes, the zlib
+-- header 120 1, Adler-32 (`zlib.adler32`) big-endian and chunks with
+-- `zlib.crc32`, checked with `zlib.decompress`; the model gives the
+-- values of `vulkan_image_codecs` too. Native code only: the interpreter
+-- runs with its own stack of 1 GiB, whatever `CIRKA_STACK_SIZE` says, so
+-- it would not test the stack, and its four runs over a megabyte would
+-- take too long; `vulkan_image_codecs` runs the same code in it.
+module Main;
+
+import Foreign;
+import Vulkan.Image as I;
+
+extern "C" {
+  fn vulkan_image_png_stack_path() -> IO (Ptr CChar);
+  fn removeFile(Ptr CChar) -> IO CInt = "remove";
+}
+
+fn hexDigit(d : Int) -> String {
+  if (d < 10) {
+    showInt d
+  } else if (d == 10) {
+    "a"
+  } else if (d == 11) {
+    "b"
+  } else if (d == 12) {
+    "c"
+  } else if (d == 13) {
+    "d"
+  } else if (d == 14) {
+    "e"
+  } else {
+    "f"
+  }
+}
+
+fn hexByte(b : Int) -> String { hexDigit (b / 16) ++ hexDigit (b % 16) }
+
+fn hexWord(n : Int) -> String {
+  hexByte (primAndInt (primShrInt n 24) 255)
+    ++ hexByte (primAndInt (primShrInt n 16) 255)
+    ++ hexByte (primAndInt (primShrInt n 8) 255)
+    ++ hexByte (primAndInt n 255)
+}
+
+-- Every channel changes across the picture.
+fn patternPixel(x : Int, y : Int) -> I.Rgba {
+  I.rgba (x % 256) (y % 256) ((x * 7 + y * 13) % 256) ((x * y) % 256)
+}
+
+fn bytesLine(what : String, bytes : List Int) -> String {
+  what ++ ": " ++ showInt (length bytes) ++ " bytes, crc32 " ++ hexWord (I.crc32 bytes)
+}
+
+fn backLine(w : Result String (), r : Result String (List Int)) -> String {
+  match (w, r) {
+    (Ok _, Ok back) => bytesLine "read back" back;
+    (Err m, _) => "write: " ++ m;
+    (_, Err m) => "read: " ++ m;
+  }
+}
+
+fn fileCheck(pic : I.Picture) -> IO () do {
+  cpath <- vulkan_image_png_stack_path;
+  path <- peekCString cpath;
+  let bytes = I.png pic;
+  putStrLn (bytesLine "png" bytes);
+  w <- I.writeBytes path bytes;
+  r <- I.readBytes path;
+  _done <- removeFile cpath;
+  putStrLn (backLine w r)
+}
+
+fn main() -> IO () {
+  match I.picture 512 512 patternPixel {
+    Ok pic => fileCheck pic;
+    Err m => putStrLn m;
+  }
+}
