@@ -800,7 +800,8 @@ impl Lower<'_> {
     /// The handler of a `"wrapper"` callback (08-ffi.md §7.2):
     /// `\env [out] x1 .. xn ->` the closure `env` applied to the boxed C
     /// arguments, run, and its result unboxed. A struct argument is read
-    /// from its address; a struct result is written to `out`.
+    /// from its address; a struct result is written to `out`. The boxed
+    /// arguments are evaluated with `let!` before the call (BUG-0342).
     ///
     /// With `target`, the handler of an export (08-ffi.md §10): without
     /// the environment, it calls the top-level function `target`.
@@ -826,13 +827,20 @@ impl Lower<'_> {
             .collect();
         let mut call = c::Expr::Cast(Box::new(callee), f_core.clone());
         let mut fty = f_core;
+        // Each boxed argument is bound with `let!` before the call, left to
+        // right, and the call takes the variables (BUG-0342): an argument
+        // of `App` is lazy, and a struct is read from its C address, which
+        // is no longer valid once the C call has returned.
+        let mut args: Vec<(c::Id, c::Type, c::Expr)> = Vec::new();
         for ((x, _), p) in xs.iter().zip(params) {
             let (a, r) = match fty {
                 c::Type::Fun(_, a, r) => (*a, *r),
                 other => (c::Type::Any, other),
             };
             let arg = self.pass_out(c::Expr::Var(x.clone()), p);
-            call = c::Expr::App(Box::new(call), Box::new(c::Expr::Cast(Box::new(arg), a)));
+            let v = self.id("a");
+            call = c::Expr::App(Box::new(call), Box::new(c::Expr::Var(v.clone())));
+            args.push((v, a.clone(), c::Expr::Cast(Box::new(arg), a)));
             fty = r;
         }
         // An action is `Unit# -> a` in its representation.
@@ -869,6 +877,13 @@ impl Lower<'_> {
             },
         };
         let mut e = body;
+        for (v, vt, arg) in args.into_iter().rev() {
+            e = c::Expr::LetStrict(
+                c::Binder::new(v, c::Mult::Many, vt),
+                Box::new(arg),
+                Box::new(e),
+            );
+        }
         let mut t = rep;
         for (x, xt) in xs.iter().rev() {
             e = c::Expr::Lam(
