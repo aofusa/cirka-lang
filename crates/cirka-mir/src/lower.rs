@@ -765,7 +765,8 @@ impl<'p> Lowerer<'p> {
         // evaluated (`lazy_judged`): the guard (`check_param_fact`,
         // `check_result_fact`, `check_tail_results`, `check_no_closure`)
         // stops with an internal error wherever the two disagree, in every
-        // build (BUG-0339).
+        // build (BUG-0339). The functions that C or the runtime calls are
+        // checked once, here (`check_entry_facts`).
         let (evaluated, multi_whnf) = match given {
             Some(f) => f,
             None => {
@@ -777,6 +778,7 @@ impl<'p> Lowerer<'p> {
             }
         };
         self.multi_whnf = multi_whnf;
+        self.check_entry_facts(&evaluated);
         for b in &p.binds {
             let (params, body) = lam_chain(&b.expr);
             let name = match &self.tops[&b.name] {
@@ -1296,6 +1298,12 @@ impl<'p> Lowerer<'p> {
     //   (`check_result_fact`), or a tail call of a function with the same
     //   results, whose facts must cover the caller's
     //   (`check_tail_results`).
+    // - The parameters of the functions that C or the runtime calls: the
+    //   callback handlers and the exported functions
+    //   (`Program::callback_handlers`) and the uncaught-exception hook.
+    //   No Core call or `pap` of theirs passes their arguments, so no
+    //   check above sees them: `check_entry_facts` checks their facts once
+    //   in `run`, where they are computed, and requires none.
     // Paths that use no fact, so need no check: the parameters of lifted
     // local functions, lambdas, thunks and wrappers (`whnf: vec![]`; their
     // captured variables carry the judgment of where they were captured);
@@ -1304,6 +1312,42 @@ impl<'p> Lowerer<'p> {
     // `join_case` (`joins`: the lowering's own judgment of every jump,
     // `Lowerer::evaluated`); the join block of a `case` in a value
     // position (every alternative jumps with a value lowered by `whnf`).
+
+    /// The guard on the functions that C or the runtime calls (BUG-0339):
+    /// the callback handlers and the exported functions
+    /// (`Program::callback_handlers`) and the uncaught-exception hook get
+    /// their arguments as they are, maybe thunks (08-ffi.md §7.2,
+    /// 05-runtime.md §6.5), and never from a Core call or a `pap`, where
+    /// the other checks are: so they are checked once here, right after
+    /// the facts are computed, and any parameter fact of theirs is an
+    /// internal error in every build. One unit of work per function
+    /// checked, in constant time (the analyses give them all false).
+    fn check_entry_facts(&mut self, evaluated: &HashMap<String, Vec<bool>>) {
+        if !self.guard {
+            return;
+        }
+        let p = self.p;
+        for h in p.callback_handlers().chain(p.uncaught_hook.as_deref()) {
+            self.count(1);
+            let Some(i) = evaluated.get(h).and_then(|v| v.iter().position(|f| *f)) else {
+                continue;
+            };
+            let name = p
+                .bind(h)
+                .and_then(|b| {
+                    core::ww::value_params(&b.expr)
+                        .0
+                        .get(i)
+                        .map(|x| x.id.name.clone())
+                })
+                .unwrap_or_default();
+            self.error(format!(
+                "ICE: the analysis says every call passes parameter {i} (`{name}`) of `{h}` \
+                 evaluated, but C or the runtime calls `{h}` with its arguments as they are, \
+                 maybe thunks"
+            ));
+        }
+    }
 
     /// The guard at a saturated call of top-level function `func`: when
     /// the facts say that every call passes parameter `i` evaluated (so
