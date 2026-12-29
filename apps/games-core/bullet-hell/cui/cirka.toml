@@ -1,0 +1,7 @@
+[package]
+name = "bullet-hell-cui"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+bullet-hell = { path = ".." }

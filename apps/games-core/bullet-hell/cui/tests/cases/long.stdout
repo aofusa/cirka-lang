@@ -1,0 +1,73 @@
+step 31: defeated small top for 100
+step 157: defeated small top for 100
+step 351: wave 1 clear
+step 441: wave 2 start
+step 504: defeated big top for 1000
+step 664: wave 2 clear
+step 754: wave 3 start
+at 1000: wave 3, phase playing, score 1200, lives 3, player 96,280 (24576,71680), inv 0, enemies 4, bullets 172, shots 16, dropped 0, ghost hits 7
+step 1155: wave 3 clear
+step 1245: wave 4 start
+step 1846: defeated drum for 10000
+step 1846: wave 4 clear
+step 1936: wave 5 start
+step 1948: defeated small top for 100
+at 2000: wave 5, phase playing, score 11300, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 25, shots 16, dropped 0, ghost hits 72
+step 2098: defeated small top for 100
+step 2287: wave 5 clear
+step 2377: wave 6 start
+step 2434: defeated big top for 1000
+step 2600: wave 6 clear
+step 2690: wave 7 start
+at 3000: wave 7, phase playing, score 12400, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 153, shots 16, dropped 0, ghost hits 95
+step 3091: wave 7 clear
+step 3181: wave 8 start
+step 3776: defeated drum for 10000
+step 3776: wave 8 clear
+step 3866: wave 9 start
+step 3876: defeated small top for 100
+at 4000: wave 9, phase playing, score 22500, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 18, shots 16, dropped 0, ghost hits 142
+step 4028: defeated small top for 100
+step 4217: wave 9 clear
+step 4307: wave 10 start
+step 4358: defeated big top for 1000
+step 4530: wave 10 clear
+step 4620: wave 11 start
+at 5000: wave 11, phase playing, score 23600, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 86, shots 16, dropped 0, ghost hits 156
+step 5021: wave 11 clear
+step 5111: wave 12 start
+step 5709: defeated drum for 10000
+step 5709: wave 12 clear
+step 5799: wave 13 start
+step 5806: defeated small top for 100
+step 5956: defeated small top for 100
+at 6000: wave 13, phase playing, score 33800, lives 3, player 96,280 (24576,71680), inv 0, enemies 4, bullets 20, shots 16, dropped 0, ghost hits 200
+step 6150: wave 13 clear
+step 6240: wave 14 start
+step 6296: defeated big top for 1000
+step 6463: wave 14 clear
+step 6553: wave 15 start
+step 6954: wave 15 clear
+at 7000: wave 15, phase playing, score 34800, lives 3, player 96,280 (24576,71680), inv 0, enemies 0, bullets 15, shots 16, dropped 0, ghost hits 211
+step 7044: wave 16 start
+step 7646: defeated drum for 10000
+step 7646: wave 16 clear
+step 7736: wave 17 start
+step 7748: defeated small top for 100
+step 7898: defeated small top for 100
+at 8000: wave 17, phase playing, score 45000, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 26, shots 16, dropped 0, ghost hits 250
+step 8087: wave 17 clear
+step 8177: wave 18 start
+step 8234: defeated big top for 1000
+step 8400: wave 18 clear
+step 8490: wave 19 start
+step 8891: wave 19 clear
+step 8981: wave 20 start
+at 9000: wave 20, phase playing, score 46000, lives 3, player 96,280 (24576,71680), inv 0, enemies 1, bullets 1, shots 16, dropped 0, ghost hits 260
+step 9576: defeated drum for 10000
+step 9576: wave 20 clear
+step 9666: wave 21 start
+step 9676: defeated small top for 100
+step 9828: defeated small top for 100
+at 10000: wave 21, phase playing, score 56200, lives 3, player 96,280 (24576,71680), inv 0, enemies 2, bullets 24, shots 16, dropped 0, ghost hits 315
+end: steps 10000, wave 21, score 56200, lives 3, phase playing, dropped 0, hash 1424584690

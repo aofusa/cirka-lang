@@ -1,0 +1,361 @@
+module Replay.Script;
+
+-- The script of the bullet-hell shooter's replay (22-games-2d.md §12.2.2,
+-- FEAT-0342): one line each, blank lines and lines whose first word starts
+-- with `#` skipped, words split at white space. The setup lines
+-- (`BulletHell.Setup`, and `every N` of the replay only) come before the
+-- first command. The commands: `hold ACTIONS [N]` (the actions `L`, `R`,
+-- `U`, `D`, `F`, `S` held for N steps, 1 by default; `-` holds none),
+-- `repeat N C1; C2; ...` (the commands N times; the line is split at `;`
+-- first, so a `repeat` inside repeats only its own part), `show` (the
+-- summary now), `bullets` (the enemy bullets now), `place KIND X Y` and
+-- `volley X Y J PATTERN ARGS KIND` (forced on the next step). The whole
+-- script is read before a step is played: a wrong line is
+-- `script line N: <why>` (N counts every line from 1). It may have at most
+-- 10000000 steps.
+import Data.String as S;
+import BulletHell.Patterns;
+import BulletHell.Setup;
+import BulletHell.Waves;
+import BulletHell.World;
+
+-- A command.
+data Order {
+  HoldFor Int Int;
+  Again Int (List Order);
+  ShowNow;
+  ListBullets;
+  PlaceAt Kind Int Int;
+  VolleyAt Int Int Int Pattern;
+}
+
+-- A script read: the start, the steps between summaries (0: none) and
+-- the commands.
+data Plan { MkPlan Start Int (List Order); }
+
+fn planStart(x0 : Plan) -> Start {
+  match x0 {
+    MkPlan s _ _ => s;
+  }
+}
+
+fn planEvery(x0 : Plan) -> Int {
+  match x0 {
+    MkPlan _ e _ => e;
+  }
+}
+
+fn planOrders(x0 : Plan) -> List Order {
+  match x0 {
+    MkPlan _ _ os => os;
+  }
+}
+
+-- The most steps of a script.
+fn mostSteps() -> Int { 10000000 }
+
+-- Reading: the setup so far, `every`, whether a command came, the
+-- commands (the latest first) and their steps.
+private data Reading { MkReading Start Int Bool (List Order) Int; }
+
+-- The plan of the lines, or `script line N: <why>` for the first wrong one.
+fn readPlan(lines : List String) -> Result String Plan {
+  readFrom (MkReading defaultStart 0 False Nil 0) 1 lines
+}
+
+private fn readFrom(r : Reading, n : Int, lines : List String) -> Result String Plan {
+  match lines {
+    Nil => match r {
+      MkReading st every _ os _ => Ok (MkPlan st every (reverse os));
+    };
+    l :: rest => match readLine r (map S.fromStr (S.words (S.toStr l))) {
+      Ok r2 => readFrom r2 (n + 1) rest;
+      Err m => Err ("script line " ++ showInt n ++ ": " ++ m);
+    };
+  }
+}
+
+private fn readLine(r : Reading, ws : List String) -> Result String Reading {
+  match ws {
+    Nil => Ok r;
+    w :: rest => if (S.startsWith (S.toStr w) "#") { Ok r } else { readWord r w rest };
+  }
+}
+
+private fn isSetup(w : String) -> Bool {
+  w == "every" || foldl (\b, x => b || x == w) False setupWords
+}
+
+private fn readWord(r : Reading, w : String, rest : List String) -> Result String Reading {
+  match r {
+    MkReading st every started os steps => if (isSetup w && started) {
+      Err (w ++ " must come before the first command")
+    } else if (w == "every") {
+      match onlyNumber rest 0 mostSteps {
+        Just e => Ok (MkReading st e started os steps);
+        Nothing => Err (numberUsage "every" 0 mostSteps);
+      }
+    } else if (isSetup w) {
+      fmap (\st2 => MkReading st2 every started os steps) (readSetup w rest st)
+    } else {
+      match command w rest {
+        Err m => Err m;
+        Ok o => added (MkReading st every True (o :: os) (atMost (steps + stepsOf o)));
+      }
+    };
+  }
+}
+
+-- The reading, unless its steps are too many.
+private fn added(r : Reading) -> Result String Reading {
+  match r {
+    MkReading _ _ _ _ steps => if (steps > mostSteps) {
+      Err "the script has more than 10000000 steps"
+    } else {
+      Ok r
+    };
+  }
+}
+
+-- A number of steps kept from growing past `mostSteps + 1`, so that a
+-- count never overflows.
+private fn atMost(n : Int) -> Int { min n (mostSteps + 1) }
+
+-- The largest count of `hold` and `repeat` (18 digits; a larger count
+-- than `mostSteps` makes the script too long).
+private fn largest() -> Int { 999999999999999999 }
+
+-- The steps of a command (at most `mostSteps + 1`).
+fn stepsOf(o : Order) -> Int {
+  match o {
+    HoldFor _ n => atMost n;
+    Again k os => repeatedSteps k (stepsOfAll os);
+    _ => 0;
+  }
+}
+
+private fn stepsOfAll(os : List Order) -> Int { foldl (\t, o => atMost (t + stepsOf o)) 0 os }
+
+private fn repeatedSteps(k : Int, each : Int) -> Int {
+  if (each == 0 || k == 0) {
+    0
+  } else if (k > mostSteps) {
+    mostSteps + 1
+  } else {
+    atMost (k * each)
+  }
+}
+
+-- A command and its words, or why it is wrong.
+private fn command(w : String, args : List String) -> Result String Order {
+  if (w == "hold") {
+    hold args
+  } else if (w == "show") {
+    bareOrder args "usage: show" ShowNow
+  } else if (w == "bullets") {
+    bareOrder args "usage: bullets" ListBullets
+  } else if (w == "place") {
+    okOr "usage: place KIND X Y (KIND is small, big or drum)" (placeOrder args)
+  } else if (w == "volley") {
+    okOr "usage: volley X Y J PATTERN ARGS KIND" (volleyOrder args)
+  } else if (w == "repeat") {
+    repeated args
+  } else {
+    Err ("unknown command " ++ w)
+  }
+}
+
+-- `o` when there are no words after the command, else its usage.
+private fn bareOrder(args : List String, usage : String, o : Order) -> Result String Order {
+  match args {
+    Nil => Ok o;
+    _ => Err usage;
+  }
+}
+
+private fn holdUsage() -> String {
+  "usage: hold ACTIONS [N] (ACTIONS of L, R, U, D, F and S, or -)"
+}
+
+-- `hold ACTIONS [N]`.
+private fn hold(args : List String) -> Result String Order {
+  match args {
+    a :: Nil => okOr holdUsage (fmap (\m => HoldFor m 1) (actions a));
+    a :: n :: Nil => match actions a {
+      Just m => okOr holdUsage (fmap (\k => HoldFor m k) (onlyNumber [n] 0 largest));
+      Nothing => Err holdUsage;
+    };
+    _ => Err holdUsage;
+  }
+}
+
+-- The actions of a word: `-` for none, or one or more of `L` (1), `R` (2),
+-- `U` (4), `D` (8), `F` (16) and `S` (32), in any order and repeated or
+-- not.
+fn actions(w : String) -> Maybe Int {
+  if (w == "-") {
+    Just 0
+  } else if (strLength w == 0) {
+    Nothing
+  } else {
+    actionBits (S.toStr w) 0 0
+  }
+}
+
+private fn actionBits(v : S.Str, i : Int, acc : Int) -> Maybe Int {
+  if (i >= S.length v) {
+    Just acc
+  } else {
+    let m = actionBit (S.byteAt v i);
+    if (m == 0) { Nothing } else { actionBits v (i + 1) (primOrInt acc m) }
+  }
+}
+
+-- The bit of the action of the letter with the byte `b`, or 0.
+private fn actionBit(b : Int) -> Int {
+  if (b == 76) {
+    1
+  } else if (b == 82) {
+    2
+  } else if (b == 85) {
+    4
+  } else if (b == 68) {
+    8
+  } else if (b == 70) {
+    16
+  } else if (b == 83) {
+    32
+  } else {
+    0
+  }
+}
+
+-- `place KIND X Y`: the centre in the enemies' edge.
+private fn placeOrder(args : List String) -> Maybe Order {
+  match args {
+    k :: x :: y :: Nil => match kindOf k {
+      Just kind => match onlyNumber [x] (0 - 8192) 57343 {
+        Just px => fmap (\py => PlaceAt kind px py) (onlyNumber [y] (0 - 8192) 90111);
+        Nothing => Nothing;
+      };
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+private fn kindOf(w : String) -> Maybe Kind {
+  if (w == "small") {
+    Just SmallTop
+  } else if (w == "big") {
+    Just BigTop
+  } else if (w == "drum") {
+    Just Drum
+  } else {
+    Nothing
+  }
+}
+
+-- `volley X Y J PATTERN ARGS KIND`: the point in the field, the volley's
+-- number from 0 to 1000000 and a pattern in its ranges.
+private fn volleyOrder(args : List String) -> Maybe Order {
+  match args {
+    x :: y :: j :: name :: more => match onlyNumber [x] 0 49151 {
+      Just vx => match onlyNumber [y] 0 81919 {
+        Just vy => match onlyNumber [j] 0 1000000 {
+          Just vj => fmap (\p => VolleyAt vx vy vj p) (patternOf name more);
+          Nothing => Nothing;
+        };
+        Nothing => Nothing;
+      };
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- The pattern of its name, its numbers and its size, if they are in their
+-- ranges.
+private fn patternOf(name : String, ws : List String) -> Maybe Pattern {
+  match reverse ws {
+    last :: before => match sizeOf last {
+      Just s => match numbersOf (reverse before) {
+        Just ns => inRange (shaped name ns s);
+        Nothing => Nothing;
+      };
+      Nothing => Nothing;
+    };
+    Nil => Nothing;
+  }
+}
+
+private fn sizeOf(w : String) -> Maybe Size {
+  if (w == "small") { Just Small } else if (w == "big") { Just Big } else { Nothing }
+}
+
+-- The numbers of the words, if each is one.
+private fn numbersOf(ws : List String) -> Maybe (List Int) {
+  match ws {
+    Nil => Just Nil;
+    w :: rest => match wordNumber w {
+      Nothing => Nothing;
+      Just n => fmap (\more => n :: more) (numbersOf rest);
+    };
+  }
+}
+
+-- The pattern of a name with its numbers: four for a line, three for the
+-- others.
+private fn shaped(name : String, ns : List Int, s : Size) -> Maybe Pattern {
+  match ns {
+    a :: b :: c :: d :: Nil => if (name == "line") { Just (Line a b c d s) } else { Nothing };
+    a :: b :: c :: Nil => if (name == "ring") {
+      Just (Ring a b c s)
+    } else if (name == "spiral") {
+      Just (Spiral a b c s)
+    } else if (name == "fan") {
+      Just (Fan a b c s)
+    } else {
+      Nothing
+    };
+    _ => Nothing;
+  }
+}
+
+private fn inRange(m : Maybe Pattern) -> Maybe Pattern {
+  match m {
+    Just p => if (patternOk p) { Just p } else { Nothing };
+    Nothing => Nothing;
+  }
+}
+
+private fn repeatUsage() -> String { "usage: repeat N C1; C2; ..." }
+
+-- `repeat N C1; C2; ...`: the words after N joined and split at `;`.
+private fn repeated(args : List String) -> Result String Order {
+  match args {
+    n :: more => match onlyNumber [n] 0 largest {
+      Nothing => Err repeatUsage;
+      Just k => fmap (\os => Again k os) (parts (S.splitOn ";" (S.toStr (S.unwords more))));
+    };
+    Nil => Err repeatUsage;
+  }
+}
+
+-- The commands of the parts of a `repeat`: none may be empty or a setup word.
+private fn parts(ps : List S.Str) -> Result String (List Order) {
+  match ps {
+    Nil => Ok Nil;
+    p :: rest => match map S.fromStr (S.words p) {
+      Nil => Err repeatUsage;
+      w :: args => if (isSetup w) {
+        Err repeatUsage
+      } else {
+        match command w args {
+          Err m => Err m;
+          Ok o => fmap (\more => o :: more) (parts rest);
+        }
+      };
+    };
+  }
+}

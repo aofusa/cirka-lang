@@ -1,0 +1,3 @@
+ghost
+every 1000
+repeat 250 hold UF 20; hold DF 20

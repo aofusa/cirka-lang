@@ -1,0 +1,6 @@
+step 78: hit, lives 0
+step 78: game over
+step 199: restart
+step 199: wave 1 start
+at 201: wave 1, phase playing, score 0, lives 3, player 96,280 (24576,71680), inv 0, enemies 0, bullets 0, shots 0, dropped 0, ghost hits 0
+end: steps 201, wave 1, score 0, lives 3, phase playing, dropped 0, hash 3259849375

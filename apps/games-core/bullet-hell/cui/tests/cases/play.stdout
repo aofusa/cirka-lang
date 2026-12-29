@@ -1,0 +1,15 @@
+step 32: defeated small top for 100
+step 49: defeated small top for 100
+at 100: wave 1, phase playing, score 200, lives 3, player 136,280 (34816,71680), inv 0, enemies 1, bullets 9, shots 16, dropped 0, ghost hits 0
+step 158: defeated small top for 100
+at 200: wave 1, phase playing, score 300, lives 3, player 136,280 (34816,71680), inv 0, enemies 3, bullets 20, shots 16, dropped 0, ghost hits 0
+step 231: defeated small top for 100
+step 276: hit, lives 2
+at 300: wave 1, phase playing, score 400, lives 2, player 50,280 (12800,71680), inv 97, enemies 1, bullets 4, shots 16, dropped 0, ghost hits 0
+step 351: wave 1 clear
+at 400: wave 1, phase playing, score 400, lives 2, player 90,280 (23040,71680), inv 0, enemies 0, bullets 4, shots 16, dropped 0, ghost hits 0
+step 441: wave 2 start
+at 500: wave 2, phase playing, score 400, lives 2, player 90,280 (23040,71680), inv 0, enemies 1, bullets 1, shots 16, dropped 0, ghost hits 0
+step 562: defeated small top for 100
+at 600: wave 2, phase playing, score 500, lives 2, player 50,280 (12800,71680), inv 0, enemies 2, bullets 50, shots 14, dropped 0, ghost hits 0
+end: steps 600, wave 2, score 500, lives 2, phase playing, dropped 0, hash 1867057486

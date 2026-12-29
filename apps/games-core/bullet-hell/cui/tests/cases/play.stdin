@@ -1,0 +1,2 @@
+every 100
+repeat 10 hold RF 30; hold LF 30

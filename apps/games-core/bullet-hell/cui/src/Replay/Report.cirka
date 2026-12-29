@@ -1,0 +1,120 @@
+module Replay.Report;
+
+-- The replay of a script (22-games-2d.md §12.2.2, FEAT-0342): the steps
+-- in order, with the lines they print. Step `i` holds the actions of its
+-- command; the actions pressed are those held now and not in step `i - 1`
+-- (none before the first step). Each note of a step that has a line is
+-- `step S: <note>` (`S` from 0); `show`, and `every N` after each N-th
+-- step, print the summary line; `bullets` prints the enemy bullets at the
+-- last step; the last line is the end line with the hash.
+import Replay.Script;
+import BulletHell.Digest;
+import BulletHell.Patterns;
+import BulletHell.Rules;
+import BulletHell.Units;
+import BulletHell.World;
+
+-- The world, the steps between summaries (0: none) and the lines printed
+-- (the latest first).
+data Replay { MkReplay World Int (List String); }
+
+-- The lines of a replay of the plan, in order.
+fn replayLines(p : Plan) -> List String {
+  match runOrders (MkReplay (start (planStart p)) (planEvery p) Nil) (planOrders p) {
+    MkReplay w _ ls => reverse (endLine w :: ls);
+  }
+}
+
+private fn runOrders(r : Replay, os : List Order) -> Replay {
+  match os {
+    Nil => r;
+    o :: rest => runOrders (runOrder r o) rest;
+  }
+}
+
+private fn runOrder(r : Replay, o : Order) -> Replay {
+  match o {
+    HoldFor m n => holding r m n;
+    Again k os => again r k os;
+    ShowNow => said r (summaryLine (replayWorld r));
+    ListBullets => bulletsShown r;
+    PlaceAt k x y => withWorld r (forcePlace (MkPlace k x y) (replayWorld r));
+    VolleyAt x y j p => withWorld r (forceVolley (MkVolley x y j p) (replayWorld r));
+  }
+}
+
+private fn replayWorld(x0 : Replay) -> World {
+  match x0 {
+    MkReplay w _ _ => w;
+  }
+}
+
+private fn holding(r : Replay, m : Int, n : Int) -> Replay {
+  if (n <= 0) { r } else { holding (oneStep r m) m (n - 1) }
+}
+
+private fn again(r : Replay, k : Int, os : List Order) -> Replay {
+  if (k <= 0) { r } else { again (runOrders r os) (k - 1) os }
+}
+
+-- The replay with the line `l` printed.
+private fn said(r : Replay, l : String) -> Replay {
+  match r {
+    MkReplay w e ls => MkReplay w e (l :: ls);
+  }
+}
+
+-- The replay with the world `w`.
+private fn withWorld(r : Replay, w : World) -> Replay {
+  match r {
+    MkReplay _ e ls => MkReplay w e ls;
+  }
+}
+
+-- `bullets at S: N`, then `bullet I: X,Y (XS,YS)` for each enemy bullet at
+-- its position on the last step `S - 1`.
+private fn bulletsShown(r : Replay) -> Replay {
+  let w = replayWorld r;
+  let bs = worldBullets w;
+  let head = "bullets at " ++ showInt (worldSteps w) ++ ": " ++ showInt (length bs);
+  bulletLines (worldSteps w - 1) 0 bs (said r head)
+}
+
+private fn bulletLines(t : Int, i : Int, bs : List Bullet, r : Replay) -> Replay {
+  match bs {
+    Nil => r;
+    b :: rest => bulletLines t (i + 1) rest (said r (bulletLine t i b));
+  }
+}
+
+private fn bulletLine(t : Int, i : Int, b : Bullet) -> String {
+  let x = bulletXAt t b;
+  let y = bulletYAt t b;
+  let at = showInt (pixel x) ++ "," ++ showInt (pixel y);
+  "bullet " ++ showInt i ++ ": " ++ at ++ " (" ++ showInt x ++ "," ++ showInt y ++ ")"
+}
+
+-- One step with the actions `held`.
+private fn oneStep(r : Replay, held : Int) -> Replay {
+  match r {
+    MkReplay w e ls => {
+      let s = worldSteps w;
+      let pressed = primAndInt held (primXorInt (worldHeld w) 63);
+      match step (MkPad held pressed) w {
+        (w2, ns) => {
+          let lines = foldl (\acc, n => noteLine s n acc) ls ns;
+          let every = e > 0 && worldSteps w2 % e == 0;
+          MkReplay w2 e (if (every) { summaryLine w2 :: lines } else { lines })
+        };
+      }
+    };
+  }
+}
+
+-- The line `step S: <note>` before `ls`, if the note has a line.
+private fn noteLine(s : Int, n : Note, ls : List String) -> List String {
+  match noteText n {
+    Just t => ("step " ++ showInt s ++ ": " ++ t) :: ls;
+    Nothing => ls;
+  }
+}
