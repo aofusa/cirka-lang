@@ -636,7 +636,15 @@ fn cheap_leaves(s: &Shape, e: &Expr, env: &Env) -> bool {
 
 /// The shape of the value `e` of type `t`; `ev` holds the variables known
 /// to be evaluated.
-fn shape_of(p: &Program, e: &Expr, env: &Env, ev: &HashSet<u32>, t: &Type, depth: usize) -> Shape {
+fn shape_of(
+    s: &crate::ww::Spec<'_>,
+    e: &Expr,
+    env: &Env,
+    ev: &HashSet<u32>,
+    t: &Type,
+    depth: usize,
+) -> Shape {
+    let p = s.p;
     // A constructor of a sum type (FEAT-1008), at the top only, with
     // cheap leaves.
     if depth == 0
@@ -648,7 +656,7 @@ fn shape_of(p: &Program, e: &Expr, env: &Env, ev: &HashSet<u32>, t: &Type, depth
         let fields: Vec<Shape> = args
             .iter()
             .zip(&ctors[i].1)
-            .map(|(a, ft)| shape_of(p, a, env, ev, ft, depth + 1))
+            .map(|(a, ft)| shape_of(s, a, env, ev, ft, depth + 1))
             .collect();
         if !fields
             .iter()
@@ -681,12 +689,12 @@ fn shape_of(p: &Program, e: &Expr, env: &Env, ev: &HashSet<u32>, t: &Type, depth
             fields: args
                 .iter()
                 .zip(&fts)
-                .map(|(a, ft)| shape_of(p, a, env, ev, ft, depth + 1))
+                .map(|(a, ft)| shape_of(s, a, env, ev, ft, depth + 1))
                 .collect(),
         };
     }
     // A result of the function is evaluated; a field when it is a value.
-    let value = depth == 0 || t.is_unboxed() || crate::ww::value_through_casts(p, e, ev);
+    let value = depth == 0 || t.is_unboxed() || crate::ww::value_through_casts(&s.values, e, ev);
     Shape::Leaf(t.clone(), value)
 }
 
@@ -729,7 +737,6 @@ fn same_result_call(x: &Expr, t: &Type, me: &str, cands: &HashMap<String, Cand>)
 
 /// The walk over the returns of a candidate `me` (result type `res`).
 struct Rets<'a> {
-    p: &'a Program,
     spec: &'a crate::ww::Spec<'a>,
     me: &'a str,
     res: &'a Type,
@@ -757,7 +764,7 @@ impl Rets<'_> {
                     env.insert(b.id.id, (**r).clone());
                 }
                 // Lowered as a value in a lazy position, not a thunk.
-                if (crate::ww::is_value(self.p, r, ev) && !matches!(&**r, Expr::Lam(..)))
+                if (crate::ww::is_value(&self.spec.values, r, ev) && !matches!(&**r, Expr::Lam(..)))
                     || b.ty.is_unboxed()
                 {
                     ev.insert(b.id.id);
@@ -798,7 +805,7 @@ impl Rets<'_> {
                         meet(s.clone(), acc);
                     }
                 }
-                None => meet(shape_of(self.p, e, env, ev, self.res, 0), acc),
+                None => meet(shape_of(self.spec, e, env, ev, self.res, 0), acc),
             },
         }
     }
@@ -1051,7 +1058,6 @@ fn iterate(
                 .collect();
             let mut acc = None;
             let walk = Rets {
-                p,
                 spec,
                 me: &b.name,
                 res: &c.res,

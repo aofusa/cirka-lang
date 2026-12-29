@@ -512,6 +512,7 @@ fn simplify_rounds(
         st.iterations += 1;
         let inl = inline_candidates(p);
         let kg = known_globals(p);
+        let values = crate::value::Values::new(p);
         // The globals whose candidate or known value changed.
         let moved: HashSet<&str> = match &last {
             Some((inl0, kg0)) => changed_keys(inl0, &inl)
@@ -561,6 +562,7 @@ fn simplify_rounds(
                 known: HashMap::new(),
                 evaluated: HashSet::new(),
                 known_globals: &kg,
+                values: &values,
                 next: *next,
                 changed: false,
                 st: Stats::default(),
@@ -1701,6 +1703,8 @@ struct Simp<'a> {
     /// Top-level bindings that are constructors applied to atoms
     /// (e.g. type-class dictionaries).
     known_globals: &'a HashMap<String, KnownGlobal>,
+    /// The one judgment of values (BUG-0339).
+    values: &'a crate::value::Values,
     next: u32,
     changed: bool,
     st: Stats,
@@ -2333,7 +2337,7 @@ impl Simp<'_> {
             && args.iter().any(|a| !a.is_atom())
             && args
                 .iter()
-                .all(|a| a.is_atom() || (matches!(a, Expr::Con(..)) && a.is_value()) || is_lam(a))
+                .all(|a| a.is_atom() || self.con_value(a) || is_lam(a))
             && !args.iter().any(|a| self.uses_linear(a))
             && let Some(fts) = self.field_types(c, ts)
         {
@@ -2369,7 +2373,7 @@ impl Simp<'_> {
             && args.iter().any(|a| !a.is_atom())
             && args
                 .iter()
-                .all(|a| a.is_atom() || (matches!(a, Expr::Con(..)) && a.is_value()) || is_lam(a))
+                .all(|a| a.is_atom() || self.con_value(a) || is_lam(a))
             && !args.iter().any(|a| self.uses_linear(a))
             && let Some(fts) = self.field_types(c, ts)
         {
@@ -2955,6 +2959,15 @@ impl Simp<'_> {
         Some(k.fields.iter().map(|f| f.subst_all(&s)).collect())
     }
 
+    /// A constructor of atoms that is a value (BUG-0339): building it
+    /// evaluates nothing, so it may be bound lazily in front of the strict
+    /// binding that holds it. One that holds a CAF in a strict field is
+    /// not: bound lazily, it would not be evaluated when the strict
+    /// binding is dropped unused.
+    fn con_value(&self, a: &Expr) -> bool {
+        matches!(a, Expr::Con(..)) && a.is_value() && self.values.value(a, &crate::value::any_var)
+    }
+
     /// Evaluating `e` terminates without effects (so an unused `let!` of it
     /// can be removed).
     fn total(&self, e: &Expr) -> bool {
@@ -3480,6 +3493,7 @@ mod room_tests {
         let p = Program::default();
         let inl: HashMap<String, Expr> = HashMap::new();
         let kg: HashMap<String, KnownGlobal> = HashMap::new();
+        let values = crate::value::Values::default();
         let copied: HashMap<String, usize> = HashMap::new();
         let s = Simp {
             p: &p,
@@ -3491,6 +3505,7 @@ mod room_tests {
             known: HashMap::new(),
             evaluated: HashSet::new(),
             known_globals: &kg,
+            values: &values,
             next: 0,
             changed: false,
             st: Stats::default(),

@@ -492,8 +492,14 @@ impl Expr {
         (e, args)
     }
 
-    /// True for expressions that are already values (WHNF) and need no
-    /// thunk when bound lazily.
+    /// True for expressions that have the form of a value: a literal, a
+    /// lambda, an atom or a constructor of atoms. Only the form: whether
+    /// building one evaluates nothing (a global may be a CAF, which a
+    /// strict field evaluates) is the judgment of
+    /// [`crate::value::Values::value`] (BUG-0339), which the passes that
+    /// decide evaluation use. The form alone is what Core Lint and the
+    /// bindings of linear values check (a lazy binding of one captures
+    /// nothing whatever its fields evaluate).
     pub fn is_value(&self) -> bool {
         match self {
             Expr::Lit(_) | Expr::Lam(..) | Expr::Var(_) => true,

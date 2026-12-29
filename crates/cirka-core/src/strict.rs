@@ -21,6 +21,7 @@
 use crate::expr::*;
 use crate::opt::{free_vars, freshen, map_children, replace_var, walk};
 use crate::ty::*;
+use crate::value::{Values, any_var};
 use crate::ww::{Analysis, analysis, split_fun};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -120,8 +121,9 @@ fn free_tyvars(e: &Expr, out: &mut Vec<TyVar>) {
 /// context (FEAT-0210). Returns the number moved.
 pub fn float_dict_fields(p: &mut Program) -> usize {
     let mut new = Vec::new();
+    let values = Values::new(p);
     for i in 0..p.binds.len() {
-        float_dict_lets(p, i, &mut new);
+        float_dict_lets(p, i, &mut new, &values);
         let mut tvs: Vec<(TyVar, Kind)> = Vec::new();
         let mut e = &p.binds[i].expr;
         while let Expr::TyLam(v, k, x) = e {
@@ -181,8 +183,10 @@ pub fn float_dict_fields(p: &mut Program) -> usize {
 }
 
 /// Moves the `let`s around the dictionary constructor of bind `i` to globals.
-/// A strict `let` must bind a value, so that nothing runs earlier or later.
-fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>) {
+/// A strict `let` must bind a value, so that nothing runs earlier or later
+/// (one that building evaluates nothing, [`Values::value`], BUG-0339: a
+/// global evaluates when first used, not where the binding was).
+fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>, values: &Values) {
     let mut tvs: Vec<(TyVar, Kind)> = Vec::new();
     let mut lets: Vec<(Binder, Expr)> = Vec::new();
     let mut e = &p.binds[i].expr;
@@ -196,7 +200,7 @@ fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>) {
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
-            Expr::LetStrict(b, rhs, body) if rhs.is_value() => {
+            Expr::LetStrict(b, rhs, body) if rhs.is_value() && values.value(rhs, &any_var) => {
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
@@ -580,11 +584,13 @@ fn saturated(e: &Expr, arity: &HashMap<u32, usize>) -> bool {
 /// thunks avoided.
 pub fn strictify(p: &mut Program, next: &mut u32) -> usize {
     let a = analysis(p);
+    let values = Values::new(p);
     let mut out = Vec::new();
     let mut n = 0;
     for b in &p.binds {
         let mut s = Strictifier {
             a: &a,
+            values: &values,
             tys: binder_types(&b.expr),
             next: *next,
             count: 0,
@@ -601,19 +607,29 @@ pub fn strictify(p: &mut Program, next: &mut u32) -> usize {
 
 struct Strictifier<'a, 'p> {
     a: &'a Analysis<'p>,
+    /// The one judgment of values (BUG-0339).
+    values: &'a Values,
     tys: HashMap<u32, Binder>,
     next: u32,
     count: usize,
 }
 
 impl Strictifier<'_, '_> {
+    /// A value that needs no evaluation ([`Expr::is_value`] in form, and
+    /// building it evaluates nothing, [`Values::value`], BUG-0339): a
+    /// constructor holding a CAF in a strict field is evaluated as early
+    /// as any other expression its context forces.
+    fn value(&self, e: &Expr) -> bool {
+        e.is_value() && self.values.value(e, &any_var)
+    }
+
     fn expr(&mut self, e: Expr) -> Expr {
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 let r = self.expr(*r);
                 let body = self.expr(*body);
                 let forced = self.a.expr(&body).is_none_or(|s| s.contains(&b.id.id));
-                if forced && b.mult == Mult::Many && !r.is_value() && !b.ty.is_unboxed() {
+                if forced && b.mult == Mult::Many && !self.value(&r) && !b.ty.is_unboxed() {
                     self.count += 1;
                     Expr::LetStrict(b, Box::new(r), Box::new(body))
                 } else {
@@ -657,7 +673,7 @@ impl Strictifier<'_, '_> {
         let mut call = h;
         for (i, a) in args.into_iter().enumerate() {
             let a = self.expr(a);
-            let eager = strict.get(i).copied().unwrap_or(false) && !a.is_atom() && !a.is_value();
+            let eager = strict.get(i).copied().unwrap_or(false) && !a.is_atom() && !self.value(&a);
             let a = match params.get(i) {
                 Some((Mult::Many, t)) if eager && !t.is_unboxed() && no_forall(t) => {
                     let x = Binder::new(Id::new("s", self.next), Mult::Many, t.clone());
@@ -752,6 +768,12 @@ struct Speculator<'a, 'p> {
 }
 
 impl Speculator<'_, '_> {
+    /// A value in form whose building evaluates nothing (BUG-0339), as
+    /// [`Strictifier::value`].
+    fn value(&self, e: &Expr) -> bool {
+        e.is_value() && self.spec.values.value(e, &any_var)
+    }
+
     /// Records that `b` is bound to an evaluated value. A linear variable
     /// is left out: a speculated expression never uses one, so that it
     /// can be bound to an unrestricted variable.
@@ -795,7 +817,8 @@ impl Speculator<'_, '_> {
                 if cheap || b.ty.is_unboxed() {
                     self.evaluated(&b);
                 }
-                let strict = cheap && !r.is_value() && !self.built_anyway(&r) && !b.ty.is_unboxed();
+                let strict =
+                    cheap && !self.value(&r) && !self.built_anyway(&r) && !b.ty.is_unboxed();
                 if strict {
                     self.count += 1;
                     self.done.insert(b.id.id);
@@ -882,7 +905,7 @@ impl Speculator<'_, '_> {
     /// `a` in a lazy position: a fresh variable bound to it in `binds`
     /// when it would be a thunk and is cheap.
     fn bind_cheap(&mut self, a: Expr, binds: &mut Vec<(Binder, Expr)>) -> Expr {
-        if a.is_atom() || a.is_value() || self.built_anyway(&a) || !self.cheap(&a) {
+        if a.is_atom() || self.value(&a) || self.built_anyway(&a) || !self.cheap(&a) {
             return a;
         }
         let Some(t) = type_of(self.spec.p, &self.tys, &a) else {
@@ -926,9 +949,10 @@ fn wrap_strict(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
 /// one, which would keep the values of its fields shared.
 pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
     let mut n = 0;
+    let values = Values::new(p);
     for b in &mut p.binds {
         let e = std::mem::replace(&mut b.expr, Expr::Lit(Lit::Unit));
-        b.expr = float_expr(e, &mut n, next);
+        b.expr = float_expr(e, &mut n, next, &values);
     }
     n
 }
@@ -941,25 +965,29 @@ const COPY_SIZE: usize = 40;
 /// that some path does not use (BUG-0035).
 const COPY_BUDGET: usize = 240;
 
-fn float_expr(e: Expr, n: &mut usize, next: &mut u32) -> Expr {
+fn float_expr(e: Expr, n: &mut usize, next: &mut u32, values: &Values) -> Expr {
     match e {
         Expr::Let(Bind::NonRec(b, r), body) if b.mult == Mult::Many => {
-            let r = float_expr(*r, n, next);
-            let body = float_expr(*body, n, next);
+            let r = float_expr(*r, n, next, values);
+            let body = float_expr(*body, n, next, values);
             sink(b, r, body, n, next)
         }
-        // A constructor of atoms is a value: binding it strictly or lazily
-        // is the same (FEAT-0065: the boxes rebuilt by a product wrapper).
-        // Made lazy, it is a change even when it stays in place (BUG-0032).
+        // A constructor of atoms that is a value: binding it strictly or
+        // lazily is the same (FEAT-0065: the boxes rebuilt by a product
+        // wrapper). Made lazy, it is a change even when it stays in place
+        // (BUG-0032). Not when building it evaluates something (BUG-0339):
+        // a CAF in a strict field may fail, and a lazy binding nothing
+        // uses would never evaluate it.
         Expr::LetStrict(b, r, body)
             if b.mult == Mult::Many
-                && matches!(&*r, Expr::Con(_, _, a) if a.iter().all(Expr::is_atom)) =>
+                && matches!(&*r, Expr::Con(_, _, a) if a.iter().all(Expr::is_atom))
+                && values.value(&r, &any_var) =>
         {
             *n += 1;
-            let body = float_expr(*body, n, next);
+            let body = float_expr(*body, n, next, values);
             sink(b, *r, body, n, next)
         }
-        e => map_children(e, &mut |c| float_expr(c, n, next)),
+        e => map_children(e, &mut |c| float_expr(c, n, next, values)),
     }
 }
 

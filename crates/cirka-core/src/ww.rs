@@ -746,6 +746,8 @@ pub(crate) struct Spec<'a> {
     pub(crate) p: &'a Program,
     /// Top-level functions: their value is a closure, never a thunk.
     funs: HashSet<&'a str>,
+    /// What the one judgment of values knows of the program (BUG-0339).
+    pub(crate) values: crate::value::Values,
 }
 
 impl<'a> Spec<'a> {
@@ -756,7 +758,11 @@ impl<'a> Spec<'a> {
             .filter(|b| !split_fun(&b.expr).1.is_empty())
             .map(|b| b.name.as_str())
             .collect();
-        Spec { p, funs }
+        Spec {
+            p,
+            funs,
+            values: crate::value::Values::new(p),
+        }
     }
 
     /// Whether evaluating `e` (to WHNF) now is cheap and certainly
@@ -974,7 +980,6 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
                 }
             }
             let mut w = CallWalk {
-                p,
                 spec: &spec,
                 none: &none,
                 arity: &arity,
@@ -993,35 +998,14 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
     }
 }
 
-/// A literal, lambda or constructor: built as a value, not a thunk (a
-/// newtype constructor is its field), or a variable of `env` (evaluated).
-/// A constructor is built in a lazy position only when its strict fields
-/// are safe to compute now (BUG-0014, the code generator's `builds_now`):
-/// values, or operations that cannot fail on values.
-pub(crate) fn is_value(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
-    match e {
-        Expr::Lit(_) | Expr::Lam(..) => true,
-        Expr::Var(x) => env.contains(&x.id),
-        Expr::Con(c, _, args) => match p.ctor(c) {
-            Some((d, _)) if d.newtype => args.first().is_some_and(|a| is_value(p, a, env)),
-            Some((d, i)) => args
-                .iter()
-                .enumerate()
-                .all(|(j, a)| !d.ctors[i].computes(j) || safe(p, a, env)),
-            None => false,
-        },
-        _ => false,
-    }
-}
-
-/// Computing `e` now cannot fail: a value, or a primitive operation that
-/// cannot fail on such operands.
-fn safe(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
-    match e {
-        Expr::Prim(op, _, args) => total_prim(*op) && args.iter().all(|a| safe(p, a, env)),
-        Expr::Cast(x, _) => safe(p, x, env),
-        _ => is_value(p, e, env),
-    }
+/// The one judgment of values ([`crate::value::Values::value`], BUG-0339)
+/// with the variables of `env` evaluated: a literal, a lambda, a function
+/// or a static constant, or a constructor whose strict fields get values
+/// (or total operations on values, the code generator builds it in a lazy
+/// position right away). A global that may be an unevaluated CAF is not
+/// one, nor a constructor that holds one in a strict field.
+pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -> bool {
+    v.value(e, &|x: &Id| env.contains(&x.id))
 }
 
 /// Which results of each function returning an unboxed tuple (CPR,
@@ -1151,7 +1135,8 @@ impl RetWalk<'_> {
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 // Lowered as a value in a lazy position, not a thunk.
-                if (is_value(self.p, r, env) && !matches!(&**r, Expr::Lam(..))) || b.ty.is_unboxed()
+                if (is_value(&self.spec.values, r, env) && !matches!(&**r, Expr::Lam(..)))
+                    || b.ty.is_unboxed()
                 {
                     self.ret_with(body, env, b.id.id, flags);
                 } else {
@@ -1197,7 +1182,7 @@ impl RetWalk<'_> {
                 for (i, a) in args.iter().enumerate() {
                     let unboxed = ts.get(i).is_some_and(Type::is_unboxed);
                     if !unboxed
-                        && !value_through_casts(self.p, a, env)
+                        && !value_through_casts(&self.spec.values, a, env)
                         && let Some(f) = flags.get_mut(i)
                     {
                         *f = false;
@@ -1218,15 +1203,14 @@ impl RetWalk<'_> {
 
 /// [`is_value`] behind casts (the zeros of the other constructors of a
 /// sum are casts of a literal).
-pub(crate) fn value_through_casts(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
+pub(crate) fn value_through_casts(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -> bool {
     match e {
-        Expr::Cast(x, _) => value_through_casts(p, x, env),
-        e => is_value(p, e, env),
+        Expr::Cast(x, _) => value_through_casts(v, x, env),
+        e => is_value(v, e, env),
     }
 }
 
 struct CallWalk<'a> {
-    p: &'a Program,
     spec: &'a Spec<'a>,
     none: &'a HashSet<u32>,
     arity: &'a HashMap<&'a str, usize>,
@@ -1240,7 +1224,7 @@ struct CallWalk<'a> {
 
 impl CallWalk<'_> {
     fn is_value(&self, e: &Expr, env: &HashSet<u32>) -> bool {
-        is_value(self.p, e, env)
+        is_value(&self.spec.values, e, env)
     }
 
     fn clear(&mut self, f: &str, from: usize) {
