@@ -9,7 +9,7 @@
 
 ## 概要
 
-麻雀のコア (`apps/games-core/mahjong`) を変えずに、GUI 版 (`mahjong/gui/`) を作る。自作の牌の絵 34 種と裏、手牌・河・鳴き・リーチ・点数の表示。UI の量が最大なので、必要なら 2 つの単位に割る (U7 の前に決める)。
+麻雀のコア (`apps/games-core/mahjong`) は、結果を変えずに `settle` の前で止まる関数を公開する小さな変更 (22 §12.1.4。U7a の最初のコミット) のほかは変えずに、GUI 版 (`mahjong/gui/`) を作る。自作の牌の絵 34 種と裏、手牌・河・鳴き・リーチ・点数の表示。UI の量が最大なので、必要なら 2 つの単位に割る (U7 の前に決める)。
 
 ## 作業内容
 
@@ -43,15 +43,15 @@
 
 | 単位 | 中身 | 閉じる作業内容 | 閉じる受け入れ条件 |
 |---|---|---|---|
-| U7a | `mahjong/gui` ライブラリ `mahjong-gui` の前半: `MahjongGui.State` (型)・`Layout` (配置・当たり)・`Art` (34 種と裏の絵の文字の行と合成・回転、480 × 631 の絵の集まり)・`Result` (終わった卓から役・翻・符・点の変化)・`Look` (場面と、場面の単体の試験 9 つ)。`GUI_SHARDS` に `("mahjong", 2)`、`REQUIRED_GUI` に `gui` (19 個)。絵の集まりの位置・場面の描くものの位置は、22 §12.1.4 の文から Python で求める。絵が独自であることはレビューで確かめる。CI の絞り: `ci-shards: lint,unit,apps,apps-gui-1,apps-gui-2,apps-gui-3` | 1 (牌 34 種と裏の絵)、2 の表示 | 2、4 の絵、6 の表示の関数 |
-| U7b | 後半: `Rules` (`startTable`・`aiStep`・`discardStep`・`discardProblem`・`passStep` と、コアとの一致の試験)・`Controls` (割り当て・命令・焦点)・`Play` (状態・`update`・待ち・`afterStep`・記録・`Game.Def`・新しい局)・`Args` (引数の読み、`--wall` の検査)。試験: 一致 (CUI の壁とシード 1〜20)、割り当て、待ち 24 フレーム、申し出、リーチ、河の最大 21 以下、ログの折り返し。CI の絞り: U7a と同じ | 2 の操作 | 1 のうちライブラリの単体の試験の部分、6 の更新の関数 |
+| U7a | **最初のコミットはコアの変更** (GUI のコードと分ける): `Mahjong.Table` に `startTable`・`discardStep`・`passStep` の 3 つを足し、`newTable`・`humanDiscard`・`humanPass` をそれらに `settle` をかけたものに書き直し (結果は変えない。CUI の 19 のケースの期待の出力は 1 バイトも変わらない)、コアの新しい単体の試験 1 つ (計算機の席が次に打つ局面で、3 つが `settle` の前の卓を返す) を同じコミットに入れる。コアの変更の後は `apps` の組が動くので、コアの試験と文字の app のケースが通る。続けて `mahjong/gui` ライブラリ `mahjong-gui` の前半: `MahjongGui.State` (型)・`Layout` (配置・当たり)・`Art` (34 種と裏の絵の文字の行と合成・回転、480 × 631 の絵の集まり)・`Result` (終わった卓から役・翻・符・点の変化)・`Look` (場面と、場面の単体の試験 9 つ)。`GUI_SHARDS` に `("mahjong", 2)`、`REQUIRED_GUI` に `gui` (19 個)。絵の集まりの位置・場面の描くものの位置は、22 §12.1.4 の文から Python で求める。絵が独自であることはレビューで確かめる。CI の絞り: `ci-shards: lint,unit,apps,apps-gui-1,apps-gui-2,apps-gui-3` | 1 (牌 34 種と裏の絵)、2 の表示、コアの変更 | 2、4 の絵、6 の表示の関数、7 のうちコアの試験 |
+| U7b | 後半: `Rules` (`aiStep` と、コアの `startTable`・`discardStep`・`passStep` を直接呼ぶ 1 手の包み。`aiStep` の繰り返しと `settle` の一致の試験、河の最大 21 以下の試験)・`Controls` (割り当て・命令・焦点)・`Play` (状態・`update`・待ち・`afterStep`・記録・`Game.Def`・新しい局)・`Args` (引数の読み、`--wall` の検査)。試験: 割り当て、待ち 24 フレーム、申し出、リーチ、リーチの牌が鳴かれた後 (22 §12.1.4)、ログの折り返し。CI の絞り: U7a と同じ | 2 の操作 | 1 のうちライブラリの単体の試験の部分、6 の更新の関数 |
 | U7c | 画面なしの app `mahjong-headless` (`gui/headless`。台本の設定の行・`Report`・`Pixels`・`Reference`) と 23 のケース (valgrind の窓 6・debug のみの窓 7・窓なし 10)。`REQUIRED_GUI` に `gui/headless` (20 個)。コアの Python のモデルと、`chi-ankan` の壁の探索 (モデルの試験)。見積もりの時間は最初の CI の実行で直す。CI の絞り: U7a と同じ | 3 | 1 (台本の入力)、3 (画面なしの画素の比較・リーク 0・長い回し)、6 の全体 |
 | U7w | 窓の app `mahjong-sdl` (`gui/sdl`、`REQUIRED_GUI` に `gui/sdl` で 21 個)、Windows の GUI の一覧 (`build-win-tests.sh` の対・`GUI_GAMES`・`GUI_REQUIRED_DLLS` と自己の試験の行・`tests/cross_build.rs`)、§9.3 の 3 つの静的な試験に `mahjong`、`mac-gui-smoke.sh` の名前 (`mahjong_sdl`・`mahjong_reference`)。22 の §10・§11・§12.1 の文書。CI の絞り: U7a の組に `misc` (`tests/cross_build.rs` を変える) を足し、`ci-cross: windows-tests,macos-runtime` (`macos-runtime` は Mac の成果物 `cross-macos` のため)。続けて全体の実行 1 回 | 残り | 5、7 (全体で `scripts/ci.sh`) |
 
   - U7a→U7b→U7c→U7w の順に 1 本のビルドのレーンで進める (AGENTS.md §5 のエージェントの運用)。U7a のあとは、`Play` が `Look` を使うので並べられない。
   - 4 つの単位に割る理由: 絵と場面 (U7a) と規則と入力 (U7b) だけで、それぞれ約 100 ターン。画面なしの app とケースは、コアのモデルを書く (U7c) ので別にする。窓の app と Windows・Mac の文書は、小さいが、`tests/cross_build.rs` と `scripts/` に触れるので (`windows-tests` が要る) 分ける (U6c と同じ)。
 - 開いた点 (レビューで決める。どれも設計の読みを選んだ所で、コアは変えない):
-  1. コアの `humanDiscard`・`humanPass`・`newTable` は `settle` を含むので、GUI が `discardProblem`・`passStep`・`startTable` として 3 つの小さな本体を写す (コアと同じ結果になることを試験が確かめる)。コアに `settle` なしの形があれば写しは要らない。コアを変えずに足りるか、レビューで確かめる。
+  1. 決めた (レビュー): コアの `humanDiscard`・`humanPass`・`newTable` は `settle` を含むので、コアに `startTable`・`discardStep`・`passStep` を足し、3 つをそれらに `settle` をかけたものにする (結果を変えない小さな例外。「コアは変えない」は、麻雀については「結果を変えずに、`settle` の前で止まる関数を公開する」の範囲だけ破る)。GUI に本体の写しは持たず、`discardProblem` はなくなる。変更とコアの試験は U7a の最初のコミット。
   2. コアは、リーチを宣言した打牌 (河の何番目か)、鳴いた牌と元の席を持たない。GUI が `riichiAt` と `Called` を持つ (卓の前後の比較で更新)。手作りの卓 (`MkTable` の直接の構成) では持たないので、元の席は 3 として扱う。
   3. コアは和了・流局の結果を構造で持たず、ログの文と点の移動だけ。GUI は `scoreFor` で求め直し、ログから勝ちの文の末尾 6 行 (流局は 2 行) を除く。コアの文の数が変わると壊れる (試験が見張る)。
   4. 1 局を 1 つのゲームとし、連荘・本場・親の移動・半荘を作らない。点を持ち越す形 (`setPoints` で足せる) は、規則を GUI が足すことになるので作らない。

@@ -33,7 +33,7 @@ FEAT-0337 の設計。Phase 5A で、2D の GUI ゲーム 7 種を作り、macOS
 | パス | 内容 |
 |---|---|
 | `lib/cirkalang/game/` | 共通の層。名前空間は `Game.*`。`lib/cirkalang/gui/` と同じ並び。標準ライブラリの根に足す (`crates/cirka/src/lib.rs` の `lib_roots`、21 §1 と同じ) |
-| `apps/games-core/<game>/gui/` | 既存のコア 4 本の GUI 版 (`cirka.toml` と `src/`)。`cui/` と同じく `{ path = ".." }` でコアに依存し、コアは変えない |
+| `apps/games-core/<game>/gui/` | 既存のコア 4 本の GUI 版 (`cirka.toml` と `src/`)。`cui/` と同じく `{ path = ".." }` でコアに依存し、コアは変えない (麻雀 (FEAT-0344) だけは例外で、結果を変えずに、`settle` の前で止まる関数を公開する。§12.1.4) |
 | `apps/games-core/<game>/gui/headless/`・`gui/sdl/` | GUI 版の 2 つの app (ADR-399)。`gui/` は後端に依存しない部分 (状態・`update`・`view`・配置・絵・場面の単体の試験) を持つライブラリのパッケージ (`src/Main.cirka` なし) で、`headless/` は `Gui.Headless` の `main` (台本を標準入力から読む。apps のハーネスのケースを持つ)、`sdl/` は `Gui.Sdl` の `main` (Linux では SDL3 がないので、ハーネスはリンクせずにコンパイルだけする) |
 | `apps/games-core/<genre>/` | 新しいコア 3 本 (`shooter`・`bullet-hell`・`platformer`)。純粋なコア |
 | `apps/games-core/<genre>/gui/` | 新しいコアの GUI 版 |
@@ -512,7 +512,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 ### 12.1 既存のコアの GUI 版 (ソリティア・チェス・ローグライク・麻雀)
 
-- コアは変えず、`Text`・`View` など CUI のモジュールは使わない。`<game>/gui/` が、コアの状態と規則の関数を呼び、`view` で場面を作り、マウスやキーを規則の入力に変える。
+- コアは変えず (麻雀だけは例外で、結果を変えずに、`settle` の前で止まる関数を公開する。§12.1.4)、`Text`・`View` など CUI のモジュールは使わない。`<game>/gui/` が、コアの状態と規則の関数を呼び、`view` で場面を作り、マウスやキーを規則の入力に変える。
 - 規則は伝統的なもので、権利はない。絵・名前・見た目は自作する (18 §1.1)。
 - ソリティア (FEAT-0338): 入力はマウスだけ。札の自作の絵、場と山と捨て札の配置、ドラッグか 2 回の押下による移動、勝ちの表示。
   - 作り (FEAT-0338 の第 2 部 (b)、ADR-399) は §12.1.1。
@@ -1140,22 +1140,22 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 | パス | パッケージ | 中身 |
 |---|---|---|
-| `gui/` | ライブラリ `mahjong-gui` (`mahjong = { path = ".." }`) | 名前空間は `MahjongGui`。`MahjongGui.State` (型だけ: 状態・動作の状態・記録)・`MahjongGui.Layout` (配置・当たり)・`MahjongGui.Art` (絵と絵の集まり)・`MahjongGui.Result` (終わりの画面の中身)・`MahjongGui.Look` (場面。場面の単体の試験)・`MahjongGui.Rules` (1 手ずつ進める関数)・`MahjongGui.Controls` (割り当てと、入力から命令への変換)・`MahjongGui.Play` (`update`・`view`・`Game.Def`・記録)・`MahjongGui.Args` (窓の app と `reference` が共有する引数の読み) |
+| `gui/` | ライブラリ `mahjong-gui` (`mahjong = { path = ".." }`) | 名前空間は `MahjongGui`。`MahjongGui.State` (型だけ: 状態・動作の状態・記録)・`MahjongGui.Layout` (配置・当たり)・`MahjongGui.Art` (絵と絵の集まり)・`MahjongGui.Result` (終わりの画面の中身)・`MahjongGui.Look` (場面。場面の単体の試験)・`MahjongGui.Rules` (計算機の 1 手 `aiStep`)・`MahjongGui.Controls` (割り当てと、入力から命令への変換)・`MahjongGui.Play` (`update`・`view`・`Game.Def`・記録)・`MahjongGui.Args` (窓の app と `reference` が共有する引数の読み) |
 | `gui/headless/` | app `mahjong-headless` (`mahjong`・`mahjong-gui` に依存) | `Gui.Headless` の `main`。モジュールは `Main`・`Headless.Script` (設定の行。命令は `Game.Script`)・`Headless.Report` (行とハッシュ。`Mahjong.Table` を取り込む)・`Headless.Pixels`・`Headless.Reference`。検証の層を要求する (`Vulkan.options`) |
 | `gui/sdl/` | app `mahjong-sdl` (`mahjong-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が取り込むのは `MahjongGui.*` だけなので、依存は `mahjong-gui` だけ。壁の検査 (`--wall` の牌が 5 枚以上でないか) は `MahjongGui.Args` が持つ。`Main` が `Mahjong.*` を取り込むなら `mahjong` も足す (パッケージは直接の依存のモジュールだけを取り込める。U3c) |
 
-- コア (`mahjong` の `src/` と `cui/`) は変えない。GUI が使うのは公開の関数と型だけで、コアに `private` の関数はない。
+- コア (`mahjong` の `src/` と `cui/`) は、下の「コアの小さな変更」のほかは変えない。例外の範囲は **「結果を変えずに、`settle` の前で止まる関数を公開する」** だけである。GUI が使うのは公開の関数と型だけで、コアに `private` の関数はない。
   - `Mahjong.Tiles`: `tileName`・`wallWithPrefix`・`compactTiles`・`countOf`・`removeOne`・`takeN`・`dropN`・`insertSorted`・`nthOr`。
   - `Mahjong.Win`: `Meld` (`meldKind`・`meldTile`・`meldTiles`)。
   - `Mahjong.Score`: `scoreFor` が返す `Score` の `scoreHan`・`scoreFu`・`scoreYakuman`・`scoreYaku`・`yakuName`・`yakuHan`・`limitName`。
   - `Mahjong.Table`:
     - 状態: `Table`・`Player` とその欄 (`tPhase`・`tLive`・`tDead`・`tKans`・`tDealer`・`tRound`・`tPlayers`・`tLog`・`pHand`・`pMelds`・`pDiscards`・`pRiichi`・`pPoints`・`pDrawn`)。
     - 見るもの: `playerAt`・`seatName`・`seatLabel`・`seatWind`・`doraIndicators`・`uraIndicators`・`riichiCount`・`isTenpai`・`tenpaiNames`・`tenpaiText`・`logLines`・`clearLog`。
-    - 1 手: `humanTsumo`・`humanRon`・`humanPon`・`humanChi`・`humanOpenKan`・`humanKan`・`discardTile`・`aiTurn`・`scanRon`・`drawTile`・`dealPlayers`・`MkTable`。
+    - 1 手: `humanTsumo`・`humanRon`・`humanPon`・`humanChi`・`humanOpenKan`・`humanKan`・`aiTurn`・`MkTable`、と新しい `startTable`・`discardStep`・`passStep` (下)。
     - 手の候補と文: `canTsumo`・`canRon`・`ponOk`・`kanOk`・`chiStarts`・`kanTiles`・`riichiProblem`・`dedupe`・`scoreFor`・`scoreSummary`・`winHeader`・`isOver`。
-    - 試験の相手 (GUI の道では呼ばない): `humanDiscard`・`humanPass`・`newTable`・`settle`。
+    - 試験の相手 (GUI の道では呼ばない): `humanDiscard`・`humanPass`・`newTable` (どれも新しい 3 つの結果に `settle` をかけたもの)・`settle`。
 - 文字のモジュールは使わない。`cui/src/Main.cirka` は app の `Main` なので、取り込めない (使い方・`help`・`show`・`offerText`・`turnText`・`statusText`・命令の読み・`loop` は文字の app だけにある。引数の読みは `MahjongGui.Args` が同じ文・範囲・既定で書き直す)。
-- 1 つの入力は、コアの 1 手 (または手の拒否) になる。GUI は規則を書き直さない。書き直すのは、下の「1 手ずつ進める」の 3 つの小さな関数だけで、コアの関数と同じ結果になることを試験が確かめる。
+- 1 つの入力は、コアの 1 手 (または手の拒否) になる。GUI は規則を書き直さない (下の「コアの小さな変更」の 3 つの関数をコアが持つので、GUI にコアの本体の写しはない)。
 - `update` は時刻にも刻みの数にも依らない (`PerFrame`、§4.4)。音の合図は出さない (下)。
 - 題名は付けず、ジャンルの言葉で呼ぶ (窓の題名は `Mahjong`)。牌の絵はすべて自作する。伝統の 3 種 (数牌・風牌・三元牌) と裏の絵で、既存の牌の絵・色・牌の並びを写さない。
 
@@ -1170,21 +1170,23 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - 局の結果は、和了のときも流局のときも、点の移動と文のログに書かれるだけで、構造として持たない。GUI は終わった卓から、`scoreFor` で役・翻・符を求め直し (終わった卓の勝者の手牌・副露・ドラ表示牌は和了の前と同じ)、点の変化は和了の前の点との差で求める。ロンの牌は敗者の河の先頭、ツモの牌は勝者の `pDrawn` である。
 - CUI の `Main.cirka` が文字だけでやること: 引数 `--seed N`・`--dealer 0..3`・`--wall TILES` の読み、命令の読み (`d`・`riichi`・`tsumo`・`ron`・`pon`・`chi`・`kan`・`pass`・`show`・`help`・`quit`)、牌の名前と位置の読み、`show` の文。コアの 1 手を呼ぶのは、`humanDiscard`・`humanTsumo`・`humanRon`・`humanPon`・`humanChi`・`humanOpenKan`・`humanKan`・`humanPass` の 8 つ。
 
-**1 手ずつ進める** (`MahjongGui.Rules`)
+**コアの小さな変更と 1 手ずつ進める** (`Mahjong.Table` と `MahjongGui.Rules`)
 
-コアの `humanDiscard`・`humanPass`・`newTable` は、返す前に `settle` で計算機の手を最後まで (利用者の番か申し出か局の終わりまで) 進める。そのまま使うと、計算機の打牌が 1 つも見えない。GUI は `settle` を呼ばず、計算機の手を 1 つずつ進める。
+コアの `humanDiscard`・`humanPass`・`newTable` は、返す前に `settle` で計算機の手を最後まで (利用者の番か申し出か局の終わりまで) 進める。そのまま使うと、計算機の打牌が 1 つも見えない。GUI は `settle` を呼ばず、計算機の手を 1 つずつ進める。そのために、コアに次の小さな変更を 1 つ入れる。
 
-- 計算機の 1 手 (`aiStep t`): `Acting s` (s ≠ 0) のとき `aiTurn t s`。1 回の呼び出しで、ツモ和了か、打牌 (ロンの判定・鳴きの申し出・次の人のツモまで) が起きる。`settle` の 1 回り分と同じ。
-- 利用者の打牌 (`discardStep t k riichi`): 判定を通れば `discardTile (clearLog t) 0 k riichi`。判定 `discardProblem t k riichi` は、`humanDiscard` の拒否の順と文をそのまま写した (`It is not your turn to discard.`・`You do not hold that tile.`・`After riichi you can only discard the tile you drew.`、リーチなら `riichiProblem t p k`)。空の文は通る。
-- 見送り (`passStep t`): 段 0 は `scanRon t d 牌 (5 − d)`、段 1 は `drawTile t ((d + 1) % 4)`。`humanPass` から `settle` を除いたもの。
-- 最初の卓 (`startTable wall dealer`): `newTable` の本体 (`MkTable` に `dealPlayers`・牌山の分け方・`Acting dealer`) を作って `drawTile t dealer` までで、`settle` はしない。親が席 0 以外なら、最初の計算機の打牌も 1 手ずつ進む。
-- 試験 (`MahjongGui.Rules` の `test`): 3 つの関数の結果が、コアの関数と同じになることを、手作りの局面と CUI のケースの壁で確かめる。
-  - `startTable` の後を `aiStep` で利用者の番か申し出か局の終わりまで進めた卓が、`newTable` の卓と同じ。
-  - `discardStep` の後を同じように進めた卓が、`humanDiscard` の卓と同じ。
-  - `passStep` の後を同じように進めた卓が、`humanPass` の卓と同じ。
-  - 同じとは、`Headless.Report` と同じ形の卓のハッシュ (下) が合うこと。
-  - `discardProblem` が `Err` の文と同じ文を返し、`Ok` のとき空を返すことを、牌 0〜33 のすべてで確かめる。
-  - 壁は CUI の 19 のケースの壁・親・シードと、シード 1〜20 (親 0〜3)。毎回引いた牌を切るだけで局が終わるまで続けて (申し出は見送る)、河の牌の数の最大が 21 以下であることも確かめる。
+- **コアの変更** (麻雀だけの例外。範囲は **「結果を変えずに、`settle` の前で止まる関数を公開する」** だけで、ほかは変えない):
+  - `Mahjong.Table` に 3 つの関数を足す。
+    - `startTable(wall, dealer, round) -> Table`: 今の `newTable` の本体から最後の `settle` を除いたもの (`MkTable` に `dealPlayers`・牌山の分け方・`Acting dealer` を入れ、`drawTile t dealer` まで)。
+    - `discardStep(t, k, riichi) -> Result String Table`: 今の `humanDiscard` の判定 (`It is not your turn to discard.`・`You do not hold that tile.`・`After riichi you can only discard the tile you drew.`、リーチなら `riichiProblem t p k`) を通れば `Ok (discardTile t 0 k riichi)`、通らなければ `Err 文`。`settle` はしない。
+    - `passStep(t) -> Result String Table`: 今の `humanPass` から `settle` を除いたもの (段 0 は `scanRon t d 牌 (5 − d)`、段 1 は `drawTile t ((d + 1) % 4)`、申し出でなければ `Err "There is nothing to pass."`)。
+  - `newTable w d r` は `settle (startTable w d r)` に、`humanDiscard t k riichi` は `discardStep` の `Ok t2` を `Ok (settle t2)` にして `Err` はそのまま返す形に、`humanPass t` も同じ形に書き直す。3 つとも結果は変わらない。CUI の 19 のケースの期待の出力は 1 バイトも変わらない。`lib/cirkalang` は変えない。
+  - 試験: `Mahjong.Table` の `tests` に 1 つ足す。計算機の席が次に打つ局面 (親が席 1 の始め、席 0 の打牌の後、席 3 の打牌への見送り) で、`startTable`・`discardStep`・`passStep` がそれぞれ `settle` の前の卓 (`Acting s`、`s ≠ 0`) を返し、`settle` をかけた卓が `newTable`・`humanDiscard`・`humanPass` の卓と同じになること。
+  - **この変更と試験は、U7a の最初のコミットにする。GUI のコードと分ける。**
+- GUI は `startTable`・`discardStep`・`passStep` を直接呼ぶ (`MahjongGui.Rules` は `aiStep` のほか、これらを 1 手の呼び出しに包む)。呼ぶ前に `clearLog` した卓を渡す。断りの文は `discardStep` の `Err` から取る (GUI に判定の写しは持たない)。
+- 計算機の 1 手 (`aiStep t`): `Acting s` (s ≠ 0) のとき `aiTurn t s`。1 回の呼び出しで、ツモ和了か、打牌 (ロンの判定・鳴きの申し出・次の人のツモまで) が起きる。`settle` の 1 回り分と同じ。親が席 0 以外なら、最初の計算機の打牌も `startTable` の後に 1 手ずつ進む。
+- 試験 (`MahjongGui.Rules` の `test`):
+  - `startTable`・`discardStep`・`passStep` の後を `aiStep` で利用者の番か申し出か局の終わりまで進めた卓が、`settle` をかけた卓と同じ。同じとは、`Headless.Report` と同じ形の卓のハッシュ (下) が合うこと。壁は CUI の 19 のケースの壁・親・シードと、シード 1〜20 (親 0〜3)。
+  - 毎回引いた牌を切るだけで局が終わるまで続けて (申し出は見送る)、河の牌の数の最大が 21 以下であること。
 
 **画面** (論理の画素。原点は左上)
 
@@ -1328,7 +1330,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `Ask f` | リーチ・牌のクリック | 読み飛ばす |
 | `Done` | 決める・`New hand` のクリック | 新しい局 (下) |
 
-  - リーチの選びの間 (`riichiMode`)、切れる牌は `riichiProblem` が空の牌だけ。ほかの牌のクリックと決めるは、その `riichiProblem` の文を `reason` に出す (切らない)。リーチ後 (`pRiichi`) は引いた牌以外が暗く、ほかの牌を切ろうとすると `discardProblem` の文 (`After riichi you can only discard the tile you drew.`)。
+  - リーチの選びの間 (`riichiMode`)、切れる牌は `riichiProblem` が空の牌だけ。ほかの牌のクリックと決めるは、その `riichiProblem` の文を `reason` に出す (切らない)。リーチ後 (`pRiichi`) は引いた牌以外が暗く、ほかの牌を切ろうとすると `discardStep` の `Err` の文 (`After riichi you can only discard the tile you drew.`)。
   - 同じ手牌の同じ種類の牌 (2 枚の `5m`) は、どちらをクリックしても同じ種類を切る。
   - **新しい局**: シードを `(シード + 1) mod 1000000000`、壁の先頭は空、親は同じ。点は 25000 に戻る。ログと `reason` を空にする。
 - 命令の記録 `data Note { Did String; Said String; Refused String; Asked String; Ended String; }` を、`update` の初めに空にし、起きた順に足す (下の画面なしの出力)。
@@ -1379,7 +1381,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 7. 利用者の手牌: 引いた牌を除いた列を左から、離した引いた牌。
 8. 終わりの画面 (`Over` のとき): 枠・見出し・手牌・ドラ・役・点・要約・案内・ボタン。
 
-**場面の単体の試験** (`MahjongGui.Look` の `test`。描くものの位置・絵の番号・色・順を、上の規則から手で書く。状態はコアの `newTable`・`wallWithPrefix`・`MkTable`・`newPlayer` と `MahjongGui.Rules` で作る。描くものの数は、欄の文字を空白も含めて数える)
+**場面の単体の試験** (`MahjongGui.Look` の `test`。描くものの位置・絵の番号・色・順を、上の規則から手で書く。状態はコアの `startTable`・`discardStep`・`passStep`・`wallWithPrefix`・`MkTable`・`newPlayer` と `MahjongGui.Rules` の `aiStep` で作る。描くものの数は、欄の文字を空白も含めて数える)
 
 1. `tsumo` の始め (CUI の `tsumo` と同じ壁・親 0・シード 1): 自分の番。手牌は `1m 2m 3m 4m 5m 6m 7m 8m 9m 1p 2p 5s 5s` と引いた `3p`。描くものは 161 (卓 1・欄 26 + ドラ表示 5 + 席の行 53・裏 39・状態 10・ボタン 13・手牌 14)。
    - 卓 (203) を `(0, 0)`。ドラ表示牌 `2p` (種類 10 → 絵 105) を `(372, 48)`、残り 4 枠は裏 (197) を `(386, 48)`・`(400, 48)`・`(414, 48)`・`(428, 48)`。
@@ -1424,7 +1426,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **`Rules`・`Controls`・`Play` の試験** (事象の列を `Game.Input.frameInput` にかけ、`update` を続ける。`Game.Test.runFrames` でもよい)
 
-- 1 手ずつ進める 3 つの関数と、コアの関数の一致 (上)。
+- `aiStep` の繰り返しと `settle` の一致、河の牌の数の最大 (上)。
 - 割り当て: 表のすべての元 (台本で押せない `scanR`・`scanK` を含む) の `KeyDown … False` が、その動作の命令になる。表の元はどれも 1 つの動作にだけ結ばれている。
 - 待ち: `Wait 24` から、23 フレーム何も起きず、24 番目に `aiStep`。待ちの間の押下は卓を変えない。親が席 0 以外の始めは、フレーム 23 に最初の手。
 - 自分の番: ポインタの位置で印が動く (動かさないポインタでは変わらない)。クリックで切り、リーチの選びではリーチの牌を切る。リーチ後は引いた牌だけ切れて、ほかは断り。
@@ -1532,7 +1534,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **Windows (§10 の 1〜3)**
 
-1. 規則と状態: 麻雀は既存のコアで、新しい再生の app を持たない。コアと文字の app は変わらず、`mahjong_cui`・`mahjong_cui-debug` の各ケース (19 ケース × 2 つのランタイム = 38 行、`CUI_GAMES` に `mahjong` はすでにある) は U1b-4 から Windows の一覧にあり、Linux と同じ出力を出す。**新しいものはない。** `.environ`・`.setup/`・`.files/`・`requires:` を持つケースはなく、`# skipped` は 0 (引数が空・空白・引用符を含むケースもない: `--wall` の値は牌の記号だけ)。GUI の命令の変換と 1 手ずつ進める関数は純粋で、Linux の試験が確かめる。
+1. 規則と状態: 麻雀は既存のコアで、新しい再生の app を持たない。コアは `startTable`・`discardStep`・`passStep` を足すだけで (結果は変わらない。U7a の最初のコミット)、文字の app は変わらず、`mahjong_cui`・`mahjong_cui-debug` の各ケース (19 ケース × 2 つのランタイム = 38 行、`CUI_GAMES` に `mahjong` はすでにある) は U1b-4 から Windows の一覧にあり、Linux と同じ出力を出す。**新しいものはない。** `.environ`・`.setup/`・`.files/`・`requires:` を持つケースはなく、`# skipped` は 0 (引数が空・空白・引用符を含むケースもない: `--wall` の値は牌の記号だけ)。GUI の命令の変換と `aiStep` は純粋で、Linux の試験が確かめる。
 2. `mahjong-sdl` を `tests-win/gui/mahjong_sdl.exe` に作る (U7w が `build-win-tests.sh` の対の並びに `mahjong_sdl:apps/games-core/mahjong/gui/sdl` を、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `mahjong_sdl` を足し (自己の試験の行も)、`tests/cross_build.rs` の一覧の試験も足す)。確かめること (§12.2.1 の U3c の形):
    - 取り込む DLL は `KERNEL32.dll`・`SDL3.dll`・`vulkan-1.dll` の 3 つで、C ランタイムの DLL はない。
    - `vulkan-1.dll` から取り込む関数は、どれも核の関数 (拡張の接尾辞のない名前) か `VULKAN_LOADER_KHR` の 10 個 (`VK_KHR_surface`・`VK_KHR_swapchain`)。それ以外の名前と序数での取り込みは失敗にする。数は決めず、その行に出す (ほかの 3 本は 91)。
@@ -1552,12 +1554,12 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 **設計で選んだこと** (2026-12-29。読みを選んだ所と、決めきれなかった所は FEAT-0344 のメモの「開いた点」に書いた。レビューで直す)
 
 1. 1 局を 1 つのゲームとする。局が終わったら Return で次のシードの新しい局 (点は 25000 に戻る)。連荘・本場・親の移動は、コアにないので作らない。
-2. 計算機の手は 1 手ずつ見せる。待ちは 24 フレームで、`settle` は GUI の道では呼ばない。
+2. 計算機の手は 1 手ずつ見せる。待ちは 24 フレームで、`settle` は GUI の道では呼ばない。そのため、コアに 3 つの関数を足す (結果を変えず、`settle` の前で止まるだけ)。
 3. 牌の絵は 2 つの大きさ (11 × 15・18 × 26) の合成で作り、数字と種の印で種類を見分ける。伝統の筒子・索子の点や棒の並びは描かない。
 4. 河は席ごとに向きを回さない。
 5. 音は鳴らさない。
 6. 窓は 960 × 540 で、論理は 480 × 270。
-7. 局の始めの卓は `newTable` を使わず、`startTable` で作る (`settle` を除くため)。
+7. コアの変更は、麻雀だけの例外として、`startTable`・`discardStep`・`passStep` を公開することに限る (`newTable`・`humanDiscard`・`humanPass` はこれらに `settle` をかけたものになる。結果は変わらない)。局の始めの卓は `startTable` で作る。GUI にコアの本体の写しを持つ案は、写しが規則の変更に追いつかなくなるので採らない。
 
 ### 12.2 新しいコア (シューティング 2 本とアクション)
 
