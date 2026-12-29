@@ -358,6 +358,96 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The cells of a table row: split at every `|` that is not escaped as
+/// `\|` (also inside a code span, as GitHub does); a leading and a trailing
+/// pipe do not make a cell.
+fn cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                cur.push(c);
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            '|' => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    if line.starts_with('|') {
+        out.remove(0);
+    }
+    if line.ends_with('|') && !line.ends_with("\\|") {
+        out.pop();
+    }
+    out
+}
+
+/// Whether `cell` is a cell of a delimiter row (`---`, `:--`, `:-:`, `--:`).
+fn is_delimiter_cell(cell: &str) -> bool {
+    let c = cell.trim();
+    let c = c.strip_prefix(':').unwrap_or(c);
+    let c = c.strip_suffix(':').unwrap_or(c);
+    !c.is_empty() && c.bytes().all(|b| b == b'-')
+}
+
+/// A table row that has more cells than the header of its table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WideRow {
+    /// The line of the row (counted from 1).
+    pub line: usize,
+    /// The number of cells of the header.
+    pub header: usize,
+    /// The number of cells of the row.
+    pub cells: usize,
+}
+
+/// The tables of a page (outside of fenced code blocks): how many there are,
+/// and the rows that have more cells than their header. GitHub drops the
+/// extra cells of such a row, so a pipe in a cell (also inside a code span)
+/// has to be written `\|`. A table is a header row followed by a delimiter
+/// row of as many cells; its rows are the following lines that start with `|`.
+pub fn tables(text: &str) -> (usize, Vec<WideRow>) {
+    let text = without_fences(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut count = 0;
+    let mut wide = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let head = cells(lines[i]);
+        let delim = cells(lines[i + 1]);
+        let is_table = lines[i].contains('|')
+            && lines[i + 1].contains('|')
+            && !delim.is_empty()
+            && delim.iter().all(|c| is_delimiter_cell(c))
+            && delim.len() == head.len();
+        if !is_table {
+            i += 1;
+            continue;
+        }
+        count += 1;
+        let mut j = i + 2;
+        while j < lines.len() && lines[j].trim_start().starts_with('|') {
+            let n = cells(lines[j]).len();
+            if n > head.len() {
+                wide.push(WideRow {
+                    line: j + 1,
+                    header: head.len(),
+                    cells: n,
+                });
+            }
+            j += 1;
+        }
+        i = j;
+    }
+    (count, wide)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,5 +565,43 @@ mod tests {
                 "a.md: gone.md",
             ]
         );
+    }
+
+    #[test]
+    fn a_table_with_no_extra_cells_is_good() {
+        let text = "| a | b |\n| --- | :---: |\n| 1 | 2 |\n| 3 |\n";
+        assert_eq!(tables(text), (1, vec![]));
+        // Leading and trailing pipes are optional.
+        let text = "a | b\n--|--\n1 | 2\n| 3 | 4\n| 5 | 6 |\n";
+        assert_eq!(tables(text), (1, vec![]));
+    }
+
+    #[test]
+    fn a_pipe_in_a_code_span_cuts_the_row_unless_escaped() {
+        let bad = "| a | b |\n| - | - |\n| `|x|` | 2 |\n";
+        assert_eq!(
+            tables(bad),
+            (
+                1,
+                vec![WideRow {
+                    line: 3,
+                    header: 2,
+                    cells: 4
+                }]
+            )
+        );
+        let good = "| a | b |\n| - | - |\n| `\\|x\\|` | 2 |\n";
+        assert_eq!(tables(good), (1, vec![]));
+    }
+
+    #[test]
+    fn a_table_in_a_fence_or_without_a_delimiter_row_is_not_read() {
+        let text = "```\n| a |\n| - |\n| 1 | 2 | 3 |\n```\n";
+        assert_eq!(tables(text), (0, vec![]));
+        let text = "| a | b |\n| 1 | 2 | 3 |\n";
+        assert_eq!(tables(text), (0, vec![]));
+        // A delimiter row of another width does not start a table.
+        let text = "| a | b |\n| - |\n| 1 | 2 | 3 |\n";
+        assert_eq!(tables(text), (0, vec![]));
     }
 }
