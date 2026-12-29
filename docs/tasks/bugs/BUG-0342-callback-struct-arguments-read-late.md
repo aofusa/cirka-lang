@@ -47,3 +47,4 @@ handler は、C から渡された引数を、呼ぶ前に左から順にすべ�
 ## メモ
 
 - 2026-12-29 BUG-0339 の残ったサンクの分類で見つけた。レビューで、切り替えの後まで待たず、critical として今すぐ起票すると決めた。FEAT-1050 の検証器は、この形のサンク (遅延の位置に置いた値) を拒むので、FEAT-1050 より先に直す。U7a より前に main に入れる。
+- 2026-12-29 赤の試験 af9197ff (`tests/cirkalang/run/v010/callback_struct_args_late.{cirka,c,stdout}` と cirkalang-lower の単体 `c_called_functions_read_struct_arguments_before_the_call`。単体は `App` の引数・`Con` のフィールド・遅延の `let` (再帰も) の右辺を遅延の位置として数える)、修正 0c3a281f (`callback_handler` で箱に入れた引数を左から順に `let!` で束縛してから呼ぶ)。フロントエンドの他の所に同じ形は見つからなかった。`I#`/`F#` のフィールドに効果のある呼び出しを置く所 (lib.rs の `cirka_chan_len`・`cirka_region_cell`・`cirka$read_int`・`cirka_argc`・`cirka_bytes_addr`・`dense_int`/`dense_index`・`cirka_dense_dot`) は、どれも式全体がプリミティブの関数本体の末尾 (`IO` なら状態の引数の λ の下、`unbox` の `case` の選択肢の中) にあるので安全。CI で確かめる。
