@@ -185,10 +185,14 @@ pub fn float_dict_fields(p: &mut Program) -> usize {
 /// Moves the `let`s around the dictionary constructor of bind `i` to globals.
 /// A strict `let` must bind a value, so that nothing runs earlier or later
 /// (one that building evaluates nothing, [`Values::value`], BUG-0339: a
-/// global evaluates when first used, not where the binding was).
+/// global evaluates when first used, not where the binding was). The only
+/// variables there are the chain's own bindings: a strict one, and a lazy
+/// one of a value, are evaluated; a lazy one of anything else may be a
+/// thunk, which a strict field would evaluate (BUG-0340).
 fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>, values: &Values) {
     let mut tvs: Vec<(TyVar, Kind)> = Vec::new();
     let mut lets: Vec<(Binder, Expr)> = Vec::new();
+    let mut ev: HashSet<u32> = HashSet::new();
     let mut e = &p.binds[i].expr;
     while let Expr::TyLam(v, k, x) = e {
         tvs.push((v.clone(), k.clone()));
@@ -197,10 +201,16 @@ fn float_dict_lets(p: &mut Program, i: usize, new: &mut Vec<TopBind>, values: &V
     loop {
         match e {
             Expr::Let(Bind::NonRec(b, rhs), body) => {
+                if values.value(rhs, &|x: &Id| ev.contains(&x.id)) {
+                    ev.insert(b.id.id);
+                }
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
-            Expr::LetStrict(b, rhs, body) if rhs.is_value() && values.value(rhs, &any_var) => {
+            Expr::LetStrict(b, rhs, body)
+                if rhs.is_value() && values.value(rhs, &|x: &Id| ev.contains(&x.id)) =>
+            {
+                ev.insert(b.id.id);
                 lets.push((b.clone(), (**rhs).clone()));
                 e = body;
             }
