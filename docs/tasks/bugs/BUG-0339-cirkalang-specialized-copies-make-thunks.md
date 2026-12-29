@@ -91,14 +91,14 @@ a50 (実行 52554034293、BUG-0338 の修正と stderr の末尾を出す試験�
 - 変えない: `ww.rs` の `Spec::ok` の遅延の `let` (891 行付近)。遅延の束縛は MIR が作るかサンクにするかで、どちらも評価しない。変数が評価済みかは `ok` が別に決める。
 - 変えない: `lint.rs` (876・911 行付近)。Lint は形の規則 (遅延の束縛が線形の値を捕まえない、unboxed の再帰の束縛がない) を検査する。
 - 変えた: float-in の変数。前はすべての変数を評価済みとみなした (`any_var`) ため、aCHC で仮引数がサンク (`f (error "bad")`) のとき `let !w = W x` を遅延にして捨てた (BUG-0339 より古い誤り、BUG-0340)。評価済みと分かる変数 (`whnf_params` の仮引数、`let!`・`case` の束縛子、構築で計算したフィールドと newtype のフィールド、unboxed の束縛子、遅延に束縛した値) だけを数える。CirkaLang の代償: 評価済みと分からない変数を計算するフィールドに持つ構築子の `let!` は、使う経路へ沈まずに `let!` のまま残る。
-- 変数の扱いは、ほかの Core のパス (正格化・先行評価・単純化器の浮上・`known_globals`) では前と同じ (評価済みとみなす)。正格化と先行評価は、値と判定したものを正格にしない側にだけ使うので、誤って値とみなしても遅延のまま残るだけである。`known_globals` は大域変数の最上位で、局所の変数がない。単純化器の浮上は内側の構築子を遅延に束縛するが、外側の `let!` がそれを評価し、その `let!` は `total` でも float-in でも捨てられない。`ww` と Core → MIR は評価済みと分かる変数だけを値とする。
+- 変数の扱いは、ほかの Core のパス (正格化・先行評価・単純化器の浮上・`known_globals`) では前と同じ (評価済みとみなす)。正格化と先行評価は、値と判定したものを正格にしない側にだけ使うので、誤って値とみなしても遅延のまま残るだけである。`known_globals` は大域変数の最上位で、局所の変数がない。単純化器の浮上は内側の構築子を遅延に束縛するが、外側の `let!` がそれを評価し、その `let!` は `total` でも float-in でも捨てられない。ただし外側のフィールドが遅延のときは、外側の `let!` は内側を評価せず、遅延に束縛した内側の構築子は単純化器の `known` に入る。その穴は BUG-0340 の 3 つ目の場所で、この単位では直さない。`ww` と Core → MIR は評価済みと分かる変数だけを値とする。
 - 変えた: 辞書の `let` の大域化 (`float_dict_lets`) の変数。鎖の束縛のうち `let!` と、値の遅延の `let` だけを評価済みとする (BUG-0340、c95684d9。試験 4cc08c9c)。
 
 ## 修正
 
 - [x] 回帰テストを追加 (6d5ea8e4: `static_constructor_globals_are_values`・`float_in_keeps_strict_constructors_of_unevaluated_globals`・run v010 の `strict_fold_copies_stack`・`strict_copy_argument_error`。`tests/ir_hashes.rs` の `IRTHUNKS`)
 - [x] 回帰テストを追加 (d9ed6586: run v010 の `strict_fold_caf_head_stack` (頭が実行時に計算する CAF の積み上げ値)・`strict_let_nested_constructor_error`、core の `let_strict_keeps_constructors_of_unevaluated_globals_strict`、mir の `nested_static_constants_are_static_objects`、achc diff の `strict_bang_constructor_error`。`static_constructor_globals_are_values` は `main` で `go` の結果を `let!` に束縛するように直した: `total` の引数の呼び出しは遅延の位置で、それ自体がサンクになるため)
-- [ ] 修正 (23c8e29b): 1 つの判定 `cirka_core::value::Values::value` と、MIR の静的なオブジェクトと同じ規則の `value::static_globals` (最小不動点)。上の箇所がそれを使う。Core → MIR は静的な大域変数を `force` せずに使い、入れ子の静的な定数も静的なオブジェクトになる。`force` せずに使った大域変数を `Module::unforced` に記録し、MIR の検証器が Perceus の後にすべてのビルドで、そのすべてが `Module::static_globals` にあることを確かめる (M0104、b20a5e59。最初の debug だけの確かめ `check_statics` を置き換えた)。`known_globals` も同じ判定にした (78698f06。試験 e2a2851f と `known_globals_are_values`)。float-in は評価済みと分かる変数だけを数える (b52c1ca2。試験 acdc188f の achc diff `strict_bang_constructor_parameter`)。辞書の `let` の大域化も同じ (c95684d9、BUG-0340)。印は、全体の実行と IR の門が通ったら付ける
+- [ ] 修正 (23c8e29b): 1 つの判定 `cirka_core::value::Values::value` と、MIR の静的なオブジェクトと同じ規則の `value::static_globals` (最小不動点)。上の箇所がそれを使う。Core → MIR は静的な大域変数を `force` せずに使い、入れ子の静的な定数も静的なオブジェクトになる。`force` せずに使った大域変数を `Module::unforced` に記録し (`whnf` と、静的な定数をそのまま渡す `lazy` の両方で。`lazy` の分は 4ce9651c、試験 b69022ee)、MIR の検証器が Perceus の後にすべてのビルドで、そのすべてが `Module::static_globals` にあることを確かめる (M0104、b20a5e59。最初の debug だけの確かめ `check_statics` を置き換えた)。`known_globals` も同じ判定にした (78698f06。試験 e2a2851f と `known_globals_are_values`)。float-in は評価済みと分かる変数だけを数える (b52c1ca2。試験 acdc188f の achc diff `strict_bang_constructor_parameter`)。辞書の `let` の大域化も同じ (c95684d9、BUG-0340)。印は、全体の実行と IR の門が通ったら付ける
 
 ## メモ
 
