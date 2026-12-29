@@ -5,7 +5,7 @@
 - マイルストーン: P2
 - 優先度: P1
 - 依存: FEAT-0340, FEAT-0338
-- 設計: [22-games-2d.md](../../design/22-games-2d.md) (ADR-390〜395)
+- 設計: [22-games-2d.md](../../design/22-games-2d.md) (ADR-390〜395、ADR-413。作りは §12.2.2)
 
 ## 概要
 
@@ -37,5 +37,19 @@
 ## メモ
 
 - 2026-12-28: U1b のスプライトの数のベンチ (ci-bench 52268170302、22 §8 の 9)。CI の機械の lavapipe の値で、実機の GPU ではない。5000 個で、場面からスプライトまで (`sceneAt`・整列・`spriteOf`) と `setSprites` の合計は、中央値 3.6 ミリ秒・最大 5.1 ミリ秒で、1 フレーム (16.7 ミリ秒) の約 22 % と 31 %。描画は含まない。U5 では、この上に更新と描画が加わる。
+- 2026-12-29 U5-d (設計、`docs/p5-u5d`): 22 §12.2.2 と ADR-413 を書いた。決めたこと:
+  - 22 §8 の 4 の「半透明が重なる画素」: CPU の参照 (`Game.Test.blend`) は変えず、画素ごとの許しを、一番上の不透明な描くものより上の半透明の描くものの数 `k` にする (`Game.Test.layered`)。既存の期待の出力と IR の門のプログラムの IR は変わらない。弾幕の絵は不透明か透明だけなので、弾幕の画素の比較は今の `agreement` (`0 blended`)。
+  - 作業内容の 3 (当たりの判定を速く): 格子は作らない。敵の弾が当たりうるのは自機の箱 1 つだけなので、判定は敵の弾の数に比べて線形 (自機の弾 ≤ 20 と敵 ≤ 32 の組は定数)。この理由で作業内容の 3 を閉じる (22 §12.2.2 の「当たり」)。
+  - 敵の弾の上限は 1024 (U1b のベンチの、描くもの 1 つ最大約 1.0 マイクロ秒から、CI の 1 フレームの見積もりが 2 ミリ秒以下になる最大の 2 の冪)。超える弾は捨てて数える。
+  - 一番重い場面は `wave 0`・`ghost` の刻み 200 から。`bench/bullet-hell` で部分ごとに測り、CI で記録し、Mac の実機の `total` の p99 が 8 ミリ秒以下なら目標を 8 ミリ秒に決める (22 §12.2.2 の「目標の値の決め方」)。
+  - GUI は `apps-gui-2` (見積もり約 911 秒。レビューの決定でローグライクは `apps-gui-1` に移る。約 900 秒を超えたら 3 つ目の組を足し、U5b の最初の CI で判断する)。
+- 単位 (どれも約 100 ターン。期待の出力は、22 §12.2.2 の文から書いた Python のモデル (git の外) で求め、コードと実行から写さない。受け入れ条件の番号は上の一覧の順で、1 が `Game.Step` の性質 1、13 が `scripts/ci.sh`。13 は各単位で満たし、U5c で閉じる):
 
+| 単位 | 中身 | 閉じる作業内容 | 閉じる受け入れ条件 |
+|---|---|---|---|
+| U5-0 | 共通の層: `Game.Test` の末尾に `Layered`・`layered` と `tests { }`、新しい試験 `tests/cirkalang/run/v010/game_layers.cirka` (`requires: vulkan`)。期待は重なりの規則の Python のモデル。IR の門は `game_layers` の 2 行が増えるだけで、ほかのプログラムの IR が変わらないことを確かめる。U5a〜U5c はこれに依らないので、並べて進めてよい (作る単位は 1 つずつ) | (22 §8 の 4 の決まり) | — |
+| U5a | コア `bullet-hell` (8 つのモジュールと `test`) と再生の app `bullet-hell-cui` (38 のケース)。コアの Python のモデル (規則・要約・ハッシュ) を 22 §12.2.2 から書き、§12.2.2 の導きの値と同じになることを先に確かめる。`check-cross-artifacts.py` と `tests/cross_build.rs` の `CUI_GAMES` に `bullet-hell`、`the_bullet_hell_replay_uses_integers_only` | 1、2 の再生の app、3 | 1・2 (FEAT-0340 の `game_step` が試す。このゲームは同じ `Game.Step` を使うので、その試験を名指しして閉じる)、4、5 の x86-64 と Windows、6 |
+| U5b | GUI のライブラリ `bullet-hell-gui` と画面なしの app `bullet-hell-headless` (15 のケース、画素の比較、参照の絵)、3 通りの試験、場面の単体の試験 9 つ。`GUI_SHARDS` に `("bullet-hell", 2)`、`REQUIRED_GUI` に `gui`・`gui/headless`。絵の集まりの位置・画素のハッシュ (`pixels.py`)・音のハッシュ (`Synth` のモデル) を Python のモデルで求める。音と絵が独自であることをレビューで確かめる | 2 の GUI のうち画面なし | 3、8、9 の画面なしの部分、10、12 |
+| U5c | 窓の app `bullet-hell-sdl` (`REQUIRED_GUI` に `gui/sdl`)、Windows の GUI の一覧 (`build-win-tests.sh`・`GUI_GAMES`・`GUI_REQUIRED_DLLS`・`tests/cross_build.rs`)、`the_bullet_hell_replay_has_no_floating_point_on_aarch64`、`mac-gui-smoke.sh` の名前 (`bullet_hell_sdl`・`bullet_hell_reference`・`bullet_hell_replay`・`bullet_hell_bench`)、`bench/bullet-hell` (`expect` はコアのモデル)。ci-bench の値をここと 22 §13 に書き、Mac に届けば目標を決める (届かなければ CI で仮に決め、Mac の値は U8)。22 §12.2 と §11 の行の文書 | 2 の残り、4 | 5 の arm64、7、9、11、13 |
 
+- 未決: Mac の `Gui.Headless` (`bench/bullet-hell` の GPU の部分) が動くかは確かめていない (動かなければ `cpu` で測り、バグを起票する)。画素のハッシュ・音のハッシュ・`end:` のハッシュと長いケースの行は、U5a・U5b の Python のモデルで求める。見積もりの時間は、U5a・U5b の最初の CI の実行で直す。
