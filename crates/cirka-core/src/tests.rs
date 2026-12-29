@@ -898,6 +898,49 @@ fn let_strict_keeps_constructors_of_unevaluated_globals_strict() {
     assert!(m.contains("bad"), "{all}");
 }
 
+/// The Core of a global `wbad = W bad`, a constructor of atoms (a known
+/// global) whose strict field holds `bad`, a CAF that may fail
+/// (BUG-0339): `wbad` is a CAF, not a value, so evaluating it may fail.
+/// `body` uses it in `main` without using what it gives.
+fn known_global_shape(body: &str) -> String {
+    format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def bad Box
+           (case (extern arg) (k Int#) Box (0 (panic \"too big\" Box)) (_ (con B () 1))))
+         (def wbad W (con W () bad))
+         (def main Int# {body})"
+    )
+}
+
+/// `main` still evaluates `wbad` after the optimizations of `body`.
+fn keeps_known_global(body: &str) {
+    let mut p = parse_program(FileId(0), &known_global_shape(body)).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("wbad"), "{all}");
+}
+
+/// `let! x = wbad` with `x` unused evaluates `wbad` (BUG-0339): a known
+/// global is not evaluated already unless it is a value, so the strict
+/// binding is no plain substitution.
+#[test]
+fn let_strict_of_a_known_global_keeps_its_evaluation() {
+    keeps_known_global("(let! (x W wbad) 3)");
+}
+
+/// `case wbad of W y -> 3` with `y` unused forces `wbad` (BUG-0339): a
+/// known global that is not a value is not taken apart without its
+/// evaluation.
+#[test]
+fn case_of_a_known_global_keeps_its_force() {
+    keeps_known_global("(case wbad (s W) Int# ((W y) 3))");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
