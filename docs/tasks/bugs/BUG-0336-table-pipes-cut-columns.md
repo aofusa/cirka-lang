@@ -39,4 +39,4 @@ GitHub で `docs/guide/README.md` を開き、77 行目の表の行が途中で�
 
 ## メモ
 
-- 2026-12-29: 回帰テストは `tests/workspace.rs` の `doc_table_rows_fit_their_headers` (読み取りは `tests/markdown.rs` の `tables`)。見出しよりセルが多い 18 行 (上の一覧) を直した: 内容の縦線は `\|` にし、ADR-300〜303 は余ったセルを取り除いた。親が `ci-shards: lint,misc` で確かめる。
+- 2026-12-29: 回帰テストは `tests/workspace.rs` の `doc_table_rows_fit_their_headers` (読み取りは `tests/markdown.rs` の `tables`)。見出しよりセルが多い 18 行 (上の一覧) を直した: 内容の縦線は `\|` にし、ADR-300〜303 は余ったセル (5 つ目の ` CirkaLang`。見出しは 4 列なので GitHub では元から表示されていなかった。判断の文に `cirka-sh`・`cirka-calc` とあり、失う情報はない) を取り除いた。親が `ci-shards: lint,misc` で確かめる。
