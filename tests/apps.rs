@@ -68,9 +68,9 @@ const GUI_SHARD_COUNT: usize = 2;
 /// What the GUI functions must find together (an empty or wrong set fails;
 /// each function requires the entries of its games): the GUI projects of the
 /// solitaire, the chess and the shooter (its `gui/sdl` came with FEAT-0340's
-/// U3c), and the roguelike's library (FEAT-0341's U4a; its `gui/headless`
-/// and `gui/sdl` come with U4b and U4c).
-const REQUIRED_GUI: [&str; 10] = [
+/// U3c), and the roguelike's library (FEAT-0341's U4a) and its `gui/headless`
+/// (U4b; its `gui/sdl` comes with U4c).
+const REQUIRED_GUI: [&str; 11] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -81,6 +81,7 @@ const REQUIRED_GUI: [&str; 10] = [
     "apps/games-core/shooter/gui/headless",
     "apps/games-core/shooter/gui/sdl",
     "apps/games-core/dungeon/gui",
+    "apps/games-core/dungeon/gui/headless",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];

@@ -1,0 +1,312 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the roguelike against the
+-- CPU's reference (22-games-2d.md §8 item 4, §12.1.3, FEAT-0341), drawn
+-- with the library's pictures and atlas, at the scale 1 with bars of 2
+-- pixels on each side: the five tiles, seen (white) and remembered (the
+-- colour of a remembered tile); the hero, the monsters and the items; and
+-- the banner of a finished game with its last line, both sticking out of
+-- the picture on both sides. For each: the comparison (every art pixel is
+-- opaque or transparent and every colour has the alpha 255, so none is
+-- blended and the tolerance is 0 everywhere), the bar pixels that are not
+-- opaque black, a few pixels picked by hand, and the hash of the
+-- reference.
+import Data.Borrow (Region);
+import DungeonGui.Art (bannerPicture, dungeonAtlas, glyphFirst, rememberedColour);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- The tiles 95 to 99 at `(8 i, 0)`, and the same at `(8 i, 8)` in the
+-- colour of a remembered tile.
+fn tiles() -> Sc.Scene {
+  let seen = map (\i => Sc.draw (95 + i) (8 * i) 0) (range 0 4);
+  let dim = map (\i => Sc.tinted rememberedColour (Sc.draw (95 + i) (8 * i) 8)) (range 0 4);
+  Sc.MkScene (append seen dim)
+}
+
+-- The hero, the monsters and the items (100 to 113) at `(8 i, 0)`.
+fn figures() -> Sc.Scene { Sc.MkScene (map (\i => Sc.draw (100 + i) (8 * i) 0) (range 0 13)) }
+
+-- The banner at (-116, 4) and `Press Return for a new game.` at (-52, 30).
+fn banner() -> Sc.Scene {
+  let line = Font.text glyphFirst (0 - 52) 30 "Press Return for a new game.";
+  Sc.MkScene (Sc.draw bannerPicture (0 - 116) 4 :: line)
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Check { MkCheck String Sc.Viewport Sc.Scene (List Probe); }
+
+fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
+  match c {
+    MkCheck label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let looked = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: looked) [hashLine (T.render a v sc)]
+    };
+  }
+}
+
+-- The probes, worked out by hand from the rows of `DungeonGui.Art` and the
+-- colours of 22 §12.1.3: in each window the picture is centred with bars
+-- of 2 pixels, so the window pixel of the logical pixel `(lx, ly)` is
+-- `(lx + 2, ly + 2)`. A remembered colour is `round(t x / 255)` of the
+-- tile's colour `t` and the tint `x` = (160, 160, 176).
+--
+-- The tiles, 40 x 16 in 44 x 20 (the tile `i` at x = 8 i): the wall's row
+-- 3 is mortar (at (2, 5)) and its row 0 starts with a stone (at (2, 2));
+-- remembered (y = 8), the stone is (70, 68, 86) at (2, 10) and the mortar
+-- (35, 33, 44) at (2, 13); the floor's ground in its row 0 and its dot in
+-- column 1 of its row 1, remembered, are (28, 25, 33) at (10, 10) and
+-- (48, 44, 57) at (11, 11); the corridor's dot is in column 2 of its row 1
+-- (at (20, 3)); the stairs' row 0 is the light of a step and its row 1 the
+-- dark (at (26, 2) and (26, 3)), and the light remembered is (110, 105,
+-- 102) at (26, 10); the heart's core is in column 3 of its row 3 (at
+-- (37, 5)), remembered (160, 156, 138) at (37, 13), and its frame in
+-- column 3 of its row 0 (at (37, 2)).
+--
+-- The figures, 112 x 8 in 116 x 12 (picture `100 + i` at x = 8 i): the
+-- hero's row 0 is clear in column 0 (at (2, 2), black: there is no
+-- backdrop), its row 2 has the face in column 2 (at (4, 4)), its row 4
+-- the cloak in column 0 (at (2, 6)) and its row 1 the flame in column 7
+-- (at (9, 3)); the slug's row 4 is green in column 0 (at (10, 6)), its
+-- row 2 a horn (at (10, 4)); the rat's row 2 in column 0 (at (18, 4)), its
+-- tail in column 7 of row 5 (at (25, 7)); the moth's wing in column 0 of
+-- row 1 (at (26, 3)), its body in column 2 of row 0 (at (28, 2)); the
+-- crab's claw in column 0 of row 1 (at (34, 3)), a leg in column 1 of row
+-- 5 (at (35, 7)); the wraith's head in column 3 of row 0 (at (45, 2)), its
+-- lamp in column 3 of row 4 (at (45, 6)), the clear eye in column 3 of
+-- row 2 (at (45, 4)) and its thin tail in column 1 of row 7 (at (43, 9));
+-- the bread's crust in column 2 of row 2 (at (52, 4)) and its light below
+-- (at (52, 5)); the tonic in column 2 of row 4 (at (60, 6)), its cork in
+-- column 3 of row 0 (at (61, 2)), its bottle in column 3 of row 2 (at
+-- (61, 4)); the dagger's blade in column 6 of row 0 (at (72, 2)), its hilt
+-- in column 0 of row 7 (at (66, 9)); the hammer's head in column 0 of row
+-- 0 (at (74, 2)), its handle in column 3 of row 4 (at (77, 6)) and the
+-- clear notch in column 2 of row 3 (at (76, 5)); the coat in column 0 of
+-- row 2 (at (82, 4)), its seam in column 4 (at (86, 4)); the plate in
+-- column 1 of row 1 (at (91, 3)), a rivet below (at (91, 4)); the chart's
+-- paper in column 0 of row 1 (at (98, 3)), its line in column 1 of row 2
+-- (at (99, 4)); the bell in column 1 of row 3 (at (107, 5)), its clapper
+-- in column 3 of row 6 (at (109, 8)).
+--
+-- The banner, 120 x 48 in 124 x 52: the banner (x = -116 to 235, y = 4 to
+-- 43) covers the picture's width; its edge is its rows 0 and 39 (at
+-- (12, 6) and (52, 45)), its inside at (12, 12) and at its right end
+-- (x = 119, at (121, 20)); the rows above and below it are black (at
+-- (52, 5) and (52, 46)). The `f` is character 13 of the text, at x = 52,
+-- its row 0 `...##...` ink in column 3 (at (57, 32)) and clear in column 0,
+-- where the banner shows (at (54, 32)); the `R` is character 6, at x = -4,
+-- its row 0 `.####...` ink in columns 1 to 4 (x = -3 to 0): ink at x = 0
+-- (at (2, 32)) and not on the left bar (at (1, 32)).
+fn checks() -> List Check {
+  let tileView = Sc.viewport (Sc.resolution 40 16) 44 20;
+  let figureView = Sc.viewport (Sc.resolution 112 8) 116 12;
+  let bannerView = Sc.viewport (Sc.resolution 120 48) 124 52;
+  let tileCheck = MkCheck "tiles, 44x20" tileView tiles tileProbes;
+  let figureCheck = MkCheck "figures, 116x12" figureView figures figureProbes;
+  [tileCheck, figureCheck, MkCheck "banner, 124x52" bannerView banner bannerProbes]
+}
+
+fn tileProbes() -> List Probe {
+  [
+    MkProbe "the wall's mortar" 2 5,
+    MkProbe "the wall's stone" 2 2,
+    MkProbe "the remembered stone" 2 10,
+    MkProbe "the remembered mortar" 2 13,
+    MkProbe "the remembered floor" 10 10,
+    MkProbe "the remembered floor's dot" 11 11,
+    MkProbe "the corridor's dot" 20 3,
+    MkProbe "the stairs' light step" 26 2,
+    MkProbe "the stairs' dark step" 26 3,
+    MkProbe "the remembered light step" 26 10,
+    MkProbe "the heart's core" 37 5,
+    MkProbe "the remembered core" 37 13,
+    MkProbe "the heart's frame" 37 2,
+    MkProbe "left bar" 0 10,
+    MkProbe "bottom bar" 30 19
+  ]
+}
+
+fn heroProbes() -> List Probe {
+  [
+    MkProbe "the hero's clear corner" 2 2,
+    MkProbe "the hero's face" 4 4,
+    MkProbe "the hero's cloak" 2 6,
+    MkProbe "the candle's flame" 9 3
+  ]
+}
+
+fn monsterProbes() -> List Probe {
+  [
+    MkProbe "the slug" 10 6,
+    MkProbe "the slug's horn" 10 4,
+    MkProbe "the rat" 18 4,
+    MkProbe "the rat's tail" 25 7,
+    MkProbe "the moth's wing" 26 3,
+    MkProbe "the moth's body" 28 2,
+    MkProbe "the crab's claw" 34 3,
+    MkProbe "the crab's leg" 35 7,
+    MkProbe "the wraith" 45 2,
+    MkProbe "the wraith's lamp" 45 6,
+    MkProbe "the wraith's eye, clear" 45 4,
+    MkProbe "the wraith's tail" 43 9
+  ]
+}
+
+fn itemProbes() -> List Probe {
+  [
+    MkProbe "the bread's crust" 52 4,
+    MkProbe "the bread's light" 52 5,
+    MkProbe "the tonic" 60 6,
+    MkProbe "the tonic's cork" 61 2,
+    MkProbe "the tonic's bottle" 61 4,
+    MkProbe "the dagger's blade" 72 2,
+    MkProbe "the dagger's hilt" 66 9,
+    MkProbe "the hammer's head" 74 2,
+    MkProbe "the hammer's handle" 77 6,
+    MkProbe "the hammer's clear notch" 76 5,
+    MkProbe "the coat" 82 4,
+    MkProbe "the coat's seam" 86 4,
+    MkProbe "the plate" 91 3,
+    MkProbe "the plate's rivet" 91 4,
+    MkProbe "the chart's paper" 98 3,
+    MkProbe "the chart's line" 99 4,
+    MkProbe "the bell" 107 5,
+    MkProbe "the bell's clapper" 109 8
+  ]
+}
+
+fn figureProbes() -> List Probe {
+  concat [heroProbes, monsterProbes, itemProbes, [MkProbe "right bar" 115 6]]
+}
+
+fn bannerProbes() -> List Probe {
+  [
+    MkProbe "the banner's top edge" 12 6,
+    MkProbe "the banner's inside" 12 12,
+    MkProbe "the banner's bottom edge" 52 45,
+    MkProbe "below the banner" 52 46,
+    MkProbe "above the banner" 52 5,
+    MkProbe "the right end, inside" 121 20,
+    MkProbe "the f, white ink" 57 32,
+    MkProbe "the f's clear corner, the banner" 54 32,
+    MkProbe "the R's top at the edge" 2 32,
+    MkProbe "left bar, past the R" 1 32,
+    MkProbe "left bar" 0 20,
+    MkProbe "right bar" 123 30,
+    MkProbe "top bar" 60 0,
+    MkProbe "bottom bar" 60 51
+  ]
+}
+
+-- ---- the GPU ----
+
+fn checksOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Check
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCheck _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- checksOn g pa a rest;
+        pure (append (checkLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "dungeon-pixels" 124 52;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "dungeon-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match dungeonAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      checksOn g pa a checks
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "dungeon-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}
