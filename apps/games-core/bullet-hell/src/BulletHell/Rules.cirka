@@ -559,6 +559,23 @@ tests {
     assert (notesOf (MkPad 16 16) w199 == [Restarted, WaveStart 1]) "the restart"
   }
 
+  test "a forced volley in the second loop moves 32 a step faster" do {
+    -- Wave 5 is the loop L = (5 - 1) div 4 = 1, so a `line` bullet of the
+    -- speed 256 moves at min(960, 256 + 32) = 288 a step: straight down
+    -- (sine 256 = 16384), vy = 288 x 16384 = 4718592, and on the step 10
+    -- y = 25600 + 2880 = 28480. In wave 1 it moves 256 (y 28160).
+    let v = MkVolley 24576 25600 0 (Line 256 256 1 0 Small);
+    let w5 = after idle 1 (forceVolley v (start (MkStart 5 3 0 24576 71680 False True True)));
+    let w1 = after idle 1 (forceVolley v (start (MkStart 1 3 0 24576 71680 False True True)));
+    let bs = worldBullets w5;
+    assert (map bulletVy bs == [4718592]) "the velocity";
+    assert (map bulletVx bs == [0]) "straight down";
+    assert (map (bulletXAt 10) bs == [24576]) "x on the step 10";
+    assert (map (bulletYAt 1) bs == [25888]) "y on the step 1";
+    assert (map (bulletYAt 10) bs == [28480]) "y on the step 10";
+    assert (map (bulletYAt 10) (worldBullets w1) == [28160]) "wave 1"
+  }
+
   test "the first wave clears on step 375 and the second starts 90 steps later" do {
     let w375 = after idle 375 (start (MkStart 1 3 0 24576 71680 False True False));
     assert (notesOf idle w375 == [WaveClear 1]) "the clear";
