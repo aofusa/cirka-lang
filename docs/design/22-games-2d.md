@@ -2669,6 +2669,7 @@ xxxyxxyyyyxxyxxx
 - `data Phase { Playing; Dying; Cleared; Over; }` と `timer` (`Dying` と `Cleared` は残り、`Over` は経った刻み (120 で止まる))。
 - `data World`: 段階・`timer`・刻みの数・面の番号・点数・残機・自機・敵・種・煙・格子と面の幅・設定 `calm`。
 - `data Start { MkStart Int Int Int (Maybe (Int, Int)) Bool; }`: 面・残機・点数・`at`・`calm` (`Platformer.Setup` が作る。既定は 1・3・0・`Nothing`・`False`)。
+- 作ったもの (U6a): `World` は `MkWorld Status Hero (List Enemy) (List (Int, Int)) (List Puff) Grid Bool` で、`data Status { MkStatus Phase Int Int Int Int Int; }` が段階・`timer`・刻みの数・面・点数・残機をまとめる。格子は `Platformer.Tiles` の `data Grid { MkGrid (Array Int) Int; }` (タイルの値と幅。`Data.Array` は `import Data.Array (Array, fromList, (!));` で名前を取り込む)。`Died` の原因は `Platformer.Rules` の `data Cause { Hurt Kind; Thorns; Fall; }` (行では `moss`・`beetle`・`spikes`・`fall`)。面のデータの確かめは `Platformer.Levels.levelProblems` (誤りの文の列。よい面は空)。
 - **面の作り直し** (`resetLevel`、始めと、死んだ後と、面を越えた後と、始め直し): その面の格子を作り、自機を `S` の位置・`vx = vy = 0`・接地・向き 1、種を面のすべての `o`、敵を面のすべての `m`・`b` (`calm` ならなし。`calm` は始め直しの後も続く)、煙をなしにする。点数と残機は変えない。
 - `start : Start -> World`: `Playing`・`timer` 0・刻み 0、その面を作り直し (事象なし)。`at (X, Y)` があれば自機の位置だけを `(X, Y)` にし、接地は上の「接地」の判定で決める。`at` は始めだけで、死んだ後の作り直しは `S` の位置に戻す。
 
@@ -2775,7 +2776,7 @@ xxxyxxyyyyxxyxxx
   - `the script has more than 10000000 steps`
   - 引数があれば `usage: platformer-cui < SCRIPT` と終了コード 2 (`argCount`。`Std.Env` は取り込まない)。
 - **Windows と arm64 でも同じ出力になる理由**: §12.2.1 と同じ (整数だけ、`ashr`、0 での割り算なし: 割るのは面の番号の `(n − 1) mod 3` だけで、`n ≥ 1`。乱数・時刻・環境変数を読まない。`Data.Array` の引きは範囲の中だけ)。
-  - **静的な確かめ** (U6a): `tests/cross_build.rs` の `the_platformer_replay_uses_integers_only` が、`apps/games-core/platformer/src/**`・`platformer/cui/src/**` と `lib/cirkalang/game/Game/Hash.cirka`・`lib/cirkalang/core/Data/Array.cirka` が注釈の外に `Float`・`toFloat`・`floor`・`Std.Random`・`Std.Time`・`Std.Env`・`Cap Clock`・`Gui`・`Vulkan`・`Game.Random` を持たず、`import` が許した表 (`Data.String`・`Data.Array`・`Data.Borrow` (`Data.Array` が取り込む)・`Game.Hash`・`Platformer.*`・`Replay.*`、再生の app の `Std.IO`・`Std.Process`) の中だけであることを確かめる (`Data.Array.Unboxed` は表にないので取り込めない)。弾幕の作った形 (ゲームごとの許す表を取る確かめの関数) に表を 1 つ足す。`tests/targets.rs` の `the_platformer_replay_has_no_floating_point_on_aarch64` (U6c) は、`replay_float_check` にゲームの名前 `platformer` を渡す。
+  - **静的な確かめ** (U6a): `tests/cross_build.rs` の `the_platformer_replay_uses_integers_only` が、`apps/games-core/platformer/src/**`・`platformer/cui/src/**` と `lib/cirkalang/game/Game/Hash.cirka`・`lib/cirkalang/core/Data/Array.cirka`・`lib/cirkalang/core/Data/Borrow.cirka` (`Data.Array` が取り込む。U6a のレビューで足した) が注釈の外に `Float`・`toFloat`・`floor`・`Std.Random`・`Std.Time`・`Std.Env`・`Cap Clock`・`Gui`・`Vulkan`・`Game.Random` を持たず、`import` が許した表 (`Data.String`・`Data.Array`・`Data.Borrow` (`Data.Array` が取り込む)・`Game.Hash`・`Platformer.*`・`Replay.*`、再生の app の `Std.IO`・`Std.Process`) の中だけであることを確かめる (`Data.Array.Unboxed` は表にないので取り込めない)。弾幕の作った形 (ゲームごとの許す表を取る確かめの関数) に表を 1 つ足す (作ったもの: `PLATFORMER_RULES`。悪い例 (`Data.Array.Unboxed`・弾幕のモジュール・`Float`・`Game.Random`・`Vulkan`・`Cap Clock`・`Std.Env`) で落ちることを先に試し、コアの 7 つのモジュールと app の 3 つが見つからなければ失敗する。注釈の外の語は文字列の中も数えるので、試験の文言にも `floor` を書かない)。`tests/targets.rs` の `the_platformer_replay_has_no_floating_point_on_aarch64` (U6c) は、`replay_float_check` にゲームの名前 `platformer` を渡す。
 - **x86-64 と arm64 の一致の確かめ方**: §12.2.1 と同じ。Linux x86-64 は apps のハーネス、Windows は U1b-4 の仕組み (U6a が `check-cross-artifacts.py` の `CUI_GAMES` に `platformer` を足す。実行ファイルは `bin/platformer_cui.exe`・`bin/platformer_cui-debug.exe`、マニフェストの行は `platformer_cui-<ケース>`)、macOS arm64 は `scripts/mac-gui-smoke.sh` の名前 `platformer_replay` (U6c。名指ししたときだけ、`bullet_hell_replay` と同じ手順で `cui/tests/cases/` を比べる)。
 
 **GUI** (`platformer-gui`)
@@ -3170,7 +3171,7 @@ kkkkkkkkkkkkkkkk
 
 **ケース**
 
-期待の出力は規則から手で書く。事象の行と要約の行は下の導きで、`end:` のハッシュと長いケース (`play`・`long`・`longrun` など) の行は、U6a が scratchpad に書くコアの Python のモデル (この節の規則を写したもの。実行から写さない) で求める。下の値は、この設計を書くときに同じ規則の Python のモデル (scratchpad の U6-d のモデル) でも確かめた。
+期待の出力は規則から手で書く。事象の行と要約の行は下の導きで、`end:` のハッシュと長いケース (`play`・`long`・`longrun` など) の行は、コアの Python のモデル (この節の規則を写したもの。実行から写さない) で求める。U6a は新しいモデルを書かず、U6-d のモデルを使った (レビューがこの節の文だけから書いた 2 つ目のモデルと、ケースの行・`end:` のハッシュ・音・画素の場面・場面の試験がすべて合った)。下の値は、この設計を書くときに同じ規則の Python のモデル (scratchpad の U6-d のモデル) でも確かめた。
 
 見積もりは測っていない。実行 52449117851 の弾幕のケースの行の時間から推した: 再生の app のケースは valgrind で 1 本約 3.2 秒 (34 本で 108.9 秒)・debug で 0.0 秒。画面なしの窓のケースは、valgrind の起動 (窓と GPU) が約 71 秒、1 フレームが約 0.285 秒 (`pad` 13 フレームで 75.0 秒、`longrun-short` 99 フレームで 99.5 秒)。このゲームのフレームの描くもの (約 80〜100) は弾幕の弾の少ないフレームと同じくらいなので、1 フレームを valgrind で 0.3 秒・debug で 3.7 ミリ秒 (弾幕の `longrun` 9999 フレームで 36.8 秒) と見た。
 
@@ -3206,6 +3207,9 @@ kkkkkkkkkkkkkkkk
 | `focus-twin` | `level 0`・`calm`・`hold R`・`hold RJ 4`・`hold - 4`・`hold R`・`hold - 32` | `step 1: jump`・`step 27: land` |
 | `goal-twin` | `level 0`・`calm`・`at 128000 45568`・`hold J 111`・`hold - 2` | `step 0: jump`・`step 3: level 0 clear`・`step 93: level 1 start` (押し続けても面 1 では跳ばない) |
 | `play-twin` | `repeat 20 hold R 2; hold RJ 28`・`hold R 2` (602 刻み、設定なし) | `play` と同じ事象の行。`end:` は画面なしの `play` と同じ |
+| `clear1` | `level 1` と、`hold` の 11 行 (`R`・`RJ`・`L` の区間、483 刻み) と `show`。台本は U6a がモデルの探索で見つけた (下の「クリアのケース」) | 面 1 を始めから敵ありで、死なずに越える: `step 482: level 1 clear`、`end: steps 483, level 1, score 100, lives 3, phase cleared, hash 3808990964` |
+| `clear2` | `level 2` と、`hold` の 23 行 (649 刻み) と `show` | 面 2 を同じく越える: `step 648: level 2 clear`、`end: steps 649, level 2, score 410, lives 3, phase cleared, hash 2311391729` |
+| `clear3` | `level 3` と、`hold` の 20 行 (825 刻み) と `show` | 面 3 を同じく越える: `step 824: level 3 clear`、`end: steps 825, level 3, score 270, lives 3, phase cleared, hash 2853821759` |
 | `badcommand` | `level 0`・`jump 3` | `script line 2: unknown command jump` |
 | `badactions` | `hold LX 3` | `script line 1: usage: hold ACTIONS [N] (ACTIONS of L, R and J, or -)` |
 | `latesetup` | `calm`・`hold -`・`level 2` | `script line 3: level must come before the first command` |
@@ -3214,8 +3218,9 @@ kkkkkkkkkkkkkkkk
 | `toolong` | `hold - 10000001` | `script line 1: the script has more than 10000000 steps` |
 | `badargs` | 引数 `x`、空の台本 | `usage: platformer-cui < SCRIPT`、終了コード 2 |
 
-- 誤りのケースは終了コード 2 (`.exitcode`)。35 本。
-- この設計のモデルの `end:` のハッシュ: `walk` 1485636463・`jump` 2272098579・`cut` 3640651143・`run-jump` 1826155312・`ceiling` 3748846762・`wall-touch` と `wall-near` 51526975・`edge-land` 1519229969・`edge-pass` 1047459316・`ledge-stay` 302577759・`ledge-fall` 1364220440・`spikes` 2065589638・`stomp` 3549222341・`stomp-edge` 3765608912・`stomp-late` 1146334174・`side` 3066324065・`patrol` 3256232043・`goal` 2108425301・`camera` 2712404642・`over` 3982758264・`loop` 226203927・`keys-twin` 2756788・`pad-twin` 882259048・`focus-twin` 3145034984・`goal-twin` 2294123939・`play-twin` 1930584534。U6a のモデルと合うことを確かめる。
+- 誤りのケースは終了コード 2 (`.exitcode`)。ケースは 38 本 (U6-d の 35 本と、レビューで足したクリアのケース 3 本)。
+- **クリアのケース** (`clear1`〜`clear3`、U6-d のレビューの決定): 遊びの面 1〜3 のそれぞれを、始めから `calm` なし (敵あり) で、死なずに (残機 3 のまま) 越える。面を守る試験で、後で定数や面を変えて越えられなくなれば落ちる。台本は、U6-d のモデルの上の探索 (`clears.py`、git の外) で見つけた: 6 刻みの区間 (`R`・`RJ`・`-`・`L`・`LJ`) を並べるビーム探索 (幅 60、自機の x が大きい順、同じ状態はまとめる、死ぬ区間は捨てる) で、面を越えた刻みで止め、続く同じ区間を 1 行の `hold` にまとめた。`RJ` の間の `hold L 6` は、跳ぶを離して押し直すための区間。長さは 483・649・825 刻み (レビューの探索は 477・637・807 刻み。最短でなくてよい)。見積もりは表のほかのケースと同じ (debug 0.0 秒 / valgrind 3 秒)。
+- この設計のモデルの `end:` のハッシュ: `walk` 1485636463・`jump` 2272098579・`cut` 3640651143・`run-jump` 1826155312・`ceiling` 3748846762・`wall-touch` と `wall-near` 51526975・`edge-land` 1519229969・`edge-pass` 1047459316・`ledge-stay` 302577759・`ledge-fall` 1364220440・`spikes` 2065589638・`stomp` 3549222341・`stomp-edge` 3765608912・`stomp-late` 1146334174・`side` 3066324065・`patrol` 3256232043・`goal` 2108425301・`camera` 2712404642・`over` 3982758264・`loop` 226203927・`keys-twin` 2756788・`pad-twin` 882259048・`focus-twin` 3145034984・`goal-twin` 2294123939・`play-twin` 1930584534。U6a のモデルと合うことを確かめる (U6a: このモデルで期待の出力を書き、ハッシュはどれも同じだった。クリアのケースは `clear1` 3808990964・`clear2` 2311391729・`clear3` 2853821759)。
 
 **導き** (刻みは 0 から数える。`k` 番目の刻みは刻み `k − 1`)
 
@@ -3259,11 +3264,11 @@ kkkkkkkkkkkkkkkk
 
 - 横スクロールの GUI は **`apps-gui-3`** に入れる (`GUI_SHARDS` に `("platformer", 3)`)。`platformer/gui` のディレクトリを作るコミットで足し、`REQUIRED_GUI` に、プロジェクトができる単位ごとに `gui`・`gui/headless` (U6b)・`gui/sdl` (U6c) を足す (15 から 18)。
 - 見積もり (実行 52449117851 の速さ): このゲームの GUI のケースの行の和は約 627 秒 (valgrind 約 581 秒・debug 約 46 秒) で、約 900 秒の線より小さい。`apps-gui-3` のケースの行の和は、弾幕の約 596 秒と合わせて約 1223 秒になり、一番重い `apps-gui-1` の約 1605 秒 (`apps-gui-2` は約 1057 秒) より小さい。遅い実行機 (a34 の確かめのログは 52449117851 の約 1.36 倍) でも、このゲームの行の和は約 853 秒で、組の中の順は変わらない。4 つ目の組は足さない。
-- 再生の app (`platformer/cui`) とコア (`platformer`) は GUI でないので `apps` の組に入る (valgrind のケースの行で約 113 秒増える)。
+- 再生の app (`platformer/cui`) とコア (`platformer`) は GUI でないので `apps` の組に入る (valgrind のケースの行で約 122 秒増える。38 本 × 約 3.2 秒)。
 
 **Windows (§10 の 1〜3)**
 
-1. 規則と状態: 再生の app のケースは、U1b-4 の `build-win-tests.sh` と `win-cui-manifest.sh` で、新しいコードなしに `platformer_cui-<ケース>` と `platformer_cui-debug-<ケース>` になる (`.environ`・`requires:` のケースがないので `# skipped` は 0)。U6a が `check-cross-artifacts.py` の `CUI_GAMES` に `platformer` を足し、`tests/cross_build.rs` の `CUI_GAMES` の写しも足す。`long` は Windows の 60 秒の上限に十分収まる (Linux の debug で 0.1 秒の見込み)。整数だけなのでハッシュまで同じ。
+1. 規則と状態: 再生の app のケースは、U1b-4 の `build-win-tests.sh` と `win-cui-manifest.sh` で、新しいコードなしに `platformer_cui-<ケース>` と `platformer_cui-debug-<ケース>` になる (`.environ`・`requires:` のケースがないので `# skipped` は 0。38 ケースが 2 つのランタイムで 76 行)。U6a が `check-cross-artifacts.py` の `CUI_GAMES` に `platformer` を足し、`tests/cross_build.rs` の `CUI_GAMES` の写し (検査の試験の見本の実行ファイルを作る `write_cui_exes` の一覧) も足す。`build-win-tests.sh` はプロジェクトを名前を書かずに探すので、変えたのは注釈の一覧だけ。`long` は Windows の 60 秒の上限に十分収まる (Linux の debug で 0.1 秒の見込み)。整数だけなのでハッシュまで同じ。
 2. `platformer-sdl` を `tests-win/gui/platformer_sdl.exe` に作る (U6c が `build-win-tests.sh` の対の並びに `platformer_sdl:apps/games-core/platformer/gui/sdl` を、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `platformer_sdl` を足し、`tests/cross_build.rs` の一覧の試験も足す)。確かめること (§12.2.1 の U3c の形): 取り込む DLL は `KERNEL32.dll`・`SDL3.dll`・`vulkan-1.dll` の 3 つで、C ランタイムの DLL はない。`vulkan-1.dll` から取り込む関数は、どれも核の関数か `VULKAN_LOADER_KHR` の 10 個。§9.3 の 3 つの静的な試験は `apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則に足すものはなく、このゲームの app が見つかることだけを足す。
 3. 同じ `platformer-gui` のコードを、Linux の画面なし (lavapipe) と Mac の実機で動かす。Windows の窓・入力・音・フレームの時間は未確認と報告する。
 
