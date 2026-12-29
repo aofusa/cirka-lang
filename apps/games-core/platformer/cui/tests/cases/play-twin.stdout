@@ -1,0 +1,30 @@
+step 2: jump
+step 44: land
+step 62: jump
+step 94: seed at 10,9
+step 102: stomp moss for 100
+step 116: seed at 13,9
+step 129: land
+step 152: jump
+step 194: land
+step 212: jump
+step 219: bonk
+step 235: land
+step 242: jump
+step 249: bonk
+step 274: died (fall), lives 2
+step 334: level 1 start
+step 362: jump
+step 404: land
+step 422: jump
+step 426: seed at 10,9
+step 454: seed at 13,9
+step 464: land
+step 482: jump
+step 524: land
+step 542: jump
+step 549: bonk
+step 565: land
+step 572: jump
+step 579: bonk
+end: steps 602, level 1, score 140, lives 2, phase playing, hash 1930584534

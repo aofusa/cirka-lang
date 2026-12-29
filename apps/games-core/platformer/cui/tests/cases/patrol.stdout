@@ -1,0 +1,7 @@
+enemies at 20: 2
+enemy 0: beetle 242,148 (61952,37888), dir 1, ground yes
+enemy 1: moss 423,180 (108288,46080), dir -1, ground yes
+enemies at 40: 2
+enemy 0: beetle 262,148 (67072,37888), dir 1, ground yes
+enemy 1: moss 418,180 (107136,46080), dir 1, ground yes
+end: steps 40, level 0, score 0, lives 3, phase playing, hash 3256232043

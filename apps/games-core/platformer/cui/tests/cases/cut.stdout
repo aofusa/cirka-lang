@@ -1,0 +1,4 @@
+step 0: jump
+step 18: land
+at 31: level 0, phase playing, score 0, lives 3, hero 34,178 (8704,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 1
+end: steps 31, level 0, score 0, lives 3, phase playing, hash 3640651143

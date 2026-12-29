@@ -1,0 +1,3 @@
+# The longest replay: 10000 steps on level 1 (22-games-2d.md section 12.2.3).
+# Estimated (not measured): 0.1 s debug, 4 s under valgrind.
+timeout: 120

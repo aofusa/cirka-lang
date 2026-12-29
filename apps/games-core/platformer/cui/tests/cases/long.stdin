@@ -1,0 +1,4 @@
+level 1
+every 1000
+repeat 333 hold R 2; hold RJ 28
+hold R 10

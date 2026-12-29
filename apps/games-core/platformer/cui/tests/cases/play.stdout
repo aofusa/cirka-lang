@@ -1,0 +1,36 @@
+step 2: jump
+step 44: land
+step 62: jump
+step 94: seed at 10,9
+at 100: level 1, phase playing, score 10, lives 3, hero 175,154 (44992,39488), speed 384,1024, ground no, camera 21, enemies 3, seeds 3
+step 102: stomp moss for 100
+step 116: seed at 13,9
+step 129: land
+step 152: jump
+step 194: land
+at 200: level 1, phase playing, score 120, lives 3, hero 285,178 (73152,45568), speed 384,0, ground yes, camera 131, enemies 2, seeds 2
+step 212: jump
+step 219: bonk
+step 235: land
+step 242: jump
+step 249: bonk
+step 274: died (fall), lives 2
+at 300: level 1, phase dying, score 120, lives 2, hero 388,225 (99328,57600), speed 0,1536, ground no, camera 234, enemies 1, seeds 2
+step 334: level 1 start
+step 362: jump
+at 400: level 1, phase playing, score 120, lives 2, hero 123,154 (31552,39488), speed 384,1024, ground no, camera 0, enemies 3, seeds 4
+step 404: land
+step 422: jump
+step 426: seed at 10,9
+step 454: seed at 13,9
+step 464: land
+step 482: jump
+at 500: level 1, phase playing, score 140, lives 2, hero 273,121 (69952,31168), speed 384,-256, ground no, camera 119, enemies 3, seeds 2
+step 524: land
+step 542: jump
+step 549: bonk
+step 565: land
+step 572: jump
+step 579: bonk
+at 600: level 1, phase playing, score 140, lives 2, hero 388,196 (99328,50304), speed 0,1280, ground no, camera 234, enemies 2, seeds 2
+end: steps 600, level 1, score 140, lives 2, phase playing, hash 3016076838

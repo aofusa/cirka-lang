@@ -1,0 +1,4 @@
+step 0: jump
+step 3: level 0 clear
+step 93: level 1 start
+end: steps 113, level 1, score 0, lives 3, phase playing, hash 2294123939

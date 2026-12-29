@@ -1,0 +1,6 @@
+at 2: level 0, phase playing, score 0, lives 3, hero 356,178 (91136,45568), speed 0,0, ground yes, camera 192, enemies 0, seeds 1
+step 2: died (spikes), lives 2
+at 3: level 0, phase dying, score 0, lives 2, hero 356,178 (91168,45568), speed 32,0, ground yes, camera 192, enemies 0, seeds 1
+step 62: level 0 start
+at 63: level 0, phase playing, score 0, lives 2, hero 34,178 (8704,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 1
+end: steps 63, level 0, score 0, lives 2, phase playing, hash 2065589638

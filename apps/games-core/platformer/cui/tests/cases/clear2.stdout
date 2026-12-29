@@ -1,0 +1,32 @@
+step 54: jump
+step 89: land
+step 90: jump
+step 126: seed at 13,8
+step 129: land
+step 132: jump
+step 174: land
+step 221: land
+step 240: jump
+step 251: bonk
+step 264: stomp moss for 100
+step 279: stomp moss for 100
+step 299: land
+step 300: jump
+step 340: land
+step 342: jump
+step 377: land
+step 378: jump
+step 418: land
+step 420: jump
+step 445: land
+step 450: jump
+step 490: land
+step 492: jump
+step 519: stomp beetle for 200
+step 550: land
+step 570: jump
+step 605: land
+step 639: land
+step 648: level 2 clear
+at 649: level 2, phase cleared, score 410, lives 3, hero 981,178 (251200,45568), speed 384,0, ground yes, camera 704, enemies 1, seeds 4
+end: steps 649, level 2, score 410, lives 3, phase cleared, hash 2311391729

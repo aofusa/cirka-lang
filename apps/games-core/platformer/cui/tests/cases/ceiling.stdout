@@ -1,0 +1,5 @@
+step 0: jump
+step 13: bonk
+step 33: land
+at 40: level 0, phase playing, score 0, lives 3, hero 180,178 (46080,45568), speed 0,0, ground yes, camera 26, enemies 0, seeds 1
+end: steps 40, level 0, score 0, lives 3, phase playing, hash 3748846762

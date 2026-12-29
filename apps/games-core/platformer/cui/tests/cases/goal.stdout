@@ -1,0 +1,7 @@
+at 0: level 0, phase playing, score 0, lives 3, hero 500,178 (128000,45568), speed 0,0, ground yes, camera 192, enemies 0, seeds 1
+at 3: level 0, phase playing, score 0, lives 3, hero 500,178 (128000,45568), speed 0,0, ground yes, camera 192, enemies 0, seeds 1
+step 3: jump
+step 6: level 0 clear
+step 96: level 1 start
+at 103: level 1, phase playing, score 0, lives 3, hero 34,178 (8704,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 4
+end: steps 103, level 1, score 0, lives 3, phase playing, hash 2108425301

@@ -1,0 +1,13 @@
+step 72: jump
+step 112: stomp moss for 100
+step 134: land
+step 228: jump
+step 258: land
+step 264: jump
+step 306: land
+step 342: jump
+step 384: land
+step 444: jump
+step 482: level 1 clear
+at 483: level 1, phase cleared, score 100, lives 3, hero 741,158 (189760,40576), speed 384,1088, ground no, camera 448, enemies 1, seeds 4
+end: steps 483, level 1, score 100, lives 3, phase cleared, hash 3808990964

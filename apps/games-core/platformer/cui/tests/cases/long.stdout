@@ -1,0 +1,426 @@
+step 2: jump
+step 44: land
+step 62: jump
+step 94: seed at 10,9
+step 102: stomp moss for 100
+step 116: seed at 13,9
+step 129: land
+step 152: jump
+step 194: land
+step 212: jump
+step 219: bonk
+step 235: land
+step 242: jump
+step 249: bonk
+step 274: died (fall), lives 2
+step 334: level 1 start
+step 362: jump
+step 404: land
+step 422: jump
+step 426: seed at 10,9
+step 454: seed at 13,9
+step 464: land
+step 482: jump
+step 524: land
+step 542: jump
+step 549: bonk
+step 565: land
+step 572: jump
+step 579: bonk
+step 604: died (fall), lives 1
+step 664: level 1 start
+step 692: jump
+step 734: land
+step 752: jump
+step 756: seed at 10,9
+step 784: seed at 13,9
+step 794: land
+step 812: jump
+step 854: land
+step 872: jump
+step 879: bonk
+step 895: land
+step 902: jump
+step 909: bonk
+step 934: died (fall), lives 0
+step 994: game over
+at 1000: level 1, phase over, score 160, lives 0, hero 388,225 (99328,57600), speed 0,1536, ground no, camera 234, enemies 2, seeds 2
+step 1142: restart
+step 1142: level 1 start
+step 1172: jump
+step 1214: land
+step 1232: jump
+step 1236: seed at 10,9
+step 1264: seed at 13,9
+step 1274: land
+step 1292: jump
+step 1334: land
+step 1352: jump
+step 1359: bonk
+step 1375: land
+step 1382: jump
+step 1389: bonk
+step 1414: died (fall), lives 2
+step 1474: level 1 start
+step 1502: jump
+step 1544: land
+step 1562: jump
+step 1566: seed at 10,9
+step 1594: seed at 13,9
+step 1604: land
+step 1622: jump
+step 1664: land
+step 1682: jump
+step 1689: bonk
+step 1705: land
+step 1712: jump
+step 1719: bonk
+step 1744: died (fall), lives 1
+step 1804: level 1 start
+step 1832: jump
+step 1874: land
+step 1892: jump
+step 1896: seed at 10,9
+step 1924: seed at 13,9
+step 1934: land
+step 1952: jump
+step 1994: land
+at 2000: level 1, phase playing, score 60, lives 1, hero 285,178 (73152,45568), speed 384,0, ground yes, camera 131, enemies 3, seeds 2
+step 2012: jump
+step 2019: bonk
+step 2035: land
+step 2042: jump
+step 2049: bonk
+step 2074: died (fall), lives 0
+step 2134: game over
+step 2282: restart
+step 2282: level 1 start
+step 2312: jump
+step 2354: land
+step 2372: jump
+step 2376: seed at 10,9
+step 2404: seed at 13,9
+step 2414: land
+step 2432: jump
+step 2474: land
+step 2492: jump
+step 2499: bonk
+step 2515: land
+step 2522: jump
+step 2529: bonk
+step 2554: died (fall), lives 2
+step 2614: level 1 start
+step 2642: jump
+step 2684: land
+step 2702: jump
+step 2706: seed at 10,9
+step 2734: seed at 13,9
+step 2744: land
+step 2762: jump
+step 2804: land
+step 2822: jump
+step 2829: bonk
+step 2845: land
+step 2852: jump
+step 2859: bonk
+step 2884: died (fall), lives 1
+step 2944: level 1 start
+step 2972: jump
+at 3000: level 1, phase playing, score 40, lives 1, hero 108,125 (27712,32128), speed 384,384, ground no, camera 0, enemies 3, seeds 4
+step 3014: land
+step 3032: jump
+step 3036: seed at 10,9
+step 3064: seed at 13,9
+step 3074: land
+step 3092: jump
+step 3134: land
+step 3152: jump
+step 3159: bonk
+step 3175: land
+step 3182: jump
+step 3189: bonk
+step 3214: died (fall), lives 0
+step 3274: game over
+step 3422: restart
+step 3422: level 1 start
+step 3452: jump
+step 3494: land
+step 3512: jump
+step 3516: seed at 10,9
+step 3544: seed at 13,9
+step 3554: land
+step 3572: jump
+step 3614: land
+step 3632: jump
+step 3639: bonk
+step 3655: land
+step 3662: jump
+step 3669: bonk
+step 3694: died (fall), lives 2
+step 3754: level 1 start
+step 3782: jump
+step 3824: land
+step 3842: jump
+step 3846: seed at 10,9
+step 3874: seed at 13,9
+step 3884: land
+step 3902: jump
+step 3944: land
+step 3962: jump
+step 3969: bonk
+step 3985: land
+step 3992: jump
+step 3999: bonk
+at 4000: level 1, phase playing, score 40, lives 2, hero 360,144 (92352,36864), speed 384,0, ground no, camera 206, enemies 2, seeds 2
+step 4024: died (fall), lives 1
+step 4084: level 1 start
+step 4112: jump
+step 4154: land
+step 4172: jump
+step 4176: seed at 10,9
+step 4204: seed at 13,9
+step 4214: land
+step 4232: jump
+step 4274: land
+step 4292: jump
+step 4299: bonk
+step 4315: land
+step 4322: jump
+step 4329: bonk
+step 4354: died (fall), lives 0
+step 4414: game over
+step 4562: restart
+step 4562: level 1 start
+step 4592: jump
+step 4634: land
+step 4652: jump
+step 4656: seed at 10,9
+step 4684: seed at 13,9
+step 4694: land
+step 4712: jump
+step 4754: land
+step 4772: jump
+step 4779: bonk
+step 4795: land
+step 4802: jump
+step 4809: bonk
+step 4834: died (fall), lives 2
+step 4894: level 1 start
+step 4922: jump
+step 4964: land
+step 4982: jump
+step 4986: seed at 10,9
+at 5000: level 1, phase playing, score 30, lives 2, hero 183,121 (46912,31168), speed 384,-256, ground no, camera 29, enemies 3, seeds 3
+step 5014: seed at 13,9
+step 5024: land
+step 5042: jump
+step 5084: land
+step 5102: jump
+step 5109: bonk
+step 5125: land
+step 5132: jump
+step 5139: bonk
+step 5164: died (fall), lives 1
+step 5224: level 1 start
+step 5252: jump
+step 5294: land
+step 5312: jump
+step 5316: seed at 10,9
+step 5344: seed at 13,9
+step 5354: land
+step 5372: jump
+step 5414: land
+step 5432: jump
+step 5439: bonk
+step 5455: land
+step 5462: jump
+step 5469: bonk
+step 5494: died (fall), lives 0
+step 5554: game over
+step 5702: restart
+step 5702: level 1 start
+step 5732: jump
+step 5774: land
+step 5792: jump
+step 5796: seed at 10,9
+step 5824: seed at 13,9
+step 5834: land
+step 5852: jump
+step 5894: land
+step 5912: jump
+step 5919: bonk
+step 5935: land
+step 5942: jump
+step 5949: bonk
+step 5974: died (fall), lives 2
+at 6000: level 1, phase dying, score 20, lives 2, hero 388,225 (99328,57600), speed 0,1536, ground no, camera 234, enemies 2, seeds 2
+step 6034: level 1 start
+step 6062: jump
+step 6104: land
+step 6122: jump
+step 6126: seed at 10,9
+step 6154: seed at 13,9
+step 6164: land
+step 6182: jump
+step 6224: land
+step 6242: jump
+step 6249: bonk
+step 6265: land
+step 6272: jump
+step 6279: bonk
+step 6304: died (fall), lives 1
+step 6364: level 1 start
+step 6392: jump
+step 6434: land
+step 6452: jump
+step 6456: seed at 10,9
+step 6484: seed at 13,9
+step 6494: land
+step 6512: jump
+step 6554: land
+step 6572: jump
+step 6579: bonk
+step 6595: land
+step 6602: jump
+step 6609: bonk
+step 6634: died (fall), lives 0
+step 6694: game over
+step 6842: restart
+step 6842: level 1 start
+step 6872: jump
+step 6914: land
+step 6932: jump
+step 6936: seed at 10,9
+step 6964: seed at 13,9
+step 6974: land
+step 6992: jump
+at 7000: level 1, phase playing, score 20, lives 3, hero 261,143 (66880,36608), speed 384,-896, ground no, camera 107, enemies 3, seeds 2
+step 7034: land
+step 7052: jump
+step 7059: bonk
+step 7075: land
+step 7082: jump
+step 7089: bonk
+step 7114: died (fall), lives 2
+step 7174: level 1 start
+step 7202: jump
+step 7244: land
+step 7262: jump
+step 7266: seed at 10,9
+step 7294: seed at 13,9
+step 7304: land
+step 7322: jump
+step 7364: land
+step 7382: jump
+step 7389: bonk
+step 7405: land
+step 7412: jump
+step 7419: bonk
+step 7444: died (fall), lives 1
+step 7504: level 1 start
+step 7532: jump
+step 7574: land
+step 7592: jump
+step 7596: seed at 10,9
+step 7624: seed at 13,9
+step 7634: land
+step 7652: jump
+step 7694: land
+step 7712: jump
+step 7719: bonk
+step 7735: land
+step 7742: jump
+step 7749: bonk
+step 7774: died (fall), lives 0
+step 7834: game over
+step 7982: restart
+step 7982: level 1 start
+at 8000: level 1, phase playing, score 0, lives 3, hero 51,178 (13120,45568), speed 384,0, ground yes, camera 0, enemies 3, seeds 4
+step 8012: jump
+step 8054: land
+step 8072: jump
+step 8076: seed at 10,9
+step 8104: seed at 13,9
+step 8114: land
+step 8132: jump
+step 8174: land
+step 8192: jump
+step 8199: bonk
+step 8215: land
+step 8222: jump
+step 8229: bonk
+step 8254: died (fall), lives 2
+step 8314: level 1 start
+step 8342: jump
+step 8384: land
+step 8402: jump
+step 8406: seed at 10,9
+step 8434: seed at 13,9
+step 8444: land
+step 8462: jump
+step 8504: land
+step 8522: jump
+step 8529: bonk
+step 8545: land
+step 8552: jump
+step 8559: bonk
+step 8584: died (fall), lives 1
+step 8644: level 1 start
+step 8672: jump
+step 8714: land
+step 8732: jump
+step 8736: seed at 10,9
+step 8764: seed at 13,9
+step 8774: land
+step 8792: jump
+step 8834: land
+step 8852: jump
+step 8859: bonk
+step 8875: land
+step 8882: jump
+step 8889: bonk
+step 8914: died (fall), lives 0
+step 8974: game over
+at 9000: level 1, phase over, score 60, lives 0, hero 388,225 (99328,57600), speed 0,1536, ground no, camera 234, enemies 2, seeds 2
+step 9122: restart
+step 9122: level 1 start
+step 9152: jump
+step 9194: land
+step 9212: jump
+step 9216: seed at 10,9
+step 9244: seed at 13,9
+step 9254: land
+step 9272: jump
+step 9314: land
+step 9332: jump
+step 9339: bonk
+step 9355: land
+step 9362: jump
+step 9369: bonk
+step 9394: died (fall), lives 2
+step 9454: level 1 start
+step 9482: jump
+step 9524: land
+step 9542: jump
+step 9546: seed at 10,9
+step 9574: seed at 13,9
+step 9584: land
+step 9602: jump
+step 9644: land
+step 9662: jump
+step 9669: bonk
+step 9685: land
+step 9692: jump
+step 9699: bonk
+step 9724: died (fall), lives 1
+step 9784: level 1 start
+step 9812: jump
+step 9854: land
+step 9872: jump
+step 9876: seed at 10,9
+step 9904: seed at 13,9
+step 9914: land
+step 9932: jump
+step 9974: land
+at 10000: level 1, phase playing, score 60, lives 1, hero 315,178 (80832,45568), speed 384,0, ground yes, camera 161, enemies 3, seeds 2
+end: steps 10000, level 1, score 60, lives 1, phase playing, hash 1241217385

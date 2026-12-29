@@ -1,0 +1,7 @@
+at 12: level 0, phase playing, score 0, lives 3, hero 43,178 (11200,45568), speed 384,0, ground yes, camera 0, enemies 0, seeds 1
+at 20: level 0, phase playing, score 0, lives 3, hero 49,178 (12544,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 1
+step 30: seed at 4,11
+at 80: level 0, phase playing, score 10, lives 3, hero 116,178 (29696,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 0
+at 170: level 0, phase playing, score 10, lives 3, hero 0,178 (0,45568), speed 0,0, ground yes, camera 0, enemies 0, seeds 0
+at 186: level 0, phase playing, score 10, lives 3, hero 13,178 (3552,45568), speed 192,0, ground yes, camera 0, enemies 0, seeds 0
+end: steps 186, level 0, score 10, lives 3, phase playing, hash 1485636463
