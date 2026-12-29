@@ -11,8 +11,8 @@ module Main;
 -- rings of `N` frames:
 --   step        one `BulletHell.Rules.step`;
 --   scene       `BulletHellGui.Look.scene` and `Game.Scene.sprites`;
---   setSprites  `Vulkan.setSprites` (the copy through the staging buffer
---               and its wait are in it);
+--   setSprites  `Vulkan.setSprites` (since BUG-0337 it writes the vertices
+--               straight to the batch's host-visible memory);
 --   total       the sum of the three.
 -- No pass is drawn, so the draw and the wait for the display are not in
 -- the times. The loop runs on the headless backend with an empty script (a
@@ -500,8 +500,8 @@ fn shownOf(k : Int, sps : List Vk.Sprite) -> List Vk.Sprite {
   if (k == 0) { sps } else { firstN k sps }
 }
 
--- The four vertices of a sprite, as `spriteVertices` and `spriteQuad` of
--- lib/cirkalang/vulkan/Vulkan.cirka make them (both `private` there).
+-- The four vertices of a sprite, as `setSprites` writes them (the private
+-- `pokeSprites` of lib/cirkalang/vulkan/Vulkan.cirka, BUG-0337).
 fn quadOf(x0 : Vk.Sprite) -> List Vk.SpriteVertex {
   match x0 {
     Vk.MkSprite x y w h u0 v0 u1 v1 c => {
