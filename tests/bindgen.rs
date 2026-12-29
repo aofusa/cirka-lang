@@ -848,7 +848,8 @@ fn bindgen_run() {
     let cases = discover(&repo_root().join("tests/bindgen/run"), &["h"]);
     assert!(!cases.is_empty());
     cirka_testkit::announce_ghc_comparisons("bindgen-run");
-    run_suite("bindgen-run", &cases, |c| {
+    let compared = std::sync::atomic::AtomicUsize::new(0);
+    let case = |c: &Case| -> Outcome {
         if let Some(why) = missing_requirement(&cfg, c) {
             return Outcome::Skip(why);
         }
@@ -910,8 +911,12 @@ fn bindgen_run() {
                     ghc_args.push(c.sibling("c").display().to_string());
                 }
                 ghc_args.extend(opts.links.iter().map(|l| format!("-l{l}")));
-                match cirka_testkit::ghc_reference_with(&work.join("Main.hs"), None, &[], &ghc_args)
-                {
+                let ghc =
+                    cirka_testkit::ghc_reference_with(&work.join("Main.hs"), None, &[], &ghc_args);
+                if matches!(ghc, Some(Ok(_))) {
+                    compared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                match ghc {
                     Some(Ok(g)) if g.stdout != expected || g.code != 0 => {
                         return Outcome::Fail(format!(
                             "GHC disagrees with the expectation (exit {}):\n{}{}",
@@ -930,7 +935,22 @@ fn bindgen_run() {
             return Outcome::Fail("no Main.hs or Main.cirka".into());
         }
         Outcome::Pass
-    });
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_suite("bindgen-run", &cases, &case)
+    }));
+    // The count line comes even when cases failed (run_suite panics).
+    let counted = cirka_testkit::report_ghc_compared(
+        "bindgen-run",
+        compared.load(std::sync::atomic::Ordering::Relaxed),
+        "",
+    );
+    if let Err(p) = ran {
+        std::panic::resume_unwind(p);
+    }
+    if let Err(m) = counted {
+        panic!("[bindgen-run] {m}");
+    }
 }
 
 /// Whole system headers: every declaration is read (no layout falls back

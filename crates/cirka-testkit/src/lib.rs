@@ -992,6 +992,35 @@ pub fn announce_ghc_comparisons(suite: &str) {
     eprint!("{line}");
 }
 
+/// Whether a suite compared with GHC fewer times than it should: GHC can be
+/// used, no case filter (`CIRKA_TEST_FILTER`, `ci-cases`) narrows the run,
+/// and not one case was compared. With GHC skipped, 0 is expected (CI
+/// forbids the skip line on its own).
+pub fn ghc_compared_nothing(usable: bool, filtered: bool, compared: usize) -> bool {
+    usable && !filtered && compared == 0
+}
+
+/// The line a suite prints at its end: how many cases it compared with GHC
+/// (`[suite] compared <n> with GHC<extra>`; `extra` is e.g. `, 3 marked`).
+/// It does not say `skipped`, so it is no skip line.
+pub fn ghc_compared_line(suite: &str, compared: usize, extra: &str) -> String {
+    format!("[{suite}] compared {compared} with GHC{extra}\n")
+}
+
+/// Prints [`ghc_compared_line`] in one write, even when cases failed, and
+/// returns the failure for a suite that could compare with GHC but did not
+/// compare one case (BUG-0341). `compared` counts the cases where GHC
+/// produced a result, whether it matched or not.
+pub fn report_ghc_compared(suite: &str, compared: usize, extra: &str) -> Result<(), String> {
+    let line = ghc_compared_line(suite, compared, extra);
+    eprint!("{line}");
+    let filtered = std::env::var_os("CIRKA_TEST_FILTER").is_some_and(|f| !f.is_empty());
+    if ghc_compared_nothing(ghc_probe().is_ok(), filtered, compared) {
+        return Err("GHC can be used but no case was compared with it".to_string());
+    }
+    Ok(())
+}
+
 /// Runs a Haskell program with GHC (`CIRKA_GHC`, see [`ghc_program`]) and
 /// caches the result under `_build/ghc-cache/`. Returns `None` when
 /// `CIRKA_GHC` is empty.
@@ -1346,6 +1375,23 @@ mod tests {
             ghc_program(Some(OsString::from("/opt/ghc/bin/ghc"))),
             Some(OsString::from("/opt/ghc/bin/ghc"))
         );
+    }
+
+    #[test]
+    fn ghc_compared_count_line_and_rule() {
+        assert_eq!(
+            ghc_compared_line("bench", 7, ""),
+            "[bench] compared 7 with GHC\n"
+        );
+        assert_eq!(
+            ghc_compared_line("achc-run", 2, ", 1 marked ghc: skip, 3 .chs"),
+            "[achc-run] compared 2 with GHC, 1 marked ghc: skip, 3 .chs\n"
+        );
+        // Usable, unfiltered, nothing compared: the suite fails.
+        assert!(ghc_compared_nothing(true, false, 0));
+        assert!(!ghc_compared_nothing(true, false, 1));
+        assert!(!ghc_compared_nothing(true, true, 0));
+        assert!(!ghc_compared_nothing(false, false, 0));
     }
 
     #[test]

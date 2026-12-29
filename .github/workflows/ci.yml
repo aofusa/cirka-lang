@@ -655,6 +655,26 @@ jobs:
               rc=1
             fi
           fi
+          # The suites that compare with GHC (BUG-0341) must say so and say how
+          # many cases they compared: `[suite] GHC comparisons with ghc <version>`
+          # first and `[suite] compared <n> with GHC` at the end. Checked for
+          # the suites that ran (their `test <fn> ... ` line is in the log).
+          # With no `ci-cases` filter, a suite that compared 0 is an error too.
+          for pair in achc-run:achc_run achc-diff:achc_diff bench:bench_programs bindgen-run:bindgen_run; do
+            suite="${pair%%:*}"
+            fn="${pair##*:}"
+            grep -q "^test $fn \.\.\. " "$log" || continue
+            for want in "[$suite] GHC comparisons with ghc " "[$suite] compared "; do
+              if ! grep -qF "$want" "$log"; then
+                echo "::error::no '$want' line: the $suite suite did not say it compared with GHC"
+                rc=1
+              fi
+            done
+            if [ -z "$CASES" ] && grep -qF "[$suite] compared 0 with GHC" "$log"; then
+              echo "::error::'[$suite] compared 0 with GHC': the suite compared no case with GHC"
+              rc=1
+            fi
+          done
           { echo "### $SHARD"; python3 -I scripts/test-counts.py --markdown --forbid-skip "$forbid" "$log" || true; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Keep the artifacts of the failed cases

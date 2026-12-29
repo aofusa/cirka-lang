@@ -262,6 +262,7 @@ fn bench_programs() {
     cirka_testkit::announce_ghc_comparisons("bench");
     let mut failed = Vec::new();
     let mut ran = 0;
+    let mut ghc_compared = 0;
     std::thread::scope(|s| {
         let h = std::thread::Builder::new()
             .stack_size(cirka_testkit::COMPILER_STACK)
@@ -286,8 +287,11 @@ fn bench_programs() {
                             cirka_testkit::ghc_reference(&plain, None, &[arg.to_string()])
                     {
                         match r {
-                            Ok(g) if g.stdout == want => {}
-                            Ok(g) => failed.push(format!("{bench}/ghc: printed\n{}", g.stdout)),
+                            Ok(g) if g.stdout == want => ghc_compared += 1,
+                            Ok(g) => {
+                                ghc_compared += 1;
+                                failed.push(format!("{bench}/ghc: printed\n{}", g.stdout));
+                            }
                             Err(e) if e.starts_with("cannot run") => {}
                             Err(e) => failed.push(format!("{bench}/ghc: {e}")),
                         }
@@ -322,6 +326,10 @@ fn bench_programs() {
             .unwrap();
         h.join().unwrap();
     });
+    // The count line comes even when cases failed.
+    if let Err(m) = cirka_testkit::report_ghc_compared("bench", ghc_compared, "") {
+        failed.push(m);
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert!(ran >= 12, "only {ran} implementations ran");
 }

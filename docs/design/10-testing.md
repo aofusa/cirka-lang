@@ -241,6 +241,10 @@ GHC は `CIRKA_GHC` で決まる。未設定なら `ghc` を探し (`CIRKA_Z3` �
 ケースを始める前に `ghc --numeric-version` を 1 度確かめ、`[<スイート>] GHC comparisons with ghc <版>` か
 `[<スイート>] skipped the GHC comparisons: <理由>` を 1 行 (1 回の書き込みで) 出す。CI の `Counts` は後者の行を許さない
 (`CIRKA_Z3` の行などと同じ。BUG-0341)。
+終わりには `[<スイート>] compared <n> with GHC` (aCHC の 2 つは続けて `, <m> marked ghc: skip, <k> .chs`) を出す。n は GHC が結果を出して比べたケースの数 (一致しても違っても数える)。
+ケースが落ちたときも出す。GHC が使えるのに、`CIRKA_TEST_FILTER` がなく n が 0 ならスイートを落とす。
+CI の `Counts` は、走ったスイートについて、始めの行と終わりの行の両方を必須にする (`ci-cases` がないときは n が 0 の行も許さない)。
+`bench/run.sh` の GHC -O2 の計時も同じ決まりで、使わないときは `bench: skipped the GHC -O2 runs: <理由>` を 1 度出す。
 
 ## 4. aCHC: 互換性の計測
 

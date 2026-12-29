@@ -45,17 +45,19 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 作業内容:
 
 - `cirka-testkit`: `CIRKA_GHC` が無いときは `ghc` を使う (`CIRKA_Z3` と同じ: 空なら使わない)。その決まりを純粋な関数にして、単体テストを付ける。
-- GHC を使う 3 つのスイート (`achc_diff`・bench の `plain.hs`・bindgen の `Main.hs`): 始める前に 1 度だけ GHC を確かめる (`ghc --numeric-version`)。
+- GHC を使う 4 つのスイート (`achc-run`・`achc-diff` (どちらも `run_programs`)・bench の `plain.hs`・bindgen の `Main.hs`): 始める前に 1 度だけ GHC を確かめる (`ghc --numeric-version`)。
   - 使えるときは `[<suite>] GHC comparisons with ghc <版>` を出す。
   - 使えないとき (空の `CIRKA_GHC`、または動かない) は、`[<suite>] skipped the GHC comparisons: <理由>` を出す。
   - どちらも 1 回の書き込みで出す。
+- 4 つのスイートの終わりに、GHC と比べた数の行 `[<スイート>] compared <n> with GHC` を出す。aCHC の 2 つは続けて `, <m> marked ghc: skip, <k> .chs`。`skipped` の語は使わない。1 回の書き込みで、ケースが落ちたときも出す (`run_suite` の panic を捕まえて出し、投げ直す)。`n` は GHC が結果を出して比べたケースの数 (一致しても違っても数える)。GHC が使えて、`CIRKA_TEST_FILTER` がなく、`n == 0` ならスイートを落とす (「GHC can be used but no case was compared with it」)。
+- `ci.yml` の `Counts`: dense-simd の確かめの隣に、4 つのスイート (`achc-run:achc_run`・`achc-diff:achc_diff`・`bench:bench_programs`・`bindgen-run:bindgen_run`) のループを足す。スイートが走ったとき (ログに `test <fn> ... ` の行) は `[<スイート>] GHC comparisons with ghc ` と `[<スイート>] compared ` の行を必須にし、無ければ `::error::` で `rc=1`。`$CASES` が空のとき `compared 0 with GHC` もエラー。`forbid` の `GHC comparisons` は残す。
+- `bench/run.sh`: GHC -O2 の計時も同じ決まり (`ghc=${CIRKA_GHC-ghc}`、空なら使わない)。使わないときは実行ごとに 1 度 `bench: skipped the GHC -O2 runs: <理由>` を出す。CI の性能の確かめ (`scripts/bench-compare.sh`) は `bench/run.sh` を呼ばないので、変わるのはローカルの実行だけ (確認した)。
 - `.github/workflows/ci.yml` の `Counts` の `forbid` に `GHC comparisons` を足す。
 - 10-testing.md: CI でも GHC と比べること、比べないときの行、CI がその行を許さないことを書く。
-- `bench/run.sh` の GHC -O2 の計時は、性能の比較なので、この票の範囲外とする。
 
 受け入れ条件:
 
-- [ ] この変更の最初の CI の実行 (`lint,unit,misc,achc-diff`) で、3 つのスイートが `GHC comparisons with ghc 9.4.` の行を出す。`skipped the GHC comparisons` の行はない。
+- [ ] この変更の最初の CI の実行 (`lint,unit,misc,achc-diff,achc-run`) で、走ったスイートが `GHC comparisons with ghc 9.4.` の行と `compared <n> with GHC` の行 (n > 0) を出す。`skipped the GHC comparisons` の行はない。
 - [ ] 偽のログで、`skipped the GHC comparisons` の行がある `Counts` の判定 (`scripts/test-counts.py --forbid-skip`) が落ちることを、1 度示す。
 - [ ] 既存の achc diff・bench・bindgen の期待が GHC と違うものが出たら、それぞれ別の票にする (この票では期待を変えない)。
 
@@ -64,3 +66,6 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 - 2026-12-29: a55 の確かめで見つけた。コンテナの `docker run` は、ホストの環境を引き継がない。そのため、渡す変数の一覧に無い値は、コンテナの中では決まらない。
 - 2026-12-29: 偽のログで確かめた。`[achc-diff] skipped the GHC comparisons: CIRKA_GHC is empty` の行を含むログは、`python3 -I scripts/test-counts.py --forbid-skip '...|CIRKA_Z3|GHC comparisons|memcheck skipped'` が終了コード 1 (`forbidden skip`) で落とし、`[achc-diff] GHC comparisons with ghc 9.4.7` の行だけのログは終了コード 0 で通す (`skipped` の語を含まないので、スキップの行に数えない)。
 - 2026-12-29: 実装は `achc_diff` に加え、同じ `run_programs` を使う `achc_run` も (GHC と比べるので) 行を出す。bench の行のスイート名は `bench` (`bench_programs` は `run_suite` を使わないので決めた名前)。
+- 2026-12-29: `Counts` の必須の行の確かめを、使い捨ての脚本に写して偽のログで走らせた。行が足りないログは rc 1 (`no '[achc-diff] compared ' line`)、`compared 0 with GHC` で `CASES` が空のログは rc 1、よいログは rc 0 (`CASES` があれば `compared 0` は許す)。`test-counts.py --forbid-skip` は、`skipped the GHC comparisons` の行を含むログで終了コード 1、`compared <n> with GHC` と `GHC comparisons with ghc <版>` の行だけのログで 0。
+- レビューの決めごと (期待が GHC と違うテストが出たときだけ適用する。今は実装しない): 1 つずつ別の票にする。テストには `-- ghc: known BUG-NNNN` の印を付け、数の行に数える。印の付いたテストが GHC と一致したら赤にする。
+- 親が、各シャードの時間を、この変更の前と後で記録する。
