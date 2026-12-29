@@ -3829,7 +3829,8 @@ fn meshVertex(
 }
 
 -- Vertices of type `v` (a `Storable` struct) in device-local memory, and
--- how many.
+-- how many. (The pointer is the mapped memory of a sprite batch's
+-- vertices, which are host-visible; it is null otherwise.)
 data VertexBuffer(s : Region, v : Type) { private MkVertexBuffer (Mem s) Int (Ptr v); }
 
 -- 32-bit indices in device-local memory: how many, and the largest.
@@ -3917,27 +3918,21 @@ fn spriteVertex(x : Float, y : Float, u : Float, v : Float, k : CUInt) -> Sprite
   MkSpriteVertex (MkCFloat x) (MkCFloat y) (MkCFloat u) (MkCFloat v) k
 }
 
-private fn spriteQuad(
-  x : Float,
-  y : Float,
-  w : Float,
-  h : Float,
-  u0 : Float,
-  v0 : Float,
-  u1 : Float,
-  v1 : Float,
-  k : CUInt
-) -> List SpriteVertex {
-  spriteVertex x y u0 v0 k
-    :: spriteVertex (x + w) y u1 v0 k
-    :: spriteVertex (x + w) (y + h) u1 v1 k
-    :: spriteVertex x (y + h) u0 v1 k
-    :: Nil
-}
-
-private fn spriteVertices(x0 : Sprite) -> List SpriteVertex {
-  match x0 {
-    MkSprite x y w h u0 v0 u1 v1 c => spriteQuad x y w h u0 v0 u1 v1 (MkCUInt (rgbaWord c));
+-- Writes the 4 vertices of each sprite, from the `i`th on, at `4 * i`
+-- to `4 * i + 3`: the top left, the top right, the bottom right and the
+-- bottom left corner. It makes no list of vertices, and its last action
+-- is its own call, so it runs in constant stack.
+private fn pokeSprites(p : Ptr SpriteVertex, i : Int, x2 : List Sprite) -> IO () {
+  match x2 {
+    Nil => pure ();
+    MkSprite x y w h u0 v0 u1 v1 c :: rest => do {
+      let k = MkCUInt (rgbaWord c);
+      pokeElemOff p (4 * i) (spriteVertex x y u0 v0 k);
+      pokeElemOff p (4 * i + 1) (spriteVertex (x + w) y u1 v0 k);
+      pokeElemOff p (4 * i + 2) (spriteVertex (x + w) (y + h) u1 v1 k);
+      pokeElemOff p (4 * i + 3) (spriteVertex x (y + h) u0 v1 k);
+      pokeSprites p (i + 1) rest
+    };
   }
 }
 
@@ -3945,8 +3940,10 @@ private fn quadIndices(i : Int) -> List Int {
   4 * i :: 4 * i + 1 :: 4 * i + 2 :: 4 * i + 2 :: 4 * i + 3 :: 4 * i :: Nil
 }
 
--- Room for `capacity` sprites: their vertices, their indices (written
--- once), and how many the batch holds now.
+-- Room for `capacity` sprites: their vertices (in host-visible and
+-- coherent memory, mapped while the batch exists, the pointer in the
+-- vertex buffer), their indices (written once), and how many the batch
+-- holds now.
 data SpriteBatch(s : Region) {
   private MkSpriteBatch (VertexBuffer s SpriteVertex) (IndexBuffer s) Int (RefIn s Int);
 }
@@ -3961,38 +3958,46 @@ fn spriteBatch[implicit s : _](g : Gpu s, capacity : Int) -> VkIO s (SpriteBatch
   } else {
     Nothing
   });
-  m <- deviceMemFor g (4 * capacity) (nullPtr : Ptr SpriteVertex);
+  bytes <- bufferBytes g (4 * capacity) (sizeOf (nullPtr : Ptr SpriteVertex));
+  MkRaw b ptr <- allocRaw g bytes hostMemory deviceLocalBit True;
+  fl <- newFlight g;
+  key <- nextKey g;
   ib <- indexBuffer g (concatMap quadIndices (range 0 (capacity - 1)));
   counter <- rio (newRefIn (arenaOf g) 0);
-  pure (MkSpriteBatch (MkVertexBuffer m (4 * capacity) nullPtr) ib capacity counter)
+  pure
+    (MkSpriteBatch
+      (MkVertexBuffer (MkMem b bytes fl key) (4 * capacity) (castPtr ptr))
+      ib
+      capacity
+      counter)
 }
 
--- Puts the sprites in the batch (copied through the staging buffer of the
--- library and waited for). The number that the next `submit` draws
--- changes only once the copy succeeded; a batch without sprites is not
--- drawn.
-fn setSprites[implicit s : _](g : Gpu s, x1 : SpriteBatch s, sprites : List Sprite) -> VkIO s () {
+-- Puts the sprites in the batch: their vertices are written straight to
+-- its memory, which the host sees (no copy, no submission, no wait and no
+-- staging buffer). While a submission in flight draws the batch, that
+-- stops with `Invalid` and the batch keeps its sprites. The number that
+-- the next `submit` draws changes only once the write succeeded; a batch
+-- without sprites is not drawn.
+fn setSprites[implicit s : _](_g : Gpu s, x1 : SpriteBatch s, sprites : List Sprite) -> VkIO s () {
   match x1 {
     MkSpriteBatch vb _ cap counter => if (length sprites > cap) {
       throw (Invalid "more sprites than the batch holds")
     } else if (length sprites == 0) {
       rio (writeRefIn counter 0)
     } else {
-      fillSprites g vb counter sprites
+      writeSprites vb counter sprites
     };
   }
 }
 
-private fn fillSprites[implicit s : _](
-  g : Gpu s,
+private fn writeSprites[implicit s : _](
   vb : VertexBuffer s SpriteVertex,
   counter : RefIn s Int,
   sprites : List Sprite
 ) -> VkIO s () {
   match vb {
-    MkVertexBuffer m _ _ => do {
-      stage <- stagingWith g (concatMap spriteVertices sprites);
-      execute g (StepCopy (memArg stage False) (memArg (viewOf m (memBytes stage)) True) :: Nil);
+    MkVertexBuffer m _ p => do {
+      hostAccess (memFlight m) True (io (pokeSprites p 0 sprites));
       rio (writeRefIn counter (length sprites))
     };
   }
