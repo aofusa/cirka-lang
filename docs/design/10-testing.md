@@ -66,7 +66,7 @@
 | `,check` | 検査だけして実行しない (`main` のないモジュール、入力・ファイル・ネットワーク・引数が要るプログラム)。ただし aCHC (`hs`・`chs`) のブロックには `main` が要る (`achc check` は `main` のないモジュールを E0606 で拒否する) |
 | `,fail=E1234` | `cirka check` (`achc check`) が拒否すること。`=` の後は、期待する診断のエラーのコード (`E`。警告の `W` は不可) で、**必須** (コードのない `,fail` は失敗にする。無関係な誤りでも通ってしまうため) |
 | `,ignore` | 検査しない。同じ節の近くに完全な例がある断片と、擬似コードだけに使う |
-| `,flags=--contracts=check` | コンパイラのフラグを 1 つ渡す (テストのヘッダ `-- flags:` と同じ働き)。完全なプログラム・`check`・`fail=…` と組にでき、`flags=` は何度も書ける (`cirka,check,flags=--contracts=check`)。渡せるのは検査・実行の経路が取るフラグと、検査を弱めない値だけ: `cirka`・`cirka-legacy` は `--contracts=check|verify`・`--libraries=verify|trust`・`--extern-items=all|used`、`chs`・`hs` は `--ownership=warn|strict`・`--cycles=warn|error|collect` (`off` は渡せない)。aCHC のブロックの先頭のコメントの `-- flags:` (実行テストと同じく効く) も、同じ許可リストに従い、外れると失敗にする。`--syntax=` は言語が決めるので渡せない |
+| `,flags=--contracts=check` | コンパイラのフラグを 1 つ渡す (テストのヘッダ `-- flags:` と同じ働き)。完全なプログラム・`check`・`fail=…` と組にでき、`flags=` は何度も書ける (`cirka,check,flags=--contracts=check`)。渡せるのは検査・実行の経路が取るフラグと、検査を弱めない値だけ: `cirka`・`cirka-legacy` は `--contracts=check\|verify`・`--libraries=verify\|trust`・`--extern-items=all\|used`、`chs`・`hs` は `--ownership=warn\|strict`・`--cycles=warn\|error\|collect` (`off` は渡せない)。aCHC のブロックの先頭のコメントの `-- flags:` (実行テストと同じく効く) も、同じ許可リストに従い、外れると失敗にする。`--syntax=` は言語が決めるので渡せない |
 
 - 例は、通っているテストから写して作る。ガイドは、テストで動くことを確かめてある機能だけを書く。
 
