@@ -415,6 +415,7 @@ readPixels  : Gpu s -> RenderTarget s -> VkIO s Picture         -- ステージ�
 - `Vulkan.Image` の符号化は、純粋な関数でバイト (0..255 の `Int`) の並びを作る。`writeBytes path bytes` が C の `fopen` / `fwrite` / `fclose` で書く (`String` は UTF-8 なので、バイナリを `Std.Fs.writeFile` で書けない)。
   - `ppm pic`: P6 (バイナリ)。`ppmText pic`: P3 (ASCII の `String`。小さい画像を期待出力に載せたいとき)。α は捨てる。
   - `png pic`: 8 ビットの RGBA (色の型 6)・インタレースなし。各行の先頭にフィルタ 0 (なし) を置き、zlib の流れ (`78 01`) の中を**格納 (無圧縮) の deflate ブロック** (1 ブロック 65535 バイトまで、最後のブロックだけ `BFINAL = 1`) にし、終わりに Adler-32、各チャンクに CRC-32 を付ける。
+  - 読み戻し (`readPixels`)、符号化 (`png` / `ppm`)、ファイルへの書き込みと読み込み (`writeBytes` / `readBytes`) は、画素やバイトごとに末尾呼び出しで進み、絵の大きさによらない一定のスタックで終わる (BUG-0338)。
 - **PNG を CirkaLang の最小の符号器で作る理由**: 新しい依存 (libpng・zlib) を足さない。CI のイメージ (Dockerfile) も遠隔のホストも変えずに済む。
   格納ブロックなら圧縮の実装が要らず、正しさを仕様と少ない試験で確かめられる。大きさは生のデータとほぼ同じだが、試験の画像は小さく、画像を見るのは人の確認のためだけである。
   CRC-32 は 256 要素の表 (`Array Int`、多項式 0xEDB88320) で、`primAndInt` / `primXorInt` / `primShrInt` で 32 ビットに収めて計算する。
