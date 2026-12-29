@@ -50,3 +50,4 @@ BUG-0339 の直し (23c8e29b) は、正格なフィールドの CAF を値から
 - ほかに変数をすべて評価済みとみなす所 (正格化・先行評価・単純化器の浮上・`known_globals`) は、BUG-0339 の票に、変えない理由を書いた。単純化器の浮上は、外側のフィールドが遅延のとき、内側の構築子が 3 つ目の場所に入る。
 - 3 つ目の場所のため、この票は BUG-0339 が main に入った後も `critical` のまま開けておく (2026-12-29 のレビューの決定)。
 - CirkaLang の代償: 評価済みと分からない変数を計算するフィールドに持つ構築子の `let!` は、float-in で使う経路へ沈まずに `let!` のまま残る。辞書の `let` の鎖は、CirkaLang では正格に束縛するので変わらない。BUG-0339 の `ci-bench` と IR の門で確かめる。
+- 2026-12-29 a58 (実行 52599584542、08151e9a = 直す前の木) で、achc diff の `strict_bang_constructor_parameter` は「-O2: output differs」(`+done two`) で赤、core の `float_dict_lets_keep_strict_constructors_of_lazy_variables` も赤だった。achc-diff は GHC 9.4.7 と 133 本を比べ、`GHC disagrees` は 0 件なので、期待出力は GHC と一致する。回帰テストの印は、BUG-0339 の全体の実行で緑を見たら付ける。
