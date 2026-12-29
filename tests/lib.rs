@@ -130,6 +130,38 @@ fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How many lines of a native run's stderr the message of a stdout that
+/// differs shows, and the most characters of each (a longer line is cut).
+const STDERR_TAIL_LINES: usize = 20;
+const STDERR_TAIL_WIDTH: usize = 200;
+
+/// The exit code and the last lines of a native run's stderr, for the
+/// message of a run whose stdout differs: a crash (`stack overflow`, a
+/// signal) leaves stdout short, and the diff alone does not say why
+/// (BUG-0338).
+fn exit_and_stderr_tail(code: i32, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let from = lines.len().saturating_sub(STDERR_TAIL_LINES);
+    let mut out = format!(
+        "exit code {code}; stderr, its last {} of {} lines:\n",
+        lines.len() - from,
+        lines.len()
+    );
+    for line in &lines[from..] {
+        match line.char_indices().nth(STDERR_TAIL_WIDTH) {
+            Some((i, _)) => {
+                out.push_str(&line[..i]);
+                out.push_str(" [cut]\n");
+            }
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 /// `--interp` (FEAT-0309): the bytecode VM (`RunMode::Fast`) prints what the
 /// reference interpreter printed (`r`), writes the same to stderr and exits
 /// with the same code, and it leaves as many objects alive (`leaked`) after
@@ -555,8 +587,9 @@ pub fn check_native_linked(
         if out.stdout != reference.stdout {
             cirka_testkit::save_failure(suite, &c.name, &[("out.ll", &ir)]);
             return Outcome::Fail(format!(
-                "[{name}] native stdout differs from the interpreter\n{}",
-                cirka_testkit::line_diff(&reference.stdout, &out.stdout)
+                "[{name}] native stdout differs from the interpreter\n{}{}",
+                cirka_testkit::line_diff(&reference.stdout, &out.stdout),
+                exit_and_stderr_tail(out.code, &out.stderr)
             ));
         }
         if out.code != reference.exit_code {
@@ -709,5 +742,31 @@ mod tests {
         assert!(!memcheck_run(true, RuntimeKind::Debug, &skip));
         assert!(!memcheck_run(true, RuntimeKind::Release, &skip));
         assert!(!memcheck_run(false, RuntimeKind::Debug, &plain));
+    }
+
+    /// The message of a native stdout that differs ends with the exit code
+    /// and the last 20 lines of stderr, each cut at 200 characters (BUG-0338).
+    #[test]
+    fn a_stdout_that_differs_shows_the_exit_code_and_the_end_of_stderr() {
+        assert_eq!(
+            super::exit_and_stderr_tail(2, "stack overflow\n"),
+            "exit code 2; stderr, its last 1 of 1 lines:\nstack overflow\n"
+        );
+        assert_eq!(
+            super::exit_and_stderr_tail(0, ""),
+            "exit code 0; stderr, its last 0 of 0 lines:\n"
+        );
+        let many: String = (1..=25).map(|i| format!("line {i}\n")).collect();
+        let tail = super::exit_and_stderr_tail(134, &many);
+        assert!(tail.starts_with("exit code 134; stderr, its last 20 of 25 lines:\nline 6\n"));
+        assert!(tail.ends_with("line 24\nline 25\n"));
+        let wide = "\u{e9}".repeat(250);
+        assert_eq!(
+            super::exit_and_stderr_tail(1, &wide),
+            format!(
+                "exit code 1; stderr, its last 1 of 1 lines:\n{} [cut]\n",
+                "\u{e9}".repeat(200)
+            )
+        );
     }
 }
