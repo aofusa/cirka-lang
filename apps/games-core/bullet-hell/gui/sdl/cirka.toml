@@ -1,0 +1,8 @@
+[package]
+name = "bullet-hell-sdl"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+bullet-hell = { path = "../.." }
+bullet-hell-gui = { path = ".." }
