@@ -357,16 +357,7 @@ fn puffRows() -> List String {
 }
 
 fn seedRows() -> List String {
-  [
-    "...ww...",
-    "..wyyo..",
-    ".wyyyyo.",
-    ".yyyyyo.",
-    ".yyyyoo.",
-    ".oyyooo.",
-    "..oooo..",
-    "...oo..."
-  ]
+  ["...ww...", "..wyyo..", ".wyyyyo.", ".yyyyyo.", ".yyyyoo.", ".oyyooo.", "..oooo..", "...oo..."]
 }
 
 fn earthRows() -> List String {
@@ -452,6 +443,7 @@ fn lanternRows() -> List String {
     "...kkkkkkkkkk..."
   ]
 }
+
 -- ---- the band, the bar and the sky: rows of a few characters ----
 
 -- `n` copies of a row.
@@ -554,7 +546,7 @@ tests {
     assert (sizes == concat [figures, tiles, field]) "the sizes"
   }
 
-  test "the atlas is 320 x 334, the sky last at (0, 94)" do {
+  test "the atlas is 320 x 334, the sky last at (0, 94)" {
     -- `packAtlas 320` (22 §12.2.3): 35 glyphs a shelf (9 pixels each), so
     -- the third shelf (y = 18) has the glyphs 70 to 94 (94 at x = 216),
     -- then the hero's five pictures from x = 225 to 309. The moss ball (16
