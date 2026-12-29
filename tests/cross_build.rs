@@ -3402,6 +3402,7 @@ fn write_cui_exes(tests: &Path) {
         "mahjong",
         "shooter",
         "bullet-hell",
+        "platformer",
     ] {
         for exe in [format!("{game}_cui.exe"), format!("{game}_cui-debug.exe")] {
             std::fs::write(
@@ -5845,6 +5846,139 @@ fn the_bullet_hell_replay_uses_integers_only() {
     let mut files: Vec<(PathBuf, bool)> = core.into_iter().map(|p| (p, false)).collect();
     files.extend(app.into_iter().map(|p| (p, true)));
     files.push((root().join("lib/cirkalang/game/Game/Hash.cirka"), false));
+    for (path, is_app) in &files {
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            integer_only_problems(&text, rules, *is_app),
+            Vec::<String>::new(),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+// ---- the side-scrolling platformer's replay (FEAT-0343, 22-games-2d.md §12.2.3) ----
+
+/// What the core and the replay app of the platformer, and the modules of
+/// the standard library they use, must not name outside comments: the
+/// shooter's list and also `Game.Random` (its levels and enemies are data
+/// and rules).
+const PLATFORMER_FORBIDDEN: [&str; 10] = [
+    "Float",
+    "toFloat",
+    "floor",
+    "Std.Random",
+    "Std.Time",
+    "Std.Env",
+    "Cap Clock",
+    "Gui",
+    "Vulkan",
+    "Game.Random",
+];
+
+/// The platformer's table (22-games-2d.md §12.2.3): `Data.String`,
+/// `Data.Array` (the boxed grid of the tiles; `Data.Array.Unboxed` is not
+/// in it), `Data.Borrow` (which `Data.Array` imports), `Game.Hash`,
+/// `Platformer.*` and `Replay.*`, and `Std.IO` and `Std.Process` in the
+/// replay app.
+const PLATFORMER_RULES: IntegerRules = IntegerRules {
+    forbidden: &PLATFORMER_FORBIDDEN,
+    imports: &["Data.String", "Data.Array", "Data.Borrow", "Game.Hash"],
+    prefixes: &["Platformer.", "Replay."],
+    app_imports: &SHOOTER_APP_IMPORTS,
+};
+
+/// The core and the replay app of the platformer compute with integers
+/// only, so that a replay prints the same lines and hash on Linux, Windows
+/// and arm64 (22-games-2d.md §12.2.3): `apps/games-core/platformer/src/**`,
+/// `apps/games-core/platformer/cui/src/**`, and `Game/Hash.cirka`,
+/// `Data/Array.cirka` and `Data/Borrow.cirka` of the standard library name
+/// nothing of `PLATFORMER_FORBIDDEN` outside comments and import only the
+/// allowed modules. The checker is tried on samples first (planted
+/// violations fail it, `Data.Array.Unboxed` and the bullet-hell's modules
+/// among them), and the sources must be there: a missing module of the
+/// core or the app fails the test.
+#[test]
+fn the_platformer_replay_uses_integers_only() {
+    let rules = &PLATFORMER_RULES;
+    let good = "module Platformer.X;\n\n-- Float and Game.Random in a comment\nimport Data.String as S;\nimport Data.Array as A;\nimport Game.Hash (fnvInts);\nimport Platformer.Units;\nfn f(s : String) -> String { s ++ \"--\" } -- floor\n";
+    assert_eq!(
+        integer_only_problems(good, rules, false),
+        Vec::<String>::new()
+    );
+    let unboxed = "import Data.Array.Unboxed (UArray, (!));\nimport BulletHell.Units;\n";
+    assert_eq!(
+        integer_only_problems(unboxed, rules, false),
+        vec![
+            "imports `Data.Array.Unboxed`".to_string(),
+            "imports `BulletHell.Units`".to_string()
+        ]
+    );
+    let random = "import Game.Random as Rnd;\nfn f(x : Int) -> Float { toFloat x }\n";
+    assert_eq!(
+        integer_only_problems(random, rules, false),
+        vec![
+            "names `Float`".to_string(),
+            "names `toFloat`".to_string(),
+            "names `Game.Random`".to_string(),
+            "imports `Game.Random`".to_string()
+        ]
+    );
+    let gui = "import PlatformerGui.Art;\nimport Vulkan.Sprite;\nfn now(erased c : Cap Clock) -> IO Int { pure 0 }\n";
+    assert_eq!(
+        integer_only_problems(gui, rules, false),
+        vec![
+            "names `Cap Clock`".to_string(),
+            "names `Vulkan`".to_string(),
+            "imports `PlatformerGui.Art`".to_string(),
+            "imports `Vulkan.Sprite`".to_string()
+        ]
+    );
+    let io = "import Std.IO (getLine);\nimport Std.Process (exitWith);\n";
+    assert_eq!(integer_only_problems(io, rules, true), Vec::<String>::new());
+    assert_eq!(
+        integer_only_problems(io, rules, false),
+        vec![
+            "imports `Std.IO`".to_string(),
+            "imports `Std.Process`".to_string()
+        ]
+    );
+    let env = "import Std.Env (args);\n";
+    assert_eq!(
+        integer_only_problems(env, rules, true),
+        vec![
+            "names `Std.Env`".to_string(),
+            "imports `Std.Env`".to_string()
+        ]
+    );
+
+    let core = cirka_files(&root().join("apps/games-core/platformer/src"));
+    let app = cirka_files(&root().join("apps/games-core/platformer/cui/src"));
+    for module in [
+        "Units", "Levels", "Tiles", "World", "Rules", "Setup", "Digest",
+    ] {
+        let want = format!("Platformer/{module}.cirka");
+        assert!(
+            core.iter().any(|p| p.ends_with(&want)),
+            "the platformer core has {want}: {core:?}"
+        );
+    }
+    for want in ["Main.cirka", "Replay/Script.cirka", "Replay/Report.cirka"] {
+        assert!(
+            app.iter().any(|p| p.ends_with(want)),
+            "the platformer replay app has {want}: {app:?}"
+        );
+    }
+    let mut files: Vec<(PathBuf, bool)> = core.into_iter().map(|p| (p, false)).collect();
+    files.extend(app.into_iter().map(|p| (p, true)));
+    for lib in [
+        "game/Game/Hash.cirka",
+        "core/Data/Array.cirka",
+        "core/Data/Borrow.cirka",
+    ] {
+        files.push((root().join("lib/cirkalang").join(lib), false));
+    }
     for (path, is_app) in &files {
         let text =
             std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
