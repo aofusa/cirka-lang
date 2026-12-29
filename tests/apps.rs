@@ -59,7 +59,7 @@ const SUITE: &str = "apps";
 /// valgrind time of its cases, so that neither shard passes about 1000 s.
 const GUI_SHARDS: [(&str, usize); 4] = [
     ("chess", 1),
-    ("dungeon", 2),
+    ("dungeon", 1),
     ("shooter", 2),
     ("solitaire", 2),
 ];
@@ -2146,7 +2146,7 @@ fn apps_harness_units() {
         ("apps/games-core/shooter/gui", 2),
         ("apps/games-core/shooter/gui/headless", 2),
         ("apps/games-core/solitaire/gui/sdl", 2),
-        ("apps/games-core/dungeon/gui", 2),
+        ("apps/games-core/dungeon/gui", 1),
     ] {
         let game = game_of(label).unwrap();
         assert_eq!(gui_shard_of(game), Some(shard), "{label}");
