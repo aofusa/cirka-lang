@@ -11,6 +11,7 @@
 //! IRHASH-SKIP <label> <reason>
 //! IRHASH-TOTAL <programs> <skipped> <hash of all the lines above>
 //! IRTHUNKS <repo-relative path>[#variant] <thunk functions>
+//! IRTHUNKFN <repo-relative path>[#variant] <function> <thunk functions>
 //! ```
 //!
 //! The output starts with a newline: with `--nocapture` libtest has already
@@ -22,6 +23,10 @@
 //! bodies `…$thk<n>` that Core to MIR lifts, not the C stubs `…$thk<n>$thk`
 //! that code generation adds for them). They are not part of the total, so
 //! the `IRHASH` lines and the total stay those of the logs before them.
+//! The `IRTHUNKFN` lines follow them: for each CirkaLang program's release
+//! build, the functions its thunks are lifted from (the name of a thunk
+//! without `$thk<n>`) and how many each has, sorted, to tell where the
+//! thunks left in a strict program come from.
 //!
 //! The test is `#[ignore]` (it is a measuring tool, not a check). CI runs it
 //! with `ci-shards: misc` and `ci-filter: --release -- --ignored
@@ -349,11 +354,12 @@ fn compile_all(c: &Case, root: &str, reverse: bool) -> Irs {
         .collect()
 }
 
-/// The number of thunk functions that the LLVM IR `ir` defines: the
-/// functions whose name ends in `$thk` and a number (`Lowerer::thunk` of
-/// Core to MIR names them `<function>$thk<n>`). The C stub of a thunk,
-/// `<thunk>$thk`, is not counted, nor is a declaration.
-fn thunk_functions(ir: &str) -> usize {
+/// The thunk functions that the LLVM IR `ir` defines: the functions whose
+/// name ends in `$thk` and a number (`Lowerer::thunk` of Core to MIR names
+/// them `<function>$thk<n>`), without the prefix `_C<length>` of the
+/// symbol. The C stub of a thunk, `<thunk>$thk`, is not one, nor is a
+/// declaration.
+fn thunk_names(ir: &str) -> Vec<String> {
     ir.lines()
         .filter(|l| l.starts_with("define "))
         .filter_map(|l| {
@@ -367,7 +373,36 @@ fn thunk_functions(ir: &str) -> usize {
                 !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
             })
         })
-        .count()
+        .map(|name| {
+            let digits = name.strip_prefix("_C").map_or(0, |rest| {
+                rest.bytes().take_while(|b| b.is_ascii_digit()).count()
+            });
+            if digits > 0 {
+                name["_C".len() + digits..].to_string()
+            } else {
+                name
+            }
+        })
+        .collect()
+}
+
+/// The number of thunk functions that the LLVM IR `ir` defines
+/// ([`thunk_names`]).
+fn thunk_functions(ir: &str) -> usize {
+    thunk_names(ir).len()
+}
+
+/// The function that thunk `name` is lifted from: the name without its
+/// `$thk<n>`.
+fn thunk_owner(name: &str) -> &str {
+    name.rfind("$thk").map_or(name, |i| &name[..i])
+}
+
+/// Whether `label` is a CirkaLang program's, where every thunk needs a
+/// reason (BUG-0339): a `.cirka` file or a CirkaLang package.
+fn cirkalang_label(label: &str) -> bool {
+    let path = label.split('#').next().unwrap_or(label);
+    path.ends_with(".cirka") || path.starts_with("tests/cirkalang/")
 }
 
 /// A line cut at 160 characters.
@@ -575,10 +610,31 @@ fn ir_hashes() {
         .iter()
         .map(|(label, n)| format!("\nIRTHUNKS {label} {n}"))
         .collect();
+    // Where the thunks of CirkaLang's programs are lifted from, per
+    // function (release builds only: a debug build has the same counts).
+    let mut owners: Vec<(String, String, usize)> = Vec::new();
+    for irs in firsts.values() {
+        for (label, ir) in irs {
+            let Ok(ir) = ir else { continue };
+            if label.contains("#debug") || !cirkalang_label(label) {
+                continue;
+            }
+            let mut by: HashMap<String, usize> = HashMap::new();
+            for name in thunk_names(ir) {
+                *by.entry(thunk_owner(&name).to_string()).or_default() += 1;
+            }
+            owners.extend(by.into_iter().map(|(f, n)| (label.clone(), f, n)));
+        }
+    }
+    owners.sort();
+    let owners: String = owners
+        .iter()
+        .map(|(label, f, n)| format!("\nIRTHUNKFN {label} {f} {n}"))
+        .collect();
     // One write, after a newline: the lines are read from a log, where the
     // first one would follow libtest's `test ir_hashes ... `.
     println!(
-        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}",
+        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}{owners}",
         fnv64(all.as_bytes())
     );
     let mut problems = problems.into_inner().unwrap();
@@ -726,6 +782,27 @@ mod tests {
                   }\n";
         assert_eq!(thunk_functions(ir), 2);
         assert_eq!(thunk_functions(""), 0);
+        assert_eq!(
+            thunk_names(ir),
+            ["Prelude.foldl$f2$thk1", "Main.main$init$lam2$thk37"]
+        );
+        assert_eq!(
+            thunk_owner("Main.main$init$lam2$thk37"),
+            "Main.main$init$lam2"
+        );
+        assert_eq!(thunk_owner("Prelude.foldl$f2$thk1"), "Prelude.foldl$f2");
+    }
+
+    /// The labels whose thunks are listed per function: CirkaLang's.
+    #[test]
+    fn cirkalang_labels_are_its_files_and_packages() {
+        assert!(cirkalang_label(
+            "tests/cirkalang/run/v010/strict_fold.cirka"
+        ));
+        assert!(cirkalang_label("bench/sprites/main.cirka"));
+        assert!(cirkalang_label("tests/cirkalang/packages/diamond#debug"));
+        assert!(!cirkalang_label("bench/sprites/own.chs"));
+        assert!(!cirkalang_label("tests/achc/run/h2/prelude.hs#O0"));
     }
 
     #[test]
