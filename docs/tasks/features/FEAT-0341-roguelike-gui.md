@@ -1,6 +1,6 @@
 # FEAT-0341: ローグライクの GUI (Phase 5A U4)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -13,21 +13,21 @@
 
 ## 作業内容
 
-- [ ] **最初の単位**: `apps-gui` の組を分ける (下のメモ。U4 の GUI の前に行う)
-- [ ] `apps/games-core/dungeon/gui/` (タイルの絵、視界、ログの文字 = 自作の ASCII のフォント)
-- [ ] キーの割り当て
-- [ ] 画面なしの試験と画素の比較
-- [ ] U4 の後の Mac の確認 (22 §11)
+- [x] **最初の単位**: `apps-gui` の組を分ける (下のメモ。U4 の GUI の前に行う)
+- [x] `apps/games-core/dungeon/gui/` (タイルの絵、視界、ログの文字 = 自作の ASCII のフォント)
+- [x] キーの割り当て
+- [x] 画面なしの試験と画素の比較
+- [x] U4 の後の Mac の確認 (22 §11)
 
 ## 受け入れ条件
 
-- [ ] キーの台本で、移動・戦い・階段が規則どおりに動く
-- [ ] 場面の単体の試験: 代表の場面で、`view` が作る描くものの列 (位置・絵の番号・描く順) を、ゲームの規則から手で書いた期待と比べる (画素の比較は同じ場面を使うので、場面の誤りを見つけられない。22 §8)
-- [ ] リーク 0 (すべてのケース。長い回しのケースを含む)
-- [ ] 名前・登場するもの・絵・曲・面・見た目が独自で、既存の作品の名前をどこにも書いていない。外の素材を使わない (使う場合は CC0・OFL・MIT、ライセンスの文と出どころを記録してレビューで決める)
-- [ ] Windows (22 §10 の 1〜3): コアと再生の app の出力が Linux と同じ (該当するもの)、GUI の実行ファイルが Windows 向けに作れて PE の取り込みの表が想定どおり、同じ GUI のコードが Linux の画面なしで動く。窓は未確認と報告する
-- [ ] スプライトや描くもの 1 個ごとに呼ぶ関数の引数が 8 個以下 (22 §9.1)
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] キーの台本で、移動・戦い・階段が規則どおりに動く
+- [x] 場面の単体の試験: 代表の場面で、`view` が作る描くものの列 (位置・絵の番号・描く順) を、ゲームの規則から手で書いた期待と比べる (画素の比較は同じ場面を使うので、場面の誤りを見つけられない。22 §8)
+- [x] リーク 0 (すべてのケース。長い回しのケースを含む)
+- [x] 名前・登場するもの・絵・曲・面・見た目が独自で、既存の作品の名前をどこにも書いていない。外の素材を使わない (使う場合は CC0・OFL・MIT、ライセンスの文と出どころを記録してレビューで決める)
+- [x] Windows (22 §10 の 1〜3): コアと再生の app の出力が Linux と同じ (該当するもの)、GUI の実行ファイルが Windows 向けに作れて PE の取り込みの表が想定どおり、同じ GUI のコードが Linux の画面なしで動く。窓は未確認と報告する
+- [x] スプライトや描くもの 1 個ごとに呼ぶ関数の引数が 8 個以下 (22 §9.1)
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -58,3 +58,4 @@
 - 2026-12-29 U4b (`feat/p5-u4b`、main の 7abf3083 から): 画面なしの app `dungeon-headless` (`apps/games-core/dungeon/gui/headless`。`Headless.Script`・`Report`・`Pixels`・`Reference`・`Main`) と、ケース 15 本 (valgrind の窓のケースは `arena`・`seed3`・`controls`・`heart`・`ambush`・`pixels` の 6 つ、`starve`・`longrun`・`framelimit` は `memcheck: skip` と理由、窓を開かない 6 つ)。`REQUIRED_GUI` に `gui/headless` (11 個)、10-testing.md §6 の文も直した。期待の出力は、セッションの作業場所 (`p5/u4b-model/`、git 管理外) の Python のモデルから: コアは `dungeon_model.py` (CUI の 20 のケースを 1 バイトも違わずに再現)、GUI の規則 (割り当て・斜めの切り替え・30 と 6 の繰り返し・枠・記録・新しいゲーム・台本・`end:` の行とハッシュ) は 22 §12.1.3 の文から書いた `gui_cases.py` (U4a のコードは写していない)、画素は `pixels.py` (絵の行は `DungeonGui/Art.cirka` から、色は 22 から。手で選んだ画素はどれも手の計算と一致)、ケースのファイルは `make_cases.py` が書く。双子 (`arena`・`seed3`・`ambush`・`starve`) の `end:` の数は CUI の最後の状態の行と同じ。§12.1.3 の手の数 (勝ちのフレーム 7 と手番 3、倒れる手番 5、待ち 1218・438・198、`longrun` の 10002 フレーム、絵の集まりの位置) とモデルは一致した。フレームの数は台本から数えて `arena` 72・`seed3` 91・`controls` 151・`heart` 22・`ambush` 14・`starve` 1902 (22 の見積もりは約 72・92・125・22・14・1900)。手元ではコンパイルしていないので、最初のコンパイルは CI。`.opts` の時間は、最初の CI (実行 52416313500) の測った値に直した (窓のケースの valgrind は 97.9〜128.6 秒、debug は `longrun` 38.8 秒・`starve` 5.5 秒)。その実行は全部の組が緑で、`apps-gui-2` (ローグライクが組 2 のとき、75 件) は 871.48 秒、`apps-gui-1` (チェスだけ、34 件) は 519.08 秒 (同じ 34 件が実行 52403248391 では 302.22 秒で、実行機の速さで大きく揺れる)。
 - 2026-12-29 U4b のレビュー (合格、直し 2 点): (1) `arena` の最初の東を、最初の版の 4 回から 22 のとおり 3 回に直した。CUI の台本 `l`・`l`・`l,l,…,l` は `l` が 16 個・`,` が 13 個で、3 + 13 回。4 回だと最後に壁の文が 1 つ多く (6 回。CUI は 5 回)、最後の状態とハッシュ 2263013314 は同じなので、双子の比べでは見つからなかった。なめくじはフレーム 9 (最初の「拾う」の次の東) で倒れ、72 フレーム。(2) ローグライクを組 1 に移した (`GUI_SHARDS` に `("dungeon", 1)`): 組 2 は U4a の後の実行 52409208248 で 648.52 秒で、このケースの見積もり約 330 秒を足すと 1000 秒に近く、組 1 (チェス、302〜423 秒) なら約 750 秒と約 640 秒。3 つ目の組は U5 の実測の後に決める。`controls` の 151 フレーム (22 の見積もりは約 125) はそのまま。
 - 2026-12-29 U4c (`feat/p5-u4c`、main の b6bd7dd3 から): 窓の app `dungeon-sdl` (`apps/games-core/dungeon/gui/sdl`。依存は `dungeon-gui` だけ、`tests/build.opts` は `link: no`。画面なしの app と同じ `dungeon` の `Def` と `dungeonAtlas` を `Game.Run.run` で回す)、`REQUIRED_GUI` に `gui/sdl` (12 個) と 10-testing.md §6 の文。Windows の一覧 (`build-win-tests.sh` の対 `dungeon_sdl:apps/games-core/dungeon/gui/sdl`、`check-cross-artifacts.py` の `GUI_GAMES`・`GUI_REQUIRED_DLLS` と自己テスト) と `tests/cross_build.rs` の試験 (足りない exe と `vulkan-1.dll` のない exe の失敗、§9.3 の 3 つの静的な試験がローグライクの `gui/sdl`・`gui/headless` を見つけること)。`mac-gui-smoke.sh` に `dungeon_sdl`・`dungeon_reference` (名指ししたときだけ。`dungeon_sdl` を名指しすると参照も後に動く) とその試験。22 §10 の Mac の段落と §12.1.3 を作ったとおりに直した。手元ではコンパイルしていないので、最初のコンパイルは CI: `ci-shards: lint,unit,misc,apps,apps-gui-1,apps-gui-2` と `ci-cross: windows-tests,macos-runtime`、その後に全体の実行。試験のジョブの数 (11) は変わらない。残ること: CI の結果、Mac での `dungeon_sdl`・`dungeon_reference` の確認 (任意、main に入った後) と、窓の絵と参照の比較 (Mac の外)。Windows の窓・入力は未確認。
+- 2026-12-29 U4c の CI と Mac: a24 (実行 52428213258) は Windows のイメージ作りが apt.llvm.org に届かなかった網の失敗だけで、a27 (52435169696) で Windows を流し直して緑 (`dungeon_sdl.exe` は DLL 3 つ・C ランタイムなし・`vulkan-1.dll` の関数 91)。main の 83a72c27 と efc4e4e8 (U5-0) を合流した 67edcf2d の全体の実行 a28 (52438529372) が緑 (apps 568、apps-gui-1 62 件で 603.49 秒、apps-gui-2 51 件で 440.30 秒)、main 67edcf2d。Mac: a28 の成果物で `dungeon_sdl`・`dungeon_reference` が通り、窓の絵 (1920 × 1080) と参照 (480 × 270) は倍率 4 で画素まで同じ (余白 0)。PNG は git の外の `docs/artifacts/remote/mac/u4c-png/`。未確認のまま閉じるもの: Mac の窓の見た目、キーとパッドの手での操作、Windows の窓と入力。
