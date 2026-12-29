@@ -1,6 +1,7 @@
 -- max-allocs: 100
 -- borrow_loop.cirka with the array threaded by hand.
 import Data.Array.Unboxed as U;
+
 fn sink(lin u : Unique (U.UArray Int), j : Int, k : Int) -> (Unique (U.UArray Int), Int) {
   if (j <= 0) {
     (u, k)
