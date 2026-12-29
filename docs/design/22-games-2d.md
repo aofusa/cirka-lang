@@ -615,7 +615,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | `badframes` | 環境 `CIRKA_GAME_FRAMES=0`: `CIRKA_GAME_FRAMES must be a whole number from 1 to 999999999, not '0'` と終了コード 2 | 60 秒 (`.opts` なし。既定) |
 
 - valgrind の時間の大半は、窓と GPU の起動である。5 フレームだけの `framelimit` が、debug で 0.5 秒、valgrind で 108.9 秒かかった (CI の実行 52285589031 の `[apps-time]` の行。BUG-0333 の見積もりの 35 秒より大きい)。チェスの画面なしのケースは、CI の実行 52318771023 の `[apps-time]` の行で、debug が 0.7〜1.0 秒、valgrind が 104〜125 秒 (`longrun-short` は 1.2 秒と 138.1 秒) だった。`reference*` は GPU を使わないので valgrind でも 15〜18 秒、`badfen` などの誤りのケースは 3〜4 秒である。ケースごとの値は各 `.opts` のコメントに書いてある。
-- **`apps` の時間と分割** (FEAT-0339): この 2 つの GUI の app (`gui`・`gui/headless`・`gui/sdl`) の検査は、`apps` のテストの valgrind の時間 3988 秒のうち 2097 秒 (52.6 %。チェス 1447 秒、ソリティア 650 秒) を占め、1 つの関数で 1438.79 秒かかって、取り決めた 1300 秒を超えた。ゲームが増えるたびに伸びるので、`tests/apps.rs` を `apps_gui` (パスが `apps/games-core/<ゲーム>/gui` かその下のプロジェクト) とそれ以外の `apps` に分け、CI のシャード `apps-gui` と `apps` で動かす (10-testing.md §6)。残りは 1891 秒 (47.4 %) で、ほぼ半分ずつになる。その後 GUI の関数が実行 52372117204 で 1108 秒 / 限度 1300 秒に達したので、`apps_gui` を `apps_gui_1` と `apps_gui_2` に分け (シャード `apps-gui-1` と `apps-gui-2`)、どちらが取るかをゲームの名前から `tests/apps.rs` の表 `GUI_SHARDS` だけで決める (FEAT-0341 の U4-s。今は `chess`・`dungeon` が 1、`shooter`・`solitaire` が 2、`bullet-hell` が 3。3 つ目の組 `apps-gui-3` は FEAT-0342 の U5-s で足した。§12.2.2 の「`apps` の組と時間」)。
+- **`apps` の時間と分割** (FEAT-0339): この 2 つの GUI の app (`gui`・`gui/headless`・`gui/sdl`) の検査は、`apps` のテストの valgrind の時間 3988 秒のうち 2097 秒 (52.6 %。チェス 1447 秒、ソリティア 650 秒) を占め、1 つの関数で 1438.79 秒かかって、取り決めた 1300 秒を超えた。ゲームが増えるたびに伸びるので、`tests/apps.rs` を `apps_gui` (パスが `apps/games-core/<ゲーム>/gui` かその下のプロジェクト) とそれ以外の `apps` に分け、CI のシャード `apps-gui` と `apps` で動かす (10-testing.md §6)。残りは 1891 秒 (47.4 %) で、ほぼ半分ずつになる。その後 GUI の関数が実行 52372117204 で 1108 秒 / 限度 1300 秒に達したので、`apps_gui` を `apps_gui_1` と `apps_gui_2` に分け (シャード `apps-gui-1` と `apps-gui-2`)、どちらが取るかをゲームの名前から `tests/apps.rs` の表 `GUI_SHARDS` だけで決める (FEAT-0341 の U4-s。今は `chess`・`dungeon` が 1、`shooter`・`solitaire` が 2、`bullet-hell`・`platformer` が 3。3 つ目の組 `apps-gui-3` は FEAT-0342 の U5-s で足した。§12.2.2 の「`apps` の組と時間」)。
 - `Game.Run` の枠の試験は `tests/cirkalang/run/v010/game_run_limit.cirka` (`requires: vulkan`): 上限が描いたフレームだけを数えること (最小化の回を挟んでちょうど 5 フレーム)、窓を閉じる要求が上限より先なら 3 フレームで終わること、最後のフレームの PNG の大きさと、CPU の参照の PNG とのバイトの一致、書けない場所の誤り、環境の値の読み (純粋な部分。空の値は未設定と同じ、空白だけの `CIRKA_GAME_FRAMES` は誤り)。どの設定も付けない挙動は、これまでの `game_run` がそのまま確かめる。期待の出力は規則から手で書いた。
 
 #### 12.1.2 チェスの GUI (FEAT-0339、ADR-410)
@@ -3139,6 +3139,7 @@ kkkkkkkkkkkkkkkk
 - 台本: 設定の行 (`Platformer.Setup` の `level`・`lives`・`score`・`at`・`calm`。`every`・`show`・`enemies` は再生の app だけ) の後に `Game.Script` の命令。誤りは窓を開かずに `script line N: …` と終了コード 2。
 - 出力: §12.2.1 と同じ形。刻みを実行したフレームだけ `frame F: step S: <事象の行>`、フレームの刻みの数がフレーム 0 で 0・ほかで 1 でなければ `pacing: frame F ran N steps`、最後に再生の app と同じ `end: …` と `summary: frames F, audio N samples, audio hash A`。
 - 期待の出力は台本とコアの規則から書く。`end:` の行は、同じ刻みの入力を持つ再生の app のケース (双子) と同じ文字列。音のハッシュは、事象から合図の始まりの標本 (`2400 + 800 S`) を決め、`Synth` の Python のモデルで求める。
+- 作った形 (U6b): `at` が面に合うか (`Platformer.Setup.placeFits`) は台本をすべて読んでから確かめ、合わなければ再生の app と同じく最後の `at` の行の誤り (`script line N: usage: at X Y (…)`、終了コード 2) にする。事象はどれも行を持つ (着地と始め直しも) ので、刻みを実行したフレームの事象はすべて出る。
 
 **参照の絵** (`reference PATH [LEVEL [STEPS]]`、`Headless.Reference`。§9.3 の 3): 面 `LEVEL` (0〜999、既定 1) の初めの状態 (ほかの設定は既定) から、何も押さずに `STEPS` 刻み (0〜1000000、既定 0) 進めた状態の場面を、`Game.Test.render` で倍率 1・窓が論理の大きさ (320 × 240、帯なし) として描き、PNG で書く。GPU は使わない。
 
@@ -3162,6 +3163,7 @@ kkkkkkkkkkkkkkkk
 | 状態の行 | 160 × 40 / 164 × 44 | 状態の行 111 を (−80, 0) (左右にはみ出す)、`SCORE 000100` を (8, 4)、帯 110 を (40, 16) (右へはみ出す)、`LEVEL 1 CLEAR` を (36, 24) | 4041668917 |
 
 - 手で選んだ画素 (窓の座標。論理に帯の 2 を足す): 姿の (14, 9) は自機の目 `(24, 20, 28)`、(27, 9) は `FlipX` の走り 1 の目 (反転しないと (32, 9)・(33, 9) にある) `(24, 20, 28)`、(7, 32) は苔玉の目 `(240, 240, 210)`、(34, 32) は `FlipX` の苔玉の目、(41, 33) は石虫の目 `(220, 60, 60)`、(72, 33) は `FlipX` の石虫の目、(97, 30) は種 `(250, 210, 80)`。タイルの (2, 10) は左へはみ出した土の行 0 `(80, 160, 70)`、(57, 34) は茨の透明な画素 (下の黒 `(0, 0, 0)`)、(81, 6) は重なった石組みの縁 `(60, 60, 76)`。状態の行の (2, 17) は行 15 の縁 `(200, 160, 72)`、(161, 18) は帯の縁、(1, 20) は帯の外の黒、(11, 7) は `S` のインク `(255, 255, 255)`。理由は `Headless/Pixels.cirka` の注釈に書く。ハッシュは §8 の規則の Python のモデル (絵の行は `PlatformerGui.Art` のソースから読む) で求め、実行から写さない。上の値はこの設計のモデルの値で、U6b のモデルと合うことを確かめる。
+- 作った形 (U6b): 場面の見出しの行は `the figures, 100x44: scale 1`・`the tiles, 84x44: scale 1`・`the status bar, 164x44: scale 1`、帯の画素は 560・496・816 個 (`bars not black: 0 of N`)。手で選んだ画素は上の 14 個 (`figureProbes` 7・`tileProbes` 3・`barProbes` 4)。U6b は新しいモデルを書かず、この設計のモデルの絵と画素で期待の出力を書いた。
 
 **3 通りの試験** (`PlatformerGui.Play` の `test`、§5.4)
 
