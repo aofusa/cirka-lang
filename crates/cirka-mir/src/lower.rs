@@ -1190,10 +1190,17 @@ impl<'p> Lowerer<'p> {
                 }
             },
             Expr::Global(g) if matches!(self.tops.get(g), Some(Top::Caf { .. })) => {
-                // The CAF itself (evaluated on first use).
+                // The CAF itself (evaluated on first use). A static
+                // constant is a static constructor object, which its users
+                // count as evaluated (`builds_value`, and the parameters of
+                // `whnf_params`): it is used without `force` as in `whnf`,
+                // and the verifier checks that it is one (BUG-0339).
                 let Some(Top::Caf { global }) = self.tops.get(g).cloned() else {
                     unreachable!()
                 };
+                if self.values.is_static(&global) {
+                    self.m.unforced.insert(global.clone());
+                }
                 Some(Operand::Var(fb.let_("caf", Ty::Ptr, Rhs::Global(global))))
             }
             Expr::Lit(_) | Expr::Lam(..) | Expr::Global(_) => self.whnf(fb, env, e),
