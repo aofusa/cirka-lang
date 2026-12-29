@@ -1,0 +1,64 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- A fold that accumulates a pair runs in constant stack (BUG-0339): the
+-- shape `MkPair z z` that BUG-0339's diagnosis found in the copies of
+-- `foldl` for `Game.Input`'s `pushEvent`, where the pair is rebuilt from
+-- the two accumulated lists. The copy of `foldl` for `pick` (FEAT-0061)
+-- conses onto one list or the other, or gives the pair back unchanged,
+-- and its first accumulator comes back from the worker of `seed`, which
+-- returns an unboxed tuple, so only the parameters and the results
+-- analysed together (`ww::whnf_params_and_results`) prove the lists
+-- evaluated. If Core → MIR does not know it, every pair is a thunk around
+-- the one before, and forcing the last one walks the chain recursively: a
+-- stack frame per element, a million of them over 15 MiB at the smallest
+-- frame of 16 bytes on x86-64, more than the stack of 4 MiB. `seed` gets
+-- `strLength (show 12)` = 2, which no pass computes, so the first
+-- accumulator stays a call. The lists are built by a tail-recursive loop.
+-- The expected lines, by hand: the first list is the seed's 1 and 2 and
+-- the elements 1, ..., 499999 (500001 of them, adding up to 3 + 499999 *
+-- 500000 / 2 = 124999750003), the second the elements 500000, ...,
+-- 999999 (500000 of them, adding up to 1499999 * 500000 / 2 =
+-- 374999750000), and 0 changes nothing. Native code only: the interpreter
+-- runs with its own stack of 1 GiB, whatever `CIRKA_STACK_SIZE` says, so
+-- it would not test the stack.
+module Main;
+
+-- 1, 2, ..., n in front of `acc`.
+fn upTo(n : Int, acc : List Int) -> List Int {
+  if (n <= 0) { acc } else { upTo (n - 1) (n :: acc) }
+}
+
+-- 0, 1, ..., n - 1 in front of `acc`.
+fn below(n : Int, acc : List Int) -> List Int {
+  if (n <= 0) { acc } else { below (n - 1) (n - 1 :: acc) }
+}
+
+-- The first accumulator: 1, ..., n and nothing.
+fn seed(n : Int) -> (List Int, List Int) { (upTo n Nil, Nil) }
+
+-- `x` in front of the first list when it is under 500000, else in front
+-- of the second; 0 leaves the pair as it is.
+fn pick(p : (List Int, List Int), x : Int) -> (List Int, List Int) {
+  match p {
+    (small, big) => if (x == 0) {
+      p
+    } else if (x < 500000) {
+      (x :: small, big)
+    } else {
+      (small, x :: big)
+    };
+  }
+}
+
+fn parts(start : (List Int, List Int), xs : List Int) -> (List Int, List Int) {
+  foldl pick start xs
+}
+
+fn main() -> IO () do {
+  let xs = below 1000000 Nil;
+  let r = parts (seed (strLength (show 12))) xs;
+  printInt (length (fst r));
+  printInt (length (snd r));
+  printInt (sum (fst r));
+  printInt (sum (snd r))
+}

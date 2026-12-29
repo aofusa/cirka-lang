@@ -1,0 +1,55 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- `Game.Input.carry` keeps a million events in constant stack (BUG-0339):
+-- `carry` is `reverse (foldl pushEvent (reverse kept) es)`, and the copy
+-- of `foldl` for `pushEvent` (FEAT-0061) conses the event onto the
+-- accumulator in several branches (`_ => e :: rev`). The first
+-- accumulator, `reverse kept`, comes back from a worker that returns an
+-- unboxed tuple, so only the parameters and the results analysed together
+-- (`ww::whnf_params_and_results`) prove the accumulator evaluated. If
+-- Core → MIR does not know it, every cons is a thunk around the one
+-- before, and forcing the last one walks the chain recursively: a stack
+-- frame per event, a million of them over 15 MiB at the smallest frame of
+-- 16 bytes on x86-64, more than the stack of 4 MiB. The events alternate
+-- a move and a key release, so `pushEvent` merges none of them (it merges
+-- a `MouseMove` only right after another), and `kept` ends with a key
+-- release. `kept` has `strLength (show 12)` = 2 events, which no pass
+-- computes (the simplifier does not fold `show`), so the first accumulator
+-- stays a call. The lists are built by a tail-recursive loop. The
+-- expected lines, by hand: 2 + 1000000 = 1000002 events; the checksum
+-- counts a key release by its key and a move by 1: `kept` is a move and
+-- the key 2 (3), and the million events are 500000 moves and the keys 2,
+-- 4, ..., 1000000, which add up to 500000 * 500001 = 250000500000: in all
+-- 250000500000 + 500000 + 3 = 250001000003. Native code only: the
+-- interpreter runs with its own stack of 1 GiB, whatever
+-- `CIRKA_STACK_SIZE` says, so it would not test the stack.
+module Main;
+
+import Game.Input as In;
+import Gui as G;
+
+-- Event `i`: the release of key `i` when `i` is even, else a move by 1.
+fn event(i : Int) -> G.Event {
+  if (primAndInt i 1 == 0) { G.KeyUp i 0 0 } else { G.MouseMove 0.0 0.0 1.0 1.0 }
+}
+
+-- The events 1, 2, ..., n in front of `acc`.
+fn events(n : Int, acc : List G.Event) -> List G.Event {
+  if (n <= 0) { acc } else { events (n - 1) (event n :: acc) }
+}
+
+fn code(e : G.Event) -> Int {
+  match e {
+    G.KeyUp k _ _ => k;
+    G.MouseMove _ _ _ _ => 1;
+    _ => 0;
+  }
+}
+
+fn main() -> IO () do {
+  let kept = events (strLength (show 12)) Nil;
+  let es = events 1000000 Nil;
+  let all = In.carry kept es;
+  printInt (length all);
+  printInt (foldl (\s, e => s + code e) 0 all)
+}

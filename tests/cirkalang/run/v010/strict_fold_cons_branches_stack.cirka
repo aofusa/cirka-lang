@@ -1,0 +1,68 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- A fold whose step conses onto the accumulator in several branches runs
+-- in constant stack (BUG-0339): the shape of `Game.Input.carry` without
+-- the game library (game_input_carry_stack). `carry` is
+-- `reverse (foldl push (reverse kept) es)`; the copy of `foldl` for
+-- `push` (FEAT-0061) conses onto the accumulator in two branches, and its
+-- first accumulator, `reverse kept`, comes back from a worker that
+-- returns an unboxed tuple, so only the parameters and the results
+-- analysed together (`ww::whnf_params_and_results`) prove it evaluated.
+-- If Core → MIR does not know it, every cons is a thunk around the one
+-- before, and forcing the last one walks the chain recursively: a stack
+-- frame per element, a million of them over 15 MiB at the smallest frame
+-- of 16 bytes on x86-64, more than the stack of 4 MiB. The events
+-- alternate a move and a key, so `push` merges none of them, and `kept`
+-- ends with a key; it has `strLength (show 12)` = 2 events, which no pass
+-- computes, so the first accumulator stays a call. The lists are built by
+-- a tail-recursive loop. The expected lines, by hand: 2 + 1000000 =
+-- 1000002 events; the checksum adds the keys and the moves' distances:
+-- `kept` is a move by 1 and the key 2 (3), and the million events are
+-- 500000 moves by 1 and the keys 2, 4, ..., 1000000 (500000 * 500001 =
+-- 250000500000): in all 250001000003. Native code only: the interpreter
+-- runs with its own stack of 1 GiB, whatever `CIRKA_STACK_SIZE` says, so
+-- it would not test the stack.
+module Main;
+
+data Ev { Move Int; Key Int; }
+
+-- `rev` has the events so far, the last first; a move right after another
+-- becomes one move by both distances.
+fn push(rev : List Ev, e : Ev) -> List Ev {
+  match e {
+    Move d => match rev {
+      Move d0 :: rest => Move (d0 + d) :: rest;
+      _ => e :: rev;
+    };
+    _ => e :: rev;
+  }
+}
+
+fn carry(kept : List Ev, es : List Ev) -> List Ev {
+  reverse (foldl push (reverse kept) es)
+}
+
+-- Event `i`: key `i` when `i` is even, else a move by 1.
+fn event(i : Int) -> Ev {
+  if (primAndInt i 1 == 0) { Key i } else { Move 1 }
+}
+
+-- The events 1, 2, ..., n in front of `acc`.
+fn events(n : Int, acc : List Ev) -> List Ev {
+  if (n <= 0) { acc } else { events (n - 1) (event n :: acc) }
+}
+
+fn code(e : Ev) -> Int {
+  match e {
+    Move d => d;
+    Key k => k;
+  }
+}
+
+fn main() -> IO () do {
+  let kept = events (strLength (show 12)) Nil;
+  let es = events 1000000 Nil;
+  let all = carry kept es;
+  printInt (length all);
+  printInt (foldl (\s, e => s + code e) 0 all)
+}
