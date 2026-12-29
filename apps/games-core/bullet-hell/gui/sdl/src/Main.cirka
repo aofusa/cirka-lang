@@ -16,9 +16,9 @@ module Main;
 -- the cross builds link it.
 import BulletHell.World (MkStart, worldScore, worldSteps);
 import BulletHellGui.Args (waveOf, windowUsage);
-import BulletHellGui.Art;
-import BulletHellGui.Play;
-import BulletHellGui.Sound;
+import BulletHellGui.Art (bulletHellAtlas);
+import BulletHellGui.Play (Play, bulletHell, playWorld, stepConfig);
+import BulletHellGui.Sound (bank);
 import Game.Run as R;
 import Game.Shaders as Shaders;
 import Gui as G;

@@ -1,0 +1,333 @@
+module Main;
+
+-- The frame-time bench of the bullet-hell shooter (22-games-2d.md
+-- §12.2.2, FEAT-0342): how long the program's own side of a frame takes in
+-- the heaviest scene. The game starts from the test wave 0 with `ghost` (the
+-- ship is hit and loses nothing), nothing pressed, and runs 200 steps
+-- unmeasured: after them 981 bullets are out, 4798 were dropped at the
+-- limit of 1024 and a frame has 1034 draws. Then `N` frames (the first
+-- argument, 600 by default) run one step each, and each frame times four
+-- parts with `Std.Time.monotonic`, in microseconds, into `Game.Stats`
+-- rings of `N` frames:
+--   step        one `BulletHell.Rules.step`;
+--   scene       `BulletHellGui.Look.scene` and `Game.Scene.sprites`;
+--   setSprites  `Vulkan.setSprites` (the copy through the staging buffer
+--               and its wait are in it);
+--   total       the sum of the three.
+-- No pass is drawn, so the draw and the wait for the display are not in
+-- the times. The loop runs on the headless backend with an empty script (a
+-- window of 256 x 320 at the scale 1), as bench/sprites does. With the
+-- second argument `cpu` the GPU is not opened and only the step and the
+-- scene are timed (`total` is the sum of the two): for a machine whose
+-- GPU layer does not run.
+--
+-- Standard output is one line that does not depend on the arguments
+-- (bench/bullet-hell/expect, from the Python model of the core, not from a
+-- run): the state after the 200 steps. The times go to standard error, in
+-- lines that start with `bench: ` (scripts/bench-compare.sh puts them in
+-- its log): the median, the p99 and the maximum of each part, and the
+-- number of frames over a budget of 8000 microseconds.
+import BulletHell.Digest (hash);
+import BulletHell.Rules (MkPad, step);
+import BulletHell.Setup (wordNumber);
+import BulletHell.World as W;
+import BulletHellGui.Art (bulletHellAtlas);
+import BulletHellGui.Look (scene);
+import Data.Borrow (Region);
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Stats as St;
+import Gui as G;
+import Gui.Headless as H;
+import Std.Env (args);
+import Std.IO (ePutStrLn);
+import Std.Process (exitWith);
+import Std.Time (monotonic);
+import Vulkan as Vk;
+
+-- The frames of the plan, the sprites a batch holds (as `Game.Run`'s
+-- default) and the time of the budget in microseconds.
+fn defaultFrames() -> Int { 600 }
+
+fn mostFrames() -> Int { 100000 }
+
+fn batchSize() -> Int { 4096 }
+
+fn budgetUs() -> Int { 8000 }
+
+-- ---- the plan ----
+
+-- The frames to run, and whether to leave the GPU out.
+data Plan { MkPlan Int Bool; }
+
+fn framesIn(w : String) -> Maybe Int {
+  match wordNumber w {
+    Just n => if (n >= 1 && n <= mostFrames) { Just n } else { Nothing };
+    Nothing => Nothing;
+  }
+}
+
+-- `[FRAMES [cpu]]`, or `Nothing` for the usage.
+fn planOf(xs : List String) -> Maybe Plan {
+  match xs {
+    Nil => Just (MkPlan defaultFrames False);
+    f :: Nil => fmap (\n => MkPlan n False) (framesIn f);
+    f :: w :: Nil => if (w == "cpu") { fmap (\n => MkPlan n True) (framesIn f) } else { Nothing };
+    _ => Nothing;
+  }
+}
+
+fn usageText() -> String { "usage: bullet-hell-bench [FRAMES [cpu]] (FRAMES is 1 to 100000)" }
+
+-- ---- the heaviest scene ----
+
+-- One step with nothing pressed.
+fn advance(w : W.World) -> W.World { fst (step (MkPad 0 0) w) }
+
+fn skipTo(k : Int, w : W.World) -> W.World {
+  if (k <= 0) { w } else { skipTo (k - 1) (advance w) }
+}
+
+-- The world of the test wave 0 with `ghost` after the 200 steps that are
+-- not measured.
+fn warmed() -> W.World { skipTo 200 (W.start (W.MkStart 0 3 0 24576 71680 True False False)) }
+
+fn heaviestLine(w : W.World) -> String {
+  let draws = length (Sc.sceneDraws (scene w));
+  let bullets = length (W.worldBullets w);
+  let wavestep = "wave " ++ showInt (W.worldWave w) ++ ", step " ++ showInt (W.worldSteps w);
+  let counts = ", bullets " ++ showInt bullets ++ ", draws " ++ showInt draws;
+  let lost = ", dropped " ++ showInt (W.worldDropped w);
+  let hits = ", ghost hits " ++ showInt (W.worldGhostHits w);
+  "heaviest: " ++ wavestep ++ counts ++ lost ++ hits ++ ", hash " ++ showInt (hash w)
+}
+
+-- The logical picture, which is also the window: the scale is 1.
+fn viewOf() -> Sc.Viewport { Sc.viewport (Sc.resolution 256 320) 256 320 }
+
+-- ---- the times ----
+
+-- The rings of the four parts: step, scene, setSprites and total.
+data Rec { MkRec St.Stats St.Stats St.Stats St.Stats; }
+
+-- One frame: the next world and the microseconds of the four parts.
+data Parts { MkParts W.World Int Int Int Int; }
+
+-- The state of the loop: the world and the rings.
+data Run { MkRun W.World Rec; }
+
+fn blank(n : Int) -> Rec { MkRec (St.stats n) (St.stats n) (St.stats n) (St.stats n) }
+
+fn micros(ns : Int) -> Int { ns / 1000 }
+
+fn partsWorld(p : Parts) -> W.World {
+  match p {
+    MkParts w _ _ _ _ => w;
+  }
+}
+
+fn runRec(r : Run) -> Rec {
+  match r {
+    MkRun _ rec => rec;
+  }
+}
+
+fn record(p : Parts, r : Rec) -> Rec {
+  match p {
+    MkParts _ a b c d => match r {
+      MkRec ra rb rc rd =>
+        MkRec (St.addFrame a ra) (St.addFrame b rb) (St.addFrame c rc) (St.addFrame d rd);
+    };
+  }
+}
+
+-- ---- one frame ----
+
+-- The step of the world, timed: the next world and the microseconds.
+fn timedStep(clock : IO Int, w : W.World) -> IO (W.World, Int) do {
+  t0 <- clock;
+  let w2 = advance w;
+  t1 <- clock;
+  pure (w2, micros (t1 - t0))
+}
+
+-- The sprites of the world, timed: the sprites and the microseconds.
+fn timedSprites(clock : IO Int, a : Sc.Atlas, w : W.World) -> IO (List Vk.Sprite, Int) do {
+  t0 <- clock;
+  let sp = Sc.sprites a viewOf (scene w);
+  t1 <- clock;
+  pure (sp, micros (t1 - t0))
+}
+
+-- A frame without the GPU: the step and the scene.
+fn cpuFrame(clock : IO Int, a : Sc.Atlas, w : W.World) -> IO Parts do {
+  r1 <- timedStep clock w;
+  match r1 {
+    (w2, us1) => do {
+      r2 <- timedSprites clock a w2;
+      match r2 {
+        (_, us2) => pure (MkParts w2 us1 us2 0 (us1 + us2));
+      }
+    };
+  }
+}
+
+-- A frame: the step, the scene and `setSprites` of the batch.
+fn gpuFrame[implicit s : _](
+  clock : IO Int,
+  a : Sc.Atlas,
+  g : Vk.Gpu s,
+  b : Vk.SpriteBatch s,
+  w : W.World
+) -> Vk.VkIO s Parts do {
+  r1 <- Vk.io (timedStep clock w);
+  match r1 {
+    (w2, us1) => do {
+      r2 <- Vk.io (timedSprites clock a w2);
+      match r2 {
+        (sp, us2) => do {
+          t2 <- Vk.io clock;
+          Vk.setSprites g b sp;
+          t3 <- Vk.io clock;
+          let us3 = micros (t3 - t2);
+          pure (MkParts w2 us1 us2 us3 (us1 + us2 + us3))
+        };
+      }
+    };
+  }
+}
+
+-- ---- the loops ----
+
+fn cpuLoop(clock : IO Int, a : Sc.Atlas, n : Int, k : Int, w : W.World, r : Rec) -> IO Rec {
+  if (k >= n) { pure r } else { cpuNext clock a n k w r }
+}
+
+fn cpuNext(clock : IO Int, a : Sc.Atlas, n : Int, k : Int, w : W.World, r : Rec) -> IO Rec do {
+  p <- cpuFrame clock a w;
+  cpuLoop clock a n (k + 1) (partsWorld p) (record p r)
+}
+
+fn control(frames : Int, n : Int) -> G.Control {
+  if (n >= frames - 1) { G.Quit } else { G.Continue }
+}
+
+-- A round: frame `n` fills batch `n mod 2` (two frames are in flight in
+-- `Game.Run`, which does the same), and no step is returned.
+fn tickOf[implicit s : _](
+  clock : IO Int,
+  a : Sc.Atlas,
+  g : Vk.Gpu s,
+  b0 : Vk.SpriteBatch s,
+  b1 : Vk.SpriteBatch s,
+  frames : Int,
+  t : G.Tick s,
+  run : Run
+) -> Vk.VkIO s (Run, List (Vk.Step s), G.Control) do {
+  let n = G.tickNumber t;
+  let b = if (n % 2 == 0) { b0 } else { b1 };
+  match run {
+    MkRun w rec => do {
+      p <- gpuFrame clock a g b w;
+      pure (MkRun (partsWorld p) (record p rec), Nil, control frames n)
+    };
+  }
+}
+
+fn inWindow(
+  clock : IO Int,
+  a : Sc.Atlas,
+  n : Int,
+  w0 : W.World,
+  erased s : Region,
+  w : G.Window s,
+  g : Vk.Gpu s
+) -> Vk.VkIO s Rec do {
+  b0 <- Vk.spriteBatch g batchSize;
+  b1 <- Vk.spriteBatch g batchSize;
+  r <- G.loop w (MkRun w0 (blank n)) (tickOf clock a g b0 b1 n);
+  pure (runRec r)
+}
+
+-- ---- the report ----
+
+fn timingLine(what : String, st : St.Stats) -> String {
+  match St.summary budgetUs st {
+    St.MkSummary med p99 mx late _ _ => {
+      let lead = "bench: bullet-hell " ++ what ++ " (us): ";
+      let nums = "median " ++ showInt med ++ ", p99 " ++ showInt p99 ++ ", max " ++ showInt mx;
+      lead ++ nums ++ ", frames over " ++ showInt budgetUs ++ ": " ++ showInt late
+    };
+  }
+}
+
+fn gpuLines(r : Rec) -> IO () {
+  match r {
+    MkRec a b c d => do {
+      ePutStrLn (timingLine "step" a);
+      ePutStrLn (timingLine "scene" b);
+      ePutStrLn (timingLine "setSprites" c);
+      ePutStrLn (timingLine "total" d)
+    };
+  }
+}
+
+fn cpuLines(r : Rec) -> IO () {
+  match r {
+    MkRec a b _ d => do {
+      ePutStrLn (timingLine "step" a);
+      ePutStrLn (timingLine "scene" b);
+      ePutStrLn (timingLine "total (no GPU)" d)
+    };
+  }
+}
+
+fn finish(r : Result G.GuiError Rec) -> IO () {
+  match r {
+    Err e => do {
+      ePutStrLn (R.errorText e);
+      exitWith 1
+    };
+    Ok rec => gpuLines rec;
+  }
+}
+
+fn onGpu(clock : IO Int, a : Sc.Atlas, n : Int, w0 : W.World) -> IO () do {
+  r <-
+    G.withWindow
+      (H.backend Nil H.settings)
+      (G.windowOptions "bench-bullet-hell" 256 320)
+      (Vk.MkOptions "bench-bullet-hell" False)
+      (\s, w, g => inWindow clock a n w0 s w g);
+  finish r
+}
+
+fn onCpu(clock : IO Int, a : Sc.Atlas, n : Int, w0 : W.World) -> IO () do {
+  r <- cpuLoop clock a n 0 w0 (blank n);
+  cpuLines r
+}
+
+fn benched(clock : IO Int, n : Int, cpu : Bool) -> IO () {
+  match bulletHellAtlas {
+    Err m => do {
+      ePutStrLn m;
+      exitWith 1
+    };
+    Ok a => do {
+      let w0 = warmed;
+      putStrLn (heaviestLine w0);
+      if (cpu) { onCpu clock a n w0 } else { onGpu clock a n w0 }
+    };
+  }
+}
+
+fn main(clk : Cap Clock) -> IO () do {
+  xs <- args;
+  match planOf xs {
+    Nothing => do {
+      ePutStrLn usageText;
+      exitWith 2
+    };
+    Just (MkPlan n cpu) => benched (monotonic clk) n cpu;
+  }
+}

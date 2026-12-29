@@ -1,0 +1,8 @@
+[package]
+name = "bullet-hell-bench"
+version = "0.1.0"
+edition = "0.1.0"
+
+[dependencies]
+bullet-hell = { path = "../../apps/games-core/bullet-hell" }
+bullet-hell-gui = { path = "../../apps/games-core/bullet-hell/gui" }
