@@ -58,9 +58,9 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 
 受け入れ条件:
 
-- [ ] この変更の最初の CI の実行 (`lint,unit,misc,achc-diff,achc-run`) で、走ったスイートが `GHC comparisons with ghc 9.4.` の行と `compared <n> with GHC` の行 (n > 0) を出す。`skipped the GHC comparisons` の行はない。
-- [ ] 偽のログで、`skipped the GHC comparisons` の行がある `Counts` の判定 (`scripts/test-counts.py --forbid-skip`) が落ちることを、1 度示す。
-- [ ] 既存の achc diff・bench・bindgen の期待が GHC と違うものが出たら、それぞれ別の票にする (この票では期待を変えない)。
+- [x] この変更の最初の CI の実行 (`lint,unit,misc,achc-diff,achc-run`) で、走ったスイートが `GHC comparisons with ghc 9.4.` の行と `compared <n> with GHC` の行 (n > 0) を出す。`skipped the GHC comparisons` の行はない。
+- [x] 偽のログで、`skipped the GHC comparisons` の行がある `Counts` の判定 (`scripts/test-counts.py --forbid-skip`) が落ちることを、1 度示す。
+- [x] 既存の achc diff・bench・bindgen の期待が GHC と違うものが出たら、それぞれ別の票にする (この票では期待を変えない)。a57yb2 で `GHC disagrees` は 0 件だったので、別の票は要らなかった。
 
 ## メモ
 
@@ -69,4 +69,6 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 - 2026-12-29: 実装は `achc_diff` に加え、同じ `run_programs` を使う `achc_run` も (GHC と比べるので) 行を出す。bench の行のスイート名は `bench` (`bench_programs` は `run_suite` を使わないので決めた名前)。
 - 2026-12-29: `Counts` の必須の行の確かめを、使い捨ての脚本に写して偽のログで走らせた。行が足りないログは rc 1 (`no '[achc-diff] compared ' line`)、`compared 0 with GHC` で `CASES` が空のログは rc 1、よいログは rc 0 (`CASES` があれば `compared 0` は許す)。`test-counts.py --forbid-skip` は、`skipped the GHC comparisons` の行を含むログで終了コード 1、`compared <n> with GHC` と `GHC comparisons with ghc <版>` の行だけのログで 0。
 - レビューの決めごと (期待が GHC と違うテストが出たときだけ適用する。今は実装しない): 1 つずつ別の票にする。テストには `-- ghc: known BUG-NNNN` の印を付け、数の行に数える。印の付いたテストが GHC と一致したら赤にする。
-- 親が、各シャードの時間を、この変更の前と後で記録する。
+- 親が、各シャードの時間を、この変更の前と後で記録する (下の a57yb2 の行)。
+- 2026-12-29 a57yb2 (実行 52598817432、eb6d6a91。最初の a57yb (実行 52591925602、ef501a73) は clippy の 1 か所だけで赤): 走った 4 つのスイートがどれも `GHC comparisons with ghc 9.4.7` の行と `compared <n> with GHC` の行を出し、`skipped the GHC comparisons` の行は 0 件だった。GHC と比べた数は achc-diff 131 (印 0、`.chs` 0)・achc-run 64 (`ghc: skip` の印 30、`.chs` 4。合わせて 98 本で全数と合う)・bench 6 (`plain.hs` のある bench の全数)・bindgen-run 3 (`Main.hs` のある 4 本のうち、`counter` は `--extern` で aCHC の extern ブロックを使うので GHC に掛けない) の計 204 本で、`GHC disagrees` は 0 件。組の時間 (ジョブの開始から終了) は achc-run 5 分 9 秒・achc-diff 6 分 11 秒で、変更の前の全体の実行 a57x (実行 52577680467) の 5 分 16 秒・6 分 46 秒と変わらないので、組の分け方は変えない。
+- 2026-12-29 a57yb2 の misc は、tests/cross_build.rs の `the_workflow_passes_memcheck_to_the_programs` だけで赤だった。この試験は、apps の仕掛けの決まりが変わらないことを ci.yml の文字列 `CIRKA_Z3|memcheck skipped'` で押さえていて、eb6d6a91 が `GHC comparisons` をその間に入れたため。`GHC comparisons` を `CIRKA_Z3` の前に移した (637916cd。選択肢の集合は同じなので禁止する飛ばしも同じで、試験は変えない)。並べ替えた後の `forbid` で、`[achc-diff] skipped the GHC comparisons: ghc not found` の行を含む偽のログを `scripts/test-counts.py --forbid-skip` が終了コード 1 (`forbidden skip`) で落とし、`GHC comparisons with ghc 9.4.7` の行のログは 0 で通すことを確かめ直した。回帰テストと修正の印は、BUG-0339 の全体の実行 (この票の変更を含む木) が通ったら付ける。
