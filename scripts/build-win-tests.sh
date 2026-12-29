@@ -63,10 +63,13 @@
 #                           gui/shooter_sdl.exe the fixed-screen shooter's
 #                           (FEAT-0340, apps/games-core/shooter/gui/sdl),
 #                           gui/dungeon_sdl.exe the roguelike's (FEAT-0341,
-#                           apps/games-core/dungeon/gui/sdl) and
+#                           apps/games-core/dungeon/gui/sdl),
 #                           gui/bullet_hell_sdl.exe the bullet-hell
 #                           shooter's (FEAT-0342,
-#                           apps/games-core/bullet-hell/gui/sdl)
+#                           apps/games-core/bullet-hell/gui/sdl) and
+#                           gui/platformer_sdl.exe the side-scrolling
+#                           platformer's (FEAT-0343,
+#                           apps/games-core/platformer/gui/sdl)
 #                           layout_check.c is compiled
 #                           against SDL3's headers (syntax only: its
 #                           `_Static_assert`s check the numbers the library
@@ -201,14 +204,16 @@ for name in gui_triangle gui_input_echo gui_audio_tone; do
 done
 # The SDL3 programs of the games (FEAT-0338 the solitaire, FEAT-0339 the
 # chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike,
-# FEAT-0342 the bullet-hell shooter; 22-games-2d.md section 10):
+# FEAT-0342 the bullet-hell shooter, FEAT-0343 the side-scrolling
+# platformer; 22-games-2d.md section 10):
 # projects of apps/, linked like the
 # samples. The Windows window is not checked, only what the file imports
 # (check-cross-artifacts.py, GUI_GAMES). A later game is added to this list
 # and to GUI_GAMES.
 for entry in solitaire_sdl:apps/games-core/solitaire/gui/sdl chess_sdl:apps/games-core/chess/gui/sdl \
     shooter_sdl:apps/games-core/shooter/gui/sdl dungeon_sdl:apps/games-core/dungeon/gui/sdl \
-    bullet_hell_sdl:apps/games-core/bullet-hell/gui/sdl; do
+    bullet_hell_sdl:apps/games-core/bullet-hell/gui/sdl \
+    platformer_sdl:apps/games-core/platformer/gui/sdl; do
     game=${entry%%:*}
     game_dir=${entry#*:}
     args=(build "--target=$triple" --runtime=release "--build-dir=$work/$game"
