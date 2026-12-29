@@ -40,8 +40,8 @@ BUG-0339 の直し (23c8e29b) は、正格なフィールドの CAF を値から
 
 ## 修正
 
-- [ ] 回帰テストを追加 (acdc188f の achc diff `strict_bang_constructor_parameter`、4cc08c9c の core `float_dict_lets_keep_strict_constructors_of_lazy_variables`)。印は、直す前の赤 (a58) と直した後の緑 (BUG-0339 の全体の実行) を見たら付ける
-- [ ] 修正: float-in は評価済みと分かる変数だけを数える (b52c1ca2: `whnf_params` の仮引数 (FEAT-0066)、`let!`・`case` の束縛子、構築で計算したフィールドと newtype のフィールド、unboxed の束縛子、遅延に束縛した値)。辞書の `let` の大域化は、鎖の束縛のうち `let!` と、値の遅延の `let` だけを評価済みとする (c95684d9)。印は、BUG-0339 の全体の実行と IR の門が通ったら付ける
+- [x] 回帰テストを追加 (acdc188f の achc diff `strict_bang_constructor_parameter`、4cc08c9c の core `float_dict_lets_keep_strict_constructors_of_lazy_variables`)。直す前の赤 (a58) と、直した後の緑 (BUG-0339 の全体の実行 a59e = 実行 52613032249) を見た
+- [x] 修正: float-in は評価済みと分かる変数だけを数える (b52c1ca2: `whnf_params` の仮引数 (FEAT-0066)、`let!`・`case` の束縛子、構築で計算したフィールドと newtype のフィールド、unboxed の束縛子、遅延に束縛した値)。辞書の `let` の大域化は、鎖の束縛のうち `let!` と、値の遅延の `let` だけを評価済みとする (c95684d9)。BUG-0339 の全体の実行 (a59e = 実行 52613032249) と IR の門 (a59d = 実行 52610591212) が通った
 - [ ] 3 つ目の場所 (単純化器の `known`): aCHC の差分の試験 (`` g x = let w = W x in w `seq` 3 `` を `g (error "bad")` で呼ぶ) と修正。BUG-0339 が main に入った後の別の単位で、BUG-0338 の後に行う。BUG-0338 と U7a はこれを待たない
 
 ## メモ
@@ -51,3 +51,4 @@ BUG-0339 の直し (23c8e29b) は、正格なフィールドの CAF を値から
 - 3 つ目の場所のため、この票は BUG-0339 が main に入った後も `critical` のまま開けておく (2026-12-29 のレビューの決定)。
 - CirkaLang の代償: 評価済みと分からない変数を計算するフィールドに持つ構築子の `let!` は、float-in で使う経路へ沈まずに `let!` のまま残る。辞書の `let` の鎖は、CirkaLang では正格に束縛するので変わらない。BUG-0339 の `ci-bench` と IR の門で確かめる。
 - 2026-12-29 a58 (実行 52599584542、08151e9a = 直す前の木) で、achc diff の `strict_bang_constructor_parameter` は「-O2: output differs」(`+done two`) で赤、core の `float_dict_lets_keep_strict_constructors_of_lazy_variables` も赤だった。achc-diff は GHC 9.4.7 と 133 本を比べ、`GHC disagrees` は 0 件なので、期待出力は GHC と一致する。回帰テストの印は、BUG-0339 の全体の実行で緑を見たら付ける。
+- 2026-12-29 BUG-0339 の全体の実行 (a59e、実行 52613032249) で、achc diff の `strict_bang_constructor_parameter` と core の `float_dict_lets_keep_strict_constructors_of_lazy_variables` は緑だった。achc-diff は GHC 9.4.7 と 133 本を比べ、食い違いは 0。3 つ目の場所の箱が残るので、この票は in-progress のままにする。

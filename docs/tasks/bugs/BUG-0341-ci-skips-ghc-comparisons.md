@@ -1,6 +1,6 @@
 # BUG-0341: CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: BUG-0339 の a55 (実行 52568637263) の確かめ (achc diff の新しい試験の GHC の側を見ようとした)
 - 関連: FEAT-1036, FEAT-0003, FEAT-0105, BUG-0339
@@ -39,8 +39,8 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 
 ## 修正
 
-- [ ] 回帰テストを追加
-- [ ] 修正
+- [x] 回帰テストを追加
+- [x] 修正
 
 作業内容:
 
@@ -72,3 +72,4 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
 - 親が、各シャードの時間を、この変更の前と後で記録する (下の a57yb2 の行)。
 - 2026-12-29 a57yb2 (実行 52598817432、eb6d6a91。最初の a57yb (実行 52591925602、ef501a73) は clippy の 1 か所だけで赤): 走った 4 つのスイートがどれも `GHC comparisons with ghc 9.4.7` の行と `compared <n> with GHC` の行を出し、`skipped the GHC comparisons` の行は 0 件だった。GHC と比べた数は achc-diff 131 (印 0、`.chs` 0)・achc-run 64 (`ghc: skip` の印 30、`.chs` 4。合わせて 98 本で全数と合う)・bench 6 (`plain.hs` のある bench の全数)・bindgen-run 3 (`Main.hs` のある 4 本のうち、`counter` は `--extern` で aCHC の extern ブロックを使うので GHC に掛けない) の計 204 本で、`GHC disagrees` は 0 件。組の時間 (ジョブの開始から終了) は achc-run 5 分 9 秒・achc-diff 6 分 11 秒で、変更の前の全体の実行 a57x (実行 52577680467) の 5 分 16 秒・6 分 46 秒と変わらないので、組の分け方は変えない。
 - 2026-12-29 a57yb2 の misc は、tests/cross_build.rs の `the_workflow_passes_memcheck_to_the_programs` だけで赤だった。この試験は、apps の仕掛けの決まりが変わらないことを ci.yml の文字列 `CIRKA_Z3|memcheck skipped'` で押さえていて、eb6d6a91 が `GHC comparisons` をその間に入れたため。`GHC comparisons` を `CIRKA_Z3` の前に移した (637916cd。選択肢の集合は同じなので禁止する飛ばしも同じで、試験は変えない)。並べ替えた後の `forbid` で、`[achc-diff] skipped the GHC comparisons: ghc not found` の行を含む偽のログを `scripts/test-counts.py --forbid-skip` が終了コード 1 (`forbidden skip`) で落とし、`GHC comparisons with ghc 9.4.7` の行のログは 0 で通すことを確かめ直した。回帰テストと修正の印は、BUG-0339 の全体の実行 (この票の変更を含む木) が通ったら付ける。
+- 2026-12-29 BUG-0339 の全体の実行 (a59e、実行 52613032249、a21f89c4。この票の変更を含む) が通った。4 つのスイートは GHC 9.4.7 と、achc-diff 133 本・achc-run 64 本 (`ghc: skip` の印 30、`.chs` 4)・bench 6 本・bindgen-run 3 本の計 206 本を比べた。食い違いは 0、`skipped the GHC comparisons` の行も 0。achc-diff は、BUG-0339・BUG-0340 の 2 本が足されて 133 本になった。
