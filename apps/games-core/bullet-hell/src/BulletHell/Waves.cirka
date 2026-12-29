@@ -1,0 +1,286 @@
+module BulletHell.Waves;
+
+-- The enemies and the waves of the bullet-hell shooter (22-games-2d.md
+-- §12.2.2, FEAT-0342). An enemy's position is a pure function of its age
+-- (the steps since it came): it comes in at one velocity, holds still,
+-- then goes out at another. Its guns fire volleys of a pattern while it
+-- comes in and holds. The waves are data: wave `w` (1 or more) plays the
+-- designed wave `(w - 1) mod 4`, and wave 0 is the test wave (four drums
+-- that fire rings, the heaviest scene). The tests check the data of every
+-- wave from 0 to 999.
+import BulletHell.Patterns;
+import BulletHell.Units;
+
+-- The kinds of enemies: the small top, the big top and the big drum.
+data Kind deriving (Eq, Show) { SmallTop; BigTop; Drum; }
+
+-- The name of a kind in the replay's lines.
+fn kindName(k : Kind) -> String {
+  match k {
+    SmallTop => "small top";
+    BigTop => "big top";
+    Drum => "drum";
+  }
+}
+
+-- 0 small top, 1 big top, 2 drum (the hash).
+fn kindCode(k : Kind) -> Int {
+  match k {
+    SmallTop => 0;
+    BigTop => 1;
+    Drum => 2;
+  }
+}
+
+-- The hit points a kind starts with.
+fn kindLife(k : Kind) -> Int {
+  match k {
+    SmallTop => 3;
+    BigTop => 30;
+    Drum => 300;
+  }
+}
+
+-- The points for defeating a kind.
+fn kindPoints(k : Kind) -> Int {
+  match k {
+    SmallTop => 100;
+    BigTop => 1000;
+    Drum => 10000;
+  }
+}
+
+-- The half width of a kind's square box (12, 20 and 28 pixels).
+fn kindHalf(k : Kind) -> Int {
+  match k {
+    SmallTop => 1536;
+    BigTop => 2560;
+    Drum => 3584;
+  }
+}
+
+-- A path: the point it starts from (subpixels), the velocity coming in,
+-- the steps it comes in, the steps it holds, and the velocity going out
+-- (subpixels a step).
+data Path { MkPath Int Int Int Int Int Int Int Int; }
+
+-- The steps a path comes in and holds: an enemy fires before this age and
+-- goes out after it.
+fn pathStay(x0 : Path) -> Int {
+  match x0 {
+    MkPath _ _ _ _ n hold _ _ => n + hold;
+  }
+}
+
+-- The x of a path at the age `k`: with `m = min k in` and
+-- `e = max 0 (k - in - hold)`, `sx + vx m + wx e`.
+fn pathX(p : Path, k : Int) -> Int {
+  match p {
+    MkPath sx _ vx _ n hold wx _ => sx + vx * min k n + wx * max 0 (k - n - hold);
+  }
+}
+
+-- The y of a path at the age `k`.
+fn pathY(p : Path, k : Int) -> Int {
+  match p {
+    MkPath _ sy _ vy n hold _ wy => sy + vy * min k n + wy * max 0 (k - n - hold);
+  }
+}
+
+-- The eight numbers of a path, in order (the hash).
+fn pathValues(p : Path) -> List Int {
+  match p {
+    MkPath sx sy vx vy n hold wx wy => [sx, sy, vx, vy, n, hold, wx, wy];
+  }
+}
+
+-- A gun: its pattern, the age of its first volley and the steps between
+-- volleys.
+data Gun { MkGun Pattern Int Int; }
+
+fn gunPattern(x0 : Gun) -> Pattern {
+  match x0 {
+    MkGun p _ _ => p;
+  }
+}
+
+fn gunStart(x0 : Gun) -> Int {
+  match x0 {
+    MkGun _ s _ => s;
+  }
+}
+
+fn gunPeriod(x0 : Gun) -> Int {
+  match x0 {
+    MkGun _ _ n => n;
+  }
+}
+
+-- The numbers of a gun, in order (the hash): the pattern's number, its
+-- four numbers, its size, the start and the period (eight: 22 §12.2.2
+-- says seven, but lists these eight).
+fn gunValues(g : Gun) -> List Int {
+  let p = gunPattern g;
+  let tail = [sizeCode (patternSize p), gunStart g, gunPeriod g];
+  append (patternCode p :: patternNumbers p) tail
+}
+
+-- A row of a wave's table: the step of the wave it comes on, the kind, the
+-- path and the guns (at most 3).
+data Row { MkRow Int Kind Path (List Gun); }
+
+fn rowAt(x0 : Row) -> Int {
+  match x0 {
+    MkRow at _ _ _ => at;
+  }
+}
+
+fn rowKind(x0 : Row) -> Kind {
+  match x0 {
+    MkRow _ k _ _ => k;
+  }
+}
+
+fn rowPath(x0 : Row) -> Path {
+  match x0 {
+    MkRow _ _ p _ => p;
+  }
+}
+
+fn rowGuns(x0 : Row) -> List Gun {
+  match x0 {
+    MkRow _ _ _ gs => gs;
+  }
+}
+
+-- A path whose start is given in pixels.
+fn pixelPath(x : Int, y : Int, vx : Int, vy : Int, n : Int, h : Int, wx : Int, wy : Int) -> Path {
+  MkPath (x * 256) (y * 256) vx vy n h wx wy
+}
+
+-- The rows of the wave `w` (0 to 999).
+fn waveRows(w : Int) -> List Row { if (w == 0) { testRows } else { designRows ((w - 1) % 4) } }
+
+-- The latest step of a row of the wave `w`.
+fn lastAt(w : Int) -> Int { foldl (\m, r => max m (rowAt r)) 0 (waveRows w) }
+
+-- The designed wave `d` (0 to 3).
+fn designRows(d : Int) -> List Row {
+  if (d == 0) {
+    firstRows
+  } else if (d == 1) {
+    secondRows
+  } else if (d == 2) {
+    thirdRows
+  } else {
+    drumRows
+  }
+}
+
+-- Three small tops come down and aim fans; then three more fire lines.
+private fn firstRows() -> List Row {
+  let fan = [MkGun (Fan 3 16 384 Small) 40 40];
+  let line = [MkGun (Line 256 256 4 64 Small) 48 30];
+  [
+    MkRow 0 SmallTop (pixelPath 48 (0 - 16) 0 512 40 120 0 (0 - 512)) fan,
+    MkRow 0 SmallTop (pixelPath 96 (0 - 16) 0 512 40 120 0 (0 - 512)) fan,
+    MkRow 0 SmallTop (pixelPath 144 (0 - 16) 0 512 40 120 0 (0 - 512)) fan,
+    MkRow 150 SmallTop (pixelPath 32 (0 - 16) 0 512 48 120 (0 - 512) 0) line,
+    MkRow 150 SmallTop (pixelPath 96 (0 - 16) 0 512 48 120 0 (0 - 512)) line,
+    MkRow 150 SmallTop (pixelPath 160 (0 - 16) 0 512 48 120 512 0) line
+  ]
+}
+
+-- A big top fires rings of diamonds; two small tops come from the sides.
+private fn secondRows() -> List Row {
+  let ring = [MkGun (Ring 24 320 7 Big) 64 48];
+  let fan = [MkGun (Fan 5 24 448 Small) 32 45];
+  [
+    MkRow 0 BigTop (pixelPath 96 (0 - 24) 0 384 64 240 0 (0 - 384)) ring,
+    MkRow 60 SmallTop (pixelPath (0 - 16) 120 512 0 32 90 (0 - 512) 0) fan,
+    MkRow 60 SmallTop (pixelPath 208 120 (0 - 512) 0 32 90 512 0) fan
+  ]
+}
+
+-- Two big tops turn spirals both ways; two small tops aim single bullets.
+private fn thirdRows() -> List Row {
+  let fan = [MkGun (Fan 1 0 512 Small) 24 20];
+  let left = [MkGun (Spiral 3 320 37 Small) 48 4];
+  let right = [MkGun (Spiral 3 320 987 Small) 48 4];
+  [
+    MkRow 0 BigTop (pixelPath 64 (0 - 24) 0 512 48 300 0 (0 - 512)) left,
+    MkRow 0 BigTop (pixelPath 128 (0 - 24) 0 512 48 300 0 (0 - 512)) right,
+    MkRow 120 SmallTop (pixelPath (0 - 16) 200 512 0 24 120 (0 - 512) 0) fan,
+    MkRow 120 SmallTop (pixelPath 208 200 (0 - 512) 0 24 120 512 0) fan
+  ]
+}
+
+-- The big drum, with three guns.
+private fn drumRows() -> List Row {
+  let ring = MkGun (Ring 32 256 9 Small) 128 24;
+  let fan = MkGun (Fan 7 20 512 Big) 140 60;
+  let spiral = MkGun (Spiral 4 384 23 Small) 128 6;
+  [MkRow 0 Drum (pixelPath 96 (0 - 32) 0 256 128 1200 0 (0 - 256)) [ring, fan, spiral]]
+}
+
+-- The test wave: four drums that hold still and fire rings of 64 every 8
+-- steps (their speed does not change with the lap).
+private fn testRows() -> List Row {
+  let guns = [MkGun (Ring 64 192 5 Small) 0 8];
+  [testDrum 48 80 guns, testDrum 144 80 guns, testDrum 48 200 guns, testDrum 144 200 guns]
+}
+
+-- A drum of the test wave at (x, y) pixels.
+private fn testDrum(x : Int, y : Int, guns : List Gun) -> Row {
+  MkRow 0 Drum (pixelPath x y 0 0 0 1000000000 0 0) guns
+}
+
+tests {
+  -- Whether every row of the wave `w` keeps the rules of its data.
+  fn waveOk(w : Int) -> Bool { foldl (\ok, r => ok && rowOk w r) True (waveRows w) }
+
+  fn rowOk(w : Int, r : Row) -> Bool {
+    match rowPath r {
+      MkPath sx sy vx vy n hold wx wy => {
+        let hx = sx + vx * n;
+        let hy = sy + vy * n;
+        let holds = hx >= 0 && hx < 49152 && hy >= 0 && hy < 81920;
+        let slow = abs vx <= 512 && abs vy <= 512 && abs wx <= 512 && abs wy <= 512;
+        let leaves = w == 0 || wx /= 0 || wy /= 0;
+        let guns = length (rowGuns r) <= 3 && foldl (\ok, g => ok && gunOk w n g) True (rowGuns r);
+        holds && slow && leaves && guns && not (enemyOut sx sy) && hold >= 1
+      };
+    }
+  }
+
+  fn gunOk(w : Int, n : Int, g : Gun) -> Bool {
+    let p = gunPattern g;
+    let speeds = map (\i => looped w (volleySpeed p i)) (range 0 (volleyCount p - 1));
+    let fast = foldl (\ok, v => ok && v >= 64 && v <= 960) True speeds;
+    gunStart g >= n && gunPeriod g >= 1 && patternOk p && fast
+  }
+
+  test "the data of every wave from 0 to 999" do {
+    assert (foldl (\ok, w => ok && waveOk w) True (range 0 999)) "every wave keeps the rules";
+    assertEqInt (length (waveRows 0)) 4;
+    assertEqInt (length (waveRows 1)) 6;
+    assertEqInt (length (waveRows 8)) 1;
+    assertEqInt (lastAt 1) 150;
+    assertEqInt (lastAt 6) 60;
+    assertEqInt (lastAt 0) 0
+  }
+
+  test "a path comes in, holds and goes out" do {
+    let p = pixelPath 48 (0 - 16) 0 512 40 120 0 (0 - 512);
+    assertEqInt (pathY p 0) (0 - 4096);
+    assertEqInt (pathY p 40) 16384;
+    assertEqInt (pathY p 160) 16384;
+    assertEqInt (pathY p 209) (16384 - 512 * 49);
+    assertEqInt (pathX p 209) (48 * 256);
+    assertEqInt (pathStay p) 160
+  }
+
+  test "the numbers of a gun" {
+    assert (gunValues (MkGun (Fan 3 16 384 Small) 40 40) == [3, 3, 16, 384, 0, 0, 40, 40]) "a fan"
+  }
+}

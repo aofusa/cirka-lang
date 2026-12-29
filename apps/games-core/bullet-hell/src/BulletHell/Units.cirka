@@ -1,0 +1,128 @@
+module BulletHell.Units;
+
+-- The units of the bullet-hell shooter (22-games-2d.md §12.2.2, FEAT-0342):
+-- every position and speed is an `Int` of subpixels, 256 to a pixel, so
+-- that a replay gives the same numbers on every CPU (§9.2). Every position
+-- is a centre; a box is a centre and its half width and half height, and
+-- holds `[c - h, c + h)`: its left and top edges and not its right and
+-- bottom ones, so two boxes that only touch do not overlap. The field is
+-- 192 x 320 pixels from (0, 0). No `Float` here.
+
+-- The subpixels of a pixel.
+fn unit() -> Int { 256 }
+
+-- The pixel of a subpixel position: an arithmetic shift, so it rounds down
+-- for a negative position too (-1 is -1, -257 is -2).
+fn pixel(p : Int) -> Int { primShrInt p 8 }
+
+-- `v` kept within `lo` to `hi`.
+fn clamp(lo : Int, hi : Int, v : Int) -> Int { max lo (min hi v) }
+
+-- A box: its centre (x, y) and its half width and half height, in
+-- subpixels.
+data Box { MkBox Int Int Int Int; }
+
+-- Whether two boxes overlap: each holds its left and top edges and not its
+-- right and bottom ones.
+fn overlap(a : Box, b : Box) -> Bool {
+  match a {
+    MkBox ax ay aw ah => match b {
+      MkBox bx by bw bh => meets ax aw bx bw && meets ay ah by bh;
+    };
+  }
+}
+
+-- Whether the spans `[a - ah, a + ah)` and `[b - bh, b + bh)` meet.
+fn meets(a : Int, ah : Int, b : Int, bh : Int) -> Bool { a - ah < b + bh && b - bh < a + ah }
+
+-- A square box of the half width `h` at the centre (x, y).
+fn squareBox(x : Int, y : Int, h : Int) -> Box { MkBox x y h h }
+
+-- The half width of the ship's box (3 x 3 pixels, the dot at its centre).
+fn playerHalf() -> Int { 384 }
+
+-- The ship's box at its centre (x, y).
+fn playerBox(x : Int, y : Int) -> Box { squareBox x y playerHalf }
+
+-- A shot of the ship (a needle, 4 x 8 pixels) at its centre (x, y).
+fn shotBox(x : Int, y : Int) -> Box { MkBox x y 512 1024 }
+
+-- Whether an enemy bullet's centre is out: 8 pixels or more outside the
+-- field (the largest bullet picture, 8 x 8, is then all out).
+fn bulletOut(x : Int, y : Int) -> Bool { x < 0 - 2048 || x >= 51200 || y < 0 - 2048 || y >= 83968 }
+
+-- Whether an enemy's centre is out: 32 pixels or more outside the field.
+fn enemyOut(x : Int, y : Int) -> Bool { x < 0 - 8192 || x >= 57344 || y < 0 - 8192 || y >= 90112 }
+
+tests {
+  -- The ship at its first place, (96, 280) pixels.
+  fn hitsShip(x : Int, y : Int, h : Int) -> Bool {
+    overlap (playerBox 24576 71680) (squareBox x y h)
+  }
+
+  -- A small top at (120, 100) pixels: its box is 12 x 12 pixels.
+  fn hitsTop(x : Int, y : Int) -> Bool { overlap (shotBox x y) (squareBox 30720 25600 1536) }
+
+  test "the pixel of a subpixel rounds down" do {
+    assertEqInt (pixel 0) 0;
+    assertEqInt (pixel 255) 0;
+    assertEqInt (pixel 256) 1;
+    assertEqInt (pixel (0 - 1)) (0 - 1);
+    assertEqInt (pixel (0 - 256)) (0 - 1);
+    assertEqInt (pixel (0 - 257)) (0 - 2)
+  }
+
+  test "a small bullet that touches a side of the ship misses, one subpixel more hits" do {
+    assert (not (hitsShip 23808 71680 384)) "left, touching";
+    assert (hitsShip 23809 71680 384) "left, one subpixel in";
+    assert (not (hitsShip 25344 71680 384)) "right, touching";
+    assert (hitsShip 25343 71680 384) "right, one subpixel in";
+    assert (not (hitsShip 24576 70912 384)) "top, touching";
+    assert (hitsShip 24576 70913 384) "top, one subpixel in";
+    assert (not (hitsShip 24576 72448 384)) "bottom, touching";
+    assert (hitsShip 24576 72447 384) "bottom, one subpixel in"
+  }
+
+  test "a big bullet that touches a side of the ship misses, one subpixel more hits" do {
+    assert (not (hitsShip 23552 71680 640)) "left, touching";
+    assert (hitsShip 23553 71680 640) "left, one subpixel in";
+    assert (not (hitsShip 25600 71680 640)) "right, touching";
+    assert (hitsShip 25599 71680 640) "right, one subpixel in";
+    assert (not (hitsShip 24576 70656 640)) "top, touching";
+    assert (hitsShip 24576 70657 640) "top, one subpixel in";
+    assert (not (hitsShip 24576 72704 640)) "bottom, touching";
+    assert (hitsShip 24576 72703 640) "bottom, one subpixel in"
+  }
+
+  test "a needle that touches a side of a small top misses, one subpixel more hits" do {
+    assert (not (hitsTop 28672 25600)) "left, touching";
+    assert (hitsTop 28673 25600) "left, one subpixel in";
+    assert (not (hitsTop 32768 25600)) "right, touching";
+    assert (hitsTop 32767 25600) "right, one subpixel in";
+    assert (not (hitsTop 30720 23040)) "top, touching";
+    assert (hitsTop 30720 23041) "top, one subpixel in";
+    assert (not (hitsTop 30720 28160)) "bottom, touching";
+    assert (hitsTop 30720 28159) "bottom, one subpixel in"
+  }
+
+  test "a bullet as fast as the two boxes passes through, the real top speed hits" do {
+    -- At 1536 (3 + 3 pixels) a step, a small bullet goes from touching the
+    -- ship's top edge to touching its bottom edge: no step overlaps.
+    let y0 = 71680 - 768;
+    assert (not (hitsShip 24576 y0 384)) "touching the top";
+    assert (not (hitsShip 24576 (y0 + 1536) 384)) "touching the bottom";
+    -- At 960, the fastest bullet, the step between them overlaps.
+    assert (hitsShip 24576 (y0 + 960) 384) "the real speed"
+  }
+
+  test "the edges where a bullet and an enemy are out" do {
+    assert (not (bulletOut (0 - 2048) 0)) "-2048 is in";
+    assert (bulletOut (0 - 2049) 0) "-2049 is out";
+    assert (not (bulletOut 51199 83967)) "51199, 83967 are in";
+    assert (bulletOut 51200 0) "51200 is out";
+    assert (bulletOut 0 83968) "83968 is out";
+    assert (not (enemyOut (0 - 8192) 90111)) "-8192, 90111 are in";
+    assert (enemyOut 57344 0) "57344 is out";
+    assert (enemyOut 0 (0 - 8193)) "-8193 is out"
+  }
+}

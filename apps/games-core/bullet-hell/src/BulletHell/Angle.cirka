@@ -1,0 +1,156 @@
+module BulletHell.Angle;
+
+-- The angles of the bullet-hell shooter (22-games-2d.md §12.2.2,
+-- FEAT-0342): an angle is an `Int` of 1024 to a turn, 0 to the right
+-- (+x), 256 down (+y, the screen's y goes down), 512 to the left and 768
+-- up. The sine is a quarter-turn table of 257 values on the scale 16384,
+-- made by an integer rule (Bhaskara's rational approximation in integers),
+-- worked out each time it is asked for (no array). `aim` is the angle from
+-- a point towards another. Integers only: the same values on every CPU.
+
+-- The quarter-turn table `T[i]` (`i` from 0 to 256): with
+-- `p = i (512 - i)`, `(16384 * 4 * p) div (327680 - p)`. Every value is
+-- 0 or more and the divisor is at least 262144, so `/` rounds down.
+fn quarterSine(i : Int) -> Int {
+  let p = i * (512 - i);
+  16384 * 4 * p / (327680 - p)
+}
+
+-- The sine of the angle `a` (any `Int`; it is taken modulo 1024), on the
+-- scale 16384.
+fn sine(a : Int) -> Int {
+  let a1 = primAndInt a 1023;
+  let q = primShrInt a1 8;
+  let r = primAndInt a1 255;
+  if (q == 0) {
+    quarterSine r
+  } else if (q == 1) {
+    quarterSine (256 - r)
+  } else if (q == 2) {
+    0 - quarterSine r
+  } else {
+    0 - quarterSine (256 - r)
+  }
+}
+
+-- The cosine of the angle `a`, on the scale 16384.
+fn cosine(a : Int) -> Int { sine (a + 256) }
+
+-- The angle (0 to 1023) from a point towards another `dx` and `dy`
+-- subpixels away: 256 (down) when they are the same point. In the first
+-- quadrant, the smallest `i` with `T[i] |dx| >= T[256 - i] |dy|` (a binary
+-- search: that difference does not decrease in `i`), or `i - 1` when it is
+-- nearer (the smaller one on a tie); the other quadrants by symmetry.
+fn aim(dx : Int, dy : Int) -> Int {
+  if (dx == 0 && dy == 0) {
+    256
+  } else {
+    let ax = abs dx;
+    let ay = abs dy;
+    let i = aimSearch ax ay 0 256;
+    quadrant dx dy (nearer ax ay i)
+  }
+}
+
+-- `T[i] ax - T[256 - i] ay`: it does not decrease in `i`. The products
+-- stay below 2^31 (`ax`, `ay` < 2^17).
+fn aimDiff(ax : Int, ay : Int, i : Int) -> Int {
+  quarterSine i * ax - quarterSine (256 - i) * ay
+}
+
+-- The smallest `i` from `lo` to `hi` with `aimDiff ax ay i >= 0` (`hi`
+-- when there is none before it).
+private fn aimSearch(ax : Int, ay : Int, lo : Int, hi : Int) -> Int {
+  if (lo >= hi) {
+    lo
+  } else {
+    let mid = (lo + hi) / 2;
+    if (aimDiff ax ay mid >= 0) { aimSearch ax ay lo mid } else { aimSearch ax ay (mid + 1) hi }
+  }
+}
+
+-- `i`, or `i - 1` when its difference is nearer 0 (`i` on a tie).
+private fn nearer(ax : Int, ay : Int, i : Int) -> Int {
+  if (i == 0) {
+    0
+  } else if (0 - aimDiff ax ay (i - 1) > aimDiff ax ay i) {
+    i
+  } else {
+    i - 1
+  }
+}
+
+-- The angle of the first-quadrant angle `q` in the quadrant of (dx, dy).
+private fn quadrant(dx : Int, dy : Int, q : Int) -> Int {
+  if (dx >= 0 && dy >= 0) {
+    q
+  } else if (dx < 0 && dy >= 0) {
+    512 - q
+  } else if (dx < 0) {
+    512 + q
+  } else {
+    primAndInt (1024 - q) 1023
+  }
+}
+
+tests {
+  -- Whether `T` increases from `i` to 256.
+  fn increasing(i : Int) -> Bool {
+    if (i >= 256) {
+      True
+    } else if (quarterSine i < quarterSine (i + 1)) {
+      increasing (i + 1)
+    } else {
+      False
+    }
+  }
+
+  test "the values of the table" do {
+    assertEqInt (quarterSine 0) 0;
+    assertEqInt (quarterSine 1) 102;
+    assertEqInt (quarterSine 32) 3223;
+    assertEqInt (quarterSine 64) 6284;
+    assertEqInt (quarterSine 128) 11565;
+    assertEqInt (quarterSine 192) 15123;
+    assertEqInt (quarterSine 224) 16065;
+    assertEqInt (quarterSine 255) 16383;
+    assertEqInt (quarterSine 256) 16384;
+    assertEqInt (foldl (\acc, i => acc + quarterSine i) 0 (range 0 256)) 2677636;
+    assert (increasing 0) "the table increases"
+  }
+
+  test "the sine in the four quadrants" do {
+    assertEqInt (sine 0) 0;
+    assertEqInt (sine 256) 16384;
+    assertEqInt (sine 512) 0;
+    assertEqInt (sine 768) (0 - 16384);
+    assertEqInt (sine 100) (quarterSine 100);
+    assertEqInt (sine 356) (quarterSine 156);
+    assertEqInt (sine 612) (0 - quarterSine 100);
+    assertEqInt (sine 868) (0 - quarterSine 156);
+    assertEqInt (sine (0 - 1)) (0 - 102);
+    assertEqInt (sine 1124) (sine 100);
+    assertEqInt (cosine 384) (0 - 11565);
+    assertEqInt (cosine 256) 0;
+    assertEqInt (cosine 74) 14707;
+    assertEqInt (sine 74) 7193;
+    assertEqInt (cosine 415) (0 - 13545);
+    assertEqInt (sine 415) 9178;
+    assertEqInt (cosine 756) (0 - 1222);
+    assertEqInt (sine 756) (0 - 16339)
+  }
+
+  test "the aim" do {
+    assertEqInt (aim 0 0) 256;
+    assertEqInt (aim 1 0) 0;
+    assertEqInt (aim 0 1) 256;
+    assertEqInt (aim (0 - 1) 0) 512;
+    assertEqInt (aim 0 (0 - 1)) 768;
+    assertEqInt (aim 1 1) 128;
+    assertEqInt (aim (0 - 1) (0 - 1)) 640;
+    assertEqInt (aim 100 1) 2;
+    assertEqInt (aim 3 4) 151;
+    assertEqInt (aim (0 - 5) 12) 320;
+    assertEqInt (aim 0 46080) 256
+  }
+}

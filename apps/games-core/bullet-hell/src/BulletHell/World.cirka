@@ -1,0 +1,474 @@
+module BulletHell.World;
+
+-- The state of the bullet-hell shooter (22-games-2d.md §12.2.2,
+-- FEAT-0342) and the state it starts from. Everything is an `Int` (the
+-- positions in subpixels, `BulletHell.Units`), a record of them or a list
+-- of them. The ship's shots, the enemies and their bullets keep the step
+-- they came on, and their positions are worked out from it.
+import BulletHell.Patterns;
+import BulletHell.Waves;
+
+-- The ship (the paper crane): its centre (subpixels), the steps before it
+-- can fire again, the steps it stays invincible, and whether the slow
+-- action was held in the last step (the hit dot is drawn).
+data Player { MkPlayer Int Int Int Int Bool; }
+
+-- A shot of the ship (a needle): its x, the y it left from and the step
+-- it left on; on the step `t` its y is `y0 - 2048 (t - t0)`.
+data Shot { MkShot Int Int Int; }
+
+-- An enemy: its kind, the step it came on, its hit points, its path and
+-- its guns.
+data Enemy { MkEnemy Kind Int Int Path (List Gun); }
+
+-- An explosion: its centre (pixels) and the steps it has left (from 16).
+data Burst { MkBurst Int Int Int; }
+
+data Phase deriving (Eq, Show) { Playing; Over; }
+
+-- In a wave (the steps of the wave so far), or the steps to the next.
+data WaveState { InWave Int; Gap Int; }
+
+-- An enemy that the replay forces on the next step (a tool of the tests):
+-- its kind and its centre; it holds still and has no guns.
+data Place { MkPlace Kind Int Int; }
+
+-- A volley that the replay forces on the next step: its point (x, y), the
+-- volley's number and its pattern.
+data Volley { MkVolley Int Int Int Pattern; }
+
+-- The phase, the timer (the steps since the end when `Over`, up to 120),
+-- the steps played, the wave, the wave's state, the score and the lives.
+data Status { MkStatus Phase Int Int Int WaveState Int Int; }
+
+-- The bullets dropped at the cap, the hits of a ghost and the actions held
+-- in the last step.
+data Counts { MkCounts Int Int Int; }
+
+-- The settings `ghost`, `quiet` and `empty`, and the enemies and volleys
+-- forced on the next step (in the order of the script).
+data Controls { MkControls Bool Bool Bool (List Place) (List Volley); }
+
+-- The status, the counts, the ship, its shots, the enemies, their bullets,
+-- the explosions and the controls.
+data World {
+  MkWorld Status Counts Player (List Shot) (List Enemy) (List Bullet) (List Burst) Controls;
+}
+
+-- The start: the wave, the lives, the score, the ship's centre (x, y,
+-- subpixels), `ghost`, `quiet` and `empty`.
+data Start { MkStart Int Int Int Int Int Bool Bool Bool; }
+
+-- The start without setup lines.
+fn defaultStart() -> Start { MkStart 1 3 0 24576 71680 False False False }
+
+-- The ship's first centre, where it comes back after a hit.
+fn homeX() -> Int { 24576 }
+
+fn homeY() -> Int { 71680 }
+
+-- The world at the start: playing, in the first step of its wave (no
+-- note), the ship still and nothing else in the field.
+fn start(st : Start) -> World {
+  match st {
+    MkStart n lives score x y ghost quiet empty => {
+      let status = MkStatus Playing 0 0 n (InWave 0) score lives;
+      let controls = MkControls ghost quiet empty Nil Nil;
+      let ship = MkPlayer x y 0 0 False;
+      MkWorld status (MkCounts 0 0 0) ship Nil Nil Nil Nil controls
+    };
+  }
+}
+
+-- ---- the parts ----
+
+fn playerX(x0 : Player) -> Int {
+  match x0 {
+    MkPlayer x _ _ _ _ => x;
+  }
+}
+
+fn playerY(x0 : Player) -> Int {
+  match x0 {
+    MkPlayer _ y _ _ _ => y;
+  }
+}
+
+fn playerWait(x0 : Player) -> Int {
+  match x0 {
+    MkPlayer _ _ k _ _ => k;
+  }
+}
+
+fn playerInvincible(x0 : Player) -> Int {
+  match x0 {
+    MkPlayer _ _ _ k _ => k;
+  }
+}
+
+fn playerSlow(x0 : Player) -> Bool {
+  match x0 {
+    MkPlayer _ _ _ _ s => s;
+  }
+}
+
+fn shotX(x0 : Shot) -> Int {
+  match x0 {
+    MkShot x _ _ => x;
+  }
+}
+
+fn shotY0(x0 : Shot) -> Int {
+  match x0 {
+    MkShot _ y _ => y;
+  }
+}
+
+fn shotT0(x0 : Shot) -> Int {
+  match x0 {
+    MkShot _ _ t => t;
+  }
+}
+
+-- The y of a shot on the step `t`.
+fn shotYAt(t : Int, s : Shot) -> Int { shotY0 s - 2048 * (t - shotT0 s) }
+
+fn enemyKind(x0 : Enemy) -> Kind {
+  match x0 {
+    MkEnemy k _ _ _ _ => k;
+  }
+}
+
+fn enemyTe(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ t _ _ _ => t;
+  }
+}
+
+fn enemyLife(x0 : Enemy) -> Int {
+  match x0 {
+    MkEnemy _ _ h _ _ => h;
+  }
+}
+
+fn enemyPath(x0 : Enemy) -> Path {
+  match x0 {
+    MkEnemy _ _ _ p _ => p;
+  }
+}
+
+fn enemyGuns(x0 : Enemy) -> List Gun {
+  match x0 {
+    MkEnemy _ _ _ _ gs => gs;
+  }
+}
+
+-- The centre of an enemy on the step `t`.
+fn enemyX(t : Int, e : Enemy) -> Int { pathX (enemyPath e) (t - enemyTe e) }
+
+fn enemyY(t : Int, e : Enemy) -> Int { pathY (enemyPath e) (t - enemyTe e) }
+
+fn burstX(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst x _ _ => x;
+  }
+}
+
+fn burstY(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst _ y _ => y;
+  }
+}
+
+fn burstLeft(x0 : Burst) -> Int {
+  match x0 {
+    MkBurst _ _ k => k;
+  }
+}
+
+fn placeKind(x0 : Place) -> Kind {
+  match x0 {
+    MkPlace k _ _ => k;
+  }
+}
+
+fn placeX(x0 : Place) -> Int {
+  match x0 {
+    MkPlace _ x _ => x;
+  }
+}
+
+fn placeY(x0 : Place) -> Int {
+  match x0 {
+    MkPlace _ _ y => y;
+  }
+}
+
+fn volleyX(x0 : Volley) -> Int {
+  match x0 {
+    MkVolley x _ _ _ => x;
+  }
+}
+
+fn volleyY(x0 : Volley) -> Int {
+  match x0 {
+    MkVolley _ y _ _ => y;
+  }
+}
+
+fn volleyNumber(x0 : Volley) -> Int {
+  match x0 {
+    MkVolley _ _ j _ => j;
+  }
+}
+
+fn volleyPattern(x0 : Volley) -> Pattern {
+  match x0 {
+    MkVolley _ _ _ p => p;
+  }
+}
+
+-- ---- the world's parts ----
+
+fn worldStatus(x0 : World) -> Status {
+  match x0 {
+    MkWorld s _ _ _ _ _ _ _ => s;
+  }
+}
+
+fn worldCounts(x0 : World) -> Counts {
+  match x0 {
+    MkWorld _ c _ _ _ _ _ _ => c;
+  }
+}
+
+fn worldPlayer(x0 : World) -> Player {
+  match x0 {
+    MkWorld _ _ p _ _ _ _ _ => p;
+  }
+}
+
+fn worldShots(x0 : World) -> List Shot {
+  match x0 {
+    MkWorld _ _ _ ss _ _ _ _ => ss;
+  }
+}
+
+fn worldEnemies(x0 : World) -> List Enemy {
+  match x0 {
+    MkWorld _ _ _ _ es _ _ _ => es;
+  }
+}
+
+fn worldBullets(x0 : World) -> List Bullet {
+  match x0 {
+    MkWorld _ _ _ _ _ bs _ _ => bs;
+  }
+}
+
+fn worldBursts(x0 : World) -> List Burst {
+  match x0 {
+    MkWorld _ _ _ _ _ _ bs _ => bs;
+  }
+}
+
+fn worldControls(x0 : World) -> Controls {
+  match x0 {
+    MkWorld _ _ _ _ _ _ _ c => c;
+  }
+}
+
+fn worldPhase(w : World) -> Phase {
+  match worldStatus w {
+    MkStatus p _ _ _ _ _ _ => p;
+  }
+}
+
+fn worldTimer(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ t _ _ _ _ _ => t;
+  }
+}
+
+-- The steps played.
+fn worldSteps(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ n _ _ _ _ => n;
+  }
+}
+
+fn worldWave(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ n _ _ _ => n;
+  }
+}
+
+fn worldWaveState(w : World) -> WaveState {
+  match worldStatus w {
+    MkStatus _ _ _ _ s _ _ => s;
+  }
+}
+
+fn worldScore(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ _ _ c _ => c;
+  }
+}
+
+fn worldLives(w : World) -> Int {
+  match worldStatus w {
+    MkStatus _ _ _ _ _ _ l => l;
+  }
+}
+
+-- The bullets dropped at the cap.
+fn worldDropped(w : World) -> Int {
+  match worldCounts w {
+    MkCounts d _ _ => d;
+  }
+}
+
+-- The hits that a ghost took.
+fn worldGhostHits(w : World) -> Int {
+  match worldCounts w {
+    MkCounts _ g _ => g;
+  }
+}
+
+-- The actions held in the last step (none before the first).
+fn worldHeld(w : World) -> Int {
+  match worldCounts w {
+    MkCounts _ _ h => h;
+  }
+}
+
+fn worldGhost(w : World) -> Bool {
+  match worldControls w {
+    MkControls g _ _ _ _ => g;
+  }
+}
+
+fn worldQuiet(w : World) -> Bool {
+  match worldControls w {
+    MkControls _ q _ _ _ => q;
+  }
+}
+
+fn worldEmpty(w : World) -> Bool {
+  match worldControls w {
+    MkControls _ _ e _ _ => e;
+  }
+}
+
+-- The enemies forced on the next step, in the order given.
+fn worldPlaces(w : World) -> List Place {
+  match worldControls w {
+    MkControls _ _ _ ps _ => ps;
+  }
+}
+
+-- The volleys forced on the next step, in the order given.
+fn worldVolleys(w : World) -> List Volley {
+  match worldControls w {
+    MkControls _ _ _ _ vs => vs;
+  }
+}
+
+-- ---- changes ----
+
+fn withStatus(s : Status, x1 : World) -> World {
+  match x1 {
+    MkWorld _ c p ss es bs xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withCounts(c : Counts, x1 : World) -> World {
+  match x1 {
+    MkWorld s _ p ss es bs xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withPlayer(p : Player, x1 : World) -> World {
+  match x1 {
+    MkWorld s c _ ss es bs xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withShots(ss : List Shot, x1 : World) -> World {
+  match x1 {
+    MkWorld s c p _ es bs xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withEnemies(es : List Enemy, x1 : World) -> World {
+  match x1 {
+    MkWorld s c p ss _ bs xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withBullets(bs : List Bullet, x1 : World) -> World {
+  match x1 {
+    MkWorld s c p ss es _ xs k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+fn withBursts(xs : List Burst, x1 : World) -> World {
+  match x1 {
+    MkWorld s c p ss es bs _ k => MkWorld s c p ss es bs xs k;
+  }
+}
+
+private fn withControls(k : Controls, x1 : World) -> World {
+  match x1 {
+    MkWorld s c p ss es bs xs _ => MkWorld s c p ss es bs xs k;
+  }
+}
+
+-- The world with an enemy forced on the next step (after those given).
+fn forcePlace(pl : Place, w : World) -> World {
+  match worldControls w {
+    MkControls g q e ps vs => withControls (MkControls g q e (append ps [pl]) vs) w;
+  }
+}
+
+-- The world with a volley forced on the next step (after those given).
+fn forceVolley(v : Volley, w : World) -> World {
+  match worldControls w {
+    MkControls g q e ps vs => withControls (MkControls g q e ps (append vs [v])) w;
+  }
+}
+
+-- The world with nothing forced.
+fn unforced(w : World) -> World {
+  match worldControls w {
+    MkControls g q e _ _ => withControls (MkControls g q e Nil Nil) w;
+  }
+}
+
+tests {
+  test "the default start" do {
+    let w = start defaultStart;
+    assert (worldPhase w == Playing) "playing";
+    assertEqInt (worldTimer w) 0;
+    assertEqInt (worldSteps w) 0;
+    assertEqInt (worldWave w) 1;
+    assertEqInt (worldScore w) 0;
+    assertEqInt (worldLives w) 3;
+    assertEqInt (playerX (worldPlayer w)) 24576;
+    assertEqInt (playerY (worldPlayer w)) 71680;
+    assertEqInt (length (worldEnemies w)) 0;
+    assertEqInt (worldHeld w) 0;
+    assert (not (worldGhost w || worldQuiet w || worldEmpty w)) "no settings"
+  }
+
+  test "the forced moves come in the order given and go together" do {
+    let w0 = start defaultStart;
+    let w1 = forcePlace (MkPlace Drum 1 2) (forcePlace (MkPlace SmallTop 3 4) w0);
+    assertEqInt (length (worldPlaces w1)) 2;
+    assert (map placeKind (worldPlaces w1) == [SmallTop, Drum]) "in order";
+    let w2 = forceVolley (MkVolley 0 0 0 (Ring 8 256 0 Small)) w1;
+    assertEqInt (length (worldVolleys w2)) 1;
+    let w3 = unforced w2;
+    assertEqInt (length (worldPlaces w3) + length (worldVolleys w3)) 0
+  }
+}

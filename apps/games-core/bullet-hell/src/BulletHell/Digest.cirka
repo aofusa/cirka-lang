@@ -1,0 +1,158 @@
+module BulletHell.Digest;
+
+-- The text and the hash of the bullet-hell shooter's state
+-- (22-games-2d.md §12.2.2, FEAT-0342): the line of a note, the summary
+-- line, the end line and the hash of a world. The hash is the 32-bit
+-- FNV-1a of `Game.Hash.fnvInts` over the world's numbers in a fixed order
+-- (each as 8 bytes of its two's complement, the lowest first), so a
+-- replay's hash is the same on every CPU. The settings (`ghost`, `quiet`,
+-- `empty`) and the forced moves are not in it: the script decides them.
+import Game.Hash (fnvInts);
+import BulletHell.Patterns;
+import BulletHell.Rules;
+import BulletHell.Units;
+import BulletHell.Waves;
+import BulletHell.World;
+
+-- The line of a note in the replay's output (`Fired` has none: it comes
+-- every 4 steps, and the summary's `shots` shows it).
+fn noteText(n : Note) -> Maybe String {
+  match n {
+    Fired => Nothing;
+    Defeated k p => Just ("defeated " ++ kindName k ++ " for " ++ showInt p);
+    PlayerHit l => Just ("hit, lives " ++ showInt l);
+    WaveStart w => Just ("wave " ++ showInt w ++ " start");
+    WaveClear w => Just ("wave " ++ showInt w ++ " clear");
+    GameOver => Just "game over";
+    Restarted => Just "restart";
+  }
+}
+
+-- 0 playing, 1 over.
+fn phaseCode(p : Phase) -> Int {
+  match p {
+    Playing => 0;
+    Over => 1;
+  }
+}
+
+fn phaseName(p : Phase) -> String {
+  match p {
+    Playing => "playing";
+    Over => "over";
+  }
+}
+
+-- `at S: wave W, phase P, score C, lives L, player X,Y (XS,YS), inv I,
+-- enemies E, bullets B, shots A, dropped D, ghost hits G`.
+fn summaryLine(w : World) -> String {
+  let p = worldPlayer w;
+  let x = playerX p;
+  let y = playerY p;
+  let head = "at " ++ showInt (worldSteps w) ++ ": wave " ++ showInt (worldWave w);
+  let state = ", phase " ++ phaseName (worldPhase w) ++ ", score " ++ showInt (worldScore w);
+  let lives = ", lives " ++ showInt (worldLives w) ++ ", player " ++ showInt (pixel x) ++ ",";
+  let at = showInt (pixel y) ++ " (" ++ showInt x ++ "," ++ showInt y ++ "), inv ";
+  let inv = showInt (playerInvincible p) ++ ", enemies " ++ showInt (length (worldEnemies w));
+  let counts = ", bullets " ++ showInt (length (worldBullets w)) ++ ", shots ";
+  let shots = showInt (length (worldShots w)) ++ ", dropped " ++ showInt (worldDropped w);
+  let ghost = ", ghost hits " ++ showInt (worldGhostHits w);
+  head ++ state ++ lives ++ at ++ inv ++ counts ++ shots ++ ghost
+}
+
+-- `end: steps S, wave W, score C, lives L, phase P, dropped D, hash H`.
+fn endLine(w : World) -> String {
+  let head = "end: steps " ++ showInt (worldSteps w) ++ ", wave " ++ showInt (worldWave w);
+  let score = ", score " ++ showInt (worldScore w) ++ ", lives " ++ showInt (worldLives w);
+  let phase = ", phase " ++ phaseName (worldPhase w) ++ ", dropped " ++ showInt (worldDropped w);
+  head ++ score ++ phase ++ ", hash " ++ showInt (hash w)
+}
+
+-- The numbers of a world, in the order of the hash: the steps, the phase,
+-- the timer, the wave, the wave's state (0 in a wave, 1 between waves) and
+-- its number, the score, the lives, the bullets dropped, the ghost's hits,
+-- the actions held in the last step; the ship (x, y, wait, invincible,
+-- slow); the number of needles and each one's x, `y0` and `t0`; the number
+-- of enemies and each one's kind, step, hit points, the eight numbers of
+-- its path, the number of its guns and each gun's numbers; the number of
+-- bullets and each one's `ox`, `oy`, `t0`, `vx`, `vy` and size; the number
+-- of explosions and each one's x, y and steps left.
+fn hashValues(w : World) -> List Int {
+  let p = worldPlayer w;
+  let status = [worldSteps w, phaseCode (worldPhase w), worldTimer w, worldWave w];
+  let counts = [worldScore w, worldLives w, worldDropped w, worldGhostHits w, worldHeld w];
+  let slow = if (playerSlow p) { 1 } else { 0 };
+  let ship = [playerX p, playerY p, playerWait p, playerInvincible p, slow];
+  let parts = [status, waveValues (worldWaveState w), counts, ship, shotValues (worldShots w)];
+  let things = [enemyValues (worldEnemies w), bulletValues (worldBullets w)];
+  concat (append parts (append things [burstValues (worldBursts w)]))
+}
+
+private fn waveValues(s : WaveState) -> List Int {
+  match s {
+    InWave wt => [0, wt];
+    Gap g => [1, g];
+  }
+}
+
+private fn shotValues(ss : List Shot) -> List Int {
+  length ss :: concatMap (\s => [shotX s, shotY0 s, shotT0 s]) ss
+}
+
+private fn enemyValues(es : List Enemy) -> List Int {
+  length es :: concatMap enemyNumbers es
+}
+
+private fn enemyNumbers(e : Enemy) -> List Int {
+  let gs = enemyGuns e;
+  let head = [kindCode (enemyKind e), enemyTe e, enemyLife e];
+  concat [head, pathValues (enemyPath e), [length gs], concatMap gunValues gs]
+}
+
+private fn bulletValues(bs : List Bullet) -> List Int {
+  length bs :: concatMap bulletNumbers bs
+}
+
+private fn bulletNumbers(b : Bullet) -> List Int {
+  [bulletOx b, bulletOy b, bulletT0 b, bulletVx b, bulletVy b, sizeCode (bulletSize b)]
+}
+
+private fn burstValues(xs : List Burst) -> List Int {
+  length xs :: concatMap (\b => [burstX b, burstY b, burstLeft b]) xs
+}
+
+-- The hash of a world.
+fn hash(w : World) -> Int { fnvInts (hashValues w) }
+
+tests {
+  test "the lines of the notes" do {
+    assert (noteText Fired == Nothing) "no line for a shot";
+    assert (noteText (Defeated SmallTop 100) == Just "defeated small top for 100") "small top";
+    assert (noteText (Defeated BigTop 1000) == Just "defeated big top for 1000") "big top";
+    assert (noteText (Defeated Drum 10000) == Just "defeated drum for 10000") "drum";
+    assert (noteText (PlayerHit 2) == Just "hit, lives 2") "hit";
+    assert (noteText (WaveStart 2) == Just "wave 2 start") "start";
+    assert (noteText (WaveClear 1) == Just "wave 1 clear") "clear";
+    assert (noteText GameOver == Just "game over") "over";
+    assert (noteText Restarted == Just "restart") "restart"
+  }
+
+  test "the summary, the end and the hash of the start" do {
+    let w = start defaultStart;
+    let line0 = "at 0: wave 1, phase playing, score 0, lives 3, player 96,280 (24576,71680), ";
+    let line1 = "inv 0, enemies 0, bullets 0, shots 0, dropped 0, ghost hits 0";
+    assertEq (summaryLine w) (line0 ++ line1);
+    assertEqInt (length (hashValues w)) 20;
+    -- From the Python model of the rules (outside git).
+    assertEqInt (hash w) 1814312086;
+    let end0 = "end: steps 0, wave 1, score 0, lives 3, phase playing, dropped 0, hash 1814312086";
+    assertEq (endLine w) end0
+  }
+
+  test "the hash of the first step" do {
+    let w1 = fst (step (MkPad 0 0) (start defaultStart));
+    -- Three small tops of 20 numbers each (3 + 8 + 1 + 8).
+    assertEqInt (length (hashValues w1)) 80;
+    assertEqInt (hash w1) 2994254400
+  }
+}

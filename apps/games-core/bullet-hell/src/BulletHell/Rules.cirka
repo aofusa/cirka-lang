@@ -1,0 +1,569 @@
+module BulletHell.Rules;
+
+-- One step of the bullet-hell shooter (22-games-2d.md §12.2.2, FEAT-0342),
+-- in this order: the input, the ship, the ship's shots and the explosions,
+-- the waves and the enemies, the enemies' bullets, the hits, the wave's
+-- progress, and the end and the restart. A step gives the new world and
+-- what happened in it (`Note`, in the order it happened); the GUI turns
+-- the notes into sound cues. Integers only: the same steps give the same
+-- world on every CPU.
+import BulletHell.Angle;
+import BulletHell.Patterns;
+import BulletHell.Units;
+import BulletHell.Waves;
+import BulletHell.World;
+
+-- The input of a step: the actions held and those pressed in this step,
+-- as sets of bits (left 1, right 2, up 4, down 8, fire 16, slow 32).
+data Pad { MkPad Int Int; }
+
+fn padHeld(x0 : Pad) -> Int {
+  match x0 {
+    MkPad h _ => h;
+  }
+}
+
+fn padPressed(x0 : Pad) -> Int {
+  match x0 {
+    MkPad _ p => p;
+  }
+}
+
+fn actionLeft() -> Int { 1 }
+
+fn actionRight() -> Int { 2 }
+
+fn actionUp() -> Int { 4 }
+
+fn actionDown() -> Int { 8 }
+
+fn actionFire() -> Int { 16 }
+
+fn actionSlow() -> Int { 32 }
+
+-- Whether the set `mask` holds the action `b`.
+fn holds(mask : Int, b : Int) -> Bool { primAndInt mask b /= 0 }
+
+-- What happened in a step.
+data Note deriving (Eq, Show) {
+  Fired;
+  Defeated Kind Int;
+  PlayerHit Int;
+  WaveStart Int;
+  WaveClear Int;
+  GameOver;
+  Restarted;
+}
+
+-- The most enemy bullets, enemies and explosions.
+fn bulletCap() -> Int { 1024 }
+
+fn enemyCap() -> Int { 32 }
+
+fn burstCap() -> Int { 32 }
+
+-- One step: the new world and its notes, in the order they happened.
+fn step(pad : Pad, w : World) -> (World, List Note) {
+  let t = worldSteps w;
+  let p0 = worldPhase w;
+  match playerRule pad t w Nil {
+    (w1, n1) => match waveRule t (shotRule t w1) n1 {
+      (w2, n2) => match hitRule t (bulletRule t w2) n2 {
+        (w3, n3) => match progressRule w3 n3 {
+          (w4, n4) => match endRule pad p0 w4 n4 {
+            (w5, n5) => (finished pad w5, reverse n5);
+          };
+        };
+      };
+    };
+  }
+}
+
+-- The box of an enemy bullet on the step `t`.
+fn bulletBox(t : Int, b : Bullet) -> Box {
+  squareBox (bulletXAt t b) (bulletYAt t b) (sizeHalf (bulletSize b))
+}
+
+-- The box of an enemy on the step `t`.
+fn enemyBox(t : Int, e : Enemy) -> Box {
+  squareBox (enemyX t e) (enemyY t e) (kindHalf (enemyKind e))
+}
+
+-- The bullets `bs` added after the world's, in order, up to the cap; each
+-- one that does not fit is dropped and counted.
+fn addBullets(bs : List Bullet, w : World) -> World {
+  let have = worldBullets w;
+  let room = bulletCap - length have;
+  let n = length bs;
+  if (n <= room) {
+    withBullets (append have bs) w
+  } else {
+    let kept = withBullets (append have (firstOf room bs)) w;
+    match worldCounts kept {
+      MkCounts d g h => withCounts (MkCounts (d + n - room) g h) kept;
+    }
+  }
+}
+
+-- (In the rules below, the notes are the latest first.)
+
+-- ---- 2. the ship ----
+
+private fn playerRule(pad : Pad, t : Int, w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing) {
+    match worldPlayer w {
+      MkPlayer x y wait inv _ => {
+        let h = padHeld pad;
+        let dx = bit h actionRight - bit h actionLeft;
+        let dy = bit h actionDown - bit h actionUp;
+        let slow = holds h actionSlow;
+        let s = speedOf (dx /= 0 && dy /= 0) slow;
+        let x2 = clamp 2048 47104 (x + s * dx);
+        let y2 = clamp 2048 79872 (y + s * dy);
+        let ready = max 0 (wait - 1);
+        let moved = MkPlayer x2 y2 ready (max 0 (inv - 1)) slow;
+        if (holds h actionFire && ready == 0) {
+          fired t moved w ns
+        } else {
+          (withPlayer moved w, ns)
+        }
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+-- 1 when the set `mask` holds the action `b`, else 0.
+private fn bit(mask : Int, b : Int) -> Int { if (holds mask b) { 1 } else { 0 } }
+
+-- The ship's speed: 512 (256 slow), or 362 (181 slow) on a diagonal.
+private fn speedOf(diagonal : Bool, slow : Bool) -> Int {
+  if (diagonal && slow) { 181 } else if (diagonal) { 362 } else if (slow) { 256 } else { 512 }
+}
+
+-- Two needles from (x -+ 1280, y - 2048), and 4 steps to wait.
+private fn fired(t : Int, p : Player, w : World, ns : List Note) -> (World, List Note) {
+  match p {
+    MkPlayer x y _ inv slow => {
+      let pair = [MkShot (x - 1280) (y - 2048) t, MkShot (x + 1280) (y - 2048) t];
+      let w1 = withShots (append (worldShots w) pair) w;
+      (withPlayer (MkPlayer x y 4 inv slow) w1, Fired :: ns)
+    };
+  }
+}
+
+-- ---- 3. the ship's shots and the explosions ----
+
+-- A needle whose box is above the field goes; an explosion counts down.
+private fn shotRule(t : Int, w : World) -> World {
+  let shots = filter (\s => shotYAt t s + 1024 > 0) (worldShots w);
+  let older = map (\b => MkBurst (burstX b) (burstY b) (burstLeft b - 1)) (worldBursts w);
+  withBursts (filter (\b => burstLeft b > 0) older) (withShots shots w)
+}
+
+-- ---- 4. the waves and the enemies ----
+
+private fn waveRule(t : Int, w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing) {
+    match spawnRule t w ns {
+      (w1, n1) => {
+        let w2 = foldl (\acc, pl => addEnemy (placed t pl) acc) w1 (worldPlaces w1);
+        (withEnemies (filter (\e => not (leftField t e)) (worldEnemies w2)) w2, n1)
+      };
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+-- The rows of the wave's step come; between waves, the next one starts.
+private fn spawnRule(t : Int, w : World, ns : List Note) -> (World, List Note) {
+  if (worldEmpty w) {
+    (w, ns)
+  } else {
+    match worldWaveState w {
+      InWave wt => (withWaveState (InWave (wt + 1)) (addRows t wt w), ns);
+      Gap g => if (g > 1) {
+        (withWaveState (Gap (g - 1)) w, ns)
+      } else {
+        let next = min 999 (worldWave w + 1);
+        (withWaveState (InWave 1) (addRows t 0 (withWave next w)), WaveStart next :: ns)
+      };
+    }
+  }
+}
+
+-- The rows of the world's wave that come on the wave's step `at`, in the
+-- order of the table.
+private fn addRows(t : Int, at : Int, w : World) -> World {
+  let rows = filter (\r => rowAt r == at) (waveRows (worldWave w));
+  foldl (\acc, r => addEnemy (fromRow t r) acc) w rows
+}
+
+private fn fromRow(t : Int, r : Row) -> Enemy {
+  MkEnemy (rowKind r) t (kindLife (rowKind r)) (rowPath r) (rowGuns r)
+}
+
+-- A forced enemy: it holds still at its place and has no guns.
+private fn placed(t : Int, pl : Place) -> Enemy {
+  let k = placeKind pl;
+  MkEnemy k t (kindLife k) (MkPath (placeX pl) (placeY pl) 0 0 0 1000000000 0 0) Nil
+}
+
+-- The enemy, unless there are as many as the cap.
+private fn addEnemy(e : Enemy, w : World) -> World {
+  let es = worldEnemies w;
+  if (length es < enemyCap) { withEnemies (append es [e]) w } else { w }
+}
+
+-- Whether an enemy that goes out is outside the edge.
+private fn leftField(t : Int, e : Enemy) -> Bool {
+  t - enemyTe e > pathStay (enemyPath e) && enemyOut (enemyX t e) (enemyY t e)
+}
+
+-- ---- 5. the enemies' bullets ----
+
+private fn bulletRule(t : Int, w : World) -> World {
+  let kept = filter (\b => not (bulletOut (bulletXAt t b) (bulletYAt t b))) (worldBullets w);
+  let w1 = withBullets kept w;
+  if (worldPhase w1 == Playing) {
+    let w2 = foldl (\acc, v => forcedVolley t v acc) w1 (worldVolleys w1);
+    if (worldQuiet w2) {
+      w2
+    } else {
+      foldl (\acc, e => enemyFires t e acc) w2 (worldEnemies w2)
+    }
+  } else {
+    w1
+  }
+}
+
+private fn forcedVolley(t : Int, v : Volley, w : World) -> World {
+  fireAt (volleyX v) (volleyY v) (volleyNumber v) (volleyPattern v) t w
+}
+
+private fn enemyFires(t : Int, e : Enemy, w : World) -> World {
+  foldl (\acc, g => gunFires t e g acc) w (enemyGuns e)
+}
+
+-- A gun fires the volley `(k - start) div period` on the ages `k` from
+-- its start, every `period` steps, while its enemy comes in and holds.
+private fn gunFires(t : Int, e : Enemy, g : Gun, w : World) -> World {
+  let k = t - enemyTe e;
+  let since = k - gunStart g;
+  let period = gunPeriod g;
+  if (since >= 0 && k < pathStay (enemyPath e) && since % period == 0) {
+    fireAt (enemyX t e) (enemyY t e) (since / period) (gunPattern g) t w
+  } else {
+    w
+  }
+}
+
+-- The volley `j` of `p` from (x, y): a fan aims at the ship's centre.
+private fn fireAt(x : Int, y : Int, j : Int, p : Pattern, t : Int, w : World) -> World {
+  let ship = worldPlayer w;
+  let base = if (isFan p) { aim (playerX ship - x) (playerY ship - y) } else { 0 };
+  addBullets (volleyOf p j base (worldWave w) x y t) w
+}
+
+-- The first `n` bullets.
+private fn firstOf(n : Int, bs : List Bullet) -> List Bullet {
+  if (n <= 0) {
+    Nil
+  } else {
+    match bs {
+      Nil => Nil;
+      b :: rest => b :: firstOf (n - 1) rest;
+    }
+  }
+}
+
+-- ---- 6. the hits ----
+
+private fn hitRule(t : Int, w : World, ns : List Note) -> (World, List Note) {
+  if (worldPhase w == Playing) {
+    match strikeRule t (worldShots w) Nil w ns {
+      (w1, n1) => touchRule t w1 n1;
+    }
+  } else {
+    (w, ns)
+  }
+}
+
+-- What a needle does to the enemies.
+private data Strike { Missed; Damaged (List Enemy); Destroyed (List Enemy) Enemy; }
+
+-- 6.1: each needle, in order, hits the first enemy (in order) it overlaps.
+private fn strikeRule(
+  t : Int,
+  ss : List Shot,
+  kept : List Shot,
+  w : World,
+  ns : List Note
+) -> (World, List Note) {
+  match ss {
+    Nil => (withShots (reverse kept) w, ns);
+    s :: rest => match strike t (shotBox (shotX s) (shotYAt t s)) (worldEnemies w) {
+      Missed => strikeRule t rest (s :: kept) w ns;
+      Damaged es => strikeRule t rest kept (withEnemies es w) ns;
+      Destroyed es e => match defeated t e (withEnemies es w) ns {
+        (w1, n1) => strikeRule t rest kept w1 n1;
+      };
+    };
+  }
+}
+
+-- The first enemy that overlaps `b` loses a hit point; at 0 it goes.
+private fn strike(t : Int, b : Box, es : List Enemy) -> Strike {
+  match es {
+    Nil => Missed;
+    e :: rest => if (overlap b (enemyBox t e)) {
+      match e {
+        MkEnemy k te life p gs => if (life <= 1) {
+          Destroyed rest e
+        } else {
+          Damaged (MkEnemy k te (life - 1) p gs :: rest)
+        };
+      }
+    } else {
+      match strike t b rest {
+        Missed => Missed;
+        Damaged more => Damaged (e :: more);
+        Destroyed more d => Destroyed (e :: more) d;
+      }
+    };
+  }
+}
+
+-- The points of a defeated enemy and an explosion at its centre.
+private fn defeated(t : Int, e : Enemy, w : World, ns : List Note) -> (World, List Note) {
+  let k = enemyKind e;
+  let w1 = addBurst (pixel (enemyX t e)) (pixel (enemyY t e)) w;
+  (withScore (min 9999999 (worldScore w1 + kindPoints k)) w1, Defeated k (kindPoints k) :: ns)
+}
+
+-- An explosion at (x, y) pixels; past the cap, the oldest goes.
+private fn addBurst(x : Int, y : Int, w : World) -> World {
+  let xs = append (worldBursts w) [MkBurst x y 16];
+  if (length xs > burstCap) { withBursts (dropFirst xs) w } else { withBursts xs w }
+}
+
+private fn dropFirst(xs : List Burst) -> List Burst {
+  match xs {
+    Nil => Nil;
+    _ :: rest => rest;
+  }
+}
+
+-- 6.2: the ship, unless invincible, is hit by a bullet or an enemy's body
+-- that it overlaps; a ghost only counts it.
+private fn touchRule(t : Int, w : World, ns : List Note) -> (World, List Note) {
+  if (playerInvincible (worldPlayer w) > 0) {
+    (w, ns)
+  } else if (not (touches t w)) {
+    (w, ns)
+  } else if (worldGhost w) {
+    match worldCounts w {
+      MkCounts d g h => (withCounts (MkCounts d (g + 1) h) w, ns);
+    }
+  } else {
+    playerLost w ns
+  }
+}
+
+-- Whether the ship's box overlaps a bullet (it stops at the first) or an
+-- enemy.
+private fn touches(t : Int, w : World) -> Bool {
+  let ship = worldPlayer w;
+  let b = playerBox (playerX ship) (playerY ship);
+  bulletTouches t b (worldBullets w) || enemyTouches t b (worldEnemies w)
+}
+
+private fn bulletTouches(t : Int, b : Box, bs : List Bullet) -> Bool {
+  match bs {
+    Nil => False;
+    x :: rest => if (overlap b (bulletBox t x)) { True } else { bulletTouches t b rest };
+  }
+}
+
+private fn enemyTouches(t : Int, b : Box, es : List Enemy) -> Bool {
+  match es {
+    Nil => False;
+    e :: rest => if (overlap b (enemyBox t e)) { True } else { enemyTouches t b rest };
+  }
+}
+
+-- A life less, the bullets gone, 120 steps invincible, an explosion at the
+-- ship and the ship back home; with no lives left, the game is over and
+-- the enemies and the needles go too.
+private fn playerLost(w : World, ns : List Note) -> (World, List Note) {
+  let ship = worldPlayer w;
+  let lives = worldLives w - 1;
+  let w1 = addBurst (pixel (playerX ship)) (pixel (playerY ship)) (withBullets Nil w);
+  let back = MkPlayer homeX homeY (playerWait ship) 120 (playerSlow ship);
+  let w2 = withLives lives (withPlayer back w1);
+  if (lives <= 0) {
+    (over (withEnemies Nil (withShots Nil w2)), GameOver :: PlayerHit lives :: ns)
+  } else {
+    (w2, PlayerHit lives :: ns)
+  }
+}
+
+-- ---- 7. the wave's progress ----
+
+-- After the wave's last row, with no enemy left, the wave is clear; the
+-- next one starts 90 steps later.
+private fn progressRule(w : World, ns : List Note) -> (World, List Note) {
+  let live = worldPhase w == Playing && not (worldEmpty w);
+  match worldWaveState w {
+    InWave wt => if (live && wt > lastAt (worldWave w) && length (worldEnemies w) == 0) {
+      (withWaveState (Gap 90) w, WaveClear (worldWave w) :: ns)
+    } else {
+      (w, ns)
+    };
+    Gap _ => (w, ns);
+  }
+}
+
+-- ---- 8. the end and the restart (by the phase at the step's start) ----
+
+private fn endRule(pad : Pad, p0 : Phase, w : World, ns : List Note) -> (World, List Note) {
+  if (p0 == Playing) {
+    (w, ns)
+  } else if (worldTimer w >= 120 && holds (padPressed pad) actionFire) {
+    (restarted w, WaveStart 1 :: Restarted :: ns)
+  } else {
+    (withTimer (min 120 (worldTimer w + 1)) w, ns)
+  }
+}
+
+-- A new game from wave 1; the dropped bullets, the ghost's hits and the
+-- settings go on.
+private fn restarted(w : World) -> World {
+  let status = MkStatus Playing 0 (worldSteps w) 1 (InWave 0) 0 3;
+  let fresh = withBursts Nil (withBullets Nil (withEnemies Nil (withShots Nil w)));
+  withPlayer (MkPlayer homeX homeY 0 0 False) (withStatus status fresh)
+}
+
+-- The step is over: one more step, the actions held kept, nothing forced.
+private fn finished(pad : Pad, w : World) -> World {
+  match worldCounts w {
+    MkCounts d g _ => {
+      let w1 = withCounts (MkCounts d g (padHeld pad)) (unforced w);
+      match worldStatus w1 {
+        MkStatus ph tm n wv ws c l => withStatus (MkStatus ph tm (n + 1) wv ws c l) w1;
+      }
+    };
+  }
+}
+
+-- ---- the status ----
+
+private fn over(w : World) -> World {
+  match worldStatus w {
+    MkStatus _ _ n wv ws c l => withStatus (MkStatus Over 0 n wv ws c l) w;
+  }
+}
+
+private fn withTimer(tm : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus ph _ n wv ws c l => withStatus (MkStatus ph tm n wv ws c l) w;
+  }
+}
+
+private fn withWave(wv : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus ph tm n _ ws c l => withStatus (MkStatus ph tm n wv ws c l) w;
+  }
+}
+
+private fn withWaveState(ws : WaveState, w : World) -> World {
+  match worldStatus w {
+    MkStatus ph tm n wv _ c l => withStatus (MkStatus ph tm n wv ws c l) w;
+  }
+}
+
+private fn withScore(c : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus ph tm n wv ws _ l => withStatus (MkStatus ph tm n wv ws c l) w;
+  }
+}
+
+private fn withLives(l : Int, w : World) -> World {
+  match worldStatus w {
+    MkStatus ph tm n wv ws c _ => withStatus (MkStatus ph tm n wv ws c l) w;
+  }
+}
+
+tests {
+  fn idle() -> Pad { MkPad 0 0 }
+
+  -- Fire held (pressed only on the first step; it matters only to start
+  -- again).
+  fn firing() -> Pad { MkPad 16 0 }
+
+  -- The world after `n` steps with the pad `p`.
+  fn after(p : Pad, n : Int, w : World) -> World {
+    if (n <= 0) { w } else { after p (n - 1) (fst (step p w)) }
+  }
+
+  fn notesOf(p : Pad, w : World) -> List Note { snd (step p w) }
+
+  -- The start with `empty` (no waves) and `lives` lives.
+  fn emptyStart(lives : Int) -> World { start (MkStart 1 lives 0 24576 71680 False False True) }
+
+  -- A grain straight down from (x, 200) pixels.
+  fn grainFrom(x : Int) -> Volley { MkVolley x 51200 0 (Line 256 256 1 0 Small) }
+
+  test "the 1024th bullet is added, the 1025th is dropped and counted" do {
+    let many = map (\i => makeBullet i 0 0 0 64 Small) (range 1 1023);
+    let w0 = withBullets many (emptyStart 3);
+    let w1 = addBullets [makeBullet 0 1 0 0 64 Small, makeBullet 0 2 0 0 64 Big] w0;
+    assertEqInt (length (worldBullets w1)) 1024;
+    assertEqInt (worldDropped w1) 1;
+    assert (map bulletOy (worldBullets w1) == append (map (\_ => 0) many) [1]) "the first i";
+    let w2 = addBullets [makeBullet 0 3 0 0 64 Small] w1;
+    assertEqInt (length (worldBullets w2)) 1024;
+    assertEqInt (worldDropped w2) 2
+  }
+
+  test "two needles a volley defeat a small top on step 25" do {
+    let w0 = forcePlace (MkPlace SmallTop 24576 25600) (emptyStart 3);
+    let w25 = after firing 25 w0;
+    assertEqInt (length (worldEnemies w25)) 1;
+    assert (notesOf firing w25 == [Defeated SmallTop 100]) "defeated on step 25";
+    assertEqInt (worldScore (after firing 1 w25)) 100
+  }
+
+  test "a grain one subpixel into the ship's side hits it on step 78" do {
+    let w78 = after idle 78 (forceVolley (grainFrom 25343) (emptyStart 3));
+    assertEqInt (length (worldBullets w78)) 1;
+    assert (notesOf idle w78 == [PlayerHit 2]) "the hit";
+    let w79 = after idle 1 w78;
+    assertEqInt (worldLives w79) 2;
+    assertEqInt (playerInvincible (worldPlayer w79)) 120;
+    assertEqInt (length (worldBullets w79)) 0;
+    let miss = after idle 80 (forceVolley (grainFrom 25344) (emptyStart 3));
+    assertEqInt (worldLives miss) 3
+  }
+
+  test "the end, and the restart after 120 steps" do {
+    let w0 = forceVolley (grainFrom 25343) (emptyStart 1);
+    let w78 = after idle 78 w0;
+    assert (notesOf idle w78 == [PlayerHit 0, GameOver]) "the end";
+    assert (worldPhase (after idle 1 w78) == Over) "over";
+    assert (notesOf (MkPad 16 16) (after idle 120 w0) == Nil) "too early to start again";
+    let w199 = after idle 199 w0;
+    assertEqInt (worldTimer w199) 120;
+    assert (notesOf (MkPad 16 16) w199 == [Restarted, WaveStart 1]) "the restart"
+  }
+
+  test "the first wave clears on step 375 and the second starts 90 steps later" do {
+    let w375 = after idle 375 (start (MkStart 1 3 0 24576 71680 False True False));
+    assert (notesOf idle w375 == [WaveClear 1]) "the clear";
+    let w465 = after idle 90 w375;
+    assert (notesOf idle w465 == [WaveStart 2]) "the next wave";
+    assertEqInt (length (worldEnemies (after idle 1 w465))) 1
+  }
+}

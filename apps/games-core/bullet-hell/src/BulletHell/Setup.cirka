@@ -1,0 +1,161 @@
+module BulletHell.Setup;
+
+-- The setup lines of the bullet-hell shooter's scripts (22-games-2d.md
+-- §12.2.2, FEAT-0342), which the replay app and the headless app share:
+-- `wave N` (0 to 999), `lives N` (1 to 9), `score N` (0 to 9999999),
+-- `at X Y` (the ship's centre in subpixels, X 2048 to 47104 and Y 2048 to
+-- 79872), `ghost` (a hit only counts), `quiet` (the enemies' guns do not
+-- fire) and `empty` (no waves: only the forced enemies). A later line of
+-- the same word wins. A number is a decimal integer of at most 18
+-- characters (so that reading it cannot overflow).
+import Data.String as S;
+import BulletHell.World;
+
+-- The words that start a setup line.
+fn setupWords() -> List String { ["wave", "lives", "score", "at", "ghost", "quiet", "empty"] }
+
+-- The number of a word: a decimal integer of at most 18 characters.
+fn wordNumber(w : String) -> Maybe Int {
+  if (strLength w > 18) { Nothing } else { S.toInt (S.toStr w) }
+}
+
+-- The number of the only word, if it is one from `lo` to `hi`.
+fn onlyNumber(ws : List String, lo : Int, hi : Int) -> Maybe Int {
+  match ws {
+    w :: Nil => match wordNumber w {
+      Just n => if (n >= lo && n <= hi) { Just n } else { Nothing };
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- `usage: W N (LO to HI)`.
+fn numberUsage(w : String, lo : Int, hi : Int) -> String {
+  "usage: " ++ w ++ " N (" ++ showInt lo ++ " to " ++ showInt hi ++ ")"
+}
+
+-- The usage of `at`.
+fn atUsage() -> String { "usage: at X Y (X is 2048 to 47104, Y is 2048 to 79872)" }
+
+-- A setup line (its word `w` and the words `args` after it) read into the
+-- start `st`, or the usage of the word.
+fn readSetup(w : String, args : List String, st : Start) -> Result String Start {
+  match st {
+    MkStart n lives score x y ghost quiet empty => if (w == "ghost") {
+      bare args "usage: ghost" (MkStart n lives score x y True quiet empty)
+    } else if (w == "quiet") {
+      bare args "usage: quiet" (MkStart n lives score x y ghost True empty)
+    } else if (w == "empty") {
+      bare args "usage: empty" (MkStart n lives score x y ghost quiet True)
+    } else if (w == "at") {
+      match place args {
+        Just (x2, y2) => Ok (MkStart n lives score x2 y2 ghost quiet empty);
+        Nothing => Err atUsage;
+      }
+    } else {
+      numbered w args st
+    };
+  }
+}
+
+-- The two numbers of `at X Y`, if they are in their ranges.
+private fn place(args : List String) -> Maybe (Int, Int) {
+  match args {
+    a :: b :: Nil => match onlyNumber [a] 2048 47104 {
+      Just x => fmap (\y => (x, y)) (onlyNumber [b] 2048 79872);
+      Nothing => Nothing;
+    };
+    _ => Nothing;
+  }
+}
+
+-- `st` when there are no words after the setup word, else its usage.
+private fn bare(args : List String, usage : String, st : Start) -> Result String Start {
+  match args {
+    Nil => Ok st;
+    _ => Err usage;
+  }
+}
+
+-- A setup word with one number (`wave`, `lives`, `score`).
+private fn numbered(w : String, args : List String, st : Start) -> Result String Start {
+  match onlyNumber args (lowest w) (highest w) {
+    Just v => Ok (setNumber w v st);
+    Nothing => Err (numberUsage w (lowest w) (highest w));
+  }
+}
+
+private fn lowest(w : String) -> Int { if (w == "lives") { 1 } else { 0 } }
+
+private fn highest(w : String) -> Int {
+  if (w == "wave") { 999 } else if (w == "lives") { 9 } else { 9999999 }
+}
+
+-- The start with the number `v` of the setup word `w`.
+private fn setNumber(w : String, v : Int, st : Start) -> Start {
+  match st {
+    MkStart n lives score x y ghost quiet empty => if (w == "wave") {
+      MkStart v lives score x y ghost quiet empty
+    } else if (w == "lives") {
+      MkStart n v score x y ghost quiet empty
+    } else {
+      MkStart n lives v x y ghost quiet empty
+    };
+  }
+}
+
+tests {
+  -- The setup lines read in order from the default start.
+  fn readAll(lines : List (List String)) -> String { shown (readFrom lines (Ok defaultStart)) }
+
+  fn readFrom(lines : List (List String), r : Result String Start) -> Result String Start {
+    match lines {
+      Nil => r;
+      l :: rest => match r {
+        Ok st => readFrom rest (readLine l st);
+        Err m => Err m;
+      };
+    }
+  }
+
+  fn readLine(l : List String, st : Start) -> Result String Start {
+    match l {
+      Nil => Ok st;
+      w :: args => readSetup w args st;
+    }
+  }
+
+  fn shown(r : Result String Start) -> String {
+    match r {
+      Err m => m;
+      Ok (MkStart n lives score x y ghost quiet empty) => {
+        let a = showInt n ++ " " ++ showInt lives ++ " " ++ showInt score;
+        let b = " " ++ showInt x ++ " " ++ showInt y;
+        a ++ b ++ " " ++ show ghost ++ " " ++ show quiet ++ " " ++ show empty
+      };
+    }
+  }
+
+  test "the setup words" do {
+    assertEq (readAll [["wave", "0"], ["ghost"]]) "0 3 0 24576 71680 True False False";
+    let ls = [["lives", "9"], ["score", "9999999"], ["at", "2048", "79872"], ["quiet"]];
+    assertEq (readAll ls) "1 9 9999999 2048 79872 False True False";
+    let later = [["empty"], ["wave", "5"], ["wave", "999"], ["at", "47104", "2048"]];
+    assertEq (readAll later) "999 3 0 47104 2048 False False True"
+  }
+
+  test "the usages" do {
+    assertEq (readAll [["wave", "1000"]]) "usage: wave N (0 to 999)";
+    assertEq (readAll [["lives", "0"]]) "usage: lives N (1 to 9)";
+    assertEq (readAll [["score", "-1"]]) "usage: score N (0 to 9999999)";
+    assertEq (readAll [["wave"]]) "usage: wave N (0 to 999)";
+    assertEq (readAll [["at", "2047", "71680"]]) atUsage;
+    assertEq (readAll [["at", "24576", "79873"]]) atUsage;
+    assertEq (readAll [["at", "24576"]]) atUsage;
+    assertEq (readAll [["ghost", "x"]]) "usage: ghost";
+    assertEq (readAll [["quiet", "1"]]) "usage: quiet";
+    assertEq (readAll [["empty", "x"]]) "usage: empty";
+    assertEq (readAll [["wave", "1234567890123456789"]]) "usage: wave N (0 to 999)"
+  }
+}

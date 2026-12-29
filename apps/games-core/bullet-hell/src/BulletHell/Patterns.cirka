@@ -1,0 +1,250 @@
+module BulletHell.Patterns;
+
+-- The bullets and their patterns (22-games-2d.md §12.2.2, FEAT-0342). A
+-- bullet's position is a pure function of the step: it keeps the point and
+-- the step it left from and its velocity, and nothing is added up step by
+-- step. A pattern says, for a volley `j` (0, 1, 2, ...), the angle, the
+-- speed and the size of each of its bullets `i` (in that order). Integers
+-- only.
+import BulletHell.Angle;
+
+-- The size of a bullet: a small grain (3 x 3 pixels) or a big diamond
+-- (5 x 5).
+data Size deriving (Eq, Show) { Small; Big; }
+
+-- A pattern: `Line A V N DV` (N bullets at the angle A, the speeds
+-- `V + i DV`), `Ring N V ROT` (N bullets around, turned by `j ROT`),
+-- `Spiral ARMS V TURN` (ARMS bullets around, turned by `j TURN`) and
+-- `Fan N HALF V` (N bullets `2 HALF` apart, aimed at the ship), each with
+-- the size of its bullets.
+data Pattern {
+  Line Int Int Int Int Size;
+  Ring Int Int Int Size;
+  Spiral Int Int Int Size;
+  Fan Int Int Int Size;
+}
+
+-- An enemy bullet: the point it left from (x, y, subpixels), the step it
+-- left on, its velocity (`v cos a`, `v sin a`: subpixels x 16384 a step)
+-- and its size.
+data Bullet { MkBullet Int Int Int Int Int Size; }
+
+fn bulletOx(x0 : Bullet) -> Int {
+  match x0 {
+    MkBullet x _ _ _ _ _ => x;
+  }
+}
+
+fn bulletOy(x0 : Bullet) -> Int {
+  match x0 {
+    MkBullet _ y _ _ _ _ => y;
+  }
+}
+
+fn bulletT0(x0 : Bullet) -> Int {
+  match x0 {
+    MkBullet _ _ t _ _ _ => t;
+  }
+}
+
+fn bulletVx(x0 : Bullet) -> Int {
+  match x0 {
+    MkBullet _ _ _ vx _ _ => vx;
+  }
+}
+
+fn bulletVy(x0 : Bullet) -> Int {
+  match x0 {
+    MkBullet _ _ _ _ vy _ => vy;
+  }
+}
+
+fn bulletSize(x0 : Bullet) -> Size {
+  match x0 {
+    MkBullet _ _ _ _ _ s => s;
+  }
+}
+
+-- The x of a bullet on the step `t`: `ox + ((vx k) >> 14)` with
+-- `k = t - t0`, an arithmetic shift (a negative product rounds down too).
+fn bulletXAt(t : Int, b : Bullet) -> Int {
+  bulletOx b + primShrInt (bulletVx b * (t - bulletT0 b)) 14
+}
+
+-- The y of a bullet on the step `t`.
+fn bulletYAt(t : Int, b : Bullet) -> Int {
+  bulletOy b + primShrInt (bulletVy b * (t - bulletT0 b)) 14
+}
+
+-- The half width of a bullet's box: 3 x 3 or 5 x 5 pixels.
+fn sizeHalf(s : Size) -> Int {
+  match s {
+    Small => 384;
+    Big => 640;
+  }
+}
+
+-- 0 small, 1 big.
+fn sizeCode(s : Size) -> Int {
+  match s {
+    Small => 0;
+    Big => 1;
+  }
+}
+
+-- A bullet that leaves (x, y) on the step `t` at the angle `a` and the
+-- speed `v`.
+fn makeBullet(x : Int, y : Int, t : Int, a : Int, v : Int, s : Size) -> Bullet {
+  MkBullet x y t (v * cosine a) (v * sine a) s
+}
+
+-- The number of bullets of a volley.
+fn volleyCount(p : Pattern) -> Int {
+  match p {
+    Line _ _ n _ _ => n;
+    Ring n _ _ _ => n;
+    Spiral arms _ _ _ => arms;
+    Fan n _ _ _ => n;
+  }
+}
+
+fn patternSize(p : Pattern) -> Size {
+  match p {
+    Line _ _ _ _ s => s;
+    Ring _ _ _ s => s;
+    Spiral _ _ _ s => s;
+    Fan _ _ _ s => s;
+  }
+}
+
+-- Whether the pattern aims at the ship.
+fn isFan(p : Pattern) -> Bool {
+  match p {
+    Fan _ _ _ _ => True;
+    _ => False;
+  }
+}
+
+-- The angle (0 to 1023) of the bullet `i` of the volley `j`; `base` is the
+-- aim of a fan (from the point of the volley to the ship).
+fn volleyAngle(p : Pattern, j : Int, i : Int, base : Int) -> Int {
+  match p {
+    Line a _ _ _ _ => primAndInt a 1023;
+    Ring n _ rot _ => primAndInt (j * rot + 1024 * i / n) 1023;
+    Spiral arms _ turn _ => primAndInt (j * turn + 1024 * i / arms) 1023;
+    Fan n half _ _ => primAndInt (base + (2 * i - (n - 1)) * half) 1023;
+  }
+}
+
+-- The speed of the bullet `i`, before the lap (`looped`).
+fn volleySpeed(p : Pattern, i : Int) -> Int {
+  match p {
+    Line _ v _ dv _ => v + i * dv;
+    Ring _ v _ _ => v;
+    Spiral _ v _ _ => v;
+    Fan _ _ v _ => v;
+  }
+}
+
+-- The speed `v` of a bullet in the wave `w`: from wave 1, each lap of the
+-- four designed waves (`(w - 1) div 4`) adds 32, up to 960; wave 0 keeps
+-- it.
+fn looped(w : Int, v : Int) -> Int { if (w >= 1) { min 960 (v + 32 * ((w - 1) / 4)) } else { v } }
+
+-- The bullets of the volley `j` of `p` from (x, y) on the step `t` in the
+-- wave `w`, in the order of `i`; `base` is the aim of a fan.
+fn volleyOf(p : Pattern, j : Int, base : Int, w : Int, x : Int, y : Int, t : Int) -> List Bullet {
+  let is = range 0 (volleyCount p - 1);
+  let s = patternSize p;
+  map (\i => makeBullet x y t (volleyAngle p j i base) (looped w (volleySpeed p i)) s) is
+}
+
+-- Whether the numbers of a pattern are in their ranges (the data and the
+-- replay's `volley`): the angles 0 to 1023, the speeds 64 to 960, a line of
+-- 1 to 16 with steps of 0 to 256 and its fastest bullet at most 960, a ring
+-- of 1 to 64, a spiral of 1 to 8 arms, a fan of 1 to 16.
+fn patternOk(p : Pattern) -> Bool {
+  match p {
+    Line a v n dv _ => {
+      let shape = within a 0 1023 && within n 1 16 && within dv 0 256;
+      shape && within v 64 960 && v + (n - 1) * dv <= 960
+    };
+    Ring n v rot _ => within n 1 64 && within v 64 960 && within rot 0 1023;
+    Spiral arms v turn _ => within arms 1 8 && within v 64 960 && within turn 0 1023;
+    Fan n half v _ => within n 1 16 && within half 0 1023 && within v 64 960;
+  }
+}
+
+-- Whether `v` is from `lo` to `hi`.
+fn within(v : Int, lo : Int, hi : Int) -> Bool { v >= lo && v <= hi }
+
+-- The number of a pattern in the hash: 0 line, 1 ring, 2 spiral, 3 fan.
+fn patternCode(p : Pattern) -> Int {
+  match p {
+    Line _ _ _ _ _ => 0;
+    Ring _ _ _ _ => 1;
+    Spiral _ _ _ _ => 2;
+    Fan _ _ _ _ => 3;
+  }
+}
+
+-- The four numbers of a pattern in the hash: `A V N DV`, `N V ROT 0`,
+-- `ARMS V TURN 0`, `N HALF V 0`.
+fn patternNumbers(p : Pattern) -> List Int {
+  match p {
+    Line a v n dv _ => [a, v, n, dv];
+    Ring n v rot _ => [n, v, rot, 0];
+    Spiral arms v turn _ => [arms, v, turn, 0];
+    Fan n half v _ => [n, half, v, 0];
+  }
+}
+
+tests {
+  -- A bullet of the ring `ring 8 256 0` from (96, 160) pixels at the angle
+  -- `a`.
+  fn ringBullet(a : Int) -> Bullet { makeBullet 24576 40960 0 a 256 Small }
+
+  test "a bullet is at its point on the step it leaves" do {
+    let b = makeBullet 24576 40960 5 128 256 Small;
+    assertEqInt (bulletXAt 5 b) 24576;
+    assertEqInt (bulletYAt 5 b) 40960
+  }
+
+  test "a negative product rounds down" do {
+    assertEqInt (bulletVx (ringBullet 128)) 2960640;
+    assertEqInt (bulletXAt 10 (ringBullet 128)) (24576 + 1807);
+    assertEqInt (bulletYAt 10 (ringBullet 128)) (40960 + 1807);
+    assertEqInt (bulletVx (ringBullet 384)) (0 - 2960640);
+    assertEqInt (bulletXAt 10 (ringBullet 384)) (24576 - 1808);
+    assertEqInt (bulletYAt 10 (ringBullet 384)) (40960 + 1807)
+  }
+
+  test "the angles and speeds of the patterns" do {
+    let line = Line 256 128 3 64 Small;
+    assert (map (\i => volleySpeed line i) [0, 1, 2] == [128, 192, 256]) "the line's speeds";
+    let ring = Ring 8 256 0 Small;
+    assert (map (\i => volleyAngle ring 0 i 0) [0, 1, 7] == [0, 128, 896]) "the ring";
+    let spiral = Spiral 3 192 37 Small;
+    assert (map (\i => volleyAngle spiral 2 i 0) [0, 1, 2] == [74, 415, 756]) "the spiral";
+    let fan = Fan 3 16 256 Small;
+    assert (map (\i => volleyAngle fan 0 i 256) [0, 1, 2] == [224, 256, 288]) "the fan";
+    assertEqInt (volleyAngle (Fan 3 16 256 Small) 0 0 0) 992;
+    assertEqInt (length (volleyOf ring 0 0 1 0 0 0)) 8
+  }
+
+  test "the lap adds 32 to the speeds, up to 960" do {
+    assertEqInt (looped 0 192) 192;
+    assertEqInt (looped 4 384) 384;
+    assertEqInt (looped 5 384) 416;
+    assertEqInt (looped 21 384) 544;
+    assertEqInt (looped 999 512) 960
+  }
+
+  test "the ranges of a pattern" do {
+    assert (patternOk (Line 768 256 1 0 Small)) "a line";
+    assert (not (patternOk (Line 0 900 2 61 Small))) "a line faster than 960";
+    assert (not (patternOk (Ring 8 32 0 Small))) "a ring slower than 64";
+    assert (not (patternOk (Spiral 9 192 37 Big))) "a spiral of 9 arms";
+    assert (patternOk (Fan 16 1023 960 Big)) "a fan at its limits"
+  }
+}
