@@ -1004,27 +1004,137 @@ fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
 #[test]
 fn case_of_a_lazy_constructor_keeps_the_force_of_its_strict_fields() {
     for alt in ["(_ 3)", "((W y) 3)"] {
-        let src = format!(
-            "(data Box () (B Int#) (E))
-             (data W () (W (! Box)))
-             (extern arg () Int#)
-             (def g (-> Box Int#)
-               (lam ((x Box))
-                 (let ((w W (con W () x)))
-                   (case w (s W) Int# {alt}))))
-             (def main Int#
-               (let ((t Box (case (extern arg) (k Int#) Box
-                              (0 (panic \"bad\" Box)) (_ (con B () 1)))))
-                 (prim add (g t) (g t))))"
-        );
-        let mut p = parse_program(FileId(0), &src).unwrap();
-        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
-        opt::optimize(&mut p).unwrap();
-        let all = print_program(&p);
-        assert!(lint::lint_program(&p).is_empty(), "{all}");
-        let m = print::print_expr(&p.bind("main").unwrap().expr);
-        assert!(m.contains("panic"), "{alt}:\n{all}");
+        keeps_force_of_lazy_constructor(&format!(
+            "(let ((w W (con W () x))) (case w (s W) Int# {alt}))"
+        ));
     }
+}
+
+/// `main` still evaluates the thunk `t` it passes `g` twice after the
+/// optimizations, with `g = λx:Box. BODY` and `W` a constructor whose one
+/// field is strict ([`case_of_a_lazy_constructor_keeps_the_force_of_its_strict_fields`]).
+fn keeps_force_of_lazy_constructor(body: &str) {
+    let src = format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def g (-> Box Int#) (lam ((x Box)) {body}))
+         (def main Int#
+           (let ((t Box (case (extern arg) (k Int#) Box
+                          (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+             (prim add (g t) (g t))))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    opt::optimize(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("panic"), "{body}:\n{all}");
+}
+
+/// A strict binding of a lazily bound constructor whose strict field holds
+/// a variable that may be a thunk evaluates that variable (BUG-0340):
+/// `let! y = w` is no plain substitution (`let_strict`'s evaluated
+/// variables).
+#[test]
+fn strict_binding_of_a_lazy_constructor_keeps_the_force_of_its_strict_fields() {
+    keeps_force_of_lazy_constructor("(let ((w W (con W () x))) (let! (y W w) 3))");
+}
+
+/// The same constructor packed into `Any` and cast back to its type
+/// (BUG-0340): the packed variable is no known constructor either, built
+/// from a variable bound to it or from the constructor itself, so the
+/// `case` of the cast back keeps its force (the copy of known constructors
+/// under a cast to `Any`, and `cast_known`). The packed variable is used
+/// twice, so that it stays bound.
+#[test]
+fn case_of_a_lazy_constructor_packed_into_any_keeps_the_force_of_its_strict_fields() {
+    let cases = "(prim add (case (cast a W) (s W) Int# (_ 3))
+                           (case (cast a W) (s2 W) Int# ((W y) 4)))";
+    keeps_force_of_lazy_constructor(&format!(
+        "(let ((w W (con W () x))) (let ((a Any (cast w Any))) {cases}))"
+    ));
+    keeps_force_of_lazy_constructor(&format!("(let ((a Any (cast (con W () x) Any))) {cases})"));
+}
+
+/// The printed `main` of `src` after the optimizations has no `case` of
+/// the variable `w` left, nor the constructor `con` it was bound to:
+/// case-of-known-constructor took it apart.
+fn drops_case_of_known_constructor(src: &str, con: &str) {
+    let (m, _) = opt_main(src);
+    assert!(
+        !m.contains("(case w") && !m.contains(&format!("(con {con}")),
+        "{m}"
+    );
+}
+
+/// A lazily bound constructor whose strict field holds a variable bound
+/// by `let!` is an evaluated constructor (BUG-0340): its `case` is taken
+/// apart. `bad` is a CAF, so `v` stays a strict binding.
+#[test]
+fn case_of_a_lazy_constructor_of_a_strict_variable_is_known() {
+    drops_case_of_known_constructor(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def bad Box
+           (case (extern arg) (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1))))
+         (def main Int#
+           (let! (v Box bad)
+             (let ((w W (con W () v))) (case w (s W) Int# (_ 3)))))",
+        "W",
+    );
+}
+
+/// The same with an unboxed variable in the strict field (BUG-0340): the
+/// field `n` of a `case` alternative is evaluated because it is unboxed,
+/// though no strict binding binds it.
+#[test]
+fn case_of_a_lazy_constructor_of_an_unboxed_variable_is_known() {
+    drops_case_of_known_constructor(
+        "(data P () (P Int#))
+         (data U () (U (! Int#)))
+         (extern arg () Int#)
+         (def pp P (case (extern arg) (k Int#) P (_ (con P () k))))
+         (def main Int#
+           (case pp (p P) Int#
+             ((P n) (let ((w U (con U () n)))
+                      (case w (s U) Int# ((U m) (prim add m 1)))))))",
+        "U",
+    );
+}
+
+/// The same with a variable known to be bound to a value in the strict
+/// field (BUG-0340): `v = B n` (`n` unboxed) is a known constructor, so
+/// `W v` is a value.
+#[test]
+fn case_of_a_lazy_constructor_of_a_known_value_is_known() {
+    drops_case_of_known_constructor(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let ((v Box (con B () n)))
+               (let ((w W (con W () v))) (case w (s W) Int# (_ 3))))))",
+        "W",
+    );
+}
+
+/// A lazily bound constructor whose strict field gets a total expression
+/// becomes `let! u = e in let w = W u` (`let_lazy`): `u` is evaluated, so
+/// `w` is still a known constructor and its `case` is taken apart
+/// (BUG-0340).
+#[test]
+fn case_of_a_lazy_constructor_of_a_total_field_is_known() {
+    drops_case_of_known_constructor(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (def main Int#
+           (let ((w W (con W () (con B () 1)))) (case w (s W) Int# (_ 3))))",
+        "W",
+    );
 }
 
 /// A loop over a worker returning an unboxed tuple (CPR), as the inlined
