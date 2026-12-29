@@ -42,7 +42,8 @@ the field (2, 2): 12 12 30 255
 two grains' boundary (11, 8): 255 120 60 255
 four grains' corners, the field (11, 11): 12 12 30 255
 a grain's middle (13, 10): 255 236 180 255
-the panel's edge (90, 12): 200 160 72 255
+the grain left of the panel (44, 8): 255 236 180 255
+the panel's brass over a grain (45, 8): 200 160 72 255
 the panel's inside (102, 7): 28 24 44 255
 the B, white ink (93, 22): 255 255 255 255
 the B's empty column, the panel (92, 25): 28 24 44 255
@@ -50,4 +51,4 @@ the band's edge over a grain (12, 46): 200 160 72 255
 the band's inside (52, 52): 24 20 48 255
 right bar (123, 30): 0 0 0 255
 bottom bar (60, 67): 0 0 0 255
-reference hash 3239841644
+reference hash 2377121580

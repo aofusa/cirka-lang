@@ -7,12 +7,13 @@ module Headless.Pixels;
 -- needles, the bullets and an explosion that sticks out on the right; the
 -- enemies, with the small top mirrored, the drum tinted and a drum that
 -- sticks out on the right; and the field's backdrop that sticks out on
--- every side, 64 overlapping grains, the panel's backdrop, `BULLETS` and
--- the band that sticks out on both sides. For each: the comparison (every
--- art pixel is opaque or transparent and every draw's colour has the
--- alpha 255, so none is blended and the tolerance is 0 everywhere), the
--- bar pixels that are not opaque black, a few pixels picked by hand, and
--- the hash of the reference.
+-- every side, 64 overlapping grains, the panel's backdrop over the last
+-- column of grains, `BULLETS` and the band that sticks out on both
+-- sides. For each: the comparison (every art pixel is opaque or
+-- transparent and every draw's colour has the alpha 255, so none is
+-- blended and the tolerance is 0 everywhere), the bar pixels that are
+-- not opaque black, a few pixels picked by hand, and the hash of the
+-- reference.
 import Data.Borrow (Region);
 import Game.Font as Font;
 import Game.Run as R;
@@ -52,11 +53,13 @@ fn enemies() -> Sc.Scene {
 fn grainAt(i : Int) -> Sc.Draw { Sc.draw grainPicture (4 + 5 * (i % 8)) (4 + 5 * (i / 8)) }
 
 -- The field at (-40, -100) (cut on every side), the 64 grains, the panel
--- at (88, -10), `BULLETS` at (90, 20) (cut on the right) and the band at
+-- at (43, -10) (its two brass columns x = 43 and 44 hide the right 2
+-- columns of the last column of grains, x = 39 to 44; cut at the top),
+-- `BULLETS` at (90, 20) (on the panel, cut on the right) and the band at
 -- (-20, 44) (cut on both sides).
 fn panelAndGrains() -> Sc.Scene {
   let field = Sc.draw fieldPicture (0 - 40) (0 - 100);
-  let said = Sc.draw panelPicture 88 (0 - 10) :: Font.text glyphFirst 90 20 "BULLETS";
+  let said = Sc.draw panelPicture 43 (0 - 10) :: Font.text glyphFirst 90 20 "BULLETS";
   let band = Sc.draw bandPicture (0 - 20) 44;
   Sc.MkScene (field :: concat [map grainAt (range 0 63), said, [band]])
 }
@@ -171,9 +174,12 @@ fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
 -- at the logical (9, 6) the second grain's ring is drawn over the first's
 -- (at (11, 8)); at the logical (9, 9) four grains meet with their clear
 -- corners, so the field shows (at (11, 11)); the second grain's middle is
--- at the logical (11, 8) (at (13, 10)). The panel at (88, -10) has its
--- brass edge in its column 0 (at (90, 12)) and its inside further right
--- (at (102, 7)). The `B` of `BULLETS` (x = 90 to 97, y = 20) has ink in
+-- at the logical (11, 8) (at (13, 10)). The panel at (43, -10) is drawn
+-- over the grains: the last grain of row 0 (at (39, 4)) has its middle
+-- `y` in its columns 1 to 4 of its row 2, so at the logical (42, 6) (its
+-- column 3, at (44, 8)) the grain shows, and at the logical (43, 6) (its
+-- column 4, at (45, 8)) the panel's brass column 0 covers it. The panel's
+-- inside is further right (at (102, 7)). The `B` of `BULLETS` (x = 90 to 97, y = 20) has ink in
 -- column 1 of its row 0 (at (93, 22)) and none in column 0 of its row 3,
 -- where the panel shows (at (92, 25)). The band at (-20, 44) has its
 -- brass edge in its row 0 (y = 44), over the last row of the grains of
@@ -233,7 +239,8 @@ fn panelProbes() -> List Probe {
     MkProbe "two grains' boundary" 11 8,
     MkProbe "four grains' corners, the field" 11 11,
     MkProbe "a grain's middle" 13 10,
-    MkProbe "the panel's edge" 90 12,
+    MkProbe "the grain left of the panel" 44 8,
+    MkProbe "the panel's brass over a grain" 45 8,
     MkProbe "the panel's inside" 102 7,
     MkProbe "the B, white ink" 93 22,
     MkProbe "the B's empty column, the panel" 92 25,
