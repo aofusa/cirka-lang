@@ -991,6 +991,72 @@ fn float_dict_lets_keep_strict_constructors_of_lazy_variables() {
     assert!(d.contains("(con W"), "{all}");
 }
 
+/// A loop over a worker returning an unboxed tuple (CPR), as the inlined
+/// wrappers leave it (BUG-0339's a56: `owned_loop`): `loop` takes the
+/// result of `step` apart, rebuilds the box `P v k` strictly, and uses it
+/// only on its exit. `RET` is what `step` returns on its exit, with the
+/// array `u` it was passed. `main` passes `loop` an evaluated array, and
+/// `loop` passes `step` and itself the arrays they get.
+fn cpr_loop(ret: &str) -> String {
+    let src = "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data P () (P (! Bytes) Int#))
+     (extern arg () Int#)
+     (def step (-> Bytes Int# (UTup2 Bytes Int#))
+       (lam ((u Bytes) (i Int#))
+         (case i (c Int#) (UTup2 Bytes Int#)
+           (0 RET)
+           (_ (step u (prim sub i 1))))))
+     (def loop (-> Bytes Int# Int#)
+       (lam ((a Bytes) (n Int#))
+         (case (step a n) (r (UTup2 Bytes Int#)) Int#
+           ((UTup2 v k)
+             (let! (b P (con P () v k))
+               (case (prim eq k 0) (d Int#) Int#
+                 (0 (loop v (prim sub n 1)))
+                 (_ (case b (s P) Int# ((P w j) (prim bytes_len w))))))))))
+     (def main Int#
+       (let! (s Bytes (prim bytes_new 3)) (loop s (extern arg))))";
+    src.replace("RET", ret)
+}
+
+/// `loop` after float-in.
+fn floated_cpr_loop(ret: &str) -> String {
+    let mut p = parse_program(FileId(0), &cpr_loop(ret)).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    strict::float_in(&mut p, &mut next);
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    print::print_expr(&p.bind("loop").unwrap().expr)
+}
+
+/// The boxed field `v` of the unboxed tuple that `step` returns is
+/// evaluated (BUG-0339's a56): `step` returns the array it was passed,
+/// and every call passes it an evaluated one: `main`'s `let!`, and what
+/// an earlier call of `step` returned. So `P v k` is a value, and
+/// float-in sinks its binding into the only alternative that uses it
+/// instead of building the box on every step of the loop. Knowing `v`
+/// takes the parameters and the results together: `loop`'s array is
+/// evaluated only if `step`'s result is, and that only if `step`'s
+/// parameter is, which `loop` passes.
+#[test]
+fn float_in_sinks_constructors_of_evaluated_cpr_fields() {
+    let m = floated_cpr_loop("(con UTup2 (Bytes Int#) u 0)");
+    assert!(m.contains("(_ (let ((b P (con P () v k)))"), "{m}");
+    assert!(!m.contains("(let! (b"), "{m}");
+}
+
+/// The same loop where `step` returns a lazily bound thunk that may fail
+/// in the boxed field (BUG-0340): `v` may be a thunk, which building
+/// `P v k` evaluates, so its `let!` stays.
+#[test]
+fn float_in_keeps_constructors_of_lazy_cpr_fields() {
+    let m = floated_cpr_loop(
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+           (con UTup2 (Bytes Int#) t 0))",
+    );
+    assert!(m.contains("(let! (b P"), "{m}");
+}
+
 #[test]
 fn float_in_moves_lets_into_their_only_alternative() {
     let src = format!(
