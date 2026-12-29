@@ -1,0 +1,112 @@
+module PlatformerGui.Sound;
+
+-- The sounds of the side-scrolling platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343): the bank of `Game.Synth`, in the order of the cue numbers,
+-- and the cue of each note of the core. All are short sounds made for
+-- this game, the design's table:
+--
+-- 0 a jump: a square of duty 1/4 rising an octave (67 to 79) in 75 ms;
+-- 1 a bonk on the ceiling: low noise falling an octave (60 to 48) in 50 ms;
+-- 2 a seed picked: a square of duty 1/2 rising (88 to 96) in 50 ms;
+-- 3 a stomp: noise falling two octaves (84 to 60) in 0.1 s;
+-- 4 a death: a triangle falling three octaves (72 to 36) in 0.4 s;
+-- 5 a level cleared, 6 a level starts, 7 the end: the tunes below.
+--
+-- The tunes (MIDI numbers and steps, 16 a second): a level cleared climbs
+-- the chord of C from C5 (72 76 79) to C6 (84), turns back to G5 and ends
+-- on C6, 2 2 2 2 2 6 steps; a level starts with G4, C5 and E5 (67 72 76),
+-- 2 2 4 steps; the end falls by E4, C4 and G3 (64 60 55), 4 4 8 steps.
+import Game.Synth as Sy;
+import Platformer.Rules;
+import Platformer.World (Beetle, Moss);
+
+-- The notes of a tune: (pitch, steps).
+fn tuneOf(ns : List (Int, Int)) -> Sy.Sound {
+  Sy.Tune (map (\n => Sy.MkNote (fst n) (snd n)) ns)
+}
+
+fn clearTune() -> Sy.Sound { tuneOf [(72, 2), (76, 2), (79, 2), (84, 2), (79, 2), (84, 6)] }
+
+fn startTune() -> Sy.Sound { tuneOf [(67, 2), (72, 2), (76, 4)] }
+
+fn overTune() -> Sy.Sound { tuneOf [(64, 4), (60, 4), (55, 8)] }
+
+-- The sounds of the cues 0 to 7.
+fn sounds() -> List Sy.Sound {
+  [
+    Sy.Plays (Sy.MkEffect 0 (Sy.Square 2) 67 79 24 3600 64),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 60 48 24 2400 96),
+    Sy.Plays (Sy.MkEffect 2 (Sy.Square 4) 88 96 24 2400 56),
+    Sy.Plays (Sy.MkEffect 1 Sy.Noise 84 60 24 4800 112),
+    Sy.Plays (Sy.MkEffect 0 Sy.Triangle 72 36 48 19200 128),
+    clearTune,
+    startTune,
+    overTune
+  ]
+}
+
+fn bank() -> Sy.Bank { Sy.bank sounds }
+
+-- The cue of a note, if it has one: a jump 0, a bonk 1, a seed picked 2,
+-- a stomp 3, a death 4, a level cleared 5, a level started 6, the end 7.
+-- A landing and a restart are silent (the restart's level start cues 6).
+fn cueNumbers(n : Note) -> List Int {
+  match n {
+    Jumped => [0];
+    Landed => Nil;
+    Bonked => [1];
+    Picked _ _ => [2];
+    Stomped _ _ => [3];
+    Died _ _ => [4];
+    LevelClear _ => [5];
+    LevelStart _ => [6];
+    GameOver => [7];
+    Restarted => Nil;
+  }
+}
+
+tests {
+  -- The samples of cue `c` started at once, for `n` samples.
+  fn samplesOf(c : Int, n : Int) -> List Int { fst (Sy.render n (Sy.cue 0 c (Sy.synth bank))) }
+
+  fn hashOf(c : Int, n : Int) -> Int { Sy.hashSamples (samplesOf c n) }
+
+  fn lastOf(xs : List Int) -> Int {
+    match reverse xs {
+      Nil => 0 - 1;
+      x :: _ => x;
+    }
+  }
+
+  test "the cues of the notes" do {
+    let ns = [Jumped, Bonked, Picked 4 11, Stomped Moss 100, Died Fall 2, LevelClear 1];
+    assert (concatMap cueNumbers ns == [0, 1, 2, 3, 4, 5]) "the cues 0 to 5";
+    assert (concatMap cueNumbers [LevelStart 2, GameOver] == [6, 7]) "the cues 6 and 7";
+    let more = [Stomped Beetle 200, Died Thorns 1, Died (Hurt Moss) 0];
+    assert (concatMap cueNumbers more == [3, 4, 4]) "the other stomp and deaths";
+    assertEqInt (length (concatMap cueNumbers [Landed, Restarted])) 0;
+    assertEqInt (length sounds) 8
+  }
+
+  test "the samples of each sound, to its end" do {
+    -- Each sound for its length: an effect `A + D` samples, a tune 3000
+    -- a step. The lengths and the hashes are 22-games-2d.md §12.2.3's,
+    -- from a Python model of `Game.Synth` (the rules of §12.2.1, with this
+    -- bank) outside git, not from a run.
+    assertEqInt (hashOf 0 3624) 201871695;
+    assertEqInt (hashOf 1 2424) 3694117759;
+    assertEqInt (hashOf 2 2424) 3764652049;
+    assertEqInt (hashOf 3 4824) 2800774619;
+    assertEqInt (hashOf 4 19248) 3109748247;
+    assertEqInt (hashOf 5 48000) 871637973;
+    assertEqInt (hashOf 6 24000) 2282002183;
+    assertEqInt (hashOf 7 48000) 2196917099
+  }
+
+  test "a sound is silent after its end" do {
+    -- The next sample after each sound's length is 0.
+    let ends = [(0, 3624), (1, 2424), (4, 19248), (6, 24000)];
+    let after = map (\e => lastOf (samplesOf (fst e) (snd e + 1))) ends;
+    assert (after == [0, 0, 0, 0]) "silent"
+  }
+}

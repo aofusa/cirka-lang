@@ -1,0 +1,387 @@
+module PlatformerGui.Look;
+
+-- The scene of the side-scrolling platformer (22-games-2d.md §12.2.3,
+-- FEAT-0343): what a world shows, as draws on layer 0 in the order of the
+-- list. The positions are pixels: a subpixel position is shifted right by
+-- 8 (`Platformer.Units.pixel`), and the camera (`Platformer.World.camera`,
+-- the left edge of the screen in the level's pixels) is taken from the
+-- level's x. The level is drawn 16 pixels lower than its own pixels, below
+-- the status bar. The order: the sky, the tiles in view (row by row from
+-- the top, each row from the left), the seeds, the enemies, the puffs, the
+-- hero (not after the end), the status bar, its text, and the band of a
+-- cleared level or of the end. Only what is in view is drawn: the columns
+-- of the screen for the tiles, and the seeds, the enemies and the puffs
+-- that overlap the screen; the camera keeps the hero on the screen. A
+-- frame draws at most 142 pictures.
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Platformer.Rules (MkPad, step);
+import Platformer.Tiles (gridWidth, tileAt);
+import Platformer.Units (pixel, rowCount);
+import Platformer.World;
+import PlatformerGui.Art;
+
+-- ---- the tiles ----
+
+-- Whether bit `n` of the step count `s` is 1: the moss ball changes its
+-- picture every 8 steps (`n = 3`), the beetle and the running hero every
+-- 4 (`n = 2`).
+fn bitOf(s : Int, n : Int) -> Int { primAndInt (primShrInt s n) 1 }
+
+fn mirrored(b : Bool, d : Sc.Draw) -> Sc.Draw { if (b) { Sc.flipped Sc.FlipX d } else { d } }
+
+-- The picture of a tile code: earth 1, stonework 2, thorns 3, the lantern
+-- stone 4.
+fn tilePicture(t : Int) -> Int {
+  if (t == 1) {
+    earthPicture
+  } else if (t == 2) {
+    stonePicture
+  } else if (t == 3) {
+    thornsPicture
+  } else {
+    lanternPicture
+  }
+}
+
+-- The tile `t` of the column `c` and the row `r` (not empty).
+fn tileDraw(cam : Int, c : Int, r : Int, t : Int) -> Sc.Draw {
+  Sc.draw (tilePicture t) (16 * c - cam) (16 * r + 16)
+}
+
+-- The tiles of the row `r` that are not empty, from the column `c` to
+-- `last`.
+fn rowDraws(w : World, cam : Int, r : Int, c : Int, last : Int) -> List Sc.Draw {
+  if (c > last) {
+    Nil
+  } else {
+    let t = tileAt (worldGrid w) c r;
+    let rest = rowDraws w cam r (c + 1) last;
+    if (t == 0) { rest } else { tileDraw cam c r t :: rest }
+  }
+}
+
+-- The tiles in view: the columns `cam >> 4` to `min(width - 1, (cam + 319)
+-- >> 4)` of every row.
+fn tileDraws(w : World, cam : Int) -> List Sc.Draw {
+  let first = primShrInt cam 4;
+  let last = min (gridWidth (worldGrid w) - 1) (primShrInt (cam + 319) 4);
+  concatMap (\r => rowDraws w cam r first last) (range 0 (rowCount - 1))
+}
+
+-- Whether a picture `width` wide at the screen's `x` overlaps the screen.
+fn inView(x : Int, width : Int) -> Bool { x + width > 0 && x < 320 }
+
+-- ---- the seeds, the enemies and the puffs ----
+
+-- A seed (8 x 8) in the middle of its tile, if it is in view.
+fn seedDraws(cam : Int, s : (Int, Int)) -> List Sc.Draw {
+  let x = 16 * fst s + 4 - cam;
+  if (inView x 8) { [Sc.draw seedPicture x (16 * snd s + 20)] } else { Nil }
+}
+
+-- An enemy (16 x 16) around its box, if it is in view: the moss ball's
+-- picture on bit 3 of the steps, the beetle's on bit 2; mirrored when it
+-- walks right.
+fn enemyDraws(s : Int, cam : Int, e : Enemy) -> List Sc.Draw {
+  let x = pixel (enemyX e) - 1 - cam;
+  let n = match enemyKind e {
+    Moss => mossPicture + bitOf s 3;
+    Beetle => beetlePicture + bitOf s 2;
+  };
+  let d = mirrored (enemyDir e == 1) (Sc.draw n x (pixel (enemyY e) - 4 + 16));
+  if (inView x 16) { [d] } else { Nil }
+}
+
+-- A puff (16 x 16) where it was left, if it is in view.
+fn puffDraws(cam : Int, p : Puff) -> List Sc.Draw {
+  let x = puffX p - cam;
+  if (inView x 16) { [Sc.draw puffPicture x (puffY p + 16)] } else { Nil }
+}
+
+-- ---- the hero ----
+
+-- The hero's picture: dead while dying, in the air when not on the
+-- ground, running (bit 2 of the steps) when it moves, else standing.
+fn heroPictureOf(w : World) -> Int {
+  let h = worldHero w;
+  if (worldPhase w == Dying) {
+    deadPicture
+  } else if (not (heroGround h)) {
+    airPicture
+  } else if (heroVx h /= 0) {
+    runPicture + bitOf (worldSteps w) 2
+  } else {
+    heroPicture
+  }
+}
+
+-- The hero (16 x 16) around its box (12 x 14), mirrored when it faces
+-- left (not while dying); not drawn after the end.
+fn heroDraws(w : World) -> List Sc.Draw {
+  let h = worldHero w;
+  let x = pixel (heroX h) - 2 - camera w;
+  let d = Sc.draw (heroPictureOf w) x (pixel (heroY h) - 2 + 16);
+  let left = heroFacing h < 0 && worldPhase w /= Dying;
+  if (worldPhase w == Over) { Nil } else { [mirrored left d] }
+}
+
+-- ---- the text ----
+
+-- `s` with zeros before it, at least `width` characters.
+fn zeroPadded(width : Int, s : String) -> String {
+  if (strLength s >= width) {
+    s
+  } else {
+    zeroPadded width ("0" ++ s)
+  }
+}
+
+-- The status bar's text, white: `SCORE` and the score in 6 digits at
+-- (8, 4), `LEVEL N` at (128, 4) and `LIVES N` at (256, 4).
+fn statusDraws(w : World) -> List Sc.Draw {
+  let score = Font.text glyphFirst 8 4 ("SCORE " ++ zeroPadded 6 (showInt (worldScore w)));
+  let level = Font.text glyphFirst 128 4 ("LEVEL " ++ showInt (worldLevel w));
+  concat [score, level, Font.text glyphFirst 256 4 ("LIVES " ++ showInt (worldLives w))]
+}
+
+-- The band at (80, 100) and `LEVEL N CLEAR` centred at y = 108.
+fn clearedDraws(n : Int) -> List Sc.Draw {
+  let s = "LEVEL " ++ showInt n ++ " CLEAR";
+  Sc.draw bandPicture 80 100 :: Font.text glyphFirst (160 - 4 * strLength s) 108 s
+}
+
+-- The band at (80, 100), `GAME OVER` at (124, 103) and, once the timer is
+-- 120, `PRESS JUMP` at (120, 113).
+fn overDraws(timer : Int) -> List Sc.Draw {
+  let again = if (timer == 120) { Font.text glyphFirst 120 113 "PRESS JUMP" } else { Nil };
+  Sc.draw bandPicture 80 100 :: append (Font.text glyphFirst 124 103 "GAME OVER") again
+}
+
+fn phaseDraws(w : World) -> List Sc.Draw {
+  match worldPhase w {
+    Cleared => clearedDraws (worldLevel w);
+    Over => overDraws (worldTimer w);
+    Playing => Nil;
+    Dying => Nil;
+  }
+}
+
+-- ---- the scene ----
+
+fn scene(w : World) -> Sc.Scene {
+  let cam = camera w;
+  let s = worldSteps w;
+  let seeds = concatMap (seedDraws cam) (worldSeeds w);
+  let enemies = concatMap (enemyDraws s cam) (worldEnemies w);
+  let puffs = concatMap (puffDraws cam) (worldPuffs w);
+  let back = Sc.draw skyPicture 0 0 :: tileDraws w cam;
+  let bar = Sc.draw barPicture 0 0 :: statusDraws w;
+  Sc.MkScene (concat [back, seeds, enemies, puffs, heroDraws w, bar, phaseDraws w])
+}
+
+tests {
+  -- Every expected draw below is worked out by hand from the rules of
+  -- 22-games-2d.md §12.2.3 (its scene unit tests 1 to 9): the sky is
+  -- draw 0; a glyph is its character's code less 32, 8 pixels
+  -- apart; the status bar's text is 26 glyphs while the score has 6
+  -- digits, the level and the lives one. The worlds are made with `start`
+  -- and `step`.
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn flippedPic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.flipped Sc.FlipX (pic n x y) }
+
+  -- Glyphs `ns` from `x` by 8 at `y`.
+  fn glyphRow(x : Int, y : Int, ns : List Int) -> List Sc.Draw {
+    match ns {
+      Nil => Nil;
+      n :: rest => pic n x y :: glyphRow (x + 8) y rest;
+    }
+  }
+
+  fn firstN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      x :: rest => if (n <= 0) { Nil } else { x :: firstN (n - 1) rest };
+    }
+  }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  fn lastN[implicit a : Type](n : Int, xs : List a) -> List a {
+    reverse (firstN n (reverse xs))
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstN 1 (afterN n ds) }
+
+  fn drawsOf(w : World) -> List Sc.Draw { Sc.sceneDraws (scene w) }
+
+  fn pictureOf(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw n _ _ _ _ _ => n;
+    }
+  }
+
+  -- The draws of the picture `n`.
+  fn countOf(n : Int, ds : List Sc.Draw) -> Int { length (filter (\d => pictureOf d == n) ds) }
+
+  -- `n` steps with the same actions held (pressed on the first only, when
+  -- they were not held before).
+  fn stepped(n : Int, before : Int, held : Int, w : World) -> World {
+    if (n <= 0) {
+      w
+    } else {
+      let pressed = held - primAndInt held before;
+      stepped (n - 1) held held (fst (step (MkPad held pressed) w))
+    }
+  }
+
+  -- Level 0 with `calm`, the hero's box at (x, y).
+  fn calmAt(x : Int, y : Int) -> World { start (MkStart 0 3 0 (Just (x, y)) True) }
+
+  fn calmZero() -> World { start (MkStart 0 3 0 Nothing True) }
+
+  -- Level 0 with the enemies.
+  fn level0() -> World { start (MkStart 0 3 0 Nothing False) }
+
+  test "1. the start of level 1: 75 draws in the order of the rules" do {
+    -- The tiles: 2 of stonework (row 8, columns 18 and 19) and 40 of
+    -- earth (rows 12 and 13); the seeds of the columns 19, 10 and 13 (the
+    -- one of the column 21 is at 340 >= 320, out of view); the first moss
+    -- ball at (61696, 46080): (241 - 1, 180 - 4 + 16), walking left; the
+    -- hero at (8704, 45568): (34 - 2, 178 - 2 + 16).
+    let ds = drawsOf (start defaultStart);
+    assertEqInt (length ds) 75;
+    assert (firstN 3 ds == [pic 112 0 0, pic 107 288 144, pic 107 304 144]) "the sky";
+    assert (drawAt 3 ds == [pic 106 0 208]) "the first earth";
+    assertEqInt (countOf 106 ds) 40;
+    let seeds = [pic 105 308 132, pic 105 164 164, pic 105 212 164];
+    assert (firstN 3 (afterN 43 ds) == seeds) "the seeds";
+    assert (drawAt 46 ds == [pic 100 240 192]) "the moss ball, not mirrored";
+    assert (drawAt 47 ds == [pic 95 32 192]) "the hero";
+    assert (drawAt 48 ds == [pic 111 0 0]) "the bar";
+    let score = glyphRow 8 4 [51, 35, 47, 50, 37, 0, 16, 16, 16, 16, 16, 16];
+    let level = glyphRow 128 4 [44, 37, 54, 37, 44, 0, 17];
+    let lives = glyphRow 256 4 [44, 41, 54, 37, 51, 0, 19];
+    assert (afterN 49 ds == concat [score, level, lives]) "the bar's text"
+  }
+
+  test "2. the right end: the camera 192" do {
+    -- The hero at x = 128000 (500 pixels): the camera would be 346 and is
+    -- kept at 16 x 32 - 320 = 192; the first tile is the stonework of row
+    -- 7, column 12 at (192 - 192, 112 + 16).
+    let w = calmAt 128000 45568;
+    let ds = drawsOf w;
+    assertEqInt (camera w) 192;
+    assertEqInt (length ds) 76;
+    assert (drawAt 1 ds == [pic 107 0 128]) "the first tile";
+    assert (drawAt 48 ds == [pic 95 306 192]) "the hero";
+    assert (drawAt 49 ds == [pic 111 0 0]) "the bar"
+  }
+
+  test "3. running left: the second running picture, mirrored" do {
+    -- 5 steps left from x = 40960: x = 40960 - 480 = 40480 (158 pixels),
+    -- the camera 158 + 6 - 160 = 4; the seed of (4, 11) at (68 - 4, 196);
+    -- the step count 5: (5 >> 2) and 1 = 1, the picture 97.
+    let w = stepped 5 0 1 (calmAt 40960 45568);
+    let ds = drawsOf w;
+    assertEqInt (heroX (worldHero w)) 40480;
+    assertEqInt (camera w) 4;
+    assertEqInt (length ds) 80;
+    assert (drawAt 51 ds == [pic 105 64 196]) "the seed";
+    assert (drawAt 52 ds == [flippedPic 97 152 192]) "the hero";
+    assert (drawAt 53 ds == [pic 111 0 0]) "the bar"
+  }
+
+  test "4. the top of a jump: in the air" do {
+    -- Jump held for 21 steps: y = 30784 (120 pixels), drawn at
+    -- (34 - 2, 120 - 2 + 16).
+    let w = stepped 21 0 4 calmZero;
+    let ds = drawsOf w;
+    assertEqInt (heroY (worldHero w)) 30784;
+    assertEqInt (length ds) 80;
+    assert (drawAt 52 ds == [pic 98 32 134]) "in the air"
+  }
+
+  test "5. dead on the thorns: not mirrored" do {
+    -- Right held once after 2 steps: the hero (facing right) dies on the
+    -- thorns of the column 23 at x = 91168 (356 pixels), the camera 192.
+    let w = stepped 1 0 2 (stepped 2 0 0 (calmAt 91136 45568));
+    let ds = drawsOf w;
+    assert (worldPhase w == Dying) "dying";
+    assertEqInt (length ds) 76;
+    assert (drawAt 48 ds == [pic 99 162 192]) "dead"
+  }
+
+  test "6. level 0 cleared: the band and LEVEL 0 CLEAR after the bar" do {
+    -- Jump held for 4 steps at the right end: the box meets the lantern
+    -- stone on step 3, and after step 3 the hero is in the air at
+    -- (500 - 2 - 192, 172); `LEVEL 0 CLEAR` (13 characters) at
+    -- (160 - 52, 108).
+    let w = stepped 4 0 4 (calmAt 128000 45568);
+    let ds = drawsOf w;
+    assert (worldPhase w == Cleared) "cleared";
+    assertEqInt (length ds) 90;
+    assert (drawAt 48 ds == [pic 98 306 172]) "in the air";
+    assert (drawAt 49 ds == [pic 111 0 0]) "the bar";
+    let cleared = glyphRow 108 108 [44, 37, 54, 37, 44, 0, 16, 0, 35, 44, 37, 33, 50];
+    assert (lastN 14 ds == pic 110 80 100 :: cleared) "the band and the text"
+  }
+
+  test "7. the end: no hero, GAME OVER, then PRESS JUMP" do {
+    -- `lives 1`, falling at x = 81920: over after step 78, the timer 120
+    -- after step 198; the camera 320 + 6 - 160 = 166.
+    let w = start (MkStart 0 1 0 (Just (81920, 45568)) True);
+    let w198 = stepped 198 0 0 w;
+    assertEqInt (worldTimer w198) 119;
+    let early = drawsOf w198;
+    assertEqInt (length early) 86;
+    let over = glyphRow 124 103 [39, 33, 45, 37, 0, 47, 54, 37, 50];
+    assert (lastN 10 early == pic 110 80 100 :: over) "no PRESS JUMP yet";
+    let w199 = stepped 1 0 0 w198;
+    let ds = drawsOf w199;
+    assertEqInt (worldTimer w199) 120;
+    assertEqInt (camera w199) 166;
+    assertEqInt (length ds) 96;
+    assert (drawAt 49 ds == [pic 111 0 0]) "the bar after the tiles: no hero";
+    assert (drawAt 76 ds == [pic 110 80 100]) "the band";
+    let again = glyphRow 120 113 [48, 50, 37, 51, 51, 0, 42, 53, 45, 48];
+    assert (lastN 19 ds == append over again) "GAME OVER and PRESS JUMP"
+  }
+
+  test "8. the puff of a stomp and a beetle walking right" do {
+    -- Falling from y = 30720 at x = 108672, the hero stomps the moss ball
+    -- on step 18; after 19 steps the beetle (walking right, (19 >> 2) and
+    -- 1 = 0) is mirrored at (48, 160), the puff at (230, 192) and the hero
+    -- in the air at (230, 181), in this order.
+    let ds = drawsOf (stepped 19 0 0 (start (MkStart 0 3 0 (Just (108672, 30720)) False)));
+    assertEqInt (length ds) 78;
+    let middle = [flippedPic 102 48 160, pic 104 230 192, pic 98 230 181, pic 111 0 0];
+    assert (firstN 4 (afterN 48 ds) == middle) "the beetle, the puff, the hero, the bar"
+  }
+
+  test "9. an enemy out of view is not drawn" do {
+    -- After 20 steps the beetle (walking right, (20 >> 2) and 1 = 1) is
+    -- at (242 - 1, 148 - 4 + 16); the moss ball (x 108288, drawn at
+    -- 423 - 1 = 422 on the screen) is out of view.
+    let ds = drawsOf (stepped 20 0 0 level0);
+    assertEqInt (length ds) 81;
+    assert (drawAt 52 ds == [flippedPic 103 241 160]) "the beetle";
+    assert (drawAt 53 ds == [pic 95 32 192]) "the hero after it";
+    assertEqInt (countOf 100 ds + countOf 101 ds) 0
+  }
+
+  test "the score has six digits" do {
+    assertEq (zeroPadded 6 "140") "000140";
+    assertEq (zeroPadded 6 "999999") "999999";
+    assertEqInt (bitOf 5 2) 1;
+    assertEqInt (bitOf 19 2) 0;
+    assertEqInt (bitOf 8 3) 1
+  }
+}
