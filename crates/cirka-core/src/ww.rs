@@ -925,7 +925,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false, None, None, &mut 0)
+    params_at_calls(p, false, None, None, None, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -940,7 +940,7 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// variables they added to their set of evaluated variables (BUG-0129:
 /// Core to MIR counts its work in tests).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true, None, None, work)
+    params_at_calls(p, true, None, None, None, work)
 }
 
 /// [`whnf_params`] and [`whnf_results`] as one greatest fixed point
@@ -954,10 +954,28 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 /// steps of a run, from `main`). Separately, neither sees the other's
 /// facts, and each loses what only the other could prove. For float-in;
 /// Core → MIR keeps the two separately.
+///
+/// Only the calls and returns in the bindings that the roots reach count
+/// (`main`, the callback handlers and, when something they reach raises
+/// a value, the uncaught-exception hook: `opt::live_globals`, as
+/// `opt::dce_globals` and the simplifier judge them; BUG-0339's
+/// `borrow_loop`, whose dead entries passed a closure's parameter to the
+/// loop). The same induction holds: a run starts at a root, and a binding
+/// that the roots reach names only bindings they reach, so every call
+/// that runs is in a live binding, and the facts of a live function hold
+/// at all of them. The facts of a dead binding stay where they start
+/// (evaluated), as those of a function nothing calls: they are vacuous,
+/// mean nothing, and must not be used (float-in leaves those bindings as
+/// they are). This rests on no later pass making a new reference to a
+/// dead binding: new references come only from inlining or copying
+/// bindings that live code names, and the lookups by name (worker/wrapper
+/// skipping `f` when `f$w` exists, the wrapper test of the simplifier)
+/// only skip work. Without `main` every binding counts, as before.
 pub fn whnf_params_and_results(
     p: &Program,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
-    whnf_params_and_results_counted(p, &mut JointCost::default())
+    let live = crate::opt::live_globals(p);
+    whnf_params_and_results_counted(p, live.as_ref(), &mut JointCost::default())
 }
 
 /// The cost of [`whnf_params_and_results`] (BUG-0339): what the IR gate
@@ -973,13 +991,20 @@ pub struct JointCost {
     pub work: u64,
     /// The work of the first round's parameter analysis alone. It starts
     /// from everything evaluated, like [`whnf_params`], so it stands for
-    /// what float-in spent before the joint analysis.
+    /// what float-in spent before the joint analysis; it walks only the
+    /// live bindings (those [`whnf_params_and_results_counted`] is given),
+    /// where [`whnf_params`] walks them all.
     pub first: u64,
 }
 
 /// [`whnf_params_and_results`], adding its rounds and work to `cost`
 /// (`rounds` adds too; a caller wanting the most of several calls keeps
-/// them apart).
+/// them apart). `live`: the bindings the roots reach
+/// (`opt::live_globals`), the only ones whose calls and returns
+/// count; `None` (no `main`) counts every binding. The facts it gives for
+/// the other bindings are vacuous ([`whnf_params_and_results`]): the
+/// caller must not use them, and should take `live` from the same
+/// program it then rewrites (float-in computes it once for both).
 ///
 /// Each round starts both analyses from the last round's facts instead of
 /// everything evaluated (the warm start). The two only ever turn facts
@@ -995,6 +1020,7 @@ pub struct JointCost {
 /// every round from everything evaluated, with less work.
 pub fn whnf_params_and_results_counted(
     p: &Program,
+    live: Option<&HashSet<String>>,
     cost: &mut JointCost,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
     let mut res = utup_results(p);
@@ -1002,11 +1028,11 @@ pub fn whnf_params_and_results_counted(
     loop {
         cost.rounds += 1;
         let mut work = 0;
-        let now = params_at_calls(p, true, params.as_ref(), Some(&res), &mut work);
+        let now = params_at_calls(p, true, params.as_ref(), Some(&res), live, &mut work);
         if params.is_none() {
             cost.first += work;
         }
-        let next = results_from(p, &now, res.clone(), &mut work);
+        let next = results_from(p, &now, res.clone(), live, &mut work);
         cost.work += work;
         // Never a fact back: the warm start only lowers facts.
         debug_assert!(below(&now, params.as_ref()), "parameter facts grew");
@@ -1033,15 +1059,17 @@ fn below(new: &HashMap<String, Vec<bool>>, old: Option<&HashMap<String, Vec<bool
 /// [`whnf_params_and_results`] as it was before the warm start: every
 /// round starts both analyses from everything evaluated, and the results
 /// are intersected with the last round's. For the test that the warm start
-/// gives the same facts.
+/// gives the same facts; `live` as for [`whnf_params_and_results_counted`]
+/// (the test gives both the same set).
 #[cfg(test)]
 pub(crate) fn whnf_params_and_results_cold(
     p: &Program,
+    live: Option<&HashSet<String>>,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
     let mut res = utup_results(p);
     loop {
-        let params = params_at_calls(p, true, None, Some(&res), &mut 0);
-        let mut next = whnf_results_with(p, &params);
+        let params = params_at_calls(p, true, None, Some(&res), live, &mut 0);
+        let mut next = results_from(p, &params, utup_results(p), live, &mut 0);
         for (f, r) in next.iter_mut() {
             if let Some(old) = res.get(f) {
                 r.iter_mut().zip(old).for_each(|(x, y)| *x &= *y);
@@ -1059,12 +1087,15 @@ pub(crate) fn whnf_params_and_results_cold(
 /// parameter evaluated. `results`: the evaluated results of the functions
 /// returning unboxed tuples, whose fields a `case` taking a call apart
 /// binds evaluated ([`whnf_params_and_results`]); `None` counts no such
-/// field.
+/// field. `live`: only the calls in these bindings count (the bindings the
+/// roots reach, [`whnf_params_and_results`]); the others keep their
+/// entries, unwalked; `None` walks every binding.
 fn params_at_calls(
     p: &Program,
     values: bool,
     start: Option<&HashMap<String, Vec<bool>>>,
     results: Option<&HashMap<String, Vec<bool>>>,
+    live: Option<&HashSet<String>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
@@ -1102,6 +1133,9 @@ fn params_at_calls(
     loop {
         let mut changed = false;
         for b in &p.binds {
+            if live.is_some_and(|l| !l.contains(&b.name)) {
+                continue;
+            }
             let (_, xs, body) = split_fun(&b.expr);
             let mut env = HashSet::new();
             if let Some(e) = ev.get(&b.name) {
@@ -1174,23 +1208,29 @@ pub fn whnf_results_counted(
     params: &HashMap<String, Vec<bool>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
-    results_from(p, params, utup_results(p), work)
+    results_from(p, params, utup_results(p), None, work)
 }
 
 /// The greatest fixed point of [`whnf_results_counted`] at most `res`,
 /// starting from it: [`utup_results`], or the last round's results of
 /// [`whnf_params_and_results_counted`] (which are at or above the fixed
-/// point of its new parameters).
+/// point of its new parameters). `live`: only the returns of these
+/// bindings count, as in [`params_at_calls`]; the others keep their
+/// results; `None` walks every binding.
 fn results_from(
     p: &Program,
     params: &HashMap<String, Vec<bool>>,
     mut res: HashMap<String, Vec<bool>>,
+    live: Option<&HashSet<String>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     loop {
         let mut changed = false;
         for b in &p.binds {
+            if live.is_some_and(|l| !l.contains(&b.name)) {
+                continue;
+            }
             let Some(cur) = res.get(&b.name).cloned() else {
                 continue;
             };

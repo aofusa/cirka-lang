@@ -3077,7 +3077,8 @@ type JointFacts = (
 
 /// Parses `src` and runs the joint analysis warm, as float-in does
 /// (`ww::whnf_params_and_results_counted`), and cold, every round from
-/// everything evaluated (`ww::whnf_params_and_results_cold`): the facts,
+/// everything evaluated (`ww::whnf_params_and_results_cold`), both with
+/// the same bindings that `main` reaches (`opt::live_globals`): the facts,
 /// which must be the same (BUG-0339), with the cost of the warm one. On a
 /// large stack: the `case`s of [`cpr_chain`] nest as deep as it is long.
 fn joint_warm_and_cold(src: String) -> (JointFacts, crate::ww::JointCost) {
@@ -3087,8 +3088,9 @@ fn joint_warm_and_cold(src: String) -> (JointFacts, crate::ww::JointCost) {
             let p = parse_program(FileId(0), &src).unwrap();
             assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
             let mut cost = crate::ww::JointCost::default();
-            let warm = crate::ww::whnf_params_and_results_counted(&p, &mut cost);
-            let cold = crate::ww::whnf_params_and_results_cold(&p);
+            let live = crate::opt::live_globals(&p);
+            let warm = crate::ww::whnf_params_and_results_counted(&p, live.as_ref(), &mut cost);
+            let cold = crate::ww::whnf_params_and_results_cold(&p, live.as_ref());
             assert_eq!(warm, cold, "the warm start changed the facts");
             (warm, cost)
         })

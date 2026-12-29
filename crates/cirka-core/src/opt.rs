@@ -1582,7 +1582,14 @@ pub fn dce_globals(p: &mut Program) -> usize {
 /// live as well: the runtime calls it, and no binding names it. A program
 /// whose failures are all messages of the runtime (`panic`, `error` through
 /// `cirka_panic_bytes`, runtime errors) keeps no hook.
-fn live_globals(p: &Program) -> Option<HashSet<String>> {
+///
+/// One judgment for every pass that leaves the dead bindings alone:
+/// [`dce_globals`] removes them, the simplifier skips them, and float-in's
+/// joint analysis of evaluated parameters and results
+/// (`ww::whnf_params_and_results`) counts only the calls and returns of
+/// the live ones, and float-in rewrites only those (BUG-0339). A binding
+/// in this set names only bindings in it.
+pub(crate) fn live_globals(p: &Program) -> Option<HashSet<String>> {
     p.bind("main")?;
     let index: HashMap<&str, &TopBind> = p.binds.iter().map(|b| (b.name.as_str(), b)).collect();
     let mut live: HashSet<String> = HashSet::new();

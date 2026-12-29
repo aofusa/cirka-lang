@@ -964,12 +964,23 @@ pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
 /// [`float_in`], adding the rounds and work of its analysis of evaluated
 /// parameters and results to `cost`
 /// ([`crate::ww::whnf_params_and_results_counted`], BUG-0339).
+///
+/// Only the bindings that `main` and the callback handlers reach
+/// (`opt::live_globals`, one set per call) are analysed and rewritten:
+/// the calls in the others never run, so they do not count, and the facts
+/// the analysis gives for the others are vacuous. Rewritten with them, a
+/// dead body would stay in the program with its meaning changed (a later
+/// pass using it would be BUG-0340's hole again); it stays as it is, as
+/// the simplifier leaves it, until `opt::dce_globals` removes it.
 pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::JointCost) -> usize {
     let mut n = 0;
     let values = Values::new(p);
+    // The bindings that can run; the same set for the analysis and the
+    // rewrite below.
+    let live = crate::opt::live_globals(p);
     // With the results: a loop passes on what a worker returned it
     // (BUG-0339's a56).
-    let (whnf, results) = crate::ww::whnf_params_and_results_counted(p, cost);
+    let (whnf, results) = crate::ww::whnf_params_and_results_counted(p, live.as_ref(), cost);
     let arity: HashMap<String, usize> = p
         .binds
         .iter()
@@ -982,6 +993,10 @@ pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::J
         results: &results,
     };
     for b in &mut p.binds {
+        // Dead: its facts mean nothing, and it keeps its body.
+        if live.as_ref().is_some_and(|l| !l.contains(&b.name)) {
+            continue;
+        }
         // The variables known to be evaluated (binders are unique, so the
         // set needs no scopes): the parameters every call passes
         // evaluated (FEAT-0066), and what the walk binds evaluated.
