@@ -1,0 +1,112 @@
+-- requires: vulkan
+-- `setSprites` writes the vertices of a sprite batch straight to its
+-- memory, which the host sees (BUG-0337, 15-gpu-and-remote.md §2): no copy,
+-- no submission, no wait and no staging buffer.
+--
+-- (1) While a submitted draw of the batch is in flight, `setSprites` on it
+-- stops with `Invalid` (the host would write what the GPU reads) and the
+-- batch keeps its sprites. After the wait it succeeds, and a second draw
+-- shows the new sprites: on a target of 8 x 8 cleared to black, the first
+-- draw has a red sprite on the left half (0, 0, 4 x 8), the second the same
+-- one and a green one on the right half (4, 0, 4 x 8). So the pixel (1, 4)
+-- stays red and the pixel (6, 4) turns from black to green.
+--
+-- (2) A batch of 100 sprites, then 3 `setSprites` of 100 sprites: the
+-- number of staging buffers of the library does not change. Before the fix
+-- it grew by 1. The staging buffer grows when a request is larger than it
+-- (to twice its size, or to the request when that is more). Every use
+-- before the batch of 100 is small (the white texture, 4 bytes; the
+-- indices of the batch of 2, 48 bytes; before the fix, the vertices of 1
+-- and 2 sprites, 80 and 160 bytes; the read-backs of 8 x 8 pixels, 256
+-- bytes), so after them it holds less than 2400 bytes. The batch of 100 passes its indices
+-- (100 x 6 x 4 = 2400 bytes) through it, which makes it 2400 bytes. Then
+-- the first `setSprites` passed its vertices (100 x 4 x 20 = 8000 bytes)
+-- through it too, which made a new one of 8000 bytes; the other two fit.
+-- The validation layer is on.
+import Data.Borrow (Region);
+import Game.Shaders as Shaders;
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+fn describe[implicit a : Type](label : String, r : Result Vk.VkError a) -> String {
+  match r {
+    Ok _ => label ++ ": ok";
+    Err e => label ++ ": " ++ show e;
+  }
+}
+
+fn black() -> I.Rgba { I.rgba 0 0 0 255 }
+
+fn red() -> I.Rgba { I.rgba 255 0 0 255 }
+
+fn green() -> I.Rgba { I.rgba 0 255 0 255 }
+
+fn whiteColor() -> I.Rgba { I.rgba 255 255 255 255 }
+
+fn showPixel(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => showInt r ++ " " ++ showInt g ++ " " ++ showInt b ++ " " ++ showInt a;
+  }
+}
+
+fn left() -> Vk.Sprite { Vk.sprite 0.0 0.0 4.0 8.0 red }
+
+fn right() -> Vk.Sprite { Vk.sprite 4.0 0.0 4.0 8.0 green }
+
+-- `n` small white sprites.
+fn manySprites(n : Int) -> List Vk.Sprite {
+  if (n <= 0) { Nil } else { Vk.sprite 0.0 0.0 1.0 1.0 whiteColor :: manySprites (n - 1) }
+}
+
+fn draw[implicit s : _](
+  p : Vk.GraphicsPipeline s Vk.SpriteVertex,
+  white : Vk.Texture s,
+  smp : Vk.Sampler s,
+  t : Vk.RenderTarget s,
+  batch : Vk.SpriteBatch s
+) -> Vk.Step s {
+  Vk.pass t (Vk.ClearTo black) (Vk.drawSprites p white smp batch :: Nil)
+}
+
+fn compute(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) do {
+  p <- Vk.spritePipeline g Shaders.spriteVertex Shaders.spriteFragment;
+  white <- Vk.whiteTexture g;
+  smp <- Vk.sampler g Vk.Nearest;
+  t <- Vk.renderTarget g 8 8;
+  batch <- Vk.spriteBatch g 2;
+  Vk.setSprites g batch (left :: Nil);
+  drawing <- Vk.submit g (draw p white smp t batch :: Nil);
+  e1 <- Vk.attempt (Vk.setSprites g batch (left :: right :: Nil));
+  n1 <- Vk.spriteCount batch;
+  Vk.wait g drawing;
+  first <- Vk.readPixels g t;
+  Vk.setSprites g batch (left :: right :: Nil);
+  n2 <- Vk.spriteCount batch;
+  Vk.execute g (draw p white smp t batch :: Nil);
+  second <- Vk.readPixels g t;
+  big <- Vk.spriteBatch g 100;
+  before <- Vk.stagingCount g;
+  Vk.setSprites g big (manySprites 100);
+  Vk.setSprites g big (manySprites 100);
+  Vk.setSprites g big (manySprites 100);
+  after <- Vk.stagingCount g;
+  pure
+    (describe "setSprites while a draw is in flight" e1
+      :: ("sprites after the refused call: " ++ showInt n1)
+      :: ("first draw, left (1, 4): " ++ showPixel (I.pixel first 1 4))
+      :: ("first draw, right (6, 4): " ++ showPixel (I.pixel first 6 4))
+      :: ("sprites after the wait: " ++ showInt n2)
+      :: ("second draw, left (1, 4): " ++ showPixel (I.pixel second 1 4))
+      :: ("second draw, right (6, 4): " ++ showPixel (I.pixel second 6 4))
+      :: ("staging buffers added by 3 setSprites of 100 sprites: " ++ showInt (after - before))
+      :: Nil)
+}
+
+fn main() -> IO () do {
+  r <- Vk.withGpu (Vk.options "vulkan_sprite_writes") compute;
+  match r {
+    Ok lines => mapM_ putStrLn lines;
+    Err e => print e;
+  }
+}
