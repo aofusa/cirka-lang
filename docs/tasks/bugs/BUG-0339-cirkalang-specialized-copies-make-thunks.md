@@ -85,21 +85,24 @@ a50 (実行 52554034293、BUG-0338 の修正と stderr の末尾を出す試験�
 - 変えた: `opt.rs` の `let_strict` の 2 つの浮上 (2336・2372 行付近)。CAF を正格なフィールドに持つ内側の構築子は遅延に浮かせず、次の規則で `let!` に束縛する。
 - 変えた: `ww::is_value` / `safe` (`whnf_params`・`whnf_results`) と `value_through_casts`、`cpr.rs` の `shape_of` と `Rets`。静的な定数と関数を値とし、CAF を値としない。
 - 変えた: `lower.rs` の `builds_value` / `builds_now` / `safe_now` (1 つの `builds_value` にした)。
+- 変えた: `opt.rs` の `known_globals` (`known_global` を使う `let_strict` の「評価済みなので代入」と `known_scrut` の大域変数の `case`)。アトムの構築子のうち、構築が何も評価しない (`Values::value` が成り立つ) ものだけを既知とする。辞書のフィールドはすべて遅延 (aCHC の `classes.rs` の `strict: vec![false; n]`、CirkaLang の trait の辞書も `strict` が偽) なので、辞書は既知のままで、メソッドの静的な選択は失われない。`w = W bad` は既知でなくなる。`static_globals` で絞らないのは、辞書のフィールドが関数 (MIR ではクロージャ) で、辞書が静的なオブジェクトにならないため。
 - 変えない: `opt.rs` の `beta` (2125 行付近) と `unroll.rs` の `bindable` (351 行付近)。線形の仮引数を遅延の `let` に束縛できるかで、Core Lint の Strict-Linear と同じ形の判定でなければならない。遅延の束縛は何も評価しない (MIR は作るかサンクにする)。
 - 変えない: `opt.rs` の既知の構築子の `case` (3284 行付近)。線形のフィールドの束縛の可否で、評価の判定ではない。
 - 変えない: `ww.rs` の `Spec::ok` の遅延の `let` (891 行付近)。遅延の束縛は MIR が作るかサンクにするかで、どちらも評価しない。変数が評価済みかは `ok` が別に決める。
 - 変えない: `lint.rs` (876・911 行付近)。Lint は形の規則 (遅延の束縛が線形の値を捕まえない、unboxed の再帰の束縛がない) を検査する。
-- 変数の扱いは、判定を使う Core のパスでは前と同じ (評価済みとみなす)。`ww` と Core → MIR は評価済みと分かる変数だけを値とする。
+- 変えた: float-in の変数。前はすべての変数を評価済みとみなした (`any_var`) ため、aCHC で仮引数がサンク (`f (error "bad")`) のとき `let !w = W x` を遅延にして捨てた (BUG-0339 より古い誤り。BUG-0340 として起票される)。評価済みと分かる変数 (`whnf_params` の仮引数、`let!`・`case` の束縛子、構築で計算したフィールドと newtype のフィールド、unboxed の束縛子、遅延に束縛した値) だけを数える。CirkaLang の代償: 評価済みと分からない変数を計算するフィールドに持つ構築子の `let!` は、使う経路へ沈まずに `let!` のまま残る。
+- 変数の扱いは、ほかの Core のパス (正格化・先行評価・単純化器の浮上・辞書の `let` の大域化) では前と同じ (評価済みとみなす)。正格化と先行評価では評価を減らす向きにしか効かない。単純化器の浮上は内側の構築子を遅延に束縛するが、外側の `let!` がそれを評価し、その `let!` は `total` でも float-in でも捨てられない。`ww` と Core → MIR は評価済みと分かる変数だけを値とする。
 
 ## 修正
 
 - [x] 回帰テストを追加 (6d5ea8e4: `static_constructor_globals_are_values`・`float_in_keeps_strict_constructors_of_unevaluated_globals`・run v010 の `strict_fold_copies_stack`・`strict_copy_argument_error`。`tests/ir_hashes.rs` の `IRTHUNKS`)
 - [x] 回帰テストを追加 (d9ed6586: run v010 の `strict_fold_caf_head_stack` (頭が実行時に計算する CAF の積み上げ値)・`strict_let_nested_constructor_error`、core の `let_strict_keeps_constructors_of_unevaluated_globals_strict`、mir の `nested_static_constants_are_static_objects`、achc diff の `strict_bang_constructor_error`。`static_constructor_globals_are_values` は `main` で `go` の結果を `let!` に束縛するように直した: `total` の引数の呼び出しは遅延の位置で、それ自体がサンクになるため)
-- [x] 修正 (23c8e29b): 1 つの判定 `cirka_core::value::Values::value` と、MIR の静的なオブジェクトと同じ規則の `value::static_globals` (最小不動点)。上の箇所がそれを使う。Core → MIR は静的な大域変数を `force` せずに使い、入れ子の静的な定数も静的なオブジェクトになる。debug ビルドでは Core → MIR の後に、Core が静的と数えた大域変数がすべて `Module::static_globals` にあることを確かめる (ない場合は ICE)
+- [x] 修正 (23c8e29b): 1 つの判定 `cirka_core::value::Values::value` と、MIR の静的なオブジェクトと同じ規則の `value::static_globals` (最小不動点)。上の箇所がそれを使う。Core → MIR は静的な大域変数を `force` せずに使い、入れ子の静的な定数も静的なオブジェクトになる。`force` せずに使った大域変数を `Module::unforced` に記録し、MIR の検証器が Perceus の後にすべてのビルドで、そのすべてが `Module::static_globals` にあることを確かめる (M0104、b20a5e59。最初の debug だけの確かめ `check_statics` を置き換えた)。`known_globals` も同じ判定にした (78698f06。試験 e2a2851f と `known_globals_are_values`)。float-in は評価済みと分かる変数だけを数える (b52c1ca2。試験 acdc188f の achc diff `strict_bang_constructor_parameter`)
 
 ## メモ
 
 - MIR の検証器での確かめ (MIR のサンクごとの出所と、モジュールの正格の印) は FEAT-1050 で行う。
+- コンパイル時間は `ci-bench` で確かめる: `Values::new` (静的な定数の最小不動点を含む) が単純化の 1 回ごとと、各パス (float-in・正格化・先行評価・辞書の大域化・`Spec::new`・Core → MIR) で走り、float-in は `whnf_params` を 1 回走らせるようになった。
 - 変わると見込む IR: (1) 定数のリストのリテラルを持つプログラムすべて。正格なフィールドに静的な定数を持つ `$staticN` の初期化が `force` を
   しなくなり、静的なオブジェクトになる (確保と `force` が減る。CirkaLang の `List` はフィールドが正格)。`$staticN` を頭に持つ cons は遅延の
   位置でその場で作り、サンクにならない (`main$init$lam2` の 35 個、`storedBack$w` の 4 個、`foldl$f2` の要素ごとのサンク)。(2) 関数でない
