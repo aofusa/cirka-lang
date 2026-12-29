@@ -2007,7 +2007,10 @@ const BULLET_HELL_ARGUMENT_TESTS: usize = 29;
 
 /// The reading of bench/bullet-hell's arguments (BUG-0337): `cirka test` on the package runs
 /// the `test` blocks of its `Main.cirka`, each in its own process with the leak check, and all
-/// [`BULLET_HELL_ARGUMENT_TESTS`] of them pass.
+/// [`BULLET_HELL_ARGUMENT_TESTS`] of them pass. The package's run also holds the `test` blocks
+/// of the modules it imports (the bullet-hell's core and GUI library: 44 when this was
+/// written), so the count is of the lines `test Main "..." ... ok`, and the summary must say
+/// that nothing failed.
 #[test]
 fn bench_bullet_hell_argument_tests() {
     cirka_testkit::init();
@@ -2024,11 +2027,17 @@ fn bench_bullet_hell_argument_tests() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let want = format!("test result: ok. {BULLET_HELL_ARGUMENT_TESTS} passed; 0 failed;");
+    let main_ok = stdout
+        .lines()
+        .filter(|l| l.starts_with("test Main \"") && l.ends_with(" ... ok"))
+        .count();
+    let summary_ok = stdout
+        .lines()
+        .any(|l| l.starts_with("test result: ok. ") && l.contains(" passed; 0 failed"));
     assert!(
-        out.status.success() && stdout.lines().any(|l| l.starts_with(&want)),
-        "cirka test bench/bullet-hell: expected {BULLET_HELL_ARGUMENT_TESTS} passed and 0 \
-         failed\n{stdout}{stderr}"
+        out.status.success() && summary_ok && main_ok == BULLET_HELL_ARGUMENT_TESTS,
+        "cirka test bench/bullet-hell: expected {BULLET_HELL_ARGUMENT_TESTS} lines `test Main \
+         \"...\" ... ok` (found {main_ok}) and a summary with 0 failed\n{stdout}{stderr}"
     );
 }
 
