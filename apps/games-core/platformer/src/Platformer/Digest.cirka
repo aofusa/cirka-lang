@@ -183,12 +183,9 @@ tests {
 
   test "the enemies' lines" do {
     let w = start (MkStart 0 3 0 Nothing False);
-    let ls = [
-      "enemies at 0: 2",
-      "enemy 0: beetle 257,148 (65792,37888), dir -1, ground yes",
-      "enemy 1: moss 433,180 (110848,46080), dir -1, ground yes"
-    ];
-    assert (enemyLines w == ls) "level 0";
+    let beetle = "enemy 0: beetle 257,148 (65792,37888), dir -1, ground yes";
+    let moss = "enemy 1: moss 433,180 (110848,46080), dir -1, ground yes";
+    assert (enemyLines w == ["enemies at 0: 2", beetle, moss]) "level 0";
     assert (enemyLines (start (MkStart 0 3 0 Nothing True)) == ["enemies at 0: 0"]) "calm"
   }
 }

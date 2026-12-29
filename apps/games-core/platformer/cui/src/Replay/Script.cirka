@@ -91,20 +91,20 @@ private fn isSetup(w : String) -> Bool {
   w == "every" || foldl (\b, x => b || x == w) False setupWords
 }
 
-private fn readWord(r : Reading, n : Int, w : String, rest : List String) -> Result String Reading {
+private fn readWord(r : Reading, n : Int, w : String, ws : List String) -> Result String Reading {
   match r {
     MkReading st every atLine started os steps => if (isSetup w && started) {
       Err (w ++ " must come before the first command")
     } else if (w == "every") {
-      match onlyNumber rest 0 mostSteps {
+      match onlyNumber ws 0 mostSteps {
         Just e => Ok (MkReading st e atLine started os steps);
         Nothing => Err (numberUsage "every" 0 mostSteps);
       }
     } else if (isSetup w) {
       let line = if (w == "at") { n } else { atLine };
-      fmap (\st2 => MkReading st2 every line started os steps) (readSetup w rest st)
+      fmap (\st2 => MkReading st2 every line started os steps) (readSetup w ws st)
     } else {
-      match command w rest {
+      match command w ws {
         Err m => Err m;
         Ok o => added (MkReading st every atLine True (o :: os) (atMost (steps + stepsOf o)));
       }

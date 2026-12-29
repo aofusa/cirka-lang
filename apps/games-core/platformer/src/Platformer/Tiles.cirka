@@ -11,15 +11,15 @@ module Platformer.Tiles;
 -- (at most 1536) is shorter than a tile (4096) and than the short side of
 -- any box (3072), so it can newly overlap only that column (row), and it
 -- never passes through a solid tile. No sweeping.
-import Data.Array as A;
+import Data.Array (Array, fromList, (!));
 import Platformer.Levels;
 import Platformer.Units;
 
 -- A level's grid: its tile codes and its width in tiles.
-data Grid { MkGrid (A.Array Int) Int; }
+data Grid { MkGrid (Array Int) Int; }
 
 -- The grid of the level `n`.
-fn gridOf(n : Int) -> Grid { MkGrid (A.fromList (levelCodes n)) (levelWidth n) }
+fn gridOf(n : Int) -> Grid { MkGrid (fromList (levelCodes n)) (levelWidth n) }
 
 fn gridWidth(x0 : Grid) -> Int {
   match x0 {
@@ -37,7 +37,7 @@ fn tileAt(g : Grid, c : Int, r : Int) -> Int {
     } else if (r < 0 || r >= rowCount) {
       0
     } else {
-      cells A.! (r * w + c)
+      cells ! (r * w + c)
     };
   }
 }

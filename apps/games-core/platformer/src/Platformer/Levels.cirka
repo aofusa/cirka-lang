@@ -84,7 +84,15 @@ fn tileCode(b : Int) -> Int {
 }
 
 private fn designRows(d : Int) -> List String {
-  if (d == 1) { design1 } else if (d == 2) { design2 } else if (d == 3) { design3 } else { design0 }
+  if (d == 1) {
+    design1
+  } else if (d == 2) {
+    design2
+  } else if (d == 3) {
+    design3
+  } else {
+    design0
+  }
 }
 
 -- The width of the first row.
@@ -118,20 +126,19 @@ private fn cellsIn(v : S.Str, r : Int, c : Int) -> List Cell {
 fn levelProblems(rows : List String) -> List String {
   let cells = cellsOf rows;
   let w = rowsWidth rows;
-  let shape = [
-    problem (length rows /= 14) "not 14 rows",
-    problem (anyRow (\r => strLength r /= w) rows) "rows of different widths",
-    problem (w < 20 || w > 200) "a width outside 20 to 200",
-    problem (anyCell (\c => not (inLegend (cellByte c))) cells) "a character outside the legend"
-  ];
-  let things = [
-    problem (countOf byteStart cells /= 1) "not one start",
-    problem (countOf byteGoal cells < 1) "no goal",
-    problem (anyCell (\c => standing (cellByte c) && not (onGround rows c)) cells) "nothing under",
-    problem (countOf byteMoss cells + countOf byteBeetle cells > 16) "more than 16 enemies",
-    problem (countOf byteSeed cells > 64) "more than 64 seeds"
-  ];
-  concat (append shape things)
+  let rowsBad = problem (length rows /= 14) "not 14 rows";
+  let widthsBad = problem (anyRow (\r => strLength r /= w) rows) "rows of different widths";
+  let widthBad = problem (w < 20 || w > 200) "a width outside 20 to 200";
+  let outside = anyCell (\c => not (inLegend (cellByte c))) cells;
+  let legendBad = problem outside "a character outside the legend";
+  let startBad = problem (countOf byteStart cells /= 1) "not one start";
+  let goalBad = problem (countOf byteGoal cells < 1) "no goal";
+  let underBad = problem (anyCell (\c => floating rows c) cells) "nothing under";
+  let enemies = countOf byteMoss cells + countOf byteBeetle cells;
+  let enemiesBad = problem (enemies > 16) "more than 16 enemies";
+  let seedsBad = problem (countOf byteSeed cells > 64) "more than 64 seeds";
+  let shape = concat [rowsBad, widthsBad, widthBad, legendBad];
+  append shape (concat [startBad, goalBad, underBad, enemiesBad, seedsBad])
 }
 
 -- `[why]` when `bad`, else nothing.
@@ -151,6 +158,11 @@ private fn countOf(b : Int, cells : List Cell) -> Int {
 
 private fn inLegend(b : Int) -> Bool {
   b == 46 || tileCode b /= 0 || standing b || b == byteSeed
+}
+
+-- Whether the cell is the start or an enemy with nothing solid under it.
+private fn floating(rows : List String, c : Cell) -> Bool {
+  standing (cellByte c) && not (onGround rows c)
 }
 
 -- The start and the enemies stand on the tile under them.
@@ -331,8 +343,8 @@ tests {
     assert (levelProblems two == ["not one start", "nothing under"]) "two starts";
     let none = changed (changed rows 8 blank) 9 "........=.......b...............";
     assert (levelProblems none == ["no goal"]) "no goal";
-    let floating = changed rows 9 "........=.......b..m...........G";
-    assert (levelProblems floating == ["nothing under"]) "an enemy in the air";
+    let aloft = changed rows 9 "........=.......b..m...........G";
+    assert (levelProblems aloft == ["nothing under"]) "an enemy in the air";
     assert (levelProblems (append rows [blank]) == ["not 14 rows"]) "15 rows";
     let narrow = map (\_ => S.replicate 19 ".") rows;
     assert (has "a width outside 20 to 200" (levelProblems narrow)) "19 wide"
