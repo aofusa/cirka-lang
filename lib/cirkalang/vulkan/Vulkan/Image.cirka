@@ -64,7 +64,20 @@ fn pictureFrom(w : Int, h : Int, xs : List Int) -> Result String Picture {
   } else if (length xs /= w * h) {
     Err "a picture of w x h pixels holds w * h pixels"
   } else {
-    Ok (MkPicture w h (A.fromList (map (\x => primAndInt x 4294967295) xs)))
+    Ok (MkPicture w h (freeze (fillWords (A.new (w * h) 0) 0 xs)))
+  }
+}
+
+-- The pixels written to the array from index `i`, each masked to 32 bits:
+-- a tail call per pixel, in constant stack (BUG-0338).
+private fn fillWords(
+  lin u : Unique (A.Array Int),
+  i : Int,
+  pixels : List Int
+) -> Unique (A.Array Int) {
+  match pixels {
+    Nil => u;
+    x :: xs => fillWords (A.write u i (primAndInt x 4294967295)) (i + 1) xs;
   }
 }
 
@@ -73,10 +86,26 @@ fn picture(w : Int, h : Int, f : Int -> Int -> Rgba) -> Result String Picture {
   if (w < 1 || h < 1 || w > maxSide || h > maxSide) {
     Err "a picture's width and height are from 1 to 16777216"
   } else {
-    pictureFrom
-      w
-      h
-      (concatMap (\y => map (\x => rgbaWord (f x y)) (range 0 (w - 1))) (range 0 (h - 1)))
+    pictureFrom w h (wordsBack f w (w - 1) (h - 1) Nil)
+  }
+}
+
+-- The packed pixels of `f` from column `x` of row `y` back to the top
+-- left, in front of `acc`: built from the end by a tail call, in constant
+-- stack (BUG-0338).
+private fn wordsBack(
+  f : Int -> Int -> Rgba,
+  w : Int,
+  x : Int,
+  y : Int,
+  acc : List Int
+) -> List Int {
+  if (y < 0) {
+    acc
+  } else if (x < 0) {
+    wordsBack f w (w - 1) (y - 1) acc
+  } else {
+    wordsBack f w (x - 1) y (rgbaWord (f x y) :: acc)
   }
 }
 
@@ -96,6 +125,20 @@ fn pictureHeight(x0 : Picture) -> Int {
 fn pictureWords(x0 : Picture) -> List Int {
   match x0 {
     MkPicture _ _ arr => A.toList arr;
+  }
+}
+
+private fn pictureArray(x0 : Picture) -> A.Array Int {
+  match x0 {
+    MkPicture _ _ arr => arr;
+  }
+}
+
+-- The packed pixel at index `i` of the array.
+private fn wordAt(arr : A.Array Int, i : Int) -> Int {
+  match A.get arr i {
+    Just x => x;
+    Nothing => 0;
   }
 }
 
@@ -201,16 +244,17 @@ private fn dropN[implicit a : Type](n : Int, x1 : List a) -> List a {
 
 -- ---- PPM ----
 
+-- The RGB bytes of the pixels up to index `i`, in front of `acc`: built
+-- from the last pixel by a tail call, in constant stack (BUG-0338).
+private fn rgbBack(arr : A.Array Int, i : Int, acc : List Int) -> List Int {
+  if (i < 0) { acc } else { rgbBack arr (i - 1) (append (rgbBytes (wordAt arr i)) acc) }
+}
+
 -- The picture as a binary PPM (P6) file; alpha is dropped.
 fn ppm(pic : Picture) -> List Int {
-  append
-    (80
-      :: 54
-      :: 10
-      :: append
-        (digitBytes (pictureWidth pic))
-        (32 :: append (digitBytes (pictureHeight pic)) (10 :: 50 :: 53 :: 53 :: 10 :: Nil)))
-    (concatMap rgbBytes (pictureWords pic))
+  let arr = pictureArray pic;
+  let dims = append (digitBytes (pictureWidth pic)) (32 :: digitBytes (pictureHeight pic));
+  80 :: 54 :: 10 :: append dims (10 :: 50 :: 53 :: 53 :: 10 :: rgbBack arr (A.size arr - 1) Nil)
 }
 
 private fn ppmRow(x0 : List Int) -> String {
@@ -296,31 +340,57 @@ private fn adlerNext(a0 : Int, b : Int, xs : List Int) -> Int {
 -- The Adler-32 of bytes (the checksum of a zlib stream).
 fn adler32(bytes : List Int) -> Int { adlerAll 1 0 bytes }
 
-private fn chunk(kind : List Int, body : List Int) -> List Int {
-  append (be32 (length body)) (append kind (append body (be32 (crc32 (append kind body)))))
+-- The PNG file is built backwards and reversed once at the end: every
+-- pass over its bytes is a tail call, in constant stack (BUG-0338).
+-- Prelude's `append` takes a stack frame per element of its first list.
+
+-- The bytes `xs` reversed in front of `acc`: `xs` appended to a list
+-- kept backwards.
+private fn revOnto(acc : List Int, xs : List Int) -> List Int { foldl (\r, x => x :: r) acc xs }
+
+-- A chunk, backwards in front of `acc`.
+private fn chunkBack(acc : List Int, kind : List Int, body : List Int) -> List Int {
+  let crc = be32 (crc32 (append kind body));
+  revOnto (revOnto (revOnto (revOnto acc (be32 (length body))) kind) body) crc
 }
 
--- Deflate blocks that store the `n` bytes: at most 65535 bytes each, the
--- last one marked final. The length of the rest is passed down, so the
--- bytes are walked once.
-private fn storedBlocks(n : Int, bytes : List Int) -> List Int {
+-- Deflate blocks that store the `n` bytes `xs`, backwards in front of
+-- `acc`: at most 65535 bytes each, the last one marked final.
+private fn storedBack(acc : List Int, n : Int, xs : List Int) -> List Int {
   if (n <= 65535) {
-    1 :: append (le16 n) (append (le16 (primXorInt n 65535)) bytes)
+    revOnto (revOnto acc (1 :: append (le16 n) (le16 (primXorInt n 65535)))) xs
   } else {
-    0
-      :: append
-        (le16 65535)
-        (append
-          (le16 0)
-          (append (takeN 65535 bytes) (storedBlocks (n - 65535) (dropN 65535 bytes))))
+    storedCopy (revOnto acc (0 :: append (le16 65535) (le16 0))) (n - 65535) 65535 xs
   }
 }
 
-private fn scanlines(w : Int, x1 : List Int) -> List Int {
-  match x1 {
-    Nil => Nil;
-    _ :: _ => 0 :: append (concatMap rgbaBytes (takeN w x1)) (scanlines w (dropN w x1));
+-- `k` more bytes of a full block, then the blocks of the `n` bytes after
+-- them.
+private fn storedCopy(acc : List Int, n : Int, k : Int, xs : List Int) -> List Int {
+  if (k <= 0) {
+    storedBack acc n xs
+  } else {
+    match xs {
+      Nil => acc;
+      x :: rest => storedCopy (x :: acc) n (k - 1) rest;
+    }
   }
+}
+
+-- The scanlines of the pixels up to index `i` in rows of `w`, each row
+-- after its filter byte 0, in front of `acc`: built from the last pixel,
+-- in order.
+private fn rawBack(w : Int, arr : A.Array Int, i : Int, acc : List Int) -> List Int {
+  if (i < 0) {
+    acc
+  } else {
+    rawBack w arr (i - 1) (rowStart w i (append (rgbaBytes (wordAt arr i)) acc))
+  }
+}
+
+-- The filter byte 0 in front of the row that pixel `i` starts.
+private fn rowStart(w : Int, i : Int, acc : List Int) -> List Int {
+  if (i % w == 0) { 0 :: acc } else { acc }
 }
 
 -- The picture as a PNG file: 8-bit RGBA, no interlace, filter 0 on every
@@ -328,14 +398,15 @@ private fn scanlines(w : Int, x1 : List Int) -> List Int {
 fn png(pic : Picture) -> List Int {
   let w = pictureWidth pic;
   let h = pictureHeight pic;
-  let raw = scanlines w (pictureWords pic);
+  let arr = pictureArray pic;
+  let raw = rawBack w arr (A.size arr - 1) Nil;
   let header = append (be32 w) (append (be32 h) (8 :: 6 :: 0 :: 0 :: 0 :: Nil));
-  let zlib = 120 :: 1 :: append (storedBlocks (length raw) raw) (be32 (adler32 raw));
-  append
-    (137 :: 80 :: 78 :: 71 :: 13 :: 10 :: 26 :: 10 :: Nil)
-    (append
-      (chunk (73 :: 72 :: 68 :: 82 :: Nil) header)
-      (append (chunk (73 :: 68 :: 65 :: 84 :: Nil) zlib) (chunk (73 :: 69 :: 78 :: 68 :: Nil) Nil)))
+  let stored = storedBack (1 :: 120 :: Nil) (length raw) raw;
+  let zlib = reverse (revOnto stored (be32 (adler32 raw)));
+  let magic = revOnto Nil (137 :: 80 :: 78 :: 71 :: 13 :: 10 :: 26 :: 10 :: Nil);
+  let ihdr = chunkBack magic (73 :: 72 :: 68 :: 82 :: Nil) header;
+  let idat = chunkBack ihdr (73 :: 68 :: 65 :: 84 :: Nil) zlib;
+  reverse (chunkBack idat (73 :: 69 :: 78 :: 68 :: Nil) Nil)
 }
 
 -- ---- files ----
@@ -370,10 +441,22 @@ private fn writeFrom(
   n : Int,
   p : Ptr CUChar
 ) -> IO (Result String ()) do {
-  _done <- pokeArray p (map MkCUChar bytes);
+  _done <- pokeBytes p 0 bytes;
   wrote <- fwrite (castPtr p) (MkCSize 1) (MkCSize n) f;
   _done <- freeBytes p;
   pure (if (fromCSize wrote == n) { Ok () } else { Err ("cannot write " ++ path) })
+}
+
+-- Writes the bytes from index `i` of `p`, each as a `CUChar`: a tail
+-- call per byte, in constant stack, and no list of `CUChar` (BUG-0338).
+private fn pokeBytes(p : Ptr CUChar, i : Int, x2 : List Int) -> IO () {
+  match x2 {
+    Nil => pure ();
+    x :: xs => do {
+      pokeElemOff p i (MkCUChar x);
+      pokeBytes p (i + 1) xs
+    };
+  }
 }
 
 -- The bytes of the file `path`.
@@ -403,9 +486,21 @@ private fn readAllBytes(path : String, f : Ptr ()) -> IO (Result String (List In
 
 -- The `n` bytes at `p`, which is freed.
 private fn bytesAt(p : Ptr CUChar, n : Int) -> IO (Result String (List Int)) do {
-  xs <- peekArray n p;
+  xs <- bytesDown p (n - 1) Nil;
   _done <- freeBytes p;
-  pure (Ok (map unbyte xs))
+  pure (Ok xs)
+}
+
+-- The bytes at `p` from index `i` down to 0, in front of `acc`: read from
+-- the end, as `Foreign.peekArray` reads, a tail call per byte, in
+-- constant stack (BUG-0338).
+private fn bytesDown(p : Ptr CUChar, i : Int, acc : List Int) -> IO (List Int) {
+  if (i < 0) {
+    pure acc
+  } else do {
+    x <- peekElemOff p i;
+    bytesDown p (i - 1) (unbyte x :: acc)
+  }
 }
 
 -- What reading a file to its end gave (`readToEnd`): its bytes at an

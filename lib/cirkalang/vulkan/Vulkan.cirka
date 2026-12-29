@@ -3598,7 +3598,7 @@ fn texture[implicit s : _](g : Gpu s, pic : Picture) -> VkIO s (Texture s) do {
   let h = pictureHeight pic;
   checkSize g w h;
   img <- newImage g C.VK_FORMAT_R8G8B8A8_UNORM w h textureUsage colorAspect;
-  stage <- stagingWith g (map (\x => MkCUInt x) (pictureWords pic));
+  stage <- stagingPixels g (pictureWords pic);
   execute g (StepUpload (memArg stage False) img True :: Nil);
   pure (MkTexture img)
 }
@@ -3739,6 +3739,25 @@ private fn stagingWith[implicit e : Type, implicit s : _, Storable e](
   pure m
 }
 
+-- The packed pixels in the staging buffer of the library, each written as
+-- a `CUInt`: a tail call per pixel, in constant stack (BUG-0338).
+private fn stagingPixels[implicit s : _](g : Gpu s, ws : List Int) -> VkIO s (Mem s) do {
+  bytes <- bufferBytes g (length ws) 4;
+  MkScratch m p <- scratchFor g bytes;
+  hostAccess (memFlight m) True (io (pokeWords (castPtr p) 0 ws));
+  pure m
+}
+
+private fn pokeWords(p : Ptr CUInt, i : Int, x2 : List Int) -> IO () {
+  match x2 {
+    Nil => pure ();
+    x :: xs => do {
+      pokeElemOff p i (MkCUInt x);
+      pokeWords p (i + 1) xs
+    };
+  }
+}
+
 -- Device-local memory for `n` elements like `proxy`'s.
 private fn deviceMemFor[implicit e : Type, implicit s : _, Storable e](
   g : Gpu s,
@@ -3768,7 +3787,25 @@ fn copyToTexture[implicit s : _](src : Buffer s CUInt, t : Texture s) -> Step s 
   }
 }
 
-private fn peekWords(n : Int, p : Ptr ()) -> IO (List CUInt) { peekArray n (castPtr p) }
+-- The `n` packed pixels at `p`, from B8G8R8A8 when `bgra`: read from the
+-- end and converted as they are read, a tail call per pixel, in constant
+-- stack (BUG-0338).
+private fn peekPixels(bgra : Bool, n : Int, p : Ptr ()) -> IO (List Int) {
+  pixelsDown bgra (castPtr p) (n - 1) Nil
+}
+
+private fn pixelsDown(bgra : Bool, p : Ptr CUInt, i : Int, acc : List Int) -> IO (List Int) {
+  if (i < 0) {
+    pure acc
+  } else do {
+    x <- peekElemOff p i;
+    pixelsDown bgra p (i - 1) (pixelWord bgra x :: acc)
+  }
+}
+
+private fn pixelWord(bgra : Bool, x : CUInt) -> Int {
+  if (bgra) { swapRedBlue (count x) } else { count x }
+}
 
 -- The color of the render target, through the staging buffer of the
 -- library (copied and waited for).
@@ -3777,8 +3814,8 @@ fn readPixels[implicit s : _](g : Gpu s, t : RenderTarget s) -> VkIO s Picture d
   let h = targetHeight t;
   MkScratch m p <- scratchFor g (4 * w * h);
   execute g (StepReadback t (memArg m True) :: Nil);
-  ws <- hostAccess (memFlight m) False (io (peekWords (w * h) p));
-  match pictureFrom w h (map count ws) {
+  ws <- hostAccess (memFlight m) False (io (peekPixels False (w * h) p));
+  match pictureFrom w h ws {
     Ok pic => pure pic;
     Err why => throw (Invalid why);
   }
@@ -7061,8 +7098,7 @@ fn presentedPicture[implicit s : _](sc : Swapchain s) -> VkIO s (Maybe Picture) 
     Nothing => pure Nothing;
     Just (MkShot p w h ptr bgra) => do {
       wait (gpuOf sc) p;
-      ws <- io (peekWords (w * h) ptr);
-      let xs = if (bgra) { map swapRedBlue (map count ws) } else { map count ws };
+      xs <- io (peekPixels bgra (w * h) ptr);
       match pictureFrom w h xs {
         Ok pic => pure (Just pic);
         Err why => throw (Invalid why);
