@@ -26,8 +26,9 @@ module Main;
 --                machine whose GPU layer does not run;
 --   sprites N    only the first N sprites of the scene (1 to 4096) go to
 --                `setSprites`: whether its time follows their number;
---   split        instead of `Vulkan.setSprites`, the same path through
---                public functions here, with its four parts timed: the
+--   split        instead of `Vulkan.setSprites`, the path it took before
+--                BUG-0337 (staging, copy, submit, wait), through public
+--                functions here, with its four parts timed: the
 --                vertices (always 4136: those of the first 1034 sprites,
 --                then zero ones), `Vulkan.write` to a staging buffer,
 --                `Vulkan.submit` of the copy to one of two device buffers

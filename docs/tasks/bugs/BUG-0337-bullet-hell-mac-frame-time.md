@@ -58,7 +58,7 @@ WORK/bin/bullet_hell_bench 600 cpu   # 6 回目
 |---|---|---|---|
 | `cpu` | GPU を開かず、`step` と `scene` だけ (今までどおり) | `step`・`scene`・`total (no GPU)` の 3 行 | — |
 | `sprites N` (1〜4096) | 場面のスプライトの初めの N 個だけを `setSprites` に渡す (少なければ全部) | 4 行 | 1 |
-| `split` | `setSprites` と同じ道を、公開の関数だけで bench の中に写す。4 つの部分をそれぞれ時計の読みの間で測る: 頂点の列 (1 枚に `Vk.spriteVertex` を 4 つ。ライブラリの `spriteQuad` と `spriteVertices` は `private` なので bench に写した。色は `Vulkan.Image.rgbaWord`)・`Vk.write` (ステージングは `Vk.buffer` 1 つ、ホストのメモリ)・`Vk.submit g [Vk.copyToDevice src dst]` (行き先は `Vk.deviceBuffer` 2 つで、フレームの偶奇で交互)・`Vk.wait`。頂点の数は 4136 (1034 枚) に固定し、少ないフレームは 0 の頂点で埋め、多いフレームは 1034 枚に切って数える | 4 行 (`setSprites` は道の全体) と、同じ形の `split vertices`・`split write`・`split submit`・`split wait` の 4 行。切ったフレームがあれば `bench: bullet-hell split: K frames had more than 1034 sprites` | 2 |
+| `split` | BUG-0337 の前に `setSprites` が通った道 (ステージング・複写・`submit`・待ち) を、公開の関数だけで bench の中に写す (直した後も古い道のままで、Mac の対照にする)。4 つの部分をそれぞれ時計の読みの間で測る: 頂点の列 (1 枚に `Vk.spriteVertex` を 4 つ。ライブラリの `spriteQuad` と `spriteVertices` は `private` なので bench に写した。この 2 つは BUG-0337 の直しで消えた。色は `Vulkan.Image.rgbaWord`)・`Vk.write` (ステージングは `Vk.buffer` 1 つ、ホストのメモリ)・`Vk.submit g [Vk.copyToDevice src dst]` (行き先は `Vk.deviceBuffer` 2 つで、フレームの偶奇で交互)・`Vk.wait`。頂点の数は 4136 (1034 枚) に固定し、少ないフレームは 0 の頂点で埋め、多いフレームは 1034 枚に切って数える | 4 行 (`setSprites` は道の全体) と、同じ形の `split vertices`・`split write`・`split submit`・`split wait` の 4 行。切ったフレームがあれば `bench: bullet-hell split: K frames had more than 1034 sprites` | 2 |
 | `interval US` (1〜1000000) | 各フレームを、前のフレームが実際に始まった時刻 + US マイクロ秒より前には始めない (最初のフレームは待たない)。待ちは時計を見て回る (spin。CPU を休ませない)。フレームの最初の時計の読みの前なので、どの部分にも `total` にも入らない。遅れたフレームはすぐに始まり、次の目標はその実際の始まり + US。決まった格子 (最初の始まり + k × US) は狙わず、遅れを取り戻すために後の待ちを縮めない | 変わらない | 4 |
 | `sleep` (`interval` と) | 待ちのうち、残りの整数のミリ秒 − 1 を `Std.Async.runLoop (Std.Async.after ms (pure ()))` でスレッドを止めて眠り、残りを spin する | 変わらない | 4 |
 | `nopresent` | 同じ `G.withWindow` の中で `G.loop` を使わず、bench の自前の繰り返しで `step`・`scene`・`setSprites` (または `split` の道) を回す (2 つの入れ物は交互)。`G.events`・`G.beginFrame`・`G.present` を呼ばない | 4 行 | 4 |
@@ -173,6 +173,7 @@ a43 (実行 52526374591) の `bench-compare` (CI の lavapipe の機械、`600`�
 
 - [x] 上の 1〜3 を測り、結果をこの票に書く
 - [x] 直し方と上限をレビューで決める (上の「直し方」)
+- [x] 直す (ADR-417): 試験 `tests/cirkalang/run/v010/vulkan_sprite_writes` の (1) 描画を提出して待つ前の `setSprites` が `Invalid "the buffer is in use by a submission in flight"` になり、待った後は通って 2 回目の描画が新しい内容になる、(2) 容量 100 のバッチに 100 枚の `setSprites` を 3 回呼んでも `stagingCount` が増えない (先に赤を見る)。変更は `lib/cirkalang/vulkan/Vulkan.cirka` だけ: `spriteBatch` が頂点を host-visible・coherent のメモリに置いてマップしたままにし (指し先はバッチの `VertexBuffer` の 3 つ目の欄)、`setSprites` は `hostAccess (memFlight m) True` の中で末尾の自己呼び出しの繰り返し (`pokeSprites`) で 4 頂点ずつ `pokeElemOff` で直接書く (複写・`submit`・待ち・ステージングなし)。`spriteQuad`・`spriteVertices`・`fillSprites` は消した
 - [ ] 回帰の確かめ: Mac の `bullet_hell_bench` を `600` で 3 回以上、`3000` で 1 回動かし、どの回も `total` の p99 が 8000 以下
 
 ## メモ
@@ -182,3 +183,4 @@ a43 (実行 52526374591) の `bench-compare` (CI の lavapipe の機械、`600`�
 - 2026-12-29 測るだけの単位を作った (上の「測り方」の表のとおり。`sleep` は書けた。引数の `test` は 29 個)。Mac での測りはこれから。
 - 2026-12-29 Mac で測った (上の「測った結果」。a42 = 実行 52521592183 の `cross-macos`、bench は 9e3f8d48)。記録は git の外の `docs/artifacts/remote/mac/b337-results/` (`cells/` にセルごとの標準出力・標準エラーと `runs.tsv`・`load.txt`)・`b337-logs/` と、main の bench の単独の回の `u6c-logs/b337-oldbench.txt`。直し方と上限は、この結果でレビューが決める。
 - 2026-12-29 レビューで結果が合格し、直し方と上限が決まった (上の「直し方」)。仮説 4 は否定。
+- 2026-12-29 直した (上の「修正」の 3 つ目、ADR-417)。`bench/bullet-hell` の見出しの注釈の `split` を「BUG-0337 の前の道」に直した (コードは変えない)。回帰の確かめ (Mac) はこれから。
