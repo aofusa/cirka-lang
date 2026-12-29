@@ -1,0 +1,49 @@
+# BUG-0342: C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる
+
+- 状態: todo
+- 重大度: critical
+- 発見箇所: BUG-0339 (残ったサンクの分類。診断の実行 a59i = 実行 52631732479 で、`tests/cirkalang/run/v006/extern_callbacks.cirka` の `Main.mkPtFn$handler` に残ったサンク)
+- 関連: BUG-0339, FEAT-1050
+
+## 現象
+
+C から CirkaLang の関数を呼ぶ handler は 2 つある。`"wrapper"` のコールバックの handler (`{name}$handler`、08-ffi.md §7.2) と、輸出した関数の handler (`{f}$export`、08-ffi.md §10) である。どちらも、C から渡された引数を箱に入れてから CirkaLang の関数を呼ぶ。
+
+値渡しの構造体 (`Base::Agg`) の引数は、C のアドレスから読む (`peek`)。`crates/cirkalang-lower/src/externs.rs` の `callback_handler` (829〜837 行) は、この読む式 (`pass_out(x, p)`) を `let!` で束縛せず、そのまま `App` の引数に置く。Core の `App` の引数は遅延の位置なので、Core → MIR は、アドレスを読む計算をサンクにする。
+
+a59i の診断で見えた式 (`mkPtFn$handler`、変数の番号は省いた) は次のとおり。
+
+```
+(let! (u Int# (prim add x 0)) (let! (r Int# (extern cirka_mem_read u 4))
+  (let! (u2 Int# (prim add x 4)) (let! (r2 Int# (extern cirka_mem_read u2 4))
+    (let ((t Foreign.CInt (con Foreign.MkCInt () r))) …
+```
+
+呼ばれた CirkaLang の関数が、引数を使わずに保存することがある (`\p => writeIORef r p` など)。そのとき、サンクは C の呼び出しが終わった後に評価される。その時点で中身が保証されないアドレスを読むので、メモリ安全の違反である。CirkaLang は正格なので、利用者のコードに誤りはない。
+
+読んだ限りで問題がないと見た所:
+
+- 構造体を返す extern の道 (externs.rs の 951 行) は、`let! v = read` で読んでから `free` している。
+- aCHC の `$handler` は、引数がスカラーの箱だけである。
+
+## 再現手順
+
+赤の試験で作る。構造体を `IORef` に保存するだけのコールバックを、C から呼ぶ。C は、戻った後に、元の構造体と値渡しに使った領域を別の値で上書きする。その後に CirkaLang が保存した値を読むと、上書きした後の値 (またはでたらめな値) が出る。
+
+## 期待される動作
+
+handler は、C から渡された引数を、呼ぶ前に左から順にすべて評価する (`let!`)。保存した値は、C が後で領域を上書きしても変わらない。
+
+## 原因
+
+`callback_handler` が、`pass_out` の式を `App` の引数に直接置く (`let!` で束縛しない)。
+
+## 修正
+
+- [ ] 回帰テストを追加 (ネイティブ、C のファイルつき): レジスタで渡る小さい構造体と、メモリで渡る大きい構造体の両方。輸出した関数でも 1 つ。上書きが元のアドレスに当たらず赤にならないこともありうるので、Core の単体で、handler の呼び出しの引数に `peek` の実行 (`extern cirka_mem_read`) が残らないことも確かめる
+- [ ] 修正: `callback_handler` で、引数を左から順に `let!` で束縛してから呼ぶ (スカラーの箱も同じ形でよい)
+- [ ] 同じ型の誤りがほかにないかを調べる: フロントエンドが Core を直接組み立てる所で、効果のある式 (`run_io`・`Extern`) を `App` や `Con` の引数に置く所
+
+## メモ
+
+- 2026-12-29 BUG-0339 の残ったサンクの分類で見つけた。レビューで、切り替えの後まで待たず、critical として今すぐ起票すると決めた。FEAT-1050 の検証器は、この形のサンク (遅延の位置に置いた値) を拒むので、FEAT-1050 より先に直す。U7a より前に main に入れる。
