@@ -4514,6 +4514,33 @@ entry:
     assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
 }
 
+/// A static constant in a lazy position is recorded in `Module::unforced`
+/// too (BUG-0339): `lazy` passes the static object as it is, and the
+/// callee counts its parameter evaluated (`whnf_params`: every call passes
+/// a value), so it is used without `force` all the same. `s1` is used only
+/// as the argument of `f`.
+#[test]
+fn static_constants_in_lazy_positions_are_unforced() {
+    let core = cirka_core::parse_program(
+        FileId(0),
+        "(data Box () (B Int#))
+         (def s1 Box (con B () 5))
+         (def f (-> Box Int#) (lam ((b Box)) (case b (c Box) Int# ((B n) n))))
+         (def main Int# (f s1))",
+    )
+    .unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    assert!(
+        m.unforced.contains("s1"),
+        "{:?}\n{}",
+        m.unforced,
+        print_module(&m)
+    );
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+}
+
 // ---- BUG-0129: Core to MIR on long list literals ----
 
 /// The Core of a list literal of `n` boxed integers. `strict` gives it as
