@@ -396,15 +396,13 @@ fn strip_tylams(mut e: &Expr) -> &Expr {
     e
 }
 
-/// Lambda binders of a lambda chain (type abstractions are skipped).
+/// Lambda binders of a lambda chain (type abstractions are skipped):
+/// `ww::value_params`, the count of the analyses whose facts the lowering
+/// trusts, so that their facts have the length of the parameters here
+/// (BUG-0339).
 fn lam_chain(e: &Expr) -> (Vec<core::Binder>, &Expr) {
-    let mut bs = Vec::new();
-    let mut e = strip_tylams(e);
-    while let Expr::Lam(b, body) = e {
-        bs.push(b.clone());
-        e = strip_tylams(body);
-    }
-    (bs, e)
+    let (bs, body) = core::ww::value_params(e);
+    (bs.into_iter().cloned().collect(), body)
 }
 
 /// What is left of a lambda chain after its first `n` value parameters
@@ -452,23 +450,11 @@ impl<'p> FvAcc<'p> {
     }
 }
 
-/// Head and value arguments of an application (type applications and
-/// casts on the head are skipped).
+/// Head and value arguments of an application (type applications are
+/// skipped, also between the arguments): `ww::value_spine`, as the
+/// analyses whose facts the lowering trusts take calls apart (BUG-0339).
 fn spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut e = e;
-    loop {
-        match e {
-            Expr::App(f, a) => {
-                args.push(&**a);
-                e = f;
-            }
-            Expr::TyApp(f, _) => e = f,
-            _ => break,
-        }
-    }
-    args.reverse();
-    (e, args)
+    core::ww::value_spine(e)
 }
 
 /// Whether variable `x` is known to be evaluated in `env`: not a pointer
@@ -1295,7 +1281,15 @@ impl<'p> Lowerer<'p> {
     //   a later pass turns into a loop passes the same operands, checked
     //   at its `tailcall`. A call with fewer arguments, or the function
     //   used as a value, makes a closure (`pap`), whose caller passes
-    //   anything: `check_no_closure` requires no fact then.
+    //   anything: `check_no_closure` requires no fact then. The analyses
+    //   count the parameters (`lam_chain`) and take the calls apart
+    //   (`spine`) with the same functions as the lowering,
+    //   `ww::value_params` and `ww::value_spine`, through every `Λ` and
+    //   type application: their facts have the length of the parameters
+    //   here (the lowering drops facts of another length, unchecked, while
+    //   the analysis would have used them in the body), and a call is
+    //   saturated, partial or over-saturated for both alike (`f a @T b`
+    //   of `λx. Λb. λy.` is saturated, `f a` a closure).
     // - The results of a function returning an unboxed tuple (`LetMulti`
     //   in `case_multi`, through `result_facts`): each return is a
     //   `retmulti` in `tail`, checked field by field

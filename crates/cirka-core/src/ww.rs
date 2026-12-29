@@ -94,6 +94,65 @@ pub(crate) fn split_fun(e: &Expr) -> (Vec<(TyVar, Kind)>, Vec<Binder>, &Expr) {
     (tvs, xs, e)
 }
 
+/// The value parameters of a top-level function as Core → MIR counts
+/// them (`lam_chain` in `cirka-mir`, which calls this): every `λ` of the
+/// chain through every `Λ`, leading or between the `λ`s, and the body
+/// after them (behind its own leading `Λ`s). `split_fun` stops at the
+/// first `Λ` after a `λ`: for `λx. Λb. λy. e` it counts one parameter
+/// where the MIR counts two (CirkaLang makes this shape when a type
+/// binder of multiplicity 0 comes after a value parameter).
+///
+/// The analyses whose facts Core → MIR trusts ([`whnf_params`],
+/// [`whnf_results`], [`whnf_params_and_results`]) count a function's
+/// parameters with this, and take calls apart with [`value_spine`], never
+/// with `split_fun` (BUG-0339). The MIR drops the facts of a function
+/// whose number of facts differs from its number of parameters, so it
+/// neither trusts nor checks them, and its callers may pass a parameter
+/// as a thunk; but an analysis that counted fewer parameters still took
+/// the first ones as evaluated inside the body, and passed that on to the
+/// functions the body calls (`g x`), whose facts the MIR then trusts while
+/// it passes `x` as it is. Counted alike, every fact has the MIR's length,
+/// and a call is saturated, partial or over-saturated for both alike.
+pub fn value_params(e: &Expr) -> (Vec<&Binder>, &Expr) {
+    let mut xs = Vec::new();
+    let mut e = strip_tylams(e);
+    while let Expr::Lam(b, body) = e {
+        xs.push(b);
+        e = strip_tylams(body);
+    }
+    (xs, e)
+}
+
+/// The head of an application and its value arguments, through every
+/// type application (`f a @T b` is `f` applied to `a` and `b`), as Core →
+/// MIR takes calls apart (`spine` in `cirka-mir`, which calls this). With
+/// [`value_params`], what makes a call saturated for the analyses and
+/// for the MIR alike (BUG-0339).
+pub fn value_spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
+    let mut args = Vec::new();
+    let mut e = e;
+    loop {
+        match e {
+            Expr::App(f, a) => {
+                args.push(&**a);
+                e = f;
+            }
+            Expr::TyApp(f, _) => e = f,
+            _ => break,
+        }
+    }
+    args.reverse();
+    (e, args)
+}
+
+/// `e` behind its leading `Λ`s.
+fn strip_tylams(mut e: &Expr) -> &Expr {
+    while let Expr::TyLam(_, _, b) = e {
+        e = b;
+    }
+    e
+}
+
 pub(crate) struct Analysis<'a> {
     pub(crate) p: &'a Program,
     /// Strict parameter positions of the top-level functions.
@@ -1100,11 +1159,12 @@ fn params_at_calls(
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let none = HashSet::new();
+    // The parameters as Core → MIR counts them ([`value_params`]).
     let mut arity: HashMap<&str, usize> = HashMap::new();
     for b in &p.binds {
-        let (_, xs, _) = split_fun(&b.expr);
-        if !xs.is_empty() {
-            arity.insert(&b.name, xs.len());
+        let n = value_params(&b.expr).0.len();
+        if n > 0 {
+            arity.insert(&b.name, n);
         }
     }
     let mut ev: HashMap<String, Vec<bool>> = match start {
@@ -1136,7 +1196,7 @@ fn params_at_calls(
             if live.is_some_and(|l| !l.contains(&b.name)) {
                 continue;
             }
-            let (_, xs, body) = split_fun(&b.expr);
+            let (xs, body) = value_params(&b.expr);
             let mut env = HashSet::new();
             if let Some(e) = ev.get(&b.name) {
                 for (x, ok) in xs.iter().zip(e) {
@@ -1234,7 +1294,7 @@ fn results_from(
             let Some(cur) = res.get(&b.name).cloned() else {
                 continue;
             };
-            let (_, xs, body) = split_fun(&b.expr);
+            let (xs, body) = value_params(&b.expr);
             let mut env = HashSet::new();
             let ev = params.get(&b.name).filter(|e| e.len() == xs.len());
             for (i, x) in xs.iter().enumerate() {
@@ -1282,7 +1342,10 @@ fn utup_results(p: &Program) -> HashMap<String, Vec<bool>> {
 
 /// The results in `res` of the function returning an unboxed tuple that
 /// `e` calls saturated (after the bindings Core Lint allows before it);
-/// `arity` gives the number of parameters of a top-level function.
+/// `arity` gives the number of parameters of a top-level function, as
+/// [`value_params`] counts them, and the arguments are taken through the
+/// type applications between them ([`value_spine`]), as Core → MIR's
+/// `case_multi` takes the call apart (BUG-0339).
 pub(crate) fn taken_results<'r>(
     e: &Expr,
     arity: impl Fn(&str) -> Option<usize>,
@@ -1292,10 +1355,7 @@ pub(crate) fn taken_results<'r>(
     while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
         e = b;
     }
-    let (mut h, args) = e.collect_args();
-    while let Expr::TyApp(x, _) = h {
-        h = x;
-    }
+    let (h, args) = value_spine(e);
     let Expr::Global(g) = h else { return None };
     (arity(g.as_str())? == args.len())
         .then(|| res.get(g.as_str()))
@@ -1318,7 +1378,7 @@ impl RetWalk<'_> {
         let p = self.p;
         taken_results(
             e,
-            |g| p.bind(g).map(|b| split_fun(&b.expr).1.len()),
+            |g| p.bind(g).map(|b| value_params(&b.expr).0.len()),
             self.res,
         )
     }
@@ -1472,11 +1532,10 @@ impl CallWalk<'_> {
         match e {
             Expr::Global(g) => self.clear(g, 0),
             Expr::App(..) => {
-                let (h, args) = e.collect_args();
-                let mut head = h;
-                while let Expr::TyApp(x, _) = head {
-                    head = x;
-                }
+                // Through the type applications between the arguments
+                // (`f a @T b`), with the arity of `value_params`: the
+                // saturated calls of Core → MIR (BUG-0339).
+                let (head, args) = value_spine(e);
                 match head {
                     Expr::Global(g)
                         if self.arity.get(g.as_str()).is_some_and(|&k| args.len() >= k) =>
