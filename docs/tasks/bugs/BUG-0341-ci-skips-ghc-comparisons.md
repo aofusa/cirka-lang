@@ -51,6 +51,7 @@ FEAT-1036 で検証を GitHub CI に移したとき、`.env` の値はコンテ�
   - どちらも 1 回の書き込みで出す。
 - 4 つのスイートの終わりに、GHC と比べた数の行 `[<スイート>] compared <n> with GHC` を出す。aCHC の 2 つは続けて `, <m> marked ghc: skip, <k> .chs`。`skipped` の語は使わない。1 回の書き込みで、ケースが落ちたときも出す (`run_suite` の panic を捕まえて出し、投げ直す)。`n` は GHC が結果を出して比べたケースの数 (一致しても違っても数える)。GHC が使えて、`CIRKA_TEST_FILTER` がなく、`n == 0` ならスイートを落とす (「GHC can be used but no case was compared with it」)。
 - `ci.yml` の `Counts`: dense-simd の確かめの隣に、4 つのスイート (`achc-run:achc_run`・`achc-diff:achc_diff`・`bench:bench_programs`・`bindgen-run:bindgen_run`) のループを足す。スイートが走ったとき (ログに `test <fn> ... ` の行) は `[<スイート>] GHC comparisons with ghc ` と `[<スイート>] compared ` の行を必須にし、無ければ `::error::` で `rc=1`。`$CASES` が空のとき `compared 0 with GHC` もエラー。`forbid` の `GHC comparisons` は残す。
+- GHC が使えると確かめた後 (`ghc_probe()` が `Ok`) は、ケースで GHC が動かない (`cannot run`) ことを失敗にする (`tests/achc.rs`・`tests/bench.rs`・`tests/bindgen.rs`)。黙って抜けるのは、確かめで GHC が見つからず、その行が出たときだけ (レビューの追加)。
 - `bench/run.sh`: GHC -O2 の計時も同じ決まり (`ghc=${CIRKA_GHC-ghc}`、空なら使わない)。使わないときは実行ごとに 1 度 `bench: skipped the GHC -O2 runs: <理由>` を出す。CI の性能の確かめ (`scripts/bench-compare.sh`) は `bench/run.sh` を呼ばないので、変わるのはローカルの実行だけ (確認した)。
 - `.github/workflows/ci.yml` の `Counts` の `forbid` に `GHC comparisons` を足す。
 - 10-testing.md: CI でも GHC と比べること、比べないときの行、CI がその行を許さないことを書く。

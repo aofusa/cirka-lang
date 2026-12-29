@@ -925,8 +925,13 @@ fn bindgen_run() {
                             g.stderr
                         ));
                     }
-                    // GHC is optional outside the Docker image.
-                    Some(Err(e)) if !e.starts_with("cannot run") => return Outcome::Fail(e),
+                    // GHC is optional outside the Docker image: a GHC that
+                    // cannot run is a failure once the probe found one (BUG-0341).
+                    Some(Err(e))
+                        if !e.starts_with("cannot run") || cirka_testkit::ghc_probe().is_ok() =>
+                    {
+                        return Outcome::Fail(e);
+                    }
                     _ => {}
                 }
             }

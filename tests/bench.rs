@@ -292,7 +292,10 @@ fn bench_programs() {
                                 ghc_compared += 1;
                                 failed.push(format!("{bench}/ghc: printed\n{}", g.stdout));
                             }
-                            Err(e) if e.starts_with("cannot run") => {}
+                            // Skipped only when the probe found no GHC (BUG-0341).
+                            Err(e)
+                                if e.starts_with("cannot run")
+                                    && cirka_testkit::ghc_probe().is_err() => {}
                             Err(e) => failed.push(format!("{bench}/ghc: {e}")),
                         }
                     }

@@ -448,8 +448,10 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                         }
                     }
                 }
-                // GHC is optional outside the Docker image.
-                Err(e) if e.starts_with("cannot run") => {}
+                // GHC is optional outside the Docker image: a GHC that
+                // cannot run is skipped only when the probe found none (the
+                // suite's line says so); once it did, it is a failure (BUG-0341).
+                Err(e) if e.starts_with("cannot run") && cirka_testkit::ghc_probe().is_err() => {}
                 Err(e) => return Outcome::Fail(e),
             }
         }
