@@ -960,7 +960,20 @@ fn wrap_strict(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
 pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
     let mut n = 0;
     let values = Values::new(p);
-    let whnf = crate::ww::whnf_params(p);
+    // With the results: a loop passes on what a worker returned it
+    // (BUG-0339's a56).
+    let (whnf, results) = crate::ww::whnf_params_and_results(p);
+    let arity: HashMap<String, usize> = p
+        .binds
+        .iter()
+        .map(|b| (b.name.clone(), split_fun(&b.expr).1.len()))
+        .filter(|(_, k)| *k > 0)
+        .collect();
+    let k = Known {
+        values: &values,
+        arity: &arity,
+        results: &results,
+    };
     for b in &mut p.binds {
         // The variables known to be evaluated (binders are unique, so the
         // set needs no scopes): the parameters every call passes
@@ -975,9 +988,19 @@ pub fn float_in(p: &mut Program, next: &mut u32) -> usize {
             }
         }
         let e = std::mem::replace(&mut b.expr, Expr::Lit(Lit::Unit));
-        b.expr = float_expr(e, &mut n, next, &values, &mut ev);
+        b.expr = float_expr(e, &mut n, next, &k, &mut ev);
     }
     n
+}
+
+/// What float-in knows of the program: the one judgment of values, and
+/// the evaluated results of the functions returning unboxed tuples
+/// ([`crate::ww::whnf_params_and_results`]) with the number of parameters
+/// of each top-level function, to find the calls a `case` takes apart.
+struct Known<'a> {
+    values: &'a Values,
+    arity: &'a HashMap<String, usize>,
+    results: &'a HashMap<String, Vec<bool>>,
 }
 
 /// Bindings at most this large (Core nodes) are copied into alternatives
@@ -994,18 +1017,19 @@ fn float_expr(
     e: Expr,
     n: &mut usize,
     next: &mut u32,
-    values: &Values,
+    k: &Known<'_>,
     ev: &mut HashSet<u32>,
 ) -> Expr {
+    let values = k.values;
     match e {
         Expr::Let(Bind::NonRec(b, r), body) if b.mult == Mult::Many => {
-            let r = float_expr(*r, n, next, values, ev);
+            let r = float_expr(*r, n, next, k, ev);
             // A value bound lazily is built as one; an unboxed value is
             // computed.
             if b.ty.is_unboxed() || values.value(&r, &|x: &Id| ev.contains(&x.id)) {
                 ev.insert(b.id.id);
             }
-            let body = float_expr(*body, n, next, values, ev);
+            let body = float_expr(*body, n, next, k, ev);
             sink(b, r, body, n, next)
         }
         // A constructor of atoms that is a value: binding it strictly or
@@ -1022,10 +1046,10 @@ fn float_expr(
             let r = if lazy {
                 *r
             } else {
-                float_expr(*r, n, next, values, ev)
+                float_expr(*r, n, next, k, ev)
             };
             ev.insert(b.id.id);
-            let body = float_expr(*body, n, next, values, ev);
+            let body = float_expr(*body, n, next, k, ev);
             if lazy {
                 *n += 1;
                 sink(b, r, body, n, next)
@@ -1037,36 +1061,44 @@ fn float_expr(
             if b.ty.is_unboxed() {
                 ev.insert(b.id.id);
             }
-            Expr::Lam(b, Box::new(float_expr(*body, n, next, values, ev)))
+            Expr::Lam(b, Box::new(float_expr(*body, n, next, k, ev)))
         }
         Expr::Case(s, cb, t, alts) => {
-            let s = float_expr(*s, n, next, values, ev);
+            let s = float_expr(*s, n, next, k, ev);
             ev.insert(cb.id.id);
+            // The results of the call an unboxed tuple's `case` takes
+            // apart, which it returns evaluated.
+            let taken = crate::ww::taken_results(&s, |g| k.arity.get(g).copied(), k.results);
             let alts = alts
                 .into_iter()
                 .map(|a| {
                     if let AltCon::Con(c, fs) = &a.con {
-                        // The fields its building computed, and the field
-                        // of a newtype (the evaluated scrutinee).
+                        // The fields its building computed, the field of a
+                        // newtype (the evaluated scrutinee), and the fields
+                        // of an unboxed tuple that the call returns
+                        // evaluated.
                         let computed = values.computed_fields(c);
                         let newtype = values.is_newtype_ctor(c);
+                        let tuple = crate::cpr::is_utup(c);
                         for (j, f) in fs.iter().enumerate() {
                             let comp =
                                 computed.is_some_and(|cs| cs.get(j).copied().unwrap_or(false));
-                            if newtype || comp || f.ty.is_unboxed() {
+                            let returned =
+                                tuple && taken.is_some_and(|t| t.get(j).copied().unwrap_or(false));
+                            if newtype || comp || returned || f.ty.is_unboxed() {
                                 ev.insert(f.id.id);
                             }
                         }
                     }
                     Alt {
                         con: a.con,
-                        rhs: float_expr(a.rhs, n, next, values, ev),
+                        rhs: float_expr(a.rhs, n, next, k, ev),
                     }
                 })
                 .collect();
             Expr::Case(Box::new(s), cb, t, alts)
         }
-        e => map_children(e, &mut |c| float_expr(c, n, next, values, ev)),
+        e => map_children(e, &mut |c| float_expr(c, n, next, k, ev)),
     }
 }
 

@@ -925,7 +925,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false, &mut 0)
+    params_at_calls(p, false, None, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -940,10 +940,50 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// variables they added to their set of evaluated variables (BUG-0129:
 /// Core to MIR counts its work in tests).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true, work)
+    params_at_calls(p, true, None, work)
 }
 
-fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String, Vec<bool>> {
+/// [`whnf_params`] and [`whnf_results`] as one greatest fixed point
+/// (BUG-0339's a56): a call also passes evaluated a field of an unboxed
+/// tuple that the function it took apart returns evaluated, so a loop
+/// that passes on the array a worker returned it keeps its parameter
+/// evaluated, and the worker, passed it, its result. Both start from
+/// everything evaluated and only lose facts, alternately, until neither
+/// changes: the pair is then consistent, and it holds at every call and
+/// return for the same reason each one alone does (by induction over the
+/// steps of a run, from `main`). Separately, neither sees the other's
+/// facts, and each loses what only the other could prove. For float-in;
+/// Core → MIR keeps the two separately.
+pub fn whnf_params_and_results(
+    p: &Program,
+) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
+    let mut res = utup_results(p);
+    loop {
+        let params = params_at_calls(p, true, Some(&res), &mut 0);
+        let mut next = whnf_results_with(p, &params);
+        // Never a fact back: the facts only shrink, so the loop ends (they
+        // do anyway, both analyses being monotone).
+        for (f, r) in next.iter_mut() {
+            if let Some(old) = res.get(f) {
+                r.iter_mut().zip(old).for_each(|(x, y)| *x &= *y);
+            }
+        }
+        if next == res {
+            return (params, res);
+        }
+        res = next;
+    }
+}
+
+/// `results`: the evaluated results of the functions returning unboxed
+/// tuples, whose fields a `case` taking a call apart binds evaluated
+/// ([`whnf_params_and_results`]); `None` counts no such field.
+fn params_at_calls(
+    p: &Program,
+    values: bool,
+    results: Option<&HashMap<String, Vec<bool>>>,
+    work: &mut u64,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let none = HashSet::new();
     let mut arity: HashMap<&str, usize> = HashMap::new();
@@ -986,6 +1026,7 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
                 ev: &mut ev,
                 changed: false,
                 values,
+                results,
                 work: 0,
             };
             w.expr(if xs.is_empty() { &b.expr } else { body }, &mut env);
@@ -1041,18 +1082,7 @@ pub fn whnf_results_counted(
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
-    let mut res: HashMap<String, Vec<bool>> = HashMap::new();
-    for b in &p.binds {
-        let mut t = &b.ty;
-        while let Type::Forall(_, _, x) | Type::Fun(_, _, x) = t {
-            t = x;
-        }
-        if let Type::Con(c, ts) = t
-            && crate::cpr::is_utup(c)
-        {
-            res.insert(b.name.clone(), vec![true; ts.len()]);
-        }
-    }
+    let mut res = utup_results(p);
     loop {
         let mut changed = false;
         for b in &p.binds {
@@ -1087,6 +1117,46 @@ pub fn whnf_results_counted(
     }
 }
 
+/// Every result of every function returning an unboxed tuple, evaluated:
+/// where the greatest fixed points start.
+fn utup_results(p: &Program) -> HashMap<String, Vec<bool>> {
+    let mut res: HashMap<String, Vec<bool>> = HashMap::new();
+    for b in &p.binds {
+        let mut t = &b.ty;
+        while let Type::Forall(_, _, x) | Type::Fun(_, _, x) = t {
+            t = x;
+        }
+        if let Type::Con(c, ts) = t
+            && crate::cpr::is_utup(c)
+        {
+            res.insert(b.name.clone(), vec![true; ts.len()]);
+        }
+    }
+    res
+}
+
+/// The results in `res` of the function returning an unboxed tuple that
+/// `e` calls saturated (after the bindings Core Lint allows before it);
+/// `arity` gives the number of parameters of a top-level function.
+pub(crate) fn taken_results<'r>(
+    e: &Expr,
+    arity: impl Fn(&str) -> Option<usize>,
+    res: &'r HashMap<String, Vec<bool>>,
+) -> Option<&'r Vec<bool>> {
+    let mut e = e;
+    while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
+        e = b;
+    }
+    let (mut h, args) = e.collect_args();
+    while let Expr::TyApp(x, _) = h {
+        h = x;
+    }
+    let Expr::Global(g) = h else { return None };
+    (arity(g.as_str())? == args.len())
+        .then(|| res.get(g.as_str()))
+        .flatten()
+}
+
 /// The walk of [`whnf_results`] over the returns of a function body.
 struct RetWalk<'a> {
     p: &'a Program,
@@ -1100,19 +1170,12 @@ impl RetWalk<'_> {
     /// The results of the function returning an unboxed tuple that `e`
     /// calls saturated (after the bindings Core Lint allows before it).
     fn call(&self, e: &Expr) -> Option<&Vec<bool>> {
-        let mut e = e;
-        while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
-            e = b;
-        }
-        let (mut h, args) = e.collect_args();
-        while let Expr::TyApp(x, _) = h {
-            h = x;
-        }
-        let Expr::Global(g) = h else { return None };
-        let b = self.p.bind(g)?;
-        (split_fun(&b.expr).1.len() == args.len())
-            .then(|| self.res.get(g))
-            .flatten()
+        let p = self.p;
+        taken_results(
+            e,
+            |g| p.bind(g).map(|b| split_fun(&b.expr).1.len()),
+            self.res,
+        )
     }
 
     /// Walks `e` with `x` added to `env`, then takes `x` out again unless
@@ -1218,6 +1281,9 @@ struct CallWalk<'a> {
     changed: bool,
     /// Only values count (not speculatable expressions).
     values: bool,
+    /// The evaluated results of the functions returning unboxed tuples
+    /// ([`whnf_params_and_results`]), if known.
+    results: Option<&'a HashMap<String, Vec<bool>>>,
     /// Nodes visited and variables added to `env` (BUG-0129).
     work: u64,
 }
@@ -1328,12 +1394,26 @@ impl CallWalk<'_> {
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
                 let scrut_added = env.insert(b.id.id);
+                let arity = self.arity;
+                let taken = self
+                    .results
+                    .and_then(|r| taken_results(scrut, |g| arity.get(g).copied(), r));
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
                     // strict field was evaluated before construction, and
-                    // a value of an unboxed type cannot be a thunk.
+                    // a value of an unboxed type cannot be a thunk. A
+                    // field of an unboxed tuple is what the call returns.
                     let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
+                        if crate::cpr::is_utup(c)
+                            && let Some(t) = taken
+                        {
+                            for (f, ok) in fs.iter().zip(t) {
+                                if *ok && env.insert(f.id.id) {
+                                    added.push(f.id.id);
+                                }
+                            }
+                        }
                         for f in self.spec.evaluated_binders(c, fs) {
                             if env.insert(f.id.id) {
                                 added.push(f.id.id);

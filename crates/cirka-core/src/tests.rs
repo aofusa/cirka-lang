@@ -2910,6 +2910,33 @@ fn opt_floats_single_alternative_cases_out_of_strict_lets() {
     assert!(!all.contains("con I#"), "{all}");
 }
 
+/// The parameters and results together (BUG-0339's a56): in
+/// [`cpr_loop`], `loop` passes itself the array `step` returned, and
+/// `step` returns the array `loop` passed it. Each fact needs the other,
+/// so the two analyses alone prove neither; together they prove both. A
+/// thunk that may fail in the result proves neither.
+#[test]
+fn whnf_params_and_results_prove_each_other() {
+    let p = parse_program(FileId(0), &cpr_loop("(con UTup2 (Bytes Int#) u 0)")).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    assert!(!crate::ww::whnf_params(&p)["loop"][0]);
+    assert_eq!(crate::ww::whnf_results(&p)["step"], vec![false, true]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![true, true]);
+    let p = parse_program(
+        FileId(0),
+        &cpr_loop(
+            "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+               (con UTup2 (Bytes Int#) t 0))",
+        ),
+    )
+    .unwrap();
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![false, true]);
+}
+
 #[test]
 fn whnf_params_need_values_at_every_call() {
     // `go` gets an evaluated `W` from `main` and itself (through a newtype
