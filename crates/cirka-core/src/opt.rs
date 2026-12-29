@@ -1729,6 +1729,13 @@ struct Simp<'a> {
     /// own type is removed).
     tys: HashMap<u32, Type>,
     /// Variables known to be bound to a constructor applied to atoms.
+    /// A variable in `known` is evaluated (BUG-0340): a `case` of it picks
+    /// the alternative and a strict binding of it is a substitution, so
+    /// nothing evaluates it again. Bound by `let!` or in an alternative of
+    /// a `case`, it is; bound lazily, only when building the constructor
+    /// evaluates nothing ([`Simp::remember`]): a strict field holding a
+    /// variable that may be a thunk evaluates that variable when the
+    /// constructor is evaluated.
     known: HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
     /// Variables known to be evaluated (`let!` and case binders, lambdas).
     evaluated: HashSet<u32>,
@@ -1841,13 +1848,34 @@ impl Simp<'_> {
         }
     }
 
-    fn remember(&mut self, x: u32, r: &Expr) {
+    /// Whether building `e` evaluates nothing ([`crate::value::Values::value`],
+    /// BUG-0339), counting as evaluated the variables this pass knows to
+    /// be: those in `evaluated`, the unboxed ones and the known
+    /// constructors (evaluated by the invariant of `known`).
+    fn value(&self, e: &Expr) -> bool {
+        self.values.value(e, &|v: &Id| {
+            self.evaluated.contains(&v.id)
+                || self.known.contains_key(&v.id)
+                || self.env.get(&v.id).is_some_and(|(_, u)| *u)
+        })
+    }
+
+    /// Records what `x = r` tells of `x`: a lambda is evaluated, a
+    /// constructor of atoms is known. `strict` says whether the binding
+    /// evaluates `r` (`let!`): the constructor is then evaluated, its strict
+    /// fields with it. Bound lazily (BUG-0340), a constructor is known only
+    /// when it is a value ([`Self::value`]): `let w = W x` with a strict
+    /// field and `x` maybe a thunk is not evaluated, and taking it apart
+    /// without evaluating it would not evaluate `x`. Nothing is recorded
+    /// then: the `case` of `w` stays, and evaluates `x` through `w`.
+    fn remember(&mut self, x: u32, r: &Expr, strict: bool) {
         // A lambda is a value: its variable is evaluated.
         if is_lam(r) {
             self.evaluated.insert(x);
         }
         if let Expr::Con(k, ts, a) = r
             && a.iter().all(|e| e.is_atom())
+            && (strict || self.value(r))
         {
             self.known.insert(x, (k.clone(), ts.clone(), a.clone()));
         }
@@ -1860,10 +1888,14 @@ impl Simp<'_> {
         }
         // A constructor packed into `Any` (an existential field, like the
         // handler in a list of handlers, spec-v0.0.7.md §2.7): the cast
-        // that unpacks it to its own type meets a known constructor.
+        // that unpacks it to its own type meets a known constructor. A
+        // constructor bound lazily only when it is a value, as above; a
+        // known variable is evaluated already.
         if let Expr::Cast(y, Type::Any) = r {
             let con = match &**y {
-                Expr::Con(k, ts, a) if a.iter().all(|e| e.is_atom()) => {
+                Expr::Con(k, ts, a)
+                    if a.iter().all(|e| e.is_atom()) && (strict || self.value(y)) =>
+                {
                     Some((k.clone(), ts.clone(), a.clone()))
                 }
                 Expr::Var(v) => self.known.get(&v.id).cloned(),
@@ -2227,6 +2259,8 @@ impl Simp<'_> {
         {
             // let b = K e (e total)  ⇒  let! u = e in let b = K u: no thunk
             // for a constructor whose strict fields are cheap to compute.
+            // Each `u` is bound by `let!`, so it is evaluated where `b` is
+            // bound: `K u` is a value for `remember` (BUG-0340).
             self.hit();
             self.st.floated += 1;
             let Expr::Con(c, ts, args) = r else {
@@ -2241,6 +2275,7 @@ impl Simp<'_> {
                     let u = Binder::new(Id::new("u", self.next), Mult::Many, ft);
                     self.next += 1;
                     self.bind(&u);
+                    self.evaluated.insert(u.id.id);
                     atoms.push(Expr::Var(u.id.clone()));
                     binds.push((u, a));
                 }
@@ -2311,7 +2346,7 @@ impl Simp<'_> {
             self.sub.insert(x, r);
             return self.run(k);
         }
-        self.remember(x, &r);
+        self.remember(x, &r, false);
         let body = self.run(k);
         Expr::Let(Bind::NonRec(b, Box::new(r)), Box::new(body))
     }
@@ -2504,7 +2539,7 @@ impl Simp<'_> {
             self.sub.insert(x, r);
             return self.run(k);
         }
-        self.remember(x, &r);
+        self.remember(x, &r, true);
         self.evaluated.insert(x);
         let body = self.run(k);
         // let! b = f a in b  ⇒  f a: a call returns its value in WHNF
@@ -2991,11 +3026,21 @@ impl Simp<'_> {
         Some(k.fields.iter().map(|f| f.subst_all(&s)).collect())
     }
 
-    /// A constructor of atoms that is a value (BUG-0339): building it
-    /// evaluates nothing, so it may be bound lazily in front of the strict
-    /// binding that holds it. One that holds a CAF in a strict field is
-    /// not: bound lazily, it would not be evaluated when the strict
-    /// binding is dropped unused.
+    /// A constructor of atoms that is a value (BUG-0339) if its variables
+    /// are evaluated: building it then evaluates nothing, so it may be
+    /// bound lazily in front of the strict binding that holds it. One that
+    /// holds a CAF in a strict field is not: bound lazily, it would not be
+    /// evaluated when the strict binding is dropped unused.
+    ///
+    /// The variables count as evaluated (`any_var`), though one may be a
+    /// thunk in aCHC (BUG-0340), because the floats that use this keep
+    /// the strict binding `let! b = K u` and record nothing of `u`:
+    /// - `u` is not known: on the next round `let_lazy` judges
+    ///   `let u = K' x` with the variables it knows ([`Self::remember`]).
+    /// - If `K`'s field is lazy, `K' x` was built lazily before as well;
+    ///   if it is strict, `let! b = K u` evaluates `u`, and `x` with it.
+    /// - Unused, `let! b = K u` is not dropped: [`Self::total`] does not
+    ///   take an unevaluated `u` in a strict field for total.
     fn con_value(&self, a: &Expr) -> bool {
         matches!(a, Expr::Con(..)) && a.is_value() && self.values.value(a, &crate::value::any_var)
     }
