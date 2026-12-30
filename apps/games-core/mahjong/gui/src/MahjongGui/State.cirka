@@ -1,0 +1,179 @@
+module MahjongGui.State;
+
+-- The types of the mahjong GUI (22-games-2d.md §12.1.4, FEAT-0344): the
+-- state that `MahjongGui.Play` keeps, the mode of the moves, the calls of
+-- seat 0 and the notes of a frame. No rules here.
+import Mahjong.Table as T;
+
+-- The mode of the moves: `Mine` (the table is `Acting 0`), `Ask f` (an
+-- offer, `f` the button in focus from 0), `Wait n` (a computer seat acts
+-- in `n` frames) and `Done` (the hand is over).
+data Mode deriving (Eq, Show) { Mine; Ask Int; Wait Int; Done; }
+
+-- Where the tile of a meld of seat 0 came from: the seat (-1 for a closed
+-- kan) and the tile. The core does not keep it; a meld that the GUI did not
+-- see made (a hand-made table) counts as from seat 3.
+data Called deriving (Eq, Show) { MkCalled Int Int; }
+
+fn calledFrom(c : Called) -> Int {
+  match c {
+    MkCalled s _ => s;
+  }
+}
+
+fn calledTile(c : Called) -> Int {
+  match c {
+    MkCalled _ k => k;
+  }
+}
+
+-- The first settings: the seed (0 to 999999999, 1 by default), the first
+-- tiles of the wall (`--wall`, none by default) and the dealer (0 to 3, 0
+-- by default).
+data Start deriving (Eq, Show) { MkStart Int (List Int) Int; }
+
+fn defaultStart() -> Start { MkStart 1 Nil 0 }
+
+fn startSeed(s : Start) -> Int {
+  match s {
+    MkStart seed _ _ => seed;
+  }
+}
+
+fn startWall(s : Start) -> List Int {
+  match s {
+    MkStart _ w _ => w;
+  }
+}
+
+fn startDealer(s : Start) -> Int {
+  match s {
+    MkStart _ _ d => d;
+  }
+}
+
+-- What a frame did, in order (the output of the headless app).
+data Note deriving (Eq, Show) {
+  Did String;
+  Said String;
+  Refused String;
+  Asked String;
+  Ended String;
+}
+
+-- The state of the GUI: the fields below, in order.
+-- `stStart`: the first settings.
+-- `stTable`: the table.
+-- `stMode`: the mode.
+-- `stCursor`: the mark in the hand.
+-- `stRiichiMode`: whether a riichi tile is being picked.
+-- `stReason`: why the last move was refused (empty: none).
+-- `stLog`: the GUI's log: the core's lines, the oldest first.
+-- `stRiichiAt`: per seat, the index in the river (the oldest 0) of the riichi tile, or -1.
+-- `stLast`: the seat and the river index of the last discard.
+-- `stCalls`: per meld of seat 0, where its tile came from.
+-- `stPrevPoints`: the points of the four seats before the last move.
+-- `stPrevRiichi`: the riichi of the four seats before the last move.
+-- `stPointer`: the pointer in the last frame.
+-- `stNotes`: what this frame did, in order.
+data State {
+  MkState
+    Start
+    T.Table
+    Mode
+    Int
+    Bool
+    String
+    (List String)
+    (List Int)
+    (Maybe (Int, Int))
+    (List Called)
+    (List Int)
+    (List Bool)
+    (Maybe (Int, Int))
+    (List Note);
+}
+
+fn stStart(st : State) -> Start {
+  match st {
+    MkState x _ _ _ _ _ _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stTable(st : State) -> T.Table {
+  match st {
+    MkState _ x _ _ _ _ _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stMode(st : State) -> Mode {
+  match st {
+    MkState _ _ x _ _ _ _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stCursor(st : State) -> Int {
+  match st {
+    MkState _ _ _ x _ _ _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stRiichiMode(st : State) -> Bool {
+  match st {
+    MkState _ _ _ _ x _ _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stReason(st : State) -> String {
+  match st {
+    MkState _ _ _ _ _ x _ _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stLog(st : State) -> List String {
+  match st {
+    MkState _ _ _ _ _ _ x _ _ _ _ _ _ _ => x;
+  }
+}
+
+fn stRiichiAt(st : State) -> List Int {
+  match st {
+    MkState _ _ _ _ _ _ _ x _ _ _ _ _ _ => x;
+  }
+}
+
+fn stLast(st : State) -> Maybe (Int, Int) {
+  match st {
+    MkState _ _ _ _ _ _ _ _ x _ _ _ _ _ => x;
+  }
+}
+
+fn stCalls(st : State) -> List Called {
+  match st {
+    MkState _ _ _ _ _ _ _ _ _ x _ _ _ _ => x;
+  }
+}
+
+fn stPrevPoints(st : State) -> List Int {
+  match st {
+    MkState _ _ _ _ _ _ _ _ _ _ x _ _ _ => x;
+  }
+}
+
+fn stPrevRiichi(st : State) -> List Bool {
+  match st {
+    MkState _ _ _ _ _ _ _ _ _ _ _ x _ _ => x;
+  }
+}
+
+fn stPointer(st : State) -> Maybe (Int, Int) {
+  match st {
+    MkState _ _ _ _ _ _ _ _ _ _ _ _ x _ => x;
+  }
+}
+
+fn stNotes(st : State) -> List Note {
+  match st {
+    MkState _ _ _ _ _ _ _ _ _ _ _ _ _ x => x;
+  }
+}

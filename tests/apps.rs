@@ -61,11 +61,13 @@ const SUITE: &str = "apps";
 /// shard passes about 1000 s. At the speed of CI run 52449117851 the case
 /// lines of the shards sum to about 1605 s, 1057 s and 596 s; the platformer
 /// (FEAT-0343's U6b, about 627 s by its estimates) is in the shard 3, and the
-/// mahjong's GUI (U7) is placed by the time of its first CI run.
-const GUI_SHARDS: [(&str, usize); 6] = [
+/// mahjong's GUI (FEAT-0344's U7a, about 380 s by its estimates) is in the
+/// shard 2.
+const GUI_SHARDS: [(&str, usize); 7] = [
     ("bullet-hell", 3),
     ("chess", 1),
     ("dungeon", 1),
+    ("mahjong", 2),
     ("platformer", 3),
     ("shooter", 2),
     ("solitaire", 2),
@@ -79,8 +81,8 @@ const GUI_SHARD_COUNT: usize = 3;
 /// and its `gui/sdl` (U4c), the bullet-hell shooter's library, its
 /// `gui/headless` (FEAT-0342's U5b) and its `gui/sdl` (U5c), and the
 /// platformer's library, its `gui/headless` (FEAT-0343's U6b) and its
-/// `gui/sdl` (U6c).
-const REQUIRED_GUI: [&str; 18] = [
+/// `gui/sdl` (U6c), and the mahjong's library (FEAT-0344's U7a).
+const REQUIRED_GUI: [&str; 19] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -99,6 +101,7 @@ const REQUIRED_GUI: [&str; 18] = [
     "apps/games-core/platformer/gui",
     "apps/games-core/platformer/gui/headless",
     "apps/games-core/platformer/gui/sdl",
+    "apps/games-core/mahjong/gui",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];

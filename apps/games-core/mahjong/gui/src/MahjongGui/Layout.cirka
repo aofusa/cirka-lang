@@ -1,0 +1,119 @@
+module MahjongGui.Layout;
+
+-- Where the mahjong GUI puts things, and what a point hits (22-games-2d.md
+-- §12.1.4, FEAT-0344). Logical pixels of 480 x 270, the origin at the top
+-- left. The table is x 0 to 367, the panel starts at x = 372 and the
+-- middle text at x = 100. Seat 1 sits on the right, seat 2 across and
+-- seat 3 on the left.
+
+-- ---- the hand of seat 0 (large tiles, 18 x 26) ----
+
+fn handY() -> Int { 240 }
+
+-- The y of the tile under the mark on your turn: 4 pixels up.
+fn raisedY() -> Int { 236 }
+
+-- The left of tile `i` (0 to `n` - 1) of the hand without the drawn tile.
+fn handX(i : Int) -> Int { 6 + 18 * i }
+
+-- The left of the drawn tile, 6 pixels apart from the `n` tiles.
+fn drawnX(n : Int) -> Int { 12 + 18 * n }
+
+-- Whether `(x, y)` is in the rectangle at `(rx, ry)` of `w` x `h`.
+fn inRect(rx : Int, ry : Int, w : Int, h : Int, p : (Int, Int)) -> Bool {
+  match p {
+    (x, y) => x >= rx && x < rx + w && y >= ry && y < ry + h;
+  }
+}
+
+-- The tile of the hand that `p` hits: 0 to `n` - 1, or `n` for the drawn
+-- tile (when there is one). The rectangle of a tile is 18 wide from its
+-- left and 30 high from y = 236 (a raised tile too).
+fn handHit(n : Int, drawn : Bool, p : (Int, Int)) -> Maybe Int {
+  let hits = filter (\i => inRect (handX i) raisedY 18 30 p) (range 0 (n - 1));
+  match hits {
+    k :: _ => Just k;
+    Nil => if (drawn && inRect (drawnX n) raisedY 18 30 p) { Just n } else { Nothing };
+  }
+}
+
+-- ---- the melds of seat 0 (small tiles) ----
+
+-- The corner of meld `j` (0 to 3): two melds a row.
+fn meldX(j : Int) -> Int { 268 + 49 * (j % 2) }
+
+fn meldY(j : Int) -> Int { 240 + 15 * (j / 2) }
+
+-- ---- the hands of the computer seats (backs) ----
+
+-- The corner of back `i` of seat `s` (1 to 3); `i` = 13 is the drawn tile,
+-- set apart.
+fn backX(s : Int, i : Int) -> Int {
+  if (s == 1) {
+    349
+  } else if (s == 2) {
+    if (i >= 13) { 259 } else { 112 + 11 * i }
+  } else {
+    4
+  }
+}
+
+fn backY(s : Int, i : Int) -> Int {
+  if (s == 2) {
+    4
+  } else if (i >= 13) {
+    171
+  } else {
+    24 + 11 * i
+  }
+}
+
+-- ---- the rivers ----
+
+-- The corner of the river of seat `s`: six tiles a row, rows going down.
+fn riverX(s : Int) -> Int {
+  if (s == 1) {
+    276
+  } else if (s == 3) {
+    24
+  } else {
+    149
+  }
+}
+
+fn riverY(s : Int) -> Int {
+  if (s == 0) {
+    172
+  } else if (s == 2) {
+    24
+  } else {
+    100
+  }
+}
+
+-- The most tiles a river shows (4 rows of 6).
+fn riverMost() -> Int { 24 }
+
+-- ---- the panel and the middle ----
+
+fn panelX() -> Int { 372 }
+
+fn middleX() -> Int { 100 }
+
+-- ---- the buttons ----
+
+-- The corner of button `s` (0 to 5): three a row.
+fn buttonX(s : Int) -> Int { 100 + 54 * (s % 3) }
+
+fn buttonY(s : Int) -> Int { 134 + 18 * (s / 3) }
+
+-- The button (of `n`) that `p` hits; a button is 48 x 16.
+fn buttonHit(n : Int, p : (Int, Int)) -> Maybe Int {
+  match filter (\s => inRect (buttonX s) (buttonY s) 48 16 p) (range 0 (n - 1)) {
+    b :: _ => Just b;
+    Nil => Nothing;
+  }
+}
+
+-- The wide button `New hand` of the end of a hand: 72 x 16 at (264, 224).
+fn newHandHit(p : (Int, Int)) -> Bool { inRect 264 224 72 16 p }
