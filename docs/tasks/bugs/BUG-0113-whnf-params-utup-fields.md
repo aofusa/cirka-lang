@@ -66,3 +66,5 @@ grep -n 'fn cirka\$bytes_find_loop' out/*.opt.mir   # $u・$slow・$slow$u が�
     v2 への移行の最中に入れると、移行の前後の性能と IR の差の出どころが分からなくなる。BUG-0112 と合わせて扱う方がよい。
   - 13 題材の `main` とのゲートで、直さなくても後退していないことを確かめる: 結果は、13 題材のゲート (7e20677 で計測) はすべて通り、時間を測った行は出力が `main` と一致し、LLVM IR の差分が 0 行だった (http-server は要求/s だけを比べた)。直さなくても `main` から後退していない。
   - 評価の詳細は FEAT-0307 のメモ「項目 5: BUG-0112・BUG-0113 の評価」。
+
+- 2026-12-30 BUG-0344 の修正 (fix/p5-b0344、ADR-421) の部分 B の規則 R1 (積の結合) が、この票の症状を直す見込み: MIR の事実は結合解析 (`whnf_params_and_results_counted`) から取るので、`cirka$bytes_find_loop` の `s` が評価済みのまま残り、MIR が `force` を足さず、uniq.rs が `$u`・`$slow`・`$slow$u` の写しを作らない。回帰の試験 `string_search_loop_keeps_its_bytes_evaluated` を tests/cirkalang.rs に足した (CI の `cirkalang-rest` の分割で走る。ビルドしていない)。`whnf_params` 自身 (投機・CPR) の規則は変えない。それは FEAT-1056 である。IR の門で `string_search_paths` が小さくなるのを確かめ、CI で症状が消えたら親が閉じる。未解決: 試験が R1 に頼る前提 (MIR の関数名が `cirka$bytes_find_loop` で始まる) は CI で初めて確かめる。

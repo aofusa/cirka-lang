@@ -68,3 +68,5 @@ BUG-0340 の正しさ (計算する欄の評価を落とさない) を保った�
 
 - 2026-12-30 現象の節の数は、`docs/artifacts/b340r/irt/` に復号した文 (git の管理外) を Python で数え直したもの。BUG-0340 の比較では、lazy_stream の `nth` の一意の経路の 1 回分は新しい木のほうが短いと IR から読んだ (時間は測っていない)。
 - 2026-12-30 レビューの判定: BUG-0340 は main に入れ、大きさを戻す仕事・worker/wrapper の調べ・実行時間の計測はこの票で行う。
+
+- 2026-12-30 修正を fix/p5-b0344 に実装した (設計 docs/artifacts/b344/design-v5.md v5.2、ADR-421、06-ir.md §1.9)。A: MIR の結合の旗を `lazy_judged` に揃えた。B: 結合解析に R1〜R4 を足した。C: 簡約器が結合解析の事実をシードする (`seed_params`)。D: `lost_seeds` と `IRSEEDLOST`。ローカルではビルドしておらず、CI が初めてコンパイルする。必要な CI: `ci-shards: lint,unit,achc-diff,misc,cirkalang-run` (試験 18〜21・24 は achc-diff、試験 17 は misc)、BUG-0113 の試験は `cirkalang-rest` の分割にあるのでそれも足す。統合の前に全体の実行 1 回と、`ci-shards: misc` の IR の門 (`ir_hashes`) を、基準 52691869424 と比べる。未解決: 試験 1・15 は全体の流れでの扱いに頼る。aCHC の形のシードの喪失は FEAT-1057、worker/wrapper・投機・CPR への規則の拡張は FEAT-1056 で扱う。受け入れ条件と状態は CI の確認後に親が更新する。
