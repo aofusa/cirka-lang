@@ -3693,6 +3693,108 @@ entry:
     assert_eq!(r.stats.allocs, 1, "{:?}", r.stats);
 }
 
+/// The sinking of dups for fields of fields (BUG-0346). In `take` the dup
+/// of `h` (a field of the pair `x`) moves across the match of the box `b`
+/// (a single successor entered from its block alone) to the `drop x`, and
+/// the dup of `p` (a field of the box, which is never dropped itself) moves
+/// past the projection after it to the same drop: the backend sees
+/// `dup p; dup h; drop x` and specializes both levels. In `branch` the box
+/// is matched after a switch with two arms, so the dup of `h` stays where
+/// it is.
+#[test]
+fn dups_of_fields_of_fields_sink_to_the_outer_drop() {
+    let src = r#"
+type C { C = 0 { h: ptr, t: ptr } }
+type B { B = 0 { p: ptr, n: i64 } }
+type I { I = 0 { v: i64 } }
+type P { P = 0 { a: ptr, b: ptr, k: i64 } }
+
+fn take(x: ptr) -> ptr {
+entry:
+  switch x { C.C => c }
+c:
+  let h = proj x C.C.h
+  let b = proj x C.C.t
+  switch b { B.B => inner }
+inner:
+  let p = proj b B.B.p
+  let n = proj b B.B.n
+  let r = alloc P.P(p, h, n)
+  ret r
+}
+
+fn branch(x: ptr, k: i64) -> ptr {
+entry:
+  switch x { C.C => c }
+c:
+  let h = proj x C.C.h
+  let b = proj x C.C.t
+  switch k { 0 => zero, default => other }
+zero:
+  switch b { B.B => z1 }
+z1:
+  let p = proj b B.B.p
+  let n = proj b B.B.n
+  let r = alloc P.P(p, h, n)
+  ret r
+other:
+  ret h
+}
+
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let b1 = alloc B.B(i2, 10)
+  let x1 = alloc C.C(i1, b1)
+  let r1 = call take(x1)
+  switch r1 { P.P => m1 }
+m1:
+  let k1 = proj r1 P.P.k
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let b2 = alloc B.B(i4, 20)
+  let x2 = alloc C.C(i3, b2)
+  let r2 = call branch(x2, 0)
+  switch r2 { P.P => m2 }
+m2:
+  let k2 = proj r2 P.P.k
+  let s = prim add(k1, k2)
+  ret s
+}
+"#;
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let take = crate::print::print_function(&m, m.func("take").unwrap());
+    assert!(
+        take.contains(
+            "  let p = proj b B.B.p\n  let n = proj b B.B.n\n  dup p\n  dup h\n  drop x\n"
+        ),
+        "{take}"
+    );
+    assert_eq!(
+        take.lines()
+            .filter(|l| l.trim_start().starts_with("dup "))
+            .count(),
+        2,
+        "{take}"
+    );
+    let branch = crate::print::print_function(&m, m.func("branch").unwrap());
+    assert!(
+        branch.contains("  let h = proj x C.C.h\n  dup h\n"),
+        "{branch}"
+    );
+    assert!(
+        branch.contains("  let n = proj b B.B.n\n  dup p\n  drop x\n"),
+        "{branch}"
+    );
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (30, 0));
+    assert_eq!(r.stats.allocs, 10, "{:?}", r.stats);
+}
+
 // ---- FEAT-0092: strict arrays ----
 
 /// Lowers a program that stores computed elements in a boxed array and reads

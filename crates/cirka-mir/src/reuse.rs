@@ -16,7 +16,7 @@
 //! sequence into a uniqueness test (07-backend.md).
 
 use crate::ir::*;
-use crate::perceus::{Mode, Sigs, instr_uses};
+use crate::perceus::{Mode, Sigs, instr_uses, term_uses};
 use std::collections::HashMap;
 
 /// Runs reuse analysis and fusion on every function.
@@ -383,6 +383,12 @@ fn fuse(sigs: &Sigs, f: &mut Function) {
 /// backend sees `dup y..; drop x` and can specialize the drop. A dup is only
 /// moved past instructions that do not consume `y` (`y` stays valid through
 /// `x` until the drop).
+///
+/// When `x` is itself a projection of `w` and no `drop x` is found, the dup
+/// goes to the `drop w` instead (a field of a field, BUG-0346), past
+/// instructions that consume none of `y`, `x` and `w`. A dup whose block
+/// drops neither goes on to the blocks that follow in a straight line
+/// ([`sink_dups_across`]).
 fn sink_dups(sigs: &Sigs, f: &mut Function) {
     let mut parent: HashMap<Var, Var> = HashMap::new();
     for b in &f.blocks {
@@ -407,24 +413,17 @@ fn sink_dups(sigs: &Sigs, f: &mut Function) {
                 i += 1;
                 continue;
             };
-            // Find the drop of x.
-            let mut target = None;
-            for j in i + 1..b.instrs.len() {
-                let ins = &b.instrs[j];
-                let drops_x = matches!(ins, Instr::Drop(v) if *v == x)
-                    || matches!(ins, Instr::Let { rhs: Rhs::DropReuse(v), .. } if *v == x);
-                if drops_x {
-                    target = Some(j);
-                    break;
-                }
-                let uses = instr_uses(sigs, ins);
-                if uses
-                    .iter()
-                    .any(|(v, m)| (*v == y || *v == x) && *m == Mode::Consume)
-                {
-                    break;
-                }
-            }
+            // Find the drop of x, or else of x's own object (the scan for
+            // x may stop past it, where y is consumed after the drop).
+            let target = match scan_drop(sigs, &b.instrs, i + 1, y, &[x], &[x]) {
+                Scan::Found(j) => Some(j),
+                Scan::Blocked | Scan::End => parent.get(&x).and_then(|&w| {
+                    match scan_drop(sigs, &b.instrs, i + 1, y, &[x, w], &[w]) {
+                        Scan::Found(j) => Some(j),
+                        _ => None,
+                    }
+                }),
+            };
             match target {
                 // Only dups lie in between: already in place (moving would
                 // just swap dups forever).
@@ -441,6 +440,133 @@ fn sink_dups(sigs: &Sigs, f: &mut Function) {
                     // Re-examine the instruction now at i.
                 }
                 _ => i += 1,
+            }
+        }
+    }
+    sink_dups_across(sigs, f, &parent);
+}
+
+/// What [`scan_drop`] found.
+enum Scan {
+    /// The `drop` / `drop_reuse` of a target, at this index.
+    Found(usize),
+    /// An instruction that consumes `y` or one of its sources first.
+    Blocked,
+    /// Neither, up to the end of the block.
+    End,
+}
+
+/// Scans `instrs` from index `from` for the `drop` / `drop_reuse` of one
+/// of `targets`, stopping at an instruction that consumes `y` or one of
+/// the sources `srcs` it relies on.
+fn scan_drop(
+    sigs: &Sigs,
+    instrs: &[Instr],
+    from: usize,
+    y: Var,
+    srcs: &[Var],
+    targets: &[Var],
+) -> Scan {
+    for (j, ins) in instrs.iter().enumerate().skip(from) {
+        let dropped = match ins {
+            Instr::Drop(v)
+            | Instr::Let {
+                rhs: Rhs::DropReuse(v),
+                ..
+            } => Some(*v),
+            _ => None,
+        };
+        if dropped.is_some_and(|v| targets.contains(&v)) {
+            return Scan::Found(j);
+        }
+        if instr_uses(sigs, ins)
+            .iter()
+            .any(|(v, m)| (*v == y || srcs.contains(v)) && *m == Mode::Consume)
+        {
+            return Scan::Blocked;
+        }
+    }
+    Scan::End
+}
+
+/// How many blocks a dup may move down (BUG-0346).
+const SINK_HOPS: usize = 4;
+
+/// Moves `dup y` (`y` a projection of `x`, maybe of a projection `x` of
+/// `w`) whose block drops neither `x` nor `w` down to just before the first
+/// such drop in the blocks that follow it in a straight line: each the only
+/// successor of the one before (a `jump`, or a `switch` whose arms all go
+/// there, as a match of a single constructor does) and entered from it
+/// alone, never the entry (BUG-0346). As in one block, the dup only moves
+/// past instructions and terminators that consume none of `y`, `x` and
+/// `w`, so `y` stays valid; the blocks it enters are dominated by its own,
+/// so `y` is defined there. The backend then sees the dup next to the drop
+/// and specializes it (04-memory-model.md §2.1).
+fn sink_dups_across(sigs: &Sigs, f: &mut Function, parent: &HashMap<Var, Var>) {
+    let preds = f.predecessors();
+    // (block, index) of a dup, and (block, index) of the drop it goes before.
+    let mut moves: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (i, ins) in b.instrs.iter().enumerate() {
+            let Instr::Dup(y) = *ins else { continue };
+            let Some(&x) = parent.get(&y) else { continue };
+            let srcs: Vec<Var> = std::iter::once(x).chain(parent.get(&x).copied()).collect();
+            if !matches!(
+                scan_drop(sigs, &b.instrs, i + 1, y, &srcs, &srcs),
+                Scan::End
+            ) {
+                continue;
+            }
+            let mut at = bi;
+            for _ in 0..SINK_HOPS {
+                let term = &f.blocks[at].term;
+                if term_uses(sigs, term)
+                    .iter()
+                    .any(|(v, m)| (*v == y || srcs.contains(v)) && *m == Mode::Consume)
+                {
+                    break;
+                }
+                let succs = term.successors();
+                let Some(&t) = succs.first() else { break };
+                let ti = t.0 as usize;
+                if ti == 0 || succs.iter().any(|s| *s != t) || preds[ti] != [BlockId(at as u32)] {
+                    break;
+                }
+                match scan_drop(sigs, &f.blocks[ti].instrs, 0, y, &srcs, &srcs) {
+                    Scan::Found(j) => {
+                        moves.push((bi, i, ti, j));
+                        break;
+                    }
+                    Scan::Blocked => break,
+                    Scan::End => at = ti,
+                }
+            }
+        }
+    }
+    if moves.is_empty() {
+        return;
+    }
+    let n = f.blocks.len();
+    let mut removed: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut inserted: Vec<Vec<(usize, Instr)>> = vec![Vec::new(); n];
+    for (bi, i, ti, j) in moves {
+        inserted[ti].push((j, f.blocks[bi].instrs[i].clone()));
+        removed[bi].push(i);
+    }
+    for (b, (gone, mut new)) in f.blocks.iter_mut().zip(removed.into_iter().zip(inserted)) {
+        if gone.is_empty() && new.is_empty() {
+            continue;
+        }
+        // Stable: dups going before the same drop keep their order.
+        new.sort_by_key(|(j, _)| *j);
+        let mut new = new.into_iter().peekable();
+        let old = std::mem::take(&mut b.instrs);
+        for (k, ins) in old.into_iter().enumerate() {
+            while let Some((_, d)) = new.next_if(|(j, _)| *j == k) {
+                b.instrs.push(d);
+            }
+            if !gone.contains(&k) {
+                b.instrs.push(ins);
             }
         }
     }

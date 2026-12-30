@@ -57,11 +57,11 @@ entry:
 alt:
   let m = proj w W.W.m
   let t = proj w W.W.tag
-  dup t
   switch m { M.M => inner }
 inner:
   let xs = proj m M.M.xs
   dup xs
+  dup t
   drop w
   let c = prim bytes_unique(xs)
   let x = prim bytes_get_i64(c, 0)
