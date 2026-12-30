@@ -47,7 +47,7 @@ sha256 = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
 
 # z3 of the development image (Ubuntu 24.04 package 4.8.12). INCOMPLETE: the official
 # 4.8.12 release has no macOS arm64 asset (macos-arm64 is missing on purpose). Kept so that
-# the first candidate of 23 8.3 is on record; see [z3-complete] for the set that has all four.
+# the first candidate of 23 8.3 is on record; see [z3-4.8.16] (nearest complete set) and [z3-complete] (4.8.17) for sets that have all four.
 [z3]
 version = "4.8.12"
 release = "z3-4.8.12"
@@ -72,9 +72,41 @@ url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.12/z3-4.8.12-x64-
 size = 34884761
 sha256 = "a1f6ef3c99456147c4d3f2652dc6bc90951c4ab3fe7741a255eb794f0ab8938c"
 
-# The nearest 4.8.x with all four assets (4.8.16 is the first with macOS arm64; 4.8.17 is the
-# last 4.8.x). Whether the rlimit counts are the same as 4.8.12 is NOT checked (FEAT-0347 runs
-# the proofs with the chosen z3). The coordinator picks between [z3] and [z3-complete].
+# The nearest 4.8.x with all four assets: 4.8.16 (the first release with macOS arm64; 4.8.13 to
+# 4.8.15 have no arm64). 23 8.3 says to pick the closest version to 4.8.12 because the rlimit
+# counts can change between versions; whether they are the same is NOT checked (FEAT-0347 runs
+# the proofs with the chosen z3). The sha256 values were computed on the downloaded files.
+[z3-4.8.16]
+version = "4.8.16"
+release = "z3-4.8.16"
+release_url = "https://github.com/Z3Prover/z3/releases/tag/z3-4.8.16"
+
+[z3-4.8.16.linux-x86_64]
+file = "z3-4.8.16-x64-glibc-2.31.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.16/z3-4.8.16-x64-glibc-2.31.zip"
+size = 44791207
+sha256 = "f792de3bc629f6531234eec9887aae352c614ed183d7a4dcf160a9d32757d750"
+
+[z3-4.8.16.windows-x86_64]
+file = "z3-4.8.16-x64-win.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.16/z3-4.8.16-x64-win.zip"
+size = 53325311
+sha256 = "e7d1fe66a980a20ab85202e2b36d8658c070704cffaf53521296882da912b6ee"
+
+[z3-4.8.16.macos-x86_64]
+file = "z3-4.8.16-x64-osx-10.16.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.16/z3-4.8.16-x64-osx-10.16.zip"
+size = 35006325
+sha256 = "71ed7b6d10c01198187df72cccb8eb6de6d9aa2bf9557b3dd052032524b598a5"
+
+[z3-4.8.16.macos-arm64]
+file = "z3-4.8.16-arm64-osx-10.16.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.16/z3-4.8.16-arm64-osx-10.16.zip"
+size = 32081732
+sha256 = "8620fe43563f8442b2bc4457ef7f8a73404e67296f65734899bd1b18cd8930c3"
+
+# The last 4.8.x, also with all four assets (an alternative to [z3-4.8.16]; it is farther from
+# 4.8.12, so it is not the nearest). The coordinator picks among [z3], [z3-4.8.16], [z3-complete].
 [z3-complete]
 version = "4.8.17"
 release = "z3-4.8.17"
