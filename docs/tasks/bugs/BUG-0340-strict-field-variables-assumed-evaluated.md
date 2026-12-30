@@ -1,6 +1,6 @@
 # BUG-0340: 変数をすべて評価済みとみなすため、正格なフィールドにサンクでありうる変数を持つ構築子の `let!` が、その変数を評価しなくなる (aCHC の `let !w = W x`。float-in・辞書の `let` の大域化・単純化器の既知の構築子)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: critical
 - 発見箇所: BUG-0339 のレビュー (float-in の値の判定を、aCHC の仮引数で確かめた)
 - 関連: BUG-0339, FEAT-0065, FEAT-0066, FEAT-0210, BUG-0032
@@ -42,7 +42,7 @@ BUG-0339 の直し (23c8e29b) は、正格なフィールドの CAF を値から
 
 - [x] 回帰テストを追加 (acdc188f の achc diff `strict_bang_constructor_parameter`、4cc08c9c の core `float_dict_lets_keep_strict_constructors_of_lazy_variables`)。直す前の赤 (a58) と、直した後の緑 (BUG-0339 の全体の実行 a59e = 実行 52613032249) を見た
 - [x] 修正: float-in は評価済みと分かる変数だけを数える (b52c1ca2: `whnf_params` の仮引数 (FEAT-0066)、`let!`・`case` の束縛子、構築で計算したフィールドと newtype のフィールド、unboxed の束縛子、遅延に束縛した値)。辞書の `let` の大域化は、鎖の束縛のうち `let!` と、値の遅延の `let` だけを評価済みとする (c95684d9)。BUG-0339 の全体の実行 (a59e = 実行 52613032249) と IR の門 (a59d = 実行 52610591212) が通った
-- [ ] 3 つ目の場所 (単純化器の `known`): aCHC の差分の試験 (`` g x = let w = W x in w `seq` 3 `` を `g (error "bad")` で呼ぶ) と修正。BUG-0339 が main に入った後の別の単位で、BUG-0338 の後に行う。BUG-0338 と U7a はこれを待たない
+- [x] 3 つ目の場所 (単純化器の `known`): aCHC の差分の試験 (`` g x = let w = W x in w `seq` 3 `` を `g (error "bad")` で呼ぶ) と修正。試験は b697230d・bd13aa3d・7bd12d28 (core の単体テスト 12 と achc diff `strict_field_seq_known_constructor`)、修正は 5e1f5fb2 (遅延に束縛された構築子は値のときだけ `known` にする) と 8662904f (その `case`・`let!` を、計算する欄の `let!` で開く)。BUG-0339 が main に入った後の別の単位で、BUG-0338 の後に行う。BUG-0338 と U7a はこれを待たない
 
 ## メモ
 
@@ -71,3 +71,7 @@ BUG-0339 の直し (23c8e29b) は、正格なフィールドの CAF を値から
   - foldl の複製のサンク (ゲームの 7 本の release で、a59d で 27 個ずつあった関数を同じ名前で数えた) は 189 → 7 (1 本に 1 個ずつ。最初の直しは 14)。ほかの foldl の複製にはサンクがない。
   - 大きさ: 変わった版の合計は 473,339,957 → 472,850,354 で、大きくなったのは 62 版、小さくなったのは 76 版。最初の直しで大きくなった sgemm (+5.52%)・dot (+3.68%) は、hash が a59d と同じに戻った。lazy_stream は release で +13.27% (最初の直しは +24.68%)、debug で +6.00% (同じく +12.08%) で、サンクは 10 のまま (最初の直しは 11)。次は io_after_case の +3.56% で、net_http の 7 本は release で 1 本あたり約 100.56 KB、debug で約 8.01 KB 大きくなった。大きくなった 62 版のうち 60 版は、最初の直しより小さい (例外は vec の release・debug と game_layers の debug)。
   - 大きくなった理由は確認中 (レビューの決定: 統合の全体の実行と並べて、`tests/ir_hashes.rs` の `ir_text` で net_http_transport・lazy_stream・vec の IR を a59d の木 (7434869f) とこの木 (2485b0ad) で取り、`define` ごとの大きさを比べる。main に入れるのは、その結論の後)。
+- 2026-12-30 統合の木 b6b0fe22 (main 9f76cffe + この票 16cf94b5 + FEAT-0344 U7a 31a7137e) の全体の実行 52691766529 は緑。木 69d1bd85 は実行の head 2394cbe3 の木と同じ。GHC との比較は 207 件 (各組のログの `compared N with GHC` の和)、ICE らしい行は 0。main の最後の全体の実行 (52673138333) と比べて、unit の `cirka_core` が 177 → 189 (この票の単体テスト 12)、achc-diff が 133 → 134 (`strict_field_seq_known_constructor.hs`)。
+- 2026-12-30 統合の木の IR の門 52691869424 を main の IR (52673228472) と比べた (IRHASH・IRTHUNKS・IRTHUNKFN の行): サンクの増えた版は 0、CirkaLang のサンクは release 534 → 352・debug 527 → 345、foldl の複製のサンクは 189 → 7。変わった 120 版のうち、元の版が切り替えで変わっていない 71 版は、この票の門 (52687414127) と同じ hash。main に入れた後の IR の門の基準は 52691869424。
+- 2026-12-30 大きくなった理由 (`ir_text` で net_http_transport・lazy_stream・vec の IR を 7434869f と 2485b0ad で取って比べた。復号した文は、どれも門の `IRHASH` の長さと FNV-1a 64 に一致): 強制の追加は 0、複製・インライン展開は 0 バイトで、増えたのは参照数と箱のコードだった。net_http_transport (release +100,573) は、使われない `let!` (強制の命令にならない) のために欄の値 2 つを CPS の奥まで運ぶ。lazy_stream (+25,608) と vec (+7,377) は、worker/wrapper が箱をほどかずに渡す。大きさを戻す仕事は BUG-0344 で行う。
+- 2026-12-30 レビューの判定 (合格) の後、main を 9f76cffe → b6b0fe22 に早送りして push した (BUG-0343 の票 be8463cc と一緒に)。
