@@ -535,7 +535,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 
 - **替わるもの:** `bin/cirka` はセルフホストのビルド。**`lib/cirka/rt/` のランタイムも CirkaLang で書いたものに替わる** (最初は境界を変えず、同じファイル名・同じ配置・同じ flavour (release・debug・pic・pic-debug)。Rust のものと同じ試験で比べる)。
 - **替わらないもの:** 配置 (§8.2)、アーカイブの名前、イメージの使い方。
-- **7A の間は替わらないもの:** clang・lld・llvm-ar など (LLVM は C++ の外部の道具で、`cirka` が IR を渡す先であり、7A の移行の対象ではない)、z3、mingw-w64 の部品、Open SDK。**7A のあとの段が置き換える** (ADR-418〜420、[24-selfhost-evolution.md](24-selfhost-evolution.md))。
+- **7A の間は替わらないもの:** clang・lld・llvm-ar など (LLVM は C++ の外部の道具で、`cirka` が IR を渡す先であり、7A の移行の対象ではない)、z3、mingw-w64 の部品、Open SDK。clang・lld・llvm-ar と z3 は、7A のあとの段が置き換える (ADR-418〜420、[24-selfhost-evolution.md](24-selfhost-evolution.md))。mingw-w64 の部品と Open SDK の扱いは、7B-1 (PE32+・Mach-O のリンカ) の単位で決める。
   - 7B-1 (自前のネイティブバックエンドと内蔵のリンカ) が、clang・llvm・ld (lld) の役を置き換える。比べるために `--backend=llvm` は 7B-1 の門まで残す。
   - 7C (内蔵の SMT ソルバ) が z3 を置き換える。z3 は検証用の oracle `--smt=z3` として、任意で残す。
   - 7C が終わると、Linux のアーカイブとイメージは clang・lld・z3 なしで足りる (`FROM scratch` に `cirka` だけを置いて動く)。配置 (§8.2) とアーカイブの中身は、そのとき改める。

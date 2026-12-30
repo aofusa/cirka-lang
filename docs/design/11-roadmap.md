@@ -146,7 +146,7 @@ SX の各チケットを必要とする時点:
 
 #### 7A の範囲と原則 (FEAT-0349、ADR-409)
 
-- **範囲**: Rust の約 265 000 行 (テストを含む) と、crate の外のもの。
+- **範囲**: Rust の約 265 000 行 (テストを含む。2026-12-28 の数。be8463cc では 273 104 行、24-selfhost-evolution.md §2) と、crate の外のもの。
   - 全部の crate: `cirka`・`achc`・共有の crate・ランタイム (`cirka-runtime`)・行列のカーネル・bindgen・SMT・LSP・fmt・lint。
   - crate の外: `tests/` のハーネス (約 30 000 行)・`bench/`・`examples/`。
   - 移す先は CirkaLang である。C など別の言語には置き換えない。アセンブリが要るところは、CirkaLang から書けるようにすることを最初の案にする。

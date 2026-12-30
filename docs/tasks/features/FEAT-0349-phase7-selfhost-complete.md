@@ -17,7 +17,7 @@ Phase 7 は 4 つの段 (7A・7B-1・7B-2・7C) に広がった (2026-12-30、AD
 
 ## 範囲
 
-- 全部の crate: `cirka`・`achc`・共有の crate (`cirka-core`・`cirka-mir`・`cirka-codegen-llvm`・`cirka-driver`・`cirka-diagnostics`・`cirka-bindgen`・`cirka-smt` など)・`cirkalang-*`・`achc-*`・ランタイム (`cirka-runtime`)・`cirka-bigint`・`cirka-kernels` (行列のカーネル)・LSP・fmt・lint・`cirka-testkit`。Rust の約 265 000 行 (テストを含む) が対象で、`cirka` の全コマンドと言語の全体 (トレイト・依存型・証明 (SMT)・線形性・効果・FFI・最適化・クロスビルド) を含む。
+- 全部の crate: `cirka`・`achc`・共有の crate (`cirka-core`・`cirka-mir`・`cirka-codegen-llvm`・`cirka-driver`・`cirka-diagnostics`・`cirka-bindgen`・`cirka-smt` など)・`cirkalang-*`・`achc-*`・ランタイム (`cirka-runtime`)・`cirka-bigint`・`cirka-kernels` (行列のカーネル)・LSP・fmt・lint・`cirka-testkit`。Rust の約 265 000 行 (テストを含む。2026-12-28 の数。be8463cc では 273 104 行、24-selfhost-evolution.md §2) が対象で、`cirka` の全コマンドと言語の全体 (トレイト・依存型・証明 (SMT)・線形性・効果・FFI・最適化・クロスビルド) を含む。
 - crate の外: `tests/` のハーネス (約 30 000 行)・`bench/`・`examples/`・Rust で書かれた `scripts/` の部分。
 - 移す先は CirkaLang。C など別の言語には置き換えない。アセンブリが要るところは、CirkaLang から書けるようにすることを最初の案にする。
 - 残るもの (外部の道具): LLVM (clang・lld・llvm-ar など)・z3。xwin は配布では使わない (23 §4.1)。CI の Windows のビルドが今使う xwin は、D6 (23 §4.6) で扱う。**答えが出た** (所有者の承認、2026-12-30、ADR-418): LLVM・Clang・z3 は 7A の間は残る。7B-1 (FEAT-0356) が clang・llvm・ld を、7C (FEAT-0358) が z3 を置き換える (z3 は `--smt=z3` の oracle に残す)。
@@ -55,7 +55,7 @@ Phase 7 は 4 つの段 (7A・7B-1・7B-2・7C) に広がった (2026-12-30、AD
 
 - (a) 既存のすべての試験が、セルフホストの `cirka` で通る。
 - (b) すべてのプログラム (アプリ・ゲーム・ベンチ・セルフホスト自身) で、IR が Rust のビルドと一致する (今の IR の門)。許す違いは、1 つずつ理由を持つ。ランタイムの境界を変えた単位は、その IR の変化を理由つきで認める。
-- (c) Stage 2 と Stage 3 の実行ファイルがバイト単位で一致する (今の固定点は IR の一致。FEAT-0318)。
+- (c) Stage 2 と Stage 3 の実行ファイルがバイト単位で一致する (今の固定点 (FEAT-0318、ADR-349、17-selfhost.md §10.2) は v2 の部分集合のセルフホストで、IR と実行ファイルの両方の一致を確かめている。7A ではこれを全機能のコンパイラで求める)。
 - (d) コンパイルの時間とメモリが Rust のビルドとの比で記録され、限度は始めに決める。
 - (e) aCHC の試験 (GHC との差分・互換の計測を含む) が、CirkaLang で作った `achc` で通る。
 - (f) 新しいランタイムで、すべての実行試験・リークチェック・valgrind・TSan が通り、性能が落ちない (許す幅は 7A-1 の最初に決める)。
@@ -101,5 +101,5 @@ Phase 7 は 4 つの段 (7A・7B-1・7B-2・7C) に広がった (2026-12-30、AD
 
 - 閾値 (性能の許す幅・計測の限度) は、7A-1 の最初に決める。今決めると古くなる。
 - 機能の表も 7A-1 で作る。
-- ランタイムの設計が 7E の前提で、答えが出なければ 7A-5 に入らない (11-roadmap.md §7 の最大のリスク)。
+- ランタイムの設計が 7A-5 の前提で、答えが出なければ 7A-5 に入らない (11-roadmap.md §7 の最大のリスク)。
 - 2026-12-30: 所有者が Phase 7 を 4 つの段に広げることを承認した (ADR-418〜420、24-selfhost-evolution.md)。このチケットは 7A (Stage I) の親になり、小段階の名前を 7A〜7I から 7A-1〜7A-8 に改め、完了の条件に (h)・(i) を足し、(c) をバイト単位の一致にした。LLVM・z3 の「要確認」は、7A の間は残ると決まった。7B-1・7B-2・7C は FEAT-0356・0357・0358。

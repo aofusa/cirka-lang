@@ -11,7 +11,7 @@
 
 外部の `z3` と C のランタイムをなくし、`cirka` の単一のバイナリだけで全機能が動くようにする。
 
-- **SMT ソルバ**: CirkaLang で書く CDCL(T) を内蔵する。`cirka-smt` の今の使われ方 (24 §2: 量化子のない `Int`・`Bool`・非解釈関数) に、ビットベクタと `rlimit` と反例を足して覆う。`--smt=builtin` で内蔵を使い、`--smt=z3` で z3 を検証用の oracle にする (z3 は残す)。
+- **SMT ソルバ**: CirkaLang で書く CDCL(T) を内蔵する。`cirka-smt` の今の使われ方 (24 §2: 量化子のない `Int`・`Bool`・非解釈関数。非線形の積が少し混じる) に、ビットベクタと `rlimit` と反例を足して覆う。`--smt=builtin` で内蔵を使い、`--smt=z3` で z3 を検証用の oracle にする (z3 は残す)。
 - **Linux**: 生の syscall のランタイム (起動・TLS・メモリ・スレッド・入出力・時刻・シグナル) と、自前の libm (musl の `src/math` に倣う。IEEE-754 に正確)・DNS・TLS・UTF-8。`FROM scratch` のイメージに `cirka` だけを置いて、コンパイル・証明・最適化・実行がすべて動く。
 - **Windows・macOS**: OS の標準のライブラリだけを参照する薄い層。
 
@@ -49,4 +49,4 @@
 - 起票: 2026-12-30 (所有者の承認、ADR-418・420)。
 - 規模の見積り (査読側の設計書、測っていない): ソルバが約 10 000〜15 000 行、syscall の層と標準ライブラリが約 12 000〜18 000 行。
 - 参考: MiniSat・CaDiCaL・Z3 の算法の公開された記述、Go の `runtime`・`syscall` (BSD-3-Clause)、musl の `src/math` (MIT。算法を移すときはライセンス文を添える)。24 §3。
-- 要確認 (24 §11): ソルバの健全性 (z3 との差分の試験で確かめる)。`BitVec` が要るか (今の `cirka-smt` は `Int` と `Bool` だけを送る)。
+- 要確認 (24 §11): ソルバの健全性 (z3 との差分の試験で確かめる)。`BitVec` が要るか (今の `cirka-smt` は `Int` と `Bool` だけを送る)。非線形の積 (`*`。`cirkalang-check` の `measure.rs` が作る) は LIA の外で、どう扱うか (24 §11)。
