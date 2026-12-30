@@ -21,7 +21,9 @@
 //! `<project>#lint`, `<project>#test`, `<project>#build`, `<project>#cases` or
 //! `<project>/<case>`.
 //! `CIRKA_BLESS=1` writes the expected files from the run (never for a
-//! leak) and formats the sources.
+//! leak) and formats the sources. `CIRKA_TEST_FILTER=<substring>` (CI's
+//! `ci-cases`) keeps only the entries whose name contains it: they go through
+//! `run_suite`, as in every harness (FEAT-1054).
 //!
 //! The projects are split in four test functions, so that CI runs them in
 //! four shards (FEAT-0339, FEAT-0341, FEAT-0342, 10-testing.md §6):

@@ -136,7 +136,10 @@
 #                            misc with 0 runs under valgrind fails. `apps`,
 #                            `apps-gui-1`, `apps-gui-2` and `apps-gui-3` are not run under
 #                            ci-memcheck (their harness always runs valgrind)
-#   ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
+#   ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards, the
+#                            apps shards too (`apps`, `apps-gui-1` to
+#                            `apps-gui-3`: their entries go through the same
+#                            filter, FEAT-1054): the
 #                            harness runs only the cases whose name contains
 #                            the text (tests/lib.rs, cirka-testkit). Not a
 #                            full run (no check of the totals). A shard in

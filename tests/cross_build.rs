@@ -1030,18 +1030,10 @@ fn ci_cases_sets_the_case_filter_and_ends_the_full_run() {
     let p = plan("ci-cases: net_tls_", "ci/run").unwrap();
     assert_eq!((p["full"].as_str(), p["memcheck"].as_str()), ("false", "0"));
     for (name, _, valgrind, cases) in matrix_entries(&p["matrix"]) {
-        // apps's harness does not read the case filter (9d3100ca).
-        let want = if [
-            "lint",
-            "unit",
-            "runtime",
-            "apps",
-            "apps-gui-1",
-            "apps-gui-2",
-            "apps-gui-3",
-        ]
-        .contains(&name.as_str())
-        {
+        // The plan passes the case filter to the apps shards since FEAT-1054
+        // (their entries go through run_suite; it was left out in 9d3100ca):
+        // only the shards with no integration binary get none.
+        let want = if ["lint", "unit", "runtime"].contains(&name.as_str()) {
             ""
         } else {
             "net_tls_"
