@@ -1,0 +1,177 @@
+module MahjongGui.Result;
+
+-- What the end of a hand shows (22-games-2d.md §12.1.4, FEAT-0344). The
+-- core keeps no result: the finished table has the winner's tiles, melds
+-- and dora indicators as they were before the win, so the yaku, the han
+-- and the fu come again from `scoreFor`. The tile of a ron is the head of
+-- the loser's river, the tile of a tsumo the winner's drawn tile.
+--
+-- The change of a seat's points is its points on the finished table less
+-- its points before the move that ended the hand, less 1000 more when the
+-- seat was in riichi before that move and is not after it: a ronned
+-- riichi discard gets its 1000 back (`refundRiichi`), which the core's
+-- `Points:` line does not count.
+import Mahjong.Score as Sc;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+
+-- A won hand: the winner, the loser (-1 for a tsumo) and the tile.
+data Win deriving (Eq, Show) { MkWin Int Int Int; }
+
+fn winner(x0 : Win) -> Int {
+  match x0 {
+    MkWin w _ _ => w;
+  }
+}
+
+fn loser(x0 : Win) -> Int {
+  match x0 {
+    MkWin _ l _ => l;
+  }
+}
+
+fn winTile(x0 : Win) -> Int {
+  match x0 {
+    MkWin _ _ k => k;
+  }
+}
+
+-- The win of a finished table (none for an exhaustive draw).
+fn winOf(fin : T.Table) -> Maybe Win {
+  match T.tPhase fin {
+    T.Over kind w l => if (kind == 1) {
+      Just (MkWin w (0 - 1) (T.pDrawn (T.playerAt fin w)))
+    } else if (kind == 2) {
+      Just (MkWin w l (Ti.nthOr (T.pDiscards (T.playerAt fin l)) 0 0))
+    } else {
+      Nothing
+    };
+    _ => Nothing;
+  }
+}
+
+-- The score of a won hand.
+fn winScore(fin : T.Table) -> Maybe Sc.Score {
+  match winOf fin {
+    Just x => T.scoreFor fin (winner x) (winTile x) (loser x < 0);
+    Nothing => Nothing;
+  }
+}
+
+-- The winner's closed tiles without the tile of the win (a tsumo's drawn
+-- tile is in the hand; a ron's is not).
+fn closedTiles(fin : T.Table) -> List Int {
+  match winOf fin {
+    Just x => if (loser x < 0) {
+      Ti.removeOne (winTile x) (T.pHand (T.playerAt fin (winner x)))
+    } else {
+      T.pHand (T.playerAt fin (winner x))
+    };
+    Nothing => Nil;
+  }
+}
+
+fn nthBool(xs : List Bool, i : Int) -> Bool {
+  match xs {
+    Nil => False;
+    x :: rest => if (i == 0) { x } else { nthBool rest (i - 1) };
+  }
+}
+
+-- The change of the points of seat `s` (the rule above), from the points
+-- and the riichi of the four seats before the move.
+fn changeOf(fin : T.Table, points : List Int, riichi : List Bool, s : Int) -> Int {
+  let p = T.playerAt fin s;
+  let refunded = nthBool riichi s && not (T.pRiichi p);
+  let back = if (refunded) { 1000 } else { 0 };
+  T.pPoints p - Ti.nthOr points s 0 - back
+}
+
+-- The changes of the four seats.
+fn changes(fin : T.Table, points : List Int, riichi : List Bool) -> List Int {
+  map (\s => changeOf fin points riichi s) (range 0 3)
+}
+
+-- The points and the riichi of the four seats of a table (what the GUI
+-- keeps before a move).
+fn pointsOf(t : T.Table) -> List Int { map T.pPoints (T.tPlayers t) }
+
+fn riichiOf(t : T.Table) -> List Bool { map T.pRiichi (T.tPlayers t) }
+
+tests {
+  fn dead() -> List Int { Ti.tilesOf "1111z4444444444z" }
+
+  -- A computer hand far from tenpai.
+  fn noten() -> T.Player { T.newPlayer (Ti.tilesOf "1m4m7m1p4p7p1s4s7s123z5z") }
+
+  fn table(ps : List T.Player, dealer : Int, ph : T.Phase) -> T.Table {
+    T.MkTable dealer 27 ps (Ti.tilesOf "9999s") dead 0 ph Nil
+  }
+
+  fn after(r : Result String T.Table) -> T.Table {
+    match r {
+      Ok t => t;
+      Err m => panic m;
+    }
+  }
+
+  -- Whether the core logged the line `s`.
+  fn logged(t : T.Table, s : String) -> Bool { length (filter (\l => l == s) (T.logLines t)) > 0 }
+
+  fn pointSum(xs : List Int) -> Int { foldl (\n, x => n + x) 0 xs }
+
+  test "a riichi tsumo: the drawn tile, 13 closed tiles and the deposit" do {
+    -- You (not the dealer; P1 is) are in riichi with 24000 points and draw
+    -- 8s: 234m 567m 345p 66s 888s, Riichi, Menzen tsumo and Tanyao, 3 han;
+    -- 20 + 2 (tsumo) + 4 (the concealed 888s) = 26, so 30 fu. The basic
+    -- points are 30 * 2^5 = 960: the dealer P1 pays 2000, P2 and P3 1000.
+    -- P2 is in riichi too, so the deposit is 2 sticks (2000, paid when you
+    -- and P2 declared, before this move): you get 4000 + 2000. The changes
+    -- sum to +2000, the deposit.
+    let drawn = T.setDrawn (T.newPlayer (Ti.tilesOf "234m567m345p66s888s")) 25;
+    let you = T.setPoints (T.setRiichi drawn True) 24000;
+    let p2 = T.setPoints (T.setRiichi noten True) 24000;
+    let prev = table [you, noten, p2, noten] 1 (T.Acting 0);
+    let fin = after (T.humanTsumo prev);
+    assert (winOf fin == Just (MkWin 0 (0 - 1) 25)) "a tsumo by you on 8s";
+    let closed = closedTiles fin;
+    assert (closed == Ti.tilesOf "234m567m345p66s88s") "13 tiles: one 8s less";
+    assertEqInt (length closed) 13;
+    assertEqInt (Ti.countOf 25 closed) 2;
+    let ds = changes fin (pointsOf prev) (riichiOf prev);
+    assert (ds == [6000, 0 - 2000, 0 - 1000, 0 - 1000]) "You +6000, P1 -2000, P2 and P3 -1000";
+    assertEqInt (pointSum ds) 2000;
+    assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
+  }
+
+  test "a computer's riichi discard that you ron: 1000 less for its refund" do {
+    -- P1 (the dealer) declared riichi with 4m (24000 points, the drawn
+    -- tile -2); you ron it with 2m 3m 5m 6m 7m 3p 4p 5p 5p 5p 6s 7s 8s,
+    -- Tanyao and Pinfu, 2 han 30 fu: 2000 from P1. The core gives P1 its
+    -- 1000 back first, so P1 ends at 23000 and the difference is -1000.
+    let declared = T.setDrawn (T.setDiscards noten [3]) (0 - 2);
+    let p1 = T.setPoints (T.setRiichi declared True) 24000;
+    let you = T.newPlayer (Ti.tilesOf "23567m34555p678s");
+    let prev = table [you, p1, noten, noten] 1 (T.Offering 1 3 0);
+    let fin = after (T.humanRon prev);
+    let ds = changes fin (pointsOf prev) (riichiOf prev);
+    assert (ds == [2000, 0 - 2000, 0, 0]) "You +2000, P1 -2000";
+    assertEqInt (pointSum ds) 0;
+    assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
+  }
+
+  test "your riichi discard that a computer rons: no refund to take off" do {
+    -- You (the dealer) declare riichi with 5p; P1 rons it with 2 han 30 fu
+    -- (2000; P1 is not the dealer). Before the move you were not in
+    -- riichi, so the difference is the change.
+    let you = T.newPlayer (Ti.tilesOf "123m456m789m12p55s5p");
+    let p1 = T.newPlayer (Ti.tilesOf "234m567m345p678s5p");
+    let prev = table [you, p1, noten, noten] 0 (T.Acting 0);
+    let fin = after (T.discardStep prev 13 True);
+    assert (T.isOver fin) "P1 rons";
+    let ds = changes fin (pointsOf prev) (riichiOf prev);
+    assert (ds == [0 - 2000, 2000, 0, 0]) "You -2000, P1 +2000";
+    assertEqInt (pointSum ds) 0;
+    assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
+  }
+}

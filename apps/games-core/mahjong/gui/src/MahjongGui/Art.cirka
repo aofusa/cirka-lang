@@ -1,0 +1,839 @@
+module MahjongGui.Art;
+
+-- The pictures of the mahjong GUI and their atlas (22-games-2d.md §12.1.4,
+-- FEAT-0344), drawn for it. A tile is its body (rows of text: an edge of 1
+-- pixel, the face, a shadow of 1 pixel on the right and at the bottom, the
+-- inner corners rounded by 1 pixel) with its signs put over it by a
+-- function (`compose`): a numbered tile shows its number and the mark of
+-- its suit in the suit's colour (the characters a square frame with a
+-- cross, the circles a ring with a dot, the bamboos a bar with knots), a
+-- wind its letter and a dragon its sign (the white a thin blue frame, the
+-- green a leaf, the red a flame). The small tiles take the digits and the
+-- letters of `Game.Font`; the large tiles have their own. A tile on its
+-- side is the small tile turned clockwise (`turn`). Every pixel is opaque
+-- or wholly transparent and every colour has the alpha 255, so no pixel
+-- is blended. The order of the atlas (`packAtlas 480`): the 95 glyphs (0
+-- to 94), the small tiles (95 to 128, by kind), the tiles on their side
+-- (129 to 162), the large tiles (163 to 196), the small back (197), the
+-- back on its side (198), the riichi stick (199), the button (200), the
+-- wide button (201), the frame of the end of a hand (202) and the table
+-- (203).
+import Game.Art as Art;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Vulkan.Image as I;
+
+-- ---- the picture numbers ----
+
+-- The glyph of the space: the first of `Game.Font.glyphs`.
+fn glyphFirst() -> Int { 0 }
+
+-- The small tile (11 x 15) of the kind `k` (0 to 33).
+fn smallTile(k : Int) -> Int { 95 + k }
+
+-- The small tile of the kind `k` on its side (15 x 11).
+fn turnedTile(k : Int) -> Int { 129 + k }
+
+-- The large tile (18 x 26) of the kind `k`.
+fn bigTile(k : Int) -> Int { 163 + k }
+
+fn smallBack() -> Int { 197 }
+
+fn turnedBack() -> Int { 198 }
+
+fn stickPicture() -> Int { 199 }
+
+fn buttonPicture() -> Int { 200 }
+
+fn wideButtonPicture() -> Int { 201 }
+
+fn framePicture() -> Int { 202 }
+
+fn tablePicture() -> Int { 203 }
+
+-- ---- the colours ----
+
+fn grey() -> I.Rgba { I.rgba 136 136 136 255 }
+
+fn yellow() -> I.Rgba { I.rgba 255 224 96 255 }
+
+-- The tint of a tile that cannot be chosen.
+fn dim() -> I.Rgba { I.rgba 112 112 112 255 }
+
+fn clear() -> I.Rgba { I.rgba 0 0 0 0 }
+
+-- The colour of the suit `s`: 0 the characters, 1 the circles, 2 the bamboos.
+fn suitColour(s : Int) -> I.Rgba {
+  if (s == 0) {
+    I.rgba 196 40 40 255
+  } else if (s == 1) {
+    I.rgba 36 84 190 255
+  } else {
+    I.rgba 30 130 66 255
+  }
+}
+
+fn windColour() -> I.Rgba { I.rgba 30 30 36 255 }
+
+-- The colour of the dragon `d`: 0 the white, 1 the green, 2 the red.
+fn dragonColour(d : Int) -> I.Rgba {
+  if (d == 0) {
+    I.rgba 60 80 160 255
+  } else if (d == 1) {
+    I.rgba 30 130 66 255
+  } else {
+    I.rgba 196 40 40 255
+  }
+}
+
+-- ---- the palettes (`.` and any other character are transparent) ----
+
+-- `o` the edge, `f` the face, `s` the shadow.
+fn bodyPalette() -> Art.Palette {
+  let shadow = ('s', I.rgba 196 188 164 255);
+  Art.palette [('o', I.rgba 52 48 40 255), ('f', I.rgba 240 236 220 255), shadow]
+}
+
+-- `e` the edge, `b` the face, `g` the lines of its grid.
+fn backPalette() -> Art.Palette {
+  let grid = ('g', I.rgba 70 104 176 255);
+  Art.palette [('e', I.rgba 220 224 236 255), ('b', I.rgba 46 78 150 255), grid]
+}
+
+-- `#` in the colour `c`.
+fn ink(c : I.Rgba) -> Art.Palette { Art.palette [('#', c)] }
+
+-- ---- the rows ----
+
+fn smallBodyRows() -> List String {
+  [
+    "ooooooooooo",
+    "oofffffffoo",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "offffffffso",
+    "oosssssssoo",
+    "ooooooooooo"
+  ]
+}
+
+fn bigBodyRows() -> List String {
+  [
+    "oooooooooooooooooo",
+    "ooffffffffffffffoo",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "offfffffffffffffso",
+    "oossssssssssssssoo",
+    "oooooooooooooooooo"
+  ]
+}
+
+fn backRows() -> List String {
+  [
+    "eeeeeeeeeee",
+    "eebgbbbgbee",
+    "ebbgbbbgbbe",
+    "eggggggggge",
+    "ebbgbbbgbbe",
+    "ebbgbbbgbbe",
+    "ebbgbbbgbbe",
+    "eggggggggge",
+    "ebbgbbbgbbe",
+    "ebbgbbbgbbe",
+    "ebbgbbbgbbe",
+    "eggggggggge",
+    "ebbgbbbgbbe",
+    "eebgbbbgbee",
+    "eeeeeeeeeee"
+  ]
+}
+
+fn smallMarks() -> List (List String) {
+  [
+    ["#####", "#.#.#", "#####", "#.#.#", "#####"],
+    [".###.", "#...#", "#.#.#", "#...#", ".###."],
+    ["..#..", ".###.", "..#..", ".###.", "..#.."]
+  ]
+}
+
+fn bigMarks() -> List (List String) {
+  [
+    [
+      "##########",
+      "#...##...#",
+      "#...##...#",
+      "#...##...#",
+      "##########",
+      "#...##...#",
+      "#...##...#",
+      "#...##...#",
+      "##########",
+      ".........."
+    ],
+    [
+      "...####...",
+      ".##....##.",
+      ".#......#.",
+      "#...##...#",
+      "#...##...#",
+      "#...##...#",
+      ".#......#.",
+      ".##....##.",
+      "...####...",
+      ".........."
+    ],
+    [
+      "..######..",
+      "....##....",
+      "....##....",
+      "....##....",
+      "..######..",
+      "....##....",
+      "....##....",
+      "....##....",
+      "..######..",
+      ".........."
+    ]
+  ]
+}
+
+fn bigDigits() -> List (List String) {
+  [
+    [
+      "...##...",
+      "..###...",
+      ".####...",
+      "...##...",
+      "...##...",
+      "...##...",
+      "...##...",
+      "...##...",
+      "...##...",
+      "...##...",
+      ".######.",
+      ".######."
+    ],
+    [
+      ".######.",
+      "##....##",
+      "......##",
+      "......##",
+      ".....##.",
+      "....##..",
+      "...##...",
+      "..##....",
+      ".##.....",
+      "##......",
+      "########",
+      "########"
+    ],
+    [
+      ".######.",
+      "##....##",
+      "......##",
+      "......##",
+      "......##",
+      "..#####.",
+      "..#####.",
+      "......##",
+      "......##",
+      "......##",
+      "##....##",
+      ".######."
+    ],
+    [
+      ".....##.",
+      "....###.",
+      "...####.",
+      "..##.##.",
+      ".##..##.",
+      "##...##.",
+      "##...##.",
+      "########",
+      "########",
+      ".....##.",
+      ".....##.",
+      ".....##."
+    ],
+    [
+      "########",
+      "##......",
+      "##......",
+      "##......",
+      "#######.",
+      "......##",
+      "......##",
+      "......##",
+      "......##",
+      "......##",
+      "##....##",
+      ".######."
+    ],
+    [
+      "..#####.",
+      ".##.....",
+      "##......",
+      "##......",
+      "##......",
+      "#######.",
+      "##....##",
+      "##....##",
+      "##....##",
+      "##....##",
+      "##....##",
+      ".######."
+    ],
+    [
+      "########",
+      "########",
+      "......##",
+      ".....##.",
+      ".....##.",
+      "....##..",
+      "....##..",
+      "...##...",
+      "...##...",
+      "..##....",
+      "..##....",
+      "..##...."
+    ],
+    [
+      ".######.",
+      "##....##",
+      "##....##",
+      "##....##",
+      ".##..##.",
+      "..####..",
+      ".##..##.",
+      "##....##",
+      "##....##",
+      "##....##",
+      "##....##",
+      ".######."
+    ],
+    [
+      ".######.",
+      "##....##",
+      "##....##",
+      "##....##",
+      "##....##",
+      "##....##",
+      ".#######",
+      "......##",
+      "......##",
+      "......##",
+      ".....##.",
+      ".#####.."
+    ]
+  ]
+}
+
+fn bigWinds() -> List (List String) {
+  [
+    [
+      "##########",
+      "##########",
+      "##........",
+      "##........",
+      "##........",
+      "##........",
+      "########..",
+      "########..",
+      "##........",
+      "##........",
+      "##........",
+      "##........",
+      "##########",
+      "##########"
+    ],
+    [
+      "..######..",
+      ".########.",
+      "###....###",
+      "##........",
+      "###.......",
+      ".#######..",
+      "..#######.",
+      ".......###",
+      "........##",
+      "........##",
+      "........##",
+      "###....###",
+      ".########.",
+      "..######.."
+    ],
+    [
+      "##......##",
+      "##......##",
+      "##......##",
+      "##......##",
+      "##......##",
+      "##......##",
+      "##......##",
+      "##..##..##",
+      "##..##..##",
+      "##.####.##",
+      "####..####",
+      "###....###",
+      ".##....##.",
+      ".#......#."
+    ],
+    [
+      "##......##",
+      "###.....##",
+      "####....##",
+      "##.##...##",
+      "##.##...##",
+      "##..##..##",
+      "##..##..##",
+      "##...##.##",
+      "##...##.##",
+      "##....####",
+      "##....####",
+      "##.....###",
+      "##......##",
+      "##......##"
+    ]
+  ]
+}
+
+fn smallDragons() -> List (List String) {
+  [
+    [
+      "#######",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#.....#",
+      "#######"
+    ],
+    [
+      "...#...",
+      "..###..",
+      ".##.##.",
+      ".##.##.",
+      "###.###",
+      "###.###",
+      ".##.##.",
+      "..#.#..",
+      "...#...",
+      "...#...",
+      "..#...."
+    ],
+    [
+      "...#...",
+      "...##..",
+      "..###..",
+      "..####.",
+      ".#####.",
+      ".##.###",
+      "###.###",
+      "##...##",
+      "##...##",
+      ".##.##.",
+      "..###.."
+    ]
+  ]
+}
+
+fn bigDragons() -> List (List String) {
+  [
+    [
+      "############",
+      "#..........#",
+      "#.########.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.#......#.#",
+      "#.########.#",
+      "#..........#",
+      "############"
+    ],
+    [
+      ".....##.....",
+      "....#..#....",
+      "...##..##...",
+      "..###..###..",
+      ".####..####.",
+      ".####..####.",
+      "#####..#####",
+      "#####..#####",
+      "#####..#####",
+      "#####..#####",
+      ".####..####.",
+      ".####..####.",
+      "..###..###..",
+      "...##..##...",
+      "....#..#....",
+      ".....##.....",
+      ".....##.....",
+      "....##......",
+      "...##.......",
+      "..##........"
+    ],
+    [
+      "......#.....",
+      ".....##.....",
+      ".....###....",
+      "....####....",
+      "....#####...",
+      "...######...",
+      "...#######..",
+      "..########..",
+      "..###.####..",
+      ".####..####.",
+      ".###....###.",
+      "####....####",
+      "####.##.####",
+      "####.##.####",
+      "####.##.####",
+      ".###....###.",
+      ".####..####.",
+      "..########..",
+      "...######...",
+      "....####...."
+    ]
+  ]
+}
+
+-- ---- putting the signs on the body ----
+
+-- Element `i` (from 0) of a list.
+fn nthOf[implicit a : Type](xs : List a, i : Int) -> Maybe a {
+  match xs {
+    Nil => Nothing;
+    x :: rest => if (i == 0) { Just x } else { nthOf rest (i - 1) };
+  }
+}
+
+-- The rows `i` of a list of pictures as rows (one row of `.` when there is none).
+fn rowsAt(xs : List (List String), i : Int) -> List String {
+  match nthOf xs i {
+    Just rows => rows;
+    Nothing => ["."];
+  }
+}
+
+fn alphaOf(c : I.Rgba) -> Int {
+  match c {
+    I.MkRgba _ _ _ a => a;
+  }
+}
+
+fn orClear(m : Maybe I.Rgba) -> I.Rgba {
+  match m {
+    Just c => c;
+    Nothing => clear;
+  }
+}
+
+-- The pixel of the sign where it is opaque, else the pixel of the body.
+fn over(top : Maybe I.Rgba, under : Maybe I.Rgba) -> I.Rgba {
+  let c = orClear top;
+  if (alphaOf c == 255) { c } else { orClear under }
+}
+
+-- The picture `top` with its corner at `(dx, dy)` over the picture `body`,
+-- as large as the body.
+fn compose(body : I.Picture, top : I.Picture, dx : Int, dy : Int) -> Result String I.Picture {
+  let w = I.pictureWidth body;
+  let h = I.pictureHeight body;
+  I.picture w h (\x, y => over (I.pixel top (x - dx) (y - dy)) (I.pixel body x y))
+}
+
+-- `compose` with a sign that may be an error.
+fn put(b : I.Picture, t : Result String I.Picture, x : Int, y : Int) -> Result String I.Picture {
+  t >>= \pic => compose b pic x y
+}
+
+-- The picture turned clockwise: the picture `p` of `w` x `h` gives the
+-- picture `q` of `h` x `w` with `q(x, y) = p(y, h - 1 - x)`.
+fn turn(p : I.Picture) -> Result String I.Picture {
+  let h = I.pictureHeight p;
+  I.picture h (I.pictureWidth p) (\x, y => orClear (I.pixel p y (h - 1 - x)))
+}
+
+-- The colour `c` where the pixel is opaque, else transparent.
+fn inkIn(c : I.Rgba, m : Maybe I.Rgba) -> I.Rgba {
+  if (alphaOf (orClear m) == 255) { c } else { clear }
+}
+
+-- The glyph of `Game.Font` of the character code `code` in the colour `c`.
+fn glyphIn(gs : List I.Picture, code : Int, c : I.Rgba) -> Result String I.Picture {
+  match nthOf gs (code - 32) {
+    Nothing => Err "MahjongGui.Art: there is no such glyph";
+    Just g => I.picture 8 8 (\x, y => inkIn c (I.pixel g x y));
+  }
+}
+
+-- The character code of the letter of the wind `k` (27 to 30): E, S, W, N.
+fn windCode(k : Int) -> Int {
+  if (k == 27) {
+    69
+  } else if (k == 28) {
+    83
+  } else if (k == 29) {
+    87
+  } else {
+    78
+  }
+}
+
+-- ---- the tiles ----
+
+-- The small numbered tile `k` (0 to 26): the digit of `Game.Font` at (2, 1)
+-- and the mark of the suit (5 x 5) at (3, 9), in the suit's colour.
+fn smallNumbered(gs : List I.Picture, body : I.Picture, k : Int) -> Result String I.Picture {
+  let c = suitColour (k / 9);
+  let mark = Art.art (ink c) (rowsAt smallMarks (k / 9));
+  put body (glyphIn gs (49 + k % 9) c) 2 1 >>= \withDigit => put withDigit mark 3 9
+}
+
+-- The small tile of the kind `k`: a numbered tile, a wind (its letter of
+-- `Game.Font` at (2, 3)) or a dragon (its sign, 7 x 11, at (2, 2)).
+fn smallFace(gs : List I.Picture, body : I.Picture, k : Int) -> Result String I.Picture {
+  if (k < 27) {
+    smallNumbered gs body k
+  } else if (k < 31) {
+    put body (glyphIn gs (windCode k) windColour) 2 3
+  } else {
+    put body (Art.art (ink (dragonColour (k - 31))) (rowsAt smallDragons (k - 31))) 2 2
+  }
+}
+
+fn smallTilePicture(gs : List I.Picture, k : Int) -> Result String I.Picture {
+  Art.art bodyPalette smallBodyRows >>= \body => smallFace gs body k
+}
+
+-- The large numbered tile `k`: its digit (8 x 12) at (5, 3) and the mark
+-- of the suit (10 x 10) at (4, 16), in the suit's colour.
+fn bigNumbered(body : I.Picture, k : Int) -> Result String I.Picture {
+  let c = suitColour (k / 9);
+  let digit = Art.art (ink c) (rowsAt bigDigits (k % 9));
+  let mark = Art.art (ink c) (rowsAt bigMarks (k / 9));
+  put body digit 5 3 >>= \withDigit => put withDigit mark 4 16
+}
+
+-- The large tile of the kind `k`: a numbered tile, a wind (its letter, 10
+-- x 14, at (4, 5)) or a dragon (its sign, 12 x 20, at (3, 3)).
+fn bigFace(body : I.Picture, k : Int) -> Result String I.Picture {
+  if (k < 27) {
+    bigNumbered body k
+  } else if (k < 31) {
+    put body (Art.art (ink windColour) (rowsAt bigWinds (k - 27))) 4 5
+  } else {
+    put body (Art.art (ink (dragonColour (k - 31))) (rowsAt bigDragons (k - 31))) 3 3
+  }
+}
+
+fn bigTilePicture(k : Int) -> Result String I.Picture {
+  Art.art bodyPalette bigBodyRows >>= \body => bigFace body k
+}
+
+-- ---- the other pictures ----
+
+-- Whether `(x, y)` is in the edge, `e` pixels wide, of a box of `w` x `h`.
+fn inEdge(w : Int, h : Int, e : Int, x : Int, y : Int) -> Bool {
+  x < e || y < e || x >= w - e || y >= h - e
+}
+
+-- A box of `w` x `h` with an edge of `e` pixels.
+fn boxed(w : Int, h : Int, e : Int, edge : I.Rgba, face : I.Rgba) -> Result String I.Picture {
+  I.picture w h (\x, y => if (inEdge w h e x y) { edge } else { face })
+}
+
+-- A button (200, 201): 16 pixels high and `w` wide.
+fn button(w : Int) -> Result String I.Picture {
+  boxed w 16 1 (I.rgba 200 200 184 255) (I.rgba 60 70 90 255)
+}
+
+-- The frame of the end of a hand (202): 344 x 238, an edge of 2 pixels.
+fn frame() -> Result String I.Picture {
+  boxed 344 238 2 (I.rgba 200 160 72 255) (I.rgba 24 36 48 255)
+}
+
+-- The riichi stick (199): 28 x 4, red in the middle 4 x 4.
+fn stick() -> Result String I.Picture {
+  let red = I.rgba 196 40 40 255;
+  let face = I.rgba 236 236 228 255;
+  I.picture 28 4 (\x, _ => if (x >= 12 && x < 16) { red } else { face })
+}
+
+-- The table (203): 480 x 270 of one colour.
+fn table() -> Result String I.Picture {
+  let felt = I.rgba 28 92 64 255;
+  I.picture 480 270 (\_, _ => felt)
+}
+
+-- ---- the atlas ----
+
+-- Every picture or the first error.
+fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) {
+  match x1 {
+    Nil => Ok Nil;
+    Ok pic :: rest => fmap (\more => pic :: more) (allOk rest);
+    Err m :: _ => Err m;
+  }
+}
+
+-- The small tiles, the tiles on their side and the large tiles, by kind.
+fn tilePictures(gs : List I.Picture) -> List (Result String I.Picture) {
+  let small = map (\k => smallTilePicture gs k) (range 0 33);
+  let turned = map (\k => smallTilePicture gs k >>= turn) (range 0 33);
+  concat [small, turned, map bigTilePicture (range 0 33)]
+}
+
+-- The pictures 197 to 203.
+fn partPictures() -> List (Result String I.Picture) {
+  let back = Art.art backPalette backRows;
+  [back, back >>= turn, stick, button 48, button 72, frame, table]
+}
+
+-- The atlas of the game: `Game.Art.packAtlas 480` of the glyphs and the
+-- pictures above.
+fn mahjongAtlas() -> Result String Sc.Atlas {
+  let gs = Font.glyphs;
+  allOk (append (tilePictures gs) partPictures) >>= \pics => Art.packAtlas 480 (append gs pics)
+}
+
+tests {
+  -- The expected values come from a model of 22-games-2d.md §12.1.4 in
+  -- Python (the packing of §4.5, and the pictures from the rows of this
+  -- file and of `Game.Font`), not from a run.
+  fn sizeOf(r : Result String I.Picture) -> (Int, Int) {
+    match r {
+      Ok pic => (I.pictureWidth pic, I.pictureHeight pic);
+      Err _ => (0, 0);
+    }
+  }
+
+  fn rectOf(a : Sc.Atlas, n : Int) -> Sc.Rect {
+    match Sc.atlasRect a n {
+      Just r => r;
+      Nothing => Sc.MkRect 0 0 0 0;
+    }
+  }
+
+  fn pixelOf(r : Result String I.Picture, x : Int, y : Int) -> Maybe I.Rgba {
+    match r {
+      Ok pic => I.pixel pic x y;
+      Err _ => Nothing;
+    }
+  }
+
+  fn alphas(r : Result String I.Picture) -> List Int {
+    match r {
+      Ok pic => map (\w => alphaOf (I.wordRgba w)) (I.pictureWords pic);
+      Err _ => Nil;
+    }
+  }
+
+  fn colour(r : Int, g : Int, b : Int) -> Maybe I.Rgba { Just (I.rgba r g b 255) }
+
+  test "the sizes of the pictures, in the order of the numbers" do {
+    let sizes = map sizeOf (append (tilePictures Font.glyphs) partPictures);
+    assertEqInt (length sizes) 109;
+    assertEqInt (length (filter (\s => s == (11, 15)) sizes)) 35;
+    assertEqInt (length (filter (\s => s == (15, 11)) sizes)) 35;
+    assertEqInt (length (filter (\s => s == (18, 26)) sizes)) 34;
+    assert (sizeOf frame == (344, 238)) "the frame";
+    assert (sizeOf table == (480, 270)) "the table"
+  }
+
+  test "the atlas is 480 x 631" {
+    match mahjongAtlas {
+      Err m => assert False m;
+      Ok a => do {
+        assertEqInt (Sc.atlasSize a) 204;
+        assertEqInt (I.pictureWidth (Sc.atlasPicture a)) 480;
+        assertEqInt (I.pictureHeight (Sc.atlasPicture a)) 631;
+        assert (rectOf a 52 == Sc.MkRect 468 0 8 8) "the last glyph of the first shelf";
+        assert (rectOf a 53 == Sc.MkRect 0 9 8 8) "the first glyph of the second shelf";
+        assert (rectOf a 95 == Sc.MkRect 378 9 11 15) "the small 1m";
+        assert (rectOf a 128 == Sc.MkRect 300 25 11 15) "the small Rd";
+        assert (rectOf a 129 == Sc.MkRect 312 25 15 11) "1m on its side";
+        assert (rectOf a 162 == Sc.MkRect 368 41 15 11) "Rd on its side";
+        assert (rectOf a 163 == Sc.MkRect 384 41 18 26) "the large 1m";
+        assert (rectOf a 196 == Sc.MkRect 57 95 18 26) "the large Rd";
+        assert (rectOf a 197 == Sc.MkRect 76 95 11 15) "the back";
+        assert (rectOf a 198 == Sc.MkRect 88 95 15 11) "the back on its side";
+        assert (rectOf a 199 == Sc.MkRect 104 95 28 4) "the stick";
+        assert (rectOf a 200 == Sc.MkRect 133 95 48 16) "the button";
+        assert (rectOf a 201 == Sc.MkRect 182 95 72 16) "the wide button";
+        assert (rectOf a 202 == Sc.MkRect 0 122 344 238) "the frame";
+        assert (rectOf a 203 == Sc.MkRect 0 361 480 270) "the table"
+      };
+    }
+  }
+
+  test "every pixel of a tile is opaque" do {
+    let opaque = concatMap alphas (tilePictures Font.glyphs);
+    assertEqInt (length opaque) (34 * 165 * 2 + 34 * 468);
+    assertEqInt (length (filter (\a => a /= 255) opaque)) 0
+  }
+
+  test "the colours of a few pixels" do {
+    let gs = Font.glyphs;
+    let oneM = smallTilePicture gs 0;
+    assert (pixelOf oneM 0 0 == colour 52 48 40) "the edge";
+    assert (pixelOf oneM 1 1 == colour 52 48 40) "a rounded corner";
+    assert (pixelOf oneM 9 5 == colour 196 188 164) "the shadow";
+    assert (pixelOf oneM 5 1 == colour 196 40 40) "the ink of the digit";
+    assert (pixelOf oneM 5 13 == colour 196 40 40) "the mark of the characters";
+    let turned = oneM >>= turn;
+    assert (pixelOf turned 0 5 == colour 52 48 40) "turned: the bottom edge on the left";
+    assert (pixelOf turned 13 5 == colour 196 40 40) "turned: the digit on the right";
+    assert (pixelOf (bigTilePicture 8) 6 3 == colour 196 40 40) "the large 9m's digit";
+    assert (pixelOf (bigTilePicture 8) 4 16 == colour 196 40 40) "the large 9m's mark";
+    assert (pixelOf (smallTilePicture gs 27) 3 3 == colour 30 30 36) "the letter E";
+    assert (pixelOf (smallTilePicture gs 31) 2 2 == colour 60 80 160) "the white dragon";
+    assert (pixelOf (smallTilePicture gs 33) 5 2 == colour 196 40 40) "the red dragon";
+    let back = Art.art backPalette backRows;
+    assert (pixelOf back 3 5 == colour 70 104 176) "the grid of the back";
+    assert (pixelOf back 2 2 == colour 46 78 150) "the face of the back"
+  }
+}
