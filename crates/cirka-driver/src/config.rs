@@ -230,6 +230,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The LLVM version that the code generator writes IR for is the one of
+    /// `CIRKA_LLVM_VERSION` in `.env.sample`: a clang of another major
+    /// version is refused before linking.
+    #[test]
+    fn llvm_version_matches_env_sample() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sample = std::fs::read_to_string(root.join(".env.sample")).unwrap();
+        let line = sample
+            .lines()
+            .find_map(|l| l.strip_prefix("CIRKA_LLVM_VERSION="))
+            .unwrap();
+        assert_eq!(
+            line.trim().parse::<u32>(),
+            Ok(cirka_codegen_llvm::CIRKA_LLVM_VERSION)
+        );
+    }
+
     /// Every CIRKA_* variable read by the driver is documented in .env.sample.
     #[test]
     fn env_sample_documents_variables() {

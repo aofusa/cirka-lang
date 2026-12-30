@@ -280,6 +280,7 @@ fn cross_object(
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    crate::native::check_clang_version(&cfg.clang)?;
     let out = std::process::Command::new(&cfg.clang)
         .args(crate::native::llvm_opt_args(opt_level))
         .args(crate::native::clang_target_args(&cfg.clang, target.triple))

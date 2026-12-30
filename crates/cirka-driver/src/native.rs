@@ -195,6 +195,7 @@ pub fn tsan_usable(cfg: &Config) -> bool {
         let (c, exe) = (dir.join("probe.c"), dir.join("probe"));
         let ok = std::fs::write(&c, "int main(void) { return 0; }\n").is_ok()
             && Command::new(&cfg.clang)
+                .arg(NO_DEFAULT_CONFIG)
                 .arg("-fsanitize=thread")
                 .arg(&c)
                 .arg("-o")
@@ -303,20 +304,69 @@ pub fn is_apple_clang_version(version: &str) -> bool {
     version.trim_start().starts_with("Apple clang")
 }
 
+/// The output of `clang --version`: asked once per compiler and process,
+/// for [`is_apple_clang`] and [`check_clang_version`]. `None`: the compiler
+/// does not run.
+fn clang_version_text(clang: &str) -> Option<String> {
+    static SEEN: std::sync::Mutex<Vec<(String, Option<String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, text)) = seen.iter().find(|(c, _)| c == clang) {
+        return text.clone();
+    }
+    let text = Command::new(clang)
+        .arg("--version")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    seen.push((clang.to_string(), text.clone()));
+    text
+}
+
 /// Whether the C compiler `clang` is Apple's: asked once per compiler
 /// and process (`clang --version`). A compiler that does not run is not.
 fn is_apple_clang(clang: &str) -> bool {
-    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, apple)) = seen.iter().find(|(c, _)| c == clang) {
-        return apple;
+    clang_version_text(clang).is_some_and(|v| is_apple_clang_version(&v))
+}
+
+/// The major version in the output of `clang --version`
+/// (`clang version 23.1.8 (...)`, also `Ubuntu clang version 18.1.3`).
+pub fn clang_major_version(version: &str) -> Option<u32> {
+    let rest = version.split("clang version ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The error of a `clang` whose major version is not `expected`, the one of
+/// the IR that this compiler writes (ADR-110, 23-distribution.md §7): an
+/// older clang cannot read the IR, and a newer one may not. It is made
+/// before the link, and names both versions and the clang. The compiler
+/// is asked once per process ([`clang_version_text`]). A clang that does
+/// not run, or whose version line is not recognised, passes: the link
+/// reports it in its own words. Apple's clang passes too, whose version
+/// numbers are Apple's own (it takes the IR as it always has, BUG-0172).
+pub fn check_llvm_version(clang: &str, expected: u32) -> Result<(), String> {
+    let Some(text) = clang_version_text(clang) else {
+        return Ok(());
+    };
+    if is_apple_clang_version(&text) {
+        return Ok(());
     }
-    let apple = Command::new(clang)
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| is_apple_clang_version(&String::from_utf8_lossy(&o.stdout)));
-    seen.push((clang.to_string(), apple));
-    apple
+    match clang_major_version(&text) {
+        Some(major) if major != expected => Err(format!(
+            "`{clang}` is clang {major} (`{}`), but the LLVM IR of this compiler is version \
+             {expected}, which a clang of another major version may not read: use clang \
+             {expected} (CIRKA_CLANG names it; an installation has it in libexec/llvm/bin)",
+            text.lines().next().unwrap_or_default().trim()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`check_llvm_version`] for the LLVM version of the code generator
+/// (`cirka_codegen_llvm::CIRKA_LLVM_VERSION`).
+pub fn check_clang_version(clang: &str) -> Result<(), String> {
+    check_llvm_version(clang, cirka_codegen_llvm::CIRKA_LLVM_VERSION)
 }
 
 /// What Apple's clang needs beyond upstream's options (BUG-0172): no
@@ -338,11 +388,16 @@ pub fn apple_clang_args(apple: bool) -> Vec<String> {
 /// warning about the module's triple. On macOS the triple is the module's
 /// (`Target::llvm_triple`, with the deployment target, ADR-274), and
 /// Apple's clang gets [`apple_clang_args`]. Other targets keep the name
-/// given, so that Linux's command line does not change.
+/// given. Every command line of clang starts with `--no-default-config`:
+/// the configuration files of llvm-mingw's clang (`<triple>-clang.cfg`,
+/// which adds `-rtlib=compiler-rt` and more for mingw) must not join the
+/// link of another target (23-distribution.md §8.1); what the Windows link
+/// needs of them it names itself ([`MINGW_CONFIG_ARGS`]).
 pub fn clang_target_args(clang: &str, target: &str) -> Vec<String> {
     use cirka_codegen_llvm::target::{Os, lookup};
     let mac = lookup(target).ok().filter(|t| t.os == Os::MacOs);
     let mut args = vec![
+        NO_DEFAULT_CONFIG.to_string(),
         format!("--target={}", mac.map_or(target, |t| t.llvm_triple)),
         "-Wno-override-module".to_string(),
     ];
@@ -351,6 +406,22 @@ pub fn clang_target_args(clang: &str, target: &str) -> Vec<String> {
     }
     args
 }
+
+/// The option that stops clang from reading its default configuration
+/// file ([`clang_target_args`]).
+pub const NO_DEFAULT_CONFIG: &str = "--no-default-config";
+
+/// What llvm-mingw's configuration file of a mingw target
+/// (`x86_64-w64-windows-gnu.cfg`) gives clang: its own runtime library,
+/// unwinder and C++ library, and lld. The link for `x86_64-pc-windows-gnu`
+/// names them itself, as clang runs with [`NO_DEFAULT_CONFIG`]
+/// (23-distribution.md §4.3, §8.1; FEAT-0351).
+pub const MINGW_CONFIG_ARGS: [&str; 4] = [
+    "-rtlib=compiler-rt",
+    "-unwindlib=libunwind",
+    "-stdlib=libc++",
+    "-fuse-ld=lld",
+];
 
 /// The triple of Windows, the one target that links from another machine
 /// (with `CIRKA_WINDOWS_SDK_DIR`, ADR-283).
@@ -505,6 +576,49 @@ pub fn windows_link_args(
     args
 }
 
+/// The arguments of `clang` that link the IR file `ll` with the runtime
+/// `rt` into the executable `exe` of a Linux or macOS target (everything but
+/// Windows, [`windows_link_args`]). libm comes before the runtime: the
+/// archive also holds the weak math functions of Rust's compiler-builtins
+/// (`cbrt`, `fma`, `floor`, ...), which would otherwise be taken for the
+/// program's calls instead of the C library's (BUG-0028). ld64 (macOS) has
+/// `-dead_strip` for GNU ld's `--gc-sections`, and takes `-lm` and
+/// `-lpthread` as libSystem (ADR-262). The line starts its target part with
+/// `--no-default-config` ([`clang_target_args`]).
+pub fn unix_link_args(
+    clang: &str,
+    target: &str,
+    ll: &Path,
+    rt: &Path,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = llvm_opt_args(opts.opt_level)
+        .into_iter()
+        .chain(clang_target_args(clang, target))
+        .map(Into::into)
+        .collect();
+    if opts.runtime == RuntimeKind::Tsan {
+        // Runs the instrumentation pass on the `sanitize_thread` functions
+        // and links the ThreadSanitizer runtime.
+        args.push("-fsanitize=thread".into());
+    }
+    let macos = cirka_codegen_llvm::target::lookup(target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    let gc = if macos {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    };
+    args.push(ll.into());
+    args.push("-lm".into());
+    args.push(rt.into());
+    args.extend(opts.link_args.iter().map(std::ffi::OsString::from));
+    args.extend(["-lm", "-lpthread", gc, "-o"].map(std::ffi::OsString::from));
+    args.push(exe.into());
+    args
+}
+
 /// Compiles LLVM IR text into an executable.
 pub fn link_ir(
     cfg: &Config,
@@ -516,6 +630,7 @@ pub fn link_ir(
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    check_clang_version(&cfg.clang)?;
     let rt = find_runtime(cfg, opts.runtime)?;
     if is_windows(&cfg.target) {
         let mut cmd = Command::new(&cfg.clang);
@@ -529,34 +644,8 @@ pub fn link_ir(
         ));
         return run_tool(cmd, &cfg.clang);
     }
-    let mut cmd = Command::new(&cfg.clang);
-    cmd.args(llvm_opt_args(opts.opt_level))
-        .args(clang_target_args(&cfg.clang, &cfg.target));
-    if opts.runtime == RuntimeKind::Tsan {
-        // Runs the instrumentation pass on the `sanitize_thread` functions
-        // and links the ThreadSanitizer runtime.
-        cmd.arg("-fsanitize=thread");
-    }
-    // libm comes before the runtime: the archive also holds the weak math
-    // functions of Rust's compiler-builtins (`cbrt`, `fma`, `floor`, ...),
-    // which would otherwise be taken for the program's calls instead of the
-    // C library's (BUG-0028).
-    // ld64 (macOS) has `-dead_strip` for GNU ld's `--gc-sections`, and
-    // takes `-lm` and `-lpthread` as libSystem (ADR-262).
-    let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
-        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
-    let gc = if macos {
-        "-Wl,-dead_strip"
-    } else {
-        "-Wl,--gc-sections"
-    };
-    let out = cmd
-        .arg(&ll)
-        .arg("-lm")
-        .arg(&rt)
-        .args(&opts.link_args)
-        .args(["-lm", "-lpthread", gc, "-o"])
-        .arg(exe)
+    let out = Command::new(&cfg.clang)
+        .args(unix_link_args(&cfg.clang, &cfg.target, &ll, &rt, opts, exe))
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
     if !out.status.success() {
@@ -1120,6 +1209,7 @@ pub fn link_library(
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    check_clang_version(&cfg.clang)?;
     let compile = |obj: &Path| {
         let mut cmd = Command::new(&cfg.clang);
         cmd.args(library_clang_args(cfg, opts))
@@ -1175,12 +1265,14 @@ pub fn link_library(
 #[cfg(test)]
 mod tests {
     use super::{
-        Emit, HOST_RUSTFLAGS, NativeOptions, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS,
-        RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args, clang_target_args, find_runtime,
-        is_apple_clang_version, is_c_math_function, is_windows, keep_global_args,
-        kept_global_symbols, llvm_opt_args, llvm_opt_level, localize_args, relocatable_link_args,
-        version_script, weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs,
-        windows_link_args, windows_runtime_path, workspace_root,
+        Emit, HOST_RUSTFLAGS, MINGW_CONFIG_ARGS, NO_DEFAULT_CONFIG, NativeOptions, PIC_RUSTFLAGS,
+        PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args,
+        check_clang_version, check_llvm_version, clang_major_version, clang_target_args,
+        find_runtime, is_apple_clang_version, is_c_math_function, is_windows, keep_global_args,
+        kept_global_symbols, library_clang_args, llvm_opt_args, llvm_opt_level, localize_args,
+        relocatable_link_args, unix_link_args, version_script, weak_symbols_to_localize,
+        windows_ffi_args, windows_lib_dirs, windows_link_args, windows_runtime_path,
+        workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -1213,6 +1305,7 @@ mod tests {
             "-O3",
             "-mllvm",
             "-force-ordered-reductions",
+            "--no-default-config",
             "--target=x86_64-pc-windows-msvc",
             "-Wno-override-module",
             "-fuse-ld=lld",
@@ -1514,6 +1607,7 @@ mod tests {
                 Path::new("w/demo.combined.o")
             ),
             [
+                "--no-default-config",
                 "--target=x86_64-unknown-linux-gnu",
                 "-Wno-override-module",
                 "-nostdlib",
@@ -1600,20 +1694,36 @@ mod tests {
         for t in ["x86_64-unknown-linux-gnu", "x86_64-linux-gnu"] {
             assert_eq!(
                 clang_target_args(none, t),
-                [format!("--target={t}"), "-Wno-override-module".to_string()]
+                [
+                    "--no-default-config".to_string(),
+                    format!("--target={t}"),
+                    "-Wno-override-module".to_string()
+                ]
             );
         }
         assert_eq!(
             clang_target_args(none, "aarch64-apple-darwin"),
-            ["--target=arm64-apple-macosx11.0.0", "-Wno-override-module"]
+            [
+                "--no-default-config",
+                "--target=arm64-apple-macosx11.0.0",
+                "-Wno-override-module"
+            ]
         );
         assert_eq!(
             clang_target_args(none, "x86_64-apple-darwin"),
-            ["--target=x86_64-apple-macosx11.0.0", "-Wno-override-module"]
+            [
+                "--no-default-config",
+                "--target=x86_64-apple-macosx11.0.0",
+                "-Wno-override-module"
+            ]
         );
         assert_eq!(
             clang_target_args(none, "x86_64-pc-windows-msvc"),
-            ["--target=x86_64-pc-windows-msvc", "-Wno-override-module"]
+            [
+                "--no-default-config",
+                "--target=x86_64-pc-windows-msvc",
+                "-Wno-override-module"
+            ]
         );
     }
 
@@ -1641,13 +1751,18 @@ mod tests {
         let clang = clang.to_str().unwrap();
         assert_eq!(
             clang_target_args(clang, "x86_64-unknown-linux-gnu"),
-            ["--target=x86_64-unknown-linux-gnu", "-Wno-override-module"]
+            [
+                "--no-default-config",
+                "--target=x86_64-unknown-linux-gnu",
+                "-Wno-override-module"
+            ]
         );
         assert!(!count.exists(), "Linux does not ask the compiler");
         for _ in 0..2 {
             assert_eq!(
                 clang_target_args(clang, "aarch64-apple-darwin"),
                 [
+                    "--no-default-config",
                     "--target=arm64-apple-macosx11.0.0",
                     "-Wno-override-module",
                     "-Xclang",
@@ -1657,5 +1772,208 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&count).unwrap(), "run\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// A stand-in clang: a shell script `body` in a fresh temporary
+    /// directory (which the caller removes), and its path.
+    #[cfg(unix)]
+    fn stand_in_clang(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cirka-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clang = dir.join("clang");
+        std::fs::write(&clang, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, clang)
+    }
+
+    /// The major version is read from the version line of clang, also of
+    /// a distribution's.
+    #[test]
+    fn reads_the_major_version_of_clang() {
+        for (text, major) in [
+            (
+                "clang version 23.1.8 (https://github.com/llvm/llvm-project)\n",
+                Some(23),
+            ),
+            (
+                "Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64\n",
+                Some(18),
+            ),
+            ("clang version 9.0.1\n", Some(9)),
+            ("gcc (GCC) 13.2.0\n", None),
+            ("", None),
+        ] {
+            assert_eq!(clang_major_version(text), major, "{text}");
+        }
+    }
+
+    /// A clang of another major version than the IR's is an error that names
+    /// both versions and the clang; it does not panic. The same version, a
+    /// clang that does not run, and Apple's clang pass. The clang is asked
+    /// once per process.
+    #[cfg(unix)]
+    #[test]
+    fn a_clang_of_another_major_version_is_an_error() {
+        let (dir, old) = stand_in_clang(
+            "version-old",
+            "echo run >> \"$0.count\"\n\
+             echo 'clang version 17.1.0 (https://github.com/llvm/llvm-project)'\n",
+        );
+        let old_s = old.to_str().unwrap();
+        for _ in 0..3 {
+            let e = check_clang_version(old_s).unwrap_err();
+            assert!(e.contains(old_s), "{e}");
+            assert!(e.contains("clang 17"), "{e}");
+            assert!(e.contains("17.1.0"), "{e}");
+            assert!(
+                e.contains(&format!(
+                    "LLVM IR of this compiler is version {}",
+                    cirka_codegen_llvm::CIRKA_LLVM_VERSION
+                )),
+                "{e}"
+            );
+        }
+        let count = std::fs::read_to_string(dir.join("clang.count")).unwrap();
+        assert_eq!(count, "run\n", "`--version` is run once per process");
+        // The version asked for decides.
+        assert_eq!(check_llvm_version(old_s, 17), Ok(()));
+        let e = check_llvm_version(old_s, 23).unwrap_err();
+        assert!(e.contains("clang 17") && e.contains("version 23"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ok = cirka_codegen_llvm::CIRKA_LLVM_VERSION;
+        let (dir, same) = stand_in_clang(
+            "version-same",
+            &format!("echo 'Ubuntu clang version {ok}.1.8 (1)'\n"),
+        );
+        assert_eq!(check_clang_version(same.to_str().unwrap()), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, apple) = stand_in_clang(
+            "version-apple",
+            "echo 'Apple clang version 17.0.0 (clang-1700.0.13.3)'\n",
+        );
+        assert_eq!(check_clang_version(apple.to_str().unwrap()), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The link reports a clang that does not run, in its own words.
+        assert_eq!(
+            check_clang_version("/nonexistent/cirka-test-clang-version"),
+            Ok(())
+        );
+    }
+
+    /// No command line of clang that cirka makes lets clang read its
+    /// default configuration (llvm-mingw's `<triple>-clang.cfg`), and none
+    /// names a configuration file: the Linux and macOS links, Windows',
+    /// and the libraries'. The mingw options that the configuration gave
+    /// are named for the Windows-gnu link instead.
+    #[test]
+    fn no_command_line_reads_a_default_configuration() {
+        let none = "/nonexistent/cirka-test-clang";
+        let opts = NativeOptions {
+            link_args: vec!["-lz".to_string()],
+            ..NativeOptions::default()
+        };
+        let strs = |v: &[std::ffi::OsString]| -> Vec<String> {
+            v.iter().map(|a| a.to_str().unwrap().to_string()).collect()
+        };
+        let no_cfg = |args: &[String], what: &str| {
+            let Some(at) = args.iter().position(|a| a == NO_DEFAULT_CONFIG) else {
+                panic!("{what}: {args:?}");
+            };
+            let first_input = args
+                .iter()
+                .position(|a| a.ends_with(".ll") || a.ends_with(".o"));
+            assert!(first_input.is_none_or(|i| at < i), "{what}: {args:?}");
+            assert!(
+                !args.iter().any(|a| a.ends_with(".cfg")
+                    || a.starts_with('@')
+                    || a.starts_with("--config")),
+                "{what}: {args:?}"
+            );
+        };
+        let ll = Path::new("out.ll");
+        let rt = Path::new("rt.a");
+        let exe = Path::new("a.out");
+        // Linux: the whole line, in the order it always had.
+        let linux = strs(&unix_link_args(
+            none,
+            "x86_64-unknown-linux-gnu",
+            ll,
+            rt,
+            &opts,
+            exe,
+        ));
+        assert_eq!(
+            linux,
+            [
+                "-O3",
+                "-mllvm",
+                "-force-ordered-reductions",
+                "--no-default-config",
+                "--target=x86_64-unknown-linux-gnu",
+                "-Wno-override-module",
+                "out.ll",
+                "-lm",
+                "rt.a",
+                "-lz",
+                "-lm",
+                "-lpthread",
+                "-Wl,--gc-sections",
+                "-o",
+                "a.out"
+            ]
+        );
+        no_cfg(&linux, "linux");
+        for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            let mac = strs(&unix_link_args(none, t, ll, rt, &opts, exe));
+            no_cfg(&mac, t);
+            assert!(mac.iter().any(|a| a == "-Wl,-dead_strip"), "{mac:?}");
+            assert!(!mac.iter().any(|a| a == "-Wl,--gc-sections"), "{mac:?}");
+        }
+        let tsan = NativeOptions {
+            runtime: RuntimeKind::Tsan,
+            ..NativeOptions::default()
+        };
+        no_cfg(
+            &strs(&unix_link_args(
+                none,
+                "x86_64-unknown-linux-gnu",
+                ll,
+                rt,
+                &tsan,
+                exe,
+            )),
+            "tsan",
+        );
+        let win = windows_link_args(
+            none,
+            ll,
+            Path::new("cirka_rt.lib"),
+            None,
+            &opts,
+            Path::new("a.exe"),
+        );
+        no_cfg(&win, "windows");
+        let cfg = crate::Config {
+            clang: none.to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            ..crate::Config::default()
+        };
+        no_cfg(&library_clang_args(&cfg, &opts), "library");
+        no_cfg(
+            &relocatable_link_args(&cfg, Path::new("m.o"), Path::new("rt.a"), Path::new("c.o")),
+            "relocatable",
+        );
+        // What llvm-mingw's configuration gave a mingw target.
+        assert_eq!(
+            MINGW_CONFIG_ARGS,
+            [
+                "-rtlib=compiler-rt",
+                "-unwindlib=libunwind",
+                "-stdlib=libc++",
+                "-fuse-ld=lld"
+            ]
+        );
     }
 }

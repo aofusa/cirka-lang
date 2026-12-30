@@ -19,6 +19,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 pub use target::Target;
 
+/// The major version of LLVM whose IR the code generator writes, and so of
+/// the clang that must read it (ADR-110): `CIRKA_LLVM_VERSION` of
+/// `.env.sample`, which a test of the driver keeps equal to this. The driver
+/// refuses a clang of another major version before it links.
+pub const CIRKA_LLVM_VERSION: u32 = 23;
+
 /// Code generation options.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
