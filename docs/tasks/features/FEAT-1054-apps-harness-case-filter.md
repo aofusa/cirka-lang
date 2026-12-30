@@ -1,6 +1,6 @@
 # FEAT-1054: apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
