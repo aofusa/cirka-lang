@@ -1,0 +1,89 @@
+// Drop specialization of fields of fields with a reuse token (BUG-0346,
+// 04-memory-model.md §2.1). `take` matches a pair `C.C(h, b)` and the box
+// `b = B.B(p, n)` in it, keeps `h` and `p` (their dups come right before
+// the `drop_reuse` of the pair) and builds the result `R.R(p, h)` in the
+// cell of the pair, which has the same size. The backend tests the pair
+// and then the box for uniqueness:
+//   - pair and box unique: neither `h` nor `p` is counted again, the box
+//     is freed in place and the cell of the pair is the token, so the
+//     result reuses it (no new cell);
+//   - pair shared (kept and taken again after): the fields are counted,
+//     the token is null and the result is a new cell; the second call,
+//     with the pair unique again, reuses the cell;
+//   - pair unique, box shared (two pairs hold it): `p` is counted and the
+//     box stays for the other pair, whose call then frees it in place.
+// Every object is freed in the end (the leak check).
+type C { C = 0 { h: ptr, t: ptr } }
+type B { B = 0 { p: ptr, n: i64 } }
+type I { I = 0 { v: i64 } }
+type R { R = 0 { a: ptr, b: ptr } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn take(x: ptr @owned) -> ptr {
+entry:
+  switch x { C.C => c }
+c:
+  let h = proj x C.C.h
+  let b = proj x C.C.t
+  switch b { B.B => inner }
+inner:
+  let p = proj b B.B.p
+  dup p
+  dup h
+  let tok = drop_reuse x
+  let r = alloc R.R(p, h) reuse tok
+  ret r
+}
+
+// Prints `a b` of a result and frees it.
+fn show(r: ptr @owned) -> i64 {
+entry:
+  switch r { R.R => p0 }
+p0:
+  let a = proj r R.R.a
+  let b = proj r R.R.b
+  switch a { I.I => p1 }
+p1:
+  switch b { I.I => p2 }
+p2:
+  let av = proj a I.I.v
+  let bv = proj b I.I.v
+  drop r
+  let _ = extern cirka_write_i64(av)
+  let _ = extern cirka_write_char(32)
+  let _ = extern cirka_write_i64(bv)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let b1 = alloc B.B(i2, 10)
+  let x1 = alloc C.C(i1, b1)
+  let r1 = call take(x1)
+  let _ = call show(r1)
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let b2 = alloc B.B(i4, 20)
+  let x2 = alloc C.C(i3, b2)
+  dup x2
+  let r2 = call take(x2)
+  let _ = call show(r2)
+  let r3 = call take(x2)
+  let _ = call show(r3)
+  let i5 = alloc I.I(5)
+  let i6 = alloc I.I(6)
+  let i7 = alloc I.I(7)
+  let b3 = alloc B.B(i6, 30)
+  dup b3
+  let x3 = alloc C.C(i5, b3)
+  let x4 = alloc C.C(i7, b3)
+  let r4 = call take(x3)
+  let _ = call show(r4)
+  let r5 = call take(x4)
+  let _ = call show(r5)
+  ret 0
+}

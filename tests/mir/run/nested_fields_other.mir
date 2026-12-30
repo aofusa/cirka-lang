@@ -1,0 +1,116 @@
+// The other heap field of the inner cell (BUG-0346, 04-memory-model.md
+// §2.1). `take` matches a pair `C.C(h, b)` and the box `b = B.B(p, q, n)`
+// in it and keeps `h`, `p` and `n`; the box's field `q` (another heap
+// object) is not taken. The backend tests the pair and then the box for
+// uniqueness:
+//   - pair and box unique: `h` and `p` are not counted again, the box's
+//     other pointer field `q` is dropped (and freed, it has no other
+//     holder) and both cells are freed in place; without that drop `q`
+//     would leak;
+//   - pair unique, box shared (two pairs hold it): `p` is counted, the
+//     box is decremented and `q` stays alive for the other pair; `showq`
+//     prints it before the other pair is taken, which then frees `q`;
+//   - pair shared, box unique: the fields are counted, the pair is
+//     decremented, `q` stays alive (`showq` prints it) until the second
+//     call frees the pair, the box and `q`.
+// Every object is freed in the end (the leak check).
+type C { C = 0 { h: ptr, t: ptr } }
+type B { B = 0 { p: ptr, q: ptr, n: i64 } }
+type I { I = 0 { v: i64 } }
+type P { P = 0 { a: ptr, b: ptr, k: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn take(x: ptr @owned) -> ptr {
+entry:
+  switch x { C.C => c }
+c:
+  let h = proj x C.C.h
+  let b = proj x C.C.t
+  switch b { B.B => inner }
+inner:
+  let p = proj b B.B.p
+  let n = proj b B.B.n
+  dup p
+  dup h
+  drop x
+  let r = alloc P.P(p, h, n)
+  ret r
+}
+
+// Prints `a b k` of a result and frees it.
+fn show(r: ptr @owned) -> i64 {
+entry:
+  switch r { P.P => p0 }
+p0:
+  let a = proj r P.P.a
+  let b = proj r P.P.b
+  let k = proj r P.P.k
+  switch a { I.I => p1 }
+p1:
+  switch b { I.I => p2 }
+p2:
+  let av = proj a I.I.v
+  let bv = proj b I.I.v
+  drop r
+  let _ = extern cirka_write_i64(av)
+  let _ = extern cirka_write_char(32)
+  let _ = extern cirka_write_i64(bv)
+  let _ = extern cirka_write_char(32)
+  let _ = extern cirka_write_i64(k)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// Prints the value of `q` of the box in a pair, which stays owned by the caller.
+fn showq(x: ptr @borrowed) -> i64 {
+entry:
+  switch x { C.C => c }
+c:
+  let b = proj x C.C.t
+  switch b { B.B => inner }
+inner:
+  let q = proj b B.B.q
+  switch q { I.I => leaf }
+leaf:
+  let v = proj q I.I.v
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let q1 = alloc I.I(100)
+  let b1 = alloc B.B(i2, q1, 10)
+  let x1 = alloc C.C(i1, b1)
+  let r1 = call take(x1)
+  let _ = call show(r1)
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let i5 = alloc I.I(5)
+  let q2 = alloc I.I(200)
+  let b2 = alloc B.B(i4, q2, 20)
+  dup b2
+  let x2 = alloc C.C(i3, b2)
+  let x3 = alloc C.C(i5, b2)
+  let r2 = call take(x2)
+  let _ = call show(r2)
+  let _ = call showq(x3)
+  let r3 = call take(x3)
+  let _ = call show(r3)
+  let i6 = alloc I.I(6)
+  let i7 = alloc I.I(7)
+  let q3 = alloc I.I(300)
+  let b3 = alloc B.B(i7, q3, 30)
+  let x4 = alloc C.C(i6, b3)
+  dup x4
+  let r4 = call take(x4)
+  let _ = call show(r4)
+  let _ = call showq(x4)
+  let r5 = call take(x4)
+  let _ = call show(r5)
+  ret 0
+}
