@@ -1,0 +1,4 @@
+# The CPU renders 480 x 270 pixels, no GPU is used. Estimated (22-games-2d.md
+# §12.1.4, not measured yet): about 1 s in the debug run and 20 s under
+# valgrind; the first CI run corrects it.
+timeout: 120
