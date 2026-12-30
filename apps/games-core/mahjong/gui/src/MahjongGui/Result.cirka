@@ -120,6 +120,30 @@ tests {
 
   fn total(xs : List Int) -> Int { foldl (\n, x => n + x) 0 xs }
 
+  test "a riichi tsumo: the drawn tile, 13 closed tiles and the deposit" do {
+    -- You (not the dealer; P1 is) are in riichi with 24000 points and draw
+    -- 8s: 234m 567m 345p 66s 888s, Riichi, Menzen tsumo and Tanyao, 3 han;
+    -- 20 + 2 (tsumo) + 4 (the concealed 888s) = 26, so 30 fu. The basic
+    -- points are 30 * 2^5 = 960: the dealer P1 pays 2000, P2 and P3 1000.
+    -- P2 is in riichi too, so the deposit is 2 sticks (2000, paid when you
+    -- and P2 declared, before this move): you get 4000 + 2000. The changes
+    -- sum to +2000, the deposit.
+    let drawn = T.setDrawn (T.newPlayer (Ti.tilesOf "234m567m345p66s888s")) 25;
+    let you = T.setPoints (T.setRiichi drawn True) 24000;
+    let p2 = T.setPoints (T.setRiichi noten True) 24000;
+    let prev = table [you, noten, p2, noten] 1 (T.Acting 0);
+    let fin = after (T.humanTsumo prev);
+    assert (winOf fin == Just (MkWin 0 (0 - 1) 25)) "a tsumo by you on 8s";
+    let closed = closedTiles fin;
+    assert (closed == Ti.tilesOf "234m567m345p66s88s") "13 tiles: one 8s less";
+    assertEqInt (length closed) 13;
+    assertEqInt (Ti.countOf 25 closed) 2;
+    let ds = changes fin (pointsOf prev) (riichiOf prev);
+    assert (ds == [6000, 0 - 2000, 0 - 1000, 0 - 1000]) "You +6000, P1 -2000, P2 and P3 -1000";
+    assertEqInt (total ds) 2000;
+    assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
+  }
+
   test "a computer's riichi discard that you ron: 1000 less for its refund" do {
     -- P1 (the dealer) declared riichi with 4m (24000 points, the drawn
     -- tile -2); you ron it with 2m 3m 5m 6m 7m 3p 4p 5p 5p 5p 6s 7s 8s,

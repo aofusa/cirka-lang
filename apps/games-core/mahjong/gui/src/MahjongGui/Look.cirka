@@ -500,7 +500,7 @@ fn endHeading(t : T.Table) -> String {
   }
 }
 
--- The frame of the end at (12, 16) over the rest, onlyIf the hand is over.
+-- The frame of the end at (12, 16) over the rest, only when the hand is over.
 fn endDraws(st : State) -> List Sc.Draw {
   let t = stTable st;
   if (T.isOver t) {
@@ -771,8 +771,8 @@ tests {
   }
 
   test "7. the end of a won hand: 354 draws" do {
-    -- The design's count (353) takes the heading for 31 characters; it has
-    -- 32, so the frame of the end holds 185 draws and the scene 354.
+    -- 169 draws of the table (as in 3, with the status of 17 characters
+    -- and no buttons) and 185 of the frame of the end (a heading of 32).
     let t1 = ronOffer;
     let t2 = stepped (T.humanRon (T.clearLog t1));
     let ds = drawsOf (stateOf t2 Done 0 (T.logLines t1) noRiichi (Just (1, 0)) Nil t1);
@@ -849,5 +849,56 @@ tests {
     assert (length (filter (\d => pictureOf d == 199) ds) == 0) "no stick";
     assert (lineAt 372 102 ds == says 372 102 "23000") "P1's points";
     assert (lineAt 372 24 ds == says 372 24 "Sticks 0") "no sticks"
+  }
+
+  -- The small tile `i` of a won hand at `(20 + 11i, 38)`.
+  fn wonAt(hand : String, i : Int) -> Sc.Draw {
+    pic (95 + Ti.nthOr (Ti.tilesOf hand) i 0) (20 + 11 * i) 38
+  }
+
+  test "12. the end of a riichi tsumo: the ura dora" do {
+    -- You are in riichi and draw 8s (234m 567m 345p 66s 888s): the closed
+    -- 13 tiles at (20 + 11i, 38), the drawn 8s 6 pixels apart at (169, 38),
+    -- the dora and the ura dora indicators (both N, the 5th and the 10th
+    -- tiles of the dead wall) with 4 backs each.
+    let drawn = T.setDrawn (T.newPlayer (Ti.tilesOf "234m567m345p66s888s")) 25;
+    let you = T.setPoints (T.setRiichi drawn True) 24000;
+    let prev = handMade [you, noten, noten, noten] "9999s" 1 (T.Acting 0);
+    let fin = stepped (T.humanTsumo prev);
+    let ds = drawsOf (stateOf fin Done 0 Nil noRiichi Nothing Nil prev);
+    assert (endLine 22 ds == says 20 22 "Winner: You by tsumo on 8s") "the heading";
+    let closed = map (\i => wonAt "234m567m345p66s88s" i) (range 0 12);
+    assert (endLine 38 ds == append closed [pic 120 169 38]) "the tiles and the drawn 8s";
+    let grey64 = map (Sc.tinted grey) (append (says 20 64 "Dora") (says 180 64 "Ura"));
+    assert (endLine 64 ds == grey64) "Dora and Ura";
+    let dora = [pic 125 60 60, pic 197 74 60, pic 197 88 60, pic 197 102 60, pic 197 116 60];
+    let ura = [pic 125 212 60, pic 197 226 60, pic 197 240 60, pic 197 254 60, pic 197 268 60];
+    assert (endLine 60 ds == append dora ura) "the five places of each";
+    -- The points: the dealer P1 pays 2000, P2 and P3 1000 (3 han 30 fu),
+    -- and your own stick of the deposit comes back: +5000.
+    let row0 = concat [says 20 82 "Riichi", says 140 82 "1", says 176 82 "You  +5000  29000"];
+    let row1 = concat [says 20 92 "Menzen tsumo", says 140 92 "1", says 176 92 "P1   -2000  23000"];
+    let row2 = concat [says 20 102 "Tanyao", says 140 102 "1", says 176 102 "P2   -1000  24000"];
+    assert (endLine 82 ds == row0) "row 0";
+    assert (endLine 92 ds == row1) "row 1";
+    assert (endLine 102 ds == row2) "row 2";
+    assert (endLine 206 ds == says 20 206 "3 han 30 fu") "the summary"
+  }
+
+  test "13. the end of a tsumo with melds: the melds after the tile of the win" do {
+    -- A pon of 5p from P2 and a chi of 3s 4s 5s (4s from P3); you draw 8s
+    -- (234m 66s 888s, Tanyao): the 7 closed tiles, the drawn 8s at (103, 38)
+    -- and the melds from 45 + 11 * 7 = 122, 4 pixels apart.
+    let melds = [W.MkMeld 1 13, W.MkMeld 0 20];
+    let you = T.setDrawn (T.setMelds (T.newPlayer (Ti.tilesOf "234m66s888s")) melds) 25;
+    let prev = handMade [you, noten, noten, noten] "9999s" 1 (T.Acting 0);
+    let fin = stepped (T.humanTsumo prev);
+    let cs = [MkCalled 2 13, MkCalled 3 21];
+    let ds = drawsOf (stateOf fin Done 0 Nil noRiichi Nothing cs prev);
+    let closed = map (\i => wonAt "234m66s88s" i) (range 0 6);
+    let flat = [pic 108 122 38, pic 108 148 38, pic 115 178 38, pic 117 189 38];
+    assert (endLine 38 ds == concat [closed, [pic 120 103 38], flat]) "the tiles and the melds";
+    assert (endLine 42 ds == [pic 142 133 42, pic 150 163 42]) "the called tiles on their side";
+    assert (endLine 64 ds == map (Sc.tinted grey) (says 20 64 "Dora")) "no Ura"
   }
 }
