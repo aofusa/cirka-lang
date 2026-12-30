@@ -194,7 +194,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1052](features/FEAT-1052-closed-instance-dictionaries-at-top-level.md) | 引数がすべて定数の文脈つきインスタンスの辞書を、使う所で毎回組み立てず、トップレベルに 1 つだけ置く | todo | P2 | なし |
 | [FEAT-1053](features/FEAT-1053-png-screenshot-without-pixel-lists.md) | スクリーンショットの PNG を、画素のリストを作らずに書く | todo | P2 | なし |
 | [FEAT-1054](features/FEAT-1054-apps-harness-case-filter.md) | apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る | in-progress | P2 | FEAT-0344 |
-| [FEAT-1055](features/FEAT-1055-worker-rebuilt-pair-without-thunk.md) | worker が分けた対の積み上げ値を `Nil` で組み立て直すとき、サンクにしない (`foldl` の写しの 7 個) | todo | P1 | なし |
+| [FEAT-1055](features/FEAT-1055-worker-rebuilt-pair-without-thunk.md) | worker が分けた対の積み上げ値を `Nil` で組み立て直すとき、サンクにしない (`foldl` の写しの 7 個) | in-progress | P1 | なし |
+| [FEAT-1056](features/FEAT-1056-joint-rules-for-ww-speculate-cpr.md) | 結合解析の規則 R1〜R4 を、worker/wrapper・投機・CPR の評価済みの事実にも足す | todo | P2 | BUG-0344, FEAT-1055 |
+| [FEAT-1057](features/FEAT-1057-force-fields-typed-rebind.md) | `force_fields` が開いた遅延の構築子を、型付きの値として束縛し直す | todo | P2 | BUG-0344 |
 
 
 ## aCHC
@@ -533,7 +535,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0110](bugs/BUG-0110-to-v2-deep-nesting-quadratic.md) | `cirka fmt --to-v2` が、数千段の入れ子の legacy の宣言で、E1012 を出すまでに段数の 2 乗の時間とメモリを使う | todo | minor | FEAT-0306, BUG-0069, BUG-0089 |
 | [BUG-0111](bugs/BUG-0111-show-string-list-quadratic.md) | Prelude の `show` (String と List) が、出力の長さの 2 乗の時間を使う | done | minor | FEAT-0306 |
 | [BUG-0112](bugs/BUG-0112-let-tail-var-not-reduced.md) | Core の簡約が `let x = e in x` を、`e` が構成子・静的な値・未評価の変数のとき `e` にしない | todo | minor | FEAT-0306, FEAT-0254 |
-| [BUG-0113](bugs/BUG-0113-whnf-params-utup-fields.md) | Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない | todo | minor | FEAT-0306, FEAT-1009, BUG-0112 |
+| [BUG-0113](bugs/BUG-0113-whnf-params-utup-fields.md) | Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない | in-progress | minor | FEAT-0306, FEAT-1009, BUG-0112 |
 | [BUG-0114](bugs/BUG-0114-instance-resolution-drops-refinements.md) | インスタンスの解決が洗練型を基の型として照合し、洗練された実装が洗練のない目標に答える | done | critical | BUG-0081, BUG-0121, BUG-0080, FEAT-0307 |
 | [BUG-0115](bugs/BUG-0115-lambda-before-argument-takes-base-type.md) | 引数より先に推敲するラムダの仮引数が基の型になり、洗練を保つ関数の本体を示せない | todo | minor | BUG-0081, BUG-0080, FEAT-0306, FEAT-0307 |
 | [BUG-0116](bugs/BUG-0116-growing-type-loop-runs-out-of-fuel-slowly.md) | 引数が育つ型の計算の無限ループが、燃料切れ (E1220) を報告するまでに 150 秒を超える | todo | minor | BUG-0114, FEAT-0307 |
@@ -618,6 +620,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
 | [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | done | critical | BUG-0339, FEAT-1050 |
 | [BUG-0343](bugs/BUG-0343-ir-text-overflows-test-stack.md) | `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる | todo | minor | BUG-0340, FEAT-0336 |
-| [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | todo | minor | BUG-0340, BUG-0339, BUG-0343 |
+| [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | in-progress | minor | BUG-0340, BUG-0339, BUG-0343 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

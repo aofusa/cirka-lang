@@ -1,6 +1,6 @@
 # BUG-0113: Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-0306 (D12、392994a の性能の調査。`run/v007/string_search_paths`)
 - 関連: FEAT-0306, FEAT-0066, FEAT-0075, FEAT-1009, BUG-0112
