@@ -2596,8 +2596,15 @@ impl<'p> Lowerer<'p> {
         self.join_into(fb, env, scrut, j);
         let undone = env.restore(mark);
         self.count(undone);
-        // The lowering's own judgment of every jump (`join_into`), no fact
-        // of the analyses: nothing for the guard to check (BUG-0339).
+        // The lowering's own judgment of every jump, no fact of the
+        // analyses: nothing for the guard to check here (BUG-0339).
+        // `join_into` judges each boxed field it jumps with by
+        // `lazy_judged`, the judgment `check_param_fact` and
+        // `check_result_fact` trust at calls and returns (BUG-0344): a
+        // parameter bound whnf here is one that every jump passes
+        // evaluated by that judgment (a static object, a closure, a value
+        // built at the jump or a variable in WHNF), so a call or a return
+        // that passes it on is judged as if it passed what the jumps did.
         let evaluated = self.joins.remove(&j.0).unwrap_or_default();
         if !fb.reached(j) {
             return false;
@@ -2638,11 +2645,17 @@ impl<'p> Lowerer<'p> {
                 let mut ops = Vec::with_capacity(args.len());
                 for (i, (a, p)) in args.iter().zip(params).enumerate() {
                     let o = if fb.f.ty(p) == Ty::Ptr {
-                        let evaluated = self.evaluated(env, a);
+                        // The judgment of a call argument (BUG-0344): a
+                        // static object, a closure, a value built here or
+                        // a variable in WHNF, as `check_param_fact` and
+                        // `check_result_fact` trust it.
+                        let Some((o, evaluated)) = self.lazy_judged(fb, env, a) else {
+                            return;
+                        };
                         if let Some(w) = self.joins.get_mut(&j.0) {
                             w[i] &= evaluated;
                         }
-                        self.lazy(fb, env, a)
+                        Some(o)
                     } else {
                         self.whnf(fb, env, a)
                     };
@@ -2686,15 +2699,6 @@ impl<'p> Lowerer<'p> {
                     vars.into_iter().map(Operand::Var).collect(),
                 ));
             }
-        }
-    }
-
-    /// Whether atom `a` is known to be a value (not a thunk).
-    fn evaluated(&self, env: &Env, a: &Expr) -> bool {
-        match a {
-            Expr::Var(v) => matches!(env.get(&v.id), Some(Bound::Val { whnf: true, .. })),
-            Expr::Lit(_) => true,
-            _ => false,
         }
     }
 

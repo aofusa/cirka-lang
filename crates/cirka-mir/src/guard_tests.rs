@@ -44,9 +44,20 @@ fn guard_errors(
 }
 
 /// Whether the MIR function `f` forces something (its parameter, in the
-/// programs here).
+/// programs that use this: they apply no closure, and a closure call
+/// always forces what it returns; see [`forces_var`]).
 fn forces(m: &Module, f: &str) -> bool {
     crate::print::print_function(m, m.func(f).unwrap()).contains("force ")
+}
+
+/// Whether the MIR function `f` forces its variable `x`: a parameter,
+/// printed `x`, or a join parameter, printed `x%n`. The force of what a
+/// closure call returns does not count.
+fn forces_var(m: &Module, f: &str, x: &str) -> bool {
+    crate::print::print_function(m, m.func(f).unwrap())
+        .lines()
+        .filter_map(|l| l.split_once("force ").map(|(_, v)| v.trim()))
+        .any(|v| v == x || v.strip_prefix(x).is_some_and(|r| r.starts_with('%')))
 }
 
 /// `main` passes `f` a call, which is a thunk in a lazy position.
@@ -325,4 +336,39 @@ fn guard_stops_parameter_facts_of_functions_called_from_c() {
         err.contains("parameter 0 (`e`) of `hook`") && err.contains("C or the runtime"),
         "{err}"
     );
+}
+
+/// `f`'s product join (FEAT-1009): one tail passes the static global
+/// `one` and a lambda, the other a value built at the jump and a lambda.
+const JOIN_OF_VALUES: &str = "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data Box () (B Int#))
+     (def one Box (con B () 1))
+     (def f (-> Int# Int#)
+       (lam ((n Int#))
+         (case (case n (c Int#) (UTup2 Box (-> Int# Int#))
+                 (0 (con UTup2 (Box (-> Int# Int#)) one (lam ((k Int#)) (prim add k 1))))
+                 (_ (con UTup2 (Box (-> Int# Int#)) (con B () n) (lam ((k Int#)) (prim add k n)))))
+               (r (UTup2 Box (-> Int# Int#))) Int#
+           ((UTup2 b g) (case b (s Box) Int# ((B v) (g v)))))))
+     (def main Int#
+       (let! (x Int# (f 0)) (let! (y Int# (f 1)) (prim add x y))))";
+
+/// Core → MIR judges the boxed field that a tail of a product join
+/// passes as it judges a call argument (`lazy_judged`, BUG-0344): a
+/// static object, a closure or a value built at the jump is evaluated,
+/// so the join parameters are bound in WHNF and `f` forces neither the
+/// box before its `case` nor the closure before applying it. Before, only
+/// a literal or a variable in WHNF counted, and `f` forced both.
+#[test]
+fn join_flag_uses_lazy_judged() {
+    let p = core(JOIN_OF_VALUES);
+    let m = lower::lower_program(&p).unwrap();
+    // The call of the closure forces what it returns, not the closure.
+    assert!(
+        !forces_var(&m, "f", "b") && !forces_var(&m, "f", "g"),
+        "{}",
+        print_module(&m)
+    );
+    // 1 + 1 and 1 + 1.
+    assert_eq!(run_exit(&p), 4);
 }
