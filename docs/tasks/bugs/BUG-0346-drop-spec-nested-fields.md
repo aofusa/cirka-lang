@@ -40,7 +40,8 @@
   - バックエンド (`crates/cirka-codegen-llvm/src/lib.rs` の `try_drop_spec` と `drop_spec_field`): `x` が一意な経路で、`z` の `drop` の代わりに `z` の一意性検査を作る。`z` も dup していれば、`z` の欄の dup は検査の前にそのまま行う。入れ子のない列の IR は変わらない。設計は 04-memory-model.md §2.1・§2.3 (分担の理由)、07-backend.md、16-performance.md。
 - [x] 試験: IR の形 (入れ子の形で `dspec` が出る) と、実行 (一意と共有の両方の道。リーク検査と valgrind)
   - IR: `cirka-codegen-llvm` の `specializes_the_drops_of_fields_of_fields` (Perceus の後に 2 段の `dspec.uniq`、両方一意の経路に dup がない、共有の経路の dup の数)。MIR: `cirka-mir` の `dups_of_fields_of_fields_sink_to_the_outer_drop` (ブロックをまたぐ移動と、2 腕の `switch` では動かないこと)。`tests/mir/perceus/sibling_fields.out` の `bump2` を更新。
-  - 実行: `tests/mir/run/nested_fields.mir` (インタプリタ・VM・ネイティブ。一意・共有・共有の箱) と `tests/cirkalang/run/v010/drop_spec_nested_fields.cirka` (ストリームの 2 度の走査、組の再利用、箱の共有)。
+  - 実行 (MIR。インタプリタ・VM・ネイティブ): `tests/mir/run/nested_fields.mir` (一意・共有・共有の箱)、`nested_fields_reuse.mir` (外側のセルを `drop_reuse` のトークンにして再利用する形。一意・外側が共有・外側が一意で箱が共有)、`nested_fields_other.mir` (内側のセルのほかのポインタ欄 `q`。両方一意なら `q` を drop して解放、箱が共有または外側が共有なら `q` は生きたまま)。
+  - 実行 (CirkaLang): `tests/cirkalang/run/v010/drop_spec_nested_fields.cirka` は、一意と共有の入れ子のマッチ (ストリームの 2 度の走査、組を 2 度分解、箱の共有) の結果とリークなしを端から端まで確かめる。`takeApart` は組を再利用しない。worker/wrapper が、分解するだけの積の仮引数を分けることがあり、コンパイルしたプログラムが 2 段の経路に届くとは限らない。2 段の経路そのものは上の MIR の試験と codegen の単体試験が受け持ち、BUG-0344 の統合後は v003/lazy_stream と `bench/lazy-nth` も通る。
 - [x] 性能の回帰試験: `bench/lazy-nth` をベンチに加える
   - 7e3588b7 の `main.cirka`・`args`・`args.small` に、`tests/bench.rs` が実行する `check` (引数 10) を加えた。ベンチの一覧はディレクトリから作られる (bench/run.sh・scripts/bench-compare.sh・ir_hashes) ので、10-testing.md の題材の行だけ足した。
 - [ ] main の上で、全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` が main と同じ速さになる
