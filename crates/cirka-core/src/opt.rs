@@ -708,7 +708,10 @@ pub(crate) fn simplify_rounds(
 /// the argument is evaluated, or a thunk that only builds a constructor of
 /// evaluated atoms (06-ir.md, invariant (I); see `Simp::known`). The
 /// simplifier's later rewrites keep that: none makes a call pass a value
-/// that may fail or diverge. Forcing such an argument has no effect and
+/// that may fail or diverge. (The one rewrite that drops a force Core →
+/// MIR makes, the `case` of a newtype turned into a cast, gives no fact:
+/// the joint walks skip what such a `case` binds, `ww::unforced_newtype_case`.)
+/// Forcing such an argument has no effect and
 /// cannot fail, so the forces the seed drops change nothing but the cost.
 ///
 /// Facts are computed once per call, on the program it is given: the

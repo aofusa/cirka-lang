@@ -6190,6 +6190,51 @@ fn net_http_shaped_workers_drop_reforced_fields() {
     }
 }
 
+/// `g` takes `con N () a` apart, where `N` is a newtype and `a` the thunk
+/// of `panic` that `main` binds lazily, and passes ARG to `f`: the case
+/// binder `b`, or the field `w` under the constructor again. `f` forces
+/// its parameter (`let! u = v`) and otherwise only passes it to itself.
+fn newtype_case_program(arg: &str) -> String {
+    format!(
+        "(data W () (W Int#))
+         (data N () :newtype (N W))
+         (def f (-> N Int# Int#)
+           (lam ((v N) (n Int#))
+             (case n (k Int#) Int#
+               (0 (let! (u N v) 3))
+               (_ (f v (prim sub n 1))))))
+         (def g (-> W Int# Int#)
+           (lam ((a W) (m Int#))
+             (case m (j Int#) Int#
+               (0 (case (con N () a) (b N) Int# ((N w) (f {arg} 1))))
+               (_ (g a (prim sub m 1))))))
+         (def main Int# (let ((t W (panic \"bad\" W))) (g t 1)))"
+    )
+}
+
+/// A newtype `case` gives no seed through what it binds (BUG-0344, review
+/// of e682e428): Core → MIR forces `con N () a`, but the simplifier makes
+/// the constructor a cast and the `case` of it `e[b := cast a N,
+/// w := cast a W]`, which forces nothing (`ww::unforced_newtype_case`). A
+/// seed of `f`'s parameter would drop `f`'s `let!` of it, then the
+/// parameter as unused, and the panic with it. Neither `b` nor `w` seeds
+/// it, and the program keeps the panic.
+#[test]
+fn newtype_case_gives_no_seed() {
+    for arg in ["b", "(con N () w)"] {
+        let src = newtype_case_program(arg);
+        let (p, st) = first_simplify(&src);
+        assert!(
+            !st.seeded.iter().any(|(f, i, _)| f == "f" && *i == 0),
+            "{arg}: {st:?}\n{}",
+            print_program(&p)
+        );
+        let (p, _) = optimized_with_stats(&src);
+        let all = print_program(&p);
+        assert!(all.contains("panic"), "{arg}: {all}");
+    }
+}
+
 // ---- BUG-0344: lost seeds ----
 
 /// A program where `g` binds `x = W y` lazily (`y` may be a thunk: `main`

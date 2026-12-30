@@ -1048,7 +1048,10 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 /// ([`join_fields`], as `join_into` judges the jumps), the variable a
 /// `case` scrutinizes, the variables a `let!` forces and a lambda bound
 /// by a `let`; never a letrec binder ([`rec_binders`]). Worker/wrapper,
-/// speculation and CPR do not see them (FEAT-1056).
+/// speculation and CPR do not see them (FEAT-1056). The joint walks also
+/// add nothing for a newtype `case` whose force the simplifier may drop
+/// ([`unforced_newtype_case`]): the seeds of the simplifier take these
+/// facts, and must not outlive that force.
 pub fn whnf_params_and_results(
     p: &Program,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
@@ -1474,6 +1477,39 @@ fn scrutinee_var(s: &Expr, rec: &HashSet<u32>) -> Option<u32> {
     }
 }
 
+/// Whether `case s of alts` takes a newtype apart with a scrutinee whose
+/// force the simplifier may drop (the joint analysis, BUG-0344). Core →
+/// MIR forces the scrutinee of every `case`, a newtype's too, but the
+/// simplifier turns a newtype constructor into a cast and
+/// `case (cast x N) as b of N g -> e` into `e[b := cast x N, g := cast x F]`
+/// (`Simp::case`), which forces nothing. A fact through the case binder,
+/// the newtype's field or the scrutinized variable would then let a seed
+/// (`opt::seed_params`) drop the callee's own force of an argument that
+/// may be any thunk, against invariant (I) (06-ir.md §1.9). So the joint
+/// walks add none of them for such a `case`, unless the scrutinee, under
+/// casts and newtype constructors, is a variable of `env`: it is evaluated
+/// before the `case`, and so is its cast. Weaker than MIR's judgment, so
+/// always safe for the guard. The alternatives of other data types are
+/// not touched: their force stays.
+fn unforced_newtype_case(spec: &Spec, s: &Expr, alts: &[Alt], env: &HashSet<u32>) -> bool {
+    let newtype = |c: &str| spec.p.ctor(c).is_some_and(|(d, _)| d.newtype);
+    if !alts
+        .iter()
+        .any(|a| matches!(&a.con, AltCon::Con(c, _) if newtype(c.as_str())))
+    {
+        return false;
+    }
+    let mut s = s;
+    loop {
+        match s {
+            Expr::Cast(x, _) => s = x,
+            Expr::Con(c, _, args) if args.len() == 1 && newtype(c.as_str()) => s = &args[0],
+            Expr::Var(x) => return !env.contains(&x.id),
+            _ => return true,
+        }
+    }
+}
+
 /// The fields and the right side of the alternative of a `case` that
 /// takes an unboxed tuple apart: one alternative, of an unboxed tuple, as
 /// Core → MIR's `case` hands it to `case_multi`.
@@ -1585,12 +1621,24 @@ impl JoinWalk<'_> {
                     xs.extend(fs.iter().filter(|f| f.ty.is_unboxed()).map(|f| f.id.id));
                     self.tails_with(rhs, env, &xs, ok);
                 } else {
-                    let mut xs = vec![cb.id.id];
-                    xs.extend(scrutinee_var(scrut, self.rec));
+                    // A newtype `case` whose force the simplifier may drop
+                    // adds nothing ([`unforced_newtype_case`]).
+                    let opaque = unforced_newtype_case(self.spec, scrut, alts, env);
+                    let mut xs = Vec::new();
+                    if !opaque {
+                        xs.push(cb.id.id);
+                        xs.extend(scrutinee_var(scrut, self.rec));
+                    }
                     for a in alts {
                         let mut ys = xs.clone();
                         if let AltCon::Con(c, fs) = &a.con {
-                            ys.extend(self.spec.evaluated_binders(c, fs).iter().map(|f| f.id.id));
+                            ys.extend(
+                                self.spec
+                                    .evaluated_binders(c, fs)
+                                    .iter()
+                                    .filter(|f| !opaque || f.ty.is_unboxed())
+                                    .map(|f| f.id.id),
+                            );
                         }
                         self.tails_with(&a.rhs, env, &ys, ok);
                     }
@@ -1742,7 +1790,10 @@ impl RetWalk<'_> {
                 }
             }
             Expr::Case(s, cb, _, alts) => {
-                let scrut_added = env.insert(cb.id.id);
+                // A newtype `case` whose force the simplifier may drop
+                // adds nothing (the joint analysis, [`unforced_newtype_case`]).
+                let opaque = self.joint && unforced_newtype_case(self.spec, s, alts, env);
+                let scrut_added = !opaque && env.insert(cb.id.id);
                 let mut taken = self.call(s).cloned();
                 // R1: the fields of a product join (the joint analysis).
                 if self.joint
@@ -1753,7 +1804,7 @@ impl RetWalk<'_> {
                 }
                 // R2: the variable scrutinized, evaluated in every
                 // alternative (the joint analysis).
-                let r2 = self.joint && single_utup(alts).is_none();
+                let r2 = self.joint && !opaque && single_utup(alts).is_none();
                 let forced = scrutinee_var(s, self.rec).filter(|x| r2 && env.insert(*x));
                 for a in alts {
                     let mut added = Vec::new();
@@ -1767,7 +1818,7 @@ impl RetWalk<'_> {
                             }
                         } else {
                             for f in self.spec.evaluated_binders(c, fs) {
-                                if env.insert(f.id.id) {
+                                if (!opaque || f.ty.is_unboxed()) && env.insert(f.id.id) {
                                     added.push(f.id.id);
                                 }
                             }
@@ -1974,7 +2025,10 @@ impl CallWalk<'_> {
             }
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
-                let scrut_added = env.insert(b.id.id);
+                // A newtype `case` whose force the simplifier may drop
+                // adds nothing (the joint analysis, [`unforced_newtype_case`]).
+                let opaque = self.joint && unforced_newtype_case(self.spec, scrut, alts, env);
+                let scrut_added = !opaque && env.insert(b.id.id);
                 let arity = self.arity;
                 let mut taken = self
                     .results
@@ -1989,7 +2043,7 @@ impl CallWalk<'_> {
                 }
                 // R2: the variable scrutinized, evaluated in every
                 // alternative (the joint analysis).
-                let r2 = self.joint && single_utup(alts).is_none();
+                let r2 = self.joint && !opaque && single_utup(alts).is_none();
                 let forced = scrutinee_var(scrut, self.rec).filter(|x| r2 && env.insert(*x));
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
@@ -2008,7 +2062,7 @@ impl CallWalk<'_> {
                             }
                         }
                         for f in self.spec.evaluated_binders(c, fs) {
-                            if env.insert(f.id.id) {
+                            if (!opaque || f.ty.is_unboxed()) && env.insert(f.id.id) {
                                 added.push(f.id.id);
                             }
                         }
