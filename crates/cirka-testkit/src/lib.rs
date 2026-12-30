@@ -336,6 +336,44 @@ impl Report {
 /// as `cirka_driver::cli::STACK_SIZE`, reserved lazily).
 pub const COMPILER_STACK: usize = 512 << 20;
 
+/// Spawns `f` on a scoped thread with the compiler's stack ([`COMPILER_STACK`])
+/// and stack budget: the one place that knows `COMPILER_STACK` plus
+/// `set_budget`.
+fn spawn_compiler_thread<'scope, 'env, T, F>(
+    s: &'scope std::thread::Scope<'scope, 'env>,
+    f: F,
+) -> std::thread::ScopedJoinHandle<'scope, T>
+where
+    F: FnOnce() -> T + Send + 'scope,
+    T: Send + 'scope,
+{
+    std::thread::Builder::new()
+        .stack_size(COMPILER_STACK)
+        .spawn_scoped(s, move || {
+            cirka_diagnostics::stack::set_budget(COMPILER_STACK);
+            f()
+        })
+        .expect("cannot spawn a test thread")
+}
+
+/// Runs `f` on a new thread with [`COMPILER_STACK`] and the stack budget set,
+/// and returns its value. A panic in `f` is resumed on the caller's thread,
+/// so a test fails with the original message.
+///
+/// Compilers recurse over deeply nested terms, and libtest's threads have
+/// std's default stack (2 MiB unless `RUST_MIN_STACK` is set): a test that
+/// compiles a large program on its own thread overflows it (BUG-0343).
+pub fn on_compiler_stack<T, F>(f: F) -> T
+where
+    F: FnOnce() -> T + Send,
+    T: Send,
+{
+    std::thread::scope(|s| match spawn_compiler_thread(s, f).join() {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e),
+    })
+}
+
 /// The limits of a run of cases (BUG-0041). The compilers and the MIR
 /// interpreter run in the test process: a case where one of them does not
 /// terminate would hold its thread, and the memory it takes, forever.
@@ -469,37 +507,33 @@ where
             let (next, cases, results, f, running) = (&next, &cases, &results, &f, &running);
             // Compilers recurse over deeply nested terms; use large stacks
             // (reserved lazily) like the CLIs do.
-            std::thread::Builder::new()
-                .stack_size(COMPILER_STACK)
-                .spawn_scoped(s, move || {
-                    let _alive = alive;
-                    cirka_diagnostics::stack::set_budget(COMPILER_STACK);
-                    let set = |v: Option<(String, Instant)>| {
-                        running.lock().unwrap_or_else(|e| e.into_inner())[w] = v;
-                    };
-                    loop {
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        if i >= cases.len() {
-                            break;
-                        }
-                        let c = cases[i];
-                        set(Some((c.name.clone(), Instant::now())));
-                        take_valgrind_note();
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(c)))
-                            .unwrap_or_else(|e| {
-                                let msg = e
-                                    .downcast_ref::<String>()
-                                    .cloned()
-                                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                                    .unwrap_or_default();
-                                Outcome::Fail(format!("panicked: {msg}"))
-                            });
-                        set(None);
-                        let note = take_valgrind_note();
-                        results.lock().unwrap().push((i, r, note));
+            spawn_compiler_thread(s, move || {
+                let _alive = alive;
+                let set = |v: Option<(String, Instant)>| {
+                    running.lock().unwrap_or_else(|e| e.into_inner())[w] = v;
+                };
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= cases.len() {
+                        break;
                     }
-                })
-                .expect("cannot spawn a test thread");
+                    let c = cases[i];
+                    set(Some((c.name.clone(), Instant::now())));
+                    take_valgrind_note();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(c)))
+                        .unwrap_or_else(|e| {
+                            let msg = e
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                                .unwrap_or_default();
+                            Outcome::Fail(format!("panicked: {msg}"))
+                        });
+                    set(None);
+                    let note = take_valgrind_note();
+                    results.lock().unwrap().push((i, r, note));
+                }
+            });
         }
         drop(alive);
     });
@@ -1365,6 +1399,32 @@ pub fn validation_errors(captured: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Non-tail recursion that needs `depth * 64 KiB` of stack.
+    fn deep(depth: usize) -> usize {
+        let frame = std::hint::black_box([depth as u8; 64 << 10]);
+        if depth == 0 {
+            return frame[0] as usize;
+        }
+        // The result is used after the call, so this cannot become a loop.
+        deep(depth - 1) + frame[depth % frame.len()] as usize + 1
+    }
+
+    #[test]
+    fn on_compiler_stack_runs_a_recursion_deeper_than_the_default_stack() {
+        // 512 frames of 64 KiB are 32 MiB: on a default thread (2 MiB) this
+        // overflows the stack and aborts the process (BUG-0343).
+        let r = on_compiler_stack(|| deep(512));
+        assert!(r >= 512);
+    }
+
+    #[test]
+    #[should_panic(expected = "boom in the compiler's thread")]
+    fn on_compiler_stack_resumes_a_panic_on_the_caller() {
+        on_compiler_stack(|| {
+            panic!("boom in the compiler's thread");
+        });
+    }
 
     #[test]
     fn ghc_program_follows_the_rule_of_cirka_z3() {
