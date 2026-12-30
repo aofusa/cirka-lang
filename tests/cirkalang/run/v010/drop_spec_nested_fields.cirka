@@ -1,0 +1,79 @@
+-- syntax: v2
+-- Matches two levels deep (BUG-0346): a stream cell and the `Lazy` box in
+-- it, a pair and the box in it. When the outer cell is unique, the fields
+-- of its field are taken over without counting them again and both cells
+-- are freed in place (the drop specialization of fields of fields,
+-- 04-memory-model.md §2.1); when it is shared (one stream read twice, a
+-- pair kept and opened again, two pairs holding one box), the fields are
+-- counted and the cells stay. Every run is leak-free.
+module Main;
+
+import Data.Lazy;
+
+data Stream(a : Type) { Cons a (Lazy (Stream a)); }
+
+data Box { MkBox (List Int) Int; }
+
+data Outer { MkOuter (List Int) Box; }
+
+data Both { MkBoth (List Int) (List Int) Int; }
+
+fn from(n : Int) -> Stream Int { Cons n (delay (\_ => from (n + 1))) }
+
+fn headS[implicit a : Type](x0 : Stream a) -> a {
+  match x0 {
+    Cons x _ => x;
+  }
+}
+
+fn tailS[implicit a : Type](x0 : Stream a) -> Stream a {
+  match x0 {
+    Cons _ t => force t;
+  }
+}
+
+fn nth[implicit a : Type](k : Int, s : Stream a) -> a {
+  if (k <= 0) { headS s } else { nth (k - 1) (tailS s) }
+}
+
+fn upto(i : Int, n : Int) -> List Int {
+  if (i > n) { [] } else { i :: upto (i + 1) n }
+}
+
+fn sumL(xs : List Int) -> Int {
+  match xs { Nil => 0; x :: r => x + sumL r; }
+}
+
+-- The pair taken apart, and the box in it: the lists move to the result.
+fn takeApart(p : Outer) -> Both {
+  match p {
+    MkOuter xs b => match b {
+      MkBox ys k => MkBoth ys xs k;
+    };
+  }
+}
+
+fn score(b : Both) -> Int {
+  match b {
+    MkBoth ys xs k => sumL ys * 1000 + sumL xs + k;
+  }
+}
+
+fn mkOuter(n : Int) -> Outer { MkOuter (upto 1 n) (MkBox (upto 1 (2 * n)) n) }
+
+fn main() -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "10" };
+  let n = parseInt arg;
+  print (nth n (from 0));
+  let s = from n;
+  print (nth 3 s + nth 5 s);
+  print (score (takeApart (mkOuter n)));
+  let p = mkOuter (n + 1);
+  print (score (takeApart p));
+  print (score (takeApart p));
+  let b = MkBox (upto 1 n) 7;
+  let q1 = MkOuter (upto 1 3) b;
+  let q2 = MkOuter (upto 1 4) b;
+  print (score (takeApart q1) + score (takeApart q2))
+}
