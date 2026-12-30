@@ -197,6 +197,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1055](features/FEAT-1055-worker-rebuilt-pair-without-thunk.md) | worker が分けた対の積み上げ値を `Nil` で組み立て直すとき、サンクにしない (`foldl` の写しの 7 個) | done | P1 | なし |
 | [FEAT-1056](features/FEAT-1056-joint-rules-for-ww-speculate-cpr.md) | 結合解析の規則 R1〜R4 を、worker/wrapper・投機・CPR の評価済みの事実にも足す | todo | P2 | BUG-0344, FEAT-1055 |
 | [FEAT-1057](features/FEAT-1057-force-fields-typed-rebind.md) | `force_fields` が開いた遅延の構築子を、型付きの値として束縛し直す | todo | P2 | BUG-0344 |
+| [FEAT-1058](features/FEAT-1058-caf-global-args-keep-seeds.md) | 静的な定数でない CAF の大域を渡す呼び出しで、シードを失わない | todo | P2 | BUG-0344 |
 
 
 ## aCHC
