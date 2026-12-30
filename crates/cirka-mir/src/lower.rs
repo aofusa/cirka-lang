@@ -805,17 +805,32 @@ impl<'p> Lowerer<'p> {
         //   value bound lazily, a field of a call taken apart by
         //   `case_multi` (`LetMulti`) whose result fact is true, or a
         //   parameter of a join block that every jump passes evaluated
-        //   (`join_case`: the lowering's own judgment alone). The analysis
-        //   adds a field of an unboxed tuple to its evaluated variables
-        //   only where `case_multi` binds one from the same result facts:
-        //   a `case` of a saturated call of a top-level function returning
-        //   an unboxed tuple, behind the `let`s Core Lint allows
-        //   (`ww::taken_results`, counting parameters and arguments with
-        //   `value_params` and `value_spine`, as `lam_chain` and `spine`
-        //   do); the branches `join_case` joins give it no such field. So
-        //   a parameter fact that is true is one the analysis proved from
-        //   the facts the lowering's judgment uses too, and the lowering
-        //   judges the argument evaluated at every call it lowers.
+        //   (`join_case`: each jump judged by `lazy_judged` itself, no fact
+        //   of the analyses; BUG-0344). The analysis adds a field of an
+        //   unboxed tuple to its evaluated variables where `case_multi`
+        //   binds one from the same result facts: a `case` of a saturated
+        //   call of a top-level function returning an unboxed tuple,
+        //   behind the `let`s Core Lint allows (`ww::taken_results`,
+        //   counting parameters and arguments with `value_params` and
+        //   `value_spine`, as `lam_chain` and `spine` do). The joint
+        //   analysis adds a field of the branches `join_case` joins too
+        //   (`ww::join_fields`, BUG-0344 and FEAT-1055), when every tail
+        //   passes it as a variable the analysis counts evaluated or as a
+        //   value (`Values::value`), the judgment of a call argument,
+        //   which implies `lazy_judged`'s at that jump; a tail that is a
+        //   call gives it only the unboxed fields, as `join_into` does.
+        //   Its other rules add only variables that the lowering forces
+        //   or builds as values before the uses they cover: the variable
+        //   a `case` scrutinizes (`whnf` of the scrutinee, before the
+        //   alternatives), the variable or the strict fields' variables a
+        //   `let!` evaluates (`whnf` of its right side) and a lambda bound
+        //   by a `let` (its closure); never a letrec binder, which is a
+        //   known function here (`Bound::Known`), so that `let y = go`
+        //   binds no variable the analysis counts and this lowering does
+        //   not. So a parameter fact that is true is one the analysis
+        //   proved from the facts the lowering's judgment uses too, and
+        //   the lowering judges the argument evaluated at every call it
+        //   lowers.
         // - A result fact of `f` is trusted only where a caller takes a
         //   call of `f` apart (`case_multi`: the field is bound without
         //   `force`). Every return of `f` is a `retmulti` in `tail`, whose
@@ -824,7 +839,8 @@ impl<'p> Lowerer<'p> {
         //   facts must cover `f`'s (`check_tail_results`). The analysis
         //   (`results_from`) judges each returned field with the parameter
         //   facts of `f` and the result facts of the calls `f` takes
-        //   apart: those `f`'s body is lowered with.
+        //   apart: those `f`'s body is lowered with, and with the same
+        //   rules as at calls (the fields of joins, the variables forced).
         // By induction over the steps of a run, every fact holds where it
         // is trusted: each one is used only after a call or a return that
         // was checked, with facts that held before it. Wherever the

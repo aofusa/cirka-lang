@@ -3316,26 +3316,32 @@ fn opt_floats_single_alternative_cases_out_of_strict_lets() {
 /// [`cpr_loop`], `loop` passes itself the array `step` returned, and
 /// `step` returns the array `loop` passed it. Each fact needs the other,
 /// so the two analyses alone prove neither; together they prove both. A
-/// thunk that may fail in the result proves neither.
+/// thunk that may fail in the result proves neither. The box `P` here
+/// holds the array in a lazy field: with [`cpr_loop`]'s strict field,
+/// `let! b = P v k` evaluates `v` before `loop` passes it on, and the
+/// joint analysis proves the parameters from that alone (R3, BUG-0344),
+/// with the thunk that may fail too, but still not the result.
 #[test]
 fn whnf_params_and_results_prove_each_other() {
-    let p = parse_program(FileId(0), &cpr_loop("(con UTup2 (Bytes Int#) u 0)")).unwrap();
+    let lazy = |ret: &str| cpr_loop(ret).replace("(P (! Bytes) Int#)", "(P Bytes Int#)");
+    let p = parse_program(FileId(0), &lazy("(con UTup2 (Bytes Int#) u 0)")).unwrap();
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     assert!(!crate::ww::whnf_params(&p)["loop"][0]);
     assert_eq!(crate::ww::whnf_results(&p)["step"], vec![false, true]);
     let (params, results) = crate::ww::whnf_params_and_results(&p);
     assert!(params["loop"][0] && params["step"][0], "{params:?}");
     assert_eq!(results["step"], vec![true, true]);
-    let p = parse_program(
-        FileId(0),
-        &cpr_loop(
-            "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
-               (con UTup2 (Bytes Int#) t 0))",
-        ),
-    )
-    .unwrap();
+    let failing =
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+               (con UTup2 (Bytes Int#) t 0))";
+    let p = parse_program(FileId(0), &lazy(failing)).unwrap();
     let (params, results) = crate::ww::whnf_params_and_results(&p);
     assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![false, true]);
+    // The strict field (R3): the parameters, not the result.
+    let p = parse_program(FileId(0), &cpr_loop(failing)).unwrap();
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
     assert_eq!(results["step"], vec![false, true]);
 }
 
@@ -5686,4 +5692,147 @@ fn lifted_names_are_never_in_the_form_of_a_worker() {
     ] {
         assert!(!ww::is_split_form(n), "{n}");
     }
+}
+
+// ---- BUG-0344, FEAT-1055: the rules of the joint analysis ----
+
+/// Parses and lints `src`.
+fn linted(src: &str) -> Program {
+    let p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    p
+}
+
+/// R2 (BUG-0344): `g` passes `f` the variable its `case` scrutinizes,
+/// evaluated in the alternatives (Core → MIR forces it before them), and
+/// `main` passes `g` a call. The joint analysis keeps `f`'s fact; the
+/// facts of worker/wrapper and of speculation and CPR stay without it.
+#[test]
+fn scrutinee_variable_passed_keeps_the_fact() {
+    let p = linted(
+        "(data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def f (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def g (-> Box Int#) (lam ((x Box)) (case x (b Box) Int# ((B a) (f x)))))
+         (def main Int# (g (mk 4)))",
+    );
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f"], vec![true], "{params:?}");
+    assert_eq!(params["g"], vec![false], "{params:?}");
+    assert_eq!(crate::ww::whnf_params(&p)["f"], vec![false]);
+    assert_eq!(crate::ww::evaluated_params(&p)["f"], vec![false]);
+}
+
+/// R1 (BUG-0344, FEAT-1055): `f` gets the fields of `g`'s product join,
+/// whose tails pass a `let!` variable, a constructor that is a value and
+/// a lazily bound value; `f2` those of `g2`'s, where one tail passes a
+/// lazily bound call (a thunk) and the other is a call returning the
+/// tuple, whose boxed results the join does not count (as Core → MIR's
+/// `join_into`), though `h`'s facts give them evaluated.
+#[test]
+fn product_join_fields_are_evaluated() {
+    let p = linted(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def h (-> Int# (UTup2 Box Box))
+           (lam ((i Int#)) (con UTup2 (Box Box) (con B () i) (con B () i))))
+         (def f (-> Box Box Int#)
+           (lam ((a Box) (c Box))
+             (case a (s Box) Int# ((B v) (case c (t Box) Int# ((B w) (prim add v w)))))))
+         (def f2 (-> Box Box Int#)
+           (lam ((a Box) (c Box))
+             (case a (s Box) Int# ((B v) (case c (t Box) Int# ((B w) (prim add v w)))))))
+         (def g (-> Int# Int#)
+           (lam ((n Int#))
+             (case (case n (k Int#) (UTup2 Box Box)
+                     (0 (let! (y Box (mk 1)) (con UTup2 (Box Box) y (con B () 2))))
+                     (_ (let! (z Box (mk n))
+                          (let ((w Box (con B () n))) (con UTup2 (Box Box) w z)))))
+                   (r (UTup2 Box Box)) Int#
+               ((UTup2 p q) (f p q)))))
+         (def g2 (-> Int# Int#)
+           (lam ((n Int#))
+             (case (case n (k Int#) (UTup2 Box Box)
+                     (0 (let ((t Box (mk 1))) (con UTup2 (Box Box) t (con B () 2))))
+                     (_ (h n)))
+                   (r (UTup2 Box Box)) Int#
+               ((UTup2 p q) (f2 p q)))))
+         (def main Int# (let! (x Int# (g 3)) (let! (y Int# (g2 3)) (prim add x y))))",
+    );
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f"], vec![true, true], "{params:?}");
+    assert_eq!(params["f2"], vec![false, false], "{params:?}");
+    assert_eq!(results["h"], vec![true, true], "{results:?}");
+    assert_eq!(crate::ww::whnf_params(&p)["f"], vec![false, false]);
+}
+
+/// R2's limits (BUG-0344): `ga` scrutinizes its parameter under a cast,
+/// which R2 does not count (weaker than Core → MIR: safe); `gd` with a
+/// default alternative alone, which it does.
+#[test]
+fn scrutinee_rule_skips_casts_and_handles_default_only() {
+    let p = linted(
+        "(data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def fa (-> Any Int#) (lam ((a Any)) (case (cast a Box) (s Box) Int# ((B v) v))))
+         (def ga (-> Any Int#)
+           (lam ((x Any)) (case (cast x Box) (b Box) Int# ((B w) (fa x)))))
+         (def fd (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def gd (-> Box Int#) (lam ((x Box)) (case x (b Box) Int# (_ (fd x)))))
+         (def main Int#
+           (let! (y Int# (ga (cast (mk 4) Any)))
+             (let! (z Int# (gd (mk 5)))
+               (prim add y z))))",
+    );
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["fa"], vec![false], "{params:?}");
+    assert_eq!(params["fd"], vec![true], "{params:?}");
+}
+
+/// The rules R1-R4 are the joint analysis's only (BUG-0344's flag): in
+/// `g`, `x` is evaluated only by R2 (`case x`) and `p` only by R3 (`let! w
+/// = W p`, a strict field); in `ret`, `y` only by R2. Worker/wrapper's
+/// `evaluated_params`, speculation's and CPR's `whnf_params` and
+/// `whnf_results` keep their facts as before (FEAT-1056 extends them);
+/// the joint analysis, which float-in and Core → MIR take, counts them.
+#[test]
+fn other_consumers_unchanged_under_the_flag() {
+    let p = linted(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (data Box () (B Int#))
+         (data W () (W (! Box)))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def f2 (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def f3 (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def g (-> Box Box Int#)
+           (lam ((x Box) (p Box))
+             (case x (b Box) Int#
+               ((B i)
+                 (let! (w W (con W () p))
+                   (let! (r Int# (f2 x)) (let! (s Int# (f3 p)) (prim add r s))))))))
+         (def ret (-> Box (UTup2 Box Int#))
+           (lam ((y Box)) (case y (c Box) (UTup2 Box Int#) (_ (con UTup2 (Box Int#) y 0)))))
+         (def main Int#
+           (let! (u Int# (g (mk 1) (mk 2)))
+             (case (ret (mk 3)) (r (UTup2 Box Int#)) Int#
+               ((UTup2 z k) (case z (s Box) Int# ((B v) (prim add u v)))))))",
+    );
+    let ev = crate::ww::evaluated_params(&p);
+    assert_eq!(
+        (&ev["f2"], &ev["f3"]),
+        (&vec![false], &vec![false]),
+        "{ev:?}"
+    );
+    let ev = crate::ww::whnf_params(&p);
+    assert_eq!(
+        (&ev["f2"], &ev["f3"]),
+        (&vec![false], &vec![false]),
+        "{ev:?}"
+    );
+    assert_eq!(crate::ww::whnf_results(&p)["ret"], vec![false, true]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f2"], vec![true], "{params:?}");
+    assert_eq!(params["f3"], vec![true], "{params:?}");
+    assert_eq!(results["ret"], vec![true, true], "{results:?}");
 }
