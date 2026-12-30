@@ -614,5 +614,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
 | [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | done | critical | BUG-0339, FEAT-1050 |
 | [BUG-0343](bugs/BUG-0343-ir-text-overflows-test-stack.md) | `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる | todo | minor | BUG-0340, FEAT-0336 |
+| [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | todo | minor | BUG-0340, BUG-0339, BUG-0343 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
