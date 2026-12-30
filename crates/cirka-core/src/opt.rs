@@ -27,7 +27,7 @@ use crate::expr::*;
 use crate::lint;
 use crate::ty::*;
 use cirka_diagnostics::Diagnostic;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Maximum number of simplifier rounds.
 pub const MAX_ITERS: usize = 6;
@@ -105,6 +105,14 @@ pub struct Stats {
     /// (`ww::JointCost::first`, what it cost before BUG-0339's joint
     /// analysis), summed over the calls of float-in.
     pub float_in_first_work: u64,
+    /// The parameters the simplifier took as evaluated from the start
+    /// because their joint facts were true (BUG-0344, [`simplify_rounds`]):
+    /// the function, the position and the function's number of value
+    /// parameters (`ww::value_params`), from every call of the simplifier.
+    pub seeded: BTreeSet<(String, usize, usize)>,
+    /// The work of the joint analyses that gave those facts
+    /// (`ww::JointCost::work`), summed over the calls of the simplifier.
+    pub seed_work: u64,
     /// Thunks replaced by evaluating cheap expressions now (`speculate`).
     pub speculated: usize,
     /// Copies of loops specialized to literal arguments (`unroll`).
@@ -513,13 +521,18 @@ pub(crate) type KnownGlobal = (Vec<TyVar>, String, Vec<Type>, Vec<Expr>);
 ///
 /// `copied` keeps what the copies of case-of-case added to each binding
 /// (`Simp::case_allow`) from one call to the next.
-fn simplify_rounds(
+///
+/// Each binding's parameters whose joint facts are true for the program
+/// the call is given ([`seed_params`], BUG-0344) count as evaluated from the
+/// start (`Simp::evaluated`), in every round of the call.
+pub(crate) fn simplify_rounds(
     p: &mut Program,
     st: &mut Stats,
     next: &mut u32,
     copied: &mut CaseCopies,
 ) -> Result<(), Diagnostic> {
     copied.adopt(p);
+    let seeds = seed_params(p, st);
     // Bindings the last round left unchanged, with the globals they name.
     let mut stable: HashMap<String, Vec<String>> = HashMap::new();
     let mut last: Option<(HashMap<String, Expr>, HashMap<String, KnownGlobal>)> = None;
@@ -567,6 +580,18 @@ fn simplify_rounds(
                 .min(whole);
             let base = whole - spent;
             let own = copied.own.get(&p.binds[i].name).copied().unwrap_or(0);
+            // The seeds of this binding that are still its value
+            // parameters, by binder id: a lambda moved into the chain, or a
+            // parameter of a copy, has another id and is not seeded.
+            let evaluated: HashSet<u32> = match seeds.get(&p.binds[i].name) {
+                Some(ids) => crate::ww::value_params(&work)
+                    .0
+                    .iter()
+                    .map(|x| x.id.id)
+                    .filter(|x| ids.contains(x))
+                    .collect(),
+                None => HashSet::new(),
+            };
             let mut s = Simp {
                 p,
                 inl: &inl,
@@ -576,7 +601,7 @@ fn simplify_rounds(
                 tys: HashMap::new(),
                 known: HashMap::new(),
                 unevaluated: HashMap::new(),
-                evaluated: HashSet::new(),
+                evaluated,
                 known_globals: &kg,
                 values: &values,
                 next: *next,
@@ -620,6 +645,59 @@ fn simplify_rounds(
         last = Some((inl, kg));
     }
     Ok(())
+}
+
+/// The seeds of one call of [`simplify_rounds`] (BUG-0344): for each
+/// binding that the roots reach in `p` ([`live_globals`]), the ids of its
+/// boxed value parameters (`ww::value_params`) whose joint facts
+/// (`ww::whnf_params_and_results_counted`, which Core → MIR and float-in
+/// take) are true, each recorded in `st.seeded` with its position and the
+/// binding's number of value parameters, and the work in `st.seed_work`.
+///
+/// A true fact says that every call of the function in a live binding
+/// passes the argument evaluated, by the judgment of Core → MIR, and that
+/// nothing else uses the function; so at every entry of it, at run time,
+/// the argument is evaluated, or a thunk that only builds a constructor of
+/// evaluated atoms (06-ir.md, invariant (I); see `Simp::known`). The
+/// simplifier's later rewrites keep that: none makes a call pass a value
+/// that may fail or diverge. Forcing such an argument has no effect and
+/// cannot fail, so the forces the seed drops change nothing but the cost.
+///
+/// Facts are computed once per call, on the program it is given: the
+/// facts of dead bindings are vacuous, and they get no seed. Without
+/// `main` (no roots, every binding counts) nothing is seeded. Unboxed
+/// parameters are not: the simplifier counts them evaluated already.
+fn seed_params(p: &Program, st: &mut Stats) -> HashMap<String, HashSet<u32>> {
+    let mut seeds = HashMap::new();
+    let Some(live) = live_globals(p) else {
+        return seeds;
+    };
+    let mut cost = crate::ww::JointCost::default();
+    let (facts, _) = crate::ww::whnf_params_and_results_counted(p, Some(&live), &mut cost);
+    st.seed_work += cost.work;
+    for b in &p.binds {
+        if !live.contains(&b.name) {
+            continue;
+        }
+        let Some(fs) = facts.get(&b.name) else {
+            continue;
+        };
+        let xs = crate::ww::value_params(&b.expr).0;
+        if xs.len() != fs.len() {
+            continue;
+        }
+        let mut ids = HashSet::new();
+        for (i, (x, ok)) in xs.iter().zip(fs).enumerate() {
+            if *ok && !x.ty.is_unboxed() {
+                ids.insert(x.id.id);
+                st.seeded.insert((b.name.clone(), i, xs.len()));
+            }
+        }
+        if !ids.is_empty() {
+            seeds.insert(b.name.clone(), ids);
+        }
+    }
+    seeds
 }
 
 /// What the copies of case-of-case have added to each binding
@@ -1737,6 +1815,18 @@ struct Simp<'a> {
     /// evaluates nothing ([`Simp::remember`]): a strict field holding a
     /// variable that may be a thunk evaluates that variable when the
     /// constructor is evaluated; such a one is in `unevaluated`.
+    ///
+    /// One exception (BUG-0344, the widened invariant (I) of 06-ir.md):
+    /// in the scope where [`Simp::force_fields`] opened a lazily bound
+    /// constructor `w = K ys`, `w` is known but stays a thunk. Every
+    /// computed field of it has been evaluated there by the `let!`s
+    /// force_fields made, so forcing `w` only builds `K` of evaluated
+    /// atoms: it cannot fail, diverge or have an effect, and gives one
+    /// determined value. Whatever the simplifier does with a known `w`
+    /// (`value()`, case-of-known-constructor, `let! b = w` as a
+    /// substitution, `total`) only drops or moves such a force. Core → MIR
+    /// judges `w` again by its own facts and forces it where it needs its
+    /// value.
     known: HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
     /// Variables bound lazily to a constructor applied to atoms that is
     /// not a value (BUG-0340): not evaluated yet, so not in `known`.
@@ -1744,7 +1834,11 @@ struct Simp<'a> {
     /// builds it, so a `case` or a strict binding of it binds those
     /// fields by `let!` and then takes it apart ([`Simp::force_fields`]).
     unevaluated: HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
-    /// Variables known to be evaluated (`let!` and case binders, lambdas).
+    /// Variables known to be evaluated (`let!` and case binders, lambdas),
+    /// and the parameters of the binding seeded by their true joint facts
+    /// ([`seed_params`], BUG-0344): at every entry each is evaluated, or a thunk
+    /// that only builds a constructor of evaluated atoms (06-ir.md,
+    /// invariant (I)), so dropping a force of it changes nothing.
     evaluated: HashSet<u32>,
     /// Top-level bindings that are constructors applied to atoms
     /// (e.g. type-class dictionaries).
@@ -1941,6 +2035,14 @@ impl Simp<'_> {
     /// there, or it or a field is linear (as `known_scrut` refuses them:
     /// the binding of `x` that stays would use the field as well) or
     /// erased.
+    ///
+    /// The caller makes `x` known in the scope of those `let!`s, though `x`
+    /// stays bound to a thunk above them (BUG-0344's widened invariant (I),
+    /// 06-ir.md; see [`Simp::known`]): an occurrence of `x` or of an alias
+    /// of it in the scope, passed to a function whose parameter is seeded,
+    /// is such a thunk, whose computed fields are evaluated by then, so
+    /// forcing it only allocates. Core → MIR keeps the force (its facts
+    /// see the thunk): the seed is lost, a cost and no error.
     #[allow(clippy::type_complexity)]
     fn force_fields(
         &mut self,
