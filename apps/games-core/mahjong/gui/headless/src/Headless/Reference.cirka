@@ -1,0 +1,69 @@
+module Headless.Reference;
+
+-- The CPU's reference picture of the mahjong GUI, written as a PNG
+-- (22-games-2d.md §12.1.4 and §9.3 item 3, FEAT-0344): the view of the
+-- start of a hand (`defView` of the state of `defInit`), drawn by
+-- `Game.Test.render` at the scale 1 in a window of the logical size (480 x
+-- 270, no bars). The GPU is not used. The options are the window app's
+-- (`MahjongGui.Args`). With the dealer seat 0 (the default) the hand starts
+-- on seat 0's turn, and the state changes only at an input, so after the
+-- window app's 180 frames with nothing pressed it still shows this picture.
+import Game.Def as D;
+import Game.Scene as Sc;
+import Game.Test as T;
+import MahjongGui.Args;
+import MahjongGui.Art (mahjongAtlas);
+import MahjongGui.Play (mahjong);
+import MahjongGui.State (Start, startSeed);
+import Vulkan.Image as I;
+
+-- The picture of the start.
+fn picture(st : Start) -> Result String I.Picture {
+  match mahjongAtlas {
+    Err m => Err m;
+    Ok a => {
+      let d = mahjong st;
+      let v = Sc.viewport (D.defResolution d) 480 270;
+      T.render a v (D.defView d (D.defInit d (startSeed st)))
+    };
+  }
+}
+
+fn usageLine() -> IO Int do {
+  putStrLn referenceUsage;
+  pure 2
+}
+
+fn failed(m : String) -> IO Int do {
+  putStrLn m;
+  pure 1
+}
+
+-- `PATH [OPTIONS]`: writes the picture to `PATH` and prints `wrote PATH:
+-- W x H, seed S, dealer D, wall tiles N`; the exit code is 0, 1 when the
+-- picture cannot be made or the file cannot be written (the message is
+-- printed), 2 for the usage (also when the tiles of `--wall` are not
+-- possible).
+fn reference(xs : List String) -> IO Int {
+  match referenceOf xs {
+    Nothing => usageLine;
+    Just (MkPicked path st) => written path st;
+  }
+}
+
+fn written(path : String, st : Start) -> IO Int {
+  match picture st {
+    Err m => failed m;
+    Ok pic => do {
+      w <- I.writeBytes path (I.png pic);
+      match w {
+        Err m => failed ("cannot write " ++ path ++ ": " ++ m);
+        Ok _ => do {
+          let size = showInt (I.pictureWidth pic) ++ " x " ++ showInt (I.pictureHeight pic);
+          putStrLn ("wrote " ++ path ++ ": " ++ size ++ ", " ++ startText st);
+          pure 0
+        };
+      }
+    };
+  }
+}

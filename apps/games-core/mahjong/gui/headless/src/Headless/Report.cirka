@@ -1,0 +1,168 @@
+module Headless.Report;
+
+-- The last lines of the headless mahjong GUI (22-games-2d.md §12.1.4,
+-- FEAT-0344): `end: ...` (the mode, the live wall, the kans, the points,
+-- the riichi, the rivers' lengths, seat 0's melds and the hash of the
+-- table), `result: ...` when the hand is over, and `summary: frames F,
+-- panel yes|no, buttons B`. The hash is `MahjongGui.Rules.tableHash` (the
+-- dealer, the round wind, the kans, the phase, the four seats, the live
+-- wall and the dead wall; not the log and not the GUI's fields), so the
+-- headless app and the library's tests hash the same numbers.
+import Data.String as S;
+import Mahjong.Score as Sco;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+import MahjongGui.Result as Re;
+import MahjongGui.Rules (tableHash);
+import MahjongGui.State;
+
+fn modeWord(m : Mode) -> String {
+  match m {
+    Mine => "mine";
+    Ask _ => "ask";
+    Wait _ => "wait";
+    Done => "done";
+  }
+}
+
+fn spaced(ns : List Int) -> String { S.intercalate " " (map showInt ns) }
+
+fn bit(b : Bool) -> Int { if (b) { 1 } else { 0 } }
+
+-- `end: mode mine|wait|ask|done, wall W, kans K, points P0 P1 P2 P3,
+-- riichi R0 R1 R2 R3, discards C0 C1 C2 C3, melds M, hash H`.
+fn endLine(m : Mode, t : T.Table) -> String {
+  let ps = T.tPlayers t;
+  let lead = "end: mode " ++ modeWord m ++ ", wall " ++ showInt (length (T.tLive t));
+  let kans = ", kans " ++ showInt (T.tKans t);
+  let points = ", points " ++ spaced (map T.pPoints ps);
+  let riichi = ", riichi " ++ spaced (map (\p => bit (T.pRiichi p)) ps);
+  let rivers = ", discards " ++ spaced (map (\p => length (T.pDiscards p)) ps);
+  let melds = ", melds " ++ showInt (length (T.pMelds (T.playerAt t 0)));
+  S.concat [lead, kans, points, riichi, rivers, melds, ", hash " ++ showInt (tableHash t)]
+}
+
+-- `delta D0 D1 D2 D3`: the changes of the points (`MahjongGui.Result`),
+-- signed as the core's `Points:` line signs them.
+fn deltaText(fin : T.Table, points : List Int, riichi : List Bool) -> String {
+  "delta " ++ S.intercalate " " (map T.signed (Re.changes fin points riichi))
+}
+
+-- How a won hand was won: `tsumo by S` or `ron by S from L`.
+fn wonBy(x : Re.Win) -> String {
+  let by = T.seatName (Re.winner x);
+  if (Re.loser x < 0) {
+    "tsumo by " ++ by
+  } else {
+    "ron by " ++ by ++ " from " ++ T.seatName (Re.loser x)
+  }
+}
+
+-- `han H, fu F, yakuman Y`.
+fn scoreText(m : Maybe Sco.Score) -> String {
+  match m {
+    Just sc => {
+      let han = "han " ++ showInt (Sco.scoreHan sc) ++ ", fu " ++ showInt (Sco.scoreFu sc);
+      han ++ ", yakuman " ++ showInt (Sco.scoreYakuman sc)
+    };
+    Nothing => "no score";
+  }
+}
+
+-- When the hand is over: `result: tsumo by S on T, han H, fu F, yakuman Y,
+-- delta ...`, `result: ron by S from L on T, ...` or `result: draw, tenpai
+-- S ... | nobody, delta ...`, from the finished table and the points and
+-- the riichi of the four seats before the move that ended it.
+fn resultLine(fin : T.Table, points : List Int, riichi : List Bool) -> Maybe String {
+  let delta = deltaText fin points riichi;
+  if (not (T.isOver fin)) {
+    Nothing
+  } else {
+    match Re.winOf fin {
+      Just x => {
+        let what = wonBy x ++ " on " ++ Ti.tileName (Re.winTile x);
+        Just ("result: " ++ what ++ ", " ++ scoreText (Re.winScore fin) ++ ", " ++ delta)
+      };
+      Nothing => {
+        let names = T.tenpaiNames fin 0;
+        let who = if (length names == 0) { "nobody" } else { S.intercalate " " names };
+        Just ("result: draw, tenpai " ++ who ++ ", " ++ delta)
+      };
+    }
+  }
+}
+
+-- The last lines of a state: `end:`, and `result:` when the hand is over.
+fn endLines(x : State) -> List String {
+  let t = stTable x;
+  match resultLine t (stPrevPoints x) (stPrevRiichi x) {
+    Just r => [endLine (stMode x) t, r];
+    Nothing => [endLine (stMode x) t];
+  }
+}
+
+fn yes(b : Bool) -> String { if (b) { "yes" } else { "no" } }
+
+-- `summary: frames F, panel yes|no, buttons B`.
+fn summaryLine(frames : Int, panel : Bool, buttons : Int) -> String {
+  let lead = "summary: frames " ++ showInt frames ++ ", panel " ++ yes panel;
+  lead ++ ", buttons " ++ showInt buttons
+}
+
+tests {
+  -- The numbers below come from the Python model of the core and of these
+  -- rules (FEAT-0344's memo), not from a run.
+  fn wallOf(prefix : String, seed : Int) -> List Int {
+    match Ti.wallWithPrefix seed (Ti.tilesOf prefix) {
+      Just w => w;
+      Nothing => panic "an impossible wall";
+    }
+  }
+
+  fn after(r : Result String T.Table) -> T.Table {
+    match r {
+      Ok t => t;
+      Err m => panic m;
+    }
+  }
+
+  fn tsumoWall() -> List Int {
+    wallOf "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s567z3p" 1
+  }
+
+  fn ronWall() -> List Int {
+    wallOf "147m1p258m2p369m3p2356m47p14s58p25s69p36s7m345p7s123z8s123z9s124z678s5p567z5p6z" 1
+  }
+
+  fn fresh() -> List Int { [25000, 25000, 25000, 25000] }
+
+  fn none() -> List Bool { [False, False, False, False] }
+
+  test "the start of the text app's tsumo wall, and its tsumo" do {
+    let t = T.startTable tsumoWall 0 0;
+    let lead = "end: mode mine, wall 69, kans 0, points 25000 25000 25000 25000, riichi 0 0 0 0";
+    assertEq (endLine Mine t) (lead ++ ", discards 0 0 0 0, melds 0, hash 57144595");
+    assert (resultLine t fresh none == Nothing) "not over";
+    let fin = after (T.humanTsumo (T.clearLog t));
+    let won = "result: tsumo by You on 3p, han 2, fu 30, yakuman 0, delta +3000 -1000 -1000 -1000";
+    assert (resultLine fin fresh none == Just won) "the tsumo";
+    let lead2 = "end: mode done, wall 69, kans 0, points 28000 24000 24000 24000, riichi 0 0 0 0";
+    assertEq (endLine Done fin) (lead2 ++ ", discards 0 0 0 0, melds 0, hash 2008552736")
+  }
+
+  test "the ron of the text app's ron wall" do {
+    let offer = T.aiTurn (T.startTable ronWall 1 0) 1;
+    let fin = after (T.humanRon (T.clearLog offer));
+    let won = "result: ron by You from P1 on 4m, han 2, fu 30, yakuman 0, delta +2000 -2000 0 0";
+    assert (resultLine fin fresh none == Just won) "the ron";
+    let lead = "end: mode done, wall 69, kans 0, points 27000 23000 25000 25000, riichi 0 0 0 0";
+    assertEq (endLine Done fin) (lead ++ ", discards 0 1 0 0, melds 0, hash 1526929114")
+  }
+
+  test "the words" do {
+    assertEq (summaryLine 30 True 0) "summary: frames 30, panel yes, buttons 0";
+    assertEq (summaryLine 5 False 2) "summary: frames 5, panel no, buttons 2";
+    assertEq (modeWord (Wait 3)) "wait";
+    assertEq (modeWord (Ask 1)) "ask"
+  }
+}

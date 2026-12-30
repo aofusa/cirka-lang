@@ -1,0 +1,302 @@
+module Headless.Pixels;
+
+-- The GPU's pictures of three small scenes of the mahjong GUI against the
+-- CPU's reference (22-games-2d.md §8 item 4, §12.1.4, FEAT-0344), drawn
+-- with the library's pictures and atlas, at the scale 1 with bars of 2
+-- pixels on each side: the 34 small tiles and the 34 turned ones; the 34
+-- big tiles; and the parts (the end panel sticking out at the top left,
+-- the backs, a small tile, the stick, the buttons and their labels). For
+-- each: the comparison (every art pixel is opaque or transparent and every
+-- colour has the alpha 255, so none is blended and the tolerance is 0
+-- everywhere), the bar pixels that are not opaque black, a few pixels
+-- picked by hand, and the hash of the reference.
+import Data.Borrow (Region);
+import Game.Font as Font;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Game.Test as T;
+import Gui as G;
+import Gui.Headless as H;
+import MahjongGui.Art (
+  bigTile,
+  buttonPicture,
+  framePicture,
+  glyphFirst,
+  mahjongAtlas,
+  smallBack,
+  smallTile,
+  stickPicture,
+  turnedBack,
+  turnedTile,
+  wideButtonPicture
+);
+import Vulkan as Vk;
+import Vulkan.Image as I;
+
+-- ---- the scenes ----
+
+-- The place of tile `i` (0 to 33) in two rows of 17: `step` apart, the
+-- second row `lower` below the first, the first row at `y`.
+fn tileDraw(pic : Int, i : Int, step : Int, y : Int, lower : Int) -> Sc.Draw {
+  if (i < 17) { Sc.draw pic (step * i) y } else { Sc.draw pic (step * (i - 17)) (y + lower) }
+}
+
+-- The small tiles at `(16 i, 0)` and `(16 (i - 17), 16)`, the turned
+-- ones at `(16 i, 32)` and `(16 (i - 17), 44)`.
+fn smallTiles() -> Sc.Scene {
+  let small = map (\i => tileDraw (smallTile i) i 16 0 16) (range 0 33);
+  let turned = map (\i => tileDraw (turnedTile i) i 16 32 12) (range 0 33);
+  Sc.MkScene (append small turned)
+}
+
+-- The big tiles at `(19 i, 0)` and `(19 (i - 17), 28)`.
+fn bigTiles() -> Sc.Scene { Sc.MkScene (map (\i => tileDraw (bigTile i) i 19 0 28) (range 0 33)) }
+
+-- The end panel at (-250, -190), a small back at (4, 4), a turned back
+-- at (20, 8), the small `4m` at (40, 4), the stick at (60, 4), a button
+-- at (4, 24) with `Pon` at (16, 28), the wide button at (4, 42) with
+-- `New hand` at (4, 46).
+fn parts() -> Sc.Scene {
+  let first = [
+    Sc.draw framePicture (0 - 250) (0 - 190),
+    Sc.draw smallBack 4 4,
+    Sc.draw turnedBack 20 8,
+    Sc.draw (smallTile 3) 40 4,
+    Sc.draw stickPicture 60 4,
+    Sc.draw buttonPicture 4 24
+  ];
+  let wide = Sc.draw wideButtonPicture 4 42;
+  let pon = Font.text glyphFirst 16 28 "Pon";
+  let newHand = Font.text glyphFirst 4 46 "New hand";
+  Sc.MkScene (concat [first, pon, wide :: newHand])
+}
+
+-- ---- the checks ----
+
+fn numbers(xs : List Int) -> String {
+  match xs {
+    Nil => "";
+    x :: Nil => showInt x;
+    x :: rest => showInt x ++ " " ++ numbers rest;
+  }
+}
+
+fn pixelText(m : Maybe I.Rgba) -> String {
+  match m {
+    Nothing => "none";
+    Just (I.MkRgba r g b a) => numbers [r, g, b, a];
+  }
+}
+
+-- A pixel to look at: what it is, and its window pixel.
+data Probe { MkProbe String Int Int; }
+
+fn probeLine(pic : I.Picture, p : Probe) -> String {
+  match p {
+    MkProbe what x y => {
+      let place = what ++ " (" ++ showInt x ++ ", " ++ showInt y ++ "): ";
+      place ++ pixelText (I.pixel pic x y)
+    };
+  }
+}
+
+fn agreementLine(r : Result String T.Agreement) -> String {
+  match r {
+    Err m => m;
+    Ok (T.MkAgreement n (I.MkDiff over most) (I.MkDiff exactOver _)) => {
+      let whole = "whole, tolerance 1: " ++ showInt over ++ " over, within: " ++ show (most <= 1);
+      let outside = "outside, tolerance 0: " ++ showInt exactOver ++ " over";
+      showInt n ++ " blended; " ++ whole ++ "; " ++ outside
+    };
+  }
+}
+
+fn barsLine(v : Sc.Viewport, pic : I.Picture) -> String {
+  match T.bars v pic {
+    (bad, cells) => "bars not black: " ++ showInt bad ++ " of " ++ showInt cells;
+  }
+}
+
+fn hashLine(r : Result String I.Picture) -> String {
+  match r {
+    Ok ref => "reference hash " ++ showInt (T.hashPicture ref);
+    Err m => m;
+  }
+}
+
+-- A scene in a window: its name, its viewport and the pixels to look at.
+data Check { MkCheck String Sc.Viewport Sc.Scene (List Probe); }
+
+fn checkLines(a : Sc.Atlas, c : Check, gpu : I.Picture) -> List String {
+  match c {
+    MkCheck label v sc probes => {
+      let header = label ++ ": scale " ++ showInt (Sc.viewScale v);
+      let compared = agreementLine (T.agreement a v sc gpu);
+      let looked = map (probeLine gpu) probes;
+      append (header :: compared :: barsLine v gpu :: looked) [hashLine (T.render a v sc)]
+    };
+  }
+}
+
+-- The probes, worked out by hand from the rows of `MahjongGui.Art` (the
+-- small body `ooooooooooo`, `oofffffffoo`, `offffffffso` ..., `oosssssssoo`;
+-- the marks at (3, 9) and the digits at (2, 1)) and the colours of 22
+-- §12.1.4: in each window the picture is centred with bars of 2 pixels,
+-- so the window pixel of the logical pixel `(lx, ly)` is `(lx + 2, ly +
+-- 2)`.
+--
+-- The small tiles, 272 x 56 in 276 x 60: the 1m (at x = 0) has its edge
+-- in column 0 of its row 7 (at (2, 9)), its face in column 1 (at (3, 9))
+-- and its shadow in column 9 (at (11, 9)); the digit `1` in column 5 of
+-- row 2 (at (7, 4)); the characters' mark `#####` in row 9 (at (5, 11)).
+-- The 1p (x = 144) has the circle's side in column 3 of row 10 (at (149,
+-- 12)); the 1s (x = 16, y = 16) the bamboo's knot in column 5 of row 10
+-- (at (23, 28)). The E (x = 160, y = 16): the glyph's ink in column 3 of
+-- row 3 (at (165, 21)). The dragons (y = 16): the white's frame in column
+-- 2 of row 2 (x = 224, at (228, 20)), the green's leaf in column 2 of row
+-- 6 (x = 240, at (244, 24)) and the red's flame in column 2 of row 8 (x =
+-- 256, at (260, 26)). The turned 1m (at (0, 32), 15 x 11): turned
+-- clockwise, its mark is on the left, in column 1 of row 4 (at (3, 38)),
+-- and its shadow in column 1 of row 2 (at (3, 36)). Between the tiles
+-- (x = 11 to 15) the picture is black (at (13, 7)).
+--
+-- The big tiles, 323 x 54 in 327 x 58: the 1m's digit in column 8 of row 3
+-- (at (10, 5)), its mark in column 4 of row 16 (at (6, 18)), its shadow in
+-- column 16 of row 10 (at (18, 12)); the mark's last row of ink is on the
+-- shadow row 24 (at (6, 26)) and the edge row 25 stays the edge (at (8,
+-- 27)). The E (x = 190, y = 28): the letter in column 4 of row 5 (at (196,
+-- 35)); the red dragon (x = 304, y = 28): its flame in column 6 of row 9
+-- (at (312, 39)).
+--
+-- The parts, 100 x 60 in 104 x 64: the panel (x = -250 to 93, y = -190 to
+-- 47) has its face at (72, 32), its right edge (x = 92) at (94, 32), its
+-- bottom edge (y = 46) at (87, 48); below it and right of it is black (at
+-- (87, 52) and (97, 32)). The back (at (4, 4)): the edge in row 0 (at
+-- (7, 6)), the face in row 2 (at (7, 8)), the grid in row 3 (at (7, 9));
+-- the turned back (at (20, 8)): the grid in column 1 of row 3 (at (23,
+-- 13)). The 4m (at (40, 4)): its mark in column 3 of row 9 (at (45, 15)).
+-- The stick (at (60, 4)): red in its columns 12 to 15 (at (74, 7)), its
+-- face in column 1 (at (63, 7)). The button (at (4, 24)): its edge (at
+-- (6, 26)) and its face (at (8, 28)); the `P` of `Pon` (at (16, 28)) has
+-- ink in column 1 of its row 0 (at (19, 30)). The wide button (at (4,
+-- 42)): its face right of the label (at (72, 52)), its right edge (x =
+-- 75, at (77, 52)); the `N` of `New hand` (at (4, 46)) has ink in column
+-- 1 of its row 0 (at (7, 48)).
+fn checks() -> List Check {
+  let smallView = Sc.viewport (Sc.resolution 272 56) 276 60;
+  let bigView = Sc.viewport (Sc.resolution 323 54) 327 58;
+  let partView = Sc.viewport (Sc.resolution 100 60) 104 64;
+  let smallCheck = MkCheck "small tiles, 276x60" smallView smallTiles smallProbes;
+  let bigCheck = MkCheck "big tiles, 327x58" bigView bigTiles bigProbes;
+  [smallCheck, bigCheck, MkCheck "parts, 104x64" partView parts partProbes]
+}
+
+fn smallProbes() -> List Probe {
+  [
+    MkProbe "the 1m's edge" 2 9,
+    MkProbe "the 1m's face" 3 9,
+    MkProbe "the 1m's shadow" 11 9,
+    MkProbe "the 1m's digit" 7 4,
+    MkProbe "the 1m's mark" 5 11,
+    MkProbe "the 1p's mark" 149 12,
+    MkProbe "the 1s's mark" 23 28,
+    MkProbe "the E's ink" 165 21,
+    MkProbe "the white dragon's frame" 228 20,
+    MkProbe "the green dragon's leaf" 244 24,
+    MkProbe "the red dragon's flame" 260 26,
+    MkProbe "the turned 1m's mark, on the left" 3 38,
+    MkProbe "the turned 1m's shadow, on the left" 3 36,
+    MkProbe "between two tiles" 13 7,
+    MkProbe "left bar" 0 30,
+    MkProbe "bottom bar" 100 59
+  ]
+}
+
+fn bigProbes() -> List Probe {
+  [
+    MkProbe "the big 1m's digit" 10 5,
+    MkProbe "the big 1m's mark" 6 18,
+    MkProbe "the big 1m's shadow" 18 12,
+    MkProbe "the mark's last ink on the shadow row" 6 26,
+    MkProbe "the big 1m's bottom edge" 8 27,
+    MkProbe "the big E's ink" 196 35,
+    MkProbe "the big red dragon's flame" 312 39,
+    MkProbe "right bar" 326 30,
+    MkProbe "top bar" 100 0
+  ]
+}
+
+fn partProbes() -> List Probe {
+  [
+    MkProbe "the frame's face" 72 32,
+    MkProbe "the frame's right edge" 94 32,
+    MkProbe "the frame's bottom edge" 87 48,
+    MkProbe "below the frame" 87 52,
+    MkProbe "right of the frame" 97 32,
+    MkProbe "the back's edge" 7 6,
+    MkProbe "the back's grid" 7 9,
+    MkProbe "the back's face" 7 8,
+    MkProbe "the turned back's grid" 23 13,
+    MkProbe "the 4m's mark" 45 15,
+    MkProbe "the stick's red" 74 7,
+    MkProbe "the stick's face" 63 7,
+    MkProbe "the button's edge" 6 26,
+    MkProbe "the button's face" 8 28,
+    MkProbe "the P's ink" 19 30,
+    MkProbe "the wide button's face" 72 52,
+    MkProbe "the wide button's right edge" 77 52,
+    MkProbe "the N's ink" 7 48,
+    MkProbe "left bar" 0 30,
+    MkProbe "top bar" 50 0
+  ]
+}
+
+-- ---- the GPU ----
+
+fn checksOn[implicit s : _](
+  g : Vk.Gpu s,
+  pa : R.Painter s,
+  a : Sc.Atlas,
+  cs : List Check
+) -> Vk.VkIO s (List String) {
+  match cs {
+    Nil => pure Nil;
+    c :: rest => match c {
+      MkCheck _ v sc _ => do {
+        gpu <- T.gpuRender g pa v sc;
+        more <- checksOn g pa a rest;
+        pure (append (checkLines a c gpu) more)
+      };
+    };
+  }
+}
+
+fn drawAll(erased s : Region, g : Vk.Gpu s) -> Vk.VkIO s (List String) {
+  let wo = G.windowOptions "mahjong-pixels" 327 64;
+  let b = H.backend Nil H.settings;
+  let o = Vk.options "mahjong-pixels";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  match mahjongAtlas {
+    Err m => pure (m :: Nil);
+    Ok a => do {
+      pa <- R.painter su a g;
+      checksOn g pa a checks
+    };
+  }
+}
+
+-- Prints the lines of the three scenes: the exit code.
+fn comparePixels() -> IO Int do {
+  r <- Vk.withGpu (Vk.options "mahjong-pixels") drawAll;
+  match r {
+    Ok lines => do {
+      mapM_ putStrLn lines;
+      pure 0
+    };
+    Err e => do {
+      print e;
+      pure 1
+    };
+  }
+}
