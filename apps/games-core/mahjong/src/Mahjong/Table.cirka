@@ -278,6 +278,12 @@ fn dealPlayers(wall : List Int, dealer : Int) -> List Player {
 -- dealer's seat (0 to 3) and `round` the round wind (0 east to 3 north).
 -- The computer players play until the human player has to act.
 fn newTable(wall : List Int, dealer : Int, round : Int) -> Table {
+  settle (startTable wall dealer round)
+}
+
+-- The new hand right after the dealer's first draw, before any computer player plays (the GUI
+-- plays them one move at a time).
+fn startTable(wall : List Int, dealer : Int, round : Int) -> Table {
   let rest = dropN 52 wall;
   let liveCount = length rest - 14;
   let t =
@@ -290,7 +296,7 @@ fn newTable(wall : List Int, dealer : Int, round : Int) -> Table {
       0
       (Acting dealer)
       Nil;
-  settle (drawTile t dealer)
+  drawTile t dealer
 }
 
 -- ---- the wall ----
@@ -827,11 +833,19 @@ fn humanRon(t : Table) -> Result String Table {
 
 -- Declines an offer: a ron (the rest of the table may still ron) or a call.
 fn humanPass(t : Table) -> Result String Table {
+  match passStep t {
+    Ok t2 => Ok (settle t2);
+    Err e => Err e;
+  }
+}
+
+-- `humanPass` before the computer players play.
+fn passStep(t : Table) -> Result String Table {
   match tPhase t {
     Offering d tile stage => if (stage == 0) {
-      Ok (settle (scanRon t d tile (5 - d)))
+      Ok (scanRon t d tile (5 - d))
     } else {
-      Ok (settle (drawTile t ((d + 1) % 4)))
+      Ok (drawTile t ((d + 1) % 4))
     };
     _ => Err "There is nothing to pass.";
   }
@@ -912,6 +926,14 @@ fn riichiProblem(t : Table, p : Player, tile : Int) -> String {
 
 -- Discards `tile` (a kind); with `riichi` also declares riichi.
 fn humanDiscard(t : Table, tile : Int, riichi : Bool) -> Result String Table {
+  match discardStep t tile riichi {
+    Ok t2 => Ok (settle t2);
+    Err e => Err e;
+  }
+}
+
+-- `humanDiscard` before the computer players play.
+fn discardStep(t : Table, tile : Int, riichi : Bool) -> Result String Table {
   let p = playerAt t 0;
   if (not (isActing t 0)) {
     Err "It is not your turn to discard."
@@ -922,13 +944,13 @@ fn humanDiscard(t : Table, tile : Int, riichi : Bool) -> Result String Table {
   } else if (riichi) {
     riichiThen t p tile
   } else {
-    Ok (settle (discardTile t 0 tile False))
+    Ok (discardTile t 0 tile False)
   }
 }
 
 fn riichiThen(t : Table, p : Player, tile : Int) -> Result String Table {
   let problem = riichiProblem t p tile;
-  if (strLength problem == 0) { Ok (settle (discardTile t 0 tile True)) } else { Err problem }
+  if (strLength problem == 0) { Ok (discardTile t 0 tile True) } else { Err problem }
 }
 
 -- ---- text ----
@@ -1127,6 +1149,55 @@ tests {
       append (takeN 4 (dropN 4 w)) (append (takeN 4 (dropN 20 w)) (takeN 4 (dropN 36 w)));
     let seat1 = sortInts (append second (nthOr w 49 0 :: Nil));
     assert (sameInts (pHand (playerAt t 1)) seat1) "the next seat's tiles"
+  }
+
+  fn xPhaseInts(ph : Phase) -> List Int {
+    match ph {
+      Acting s => 0 :: s :: Nil;
+      Offering d k stage => 1 :: d :: k :: stage :: Nil;
+      Over k w l => 2 :: k :: w :: l :: Nil;
+    }
+  }
+
+  fn xLogText(t : Table) -> String { foldl (\acc, l => acc ++ l ++ "\n") "" (logLines t) }
+
+  -- Two tables are the same: the rendered table, the phase and the log.
+  fn xSame(a : Table, b : Table) -> Bool {
+    renderTable a == renderTable b
+      && sameInts (xPhaseInts (tPhase a)) (xPhaseInts (tPhase b))
+      && xLogText a == xLogText b
+  }
+
+  -- A computer seat is to discard next.
+  fn xActingAi(t : Table) -> Bool {
+    match tPhase t {
+      Acting s => s /= 0;
+      _ => False;
+    }
+  }
+
+  fn xStep(r : Result String Table) -> Table {
+    match r {
+      Ok t2 => t2;
+      Err _ => xTable "" "" 0 (Over 0 (0 - 1) (0 - 1));
+    }
+  }
+
+  test "the steps stop before the computer players play" do {
+    let w = wallForSeed 5;
+    let started = startTable w 1 0;
+    assert (xActingAi started) "the dealer P1 discards next";
+    assert (xSame (settle started) (newTable w 1 0)) "newTable settles startTable";
+    let t = xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0);
+    let discarded = xStep (discardStep t 30 False);
+    assert (xActingAi discarded) "P1 discards after you";
+    assert (xSame (settle discarded) (xStep (humanDiscard t 30 False))) "humanDiscard settles";
+    assert (xRefused (discardStep t 33 False)) "a tile you do not hold";
+    let offer = xTable "5p5p123m456m789m11z" "9999s" 0 (Offering 1 13 1);
+    let passed = xStep (passStep offer);
+    assert (xActingAi passed) "P2 discards after the pass";
+    assert (xSame (settle passed) (xStep (humanPass offer))) "humanPass settles";
+    assert (xRefused (passStep t)) "nothing to pass"
   }
 
   test "seat winds follow the dealer" do {
