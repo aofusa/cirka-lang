@@ -192,6 +192,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339, BUG-0342 |
 | [FEAT-1051](features/FEAT-1051-unit-stage-no-fail-fast.md) | CI の `unit` の段は、落ちたテストがあっても残りを動かし、最後にまとめて失敗にする (`cargo test --no-fail-fast`) | done | P2 | BUG-0339 |
 | [FEAT-1052](features/FEAT-1052-closed-instance-dictionaries-at-top-level.md) | 引数がすべて定数の文脈つきインスタンスの辞書を、使う所で毎回組み立てず、トップレベルに 1 つだけ置く | todo | P2 | なし |
+| [FEAT-1053](features/FEAT-1053-png-screenshot-without-pixel-lists.md) | スクリーンショットの PNG を、画素のリストを作らずに書く | todo | P2 | なし |
 
 
 ## aCHC
