@@ -208,6 +208,6 @@ ADR-389 で、macOS arm64 でも、レジスタに乗らない `tailcc` の引�
 
 - 原因: BUG-0340 の直しのあと、worker/wrapper が組み立て直す構築子の引数 (worker の仮引数) が簡約器から評価済みと見えず、`force_fields` の `let! u = p` が残って後の分割 (`nth$w$w`・`$f0$w$w`・`readHead` の worker の欄 3・4) が止まった。同じ結合解析が、積の結合の欄を評価済みと見ないので、FEAT-1055 の `Nil` の組み立て直しが MIR でサンクになった。
 - 直し (06-ir.md §1.9): MIR の結合の旗を `lazy_judged` に揃え (A)、結合解析に R1〜R4 を足し (B)、簡約器が結合解析の true の事実をシードする (C)。見張り `IRSEEDLOST` が、シードの喪失を IR の門で数える (D)。
-- 期待する効果: lazy_stream・vec・net_http_transport の IR が BUG-0340 の前の大きさに戻る。`Prelude.foldl$f…$w$w` のサンク 7 本が 0 になる。`string_search_paths` の `cirka$bytes_find_loop` の `$slow` の写しがなくなる (BUG-0113)。実際の大きさは CI の IR の門で測り、チケットに記録する。
+- 期待する効果: lazy_stream・vec・net_http_transport の IR が BUG-0340 の前の大きさに戻る。`Prelude.foldl$f…$w$w` のサンクが 7 組のそれぞれで 1 本以上減る。`string_search_paths` の `cirka$bytes_find_loop` の `$slow` の写しがなくなる (BUG-0113)。実際の大きさは CI の IR の門で測り、チケットに記録する。
 - 費用: コンパイルごとに結合解析がおよそ 15 回増える (`seed_work` に出る)。生成コードには足すものがない。
 

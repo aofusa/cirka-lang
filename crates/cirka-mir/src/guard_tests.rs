@@ -576,7 +576,12 @@ const WORKER_WITH_PRODUCT_JOIN: &str = "(data UTup2 (t0 t1) (UTup2 t0 t1))
 /// in the sibling cons), every call of `loop` passes its accumulators
 /// evaluated, so the rebox and the cons are values and the MIR makes no
 /// thunk; before, the rebox was a thunk at every return through `N`. Also
-/// after the Core optimizations, the guard agrees with the facts.
+/// after the Core optimizations, the guard agrees with the facts. The
+/// count of thunks is that of the worker as written, before the Core
+/// optimizations (which reshape it: CPR, float-in); the optimized program
+/// is only lowered with the guard on and run. The thunks of the real
+/// worker after the whole pipeline are counted by the IR gate's
+/// `IRTHUNKFN` lines (10-testing.md §6.2).
 #[test]
 fn worker_with_product_join_builds_no_thunk() {
     let p = core(WORKER_WITH_PRODUCT_JOIN);
@@ -716,6 +721,8 @@ const STATIC_GLOBAL_JOIN_TAIL: &str = "(data UTup2 (t0 t1) (UTup2 t0 t1))
 /// v2's major): `cnt`'s parameters keep their facts, and `t = C n z1`,
 /// whose strict field is the join's field, is built at once, no thunk.
 /// Also after the Core optimizations, the guard agrees with the facts.
+/// As in [`worker_with_product_join_builds_no_thunk`], the count of thunks
+/// is that of the program as written, before the Core optimizations.
 #[test]
 fn static_global_join_tail_keeps_the_fact() {
     let p = core(STATIC_GLOBAL_JOIN_TAIL);

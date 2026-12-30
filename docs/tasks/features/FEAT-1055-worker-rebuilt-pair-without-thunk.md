@@ -38,4 +38,5 @@ BUG-0339 の残ったサンクの分類 (2026-12-30、main be8463cc の CirkaLan
 
 - 2026-12-30 BUG-0339 の残ったサンクの分類から起こした (深さは 1 で、バグではない)。分類と IR での確かめは BUG-0339 のメモにある。
 
-- 2026-12-30 BUG-0344 の修正 (fix/p5-b0344、ADR-421、06-ir.md §1.9) の A + B で直す: MIR の積の結合の旗を `lazy_judged` に揃え (`join_into`)、結合解析に R1 (積の結合)〜R4 を足した。`MkPair` の組み立て直しは、`Nil` の `z` が評価済みの欄になり、MIR が値として作る。まだビルドしておらず、CI が初めてコンパイルする。必要な CI は BUG-0344 のメモと同じ (achc-diff・unit・misc・IR の門)。IR の門で `Prelude.foldl$f…$w$w` のサンクが 7 本とも 0 になるのを確かめる (試験 9 は optimize のあとの worker で 0 個を調べる)。未解決: 実際の IR の門の数は CI を待つ。
+- 2026-12-30 BUG-0344 の修正 (fix/p5-b0344、ADR-421、06-ir.md §1.9) の A + B で直す: MIR の積の結合の旗を `lazy_judged` に揃え (`join_into`)、結合解析に R1 (積の結合)〜R4 を足した。`MkPair` の組み立て直しは、`Nil` の `z` が評価済みの欄になり、MIR が値として作る。まだビルドしておらず、CI が初めてコンパイルする。必要な CI は BUG-0344 のメモと同じ (achc-diff・unit・misc・IR の門)。IR の門で `Prelude.foldl$f…$w$w` のサンクが 7 組のそれぞれで 1 本以上減るのを確かめる (設計 §7 G)。未解決: 実際の IR の門の数は CI を待つ。
+- 2026-12-30 実装のレビューの指摘 (T1・C2) で上のメモを直した: 試験 9 (`worker_with_product_join_builds_no_thunk`) と 11 (`static_global_join_tail_keeps_the_fact`) がサンク 0 個を調べるのは、Core の最適化の前の手書きの形を MIR に下ろしたものである。optimize のあとは、守りを有効にして下ろし実行するだけで、サンクは数えない (CPR・float-in が形を変え、手元でビルドできないので数を決められない)。試験 6 も最適化の前の形だけを調べる。最適化のあとの実際の worker のサンクは、IR の門の `IRTHUNKFN` の行で確かめる。
