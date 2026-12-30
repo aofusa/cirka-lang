@@ -1,0 +1,8 @@
+# The three scenes (pixels x draws about 11 000, 16 000 and 11 000). The
+# colours of the probes and the hashes come from a Python model of the rules
+# of 22-games-2d.md §8 and §12.1.4 (the pictures' rows read from
+# MahjongGui/Art.cirka and Game/Font.cirka), not from a run. Estimated (22
+# §12.1.4, not measured yet): about 1 s in the debug run and 110 s under
+# valgrind, most of it the GPU's start-up; the first CI run corrects it.
+requires: vulkan
+timeout: 120

@@ -1,0 +1,32 @@
+# A chi and a closed kan (22-games-2d.md §12.1.4). The wall was searched with the Python model of
+# the core (the model's check: seat 3 is the dealer; its first discard 8s fits two chis of seat
+# 0's hand, chi 6s and chi 7s, and no pon or kan; seat 0's first 13 tiles, 3p 7p 7p 7p 7p 2s 4s 5s
+# 6s 7s 9s S Gr, hold four 7p; then seats 1 to 3 move without a win or an offer and seat 0 is
+# offered the closed kan of 7p). The wall's first 53 tiles:
+# 6m53z1m7777p24m56z98m7z4p7z8s72z6s26z5s2z1p7m9s6p3m5p91s6p4z1p97s3p2s1z7s3z8s4m4s5p2m4p4s5m85p;
+# the rest by the seed 1.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 3
+wall 6m53z1m7777p24m56z98m7z4p7z8s72z6s26z5s2z1p7m9s6p3m5p91s6p4z1p97s3p2s1z7s3z8s4m4s5p2m4p4s5m85p
+# frames 1-23: the wait of the start: P3 discards 8s, a call offer (@23 ai P3; @23 P3 discards
+# 8s.; @23 ask call 8s from P3: chi 6s, chi 7s, pass)
+wait 23
+# frames 24-25: the focus to the second chi
+tap right
+# frames 26-27: chi (@26 did chi 7s; @26 You chi 7s 8s 9s from P3.)
+tap return
+# frames 28-29: discard 3p (@28 did discard 3p; @28 You discard 3p.)
+click 10 250
+# frames 30-100: seats 1 to 3, then seat 0 draws (@52 ai P1; @52 P1 discards E.; @76 ai P2; @76 P2
+# discards Rd.; @100 ai P3; @100 P3 discards 6m.)
+wait 71
+# frames 101-102: the button Kan 7p: the closed kan, a new dora indicator and the replacement tile
+# (@101 did kan 7p; @101 You make a closed kan of 7p.; @101 A new dora indicator: 6m.)
+click 106 140
+# frames 103-104: discard the replacement tile (the mark is on it) (@103 did discard 1p; @103 You
+# discard 1p.)
+tap return
+# frames 105-129: seat 1 moves (@127 ai P1; @127 P1 discards S.)
+wait 25

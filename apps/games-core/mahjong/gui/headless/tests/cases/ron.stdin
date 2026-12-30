@@ -1,0 +1,20 @@
+# The text app's case ron with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer and
+# seed and the same moves in the same order, so the end line's wall, points, rivers and melds are
+# those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 1
+wall 147m1p258m2p369m3p2356m47p14s58p25s69p36s7m345p7s123z8s123z9s124z678s5p567z5p6z
+seed 1
+# frames 1-23: the wait of the start: P1 discards 4m, a ron offer (@23 ai P1; @23 P1 discards 4m.;
+# @23 ask ron 4m from P1)
+wait 23
+# frame 24: a kan on a ron offer: refused, as the text app's pon (@24 refused Answer the ron offer
+# first: ron or pass.)
+pad leftshoulder
+# frames 25-26: the Ron button: You win 2000 (Tanyao 1, Pinfu 1, 2 han 30 fu) (@25 did ron; @25
+# over win)
+click 106 140
+# frames 27-28: pass when the hand is over: nothing
+tap escape

@@ -1,0 +1,22 @@
+# The text app's case riichi with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer
+# and seed and the same moves in the same order, so the end line's wall, points, rivers and melds
+# are those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 0
+wall 1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s5674z
+seed 1
+# frame 1: pick a riichi tile (the pad's west button stays held)
+pad west
+# frames 2-3: a riichi tile that leaves no tenpai hand: refused, as the text app's `riichi 1m`: 1m
+# (@2 refused That discard does not leave a tenpai hand.)
+click 10 250
+# frames 4-5: declare riichi with N (@4 did riichi N; @4 You declare riichi.; @4 You discard N.)
+click 250 250
+# frames 6-76: seats 1 to 3 discard E, seat 0 draws 6p (@28 ai P1; @28 P1 discards E.; @52 ai P2;
+# @52 P2 discards E.; @76 ai P3; @76 P3 discards E.)
+wait 71
+# frames 77-78: the text app's `1` after riichi: refused, 1m (@77 refused After riichi you can
+# only discard the tile you drew.)
+click 10 250

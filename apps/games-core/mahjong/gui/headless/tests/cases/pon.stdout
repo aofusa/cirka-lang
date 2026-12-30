@@ -1,0 +1,16 @@
+frame 23: ai P1
+frame 23: say P1 discards 4m.
+frame 23: ask call 4m from P1: pon, pass
+frame 24: refused You cannot ron that tile.
+frame 30: did pon
+frame 30: say You pon 4m from P1.
+frame 32: did discard 1p
+frame 32: say You discard 1p.
+frame 56: ai P1
+frame 56: say P1 discards 2p.
+frame 80: ai P2
+frame 80: say P2 discards E.
+frame 104: ai P3
+frame 104: say P3 discards E.
+end: mode mine, wall 65, kans 0, points 25000 25000 25000 25000, riichi 0 0 0 0, discards 1 1 1 1, melds 1, hash 4148999875
+summary: frames 106, panel no, buttons 0

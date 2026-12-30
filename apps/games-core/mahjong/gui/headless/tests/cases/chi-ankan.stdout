@@ -1,0 +1,22 @@
+frame 23: ai P3
+frame 23: say P3 discards 8s.
+frame 23: ask call 8s from P3: chi 6s, chi 7s, pass
+frame 26: did chi 7s
+frame 26: say You chi 7s 8s 9s from P3.
+frame 28: did discard 3p
+frame 28: say You discard 3p.
+frame 52: ai P1
+frame 52: say P1 discards E.
+frame 76: ai P2
+frame 76: say P2 discards Rd.
+frame 100: ai P3
+frame 100: say P3 discards 6m.
+frame 101: did kan 7p
+frame 101: say You make a closed kan of 7p.
+frame 101: say A new dora indicator: 6m.
+frame 103: did discard 1p
+frame 103: say You discard 1p.
+frame 127: ai P1
+frame 127: say P1 discards S.
+end: mode wait, wall 62, kans 1, points 25000 25000 25000 25000, riichi 0 0 0 0, discards 2 2 1 1, melds 2, hash 410484021
+summary: frames 131, panel no, buttons 0

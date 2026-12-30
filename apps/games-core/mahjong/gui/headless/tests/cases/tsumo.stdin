@@ -1,0 +1,38 @@
+# The text app's case tsumo with the GUI's keys and pad (22-games-2d.md §12.1.4): the same wall,
+# dealer and seed, and the keys of every action before the tsumo. After the win, the pad's south
+# button starts a new hand (seed 2), so the end line is the new hand's start, not the text app's
+# last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 0
+wall 1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s567z3p
+seed 1
+# frame 1: the pointer on the hand's sixth tile: the mark there
+move 100 250
+# frames 2-3: the mark one tile left
+tap left
+# frames 4-5: one right
+tap right
+# frames 6-7: one left
+tap a
+# frames 8-9: one right
+tap d
+# frame 10: pick a riichi tile
+pad west
+# frames 11-12: stop picking
+tap tab
+# frame 13: a kan of the marked tile: refused (@13 refused You cannot kan that tile.)
+pad leftshoulder
+# frame 14: the focus lost: the held pad buttons are dropped, the table does not change
+unfocus
+# frame 15: the focus back
+focus
+# frame 16: pass on seat 0's turn: nothing
+pad east
+# frames 17-18: tsumo: You win (the end of the hand) (@17 did tsumo; @17 over win)
+tap w
+# frame 19: a new hand, seed 2, the dealer seat 0 again (@19 did new hand, seed 2)
+pad south
+# frames 20-21: the new hand
+wait 2

@@ -1,0 +1,13 @@
+frame 2: refused That discard does not leave a tenpai hand.
+frame 4: did riichi N
+frame 4: say You declare riichi.
+frame 4: say You discard N.
+frame 28: ai P1
+frame 28: say P1 discards E.
+frame 52: ai P2
+frame 52: say P2 discards E.
+frame 76: ai P3
+frame 76: say P3 discards E.
+frame 77: refused After riichi you can only discard the tile you drew.
+end: mode mine, wall 65, kans 0, points 24000 25000 25000 25000, riichi 1 0 0 0, discards 1 1 1 1, melds 0, hash 2739698711
+summary: frames 80, panel no, buttons 0
