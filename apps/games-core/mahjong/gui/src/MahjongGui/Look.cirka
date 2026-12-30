@@ -1,0 +1,853 @@
+module MahjongGui.Look;
+
+-- The scene of the mahjong GUI (22-games-2d.md §12.1.4, FEAT-0344): what
+-- the state shows, as draws on layer 0 in the order of the list. Logical
+-- pixels, the origin at the top left. The order: the table, the panel
+-- (the round, the wall, the sticks, the dora indicators, the rows of the
+-- seats and the log), the hands of the computer seats (backs; seats 1, 2
+-- and 3), the rivers (seats 1, 2, 3 and 0, each its tiles from the oldest
+-- and its riichi stick), the middle (the status, the reason, the
+-- buttons), the melds of seat 0, the hand of seat 0 and, when the hand is
+-- over, the frame of its end.
+import Data.String as S;
+import Game.Font as Font;
+import Game.Scene as Sc;
+import Mahjong.Score as Sco;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+import Mahjong.Win as W;
+import MahjongGui.Art;
+import MahjongGui.Layout;
+import MahjongGui.Result;
+import MahjongGui.State;
+import Vulkan.Image as I;
+
+-- ---- text ----
+
+-- The white glyphs of `s` from `(x, y)`, 8 pixels apart.
+fn says(x : Int, y : Int, s : String) -> List Sc.Draw { Font.text glyphFirst x y s }
+
+fn coloured(c : I.Rgba, ds : List Sc.Draw) -> List Sc.Draw { map (Sc.tinted c) ds }
+
+-- The first `n` of a list.
+fn firstOf[implicit a : Type](n : Int, xs : List a) -> List a {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (n <= 0) { Nil } else { x :: firstOf (n - 1) rest };
+  }
+}
+
+-- The last `n` of a list.
+fn lastOf[implicit a : Type](n : Int, xs : List a) -> List a { reverse (firstOf n (reverse xs)) }
+
+-- The words of a text, separated by spaces, each cut to `w` characters.
+fn wordsOf(w : Int, s : String) -> List String {
+  map (\word => S.fromStr (S.take w word)) (S.words (S.toStr s))
+}
+
+-- The lines of a text in `w` characters: a word goes on the line when the
+-- line stays within `w` characters with it, else it starts the next line.
+fn wrapped(w : Int, s : String) -> List String {
+  match wordsOf w s {
+    Nil => Nil;
+    first :: more => wrapFrom w first more;
+  }
+}
+
+fn wrapFrom(w : Int, line : String, ws : List String) -> List String {
+  match ws {
+    Nil => [line];
+    next :: rest => if (strLength line + 1 + strLength next <= w) {
+      wrapFrom w (line ++ " " ++ next) rest
+    } else {
+      line :: wrapFrom w next rest
+    };
+  }
+}
+
+-- `s` with blanks on the right (`left` False) or on the left to `n`
+-- characters.
+fn padded(n : Int, left : Bool, s : String) -> String {
+  let fill = S.replicate (n - strLength s) " ";
+  if (left) { fill ++ s } else { s ++ fill }
+}
+
+-- ---- tiles ----
+
+-- A small tile of the kind `k` at `(x, y)`: on its side (`turned`) 4
+-- pixels lower.
+fn smallDraw(k : Int, x : Int, y : Int, turned : Bool) -> Sc.Draw {
+  if (turned) { Sc.draw (turnedTile k) x (y + 4) } else { Sc.draw (smallTile k) x y }
+}
+
+-- The width of a small tile, or of one on its side.
+fn smallWidth(turned : Bool) -> Int { if (turned) { 15 } else { 11 } }
+
+-- A row of small tiles from `x`: each a kind and whether it lies on its
+-- side; the kind -1 is a back.
+fn rowDraws(x : Int, y : Int, ks : List (Int, Bool)) -> List Sc.Draw {
+  match ks {
+    Nil => Nil;
+    (k, turned) :: rest => {
+      let d = if (k < 0) { Sc.draw smallBack x y } else { smallDraw k x y turned };
+      d :: rowDraws (x + smallWidth turned) y rest
+    };
+  }
+}
+
+fn rowWidth(ks : List (Int, Bool)) -> Int { foldl (\n, kt => n + smallWidth (snd kt)) 0 ks }
+
+-- The tile of a meld that lies on its side, by the seat it came from: the
+-- left (seat 3) first, the seat across second, the right (seat 1) last.
+fn sideIndex(from : Int, n : Int) -> Int {
+  if (from == 3) {
+    0
+  } else if (from == 2) {
+    1
+  } else {
+    n - 1
+  }
+}
+
+-- `n` tiles of the kind `k`, the one at `side` on its side.
+fn sameTiles(k : Int, n : Int, side : Int) -> List (Int, Bool) {
+  map (\i => (k, i == side)) (range 0 (n - 1))
+}
+
+-- The tiles of a meld from the left, with where its tile came from: a chi
+-- its called tile on its side, then the other two from the lowest; a pon
+-- or an open kan the called tile on its side by the seat; a closed kan
+-- back, tile, tile, back; an added kan the pon and its fourth tile.
+fn meldTiles(m : W.Meld, c : Called) -> List (Int, Bool) {
+  let k = W.meldTile m;
+  let kind = W.meldKind m;
+  let from = calledFrom c;
+  if (kind == 0) {
+    let called = calledTile c;
+    (called, True) :: map (\j => (j, False)) (Ti.removeOne called (W.meldTiles m))
+  } else if (kind == 1) {
+    sameTiles k 3 (sideIndex from 3)
+  } else if (kind == 2) {
+    sameTiles k 4 (sideIndex from 4)
+  } else if (kind == 3) {
+    [(0 - 1, False), (k, False), (k, False), (0 - 1, False)]
+  } else {
+    append (sameTiles k 3 (sideIndex from 3)) [(k, False)]
+  }
+}
+
+-- Where the tile of meld `j` came from; a meld the GUI did not see made
+-- came from seat 3 (a chi its lowest tile).
+fn calledAt(cs : List Called, j : Int, m : W.Meld) -> Called {
+  match nthOf cs j {
+    Just c => c;
+    Nothing => MkCalled 3 (W.meldTile m);
+  }
+}
+
+-- The tiles of the melds of a player, each with where it came from.
+fn meldRows(ms : List W.Meld, cs : List Called) -> List (List (Int, Bool)) {
+  map (\j => meldRow ms cs j) (range 0 (length ms - 1))
+}
+
+fn meldRow(ms : List W.Meld, cs : List Called, j : Int) -> List (Int, Bool) {
+  match nthOf ms j {
+    Just m => meldTiles m (calledAt cs j m);
+    Nothing => Nil;
+  }
+}
+
+-- ---- the panel ----
+
+-- The seat whose turn it is: the acting seat, the discarder of an offer,
+-- or -1 when the hand is over.
+fn turnSeat(t : T.Table) -> Int {
+  match T.tPhase t {
+    T.Acting s => s;
+    T.Offering d _ _ => d;
+    T.Over _ _ _ => 0 - 1;
+  }
+}
+
+-- The five places of the dora indicators from `(x, y)`, 14 pixels apart:
+-- the indicators that count, then backs.
+fn indicatorDraws(x : Int, y : Int, ks : List Int) -> List Sc.Draw {
+  map (\j => indicatorDraw (x + 14 * j) y (Ti.nthOr ks j (0 - 1))) (range 0 4)
+}
+
+fn indicatorDraw(x : Int, y : Int, k : Int) -> Sc.Draw {
+  if (k < 0) { Sc.draw smallBack x y } else { Sc.draw (smallTile k) x y }
+}
+
+-- The two rows of seat `k` at y = 70 + 22k and 80 + 22k: the mark `>` and
+-- yellow for the seat whose turn it is, and the points with `riichi`.
+fn seatRows(t : T.Table, k : Int) -> List Sc.Draw {
+  let p = T.playerAt t k;
+  let mine = turnSeat t == k;
+  let mark = if (mine) { "> " } else { "  " };
+  let label = says panelX (70 + 22 * k) (mark ++ T.seatLabel t k);
+  let riichi = if (T.pRiichi p) { " riichi" } else { "" };
+  let points = says panelX (80 + 22 * k) (showInt (T.pPoints p) ++ riichi);
+  append (if (mine) { coloured yellow label } else { label }) points
+}
+
+-- The log: the lines in 13 characters, the last 10 from y = 170.
+fn logDraws(lines : List String) -> List Sc.Draw {
+  let shown = lastOf 10 (concatMap (\l => wrapped 13 l) lines);
+  concatMap (\i => says panelX (170 + 10 * i) (nthLine shown i)) (range 0 (length shown - 1))
+}
+
+fn nthLine(ls : List String, i : Int) -> String {
+  match nthOf ls i {
+    Just l => l;
+    Nothing => "";
+  }
+}
+
+fn panelDraws(st : State) -> List Sc.Draw {
+  let t = stTable st;
+  let roundRow = says panelX 4 ("Round " ++ Ti.tileName (T.tRound t));
+  let wall = says panelX 14 ("Wall " ++ showInt (length (T.tLive t)));
+  let sticks = says panelX 24 ("Sticks " ++ showInt (T.riichiCount t));
+  let dora = coloured grey (says panelX 38 "Dora");
+  let seats = concatMap (\k => seatRows t k) (range 0 3);
+  let indicators = indicatorDraws panelX 48 (T.doraIndicators t);
+  concat [roundRow, wall, sticks, dora, indicators, seats, logDraws (stLog st)]
+}
+
+-- ---- the computer seats' hands ----
+
+-- The backs of seat `s` (1 to 3): the tiles without the drawn one, and the
+-- drawn tile set apart when the seat is acting.
+fn backDraws(t : T.Table, s : Int) -> List Sc.Draw {
+  let p = T.playerAt t s;
+  let acting = turnSeat t == s && T.pDrawn p >= 0 && not (T.isOver t);
+  let n = if (acting) { length (T.pHand p) - 1 } else { length (T.pHand p) };
+  let shown = if (acting) { range 0 n } else { range 0 (n - 1) };
+  let pic = if (s == 2) { smallBack } else { turnedBack };
+  map (\i => Sc.draw pic (backX s (if (i == n) { 13 } else { i })) (backY s i)) shown
+}
+
+-- ---- the rivers ----
+
+fn nthInt(xs : List Int, i : Int) -> Int { Ti.nthOr xs i (0 - 1) }
+
+-- Tile `j` (from the oldest) of the river of seat `s`: in row `j div 6`,
+-- after the widths of the tiles before it in its row; the riichi tile on
+-- its side, the last discard yellow.
+fn riverDraw(st : State, s : Int, j : Int, k : Int, before : Int) -> Sc.Draw {
+  let turned = nthInt (stRiichiAt st) s == j;
+  let x = riverX s + before;
+  let d = smallDraw k x (riverY s + 15 * (j / 6)) turned;
+  if (isLast st s j) { Sc.tinted yellow d } else { d }
+}
+
+-- Whether tile `j` of the river of seat `s` is the last discard.
+fn isLast(st : State, s : Int, j : Int) -> Bool {
+  match stLast st {
+    Just (ls, lj) => ls == s && lj == j;
+    Nothing => False;
+  }
+}
+
+-- The river from tile `j` on, `before` the widths before it in its row.
+fn riverFrom(st : State, s : Int, j : Int, before : Int, ks : List Int) -> List Sc.Draw {
+  match ks {
+    Nil => Nil;
+    k :: rest => if (j >= riverMost) {
+      Nil
+    } else {
+      let turned = nthInt (stRiichiAt st) s == j;
+      let next = if ((j + 1) % 6 == 0) { 0 } else { before + smallWidth turned };
+      riverDraw st s j k before :: riverFrom st s (j + 1) next rest
+    };
+  }
+}
+
+-- The river of seat `s` and its riichi stick at `(x0 + 21, y0 - 4)`.
+fn riverDraws(st : State, s : Int) -> List Sc.Draw {
+  let p = T.playerAt (stTable st) s;
+  let tiles = riverFrom st s 0 0 (reverse (T.pDiscards p));
+  let riichi = if (T.pRiichi p) {
+    [Sc.draw stickPicture (riverX s + 21) (riverY s - 4)]
+  } else {
+    Nil
+  };
+  append tiles riichi
+}
+
+-- ---- the middle ----
+
+-- The status line.
+fn statusText(st : State) -> String {
+  let t = stTable st;
+  match T.tPhase t {
+    T.Over _ _ _ => "The hand is over.";
+    T.Offering d k stage => {
+      let said = T.seatName d ++ " discarded " ++ Ti.tileName k ++ ".";
+      if (stage == 0) { said ++ " Ron?" } else { said }
+    };
+    T.Acting s => if (s /= 0) {
+      T.seatName s ++ " is playing."
+    } else if (stRiichiMode st) {
+      "Riichi: pick a tile."
+    } else {
+      "Your turn."
+    };
+  }
+}
+
+-- Whether seat 0 can declare riichi with a tile of its hand.
+fn canRiichi(t : T.Table) -> Bool {
+  let p = T.playerAt t 0;
+  length (filter (\k => strLength (T.riichiProblem t p k) == 0) (T.dedupe (T.pHand p))) > 0
+}
+
+fn onlyIf(b : Bool, labels : List String) -> List String { if (b) { labels } else { Nil } }
+
+-- The labels of the buttons, in the order of the frames.
+fn buttonLabels(t : T.Table) -> List String {
+  match T.tPhase t {
+    T.Acting s => if (s == 0) {
+      let kans = map (\k => "Kan " ++ Ti.tileName k) (T.kanTiles t);
+      concat [onlyIf (T.canTsumo t 0) ["Tsumo"], onlyIf (canRiichi t) ["Riichi"], kans]
+    } else {
+      Nil
+    };
+    T.Offering d k stage => if (stage == 0) {
+      ["Ron", "Pass"]
+    } else {
+      let chis = map (\c => "Chi " ++ Ti.tileName c) (T.chiStarts t d k);
+      concat [onlyIf (T.ponOk t k) ["Pon"], chis, onlyIf (T.kanOk t k) ["Kan"], ["Pass"]]
+    };
+    T.Over _ _ _ => Nil;
+  }
+}
+
+-- Whether button `s` with `label` is yellow: the focus of an offer, or
+-- `Riichi` while a riichi tile is being picked.
+fn buttonLit(st : State, s : Int, label : String) -> Bool {
+  match stMode st {
+    Ask f => f == s;
+    Mine => stRiichiMode st && label == "Riichi";
+    _ => False;
+  }
+}
+
+-- Button `s`: its picture (48 x 16) and its label in the middle, 4 pixels
+-- down.
+fn buttonDraws(s : Int, label : String, on : Bool) -> List Sc.Draw {
+  let pic = Sc.draw buttonPicture (buttonX s) (buttonY s);
+  let x = buttonX s + (48 - 8 * strLength label) / 2;
+  (if (on) { Sc.tinted yellow pic } else { pic }) :: says x (buttonY s + 4) label
+}
+
+fn middleDraws(st : State) -> List Sc.Draw {
+  let status = says middleX 90 (statusText st);
+  let reasons = firstOf 3 (wrapped 21 (stReason st));
+  let why = concatMap (\i => says middleX (100 + 10 * i) (nthLine reasons i)) (range 0 2);
+  let labels = buttonLabels (stTable st);
+  let n = length labels - 1;
+  let buttons = concatMap (\s => buttonOf st s (nthLine labels s)) (range 0 n);
+  concat [status, coloured yellow why, buttons]
+}
+
+fn buttonOf(st : State, s : Int, label : String) -> List Sc.Draw {
+  buttonDraws s label (buttonLit st s label)
+}
+
+-- ---- seat 0 ----
+
+-- The melds from `x` at `y`, `gap` pixels apart.
+fn meldsFrom(x : Int, y : Int, gap : Int, rows : List (List (Int, Bool))) -> List Sc.Draw {
+  match rows {
+    Nil => Nil;
+    r :: rest => append (rowDraws x y r) (meldsFrom (x + rowWidth r + gap) y gap rest);
+  }
+}
+
+-- The melds of seat 0: meld `j` at `(meldX j, meldY j)`.
+fn meldDraws(st : State) -> List Sc.Draw {
+  let p = T.playerAt (stTable st) 0;
+  let rows = meldRows (T.pMelds p) (stCalls st);
+  concatMap (\j => rowDraws (meldX j) (meldY j) (nthRow rows j)) (range 0 (length rows - 1))
+}
+
+fn nthRow(rows : List (List (Int, Bool)), j : Int) -> List (Int, Bool) {
+  match nthOf rows j {
+    Just r => r;
+    Nothing => Nil;
+  }
+}
+
+-- Whether a tile of the hand of seat 0 is dark: while a riichi tile is
+-- picked, a tile that cannot declare it; in riichi, every tile but the
+-- drawn one.
+fn darkTile(t : T.Table, riichiMode : Bool, k : Int, drawn : Bool) -> Bool {
+  let p = T.playerAt t 0;
+  if (riichiMode) {
+    strLength (T.riichiProblem t p k) > 0
+  } else {
+    T.pRiichi p && not drawn
+  }
+}
+
+-- Tile `i` of the hand (the kind `k`; `drawn` for the drawn tile) at `x`,
+-- 4 pixels up under the mark on your turn.
+fn handDraw(st : State, i : Int, k : Int, x : Int, drawn : Bool) -> Sc.Draw {
+  let up = stMode st == Mine && stCursor st == i;
+  let d = Sc.draw (bigTile k) x (if (up) { raisedY } else { handY });
+  if (darkTile (stTable st) (stRiichiMode st) k drawn) { Sc.tinted dim d } else { d }
+}
+
+-- The hand of seat 0: the tiles without the drawn one from the left, then
+-- the drawn tile set apart.
+fn handDraws(st : State) -> List Sc.Draw {
+  let p = T.playerAt (stTable st) 0;
+  let drawn = T.pDrawn p;
+  let closedHand = if (drawn >= 0) { Ti.removeOne drawn (T.pHand p) } else { T.pHand p };
+  let n = length closedHand;
+  let tiles = map (\i => handDraw st i (nthInt closedHand i) (handX i) False) (range 0 (n - 1));
+  if (drawn >= 0) { append tiles [handDraw st n drawn (drawnX n) True] } else { tiles }
+}
+
+-- ---- the end of a hand ----
+
+-- A row of points at `(x, y)`: the seat's name in 3 characters, the change
+-- and the new points in 6 characters each.
+fn pointRow(x : Int, y : Int, s : Int, change : Int, points : Int) -> List Sc.Draw {
+  let name = padded 3 False (T.seatName s);
+  says x y (name ++ " " ++ padded 6 True (T.signed change) ++ " " ++ padded 6 True (showInt points))
+}
+
+fn pointRows(st : State, x : Int, y : Int) -> List Sc.Draw {
+  let t = stTable st;
+  let ds = changes t (stPrevPoints st) (stPrevRiichi st);
+  let row = \k => pointRow x (y + 10 * k) k (nthInt ds k) (T.pPoints (T.playerAt t k));
+  concatMap row (range 0 3)
+}
+
+-- The yaku: the name at `(20, 82 + 10i)`, the han ending at x = 148.
+fn yakuDraws(ys : List Sco.Yaku) -> List Sc.Draw {
+  concatMap (\i => yakuRow i (nthYaku ys i)) (range 0 (length ys - 1))
+}
+
+fn nthYaku(ys : List Sco.Yaku, i : Int) -> Sco.Yaku {
+  match nthOf ys i {
+    Just y => y;
+    Nothing => Sco.MkYaku "" 0;
+  }
+}
+
+fn yakuRow(i : Int, y : Sco.Yaku) -> List Sc.Draw {
+  let han = showInt (Sco.yakuHan y);
+  append (says 20 (82 + 10 * i) (Sco.yakuName y)) (says (148 - 8 * strLength han) (82 + 10 * i) han)
+}
+
+-- The won hand: the winner's tiles, the tile of the win 6 pixels apart and
+-- the melds 8 pixels further; the dora (and the ura dora of a riichi); the
+-- yaku, the points and the summary.
+fn winDraws(st : State, x : Win) -> List Sc.Draw {
+  let t = stTable st;
+  let p = T.playerAt t (winner x);
+  let closed = closedTiles t;
+  let n = length closed;
+  let tiles = map (\i => Sc.draw (smallTile (nthInt closed i)) (20 + 11 * i) 38) (range 0 (n - 1));
+  let won = Sc.draw (smallTile (winTile x)) (26 + 11 * n) 38;
+  let calls = if (winner x == 0) { stCalls st } else { Nil };
+  let melds = meldsFrom (45 + 11 * n) 38 4 (meldRows (T.pMelds p) calls);
+  let dora = append (coloured grey (says 20 64 "Dora")) (indicatorDraws 60 60 (T.doraIndicators t));
+  let ura = if (T.pRiichi p) {
+    append (coloured grey (says 180 64 "Ura")) (indicatorDraws 212 60 (T.uraIndicators t))
+  } else {
+    Nil
+  };
+  match winScore t {
+    Just sc => {
+      let yaku = yakuDraws (Sco.scoreYaku sc);
+      let summary = says 20 206 (T.scoreSummary sc);
+      concat [tiles, [won], melds, dora, ura, yaku, pointRows st 176 82, summary]
+    };
+    Nothing => concat [tiles, [won], melds, dora, ura, pointRows st 176 82];
+  }
+}
+
+-- Row `m` of an exhaustive draw: the name of a tenpai seat and its tiles.
+fn tenpaiRow(st : State, m : Int, s : Int) -> List Sc.Draw {
+  let p = T.playerAt (stTable st) s;
+  let y = 38 + 20 * m;
+  let hand = map (\k => (k, False)) (T.pHand p);
+  let calls = if (s == 0) { stCalls st } else { Nil };
+  let melds = meldsFrom (60 + rowWidth hand) y 4 (meldRows (T.pMelds p) calls);
+  concat [says 20 y (T.seatName s), rowDraws 52 y hand, melds]
+}
+
+-- The tenpai seats, in the order of the seats.
+fn tenpaiSeats(t : T.Table) -> List Int { filter (\s => T.isTenpai t s) (range 0 3) }
+
+fn drawDraws(st : State) -> List Sc.Draw {
+  let seats = tenpaiSeats (stTable st);
+  let rows = concatMap (\m => tenpaiRow st m (nthInt seats m)) (range 0 (length seats - 1));
+  let none = if (length seats == 0) { says 20 38 "Nobody is tenpai." } else { Nil };
+  concat [rows, none, pointRows st 20 130]
+}
+
+-- The heading of the end: the winner, or the exhaustive draw.
+fn endHeading(t : T.Table) -> String {
+  match winOf t {
+    Just x => T.winHeader (winner x) (loser x) (winTile x);
+    Nothing => "Exhaustive draw. Tenpai: " ++ T.tenpaiText (T.tenpaiNames t 0) ++ ".";
+  }
+}
+
+-- The frame of the end at (12, 16) over the rest, onlyIf the hand is over.
+fn endDraws(st : State) -> List Sc.Draw {
+  let t = stTable st;
+  if (T.isOver t) {
+    let body = match winOf t {
+      Just x => winDraws st x;
+      Nothing => drawDraws st;
+    };
+    let press = says 20 228 "Press Return for a new hand.";
+    let wide = Sc.draw wideButtonPicture 264 224 :: says 268 228 "New hand";
+    concat [[Sc.draw framePicture 12 16], says 20 22 (endHeading t), body, press, wide]
+  } else {
+    Nil
+  }
+}
+
+-- ---- the scene ----
+
+fn scene(st : State) -> Sc.Scene {
+  let t = stTable st;
+  let backs = concatMap (\s => backDraws t s) [1, 2, 3];
+  let rivers = concatMap (\s => riverDraws st s) [1, 2, 3, 0];
+  let parts = [middleDraws st, meldDraws st, handDraws st, endDraws st];
+  Sc.MkScene (concat [[Sc.draw tablePicture 0 0], panelDraws st, backs, rivers, concat parts])
+}
+
+tests {
+  -- Every expected draw below is worked out from the rules of
+  -- 22-games-2d.md §12.1.4 ("画面" and "描く順"), not copied from a run:
+  -- the counts and the positions in the list come from a model of those
+  -- rules in Python over the states that the design states for each test.
+  -- A glyph is its character's code less 32 (`Game.Font`).
+  fn pic(n : Int, x : Int, y : Int) -> Sc.Draw { Sc.draw n x y }
+
+  fn lit(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 255 224 96 255) d }
+
+  fn dark(d : Sc.Draw) -> Sc.Draw { Sc.tinted (I.rgba 112 112 112 255) d }
+
+  fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
+    match xs {
+      Nil => Nil;
+      _ :: rest => if (n <= 0) { xs } else { afterN (n - 1) rest };
+    }
+  }
+
+  -- Draw `n` (from 0).
+  fn drawAt(n : Int, ds : List Sc.Draw) -> List Sc.Draw { firstOf 1 (afterN n ds) }
+
+  fn pictureOf(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw n _ _ _ _ _ => n;
+    }
+  }
+
+  fn drawX(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw _ x _ _ _ _ => x;
+    }
+  }
+
+  fn drawY(d : Sc.Draw) -> Int {
+    match d {
+      Sc.MkDraw _ _ y _ _ _ => y;
+    }
+  }
+
+  fn hasDraw(d : Sc.Draw, ds : List Sc.Draw) -> Bool { length (filter (\e => e == d) ds) > 0 }
+
+  -- The draws at `y` from the left `x0`.
+  fn lineAt(x0 : Int, y : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    filter (\d => drawY d == y && drawX d >= x0) ds
+  }
+
+  -- The draws at `y` in the middle (x 100 to 299: not the backs of seat 1).
+  fn midLine(y : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    filter (\d => drawY d == y && drawX d >= 100 && drawX d < 300) ds
+  }
+
+  -- The draws at `y` in the frame of the end (x 20 to 339: not the backs of
+  -- seat 1, which are under the frame).
+  fn endLine(y : Int, ds : List Sc.Draw) -> List Sc.Draw {
+    filter (\d => drawY d == y && drawX d >= 20 && drawX d < 340) ds
+  }
+
+  -- The small tile `i` of a hand of an exhaustive draw at `(52 + 11i, y)`.
+  fn tileAt(hand : String, i : Int, y : Int) -> Sc.Draw {
+    pic (95 + Ti.nthOr (Ti.tilesOf hand) i 0) (52 + 11 * i) y
+  }
+
+  -- The label of the wide button.
+  fn newHand() -> List Sc.Draw { says 268 228 "New hand" }
+
+  fn drawsOf(st : State) -> List Sc.Draw { Sc.sceneDraws (scene st) }
+
+  fn stepped(r : Result String T.Table) -> T.Table {
+    match r {
+      Ok t => t;
+      Err m => panic m;
+    }
+  }
+
+  fn wallOf(s : String) -> List Int {
+    match Ti.wallWithPrefix 1 (Ti.tilesOf s) {
+      Just w => w;
+      Nothing => panic "an impossible wall";
+    }
+  }
+
+  fn tsumoWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s567z3p"
+  }
+
+  fn riichiWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s5674z"
+  }
+
+  fn ronWall() -> String {
+    "147m1p258m2p369m3p2356m47p14s58p25s69p36s7m345p7s123z8s123z9s124z678s5p567z5p6z"
+  }
+
+  fn ponWall() -> String {
+    "147m1p258m2p369m3p44m1247p14s58p25s69p36s3456p7s123z8s123z9s124z789s756776z"
+  }
+
+  fn noRiichi() -> List Int { [0 - 1, 0 - 1, 0 - 1, 0 - 1] }
+
+  -- A state of the table `t` with the mode `m`, the mark `c`, the log, the
+  -- riichi tiles, the last discard, the calls and the table before the move.
+  fn stateOf(
+    t : T.Table,
+    m : Mode,
+    c : Int,
+    lg : List String,
+    ra : List Int,
+    lst : Maybe (Int, Int),
+    cs : List Called,
+    before : T.Table
+  ) -> State {
+    MkState defaultStart t m c False "" lg ra lst cs (pointsOf before) (riichiOf before) Nothing Nil
+  }
+
+  fn plain(t : T.Table, m : Mode, c : Int) -> State { stateOf t m c Nil noRiichi Nothing Nil t }
+
+  fn withRiichiMode(st : State) -> State {
+    match st {
+      MkState s t m c _ r lg ra lst cs pp pr ptr ns =>
+        MkState s t m c True r lg ra lst cs pp pr ptr ns;
+    }
+  }
+
+  fn withReason(st : State, r : String) -> State {
+    match st {
+      MkState s t m c rm _ lg ra lst cs pp pr ptr ns =>
+        MkState s t m c rm r lg ra lst cs pp pr ptr ns;
+    }
+  }
+
+  fn dead() -> List Int { Ti.tilesOf "1111z4444444444z" }
+
+  fn noten() -> T.Player { T.newPlayer (Ti.tilesOf "1m4m7m1p4p7p1s4s7s123z5z") }
+
+  fn handMade(ps : List T.Player, live : String, dealer : Int, ph : T.Phase) -> T.Table {
+    T.MkTable dealer 27 ps (Ti.tilesOf live) dead 0 ph Nil
+  }
+
+  -- The table of the `ron` case when P1 has discarded 4m, and its log.
+  fn ronOffer() -> T.Table { T.aiTurn (T.startTable (wallOf ronWall) 1 0) 1 }
+
+  test "1. tsumo at the start: 161 draws" do {
+    let t = T.startTable (wallOf tsumoWall) 0 0;
+    let ds = drawsOf (plain t Mine 13);
+    assertEqInt (length ds) 161;
+    assert (drawAt 0 ds == [pic 203 0 0]) "the table";
+    assert (drawAt 27 ds == [pic 105 372 48]) "the dora indicator 2p";
+    assert (drawAt 28 ds == [pic 197 386 48]) "the second place is a back";
+    assert (drawAt 31 ds == [pic 197 428 48]) "the fifth place is a back";
+    assert (lineAt 372 70 ds == map lit (says 372 70 "> You (E)")) "your row is yellow";
+    assert (lineAt 372 92 ds == says 372 92 "  P1 (S)") "P1's row is white";
+    assert (drawAt 134 ds == [pic 200 100 134]) "the button Tsumo";
+    assert (midLine 138 ds == append (says 104 138 "Tsumo") (says 154 138 "Riichi")) "labels";
+    assert (drawAt 140 ds == [pic 200 154 134]) "the button Riichi";
+    assert (drawAt 147 ds == [pic 163 6 240]) "1m";
+    assert (drawAt 155 ds == [pic 171 150 240]) "9m";
+    assert (drawAt 156 ds == [pic 172 168 240]) "1p";
+    assert (drawAt 157 ds == [pic 173 186 240]) "2p";
+    assert (drawAt 158 ds == [pic 185 204 240]) "the first 5s";
+    assert (drawAt 159 ds == [pic 185 222 240]) "the second 5s";
+    assert (drawAt 160 ds == [pic 174 246 236]) "the drawn 3p, raised under the mark"
+  }
+
+  test "2. after declaring riichi: 230 draws" do {
+    let t0 = T.startTable (wallOf riichiWall) 0 0;
+    let t1 = stepped (T.discardStep t0 30 True);
+    let t2 = T.aiTurn (T.clearLog t1) 1;
+    let t3 = T.aiTurn (T.clearLog t2) 2;
+    let t4 = T.aiTurn (T.clearLog t3) 3;
+    let lg = concat [T.logLines t1, T.logLines t2, T.logLines t3, T.logLines t4];
+    let ds = drawsOf (stateOf t4 Mine 13 lg [0, 0 - 1, 0 - 1, 0 - 1] (Just (3, 0)) Nil t3);
+    assertEqInt (length ds) 230;
+    assert (lineAt 372 80 ds == says 372 80 "24000 riichi") "your points in riichi";
+    assert (lineAt 372 102 ds == says 372 102 "25000") "P1's points";
+    assert (lineAt 372 24 ds == says 372 24 "Sticks 1") "one stick";
+    assert (drawAt 201 ds == [pic 122 276 100]) "P1's E";
+    assert (drawAt 202 ds == [pic 122 149 24]) "P2's E";
+    assert (drawAt 203 ds == [lit (pic 122 24 100)]) "P3's E, the last discard";
+    assert (drawAt 204 ds == [pic 159 149 176]) "your N on its side";
+    assert (drawAt 205 ds == [pic 199 170 168]) "your stick";
+    assert (drawAt 216 ds == [dark (pic 163 6 240)]) "1m is dark";
+    assert (drawAt 229 ds == [pic 177 246 236]) "the drawn 6p, white";
+    assert (lineAt 372 170 ds == says 372 170 "You declare") "the first line of the log";
+    assert (lineAt 372 260 ds == says 372 260 "E.") "the tenth line of the log"
+  }
+
+  test "3. a ron offer: 182 draws" do {
+    let t = ronOffer;
+    let ds = drawsOf (stateOf t (Ask 0) 0 (T.logLines t) noRiichi (Just (1, 0)) Nil t);
+    assertEqInt (length ds) 182;
+    assert (lineAt 372 70 ds == says 372 70 "  You (N)") "your row";
+    assert (lineAt 372 92 ds == map lit (says 372 92 "> P1 (E)")) "P1 offers";
+    assert (drawAt 138 ds == [lit (pic 98 276 100)]) "P1's 4m, the last discard";
+    assert (midLine 90 ds == says 100 90 "P1 discarded 4m. Ron?") "the status";
+    assert (drawAt 160 ds == [lit (pic 200 100 134)]) "Ron in focus";
+    assert (drawAt 164 ds == [pic 200 154 134]) "Pass";
+    assert (midLine 138 ds == append (says 112 138 "Ron") (says 162 138 "Pass")) "labels";
+    assert (lineAt 372 170 ds == says 372 170 "P1 discards") "the log";
+    assert (lineAt 372 180 ds == says 372 180 "4m.") "the log's second line"
+  }
+
+  test "4. after a pon: 180 draws" do {
+    let t1 = T.aiTurn (T.startTable (wallOf ponWall) 1 0) 1;
+    let t2 = stepped (T.humanPon (T.clearLog t1));
+    let lg = append (T.logLines t1) (T.logLines t2);
+    let ds = drawsOf (stateOf t2 Mine 10 lg noRiichi Nothing [MkCalled 1 3] t1);
+    assertEqInt (length ds) 180;
+    assert (length (filter (\d => drawY d == 100 && drawX d == 276) ds) == 0) "P1's river";
+    assert (drawAt 166 ds == [pic 98 268 240]) "4m";
+    assert (drawAt 167 ds == [pic 98 279 240]) "4m";
+    assert (drawAt 168 ds == [pic 132 290 244]) "the called 4m on the right";
+    assert (drawAt 179 ds == [pic 196 186 236]) "Rd under the mark";
+    assert (lineAt 372 190 ds == says 372 190 "You pon 4m") "the log"
+  }
+
+  fn fourMelds(k : Int) -> State {
+    let melds = [W.MkMeld 0 2, W.MkMeld 3 27, W.MkMeld k 13, W.MkMeld 2 31];
+    let you = T.setMelds (T.newPlayer (Ti.tilesOf "1s")) melds;
+    let t = handMade [you, noten, noten, noten] "9999s" 0 (T.Acting 0);
+    let cs = [MkCalled 3 3, MkCalled (0 - 1) 27, MkCalled 2 13, MkCalled 1 31];
+    stateOf t Mine 0 Nil noRiichi Nothing cs t
+  }
+
+  test "5. the melds: a chi, a closed kan, a pon and an open kan" do {
+    let chi = [pic 132 268 244, pic 97 283 240, pic 99 294 240];
+    let kan = [pic 197 317 240, pic 122 328 240, pic 122 339 240, pic 197 350 240];
+    let pon = [pic 108 268 255, pic 142 279 259, pic 108 294 255];
+    let openKan = [pic 126 317 255, pic 126 328 255, pic 126 339 255, pic 160 350 259];
+    assert (meldDraws (fourMelds 1) == concat [chi, kan, pon, openKan]) "the four melds";
+    let added = append pon [pic 108 305 255];
+    assert (meldDraws (fourMelds 4) == concat [chi, kan, added, openKan]) "the added kan"
+  }
+
+  test "6. a call offer: five buttons" do {
+    let you = T.newPlayer (Ti.tilesOf "234456m119p99s12z");
+    let t = handMade [you, noten, noten, noten] "1111s" 0 (T.Offering 3 3 1);
+    assert (buttonLabels t == ["Pon", "Chi 2m", "Chi 3m", "Chi 4m", "Pass"]) "the buttons";
+    let ds = drawsOf (stateOf t (Ask 0) 0 Nil noRiichi Nothing Nil t);
+    let frames = map (\d => (drawX d, drawY d)) (filter (\d => pictureOf d == 200) ds);
+    assert (frames == [(100, 134), (154, 134), (208, 134), (100, 152), (154, 152)]) "the frames";
+    assert (midLine 156 ds == append (says 100 156 "Chi 4m") (says 162 156 "Pass")) "labels"
+  }
+
+  test "7. the end of a won hand: 354 draws" do {
+    -- The design's count (353) takes the heading for 31 characters; it has
+    -- 32, so the frame of the end holds 185 draws and the scene 354.
+    let t1 = ronOffer;
+    let t2 = stepped (T.humanRon (T.clearLog t1));
+    let ds = drawsOf (stateOf t2 Done 0 (T.logLines t1) noRiichi (Just (1, 0)) Nil t1);
+    assertEqInt (length ds) 354;
+    assert (midLine 90 ds == says 100 90 "The hand is over.") "the status";
+    assert (drawAt 169 ds == [pic 202 12 16]) "the frame";
+    assert (endLine 22 ds == says 20 22 "Winner: You by ron on 4m from P1") "the heading";
+    assert (drawAt 202 ds == [pic 96 20 38]) "2m";
+    assert (drawAt 214 ds == [pic 120 152 38]) "8s";
+    assert (drawAt 215 ds == [pic 98 169 38]) "the winning 4m";
+    assert (endLine 64 ds == map (Sc.tinted grey) (says 20 64 "Dora")) "Dora";
+    assert (drawAt 220 ds == [pic 103 60 60]) "the dora indicator 9m";
+    assert (drawAt 224 ds == [pic 197 116 60]) "the last place";
+    let row0 = concat [says 20 82 "Tanyao", says 140 82 "1", says 176 82 "You  +2000  27000"];
+    let row1 = concat [says 20 92 "Pinfu", says 140 92 "1", says 176 92 "P1   -2000  23000"];
+    assert (endLine 82 ds == row0) "row 0";
+    assert (endLine 92 ds == row1) "row 1";
+    assert (endLine 102 ds == says 176 102 "P2       0  25000") "P2";
+    assert (endLine 112 ds == says 176 112 "P3       0  25000") "P3";
+    assert (endLine 206 ds == says 20 206 "2 han 30 fu") "the summary";
+    assert (drawAt 345 ds == [pic 201 264 224]) "the wide button";
+    assert (endLine 228 ds == append (says 20 228 "Press Return for a new hand.") newHand) "press"
+  }
+
+  test "8. the end of an exhaustive draw: you and P2 are tenpai" do {
+    let you = T.newPlayer (Ti.tilesOf "123m456m789m12p55s4z");
+    let p2 = T.newPlayer (Ti.tilesOf "234m567m345p678s5p");
+    let t0 = handMade [you, noten, p2, noten] "" 0 (T.Acting 0);
+    let t1 = stepped (T.discardStep t0 30 False);
+    let ds = drawsOf (stateOf t1 Done 0 Nil noRiichi (Just (0, 0)) Nil t0);
+    assert (endLine 22 ds == says 20 22 "Exhaustive draw. Tenpai: You, P2.") "the heading";
+    let mine = map (\i => tileAt "123m456m789m12p55s" i 38) (range 0 12);
+    assert (endLine 38 ds == append (says 20 38 "You") mine) "your row";
+    let theirs = map (\i => tileAt "234m567m3455p678s" i 58) (range 0 12);
+    assert (endLine 58 ds == append (says 20 58 "P2") theirs) "P2's row";
+    assert (endLine 130 ds == says 20 130 "You  +1500  26500") "your points";
+    assert (endLine 140 ds == says 20 140 "P1   -1500  23500") "P1's points";
+    assert (endLine 150 ds == says 20 150 "P2   +1500  26500") "P2's points";
+    assert (endLine 160 ds == says 20 160 "P3   -1500  23500") "P3's points"
+  }
+
+  test "9. the status while waiting and picking riichi, and the reason" do {
+    let waiting = T.startTable (Ti.wallForSeed 5) 2 0;
+    let w = drawsOf (plain waiting (Wait 24) 0);
+    assert (midLine 90 w == says 100 90 "P2 is playing.") "waiting";
+    let t = T.startTable (wallOf tsumoWall) 0 0;
+    let r = drawsOf (withRiichiMode (plain t Mine 13));
+    assert (midLine 90 r == says 100 90 "Riichi: pick a tile.") "picking";
+    assert (hasDraw (lit (pic 200 154 134)) r) "Riichi is yellow";
+    let why = withReason (plain t Mine 13) "After riichi you can only discard the tile you drew.";
+    let ds = drawsOf why;
+    assert (midLine 100 ds == map lit (says 100 100 "After riichi you can")) "line 1";
+    assert (midLine 110 ds == map lit (says 100 110 "only discard the tile")) "line 2";
+    assert (midLine 120 ds == map lit (says 100 120 "you drew.")) "line 3"
+  }
+
+  test "10. a riichi tile that was called: the next discard lies on its side" do {
+    let p1 = T.setDiscards (T.setPoints (T.setRiichi noten True) 24000) [29, 28];
+    let t = handMade [T.newPlayer (Ti.tilesOf "1s"), p1, noten, noten] "9999s" 0 (T.Acting 2);
+    let ds = drawsOf (stateOf t (Wait 24) 0 Nil [0 - 1, 0, 0 - 1, 0 - 1] (Just (1, 1)) Nil t);
+    assert (hasDraw (pic 157 276 104) ds) "S on its side";
+    assert (hasDraw (lit (pic 124 291 100)) ds) "W after it, the last discard";
+    assert (hasDraw (pic 199 297 96) ds) "P1's stick"
+  }
+
+  test "11. a riichi tile that was ronned: on its side, no stick" do {
+    let declared = T.setDrawn (T.setDiscards noten [3]) (0 - 2);
+    let p1 = T.setPoints (T.setRiichi declared True) 24000;
+    let you = T.newPlayer (Ti.tilesOf "23567m34555p678s");
+    let prev = handMade [you, p1, noten, noten] "9999s" 1 (T.Offering 1 3 0);
+    let fin = stepped (T.humanRon prev);
+    let ds = drawsOf (stateOf fin Done 0 Nil [0 - 1, 0, 0 - 1, 0 - 1] (Just (1, 0)) Nil prev);
+    assert (hasDraw (lit (pic 132 276 104)) ds) "4m on its side";
+    assert (length (filter (\d => pictureOf d == 199) ds) == 0) "no stick";
+    assert (lineAt 372 102 ds == says 372 102 "23000") "P1's points";
+    assert (lineAt 372 24 ds == says 372 24 "Sticks 0") "no sticks"
+  }
+}
