@@ -937,6 +937,39 @@ tests {
     assertEqInt (stCursor fin) 10
   }
 
+  test "an added kan: the pon's call stays the only one and the meld becomes kind 4" do {
+    -- P1 has discarded 5p and you hold two: pon it with Return and discard
+    -- 1m with a click. Each computer draws Gr and discards 4m (the lowest
+    -- tile that keeps its thirteen orphans at five), and you draw the
+    -- fourth 5p (frame 73). K adds it to the pon: the replacement E and a
+    -- new dora indicator N.
+    let you = T.newPlayer (Ti.tilesOf "19m1559p19s12367z");
+    let ps = [you, T.setDiscards noten [13], noten, noten];
+    let x0 = fromTable defaultStart (handMade ps "666z5p9999s" 0 (T.Offering 1 13 1));
+    assert (map choiceLabel (choicesOf (stTable x0)) == ["Pon", "Pass"]) "the buttons";
+    let xs = statesOf x0 (concat [[tap 40], [click 10 250], idle 72, [tap 14]]);
+    let ns = map stNotes xs;
+    assert (noteFrames 0 ns == [0, 1, 25, 49, 73, 74]) "the frames";
+    assert (frameNotes 0 ns == [Did "did pon", Said "You pon 5p from P1."]) "the pon";
+    let ponned = stateAt 0 xs x0;
+    assert (stCalls ponned == [MkCalled 1 13]) "5p from P1";
+    assert (meldsOf ponned == [[1, 13]]) "the pon";
+    assert (frameNotes 73 ns == [Did "ai P3", Said "P3 discards 4m."]) "P3";
+    let drew = stateAt 73 xs x0;
+    assertEqInt (drawnOf drew) 13;
+    assertEqInt (stCursor drew) 10;
+    let added = [Did "did kan 5p", Said "You add 5p to your pon (kan)."];
+    assert (frameNotes 74 ns == append added [Said "A new dora indicator: N."]) "the kan";
+    let fin = stateAt 74 xs x0;
+    assert (stCalls fin == [MkCalled 1 13]) "still one call, from P1";
+    assert (meldsOf fin == [[4, 13]]) "the added kan";
+    assert (handOf fin == Ti.tilesOf "9m19p19s112367z") "the hand";
+    assertEqInt (drawnOf fin) 27;
+    assertEqInt (T.tKans (stTable fin)) 1;
+    assertEqInt (wallLeft fin) 3;
+    assert (stMode fin == Mine) "your turn"
+  }
+
   test "the tsumo case: keys, pad and stick; riichi on and off; W wins; a new hand" do {
     -- The mark starts on the drawn 3p (13 of 0 to 13) and goes round.
     let x0 = tsumoStart;
