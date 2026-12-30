@@ -51,3 +51,4 @@ BUG-0339 の修正の後、CirkaLang の release の 271 本で Core → MIR が
 ## メモ
 
 - 2026-12-29 BUG-0339 の残ったサンクの分類から起こした (レビューの決定で、バグではなく性能の票にした)。着手は U7a の後。麻雀の実測で効くと分かれば早める。
+- 2026-12-30 BUG-0339 の分類 (BUG-0339 のメモ) で、main be8463cc の CirkaLang の release に残ったサンク 352 個のうち 334 個 (34 本) がこの票の類と分かった: `Storable (CArray n a)` の `zeroed` 332 個と、内側の辞書を受け取る入れ子の `CArray` の 2 個 (storable)。フレームごとの道 (`Gui.loopFrom`・`Vulkan.present`・`Gui.present`・`Main.oneRound`) には `VkOffset3D` 2 が 30 個 (15 本) ある。vulkan_spirv_file の IR (実行 52721521818) では、9 個とも使う所ごとに作る 5 欄の `Storable` の辞書の最後の欄に入り、一度も強制されずに辞書と一緒に解放される。
