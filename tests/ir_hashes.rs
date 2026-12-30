@@ -39,7 +39,10 @@
 //! `<rounds>` is the most rounds of one call of float-in, `<work>` the
 //! work of both analyses over all rounds and calls, and `<first>` that of
 //! the first rounds' parameter analyses alone (what float-in spent before
-//! the joint analysis). `IRFLOATIN-ROUNDS` lists the five variants with
+//! the joint analysis, plus, since BUG-0344, the work of the rules only
+//! the joint analysis has: `rec_binders` and R1's walks of the tails of
+//! product joins, so `first` grew and `work / first` fell against the
+//! gate's values before it). `IRFLOATIN-ROUNDS` lists the five variants with
 //! the most rounds (ties: more work, then the label), `IRFLOATIN-WORK` the
 //! five with the most work (ties: the label), and the one `IRFLOATIN-MAX`
 //! line the number of such variants, the most rounds with its label and

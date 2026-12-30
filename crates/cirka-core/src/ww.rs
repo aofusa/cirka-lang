@@ -1074,7 +1074,10 @@ pub struct JointCost {
     /// from everything evaluated, like [`whnf_params`], so it stands for
     /// what float-in spent before the joint analysis; it walks only the
     /// live bindings (those [`whnf_params_and_results_counted`] is given),
-    /// where [`whnf_params`] walks them all.
+    /// where [`whnf_params`] walks them all. Since BUG-0344 it also holds
+    /// the work of the rules only the joint analysis has (the letrec
+    /// binders, [`rec_binders`], and R1's walks of the tails of product
+    /// joins, [`join_fields`]), so it is above what [`whnf_params`] costs.
     pub first: u64,
 }
 
