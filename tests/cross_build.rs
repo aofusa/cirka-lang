@@ -3380,13 +3380,14 @@ fn write_gui_samples(tests: &Path) {
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
     // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340, FEAT-0341,
-    // FEAT-0342, FEAT-0343) import both, like the triangle.
+    // FEAT-0342, FEAT-0343, FEAT-0344) import both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("shooter_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("dungeon_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("bullet_hell_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("platformer_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("mahjong_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3722,6 +3723,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "dungeon_sdl",
         "bullet_hell_sdl",
         "platformer_sdl",
+        "mahjong_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3960,6 +3962,28 @@ fn the_checker_checks_the_windows_gui_samples() {
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
+    // And the mahjong's: the same three DLLs and the vulkan-1.dll rule
+    // (FEAT-0344).
+    std::fs::remove_file(gui.join("mahjong_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("mahjong_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("mahjong_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("mahjong_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("mahjong_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
     std::fs::remove_file(gui.join("SDL3.dll")).unwrap();
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 1, "{out}");
@@ -4158,14 +4182,15 @@ fn the_windows_test_script_links_the_sdl3_samples() {
     // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
     // chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike,
     // FEAT-0342 the bullet-hell shooter, FEAT-0343 the side-scrolling
-    // platformer) are built from projects of apps/ the same way, and the
-    // checker requires them.
+    // platformer, FEAT-0344 the mahjong) are built from projects of apps/
+    // the same way, and the checker requires them.
     assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
     assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
     assert!(script.contains("shooter_sdl:apps/games-core/shooter/gui/sdl"));
     assert!(script.contains("dungeon_sdl:apps/games-core/dungeon/gui/sdl"));
     assert!(script.contains("bullet_hell_sdl:apps/games-core/bullet-hell/gui/sdl"));
     assert!(script.contains("platformer_sdl:apps/games-core/platformer/gui/sdl"));
+    assert!(script.contains("mahjong_sdl:apps/games-core/mahjong/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
     for game in [
         "solitaire",
@@ -4174,6 +4199,7 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         "dungeon",
         "bullet-hell",
         "platformer",
+        "mahjong",
     ] {
         assert!(
             root()
@@ -4182,7 +4208,7 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         );
     }
     assert!(checker.contains(
-        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\", \"platformer_sdl\")"
+        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\", \"platformer_sdl\", \"mahjong_sdl\")"
     ));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
@@ -5420,6 +5446,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .any(|p| p.ends_with("platformer/gui/sdl/src/Main.cirka")),
         "the side-scrolling platformer's windowed app is among {mains:?}"
     );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("mahjong/gui/sdl/src/Main.cirka")),
+        "the mahjong's windowed app is among {mains:?}"
+    );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
         let code: String = text
@@ -5443,8 +5475,8 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
 
 /// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
 /// (at least the solitaire's, the chess's, the shooter's, the roguelike's,
-/// the bullet-hell shooter's and the side-scrolling platformer's of each),
-/// and the checker itself on samples: a good `main`, one without
+/// the bullet-hell shooter's, the side-scrolling platformer's and the
+/// mahjong's of each), and the checker itself on samples: a good `main`, one without
 /// `withEnvironment`, one that only mentions it in a comment, and one that
 /// does not take the capability. A later game cannot forget the environment.
 #[test]
@@ -5474,6 +5506,7 @@ fn the_game_apps_run_through_the_environment() {
             "dungeon",
             "bullet-hell",
             "platformer",
+            "mahjong",
         ] {
             assert!(
                 mains
@@ -5491,8 +5524,8 @@ fn the_game_apps_run_through_the_environment() {
 
 /// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
 /// solitaire's, the chess's, the shooter's, the roguelike's, the bullet-hell
-/// shooter's and the side-scrolling platformer's), and the checker on
-/// samples: a good pair, a `main` without the mode, a `main` that
+/// shooter's, the side-scrolling platformer's and the mahjong's), and the
+/// checker on samples: a good pair, a `main` without the mode, a `main` that
 /// only names it in a comment, a missing module, and a module that does not
 /// write a PNG.
 #[test]
@@ -5530,6 +5563,7 @@ fn the_headless_game_apps_have_the_reference_mode() {
         "dungeon",
         "bullet-hell",
         "platformer",
+        "mahjong",
     ] {
         assert!(
             mains
