@@ -4288,6 +4288,117 @@ fn the_windows_test_script_builds_every_cui_app_of_the_games() {
     }
 }
 
+/// The directories `apps/games-core/<game>/gui/sdl` that hold a project.
+fn gui_sdl_projects() -> Vec<String> {
+    let mut games: Vec<String> = std::fs::read_dir(root().join("apps/games-core"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("gui/sdl/cirka.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    games.sort();
+    games
+}
+
+/// The words of the tuple `NAME = ("a", "b", ...)` that
+/// `scripts/check-cross-artifacts.py` defines on one line.
+fn checker_tuple(checker: &str, name: &str) -> Vec<String> {
+    let line = checker
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{name} = (")))
+        .unwrap_or_else(|| panic!("{name} in the checker"));
+    line.trim_end_matches(')')
+        .split(',')
+        .map(|w| w.trim().trim_matches('"').to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Every game found in the checkout is in the cross lists and the Mac smoke
+/// (FEAT-0345, U8): a game added later fails here until its programs are in
+/// each list, so none is left out of the Windows import check or the Mac's
+/// unattended run. The games are found from the directories, not named.
+///
+/// - Each `apps/games-core/<game>/gui/sdl` (a window app; the names use `_`
+///   for `-`) is in `GUI_GAMES` of `check-cross-artifacts.py`, is linked by
+///   `build-win-tests.sh` (its `<name>:<directory>` pair), and is built by
+///   `mac-gui-smoke.sh` as `<name>_sdl` with its `<name>_reference` (the
+///   case labels of `build_sample`, and the list `games` of what can be
+///   named).
+/// - Each `apps/games-core/<game>/cui` is in `CUI_GAMES`.
+///
+/// What is not asserted: `build-win-tests.sh` finds the CUI apps itself
+/// (`apps/games-core/*/cui`, no list of names; the test above checks that
+/// the loop names no game), and `win-run-tests.ps1` runs the manifest that
+/// script writes, so neither has a list that could miss a game.
+#[test]
+fn every_game_is_in_the_cross_lists_and_the_mac_smoke() {
+    let checker = read("scripts/check-cross-artifacts.py");
+    let win = read("scripts/build-win-tests.sh");
+    let mac = read("scripts/mac-gui-smoke.sh");
+
+    let windowed = gui_sdl_projects();
+    assert!(!windowed.is_empty(), "no apps/games-core/*/gui/sdl project");
+    let listed = checker_tuple(&checker, "GUI_GAMES");
+
+    // The case labels of `build_sample` in the Mac script, and its list of
+    // names (`games="..."`).
+    let body = mac
+        .split_once("build_sample() {")
+        .expect("build_sample in mac-gui-smoke.sh")
+        .1
+        .split_once("\n}\n")
+        .expect("the end of build_sample")
+        .0;
+    let labels: Vec<&str> = body
+        .lines()
+        .filter_map(|l| l.split_once(") bs_src="))
+        .flat_map(|(labels, _)| labels.split('|'))
+        .map(str::trim)
+        .collect();
+    let named: Vec<&str> = mac
+        .lines()
+        .find_map(|l| l.strip_prefix("games=\""))
+        .expect("games in mac-gui-smoke.sh")
+        .trim_end_matches('"')
+        .split_whitespace()
+        .collect();
+
+    for game in &windowed {
+        let name = game.replace('-', "_");
+        let sdl = format!("{name}_sdl");
+        let reference = format!("{name}_reference");
+        assert!(
+            listed.contains(&sdl),
+            "{sdl} is not in GUI_GAMES: {listed:?}"
+        );
+        let pair = format!("{sdl}:apps/games-core/{game}/gui/sdl");
+        assert!(win.contains(&pair), "build-win-tests.sh lacks {pair}");
+        for want in [&sdl, &reference] {
+            assert!(
+                labels.contains(&want.as_str()),
+                "build_sample of mac-gui-smoke.sh has no case {want}: {labels:?}"
+            );
+            assert!(
+                named.contains(&want.as_str()),
+                "the games list of mac-gui-smoke.sh lacks {want}"
+            );
+        }
+        let dir = format!("=apps/games-core/{game}/gui/sdl");
+        assert!(mac.contains(&dir), "mac-gui-smoke.sh lacks {dir}");
+    }
+
+    let cui = cui_projects();
+    assert!(!cui.is_empty(), "no apps/games-core/*/cui project");
+    let cui_listed = checker_tuple(&checker, "CUI_GAMES");
+    for game in &cui {
+        assert!(
+            cui_listed.contains(game),
+            "{game} is not in CUI_GAMES: {cui_listed:?}"
+        );
+    }
+}
+
 /// Runs `scripts/win-cui-manifest.sh NAME CASES OUT`: status, stderr.
 fn cui_manifest(name: &str, cases: &Path, out: &Path) -> (i32, String) {
     let r = Command::new("bash")
