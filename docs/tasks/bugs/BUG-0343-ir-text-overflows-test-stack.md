@@ -1,0 +1,52 @@
+# BUG-0343: `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる
+
+- 状態: todo
+- 重大度: minor
+- 発見箇所: BUG-0340 (大きくなった理由を `ir_text` で調べた実行 52696079906)
+- 関連: BUG-0340, FEAT-0336
+
+## 現象
+
+`ir_text` (`tests/ir_hashes.rs`、FEAT-0336 の a2aaae36 で追加) で `tests/cirkalang/run/v010/net_http_transport.cirka` の IR の文を出そうとすると、試験が SIGABRT で止まる。実行 52696079906 (木 7434869f) の misc のログ:
+
+```
+running 1 test
+test ir_text ... 
+thread 'ir_text' (64) has overflowed its stack
+fatal runtime error: stack overflow, aborting
+error: test failed, to rerun pass `-p cirka-integration --test ir_hashes`
+```
+
+7434869f と同じコンパイラの IR の門 (`ir_hashes`、実行 52610591212) は、このプログラムを同じ `compile_all` でコンパイルして通っている。
+
+## 再現手順
+
+CI の misc の組で、次の制御の行を付けて流す。
+
+```
+ci-shards: misc
+ci-filter: --release -- --ignored --test-threads=1 ir_text
+ci-cases: v010/net_http_transport.cirka
+```
+
+## 期待される動作
+
+IR の門が通すプログラムなら、`ir_text` はどれでも IR の文を出す。
+
+## 原因
+
+`ir_text` は、libtest が試験ごとに作るスレッド (名前は `ir_text`) の上で `compile_all` を呼ぶ。このスレッドのスタックは std の既定 (2 MiB、`RUST_MIN_STACK` で変わる。CI では設定していない) である。コンパイラは深く入れ子になった項を再帰でたどるので、大きなプログラムでは足りない。
+
+IR の門の `ir_hashes` は `cirka_testkit::run_cases` を使う。`run_cases` は `COMPILER_STACK` (512 MiB、予約だけで使った分だけ確保される) のスタックのスレッドを作り、`cirka_diagnostics::stack::set_budget` も設定してコンパイルするので、あふれない。
+
+## 修正
+
+- [ ] 回帰テストを追加
+- [ ] 修正
+
+方針: `run_cases` と同じスレッドの作り方 (`COMPILER_STACK` のスタックと `set_budget`) を `cirka_testkit` の 1 つの関数にまとめ、`run_cases` と `ir_text` の両方がそれを使う。回帰テストは、その関数の中なら、既定のスタックではあふれる深さの再帰が通ることを確かめる単体テストにする。
+
+## メモ
+
+- 2026-12-30 BUG-0340 の診断は、`ir_text` の中で各プログラムの `compile_all` を `COMPILER_STACK` のスレッドで呼び、`set_budget` を設定する commit を置いた枝で取り直した。枝は 2 本で、同じ形の commit を 7434869f の上 (diag/p5-b0340-irt-a59d 3dcbe3aa) と 2485b0ad の上 (diag/p5-b0340-irt-rework f6937678) に置いた。どちらも main には入れない。
+- 2026-12-30 取り直しの実行 52702353234 (3dcbe3aa) と 52702738859 (f6937678) は、どちらも success (`[ir-text] 2 passed, 0 failed, 0 skipped`)。復号した各版の文の長さと FNV-1a 64 は、それぞれの木の IR の門の `IRHASH` の行 (実行 52610591212 と 52687414127) と一致した。数えた版は net_http_transport の release と debug。
