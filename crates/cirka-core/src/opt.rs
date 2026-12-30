@@ -575,6 +575,7 @@ fn simplify_rounds(
                 env: HashMap::new(),
                 tys: HashMap::new(),
                 known: HashMap::new(),
+                unevaluated: HashMap::new(),
                 evaluated: HashSet::new(),
                 known_globals: &kg,
                 values: &values,
@@ -1729,7 +1730,20 @@ struct Simp<'a> {
     /// own type is removed).
     tys: HashMap<u32, Type>,
     /// Variables known to be bound to a constructor applied to atoms.
+    /// A variable in `known` is evaluated (BUG-0340): a `case` of it picks
+    /// the alternative and a strict binding of it is a substitution, so
+    /// nothing evaluates it again. Bound by `let!` or in an alternative of
+    /// a `case`, it is; bound lazily, only when building the constructor
+    /// evaluates nothing ([`Simp::remember`]): a strict field holding a
+    /// variable that may be a thunk evaluates that variable when the
+    /// constructor is evaluated; such a one is in `unevaluated`.
     known: HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
+    /// Variables bound lazily to a constructor applied to atoms that is
+    /// not a value (BUG-0340): not evaluated yet, so not in `known`.
+    /// Evaluating one only evaluates its computed fields in order and
+    /// builds it, so a `case` or a strict binding of it binds those
+    /// fields by `let!` and then takes it apart ([`Simp::force_fields`]).
+    unevaluated: HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
     /// Variables known to be evaluated (`let!` and case binders, lambdas).
     evaluated: HashSet<u32>,
     /// Top-level bindings that are constructors applied to atoms
@@ -1841,7 +1855,27 @@ impl Simp<'_> {
         }
     }
 
-    fn remember(&mut self, x: u32, r: &Expr) {
+    /// Whether building `e` evaluates nothing ([`crate::value::Values::value`],
+    /// BUG-0339), counting as evaluated the variables this pass knows to
+    /// be: those in `evaluated`, the unboxed ones and the known
+    /// constructors (evaluated by the invariant of `known`).
+    fn value(&self, e: &Expr) -> bool {
+        self.values.value(e, &|v: &Id| {
+            self.evaluated.contains(&v.id)
+                || self.known.contains_key(&v.id)
+                || self.env.get(&v.id).is_some_and(|(_, u)| *u)
+        })
+    }
+
+    /// Records what `x = r` tells of `x`: a lambda is evaluated, a
+    /// constructor of atoms is known. `strict` says whether the binding
+    /// evaluates `r` (`let!`): the constructor is then evaluated, its strict
+    /// fields with it. Bound lazily (BUG-0340), a constructor is known only
+    /// when it is a value ([`Self::value`]): `let w = W x` with a strict
+    /// field and `x` maybe a thunk is not evaluated, and taking it apart
+    /// without evaluating it would not evaluate `x`. It is recorded in
+    /// `unevaluated` then: a `case` of `w` binds `x` by `let!` first.
+    fn remember(&mut self, x: u32, r: &Expr, strict: bool) {
         // A lambda is a value: its variable is evaluated.
         if is_lam(r) {
             self.evaluated.insert(x);
@@ -1849,30 +1883,94 @@ impl Simp<'_> {
         if let Expr::Con(k, ts, a) = r
             && a.iter().all(|e| e.is_atom())
         {
-            self.known.insert(x, (k.clone(), ts.clone(), a.clone()));
+            let evaluated = strict || self.value(r);
+            self.record_con(x, (k.clone(), ts.clone(), a.clone()), evaluated);
         }
         // A cast that keeps the type of a known constructor (the identity
-        // of an erased proof: `primRewrite`).
-        if let Expr::Cast(y, t) = r
-            && let Some(con) = self.cast_known(y, t)
-        {
-            self.known.insert(x, con);
+        // of an erased proof: `primRewrite`); of one not evaluated yet, the
+        // same unless the binding evaluates it.
+        if let Expr::Cast(y, t) = r {
+            if let Some(con) = self.cast_known(y, t) {
+                self.known.insert(x, con);
+            } else if let Some(con) = self.cast_in(&self.unevaluated, y, t) {
+                self.record_con(x, con, strict);
+            }
         }
         // A constructor packed into `Any` (an existential field, like the
         // handler in a list of handlers, spec-v0.0.7.md §2.7): the cast
-        // that unpacks it to its own type meets a known constructor.
+        // that unpacks it to its own type meets a known constructor. A
+        // constructor bound lazily only when it is a value, as above; a
+        // known variable is evaluated already.
         if let Expr::Cast(y, Type::Any) = r {
-            let con = match &**y {
+            match &**y {
                 Expr::Con(k, ts, a) if a.iter().all(|e| e.is_atom()) => {
-                    Some((k.clone(), ts.clone(), a.clone()))
+                    let evaluated = strict || self.value(y);
+                    self.record_con(x, (k.clone(), ts.clone(), a.clone()), evaluated);
                 }
-                Expr::Var(v) => self.known.get(&v.id).cloned(),
-                _ => None,
-            };
-            if let Some(con) = con {
-                self.known.insert(x, con);
+                Expr::Var(v) => {
+                    if let Some(con) = self.known.get(&v.id).cloned() {
+                        self.known.insert(x, con);
+                    } else if let Some(con) = self.unevaluated.get(&v.id).cloned() {
+                        self.record_con(x, con, strict);
+                    }
+                }
+                _ => {}
             }
         }
+    }
+
+    /// Records that `x` is bound to the constructor `con` of atoms: in
+    /// `known` when `x` is evaluated, else in `unevaluated` (BUG-0340),
+    /// when the fields its building computes are known (not a newtype's).
+    fn record_con(&mut self, x: u32, con: (String, Vec<Type>, Vec<Expr>), evaluated: bool) {
+        if evaluated {
+            self.known.insert(x, con);
+        } else if self.values.computed_fields(&con.0).is_some() {
+            self.unevaluated.insert(x, con);
+        }
+    }
+
+    /// The strict bindings that evaluate the computed fields of `x`, bound
+    /// lazily to a constructor that is not evaluated yet (`unevaluated`,
+    /// BUG-0340), with the constructor whose fields they replace.
+    /// Evaluating `x` only evaluates those fields in order and builds the
+    /// constructor, so once they are bound `x` may be taken apart: each
+    /// computed field whose atom is not known to be evaluated
+    /// ([`Self::value`]) gets `let! u = a` (in field order) and `u` in
+    /// its place; a lazy field keeps its atom. `None` when `x` is not
+    /// there, or it or a field is linear (as `known_scrut` refuses them:
+    /// the binding of `x` that stays would use the field as well) or
+    /// erased.
+    #[allow(clippy::type_complexity)]
+    fn force_fields(
+        &mut self,
+        x: u32,
+    ) -> Option<(Vec<(Binder, Expr)>, (String, Vec<Type>, Vec<Expr>))> {
+        let (k, ts, args) = self.unevaluated.get(&x)?.clone();
+        let many = |v: &u32| self.env.get(v).is_some_and(|(m, _)| *m == Mult::Many);
+        if !many(&x) || args.iter().any(|a| free_vars(a).iter().any(|v| !many(v))) {
+            return None;
+        }
+        let computes = self.values.computed_fields(&k)?.to_vec();
+        let fts = self.field_types(&k, &ts)?;
+        if computes.len() != args.len() || fts.len() != args.len() {
+            return None;
+        }
+        let mut binds = Vec::new();
+        let mut atoms = Vec::with_capacity(args.len());
+        for ((a, comp), ft) in args.into_iter().zip(computes).zip(fts) {
+            if !comp || self.value(&a) {
+                atoms.push(a);
+                continue;
+            }
+            let u = Binder::new(Id::new("u", self.next), Mult::Many, ft);
+            self.next += 1;
+            self.bind(&u);
+            self.evaluated.insert(u.id.id);
+            atoms.push(Expr::Var(u.id.clone()));
+            binds.push((u, a));
+        }
+        Some((binds, (k, ts, atoms)))
     }
 
     fn expr(&mut self, e: Expr) -> Expr {
@@ -2169,8 +2267,10 @@ impl Simp<'_> {
         let o = occ_of(&body, x);
         if o.count == 1 && !o.in_lam {
             // Known constructors never hold a non-atomic field.
-            self.known
-                .retain(|_, (_, _, fs)| fs.iter().all(|f| !matches!(f, Expr::Var(v) if v.id == x)));
+            let holds_x = |fs: &[Expr]| fs.iter().any(|f| matches!(f, Expr::Var(v) if v.id == x));
+            self.known.retain(|_, (_, _, fs)| !holds_x(fs.as_slice()));
+            self.unevaluated
+                .retain(|_, (_, _, fs)| !holds_x(fs.as_slice()));
             return done(self, replace_var(body, x, &a));
         }
         if o.count == 0 && b.mult == Mult::Zero {
@@ -2182,7 +2282,8 @@ impl Simp<'_> {
     /// `x` is replaced by the atom `a` in an expression already simplified:
     /// the known constructors recorded there name `a` too (BUG-0016).
     fn known_replace(&mut self, x: u32, a: &Expr) {
-        for (_, _, fs) in self.known.values_mut() {
+        let cons = self.known.values_mut().chain(self.unevaluated.values_mut());
+        for (_, _, fs) in cons {
             for f in fs.iter_mut() {
                 if matches!(f, Expr::Var(v) if v.id == x) {
                     *f = a.clone();
@@ -2227,6 +2328,8 @@ impl Simp<'_> {
         {
             // let b = K e (e total)  ⇒  let! u = e in let b = K u: no thunk
             // for a constructor whose strict fields are cheap to compute.
+            // Each `u` is bound by `let!`, so it is evaluated where `b` is
+            // bound: `K u` is a value for `remember` (BUG-0340).
             self.hit();
             self.st.floated += 1;
             let Expr::Con(c, ts, args) = r else {
@@ -2241,6 +2344,7 @@ impl Simp<'_> {
                     let u = Binder::new(Id::new("u", self.next), Mult::Many, ft);
                     self.next += 1;
                     self.bind(&u);
+                    self.evaluated.insert(u.id.id);
                     atoms.push(Expr::Var(u.id.clone()));
                     binds.push((u, a));
                 }
@@ -2311,7 +2415,7 @@ impl Simp<'_> {
             self.sub.insert(x, r);
             return self.run(k);
         }
-        self.remember(x, &r);
+        self.remember(x, &r, false);
         let body = self.run(k);
         Expr::Let(Bind::NonRec(b, Box::new(r)), Box::new(body))
     }
@@ -2361,6 +2465,22 @@ impl Simp<'_> {
             && self.cast_known(y, t).is_some()
         {
             return self.let_lazy(b, r, k);
+        }
+        // The same for a constructor not evaluated yet (packed into `Any`,
+        // BUG-0340) once its computed fields are bound by `let!`
+        // ([`Self::force_fields`]): it is known in the rest.
+        if let Expr::Cast(y, t) = &r
+            && let Expr::Var(v) = &**y
+            && self.cast_in(&self.unevaluated, y, t).is_some()
+        {
+            let w = v.id;
+            if let Some((binds, con)) = self.force_fields(w) {
+                self.hit();
+                self.known.insert(w, con);
+                let body = self.let_lazy(b, r, k);
+                self.known.remove(&w);
+                return strict_binds(binds, body);
+            }
         }
         // The same under a cast to `Any` (a constructor packed into an
         // existential field, spec-v0.0.7.md §2.7): it stays known.
@@ -2504,7 +2624,26 @@ impl Simp<'_> {
             self.sub.insert(x, r);
             return self.run(k);
         }
-        self.remember(x, &r);
+        // let! b = w  with `w` bound lazily to a constructor not evaluated
+        // yet (BUG-0340): its computed fields are bound by `let!`
+        // ([`Self::force_fields`]), then `b` is `w`, known as that
+        // constructor in the rest (where the `u`s are in scope).
+        if let Expr::Var(v) = &r
+            && self.unevaluated.contains_key(&v.id)
+        {
+            let w = v.id;
+            if let Some((binds, con)) = self.force_fields(w) {
+                self.hit();
+                self.st.inlined_once += 1;
+                self.transfer_occ(x, &r);
+                self.sub.insert(x, r);
+                self.known.insert(w, con);
+                let body = self.run(k);
+                self.known.remove(&w);
+                return strict_binds(binds, body);
+            }
+        }
+        self.remember(x, &r, true);
         self.evaluated.insert(x);
         let body = self.run(k);
         // let! b = f a in b  ⇒  f a: a call returns its value in WHNF
@@ -2950,8 +3089,19 @@ impl Simp<'_> {
     /// The known constructor of `x` when `cast x t` keeps its type: `t` is
     /// its data type at the same type arguments.
     fn cast_known(&self, x: &Expr, t: &Type) -> Option<(String, Vec<Type>, Vec<Expr>)> {
+        self.cast_in(&self.known, x, t)
+    }
+
+    /// The constructor `table` records for `x` when `cast x t` keeps its
+    /// type ([`Self::cast_known`] for `known`, BUG-0340 for `unevaluated`).
+    fn cast_in(
+        &self,
+        table: &HashMap<u32, (String, Vec<Type>, Vec<Expr>)>,
+        x: &Expr,
+        t: &Type,
+    ) -> Option<(String, Vec<Type>, Vec<Expr>)> {
         let Expr::Var(v) = x else { return None };
-        let con = self.known.get(&v.id)?;
+        let con = table.get(&v.id)?;
         let (d, _) = self.p.ctor(&con.0)?;
         match t {
             Type::Con(n, ts)
@@ -2991,11 +3141,21 @@ impl Simp<'_> {
         Some(k.fields.iter().map(|f| f.subst_all(&s)).collect())
     }
 
-    /// A constructor of atoms that is a value (BUG-0339): building it
-    /// evaluates nothing, so it may be bound lazily in front of the strict
-    /// binding that holds it. One that holds a CAF in a strict field is
-    /// not: bound lazily, it would not be evaluated when the strict
-    /// binding is dropped unused.
+    /// A constructor of atoms that is a value (BUG-0339) if its variables
+    /// are evaluated: building it then evaluates nothing, so it may be
+    /// bound lazily in front of the strict binding that holds it. One that
+    /// holds a CAF in a strict field is not: bound lazily, it would not be
+    /// evaluated when the strict binding is dropped unused.
+    ///
+    /// The variables count as evaluated (`any_var`), though one may be a
+    /// thunk in aCHC (BUG-0340), because the floats that use this keep
+    /// the strict binding `let! b = K u` and record nothing of `u`:
+    /// - `u` is not known: on the next round `let_lazy` judges
+    ///   `let u = K' x` with the variables it knows ([`Self::remember`]).
+    /// - If `K`'s field is lazy, `K' x` was built lazily before as well;
+    ///   if it is strict, `let! b = K u` evaluates `u`, and `x` with it.
+    /// - Unused, `let! b = K u` is not dropped: [`Self::total`] does not
+    ///   take an unevaluated `u` in a strict field for total.
     fn con_value(&self, a: &Expr) -> bool {
         matches!(a, Expr::Con(..)) && a.is_value() && self.values.value(a, &crate::value::any_var)
     }
@@ -3141,10 +3301,33 @@ impl Simp<'_> {
                 let lin = self.env.get(&v.id).is_none_or(|(m, _)| *m != Mult::Many);
                 self.known_scrut(Expr::Cast(x, t), lin, con, b, res, alts)
             }
+            // The same with `x` a constructor of `T` not evaluated yet
+            // (packed into `Any`, BUG-0340): opened as the variable below.
+            Expr::Cast(x, t)
+                if self
+                    .cast_in(&self.unevaluated, &x, &t)
+                    .is_some_and(|con| has_alt(&con.0, &alts)) =>
+            {
+                let Expr::Var(v) = &*x else { unreachable!() };
+                let w = v.id;
+                self.open_unevaluated(w, Expr::Cast(x, t), b, res, alts)
+            }
             Expr::Var(x) if self.known.contains_key(&x.id) => {
                 let con = self.known[&x.id].clone();
                 let lin = self.env.get(&x.id).is_none_or(|(m, _)| *m != Mult::Many);
                 self.known_scrut(Expr::Var(x), lin, con, b, res, alts)
+            }
+            // `case x of …` with `x` bound lazily to a constructor that is
+            // not evaluated yet (BUG-0340): its computed fields are bound by
+            // `let!`, then it is taken apart.
+            Expr::Var(x)
+                if self
+                    .unevaluated
+                    .get(&x.id)
+                    .is_some_and(|con| has_alt(&con.0, &alts)) =>
+            {
+                let w = x.id;
+                self.open_unevaluated(w, Expr::Var(x), b, res, alts)
             }
             // `case x as b of _ -> e` with `x` already evaluated (e.g. the
             // `seq` of a bang pattern on a `let!` variable): `e[b := x]`.
@@ -3192,6 +3375,25 @@ impl Simp<'_> {
             args = args.iter().map(|a| subst_ty(a, v, t)).collect();
         }
         Some((k.clone(), ts, args))
+    }
+
+    /// `case s as b of alts` where `s` is the variable `x`, or a cast of
+    /// it, bound lazily to a constructor that is not evaluated yet
+    /// (`unevaluated`, BUG-0340). Evaluating `x` only evaluates the
+    /// computed fields in order and builds the constructor, so this is
+    /// `let! u = a … in` the case taken apart with the `u`s
+    /// ([`Self::force_fields`]): the strict bindings stay also when the
+    /// chosen alternative uses no field, since they carry the force. `x`
+    /// is known as that constructor in the alternative only: outside it,
+    /// the `u`s are not in scope. A linear `x` or field: the case stays.
+    fn open_unevaluated(&mut self, x: u32, s: Expr, b: Binder, res: Type, alts: Vec<Alt>) -> Expr {
+        let Some((binds, con)) = self.force_fields(x) else {
+            return self.case_default(s, b, res, alts);
+        };
+        self.known.insert(x, con.clone());
+        let body = self.known_scrut(s, false, con, b, res, alts);
+        self.known.remove(&x);
+        strict_binds(binds, body)
     }
 
     /// `case x as b of alts` where `x` (a variable or a global) is bound to
@@ -3366,6 +3568,19 @@ impl Simp<'_> {
     }
 }
 
+/// Whether `alts` has an alternative for constructor `k`, or a default.
+fn has_alt(k: &str, alts: &[Alt]) -> bool {
+    alts.iter()
+        .any(|a| a.con == AltCon::Default || matches!(&a.con, AltCon::Con(c, _) if c.as_str() == k))
+}
+
+/// `let! u₁ = a₁ in … let! uₙ = aₙ in body`.
+fn strict_binds(binds: Vec<(Binder, Expr)>, body: Expr) -> Expr {
+    binds.into_iter().rev().fold(body, |e, (u, a)| {
+        Expr::LetStrict(u, Box::new(a), Box::new(e))
+    })
+}
+
 /// The size the copies of the outer alternatives `alts` add beyond one
 /// each when case-of-case pushes them into the inner alternatives `alts2`,
 /// whose returns are constructors (under lets), literals or panics: each
@@ -3535,6 +3750,7 @@ mod room_tests {
             env: HashMap::new(),
             tys: HashMap::new(),
             known: HashMap::new(),
+            unevaluated: HashMap::new(),
             evaluated: HashSet::new(),
             known_globals: &kg,
             values: &values,
