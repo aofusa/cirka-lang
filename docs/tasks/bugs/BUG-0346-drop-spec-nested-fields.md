@@ -1,0 +1,45 @@
+# BUG-0346: drop の特殊化が、入れ子の欄 (欄の欄) の dup を扱わない
+
+- 状態: in-progress
+- 重大度: major (BUG-0344 の統合で `bench/lazy-nth` が 1.37 倍遅くなる原因。性能の門で止まる)
+- 発見箇所: BUG-0344 の速さの比較 52836334729 (`bench/lazy-nth`。比較のために診断の枝にだけ置いたベンチ)。Core と IR を出した診断の実行 52839650145 (main) と 52839712027 (BUG-0344)
+- 関連: BUG-0344, FEAT-1055
+
+## 現象
+
+- BUG-0344 の木で、`bench/lazy-nth` (v003/lazy_stream.cirka の `nth` を長いストリームで回す) が遅くなった。
+  - 壁時計: 691 ms → 949 ms (1.373 倍)。
+  - 命令数: 4,204,246,894 → 5,087,245,902 (1.210 倍。1 要素あたり約 441 命令の増)。
+- IR の drop の特殊化 (`dspec`) の箇所が 18 → 0 になった。`Main.nth` の worker は、毎回 Cons の頭と `Lazy#` の中身を dup し、Cons を `cirka_free_object` で解放して、子の参照数を減らし直す。
+- 同じ減りは、ほかのプログラムにもある (main → BUG-0344)。v003/lazy_stream 13 → 0、v002/vec 10 → 9、v010/net_http_transport 152 → 136。
+
+## 再現手順
+
+`bench/lazy-nth` を含む木で、CI の速さの比較 (`ci-bench`) と `ir_text` (`ci-cases: lazy-nth`) を流す。IR の本文の `dspec.uniq<N>:` の行を数える。
+
+## 期待される動作
+
+- 一意な構築子から欄を取り出して使い終えるときは、欄が入れ子 (欄の欄) でも、dup せずにその場で解放する (04-memory-model.md §2.1)。
+- BUG-0344 の木の `bench/lazy-nth` が、main と同じ速さになる。
+
+## 原因
+
+- バックエンドの drop の特殊化 (`try_drop_spec`、crates/cirka-codegen-llvm/src/lib.rs) は、次の形だけを扱う。
+  - `x` の欄の `dup` が続き、すぐ後に `drop x` (または `drop_reuse x`) がある。
+  - dup する変数は、どれも `x` の欄でなければならない。
+- BUG-0344 (FEAT-1055 の WHNF の種) で、worker/wrapper が `Lazy` の箱の仮引数を中身に開くようになった (`nth$w` → `nth$w$w`)。
+  - ループは「中身を force → Cons の `case` → Cons の欄の `Lazy#` の `case` → 再帰」になる。
+  - 2 つ目の dup は Cons の欄の欄で、1 つ目の dup とは別のブロックにある。なので特殊化されない。
+- main の `nth$w` は箱を仮引数で受け取る。箱の `case` と Cons の `case` が、それぞれ「欄の dup → drop」の形になるので、2 回とも特殊化される。
+- この制限は main にもある。BUG-0344 が、その形を多く作るようになった。
+
+## 修正
+
+- [ ] 入れ子の欄にも drop の特殊化をかける。`x` が一意なら、dup していない欄 `z` は所有に移る。`z` の欄の dup と `z` の drop も特殊化する。dup が別のブロックにある形も扱う
+- [ ] 試験: IR の形 (入れ子の形で `dspec` が出る) と、実行 (一意と共有の両方の道。リーク検査と valgrind)
+- [ ] 性能の回帰試験: `bench/lazy-nth` をベンチに加える
+- [ ] main の上で、全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` が main と同じ速さになる
+
+## メモ
+
+- 2026-12-30: 起票。数え方は、IR の本文の `dspec.uniq<N>:` の行の数。ir_text の実行の main 側 (52828044878・52829052342・52702738859・52839650145) と、BUG-0344 側 (52825659448・52826311652・52839712027) で数えた。
