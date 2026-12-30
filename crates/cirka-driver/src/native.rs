@@ -314,9 +314,17 @@ fn clang_version_text(clang: &str) -> Option<String> {
     if let Some((_, text)) = seen.iter().find(|(c, _)| c == clang) {
         return text.clone();
     }
-    let text = Command::new(clang)
-        .arg("--version")
-        .output()
+    // A program that was just written can still be open for writing in
+    // another thread (ETXTBSY, errno 26): ask again a few times.
+    let mut output = Command::new(clang).arg("--version").output();
+    for _ in 0..5 {
+        if !matches!(&output, Err(e) if e.raw_os_error() == Some(26)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        output = Command::new(clang).arg("--version").output();
+    }
+    let text = output
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     seen.push((clang.to_string(), text.clone()));

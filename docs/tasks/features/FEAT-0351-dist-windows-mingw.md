@@ -18,7 +18,7 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - (ii) msvc の IR・オブジェクト・ABI のまま、リンクするライブラリと起動のコードだけを mingw-w64 のものに替える。
   - 見ること: TLS (`_tls_index`、エミュレーションになるか)、`__chkstk` と `___chkstk_ms`、例外の巻き戻しの personality、`memcpy` などの出どころ、BUG-0028 の順序 (`-lmingwex -lucrt` をランタイムの前に)、FFI の C の補助のファイルのヘッダ。
 - [ ] **試しの結果をメモに書き、(i) か (ii) かを査読者と決めてから、本体に進む**
-- [ ] 選んだ形のリンク (ドライバ) と、ランタイムのビルド。`CIRKA_WINDOWS_SDK_DIR` があれば、今の msvc の形を使う
+- [ ] 選んだ形のリンク (ドライバ) と、ランタイムのビルド。windows-gnu のリンクは `native.rs` の `MINGW_CONFIG_ARGS` (mingw の設定が与えていた引数)・sysroot・`-fuse-ld=lld` を明示して渡し、`check_target_parts` を呼ぶ。部品の確認 (`pipeline::link` の呼び出し) は、`find_runtime` が見つけるものを「ある」と数えるよう直す (今は休眠)。`CIRKA_WINDOWS_SDK_DIR` があれば、今の msvc の形を使う
 - [ ] `cirka.exe` を Rust の `x86_64-pc-windows-gnullvm` で作る (gnullvm の `std` が入るか、ビルドが通るか)
 - [ ] import 表: 利用者のプログラムは 23 §4.2 の許す一覧。`cirka.exe` 自身の許す一覧は、gnullvm で作ったものの import 表を測って別に決める。`libunwind` は静的に入れるのを第一の案とし、できないときは `libunwind.dll` とそのライセンスの文を同梱する
 - [ ] 入れる mingw-w64 の部品 (23 §4.5) を、ファイルとメンバーごとに、固定したリリースのソースの著作権表示で調べる。Cephes の FIXME の部分と LGPL の部分が入るかを確かめ、入るなら 23 §4.5 のとおり扱う。結果を `share/licenses/mingw-w64/` の表示とメモに書く

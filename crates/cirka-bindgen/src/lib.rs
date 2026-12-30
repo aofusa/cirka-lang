@@ -107,6 +107,7 @@ impl Env {
     /// clang's resource directory (its built-in headers).
     fn resource_dir(&self) -> Option<String> {
         let out = std::process::Command::new(&self.clang)
+            .arg("--no-default-config")
             .arg("-print-resource-dir")
             .output()
             .ok()?;

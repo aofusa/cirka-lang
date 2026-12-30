@@ -645,6 +645,9 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     }
     // The parts of the target (runtime, sysroot, linker) are checked before
     // the link, which would fail without saying why (23-distribution.md §7).
+    // Dormant for now: only the host triple and windows-msvc reach here, and
+    // both are skipped. FEAT-0351 (windows-gnu) must make the check accept
+    // what `find_runtime` finds (a runtime in a build directory).
     crate::layout::check_target_parts(
         cfg,
         crate::layout::Layout::current().as_ref(),
