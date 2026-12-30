@@ -1,0 +1,105 @@
+# dist/pins.toml: the pinned third-party archives of the distribution (23-distribution.md 8.1, 8.3).
+#
+# Made by D1 (FEAT-0350). The distribution scripts (FEAT-0347, FEAT-0348) and the
+# workflow read it; they fetch each URL, check `size` and `sha256`, and fail on a difference.
+#
+# Format (TOML):
+#   [<group>]                  the release: `release` (tag), `version` of the tool, notes.
+#   [<group>.<os>-<cpu>]       one archive of that release, with
+#       file    the file name,
+#       url     the public download URL (https),
+#       size    the size in bytes,
+#       sha256  the SHA-256 of the file, lower-case hex.
+#   `os` is linux, windows or macos; `cpu` is x86_64, arm64 or universal.
+#
+# Where the SHA-256 came from:
+#   [llvm-mingw]  computed with sha256sum on the downloaded file; it equals the digest that
+#                 GitHub shows for the release asset (the release publishes no checksum file).
+#   [z3*]         computed with sha256sum on the downloaded file; these older releases
+#                 publish no digest to compare with.
+#
+# Rule: change a pin only together with the ticket that explains why, and re-run the
+# static checks of FEAT-0350 (tool list, shared-library closure, glibc floor).
+
+[llvm-mingw]
+release = "20261215"
+llvm_version = "23.1.8"
+crt = "ucrt"
+release_url = "https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215"
+
+[llvm-mingw.linux-x86_64]
+file = "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz"
+url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz"
+size = 84086044
+sha256 = "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be"
+
+[llvm-mingw.windows-x86_64]
+file = "llvm-mingw-20261215-ucrt-x86_64.zip"
+url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip"
+size = 190743735
+sha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+
+[llvm-mingw.macos-universal]
+file = "llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
+url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
+size = 125039136
+sha256 = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
+
+# z3 of the development image (Ubuntu 24.04 package 4.8.12). INCOMPLETE: the official
+# 4.8.12 release has no macOS arm64 asset (macos-arm64 is missing on purpose). Kept so that
+# the first candidate of 23 8.3 is on record; see [z3-complete] for the set that has all four.
+[z3]
+version = "4.8.12"
+release = "z3-4.8.12"
+release_url = "https://github.com/Z3Prover/z3/releases/tag/z3-4.8.12"
+missing = ["macos-arm64"]
+
+[z3.linux-x86_64]
+file = "z3-4.8.12-x64-glibc-2.31.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.12/z3-4.8.12-x64-glibc-2.31.zip"
+size = 44272359
+sha256 = "648e8a7afb57445440ad711b733bd675e3888da2767c14ae5122582c924d8d52"
+
+[z3.windows-x86_64]
+file = "z3-4.8.12-x64-win.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.12/z3-4.8.12-x64-win.zip"
+size = 49006469
+sha256 = "de12fb2160798a464244954236b28da597e79289f33955b170853b8bf0d1f078"
+
+[z3.macos-x86_64]
+file = "z3-4.8.12-x64-osx-10.15.7.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.12/z3-4.8.12-x64-osx-10.15.7.zip"
+size = 34884761
+sha256 = "a1f6ef3c99456147c4d3f2652dc6bc90951c4ab3fe7741a255eb794f0ab8938c"
+
+# The nearest 4.8.x with all four assets (4.8.16 is the first with macOS arm64; 4.8.17 is the
+# last 4.8.x). Whether the rlimit counts are the same as 4.8.12 is NOT checked (FEAT-0347 runs
+# the proofs with the chosen z3). The coordinator picks between [z3] and [z3-complete].
+[z3-complete]
+version = "4.8.17"
+release = "z3-4.8.17"
+release_url = "https://github.com/Z3Prover/z3/releases/tag/z3-4.8.17"
+
+[z3-complete.linux-x86_64]
+file = "z3-4.8.17-x64-glibc-2.31.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.17/z3-4.8.17-x64-glibc-2.31.zip"
+size = 44941567
+sha256 = "0dd9b3057a17ad3a951fca7634fd59e15dd33524e31bda527c1baf4dbc72570c"
+
+[z3-complete.windows-x86_64]
+file = "z3-4.8.17-x64-win.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.17/z3-4.8.17-x64-win.zip"
+size = 53479801
+sha256 = "618b8138f75d1b07b48fbdf7165e78b7e07f8f14f2b4da5fdf48be46e609b001"
+
+[z3-complete.macos-x86_64]
+file = "z3-4.8.17-x64-osx-10.16.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.17/z3-4.8.17-x64-osx-10.16.zip"
+size = 35093632
+sha256 = "189667930517aee07f1ce36485d5924a9a2cb4f8c3c9586b03e714a2c657541a"
+
+[z3-complete.macos-arm64]
+file = "z3-4.8.17-arm64-osx-10.16.zip"
+url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.17/z3-4.8.17-arm64-osx-10.16.zip"
+size = 32158617
+sha256 = "310e59325625f74b06475024819384af6d61855786af94802cb02907cf501081"
