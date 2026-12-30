@@ -1,6 +1,6 @@
 # FEAT-0345: Phase 5A の統合・最終の検証・報告 (Phase 5A U8)
 
-- 状態: todo
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -40,7 +40,8 @@
   - 22 §10 と報告書。
 - [x] どの文書・コード・素材にも既存の作品の名前がない
   - 名前の検査 (下のメモ)。
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+  - 試験 `every_game_is_in_the_cross_lists_and_the_mac_smoke`。全体の実行 52785849660 (ba1ec692) が成功。
 
 ## メモ
 - 2026-12-30: Mac の 7 本の確認。全体の実行 52746090960 (main 91a4c170) の成果物 `cross-macos` で、`scripts/mac-gui-smoke.sh` を無人で動かした (14:35 UTC に始め、20 本が通り 321 秒。MoltenVK 1.4.2、Apple clang 17.0.0)。7 本とも、窓の絵と CPU の参照を Mac で `png-compare.py` で比べ、違う画素は 0。再生の app は 27・34・38 ケースが通った。`bullet_hell_bench` は `total` が median 271、p99 1132、max 1328 µs。`gui_audio_tone` は 48000 標本を送り、再生を報告した (誰も聴いていない)。確かめていないのは、窓が画面に見えたか、手の入力、ゲームの自分の音。結果は 22 §10。
@@ -48,3 +49,4 @@
 - 2026-12-30: CI。全体の実行 52746090960 が成功。IR の門 52747200379 は基準 52691869424 と同一。ベンチの実行 52773207574 (`ci-bench`、91a4c170 を同じ木と比べた、`ci-shards: none`) が成功し、`bench: bullet-hell` と `bench: sprites` の値を 16-performance.md §4.4 に記録した (lavapipe の CPU の値で、目安)。
 - 2026-12-30: 名前の検査。方法: 7 つのジャンルの題名・登場人物・作った会社の名前 69 個の一覧 (git の外) を、main 91a4c170 の追跡しているファイルに、単語の全体・大文字小文字を区別せず `git grep -F` で当てた。結果: 1 件。取り込んだ GHC の試験の著作権表示の中の人名 (`tests/achc/compat/ghc/simplCore/T3591.hs`、BSD-3-Clause で、表示がライセンスの条件) で、作品の名前ではない。直すものは 0。
 - 2026-12-30: テスト `every_game_is_in_the_cross_lists_and_the_mac_smoke` (`tests/cross_build.rs`) を足した。ゲームの名前を書かず、`apps/games-core/*/gui/sdl` と `*/cui` から探して、`GUI_GAMES`・`CUI_GAMES`・`build-win-tests.sh` のリンクの一覧・`mac-gui-smoke.sh` の `<ゲーム>_sdl` と `<ゲーム>_reference` を確かめる。このセッションではビルドしていないので、CI が初めてコンパイルする (最初の実行の結果で、この項を更新する)。
+- 2026-12-30: 全体の実行 52785849660 (`feat/p5-u8` ba1ec692、`ci-cross: windows-tests,macos-runtime`) が成功。前回の全体の実行 52746090960 と組ごとの件数を比べ、差は misc の libtest 242 → 243 (上の試験) だけ。合計 2132 通過・0 失敗・18 無視。クロスの検査は Windows が ok 91、Mac が ok 11 で、行は前回と同じ。レビューが Phase 5A の最終として合格とし、main を ba1ec692 へ早送りした。Phase 5A は完了。
