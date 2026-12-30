@@ -193,7 +193,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1051](features/FEAT-1051-unit-stage-no-fail-fast.md) | CI の `unit` の段は、落ちたテストがあっても残りを動かし、最後にまとめて失敗にする (`cargo test --no-fail-fast`) | done | P2 | BUG-0339 |
 | [FEAT-1052](features/FEAT-1052-closed-instance-dictionaries-at-top-level.md) | 引数がすべて定数の文脈つきインスタンスの辞書を、使う所で毎回組み立てず、トップレベルに 1 つだけ置く | todo | P2 | なし |
 | [FEAT-1053](features/FEAT-1053-png-screenshot-without-pixel-lists.md) | スクリーンショットの PNG を、画素のリストを作らずに書く | todo | P2 | なし |
-| [FEAT-1054](features/FEAT-1054-apps-harness-case-filter.md) | apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る | in-progress | P2 | FEAT-0344 |
+| [FEAT-1054](features/FEAT-1054-apps-harness-case-filter.md) | apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る | done | P2 | FEAT-0344 |
 | [FEAT-1055](features/FEAT-1055-worker-rebuilt-pair-without-thunk.md) | worker が分けた対の積み上げ値を `Nil` で組み立て直すとき、サンクにしない (`foldl` の写しの 7 個) | todo | P1 | なし |
 
 
@@ -424,7 +424,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | done | P1 | 0338, 0340, 0325 |
 | [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | done | P1 | 0340, 0338 |
 | [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | done | P1 | 0340, 0338 |
-| [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | in-progress | P1 | 0338, 0341, 0323 |
+| [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | done | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
 | [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
@@ -617,7 +617,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0340](bugs/BUG-0340-strict-field-variables-assumed-evaluated.md) | 変数をすべて評価済みとみなすため、正格なフィールドにサンクでありうる変数を持つ構築子の `let!` が、その変数を評価しなくなる (aCHC の `let !w = W x`。float-in・辞書の `let` の大域化・単純化器の既知の構築子) | done | critical | BUG-0339 |
 | [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
 | [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | done | critical | BUG-0339, FEAT-1050 |
-| [BUG-0343](bugs/BUG-0343-ir-text-overflows-test-stack.md) | `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる | todo | minor | BUG-0340, FEAT-0336 |
+| [BUG-0343](bugs/BUG-0343-ir-text-overflows-test-stack.md) | `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる | done | minor | BUG-0340, FEAT-0336 |
 | [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | todo | minor | BUG-0340, BUG-0339, BUG-0343 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
