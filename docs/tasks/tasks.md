@@ -424,7 +424,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0341](features/FEAT-0341-roguelike-gui.md) | ローグライクの GUI (Phase 5A U4) | done | P1 | 0338, 0340, 0325 |
 | [FEAT-0342](features/FEAT-0342-bullet-hell-shooter.md) | 弾幕シューティング (新しいコア・再生の app・GUI) (Phase 5A U5) | done | P1 | 0340, 0338 |
 | [FEAT-0343](features/FEAT-0343-platformer-action.md) | 横スクロールのアクション (新しいコア・再生の app・GUI) (Phase 5A U6) | done | P1 | 0340, 0338 |
-| [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | todo | P1 | 0338, 0341, 0323 |
+| [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | in-progress | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | todo | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
 | [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
