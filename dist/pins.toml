@@ -47,7 +47,8 @@ sha256 = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
 
 # z3 of the development image (Ubuntu 24.04 package 4.8.12). INCOMPLETE: the official
 # 4.8.12 release has no macOS arm64 asset (macos-arm64 is missing on purpose). Kept so that
-# the first candidate of 23 8.3 is on record; see [z3-4.8.16] (nearest complete set) and [z3-complete] (4.8.17) for sets that have all four.
+# the first candidate of 23 8.3 is on record. Not used by the archives: ADR-422 chose
+# [z3-4.8.16], the nearest complete set ([z3-complete], 4.8.17, is the other complete one).
 [z3]
 version = "4.8.12"
 release = "z3-4.8.12"
@@ -72,6 +73,7 @@ url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.12/z3-4.8.12-x64-
 size = 34884761
 sha256 = "a1f6ef3c99456147c4d3f2652dc6bc90951c4ab3fe7741a255eb794f0ab8938c"
 
+# THE ARCHIVES' z3 (ADR-422): the distribution scripts read this group only.
 # The nearest 4.8.x with all four assets: 4.8.16 (the first release with macOS arm64; 4.8.13 to
 # 4.8.15 have no arm64). 23 8.3 says to pick the closest version to 4.8.12 because the rlimit
 # counts can change between versions; whether they are the same is NOT checked (FEAT-0347 runs
@@ -106,7 +108,7 @@ size = 32081732
 sha256 = "8620fe43563f8442b2bc4457ef7f8a73404e67296f65734899bd1b18cd8930c3"
 
 # The last 4.8.x, also with all four assets (an alternative to [z3-4.8.16]; it is farther from
-# 4.8.12, so it is not the nearest). The coordinator picks among [z3], [z3-4.8.16], [z3-complete].
+# 4.8.12, so it is not the nearest). Not used: ADR-422 chose [z3-4.8.16]; kept on record only.
 [z3-complete]
 version = "4.8.17"
 release = "z3-4.8.17"
