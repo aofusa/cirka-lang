@@ -35,11 +35,17 @@
 
 ## 修正
 
-- [ ] 入れ子の欄にも drop の特殊化をかける。`x` が一意なら、dup していない欄 `z` は所有に移る。`z` の欄の dup と `z` の drop も特殊化する。dup が別のブロックにある形も扱う
-- [ ] 試験: IR の形 (入れ子の形で `dspec` が出る) と、実行 (一意と共有の両方の道。リーク検査と valgrind)
-- [ ] 性能の回帰試験: `bench/lazy-nth` をベンチに加える
+- [x] 入れ子の欄にも drop の特殊化をかける。`x` が一意なら、dup していない欄 `z` は所有に移る。`z` の欄の dup と `z` の drop も特殊化する。dup が別のブロックにある形も扱う
+  - MIR (`crates/cirka-mir/src/reuse.rs` の `sink_dups`): 欄の欄の `dup` を、親の `drop` がなければ親の親の `drop` の直前へ下げる。ブロックに持ち主の `drop` がなければ、一直線に続くブロック (ただ 1 つの後続で、そこからだけ入るもの。単一構築子の `switch` を含む。入口を除き 4 段まで) の最初の `drop` の直前へ移す (`sink_dups_across`)。
+  - バックエンド (`crates/cirka-codegen-llvm/src/lib.rs` の `try_drop_spec` と `drop_spec_field`): `x` が一意な経路で、`z` の `drop` の代わりに `z` の一意性検査を作る。`z` も dup していれば、`z` の欄の dup は検査の前にそのまま行う。入れ子のない列の IR は変わらない。設計は 04-memory-model.md §2.1・§2.3 (分担の理由)、07-backend.md、16-performance.md。
+- [x] 試験: IR の形 (入れ子の形で `dspec` が出る) と、実行 (一意と共有の両方の道。リーク検査と valgrind)
+  - IR: `cirka-codegen-llvm` の `specializes_the_drops_of_fields_of_fields` (Perceus の後に 2 段の `dspec.uniq`、両方一意の経路に dup がない、共有の経路の dup の数)。MIR: `cirka-mir` の `dups_of_fields_of_fields_sink_to_the_outer_drop` (ブロックをまたぐ移動と、2 腕の `switch` では動かないこと)。`tests/mir/perceus/sibling_fields.out` の `bump2` を更新。
+  - 実行: `tests/mir/run/nested_fields.mir` (インタプリタ・VM・ネイティブ。一意・共有・共有の箱) と `tests/cirkalang/run/v010/drop_spec_nested_fields.cirka` (ストリームの 2 度の走査、組の再利用、箱の共有)。
+- [x] 性能の回帰試験: `bench/lazy-nth` をベンチに加える
+  - 7e3588b7 の `main.cirka`・`args`・`args.small` に、`tests/bench.rs` が実行する `check` (引数 10) を加えた。ベンチの一覧はディレクトリから作られる (bench/run.sh・scripts/bench-compare.sh・ir_hashes) ので、10-testing.md の題材の行だけ足した。
 - [ ] main の上で、全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` が main と同じ速さになる
 
 ## メモ
 
 - 2026-12-30: 起票。数え方は、IR の本文の `dspec.uniq<N>:` の行の数。ir_text の実行の main 側 (52828044878・52829052342・52702738859・52839650145) と、BUG-0344 側 (52825659448・52826311652・52839712027) で数えた。
+- 2026-12-30: 修正の 3 項目を実装 (MIR の dup の移動とバックエンドの 2 段の検査、試験、`bench/lazy-nth`)。ビルドと試験は CI で行う。IR が変わる見込みは、欄の欄を取り出して持ち主を落とすプログラム (lazy_stream・net_http_transport・vec など) と `bench/lazy-nth`。
