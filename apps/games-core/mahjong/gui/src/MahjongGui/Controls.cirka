@@ -1,0 +1,254 @@
+module MahjongGui.Controls;
+
+-- The controls of the mahjong GUI (22-games-2d.md §12.1.4, FEAT-0344): the
+-- bindings of the keys and the pad to the actions (`Game.Input`), the
+-- commands of a frame in the design's order (the presses of the bound
+-- sources in the order they came, then the clicks of the mouse in the
+-- order they came) and what a click hits (`MahjongGui.Layout`). The keys
+-- are SDL3's scancodes; those that `Gui` has no name for are numbers here.
+-- What a command does is `MahjongGui.Play`'s.
+import Game.Input as In;
+import Game.Scene as Sc;
+import Gui as G;
+import MahjongGui.Layout;
+
+-- ---- the actions ----
+
+-- The actions: left (0), right (1), decide (2), win (3), riichi (4), kan
+-- (5) and pass (6).
+fn leftAction() -> Int { 0 }
+
+fn rightAction() -> Int { 1 }
+
+fn decideAction() -> Int { 2 }
+
+fn winAction() -> Int { 3 }
+
+fn riichiAction() -> Int { 4 }
+
+fn kanAction() -> Int { 5 }
+
+fn passAction() -> Int { 6 }
+
+-- The scancodes of the letters R and K (the headless scripts cannot press
+-- them).
+fn keyR() -> Int { 21 }
+
+fn keyK() -> Int { 14 }
+
+-- Every binding: a source is bound to one action only. Left: the left
+-- arrow, A, the pad's cross and the left stick to the left. Right: the
+-- right arrow, D, the cross and the stick to the right. Decide: Return,
+-- Space and the pad's south button. Win: W and north. Riichi: R, Tab and
+-- west. Kan: K and the left shoulder. Pass: Escape and east.
+fn bindings() -> List In.Binding {
+  [
+    In.Bind leftAction (In.Key G.scanLeft),
+    In.Bind leftAction (In.Key G.scanA),
+    In.Bind leftAction (In.Button G.padDpadLeft),
+    In.Bind leftAction (In.AxisLow G.axisLeftX),
+    In.Bind rightAction (In.Key G.scanRight),
+    In.Bind rightAction (In.Key G.scanD),
+    In.Bind rightAction (In.Button G.padDpadRight),
+    In.Bind rightAction (In.AxisHigh G.axisLeftX),
+    In.Bind decideAction (In.Key G.scanReturn),
+    In.Bind decideAction (In.Key G.scanSpace),
+    In.Bind decideAction (In.Button G.padSouth),
+    In.Bind winAction (In.Key G.scanW),
+    In.Bind winAction (In.Button G.padNorth),
+    In.Bind riichiAction (In.Key keyR),
+    In.Bind riichiAction (In.Key G.scanTab),
+    In.Bind riichiAction (In.Button G.padWest),
+    In.Bind kanAction (In.Key keyK),
+    In.Bind kanAction (In.Button G.padLeftShoulder),
+    In.Bind passAction (In.Key G.scanEscape),
+    In.Bind passAction (In.Button G.padEast)
+  ]
+}
+
+-- The action of a source, or -1 when it is not bound.
+fn actionOf(s : In.Source) -> Int { actionIn s bindings }
+
+fn actionIn(s : In.Source, bs : List In.Binding) -> Int {
+  match bs {
+    Nil => 0 - 1;
+    In.Bind a src :: rest => if (src == s) { a } else { actionIn s rest };
+  }
+}
+
+-- ---- the commands of a frame ----
+
+-- A command: an action, or a click of the left button at a logical pixel.
+data Command deriving (Eq, Show) { Act Int; Click Int Int; }
+
+-- The commands of a frame, in the design's order: an action for each
+-- `Down` of a bound source, in the order they came (`Up`, `Dropped` and
+-- the sources not bound are skipped), then a click for each `Press` on
+-- the picture, in the order they came. The pointer (which comes first) is
+-- `MahjongGui.Play`'s.
+fn commandsOf(i : In.Input) -> List Command {
+  append (actionsOf (In.sourceChanges i)) (clicksOf (In.edges i))
+}
+
+fn actionsOf(cs : List In.Change) -> List Command {
+  match cs {
+    Nil => Nil;
+    In.Down s :: rest => {
+      let a = actionOf s;
+      if (a < 0) { actionsOf rest } else { Act a :: actionsOf rest }
+    };
+    _ :: rest => actionsOf rest;
+  }
+}
+
+fn clicksOf(es : List In.Edge) -> List Command {
+  match es {
+    Nil => Nil;
+    In.Press pt :: rest => match pt {
+      Just (x, y) => Click x y :: clicksOf rest;
+      Nothing => clicksOf rest;
+    };
+    _ :: rest => clicksOf rest;
+  }
+}
+
+-- ---- what a click hits ----
+
+-- A button (from 0), a tile of the hand (0 to `n` - 1, or `n` for the
+-- drawn tile), the wide button `New hand`, or nothing.
+data Target deriving (Eq, Show) { OnButton Int; OnTile Int; OnNewHand; Nowhere; }
+
+-- What `p` hits, with `buttons` buttons shown, `tiles` tiles of the hand
+-- without the drawn one, `drawn` whether there is a drawn tile, and
+-- `over` whether the hand is over (the only time `New hand` is shown).
+fn targetAt(buttons : Int, tiles : Int, drawn : Bool, over : Bool, p : (Int, Int)) -> Target {
+  match buttonHit buttons p {
+    Just b => OnButton b;
+    Nothing => match handHit tiles drawn p {
+      Just k => OnTile k;
+      Nothing => if (over && newHandHit p) { OnNewHand } else { Nowhere };
+    };
+  }
+}
+
+-- ---- the mark and the focus ----
+
+-- The mark (or the focus) `c` of `n` places after left (0) or right (1):
+-- one place over, round from the last to the first.
+fn movedBy(a : Int, c : Int, n : Int) -> Int {
+  if (n <= 0) {
+    0
+  } else if (a == leftAction) {
+    (c + n - 1) % n
+  } else {
+    (c + 1) % n
+  }
+}
+
+tests {
+  -- The sources of the table of 22-games-2d.md §12.1.4 ("入力"), by hand:
+  -- each key (scancode), button and stick with its action. The inputs are
+  -- read from events (`Game.Input.frameInput`) in a window of 480 x 270 at
+  -- scale 1.
+  fn screen() -> Sc.Viewport { Sc.viewport (Sc.resolution 480 270) 480 270 }
+
+  fn press(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+  fn letGo(sc : Int) -> G.Event { G.KeyUp 0 sc 0 }
+
+  fn inputOf(es : List G.Event) -> In.Input { fst (In.frameInput screen In.devices es) }
+
+  -- The commands of one frame of events, from nothing held.
+  fn commanded(es : List G.Event) -> List Command { commandsOf (inputOf es) }
+
+  -- The commands of the second of two frames.
+  fn commandedAfter(before : List G.Event, es : List G.Event) -> List Command {
+    match In.frameInput screen In.devices before {
+      (_, d) => commandsOf (fst (In.frameInput screen d es));
+    }
+  }
+
+  -- The keys and their actions: the left arrow (80) and A (4); the right
+  -- arrow (79) and D (7); Return (40) and Space (44); W (26); R (21) and
+  -- Tab (43); K (14); Escape (41).
+  fn keyTable() -> List (Int, Int) {
+    let moves = [(80, 0), (4, 0), (79, 1), (7, 1), (40, 2), (44, 2)];
+    append moves [(26, 3), (21, 4), (43, 4), (14, 5), (41, 6)]
+  }
+
+  -- The pad's buttons and their actions: the cross to the left (13) and to
+  -- the right (14), south (0), north (3), west (2), the left shoulder (9)
+  -- and east (1).
+  fn padTable() -> List (Int, Int) { [(13, 0), (14, 1), (0, 2), (3, 3), (2, 4), (9, 5), (1, 6)] }
+
+  fn sourceOf(b : In.Binding) -> In.Source {
+    match b {
+      In.Bind _ s => s;
+    }
+  }
+
+  fn click(x : Int, y : Int) -> List G.Event {
+    let fx = toFloat x;
+    let fy = toFloat y;
+    [G.MouseDown G.buttonLeft fx fy, G.MouseUp G.buttonLeft fx fy]
+  }
+
+  test "every key of the table, R and K too, is its action" do {
+    let wrong = filter (\p => commanded [press (fst p)] /= [Act (snd p)]) keyTable;
+    assertEqInt (length wrong) 0;
+    assert (commanded [press 21] == [Act 4]) "R: riichi";
+    assert (commanded [press 14] == [Act 5]) "K: kan";
+    assert (commanded [press 22] == Nil) "S is not bound";
+    assert (commanded [press 82] == Nil) "the up arrow is not bound"
+  }
+
+  test "every button and stick of the table is its action" do {
+    let wrong = filter (\p => commanded [G.PadDown 0 (fst p)] /= [Act (snd p)]) padTable;
+    assertEqInt (length wrong) 0;
+    assert (commanded [G.PadAxis 0 0 (0.0 -. 1.0)] == [Act 0]) "the stick to the left";
+    assert (commanded [G.PadAxis 0 0 1.0] == [Act 1]) "the stick to the right";
+    assert (commanded [G.PadAxis 0 1 1.0] == Nil) "the stick down is not bound";
+    assert (commanded [G.PadDown 0 10] == Nil) "the right shoulder is not bound"
+  }
+
+  test "a source is bound to one action only: 20 sources" do {
+    let sources = map sourceOf bindings;
+    assertEqInt (length sources) 20;
+    let twice = filter (\s => length (filter (\t => t == s) sources) /= 1) sources;
+    assertEqInt (length twice) 0
+  }
+
+  test "the commands of a frame: the presses in order, then the clicks" do {
+    let es = append (click 110 140) [press 80, letGo 80, press 40];
+    assert (commanded es == [Act 0, Act 2, Click 110 140]) "the presses first";
+    let two = append (click 10 250) (click 250 250);
+    assert (commanded two == [Click 10 250, Click 250 250]) "two clicks in order";
+    assert (commanded [letGo 80] == Nil) "a release is no command";
+    assert (commandedAfter [press 79] [G.KeyDown 0 79 0 True] == Nil) "a key's repeat";
+    assert (commandedAfter [press 79] [G.FocusLost] == Nil) "the focus lost: dropped";
+    assert (commandedAfter [press 79] [letGo 79, press 79] == [Act 1]) "pressed again"
+  }
+
+  test "what a click hits" do {
+    -- Two buttons at (100, 134) and (154, 134), 48 x 16; 13 tiles of 18 x
+    -- 30 from (6, 236) and the drawn tile at (246, 236); `New hand` 72 x
+    -- 16 at (264, 224).
+    assert (targetAt 2 13 True False (100, 134) == OnButton 0) "the first button";
+    assert (targetAt 2 13 True False (201, 149) == OnButton 1) "the second button";
+    assert (targetAt 2 13 True False (202, 140) == Nowhere) "after the second";
+    assert (targetAt 2 13 True False (6, 236) == OnTile 0) "tile 0";
+    assert (targetAt 2 13 True False (239, 265) == OnTile 12) "tile 12";
+    assert (targetAt 2 13 True False (246, 250) == OnTile 13) "the drawn tile";
+    assert (targetAt 2 13 False False (246, 250) == Nowhere) "no drawn tile";
+    assert (targetAt 0 13 True True (264, 224) == OnNewHand) "New hand";
+    assert (targetAt 0 13 True False (264, 224) == Nowhere) "New hand only at the end"
+  }
+
+  test "the mark and the focus go round" do {
+    assertEqInt (movedBy 0 0 5) 4;
+    assertEqInt (movedBy 1 4 5) 0;
+    assertEqInt (movedBy 1 1 5) 2;
+    assertEqInt (movedBy 0 3 5) 2;
+    assertEqInt (movedBy 1 0 0) 0
+  }
+}

@@ -1,0 +1,11 @@
+# 131 frames. A chi with the second of two runs, a closed kan with its new
+# dora indicator and replacement tile, and the melds' drawing. The expected
+# output is worked out from the rules of 22-games-2d.md §12.1.4 with a Python
+# model of the core (which gives the text app's 19 cases byte for byte) and of
+# the GUI, not from a run. Estimated by the formula of 22-games-2d.md §12.1.4
+# (not measured yet): about 0.5 s in the debug run and 162 s under valgrind
+# (the window's and the GPU's start-up about 105 s, 0.4 s a frame, 1 s a
+# computer move); the first CI run corrects it. Under valgrind the limit is 5
+# times the timeout.
+requires: vulkan
+timeout: 120

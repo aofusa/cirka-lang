@@ -1,0 +1,17 @@
+# The text app's case ponpass with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer
+# and seed and the same moves in the same order, so the end line's wall, points, rivers and melds
+# are those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 1
+wall 147m1p258m2p369m3p44m1247p14s58p25s69p36s3456p7s123z8s123z9s124z789s756776z
+seed 1
+# frames 1-23: the wait of the start: P1 discards 4m, a call offer (@23 ai P1; @23 P1 discards
+# 4m.; @23 ask call 4m from P1: pon, pass)
+wait 23
+# frames 24-25: the Pass button: P2 draws (@24 did pass)
+click 160 140
+# frames 26-72: seats 2 and 3, then seat 0 draws (@48 ai P2; @48 P2 discards E.; @72 ai P3; @72 P3
+# discards 3m.)
+wait 47

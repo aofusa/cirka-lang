@@ -1,0 +1,183 @@
+module Headless.Script;
+
+-- The script of the headless mahjong GUI (22-games-2d.md §12.1.4,
+-- FEAT-0344): the setup lines `seed N` (0 to 999999999), `dealer D` (0 to
+-- 3), `wall TILES` (the first tiles of the wall, in the text app's
+-- compact notation) and `live N` (1 to 70: a setting for tests that cuts
+-- the live wall to its first `N` tiles after the start of the hand, so
+-- that a short script reaches an exhaustive draw), then the commands of
+-- `Game.Script` (the keys, the pad, the mouse, the focus, `wait`,
+-- `repeat`, `close`), as the cues of `Gui.Headless` with explicit frame
+-- numbers. Blank lines and lines that start with `#` are skipped. A
+-- `close` is added after the last command when the script has none. A
+-- setup word given twice takes the later. The errors are `script line N:
+-- ...`.
+import Game.Script as Sx;
+import Gui.Headless as H;
+import Mahjong.Tiles as Ti;
+import MahjongGui.State (MkStart, Start, defaultStart, startDealer, startSeed, startWall);
+
+-- The setup: how the game starts, and the live wall's tiles after the
+-- start (0: as dealt).
+data Setup deriving (Eq, Show) { MkSetup Start Int; }
+
+fn setupStart(x0 : Setup) -> Start {
+  match x0 {
+    MkSetup st _ => st;
+  }
+}
+
+fn setupLive(x0 : Setup) -> Int {
+  match x0 {
+    MkSetup _ n => n;
+  }
+}
+
+-- A script read: the setup, the cues, and the frame of the `close`.
+data Script { MkScript Setup (List H.Cue) Int; }
+
+fn scriptSetup(x0 : Script) -> Setup {
+  match x0 {
+    MkScript su _ _ => su;
+  }
+}
+
+fn scriptCues(x0 : Script) -> List H.Cue {
+  match x0 {
+    MkScript _ cs _ => cs;
+  }
+}
+
+fn closeFrame(x0 : Script) -> Int {
+  match x0 {
+    MkScript _ _ n => n;
+  }
+}
+
+-- The script of the lines, or `script line N: ...` for the first wrong one.
+-- Without setup lines: seed 1, dealer 0, no tiles of the wall, the whole
+-- live wall.
+fn readScript(lines : List String) -> Result String Script {
+  let words = ["seed", "dealer", "wall", "live"];
+  match Sx.readScript words setting (MkSetup defaultStart 0) lines {
+    Ok (su, sc) => Ok (MkScript su (Sx.scriptCues sc) (Sx.closeFrame sc));
+    Err m => Err m;
+  }
+}
+
+-- The one number of the words, if it is from `lo` to `hi` (a word longer
+-- than 18 characters is not read, so the number cannot wrap).
+private fn onlyNumber(ws : List String, lo : Int, hi : Int) -> Maybe Int {
+  match ws {
+    w :: Nil => if (strLength w > 18) {
+      Nothing
+    } else {
+      match Sx.numbers ws {
+        Just (n :: Nil) => if (n >= lo && n <= hi) { Just n } else { Nothing };
+        _ => Nothing;
+      }
+    };
+    _ => Nothing;
+  }
+}
+
+-- The setup with the start `st`.
+private fn withStart(st : Start, su : Setup) -> Setup { MkSetup st (setupLive su) }
+
+-- One setup line: its word `w`, the words after it and the setup so far.
+private fn setting(w : String, rest : List String, su : Setup) -> Result String Setup {
+  let st = setupStart su;
+  if (w == "seed") {
+    match onlyNumber rest 0 999999999 {
+      Just n => Ok (withStart (MkStart n (startWall st) (startDealer st)) su);
+      Nothing => Err "usage: seed N (0 to 999999999)";
+    }
+  } else if (w == "dealer") {
+    match onlyNumber rest 0 3 {
+      Just n => Ok (withStart (MkStart (startSeed st) (startWall st) n) su);
+      Nothing => Err "usage: dealer D (0 to 3)";
+    }
+  } else if (w == "wall") {
+    wallSetting rest su
+  } else {
+    match onlyNumber rest 1 70 {
+      Just n => Ok (MkSetup st n);
+      Nothing => Err "usage: live N (1 to 70)";
+    }
+  }
+}
+
+-- `wall TILES`: one word of compact notation, whose tiles are possible (no
+-- tile five times or more; this does not depend on the seed).
+private fn wallSetting(rest : List String, su : Setup) -> Result String Setup {
+  let st = setupStart su;
+  let usage = "usage: wall TILES (compact notation such as 123m456p11z)";
+  match rest {
+    w :: Nil => match Ti.compactTiles w {
+      Just ks => if (isJust (Ti.wallWithPrefix (startSeed st) ks)) {
+        Ok (withStart (MkStart (startSeed st) ks (startDealer st)) su)
+      } else {
+        Err "wall: the tiles are not possible (a tile is used more than four times)"
+      };
+      Nothing => Err usage;
+    };
+    _ => Err usage;
+  }
+}
+
+tests {
+  fn frames(r : Result String Script) -> Int {
+    match r {
+      Ok s => closeFrame s;
+      Err _ => 0 - 1;
+    }
+  }
+
+  fn message(r : Result String Script) -> String {
+    match r {
+      Ok _ => "ok";
+      Err m => m;
+    }
+  }
+
+  fn setupOf(r : Result String Script) -> Maybe Setup {
+    match r {
+      Ok s => Just (scriptSetup s);
+      Err _ => Nothing;
+    }
+  }
+
+  test "without setup lines: seed 1, dealer 0, no wall tiles, the whole live wall" do {
+    -- tap 1-2, wait 3-5, click 6-7: the close added at 8.
+    let r = readScript ["# keys", "", "tap return", "wait 3", "click 10 250"];
+    assertEqInt (frames r) 8;
+    assert (setupOf r == Just (MkSetup (MkStart 1 Nil 0) 0)) "the defaults"
+  }
+
+  test "the setup lines, the later of two" do {
+    let ls = ["seed 7", "dealer 2", "wall 123m", "live 6", "dealer 3", "seed 0", "close"];
+    let r = readScript ls;
+    assertEqInt (frames r) 1;
+    assert (setupOf r == Just (MkSetup (MkStart 0 [0, 1, 2] 3) 6)) "all of them";
+    let most = Just (MkSetup (MkStart 999999999 Nil 0) 70);
+    assert (setupOf (readScript ["seed 999999999", "live 70"]) == most) "the most"
+  }
+
+  test "wrong lines are reported with their number" do {
+    let late = "script line 2: seed must come before the first command";
+    assertEq (message (readScript ["tap return", "seed 2"])) late;
+    let seedUsage = "script line 2: usage: seed N (0 to 999999999)";
+    assertEq (message (readScript ["", "seed 1000000000"])) seedUsage;
+    assertEq (message (readScript ["seed -1"])) "script line 1: usage: seed N (0 to 999999999)";
+    assertEq (message (readScript ["dealer 4"])) "script line 1: usage: dealer D (0 to 3)";
+    assertEq (message (readScript ["dealer"])) "script line 1: usage: dealer D (0 to 3)";
+    let wallUsage = "script line 1: usage: wall TILES (compact notation such as 123m456p11z)";
+    assertEq (message (readScript ["wall 12"])) wallUsage;
+    assertEq (message (readScript ["wall 1m 2m"])) wallUsage;
+    let why = "the tiles are not possible (a tile is used more than four times)";
+    assertEq (message (readScript ["wall 1m1m1m1m1m"])) ("script line 1: wall: " ++ why);
+    assertEq (message (readScript ["live 0"])) "script line 1: usage: live N (1 to 70)";
+    assertEq (message (readScript ["live 71"])) "script line 1: usage: live N (1 to 70)";
+    assertEq (message (readScript ["key ctrl"])) "script line 1: unknown key ctrl"
+  }
+}

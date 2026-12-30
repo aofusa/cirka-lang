@@ -1,0 +1,27 @@
+# The text app's case pon with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer and
+# seed and the same moves in the same order, so the end line's wall, points, rivers and melds are
+# those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+dealer 1
+wall 147m1p258m2p369m3p44m1247p14s58p25s69p36s3456p7s123z8s123z9s124z789s756776z
+seed 1
+# frames 1-23: the wait of the start: P1 discards 4m, a call offer (Pon and Pass) (@23 ai P1; @23
+# P1 discards 4m.; @23 ask call 4m from P1: pon, pass)
+wait 23
+# frames 24-25: win on a call offer: refused, as the text app's ron (@24 refused You cannot ron
+# that tile.)
+tap w
+# frames 26-27: the focus to Pass
+tap right
+# frames 28-29: the focus back to Pon
+tap left
+# frames 30-31: the Pon button: pon 4m from P1, seat 0's turn without a drawn tile (@30 did pon;
+# @30 You pon 4m from P1.)
+click 106 140
+# frames 32-33: the text app's `1`: discard 1p (@32 did discard 1p; @32 You discard 1p.)
+click 10 250
+# frames 34-104: seats 1 to 3, one move each 24 frames apart, then seat 0 draws 5p (@56 ai P1; @56
+# P1 discards 2p.; @80 ai P2; @80 P2 discards E.; @104 ai P3; @104 P3 discards E.)
+wait 71

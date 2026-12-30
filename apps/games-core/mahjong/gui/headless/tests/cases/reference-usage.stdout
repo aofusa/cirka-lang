@@ -1,0 +1,1 @@
+usage: mahjong-headless reference PATH [--seed N] [--dealer D] [--wall TILES]

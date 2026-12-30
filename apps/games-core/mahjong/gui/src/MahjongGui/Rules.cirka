@@ -1,0 +1,271 @@
+module MahjongGui.Rules;
+
+-- The moves of the core, one at a time (22-games-2d.md §12.1.4,
+-- FEAT-0344). The core's `newTable`, `humanDiscard` and `humanPass` play
+-- the computer seats to the end (`settle`); the GUI calls the core's
+-- `startTable`, `discardStep` and `passStep` instead and plays a computer
+-- seat one move at a time (`aiStep`), so that each move can be seen. Every
+-- move is made on a table whose log is cleared, so that the table it
+-- returns logs that move only. The rules are the core's only: a refusal
+-- is the core's `Err`.
+--
+-- The hash of a table (`tableHash`) is the one that the headless app's
+-- `Headless.Report` prints: the dealer, the round wind, the kans and the
+-- phase, then each seat (its points, its riichi, its drawn tile, its hand,
+-- its melds, its river and its called tiles), then the live wall and the
+-- dead wall. The logs and the GUI's own fields are not in it.
+import Game.Hash as H;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+import Mahjong.Win as W;
+
+-- ---- one move ----
+
+-- A computer seat's move: on `Acting s` (s not 0) the core's `aiTurn`: a
+-- tsumo, or a discard and what follows it (the ron checks, a call offered
+-- to seat 0, the next seat's draw). One round of `settle`. Any other table
+-- is returned as it is.
+fn aiStep(t : T.Table) -> T.Table {
+  match T.tPhase t {
+    T.Acting s => if (s /= 0) { T.aiTurn t s } else { t };
+    _ => t;
+  }
+}
+
+-- The moves of the GUI, each on the table with its log cleared.
+fn aiMove(t : T.Table) -> T.Table { aiStep (T.clearLog t) }
+
+-- A new hand right after the dealer's first draw (its log is empty).
+fn startMove(wall : List Int, dealer : Int) -> T.Table { T.startTable wall dealer 0 }
+
+fn discardMove(t : T.Table, k : Int, riichi : Bool) -> Result String T.Table {
+  T.discardStep (T.clearLog t) k riichi
+}
+
+fn passMove(t : T.Table) -> Result String T.Table { T.passStep (T.clearLog t) }
+
+fn tsumoMove(t : T.Table) -> Result String T.Table { T.humanTsumo (T.clearLog t) }
+
+fn ronMove(t : T.Table) -> Result String T.Table { T.humanRon (T.clearLog t) }
+
+fn ponMove(t : T.Table) -> Result String T.Table { T.humanPon (T.clearLog t) }
+
+-- Chi with the run that starts at `start` (its lowest tile).
+fn chiMove(t : T.Table, start : Int) -> Result String T.Table { T.humanChi (T.clearLog t) start }
+
+-- An open kan on the discard of an offer.
+fn openKanMove(t : T.Table) -> Result String T.Table { T.humanOpenKan (T.clearLog t) }
+
+-- A closed or an added kan of the kind `k`.
+fn kanMove(t : T.Table, k : Int) -> Result String T.Table { T.humanKan (T.clearLog t) k }
+
+-- The computer seats played one move at a time until seat 0 acts, has an
+-- offer or the hand is over (what `settle` does in one call).
+fn aiUntil(t : T.Table) -> T.Table {
+  match T.tPhase t {
+    T.Acting s => if (s /= 0) { aiUntil (aiMove t) } else { t };
+    _ => t;
+  }
+}
+
+-- ---- the hash of a table ----
+
+-- The phase: `Acting s` is 0 s, `Offering d k stage` is 1 d k stage and
+-- `Over kind w l` is 2 kind w l.
+fn phaseInts(ph : T.Phase) -> List Int {
+  match ph {
+    T.Acting s => [0, s];
+    T.Offering d k stage => [1, d, k, stage];
+    T.Over kind w l => [2, kind, w, l];
+  }
+}
+
+-- A list with its length first.
+fn counted(xs : List Int) -> List Int { length xs :: xs }
+
+fn meldInts(m : W.Meld) -> List Int { [W.meldKind m, W.meldTile m] }
+
+-- A seat: the points, the riichi (0 or 1), the drawn tile, the hand, the
+-- melds (the kind and the tile of each), the river (the latest first) and
+-- the tiles called from it, each list with its length first.
+fn playerInts(p : T.Player) -> List Int {
+  let riichi = if (T.pRiichi p) { 1 } else { 0 };
+  let melds = length (T.pMelds p) :: concatMap meldInts (T.pMelds p);
+  let lists = [counted (T.pHand p), melds, counted (T.pDiscards p), counted (T.pCalled p)];
+  append [T.pPoints p, riichi, T.pDrawn p] (concat lists)
+}
+
+-- The numbers of a table in the order of `Headless.Report`: the dealer,
+-- the round wind (as the core keeps it: 27 for east), the kans, the
+-- phase, the seats 0 to 3, the live wall (its length first) and the 14
+-- tiles of the dead wall.
+fn tableInts(t : T.Table) -> List Int {
+  let head = append [T.tDealer t, T.tRound t, T.tKans t] (phaseInts (T.tPhase t));
+  let seats = concatMap playerInts (T.tPlayers t);
+  concat [head, seats, counted (T.tLive t), T.tDead t]
+}
+
+-- The hash of a table (`Game.Hash.fnvInts` of `tableInts`). U7c's
+-- `Headless.Report` prints this one.
+fn tableHash(t : T.Table) -> Int { H.fnvInts (tableInts t) }
+
+tests {
+  -- These tests compare two routes of the core and need no expected
+  -- tables: the GUI's moves (`startTable`, `discardStep` and `passStep`
+  -- on a cleared table, then `aiStep` one move at a time) and the core's
+  -- `newTable`, `humanDiscard` and `humanPass` (the same moves with
+  -- `settle`). Two tables are the same when their hashes are.
+  fn wallOf(prefix : String, seed : Int) -> List Int {
+    match Ti.wallWithPrefix seed (Ti.tilesOf prefix) {
+      Just w => w;
+      Nothing => panic "an impossible wall";
+    }
+  }
+
+  fn after(r : Result String T.Table) -> T.Table {
+    match r {
+      Ok t => t;
+      Err m => panic m;
+    }
+  }
+
+  -- The tile seat 0 discards: the drawn tile (the first tile without one).
+  fn discardOf(t : T.Table) -> Int {
+    let p = T.playerAt t 0;
+    if (T.pDrawn p >= 0) { T.pDrawn p } else { Ti.nthOr (T.pHand p) 0 0 }
+  }
+
+  -- Seat 0's move by the GUI's route: discard the drawn tile, or pass an
+  -- offer; then the computer seats one move at a time.
+  fn guiStep(t : T.Table) -> T.Table {
+    match T.tPhase t {
+      T.Acting _ => aiUntil (after (discardMove t (discardOf t) False));
+      _ => aiUntil (after (passMove t));
+    }
+  }
+
+  -- The same move by the core's route.
+  fn settledStep(t : T.Table) -> T.Table {
+    match T.tPhase t {
+      T.Acting _ => after (T.humanDiscard t (discardOf t) False);
+      _ => after (T.humanPass t);
+    }
+  }
+
+  fn same(a : T.Table, b : T.Table) -> Int { if (tableHash a == tableHash b) { 0 } else { 1 } }
+
+  -- Plays on from `t` (seat 0 acts, has an offer or the hand is over), at
+  -- most `n` moves of seat 0, comparing the two routes at each: the last
+  -- table and the number of moves whose tables differ.
+  fn playOn(t : T.Table, n : Int, bad : Int) -> (T.Table, Int) {
+    if (n <= 0 || T.isOver t) {
+      (t, bad)
+    } else {
+      let next = guiStep t;
+      playOn next (n - 1) (bad + same next (settledStep t))
+    }
+  }
+
+  -- The longest river of a table.
+  fn longestRiver(t : T.Table) -> Int {
+    foldl (\m, p => max m (length (T.pDiscards p))) 0 (T.tPlayers t)
+  }
+
+  -- A whole hand from a wall: whether its start differs (0 or 1), the
+  -- moves that differ, whether it ended (0 or 1) and its longest river.
+  fn wholeHand(w : List Int, dealer : Int) -> List Int {
+    let first = aiUntil (startMove w dealer);
+    let start = same first (T.newTable w dealer 0);
+    match playOn first 200 0 {
+      (fin, bad) => {
+        let ended = if (T.isOver fin) { 1 } else { 0 };
+        [start, bad, ended, longestRiver fin]
+      };
+    }
+  }
+
+  -- The start and the first move of seat 0 of a hand: the number that
+  -- differ (0 to 2).
+  fn firstMoves(w : List Int, dealer : Int) -> Int {
+    let first = aiUntil (startMove w dealer);
+    let start = same first (T.newTable w dealer 0);
+    if (T.isOver first) { start } else { start + same (guiStep first) (settledStep first) }
+  }
+
+  -- The walls of the 12 cases of the text app that play (the other 7 stop
+  -- at their arguments): the prefix, the seed and the dealer. The cases
+  -- `illegal`, `longword` and `quit` share the first; `ron` and `ronpass`,
+  -- `pon` and `ponpass` share theirs.
+  fn tsumoWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s567z3p"
+  }
+
+  fn riichiWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s5674z"
+  }
+
+  fn ronWall() -> String {
+    "147m1p258m2p369m3p2356m47p14s58p25s69p36s7m345p7s123z8s123z9s124z678s5p567z5p6z"
+  }
+
+  fn ponWall() -> String {
+    "147m1p258m2p369m3p44m1247p14s58p25s69p36s3456p7s123z8s123z9s124z789s756776z"
+  }
+
+  fn caseHands() -> List (List Int) {
+    [
+      wholeHand (wallOf "" 1) 0,
+      wholeHand (wallOf "" 3) 0,
+      wholeHand (wallOf "" 5) 2,
+      wholeHand (wallOf "" 7) 0,
+      wholeHand (wallOf tsumoWall 1) 0,
+      wholeHand (wallOf riichiWall 1) 0,
+      wholeHand (wallOf ronWall 1) 1,
+      wholeHand (wallOf ponWall 1) 1
+    ]
+  }
+
+  fn column(i : Int, rows : List (List Int)) -> List Int { map (\r => Ti.nthOr r i 0) rows }
+
+  fn sumOf(xs : List Int) -> Int { foldl (\n, x => n + x) 0 xs }
+
+  test "aiStep one move at a time gives the tables of settle: 8 whole hands" do {
+    -- Seat 0 discards its drawn tile each turn and passes each offer.
+    let rows = caseHands;
+    assertEqInt (length rows) 8;
+    assertEqInt (sumOf (column 0 rows)) 0;
+    assertEqInt (sumOf (column 1 rows)) 0;
+    assertEqInt (sumOf (column 2 rows)) 8;
+    -- The longest river of each hand is 21 tiles or fewer (the estimate of
+    -- 22-games-2d.md §12.1.4; the GUI shows 24).
+    assertEqInt (length (filter (\n => n > 21) (column 3 rows))) 0
+  }
+
+  test "aiStep one move at a time gives the tables of settle: seeds 1 to 20" do {
+    -- The dealer of seed `s` is `s mod 4`: five hands for each dealer.
+    let bad = map (\s => firstMoves (Ti.wallForSeed s) (s % 4)) (range 1 20);
+    assertEqInt (sumOf bad) 0
+  }
+
+  test "aiStep moves a computer seat only" do {
+    let t = startMove (wallOf ponWall 1) 1;
+    let moved = aiStep t;
+    assert (phaseInts (T.tPhase moved) == [1, 1, 3, 1]) "P1 discards 4m: a call offer";
+    assert (T.logLines moved == ["P1 discards 4m."]) "one line";
+    let mine = startMove (wallOf tsumoWall 1) 0;
+    assertEqInt (tableHash (aiStep mine)) (tableHash mine);
+    assertEqInt (tableHash (aiMove moved)) (tableHash moved)
+  }
+
+  test "the numbers of the hash" do {
+    let dead = Ti.tilesOf "1111z4444444444z";
+    let you = T.setDrawn (T.newPlayer (Ti.tilesOf "12m")) 1;
+    let p1 = T.setRiichi (T.setDiscards (T.newPlayer (Ti.tilesOf "3m")) [5, 4]) True;
+    let t = T.MkTable 1 27 [you, p1, T.newPlayer Nil, T.newPlayer Nil] [9] dead 0 (T.Acting 0) Nil;
+    let seats = [25000, 0, 1, 2, 0, 1, 0, 0, 0, 25000, 1, 0 - 1, 1, 2, 0, 2, 5, 4, 0];
+    let empty = [25000, 0, 0 - 1, 0, 0, 0, 0];
+    let expected = concat [[1, 27, 0, 0, 0], seats, empty, empty, [1, 9], dead];
+    assert (tableInts t == expected) "the numbers in order";
+    assertEqInt (tableHash t) (H.fnvInts expected)
+  }
+}

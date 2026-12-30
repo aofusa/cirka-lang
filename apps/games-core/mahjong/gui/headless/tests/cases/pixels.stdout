@@ -1,0 +1,57 @@
+small tiles, 276x60: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 1328
+the 1m's edge (2, 9): 52 48 40 255
+the 1m's face (3, 9): 240 236 220 255
+the 1m's shadow (11, 9): 196 188 164 255
+the 1m's digit (7, 4): 196 40 40 255
+the 1m's mark (5, 11): 196 40 40 255
+the 1p's mark (149, 12): 36 84 190 255
+the 1s's mark (23, 28): 30 130 66 255
+the E's ink (165, 21): 30 30 36 255
+the white dragon's frame (228, 20): 60 80 160 255
+the green dragon's leaf (244, 24): 30 130 66 255
+the red dragon's flame (260, 26): 196 40 40 255
+the turned 1m's mark, on the left (3, 38): 196 40 40 255
+the turned 1m's shadow, on the left (3, 36): 196 188 164 255
+between two tiles (13, 7): 0 0 0 255
+left bar (0, 30): 0 0 0 255
+bottom bar (100, 59): 0 0 0 255
+reference hash 1442050501
+big tiles, 327x58: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 1524
+the big 1m's digit (10, 5): 196 40 40 255
+the big 1m's mark (6, 18): 196 40 40 255
+the big 1m's shadow (18, 12): 196 188 164 255
+the mark's last ink on the shadow row (6, 26): 196 40 40 255
+the big 1m's bottom edge (8, 27): 52 48 40 255
+the big E's ink (196, 35): 30 30 36 255
+the big red dragon's flame (312, 39): 196 40 40 255
+right bar (326, 30): 0 0 0 255
+top bar (100, 0): 0 0 0 255
+reference hash 1287642605
+parts, 104x64: scale 1
+0 blended; whole, tolerance 1: 0 over, within: True; outside, tolerance 0: 0 over
+bars not black: 0 of 656
+the frame's face (72, 32): 24 36 48 255
+the frame's right edge (94, 32): 200 160 72 255
+the frame's bottom edge (87, 48): 200 160 72 255
+below the frame (87, 52): 0 0 0 255
+right of the frame (97, 32): 0 0 0 255
+the back's edge (7, 6): 220 224 236 255
+the back's grid (7, 9): 70 104 176 255
+the back's face (7, 8): 46 78 150 255
+the turned back's grid (23, 13): 70 104 176 255
+the 4m's mark (45, 15): 196 40 40 255
+the stick's red (74, 7): 196 40 40 255
+the stick's face (63, 7): 236 236 228 255
+the button's edge (6, 26): 200 200 184 255
+the button's face (8, 28): 60 70 90 255
+the P's ink (19, 30): 255 255 255 255
+the wide button's face (72, 52): 60 70 90 255
+the wide button's right edge (77, 52): 200 200 184 255
+the N's ink (7, 48): 255 255 255 255
+left bar (0, 30): 0 0 0 255
+top bar (50, 0): 0 0 0 255
+reference hash 2854492157

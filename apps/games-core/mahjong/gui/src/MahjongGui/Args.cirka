@@ -1,0 +1,201 @@
+module MahjongGui.Args;
+
+-- The options of the mahjong GUI's two apps (22-games-2d.md §12.1.4,
+-- FEAT-0344): the window app's `[--seed N] [--dealer D] [--wall TILES]`
+-- and the headless app's `reference PATH [OPTIONS]`, with the names, the
+-- texts and the defaults of the text app (`mahjong/cui`: seed 1, dealer 0,
+-- no tiles of the wall). Only the range of the seed is narrower: 0 to
+-- 999999999, so that the seed of the next hand (+ 1) is one too. A number
+-- is read as the text app reads it (`Mahjong.Tiles.parseNumber`); the
+-- tiles in compact notation (`compactTiles`). When an option comes twice,
+-- the later one counts. Whether the tiles of `--wall` are possible (no
+-- tile five times or more) is checked apart (`wallOf`), as the text app
+-- does after its options.
+import Mahjong.Tiles as Ti;
+import MahjongGui.State;
+
+-- The options: a start, or what is wrong with them (the text that follows
+-- `mahjong: `).
+data Options deriving (Eq, Show) { Chosen Start; Mistake String; }
+
+fn optionsOf(xs : List String) -> Options { optionsFrom xs defaultStart }
+
+fn optionsFrom(xs : List String, st : Start) -> Options {
+  match xs {
+    Nil => Chosen st;
+    x :: rest => optionOf x rest st;
+  }
+}
+
+-- The option `x` and the arguments after it.
+fn optionOf(x : String, rest : List String, st : Start) -> Options {
+  if (x == "--seed") {
+    match rest {
+      Nil => Mistake "--seed needs a number";
+      v :: more => seedThen (Ti.parseNumber (Ti.bytesOf v)) more st;
+    }
+  } else if (x == "--dealer") {
+    match rest {
+      Nil => Mistake "--dealer needs a seat from 0 to 3";
+      v :: more => dealerThen (Ti.parseNumber (Ti.bytesOf v)) more st;
+    }
+  } else if (x == "--wall") {
+    match rest {
+      Nil => Mistake "--wall needs tiles";
+      v :: more => wallThen (Ti.compactTiles v) more st;
+    }
+  } else {
+    Mistake ("unknown option: " ++ x)
+  }
+}
+
+-- The most seed.
+fn seedMost() -> Int { 999999999 }
+
+fn seedThen(n : Int, more : List String, st : Start) -> Options {
+  if (n < 0 || n > seedMost) {
+    Mistake "--seed needs a number from 0 to 999999999"
+  } else {
+    optionsFrom more (MkStart n (startWall st) (startDealer st))
+  }
+}
+
+fn dealerThen(n : Int, more : List String, st : Start) -> Options {
+  if (n < 0 || n > 3) {
+    Mistake "--dealer needs a seat from 0 to 3"
+  } else {
+    optionsFrom more (MkStart (startSeed st) (startWall st) n)
+  }
+}
+
+fn wallThen(tiles : Maybe (List Int), more : List String, st : Start) -> Options {
+  match tiles {
+    Nothing => Mistake "--wall needs tiles in compact notation, such as 123m456p11z";
+    Just ks => optionsFrom more (MkStart (startSeed st) ks (startDealer st));
+  }
+}
+
+-- The usage of the window app `app` (after a mistake).
+fn usageText(app : String) -> String {
+  "Usage: "
+    ++ app
+    ++ " [--seed N] [--dealer 0..3] [--wall TILES]\n"
+    ++ "  --seed N      the seed of the wall, 0 to 999999999 (default 1)\n"
+    ++ "  --dealer D    the dealer's seat: 0 is you, 1 to 3 are P1 to P3 (default 0)\n"
+    ++ "  --wall TILES  the first tiles of the wall, in compact notation such as 123m456p11z\n"
+}
+
+-- The wall of a start, or `Nothing` when the tiles of `--wall` are not
+-- possible (a tile five times or more).
+fn wallOf(st : Start) -> Maybe (List Int) { Ti.wallWithPrefix (startSeed st) (startWall st) }
+
+-- What follows `mahjong: ` when the tiles of `--wall` are not possible.
+fn impossibleWall() -> String {
+  "the --wall tiles are not possible (a tile is used more than four times)"
+}
+
+-- ---- the reference picture ----
+
+-- What `reference` draws: the file and the start.
+data Picked deriving (Eq, Show) { MkPicked String Start; }
+
+-- `PATH [OPTIONS]`, or `Nothing` for the usage (no path, a mistake in the
+-- options, or tiles of `--wall` that are not possible).
+fn referenceOf(xs : List String) -> Maybe Picked {
+  match xs {
+    Nil => Nothing;
+    path :: rest => match optionsOf rest {
+      Chosen st => if (isJust (wallOf st)) { Just (MkPicked path st) } else { Nothing };
+      Mistake _ => Nothing;
+    };
+  }
+}
+
+fn referenceUsage() -> String {
+  "usage: mahjong-headless reference PATH [--seed N] [--dealer D] [--wall TILES]"
+}
+
+-- `seed S, dealer D, wall tiles N` (`N` the tiles of `--wall`).
+fn startText(st : Start) -> String {
+  let seed = "seed " ++ showInt (startSeed st);
+  let dealer = ", dealer " ++ showInt (startDealer st);
+  seed ++ dealer ++ ", wall tiles " ++ showInt (length (startWall st))
+}
+
+tests {
+  -- The texts, the ranges and the defaults of 22-games-2d.md §12.1.4 and
+  -- of the text app's cases (`baddealer`, `badopt`, `badseed`, `badwall`,
+  -- `bigseed`, `toomany`), by hand.
+  test "no options: seed 1, dealer 0, no tiles of the wall" do {
+    assert (optionsOf Nil == Chosen (MkStart 1 Nil 0)) "the defaults";
+    assert (optionsOf Nil == Chosen defaultStart) "the default start";
+    assertEq (startText defaultStart) "seed 1, dealer 0, wall tiles 0"
+  }
+
+  test "each option, and the later of two" do {
+    let opts = ["--seed", "7", "--dealer", "2", "--wall", "123m456p11z"];
+    let tiles = [0, 1, 2, 12, 13, 14, 27, 27];
+    assert (optionsOf opts == Chosen (MkStart 7 tiles 2)) "all of them";
+    assertEq (startText (MkStart 7 tiles 2)) "seed 7, dealer 2, wall tiles 8";
+    assert (optionsOf ["--seed", "0"] == Chosen (MkStart 0 Nil 0)) "the least seed";
+    let most = Chosen (MkStart 999999999 Nil 0);
+    assert (optionsOf ["--seed", "999999999"] == most) "the most seed";
+    assert (optionsOf ["--dealer", "3", "--dealer", "1"] == Chosen (MkStart 1 Nil 1)) "later";
+    let dealt = Chosen (MkStart 5 Nil 2);
+    assert (optionsOf ["--seed", "5", "--dealer", "2"] == dealt) "the case dealer"
+  }
+
+  test "the mistakes, with the text app's texts" do {
+    let seedText = Mistake "--seed needs a number from 0 to 999999999";
+    assert (optionsOf ["--seed", "1000000000"] == seedText) "a seed too big";
+    assert (optionsOf ["--seed", "99999999999999999999"] == seedText) "bigseed";
+    assert (optionsOf ["--seed", "x"] == seedText) "badseed";
+    assert (optionsOf ["--seed"] == Mistake "--seed needs a number") "no seed";
+    let dealerText = Mistake "--dealer needs a seat from 0 to 3";
+    assert (optionsOf ["--dealer", "4"] == dealerText) "baddealer";
+    assert (optionsOf ["--dealer"] == dealerText) "no dealer";
+    let wallText = Mistake "--wall needs tiles in compact notation, such as 123m456p11z";
+    assert (optionsOf ["--wall", "12"] == wallText) "badwall";
+    assert (optionsOf ["--wall"] == Mistake "--wall needs tiles") "no tiles";
+    assert (optionsOf ["--bogus"] == Mistake "unknown option: --bogus") "badopt";
+    assert (optionsOf ["7"] == Mistake "unknown option: 7") "a bare number"
+  }
+
+  fn startOf(o : Options) -> Start {
+    match o {
+      Chosen st => st;
+      Mistake m => panic m;
+    }
+  }
+
+  test "the tiles of --wall: possible, or not (toomany)" do {
+    let five = startOf (optionsOf ["--wall", "1m1m1m1m1m"]);
+    assert (startWall five == [0, 0, 0, 0, 0]) "five 1m are read";
+    assert (isNothing (wallOf five)) "1m five times is not possible";
+    let text = "the --wall tiles are not possible (a tile is used more than four times)";
+    assertEq impossibleWall text;
+    let w = fromMaybe Nil (wallOf (MkStart 1 (Ti.tilesOf "1111m") 0));
+    assertEqInt (length w) 136;
+    assert (Ti.takeN 4 w == [0, 0, 0, 0]) "1m four times first"
+  }
+
+  test "the arguments of the reference" do {
+    assert (referenceOf Nil == Nothing) "no path";
+    assert (referenceOf ["a.png"] == Just (MkPicked "a.png" defaultStart)) "a path";
+    let dealt = Just (MkPicked "a.png" (MkStart 3 Nil 2));
+    assert (referenceOf ["a.png", "--seed", "3", "--dealer", "2"] == dealt) "options";
+    assert (referenceOf ["a.png", "--dealer", "x"] == Nothing) "a bad option";
+    assert (referenceOf ["a.png", "--wall", "1m1m1m1m1m"] == Nothing) "an impossible wall";
+    let usage = "usage: mahjong-headless reference PATH [--seed N] [--dealer D] [--wall TILES]";
+    assertEq referenceUsage usage
+  }
+
+  test "the usage of the window app" do {
+    let first = "Usage: mahjong-sdl [--seed N] [--dealer 0..3] [--wall TILES]\n";
+    let seed = "  --seed N      the seed of the wall, 0 to 999999999 (default 1)\n";
+    let dealer = "  --dealer D    the dealer's seat: 0 is you, 1 to 3 are P1 to P3 (default 0)\n";
+    let wall = "  --wall TILES  the first tiles of the wall, ";
+    let notation = "in compact notation such as 123m456p11z\n";
+    assertEq (usageText "mahjong-sdl") (first ++ seed ++ dealer ++ wall ++ notation)
+  }
+}

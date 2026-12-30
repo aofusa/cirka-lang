@@ -1,0 +1,26 @@
+frame 1: did discard 4s
+frame 1: say You discard 4s.
+frame 25: ai P1
+frame 25: say P1 discards S.
+frame 49: ai P2
+frame 49: say P2 discards Wh.
+frame 73: ai P3
+frame 73: say P3 discards Gr.
+frame 74: did discard 1m
+frame 74: say You discard 1m.
+frame 98: ai P1
+frame 98: say P1 discards Wh.
+frame 122: ai P2
+frame 122: say P2 discards 9m.
+frame 146: ai P3
+frame 146: say P3 discards Wh.
+frame 147: did discard 7m
+frame 147: say You discard 7m.
+frame 171: ai P1
+frame 171: say P1 discards E.
+frame 195: ai P2
+frame 195: say P2 discards 6s.
+frame 195: over draw
+end: mode done, wall 0, kans 0, points 24000 24000 28000 24000, riichi 0 0 0 0, discards 3 3 3 2, melds 0, hash 1518458783
+result: draw, tenpai P2, delta -1000 -1000 +3000 -1000
+summary: frames 197, panel yes, buttons 0

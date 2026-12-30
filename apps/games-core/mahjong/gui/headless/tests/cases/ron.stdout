@@ -1,0 +1,9 @@
+frame 23: ai P1
+frame 23: say P1 discards 4m.
+frame 23: ask ron 4m from P1
+frame 24: refused Answer the ron offer first: ron or pass.
+frame 25: did ron
+frame 25: over win
+end: mode done, wall 69, kans 0, points 27000 23000 25000 25000, riichi 0 0 0 0, discards 0 1 0 0, melds 0, hash 1526929114
+result: ron by You from P1 on 4m, han 2, fu 30, yakuman 0, delta +2000 -2000 0 0
+summary: frames 30, panel yes, buttons 0

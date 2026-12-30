@@ -1,0 +1,13 @@
+# The long run (22-games-2d.md §8 item 5, §12.1.4): 909 times, an 11-frame cycle of return, 3
+# frames' wait, escape, 4 frames' wait. On seat 0's turn return discards the marked tile (the
+# drawn one) and escape does nothing; on an offer return presses the button in focus (Ron or Pon
+# or the first Chi) and escape passes; at the end of a hand return starts a new one (the seed +
+# 1). The waits swallow the keys that land in them, and the computer's wait is 24 frames, so the
+# 11-frame cycle shifts its phase against it (a 4-frame cycle never lands a key on an offer: every
+# offer was passed by escape and no call was made). Counted in the expected output: 14 offers
+# (lines `ask`), 10 called (3 pon, 7 chi, 0 ron, 0 kan by you) and 4 passed; 8 new hands; seat 0
+# holds up to 3 melds at once and 2 at the end. No ron or kan by you: none of the variants of the
+# cycle tried reached one. Many hands end, so the log, the rivers, the melds and the end panel are
+# all drawn.
+# 909 x 11 frames (1-9999), the close at 10000: 10001 frames.
+repeat 909 tap return; wait 3; tap escape; wait 4

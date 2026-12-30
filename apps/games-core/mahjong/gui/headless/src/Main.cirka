@@ -1,0 +1,170 @@
+module Main;
+
+-- The mahjong GUI on the headless backend (22-games-2d.md §12.1.4,
+-- FEAT-0344): the script on standard input (`Headless.Script`) plays one
+-- hand after another in a 480 x 270 window (the scale 1, the corner at (0,
+-- 0)), with the validation layer on, paced `PerFrame` by
+-- `Game.Run.runWith` (the state changes only at an input or at the end of
+-- a computer seat's wait). It prints a line for each note of a frame (a
+-- move of seat 0, a computer seat's move, a line of the core, an offer, a
+-- refusal, the end of a hand, a new hand), headed by the number of its
+-- frame (from 0), then the last state, the result of a finished hand and
+-- a summary (`Headless.Report`). With the argument `pixels`, it compares
+-- the GPU's pictures of small scenes with the CPU's reference instead
+-- (`Headless.Pixels`). With `reference PATH [OPTIONS]` it writes the CPU's
+-- reference picture of the start as a PNG, without the GPU
+-- (`Headless.Reference`). The environment variables CIRKA_GAME_FRAMES and
+-- CIRKA_GAME_PNG apply to the script's run as `Game.Run.withEnvironment`
+-- says (a bad CIRKA_GAME_FRAMES ends with exit code 2).
+import Game.Def as D;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Shaders as Shaders;
+import Gui as G;
+import Gui.Headless as H;
+import Headless.Pixels as Pixels;
+import Headless.Reference as Reference;
+import Headless.Report (endLines, summaryLine);
+import Headless.Script;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+import MahjongGui.Art (buttonPicture, framePicture, mahjongAtlas);
+import MahjongGui.Play (mahjong, noteLine);
+import MahjongGui.State;
+import Std.Env (args);
+import Std.IO (getLine);
+import Std.Process (exitWith);
+import Vulkan as Vk;
+
+-- What the rounds showed: the frames, the lines (the latest first), and
+-- whether the last frame showed the end panel and how many buttons.
+data Tally { MkTally Int (List String) Bool Int; }
+
+fn note(t : Tally, rd : R.Round State) -> Tally {
+  match rd {
+    R.MkRound _ Nothing => t;
+    R.MkRound _ (Just fr) => match t {
+      MkTally n ls _ _ => {
+        let lead = "frame " ++ showInt n ++ ": ";
+        let ns = stNotes (R.framedState fr);
+        let said = foldl (\acc, x => (lead ++ noteLine x) :: acc) ls ns;
+        let pics = map pictureOf (Sc.sceneDraws (R.framedScene fr));
+        let panel = foldl (\b, k => b || k == framePicture) False pics;
+        MkTally (n + 1) said panel (length (filter (\k => k == buttonPicture) pics))
+      };
+    };
+  }
+}
+
+fn pictureOf(d : Sc.Draw) -> Int {
+  match d {
+    Sc.MkDraw n _ _ _ _ _ => n;
+  }
+}
+
+-- The lines, the last state and the summary; the exit code.
+fn report(r : Result G.GuiError (State, Tally)) -> IO Int {
+  match r {
+    Err e => do {
+      putStrLn (R.errorText e);
+      pure 1
+    };
+    Ok (x, MkTally frames ls panel buttons) => do {
+      mapM_ putStrLn (reverse ls);
+      mapM_ putStrLn (endLines x);
+      putStrLn (summaryLine frames panel buttons);
+      pure 0
+    };
+  }
+}
+
+-- The state `x` with the live wall cut to its first `n` tiles (the setup
+-- line `live N`).
+fn trimmed(n : Int, x : State) -> State {
+  match x {
+    MkState s t m c rm r lg ra lst cs pp pr ptr ns => {
+      let cut = T.setLive t (Ti.takeN n (T.tLive t));
+      MkState s cut m c rm r lg ra lst cs pp pr ptr ns
+    };
+  }
+}
+
+-- The game of a setup: `MahjongGui.Play.mahjong`, whose first hand has the
+-- live wall of `live N` when the script set it (later hands are dealt
+-- whole).
+fn gameOf(su : Setup) -> D.Def State {
+  let d = mahjong (setupStart su);
+  let n = setupLive su;
+  if (n <= 0) {
+    d
+  } else {
+    D.game (D.defResolution d) (\s => trimmed n (D.defInit d s)) (D.defUpdate d) (D.defView d)
+  }
+}
+
+fn playScript(erased env : Cap Environment, sc : Script) -> IO Int do {
+  let b = H.backend (scriptCues sc) H.settings;
+  let wo = G.windowOptions "Mahjong" 480 270;
+  let o = Vk.options "mahjong-headless";
+  let su = R.setup b wo o Shaders.spriteVertex Shaders.spriteFragment;
+  e <- R.withEnvironment env su;
+  match e {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok su2 => opened su2 sc;
+  }
+}
+
+-- The script played in the window of the setup: the exit code.
+fn opened(su : R.Setup, sc : Script) -> IO Int {
+  let chosenSetup = scriptSetup sc;
+  let seed = startSeed (setupStart chosenSetup);
+  match mahjongAtlas {
+    Err m => do {
+      putStrLn m;
+      pure 1
+    };
+    Ok a => R.runWith su a (gameOf chosenSetup) seed (MkTally 0 Nil False 0) note >>= report;
+  }
+}
+
+-- The lines of standard input, in order.
+fn readLines(acc : List String) -> IO (List String) do {
+  line <- getLine;
+  match line {
+    Nothing => pure (reverse acc);
+    Just l => readLines (l :: acc);
+  }
+}
+
+fn scripted(erased env : Cap Environment) -> IO Int do {
+  ls <- readLines Nil;
+  match readScript ls {
+    Err m => do {
+      putStrLn m;
+      pure 2
+    };
+    Ok sc => playScript env sc;
+  }
+}
+
+fn chosen(erased env : Cap Environment, xs : List String) -> IO Int {
+  match xs {
+    Nil => scripted env;
+    x :: rest => if (x == "reference") {
+      Reference.reference rest
+    } else if (x == "pixels" && length rest == 0) {
+      Pixels.comparePixels
+    } else {
+      scripted env
+    };
+  }
+}
+
+fn main(env : Cap Environment) -> IO () do {
+  xs <- args;
+  code <- chosen env xs;
+  if (code == 0) { pure () } else { exitWith code }
+}

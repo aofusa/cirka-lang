@@ -81,8 +81,9 @@ const GUI_SHARD_COUNT: usize = 3;
 /// and its `gui/sdl` (U4c), the bullet-hell shooter's library, its
 /// `gui/headless` (FEAT-0342's U5b) and its `gui/sdl` (U5c), and the
 /// platformer's library, its `gui/headless` (FEAT-0343's U6b) and its
-/// `gui/sdl` (U6c), and the mahjong's library (FEAT-0344's U7a).
-const REQUIRED_GUI: [&str; 19] = [
+/// `gui/sdl` (U6c), and the mahjong's library (FEAT-0344's U7a), its
+/// `gui/headless` (U7c) and its `gui/sdl` (U7w).
+const REQUIRED_GUI: [&str; 21] = [
     "apps/games-core/solitaire/gui",
     "apps/games-core/solitaire/gui/headless",
     "apps/games-core/solitaire/gui/sdl",
@@ -102,6 +103,8 @@ const REQUIRED_GUI: [&str; 19] = [
     "apps/games-core/platformer/gui/headless",
     "apps/games-core/platformer/gui/sdl",
     "apps/games-core/mahjong/gui",
+    "apps/games-core/mahjong/gui/headless",
+    "apps/games-core/mahjong/gui/sdl",
 ];
 /// What `apps` must find: the calculator and the selfhost project.
 const REQUIRED_REST: [&str; 2] = ["apps/calc", "selfhost"];
@@ -2070,6 +2073,9 @@ fn apps_harness_units() {
         "apps/games-core/platformer/gui",
         "apps/games-core/platformer/gui/headless",
         "apps/games-core/platformer/gui/sdl",
+        "apps/games-core/mahjong/gui",
+        "apps/games-core/mahjong/gui/headless",
+        "apps/games-core/mahjong/gui/sdl",
     ] {
         assert!(is_game_gui(gui), "{gui}");
     }
@@ -2207,6 +2213,9 @@ fn apps_harness_units() {
         ("apps/games-core/platformer/gui", 3),
         ("apps/games-core/platformer/gui/headless", 3),
         ("apps/games-core/platformer/gui/sdl", 3),
+        ("apps/games-core/mahjong/gui", 2),
+        ("apps/games-core/mahjong/gui/headless", 2),
+        ("apps/games-core/mahjong/gui/sdl", 2),
     ] {
         let game = game_of(label).unwrap();
         assert_eq!(gui_shard_of(game), Some(shard), "{label}");

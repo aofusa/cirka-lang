@@ -1,0 +1,10 @@
+frame 23: ai P1
+frame 23: say P1 discards 4m.
+frame 23: ask ron 4m from P1
+frame 24: did pass
+frame 48: ai P2
+frame 48: say P2 discards E.
+frame 72: ai P3
+frame 72: say P3 discards 3m.
+end: mode mine, wall 66, kans 0, points 25000 25000 25000 25000, riichi 0 0 0 0, discards 0 1 1 1, melds 0, hash 3480422110
+summary: frames 74, panel no, buttons 1

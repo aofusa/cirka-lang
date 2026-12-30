@@ -1,0 +1,1090 @@
+frame 1: did discard 7m
+frame 1: say You discard 7m.
+frame 25: ai P1
+frame 25: say P1 discards E.
+frame 49: ai P2
+frame 49: say P2 discards E.
+frame 73: ai P3
+frame 73: say P3 discards W.
+frame 78: did discard 6p
+frame 78: say You discard 6p.
+frame 102: ai P1
+frame 102: say P1 discards N.
+frame 126: ai P2
+frame 126: say P2 discards 1m.
+frame 150: ai P3
+frame 150: say P3 discards 4m.
+frame 150: ask call 4m from P3: chi 2m, pass
+frame 155: did chi 2m
+frame 155: say You chi 2m 3m 4m from P3.
+frame 166: did discard S
+frame 166: say You discard S.
+frame 190: ai P1
+frame 190: say P1 discards Wh.
+frame 214: ai P2
+frame 214: say P2 discards W.
+frame 238: ai P3
+frame 238: say P3 discards 8s.
+frame 238: ask call 8s from P3: pon, pass
+frame 243: did pon
+frame 243: say You pon 8s from P3.
+frame 254: did discard 4s
+frame 254: say You discard 4s.
+frame 278: ai P1
+frame 278: say P1 discards Rd.
+frame 302: ai P2
+frame 302: say P2 discards 9m.
+frame 326: ai P3
+frame 326: say P3 discards 9m.
+frame 331: did discard 4s
+frame 331: say You discard 4s.
+frame 355: ai P1
+frame 355: say P1 discards N.
+frame 379: ai P2
+frame 379: say P2 discards 2s.
+frame 403: ai P3
+frame 403: say P3 discards 9p.
+frame 408: did discard 2p
+frame 408: say You discard 2p.
+frame 432: ai P1
+frame 432: say P1 discards 1m.
+frame 456: ai P2
+frame 456: say P2 discards 8m.
+frame 480: ai P3
+frame 480: say P3 discards Wh.
+frame 485: did discard 9s
+frame 485: say You discard 9s.
+frame 509: ai P1
+frame 509: say P1 discards 9m.
+frame 533: ai P2
+frame 533: say P2 discards 9m.
+frame 557: ai P3
+frame 557: say P3 discards 3m.
+frame 562: did discard 9p
+frame 562: say You discard 9p.
+frame 586: ai P1
+frame 586: say P1 discards 1p.
+frame 610: ai P2
+frame 610: say P2 discards 3m.
+frame 634: ai P3
+frame 634: say P3 discards 4m.
+frame 639: did discard W
+frame 639: say You discard W.
+frame 663: ai P1
+frame 663: say P1 discards 9s.
+frame 687: ai P2
+frame 687: say P2 discards S.
+frame 711: ai P3
+frame 711: say P3 discards Wh.
+frame 716: did discard 6p
+frame 716: say You discard 6p.
+frame 740: ai P1
+frame 740: say P1 discards 8p.
+frame 764: ai P2
+frame 764: say P2 discards 6m.
+frame 788: ai P3
+frame 788: say P3 discards Wh.
+frame 793: did discard 5m
+frame 793: say You discard 5m.
+frame 817: ai P1
+frame 817: say P1 discards 8m.
+frame 841: ai P2
+frame 841: say P2 discards 1s.
+frame 865: ai P3
+frame 865: say P3 discards 4p.
+frame 865: ask call 4p from P3: pon, pass
+frame 870: did pon
+frame 870: say You pon 4p from P3.
+frame 881: did discard 2s
+frame 881: say You discard 2s.
+frame 905: ai P1
+frame 905: say P1 discards W.
+frame 929: ai P2
+frame 929: say P2 discards Gr.
+frame 953: ai P3
+frame 953: say P3 discards 3p.
+frame 958: did discard Gr
+frame 958: say You discard Gr.
+frame 982: ai P1
+frame 982: say P1 discards 8m.
+frame 1006: ai P2
+frame 1006: say P2 discards 1s.
+frame 1030: ai P3
+frame 1030: say P3 discards E.
+frame 1035: did discard 5s
+frame 1035: say You discard 5s.
+frame 1059: ai P1
+frame 1059: say P1 discards 2p.
+frame 1083: ai P2
+frame 1083: say P2 discards 2m.
+frame 1107: ai P3
+frame 1107: say P3 discards 8p.
+frame 1112: did discard Gr
+frame 1112: say You discard Gr.
+frame 1136: ai P1
+frame 1136: say P1 discards 2p.
+frame 1160: ai P2
+frame 1160: say P2 discards 4m.
+frame 1184: ai P3
+frame 1184: say P3 discards 5m.
+frame 1189: did discard S
+frame 1189: say You discard S.
+frame 1213: ai P1
+frame 1213: say P1 discards 9s.
+frame 1237: ai P2
+frame 1237: say P2 discards 9p.
+frame 1261: ai P3
+frame 1261: say P3 discards 1p.
+frame 1266: did discard 9s
+frame 1266: say You discard 9s.
+frame 1290: ai P1
+frame 1290: say P1 discards 2p.
+frame 1314: ai P2
+frame 1314: say P2 discards 8p.
+frame 1338: ai P3
+frame 1338: say P3 discards 1s.
+frame 1343: did discard 2m
+frame 1343: say You discard 2m.
+frame 1367: ai P1
+frame 1367: say P1 discards 1m.
+frame 1391: ai P2
+frame 1391: say P2 discards 3m.
+frame 1415: ai P3
+frame 1415: say P3 discards Rd.
+frame 1420: did discard 6m
+frame 1420: say You discard 6m.
+frame 1420: over draw
+frame 1431: did new hand, seed 2
+frame 1442: did discard 1p
+frame 1442: say You discard 1p.
+frame 1466: ai P1
+frame 1466: say P1 discards S.
+frame 1490: ai P2
+frame 1490: say P2 discards S.
+frame 1514: ai P3
+frame 1514: say P3 discards S.
+frame 1519: did discard 6m
+frame 1519: say You discard 6m.
+frame 1543: ai P1
+frame 1543: say P1 discards W.
+frame 1567: ai P2
+frame 1567: say P2 discards N.
+frame 1591: ai P3
+frame 1591: say P3 discards E.
+frame 1596: did discard 8p
+frame 1596: say You discard 8p.
+frame 1620: ai P1
+frame 1620: say P1 discards Wh.
+frame 1644: ai P2
+frame 1644: say P2 discards E.
+frame 1668: ai P3
+frame 1668: say P3 discards Gr.
+frame 1673: did discard 7p
+frame 1673: say You discard 7p.
+frame 1697: ai P1
+frame 1697: say P1 discards Gr.
+frame 1721: ai P2
+frame 1721: say P2 discards Wh.
+frame 1745: ai P3
+frame 1745: say P3 discards Rd.
+frame 1750: did discard 7m
+frame 1750: say You discard 7m.
+frame 1774: ai P1
+frame 1774: say P1 discards Rd.
+frame 1798: ai P2
+frame 1798: say P2 discards 1p.
+frame 1798: ask call 1p from P2: pon, pass
+frame 1799: did pass
+frame 1823: ai P3
+frame 1823: say P3 discards 1m.
+frame 1827: did discard 2p
+frame 1827: say You discard 2p.
+frame 1851: ai P1
+frame 1851: say P1 discards 9m.
+frame 1875: ai P2
+frame 1875: say P2 discards 1s.
+frame 1899: ai P3
+frame 1899: say P3 discards 9m.
+frame 1904: did discard 3p
+frame 1904: say You discard 3p.
+frame 1928: ai P1
+frame 1928: say P1 discards 9s.
+frame 1952: ai P2
+frame 1952: say P2 discards Wh.
+frame 1976: ai P3
+frame 1976: say P3 discards 9s.
+frame 1976: ask call 9s from P3: chi 7s, pass
+frame 1981: did chi 7s
+frame 1981: say You chi 7s 8s 9s from P3.
+frame 1992: did discard Gr
+frame 1992: say You discard Gr.
+frame 2016: ai P1
+frame 2016: say P1 discards 2m.
+frame 2040: ai P2
+frame 2040: say P2 discards 9p.
+frame 2064: ai P3
+frame 2064: say P3 discards 9p.
+frame 2069: did discard 4m
+frame 2069: say You discard 4m.
+frame 2093: ai P1
+frame 2093: say P1 discards 8s.
+frame 2117: ai P2
+frame 2117: say P2 discards 5m.
+frame 2141: ai P3
+frame 2141: say P3 discards 8m.
+frame 2146: did discard 7m
+frame 2146: say You discard 7m.
+frame 2170: ai P1
+frame 2170: say P1 discards 2p.
+frame 2194: ai P2
+frame 2194: say P2 discards 8m.
+frame 2218: ai P3
+frame 2218: say P3 declares riichi.
+frame 2218: say P3 discards 2p.
+frame 2223: did discard 9p
+frame 2223: say You discard 9p.
+frame 2247: ai P1
+frame 2247: say P1 discards 6m.
+frame 2271: ai P2
+frame 2271: say P2 discards 2m.
+frame 2295: ai P3
+frame 2295: say P3 discards 1s.
+frame 2300: did discard 3p
+frame 2300: say You discard 3p.
+frame 2324: ai P1
+frame 2324: say P1 discards 4p.
+frame 2324: ask call 4p from P1: pon, pass
+frame 2327: did pass
+frame 2351: ai P2
+frame 2351: say P2 discards E.
+frame 2375: ai P3
+frame 2375: say P3 discards W.
+frame 2377: did discard 2p
+frame 2377: say You discard 2p.
+frame 2401: ai P1
+frame 2401: say P1 discards 2m.
+frame 2425: ai P2
+frame 2425: say P2 discards 4m.
+frame 2449: ai P3
+frame 2449: say P3 discards 5m.
+frame 2454: did discard Rd
+frame 2454: say You discard Rd.
+frame 2478: ai P1
+frame 2478: say P1 declares riichi.
+frame 2478: say P1 discards 3s.
+frame 2502: ai P2
+frame 2502: say P2 discards Wh.
+frame 2526: ai P3
+frame 2526: say P3 discards N.
+frame 2531: did discard 6s
+frame 2531: say You discard 6s.
+frame 2555: ai P1
+frame 2555: say P1 discards 9m.
+frame 2579: ai P2
+frame 2579: say P2 discards Gr.
+frame 2603: ai P3
+frame 2603: say P3 discards 8m.
+frame 2608: did discard Rd
+frame 2608: say You discard Rd.
+frame 2632: ai P1
+frame 2632: say P1 discards E.
+frame 2656: ai P2
+frame 2656: say P2 discards 9m.
+frame 2680: ai P3
+frame 2680: say P3 discards 3p.
+frame 2685: did discard 9s
+frame 2685: say You discard 9s.
+frame 2709: ai P1
+frame 2709: say P1 discards 2m.
+frame 2733: ai P2
+frame 2733: say P2 declares riichi.
+frame 2733: say P2 discards 4s.
+frame 2757: ai P3
+frame 2757: say P3 discards 2s.
+frame 2762: did discard 6p
+frame 2762: say You discard 6p.
+frame 2762: over win
+frame 2773: did new hand, seed 3
+frame 2784: did discard Rd
+frame 2784: say You discard Rd.
+frame 2808: ai P1
+frame 2808: say P1 discards E.
+frame 2832: ai P2
+frame 2832: say P2 discards S.
+frame 2856: ai P3
+frame 2856: say P3 discards N.
+frame 2861: did discard W
+frame 2861: say You discard W.
+frame 2885: ai P1
+frame 2885: say P1 discards Gr.
+frame 2885: ask call Gr from P1: pon, pass
+frame 2888: did pass
+frame 2912: ai P2
+frame 2912: say P2 discards N.
+frame 2936: ai P3
+frame 2936: say P3 discards Rd.
+frame 2938: did discard 5p
+frame 2938: say You discard 5p.
+frame 2962: ai P1
+frame 2962: say P1 discards 1p.
+frame 2986: ai P2
+frame 2986: say P2 discards E.
+frame 3010: ai P3
+frame 3010: say P3 discards 1m.
+frame 3015: did discard 2s
+frame 3015: say You discard 2s.
+frame 3039: ai P1
+frame 3039: say P1 discards 1s.
+frame 3063: ai P2
+frame 3063: say P2 discards Wh.
+frame 3087: ai P3
+frame 3087: say P3 discards 9m.
+frame 3092: did discard W
+frame 3092: say You discard W.
+frame 3116: ai P1
+frame 3116: say P1 discards 9s.
+frame 3140: ai P2
+frame 3140: say P2 discards 9p.
+frame 3164: ai P3
+frame 3164: say P3 discards 9m.
+frame 3169: did discard 4m
+frame 3169: say You discard 4m.
+frame 3193: ai P1
+frame 3193: say P1 discards 9p.
+frame 3217: ai P2
+frame 3217: say P2 discards 1s.
+frame 3241: ai P3
+frame 3241: say P3 discards 9p.
+frame 3246: did discard S
+frame 3246: say You discard S.
+frame 3270: ai P1
+frame 3270: say P1 discards 9s.
+frame 3294: ai P2
+frame 3294: say P2 discards 3m.
+frame 3318: ai P3
+frame 3318: say P3 discards 8m.
+frame 3323: did discard 2s
+frame 3323: say You discard 2s.
+frame 3347: ai P1
+frame 3347: say P1 discards 2m.
+frame 3371: ai P2
+frame 3371: say P2 discards 7m.
+frame 3395: ai P3
+frame 3395: say P3 discards 8s.
+frame 3400: did discard 1m
+frame 3400: say You discard 1m.
+frame 3424: ai P1
+frame 3424: say P1 discards S.
+frame 3448: ai P2
+frame 3448: say P2 discards 6m.
+frame 3472: ai P3
+frame 3472: say P3 discards 3m.
+frame 3477: did discard 1p
+frame 3477: say You discard 1p.
+frame 3501: ai P1
+frame 3501: say P1 discards 1m.
+frame 3525: ai P2
+frame 3525: say P2 discards 9s.
+frame 3549: ai P3
+frame 3549: say P3 declares riichi.
+frame 3549: say P3 discards 6m.
+frame 3554: did discard 8m
+frame 3554: say You discard 8m.
+frame 3578: ai P1
+frame 3578: say P1 discards 5p.
+frame 3602: ai P2
+frame 3602: say P2 discards 9m.
+frame 3626: ai P3
+frame 3626: say P3 discards 2m.
+frame 3631: did discard E
+frame 3631: say You discard E.
+frame 3655: ai P1
+frame 3655: say P1 declares riichi.
+frame 3655: say P1 discards 4s.
+frame 3679: ai P2
+frame 3679: say P2 discards 1m.
+frame 3703: ai P3
+frame 3703: say P3 discards Rd.
+frame 3708: did discard 1p
+frame 3708: say You discard 1p.
+frame 3732: ai P1
+frame 3732: say P1 discards E.
+frame 3756: ai P2
+frame 3756: say P2 declares riichi.
+frame 3756: say P2 discards 8s.
+frame 3780: ai P3
+frame 3780: say P3 discards Gr.
+frame 3780: ask call Gr from P3: pon, pass
+frame 3785: did pon
+frame 3785: say You pon Gr from P3.
+frame 3796: did discard Rd
+frame 3796: say You discard Rd.
+frame 3820: ai P1
+frame 3820: say P1 discards Wh.
+frame 3844: ai P2
+frame 3844: say P2 discards Wh.
+frame 3868: ai P3
+frame 3868: say P3 discards 9m.
+frame 3873: did discard 2p
+frame 3873: say You discard 2p.
+frame 3897: ai P1
+frame 3897: say P1 discards 7p.
+frame 3921: ai P2
+frame 3921: say P2 discards 3m.
+frame 3945: ai P3
+frame 3945: say P3 discards 5s.
+frame 3950: did discard Wh
+frame 3950: say You discard Wh.
+frame 3974: ai P1
+frame 3974: say P1 discards 2p.
+frame 3998: ai P2
+frame 3998: say P2 discards 7s.
+frame 4022: ai P3
+frame 4022: say P3 discards 3p.
+frame 4022: over win
+frame 4027: did new hand, seed 4
+frame 4038: did discard Rd
+frame 4038: say You discard Rd.
+frame 4062: ai P1
+frame 4062: say P1 discards Gr.
+frame 4086: ai P2
+frame 4086: say P2 discards E.
+frame 4110: ai P3
+frame 4110: say P3 discards N.
+frame 4115: did discard 3s
+frame 4115: say You discard 3s.
+frame 4139: ai P1
+frame 4139: say P1 discards 1p.
+frame 4163: ai P2
+frame 4163: say P2 discards S.
+frame 4187: ai P3
+frame 4187: say P3 discards Wh.
+frame 4192: did discard 6p
+frame 4192: say You discard 6p.
+frame 4216: ai P1
+frame 4216: say P1 discards 1s.
+frame 4240: ai P2
+frame 4240: say P2 discards E.
+frame 4264: ai P3
+frame 4264: say P3 discards 9m.
+frame 4269: did discard 5s
+frame 4269: say You discard 5s.
+frame 4293: ai P1
+frame 4293: say P1 discards 9s.
+frame 4317: ai P2
+frame 4317: say P2 discards W.
+frame 4341: ai P3
+frame 4341: say P3 discards Rd.
+frame 4346: did discard 2s
+frame 4346: say You discard 2s.
+frame 4370: ai P1
+frame 4370: say P1 discards W.
+frame 4394: ai P2
+frame 4394: say P2 discards Wh.
+frame 4418: ai P3
+frame 4418: say P3 discards E.
+frame 4423: did discard 2m
+frame 4423: say You discard 2m.
+frame 4447: ai P1
+frame 4447: say P1 discards 8p.
+frame 4471: ai P2
+frame 4471: say P2 discards E.
+frame 4495: ai P3
+frame 4495: say P3 discards 1s.
+frame 4500: did discard 2p
+frame 4500: say You discard 2p.
+frame 4524: ai P1
+frame 4524: say P1 discards 4m.
+frame 4548: ai P2
+frame 4548: say P2 discards 1p.
+frame 4572: ai P3
+frame 4572: say P3 discards 2m.
+frame 4577: did discard 5p
+frame 4577: say You discard 5p.
+frame 4601: ai P1
+frame 4601: say P1 discards 2m.
+frame 4625: ai P2
+frame 4625: say P2 discards 1s.
+frame 4649: ai P3
+frame 4649: say P3 discards 9p.
+frame 4649: ask call 9p from P3: chi 7p, pass
+frame 4654: did chi 7p
+frame 4654: say You chi 7p 8p 9p from P3.
+frame 4665: did discard N
+frame 4665: say You discard N.
+frame 4689: ai P1
+frame 4689: say P1 discards 7m.
+frame 4713: ai P2
+frame 4713: say P2 discards Gr.
+frame 4737: ai P3
+frame 4737: say P3 discards 1m.
+frame 4742: did discard 8m
+frame 4742: say You discard 8m.
+frame 4766: ai P1
+frame 4766: say P1 discards 3p.
+frame 4790: ai P2
+frame 4790: say P2 discards 9s.
+frame 4814: ai P3
+frame 4814: say P3 discards Gr.
+frame 4819: did discard 2p
+frame 4819: say You discard 2p.
+frame 4843: ai P1
+frame 4843: say P1 discards 8s.
+frame 4867: ai P2
+frame 4867: say P2 discards 9s.
+frame 4891: ai P3
+frame 4891: say P3 discards Rd.
+frame 4896: did discard 8p
+frame 4896: say You discard 8p.
+frame 4920: ai P1
+frame 4920: say P1 discards Gr.
+frame 4944: ai P2
+frame 4944: say P2 discards 2m.
+frame 4968: ai P3
+frame 4968: say P3 discards 8p.
+frame 4973: did discard 7s
+frame 4973: say You discard 7s.
+frame 4997: ai P1
+frame 4997: say P1 discards 2s.
+frame 5021: ai P2
+frame 5021: say P2 discards 1p.
+frame 5045: ai P3
+frame 5045: say P3 discards 2p.
+frame 5050: did discard Wh
+frame 5050: say You discard Wh.
+frame 5074: ai P1
+frame 5074: say P1 discards 7m.
+frame 5098: ai P2
+frame 5098: say P2 discards N.
+frame 5122: ai P3
+frame 5122: say P3 discards W.
+frame 5127: did discard Wh
+frame 5127: say You discard Wh.
+frame 5151: ai P1
+frame 5151: say P1 discards 5m.
+frame 5175: ai P2
+frame 5175: say P2 discards 9m.
+frame 5199: ai P3
+frame 5199: say P3 discards 1p.
+frame 5204: did discard 5p
+frame 5204: say You discard 5p.
+frame 5228: ai P1
+frame 5228: say P1 discards W.
+frame 5252: ai P2
+frame 5252: say P2 discards 3p.
+frame 5276: ai P3
+frame 5276: say P3 discards 2s.
+frame 5276: ask call 2s from P3: chi 1s, chi 2s, pass
+frame 5281: did chi 1s
+frame 5281: say You chi 1s 2s 3s from P3.
+frame 5292: did discard 9s
+frame 5292: say You discard 9s.
+frame 5316: ai P1
+frame 5316: say P1 discards 3p.
+frame 5340: ai P2
+frame 5340: say P2 discards 8m.
+frame 5364: ai P3
+frame 5364: say P3 discards 2s.
+frame 5369: did discard 7s
+frame 5369: say You discard 7s.
+frame 5393: ai P1
+frame 5393: say P1 discards 5m.
+frame 5417: ai P2
+frame 5417: say P2 discards 9m.
+frame 5441: ai P3
+frame 5441: say P3 discards S.
+frame 5441: over draw
+frame 5446: did new hand, seed 5
+frame 5457: did discard 1m
+frame 5457: say You discard 1m.
+frame 5481: ai P1
+frame 5481: say P1 discards Wh.
+frame 5481: ask call Wh from P1: pon, pass
+frame 5484: did pass
+frame 5508: ai P2
+frame 5508: say P2 discards E.
+frame 5532: ai P3
+frame 5532: say P3 discards 1m.
+frame 5534: did discard 5p
+frame 5534: say You discard 5p.
+frame 5558: ai P1
+frame 5558: say P1 discards N.
+frame 5582: ai P2
+frame 5582: say P2 discards E.
+frame 5606: ai P3
+frame 5606: say P3 discards 9m.
+frame 5611: did discard 5p
+frame 5611: say You discard 5p.
+frame 5635: ai P1
+frame 5635: say P1 discards N.
+frame 5659: ai P2
+frame 5659: say P2 discards E.
+frame 5683: ai P3
+frame 5683: say P3 discards S.
+frame 5688: did discard W
+frame 5688: say You discard W.
+frame 5712: ai P1
+frame 5712: say P1 discards Gr.
+frame 5736: ai P2
+frame 5736: say P2 discards S.
+frame 5760: ai P3
+frame 5760: say P3 discards 1s.
+frame 5765: did discard 4p
+frame 5765: say You discard 4p.
+frame 5789: ai P1
+frame 5789: say P1 discards 9p.
+frame 5813: ai P2
+frame 5813: say P2 discards Gr.
+frame 5837: ai P3
+frame 5837: say P3 discards 2m.
+frame 5842: did discard Rd
+frame 5842: say You discard Rd.
+frame 5866: ai P1
+frame 5866: say P1 discards 1p.
+frame 5890: ai P2
+frame 5890: say P2 discards Gr.
+frame 5914: ai P3
+frame 5914: say P3 discards S.
+frame 5919: did discard 9s
+frame 5919: say You discard 9s.
+frame 5943: ai P1
+frame 5943: say P1 discards 1s.
+frame 5967: ai P2
+frame 5967: say P2 discards 9m.
+frame 5991: ai P3
+frame 5991: say P3 discards 1m.
+frame 5996: did discard 6m
+frame 5996: say You discard 6m.
+frame 6020: ai P1
+frame 6020: say P1 discards 4m.
+frame 6044: ai P2
+frame 6044: say P2 discards 9p.
+frame 6068: ai P3
+frame 6068: say P3 discards 2m.
+frame 6073: did discard 7m
+frame 6073: say You discard 7m.
+frame 6097: ai P1
+frame 6097: say P1 discards 4m.
+frame 6121: ai P2
+frame 6121: say P2 discards N.
+frame 6145: ai P3
+frame 6145: say P3 discards 9m.
+frame 6150: did discard 5m
+frame 6150: say You discard 5m.
+frame 6174: ai P1
+frame 6174: say P1 discards 7m.
+frame 6198: ai P2
+frame 6198: say P2 discards 1p.
+frame 6222: ai P3
+frame 6222: say P3 discards 8m.
+frame 6227: did discard 3s
+frame 6227: say You discard 3s.
+frame 6251: ai P1
+frame 6251: say P1 discards 1s.
+frame 6275: ai P2
+frame 6275: say P2 discards 9s.
+frame 6299: ai P3
+frame 6299: say P3 discards S.
+frame 6304: did discard 2m
+frame 6304: say You discard 2m.
+frame 6328: ai P1
+frame 6328: say P1 discards 9p.
+frame 6352: ai P2
+frame 6352: say P2 discards 2m.
+frame 6376: ai P3
+frame 6376: say P3 discards 2p.
+frame 6376: ask call 2p from P3: chi 1p, chi 2p, pass
+frame 6381: did chi 1p
+frame 6381: say You chi 1p 2p 3p from P3.
+frame 6392: did discard Wh
+frame 6392: say You discard Wh.
+frame 6416: ai P1
+frame 6416: say P1 discards E.
+frame 6440: ai P2
+frame 6440: say P2 discards Gr.
+frame 6464: ai P3
+frame 6464: say P3 discards 2p.
+frame 6469: did discard W
+frame 6469: say You discard W.
+frame 6493: ai P1
+frame 6493: say P1 declares riichi.
+frame 6493: say P1 discards 2s.
+frame 6517: ai P2
+frame 6517: say P2 discards N.
+frame 6541: ai P3
+frame 6541: say P3 discards 9m.
+frame 6546: did discard 9p
+frame 6546: say You discard 9p.
+frame 6570: ai P1
+frame 6570: say P1 discards 9s.
+frame 6594: ai P2
+frame 6594: say P2 discards 8p.
+frame 6618: ai P3
+frame 6618: say P3 discards 2s.
+frame 6623: did discard W
+frame 6623: say You discard W.
+frame 6647: ai P1
+frame 6647: say P1 discards 5p.
+frame 6671: ai P2
+frame 6671: say P2 discards 2s.
+frame 6695: ai P3
+frame 6695: say P3 discards 8p.
+frame 6700: did discard 4m
+frame 6700: say You discard 4m.
+frame 6724: ai P1
+frame 6724: say P1 discards 7s.
+frame 6748: ai P2
+frame 6748: say P2 discards 6m.
+frame 6772: ai P3
+frame 6772: say P3 discards 2p.
+frame 6777: did discard 1s
+frame 6777: say You discard 1s.
+frame 6801: ai P1
+frame 6801: say P1 discards 5p.
+frame 6825: ai P2
+frame 6825: say P2 discards 5m.
+frame 6825: over draw
+frame 6832: did new hand, seed 6
+frame 6843: did discard 6s
+frame 6843: say You discard 6s.
+frame 6867: ai P1
+frame 6867: say P1 discards S.
+frame 6891: ai P2
+frame 6891: say P2 discards 9m.
+frame 6915: ai P3
+frame 6915: say P3 discards E.
+frame 6920: did discard Rd
+frame 6920: say You discard Rd.
+frame 6944: ai P1
+frame 6944: say P1 discards 1m.
+frame 6968: ai P2
+frame 6968: say P2 discards 2m.
+frame 6992: ai P3
+frame 6992: say P3 discards S.
+frame 6997: did discard 8p
+frame 6997: say You discard 8p.
+frame 7021: ai P1
+frame 7021: say P1 discards 9m.
+frame 7045: ai P2
+frame 7045: say P2 discards E.
+frame 7069: ai P3
+frame 7069: say P3 discards Gr.
+frame 7074: did discard Gr
+frame 7074: say You discard Gr.
+frame 7098: ai P1
+frame 7098: say P1 discards 9p.
+frame 7122: ai P2
+frame 7122: say P2 discards W.
+frame 7146: ai P3
+frame 7146: say P3 discards Rd.
+frame 7151: did discard 3m
+frame 7151: say You discard 3m.
+frame 7175: ai P1
+frame 7175: say P1 discards 9s.
+frame 7199: ai P2
+frame 7199: say P2 discards 8m.
+frame 7223: ai P3
+frame 7223: say P3 discards 9s.
+frame 7228: did discard N
+frame 7228: say You discard N.
+frame 7252: ai P1
+frame 7252: say P1 discards 2s.
+frame 7276: ai P2
+frame 7276: say P2 discards 8p.
+frame 7300: ai P3
+frame 7300: say P3 discards 2m.
+frame 7305: did discard 9m
+frame 7305: say You discard 9m.
+frame 7329: ai P1
+frame 7329: say P1 discards 9s.
+frame 7353: ai P2
+frame 7353: say P2 discards Wh.
+frame 7377: ai P3
+frame 7377: say P3 discards N.
+frame 7382: did discard Wh
+frame 7382: say You discard Wh.
+frame 7406: ai P1
+frame 7406: say P1 declares riichi.
+frame 7406: say P1 discards 6s.
+frame 7430: ai P2
+frame 7430: say P2 discards Wh.
+frame 7454: ai P3
+frame 7454: say P3 discards W.
+frame 7459: did discard 1m
+frame 7459: say You discard 1m.
+frame 7483: ai P1
+frame 7483: say P1 discards 1p.
+frame 7507: ai P2
+frame 7507: say P2 discards 1p.
+frame 7531: ai P3
+frame 7531: say P3 discards 1p.
+frame 7536: did discard Rd
+frame 7536: say You discard Rd.
+frame 7560: ai P1
+frame 7560: say P1 discards 9m.
+frame 7584: ai P2
+frame 7584: say P2 discards 9p.
+frame 7608: ai P3
+frame 7608: say P3 discards N.
+frame 7613: did discard 7p
+frame 7613: say You discard 7p.
+frame 7637: ai P1
+frame 7637: say P1 discards 6m.
+frame 7661: ai P2
+frame 7661: say P2 discards 4m.
+frame 7661: over win
+frame 7668: did new hand, seed 7
+frame 7679: did discard 9s
+frame 7679: say You discard 9s.
+frame 7703: ai P1
+frame 7703: say P1 discards E.
+frame 7727: ai P2
+frame 7727: say P2 discards Gr.
+frame 7751: ai P3
+frame 7751: say P3 discards W.
+frame 7756: did discard 3s
+frame 7756: say You discard 3s.
+frame 7780: ai P1
+frame 7780: say P1 discards W.
+frame 7804: ai P2
+frame 7804: say P2 discards 9m.
+frame 7828: ai P3
+frame 7828: say P3 discards Rd.
+frame 7833: did discard 6p
+frame 7833: say You discard 6p.
+frame 7857: ai P1
+frame 7857: say P1 discards Wh.
+frame 7881: ai P2
+frame 7881: say P2 discards S.
+frame 7905: ai P3
+frame 7905: say P3 discards 9p.
+frame 7910: did discard 3m
+frame 7910: say You discard 3m.
+frame 7934: ai P1
+frame 7934: say P1 discards 1s.
+frame 7958: ai P2
+frame 7958: say P2 discards 1m.
+frame 7982: ai P3
+frame 7982: say P3 discards 1m.
+frame 7987: did discard 8s
+frame 7987: say You discard 8s.
+frame 8011: ai P1
+frame 8011: say P1 discards 8m.
+frame 8035: ai P2
+frame 8035: say P2 discards 1p.
+frame 8059: ai P3
+frame 8059: say P3 discards 1m.
+frame 8064: did discard S
+frame 8064: say You discard S.
+frame 8088: ai P1
+frame 8088: say P1 discards 9p.
+frame 8112: ai P2
+frame 8112: say P2 declares riichi.
+frame 8112: say P2 discards 3m.
+frame 8136: ai P3
+frame 8136: say P3 discards 3m.
+frame 8141: did discard 6s
+frame 8141: say You discard 6s.
+frame 8165: ai P1
+frame 8165: say P1 discards 2p.
+frame 8189: ai P2
+frame 8189: say P2 discards 5m.
+frame 8213: ai P3
+frame 8213: say P3 discards 9s.
+frame 8218: did discard 7s
+frame 8218: say You discard 7s.
+frame 8242: ai P1
+frame 8242: say P1 declares riichi.
+frame 8242: say P1 discards 4m.
+frame 8242: over win
+frame 8251: did new hand, seed 8
+frame 8262: did discard 7p
+frame 8262: say You discard 7p.
+frame 8286: ai P1
+frame 8286: say P1 discards E.
+frame 8310: ai P2
+frame 8310: say P2 discards W.
+frame 8334: ai P3
+frame 8334: say P3 discards E.
+frame 8339: did discard 7p
+frame 8339: say You discard 7p.
+frame 8363: ai P1
+frame 8363: say P1 discards S.
+frame 8387: ai P2
+frame 8387: say P2 discards 9s.
+frame 8411: ai P3
+frame 8411: say P3 discards W.
+frame 8416: did discard 4p
+frame 8416: say You discard 4p.
+frame 8440: ai P1
+frame 8440: say P1 discards Wh.
+frame 8464: ai P2
+frame 8464: say P2 discards W.
+frame 8488: ai P3
+frame 8488: say P3 discards Wh.
+frame 8493: did discard 8m
+frame 8493: say You discard 8m.
+frame 8517: ai P1
+frame 8517: say P1 discards Rd.
+frame 8541: ai P2
+frame 8541: say P2 discards 2s.
+frame 8565: ai P3
+frame 8565: say P3 discards Gr.
+frame 8570: did discard 8p
+frame 8570: say You discard 8p.
+frame 8594: ai P1
+frame 8594: say P1 discards N.
+frame 8618: ai P2
+frame 8618: say P2 discards 1p.
+frame 8642: ai P3
+frame 8642: say P3 discards 9p.
+frame 8647: did discard 8s
+frame 8647: say You discard 8s.
+frame 8671: ai P1
+frame 8671: say P1 discards 1m.
+frame 8695: ai P2
+frame 8695: say P2 declares riichi.
+frame 8695: say P2 discards 7m.
+frame 8719: ai P3
+frame 8719: say P3 discards Gr.
+frame 8724: did discard 7m
+frame 8724: say You discard 7m.
+frame 8748: ai P1
+frame 8748: say P1 discards 9m.
+frame 8772: ai P2
+frame 8772: say P2 discards 1p.
+frame 8796: ai P3
+frame 8796: say P3 discards 1s.
+frame 8801: did discard Rd
+frame 8801: say You discard Rd.
+frame 8825: ai P1
+frame 8825: say P1 discards 9p.
+frame 8849: ai P2
+frame 8849: say P2 discards 6s.
+frame 8873: ai P3
+frame 8873: say P3 discards 9m.
+frame 8878: did discard 6m
+frame 8878: say You discard 6m.
+frame 8902: ai P1
+frame 8902: say P1 discards 9s.
+frame 8926: ai P2
+frame 8926: say P2 discards 8s.
+frame 8950: ai P3
+frame 8950: say P3 discards Rd.
+frame 8955: did discard 4s
+frame 8955: say You discard 4s.
+frame 8955: over win
+frame 8966: did new hand, seed 9
+frame 8977: did discard 8p
+frame 8977: say You discard 8p.
+frame 9001: ai P1
+frame 9001: say P1 discards E.
+frame 9025: ai P2
+frame 9025: say P2 discards Gr.
+frame 9049: ai P3
+frame 9049: say P3 discards E.
+frame 9054: did discard 6m
+frame 9054: say You discard 6m.
+frame 9078: ai P1
+frame 9078: say P1 discards W.
+frame 9102: ai P2
+frame 9102: say P2 discards S.
+frame 9126: ai P3
+frame 9126: say P3 discards Rd.
+frame 9131: did discard 9p
+frame 9131: say You discard 9p.
+frame 9155: ai P1
+frame 9155: say P1 discards Gr.
+frame 9179: ai P2
+frame 9179: say P2 discards 1m.
+frame 9203: ai P3
+frame 9203: say P3 discards 9m.
+frame 9208: did discard 2p
+frame 9208: say You discard 2p.
+frame 9232: ai P1
+frame 9232: say P1 discards 9m.
+frame 9256: ai P2
+frame 9256: say P2 discards 9m.
+frame 9280: ai P3
+frame 9280: say P3 discards 1s.
+frame 9285: did discard 8m
+frame 9285: say You discard 8m.
+frame 9309: ai P1
+frame 9309: say P1 discards 1p.
+frame 9333: ai P2
+frame 9333: say P2 discards S.
+frame 9357: ai P3
+frame 9357: say P3 discards 8m.
+frame 9362: did discard 6s
+frame 9362: say You discard 6s.
+frame 9386: ai P1
+frame 9386: say P1 discards 1s.
+frame 9410: ai P2
+frame 9410: say P2 discards 1p.
+frame 9434: ai P3
+frame 9434: say P3 discards Gr.
+frame 9439: did discard 4s
+frame 9439: say You discard 4s.
+frame 9463: ai P1
+frame 9463: say P1 discards 9p.
+frame 9487: ai P2
+frame 9487: say P2 discards 2s.
+frame 9511: ai P3
+frame 9511: say P3 discards 2s.
+frame 9511: ask call 2s from P3: chi 1s, pass
+frame 9516: did chi 1s
+frame 9516: say You chi 1s 2s 3s from P3.
+frame 9527: did discard S
+frame 9527: say You discard S.
+frame 9551: ai P1
+frame 9551: say P1 discards E.
+frame 9575: ai P2
+frame 9575: say P2 discards 3m.
+frame 9599: ai P3
+frame 9599: say P3 discards 2p.
+frame 9604: did discard Wh
+frame 9604: say You discard Wh.
+frame 9628: ai P1
+frame 9628: say P1 discards 1m.
+frame 9652: ai P2
+frame 9652: say P2 discards 3p.
+frame 9676: ai P3
+frame 9676: say P3 discards 2s.
+frame 9681: did discard Rd
+frame 9681: say You discard Rd.
+frame 9705: ai P1
+frame 9705: say P1 discards 2m.
+frame 9729: ai P2
+frame 9729: say P2 discards 4p.
+frame 9753: ai P3
+frame 9753: say P3 discards 3p.
+frame 9753: ask call 3p from P3: chi 3p, pass
+frame 9758: did chi 3p
+frame 9758: say You chi 3p 4p 5p from P3.
+frame 9769: did discard 7s
+frame 9769: say You discard 7s.
+frame 9793: ai P1
+frame 9793: say P1 discards 2s.
+frame 9817: ai P2
+frame 9817: say P2 declares riichi.
+frame 9817: say P2 discards 6p.
+frame 9841: ai P3
+frame 9841: say P3 discards 4m.
+frame 9846: did discard 8p
+frame 9846: say You discard 8p.
+frame 9870: ai P1
+frame 9870: say P1 discards 4m.
+frame 9894: ai P2
+frame 9894: say P2 discards 8s.
+frame 9918: ai P3
+frame 9918: say P3 discards 3m.
+frame 9923: did discard Rd
+frame 9923: say You discard Rd.
+frame 9947: ai P1
+frame 9947: say P1 discards 1m.
+frame 9971: ai P2
+frame 9971: say P2 discards 9s.
+frame 9995: ai P3
+frame 9995: say P3 discards 9m.
+end: mode mine, wall 19, kans 0, points 25000 25000 24000 25000, riichi 0 0 1 0, discards 13 13 13 11, melds 2, hash 298461081
+summary: frames 10001, panel no, buttons 0

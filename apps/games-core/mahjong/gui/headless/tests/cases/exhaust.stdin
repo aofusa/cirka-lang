@@ -1,0 +1,24 @@
+# An exhaustive draw (22-games-2d.md §12.1.4): the seed 45, the dealer seat 0, and `live 10`
+# leaves 10 tiles in the live wall after the dealer's first draw. Seat 0 discards its drawn tile
+# (return) until the wall runs out; P2 is tenpai then (with `live 6` and the seed 1 nobody is: the
+# Python model looked for the first seed of the shortest wall that has a tenpai seat).
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+seed 45
+live 10
+# frames 1-2: discard the drawn tile (@1 did discard 4s; @1 You discard 4s.)
+tap return
+# frames 3-73: the computer seats (@25 ai P1; @25 P1 discards S.; @49 ai P2; @49 P2 discards Wh.;
+# @73 ai P3; @73 P3 discards Gr.)
+wait 71
+# frames 74-75: discard the drawn tile (@74 did discard 1m; @74 You discard 1m.)
+tap return
+# frames 76-146: the computer seats (@98 ai P1; @98 P1 discards Wh.; @122 ai P2; @122 P2 discards
+# 9m.; @146 ai P3; @146 P3 discards Wh.)
+wait 71
+# frames 147-148: discard the drawn tile (@147 did discard 7m; @147 You discard 7m.)
+tap return
+# frames 149-195: the computer seats (@171 ai P1; @171 P1 discards E.; @195 ai P2; @195 P2
+# discards 6s.; @195 over draw)
+wait 47

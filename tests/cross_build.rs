@@ -3380,13 +3380,14 @@ fn write_gui_samples(tests: &Path) {
     let tone = pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]);
     std::fs::write(gui.join("gui_audio_tone.exe"), tone).unwrap();
     // The games' programs (FEAT-0338, FEAT-0339, FEAT-0340, FEAT-0341,
-    // FEAT-0342, FEAT-0343) import both, like the triangle.
+    // FEAT-0342, FEAT-0343, FEAT-0344) import both, like the triangle.
     std::fs::write(gui.join("solitaire_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("chess_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("shooter_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("dungeon_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("bullet_hell_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("platformer_sdl.exe"), exe.as_slice()).unwrap();
+    std::fs::write(gui.join("mahjong_sdl.exe"), exe.as_slice()).unwrap();
     std::fs::write(gui.join("SDL3.dll"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
     write_cui_exes(tests);
 }
@@ -3722,6 +3723,7 @@ fn the_checker_checks_the_windows_gui_samples() {
         "dungeon_sdl",
         "bullet_hell_sdl",
         "platformer_sdl",
+        "mahjong_sdl",
     ] {
         assert!(out.contains(&format!("{name}.exe")), "{name}: {out}");
     }
@@ -3960,6 +3962,28 @@ fn the_checker_checks_the_windows_gui_samples() {
         pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
     )
     .unwrap();
+    // And the mahjong's: the same three DLLs and the vulkan-1.dll rule
+    // (FEAT-0344).
+    std::fs::remove_file(gui.join("mahjong_sdl.exe")).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("mahjong_sdl.exe: missing"), "{out}");
+    std::fs::write(
+        gui.join("mahjong_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll"]),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("mahjong_sdl.exe") && out.contains("does not import vulkan-1.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        gui.join("mahjong_sdl.exe"),
+        pe(0x8664, 3, &["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]),
+    )
+    .unwrap();
     std::fs::remove_file(gui.join("SDL3.dll")).unwrap();
     let (code, out) = check("windows", &d, &["--tests"]);
     assert_eq!(code, 1, "{out}");
@@ -4158,14 +4182,15 @@ fn the_windows_test_script_links_the_sdl3_samples() {
     // The games' SDL3 programs (FEAT-0338 the solitaire, FEAT-0339 the
     // chess, FEAT-0340 the fixed-screen shooter, FEAT-0341 the roguelike,
     // FEAT-0342 the bullet-hell shooter, FEAT-0343 the side-scrolling
-    // platformer) are built from projects of apps/ the same way, and the
-    // checker requires them.
+    // platformer, FEAT-0344 the mahjong) are built from projects of apps/
+    // the same way, and the checker requires them.
     assert!(script.contains("solitaire_sdl:apps/games-core/solitaire/gui/sdl"));
     assert!(script.contains("chess_sdl:apps/games-core/chess/gui/sdl"));
     assert!(script.contains("shooter_sdl:apps/games-core/shooter/gui/sdl"));
     assert!(script.contains("dungeon_sdl:apps/games-core/dungeon/gui/sdl"));
     assert!(script.contains("bullet_hell_sdl:apps/games-core/bullet-hell/gui/sdl"));
     assert!(script.contains("platformer_sdl:apps/games-core/platformer/gui/sdl"));
+    assert!(script.contains("mahjong_sdl:apps/games-core/mahjong/gui/sdl"));
     assert!(script.contains("-o \"$gui/$game.exe\")"));
     for game in [
         "solitaire",
@@ -4174,6 +4199,7 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         "dungeon",
         "bullet-hell",
         "platformer",
+        "mahjong",
     ] {
         assert!(
             root()
@@ -4182,7 +4208,7 @@ fn the_windows_test_script_links_the_sdl3_samples() {
         );
     }
     assert!(checker.contains(
-        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\", \"platformer_sdl\")"
+        "GUI_GAMES = (\"solitaire_sdl\", \"chess_sdl\", \"shooter_sdl\", \"dungeon_sdl\", \"bullet_hell_sdl\", \"platformer_sdl\", \"mahjong_sdl\")"
     ));
     // The library's C file it compiles exists; the library links the names
     // the script gives a path to.
@@ -5420,6 +5446,12 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
             .any(|p| p.ends_with("platformer/gui/sdl/src/Main.cirka")),
         "the side-scrolling platformer's windowed app is among {mains:?}"
     );
+    assert!(
+        mains
+            .iter()
+            .any(|p| p.ends_with("mahjong/gui/sdl/src/Main.cirka")),
+        "the mahjong's windowed app is among {mains:?}"
+    );
     for m in &mains {
         let text = std::fs::read_to_string(m).unwrap();
         let code: String = text
@@ -5443,8 +5475,8 @@ fn the_windowed_game_apps_never_ask_for_the_validation_layer() {
 
 /// Rule 2 of §9.3 for every `gui/sdl` and `gui/headless` app under `apps/`
 /// (at least the solitaire's, the chess's, the shooter's, the roguelike's,
-/// the bullet-hell shooter's and the side-scrolling platformer's of each),
-/// and the checker itself on samples: a good `main`, one without
+/// the bullet-hell shooter's, the side-scrolling platformer's and the
+/// mahjong's of each), and the checker itself on samples: a good `main`, one without
 /// `withEnvironment`, one that only mentions it in a comment, and one that
 /// does not take the capability. A later game cannot forget the environment.
 #[test]
@@ -5474,6 +5506,7 @@ fn the_game_apps_run_through_the_environment() {
             "dungeon",
             "bullet-hell",
             "platformer",
+            "mahjong",
         ] {
             assert!(
                 mains
@@ -5491,8 +5524,8 @@ fn the_game_apps_run_through_the_environment() {
 
 /// Rule 3 of §9.3 for every `gui/headless` app under `apps/` (at least the
 /// solitaire's, the chess's, the shooter's, the roguelike's, the bullet-hell
-/// shooter's and the side-scrolling platformer's), and the checker on
-/// samples: a good pair, a `main` without the mode, a `main` that
+/// shooter's, the side-scrolling platformer's and the mahjong's), and the
+/// checker on samples: a good pair, a `main` without the mode, a `main` that
 /// only names it in a comment, a missing module, and a module that does not
 /// write a PNG.
 #[test]
@@ -5530,6 +5563,7 @@ fn the_headless_game_apps_have_the_reference_mode() {
         "dungeon",
         "bullet-hell",
         "platformer",
+        "mahjong",
     ] {
         assert!(
             mains
@@ -6149,9 +6183,10 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     // (FEAT-0341); the bullet-hell shooter has its window, its reference,
     // its replay app and its bench (FEAT-0342); the side-scrolling
     // platformer has its window, its reference and its replay app, and no
-    // bench (FEAT-0343).
+    // bench (FEAT-0343); the mahjong has its window and its reference
+    // (FEAT-0344).
     assert!(sh.contains(
-        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay\""
+        "games=\"solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay mahjong_sdl mahjong_reference\""
     ));
     assert!(sh.contains("game_dir=apps/games-core/solitaire/gui/sdl"));
     assert!(sh.contains("ref_dir=apps/games-core/solitaire/gui/headless"));
@@ -6160,7 +6195,7 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
     assert!(sh.contains("game_frames=180"));
     assert!(sh.contains("CIRKA_GAME_PNG=$rs_dir/$rs_name.png"));
     assert!(sh.contains(
-        "solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)"
+        "solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | \\\n                platformer_sdl | mahjong_sdl)"
     ));
     assert!(sh.contains("solitaire_sdl) run_sample solitaire_sdl 120 ;;"));
     assert!(sh.contains("solitaire_play) run_sample solitaire_play 300 ;;"));
@@ -6218,6 +6253,25 @@ fn the_macos_smoke_script_is_posix_sh_and_stays_in_its_directory() {
         sh.contains("platformer_replay) run_replay platformer_replay \"$platformer_cui_dir\" ;;")
     );
     assert!(!sh.contains("platformer_bench"));
+    // The mahjong's: the window and its reference the roguelike's way (no
+    // steps), and no replay app, bench or name to play (FEAT-0344).
+    assert!(sh.contains("mahjong_dir=apps/games-core/mahjong/gui/sdl"));
+    assert!(sh.contains("mahjong_ref_dir=apps/games-core/mahjong/gui/headless"));
+    assert!(sh.contains("mahjong_sdl) run_sample mahjong_sdl 120 ;;"));
+    assert!(
+        sh.contains("run_sample mahjong_reference 120 reference \"$work/runs/$name/$name.png\"\n")
+    );
+    assert!(!sh.contains("mahjong_replay"));
+    assert!(!sh.contains("mahjong_play"));
+    assert!(!sh.contains("mahjong_bench"));
+    for dir in ["gui/sdl", "gui/headless"] {
+        assert!(
+            root()
+                .join(format!("apps/games-core/mahjong/{dir}/cirka.toml"))
+                .is_file(),
+            "{dir}"
+        );
+    }
     for dir in ["gui/sdl", "gui/headless", "cui"] {
         assert!(
             root()
@@ -6279,7 +6333,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         gui_input_echo)
             echo 'echo "echo ran" >> "$TMPDIR/prog.log"'
             ;;
-        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)
+        solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl | mahjong_sdl)
             echo 'echo "sdl frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf gamepng > "$CIRKA_GAME_PNG" ;; esac'
             if [ "$name" = shooter_sdl ]; then
@@ -6309,7 +6363,7 @@ if [ "${FAKE_BREAK-}" = "$name" ]; then echo "error[E0001]: bad program" >&2; ex
         solitaire_play | chess_play)
             echo 'echo "play frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             ;;
-        solitaire_reference | chess_reference | shooter_reference | dungeon_reference | bullet_hell_reference | platformer_reference)
+        solitaire_reference | chess_reference | shooter_reference | dungeon_reference | bullet_hell_reference | platformer_reference | mahjong_reference)
             echo 'echo "reference frames=${CIRKA_GAME_FRAMES-unset} png=${CIRKA_GAME_PNG-unset} args=$*" >> "$TMPDIR/game.log"'
             echo 'case ${FAKE_NO_GAME_PNG-} in "") printf refpng > "$2" ;; esac'
             ;;
@@ -7078,6 +7132,123 @@ fn the_macos_smoke_script_runs_the_roguelike_and_its_reference() {
 
     // No replay and no name to play.
     for name in ["dungeon_play", "dungeon_replay"] {
+        let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art", name]);
+        assert_eq!(code, 2, "{name}: {out}\n{err}");
+        assert!(err.contains(&format!("unknown sample {name}")), "{err}");
+    }
+}
+
+/// The mahjong's window (FEAT-0344, 22-games-2d.md §12.1.4): `mahjong_sdl`
+/// runs the windowed app with no arguments, unattended like the other games'
+/// windows (CIRKA_GAME_FRAMES=180 and its own CIRKA_GAME_PNG, whatever the
+/// caller has); naming it also runs `mahjong_reference` after it, the
+/// headless app's `reference PATH` with the same defaults and no variable.
+/// Named alone, the reference runs alone. There is no replay and no name for
+/// a person to play.
+#[test]
+fn the_macos_smoke_script_runs_the_mahjong_and_its_reference() {
+    let co = gui_smoke_checkout("mac-gui-smoke-mahjong");
+    let real = co.canonicalize().unwrap();
+    let r = real.display();
+    put(&co, "apps/games-core/mahjong/gui/sdl/cirka.toml", "x\n");
+    put(
+        &co,
+        "apps/games-core/mahjong/gui/headless/cirka.toml",
+        "x\n",
+    );
+    let callers = [
+        ("CIRKA_GAME_FRAMES", "5"),
+        ("CIRKA_GAME_PNG", "/nowhere/x.png"),
+    ];
+    let work = co.join("_remote/g");
+    let results = work.join("results");
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "mahjong_sdl"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    for want in [
+        "pass  mahjong_sdl (0)\npass  mahjong_reference (0)\n",
+        "mac-gui-smoke: built 3 of 3; 2 run: 2 passed, 0 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+    for other in [
+        "solitaire_",
+        "chess_",
+        "shooter_",
+        "dungeon_",
+        "bullet_hell_",
+        "platformer_",
+    ] {
+        assert!(!out.contains(other), "{other}: {out}");
+    }
+    let game_log = std::fs::read_to_string(work.join("tmp/game.log")).unwrap();
+    assert_eq!(
+        game_log,
+        format!(
+            "sdl frames=180 png={r}/_remote/g/runs/mahjong_sdl/mahjong_sdl.png args=\n\
+             reference frames=unset png=unset args=reference {r}/_remote/g/runs/mahjong_reference/mahjong_reference.png\n"
+        )
+    );
+    assert_eq!(
+        std::fs::read(results.join("mahjong_sdl.png")).unwrap(),
+        b"gamepng"
+    );
+    assert_eq!(
+        std::fs::read(results.join("mahjong_reference.png")).unwrap(),
+        b"refpng"
+    );
+    let build_log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    for want in [
+        format!("-o {r}/_remote/g/bin/mahjong_sdl {r}/apps/games-core/mahjong/gui/sdl"),
+        format!("-o {r}/_remote/g/bin/mahjong_reference {r}/apps/games-core/mahjong/gui/headless"),
+    ] {
+        assert!(build_log.contains(&want), "no {want:?} in\n{build_log}");
+    }
+    assert_eq!(build_log.lines().count(), 5, "{build_log}");
+
+    // Named alone, the reference runs alone, with no variable.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &callers,
+        &["_remote/g", "art", "mahjong_reference"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("pass  mahjong_reference (0)\n") && out.contains("1 run: 1 passed, 0 failed"),
+        "{out}"
+    );
+    assert!(!out.contains("mahjong_sdl ("), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("tmp/game.log")).unwrap(),
+        format!(
+            "reference frames=unset png=unset args=reference {r}/_remote/g/runs/mahjong_reference/mahjong_reference.png\n"
+        )
+    );
+    assert!(!results.join("mahjong_sdl.png").exists());
+
+    // No picture written: both runs fail, though their exit codes are 0.
+    let (code, out, err) = gui_smoke(
+        &co,
+        Some("vk"),
+        &[("FAKE_NO_GAME_PNG", "1")],
+        &["_remote/g", "art", "mahjong_sdl"],
+    );
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "fail  mahjong_sdl (0): no mahjong_sdl.png\n",
+        "fail  mahjong_reference (0): no mahjong_reference.png\n",
+        "2 run: 0 passed, 2 failed",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}");
+    }
+
+    // No replay and no name to play.
+    for name in ["mahjong_play", "mahjong_replay"] {
         let (code, out, err) = gui_smoke(&co, Some("vk"), &[], &["_remote/g", "art", name]);
         assert_eq!(code, 2, "{name}: {out}\n{err}");
         assert!(err.contains(&format!("unknown sample {name}")), "{err}");

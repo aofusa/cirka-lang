@@ -437,7 +437,7 @@ U1a の第 1 部で作った `Game.Scene`・`Game.Input`・`Game.Def`・`Game.Ru
        - `dungeon/starve` の `.opts` (`timeout: 120`) は、Linux の valgrind の余裕のための値。実測 (CI の全体の実行 52280359725 の apps のログの `[apps-time]` の行): `dungeon/starve` は debug の実行が 0.0 秒、valgrind の実行が 1.9 秒。CUI のどのケースも debug の実行は 0.0〜0.1 秒で、valgrind の実行で最も長いのは 4.4 秒。Windows の上限 60 秒に十分収まるので、ケースは残し、マニフェストの時間の列は足さない。
        - `check-cross-artifacts.py --tests` は `bin/<ゲーム>_cui.exe` と `bin/<ゲーム>_cui-debug.exe` (`CUI_GAMES` の各ゲーム) を必須にし、他の `bin/*.exe` と同じく、コンソールの PE で C ランタイムの DLL を取り込まないことを確かめる。
   2. GUI の実行ファイルが Windows 向けに作れ、取り込む DLL (`SDL3.dll`・`vulkan-1.dll`) と記号が想定どおりである。CI で PE の取り込みの表を静的に確かめる (実行はしない)。
-     - 一覧への足し方 (U1b): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` に、見本と同じ `SDL3.lib`・`vulkan.lib` でリンクする。`scripts/check-cross-artifacts.py --tests` は、この実行ファイルを必須にし (`GUI_GAMES`)、`SDL3.dll` と `vulkan-1.dll` を取り込むこと、C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がローダの輸出するものだけ (核の関数と `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個) であること、`SDL3.dll` が隣にあることを確かめる。チェスの `apps/games-core/chess/gui/sdl` も同じに `tests-win/gui/chess_sdl.exe` として作り、必須にする (U2b、FEAT-0339。`GUI_REQUIRED_DLLS` に同じ 2 つの DLL。スクリプトの一覧は `<名前>:<ディレクトリ>` の対の並びで、`tests/cross_build.rs` がすべての対を見る)。固定画面のシューティングの `apps/games-core/shooter/gui/sdl` も `tests-win/gui/shooter_sdl.exe` として同じに足した (U3c、FEAT-0340。`GUI_GAMES = ("solitaire_sdl", "chess_sdl", "shooter_sdl")`)。ローグライク (U4c、FEAT-0341) と弾幕の `apps/games-core/bullet-hell/gui/sdl` (`tests-win/gui/bullet_hell_sdl.exe`、U5c、FEAT-0342)、横スクロールのアクションの `apps/games-core/platformer/gui/sdl` (`tests-win/gui/platformer_sdl.exe`、U6c、FEAT-0343) も同じに足した。後の単位のゲームは、この一覧 (`GUI_GAMES`・`GUI_REQUIRED_DLLS` とスクリプトの対) に足す。
+     - 一覧への足し方 (U1b): `ci-cross: windows-tests` の `scripts/build-win-tests.sh` が、`apps/games-core/solitaire/gui/sdl` を `tests-win/gui/solitaire_sdl.exe` に、見本と同じ `SDL3.lib`・`vulkan.lib` でリンクする。`scripts/check-cross-artifacts.py --tests` は、この実行ファイルを必須にし (`GUI_GAMES`)、`SDL3.dll` と `vulkan-1.dll` を取り込むこと、C ランタイムの DLL を取り込まないこと、`vulkan-1.dll` から取り込む関数がローダの輸出するものだけ (核の関数と `VK_KHR_surface`・`VK_KHR_swapchain` の 10 個) であること、`SDL3.dll` が隣にあることを確かめる。チェスの `apps/games-core/chess/gui/sdl` も同じに `tests-win/gui/chess_sdl.exe` として作り、必須にする (U2b、FEAT-0339。`GUI_REQUIRED_DLLS` に同じ 2 つの DLL。スクリプトの一覧は `<名前>:<ディレクトリ>` の対の並びで、`tests/cross_build.rs` がすべての対を見る)。固定画面のシューティングの `apps/games-core/shooter/gui/sdl` も `tests-win/gui/shooter_sdl.exe` として同じに足した (U3c、FEAT-0340。`GUI_GAMES = ("solitaire_sdl", "chess_sdl", "shooter_sdl")`)。ローグライク (U4c、FEAT-0341) と弾幕の `apps/games-core/bullet-hell/gui/sdl` (`tests-win/gui/bullet_hell_sdl.exe`、U5c、FEAT-0342)、横スクロールのアクションの `apps/games-core/platformer/gui/sdl` (`tests-win/gui/platformer_sdl.exe`、U6c、FEAT-0343) と麻雀の `apps/games-core/mahjong/gui/sdl` (`tests-win/gui/mahjong_sdl.exe`、U7w、FEAT-0344) も同じに足した。後の単位のゲームは、この一覧 (`GUI_GAMES`・`GUI_REQUIRED_DLLS` とスクリプトの対) に足す。
      - macOS: CI のクロスのジョブは、プログラムをリンクしない (Mac で `cirka` がビルドする)。`scripts/mac-gui-smoke.sh` が `solitaire_sdl` と `chess_sdl` の名前で、同じ引数 (`-L` と rpath) で作り、名前を指したときだけ動かす。CI は動かさない。動かし方は下の「Mac の無人の確認」。
      - Windows の窓は確かめない (取り込みの表だけ)。
   3. 同じ GUI のコードが、Linux の画面なし (lavapipe) と Mac の実機 (MoltenVK) で動く。窓・入力・音の OS の差は SDL3 が吸収するが、Windows で同じように動くことの証明にはならない。
@@ -467,6 +467,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - **結果** (U5c、2026-12-29、FEAT-0342): a36 (実行 52473826951) の成果物で、08:58 UTC から `bullet_hell_sdl`・`bullet_hell_replay`・`bullet_hell_bench`・`bullet_hell_reference` が通った (4 つで 88 秒)。窓は 180 フレームで 14 刻み進み (`bullet-hell-sdl: wave 1, steps 14, score 0`)、窓の絵 (1024 × 1280) と参照 (256 × 320、`reference PATH 1 14`) は倍率 4 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。`bullet_hell_replay` は再生の 34 本がすべて期待の出力と同じで、arm64 で動かしたハッシュが x86-64 と同じことを示した。`bullet_hell_bench` は GPU の道 (MoltenVK) で終了コード 0、標準出力は `expect` と同じ。その後、同じ実行ファイルを `600` で 3 回・`3000` で 1 回・`600 cpu` で 1 回、順に直接動かし、どれも終了コード 0 で標準出力は `expect` と同じだった。時間は、GPU の道の 5 回のうち 4 回で目標を超えた (§12.2.2 の「Mac の値と目標」、BUG-0337)。確かめていないのは、窓が画面に見えたか・キーとパッドで遊べるか・音が聞こえるか。Windows で確かめたのは、実機での 303 件 (再生の 68 行を含む、a31 の成果物) と `bullet_hell_sdl.exe` の取り込みの表 (DLL は 3 つで C ランタイムなし、`vulkan-1.dll` の関数は 91) まで (窓・キー・パッド・音は未確認)。
 - 横スクロールのアクション (U6c、FEAT-0343): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT platformer_sdl` が、`platformer_sdl` (`apps/games-core/platformer/gui/sdl`、引数なし = 面 1) を同じ `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/platformer_sdl.png` で動かし (上限 120 秒、終了コード 0 と PNG で合格)、最後の行 `platformer-sdl: level N, steps K, score C` から刻みの数 `K` を読み、続けて `platformer_reference` (画面なしの app の `reference PATH 1 K`) を動かして CPU の参照の PNG を `results/` に写す (弾幕の `bullet_hell_sdl` と同じ形。何も押さなくても敵は歩き、自機に当たれば死んで面を始め直すが、乱数はないので、同じ刻みの数なら同じ状態になる)。行がなければ `platformer_reference` は動かさずに失敗にする。比較はここでもスクリプトではしない (窓の絵は的の画素の大きさ、参照は 320 × 240)。`platformer_replay` は再生の app (`apps/games-core/platformer/cui`) を Mac で作って `tests/cases/` の 38 ケースを比べる (`bullet_hell_replay` と同じ関数 `run_replay`、結果は `results/platformer_replay.tsv`)。どれも名指ししたときだけ動き、人が遊ぶ名前とベンチの名前は足していない (このゲームにベンチはない)。確かめること: 本物の Mac で作れ、窓を開き、180 フレームを描き、最後の絵が参照と同じ (回収した後で比べる)、再生のハッシュが arm64 でも x86-64 と同じ。確かめないことはシューティングと同じ (窓が画面に見えたか・キーとパッドで遊べるか・音が聞こえるか)。
 - **結果** (U6c、2026-12-29、FEAT-0343): a42 (実行 52521592183) の成果物で、13:58 UTC の最初の実行は `platformer_replay` だけが通った。`platformer_sdl` は最後のフレームを PNG に書くところで `stack overflow` (終了コード 2) で止まり、最後の行がないので `platformer_reference` は動かなかった。窓の絵が倍率 2.0 で 1920 × 1440 と大きく、PNG の書き出しがファイルのバイトごとに再帰するためで (BUG-0338)、PNG を書かなければ既定のスタックで通る。14:08 UTC に、サンプルに `CIRKA_STACK_SIZE=2G` を付けて動かし直し (BUG-0338 が直るまでの回避策)、3 つが通った (3 つで 108 秒)。窓は 180 フレームで 189 刻み進み (`platformer-sdl: level 1, steps 189, score 0`)、窓の絵 (1920 × 1440) と参照 (320 × 240、`reference PATH 1 189`) は倍率 6 で画素まで同じだった (余白は 0 なので、余白が黒いことは確かめていない)。レビューが別に書いたモデルで面 1 を 189 刻み動かした絵とも、違う画素は 0 だった。`platformer_replay` は再生の 38 本がすべて期待の出力と同じで、arm64 で動かしたハッシュが x86-64 と同じことを示した。既定のスタックでの確認は、BUG-0338 を直した後にやり直す。確かめていないのは、窓が画面に見えたか・キーとパッドで遊べるか・音が聞こえるか。Windows で確かめたのは、実機での 379 件 (このゲームの再生の 76 行を含む、a42 の成果物) と `platformer_sdl.exe` の取り込みの表 (DLL は 3 つで C ランタイムなし、`vulkan-1.dll` の関数は 91) まで (窓・キー・パッド・音は未確認)。
+- 麻雀 (U7w、FEAT-0344): `sh scripts/mac-gui-smoke.sh WORK ARTIFACT mahjong_sdl` が、`mahjong_sdl` (`apps/games-core/mahjong/gui/sdl`、引数なし = シード 1・親は席 0) を同じ `CIRKA_GAME_FRAMES=180` と `CIRKA_GAME_PNG=<実行のディレクトリ>/mahjong_sdl.png` で動かし (上限 120 秒、終了コード 0 と PNG で合格。窓は終わりに何も出さない)、続けて `mahjong_reference` (画面なしの app の `reference PATH`、引数なし = 同じ既定) を動かして CPU の参照の PNG を `results/` に写す。比較はここでもスクリプトではしない。親が席 0 で押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (窓の絵は的の画素の大きさで 1920 × 1080 の見込み、参照は 480 × 270)。ただし、窓の上でポインタが手牌の牌の上で動けば印が動くので、一致を期待するのはポインタのない人のいない確認だけである。再生の名前と人が遊ぶ名前と刻みの数を読む仕組みは足していない (新しい再生の app がなく、コアの CUI は Windows でも動いている。§12.1.4 の「Mac」)。確かめること: 本物の Mac で作れ、窓を開き、180 フレームを描き、最後の絵が参照と同じ (回収した後で比べる)。確かめないこと: 窓が画面に見えたか・キーとパッドとマウスで遊べるか・ポインタが窓の牌の上にあるときの絵。
 - 人が遊んで確かめるのは任意のまま (上) で、完了の条件ではない。U8 の 7 本も同じ形で (`CIRKA_GAME_FRAMES`・`CIRKA_GAME_PNG`、各ゲームの参照の絵)、同じ「確かめること・確かめないこと」を書く。
 
 ## 11. 単位と順番 (ADR-395)
@@ -483,7 +484,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 | U4 | ローグライクの GUI。タイルの地図、視界、ログの文字 | FEAT-0341 |
 | U5 | 弾幕シューティング。弾の模様を時刻の純粋な関数にする。多数のスプライトと当たりの判定の速さ。単位は U5-0 (`Game.Test.layered`)・U5a (コアと再生の app)・U5b (GUI のライブラリと画面なしの app)・U5c (窓の app・クロスの一覧・Mac の名前・`bench/bullet-hell`・文書) | FEAT-0342 |
 | U6 | 横スクロールのアクション。タイルとの当たり、重力と跳躍、画面の追いかけ、自作の面のデータ。単位は U6-d (設計)・U6a (コア・面のデータ・再生の app)・U6b (GUI のライブラリと画面なしの app)・U6c (窓の app・クロスの一覧・Mac の名前・文書) | FEAT-0343 |
-| U7 | 麻雀の GUI。牌 34 種と裏の自作の絵、手牌・河・鳴き・リーチ・点数の表示 | FEAT-0344 |
+| U7 | 麻雀の GUI。牌 34 種と裏の自作の絵、手牌・河・鳴き・リーチ・点数の表示。単位は U7-d (設計)・U7a (コアの小さな変更・GUI のライブラリの前半)・U7b (ライブラリの後半)・U7c (画面なしの app と 23 のケース)・U7w (窓の app・クロスの一覧・Mac の名前・文書) | FEAT-0344 |
 | U8 | 5A の統合・最終の検証・報告。Mac で 7 本の実機の確認 (U1b と同じ無人の形、§10)。Windows の完了の条件 (§10)。報告書 | FEAT-0345 |
 
 - 順番の考え方: 既存のコアの GUI と新しいコアを交互にし、共通の層の部品は、初めて要る単位で足す。麻雀は UI の量が一番多いので、共通の層が固まってから行い、必要なら 2 つの単位に割る。
@@ -521,6 +522,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - ローグライク (FEAT-0341): タイルの地図、視界、ログの文字、キーの割り当て (U3 の割り当てを使う)。
   - 作りは §12.1.3。
 - 麻雀 (FEAT-0344): 牌 34 種と裏の絵、手牌・河・鳴き・リーチ・点数の表示。UI の量が最大。
+  - 作りは §12.1.4。窓の app・Windows の一覧・Mac の名前は U7w で足した。
 
 #### 12.1.1 ソリティアの GUI (FEAT-0338、ADR-399)
 
@@ -1142,7 +1144,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|
 | `gui/` | ライブラリ `mahjong-gui` (`mahjong = { path = ".." }`) | 名前空間は `MahjongGui`。`MahjongGui.State` (型だけ: 状態・動作の状態・記録)・`MahjongGui.Layout` (配置・当たり)・`MahjongGui.Art` (絵と絵の集まり)・`MahjongGui.Result` (終わりの画面の中身)・`MahjongGui.Look` (場面。場面の単体の試験)・`MahjongGui.Rules` (計算機の 1 手 `aiStep`)・`MahjongGui.Controls` (割り当てと、入力から命令への変換)・`MahjongGui.Play` (`update`・`view`・`Game.Def`・記録)・`MahjongGui.Args` (窓の app と `reference` が共有する引数の読み) |
 | `gui/headless/` | app `mahjong-headless` (`mahjong`・`mahjong-gui` に依存) | `Gui.Headless` の `main`。モジュールは `Main`・`Headless.Script` (設定の行。命令は `Game.Script`)・`Headless.Report` (行とハッシュ。`Mahjong.Table` を取り込む)・`Headless.Pixels`・`Headless.Reference`。検証の層を要求する (`Vulkan.options`) |
-| `gui/sdl/` | app `mahjong-sdl` (`mahjong-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が取り込むのは `MahjongGui.*` だけなので、依存は `mahjong-gui` だけ。壁の検査 (`--wall` の牌が 5 枚以上でないか) は `MahjongGui.Args` が持つ。`Main` が `Mahjong.*` を取り込むなら `mahjong` も足す (パッケージは直接の依存のモジュールだけを取り込める。U3c) |
+| `gui/sdl/` | app `mahjong-sdl` (`mahjong-gui` に依存) | `Gui.Sdl` の `main`。検証の層を要求しない (§9.3 の 1)。Linux ではリンクしない (`tests/build.opts` の `link: no`)。`Main` が取り込むのは `MahjongGui.*` だけなので、依存は `mahjong-gui` だけ。壁の検査 (`--wall` の牌が 5 枚以上でないか) は `MahjongGui.Args` が持つ。`Main` が `Mahjong.*` を取り込むなら `mahjong` も足す (パッケージは直接の依存のモジュールだけを取り込める。U3c)。作った形 (U7w): `Main` が取り込むのは `Game.Run`・`Game.Shaders`・`Gui`・`Gui.Sdl`・`MahjongGui.Args`・`MahjongGui.Art`・`MahjongGui.Play`・`MahjongGui.State`・`Std.*`・`Vulkan` で、`Mahjong.*` は取り込まない。`cirka.toml` の依存は `mahjong-gui` だけ |
 
 - コア (`mahjong` の `src/` と `cui/`) は、下の「コアの小さな変更」のほかは変えない。例外の範囲は **「結果を変えずに、`settle` の前で止まる関数を公開する」** だけである。GUI が使うのは公開の関数と型だけで、コアに `private` の関数はない。
   - `Mahjong.Tiles`: `tileName`・`wallWithPrefix`・`compactTiles`・`countOf`・`removeOne`・`takeN`・`dropN`・`insertSorted`・`nthOr`。
@@ -1288,6 +1290,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - `data Start { MkStart Int (List Int) Int; }`: シード (0〜999999999、既定 1)・壁の先頭の牌 (`--wall`、既定は空)・親の席 (0〜3、既定 0)。CUI の `--seed`・`--wall`・`--dealer` と同じ名前・既定。CUI より狭く、シードは 9 桁まで (`+ 1` で次の局のシードを作るため。壁は 31 ビットに丸められるので、遊びの幅は同じ)。
 - **1 手のあとの決め方** (`afterStep`。どの 1 手の後も同じ): コアの 1 手の前後の卓を比べて次を更新し、`Mode` を決める。
   - リーチ: 席のリーチが偽から真になったなら、`riichiAt` をその席の河の長さ − 1 にする。それ以外では `riichiAt` を変えない (鳴かれて河が縮んでも、取り消されても。上の 2 つの場合)。
+    - リーチを宣言した打牌が同じ 1 手の中でロンされたとき (利用者自身の宣言、または計算機の宣言を別の計算機がロン) は、1 手の前の卓でも後の卓でもリーチは偽なので、`riichiAt` は決まらず、その牌は立てたまま描く。「取り消されても倒したまま」とは違うが、終わりの画面が河を覆うので見えない。コードは変えない。
   - 直前の打牌: 河が伸びた席があれば、その席と番号。鳴かれて縮んだら `Nothing`。
   - 副露: 利用者の副露が増えたら `Called` を足す (ポン・大明槓は元の席と牌、チーは席 3 と牌、暗槓は −1)。加槓は副露の数が変わらない。
   - 卓の `Phase` で `Mode`:
@@ -1489,6 +1492,8 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 - 引数 `[--seed N] [--dealer D] [--wall TILES]` (`MahjongGui.Args`。CUI と同じ名前・文・既定で、同じ名前が 2 度あれば後のもの。シードの範囲だけ 0〜999999999)。誤りは標準エラーに `mahjong: <文>` と使い方で、終了コード 2。壁の牌が不可能 (`wallWithPrefix` が `Nothing`) なら `mahjong: the --wall tiles are not possible (a tile is used more than four times)` で終了コード 2。
 - 窓は 960 × 540 (倍率 2)、題名 `Mahjong`。`Vulkan.MkOptions "mahjong" False`。`Game.Run.withEnvironment` を通し、`CIRKA_GAME_FRAMES` の誤りは終了コード 2、最後の絵が書けなければ 1。実行の誤りは `Game.Run.errorText` と終了コード 1。終わりに何も出さない。
 - ゲームは画面なしの app と同じ `MahjongGui.Play.mahjong` の `Def` と `MahjongGui.Art.mahjongAtlas` で、`Game.Run.run` (`PerFrame`) に始めのシードを渡す。後端は `Gui.Sdl.backend`。
+- Mac の無人の確認 (U7w が `mac-gui-smoke.sh` に足す。名指ししたときだけ。ローグライクの `dungeon_sdl` と同じ形、下の「Mac」と §10): `mahjong_sdl` を `CIRKA_GAME_FRAMES=180`・`CIRKA_GAME_PNG` で動かし (上限 120 秒、終了コード 0 と PNG で合格)、続けて `mahjong_reference` を動かす。終わりに行を出さないので、刻みの数は読まない。比較はスクリプトでしない。確かめること・確かめないことは §10 と同じ。
+- **作った形** (U7w): `Main.cirka` はローグライクの窓の app の形を写した。引数は `MahjongGui.Args.optionsOf` で読み、`Mistake m` なら標準エラーに `mahjong: m` の 1 行と `usageText "mahjong-sdl"` (3 行の選択肢の説明。使い方の文は `MahjongGui.Args` の試験が確かめる) を出して終了コード 2。`Chosen st` なら `MahjongGui.Args.wallOf st` が `Nothing` のとき (壁の牌が不可能) に標準エラーに `mahjong: ` と `impossibleWall` の 1 行 (使い方は出さない。文字の app と同じ) を出して終了コード 2。どちらも窓を開く前。窓は `G.windowOptions "Mahjong" 960 540`、`Vk.MkOptions "mahjong" False`、`R.withEnvironment env` の後 (`CIRKA_GAME_FRAMES` の誤りは標準エラーに 1 行で終了コード 2)、絵の集まりが作れなければ標準エラーとコード 1、`R.run su a (mahjong st) (startSeed st)` の誤りは `R.errorText` と終了コード 1、成功は何も出さず 0。`tests/build.opts` は `link: no`。`link: no` なのでケースはなく、apps のハーネスではプロジェクトの段 (fmt・lint・test・build) だけが増える。`REQUIRED_GUI` は 21 個になった。§9.3 の 3 つの静的な試験 (`tests/cross_build.rs`) は、麻雀の `gui/sdl` と `gui/headless` が見つかることも確かめる (`gui/headless` はこの単位で試験の一覧に足した。それまでは一覧になかった)。
 
 **画素の比較** (引数 `pixels`): 小さな場面 3 つを `Game.Test.gpuRender` で描き、`agreement`・`bars`・手で選んだ画素・参照の絵のハッシュを出す。どれも倍率 1 で、上下左右に 2 画素の帯がある。
 
@@ -1509,17 +1514,17 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|---|---|
 | `pon` | CUI の `pon`: `dealer 1`・`wall …`・`seed 1`。始めの待ち (フレーム 23 に席 1 が `4m`)、鳴きの申し出 (ポンとパス)、`Pon` を押して副露、`1p` を切り、席 1〜3 の 3 手を 24 フレームずつ見る、次に引いた `5p`。申し出・ポン・副露の描き・待ちの数え方・切る (約 112 フレーム) | する | 120 | 0.5 秒 / 154 |
 | `riichi` | CUI の `riichi`: `dealer 0`・同じ壁。`pad west` でリーチを選び、リーチできない牌 (`1m`) をクリックして断り、`N` をクリックして宣言、席 1〜3 の 3 手、引いた `6p` 以外をクリックして断り (約 100 フレーム)。リーチ・棒・倒した牌・暗い牌・待ち・リーチ後の断り | する | 120 | 0.4 / 148 |
-| `ron` | CUI の `ron`: `dealer 1`。待ちの後にロンの申し出、`Ron` を押して和了、終わりの画面 (`Tanyao 1`・`Pinfu 1`・`2 han 30 fu`・`You +2000`・`P1 -2000`)、`tap return` で `new hand, seed 2` と待ち (約 80 フレーム)。`end:` と `result:`、`banner` の `panel yes` | する | 120 | 0.4 / 139 |
-| `tsumo` | CUI の `tsumo`: `dealer 0`。キーとパッドの割り当て: `left`・`right`・`a`・`d` で印を動かし (ポインタも)、`pad west` でリーチを選んで `tab` でやめ、`pad leftshoulder` で印の牌のカンを試して断り、`unfocus`・`focus`、`pad east` (自分の番では何もしない)、`w` でツモ和了、終わりの画面、`pad south` で新しい局 (約 45 フレーム) | する | 120 | 0.2 / 123 |
+| `ron` | CUI の `ron`: `dealer 1`。待ちの後にロンの申し出、`Ron` を押して和了、終わりの画面 (`Tanyao 1`・`Pinfu 1`・`2 han 30 fu`・`You +2000`・`P1 -2000`)、`tap escape` (終わりでは何もしない) で終える (約 30 フレーム)。CUI と同じ最後の状態の `end:` と `result:`、`panel yes` (U7c で決めた: 新しい局は `tsumo` の `pad south` と `longrun` が通す) | する | 120 | 0.4 / 139 |
+| `tsumo` | CUI の `tsumo`: `dealer 0`。キーとパッドの割り当て: `left`・`right`・`a`・`d` で印を動かし (ポインタも)、`pad west` でリーチを選んで `tab` でやめ、`pad leftshoulder` で印の牌のカンを試して断り、`unfocus`・`focus`、`pad east` (自分の番では何もしない)、`w` でツモ和了、終わりの画面、`pad south` で新しい局 (約 25 フレーム。`end:` は新しい局の始めで、CUI の最後の状態ではない) | する | 120 | 0.2 / 123 |
 | `chi-ankan` | `dealer 3`。モデルで探した壁 (席 3 の最初の打牌が利用者のチーの 2 通りに合い、利用者の最初の 13 枚に暗槓できる 4 枚がある)。始めの待ち、チーの申し出 (`Pon` なし、`Chi X`・`Chi Y`・`Pass`)、`right` で焦点を動かして `return`、切る、席 1〜3 の 3 手、自分の番で `Kan Z` を押して暗槓 (新しいドラ表示牌と補充)、切る。チー・暗槓・副露の描き・ドラ表示牌の増加 (約 170 フレーム) | する | 120 | 0.7 / 181 |
 | `pixels` | 上の画素の比較 | する | 120 | 1 / 110 |
 | `ronpass` | CUI の `ronpass`: ロンの申し出を `escape` で見送り、席 2・3 が続き、自分の番 (約 100 フレーム)。見送りの `scanRon` の続き | しない (`memcheck: skip`: 6 つの枠の外。同じ経路は `ron` が valgrind で通す) | 120 | 0.4 / — |
 | `ponpass` | CUI の `ponpass`: 鳴きの申し出を `pass` で見送り、席 2 が続く (約 40 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 0.2 / — |
 | `dealer` | CUI の `dealer` (`--seed 5 --dealer 2`): 始めに席 2・席 3 の 2 手を 1 手ずつ見て、自分の番で切る (約 80 フレーム)。`newTable` の `settle` と同じ結果 | しない (`memcheck: skip`: 同上) | 120 | 0.4 / — |
 | `seed` | CUI の `seed` (`--seed 7`): 先頭の牌を 6 回切る (約 500 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 2 / — |
-| `exhaust` | `live 6`: 切り続けて壁が尽き、流局の画面 (聴牌の席の手牌・点の移動)。`result: draw` (約 150 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 0.6 / — |
-| `longrun` | 長い回し (§8 の 5)。`repeat 2500 tap return; tap escape` (10002 フレーム): 自分の番では引いた牌を切り、申し出では焦点のボタン (ロン・ポン) か見送り、終わったら新しい局。局を何度も終えて、ログ・河・副露・終わりの画面を通す | しない (`memcheck: skip`: debug の 50 倍が 5 分を超える、§12.1.2 の規則) | 180 | 45 / — |
-| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5`、`wait 20`: `summary: frames 5, panel no, buttons 2` | しない (`memcheck: skip`: 6 つの枠の外。`withEnvironment` と上限の経路は、ほかのゲームの `framelimit` が valgrind で通す) | 120 | 0.4 / — |
+| `exhaust` | `seed 45`・`live 10`: 切り続けて壁が尽き、流局の画面 (聴牌の席 P2 の手牌・点の移動)。`result: draw, tenpai P2` (約 200 フレーム。U7c で決めた: シード 1 の `live 6` では誰も聴牌でないので、聴牌の席がある最も短い壁の最初のシードをモデルで探した) | しない (`memcheck: skip`: 同上) | 120 | 0.6 / — |
+| `longrun` | 長い回し (§8 の 5)。`repeat 909 tap return; wait 3; tap escape; wait 4` (11 フレームの回りを 909 回、フレーム 1〜9999 と `close` の 10000、10001 フレーム): 自分の番では引いた牌を切り、申し出では焦点のボタン (ロン・ポン・最初のチー) か見送り、終わったら新しい局。局を何度も終えて、ログ・河・副露・終わりの画面を通す。4 フレームの回り (`repeat 2500 tap return; tap escape`) だと、計算機の待ち (24 フレーム) が 4 の倍数なので、手も申し出も `return` の押下のフレームに来て、そこでは入力が読み飛ばされる (待ちの間)。次の `escape` が通るだけで、申し出はすべて見送りになり、副露が 1 つもない。11 フレームの回りは位相がずれるので、申し出が答えを待つ間に `return` か `escape` が当たる。モデルの数 (`ask` の行を数えた): 申し出 14 (ポン 3・チー 7 を鳴き、4 を見送り)、新しい局 8、副露は同時に最大 3、最後は 2。自分のロン・カンは、試した回りのどれも届かなかったので通らない (ロンは `ron`・`ronpass`、カンは `chi-ankan` が通す) | しない (`memcheck: skip`: debug の 50 倍が 5 分を超える、§12.1.2 の規則) | 180 | 45 / — |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5`、`wait 20`: `summary: frames 5, panel no, buttons 0` (シード 1・親 0 の始めの手はツモもリーチもカンもできない。U7c でモデルで数えて直した) | しない (`memcheck: skip`: 6 つの枠の外。`withEnvironment` と上限の経路は、ほかのゲームの `framelimit` が valgrind で通す) | 120 | 0.4 / — |
 | `badscript` | `tap return`・`seed 2`: `script line 2: seed must come before the first command`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
 | `badseed` | `seed 1000000000`: `script line 1: usage: seed N (0 to 999999999)`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
 | `baddealer` | `dealer 4`: `script line 1: usage: dealer D (0 to 3)`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
@@ -1539,7 +1544,7 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 
 **`apps` の組と時間** (`GUI_SHARDS`)
 
-- 麻雀は **`apps-gui-2`** に入れる (`GUI_SHARDS` に `("mahjong", 2)`)。`mahjong/gui` のディレクトリを作るコミット (U7a) で足す (表にないゲームの GUI は試験を失敗にする。U4-s の決まり)。`REQUIRED_GUI` には、プロジェクトができる単位ごとに `gui` (U7a)・`gui/headless` (U7c)・`gui/sdl` (U7w) を足す (21 個になる)。
+- 麻雀は **`apps-gui-2`** に入れる (`GUI_SHARDS` に `("mahjong", 2)`)。`mahjong/gui` のディレクトリを作るコミット (U7a) で足す (表にないゲームの GUI は試験を失敗にする。U4-s の決まり)。`REQUIRED_GUI` には、プロジェクトができる単位ごとに `gui` (U7a)・`gui/headless` (U7c)・`gui/sdl` (U7w) を足す (19・20・21 個になる。U7w で 21 個になった)。
 - 見積もり (実行 52521592183 の速さ): ケースの行の和は valgrind 約 925 秒 (窓のケース約 855 秒・窓を開かないケース約 70 秒)・debug 約 54 秒。(925 + 54) ÷ 同時の約 2.8 = 約 350 秒に、プロジェクトの段 (fmt・lint・test・build、3 つ) の約 30 秒で、約 380 秒。
   - この式は、a42 の `apps-gui-3` で確かめた: 弾幕と横スクロールのケースの行の和 約 1223 秒 ÷ 2.8 + 30 = 約 467 秒に対し、実測は 471.26 秒。
   - 現在の組は `apps-gui-1` が 609.96 秒 (チェス・ローグライク)、`apps-gui-2` が 465.96 秒 (シューティング・ソリティア)、`apps-gui-3` が 471.26 秒 (弾幕・横スクロール)。麻雀を足すと、組 1 が約 990 秒、組 2 が約 846 秒、組 3 が約 851 秒になる。上限 1000 秒の目標に収まるのは組 2 と組 3 で、`apps-gui-2` を選ぶ (差は小さく、どちらでもよい)。
@@ -1552,14 +1557,15 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 **Windows (§10 の 1〜3)**
 
 1. 規則と状態: 麻雀は既存のコアで、新しい再生の app を持たない。コアは `startTable`・`discardStep`・`passStep` を足すだけで (結果は変わらない。U7a の最初のコミット)、文字の app は変わらず、`mahjong_cui`・`mahjong_cui-debug` の各ケース (19 ケース × 2 つのランタイム = 38 行、`CUI_GAMES` に `mahjong` はすでにある) は U1b-4 から Windows の一覧にあり、Linux と同じ出力を出す。**新しいものはない。** `.environ`・`.setup/`・`.files/`・`requires:` を持つケースはなく、`# skipped` は 0 (引数が空・空白・引用符を含むケースもない: `--wall` の値は牌の記号だけ)。GUI の命令の変換と `aiStep` は純粋で、Linux の試験が確かめる。
-2. `mahjong-sdl` を `tests-win/gui/mahjong_sdl.exe` に作る (U7w が `build-win-tests.sh` の対の並びに `mahjong_sdl:apps/games-core/mahjong/gui/sdl` を、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `mahjong_sdl` を足し (自己の試験の行も)、`tests/cross_build.rs` の一覧の試験も足す)。確かめること (§12.2.1 の U3c の形):
+2. `mahjong-sdl` を `tests-win/gui/mahjong_sdl.exe` に作る (U7w が `build-win-tests.sh` の対の並びに `mahjong_sdl:apps/games-core/mahjong/gui/sdl` を、`check-cross-artifacts.py` の `GUI_GAMES` と `GUI_REQUIRED_DLLS` に `mahjong_sdl` を足し (自己の試験の行も)、`tests/cross_build.rs` の一覧の試験も足した)。確かめること (§12.2.1 の U3c の形):
    - 取り込む DLL は `KERNEL32.dll`・`SDL3.dll`・`vulkan-1.dll` の 3 つで、C ランタイムの DLL はない。
    - `vulkan-1.dll` から取り込む関数は、どれも核の関数 (拡張の接尾辞のない名前) か `VULKAN_LOADER_KHR` の 10 個 (`VK_KHR_surface`・`VK_KHR_swapchain`)。それ以外の名前と序数での取り込みは失敗にする。数は決めず、その行に出す (ほかの 3 本は 91)。
    - `SDL3.dll` が隣にあること。
-   - §9.3 の 3 つの静的な試験は `apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則に足すものはなく、麻雀の app が見つかることだけを足す。
+   - §9.3 の 3 つの静的な試験は `apps/**/gui/sdl` と `apps/**/gui/headless` をすべて見るので、規則に足すものはなく、麻雀の app が見つかることだけを足した。
+   - 作った形 (U7w): `GUI_GAMES` は 7 本で `mahjong_sdl` が最後。`tests/cross_build.rs` は、見本の実行ファイルの組 (`write_gui_samples`) に `mahjong_sdl.exe` を足し、検査の試験に、ないとき (`mahjong_sdl.exe: missing`) と `vulkan-1.dll` を取り込まないとき (`does not import vulkan-1.dll`) の失敗、`build-win-tests.sh` の対と `GUI_GAMES` の行の確かめ、麻雀の `gui/sdl/cirka.toml` の有無を足した。`vulkan-1.dll` の関数の数は、CI の実行の結果をチケットに書く。
 3. 同じ `mahjong-gui` のコードを、Linux の画面なし (lavapipe) と Mac の実機で動かす。Windows の窓・入力は未確認と報告する。
 
-**Mac** (§10 の「Mac の無人の確認」、22 §11 の U7 の後の確認): U7w が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。`mahjong_sdl` を名指しすると、チェスと同じく `mahjong_reference` も後に動く (`mahjong_reference` だけを名指しすれば、それだけが動く)。名前の一覧にない `mahjong_play`・`mahjong_replay` は使い方の誤り (終了コード 2)。ほかに要るものはない。
+**Mac** (§10 の「Mac の無人の確認」、22 §11 の U7 の後の確認): U7w が `scripts/mac-gui-smoke.sh` に名前を足す (名指ししたときだけ)。`mahjong_sdl` を名指しすると、チェスと同じく `mahjong_reference` も後に動く (`mahjong_reference` だけを名指しすれば、それだけが動く)。名前の一覧にない `mahjong_play`・`mahjong_replay` は使い方の誤り (終了コード 2)。ほかに要るものはない。作った形 (U7w): 名前は `games` の最後に足し、ローグライクと同じ形の分岐 (`dungeon_sdl` の形。刻みの数を読まない) で、`mahjong_sdl` を `run_sample mahjong_sdl 120`、`mahjong_reference` を `run_sample mahjong_reference 120 reference "$work/runs/$name/$name.png"` (引数は PATH だけ) で動かす。窓の app だけが `CIRKA_GAME_FRAMES` と `CIRKA_GAME_PNG` を受け取り、参照は両方とも外す。作る先は `apps/games-core/mahjong/gui/sdl` と `apps/games-core/mahjong/gui/headless` で、実行の場所と結果は作業のディレクトリの中だけ。`tests/cross_build.rs` が名前・実行・PNG の複写・両方が失敗する場合 (PNG なし)・名前の誤りを確かめる。
 
 - `mahjong_sdl`: 窓の app を引数なし (シード 1・親 0) で `CIRKA_GAME_FRAMES=180`・`CIRKA_GAME_PNG` で動かす (上限 120 秒、終了コード 0 と PNG で合格)。
 - `mahjong_reference`: 画面なしの app の `reference PATH` (同じ既定) で CPU の参照の PNG を `results/` に写す。親が席 0 で押下がなければ状態は変わらないので、窓の最後の絵は始めの場面で、参照と比べられる (比較は Mac の外で。窓の絵は的の画素の大きさ、参照は 480 × 270)。ポインタが窓の牌の上で動けば印が動くので、人のいない確認でだけ一致を期待する (確かめないことに書く)。

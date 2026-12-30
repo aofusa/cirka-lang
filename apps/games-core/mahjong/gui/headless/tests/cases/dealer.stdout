@@ -1,0 +1,31 @@
+frame 23: ai P2
+frame 23: say P2 discards W.
+frame 47: ai P3
+frame 47: say P3 discards Wh.
+frame 48: did discard 9m
+frame 48: say You discard 9m.
+frame 72: ai P1
+frame 72: say P1 discards 1m.
+frame 96: ai P2
+frame 96: say P2 discards 1m.
+frame 120: ai P3
+frame 120: say P3 discards N.
+frame 121: did discard 6p
+frame 121: say You discard 6p.
+frame 145: ai P1
+frame 145: say P1 discards 9m.
+frame 169: ai P2
+frame 169: say P2 discards 1p.
+frame 193: ai P3
+frame 193: say P3 discards N.
+frame 194: did discard 8p
+frame 194: say You discard 8p.
+frame 218: ai P1
+frame 218: say P1 discards S.
+frame 242: ai P2
+frame 242: say P2 discards W.
+frame 266: ai P3
+frame 266: say P3 discards Gr.
+frame 266: ask call Gr from P3: pon, pass
+end: mode ask, wall 56, kans 0, points 25000 25000 25000 25000, riichi 0 0 0 0, discards 3 3 4 4, melds 0, hash 2237884547
+summary: frames 268, panel no, buttons 2
