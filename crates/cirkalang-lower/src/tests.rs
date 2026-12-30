@@ -927,17 +927,29 @@ fn main() -> IO () do {
         .collect();
     let names: Vec<&str> = handlers.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(handlers.len(), 3, "{names:?}");
+    // The handlers that read C memory in a lazy position, all of them, so
+    // that one failing run names every one.
+    let mut late_names: Vec<&str> = Vec::new();
+    let mut late_texts: Vec<String> = Vec::new();
     for b in handlers {
         let text = c::print::print_bind(b);
         // The struct arguments are read in the handler...
         assert!(reads_c_memory(&b.expr), "{text}");
         // ... but not in a lazy position.
         let late = lazy_c_reads(&b.expr);
-        assert!(
-            late.is_empty(),
-            "{}: {} lazy arguments read C memory:\n{text}",
-            b.name,
-            late.len()
-        );
+        if !late.is_empty() {
+            late_names.push(b.name.as_str());
+            late_texts.push(format!(
+                "{}: {} lazy arguments read C memory:\n{text}",
+                b.name,
+                late.len()
+            ));
+        }
     }
+    assert!(
+        late_names.is_empty(),
+        "{} of 3 handlers read C memory lazily: {late_names:?}\n{}",
+        late_names.len(),
+        late_texts.join("\n")
+    );
 }
