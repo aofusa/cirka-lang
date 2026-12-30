@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 1 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 34 / 46 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 34 / 49 |
 
 ## 共通基盤
 
@@ -428,13 +428,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
 | [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
 | [FEAT-0348](features/FEAT-0348-distribution-image.md) | 配布のイメージ (linux・windows・macos 向けにクロスビルドできる 1 つの Docker イメージ) | todo | P1 | 0346, 0347, 0350, 0351, 0352, 0353 |
-| [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7: Rust のコードをすべて CirkaLang に移す (親チケット) | todo | P1 | 0346, 0348 |
+| [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7A (Stage I): Rust のコードをすべて CirkaLang に移す (LLVM・Clang・Z3 は使ってよい) (親チケット) | todo | P1 | 0346, 0348 |
 | [FEAT-0350](features/FEAT-0350-dist-driver-layout.md) | 配布 D1: インストール後の配置の探し方と LLVM の道具 | todo | P1 | 0346, 0345 |
 | [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | todo | P1 | 0346, 0345 |
 | [FEAT-0352](features/FEAT-0352-dist-macos-link.md) | 配布 D3: Linux から macOS へのリンク (Open SDK) | todo | P1 | 0346, 0345 |
 | [FEAT-0353](features/FEAT-0353-dist-macos-real-mac.md) | 配布 D4: Open SDK でリンクしたプログラムを本物の Mac で確かめる | todo | P1 | 0352 |
 | [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | todo | P1 | 0346, 0345 |
 | [FEAT-0355](features/FEAT-0355-ci-windows-mingw.md) | CI の Windows のビルドを mingw-w64 にする (配布 D6) | todo | P2 | 0351 |
+| [FEAT-0356](features/FEAT-0356-phase7b1-native-backend-and-linker.md) | Phase 7B-1 (Stage III-a): 自前の最適化するネイティブバックエンドと内蔵のリンカ (親チケット) | todo | P2 | 0349 |
+| [FEAT-0357](features/FEAT-0357-phase7b2-gpu-compile.md) | Phase 7B-2 (Stage II): 全段を GPU で行うコンパイル `--gpu` (親チケット) | todo | P2 | 0349, 0356 |
+| [FEAT-0358](features/FEAT-0358-phase7c-builtin-smt-and-syscall-runtime.md) | Phase 7C (Stage III-b): 内蔵の SMT ソルバと、依存のない実行環境 (`FROM scratch`) (親チケット) | todo | P2 | 0356, 0357 |
 
 ## バグチケット
 
