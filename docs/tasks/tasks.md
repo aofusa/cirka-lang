@@ -611,6 +611,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0339](bugs/BUG-0339-cirkalang-specialized-copies-make-thunks.md) | CirkaLang の `foldl` の特化の写し (FEAT-0061) が、積み上げ値を 1 要素ごとにサンクにする (評価でリストの長さの深さの再帰になる) | in-progress | critical | BUG-0338, FEAT-0061 |
 | [BUG-0340](bugs/BUG-0340-strict-field-variables-assumed-evaluated.md) | 変数をすべて評価済みとみなすため、正格なフィールドにサンクでありうる変数を持つ構築子の `let!` が、その変数を評価しなくなる (aCHC の `let !w = W x`。float-in・辞書の `let` の大域化・単純化器の既知の構築子) | in-progress | critical | BUG-0339 |
 | [BUG-0341](bugs/BUG-0341-ci-skips-ghc-comparisons.md) | CI のテストは GHC と比べない (`CIRKA_GHC` がコンテナに渡らず、比べないことがどこにも出ない) | done | major | FEAT-1036 |
-| [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | todo | critical | BUG-0339, FEAT-1050 |
+| [BUG-0342](bugs/BUG-0342-callback-struct-arguments-read-late.md) | C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる | in-progress | critical | BUG-0339, FEAT-1050 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

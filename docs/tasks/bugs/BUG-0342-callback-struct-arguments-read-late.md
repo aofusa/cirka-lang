@@ -1,6 +1,6 @@
 # BUG-0342: C から呼ばれる関数 (コールバックと輸出) の値渡しの構造体の引数が、C のアドレスを後で読むサンクになる
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: critical
 - 発見箇所: BUG-0339 (残ったサンクの分類。診断の実行 a59i = 実行 52631732479 で、`tests/cirkalang/run/v006/extern_callbacks.cirka` の `Main.mkPtFn$handler` に残ったサンク)
 - 関連: BUG-0339, FEAT-1050
@@ -48,3 +48,4 @@ handler は、C から渡された引数を、呼ぶ前に左から順にすべ�
 
 - 2026-12-29 BUG-0339 の残ったサンクの分類で見つけた。レビューで、切り替えの後まで待たず、critical として今すぐ起票すると決めた。FEAT-1050 の検証器は、この形のサンク (遅延の位置に置いた値) を拒むので、FEAT-1050 より先に直す。U7a より前に main に入れる。
 - 2026-12-29 赤の試験 af9197ff (`tests/cirkalang/run/v010/callback_struct_args_late.{cirka,c,stdout}` と cirkalang-lower の単体 `c_called_functions_read_struct_arguments_before_the_call`。単体は `App` の引数・`Con` のフィールド・遅延の `let` (再帰も) の右辺を遅延の位置として数える)、修正 0c3a281f (`callback_handler` で箱に入れた引数を左から順に `let!` で束縛してから呼ぶ)。フロントエンドの他の所に同じ形は見つからなかった。`I#`/`F#` のフィールドに効果のある呼び出しを置く所 (lib.rs の `cirka_chan_len`・`cirka_region_cell`・`cirka$read_int`・`cirka_argc`・`cirka_bytes_addr`・`dense_int`/`dense_index`・`cirka_dense_dot`) は、どれも式全体がプリミティブの関数本体の末尾 (`IO` なら状態の引数の λ の下、`unbox` の `case` の選択肢の中) にあるので安全。CI で確かめる。
+- 2026-12-30 赤の実行 (52658016153、木は af9197ff) で赤だったのは 2 つで、ほかに失敗はなかった。cirkalang-lower の単体 `c_called_functions_read_struct_arguments_before_the_call` (unit は 1328 通過・1 失敗・1 無視) と、実行の試験 `callback_struct_args_late` (cirkalang-run は 243 通過・1 失敗) である。実行の試験の 5 行のうち、debug のネイティブで違ったのは輸出の 2 行だった: 3 行目 (小さい構造体) が `MkSmall (MkCInt 1476471392) (MkCInt 5352)`、4 行目 (大きい構造体) が `MkLarge (MkCLong 22988141439424) (MkCLong 94841769668774) (MkCLong 33) (MkCLong 34) (MkCLong 94841769775712)`。`"wrapper"` のコールバックの 2 行 (11・22 と 31〜35) と `joined` は、直す前から合っていた。C の上書きが、コールバックでは読む前の値の場所に当たらなかったと見られる。コールバックの形は、単体の試験が Core で守る。
