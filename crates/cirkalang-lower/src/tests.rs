@@ -878,7 +878,8 @@ fn lazy_c_reads(e: &c::Expr) -> Vec<&c::Expr> {
 /// their C addresses with `let!` before the call, not in its lazy
 /// arguments, which Core to MIR makes thunks that may run after C has
 /// returned and the memory is gone (BUG-0342). Also with a struct result
-/// (the `out` address) and an action.
+/// (the `out` address) and an action. `main` uses both wrappers, so that
+/// their handlers are made.
 #[test]
 fn c_called_functions_read_struct_arguments_before_the_call() {
     let el = elab_v2(
@@ -896,7 +897,12 @@ extern "C" {
 
 export "C" fn keep(s : Small, n : CInt, l : Large) -> CInt { n }
 
-fn main() -> IO () { pure () }
+fn main() -> IO () do {
+  f <- mkSmallFn (\_ => pure ());
+  freeFunPtr f;
+  g <- mkMixFn (\n, _ => pure (MkSmall n n));
+  freeFunPtr g
+}
 "#,
     );
     let p = el.program.unwrap_or_else(|| {
