@@ -723,7 +723,7 @@ fn allOk(x1 : List (Result String I.Picture)) -> Result String (List I.Picture) 
 -- The small tiles, the tiles on their side and the large tiles, by kind.
 fn tilePictures(gs : List I.Picture) -> List (Result String I.Picture) {
   let small = map (\k => smallTilePicture gs k) (range 0 33);
-  let turned = map (\r => r >>= turn) small;
+  let turned = map (\k => smallTilePicture gs k >>= turn) (range 0 33);
   concat [small, turned, map bigTilePicture (range 0 33)]
 }
 

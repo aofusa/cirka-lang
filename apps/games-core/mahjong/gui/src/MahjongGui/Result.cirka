@@ -118,7 +118,7 @@ tests {
   -- Whether the core logged the line `s`.
   fn logged(t : T.Table, s : String) -> Bool { length (filter (\l => l == s) (T.logLines t)) > 0 }
 
-  fn total(xs : List Int) -> Int { foldl (\n, x => n + x) 0 xs }
+  fn pointSum(xs : List Int) -> Int { foldl (\n, x => n + x) 0 xs }
 
   test "a riichi tsumo: the drawn tile, 13 closed tiles and the deposit" do {
     -- You (not the dealer; P1 is) are in riichi with 24000 points and draw
@@ -140,7 +140,7 @@ tests {
     assertEqInt (Ti.countOf 25 closed) 2;
     let ds = changes fin (pointsOf prev) (riichiOf prev);
     assert (ds == [6000, 0 - 2000, 0 - 1000, 0 - 1000]) "You +6000, P1 -2000, P2 and P3 -1000";
-    assertEqInt (total ds) 2000;
+    assertEqInt (pointSum ds) 2000;
     assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
   }
 
@@ -156,7 +156,7 @@ tests {
     let fin = after (T.humanRon prev);
     let ds = changes fin (pointsOf prev) (riichiOf prev);
     assert (ds == [2000, 0 - 2000, 0, 0]) "You +2000, P1 -2000";
-    assertEqInt (total ds) 0;
+    assertEqInt (pointSum ds) 0;
     assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
   }
 
@@ -171,7 +171,7 @@ tests {
     assert (T.isOver fin) "P1 rons";
     let ds = changes fin (pointsOf prev) (riichiOf prev);
     assert (ds == [0 - 2000, 2000, 0, 0]) "You -2000, P1 +2000";
-    assertEqInt (total ds) 0;
+    assertEqInt (pointSum ds) 0;
     assert (logged fin ("  Points: " ++ T.deltaFrom ds 0)) "the core's Points: line"
   }
 }
