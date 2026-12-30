@@ -28,6 +28,7 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
 
 - [ ] 最初の試しの結果と、査読者と決めた形 ((i) か (ii)) と、その理由がメモにある
 - [ ] Linux の上で、Microsoft のファイルなしに、Windows 向けの hello と例題がリンクでき、Windows の上で動く (CI の Windows の試験、または遠隔の手順)
+- [ ] **同梱の `ld.lld` の MinGW モードでリンクした Windows のプログラムが、Windows の上で動く** (D1a は静的な確認だけだったので、ここで動かして確かめる。Windows のアーカイブには `ld64.lld` も `lld-link.exe` もなく、リンカは `ld.lld.exe` だけ。23 §8.1・ADR-422。CI の Windows の試験、または遠隔の手順)
 - [ ] 出力の import 表が 23 §4.2 の許す一覧に収まり、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll` などがない (試験)
 - [ ] `cirka.exe` (gnullvm) がビルドでき、その import 表が測って決めた一覧に収まる
 - [ ] ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験)
