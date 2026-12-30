@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 93 / 110 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 93 / 111 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -189,11 +189,12 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1047](features/FEAT-1047-ci-memcheck.md) | CI で、ネイティブのプログラムを memcheck にかけ、ケースを絞る (`ci-memcheck`・`ci-cases`) | done | P1 | 1036, 1046 |
 | [FEAT-1048](features/FEAT-1048-runtime-tsan-unit-tests.md) | ランタイムのほかの同期の部分の単体テストを ThreadSanitizer で動かす | done | P2 | BUG-0322 |
 | [FEAT-1049](features/FEAT-1049-c-long-long.md) | どのターゲットでも 64 ビットの C の整数型 (`CLLong`・`CULLong`) と、Windows の GUI の見本のライブラリから C の `long` をなくす | done | P1 | BUG-0200 |
-| [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339, BUG-0342 |
+| [FEAT-1050](features/FEAT-1050-mir-verifier-strict-thunks.md) | 正格なプログラムに `Lazy` のほかのサンクがあれば、MIR の検証器が拒む (サンクの出どころとモジュールの正格の印) | todo | P1 | BUG-0339, BUG-0342, FEAT-1055 |
 | [FEAT-1051](features/FEAT-1051-unit-stage-no-fail-fast.md) | CI の `unit` の段は、落ちたテストがあっても残りを動かし、最後にまとめて失敗にする (`cargo test --no-fail-fast`) | done | P2 | BUG-0339 |
 | [FEAT-1052](features/FEAT-1052-closed-instance-dictionaries-at-top-level.md) | 引数がすべて定数の文脈つきインスタンスの辞書を、使う所で毎回組み立てず、トップレベルに 1 つだけ置く | todo | P2 | なし |
 | [FEAT-1053](features/FEAT-1053-png-screenshot-without-pixel-lists.md) | スクリーンショットの PNG を、画素のリストを作らずに書く | todo | P2 | なし |
 | [FEAT-1054](features/FEAT-1054-apps-harness-case-filter.md) | apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る | todo | P2 | FEAT-0344 |
+| [FEAT-1055](features/FEAT-1055-worker-rebuilt-pair-without-thunk.md) | worker が分けた対の積み上げ値を `Nil` で組み立て直すとき、サンクにしない (`foldl` の写しの 7 個) | todo | P1 | なし |
 
 
 ## aCHC
