@@ -252,7 +252,7 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 - 24.04 (glibc 2.39) の上でビルドした `cirka` は、古い配布で起動しない。llvm-mingw の Linux の配布物は Ubuntu 22.04 で作られている (§3) ので、その中の clang・lld が要る glibc は、D1a が ELF の記号で測ると最大 `GLIBC_2.34` で、`libstdc++` は `GLIBCXX_3.4.30` (GCC 12 以降) を要る (FEAT-0350 のメモ)。
 - **選ぶ: Linux のアーカイブが動く下限を、glibc 2.34 以降・`libstdc++` に `GLIBCXX_3.4.30` (GCC 12 以降)・システムの `libz.so.1` と `libzstd.so.1` にする** (D1a)。`libz`・`libzstd` は配布物に入っていないので、README に書く。対象は Ubuntu 22.04 以降、Debian 12 以降、Fedora 36 以降。**RHEL 9 は含まない** (glibc は 2.34 だが、`libstdc++` が GCC 11 のもの)。`libstdc++` は同梱しない。GCC のランタイムライブラリ例外により同梱は許されうるので、必要になったら再検討できる。理由: 道具の側が要るので、それより下げるには LLVM を自分でビルドしなければならず (§8.1 の C)、費用が大きい。
 - そのため、**Linux の `cirka`・ランタイムは Ubuntu 22.04 の上でビルドする**。`docker/Dockerfile.linux` (§9.1) は、24.04 の開発用のイメージではなく `ubuntu:22.04` (digest で固定) を基にし、Rust (`rust-toolchain.toml` の版を同じ手順で固定) と LLVM 23 を入れる。最後のイメージも同じ 22.04。musl の静的なリンクは選ばない: `bindgen` が libclang を動的に読み込むことと、clang・lld が glibc に動的にリンクされていることによる。
-- **試験:** (1) `dist-scan.py` が、アーカイブとイメージのすべての ELF の `GLIBC_2.x` の最大を調べ、**2.35 を超えれば失敗にする** (道具の 2.34 ではなく、22.04 でビルドする `cirka` とランタイムの基盤の 2.35 が上限。実測が 2.34 以下なら、FEAT-0347 が上限を下げるかを決める)。あわせて `GLIBCXX_3.4.x` の最大が 3.4.30 を超えないことも調べる (§10.5 の 6b)。(2) 下限の配布 (`ubuntu:22.04` と `debian:12`) のコンテナの上で、アーカイブを展開し、`cirka --version` と hello のビルドと実行が通る。
+- **試験:** (1) `dist-scan.py` が、アーカイブとイメージのすべての ELF の `GLIBC_2.x` の最大を調べ、**2.34 を超えれば失敗にする** (上限は下限の 2.34 と同じ。22.04 の glibc は 2.35 なので、22.04 でビルドした `cirka` とランタイムが `GLIBC_2.35` の記号を使う可能性は未測定である。FEAT-0347 が `cirka`・ランタイムの実測の最大を測り、2.35 が出たら、**測った記号と理由を書いて**、上限を `cirka`・ランタイムだけ 2.35 に緩めるか、2.34 に収まるようにビルドを直すかを決める。緩めるときは、アーカイブの下限の表明 (上の「選ぶ」) を、その値に合わせて書き直す)。あわせて `GLIBCXX_3.4.x` の最大が 3.4.30 を超えないことも調べる (§10.5 の 6b)。(2) 下限の配布 (`ubuntu:22.04` と `debian:12`) のコンテナの上で、アーカイブを展開し、`cirka --version` と hello のビルドと実行が通る。
 
 ### 6.2 出力が動く下限
 
@@ -341,7 +341,7 @@ cirka-<version>-<os>-<arch>/
 - **macOS は 1 つの `macos-universal` にする** (`cirka` は universal2 で作ってある。clang・lld は llvm-mingw の macOS の配布物が universal)。universal の道具が作れない・動かないと分かったら、`macos-arm64` と `macos-x86_64` に分ける (D1 で確かめる)。
 - それぞれに `<名前>.sha256` を付け、全部の一覧 `SHA256SUMS` も付ける。
 - **linux arm64 と windows arm64 は、ホストとしても対象としても未対応** (今のコンパイラの対象の表にない)。作るのは配布ではなくコンパイラの仕事なので、今回は含めない。
-- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。Linux と macOS は各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。**Windows は公式の配布物を使わず** (Microsoft の C++ ランタイムの DLL を要るため。§3)、llvm-mingw でビルドした z3 を入れる (ビルドが失敗したら z3 なし。§7・§8.1)。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
+- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。Linux と macOS は各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。**Windows は公式の配布物を使わず** (Microsoft の C++ ランタイムの DLL を要るため。§3)、llvm-mingw でビルドした z3 を入れる (ビルドが失敗したら z3 なし。§7・§8.1。z3 4.8.16 のソースのアーカイブは SHA-256 で `dist/pins.toml` に固定し、`LICENSE.txt` を `share/licenses/z3/` に置く)。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.34 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
 - **z3 の版:** 開発用イメージ (Ubuntu 24.04 の `z3`) と同じ版を **第一の候補** にする。理由: 証明の資源の上限 `CIRKA_VERIFY_RLIMIT` (z3 の `rlimit`) の数え方は z3 の版で変わりうるので、版が違うと、試験で通る証明が利用者の手元で通らないことがある。その版の公式の配布物が 3 つの OS (macOS は 2 つの CPU) にそろわないか、Linux のものが glibc の下限を超えるなら、別の版を選ぶ。開発用と違う版を選ぶときは、開発用イメージも同じ版にそろえるかを、そのときに決める。どの版でも、公開の前に、配る z3 そのもので証明の試験を全部流す (FEAT-0347)。**決めた版は 4.8.16** (D1a。`dist/pins.toml` の `[z3-4.8.16]`): 開発用イメージの 4.8.12 に最も近く、4 つの配布物がそろう (4.8.12 に macOS arm64 はなく、4.8.13〜4.8.15 にもない)。開発用イメージを 4.8.16 にそろえるかは、`rlimit` の数え方が違うかを見て決める (下と §14)。macOS は CPU ごとの 2 つの zip を、アーカイブを作るイメージの LLVM 23 の `llvm-lipo` で 1 つの universal の `libexec/z3` にまとめる (llvm-mingw には `llvm-lipo` がない。`cirka` が 1 つで、実行時に CPU を選ぶ分岐が要らない)。公開の前の検査 (FEAT-0347) は、`tests/cirkalang/verify` と `tests/achc/verify` を、アーカイブの z3 で流す。結果が開発用の 4.8.12 と違うときは、CI を 4.8.16 に移すかをコーディネータが決める。
 - **libclang** (`bindgen`) は今回は入れない。**aCHC (`achc`) は入れない** (リリースの対象外、AGENTS.md)。
 
@@ -507,7 +507,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 5. **秘密の形。** トークン・秘密鍵の形の文字列。
 6. **ライセンス。** §8.4 の一覧の全部の文が `share/licenses/` にあること。
 6a. **軽いイメージにクロスのファイルがない。** `light` のファイルの一覧に、windows・macos のランタイム・`lib/cirka/sysroot/`・mingw-w64・Open SDK・クロスだけが要るリンカがあれば失敗にする (許す一覧 `dist/manifest.txt` が `light` 用と `full` 用に分かれる)。
-6b. **glibc と libstdc++ の下限。** すべての ELF の `GLIBC_2.x` の最大が 2.35 以下、`GLIBCXX_3.4.x` の最大が 3.4.30 以下 (§6.1。Linux のアーカイブで `readelf` で読む)。
+6b. **glibc と libstdc++ の下限。** すべての ELF の `GLIBC_2.x` の最大が 2.34 以下 (§6.1。`cirka`・ランタイムの実測で緩めるときは、FEAT-0347 が理由を書く)、`GLIBCXX_3.4.x` の最大が 3.4.30 以下 (§6.1。Linux のアーカイブで `readelf` で読む)。
 7. 検査そのものの試験 (`tests/dist_scan.rs` 相当、`misc`): 禁止のファイルや文字列を入れたダミーの木が失敗すること。
 
 ### 10.6 公開の時期
@@ -567,7 +567,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 この文書の改訂 (査読の第 1 回) で変えたこと:
 
 - Windows の既定を、xwin の取得から **mingw-w64 (UCRT)** に替えた (§3 の最初の行、§4)。
-- 入口で `/work` の持ち主に降りる (§9.2)。配布した `cirka`・clang・lld の glibc の下限を 2.35 にし、22.04 でビルドする (§6.1)。
+- 入口で `/work` の持ち主に降りる (§9.2)。配布した `cirka`・clang・lld の glibc の下限を 2.34 にする (§6.1)。`cirka` は 22.04 でビルドする。
 - llvm-mingw の道具が動的であることと、`lld-link`・`ld64.lld` が欠けうることを D1 の確認にした (§8.1)。
 - アーカイブの対象を、Linux のアーカイブとイメージだけがクロスビルドを約束する形にした。標準ライブラリのディレクトリは `lib_roots()` から取る (§8.2・§8.3)。
 - タグは `0.x.y` のすべて、`latest` は最高の版だけ (§10.7)。外部の固定したファイルは文字列の検査から外し、ハッシュで調べる (§10.5)。
@@ -598,7 +598,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 8. (答え済み: D1a、FEAT-0350 のメモ。§8.1) llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具。残りは、18 と 19 (実行しての確認)。
 9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
 10. 各配布物の実際の大きさ (FEAT-0347・FEAT-0348 が測る)。
-11. 出力が動く glibc の下限 (見込みは 2.34)、配布した道具の下限 2.35 の確認。
+11. 出力が動く glibc の下限 (見込みは 2.34)、配布した道具の下限の確認 (道具は最大 `GLIBC_2.34`、`GLIBCXX_3.4.30`。§6.1 で答えた。`cirka`・ランタイムが 2.34 に収まるかは FEAT-0347 が測る)。
 12. `skopeo` が runner にあるか、`docker buildx bake` の `target:` が CI の Docker で使えるか (FEAT-0348 の最初の確認)。
 13. 代案 C (自作の stub) を使うことになったときだけ: その `compatibility-version` の値 (実機で動くこと)。
 14. 環境 `release` を `cirkalang-v*` のタグに限れるか、GHCR のパッケージの公開範囲 (所有者の設定)。

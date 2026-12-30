@@ -18,12 +18,12 @@
 - [ ] `scripts/dist-archive.sh` (3 つのアーカイブの組み立て、LLVM の道具と共有ライブラリの取り出し、`lib_roots()` からの標準ライブラリのディレクトリの取得、SHA-256 と `SHA256SUMS`)
 - [ ] Open SDK の組み込み (固定した配布物の SHA-256 の確認・展開・`lib/cirka/sysroot/macos/`)、`share/licenses/open-sdk/` (SDK の `usr/share/licenses/open-sdk/` とリポジトリの `LICENSE`) と `SOURCE-OFFER.txt` (リポジトリのコミット・`data/manifests/` の固定・LLVM と Swift と xz のタグ。配布を続ける間と最後の配布から 12 か月、入手先が使えることの確認)
 - [ ] mingw-w64 の部品の組み込みと `share/licenses/mingw-w64/` (D2 がファイルごとに確かめた一覧に従う)
-- [ ] z3 の組み込み: 版は **4.8.16** (D1a が決めた。`dist/pins.toml` の `[z3-4.8.16]`。ADR-422)。Linux と macOS は公式の配布物 (MIT) を SHA-256 で固定して `libexec/z3` と `share/licenses/z3/` に置く。Linux のものが glibc 2.35 を超えるなら、`ubuntu:22.04` の上でビルドしたものを使う (23 §8.3)。**macOS は CPU ごとの 2 つの zip を、アーカイブを作るイメージの LLVM 23 の `llvm-lipo` で 1 つの universal にまとめる** (llvm-mingw に `llvm-lipo` はない)。イメージ (FEAT-0348) も同じ z3 を使う。libclang は入れない
-- [ ] **Windows の z3 (公式の配布物は使わない):** 公式の Windows の z3 は `msvcp140.dll`・`vcruntime140.dll`・`vcruntime140_1.dll` (Microsoft の C++ ランタイム) を同梱し、23 §3 の方針 (Microsoft の CRT をアーカイブにもイメージにも入れない) に反する。クロスイメージの上で、llvm-mingw (UCRT。libc++ は静的にリンク) で **z3 4.8.16 をソースからビルド** して `libexec/z3.exe` に置く。**ビルドが失敗したら、Windows のアーカイブは z3 なしで出す** (検証を使うと、23 §7 の誤りが z3 と `CIRKA_Z3` を名指す。公開は止めない)。結果 (ビルドできたか、import 表に Microsoft の DLL がないか) をメモに書く
+- [ ] z3 の組み込み: 版は **4.8.16** (D1a が決めた。`dist/pins.toml` の `[z3-4.8.16]`。ADR-422)。Linux と macOS は公式の配布物 (MIT) を SHA-256 で固定して `libexec/z3` と `share/licenses/z3/` に置く。Linux のものが glibc 2.34 を超えるなら、`ubuntu:22.04` の上でビルドしたものを使う (23 §8.3)。**macOS は CPU ごとの 2 つの zip を、アーカイブを作るイメージの LLVM 23 の `llvm-lipo` で 1 つの universal にまとめる** (llvm-mingw に `llvm-lipo` はない)。イメージ (FEAT-0348) も同じ z3 を使う。libclang は入れない
+- [ ] **Windows の z3 (公式の配布物は使わない):** 公式の Windows の z3 は `msvcp140.dll`・`vcruntime140.dll`・`vcruntime140_1.dll` (Microsoft の C++ ランタイム) を同梱し、23 §3 の方針 (Microsoft の CRT をアーカイブにもイメージにも入れない) に反する。クロスイメージの上で、llvm-mingw (UCRT。libc++ は静的にリンク) で **z3 4.8.16 をソースからビルド** (ソースは z3 の 4.8.16 のソースのアーカイブを SHA-256 で固定し、FEAT-0347 の完了までに `dist/pins.toml` に書く。`LICENSE.txt` を `share/licenses/z3/` に置く) して `libexec/z3.exe` に置く。**ビルドが失敗したら、Windows のアーカイブは z3 なしで出す** (検証を使うと、23 §7 の誤りが z3 と `CIRKA_Z3` を名指す。公開は止めない)。結果 (ビルドできたか、import 表に Microsoft の DLL がないか) をメモに書く
 - [ ] `scripts/dist-scan.py` (許す一覧・入れないファイル・ローカルのパスとホストの情報 (私たちが作ったファイルだけ。SHA-256 で固定した外部のファイルはハッシュで調べる)・Microsoft と Apple のファイル (名前とハッシュ。Open SDK の一覧を先に許し、一覧にないものだけをハッシュで拒む)・`.lib`・`.a` のメンバーと PE の中身・秘密の形・ライセンス文・ELF の `GLIBC_2.x` の最大)
 - [ ] ライセンス文の収集 (`share/licenses/`)、README (下限の glibc・隔離の属性・SmartScreen を含む)、例題
 - [ ] 版の確認 (タグ・`Cargo.toml`・`CHANGELOG.md`・`cirka --version`) と、`latest` を動かすかの判定 (既存の Release の最高の版か)
-- [ ] 公開の前の検査 (23 §10.5 の 6b) に、Linux のアーカイブの `readelf` で読む `GLIBC_` と `GLIBCXX_` の最大が、23 §6.1 の値 (`GLIBC_2.35` 以下、`GLIBCXX_3.4.30` 以下) を超えないことを足す
+- [ ] 公開の前の検査 (23 §10.5 の 6b) に、Linux のアーカイブの `readelf` で読む `GLIBC_` と `GLIBCXX_` の最大が、23 §6.1 の値 (`GLIBC_2.34` 以下、`GLIBCXX_3.4.30` 以下) を超えないことを足す。`cirka`・ランタイムが `GLIBC_2.35` を要るときは、測った記号と理由を書いて上限を緩めるか、2.34 に収まるようにビルドを直す (23 §6.1。緩めたら下限の表明も書き直す)
 - [ ] 試験 (`misc`): `plan` の入出力、アーカイブの配置、スキャンの失敗の例、ワークフローの権限と固定の検査
 
 ## 受け入れ条件
@@ -37,10 +37,10 @@
 - [ ] 各アーカイブの `lib/cirkalang/` の直下のディレクトリの集合が `crates/cirka/src/lib.rs` の `lib_roots()` と等しい (試験。手で書いた一覧を使わない)
 - [ ] 各アーカイブが持つランタイムが 23 §8.3 の表のとおり (Linux は 4 つの triple、Windows は windows だけ、macOS は 2 つの macos だけ)
 - [ ] 展開した Linux のアーカイブで、環境変数なしに hello と例題が linux・windows・macos 向けにビルドでき、linux 向けは実行できる。`ubuntu:22.04` と `debian:12` のコンテナの上で `cirka --version` と hello のビルドと実行が通る
-- [ ] Linux と macOS のアーカイブに z3 4.8.16 があり (macOS は universal)、展開した Linux のアーカイブで、証明を使う例題が環境変数なしに検証される (`ubuntu:22.04` と `debian:12` の上でも)。Linux の z3 の `GLIBC_2.x` の最大が 2.35 以下 (`dist-scan.py`)
+- [ ] Linux と macOS のアーカイブに z3 4.8.16 があり (macOS は universal)、展開した Linux のアーカイブで、証明を使う例題が環境変数なしに検証される (`ubuntu:22.04` と `debian:12` の上でも)。Linux の z3 の `GLIBC_2.x` の最大が 2.34 以下 (`dist-scan.py`)
 - [ ] Windows のアーカイブの z3 は、llvm-mingw でビルドしたもので、import 表に `MSVCP*`・`VCRUNTIME*` がない (試験)。ビルドが失敗したときは z3 なしで出て、検証が z3 と `CIRKA_Z3` を名指す誤りになり、公開は止まらない (試験。ビルドの失敗は、ビルドを飛ばす設定で再現する)
 - [ ] Linux のアーカイブの `GLIBC_` と `GLIBCXX_` の最大が、`readelf` で、23 §6.1 の値を超えない (`dist-scan.py` の試験。超える ELF を入れたダミーの木を拒む)
-- [ ] 公開の前に、配る z3 そのもの (3 つのアーカイブとイメージで同じ版) で、証明の試験 `cirkalang-verify-pass` と `cirkalang-verify-fail` を全部流し、期待と同じになる (`CIRKA_VERIFY_RLIMIT` は開発用と同じ値)。開発用の 4.8.12 と違う版 (4.8.16) を選んだので、**結果が 4.8.12 と違うときは、CI を 4.8.16 に移すかをコーディネータが決める** (`rlimit` の数え方が同じかは未確認。23 §14 の 18)。違いがなくても、結果をメモに書く
+- [ ] 公開の前に、配る z3 そのもの (3 つのアーカイブとイメージで同じ版) で、証明の試験 (`tests/cirkalang/verify` の `cirkalang-verify-pass` と `cirkalang-verify-fail`、および `tests/achc/verify`。23 §8.3) を全部流し、期待と同じになる (`CIRKA_VERIFY_RLIMIT` は開発用と同じ値)。開発用の 4.8.12 と違う版 (4.8.16) を選んだので、**結果が 4.8.12 と違うときは、CI を 4.8.16 に移すかをコーディネータが決める** (`rlimit` の数え方が同じかは未確認。23 §14 の 18)。違いがなくても、結果をメモに書く
 - [ ] 展開した macOS・Windows のアーカイブで、環境変数なしに、`cirka --version` と、自分の OS 向けの hello のビルドが動く (hosted のランナーまたは今の遠隔の手順。CI の条件にしない)
 - [ ] `dist-scan.py` が、`.env`・`/home/<名前>`・Microsoft の `libcmt.lib` 相当・Microsoft の CRT のオブジェクトを含む `.lib`・Apple の SDK のファイル (Open SDK の一覧にないもの。一覧と同じ名前でハッシュが違うもの。Apple の SDK と同じバイト列で一覧にないもの)・許す一覧にないファイル・ライセンス文の不足・`GLIBC_2.36` を要る ELF を入れたダミーの木を拒み、Open SDK の木そのものと正しい木を通す (試験。Apple・Microsoft のファイルの代わりに、試験が作るダミーを使う)
 - [ ] SHA-256 で固定した外部のファイルが、`/home/runner/…` のような文字列や IPv4 に見える版の番号を含んでも、文字列の検査で落ちず、ハッシュの不一致でだけ落ちる (試験)
