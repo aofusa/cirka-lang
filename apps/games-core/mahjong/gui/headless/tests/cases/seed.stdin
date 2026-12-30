@@ -1,0 +1,37 @@
+# The text app's case seed with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer
+# and seed and the same moves in the same order, so the end line's wall, points, rivers and melds
+# are those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+seed 7
+# frames 1-2: the text app's `1`: discard 3m (@1 did discard 3m; @1 You discard 3m.)
+click 10 250
+# frames 3-73: seats 1 to 3 (@25 ai P1; @25 P1 discards E.; @49 ai P2; @49 P2 discards Gr.; @73 ai
+# P3; @73 P3 discards W.)
+wait 71
+# frames 74-75: the text app's `1`: discard 7m (@74 did discard 7m; @74 You discard 7m.)
+click 10 250
+# frames 76-146: seats 1 to 3 (@98 ai P1; @98 P1 discards W.; @122 ai P2; @122 P2 discards 9m.;
+# @146 ai P3; @146 P3 discards Rd.)
+wait 71
+# frames 147-148: the text app's `1`: discard 7m (@147 did discard 7m; @147 You discard 7m.)
+click 10 250
+# frames 149-219: seats 1 to 3 (@171 ai P1; @171 P1 discards Wh.; @195 ai P2; @195 P2 discards S.;
+# @219 ai P3; @219 P3 discards 9p.)
+wait 71
+# frames 220-221: the text app's `1`: discard 3m (@220 did discard 3m; @220 You discard 3m.)
+click 250 250
+# frames 222-292: seats 1 to 3 (@244 ai P1; @244 P1 discards 1s.; @268 ai P2; @268 P2 discards
+# 1m.; @292 ai P3; @292 P3 discards 1m.)
+wait 71
+# frames 293-294: the text app's `1`: discard 3p (@293 did discard 3p; @293 You discard 3p.)
+click 10 250
+# frames 295-365: seats 1 to 3 (@317 ai P1; @317 P1 discards 8m.; @341 ai P2; @341 P2 discards
+# 1p.; @365 ai P3; @365 P3 discards 1m.)
+wait 71
+# frames 366-367: the text app's `1`: discard 3p (@366 did discard 3p; @366 You discard 3p.)
+click 10 250
+# frames 368-438: seats 1 to 3 (@390 ai P1; @390 P1 discards 9p.; @414 ai P2; @414 P2 declares
+# riichi.; @414 P2 discards 3m.; @438 ai P3; @438 P3 discards 3m.)
+wait 71

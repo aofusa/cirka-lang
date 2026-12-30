@@ -1,0 +1,26 @@
+# The text app's case dealer with the GUI's input (22-games-2d.md §12.1.4): the same wall, dealer
+# and seed and the same moves in the same order, so the end line's wall, points, rivers and melds
+# are those of the text app's last state.
+# A computer seat moves 24 frames after the move before it (the first move of a hand whose dealer
+# is not seat 0 at frame 23). A tap or a click is 2 frames (the press, then the release); the
+# close is added after the last command.
+seed 5
+dealer 2
+# frames 1-47: the start: seats 2 and 3 move, then seat 0 draws (the text app's `newTable`) (@23
+# ai P2; @23 P2 discards W.; @47 ai P3; @47 P3 discards Wh.)
+wait 47
+# frames 48-49: the text app's `1`: discard 9m (@48 did discard 9m; @48 You discard 9m.)
+click 10 250
+# frames 50-120: seats 1 to 3 (@72 ai P1; @72 P1 discards 1m.; @96 ai P2; @96 P2 discards 1m.;
+# @120 ai P3; @120 P3 discards N.)
+wait 71
+# frames 121-122: the text app's `1`: discard 6p (@121 did discard 6p; @121 You discard 6p.)
+click 250 250
+# frames 123-193: seats 1 to 3 (@145 ai P1; @145 P1 discards 9m.; @169 ai P2; @169 P2 discards
+# 1p.; @193 ai P3; @193 P3 discards N.)
+wait 71
+# frames 194-195: the text app's `1`: discard 8p (@194 did discard 8p; @194 You discard 8p.)
+click 10 250
+# frames 196-266: seats 1 to 3 (@218 ai P1; @218 P1 discards S.; @242 ai P2; @242 P2 discards W.;
+# @266 ai P3; @266 P3 discards Gr.; @266 ask call Gr from P3: pon, pass)
+wait 71

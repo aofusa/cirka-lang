@@ -1,0 +1,3 @@
+# The frame limit (CIRKA_GAME_FRAMES=5): the script waits 20 frames, the limit stops the run after
+# frame 4. The start of the seed 1, the dealer seat 0: seat 0's turn.
+wait 20

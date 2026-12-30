@@ -1,0 +1,7 @@
+# The long run (22-games-2d.md §8 item 5, §12.1.4): 2500 times return then escape. On seat 0's
+# turn return discards the marked tile (the drawn one) and escape does nothing; on an offer return
+# presses the button in focus (Ron or Pon or the first Chi) and escape passes; at the end of a
+# hand return starts a new one (the seed + 1). The waits swallow the keys. Many hands end, so the
+# log, the rivers, the melds and the end panel are all drawn.
+# 2500 x 4 frames (1-10000), the close at 10001: 10002 frames.
+repeat 2500 tap return; tap escape

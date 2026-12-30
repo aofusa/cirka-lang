@@ -1,0 +1,51 @@
+frame 1: did discard 3m
+frame 1: say You discard 3m.
+frame 25: ai P1
+frame 25: say P1 discards E.
+frame 49: ai P2
+frame 49: say P2 discards Gr.
+frame 73: ai P3
+frame 73: say P3 discards W.
+frame 74: did discard 7m
+frame 74: say You discard 7m.
+frame 98: ai P1
+frame 98: say P1 discards W.
+frame 122: ai P2
+frame 122: say P2 discards 9m.
+frame 146: ai P3
+frame 146: say P3 discards Rd.
+frame 147: did discard 7m
+frame 147: say You discard 7m.
+frame 171: ai P1
+frame 171: say P1 discards Wh.
+frame 195: ai P2
+frame 195: say P2 discards S.
+frame 219: ai P3
+frame 219: say P3 discards 9p.
+frame 220: did discard 3m
+frame 220: say You discard 3m.
+frame 244: ai P1
+frame 244: say P1 discards 1s.
+frame 268: ai P2
+frame 268: say P2 discards 1m.
+frame 292: ai P3
+frame 292: say P3 discards 1m.
+frame 293: did discard 3p
+frame 293: say You discard 3p.
+frame 317: ai P1
+frame 317: say P1 discards 8m.
+frame 341: ai P2
+frame 341: say P2 discards 1p.
+frame 365: ai P3
+frame 365: say P3 discards 1m.
+frame 366: did discard 3p
+frame 366: say You discard 3p.
+frame 390: ai P1
+frame 390: say P1 discards 9p.
+frame 414: ai P2
+frame 414: say P2 declares riichi.
+frame 414: say P2 discards 3m.
+frame 438: ai P3
+frame 438: say P3 discards 3m.
+end: mode mine, wall 45, kans 0, points 25000 25000 24000 25000, riichi 0 0 1 0, discards 6 6 6 6, melds 0, hash 1000000427
+summary: frames 440, panel no, buttons 0

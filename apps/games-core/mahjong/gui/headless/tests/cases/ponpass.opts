@@ -1,0 +1,11 @@
+# 74 frames. A call offer passed. The expected output is worked out from the
+# rules of 22-games-2d.md §12.1.4 with a Python model of the core (which gives
+# the text app's 19 cases byte for byte) and of the GUI, not from a run.
+# Estimated by the formula of 22-games-2d.md §12.1.4 (not measured yet): about
+# 0.3 s in the debug run; the first CI run corrects it. memcheck is skipped:
+# the valgrind cases of the mahjong GUI are the six that 22 §12.1.4 names (the
+# window's and the GPU's start-up costs about 105 s each), and the same paths
+# run under valgrind in the case pon.
+requires: vulkan
+timeout: 120
+memcheck: skip
