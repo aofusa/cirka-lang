@@ -2,6 +2,7 @@
 //! `libcirka_rt.a` (07-backend.md §4).
 
 use crate::Config;
+use crate::layout::Layout;
 use cirka_mir::ir::Module;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,17 +73,41 @@ impl NativeOptions {
     }
 }
 
+/// The directory of the installed layout that holds the runtimes of the
+/// target of `cfg` (`lib/cirka/rt/<triple>`, 23-distribution.md §8.2), if
+/// `layout` has it.
+fn installed_runtime_dir(cfg: &Config, layout: Option<&Layout>) -> Option<PathBuf> {
+    let triple =
+        cirka_codegen_llvm::target::lookup(&cfg.target).map_or(cfg.target.as_str(), |t| t.triple);
+    let dir = layout?.rt_dir(triple);
+    dir.is_dir().then_some(dir)
+}
+
 /// Locates `libcirka_rt.a` for the requested flavour.
 ///
 /// Order: `$CIRKA_RUNTIME_DIR` (`libcirka_rt.a`, `debug/libcirka_rt.a`),
-/// then the workspace build directories produced by
-/// `scripts/build-runtime.sh` (`target/rt/release`, `target/rt-debug/release`)
-/// found from the executable's location or the source tree.
+/// then the installed layout around the executable
+/// (`<bin>/../lib/cirka/rt/<triple>/`, [`Layout`]), then the workspace build
+/// directories produced by `scripts/build-runtime.sh` (`target/rt/release`,
+/// `target/rt-debug/release`) found from the executable's location or the
+/// source tree.
 /// For x86_64-pc-windows-msvc (the target of `cfg`), the runtime of
 /// [`windows_runtime_path`] instead.
 pub fn find_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    find_runtime_in(cfg, kind, Layout::current().as_ref())
+}
+
+/// [`find_runtime`] with the installed layout `layout` (testable).
+pub fn find_runtime_in(
+    cfg: &Config,
+    kind: RuntimeKind,
+    layout: Option<&Layout>,
+) -> Result<PathBuf, String> {
     if is_windows(&cfg.target) {
-        let p = windows_runtime_path(cfg.runtime_dir.as_deref(), kind)?;
+        let installed = layout
+            .map(Layout::rt_root)
+            .filter(|r| r.join(WINDOWS_TRIPLE).is_dir());
+        let p = windows_runtime_path(cfg.runtime_dir.as_deref().or(installed.as_deref()), kind)?;
         return if p.exists() {
             Ok(p)
         } else {
@@ -97,6 +122,12 @@ pub fn find_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> 
         } else {
             Err(format!("runtime library not found: {}", p.display()))
         };
+    }
+    if let Some(dir) = installed_runtime_dir(cfg, layout) {
+        let p = dir.join(sub).join("libcirka_rt.a");
+        if p.exists() {
+            return Ok(p);
+        }
     }
     let rel = format!("{target}/release/libcirka_rt.a");
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -660,9 +691,19 @@ impl RuntimeKind {
 
 /// Locates the library flavour of the runtime `kind` (ADR-236), as
 /// [`find_runtime`] does the executable's: `$CIRKA_RUNTIME_DIR/pic` and
-/// `pic-debug`, else `target/rt-pic/release` and
-/// `target/rt-pic-debug/release` from the executable or the source tree.
+/// `pic-debug`, else the installed layout's (`lib/cirka/rt/<triple>/pic`),
+/// else `target/rt-pic/release` and `target/rt-pic-debug/release` from the
+/// executable or the source tree.
 pub fn find_pic_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    find_pic_runtime_in(cfg, kind, Layout::current().as_ref())
+}
+
+/// [`find_pic_runtime`] with the installed layout `layout` (testable).
+pub fn find_pic_runtime_in(
+    cfg: &Config,
+    kind: RuntimeKind,
+    layout: Option<&Layout>,
+) -> Result<PathBuf, String> {
     let (target, sub) = kind
         .pic_dirs()
         .ok_or("libraries have no ThreadSanitizer runtime (`--runtime=tsan`)")?;
@@ -673,6 +714,12 @@ pub fn find_pic_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, Stri
         } else {
             Err(format!("runtime library not found: {}", p.display()))
         };
+    }
+    if let Some(dir) = installed_runtime_dir(cfg, layout) {
+        let p = dir.join(sub).join("libcirka_rt.a");
+        if p.exists() {
+            return Ok(p);
+        }
     }
     let rel = format!("{target}/release/libcirka_rt.a");
     let mut roots: Vec<PathBuf> = Vec::new();

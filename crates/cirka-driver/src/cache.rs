@@ -359,7 +359,7 @@ fn solver_identity() -> Option<(PathBuf, Stamp)> {
     let program = match std::env::var("CIRKA_Z3") {
         Ok(s) if s.is_empty() => return None,
         Ok(s) => PathBuf::from(s),
-        Err(_) => PathBuf::from("z3"),
+        Err(_) => PathBuf::from(cirka_smt::default_program()),
     };
     // A name without a `/` is looked up through `PATH`, as
     // `std::process::Command` does: the first file that can be run.

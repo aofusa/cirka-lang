@@ -3,6 +3,7 @@
 //! External tool paths and versions are never hard-coded elsewhere; every
 //! component that runs `clang`, `z3`, ... goes through [`Config`].
 
+use crate::layout::{self, Layout};
 use std::path::PathBuf;
 
 /// Environment-dependent settings.
@@ -68,12 +69,49 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Reads the configuration from the process environment.
+    /// Reads the configuration from the process environment, and what it
+    /// leaves unset from the installed layout around the running `cirka`
+    /// ([`Layout::current`]).
     pub fn from_env() -> Config {
-        Config::from_lookup(|k| std::env::var(k).ok())
+        Config::from_lookup_in(|k| std::env::var(k).ok(), Layout::current().as_ref())
     }
 
-    /// Reads the configuration through `get` (testable).
+    /// Reads the configuration through `get`, and what `get` leaves unset
+    /// from the installed layout `layout` (23-distribution.md §8.2): the
+    /// order is the environment variable, the layout, the old ways (the
+    /// defaults: the names in `PATH`). The runtime and the sysroots of the
+    /// layout are found where they are used ([`crate::native::find_runtime`],
+    /// [`layout::check_target_parts`]).
+    pub fn from_lookup_in(get: impl Fn(&str) -> Option<String>, layout: Option<&Layout>) -> Config {
+        let mut c = Config::from_lookup(&get);
+        let Some(l) = layout else {
+            return c;
+        };
+        let unset = |k: &str| get(k).is_none_or(|v| v.is_empty());
+        let found = |name: &str| l.tool(name).map(|p| p.to_string_lossy().into_owned());
+        let tools: [(&str, &mut String, &str); 6] = [
+            ("CIRKA_CLANG", &mut c.clang, "clang"),
+            ("CIRKA_OPT", &mut c.opt, "opt"),
+            ("CIRKA_LLC", &mut c.llc, "llc"),
+            ("CIRKA_AR", &mut c.ar, "llvm-ar"),
+            ("CIRKA_OBJCOPY", &mut c.objcopy, "llvm-objcopy"),
+            ("CIRKA_NM", &mut c.nm, "llvm-nm"),
+        ];
+        for (var, field, name) in tools {
+            if unset(var)
+                && let Some(p) = found(name)
+            {
+                *field = p;
+            }
+        }
+        if let Some(z3) = layout::installed_z3(&get, layout) {
+            c.z3 = Some(z3.to_string_lossy().into_owned());
+        }
+        c
+    }
+
+    /// Reads the configuration through `get` (testable), without the
+    /// installed layout.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Config {
         let d = Config::default();
         let s = |k: &str, dflt: String| get(k).filter(|v| !v.is_empty()).unwrap_or(dflt);

@@ -419,14 +419,31 @@ pub struct Solver {
     pub cache: Option<PathBuf>,
 }
 
+/// The program that runs when `CIRKA_Z3` is unset, if the driver has set
+/// one ([`set_default_program`]).
+static DEFAULT_PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the program that [`Solver::from_env`] runs when `CIRKA_Z3` is
+/// unset: the z3 of an installation (23-distribution.md §8.2). The first
+/// call wins; without one the default is `z3`, looked up in `PATH`.
+pub fn set_default_program(program: String) {
+    let _ = DEFAULT_PROGRAM.set(program);
+}
+
+/// The program that runs when `CIRKA_Z3` is unset.
+pub fn default_program() -> &'static str {
+    DEFAULT_PROGRAM.get().map_or("z3", String::as_str)
+}
+
 impl Solver {
-    /// The solver named by `CIRKA_Z3` (`z3` when unset; none when empty),
-    /// if it can be run.
+    /// The solver named by `CIRKA_Z3` (when unset, [`default_program`]:
+    /// `z3` unless the driver set another; none when empty), if it can be
+    /// run.
     pub fn from_env() -> Option<Solver> {
         let program = match std::env::var("CIRKA_Z3") {
             Ok(s) if s.is_empty() => return None,
             Ok(s) => s,
-            Err(_) => "z3".to_string(),
+            Err(_) => default_program().to_string(),
         };
         let num = |k: &str, d: u64| {
             std::env::var(k)

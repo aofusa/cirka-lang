@@ -38,6 +38,8 @@ const USAGE: &str =
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The z3 of an installation, when CIRKA_Z3 is unset (23-distribution.md §8.2).
+    cirka_driver::layout::use_installed_solver();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("CirkaLang v{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;

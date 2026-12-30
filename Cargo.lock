@@ -114,6 +114,7 @@ dependencies = [
  "cirka-core",
  "cirka-diagnostics",
  "cirka-mir",
+ "cirka-smt",
 ]
 
 [[package]]

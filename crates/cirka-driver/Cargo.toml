@@ -12,3 +12,4 @@ cirka-diagnostics.workspace = true
 cirka-core.workspace = true
 cirka-mir.workspace = true
 cirka-codegen-llvm.workspace = true
+cirka-smt.workspace = true

@@ -5,6 +5,7 @@ pub mod cache;
 pub mod cli;
 pub mod config;
 pub mod interp;
+pub mod layout;
 pub mod native;
 pub mod pipeline;
 pub mod repl;
