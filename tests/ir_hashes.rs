@@ -15,6 +15,8 @@
 //! IRFLOATIN-ROUNDS <label> <rounds> <work> <first>
 //! IRFLOATIN-WORK <label> <rounds> <work> <first>
 //! IRFLOATIN-MAX <variants> <most rounds> <its label> <highest work/first> <its label>
+//! IRFLOATIN-SEED <label> <seed work>
+//! IRSEEDLOST <label> <function> <position>
 //! ```
 //!
 //! The output starts with a newline: with `--nocapture` libtest has already
@@ -47,6 +49,21 @@
 //! a follow-up ticket is due when some program takes more than 5 rounds
 //! or its work exceeds 10 times its `first`. Without such variants there
 //! are no `IRFLOATIN` lines.
+//!
+//! The `IRFLOATIN-SEED` lines (BUG-0344) follow, for the same variants:
+//! the five whose simplifier spent the most on its seeds (the joint
+//! analysis at the start of each of its calls, `Stats::seed_work`; ties:
+//! the label), with that work.
+//!
+//! The `IRSEEDLOST` lines (BUG-0344) come last: one per seed that a
+//! variant with Core statistics lost (`Stats::seeds_lost`), sorted. A seed
+//! is a parameter that the simplifier took as evaluated because its joint
+//! fact was true; it is lost when the function still has its name and
+//! number of parameters and its fact is false at the end. That costs a
+//! `force` (Core to MIR forces the argument), never correctness. Each line
+//! is a change to explain: the aCHC shapes where `force_fields` opened a
+//! lazily bound constructor that stays bound may give some, a CirkaLang
+//! program none.
 //!
 //! The test is `#[ignore]` (it is a measuring tool, not a check). CI runs it
 //! with `ci-shards: misc` and `ci-filter: --release -- --ignored
@@ -118,6 +135,15 @@ struct FloatIn {
 /// The costs of float-in of the variants whose Core was optimized, by
 /// label.
 type FloatIns = Vec<(String, FloatIn)>;
+
+/// What the Core optimizations of a variant reported (`cirka_core::opt::Stats`):
+/// float-in's cost (BUG-0339), the work of the simplifier's seeds and the
+/// seeds lost (BUG-0344).
+struct CoreCost {
+    float_in: FloatIn,
+    seed_work: u64,
+    seeds_lost: Vec<(String, usize)>,
+}
 
 /// The groups of programs (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,24 +379,28 @@ fn core_of(c: &Case) -> Result<cirka_core::Program, String> {
     }
 }
 
-/// The normalised LLVM IR of `core` for a variant, with what float-in
-/// cost when the Core optimizations ran.
+/// The normalised LLVM IR of `core` for a variant, with what the Core
+/// optimizations reported when they ran.
 fn ir_of(
     c: &Case,
     core: &cirka_core::Program,
     v: &Variant,
     root: &str,
-) -> Result<(String, Option<FloatIn>), String> {
+) -> Result<(String, Option<CoreCost>), String> {
     let mut opts = Options::new(&c.name);
     opts.opt_level = v.level;
     opts.runtime = v.runtime;
     opts.build_dir = work_dir("ir-hashes", &c.name);
     compile_core(core.clone(), &c.name, &opts, false)
         .map(|out| {
-            let cost = out.core_stats.as_ref().map(|st| FloatIn {
-                rounds: st.float_in_rounds,
-                work: st.float_in_work,
-                first: st.float_in_first_work,
+            let cost = out.core_stats.as_ref().map(|st| CoreCost {
+                float_in: FloatIn {
+                    rounds: st.float_in_rounds,
+                    work: st.float_in_work,
+                    first: st.float_in_first_work,
+                },
+                seed_work: st.seed_work,
+                seeds_lost: st.seeds_lost.clone(),
             });
             (out.llvm.replace(root, ""), cost)
         })
@@ -384,9 +414,9 @@ fn ir_of(
 
 /// Compiles the program once: the label and the IR (or the reason it has
 /// none) of each variant, in the order of `variants` (reversed with
-/// `reverse`), and what float-in cost the variants with Core statistics.
-/// A program that does not compile has one entry.
-fn compile_all(c: &Case, root: &str, reverse: bool) -> (Irs, FloatIns) {
+/// `reverse`), and what the Core optimizations of the variants with Core
+/// statistics reported. A program that does not compile has one entry.
+fn compile_all(c: &Case, root: &str, reverse: bool) -> (Irs, Vec<(String, CoreCost)>) {
     let mut vs = match variants(c) {
         Ok(vs) => vs,
         Err(e) => return (vec![(c.name.clone(), Err(e))], Vec::new()),
@@ -461,6 +491,30 @@ fn float_in_lines(costs: &[(String, FloatIn)]) -> String {
         work_ratio(h)
     ));
     out
+}
+
+/// The `IRFLOATIN-SEED` lines of `works` (label, seed work; see the module
+/// documentation), each after a newline: the five with the most work
+/// (ties: the label); none when `works` is empty.
+fn seed_work_lines(works: &[(String, u64)]) -> String {
+    let mut by_work = works.to_vec();
+    by_work.sort_by(|(la, a), (lb, b)| b.cmp(a).then(la.cmp(lb)));
+    by_work
+        .iter()
+        .take(5)
+        .map(|(label, w)| format!("\nIRFLOATIN-SEED {label} {w}"))
+        .collect()
+}
+
+/// The `IRSEEDLOST` lines of `lost` (label, function, position; see the
+/// module documentation), sorted, each after a newline.
+fn seed_lost_lines(lost: &[(String, String, usize)]) -> String {
+    let mut lines = lost.to_vec();
+    lines.sort();
+    lines
+        .iter()
+        .map(|(label, f, pos)| format!("\nIRSEEDLOST {label} {f} {pos}"))
+        .collect()
 }
 
 /// The thunk functions that the LLVM IR `ir` defines: the functions whose
@@ -643,10 +697,10 @@ fn ir_hashes() {
 
     // Pass 1, in the order of the paths.
     let firsts: Mutex<HashMap<String, Irs>> = Mutex::new(HashMap::new());
-    let float_ins: Mutex<FloatIns> = Mutex::new(Vec::new());
+    let costs: Mutex<Vec<(String, CoreCost)>> = Mutex::new(Vec::new());
     let rep1 = run_cases(&cases, |c| {
-        let (irs, costs) = compile_all(c, &root, false);
-        float_ins.lock().unwrap().extend(costs);
+        let (irs, cost) = compile_all(c, &root, false);
+        costs.lock().unwrap().extend(cost);
         // The program's own text may name such a path itself.
         let source = std::fs::read_to_string(&c.path).unwrap_or_default();
         for (label, ir) in &irs {
@@ -667,7 +721,26 @@ fn ir_hashes() {
         Outcome::Pass
     });
     let firsts = firsts.into_inner().unwrap();
-    let float_ins = float_in_lines(&float_ins.into_inner().unwrap());
+    let costs = costs.into_inner().unwrap();
+    let float_ins: FloatIns = costs
+        .iter()
+        .map(|(label, c)| (label.clone(), c.float_in))
+        .collect();
+    let float_ins = float_in_lines(&float_ins);
+    let seed_works: Vec<(String, u64)> = costs
+        .iter()
+        .map(|(label, c)| (label.clone(), c.seed_work))
+        .collect();
+    let seed_works = seed_work_lines(&seed_works);
+    let lost: Vec<(String, String, usize)> = costs
+        .iter()
+        .flat_map(|(label, c)| {
+            c.seeds_lost
+                .iter()
+                .map(|(f, pos)| (label.clone(), f.clone(), *pos))
+        })
+        .collect();
+    let lost = seed_lost_lines(&lost);
 
     // Pass 2, in the reverse order, the variants too.
     let reversed: Vec<Case> = cases.iter().rev().cloned().collect();
@@ -746,7 +819,7 @@ fn ir_hashes() {
     // One write, after a newline: the lines are read from a log, where the
     // first one would follow libtest's `test ir_hashes ... `.
     println!(
-        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}{owners}{float_ins}",
+        "\n{all}IRHASH-TOTAL {count} {skipped} {:016x}{thunks}{owners}{float_ins}{seed_works}{lost}",
         fnv64(all.as_bytes())
     );
     let mut problems = problems.into_inner().unwrap();
@@ -961,6 +1034,37 @@ mod tests {
             "\nIRFLOATIN-ROUNDS c 1 50 0\nIRFLOATIN-WORK c 1 50 0\nIRFLOATIN-MAX 1 1 c 0.00 c"
         );
         assert_eq!(float_in_lines(&[]), "");
+    }
+
+    /// The lost seeds, one line each, sorted by label, function and
+    /// position (BUG-0344); none without any.
+    #[test]
+    fn seed_lost_lines() {
+        let seed = |label: &str, f: &str, pos: usize| (label.to_string(), f.to_string(), pos);
+        let lost = [
+            seed("tests/achc/run/h2/b.hs", "Main.g", 0),
+            seed("tests/achc/diff/a.hs", "Main.f", 1),
+            seed("tests/achc/diff/a.hs", "Main.f", 0),
+        ];
+        assert_eq!(
+            super::seed_lost_lines(&lost),
+            "\nIRSEEDLOST tests/achc/diff/a.hs Main.f 0\
+             \nIRSEEDLOST tests/achc/diff/a.hs Main.f 1\
+             \nIRSEEDLOST tests/achc/run/h2/b.hs Main.g 0"
+        );
+        assert_eq!(super::seed_lost_lines(&[]), "");
+        // The seeds' work: the five with the most, ties by label.
+        let works: Vec<(String, u64)> =
+            [("a", 5), ("b", 9), ("c", 1), ("d", 9), ("e", 3), ("f", 4)]
+                .into_iter()
+                .map(|(l, w)| (l.to_string(), w))
+                .collect();
+        assert_eq!(
+            seed_work_lines(&works),
+            "\nIRFLOATIN-SEED b 9\nIRFLOATIN-SEED d 9\nIRFLOATIN-SEED a 5\
+             \nIRFLOATIN-SEED f 4\nIRFLOATIN-SEED e 3"
+        );
+        assert_eq!(seed_work_lines(&[]), "");
     }
 
     #[test]

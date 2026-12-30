@@ -6189,3 +6189,152 @@ fn net_http_shaped_workers_drop_reforced_fields() {
         assert!(!binds_own_param(&b.expr), "{}\n{all}", b.name);
     }
 }
+
+// ---- BUG-0344: lost seeds ----
+
+/// A program where `g` binds `x = W y` lazily (`y` may be a thunk: `main`
+/// passes `g` one), mentions it in a call of `h` and then passes it, after
+/// a `seq`-like force (BODY), to `f`, whose parameter every call passes
+/// evaluated at first: `main` a `let!`-bound `W`, `f` itself, and `g`
+/// what the force made evaluated (R2, a `let!`). `f` keeps its parameter
+/// (in a lazy field of `L`, a sum), so worker/wrapper neither unboxes nor
+/// drops it, and its counter is no literal, so nothing unrolls it.
+fn opened_lazy_constructor(body: &str) -> String {
+    format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (data T () (MkT W))
+         (data R () (L W) (N))
+         (extern arg () Int#)
+         (def f (-> W Int# R)
+           (lam ((p W) (n Int#))
+             (case n (c Int#) R (0 (con L () p)) (_ (f p (prim sub n 1))))))
+         (def h (-> W Int#)
+           (lam ((q W))
+             (case q (s W) Int#
+               ((W b) (case b (sb Box) Int#
+                 ((B k) (case (prim gt k 100) (c Int#) Int#
+                   (0 k)
+                   (_ (h (con W () (con B () (prim sub k 1)))))))
+                 ((E) 0))))))
+         (def g (-> Box Int# R) (lam ((y Box) (n Int#)) {body}))
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let ((t Box (case n (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+               (let! (wv W (con W () (con B () 2)))
+                 (case (f wv n) (r1 R) Int#
+                   ((L a) (case (g t n) (r2 R) Int# ((L b) 1) ((N) 2)))
+                   ((N) 3))))))"
+    )
+}
+
+/// The bodies of `g` in [`opened_lazy_constructor`]: the three ways
+/// `force_fields` opens a lazily bound constructor (a `case`, a `let!` of
+/// the variable, a `let!` of a cast of it), and an alias of it out of
+/// case-of-known-constructor.
+const OPENED_LAZY_CONSTRUCTORS: [(&str, &str); 4] = [
+    (
+        "case",
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (case x (s W) R (_ (f x n))))))",
+    ),
+    (
+        "let!",
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (let! (b W x) (f b n)))))",
+    ),
+    (
+        "cast",
+        "(let ((w Any (cast (con W () y) Any)))
+           (case (h (cast w W)) (r Int#) R (_ (let! (b W (cast w W)) (f b n)))))",
+    ),
+    (
+        "alias",
+        "(let ((x W (con W () y)))
+           (let ((t T (con MkT () x)))
+             (case (h x) (r Int#) R
+               (_ (case t (s T) R ((MkT a) (case a (sa W) R (_ (f a n)))))))))",
+    ),
+];
+
+/// Seeds can be lost, and that is counted, never fatal (BUG-0344, the
+/// widened invariant (I)): `force_fields` binds `y` by `let!` and makes
+/// `x` known, but `x` stays bound to its thunk above, as `h x` mentions it
+/// (float-in cannot sink it), so the call passes `f` that thunk and `f`'s
+/// fact is false at the end. The first call of the simplifier seeds `f`
+/// and loses the seed (checked on its output alone: later passes may give
+/// it back, e.g. by evaluating `t` early). The whole pipeline goes
+/// through, still has `f` (or CPR's `f$c`, a copy `lost_seeds` does not
+/// check) with its two parameters and loses no other
+/// seed, and `main` still evaluates the thunk that may fail.
+#[test]
+fn opened_lazy_constructors_lose_seeds_counted_not_fatal() {
+    let seed = ("f".to_string(), 0, 2);
+    let lost = ("f".to_string(), 0);
+    for (shape, body) in OPENED_LAZY_CONSTRUCTORS {
+        let src = opened_lazy_constructor(body);
+        let (p, st) = first_simplify(&src);
+        assert!(st.seeded.contains(&seed), "{shape}: {st:?}");
+        let gone = opt::lost_seeds(&p, &st.seeded);
+        assert!(
+            gone.contains(&lost),
+            "{shape}: {gone:?}\n{}",
+            print_program(&p)
+        );
+        // Another number of parameters is another function.
+        let other = std::collections::BTreeSet::from([("f".to_string(), 0, 3)]);
+        assert!(opt::lost_seeds(&p, &other).is_empty(), "{shape}");
+        let (p, st) = optimized_with_stats(&src);
+        let all = print_program(&p);
+        assert!(st.seeded.contains(&seed), "{shape}: {st:?}");
+        // CPR makes `f`, which returns a sum, `f$c`.
+        let f = p
+            .bind("f")
+            .or_else(|| p.bind("f$c"))
+            .unwrap_or_else(|| panic!("{shape}:\n{all}"));
+        assert_eq!(
+            crate::ww::value_params(&f.expr).0.len(),
+            2,
+            "{shape}:\n{all}"
+        );
+        assert!(
+            st.seeds_lost.iter().all(|s| *s == lost),
+            "{shape}: {:?}\n{all}",
+            st.seeds_lost
+        );
+        let m = print::print_expr(&p.bind("main").unwrap().expr);
+        assert!(m.contains("panic"), "{shape}:\n{all}");
+    }
+}
+
+/// The program of `static_global_join_tail_keeps_the_fact` (cirka-mir's
+/// guard tests): a product join whose tails pass the static global `nil`.
+/// `N` has a field so that `nil` is a static constant
+/// ([`crate::value::static_globals`] takes only constructors with fields).
+const STATIC_GLOBAL_JOIN_TAIL: &str = "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data L () (N Int#) (C Int# (! L)))
+     (def nil L (con N () 0))
+     (def len (-> L Int# Int#)
+       (lam ((l L) (a Int#))
+         (case l (s L) Int# ((N z) a) ((C x r) (len r (prim add a 1))))))
+     (def cnt (-> L L Int#)
+       (lam ((a L) (b L))
+         (let! (x Int# (len a 0)) (let! (y Int# (len b 0)) (prim add x y)))))
+     (def g (-> Int# Int#)
+       (lam ((n Int#))
+         (case (case n (k Int#) (UTup2 L L)
+                 (0 (con UTup2 (L L) nil nil))
+                 (_ (let! (w L (con C () n nil)) (con UTup2 (L L) w nil))))
+               (r (UTup2 L L)) Int#
+           ((UTup2 z1 z2) (let ((t L (con C () n z1))) (cnt t z2))))))
+     (def main Int# (let! (x Int# (g 0)) (let! (y Int# (g 1)) (prim add x y))))";
+
+/// A static global in a join's tail keeps its seed (BUG-0344, part A):
+/// the joint analysis and Core → MIR both count it evaluated, so `cnt`
+/// is seeded and no seed is lost at the end.
+#[test]
+fn static_global_tail_keeps_its_seed() {
+    let (_, st) = optimized_with_stats(STATIC_GLOBAL_JOIN_TAIL);
+    assert!(st.seeded.contains(&("cnt".to_string(), 0, 2)), "{st:?}");
+    assert!(st.seeds_lost.is_empty(), "{st:?}");
+}

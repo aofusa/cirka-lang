@@ -786,3 +786,65 @@ fn nested_product_join_matches_mir() {
     // 1 + 2, then 1 + 1.
     assert_eq!(run_exit(&p), 5);
 }
+
+/// The program of cirka-core's `opened_lazy_constructors_lose_seeds_counted_not_fatal`
+/// with the body `body` of `g`: `x = W y` bound lazily (`y` may be a
+/// thunk), mentioned in a call of `h`, forced, and passed to `f`, whose
+/// parameter is seeded at first and whose seed is lost.
+fn opened_lazy_constructor(body: &str) -> String {
+    format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (data T () (MkT W))
+         (data R () (L W) (N))
+         (extern arg () Int#)
+         (def f (-> W Int# R)
+           (lam ((p W) (n Int#))
+             (case n (c Int#) R (0 (con L () p)) (_ (f p (prim sub n 1))))))
+         (def h (-> W Int#)
+           (lam ((q W))
+             (case q (s W) Int#
+               ((W b) (case b (sb Box) Int#
+                 ((B k) (case (prim gt k 100) (c Int#) Int#
+                   (0 k)
+                   (_ (h (con W () (con B () (prim sub k 1)))))))
+                 ((E) 0))))))
+         (def g (-> Box Int# R) (lam ((y Box) (n Int#)) {body}))
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let ((t Box (case n (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+               (let! (wv W (con W () (con B () 2)))
+                 (case (f wv n) (r1 R) Int#
+                   ((L a) (case (g t n) (r2 R) Int# ((L b) 1) ((N) 2)))
+                   ((N) 3))))))"
+    )
+}
+
+/// A lost seed is no error of the lowering (BUG-0344): after the Core
+/// optimizations, the thunk `x` that `force_fields` left bound is passed
+/// to `f`, whose fact is then false, so Core → MIR forces it where it
+/// needs its value, and the guard (on in every build) agrees with every
+/// fact. The four shapes: a `case`, a `let!`, a `let!` of a cast, and an
+/// alias out of case-of-known-constructor.
+#[test]
+fn opened_lazy_constructors_lose_seeds_counted_not_fatal() {
+    let bodies = [
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (case x (s W) R (_ (f x n))))))",
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (let! (b W x) (f b n)))))",
+        "(let ((w Any (cast (con W () y) Any)))
+           (case (h (cast w W)) (r Int#) R (_ (let! (b W (cast w W)) (f b n)))))",
+        "(let ((x W (con W () y)))
+           (let ((t T (con MkT () x)))
+             (case (h x) (r Int#) R
+               (_ (case t (s T) R ((MkT a) (case a (sa W) R (_ (f a n)))))))))",
+    ];
+    for body in bodies {
+        let p = core(&opened_lazy_constructor(body));
+        lower::lower_program(&p).unwrap_or_else(|errs| panic!("{body}: {errs:?}"));
+        let mut q = p.clone();
+        cirka_core::opt::optimize(&mut q).unwrap();
+        lower::lower_program(&q).unwrap_or_else(|errs| panic!("{body}: {errs:?}"));
+    }
+}

@@ -113,6 +113,12 @@ pub struct Stats {
     /// The work of the joint analyses that gave those facts
     /// (`ww::JointCost::work`), summed over the calls of the simplifier.
     pub seed_work: u64,
+    /// The seeds that the optimized program lost ([`lost_seeds`]): a
+    /// function that still has its name and number of value parameters,
+    /// whose joint fact at that position is false at the end. A cost (the
+    /// forces the seed dropped are not needed, and Core → MIR forces the
+    /// argument where it needs its value), never an error.
+    pub seeds_lost: Vec<(String, usize)>,
     /// Thunks replaced by evaluating cheap expressions now (`speculate`).
     pub speculated: usize,
     /// Copies of loops specialized to literal arguments (`unroll`).
@@ -503,8 +509,50 @@ pub fn optimize_reporting(
     }
     st.removed_globals += dce_globals(p);
     lint_all(p, "dce")?;
+    // The seeds the facts no longer give (BUG-0344): counted, never an
+    // error.
+    st.seeds_lost = lost_seeds(p, &st.seeded);
     laps.lap("unique checks, statics and dead globals");
     Ok(st)
+}
+
+/// The seeds of `seeded` ([`Stats::seeded`], BUG-0344) that `p` lost: those
+/// whose function `p` still has, with the same number of value parameters
+/// (`ww::value_params`), and whose joint fact at that position
+/// (`ww::whnf_params_and_results`) is false now, in order. The copies and
+/// later workers of a seeded function (specialization, worker/wrapper,
+/// lambda lifting) have other names and are not checked.
+///
+/// A lost seed is a cost, never an error (no assertion, in any build): the
+/// simplifier dropped forces of an argument that is evaluated at every
+/// entry, or a thunk that only builds a constructor of evaluated atoms
+/// (06-ir.md, invariant (I)), and Core → MIR, which judges by the facts of
+/// the final program, forces it where it needs its value. Where
+/// `force_fields` opened a lazily bound constructor that stays bound above
+/// the call (aCHC's `seq` of a constructor that something else mentions),
+/// the seed is lost by design; a lost seed in a CirkaLang program is
+/// unexplained. The IR gate prints them (`IRSEEDLOST`, 10-testing.md
+/// §6.2).
+pub fn lost_seeds(p: &Program, seeded: &BTreeSet<(String, usize, usize)>) -> Vec<(String, usize)> {
+    if seeded.is_empty() {
+        return Vec::new();
+    }
+    let (facts, _) = crate::ww::whnf_params_and_results(p);
+    let arity: HashMap<&str, usize> = p
+        .binds
+        .iter()
+        .map(|b| (b.name.as_str(), crate::ww::value_params(&b.expr).0.len()))
+        .collect();
+    seeded
+        .iter()
+        .filter(|(f, i, n)| {
+            arity.get(f.as_str()) == Some(n)
+                && facts
+                    .get(f)
+                    .is_some_and(|fs| fs.get(*i).is_some_and(|ok| !*ok))
+        })
+        .map(|(f, i, _)| (f.clone(), *i))
+        .collect()
 }
 
 /// A global bound to `Λtvs. K ts args` (atoms).
@@ -2042,7 +2090,8 @@ impl Simp<'_> {
     /// of it in the scope, passed to a function whose parameter is seeded,
     /// is such a thunk, whose computed fields are evaluated by then, so
     /// forcing it only allocates. Core → MIR keeps the force (its facts
-    /// see the thunk): the seed is lost, a cost and no error.
+    /// see the thunk): the seed is lost, a cost and no error, which
+    /// [`lost_seeds`] counts.
     #[allow(clippy::type_complexity)]
     fn force_fields(
         &mut self,
