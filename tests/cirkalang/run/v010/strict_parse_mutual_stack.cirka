@@ -1,0 +1,84 @@
+-- skip-backend: interp
+-- runtime-env: CIRKA_STACK_SIZE=4M
+-- A parser whose functions call each other with an accumulator runs in
+-- constant stack (BUG-0339): `parseInstrs`, `parseOne` and `splitN` are
+-- those of `Vulkan` (its reflection of SPIR-V), copied without Vulkan.
+-- `parseOne` passes `MkInstr op ops :: acc` on, where `ops` is a field of
+-- the unboxed tuple that the worker of `splitN` returns, so only the
+-- parameters and the results analysed together
+-- (`ww::whnf_params_and_results`) prove `acc` evaluated. If Core → MIR
+-- does not know it, every cons is a thunk around the one before, and
+-- forcing the last one walks the chain recursively: a stack frame per
+-- instruction, a million of them over 15 MiB at the smallest frame of 16
+-- bytes on x86-64, more than the stack of 4 MiB. The words are built by a
+-- tail-recursive loop: instruction `i` is opcode 7 and no operand when `i`
+-- is odd, opcode 9 and the operand `i` when it is even. The expected
+-- lines, by hand: a million instructions; the checksum adds the opcodes
+-- and the operands: 500000 * 7 + 500000 * 9 = 8000000, and 2 + 4 + ... +
+-- 1000000 = 500000 * 500001 = 250000500000: in all 250008500000. Native
+-- code only: the interpreter runs with its own stack of 1 GiB, whatever
+-- `CIRKA_STACK_SIZE` says, so it would not test the stack.
+module Main;
+
+-- An instruction: its opcode and its operands.
+data Instr { MkInstr Int (List Int); }
+
+fn badCode() -> String { "not valid code" }
+
+fn parseInstrs(ws : List Int, acc : List Instr) -> Result String (List Instr) {
+  match ws {
+    Nil => Ok (reverse acc);
+    w :: rest => parseOne (primAndInt w 65535) (primShrInt w 16) rest acc;
+  }
+}
+
+fn parseOne(op : Int, n : Int, rest : List Int, acc : List Instr) -> Result String (List Instr) {
+  if (n < 1) {
+    Err badCode
+  } else {
+    match splitN (n - 1) rest Nil {
+      Nothing => Err badCode;
+      Just (ops, more) => parseInstrs more (MkInstr op ops :: acc);
+    }
+  }
+}
+
+fn splitN(n : Int, xs : List Int, acc : List Int) -> Maybe (List Int, List Int) {
+  if (n <= 0) {
+    Just (reverse acc, xs)
+  } else {
+    match xs {
+      Nil => Nothing;
+      x :: rest => splitN (n - 1) rest (x :: acc);
+    }
+  }
+}
+
+-- The words of the instructions 1, 2, ..., n in front of `acc`: a word
+-- `count * 65536 + opcode`, then the operands.
+fn words(n : Int, acc : List Int) -> List Int {
+  if (n <= 0) {
+    acc
+  } else if (primAndInt n 1 == 0) {
+    words (n - 1) (2 * 65536 + 9 :: n :: acc)
+  } else {
+    words (n - 1) (65536 + 7 :: acc)
+  }
+}
+
+fn check(s : Int, i : Instr) -> Int {
+  match i {
+    MkInstr op ops => s + op + sum ops;
+  }
+}
+
+fn main() -> IO () do {
+  let ws = words 1000000 Nil;
+  match parseInstrs ws Nil {
+    Err e => putStrLn e;
+    Ok ins => do {
+      printInt (length ins);
+      printInt (foldl check 0 ins)
+    };
+  }
+}

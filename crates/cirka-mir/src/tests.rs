@@ -3478,6 +3478,106 @@ fn lazy_constructors_wait_for_unevaluated_variables() {
     )));
 }
 
+// ---- BUG-0339: accumulators that only the joint analysis proves ----
+
+/// A loop like `Prelude.foldl$f5$w$w` (the copy of `foldl` for
+/// `Game.Input`'s `pushEvent`) and `Vulkan.parseOne$w`: `loop` conses
+/// onto the array that the worker `step` gives back, in the argument of
+/// its tail call. `step` returns the list it was passed in the boxed field
+/// of an unboxed tuple, with `ret` as the return of its last step. So `v`
+/// is evaluated if `step`'s parameter is, which it is if `loop`'s is,
+/// which it is if `v` is: only the parameters and the results analysed
+/// together (`ww::whnf_params_and_results`) prove it, each analysis alone
+/// proves neither.
+fn joint_loop(ret: &str) -> String {
+    "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data L () (N) (C Int# (! L)))
+     (extern arg () Int#)
+     (def step (-> L Int# (UTup2 L Int#))
+       (lam ((u L) (i Int#))
+         (case i (c Int#) (UTup2 L Int#)
+           (0 RET)
+           (_ (step u (prim sub i 1))))))
+     (def loop (-> L Int# L)
+       (lam ((a L) (n Int#))
+         (case (step a n) (r (UTup2 L Int#)) L
+           ((UTup2 v k)
+             (case n (d Int#) L
+               (0 v)
+               (_ (loop (con C () n v) (prim sub n 1))))))))
+     (def len (-> L Int# Int#)
+       (lam ((l L) (a Int#))
+         (case l (s L) Int#
+           ((N) a)
+           ((C x r) (len r (prim add a x))))))
+     (def main Int#
+       (let! (l L (loop (con N ()) 3)) (len l 0)))"
+        .replace("RET", ret)
+}
+
+/// Whether Core → MIR makes a thunk in `loop` of [`joint_loop`] (and the
+/// lowered module, for the messages).
+fn joint_loop_thunks(core: &cirka_core::Program) -> (bool, Module) {
+    let m = lower::lower_program(core).unwrap();
+    let thunks = m
+        .funcs
+        .iter()
+        .filter(|f| f.name.starts_with("loop"))
+        .any(|f| crate::print::print_function(&m, f).contains("mkthunk"));
+    (thunks, m)
+}
+
+/// The cons onto the accumulator in [`joint_loop`], whose `step` gives
+/// back the list it was passed, is built at once, with no thunk (BUG-0339):
+/// a thunk per step is a chain around the accumulator that forcing walks
+/// recursively, as deep as the list is long. Core → MIR has to take the
+/// facts of the joint analysis, as float-in does; the two analyses alone
+/// prove neither `loop`'s parameter nor `step`'s result. Red until Core →
+/// MIR uses the joint analysis (BUG-0339's second unit).
+#[test]
+fn lazy_cons_onto_jointly_evaluated_accumulators_is_built_at_once() {
+    let core =
+        cirka_core::parse_program(FileId(0), &joint_loop("(con UTup2 (L Int#) u 0)")).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    assert!(!cirka_core::ww::whnf_params(&core)["loop"][0]);
+    assert_eq!(
+        cirka_core::ww::whnf_results(&core)["step"],
+        vec![false, true]
+    );
+    let (params, results) = cirka_core::ww::whnf_params_and_results(&core);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![true, true]);
+    let (thunks, mut m) = joint_loop_thunks(&core);
+    assert!(!thunks, "{}", print_module(&m));
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    // 1 + 2 + 3: the list `loop` built, 1 :: 2 :: 3 :: Nil.
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (6, 0));
+}
+
+/// The same loop where `step` returns a lazily bound thunk that may fail
+/// in the boxed field: `v` may be a thunk, so the cons, which would force
+/// it, stays a thunk with the joint analysis too.
+#[test]
+fn lazy_cons_onto_maybe_thunk_accumulators_stays_a_thunk() {
+    let core = cirka_core::parse_program(
+        FileId(0),
+        &joint_loop(
+            "(let ((t L (case (extern arg) (e Int#) L (0 (panic \"bad\" L)) (_ u))))
+               (con UTup2 (L Int#) t 0))",
+        ),
+    )
+    .unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let (params, results) = cirka_core::ww::whnf_params_and_results(&core);
+    assert!(!params["loop"][0], "{params:?}");
+    assert_eq!(results["step"], vec![false, true]);
+    let (thunks, m) = joint_loop_thunks(&core);
+    assert!(thunks, "{}", print_module(&m));
+}
+
 /// A drop before a `switch` passes its reuse token to the arms (through
 /// nested switches): an arm that allocates a cell of the same size reuses
 /// it, the others free it (FEAT-0079).

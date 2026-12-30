@@ -94,6 +94,66 @@ pub(crate) fn split_fun(e: &Expr) -> (Vec<(TyVar, Kind)>, Vec<Binder>, &Expr) {
     (tvs, xs, e)
 }
 
+/// The value parameters of a top-level function as Core → MIR counts
+/// them (`lam_chain` in `cirka-mir`, which calls this): every `λ` of the
+/// chain through every `Λ`, leading or between the `λ`s, and the body
+/// after them (behind its own leading `Λ`s). `split_fun` stops at the
+/// first `Λ` after a `λ`: for `λx. Λb. λy. e` it counts one parameter
+/// where the MIR counts two (CirkaLang makes this shape when a type
+/// binder of multiplicity 0 comes after a value parameter).
+///
+/// The analyses whose facts Core → MIR and float-in trust
+/// ([`whnf_params_and_results`], and the walks it shares with
+/// [`whnf_params`] and [`whnf_results`]) count a function's
+/// parameters with this, and take calls apart with [`value_spine`], never
+/// with `split_fun` (BUG-0339). The MIR drops the facts of a function
+/// whose number of facts differs from its number of parameters, so it
+/// neither trusts nor checks them, and its callers may pass a parameter
+/// as a thunk; but an analysis that counted fewer parameters still took
+/// the first ones as evaluated inside the body, and passed that on to the
+/// functions the body calls (`g x`), whose facts the MIR then trusts while
+/// it passes `x` as it is. Counted alike, every fact has the MIR's length,
+/// and a call is saturated, partial or over-saturated for both alike.
+pub fn value_params(e: &Expr) -> (Vec<&Binder>, &Expr) {
+    let mut xs = Vec::new();
+    let mut e = strip_tylams(e);
+    while let Expr::Lam(b, body) = e {
+        xs.push(b);
+        e = strip_tylams(body);
+    }
+    (xs, e)
+}
+
+/// The head of an application and its value arguments, through every
+/// type application (`f a @T b` is `f` applied to `a` and `b`), as Core →
+/// MIR takes calls apart (`spine` in `cirka-mir`, which calls this). With
+/// [`value_params`], what makes a call saturated for the analyses and
+/// for the MIR alike (BUG-0339).
+pub fn value_spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
+    let mut args = Vec::new();
+    let mut e = e;
+    loop {
+        match e {
+            Expr::App(f, a) => {
+                args.push(&**a);
+                e = f;
+            }
+            Expr::TyApp(f, _) => e = f,
+            _ => break,
+        }
+    }
+    args.reverse();
+    (e, args)
+}
+
+/// `e` behind its leading `Λ`s.
+fn strip_tylams(mut e: &Expr) -> &Expr {
+    while let Expr::TyLam(_, _, b) = e {
+        e = b;
+    }
+    e
+}
+
 pub(crate) struct Analysis<'a> {
     pub(crate) p: &'a Program,
     /// Strict parameter positions of the top-level functions.
@@ -931,14 +991,17 @@ pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// For every top-level function, the parameters that every call passes
 /// already evaluated (FEAT-0066): an evaluated variable, a literal, a
 /// lambda or a constructor (not of a newtype), never an expression to
-/// evaluate first. Code generation then skips forcing them.
+/// evaluate first. Alone, it proves nothing through the results of the
+/// functions returning unboxed tuples; float-in and Core → MIR take the
+/// joint facts ([`whnf_params_and_results`], BUG-0339).
 pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
     whnf_params_counted(p, &mut 0)
 }
 
 /// [`whnf_params`], adding to `work` the nodes its walks visited and the
-/// variables they added to their set of evaluated variables (BUG-0129:
-/// Core to MIR counts its work in tests).
+/// variables they added to their set of evaluated variables (BUG-0129;
+/// Core → MIR counts the work of the joint analysis instead,
+/// [`JointCost::work`]).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
     params_at_calls(p, true, None, None, None, work)
 }
@@ -952,8 +1015,14 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 /// changes: the pair is then consistent, and it holds at every call and
 /// return for the same reason each one alone does (by induction over the
 /// steps of a run, from `main`). Separately, neither sees the other's
-/// facts, and each loses what only the other could prove. For float-in;
-/// Core → MIR keeps the two separately.
+/// facts, and each loses what only the other could prove. Float-in and
+/// Core → MIR both take these joint facts (BUG-0339's second unit), and
+/// the MIR checks them at every call and return that trusts them, against
+/// its own judgment of the value passed or returned, in every build: the
+/// guard (`check_param_fact`, `check_no_closure`, `check_result_fact`,
+/// `check_tail_results` and, for the functions that C or the runtime
+/// calls, `check_entry_facts`, in `cirka-mir`'s `lower.rs`), which stops
+/// with an internal error wherever the two disagree.
 ///
 /// Only the calls and returns in the bindings that the roots reach count
 /// (`main`, the callback handlers and, when something they reach raises
@@ -1004,7 +1073,11 @@ pub struct JointCost {
 /// count; `None` (no `main`) counts every binding. The facts it gives for
 /// the other bindings are vacuous ([`whnf_params_and_results`]): the
 /// caller must not use them, and should take `live` from the same
-/// program it then rewrites (float-in computes it once for both).
+/// program it then rewrites (float-in computes it once for both). Core →
+/// MIR passes `None`: it lowers every binding it is given, so none of its
+/// facts may be vacuous; after the last `opt::dce_globals` every binding
+/// is live and the facts are float-in's, and with dead bindings left they
+/// are only weaker (more calls and returns count).
 ///
 /// Each round starts both analyses from the last round's facts instead of
 /// everything evaluated (the warm start). The two only ever turn facts
@@ -1100,11 +1173,12 @@ fn params_at_calls(
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let none = HashSet::new();
+    // The parameters as Core → MIR counts them ([`value_params`]).
     let mut arity: HashMap<&str, usize> = HashMap::new();
     for b in &p.binds {
-        let (_, xs, _) = split_fun(&b.expr);
-        if !xs.is_empty() {
-            arity.insert(&b.name, xs.len());
+        let n = value_params(&b.expr).0.len();
+        if n > 0 {
+            arity.insert(&b.name, n);
         }
     }
     let mut ev: HashMap<String, Vec<bool>> = match start {
@@ -1136,7 +1210,7 @@ fn params_at_calls(
             if live.is_some_and(|l| !l.contains(&b.name)) {
                 continue;
             }
-            let (_, xs, body) = split_fun(&b.expr);
+            let (xs, body) = value_params(&b.expr);
             let mut env = HashSet::new();
             if let Some(e) = ev.get(&b.name) {
                 for (x, ok) in xs.iter().zip(e) {
@@ -1177,8 +1251,8 @@ pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -
 }
 
 /// Which results of each function returning an unboxed tuple (CPR,
-/// 06-ir.md §1.7) are evaluated at every return, so that MIR does not
-/// `force` them where a `case` takes the call apart (FEAT-1012: the boxed
+/// 06-ir.md §1.7) are evaluated at every return, so that the code does
+/// not `force` them where a `case` takes the call apart (FEAT-1012: the boxed
 /// fields of a strict constructor). A result is evaluated when every
 /// return gives it a value ([`is_value`], through casts) or a variable
 /// known to be evaluated: a parameter every call passes evaluated
@@ -1186,7 +1260,9 @@ pub(crate) fn is_value(v: &crate::value::Values, e: &Expr, env: &HashSet<u32>) -
 /// field, a lazily bound value, or an evaluated result of a call taken
 /// apart. A return that calls such a function shares its results. A
 /// greatest fixed point; anything else in return position makes every
-/// result unknown. Results of unboxed types are always evaluated.
+/// result unknown. Results of unboxed types are always evaluated. Core →
+/// MIR and float-in take these results from the joint fixed point with
+/// the parameters ([`whnf_params_and_results`], BUG-0339).
 pub fn whnf_results(p: &Program) -> HashMap<String, Vec<bool>> {
     whnf_results_with(p, &whnf_params(p))
 }
@@ -1201,8 +1277,9 @@ pub fn whnf_results_with(
 }
 
 /// [`whnf_results_with`], adding to `work` the nodes its walk visited and
-/// the variables it added to its set of evaluated variables (BUG-0193:
-/// Core to MIR counts its work in tests).
+/// the variables it added to its set of evaluated variables (BUG-0193;
+/// Core → MIR counts the work of the joint analysis instead,
+/// [`JointCost::work`]).
 pub fn whnf_results_counted(
     p: &Program,
     params: &HashMap<String, Vec<bool>>,
@@ -1234,7 +1311,7 @@ fn results_from(
             let Some(cur) = res.get(&b.name).cloned() else {
                 continue;
             };
-            let (_, xs, body) = split_fun(&b.expr);
+            let (xs, body) = value_params(&b.expr);
             let mut env = HashSet::new();
             let ev = params.get(&b.name).filter(|e| e.len() == xs.len());
             for (i, x) in xs.iter().enumerate() {
@@ -1282,7 +1359,10 @@ fn utup_results(p: &Program) -> HashMap<String, Vec<bool>> {
 
 /// The results in `res` of the function returning an unboxed tuple that
 /// `e` calls saturated (after the bindings Core Lint allows before it);
-/// `arity` gives the number of parameters of a top-level function.
+/// `arity` gives the number of parameters of a top-level function, as
+/// [`value_params`] counts them, and the arguments are taken through the
+/// type applications between them ([`value_spine`]), as Core → MIR's
+/// `case_multi` takes the call apart (BUG-0339).
 pub(crate) fn taken_results<'r>(
     e: &Expr,
     arity: impl Fn(&str) -> Option<usize>,
@@ -1292,10 +1372,7 @@ pub(crate) fn taken_results<'r>(
     while let Expr::Let(_, b) | Expr::LetStrict(_, _, b) = e {
         e = b;
     }
-    let (mut h, args) = e.collect_args();
-    while let Expr::TyApp(x, _) = h {
-        h = x;
-    }
+    let (h, args) = value_spine(e);
     let Expr::Global(g) = h else { return None };
     (arity(g.as_str())? == args.len())
         .then(|| res.get(g.as_str()))
@@ -1318,7 +1395,7 @@ impl RetWalk<'_> {
         let p = self.p;
         taken_results(
             e,
-            |g| p.bind(g).map(|b| split_fun(&b.expr).1.len()),
+            |g| p.bind(g).map(|b| value_params(&b.expr).0.len()),
             self.res,
         )
     }
@@ -1472,11 +1549,10 @@ impl CallWalk<'_> {
         match e {
             Expr::Global(g) => self.clear(g, 0),
             Expr::App(..) => {
-                let (h, args) = e.collect_args();
-                let mut head = h;
-                while let Expr::TyApp(x, _) = head {
-                    head = x;
-                }
+                // Through the type applications between the arguments
+                // (`f a @T b`), with the arity of `value_params`: the
+                // saturated calls of Core → MIR (BUG-0339).
+                let (head, args) = value_spine(e);
                 match head {
                     Expr::Global(g)
                         if self.arity.get(g.as_str()).is_some_and(|&k| args.len() >= k) =>

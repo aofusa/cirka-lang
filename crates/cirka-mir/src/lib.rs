@@ -30,4 +30,6 @@ pub use parse::parse;
 pub use print::print_module;
 
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
 mod tests;

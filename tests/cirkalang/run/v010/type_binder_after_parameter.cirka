@@ -1,0 +1,31 @@
+-- syntax: v2
+-- A type parameter of multiplicity 0 after a value parameter: Core makes
+-- a lambda, a type lambda and a lambda of it, whose value parameters the
+-- analyses of evaluated parameters count as Core to MIR does, two
+-- (BUG-0339). The functions are called saturated and pass their first
+-- parameter on to `unbox`; `sumDown (MkBox 1) Int` is a partial
+-- application.
+module Main;
+
+data Box { MkBox Int; }
+
+fn unbox(b : Box) -> Int {
+  match b { MkBox n => n; }
+}
+
+fn firstOf(b : Box, erased t : Type, _y : t) -> Int { unbox b }
+
+fn sumDown(b : Box, erased t : Type, n : Int) -> Int {
+  if (n == 0) { unbox b } else { sumDown (MkBox (unbox b + n)) t (n - 1) }
+}
+
+fn applyTo(k : Int -> Int, x : Int) -> Int { k x }
+
+fn main() -> IO () {
+  do {
+    printInt (firstOf (MkBox 4) Int 5);
+    printInt (firstOf (MkBox 7) Bool True);
+    printInt (sumDown (MkBox 0) Int 10);
+    printInt (applyTo (sumDown (MkBox 1) Int) 3);
+  }
+}

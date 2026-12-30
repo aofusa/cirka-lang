@@ -1048,8 +1048,10 @@ fn iterate(
             *w += 1;
             any = true;
             let (_, xs, body) = split_fun(&b.expr);
-            // The parameters that every call passes evaluated.
-            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
+            // The parameters that every call passes evaluated. The facts
+            // count the parameters through every `Λ` (`ww::value_params`,
+            // BUG-0339), of which those of `split_fun` are the first.
+            let pv = params.get(&b.name).filter(|v| v.len() >= xs.len());
             let mut ev: HashSet<u32> = xs
                 .iter()
                 .enumerate()

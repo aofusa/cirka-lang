@@ -743,8 +743,9 @@ pub fn speculate(p: &mut Program, next: &mut u32) -> usize {
             next: *next,
             count: 0,
         };
-        // Parameters that every call passes evaluated (FEAT-0066).
-        let (_, xs, _) = split_fun(&b.expr);
+        // Parameters that every call passes evaluated (FEAT-0066), counted
+        // as the analysis counts them (`value_params`, BUG-0339).
+        let (xs, _) = crate::ww::value_params(&b.expr);
         if let Some(w) = whnf.get(&b.name) {
             for (x, ok) in xs.iter().zip(w) {
                 if *ok {
@@ -981,10 +982,12 @@ pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::J
     // With the results: a loop passes on what a worker returned it
     // (BUG-0339's a56).
     let (whnf, results) = crate::ww::whnf_params_and_results_counted(p, live.as_ref(), cost);
+    // The parameters as the analysis counts them, through every `Λ`
+    // (`value_params`, BUG-0339), for the calls `taken_results` finds.
     let arity: HashMap<String, usize> = p
         .binds
         .iter()
-        .map(|b| (b.name.clone(), split_fun(&b.expr).1.len()))
+        .map(|b| (b.name.clone(), crate::ww::value_params(&b.expr).0.len()))
         .filter(|(_, k)| *k > 0)
         .collect();
     let k = Known {
@@ -1002,7 +1005,7 @@ pub fn float_in_counted(p: &mut Program, next: &mut u32, cost: &mut crate::ww::J
         // evaluated (FEAT-0066), and what the walk binds evaluated.
         let mut ev: HashSet<u32> = HashSet::new();
         if let Some(w) = whnf.get(&b.name) {
-            let (_, xs, _) = split_fun(&b.expr);
+            let (xs, _) = crate::ww::value_params(&b.expr);
             for (x, ok) in xs.iter().zip(w) {
                 if *ok {
                     ev.insert(x.id.id);

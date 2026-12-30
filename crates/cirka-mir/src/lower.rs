@@ -40,19 +40,60 @@ pub fn lower_program(p: &Program) -> Result<Module, Vec<Diagnostic>> {
 /// tests compare between programs of different sizes (BUG-0129).
 pub(crate) fn lower_program_counted(p: &Program) -> (Result<Module, Vec<Diagnostic>>, u64) {
     let mut l = Lowerer::new(p);
-    l.run();
-    l.m.collect_cycles = p.collect_cycles;
-    l.m.libs = p.libs.clone();
-    l.m.uncaught_hook = p.uncaught_hook.clone();
-    l.m.exports = p.exports.clone();
-    l.m.c_long_uses = p.c_long_uses.clone();
-    let work = l.work.get();
-    let r = if l.errors.is_empty() {
-        Ok(l.m)
-    } else {
-        Err(l.errors)
-    };
-    (r, work)
+    l.run(None);
+    l.finish()
+}
+
+/// [`lower_program`] with the facts given instead of computed from `p`
+/// (BUG-0339): for the tests of the guard that checks them at every call
+/// and return, which hand it wrong ones.
+#[cfg(test)]
+pub(crate) fn lower_program_with_facts(
+    p: &Program,
+    params: HashMap<String, Vec<bool>>,
+    results: HashMap<String, Vec<bool>>,
+) -> Result<Module, Vec<Diagnostic>> {
+    let mut l = Lowerer::new(p);
+    l.run(Some((params, results)));
+    l.finish().0
+}
+
+/// [`lower_program_counted`] with the guard off (BUG-0339): for the test
+/// that the guard adds one unit of work per argument or field it checks.
+#[cfg(test)]
+pub(crate) fn lower_program_counted_unguarded(
+    p: &Program,
+) -> (Result<Module, Vec<Diagnostic>>, u64) {
+    let mut l = Lowerer::new(p);
+    l.guard = false;
+    l.run(None);
+    l.finish()
+}
+
+/// The facts Core → MIR takes from the joint analysis of `ww`
+/// (`whnf_params_and_results_counted`, BUG-0339): per top-level function,
+/// the parameters that every call passes evaluated, and per function
+/// returning an unboxed tuple, the results that every return gives
+/// evaluated.
+type Facts = (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>);
+
+impl Lowerer<'_> {
+    /// The module (or the errors) and the work done, after [`Lowerer::run`].
+    fn finish(mut self) -> (Result<Module, Vec<Diagnostic>>, u64) {
+        let p = self.p;
+        self.m.collect_cycles = p.collect_cycles;
+        self.m.libs = p.libs.clone();
+        self.m.uncaught_hook = p.uncaught_hook.clone();
+        self.m.exports = p.exports.clone();
+        self.m.c_long_uses = p.c_long_uses.clone();
+        let work = self.work.get();
+        let r = if self.errors.is_empty() {
+            Ok(self.m)
+        } else {
+            Err(self.errors)
+        };
+        (r, work)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -200,9 +241,21 @@ struct Lowerer<'p> {
     /// 06-ir.md §1.7) and their result types.
     multi: HashMap<String, Vec<Ty>>,
     /// Per function of `multi`, which results every return gives
-    /// evaluated (`whnf_results`, FEAT-1012): not forced where a case
-    /// takes the call apart.
+    /// evaluated (FEAT-1012; the joint analysis since BUG-0339,
+    /// `ww::whnf_params_and_results_counted`): not forced where a case
+    /// takes the call apart. Read only through [`Lowerer::result_facts`],
+    /// which the guard at the returns reads too (BUG-0339).
     multi_whnf: HashMap<String, Vec<bool>>,
+    /// Per top-level function (by its MIR name) whose body trusts
+    /// parameter facts (FEAT-0066; the joint analysis since BUG-0339):
+    /// those facts, as its body takes them (`Pending::whnf`), and its
+    /// parameters' names. The guard checks them at every call (BUG-0339).
+    param_facts: HashMap<String, (Vec<bool>, Vec<String>)>,
+    /// Whether the guard runs (always but in the test of its cost). Each
+    /// check adds one unit of work per argument or field it checks, in
+    /// constant time: it reads the judgment `lazy_judged` made of the
+    /// operand it produced, and the facts by the function's name.
+    guard: bool,
     /// The join blocks being lowered (FEAT-1009): per parameter, whether
     /// every jump so far passes a value in WHNF.
     joins: HashMap<u32, Vec<bool>>,
@@ -345,15 +398,13 @@ fn strip_tylams(mut e: &Expr) -> &Expr {
     e
 }
 
-/// Lambda binders of a lambda chain (type abstractions are skipped).
+/// Lambda binders of a lambda chain (type abstractions are skipped):
+/// `ww::value_params`, the count of the analyses whose facts the lowering
+/// trusts, so that their facts have the length of the parameters here
+/// (BUG-0339).
 fn lam_chain(e: &Expr) -> (Vec<core::Binder>, &Expr) {
-    let mut bs = Vec::new();
-    let mut e = strip_tylams(e);
-    while let Expr::Lam(b, body) = e {
-        bs.push(b.clone());
-        e = strip_tylams(body);
-    }
-    (bs, e)
+    let (bs, body) = core::ww::value_params(e);
+    (bs.into_iter().cloned().collect(), body)
 }
 
 /// What is left of a lambda chain after its first `n` value parameters
@@ -401,23 +452,11 @@ impl<'p> FvAcc<'p> {
     }
 }
 
-/// Head and value arguments of an application (type applications and
-/// casts on the head are skipped).
+/// Head and value arguments of an application (type applications are
+/// skipped, also between the arguments): `ww::value_spine`, as the
+/// analyses whose facts the lowering trusts take calls apart (BUG-0339).
 fn spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
-    let mut args = Vec::new();
-    let mut e = e;
-    loop {
-        match e {
-            Expr::App(f, a) => {
-                args.push(&**a);
-                e = f;
-            }
-            Expr::TyApp(f, _) => e = f,
-            _ => break,
-        }
-    }
-    args.reverse();
-    (e, args)
+    core::ww::value_spine(e)
 }
 
 /// Whether variable `x` is known to be evaluated in `env`: not a pointer
@@ -431,6 +470,22 @@ fn var_whnf(env: &Env, x: &Id) -> bool {
         }) => false,
         Some(_) => true,
         None => false,
+    }
+}
+
+/// The shape of `e`, for the guard's internal errors (BUG-0339).
+fn shape(e: &Expr) -> String {
+    match e {
+        Expr::Var(x) => format!("the variable `{}`", x.name),
+        Expr::Global(g) => format!("the global `{g}`"),
+        Expr::Con(c, _, args) => format!("a constructor `{c}` of {} fields", args.len()),
+        Expr::Cast(x, _) | Expr::TyApp(x, _) | Expr::TyLam(_, _, x) => shape(x),
+        Expr::App(..) => match spine(e).0 {
+            Expr::Global(g) => format!("a call of `{g}`"),
+            Expr::Var(x) => format!("a call of `{}`", x.name),
+            _ => "an application".into(),
+        },
+        _ => "an expression to evaluate".into(),
     }
 }
 
@@ -458,6 +513,8 @@ impl<'p> Lowerer<'p> {
             wrappers: HashMap::new(),
             multi: HashMap::new(),
             multi_whnf: HashMap::new(),
+            param_facts: HashMap::new(),
+            guard: true,
             joins: HashMap::new(),
             counter: 0,
             errors: Vec::new(),
@@ -637,7 +694,9 @@ impl<'p> Lowerer<'p> {
             .push(Diagnostic::error(msg.into()).with_code("C0200"));
     }
 
-    fn run(&mut self) {
+    /// Lowers every top-level binding. `given`: the facts to use instead
+    /// of computing them (tests of the guard only).
+    fn run(&mut self, given: Option<Facts>) {
         let p = self.p;
         // Classify top-level bindings.
         for b in &p.binds {
@@ -698,10 +757,90 @@ impl<'p> Lowerer<'p> {
             };
             self.tops.insert(b.name.clone(), top);
         }
-        let mut ww_work = 0;
-        let evaluated = core::ww::whnf_params_counted(p, &mut ww_work);
-        self.multi_whnf = core::ww::whnf_results_counted(p, &evaluated, &mut ww_work);
-        self.work.set(self.work.get() + ww_work);
+        // The facts, computed once, here, from `p`: the Core program that
+        // is lowered. Nothing changes the Core after this point (the
+        // lowering only reads `p`), so the facts describe exactly the
+        // calls and returns lowered below. The callee trusts a parameter
+        // fact (it does not `force` the parameter) and a caller trusts a
+        // result fact (it does not `force` the field), while each caller
+        // and each return decides by itself whether the value it passes is
+        // evaluated (`lazy_judged`): the guard (`check_param_fact`,
+        // `check_result_fact`, `check_tail_results`, `check_no_closure`)
+        // stops with an internal error wherever the two disagree, in every
+        // build (BUG-0339). The functions that C or the runtime calls are
+        // checked once, here (`check_entry_facts`).
+        //
+        // The facts are those of the joint analysis
+        // (`ww::whnf_params_and_results_counted`, BUG-0339): the
+        // parameters and the results as one greatest fixed point, as
+        // float-in takes them. A loop that conses onto the array a worker
+        // returned it in the boxed field of an unboxed tuple keeps its
+        // parameter evaluated only with both (`Prelude.foldl`'s copies,
+        // `Vulkan.parseOne$w`); with the two analyses apart, the MIR made
+        // a thunk of each cons that float-in had made lazy, one per
+        // element, a chain that forcing walks as deep as the list is long.
+        //
+        // `live = None`: every binding of `p` counts. The MIR lowers every
+        // binding it is given, so no fact may be vacuous here, and it does
+        // not matter whether a binding is left that the roots do not
+        // reach. Float-in gives the analysis the bindings the roots reach
+        // (`opt::live_globals`); after the last `opt::dce_globals`, which
+        // ends the optimizations, no binding of `p` is unreachable, and
+        // the two compute the same facts. Where they could differ (dead
+        // bindings left in `p`), the MIR counts more calls and returns, so
+        // its greatest fixed point is at most float-in's: its facts are
+        // only weaker, which costs a thunk of what float-in made lazy,
+        // never soundness.
+        //
+        // Why the facts the lowering trusts hold:
+        // - A parameter fact of `f` is trusted only in `f`'s body
+        //   (`Pending::whnf`). Every saturated direct call of `f` lowers
+        //   its arguments in `call_args`, which checks each one against
+        //   the lowering's own judgment (`lazy_judged`) in
+        //   `check_param_fact`; a closure of `f` requires no fact
+        //   (`check_no_closure`), nor does a function that C or the
+        //   runtime calls (`check_entry_facts`). That judgment counts a
+        //   variable evaluated from how it was bound: a parameter with a
+        //   fact, a `let!`, a case binder, a strict or unboxed field, a
+        //   value bound lazily, a field of a call taken apart by
+        //   `case_multi` (`LetMulti`) whose result fact is true, or a
+        //   parameter of a join block that every jump passes evaluated
+        //   (`join_case`: the lowering's own judgment alone). The analysis
+        //   adds a field of an unboxed tuple to its evaluated variables
+        //   only where `case_multi` binds one from the same result facts:
+        //   a `case` of a saturated call of a top-level function returning
+        //   an unboxed tuple, behind the `let`s Core Lint allows
+        //   (`ww::taken_results`, counting parameters and arguments with
+        //   `value_params` and `value_spine`, as `lam_chain` and `spine`
+        //   do); the branches `join_case` joins give it no such field. So
+        //   a parameter fact that is true is one the analysis proved from
+        //   the facts the lowering's judgment uses too, and the lowering
+        //   judges the argument evaluated at every call it lowers.
+        // - A result fact of `f` is trusted only where a caller takes a
+        //   call of `f` apart (`case_multi`: the field is bound without
+        //   `force`). Every return of `f` is a `retmulti` in `tail`, whose
+        //   fields `check_result_fact` checks against the same judgment,
+        //   or a tail call of a function with the same results, whose
+        //   facts must cover `f`'s (`check_tail_results`). The analysis
+        //   (`results_from`) judges each returned field with the parameter
+        //   facts of `f` and the result facts of the calls `f` takes
+        //   apart: those `f`'s body is lowered with.
+        // By induction over the steps of a run, every fact holds where it
+        // is trusted: each one is used only after a call or a return that
+        // was checked, with facts that held before it. Wherever the
+        // analysis and the lowering disagree, the guard stops with an
+        // internal error instead of letting a thunk be read as a value.
+        let (evaluated, multi_whnf) = match given {
+            Some(f) => f,
+            None => {
+                let mut cost = core::ww::JointCost::default();
+                let facts = core::ww::whnf_params_and_results_counted(p, None, &mut cost);
+                self.work.set(self.work.get() + cost.work);
+                facts
+            }
+        };
+        self.multi_whnf = multi_whnf;
+        self.check_entry_facts(&evaluated);
         for b in &p.binds {
             let (params, body) = lam_chain(&b.expr);
             let name = match &self.tops[&b.name] {
@@ -713,6 +852,10 @@ impl<'p> Lowerer<'p> {
                 .filter(|e| e.len() == params.len())
                 .cloned()
                 .unwrap_or_default();
+            if matches!(self.tops[&b.name], Top::Fun { .. }) && whnf.contains(&true) {
+                let names = params.iter().map(|x| x.id.name.clone()).collect();
+                self.param_facts.insert(name.clone(), (whnf.clone(), names));
+            }
             self.pending.push(Pending {
                 name,
                 env: Env::new(),
@@ -1067,13 +1210,19 @@ impl<'p> Lowerer<'p> {
             // (lazy like constructor fields).
             Expr::Con(c, _, args) if core::cpr::is_utup(c) => {
                 let mut ops = Vec::new();
-                for (a, r) in args.iter().zip(fb.f.rets.clone()) {
+                for (i, (a, r)) in args.iter().zip(fb.f.rets.clone()).enumerate() {
                     let o = if r == Ty::Ptr {
-                        self.lazy(fb, env, a)
+                        let Some((o, evaluated)) = self.lazy_judged(fb, env, a) else {
+                            return;
+                        };
+                        self.check_result_fact(fb, i, evaluated, a);
+                        o
                     } else {
-                        self.whnf(fb, env, a)
+                        let Some(o) = self.whnf(fb, env, a) else {
+                            return;
+                        };
+                        o
                     };
-                    let Some(o) = o else { return };
                     ops.push(o);
                 }
                 fb.term(Terminator::RetMulti(ops));
@@ -1123,6 +1272,9 @@ impl<'p> Lowerer<'p> {
         let Some(ops) = self.call_args(fb, env, &func, &fvs, &args) else {
             return true;
         };
+        if self.multi.contains_key(&fb.f.name) {
+            self.check_tail_results(fb, &func);
+        }
         fb.term(Terminator::TailCall { func, args: ops });
         true
     }
@@ -1168,7 +1320,11 @@ impl<'p> Lowerer<'p> {
         for (i, a) in args.iter().enumerate() {
             let r = sig.params.get(fvs.len() + i).copied().unwrap_or(Ty::Ptr);
             let o = if r == Ty::Ptr {
-                self.lazy(fb, env, a)?
+                let (o, evaluated) = self.lazy_judged(fb, env, a)?;
+                if fvs.is_empty() {
+                    self.check_param_fact(func, i, evaluated, a);
+                }
+                o
             } else {
                 self.whnf(fb, env, a)?
             };
@@ -1177,16 +1333,210 @@ impl<'p> Lowerer<'p> {
         Some(ops)
     }
 
+    // ---- the guard on the facts of `ww` (BUG-0339) ----
+    //
+    // Where the lowering skips a `force` because of a fact, and the check:
+    // - The parameters of a top-level function (`Pending::whnf`): every
+    //   saturated direct call lowers its arguments in `call_args`
+    //   (`app_spine`, the tail calls of `try_tail_call`, the calls taken
+    //   apart by `case_multi` and `join_into`; more arguments than
+    //   parameters are applied to the result afterwards, without facts),
+    //   which checks each one (`check_param_fact`). A self tail call that
+    //   a later pass turns into a loop passes the same operands, checked
+    //   at its `tailcall`. A call with fewer arguments, or the function
+    //   used as a value, makes a closure (`pap`), whose caller passes
+    //   anything: `check_no_closure` requires no fact then. The analyses
+    //   count the parameters (`lam_chain`) and take the calls apart
+    //   (`spine`) with the same functions as the lowering,
+    //   `ww::value_params` and `ww::value_spine`, through every `Λ` and
+    //   type application: their facts have the length of the parameters
+    //   here (the lowering drops facts of another length, unchecked, while
+    //   the analysis would have used them in the body), and a call is
+    //   saturated, partial or over-saturated for both alike (`f a @T b`
+    //   of `λx. Λb. λy.` is saturated, `f a` a closure).
+    // - The results of a function returning an unboxed tuple (`LetMulti`
+    //   in `case_multi`, through `result_facts`): each return is a
+    //   `retmulti` in `tail`, checked field by field
+    //   (`check_result_fact`), or a tail call of a function with the same
+    //   results, whose facts must cover the caller's
+    //   (`check_tail_results`).
+    // - The parameters of the functions that C or the runtime calls: the
+    //   callback handlers and the exported functions
+    //   (`Program::callback_handlers`) and the uncaught-exception hook.
+    //   No Core call or `pap` of theirs passes their arguments, so no
+    //   check above sees them: `check_entry_facts` checks their facts once
+    //   in `run`, where they are computed, and requires none.
+    // Paths that use no fact, so need no check: the parameters of lifted
+    // local functions, lambdas, thunks and wrappers (`whnf: vec![]`; their
+    // captured variables carry the judgment of where they were captured);
+    // the fields of a call taken apart in `join_into` (only the unboxed
+    // ones count evaluated) and the parameters of the join blocks of
+    // `join_case` (`joins`: the lowering's own judgment of every jump,
+    // `Lowerer::evaluated`); the join block of a `case` in a value
+    // position (every alternative jumps with a value lowered by `whnf`).
+
+    /// The guard on the functions that C or the runtime calls (BUG-0339):
+    /// the callback handlers and the exported functions
+    /// (`Program::callback_handlers`) and the uncaught-exception hook get
+    /// their arguments as they are, maybe thunks (08-ffi.md §7.2,
+    /// 05-runtime.md §6.5), and never from a Core call or a `pap`, where
+    /// the other checks are: so they are checked once here, right after
+    /// the facts are computed, and any parameter fact of theirs is an
+    /// internal error in every build. One unit of work per function
+    /// checked, in constant time (the analyses give them all false).
+    fn check_entry_facts(&mut self, evaluated: &HashMap<String, Vec<bool>>) {
+        if !self.guard {
+            return;
+        }
+        let p = self.p;
+        for h in p.callback_handlers().chain(p.uncaught_hook.as_deref()) {
+            self.count(1);
+            let Some(i) = evaluated.get(h).and_then(|v| v.iter().position(|f| *f)) else {
+                continue;
+            };
+            let name = p
+                .bind(h)
+                .and_then(|b| {
+                    core::ww::value_params(&b.expr)
+                        .0
+                        .get(i)
+                        .map(|x| x.id.name.clone())
+                })
+                .unwrap_or_default();
+            self.error(format!(
+                "ICE: the analysis says every call passes parameter {i} (`{name}`) of `{h}` \
+                 evaluated, but C or the runtime calls `{h}` with its arguments as they are, \
+                 maybe thunks"
+            ));
+        }
+    }
+
+    /// The guard at a saturated call of top-level function `func`: when
+    /// the facts say that every call passes parameter `i` evaluated (so
+    /// that `func` uses it without `force`), the argument `a` must be
+    /// evaluated by the lowering's own judgment at this call (`evaluated`,
+    /// from [`Lowerer::lazy_judged`]); otherwise `func` would read a thunk
+    /// as a value. An internal error in every build.
+    fn check_param_fact(&mut self, func: &str, i: usize, evaluated: bool, a: &Expr) {
+        if !self.guard {
+            return;
+        }
+        self.count(1);
+        if evaluated {
+            return;
+        }
+        let Some((facts, names)) = self.param_facts.get(func) else {
+            return;
+        };
+        if facts.get(i) != Some(&true) {
+            return;
+        }
+        let name = names.get(i).cloned().unwrap_or_default();
+        self.error(format!(
+            "ICE: Core → MIR passes parameter {i} (`{name}`) of `{func}` a value that may \
+             be a thunk ({}), but the analysis says every call passes it evaluated",
+            shape(a)
+        ));
+    }
+
+    /// The guard where a top-level function becomes a closure (used as a
+    /// value or partially applied): whoever applies the closure passes
+    /// its arguments as they are, maybe thunks, so no parameter of it may
+    /// be trusted evaluated. The analyses give such a function no
+    /// parameter facts (`whnf_params` clears them at any use other than a
+    /// saturated call). An internal error in every build.
+    fn check_no_closure(&mut self, func: &str) {
+        if !self.guard {
+            return;
+        }
+        self.count(1);
+        let Some((facts, names)) = self.param_facts.get(func) else {
+            return;
+        };
+        let Some(i) = facts.iter().position(|f| *f) else {
+            return;
+        };
+        let name = names.get(i).cloned().unwrap_or_default();
+        self.error(format!(
+            "ICE: Core → MIR makes a closure of `{func}`, but the analysis says every \
+             call passes its parameter {i} (`{name}`) evaluated"
+        ));
+    }
+
+    /// The facts of the results of `func` (all unknown when it has none):
+    /// the only source of the fields a caller binds evaluated where it
+    /// takes the call apart (`LetMulti` in `case_multi`; `join_into`'s
+    /// calls and `join_case`'s branches use only the lowering's own
+    /// judgment), and what the guard checks at `func`'s returns.
+    fn result_facts(&self, func: &str) -> &[bool] {
+        self.multi_whnf.get(func).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The guard at a return of an unboxed tuple from the function being
+    /// lowered (`fb`): when the facts say that every return gives field
+    /// `i` evaluated, field `i` (`a`) must be evaluated by the lowering's
+    /// own judgment (`evaluated`); otherwise a caller would read a thunk
+    /// as a value. An internal error in every build.
+    fn check_result_fact(&mut self, fb: &Fb, i: usize, evaluated: bool, a: &Expr) {
+        if !self.guard {
+            return;
+        }
+        self.count(1);
+        if evaluated || self.result_facts(&fb.f.name).get(i) != Some(&true) {
+            return;
+        }
+        self.error(format!(
+            "ICE: Core → MIR returns field {i} of the unboxed tuple of `{}` as a value that \
+             may be a thunk ({}), but the analysis says every return gives it evaluated",
+            fb.f.name,
+            shape(a)
+        ));
+    }
+
+    /// The guard at a tail call of `func` from the function being lowered
+    /// (`fb`), both returning unboxed tuples: the callee's results are the
+    /// caller's, so every result the caller's facts call evaluated must
+    /// be evaluated in the callee's facts too. An internal error in every
+    /// build.
+    fn check_tail_results(&mut self, fb: &Fb, func: &str) {
+        if !self.guard {
+            return;
+        }
+        let mine = self.result_facts(&fb.f.name);
+        let theirs = self.result_facts(func);
+        self.count(mine.len());
+        let Some(i) = (0..mine.len()).find(|&i| mine[i] && theirs.get(i) != Some(&true)) else {
+            return;
+        };
+        self.error(format!(
+            "ICE: `{}` returns the results of its tail call of `{func}`, whose field {i} the \
+             analysis does not call evaluated, but says every return of `{}` gives it evaluated",
+            fb.f.name, fb.f.name
+        ));
+    }
+
     /// Lowers `e` for a lazy position: atoms and values directly, other
     /// boxed expressions as thunks, unboxed expressions eagerly.
     fn lazy(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<Operand> {
+        self.lazy_judged(fb, env, e).map(|(o, _)| o)
+    }
+
+    /// [`Lowerer::lazy`], and whether the operand is evaluated by the
+    /// lowering's own judgment (BUG-0339): a value it built or took in
+    /// WHNF, not a thunk, an unevaluated CAF or a variable that may be
+    /// either. The guard compares it with the facts of the analyses.
+    fn lazy_judged(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<(Operand, bool)> {
         match e {
             Expr::Var(i) => match env.get(&i.id).cloned() {
-                Some(Bound::Val { op, .. }) => Some(op),
-                Some(Bound::Known { .. }) => self.closure_of(fb, env, e),
+                Some(Bound::Val { op, whnf, .. }) => {
+                    let evaluated =
+                        whnf || matches!(op, Operand::Const(_)) || self.op_ty(fb, &op) != Ty::Ptr;
+                    Some((op, evaluated))
+                }
+                Some(Bound::Known { .. }) => self.closure_of(fb, env, e).map(|o| (o, true)),
                 None => {
                     self.error(format!("ICE: unbound variable `{}` in Core → MIR", i.name));
-                    Some(Operand::Const(Const::Int(0, Ty::Ptr)))
+                    Some((Operand::Const(Const::Int(0, Ty::Ptr)), true))
                 }
             },
             Expr::Global(g) if matches!(self.tops.get(g), Some(Top::Caf { .. })) => {
@@ -1198,22 +1548,30 @@ impl<'p> Lowerer<'p> {
                 let Some(Top::Caf { global }) = self.tops.get(g).cloned() else {
                     unreachable!()
                 };
-                if self.values.is_static(&global) {
+                let st = self.values.is_static(&global);
+                if st {
                     self.m.unforced.insert(global.clone());
                 }
-                Some(Operand::Var(fb.let_("caf", Ty::Ptr, Rhs::Global(global))))
+                Some((
+                    Operand::Var(fb.let_("caf", Ty::Ptr, Rhs::Global(global))),
+                    st,
+                ))
             }
-            Expr::Lit(_) | Expr::Lam(..) | Expr::Global(_) => self.whnf(fb, env, e),
-            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => self.lazy(fb, env, x),
-            Expr::Con(c, _, args) if self.is_newtype_ctor(c) => self.lazy(fb, env, &args[0]),
-            Expr::Con(..) if self.builds_value(env, e) => self.whnf(fb, env, e),
+            Expr::Lit(_) | Expr::Lam(..) | Expr::Global(_) => {
+                self.whnf(fb, env, e).map(|o| (o, true))
+            }
+            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => {
+                self.lazy_judged(fb, env, x)
+            }
+            Expr::Con(c, _, args) if self.is_newtype_ctor(c) => self.lazy_judged(fb, env, &args[0]),
+            Expr::Con(..) if self.builds_value(env, e) => self.whnf(fb, env, e).map(|o| (o, true)),
             _ => {
                 let mut extra = HashMap::new();
                 let t = self.type_of(env, &mut extra, e);
                 if self.rep(&t) != Ty::Ptr {
-                    return self.whnf(fb, env, e);
+                    return self.whnf(fb, env, e).map(|o| (o, true));
                 }
-                Some(self.thunk(fb, env, e))
+                Some((self.thunk(fb, env, e), false))
             }
         }
     }
@@ -1898,6 +2256,7 @@ impl<'p> Lowerer<'p> {
         arity: usize,
         given: Vec<Operand>,
     ) -> Operand {
+        self.check_no_closure(func);
         if arity - given.len() > ir::MAX_CLOSURE_ARITY {
             let target = self.curried(func, fvs.len(), given.len(), arity);
             let mut args = fvs;
@@ -2165,7 +2524,7 @@ impl<'p> Lowerer<'p> {
         };
         let ops = self.call_args(fb, env, &func, &fvs, &args)?;
         let rs = self.multi[&func].clone();
-        let known = self.multi_whnf.get(&func).cloned().unwrap_or_default();
+        let known = self.result_facts(&func).to_vec();
         let vars: Vec<Var> = bs
             .iter()
             .zip(&rs)
@@ -2237,6 +2596,8 @@ impl<'p> Lowerer<'p> {
         self.join_into(fb, env, scrut, j);
         let undone = env.restore(mark);
         self.count(undone);
+        // The lowering's own judgment of every jump (`join_into`), no fact
+        // of the analyses: nothing for the guard to check (BUG-0339).
         let evaluated = self.joins.remove(&j.0).unwrap_or_default();
         if !fb.reached(j) {
             return false;
@@ -2291,6 +2652,9 @@ impl<'p> Lowerer<'p> {
                 fb.term(Terminator::Jump(j, ops));
             }
             // A call of a function returning an unboxed tuple: its results.
+            // Only the unboxed ones count evaluated at the join: no result
+            // fact is used here, so the guard has nothing to check
+            // (BUG-0339); its arguments are checked in `call_args`.
             _ => {
                 let (head, args) = spine(e);
                 let known = self
