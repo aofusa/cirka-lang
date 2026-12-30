@@ -1,6 +1,6 @@
 # FEAT-1054: apps のハーネス (`tests/apps.rs`) が `ci-cases` (`CIRKA_TEST_FILTER`) で走らせるケースを絞る
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
@@ -15,22 +15,25 @@ CI の `ci-cases: <文字列>` は、統合テストの組に `CIRKA_TEST_FILTER
 - u7a-checkc (実行 52684250532、FEAT-0344 U7a) は、`ci-shards: apps-gui-2` と `ci-cases: mahjong/gui` で流した。それでも組の 55 件がすべて走り、`apps_gui_2` は 610.35 秒かかった。確かめたかった `mahjong/gui` のケースは 3 件 (`#fmt`・`#lint`・`#test`) だった。
 - FEAT-0344 の U7b・U7c・U7w は、同じ組を何度も流す。絞れれば、1 回あたり約 10 分を縮められる。
 
-`tests/apps.rs` に、ほかのハーネスと同じ絞り込みを入れる。
+`tests/apps.rs` のエントリ (`<ラベル>#fmt`・`#lint`・`#test`・`#cases`・`#build`・`<ラベル>/<ケース>`) を、ほかのハーネスと同じ絞り込みに通す。起票の時点では、ハーネスが変数を読まないと考えていたが、実際は読んでいた (メモ参照)。原因は計画 (`scripts/ci-plan.py`) が apps の 4 つの組の `cases` を空にしていたことだった。
 
 ## 作業内容
 
-- [ ] `tests/apps.rs` が `CIRKA_TEST_FILTER` を読む。空でなければ、名前にその文字列を含むケースだけを走らせる。名前は、結果の行に出る名前 (`apps/games-core/mahjong/gui#test` など) とする。4 つのテスト (`apps`・`apps_gui_1`・`apps_gui_2`・`apps_gui_3`) のすべてで同じにする
-- [ ] 必須の一覧 (`REQUIRED_GUI`・`REQUIRED_REST`) は、絞る前に見つけたプロジェクトで、今と同じに確かめる (`check_half` が `require_labels` に渡すのは、走ったケースではなく、見つけたプロジェクトの名前である)。絞るのは、その後のケースだけにする。絞らないときの件数は変えない
-- [ ] 絞った実行で 1 つのケースも走らなければ、赤にする。10-testing.md §6 の「何も走らなかった実行は通さない」から `apps` の除外を外し、apps の組も `Counts` の `--require-cases` の見張りに入れる (`ci.yml` の `Counts` のステップは、`CASES` があれば、すでにどの組にも `--require-cases` を渡している。apps の組で 0 件が起きうるようになるだけである)
-- [ ] `ci.yml` と `ci-plan.py` の `ci-cases` の説明を、apps の組も絞ることに合わせる
+- [ ] `scripts/ci-plan.py` が、`ci-cases` を apps の 4 つの組にも渡す (`cases` の条件から `n not in NO_VALGRIND` を外す。`valgrind` の条件と `NO_VALGRIND` は、apps のハーネスが自分で valgrind を動かすので、そのまま)。これで `matrix.cases` が `CIRKA_TEST_FILTER` と `Counts` の `--require-cases` に届く
+- [ ] 必須の一覧 (`REQUIRED_GUI`・`REQUIRED_REST`) は、今のまま `check_half` が `run_suite` の前に、見つけたプロジェクトで確かめる (変えない)。絞るのは `run_suite` (`run_cases`) の中のケースだけである
+- [ ] 絞った実行で 1 つのケースも走らなければ赤にする。10-testing.md §6 の「何も走らなかった実行は通さない」から `apps` の除外を外し、理由 (エントリが `run_suite` の絞り込みを通ること、計画が apps の組にも `ci-cases` を渡すので `--require-cases` が効くこと) を書く
+- [ ] `ci.yml` と `ci-plan.py` の `ci-cases` の説明を、apps の組も絞ることに合わせる (動作は変えない)
+- [ ] `tests/cross_build.rs` の `ci_cases_sets_the_case_filter_and_ends_the_full_run` を合わせる (`lint`・`unit`・`runtime` だけが空、apps の 4 つは `net_tls_`)
 
 ## 受け入れ条件
 
-- [ ] `tests/apps.rs` の単体のテスト: 絞り込みの文字列によるケースの選び方 (含む・含まない・空の文字列は絞らない) と、絞っても、必須のプロジェクトが欠ければ赤になること
-- [ ] CI: `ci-shards: apps-gui-2` と `ci-cases: mahjong/gui` の実行で、`mahjong/gui` のケースだけが走る (件数をメモに書く)。当たるケースのない文字列での実行は、`Counts` で赤になる (expect red)
+- [ ] 計画のテスト (`tests/cross_build.rs`): `ci-cases` を付けると、`lint`・`unit`・`runtime` 以外のすべての組 (apps の 4 つを含む) に `cases` が入る。`ci-memcheck` だけのときは、apps の組の `cases` も `valgrind` も空のまま
+- [ ] CI: `ci-shards: apps-gui-2` と `ci-cases: mahjong/gui` の実行で、`mahjong/gui` のエントリだけが走る (件数をメモに書く)。当たるケースのない文字列での実行は、`Counts` で赤になる (expect red)
 - [ ] 絞らない全体の実行で、apps の 4 つの組の件数が変わらない
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [ ] `scripts/ci.sh` が通る
 
 ## メモ
 
 - 2026-12-30 起票。u7a-checkc (52684250532) の apps-gui-2 のログは `[apps-gui-2] 55 passed, 0 failed, 0 skipped` と `finished in 610.35s` だった。run の commit には `ci-shards: apps-gui-2` と `ci-cases: mahjong/gui` の 2 行があった。`tests/apps.rs` には、`CIRKA_TEST_FILTER` を読む所がない (grep で 0 件)。実装は軽量のモデルで、BUG-0340 の IR の門が済んだ後に行う (レビューの決定)。
+- 2026-12-30 前提の訂正: `tests/apps.rs` の `run_projects` はエントリを `run_suite` に渡し、`run_suite` は `cirka_testkit::run_cases` を呼ぶ。`run_cases` (`crates/cirka-testkit/src/lib.rs`) は `CIRKA_TEST_FILTER` を名前の部分文字列として読み、合うケースだけを残す。つまりハーネスは絞り込みをすでに読んでいて、`ci-cases` が apps の組を絞れなかった原因は、`scripts/ci-plan.py` が apps の組の `cases` を空にしていた (9d3100ca) ことだけだった。上の起票のメモの「grep で 0 件」は、`CIRKA_TEST_FILTER` の名前を `tests/apps.rs` の中で探しただけで、`run_suite` の先を見ていなかった。このため作業を最小にした (コミット 98bdc680: `ci-plan.py` の `cases` の条件、`ci-cases` のテスト、説明)。`tests/apps.rs` のコードは変えない。ブランチ `feat/p5-f1054` (86278f39) に、`select_entries`・`found_half` と単体のテストを足した最初の大きい版がある (`run_cases` と `check_half` の重複なので使わない)。
+- 2026-12-30 CI (81b0cc9d)。数は、取ってきたログの組ごとの行 (`[組] P passed, F failed, S skipped`)・libtest の `test result:` の行・totals の `@harness-cases` を grep と Python で数え、統合の全体の実行 integ3-full (52691766529) と比べたもの。f54-b (52713371660、`ci-shards: apps-gui-2` と `ci-cases: mahjong/gui`) は緑: `[apps-gui-2] 4 passed, 0 failed, 0 skipped` (絞らないと 55)、`[apps-tests]` の行は `apps/games-core/mahjong/gui: 93 passed, 0 failed` の 1 つだけ、`@harness-cases 4 0 0`、libtest は `1 passed; … 7 filtered out`。f54-c (52715630971、当たるケースのない `ci-cases: no-such-case-f1054`、expect red) は狙いどおり赤: `test (apps-gui-2)` の `Counts` の段が `test-counts: ci-cases: 'no-such-case-f1054' matched no case that ran in this shard` を出し、`[apps-gui-2] 0 passed, 0 failed, 0 skipped`・`@harness-cases 0 0 0` だった。f54-a (52713317360、`lint`・`unit`・`misc`・`apps` を絞らずに) は緑: `[apps] 656 passed, 0 failed, 0 skipped` (integ3-full と同じ)、misc の組ごとの件数と libtest (241 passed・9 ignored) も同じ、unit は 61 個のテストの実行ファイルで 1352 passed (同じ)、`ci_cases_sets_the_case_filter_and_ends_the_full_run ... ok`。残る GUI の 3 つの組 (apps-gui-1〜3) を絞らずに流した件数と `scripts/ci.sh` の全体は、main に入れる前の全体の実行で確かめる。

@@ -55,7 +55,9 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              x10 (at most 360 minutes). Refused with
                              `ci-mode: bless`, `ci-bench`,
                              `ci-bootstrap-measure` and `ci-dense-bench`
-    ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards: the
+    ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards, the
+                             apps shards too (their entries go through the
+                             same filter, FEAT-1054): the
                              harness runs only the cases whose name contains
                              it (not a full run); a shard in which no case
                              ran fails (the Counts step), e.g. `ci-cases: net_tls_`
@@ -428,9 +430,12 @@ def main():
             if memcheck and is_integration(SHARDS[n][1]) and n not in NO_VALGRIND
             else "",
             "need_runs": "1" if memcheck and n in COUNTS_VALGRIND else "",
-            # apps and apps-gui-1 to apps-gui-3 have their own harness, which
-            # does not read the filter.
-            "cases": cases if is_integration(SHARDS[n][1]) and n not in NO_VALGRIND else "",
+            # Every integration shard gets the case filter, apps and
+            # apps-gui-1 to apps-gui-3 too: their entries go through
+            # run_suite and run_cases like those of the other harnesses
+            # (tests/apps.rs, FEAT-1054). They are not run under memcheck
+            # (NO_VALGRIND), so only `valgrind` leaves them out.
+            "cases": cases if is_integration(SHARDS[n][1]) else "",
             "cmds": "\n".join(
                 with_filter(c, flt)
                 for c in (
