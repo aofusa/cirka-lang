@@ -643,6 +643,14 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
         })
         .map_err(|e| vec![Diagnostic::error(e)]);
     }
+    // The parts of the target (runtime, sysroot, linker) are checked before
+    // the link, which would fail without saying why (23-distribution.md §7).
+    crate::layout::check_target_parts(
+        cfg,
+        crate::layout::Layout::current().as_ref(),
+        target.triple,
+    )
+    .map_err(|e| vec![Diagnostic::error(e)])?;
     // clang gets the triple of the IR (`--target` over `CIRKA_TARGET`).
     let cfg = &Config {
         target: target.triple.to_string(),

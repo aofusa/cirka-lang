@@ -8,6 +8,7 @@
 //! `<bin>` as a parameter; only [`Layout::current`] reads the executable's
 //! location.
 
+use crate::Config;
 use std::path::{Path, PathBuf};
 
 /// The installed layout around the directory `<bin>` of `cirka`:
@@ -99,10 +100,99 @@ pub fn use_installed_solver() {
     }
 }
 
+/// The kind of a target for [`check_target_parts`]; the triple of a target
+/// that the compiler does not have yet (`x86_64-pc-windows-gnu`, FEAT-0351)
+/// is told by its name.
+enum Kind {
+    Linux,
+    MacOs,
+    WindowsGnu,
+}
+
+impl Kind {
+    fn of(triple: &str) -> Option<Kind> {
+        if triple.contains("windows") {
+            // The msvc form (ADR-283) keeps its own variables
+            // (`CIRKA_WINDOWS_SDK_DIR`) and errors.
+            triple.ends_with("-gnu").then_some(Kind::WindowsGnu)
+        } else if triple.contains("apple") {
+            Some(Kind::MacOs)
+        } else if triple.contains("linux") {
+            Some(Kind::Linux)
+        } else {
+            None
+        }
+    }
+
+    /// The directory of `lib/cirka/sysroot` that the target needs.
+    fn sysroot(&self) -> Option<&'static str> {
+        match self {
+            Kind::Linux => None,
+            Kind::MacOs => Some("macos"),
+            Kind::WindowsGnu => Some("x86_64-w64-mingw32"),
+        }
+    }
+
+    /// The linker clang finds next to itself (`-fuse-ld=lld`, ADR-422).
+    fn linker(&self) -> &'static str {
+        match self {
+            Kind::MacOs => "ld64.lld",
+            Kind::Linux | Kind::WindowsGnu => "ld.lld",
+        }
+    }
+}
+
+/// The error of a target whose parts (the runtime directory, the sysroot,
+/// the linker) are not all in this installation: the light image, or the
+/// archive of another OS (23-distribution.md §7). It lists exactly the parts
+/// that are missing, and is made before the link, which would fail in a
+/// way that does not say why.
+///
+/// The target of this machine is not checked (its runtime and linker come
+/// from the old ways too), nor is the msvc form of Windows, which keeps its
+/// own errors. A part is present when the environment names it (the
+/// runtime, `CIRKA_RUNTIME_DIR`) or `layout` holds it; the linker is
+/// checked only for a clang of the layout.
+pub fn check_target_parts(
+    cfg: &Config,
+    layout: Option<&Layout>,
+    triple: &str,
+) -> Result<(), String> {
+    if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == triple) {
+        return Ok(());
+    }
+    let Some(kind) = Kind::of(triple) else {
+        return Ok(());
+    };
+    let mut missing: Vec<String> = Vec::new();
+    if cfg.runtime_dir.is_none() && !layout.is_some_and(|l| l.rt_dir(triple).is_dir()) {
+        missing.push(format!("lib/cirka/rt/{triple}"));
+    }
+    if let Some(name) = kind.sysroot()
+        && !layout.is_some_and(|l| l.sysroot_dir(name).is_some())
+    {
+        missing.push(format!("lib/cirka/sysroot/{name}"));
+    }
+    if let Some(l) = layout
+        && Path::new(&cfg.clang).starts_with(l.llvm_bin())
+        && l.tool(kind.linker()).is_none()
+    {
+        missing.push(format!("libexec/llvm/bin/{}", kind.linker()));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "target `{triple}` needs parts that this installation does not contain: {}. \
+         This is the light image or an archive for another OS; use the cross image \
+         (cirka:cross) or the Linux archive to build for this target.",
+        missing.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Config;
     use crate::native::{RuntimeKind, find_runtime_in};
     use std::collections::HashMap;
 
@@ -256,5 +346,79 @@ mod tests {
         assert_eq!(cfg, Config::from_lookup(|_| None));
         assert_eq!(cfg.clang, "clang");
         assert_eq!(cfg.z3, None);
+    }
+
+    /// The error of a target whose parts are missing names exactly those
+    /// (23 §7); a part that is there is not named.
+    #[test]
+    fn names_the_missing_parts_of_a_target() {
+        let win = "x86_64-pc-windows-gnu";
+        let root = installed("parts");
+        let layout = Layout::at(&root.bin());
+        let cfg = from(&[], &layout);
+        // The layout has no part of the Windows target: the message of §7,
+        // word for word.
+        let want = "target `x86_64-pc-windows-gnu` needs parts that this installation does not \
+                    contain: lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/x86_64-w64-mingw32. \
+                    This is the light image or an archive for another OS; use the cross image \
+                    (cirka:cross) or the Linux archive to build for this target."
+            .to_string();
+        // The sysroot directory is there in `installed`; take it away first.
+        std::fs::remove_dir_all(root.0.join("lib/cirka/sysroot")).unwrap();
+        assert_eq!(check_target_parts(&cfg, Some(&layout), win), Err(want));
+        // One part present: it is not named.
+        root.put("lib/cirka/rt/x86_64-pc-windows-gnu/");
+        let e = check_target_parts(&cfg, Some(&layout), win).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/sysroot/x86_64-w64-mingw32. "),
+            "{e}"
+        );
+        assert!(!e.contains("lib/cirka/rt/"), "{e}");
+        // The linker of the layout's clang is a part too (`ld.lld`).
+        root.put("lib/cirka/sysroot/x86_64-w64-mingw32/");
+        let lld = root.0.join("libexec/llvm/bin").join(exe("ld.lld"));
+        std::fs::remove_file(&lld).unwrap();
+        let e = check_target_parts(&cfg, Some(&layout), win).unwrap_err();
+        assert!(e.contains("contain: libexec/llvm/bin/ld.lld. "), "{e}");
+        assert!(!e.contains("lib/cirka/"), "{e}");
+        // Everything there: no error.
+        std::fs::write(&lld, "x").unwrap();
+        assert_eq!(check_target_parts(&cfg, Some(&layout), win), Ok(()));
+        // A clang that is not the layout's (`CIRKA_CLANG`, PATH) brings its
+        // own linker; `CIRKA_RUNTIME_DIR` names the runtime.
+        let env = Config {
+            clang: "clang-23".to_string(),
+            runtime_dir: Some(PathBuf::from("/rt")),
+            ..Config::default()
+        };
+        let e = check_target_parts(&env, Some(&layout), "aarch64-apple-darwin");
+        if cirka_codegen_llvm::target::host_target()
+            .is_some_and(|h| h.triple == "aarch64-apple-darwin")
+        {
+            assert_eq!(e, Ok(()));
+        } else {
+            let e = e.unwrap_err();
+            assert!(e.contains("contain: lib/cirka/sysroot/macos. "), "{e}");
+        }
+        // No layout at all (the executable's place is not known).
+        let none = Config::default();
+        let e = check_target_parts(&none, None, win).unwrap_err();
+        assert!(
+            e.contains("lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/"),
+            "{e}"
+        );
+    }
+
+    /// The target of this machine, the msvc form and unknown triples are
+    /// not checked.
+    #[test]
+    fn other_targets_are_not_checked() {
+        let root = Root::new("others");
+        let layout = Layout::at(&root.bin());
+        let cfg = Config::default();
+        let host = cirka_codegen_llvm::target::host_target().unwrap().triple;
+        for t in [host, "x86_64-pc-windows-msvc", "riscv64-unknown-elf"] {
+            assert_eq!(check_target_parts(&cfg, Some(&layout), t), Ok(()), "{t}");
+        }
     }
 }
