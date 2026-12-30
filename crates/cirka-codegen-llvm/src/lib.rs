@@ -924,6 +924,17 @@ const TLS_ADDR_FN: &str = concat!(
     "  ret ptr %p\n}\n",
 );
 
+/// A field `var` (field `field` of the object being dropped) whose own
+/// fields `fields` (of constructor `ctor`) were dup'ed as `dups`: the
+/// nested level of a drop specialization (BUG-0346).
+struct SpecField {
+    field: u32,
+    var: Var,
+    ctor: CtorRef,
+    fields: Vec<u32>,
+    dups: Vec<Var>,
+}
+
 /// Emission state of one function body.
 struct FnCtx<'a> {
     f: &'a Function,
@@ -2336,6 +2347,12 @@ impl<'m> Gen<'m> {
     /// the cell is freed (or becomes the reuse token); otherwise the fields
     /// are dup'ed and `x` is decremented. Returns the number of
     /// instructions consumed.
+    ///
+    /// A dup'ed `y` may also be a field of a field `z` of `x` that is not
+    /// dup'ed itself (BUG-0346): when `x` is unique its reference to `z`
+    /// passes to this frame, so `z` gets the same test in place of its
+    /// drop ([`Self::drop_spec_field`]). When `z` is dup'ed too, it lives
+    /// on, and the dups of its fields stay plain dups.
     fn try_drop_spec(
         &mut self,
         c: &mut FnCtx<'_>,
@@ -2361,16 +2378,56 @@ impl<'m> Gen<'m> {
         };
         let mut ctor = None;
         let mut fields = Vec::new();
+        let mut nested: Vec<SpecField> = Vec::new();
         for y in &dups {
             let (obj, cr, fi) = *projs.get(y)?;
-            if obj != x || ctor.is_some_and(|c0| c0 != cr) || fields.contains(&fi) {
+            if obj == x {
+                if ctor.is_some_and(|c0| c0 != cr) || fields.contains(&fi) {
+                    return None;
+                }
+                ctor = Some(cr);
+                fields.push(fi);
+                continue;
+            }
+            // `y` is field `fi` of `obj`, itself field `zfi` of `x`.
+            let (zo, zcr, zfi) = *projs.get(&obj)?;
+            if zo != x || ctor.is_some_and(|c0| c0 != zcr) {
                 return None;
             }
-            ctor = Some(cr);
-            fields.push(fi);
+            ctor = Some(zcr);
+            match nested.iter_mut().find(|n| n.field == zfi) {
+                Some(n) => {
+                    if n.var != obj || n.ctor != cr || n.fields.contains(&fi) {
+                        return None;
+                    }
+                    n.fields.push(fi);
+                    n.dups.push(*y);
+                }
+                None => nested.push(SpecField {
+                    field: zfi,
+                    var: obj,
+                    ctor: cr,
+                    fields: vec![fi],
+                    dups: vec![*y],
+                }),
+            }
         }
         let ctor = ctor?;
         let def = self.m.ctor(ctor);
+        // The unique path drops each pointer field; a field taken apart
+        // is one of them.
+        let is_ptr = |i: u32| def.fields.get(i as usize).is_some_and(|fd| fd.ty.is_ptr());
+        if !nested.iter().all(|n| is_ptr(n.field)) {
+            return None;
+        }
+        // A field of `x` that is dup'ed as well stays alive: the dups of
+        // its fields do not depend on `x` and are done first.
+        let (plain, nested): (Vec<SpecField>, Vec<SpecField>) =
+            nested.into_iter().partition(|n| fields.contains(&n.field));
+        let plain: Vec<Var> = plain.into_iter().flat_map(|n| n.dups).collect();
+        for y in &plain {
+            self.emit_dup(c, &var(*y));
+        }
         let xo = var(x);
         let rc = c.t();
         let is1 = c.t();
@@ -2387,8 +2444,14 @@ impl<'m> Gen<'m> {
         c.label(&uniq);
         for (i, fd) in def.fields.iter().enumerate() {
             if fd.ty.is_ptr() && !fields.contains(&(i as u32)) {
-                let fv = Self::load_field(c, &xo, def.slot(i), Ty::Ptr);
-                self.emit_drop(c, &fv);
+                match nested.iter().find(|n| n.field == i as u32) {
+                    // Owned now: `z`'s own test replaces its drop.
+                    Some(n) => self.drop_spec_field(c, n),
+                    None => {
+                        let fv = Self::load_field(c, &xo, def.slot(i), Ty::Ptr);
+                        self.emit_drop(c, &fv);
+                    }
+                }
             }
         }
         if tok.is_none() {
@@ -2397,7 +2460,7 @@ impl<'m> Gen<'m> {
         let uniq_end = c.cur.clone();
         c.line(&format!("br label %{done}"));
         c.label(&shared);
-        for y in &dups {
+        for y in dups.iter().filter(|y| !plain.contains(*y)) {
             self.emit_dup(c, &var(*y));
         }
         self.emit_drop(c, &xo);
@@ -2411,6 +2474,43 @@ impl<'m> Gen<'m> {
             ));
         }
         Some(k + 1)
+    }
+
+    /// The drop of field `n.var` of a unique object being freed, whose
+    /// fields `n.dups` were dup'ed (BUG-0346): when it is unique too, the
+    /// dups cancel, its other pointer fields are dropped and its cell is
+    /// freed; otherwise the fields are dup'ed and it is decremented.
+    fn drop_spec_field(&mut self, c: &mut FnCtx<'_>, n: &SpecField) {
+        let def = self.m.ctor(n.ctor);
+        let zo = var(n.var);
+        let rc = c.t();
+        let is1 = c.t();
+        let (uniq, shared, done) = (
+            self.fresh_label("dspec.uniq"),
+            self.fresh_label("dspec.shared"),
+            self.fresh_label("dspec.done"),
+        );
+        c.line(&format!(
+            "{rc} = load atomic i32, ptr {zo} unordered, align 8{TBAA_HEADER}"
+        ));
+        c.line(&format!("{is1} = icmp eq i32 {rc}, 1"));
+        c.line(&format!("br i1 {is1}, label %{uniq}, label %{shared}"));
+        c.label(&uniq);
+        for (i, fd) in def.fields.iter().enumerate() {
+            if fd.ty.is_ptr() && !n.fields.contains(&(i as u32)) {
+                let fv = Self::load_field(c, &zo, def.slot(i), Ty::Ptr);
+                self.emit_drop(c, &fv);
+            }
+        }
+        self.free_obj(c, &zo, def.size());
+        c.line(&format!("br label %{done}"));
+        c.label(&shared);
+        for y in &n.dups {
+            self.emit_dup(c, &var(*y));
+        }
+        self.emit_drop(c, &zo);
+        c.line(&format!("br label %{done}"));
+        c.label(&done);
     }
 
     fn try_tail(&mut self, c: &mut FnCtx<'_>, rhs: &Rhs) -> bool {
@@ -4018,6 +4118,107 @@ entry:
             get.contains("switch i16") && get.contains("cirka_panic"),
             "{get}"
         );
+    }
+
+    /// Drop specialization of fields of fields (BUG-0346): `take` matches
+    /// a pair and the box in it and keeps a field of each. After Perceus
+    /// and the sinking of dups both dups come right before the drop of the
+    /// pair, and the pair and then the box get a uniqueness test. When both
+    /// are unique, neither field is counted and both cells are freed in
+    /// place; a shared box has its field dup'ed and is decremented; a
+    /// shared pair has both fields dup'ed.
+    #[test]
+    fn specializes_the_drops_of_fields_of_fields() {
+        let src = "type C { C = 0 { h: ptr, t: ptr } }
+type B { B = 0 { p: ptr, n: i64 } }
+type I { I = 0 { v: i64 } }
+type P { P = 0 { a: ptr, b: ptr, k: i64 } }
+
+fn take(x: ptr) -> ptr {
+entry:
+  switch x { C.C => c }
+c:
+  let h = proj x C.C.h
+  let b = proj x C.C.t
+  switch b { B.B => inner }
+inner:
+  let p = proj b B.B.p
+  let n = proj b B.B.n
+  let r = alloc P.P(p, h, n)
+  ret r
+}
+
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let b1 = alloc B.B(i2, 10)
+  let x1 = alloc C.C(i1, b1)
+  let r = call take(x1)
+  switch r { P.P => out }
+out:
+  let k = proj r P.P.k
+  ret k
+}
+";
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        cirka_mir::perceus::run(&mut m);
+        let errs = cirka_mir::verify::verify_module(&m);
+        assert!(
+            errs.is_empty(),
+            "{}",
+            cirka_mir::verify::render_errors(&errs)
+        );
+        let r = cirka_mir::interp::run(&m, b"", 1_000_000).unwrap();
+        assert_eq!((r.exit_code, r.leaked), (10, 0));
+        // Two uniqueness tests in the optimized runtime's code too.
+        let take = function_ir(&emit(&m, Options::default()), "take");
+        let tests = take
+            .lines()
+            .filter(|l| l.starts_with("dspec.uniq") && l.ends_with(':'))
+            .count();
+        assert_eq!(tests, 2, "{take}");
+        // The checking runtime's code calls the runtime for every count,
+        // which makes the paths easy to tell apart.
+        let checked = emit(
+            &m,
+            Options {
+                debug_rt: true,
+                ..Options::default()
+            },
+        );
+        let take = function_ir(&checked, "take");
+        let lines: Vec<&str> = take.lines().collect();
+        let labels = |prefix: &str| -> Vec<usize> {
+            (0..lines.len())
+                .filter(|&i| lines[i].starts_with(prefix) && lines[i].ends_with(':'))
+                .collect()
+        };
+        // In the text: the pair's unique path (holding the box's test: its
+        // unique path, shared path and join), then the pair's shared path
+        // and join.
+        let (uniq, shared, done) = (
+            labels("dspec.uniq"),
+            labels("dspec.shared"),
+            labels("dspec.done"),
+        );
+        assert_eq!((uniq.len(), shared.len(), done.len()), (2, 2, 2), "{take}");
+        let count = |from: usize, to: usize, what: &str| {
+            lines[from..to].iter().filter(|l| l.contains(what)).count()
+        };
+        // Both unique: no count is touched, and both cells are freed.
+        assert_eq!(count(uniq[0], shared[0], "@cirka_dup("), 0, "{take}");
+        assert_eq!(count(uniq[0], shared[0], "@cirka_drop("), 0, "{take}");
+        assert_eq!(count(uniq[1], shared[0], "@cirka_free_raw("), 1, "{take}");
+        assert_eq!(count(done[0], shared[1], "@cirka_free_raw("), 1, "{take}");
+        // The box shared: its field is dup'ed and the box decremented.
+        assert_eq!(count(shared[0], done[0], "@cirka_dup("), 1, "{take}");
+        assert_eq!(count(shared[0], done[0], "@cirka_drop("), 1, "{take}");
+        // The pair shared: both fields are dup'ed and the pair decremented.
+        assert_eq!(count(shared[1], done[1], "@cirka_dup("), 2, "{take}");
+        assert_eq!(count(shared[1], done[1], "@cirka_drop("), 1, "{take}");
+        // No other dup is left in the function.
+        assert_eq!(count(0, lines.len(), "@cirka_dup("), 3, "{take}");
     }
 
     /// The definition of the function `name` in the LLVM IR `ir`.
