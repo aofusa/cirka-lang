@@ -78,11 +78,11 @@
 | macOS: Apple の SDK の使用許諾 | Apple の条文そのものは **読めていない**。二次の資料 (Apple の開発者フォーラム、osxcross・xmac・tinygo の説明) は「SDK は再配布しない」とする | — | **不明**。Apple の SDK も、そこから写したファイルも **再配布しない** |
 | macOS の関数の availability | `spawn.h` (xnu・Libc の公開ソースの写し)、`time.h` (Libc-1353.41.1)、開発者の報告 (`clock_gettime` が 10.12 から) | §5.5 | Apple のドキュメントのページは読めていない |
 | lld の Mach-O の署名 | `https://reviews.llvm.org/D97994` とコミットの記録の検索結果 | arm64 の Mach-O はアドホックの署名がないと OS が拒む。lld は arm64 のバイナリに既定で署名する (`-adhoc_codesign`、`-no_adhoc_codesign`) | 動作は **要確認** (D3 の試験と実機) |
-| llvm-mingw | `https://github.com/mstorsjo/llvm-mingw` (README、`LICENSE.txt`、リリース `20261215` の API)。ビルドのスクリプト (`build-llvm.sh`・`strip-llvm.sh`) の既定は **査読者が読んだ** | 作りは ISC。道具は主に LLVM の Apache-2.0 (LLVM の例外付き)。LLVM 23.1.8。配布物 (圧縮): Linux x86_64 約 84 MB (Ubuntu 22.04 で作ったもの)、Linux aarch64 約 78 MB、macOS universal 約 125 MB、Windows x86_64 約 191 MB。査読者の読み: `build-llvm.sh` の既定は `LINK_DYLIB=ON` なので、道具は `libLLVM` などの共有ライブラリに動的にリンクされる。`strip-llvm.sh` は `lld-link` を消し、`ld64.lld` などを削る | LLVM の道具と mingw-w64 の部品の出所として使ってよい。**道具は静的ではなく、共有ライブラリも一緒に要る。`lld-link`・`ld64.lld` は配布物にない可能性がある** (§8.1)。含める部品のライセンス文は元のソースから集める (§8.4) |
+| llvm-mingw | `https://github.com/mstorsjo/llvm-mingw` (README、`LICENSE.txt`、リリース `20261215` の API)。ビルドのスクリプト (`build-llvm.sh`・`strip-llvm.sh`) の既定は **査読者が読んだ** | 作りは ISC。道具は主に LLVM の Apache-2.0 (LLVM の例外付き)。LLVM 23.1.8。配布物 (圧縮): Linux x86_64 約 84 MB (Ubuntu 22.04 で作ったもの)、Linux aarch64 約 78 MB、macOS universal 約 125 MB、Windows x86_64 約 191 MB。査読者の読み: `build-llvm.sh` の既定は `LINK_DYLIB=ON` なので、道具は `libLLVM` などの共有ライブラリに動的にリンクされる。`strip-llvm.sh` は `lld-link` を消し、`ld64.lld` などを削る。**D1a が 20261215 の配布物を静的に調べた結果 (2026-12-30、FEAT-0350 のメモ): `lld-link` は Linux・macOS では `lld` への記号リンクとしてあり、Windows には `lld-link.exe` も `lld.exe` もなく、`ld64.lld` はどの配布物にもない** | LLVM の道具と mingw-w64 の部品の出所として使ってよい。**道具は静的ではなく、共有ライブラリも一緒に要る。`ld64.lld` は配布物にないので、`lld` への記号リンクを自分で足す** (§8.1。決定は ADR-422)。含める部品のライセンス文は元のソースから集める (§8.4) |
 | LLVM 公式 | `https://api.github.com/repos/llvm/llvm-project/releases/latest` (`llvmorg-23.1.8`) | 見えた配布物は `LLVM-23.1.8-Linux-X64.tar.xz` (約 2.0 GB) など全部入りの大きなものだけ。macOS・Windows (x86_64) の小さな配布物は見つからなかった (一覧は不完全かもしれない) | Apache-2.0 + LLVM の例外。大きさのため丸ごとは使わない (§8.1) |
 | mingw-w64 (Windows の既定。§4) | `https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt` | BSD 風 (GPL と両立するとされる)・ISC・MIT 風・BSD 2 条項・gdtoa・Sun の数学ライブラリなどの混在。バイナリの再配布は、著作権表示と条件を付属の文書に載せれば許される。**Cephes の一部は条件が確認されていない (FIXME の注記)**。**ヘッダと IDL の一部は Wine 由来の LGPL 2.1 以降** | **ファイル単位で調べる** (§4.5)。ヘッダは入れない (LGPL の部分を避ける)。入れる `.a` のメンバー (`libmingwex.a` の数学関数など) に Cephes 由来のものがあるか、`libuuid` のような Wine 由来のものが入るかは **不明** (D2 が調べるまで、入れる一覧は確定しない) |
 | SDL3 (zlib)・MoltenVK (Apache-2.0) | 今の `docker/Dockerfile.macos`・`Dockerfile.windows` の記述 | 再配布できるライセンスと書いてある | 入れない (§9.5) |
-| z3 (公式の配布物) | — (一般に知られる MIT) | アーカイブとイメージに入れる、固定した公式の配布物の `LICENSE.txt` を `share/licenses/z3/` に置く (§8.3) | SBOM に載せる (§9.6) |
+| z3 (公式の配布物) | — (一般に知られる MIT)。**D1a が Windows の公式の配布物 (4.8.12・4.8.17) の中身を静的に見た (2026-12-30、FEAT-0350 のメモ)** | Linux・macOS の配布物は固定して入れ、`LICENSE.txt` を `share/licenses/z3/` に置く (§8.3)。**Windows の公式の配布物は、`z3.exe` が `msvcp140.dll`・`vcruntime140.dll`・`vcruntime140_1.dll` (Microsoft の C++ ランタイム) に依存し、zip にその 3 つの DLL が入っている** | **Windows のアーカイブは公式の配布物を使わない。** §2・この節の方針 (Microsoft の CRT をアーカイブにもイメージにも入れない) が、この 3 つの DLL を除く。代わりに、クロスイメージの上で llvm-mingw (UCRT。libc++ は静的にリンク) を使って z3 4.8.16 をソースからビルドして入れる (FEAT-0347)。ビルドが失敗したら、Windows のアーカイブは **z3 なしで出す** (検証を使うと、§7 の誤りが z3 と `CIRKA_Z3` を名指す。公開は止めない)。SBOM に載せる (§9.6) |
 
 ## 4. Windows: mingw-w64 (UCRT) でリンクする (ADR-403)
 
@@ -143,7 +143,7 @@ clang -O3 --target=x86_64-w64-mingw32 -fuse-ld=lld --sysroot=<sysroot>/x86_64-w6
 
 ### 4.7 Windows のアーカイブ
 
-Windows のアーカイブは Windows 向けのビルドだけを約束する (§8.3)。mingw-w64 のライブラリ・`lld-link` の役を持つリンカ・`clang` を持つ。Windows ホストで Visual Studio の開発用のプロンプトを使う利用者は、今までどおり `x86_64-pc-windows-msvc` で自分の SDK (`LIB`) を使える。
+Windows のアーカイブは Windows 向けのビルドだけを約束する (§8.3)。mingw-w64 のライブラリ・`ld.lld` (windows-gnu のリンクは clang が `ld.lld` を MinGW モードで呼ぶ。`lld-link`・`ld64.lld` は要らない)・`clang` を持つ。Windows ホストで Visual Studio の開発用のプロンプトを使う利用者は、今までどおり `x86_64-pc-windows-msvc` で自分の SDK (`LIB`) を使える。
 
 ## 5. macOS: Open SDK で Linux からリンクする (ADR-404)
 
@@ -249,10 +249,10 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 
 ### 6.1 配布した `cirka`・clang・lld が動く下限
 
-- 24.04 (glibc 2.39) の上でビルドした `cirka` は、古い配布で起動しない。llvm-mingw の Linux の配布物は Ubuntu 22.04 で作られている (§3) ので、その中の clang・lld の下限は glibc 2.35 (と、`libstdc++` の対応する版) である。
-- **選ぶ: 下限を glibc 2.35 にする** (Ubuntu 22.04 以降、Debian 12 以降など。RHEL 9 の 2.34 は含まない)。理由: 道具の側が 2.35 を要るので、それより下げるには LLVM を自分でビルドしなければならず (§8.1 の C)、費用が大きい。
+- 24.04 (glibc 2.39) の上でビルドした `cirka` は、古い配布で起動しない。llvm-mingw の Linux の配布物は Ubuntu 22.04 で作られている (§3) ので、その中の clang・lld が要る glibc は、D1a が ELF の記号で測ると最大 `GLIBC_2.34` で、`libstdc++` は `GLIBCXX_3.4.30` (GCC 12 以降) を要る (FEAT-0350 のメモ)。
+- **選ぶ: Linux のアーカイブが動く下限を、glibc 2.34 以降・`libstdc++` に `GLIBCXX_3.4.30` (GCC 12 以降)・システムの `libz.so.1` と `libzstd.so.1` にする** (D1a)。`libz`・`libzstd` は配布物に入っていないので、README に書く。対象は Ubuntu 22.04 以降、Debian 12 以降、Fedora 36 以降。**RHEL 9 は含まない** (glibc は 2.34 だが、`libstdc++` が GCC 11 のもの)。`libstdc++` は同梱しない。GCC のランタイムライブラリ例外により同梱は許されうるので、必要になったら再検討できる。理由: 道具の側が要るので、それより下げるには LLVM を自分でビルドしなければならず (§8.1 の C)、費用が大きい。
 - そのため、**Linux の `cirka`・ランタイムは Ubuntu 22.04 の上でビルドする**。`docker/Dockerfile.linux` (§9.1) は、24.04 の開発用のイメージではなく `ubuntu:22.04` (digest で固定) を基にし、Rust (`rust-toolchain.toml` の版を同じ手順で固定) と LLVM 23 を入れる。最後のイメージも同じ 22.04。musl の静的なリンクは選ばない: `bindgen` が libclang を動的に読み込むことと、clang・lld が glibc に動的にリンクされていることによる。
-- **試験:** (1) `dist-scan.py` が、アーカイブとイメージのすべての ELF の `GLIBC_2.x` の最大を調べ、**2.35 を超えれば失敗にする**。(2) 下限の配布 (`ubuntu:22.04` と `debian:12`) のコンテナの上で、アーカイブを展開し、`cirka --version` と hello のビルドと実行が通る。
+- **試験:** (1) `dist-scan.py` が、アーカイブとイメージのすべての ELF の `GLIBC_2.x` の最大を調べ、**2.35 を超えれば失敗にする** (道具の 2.34 ではなく、22.04 でビルドする `cirka` とランタイムの基盤の 2.35 が上限。実測が 2.34 以下なら、FEAT-0347 が上限を下げるかを決める)。あわせて `GLIBCXX_3.4.x` の最大が 3.4.30 を超えないことも調べる (§10.5 の 6b)。(2) 下限の配布 (`ubuntu:22.04` と `debian:12`) のコンテナの上で、アーカイブを展開し、`cirka --version` と hello のビルドと実行が通る。
 
 ### 6.2 出力が動く下限
 
@@ -268,18 +268,18 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 - **ターゲットの部品がない** (軽いイメージで windows・macos 向けを求めた。または、Windows・macOS のアーカイブで、自分の OS 以外を求めた): リンクの失敗にせず、リンクの前に誤りにする。D1 が、ターゲットごとに要る部品 (ランタイム・sysroot・リンカ) の有無を確かめ、ない部品を名指す。文言は、イメージにもアーカイブにも合う形にする:
   `error: target `x86_64-pc-windows-gnu` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/x86_64-w64-mingw32. This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
   (部品の名前は実際に欠けているものを並べる。「cross image」と「Linux archive」の案内は、約束する 2 つの配布物 (§8.3) を指す。)
-- z3 がない: 今のとおり、検証を使うプログラムは誤り (または検証を飛ばす設定) になる。
+- z3 がない: 今のとおり、検証を使うプログラムは誤り (または検証を飛ばす設定) になる。誤りは z3 と `CIRKA_Z3` を名指す。z3 なしで出す Windows のアーカイブ (§3・§8.3。ビルドが失敗したとき) も同じ誤りになる。
 - libclang がない: `bindgen` だけが誤りになる。
 
 ## 8. 配置とアーカイブ (ADR-405・ADR-406)
 
 ### 8.1 clang と lld
 
-必要な道具: `clang`・`ld.lld`・(Windows 向けに) `lld-link` の役のリンカ・(macOS 向けに) `ld64.lld` の役のリンカ・`llvm-ar`・`llvm-nm`・`llvm-objcopy`。
+必要な道具: `clang`・`ld.lld` (ELF と、Windows 向けの MinGW モード)・(macOS 向けに) `ld64.lld`・`llvm-ar`・`llvm-nm`・`llvm-objcopy`。ドライバは ELF と MinGW に `ld.lld`、Mach-O に `ld64.lld` を呼ぶ。`lld-link` は今の msvc の形 (`CIRKA_WINDOWS_SDK_DIR`) のためにだけ残る。
 
 | 案 | 内容 | 長所 | 短所 |
 |----|------|------|------|
-| A (第一候補) | **llvm-mingw のリリースの配布物から、必要な道具と、それが動的に要る共有ライブラリを取り出す** (リリースとファイルの SHA-256 を `dist/pins.toml` に固定)。LLVM 23.1.8 で、`CIRKA_LLVM_VERSION=23` と合う | 再現できる。出所が確かで、同じリリースから mingw-w64 の部品も取れる (§4.5) | **道具は静的ではない** (`LINK_DYLIB=ON`)。`libLLVM` などの共有ライブラリも要り、大きさが増える。`strip-llvm.sh` が `lld-link` を消し、`ld64.lld` を削っている。全ターゲットを持つかは **要確認** |
+| A (第一候補) | **llvm-mingw のリリースの配布物から、必要な道具と、それが動的に要る共有ライブラリを取り出す** (リリースとファイルの SHA-256 を `dist/pins.toml` に固定)。LLVM 23.1.8 で、`CIRKA_LLVM_VERSION=23` と合う | 再現できる。出所が確かで、同じリリースから mingw-w64 の部品も取れる (§4.5) | **道具は静的ではない** (`LINK_DYLIB=ON`)。`libLLVM` などの共有ライブラリも要り、大きさが増える。`ld64.lld` は配布物にない (`lld` への記号リンクを足す。下)。`lld-link` は Linux・macOS にだけあり、Windows にはない。X86・AArch64 の対象は Linux の `libLLVM` の記号で確かめた (D1a) |
 | B | LLVM の公式の配布物 | 出所が一次 | 全部入りが約 2.0 GB (Linux)。小さな版は macOS・Windows では見つからなかった |
 | C | 自分で LLVM を最小の構成でビルドする (静的、`lld` に全フレーバー、古い glibc の基盤) | 内容と glibc の下限を決められる | CI の時間が大きい (OS ごと) |
 | D | apt.llvm.org のパッケージ (イメージだけ) | 手軽 | 版と内容が固定しにくい。共有ライブラリが大きい |
@@ -288,6 +288,13 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
   1. 3 つのホスト (Linux・macOS・Windows) の配布物にある道具と、`ldd`・`otool -L`・`dumpbin` 相当で分かる共有ライブラリの閉包、その大きさ。
   2. **`lld-link` と `ld64.lld` が配布物になければ、`ld.lld` (または `lld`) を別の名前で呼んで同じ働きが得られるか。** lld は 1 つの実行ファイルで、名前 (`ld.lld`・`ld64.lld`・`lld-link`) か `-flavor` で動作を替える。ライブラリの側に COFF と Mach-O のフレーバーが残っているか (`clang --print-targets`・`ld.lld --version` と、ダミーのオブジェクトでのリンク) を確かめる。
   3. 残っていなければ、C に進む (最小の構成の LLVM をビルドする)。
+- **D1a の結果 (2026-12-30。上の 1〜3 の答え。静的な確認だけで、何も実行していない。数字と根拠は FEAT-0350 のメモ、固定は `dist/pins.toml` の `[llvm-mingw]` = リリース `20261215`・LLVM 23.1.8・UCRT):**
+  - **閉包と大きさ (1 の答え):** 道具と共有ライブラリの閉包は Linux 137.1 MiB (7 ファイル)・macOS 245.6 MiB (7 ファイル、2 つの CPU の分を含む)・Windows 128.9 MiB (`clang.exe` を含む 10 ファイル)。z3 は含まない。Linux の `RUNPATH` は `$ORIGIN/../lib`、macOS の `LC_RPATH` は `@loader_path/../lib` なので、`libexec/llvm/{bin,lib}` の配置のまま動く見込み。A を採る (C には進まない)。
+  - **`ld64.lld` と `lld-link` (2 の答え):** `lld` は `lld::elf`・`lld::coff`・`lld::macho`・`lld::mingw`・`lld::wasm` の入口を持つ (Linux の動的記号)。**Linux・macOS のアーカイブとクロスイメージは、`libexec/llvm/bin/` に `ld64.lld` を `lld` への記号リンクとして足す** (既にある `lld-link` の記号リンクのとなり)。**Windows のアーカイブは `ld64.lld` も `lld-link.exe` も要らない:** windows-gnu のリンクは clang が `ld.lld` を MinGW モードで呼び、Windows のアーカイブは macOS 向けにビルドしない (§8.3)。実際に動くことの確認は、D2 (Windows のプログラムを同梱の `ld.lld` の MinGW モードでリンクして実行する。FEAT-0351) と D3 (macOS のプログラムを `ld64.lld` でリンクして D3 の検査を通す。FEAT-0352) の受け入れ条件。clang が `-fuse-ld=lld` で `ld64.lld` を探す動きは D3 まで未確認 (§14)。
+  - **Windows の `clang.exe` は呼び出し役:** 13 KB の `clang.exe` が `clang-23.exe` を呼ぶ。アーカイブは **両方を同梱する** (`libLLVM-23.dll`・`libclang-cpp.dll`・`libc++.dll`・`libunwind.dll` も同じ `bin/` に要る)。
+  - **Linux のアーカイブの要件:** §6.1 (glibc 2.34 以降・`GLIBCXX_3.4.30`・システムの `libz.so.1` と `libzstd.so.1`)。clang の閉包は、これらのシステムのライブラリに頼る (配布物に入っていない)。
+  - **z3 (Windows):** 公式の Windows の z3 は Microsoft の C++ ランタイムを要るので (§3)、使わない。クロスイメージの上で、llvm-mingw (UCRT。libc++ は静的) で z3 4.8.16 をソースからビルドする。失敗したら Windows のアーカイブは z3 なしで出す (§7)。
+  - **z3 の版 (macOS):** 4.8.16 (§8.3)。2 つの CPU の z3 は、アーカイブを作るイメージの LLVM 23 の `llvm-lipo` で 1 つの universal にまとめる (llvm-mingw に `llvm-lipo` はない)。
 - **llvm-mingw の設定ファイル (`*.cfg`) と compiler-rt は mingw 用である。** Linux と macOS のリンクに混ざらないことを確かめる (D1):
   - clang は `--no-default-config` を付けて呼び、llvm-mingw の `<triple>-clang.cfg` が暗黙に読まれないようにする。
   - **builtins が要るか:** Linux は、今のとおりシステムの `libgcc` (GCC の導入先) がコンパイラ補助関数 (`__udivti3` など) を与える。macOS は libSystem (libcompiler_rt を再輸出) が与える。ランタイムは Rust の compiler-builtins を持つ。よって、**Linux・macOS 向けには compiler-rt の builtins は同梱しない** (見込み)。Windows 向けは、`___chkstk_ms` などが要る形 ((i)) のときだけ、mingw 用の builtins を sysroot に含める。リンクの試験 (全例題のリンクで未解決の記号がないこと) で確かめる。
@@ -310,7 +317,7 @@ cirka-<version>-<os>-<arch>/
 │           ├── x86_64-w64-mingw32/…                     # mingw-w64 のライブラリ (§4.5)
 │           └── macos/MacOSX11.3.sdk/…                   # Open SDK (§5)。ライセンス文は usr/share/licenses/open-sdk/
 ├── libexec/
-│   ├── llvm/bin/…, llvm/lib/…                           # clang・lld・llvm-ar など (§8.1)。共有ライブラリを含む
+│   ├── llvm/bin/…, llvm/lib/…                           # clang・lld・llvm-ar など (§8.1)。共有ライブラリを含む。Linux・macOS では `ld64.lld` → `lld` の記号リンクも置く
 │   └── z3[.exe]                                        # §8.3
 ├── share/
 │   ├── licenses/{…, open-sdk/SOURCE-OFFER.txt, mingw-w64/}   # 各部品のライセンス文 (§3、§8.4)、APSL のソースの入手先 (§5.6)
@@ -334,8 +341,8 @@ cirka-<version>-<os>-<arch>/
 - **macOS は 1 つの `macos-universal` にする** (`cirka` は universal2 で作ってある。clang・lld は llvm-mingw の macOS の配布物が universal)。universal の道具が作れない・動かないと分かったら、`macos-arm64` と `macos-x86_64` に分ける (D1 で確かめる)。
 - それぞれに `<名前>.sha256` を付け、全部の一覧 `SHA256SUMS` も付ける。
 - **linux arm64 と windows arm64 は、ホストとしても対象としても未対応** (今のコンパイラの対象の表にない)。作るのは配布ではなくコンパイラの仕事なので、今回は含めない。
-- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
-- **z3 の版:** 開発用イメージ (Ubuntu 24.04 の `z3`) と同じ版を **第一の候補** にする。理由: 証明の資源の上限 `CIRKA_VERIFY_RLIMIT` (z3 の `rlimit`) の数え方は z3 の版で変わりうるので、版が違うと、試験で通る証明が利用者の手元で通らないことがある。その版の公式の配布物が 3 つの OS (macOS は 2 つの CPU) にそろわないか、Linux のものが glibc の下限を超えるなら、別の版を選ぶ。開発用と違う版を選ぶときは、開発用イメージも同じ版にそろえるかを、そのときに決める。どの版でも、公開の前に、配る z3 そのもので証明の試験を全部流す (FEAT-0347)。macOS の配布物が CPU ごとに分かれているときの `macos-universal` への入れ方 (1 つにまとめるか、2 つ置いて選ぶか) は D1 (FEAT-0350) で決める。
+- **z3 は 3 つのアーカイブすべてに入れる** (証明は cirka の中心の機能なので、アーカイブでもイメージと同じことができるようにする)。Linux と macOS は各 OS の公式の配布物 (MIT) を `dist/pins.toml` に SHA-256 で固定し、`libexec/z3[.exe]` に入れる。**Windows は公式の配布物を使わず** (Microsoft の C++ ランタイムの DLL を要るため。§3)、llvm-mingw でビルドした z3 を入れる (ビルドが失敗したら z3 なし。§7・§8.1)。Linux のものは glibc の検査 (§6.1、§10.5 の 6b) にかけ、**2.35 を超えるときは `ubuntu:22.04` の上でビルドした z3 を使う**。**イメージも同じ z3 を使う** (Ubuntu のパッケージではなく、`linux` の成果物の固定した z3。3 つのアーカイブとイメージで 1 つの版)。
+- **z3 の版:** 開発用イメージ (Ubuntu 24.04 の `z3`) と同じ版を **第一の候補** にする。理由: 証明の資源の上限 `CIRKA_VERIFY_RLIMIT` (z3 の `rlimit`) の数え方は z3 の版で変わりうるので、版が違うと、試験で通る証明が利用者の手元で通らないことがある。その版の公式の配布物が 3 つの OS (macOS は 2 つの CPU) にそろわないか、Linux のものが glibc の下限を超えるなら、別の版を選ぶ。開発用と違う版を選ぶときは、開発用イメージも同じ版にそろえるかを、そのときに決める。どの版でも、公開の前に、配る z3 そのもので証明の試験を全部流す (FEAT-0347)。**決めた版は 4.8.16** (D1a。`dist/pins.toml` の `[z3-4.8.16]`): 開発用イメージの 4.8.12 に最も近く、4 つの配布物がそろう (4.8.12 に macOS arm64 はなく、4.8.13〜4.8.15 にもない)。開発用イメージを 4.8.16 にそろえるかは、`rlimit` の数え方が違うかを見て決める (下と §14)。macOS は CPU ごとの 2 つの zip を、アーカイブを作るイメージの LLVM 23 の `llvm-lipo` で 1 つの universal の `libexec/z3` にまとめる (llvm-mingw には `llvm-lipo` がない。`cirka` が 1 つで、実行時に CPU を選ぶ分岐が要らない)。公開の前の検査 (FEAT-0347) は、`tests/cirkalang/verify` と `tests/achc/verify` を、アーカイブの z3 で流す。結果が開発用の 4.8.12 と違うときは、CI を 4.8.16 に移すかをコーディネータが決める。
 - **libclang** (`bindgen`) は今回は入れない。**aCHC (`achc`) は入れない** (リリースの対象外、AGENTS.md)。
 
 ### 8.4 ライセンス文
@@ -500,7 +507,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 5. **秘密の形。** トークン・秘密鍵の形の文字列。
 6. **ライセンス。** §8.4 の一覧の全部の文が `share/licenses/` にあること。
 6a. **軽いイメージにクロスのファイルがない。** `light` のファイルの一覧に、windows・macos のランタイム・`lib/cirka/sysroot/`・mingw-w64・Open SDK・クロスだけが要るリンカがあれば失敗にする (許す一覧 `dist/manifest.txt` が `light` 用と `full` 用に分かれる)。
-6b. **glibc の下限。** すべての ELF の `GLIBC_2.x` の最大が 2.35 以下 (§6.1)。
+6b. **glibc と libstdc++ の下限。** すべての ELF の `GLIBC_2.x` の最大が 2.35 以下、`GLIBCXX_3.4.x` の最大が 3.4.30 以下 (§6.1。Linux のアーカイブで `readelf` で読む)。
 7. 検査そのものの試験 (`tests/dist_scan.rs` 相当、`misc`): 禁止のファイルや文字列を入れたダミーの木が失敗すること。
 
 ### 10.6 公開の時期
@@ -518,9 +525,9 @@ Release とイメージは、(1) FEAT-0347・FEAT-0348 のチケットがレビ�
 | 単位 | 内容 | 状態 |
 |------|------|------|
 | FEAT-0346 | この設計書 | done |
-| D1 (ドライバ) | インストール後の配置の探し方 (道具・共有ライブラリ・ランタイム・z3・sysroot)、LLVM の主版の確認、`--no-default-config`、lld の別名 (`lld-link`・`ld64.lld`) の確認と、LLVM の道具の取り出し (§8.1)、`.env.sample` | todo (FEAT-0350) |
-| D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | todo (FEAT-0351) |
-| D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld`・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | todo (FEAT-0352) |
+| D1 (ドライバ) | インストール後の配置の探し方 (道具・共有ライブラリ・ランタイム・z3・sysroot)、LLVM の主版の確認、`--no-default-config`、lld の別名の確認 (D1a が静的に済ませた: `ld64.lld` → `lld` の記号リンクを足す。§8.1) と、LLVM の道具の取り出し (§8.1)、`.env.sample` | todo (FEAT-0350) |
+| D2 (ドライバ + ランタイム) | **mingw-w64 でのリンク** (§4.2。同梱の `ld.lld` の MinGW モードで Windows のプログラムをリンクして実行する確認を含む): (i) windows-gnu と (ii) msvc の IR・ABI のままライブラリと起動だけを替える形を小さく試して選ぶ。TLS・`__chkstk`・personality・`memcpy` の出どころ・BUG-0028 の順序・FFI のヘッダの扱い。`cirka.exe` の gnullvm でのビルド。ファイルごとのライセンスの確認 (§4.5)。`check-cross-artifacts.py` の mingw の検査 | todo (FEAT-0351) |
+| D3 (ドライバ) | Linux から macOS へのリンク (`-isysroot`・`SDKROOT`・`ld64.lld` (`lld` への記号リンク。リンクした macOS のプログラムが D3 の検査を通る確認を含む)・署名・ADR-262 の更新)。ランタイムが使う libSystem の記号の一覧の試験。出力に SDK 由来のオブジェクトが入らない検査。Open SDK が使えないときの代案 (§5.2) の用意 | todo (FEAT-0352) |
 | D4 (実機) | Open SDK でリンクしたプログラムを **本物の Mac** (arm64 と x86_64。今の手順 `scripts/mac-run-tests.sh`) で動かす。ランタイムの記号の存在・stub と SOURCES.md の突き合わせ・配布物の木のハッシュの再現を確かめる。配布物の木から `dist/open-sdk.files.sha256` を作る | todo (FEAT-0353) |
 | D5 (ビルド用のイメージ) | `docker/Dockerfile.macos` の `MacOSX11.3.sdk` を Open SDK 11.3 で置き換えられるかの確認と、置き換え (引数で切り替え)。`check-cross-artifacts.py` の検査が同じ結果になること | todo (FEAT-0354。FEAT-0347 の前に確かめる。うまくいかなくても公開は止めない) |
 | D6 (CI の Windows、D2 のあと) | 今の CI の Windows のビルド (`docker/Dockerfile.windows`、cargo-xwin。Visual Studio のビルドツールの条件の下) を mingw-w64 に切り替えられるか調べ、切り替える | todo (FEAT-0355。D2 のあと。配布の公開の条件ではない) |
@@ -565,6 +572,13 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 - アーカイブの対象を、Linux のアーカイブとイメージだけがクロスビルドを約束する形にした。標準ライブラリのディレクトリは `lib_roots()` から取る (§8.2・§8.3)。
 - タグは `0.x.y` のすべて、`latest` は最高の版だけ (§10.7)。外部の固定したファイルは文字列の検査から外し、ハッシュで調べる (§10.5)。
 
+この文書の改訂 (D1a の最初の確認のあと、2026-12-30。ADR-422):
+
+- `ld64.lld` を `lld` への記号リンクとして足す。Windows のアーカイブには `ld64.lld` も `lld-link.exe` も要らない (§8.1)。
+- Linux のアーカイブの要件に、`GLIBCXX_3.4.30` (GCC 12 以降)・`libz.so.1`・`libzstd.so.1` を加えた。RHEL 9 は含まない (§6.1・§10.5)。
+- Windows の z3 は公式の配布物を使わず、llvm-mingw でビルドする。失敗したら z3 なし (§3・§7・§8.1・§8.3)。
+- z3 の版を 4.8.16 に決め、macOS は `llvm-lipo` で universal にする (§8.3)。Windows の `clang.exe` は `clang-23.exe` の呼び出し役で、両方を同梱する (§8.1)。
+
 ## 14. 不明と要確認の一覧
 
 「不明」は条文や出どころを読めなかったもの、「要確認」は作業の中で測る・試すもの。
@@ -581,7 +595,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 
 要確認 (作業で確かめる):
 7. lld の arm64 のアドホック署名の動作と、OSXCross 本体を使わず `--target`・`-isysroot`・`-fuse-ld=lld` だけで足りること (D3 の試験と実機)。
-8. llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具 (D1)。
+8. (答え済み: D1a、FEAT-0350 のメモ。§8.1) llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具。残りは、18 と 19 (実行しての確認)。
 9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
 10. 各配布物の実際の大きさ (FEAT-0347・FEAT-0348 が測る)。
 11. 出力が動く glibc の下限 (見込みは 2.34)、配布した道具の下限 2.35 の確認。
@@ -589,8 +603,11 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 13. 代案 C (自作の stub) を使うことになったときだけ: その `compatibility-version` の値 (実機で動くこと)。
 14. 環境 `release` を `cirkalang-v*` のタグに限れるか、GHCR のパッケージの公開範囲 (所有者の設定)。
 15. コード署名・公証・SmartScreen (所有者の開発者アカウント)。
-16. z3 の版 (第一の候補は開発用イメージと同じ版。その版の公式の配布物が 3 つの OS と macOS の 2 つの CPU にそろうか、Linux のものが glibc 2.35 以下で動くか。§8.3) と大きさ。libclang は入れない (決めた)。
+16. (答え済み: D1a、FEAT-0350 のメモ。§8.3) z3 の版は 4.8.16 (4.8.12 は macOS arm64 がない)。Linux の z3 の glibc は、4.8.12 と 4.8.17 で最大 `GLIBC_2.29` を測った (4.8.16 は FEAT-0347 の検査が確かめる)。大きさは FEAT-0347 が測る。libclang は入れない (決めた)。
 17. 入口 (`setpriv`) が rootless の Docker・Docker Desktop で想定どおりに動くこと (FEAT-0348 の試験)。
+18. **z3 の `rlimit` の数え方が 4.8.12 と 4.8.16 で同じか** (未確認)。FEAT-0347 の公開の前の検査が、アーカイブの z3 で `tests/cirkalang/verify` と `tests/achc/verify` を流して比べ、違えば CI を 4.8.16 に移すかをコーディネータが決める (§8.3)。
+19. **Windows の z3 を llvm-mingw でビルドできるか** (UCRT・libc++ を静的)。できなければ Windows のアーカイブは z3 なしで出す (§3・§7)。FEAT-0347 が確かめる。
+20. **clang が macOS 向けに `ld64.lld` を探す動き** (`-fuse-ld=lld` で、`libexec/llvm/bin/` の `lld` への記号リンクが見つかるか)。D3 (FEAT-0352) まで未確認。同じく、Windows のプログラムが `ld.lld` の MinGW モードでリンクして動くことは D2 (FEAT-0351) まで未確認。
 
 ## 15. 一次の資料 (2026-12-28 に読んだ)
 
