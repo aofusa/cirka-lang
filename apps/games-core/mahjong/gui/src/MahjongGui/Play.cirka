@@ -1,0 +1,1174 @@
+module MahjongGui.Play;
+
+-- The mahjong GUI as a 2D game (22-games-2d.md §12.1.4, FEAT-0344): the
+-- state (`MahjongGui.State`), `update`, `view` (`MahjongGui.Look.scene`)
+-- and the game for `Game.Run.run`, paced `PerFrame`: the state changes
+-- only at an input or at the end of a wait, and nothing depends on the
+-- time. No cues: the game is silent.
+--
+-- One input is one move of the core, or its refusal (the core's `Err`):
+-- the GUI does not judge a move itself. After each move (`afterStep`)
+-- the GUI compares the tables before and after it: the riichi tiles of
+-- the rivers, the last discard, where seat 0's calls came from, the log
+-- (the lines of the move, without the lines of the win or the draw that
+-- ends the hand: the end of a hand shows them) and the mode. A computer
+-- seat moves 24 frames after the move before it (`Wait 24`), one move at
+-- a time (`MahjongGui.Rules.aiStep`). One hand is one game: at its end
+-- Return starts a new hand with the next seed.
+import Game.Def as D;
+import Game.Input as In;
+import Game.Run as R;
+import Game.Scene as Sc;
+import Game.Test as Te;
+import Gui as G;
+import Mahjong.Table as T;
+import Mahjong.Tiles as Ti;
+import Mahjong.Win as W;
+import MahjongGui.Art as A;
+import MahjongGui.Controls;
+import MahjongGui.Layout;
+import MahjongGui.Look as L;
+import MahjongGui.Result as Re;
+import MahjongGui.Rules;
+import MahjongGui.State;
+
+-- ---- the start ----
+
+-- The start with the seed `s`.
+fn withSeed(s : Int, x0 : Start) -> Start { MkStart s (startWall x0) (startDealer x0) }
+
+-- The wall of a start: the tiles of `--wall` first, the rest shuffled by
+-- the seed (`MahjongGui.Args` refuses a wall that is not possible; such a
+-- wall is dropped here).
+fn startWallOf(x0 : Start) -> List Int {
+  match Ti.wallWithPrefix (startSeed x0) (startWall x0) {
+    Just w => w;
+    Nothing => Ti.wallForSeed (startSeed x0);
+  }
+}
+
+-- ---- the state ----
+
+-- The frames from a move to the next computer move.
+fn waitFrames() -> Int { 24 }
+
+-- The mode of a table: `Mine` on `Acting 0`, `Wait 24` on another seat's
+-- turn, `Ask 0` on an offer and `Done` when the hand is over.
+fn modeOf(t : T.Table) -> Mode {
+  match T.tPhase t {
+    T.Acting s => if (s == 0) { Mine } else { Wait waitFrames };
+    T.Offering _ _ _ => Ask 0;
+    T.Over _ _ _ => Done;
+  }
+}
+
+-- The last tile of seat 0's hand: the drawn tile when there is one.
+fn lastTile(t : T.Table) -> Int { length (T.pHand (T.playerAt t 0)) - 1 }
+
+fn noRiichi() -> List Int { [0 - 1, 0 - 1, 0 - 1, 0 - 1] }
+
+-- The state of a table that starts a game: no log, no riichi tiles, no
+-- last discard, no calls, no pointer seen and no notes.
+fn fromTable(x0 : Start, t : T.Table) -> State {
+  MkState
+    x0
+    t
+    (modeOf t)
+    (lastTile t)
+    False
+    ""
+    Nil
+    noRiichi
+    Nothing
+    Nil
+    (Re.pointsOf t)
+    (Re.riichiOf t)
+    Nothing
+    Nil
+}
+
+-- A new hand of a start, right after the dealer's first draw.
+fn newState(x0 : Start) -> State { fromTable x0 (startMove (startWallOf x0) (startDealer x0)) }
+
+fn withMode(m : Mode, x : State) -> State {
+  match x {
+    MkState s t _ c rm r lg ra lst cs pp pr ptr ns =>
+      MkState s t m c rm r lg ra lst cs pp pr ptr ns;
+  }
+}
+
+fn withCursor(c : Int, x : State) -> State {
+  match x {
+    MkState s t m _ rm r lg ra lst cs pp pr ptr ns =>
+      MkState s t m c rm r lg ra lst cs pp pr ptr ns;
+  }
+}
+
+fn withRiichiMode(b : Bool, x : State) -> State {
+  match x {
+    MkState s t m c _ r lg ra lst cs pp pr ptr ns => MkState s t m c b r lg ra lst cs pp pr ptr ns;
+  }
+}
+
+fn withReason(r : String, x : State) -> State {
+  match x {
+    MkState s t m c rm _ lg ra lst cs pp pr ptr ns =>
+      MkState s t m c rm r lg ra lst cs pp pr ptr ns;
+  }
+}
+
+fn withPointer(p : Maybe (Int, Int), x : State) -> State {
+  match x {
+    MkState s t m c rm r lg ra lst cs pp pr _ ns => MkState s t m c rm r lg ra lst cs pp pr p ns;
+  }
+}
+
+fn withNotes(ns : List Note, x : State) -> State {
+  match x {
+    MkState s t m c rm r lg ra lst cs pp pr ptr _ => MkState s t m c rm r lg ra lst cs pp pr ptr ns;
+  }
+}
+
+-- The state with the notes `ns` after its own.
+fn noted(ns : List Note, x : State) -> State { withNotes (append (stNotes x) ns) x }
+
+-- ---- the notes ----
+
+-- The line of a note in the headless app's output (after `frame F: `). A
+-- `Did` holds the whole line of a move: `did discard 5m` for seat 0's
+-- command, `ai P1` for a computer seat's move.
+fn noteLine(n : Note) -> String {
+  match n {
+    Did s => s;
+    Said s => "say " ++ s;
+    Refused s => "refused " ++ s;
+    Asked s => "ask " ++ s;
+    Ended s => "over " ++ s;
+  }
+}
+
+fn joined(ws : List String) -> String {
+  match ws {
+    Nil => "";
+    w :: Nil => w;
+    w :: rest => w ++ ", " ++ joined rest;
+  }
+}
+
+-- ---- the buttons ----
+
+-- What a button does, in the order of the buttons (`MahjongGui.Look`):
+-- on seat 0's turn `Tsumo`, `Riichi` and `Kan X`; on a ron offer `Ron`
+-- and `Pass`; on a call offer `Pon`, `Chi X` (X the lowest tile of the
+-- run), `Kan` and `Pass`.
+data Choice deriving (Eq, Show) {
+  TsumoChoice;
+  RiichiChoice;
+  KanChoice Int;
+  RonChoice;
+  PassChoice;
+  PonChoice;
+  ChiChoice Int;
+  OpenKanChoice;
+}
+
+fn onlyWhen(b : Bool, cs : List Choice) -> List Choice { if (b) { cs } else { Nil } }
+
+fn choicesOf(t : T.Table) -> List Choice {
+  match T.tPhase t {
+    T.Acting s => if (s == 0) {
+      let tsumo = onlyWhen (T.canTsumo t 0) [TsumoChoice];
+      let riichi = onlyWhen (L.canRiichi t) [RiichiChoice];
+      concat [tsumo, riichi, map (\k => KanChoice k) (T.kanTiles t)]
+    } else {
+      Nil
+    };
+    T.Offering d k stage => if (stage == 0) {
+      [RonChoice, PassChoice]
+    } else {
+      let chis = map (\c => ChiChoice c) (T.chiStarts t d k);
+      let pons = onlyWhen (T.ponOk t k) [PonChoice];
+      concat [pons, chis, onlyWhen (T.kanOk t k) [OpenKanChoice], [PassChoice]]
+    };
+    T.Over _ _ _ => Nil;
+  }
+}
+
+-- The label of a button (the scene's `buttonLabels`).
+fn choiceLabel(c : Choice) -> String {
+  match c {
+    TsumoChoice => "Tsumo";
+    RiichiChoice => "Riichi";
+    KanChoice k => "Kan " ++ Ti.tileName k;
+    RonChoice => "Ron";
+    PassChoice => "Pass";
+    PonChoice => "Pon";
+    ChiChoice k => "Chi " ++ Ti.tileName k;
+    OpenKanChoice => "Kan";
+  }
+}
+
+-- The word of a button in the note of an offer: `pon`, `chi 3m`, `kan`,
+-- `pass`.
+fn choiceWord(c : Choice) -> String {
+  match c {
+    TsumoChoice => "tsumo";
+    RiichiChoice => "riichi";
+    KanChoice k => "kan " ++ Ti.tileName k;
+    RonChoice => "ron";
+    PassChoice => "pass";
+    PonChoice => "pon";
+    ChiChoice k => "chi " ++ Ti.tileName k;
+    OpenKanChoice => "kan";
+  }
+}
+
+fn choiceAt(cs : List Choice, i : Int) -> Maybe Choice {
+  match cs {
+    Nil => Nothing;
+    c :: rest => if (i <= 0) { Just c } else { choiceAt rest (i - 1) };
+  }
+}
+
+-- ---- after a move ----
+
+-- The lines of a move that the GUI logs: all of them, but a move that
+-- ends the hand leaves out the lines of the win (the last 6) or of the
+-- exhaustive draw (the last 2).
+fn keptLines(t : T.Table) -> List String {
+  let lines = T.logLines t;
+  match T.tPhase t {
+    T.Over kind _ _ => withoutLast (if (kind == 0) { 2 } else { 6 }) lines;
+    _ => lines;
+  }
+}
+
+fn withoutLast(n : Int, xs : List String) -> List String { reverse (withoutFirst n (reverse xs)) }
+
+fn withoutFirst(n : Int, xs : List String) -> List String {
+  match xs {
+    Nil => Nil;
+    _ :: rest => if (n <= 0) { xs } else { withoutFirst (n - 1) rest };
+  }
+}
+
+-- The note of an offer that starts, or of the end of the hand.
+fn phaseNotes(t : T.Table) -> List Note {
+  match T.tPhase t {
+    T.Offering d k stage => {
+      let what = Ti.tileName k ++ " from " ++ T.seatName d;
+      if (stage == 0) {
+        [Asked ("ron " ++ what)]
+      } else {
+        [Asked ("call " ++ what ++ ": " ++ joined (map choiceWord (choicesOf t)))]
+      }
+    };
+    T.Over kind _ _ => [Ended (if (kind == 0) { "draw" } else { "win" })];
+    T.Acting _ => Nil;
+  }
+}
+
+-- The riichi tile of seat `s`: its river's last tile when the seat has
+-- just declared riichi; else as it was (also when the tile was called
+-- away, or its riichi was undone by a ron).
+fn riichiIndex(before : T.Table, after : T.Table, ra : List Int, s : Int) -> Int {
+  let was = T.pRiichi (T.playerAt before s);
+  let p = T.playerAt after s;
+  if (not was && T.pRiichi p) { length (T.pDiscards p) - 1 } else { Ti.nthOr ra s (0 - 1) }
+}
+
+fn riverLength(t : T.Table, s : Int) -> Int { length (T.pDiscards (T.playerAt t s)) }
+
+-- The last discard: the seat whose river grew and its new tile; none when
+-- a river shrank (a call); else as it was.
+fn lastAfter(before : T.Table, after : T.Table, old : Maybe (Int, Int)) -> Maybe (Int, Int) {
+  let grown = filter (\s => riverLength after s > riverLength before s) (range 0 3);
+  let shrunk = filter (\s => riverLength after s < riverLength before s) (range 0 3);
+  match grown {
+    s :: _ => Just (s, riverLength after s - 1);
+    Nil => if (length shrunk > 0) { Nothing } else { old };
+  }
+}
+
+-- Where a new meld of seat 0 came from: a pon or an open kan from the
+-- discarder of the offer, a chi from seat 3, a closed kan from nowhere
+-- (-1). An added kan makes no new meld.
+fn calledOf(before : T.Table, m : W.Meld) -> Called {
+  match T.tPhase before {
+    T.Offering d k _ => if (W.meldKind m == 0) { MkCalled 3 k } else { MkCalled d k };
+    _ => MkCalled (0 - 1) (W.meldTile m);
+  }
+}
+
+fn callsAfter(before : T.Table, after : T.Table, cs : List Called) -> List Called {
+  let melds = T.pMelds (T.playerAt after 0);
+  if (length melds > length (T.pMelds (T.playerAt before 0))) {
+    match reverse melds {
+      m :: _ => append cs [calledOf before m];
+      Nil => cs;
+    }
+  } else {
+    cs
+  }
+}
+
+-- After a move of the core from the table `before` to `after`: the GUI's
+-- fields from the two tables, the lines logged and noted, the note of an
+-- offer or of the end, the points and the riichi before the move (for
+-- the end of a hand), no reason, and the mode of the new table (on seat
+-- 0's turn the mark on its last tile).
+fn afterStep(before : T.Table, after : T.Table, x : State) -> State {
+  let lines = keptLines after;
+  let mode = modeOf after;
+  let cursor = if (mode == Mine) { lastTile after } else { stCursor x };
+  let ra = map (\s => riichiIndex before after (stRiichiAt x) s) (range 0 3);
+  let notes = append (map (\l => Said l) lines) (phaseNotes after);
+  MkState
+    (stStart x)
+    after
+    mode
+    cursor
+    False
+    ""
+    (append (stLog x) lines)
+    ra
+    (lastAfter before after (stLast x))
+    (callsAfter before after (stCalls x))
+    (Re.pointsOf before)
+    (Re.riichiOf before)
+    (stPointer x)
+    (append (stNotes x) notes)
+}
+
+-- A refused move: the reason shown and noted.
+fn refused(m : String, x : State) -> State { noted [Refused m] (withReason m x) }
+
+-- A move of seat 0 (`did` is the line of its note) from the table
+-- `before`, or its refusal.
+fn moved(did : String, before : T.Table, r : Result String T.Table, x : State) -> State {
+  match r {
+    Ok t => afterStep before t (noted [Did did] x);
+    Err m => refused m x;
+  }
+}
+
+-- ---- seat 0's hand ----
+
+fn hasDrawn(t : T.Table) -> Bool { T.pDrawn (T.playerAt t 0) >= 0 }
+
+-- The tiles of the hand without the drawn tile.
+fn closedCount(t : T.Table) -> Int {
+  let n = length (T.pHand (T.playerAt t 0));
+  if (hasDrawn t) { n - 1 } else { n }
+}
+
+-- The kind of tile `i` of the hand as the scene shows it: the tiles
+-- without the drawn one, then the drawn tile; -1 off the hand.
+fn tileAt(t : T.Table, i : Int) -> Int {
+  let p = T.playerAt t 0;
+  let drawn = T.pDrawn p;
+  let closed = if (drawn >= 0) { Ti.removeOne drawn (T.pHand p) } else { T.pHand p };
+  if (drawn >= 0 && i == length closed) { drawn } else { Ti.nthOr closed i (0 - 1) }
+}
+
+-- What a click at `p` hits in this state.
+fn clickTarget(x : State, p : (Int, Int)) -> Target {
+  let t = stTable x;
+  targetAt (length (choicesOf t)) (closedCount t) (hasDrawn t) (T.isOver t) p
+}
+
+-- ---- the commands ----
+
+fn tsumoed(x : State) -> State {
+  let t = stTable x;
+  moved "did tsumo" t (tsumoMove t) x
+}
+
+-- Discard the kind `k`: with riichi while a riichi tile is picked.
+fn discarded(k : Int, x : State) -> State {
+  let t = stTable x;
+  let riichi = stRiichiMode x;
+  if (k < 0) {
+    x
+  } else {
+    let word = if (riichi) { "did riichi " } else { "did discard " };
+    moved (word ++ Ti.tileName k) t (discardMove t k riichi) x
+  }
+}
+
+-- A closed or an added kan of the kind `k`.
+fn kanned(k : Int, x : State) -> State {
+  let t = stTable x;
+  if (k < 0) { x } else { moved ("did kan " ++ Ti.tileName k) t (kanMove t k) x }
+}
+
+-- Riichi: picking a riichi tile starts or stops; when no tile of the hand
+-- can declare riichi, the reason for the marked tile.
+fn riichiPicked(x : State) -> State {
+  let t = stTable x;
+  if (stRiichiMode x) {
+    withRiichiMode False x
+  } else if (L.canRiichi t) {
+    withRiichiMode True x
+  } else {
+    refused (T.riichiProblem t (T.playerAt t 0) (tileAt t (stCursor x))) x
+  }
+}
+
+fn choiceDone(ch : Choice, x : State) -> State {
+  let t = stTable x;
+  match ch {
+    TsumoChoice => tsumoed x;
+    RiichiChoice => riichiPicked x;
+    KanChoice k => kanned k x;
+    RonChoice => moved "did ron" t (ronMove t) x;
+    PassChoice => moved "did pass" t (passMove t) x;
+    PonChoice => moved "did pon" t (ponMove t) x;
+    ChiChoice k => moved ("did chi " ++ Ti.tileName k) t (chiMove t k) x;
+    OpenKanChoice => moved "did kan" t (openKanMove t) x;
+  }
+}
+
+fn chosen(c : Maybe Choice, x : State) -> State {
+  match c {
+    Just ch => choiceDone ch x;
+    Nothing => x;
+  }
+}
+
+-- An action on seat 0's turn: the mark one tile over (round), discard the
+-- marked tile, tsumo, riichi, or a kan of the marked tile. Pass does
+-- nothing.
+fn mineAction(a : Int, x : State) -> State {
+  let t = stTable x;
+  let k = tileAt t (stCursor x);
+  if (a == leftAction || a == rightAction) {
+    withCursor (movedBy a (stCursor x) (length (T.pHand (T.playerAt t 0)))) x
+  } else if (a == decideAction) {
+    discarded k x
+  } else if (a == winAction) {
+    tsumoed x
+  } else if (a == riichiAction) {
+    riichiPicked x
+  } else if (a == kanAction) {
+    kanned k x
+  } else {
+    x
+  }
+}
+
+-- A command on seat 0's turn: an action, or a click on a button or on a
+-- tile of the hand (it is discarded).
+fn mineCommand(c : Command, x : State) -> State {
+  match c {
+    Act a => mineAction a x;
+    Click cx cy => match clickTarget x (cx, cy) {
+      OnButton b => chosen (choiceAt (choicesOf (stTable x)) b) x;
+      OnTile i => discarded (tileAt (stTable x) i) x;
+      _ => x;
+    };
+  }
+}
+
+-- A command on an offer with the button `f` in focus: left and right move
+-- the focus (round), decide presses it, win is a ron, kan an open kan,
+-- pass passes (the core refuses what is not possible); riichi and the
+-- tiles do nothing.
+fn askCommand(f : Int, c : Command, x : State) -> State {
+  let t = stTable x;
+  let cs = choicesOf t;
+  match c {
+    Act a => if (a == leftAction || a == rightAction) {
+      withMode (Ask (movedBy a f (length cs))) x
+    } else if (a == decideAction) {
+      chosen (choiceAt cs f) x
+    } else if (a == winAction) {
+      moved "did ron" t (ronMove t) x
+    } else if (a == kanAction) {
+      moved "did kan" t (openKanMove t) x
+    } else if (a == passAction) {
+      moved "did pass" t (passMove t) x
+    } else {
+      x
+    };
+    Click cx cy => match clickTarget x (cx, cy) {
+      OnButton b => chosen (choiceAt cs b) x;
+      _ => x;
+    };
+  }
+}
+
+-- A new hand: the seed + 1 (mod 10^9), no tiles of `--wall`, the same
+-- dealer; the points are 25000 again and the log and the reason empty.
+fn newHand(x : State) -> State {
+  let seed = (startSeed (stStart x) + 1) % 1000000000;
+  let fresh = newState (MkStart seed Nil (startDealer (stStart x)));
+  let note = Did ("did new hand, seed " ++ showInt seed);
+  withNotes (append (stNotes x) [note]) (withPointer (stPointer x) fresh)
+}
+
+-- A command when the hand is over: decide or a click on `New hand`.
+fn doneCommand(c : Command, x : State) -> State {
+  match c {
+    Act a => if (a == decideAction) { newHand x } else { x };
+    Click cx cy => if (clickTarget x (cx, cy) == OnNewHand) { newHand x } else { x };
+  }
+}
+
+-- One command; each command clears the reason first.
+fn onCommand(c : Command, x : State) -> State {
+  match stMode x {
+    Mine => mineCommand c (withReason "" x);
+    Ask f => askCommand f c (withReason "" x);
+    Done => doneCommand c (withReason "" x);
+    Wait _ => x;
+  }
+}
+
+-- Whether the rest of a frame is skipped after a command: it made the
+-- mode `Wait`, or `Done` from another mode.
+fn stops(m0 : Mode, m1 : Mode) -> Bool {
+  match m1 {
+    Wait _ => True;
+    Done => m0 /= Done;
+    _ => False;
+  }
+}
+
+fn commandsFrom(cs : List Command, x : State) -> State {
+  match cs {
+    Nil => x;
+    c :: rest => {
+      let next = onCommand c x;
+      if (stops (stMode x) (stMode next)) { next } else { commandsFrom rest next }
+    };
+  }
+}
+
+-- The pointer: when it is not where it was in the frame before, on seat
+-- 0's turn, the mark goes to the tile under it (a pointer that did not
+-- move leaves the mark where the keys put it). It is kept in every mode.
+fn pointerMoved(pt : Maybe (Int, Int), x : State) -> State {
+  let t = stTable x;
+  let marked = if (pt /= stPointer x && stMode x == Mine) {
+    match pt {
+      Just q => match handHit (closedCount t) (hasDrawn t) q {
+        Just i => withCursor i x;
+        Nothing => x;
+      };
+      Nothing => x;
+    }
+  } else {
+    x
+  };
+  withPointer pt marked
+}
+
+-- A frame of `Wait n`: one frame less, or at the last frame the computer
+-- seat's move.
+fn waited(n : Int, x : State) -> State {
+  let t = stTable x;
+  if (n > 1) {
+    withMode (Wait (n - 1)) x
+  } else {
+    match T.tPhase t {
+      T.Acting s => afterStep t (aiMove t) (noted [Did ("ai " ++ T.seatName s)] x);
+      _ => withMode (modeOf t) x;
+    }
+  }
+}
+
+-- ---- the game ----
+
+-- One frame: the notes emptied; while waiting, the wait (the inputs are
+-- skipped, but the pointer is kept); else the pointer, then the commands
+-- of the frame in order, until one makes the mode `Wait` or `Done`. No
+-- cues.
+fn update(i : In.Input, x : State) -> (State, List D.Cue) {
+  let fresh = withNotes Nil x;
+  match stMode fresh {
+    Wait n => (waited n (withPointer (In.pointer i) fresh), Nil);
+    _ => (commandsFrom (commandsOf i) (pointerMoved (In.pointer i) fresh), Nil);
+  }
+}
+
+fn view(x : State) -> Sc.Scene { L.scene x }
+
+fn resolution() -> Sc.Resolution { Sc.resolution 480 270 }
+
+-- The game of a start: `init s` starts its hand with the seed `s` (the
+-- window passes the start's own seed).
+fn mahjong(x0 : Start) -> D.Def State {
+  D.game resolution (\s => newState (withSeed s x0)) update view
+}
+
+tests {
+  -- Every expected note, frame, mark and table below is worked out by hand
+  -- from 22-games-2d.md §12.1.4 ("動作の状態", "入力") and from the
+  -- expected outputs of the text app's cases (`pon`, `ponpass`, `ron`,
+  -- `ronpass`, `riichi`, `tsumo`: the same walls, dealers and seeds), or
+  -- from hand-made tables whose moves follow from the core's rules (the
+  -- computer seats far from tenpai). A frame is a list of events; the
+  -- window is 480 x 270 at scale 1.
+  fn screen() -> Sc.Viewport { Sc.viewport resolution 480 270 }
+
+  fn keyDown(sc : Int) -> G.Event { G.KeyDown 0 sc 0 False }
+
+  -- A key pressed and released in one frame.
+  fn tap(sc : Int) -> List G.Event { [keyDown sc, G.KeyUp 0 sc 0] }
+
+  fn padTap(b : Int) -> List G.Event { [G.PadDown 0 b, G.PadUp 0 b] }
+
+  -- The left button pressed and released at `(x, y)`.
+  fn click(x : Int, y : Int) -> List G.Event {
+    let fx = toFloat x;
+    let fy = toFloat y;
+    [G.MouseDown G.buttonLeft fx fy, G.MouseUp G.buttonLeft fx fy]
+  }
+
+  fn moveTo(x : Int, y : Int) -> List G.Event { [G.MouseMove (toFloat x) (toFloat y) 0.0 0.0] }
+
+  -- `n` frames without events.
+  fn idle(n : Int) -> List (List G.Event) { map (\_ => Nil) (range 1 n) }
+
+  fn statesOf(x : State, script : List (List G.Event)) -> List State {
+    map R.framedState (Te.runFrames (mahjong (stStart x)) screen script x)
+  }
+
+  -- The state after the script.
+  fn finalOf(x : State, script : List (List G.Event)) -> State {
+    match reverse (statesOf x script) {
+      Nil => x;
+      y :: _ => y;
+    }
+  }
+
+  -- The state after frame `k` (from 0).
+  fn stateAt(k : Int, xs : List State, d : State) -> State {
+    match xs {
+      Nil => d;
+      y :: rest => if (k <= 0) { y } else { stateAt (k - 1) rest d };
+    }
+  }
+
+  fn frameNotes(k : Int, ns : List (List Note)) -> List Note {
+    match ns {
+      Nil => Nil;
+      n :: rest => if (k <= 0) { n } else { frameNotes (k - 1) rest };
+    }
+  }
+
+  -- The frames (from `k`) that have notes.
+  fn noteFrames(k : Int, ns : List (List Note)) -> List Int {
+    match ns {
+      Nil => Nil;
+      n :: rest => if (length n > 0) {
+        k :: noteFrames (k + 1) rest
+      } else {
+        noteFrames (k + 1) rest
+      };
+    }
+  }
+
+  fn hashOf(x : State) -> Int { tableHash (stTable x) }
+
+  fn handOf(x : State) -> List Int { T.pHand (T.playerAt (stTable x) 0) }
+
+  fn drawnOf(x : State) -> Int { T.pDrawn (T.playerAt (stTable x) 0) }
+
+  fn riverOf(x : State, s : Int) -> List Int { T.pDiscards (T.playerAt (stTable x) s) }
+
+  fn pointsNow(x : State) -> List Int { Re.pointsOf (stTable x) }
+
+  fn wallLeft(x : State) -> Int { length (T.tLive (stTable x)) }
+
+  fn meldsOf(x : State) -> List (List Int) { map meldInts (T.pMelds (T.playerAt (stTable x) 0)) }
+
+  -- The changes of the points that the end of a hand shows.
+  fn changesNow(x : State) -> List Int { Re.changes (stTable x) (stPrevPoints x) (stPrevRiichi x) }
+
+  -- The walls of the text app's cases.
+  fn tsumoWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s567z3p"
+  }
+
+  fn riichiWall() -> String {
+    "1234147m1p258m2p369m3p5678m47p14s58p25s69p36s9m12p57s123z8s123z9s124z5s5674z"
+  }
+
+  fn ronWall() -> String {
+    "147m1p258m2p369m3p2356m47p14s58p25s69p36s7m345p7s123z8s123z9s124z678s5p567z5p6z"
+  }
+
+  fn ponWall() -> String {
+    "147m1p258m2p369m3p44m1247p14s58p25s69p36s3456p7s123z8s123z9s124z789s756776z"
+  }
+
+  -- The starts of the cases: `--wall`, `--seed 1` and the dealer.
+  fn caseStart(wall : String, dealer : Int) -> State {
+    newState (MkStart 1 (Ti.tilesOf wall) dealer)
+  }
+
+  fn tsumoStart() -> State { caseStart tsumoWall 0 }
+
+  fn riichiStart() -> State { caseStart riichiWall 0 }
+
+  fn ronStart() -> State { caseStart ronWall 1 }
+
+  fn ponStart() -> State { caseStart ponWall 1 }
+
+  -- The call offer of the `pon` case: P1 has discarded 4m (frame 23).
+  fn ponOffer() -> State { finalOf ponStart (idle 24) }
+
+  fn offerNotes() -> List Note {
+    [Did "ai P1", Said "P1 discards 4m.", Asked "call 4m from P1: pon, pass"]
+  }
+
+  -- Hand-made tables: the dead wall's first tiles are E (the replacement
+  -- tiles) and its dora indicator is N; the computer seats are far from
+  -- tenpai.
+  fn dead() -> List Int { Ti.tilesOf "1111z4444444444z" }
+
+  fn noten() -> T.Player { T.newPlayer (Ti.tilesOf "1m4m7m1p4p7p1s4s7s123z5z") }
+
+  fn handMade(ps : List T.Player, live : String, dealer : Int, ph : T.Phase) -> T.Table {
+    T.MkTable dealer 27 ps (Ti.tilesOf live) dead 0 ph Nil
+  }
+
+  fn madeState(ps : List T.Player, dealer : Int, ph : T.Phase) -> State {
+    fromTable defaultStart (handMade ps "9999s" dealer ph)
+  }
+
+  -- Your turn with the hand of the `tsumo` case (13 tiles and the drawn
+  -- 3p), the computer seats far from tenpai.
+  fn yourTurn() -> State {
+    let you = T.setDrawn (T.newPlayer (Ti.tilesOf "123456789m123p55s")) 11;
+    madeState [you, noten, noten, noten] 0 (T.Acting 0)
+  }
+
+  test "the wait: 23 quiet frames, the move in the 24th; presses while waiting change nothing" do {
+    -- The dealer P1 starts: `Wait 24` before frame 0, its first move in
+    -- frame 23 (the `pon` case: P1 discards 4m and you may pon it).
+    let x0 = ponStart;
+    assert (stMode x0 == Wait 24) "Wait 24 at the start";
+    let quiet = statesOf x0 (idle 24);
+    let ns = map stNotes quiet;
+    assert (noteFrames 0 ns == [23]) "one move, in frame 23";
+    assert (frameNotes 23 ns == offerNotes) "P1 discards 4m: a call offer";
+    assert (stMode (stateAt 0 quiet x0) == Wait 23) "frame 0";
+    assert (stMode (stateAt 22 quiet x0) == Wait 1) "frame 22";
+    assert (stMode (stateAt 23 quiet x0) == Ask 0) "frame 23";
+    let even = append (tap 40) (click 10 250);
+    let odd = concat [tap 41, tap 26, tap 14, padTap 0];
+    let pressing = map (\k => if (k % 2 == 0) { even } else { odd }) (range 0 23);
+    let busy = statesOf x0 pressing;
+    assert (map stNotes busy == ns) "the same notes";
+    assert (stMode (stateAt 23 busy x0) == Ask 0) "the presses of frame 23 are skipped too";
+    assertEqInt (hashOf (stateAt 23 busy x0)) (hashOf (stateAt 23 quiet x0))
+  }
+
+  test "pon with Return, a click discards, then three moves 24 frames apart" do {
+    -- The `pon` case: pon 4m, discard 1p, P1 2p, P2 E, P3 E and you draw
+    -- 5p (wall 65).
+    let x0 = ponStart;
+    let xs = statesOf x0 (concat [idle 24, [tap 40], [click 10 250], idle 72]);
+    let ns = map stNotes xs;
+    assertEqInt (length xs) 98;
+    assert (noteFrames 0 ns == [23, 24, 25, 49, 73, 97]) "the frames";
+    assert (frameNotes 23 ns == offerNotes) "the offer";
+    assert (frameNotes 24 ns == [Did "did pon", Said "You pon 4m from P1."]) "the pon";
+    assert (frameNotes 25 ns == [Did "did discard 1p", Said "You discard 1p."]) "the discard";
+    assert (frameNotes 49 ns == [Did "ai P1", Said "P1 discards 2p."]) "P1";
+    assert (frameNotes 73 ns == [Did "ai P2", Said "P2 discards E."]) "P2";
+    assert (frameNotes 97 ns == [Did "ai P3", Said "P3 discards E."]) "P3";
+    let ponned = stateAt 24 xs x0;
+    assert (stMode ponned == Mine) "your turn after the pon";
+    assertEqInt (stCursor ponned) 10;
+    assert (stCalls ponned == [MkCalled 1 3]) "4m from P1";
+    assert (stLast ponned == Nothing) "the discard was called away";
+    assert (meldsOf ponned == [[1, 3]]) "the pon";
+    assert (stMode (stateAt 25 xs x0) == Wait 24) "the wait after the discard";
+    assert (stMode (stateAt 48 xs x0) == Wait 1) "frame 48";
+    let fin = stateAt 97 xs x0;
+    assert (stMode fin == Mine) "your turn";
+    assert (handOf fin == Ti.tilesOf "234556p789s77z") "the hand";
+    assertEqInt (drawnOf fin) 13;
+    assertEqInt (stCursor fin) 10;
+    assertEqInt (wallLeft fin) 65;
+    assert (stLast fin == Just (3, 0)) "P3's E";
+    let lines = ["P1 discards 4m.", "You pon 4m from P1.", "You discard 1p."];
+    let more = ["P1 discards 2p.", "P2 discards E.", "P3 discards E."];
+    assert (stLog fin == append lines more) "the log"
+  }
+
+  test "a ron offer: the focus goes round; W rons; Return starts a new hand" do {
+    -- The `ron` case: P1 discards 4m, you ron it (2 han 30 fu, 2000).
+    let x0 = ronStart;
+    let script = concat [idle 24, [tap 79], [tap 79], [tap 80], [tap 26], [tap 80], [tap 40]];
+    let xs = statesOf x0 script;
+    let ns = map stNotes xs;
+    assert (noteFrames 0 ns == [23, 27, 29]) "the frames";
+    let offer = [Did "ai P1", Said "P1 discards 4m.", Asked "ron 4m from P1"];
+    assert (frameNotes 23 ns == offer) "the offer";
+    let focus = map (\k => stMode (stateAt k xs x0)) [23, 24, 25, 26];
+    assert (focus == [Ask 0, Ask 1, Ask 0, Ask 1]) "round the two buttons";
+    assert (frameNotes 27 ns == [Did "did ron", Ended "win"]) "the ron";
+    let won = stateAt 27 xs x0;
+    assert (stMode won == Done) "over";
+    assert (stLog won == ["P1 discards 4m."]) "the lines of the win are not logged";
+    assert (pointsNow won == [27000, 23000, 25000, 25000]) "the points";
+    assert (changesNow won == [2000, 0 - 2000, 0, 0]) "the changes";
+    assert (stMode (stateAt 28 xs x0) == Done) "left does nothing";
+    assert (frameNotes 29 ns == [Did "did new hand, seed 2"]) "a new hand";
+    let fin = stateAt 29 xs x0;
+    assertEqInt (startSeed (stStart fin)) 2;
+    assert (startWall (stStart fin) == Nil) "no tiles of --wall";
+    assertEqInt (startDealer (stStart fin)) 1;
+    assert (stMode fin == Wait 24) "P1 is the dealer again";
+    assert (stLog fin == Nil) "an empty log";
+    assertEq (stReason fin) "";
+    assert (pointsNow fin == [25000, 25000, 25000, 25000]) "25000 again";
+    assert (stRiichiAt fin == noRiichi && stLast fin == Nothing) "no riichi tiles, no discard";
+    assert (stCalls fin == Nil) "no calls";
+    assertEqInt (hashOf fin) (tableHash (T.startTable (Ti.wallForSeed 2) 1 0))
+  }
+
+  test "a ron offer passed with its button: P2 and P3 play on" do {
+    -- The `ronpass` case: P2 discards E, P3 3m, and you draw 8s (wall 66).
+    let x0 = ronStart;
+    let xs = statesOf x0 (concat [idle 24, [click 160 140], idle 48]);
+    let ns = map stNotes xs;
+    assert (noteFrames 0 ns == [23, 24, 48, 72]) "the frames";
+    assert (frameNotes 24 ns == [Did "did pass"]) "the pass";
+    assert (frameNotes 48 ns == [Did "ai P2", Said "P2 discards E."]) "P2";
+    assert (frameNotes 72 ns == [Did "ai P3", Said "P3 discards 3m."]) "P3";
+    let fin = stateAt 72 xs x0;
+    assert (stMode fin == Mine) "your turn";
+    assert (handOf fin == Ti.tilesOf "23567m34555p6788s") "the hand";
+    assertEqInt (drawnOf fin) 25;
+    assertEqInt (stCursor fin) 13;
+    assertEqInt (wallLeft fin) 66
+  }
+
+  test "a ron offer passed: the seats after you may still ron (scanRon)" do {
+    -- P3 discarded 4m: you are asked first; after your pass P1 cannot ron
+    -- and P2 can (Tanyao and Pinfu, 2000 from P3).
+    let you = T.newPlayer (Ti.tilesOf "23567m34555p678s");
+    let p2 = T.newPlayer (Ti.tilesOf "23567m234p66678s");
+    let x0 = madeState [you, noten, p2, T.setDiscards noten [3]] 1 (T.Offering 3 3 0);
+    assert (stMode x0 == Ask 0) "an offer";
+    assert (map choiceLabel (choicesOf (stTable x0)) == ["Ron", "Pass"]) "the buttons";
+    assert (phaseNotes (stTable x0) == [Asked "ron 4m from P3"]) "the note of the offer";
+    let xs = statesOf x0 [tap 41];
+    assert (map stNotes xs == [[Did "did pass", Ended "win"]]) "the pass, then P2's ron";
+    let fin = finalOf x0 [tap 41];
+    assert (stMode fin == Done) "over";
+    assert (phaseInts (T.tPhase (stTable fin)) == [2, 2, 2, 3]) "P2 by ron from P3";
+    assert (pointsNow fin == [25000, 25000, 27000, 23000]) "the points";
+    assert (stLog fin == Nil) "the lines of the win are not logged"
+  }
+
+  test "a call offer: the focus picks Chi 3m, its start tile" do {
+    -- P3 discarded 4m and you hold 2m 3m 4m 4m 5m 6m: pon, chi from 2m,
+    -- 3m or 4m, pass. Right (the arrow), right (D), Return: chi 3m 4m 5m.
+    let you = T.newPlayer (Ti.tilesOf "234456m789p1199s");
+    let x0 = madeState [you, noten, noten, T.setDiscards noten [3]] 0 (T.Offering 3 3 1);
+    let t = stTable x0;
+    let labels = ["Pon", "Chi 2m", "Chi 3m", "Chi 4m", "Pass"];
+    assert (map choiceLabel (choicesOf t) == labels) "the buttons";
+    assert (L.buttonLabels t == labels) "the scene's labels";
+    let ask = Asked "call 4m from P3: pon, chi 2m, chi 3m, chi 4m, pass";
+    assert (phaseNotes t == [ask]) "the note of the offer";
+    let xs = statesOf x0 [tap 79, tap 7, tap 40];
+    assert (map stMode (firstTwo xs) == [Ask 1, Ask 2]) "the focus";
+    let chi = [Did "did chi 3m", Said "You chi 3m 4m 5m from P3."];
+    assert (map stNotes xs == [Nil, Nil, chi]) "the chi";
+    let fin = finalOf x0 [tap 79, tap 7, tap 40];
+    assert (stMode fin == Mine) "your turn";
+    assert (handOf fin == Ti.tilesOf "2446m789p1199s") "3m and 5m left the hand";
+    assert (meldsOf fin == [[0, 2]]) "the chi from 3m";
+    assert (stCalls fin == [MkCalled 3 3]) "4m from P3";
+    assert (riverOf fin 3 == Nil && stLast fin == Nothing) "the discard was called away";
+    assertEqInt (stCursor fin) 10
+  }
+
+  fn firstTwo(xs : List State) -> List State {
+    match xs {
+      a :: b :: _ => [a, b];
+      _ => xs;
+    }
+  }
+
+  test "an open kan with K: the meld, a new dora indicator and the replacement tile" do {
+    let you = T.newPlayer (Ti.tilesOf "444m789p1231199s");
+    let x0 = madeState [you, T.setDiscards noten [3], noten, noten] 0 (T.Offering 1 3 1);
+    assert (map choiceLabel (choicesOf (stTable x0)) == ["Pon", "Kan", "Pass"]) "the buttons";
+    let kan = [Did "did kan", Said "You kan 4m from P1.", Said "A new dora indicator: N."];
+    assert (map stNotes (statesOf x0 [tap 14]) == [kan]) "the kan";
+    let fin = finalOf x0 [tap 14];
+    assert (stMode fin == Mine) "your turn";
+    assertEqInt (drawnOf fin) 27;
+    assertEqInt (length (handOf fin)) 11;
+    assertEqInt (stCursor fin) 10;
+    assert (meldsOf fin == [[2, 3]]) "the open kan";
+    assert (stCalls fin == [MkCalled 1 3]) "4m from P1";
+    assertEqInt (T.tKans (stTable fin)) 1;
+    assertEqInt (wallLeft fin) 3;
+    -- The log in lines of 13 characters: a word goes on the line while the
+    -- line stays within 13.
+    let shown = concatMap (\l => L.wrapped 13 l) (stLog fin);
+    assert (shown == ["You kan 4m", "from P1.", "A new dora", "indicator: N."]) "the lines"
+  }
+
+  test "a closed kan of the marked tile with the pad's left shoulder" do {
+    -- The pointer marks a 1m (tile 0); the kan, a new dora indicator and
+    -- the replacement E.
+    let you = T.setDrawn (T.newPlayer (Ti.tilesOf "1111m234567p5789s")) 22;
+    let x0 = madeState [you, noten, noten, noten] 0 (T.Acting 0);
+    let xs = statesOf x0 [moveTo 10 250, padTap 9];
+    assertEqInt (stCursor (stateAt 0 xs x0)) 0;
+    let said = [Said "You make a closed kan of 1m.", Said "A new dora indicator: N."];
+    let kan = Did "did kan 1m" :: said;
+    assert (map stNotes xs == [Nil, kan]) "the kan";
+    let fin = stateAt 1 xs x0;
+    assert (stCalls fin == [MkCalled (0 - 1) 0]) "from nowhere";
+    assert (meldsOf fin == [[3, 0]]) "the closed kan";
+    assertEqInt (drawnOf fin) 27;
+    assertEqInt (stCursor fin) 10
+  }
+
+  test "the tsumo case: keys, pad and stick; riichi on and off; W wins; a new hand" do {
+    -- The mark starts on the drawn 3p (13 of 0 to 13) and goes round.
+    let x0 = tsumoStart;
+    assertEqInt (stCursor x0) 13;
+    let still = [G.PadAxis 0 0 0.0];
+    let stick = [[G.PadAxis 0 0 (0.0 -. 1.0)], still, [G.PadAxis 0 0 1.0], still];
+    let keys = [tap 80, tap 4, tap 79, tap 7, tap 7];
+    let rest = [padTap 2, tap 43, padTap 9, [G.FocusLost], padTap 1, tap 26, padTap 0];
+    let xs = statesOf x0 (concat [keys, stick, rest]);
+    let ns = map stNotes xs;
+    let marks = map (\k => stCursor (stateAt k xs x0)) (range 0 8);
+    assert (marks == [12, 11, 12, 13, 0, 13, 13, 0, 0]) "the mark";
+    assert (stRiichiMode (stateAt 9 xs x0)) "the pad's west: riichi";
+    assert (not (stRiichiMode (stateAt 10 xs x0))) "Tab: no riichi";
+    assert (noteFrames 0 ns == [11, 14, 15]) "the frames";
+    assert (frameNotes 11 ns == [Refused "You cannot kan that tile."]) "a kan of 1m";
+    assertEq (stReason (stateAt 11 xs x0)) "You cannot kan that tile.";
+    assertEq (stReason (stateAt 12 xs x0)) "You cannot kan that tile.";
+    assertEq (stReason (stateAt 13 xs x0)) "";
+    assert (stMode (stateAt 13 xs x0) == Mine) "east does nothing on your turn";
+    assert (frameNotes 14 ns == [Did "did tsumo", Ended "win"]) "the tsumo";
+    let won = stateAt 14 xs x0;
+    assert (pointsNow won == [28000, 24000, 24000, 24000]) "the points";
+    assert (changesNow won == [3000, 0 - 1000, 0 - 1000, 0 - 1000]) "the changes";
+    assert (stLog won == Nil) "the lines of the win are not logged";
+    assert (frameNotes 15 ns == [Did "did new hand, seed 2"]) "a new hand";
+    let fin = stateAt 15 xs x0;
+    assert (stMode fin == Mine) "you are the dealer again";
+    assertEqInt (stCursor fin) 13;
+    assertEqInt (hashOf fin) (tableHash (T.startTable (Ti.wallForSeed 2) 0 0))
+  }
+
+  test "your turn: a pointer that moves marks the tile under it; a still one does not" do {
+    let x0 = tsumoStart;
+    let first = [moveTo 30 250, tap 80, Nil, moveTo 30 250, moveTo 250 240];
+    let script = append first [moveTo 300 250, moveTo 30 230, moveTo 23 236, moveTo 24 265];
+    let xs = statesOf x0 script;
+    assert (map stCursor xs == [1, 0, 0, 0, 13, 13, 13, 0, 1]) "the mark";
+    assert (noteFrames 0 (map stNotes xs) == Nil) "no notes"
+  }
+
+  test "a click discards the tile; either of two 5s discards 5s" do {
+    let x0 = yourTurn;
+    let a = finalOf x0 [click 230 250];
+    let b = finalOf x0 [click 212 250];
+    let discarded5s = [Did "did discard 5s", Said "You discard 5s."];
+    assert (map stNotes (statesOf x0 [click 230 250]) == [discarded5s]) "5s";
+    assertEqInt (hashOf a) (hashOf b);
+    assert (riverOf a 0 == [22]) "5s in the river";
+    assert (stMode a == Wait 24) "P1's turn";
+    assert (stLast a == Just (0, 0)) "the last discard"
+  }
+
+  test "riichi: Tab picks; no tenpai is refused; N declares; then only the drawn tile" do {
+    -- The `riichi` case: `riichi 1m` is refused, `riichi N` declares; P1,
+    -- P2 and P3 discard E; you draw 6p; another tile is refused.
+    let x0 = riichiStart;
+    let declaring = [tap 43, click 10 250, click 250 250];
+    let script = concat [declaring, idle 72, [click 10 250], [tap 40]];
+    let xs = statesOf x0 script;
+    let ns = map stNotes xs;
+    assert (stRiichiMode (stateAt 0 xs x0)) "picking";
+    assert (noteFrames 0 ns == [1, 2, 26, 50, 74, 75, 76]) "the frames";
+    let noTenpai = "That discard does not leave a tenpai hand.";
+    assert (frameNotes 1 ns == [Refused noTenpai]) "1m";
+    let picking = stateAt 1 xs x0;
+    assert (stRiichiMode picking && stCursor picking == 0) "still picking, 1m marked";
+    assertEq (stReason picking) noTenpai;
+    let declared = [Did "did riichi N", Said "You declare riichi.", Said "You discard N."];
+    assert (frameNotes 2 ns == declared) "N";
+    let after2 = stateAt 2 xs x0;
+    assert (stMode after2 == Wait 24 && not (stRiichiMode after2)) "the wait";
+    assert (stRiichiAt after2 == [0, 0 - 1, 0 - 1, 0 - 1]) "your riichi tile";
+    assert (stLast after2 == Just (0, 0)) "the last discard";
+    assertEq (stReason after2) "";
+    assert (frameNotes 26 ns == [Did "ai P1", Said "P1 discards E."]) "P1";
+    assert (frameNotes 50 ns == [Did "ai P2", Said "P2 discards E."]) "P2";
+    assert (frameNotes 74 ns == [Did "ai P3", Said "P3 discards E."]) "P3";
+    let back = stateAt 74 xs x0;
+    assert (stMode back == Mine) "your turn";
+    assertEqInt (drawnOf back) 14;
+    assertEqInt (stCursor back) 13;
+    assert (pointsNow back == [24000, 25000, 25000, 25000]) "1000 on the table";
+    assertEqInt (T.riichiCount (stTable back)) 1;
+    assertEqInt (wallLeft back) 65;
+    let onlyDrawn = [Refused "After riichi you can only discard the tile you drew."];
+    assert (frameNotes 75 ns == onlyDrawn) "a click on 1m";
+    assert (frameNotes 76 ns == onlyDrawn) "Return on 1m";
+    -- The log in lines of 13 characters (22-games-2d.md §12.1.4, the scene
+    -- test 2).
+    let shown = concatMap (\l => L.wrapped 13 l) (stLog back);
+    let first = ["You declare", "riichi.", "You discard", "N.", "P1 discards"];
+    assert (shown == append first ["E.", "P2 discards", "E.", "P3 discards", "E."]) "the lines"
+  }
+
+  test "after riichi the drawn tile is discarded" do {
+    let declared = T.setDrawn (T.newPlayer (Ti.tilesOf "123m456m789m11p23s4z")) 30;
+    let you = T.setPoints (T.setRiichi declared True) 24000;
+    let x0 = madeState [you, noten, noten, noten] 0 (T.Acting 0);
+    let xs = statesOf x0 [click 250 250];
+    assert (map stNotes xs == [[Did "did discard N", Said "You discard N."]]) "N";
+    assert (stMode (finalOf x0 [click 250 250]) == Wait 24) "P1's turn"
+  }
+
+  test "a computer's riichi tile that you pon: the next discard keeps its place" do {
+    -- P1 declares riichi with N (the only discard that keeps tenpai); you
+    -- pon it, discard 1m; P1 draws 9s and discards it: the river's tile 0,
+    -- the riichi tile, on its side.
+    let p1 = T.setDrawn (T.newPlayer (Ti.tilesOf "123m456m789m11p23s4z")) 30;
+    let you = T.newPlayer (Ti.tilesOf "147m147p147s1244z");
+    let x0 = madeState [you, p1, noten, noten] 1 (T.Acting 1);
+    let xs = statesOf x0 (concat [idle 24, [tap 40], [click 10 250], idle 24]);
+    let ns = map stNotes xs;
+    let declares = [Did "ai P1", Said "P1 declares riichi.", Said "P1 discards N."];
+    assert (frameNotes 23 ns == append declares [Asked "call N from P1: pon, pass"]) "N";
+    let riichiTile = [0 - 1, 0, 0 - 1, 0 - 1];
+    assert (stRiichiAt (stateAt 23 xs x0) == riichiTile) "P1's riichi tile";
+    assert (frameNotes 24 ns == [Did "did pon", Said "You pon N from P1."]) "the pon";
+    let ponned = stateAt 24 xs x0;
+    assert (stRiichiAt ponned == riichiTile) "kept after the call";
+    assert (riverOf ponned 1 == Nil && stLast ponned == Nothing) "called away";
+    assert (stCalls ponned == [MkCalled 1 30]) "N from P1";
+    assert (frameNotes 25 ns == [Did "did discard 1m", Said "You discard 1m."]) "1m";
+    assert (frameNotes 49 ns == [Did "ai P1", Said "P1 discards 9s."]) "9s";
+    let fin = stateAt 49 xs x0;
+    assert (stRiichiAt fin == riichiTile) "still kept";
+    assert (riverOf fin 1 == [26] && stLast fin == Just (1, 0)) "9s is tile 0";
+    assert (T.pRiichi (T.playerAt (stTable fin) 1)) "P1 is in riichi";
+    -- 9s on its side (129 + 26) at (276, 104), yellow as the last discard.
+    let lying = Sc.tinted A.yellow (Sc.draw 155 276 104);
+    assertEqInt (length (filter (\d => d == lying) (Sc.sceneDraws (view fin)))) 1
+  }
+
+  test "a computer's riichi tile that you ron: riichiAt stays, the riichi is gone" do {
+    -- P1 (the dealer) declares riichi with 4m (the only discard that keeps
+    -- tenpai) and you ron it: P1 gets its 1000 back and pays 2000.
+    let p1 = T.setDrawn (T.newPlayer (Ti.tilesOf "4m123456789p1157s")) 3;
+    let you = T.newPlayer (Ti.tilesOf "23567m34555p678s");
+    let x0 = madeState [you, p1, noten, noten] 1 (T.Acting 1);
+    let xs = statesOf x0 (append (idle 24) [tap 26]);
+    let ns = map stNotes xs;
+    let declares = [Did "ai P1", Said "P1 declares riichi.", Said "P1 discards 4m."];
+    assert (frameNotes 23 ns == append declares [Asked "ron 4m from P1"]) "4m";
+    assert (stRiichiAt (stateAt 23 xs x0) == [0 - 1, 0, 0 - 1, 0 - 1]) "P1's riichi tile";
+    assert (frameNotes 24 ns == [Did "did ron", Ended "win"]) "the ron";
+    let fin = stateAt 24 xs x0;
+    assert (stRiichiAt fin == [0 - 1, 0, 0 - 1, 0 - 1]) "kept";
+    assert (not (T.pRiichi (T.playerAt (stTable fin) 1))) "no riichi";
+    assertEqInt (T.riichiCount (stTable fin)) 0;
+    assert (pointsNow fin == [27000, 23000, 25000, 25000]) "the points";
+    assert (changesNow fin == [2000, 0 - 2000, 0, 0]) "the changes"
+  }
+
+  test "an exhaustive draw ends the hand: its two lines are not logged" do {
+    -- P3 is in riichi with an empty wall and discards its drawn Gr; you are
+    -- the only one tenpai: +3000, the others -1000.
+    let drawn = T.setDrawn (T.newPlayer (Ti.tilesOf "147m147p147s12356z")) 32;
+    let p3 = T.setPoints (T.setRiichi drawn True) 24000;
+    let you = T.newPlayer (Ti.tilesOf "23567m34555p678s");
+    let x0 = fromTable defaultStart (handMade [you, noten, noten, p3] "" 0 (T.Acting 3));
+    let xs = statesOf x0 (idle 24);
+    let ns = map stNotes xs;
+    assert (noteFrames 0 ns == [23]) "one move";
+    assert (frameNotes 23 ns == [Did "ai P3", Said "P3 discards Gr.", Ended "draw"]) "the draw";
+    let fin = stateAt 23 xs x0;
+    assert (stMode fin == Done) "over";
+    assert (stLog fin == ["P3 discards Gr."]) "the log";
+    assert (pointsNow fin == [28000, 24000, 24000, 23000]) "the points";
+    assert (changesNow fin == [3000, 0 - 1000, 0 - 1000, 0 - 1000]) "the changes"
+  }
+
+  test "two commands in a frame; after a wait the rest of the frame is skipped" do {
+    -- Right, then Return in one frame: the focus on Pass, then the pass.
+    let passed = statesOf ponOffer [append (tap 79) (tap 40)];
+    assert (map stNotes passed == [[Did "did pass"]]) "right, then Return";
+    assert (map stMode passed == [Wait 24]) "P2's turn";
+    -- Return twice: one discard (the drawn 3p), then the wait.
+    let once = statesOf yourTurn [append (tap 40) (tap 40)];
+    assert (map stNotes once == [[Did "did discard 3p", Said "You discard 3p."]]) "one discard";
+    -- At the end, Return twice: a new hand whose dealer P1 starts.
+    let over = handMade [noten, noten, noten, noten] "9999s" 1 (T.Over 0 (0 - 1) (0 - 1));
+    let x0 = fromTable (MkStart 5 Nil 1) over;
+    let fresh = statesOf x0 [append (tap 40) (tap 40)];
+    assert (map stNotes fresh == [[Did "did new hand, seed 6"]]) "one new hand";
+    assert (map stMode fresh == [Wait 24]) "P1's turn"
+  }
+
+  test "the focus lost lets the sources go and changes nothing" do {
+    let xs = statesOf ponOffer [[keyDown 79], [G.FocusLost], [keyDown 79]];
+    assert (map stMode xs == [Ask 1, Ask 1, Ask 0]) "the key is pressed again";
+    assert (map stNotes xs == [Nil, Nil, Nil]) "no notes";
+    assertEqInt (hashOf (stateAt 1 xs ponOffer)) (hashOf ponOffer);
+    let ys = statesOf tsumoStart [[keyDown 80], [G.FocusLost]];
+    assert (map stCursor ys == [12, 12]) "the mark stays";
+    assertEqInt (hashOf (stateAt 1 ys tsumoStart)) (hashOf tsumoStart)
+  }
+
+  test "at the end only Return and New hand start a new hand" do {
+    let over = handMade [noten, noten, noten, noten] "9999s" 0 (T.Over 0 (0 - 1) (0 - 1));
+    let x0 = fromTable (MkStart 999999999 Nil 0) over;
+    let others = [tap 80, tap 79, tap 26, tap 43, tap 41, padTap 9, click 10 250];
+    let ns = map stNotes (statesOf x0 (append others [click 270 230]));
+    assert (noteFrames 0 ns == [7]) "only the click on New hand";
+    assert (frameNotes 7 ns == [Did "did new hand, seed 0"]) "the seed after 999999999";
+    let fin = finalOf x0 (append others [click 270 230]);
+    assertEqInt (startSeed (stStart fin)) 0;
+    assert (stMode fin == Mine) "you are the dealer";
+    assert (pointsNow fin == [25000, 25000, 25000, 25000]) "25000"
+  }
+
+  test "the game: init takes the seed, no cues; the notes' lines" do {
+    let x = D.defInit (mahjong defaultStart) 7;
+    assertEqInt (startSeed (stStart x)) 7;
+    assert (stMode x == Mine) "you are the dealer";
+    assert (snd (update In.noInput x) == Nil) "no cues";
+    assert (map choiceLabel (choicesOf (stTable tsumoStart)) == ["Tsumo", "Riichi"]) "buttons";
+    assert (L.buttonLabels (stTable tsumoStart) == ["Tsumo", "Riichi"]) "the scene's";
+    assertEq (noteLine (Did "did discard 5m")) "did discard 5m";
+    assertEq (noteLine (Did "ai P1")) "ai P1";
+    assertEq (noteLine (Said "P1 discards 4m.")) "say P1 discards 4m.";
+    assertEq (noteLine (Asked "ron 4m from P1")) "ask ron 4m from P1";
+    assertEq (noteLine (Refused "You cannot ron that tile.")) "refused You cannot ron that tile.";
+    assertEq (noteLine (Ended "draw")) "over draw"
+  }
+
+  test "on an offer W and K ask the core: no ron of a call, no kan of a ron offer" do {
+    let refusedRon = statesOf ponOffer [tap 26];
+    assert (map stNotes refusedRon == [[Refused "You cannot ron that tile."]]) "W";
+    let ronOffer = finalOf ronStart (idle 24);
+    let refusedKan = statesOf ronOffer [padTap 9];
+    assert (map stNotes refusedKan == [[Refused "Answer the ron offer first: ron or pass."]]) "K";
+    assert (map stMode refusedKan == [Ask 0]) "still the offer";
+    assert (map stNotes (statesOf ronOffer [tap 43, click 10 250]) == [Nil, Nil]) "riichi, tiles"
+  }
+}
