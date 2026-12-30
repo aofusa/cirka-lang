@@ -985,7 +985,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false, None, None, None, &mut 0)
+    params_at_calls(p, false, false, None, None, None, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -1003,7 +1003,7 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// Core → MIR counts the work of the joint analysis instead,
 /// [`JointCost::work`]).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true, None, None, None, work)
+    params_at_calls(p, true, false, None, None, None, work)
 }
 
 /// [`whnf_params`] and [`whnf_results`] as one greatest fixed point
@@ -1040,6 +1040,18 @@ pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<b
 /// bindings that live code names, and the lookups by name (worker/wrapper
 /// skipping `f` when `f$w` exists, the wrapper test of the simplifier)
 /// only skip work. Without `main` every binding counts, as before.
+///
+/// Both walks of the joint analysis also have four rules that the two
+/// analyses alone lack (BUG-0344, FEAT-1055; `joint` of
+/// [`params_at_calls`]), each a variable that Core → MIR binds in WHNF:
+/// the fields of a product join that every tail passes evaluated
+/// ([`join_fields`], as `join_into` judges the jumps), the variable a
+/// `case` scrutinizes, the variables a `let!` forces and a lambda bound
+/// by a `let`; never a letrec binder ([`rec_binders`]). Worker/wrapper,
+/// speculation and CPR do not see them (FEAT-1056). The joint walks also
+/// add nothing for a newtype `case` whose force the simplifier may drop
+/// ([`unforced_newtype_case`]): the seeds of the simplifier take these
+/// facts, and must not outlive that force.
 pub fn whnf_params_and_results(
     p: &Program,
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
@@ -1062,7 +1074,10 @@ pub struct JointCost {
     /// from everything evaluated, like [`whnf_params`], so it stands for
     /// what float-in spent before the joint analysis; it walks only the
     /// live bindings (those [`whnf_params_and_results_counted`] is given),
-    /// where [`whnf_params`] walks them all.
+    /// where [`whnf_params`] walks them all. Since BUG-0344 it also holds
+    /// the work of the rules only the joint analysis has (the letrec
+    /// binders, [`rec_binders`], and R1's walks of the tails of product
+    /// joins, [`join_fields`]), so it is above what [`whnf_params`] costs.
     pub first: u64,
 }
 
@@ -1101,11 +1116,11 @@ pub fn whnf_params_and_results_counted(
     loop {
         cost.rounds += 1;
         let mut work = 0;
-        let now = params_at_calls(p, true, params.as_ref(), Some(&res), live, &mut work);
+        let now = params_at_calls(p, true, true, params.as_ref(), Some(&res), live, &mut work);
         if params.is_none() {
             cost.first += work;
         }
-        let next = results_from(p, &now, res.clone(), live, &mut work);
+        let next = results_from(p, &now, res.clone(), live, true, &mut work);
         cost.work += work;
         // Never a fact back: the warm start only lowers facts.
         debug_assert!(below(&now, params.as_ref()), "parameter facts grew");
@@ -1141,8 +1156,8 @@ pub(crate) fn whnf_params_and_results_cold(
 ) -> (HashMap<String, Vec<bool>>, HashMap<String, Vec<bool>>) {
     let mut res = utup_results(p);
     loop {
-        let params = params_at_calls(p, true, None, Some(&res), live, &mut 0);
-        let mut next = results_from(p, &params, utup_results(p), live, &mut 0);
+        let params = params_at_calls(p, true, true, None, Some(&res), live, &mut 0);
+        let mut next = results_from(p, &params, utup_results(p), live, true, &mut 0);
         for (f, r) in next.iter_mut() {
             if let Some(old) = res.get(f) {
                 r.iter_mut().zip(old).for_each(|(x, y)| *x &= *y);
@@ -1162,10 +1177,19 @@ pub(crate) fn whnf_params_and_results_cold(
 /// binds evaluated ([`whnf_params_and_results`]); `None` counts no such
 /// field. `live`: only the calls in these bindings count (the bindings the
 /// roots reach, [`whnf_params_and_results`]); the others keep their
-/// entries, unwalked; `None` walks every binding.
+/// entries, unwalked; `None` walks every binding. `joint`: the joint
+/// analysis ([`whnf_params_and_results_counted`]) with the rules that
+/// only it has (BUG-0344, FEAT-1055): the fields of a product join
+/// ([`join_fields`]), the variable a `case` scrutinizes
+/// ([`scrutinee_var`]), the variables a `let!` forces ([`forced_vars`])
+/// and a lambda bound lazily ([`lazy_value`]). Each adds a variable that
+/// Core → MIR binds in WHNF from then on. Worker/wrapper
+/// ([`evaluated_params`]), speculation and CPR ([`whnf_params`]) keep
+/// their facts without them (`false`; FEAT-1056).
 fn params_at_calls(
     p: &Program,
     values: bool,
+    joint: bool,
     start: Option<&HashMap<String, Vec<bool>>>,
     results: Option<&HashMap<String, Vec<bool>>>,
     live: Option<&HashSet<String>>,
@@ -1204,9 +1228,12 @@ fn params_at_calls(
             e.fill(false);
         }
     }
+    // The letrec binders of each binding walked, once, before any walk
+    // (the joint analysis only; [`rec_binders`]).
+    let recs = rec_binders_of(p, joint, live, |_| true, work);
     loop {
         let mut changed = false;
-        for b in &p.binds {
+        for (b, rec) in p.binds.iter().zip(&recs) {
             if live.is_some_and(|l| !l.contains(&b.name)) {
                 continue;
             }
@@ -1228,6 +1255,8 @@ fn params_at_calls(
                 changed: false,
                 values,
                 results,
+                joint,
+                rec,
                 work: 0,
             };
             w.expr(if xs.is_empty() { &b.expr } else { body }, &mut env);
@@ -1285,7 +1314,7 @@ pub fn whnf_results_counted(
     params: &HashMap<String, Vec<bool>>,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
-    results_from(p, params, utup_results(p), None, work)
+    results_from(p, params, utup_results(p), None, false, work)
 }
 
 /// The greatest fixed point of [`whnf_results_counted`] at most `res`,
@@ -1293,18 +1322,21 @@ pub fn whnf_results_counted(
 /// [`whnf_params_and_results_counted`] (which are at or above the fixed
 /// point of its new parameters). `live`: only the returns of these
 /// bindings count, as in [`params_at_calls`]; the others keep their
-/// results; `None` walks every binding.
+/// results; `None` walks every binding. `joint`: with the rules of the
+/// joint analysis, as in [`params_at_calls`].
 fn results_from(
     p: &Program,
     params: &HashMap<String, Vec<bool>>,
     mut res: HashMap<String, Vec<bool>>,
     live: Option<&HashSet<String>>,
+    joint: bool,
     work: &mut u64,
 ) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
+    let recs = rec_binders_of(p, joint, live, |b| res.contains_key(&b.name), work);
     loop {
         let mut changed = false;
-        for b in &p.binds {
+        for (b, rec) in p.binds.iter().zip(&recs) {
             if live.is_some_and(|l| !l.contains(&b.name)) {
                 continue;
             }
@@ -1324,6 +1356,8 @@ fn results_from(
                 p,
                 spec: &spec,
                 res: &res,
+                joint,
+                rec,
                 work: 0,
             };
             w.ret(body, &mut env, &mut flags);
@@ -1335,6 +1369,300 @@ fn results_from(
         }
         if !changed {
             return res;
+        }
+    }
+}
+
+/// [`rec_binders`] of each binding of `p` that a walk visits (one that
+/// `live` names, or every one without it, and `walked`), in the order of
+/// `p.binds`, adding the nodes it visits to `work`; an empty set for each
+/// of the others, and for all of them outside the joint analysis
+/// (`joint` false), which has no rule that needs them.
+fn rec_binders_of(
+    p: &Program,
+    joint: bool,
+    live: Option<&HashSet<String>>,
+    walked: impl Fn(&TopBind) -> bool,
+    work: &mut u64,
+) -> Vec<HashSet<u32>> {
+    p.binds
+        .iter()
+        .map(|b| {
+            if joint && live.is_none_or(|l| l.contains(&b.name)) && walked(b) {
+                rec_binders(&b.expr, work)
+            } else {
+                HashSet::new()
+            }
+        })
+        .collect()
+}
+
+/// The binders of every `letrec` in `e`, at any depth (case and join
+/// scrutinees, lambda bodies, right sides of `let`s), adding the nodes it
+/// visits to `work` (BUG-0344). The rules of the joint analysis never add
+/// one to the evaluated variables ([`scrutinee_var`], [`forced_vars`]),
+/// and so neither does the rule of a lazily bound variable
+/// ([`lazy_value`]: `let y = go` with `go` evaluated): Core → MIR keeps a
+/// letrec binder as a known function, not as a value in WHNF, and binds
+/// `y` unevaluated, so a fact through it would be one the MIR's own
+/// judgment (`lazy_judged`) does not share, an internal error at the call
+/// or the return. Filled once per binding before any walk: `RetWalk`
+/// never walks a case's scrutinee, and [`join_fields`] reads the set
+/// before `CallWalk` walks the join's scrutinee.
+fn rec_binders(e: &Expr, work: &mut u64) -> HashSet<u32> {
+    let mut rec = HashSet::new();
+    crate::opt::walk(e, &mut |x| {
+        *work += 1;
+        if let Expr::Let(Bind::Rec(bs), _) = x {
+            rec.extend(bs.iter().map(|(b, _)| b.id.id));
+        }
+    });
+    rec
+}
+
+/// Whether `let b = rhs` binds a value, not a thunk, with the variables
+/// of `env` evaluated: a value bound lazily ([`is_value`]) is lowered as
+/// a value in a lazy position, and a value of an unboxed type is computed
+/// right away. A lambda counts only in the joint analysis (`joint`, R4 of
+/// BUG-0344): Core → MIR binds a non-recursive lambda as its closure, in
+/// WHNF (`builds_value` of a lambda is true; a letrec function is no
+/// `let`). The other analyses keep the rule of FEAT-0066, constructors
+/// and literals (FEAT-1056).
+fn lazy_value(
+    v: &crate::value::Values,
+    joint: bool,
+    b: &Binder,
+    rhs: &Expr,
+    env: &HashSet<u32>,
+) -> bool {
+    (is_value(v, rhs, env) && (joint || !matches!(rhs, Expr::Lam(..)))) || b.ty.is_unboxed()
+}
+
+/// R3 of the joint analysis (BUG-0344): the variables that `let! b = rhs`
+/// evaluates besides `b`, pushed onto `out`: `rhs` itself when it is a
+/// variable, or each variable in a computed (strict or unboxed) field of a
+/// constructor that is not a newtype's ([`Spec::evaluated_fields`]).
+/// Core → MIR lowers the right side of a `let!` with `whnf`, which forces
+/// such a variable (each strict field of a constructor through `whnf`)
+/// and binds it in WHNF for the rest of the scope. Letrec binders (`rec`,
+/// [`rec_binders`]) are left out.
+fn forced_vars(spec: &Spec, rec: &HashSet<u32>, rhs: &Expr, out: &mut Vec<u32>) {
+    match rhs {
+        Expr::Var(x) if !rec.contains(&x.id) => out.push(x.id),
+        Expr::Con(c, ts, args) => {
+            let Some(computed) = spec.evaluated_fields(c, ts) else {
+                return;
+            };
+            for (a, comp) in args.iter().zip(computed) {
+                if comp
+                    && let Expr::Var(x) = a
+                    && !rec.contains(&x.id)
+                {
+                    out.push(x.id);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// R2 of the joint analysis (BUG-0344): the variable that `case s of …`
+/// evaluates before its alternatives, when `s` is a plain variable (not
+/// one under a cast) that is not a letrec binder (`rec`, [`rec_binders`]).
+/// Core → MIR lowers the scrutinee with `whnf`, which forces the variable
+/// and binds it in WHNF for every alternative. Not for a case that takes
+/// an unboxed tuple apart ([`single_utup`]), whose scrutinee is never a
+/// variable.
+fn scrutinee_var(s: &Expr, rec: &HashSet<u32>) -> Option<u32> {
+    match s {
+        Expr::Var(x) if !rec.contains(&x.id) => Some(x.id),
+        _ => None,
+    }
+}
+
+/// Whether `case s of alts` takes a newtype apart with a scrutinee whose
+/// force the simplifier may drop (the joint analysis, BUG-0344). Core →
+/// MIR forces the scrutinee of every `case`, a newtype's too, but the
+/// simplifier turns a newtype constructor into a cast and
+/// `case (cast x N) as b of N g -> e` into `e[b := cast x N, g := cast x F]`
+/// (`Simp::case`), which forces nothing. A fact through the case binder,
+/// the newtype's field or the scrutinized variable would then let a seed
+/// (`opt::seed_params`) drop the callee's own force of an argument that
+/// may be any thunk, against invariant (I) (06-ir.md §1.9). So the joint
+/// walks add none of them for such a `case`, unless the scrutinee, under
+/// casts and newtype constructors, is a variable of `env`: it is evaluated
+/// before the `case`, and so is its cast. Weaker than MIR's judgment, so
+/// always safe for the guard. The alternatives of other data types are
+/// not touched: their force stays.
+fn unforced_newtype_case(spec: &Spec, s: &Expr, alts: &[Alt], env: &HashSet<u32>) -> bool {
+    let newtype = |c: &str| spec.p.ctor(c).is_some_and(|(d, _)| d.newtype);
+    if !alts
+        .iter()
+        .any(|a| matches!(&a.con, AltCon::Con(c, _) if newtype(c.as_str())))
+    {
+        return false;
+    }
+    let mut s = s;
+    loop {
+        match s {
+            Expr::Cast(x, _) => s = x,
+            Expr::Con(c, _, args) if args.len() == 1 && newtype(c.as_str()) => s = &args[0],
+            Expr::Var(x) => return !env.contains(&x.id),
+            _ => return true,
+        }
+    }
+}
+
+/// The fields and the right side of the alternative of a `case` that
+/// takes an unboxed tuple apart: one alternative, of an unboxed tuple, as
+/// Core → MIR's `case` hands it to `case_multi`.
+fn single_utup(alts: &[Alt]) -> Option<(&[Binder], &Expr)> {
+    match alts {
+        [
+            Alt {
+                con: AltCon::Con(c, fs),
+                rhs,
+            },
+        ] if crate::cpr::is_utup(c) => Some((fs.as_slice(), rhs)),
+        _ => None,
+    }
+}
+
+/// R1 of the joint analysis (BUG-0344, FEAT-1055): which fields of the
+/// product join `scrut` (a `case` takes it apart, and it is no saturated
+/// call of a function returning an unboxed tuple: `taken_results` gives
+/// nothing) every tail gives evaluated, of its `n` fields. The tails are
+/// walked as Core → MIR's `join_into` lowers them, each a jump to the join
+/// whose parameter is bound in WHNF only when every jump passes it
+/// evaluated by `lazy_judged` (BUG-0344's part A): a field of a tail
+/// `UTup<n> ā` counts when `ā[i]` is a variable in `env` or a value
+/// ([`is_value`], the judgment of a call argument, which implies
+/// `lazy_judged`'s), and a tail that is a call counts none of its boxed
+/// fields (`join_into` takes no result facts there). On the way, the
+/// bindings and alternatives add their variables as the walks do, with the
+/// joint rules: `env` is the same afterwards. `taken`: the result facts of
+/// a call taken apart ([`taken_results`]) for a nested tuple; a nested
+/// join is walked the same way. The unboxed fields count anyway (the
+/// caller adds them), as values of an unboxed type cannot be thunks.
+fn join_fields(
+    spec: &Spec,
+    rec: &HashSet<u32>,
+    taken: &dyn Fn(&Expr) -> Option<Vec<bool>>,
+    scrut: &Expr,
+    n: usize,
+    env: &mut HashSet<u32>,
+    work: &mut u64,
+) -> Vec<bool> {
+    let mut w = JoinWalk {
+        spec,
+        rec,
+        taken,
+        work: 0,
+    };
+    let mut ok = vec![true; n];
+    w.tails(scrut, env, &mut ok);
+    *work += w.work;
+    ok
+}
+
+/// The walk of [`join_fields`] over the tails of a product join.
+struct JoinWalk<'a> {
+    spec: &'a Spec<'a>,
+    rec: &'a HashSet<u32>,
+    taken: &'a dyn Fn(&Expr) -> Option<Vec<bool>>,
+    /// Nodes visited and variables added to `env`.
+    work: u64,
+}
+
+impl JoinWalk<'_> {
+    /// Walks the tails of `e` with `xs` added to `env`, then takes out
+    /// again those that were not there before.
+    fn tails_with(&mut self, e: &Expr, env: &mut HashSet<u32>, xs: &[u32], ok: &mut [bool]) {
+        self.work += 1 + xs.len() as u64;
+        let added: Vec<u32> = xs.iter().copied().filter(|x| env.insert(*x)).collect();
+        self.tails(e, env, ok);
+        for x in added {
+            env.remove(&x);
+        }
+    }
+
+    /// Clears `ok[i]` for each field `i` that a tail of `e` may give
+    /// unevaluated; `env` is the same afterwards.
+    fn tails(&mut self, e: &Expr, env: &mut HashSet<u32>, ok: &mut [bool]) {
+        self.work += 1;
+        match e {
+            Expr::Let(Bind::NonRec(b, rhs), body) => {
+                if lazy_value(&self.spec.values, true, b, rhs, env) {
+                    self.tails_with(body, env, &[b.id.id], ok);
+                } else {
+                    self.tails(body, env, ok);
+                }
+            }
+            Expr::Let(Bind::Rec(_), body) => self.tails(body, env, ok),
+            Expr::LetStrict(b, rhs, body) => {
+                let mut xs = vec![b.id.id];
+                forced_vars(self.spec, self.rec, rhs, &mut xs);
+                self.tails_with(body, env, &xs, ok);
+            }
+            Expr::Case(s, cb, _, alts) => {
+                let scrut: &Expr = s;
+                if let Some((fs, rhs)) = single_utup(alts) {
+                    // A nested tuple: the fields as the walks add them, the
+                    // results of a call taken apart or the fields of a
+                    // join, and the unboxed ones.
+                    let inner = (self.taken)(scrut).unwrap_or_else(|| {
+                        let mut inner = vec![true; fs.len()];
+                        self.tails(scrut, env, &mut inner);
+                        inner
+                    });
+                    let mut xs: Vec<u32> = fs
+                        .iter()
+                        .zip(&inner)
+                        .filter(|(_, evaluated)| **evaluated)
+                        .map(|(f, _)| f.id.id)
+                        .collect();
+                    xs.extend(fs.iter().filter(|f| f.ty.is_unboxed()).map(|f| f.id.id));
+                    self.tails_with(rhs, env, &xs, ok);
+                } else {
+                    // A newtype `case` whose force the simplifier may drop
+                    // adds nothing ([`unforced_newtype_case`]).
+                    let opaque = unforced_newtype_case(self.spec, scrut, alts, env);
+                    let mut xs = Vec::new();
+                    if !opaque {
+                        xs.push(cb.id.id);
+                        xs.extend(scrutinee_var(scrut, self.rec));
+                    }
+                    for a in alts {
+                        let mut ys = xs.clone();
+                        if let AltCon::Con(c, fs) = &a.con {
+                            ys.extend(
+                                self.spec
+                                    .evaluated_binders(c, fs)
+                                    .iter()
+                                    .filter(|f| !opaque || f.ty.is_unboxed())
+                                    .map(|f| f.id.id),
+                            );
+                        }
+                        self.tails_with(&a.rhs, env, &ys, ok);
+                    }
+                }
+            }
+            Expr::Cast(x, _) | Expr::TyLam(_, _, x) => self.tails(x, env, ok),
+            Expr::Panic(..) => {}
+            Expr::Con(c, ts, args) if crate::cpr::is_utup(c) => {
+                for (i, a) in args.iter().enumerate() {
+                    let unboxed = ts.get(i).is_some_and(Type::is_unboxed);
+                    if !unboxed
+                        && !is_value(&self.spec.values, a, env)
+                        && let Some(f) = ok.get_mut(i)
+                    {
+                        *f = false;
+                    }
+                }
+            }
+            // A call returning the tuple: only its unboxed results count
+            // at the join (MIR's `join_into` takes no result facts there).
+            _ => ok.iter_mut().for_each(|f| *f = false),
         }
     }
 }
@@ -1384,6 +1712,10 @@ struct RetWalk<'a> {
     p: &'a Program,
     spec: &'a Spec<'a>,
     res: &'a HashMap<String, Vec<bool>>,
+    /// With the rules of the joint analysis ([`params_at_calls`]).
+    joint: bool,
+    /// The letrec binders of the binding walked ([`rec_binders`]).
+    rec: &'a HashSet<u32>,
     /// Nodes visited and variables added to `env` (BUG-0193).
     work: u64,
 }
@@ -1411,6 +1743,26 @@ impl RetWalk<'_> {
         }
     }
 
+    /// [`RetWalk::ret_with`] with several variables.
+    fn ret_with_all(&mut self, e: &Expr, env: &mut HashSet<u32>, xs: &[u32], flags: &mut [bool]) {
+        self.work += xs.len() as u64;
+        let added: Vec<u32> = xs.iter().copied().filter(|x| env.insert(*x)).collect();
+        self.ret(e, env, flags);
+        for x in added {
+            env.remove(&x);
+        }
+    }
+
+    /// The fields of the product join `s` that every tail gives evaluated
+    /// ([`join_fields`]).
+    fn join_fields(&mut self, s: &Expr, n: usize, env: &mut HashSet<u32>) -> Vec<bool> {
+        let (p, res) = (self.p, self.res);
+        let taken = move |e: &Expr| {
+            taken_results(e, |g| p.bind(g).map(|b| value_params(&b.expr).0.len()), res).cloned()
+        };
+        join_fields(self.spec, self.rec, &taken, s, n, env, &mut self.work)
+    }
+
     /// Walks the returns of `e`; `env` (the evaluated variables in scope)
     /// is the same afterwards. The alternatives of a `case` add their
     /// fields and take them out again instead of copying the set, which a
@@ -1420,19 +1772,43 @@ impl RetWalk<'_> {
         match e {
             Expr::Let(Bind::NonRec(b, r), body) => {
                 // Lowered as a value in a lazy position, not a thunk.
-                if (is_value(&self.spec.values, r, env) && !matches!(&**r, Expr::Lam(..)))
-                    || b.ty.is_unboxed()
-                {
+                if lazy_value(&self.spec.values, self.joint, b, r, env) {
                     self.ret_with(body, env, b.id.id, flags);
                 } else {
                     self.ret(body, env, flags);
                 }
             }
             Expr::Let(Bind::Rec(_), body) => self.ret(body, env, flags),
-            Expr::LetStrict(b, _, body) => self.ret_with(body, env, b.id.id, flags),
+            Expr::LetStrict(b, r, body) => {
+                // R3: what the `let!` forces (the joint analysis).
+                let mut xs = Vec::new();
+                if self.joint {
+                    forced_vars(self.spec, self.rec, r, &mut xs);
+                }
+                if xs.is_empty() {
+                    self.ret_with(body, env, b.id.id, flags);
+                } else {
+                    xs.push(b.id.id);
+                    self.ret_with_all(body, env, &xs, flags);
+                }
+            }
             Expr::Case(s, cb, _, alts) => {
-                let scrut_added = env.insert(cb.id.id);
-                let taken = self.call(s).cloned();
+                // A newtype `case` whose force the simplifier may drop
+                // adds nothing (the joint analysis, [`unforced_newtype_case`]).
+                let opaque = self.joint && unforced_newtype_case(self.spec, s, alts, env);
+                let scrut_added = !opaque && env.insert(cb.id.id);
+                let mut taken = self.call(s).cloned();
+                // R1: the fields of a product join (the joint analysis).
+                if self.joint
+                    && taken.is_none()
+                    && let Some((fs, _)) = single_utup(alts)
+                {
+                    taken = Some(self.join_fields(s, fs.len(), env));
+                }
+                // R2: the variable scrutinized, evaluated in every
+                // alternative (the joint analysis).
+                let r2 = self.joint && !opaque && single_utup(alts).is_none();
+                let forced = scrutinee_var(s, self.rec).filter(|x| r2 && env.insert(*x));
                 for a in alts {
                     let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
@@ -1445,7 +1821,7 @@ impl RetWalk<'_> {
                             }
                         } else {
                             for f in self.spec.evaluated_binders(c, fs) {
-                                if env.insert(f.id.id) {
+                                if (!opaque || f.ty.is_unboxed()) && env.insert(f.id.id) {
                                     added.push(f.id.id);
                                 }
                             }
@@ -1456,6 +1832,9 @@ impl RetWalk<'_> {
                     for x in added {
                         env.remove(&x);
                     }
+                }
+                if let Some(x) = forced {
+                    env.remove(&x);
                 }
                 if scrut_added {
                     env.remove(&cb.id.id);
@@ -1506,6 +1885,10 @@ struct CallWalk<'a> {
     /// The evaluated results of the functions returning unboxed tuples
     /// ([`whnf_params_and_results`]), if known.
     results: Option<&'a HashMap<String, Vec<bool>>>,
+    /// With the rules of the joint analysis ([`params_at_calls`]).
+    joint: bool,
+    /// The letrec binders of the binding walked ([`rec_binders`]).
+    rec: &'a HashSet<u32>,
     /// Nodes visited and variables added to `env` (BUG-0129).
     work: u64,
 }
@@ -1540,6 +1923,28 @@ impl CallWalk<'_> {
         if added {
             env.remove(&x);
         }
+    }
+
+    /// [`CallWalk::expr_with`] with several variables.
+    fn expr_with_all(&mut self, e: &Expr, env: &mut HashSet<u32>, xs: &[u32]) {
+        self.work += xs.len() as u64;
+        let added: Vec<u32> = xs.iter().copied().filter(|x| env.insert(*x)).collect();
+        self.expr(e, env);
+        for x in added {
+            env.remove(&x);
+        }
+    }
+
+    /// The fields of the product join `scrut` that every tail gives
+    /// evaluated ([`join_fields`]).
+    fn join_fields(&mut self, scrut: &Expr, n: usize, env: &mut HashSet<u32>) -> Vec<bool> {
+        let (arity, results) = (self.arity, self.results);
+        let taken = move |e: &Expr| {
+            results
+                .and_then(|r| taken_results(e, |g| arity.get(g).copied(), r))
+                .cloned()
+        };
+        join_fields(self.spec, self.rec, &taken, scrut, n, env, &mut self.work)
     }
 
     /// Walks `e`; `env` (the evaluated variables in scope) is the same
@@ -1592,10 +1997,9 @@ impl CallWalk<'_> {
                 Bind::NonRec(b, rhs) => {
                     self.expr(rhs, env);
                     // A constructor or literal bound lazily is no thunk,
-                    // and an unboxed value is computed right away.
-                    if (self.is_value(rhs, env) && !matches!(&**rhs, Expr::Lam(..)))
-                        || b.ty.is_unboxed()
-                    {
+                    // and an unboxed value is computed right away (in the
+                    // joint analysis a lambda too, R4).
+                    if lazy_value(&self.spec.values, self.joint, b, rhs, env) {
                         self.expr_with(body, env, b.id.id);
                     } else {
                         self.expr(body, env);
@@ -1610,15 +2014,40 @@ impl CallWalk<'_> {
             },
             Expr::LetStrict(b, rhs, body) => {
                 self.expr(rhs, env);
-                self.expr_with(body, env, b.id.id);
+                // R3: what the `let!` forces (the joint analysis).
+                let mut xs = Vec::new();
+                if self.joint {
+                    forced_vars(self.spec, self.rec, rhs, &mut xs);
+                }
+                if xs.is_empty() {
+                    self.expr_with(body, env, b.id.id);
+                } else {
+                    xs.push(b.id.id);
+                    self.expr_with_all(body, env, &xs);
+                }
             }
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
-                let scrut_added = env.insert(b.id.id);
+                // A newtype `case` whose force the simplifier may drop
+                // adds nothing (the joint analysis, [`unforced_newtype_case`]).
+                let opaque = self.joint && unforced_newtype_case(self.spec, scrut, alts, env);
+                let scrut_added = !opaque && env.insert(b.id.id);
                 let arity = self.arity;
-                let taken = self
+                let mut taken = self
                     .results
-                    .and_then(|r| taken_results(scrut, |g| arity.get(g).copied(), r));
+                    .and_then(|r| taken_results(scrut, |g| arity.get(g).copied(), r))
+                    .cloned();
+                // R1: the fields of a product join (the joint analysis).
+                if self.joint
+                    && taken.is_none()
+                    && let Some((fs, _)) = single_utup(alts)
+                {
+                    taken = Some(self.join_fields(scrut, fs.len(), env));
+                }
+                // R2: the variable scrutinized, evaluated in every
+                // alternative (the joint analysis).
+                let r2 = self.joint && !opaque && single_utup(alts).is_none();
+                let forced = scrutinee_var(scrut, self.rec).filter(|x| r2 && env.insert(*x));
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
                     // strict field was evaluated before construction, and
@@ -1627,7 +2056,7 @@ impl CallWalk<'_> {
                     let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
                         if crate::cpr::is_utup(c)
-                            && let Some(t) = taken
+                            && let Some(t) = &taken
                         {
                             for (f, ok) in fs.iter().zip(t) {
                                 if *ok && env.insert(f.id.id) {
@@ -1636,7 +2065,7 @@ impl CallWalk<'_> {
                             }
                         }
                         for f in self.spec.evaluated_binders(c, fs) {
-                            if env.insert(f.id.id) {
+                            if (!opaque || f.ty.is_unboxed()) && env.insert(f.id.id) {
                                 added.push(f.id.id);
                             }
                         }
@@ -1646,6 +2075,9 @@ impl CallWalk<'_> {
                     for x in added {
                         env.remove(&x);
                     }
+                }
+                if let Some(x) = forced {
+                    env.remove(&x);
                 }
                 if scrut_added {
                     env.remove(&b.id.id);

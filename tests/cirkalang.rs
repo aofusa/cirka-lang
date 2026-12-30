@@ -5500,3 +5500,38 @@ fn cirkalang_core_stack_fallback_warns() {
         assert!(w.message.contains(&part), "{part:?} in {:?}", w.message);
     }
 }
+
+/// BUG-0113: in `run/v007/string_search_paths`, the product joins around
+/// `Data.String.slice` (FEAT-1009) pass the bytes of a string to
+/// `cirka$bytes_find_loop` through a field of an unboxed tuple. The joint
+/// analysis counts the fields of a product join that every tail passes
+/// evaluated (BUG-0344's R1), so the loop's bytes `s` stay an evaluated
+/// parameter: Core → MIR adds no `force` of them, and the uniqueness
+/// specialization (`cirka-mir`'s `uniq.rs`) makes no `$slow` copies of
+/// the loop (nor `$slow$u`).
+#[test]
+fn string_search_loop_keeps_its_bytes_evaluated() {
+    cirka_testkit::init();
+    let name = "string_search_paths";
+    let path = repo_root().join("tests/cirkalang/run/v007/string_search_paths.cirka");
+    let (core, _) = compile_cirka(&path).unwrap_or_else(|e| panic!("{e}"));
+    let mut opts = cirka_driver::pipeline::Options::new(name);
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-bug0113", name);
+    opts.skip_llvm = true;
+    let out = cirka_driver::pipeline::compile_core(core, name, &opts, false).unwrap_or_else(|ds| {
+        let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+        panic!("{}", msgs.join("\n"))
+    });
+    let loops: Vec<&str> = out
+        .mir
+        .funcs
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|n| n.starts_with("cirka$bytes_find_loop"))
+        .collect();
+    assert!(!loops.is_empty(), "no `cirka$bytes_find_loop` in the MIR");
+    assert!(
+        !loops.iter().any(|n| n.contains("$slow")),
+        "slow copies of the loop: {loops:?}"
+    );
+}
