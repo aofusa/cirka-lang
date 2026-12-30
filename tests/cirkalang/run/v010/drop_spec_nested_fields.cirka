@@ -1,11 +1,15 @@
 -- syntax: v2
 -- Matches two levels deep (BUG-0346): a stream cell and the `Lazy` box in
--- it, a pair and the box in it. When the outer cell is unique, the fields
--- of its field are taken over without counting them again and both cells
--- are freed in place (the drop specialization of fields of fields,
--- 04-memory-model.md §2.1); when it is shared (one stream read twice, a
--- pair kept and opened again, two pairs holding one box), the fields are
--- counted and the cells stay. Every run is leak-free.
+-- it, a pair and the box in it. This checks end to end that unique and
+-- shared nested matches give the right results and leak nothing (one
+-- stream read twice, a pair taken apart twice, two pairs holding one box).
+-- It does not promise that the compiled program reaches the two-level drop
+-- specialization: the worker/wrapper pass may split a product parameter
+-- that is only taken apart, and then no nested drop is left. The
+-- two-level backend path is covered by tests/mir/run/nested_fields.mir,
+-- nested_fields_reuse.mir and nested_fields_other.mir and by the codegen
+-- unit test (`specializes_the_drops_of_fields_of_fields`), and, with
+-- BUG-0344 merged, also by v003/lazy_stream and bench/lazy-nth.
 module Main;
 
 import Data.Lazy;
