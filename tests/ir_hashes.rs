@@ -794,7 +794,10 @@ fn ir_text() {
     let mut out = String::from("\n");
     let mut printed = 0;
     for c in &cases {
-        for (label, ir) in compile_all(c, &root, false).0 {
+        // The compiler recurses over deeply nested terms: compile on the
+        // compiler's stack, not on the test harness's thread (BUG-0343).
+        let variants = cirka_testkit::on_compiler_stack(|| compile_all(c, &root, false).0);
+        for (label, ir) in variants {
             match ir {
                 Ok(ir) => {
                     printed += 1;
