@@ -58,14 +58,15 @@ fn bigTiles() -> Sc.Scene { Sc.MkScene (map (\i => tileDraw (bigTile i) i 19 0 2
 -- at (4, 24) with `Pon` at (16, 28), the wide button at (4, 42) with
 -- `New hand` at (4, 46).
 fn parts() -> Sc.Scene {
-  let first = [
-    Sc.draw framePicture (0 - 250) (0 - 190),
-    Sc.draw smallBack 4 4,
-    Sc.draw turnedBack 20 8,
-    Sc.draw (smallTile 3) 40 4,
-    Sc.draw stickPicture 60 4,
-    Sc.draw buttonPicture 4 24
-  ];
+  let first =
+    [
+      Sc.draw framePicture (0 - 250) (0 - 190),
+      Sc.draw smallBack 4 4,
+      Sc.draw turnedBack 20 8,
+      Sc.draw (smallTile 3) 40 4,
+      Sc.draw stickPicture 60 4,
+      Sc.draw buttonPicture 4 24
+    ];
   let wide = Sc.draw wideButtonPicture 4 42;
   let pon = Font.text glyphFirst 16 28 "Pon";
   let newHand = Font.text glyphFirst 4 46 "New hand";
