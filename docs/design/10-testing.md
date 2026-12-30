@@ -273,7 +273,7 @@ bench/binary-trees/
   rust/main.rs    -- Rust 版 (基準)
 ```
 
-- 題材: binary-trees, n-body, spectral-norm, fannkuch-redux, mandelbrot, fasta、配列の in-place 更新、文字列処理。
+- 題材: binary-trees, n-body, spectral-norm, fannkuch-redux, mandelbrot, fasta、配列の in-place 更新、文字列処理、遅延ストリームの走査 (`bench/lazy-nth`: 欄の欄の drop 特殊化の性能の回帰試験。BUG-0346)。
   CirkaLang の実用版の題材: CUI ツール (v0.0.2)、HTTP サーバ (v0.0.5)、効果のハンドラ (v0.0.7、`bench/effects`)。
 - `bench/run.sh` は CirkaLang の版 (`main.cirka`・`direct.cirka`) を `cirka build -O2` で作れなければ、コンパイラのエラーを付けて「its row is missing」と
   書き、最後に「not built: …」で終了コード 1 になる (以前は行が黙って消えた。FEAT-0307)。aCHC の行は従来どおり。

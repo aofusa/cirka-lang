@@ -1,0 +1,43 @@
+module Main;
+
+-- The `nth` loop of tests/cirkalang/run/v003/lazy_stream.cirka over long
+-- streams, plain and through `mapS`: the regression bench of BUG-0346. Each
+-- step takes a stream cell apart and the `Lazy` box in it (a field of a
+-- field); when both are unique, the drop specialization frees them in place
+-- without counting the head and the tail again (04-memory-model.md §2.1).
+
+import Data.Lazy;
+
+data Stream(a : Type) { Cons a (Lazy (Stream a)); }
+
+fn headS[implicit a : Type](x0 : Stream a) -> a {
+  match x0 {
+    Cons x _ => x;
+  }
+}
+
+fn tailS[implicit a : Type](x0 : Stream a) -> Stream a {
+  match x0 {
+    Cons _ t => force t;
+  }
+}
+
+fn from(n : Int) -> Stream Int { Cons n (delay (\_ => from (n + 1))) }
+
+fn mapS[implicit a : Type, implicit b : Type](f : a -> b, x1 : Stream a) -> Stream b {
+  match x1 {
+    Cons x t => Cons (f x) (mapLazy (mapS f) t);
+  }
+}
+
+fn nth[implicit a : Type](k : Int, s : Stream a) -> a {
+  if (k <= 0) { headS s } else { nth (k - 1) (tailS s) }
+}
+
+fn main() -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "1000" };
+  let n = parseInt arg;
+  print (nth n (from 0));
+  print (nth n (mapS (\x => x * 3) (from 0)))
+}
