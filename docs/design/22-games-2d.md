@@ -1510,17 +1510,17 @@ Mac の前に人はいない。窓を閉じるのを待つ形 (終了コード 0
 |---|---|---|---|---|
 | `pon` | CUI の `pon`: `dealer 1`・`wall …`・`seed 1`。始めの待ち (フレーム 23 に席 1 が `4m`)、鳴きの申し出 (ポンとパス)、`Pon` を押して副露、`1p` を切り、席 1〜3 の 3 手を 24 フレームずつ見る、次に引いた `5p`。申し出・ポン・副露の描き・待ちの数え方・切る (約 112 フレーム) | する | 120 | 0.5 秒 / 154 |
 | `riichi` | CUI の `riichi`: `dealer 0`・同じ壁。`pad west` でリーチを選び、リーチできない牌 (`1m`) をクリックして断り、`N` をクリックして宣言、席 1〜3 の 3 手、引いた `6p` 以外をクリックして断り (約 100 フレーム)。リーチ・棒・倒した牌・暗い牌・待ち・リーチ後の断り | する | 120 | 0.4 / 148 |
-| `ron` | CUI の `ron`: `dealer 1`。待ちの後にロンの申し出、`Ron` を押して和了、終わりの画面 (`Tanyao 1`・`Pinfu 1`・`2 han 30 fu`・`You +2000`・`P1 -2000`)、`tap return` で `new hand, seed 2` と待ち (約 80 フレーム)。`end:` と `result:`、`banner` の `panel yes` | する | 120 | 0.4 / 139 |
-| `tsumo` | CUI の `tsumo`: `dealer 0`。キーとパッドの割り当て: `left`・`right`・`a`・`d` で印を動かし (ポインタも)、`pad west` でリーチを選んで `tab` でやめ、`pad leftshoulder` で印の牌のカンを試して断り、`unfocus`・`focus`、`pad east` (自分の番では何もしない)、`w` でツモ和了、終わりの画面、`pad south` で新しい局 (約 45 フレーム) | する | 120 | 0.2 / 123 |
+| `ron` | CUI の `ron`: `dealer 1`。待ちの後にロンの申し出、`Ron` を押して和了、終わりの画面 (`Tanyao 1`・`Pinfu 1`・`2 han 30 fu`・`You +2000`・`P1 -2000`)、`tap escape` (終わりでは何もしない) で終える (約 30 フレーム)。CUI と同じ最後の状態の `end:` と `result:`、`panel yes` (U7c で決めた: 新しい局は `tsumo` の `pad south` と `longrun` が通す) | する | 120 | 0.4 / 139 |
+| `tsumo` | CUI の `tsumo`: `dealer 0`。キーとパッドの割り当て: `left`・`right`・`a`・`d` で印を動かし (ポインタも)、`pad west` でリーチを選んで `tab` でやめ、`pad leftshoulder` で印の牌のカンを試して断り、`unfocus`・`focus`、`pad east` (自分の番では何もしない)、`w` でツモ和了、終わりの画面、`pad south` で新しい局 (約 25 フレーム。`end:` は新しい局の始めで、CUI の最後の状態ではない) | する | 120 | 0.2 / 123 |
 | `chi-ankan` | `dealer 3`。モデルで探した壁 (席 3 の最初の打牌が利用者のチーの 2 通りに合い、利用者の最初の 13 枚に暗槓できる 4 枚がある)。始めの待ち、チーの申し出 (`Pon` なし、`Chi X`・`Chi Y`・`Pass`)、`right` で焦点を動かして `return`、切る、席 1〜3 の 3 手、自分の番で `Kan Z` を押して暗槓 (新しいドラ表示牌と補充)、切る。チー・暗槓・副露の描き・ドラ表示牌の増加 (約 170 フレーム) | する | 120 | 0.7 / 181 |
 | `pixels` | 上の画素の比較 | する | 120 | 1 / 110 |
 | `ronpass` | CUI の `ronpass`: ロンの申し出を `escape` で見送り、席 2・3 が続き、自分の番 (約 100 フレーム)。見送りの `scanRon` の続き | しない (`memcheck: skip`: 6 つの枠の外。同じ経路は `ron` が valgrind で通す) | 120 | 0.4 / — |
 | `ponpass` | CUI の `ponpass`: 鳴きの申し出を `pass` で見送り、席 2 が続く (約 40 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 0.2 / — |
 | `dealer` | CUI の `dealer` (`--seed 5 --dealer 2`): 始めに席 2・席 3 の 2 手を 1 手ずつ見て、自分の番で切る (約 80 フレーム)。`newTable` の `settle` と同じ結果 | しない (`memcheck: skip`: 同上) | 120 | 0.4 / — |
 | `seed` | CUI の `seed` (`--seed 7`): 先頭の牌を 6 回切る (約 500 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 2 / — |
-| `exhaust` | `live 6`: 切り続けて壁が尽き、流局の画面 (聴牌の席の手牌・点の移動)。`result: draw` (約 150 フレーム) | しない (`memcheck: skip`: 同上) | 120 | 0.6 / — |
+| `exhaust` | `seed 45`・`live 10`: 切り続けて壁が尽き、流局の画面 (聴牌の席 P2 の手牌・点の移動)。`result: draw, tenpai P2` (約 200 フレーム。U7c で決めた: シード 1 の `live 6` では誰も聴牌でないので、聴牌の席がある最も短い壁の最初のシードをモデルで探した) | しない (`memcheck: skip`: 同上) | 120 | 0.6 / — |
 | `longrun` | 長い回し (§8 の 5)。`repeat 2500 tap return; tap escape` (10002 フレーム): 自分の番では引いた牌を切り、申し出では焦点のボタン (ロン・ポン) か見送り、終わったら新しい局。局を何度も終えて、ログ・河・副露・終わりの画面を通す | しない (`memcheck: skip`: debug の 50 倍が 5 分を超える、§12.1.2 の規則) | 180 | 45 / — |
-| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5`、`wait 20`: `summary: frames 5, panel no, buttons 2` | しない (`memcheck: skip`: 6 つの枠の外。`withEnvironment` と上限の経路は、ほかのゲームの `framelimit` が valgrind で通す) | 120 | 0.4 / — |
+| `framelimit` | 環境 `CIRKA_GAME_FRAMES=5`、`wait 20`: `summary: frames 5, panel no, buttons 0` (シード 1・親 0 の始めの手はツモもリーチもカンもできない。U7c でモデルで数えて直した) | しない (`memcheck: skip`: 6 つの枠の外。`withEnvironment` と上限の経路は、ほかのゲームの `framelimit` が valgrind で通す) | 120 | 0.4 / — |
 | `badscript` | `tap return`・`seed 2`: `script line 2: seed must come before the first command`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
 | `badseed` | `seed 1000000000`: `script line 1: usage: seed N (0 to 999999999)`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
 | `baddealer` | `dealer 4`: `script line 1: usage: dealer D (0 to 3)`、終了コード 2 | 窓を開かない | 既定 | 0.0 / 4 |
