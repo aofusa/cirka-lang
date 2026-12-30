@@ -1,4 +1,5 @@
 -- syntax: v2
+-- tsan: 1
 -- skip-backend: interp
 -- Struct arguments of functions that C calls are read before the call
 -- (BUG-0342): a `"wrapper"` callback and an export only keep their struct
@@ -8,7 +9,10 @@
 -- the caller's argument area of one passed in memory, with another call)
 -- before CirkaLang looks at the kept values: they are the values C passed.
 -- The C side is callback_struct_args_late.c (callbacks and exports are
--- native only).
+-- native only). Runs under ThreadSanitizer too (BUG-0345); whether the
+-- thread yields in `waitScrubbed` depends on the timing, and the variants
+-- callback_struct_args_late_yield and callback_struct_args_late_noyield
+-- fix it either way.
 module Main;
 
 import Foreign;

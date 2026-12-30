@@ -1,0 +1,91 @@
+-- syntax: v2
+-- tsan: 1
+-- skip-backend: interp
+-- Struct arguments of functions that C calls are read before the call
+-- (BUG-0342): a `"wrapper"` callback and an export only keep their struct
+-- arguments (in an `MVar`; in a thread the export starts) and return. C
+-- then overwrites the structs and the memory they were passed in (the
+-- trampoline's copy of a struct passed in registers, with a large frame;
+-- the caller's argument area of one passed in memory, with another call)
+-- before CirkaLang looks at the kept values: they are the values C passed.
+-- The C side is callback_struct_args_late_noyield.c (callbacks and exports are
+-- native only). Runs under ThreadSanitizer too.
+-- A copy of callback_struct_args_late.cirka (BUG-0345: its count of objects
+-- left at exit differed once, and the timing of the thread's first check
+-- is what that test leaves open).
+-- BUG-0345 variant: the thread never yields. `bug0345n_scrubbed` spins in C
+-- until C has overwritten the memory, so the first check in
+-- `waitScrubbed` already sees 1.
+module Main;
+
+import Foreign;
+import Std.Thread;
+
+extern "C" {
+  struct Small { x : CInt; y : CInt }
+  struct Large { a : CLong; b : CLong; c : CLong; d : CLong; e : CLong }
+
+  fn bug0345n_call_small(FunPtr (Small -> IO ())) -> IO ();
+  fn bug0345n_call_large(FunPtr (Large -> IO ())) -> IO ();
+  fn bug0345n_call_export() -> IO ();
+  fn bug0345n_scrubbed() -> IO CInt;
+  fn bug0345n_joiner() -> IO (FunPtr (CInt -> IO ()));
+  fn callJoiner(FunPtr (CInt -> IO ()), CInt) -> IO () = "dynamic";
+  fn mkSmallFn(Small -> IO ()) -> IO (FunPtr (Small -> IO ())) = "wrapper";
+  fn mkLargeFn(Large -> IO ()) -> IO (FunPtr (Large -> IO ())) = "wrapper";
+  fn mkJoiner(CInt -> IO ()) -> IO (FunPtr (CInt -> IO ())) = "wrapper";
+}
+
+-- A struct kept without being looked at.
+data KeptSmall { MkKeptSmall Small; }
+
+data KeptLarge { MkKeptLarge Large; }
+
+-- Waits until C has overwritten the memory of the arguments.
+fn waitScrubbed() -> IO () do {
+  v <- bug0345n_scrubbed;
+  if (fromCInt v == 1) {
+    pure ()
+  } else do {
+    yield;
+    waitScrubbed
+  }
+}
+
+-- Keeps its arguments in a thread that looks at them after C has
+-- overwritten their memory; returns the function that joins the thread.
+export "C" fn bug0345n_keep(s : Small, l : Large) -> IO (FunPtr (CInt -> IO ())) {
+  do {
+    t <-
+      spawn (do {
+        waitScrubbed;
+        print s;
+        print l
+      });
+    mkJoiner (\_ => join t)
+  }
+}
+
+fn main() -> IO () do {
+  ms <- newEmptyMVar;
+  f <- mkSmallFn (\p => putMVar ms (MkKeptSmall p));
+  bug0345n_call_small f;
+  freeFunPtr f;
+  ks <- takeMVar ms;
+  match ks {
+    MkKeptSmall s => print s;
+  };
+  ml <- newEmptyMVar;
+  g <- mkLargeFn (\p => putMVar ml (MkKeptLarge p));
+  bug0345n_call_large g;
+  freeFunPtr g;
+  kl <- takeMVar ml;
+  match kl {
+    MkKeptLarge l => print l;
+  };
+  bug0345n_call_export;
+  j <- bug0345n_joiner;
+  callJoiner j 0;
+  freeFunPtr j;
+  putStrLn "joined"
+}

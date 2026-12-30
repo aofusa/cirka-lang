@@ -1,0 +1,5 @@
+MkSmall (MkCInt 11) (MkCInt 22)
+MkLarge (MkCLong 31) (MkCLong 32) (MkCLong 33) (MkCLong 34) (MkCLong 35)
+MkSmall (MkCInt 41) (MkCInt 42)
+MkLarge (MkCLong 51) (MkCLong 52) (MkCLong 53) (MkCLong 54) (MkCLong 55)
+joined

@@ -65,3 +65,7 @@
 ## メモ
 
 - 2026-12-30: 実行 52801091331 で発見。数え方は、ジョブ `test (cirkalang-run)` のログにある `=== FAIL` の行と、各実行の `[cirkalang-run]` の行。BUG-0344 の統合の木 (3e75301b) の全体の実行も、このテストを流す。
+- 2026-12-30: 時機を固定した 2 本を追加した (`tests/cirkalang/run/v010/`)。元のテストと `callback_struct_args_late_yield` / `_noyield` に `-- tsan: 1` を付けた。TSan のデータ競合の有無と、残る数の不一致は分けて読む。
+  - `callback_struct_args_late_yield`: スレッド `t` の最初の `bug0345y_scrubbed` が呼ばれるまで C が待ってから上書きする。`waitScrubbed` は必ず 1 回以上 `yield` する。
+  - `callback_struct_args_late_noyield`: `bug0345n_scrubbed` が C の中で `scrubbed` が 1 になるまで回る。`waitScrubbed` の最初の確認で 1 が見えて、`t` は `yield` しない。
+  - どちらも sleep は使わず、C の握手だけで順序が決まる。
