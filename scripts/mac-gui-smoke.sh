@@ -28,7 +28,8 @@
 #             bullet_hell_bench (FEAT-0342, the same way), or the
 #             side-scrolling platformer's platformer_sdl,
 #             platformer_reference and platformer_replay (FEAT-0343, the
-#             same way).
+#             same way), or the mahjong's mahjong_sdl and mahjong_reference
+#             (FEAT-0344, the same way).
 #             Without any: gui_triangle, then
 #             gui_audio_tone. gui_input_echo is interactive (it prints events
 #             until its window is closed): it is built always and run only
@@ -194,6 +195,20 @@
 #   <WORK>/results/platformer_replay.tsv. It is integers only, so its
 #   output is the same on arm64 as on x86-64. There is no bench name: the
 #   design has no bench for this game
+# - mahjong_sdl, mahjong_reference (only when named; FEAT-0344,
+#   22-games-2d.md section 12.1.4): the mahjong's window
+#   (apps/games-core/mahjong/gui/sdl) with no arguments (seed 1, dealer
+#   seat 0) the same way as dungeon_sdl (180 frames, its PNG, 120 s; exit
+#   code 0 and the PNG; it prints nothing at its end), and
+#   mahjong_reference, the headless app's
+#   (apps/games-core/mahjong/gui/headless) `reference PATH` of the same
+#   defaults: the CPU's 480 x 270 picture of the start. With the dealer on
+#   seat 0 the hand starts on the player's turn and does not change while
+#   nothing is pressed, so the window's last frame is the start too (only
+#   when no pointer rests on a tile of the window: the mark would move).
+#   Naming mahjong_sdl also runs mahjong_reference, after it; naming
+#   mahjong_reference alone runs only that. The pictures are not compared
+#   here either. There is no replay and no name for a person to play
 # On the SDK way, MoltenVK's ICD file and the SDK's layers are put in
 # VK_ICD_FILENAMES, VK_DRIVER_FILES and VK_LAYER_PATH when they are not set
 # already.
@@ -212,8 +227,8 @@
 # shooter_sdl.png and shooter_reference.png, shooter_replay.tsv,
 # dungeon_sdl.png and dungeon_reference.png, bullet_hell_sdl.png,
 # bullet_hell_reference.png, bullet_hell_replay.tsv,
-# bullet_hell_bench.txt, platformer_sdl.png, platformer_reference.png and
-# platformer_replay.tsv,
+# bullet_hell_bench.txt, platformer_sdl.png, platformer_reference.png,
+# platformer_replay.tsv, mahjong_sdl.png and mahjong_reference.png,
 # <WORK>/results/vulkan.txt (the Vulkan way, as the
 # `Vulkan:` line says) and <WORK>/results/summary.tsv
 # (name, exit code, pass|fail, reason). The last line is `mac-gui-smoke:
@@ -258,8 +273,9 @@ samples="gui_triangle gui_input_echo gui_audio_tone"
 # roguelike (FEAT-0341) has its window and its reference. The bullet-hell
 # shooter (FEAT-0342) has its window, its reference, its replay app and its
 # bench. The side-scrolling platformer (FEAT-0343) has its window, its
-# reference and its replay app.
-games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay"
+# reference and its replay app. The mahjong (FEAT-0344) has its window and
+# its reference.
+games="solitaire_sdl solitaire_reference solitaire_play chess_sdl chess_reference chess_play shooter_sdl shooter_reference shooter_replay dungeon_sdl dungeon_reference bullet_hell_sdl bullet_hell_reference bullet_hell_replay bullet_hell_bench platformer_sdl platformer_reference platformer_replay mahjong_sdl mahjong_reference"
 game_dir=apps/games-core/solitaire/gui/sdl
 ref_dir=apps/games-core/solitaire/gui/headless
 chess_dir=apps/games-core/chess/gui/sdl
@@ -276,6 +292,8 @@ bullet_hell_bench_dir=bench/bullet-hell
 platformer_dir=apps/games-core/platformer/gui/sdl
 platformer_ref_dir=apps/games-core/platformer/gui/headless
 platformer_cui_dir=apps/games-core/platformer/cui
+mahjong_dir=apps/games-core/mahjong/gui/sdl
+mahjong_ref_dir=apps/games-core/mahjong/gui/headless
 # The steps of the shooter's reference picture: 0 unless shooter_sdl runs,
 # whose output gives them.
 shooter_steps=0
@@ -317,6 +335,14 @@ else
             case "$to_run " in
                 *" dungeon_reference "*) ;;
                 *) to_run="$to_run dungeon_reference" ;;
+            esac
+            ;;
+    esac
+    case "$to_run " in
+        *" mahjong_sdl "*)
+            case "$to_run " in
+                *" mahjong_reference "*) ;;
+                *) to_run="$to_run mahjong_reference" ;;
             esac
             ;;
     esac
@@ -597,6 +623,8 @@ build_sample() {
         platformer_sdl) bs_src=$root/$platformer_dir ;;
         platformer_reference) bs_src=$root/$platformer_ref_dir ;;
         platformer_replay) bs_src=$root/$platformer_cui_dir ;;
+        mahjong_sdl) bs_src=$root/$mahjong_dir ;;
+        mahjong_reference) bs_src=$root/$mahjong_ref_dir ;;
     esac
     bs_res=$work/results/$bs_name
     built_ok=0
@@ -630,10 +658,10 @@ build_sample() {
 # limit and judges its exit code (and the PNG of gui_triangle, solitaire_sdl,
 # solitaire_reference, chess_sdl, chess_reference, shooter_sdl,
 # shooter_reference, dungeon_sdl, dungeon_reference, bullet_hell_sdl,
-# bullet_hell_reference, platformer_sdl and platformer_reference). Only
-# solitaire_sdl, chess_sdl, shooter_sdl, dungeon_sdl, bullet_hell_sdl and
-# platformer_sdl get CIRKA_GAME_FRAMES and CIRKA_GAME_PNG;
-# the others have them unset.
+# bullet_hell_reference, platformer_sdl, platformer_reference, mahjong_sdl
+# and mahjong_reference). Only solitaire_sdl, chess_sdl, shooter_sdl,
+# dungeon_sdl, bullet_hell_sdl, platformer_sdl and mahjong_sdl get
+# CIRKA_GAME_FRAMES and CIRKA_GAME_PNG; the others have them unset.
 run_sample() {
     rs_name=$1
     rs_secs=$2
@@ -645,7 +673,8 @@ run_sample() {
     (
         cd "$rs_dir" || exit 1
         case $rs_name in
-            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | platformer_sdl)
+            solitaire_sdl | chess_sdl | shooter_sdl | dungeon_sdl | bullet_hell_sdl | \
+                platformer_sdl | mahjong_sdl)
                 CIRKA_GAME_FRAMES=$game_frames
                 CIRKA_GAME_PNG=$rs_dir/$rs_name.png
                 export CIRKA_GAME_FRAMES CIRKA_GAME_PNG
@@ -666,7 +695,8 @@ run_sample() {
     case $rs_name in
         gui_triangle | solitaire_sdl | solitaire_reference | chess_sdl | chess_reference | \
             shooter_sdl | shooter_reference | dungeon_sdl | dungeon_reference | \
-            bullet_hell_sdl | bullet_hell_reference | platformer_sdl | platformer_reference)
+            bullet_hell_sdl | bullet_hell_reference | platformer_sdl | platformer_reference | \
+            mahjong_sdl | mahjong_reference)
             if [ -s "$rs_dir/$rs_name.png" ]; then
                 cp "$rs_dir/$rs_name.png" "$work/results/$rs_name.png"
             else
@@ -902,6 +932,10 @@ for name in $to_run; do
             fi
             ;;
         platformer_replay) run_replay platformer_replay "$platformer_cui_dir" ;;
+        mahjong_sdl) run_sample mahjong_sdl 120 ;;
+        mahjong_reference)
+            run_sample mahjong_reference 120 reference "$work/runs/$name/$name.png"
+            ;;
     esac
 done
 end=$(date +%s)
