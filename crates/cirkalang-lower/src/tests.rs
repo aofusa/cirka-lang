@@ -814,3 +814,142 @@ fn dense_runtime_entry_points_have_primitives() {
         "runtime entry points without a primitive or an exclusion: {missing:?}"
     );
 }
+
+/// The direct subexpressions of `e`.
+fn subexprs(e: &c::Expr) -> Vec<&c::Expr> {
+    match e {
+        c::Expr::Var(_) | c::Expr::Global(_) | c::Expr::Lit(_) | c::Expr::Panic(..) => Vec::new(),
+        c::Expr::Con(_, _, xs) | c::Expr::Prim(_, _, xs) | c::Expr::Extern(_, xs) => {
+            xs.iter().collect()
+        }
+        c::Expr::App(f, a) => vec![&**f, &**a],
+        c::Expr::TyApp(f, _)
+        | c::Expr::Lam(_, f)
+        | c::Expr::TyLam(_, _, f)
+        | c::Expr::Cast(f, _) => vec![&**f],
+        c::Expr::Let(b, body) => {
+            let mut v: Vec<&c::Expr> = match b {
+                c::Bind::NonRec(_, r) => vec![&**r],
+                c::Bind::Rec(bs) => bs.iter().map(|(_, r)| r).collect(),
+            };
+            v.push(&**body);
+            v
+        }
+        c::Expr::LetStrict(_, r, body) => vec![&**r, &**body],
+        c::Expr::Case(s, _, _, alts) => {
+            let mut v = vec![&**s];
+            v.extend(alts.iter().map(|a| &a.rhs));
+            v
+        }
+    }
+}
+
+/// Whether `e` reads C memory: calls a struct's `$peek` or
+/// `cirka_mem_read`.
+fn reads_c_memory(e: &c::Expr) -> bool {
+    match e {
+        c::Expr::Global(g) if g.ends_with("$peek") => true,
+        c::Expr::Extern(n, _) if n.starts_with("cirka_mem_read") => true,
+        _ => subexprs(e).into_iter().any(reads_c_memory),
+    }
+}
+
+/// The lazy positions of `e` (arguments of calls, fields of constructors,
+/// right-hand sides of lazy `let`s, recursive or not) whose expressions
+/// read C memory: Core to MIR makes each a thunk, which may run after the
+/// memory is gone. The right-hand side of a `let!` is strict.
+fn lazy_c_reads(e: &c::Expr) -> Vec<&c::Expr> {
+    let lazy: Vec<&c::Expr> = match e {
+        c::Expr::App(_, a) => vec![&**a],
+        c::Expr::Con(_, _, xs) => xs.iter().collect(),
+        c::Expr::Let(c::Bind::NonRec(_, r), _) => vec![&**r],
+        c::Expr::Let(c::Bind::Rec(bs), _) => bs.iter().map(|(_, r)| r).collect(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<&c::Expr> = lazy.into_iter().filter(|x| reads_c_memory(x)).collect();
+    for s in subexprs(e) {
+        out.extend(lazy_c_reads(s));
+    }
+    out
+}
+
+/// The handlers of the functions that C calls (a `"wrapper"` callback,
+/// 08-ffi.md §7.2, and an export, §10) read their struct arguments from
+/// their C addresses with `let!` before the call, not in its lazy
+/// arguments, which Core to MIR makes thunks that may run after C has
+/// returned and the memory is gone (BUG-0342). Also with a struct result
+/// (the `out` address) and an action. `main` uses both wrappers, so that
+/// their handlers are made.
+#[test]
+fn c_called_functions_read_struct_arguments_before_the_call() {
+    let el = elab_v2(
+        r#"module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Small { x : CInt; y : CInt }
+  struct Large { a : CLong; b : CLong; c : CLong; d : CLong; e : CLong }
+
+  fn mkSmallFn(Small -> IO ()) -> IO (FunPtr (Small -> IO ())) = "wrapper";
+  fn mkMixFn(CInt -> Large -> IO Small) -> IO (FunPtr (CInt -> Large -> IO Small)) = "wrapper";
+}
+
+export "C" fn keep(s : Small, n : CInt, l : Large) -> CInt { n }
+
+fn main() -> IO () do {
+  f <- mkSmallFn (\_ => pure ());
+  freeFunPtr f;
+  g <- mkMixFn (\n, _ => pure (MkSmall n n));
+  freeFunPtr g
+}
+"#,
+    );
+    let p = el.program.unwrap_or_else(|| {
+        panic!(
+            "elab: {:?}",
+            el.diags
+                .iter()
+                .map(|d| format!("{:?} {}", d.code, d.message))
+                .collect::<Vec<_>>()
+        )
+    });
+    let prog = lower(&p).unwrap_or_else(|e| {
+        panic!(
+            "lower: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    let handlers: Vec<&c::TopBind> = prog
+        .binds
+        .iter()
+        .filter(|b| b.name.ends_with("$handler") || b.name.ends_with("$export"))
+        .collect();
+    let names: Vec<&str> = handlers.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(handlers.len(), 3, "{names:?}");
+    // The handlers that read C memory in a lazy position, all of them, so
+    // that one failing run names every one.
+    let mut late_names: Vec<&str> = Vec::new();
+    let mut late_texts: Vec<String> = Vec::new();
+    for b in handlers {
+        let text = c::print::print_bind(b);
+        // The struct arguments are read in the handler...
+        assert!(reads_c_memory(&b.expr), "{text}");
+        // ... but not in a lazy position.
+        let late = lazy_c_reads(&b.expr);
+        if !late.is_empty() {
+            late_names.push(b.name.as_str());
+            late_texts.push(format!(
+                "{}: {} lazy arguments read C memory:\n{text}",
+                b.name,
+                late.len()
+            ));
+        }
+    }
+    assert!(
+        late_names.is_empty(),
+        "{} of 3 handlers read C memory lazily: {late_names:?}\n{}",
+        late_names.len(),
+        late_texts.join("\n")
+    );
+}
