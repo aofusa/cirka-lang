@@ -1,6 +1,6 @@
 # FEAT-0354: 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
