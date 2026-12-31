@@ -1441,6 +1441,12 @@ MINGW_COMPILER_ALLOWED_DLLS = (
     "ucrtbase.dll",
 )
 MINGW_COMPILER_ALLOWED_PREFIXES = ("api-ms-win-crt-",)
+# The runtime's unit tests of the mingw set (runtime-*.exe, unit 3b) are a
+# Rust program on gnullvm's std, like the compilers, and may also import
+# USERENV.dll: the msvc set's build of the same tests imports
+# GetUserProfileDirectoryW from it (std::env::home_dir, reached from std or
+# libtest: the runtime's code does not call it), and the compilers do not.
+MINGW_RUNTIME_TEST_EXTRA_DLLS = ("userenv.dll",)
 # The hints of a user's program's list, but for the two entries that the
 # compilers' list allows (ntdll.dll) or words differently (the other
 # api-ms-win-core-* forwarders).
@@ -1452,11 +1458,13 @@ MINGW_COMPILER_REFUSED_HINTS = tuple(
 COMPILER_NAMES = ("cirka.exe", "achc.exe")
 
 
-def mingw_compiler_dll_problem(name):
+def mingw_compiler_dll_problem(name, extra=()):
     """Why a compiler of the mingw form may not import the DLL `name` (any
-    case), or None when it may."""
+    case), or None when it may. `extra` names more DLLs (lower case) that
+    may be imported: MINGW_RUNTIME_TEST_EXTRA_DLLS for the runtime's unit
+    tests."""
     low = name.lower()
-    if low in MINGW_COMPILER_ALLOWED_DLLS or low.startswith(MINGW_COMPILER_ALLOWED_PREFIXES):
+    if low in MINGW_COMPILER_ALLOWED_DLLS or low in extra or low.startswith(MINGW_COMPILER_ALLOWED_PREFIXES):
         return None
     for prefix, hint in MINGW_COMPILER_REFUSED_HINTS:
         if low.startswith(prefix):
@@ -1464,10 +1472,11 @@ def mingw_compiler_dll_problem(name):
     return f"{name}: not on the compilers' list of 23-distribution.md section 4.4"
 
 
-def mingw_compiler_import_problem(dlls):
+def mingw_compiler_import_problem(dlls, extra=()):
     """A message when the imported DLLs of a compiler break the rules of
-    its list, else None."""
-    bad = [p for p in map(mingw_compiler_dll_problem, dlls) if p]
+    its list (with the DLLs of `extra`, as in [`mingw_compiler_dll_problem`]),
+    else None."""
+    bad = [p for p in (mingw_compiler_dll_problem(d, extra) for d in dlls) if p]
     if bad:
         return "imports DLLs that 23 section 4.4 does not allow: " + "; ".join(bad)
     low = [d.lower() for d in dlls]
@@ -1526,13 +1535,14 @@ def section_name_problem(name, full):
     return None
 
 
-def check_mingw_compiler(path):
-    """cirka.exe or achc.exe of the mingw form: a console PE for x86-64
-    whose imports follow [`mingw_compiler_import_problem`] and which has no
-    DWARF section; the line gives the size and the number of DLLs."""
+def check_mingw_compiler(path, extra=()):
+    """cirka.exe or achc.exe of the mingw form (or, with `extra`, a runtime
+    test): a console PE for x86-64 whose imports follow
+    [`mingw_compiler_import_problem`] and which has no DWARF section; the
+    line gives the size and the number of DLLs."""
     data = read(path)
     dlls = console_pe_dlls(data)
-    problem = mingw_compiler_import_problem(dlls)
+    problem = mingw_compiler_import_problem(dlls, extra)
     if problem:
         raise Bad(problem)
     bad = [p for p in (section_name_problem(n, f) for n, f in pe_section_names(data)) if p]
@@ -1595,17 +1605,46 @@ def mingw_exe_kind(name):
     return "program"
 
 
+def check_mingw_runtime_test(path):
+    """A runtime-*.exe of the mingw set: the compilers' rules
+    ([`check_mingw_compiler`]) with MINGW_RUNTIME_TEST_EXTRA_DLLS."""
+    return check_mingw_compiler(path, MINGW_RUNTIME_TEST_EXTRA_DLLS)
+
+
+def mingw_exe_check(name):
+    """The check of the bin/*.exe called `name` in the mingw set:
+    [`check_mingw_runtime_test`] for a runtime-*.exe, a user's program's
+    rules ([`check_mingw_pe`]) for a program or a CUI app."""
+    if mingw_exe_kind(name) == "runtime":
+        return check_mingw_runtime_test
+    return check_mingw_pe
+
+
 def check_mingw_exe(path):
-    """One bin/*.exe of the mingw set: a runtime-*.exe by the compilers' rules
-    ([`check_mingw_compiler`]), the others by a user's program's rules
-    ([`check_mingw_pe`])."""
-    if mingw_exe_kind(os.path.basename(path)) == "runtime":
-        return check_mingw_compiler(path)
-    return check_mingw_pe(path)
+    """One bin/*.exe of the mingw set, by [`mingw_exe_check`]."""
+    return mingw_exe_check(os.path.basename(path))(path)
 
 
 def plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def mingw_line_name_problem(name, file):
+    """Why `name` cannot be the name of a manifest line of bin/`file` in the
+    mingw set, or None. The build scripts name a program's line and a
+    runtime test's line as the executable (without .exe), and a CUI app's
+    lines `<executable>-<case>` (win-cui-manifest.sh); a case of the release
+    app cannot be named as one of the debug app (`<game>_cui-debug-<case>`)."""
+    stem = file[: -len(".exe")]
+    if mingw_exe_kind(file) == "cui":
+        if not name.startswith(stem + "-") or len(name) == len(stem) + 1:
+            return f"a line of bin/{file} is named {stem}-<case>"
+        if not stem.endswith("-debug") and name.startswith(stem + "-debug-"):
+            return f"{name} is a name of bin/{stem}-debug.exe"
+        return None
+    if name != stem:
+        return f"the line of bin/{file} is named {stem}"
+    return None
 
 
 def mingw_set_problems(entries, exes, programs):
@@ -1615,13 +1654,25 @@ def mingw_set_problems(entries, exes, programs):
     note): `problems` is empty when each kind is whole: the programs' lines
     and executables are 2 x `programs` each; each game of CUI_GAMES has both
     executables and at least one line for each; there is a runtime-*.exe, each
-    with a line; every line names an executable that is there and every
-    executable has a line."""
+    with a line; every line names an executable bin/<file>.exe that is there,
+    with the name the build scripts give its lines
+    ([`mingw_line_name_problem`]), and every executable has a line."""
     problems = []
-    named = {os.path.basename(exe) for _, exe in entries}
+    named = set()
     for name, exe in entries:
-        if os.path.basename(exe) not in exes:
+        # win-run-tests.ps1 reads the column relative to tests-win, so the
+        # executable is bin/<file>.exe itself, not a file of that name
+        # elsewhere.
+        file = exe[len("bin/") :] if exe.startswith("bin/") else ""
+        if not file or "/" in file or "\\" in file or not file.lower().endswith(".exe"):
+            problems.append(f"line for {name}: the executable {exe} is not bin/<file>.exe")
+            continue
+        named.add(file)
+        if file not in exes:
             problems.append(f"line for {name}: {exe} is missing")
+        wrong = mingw_line_name_problem(name, file)
+        if wrong:
+            problems.append(f"line for {name}: {wrong}")
     for name in exes:
         if name not in named:
             problems.append(f"bin/{name} is not named by the manifest")
@@ -1948,15 +1999,44 @@ def self_test():
     expect("set: the list has more programs", any("counts differ" in p and "3 programs in the list x 2 = 6" in p for p in problems), True)
     problems, _ = mingw_set_problems([], [], 0)
     expect("set: an empty set", len(problems) >= 3, True)
+
+    def replaced(old, new):
+        return [new if x == old else x for x in entries]
+
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("a", "gui/a.exe")), exes, len(smoke))
+    expect("set: an executable outside bin/", any("the executable gui/a.exe is not bin/<file>.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("a", "bin/x/a.exe")), exes, len(smoke))
+    expect("set: an executable in a directory of bin/", any("bin/x/a.exe is not bin/<file>.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("b", "bin/a.exe")), exes, len(smoke))
+    expect("set: a program's line named otherwise", any("the line of bin/a.exe is named a" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        replaced(("chess_cui-new", "bin/chess_cui.exe"), ("solitaire_cui-new", "bin/chess_cui.exe")), exes, len(smoke)
+    )
+    expect("set: a CUI line of another app", any("a line of bin/chess_cui.exe is named chess_cui-<case>" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        replaced(("chess_cui-new", "bin/chess_cui.exe"), ("chess_cui-debug-new", "bin/chess_cui.exe")), exes, len(smoke)
+    )
+    expect("set: a release CUI line with a debug name", any("is a name of bin/chess_cui-debug.exe" in p for p in problems), True)
     # The runtime's executable is checked by the compilers' rules, a program's
     # by the user program's rules: libunwind.dll fails both, USER32.dll only
     # a program, and ntdll.dll only the runtime test.
+    rt_extra = MINGW_RUNTIME_TEST_EXTRA_DLLS
     expect(
         "runtime test: libunwind named",
-        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"]) or ""),
+        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"], rt_extra) or ""),
         True,
     )
-    expect("runtime test: ntdll is fine", mingw_compiler_import_problem(cusual), None)
+    expect("runtime test: ntdll is fine", mingw_compiler_import_problem(cusual, rt_extra), None)
+    expect("runtime test: USERENV is fine", mingw_compiler_import_problem(cusual + ["USERENV.dll"], rt_extra), None)
+    expect(
+        "compiler: USERENV is refused",
+        "USERENV.dll" in (mingw_compiler_import_problem(cusual + ["USERENV.dll"]) or ""),
+        True,
+    )
+    # The routing: which check each kind of executable gets.
+    expect("routing: a runtime test", mingw_exe_check("runtime-cirka_rt.exe") is check_mingw_runtime_test, True)
+    expect("routing: a program", mingw_exe_check("v001_fib-debug.exe") is check_mingw_pe, True)
+    expect("routing: a CUI app", mingw_exe_check("chess_cui.exe") is check_mingw_pe, True)
     expect("program: ntdll is refused", mingw_import_problem(usual + ["ntdll.dll"], {}) is not None, True)
     for name in (".text", ".rdata", ".pdata", ".xdata", ".idata", ".reloc", ".CRT", ".tls", ".eh_fram"):
         expect(f"section {name} is fine", section_name_problem(name, None), None)
