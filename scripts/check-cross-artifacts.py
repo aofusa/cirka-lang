@@ -4,6 +4,7 @@
 library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
+    python3 -I scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
@@ -58,6 +59,81 @@ five of VK_KHR_swapchain. Any other name, and any ordinal import, fails with
 the sample and the name: the program would not start. The line of a sample
 says how many functions it imports from vulkan-1.dll.
 
+windows-mingw: DIR/tests-win/ of `build-cross.sh windows-mingw` (FEAT-0351, D2,
+unit 2; docs/design/23-distribution.md section 4.2): the programs of the list
+linked in the mingw form, which is not the msvc form and is checked by rules of
+its own (the msvc rules above refuse api-ms-win-crt-*, which this form needs).
+Each of the manifest's executables is an x86-64 console PE (PE32+) whose
+imported DLLs (read as above, any case) are all on the list of 23 section 4.2
+for a user's program (MINGW_ALLOWED_DLLS and MINGW_ALLOWED_PREFIXES:
+KERNEL32.dll, bcrypt.dll, ucrtbase.dll and api-ms-win-crt-*); any other DLL
+fails and is named (vcruntime*, msvcp*, msvcrt.dll, libunwind*, libc++*,
+libwinpthread*, ucrtbased.dll, api-ms-win-core-*, ntdll.dll, ...). Each file
+must import KERNEL32.dll and at least one api-ms-win-crt-* DLL, so that the
+check cannot pass on an empty table and an msvc-form link (KERNEL32 only,
+the C runtime inside) is caught. `__CxxFrameHandler3`, when imported, comes
+only from api-ms-win-crt-private-l1-1-0.dll; `__chkstk` and `___chkstk_ms`
+are imported from nowhere (the shim and compiler-rt's builtins define them
+inside the file). No *.dll is anywhere under tests-win/. The set has three
+kinds of executables (unit 3b), told apart by name: the programs of --list
+(a release and a debug runtime for each), the CUI apps of CUI_GAMES
+(bin/<game>_cui.exe and bin/<game>_cui-debug.exe, with one manifest line per
+case) and the runtime's unit tests (bin/runtime-*.exe). The manifest's
+program lines, the programs' bin/*.exe files and 2 x the entries of --list
+(the lines with something other than a comment) are all equal, and not 0;
+every game of CUI_GAMES has both executables and a line for each; there is at
+least one runtime-*.exe, with its line; every file the manifest names exists,
+and an .exe it does not name fails. The programs and the CUI apps are checked
+by the list above. A runtime-*.exe is a Rust program on gnullvm's std, like
+the compilers: it is checked by the compilers' rules below (the compilers'
+list of DLLs, KERNEL32 and api-ms-win-crt-*, no libunwind.dll, no .debug* or
+long-named section). A line of a program says whether it has a TLS directory
+(a note, not a failure).
+
+windows-mingw also checks DIR/cirka.exe and DIR/achc.exe (unit 3; 23 section
+4.4), the compilers built with Rust's x86_64-pc-windows-gnullvm. Both must
+exist and be console PE32+ files for x86-64. Their imported DLLs (any case)
+must be among the compilers' list, which is not the list above
+(MINGW_COMPILER_ALLOWED_DLLS and MINGW_COMPILER_ALLOWED_PREFIXES: KERNEL32.dll,
+ntdll.dll, bcrypt.dll, bcryptprimitives.dll,
+api-ms-win-core-synch-l1-2-0.dll, ucrtbase.dll and api-ms-win-crt-*); any
+other DLL fails and is named (libunwind.dll, libc++.dll, libwinpthread-1.dll,
+vcruntime*, msvcp*, msvcrt.dll, ucrtbased.dll, USER32.dll, ...). Each must
+import KERNEL32.dll and at least one api-ms-win-crt-* DLL (the msvc build,
+with its static CRT, imports none). No section may be named `.debug*` or have
+a long name (`/` and a number, which is how lld writes `.debug_info`: the
+line gives the name from the string table when the file has it): the build
+strips debug information. No *.dll is directly in DIR. The line of a compiler
+gives its size and its number of DLLs.
+
+windows-mingw also checks DIR/maps/cirka.map and DIR/maps/achc.map (unit 4b; 23
+section 4.4, 4.5), the link maps of the two compilers (the stage `maps` of
+docker/Dockerfile.windows-mingw re-links them with --Map; the shipped
+executables are not those). Each must exist, be not empty and be an lld map of
+a MinGW link: its first line is lld's header (Address Size Align Out In
+Symbol) and one of its inputs is .../crt2.o. No input may be a member named in
+dist/mingw-w64-removed-members.txt (the 10 Cephes members that the archive of
+users' programs lacks, 23 section 4.5): in lld's COFF map an archive member
+appears by its member name alone (lib64_libmingwex_a-<name>.o), a plain object
+by its path, and the first column of the `In` column is matched. The line says
+how many distinct lib64_libmingwex_a-*.o members the map has (at least one, or
+the check would see nothing) and that none is on the list. The list is read
+from the repository by a path relative to its root, as the macOS check reads
+its list.
+
+windows-mingw also checks DIR/maps/cirka.cargo.json and DIR/maps/achc.cargo.json,
+the messages that the same `cargo rustc` calls wrote (--message-format=json-
+render-diagnostics, one JSON object per line). `cargo rustc -p cirka` resolves
+features for that package alone, while the stage `compilers` built both
+compilers together: a dependency built again would make the map not that of
+the shipped link. Each file must exist, be not empty, have only JSON objects
+and at least one message of reason compiler-artifact (cargo writes one per
+unit, with fresh true or false). Every such message with fresh false must be
+the binary itself (target.name is the name and "bin" is in target.kind); the
+first few other units are named by target.name and package_id. The binary's
+message must be there and not fresh, or nothing was linked again. The line
+says that cargo rebuilt only the binary and how many other units were fresh.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -95,6 +171,7 @@ for each problem.
 """
 
 import argparse
+import json
 import os
 import re
 import struct
@@ -1280,6 +1357,664 @@ def check_gui(tests):
     return results
 
 
+# The mingw form (FEAT-0351, D2, unit 2; docs/design/23-distribution.md
+# section 4.2): the DLLs a user's program may import. The names are those
+# of the list in section 4.2 (a test checks that each appears there):
+# `api-ms-win-crt-*` (UCRT's forwarders), `ucrtbase.dll`, KERNEL32 and
+# bcrypt. Everything else is refused and named: the Visual C++ runtime and
+# the msvc form's CRT (vcruntime*, msvcp*, msvcrt.dll, the debug
+# ucrtbased.dll), llvm-mingw's own DLLs (libunwind*, libc++*,
+# libwinpthread*, libgcc_s_*, libstdc++-*), and the other Windows DLLs (the
+# api-ms-win-core-* forwarders, ntdll.dll): the runtime of a user's program
+# uses UCRT and the two system DLLs only. `cirka.exe` has a list of its own
+# (unit 3).
+MINGW_ALLOWED_DLLS = ("kernel32.dll", "bcrypt.dll", "ucrtbase.dll")
+MINGW_ALLOWED_PREFIXES = ("api-ms-win-crt-",)
+# What the refusal says, by prefix (case-insensitive), for the DLLs 23
+# section 4.2 names; any other name has the generic message.
+MINGW_REFUSED_HINTS = (
+    ("vcruntime", "the Visual C++ runtime (a link with Microsoft's files)"),
+    ("msvcp", "the Visual C++ runtime (a link with Microsoft's files)"),
+    ("msvcrt.dll", "the old C runtime"),
+    ("ucrtbased.dll", "the debug UCRT (a link with Microsoft's files)"),
+    ("libunwind", "llvm-mingw's unwinder DLL (it must be static)"),
+    ("libc++", "llvm-mingw's C++ library DLL"),
+    ("libwinpthread", "mingw-w64's thread library DLL"),
+    ("libgcc_s_", "GCC's runtime DLL"),
+    ("libstdc++-", "GCC's C++ library DLL"),
+    ("api-ms-win-core-", "a Windows forwarder DLL that a user's program does not need"),
+    ("ntdll.dll", "a system DLL that only cirka.exe's Rust std needs"),
+)
+# The one DLL that `__CxxFrameHandler3` may come from (the UCRT's private
+# forwarder: a function the prebuilt `core` links, never run; 23 section 4.2).
+MINGW_CXX_FRAME_HANDLER = "__CxxFrameHandler3"
+MINGW_CXX_FRAME_HANDLER_DLL = "api-ms-win-crt-private-l1-1-0.dll"
+# Symbols that no file imports: the shim defines `__chkstk` and the compiler-rt
+# builtins `___chkstk_ms` inside the program.
+MINGW_NOT_IMPORTED = ("__chkstk", "___chkstk_ms")
+MINGW_CRT_PREFIX = "api-ms-win-crt-"
+
+
+def mingw_dll_problem(name):
+    """Why a user's program of the mingw form may not import the DLL `name`
+    (any case), or None when it may."""
+    low = name.lower()
+    if low in MINGW_ALLOWED_DLLS or low.startswith(MINGW_ALLOWED_PREFIXES):
+        return None
+    for prefix, hint in MINGW_REFUSED_HINTS:
+        if low.startswith(prefix):
+            return f"{name}: {hint}"
+    return f"{name}: not on the list of 23-distribution.md section 4.2"
+
+
+def mingw_import_problem(dlls, functions):
+    """A message when the imports of a program break the mingw form's rules,
+    else None. `dlls` is the list of the imported DLLs, `functions` the
+    {lower-case DLL: [function names]} of `pe_function_imports`."""
+    bad = [p for p in map(mingw_dll_problem, dlls) if p]
+    if bad:
+        return "imports DLLs that 23 section 4.2 does not allow: " + "; ".join(bad)
+    low = [d.lower() for d in dlls]
+    if REQUIRED_DLL not in low:
+        return "does not import KERNEL32.dll (an empty or unexpected import table)"
+    if not any(d.startswith(MINGW_CRT_PREFIX) for d in low):
+        return "imports no api-ms-win-crt-* DLL (the msvc form, or an empty import table)"
+    for dll, funcs in sorted(functions.items()):
+        for f in funcs:
+            if f in MINGW_NOT_IMPORTED:
+                return f"imports {f} from {dll} (the program must define it itself)"
+            if f == MINGW_CXX_FRAME_HANDLER and dll != MINGW_CXX_FRAME_HANDLER_DLL:
+                return f"imports {f} from {dll}, not from {MINGW_CXX_FRAME_HANDLER_DLL}"
+    return None
+
+
+def pe_has_tls(data):
+    """Whether the PE32+ file has a TLS directory (data directory 9)."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    optsize = u16(data, pe + 20)
+    opt = pe + 24
+    entry = opt + 112 + 8 * 9
+    if entry + 8 > opt + optsize or entry + 8 > len(data):
+        return False
+    return u32(data, entry) != 0 and u32(data, entry + 4) != 0
+
+
+def console_pe_dlls(data):
+    """The imported DLLs of `data`, which must be a console PE32+ for x86-64."""
+    machine, magic, subsystem, dlls = pe_info(data)
+    if machine != PE_MACHINE_X86_64:
+        raise Bad(f"machine {machine:#06x}, expected {PE_MACHINE_X86_64:#06x} (x86-64)")
+    if magic != 0x20B:
+        raise Bad(f"optional header magic {magic:#x}, expected 0x20b (PE32+)")
+    if subsystem != PE_SUBSYSTEM_CONSOLE:
+        raise Bad(f"subsystem {subsystem}, expected {PE_SUBSYSTEM_CONSOLE} (console)")
+    return dlls
+
+
+def check_mingw_pe(path):
+    """A program (or a CUI app) of the mingw form: a console PE for x86-64 whose imports
+    follow [`mingw_import_problem`]; the line says whether it has a TLS
+    directory."""
+    data = read(path)
+    dlls = console_pe_dlls(data)
+    problem = mingw_import_problem(dlls, pe_function_imports(data))
+    if problem:
+        raise Bad(problem)
+    tls = "has a TLS directory" if pe_has_tls(data) else "no TLS directory"
+    return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), {tls}"
+
+
+# The compilers of the mingw form (FEAT-0351, D2, unit 3; 23 section 4.4):
+# cirka.exe and achc.exe, built with Rust's x86_64-pc-windows-gnullvm, with
+# libunwind linked in statically. They use Rust's std, so their list is not
+# the list for a user's program: it is what the trial measured for
+# cirka.exe, less libunwind.dll, with the UCRT names of section 4.2. A test
+# checks that each name appears in section 4.4. achc.exe was never measured
+# before this check: another DLL in its table is for the maintainers to
+# decide, and no name is added in advance.
+MINGW_COMPILER_ALLOWED_DLLS = (
+    "kernel32.dll",
+    "ntdll.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "ucrtbase.dll",
+)
+MINGW_COMPILER_ALLOWED_PREFIXES = ("api-ms-win-crt-",)
+# The runtime's unit tests of the mingw set (runtime-*.exe, unit 3b) are a
+# Rust program on gnullvm's std, like the compilers, and may also import
+# USERENV.dll: the msvc set's build of the same tests imports
+# GetUserProfileDirectoryW from it (std::env::home_dir, reached from std or
+# libtest: the runtime's code does not call it), and the compilers do not.
+MINGW_RUNTIME_TEST_EXTRA_DLLS = ("userenv.dll",)
+# The hints of a user's program's list, but for the two entries that the
+# compilers' list allows (ntdll.dll) or words differently (the other
+# api-ms-win-core-* forwarders).
+MINGW_COMPILER_REFUSED_HINTS = tuple(
+    (prefix, hint)
+    for prefix, hint in MINGW_REFUSED_HINTS
+    if prefix not in ("api-ms-win-core-", "ntdll.dll")
+)
+COMPILER_NAMES = ("cirka.exe", "achc.exe")
+
+
+def mingw_compiler_dll_problem(name, extra=()):
+    """Why a compiler of the mingw form may not import the DLL `name` (any
+    case), or None when it may. `extra` names more DLLs (lower case) that
+    may be imported: MINGW_RUNTIME_TEST_EXTRA_DLLS for the runtime's unit
+    tests."""
+    low = name.lower()
+    if low in MINGW_COMPILER_ALLOWED_DLLS or low in extra or low.startswith(MINGW_COMPILER_ALLOWED_PREFIXES):
+        return None
+    for prefix, hint in MINGW_COMPILER_REFUSED_HINTS:
+        if low.startswith(prefix):
+            return f"{name}: {hint}"
+    return f"{name}: not on the compilers' list of 23-distribution.md section 4.4"
+
+
+def mingw_compiler_import_problem(dlls, extra=()):
+    """A message when the imported DLLs of a compiler break the rules of
+    its list (with the DLLs of `extra`, as in [`mingw_compiler_dll_problem`]),
+    else None."""
+    bad = [p for p in (mingw_compiler_dll_problem(d, extra) for d in dlls) if p]
+    if bad:
+        return "imports DLLs that 23 section 4.4 does not allow: " + "; ".join(bad)
+    low = [d.lower() for d in dlls]
+    if REQUIRED_DLL not in low:
+        return "does not import KERNEL32.dll (an empty or unexpected import table)"
+    if not any(d.startswith(MINGW_CRT_PREFIX) for d in low):
+        return "imports no api-ms-win-crt-* DLL (the msvc form, or an empty import table)"
+    return None
+
+
+def pe_section_names(data):
+    """[(name in the header, name from the COFF string table or None)] for
+    each section of a PE file. A name longer than 8 bytes is written `/` and
+    a decimal offset into the string table (lld does so for `.debug_info`
+    and the like); the second name is that string, when the file has the
+    table."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    nsec = u16(data, pe + 6)
+    symbols = u32(data, pe + 12)
+    count = u32(data, pe + 16)
+    optsize = u16(data, pe + 20)
+    table = symbols + 18 * count if symbols else 0
+    names = []
+    for i in range(nsec):
+        s = pe + 24 + optsize + 40 * i
+        if s + 40 > len(data):
+            raise Bad("truncated section table")
+        name = data[s : s + 8].split(b"\0", 1)[0].decode("ascii", "replace")
+        full = None
+        if name.startswith("/") and name[1:].isdigit() and table:
+            at = table + int(name[1:])
+            end = data.find(b"\0", at)
+            if at < len(data) and end > at:
+                full = data[at:end].decode("ascii", "replace")
+        names.append((name, full))
+    return names
+
+
+def section_name_problem(name, full):
+    """Why a section called `name` (and `full`, from the string table) must
+    not be in a compiler of the mingw form, or None. The release profile has
+    `debug = 1` and a MinGW-style PE keeps DWARF inside the file, so the
+    build strips it (`-C strip=debuginfo`); a section `.debug*` shows that
+    it did not. A long name is how lld writes `.debug_info` and the other
+    DWARF sections, and any of them fails and is named (the string, when the
+    file has its table), so that a long name of another kind is seen."""
+    if name.startswith(".debug"):
+        return f"section {name} (DWARF: the build must strip debug information)"
+    if name.startswith("/"):
+        shown = f"{name} = {full}" if full else name
+        return f"a long section name {shown} (DWARF such as .debug_info, or another long name to decide)"
+    return None
+
+
+def check_mingw_compiler(path, extra=()):
+    """cirka.exe or achc.exe of the mingw form (or, with `extra`, a runtime
+    test): a console PE for x86-64 whose imports follow
+    [`mingw_compiler_import_problem`] and which has no DWARF section; the
+    line gives the size and the number of DLLs."""
+    data = read(path)
+    dlls = console_pe_dlls(data)
+    problem = mingw_compiler_import_problem(dlls, extra)
+    if problem:
+        raise Bad(problem)
+    bad = [p for p in (section_name_problem(n, f) for n, f in pe_section_names(data)) if p]
+    if bad:
+        raise Bad("has " + "; ".join(bad))
+    return f"PE x86-64 console, {len(data)} bytes, {len(dlls)} DLLs ({', '.join(dlls)}), no DWARF"
+
+
+def check_mingw_compilers(root):
+    """DIR/cirka.exe and DIR/achc.exe of `build-cross.sh windows-mingw`, and
+    the .dll files that must not be directly in DIR (tests-win/ has its own
+    check): (path, error or None, note)."""
+    results = []
+    for name in COMPILER_NAMES:
+        path = os.path.join(root, name)
+        try:
+            results.append((path, None, check_mingw_compiler(path)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    try:
+        beside = sorted(
+            f for f in os.listdir(root)
+            if f.lower().endswith(".dll") and os.path.isfile(os.path.join(root, f))
+        )
+    except OSError:
+        beside = []
+    for f in beside:
+        results.append((os.path.join(root, f), "a .dll in DIR (the compilers ship no DLL)", None))
+    if not beside:
+        results.append((root, None, "no .dll beside the compilers"))
+    return results
+
+
+REMOVED_MEMBERS_REL = "dist/mingw-w64-removed-members.txt"
+REMOVED_MEMBERS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), *REMOVED_MEMBERS_REL.split("/")
+)
+MAP_NAMES = ("cirka", "achc")
+MAP_HEADER = ["Address", "Size", "Align", "Out", "In", "Symbol"]
+MINGWEX_PREFIX = "lib64_libmingwex_a-"
+MAP_INPUT = re.compile(r"[0-9a-f]{8} [0-9a-f]{8} ")
+
+
+def removed_member_list():
+    """The member names of [`REMOVED_MEMBERS`]: blank lines and lines starting
+    with `#` are ignored, as the layout script and the Rust tests read it."""
+    try:
+        with open(REMOVED_MEMBERS, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Bad(f"cannot read the list of the removed members, {REMOVED_MEMBERS_REL}: {e}")
+    lines = (line.strip() for line in text.splitlines())
+    names = {line for line in lines if line and not line.startswith("#")}
+    if not names:
+        raise Bad(f"{REMOVED_MEMBERS_REL} names no member")
+    return names
+
+
+def map_inputs(lines):
+    """The input files of an lld COFF link map, from its lines (bytes, the
+    header first): the part of each `In` entry before `:(section)`. An archive
+    member is its name alone, a plain object its path. Raises Bad when the
+    first line is not lld's header."""
+    it = iter(lines)
+    try:
+        header = next(it).decode("utf-8", "replace").rstrip("\r\n")
+    except StopIteration:
+        raise Bad("is empty")
+    if header.split() != MAP_HEADER:
+        raise Bad(
+            f"is not an lld map: the first line is {header[:60]!r}, expected "
+            f"'{' '.join(MAP_HEADER)}'"
+        )
+    col = re.search(r"\bIn\b", header).start()
+    inputs = []
+    for raw in it:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        # An input line has an address and a size, then the In column at the
+        # header's column; a symbol line is indented further, and a section
+        # line has no In entry.
+        if len(line) <= col or line[col] == " " or not MAP_INPUT.match(line):
+            continue
+        # The entry is `name:(section)`: the name is what comes before the
+        # last `:(`, when the entry ends with `)`.
+        entry = line[col:]
+        cut = entry.rfind(":(")
+        if cut > 0 and entry.endswith(")"):
+            inputs.append(entry[:cut])
+    return inputs
+
+
+def check_mingw_map(path, removed):
+    """One link map of a compiler of the mingw form: the note, or Bad."""
+    try:
+        size = os.path.getsize(path)
+        f = open(path, "rb")
+    except OSError as e:
+        raise Bad(f"cannot read the link map (the stage `maps` makes it): {e.strerror or e}")
+    with f:
+        if size == 0:
+            raise Bad("is empty")
+        inputs = map_inputs(f)
+    if not any(i.rsplit("/", 1)[-1] == "crt2.o" for i in inputs):
+        raise Bad("is not the map of a MinGW link: no input is .../crt2.o")
+    members = {
+        i for i in inputs if "/" not in i and i.startswith(MINGWEX_PREFIX) and i.endswith(".o")
+    }
+    if not members:
+        raise Bad(f"has no {MINGWEX_PREFIX}*.o member: the check would see nothing")
+    taken = sorted(i for i in set(inputs) if "/" not in i and i in removed)
+    if taken:
+        raise Bad(
+            f"takes {plural(len(taken), 'removed member')} of {REMOVED_MEMBERS_REL}: "
+            + ", ".join(taken)
+        )
+    return (
+        f"lld map of a MinGW link, {len(inputs)} inputs, "
+        f"{plural(len(members), 'distinct ' + MINGWEX_PREFIX + '*.o member')}, "
+        f"none is one of the {len(removed)} removed members"
+    )
+
+
+def check_mingw_maps(root, removed=None):
+    """DIR/maps/cirka.map and DIR/maps/achc.map of `build-cross.sh
+    windows-mingw`: (path, error or None, note)."""
+    results = []
+    try:
+        removed = removed_member_list() if removed is None else removed
+    except Bad as e:
+        return [(os.path.join(root, "maps"), str(e), None)]
+    for name in MAP_NAMES:
+        path = os.path.join(root, "maps", f"{name}.map")
+        try:
+            results.append((path, None, check_mingw_map(path, removed)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    return results
+
+
+def check_mingw_cargo_json(path, name):
+    """One DIR/maps/<name>.cargo.json of `build-cross.sh windows-mingw`: the
+    messages `cargo rustc --message-format=json-render-diagnostics` of the
+    stage `maps` wrote, one JSON object per line. The note, or Bad.
+
+    Cargo writes one `compiler-artifact` message per unit it handled, with
+    `fresh` true when it did not run rustc again. The link map describes the
+    shipped link only when the one unit that is not fresh is the binary
+    itself (`cargo rustc -p <name>` resolves features for that package alone,
+    and the stage `compilers` builds both compilers together: a dependency
+    built again here may differ from the one that was shipped)."""
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise Bad(f"cannot read the cargo messages (the stage `maps` makes it): {e.strerror or e}")
+    artifacts = []
+    seen = 0
+    with f:
+        for number, raw in enumerate(f, 1):
+            try:
+                text = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise Bad(f"line {number} is not UTF-8 text")
+            if not text:
+                continue
+            seen += 1
+            try:
+                message = json.loads(text)
+            except ValueError:
+                raise Bad(f"line {number} is not JSON: {text[:60]!r}")
+            if not isinstance(message, dict):
+                raise Bad(f"line {number} is not a JSON object: {text[:60]!r}")
+            if message.get("reason") == "compiler-artifact":
+                artifacts.append(message)
+    if seen == 0:
+        raise Bad("is empty")
+    if not artifacts:
+        raise Bad(f"has {plural(seen, 'message')} and no compiler-artifact message: cargo built nothing")
+
+    def target(message):
+        t = message.get("target")
+        return t if isinstance(t, dict) else {}
+
+    def is_binary(message):
+        t = target(message)
+        kind = t.get("kind")
+        return t.get("name") == name and isinstance(kind, list) and "bin" in kind
+
+    def unit(message):
+        return f"{target(message).get('name')} ({message.get('package_id')})"
+
+    # cargo writes `fresh` on every compiler-artifact message; without it the
+    # file is not what this check reads, rather than a rebuilt unit.
+    unflagged = [m for m in artifacts if not isinstance(m.get("fresh"), bool)]
+    if unflagged:
+        raise Bad(f"has a compiler-artifact message without a true or false `fresh`: {unit(unflagged[0])}")
+    rebuilt = [m for m in artifacts if m.get("fresh") is not True and not is_binary(m)]
+    if rebuilt:
+        shown = ", ".join(unit(m) for m in rebuilt[:5])
+        more = f" and {len(rebuilt) - 5} more" if len(rebuilt) > 5 else ""
+        raise Bad(
+            f"cargo built {plural(len(rebuilt), 'unit')} other than the binary {name} again, "
+            f"so the link map is not that of the shipped link: {shown}{more}"
+        )
+    binaries = [m for m in artifacts if is_binary(m)]
+    if not binaries:
+        raise Bad(f"has no compiler-artifact message of the binary {name}: nothing was linked")
+    if any(m.get("fresh") is True for m in binaries):
+        raise Bad(f"says the binary {name} is fresh: nothing was linked again, so the map is not from this run")
+    fresh = sum(1 for m in artifacts if m.get("fresh") is True)
+    return f"cargo rebuilt only the binary {name}, {plural(fresh, 'other unit')} fresh"
+
+
+def check_mingw_cargo_jsons(root):
+    """DIR/maps/{cirka,achc}.cargo.json of `build-cross.sh windows-mingw`:
+    (path, error or None, note)."""
+    results = []
+    for name in MAP_NAMES:
+        path = os.path.join(root, "maps", f"{name}.cargo.json")
+        try:
+            results.append((path, None, check_mingw_cargo_json(path, name)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    return results
+
+
+def list_entries(path):
+    """The programs of a list such as tests/cirkalang/windows-smoke.txt: the
+    lines that have something besides a comment (`#` to the end of a line),
+    stripped."""
+    entries = []
+    for line in read(path).decode("utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            entries.append(entry)
+    return entries
+
+
+RUNTIME_PREFIX = "runtime-"
+CUI_EXES = frozenset(
+    exe for game in CUI_GAMES for exe in (f"{game}_cui.exe", f"{game}_cui-debug.exe")
+)
+
+
+def mingw_exe_kind(name):
+    """The kind of a bin/*.exe of the mingw set, by its file name: "runtime"
+    (a unit test executable of cirka-runtime, built for gnullvm), "cui" (the
+    CUI app of a game of CUI_GAMES, release or debug runtime) or "program"."""
+    if name.startswith(RUNTIME_PREFIX):
+        return "runtime"
+    if name in CUI_EXES:
+        return "cui"
+    return "program"
+
+
+def check_mingw_runtime_test(path):
+    """A runtime-*.exe of the mingw set: the compilers' rules
+    ([`check_mingw_compiler`]) with MINGW_RUNTIME_TEST_EXTRA_DLLS."""
+    return check_mingw_compiler(path, MINGW_RUNTIME_TEST_EXTRA_DLLS)
+
+
+def mingw_exe_check(name):
+    """The check of the bin/*.exe called `name` in the mingw set:
+    [`check_mingw_runtime_test`] for a runtime-*.exe, a user's program's
+    rules ([`check_mingw_pe`]) for a program or a CUI app."""
+    if mingw_exe_kind(name) == "runtime":
+        return check_mingw_runtime_test
+    return check_mingw_pe
+
+
+def check_mingw_exe(path):
+    """One bin/*.exe of the mingw set, by [`mingw_exe_check`]."""
+    return mingw_exe_check(os.path.basename(path))(path)
+
+
+def plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def mingw_line_name_problem(name, file):
+    """Why `name` cannot be the name of a manifest line of bin/`file` in the
+    mingw set, or None. The build scripts name a program's line and a
+    runtime test's line as the executable (without .exe), and a CUI app's
+    lines `<executable>-<case>` (win-cui-manifest.sh); a case of the release
+    app cannot be named as one of the debug app (`<game>_cui-debug-<case>`)."""
+    stem = file[: -len(".exe")]
+    if mingw_exe_kind(file) == "cui":
+        if not name.startswith(stem + "-") or len(name) == len(stem) + 1:
+            return f"a line of bin/{file} is named {stem}-<case>"
+        if not stem.endswith("-debug") and name.startswith(stem + "-debug-"):
+            return f"{name} is a name of bin/{stem}-debug.exe"
+        return None
+    if name != stem:
+        return f"the line of bin/{file} is named {stem}"
+    return None
+
+
+def mingw_set_problems(entries, exes, programs):
+    """The set-level problems of the mingw set, and its note. `entries` are
+    the manifest's (name, executable) pairs, `exes` the file names of bin/*.exe
+    and `programs` the number of programs of the list. Returns (problems,
+    note): `problems` is empty when each kind is whole: the programs' lines
+    and executables are 2 x `programs` each; each game of CUI_GAMES has both
+    executables and at least one line for each; there is a runtime-*.exe, each
+    with a line; every line names an executable bin/<file>.exe that is there,
+    with the name the build scripts give its lines
+    ([`mingw_line_name_problem`]), and every executable has a line."""
+    problems = []
+    named = set()
+    for name, exe in entries:
+        # win-run-tests.ps1 reads the column relative to tests-win, so the
+        # executable is bin/<file>.exe itself, not a file of that name
+        # elsewhere.
+        file = exe[len("bin/") :] if exe.startswith("bin/") else ""
+        if not file or "/" in file or "\\" in file or not file.lower().endswith(".exe"):
+            problems.append(f"line for {name}: the executable {exe} is not bin/<file>.exe")
+            continue
+        named.add(file)
+        if file not in exes:
+            problems.append(f"line for {name}: {exe} is missing")
+        wrong = mingw_line_name_problem(name, file)
+        if wrong:
+            problems.append(f"line for {name}: {wrong}")
+    for name in exes:
+        if name not in named:
+            problems.append(f"bin/{name} is not named by the manifest")
+    kind_lines = {"program": 0, "cui": 0, "runtime": 0}
+    for _, exe in entries:
+        kind_lines[mingw_exe_kind(os.path.basename(exe))] += 1
+    kind_exes = {"program": 0, "cui": 0, "runtime": 0}
+    for name in exes:
+        kind_exes[mingw_exe_kind(name)] += 1
+    # Two executables for each program: the release and the debug runtime.
+    want = 2 * programs
+    if not programs:
+        problems.append("the list names no program")
+    if not (kind_lines["program"] == kind_exes["program"] == want) or not kind_lines["program"]:
+        problems.append(
+            f"counts differ: {kind_lines['program']} manifest entries, {kind_exes['program']} bin/*.exe files,"
+            f" {programs} programs in the list x 2 = {want}"
+        )
+    # The CUI apps: both executables of every game (a line for each is the
+    # check above: an executable the manifest does not name fails).
+    games = 0
+    for game in CUI_GAMES:
+        for exe in (f"{game}_cui.exe", f"{game}_cui-debug.exe"):
+            if exe not in exes:
+                problems.append(
+                    f"bin/{exe} is missing (the CUI app of a game of apps/games-core, FEAT-0338)"
+                )
+        if all(e in exes for e in (f"{game}_cui.exe", f"{game}_cui-debug.exe")):
+            games += 1
+    # The runtime's unit tests: at least one, each with a line (the check
+    # above reports an executable without one).
+    if not kind_exes["runtime"]:
+        problems.append("no bin/runtime-*.exe (the unit tests of cirka-runtime)")
+    note = (
+        f"{len(entries)} entries, {len(exes)} executables: {programs} programs x 2,"
+        f" {games} CUI apps x 2 with {kind_lines['cui']} case lines,"
+        f" {plural(kind_exes['runtime'], 'runtime test executable')}"
+    )
+    return problems, note
+
+
+def check_mingw_tests(root, list_path):
+    """DIR/tests-win of `build-cross.sh windows-mingw`: (path, error or
+    None, note) for the counts, the manifest, each executable, and the .dll
+    files that must not be there."""
+    results = []
+    tests = os.path.join(root, "tests-win")
+    manifest = os.path.join(tests, "manifest.tsv")
+    try:
+        programs = list_entries(list_path)
+    except (Bad, UnicodeDecodeError) as e:
+        return [(list_path, f"no list of programs: {e}", None)]
+    try:
+        text = read(manifest).decode("utf-8")
+    except (Bad, UnicodeDecodeError) as e:
+        return [(manifest, f"no manifest: {e}", None)]
+    entries = []
+    problems = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != MANIFEST_COLUMNS:
+            problems.append(f"line {n}: {len(cols)} columns, expected {MANIFEST_COLUMNS}")
+            continue
+        name, exe, stdout, code, stdin, _args = cols
+        entries.append((name, exe))
+        try:
+            int(code)
+        except ValueError:
+            problems.append(f"line {n} ({name}): exit code {code!r}")
+        # The executable is checked with the set's (it is missing there too).
+        for rel in (stdout, stdin):
+            if rel != "-" and not os.path.isfile(os.path.join(tests, rel)):
+                problems.append(f"line {n} ({name}): {rel} is missing")
+    bin_dir = os.path.join(tests, "bin")
+    exes = sorted(
+        n for n in (os.listdir(bin_dir) if os.path.isdir(bin_dir) else []) if n.lower().endswith(".exe")
+    )
+    set_problems, note = mingw_set_problems(entries, exes, len(programs))
+    problems.extend(set_problems)
+    if problems:
+        results.append((manifest, "; ".join(problems), None))
+    else:
+        results.append((manifest, None, note))
+    for name in exes:
+        path = os.path.join(bin_dir, name)
+        try:
+            results.append((path, None, check_mingw_exe(path)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    # No DLL anywhere: the programs are linked against mingw-w64's static
+    # libraries and UCRT, and ship nothing beside them.
+    dlls = sorted(
+        os.path.join(d, f)
+        for d, _, files in os.walk(tests)
+        for f in files
+        if f.lower().endswith(".dll")
+    )
+    for path in dlls:
+        results.append((path, "a .dll in tests-win (the mingw form ships no DLL)", None))
+    if not dlls:
+        results.append((tests, None, "no .dll"))
+    return results
+
+
 def self_test():
     """The classifier on known names; returns the number of failures."""
     failed = 0
@@ -1346,6 +2081,210 @@ def self_test():
     expect("the mahjong has both", missing_dlls(mahjong, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
     expect("every game of GUI_GAMES has its DLLs", all(g in GUI_REQUIRED_DLLS for g in GUI_GAMES), True)
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
+
+    for name in (
+        "KERNEL32.dll",
+        "kernel32.DLL",
+        "bcrypt.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "API-MS-WIN-CRT-PRIVATE-L1-1-0.dll",
+    ):
+        expect(f"mingw allows {name}", mingw_dll_problem(name), None)
+    for name, hint in (
+        ("VCRUNTIME140.dll", "Visual C++"),
+        ("vcruntime140_1.dll", "Visual C++"),
+        ("MSVCP140.dll", "Visual C++"),
+        ("msvcrt.dll", "old C runtime"),
+        ("libunwind.dll", "unwinder"),
+        ("libc++.dll", "C++ library"),
+        ("libwinpthread-1.dll", "thread library"),
+        ("libgcc_s_seh-1.dll", "GCC"),
+        ("libstdc++-6.dll", "GCC"),
+        ("ucrtbased.dll", "debug UCRT"),
+        ("api-ms-win-core-synch-l1-2-0.dll", "forwarder"),
+        ("ntdll.dll", "cirka.exe"),
+        ("bcryptprimitives.dll", "not on the list"),
+        ("SDL3.dll", "not on the list"),
+    ):
+        got = mingw_dll_problem(name)
+        expect(f"mingw refuses {name}", got is not None and name in got and hint in got, True)
+    usual = ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll"]
+    expect("mingw: usual imports", mingw_import_problem(usual, {}), None)
+    expect("mingw: bcrypt too", mingw_import_problem(usual + ["bcrypt.dll"], {}), None)
+    expect("mingw: an empty import list", mingw_import_problem([], {}) is not None, True)
+    expect("mingw: KERNEL32 only (the msvc form)", "no api-ms-win-crt-*" in (mingw_import_problem(["KERNEL32.dll"], {}) or ""), True)
+    expect("mingw: no KERNEL32", "KERNEL32" in (mingw_import_problem(["api-ms-win-crt-runtime-l1-1-0.dll"], {}) or ""), True)
+    expect("mingw: vcruntime named", "VCRUNTIME140.dll" in (mingw_import_problem(usual + ["VCRUNTIME140.dll"], {}) or ""), True)
+    expect("mingw: libunwind named", "libunwind.dll" in (mingw_import_problem(usual + ["libunwind.dll"], {}) or ""), True)
+    expect("mingw: core forwarder named", "api-ms-win-core-synch-l1-2-0.dll" in (mingw_import_problem(usual + ["api-ms-win-core-synch-l1-2-0.dll"], {}) or ""), True)
+    private = MINGW_CXX_FRAME_HANDLER_DLL
+    expect("mingw: __CxxFrameHandler3 from the private forwarder", mingw_import_problem(usual + [private], {private: [MINGW_CXX_FRAME_HANDLER]}), None)
+    other = "api-ms-win-crt-runtime-l1-1-0.dll"
+    expect("mingw: __CxxFrameHandler3 from another DLL", MINGW_CXX_FRAME_HANDLER in (mingw_import_problem(usual, {other: [MINGW_CXX_FRAME_HANDLER]}) or ""), True)
+    expect("mingw: __chkstk imported", "__chkstk" in (mingw_import_problem(usual, {"kernel32.dll": ["__chkstk"]}) or ""), True)
+    expect("mingw: ___chkstk_ms imported", "___chkstk_ms" in (mingw_import_problem(usual, {other: ["___chkstk_ms"]}) or ""), True)
+    expect("mingw: other functions are not looked at", mingw_import_problem(usual, {other: ["memcpy", "malloc"]}), None)
+
+    for name in (
+        "KERNEL32.dll",
+        "kernel32.DLL",
+        "ntdll.dll",
+        "NTDLL.DLL",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "API-MS-WIN-CRT-PRIVATE-L1-1-0.dll",
+    ):
+        expect(f"compiler allows {name}", mingw_compiler_dll_problem(name), None)
+    for name, hint in (
+        ("libunwind.dll", "unwinder"),
+        ("libc++.dll", "C++ library"),
+        ("libwinpthread-1.dll", "thread library"),
+        ("libgcc_s_seh-1.dll", "GCC"),
+        ("VCRUNTIME140.dll", "Visual C++"),
+        ("msvcp140.dll", "Visual C++"),
+        ("msvcrt.dll", "old C runtime"),
+        ("ucrtbased.dll", "debug UCRT"),
+        ("USER32.dll", "compilers' list"),
+        ("api-ms-win-core-file-l1-1-0.dll", "compilers' list"),
+        ("ws2_32.dll", "compilers' list"),
+    ):
+        got = mingw_compiler_dll_problem(name)
+        expect(f"compiler refuses {name}", got is not None and name in got and hint in got, True)
+    cusual = [
+        "KERNEL32.dll",
+        "ntdll.dll",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+    ]
+    expect("compiler: usual imports", mingw_compiler_import_problem(cusual), None)
+    expect("compiler: an empty import list", mingw_compiler_import_problem([]) is not None, True)
+    expect(
+        "compiler: no api-ms-win-crt-* (the msvc form)",
+        "no api-ms-win-crt-*" in (mingw_compiler_import_problem(["KERNEL32.dll", "ntdll.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: no KERNEL32",
+        "KERNEL32" in (mingw_compiler_import_problem(["api-ms-win-crt-runtime-l1-1-0.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: libunwind named",
+        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: USER32 named",
+        "USER32.dll" in (mingw_compiler_import_problem(cusual + ["USER32.dll"]) or ""),
+        True,
+    )
+    # The three kinds of the mingw set (unit 3b), by name.
+    expect("kind: a program", mingw_exe_kind("v001_fib.exe"), "program")
+    expect("kind: a program's debug run", mingw_exe_kind("v001_fib-debug.exe"), "program")
+    expect("kind: a CUI app", mingw_exe_kind("chess_cui.exe"), "cui")
+    expect("kind: a CUI app, debug", mingw_exe_kind("bullet-hell_cui-debug.exe"), "cui")
+    expect("kind: a runtime test", mingw_exe_kind("runtime-cirka_rt.exe"), "runtime")
+    smoke = ["a", "b"]
+
+    def good_set():
+        exes = [f"{p}{s}.exe" for p in smoke for s in ("", "-debug")]
+        exes += sorted(CUI_EXES) + ["runtime-cirka_rt.exe"]
+        entries = [(e[:-4], f"bin/{e}") for e in exes if mingw_exe_kind(e) == "program"]
+        for e in sorted(CUI_EXES):
+            entries += [(f"{e[:-4]}-{c}", f"bin/{e}") for c in ("new", "play")]
+        entries.append(("runtime-cirka_rt", "bin/runtime-cirka_rt.exe"))
+        return entries, exes
+
+    entries, exes = good_set()
+    problems, note = mingw_set_problems(entries, exes, len(smoke))
+    expect("set: a good set", problems, [])
+    n_cui = len(CUI_GAMES)
+    expect(
+        "set: the note",
+        note,
+        f"{len(entries)} entries, {len(exes)} executables: 2 programs x 2,"
+        f" {n_cui} CUI apps x 2 with {4 * n_cui} case lines, 1 runtime test executable",
+    )
+    exes2 = [e for e in exes if e != "chess_cui-debug.exe"]
+    problems, _ = mingw_set_problems([x for x in entries if x[1] != "bin/chess_cui-debug.exe"], exes2, len(smoke))
+    expect("set: a missing CUI executable", any("bin/chess_cui-debug.exe is missing" in p for p in problems), True)
+    problems, _ = mingw_set_problems(entries, exes2, len(smoke))
+    expect(
+        "set: a CUI line whose executable is missing",
+        any("line for chess_cui-debug-new: bin/chess_cui-debug.exe is missing" in p for p in problems),
+        True,
+    )
+    problems, _ = mingw_set_problems([x for x in entries if x[1] != "bin/chess_cui.exe"], exes, len(smoke))
+    expect("set: a CUI executable with no line", any("bin/chess_cui.exe is not named" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        [x for x in entries if not x[1].startswith("bin/runtime-")],
+        [e for e in exes if not e.startswith("runtime-")],
+        len(smoke),
+    )
+    expect("set: no runtime executable", any("no bin/runtime-*.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems([x for x in entries if not x[1].startswith("bin/runtime-")], exes, len(smoke))
+    expect("set: a runtime executable with no line", any("bin/runtime-cirka_rt.exe is not named" in p for p in problems), True)
+    problems, _ = mingw_set_problems(entries, exes, 3)
+    expect("set: the list has more programs", any("counts differ" in p and "3 programs in the list x 2 = 6" in p for p in problems), True)
+    problems, _ = mingw_set_problems([], [], 0)
+    expect("set: an empty set", len(problems) >= 3, True)
+
+    def replaced(old, new):
+        return [new if x == old else x for x in entries]
+
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("a", "gui/a.exe")), exes, len(smoke))
+    expect("set: an executable outside bin/", any("the executable gui/a.exe is not bin/<file>.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("a", "bin/x/a.exe")), exes, len(smoke))
+    expect("set: an executable in a directory of bin/", any("bin/x/a.exe is not bin/<file>.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems(replaced(("a", "bin/a.exe"), ("b", "bin/a.exe")), exes, len(smoke))
+    expect("set: a program's line named otherwise", any("the line of bin/a.exe is named a" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        replaced(("chess_cui-new", "bin/chess_cui.exe"), ("solitaire_cui-new", "bin/chess_cui.exe")), exes, len(smoke)
+    )
+    expect("set: a CUI line of another app", any("a line of bin/chess_cui.exe is named chess_cui-<case>" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        replaced(("chess_cui-new", "bin/chess_cui.exe"), ("chess_cui-debug-new", "bin/chess_cui.exe")), exes, len(smoke)
+    )
+    expect("set: a release CUI line with a debug name", any("is a name of bin/chess_cui-debug.exe" in p for p in problems), True)
+    # The runtime's executable is checked by the compilers' rules, a program's
+    # by the user program's rules: libunwind.dll fails both, USER32.dll only
+    # a program, and ntdll.dll only the runtime test.
+    rt_extra = MINGW_RUNTIME_TEST_EXTRA_DLLS
+    expect(
+        "runtime test: libunwind named",
+        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"], rt_extra) or ""),
+        True,
+    )
+    expect("runtime test: ntdll is fine", mingw_compiler_import_problem(cusual, rt_extra), None)
+    expect("runtime test: USERENV is fine", mingw_compiler_import_problem(cusual + ["USERENV.dll"], rt_extra), None)
+    expect(
+        "compiler: USERENV is refused",
+        "USERENV.dll" in (mingw_compiler_import_problem(cusual + ["USERENV.dll"]) or ""),
+        True,
+    )
+    # The routing: which check each kind of executable gets.
+    expect("routing: a runtime test", mingw_exe_check("runtime-cirka_rt.exe") is check_mingw_runtime_test, True)
+    expect("routing: a program", mingw_exe_check("v001_fib-debug.exe") is check_mingw_pe, True)
+    expect("routing: a CUI app", mingw_exe_check("chess_cui.exe") is check_mingw_pe, True)
+    expect("program: ntdll is refused", mingw_import_problem(usual + ["ntdll.dll"], {}) is not None, True)
+    for name in (".text", ".rdata", ".pdata", ".xdata", ".idata", ".reloc", ".CRT", ".tls", ".eh_fram"):
+        expect(f"section {name} is fine", section_name_problem(name, None), None)
+    for name, full, want in (
+        (".debug_info", None, ".debug_info"),
+        (".debug", None, ".debug"),
+        ("/4", None, "/4"),
+        ("/4", ".debug_info", "/4 = .debug_info"),
+        ("/19", ".gnu_debuglink", "/19 = .gnu_debuglink"),
+    ):
+        got = section_name_problem(name, full)
+        expect(f"section {name} {full} fails", got is not None and want in got, True)
 
     def ar(members):
         out = b"!<arch>\n"
@@ -1713,6 +2652,182 @@ def self_test():
     expect("MoltenVK, a symbolic link", "FAIL libvulkan.dylib: is a symbolic link" in got, True)
     got = moltenvk_dir({"LICENSE": license_text}, [("libMoltenVK.dylib", "LICENSE")])
     expect("MoltenVK, the library is a link", "FAIL libMoltenVK.dylib: is a symbolic link" in got, True)
+    # The link maps of the compilers (unit 4b): lld's COFF map, as the trial's
+    # maps are (the In column starts at the header's column 32).
+    removed = {"lib64_libmingwex_a-hypotl.o", "lib64_libmingwex_a-coshl.o"}
+    map_header = "Address  Size     Align Out     In      Symbol\n"
+
+    def map_input(entry):
+        return f"00005430 00000010    16         {entry}\n"
+
+    def map_symbol(name):
+        return f"00005430 00000000     0                 {name}\n"
+
+    def map_text(entries, header=map_header):
+        out = header + "00001000 0001b726  4096 .text\n"
+        for e in entries:
+            out += map_input(e) + map_symbol("some_symbol")
+        return out
+
+    crt2 = "/opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o:(.text)"
+    exe_obj = "/work/cirka.cirka.abc-cgu.0.rcgu.o:(.text)"
+    good_entries = [
+        crt2,
+        exe_obj,
+        "lib64_libmingwex_a-mingw_cfguard_support.o:(.text)",
+        "lib64_libmingwex_a-mingw_cfguard_support.o:(.xdata)",
+        "lib64_libmingwex_a-CRT_fp10.o:(.text)",
+        "libunwind.a(Unwind-seh.cpp.obj):(.text)",
+    ]
+
+    def maps_dir(files):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "maps"))
+            for name, text in files.items():
+                with open(os.path.join(d, "maps", name), "wb") as f:
+                    f.write(text.encode("utf-8"))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_mingw_maps(d, removed)
+            )
+
+    good = map_text(good_entries)
+    got = maps_dir({"cirka.map": good, "achc.map": good})
+    expect(
+        "good maps",
+        got.count("ok   maps/") == 2
+        and "FAIL" not in got
+        and "2 distinct lib64_libmingwex_a-*.o members, none is one of the 2 removed members" in got,
+        True,
+    )
+    got = maps_dir({"cirka.map": map_text(good_entries + ["lib64_libmingwex_a-hypotl.o:(.text)"]), "achc.map": good})
+    expect(
+        "a removed member",
+        "FAIL maps/cirka.map: takes 1 removed member of dist/mingw-w64-removed-members.txt: lib64_libmingwex_a-hypotl.o" in got
+        and "ok   maps/achc.map" in got,
+        True,
+    )
+    got = maps_dir({"cirka.map": good})
+    expect("a missing map", "FAIL maps/achc.map: cannot read the link map" in got and "ok   maps/cirka.map" in got, True)
+    got = maps_dir({"cirka.map": map_text([e for e in good_entries if e != crt2]), "achc.map": good})
+    expect("no crt2.o", "FAIL maps/cirka.map: is not the map of a MinGW link: no input is .../crt2.o" in got, True)
+    got = maps_dir({"cirka.map": "", "achc.map": good})
+    expect("an empty map", "FAIL maps/cirka.map: is empty" in got, True)
+    got = maps_dir({"cirka.map": map_text(good_entries, "VMA      LMA      Size Align Out     In      Symbol\n"), "achc.map": good})
+    expect("an ELF-style map", "FAIL maps/cirka.map: is not an lld map" in got, True)
+    got = maps_dir({"cirka.map": map_text([crt2, exe_obj]), "achc.map": good})
+    expect("no libmingwex member", "FAIL maps/cirka.map: has no lib64_libmingwex_a-*.o member" in got, True)
+    # A removed name inside a path, or in a symbol, is not an input of that name.
+    got = maps_dir(
+        {
+            "cirka.map": map_text(good_entries + ["/x/lib64_libmingwex_a-hypotl.o:(.text)"])
+            + map_symbol("lib64_libmingwex_a-coshl.o:(x)"),
+            "achc.map": good,
+        }
+    )
+    expect("a removed name that is not a member", "FAIL" not in got, True)
+    try:
+        listed = removed_member_list()
+    except Bad as e:
+        listed = set()
+        expect("the list of removed members", str(e), "readable")
+    expect("the list has the 10 members of 23 4.5", len(listed), 10)
+    expect(
+        "the list's names are libmingwex members",
+        all(n.startswith(MINGWEX_PREFIX) and n.endswith(".o") for n in listed),
+        True,
+    )
+    # The cargo messages of the stage `maps` (unit 4b): the one unit that is
+    # not fresh is the binary itself.
+    def cargo_unit(name, fresh, kind=("lib",), pkg=None):
+        return json.dumps(
+            {
+                "reason": "compiler-artifact",
+                "package_id": pkg or f"registry+https://example.invalid/index#{name}@1.0.0",
+                "target": {"name": name, "kind": list(kind)},
+                "fresh": fresh,
+            }
+        )
+
+    other = {"reason": "build-script-executed", "package_id": "x", "fresh": False}
+    good_cargo = [
+        cargo_unit("serde", True),
+        json.dumps(other),
+        cargo_unit("cirka", True, kind=("lib",)),
+        cargo_unit("cirka", False, kind=("bin",)),
+        json.dumps({"reason": "build-finished", "success": True}),
+    ]
+
+    def cargo_dir(files):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "maps"))
+            for name, lines in files.items():
+                with open(os.path.join(d, "maps", name), "wb") as f:
+                    f.write(("\n".join(lines) + "\n").encode("utf-8"))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_mingw_cargo_jsons(d)
+            )
+
+    good_achc = [cargo_unit("serde", True), cargo_unit("achc", False, kind=("bin",))]
+    got = cargo_dir({"cirka.cargo.json": good_cargo, "achc.cargo.json": good_achc})
+    expect(
+        "good cargo messages",
+        "ok   maps/cirka.cargo.json: cargo rebuilt only the binary cirka, 2 other units fresh" in got
+        and "ok   maps/achc.cargo.json: cargo rebuilt only the binary achc, 1 other unit fresh" in got
+        and "FAIL" not in got,
+        True,
+    )
+    pkg = "path+file:///work/crates/dep#0.1.0"
+    got = cargo_dir(
+        {
+            "cirka.cargo.json": good_cargo[:1] + [cargo_unit("dep", False, pkg=pkg)] + good_cargo[1:],
+            "achc.cargo.json": good_achc,
+        }
+    )
+    expect(
+        "a rebuilt dependency",
+        "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka again" in got
+        and f"dep ({pkg})" in got
+        and "ok   maps/achc.cargo.json" in got,
+        True,
+    )
+    many = [cargo_unit(f"dep{i}", False) for i in range(7)]
+    got = cargo_dir({"cirka.cargo.json": many + good_cargo, "achc.cargo.json": good_achc})
+    expect(
+        "many rebuilt dependencies are cut",
+        "cargo built 7 units other than" in got and "dep4 (" in got and "dep5 (" not in got and "and 2 more" in got,
+        True,
+    )
+    # The binary of the other compiler, or a library of the same name, is
+    # not the binary.
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("achc", False, kind=("bin",))], "achc.cargo.json": good_achc})
+    expect("another binary is rebuilt", "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", False, kind=("lib",))], "achc.cargo.json": good_achc})
+    expect("a library of the name is rebuilt", "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", True, kind=("lib",))], "achc.cargo.json": good_achc})
+    expect("the binary is missing", "FAIL maps/cirka.cargo.json: has no compiler-artifact message of the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", True, kind=("bin",))], "achc.cargo.json": good_achc})
+    expect("the binary is fresh", "FAIL maps/cirka.cargo.json: says the binary cirka is fresh" in got, True)
+    unflagged = json.dumps(
+        {"reason": "compiler-artifact", "package_id": "path+file:///work/crates/cirka#0.1.1", "target": {"name": "cirka", "kind": ["bin"]}}
+    )
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), unflagged], "achc.cargo.json": good_achc})
+    expect(
+        "a message without fresh",
+        "FAIL maps/cirka.cargo.json: has a compiler-artifact message without a true or false `fresh`: cirka (" in got,
+        True,
+    )
+    got = cargo_dir({"cirka.cargo.json": [json.dumps(other)], "achc.cargo.json": good_achc})
+    expect("no compiler-artifact message", "FAIL maps/cirka.cargo.json: has 1 message and no compiler-artifact message" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [], "achc.cargo.json": good_achc})
+    expect("an empty cargo file", "FAIL maps/cirka.cargo.json: is empty" in got, True)
+    got = cargo_dir({"cirka.cargo.json": good_cargo + ["not json"], "achc.cargo.json": good_achc})
+    expect("a line that is not JSON", "FAIL maps/cirka.cargo.json: line 6 is not JSON" in got, True)
+    got = cargo_dir({"cirka.cargo.json": good_cargo + ["[1, 2]"], "achc.cargo.json": good_achc})
+    expect("a line that is not an object", "FAIL maps/cirka.cargo.json: line 6 is not a JSON object" in got, True)
+    got = cargo_dir({"achc.cargo.json": good_achc})
+    expect("a missing cargo file", "FAIL maps/cirka.cargo.json: cannot read the cargo messages" in got and "ok   maps/achc.cargo.json" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -1724,12 +2839,16 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "os",
-        choices=["windows", "macos", "sdl3", "moltenvk"],
+        choices=["windows", "windows-mingw", "macos", "sdl3", "moltenvk"],
         help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
     )
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
+    ap.add_argument(
+        "--list",
+        help="windows-mingw: the list of programs (tests/cirkalang/windows-smoke.txt) whose count the check compares",
+    )
     ap.add_argument(
         "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
     )
@@ -1738,6 +2857,21 @@ def main(argv):
         ap.error("--tests is for windows only")
     if args.runtime and args.os != "macos":
         ap.error("--runtime is for macos only")
+    if args.list and args.os != "windows-mingw":
+        ap.error("--list is for windows-mingw only")
+    if args.os == "windows-mingw":
+        if not args.list:
+            ap.error("windows-mingw needs --list <the list of programs>")
+        if args.tests or args.runtime:
+            ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
+        bad = 0
+        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os in ("sdl3", "moltenvk"):
         if args.tests or args.runtime:
             ap.error(f"{args.os} takes no option")

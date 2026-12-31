@@ -1,0 +1,278 @@
+# syntax=docker/dockerfile:1
+# Real Windows programs linked in the mingw form (FEAT-0351, D2, unit 2;
+# docs/design/23-distribution.md §4.2, §4.3, §8.1). Built by
+# scripts/build-cross.sh windows-mingw (CI: `ci-cross: windows-mingw`),
+# never run. The last stage `artifact` holds /tests-win/ (unit 2) and
+# /cirka.exe and /achc.exe (unit 3), which the script copies out with
+# `docker create` and `docker cp` (and /maps, unit 4b); scripts/check-cross-artifacts.py
+# windows-mingw checks them and scripts/win-run-tests.ps1 runs /tests-win on
+# the Windows host.
+#
+# No Microsoft file: every stage starts from ubuntu:24.04, not from the
+# cargo-xwin image of docker/Dockerfile.windows, and none inherits, copies or
+# mounts xwin's cache or any MSVC CRT or Windows SDK file. The C side of the
+# link is the pinned llvm-mingw release alone ([llvm-mingw] of
+# dist/pins.toml: the URL, the size and the SHA-256 are checked right after
+# the download, and a mismatch stops the build); the Windows files of Rust
+# are rustup's rust-std of x86_64-pc-windows-msvc, which builds the runtime.
+#
+# Stages (the first three are those of Dockerfile.windows-mingw-trial, without
+# its gnullvm and trial stages):
+#   tool        Ubuntu 24.04, gcc (the Linux linker of rustc), python3, the
+#               Rust toolchain of rust-toolchain.toml (pinned and asserted,
+#               as in Dockerfile.windows) with x86_64-pc-windows-msvc
+#   llvm-mingw  the pinned release, unpacked in /opt/llvm-mingw; its LLVM
+#               major version is checked against the LLVM_VERSION that
+#               scripts/build-cross.sh passes (the dev image's, the major the
+#               driver's clang check compares)
+#   rust        the Linux cirka, and the runtime (release and debug) for
+#               x86_64-pc-windows-msvc (cirka_rt.lib). The runtime is a
+#               no_std staticlib: rustc runs no linker for it and the archive
+#               names no C runtime (23 §1.3), so it builds here without an SDK
+#   layout      scripts/build-mingw-layout.sh: the installation tree /layout
+#               (bin/cirka, libexec/llvm/, lib/cirka/{sysroot,rt}, lib/cirkalang/)
+#               from the pinned llvm-mingw and the files of `rust`
+#   compilers   cirka.exe and achc.exe, built with Rust's
+#               x86_64-pc-windows-gnullvm (23 section 4.4, FEAT-0351 unit 3):
+#               llvm-mingw's clang is the linker, and `+crt-static` links
+#               libunwind in statically. It also builds the unit tests of
+#               cirka-runtime for the same target (unit 3b) into /rt-tests,
+#               which is not /out. It starts from `tool` and does not depend
+#               on `rust`, so BuildKit builds it while the Linux cirka and the
+#               layout are built
+#   maps        FROM compilers: re-links cirka and achc with lld's link map
+#               (unit 4b, 23 section 4.4/4.5). The executables of this stage
+#               are not shipped; only /maps/{cirka,achc}.map are, and the
+#               checker looks in them for the Cephes members that the sysroot
+#               of users' programs lacks. /maps/{cirka,achc}.cargo.json are
+#               cargo's messages of the same calls: the checker fails unless
+#               cargo rebuilt only the binary
+#   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
+#               sources of the compiler or the libraries: only the tree and
+#               what scripts/build-win-tests-mingw.sh reads (the program list
+#               and the programs of tests/cirkalang/run, the CUI apps of
+#               apps/games-core and scripts/win-cui-manifest.sh, and the
+#               runtime's unit tests from `compilers`). It installs what the
+#               tools of the tree need from the system (libstdc++6, zlib1g,
+#               libzstd1: 23 §6.1, D1a) and links the programs with the real
+#               driver
+#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/
+
+# ==========================================
+# 1. Tools
+# ==========================================
+FROM ubuntu:24.04 AS tool
+
+ARG RUST_CHANNEL=
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH \
+    CARGO_INCREMENTAL=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev python3 xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain of the repository (the channel of rust-toolchain.toml, which
+# scripts/build-cross.sh passes). RUSTUP_TOOLCHAIN pins it, so that the
+# toolchain file does not make rustup fetch its components in /app.
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}" \
+    && rustup target add --toolchain "${RUST_CHANNEL}" x86_64-pc-windows-msvc
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+# ==========================================
+# 2. llvm-mingw (dist/pins.toml)
+# ==========================================
+FROM tool AS llvm-mingw
+
+ARG LLVM_VERSION=
+COPY dist/pins.toml /pins/pins.toml
+RUN set -eu; \
+    test -n "${LLVM_VERSION}" \
+        || { echo "pass --build-arg LLVM_VERSION=<major of the dev image> (scripts/build-cross.sh does)" >&2; exit 1; }; \
+    python3 -I -c 'import shlex, sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb")); g = p["llvm-mingw"]; a = g["linux-x86_64"]; print("\n".join(k + "=" + shlex.quote(str(v)) for k, v in (("release", g["release"]), ("llvm", g["llvm_version"]), ("crt", g["crt"]), ("file", a["file"]), ("url", a["url"]), ("size", a["size"]), ("sha", a["sha256"]))))' \
+        /pins/pins.toml > /pins/llvm-mingw.env; \
+    . /pins/llvm-mingw.env; \
+    test "$crt" = ucrt || { echo "dist/pins.toml: [llvm-mingw] is not the UCRT release ($crt)" >&2; exit 1; }; \
+    test "${llvm%%.*}" = "${LLVM_VERSION}" \
+        || { echo "dist/pins.toml: llvm-mingw has LLVM $llvm, the dev image's LLVM_VERSION is ${LLVM_VERSION}" >&2; exit 1; }; \
+    curl -fsSL --retry 3 -o "/tmp/$file" "$url"; \
+    got="$(wc -c < "/tmp/$file")"; \
+    test "$got" = "$size" || { echo "$file is $got bytes, dist/pins.toml says $size" >&2; exit 1; }; \
+    echo "$sha  /tmp/$file" | sha256sum -c - \
+        || { echo "SHA-256 of $file does not match dist/pins.toml" >&2; exit 1; }; \
+    mkdir -p /opt/llvm-mingw; \
+    tar -xJf "/tmp/$file" -C /opt/llvm-mingw --strip-components=1; \
+    rm -f "/tmp/$file"; \
+    ls -l /opt/llvm-mingw/bin/clang /opt/llvm-mingw/bin/ld.lld \
+        /opt/llvm-mingw/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o /opt/llvm-mingw/x86_64-w64-mingw32/lib/libucrt.a \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/libmingwex.a
+
+# ==========================================
+# 3. The Linux cirka and the runtime
+# ==========================================
+FROM tool AS rust
+
+WORKDIR /app
+COPY . /app
+
+# The msvc runtime with today's flags (Dockerfile.windows: +crt-static, for
+# `cfg(target_feature = "crt-static")`; the runtime's sources have no such
+# cfg), release and debug.
+RUN set -eux; \
+    cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
+    m=x86_64-pc-windows-msvc; \
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --target-dir "target/rt-$m"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --features debug-rt --target-dir "target/rt-debug-$m"; \
+    mkdir -p /rt/msvc/debug; \
+    cp "target/rt-$m/$m/release/cirka_rt.lib" /rt/msvc/cirka_rt.lib; \
+    cp "target/rt-debug-$m/$m/release/cirka_rt.lib" /rt/msvc/debug/cirka_rt.lib; \
+    ls -l /rt/msvc /rt/msvc/debug
+
+# ==========================================
+# 4. The installation tree
+# ==========================================
+FROM rust AS layout
+
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+RUN LLVM_MINGW=/opt/llvm-mingw \
+        CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+        RT_MSVC=/rt/msvc \
+        bash scripts/build-mingw-layout.sh /layout
+
+# ==========================================
+# 5. The compilers (23 section 4.4) and the runtime's unit tests
+# ==========================================
+# cirka.exe and achc.exe, built as docker/Dockerfile.windows builds them
+# (`-p cirka -p achc`, release, --locked, the same sources at /app, no feature
+# and no build argument) but for Rust's x86_64-pc-windows-gnullvm, with no
+# Microsoft file. rustup must have a std for the target: there is no
+# fallback to x86_64-pc-windows-gnu, and a missing std fails this step.
+#
+# - the linker is llvm-mingw's x86_64-w64-mingw32-clang (its bin directory on
+#   PATH, as in the trial);
+# - `+crt-static`, as the msvc build has it. For this target the unwind
+#   library of the standard library (library/unwind/src/lib.rs) is linked
+#   `static` and not bundled under `cfg(target_feature = "crt-static")`, and
+#   with no kind otherwise: the trial's cirka.exe, built without the flag,
+#   imported libunwind.dll. rustc also passes -static to the linker for a
+#   crt-static executable. The flag does not change the other imports (UCRT
+#   and the system DLLs);
+# - `strip=debuginfo`: the release profile has `debug = 1`, and a MinGW-style
+#   PE keeps its DWARF inside the file (the trial's cirka.exe was 96 MB,
+#   against 7.6 MB of the msvc build, whose debug information goes to a
+#   separate PDB). The checker refuses any .debug* section.
+#
+# The unit tests of cirka-runtime (FEAT-0351 unit 3b) are built here too, for
+# the same target with the same linker and flags, and from the same source:
+# the msvc set's `runtime-cirka_rt` is linked by cargo with Microsoft's CRT
+# (Rust's x86_64-pc-windows-msvc std needs it), which this form does not have,
+# so the mingw set's one is the same crate's tests on mingw-w64's CRT,
+# libmingwex and UCRT. cirka-runtime has no target_env code and no build.rs.
+# The executables are copied to /rt-tests (not /out, which holds only the two
+# compilers), and the stage `link` takes them with COPY --from.
+#
+# The stage has no cache mount, as no other stage of this file has one.
+FROM tool AS compilers
+
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+RUN rustup target add x86_64-pc-windows-gnullvm
+ENV PATH=/opt/llvm-mingw/bin:$PATH \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static -C strip=debuginfo"
+
+WORKDIR /app
+COPY . /app
+RUN set -eux; \
+    cargo build --release --locked --target x86_64-pc-windows-gnullvm -p cirka -p achc; \
+    mkdir -p /out; \
+    cp target/x86_64-pc-windows-gnullvm/release/cirka.exe target/x86_64-pc-windows-gnullvm/release/achc.exe /out/; \
+    ls -l /out
+RUN set -eux; \
+    cargo test --no-run --release --locked -p cirka-runtime --target x86_64-pc-windows-gnullvm \
+        --message-format=json-render-diagnostics >/tmp/rt-tests.json; \
+    grep '"reason":"compiler-artifact"' /tmp/rt-tests.json | grep '"test":true' \
+        | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' >/tmp/rt-tests.txt; \
+    test -s /tmp/rt-tests.txt; \
+    mkdir -p /rt-tests; \
+    xargs -I{} cp {} /rt-tests/ </tmp/rt-tests.txt; \
+    ls -l /rt-tests
+
+# ==========================================
+# 6. The link maps of the compilers (unit 4b)
+# ==========================================
+# cirka.exe and achc.exe link llvm-mingw's own libmingwex.a, which still holds
+# the 10 Cephes members that the archive shipped for users' programs lacks
+# (23 section 4.5). This stage shows, with lld's link maps, that the two
+# compilers take none of them. `cargo rustc` gives the extra argument to the
+# final crate only, so the dependencies built by `compilers` are reused (the
+# same RUSTFLAGS, the same target directory), and the link reads the same
+# inputs plus `--Map` (the flag of the trial's maps: lld's MinGW driver turns
+# it into the COFF map). The executables this relinks stay in this stage's
+# target directory: the artifact's cirka.exe and achc.exe come from
+# `compilers` (/out), unchanged. `cargo rustc -p cirka` resolves features for
+# that package alone, while `compilers` built both compilers together, so a
+# dependency could be built again here (with other features) and the map would
+# no longer describe the shipped link. Each call therefore also keeps cargo's
+# own account of what it did: the JSON messages (stdout; the diagnostics stay
+# on stderr) go to /maps/{cirka,achc}.cargo.json, by a plain redirection and
+# not a pipe (this shell has no pipefail, and `set -e` must stop on a failing
+# cargo). check-cross-artifacts.py windows-mingw reads /maps/{cirka,achc}.map
+# and fails unless the only unit cargo did not find fresh is the binary.
+FROM compilers AS maps
+
+RUN set -eux; \
+    mkdir -p /maps; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/cirka.map >/maps/cirka.cargo.json; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/achc.map >/maps/achc.cargo.json; \
+    test -s /maps/cirka.map; \
+    test -s /maps/achc.map; \
+    test -s /maps/cirka.cargo.json; \
+    test -s /maps/achc.cargo.json; \
+    ls -l /maps
+
+# ==========================================
+# 7. The links
+# ==========================================
+# Nothing of the stages above but the tree and the runtime's unit tests: no
+# LLVM on PATH, no /app/lib/cirkalang, no xwin. The CUI apps are the sources
+# of apps/games-core (each cui project depends on its game's directory), built
+# with the standard library of the tree. What the tools of the tree need from the
+# system is D1a's list (FEAT-0350, 23 §6.1).
+FROM ubuntu:24.04 AS link
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libstdc++6 zlib1g libzstd1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=layout /layout /opt/cirka
+COPY --from=compilers /rt-tests /rt-tests
+WORKDIR /app
+COPY scripts/build-win-tests-mingw.sh scripts/build-win-tests-mingw.sh
+COPY scripts/win-cui-manifest.sh scripts/win-cui-manifest.sh
+COPY tests/cirkalang/windows-smoke.txt tests/cirkalang/windows-smoke.txt
+COPY tests/cirkalang/run tests/cirkalang/run
+COPY apps/games-core apps/games-core
+RUN CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win
+
+# ==========================================
+# 8. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=link /out/ /
+COPY --from=compilers /out/ /
+COPY --from=maps /maps/ /maps/
+ENTRYPOINT ["/tests-win/none"]

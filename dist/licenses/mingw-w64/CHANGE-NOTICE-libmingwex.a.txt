@@ -1,0 +1,49 @@
+Notice of a change to a file of mingw-w64 (Zope Public License 2.1 asks that
+modified files carry a notice of the change and its date)
+
+The file libmingwex.a that this distribution ships (in
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/) is the one of the llvm-mingw
+release 20261215 (UCRT, x86_64; mingw-w64 commit
+6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875), with 10 of its 318 members
+removed on 2026-12-31 (FEAT-0351 of the CirkaLang project), with
+`llvm-ar d` of the same release. No other member was changed: each of the
+remaining 308 members is byte-identical to the member of the original file.
+
+The removed members are the ones of the Cephes math library (Stephen L.
+Moshier), whose terms of use are not confirmed (see the FIXME about Cephes
+in COPYING.MinGW-w64-runtime.txt):
+
+  lib64_libmingwex_a-cbrtl.o     cbrtl
+  lib64_libmingwex_a-coshl.o     coshl
+  lib64_libmingwex_a-erfl.o      erfl, erfcl
+  lib64_libmingwex_a-hypotl.o    hypotl
+  lib64_libmingwex_a-lgamma.o    lgamma, __lgamma_r
+  lib64_libmingwex_a-lgammaf.o   lgammaf, __lgammaf_r
+  lib64_libmingwex_a-lgammal.o   lgammal, __lgammal_r
+  lib64_libmingwex_a-sinhl.o     sinhl
+  lib64_libmingwex_a-tanhl.o     tanhl
+  lib64_libmingwex_a-tgammal.o   tgammal, __tgammal_r
+
+Consequence. Seven members that remain (cabsl, ccosl, clogl, clog10l, csinl,
+csqrtl and ctanl, all of the long double complex functions) reference
+hypotl, coshl and sinhl, which the removed members define. A C library that
+a program links through its own `link` clause (FFI) and that uses those
+seven functions, or any of the removed long double functions, cannot be
+linked with this libmingwex.a. No remaining double or float function
+references a removed symbol.
+
+lgamma and lgammaf are lost for ordinary calls as well. The shipped
+libucrt.a has them only as DATA imports (__imp_lgamma and __imp_lgammaf,
+without a call thunk), because mingw-w64 prefers its own versions (the
+UCRT's do not set signgam). A call without __declspec(dllimport) can then
+only be resolved by the linker's automatic import, as a 32-bit runtime
+pseudo-relocation: lld warns that this can fail depending on the memory
+layout, and the start-up code of mingw-w64 stops the program when the value
+does not fit in 32 bits (a DLL more than 2 GB away). A declaration with
+__declspec(dllimport) uses __imp_lgamma or __imp_lgammaf directly and does
+not take this path. (This is read from the sources of lld and mingw-w64; it
+has not been tried.)
+
+The list of the removed members is dist/mingw-w64-removed-members.txt of the
+source tree of the CirkaLang project, and scripts/build-mingw-layout.sh
+checks that exactly these were removed.

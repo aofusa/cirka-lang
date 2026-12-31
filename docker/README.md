@@ -31,3 +31,29 @@ Dockerfile (FEAT-0053、FEAT-0054、ADR-252)。開発用コンテナ (`compose.y
 - Docker のあるホストで動かす (開発用コンテナの中ではない)。出力は `docs/artifacts/cross/<os>/` (git 管理外)。
 - CI では `ci-cross:` の制御行があるときだけ動く ([10-testing.md](../docs/design/10-testing.md) §6.3)。
 - 詳細とライセンス (Microsoft の CRT・SDK、Apple の SDK) は [15-gpu-and-remote.md](../docs/design/15-gpu-and-remote.md) §3.2。
+
+## Dockerfile.windows-mingw-trial
+
+mingw-w64 (UCRT) でのリンクの 2 つの形を比べる、FEAT-0351 の最初の試し ([23-distribution.md](../docs/design/23-distribution.md) §4.2)。
+`scripts/build-cross.sh windows-mingw-trial` (CI は `ci-cross: windows-mingw-trial`) が使う。
+
+- どのステージも `ubuntu:24.04` から始め、cargo-xwin のイメージも xwin のキャッシュも使わない。C の側は `dist/pins.toml` の `[llvm-mingw]`
+  (URL・大きさ・SHA-256 を取得の直後に確かめる) だけ。
+- 成果物は `mingw-trial/` (`bin-i/`・`bin-ii/`・`expected/`・`stdin/`・形ごとの `manifest-i.tsv` と `manifest-ii.tsv` (その形でリンクできた
+  実行ファイルだけ)・`manifest-units-i.tsv`・`facts/`・`gnullvm/cirka.exe`)。中身は `scripts/build-mingw-trial.sh` の先頭に書いてある。
+- `gnullvm/cirka.exe` は import 表を読むためだけにある (23 §4.4。`facts/gnullvm/cirka.exe.imports.txt`)。Windows のホストで動かすものではなく、
+  どのマニフェストにも載せない。
+- 実行ファイルが import する llvm-mingw の DLL (`libunwind.dll` など) は、その実行ファイルの隣に写す (Windows での実行が 0xC0000135 で止まらない
+  ように)。import は事実として `facts/` に残り、写した DLL と理由は `facts/shipped-dlls.tsv` にある。
+
+## Dockerfile.windows-mingw
+
+mingw の形 ((ii)) で、本物のドライバが Windows のプログラムをリンクする、FEAT-0351 の単位 2 ([23-distribution.md](../docs/design/23-distribution.md) §4.2・§8.1)。
+`scripts/build-cross.sh windows-mingw` (CI は `ci-cross: windows-mingw`) が使う。`--runtime`・`--tests` は付けない。
+
+- 試しの `tool`・`llvm-mingw`・`rust` のステージに、インストール後の配置を作る `layout` (`scripts/build-mingw-layout.sh`) と、LLVM のない素の
+  `ubuntu:24.04` でリンクする `link` (`scripts/build-win-tests-mingw.sh`) を足す。どのステージも cargo-xwin のイメージも xwin のキャッシュも
+  使わない。`link` のステージは `libstdc++6`・`zlib1g`・`libzstd1` と配置だけを持ち、`CIRKA_CLANG`・`CIRKA_RUNTIME_DIR`・`CIRKA_WINDOWS_SDK_DIR` を外してリンクする。
+- 単位 3 でステージ `compilers` を足した。`tool` から始まり (`rust` に依存しない)、`rustup target add x86_64-pc-windows-gnullvm` (`x86_64-pc-windows-gnu` への代わりの道はない) と llvm-mingw の clang (リンカ) で `cirka.exe`・`achc.exe` を作る。`+crt-static` (`libunwind` を静的に入れる) と `strip=debuginfo` (DWARF を捨てる) を付ける ([23-distribution.md](../docs/design/23-distribution.md) §4.4)。
+- 成果物は `tests-win/` と `cirka.exe`・`achc.exe` (`tests-win/` は `manifest.tsv`・`bin/`・`expected/`・`stdin/`。`build-win-tests.sh` と同じ形と名前なので、`scripts/win-run-tests.ps1` がそのまま動かせる)。
+- `scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt` が検査する。
