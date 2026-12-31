@@ -138,8 +138,9 @@
   -- skip-backend: llvm      (インタプリタのみで実行)
   -- skip-backend: interp    (ネイティブのみで実行。スレッドや C からのコールバックを使うテスト。期待出力は `.stdout`
                              (と `.exitcode`。aCHC と Core の例外のテストは `.stderr` もリリース版のランタイムの実行と比べる)。
-                             解放されずに残るオブジェクト (CAF が持つもの) の数はデバッグ用ランタイムの実行 (リーク検査つき) を
-                             基準にし、ほかの構成も同じ数にする。確保の数そのものはスレッドの進み方で変わってよい)
+                             各構成の実行が、解放されずに残るオブジェクトの数 (allocs − frees) と CAF が持つオブジェクトの数
+                             (統計の caf_held) の一致を自分で確かめる (下の「インタプリタが動かせないプログラムの残るオブジェクト」)。
+                             確保の数そのものはスレッドの進み方で変わってよい)
   -- opt-levels: 2           (aCHC の run テスト: 指定した最適化レベルだけで実行。既定は 0 と 2)
   -- max-allocs: 3001000     (ネイティブ実行の確保回数の上限。CIRKA_STATS の allocs)
   -- max-forced: 1001000     (ネイティブ実行で評価されたサンクの数の上限。CIRKA_STATS の forced)
@@ -155,6 +156,22 @@
   -- syntax: v2|legacy       (CirkaLang の run・エラー (`tests/cirkalang/fail/` の `syntax`・`syntax-v2` 以外)・verify のテスト: このソースの
                              構文。`--syntax=<値>` でコンパイルする。FEAT-0304、FEAT-0305、FEAT-0307。決め方は下の「テストのソースの構文」)
   ```
+- **インタプリタが動かせないプログラムの残るオブジェクト** (`-- skip-backend: interp` など、ハーネスに `interp_ok` が偽で渡るもの。
+  BUG-0345、ADR-423): リーク検査をする実行 (`check_native_linked` の `leak_check`) では、debug・release と、`-- tsan: 1` なら ThreadSanitizer の
+  2 通り (既定のアロケータと `CIRKA_ALLOC=system`) の、どの実行も統計の行に `caf_held` (終了のときに CAF から届くオブジェクトの数。05-runtime.md §8) を出し、
+  `allocs >= frees` かつ `allocs − frees == caf_held` を満たす。欄がなければ `no caf_held`、合わなければ
+  `[<構成>] allocs/frees (a, f): expected allocs − frees == caf_held (N)` で失敗にする。比べるのは同じプロセスの中の数だけである。
+  - debug の実行のリーク検査 (`objects leaked`・`debug runtime`・`leak check skipped` の行で失敗) は変えない。debug のランタイムは、リークが
+    なかったとき `caf_held` の歩き方を生きているブロックの数と比べ、違えば `cirka: caf_held mismatch` を出す。ハーネスはこの行でも失敗にするので、
+    debug のどの実行も歩き方そのものを確かめる (歩き方は全構成で同じコード)。release と ThreadSanitizer の実行は、リークの検査を持たない
+    代わりに、残ったオブジェクトがすべて CAF から届くことを数で確かめる。
+  - 前の規則 (debug の実行の allocs − frees を基準にし、ほかの構成も同じ数にする) をやめた理由: プロセスが評価する CAF の数は、スレッドの
+    進み方で変わりうる。`callback_struct_args_late` では、C のスレッドの旗をまだ見ていない枝だけが `Std.Thread.yield` の CAF (IO の
+    大域の値は MIR では CAF で、`$init` が動作の閉包を 1 度確保する) を評価するので、yield した実行は 3 つ、しなかった実行は 2 つを残す。
+    debug の実行が yield せず、ThreadSanitizer の実行が yield すると、どちらも正しいのに数が合わずに落ちた。各実行の中で比べれば、
+    評価した CAF の分だけが数に入る。
+  - インタプリタが動かせるプログラム (`interp_ok`) は今までどおり、確保と解放の数をインタプリタの数とちょうど比べる。`check_limits` と、
+    リーク検査をしないテスト (`leak_check` が偽: 整った終わり方でないもの) も変えない。
 - **v2 の構文と legacy の AST の一致** (`-- same-ast-as: parse/<名前>.cirka`、FEAT-0304): `tests/cirkalang/parse-v2/` のテストは、
   v2 の構文の AST が指定した legacy のプログラムの AST と一致することを確かめる。比べるのは `--dump=ast` の表示 (`print_module`。
   多重度の一部や暗黙の引数などを省く) ではなく、AST 全体の `Debug` の形からソースの位置 (`Span`) を除いたもの
