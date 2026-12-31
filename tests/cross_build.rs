@@ -9331,7 +9331,7 @@ fn the_mingw_layout_names_d1as_files_and_the_builtins() {
         "builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
         "install -m 755 \"$CIRKA_BIN\" \"$prefix/bin/cirka\"",
         "cp -P \"$lm/bin/${l%%:*}\" \"$llvm/bin/${l%%:*}\"",
-        "cp -a \"$lm/$sysroot_name\" \"$prefix/lib/cirka/sysroot/$sysroot_name\"",
+        "install -m 644 \"$lm/$sysroot_name/lib/$f\" \"$sys_lib/$f\"",
         "sysroot_name=x86_64-w64-mingw32",
         "msvc=x86_64-pc-windows-msvc",
         "\"$prefix/lib/cirka/rt/$msvc/cirka_rt.lib\"",
@@ -9374,6 +9374,234 @@ fn the_mingw_layout_names_d1as_files_and_the_builtins() {
     ] {
         assert!(layout.contains(want), "layout.rs lacks {want:?}");
     }
+}
+
+// ---- the parts the mingw sysroot ships (FEAT-0351, D2, unit 4b) ----
+
+/// The text of section 4.5 of the distribution design (mingw-w64 parts and
+/// their licences), up to section 4.6.
+fn section_4_5() -> String {
+    let doc = read("docs/design/23-distribution.md");
+    let start = doc.find("### 4.5 ").expect("section 4.5");
+    let end = start + doc[start..].find("\n### 4.6 ").expect("section 4.6");
+    doc[start..end].to_string()
+}
+
+/// The words of an array that `name=(` opens in a shell script and `)`
+/// closes (it may span lines).
+fn shell_array(sh: &str, name: &str) -> Vec<String> {
+    let open = format!("{name}=(");
+    let start = sh
+        .find(&open)
+        .unwrap_or_else(|| panic!("{name}=( in the script"))
+        + open.len();
+    let end = start + sh[start..].find(')').expect("the end of the array");
+    sh[start..end]
+        .split_whitespace()
+        .map(String::from)
+        .collect()
+}
+
+/// The lines of a list file that are not blank and not comments.
+fn list_file(rel: &str) -> Vec<String> {
+    read(rel)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+fn sha256_of(rel: &str) -> String {
+    let out = Command::new("sha256sum")
+        .arg(root().join(rel))
+        .output()
+        .expect("sha256sum");
+    assert!(out.status.success(), "sha256sum {rel}");
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// The sysroot of the layout holds the 13 files of the table of 23 section
+/// 4.5 (the 14th, the builtins, is in clang's resource directory), and the
+/// script refuses `libunwind.dll.a` and anything else in it.
+#[test]
+fn the_mingw_sysroot_is_the_thirteen_files_of_section_4_5() {
+    let sh = read("scripts/build-mingw-layout.sh");
+    let mut script = shell_array(&sh, "sysroot_files");
+    assert_eq!(script.len(), 13, "{script:?}");
+    // The first column of the table of 4.5's "入れるファイル": backticked
+    // names, several to a row.
+    let sec = section_4_5();
+    let from = sec
+        .find("| ファイル | バイト | 入れる理由 |")
+        .expect("the table");
+    let to = from + sec[from..].find("\n\n").expect("the table's end");
+    let mut table: Vec<String> = Vec::new();
+    for row in sec[from..to].lines().skip(2) {
+        let first = row.split('|').nth(1).expect("a first column");
+        for part in first.split('`').skip(1).step_by(2) {
+            table.push(part.to_string());
+        }
+    }
+    assert_eq!(table.len(), 14, "{table:?}");
+    let builtins = "libclang_rt.builtins-x86_64.a";
+    assert!(table.iter().any(|f| f == builtins));
+    table.retain(|f| f != builtins);
+    script.sort();
+    table.sort();
+    assert_eq!(script, table, "the script's names and the table's");
+    assert!(!script.iter().any(|f| f.ends_with(".dll.a")));
+    for want in [
+        "*.dll.a) die ",
+        "[ ! -e \"$sys_lib/libunwind.dll.a\" ] || die ",
+        "the sysroot holds [$got], expected [$want]",
+    ] {
+        assert!(sh.contains(want), "build-mingw-layout.sh lacks {want:?}");
+    }
+    // Not the whole directory any more.
+    assert!(!sh.contains("cp -a \"$lm/$sysroot_name\""));
+    assert!(!sh.contains("\"$prefix/lib/cirka/sysroot/$sysroot_name/include\""));
+}
+
+/// The list of the removed members of `libmingwex.a` has the 10 Cephes
+/// members; the layout script reads it and removes them with `llvm-ar d`;
+/// section 4.5 and the notice that ships with the archive name each one.
+#[test]
+fn the_removed_members_of_libmingwex_are_the_ten_cephes_ones_and_are_named_everywhere() {
+    let list = list_file("dist/mingw-w64-removed-members.txt");
+    let names = [
+        "cbrtl", "coshl", "erfl", "hypotl", "lgamma", "lgammaf", "lgammal", "sinhl", "tanhl",
+        "tgammal",
+    ];
+    let want: Vec<String> = names
+        .iter()
+        .map(|n| format!("lib64_libmingwex_a-{n}.o"))
+        .collect();
+    assert_eq!(list, want);
+    let sh = read("scripts/build-mingw-layout.sh");
+    for line in [
+        "removed_list=dist/mingw-w64-removed-members.txt",
+        "\"$ar\" d \"$mex\"",
+        "ar=$lm/bin/llvm-ar",
+        "nm=$lm/bin/llvm-nm",
+        "the members that went are not exactly those of $removed_list",
+        "cmp -s \"$work/b/$m\" \"$work/a/$m\" || die",
+        "libmingwex.a has two members of one name",
+    ] {
+        assert!(sh.contains(line), "build-mingw-layout.sh lacks {line:?}");
+    }
+    let sec = section_4_5();
+    let notice = read("dist/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt");
+    for (n, member) in names.iter().zip(&want) {
+        assert!(sec.contains(&format!("`{n}`")), "4.5 does not name {n}");
+        assert!(
+            notice.contains(member.as_str()),
+            "the change notice does not name {member}"
+        );
+    }
+    assert!(sec.contains("dist/mingw-w64-removed-members.txt"));
+    for want in ["2026-12-31", "llvm-ar d", "FEAT-0351", "20261215", "lgamma"] {
+        assert!(notice.contains(want), "the change notice lacks {want:?}");
+    }
+    for want in [
+        "cabsl", "ccosl", "clogl", "clog10l", "csinl", "csqrtl", "ctanl",
+    ] {
+        assert!(notice.contains(want), "the change notice lacks {want:?}");
+    }
+    for want in ["hypotl", "coshl", "sinhl"] {
+        assert!(notice.contains(want), "the change notice lacks {want:?}");
+    }
+}
+
+/// The 7 members that stay and reference what the removed ones define are
+/// the same in the script (which checks them against the archive) and in
+/// section 4.5 (which says what is lost).
+#[test]
+fn the_seven_members_that_reference_removed_symbols_are_in_the_script_and_in_section_4_5() {
+    let sh = read("scripts/build-mingw-layout.sh");
+    let mut got = shell_array(&sh, "EXPECTED_REFERRERS");
+    got.sort();
+    let mut want: Vec<String> = [
+        "cabsl", "ccosl", "clogl", "clog10l", "csinl", "csqrtl", "ctanl",
+    ]
+    .iter()
+    .map(|n| format!("lib64_libmingwex_a-{n}.o"))
+    .collect();
+    want.sort();
+    assert_eq!(got, want);
+    let sec = section_4_5();
+    for n in [
+        "cabsl", "ccosl", "clogl", "clog10l", "csinl", "csqrtl", "ctanl",
+    ] {
+        assert!(sec.contains(&format!("`{n}`")), "4.5 does not name {n}");
+    }
+    for n in ["hypotl", "coshl", "sinhl", "EXPECTED_REFERRERS"] {
+        assert!(sec.contains(n), "4.5 does not name {n}");
+    }
+    assert!(
+        sh.contains("a new pin of llvm-mingw must re-examine"),
+        "the script says to re-examine the set at a new pin"
+    );
+}
+
+/// The licence texts that unit 4b adds: the two heads of mingw-w64
+/// sources (copied by line range), and the two LLVM files (byte for byte,
+/// with the hashes of the coordinator's copies of the pinned tag).
+#[test]
+fn the_added_licence_texts_exist_with_their_content_and_hashes() {
+    let strtok = read("dist/licenses/mingw-w64/head-of-stdio-strtok_r.c.txt");
+    assert!(strtok.starts_with("/*-\n * Copyright (c) 1998 Softweyr LLC."));
+    assert!(strtok.contains("Neither the name of the University"));
+    assert!(strtok.ends_with(" */\n"));
+    assert_eq!(strtok.lines().count(), 33);
+    let pformat = read("dist/licenses/mingw-w64/head-of-stdio-mingw_pformat.c.txt");
+    assert!(pformat.starts_with("/* pformat.c\n"));
+    assert!(pformat.contains("Written by Keith Marshall"));
+    assert!(
+        pformat.contains("This is free software.  You may redistribute and/or modify it as you")
+    );
+    assert!(pformat.contains("Copyright (C) 1997, 1999, 2001 Lucent Technologies"));
+    assert!(pformat.ends_with(" */\n"));
+    assert_eq!(pformat.lines().count(), 52);
+    assert_eq!(
+        sha256_of("dist/licenses/llvm-project/libunwind/LICENSE.TXT"),
+        "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+    );
+    assert_eq!(
+        sha256_of("dist/licenses/llvm-project/compiler-rt/LICENSE.TXT"),
+        "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d"
+    );
+    // Section 4.5 says what was copied from where, and the hashes.
+    let sec = section_4_5();
+    for want in [
+        "head-of-stdio-strtok_r.c.txt",
+        "head-of-stdio-mingw_pformat.c.txt",
+        "1〜33 行目",
+        "1〜52 行目",
+        "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+        "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+        "llvmorg-23.1.8",
+        "SPDX",
+    ] {
+        assert!(sec.contains(want), "4.5 lacks {want:?}");
+    }
+    // The texts are not added to the layout (FEAT-0347's).
+    let layout = read("scripts/build-mingw-layout.sh");
+    assert!(!layout.contains("dist/licenses"));
+    // The review's decisions replace the questions, and the coordinator's
+    // two placeholders are there.
+    assert!(sec.contains("**レビューの決定"));
+    assert!(!sec.contains("**レビューへの問い"));
+    assert!(sec.contains("cirka.exe・achc.exe の地図 (条件 ア): 部分 2 と CI の結果を待つ"));
+    assert!(sec.contains("ヘッダの LGPL の調べ (条件 イ): 調べの結果を待つ"));
+    // FEAT-0347 carries the SPDX check as an item.
+    let release = read("docs/tasks/features/FEAT-0347-release-workflow.md");
+    assert!(release.contains("SPDX"));
+    assert!(release.contains("llvmorg-23.1.8"));
 }
 
 /// The link script runs with none of the three variables that would let a
