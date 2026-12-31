@@ -4,6 +4,7 @@
 library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
+    python3 -I scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
@@ -57,6 +58,28 @@ letter or a digit), or one of the five functions of VK_KHR_surface and the
 five of VK_KHR_swapchain. Any other name, and any ordinal import, fails with
 the sample and the name: the program would not start. The line of a sample
 says how many functions it imports from vulkan-1.dll.
+
+windows-mingw: DIR/tests-win/ of `build-cross.sh windows-mingw` (FEAT-0351, D2,
+unit 2; docs/design/23-distribution.md section 4.2): the programs of the list
+linked in the mingw form, which is not the msvc form and is checked by rules of
+its own (the msvc rules above refuse api-ms-win-crt-*, which this form needs).
+Each of the manifest's executables is an x86-64 console PE (PE32+) whose
+imported DLLs (read as above, any case) are all on the list of 23 section 4.2
+for a user's program (MINGW_ALLOWED_DLLS and MINGW_ALLOWED_PREFIXES:
+KERNEL32.dll, bcrypt.dll, ucrtbase.dll and api-ms-win-crt-*); any other DLL
+fails and is named (vcruntime*, msvcp*, msvcrt.dll, libunwind*, libc++*,
+libwinpthread*, ucrtbased.dll, api-ms-win-core-*, ntdll.dll, ...). Each file
+must import KERNEL32.dll and at least one api-ms-win-crt-* DLL, so that the
+check cannot pass on an empty table and an msvc-form link (KERNEL32 only,
+the C runtime inside) is caught. `__CxxFrameHandler3`, when imported, comes
+only from api-ms-win-crt-private-l1-1-0.dll; `__chkstk` and `___chkstk_ms`
+are imported from nowhere (the shim and compiler-rt's builtins define them
+inside the file). No *.dll is anywhere under tests-win/. The manifest's
+entries, the bin/*.exe files and 2 x the entries of --list (the lines with
+something other than a comment: a release and a debug runtime for each) are
+all equal, and not 0; every file the manifest names exists, and an .exe it
+does not name fails. A line of a file says whether it has a TLS directory (a
+note, not a failure).
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
@@ -1265,6 +1288,198 @@ def check_gui(tests):
     return results
 
 
+# The mingw form (FEAT-0351, D2, unit 2; docs/design/23-distribution.md
+# section 4.2): the DLLs a user's program may import. The names are those
+# of the list in section 4.2 (a test checks that each appears there):
+# `api-ms-win-crt-*` (UCRT's forwarders), `ucrtbase.dll`, KERNEL32 and
+# bcrypt. Everything else is refused and named: the Visual C++ runtime and
+# the msvc form's CRT (vcruntime*, msvcp*, msvcrt.dll, the debug
+# ucrtbased.dll), llvm-mingw's own DLLs (libunwind*, libc++*,
+# libwinpthread*, libgcc_s_*, libstdc++-*), and the other Windows DLLs (the
+# api-ms-win-core-* forwarders, ntdll.dll): the runtime of a user's program
+# uses UCRT and the two system DLLs only. `cirka.exe` has a list of its own
+# (unit 3).
+MINGW_ALLOWED_DLLS = ("kernel32.dll", "bcrypt.dll", "ucrtbase.dll")
+MINGW_ALLOWED_PREFIXES = ("api-ms-win-crt-",)
+# What the refusal says, by prefix (case-insensitive), for the DLLs 23
+# section 4.2 names; any other name has the generic message.
+MINGW_REFUSED_HINTS = (
+    ("vcruntime", "the Visual C++ runtime (a link with Microsoft's files)"),
+    ("msvcp", "the Visual C++ runtime (a link with Microsoft's files)"),
+    ("msvcrt.dll", "the old C runtime"),
+    ("ucrtbased.dll", "the debug UCRT (a link with Microsoft's files)"),
+    ("libunwind", "llvm-mingw's unwinder DLL (it must be static)"),
+    ("libc++", "llvm-mingw's C++ library DLL"),
+    ("libwinpthread", "mingw-w64's thread library DLL"),
+    ("libgcc_s_", "GCC's runtime DLL"),
+    ("libstdc++-", "GCC's C++ library DLL"),
+    ("api-ms-win-core-", "a Windows forwarder DLL that a user's program does not need"),
+    ("ntdll.dll", "a system DLL that only cirka.exe's Rust std needs"),
+)
+# The one DLL that `__CxxFrameHandler3` may come from (the UCRT's private
+# forwarder: a function the prebuilt `core` links, never run; 23 section 4.2).
+MINGW_CXX_FRAME_HANDLER = "__CxxFrameHandler3"
+MINGW_CXX_FRAME_HANDLER_DLL = "api-ms-win-crt-private-l1-1-0.dll"
+# Symbols that no file imports: the shim defines `__chkstk` and the compiler-rt
+# builtins `___chkstk_ms` inside the program.
+MINGW_NOT_IMPORTED = ("__chkstk", "___chkstk_ms")
+MINGW_CRT_PREFIX = "api-ms-win-crt-"
+
+
+def mingw_dll_problem(name):
+    """Why a user's program of the mingw form may not import the DLL `name`
+    (any case), or None when it may."""
+    low = name.lower()
+    if low in MINGW_ALLOWED_DLLS or low.startswith(MINGW_ALLOWED_PREFIXES):
+        return None
+    for prefix, hint in MINGW_REFUSED_HINTS:
+        if low.startswith(prefix):
+            return f"{name}: {hint}"
+    return f"{name}: not on the list of 23-distribution.md section 4.2"
+
+
+def mingw_import_problem(dlls, functions):
+    """A message when the imports of a program break the mingw form's rules,
+    else None. `dlls` is the list of the imported DLLs, `functions` the
+    {lower-case DLL: [function names]} of `pe_function_imports`."""
+    bad = [p for p in map(mingw_dll_problem, dlls) if p]
+    if bad:
+        return "imports DLLs that 23 section 4.2 does not allow: " + "; ".join(bad)
+    low = [d.lower() for d in dlls]
+    if REQUIRED_DLL not in low:
+        return "does not import KERNEL32.dll (an empty or unexpected import table)"
+    if not any(d.startswith(MINGW_CRT_PREFIX) for d in low):
+        return "imports no api-ms-win-crt-* DLL (the msvc form, or an empty import table)"
+    for dll, funcs in sorted(functions.items()):
+        for f in funcs:
+            if f in MINGW_NOT_IMPORTED:
+                return f"imports {f} from {dll} (the program must define it itself)"
+            if f == MINGW_CXX_FRAME_HANDLER and dll != MINGW_CXX_FRAME_HANDLER_DLL:
+                return f"imports {f} from {dll}, not from {MINGW_CXX_FRAME_HANDLER_DLL}"
+    return None
+
+
+def pe_has_tls(data):
+    """Whether the PE32+ file has a TLS directory (data directory 9)."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    optsize = u16(data, pe + 20)
+    opt = pe + 24
+    entry = opt + 112 + 8 * 9
+    if entry + 8 > opt + optsize or entry + 8 > len(data):
+        return False
+    return u32(data, entry) != 0 and u32(data, entry + 4) != 0
+
+
+def check_mingw_pe(path):
+    """A program of the mingw form: a console PE for x86-64 whose imports
+    follow [`mingw_import_problem`]; the line says whether it has a TLS
+    directory."""
+    data = read(path)
+    machine, magic, subsystem, dlls = pe_info(data)
+    if machine != PE_MACHINE_X86_64:
+        raise Bad(f"machine {machine:#06x}, expected {PE_MACHINE_X86_64:#06x} (x86-64)")
+    if magic != 0x20B:
+        raise Bad(f"optional header magic {magic:#x}, expected 0x20b (PE32+)")
+    if subsystem != PE_SUBSYSTEM_CONSOLE:
+        raise Bad(f"subsystem {subsystem}, expected {PE_SUBSYSTEM_CONSOLE} (console)")
+    problem = mingw_import_problem(dlls, pe_function_imports(data))
+    if problem:
+        raise Bad(problem)
+    tls = "has a TLS directory" if pe_has_tls(data) else "no TLS directory"
+    return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), {tls}"
+
+
+def list_entries(path):
+    """The programs of a list such as tests/cirkalang/windows-smoke.txt: the
+    lines that have something besides a comment (`#` to the end of a line),
+    stripped."""
+    entries = []
+    for line in read(path).decode("utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            entries.append(entry)
+    return entries
+
+
+def check_mingw_tests(root, list_path):
+    """DIR/tests-win of `build-cross.sh windows-mingw`: (path, error or
+    None, note) for the counts, the manifest, each executable, and the .dll
+    files that must not be there."""
+    results = []
+    tests = os.path.join(root, "tests-win")
+    manifest = os.path.join(tests, "manifest.tsv")
+    try:
+        programs = list_entries(list_path)
+    except (Bad, UnicodeDecodeError) as e:
+        return [(list_path, f"no list of programs: {e}", None)]
+    try:
+        text = read(manifest).decode("utf-8")
+    except (Bad, UnicodeDecodeError) as e:
+        return [(manifest, f"no manifest: {e}", None)]
+    entries = []
+    problems = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != MANIFEST_COLUMNS:
+            problems.append(f"line {n}: {len(cols)} columns, expected {MANIFEST_COLUMNS}")
+            continue
+        name, exe, stdout, code, stdin, _args = cols
+        entries.append((name, exe))
+        try:
+            int(code)
+        except ValueError:
+            problems.append(f"line {n} ({name}): exit code {code!r}")
+        for rel in (exe, stdout, stdin):
+            if rel != "-" and not os.path.isfile(os.path.join(tests, rel)):
+                problems.append(f"line {n} ({name}): {rel} is missing")
+    bin_dir = os.path.join(tests, "bin")
+    exes = sorted(
+        n for n in (os.listdir(bin_dir) if os.path.isdir(bin_dir) else []) if n.lower().endswith(".exe")
+    )
+    named = {os.path.basename(exe) for _, exe in entries}
+    for name in exes:
+        if name not in named:
+            problems.append(f"bin/{name} is not named by the manifest")
+    # Two executables for each program: the release and the debug runtime.
+    want = 2 * len(programs)
+    if not programs:
+        problems.append(f"{list_path} names no program")
+    if not (len(entries) == len(exes) == want) or not entries:
+        problems.append(
+            f"counts differ: {len(entries)} manifest entries, {len(exes)} bin/*.exe files,"
+            f" {len(programs)} programs in the list x 2 = {want}"
+        )
+    if problems:
+        results.append((manifest, "; ".join(problems), None))
+    else:
+        results.append((manifest, None, f"{len(entries)} entries, {len(exes)} executables, {len(programs)} programs x 2"))
+    for name in exes:
+        path = os.path.join(bin_dir, name)
+        try:
+            results.append((path, None, check_mingw_pe(path)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    # No DLL anywhere: the programs are linked against mingw-w64's static
+    # libraries and UCRT, and ship nothing beside them.
+    dlls = sorted(
+        os.path.join(d, f)
+        for d, _, files in os.walk(tests)
+        for f in files
+        if f.lower().endswith(".dll")
+    )
+    for path in dlls:
+        results.append((path, "a .dll in tests-win (the mingw form ships no DLL)", None))
+    if not dlls:
+        results.append((tests, None, "no .dll"))
+    return results
+
+
 def self_test():
     """The classifier on known names; returns the number of failures."""
     failed = 0
@@ -1331,6 +1546,51 @@ def self_test():
     expect("the mahjong has both", missing_dlls(mahjong, ["KERNEL32.dll", "SDL3.dll", "vulkan-1.dll"]), [])
     expect("every game of GUI_GAMES has its DLLs", all(g in GUI_REQUIRED_DLLS for g in GUI_GAMES), True)
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
+
+    for name in (
+        "KERNEL32.dll",
+        "kernel32.DLL",
+        "bcrypt.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "API-MS-WIN-CRT-PRIVATE-L1-1-0.dll",
+    ):
+        expect(f"mingw allows {name}", mingw_dll_problem(name), None)
+    for name, hint in (
+        ("VCRUNTIME140.dll", "Visual C++"),
+        ("vcruntime140_1.dll", "Visual C++"),
+        ("MSVCP140.dll", "Visual C++"),
+        ("msvcrt.dll", "old C runtime"),
+        ("libunwind.dll", "unwinder"),
+        ("libc++.dll", "C++ library"),
+        ("libwinpthread-1.dll", "thread library"),
+        ("libgcc_s_seh-1.dll", "GCC"),
+        ("libstdc++-6.dll", "GCC"),
+        ("ucrtbased.dll", "debug UCRT"),
+        ("api-ms-win-core-synch-l1-2-0.dll", "forwarder"),
+        ("ntdll.dll", "cirka.exe"),
+        ("bcryptprimitives.dll", "not on the list"),
+        ("SDL3.dll", "not on the list"),
+    ):
+        got = mingw_dll_problem(name)
+        expect(f"mingw refuses {name}", got is not None and name in got and hint in got, True)
+    usual = ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll"]
+    expect("mingw: usual imports", mingw_import_problem(usual, {}), None)
+    expect("mingw: bcrypt too", mingw_import_problem(usual + ["bcrypt.dll"], {}), None)
+    expect("mingw: an empty import list", mingw_import_problem([], {}) is not None, True)
+    expect("mingw: KERNEL32 only (the msvc form)", "no api-ms-win-crt-*" in (mingw_import_problem(["KERNEL32.dll"], {}) or ""), True)
+    expect("mingw: no KERNEL32", "KERNEL32" in (mingw_import_problem(["api-ms-win-crt-runtime-l1-1-0.dll"], {}) or ""), True)
+    expect("mingw: vcruntime named", "VCRUNTIME140.dll" in (mingw_import_problem(usual + ["VCRUNTIME140.dll"], {}) or ""), True)
+    expect("mingw: libunwind named", "libunwind.dll" in (mingw_import_problem(usual + ["libunwind.dll"], {}) or ""), True)
+    expect("mingw: core forwarder named", "api-ms-win-core-synch-l1-2-0.dll" in (mingw_import_problem(usual + ["api-ms-win-core-synch-l1-2-0.dll"], {}) or ""), True)
+    private = MINGW_CXX_FRAME_HANDLER_DLL
+    expect("mingw: __CxxFrameHandler3 from the private forwarder", mingw_import_problem(usual + [private], {private: [MINGW_CXX_FRAME_HANDLER]}), None)
+    other = "api-ms-win-crt-runtime-l1-1-0.dll"
+    expect("mingw: __CxxFrameHandler3 from another DLL", MINGW_CXX_FRAME_HANDLER in (mingw_import_problem(usual, {other: [MINGW_CXX_FRAME_HANDLER]}) or ""), True)
+    expect("mingw: __chkstk imported", "__chkstk" in (mingw_import_problem(usual, {"kernel32.dll": ["__chkstk"]}) or ""), True)
+    expect("mingw: ___chkstk_ms imported", "___chkstk_ms" in (mingw_import_problem(usual, {other: ["___chkstk_ms"]}) or ""), True)
+    expect("mingw: other functions are not looked at", mingw_import_problem(usual, {other: ["memcpy", "malloc"]}), None)
+    expect("the list's blank and comment lines", [l.split("#", 1)[0].strip() for l in ("# a", "", "v001/fib  # x", "  v001/map")], ["", "", "v001/fib", "v001/map"])
 
     def ar(members):
         out = b"!<arch>\n"
@@ -1689,12 +1949,16 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "os",
-        choices=["windows", "macos", "sdl3", "moltenvk"],
+        choices=["windows", "windows-mingw", "macos", "sdl3", "moltenvk"],
         help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
     )
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
+    ap.add_argument(
+        "--list",
+        help="windows-mingw: the list of programs (tests/cirkalang/windows-smoke.txt) whose count the check compares",
+    )
     ap.add_argument(
         "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
     )
@@ -1703,6 +1967,21 @@ def main(argv):
         ap.error("--tests is for windows only")
     if args.runtime and args.os != "macos":
         ap.error("--runtime is for macos only")
+    if args.list and args.os != "windows-mingw":
+        ap.error("--list is for windows-mingw only")
+    if args.os == "windows-mingw":
+        if not args.list:
+            ap.error("windows-mingw needs --list <the list of programs>")
+        if args.tests or args.runtime:
+            ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
+        bad = 0
+        for path, err, ok in check_mingw_tests(args.dir, args.list):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os in ("sdl3", "moltenvk"):
         if args.tests or args.runtime:
             ap.error(f"{args.os} takes no option")
