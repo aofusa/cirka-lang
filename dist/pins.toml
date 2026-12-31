@@ -17,6 +17,10 @@
 #                 GitHub shows for the release asset (the release publishes no checksum file).
 #   [z3*]         computed with sha256sum on the downloaded file; these older releases
 #                 publish no digest to compare with.
+#   [open-sdk]    (D3, FEAT-0352) the size and SHA-256 are those of 23-distribution.md 5.3,
+#                 read from the release's SHA256SUMS. The URL is GitHub's scheme for the
+#                 release asset (tag = the short commit). The CI image (`Dockerfile`)
+#                 checks both after fetching; it is the first fetch.
 #
 # Rule: change a pin only together with the ticket that explains why, and re-run the
 # static checks of FEAT-0350 (tool list, shared-library closure, glibc floor).
@@ -44,6 +48,23 @@ file = "llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
 url = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
 size = 125039136
 sha256 = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
+
+# The macOS SDK of the Linux-hosted link (ADR-404, 23-distribution.md 5): the Open SDK 11.3
+# (full) of osxcross-open-sdk, release c5f472a. Only libSystem's and the frameworks' stubs
+# (.tbd) and headers; no Apple SDK. The link of FEAT-0352 uses it as `-isysroot`, or the
+# user's SDKROOT. It is cpu-independent (`universal`). The `Dockerfile` of the CI image
+# repeats `size` and `sha256` (tests/macos_link.rs checks that the two agree).
+[open-sdk]
+release = "c5f472a"
+commit = "c5f472a028b79d4e581631e7e65318e825786183"
+sdk_version = "11.3"
+release_url = "https://github.com/tpoechtrager/osxcross-open-sdk/releases/tag/c5f472a"
+
+[open-sdk.macos-universal]
+file = "MacOSX11.3-open-sdk-c5f472a.tar.xz"
+url = "https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/c5f472a/MacOSX11.3-open-sdk-c5f472a.tar.xz"
+size = 2466832
+sha256 = "a9b04233059a7b96444553fd5c96095a20fc40a651eebd4351da6d4e4b71e038"
 
 # z3 of the development image (Ubuntu 24.04 package 4.8.12). INCOMPLETE: the official
 # 4.8.12 release has no macOS arm64 asset (macos-arm64 is missing on purpose). Kept so that

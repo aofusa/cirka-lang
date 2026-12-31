@@ -103,6 +103,46 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# The macOS SDK of the Linux-hosted macOS link (FEAT-0352, ADR-262, ADR-404,
+# docs/design/23-distribution.md §5): the Open SDK 11.3 of osxcross-open-sdk,
+# pinned in dist/pins.toml ([open-sdk]; tests/macos_link.rs checks that these
+# three values are the ones of the pin). It is fetched here, never kept in
+# git. The size and the SHA-256 are checked before anything is unpacked. The
+# directory of the SDK (the one holding usr/lib/libSystem.B.tbd) is moved to
+# the fixed path of CIRKA_OPEN_SDK_DIR, which the tests read; they skip the
+# macOS link when it is unset. The list of the archive (and any licence file in
+# it) is printed, so that the build log shows it. After LLVM and OpenSSL, so
+# that the layers above stay cached.
+ARG OPEN_SDK_URL=https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/c5f472a/MacOSX11.3-open-sdk-c5f472a.tar.xz
+ARG OPEN_SDK_SIZE=2466832
+ARG OPEN_SDK_SHA256=a9b04233059a7b96444553fd5c96095a20fc40a651eebd4351da6d4e4b71e038
+ENV CIRKA_OPEN_SDK_DIR=/opt/macos-open-sdk/MacOSX11.3.sdk
+RUN set -eu; \
+    apt-get update && apt-get install -y --no-install-recommends xz-utils \
+    && rm -rf /var/lib/apt/lists/*; \
+    work=$(mktemp -d); \
+    curl --proto '=https' --tlsv1.2 -fsSL "${OPEN_SDK_URL}" -o "$work/sdk.tar.xz"; \
+    size=$(stat -c %s "$work/sdk.tar.xz"); \
+    test "$size" = "${OPEN_SDK_SIZE}" \
+        || { echo "Open SDK: $size bytes, pinned ${OPEN_SDK_SIZE}" >&2; exit 1; }; \
+    echo "${OPEN_SDK_SHA256}  $work/sdk.tar.xz" | sha256sum -c -; \
+    tar -tJf "$work/sdk.tar.xz" > "$work/list.txt"; \
+    echo "Open SDK archive: $(wc -l < "$work/list.txt") entries; first 30:"; \
+    head -n 30 "$work/list.txt"; \
+    echo "Open SDK archive: licence files:"; \
+    { grep -i 'licen[cs]e' "$work/list.txt" || echo "(none)"; } | head -n 40; \
+    mkdir "$work/x"; \
+    tar -xJf "$work/sdk.tar.xz" -C "$work/x"; \
+    stub=$(find "$work/x" -path '*/usr/lib/libSystem.B.tbd' | head -n 1); \
+    test -n "$stub" \
+        || { echo "Open SDK: no usr/lib/libSystem.B.tbd in the archive" >&2; exit 1; }; \
+    root=$(dirname "$(dirname "$(dirname "$stub")")"); \
+    mkdir -p "$(dirname "${CIRKA_OPEN_SDK_DIR}")"; \
+    mv "$root" "${CIRKA_OPEN_SDK_DIR}"; \
+    chmod -R a+rX "$(dirname "${CIRKA_OPEN_SDK_DIR}")"; \
+    echo "Open SDK at ${CIRKA_OPEN_SDK_DIR}:"; ls "${CIRKA_OPEN_SDK_DIR}"; \
+    rm -rf "$work"
+
 USER ${USERNAME}
 WORKDIR /work
 CMD ["bash"]
