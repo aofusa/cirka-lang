@@ -1,6 +1,6 @@
 # BUG-0113: Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0306 (D12、392994a の性能の調査。`run/v007/string_search_paths`)
 - 関連: FEAT-0306, FEAT-0066, FEAT-0075, FEAT-1009, BUG-0112
@@ -48,8 +48,8 @@ grep -n 'fn cirka\$bytes_find_loop' out/*.opt.mir   # $u・$slow・$slow$u が�
 
 ## 修正
 
-- [ ] 回帰テストを追加する (`string_search_paths` の MIR のスナップショット、または `$slow` の数)。
-- [ ] 修正する。候補:
+- [x] 回帰テストを追加する (`string_search_paths` の MIR のスナップショット、または `$slow` の数)。
+- [x] 修正する。候補:
   - 積の合流が `UTup<n>` を作るとき、元の構成子の正格な欄の位置を覚え、`case .. of UTup<n> ..` の束縛子を
     評価済みとして扱えるようにする (選択肢の束縛子の印、または `UTup` の欄ごとの正格さ)。
   - 合流の各返り値が、評価済みの値 (正格な欄の値、リテラル、構成子) だけを `UTup` に入れていることを
@@ -68,3 +68,4 @@ grep -n 'fn cirka\$bytes_find_loop' out/*.opt.mir   # $u・$slow・$slow$u が�
   - 評価の詳細は FEAT-0307 のメモ「項目 5: BUG-0112・BUG-0113 の評価」。
 
 - 2026-12-30 BUG-0344 の修正 (fix/p5-b0344、ADR-421) の部分 B の規則 R1 (積の結合) が、この票の症状を直す見込み: MIR の事実は結合解析 (`whnf_params_and_results_counted`) から取るので、`cirka$bytes_find_loop` の `s` が評価済みのまま残り、MIR が `force` を足さず、uniq.rs が `$u`・`$slow`・`$slow$u` の写しを作らない。回帰の試験 `string_search_loop_keeps_its_bytes_evaluated` を tests/cirkalang.rs に足した (CI の `cirkalang-rest` の分割で走る。ビルドしていない)。`whnf_params` 自身 (投機・CPR) の規則は変えない。それは FEAT-1056 である。IR の門で `string_search_paths` が小さくなるのを確かめ、CI で症状が消えたら親が閉じる。未解決: 試験が R1 に頼る前提 (MIR の関数名が `cirka$bytes_find_loop` で始まる) は CI で初めて確かめる。
+- 2026-12-30 BUG-0344 の結合解析の規則 R1 (積の結合) で直した (統合の木 3e75301b)。回帰試験は `tests/cirkalang.rs` の `string_search_loop_keeps_its_bytes_evaluated`。IR の門 52830575011 で string_search_paths は 280,042 → 262,337 バイト (release)、189,949 → 176,048 (debug)。

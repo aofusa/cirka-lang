@@ -1,6 +1,6 @@
 # BUG-0347: 欄の欄を取り出す形で、再利用 (FBIP) が効かない
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major (BUG-0344 の統合で `bench/lazy-nth` の命令数が 1.103 倍。性能の門で止まる)
 - 発見箇所: main + BUG-0346 + BUG-0344 の木 (857012d1) の速さの比較 52855401631。callgrind の関数ごとの数 52864992728 (診断の枝 `diag/p5-b0346-cg`)。MIR の出力 52868881866 (診断の枝 `diag/p5-b0347-mir`、BUG-0344 の木)
 - 関連: BUG-0346, BUG-0344, FEAT-1055
@@ -62,9 +62,10 @@ alt2:
   実行: `tests/mir/run/nested_fields_split.mir` (分割後の形を手書き。往復の試験は dup/drop を消して Perceus と再利用の解析で作り直す)
   分割しない・別の形に分割する場合 (再利用の解析の単体): b がほかで dup される (`nested_drop_is_not_split_when_the_box_is_dupped`)・y の欄への `set` (`nested_drop_is_not_split_after_a_set_on_the_cell`、形だけ)・b の大きさの唯一の確保を前の drop が取る (`nested_drop_is_not_split_when_an_earlier_drop_takes_the_allocation`)・y と b が同じ大きさで確保が 2 つ (前の確保が y、後が b。`nested_drop_of_the_same_size_gives_the_first_allocation_to_the_cell`)・箱が 2 つで確保が 2 つ・1 つ (dup の順に取る。`nested_drop_with_two_boxes_splits_both`・`nested_drop_with_two_boxes_and_one_allocation_splits_the_first`)・c を 2 回 dup (分割後も検証器を通り漏れなし。`nested_drop_with_a_field_dupped_twice_stays_balanced`)。
   検証器の端の場合 (2 つの検証器を比べる): `switch` の 2 つの腕が同じブロックへ (事実は引き継ぎ、腕の事実はなし。`two_arms_into_one_block_carry_the_facts_but_no_arm_fact`)・入口への `jump` (入口は引き継がない。`a_jump_back_to_the_entry_carries_nothing`)・入口から届かない前が 1 つの鎖と、届かない前を持つ合流 (`single_predecessors_unreachable_from_the_entry`)・前のブロックが別の変数の多腕の `switch` で終わる (各腕がほかの変数の事実を引き継ぐ。`every_arm_of_a_single_predecessor_inherits_the_other_facts`)
-- [ ] BUG-0346 の上で全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` の命令数が main + BUG-0346 の 1% 以内
+- [x] BUG-0346 の上で全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` の命令数が main + BUG-0346 の 1% 以内
 
 ## メモ
 
 - 2026-12-31: (A)・(B) と試験を実装 (ビルドと試験は CI で行う)。`tests/mir/perceus/` の出力 (`.out`) は変わらない見込み: (A) で新たに既知になる `drop` は `sibling_fields` の `bump2` の `drop w` だけで、同じ大きさの確保が後になく、(B) の形もそこだけで `b` の大きさの確保がない。
 - 2026-12-31: 起票。呼び出しの回数は、callgrind の出力 (`--dump-instr=no --dump-line=no`) の `calls=` の行の回数を、呼び元と呼び先の組ごとに足したもの。9 か所は `diag/p5-b0347-mir` の MIR (`mir-opt`) を、`drop y` の直前の dup の列に「y の欄の欄」があるかで数えた。
+- 2026-12-31 完了。BUG-0346 と一緒に main に入った (b507283b)。全体の実行 52888068097 (Windows・macOS を含む) は緑。IR の門 52883251608 は、BUG-0346 の門 52858264990 と比べて release が −2,862,809 バイト (214 本が小さく、3 本が大きい)、サンクの変化と IRSEEDLOST はない。速さの比較 (基準 main d7760514) は、1 回目の 52885665818 で `spectral-norm.achc-plain` に印 (壁時計 1.099、命令数 1.000) が付いたが、2 回目の 52898074262 では 0.990 で印なし (機械の揺れ)。BUG-0344 と合わせた木 00114621 の速さの比較 52887418375 (基準 b507283b) で、`bench/lazy-nth` の命令数は 1.0017 倍 (BUG-0347 の前の 52855401631 では 1.103 倍)。基準の命令数 4,204,246,894 は main + BUG-0346 (e40a422b、52855401631 の基準) と同じなので、1% 以内を満たす。
