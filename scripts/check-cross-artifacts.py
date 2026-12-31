@@ -74,12 +74,21 @@ check cannot pass on an empty table and an msvc-form link (KERNEL32 only,
 the C runtime inside) is caught. `__CxxFrameHandler3`, when imported, comes
 only from api-ms-win-crt-private-l1-1-0.dll; `__chkstk` and `___chkstk_ms`
 are imported from nowhere (the shim and compiler-rt's builtins define them
-inside the file). No *.dll is anywhere under tests-win/. The manifest's
-entries, the bin/*.exe files and 2 x the entries of --list (the lines with
-something other than a comment: a release and a debug runtime for each) are
-all equal, and not 0; every file the manifest names exists, and an .exe it
-does not name fails. A line of a file says whether it has a TLS directory (a
-note, not a failure).
+inside the file). No *.dll is anywhere under tests-win/. The set has three
+kinds of executables (unit 3b), told apart by name: the programs of --list
+(a release and a debug runtime for each), the CUI apps of CUI_GAMES
+(bin/<game>_cui.exe and bin/<game>_cui-debug.exe, with one manifest line per
+case) and the runtime's unit tests (bin/runtime-*.exe). The manifest's
+program lines, the programs' bin/*.exe files and 2 x the entries of --list
+(the lines with something other than a comment) are all equal, and not 0;
+every game of CUI_GAMES has both executables and a line for each; there is at
+least one runtime-*.exe, with its line; every file the manifest names exists,
+and an .exe it does not name fails. The programs and the CUI apps are checked
+by the list above. A runtime-*.exe is a Rust program on gnullvm's std, like
+the compilers: it is checked by the compilers' rules below (the compilers'
+list of DLLs, KERNEL32 and api-ms-win-crt-*, no libunwind.dll, no .debug* or
+long-named section). A line of a program says whether it has a TLS directory
+(a note, not a failure).
 
 windows-mingw also checks DIR/cirka.exe and DIR/achc.exe (unit 3; 23 section
 4.4), the compilers built with Rust's x86_64-pc-windows-gnullvm. Both must
@@ -1403,7 +1412,7 @@ def console_pe_dlls(data):
 
 
 def check_mingw_pe(path):
-    """A program of the mingw form: a console PE for x86-64 whose imports
+    """A program (or a CUI app) of the mingw form: a console PE for x86-64 whose imports
     follow [`mingw_import_problem`]; the line says whether it has a TLS
     directory."""
     data = read(path)
@@ -1569,6 +1578,91 @@ def list_entries(path):
     return entries
 
 
+RUNTIME_PREFIX = "runtime-"
+CUI_EXES = frozenset(
+    exe for game in CUI_GAMES for exe in (f"{game}_cui.exe", f"{game}_cui-debug.exe")
+)
+
+
+def mingw_exe_kind(name):
+    """The kind of a bin/*.exe of the mingw set, by its file name: "runtime"
+    (a unit test executable of cirka-runtime, built for gnullvm), "cui" (the
+    CUI app of a game of CUI_GAMES, release or debug runtime) or "program"."""
+    if name.startswith(RUNTIME_PREFIX):
+        return "runtime"
+    if name in CUI_EXES:
+        return "cui"
+    return "program"
+
+
+def check_mingw_exe(path):
+    """One bin/*.exe of the mingw set: a runtime-*.exe by the compilers' rules
+    ([`check_mingw_compiler`]), the others by a user's program's rules
+    ([`check_mingw_pe`])."""
+    if mingw_exe_kind(os.path.basename(path)) == "runtime":
+        return check_mingw_compiler(path)
+    return check_mingw_pe(path)
+
+
+def plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def mingw_set_problems(entries, exes, programs):
+    """The set-level problems of the mingw set, and its note. `entries` are
+    the manifest's (name, executable) pairs, `exes` the file names of bin/*.exe
+    and `programs` the number of programs of the list. Returns (problems,
+    note): `problems` is empty when each kind is whole: the programs' lines
+    and executables are 2 x `programs` each; each game of CUI_GAMES has both
+    executables and at least one line for each; there is a runtime-*.exe, each
+    with a line; every line names an executable that is there and every
+    executable has a line."""
+    problems = []
+    named = {os.path.basename(exe) for _, exe in entries}
+    for name, exe in entries:
+        if os.path.basename(exe) not in exes:
+            problems.append(f"line for {name}: {exe} is missing")
+    for name in exes:
+        if name not in named:
+            problems.append(f"bin/{name} is not named by the manifest")
+    kind_lines = {"program": 0, "cui": 0, "runtime": 0}
+    for _, exe in entries:
+        kind_lines[mingw_exe_kind(os.path.basename(exe))] += 1
+    kind_exes = {"program": 0, "cui": 0, "runtime": 0}
+    for name in exes:
+        kind_exes[mingw_exe_kind(name)] += 1
+    # Two executables for each program: the release and the debug runtime.
+    want = 2 * programs
+    if not programs:
+        problems.append("the list names no program")
+    if not (kind_lines["program"] == kind_exes["program"] == want) or not kind_lines["program"]:
+        problems.append(
+            f"counts differ: {kind_lines['program']} manifest entries, {kind_exes['program']} bin/*.exe files,"
+            f" {programs} programs in the list x 2 = {want}"
+        )
+    # The CUI apps: both executables of every game (a line for each is the
+    # check above: an executable the manifest does not name fails).
+    games = 0
+    for game in CUI_GAMES:
+        for exe in (f"{game}_cui.exe", f"{game}_cui-debug.exe"):
+            if exe not in exes:
+                problems.append(
+                    f"bin/{exe} is missing (the CUI app of a game of apps/games-core, FEAT-0338)"
+                )
+        if all(e in exes for e in (f"{game}_cui.exe", f"{game}_cui-debug.exe")):
+            games += 1
+    # The runtime's unit tests: at least one, each with a line (the check
+    # above reports an executable without one).
+    if not kind_exes["runtime"]:
+        problems.append("no bin/runtime-*.exe (the unit tests of cirka-runtime)")
+    note = (
+        f"{len(entries)} entries, {len(exes)} executables: {programs} programs x 2,"
+        f" {games} CUI apps x 2 with {kind_lines['cui']} case lines,"
+        f" {plural(kind_exes['runtime'], 'runtime test executable')}"
+    )
+    return problems, note
+
+
 def check_mingw_tests(root, list_path):
     """DIR/tests-win of `build-cross.sh windows-mingw`: (path, error or
     None, note) for the counts, the manifest, each executable, and the .dll
@@ -1599,34 +1693,24 @@ def check_mingw_tests(root, list_path):
             int(code)
         except ValueError:
             problems.append(f"line {n} ({name}): exit code {code!r}")
-        for rel in (exe, stdout, stdin):
+        # The executable is checked with the set's (it is missing there too).
+        for rel in (stdout, stdin):
             if rel != "-" and not os.path.isfile(os.path.join(tests, rel)):
                 problems.append(f"line {n} ({name}): {rel} is missing")
     bin_dir = os.path.join(tests, "bin")
     exes = sorted(
         n for n in (os.listdir(bin_dir) if os.path.isdir(bin_dir) else []) if n.lower().endswith(".exe")
     )
-    named = {os.path.basename(exe) for _, exe in entries}
-    for name in exes:
-        if name not in named:
-            problems.append(f"bin/{name} is not named by the manifest")
-    # Two executables for each program: the release and the debug runtime.
-    want = 2 * len(programs)
-    if not programs:
-        problems.append(f"{list_path} names no program")
-    if not (len(entries) == len(exes) == want) or not entries:
-        problems.append(
-            f"counts differ: {len(entries)} manifest entries, {len(exes)} bin/*.exe files,"
-            f" {len(programs)} programs in the list x 2 = {want}"
-        )
+    set_problems, note = mingw_set_problems(entries, exes, len(programs))
+    problems.extend(set_problems)
     if problems:
         results.append((manifest, "; ".join(problems), None))
     else:
-        results.append((manifest, None, f"{len(entries)} entries, {len(exes)} executables, {len(programs)} programs x 2"))
+        results.append((manifest, None, note))
     for name in exes:
         path = os.path.join(bin_dir, name)
         try:
-            results.append((path, None, check_mingw_pe(path)))
+            results.append((path, None, check_mingw_exe(path)))
         except Bad as e:
             results.append((path, str(e), None))
     # No DLL anywhere: the programs are linked against mingw-w64's static
@@ -1814,6 +1898,66 @@ def self_test():
         "USER32.dll" in (mingw_compiler_import_problem(cusual + ["USER32.dll"]) or ""),
         True,
     )
+    # The three kinds of the mingw set (unit 3b), by name.
+    expect("kind: a program", mingw_exe_kind("v001_fib.exe"), "program")
+    expect("kind: a program's debug run", mingw_exe_kind("v001_fib-debug.exe"), "program")
+    expect("kind: a CUI app", mingw_exe_kind("chess_cui.exe"), "cui")
+    expect("kind: a CUI app, debug", mingw_exe_kind("bullet-hell_cui-debug.exe"), "cui")
+    expect("kind: a runtime test", mingw_exe_kind("runtime-cirka_rt.exe"), "runtime")
+    smoke = ["a", "b"]
+
+    def good_set():
+        exes = [f"{p}{s}.exe" for p in smoke for s in ("", "-debug")]
+        exes += sorted(CUI_EXES) + ["runtime-cirka_rt.exe"]
+        entries = [(e[:-4], f"bin/{e}") for e in exes if mingw_exe_kind(e) == "program"]
+        for e in sorted(CUI_EXES):
+            entries += [(f"{e[:-4]}-{c}", f"bin/{e}") for c in ("new", "play")]
+        entries.append(("runtime-cirka_rt", "bin/runtime-cirka_rt.exe"))
+        return entries, exes
+
+    entries, exes = good_set()
+    problems, note = mingw_set_problems(entries, exes, len(smoke))
+    expect("set: a good set", problems, [])
+    n_cui = len(CUI_GAMES)
+    expect(
+        "set: the note",
+        note,
+        f"{len(entries)} entries, {len(exes)} executables: 2 programs x 2,"
+        f" {n_cui} CUI apps x 2 with {4 * n_cui} case lines, 1 runtime test executable",
+    )
+    exes2 = [e for e in exes if e != "chess_cui-debug.exe"]
+    problems, _ = mingw_set_problems([x for x in entries if x[1] != "bin/chess_cui-debug.exe"], exes2, len(smoke))
+    expect("set: a missing CUI executable", any("bin/chess_cui-debug.exe is missing" in p for p in problems), True)
+    problems, _ = mingw_set_problems(entries, exes2, len(smoke))
+    expect(
+        "set: a CUI line whose executable is missing",
+        any("line for chess_cui-debug-new: bin/chess_cui-debug.exe is missing" in p for p in problems),
+        True,
+    )
+    problems, _ = mingw_set_problems([x for x in entries if x[1] != "bin/chess_cui.exe"], exes, len(smoke))
+    expect("set: a CUI executable with no line", any("bin/chess_cui.exe is not named" in p for p in problems), True)
+    problems, _ = mingw_set_problems(
+        [x for x in entries if not x[1].startswith("bin/runtime-")],
+        [e for e in exes if not e.startswith("runtime-")],
+        len(smoke),
+    )
+    expect("set: no runtime executable", any("no bin/runtime-*.exe" in p for p in problems), True)
+    problems, _ = mingw_set_problems([x for x in entries if not x[1].startswith("bin/runtime-")], exes, len(smoke))
+    expect("set: a runtime executable with no line", any("bin/runtime-cirka_rt.exe is not named" in p for p in problems), True)
+    problems, _ = mingw_set_problems(entries, exes, 3)
+    expect("set: the list has more programs", any("counts differ" in p and "3 programs in the list x 2 = 6" in p for p in problems), True)
+    problems, _ = mingw_set_problems([], [], 0)
+    expect("set: an empty set", len(problems) >= 3, True)
+    # The runtime's executable is checked by the compilers' rules, a program's
+    # by the user program's rules: libunwind.dll fails both, USER32.dll only
+    # a program, and ntdll.dll only the runtime test.
+    expect(
+        "runtime test: libunwind named",
+        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"]) or ""),
+        True,
+    )
+    expect("runtime test: ntdll is fine", mingw_compiler_import_problem(cusual), None)
+    expect("program: ntdll is refused", mingw_import_problem(usual + ["ntdll.dll"], {}) is not None, True)
     for name in (".text", ".rdata", ".pdata", ".xdata", ".idata", ".reloc", ".CRT", ".tls", ".eh_fram"):
         expect(f"section {name} is fine", section_name_problem(name, None), None)
     for name, full, want in (
