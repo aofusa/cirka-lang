@@ -169,7 +169,13 @@ Windows のアーカイブは Windows 向けのビルドだけを約束する (�
 
 - **固定:** リリース `c5f472a` (2026-12-23、コミット `c5f472a028b79d4e581631e7e65318e825786183`、同日の `SHA256SUMS` つき)。使う配布物は `MacOSX11.3-open-sdk-c5f472a.tar.xz` (2 466 832 バイト、SHA-256 `a9b04233059a7b96444553fd5c96095a20fc40a651eebd4351da6d4e4b71e038`)。URL・バイト数・SHA-256・コミットを `dist/pins.toml` に書く。
 - **作者のリポジトリの固定は、コミットのみで、ファイルのチェックサムではない** (`docs/BUILDING.md`): ビルドは固定したタグから約 450 MB を clone し、動いたタグを検出する。Swift の追加分にはチェックサムがない。配布物の tar.xz は tar と xz の版で変わりうる。
-- **再現 (可能なら):** 同じコミット・同じ macOS の版・同じオプションなら、2 回のビルドは同じファイルの木になる (コンパイラの版は影響しない)。`make-open-sdk.sh --tree-hash` が木のハッシュを出す。**配布物と自分のビルドを比べる命令は文書にない** ので、ファイルの木のハッシュを私たちが計算して比べる (D4 の単位)。比べられないとき (取得が要る・時間・Swift の追加分) は、**固定した SHA-256 だけを根拠にし、再現はしなかったと記録する**。
+- **再現 (D4 の単位 1、FEAT-0353):** 固定した配布物の木の一覧を 2 つ、リポジトリに置いた。どちらもコメントを書けない形式なので、ここに説明する。
+  - **`dist/open-sdk.files.sha256`:** 木 (配布物の `MacOSX11.3.sdk/`) の通常ファイル 2 254 個。`(cd MacOSX11.3.sdk && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)` が出す形そのまま (`<小文字の 16 進 64 桁>  ./<パス>`、パスのバイト順、LF、最後も LF) で、`sha256sum -c` が読め、別の段の一覧と `diff` で比べられる。
+  - **`dist/open-sdk.symlinks`:** 同じ木の記号リンク 111 個。1 行に `./<パス> -> <リンクの文字列>` (保存された文字列で、解決しない)。同じバイト順。
+  - **作り方:** 配布物の SHA-256 が `dist/pins.toml` のものと一致することを確かめてから、Python の `tarfile` でメモリの上だけで読む (ディスクに展開しない)。通常ファイルの SHA-256 を `hashlib` で計算し、記号リンクは `linkname` を書く。パスに `\`・改行がないこと (sha256sum がエスケープしない) と、パスの重複・UTF-8 でない名前がないことを確かめた。固定を変えたときは、新しい配布物から同じ方法で 2 つを作り直し、この節の数と試験の定数 (`SDK_FILE_COUNT`・`SDK_LINK_COUNT`) を更新する。
+  - **数 (配布物の全 2 667 メンバー):** 通常ファイル 2 254、記号リンク 111、ディレクトリ 302 (ルートの `MacOSX11.3.sdk/` を含む)。ハードリンク 0、ほかの種類 0。絶対パスの対象 0、木の外や存在しない先を指すリンク 0 (リンクを連鎖して解決して確かめた)。空白を含むファイル名 11 (ライセンス文)。
+  - **試験 (`tests/macos_link.rs`):** `the_open_sdk_lists_are_well_formed` (SDK なし) が形と数を、`the_open_sdk_tree_is_the_tree_of_the_lists` (`CIRKA_OPEN_SDK_DIR` が要る。CI で動く) が、イメージで `tar` が展開した木が一覧と同じこと (`sha256sum -c`、通常ファイルの集合、記号リンクとその対象) を確かめる。`tarfile` と `tar` という別の 2 つの展開が同じ木になる、という確認である。
+  - **作者のビルドとの比較はしない:** `make-open-sdk.sh --tree-hash` と比べる命令は文書になく、ビルドには約 450 MB の取得が要る。固定した SHA-256 と、この一覧を根拠にする。
 - 取得は CI で、固定した SHA-256 を確かめてから使う (イメージのビルドは、固定したファイルしか取らない)。
 
 ### 5.4 どの版の SDK か
@@ -621,7 +627,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 不明:
 1. Apple の Xcode and Apple SDKs Agreement の条文 (Apple の SDK は再配布しない)。
 2. zig の `libSystem.tbd` の由来とライセンス (使わない)。
-3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。 **`LICENSES.md` は配布物の `usr/share/licenses/open-sdk/` にある (D3 の CI のログ。§5.6)。**
+3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。 **`LICENSES.md` は配布物の `usr/share/licenses/open-sdk/` にある (D3 の CI のログ。§5.6)。** **配布物の木の一覧 (`dist/open-sdk.files.sha256`・`dist/open-sdk.symlinks`) は D4 の単位 1 で作った (§5.3)。stub と SOURCES.md の突き合わせは Mac での確認とともに残る。**
 4. APSL 2.0 で私たちに課される義務の範囲 (§5.6。原文を読み直す。必要なら法務)。
 5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。 **答え (D3、§5.5): `getentropy` は `sys/random.h` で 10.12 から。`_Unwind_*` は Open SDK の stub にある (D3 の試験 `the_listed_symbols_are_in_the_open_sdk_stub` も CI で確かめる)。**
 6. **mingw-w64 の入れる部品のライセンス:** Cephes の一部 (FIXME)・Wine 由来の LGPL 2.1 以降の部分が、入れる `.a` のメンバーにあるか。import ライブラリの元の `.def` (§4.5。D2 がファイルごとに調べる)。
