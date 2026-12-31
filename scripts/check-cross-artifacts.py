@@ -182,6 +182,17 @@ def crt_problem(dlls):
 PE_MACHINE_X86_64 = 0x8664
 PE_SUBSYSTEM_CONSOLE = 3
 
+# The lowest macOS the published binaries run on: the floor of the
+# distribution (docs/design/23-distribution.md 5.4), the same as the
+# `--target=<arch>-apple-macosx11.0.0` the driver links users' programs with
+# (crates/cirka-driver/src/native.rs; tests/cross_build.rs checks that the
+# two agree). `cirka`, `achc` and the runtime's objects must not ask for more
+# (BUG-0349: zig linked them for macOS 13).
+MACOS_FLOOR = "11.0.0"
+LC_BUILD_VERSION = 0x32  # platform, minos, sdk, tools
+LC_VERSION_MIN_MACOSX = 0x24  # version, sdk
+PLATFORM_MACOS = 1
+
 MACH_MAGIC_64 = 0xFEEDFACF  # little-endian 64-bit header
 FAT_MAGIC = 0xCAFEBABE  # big-endian fat header
 FAT_MAGIC_64 = 0xCAFEBABF
@@ -486,6 +497,64 @@ def macho_offsets(data):
     raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
 
 
+def version_number(text):
+    """"11.0.0" or "11.0" as the packed xxxx.yy.zz of Mach-O (major << 16,
+    minor << 8, patch)."""
+    parts = [int(p) for p in text.split(".")] + [0, 0]
+    return parts[0] << 16 | parts[1] << 8 | parts[2]
+
+
+def version_text(v):
+    """The packed version as text: "11.0", or "11.0.1" with a patch."""
+    major, minor, patch = v >> 16, (v >> 8) & 0xFF, v & 0xFF
+    return f"{major}.{minor}" + (f".{patch}" if patch else "")
+
+
+def macho_min_os(data, off):
+    """The lowest macOS the 64-bit Mach-O slice or object at `off` asks for,
+    packed (see [`version_number`]): `minos` of LC_BUILD_VERSION (for the
+    macOS platform) or `version` of LC_VERSION_MIN_MACOSX, whichever comes
+    first; None when it has neither. Cut commands end the walk."""
+    ncmds = u32(data, off + 16)
+    pos = off + 32
+    for _ in range(min(ncmds, MAX_LOAD_COMMANDS)):
+        if pos + 8 > len(data):
+            return None
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8 or pos + size > len(data):
+            return None
+        if cmd == LC_BUILD_VERSION and size >= 24 and u32(data, pos + 8) == PLATFORM_MACOS:
+            return u32(data, pos + 12)
+        if cmd == LC_VERSION_MIN_MACOSX and size >= 16:
+            return u32(data, pos + 8)
+        pos += size
+    return None
+
+
+def min_os_problem(found):
+    """Why the minimum macOS `found` (from [`macho_min_os`]) is not
+    acceptable (above [`MACOS_FLOOR`], or none), else None."""
+    if found is None:
+        return "has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX (the minimum macOS is not declared)"
+    if found > version_number(MACOS_FLOOR):
+        return f"asks for macOS {version_text(found)}, above the floor {version_text(version_number(MACOS_FLOOR))}"
+    return None
+
+
+def min_os_notes(data):
+    """", minos ..." for the ok line of a Mach-O file: the minimum macOS of
+    each slice, as one number when they agree. For files whose minimum is
+    not checked (third-party libraries)."""
+    found = {}
+    for cpu, off in macho_offsets(data):
+        v = macho_min_os(data, off)
+        found[CPU_NAMES.get(cpu, hex(cpu))] = "none" if v is None else version_text(v)
+    if len(set(found.values())) == 1:
+        return ", minos " + next(iter(found.values()))
+    return ", minos " + ", ".join(f"{n} {v}" for n, v in sorted(found.items()))
+
+
 def macho_dylib_id(data, off):
     """The install name (LC_ID_DYLIB) of the 64-bit Mach-O slice at `off`,
     or None. [`macho_slice`] has checked the load commands."""
@@ -575,9 +644,18 @@ def check_macho(path, arch):
         problem = program_problem(os.path.basename(path), cpu, piece)
         if problem:
             raise Bad(problem)
+    for (cpu, off) in macho_offsets(data):
+        problem = min_os_problem(macho_min_os(data, off))
+        if problem:
+            raise Bad(f"the {CPU_NAMES.get(cpu, hex(cpu))} slice {problem}")
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
-    return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus)) + sig
+    return (
+        f"Mach-O {shape} executable: "
+        + ", ".join(sorted(CPU_NAMES[c] for c in cpus))
+        + sig
+        + min_os_notes(data)
+    )
 
 
 def archive_members(data):
@@ -691,12 +769,15 @@ def symdef_names(name, payload):
     return names
 
 
-def check_macho_archive(data, cpu):
+def check_macho_archive(data, cpu, versions=None):
     """The object members of a Darwin archive are all 64-bit Mach-O objects
-    of `cpu`, and its table of contents (`__.SYMDEF*`, read by
-    [`symdef_names`]) lists [`MACOS_RUNTIME_SYMBOLS`]; the GNU linker members
-    are skipped. Returns the number of objects."""
+    of `cpu`, none of them asks for a macOS above [`MACOS_FLOOR`], and its
+    table of contents (`__.SYMDEF*`, read by [`symdef_names`]) lists
+    [`MACOS_RUNTIME_SYMBOLS`]; the GNU linker members are skipped. Returns
+    the number of objects; the packed minimum macOS of each is added to the
+    set `versions`, when given."""
     count = 0
+    above = []
     symbols = None
     for raw_name, raw in archive_members(data):
         name, payload = bsd_member(raw_name, raw)
@@ -718,7 +799,16 @@ def check_macho_archive(data, cpu):
         ftype = u32(payload, 12)
         if ftype != MH_OBJECT:
             raise Bad(f"member {name!r} has file type {ftype}, expected {MH_OBJECT} (object)")
+        found = macho_min_os(payload, 0)
+        problem = min_os_problem(found)
+        if problem:
+            above.append(f"member {name!r} {problem}")
+        elif versions is not None:
+            versions.add(found)
         count += 1
+    if above:
+        more = f" (and {len(above) - 1} more of {count} objects)" if len(above) > 1 else ""
+        raise Bad(above[0] + more)
     if not count:
         raise Bad("no object member")
     if symbols is None:
@@ -756,7 +846,10 @@ def check_sdl3_dylib(path):
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
         raise Bad(f"architectures {have}, expected arm64, x86_64")
-    return f"Mach-O dynamic library, x86_64 + arm64 (arm64 signed), install name {SDL3_INSTALL_NAME}"
+    return (
+        f"Mach-O dynamic library, x86_64 + arm64 (arm64 signed), install name {SDL3_INSTALL_NAME}"
+        + min_os_notes(data)
+    )
 
 
 def check_sdl3(sdl3):
@@ -816,7 +909,7 @@ def check_moltenvk_dylib(path):
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
         raise Bad(f"architectures {have}, expected arm64, x86_64")
-    return f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}"
+    return f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}" + min_os_notes(data)
 
 
 def check_moltenvk(moltenvk):
@@ -868,8 +961,11 @@ def check_archive(path, triple=None):
         raise Bad("an empty archive")
     if triple in MACOS_TRIPLES:
         cpu = MACOS_TRIPLES[triple]
-        n = check_macho_archive(data, cpu)
-        return f"archive, {len(data)} bytes, {n} Mach-O objects for {CPU_NAMES[cpu]}"
+        versions = set()
+        n = check_macho_archive(data, cpu, versions)
+        low, high = version_text(min(versions)), version_text(max(versions))
+        span = low if low == high else f"{low} to {high}"
+        return f"archive, {len(data)} bytes, {n} Mach-O objects for {CPU_NAMES[cpu]}, minos {span}"
     if path.endswith(".lib"):
         n = check_coff_archive(data)
         return f"archive, {len(data)} bytes, {n} COFF members for x86-64"
@@ -1094,8 +1190,22 @@ def self_test():
             )
         return out
 
-    def macho_object(cpu, ftype=MH_OBJECT):
-        return struct.pack("<IIIIIIII", MACH_MAGIC_64, cpu, 0, ftype, 0, 0, 0, 0) + b"\0" * 16
+    def min_os_command(minos):
+        # The load command that declares the minimum macOS: `minos` is
+        # None (no command), ("build", "11.0") for LC_BUILD_VERSION or
+        # ("min", "10.12") for LC_VERSION_MIN_MACOSX.
+        if minos is None:
+            return b""
+        kind, text = minos
+        v = version_number(text)
+        if kind == "build":
+            return struct.pack("<IIIIII", LC_BUILD_VERSION, 24, PLATFORM_MACOS, v, version_number("26.4"), 0)
+        return struct.pack("<IIII", LC_VERSION_MIN_MACOSX, 16, v, version_number("26.4"))
+
+    def macho_object(cpu, ftype=MH_OBJECT, minos=("build", "11.0")):
+        cmd = min_os_command(minos)
+        head = struct.pack("<IIIIIIII", MACH_MAGIC_64, cpu, 0, ftype, 1 if cmd else 0, len(cmd), 0, 0)
+        return head + cmd + b"\0" * 16
 
     def bsd(name, payload):
         # A BSD long name: `#1/N`, the name (padded to 8) before the payload.
@@ -1129,11 +1239,13 @@ def self_test():
     expect("no usage text", got, "the arm64 slice of achc holds no usage text of achc (it is not achc)")
     expect("another file", program_problem("other", CPU_ARM64, b"usage: cirka <"), None)
 
-    def exe(cpu, text):
-        # A 64-bit Mach-O executable with one LC_CODE_SIGNATURE command (16
-        # bytes) and `text` after the header.
-        cmd = struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
-        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, 1, len(cmd), 0, 0)
+    def exe(cpu, text, minos=("build", "11.0")):
+        # A 64-bit Mach-O executable with the minimum-macOS command (see
+        # `min_os_command`), one LC_CODE_SIGNATURE command (16 bytes) and
+        # `text` after the header.
+        cmd = min_os_command(minos) + struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
+        ncmds = 2 if minos else 1
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, ncmds, len(cmd), 0, 0)
         return head + cmd + text
 
     def fat(entries, wide, cut=0):
@@ -1187,7 +1299,39 @@ def self_test():
     got = macho_file("achc", exe(CPU_ARM64, cirka_text))
     expect("thin the other's text", "slice of achc is cirka" in got, True)
 
+    # The minimum macOS (BUG-0349): 11.0 and 10.12 (LC_VERSION_MIN_MACOSX)
+    # pass, 13.0 and no command fail, for programs and for runtime objects.
+    for label, minos, want in (
+        ("minos 11.0", ("build", "11.0"), "Mach-O thin executable: arm64, arm64 signed, minos 11.0"),
+        ("minos 10.12 (LC_VERSION_MIN_MACOSX)", ("min", "10.12"), "Mach-O thin executable: arm64, arm64 signed, minos 10.12"),
+        ("minos 13.0", ("build", "13.0"), "Bad: the arm64 slice asks for macOS 13.0, above the floor 11.0"),
+        ("minos 11.0.1", ("build", "11.0.1"), "Bad: the arm64 slice asks for macOS 11.0.1, above the floor 11.0"),
+        ("no minimum", None, "Bad: the arm64 slice has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX"),
+    ):
+        got = macho_file("cirka", exe(CPU_ARM64, cirka_text, minos))
+        expect(f"program, {label}", got.startswith(want), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, ("min", "10.12"))), (CPU_ARM64, exe(CPU_ARM64, cirka_text, ("build", "13.0")))], False))
+    expect("fat program, one slice at 13.0", got.startswith("Bad: the arm64 slice asks for macOS 13.0"), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, ("min", "10.12"))), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
+    expect("fat program, minos per slice", got.endswith(", minos arm64 11.0, x86_64 10.12"), True)
+    # Another platform's LC_BUILD_VERSION (iOS: 2) is no macOS minimum.
+    ios = bytearray(exe(CPU_ARM64, cirka_text))
+    ios[32 + 8 : 32 + 12] = struct.pack("<I", 2)
+    got = macho_file("cirka", bytes(ios))
+    expect("program, another platform", got.startswith("Bad: the arm64 slice has no LC_BUILD_VERSION"), True)
+
     arm = macho_object(CPU_ARM64)
+    for label, minos, want in (
+        ("minos 13.0", ("build", "13.0"), "member 'a.o' asks for macOS 13.0, above the floor 11.0"),
+        ("no minimum", None, "member 'a.o' has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX"),
+    ):
+        got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS)), bsd("a.o", arm), bsd("a.o", macho_object(CPU_ARM64, MH_OBJECT, minos))])
+        expect(f"archive, an object with {label}", got.startswith(want), True)
+    got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS)), bsd("a.o", macho_object(CPU_ARM64, MH_OBJECT, ("min", "10.12"))), bsd("b.o", arm)])
+    expect("archive, minos 10.12 and 11.0", got, 2)
+    versions = set()
+    check_macho_archive(ar([symdef(list(MACOS_RUNTIME_SYMBOLS)), bsd("a.o", macho_object(CPU_ARM64, MH_OBJECT, ("min", "10.12"))), bsd("b.o", arm)]), CPU_ARM64, versions)
+    expect("archive, the versions", sorted(version_text(v) for v in versions), ["10.12", "11.0"])
     sym = symdef(["_cirka_force", "_main", "_cirka_panic"])
     expect("arm64 archive", macos_archive([sym, bsd("a.o", arm), bsd("b.o", arm)]), 2)
     expect("short names", macos_archive([sym, ("a.o/", arm)]), 1)
