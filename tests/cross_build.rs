@@ -9326,11 +9326,11 @@ fn the_mingw_layout_names_d1as_files_and_the_builtins() {
             lib.contains(&format!("lib_dir().join(\"{root_dir}\")")),
             "lib_roots lacks {root_dir}"
         );
-        assert!(
-            sh.contains("for d in core std vulkan linalg gui game; do"),
-            "the layout script checks the roots of lib_roots"
-        );
     }
+    assert!(
+        sh.contains("for d in core std vulkan linalg gui game; do"),
+        "the layout script checks the roots of lib_roots"
+    );
     let layout = read("crates/cirka-driver/src/layout.rs");
     for want in [
         "\"libexec/llvm/bin\"",

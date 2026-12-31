@@ -1590,7 +1590,6 @@ def self_test():
     expect("mingw: __chkstk imported", "__chkstk" in (mingw_import_problem(usual, {"kernel32.dll": ["__chkstk"]}) or ""), True)
     expect("mingw: ___chkstk_ms imported", "___chkstk_ms" in (mingw_import_problem(usual, {other: ["___chkstk_ms"]}) or ""), True)
     expect("mingw: other functions are not looked at", mingw_import_problem(usual, {other: ["memcpy", "malloc"]}), None)
-    expect("the list's blank and comment lines", [l.split("#", 1)[0].strip() for l in ("# a", "", "v001/fib  # x", "  v001/map")], ["", "", "v001/fib", "v001/map"])
 
     def ar(members):
         out = b"!<arch>\n"
