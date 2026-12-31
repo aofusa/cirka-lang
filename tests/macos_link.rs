@@ -1200,8 +1200,11 @@ fn the_open_sdk_lists_are_well_formed() {
 /// The tree that `tar` unpacked in the image (`CIRKA_OPEN_SDK_DIR`) is the
 /// tree of the two lists, which were made from the archive with Python's
 /// `tarfile` (23 §5.3): the same files with the same SHA-256, the same
-/// symbolic links with the same targets, nothing else. So two unpackings by
-/// two programs give one tree.
+/// symbolic links with the same targets, no other file or link. So two
+/// unpackings by two programs give the same files and links. Directories are
+/// not compared (all but two hold a listed file or link; the two are empty
+/// licence directories, 23 §5.3), nor are modes. `--strict` makes sha256sum
+/// fail on a line that it cannot read, instead of skipping it.
 #[test]
 fn the_open_sdk_tree_is_the_tree_of_the_lists() {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -1210,7 +1213,7 @@ fn the_open_sdk_tree_is_the_tree_of_the_lists() {
     };
     let list = repo_root().join(SDK_FILES_LIST);
     let out = Command::new("sha256sum")
-        .args(["--quiet", "-c"])
+        .args(["--quiet", "--strict", "-c"])
         .arg(&list)
         .current_dir(&sdk)
         .output()
