@@ -434,7 +434,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0348](features/FEAT-0348-distribution-image.md) | 配布のイメージ (linux・windows・macos 向けにクロスビルドできる 1 つの Docker イメージ) | todo | P1 | 0346, 0347, 0350, 0351, 0352, 0353 |
 | [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7A (Stage I): Rust のコードをすべて CirkaLang に移す (LLVM・Clang・Z3 は使ってよい) (親チケット) | todo | P1 | 0346, 0348 |
 | [FEAT-0350](features/FEAT-0350-dist-driver-layout.md) | 配布 D1: インストール後の配置の探し方と LLVM の道具 | done | P1 | 0346, 0345 |
-| [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | in-progress | P1 | 0346, 0345 |
+| [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | done | P1 | 0346, 0345 |
 | [FEAT-0352](features/FEAT-0352-dist-macos-link.md) | 配布 D3: Linux から macOS へのリンク (Open SDK) | in-progress | P1 | 0346, 0345 |
 | [FEAT-0353](features/FEAT-0353-dist-macos-real-mac.md) | 配布 D4: Open SDK でリンクしたプログラムを本物の Mac で確かめる | in-progress | P1 | 0352 |
 | [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | done | P1 | 0346, 0345 |

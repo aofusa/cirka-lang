@@ -1,6 +1,6 @@
 # FEAT-0351: 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -18,25 +18,25 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - (ii) msvc の IR・オブジェクト・ABI のまま、リンクするライブラリと起動のコードだけを mingw-w64 のものに替える。
   - 見ること: TLS (`_tls_index`、エミュレーションになるか)、`__chkstk` と `___chkstk_ms`、例外の巻き戻しの personality、`memcpy` などの出どころ、BUG-0028 の順序 (`-lmingwex -lucrt` をランタイムの前に)、FFI の C の補助のファイルのヘッダ。
 - [x] **試しの結果をメモに書き、(i) か (ii) かを査読者と決めてから、本体に進む** (2026-12-31 に (ii) に決まった。ADR-426)
-- [ ] 選んだ形のリンク (ドライバ) と、ランタイムのビルド。windows-gnu のリンクは `native.rs` の `MINGW_CONFIG_ARGS` (mingw の設定が与えていた引数)・sysroot・`-fuse-ld=lld` を明示して渡し、`check_target_parts` を呼ぶ。部品の確認 (`pipeline::link` の呼び出し) は、`find_runtime` が見つけるものを「ある」と数えるよう直す (今は休眠)。`CIRKA_WINDOWS_SDK_DIR` があれば、今の msvc の形を使う
+- [x] 選んだ形のリンク (ドライバ) と、ランタイムのビルド。windows-gnu のリンクは `native.rs` の `MINGW_CONFIG_ARGS` (mingw の設定が与えていた引数)・sysroot・`-fuse-ld=lld` を明示して渡し、`check_target_parts` を呼ぶ。部品の確認 (`pipeline::link` の呼び出し) は、`find_runtime` が見つけるものを「ある」と数えるよう直す (今は休眠)。`CIRKA_WINDOWS_SDK_DIR` があれば、今の msvc の形を使う (単位 1: mingw の形の 3 つの実行 (コンパイル・shim・リンク) と部品の確認。CI 53000416106。ランタイムは SDK のないステージで作る (単位 2)。全体の実行 53042794595)
 - [x] `cirka.exe` を Rust の `x86_64-pc-windows-gnullvm` で作る (gnullvm の `std` が入るか、ビルドが通るか) (試しのステージ `gnullvm` でビルドできた。import 表は下のメモ)
-- [ ] import 表: 利用者のプログラムは 23 §4.2 の許す一覧。`cirka.exe` 自身の許す一覧は、gnullvm で作ったものの import 表を測って別に決める。`libunwind` は静的に入れるのを第一の案とし、できないときは `libunwind.dll` とそのライセンスの文を同梱する
-- [ ] 入れる mingw-w64 の部品 (23 §4.5) を、ファイルとメンバーごとに、固定したリリースのソースの著作権表示で調べる。Cephes の FIXME の部分と LGPL の部分が入るかを確かめ、入るなら 23 §4.5 のとおり扱う。結果を `share/licenses/mingw-w64/` の表示とメモに書く
-- [ ] `scripts/check-cross-artifacts.py` に mingw の形の検査 (import 表、Microsoft の CRT のオブジェクトがないこと) を足す (import 表の検査 `windows-mingw` は単位 2 で書いた。CI の初回の実行で確かめる。ランタイムと出力の「Microsoft の CRT のオブジェクトがないこと」は残る)
+- [x] import 表: 利用者のプログラムは 23 §4.2 の許す一覧。`cirka.exe` 自身の許す一覧は、gnullvm で作ったものの import 表を測って別に決める。`libunwind` は静的に入れるのを第一の案とし、できないときは `libunwind.dll` とそのライセンスの文を同梱する (単位 2・3: 利用者のプログラムは検査 `windows-mingw` が 23 §4.2 の一覧と比べる。`cirka.exe`・`achc.exe` は測って決めた一覧 (23 §4.4)。`libunwind` は静的に入る (単位 4b の条件 ア: 地図に `libunwind.a` のメンバーが 5 つ、`libunwind.dll` の import はない))
+- [x] 入れる mingw-w64 の部品 (23 §4.5) を、ファイルとメンバーごとに、固定したリリースのソースの著作権表示で調べる。Cephes の FIXME の部分と LGPL の部分が入るかを確かめ、入るなら 23 §4.5 のとおり扱う。結果を `share/licenses/mingw-w64/` の表示とメモに書く (単位 4・4b: 23 §4.5 と `dist/licenses/mingw-w64/`。Cephes の 10 メンバーは抜いた (`dist/mingw-w64-removed-members.txt`)。LGPL のヘッダは、入れるメンバーのソースが取り込まない (条件 イ)。レビューの定期確認 2・3 で PASS)
+- [x] `scripts/check-cross-artifacts.py` に mingw の形の検査 (import 表、Microsoft の CRT のオブジェクトがないこと) を足す (import 表の検査 `windows-mingw` は単位 2 で書いた。CI の初回の実行で確かめる。ランタイムと出力の「Microsoft の CRT のオブジェクトがないこと」は残る) (「Microsoft の CRT のオブジェクトがないこと」は FEAT-0347 に移した。下の受け入れ条件の同じ項目)
 
 ## 受け入れ条件
 
 - [x] 最初の試しの結果と、査読者と決めた形 ((i) か (ii)) と、その理由がメモにある (下のメモと ADR-426)
-- [ ] Linux の上で、Microsoft のファイルなしに、Windows 向けの hello と例題がリンクでき、Windows の上で動く (CI の Windows の試験、または遠隔の手順)
+- [x] Linux の上で、Microsoft のファイルなしに、Windows 向けの hello と例題がリンクでき、Windows の上で動く (CI の Windows の試験、または遠隔の手順) (CI の windows-mingw のジョブが Microsoft のファイルのないイメージでリンクし (全体の実行 53042794595)、遠隔の Windows 11 で 379 件が通った (単位 3b))
 - [x] **同梱の `ld.lld` の MinGW モードでリンクした Windows のプログラムが、Windows の上で動く** (D1a は静的な確認だけだったので、ここで動かして確かめる。Windows のアーカイブには `ld64.lld` も `lld-link.exe` もなく、リンカは `ld.lld.exe` だけ。23 §8.1・ADR-422。CI の Windows の試験、または遠隔の手順) (試しの (i)・(ii) の 60 件ずつを遠隔の Windows で流し、すべて通った)
-- [ ] 出力の import 表が 23 §4.2 の許す一覧に収まり、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll` などがない (試験)
-- [ ] `cirka.exe` (gnullvm) がビルドでき、その import 表が測って決めた一覧に収まる
-- [ ] ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験)
-- [ ] 入れる mingw-w64 の部品のファイルごとのライセンスが、メモと `share/licenses/mingw-w64/` にあり、Cephes・LGPL の扱いが決まっている
-- [ ] リンクと起動のコードが替わるので、今 Windows で流している試験の **全部** (ランタイムの試験、スレッド・例外・TLS・数学関数を使うものを含む) を、新しい形で遠隔の手順 (`scripts/remote.sh`) で流し、msvc の形の結果と比べる。違いがあれば、その理由をメモに書く
-- [ ] `CIRKA_WINDOWS_SDK_DIR` の msvc の形が、今までどおり動く
-- [ ] (ii) を選んだときは、既存のプログラムの IR が変わらない (IR の門)
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 出力の import 表が 23 §4.2 の許す一覧に収まり、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll` などがない (試験) (検査 `windows-mingw` が CI で比べる。全体の実行 53042794595)
+- [x] `cirka.exe` (gnullvm) がビルドでき、その import 表が測って決めた一覧に収まる (単位 3。全体の実行 53042794595 の `cross (windows-mingw)`)
+- [x] ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験) (**FEAT-0347 に移した**。試験は公開の前の検査 `dist-scan.py` が行う: FEAT-0347 の受け入れ条件「`dist-scan.py` が、…Microsoft の CRT のオブジェクトを含む `.lib`…を入れたダミーの木を拒み」と、実際のアーカイブでの 23 §10.5 の (d) (`.lib`・`.a` のメンバーと PE の中身)。利用者のリンクが読むのは、アーカイブのファイル (sysroot の 13 ファイル・ランタイム・builtins) と利用者自身の FFI のファイルだけなので、アーカイブの検査が出力の分も覆う。D2 の木での根拠は下のメモの「閉じる」)
+- [x] 入れる mingw-w64 の部品のファイルごとのライセンスが、メモと `share/licenses/mingw-w64/` にあり、Cephes・LGPL の扱いが決まっている (単位 4・4b。23 §4.5。レビューの定期確認 2・3 で PASS)
+- [x] リンクと起動のコードが替わるので、今 Windows で流している試験の **全部** (ランタイムの試験、スレッド・例外・TLS・数学関数を使うものを含む) を、新しい形で遠隔の手順 (`scripts/remote.sh`) で流し、msvc の形の結果と比べる。違いがあれば、その理由をメモに書く (単位 3b・5: 379 件の名前と結果が、すべて msvc の形と同じ (CI 53021525500 の成果物を遠隔の Windows 11 で)。この 379 件は単位 4b で抜く前の sysroot で作ったものだが、単位 3b と 4b の成果物の 75 個の `.exe` は、PE とデバッグの表の日時・チェックサムの欄のほか同じ (レビューの定期確認 3 で確かめた) なので、流し直していない)
+- [x] `CIRKA_WINDOWS_SDK_DIR` の msvc の形が、今までどおり動く (全体の実行 53042794595 の `cross (windows)` (msvc の形の試験) が緑)
+- [x] (ii) を選んだときは、既存のプログラムの IR が変わらない (IR の門) (IR の門 53052149985 が、52989605734 と比べて変わったもの 0)
+- [x] テストを追加し `scripts/ci.sh` が通る (全体の実行 53042794595 が全ジョブ緑。bench は skip)
 
 ## メモ
 
@@ -146,3 +146,4 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - **CI 53032913470** (96f0f16a。部分 3 の最初の CI): 赤が 2 つ。
     - **cross:** cargo の JSON の検査が `achc` で失敗した (`cargo built 1 unit other than the binary achc again, so the link map is not that of the shipped link: achc (path+file:///app/crates/achc#0.1.1-dev)`)。JSON では、`achc` のビルドスクリプトが流れ直し (`build-script-executed`、`ACHC_COMMIT` = `unknown`)、`achc` のライブラリとバイナリが `fresh` でない。`cirka` (ビルドスクリプトなし) はバイナリだけ。原因は `crates/achc/build.rs` が `../../.git/HEAD`・`../../.git/refs` を見張ること: イメージの木には `.git` がなく、見張るパスがないと cargo はスクリプトを毎回流し直し、`rustc-env` を受けるライブラリも作り直す (worktree でも `.git` はファイルなので、毎回流れていた)。**直し:** スクリプトは、git が動くときだけ `git rev-parse --git-path HEAD`・`--git-path refs` のパスを見張り、動かなければ何も見張らない (`rerun-if-changed=build.rs` は常に出す)。版の文字列 (`unknown`) は変えていない (BUG-0351)。試験 `achc_build_script_watches_git_files_only_inside_a_repository` を足した。検査は緩めていない。
     - **misc:** `the_mingw_checker_names_what_is_wrong_with_the_cargo_messages` の 3 つの場合の期待の文 (`…again: dep (…)`) が、checker の文 (`…again, so the link map is not that of the shipped link: dep (…)`) と違っていた (部分 3 の書き損じで、2 回の査読も見落とした)。期待の文を checker の文に合わせた。ほかの場合の期待の文は checker の文と合うことを読んで確かめた。
+- 2026-12-31 (閉じる): D2 を main に入れた (マージ a1f231c3。全体の実行 53042794595 が全ジョブ緑で、試した木 = 統合の枝の木。IR の門 53052149985 が 52989605734 と比べて変わったもの 0)。統合の枝は、main ceb4d83a に D2 を 1 つのマージで入れたもの (e111ee68。衝突の 4 ファイルは main の側に D2 の行を足した。レビューの定期確認 3 で PASS)。main が 04bfd919 に進んだので、その枝を main にマージした。結果の木と統合の枝の木の差は docs/tasks の 3 ファイルだけなので、全体の実行は流し直していない (定期確認 3 の 5)。受け入れ条件「ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験)」は FEAT-0347 に移した (上の項目)。D2 の木での根拠: mingw のイメージは Ubuntu から始まり Microsoft のファイルを持たない。ランタイムの `.drectve` に指示はない (上のメモの試しの結果)。2 つのコンパイラの地図の入力は mingw-w64・LLVM・Rust のものだけ (単位 4b の条件 ア)。sysroot は 13 ファイルの一覧だけ (単位 4b の検査)。レビューの追加の指摘 (lld の警告が利用者に見えない) は BUG-0352 に起こした (配布の前に直す)。
