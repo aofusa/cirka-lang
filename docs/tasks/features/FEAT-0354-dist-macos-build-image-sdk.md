@@ -15,7 +15,7 @@
 
 - [ ] `docker/Dockerfile.macos` に SDK を選ぶ引数を足し、固定した Open SDK で `cirka` と macOS のランタイムをビルドする
 - [ ] `scripts/check-cross-artifacts.py` の検査が、今の SDK と同じ結果になるかを確かめる
-- [ ] 同じなら、公開する macOS の `cirka` とランタイムを Open SDK で作るようにする (FEAT-0347 の macOS のアーカイブ)。CI の `ci-cross` の既定を替えるかは査読者と決める
+- [x] 同じなら、公開する macOS の `cirka` とランタイムを Open SDK で作るようにする (FEAT-0347 の macOS のアーカイブ)。CI の `ci-cross` の既定を替えるかは査読者と決める
 
 ## 受け入れ条件
 
@@ -56,3 +56,6 @@
 - **見つけたこと:** `minos 13.0.0` は対象の 11.0 より高い。D5 の前からある (ベースの SDK でも同じ)。BUG-0349 に起票した。ランタイムのオブジェクトは、arm64 が minos 11.0.0 (379 個)、x86_64 が `VERSION_MIN_MACOSX` 10.12.0 (284 個) で、問題ない。
 - ステージ `sdk` の `cargo zigbuild --version` は失敗していた (`unexpected argument '--version'`。zig の版 0.16.0 だけが出た)。`cargo-zigbuild --version` に直した。
 - **判定:** 受け入れ条件の 1 つ目と 2 つ目を満たす。3 つ目 (`scripts/ci.sh`) は全体の実行で確かめる。**提案 (査読者が決める):** 公開するビルドの既定を `open` にする。出力は時刻のほかは同じで、ベースのイメージの出どころの分からない SDK を使わなくなる。
+
+**既定を `open` にした (2026-12-31、査読の承認。`feat/p5-d5open`、ADR-427):** `scripts/build-cross.sh macos` は `--sdk` がなければ Open SDK で作る (`--sdk bundled` は比べ用)。`ci-cross: macos-open-sdk` は `macos-bundled-sdk` に替えた (別名なし。成果物 `cross-macos-bundled-sdk`、ログ `cross-logs-macos-bundled-sdk`)。`macos` と `macos-runtime` は Open SDK で作る。`docker/Dockerfile.macos` は変えていない (`ARG MACOS_SDK=bundled` もベースのイメージもそのまま)。試験 (`tests/cross_build.rs`) は書き換えたが、この単位ではビルドも試験も動かしていない (全体の実行で確かめる)。
+- 査読の注記: **zig は SDK を読まないので、効くのは `layout_check.c` だけ** (上の CI の結果: zig のリンクの行に SDK 由来の引数がなく、`LC_BUILD_VERSION` が同じ)。公開する macOS の `cirka`・`achc` のバイト列は、SDK を替えても時刻のほかは変わらない。
