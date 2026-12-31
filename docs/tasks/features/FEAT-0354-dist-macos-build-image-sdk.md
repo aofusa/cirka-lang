@@ -19,8 +19,8 @@
 
 ## 受け入れ条件
 
-- [ ] 引数で、今の SDK と Open SDK を切り替えてビルドできる
-- [ ] Open SDK でのビルドで、`check-cross-artifacts.py` が今と同じ結果になる (CI の `ci-cross: macos`)。ならないときは、その理由がメモにあり、査読者に知らせてある
+- [x] 引数で、今の SDK と Open SDK を切り替えてビルドできる (CI 52957202831)
+- [x] Open SDK でのビルドで、`check-cross-artifacts.py` が今と同じ結果になる (CI 52957202831。`check-macos.log` がバイトごとに一致) (CI の `ci-cross: macos`)。ならないときは、その理由がメモにあり、査読者に知らせてある
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
@@ -45,3 +45,14 @@
 - **独立レビュー (2026-12-31、読むだけの査読 1 体):** 判定 FIX-NEEDED (重大 0、主要 1、軽微 4)。
   - 主要: `cacher` の zig の出力は表示されないかもしれない (rustc はリンカの出力を lint `linker_messages` を通してだけ表示し、それが既定で allow なら捨てる)。確かめたこと: rust-toolchain.toml の版 (1.99.1) の `rustc -W help` では `linker-messages` は既定で warn、`linker-info` (情報だけと分かっている行) は allow。zig の行が後者に分けられると隠れるので、小さなクレートで両方を warn にした。SDK を名指す行がないときは `WARNING:` を出し、rustc が表示したリンカの出力の件数も出す (前は `|| true` で黙っていた)。CI の cross のジョブは層のキャッシュを使わないので、この段は毎回動く。
   - 軽微: `ci-plan.py` の説明に `sdk` を足した。`bundled` で変わることの記述を直した (層 2 つ・空の `/open-sdk-in`・`cacher` の出力の扱い)。`build-cross.sh` の usage に `--sdk` を足した。`ci.yml` の説明で `macos-open-sdk` を `macos-runtime` の後に移した。
+
+**CI の結果 (52957202831、8f8ccd2e。`ci-cross: macos-runtime,macos-open-sdk` と lint・misc):** すべて緑。
+- 2 つのジョブ: `cross (macos)` 11:34:15〜11:40:38 UTC、`cross (macos, open SDK)` 11:40:41〜11:47:22 UTC。misc は cross_build が passed 108・failed 0・ignored 0 (足した試験 3 つを含む)、macos_link が 15・0・0。misc の `skipped:` の行は、D5 の前からある Windows のリンクの試験の 1 行だけ。
+- 手順 3: 2 つの `check-macos.log` はバイトごとに同じ (11 行、すべて `ok`)。
+- 手順 4: 成果物は 91 ファイルずつで、名前が同じ。89 が SHA-256 で同じ (`sdl3/` 83・`rt/` 4・`moltenvk/` 2)。`cirka`・`achc` は大きさが同じで、違うのはスライスごとに LC_UUID の 16 バイト、N_OSO の stab の 2 バイト (n_value はオブジェクトの更新時刻で、2 つの値の差 406 秒は 2 つのビルドの時刻の差)、arm64 の署名の 64 バイト (その 2 か所を含む頁のハッシュ) だけ。SDK ではなく、ビルドの時刻による違い。
+- 手順 5: `build-cross: macOS SDK:` の行は、`bundled` が「the base image's」、`open` が Open SDK (バイト数と SHA-256 つき)。ステージ `sdk` は、ベースの `SDKROOT=/opt/MacOSX11.3.sdk` (ディスクの上の SDK はそれだけ) を取り除き、同じパスに Open SDK を置いた。`layout_check.c` は 2 つの形で、2 つの CPU とも通った (Open SDK のヘッダで足りる)。
+- 手順 5 の zig: `cacher` の zig のリンクの行は 2 つの形で同じ `zig ld -dynamic -platform_version macos 13.0.0 26.4 …` で、rustc が表示したリンカの出力は 2 件ずつ。SDK を指す引数 (`-syslibroot`・`-L`・`-F`・`.tbd`) はない。`cirka`・`achc` の `LC_BUILD_VERSION` も、2 つの形・2 つの CPU で `minos 13.0.0`・`sdk 26.4.0`。**zig は SDK を読まず、自分の stub と既定の版でリンクする。** よって手順 6 のとおり、`cirka`・`achc` の一致は SDK の置き換えを確かめていない。ビルドで SDK を読むのは `layout_check.c` だけで、それは Open SDK で通る。
+- 数え方: 成果物を Python で読んだ (fat の Mach-O のロードコマンドと、スライスごとのバイトの比較。ランタイムは `ar` のメンバーごと)。実行はしていない。
+- **見つけたこと:** `minos 13.0.0` は対象の 11.0 より高い。D5 の前からある (ベースの SDK でも同じ)。BUG-0349 に起票した。ランタイムのオブジェクトは、arm64 が minos 11.0.0 (379 個)、x86_64 が `VERSION_MIN_MACOSX` 10.12.0 (284 個) で、問題ない。
+- ステージ `sdk` の `cargo zigbuild --version` は失敗していた (`unexpected argument '--version'`。zig の版 0.16.0 だけが出た)。`cargo-zigbuild --version` に直した。
+- **判定:** 受け入れ条件の 1 つ目と 2 つ目を満たす。3 つ目 (`scripts/ci.sh`) は全体の実行で確かめる。**提案 (査読者が決める):** 公開するビルドの既定を `open` にする。出力は時刻のほかは同じで、ベースのイメージの出どころの分からない SDK を使わなくなる。
