@@ -3884,10 +3884,11 @@ fn the_macos_image_chooses_its_sdk_by_an_argument_and_has_two_modes() {
     assert_eq!(text.matches("FROM tool-builder AS").count(), 1);
 }
 
-/// `build-cross.sh macos --sdk open` reads the pin in `dist/pins.toml` and
-/// passes it, with `MACOS_SDK=open`; without `--sdk` (or `--sdk bundled`) the
-/// build is the one of today, with `MACOS_SDK=bundled` and no pin; the other
-/// systems and values are refused before docker is called.
+/// `build-cross.sh macos` builds with the Open SDK by default: it reads the pin
+/// in `dist/pins.toml` and passes it, with `MACOS_SDK=open` (`--sdk open` says
+/// the same); `--sdk bundled` is the base image's SDK, with `MACOS_SDK=bundled`
+/// and no pin; the other systems and values are refused before docker is
+/// called.
 #[test]
 fn build_cross_passes_the_sdk_argument_and_the_pin() {
     let url = open_sdk_pin("url");
@@ -3896,7 +3897,9 @@ fn build_cross_passes_the_sdk_argument_and_the_pin() {
     assert!(url.starts_with("https://") && size.bytes().all(|b| b.is_ascii_digit()));
     assert_eq!(sha.len(), 64);
     for args in [
-        &["macos", "--sdk", "open"][..],
+        &["macos"][..],
+        &["macos", "--runtime"],
+        &["macos", "--sdk", "open"],
         &["macos", "--sdk=open", "--runtime"],
         &["--sdk", "open", "macos"],
     ] {
@@ -3919,11 +3922,11 @@ fn build_cross_passes_the_sdk_argument_and_the_pin() {
         }
         assert!(out.join("cirka").is_file() && out.join("achc").is_file());
     }
-    // Default and `bundled`: today's build, with the argument spelled out.
+    // `--sdk bundled`: the base image's SDK, with the argument spelled out and
+    // no pin.
     for args in [
-        &["macos"][..],
-        &["macos", "--sdk", "bundled"],
-        &["macos", "--runtime"],
+        &["macos", "--sdk", "bundled"][..],
+        &["macos", "--sdk=bundled", "--runtime"],
     ] {
         let tmp = fresh("sdk-bundled");
         let out = tmp.join("out");
@@ -3939,8 +3942,8 @@ fn build_cross_passes_the_sdk_argument_and_the_pin() {
     for (args, why) in [
         (&["windows", "--sdk", "open"][..], "--sdk is for macos only"),
         (&["windows", "--sdk=bundled"], "--sdk is for macos only"),
-        (&["macos", "--sdk", "apple"], "--sdk is bundled or open"),
-        (&["macos", "--sdk="], "--sdk is bundled or open"),
+        (&["macos", "--sdk", "apple"], "--sdk is open or bundled"),
+        (&["macos", "--sdk="], "--sdk is open or bundled"),
         (&["macos", "--sdk"], "usage"),
     ] {
         let run = build_cross("script-sdk-bad", args, false);
@@ -3954,39 +3957,44 @@ fn build_cross_passes_the_sdk_argument_and_the_pin() {
     assert!(script.contains("dist/pins.toml"));
 }
 
-/// `ci-cross: macos-open-sdk` is the macOS build with the runtime and the Open
-/// SDK, beside `macos-runtime` (not instead of it), with an artifact name of
-/// its own; `all` does not include it, and the check step is the same as the
-/// one of `macos-runtime`.
+/// `ci-cross: macos-bundled-sdk` is the macOS build with the runtime and the
+/// base image's SDK (`--sdk bundled`), for comparison, beside `macos-runtime`
+/// (not instead of it), with an artifact name of its own; `all` does not
+/// include it, the check step is the same as the one of `macos-runtime`, and
+/// the old value `macos-open-sdk` is unknown (the Open SDK is the default).
 #[test]
-fn ci_cross_macos_open_sdk_builds_with_the_open_sdk_beside_macos_runtime() {
-    let p = plan("ci-cross: macos-open-sdk\nci-shards: none", "ci/run").unwrap();
-    assert_eq!(p["cross"], "macos-open-sdk");
+fn ci_cross_macos_bundled_sdk_builds_with_the_base_sdk_beside_macos_runtime() {
+    let p = plan("ci-cross: macos-bundled-sdk\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "macos-bundled-sdk");
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos"]);
     assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1"]);
     assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
-    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["open"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["bundled"]);
     assert!(
         p["cross_matrix"].contains("\"timeout\":120"),
         "{}",
         p["cross_matrix"]
     );
-    // Both builds of the commit: two entries, one with the Open SDK. Neither
-    // replaces the other (`macos-runtime` and `macos` replace `macos`).
+    // Both builds of the commit: two entries, one with the base image's SDK.
+    // Neither replaces the other (`macos-runtime` and `macos` replace `macos`).
     let p = plan(
-        "ci-cross: macos-runtime, macos-open-sdk\nci-shards: none",
+        "ci-cross: macos-runtime, macos-bundled-sdk\nci-shards: none",
         "ci/run",
     )
     .unwrap();
-    assert_eq!(p["cross"], "macos-runtime,macos-open-sdk");
+    assert_eq!(p["cross"], "macos-runtime,macos-bundled-sdk");
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "macos"]);
     assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1", "1"]);
-    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "open"]);
-    let p = plan("ci-cross: macos, macos-open-sdk\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "bundled"]);
+    let p = plan(
+        "ci-cross: macos, macos-bundled-sdk\nci-shards: none",
+        "ci/run",
+    )
+    .unwrap();
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "macos"]);
     assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0", "1"]);
-    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "open"]);
-    // `all` and the other values leave the SDK alone.
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "bundled"]);
+    // `all` and the other values leave the SDK to the script's default (open).
     let p = plan("ci-cross: all", "ci/run").unwrap();
     assert_eq!(p["cross"], "windows,macos");
     assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", ""]);
@@ -3994,24 +4002,33 @@ fn ci_cross_macos_open_sdk_builds_with_the_open_sdk_beside_macos_runtime() {
     assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), [""]);
     // A repeated name is one build; the unknown-value message lists it.
     let p = plan(
-        "ci-cross: macos-open-sdk, macos-open-sdk\nci-shards: none",
+        "ci-cross: macos-bundled-sdk, macos-bundled-sdk\nci-shards: none",
         "ci/run",
     )
     .unwrap();
-    assert_eq!(p["cross"], "macos-open-sdk");
-    let e = plan("ci-cross: macos-open", "ci/run").unwrap_err();
-    assert!(e.contains("macos-open-sdk"), "{e}");
-    // The workflow passes the choice to the build, names the artifacts apart
-    // and runs the very checks of `macos-runtime` on the files.
+    assert_eq!(p["cross"], "macos-bundled-sdk");
+    let e = plan("ci-cross: macos-bundled", "ci/run").unwrap_err();
+    assert!(e.contains("macos-bundled-sdk"), "{e}");
+    // The old value is no longer one, with no alias, and the message lists
+    // the known ones.
+    for old in ["macos-open-sdk", "macos-runtime, macos-open-sdk"] {
+        let e = plan(&format!("ci-cross: {old}\nci-shards: none"), "ci/run").unwrap_err();
+        assert!(e.contains("unknown ci-cross: macos-open-sdk"), "{e}");
+        assert!(e.contains("macos-bundled-sdk"), "{e}");
+    }
+    // The workflow passes the choice to the build whenever it is not empty,
+    // names the artifacts apart and runs the very checks of `macos-runtime`
+    // on the files.
     let ci = read(".github/workflows/ci.yml");
     assert!(ci.contains("CROSS_SDK: ${{ matrix.sdk }}"));
-    assert!(ci.contains("if [ \"$CROSS_SDK\" = open ]; then flags+=(--sdk open); fi"));
+    assert!(ci.contains("if [ -n \"$CROSS_SDK\" ]; then flags+=(--sdk \"$CROSS_SDK\"); fi"));
     assert!(ci.contains(
-        "name: cross-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}\n"
+        "name: cross-${{ matrix.os }}${{ matrix.sdk == 'bundled' && '-bundled-sdk' || '' }}\n"
     ));
     assert!(ci.contains(
-        "name: cross-logs-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}\n"
+        "name: cross-logs-${{ matrix.os }}${{ matrix.sdk == 'bundled' && '-bundled-sdk' || '' }}\n"
     ));
+    assert!(ci.contains("${{ matrix.sdk == 'bundled' && ', bundled SDK' || '' }}"));
     let check = {
         let from = ci.find("- name: Check the files").unwrap();
         &ci[from..from + ci[from..].find("- name: Summary").unwrap()]
@@ -4021,7 +4038,8 @@ fn ci_cross_macos_open_sdk_builds_with_the_open_sdk_beside_macos_runtime() {
         "the checks do not depend on the SDK:\n{check}"
     );
     assert!(check.contains("CROSS_RUNTIME"));
-    assert!(ci.contains("macos-open-sdk"));
+    assert!(ci.contains("macos-bundled-sdk"));
+    assert!(!ci.contains("macos-open-sdk"));
 }
 
 /// The Mac image fetches MoltenVK's release tar with its size and SHA-256
