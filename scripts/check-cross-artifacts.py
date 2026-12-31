@@ -615,14 +615,17 @@ def compiler_symbol_list():
 def macho_imports(data, off):
     """(dylib names, undefined external symbol names) of the 64-bit Mach-O
     slice at `off`: the dylibs of every load command that names one, and the
-    entries iundefsym to iundefsym + nundefsym of the symbol table. Every
-    read stays inside the command area (`sizeofcmds`) and the file; a table
-    or a string past the end is a [`Bad`], whose text continues "the <cpu>
-    slice ...". A slice with no LC_SYMTAB or no LC_DYSYMTAB is a Bad too."""
+    entries iundefsym to iundefsym + nundefsym of the symbol table. `data`
+    is the slice's own bytes ([`check_macho`] passes each fat entry's
+    `offset .. offset + length`), so every read stays inside the command
+    area (`sizeofcmds`) and the slice: a table that reached into the next
+    slice would be read as this one's. A table or a string past the end is
+    a [`Bad`], whose text continues "the <cpu> slice ...". A slice with no
+    LC_SYMTAB or no LC_DYSYMTAB is a Bad too."""
     ncmds = u32(data, off + 16)
     end = off + 32 + u32(data, off + 20)
     if end > len(data):
-        raise Bad("has load commands that end after the file")
+        raise Bad("has load commands that end after the slice")
     pos = off + 32
     dylibs = []
     symtab = dysymtab = None
@@ -655,9 +658,9 @@ def macho_imports(data, off):
     if iundef + nundef > nsyms:
         raise Bad(f"has undefined symbols {iundef}..{iundef + nundef} but a symbol table of {nsyms}")
     if off + symoff + NLIST_SIZE * (iundef + nundef) > len(data):
-        raise Bad("has a symbol table that ends after the file")
+        raise Bad("has a symbol table that ends after the slice")
     if off + stroff + strsize > len(data):
-        raise Bad("has a string table that ends after the file")
+        raise Bad("has a string table that ends after the slice")
     names = []
     for i in range(iundef, iundef + nundef):
         strx = u32(data, off + symoff + NLIST_SIZE * i)
@@ -682,11 +685,21 @@ def imports_problem(cpu, data, off, allowed):
     others = sorted({d for d in dylibs if d != LIBSYSTEM})
     if others:
         return f"{where} loads {', '.join(others)}, not only {LIBSYSTEM}", 0
+    if not names:
+        # A program always imports from libSystem (`_exit`, the stub
+        # binder): an empty range is a table that says nothing, and the
+        # check must not pass on nothing.
+        return (
+            f"{where} leaves no symbol undefined (LC_DYSYMTAB lists none): a program always"
+            " imports from libSystem, so its symbol table says nothing",
+            0,
+        )
     unlisted = sorted(set(names) - allowed)
     if unlisted:
         shown = " ".join(unlisted[:5]) + (" ..." if len(unlisted) > 5 else "")
+        noun = "symbol" if len(unlisted) == 1 else "symbols"
         return (
-            f"{where} leaves {len(unlisted)} symbols undefined that {COMPILER_SYMBOLS_REL}"
+            f"{where} leaves {len(unlisted)} {noun} undefined that {COMPILER_SYMBOLS_REL}"
             f" does not list: {shown}",
             0,
         )
@@ -695,8 +708,11 @@ def imports_problem(cpu, data, off, allowed):
 
 def imports_notes(counts):
     """", N imports from libSystem" for the ok line: the number of undefined
-    names of each slice, as one number when they agree."""
-    return f", {' and '.join(str(c) for c in dict.fromkeys(counts))} imports from libSystem"
+    names of each slice (`counts`: (cpu name, number) pairs), as one number
+    when they agree, else per slice as [`min_os_notes`] does."""
+    if len({c for _, c in counts}) == 1:
+        return f", {counts[0][1]} imports from libSystem"
+    return ", imports from libSystem: " + ", ".join(f"{n} {c}" for n, c in sorted(counts))
 
 
 def program_problem(name, cpu, piece):
@@ -778,11 +794,11 @@ def check_macho(path, arch, allowed=None):
     if allowed is None:
         allowed = compiler_symbol_list()
     counts = []
-    for (cpu, off) in macho_offsets(data):
-        problem, count = imports_problem(cpu, data, off, allowed)
+    for cpu, piece in pieces:
+        problem, count = imports_problem(cpu, piece, 0, allowed)
         if problem:
             raise Bad(problem)
-        counts.append(count)
+        counts.append((CPU_NAMES.get(cpu, hex(cpu)), count))
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
     return (
@@ -1495,9 +1511,16 @@ def self_test():
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text))
     expect("listed imports pass", got, "Mach-O thin executable: arm64, arm64 signed, minos 11.0, 3 imports from libSystem")
     got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, imports=SELF_IMPORTS[:2])), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
-    expect("imports per slice", got.endswith(", 2 and 3 imports from libSystem"), True)
+    expect("imports per slice", got.endswith(", imports from libSystem: arm64 3, x86_64 2"), True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=()))
-    expect("no imports", got.endswith(", 0 imports from libSystem"), True)
+    expect("no imports", got.startswith("Bad: the arm64 slice leaves no symbol undefined (LC_DYSYMTAB lists none)"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=SELF_IMPORTS + ("_not_in_libsystem_" + "c",)))
+    expect("one unlisted import", got.endswith("leaves 1 symbol undefined that tests/macos/compiler-libsystem-symbols.txt does not list: _not_in_libsystem_c"), True)
+    # A string table cut at the end of the first slice of a fat file: the
+    # bytes after it belong to the next slice and must not be read as its.
+    first = exe(CPU_X86_64, cirka_text)
+    got = macho_file("cirka", fat([(CPU_X86_64, first[:-4]), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
+    expect("a table past its slice", got, "Bad: the x86_64 slice has a string table that ends after the slice")
     names = SELF_IMPORTS + ("_not_in_libsystem_" + "a", "_not_in_libsystem_b")
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=names))
     expect(
@@ -1525,9 +1548,9 @@ def self_test():
     expect("no symbol table in the second slice", got.startswith("Bad: the arm64 slice has no LC_SYMTAB"), True)
     whole = exe(CPU_ARM64, cirka_text)
     got = macho_file("cirka", whole[:-3])
-    expect("a string table past the end", got, "Bad: the arm64 slice has a string table that ends after the file")
+    expect("a string table past the end", got, "Bad: the arm64 slice has a string table that ends after the slice")
     got = macho_file("cirka", whole[: whole.index(b"_malloc") - 8])
-    expect("a symbol table past the end", got, "Bad: the arm64 slice has a symbol table that ends after the file")
+    expect("a symbol table past the end", got, "Bad: the arm64 slice has a symbol table that ends after the slice")
     # A last name that the string table does not end, and a name past the table.
     bad = bytearray(whole[:-1])
     at = bad.index(struct.pack("<II", LC_SYMTAB, 24))

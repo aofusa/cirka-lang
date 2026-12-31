@@ -1026,8 +1026,9 @@ fn the_runtime_uses_only_listed_libsystem_symbols() {
 /// shape: a section of `undefineds` would make a used name count as an
 /// exported one, and a stub of another shape needs another reader. The links
 /// above check what six programs use, for each CPU; this checks the whole
-/// list (and the one of the compilers `cirka` and `achc`, BUG-0349), on which the checks of the runtime and of the libraries rest. It
-/// does not tell the CPUs apart (a name of x86_64 only, such as
+/// list (and the one of the compilers `cirka` and `achc`, BUG-0349), on
+/// which the checks of the runtime and of the libraries rest. It does not
+/// tell the CPUs apart (a name of x86_64 only, such as
 /// `_readdir$INODE64`, passes), nor macOS 11.0 from 11.3: that is the
 /// availability in the headers, and D4 (FEAT-0353).
 #[test]

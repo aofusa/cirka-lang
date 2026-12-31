@@ -2880,6 +2880,23 @@ fn the_checker_reads_the_imports_of_the_programs() {
         "{out}"
     );
     assert!(!out.contains("_unlisted_5"), "{out}");
+    // One unlisted name is one symbol.
+    let (code, out) = with(&Imports::of(&["_malloc", "_not_in_libsystem_a"]));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "cirka: the x86_64 slice leaves 1 symbol undefined that \
+             tests/macos/compiler-libsystem-symbols.txt does not list: _not_in_libsystem_a"
+        ),
+        "{out}"
+    );
+    // No undefined symbol at all is a table that says nothing, not a pass.
+    let (code, out) = with(&Imports::of(&[]));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("cirka: the x86_64 slice leaves no symbol undefined (LC_DYSYMTAB lists none)"),
+        "{out}"
+    );
     // A second dylib fails, and is named.
     let (code, out) = with(&Imports::with_dylib("/usr/lib/libc++.1.dylib"));
     assert_eq!(code, 1, "{out}");
