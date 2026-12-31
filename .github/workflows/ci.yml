@@ -78,6 +78,19 @@
 #                            them, this job does not) and mingw-trial/ is
 #                            uploaded in cross-windows-mingw-trial, for
 #                            scripts/win-run-tests.ps1 -BinDir bin-i|bin-ii
+#                            `windows-mingw` (not in `all`, and it may run in
+#                            the same run as `windows-tests`) links the 30
+#                            programs of tests/cirkalang/windows-smoke.txt, each
+#                            with the release and the debug runtime, in the
+#                            mingw form with the real driver, from an
+#                            installation tree of the pinned llvm-mingw
+#                            (FEAT-0351, D2, unit 2; build-cross.sh
+#                            windows-mingw, no Microsoft file, and no --tests:
+#                            the matrix says tests=1 only for the artifact):
+#                            checked with check-cross-artifacts.py
+#                            windows-mingw --list and uploaded as
+#                            cross-windows-mingw-tests (the layout of
+#                            cross-windows-tests, for scripts/win-run-tests.ps1)
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on
@@ -758,7 +771,8 @@ jobs:
         run: |
           set -o pipefail
           flags=()
-          if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
+          # windows-mingw makes tests-win/ without the flag (build-cross.sh refuses it).
+          if [ "$CROSS_TESTS" = 1 ] && [ "$TARGET_OS" != windows-mingw ]; then flags+=(--tests); fi
           if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
           if [ "$CROSS_SDK" = open ]; then flags+=(--sdk open); fi
           scripts/build-cross.sh "$TARGET_OS" ${flags[@]+"${flags[@]}"} --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
@@ -773,6 +787,12 @@ jobs:
             cat "$trial/facts/summary.txt" "$trial/facts/summary-i.txt" "$trial/facts/summary-ii.txt" 2>&1 \
               | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
             test -s "$trial/manifest-i.tsv" && test -s "$trial/manifest-ii.tsv" && test -d "$trial/bin-i" && test -d "$trial/bin-ii"
+            exit
+          fi
+          if [ "$TARGET_OS" = windows-mingw ]; then
+            # The mingw form (FEAT-0351): the programs of the list, linked by the real driver.
+            python3 -I scripts/check-cross-artifacts.py windows-mingw "$RUNNER_TEMP/cross/$TARGET_OS" \
+              --list tests/cirkalang/windows-smoke.txt 2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
             exit
           fi
           flags=()

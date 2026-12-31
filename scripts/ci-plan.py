@@ -28,7 +28,15 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              mingw-w64 link forms (FEAT-0351, D2:
                              docker/Dockerfile.windows-mingw-trial, with no
                              Microsoft file), a build of its own, uploaded
-                             as `cross-windows-mingw-trial`; not in `all`
+                             as `cross-windows-mingw-trial`; not in `all`.
+                             `windows-mingw` links the 30 programs of
+                             tests/cirkalang/windows-smoke.txt in the mingw
+                             form (FEAT-0351, D2, unit 2:
+                             docker/Dockerfile.windows-mingw, the real
+                             driver in an installation tree, no Microsoft
+                             file) and checks the files; uploaded as
+                             `cross-windows-mingw-tests`; not in `all`, and
+                             it may run beside `windows-tests`
     ci-bench: <sha>          compare the native speed of this commit with the
                              commit <sha> (a full 40-hex SHA) in the job
                              `bench` (scripts/bench-compare.sh, FEAT-1046,
@@ -76,7 +84,8 @@ runs when `bench` is not empty or one of these is "1"), `cross` (the requested s
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-open-sdk, and
 `sdk`, "open" for macos-open-sdk and "" otherwise; `os` is `windows-mingw-trial` for the
-trial) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
+trial and `windows-mingw` for the mingw form, whose `tests` is "1" but which
+build-cross.sh builds with no `--tests`) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
 The cross job and the bench job count toward the 6 jobs at a time of the
 repository: each runs one at a time, and while they run the test matrix gets
@@ -255,6 +264,12 @@ CROSS_MORE = {
 # mingw-w64 trial (FEAT-0351) builds the runtimes, cirka.exe for gnullvm and
 # the smoke programs twice.
 CROSS_TRIAL = {"windows-mingw-trial": 120}
+# The mingw form's own build (FEAT-0351, D2, unit 2; docker/Dockerfile.windows-
+# mingw, build-cross.sh windows-mingw): name -> timeout. It makes `tests-win/`
+# (so `tests` is "1" for the artifact `cross-windows-mingw-tests`) without
+# `--tests`: the workflow does not pass that flag to it. The time limit is a
+# guess, to be checked on the first run. `all` leaves it out.
+CROSS_MINGW = {"windows-mingw": 90}
 
 
 def control(message, key):
@@ -307,8 +322,8 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL:
-            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL))
+        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL and n not in CROSS_MINGW:
+            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL) + list(CROSS_MINGW))
             fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
@@ -326,6 +341,8 @@ def cross_entry(name):
         return {"os": system, "timeout": timeout, "tests": tests, "runtime": runtime}
     if name in CROSS_TRIAL:
         return {"os": name, "timeout": CROSS_TRIAL[name], "tests": "0", "runtime": "0"}
+    if name in CROSS_MINGW:
+        return {"os": name, "timeout": CROSS_MINGW[name], "tests": "1", "runtime": "0"}
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 
