@@ -26,6 +26,11 @@ pub unsafe fn leak_report(_roots: &[Obj], _print: bool) -> u64 {
     0
 }
 
+/// The self-check of the `caf_held` walk (`held::caf_held`) after a leak
+/// report that found nothing (release runtime: none).
+#[cfg(not(feature = "debug-rt"))]
+pub unsafe fn check_caf_held(_roots: &[Obj], _held: Option<u64>) {}
+
 #[cfg(feature = "debug-rt")]
 mod imp {
     use crate::Global;
@@ -228,6 +233,50 @@ mod imp {
                 p = (*p).next;
             }
             n
+        }
+    }
+
+    /// Number of live objects (the blocks of the list of live objects).
+    ///
+    /// # Safety
+    /// No other thread allocates or frees (as for `leak_report`).
+    pub unsafe fn live_blocks() -> u64 {
+        // SAFETY: single-threaded at exit; the live list's prefixes.
+        unsafe {
+            let mut n = 0;
+            let mut p = STATE.get().live;
+            while !p.is_null() {
+                n += 1;
+                p = (*p).next;
+            }
+            n
+        }
+    }
+
+    /// The self-check of the `caf_held` walk (`held::caf_held`), after a
+    /// leak report that found nothing: every live object is then
+    /// reachable from a CAF, so the walk must count each of them, and
+    /// nothing else (BUG-0345). `held` is the walk's count when the
+    /// statistics line printed it. A mismatch is printed as
+    /// `cirka: caf_held mismatch`, which the tests fail on.
+    ///
+    /// # Safety
+    /// No other thread runs Cirka code (as for `leak_report`).
+    pub unsafe fn check_caf_held(roots: &[Obj], held: Option<u64>) {
+        // SAFETY: forwarded; single-threaded.
+        unsafe {
+            let live = live_blocks();
+            let held = match held {
+                Some(h) => h,
+                None => crate::held::caf_held(roots, live),
+            };
+            if held != live {
+                io::ewrite(b"cirka: caf_held mismatch: walk ");
+                io::ewrite_u64(held);
+                io::ewrite(b", live objects ");
+                io::ewrite_u64(live);
+                io::ewrite(b"\n");
+            }
         }
     }
 

@@ -305,6 +305,13 @@ fn report(leak_check: bool) {
             io::ewrite(b"cirka: ");
             io::ewrite_u64(n);
             io::ewrite(b" objects leaked\n");
+        } else {
+            // The walk of `caf_held` against the live objects, as at the
+            // end of an executable. The statistics line has no `caf_held`
+            // here: its counts are those of the cycle, while the CAFs hold
+            // objects of every cycle so far (05-runtime.md §7.1, §8).
+            // SAFETY: as for the leak report.
+            unsafe { crate::debug::check_caf_held(crate::start::caf_roots(), None) };
         }
     }
 }

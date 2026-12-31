@@ -402,8 +402,9 @@ pub unsafe extern "C" fn cirka_mark_shared(o: Obj) {
     }
 }
 
-/// A work stack of objects: 64 entries inline, then `malloc`.
-struct Stack {
+/// A work stack of objects: 64 entries inline, then `malloc` (outside the
+/// counted allocator).
+pub(crate) struct Stack {
     inline: [Obj; 64],
     heap: *mut Obj,
     cap: usize,
@@ -411,7 +412,7 @@ struct Stack {
 }
 
 impl Stack {
-    fn new() -> Stack {
+    pub(crate) fn new() -> Stack {
         Stack {
             inline: [core::ptr::null_mut(); 64],
             heap: core::ptr::null_mut(),
@@ -428,7 +429,7 @@ impl Stack {
         }
     }
 
-    fn push(&mut self, o: Obj) {
+    pub(crate) fn push(&mut self, o: Obj) {
         if self.len == self.cap {
             let cap = self.cap * 2;
             // SAFETY: a fresh buffer of `cap` entries receiving the `len`
@@ -451,7 +452,7 @@ impl Stack {
         self.len += 1;
     }
 
-    fn pop(&mut self) -> Option<Obj> {
+    pub(crate) fn pop(&mut self) -> Option<Obj> {
         if self.len == 0 {
             return None;
         }

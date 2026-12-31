@@ -517,11 +517,20 @@ fn finish(end: Ending, leak_check: bool) -> ! {
     crate::thread::wait_finishing();
     io::flush();
     crate::cycles::finish();
-    // SAFETY: statistics and debug state; the leak check runs only when no
-    // other thread runs.
+    // SAFETY: statistics and debug state; the walk of the objects CAFs hold
+    // and the leak check run only when no other thread runs.
     unsafe {
+        // The walk's count, when the statistics line printed it.
+        let mut held = None;
         if matches!(sys::env(c"CIRKA_STATS"), Some(b"1")) {
             let s = alloc::total_stats();
+            // When the leak check could run (05-runtime.md §8): no thread
+            // runs, and no uncaught exception left objects with another
+            // thread (`exit_unchecked`). After the totals are read: the
+            // walk allocates no object anyway.
+            if leak_check && crate::thread::running() == 0 {
+                held = Some(crate::held::caf_held(caf_roots(), s.live()));
+            }
             io::ewrite(b"cirka-stats: allocs=");
             io::ewrite_u64(s.allocs);
             io::ewrite(b" frees=");
@@ -532,6 +541,10 @@ fn finish(end: Ending, leak_check: bool) -> ! {
             io::ewrite_u64(s.forced);
             io::ewrite(b" array_copies=");
             io::ewrite_u64(s.array_copies);
+            if let Some(h) = held {
+                io::ewrite(b" caf_held=");
+                io::ewrite_u64(h);
+            }
             io::ewrite(b"\n");
         }
         if leak_check
@@ -546,6 +559,8 @@ fn finish(end: Ending, leak_check: bool) -> ! {
                     io::ewrite(b"cirka: ");
                     io::ewrite_u64(n);
                     io::ewrite(b" objects leaked\n");
+                } else {
+                    crate::debug::check_caf_held(caf_roots(), held);
                 }
             } else {
                 io::ewrite(b"cirka: leak check skipped: ");

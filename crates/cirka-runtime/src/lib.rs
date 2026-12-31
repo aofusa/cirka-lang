@@ -25,6 +25,7 @@ pub mod debug;
 pub mod errno_text;
 pub mod evloop;
 pub mod exception;
+pub mod held;
 pub mod io;
 pub mod main_thread;
 pub mod mem;
