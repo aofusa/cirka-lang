@@ -158,6 +158,21 @@ FROM tool-builder AS sdk
 ARG MACOS_SDK=bundled
 COPY --from=open-sdk /open-sdk /open-sdk-in
 
+# The lowest macOS the published binaries run on: 11.0, the floor of the
+# distribution (docs/design/23-distribution.md 5.4; the driver links users'
+# programs with --target=<arch>-apple-macosx11.0.0). Without it zig links
+# `cirka` and `achc` with its own default (-platform_version macos 13.0.0
+# 26.4: minos 13.0, BUG-0349). The variable is read by rustc and, as far as
+# the recipe of the image shows, by cargo-zigbuild and zig. It is set here, in
+# the stage that `cacher` and `builder` both start from, so that the stub
+# build that fills zig's cache and the real builds agree (the same cache key)
+# and the runtime archives, which are compiled and not linked, get the same
+# target. scripts/check-cross-artifacts.py reads the result (minos of every
+# slice and object). If zig 0.16 cannot take 11.0 (its lowest supported macOS
+# may be 13), the check fails in CI: the next step is to link `cirka` and
+# `achc` with clang and lld against the Open SDK (BUG-0349, option B).
+ENV MACOSX_DEPLOYMENT_TARGET=11.0
+
 RUN set -eu; \
     echo "MACOS_SDK=${MACOS_SDK}"; \
     echo "SDKROOT=${SDKROOT:-<unset>}"; \
@@ -216,7 +231,7 @@ RUN cargo init --name stub --vcs none . \
          || { tail -n 80 /tmp/zig-verbose.log >&2; exit 1; }; } \
     && echo "messages of the linker that rustc showed: $(grep -c -E 'linker (stderr|stdout):' /tmp/zig-verbose.log || true)" \
     && echo "what zig passes about the macOS SDK:" \
-    && { grep -E 'sysroot|syslibroot|\.sdk|libSystem|\.tbd|-F|-L' /tmp/zig-verbose.log > /tmp/zig-sdk.log || true; } \
+    && { grep -E 'sysroot|syslibroot|\.sdk|libSystem|\.tbd|platform_version|-F|-L' /tmp/zig-verbose.log > /tmp/zig-sdk.log || true; } \
     && if [ -s /tmp/zig-sdk.log ]; then cut -c1-600 /tmp/zig-sdk.log | head -n 40; \
        else echo "WARNING: no line of the link's output names an SDK, a libSystem stub or a sysroot: this log does not tell which SDK zig reads (FEAT-0354)"; fi \
     && rm -f /tmp/zig-verbose.log /tmp/zig-sdk.log \
