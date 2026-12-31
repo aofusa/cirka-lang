@@ -82,3 +82,11 @@
 - 2026-12-31: 原因はテストの比べ方 (評価される CAF の数が時機で変わる)。提案 (3) が 02:32 UTC の査読で承認され、各実行の中で `allocs − frees == caf_held` を確かめる形に直した (ADR-423)。落ちる割合の計数は調整役が CI で行う。
 - 2026-12-31: 単位 2 の独立のレビュー: pass-with-minors (歩き方のメモリの安全性に誤りなし。debug の `mark` と同じ辺をたどる。ハーネスはどの種類のテストでも弱くならない)。minor のうち、表の初めの大きさの上限を 2^20 に下げ、C のスレッドのコールバックの確保が合計に入らない制限を 10-testing.md に書いた。ThreadSanitizer の実行で新しい報告が出ないことは CI で確かめる。
 - 2026-12-31: 単位 3: `caf_held mismatch` の行でも落ちるハーネス: tests/bench.rs (bullet-hell)、tests/selfhost.rs (3 か所)、tests/apps.rs の `leak_report`、tests/achc_compat.rs の `classify_run` (Leak)、tests/cirkalang.rs のドメイン実行、scripts/win-run-tests.ps1、scripts/mac-run-tests.sh、scripts/mac-gui-smoke.sh (判定外の報告)。tests/cross_build.rs の規則の期待を更新し、各 1 例を足した。個数を表示するだけの箇所 (tests/mir.rs、tests/core.rs、インタプリタの `r.leaked`) はそのまま。
+- 2026-12-31: 単位 4: 落ちる割合の計数のテストを足した。`tests/ffi_examples.rs` の `bug0345_callback_late_repeat` (`#[ignore]`、`misc` ジョブ) が、`callback_struct_args_late{,_yield,_noyield}` を、ハーネスの構成 (debug・release、TSan が使えれば tsan・tsan-system) ごとに 1 度ビルドして 300 回 (`CIRKA_BUG0345_RUNS` で変える) 流す。各回に `check_native_linked` と同じ検査 (終了コード・`.stdout`・TSan の報告なし・`objects leaked` / `caf_held mismatch` なし・`allocs − frees == caf_held`) を `check_native_output` で当て、構成ごとに `bug0345-repeat <プログラム> <構成>: runs N, failures F, caf_held {v: 回数, …}` の行を出す (`caf_held` の分布が、時機で本当に変わるかを示す。分布そのものは検査しない)。1 回でも落ちれば全部を挙げて失敗にする。CI の制御行 (先頭コミットのメッセージ):
+
+  ```text
+  ci-shards: misc
+  ci-filter: --release -- --ignored --test-threads=1 bug0345_callback_late_repeat
+  ```
+
+  `check_native_linked` は `native_runs`・`build_native`・`native_command`・`check_native_output` に分けた (検査の中身は同じ)。未了の項目は、調整役が CI の結果で閉じる。
