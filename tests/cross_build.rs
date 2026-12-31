@@ -9024,3 +9024,775 @@ fn the_macos_smoke_script_refuses_what_it_cannot_run() {
         "nothing was built"
     );
 }
+
+// ---- the mingw form's job and checker (FEAT-0351, D2, unit 2) ----
+
+/// The text of section 4.2 of the distribution design, up to section 4.3.
+fn section_4_2() -> String {
+    let doc = read("docs/design/23-distribution.md");
+    let start = doc.find("### 4.2 ").expect("section 4.2");
+    let end = start + doc[start..].find("\n### 4.3 ").expect("section 4.3");
+    doc[start..end].to_string()
+}
+
+/// The lines of a Dockerfile that are not comments.
+fn dockerfile_code(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `ci-cross: windows-mingw` is a build of its own, with the entry `tests`
+/// 1 and `runtime` 0 (the artifact `cross-windows-mingw-tests`), never in
+/// `all`, and it may run beside `windows-tests`. The workflow builds it
+/// without `--tests` (build-cross.sh refuses it) and checks it with the
+/// mingw checker.
+#[test]
+fn ci_cross_windows_mingw_is_a_build_of_its_own() {
+    let p = plan("ci-cross: windows-mingw\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows-mingw");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows-mingw"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":90"),
+        "{}",
+        p["cross_matrix"]
+    );
+    let p = plan("ci-cross: windows-tests, windows-mingw", "ci/run").unwrap();
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["windows", "windows-mingw"]
+    );
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["1", "1"]);
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows", "macos"]);
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("[ \"$TARGET_OS\" != windows-mingw ]"));
+    assert!(ci.contains("if [ \"$TARGET_OS\" = windows-mingw ]; then"));
+    assert!(
+        ci.contains("check-cross-artifacts.py windows-mingw \"$RUNNER_TEMP/cross/$TARGET_OS\"")
+    );
+    assert!(ci.contains("--list tests/cirkalang/windows-smoke.txt"));
+    assert!(ci.contains("`windows-mingw` (not in `all`"));
+    // The tests artifact has the name that the Windows runner is told.
+    assert!(ci.contains("name: cross-${{ matrix.os }}-tests"));
+}
+
+/// `build-cross.sh windows-mingw` builds the mingw image with the LLVM major
+/// version of the dev image (which the image checks the pin against), copies
+/// `tests-win/` out, and takes neither `--runtime` nor `--tests`.
+#[test]
+fn build_cross_builds_the_mingw_form() {
+    let tmp = fresh("mingw-out");
+    let out = tmp.join("out");
+    let run = build_cross(
+        "script-mingw",
+        &["windows-mingw", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "rm", "rmi"],
+        "{:?}",
+        run.calls
+    );
+    let build = &run.calls[0];
+    assert!(
+        build.contains("-f docker/Dockerfile.windows-mingw "),
+        "{build}"
+    );
+    assert!(build.contains("--target artifact"), "{build}");
+    let dev = read("Dockerfile");
+    let llvm = dev
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG LLVM_VERSION="))
+        .unwrap();
+    assert!(
+        build.contains(&format!("--build-arg LLVM_VERSION={llvm}")),
+        "{build}"
+    );
+    assert!(!build.contains("BUILD_TESTS"), "{build}");
+    assert!(
+        run.calls[2].starts_with("cp fakecid:/tests-win "),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("tests-win").is_dir());
+    // An older tests-win is replaced, and no note says it was left.
+    std::fs::write(out.join("tests-win/old"), "x").unwrap();
+    let run = build_cross(
+        "script-mingw-again",
+        &["windows-mingw", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!out.join("tests-win/old").exists());
+    assert!(!run.stderr.contains("left as it is"), "{}", run.stderr);
+    for flag in ["--runtime", "--tests"] {
+        let run = build_cross(
+            "script-mingw-bad",
+            &["windows-mingw", flag, "--out", out.to_str().unwrap()],
+            false,
+        );
+        assert_eq!(run.code, 2, "{flag}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{flag}: {:?}", run.calls);
+        // `--tests` is first refused for every system but windows.
+        if flag == "--runtime" {
+            assert!(
+                run.stderr.contains("takes neither --runtime nor --tests"),
+                "{flag}: {}",
+                run.stderr
+            );
+        }
+    }
+}
+
+/// The image of the mingw form: the stages of the trial without its gnullvm
+/// and trial stages, then the layout and the links, which start from a bare
+/// `ubuntu:24.04` with no LLVM; no xwin or MSVC file anywhere; the pin is
+/// checked with its size and SHA-256.
+#[test]
+fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let text = read(file);
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["tool", "llvm-mingw", "rust", "layout", "link", "artifact"],
+        "{file}"
+    );
+    for (i, (image, name)) in st.iter().enumerate() {
+        let earlier = names[..i].contains(&image.as_str());
+        assert!(
+            image == "ubuntu:24.04" || earlier || (image == "scratch" && name == "artifact"),
+            "{file}: stage {name} starts from {image}"
+        );
+    }
+    assert!(
+        st.iter()
+            .any(|(image, name)| name == "link" && image == "ubuntu:24.04"),
+        "the stage that links starts from a bare ubuntu:24.04: {st:?}"
+    );
+    let code = dockerfile_code(&text);
+    let lower = code.to_lowercase();
+    for refused in [
+        "xwin",
+        "msvc-crt",
+        "windows sdk",
+        "/sdk/lib",
+        "lib/um/",
+        "cargo-xwin",
+        "gnullvm",
+    ] {
+        assert!(!lower.contains(refused), "{file} names {refused:?}");
+    }
+    for want in [
+        "COPY dist/pins.toml /pins/pins.toml",
+        "p[\"llvm-mingw\"]",
+        "a = g[\"linux-x86_64\"]",
+        "test \"$crt\" = ucrt",
+        "test \"$got\" = \"$size\"",
+        "sha256sum -c -",
+        "ARG RUST_CHANNEL=",
+        "ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}",
+        r#"RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;;"#,
+        "--target x86_64-unknown-linux-gnu -p cirka",
+        "-p cirka-runtime --features debug-rt",
+        "bash scripts/build-mingw-layout.sh /layout",
+        "COPY --from=layout /layout /opt/cirka",
+        "CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win",
+        "FROM scratch AS artifact",
+        "COPY --from=link /out/ /",
+        "ENTRYPOINT [\"/tests-win/none\"]",
+    ] {
+        assert!(code.contains(want), "{file} lacks {want:?}");
+    }
+    // What the tools of the tree need from the system (D1a), and nothing of
+    // the compiler's sources or the libraries beside the tree.
+    let link = &code[code.find("FROM ubuntu:24.04 AS link").unwrap()
+        ..code.find("FROM scratch AS artifact").unwrap()];
+    assert!(link.contains("libstdc++6 zlib1g libzstd1"), "{link}");
+    for refused in [
+        "llvm",
+        "clang",
+        "cargo",
+        "COPY . ",
+        "lib/cirkalang",
+        "PATH=",
+    ] {
+        assert!(!link.contains(refused), "the link stage has {refused:?}");
+    }
+    // The link job runs with the tree only: none of the three variables.
+    for var in ["CIRKA_CLANG", "CIRKA_RUNTIME_DIR", "CIRKA_WINDOWS_SDK_DIR"] {
+        assert!(!code.contains(var), "{file} sets {var}");
+    }
+    let toolchain = read("rust-toolchain.toml");
+    let channel = toolchain
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel"))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("a channel in rust-toolchain.toml");
+    assert!(!code.contains(channel), "{file} repeats the Rust version");
+}
+
+/// The LLVM major version of the dev image (`ARG LLVM_VERSION` of
+/// `./Dockerfile`), of the pinned llvm-mingw release and of the code
+/// generator (the driver compares clang's major version with it) are the
+/// same, and the mingw image checks the pin against the dev image's.
+#[test]
+fn the_llvm_majors_of_the_dev_image_the_pin_and_the_driver_are_equal() {
+    let dev = read("Dockerfile");
+    let image: u32 = dev
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG LLVM_VERSION="))
+        .expect("ARG LLVM_VERSION in Dockerfile")
+        .trim()
+        .parse()
+        .unwrap();
+    let pins = read("dist/pins.toml");
+    let table = pins
+        .split("\n[llvm-mingw]\n")
+        .nth(1)
+        .expect("the table [llvm-mingw]");
+    let pinned = table
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("llvm_version = \""))
+        .expect("llvm_version in [llvm-mingw]");
+    let major: u32 = pinned.split('.').next().unwrap().parse().unwrap();
+    assert_eq!(major, image, "llvm-mingw {pinned} against the dev image");
+    let codegen = read("crates/cirka-codegen-llvm/src/lib.rs");
+    let driver: u32 = codegen
+        .lines()
+        .find_map(|l| l.strip_prefix("pub const CIRKA_LLVM_VERSION: u32 = "))
+        .expect("CIRKA_LLVM_VERSION")
+        .trim()
+        .trim_end_matches(';')
+        .parse()
+        .unwrap();
+    assert_eq!(major, driver, "llvm-mingw {pinned} against the driver");
+    let docker = read("docker/Dockerfile.windows-mingw");
+    assert!(
+        docker.contains("ARG LLVM_VERSION="),
+        "the image takes the dev image's major"
+    );
+    assert!(
+        docker.contains(r#"test "${llvm%%.*}" = "${LLVM_VERSION}""#),
+        "the image compares the pin's major with it"
+    );
+}
+
+/// The layout script names D1a's closure of the Linux tools and the
+/// builtins, copies `cirka` (a copy, not a link) and puts the standard
+/// library where the driver looks for it.
+#[test]
+fn the_mingw_layout_names_d1as_files_and_the_builtins() {
+    let sh = read("scripts/build-mingw-layout.sh");
+    for want in [
+        "tools=(clang-23 lld llvm-ar llvm-nm llvm-objcopy)",
+        "libs=(libLLVM.so.23.1 libclang-cpp.so.23.1)",
+        "links=(clang:clang-23 ld.lld:lld)",
+        "builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+        "install -m 755 \"$CIRKA_BIN\" \"$prefix/bin/cirka\"",
+        "cp -P \"$lm/bin/${l%%:*}\" \"$llvm/bin/${l%%:*}\"",
+        "cp -a \"$lm/$sysroot_name\" \"$prefix/lib/cirka/sysroot/$sysroot_name\"",
+        "sysroot_name=x86_64-w64-mingw32",
+        "msvc=x86_64-pc-windows-msvc",
+        "\"$prefix/lib/cirka/rt/$msvc/cirka_rt.lib\"",
+        "\"$prefix/lib/cirka/rt/$msvc/debug/cirka_rt.lib\"",
+        "cp -a lib/cirkalang \"$prefix/lib/cirkalang\"",
+        "libexec/llvm/bin holds",
+    ] {
+        assert!(sh.contains(want), "build-mingw-layout.sh lacks {want:?}");
+    }
+    assert!(!sh.contains("ln -s"), "bin/cirka is a copy");
+    // D1a's closure is the one in 23 section 8.1 and in FEAT-0350's memo.
+    let design = read("docs/design/23-distribution.md");
+    for f in [
+        "libLLVM.so.23.1",
+        "libclang-cpp.so.23.1",
+        "libclang_rt.builtins-x86_64.a",
+    ] {
+        assert!(design.contains(f), "23-distribution.md does not name {f}");
+    }
+    // The places that the driver looks in, as the script writes them.
+    let lib = read("crates/cirka/src/lib.rs");
+    assert!(lib.contains("bin.join(\"../lib/cirkalang\")"));
+    assert!(lib.contains("\"Prelude.cirka\""));
+    for root_dir in ["core", "std", "vulkan", "linalg", "gui", "game"] {
+        assert!(
+            lib.contains(&format!("lib_dir().join(\"{root_dir}\")")),
+            "lib_roots lacks {root_dir}"
+        );
+        assert!(
+            sh.contains("for d in core std vulkan linalg gui game; do"),
+            "the layout script checks the roots of lib_roots"
+        );
+    }
+    let layout = read("crates/cirka-driver/src/layout.rs");
+    for want in [
+        "\"libexec/llvm/bin\"",
+        "\"lib/cirka/rt\"",
+        "\"lib/cirka/sysroot\"",
+        "MINGW_SYSROOT: &str = \"x86_64-w64-mingw32\"",
+    ] {
+        assert!(layout.contains(want), "layout.rs lacks {want:?}");
+    }
+}
+
+/// The link script runs with none of the three variables that would let a
+/// fallback pass, links with the tree's own `cirka` after running its clang
+/// and ld.lld, and writes the files of `build-win-tests.sh`'s layout under
+/// the same names.
+#[test]
+fn the_mingw_link_script_unsets_the_variables_and_writes_the_tests_win_layout() {
+    let sh = read("scripts/build-win-tests-mingw.sh");
+    assert!(
+        sh.contains("unset CIRKA_CLANG CIRKA_RUNTIME_DIR CIRKA_WINDOWS_SDK_DIR\n"),
+        "the three variables are unset"
+    );
+    assert!(!sh.contains("export CIRKA_CLANG"), "no clang of its own");
+    assert!(sh.contains("cirka=$CIRKA_PREFIX/bin/cirka"));
+    let version = sh.find("\"$llvm_bin/clang\" --version").unwrap();
+    assert!(sh.contains("\"$llvm_bin/ld.lld\" --version"));
+    let link = sh.find("if \"$cirka\" \"${args[@]}\" \"$src\"").unwrap();
+    assert!(version < link, "the tools run before the first link");
+    for want in [
+        "triple=x86_64-pc-windows-msvc",
+        "list=tests/cirkalang/windows-smoke.txt",
+        "args=(build \"--target=$triple\" \"--runtime=$runtime\" \"--build-dir=$work/$exe\"",
+        "-o \"$out/bin/$exe.exe\")",
+        "name=${entry//\\//_}",
+        "[ \"$runtime\" = release ] || exe=\"$name-$runtime\"",
+        "printf '# name\\texecutable\\tstdout\\texitcode\\tstdin\\targs\\n'",
+        "\"$exe\" \"bin/$exe.exe\" \"expected/$name.stdout\"",
+        "expected/$name.stdout",
+        "stdin/$name.stdin",
+        "(expected $((entries * 2)))",
+    ] {
+        assert!(sh.contains(want), "build-win-tests-mingw.sh lacks {want:?}");
+    }
+    // The same names as the msvc form's tests-win/.
+    let msvc = read("scripts/build-win-tests.sh");
+    for want in [
+        "name=${entry//\\//_}",
+        "[ \"$runtime\" = release ] || exe=\"$name-$runtime\"",
+        "printf '# name\\texecutable\\tstdout\\texitcode\\tstdin\\targs\\n'",
+        "\"$exe\" \"bin/$exe.exe\" \"expected/$name.stdout\"",
+    ] {
+        assert!(msvc.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+    // The msvc form's script is not changed to know the mingw form.
+    assert!(
+        !msvc.contains("mingw"),
+        "build-win-tests.sh is for the msvc form"
+    );
+    // The program list has entries (the checker counts 2 x them).
+    let list = read("tests/cirkalang/windows-smoke.txt");
+    let entries = list
+        .lines()
+        .filter(|l| !l.split('#').next().unwrap().trim().is_empty())
+        .count();
+    assert!(entries > 0);
+}
+
+/// The names the checker allows (and the DLLs it names when it refuses)
+/// are the ones of 23 section 4.2.
+#[test]
+fn the_mingw_checkers_dll_lists_are_those_of_section_4_2() {
+    let section = section_4_2().to_lowercase();
+    let script = read("scripts/check-cross-artifacts.py");
+    let quoted = |line: &str| -> Vec<String> {
+        line.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    let line_of = |prefix: &str| {
+        script
+            .lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("check-cross-artifacts.py has no {prefix}"))
+            .to_string()
+    };
+    let mut allowed = quoted(&line_of("MINGW_ALLOWED_DLLS = ("));
+    allowed.extend(quoted(&line_of("MINGW_ALLOWED_PREFIXES = (")));
+    assert_eq!(
+        allowed,
+        [
+            "kernel32.dll",
+            "bcrypt.dll",
+            "ucrtbase.dll",
+            "api-ms-win-crt-"
+        ]
+    );
+    // The names that are refused with a hint: the first string of each
+    // entry of MINGW_REFUSED_HINTS.
+    let start = script.find("MINGW_REFUSED_HINTS = (").unwrap();
+    let block = &script[start..start + script[start..].find("\n)\n").unwrap()];
+    let refused: Vec<String> = block
+        .lines()
+        .skip(1)
+        .filter_map(|l| quoted(l).into_iter().next())
+        .collect();
+    assert!(refused.len() >= 10, "{refused:?}");
+    for name in allowed.iter().chain(refused.iter()) {
+        assert!(
+            section.contains(&name.to_lowercase()),
+            "23-distribution.md section 4.2 does not name {name}"
+        );
+    }
+    // The three rules of the functions.
+    for want in [
+        "__cxxframehandler3",
+        "api-ms-win-crt-private",
+        "__chkstk",
+        "___chkstk_ms",
+    ] {
+        assert!(
+            section.contains(want)
+                || read("docs/design/23-distribution.md")
+                    .to_lowercase()
+                    .contains(want),
+            "{want}"
+        );
+    }
+}
+
+/// An import of a fake mingw-form program: DLLs, each with the names it
+/// imports.
+fn mingw_pe(dlls: Vec<(&str, Vec<&str>)>) -> Vec<u8> {
+    let dlls: Vec<(&str, Vec<Imp>)> = dlls
+        .into_iter()
+        .map(|(d, f)| (d, f.into_iter().map(Imp::Name).collect()))
+        .collect();
+    pe_funcs(0x8664, 3, &dlls)
+}
+
+/// What a program of the mingw form imports: KERNEL32 and UCRT's
+/// forwarders, `__CxxFrameHandler3` from the private one.
+fn mingw_good() -> Vec<u8> {
+    mingw_pe(vec![
+        ("KERNEL32.dll", vec!["ExitProcess", "GetStdHandle"]),
+        ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+        (
+            "api-ms-win-crt-private-l1-1-0.dll",
+            vec!["memcpy", "__CxxFrameHandler3"],
+        ),
+        ("bcrypt.dll", vec!["BCryptGenRandom"]),
+    ])
+}
+
+/// The same file with a TLS directory (data directory 9).
+fn with_tls(mut pe: Vec<u8>) -> Vec<u8> {
+    let dirs = 0x40 + 24 + 112;
+    put32(&mut pe, dirs + 8 * 9, 0x1000);
+    put32(&mut pe, dirs + 8 * 9 + 4, 40);
+    pe
+}
+
+/// A `tests-win/` of the mingw form in `dir` for `programs`, each with the
+/// release and the debug executable `exe`, a manifest of the msvc form's
+/// layout, and the list `dir/list.txt` (with comments). Returns the list.
+fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
+    let t = dir.join("tests-win");
+    for sub in ["bin", "expected", "stdin"] {
+        std::fs::create_dir_all(t.join(sub)).unwrap();
+    }
+    let mut manifest = String::from("# name\texecutable\tstdout\texitcode\tstdin\targs\n");
+    for p in programs {
+        for name in [p.to_string(), format!("{p}-debug")] {
+            std::fs::write(t.join(format!("bin/{name}.exe")), exe).unwrap();
+            std::fs::write(t.join(format!("expected/{name}.stdout")), "x\n").unwrap();
+            manifest.push_str(&format!(
+                "{name}\tbin/{name}.exe\texpected/{name}.stdout\t0\t-\t-\n"
+            ));
+        }
+    }
+    std::fs::write(t.join("manifest.tsv"), manifest).unwrap();
+    let mut list = String::from("# programs\n\n");
+    for (i, p) in programs.iter().enumerate() {
+        list.push_str(&format!("{p}{}\n", if i == 0 { "  # a note" } else { "" }));
+    }
+    let path = dir.join("list.txt");
+    std::fs::write(&path, list).unwrap();
+    path
+}
+
+/// A good tree passes, with the counts and the TLS note; each bad file
+/// fails with the DLL or the function named, and the others are still
+/// checked.
+#[test]
+fn the_mingw_checker_accepts_a_good_tree_and_names_each_bad_file() {
+    let d = fresh("mingw-ok");
+    let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    let list = list.to_str().unwrap();
+    let t = d.join("tests-win");
+    std::fs::write(t.join("bin/v001_fib.exe"), with_tls(mingw_good())).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert!(
+        out.contains("4 entries, 4 executables, 2 programs x 2"),
+        "{out}"
+    );
+    assert!(out.contains("has a TLS directory"), "{out}");
+    assert!(out.contains("no TLS directory"), "{out}");
+    assert!(out.contains("no .dll"), "{out}");
+    // A file that does not follow the rules, one at a time.
+    let bad_file = t.join("bin/v002_std_env-debug.exe");
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (
+            mingw_pe(vec![("KERNEL32.dll", vec!["ExitProcess"])]),
+            "no api-ms-win-crt-* DLL",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("vcruntime140.dll", vec!["memcpy"]),
+            ]),
+            "vcruntime140.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("libunwind.dll", vec!["_Unwind_Resume"]),
+            ]),
+            "libunwind.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                (
+                    "api-ms-win-core-synch-l1-2-0.dll",
+                    vec!["WakeByAddressSingle"],
+                ),
+            ]),
+            "api-ms-win-core-synch-l1-2-0.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("msvcrt.dll", vec!["malloc"]),
+            ]),
+            "msvcrt.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("ntdll.dll", vec!["NtClose"]),
+            ]),
+            "ntdll.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("libwinpthread-1.dll", vec!["pthread_create"]),
+            ]),
+            "libwinpthread-1.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                (
+                    "api-ms-win-crt-runtime-l1-1-0.dll",
+                    vec!["abort", "__CxxFrameHandler3"],
+                ),
+            ]),
+            "__CxxFrameHandler3 from api-ms-win-crt-runtime-l1-1-0.dll",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess", "__chkstk"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+            ]),
+            "imports __chkstk",
+        ),
+        (
+            mingw_pe(vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                (
+                    "api-ms-win-crt-runtime-l1-1-0.dll",
+                    vec!["abort", "___chkstk_ms"],
+                ),
+            ]),
+            "imports ___chkstk_ms",
+        ),
+        (
+            pe_funcs(
+                0xAA64,
+                3,
+                &[("KERNEL32.dll", vec![Imp::Name("ExitProcess")])],
+            ),
+            "machine 0xaa64",
+        ),
+        (
+            pe_funcs(
+                0x8664,
+                2,
+                &[
+                    ("KERNEL32.dll", vec![Imp::Name("ExitProcess")]),
+                    (
+                        "api-ms-win-crt-runtime-l1-1-0.dll",
+                        vec![Imp::Name("abort")],
+                    ),
+                ],
+            ),
+            "subsystem 2",
+        ),
+        (b"not a PE file".to_vec(), "not a PE file"),
+    ];
+    for (bad, why) in cases {
+        std::fs::write(&bad_file, bad).unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list]);
+        assert_eq!(code, 1, "{why}: {out}");
+        let fail = out
+            .lines()
+            .find(|l| l.starts_with("FAIL") && l.contains("v002_std_env-debug.exe"))
+            .unwrap_or_else(|| panic!("{why}: no FAIL line for the file: {out}"));
+        assert!(fail.contains(why), "{why}: {fail}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("ok") && l.contains("v001_fib.exe")),
+            "the other files are still checked: {out}"
+        );
+    }
+    // `__CxxFrameHandler3` from the private forwarder, the shape that the
+    // good file has, is the one that passes.
+    std::fs::write(&bad_file, mingw_good()).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 0, "{out}");
+}
+
+/// A `.dll` anywhere under `tests-win/`, a count that differs from the list,
+/// a file of `bin/` that the manifest does not name, a file that the
+/// manifest names and is missing, and an empty tree each fail.
+#[test]
+fn the_mingw_checker_counts_the_programs_and_finds_stray_files() {
+    // A .dll, in bin/ and in another directory.
+    for rel in ["bin/SDL3.dll", "gui/libunwind.DLL"] {
+        let d = fresh("mingw-dll");
+        let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+        let path = d.join("tests-win").join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"MZ").unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+        assert_eq!(code, 1, "{rel}: {out}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("FAIL") && l.contains(rel) && l.contains("ships no DLL")),
+            "{rel}: {out}"
+        );
+    }
+    // The list has more programs than the tree: 3 x 2 = 6, not 4.
+    let d = fresh("mingw-count");
+    let _ = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    let d3 = fresh("mingw-three");
+    let three = mingw_tree(&d3, &["a", "b", "c"], &[]);
+    let (code, out) = check("windows-mingw", &d, &["--list", three.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("counts differ"), "{out}");
+    assert!(
+        out.contains("4 manifest entries, 4 bin/*.exe files, 3 programs in the list x 2 = 6"),
+        "{out}"
+    );
+    // A program that the list does not have: the other way round.
+    let d = fresh("mingw-count2");
+    let list = mingw_tree(&d, &["a", "b", "c"], &mingw_good());
+    std::fs::write(&list, "a\nb\n").unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("counts differ"), "{out}");
+    // An .exe that the manifest does not name (the counts differ too).
+    let d = fresh("mingw-extra");
+    let list = mingw_tree(&d, &["a", "b"], &mingw_good());
+    std::fs::write(d.join("tests-win/bin/extra.exe"), mingw_good()).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("bin/extra.exe is not named by the manifest"),
+        "{out}"
+    );
+    // An .exe that the manifest names and is missing.
+    let d = fresh("mingw-missing");
+    let list = mingw_tree(&d, &["a", "b"], &mingw_good());
+    std::fs::remove_file(d.join("tests-win/bin/b-debug.exe")).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("bin/b-debug.exe is missing"), "{out}");
+    // A manifest line of the wrong shape.
+    let d = fresh("mingw-shape");
+    let list = mingw_tree(&d, &["a"], &mingw_good());
+    let manifest = d.join("tests-win/manifest.tsv");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{text}short\tline\n")).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("2 columns, expected 6"), "{out}");
+    // An empty tree: no tests-win, then an empty manifest, then an empty list.
+    let d = fresh("mingw-empty");
+    let list = d.join("list.txt");
+    std::fs::write(&list, "a\n").unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("FAIL") && out.contains("no manifest"), "{out}");
+    let t = d.join("tests-win");
+    std::fs::create_dir_all(t.join("bin")).unwrap();
+    std::fs::write(
+        t.join("manifest.tsv"),
+        "# name\texecutable\tstdout\texitcode\tstdin\targs\n",
+    )
+    .unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("0 manifest entries, 0 bin/*.exe files"),
+        "{out}"
+    );
+    std::fs::write(&list, "# nothing\n\n").unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("names no program"), "{out}");
+}
+
+/// `windows-mingw` needs `--list`, takes no `--tests` or `--runtime`, and
+/// `--list` is for it alone; the checker's own self-test covers the
+/// classifier (the same names, and an empty import list failing).
+#[test]
+fn the_mingw_checker_takes_the_list_and_has_a_self_test() {
+    let d = fresh("mingw-usage");
+    let (code, _) = check("windows-mingw", &d, &[]);
+    assert_eq!(code, 2);
+    let (code, _) = check("windows-mingw", &d, &["--list", "x", "--tests"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("windows", &d, &["--list", "x"]);
+    assert_eq!(code, 2);
+    let script = read("scripts/check-cross-artifacts.py");
+    for want in [
+        "mingw refuses",
+        "mingw allows",
+        "mingw: an empty import list",
+        "mingw: KERNEL32 only (the msvc form)",
+        "mingw: __CxxFrameHandler3 from another DLL",
+    ] {
+        assert!(script.contains(want), "the self-test lacks {want:?}");
+    }
+    let r = Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/check-cross-artifacts.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+}
