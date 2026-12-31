@@ -121,11 +121,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -n "$os" ] || { usage; exit 2; }
-if [ "$tests" = 1 ] && [ "$os" != windows ]; then
-    echo "build-cross: --tests is for windows only" >&2
-    usage
-    exit 2
-fi
 if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
     echo "build-cross: windows-mingw-trial takes neither --runtime nor --tests" >&2
     usage
@@ -133,6 +128,11 @@ if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; 
 fi
 if [ "$os" = windows-mingw ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
     echo "build-cross: windows-mingw takes neither --runtime nor --tests" >&2
+    usage
+    exit 2
+fi
+if [ "$tests" = 1 ] && [ "$os" != windows ]; then
+    echo "build-cross: --tests is for windows only" >&2
     usage
     exit 2
 fi

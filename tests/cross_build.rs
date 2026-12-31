@@ -9140,14 +9140,12 @@ fn build_cross_builds_the_mingw_form() {
         );
         assert_eq!(run.code, 2, "{flag}: {}", run.stderr);
         assert!(run.calls.is_empty(), "{flag}: {:?}", run.calls);
-        // `--tests` is first refused for every system but windows.
-        if flag == "--runtime" {
-            assert!(
-                run.stderr.contains("takes neither --runtime nor --tests"),
-                "{flag}: {}",
-                run.stderr
-            );
-        }
+        assert!(
+            run.stderr
+                .contains("windows-mingw takes neither --runtime nor --tests"),
+            "{flag}: {}",
+            run.stderr
+        );
     }
 }
 
