@@ -1,0 +1,276 @@
+# The libSystem symbols that the macOS `cirka` and `achc` may leave undefined:
+# the allow-list of scripts/check-cross-artifacts.py (docs/design/23-distribution.md
+# §5.5, BUG-0349). The check reads the symbol table of every slice of the two
+# programs (the undefined external symbols, `LC_DYSYMTAB`) and fails on a name that
+# is not listed here, and on any dylib other than /usr/lib/libSystem.B.dylib.
+# tests/macos_link.rs checks that the list is well formed and that the Open SDK's
+# libSystem stub exports every name.
+#
+# One name per line, as `llvm-nm` prints it for Mach-O (with the leading
+# underscore). Blank lines and lines starting with `#` are ignored. The list stands
+# alone: it holds every name, including the ones that are also on D3's list
+# (tests/macos/libsystem-symbols.txt, for the programs of CirkaLang and the runtime).
+#
+# A name is added here only after checking that macOS 11.0 has it (the deployment
+# target, ADR-274): that the Open SDK's headers (usr/include) give it no
+# availability above 11.0 and that the libSystem stub (`usr/lib/libSystem.B.tbd` of
+# the Open SDK 11.3) exports it, never just because the check failed. A symbol that
+# is newer than 11.0 makes the program fail to start on macOS 11.0 ("symbol not
+# found").
+#
+# The check of 2026-12-31 (the macOS build of CI 52966809694, minos 11.0, read
+# and never run; the pinned Open SDK 11.3 archive, its SHA-256 checked by D3):
+#   - Every slice of `cirka` and `achc` loads only /usr/lib/libSystem.B.dylib.
+#   - The undefined external symbols of the symbol table: `cirka` 199 (x86_64) and
+#     202 (arm64), `achc` 199 and 202. The union over the four slices is the 211
+#     names below; 109 of them are on D3's list too.
+#   - Bound: the bindings are dyld info (`LC_DYLD_INFO_ONLY`, no chained fixups); the
+#     names that a bind opcode names (bind and lazy bind) number 137 per slice of
+#     `cirka` and 135 per slice of `achc`, 146 in all four slices, none weak. The
+#     other 65 are bound in no slice.
+#   - Stub: the stub exports all 211.
+#   - Headers: the text of every header of usr/include, comments stripped, split at `;`
+#     and `}`; a name (without a `$...` suffix) is declared when a statement has it
+#     followed by `(`, `[`, `;`, `=` or `,`. 208 of the 211 are declared; 74 of
+#     those carry a macOS availability (`API_AVAILABLE`, `__OSX_AVAILABLE*`,
+#     `__DARWIN_ALIAS_STARTING` and the like) and 134 carry none; the newest
+#     availability is 10.16 (two names, below), all other 72 are 10.12 or older.
+#     No name has a macOS availability above 11.0, and none is marked unavailable on
+#     macOS. 3 names are in no header.
+#   - The names that are not on D3's list: 102; 101 of them are declared, 46 of those
+#     with an availability. Of the 61 that are bound, 34 carry an availability
+#     (10.12 or older) and 27 none: the classic POSIX, crt and unwind names.
+# What is not confirmed: that macOS 11.0 itself has every name. The headers and the
+# stub are those of the Open SDK 11.3, and an availability is the header's word. A
+# real Mac (FEAT-0353, D4) settles it. The 65 names that are bound nowhere are
+# not looked up when the program starts, whatever the answer is.
+
+# ---- the two names at macOS 10.16, which is 11.0 (sys/uio.h gives them
+#      `macos(10.16), ios(14.0)`: iOS 14 is the release of macOS 11). Neither is
+#      bound by any slice, so dyld never looks them up when the program starts.
+_preadv
+_pwritev
+
+# ---- the 3 names in no header of the Open SDK: names of the compiler and the
+#      linker, old by general knowledge. `___bzero` and `dyld_stub_binder` are bound;
+#      `__availability_version_check` (what the code of an `@available` test calls)
+#      is bound by no slice.
+___bzero
+__availability_version_check
+dyld_stub_binder
+
+# ---- the 62 other names that no slice binds: undefined in the symbol table, but no
+#      bind opcode names them, so dyld never looks them up (it reads as code that
+#      the linker dropped with dead stripping). A later build may bind them, so they
+#      are checked like the rest. All are declared in a header, with the availability
+#      10.12 or older or none.
+_accept
+_bind
+_chown
+_connect
+_copyfile_state_alloc
+_copyfile_state_free
+_copyfile_state_get
+_dispatch_time
+_dlclose
+_exit
+_fchmod
+_fchmodat
+_fchown
+_fclonefileat
+_fcopyfile
+_flock
+_freeaddrinfo
+_fsetattrlist
+_ftruncate
+_gai_strerror
+_getaddrinfo
+_getpeereid
+_getpeername
+_getppid
+_getpwuid_r
+_getsockname
+_getsockopt
+_getuid
+_kill
+_killpg
+_lchown
+_linkat
+_listen
+_mach_error_string
+_mach_timebase_info
+_mach_wait_until
+_mkfifo
+_pread
+_pthread_cond_broadcast
+_pthread_cond_destroy
+_pthread_cond_signal
+_pthread_cond_timedwait_relative_np
+_pthread_cond_wait
+_pwrite
+_readlink
+_recv
+_recvfrom
+_renameat
+_sched_yield
+_send
+_sendto
+_setattrlist
+_setenv
+_setsockopt
+_shutdown
+_socket
+_socketpair
+_strnlen
+_symlink
+_sys_icache_invalidate
+_sysctlbyname
+_unsetenv
+
+# ---- the 144 other names, bound by at least one slice: the ones dyld looks up when
+#      `cirka` or `achc` starts. All are declared in a header, with the availability
+#      10.12 or older or none.
+_CCRandomGenerateBytes
+__NSGetArgc
+__NSGetArgv
+__NSGetEnviron
+__NSGetExecutablePath
+__Unwind_Backtrace
+__Unwind_GetCFA
+__Unwind_GetDataRelBase
+__Unwind_GetIP
+__Unwind_GetIPInfo
+__Unwind_GetLanguageSpecificData
+__Unwind_GetRegionStart
+__Unwind_GetTextRelBase
+__Unwind_Resume
+__Unwind_SetGR
+__Unwind_SetIP
+___error
+__dyld_get_image_header
+__dyld_get_image_name
+__dyld_get_image_vmaddr_slide
+__dyld_image_count
+__exit
+__tlv_atexit
+__tlv_bootstrap
+_abort
+_acos
+_asin
+_atan
+_atan2
+_bzero
+_calloc
+_chdir
+_chmod
+_chroot
+_clock_gettime
+_close
+_close$NOCANCEL
+_closedir
+_confstr
+_cosh
+_dirfd
+_dispatch_release
+_dispatch_semaphore_create
+_dispatch_semaphore_signal
+_dispatch_semaphore_wait
+_dladdr
+_dlerror
+_dlopen
+_dlsym
+_dup
+_dup2
+_execvp
+_fcntl
+_fdopendir
+_fdopendir$INODE64
+_fork
+_free
+_fstat
+_fstat$INODE64
+_fstatat
+_fstatat$INODE64
+_getcwd
+_getenv
+_gethostname
+_getpid
+_ioctl
+_isatty
+_lseek
+_lstat
+_lstat$INODE64
+_malloc
+_memset_pattern16
+_mkdir
+_mmap
+_mprotect
+_munmap
+_nanosleep
+_open
+_openat
+_opendir
+_opendir$INODE64
+_pause
+_pipe
+_poll
+_posix_memalign
+_posix_spawn_file_actions_adddup2
+_posix_spawn_file_actions_destroy
+_posix_spawn_file_actions_init
+_posix_spawnattr_destroy
+_posix_spawnattr_init
+_posix_spawnattr_setflags
+_posix_spawnattr_setpgroup
+_posix_spawnattr_setsigdefault
+_posix_spawnp
+_pow
+_powf
+_pthread_attr_destroy
+_pthread_attr_init
+_pthread_attr_setstacksize
+_pthread_create
+_pthread_detach
+_pthread_get_stackaddr_np
+_pthread_get_stacksize_np
+_pthread_join
+_pthread_mutex_destroy
+_pthread_mutex_init
+_pthread_mutex_lock
+_pthread_mutex_trylock
+_pthread_mutex_unlock
+_pthread_mutexattr_destroy
+_pthread_mutexattr_init
+_pthread_mutexattr_settype
+_pthread_self
+_pthread_setname_np
+_pthread_threadid_np
+_read
+_readdir
+_readdir$INODE64
+_readv
+_realloc
+_realpath$DARWIN_EXTSN
+_rename
+_rmdir
+_setgid
+_setgroups
+_setpgid
+_setsid
+_setuid
+_sigaction
+_sigaddset
+_sigaltstack
+_sigemptyset
+_signal
+_sinh
+_stat
+_stat$INODE64
+_strerror_r
+_sysconf
+_tanh
+_unlink
+_unlinkat
+_waitpid
+_write
+_writev

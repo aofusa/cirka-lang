@@ -50,6 +50,11 @@ const PROGRAMS: [&str; 6] = [
 /// The allow-list of libSystem symbols (23 §5.5).
 const SYMBOLS_FILE: &str = "tests/macos/libsystem-symbols.txt";
 
+/// The libSystem symbols that the macOS `cirka` and `achc` may leave
+/// undefined (23 §5.5, BUG-0349): the allow-list of
+/// `scripts/check-cross-artifacts.py`, which reads the same file.
+const COMPILER_SYMBOLS_FILE: &str = "tests/macos/compiler-libsystem-symbols.txt";
+
 // ---- the pure parts --------------------------------------------------------
 
 /// What the checks read of a 64-bit Mach-O file.
@@ -253,7 +258,12 @@ fn nm_output_is_read_as_defined_and_undefined_symbols() {
 
 /// The allow-list: the names of `SYMBOLS_FILE`.
 fn allowed_symbols() -> BTreeSet<String> {
-    let text = std::fs::read_to_string(repo_root().join(SYMBOLS_FILE)).unwrap();
+    symbols_of(SYMBOLS_FILE)
+}
+
+/// The names of the list file `file` (relative to the repository root).
+fn symbols_of(file: &str) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(repo_root().join(file)).unwrap();
     parse_symbol_list(&text)
 }
 
@@ -330,6 +340,44 @@ fn the_symbol_list_is_well_formed() {
     assert!(m.contains("macOS 11.0"), "{m}");
     let free: BTreeSet<String> = BTreeSet::from(["_free".to_string()]);
     assert_eq!(unlisted(&free, &allowed, "x"), None);
+}
+
+/// The compiler's list (BUG-0349) is a plain list of names: one per line,
+/// no duplicates, each with the leading underscore (as `llvm-nm` prints a
+/// Mach-O name; `dyld_stub_binder` is the one name the linker writes
+/// without it, as on D3's list), and it holds what the macOS compilers
+/// certainly import. The check that reads it is
+/// `scripts/check-cross-artifacts.py`; its Rust tests are in
+/// `tests/cross_build.rs`.
+#[test]
+fn the_compiler_symbol_list_is_well_formed() {
+    let text = std::fs::read_to_string(repo_root().join(COMPILER_SYMBOLS_FILE)).unwrap();
+    let mut seen = BTreeSet::new();
+    for l in text.lines().map(str::trim) {
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        assert!(!l.contains(char::is_whitespace), "`{l}`: one name per line");
+        assert!(
+            l.starts_with('_') || l == "dyld_stub_binder",
+            "`{l}`: Mach-O names carry the leading underscore"
+        );
+        assert!(seen.insert(l.to_string()), "`{l}` is listed twice");
+    }
+    assert_eq!(seen, parse_symbol_list(&text));
+    for s in [
+        "_malloc",
+        "_dlopen",
+        "__NSGetArgv",
+        "__Unwind_Backtrace",
+        "__availability_version_check",
+        "_preadv",
+        "_pwritev",
+        "_readdir$INODE64",
+        "dyld_stub_binder",
+    ] {
+        assert!(seen.contains(s), "{s}");
+    }
 }
 
 /// The libraries that libSystem holds on macOS: an `extern "C"` block that
@@ -978,7 +1026,7 @@ fn the_runtime_uses_only_listed_libsystem_symbols() {
 /// shape: a section of `undefineds` would make a used name count as an
 /// exported one, and a stub of another shape needs another reader. The links
 /// above check what six programs use, for each CPU; this checks the whole
-/// list, on which the checks of the runtime and of the libraries rest. It
+/// list (and the one of the compilers `cirka` and `achc`, BUG-0349), on which the checks of the runtime and of the libraries rest. It
 /// does not tell the CPUs apart (a name of x86_64 only, such as
 /// `_readdir$INODE64`, passes), nor macOS 11.0 from 11.3: that is the
 /// availability in the headers, and D4 (FEAT-0353).
@@ -1005,18 +1053,22 @@ fn the_listed_symbols_are_in_the_open_sdk_stub() {
         stub.display()
     );
     let words = tbd_words(&text);
-    let missing: Vec<String> = allowed_symbols()
-        .into_iter()
-        .filter(|s| !words.contains(s))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "{SYMBOLS_FILE} lists names that the Open SDK's stub ({}) does not export: {}. \
-         A program that uses one does not link for macOS: find where the name comes from \
-         before keeping it.",
-        stub.display(),
-        missing.join(" ")
-    );
+    // Both lists: the one of the programs and the runtime (D3), and the one
+    // of the compilers `cirka` and `achc` (BUG-0349).
+    for file in [SYMBOLS_FILE, COMPILER_SYMBOLS_FILE] {
+        let missing: Vec<String> = symbols_of(file)
+            .into_iter()
+            .filter(|s| !words.contains(s))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{file} lists names that the Open SDK's stub ({}) does not export: {}. \
+             A program that uses one does not link for macOS: find where the name comes from \
+             before keeping it.",
+            stub.display(),
+            missing.join(" ")
+        );
+    }
 }
 
 /// A clang that only records what it was asked: `--version` answers as clang
