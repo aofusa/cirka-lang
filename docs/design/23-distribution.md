@@ -17,7 +17,7 @@
   - `bindgen` は共有ライブラリの libclang を読み込む (`CIRKA_LIBCLANG`)。
 - 生成した IR は **clang と同じ LLVM の版でなければ読めない** (ADR-110、`CIRKA_LLVM_VERSION`。今は 23)。利用者の PATH の古い clang は使えない。配布が clang を含める最大の理由である。
 - Linux (`x86_64-unknown-linux-gnu`): `clang -O3 out.ll -lm libcirka_rt.a -lm -lpthread -Wl,--gc-sections`。システムの glibc と、clang が GCC の導入先から見つける `crtbeginS.o`・`libgcc` を使う。
-- macOS: `clang --target=<arm64|x86_64>-apple-macosx11.0.0 … -Wl,-dead_strip`。Mac の上では Apple の clang と SDK でリンクする。**Linux からは、macOS の SDK (`SDKROOT`、または配置の Open SDK) があればリンクでき (`-isysroot`・`-fuse-ld=lld`。D3 = FEAT-0352、§5.9)、なければ誤り** (`pipeline::check_linkable`、ADR-262)。
+- macOS: `clang --target=<arm64|x86_64>-apple-macosx11.0.0 … -Wl,-dead_strip`。Mac の上では、`SDKROOT` も同梱の SDK もなければ今までどおり clang の既定の SDK とリンカでリンクし、あれば `-isysroot` を足す。`-fuse-ld=lld` は、Mac では配置の clang のときだけ足す (§5.7)。**Linux からは、macOS の SDK (`SDKROOT`、または配置の Open SDK) があればリンクでき (`-isysroot`・`-fuse-ld=lld`。D3 = FEAT-0352、§5.9)、なければ誤り** (`pipeline::check_linkable`、ADR-262)。
 - Windows (`x86_64-pc-windows-msvc`): Linux の上で `clang -fuse-ld=lld` (lld-link) が、静的な CRT (`libcmt`・`libvcruntime`・`libucrt`) と kernel32・bcrypt の import ライブラリにリンクする。`CIRKA_WINDOWS_SDK_DIR` (xwin の配置) がなければ誤り (ADR-283、07-backend.md §4.2)。
 
 ### 1.2 クロスビルド (今の CI)
@@ -182,7 +182,7 @@ Windows のアーカイブは Windows 向けのビルドだけを約束する (�
 
 ### 5.5 ランタイムが macOS で使う記号と、11.0 での存在
 
-README は「stub にある関数が、ある macOS にはなく、起動で止まりうる」と警告する。ランタイムのソースの `extern` 宣言 (`sys/posix.rs`・`sys/macos.rs`・`os.rs`・`io.rs`・`net.rs`・`evloop.rs`・`bytes.rs`・`dense/abi.rs`・`exception.rs`) から、macOS で使う記号を拾った。
+README は「stub にある関数が、ある macOS にはなく、起動で止まりうる」と警告する。ランタイムのソースの `extern` 宣言 (`sys/posix.rs`・`sys/macos.rs`・`os.rs`・`io.rs`・`net.rs`・`evloop.rs`・`bytes.rs`・`dense/abi.rs`・`exception.rs`) から、macOS で使う記号を拾った。D3 の最初の CI (52942542496) で、ほかに 2 つの出どころが分かった: ライブラリ (`lib/cirkalang`) の `extern "C"` (標準ライブラリと Vulkan のライブラリが、C のライブラリと libm を直接呼ぶ) と、ランタイムのアーカイブに入る compiler-rt の C の部分 (表の「ライブラリ」と「compiler-rt」の行)。
 
 | 種類 | 記号 | 11.0 での存在 |
 |------|------|--------------|
@@ -198,16 +198,18 @@ README は「stub にある関数が、ある macOS にはなく、起動で止�
 | その他 | `getenv`・`_exit`・`abort`・`sysconf`・`getrlimit`・`setrlimit`・`__error`・`_NSGetEnviron` | 古い |
 | 数学 | `sinf`・`cosf`・`powf`・`sqrtf`、IR が使う libm 一式 (`floor`・`fma`・`cbrt` など) | 古い (libSystem が持つ) |
 | 巻き戻し | `_Unwind_GetLanguageSpecificData`・`_Unwind_GetIPInfo`・`_Unwind_GetRegionStart`・`_Unwind_SetGR`・`_Unwind_SetIP` (と、`--unwind` のコードが使う `_Unwind_RaiseException` など) | libSystem が libunwind を再輸出する。SOURCES.md は libunwind を元に挙げる。11.0 にあるはずだが、**stub が持つかは確かめていない** (**不明**) |
+| ライブラリ | `getpid`・`getppid`・`getuid`・`geteuid`・`getgid` (`Std.Process`・`Std.Os`)、`asinh`・`acosh`・`atanh` (`Std.Math`)、`fopen`・`fread`・`fwrite`・`ferror`・`fclose` (Vulkan のライブラリの stdio) | 古い |
+| compiler-rt (ランタイムのアーカイブ) | `__assert_rtn` (`int_util.o`、両方の CPU。`__compilerrt_abort_impl` が呼ぶ)、`__stack_chk_fail`・`__stack_chk_guard`・`sysctlbyname` (`aarch64.o`、arm64。CPU の機能の検出) | 古い |
 | テストだけ | `pthread_getattr_np`・`pthread_attr_getstack` (`exception.rs` の Linux の試験) | macOS にはない。macOS で使われないことを cfg で確かめる (**不明**: 今は確かめきれていない) |
 
 - 根拠の限界: Apple のドキュメントのページは読めず、`spawn.h`・`time.h` の availability の記述と、報告の記述から読んだ。表で「古い」と書いたものは、BSD の定番で 10.x にあるという一般の知識によるもので、**1 つずつの availability は確かめていない**。Open SDK の stub 自体 (ダウンロードが要る) も読んでいない。
-- よって **確定していないことを、D4 (実機で動かす単位) が確かめる**: (1) ランタイムの記号の一覧を `nm -u` で作る、(2) その全部が Open SDK の `libSystem.B.tbd` にあること、(3) macOS 11.0 以降の実機で hello・例題・ランタイムの試験が起動すること。
-- ランタイムが使う libSystem の記号を一覧にして保つ試験を、D3 が持つ (記号が増えたら、availability を確かめる)。
+- よって **確定していないことを、D4 (実機で動かす単位) が確かめる**: (1) ランタイムの記号の一覧を `nm -u` で作る、(2) その全部が Open SDK の `libSystem.B.tbd` にあること、(3) macOS 11.0 以降の実機で hello・例題・ランタイムの試験が起動すること。**CI のイメージに Open SDK が入ったので、(1)・(2) は D3 の試験が確かめる**: `the_runtime_uses_only_listed_libsystem_symbols` がランタイムの未定義の記号を一覧と比べ、`the_listed_symbols_are_in_the_open_sdk_stubs` が、一覧の名前がすべて stub (`usr/lib/libSystem.B.tbd` と `usr/lib/system/*.tbd`) にあることを確かめる。stub は 11.3 のもので、CPU も区別しないので、11.0 にあること (ヘッダの availability) と (3) は D4 に残る。
+- ランタイムとライブラリが使う libSystem の記号を一覧にして保つ試験を、D3 が持つ (記号が増えたら、availability を確かめる)。ライブラリの分は、`lib/cirkalang` のすべての `extern "C"` のうち、`link` がないか、libSystem が持つもの (`c`・`m`・`pthread`・`dl`) だけを `link` するものを読む試験 (`the_libraries_import_only_listed_libsystem_symbols`) が確かめる。試験がリンクする 6 つのプログラムが使わない関数も、これで一覧に入る。
 
 ### 5.6 ライセンスと APSL 2.0 の条件
 
 - SDK の中身のライセンス (READMEより): 生成器・`data/`・`tests/` は GPL-2.0-only (配布物には入らない)。Open SDK 用に書かれたファイルは 0BSD。ほかは各プロジェクトのライセンスのままで、**多くは APSL 2.0**、ほかに Apache-2.0 (LLVM の例外)・BSD・MIT・zlib・パブリックドメインがある。各 SDK は `usr/share/licenses/open-sdk/` にライセンス文を持つ。README は「事実の記述であり、法的な助言ではない」と書く。
-- **ファイルごとのライセンスの一覧 `LICENSES.md`** は README が挙げるが、リポジトリの上でも `docs/` でも見つけられなかった (**不明**。SDK の中にあるのかもしれない。実装のときに配布物を開いて確かめる)。
+- **ファイルごとのライセンスの一覧 `LICENSES.md`** は README が挙げるが、リポジトリの上でも `docs/` でも見つけられなかった (**不明**。SDK の中にあるのかもしれない。実装のときに配布物を開いて確かめる)。**答え (D3 の CI のイメージのビルドのログ、52942542496):** 配布物の `usr/share/licenses/open-sdk/LICENSES.md` にある。ログが見せたのは、名前に `licen[cs]e` を含むパスの先頭 40 行 (`Dockerfile` が `head -n 40` で切る) で、ほかに木の上の `README.LICENSE.txt`、プロジェクトごとのディレクトリの `APPLE_LICENSE` (14 個)、IOGraphics の `APPLE_LICENSE-1.1` (APSL 1.1)、LLVM の libc++・libc++abi の `LICENSE.TXT`、ヘッダの注記 2 つがある。ファイルの名前に空白と括弧を含むものがある (例: `APPLE_LICENSE (APSL 2.0, from xnu)`)。中身と全体の数は、写すとき (FEAT-0347) に読む。
 - **APSL 2.0 の配布の条件** (`https://opensource.apple.com/apsl/` の本文を 2026-12-28 に読んだ。**条項の番号は、読んだ要約と原文で食い違いうるので、実装のときに原文を読み直す**):
   - 「Covered Code」(オリジナルのコードと変更) を「Externally Deploy」(配る・提供する) するとき: ソースコードの複製ごとに **ライセンスの写しを付ける** (2.1(b))。
   - 変更したファイルには、**変更の注記と日付** と Exhibit A の通知を付ける (2.2(b))。
@@ -247,16 +249,16 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 
 ### 5.10 D3 (FEAT-0352) の実装と、CI で確かめること
 
-実装は 2026-12-31 に、**何も動かさずに** 書いた (この単位の環境にはビルドもテストもなかった)。下の「確認」は、CI の最初の結果で確定する。確定した結果は、ここと FEAT-0352 に書き直す。
+実装は 2026-12-31 に、**何も動かさずに** 書いた (この単位の環境にはビルドもテストもなかった)。下の「確認」は、CI の最初の結果で確定する。確定した結果は、ここと FEAT-0352 に書き直す。**最初の CI (52942542496、`feat/p5-d3` 9dc4183b) の結果を、各項に太字で書いた。** イメージのビルドは通った (配布物は 2667 個で、SHA-256 が合った)。`skipped:` の行は出ず、12 のリンク (2 つの CPU × 6 つのプログラム) で、minos 11.0・読み込む dylib (`/usr/lib/libSystem.B.dylib` だけ)・リンクの地図の検査が通った。
 
 - **実装:** リンクの規則は §5.7 の「ドライバの規則」、リンク行は §5.9 と 07-backend.md §6。固定は `dist/pins.toml` の `[open-sdk]`。CI のイメージ (`Dockerfile`) は、固定した配布物を取り、バイト数と SHA-256 を確かめてから展開し、`usr/lib/libSystem.B.tbd` のある木を `/opt/macos-open-sdk/MacOSX11.3.sdk` に置いて、環境変数 `CIRKA_OPEN_SDK_DIR` で指す (`.env.sample`)。イメージのビルドのログに、配布物の一覧の先頭と、`licen[cs]e` を含むパスが出る (**`LICENSES.md` が配布物にあるかは、このログで読む。まだ読んでいない**)。
 - **試験 (`tests/macos_link.rs`、`misc` の区画):** 6 つの既存のプログラム (`strings`・`fib`・`adt`・`std_fs`・`threads`・`net_tcp`) を、2 つの CPU 向けに `cirka build --target=…` でリンクする。ランタイムは、`scripts/build-runtime.sh --target <triple>` が作る静的ライブラリ (リンクは要らず、SDK も要らない) を、試験が必要なときに作って使う (`scripts/build-cross.sh macos --runtime` の成果物を使う代わりに、試験のイメージの中で作るほうが簡単なため)。出力ごとに、(1) Mach-O のヘッダと load command を自前で読み、CPU・`MH_EXECUTE`・macOS 11.0 (`LC_BUILD_VERSION`)・libSystem だけを読み込むこと・arm64 の `LC_CODE_SIGNATURE` を確かめ、(2) `llvm-nm` の未定義 (`U`) の記号が `tests/macos/libsystem-symbols.txt` の一覧に収まることを確かめ (`-u` は付けない。Mach-O では `-u` が `U` の列のない名前だけを出すため) (新しい記号は、macOS 11.0 にあるかを確かめるよう促す誤りになる)、(3) `-Wl,-map` で lld が書くリンクの地図の `# Object files:` を読み、SDK の木のファイルが `<SDK>/usr/lib/` の `.tbd` だけで、少なくとも 1 つあること (`crt1*.o` のようなオブジェクトや `.a`・フレームワークが入らないこと) を確かめる。lld は開いたパスで書くので、`-lm`・`-lpthread`・`-lSystem` の `libm.tbd`・`libpthread.tbd`・`libSystem.tbd` (`libSystem.B.tbd` への記号リンク) の名前になりうる。どの名前かは問わず、`/usr/lib/libSystem.B.dylib` を読み込むことは load command で確かめる。一覧には、LLVM が Darwin で 0 の memset の代わりに呼ぶ `bzero` (arm64)・`__bzero` (x86_64) を入れた。ほかの Darwin の libcall (`memset_pattern16`・`__sincos_stret`・`__exp10`・SSE4.1 のない x86_64 の丸めの関数) はランタイムが作らないことをソースで確かめ、入れていない (理由は一覧のファイルに書いた)。ランタイムの静的ライブラリ全体の未定義の記号 (`-dead_strip` で消える部分を含む) も、同じ一覧と比べる。`SDKROOT` は、偽の clang が記録する引数で、`-isysroot` に使われること・SDK がないとき `SDKROOT` を名指す誤りになること・`SDKROOT` がディレクトリでないときそれを名指すことを確かめる (SDK は要らず、いつも動く)。実際の SDK がある環境では、`usr/lib` の stub (`libSystem.tbd`・`libm.tbd`・`libpthread.tbd`) を壊れたファイルにした偽の SDK を `SDKROOT` に与え、lld の誤りがその stub のパスを名指すこと (`SDKROOT` が使われ、Open SDK が使われないこと) も確かめる。固定と Dockerfile の値が一致することも確かめる。**イメージに `CIRKA_OPEN_SDK_DIR` がなければ、実際の SDK を使う試験は `skipped:` の行を出して飛ばす。CI の試験のジョブは、この行 (`CIRKA_OPEN_SDK_DIR is not set`) を `forbid` の型で禁じる (`.github/workflows/ci.yml`。試験 `ci_forbids_the_skip_without_the_sdk` が確かめる)**。
 - **確認 (CI の結果で確定):**
-  1. **clang が `-fuse-ld=lld` で `ld64.lld` を見つける (§14 の 20):** 開発用イメージの `lld-23` パッケージは `ld64.lld` を `/usr/lib/llvm-23/bin` に置き、clang は自分の置き場所と `PATH` から探す。上のリンクの試験が通れば確かめられる。アーカイブの `libexec/llvm/bin/ld64.lld` (`lld` への記号リンク) は、FEAT-0347 が同じ試験で確かめる。
-  2. **署名 (§14 の 7):** arm64 の出力の `LC_CODE_SIGNATURE` を試験が読む。Mac で起動できるかは D4。
-  3. **hot/cold の分割:** 上流の clang 23 に回避策は要らない見込み。上のリンクが通常の最適化で通れば確かめられる。
-  4. **`-lm`・`-lpthread`:** 行は今のまま (BUG-0028 のため、`-lm` はランタイムの前にある)。Open SDK に `libm.tbd`・`libpthread.tbd` があるかは **未確認**。ないとリンクが `library not found for -lm` で失敗し、その場合は `-lSystem` を使う形に直す。
-  5. **記号の一覧:** 一覧は、ランタイムの `extern "C"` 宣言と clang・lld が足す記号から、静的に作った。**一覧に漏れがあれば、最初の CI の試験が漏れた記号を全部まとめて報告する**。一覧のものが 11.0 にあるか・Open SDK の stub にあるかは D4 (§5.5)。
+  1. **clang が `-fuse-ld=lld` で `ld64.lld` を見つける (§14 の 20):** 開発用イメージの `lld-23` パッケージは `ld64.lld` を `/usr/lib/llvm-23/bin` に置き、clang は自分の置き場所と `PATH` から探す。上のリンクの試験が通れば確かめられる。アーカイブの `libexec/llvm/bin/ld64.lld` (`lld` への記号リンク) は、FEAT-0347 が同じ試験で確かめる。**確かめた: 12 のリンクが通った。**
+  2. **署名 (§14 の 7):** arm64 の出力の `LC_CODE_SIGNATURE` を試験が読む。Mac で起動できるかは D4。**確かめた: arm64 の 6 つの出力にあった。**
+  3. **hot/cold の分割:** 上流の clang 23 に回避策は要らない見込み。上のリンクが通常の最適化で通れば確かめられる。**確かめた: 回避策なしで 12 のリンクが通った。**
+  4. **`-lm`・`-lpthread`:** 行は今のまま (BUG-0028 のため、`-lm` はランタイムの前にある)。Open SDK に `libm.tbd`・`libpthread.tbd` があるかは **未確認**。ないとリンクが `library not found for -lm` で失敗し、その場合は `-lSystem` を使う形に直す。**確かめた: 今の行のままでリンクが通った (Open SDK が解決する)。**
+  5. **記号の一覧:** 一覧は、ランタイムの `extern "C"` 宣言と clang・lld が足す記号から、静的に作った。**一覧に漏れがあれば、最初の CI の試験が漏れた記号を全部まとめて報告する**。一覧のものが 11.0 にあるか・Open SDK の stub にあるかは D4 (§5.5)。**結果: 漏れは `_getpid` (`std_fs`、両方の CPU) と、ランタイムの arm64 の `___assert_rtn`・`___stack_chk_fail`・`___stack_chk_guard`・`_sysctlbyname`、x86_64 の `___assert_rtn` だった。出どころはライブラリの `extern "C"` と compiler-rt で、ライブラリが使うほかの 12 の関数と合わせて足した (§5.5 の表)。ライブラリの `extern "C"` を読む試験と、一覧の全部が stub にあることの試験を足したので、stub にあるかは D3 が確かめ、11.0 にあるかが D4 に残る (§5.5)。**
 - **代案 (§5.2):** D (利用者の `SDKROOT`) は動く。E (オブジェクトまで) は `--emit=obj` が既にある。C (自分で作る stub) は **作っていない**: Open SDK が使えないと分かったときの作業として残る (D4 の結果を見て)。
 
 ## 6. Linux: glibc
@@ -602,15 +604,15 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 不明:
 1. Apple の Xcode and Apple SDKs Agreement の条文 (Apple の SDK は再配布しない)。
 2. zig の `libSystem.tbd` の由来とライセンス (使わない)。
-3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。
+3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。 **`LICENSES.md` は配布物の `usr/share/licenses/open-sdk/` にある (D3 の CI のログ。§5.6)。**
 4. APSL 2.0 で私たちに課される義務の範囲 (§5.6。原文を読み直す。必要なら法務)。
-5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。
+5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。 **stub が持つかは、D3 の試験 (`the_listed_symbols_are_in_the_open_sdk_stubs`) が CI で確かめる。**
 6. **mingw-w64 の入れる部品のライセンス:** Cephes の一部 (FIXME)・Wine 由来の LGPL 2.1 以降の部分が、入れる `.a` のメンバーにあるか。import ライブラリの元の `.def` (§4.5。D2 がファイルごとに調べる)。
 
 (解消したもの: 以前の 1〜3。Visual Studio のビルドツールの条文は査読者が読み、Windows の既定を mingw-w64 にしたので、配布には使わない。Microsoft のファイルを使わないので、`cirka.exe` の再配布の不明もなくなった。)
 
 要確認 (作業で確かめる):
-7. lld の arm64 のアドホック署名の動作と、OSXCross 本体を使わず `--target`・`-isysroot`・`-fuse-ld=lld` だけで足りること (D3 の試験と実機)。 **D3 の試験を書いた (§5.10。CI の結果で確定)。実機は D4。**
+7. lld の arm64 のアドホック署名の動作と、OSXCross 本体を使わず `--target`・`-isysroot`・`-fuse-ld=lld` だけで足りること (D3 の試験と実機)。 **D3 の試験を書いた (§5.10。CI の結果で確定)。実機は D4。** **CI 52942542496 で、`--target`・`-isysroot`・`-fuse-ld=lld` だけのリンクが通り、arm64 の出力に署名があった。**
 8. (答え済み: D1a、FEAT-0350 のメモ。§8.1) llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具。残りは、18 と 19 (実行しての確認)。
 9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
 10. 各配布物の実際の大きさ (FEAT-0347・FEAT-0348 が測る)。
@@ -623,7 +625,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 17. 入口 (`setpriv`) が rootless の Docker・Docker Desktop で想定どおりに動くこと (FEAT-0348 の試験)。
 18. **z3 の `rlimit` の数え方が 4.8.12 と 4.8.16 で同じか** (未確認)。FEAT-0347 の公開の前の検査が、アーカイブの z3 で `tests/cirkalang/verify` と `tests/achc/verify` を流して比べ、違えば CI を 4.8.16 に移すかをコーディネータが決める (§8.3)。
 19. **Windows の z3 を llvm-mingw でビルドできるか** (UCRT・libc++ を静的)。できなければ Windows のアーカイブは z3 なしで出す (§3・§7)。FEAT-0347 が確かめる。
-20. **clang が macOS 向けに `ld64.lld` を探す動き** (`-fuse-ld=lld` で、`libexec/llvm/bin/` の `lld` への記号リンクが見つかるか)。D3 (FEAT-0352) まで未確認。 **D3 の試験を書いた (§5.10。開発用イメージの `ld64.lld` で。アーカイブの記号リンクは FEAT-0347)。CI の結果で確定。**同じく、Windows のプログラムが `ld.lld` の MinGW モードでリンクして動くことは D2 (FEAT-0351) まで未確認。
+20. **clang が macOS 向けに `ld64.lld` を探す動き** (`-fuse-ld=lld` で、`libexec/llvm/bin/` の `lld` への記号リンクが見つかるか)。D3 (FEAT-0352) まで未確認。 **D3 の試験を書いた (§5.10。開発用イメージの `ld64.lld` で。アーカイブの記号リンクは FEAT-0347)。CI の結果で確定。** **CI 52942542496 で確かめた (開発用イメージの `ld64.lld`)。**同じく、Windows のプログラムが `ld.lld` の MinGW モードでリンクして動くことは D2 (FEAT-0351) まで未確認。
 
 ## 15. 一次の資料 (2026-12-28 に読んだ)
 
