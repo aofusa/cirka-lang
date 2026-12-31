@@ -72,6 +72,12 @@
 #             tests-win/gui/solitaire_sdl.exe (FEAT-0338). scripts/win-run-tests.ps1
 #             runs the first on the Windows host (15-gpu-and-remote.md §3.3)
 #
+# Every run also writes DIR/commit.txt: the short commit of this tree
+# (`git rev-parse --short HEAD`), which it passes to the build as
+# CIRKA_COMMIT so that `achc --version` names it (BUG-0351; the images have no
+# .git). check-cross-artifacts.py looks for these bytes in achc's binary. The
+# file is empty when git failed.
+#
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
 # operation not permitted`). The image this run tags is removed at the end;
@@ -242,6 +248,18 @@ if [ "$os" = macos ]; then
     fi
 fi
 
+# The commit that `achc --version` prints (BUG-0351). The images have no .git
+# (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system. It
+# is empty when git fails (not a repository, no git): the build goes on and
+# achc says `unknown`; check-cross-artifacts.py then fails on the empty
+# commit.txt, so the gap is seen.
+commit="$(git rev-parse --short HEAD 2>/dev/null || true)"
+if [ -n "$commit" ]; then
+    echo "build-cross: commit $commit (CIRKA_COMMIT)"
+else
+    echo "build-cross: no commit from git: achc will say unknown (commit.txt is left empty)" >&2
+fi
+
 export DOCKER_BUILDKIT=1
 tag="cirka-cross-$os:$$"
 cid=""
@@ -259,6 +277,7 @@ docker build \
     --target artifact \
     --build-arg "RUST_CHANNEL=$channel" \
     --build-arg "BUILD_RUNTIME=$runtime" \
+    --build-arg "CIRKA_COMMIT=$commit" \
     ${extra[@]+"${extra[@]}"} \
     -t "$tag" \
     "$root"
@@ -270,6 +289,7 @@ mkdir -p "$out"
 for f in ${files[@]+"${files[@]}"}; do
     rm -f "${out:?}/$f"
 done
+rm -f "${out:?}/commit.txt"
 if [ "$runtime" = 1 ]; then
     rm -rf "${out:?}/rt"
 elif [ -e "$out/rt" ]; then
@@ -319,6 +339,10 @@ fi
 if [ "$tests" = 1 ]; then
     docker cp "$cid:/tests-win" "$out/tests-win"
 fi
+
+# The commit this run passed, for the checker (it looks for these bytes in
+# achc). Empty when git failed.
+printf '%s\n' "$commit" > "$out/commit.txt"
 
 echo "==> $out"
 ls -l "$out"
