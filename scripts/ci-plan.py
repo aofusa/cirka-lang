@@ -70,7 +70,8 @@ and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-bundled-sdk, and
-`sdk`, "bundled" for macos-bundled-sdk and "" otherwise: build-cross.sh then uses its default, the Open SDK) and `cross_parallel` to $GITHUB_OUTPUT.
+`sdk`, "bundled" for macos-bundled-sdk and "" otherwise: build-cross.sh then uses its
+default, the Open SDK) and `cross_parallel` to $GITHUB_OUTPUT.
 Standard library only.
 
 The cross job and the bench job count toward the 6 jobs at a time of the
