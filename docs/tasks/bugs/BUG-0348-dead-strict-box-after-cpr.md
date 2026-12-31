@@ -1,6 +1,6 @@
 # BUG-0348: CPR の worker に、使わない正格な束縛 (`Lazy#` の箱とサンク) が残る
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor (性能。main にもある。`bench/lazy-nth` の `mapS` で、1 要素ごとに割り当て 2 つと解放 2 つが無駄になる)
 - 発見箇所: BUG-0347 の調査。callgrind の関数ごとの数 52864992728 (base は main + BUG-0346 の e40a422b)、最適化後の Core 52839650145 (main)、MIR 52868881866 (BUG-0344 の木)
 - 関連: BUG-0347, BUG-0344
@@ -46,7 +46,7 @@
 - [x] 原因を確かめる (どのパスが `let!` を作り、どのパスが残すか。Core の診断のスナップショットで追う)
 - [x] 使われない正格な束縛で、右辺が評価の止まらない値のものを消す (または CPR で元の束縛を残さない)
 - [x] 試験: Core の形 (使われない `let!` の箱が消える。`crates/cirka-core/src/tests.rs` の `opt_removes_dead_strict_box_of_a_suspended_field`、
-  正格なフィールドと線形の変数では残る `opt_keeps_dead_strict_box_of_a_strict_field`・`opt_keeps_dead_strict_box_of_a_suspended_linear_variable`)
+  正格なフィールド・線形の変数・unboxed の型のフィールドでは残る `opt_keeps_dead_strict_box_of_a_strict_field`・`opt_keeps_dead_strict_box_of_a_suspended_linear_variable`・`opt_keeps_dead_strict_box_of_an_unboxed_field`)
 - [ ] 試験: `bench/lazy-nth` の割り当ての数
 - [ ] 全体の実行・IR の門・速さの比較
 
@@ -61,3 +61,4 @@
   構築子を除く、`Simp::suspended_fields`) の任意の式を認める。Core → MIR はそのフィールドを値かサンクにするので、構築は何も評価しない。
   `uses_linear` などのガードはそのまま。正格フィールドの ANF (`let_lazy`) は先にサンクを作らないよう元の規則 (`Simp::cheap`)。
   規則と健全性は 06-ir.md §1.3 の不要束縛の除去に書いた。
+- 2026-12-31: 独立のレビュー: 規則は健全 (反例なし)、試験の確かめ方が誤り (印字は `data` と `extern` の宣言を常に含むので、`Lazy#` と `extern mk` の文字列では消えたかどうかが分からない)。構築子 `con Lazy#` と呼び出し `(extern mk x` で確かめるように直し、unboxed の型のフィールドの試験を足した。insta のスナップショットはない。`tests/core` と `tests/mir` は標準出力と割り当ての上限 (`opt-max-allocs`) を比べるので、割り当てが減っても変わらない。
