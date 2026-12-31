@@ -10913,17 +10913,17 @@ fn the_mingw_checker_names_what_is_wrong_with_the_cargo_messages() {
         (
             "a rebuilt dependency",
             Some(mingw_cargo_json("cirka", &[dep])),
-            "cargo built 1 unit other than the binary cirka again: dep (path+file:///work/crates/dep#0.1.0)",
+            "cargo built 1 unit other than the binary cirka again, so the link map is not that of the shipped link: dep (path+file:///work/crates/dep#0.1.0)",
         ),
         (
             "the other compiler's binary rebuilt",
             Some(mingw_cargo_json("cirka", &[other_bin])),
-            "cargo built 1 unit other than the binary cirka again: achc (path+file",
+            "cargo built 1 unit other than the binary cirka again, so the link map is not that of the shipped link: achc (path+file",
         ),
         (
             "the library of the same name rebuilt",
             Some(mingw_cargo_json("cirka", &[same_lib])),
-            "cargo built 1 unit other than the binary cirka again: cirka (path+file",
+            "cargo built 1 unit other than the binary cirka again, so the link map is not that of the shipped link: cirka (path+file",
         ),
         (
             "the binary is not in the messages",
