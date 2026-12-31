@@ -52,11 +52,17 @@ alt2:
 
 ## 修正
 
-- [ ] (A) 前のブロックがただ 1 つ (自分ではない) のブロックは、前のブロックの終わりの既知の構築子を引き継ぐ (`switch` の腕の分は今までどおり足す)。検証器 (`verify.rs` と参照の `verify/reference.rs`) と再利用の解析で同じ規則にする。合流のブロック (ループの入口を含む) は今までどおり空から始める。設計は 06-ir.md §2.3 と ADR-424
-- [ ] (B) `drop y` の直前の dup の列に、b (y の欄、構築子) の欄 c の `dup c` があり、b がほかで dup も drop もされず、同じブロックの後に b の大きさの割り当てがあるときは、`dup c; drop y` を `dup b; drop y; dup c; drop b` にしてから組を作る。b の大きさの割り当てがないときは変えない (BUG-0346 の入れ子の drop の特殊化のまま)
-- [ ] 試験: 検証器 (前が 1 つのブロックで作るトークンを受け付け、合流のブロックでは今までどおり誤り。2 つの検証器が同じ結果)、再利用の解析の単体 (形と、条件が合わない形を変えないこと)、実行 (y と b の一意・共有の組み合わせ。リーク検査と valgrind)
+- [x] (A) 前のブロックがただ 1 つ (自分ではない) のブロックは、前のブロックの終わりの既知の構築子を引き継ぐ (`switch` の腕の分は今までどおり足す)。検証器 (`verify.rs` と参照の `verify/reference.rs`) と再利用の解析で同じ規則にする。合流のブロック (ループの入口を含む) は今までどおり空から始める。設計は 06-ir.md §2.3 と ADR-424。
+  検証器の既知の構築子は所有の数と同じ永続の写像 (`VarMap`) に持ち、長い鎖でも写しは O(1)。再利用の解析は前のブロックがただ 1 つの関係の木 (`reuse::Forest`) を深さ優先でたどる
+- [x] (B) `drop y` の直前の dup の列に、b (y の欄、構築子) の欄 c の `dup c` があり、b がほかで dup も drop もされず、同じブロックの後に b の大きさの割り当てがあるときは、`dup c; drop y` を `dup b; drop y; dup c; drop b` にしてから組を作る。b の大きさの割り当てがないときは変えない (BUG-0346 の入れ子の drop の特殊化のまま)。
+  実装は `reuse::split_nested`。b の使い道は `proj` の対象と `switch` の被検査値だけで、`drop y` より前 (同じブロックの前か、前のブロックがただ 1 つの鎖の上) に限り、`y` の欄を書き換える `set` がないこと。数の議論は 04-memory-model.md §2.3
+- [x] 試験: 検証器 (前が 1 つのブロックで作るトークンを受け付け、合流のブロックでは今までどおり誤り。2 つの検証器が同じ結果)、再利用の解析の単体 (形と、条件が合わない形を変えないこと)、実行 (y と b の一意・共有の組み合わせ。リーク検査と valgrind)。
+  検証器: `verify::tests::reuse_token_in_a_block_with_one_predecessor`・`reuse_token_in_a_join_has_no_size`・`known_constructors_do_not_flow_back_into_a_loop_header`・`known_constructor_from_the_predecessor_checks_a_proj` (どれも `verify_module` で参照の検証器と比べる)。
+  再利用の解析: `tests::nested_drop_is_split_when_the_box_can_be_reused` (ブロックをまたぐ形。3 つの場合の再利用 5 回、Perceus からやり直しても漏れなし)・`nested_drop_is_split_in_one_block`・`nested_drop_stays_without_an_allocation_of_the_box_size`・`nested_drop_in_a_join_gives_no_token_for_the_cell`。
+  実行: `tests/mir/run/nested_fields_split.mir` (分割後の形を手書き。往復の試験は dup/drop を消して Perceus と再利用の解析で作り直す)
 - [ ] BUG-0346 の上で全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` の命令数が main + BUG-0346 の 1% 以内
 
 ## メモ
 
+- 2026-12-31: (A)・(B) と試験を実装 (ビルドと試験は CI で行う)。`tests/mir/perceus/` の出力 (`.out`) は変わらない見込み: (A) で新たに既知になる `drop` は `sibling_fields` の `bump2` の `drop w` だけで、同じ大きさの確保が後になく、(B) の形もそこだけで `b` の大きさの確保がない。
 - 2026-12-31: 起票。呼び出しの回数は、callgrind の出力 (`--dump-instr=no --dump-line=no`) の `calls=` の行の回数を、呼び元と呼び先の組ごとに足したもの。9 か所は `diag/p5-b0347-mir` の MIR (`mir-opt`) を、`drop y` の直前の dup の列に「y の欄の欄」があるかで数えた。
