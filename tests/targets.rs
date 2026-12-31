@@ -519,7 +519,9 @@ fn clis_build_llvm_ir_for_each_target() {
             compile_object(&cfg, t, &ir, &work, "").unwrap_or_else(|e| panic!("{src}: {e}"));
         }
         // No link for the other targets yet, nor for Windows without its
-        // SDK (`windows_executables_link_on_linux` links with it, ADR-283).
+        // SDK (`windows_executables_link_on_linux` links with it, ADR-283),
+        // nor for macOS without one (tests/macos_link.rs links with it,
+        // ADR-262).
         let work = cli_work(&format!("{}-link", t.triple));
         let src = root.join("tests/cirkalang/run/v001/fib.cirka");
         let bd = format!("--build-dir={}", work.display());
@@ -531,9 +533,16 @@ fn clis_build_llvm_ir_for_each_target() {
         if !cirka_driver::pipeline::linkable(&cfg, t) {
             let out = run_cli(cirka, &args, &work);
             assert_eq!(out.code, 1, "{}", out.stderr);
+            // A macOS target without an SDK (`SDKROOT`, the Open SDK of
+            // the layout) says so; the other targets are not yet linked.
+            let why = if t.os == cirka_codegen_llvm::target::Os::MacOs {
+                "without a macOS SDK"
+            } else {
+                "yet"
+            };
             assert!(
                 out.stderr
-                    .contains(&format!("cannot link for target `{}` yet", t.triple)),
+                    .contains(&format!("cannot link for target `{}` {why}", t.triple)),
                 "{}",
                 out.stderr
             );

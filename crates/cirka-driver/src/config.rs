@@ -33,6 +33,12 @@ pub struct Config {
     /// with which programs link for x86_64-pc-windows-msvc from another
     /// machine (ADR-283); empty = no cross-linking for Windows.
     pub windows_sdk_dir: Option<PathBuf>,
+    /// The macOS SDK that a macOS link names with `-isysroot`
+    /// (23-distribution.md §5.7, ADR-262): `SDKROOT`, else the Open SDK of
+    /// the installed layout (`lib/cirka/sysroot/macos/MacOSX11.3.sdk`,
+    /// [`Layout::macos_sdk`]); `None` when neither is there. An empty
+    /// `SDKROOT` is unset.
+    pub macos_sdk: Option<PathBuf>,
     /// `CIRKA_Z3`: SMT solver; `None` disables verification.
     pub z3: Option<String>,
     /// `CIRKA_VERIFY_TIMEOUT`: per-query wall-clock limit in milliseconds
@@ -60,6 +66,7 @@ impl Default for Config {
                 .into(),
             runtime_dir: None,
             windows_sdk_dir: None,
+            macos_sdk: None,
             z3: None,
             verify_timeout_ms: 60_000,
             verify_rlimit: 500_000,
@@ -104,6 +111,10 @@ impl Config {
                 *field = p;
             }
         }
+        // `SDKROOT` (the user's own SDK) comes before the bundled Open SDK.
+        if c.macos_sdk.is_none() {
+            c.macos_sdk = l.macos_sdk();
+        }
         if let Some(z3) = layout::installed_z3(&get, layout) {
             c.z3 = Some(z3.to_string_lossy().into_owned());
         }
@@ -129,6 +140,7 @@ impl Config {
             windows_sdk_dir: get("CIRKA_WINDOWS_SDK_DIR")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            macos_sdk: get("SDKROOT").filter(|v| !v.is_empty()).map(PathBuf::from),
             z3: get("CIRKA_Z3").filter(|v| !v.is_empty()),
             verify_timeout_ms: get("CIRKA_VERIFY_TIMEOUT")
                 .and_then(|v| v.parse().ok())
@@ -203,6 +215,18 @@ mod tests {
         let c =
             Config::from_lookup(|k| (k == "CIRKA_WINDOWS_SDK_DIR").then_some("/xwin".to_string()));
         assert_eq!(c.windows_sdk_dir, Some(PathBuf::from("/xwin")));
+    }
+
+    /// `SDKROOT` is the macOS SDK of a macOS link (23 §5.7); an empty one
+    /// is unset.
+    #[test]
+    fn sdkroot_is_the_macos_sdk() {
+        let get = |v: Option<&'static str>| {
+            Config::from_lookup(move |k| (k == "SDKROOT").then(|| v.unwrap_or("").to_string()))
+        };
+        assert_eq!(get(Some("/sdk")).macos_sdk, Some(PathBuf::from("/sdk")));
+        assert_eq!(get(Some("")).macos_sdk, None);
+        assert_eq!(Config::from_lookup(|_| None).macos_sdk, None);
     }
 
     /// A checkout is found from a file or directory inside it, the

@@ -77,7 +77,19 @@ impl Layout {
         let p = self.prefix.join("lib/cirka/sysroot").join(name);
         p.is_dir().then_some(p)
     }
+
+    /// The Open SDK of the layout, `lib/cirka/sysroot/macos/MacOSX11.3.sdk`
+    /// (23-distribution.md §5, §8.2), if it is a directory: what a macOS
+    /// link names with `-isysroot` when the user gives no `SDKROOT`.
+    pub fn macos_sdk(&self) -> Option<PathBuf> {
+        let p = self.sysroot_dir("macos")?.join(OPEN_SDK_DIR);
+        p.is_dir().then_some(p)
+    }
 }
+
+/// The directory of the Open SDK in `lib/cirka/sysroot/macos` (the pinned
+/// `MacOSX11.3-open-sdk`, `dist/pins.toml`).
+pub const OPEN_SDK_DIR: &str = "MacOSX11.3.sdk";
 
 /// The z3 of the installed layout, when `get` has no `CIRKA_Z3` (a value,
 /// also an empty one, is the user's choice: the environment comes first).
@@ -168,7 +180,20 @@ pub fn check_target_parts(
     if cfg.runtime_dir.is_none() && !layout.is_some_and(|l| l.rt_dir(triple).is_dir()) {
         missing.push(format!("lib/cirka/rt/{triple}"));
     }
-    if let Some(name) = kind.sysroot()
+    if matches!(kind, Kind::MacOs) {
+        // The user's SDK (`SDKROOT`) or the Open SDK of the layout.
+        match &cfg.macos_sdk {
+            Some(sdk) if !sdk.is_dir() => missing.push(format!(
+                "the macOS SDK {} (SDKROOT: not a directory)",
+                sdk.display()
+            )),
+            Some(_) => {}
+            None if layout.is_some_and(|l| l.macos_sdk().is_some()) => {}
+            None => missing.push(format!(
+                "lib/cirka/sysroot/macos/{OPEN_SDK_DIR} (or SDKROOT, the directory of a macOS SDK)"
+            )),
+        }
+    } else if let Some(name) = kind.sysroot()
         && !layout.is_some_and(|l| l.sysroot_dir(name).is_some())
     {
         missing.push(format!("lib/cirka/sysroot/{name}"));
@@ -398,7 +423,11 @@ mod tests {
             assert_eq!(e, Ok(()));
         } else {
             let e = e.unwrap_err();
-            assert!(e.contains("contain: lib/cirka/sysroot/macos. "), "{e}");
+            assert!(
+                e.contains("contain: lib/cirka/sysroot/macos/MacOSX11.3.sdk (or SDKROOT"),
+                "{e}"
+            );
+            assert!(!e.contains("lib/cirka/rt/"), "{e}");
         }
         // No layout at all (the executable's place is not known).
         let none = Config::default();
@@ -407,6 +436,63 @@ mod tests {
             e.contains("lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/"),
             "{e}"
         );
+    }
+
+    /// The macOS SDK of a macOS target is the user's (`SDKROOT`, which must
+    /// be a directory) or the Open SDK of the layout (23 §5.7, ADR-262).
+    #[test]
+    fn the_sdk_of_a_macos_target_is_the_users_or_the_layouts() {
+        let mac = "aarch64-apple-darwin";
+        let host_is_mac =
+            cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == mac);
+        let root = Root::new("sdk");
+        let layout = Layout::at(&root.bin());
+        let base = Config {
+            clang: "clang-23".to_string(),
+            runtime_dir: Some(PathBuf::from("/rt")),
+            ..Config::default()
+        };
+        if host_is_mac {
+            return;
+        }
+        // Nothing: the SDK is the one part named.
+        let e = check_target_parts(&base, Some(&layout), mac).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/sysroot/macos/MacOSX11.3.sdk"),
+            "{e}"
+        );
+        assert_eq!(layout.macos_sdk(), None);
+        // The macos directory without the SDK in it is not the SDK.
+        root.put("lib/cirka/sysroot/macos/");
+        assert!(check_target_parts(&base, Some(&layout), mac).is_err());
+        // The Open SDK of the layout; `Config` finds it too, and takes the
+        // user's `SDKROOT` before it.
+        root.put("lib/cirka/sysroot/macos/MacOSX11.3.sdk/");
+        let open = layout.macos_sdk().unwrap();
+        assert!(open.ends_with("lib/cirka/sysroot/macos/MacOSX11.3.sdk"));
+        assert_eq!(check_target_parts(&base, Some(&layout), mac), Ok(()));
+        assert_eq!(from(&[], &layout).macos_sdk, Some(open.clone()));
+        let own = root.0.join("own.sdk");
+        std::fs::create_dir_all(&own).unwrap();
+        let sdkroot = own.to_string_lossy().into_owned();
+        assert_eq!(
+            from(&[("SDKROOT", sdkroot.as_str())], &layout).macos_sdk,
+            Some(own.clone())
+        );
+        assert_eq!(from(&[("SDKROOT", "")], &layout).macos_sdk, Some(open));
+        // `SDKROOT` alone is enough, with no layout at all, if it is a
+        // directory; a name that is not one is reported.
+        let user = Config {
+            macos_sdk: Some(own),
+            ..base.clone()
+        };
+        assert_eq!(check_target_parts(&user, None, mac), Ok(()));
+        let gone = Config {
+            macos_sdk: Some(root.0.join("no-such.sdk")),
+            ..base
+        };
+        let e = check_target_parts(&gone, Some(&layout), mac).unwrap_err();
+        assert!(e.contains("(SDKROOT: not a directory)"), "{e}");
     }
 
     /// The target of this machine, the msvc form and unknown triples are

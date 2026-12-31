@@ -584,6 +584,26 @@ pub fn windows_link_args(
     args
 }
 
+/// The arguments that make `clang` link a macOS program against the SDK
+/// `sdk` (23-distribution.md §5.9, ADR-262): `-isysroot <sdk>` (the Open SDK
+/// of the layout or the user's `SDKROOT`, [`Config::macos_sdk`]) and, unless
+/// the compiler is Apple's, `-fuse-ld=lld`, which finds `ld64.lld` next to
+/// clang or in `PATH`. Apple's clang keeps its own linker: it is the one
+/// that links on a Mac with Xcode. Nothing without an SDK: the link of a Mac
+/// without `SDKROOT` is what it always was.
+pub fn macos_sdk_args(apple_clang: bool, sdk: Option<&Path>) -> Vec<std::ffi::OsString> {
+    let Some(sdk) = sdk else {
+        return Vec::new();
+    };
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    if !apple_clang {
+        args.push("-fuse-ld=lld".into());
+    }
+    args.push("-isysroot".into());
+    args.push(sdk.into());
+    args
+}
+
 /// The arguments of `clang` that link the IR file `ll` with the runtime
 /// `rt` into the executable `exe` of a Linux or macOS target (everything but
 /// Windows, [`windows_link_args`]). libm comes before the runtime: the
@@ -627,6 +647,34 @@ pub fn unix_link_args(
     args
 }
 
+/// [`unix_link_args`] for the target of `cfg`, with the SDK of a macOS
+/// target ([`macos_sdk_args`], `cfg.macos_sdk`) before the IR file. The rule
+/// (ADR-262, 23-distribution.md §5.7): a macOS target names the SDK when
+/// there is one, on any host, and the compiler of a Mac without `SDKROOT`
+/// and without a bundled SDK links as before; other targets never do.
+pub fn cfg_link_args(
+    cfg: &Config,
+    ll: &Path,
+    rt: &Path,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Vec<std::ffi::OsString> {
+    let mut args = unix_link_args(&cfg.clang, &cfg.target, ll, rt, opts, exe);
+    let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    if let Some(sdk) = cfg.macos_sdk.as_deref().filter(|_| macos) {
+        let at = args
+            .iter()
+            .position(|a| a.as_os_str() == ll.as_os_str())
+            .unwrap_or(args.len());
+        let sdk_args = macos_sdk_args(is_apple_clang(&cfg.clang), Some(sdk));
+        for (i, a) in sdk_args.into_iter().enumerate() {
+            args.insert(at + i, a);
+        }
+    }
+    args
+}
+
 /// Compiles LLVM IR text into an executable.
 pub fn link_ir(
     cfg: &Config,
@@ -653,7 +701,7 @@ pub fn link_ir(
         return run_tool(cmd, &cfg.clang);
     }
     let out = Command::new(&cfg.clang)
-        .args(unix_link_args(&cfg.clang, &cfg.target, &ll, &rt, opts, exe))
+        .args(cfg_link_args(cfg, &ll, &rt, opts, exe))
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
     if !out.status.success() {
@@ -1983,5 +2031,85 @@ mod tests {
                 "-fuse-ld=lld"
             ]
         );
+    }
+
+    /// A macOS link names its SDK (23 §5.9, ADR-262): `-fuse-ld=lld` and
+    /// `-isysroot <sdk>` before the IR file, on any host, with a clang that
+    /// is not Apple's; Apple's keeps its linker. Without an SDK the line is
+    /// the old one, and other targets never name one.
+    #[test]
+    fn macos_links_name_the_sdk() {
+        use super::{cfg_link_args, macos_sdk_args};
+        let strs = |v: Vec<std::ffi::OsString>| -> Vec<String> {
+            v.iter().map(|a| a.to_str().unwrap().to_string()).collect()
+        };
+        let sdk = Path::new("/sdk/MacOSX11.3.sdk");
+        assert!(macos_sdk_args(false, None).is_empty());
+        assert!(macos_sdk_args(true, None).is_empty());
+        assert_eq!(
+            strs(macos_sdk_args(false, Some(sdk))),
+            ["-fuse-ld=lld", "-isysroot", "/sdk/MacOSX11.3.sdk"]
+        );
+        assert_eq!(
+            strs(macos_sdk_args(true, Some(sdk))),
+            ["-isysroot", "/sdk/MacOSX11.3.sdk"]
+        );
+        // The whole line. The clang does not run, so it is not Apple's.
+        let opts = NativeOptions {
+            link_args: vec!["-lz".to_string()],
+            ..NativeOptions::default()
+        };
+        let line = |target: &str, sdk: Option<&Path>| {
+            let cfg = crate::Config {
+                clang: "/nonexistent/cirka-test-clang".to_string(),
+                target: target.to_string(),
+                macos_sdk: sdk.map(Path::to_path_buf),
+                ..crate::Config::default()
+            };
+            strs(cfg_link_args(
+                &cfg,
+                Path::new("out.ll"),
+                Path::new("rt.a"),
+                &opts,
+                Path::new("a.out"),
+            ))
+        };
+        for (t, llvm) in [
+            ("aarch64-apple-darwin", "arm64-apple-macosx11.0.0"),
+            ("x86_64-apple-darwin", "x86_64-apple-macosx11.0.0"),
+        ] {
+            let target = format!("--target={llvm}");
+            assert_eq!(
+                line(t, Some(sdk)),
+                [
+                    "-O3",
+                    "-mllvm",
+                    "-force-ordered-reductions",
+                    "--no-default-config",
+                    target.as_str(),
+                    "-Wno-override-module",
+                    "-fuse-ld=lld",
+                    "-isysroot",
+                    "/sdk/MacOSX11.3.sdk",
+                    "out.ll",
+                    "-lm",
+                    "rt.a",
+                    "-lz",
+                    "-lm",
+                    "-lpthread",
+                    "-Wl,-dead_strip",
+                    "-o",
+                    "a.out"
+                ],
+                "{t}"
+            );
+            // No SDK: the line of a Mac with Xcode, as before.
+            let old = line(t, None);
+            assert!(!old.iter().any(|a| a == "-isysroot" || a == "-fuse-ld=lld"));
+        }
+        // Other targets name none, whatever the SDK.
+        let linux = line("x86_64-unknown-linux-gnu", Some(sdk));
+        assert_eq!(linux, line("x86_64-unknown-linux-gnu", None));
+        assert!(!linux.iter().any(|a| a == "-isysroot"), "{linux:?}");
     }
 }

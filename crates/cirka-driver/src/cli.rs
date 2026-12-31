@@ -721,7 +721,8 @@ mod tests {
     #[test]
     fn other_targets_do_not_link_yet() {
         use cirka_codegen_llvm::target::{TARGETS, host_target};
-        // Only the machine's own target links (ADR-262).
+        // Only the machine's own target links, besides Windows with its SDK
+        // and macOS with one (ADR-262, ADR-283).
         let host = host_target().map(|h| h.triple);
         let none = Config::default();
         let sdk = Config {
@@ -750,8 +751,26 @@ mod tests {
             }
             let e = r.clone().unwrap_err();
             assert!(e.contains(&format!("`{}`", t.triple)), "{e}");
-            assert!(e.contains("only for the target of this machine"), "{e}");
             assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
+            // A macOS target links from any machine that has a macOS SDK
+            // (`SDKROOT` or the Open SDK of the layout, ADR-262); without
+            // one the error names what is missing.
+            let mac = t.os == cirka_codegen_llvm::target::Os::MacOs;
+            assert_eq!(e.contains("without a macOS SDK"), mac, "{e}");
+            assert_eq!(e.contains("SDKROOT"), mac, "{e}");
+            assert_eq!(
+                e.contains("only for the target of this machine"),
+                !mac,
+                "{e}"
+            );
+            if mac {
+                let with_sdk = Config {
+                    macos_sdk: Some(PathBuf::from("/sdk")),
+                    ..Config::default()
+                };
+                assert!(pipeline::linkable(&with_sdk, t), "{t}");
+                assert_eq!(pipeline::check_linkable(&with_sdk, t), Ok(()), "{t}");
+            }
             assert_eq!(e.contains("CIRKA_WINDOWS_SDK_DIR"), windows, "{e}");
             if !windows {
                 assert_eq!(pipeline::check_linkable(&sdk, t), r);

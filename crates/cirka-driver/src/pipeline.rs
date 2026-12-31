@@ -175,11 +175,15 @@ fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
 /// Whether a program can be linked for `target`: the target of this
 /// machine (`host_target`, ADR-262), whose runtime and C library are here,
 /// or x86_64-pc-windows-msvc when `CIRKA_WINDOWS_SDK_DIR` names the MSVC
-/// CRT and the Windows SDK (clang and lld-link, ADR-283). Other
+/// CRT and the Windows SDK (clang and lld-link, ADR-283), or a macOS target
+/// when there is a macOS SDK (`SDKROOT` or the Open SDK of the installed
+/// layout, `Config::macos_sdk`), whatever the machine: clang and `ld64.lld`
+/// link it against the SDK's stubs (ADR-262, 23-distribution.md §5). Other
 /// cross-linking needs a runtime and an SDK of the target: not yet.
 pub fn linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> bool {
     cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple)
         || (target.triple == crate::native::WINDOWS_TRIPLE && cfg.windows_sdk_dir.is_some())
+        || (target.os == cirka_codegen_llvm::target::Os::MacOs && cfg.macos_sdk.is_some())
 }
 
 /// The error of a build that would link for a target without a runtime
@@ -188,6 +192,15 @@ pub fn linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> bool {
 pub fn check_linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> Result<(), String> {
     if linkable(cfg, target) {
         return Ok(());
+    }
+    if target.os == cirka_codegen_llvm::target::Os::MacOs {
+        return Err(format!(
+            "cannot link for target `{target}` without a macOS SDK: set SDKROOT to the \
+             directory of one, or use an installation that has the Open SDK \
+             (`lib/cirka/sysroot/macos/{sdk}`: the cross image, the Linux or macOS archive; \
+             ADR-262); `--emit=llvm` and `--emit=obj` make its code without linking",
+            sdk = crate::layout::OPEN_SDK_DIR
+        ));
     }
     let windows = if target.triple == crate::native::WINDOWS_TRIPLE {
         " or, for this target, with CIRKA_WINDOWS_SDK_DIR set to the MSVC CRT and \
@@ -645,9 +658,11 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     }
     // The parts of the target (runtime, sysroot, linker) are checked before
     // the link, which would fail without saying why (23-distribution.md §7).
-    // Dormant for now: only the host triple and windows-msvc reach here, and
-    // both are skipped. FEAT-0351 (windows-gnu) must make the check accept
-    // what `find_runtime` finds (a runtime in a build directory).
+    // The host triple and windows-msvc are skipped; a macOS target off a
+    // Mac reaches it with the SDK ([`linkable`]) and needs its runtime in
+    // `CIRKA_RUNTIME_DIR` or the layout. FEAT-0351 (windows-gnu) must make
+    // the check accept what `find_runtime` finds (a runtime in a build
+    // directory).
     crate::layout::check_target_parts(
         cfg,
         crate::layout::Layout::current().as_ref(),
