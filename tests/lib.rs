@@ -502,6 +502,169 @@ fn memcheck_run(
         && header.get("memcheck") != Some("skip")
 }
 
+/// The native configurations of a case (runtime, name in messages,
+/// `CIRKA_ALLOC`): the debug and release runtimes and, with `-- tsan: 1`
+/// where it can run (05-runtime.md §9.7), ThreadSanitizer with both
+/// allocators.
+pub type NativeRuns = Vec<(
+    cirka_driver::native::RuntimeKind,
+    &'static str,
+    Option<&'static str>,
+)>;
+
+/// The configurations that [`check_native_linked`] builds and runs for `c`.
+pub fn native_runs(cfg: &cirka_driver::Config, c: &Case) -> Result<NativeRuns, String> {
+    use cirka_driver::native::RuntimeKind;
+    let mut runs = vec![
+        (RuntimeKind::Debug, "debug", None),
+        (RuntimeKind::Release, "release", None),
+    ];
+    // `-- tsan: 1`: also under ThreadSanitizer, with both allocators, where
+    // it can run (05-runtime.md §9.7).
+    if c.header.get("tsan") == Some("1") && cirka_driver::native::tsan_usable(cfg) {
+        cirka_driver::native::ensure_tsan_runtime_built()?;
+        runs.push((RuntimeKind::Tsan, "tsan", None));
+        runs.push((RuntimeKind::Tsan, "tsan-system", Some("system")));
+    }
+    Ok(runs)
+}
+
+/// Builds `m` for one configuration of [`native_runs`], linking with
+/// `link_args`, and verifies its IR (a failure saves the IR). Returns the
+/// executable and the IR.
+pub fn build_native(
+    cfg: &cirka_driver::Config,
+    c: &Case,
+    suite: &str,
+    m: &cirka_mir::Module,
+    link_args: &[String],
+    rt: cirka_driver::native::RuntimeKind,
+    name: &str,
+) -> Result<(PathBuf, String), String> {
+    let work = cirka_testkit::work_dir(suite, &c.name);
+    let exe = work.join(format!("prog-{name}"));
+    let opts = cirka_driver::native::NativeOptions {
+        runtime: rt,
+        link_args: link_args.to_vec(),
+        ..Default::default()
+    };
+    let ir = cirka_driver::native::build_mir(cfg, m, &work, &exe, &opts)?;
+    if let Err(e) = cirka_driver::native::verify_ir(cfg, &work.join("out.ll")) {
+        cirka_testkit::save_failure(suite, &c.name, &[("out.ll", &ir)]);
+        return Err(format!("opt -passes=verify failed:\n{e}"));
+    }
+    Ok((exe, ir))
+}
+
+/// The command of one native run: the program (through valgrind with
+/// `memcheck`), with the statistics and the leak check on, the allocator
+/// and the ThreadSanitizer options of the configuration, and the case's
+/// `runtime-env`.
+pub fn native_command(
+    exe: &std::path::Path,
+    c: &Case,
+    rt: cirka_driver::native::RuntimeKind,
+    alloc: Option<&str>,
+    memcheck: bool,
+) -> std::process::Command {
+    let mut cmd = if memcheck {
+        cirka_testkit::valgrind_command(exe)
+    } else {
+        std::process::Command::new(exe)
+    };
+    cmd.env("CIRKA_STATS", "1").env("CIRKA_LEAK_CHECK", "1");
+    if let Some(a) = alloc {
+        cmd.env("CIRKA_ALLOC", a);
+    }
+    if rt == cirka_driver::native::RuntimeKind::Tsan {
+        cmd.env("TSAN_OPTIONS", "halt_on_error=1");
+    }
+    for (k, v) in c.header.runtime_env() {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
+/// The checks of one native run `out` (`name` is its configuration): no
+/// ThreadSanitizer report, no valgrind error (when it ran with `memcheck`),
+/// the stdout and exit code of `reference`, the case's limits and, with
+/// `leak_check`, no leak and the counts of allocations: the interpreter's
+/// (`interp_ok`) or, without it, `allocs − frees == caf_held` of this run
+/// alone (BUG-0345). `ir` is saved with a stdout that differs.
+#[allow(clippy::too_many_arguments)]
+pub fn check_native_output(
+    c: &Case,
+    suite: &str,
+    name: &str,
+    memcheck: bool,
+    ir: &str,
+    reference: &cirka_mir::interp::RunResult,
+    interp_ok: bool,
+    leak_check: bool,
+    out: &cirka_testkit::RunOutput,
+) -> Result<(), String> {
+    if out.stderr.contains("ThreadSanitizer") {
+        return Err(format!("[{name}] ThreadSanitizer report:\n{}", out.stderr));
+    }
+    if memcheck && let Some(report) = cirka_testkit::valgrind_errors(out) {
+        // The whole report also goes with the failure artifacts (ci-memcheck).
+        cirka_testkit::save_failure(suite, &c.name, &[("valgrind.txt", report)]);
+        return Err(format!("[{name}] valgrind reported errors:\n{report}"));
+    }
+    if out.stdout != reference.stdout {
+        cirka_testkit::save_failure(suite, &c.name, &[("out.ll", ir)]);
+        return Err(format!(
+            "[{name}] native stdout differs from the interpreter\n{}{}",
+            cirka_testkit::line_diff(&reference.stdout, &out.stdout),
+            exit_and_stderr_tail(out.code, &out.stderr)
+        ));
+    }
+    if out.code != reference.exit_code {
+        return Err(format!(
+            "[{name}] exit code {} (interpreter: {})\n{}",
+            out.code, reference.exit_code, out.stderr
+        ));
+    }
+    check_limits(c, name, &out.stderr)?;
+    if !leak_check {
+        return Ok(());
+    }
+    if out.stderr.contains("objects leaked")
+        || out.stderr.contains("debug runtime")
+        || out.stderr.contains("leak check skipped")
+        || out.stderr.contains("caf_held mismatch")
+    {
+        return Err(format!("[{name}] runtime report:\n{}", out.stderr));
+    }
+    let s = parse_stats(&out.stderr);
+    if interp_ok {
+        if s != Some((reference.stats.allocs, reference.stats.frees)) {
+            return Err(format!(
+                "[{name}] allocs/frees {s:?}: expected the interpreter's ({}, {})",
+                reference.stats.allocs, reference.stats.frees
+            ));
+        }
+        return Ok(());
+    }
+    // Without the interpreter, each run checks its own counts: what it
+    // did not free is what the CAFs hold at exit (`caf_held`,
+    // 05-runtime.md §8). The CAFs a run evaluates may depend on the
+    // timing of its threads, so runs are not compared with each other
+    // (BUG-0345, 10-testing.md §2).
+    let Some(held) = stat(&out.stderr, "caf_held") else {
+        return Err(format!(
+            "[{name}] allocs/frees {s:?}: no caf_held\n{}",
+            out.stderr
+        ));
+    };
+    if !matches!(s, Some((a, f)) if a >= f && a - f == held) {
+        return Err(format!(
+            "[{name}] allocs/frees {s:?}: expected allocs − frees == caf_held ({held})"
+        ));
+    }
+    Ok(())
+}
+
 /// [`check_native_with`], linking native programs with `link_args` (the
 /// libraries of [`c_helper`]).
 #[allow(clippy::too_many_arguments)]
@@ -517,35 +680,15 @@ pub fn check_native_linked(
     link_args: &[String],
 ) -> Outcome {
     use cirka_driver::native::RuntimeKind;
-    let work = cirka_testkit::work_dir(suite, &c.name);
-    let mut runs = vec![
-        (RuntimeKind::Debug, "debug", None),
-        (RuntimeKind::Release, "release", None),
-    ];
-    // `-- tsan: 1`: also under ThreadSanitizer, with both allocators, where
-    // it can run (05-runtime.md §9.7).
-    if c.header.get("tsan") == Some("1") && cirka_driver::native::tsan_usable(cfg) {
-        if let Err(e) = cirka_driver::native::ensure_tsan_runtime_built() {
-            return Outcome::Fail(e);
-        }
-        runs.push((RuntimeKind::Tsan, "tsan", None));
-        runs.push((RuntimeKind::Tsan, "tsan-system", Some("system")));
-    }
+    let runs = match native_runs(cfg, c) {
+        Ok(r) => r,
+        Err(e) => return Outcome::Fail(e),
+    };
     for (rt, name, alloc) in runs {
-        let exe = work.join(format!("prog-{name}"));
-        let opts = cirka_driver::native::NativeOptions {
-            runtime: rt,
-            link_args: link_args.to_vec(),
-            ..Default::default()
-        };
-        let ir = match cirka_driver::native::build_mir(cfg, m, &work, &exe, &opts) {
-            Ok(ir) => ir,
+        let (exe, ir) = match build_native(cfg, c, suite, m, link_args, rt, name) {
+            Ok(x) => x,
             Err(e) => return Outcome::Fail(e),
         };
-        if let Err(e) = cirka_driver::native::verify_ir(cfg, &work.join("out.ll")) {
-            cirka_testkit::save_failure(suite, &c.name, &[("out.ll", &ir)]);
-            return Outcome::Fail(format!("opt -passes=verify failed:\n{e}"));
-        }
         let memcheck = memcheck_run(cirka_testkit::under_valgrind(), rt, &c.header);
         if memcheck {
             cirka_testkit::note_valgrind_run();
@@ -556,85 +699,15 @@ pub fn check_native_linked(
                 "memcheck: skip"
             });
         }
-        let mut cmd = if memcheck {
-            cirka_testkit::valgrind_command(&exe)
-        } else {
-            std::process::Command::new(&exe)
-        };
-        cmd.env("CIRKA_STATS", "1").env("CIRKA_LEAK_CHECK", "1");
-        if let Some(a) = alloc {
-            cmd.env("CIRKA_ALLOC", a);
-        }
-        if rt == RuntimeKind::Tsan {
-            cmd.env("TSAN_OPTIONS", "halt_on_error=1");
-        }
-        for (k, v) in c.header.runtime_env() {
-            cmd.env(k, v);
-        }
+        let cmd = native_command(&exe, c, rt, alloc, memcheck);
         let out = match cirka_testkit::run_with_stdin(cmd, Some(stdin)) {
             Ok(o) => o,
             Err(e) => return Outcome::Fail(e.to_string()),
         };
-        if out.stderr.contains("ThreadSanitizer") {
-            return Outcome::Fail(format!("[{name}] ThreadSanitizer report:\n{}", out.stderr));
-        }
-        if memcheck && let Some(report) = cirka_testkit::valgrind_errors(&out) {
-            // The whole report also goes with the failure artifacts (ci-memcheck).
-            cirka_testkit::save_failure(suite, &c.name, &[("valgrind.txt", report)]);
-            return Outcome::Fail(format!("[{name}] valgrind reported errors:\n{report}"));
-        }
-        if out.stdout != reference.stdout {
-            cirka_testkit::save_failure(suite, &c.name, &[("out.ll", &ir)]);
-            return Outcome::Fail(format!(
-                "[{name}] native stdout differs from the interpreter\n{}{}",
-                cirka_testkit::line_diff(&reference.stdout, &out.stdout),
-                exit_and_stderr_tail(out.code, &out.stderr)
-            ));
-        }
-        if out.code != reference.exit_code {
-            return Outcome::Fail(format!(
-                "[{name}] exit code {} (interpreter: {})\n{}",
-                out.code, reference.exit_code, out.stderr
-            ));
-        }
-        if let Err(e) = check_limits(c, name, &out.stderr) {
+        if let Err(e) = check_native_output(
+            c, suite, name, memcheck, &ir, reference, interp_ok, leak_check, &out,
+        ) {
             return Outcome::Fail(e);
-        }
-        if !leak_check {
-            continue;
-        }
-        if out.stderr.contains("objects leaked")
-            || out.stderr.contains("debug runtime")
-            || out.stderr.contains("leak check skipped")
-            || out.stderr.contains("caf_held mismatch")
-        {
-            return Outcome::Fail(format!("[{name}] runtime report:\n{}", out.stderr));
-        }
-        let s = parse_stats(&out.stderr);
-        if interp_ok {
-            if s != Some((reference.stats.allocs, reference.stats.frees)) {
-                return Outcome::Fail(format!(
-                    "[{name}] allocs/frees {s:?}: expected the interpreter's ({}, {})",
-                    reference.stats.allocs, reference.stats.frees
-                ));
-            }
-            continue;
-        }
-        // Without the interpreter, each run checks its own counts: what it
-        // did not free is what the CAFs hold at exit (`caf_held`,
-        // 05-runtime.md §8). The CAFs a run evaluates may depend on the
-        // timing of its threads, so runs are not compared with each other
-        // (BUG-0345, 10-testing.md §2).
-        let Some(held) = stat(&out.stderr, "caf_held") else {
-            return Outcome::Fail(format!(
-                "[{name}] allocs/frees {s:?}: no caf_held\n{}",
-                out.stderr
-            ));
-        };
-        if !matches!(s, Some((a, f)) if a >= f && a - f == held) {
-            return Outcome::Fail(format!(
-                "[{name}] allocs/frees {s:?}: expected allocs − frees == caf_held ({held})"
-            ));
         }
     }
     Outcome::Pass

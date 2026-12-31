@@ -420,3 +420,198 @@ fn ffi_examples() {
         }
     });
 }
+
+/// The programs of [`bug0345_callback_late_repeat`]: the original test, whose
+/// thread may or may not yield in `waitScrubbed`, and the two variants that
+/// fix the timing either way (tests/cirkalang/run/v010/).
+const BUG0345_PROGRAMS: [&str; 3] = [
+    "callback_struct_args_late",
+    "callback_struct_args_late_yield",
+    "callback_struct_args_late_noyield",
+];
+
+/// How many times [`bug0345_callback_late_repeat`] runs each executable,
+/// unless `CIRKA_BUG0345_RUNS` says otherwise.
+const BUG0345_RUNS: usize = 300;
+
+/// The longest one run of a program may take: a hang fails the test instead
+/// of the job (the run harness has no such bound).
+const BUG0345_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// BUG-0345: how often the objects a run leaves at exit vary, and that
+/// the per-run rule holds on every run. Each of the three programs
+/// `callback_struct_args_late{,_yield,_noyield}` is built once for each
+/// native configuration that the run harness uses for it (debug, release
+/// and, with `-- tsan: 1` where ThreadSanitizer runs, `tsan` and
+/// `tsan-system`) and the executable is run N times (300; the environment
+/// variable `CIRKA_BUG0345_RUNS` changes it). Every run goes through
+/// `cirka_integration::check_native_output`, the checks of
+/// `check_native_linked` that `cirkalang_run` applies to a run: the exit
+/// code, the stdout of the `.stdout` file, no `ThreadSanitizer` report, no
+/// `objects leaked` or `caf_held mismatch`, and `allocs − frees ==
+/// caf_held` of that run alone (ADR-423).
+///
+/// One line per program and configuration shows whether the timing really
+/// varies (the failure of BUG-0345 held 2 objects on one run, 3 on
+/// another):
+///
+/// ```text
+/// bug0345-repeat <program> <runtime>: runs N, failures F, caf_held {v1: n1, v2: n2}
+/// ```
+///
+/// The distribution is not asserted on; the test fails when any run fails
+/// (every failure is printed with its program, runtime, run index and
+/// reason).
+///
+/// Time: a run of these programs is a few thread starts and the handshakes
+/// of the C helper (no sleeps), a few milliseconds with the debug and
+/// release runtimes, a few hundred at most under ThreadSanitizer (the
+/// start of its runtime dominates). With 300 runs that is about 2 to 5
+/// minutes on a CI runner in all, plus 12 builds of the executables (a
+/// second or two each) and, on a cold cache, the build of the runtimes.
+///
+/// Ignored: it runs only with the control lines of 10-testing.md §6.2
+/// (the way of `ir_hashes`), in the `misc` job:
+///
+/// ```text
+/// ci-shards: misc
+/// ci-filter: --release -- --ignored --test-threads=1 bug0345_callback_late_repeat
+/// ```
+#[test]
+#[ignore = "counts how often BUG-0345's runs differ; run by `ci-filter: ... --ignored ... bug0345_callback_late_repeat` (10-testing.md)"]
+fn bug0345_callback_late_repeat() {
+    use cirka_driver::pipeline::{Options, SourceTests, compile_core};
+    use std::collections::BTreeMap;
+
+    const SUITE: &str = "bug0345-repeat";
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let runs_each: usize = std::env::var("CIRKA_BUG0345_RUNS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| {
+            v.trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("CIRKA_BUG0345_RUNS must be a number, not `{v}`"))
+        })
+        .unwrap_or(BUG0345_RUNS);
+    assert!(runs_each > 0, "CIRKA_BUG0345_RUNS must be at least 1");
+    // The output starts with a newline: with `--nocapture` libtest has
+    // already printed `test <name> ... ` on the line.
+    println!();
+    let mut failures: Vec<String> = Vec::new();
+    for prog in BUG0345_PROGRAMS {
+        let path = repo_root().join(format!("tests/cirkalang/run/v010/{prog}.cirka"));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{prog}: {e}"));
+        let c = Case {
+            path,
+            name: format!("v010/{prog}"),
+            header: Header::parse(&src),
+        };
+        // As `cirkalang_run` has it: no interpreter for these programs, the
+        // native runs are compared with the `.stdout` file.
+        assert_eq!(c.header.get("skip-backend"), Some("interp"), "{prog}");
+        let (core, warnings) =
+            cirka_integration::compile_cirka_with(&c.path, SourceTests::Strip, &[])
+                .unwrap_or_else(|e| panic!("{prog}: {e}"));
+        assert!(
+            warnings.is_empty(),
+            "{prog}: unexpected warnings:\n{warnings}"
+        );
+        let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
+        let want_code: i32 = std::fs::read_to_string(c.expect_file("exitcode"))
+            .map(|s| s.trim().parse().unwrap())
+            .unwrap_or(0);
+        let link_args =
+            cirka_integration::c_helper(&cfg, &c, SUITE).unwrap_or_else(|e| panic!("{prog}: {e}"));
+        let mut opts = Options::new(&c.name);
+        opts.opt_level = 2;
+        opts.build_dir = cirka_testkit::work_dir(SUITE, &c.name);
+        let mir = match compile_core(core, &c.name, &opts, false) {
+            Ok(o) => o.mir,
+            Err(ds) => {
+                let ms: Vec<String> = ds.into_iter().map(|d| d.message).collect();
+                panic!("{prog}: {}", ms.join("\n"));
+            }
+        };
+        let reference = cirka_mir::interp::RunResult {
+            stdout: std::fs::read_to_string(c.expect_file("stdout")).unwrap_or_default(),
+            stderr: String::new(),
+            exit_code: want_code,
+            stats: Default::default(),
+            leaked: 0,
+            orderly: want_code == 0,
+        };
+        let configs = cirka_integration::native_runs(&cfg, &c).unwrap_or_else(|e| panic!("{e}"));
+        if !configs.iter().any(|(_, n, _)| *n == "tsan") {
+            println!("bug0345-repeat {prog}: ThreadSanitizer is not usable here, no tsan runs");
+        }
+        for (rt, name, alloc) in configs {
+            let (exe, ir) = match cirka_integration::build_native(
+                &cfg, &c, SUITE, &mir, &link_args, rt, name,
+            ) {
+                Ok(x) => x,
+                Err(e) => {
+                    failures.push(format!("{prog} {name}: build: {e}"));
+                    continue;
+                }
+            };
+            let mut failed = 0usize;
+            // How many runs held how many objects at exit (`None`: no
+            // `caf_held` in the statistics line).
+            let mut held: BTreeMap<Option<u64>, usize> = BTreeMap::new();
+            for i in 1..=runs_each {
+                let cmd = cirka_integration::native_command(&exe, &c, rt, alloc, false);
+                let out = match cirka_testkit::run_with_stdin_timeout(
+                    cmd,
+                    Some(&stdin),
+                    BUG0345_RUN_LIMIT,
+                ) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        failed += 1;
+                        failures.push(format!("{prog} {name} run {i}: {e}"));
+                        continue;
+                    }
+                };
+                *held
+                    .entry(cirka_integration::stat(&out.stderr, "caf_held"))
+                    .or_default() += 1;
+                if let Err(e) = cirka_integration::check_native_output(
+                    &c,
+                    SUITE,
+                    name,
+                    false,
+                    &ir,
+                    &reference,
+                    false,
+                    want_code == 0,
+                    &out,
+                ) {
+                    failed += 1;
+                    failures.push(format!("{prog} {name} run {i}: {e}"));
+                }
+            }
+            let dist: Vec<String> = held
+                .iter()
+                .map(|(v, n)| match v {
+                    Some(v) => format!("{v}: {n}"),
+                    None => format!("none: {n}"),
+                })
+                .collect();
+            println!(
+                "bug0345-repeat {prog} {name}: runs {runs_each}, failures {failed}, caf_held {{{}}}",
+                dist.join(", ")
+            );
+        }
+    }
+    for f in &failures {
+        println!("bug0345-repeat FAIL {f}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} run(s) broke the per-run rule (BUG-0345); they are listed above",
+        failures.len()
+    );
+}
