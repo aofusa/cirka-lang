@@ -1,0 +1,101 @@
+// Reuse of both cells when the field of a field is taken (BUG-0347,
+// 04-memory-model.md §2.3). `thunk` matches a stream cell `s = S.Cons(h, b)`
+// and, in the block after, its tail, the box `b = L.L(t)`, and builds
+// `S.Cons(h', L.L(t'))` from `step(h, t)` in the same block, as the thunk
+// of a lazy stream's map does after BUG-0344. The cell is known in that
+// block from its single predecessor (ADR-424), and the nested drop is split
+// so that both cells give tokens: `dup b; dup h; drop_reuse s` and
+// `dup t; drop_reuse b`. The backend tests each cell for uniqueness:
+//   - cell and box unique: the result reuses both (no new cell);
+//   - cell shared (the caller keeps it and shows it after): both tokens
+//     are null, the fields are counted, and the result is two new cells;
+//   - box shared (two cells hold it): the first call reuses the cell and
+//     allocates a box, leaving the old box to the other cell, whose call
+//     then finds it unique and reuses both.
+// Every object is freed in the end (the leak check). The round trip
+// strips the dups and drops: Perceus and the reuse analysis rebuild them.
+type S { Cons = 0 { h: ptr, t: ptr } }
+type L { L = 0 { v: ptr } }
+type I { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn step(h: ptr @owned, t: ptr @owned) -> (ptr, ptr) {
+entry:
+  ret (h, t)
+}
+
+fn thunk(s: ptr @owned) -> ptr {
+entry:
+  switch s { S.Cons => c1 }
+c1:
+  let h = proj s S.Cons.h
+  let b = proj s S.Cons.t
+  switch b { L.L => c2 }
+c2:
+  // `s` is known to be `S.Cons` here from `c1`, the only predecessor.
+  let t = proj b L.L.v
+  dup b
+  dup h
+  let ts = drop_reuse s
+  dup t
+  let tb = drop_reuse b
+  let (r, r1) = call step(h, t)
+  let b2 = alloc L.L(r1) reuse tb
+  let c = alloc S.Cons(r, b2) reuse ts
+  ret c
+}
+
+// Prints `h t` of a stream cell and frees it.
+fn show(s: ptr @owned) -> i64 {
+entry:
+  switch s { S.Cons => p0 }
+p0:
+  let h = proj s S.Cons.h
+  let b = proj s S.Cons.t
+  switch b { L.L => p1 }
+p1:
+  let t = proj b L.L.v
+  switch h { I.I => p2 }
+p2:
+  switch t { I.I => p3 }
+p3:
+  let hv = proj h I.I.v
+  let tv = proj t I.I.v
+  drop s
+  let _ = extern cirka_write_i64(hv)
+  let _ = extern cirka_write_char(32)
+  let _ = extern cirka_write_i64(tv)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let l1 = alloc L.L(i2)
+  let s1 = alloc S.Cons(i1, l1)
+  let r1 = call thunk(s1)
+  let _ = call show(r1)
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let l2 = alloc L.L(i4)
+  let s2 = alloc S.Cons(i3, l2)
+  dup s2
+  let r2 = call thunk(s2)
+  let _ = call show(r2)
+  let _ = call show(s2)
+  let i5 = alloc I.I(5)
+  let i6 = alloc I.I(6)
+  let i7 = alloc I.I(7)
+  let l3 = alloc L.L(i7)
+  dup l3
+  let s3 = alloc S.Cons(i5, l3)
+  let s4 = alloc S.Cons(i6, l3)
+  let r3 = call thunk(s3)
+  let _ = call show(r3)
+  let r4 = call thunk(s4)
+  let _ = call show(r4)
+  ret 0
+}
