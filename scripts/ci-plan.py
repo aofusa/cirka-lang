@@ -226,6 +226,13 @@ BENCH_SHA = re.compile(r"^[0-9a-f]{40}$")
 # The systems of the cross job (docker/Dockerfile.<name>) and its timeout in
 # minutes (the download of the SDK and the build take about 30).
 CROSS = {"windows": 90, "macos": 90}
+# Values of `ci-cross` that build with the Open SDK instead of the macOS SDK
+# the base image ships (FEAT-0354, D5; build-cross.sh macos --sdk open). Each
+# is also a key of CROSS_MORE, which gives its system, timeout and `runtime`.
+# It is a build beside `macos-runtime`, not a replacement: the matrix entry
+# has `sdk` "open" and the workflow names its artifact `cross-macos-open-sdk`,
+# so that one commit can run both and the two can be compared.
+CROSS_OPEN_SDK = ("macos-open-sdk",)
 # Values of `ci-cross` that build more than the toolchain: name -> (system,
 # timeout, tests, runtime). The runtime and the test binaries add about half
 # an hour. `tests` ("1") is build-cross.sh --tests (windows; it builds the
@@ -234,6 +241,7 @@ CROSS = {"windows": 90, "macos": 90}
 CROSS_MORE = {
     "windows-tests": ("windows", 120, "1", "0"),
     "macos-runtime": ("macos", 120, "0", "1"),
+    "macos-open-sdk": ("macos", 120, "0", "1"),
 }
 
 
@@ -294,7 +302,7 @@ def cross_list(value):
             names.append(n)
     # One build per system: `windows-tests` also builds what `windows` does.
     for n, (system, *_) in CROSS_MORE.items():
-        if n in names and system in names:
+        if n in names and system in names and n not in CROSS_OPEN_SDK:
             names.remove(system)
     return names
 
@@ -469,7 +477,9 @@ def main():
     # run.
     if tests and not par:
         parallel = max(1, parallel - bool(cross) - bench_job)
-    cross_include = [cross_entry(n) for n in cross] or [
+    cross_include = [
+        dict(cross_entry(n), sdk="open" if n in CROSS_OPEN_SDK else "") for n in cross
+    ] or [
         {"os": "none", "timeout": 5, "tests": "0", "runtime": "0"}
     ]
     cross_parallel = 1 if tests else min(len(cross_include), parallel)

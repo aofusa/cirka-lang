@@ -55,6 +55,14 @@
 #                            check-cross-artifacts.py --tests and uploaded as
 #                            cross-windows-tests, for scripts/win-run-tests.ps1
 #                            on the Windows host (CI does not run them)
+#                            `macos-open-sdk` (not in `all`) is `macos-runtime`
+#                            built with the Open SDK of dist/pins.toml instead
+#                            of the macOS SDK the base image ships
+#                            (build-cross.sh macos --runtime --sdk open,
+#                            FEAT-0354, D5): the same checks, uploaded as
+#                            cross-macos-open-sdk (logs: cross-logs-macos-
+#                            open-sdk), so that one commit with both values
+#                            gives two artifacts to compare
 #                            `macos-runtime` (not in `all`) is `macos` with
 #                            the runtime (build-cross.sh macos --runtime,
 #                            ADR-286): rt/<triple>/libcirka_rt.a and
@@ -714,7 +722,7 @@ jobs:
   # does not use the Docker image of the tests or the caches: the base
   # images and the SDKs are fetched by `docker build`.
   cross:
-    name: cross (${{ matrix.os }})
+    name: cross (${{ matrix.os }}${{ matrix.sdk == 'open' && ', open SDK' || '' }})
     needs: [plan]
     if: needs.plan.outputs.cross != ''
     runs-on: ubuntu-24.04
@@ -730,6 +738,8 @@ jobs:
       CROSS_TESTS: ${{ matrix.tests }}
       # "1": the runtime alone (macos-runtime).
       CROSS_RUNTIME: ${{ matrix.runtime }}
+      # "open": the Open SDK instead of the base image's (macos-open-sdk).
+      CROSS_SDK: ${{ matrix.sdk }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Free disk space
@@ -742,6 +752,7 @@ jobs:
           flags=()
           if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
           if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
+          if [ "$CROSS_SDK" = open ]; then flags+=(--sdk open); fi
           scripts/build-cross.sh "$TARGET_OS" ${flags[@]+"${flags[@]}"} --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
             | tee "$RUNNER_TEMP/cross-logs/build-$TARGET_OS.log"
       - name: Check the files
@@ -758,7 +769,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### cross ($TARGET_OS)"
+            echo "### cross ($TARGET_OS${CROSS_SDK:+, $CROSS_SDK SDK})"
             echo '```'
             cat "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log" 2>/dev/null || true
             ls -l "$RUNNER_TEMP/cross/$TARGET_OS" 2>/dev/null || true
@@ -769,7 +780,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
-          name: cross-${{ matrix.os }}
+          name: cross-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}
           # Not tests-win/ when the tests are built: cross-windows-tests holds them.
           path: |
             ${{ runner.temp }}/cross/${{ matrix.os }}
@@ -788,7 +799,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
-          name: cross-logs-${{ matrix.os }}
+          name: cross-logs-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}
           path: ${{ runner.temp }}/cross-logs
           retention-days: 7
           if-no-files-found: ignore
