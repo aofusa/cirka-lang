@@ -620,5 +620,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0343](bugs/BUG-0343-ir-text-overflows-test-stack.md) | `ir_text` が大きなプログラムでテストのスレッドのスタックをあふれさせる | done | minor | BUG-0340, FEAT-0336 |
 | [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | todo | minor | BUG-0340, BUG-0339, BUG-0343 |
 | [BUG-0346](bugs/BUG-0346-drop-spec-nested-fields.md) | drop の特殊化が、入れ子の欄 (欄の欄) の dup を扱わない (BUG-0344 の木で `bench/lazy-nth` が 1.37 倍遅い) | in-progress | major | BUG-0344, FEAT-1055 |
+| [BUG-0347](bugs/BUG-0347-reuse-nested-fields.md) | 欄の欄を取り出す形で、再利用 (FBIP) が効かない (BUG-0344 の木で `bench/lazy-nth` の命令数が 1.103 倍) | in-progress | major | BUG-0346, BUG-0344, FEAT-1055 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
