@@ -48,7 +48,9 @@ Linux の上で、Open SDK 11.3 (`dist/pins.toml` で固定) を使って macOS 
 3. 記号の一覧: 漏れた記号があれば、2 つの試験 (`macos_*_programs_link_on_linux`、`the_runtime_uses_only_listed_libsystem_symbols`) がまとめて報告する。一覧に足す前に、macOS 11.0 にあるかを確かめる。
 4. リンクの地図の形 (`# Object files:`、`[ n] path`) が想定どおりか。違えば `macos_link.rs` の `map_objects` を直す。
 5. `LC_BUILD_VERSION` の minos が 11.0、arm64 に `LC_CODE_SIGNATURE`、読み込む dylib が `/usr/lib` の libSystem だけ。
-6. `skipped:` の行が出ていないこと (`CIRKA_OPEN_SDK_DIR` がイメージにある)。
+6. `skipped:` の行が出ていないこと (`CIRKA_OPEN_SDK_DIR` がイメージにある。出れば `forbid` で区画が失敗する)。
+
+**査読 1 の修正 (2026-12-31、何も動かさずに書いた):** 記号の一覧に `_bzero`・`___bzero` を足した (ほかの Darwin の libcall はランタイムが作らないことをソースで確かめ、理由を一覧に書いた)。出力の未定義の記号は `llvm-nm` を `-u` なしで読む。リンクの地図は `<SDK>/usr/lib/` の `.tbd` を 1 つ以上求め、ほかの SDK のファイルを拒む。`SDKROOT` の試験は壊れた stub の偽の SDK で、lld の誤りがそのパスを名指すことを見る。`ci.yml` の `forbid` に `CIRKA_OPEN_SDK_DIR is not set` を足した。Mac では `-fuse-ld=lld` を配置の clang のときだけ足す (`Config::clang_in_layout`、ADR-262)。
 
 **D4・D5 に残すこと:**
 - D4 (FEAT-0353): 本物の Mac で動かす。ランタイムの記号 (特に `getentropy`・`_Unwind_*`・`___chkstk_darwin`・`__tlv_bootstrap`) が Open SDK の stub にあり、macOS 11.0 にあること。ad-hoc 署名のプログラムが Mac で起動すること。配布物の木のハッシュの再現と `dist/open-sdk.files.sha256`。
