@@ -33,6 +33,16 @@ _memchr
 _memcmp
 _bcmp
 _strlen
+# Darwin's zeroing entry points, which LLVM calls for Darwin targets in place
+# of memset(p, 0, n) when n is unknown or large: `bzero` on arm64
+# (AArch64SelectionDAGInfo, above 256 bytes) and `__bzero` on x86_64
+# (X86SelectionDAGInfo). The runtime makes such memsets: bytes.rs
+# (`write_bytes(.., 0, n - old)`), alloc.rs and bigint.rs (`write_bytes(p, 0,
+# size)`), and the zeroed arrays `[kevent_t::EMPTY; 31]` (992 bytes,
+# sys/macos.rs) and `[null_mut(); 256]` (debug.rs). Both are in libSystem
+# (libsystem_platform) since long before macOS 11.0.
+_bzero
+___bzero
 
 # ---- files and directories (macOS 10.x). x86_64 has the 64-bit inode
 # variants under their own names; arm64 has only the plain ones.
@@ -204,6 +214,26 @@ _ldexp
 _frexp
 _scalbn
 _remainder
+
+# ---- the Darwin libcalls that are not listed, because the runtime cannot
+# produce them (checked on its source, FEAT-0352's review). A new one fails
+# the test and is checked as above.
+# - memset_pattern16 (LoopIdiomRecognize, a loop storing a constant of 2 to
+#   16 bytes that is not one repeated byte): every constant fill of the
+#   runtime is zero or one repeated byte (`[-1; n]`, 0xAB, b'#').
+# - __sincos_stret, __sincosf_stret (a sin and a cos of one value): the
+#   runtime calls sinf and cosf (rope_cache of cirka-kernels, dense/abi.rs)
+#   as C functions that may set errno, which LLVM does not pair; it uses no
+#   sin or cos intrinsic.
+# - __exp10, __exp10f (pow(10, x)): the base of its one powf is an argument.
+# - floor, ceil, trunc, round, rint, nearbyint and their f forms, which the
+#   x86_64 baseline CPU (no SSE4.1) calls for the rounding intrinsics: the
+#   runtime uses none (round_half_away of cirka-kernels converts to an
+#   integer; `_mm256_floor_ps` is a vroundps in an AVX2 function). The
+#   double forms and floorf, ceilf, roundf, truncf are above for generated
+#   code.
+# - libm: the runtime calls powf, cosf and sinf (above); sqrtf only on CPUs
+#   other than x86_64 and aarch64 (an instruction there).
 
 # ---- unwinding: the personality routine reads the unwinder's records.
 # libSystem re-exports libunwind; whether the Open SDK's stub lists them is
