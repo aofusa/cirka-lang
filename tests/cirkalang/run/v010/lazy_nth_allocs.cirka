@@ -1,0 +1,42 @@
+-- syntax: v2
+-- max-allocs: 10000
+-- The two `nth` loops of bench/lazy-nth over 1000 elements (BUG-0348).
+-- The CPR workers of `from` and `mapS` kept a strict binding of the
+-- tail's `Lazy` box that nothing used: one more box and one more thunk
+-- per call, 15015 allocations in all instead of 9009 (3003 worker
+-- calls, two each). The bound is about halfway between 9009 and 11011,
+-- the count if only `mapS` kept the box.
+module Main;
+
+import Data.Lazy;
+
+data Stream(a : Type) { Cons a (Lazy (Stream a)); }
+
+fn headS[implicit a : Type](x0 : Stream a) -> a {
+  match x0 {
+    Cons x _ => x;
+  }
+}
+
+fn tailS[implicit a : Type](x0 : Stream a) -> Stream a {
+  match x0 {
+    Cons _ t => force t;
+  }
+}
+
+fn from(n : Int) -> Stream Int { Cons n (delay (\_ => from (n + 1))) }
+
+fn mapS[implicit a : Type, implicit b : Type](f : a -> b, x1 : Stream a) -> Stream b {
+  match x1 {
+    Cons x t => Cons (f x) (mapLazy (mapS f) t);
+  }
+}
+
+fn nth[implicit a : Type](k : Int, s : Stream a) -> a {
+  if (k <= 0) { headS s } else { nth (k - 1) (tailS s) }
+}
+
+fn main() -> IO () do {
+  print (nth 1000 (from 0));
+  print (nth 1000 (mapS (\x => x * 3) (from 0)))
+}
