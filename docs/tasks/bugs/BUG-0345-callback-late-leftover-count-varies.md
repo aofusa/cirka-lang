@@ -1,6 +1,6 @@
 # BUG-0345: `callback_struct_args_late` のリリースのランタイムで、残るオブジェクトが時々 1 つ多い
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: BUG-0344 の全体の実行 52801091331 (881959d3) の `test (cirkalang-run)`。`tests/cirkalang/run/v010/callback_struct_args_late.cirka`
 - 関連: BUG-0342, BUG-0344
@@ -60,7 +60,8 @@
 
 ## 修正
 
-- [ ] 落ちる割合を CI で数える (同じテストを何回も流す)
+- [x] 落ちる割合を CI で数える (同じテストを何回も流す)
+  - CI 53010507392: 3 つのプログラム × 4 つの構成 × 300 回 = 3,600 回で、落ちたのは 0 回 (下のメモ)。
 - [x] 残った 1 つが何かを突き止める (リリースのランタイムの残りの内訳。TSan の構成でこのテストを流す)
   - yield の道だけが評価する CAF `g.Std.Thread.yield` の閉包 (上の「原因」)。TSan の報告はない。
 - [x] 原因に応じて、ランタイムを直す (参照数の競合なら)、またはテストの比べ方を直す
@@ -90,3 +91,11 @@
   ```
 
   `check_native_linked` は `native_runs`・`build_native`・`native_command`・`check_native_output` に分けた (検査の中身は同じ)。未了の項目は、調整役が CI の結果で閉じる。
+- 2026-12-31 (調整役、CI の結果で閉じる): **落ちる割合 = 3,600 回のうち 0 回。** CI 53010507392 (`fix/p5-b0345-rate` 7f608b34。試した木はこのコミットの木と同じ) の `test (misc)` が、上の制御行で `bug0345_callback_late_repeat` だけを流した (1 passed、ほかは filtered out)。
+  - 12 行 (3 つのプログラム × debug・release・tsan・tsan-system)。どれも `runs 300, failures 0`。この実行機では TSan が使えた (`skipped tsan runs` の行はない)。
+  - 分布 (`caf_held` と `leftover` は、どの構成でも各回で一致した):
+    - `callback_struct_args_late`: debug・release・tsan は `{2: 300}`。tsan-system は `{2: 299, 3: 1}`。
+    - `callback_struct_args_late_yield`: 4 つの構成すべてで `{3: 300}`。
+    - `callback_struct_args_late_noyield`: 4 つの構成すべてで `{2: 300}`。
+  - 読み: 元のテストは 1,200 回のうち 1,199 回が yield しない道 (残る 2)、1 回 (tsan-system) が yield の道 (残る 3) を通った (上の「原因」)。どちらの回も `caf_held` と一致したので、各回の `caf_held` と比べる今の比べ方 (上の「修正」の 3 つめ) では落ちない。時機を固定した 2 つは、道のとおりの値 (yield は 3、noyield は 2) だけだった。
+  - テストの時間は 1,890.5 秒 (約 32 分。12 のビルドを含む)。`tests/ffi_examples.rs` の注釈の「2 to 9 minutes」は外れている。次に `tests/ffi_examples.rs` を変えるコードの単位で直す (全体の実行を流すため。この docs だけの区切りでは変えない)。
