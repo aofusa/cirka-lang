@@ -5209,7 +5209,7 @@ fn mac_checkout(name: &str) -> Tmp {
         .replace("with_timeout 60 env", "with_timeout 2 env");
     put(&co, "scripts/mac-run-tests.sh", &script);
     std::fs::create_dir_all(co.join("lib/cirkalang")).unwrap();
-    let programs: [(&str, &[(&str, &str)]); 12] = [
+    let programs: [(&str, &[(&str, &str)]); 13] = [
         (
             "ok",
             &[
