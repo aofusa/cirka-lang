@@ -337,7 +337,7 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 - clang がない (PATH にも同梱にもない): 誤りで止め、`CIRKA_CLANG` と配置を案内する。
 - clang の版が `CIRKA_LLVM_VERSION` と違う: **古い clang は IR を読めない** ので、リンクの前に `clang --version` の主版を確かめ、違えば誤りにする (D1)。今は読めずに clang の診断が出る。
 - **ターゲットの部品がない** (軽いイメージで windows・macos 向けを求めた。または、Windows・macOS のアーカイブで、自分の OS 以外を求めた): リンクの失敗にせず、リンクの前に誤りにする。D1 が、ターゲットごとに要る部品 (ランタイム・sysroot・リンカ) の有無を確かめ、ない部品を名指す。文言は、イメージにもアーカイブにも合う形にする:
-  `error: target `x86_64-pc-windows-msvc` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-msvc, lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR, the MSVC CRT and Windows SDK libraries, which selects the msvc form instead). This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
+  `error: target `x86_64-pc-windows-msvc` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib (or CIRKA_RUNTIME_DIR, the rt/ of scripts/build-cross.sh windows --runtime), lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR, the MSVC CRT and Windows SDK libraries, which selects the msvc form instead). This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
   (部品の名前は実際に欠けているものを並べる。「cross image」と「Linux archive」の案内は、約束する 2 つの配布物 (§8.3) を指す。)
 - z3 がない: 今のとおり、検証を使うプログラムは誤り (または検証を飛ばす設定) になる。誤りは z3 と `CIRKA_Z3` を名指す。z3 なしで出す Windows のアーカイブ (§3・§8.3。ビルドが失敗したとき) も同じ誤りになる。
 - libclang がない: `bindgen` だけが誤りになる。
