@@ -10636,7 +10636,7 @@ fn the_mingw_maps_reach_the_output_directory_and_the_upload() {
     );
     assert!(
         !upload.contains("maps"),
-        "the maps are excluded from the upload: {upload}"
+        "the upload names the maps (it must take them with the rest of the directory): {upload}"
     );
     assert!(
         ci.contains(
