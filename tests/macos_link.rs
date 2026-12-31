@@ -337,13 +337,37 @@ fn the_symbol_list_is_well_formed() {
 /// and `-lpthread` resolve to its stubs there).
 const LIBSYSTEM_LIBS: [&str; 4] = ["c", "m", "pthread", "dl"];
 
+/// The offset just after the next `extern "C"` of `text`, with any
+/// whitespace between the two words, as the lexer allows; `None` when there
+/// is none. `extern` must start a word.
+fn next_extern_c(text: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("extern") {
+        let start = from + at;
+        let after = start + "extern".len();
+        let word_start = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let rest = &text[after..];
+        let gap = rest.len() - rest.trim_start().len();
+        if word_start && rest[gap..].starts_with("\"C\"") {
+            return Some(after + gap + "\"C\"".len());
+        }
+        from = after;
+    }
+    None
+}
+
 /// The C functions that a source of `lib/cirkalang` imports from libSystem:
 /// the `fn` declarations of each `extern "C"` block whose `link`s are all in
 /// [`LIBSYSTEM_LIBS`], by the name that the linker sees (the string after
-/// `=`, when there is one). `--` comments are skipped, and a block may hold
-/// `struct`s with their own braces. A block that links another library
-/// (`SDL3`, `vulkan`, `ssl`, ...) is not libSystem's. An `extern "C"` that
-/// is not such a block is an error, so that the scan never skips one.
+/// `=`, when there is one: `"&sym"` takes the address of `sym`, and
+/// `"wrapper"` and `"dynamic"` name no symbol; spec-v0.0.6.md §1.5).
+/// `--` comments are skipped, and a block may hold `struct`s with their own
+/// braces. A block that links another library (`SDL3`, `vulkan`, `ssl`, ...)
+/// is not libSystem's. An `extern "C"` that is not such a block is an error,
+/// so that the scan never skips one.
 fn libsystem_imports(src: &str) -> Result<Vec<String>, String> {
     const HEAD: &str = "extern \"C\"";
     let text = src
@@ -353,8 +377,8 @@ fn libsystem_imports(src: &str) -> Result<Vec<String>, String> {
         .join("\n");
     let mut names = Vec::new();
     let mut rest = text.as_str();
-    while let Some(at) = rest.find(HEAD) {
-        rest = &rest[at + HEAD.len()..];
+    while let Some(after) = next_extern_c(rest) {
+        rest = &rest[after..];
         let open = rest
             .find('{')
             .ok_or_else(|| format!("an `{HEAD}` without a block"))?;
@@ -403,10 +427,14 @@ fn libsystem_imports(src: &str) -> Result<Vec<String>, String> {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
-                names.push(match decl.rsplit_once('=') {
-                    Some((_, symbol)) => symbol.trim().trim_matches('"').to_string(),
+                let symbol = match decl.rsplit_once('=') {
+                    Some((_, s)) => s.trim().trim_matches('"').to_string(),
                     None => name,
-                });
+                };
+                match symbol.as_str() {
+                    "wrapper" | "dynamic" => {}
+                    s => names.push(s.strip_prefix('&').unwrap_or(s).to_string()),
+                }
             }
         }
         rest = &rest[close + 1..];
@@ -446,10 +474,24 @@ extern "C" {
 private extern "cirka" {
   fn cirka_errno() -> IO Int;
 }
+extern
+  "C" {
+  fn getuid() -> IO CUInt;
+  fn environAddress() -> Ptr (Ptr CChar) = "&environ";
+  fn mkCallback(Callback) -> IO (FunPtr Callback) = "wrapper";
+  fn callCallback(FunPtr Callback) -> Callback = "dynamic";
+}
 "#;
     assert_eq!(
         libsystem_imports(src).unwrap(),
-        ["getpid", "cirka_call", "atanh", "fopen"]
+        [
+            "getpid",
+            "cirka_call",
+            "atanh",
+            "fopen",
+            "getuid",
+            "environ"
+        ]
     );
     // What the scan cannot read is an error, not a block without names.
     assert!(libsystem_imports("extern \"C\" {\n  fn f() -> IO ();\n").is_err());
@@ -930,40 +972,49 @@ fn the_runtime_uses_only_listed_libsystem_symbols() {
 }
 
 /// Every name of the list is exported by the Open SDK 11.3 (23 §5.5): it is
-/// a word of `usr/lib/libSystem.B.tbd` or of a stub of `usr/lib/system`
-/// (the libraries that libSystem re-exports; lld reads them from either).
-/// The links above check what six programs use, for each CPU; this checks
-/// the whole list, on which the checks of the runtime and of the libraries
-/// rest. It does not tell the CPUs apart (a name of x86_64 only, such as
+/// a word of its libSystem stub, `usr/lib/libSystem.B.tbd`. The pinned SDK
+/// has it as one TBD v4 document whose only section is `exports` (no
+/// `usr/lib/system`, no re-exported libraries), and the check asserts that
+/// shape: a section of `undefineds` would make a used name count as an
+/// exported one, and a stub of another shape needs another reader. The links
+/// above check what six programs use, for each CPU; this checks the whole
+/// list, on which the checks of the runtime and of the libraries rest. It
+/// does not tell the CPUs apart (a name of x86_64 only, such as
 /// `_readdir$INODE64`, passes), nor macOS 11.0 from 11.3: that is the
 /// availability in the headers, and D4 (FEAT-0353).
 #[test]
-fn the_listed_symbols_are_in_the_open_sdk_stubs() {
+fn the_listed_symbols_are_in_the_open_sdk_stub() {
     let Some(sdk) = open_sdk() else {
         return;
     };
-    let mut stubs = vec![sdk.join("usr/lib/libSystem.B.tbd")];
-    if let Ok(dir) = std::fs::read_dir(sdk.join("usr/lib/system")) {
-        stubs.extend(
-            dir.map(|e| e.unwrap().path())
-                .filter(|p| p.extension() == Some(OsStr::new("tbd"))),
-        );
-    }
-    let mut words = BTreeSet::new();
-    for s in &stubs {
-        let text = std::fs::read_to_string(s).unwrap_or_else(|e| panic!("{}: {e}", s.display()));
-        words.extend(tbd_words(&text));
-    }
+    let stub = sdk.join("usr/lib/libSystem.B.tbd");
+    let text = std::fs::read_to_string(&stub).unwrap_or_else(|e| panic!("{}: {e}", stub.display()));
+    let keys: BTreeSet<&str> = text
+        .lines()
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
+        .filter_map(|l| l.split_once(':').map(|(k, _)| k))
+        .collect();
+    assert!(
+        text.starts_with("--- !tapi-tbd\n")
+            && text.matches("--- !tapi-tbd").count() == 1
+            && keys.contains("exports")
+            && !keys
+                .iter()
+                .any(|k| k.contains("undefined") || k.contains("reexport")),
+        "{} is not the one TBD v4 document of exports that this check reads (its keys: {keys:?})",
+        stub.display()
+    );
+    let words = tbd_words(&text);
     let missing: Vec<String> = allowed_symbols()
         .into_iter()
         .filter(|s| !words.contains(s))
         .collect();
     assert!(
         missing.is_empty(),
-        "{SYMBOLS_FILE} lists names that no stub of the Open SDK exports ({} files: \
-         usr/lib/libSystem.B.tbd and usr/lib/system/*.tbd): {}. A program that uses one \
-         does not link for macOS: find where the name comes from before keeping it.",
-        stubs.len(),
+        "{SYMBOLS_FILE} lists names that the Open SDK's stub ({}) does not export: {}. \
+         A program that uses one does not link for macOS: find where the name comes from \
+         before keeping it.",
+        stub.display(),
         missing.join(" ")
     );
 }

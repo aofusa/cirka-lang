@@ -17,7 +17,10 @@
 # one; 190 are declared in its usr/include, 35 of them with a macOS
 # availability, from 10.4 to 10.12, and 155 with none; the other 5
 # (___bzero, ___stack_chk_fail, ___stack_chk_guard, ___chkstk_darwin,
-# dyld_stub_binder) are in no header. None is newer than macOS 11.0.
+# dyld_stub_binder) are in no header: names of the compiler and the linker,
+# old by general knowledge. So no header gives a listed name a macOS
+# availability newer than 10.12; that macOS 11.0 itself has every name is
+# what D4 (FEAT-0353) checks on a Mac.
 #
 # The list is the union of what the runtime's `extern "C"` declarations for
 # macOS name (crates/cirka-runtime/src/sys/{posix,macos}.rs, os.rs, io.rs,
@@ -27,8 +30,8 @@
 # reads them all), what the C parts of compiler-builtins in the runtime
 # archive call (compiler-rt), what clang and LLVM call for generated code
 # (the C library and libm), and what lld adds. The test
-# `the_listed_symbols_are_in_the_open_sdk_stubs` checks that the Open SDK's
-# stubs export every name (macOS 11.3; not 11.0, which the headers tell).
+# `the_listed_symbols_are_in_the_open_sdk_stub` checks that the Open SDK's
+# stub exports every name (macOS 11.3; not 11.0, which the headers tell).
 
 # ---- memory and the C string functions (LLVM's libcalls, compiler-builtins)
 _malloc
