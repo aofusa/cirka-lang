@@ -9177,8 +9177,8 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
             "llvm-mingw",
             "rust",
             "layout",
-            "link",
             "compilers",
+            "link",
             "artifact"
         ],
         "{file}"
@@ -9229,7 +9229,10 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
         "-p cirka-runtime --features debug-rt",
         "bash scripts/build-mingw-layout.sh /layout",
         "COPY --from=layout /layout /opt/cirka",
-        "CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win",
+        "CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win",
+        "COPY --from=compilers /rt-tests /rt-tests",
+        "COPY scripts/win-cui-manifest.sh scripts/win-cui-manifest.sh",
+        "COPY apps/games-core apps/games-core",
         "FROM scratch AS artifact",
         "COPY --from=link /out/ /",
         "COPY --from=compilers /out/ /",
@@ -9239,7 +9242,12 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
     }
     // What the tools of the tree need from the system (D1a), and nothing of
     // the compiler's sources or the libraries beside the tree.
-    let link = &code[code.find("FROM ubuntu:24.04 AS link").unwrap()..compilers_at];
+    let link = &code[code.find("FROM ubuntu:24.04 AS link").unwrap()..artifact_at];
+    assert!(
+        compilers_at < code.find("FROM ubuntu:24.04 AS link").unwrap(),
+        "the stage compilers is before the stage that copies from it"
+    );
+    assert!(!link.to_lowercase().contains("gnullvm"), "{link}");
     assert!(link.contains("libstdc++6 zlib1g libzstd1"), "{link}");
     for refused in [
         "llvm",
@@ -9520,10 +9528,21 @@ fn with_tls(mut pe: Vec<u8>) -> Vec<u8> {
     pe
 }
 
+/// The games of the checker's `CUI_GAMES`.
+fn cui_games() -> Vec<String> {
+    checker_tuple(&read("scripts/check-cross-artifacts.py"), "CUI_GAMES")
+}
+
+/// The cases of the fake CUI apps of `mingw_tree`.
+const CUI_CASES: [&str; 2] = ["new", "play"];
+
 /// A `tests-win/` of the mingw form in `dir` for `programs`, each with the
-/// release and the debug executable `exe`, a manifest of the msvc form's
-/// layout, the list `dir/list.txt` (with comments) and good compilers
-/// `dir/cirka.exe` and `dir/achc.exe`. Returns the list.
+/// release and the debug executable `exe`; the CUI app of every game of
+/// `CUI_GAMES` (both executables `exe`, with the two cases of `CUI_CASES`
+/// each) and one `runtime-cirka_rt.exe` (what a gnullvm Rust test
+/// executable imports); a manifest of the msvc form's layout, the list
+/// `dir/list.txt` (with comments) and good compilers `dir/cirka.exe` and
+/// `dir/achc.exe`. Returns the list.
 fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
     let t = dir.join("tests-win");
     for sub in ["bin", "expected", "stdin"] {
@@ -9539,6 +9558,19 @@ fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
             ));
         }
     }
+    for game in cui_games() {
+        for name in [format!("{game}_cui"), format!("{game}_cui-debug")] {
+            std::fs::write(t.join(format!("bin/{name}.exe")), exe).unwrap();
+            for case in CUI_CASES {
+                std::fs::write(t.join(format!("expected/{name}-{case}.stdout")), "x\n").unwrap();
+                manifest.push_str(&format!(
+                    "{name}-{case}\tbin/{name}.exe\texpected/{name}-{case}.stdout\t0\t-\targs\n"
+                ));
+            }
+        }
+    }
+    std::fs::write(t.join("bin/runtime-cirka_rt.exe"), mingw_compiler_good()).unwrap();
+    manifest.push_str("runtime-cirka_rt\tbin/runtime-cirka_rt.exe\t-\t0\t-\t--test-threads=1\n");
     std::fs::write(t.join("manifest.tsv"), manifest).unwrap();
     let mut list = String::from("# programs\n\n");
     for (i, p) in programs.iter().enumerate() {
@@ -9566,8 +9598,14 @@ fn the_mingw_checker_accepts_a_good_tree_and_names_each_bad_file() {
     let (code, out) = check("windows-mingw", &d, &["--list", list]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("FAIL"), "{out}");
+    let cases = 2 * cui_games().len() * CUI_CASES.len();
+    let entries = 4 + cases + 1;
+    let executables = 4 + 2 * cui_games().len() + 1;
     assert!(
-        out.contains("4 entries, 4 executables, 2 programs x 2"),
+        out.contains(&format!(
+            "{entries} entries, {executables} executables: 2 programs x 2, {} CUI apps x 2 with {cases} case lines, 1 runtime test executable",
+            cui_games().len()
+        )),
         "{out}"
     );
     assert!(out.contains("has a TLS directory"), "{out}");
@@ -9814,6 +9852,12 @@ fn the_mingw_checker_takes_the_list_and_has_a_self_test() {
         "mingw: an empty import list",
         "mingw: KERNEL32 only (the msvc form)",
         "mingw: __CxxFrameHandler3 from another DLL",
+        "set: a good set",
+        "set: a missing CUI executable",
+        "set: a CUI line whose executable is missing",
+        "set: no runtime executable",
+        "runtime test: libunwind named",
+        "kind: a runtime test",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
@@ -9852,7 +9896,8 @@ fn the_mingw_compilers_stage_builds_cirka_and_achc_with_gnullvm() {
     );
     let code = dockerfile_code(&text);
     let from = code.find("FROM tool AS compilers").unwrap();
-    let to = code.find("FROM scratch AS artifact").unwrap();
+    let to = code.find("FROM ubuntu:24.04 AS link").unwrap();
+    let artifact_at = code.find("FROM scratch AS artifact").unwrap();
     let stage = &code[from..to];
     for want in [
         "COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw",
@@ -9900,7 +9945,7 @@ fn the_mingw_compilers_stage_builds_cirka_and_achc_with_gnullvm() {
     // The linker is not set for the msvc target or any other.
     assert_eq!(code.matches("_LINKER=").count(), 1, "{file}");
     // The files are in the artifact beside /tests-win (the link stage's).
-    let artifact = &code[to..];
+    let artifact = &code[artifact_at..];
     assert!(artifact.contains("COPY --from=link /out/ /"), "{artifact}");
     assert!(
         artifact.contains("COPY --from=compilers /out/ /"),
@@ -10220,4 +10265,361 @@ fn the_mingw_checker_wants_both_compilers_and_no_dll_beside_them() {
     std::fs::write(d.join("cirka.exe"), &usual).unwrap();
     let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
     assert_eq!(code, 0, "{out}");
+}
+
+// ---- the mingw set holds every Windows test (FEAT-0351, D2, unit 3b) ----
+
+/// The stage `compilers` also builds the unit tests of `cirka-runtime` for
+/// gnullvm, with the stage's own linker and `RUSTFLAGS` (set once, by `ENV`,
+/// before both builds), no xwin or MSVC file and no cache mount; the
+/// executables go to `/rt-tests`, not to `/out` (which holds the two
+/// compilers), and the `link` stage takes them with `COPY --from` and gives
+/// the script their directory in `RUNTIME_TESTS`. The artifact does not hold
+/// them.
+#[test]
+fn the_mingw_image_builds_the_runtime_unit_tests_for_gnullvm_and_delivers_them_to_link() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let code = dockerfile_code(&read(file));
+    let from = code.find("FROM tool AS compilers").unwrap();
+    let link_at = code.find("FROM ubuntu:24.04 AS link").unwrap();
+    let artifact_at = code.find("FROM scratch AS artifact").unwrap();
+    assert!(from < link_at && link_at < artifact_at);
+    let stage = &code[from..link_at];
+    let env_at = stage
+        .find("CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS=\"-C target-feature=+crt-static -C strip=debuginfo\"")
+        .unwrap();
+    let linker_at = stage
+        .find("CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang")
+        .unwrap();
+    let test_at = stage
+        .find("cargo test --no-run --release --locked -p cirka-runtime --target x86_64-pc-windows-gnullvm")
+        .expect("the unit tests are built in the compilers stage");
+    let build_at = stage
+        .find("cargo build --release --locked --target x86_64-pc-windows-gnullvm -p cirka -p achc")
+        .unwrap();
+    assert!(env_at < build_at && linker_at < build_at && build_at < test_at);
+    // The settings are the stage's: no other linker or flags for the tests.
+    assert_eq!(stage.matches("_LINKER=").count(), 1);
+    assert_eq!(stage.matches("_RUSTFLAGS=").count(), 1);
+    let run = &stage[stage[..test_at].rfind("RUN ").unwrap()..];
+    for want in [
+        "--message-format=json",
+        "\"reason\":\"compiler-artifact\"",
+        "\"test\":true",
+        "\"executable\":",
+        "test -s /tmp/rt-tests.txt",
+        "mkdir -p /rt-tests",
+        "cp {} /rt-tests/",
+        "ls -l /rt-tests",
+    ] {
+        assert!(run.contains(want), "the test build lacks {want:?}: {run}");
+    }
+    for refused in [
+        "RUSTFLAGS",
+        "--target-dir",
+        "/out",
+        "--mount",
+        "xwin",
+        "msvc",
+        "sdk",
+    ] {
+        assert!(
+            !run.to_lowercase().contains(&refused.to_lowercase()),
+            "the test build has {refused:?}: {run}"
+        );
+    }
+    // /out keeps only the two compilers.
+    assert!(stage.contains(
+        "cp target/x86_64-pc-windows-gnullvm/release/cirka.exe target/x86_64-pc-windows-gnullvm/release/achc.exe /out/;"
+    ));
+    assert_eq!(stage.matches("/out").count(), 3, "{stage}");
+    // The link stage receives them and tells the script where they are.
+    let link = &code[link_at..artifact_at];
+    assert!(
+        link.contains("COPY --from=compilers /rt-tests /rt-tests"),
+        "{link}"
+    );
+    assert!(
+        link.contains("RUN CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win"),
+        "{link}"
+    );
+    // What the CUI apps need, and only that.
+    for want in [
+        "COPY scripts/win-cui-manifest.sh scripts/win-cui-manifest.sh",
+        "COPY apps/games-core apps/games-core",
+    ] {
+        assert!(link.contains(want), "{link}");
+    }
+    assert!(!link.contains("COPY . "), "{link}");
+    assert!(
+        !code[artifact_at..].contains("rt-tests"),
+        "the artifact has the tests"
+    );
+    assert!(!code.contains("--mount=type=cache"), "{file}");
+}
+
+/// `build-win-tests-mingw.sh` builds the CUI app of every game twice, with
+/// the arguments of the smoke programs and the loop of `build-win-tests.sh`
+/// (found, not listed), writes the case lines with `win-cui-manifest.sh` and
+/// counts them with `--check`; it copies each unit test executable of
+/// `$RUNTIME_TESTS` to `bin/runtime-<stem>.exe` with the msvc set's line, and
+/// fails when there is no CUI project or no test executable.
+#[test]
+fn the_mingw_link_script_builds_the_cui_apps_and_places_the_runtime_unit_tests() {
+    let sh = read("scripts/build-win-tests-mingw.sh");
+    let msvc = read("scripts/build-win-tests.sh");
+    for want in [
+        ": \"${RUNTIME_TESTS:?set RUNTIME_TESTS}\"",
+        "for game_dir in apps/games-core/*/cui; do",
+        "[ -f \"$game_dir/cirka.toml\" ] || continue",
+        "game=$(basename \"$(dirname \"$game_dir\")\")_cui",
+        "bash scripts/win-cui-manifest.sh \"$exe\" \"$game_dir/tests/cases\" \"$out\" || failed+=(\"$exe cases\")",
+        "bash scripts/win-cui-manifest.sh --check \"$game\" \"$game_dir/tests/cases\" \"$out\" || failed+=(\"$game manifest\")",
+        "no apps/games-core/*/cui project",
+        "failed+=(\"cui apps\")",
+        "for exe in \"$RUNTIME_TESTS\"/*.exe; do",
+        "stem=${stem%-*}",
+        "name=\"runtime-$stem\"",
+        "cp \"$exe\" \"$out/bin/$name.exe\"",
+        "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$name\" \"bin/$name.exe\" - 0 - --test-threads=1 >>\"$manifest\"",
+        "no test executable of cirka-runtime in $RUNTIME_TESTS",
+        "failed+=(\"cirka-runtime tests\")",
+    ] {
+        assert!(sh.contains(want), "build-win-tests-mingw.sh lacks {want:?}");
+    }
+    // The CUI loop is the msvc script's, word for word (the same `cirka
+    // build` arguments as the smoke programs of this script: no SDK).
+    let body = |s: &str| {
+        let at = s.find("for game_dir in apps/games-core/*/cui; do").unwrap();
+        let end = at + s[at..].find("if [ \"$cui\" = 0 ]; then").unwrap();
+        s[at..end].to_string()
+    };
+    assert_eq!(body(&sh), body(&msvc));
+    assert!(body(&sh).contains(
+        "args=(build \"--target=$triple\" \"--runtime=$runtime\" \"--build-dir=$work/$exe\""
+    ));
+    // The runtime's printf line is the msvc script's.
+    let line = "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$name\" \"bin/$name.exe\" - 0 - --test-threads=1 >>\"$manifest\"";
+    assert!(msvc.contains(line));
+    // The loop names no game, and the script has no cargo or xwin step.
+    for game in cui_projects() {
+        assert!(!body(&sh).contains(&game), "the loop names {game}");
+    }
+    let code: String = sh
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for refused in ["cargo", "xwin", "export CIRKA_WINDOWS_SDK_DIR"] {
+        assert!(!code.contains(refused), "the script runs {refused:?}");
+    }
+    // The work directory is removed after the CUI builds and before the
+    // runtime's tests are placed; the counts of the summary say all three.
+    assert!(sh.contains(
+        "$programs executables of $entries programs, $cui CUI apps, $units runtime test executables"
+    ));
+    let r = Command::new("bash")
+        .arg("-n")
+        .arg(root().join("scripts/build-win-tests-mingw.sh"))
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// Runs the mingw checker on a tree with a change.
+fn mingw_changed(name: &str, change: impl Fn(&Path)) -> (i32, String) {
+    let d = fresh(name);
+    let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    change(&d.join("tests-win"));
+    check("windows-mingw", &d, &["--list", list.to_str().unwrap()])
+}
+
+/// Keeps the manifest lines for which `keep` says yes.
+fn keep_manifest_lines(tests: &Path, keep: impl Fn(&str) -> bool) {
+    let path = tests.join("manifest.tsv");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| keep(l)).collect();
+    std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+}
+
+/// The first `ok` line of the checker's output that names `exe`.
+fn ok_line<'a>(out: &'a str, exe: &str) -> &'a str {
+    out.lines()
+        .find(|l| l.starts_with("ok") && l.contains(exe))
+        .unwrap_or_else(|| panic!("no ok line for {exe}: {out}"))
+}
+
+/// A tree with the CUI apps of every game and the runtime's test passes, and
+/// the `ok` line names the counts of the three kinds. A runtime test is
+/// checked by the compilers' rules (its line says `no DWARF`), a CUI app by
+/// a program's (its line says whether it has a TLS directory).
+#[test]
+fn the_mingw_checker_accepts_cui_apps_and_the_runtime_test_and_names_the_counts() {
+    let d = fresh("mingw-kinds");
+    let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    let games = cui_games().len();
+    let cases = 2 * games * CUI_CASES.len();
+    assert!(
+        out.contains(&format!(
+            "{} entries, {} executables: 2 programs x 2, {games} CUI apps x 2 with {cases} case lines, 1 runtime test executable",
+            4 + cases + 1,
+            4 + 2 * games + 1
+        )),
+        "{out}"
+    );
+    assert!(ok_line(&out, "runtime-cirka_rt.exe").contains("no DWARF"));
+    assert!(ok_line(&out, "chess_cui.exe").contains("no TLS directory"));
+    assert!(ok_line(&out, "platformer_cui-debug.exe").contains("no TLS directory"));
+    // Two runtime test executables are counted in the plural.
+    let d = fresh("mingw-kinds2");
+    let list = mingw_tree(&d, &["a"], &mingw_good());
+    let t = d.join("tests-win");
+    std::fs::write(t.join("bin/runtime-other.exe"), mingw_compiler_good()).unwrap();
+    let mut m = std::fs::read_to_string(t.join("manifest.tsv")).unwrap();
+    m.push_str("runtime-other\tbin/runtime-other.exe\t-\t0\t-\t--test-threads=1\n");
+    std::fs::write(t.join("manifest.tsv"), m).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("2 runtime test executables"), "{out}");
+}
+
+/// Each failure of the self-test's list of sets fails the check, with its
+/// own message, and the other files are still checked.
+#[test]
+fn the_mingw_checker_fails_a_set_that_lacks_a_cui_app_or_the_runtime_test() {
+    let first_game = cui_games()[0].clone();
+    let release = format!("{first_game}_cui");
+    let debug = format!("{first_game}_cui-debug");
+    // A missing CUI executable, with its lines.
+    let (code, out) = mingw_changed("mingw-nocui", |t| {
+        std::fs::remove_file(t.join(format!("bin/{debug}.exe"))).unwrap();
+        keep_manifest_lines(t, |l| !l.contains(&format!("bin/{debug}.exe")));
+    });
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("FAIL")
+            && l.contains(&format!(
+                "bin/{debug}.exe is missing (the CUI app of a game"
+            ))),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("ok") && l.contains(&format!("{release}.exe"))),
+        "the other files are still checked: {out}"
+    );
+    // A CUI line whose executable is missing.
+    let (code, out) = mingw_changed("mingw-cuiline", |t| {
+        std::fs::remove_file(t.join(format!("bin/{release}.exe"))).unwrap();
+    });
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "line for {release}-new: bin/{release}.exe is missing"
+        )),
+        "{out}"
+    );
+    // A CUI executable that has no line.
+    let (code, out) = mingw_changed("mingw-cuinoline", |t| {
+        keep_manifest_lines(t, |l| !l.contains(&format!("bin/{release}.exe")));
+    });
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!("bin/{release}.exe is not named by the manifest")),
+        "{out}"
+    );
+    // No runtime test executable, then one without its line.
+    let (code, out) = mingw_changed("mingw-noruntime", |t| {
+        std::fs::remove_file(t.join("bin/runtime-cirka_rt.exe")).unwrap();
+        keep_manifest_lines(t, |l| !l.starts_with("runtime-"));
+    });
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no bin/runtime-*.exe"), "{out}");
+    let (code, out) = mingw_changed("mingw-runtimeline", |t| {
+        keep_manifest_lines(t, |l| !l.starts_with("runtime-"));
+    });
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("bin/runtime-cirka_rt.exe is not named by the manifest"),
+        "{out}"
+    );
+    // A runtime executable that imports libunwind.dll: the compilers'
+    // rules name it, and the other files are still checked.
+    let (code, out) = mingw_changed("mingw-rtunwind", |t| {
+        let bad = mingw_compiler(
+            vec![
+                ("KERNEL32.dll", vec!["ExitProcess"]),
+                ("ntdll.dll", vec!["NtWriteFile"]),
+                ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ("libunwind.dll", vec!["_Unwind_RaiseException"]),
+            ],
+            &[],
+            &[],
+        );
+        std::fs::write(t.join("bin/runtime-cirka_rt.exe"), bad).unwrap();
+    });
+    assert_eq!(code, 1, "{out}");
+    let fail = out
+        .lines()
+        .find(|l| l.starts_with("FAIL") && l.contains("runtime-cirka_rt.exe"))
+        .unwrap_or_else(|| panic!("no FAIL line for the runtime test: {out}"));
+    assert!(fail.contains("libunwind.dll"), "{fail}");
+    assert_eq!(
+        out.lines().filter(|l| l.starts_with("FAIL")).count(),
+        1,
+        "{out}"
+    );
+    // A runtime executable with DWARF in it, and one that imports a DLL that
+    // is not on the compilers' list.
+    for (why, bad, want) in [
+        (
+            "debug section",
+            mingw_compiler(
+                vec![
+                    ("KERNEL32.dll", vec!["ExitProcess"]),
+                    ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                ],
+                &[".text", ".debug_info"],
+                &[],
+            ),
+            "section .debug_i ",
+        ),
+        (
+            "USER32.dll",
+            mingw_compiler(
+                vec![
+                    ("KERNEL32.dll", vec!["ExitProcess"]),
+                    ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+                    ("USER32.dll", vec!["MessageBoxA"]),
+                ],
+                &[],
+                &[],
+            ),
+            "USER32.dll",
+        ),
+    ] {
+        let (code, out) = mingw_changed("mingw-rtbad", |t| {
+            std::fs::write(t.join("bin/runtime-cirka_rt.exe"), &bad).unwrap();
+        });
+        assert_eq!(code, 1, "{why}: {out}");
+        let fail = out
+            .lines()
+            .find(|l| l.starts_with("FAIL") && l.contains("runtime-cirka_rt.exe"))
+            .unwrap_or_else(|| panic!("{why}: no FAIL line: {out}"));
+        assert!(fail.contains(want), "{why}: {fail}");
+    }
+    // A CUI app is a user's program: ntdll.dll, which a runtime test may
+    // import (the compilers' list), fails there.
+    let (code, out) = mingw_changed("mingw-cuintdll", |t| {
+        std::fs::write(t.join(format!("bin/{release}.exe")), mingw_compiler_good()).unwrap();
+    });
+    assert_eq!(code, 1, "{out}");
+    let fail = out
+        .lines()
+        .find(|l| l.starts_with("FAIL") && l.contains(&format!("{release}.exe")))
+        .unwrap_or_else(|| panic!("no FAIL line for the CUI app: {out}"));
+    assert!(fail.contains("ntdll.dll"), "{fail}");
 }
