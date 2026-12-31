@@ -1,6 +1,6 @@
 # BUG-0349: macOS の `cirka`・`achc` が macOS 13.0 を要求する (対象は 11.0)
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0354 (D5) の CI 52957202831 (`ci-cross: macos-runtime,macos-open-sdk`)
 - 関連: FEAT-0352, FEAT-0353, FEAT-0354, FEAT-0347
@@ -116,3 +116,5 @@ ok   achc: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, impor
 - 1 つの名前のときは `1 symbol` と書く。
 
 確定していないこと: macOS 11.0 そのものにすべての名前があること (ヘッダと stub は Open SDK 11.3 のもので、availability は「ヘッダの言い分」)。実機の D4 (FEAT-0353) が確かめる。一覧の名前 `dyld_stub_binder` だけは先頭の `_` がない (D3 の一覧と同じ。リンカが書く名前)。
+
+- 2026-12-31 閉じた: レビュー (代行) は 4e3c2f81 を PASS とした (CI 52972871178 を確認)。統合の木 08ce5b51 (BUG-0345・FEAT-0350 を閉じる docs・D3・D5・BUG-0349・D4 の単位 1) の全体の実行 52977674753 が緑で (cross は windows-tests・macos-runtime・macos-open-sdk。試した木は枝の木と同じ)、main に入った。実機の macOS 11.0 での起動は FEAT-0353 (D4) の残りで確かめる。
