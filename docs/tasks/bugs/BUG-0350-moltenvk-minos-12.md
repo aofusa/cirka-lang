@@ -1,6 +1,6 @@
 # BUG-0350: 同梱の MoltenVK 1.4.2 が macOS 12.0 を要求する (配布の下限は 11.0)
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: BUG-0349 の検査 (`scripts/check-cross-artifacts.py` の `ok` の行。CI 52957202831 の成果物)
 - 関連: BUG-0349, FEAT-0354, FEAT-0347
