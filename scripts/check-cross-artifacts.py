@@ -106,6 +106,21 @@ line gives the name from the string table when the file has it): the build
 strips debug information. No *.dll is directly in DIR. The line of a compiler
 gives its size and its number of DLLs.
 
+windows-mingw also checks DIR/maps/cirka.map and DIR/maps/achc.map (unit 4b; 23
+section 4.4, 4.5), the link maps of the two compilers (the stage `maps` of
+docker/Dockerfile.windows-mingw re-links them with --Map; the shipped
+executables are not those). Each must exist, be not empty and be an lld map of
+a MinGW link: its first line is lld's header (Address Size Align Out In
+Symbol) and one of its inputs is .../crt2.o. No input may be a member named in
+dist/mingw-w64-removed-members.txt (the 10 Cephes members that the archive of
+users' programs lacks, 23 section 4.5): in lld's COFF map an archive member
+appears by its member name alone (lib64_libmingwex_a-<name>.o), a plain object
+by its path, and the first column of the `In` column is matched. The line says
+how many distinct lib64_libmingwex_a-*.o members the map has (at least one, or
+the check would see nothing) and that none is on the list. The list is read
+from the repository by a path relative to its root, as the macOS check reads
+its list.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -1576,6 +1591,112 @@ def check_mingw_compilers(root):
     return results
 
 
+REMOVED_MEMBERS_REL = "dist/mingw-w64-removed-members.txt"
+REMOVED_MEMBERS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), *REMOVED_MEMBERS_REL.split("/")
+)
+MAP_NAMES = ("cirka", "achc")
+MAP_HEADER = ["Address", "Size", "Align", "Out", "In", "Symbol"]
+MINGWEX_PREFIX = "lib64_libmingwex_a-"
+MAP_INPUT = re.compile(r"[0-9a-f]{8} [0-9a-f]{8} ")
+
+
+def removed_member_list():
+    """The member names of [`REMOVED_MEMBERS`]: blank lines and lines starting
+    with `#` are ignored, as the layout script and the Rust tests read it."""
+    try:
+        with open(REMOVED_MEMBERS, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Bad(f"cannot read the list of the removed members, {REMOVED_MEMBERS_REL}: {e}")
+    lines = (line.strip() for line in text.splitlines())
+    names = {line for line in lines if line and not line.startswith("#")}
+    if not names:
+        raise Bad(f"{REMOVED_MEMBERS_REL} names no member")
+    return names
+
+
+def map_inputs(lines):
+    """The input files of an lld COFF link map, from its lines (bytes, the
+    header first): the part of each `In` entry before `:(section)`. An archive
+    member is its name alone, a plain object its path. Raises Bad when the
+    first line is not lld's header."""
+    it = iter(lines)
+    try:
+        header = next(it).decode("utf-8", "replace").rstrip("\r\n")
+    except StopIteration:
+        raise Bad("is empty")
+    if header.split() != MAP_HEADER:
+        raise Bad(
+            f"is not an lld map: the first line is {header[:60]!r}, expected "
+            f"'{' '.join(MAP_HEADER)}'"
+        )
+    col = re.search(r"\bIn\b", header).start()
+    inputs = []
+    for raw in it:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        # An input line has an address and a size, then the In column at the
+        # header's column; a symbol line is indented further, and a section
+        # line has no In entry.
+        if len(line) <= col or line[col] == " " or not MAP_INPUT.match(line):
+            continue
+        # The entry is `name:(section)`: the name is what comes before the
+        # last `:(`, when the entry ends with `)`.
+        entry = line[col:]
+        cut = entry.rfind(":(")
+        if cut > 0 and entry.endswith(")"):
+            inputs.append(entry[:cut])
+    return inputs
+
+
+def check_mingw_map(path, removed):
+    """One link map of a compiler of the mingw form: the note, or Bad."""
+    try:
+        size = os.path.getsize(path)
+        f = open(path, "rb")
+    except OSError as e:
+        raise Bad(f"cannot read the link map (the stage `maps` makes it): {e.strerror or e}")
+    with f:
+        if size == 0:
+            raise Bad("is empty")
+        inputs = map_inputs(f)
+    if not any(i.rsplit("/", 1)[-1] == "crt2.o" for i in inputs):
+        raise Bad("is not the map of a MinGW link: no input is .../crt2.o")
+    members = {
+        i for i in inputs if "/" not in i and i.startswith(MINGWEX_PREFIX) and i.endswith(".o")
+    }
+    if not members:
+        raise Bad(f"has no {MINGWEX_PREFIX}*.o member: the check would see nothing")
+    taken = sorted(i for i in set(inputs) if "/" not in i and i in removed)
+    if taken:
+        raise Bad(
+            f"takes {plural(len(taken), 'removed member')} of {REMOVED_MEMBERS_REL}: "
+            + ", ".join(taken)
+        )
+    return (
+        f"lld map of a MinGW link, {len(inputs)} inputs, "
+        f"{plural(len(members), 'distinct ' + MINGWEX_PREFIX + '*.o member')}, "
+        f"none is one of the {len(removed)} removed members"
+    )
+
+
+def check_mingw_maps(root, removed=None):
+    """DIR/maps/cirka.map and DIR/maps/achc.map of `build-cross.sh
+    windows-mingw`: (path, error or None, note)."""
+    results = []
+    try:
+        removed = removed_member_list() if removed is None else removed
+    except Bad as e:
+        return [(os.path.join(root, "maps"), str(e), None)]
+    for name in MAP_NAMES:
+        path = os.path.join(root, "maps", f"{name}.map")
+        try:
+            results.append((path, None, check_mingw_map(path, removed)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    return results
+
+
 def list_entries(path):
     """The programs of a list such as tests/cirkalang/windows-smoke.txt: the
     lines that have something besides a comment (`#` to the end of a line),
@@ -2396,6 +2517,91 @@ def self_test():
     expect("MoltenVK, a symbolic link", "FAIL libvulkan.dylib: is a symbolic link" in got, True)
     got = moltenvk_dir({"LICENSE": license_text}, [("libMoltenVK.dylib", "LICENSE")])
     expect("MoltenVK, the library is a link", "FAIL libMoltenVK.dylib: is a symbolic link" in got, True)
+    # The link maps of the compilers (unit 4b): lld's COFF map, as the trial's
+    # maps are (the In column starts at the header's column 32).
+    removed = {"lib64_libmingwex_a-hypotl.o", "lib64_libmingwex_a-coshl.o"}
+    map_header = "Address  Size     Align Out     In      Symbol\n"
+
+    def map_input(entry):
+        return f"00005430 00000010    16         {entry}\n"
+
+    def map_symbol(name):
+        return f"00005430 00000000     0                 {name}\n"
+
+    def map_text(entries, header=map_header):
+        out = header + "00001000 0001b726  4096 .text\n"
+        for e in entries:
+            out += map_input(e) + map_symbol("some_symbol")
+        return out
+
+    crt2 = "/opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o:(.text)"
+    exe_obj = "/work/cirka.cirka.abc-cgu.0.rcgu.o:(.text)"
+    good_entries = [
+        crt2,
+        exe_obj,
+        "lib64_libmingwex_a-mingw_cfguard_support.o:(.text)",
+        "lib64_libmingwex_a-mingw_cfguard_support.o:(.xdata)",
+        "lib64_libmingwex_a-CRT_fp10.o:(.text)",
+        "libunwind.a(Unwind-seh.cpp.obj):(.text)",
+    ]
+
+    def maps_dir(files):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "maps"))
+            for name, text in files.items():
+                with open(os.path.join(d, "maps", name), "wb") as f:
+                    f.write(text.encode("utf-8"))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_mingw_maps(d, removed)
+            )
+
+    good = map_text(good_entries)
+    got = maps_dir({"cirka.map": good, "achc.map": good})
+    expect(
+        "good maps",
+        got.count("ok   maps/") == 2
+        and "FAIL" not in got
+        and "2 distinct lib64_libmingwex_a-*.o members, none is one of the 2 removed members" in got,
+        True,
+    )
+    got = maps_dir({"cirka.map": map_text(good_entries + ["lib64_libmingwex_a-hypotl.o:(.text)"]), "achc.map": good})
+    expect(
+        "a removed member",
+        "FAIL maps/cirka.map: takes 1 removed member of dist/mingw-w64-removed-members.txt: lib64_libmingwex_a-hypotl.o" in got
+        and "ok   maps/achc.map" in got,
+        True,
+    )
+    got = maps_dir({"cirka.map": good})
+    expect("a missing map", "FAIL maps/achc.map: cannot read the link map" in got and "ok   maps/cirka.map" in got, True)
+    got = maps_dir({"cirka.map": map_text([e for e in good_entries if e != crt2]), "achc.map": good})
+    expect("no crt2.o", "FAIL maps/cirka.map: is not the map of a MinGW link: no input is .../crt2.o" in got, True)
+    got = maps_dir({"cirka.map": "", "achc.map": good})
+    expect("an empty map", "FAIL maps/cirka.map: is empty" in got, True)
+    got = maps_dir({"cirka.map": map_text(good_entries, "VMA      LMA      Size Align Out     In      Symbol\n"), "achc.map": good})
+    expect("an ELF-style map", "FAIL maps/cirka.map: is not an lld map" in got, True)
+    got = maps_dir({"cirka.map": map_text([crt2, exe_obj]), "achc.map": good})
+    expect("no libmingwex member", "FAIL maps/cirka.map: has no lib64_libmingwex_a-*.o member" in got, True)
+    # A removed name inside a path, or in a symbol, is not an input of that name.
+    got = maps_dir(
+        {
+            "cirka.map": map_text(good_entries + ["/x/lib64_libmingwex_a-hypotl.o:(.text)"])
+            + map_symbol("lib64_libmingwex_a-coshl.o:(x)"),
+            "achc.map": good,
+        }
+    )
+    expect("a removed name that is not a member", "FAIL" not in got, True)
+    try:
+        listed = removed_member_list()
+    except Bad as e:
+        listed = set()
+        expect("the list of removed members", str(e), "readable")
+    expect("the list has the 10 members of 23 4.5", len(listed), 10)
+    expect(
+        "the list's names are libmingwex members",
+        all(n.startswith(MINGWEX_PREFIX) and n.endswith(".o") for n in listed),
+        True,
+    )
     if not failed:
         print("ok   self-test")
     return failed
@@ -2433,7 +2639,7 @@ def main(argv):
         if args.tests or args.runtime:
             ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
         bad = 0
-        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_tests(args.dir, args.list):
+        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_maps(args.dir) + check_mingw_tests(args.dir, args.list):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")

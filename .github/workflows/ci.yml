@@ -96,7 +96,10 @@
 #                            it also builds cirka.exe and achc.exe with
 #                            gnullvm (unit 3, libunwind linked in
 #                            statically), checked by the same call and
-#                            uploaded in cross-windows-mingw, and the
+#                            uploaded in cross-windows-mingw together with
+#                            maps/ (unit 4b: the link maps of the two
+#                            compilers, which the same call checks for the
+#                            Cephes members that the sysroot lacks), and the
 #                            runtime's unit tests with gnullvm, which join
 #                            cross-windows-mingw-tests (unit 3b: that set has
 #                            the names of cross-windows-tests)
