@@ -979,3 +979,176 @@ one:
         "{out}"
     );
 }
+
+/// A `switch` whose two arms go to the same block: that block has one
+/// predecessor, so what is known at the end of `two` (`x` is `T.Two`)
+/// carries into it, but neither arm's constructor does (two edges), so a
+/// token of `y` has no size there.
+#[test]
+fn two_arms_into_one_block_carry_the_facts_but_no_arm_fact() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+type U { A = 0 { p: i64 }, B = 1 { p: i64 } }
+type W { W = 0 { l: ptr, r: ptr } }
+fn f(x: ptr @owned, y: ptr @owned) -> ptr {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  let a = proj x T.Two.a
+  switch y { U.A => both, U.B => both }
+both:
+  let t = drop_reuse x
+  let r = alloc T.Two(a, 1) reuse t
+  let w = alloc W.W(r, y)
+  ret w
+one:
+  let w1 = alloc W.W(x, y)
+  ret w1
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.is_empty(), "{out}");
+    assert!(compare(&m));
+    let src2 = src.replace(
+        "  let w = alloc W.W(r, y)\n",
+        "  let u = drop_reuse y\n  let s = alloc U.A(a) reuse u\n  let w = alloc W.W(r, s)\n",
+    );
+    let m = crate::parse(FileId(0), &src2).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.contains("size of reuse token `u` is unknown"), "{out}");
+    assert!(!out.contains("token `t`"), "{out}");
+}
+
+/// A `jump` back to the entry block from `back`, its only predecessor,
+/// which knows `x` as `T.Two`: the entry never inherits, so its `proj` of
+/// `x` as `T.One` is not reported (the function's own start knows
+/// nothing). `back` is a join (`l`, `r`), so it starts empty too, and its
+/// `proj` as `T.Two` is not reported either.
+#[test]
+fn a_jump_back_to_the_entry_carries_nothing() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @borrowed, k: i64) -> i64 {
+entry:
+  let a = proj x T.One.a
+  switch k { 0 => l, 1 => r, default => done }
+l:
+  jump back
+r:
+  jump back
+back:
+  let b = proj x T.Two.b
+  jump entry
+done:
+  ret a
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    assert_eq!(m.func("f").unwrap().predecessors()[0].len(), 1);
+    let out = render_errors(&verify_module(&m));
+    assert!(out.is_empty(), "{out}");
+    assert!(compare(&m));
+}
+
+/// A chain of blocks each entered from the one before, unreachable from
+/// the entry: valid by the rule (the token in `dead2` has the size `dead`
+/// learned), and accepted by both. An unreachable block still counts as a
+/// predecessor: `tail`, entered from `two` and from `dead`, is a join, so
+/// the token there has no size.
+#[test]
+fn single_predecessors_unreachable_from_the_entry() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @owned) -> ptr {
+entry:
+  ret x
+dead:
+  let a = proj x T.Two.a
+  jump dead2
+dead2:
+  let tok = drop_reuse x
+  let r = alloc T.Two(a, 1) reuse tok
+  ret r
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.is_empty(), "{out}");
+    assert!(compare(&m));
+    let src2 = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @owned) -> ptr {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  let a = proj x T.Two.a
+  jump tail
+dead:
+  jump tail
+tail:
+  let tok = drop_reuse x
+  let r = alloc T.Two(a, 1) reuse tok
+  ret r
+one:
+  ret x
+}
+";
+    let m = crate::parse(FileId(0), src2).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("size of reuse token `tok` is unknown"),
+        "{out}"
+    );
+}
+
+/// `pick`, entered from `two` alone, ends in a `switch` with three arms
+/// on `y`: each arm inherits `x` as `T.Two` (its token has a size in all
+/// three) and adds its own constructor of `y`; the default arm adds none,
+/// so a token of `y` there has no size.
+#[test]
+fn every_arm_of_a_single_predecessor_inherits_the_other_facts() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+type U { A = 0 { p: i64 }, B = 1 { p: i64, q: i64 }, C = 2 { p: i64 } }
+type W { W = 0 { l: ptr, r: ptr } }
+fn f(x: ptr @owned, y: ptr @owned) -> ptr {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  let a = proj x T.Two.a
+  jump pick
+pick:
+  switch y { U.A => ya, U.B => yb, default => yc }
+ya:
+  let t1 = drop_reuse x
+  let u1 = drop_reuse y
+  let r1 = alloc T.Two(a, 1) reuse t1
+  let s1 = alloc U.A(a) reuse u1
+  let w1 = alloc W.W(r1, s1)
+  ret w1
+yb:
+  let t2 = drop_reuse x
+  let u2 = drop_reuse y
+  let r2 = alloc T.Two(a, 2) reuse t2
+  let s2 = alloc U.B(a, 2) reuse u2
+  let w2 = alloc W.W(r2, s2)
+  ret w2
+yc:
+  let t3 = drop_reuse x
+  let r3 = alloc T.Two(a, 3) reuse t3
+  let w3 = alloc W.W(r3, y)
+  ret w3
+one:
+  let w4 = alloc W.W(x, y)
+  ret w4
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.is_empty(), "{out}");
+    assert!(compare(&m));
+    let src2 = src.replace(
+        "  let w3 = alloc W.W(r3, y)\n",
+        "  let u3 = drop_reuse y\n  let s3 = alloc U.C(a) reuse u3\n  let w3 = alloc W.W(r3, s3)\n",
+    );
+    let m = crate::parse(FileId(0), &src2).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.contains("size of reuse token `u3` is unknown"), "{out}");
+    assert!(!out.contains("token `t3`"), "{out}");
+}
