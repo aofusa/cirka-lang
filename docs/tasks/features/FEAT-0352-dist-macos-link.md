@@ -52,8 +52,19 @@ Linux の上で、Open SDK 11.3 (`dist/pins.toml` で固定) を使って macOS 
 
 **査読 1 の修正 (2026-12-31、何も動かさずに書いた):** 記号の一覧に `_bzero`・`___bzero` を足した (ほかの Darwin の libcall はランタイムが作らないことをソースで確かめ、理由を一覧に書いた)。出力の未定義の記号は `llvm-nm` を `-u` なしで読む。リンクの地図は `<SDK>/usr/lib/` の `.tbd` を 1 つ以上求め、ほかの SDK のファイルを拒む。`SDKROOT` の試験は壊れた stub の偽の SDK で、lld の誤りがそのパスを名指すことを見る。`ci.yml` の `forbid` に `CIRKA_OPEN_SDK_DIR is not set` を足した。Mac では `-fuse-ld=lld` を配置の clang のときだけ足す (`Config::clang_in_layout`、ADR-262)。
 
+**最初の CI の結果 (2026-12-31、52942542496、9dc4183b。区画 lint・unit・misc。misc だけが失敗):**
+- 上の「CI が見せるべきこと」の答え: (1) イメージのビルドが通った (配布物は 2667 個、SHA-256 が合った。`LICENSES.md` は `usr/share/licenses/open-sdk/` にある。ログの licence のパスは `Dockerfile` の `head -n 40` で先頭 40 行に切れている)。(2) 12 のリンク (2 つの CPU × 6 つのプログラム) が通った (`ld64.lld`、今の `-lm`・`-lpthread`、通常の最適化)。(4) リンクの地図の検査が通った。(5) minos 11.0、arm64 の署名、読み込む dylib が `/usr/lib/libSystem.B.dylib` だけ、が通った。(6) `skipped:` の行は 0。
+- (3) 記号の一覧に漏れがあり、`macos_link` の 11 の試験のうち 3 つが失敗した (8 passed・3 failed): `macos_arm64_programs_link_on_linux` と `macos_x86_64_programs_link_on_linux` (`tests/macos_link.rs:682`、`std_fs.cirka leaves symbols undefined that tests/macos/libsystem-symbols.txt does not list: _getpid`)、`the_runtime_uses_only_listed_libsystem_symbols` (`:726`、arm64 は `___assert_rtn ___stack_chk_fail ___stack_chk_guard _sysctlbyname`、x86_64 は `___assert_rtn`)。
+- 出どころ: `_getpid` は `Std.Process` の `extern "C"`。一覧はランタイムの宣言から作ったので、ライブラリが直接呼ぶ C の関数が抜けていた。ランタイムの 4 つは、アーカイブに入る Rust の compiler-builtins の C の部分 (compiler-rt) から来る: `int_util.o` (両方の CPU。`___compilerrt_abort_impl` を持ち、`___assert_rtn` を使う) と、arm64 の `aarch64.o` (`___init_cpu_features_resolver`・`___aarch64_cpu_features`・`___aarch64_have_lse_atomics` を持ち、`_sysctlbyname`・`___stack_chk_guard`・`___stack_chk_fail` を使う)。ホストにある同じ版 (1.99.1) のツールチェーンの、2 つの macOS のターゲットの rlib の Mach-O の記号表を読んで確かめた。
+
+**その修正 (2026-12-31、何も動かさずに書いた):**
+- 一覧に 17 の名前を足した: 上の 5 つと、ライブラリが使うほかの 12 (`Std.Os` の `getppid`・`getuid`・`geteuid`・`getgid`、`Std.Math` の `asinh`・`acosh`・`atanh`、Vulkan のライブラリの `fopen`・`fread`・`fwrite`・`ferror`・`fclose`)。どれも 10.x からある古い関数とした (一般の知識で、ヘッダの availability は一つずつ読んでいない。23 §5.5 の「古い」と同じ扱い)。`_getpid` は、最初の CI のリンクが両方の CPU で stub から解決していた。
+- 試験を 4 つ足した (`tests/macos_link.rs`): `the_libraries_import_only_listed_libsystem_symbols` (`lib/cirkalang` のすべての `extern "C"` のうち、`link` がないか `c`・`m`・`pthread`・`dl` だけを `link` するものの関数が、`cirka_*` を除いて一覧にある。読めない形の `extern "C"` は誤り)、その読み方の単体の試験 (`the_libsystem_imports_of_a_source_are_read`)、`the_listed_symbols_are_in_the_open_sdk_stubs` (一覧の名前がすべて、Open SDK の `usr/lib/libSystem.B.tbd` か `usr/lib/system/*.tbd` の語にある。SDK が要り、CI は skip を許さない)、stub の語の読み方の単体の試験 (`the_words_of_a_stub_are_its_names`)。
+- 同じ読み方の規則を Python に写してリポジトリで数えた: `lib/cirkalang` の 54 ファイルから 48 の名前 (`cirka_*` を除く) を読み、一覧にないものは 0、単体の試験の入力の期待どおりの結果と 2 つの誤り。Rust の試験は CI が初めて動かす。
+- 設計: 23 §1.1 (Mac の上の規則。査読 1 の再査読が、§5.7 と比べて古いと指摘した行)、§5.5 (表の 2 行と、D4 から D3 に移した確認)・§5.6 (`LICENSES.md` の所在)・§5.10 (最初の CI の結果)・§14 (3・5・7・20)。
+
 **D4・D5 に残すこと:**
-- D4 (FEAT-0353): 本物の Mac で動かす。ランタイムの記号 (特に `getentropy`・`_Unwind_*`・`___chkstk_darwin`・`__tlv_bootstrap`) が Open SDK の stub にあり、macOS 11.0 にあること。ad-hoc 署名のプログラムが Mac で起動すること。配布物の木のハッシュの再現と `dist/open-sdk.files.sha256`。
+- D4 (FEAT-0353): 本物の Mac で動かす。ランタイムの記号 (特に `getentropy`・`_Unwind_*`・`___chkstk_darwin`・`__tlv_bootstrap`) が macOS 11.0 にあること (Open SDK の stub にあることは、D3 の `the_listed_symbols_are_in_the_open_sdk_stubs` が CI で確かめる)。ad-hoc 署名のプログラムが Mac で起動すること。配布物の木のハッシュの再現と `dist/open-sdk.files.sha256`。
 - D5 (FEAT-0354): `docker/Dockerfile.macos` の SDK を Open SDK に替える。
 - 代案 C (自作の stub) は作っていない。Open SDK が使えないと分かったときの作業。
 - Mac のホストで、同梱の clang・lld・Open SDK (アーカイブ) を使うリンクは、配置の単位 (FEAT-0347) が試す。この単位は規則と引数までを試験した。
