@@ -1544,7 +1544,10 @@ def check_mingw_compilers(root):
         except Bad as e:
             results.append((path, str(e), None))
     try:
-        beside = sorted(f for f in os.listdir(root) if f.lower().endswith(".dll"))
+        beside = sorted(
+            f for f in os.listdir(root)
+            if f.lower().endswith(".dll") and os.path.isfile(os.path.join(root, f))
+        )
     except OSError:
         beside = []
     for f in beside:
