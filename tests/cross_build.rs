@@ -2183,14 +2183,9 @@ fn put_min_os(v: &mut [u8], at: usize, min: MinOs) {
 }
 
 /// A 64-bit Mach-O header of `ftype` (2: executable) for each cpu, in a
-/// fat file when `fat`, declaring macOS 11.0 as its minimum. An arm64 slice
-/// has an `LC_CODE_SIGNATURE` load command when `signed` (the other slices
-/// never do: x86_64 needs none).
-fn macho(cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
-    macho_min(cpus, fat, ftype, signed, MinOs::Build(OS_11))
-}
-
-/// [`macho`] declaring `min` as the minimum macOS of every slice.
+/// fat file when `fat`, declaring `min` as the minimum macOS of every slice.
+/// An arm64 slice has an `LC_CODE_SIGNATURE` load command when `signed` (the
+/// other slices never do: x86_64 needs none).
 fn macho_min(cpus: &[u32], fat: bool, ftype: u32, signed: bool, min: MinOs) -> Vec<u8> {
     let thin = |v: &mut [u8], at: usize, cpu: u32| {
         put32(v, at, 0xFEED_FACF);
@@ -2236,8 +2231,8 @@ fn usage_of(name: &str) -> &'static [u8] {
     }
 }
 
-/// Like `macho`, with `text` planted in every slice (128 bytes after its
-/// start). A fat entry's length covers its whole 0x1000-byte area; a thin
+/// Like [`macho_min`] declaring macOS 11.0, with `text` planted in every
+/// slice (128 bytes after its start). A fat entry's length covers its whole 0x1000-byte area; a thin
 /// file is lengthened to hold the text.
 fn macho_text(text: &[u8], cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     macho_text_min(text, cpus, fat, ftype, signed, MinOs::Build(OS_11))
@@ -2288,7 +2283,7 @@ fn macho_object(cpu: u32, min: MinOs) -> Vec<u8> {
     object
 }
 
-/// A fat32 file (from `macho`) rewritten as a fat64 one: the same slices,
+/// A fat32 file (from [`macho_min`]) rewritten as a fat64 one: the same slices,
 /// 32-byte entries (cpu, subtype, 64-bit offset, 64-bit size, align,
 /// reserved), the slices moved to keep their 0x1000 areas.
 fn fat64(fat32: &[u8]) -> Vec<u8> {
