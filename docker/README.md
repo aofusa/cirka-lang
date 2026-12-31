@@ -39,5 +39,9 @@ mingw-w64 (UCRT) でのリンクの 2 つの形を比べる、FEAT-0351 の最�
 
 - どのステージも `ubuntu:24.04` から始め、cargo-xwin のイメージも xwin のキャッシュも使わない。C の側は `dist/pins.toml` の `[llvm-mingw]`
   (URL・大きさ・SHA-256 を取得の直後に確かめる) だけ。
-- 成果物は `mingw-trial/` (`bin-i/`・`bin-ii/`・`expected/`・`stdin/`・`manifest.tsv`・`manifest-units-i.tsv`・`facts/`)。中身は
-  `scripts/build-mingw-trial.sh` の先頭に書いてある。
+- 成果物は `mingw-trial/` (`bin-i/`・`bin-ii/`・`expected/`・`stdin/`・形ごとの `manifest-i.tsv` と `manifest-ii.tsv` (その形でリンクできた
+  実行ファイルだけ)・`manifest-units-i.tsv`・`facts/`・`gnullvm/cirka.exe`)。中身は `scripts/build-mingw-trial.sh` の先頭に書いてある。
+- `gnullvm/cirka.exe` は import 表を読むためだけにある (23 §4.4。`facts/gnullvm/cirka.exe.imports.txt`)。Windows のホストで動かすものではなく、
+  どのマニフェストにも載せない。
+- 実行ファイルが import する llvm-mingw の DLL (`libunwind.dll` など) は、その実行ファイルの隣に写す (Windows での実行が 0xC0000135 で止まらない
+  ように)。import は事実として `facts/` に残り、写した DLL と理由は `facts/shipped-dlls.tsv` にある。

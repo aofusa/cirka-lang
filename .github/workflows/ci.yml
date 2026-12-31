@@ -772,7 +772,7 @@ jobs:
             trial="$RUNNER_TEMP/cross/$TARGET_OS/mingw-trial"
             cat "$trial/facts/summary.txt" "$trial/facts/summary-i.txt" "$trial/facts/summary-ii.txt" 2>&1 \
               | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
-            test -s "$trial/manifest.tsv" && test -d "$trial/bin-i" && test -d "$trial/bin-ii"
+            test -s "$trial/manifest-i.tsv" && test -s "$trial/manifest-ii.tsv" && test -d "$trial/bin-i" && test -d "$trial/bin-ii"
             exit
           fi
           flags=()

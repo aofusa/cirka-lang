@@ -23,6 +23,8 @@
 #                  x86_64-pc-windows-gnu when rustup has no gnullvm std)
 #   GNULLVM_DIR    optional: what the stage `gnullvm` made (cirka.exe,
 #                  units/*.exe, status.txt and logs)
+# They are inputs of the Docker stage and are not for .env (.env.sample lists
+# them, commented out).
 #
 # For each program of tests/cirkalang/windows-smoke.txt and each runtime
 # flavour (release, debug), `cirka build --target=x86_64-pc-windows-msvc
@@ -55,17 +57,26 @@
 #                       holds the runtime's unit tests (runtime-<crate>.exe)
 #                       when GNULLVM_DIR has them
 #   expected/, stdin/   as build-win-tests.sh writes them
-#   manifest.tsv        the programs, executables named bin/<name>.exe (the
-#                       runner's -BinDir picks bin-i or bin-ii)
+#   manifest-i.tsv, manifest-ii.tsv
+#                       one manifest per form, with only the programs that
+#                       linked in that form, executables named
+#                       bin/<name>.exe (the runner's -BinDir picks bin-i or
+#                       bin-ii: -BinDir bin-i -Manifest manifest-i.tsv)
 #   manifest-units-i.tsv
 #                       the runtime's unit tests of bin-i (bin/ names too)
+#   gnullvm/cirka.exe   the Linux-built cirka.exe of the stage `gnullvm`, kept
+#                       for its import table only (facts/gnullvm/
+#                       cirka.exe.imports.txt, 23 §4.4); it is not meant to
+#                       be run on the Windows host and no manifest names it
 #   facts/              what each executable comes with (read with
 #                       llvm-readobj, llvm-nm and the link maps; nothing is
 #                       run): facts/<form>/<exe>.imports.txt (the import
 #                       table), <exe>.origins.tsv (where memcpy, the stack
 #                       probe, the TLS pieces, the unwinder and the math
 #                       functions come from), status.tsv, the logs of failed
-#                       links, link-line.txt (the BUG-0028 order as linked),
+#                       links, link-line.txt (the clang command and the
+#                       ld.lld line it runs, `clang -###`: the BUG-0028 order
+#                       as linked),
 #                       the full maps of a few programs (maps/*.map.gz), the
 #                       TLS directory and the object's directives of the
 #                       first program; facts/rt-*.txt (the runtimes'
@@ -73,7 +84,11 @@
 #                       symbols above); facts/gnullvm/ (cirka.exe's import
 #                       table and the logs of the stage `gnullvm`);
 #                       facts/summary-i.txt, facts/summary-ii.txt and
-#                       facts/summary.txt (scripts/mingw-trial-facts.py)
+#                       facts/summary.txt (scripts/mingw-trial-facts.py);
+#                       facts/shipped-dlls.tsv (the llvm-mingw DLLs that an
+#                       executable imports, such as libunwind.dll, copied
+#                       beside it in bin-i/, bin-ii/ and gnullvm/; the
+#                       import itself stays a fact)
 #
 # A program whose link fails is recorded and the others are still built;
 # the script fails only when its inputs are missing or no IR was made at
@@ -119,11 +134,14 @@ mkdir -p "$out/bin-i" "$out/bin-ii" "$out/expected" "$out/stdin" \
     "$out/facts/i/maps" "$out/facts/ii/maps" "$out/facts/gnullvm"
 work=$(mktemp -d)
 mkdir -p "$work/maps/i" "$work/maps/ii"
-manifest="$out/manifest.tsv"
-printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n' >"$manifest"
+# One manifest per form (manifest-i.tsv, manifest-ii.tsv), with only the
+# executables that linked in that form.
 for form in i ii; do
+    printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n' >"$out/manifest-$form.tsv"
     printf '# exe\tresult\tattempt\tlog\n' >"$out/facts/$form/status.tsv"
 done
+# The manifest line of the program being linked (set before its links).
+mline=""
 # The programs whose full link maps are kept (compressed): a small one,
 # threads (TLS) and the math functions (BUG-0028).
 keep_maps=" v001_fib v001_fib-debug v005_threads v005_threads-debug v006_libm_link v006_libm_link-debug "
@@ -191,8 +209,25 @@ record() {
     local form=$1 exe=$2 result=$3 attempt=$4 log=$5
     printf '%s\t%s\t%s\t%s\n' "$exe" "$result" "$attempt" "$log" >>"$out/facts/$form/status.tsv"
     if [ "$result" = linked ]; then
+        printf '%s\n' "$mline" >>"$out/manifest-$form.tsv"
         "${imports[@]}" "$out/bin-$form/$exe.exe" >"$out/facts/$form/$exe.imports.txt" 2>&1 || true
     fi
+}
+
+# facts/<form>/link-line.txt: the clang command, then the ld.lld line that
+# clang runs for it (`clang -###` of the same link: the libraries clang adds
+# after the user's, such as -lmingw32, the builtins and -lunwind, are only
+# there), so that the order as linked can be read from the file.
+link_line() {
+    local form=$1
+    shift
+    {
+        echo "# clang"
+        printf '%q ' "$@"
+        echo
+        echo "# the same link under -### (clang's own lines: the ld.lld line is the last)"
+        "$@" -### 2>&1 </dev/null || true
+    } >"$out/facts/$form/link-line.txt"
 }
 
 programs=0
@@ -239,8 +274,8 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
         [ -n "$first" ] || first=$exe
         programs=$((programs + 1))
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$exe" "bin/$exe.exe" "expected/$name.stdout" \
-            "$code" "$stdin" - >>"$manifest"
+        mline=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$exe" "bin/$exe.exe" "expected/$name.stdout" \
+            "$code" "$stdin" -)
 
         # (i): the IR for x86_64-w64-windows-gnu, compiled and linked in one
         # clang run as the driver links today.
@@ -253,8 +288,7 @@ while IFS= read -r line || [ -n "$line" ]; do
             -lmingwex -lucrt "$RT_GNU/${sub}libcirka_rt.a" "${system[@]}"
             "-Wl,--Map=$work/maps/i/$exe.map" -o "$out/bin-i/$exe.exe")
         [ "$exe" != "$first" ] || {
-            printf '%q ' "${cmd[@]}" >"$out/facts/i/link-line.txt"
-            echo >>"$out/facts/i/link-line.txt"
+            link_line i "${cmd[@]}"
             diff "$dir/out.ll" "$dir/out-gnu.ll" >"$out/facts/i/retarget.diff" || true
         }
         if "${cmd[@]}" </dev/null >"$work/$exe.i.log" 2>&1; then
@@ -269,8 +303,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         cmd=("$clang" "${mingw[@]}" "$dir/out.obj" -lmingwex -lucrt "$RT_MSVC/${sub}cirka_rt.lib"
             "${system[@]}" "-Wl,--Map=$work/maps/ii/$exe.map" -o "$out/bin-ii/$exe.exe")
         [ "$exe" != "$first" ] || {
-            printf '%q ' "${cmd[@]}" >"$out/facts/ii/link-line.txt"
-            echo >>"$out/facts/ii/link-line.txt"
+            link_line ii "${cmd[@]}"
             "$readobj" --coff-directives "$dir/out.obj" >"$out/facts/ii/$exe.obj-directives.txt" 2>&1 || true
             "$nm" --undefined-only "$dir/out.obj" >"$out/facts/ii/$exe.obj-undefined.txt" 2>&1 || true
         }
@@ -314,7 +347,7 @@ for rt in "msvc:$RT_MSVC/cirka_rt.lib" "msvc-debug:$RT_MSVC/debug/cirka_rt.lib" 
     "gnu:$RT_GNU/libcirka_rt.a" "gnu-debug:$RT_GNU/debug/libcirka_rt.a"; do
     tag=${rt%%:*}
     file=${rt#*:}
-    "$nm" --undefined-only --no-sort "$file" 2>/dev/null | awk 'NF { print $NF }' | sort -u \
+    "$nm" --undefined-only --no-sort "$file" 2>/dev/null | awk 'NF == 2 && $1 == "U" { print $2 }' | sort -u \
         >"$out/facts/rt-$tag.undefined.txt" || true
     "$nm" --defined-only --no-sort "$file" 2>/dev/null | awk 'NF >= 3 { print $2 "\t" $3 }' |
         grep -E "$interest" | sort -u >"$out/facts/rt-$tag.defines.txt" || true
@@ -349,6 +382,52 @@ if [ -n "${GNULLVM_DIR:-}" ] && [ -d "$GNULLVM_DIR" ]; then
     done
 fi
 
+# The DLLs of llvm-mingw that an executable imports (libunwind.dll, for one)
+# are copied beside it, so that the Windows run does not stop at 0xC0000135
+# (DLL not found) and the two forms can be compared. The import itself stays
+# a fact: <exe>.imports.txt and the summaries still list it. System DLLs
+# (kernel32, the UCRT's api-ms-win-*) are not in the release and not copied.
+ship_dlls() {
+    local file=$1 dest=$2 who=$3 dll src dir cand
+    while IFS= read -r dll; do
+        [ -n "$dll" ] || continue
+        src=""
+        for dir in "$sysroot/bin" "$lm/bin"; do
+            for cand in "$dir/$dll" "$dir/${dll,,}"; do
+                if [ -f "$cand" ]; then
+                    src=$cand
+                    break 2
+                fi
+            done
+        done
+        [ -n "$src" ] || continue
+        mkdir -p "$out/$dest"
+        cp "$src" "$out/$dest/$dll"
+        printf '%s\t%s\t%s\t%s\n' "$dest" "$dll" "${src#"$lm"/}" "$who" >>"$work/dlls.raw"
+    done < <(grep -E '^[[:space:]]*(DLL )?Name:' "$file" 2>/dev/null |
+        sed -E 's/^[[:space:]]*(DLL )?Name:[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
+}
+: >"$work/dlls.raw"
+for form in i ii; do
+    for f in "$out/facts/$form"/*.imports.txt; do
+        [ -f "$f" ] || continue
+        ship_dlls "$f" "bin-$form" "$(basename "$f" .imports.txt)"
+    done
+done
+for f in "$out/facts/gnullvm"/*.imports.txt; do
+    [ -f "$f" ] || continue
+    exe=$(basename "$f" .imports.txt)
+    if [ "$exe" = cirka.exe ]; then dest=gnullvm; else dest=bin-i; fi
+    ship_dlls "$f" "$dest" "$exe"
+done
+{
+    printf '# DLLs copied from the llvm-mingw tree beside the executables that import them (Windows run: no 0xC0000135).\n'
+    printf '# The import is still a fact: see <exe>.imports.txt and facts/summary-*.txt.\n'
+    printf '# dest\tdll\tfrom the llvm-mingw tree\timporters\tfirst importer\n'
+    awk -F '\t' '{ k = $1 FS $2 FS $3; n[k]++; if (!(k in f)) f[k] = $4 }
+        END { for (k in n) print k "\t" n[k] "\t" f[k] }' "$work/dlls.raw" | sort
+} >"$out/facts/shipped-dlls.tsv"
+
 # The summaries, then the full maps of the programs of `keep_maps` only.
 for form in i ii; do
     python3 -I -B scripts/mingw-trial-facts.py "$form" "$out/facts/$form" "$work/maps/$form" \
@@ -370,6 +449,9 @@ done
             "failed: $(awk -F '\t' '$2 == "failed"' "$out/facts/$form/status.tsv" | wc -l)," \
             "with the shim: $(awk -F '\t' '$2 == "linked" && $3 == "shim"' "$out/facts/$form/status.tsv" | wc -l)"
     done
+    echo
+    echo "DLLs copied from llvm-mingw (facts/shipped-dlls.tsv): $(grep -vc '^#' "$out/facts/shipped-dlls.tsv" || true)"
+    grep -v '^#' "$out/facts/shipped-dlls.tsv" | cut -f1-2 | tr '\t' '/' | sort -u | sed 's/^/  /' || true
     if [ -f "$out/facts/gnullvm/status.txt" ]; then
         echo
         echo "stage gnullvm:"

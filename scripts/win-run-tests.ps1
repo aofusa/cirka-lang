@@ -12,8 +12,12 @@ section 3.3). CI does not run it.
 
 -BinDir and -Manifest are for the mingw-w64 trial (FEAT-0351, D2;
 scripts/build-mingw-trial.sh), whose directory holds the same programs
-linked in two forms, bin-i/ and bin-ii/, under one manifest.tsv: with
--BinDir bin-i an executable `bin/<file>` of the manifest is taken from
+linked in two forms, bin-i/ and bin-ii/, with one manifest per form
+(manifest-i.tsv and manifest-ii.tsv list only what linked in that form):
+    -BinDir bin-i  -Manifest manifest-i.tsv
+    -BinDir bin-ii -Manifest manifest-ii.tsv
+    -BinDir bin-i  -Manifest manifest-units-i.tsv
+With -BinDir bin-i an executable `bin/<file>` of the manifest is taken from
 `bin-i/<file>` (a single directory name inside <tests-win>; default bin,
 which changes nothing). -Manifest names another manifest file in
 <tests-win> (default manifest.tsv), such as manifest-units-i.tsv. When

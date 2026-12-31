@@ -13,8 +13,9 @@
 #             docker/Dockerfile.windows-mingw-trial (FEAT-0351, D2): the
 #             trial of the two mingw-w64 link forms, with the pinned
 #             llvm-mingw release and no Microsoft file: mingw-trial/
-#             (bin-i/, bin-ii/, expected/, stdin/, manifest.tsv,
-#             manifest-units-i.tsv, facts/; scripts/build-mingw-trial.sh).
+#             (bin-i/, bin-ii/, expected/, stdin/, manifest-i.tsv,
+#             manifest-ii.tsv, manifest-units-i.tsv, facts/, gnullvm/cirka.exe
+#             for its import table only; scripts/build-mingw-trial.sh).
 #             Takes neither --runtime nor --tests
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
