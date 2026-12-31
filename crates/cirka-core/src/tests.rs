@@ -385,8 +385,10 @@ fn opt_removes_dead_strict_box_of_a_suspended_field() {
     let st = opt::optimize_with_stats(&mut p).unwrap();
     let all = print_program(&p);
     assert!(lint::lint_program(&p).is_empty(), "{all}");
+    // The declarations `(data Lazy ...)` and `(extern mk ...)` are printed
+    // in any case: look for the constructor and the call.
     assert!(
-        !all.contains("Lazy#") && !all.contains("extern mk"),
+        !all.contains("con Lazy#") && !all.contains("(extern mk x"),
         "{st:?}\n{all}"
     );
     assert!(st.dead >= 1, "{st:?}");
@@ -401,7 +403,28 @@ fn opt_keeps_dead_strict_box_of_a_strict_field() {
     opt::optimize_with_stats(&mut p).unwrap();
     let all = print_program(&p);
     assert!(lint::lint_program(&p).is_empty(), "{all}");
-    assert!(all.contains("extern mk"), "{all}");
+    assert!(all.contains("(extern mk x"), "{all}");
+}
+
+#[test]
+fn opt_keeps_dead_strict_box_of_an_unboxed_field() {
+    // A field of an unboxed type is computed when the box is built, lazy
+    // or not (BUG-0046), so it is not suspended: the call stays.
+    let src = format!(
+        "{PRELUDE}(data Box () (B Int#))
+         (extern arg () Int#)
+         (extern mk (Int#) Int)
+         (def main Int#
+           (let! (x Int# (extern arg))
+             (let! (b Box (con B () (case (extern mk x) (s Int) Int# ((I# v) v))))
+               x)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(all.contains("(extern mk x"), "{all}");
 }
 
 #[test]
@@ -423,7 +446,7 @@ fn opt_keeps_dead_strict_box_of_a_suspended_linear_variable() {
     opt::optimize_with_stats(&mut p).unwrap();
     let all = print_program(&p);
     assert!(lint::lint_program(&p).is_empty(), "{all}");
-    assert!(all.contains("Lazy#"), "{all}");
+    assert!(all.contains("con Lazy#"), "{all}");
 }
 
 #[test]

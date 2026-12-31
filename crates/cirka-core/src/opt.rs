@@ -3366,8 +3366,10 @@ impl Simp<'_> {
     /// building the constructor computes nothing of the field. Not the
     /// field of a newtype (the newtype is its field, evaluated with it),
     /// nor of an unboxed tuple (the results of a worker), nor one of an
-    /// unboxed type (always computed, BUG-0046), nor one of a linear type
-    /// (`field_types`). Empty when nothing is known of `c`.
+    /// unboxed type (always computed, BUG-0046), nor any of a linear data
+    /// type (`field_types` gives nothing). Empty when nothing is known of
+    /// `c`. A suspended field that uses a linear variable is still kept by
+    /// the caller's `uses_linear`.
     fn suspended_fields(&self, c: &str, ts: &[Type]) -> Vec<bool> {
         let Some((d, i)) = self.p.ctor(c) else {
             return Vec::new();
