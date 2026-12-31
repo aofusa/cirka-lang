@@ -194,7 +194,7 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
 ライブラリと起動のコードでリンクする (Microsoft のファイルは要らない。コマンド行・shim・sysroot は
 [23-distribution.md](23-distribution.md) §4.2・§4.3、実装は `native::mingw_link_commands`)。mingw の形の sysroot は配置の
 `lib/cirka/sysroot/x86_64-w64-mingw32` で、ない部品は §7 の誤りで名指す。`pipeline::linkable` は、変数か sysroot のどちらかが
-あればこのターゲットをリンクできるとする。以下は msvc の形。
+あればこのターゲットをリンクできるとする。**Windows のホストでも同じ:** 以前は `CIRKA_WINDOWS_SDK_DIR` なしで msvc の形 (clang が Visual Studio を自分で探す) でリンクしたが、今は mingw の形になり、msvc の形には Windows のホストでも `CIRKA_WINDOWS_SDK_DIR` が要る (ADR-426 の決まりで、フォールバックはない)。以下は msvc の形。
 
 `x86_64-pc-windows-msvc` の実行ファイルは、Linux の上で clang と lld-link でリンクする (Windows のホストには MSVC も LLVM もない)。
 `CIRKA_WINDOWS_SDK_DIR` が MSVC の CRT と Windows SDK のライブラリ (xwin の配置: `crt/lib/x86_64`・`sdk/lib/um/x86_64`・`sdk/lib/ucrt/x86_64`。
