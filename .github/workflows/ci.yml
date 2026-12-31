@@ -628,7 +628,9 @@ jobs:
           # (`GHC comparisons`: a suite that did not compare with GHC, BUG-0341).
           # `memcheck skipped`: the apps harness (the shards apps, apps-gui-1,
           # apps-gui-2 and apps-gui-3) runs valgrind (tests/apps.rs).
-          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|GHC comparisons|CIRKA_Z3|memcheck skipped'
+          # `CIRKA_OPEN_SDK_DIR is not set`: the macOS links of the misc shard
+          # need the image's Open SDK (tests/macos_link.rs, FEAT-0352).
+          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|GHC comparisons|CIRKA_OPEN_SDK_DIR is not set|CIRKA_Z3|memcheck skipped'
           # A memcheck run (ci-memcheck, FEAT-1047) needs valgrind and the C
           # compiler of the harness's self-test of the memcheck wrapper. The
           # tests marked `memcheck: skip` print no line, so they are no skip.

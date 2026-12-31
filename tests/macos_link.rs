@@ -189,9 +189,11 @@ fn the_macho_reader_reads_the_load_commands() {
     assert!(parse_macho(&signed[..40]).is_err());
 }
 
-/// What `llvm-nm` printed, as the symbols it names: the defined and the
-/// undefined (`U`, and `w` for a weak reference). The lines of an archive
-/// (`member.o:` headers) and the other symbol types fall out.
+/// What `llvm-nm` printed (without `-u`), as the symbols it names: the
+/// defined and the undefined (`U`, and `w` for a weak reference). The lines
+/// of an archive (`member.o:` headers) and the other symbol types fall out.
+/// `llvm-nm -u` is not read: for a Mach-O file it prints bare names, without
+/// the `U` column, which this would drop.
 fn nm_symbols(out: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut defined, mut undefined) = (BTreeSet::new(), BTreeSet::new());
     for l in out.lines() {
@@ -220,6 +222,30 @@ fn nm_output_is_read_as_defined_and_undefined_symbols() {
     assert_eq!(
         u.iter().map(String::as_str).collect::<Vec<_>>(),
         ["_main", "_malloc", "_weak_ref"]
+    );
+    // A linked Mach-O executable, as `llvm-nm` prints it without `-u`: the
+    // undefined names of libSystem and dyld's binder; the header symbol and
+    // the program's own are defined.
+    let exe = "0000000100000000 T __mh_execute_header\n\
+               0000000100003f2c T _main\n\
+               0000000100008008 d __dyld_private\n\
+               \x20                U _malloc\n\
+               \x20                U _pthread_create\n\
+               \x20                U dyld_stub_binder\n";
+    let (d, u) = nm_symbols(exe);
+    assert_eq!(
+        d.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["__dyld_private", "__mh_execute_header", "_main"]
+    );
+    assert_eq!(
+        u.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["_malloc", "_pthread_create", "dyld_stub_binder"]
+    );
+    // The bare names of `llvm-nm -u` on Mach-O are not taken for symbols:
+    // the outputs are read without `-u`.
+    assert_eq!(
+        nm_symbols("_malloc\n_pthread_create\n"),
+        (BTreeSet::new(), BTreeSet::new())
     );
 }
 
@@ -278,8 +304,11 @@ fn the_symbol_list_is_well_formed() {
         assert!(seen.insert(l.to_string()), "`{l}` is listed twice");
     }
     let allowed = parse_symbol_list(&text);
-    // The libc of the basic calls and the 64-bit inode variants of x86_64.
+    // The libc of the basic calls, the 64-bit inode variants of x86_64 and
+    // the zeroing entry points that LLVM calls for Darwin in place of memset.
     for s in [
+        "_bzero",
+        "___bzero",
         "_malloc",
         "_pthread_create",
         "_kevent",
@@ -325,21 +354,26 @@ fn map_objects(map: &str) -> Result<Vec<String>, String> {
 }
 
 /// What is wrong with the files of a link: a file of the SDK that is not a
-/// `.tbd` stub (an object or an archive such as `crt1.o`), and a map that
-/// does not show the libSystem stub at all (it would prove nothing).
+/// `.tbd` stub of its `usr/lib` (an object or an archive such as `crt1.o`,
+/// a framework), and a map that lists no stub of `<sdk>/usr/lib` at all (it
+/// would prove nothing). lld names a stub by the path it opened: for `-lm`,
+/// `-lpthread` and the `-lSystem` that clang adds, `usr/lib/libm.tbd`,
+/// `libpthread.tbd` and `libSystem.tbd` (symbolic links to
+/// `libSystem.B.tbd`, which lld does not resolve), so no one name is
+/// required; that the output loads `/usr/lib/libSystem.B.dylib` is checked
+/// on its load commands.
 fn sdk_problems(objects: &[String], sdk: &Path) -> Vec<String> {
     let sdk = sdk.to_string_lossy().into_owned();
+    let lib = format!("{}/usr/lib/", sdk.trim_end_matches('/'));
+    let stub = |o: &str| o.contains(lib.as_str()) && o.ends_with(".tbd");
     let mut problems: Vec<String> = objects
         .iter()
-        .filter(|o| o.contains(sdk.as_str()) && !o.ends_with(".tbd"))
-        .map(|o| format!("a file of the SDK is linked in, and it is no .tbd stub: {o}"))
+        .filter(|o| o.contains(sdk.as_str()) && !stub(o.as_str()))
+        .map(|o| format!("a file of the SDK is linked in, and it is no .tbd stub of usr/lib: {o}"))
         .collect();
-    if !objects
-        .iter()
-        .any(|o| o.contains(sdk.as_str()) && o.ends_with("/libSystem.B.tbd"))
-    {
+    if !objects.iter().any(|o| stub(o.as_str())) {
         problems.push(format!(
-            "the link map does not list the libSystem stub of the SDK; its objects:\n{}",
+            "the link map lists no .tbd stub of {lib}; its objects:\n{}",
             objects.join("\n")
         ));
     }
@@ -353,11 +387,27 @@ fn the_link_map_shows_whether_sdk_objects_are_linked_in() {
                [  0] linker synthesized\n\
                [  1] /w/out-1a2b3c.o\n\
                [  2] /rt/libcirka_rt.a(cirka_rt-1.o)\n\
-               [  3] /sdk/MacOSX11.3.sdk/usr/lib/libSystem.B.tbd\n\
+               [  3] /sdk/MacOSX11.3.sdk/usr/lib/libm.tbd\n\
+               [  4] /sdk/MacOSX11.3.sdk/usr/lib/libpthread.tbd\n\
+               [  5] /sdk/MacOSX11.3.sdk/usr/lib/libSystem.tbd\n\
                # Sections:\n# Address Size Segment Section\n[  9] not an object\n";
     let objects = map_objects(map).unwrap();
-    assert_eq!(objects.len(), 4);
+    assert_eq!(objects.len(), 6);
+    // The stubs that `-lm`, `-lpthread` and `-lSystem` open; no
+    // `libSystem.B.tbd` is needed.
     assert_eq!(sdk_problems(&objects, sdk), Vec::<String>::new());
+    let one = [
+        objects[1].clone(),
+        "/sdk/MacOSX11.3.sdk/usr/lib/libSystem.B.tbd".to_string(),
+    ];
+    assert_eq!(sdk_problems(&one, sdk), Vec::<String>::new());
+    // A stub outside usr/lib (a framework) is no stub of libSystem.
+    let mut framework = objects.clone();
+    framework
+        .push("/sdk/MacOSX11.3.sdk/System/Library/Frameworks/Foo.framework/Foo.tbd".to_string());
+    let p = sdk_problems(&framework, sdk);
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(p[0].contains("Foo.tbd"), "{p:?}");
     // An object of the SDK (the start-up file of an old deployment target).
     let mut bad = objects.clone();
     bad.push("/sdk/MacOSX11.3.sdk/usr/lib/crt1.10.6.o".to_string());
@@ -408,12 +458,31 @@ fn the_image_fetches_what_the_pin_says() {
     assert!(sample.contains("CIRKA_OPEN_SDK_DIR=/opt/macos-open-sdk/MacOSX11.3.sdk"));
 }
 
+/// CI's test jobs forbid the skip of the tests that need the Open SDK: the
+/// `forbid` pattern of `.github/workflows/ci.yml` names it, so a shard whose
+/// image lost `CIRKA_OPEN_SDK_DIR` fails.
+#[test]
+fn ci_forbids_the_skip_without_the_sdk() {
+    let ci = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+    let forbid = ci
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("forbid='"))
+        .expect("ci.yml sets forbid='...'");
+    assert!(forbid.contains(SKIP_NO_SDK), "{forbid}");
+}
+
 // ---- running `cirka` and the tools ------------------------------------------
 
 fn config() -> cirka_driver::Config {
     cirka_testkit::init();
     cirka_driver::Config::from_env()
 }
+
+/// The start of the skip line of the tests that need the Open SDK. CI's
+/// test jobs forbid it (`.github/workflows/ci.yml`, the `forbid` pattern),
+/// so that a lost variable fails the shard instead of passing it.
+const SKIP_NO_SDK: &str = "CIRKA_OPEN_SDK_DIR is not set";
 
 /// The Open SDK of the image (`CIRKA_OPEN_SDK_DIR`); `None`, with the line
 /// of the skip, when it is unset. A value that is no directory is a broken
@@ -423,8 +492,8 @@ fn open_sdk() -> Option<PathBuf> {
     match std::env::var_os("CIRKA_OPEN_SDK_DIR").filter(|v| !v.is_empty()) {
         None => {
             eprintln!(
-                "skipped: CIRKA_OPEN_SDK_DIR is not set (the image of the Dockerfile sets it to \
-                 the Open SDK 11.3; docs/design/23-distribution.md section 5)"
+                "skipped: {SKIP_NO_SDK} (the image of the Dockerfile sets it to the Open SDK \
+                 11.3; docs/design/23-distribution.md section 5)"
             );
             None
         }
@@ -523,8 +592,9 @@ fn nm(file: &Path, args: &[&str]) -> String {
 /// Links every program for `triple` with the Open SDK and checks each output:
 /// a Mach-O executable of the CPU, minimum macOS 11.0, loading only dylibs of
 /// `/usr/lib` (libSystem); an ad-hoc signature on arm64 (lld signs); its
-/// undefined symbols all in the list of libSystem symbols; and no file of
-/// the SDK but `.tbd` stubs in the link (the map that lld writes).
+/// undefined symbols (the `U` lines of `llvm-nm`) all in the list of
+/// libSystem symbols; and no file of the SDK but `.tbd` stubs of its
+/// `usr/lib` in the link (the map that lld writes).
 fn link_programs_for(triple: &str, cputype: u32) {
     let Some(sdk) = open_sdk() else {
         return;
@@ -591,7 +661,8 @@ fn link_programs_for(triple: &str, cputype: u32) {
                 m.dylibs
             ));
         }
-        let (_, undefined) = nm_symbols(&nm(&exe, &["-u"]));
+        // Without `-u`: for Mach-O, `-u` prints bare names (no `U` column).
+        let (_, undefined) = nm_symbols(&nm(&exe, &[]));
         if let Some(msg) = unlisted(&undefined, &allowed, rel) {
             bad(msg);
         }
@@ -679,8 +750,9 @@ fn stand_in_clang(dir: &Path) -> PathBuf {
 
 /// The link line is built from `SDKROOT` when it is set: a stand-in clang
 /// records its arguments, so this needs no SDK and always runs. The line has
-/// `--target=<arch>-apple-macosx11.0.0`, `-fuse-ld=lld` and `-isysroot
-/// <SDKROOT>` (not another directory, and not the Open SDK of the image),
+/// `--target=<arch>-apple-macosx11.0.0`, `-fuse-ld=lld` (off a Mac: the
+/// clang is `CIRKA_CLANG`'s, not the layout's) and `-isysroot <SDKROOT>`
+/// (not another directory, and not the Open SDK of the image),
 /// `--no-default-config`, and the runtime of `CIRKA_RUNTIME_DIR`. Without an
 /// SDK (`SDKROOT` unset, no Open SDK next to `cirka`) `cirka build` stops
 /// before the link with an error that names `SDKROOT`; with an `SDKROOT`
@@ -725,8 +797,11 @@ fn sdkroot_is_the_sdk_of_the_link_line() {
             args.contains(&format!("--target={llvm}")),
             "{triple}: {args:?}"
         );
-        assert!(
+        // A clang of `CIRKA_CLANG` uses lld off a Mac only (ADR-262): on a
+        // Mac it keeps the system linker.
+        assert_eq!(
             args.iter().any(|a| a == "-fuse-ld=lld"),
+            !cfg!(target_os = "macos"),
             "{triple}: {args:?}"
         );
         let i = at("-isysroot").unwrap_or_else(|| panic!("{triple}: no -isysroot: {args:?}"));
@@ -784,9 +859,11 @@ fn sdkroot_is_the_sdk_of_the_link_line() {
 }
 
 /// With the real SDK: an `SDKROOT` of another directory than the Open SDK is
-/// the one the link uses. An empty directory is no SDK (clang and lld find no
-/// libSystem in it), so the link fails, and the failure comes from that
-/// directory; the Open SDK is not used instead.
+/// the one the link uses. The other directory is a fake SDK whose stubs
+/// (`usr/lib/libSystem.tbd`, `libm.tbd`, `libpthread.tbd`) are broken files:
+/// lld opens them, fails, and names their path, which must be in the error
+/// (and the Open SDK's must not). A driver that dropped `-isysroot`, or used
+/// the Open SDK instead, fails another way, or links.
 #[test]
 fn another_sdkroot_replaces_the_open_sdk() {
     let Some(open) = open_sdk() else {
@@ -795,8 +872,16 @@ fn another_sdkroot_replaces_the_open_sdk() {
     let triple = TARGETS[0].0;
     let rt = runtime_dir(triple);
     let w = work("other-sdkroot");
-    let empty = w.join("empty.sdk");
-    std::fs::create_dir_all(&empty).unwrap();
+    let fake = w.join("broken.sdk");
+    let lib = fake.join("usr/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    for stub in ["libSystem.tbd", "libm.tbd", "libpthread.tbd"] {
+        std::fs::write(
+            lib.join(stub),
+            "not a text-based stub: a broken file of a test\n",
+        )
+        .unwrap();
+    }
     let src = repo_root().join("tests/cirkalang/run/v001/fib.cirka");
     let exe = w.join("a.out");
     let _ = std::fs::remove_file(&exe);
@@ -806,7 +891,7 @@ fn another_sdkroot_replaces_the_open_sdk() {
         &src,
         &exe,
         &[
-            ("SDKROOT", empty.as_os_str()),
+            ("SDKROOT", fake.as_os_str()),
             ("CIRKA_RUNTIME_DIR", rt.as_os_str()),
         ],
         &[],
@@ -815,9 +900,22 @@ fn another_sdkroot_replaces_the_open_sdk() {
     assert_ne!(
         out.code,
         0,
-        "linked against an empty SDK; the Open SDK {} was used?",
+        "linked against a broken SDK; the Open SDK {} was used?",
         open.display()
     );
     assert!(!exe.exists(), "an output exists after a failed link");
     assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+    let lib_path = lib.to_string_lossy().into_owned();
+    assert!(
+        out.stderr.contains(lib_path.as_str()),
+        "the error does not name the broken stubs of SDKROOT ({lib_path}): was SDKROOT the SDK \
+         of the link?\n{}",
+        out.stderr
+    );
+    let open_lib = open.join("usr/lib").to_string_lossy().into_owned();
+    assert!(
+        !out.stderr.contains(open_lib.as_str()),
+        "the Open SDK was used beside SDKROOT:\n{}",
+        out.stderr
+    );
 }
