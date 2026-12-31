@@ -60,6 +60,8 @@ alt2:
   検証器: `verify::tests::reuse_token_in_a_block_with_one_predecessor`・`reuse_token_in_a_join_has_no_size`・`known_constructors_do_not_flow_back_into_a_loop_header`・`known_constructor_from_the_predecessor_checks_a_proj` (どれも `verify_module` で参照の検証器と比べる)。
   再利用の解析: `tests::nested_drop_is_split_when_the_box_can_be_reused` (ブロックをまたぐ形。3 つの場合の再利用 5 回、Perceus からやり直しても漏れなし)・`nested_drop_is_split_in_one_block`・`nested_drop_stays_without_an_allocation_of_the_box_size`・`nested_drop_in_a_join_gives_no_token_for_the_cell`。
   実行: `tests/mir/run/nested_fields_split.mir` (分割後の形を手書き。往復の試験は dup/drop を消して Perceus と再利用の解析で作り直す)
+  分割しない・別の形に分割する場合 (再利用の解析の単体): b がほかで dup される (`nested_drop_is_not_split_when_the_box_is_dupped`)・y の欄への `set` (`nested_drop_is_not_split_after_a_set_on_the_cell`、形だけ)・b の大きさの唯一の確保を前の drop が取る (`nested_drop_is_not_split_when_an_earlier_drop_takes_the_allocation`)・y と b が同じ大きさで確保が 2 つ (前の確保が y、後が b。`nested_drop_of_the_same_size_gives_the_first_allocation_to_the_cell`)・箱が 2 つで確保が 2 つ・1 つ (dup の順に取る。`nested_drop_with_two_boxes_splits_both`・`nested_drop_with_two_boxes_and_one_allocation_splits_the_first`)・c を 2 回 dup (分割後も検証器を通り漏れなし。`nested_drop_with_a_field_dupped_twice_stays_balanced`)。
+  検証器の端の場合 (2 つの検証器を比べる): `switch` の 2 つの腕が同じブロックへ (事実は引き継ぎ、腕の事実はなし。`two_arms_into_one_block_carry_the_facts_but_no_arm_fact`)・入口への `jump` (入口は引き継がない。`a_jump_back_to_the_entry_carries_nothing`)・入口から届かない前が 1 つの鎖と、届かない前を持つ合流 (`single_predecessors_unreachable_from_the_entry`)・前のブロックが別の変数の多腕の `switch` で終わる (各腕がほかの変数の事実を引き継ぐ。`every_arm_of_a_single_predecessor_inherits_the_other_facts`)
 - [ ] BUG-0346 の上で全体の実行・IR の門・速さの比較。BUG-0344 と合わせた木で、`bench/lazy-nth` の命令数が main + BUG-0346 の 1% 以内
 
 ## メモ
