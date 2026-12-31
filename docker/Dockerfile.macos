@@ -164,7 +164,7 @@ RUN set -eu; \
     env | sort | grep -i -E 'sdk|zig|apple|darwin|rustflags|cflags|^cc_|^cxx_' || true; \
     echo "macOS SDKs and libSystem stubs on the disk:"; \
     find / -xdev \( -name 'MacOSX*.sdk' -o -path '*/usr/lib/libSystem.B.tbd' \) -print 2>/dev/null | sort || true; \
-    { cargo zigbuild --version; zig version; } 2>&1 || true; \
+    { cargo-zigbuild --version; zig version; } 2>&1 || true; \
     case "${MACOS_SDK}" in \
         bundled) echo "macOS SDK: the base image's, as it is" ;; \
         open) \
