@@ -437,7 +437,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0351](features/FEAT-0351-dist-windows-mingw.md) | 配布 D2: mingw-w64 (UCRT) での Windows 向けのリンク | in-progress | P1 | 0346, 0345 |
 | [FEAT-0352](features/FEAT-0352-dist-macos-link.md) | 配布 D3: Linux から macOS へのリンク (Open SDK) | in-progress | P1 | 0346, 0345 |
 | [FEAT-0353](features/FEAT-0353-dist-macos-real-mac.md) | 配布 D4: Open SDK でリンクしたプログラムを本物の Mac で確かめる | in-progress | P1 | 0352 |
-| [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | in-progress | P1 | 0346, 0345 |
+| [FEAT-0354](features/FEAT-0354-dist-macos-build-image-sdk.md) | 配布 D5: ビルド用のイメージの macOS の SDK を Open SDK にする | done | P1 | 0346, 0345 |
 | [FEAT-0355](features/FEAT-0355-ci-windows-mingw.md) | CI の Windows のビルドを mingw-w64 にする (配布 D6) | todo | P2 | 0351 |
 | [FEAT-0356](features/FEAT-0356-phase7b1-native-backend-and-linker.md) | Phase 7B-1 (Stage III-a): 自前の最適化するネイティブバックエンドと内蔵のリンカ (親チケット) | todo | P2 | 0349 |
 | [FEAT-0357](features/FEAT-0357-phase7b2-gpu-compile.md) | Phase 7B-2 (Stage II): 全段を GPU で行うコンパイル `--gpu` (親チケット) | todo | P2 | 0349, 0356 |
