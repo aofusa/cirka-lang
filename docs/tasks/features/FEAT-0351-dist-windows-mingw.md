@@ -116,3 +116,11 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - **`__CxxFrameHandler3` の Windows 10:** 実機では確かめていない。レビューは次の 2 つで足りるとした (定期確認 2 の 8)。
     - 固定した mingw-w64 の `lib-common/ucrtbase-common.def.in`: 最初に公開された ucrtbase.dll 10.0.10137.0 の記号の節に、版の印なしで載る。
     - Windows 11 での `v002_std_env` の pass。
+- 2026-12-31 (単位 4b の部分 1: 配る部品を §4.5 の決定に合わせる。何も動かしていない。ビルド・試験・Docker・`cirka` の実行はなし。確認は `bash -n` と、手元の llvm-ar・llvm-nm (18) での検査の部分の試しだけ):
+  - **配る sysroot:** `scripts/build-mingw-layout.sh` は、llvm-mingw の `x86_64-w64-mingw32/lib/` から 13 ファイルだけを入れる (丸ごとの写しと `include` の記号リンクの除去はやめた)。ほかのものがあれば、`libunwind.dll.a` を名指しで、失敗する。
+  - **`libmingwex.a`:** `dist/mingw-w64-removed-members.txt` の 10 メンバーを `llvm-ar d` で抜き、抜けたものがちょうどその 10 か・残る 308 がバイト単位で同じか・残るもので抜いた記号を参照するものがちょうど 7 か・残るものがその記号を定義しないか、を `llvm-ar`・`llvm-nm` で検査する。
+  - **決定 1 の調べ直し:** 固定した llvm-mingw 20261215 の `libmingwex.a` (SHA-256 `4d94cfb6…e7c70`、1,865,228 B、318 メンバーで名前は一意) をメモリで読んだ。10 メンバーの記号は 15 (と `.refptr.signgam`) で、これを参照するほかのメンバーは `cabsl`・`clogl`・`clog10l`・`csqrtl` (`hypotl`)、`ccosl`・`csinl`・`ctanl` (`coshl`・`sinhl`) の 7 つだけ、これを定義するほかのメンバーはない。レビューの記録と一致。**「何も失わない」は誤りで、23 §4.5 と変更の通知に、その 7 つが使えなくなることを書いた。**
+  - **足した文 (`dist/licenses/`):** `mingw-w64/head-of-stdio-strtok_r.c.txt` (mingw-w64 `6bbf64ca…` の `mingw-w64-crt/stdio/strtok_r.c` の 1〜33 行目)、`mingw-w64/head-of-stdio-mingw_pformat.c.txt` (`mingw-w64-crt/stdio/mingw_pformat.c` の 1〜52 行目。Marshall の文と Lucent の文)、`mingw-w64/CHANGE-NOTICE-libmingwex.a.txt` (ZPL 2.1 の変更の通知。2026-12-31)、`llvm-project/{libunwind,compiler-rt}/LICENSE.TXT` (調整役が取った `llvmorg-23.1.8` のもの。SHA-256 を試験が確かめる)。アーカイブへの置き方は FEAT-0347。
+  - **FEAT-0347 に足した項目:** 公開の前に、配る `libunwind.a`・builtins の各メンバーの元のソースの SPDX の行を確かめる。
+  - **試験 (`tests/cross_build.rs`):** 13 個の名前が §4.5 の表と同じこと、`libunwind.dll.a` が拒まれること、10 メンバーの一覧と §4.5 の名指し、7 つの集合がスクリプトと §4.5 にあること、文の存在と LLVM の 2 つの SHA-256、変更の通知が 10 メンバーと日付を名指すこと。llvm-mingw は要らない。古い試験 (`cp -a` の行と `include` の記号リンクの除去) は、新しいスクリプトに合わせた。
+  - **部分 2 (別のエージェント) が残す:** `cirka.exe`・`achc.exe` のリンクの地図の検査 (条件 ア)。ヘッダの LGPL の調べ (条件 イ) は別の調べ。どちらも 23 §4.5 に 1 行の置き場だけを置いた。
