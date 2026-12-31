@@ -10870,6 +10870,24 @@ fn the_mingw_checker_reads_the_cargo_messages_of_the_maps_stage() {
 /// check and is named by target and package; only that compiler fails. The
 /// binary that is missing or fresh (nothing was linked again), a missing or
 /// empty file, and a line that is not a JSON object fail by name too.
+/// achc's build script watches git's files only inside a repository, at the
+/// paths git gives. A watched path that does not exist (the trees of the
+/// images have no `.git`; a worktree's `.git` is a file) makes cargo run the
+/// script on every build and build achc's library again: the stage `maps`
+/// then does not relink the shipped achc.exe, and the check of the cargo
+/// messages fails (the first CI run of that check found it).
+#[test]
+fn achc_build_script_watches_git_files_only_inside_a_repository() {
+    let script = read("crates/achc/build.rs");
+    assert!(script.contains("cargo:rerun-if-changed=build.rs"));
+    assert!(script.contains("\"--git-path\""));
+    assert!(
+        !script.contains(".git/"),
+        "a fixed path under .git/ is missing in the images and in worktrees"
+    );
+    assert!(script.contains("cargo:rustc-env=ACHC_COMMIT=unknown"));
+}
+
 #[test]
 fn the_mingw_checker_names_what_is_wrong_with_the_cargo_messages() {
     let dep = cargo_unit("dep", "path+file:///work/crates/dep#0.1.0", "lib", false);
