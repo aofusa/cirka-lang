@@ -2156,6 +2156,9 @@ enum MinOs {
 /// 11.0.0 and 13.0.0 packed as Mach-O does (major << 16).
 const OS_11: u32 = 11 << 16;
 const OS_13: u32 = 13 << 16;
+/// 12.0.0 (MoltenVK 1.4.2's minimum) and 10.13.0 (the x86_64 slice of SDL3).
+const OS_12: u32 = 12 << 16;
+const OS_10_13: u32 = (10 << 16) | (13 << 8);
 
 impl MinOs {
     /// The load command (empty for `Missing`).
@@ -3184,8 +3187,14 @@ fn the_checker_reads_the_macos_runtime_archives() {
 const SDL3_INSTALL_NAME: &str = "@rpath/SDL3.framework/Versions/A/SDL3";
 
 /// A 64-bit Mach-O dynamic library slice for `cpu`: LC_ID_DYLIB with
-/// `ident` and, when `signed`, LC_CODE_SIGNATURE.
+/// `ident`, a minimum macOS of 11.0 and, when `signed`, LC_CODE_SIGNATURE.
 fn dylib_slice(cpu: u32, ident: &str, signed: bool, ftype: u32) -> Vec<u8> {
+    dylib_slice_min(cpu, ident, signed, ftype, MinOs::Build(OS_11))
+}
+
+/// [`dylib_slice`] with the minimum macOS `min` (BUG-0350), declared after
+/// the install name.
+fn dylib_slice_min(cpu: u32, ident: &str, signed: bool, ftype: u32, min: MinOs) -> Vec<u8> {
     let mut name = ident.as_bytes().to_vec();
     name.push(0);
     while !name.len().is_multiple_of(8) {
@@ -3197,16 +3206,20 @@ fn dylib_slice(cpu: u32, ident: &str, signed: bool, ftype: u32) -> Vec<u8> {
     cmds.extend_from_slice(&24u32.to_le_bytes());
     cmds.extend_from_slice(&[0u8; 12]);
     cmds.extend_from_slice(&name);
+    let min_cmd = min.command();
+    let mut ncmds = 1 + u32::from(!min_cmd.is_empty());
+    cmds.extend_from_slice(&min_cmd);
     if signed {
         cmds.extend_from_slice(&0x1Du32.to_le_bytes());
         cmds.extend_from_slice(&16u32.to_le_bytes());
         cmds.extend_from_slice(&[0u8; 8]);
+        ncmds += 1;
     }
     let mut v = vec![0u8; 32];
     put32(&mut v, 0, 0xFEED_FACF);
     put32(&mut v, 4, cpu);
     put32(&mut v, 12, ftype);
-    put32(&mut v, 16, if signed { 2 } else { 1 });
+    put32(&mut v, 16, ncmds);
     put32(&mut v, 20, cmds.len() as u32);
     v.extend_from_slice(&cmds);
     v
@@ -3229,11 +3242,20 @@ fn fat_of(slices: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// SDL3's binary as the dmg has it: x86_64 and arm64 (signed), both with
-/// the install name `ident`.
+/// the install name `ident`, and the minimum macOS the real ones declare
+/// (arm64 11.0, x86_64 10.13).
 fn sdl3_binary(ident: &str) -> Vec<u8> {
+    sdl3_binary_min(ident, MinOs::Build(OS_11), MinOs::VersionMin(OS_10_13))
+}
+
+/// [`sdl3_binary`] with the minimum macOS of the arm64 and the x86_64 slice.
+fn sdl3_binary_min(ident: &str, arm64: MinOs, x86_64: MinOs) -> Vec<u8> {
     fat_of(&[
-        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
-        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+        (
+            CPU_X86_64,
+            dylib_slice_min(CPU_X86_64, ident, false, 6, x86_64),
+        ),
+        (CPU_ARM64, dylib_slice_min(CPU_ARM64, ident, true, 6, arm64)),
     ])
 }
 
@@ -3533,6 +3555,50 @@ fn the_checker_checks_the_sdl3_directory_of_the_mac() {
     assert_eq!(code, 2);
 }
 
+/// The minimum macOS of SDL3 (BUG-0350): the GUI programs load it, so it
+/// keeps the floor of 11.0. arm64 11.0 and x86_64 10.13 (the real ones) pass;
+/// 12.0 in either slice, or none declared, fails and the line names the
+/// slice, the version and the floor.
+#[test]
+fn the_checker_keeps_sdl3_within_the_macos_floor() {
+    let d = fresh("sdl3-minos");
+    let sdl3 = d.join("sdl3");
+    write_sdl3(&sdl3);
+    let binary = sdl3.join("SDL3.framework/Versions/A/SDL3");
+    let lib = sdl3.join("libSDL3.dylib");
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("(arm64 signed), install name @rpath/SDL3.framework/Versions/A/SDL3, minos arm64 11.0, x86_64 10.13"),
+        "{out}"
+    );
+    for (arm64, x86_64, why) in [
+        (
+            MinOs::Build(OS_12),
+            MinOs::VersionMin(OS_10_13),
+            "the arm64 slice asks for macOS 12.0, above the floor 11.0",
+        ),
+        (
+            MinOs::Build(OS_11),
+            MinOs::Build(OS_12),
+            "the x86_64 slice asks for macOS 12.0, above the floor 11.0",
+        ),
+        (
+            MinOs::Missing,
+            MinOs::VersionMin(OS_10_13),
+            "the arm64 slice has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX",
+        ),
+    ] {
+        let bad = sdl3_binary_min(SDL3_INSTALL_NAME, arm64, x86_64);
+        std::fs::write(&binary, &bad).unwrap();
+        std::fs::write(&lib, &bad).unwrap();
+        let (code, out) = check("sdl3", &sdl3, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+}
+
 /// `macos --runtime` asks for `sdl3/` and checks it; without `--runtime` it
 /// is not looked at.
 #[test]
@@ -3596,11 +3662,21 @@ const MOLTENVK_LICENSE: &str =
     "                                 Apache License\n  Version 2.0, January 2004\n";
 
 /// MoltenVK's library as the release has it: x86_64 and arm64 dynamic
-/// library slices with the install name `ident`.
+/// library slices with the install name `ident`, both for macOS 12.0
+/// (MoltenVK 1.4.2).
 fn moltenvk_binary(ident: &str) -> Vec<u8> {
+    moltenvk_binary_min(ident, MinOs::Build(OS_12), MinOs::Build(OS_12))
+}
+
+/// [`moltenvk_binary`] with the minimum macOS of the arm64 and the x86_64
+/// slice (BUG-0350).
+fn moltenvk_binary_min(ident: &str, arm64: MinOs, x86_64: MinOs) -> Vec<u8> {
     fat_of(&[
-        (CPU_X86_64, dylib_slice(CPU_X86_64, ident, false, 6)),
-        (CPU_ARM64, dylib_slice(CPU_ARM64, ident, true, 6)),
+        (
+            CPU_X86_64,
+            dylib_slice_min(CPU_X86_64, ident, false, 6, x86_64),
+        ),
+        (CPU_ARM64, dylib_slice_min(CPU_ARM64, ident, true, 6, arm64)),
     ])
 }
 
@@ -3725,6 +3801,71 @@ fn the_checker_checks_the_moltenvk_directory_of_the_mac() {
     assert_eq!(code, 2);
     let (code, _) = check("moltenvk", &d, &["--tests"]);
     assert_eq!(code, 2);
+}
+
+/// The minimum macOS of MoltenVK (BUG-0350): programs that use Vulkan through
+/// it need MoltenVK 1.4.2's 12.0 (23 5.4), not the 11.0 of the other
+/// binaries. 12.0 passes, and the line says so; 13.0 (or 12.0.1) fails and
+/// names the version and the floor 12.0; no declared minimum fails.
+#[test]
+fn the_checker_keeps_moltenvk_within_its_macos_floor() {
+    let d = fresh("moltenvk-minos");
+    let dir = d.join("moltenvk");
+    write_moltenvk(&dir);
+    let lib = dir.join("libMoltenVK.dylib");
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("install name @rpath/libMoltenVK.dylib, minos 12.0\n"),
+        "{out}"
+    );
+    for (arm64, x86_64, why) in [
+        (
+            MinOs::Build(OS_13),
+            MinOs::Build(OS_12),
+            "the arm64 slice asks for macOS 13.0, above the floor 12.0",
+        ),
+        (
+            MinOs::Build(OS_12),
+            MinOs::Build(OS_13),
+            "the x86_64 slice asks for macOS 13.0, above the floor 12.0",
+        ),
+        (
+            MinOs::Build(OS_12 | 1),
+            MinOs::Build(OS_12),
+            "the arm64 slice asks for macOS 12.0.1, above the floor 12.0",
+        ),
+        (
+            MinOs::Build(OS_12),
+            MinOs::Missing,
+            "the x86_64 slice has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX",
+        ),
+    ] {
+        std::fs::write(
+            &lib,
+            moltenvk_binary_min(MOLTENVK_INSTALL_NAME, arm64, x86_64),
+        )
+        .unwrap();
+        let (code, out) = check("moltenvk", &dir, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("libMoltenVK.dylib") && out.contains(why),
+            "{why}: {out}"
+        );
+        assert!(!out.contains("Traceback"), "{why}: {out}");
+    }
+    // Below the floor is fine (a MoltenVK built for 11.0 still runs).
+    std::fs::write(
+        &lib,
+        moltenvk_binary_min(
+            MOLTENVK_INSTALL_NAME,
+            MinOs::Build(OS_11),
+            MinOs::VersionMin(OS_10_13),
+        ),
+    )
+    .unwrap();
+    let (code, out) = check("moltenvk", &dir, &[]);
+    assert_eq!(code, 0, "{out}");
 }
 
 // ---- the macOS SDK of the build image (FEAT-0354, D5) ----
