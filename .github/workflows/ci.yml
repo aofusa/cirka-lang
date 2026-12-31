@@ -55,6 +55,13 @@
 #                            check-cross-artifacts.py --tests and uploaded as
 #                            cross-windows-tests, for scripts/win-run-tests.ps1
 #                            on the Windows host (CI does not run them)
+#                            `macos-runtime` (not in `all`) is `macos` with
+#                            the runtime (build-cross.sh macos --runtime,
+#                            ADR-286): rt/<triple>/libcirka_rt.a and
+#                            debug/libcirka_rt.a for both Apple triples,
+#                            checked with check-cross-artifacts.py
+#                            --runtime and uploaded in cross-macos, for
+#                            scripts/mac-run-tests.sh on the Mac
 #                            `macos-open-sdk` (not in `all`) is `macos-runtime`
 #                            built with the Open SDK of dist/pins.toml instead
 #                            of the macOS SDK the base image ships
@@ -63,13 +70,6 @@
 #                            cross-macos-open-sdk (logs: cross-logs-macos-
 #                            open-sdk), so that one commit with both values
 #                            gives two artifacts to compare
-#                            `macos-runtime` (not in `all`) is `macos` with
-#                            the runtime (build-cross.sh macos --runtime,
-#                            ADR-286): rt/<triple>/libcirka_rt.a and
-#                            debug/libcirka_rt.a for both Apple triples,
-#                            checked with check-cross-artifacts.py
-#                            --runtime and uploaded in cross-macos, for
-#                            scripts/mac-run-tests.sh on the Mac
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on

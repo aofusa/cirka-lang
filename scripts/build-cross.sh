@@ -55,7 +55,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests] [--sdk bundled|open]" >&2
 }
 
 os=""

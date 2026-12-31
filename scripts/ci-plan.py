@@ -69,7 +69,9 @@ and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `ci-bench`, or empty), `bootstrap_measure` and `dense_bench` ("1" or "0"; the job `bench`
 runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
-`tests`, "1" for windows-tests, and `runtime`, "1" for macos-runtime) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
+`tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-open-sdk, and
+`sdk`, "open" for macos-open-sdk and "" otherwise) and `cross_parallel` to $GITHUB_OUTPUT.
+Standard library only.
 
 The cross job and the bench job count toward the 6 jobs at a time of the
 repository: each runs one at a time, and while they run the test matrix gets
