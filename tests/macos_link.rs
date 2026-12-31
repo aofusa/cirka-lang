@@ -8,16 +8,18 @@
 //! Needs from the image, besides clang 23 with lld and the Rust targets of
 //! both macOS CPUs:
 //!
-//! - `CIRKA_OPEN_SDK_DIR`: the directory of the Open SDK. The tests that link
-//!   skip, with a `skipped:` line that says so, when it is unset.
+//! - `CIRKA_OPEN_SDK_DIR`: the directory of the Open SDK. The tests that link,
+//!   and the one that reads its stubs, skip, with a `skipped:` line that says
+//!   so, when it is unset.
 //! - The runtime of each macOS target. It is built here, with
 //!   `scripts/build-runtime.sh --target <triple>` (a static library: nothing
 //!   links, so it needs no SDK), into `target/rt-<triple>/<triple>/release`
 //!   when `scripts/ci.sh runtime-targets` has not built it already.
 //!
 //! The tests of the pure parts (the Mach-O reader, the link map, the list of
-//! symbols, the pin and the image) and the one with a stand-in clang need
-//! none of this and always run.
+//! symbols and the libraries' C imports, the words of a stub, the pin and
+//! the image) and the one with a stand-in clang need none of this and always
+//! run.
 
 use cirka_testkit::{RunOutput, repo_root};
 use std::collections::BTreeSet;
@@ -328,6 +330,207 @@ fn the_symbol_list_is_well_formed() {
     assert!(m.contains("macOS 11.0"), "{m}");
     let free: BTreeSet<String> = BTreeSet::from(["_free".to_string()]);
     assert_eq!(unlisted(&free, &allowed, "x"), None);
+}
+
+/// The libraries that libSystem holds on macOS: an `extern "C"` block that
+/// links only these, or nothing, takes its functions from libSystem (`-lm`
+/// and `-lpthread` resolve to its stubs there).
+const LIBSYSTEM_LIBS: [&str; 4] = ["c", "m", "pthread", "dl"];
+
+/// The C functions that a source of `lib/cirkalang` imports from libSystem:
+/// the `fn` declarations of each `extern "C"` block whose `link`s are all in
+/// [`LIBSYSTEM_LIBS`], by the name that the linker sees (the string after
+/// `=`, when there is one). `--` comments are skipped, and a block may hold
+/// `struct`s with their own braces. A block that links another library
+/// (`SDL3`, `vulkan`, `ssl`, ...) is not libSystem's. An `extern "C"` that
+/// is not such a block is an error, so that the scan never skips one.
+fn libsystem_imports(src: &str) -> Result<Vec<String>, String> {
+    const HEAD: &str = "extern \"C\"";
+    let text = src
+        .lines()
+        .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut names = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(HEAD) {
+        rest = &rest[at + HEAD.len()..];
+        let open = rest
+            .find('{')
+            .ok_or_else(|| format!("an `{HEAD}` without a block"))?;
+        // Between the head and the block: `link "<library>"` pairs only.
+        let parts: Vec<&str> = rest[..open].split('"').collect();
+        if parts.len() % 2 == 0
+            || !parts
+                .iter()
+                .step_by(2)
+                .all(|w| matches!(w.trim(), "" | "link"))
+        {
+            return Err(format!(
+                "an `{HEAD}` that is not a block: `{HEAD}{}`",
+                &rest[..open]
+            ));
+        }
+        let links: Vec<&str> = parts.iter().skip(1).step_by(2).copied().collect();
+        let mut depth = 0usize;
+        let mut close = None;
+        for (i, c) in rest[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = close.ok_or_else(|| format!("an `{HEAD}` block without its `}}`"))?;
+        if links.iter().all(|l| LIBSYSTEM_LIBS.contains(l)) {
+            for statement in rest[open + 1..close].split(';') {
+                // A declaration that follows a `struct` starts after its `}`.
+                let s = statement.rsplit(['{', '}']).next().unwrap_or("").trim();
+                let Some(decl) = s
+                    .strip_prefix("fn")
+                    .filter(|d| d.starts_with(char::is_whitespace))
+                else {
+                    continue;
+                };
+                let name: String = decl
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                names.push(match decl.rsplit_once('=') {
+                    Some((_, symbol)) => symbol.trim().trim_matches('"').to_string(),
+                    None => name,
+                });
+            }
+        }
+        rest = &rest[close + 1..];
+    }
+    Ok(names)
+}
+
+/// The scan of a source's `extern "C"` blocks reads the names that the
+/// linker sees, past comments and `struct`s, and only in the blocks of
+/// libSystem.
+#[test]
+fn the_libsystem_imports_of_a_source_are_read() {
+    let src = r#"module M;
+-- extern "C" { fn not_this(); }
+private extern "C" {
+  fn getpid() -> IO CInt; -- a comment with } and fn fake();
+  fn call(
+    Ptr (),
+    CULLong
+  ) -> IO CULLong = "cirka_call";
+}
+extern "C" link "m" {
+  fn atanh(Float) -> Float;
+}
+extern "C" link "SDL3" {
+  fn setHint(Ptr CChar, Ptr CChar) -> IO CBool = "SDL_SetHint";
+}
+private extern "C" link "ssl" link "crypto" {
+  fn sslNew(Ptr ()) -> IO (Ptr ()) = "SSL_new";
+}
+extern "C" {
+  struct V {
+    x : CFloat;
+  }
+  fn fopen(Ptr CChar, Ptr CChar) -> IO (Ptr ());
+}
+private extern "cirka" {
+  fn cirka_errno() -> IO Int;
+}
+"#;
+    assert_eq!(
+        libsystem_imports(src).unwrap(),
+        ["getpid", "cirka_call", "atanh", "fopen"]
+    );
+    // What the scan cannot read is an error, not a block without names.
+    assert!(libsystem_imports("extern \"C\" {\n  fn f() -> IO ();\n").is_err());
+    assert!(libsystem_imports("extern \"C\" fn f() -> IO ();\nx { }").is_err());
+}
+
+/// The libraries call libSystem directly too, not only through the runtime
+/// (`Std.Process`, `Std.Os`, `Std.Math`, the stdio of `Vulkan`): a macOS
+/// program that imports one leaves those names undefined, so each must be
+/// in the list. The programs that the tests link reach only some of them;
+/// this reads every `extern "C"` block of `lib/cirkalang`. The runtime's own
+/// functions (`cirka_*`) are not libSystem's.
+#[test]
+fn the_libraries_import_only_listed_libsystem_symbols() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension() == Some(OsStr::new("cirka")) {
+                out.push(p);
+            }
+        }
+    }
+    let root = repo_root();
+    let mut files = Vec::new();
+    walk(&root.join("lib/cirkalang"), &mut files);
+    files.sort();
+    let allowed = allowed_symbols();
+    let mut seen = BTreeSet::new();
+    let mut problems = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(&root).unwrap_or(f).display().to_string();
+        match libsystem_imports(&std::fs::read_to_string(f).unwrap()) {
+            Ok(names) => {
+                let imported: BTreeSet<String> = names
+                    .iter()
+                    .filter(|n| !n.starts_with("cirka_"))
+                    .map(|n| format!("_{n}"))
+                    .collect();
+                if let Some(msg) = unlisted(&imported, &allowed, &rel) {
+                    problems.push(msg);
+                }
+                seen.extend(imported);
+            }
+            Err(e) => problems.push(format!("{rel}: {e}")),
+        }
+    }
+    // Not vacuous: the scan finds imports of each kind.
+    for s in ["_getpid", "_getuid", "_sin", "_atanh", "_fopen"] {
+        assert!(seen.contains(s), "the scan of lib/cirkalang found no {s}");
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+/// The words of a text-based stub (`.tbd`, TAPI's YAML or JSON): the runs of
+/// the characters of a Mach-O name (letters, digits, `_`, `$`, `.`), which
+/// drops the quotes. The exported names are words; so are the keys and the
+/// parts of paths, which no listed name equals.
+fn tbd_words(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_words_of_a_stub_are_its_names() {
+    let yaml = "--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\n\
+                install-name: '/usr/lib/system/libsystem_c.dylib'\nexports:\n  \
+                - targets: [ x86_64-macos ]\n    symbols: [ '_readdir$INODE64', _getpid,\n      \
+                _fopen ]\n...\n";
+    let w = tbd_words(yaml);
+    for s in ["_readdir$INODE64", "_getpid", "_fopen", "libsystem_c.dylib"] {
+        assert!(w.contains(s), "{s}");
+    }
+    assert!(!w.contains("_readdir"), "a name with `$` stays whole");
+    let json = r#"{"main_library":{"exported_symbols":[{"text":{"global":["_sysctlbyname","dyld_stub_binder"]}}]}}"#;
+    let w = tbd_words(json);
+    assert!(w.contains("_sysctlbyname") && w.contains("dyld_stub_binder"));
+    assert!(!w.contains("_getpid"));
 }
 
 /// The object files of a link map written by lld (`-Wl,-map,<file>`): the
@@ -724,6 +927,45 @@ fn the_runtime_uses_only_listed_libsystem_symbols() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+/// Every name of the list is exported by the Open SDK 11.3 (23 §5.5): it is
+/// a word of `usr/lib/libSystem.B.tbd` or of a stub of `usr/lib/system`
+/// (the libraries that libSystem re-exports; lld reads them from either).
+/// The links above check what six programs use, for each CPU; this checks
+/// the whole list, on which the checks of the runtime and of the libraries
+/// rest. It does not tell the CPUs apart (a name of x86_64 only, such as
+/// `_readdir$INODE64`, passes), nor macOS 11.0 from 11.3: that is the
+/// availability in the headers, and D4 (FEAT-0353).
+#[test]
+fn the_listed_symbols_are_in_the_open_sdk_stubs() {
+    let Some(sdk) = open_sdk() else {
+        return;
+    };
+    let mut stubs = vec![sdk.join("usr/lib/libSystem.B.tbd")];
+    if let Ok(dir) = std::fs::read_dir(sdk.join("usr/lib/system")) {
+        stubs.extend(
+            dir.map(|e| e.unwrap().path())
+                .filter(|p| p.extension() == Some(OsStr::new("tbd"))),
+        );
+    }
+    let mut words = BTreeSet::new();
+    for s in &stubs {
+        let text = std::fs::read_to_string(s).unwrap_or_else(|e| panic!("{}: {e}", s.display()));
+        words.extend(tbd_words(&text));
+    }
+    let missing: Vec<String> = allowed_symbols()
+        .into_iter()
+        .filter(|s| !words.contains(s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{SYMBOLS_FILE} lists names that no stub of the Open SDK exports ({} files: \
+         usr/lib/libSystem.B.tbd and usr/lib/system/*.tbd): {}. A program that uses one \
+         does not link for macOS: find where the name comes from before keeping it.",
+        stubs.len(),
+        missing.join(" ")
+    );
 }
 
 /// A clang that only records what it was asked: `--version` answers as clang

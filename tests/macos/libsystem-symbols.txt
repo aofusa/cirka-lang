@@ -14,8 +14,14 @@
 #
 # The list is the union of what the runtime's `extern "C"` declarations for
 # macOS name (crates/cirka-runtime/src/sys/{posix,macos}.rs, os.rs, io.rs,
-# evloop.rs, bytes.rs, dense/abi.rs, exception.rs), what clang and LLVM call
-# for generated code (the C library and libm), and what lld adds.
+# evloop.rs, bytes.rs, dense/abi.rs, exception.rs), what the libraries of
+# lib/cirkalang import from the C library and libm in their `extern "C"`
+# blocks (the test `the_libraries_import_only_listed_libsystem_symbols`
+# reads them all), what the C parts of compiler-builtins in the runtime
+# archive call (compiler-rt), what clang and LLVM call for generated code
+# (the C library and libm), and what lld adds. The test
+# `the_listed_symbols_are_in_the_open_sdk_stubs` checks that the Open SDK's
+# stubs export every name (macOS 11.3; not 11.0, which the headers tell).
 
 # ---- memory and the C string functions (LLVM's libcalls, compiler-builtins)
 _malloc
@@ -129,6 +135,16 @@ _posix_spawnattr_destroy
 _posix_spawnattr_setflags
 _posix_spawnattr_setsigdefault
 _posix_spawnattr_setsigmask
+# The ids of the process and of its user, which Std.Process and Std.Os
+# import: BSD calls of <unistd.h>, old (10.x) like the rest of this section
+# (general knowledge, not read in the headers one by one: 23 §5.5, D4). The
+# first CI run linked std_fs for both CPUs with `_getpid` resolved in the
+# Open SDK's stub (FEAT-0352).
+_getpid
+_getppid
+_getuid
+_geteuid
+_getgid
 
 # ---- sockets and events
 _socket
@@ -214,6 +230,35 @@ _ldexp
 _frexp
 _scalbn
 _remainder
+# The inverse hyperbolic functions, which Std.Math imports from libm (C99;
+# old like the rest).
+_asinh
+_acosh
+_atanh
+
+# ---- the C library's stdio, which the Vulkan library uses for the files of
+# SPIR-V and of images (Vulkan.cirka, Vulkan/Image.cirka). On 64-bit macOS
+# the plain names are the conforming ones (the `$UNIX2003` names are 32-bit
+# x86 only); old (10.x).
+_fopen
+_fread
+_fwrite
+_ferror
+_fclose
+
+# ---- compiler-rt in the runtime archive: the staticlib holds the C parts of
+# Rust's compiler-builtins, so libcirka_rt.a leaves their libSystem names
+# undefined even when no program links them in.
+# int_util.o (both CPUs): __compilerrt_abort_impl calls __assert_rtn, which
+# reports a failed assert() of Darwin's <assert.h>; old (10.x).
+___assert_rtn
+# aarch64.o (arm64): the detection of the CPU's features
+# (__init_cpu_features_resolver, __aarch64_have_lse_atomics) asks
+# sysctlbyname, and its stack protector reads __stack_chk_guard and calls
+# __stack_chk_fail. All three are old (10.x).
+___stack_chk_fail
+___stack_chk_guard
+_sysctlbyname
 
 # ---- the Darwin libcalls that are not listed, because the runtime cannot
 # produce them (checked on its source, FEAT-0352's review). A new one fails
