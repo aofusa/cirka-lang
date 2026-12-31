@@ -628,5 +628,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0348](bugs/BUG-0348-dead-strict-box-after-cpr.md) | CPR の worker に、使わない正格な束縛 (`Lazy#` の箱とサンク) が残る (`bench/lazy-nth` の `mapS` で 1 要素ごとに割り当て 2 つが無駄) | done | minor | BUG-0347, BUG-0344 |
 | [BUG-0349](bugs/BUG-0349-macos-cirka-minos-13.md) | macOS の `cirka`・`achc` が macOS 13.0 を要求する (対象は 11.0) | done | major | FEAT-0354 |
 | [BUG-0350](bugs/BUG-0350-moltenvk-minos-12.md) | 同梱の MoltenVK 1.4.2 が macOS 12.0 を要求する (配布の下限は 11.0) | in-progress | minor | BUG-0349 |
+| [BUG-0351](bugs/BUG-0351-achc-version-unknown-in-docker.md) | Docker の中で作った `achc` の `--version` が `aCHC unknown` を出す | todo | minor | FEAT-0351 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
