@@ -18,7 +18,8 @@ fn main() {
         // nothing to watch. Cargo runs a build script again on every build
         // while a path it watches does not exist, and then builds this
         // package's library again too (FEAT-0351: the link map of achc.exe
-        // must come from the link that is shipped).
+        // must come from the link that is shipped). So a repository made
+        // later is seen only after `cargo clean` or a change of this file.
         println!("cargo:rustc-env=ACHC_COMMIT=unknown");
         return;
     };

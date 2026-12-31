@@ -10866,10 +10866,6 @@ fn the_mingw_checker_reads_the_cargo_messages_of_the_maps_stage() {
     }
 }
 
-/// A unit other than the binary that cargo did not find fresh fails the
-/// check and is named by target and package; only that compiler fails. The
-/// binary that is missing or fresh (nothing was linked again), a missing or
-/// empty file, and a line that is not a JSON object fail by name too.
 /// achc's build script watches git's files only inside a repository, at the
 /// paths git gives. A watched path that does not exist (the trees of the
 /// images have no `.git`; a worktree's `.git` is a file) makes cargo run the
@@ -10888,6 +10884,10 @@ fn achc_build_script_watches_git_files_only_inside_a_repository() {
     assert!(script.contains("cargo:rustc-env=ACHC_COMMIT=unknown"));
 }
 
+/// A unit other than the binary that cargo did not find fresh fails the
+/// check and is named by target and package; only that compiler fails. The
+/// binary that is missing or fresh (nothing was linked again), a missing or
+/// empty file, and a line that is not a JSON object fail by name too.
 #[test]
 fn the_mingw_checker_names_what_is_wrong_with_the_cargo_messages() {
     let dep = cargo_unit("dep", "path+file:///work/crates/dep#0.1.0", "lib", false);
