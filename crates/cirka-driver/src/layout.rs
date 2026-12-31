@@ -589,6 +589,12 @@ mod tests {
             ),
             "{e}"
         );
+        // TSan has no Windows runtime: the check leaves it to the link, whose
+        // `windows_runtime_path` reports it, instead of naming a release file.
+        assert_eq!(
+            check_target_parts(&cfg, Some(&layout), win, RuntimeKind::Tsan),
+            Ok(())
+        );
         // `CIRKA_RUNTIME_DIR` names the runtime: only the sysroot is missing.
         std::fs::remove_dir_all(root.0.join("lib/cirka/sysroot")).unwrap();
         let env = Config {

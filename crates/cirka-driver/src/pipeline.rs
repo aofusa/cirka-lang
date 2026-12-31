@@ -878,9 +878,9 @@ mod tests {
     /// The check of the target's parts before the link (FEAT-0351): for
     /// Windows without `CIRKA_WINDOWS_SDK_DIR` it needs the mingw-w64
     /// sysroot of the installation and counts a runtime from
-    /// `CIRKA_RUNTIME_DIR` as present; with the SDK directory it needs the
-    /// runtime only, and the link goes on (here it stops at a clang that is
-    /// not there, which no test runs).
+    /// `CIRKA_RUNTIME_DIR` as present; with the SDK directory it checks no
+    /// parts (the msvc form keeps its own errors), and the link goes on (here
+    /// it stops at a clang that is not there, which no test runs).
     #[test]
     fn the_windows_link_counts_the_runtime_of_the_environment() {
         let win = cirka_codegen_llvm::target::lookup(crate::native::WINDOWS_TRIPLE).unwrap();
@@ -921,7 +921,7 @@ mod tests {
             "{e}"
         );
         assert!(!e.contains("lib/cirka/rt/"), "{e}");
-        // The msvc form: the runtime only, so the check passes.
+        // The msvc form: no parts are checked, so the link goes on past the check.
         let msvc = Config {
             windows_sdk_dir: Some(PathBuf::from("/nonexistent/xwin")),
             ..base
