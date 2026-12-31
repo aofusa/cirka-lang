@@ -22,12 +22,12 @@ Linux の上で、Open SDK 11.3 (`dist/pins.toml` で固定) を使って macOS 
 
 ## 受け入れ条件
 
-- [ ] Linux の上で、macOS の 2 つの CPU 向けに、hello と例題がリンクできる (試験)
+- [x] Linux の上で、macOS の 2 つの CPU 向けに、hello と例題がリンクできる (試験: `macos_arm64_programs_link_on_linux`・`macos_x86_64_programs_link_on_linux`。CI 52977674753)
 - [ ] **アーカイブの `ld64.lld` (`lld` への記号リンク。llvm-mingw に `ld64.lld` はなく、Linux・macOS のアーカイブとクロスイメージが足す。23 §8.1・ADR-422) でリンクした macOS のプログラムが、D3 の検査 (この受け入れ条件の各項と、FEAT-0353 の実機の確認の前提) を通る。clang が `-fuse-ld=lld` で `ld64.lld` を見つけることもここで確かめる** (D1a では未確認)
-- [ ] 出力が参照する記号が試験の一覧に収まり、SDK のオブジェクトが入っていない (試験)
-- [ ] `SDKROOT` を与えたとき、それが使われる (試験)
+- [x] 出力が参照する記号が試験の一覧に収まり、SDK のオブジェクトが入っていない (試験: `the_runtime_uses_only_listed_libsystem_symbols`・`the_libraries_import_only_listed_libsystem_symbols`・`the_listed_symbols_are_in_the_open_sdk_stub`・`the_link_map_shows_whether_sdk_objects_are_linked_in`。CI 52977674753)
+- [x] `SDKROOT` を与えたとき、それが使われる (試験: `sdkroot_is_the_sdk_of_the_link_line`・`another_sdkroot_replaces_the_open_sdk`。CI 52977674753)
 - [x] ADR-262 と設計書が改められている
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (統合の木 08ce5b51 の全体の実行 52977674753)
 
 ## メモ
 
@@ -79,3 +79,4 @@ Linux の上で、Open SDK 11.3 (`dist/pins.toml` で固定) を使って macOS 
 - D5 (FEAT-0354): `docker/Dockerfile.macos` の SDK を Open SDK に替える。
 - 代案 C (自作の stub) は作っていない。Open SDK が使えないと分かったときの作業。
 - Mac のホストで、同梱の clang・lld・Open SDK (アーカイブ) を使うリンクは、配置の単位 (FEAT-0347) が試す。この単位は規則と引数までを試験した。
+- 2026-12-31 受け入れ条件の 4 項目に印を付けた。根拠: 統合の木 08ce5b51 の全体の実行 52977674753 (緑、試した木は枝の木と同じ) の misc で、`macos_link` の 18 件がすべて通った (ログの `test <名前> ... ok` の行で、上の各項の試験を 1 つずつ確かめた)。残る 2 項目: Open SDK が使えないときの代案 (23 §5.2) と、アーカイブの `ld64.lld` でリンクしたプログラムの確認 (配置の FEAT-0347 と、実機の FEAT-0353 を待つ)。
