@@ -666,12 +666,14 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     // The host triple is skipped; a macOS target off a Mac reaches it with
     // the SDK ([`linkable`]) and needs its runtime in `CIRKA_RUNTIME_DIR` or
     // the layout; Windows needs its runtime (what `find_runtime` finds, from
-    // `CIRKA_RUNTIME_DIR` or the layout) and, without `CIRKA_WINDOWS_SDK_DIR`,
-    // the mingw-w64 sysroot (FEAT-0351).
+    // `CIRKA_RUNTIME_DIR` or the layout, of the build's runtime kind) and,
+    // without `CIRKA_WINDOWS_SDK_DIR`, the mingw-w64 sysroot (FEAT-0351); the
+    // msvc form is not checked.
     crate::layout::check_target_parts(
         cfg,
         crate::layout::Layout::current().as_ref(),
         target.triple,
+        opts.runtime,
     )
     .map_err(|e| vec![Diagnostic::error(e)])?;
     // clang gets the triple of the IR (`--target` over `CIRKA_TARGET`).

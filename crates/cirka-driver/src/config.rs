@@ -101,9 +101,10 @@ impl Config {
     /// Reads the configuration through `get`, and what `get` leaves unset
     /// from the installed layout `layout` (23-distribution.md §8.2): the
     /// order is the environment variable, the layout, the old ways (the
-    /// defaults: the names in `PATH`). The runtime and the sysroots of the
-    /// layout are found where they are used ([`crate::native::find_runtime`],
-    /// [`layout::check_target_parts`]).
+    /// defaults: the names in `PATH`). The macOS SDK and the mingw-w64
+    /// sysroot of the layout are recorded here (`macos_sdk`, `mingw_sysroot`);
+    /// the runtime is found where it is used
+    /// ([`crate::native::find_runtime`], [`layout::check_target_parts`]).
     pub fn from_lookup_in(get: impl Fn(&str) -> Option<String>, layout: Option<&Layout>) -> Config {
         let mut c = Config::from_lookup(&get);
         let Some(l) = layout else {
