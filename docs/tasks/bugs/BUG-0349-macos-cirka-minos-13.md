@@ -102,8 +102,17 @@ CI (`ci-cross: macos-runtime,macos-open-sdk`) で見ること: `check-macos.log`
 実際の成果物に当てた結果:
 
 ```
-ok   cirka: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, 199 and 202 imports from libSystem
-ok   achc: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, 199 and 202 imports from libSystem
+ok   cirka: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, imports from libSystem: arm64 202, x86_64 199
+ok   achc: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, imports from libSystem: arm64 202, x86_64 199
 ```
+
+(内部の独立レビューの指摘で直した後の行。CI 52957202831 の minos 13.0 の成果物は、今までどおり minos の行だけで失敗する。)
+
+内部の独立レビュー (PASS、軽微 4 件) の指摘で直したこと:
+
+- 表を読む範囲を、ファイルでなくスライス (fat の項目の `offset .. offset + length`) にした。次のスライスの中を指す表を、このスライスのものとして読まない (自己試験「a table past its slice」)。
+- 未定義の記号が 1 つもないスライスを失敗にした。プログラムは必ず libSystem から何かを使うので、空の範囲は何も言わない表であり、検査が空で通らないようにする (自己試験と `tests/cross_build.rs`)。
+- `ok` の行の数を、スライスごとに名前を付けて示す (minos の行と同じ形。揃うときは 1 つの数)。
+- 1 つの名前のときは `1 symbol` と書く。
 
 確定していないこと: macOS 11.0 そのものにすべての名前があること (ヘッダと stub は Open SDK 11.3 のもので、availability は「ヘッダの言い分」)。実機の D4 (FEAT-0353) が確かめる。一覧の名前 `dyld_stub_binder` だけは先頭の `_` がない (D3 の一覧と同じ。リンカが書く名前)。
