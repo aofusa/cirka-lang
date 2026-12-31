@@ -28,10 +28,19 @@ out\windows-mingw\achc.exe --version    # aCHC unknown
 
 ## 修正
 
-- [ ] 回帰テスト (ビルドが外から渡されたコミットを使うこと。git がないときに版の文字が `unknown` だけにならないこと)
-- [ ] 修正 (案: ビルドのスクリプトと CI が `docker build --build-arg` でコミットを渡し、`build.rs` はそれを先に読み、なければ git、なければ `unknown` とする。`cirka` と同じく、クレートの版も出す)
+- [x] 回帰テスト (ビルドが外から渡されたコミットを使うこと。git がないときに版の文字が `unknown` だけにならないこと)
+- [x] 修正 (案: ビルドのスクリプトと CI が `docker build --build-arg` でコミットを渡し、`build.rs` はそれを先に読み、なければ git、なければ `unknown` とする。`cirka` と同じく、クレートの版も出す)
 
 ## メモ
 
 - `cirka --version` はクレートの版 (`CARGO_PKG_VERSION`) を出すので、Docker の中のビルドでも正しい。
 - 見つけたときの記録は FEAT-0351 の単位 5 のメモ (Windows 11 での起動の確かめ)。
+- **修正 (2026-12-31。実装は書いた。この機では何もビルドも実行もしていない。CI の実行で確かめる):**
+  - `crates/achc/build.rs` は環境変数 `CIRKA_COMMIT` を先に読み (空は未設定)、`cargo:rerun-if-env-changed=CIRKA_COMMIT` を出す。なければ git、なければ `unknown`。D2 の規則 (`build.rs` は常に監視、git のパスは `git rev-parse --git-path` からだけ、ないパスは監視しない) は守った。`.env.sample` に `CIRKA_COMMIT` を書いた (通常は未設定)。
+  - `achc --version` は `aCHC v<CARGO_PKG_VERSION> (<コミット>)` を出す。旧い形を読む試験・スクリプトは `tests/workspace.rs` の 1 か所だけで、新しい形に直した。
+  - Docker: `docker/Dockerfile.windows` の `builder`、`docker/Dockerfile.windows-mingw` の `compilers` と `maps`、`docker/Dockerfile.macos` の `builder` が、`achc` を作る cargo の `RUN` の直前に `ARG CIRKA_COMMIT=` を宣言する (環境に出るので、cargo と `build.rs` が読む。`maps` は `FROM compilers` でも ARG を引き継がないので自分で宣言する)。ほかのステージは見ない。macOS のベースイメージとダイジェストは変えていない。
+  - `scripts/build-cross.sh` は `git rev-parse --short HEAD` を `--build-arg CIRKA_COMMIT=` で全ての系に渡し (git が失敗すれば空。ビルドは止めない)、`DIR/commit.txt` に書く。
+  - `scripts/check-cross-artifacts.py` は `windows`・`windows-mingw`・`macos` で `commit.txt` のバイト列が `achc` に入っていることを見る。`ok` の行は `ok   DIR/commit.txt: achc.exe holds the commit <コミット>`。ファイルがない・空・入っていないときは失敗。自己試験に 6 件。旗 `--no-commit-check` は、手で作ったファイルを使う既存の試験 (`tests/cross_build.rs` の `check`) のためだけにあり、CI は渡さない (試験が確かめる)。CI のアップロードは出力ディレクトリ全体なので、`commit.txt` は成果物に入る。
+  - 試験: `tests/cross_build.rs` に 8 件 (`build.rs` の順序、版の行、ARG の位置とステージ、`build-cross.sh` の引数と `commit.txt`、git が失敗したとき、検査の 3 つの形と mingw の形、自己試験)。`tests/workspace.rs` の `versions` は `aCHC v<版> (` で始まることを見る。
+  - 設計書: `docs/design/23-distribution.md` §4.4、`docs/design/10-testing.md` §6.3。
+  - **確かめていないこと:** Docker の中で `achc.exe --version` が実際にコミットを出すこと。`ci-cross: windows,macos,windows-mingw` の実行の `check-*.log` の `commit.txt` の `ok` の行と、Windows 11 での `achc.exe --version` で確かめる。msvc の形 (`docker/Dockerfile.windows`) も同じ修正で直るはずだが、Docker の中では動かしていない。
