@@ -311,13 +311,16 @@ $CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msv
 - **macOS のクロスリンクと SDK (ADR-262 の改訂、ADR-404、23-distribution.md §5、FEAT-0352):** リンクに使う SDK は、環境変数 `SDKROOT` (空は未設定)、
   なければ配置の Open SDK (`<bin>/../lib/cirka/sysroot/macos/MacOSX11.3.sdk`) で、`Config::macos_sdk` が持つ。macOS のターゲットは、この SDK があれば **ホストによらず**
   リンクできる (`pipeline::linkable`)。リンク行は SDK があるとき、ターゲットの部分のあと IR の前に
-  `-isysroot <SDK>` を足し、C コンパイラが Apple の clang でなければ `-fuse-ld=lld` も足す (clang は `ld64.lld` を、自分と同じ場所か `PATH` から探す。Apple の clang は自分のリンカのまま):
+  `-isysroot <SDK>` を足し、`-fuse-ld=lld` を Mac でないホストではいつも、Mac では配置の clang (`Config::clang_in_layout`: `CIRKA_CLANG` がなく、
+  `libexec/llvm/bin/clang` を使うとき。アーカイブはその隣に `ld64.lld` を入れる) のときだけ足す (`native::macos_uses_lld`。clang は `ld64.lld` を、自分と同じ場所か `PATH` から探す。
+  Mac で `CIRKA_CLANG` や `PATH` から来た clang (Xcode・Homebrew のもの) はシステムのリンカのまま: Homebrew の LLVM は lld を別に入れるので、隣にあるとは限らない):
   `clang -O<n> --no-default-config --target=<t> -Wno-override-module [-fuse-ld=lld] -isysroot <SDK> out.ll -lm <libcirka_rt.a> <リンクの引数> -lm -lpthread -Wl,-dead_strip -o <exe>`
   (`native::cfg_link_args`・`macos_sdk_args`)。**ホストごとの規則:** (1) Linux など Mac でないホスト: SDK がなければ `cannot link for target `…` without a macOS SDK`
   (`SDKROOT` と配置の部品を名指す) で、リンクの前に止まる。SDK が `SDKROOT` でディレクトリでなければ、`check_target_parts` がそれを名指す。ランタイムは `CIRKA_RUNTIME_DIR`
   か配置の `lib/cirka/rt/<triple>` から取る (なければ同じ誤りの部品になる)。(2) Mac で、そのホストのターゲット: `SDKROOT` も同梱の SDK もなければ今までのまま
-  (clang の既定の SDK とリンカ)。あれば `-isysroot` を足し、clang が Apple のでなければ lld を使う (Xcode のない Mac で、アーカイブの clang・lld・Open SDK で動く)。
-  (3) Mac で、もう一つの CPU: SDK が要る (Linux と同じ)。(4) `SDKROOT` は常に配置の SDK より先。署名: arm64 の出力には、lld が既定でアドホックの署名 (`LC_CODE_SIGNATURE`) を付ける。
+  (clang の既定の SDK とリンカ)。あれば `-isysroot` を足し、配置の clang なら lld を使う (Xcode のない Mac で、アーカイブの clang・lld・Open SDK で動く)。
+  `CIRKA_CLANG` や `PATH` の clang は、`SDKROOT` があってもシステムのリンカのまま (Homebrew の clang で `SDKROOT` を設定した Mac が、lld なしでも今までどおりリンクできる)。
+  (3) Mac で、もう一つの CPU: SDK が要る (Linux と同じ。リンカは (2) と同じ規則で決める)。(4) `SDKROOT` は常に配置の SDK より先。署名: arm64 の出力には、lld が既定でアドホックの署名 (`LC_CODE_SIGNATURE`) を付ける。
   hot/cold の分割の回避策 (ADR-274) は上流の clang 23 には要らない (回避策は Apple の clang だけに足される。上流の clang は、この分割を Apple のように既定では行わない見込み (**CI で確かめる**: `tests/macos_link.rs` が 6 つのプログラムを 2 つの CPU 向けにリンクする。`musttail` を使う例題を含む)。
   `default_target` (x86_64-unknown-linux-gnu) は IR の基準の文 (データレイアウトの行を出さない) とライブラリの対象のままで、ホストによらない。
 - Linux 以外では、モジュールがランタイムのスレッドのブロックと `cirka_tls_addr` を定義する (ADR-260、05-runtime.md §9.2)。
