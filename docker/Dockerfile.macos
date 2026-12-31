@@ -162,15 +162,15 @@ COPY --from=open-sdk /open-sdk /open-sdk-in
 # distribution (docs/design/23-distribution.md 5.4; the driver links users'
 # programs with --target=<arch>-apple-macosx11.0.0). Without it zig links
 # `cirka` and `achc` with its own default (-platform_version macos 13.0.0
-# 26.4: minos 13.0, BUG-0349). The variable is read by rustc and, as far as
-# the recipe of the image shows, by cargo-zigbuild and zig. It is set here, in
-# the stage that `cacher` and `builder` both start from, so that the stub
-# build that fills zig's cache and the real builds agree (the same cache key)
-# and the runtime archives, which are compiled and not linked, get the same
-# target. scripts/check-cross-artifacts.py reads the result (minos of every
-# slice and object). If zig 0.16 cannot take 11.0 (its lowest supported macOS
-# may be 13), the check fails in CI: the next step is to link `cirka` and
-# `achc` with clang and lld against the Open SDK (BUG-0349, option B).
+# 26.4: minos 13.0, BUG-0349). rustc, cargo-zigbuild and zig 0.16 all read
+# it: zig then links with -platform_version macos 11.0.0 26.4, and every
+# slice of `cirka` and `achc` declares minos 11.0 (BUG-0349's CI result). It
+# is set here, in the stage that `cacher` and `builder` both start from, so
+# that the stub build that fills zig's cache and the real builds agree (the
+# same cache key) and the runtime archives, which are compiled and not
+# linked, get the same target. scripts/check-cross-artifacts.py checks the
+# result (the minimum macOS of every slice and object is at most 11.0), and
+# tests/cross_build.rs keeps this value equal to the checker's floor.
 ENV MACOSX_DEPLOYMENT_TARGET=11.0
 
 RUN set -eu; \
