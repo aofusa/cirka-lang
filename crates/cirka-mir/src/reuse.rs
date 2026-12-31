@@ -10,6 +10,10 @@
 //!   The constructor of `x` is known as the verifier knows it: from a
 //!   `proj` or `alloc`, or a `switch` arm into the block, in the block or
 //!   in the blocks above it that each enter the next alone (ADR-424).
+//! - **Nested drops**: `dup c; drop y`, where `c` is a field of a field
+//!   `b` of `y` and an allocation of `b`'s size follows, becomes
+//!   `dup b; drop y; dup c; drop b`, so that both cells can be reused
+//!   (BUG-0347, [`split_nested`]).
 //! - **Fusion**: `dup x` followed by `drop x` in the same block cancel out
 //!   when nothing in between consumes `x` (for projections only when they
 //!   are adjacent, since a projection relies on its source while borrowed).
@@ -32,7 +36,7 @@ pub fn optimize(m: &mut Module) {
     };
     for f in &mut m.funcs {
         fuse(&sigs, f);
-        reuse(&tm, f);
+        reuse(&sigs, &tm, f);
         sink_dups(&sigs, f);
     }
 }
@@ -144,6 +148,24 @@ impl Forest {
         }
     }
 
+    /// Whether block `a` is a proper ancestor of block `b`: every path
+    /// into `b` comes through `a`, after its end.
+    fn above(&self, a: usize, b: usize) -> bool {
+        let mut at = b;
+        let mut hops = 0;
+        while let Some(p) = self.parent[at] {
+            if p == a {
+                return true;
+            }
+            at = p;
+            hops += 1;
+            if hops > self.parent.len() {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Calls `visit` on every block with the constructors known at its
     /// start; `visit` learns what the block tells (`Known::learn`), and its
     /// children see that. Depth first, without recursion; the blocks no
@@ -185,9 +207,10 @@ impl Forest {
     }
 }
 
-fn reuse(m: &Module, f: &mut Function) {
+fn reuse(sigs: &Sigs, m: &Module, f: &mut Function) {
     let preds = f.predecessors();
     let forest = Forest::new(f, &preds);
+    split_nested(sigs, m, f, &forest);
     let mut claimed: Vec<Vec<bool>> = f
         .blocks
         .iter()
@@ -293,6 +316,172 @@ fn reuse(m: &Module, f: &mut Function) {
     }
     for (t, tok) in frees {
         f.blocks[t].instrs.insert(0, Instr::Drop(tok));
+    }
+}
+
+/// Splits a nested drop so that both cells can be reused (BUG-0347,
+/// 04-memory-model.md §2.3). Perceus drops `y` after the dups of what is
+/// still used of it; when that is a field `c` of a field `b` of `y`
+/// (`b = proj y C.g`, `c = proj b K.f`), `b` itself is never dropped, so
+/// no allocation can reuse its cell. When
+///
+/// - `dup c` is in the run of dups right before `drop y`,
+/// - `b` is never dup'd or dropped, and is used only as the object of a
+///   `proj` or the scrutinee of a `switch`, all before the drop: earlier
+///   in its block, or in the blocks above it in the [`Forest`],
+/// - no `set` writes a field of `y`,
+/// - `b`'s constructor is known at the drop and an allocation of its size
+///   follows in the block, which no earlier drop (nor `y`) takes,
+///
+/// `dup c..; drop y` becomes `dup b; drop y; dup c..; drop b`, and the
+/// pairing in [`reuse`] turns `drop b`, and `drop y` when `y`'s
+/// constructor is known, into `drop_reuse`. Without such an allocation
+/// nothing changes (the backend specializes the nested drop, BUG-0346).
+///
+/// The counts are those of the old sequence on every path. `b` is held
+/// across `drop y` (by `dup b`) and `c` across `drop b` (by `dup c`, and
+/// before by `b`), so nothing is freed that the old sequence keeps, and
+/// each object ends with the same count:
+/// - `y` and `b` unique: `drop y` frees `y` and takes `b` back to 1;
+///   `drop b` frees `b` and takes `c` back: `c` gains one, as before;
+/// - `y` shared: `drop y` only takes one from `y`; `drop b` undoes `dup b`;
+/// - `y` unique, `b` shared: `drop y` frees `y` and undoes `dup b`;
+///   `drop b` takes from `b` the count `y` held, and the other holders
+///   keep it alive;
+/// - both shared: only counts change, by the same amounts.
+fn split_nested(sigs: &Sigs, m: &Module, f: &mut Function, forest: &Forest) {
+    let mut parent: HashMap<Var, Var> = HashMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.instrs) {
+        if let Instr::Let {
+            var: Some(v),
+            rhs: Rhs::Proj { obj, .. },
+        } = i
+        {
+            parent.insert(*v, *obj);
+        }
+    }
+    if parent.is_empty() {
+        return;
+    }
+    // Variables used other than as the object of a `proj` or the scrutinee
+    // of a `switch` (a dup or a drop among them), the objects of a `set`,
+    // and where each variable is the object of a `proj` or the scrutinee
+    // of a `switch` (block and index, `usize::MAX` for the terminator).
+    let mut other = vec![false; f.var_names.len()];
+    let mut written = vec![false; f.var_names.len()];
+    let mut uses: HashMap<Var, Vec<(usize, usize)>> = HashMap::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (i, ins) in b.instrs.iter().enumerate() {
+            match ins {
+                Instr::Let {
+                    rhs: Rhs::Proj { obj, .. },
+                    ..
+                } => uses.entry(*obj).or_default().push((bi, i)),
+                _ => {
+                    if let Instr::Set { obj, .. } = ins {
+                        written[obj.0 as usize] = true;
+                    }
+                    for (v, _) in instr_uses(sigs, ins) {
+                        other[v.0 as usize] = true;
+                    }
+                }
+            }
+        }
+        match &b.term {
+            Terminator::Switch { scrut, .. } => {
+                uses.entry(*scrut).or_default().push((bi, usize::MAX))
+            }
+            t => {
+                for (v, _) in term_uses(sigs, t) {
+                    other[v.0 as usize] = true;
+                }
+            }
+        }
+    }
+    // (block, start of the run of dups, drop, [(b, indices of its dups)]).
+    type Split = (usize, usize, usize, Vec<(Var, Vec<usize>)>);
+    let mut splits: Vec<Split> = Vec::new();
+    forest.walk(|bi, known| {
+        let instrs = &f.blocks[bi].instrs;
+        // The allocations the pairing in `reuse` will take, as it takes
+        // them: each drop of a known constructor the first one after it.
+        let mut claimed = vec![false; instrs.len()];
+        let claim = |known: &Known, x: Var, at: usize, claimed: &mut [bool]| {
+            let c = known.get(&x)?;
+            let d = m.ctor(c);
+            if d.fields.is_empty() {
+                return None;
+            }
+            let j = find_alloc(m, instrs, at, d.size(), claimed)?;
+            claimed[j] = true;
+            Some(j)
+        };
+        for (i, ins) in instrs.iter().enumerate() {
+            known.learn(ins);
+            let Instr::Drop(y) = *ins else { continue };
+            claim(known, y, i + 1, &mut claimed);
+            if written[y.0 as usize] {
+                continue;
+            }
+            let start = instrs[..i]
+                .iter()
+                .rposition(|x| !matches!(x, Instr::Dup(_)))
+                .map_or(0, |k| k + 1);
+            let mut boxes: Vec<(Var, Vec<usize>)> = Vec::new();
+            for (k, d) in instrs.iter().enumerate().take(i).skip(start) {
+                let Instr::Dup(c) = *d else { continue };
+                let Some(&b) = parent.get(&c) else { continue };
+                if parent.get(&b) != Some(&y) {
+                    continue;
+                }
+                match boxes.iter_mut().find(|(x, _)| *x == b) {
+                    Some((_, ks)) => ks.push(k),
+                    None => boxes.push((b, vec![k])),
+                }
+            }
+            let mut chosen = Vec::new();
+            for (b, ks) in boxes {
+                let before = uses.get(&b).is_some_and(|us| {
+                    us.iter().all(|&(ub, ui)| {
+                        if ub == bi {
+                            ui < i
+                        } else {
+                            forest.above(ub, bi)
+                        }
+                    })
+                });
+                if other[b.0 as usize] || !before {
+                    continue;
+                }
+                if claim(known, b, i + 1, &mut claimed).is_some() {
+                    chosen.push((b, ks));
+                }
+            }
+            if !chosen.is_empty() {
+                splits.push((bi, start, i, chosen));
+            }
+        }
+    });
+    // From the last drop of each block, so the indices stay valid.
+    splits.sort_unstable_by(|a, b| (b.0, b.2).cmp(&(a.0, a.2)));
+    for (bi, start, i, chosen) in splits {
+        let instrs = &mut f.blocks[bi].instrs;
+        let Instr::Drop(y) = instrs[i] else { continue };
+        let moved: Vec<usize> = chosen.iter().flat_map(|(_, ks)| ks.clone()).collect();
+        let mut new: Vec<Instr> = (start..i)
+            .filter(|k| !moved.contains(k))
+            .map(|k| instrs[k].clone())
+            .collect();
+        new.extend(chosen.iter().map(|(b, _)| Instr::Dup(*b)));
+        new.push(Instr::Drop(y));
+        for (b, ks) in &chosen {
+            new.extend(ks.iter().map(|k| instrs[*k].clone()));
+            new.push(Instr::Drop(*b));
+        }
+        let tail = instrs.split_off(i + 1);
+        instrs.truncate(start);
+        instrs.extend(new);
+        instrs.extend(tail);
     }
 }
 
