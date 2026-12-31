@@ -45,6 +45,13 @@ pub struct Config {
     /// [`Layout::macos_sdk`]); `None` when neither is there. An empty
     /// `SDKROOT` is unset.
     pub macos_sdk: Option<PathBuf>,
+    /// The mingw-w64 (UCRT) sysroot of the installed layout
+    /// (`lib/cirka/sysroot/x86_64-w64-mingw32`, [`Layout::mingw_sysroot`]),
+    /// which the Windows link without `CIRKA_WINDOWS_SDK_DIR` names with
+    /// `--sysroot` (23-distribution.md §4.3, ADR-426); `None` when the
+    /// layout has none. There is no variable: the sysroot comes from the
+    /// installation only.
+    pub mingw_sysroot: Option<PathBuf>,
     /// `CIRKA_Z3`: SMT solver; `None` disables verification.
     pub z3: Option<String>,
     /// `CIRKA_VERIFY_TIMEOUT`: per-query wall-clock limit in milliseconds
@@ -74,6 +81,7 @@ impl Default for Config {
             runtime_dir: None,
             windows_sdk_dir: None,
             macos_sdk: None,
+            mingw_sysroot: None,
             z3: None,
             verify_timeout_ms: 60_000,
             verify_rlimit: 500_000,
@@ -124,6 +132,7 @@ impl Config {
         if c.macos_sdk.is_none() {
             c.macos_sdk = l.macos_sdk();
         }
+        c.mingw_sysroot = l.mingw_sysroot();
         if let Some(z3) = layout::installed_z3(&get, layout) {
             c.z3 = Some(z3.to_string_lossy().into_owned());
         }
@@ -151,6 +160,7 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             macos_sdk: get("SDKROOT").filter(|v| !v.is_empty()).map(PathBuf::from),
+            mingw_sysroot: None,
             z3: get("CIRKA_Z3").filter(|v| !v.is_empty()),
             verify_timeout_ms: get("CIRKA_VERIFY_TIMEOUT")
                 .and_then(|v| v.parse().ok())

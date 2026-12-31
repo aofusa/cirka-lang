@@ -9,6 +9,7 @@
 //! location.
 
 use crate::Config;
+use crate::native::{RuntimeKind, find_runtime_in};
 use std::path::{Path, PathBuf};
 
 /// The installed layout around the directory `<bin>` of `cirka`:
@@ -78,6 +79,14 @@ impl Layout {
         p.is_dir().then_some(p)
     }
 
+    /// The mingw-w64 (UCRT) sysroot of the layout,
+    /// `lib/cirka/sysroot/x86_64-w64-mingw32` (23-distribution.md §4.3), if
+    /// it is a directory: what the Windows link without
+    /// `CIRKA_WINDOWS_SDK_DIR` names with `--sysroot` (FEAT-0351).
+    pub fn mingw_sysroot(&self) -> Option<PathBuf> {
+        self.sysroot_dir(MINGW_SYSROOT)
+    }
+
     /// The Open SDK of the layout, `lib/cirka/sysroot/macos/MacOSX11.3.sdk`
     /// (23-distribution.md §5, §8.2), if it is a directory: what a macOS
     /// link names with `-isysroot` when the user gives no `SDKROOT`.
@@ -86,6 +95,10 @@ impl Layout {
         p.is_dir().then_some(p)
     }
 }
+
+/// The directory of the mingw-w64 sysroot in `lib/cirka/sysroot` (the
+/// pinned llvm-mingw's `x86_64-w64-mingw32`, `dist/pins.toml`).
+pub const MINGW_SYSROOT: &str = "x86_64-w64-mingw32";
 
 /// The directory of the Open SDK in `lib/cirka/sysroot/macos` (the pinned
 /// `MacOSX11.3-open-sdk`, `dist/pins.toml`).
@@ -112,21 +125,27 @@ pub fn use_installed_solver() {
     }
 }
 
-/// The kind of a target for [`check_target_parts`]; the triple of a target
-/// that the compiler does not have yet (`x86_64-pc-windows-gnu`, FEAT-0351)
-/// is told by its name.
+/// The kind of a target for [`check_target_parts`]. Windows has two forms
+/// (23-distribution.md §4.2, ADR-426): without `CIRKA_WINDOWS_SDK_DIR` the
+/// mingw form, which needs the installation's mingw-w64 sysroot; with it the
+/// msvc form of the user's own SDK, which needs the runtime only.
 enum Kind {
     Linux,
     MacOs,
-    WindowsGnu,
+    WindowsMingw,
+    WindowsMsvc,
 }
 
 impl Kind {
-    fn of(triple: &str) -> Option<Kind> {
-        if triple.contains("windows") {
-            // The msvc form (ADR-283) keeps its own variables
-            // (`CIRKA_WINDOWS_SDK_DIR`) and errors.
-            triple.ends_with("-gnu").then_some(Kind::WindowsGnu)
+    /// The kind of `triple`; `msvc_sdk` is whether `CIRKA_WINDOWS_SDK_DIR`
+    /// is set. `None` for a triple that has no parts to check.
+    fn of(triple: &str, msvc_sdk: bool) -> Option<Kind> {
+        if triple == crate::native::WINDOWS_TRIPLE {
+            Some(if msvc_sdk {
+                Kind::WindowsMsvc
+            } else {
+                Kind::WindowsMingw
+            })
         } else if triple.contains("apple") {
             Some(Kind::MacOs)
         } else if triple.contains("linux") {
@@ -139,17 +158,19 @@ impl Kind {
     /// The directory of `lib/cirka/sysroot` that the target needs.
     fn sysroot(&self) -> Option<&'static str> {
         match self {
-            Kind::Linux => None,
+            Kind::Linux | Kind::WindowsMsvc => None,
             Kind::MacOs => Some("macos"),
-            Kind::WindowsGnu => Some("x86_64-w64-mingw32"),
+            Kind::WindowsMingw => Some(MINGW_SYSROOT),
         }
     }
 
-    /// The linker clang finds next to itself (`-fuse-ld=lld`, ADR-422).
-    fn linker(&self) -> &'static str {
+    /// The linker clang finds next to itself (`-fuse-ld=lld`, ADR-422);
+    /// the msvc form's `lld-link` is the user's concern, as before.
+    fn linker(&self) -> Option<&'static str> {
         match self {
-            Kind::MacOs => "ld64.lld",
-            Kind::Linux | Kind::WindowsGnu => "ld.lld",
+            Kind::MacOs => Some("ld64.lld"),
+            Kind::Linux | Kind::WindowsMingw => Some("ld.lld"),
+            Kind::WindowsMsvc => None,
         }
     }
 }
@@ -161,9 +182,11 @@ impl Kind {
 /// way that does not say why.
 ///
 /// The target of this machine is not checked (its runtime and linker come
-/// from the old ways too), nor is the msvc form of Windows, which keeps its
-/// own errors. A part is present when the environment names it (the
-/// runtime, `CIRKA_RUNTIME_DIR`) or `layout` holds it; the linker is
+/// from the old ways too). The msvc form of Windows (with
+/// `CIRKA_WINDOWS_SDK_DIR`) needs the runtime only and keeps its own errors
+/// for the rest. A part is present when the environment names it (the
+/// runtime, `CIRKA_RUNTIME_DIR`), when `layout` holds it, or, for the
+/// runtime of Windows, when [`find_runtime_in`] finds it; the linker is
 /// checked only for a clang of the layout.
 pub fn check_target_parts(
     cfg: &Config,
@@ -173,11 +196,11 @@ pub fn check_target_parts(
     if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == triple) {
         return Ok(());
     }
-    let Some(kind) = Kind::of(triple) else {
+    let Some(kind) = Kind::of(triple, cfg.windows_sdk_dir.is_some()) else {
         return Ok(());
     };
     let mut missing: Vec<String> = Vec::new();
-    if cfg.runtime_dir.is_none() && !layout.is_some_and(|l| l.rt_dir(triple).is_dir()) {
+    if !runtime_present(cfg, layout, triple, &kind) {
         missing.push(format!("lib/cirka/rt/{triple}"));
     }
     if matches!(kind, Kind::MacOs) {
@@ -196,13 +219,21 @@ pub fn check_target_parts(
     } else if let Some(name) = kind.sysroot()
         && !layout.is_some_and(|l| l.sysroot_dir(name).is_some())
     {
-        missing.push(format!("lib/cirka/sysroot/{name}"));
+        missing.push(if matches!(kind, Kind::WindowsMingw) {
+            format!(
+                "lib/cirka/sysroot/{name} (or CIRKA_WINDOWS_SDK_DIR, the MSVC CRT and Windows SDK \
+                 libraries, which selects the msvc form instead)"
+            )
+        } else {
+            format!("lib/cirka/sysroot/{name}")
+        });
     }
     if let Some(l) = layout
         && Path::new(&cfg.clang).starts_with(l.llvm_bin())
-        && l.tool(kind.linker()).is_none()
+        && let Some(linker) = kind.linker()
+        && l.tool(linker).is_none()
     {
-        missing.push(format!("libexec/llvm/bin/{}", kind.linker()));
+        missing.push(format!("libexec/llvm/bin/{linker}"));
     }
     if missing.is_empty() {
         return Ok(());
@@ -215,10 +246,27 @@ pub fn check_target_parts(
     ))
 }
 
+/// Whether the runtime of `triple` is there: `CIRKA_RUNTIME_DIR` names it
+/// (the link reports a file that is missing in it), or the layout holds it.
+/// For Windows "holds it" is what [`find_runtime_in`] finds, the file the link
+/// takes; for the others, the layout's directory of the target (FEAT-0351).
+fn runtime_present(cfg: &Config, layout: Option<&Layout>, triple: &str, kind: &Kind) -> bool {
+    if cfg.runtime_dir.is_some() {
+        return true;
+    }
+    if matches!(kind, Kind::WindowsMingw | Kind::WindowsMsvc) {
+        let win = Config {
+            target: triple.to_string(),
+            ..cfg.clone()
+        };
+        return find_runtime_in(&win, RuntimeKind::Release, layout).is_ok();
+    }
+    layout.is_some_and(|l| l.rt_dir(triple).is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::{RuntimeKind, find_runtime_in};
     use std::collections::HashMap;
 
     /// A temporary installation root, removed at the end of the test.
@@ -331,6 +379,13 @@ mod tests {
         let rt = find_runtime_in(&cfg, RuntimeKind::Debug, Some(&layout)).unwrap();
         assert!(rt.ends_with("debug/libcirka_rt.a"), "{}", rt.display());
         assert!(layout.sysroot_dir("x86_64-w64-mingw32").is_some());
+        // The mingw-w64 sysroot of the layout is in the configuration
+        // (the one directory of a Windows link without `CIRKA_WINDOWS_SDK_DIR`).
+        assert_eq!(
+            cfg.mingw_sysroot,
+            Some(root.bin().join("../lib/cirka/sysroot/x86_64-w64-mingw32"))
+        );
+        assert_eq!(cfg.mingw_sysroot, layout.mingw_sysroot());
         assert!(layout.sysroot_dir("macos").is_none());
         assert_eq!(layout.rt_dir(LINUX), layout.rt_root().join(LINUX));
 
@@ -379,28 +434,44 @@ mod tests {
     }
 
     /// The error of a target whose parts are missing names exactly those
-    /// (23 §7); a part that is there is not named.
+    /// (23 §7); a part that is there is not named. Windows without
+    /// `CIRKA_WINDOWS_SDK_DIR` (the mingw form, ADR-426) needs the runtime
+    /// and the mingw-w64 sysroot, and the error says that the SDK
+    /// directory selects the msvc form instead.
     #[test]
     fn names_the_missing_parts_of_a_target() {
-        let win = "x86_64-pc-windows-gnu";
+        let win = "x86_64-pc-windows-msvc";
+        if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == win) {
+            return;
+        }
         let root = installed("parts");
         let layout = Layout::at(&root.bin());
         let cfg = from(&[], &layout);
+        assert_eq!(cfg.windows_sdk_dir, None);
         // The layout has no part of the Windows target: the message of §7,
         // word for word.
-        let want = "target `x86_64-pc-windows-gnu` needs parts that this installation does not \
-                    contain: lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/x86_64-w64-mingw32. \
+        let want = "target `x86_64-pc-windows-msvc` needs parts that this installation does not \
+                    contain: lib/cirka/rt/x86_64-pc-windows-msvc, \
+                    lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR, the MSVC CRT \
+                    and Windows SDK libraries, which selects the msvc form instead). \
                     This is the light image or an archive for another OS; use the cross image \
                     (cirka:cross) or the Linux archive to build for this target."
             .to_string();
         // The sysroot directory is there in `installed`; take it away first.
         std::fs::remove_dir_all(root.0.join("lib/cirka/sysroot")).unwrap();
         assert_eq!(check_target_parts(&cfg, Some(&layout), win), Err(want));
-        // One part present: it is not named.
-        root.put("lib/cirka/rt/x86_64-pc-windows-gnu/");
+        // One part present: it is not named. The runtime is the file that
+        // the link takes (`find_runtime_in`), not a directory alone.
+        root.put("lib/cirka/rt/x86_64-pc-windows-msvc/");
         let e = check_target_parts(&cfg, Some(&layout), win).unwrap_err();
         assert!(
-            e.contains("contain: lib/cirka/sysroot/x86_64-w64-mingw32. "),
+            e.contains("contain: lib/cirka/rt/x86_64-pc-windows-msvc, "),
+            "{e}"
+        );
+        root.put("lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib");
+        let e = check_target_parts(&cfg, Some(&layout), win).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR"),
             "{e}"
         );
         assert!(!e.contains("lib/cirka/rt/"), "{e}");
@@ -438,8 +509,69 @@ mod tests {
         let none = Config::default();
         let e = check_target_parts(&none, None, win).unwrap_err();
         assert!(
-            e.contains("lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/"),
+            e.contains("lib/cirka/rt/x86_64-pc-windows-msvc, lib/cirka/sysroot/"),
             "{e}"
+        );
+    }
+
+    /// A runtime that `CIRKA_RUNTIME_DIR` names counts as present for the
+    /// Windows target, so only the sysroot is named; with
+    /// `CIRKA_WINDOWS_SDK_DIR` (the msvc form of the user's own SDK) the
+    /// runtime is the one part, no sysroot and no linker are asked for, and
+    /// the SDK directory changes nothing for the other targets.
+    #[test]
+    fn the_msvc_form_needs_the_runtime_only() {
+        let win = "x86_64-pc-windows-msvc";
+        if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == win) {
+            return;
+        }
+        let root = installed("msvc-parts");
+        let layout = Layout::at(&root.bin());
+        std::fs::remove_dir_all(root.0.join("lib/cirka/sysroot")).unwrap();
+        std::fs::remove_file(root.0.join("libexec/llvm/bin").join(exe("ld.lld"))).unwrap();
+        let layout_clang = from(&[], &layout).clang;
+        let mingw = Config {
+            clang: layout_clang.clone(),
+            runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
+            ..Config::default()
+        };
+        let e = check_target_parts(&mingw, Some(&layout), win).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR"),
+            "{e}"
+        );
+        assert!(e.contains("libexec/llvm/bin/ld.lld"), "{e}");
+        assert!(!e.contains("lib/cirka/rt/"), "{e}");
+        let msvc = Config {
+            windows_sdk_dir: Some(PathBuf::from("/nonexistent/xwin")),
+            runtime_dir: None,
+            ..mingw
+        };
+        // The runtime is missing: it is the one part named.
+        let e = check_target_parts(&msvc, Some(&layout), win).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/rt/x86_64-pc-windows-msvc. "),
+            "{e}"
+        );
+        assert!(!e.contains("sysroot") && !e.contains("ld.lld"), "{e}");
+        // The runtime of the layout, or of the environment: nothing missing.
+        root.put("lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib");
+        assert_eq!(check_target_parts(&msvc, Some(&layout), win), Ok(()));
+        let env = Config {
+            runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
+            ..msvc.clone()
+        };
+        assert_eq!(check_target_parts(&env, None, win), Ok(()));
+        // No layout and no runtime directory: the runtime again.
+        let e = check_target_parts(&msvc, None, win).unwrap_err();
+        assert!(
+            e.contains("contain: lib/cirka/rt/x86_64-pc-windows-msvc. "),
+            "{e}"
+        );
+        // Another Windows triple has no parts to check.
+        assert_eq!(
+            check_target_parts(&msvc, Some(&layout), "aarch64-pc-windows-msvc"),
+            Ok(())
         );
     }
 
@@ -500,15 +632,14 @@ mod tests {
         assert!(e.contains("(SDKROOT: not a directory)"), "{e}");
     }
 
-    /// The target of this machine, the msvc form and unknown triples are
-    /// not checked.
+    /// The target of this machine and unknown triples are not checked.
     #[test]
     fn other_targets_are_not_checked() {
         let root = Root::new("others");
         let layout = Layout::at(&root.bin());
         let cfg = Config::default();
         let host = cirka_codegen_llvm::target::host_target().unwrap().triple;
-        for t in [host, "x86_64-pc-windows-msvc", "riscv64-unknown-elf"] {
+        for t in [host, "riscv64-unknown-elf"] {
             assert_eq!(check_target_parts(&cfg, Some(&layout), t), Ok(()), "{t}");
         }
     }

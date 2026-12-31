@@ -175,14 +175,17 @@ fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
 /// Whether a program can be linked for `target`: the target of this
 /// machine (`host_target`, ADR-262), whose runtime and C library are here,
 /// or x86_64-pc-windows-msvc when `CIRKA_WINDOWS_SDK_DIR` names the MSVC
-/// CRT and the Windows SDK (clang and lld-link, ADR-283), or a macOS target
+/// CRT and the Windows SDK (clang and lld-link, ADR-283) or the layout has
+/// the mingw-w64 sysroot (`Config::mingw_sysroot`, the mingw form, ADR-426:
+/// clang and `ld.lld`), or a macOS target
 /// when there is a macOS SDK (`SDKROOT` or the Open SDK of the installed
 /// layout, `Config::macos_sdk`), whatever the machine: clang and `ld64.lld`
 /// link it against the SDK's stubs (ADR-262, 23-distribution.md §5). Other
 /// cross-linking needs a runtime and an SDK of the target: not yet.
 pub fn linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> bool {
     cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple)
-        || (target.triple == crate::native::WINDOWS_TRIPLE && cfg.windows_sdk_dir.is_some())
+        || (target.triple == crate::native::WINDOWS_TRIPLE
+            && (cfg.windows_sdk_dir.is_some() || cfg.mingw_sysroot.is_some()))
         || (target.os == cirka_codegen_llvm::target::Os::MacOs && cfg.macos_sdk.is_some())
 }
 
@@ -203,8 +206,10 @@ pub fn check_linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> Resu
         ));
     }
     let windows = if target.triple == crate::native::WINDOWS_TRIPLE {
-        " or, for this target, with CIRKA_WINDOWS_SDK_DIR set to the MSVC CRT and \
-         Windows SDK libraries (xwin's layout) and CIRKA_RUNTIME_DIR to the runtime of \
+        " or, for this target, with an installation that has the mingw-w64 sysroot \
+         (`lib/cirka/sysroot/x86_64-w64-mingw32`: the cross image or the Linux archive; \
+         ADR-426), or with CIRKA_WINDOWS_SDK_DIR set to the MSVC CRT and Windows SDK \
+         libraries (xwin's layout) and CIRKA_RUNTIME_DIR to the runtime of \
          `scripts/build-cross.sh windows --runtime` (ADR-283)"
     } else {
         ""
@@ -658,11 +663,11 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
     }
     // The parts of the target (runtime, sysroot, linker) are checked before
     // the link, which would fail without saying why (23-distribution.md §7).
-    // The host triple and windows-msvc are skipped; a macOS target off a
-    // Mac reaches it with the SDK ([`linkable`]) and needs its runtime in
-    // `CIRKA_RUNTIME_DIR` or the layout. FEAT-0351 (windows-gnu) must make
-    // the check accept what `find_runtime` finds (a runtime in a build
-    // directory).
+    // The host triple is skipped; a macOS target off a Mac reaches it with
+    // the SDK ([`linkable`]) and needs its runtime in `CIRKA_RUNTIME_DIR` or
+    // the layout; Windows needs its runtime (what `find_runtime` finds, from
+    // `CIRKA_RUNTIME_DIR` or the layout) and, without `CIRKA_WINDOWS_SDK_DIR`,
+    // the mingw-w64 sysroot (FEAT-0351).
     crate::layout::check_target_parts(
         cfg,
         crate::layout::Layout::current().as_ref(),
@@ -866,5 +871,61 @@ mod tests {
             ["Core cleanups", "Core lint (after cleanups)"]
         );
         assert_eq!(stages(true), ["Core lint", "Core cleanups"]);
+    }
+
+    /// The check of the target's parts before the link (FEAT-0351): for
+    /// Windows without `CIRKA_WINDOWS_SDK_DIR` it needs the mingw-w64
+    /// sysroot of the installation and counts a runtime from
+    /// `CIRKA_RUNTIME_DIR` as present; with the SDK directory it needs the
+    /// runtime only, and the link goes on (here it stops at a clang that is
+    /// not there, which no test runs).
+    #[test]
+    fn the_windows_link_counts_the_runtime_of_the_environment() {
+        let win = cirka_codegen_llvm::target::lookup(crate::native::WINDOWS_TRIPLE).unwrap();
+        if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == win.triple) {
+            return;
+        }
+        let p =
+            cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)").unwrap();
+        let mut opts = Options::new("win-parts");
+        opts.skip_llvm = true;
+        opts.target = Some(win);
+        // The msvc case below writes `out.ll` before its clang fails to run.
+        let dir = std::env::temp_dir().join(format!("cirka-win-parts-{}", std::process::id()));
+        opts.build_dir = dir.clone();
+        let out = compile_core(p, "win-parts", &opts, true).unwrap();
+        let exe = Path::new("/nonexistent/cirka-win-parts.exe");
+        let base = Config {
+            clang: "/nonexistent/cirka-test-clang".to_string(),
+            runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
+            ..Config::default()
+        };
+        let messages = |r: Result<(), Vec<Diagnostic>>| {
+            r.unwrap_err()
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // The mingw form: the runtime is named, the sysroot of the
+        // installation (this test binary is in none) is not there.
+        let mingw = Config {
+            mingw_sysroot: Some(PathBuf::from("/nonexistent/sysroot")),
+            ..base.clone()
+        };
+        let e = messages(link(&mingw, &out, &opts, exe));
+        assert!(
+            e.contains("contain: lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR"),
+            "{e}"
+        );
+        assert!(!e.contains("lib/cirka/rt/"), "{e}");
+        // The msvc form: the runtime only, so the check passes.
+        let msvc = Config {
+            windows_sdk_dir: Some(PathBuf::from("/nonexistent/xwin")),
+            ..base
+        };
+        let e = messages(link(&msvc, &out, &opts, exe));
+        assert!(!e.contains("needs parts"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -421,9 +421,9 @@ pub const NO_DEFAULT_CONFIG: &str = "--no-default-config";
 
 /// What llvm-mingw's configuration file of a mingw target
 /// (`x86_64-w64-windows-gnu.cfg`) gives clang: its own runtime library,
-/// unwinder and C++ library, and lld. The link for `x86_64-pc-windows-gnu`
-/// names them itself, as clang runs with [`NO_DEFAULT_CONFIG`]
-/// (23-distribution.md §4.3, §8.1; FEAT-0351).
+/// unwinder and C++ library, and lld. The mingw form of the Windows link
+/// ([`mingw_link_commands`]) names them itself, as clang runs with
+/// [`NO_DEFAULT_CONFIG`] (23-distribution.md §4.3, §8.1; FEAT-0351).
 pub const MINGW_CONFIG_ARGS: [&str; 4] = [
     "-rtlib=compiler-rt",
     "-unwindlib=libunwind",
@@ -584,6 +584,174 @@ pub fn windows_link_args(
     args
 }
 
+/// The target that clang gets for the link and the shim of the mingw form
+/// of the Windows link: llvm-mingw's triple, which makes clang run the
+/// MinGW driver (the `crt2.o` start-up code, `ld.lld` in its MinGW mode).
+/// The program's object is compiled for [`WINDOWS_TRIPLE`] all the same.
+pub const MINGW_TRIPLE: &str = "x86_64-w64-mingw32";
+
+/// The shim of the mingw form: the two symbols that msvc code references
+/// and only Microsoft's CRT defines (FEAT-0351's first trial, 23 §4.2). The
+/// driver assembles it at each link ([`mingw_link_commands`]) so that
+/// nothing more is shipped; it must never be part of `cirka_rt.lib`, which
+/// the msvc form links before Microsoft's CRT: its weak `__chkstk` would be
+/// taken there, and `___chkstk_ms` does not exist in that form.
+///
+/// - `__chkstk` is the stack probe of msvc code (the generated code calls it
+///   for a frame of 4 KiB or more). mingw's is `___chkstk_ms` (compiler-rt's
+///   builtins), which probes the same pages and leaves `rsp` unchanged, as
+///   the msvc convention wants; the shim jumps to it. Weak, so that a
+///   `__chkstk` of a library wins.
+/// - `_fltused` is a marker that msvc code using floating point references;
+///   the CRT defines it as `0x9875`. Weak, for the same reason.
+pub const MINGW_SHIM: &str = "\t.text\n\
+\t.weak\t__chkstk\n\
+__chkstk:\n\
+\tjmp\t___chkstk_ms\n\
+\t.data\n\
+\t.weak\t_fltused\n\
+_fltused:\n\
+\t.long\t0x9875\n";
+
+/// The three runs of clang that link a Windows program in the mingw form
+/// (23 §4.3, ADR-426): the object, the shim and the executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MingwLink {
+    /// The object of the program: the same code generation as the msvc
+    /// form (`-O<n>`, `--target=x86_64-pc-windows-msvc`), so that the object
+    /// is the one the msvc form would have made.
+    pub compile: Vec<String>,
+    /// The assembly of the shim ([`MINGW_SHIM`], written to `shim.s`).
+    pub shim: Vec<String>,
+    /// The link with mingw-w64's start-up code and libraries.
+    pub link: Vec<String>,
+}
+
+/// The command lines of the mingw form of the Windows link, which
+/// `link_ir` runs one after the other in `work` (the files `out.obj`,
+/// `shim.s`, `shim.o` are in it) for the IR file `ll`, the runtime `rt`, the
+/// sysroot `sysroot` and the executable `exe`:
+///
+/// 1. compile `ll` for the msvc triple into `out.obj`;
+/// 2. assemble the shim for the mingw triple;
+/// 3. link, with `--no-default-config` and [`MINGW_CONFIG_ARGS`] (the
+///    configuration file's part, named here), the sysroot, `-lmingwex -lucrt`
+///    before the runtime (the program's math functions are the C library's,
+///    BUG-0028), the system libraries of the runtime, the FFI arguments, the
+///    shim after all libraries (its symbols are weak and fill what no library
+///    defines), `--gc-sections` and the console subsystem. None of the msvc
+///    form's `/libpath:`, `/nodefaultlib:` or `-llib*` arguments.
+pub fn mingw_link_commands(
+    clang: &str,
+    ll: &Path,
+    work: &Path,
+    rt: &Path,
+    sysroot: &Path,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> MingwLink {
+    let obj = work.join("out.obj");
+    let shim_s = work.join("shim.s");
+    let shim_o = work.join("shim.o");
+    let display = |p: &Path| p.display().to_string();
+
+    let mut compile = llvm_opt_args(opts.opt_level);
+    compile.extend(clang_target_args(clang, WINDOWS_TRIPLE));
+    compile.extend([
+        "-c".to_string(),
+        display(ll),
+        "-o".to_string(),
+        display(&obj),
+    ]);
+
+    let shim = vec![
+        NO_DEFAULT_CONFIG.to_string(),
+        format!("--target={MINGW_TRIPLE}"),
+        "-c".to_string(),
+        display(&shim_s),
+        "-o".to_string(),
+        display(&shim_o),
+    ];
+
+    let mut link = vec![
+        NO_DEFAULT_CONFIG.to_string(),
+        format!("--target={MINGW_TRIPLE}"),
+    ];
+    link.extend(MINGW_CONFIG_ARGS.iter().map(|s| s.to_string()));
+    link.push(format!("--sysroot={}", sysroot.display()));
+    link.push(display(&obj));
+    link.extend(MINGW_C_LIBS.iter().map(|s| s.to_string()));
+    link.push(display(rt));
+    link.extend(WINDOWS_SYSTEM_LIBS.iter().map(|s| s.to_string()));
+    link.extend(windows_ffi_args(&opts.link_args));
+    link.push(display(&shim_o));
+    link.extend(MINGW_LINKER_ARGS.iter().map(|s| s.to_string()));
+    link.push("-o".to_string());
+    link.push(display(exe));
+    MingwLink {
+        compile,
+        shim,
+        link,
+    }
+}
+
+/// mingw-w64's C library of the mingw form (the UCRT import library and the
+/// math and C99 functions that Microsoft's CRT also has). They come before
+/// the runtime, which holds the weak math functions of Rust's
+/// compiler-builtins, so that the program's calls are the C library's
+/// (BUG-0028).
+const MINGW_C_LIBS: [&str; 2] = ["-lmingwex", "-lucrt"];
+
+/// The linker options of the mingw form: GNU ld's `--gc-sections` (the msvc
+/// form's `/opt:ref`) and a console program.
+const MINGW_LINKER_ARGS: [&str; 2] = ["-Wl,--gc-sections", "-Wl,--subsystem,console"];
+
+/// The sysroot of the mingw form: the installation's
+/// `lib/cirka/sysroot/x86_64-w64-mingw32` ([`Config::mingw_sysroot`]). The
+/// error names the part and the msvc form that does not need it.
+pub fn mingw_sysroot(cfg: &Config) -> Result<&Path, String> {
+    cfg.mingw_sysroot.as_deref().ok_or_else(|| {
+        format!(
+            "target `{WINDOWS_TRIPLE}` needs a part that this installation does not contain: \
+             lib/cirka/sysroot/{}, the mingw-w64 libraries. This is the light image or an \
+             archive for another OS; use the cross image (cirka:cross) or the Linux archive, \
+             or set CIRKA_WINDOWS_SDK_DIR to the MSVC CRT and Windows SDK libraries, which \
+             selects the msvc form instead",
+            crate::layout::MINGW_SYSROOT
+        )
+    })
+}
+
+/// Links the IR file `ll` into the Windows executable `exe` in the mingw
+/// form ([`mingw_link_commands`]): three runs of the installation's clang
+/// in `work`. An error names the run that failed.
+fn link_mingw(
+    cfg: &Config,
+    ll: &Path,
+    work: &Path,
+    rt: &Path,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Result<(), String> {
+    let sysroot = mingw_sysroot(cfg)?;
+    let cmds = mingw_link_commands(&cfg.clang, ll, work, rt, sysroot, opts, exe);
+    let step = |n: u8, what: &str, r: Result<(), String>| {
+        r.map_err(|e| format!("the mingw form of the Windows link, run {n} of 3 ({what}): {e}"))
+    };
+    let run = |args: &[String]| {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(args);
+        run_tool(cmd, &cfg.clang)
+    };
+    step(1, "compiling the program", run(&cmds.compile))?;
+    let shim_s = work.join("shim.s");
+    let written = std::fs::write(&shim_s, MINGW_SHIM)
+        .map_err(|e| format!("cannot write {}: {e}", shim_s.display()));
+    step(2, "assembling the shim", written)?;
+    step(2, "assembling the shim", run(&cmds.shim))?;
+    step(3, "linking", run(&cmds.link))
+}
+
 /// Whether a macOS link adds `-fuse-ld=lld` (ADR-262, 23-distribution.md
 /// §5.7): always off a Mac, where only lld (`ld64.lld`) links Mach-O; on a
 /// Mac only for the clang of the installed layout
@@ -703,6 +871,11 @@ pub fn link_ir(
     check_clang_version(&cfg.clang)?;
     let rt = find_runtime(cfg, opts.runtime)?;
     if is_windows(&cfg.target) {
+        // With `CIRKA_WINDOWS_SDK_DIR` the msvc form of the user's own
+        // SDK (ADR-283); without it the mingw form (ADR-426).
+        if cfg.windows_sdk_dir.is_none() {
+            return link_mingw(cfg, &ll, work, &rt, opts, exe);
+        }
         let mut cmd = Command::new(&cfg.clang);
         cmd.args(windows_link_args(
             &cfg.clang,
@@ -1335,14 +1508,14 @@ pub fn link_library(
 #[cfg(test)]
 mod tests {
     use super::{
-        Emit, HOST_RUSTFLAGS, MINGW_CONFIG_ARGS, NO_DEFAULT_CONFIG, NativeOptions, PIC_RUSTFLAGS,
-        PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args,
-        check_clang_version, check_llvm_version, clang_major_version, clang_target_args,
-        find_runtime, is_apple_clang_version, is_c_math_function, is_windows, keep_global_args,
-        kept_global_symbols, library_clang_args, llvm_opt_args, llvm_opt_level, localize_args,
-        relocatable_link_args, unix_link_args, version_script, weak_symbols_to_localize,
-        windows_ffi_args, windows_lib_dirs, windows_link_args, windows_runtime_path,
-        workspace_root,
+        Emit, HOST_RUSTFLAGS, MINGW_CONFIG_ARGS, MINGW_SHIM, NO_DEFAULT_CONFIG, NativeOptions,
+        PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, RuntimeKind, TSAN_RUSTFLAGS,
+        apple_clang_args, check_clang_version, check_llvm_version, clang_major_version,
+        clang_target_args, find_runtime, is_apple_clang_version, is_c_math_function, is_windows,
+        keep_global_args, kept_global_symbols, library_clang_args, llvm_opt_args, llvm_opt_level,
+        localize_args, mingw_link_commands, mingw_sysroot, relocatable_link_args, unix_link_args,
+        version_script, weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs,
+        windows_link_args, windows_runtime_path, workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -1444,6 +1617,193 @@ mod tests {
         assert_eq!(args[0], "-O0");
         assert!(!args.iter().any(|a| a.starts_with("/libpath:")), "{args:?}");
         assert_eq!(args[args.len() - 2..], ["-o", "a.exe"]);
+    }
+
+    /// The mingw form of the Windows link (ADR-426, 23 §4.3): three runs of
+    /// clang. The object is the msvc form's (`-O<n>`, the msvc triple); the
+    /// shim is assembled for the mingw triple; the link names the sysroot,
+    /// puts `-lmingwex -lucrt` before the runtime (BUG-0028) and the shim
+    /// after the system libraries, and has none of the msvc form's
+    /// arguments. Every run starts with `--no-default-config`.
+    #[cfg(unix)]
+    #[test]
+    fn windows_mingw_command_lines() {
+        let opts = NativeOptions {
+            link_args: vec![
+                "-lm".to_string(),
+                "-lz".to_string(),
+                "-L/opt/z/lib".to_string(),
+                "-lpthread".to_string(),
+            ],
+            ..NativeOptions::default()
+        };
+        let none = "/nonexistent/cirka-test-clang";
+        let cmds = mingw_link_commands(
+            none,
+            Path::new("/b/out.ll"),
+            Path::new("/b"),
+            Path::new("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"),
+            Path::new("/i/lib/cirka/sysroot/x86_64-w64-mingw32"),
+            &opts,
+            Path::new("/o/fib.exe"),
+        );
+        let strs = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
+        // 1. The object: what the msvc form's code generation makes.
+        assert_eq!(
+            cmds.compile,
+            strs(&[
+                "-O3",
+                "-mllvm",
+                "-force-ordered-reductions",
+                "--no-default-config",
+                "--target=x86_64-pc-windows-msvc",
+                "-Wno-override-module",
+                "-c",
+                "/b/out.ll",
+                "-o",
+                "/b/out.obj",
+            ])
+        );
+        // The same arguments as the msvc form's, up to the file arguments.
+        let msvc = windows_link_args(
+            none,
+            Path::new("/b/out.ll"),
+            Path::new("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"),
+            Some(Path::new("/xwin")),
+            &opts,
+            Path::new("/o/fib.exe"),
+        );
+        assert_eq!(cmds.compile[..6], msvc[..6]);
+        // 2. The shim, assembled for the mingw triple.
+        assert_eq!(
+            cmds.shim,
+            strs(&[
+                "--no-default-config",
+                "--target=x86_64-w64-mingw32",
+                "-c",
+                "/b/shim.s",
+                "-o",
+                "/b/shim.o",
+            ])
+        );
+        // 3. The link.
+        assert_eq!(
+            cmds.link,
+            strs(&[
+                "--no-default-config",
+                "--target=x86_64-w64-mingw32",
+                "-rtlib=compiler-rt",
+                "-unwindlib=libunwind",
+                "-stdlib=libc++",
+                "-fuse-ld=lld",
+                "--sysroot=/i/lib/cirka/sysroot/x86_64-w64-mingw32",
+                "/b/out.obj",
+                "-lmingwex",
+                "-lucrt",
+                "/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
+                "-lkernel32",
+                "-lbcrypt",
+                "-lz",
+                "-L/opt/z/lib",
+                "/b/shim.o",
+                "-Wl,--gc-sections",
+                "-Wl,--subsystem,console",
+                "-o",
+                "/o/fib.exe",
+            ])
+        );
+        // The C library before the runtime; the shim after the system
+        // libraries (BUG-0028).
+        let at = |a: &str| cmds.link.iter().position(|x| x == a).unwrap();
+        assert!(at("-lmingwex") < at("-lucrt"));
+        assert!(at("-lucrt") < at("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"));
+        assert!(at("-lbcrypt") < at("/b/shim.o"));
+        // Nothing of the msvc form's link, and no Linux flag.
+        for a in cmds.link.iter() {
+            for refused in ["/libpath:", "/nodefaultlib:", "/subsystem:", "/opt:"] {
+                assert!(!a.starts_with(refused), "{a}");
+            }
+            for refused in [
+                "-llibcmt",
+                "-llibucrt",
+                "-llibvcruntime",
+                "-Xlinker",
+                "-lm",
+                "-lpthread",
+            ] {
+                assert_ne!(a, refused);
+            }
+        }
+        // The optimization level is the object's only: -O0 and -O2.
+        let opts = NativeOptions {
+            opt_level: 0,
+            ..NativeOptions::default()
+        };
+        let cmds = mingw_link_commands(
+            none,
+            Path::new("out.ll"),
+            Path::new("w"),
+            Path::new("cirka_rt.lib"),
+            Path::new("sys"),
+            &opts,
+            Path::new("a.exe"),
+        );
+        assert_eq!(cmds.compile[0], "-O0");
+        assert_eq!(cmds.compile[cmds.compile.len() - 2..], ["-o", "w/out.obj"]);
+        assert_eq!(cmds.link[cmds.link.len() - 2..], ["-o", "a.exe"]);
+        assert!(!cmds.link.iter().any(|a| a.starts_with("-O")));
+        for (name, c) in [
+            ("compile", &cmds.compile),
+            ("shim", &cmds.shim),
+            ("link", &cmds.link),
+        ] {
+            assert!(c.contains(&NO_DEFAULT_CONFIG.to_string()), "{name}");
+        }
+    }
+
+    /// The shim of the mingw form holds the two weak symbols that only
+    /// Microsoft's CRT defines (`__chkstk`, which jumps to mingw's
+    /// `___chkstk_ms`, and `_fltused`), and nothing else.
+    #[test]
+    fn the_mingw_shim_has_the_two_weak_symbols() {
+        assert_eq!(
+            MINGW_SHIM,
+            "\t.text\n\t.weak\t__chkstk\n__chkstk:\n\tjmp\t___chkstk_ms\n\
+             \t.data\n\t.weak\t_fltused\n_fltused:\n\t.long\t0x9875\n"
+        );
+        for want in [
+            ".weak\t__chkstk",
+            ".weak\t_fltused",
+            "jmp\t___chkstk_ms",
+            "0x9875",
+        ] {
+            assert!(MINGW_SHIM.contains(want), "{want}");
+        }
+        // Two labels, both weak: no strong definition.
+        let labels = MINGW_SHIM.lines().filter(|l| l.ends_with(':')).count();
+        let weak = MINGW_SHIM
+            .lines()
+            .filter(|l| l.trim_start().starts_with(".weak"))
+            .count();
+        assert_eq!((labels, weak), (2, 2));
+    }
+
+    /// The sysroot of the mingw form is the installation's; without it the
+    /// error names the part and the msvc form that does not need it.
+    #[test]
+    fn the_mingw_sysroot_is_the_installations() {
+        let with = crate::Config {
+            mingw_sysroot: Some(PathBuf::from("/i/lib/cirka/sysroot/x86_64-w64-mingw32")),
+            ..crate::Config::default()
+        };
+        assert_eq!(
+            mingw_sysroot(&with),
+            Ok(Path::new("/i/lib/cirka/sysroot/x86_64-w64-mingw32"))
+        );
+        let e = mingw_sysroot(&crate::Config::default()).unwrap_err();
+        assert!(e.contains("lib/cirka/sysroot/x86_64-w64-mingw32"), "{e}");
+        assert!(e.contains("CIRKA_WINDOWS_SDK_DIR"), "{e}");
+        assert!(e.contains("msvc form"), "{e}");
     }
 
     /// The FFI arguments for Windows: as given, less Linux's C library.

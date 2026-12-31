@@ -729,6 +729,10 @@ mod tests {
             windows_sdk_dir: Some(PathBuf::from("/xwin")),
             ..Config::default()
         };
+        let mingw = Config {
+            mingw_sysroot: Some(PathBuf::from("/sysroot")),
+            ..Config::default()
+        };
         for t in &TARGETS {
             let r = pipeline::check_linkable(&none, t);
             assert_eq!(pipeline::linkable(&none, t), r.is_ok(), "{t}");
@@ -737,6 +741,13 @@ mod tests {
             let windows = t.triple == "x86_64-pc-windows-msvc";
             assert_eq!(
                 pipeline::linkable(&sdk, t),
+                windows || Some(t.triple) == host,
+                "{t}"
+            );
+            // The mingw-w64 sysroot of the layout makes Windows link too
+            // (the mingw form, ADR-426), and no other target.
+            assert_eq!(
+                pipeline::linkable(&mingw, t),
                 windows || Some(t.triple) == host,
                 "{t}"
             );
