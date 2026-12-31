@@ -621,5 +621,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0344](bugs/BUG-0344-ir-growth-after-bug0340.md) | BUG-0340 の直しの後、参照数と箱のコードで IR が大きくなる (worker/wrapper が箱をほどかない、値を CPS の奥まで運ぶ) | todo | minor | BUG-0340, BUG-0339, BUG-0343 |
 | [BUG-0346](bugs/BUG-0346-drop-spec-nested-fields.md) | drop の特殊化が、入れ子の欄 (欄の欄) の dup を扱わない (BUG-0344 の木で `bench/lazy-nth` が 1.37 倍遅い) | in-progress | major | BUG-0344, FEAT-1055 |
 | [BUG-0347](bugs/BUG-0347-reuse-nested-fields.md) | 欄の欄を取り出す形で、再利用 (FBIP) が効かない (BUG-0344 の木で `bench/lazy-nth` の命令数が 1.103 倍) | in-progress | major | BUG-0346, BUG-0344, FEAT-1055 |
+| [BUG-0348](bugs/BUG-0348-dead-strict-box-after-cpr.md) | CPR の worker に、使わない正格な束縛 (`Lazy#` の箱とサンク) が残る (`bench/lazy-nth` の `mapS` で 1 要素ごとに割り当て 2 つが無駄) | todo | minor | BUG-0347, BUG-0344 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

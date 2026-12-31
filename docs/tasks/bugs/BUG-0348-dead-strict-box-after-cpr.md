@@ -1,0 +1,53 @@
+# BUG-0348: CPR の worker に、使わない正格な束縛 (`Lazy#` の箱とサンク) が残る
+
+- 状態: todo
+- 重大度: minor (性能。main にもある。`bench/lazy-nth` の `mapS` で、1 要素ごとに割り当て 2 つと解放 2 つが無駄になる)
+- 発見箇所: BUG-0347 の調査。callgrind の関数ごとの数 52864992728 (base は main + BUG-0346 の e40a422b)、最適化後の Core 52839650145 (main)、MIR 52868881866 (BUG-0344 の木)
+- 関連: BUG-0347, BUG-0344
+
+## 現象
+
+- `bench/lazy-nth` の `Main.mapS` の CPR の worker (main では `Main.mapS$w$c`) は、1,000,001 回の呼び出しで `cirka_alloc` を 3,000,003 回、`cirka_free_object` を 1,000,001 回呼ぶ。
+- 3 つの割り当てのうち 2 つ (`Lazy#` の箱と、その中のサンク `thk3`) は使われない。箱はすぐに drop され、`thk3` は一度も評価されない (`thk3` の入口は呼ばれない)。
+- 最適化後の Core (main。間を略す):
+
+  ```
+  (let! (t~4029 (Lazy (Main.Stream b)) (con Lazy# ((Main.Stream b)) (case u~5030 ...)))
+    (con UTup2 (b (Main.Stream b)) t~4027 (case u~5030 ...)))
+  ```
+
+  `t~4029` は本体で使われない。UTup2 の 2 つ目の欄は、`t~4029` の中身と同じ計算 (`case u~5030 ...`) で、こちらは別のサンク (`thk4`) になる。
+- MIR (BUG-0344 の木の `Main.mapS$w$c$w`。main の `Main.mapS$w$c` も同じ形):
+
+  ```
+  let thk%4 = mkthunk Main.mapS$w$c$w$thk3(x1%1, f)
+  let con%5 = alloc Lazy.Lazy#(thk%4)
+  drop con%5
+  let thk%6 = mkthunk Main.mapS$w$c$w$thk4(x1%1, f)
+  ```
+
+## 再現手順
+
+`bench/lazy-nth` の最適化後の Core (`core_text`) か MIR (`Stage::MirOpt`) を出し、`Main.mapS` の worker を見る。割り当ての数は、callgrind の出力の `calls=` の行で数える。
+
+## 期待される動作
+
+- 使われない正格な束縛で、右辺の評価が止まらず副作用もない値 (構築子の適用で、欄がアトムか遅延の計算のもの) は消す。
+- CPR が結果の構築子の欄を返り値に移すとき、元の構築子の束縛を残さない。
+- `bench/lazy-nth` の `mapS` の worker の割り当てが 1 回 (UTup2 の欄のサンク) になる。
+
+## 原因 (見込み。確かめていない)
+
+- CPR (`f$c`) の後、結果の `Main.Cons h t~4029` の `t~4029` (`Lazy#` の箱) を返り値の UTup2 に開くとき、箱の中身の計算を写して UTup2 の欄にする。元の `let! t~4029` は使われなくなるが、正格な束縛なので消されない。
+- 調べる場所: `crates/cirka-core/src/opt` (CPR、使われない束縛の削除、strictify の `let!`)。
+
+## 修正
+
+- [ ] 原因を確かめる (どのパスが `let!` を作り、どのパスが残すか。Core の診断のスナップショットで追う)
+- [ ] 使われない正格な束縛で、右辺が評価の止まらない値のものを消す (または CPR で元の束縛を残さない)
+- [ ] 試験: Core の形 (使われない `let!` の箱が消える)、`bench/lazy-nth` の割り当ての数
+- [ ] 全体の実行・IR の門・速さの比較
+
+## メモ
+
+- 2026-12-31: 起票。回数は、callgrind の出力 (`--dump-instr=no --dump-line=no`) の `calls=` の行を、呼び元と呼び先の組ごとに足したもの。
