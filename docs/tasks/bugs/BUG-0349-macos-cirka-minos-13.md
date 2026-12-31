@@ -1,6 +1,6 @@
 # BUG-0349: macOS の `cirka`・`achc` が macOS 13.0 を要求する (対象は 11.0)
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: major
 - 発見箇所: FEAT-0354 (D5) の CI 52957202831 (`ci-cross: macos-runtime,macos-open-sdk`)
 - 関連: FEAT-0352, FEAT-0353, FEAT-0354, FEAT-0347
@@ -33,9 +33,9 @@ zig が自分の既定でリンクしている。`cacher` の段の zig のリ�
 ## 修正
 
 - [x] 回帰テスト: `check-cross-artifacts.py` に、`cirka`・`achc` の各スライスとランタイムのオブジェクトの `minos` が 11.0 以下であることの検査を足す (自己試験つき)
-- [ ] 修正 (案 A は書いた。CI が決める)。案: (A) ビルドで `MACOSX_DEPLOYMENT_TARGET=11.0` を設定し、cargo-zigbuild が zig に配備目標を渡すか、zig 0.16 が 11.0 を対象にできるかを確かめる。(B) `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (D3 の形、`-mmacos-version-min=11.0`。D5 で Open SDK がイメージに入る)
+- [x] 修正: 案 A (`ENV MACOSX_DEPLOYMENT_TARGET=11.0`) が効いた (CI 52966809694)。案: (A) ビルドで `MACOSX_DEPLOYMENT_TARGET=11.0` を設定し、cargo-zigbuild が zig に配備目標を渡すか、zig 0.16 が 11.0 を対象にできるかを確かめる。(B) `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (D3 の形、`-mmacos-version-min=11.0`。D5 で Open SDK がイメージに入る)
 - [ ] 使う libSystem の記号が 11.0 にあることを、D3 の一覧 (`tests/macos/libsystem-symbols.txt`) と同じ考え方で確かめる
-- [ ] CI の `ci-cross: macos-runtime` で、`cirka`・`achc` の 2 つのスライスが minos 11.0 以下になる
+- [x] CI の `ci-cross: macos-runtime` で、`cirka`・`achc` の 2 つのスライスが minos 11.0 以下になる (CI 52966809694。Open SDK でも同じ)
 
 ## メモ
 
@@ -60,12 +60,28 @@ ok   <artifact directory>/moltenvk/libMoltenVK.dylib: ..., minos 12.0
 
 (`sdl3/` の x86_64 は 10.13、`moltenvk/` は 12.0 で、どちらも 11.0 以下か、第三者のバイナリで検査の対象外。MoltenVK の 12.0 は、`libMoltenVK.dylib` を使う macOS 11 の利用者には注意が要る: 別の項目として扱う。)
 
-### 修正 A (書いた。CI が決める)
+### 修正 A (効いた。CI 52966809694)
 
-`docker/Dockerfile.macos` の段 `sdk` に `ENV MACOSX_DEPLOYMENT_TARGET=11.0` を足した (`cacher` と `builder` が同じ値で始まる)。わかったこと (イメージの recipe と、リポジトリの記録だけから。zig・cargo-zigbuild の資料はダウンロードしていない。**確信は中くらい**): zig は `MACOSX_DEPLOYMENT_TARGET` と `-mmacosx-version-min` を読む。ただし zig 0.16 の対象にできる最低の macOS は 13 かもしれず (既定の範囲が 13.0.0〜26.4 であることと合う)、その場合 11.0 は無視されるか、リンクが失敗する。cargo-zigbuild が環境変数を zig の `-target` に渡すかも確かめていない。
+`docker/Dockerfile.macos` の段 `sdk` に `ENV MACOSX_DEPLOYMENT_TARGET=11.0` を足した (`cacher` と `builder` が同じ値で始まる)。わかったこと (イメージの recipe と、リポジトリの記録だけから。zig・cargo-zigbuild の資料はダウンロードしていない。**確信は中くらい**): zig は `MACOSX_DEPLOYMENT_TARGET` と `-mmacosx-version-min` を読む。ただし zig 0.16 の対象にできる最低の macOS は 13 かもしれず (既定の範囲が 13.0.0〜26.4 であることと合う)、その場合 11.0 は無視されるか、リンクが失敗する。cargo-zigbuild が環境変数を zig の `-target` に渡すかも確かめていない。→ CI 52966809694 で否定された: zig 0.16 は 11.0 を受け取り、cargo-zigbuild も環境変数を渡した (下の「CI の結果」)。
 
 CI (`ci-cross: macos-runtime,macos-open-sdk`) で見ること: `check-macos.log` の `ok` の行が、`cirka`・`achc` の 2 つのスライスで `minos 11.0` (またはそれ以下)、ランタイムが `minos 11.0` と `10.12`、`FAIL` がないこと。`cacher` のログの `-platform_version macos` の行が `11.0.0` になること。
 
-### 次の手 (A が通らないとき): 修正 B
+### 次の手 (A が通らないとき): 修正 B (A が効いたので使わない。記録として残す)
 
 `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (`--target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -isysroot <Open SDK>`、23 §5.9 の D3 の形)。cargo-zigbuild は各スライスの `.o`・`.a` を作るところまでにし (リンクしない)、リンクを `Dockerfile.macos` の段 `builder` の clang と lld に替え、2 つのスライスを `lipo` で 1 つにして署名する。使う libSystem の記号が 11.0 にあることは、`tests/macos/libsystem-symbols.txt` の一覧で確かめる。
+
+### CI の結果 (52966809694、b399ab81。lint・misc と `ci-cross: macos-runtime,macos-open-sdk`)
+
+- `cross (macos)` と `cross (macos, open SDK)` は成功。2 つの `check-macos.log` に `FAIL` はなく、`cirka`・`achc`・ランタイムの行は次のとおり (debug のランタイムも同じ版。数え方: CI の成果物 `cross-logs-macos`・`cross-logs-macos-open-sdk` の `check-macos.log` を grep した):
+
+  ```
+  ok   cirka: arm64, x86_64, arm64 signed, minos 11.0
+  ok   achc: arm64, x86_64, arm64 signed, minos 11.0
+  ok   rt/aarch64-apple-darwin/libcirka_rt.a: archive, 7416872 bytes, 379 Mach-O objects for arm64, minos 11.0
+  ok   rt/x86_64-apple-darwin/libcirka_rt.a: archive, 7551680 bytes, 284 Mach-O objects for x86_64, minos 10.12 to 11.0
+  ```
+
+- `cacher` の段の zig のリンクの行は、2 つの SDK、2 つの CPU とも `zig ld -dynamic -platform_version macos 11.0.0 26.4 -dead_strip -e _main -o …` (前は `13.0.0`)。
+- x86_64 のランタイムのオブジェクトは、前は 284 個すべて 10.12 で、いまは 10.12 から 11.0 まで。ランタイムのクレート自身のオブジェクトが 11.0 になり、前もってビルドされた標準ライブラリのオブジェクトが 10.12 のままと読める (推測。版ごとの個数は数えていない)。
+- clippy は失敗した: `error: function `macho` is never used` (`tests/cross_build.rs:2189`)。試験を書き換えたとき、補助関数 `macho` の最後の呼び手がなくなっていた。47af04f8 で消した。clippy が落ちたので試験 (misc) は流れていない (skipped)。次の CI で確かめる。
+- 同梱の MoltenVK 1.4.2 の minos 12.0 は、BUG-0350 として起票した。
