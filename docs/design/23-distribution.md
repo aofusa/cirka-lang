@@ -189,7 +189,7 @@ README は「stub にある関数が、ある macOS にはなく、起動で止�
 | メモリ | `malloc`・`calloc`・`realloc`・`free`・`mmap`・`munmap`・`madvise`・`mprotect`・`memset`・`memchr`・`memcmp` | 古い (10.x) |
 | ファイルとディレクトリ | `open`・`close`・`read`・`write`・`unlink`・`rename`・`mkdir`・`rmdir`・`chdir`・`getcwd`・`dup`・`dup2`・`pipe`・`fcntl`・`isatty`・`fstat`・`stat`・`lstat`・`opendir`・`readdir`・`closedir` (x86_64 は `…$INODE64`) | 古い。`$INODE64` は x86_64 の 10.6 以降の記号 |
 | 時刻・乱数 | `clock_gettime` | **10.12 から** (ヘッダの availability と、10.12 の SDK での弱いリンクの報告による)。11.0 にある |
-| 時刻・乱数 | `getentropy` | **10.12 から** と読める (GNOME のバグの記述)。ヘッダの availability は読んでいない。11.0 にあるはず。**不明 (確定していない)** |
+| 時刻・乱数 | `getentropy` | **10.12 から** (Open SDK 11.3 の `sys/random.h` の `__OSX_AVAILABLE(10.12)`。D3 で読んだ)。11.0 にある |
 | スレッド | `pthread_create`・`pthread_join`・`pthread_self`・`pthread_kill`・`pthread_sigmask`・`pthread_attr_*`・`pthread_mutex_*`・`pthread_cond_*`・`sched_yield` | 古い |
 | シグナル | `sigaction`・`sigaltstack`・`sigpending`・`sigwait`・`raise`・`kill`・`alarm`・`waitpid`・`fork` | 古い |
 | ソケット | `socket`・`bind`・`listen`・`accept`・`connect`・`shutdown`・`getsockname`・`getsockopt`・`setsockopt`・`send`・`sendto`・`recvfrom`・`socketpair`・`getaddrinfo`・`freeaddrinfo`・`gethostname`・`inet_ntop`・`inet_pton` | 古い |
@@ -197,13 +197,13 @@ README は「stub にある関数が、ある macOS にはなく、起動で止�
 | プロセス | `posix_spawn*` (`_adddup2`・`_addopen`・`attr_*`)、`posix_spawn_file_actions_addinherit_np` | `posix_spawn*` は古い。`addinherit_np` は xnu の `spawn.h` の availability で **10.7 から** |
 | その他 | `getenv`・`_exit`・`abort`・`sysconf`・`getrlimit`・`setrlimit`・`__error`・`_NSGetEnviron` | 古い |
 | 数学 | `sinf`・`cosf`・`powf`・`sqrtf`、IR が使う libm 一式 (`floor`・`fma`・`cbrt` など) | 古い (libSystem が持つ) |
-| 巻き戻し | `_Unwind_GetLanguageSpecificData`・`_Unwind_GetIPInfo`・`_Unwind_GetRegionStart`・`_Unwind_SetGR`・`_Unwind_SetIP` (と、`--unwind` のコードが使う `_Unwind_RaiseException` など) | libSystem が libunwind を再輸出する。SOURCES.md は libunwind を元に挙げる。11.0 にあるはずだが、**stub が持つかは確かめていない** (**不明**) |
+| 巻き戻し | `_Unwind_GetLanguageSpecificData`・`_Unwind_GetIPInfo`・`_Unwind_GetRegionStart`・`_Unwind_SetGR`・`_Unwind_SetIP` (と、`--unwind` のコードが使う `_Unwind_RaiseException` など) | libSystem が libunwind を再輸出する。Open SDK 11.3 の stub にあり、その `unwind.h` は availability なしで宣言する (D3 で確かめた) |
 | ライブラリ | `getpid`・`getppid`・`getuid`・`geteuid`・`getgid` (`Std.Process`・`Std.Os`)、`asinh`・`acosh`・`atanh` (`Std.Math`)、`fopen`・`fread`・`fwrite`・`ferror`・`fclose` (Vulkan のライブラリの stdio) | 古い |
 | compiler-rt (ランタイムのアーカイブ) | `__assert_rtn` (`int_util.o`、両方の CPU。`__compilerrt_abort_impl` が呼ぶ)、`__stack_chk_fail`・`__stack_chk_guard`・`sysctlbyname` (`aarch64.o`、arm64。CPU の機能の検出) | 古い |
 | テストだけ | `pthread_getattr_np`・`pthread_attr_getstack` (`exception.rs` の Linux の試験) | macOS にはない。macOS で使われないことを cfg で確かめる (**不明**: 今は確かめきれていない) |
 
-- 根拠の限界: Apple のドキュメントのページは読めず、`spawn.h`・`time.h` の availability の記述と、報告の記述から読んだ。表で「古い」と書いたものは、BSD の定番で 10.x にあるという一般の知識によるもので、**1 つずつの availability は確かめていない**。Open SDK の stub 自体 (ダウンロードが要る) も読んでいない。
-- よって **確定していないことを、D4 (実機で動かす単位) が確かめる**: (1) ランタイムの記号の一覧を `nm -u` で作る、(2) その全部が Open SDK の `libSystem.B.tbd` にあること、(3) macOS 11.0 以降の実機で hello・例題・ランタイムの試験が起動すること。**CI のイメージに Open SDK が入ったので、(1)・(2) は D3 の試験が確かめる**: `the_runtime_uses_only_listed_libsystem_symbols` がランタイムの未定義の記号を一覧と比べ、`the_listed_symbols_are_in_the_open_sdk_stubs` が、一覧の名前がすべて stub (`usr/lib/libSystem.B.tbd` と `usr/lib/system/*.tbd`) にあることを確かめる。stub は 11.3 のもので、CPU も区別しないので、11.0 にあること (ヘッダの availability) と (3) は D4 に残る。
+- 根拠の限界: Apple のドキュメントのページは読めず、`spawn.h`・`time.h` の availability の記述と、報告の記述から読んだ。表で「古い」と書いたものは、BSD の定番で 10.x にあるという一般の知識によるもので、**1 つずつの availability は確かめていない**。Open SDK の stub 自体 (ダウンロードが要る) も読んでいない。 **D3 で読み直した (2026-12-31。固定した Open SDK 11.3 の配布物を、SHA-256 を確かめて読んだ。FEAT-0352):** 一覧の 195 の名前はすべて stub (`usr/lib/libSystem.B.tbd`。文書は 1 つで、キーは `exports` だけ。`usr/lib/system/` はない) にある。190 は `usr/include` で宣言され、そのうち 35 に macOS の availability があり、どれも 10.12 以下 (pthread が 10.4、`posix_spawn*` が 10.5、`posix_spawn_file_actions_addinherit_np` が 10.7、`_tlv_bootstrap` が 10.10、`clock_gettime`・`getentropy` が 10.12)、155 には注記がない。どのヘッダにもない 5 つ (`__bzero`・`__stack_chk_fail`・`__stack_chk_guard`・`__chkstk_darwin`・`dyld_stub_binder`) は、コンパイラとリンカが使う名前。よって **11.0 より新しい名前はない**。
+- よって **確定していないことを、D4 (実機で動かす単位) が確かめる**: (1) ランタイムの記号の一覧を `nm -u` で作る、(2) その全部が Open SDK の `libSystem.B.tbd` にあること、(3) macOS 11.0 以降の実機で hello・例題・ランタイムの試験が起動すること。**CI のイメージに Open SDK が入ったので、(1)・(2) は D3 の試験が確かめる**: `the_runtime_uses_only_listed_libsystem_symbols` がランタイムの未定義の記号を一覧と比べ、`the_listed_symbols_are_in_the_open_sdk_stubs` が、一覧の名前がすべて stub (`usr/lib/libSystem.B.tbd` と `usr/lib/system/*.tbd`) にあることを確かめる。stub は 11.3 のもので、CPU も区別しない。11.0 にあることは、D3 がヘッダを一度読んで確かめた (上の「根拠の限界」)。名前を足すときは、そのつどヘッダで確かめる。実機の (3) は D4 に残る。
 - ランタイムとライブラリが使う libSystem の記号を一覧にして保つ試験を、D3 が持つ (記号が増えたら、availability を確かめる)。ライブラリの分は、`lib/cirkalang` のすべての `extern "C"` のうち、`link` がないか、libSystem が持つもの (`c`・`m`・`pthread`・`dl`) だけを `link` するものを読む試験 (`the_libraries_import_only_listed_libsystem_symbols`) が確かめる。試験がリンクする 6 つのプログラムが使わない関数も、これで一覧に入る。
 
 ### 5.6 ライセンスと APSL 2.0 の条件
@@ -258,7 +258,7 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
   2. **署名 (§14 の 7):** arm64 の出力の `LC_CODE_SIGNATURE` を試験が読む。Mac で起動できるかは D4。**確かめた: arm64 の 6 つの出力にあった。**
   3. **hot/cold の分割:** 上流の clang 23 に回避策は要らない見込み。上のリンクが通常の最適化で通れば確かめられる。**確かめた: 回避策なしで 12 のリンクが通った。**
   4. **`-lm`・`-lpthread`:** 行は今のまま (BUG-0028 のため、`-lm` はランタイムの前にある)。Open SDK に `libm.tbd`・`libpthread.tbd` があるかは **未確認**。ないとリンクが `library not found for -lm` で失敗し、その場合は `-lSystem` を使う形に直す。**確かめた: 今の行のままでリンクが通った (Open SDK が解決する)。**
-  5. **記号の一覧:** 一覧は、ランタイムの `extern "C"` 宣言と clang・lld が足す記号から、静的に作った。**一覧に漏れがあれば、最初の CI の試験が漏れた記号を全部まとめて報告する**。一覧のものが 11.0 にあるか・Open SDK の stub にあるかは D4 (§5.5)。**結果: 漏れは `_getpid` (`std_fs`、両方の CPU) と、ランタイムの arm64 の `___assert_rtn`・`___stack_chk_fail`・`___stack_chk_guard`・`_sysctlbyname`、x86_64 の `___assert_rtn` だった。出どころはライブラリの `extern "C"` と compiler-rt で、ライブラリが使うほかの 12 の関数と合わせて足した (§5.5 の表)。ライブラリの `extern "C"` を読む試験と、一覧の全部が stub にあることの試験を足したので、stub にあるかは D3 が確かめ、11.0 にあるかが D4 に残る (§5.5)。**
+  5. **記号の一覧:** 一覧は、ランタイムの `extern "C"` 宣言と clang・lld が足す記号から、静的に作った。**一覧に漏れがあれば、最初の CI の試験が漏れた記号を全部まとめて報告する**。一覧のものが 11.0 にあるか・Open SDK の stub にあるかは D4 (§5.5)。**結果: 漏れは `_getpid` (`std_fs`、両方の CPU) と、ランタイムの arm64 の `___assert_rtn`・`___stack_chk_fail`・`___stack_chk_guard`・`_sysctlbyname`、x86_64 の `___assert_rtn` だった。出どころはライブラリの `extern "C"` と compiler-rt で、ライブラリが使うほかの 12 の関数と合わせて足した (§5.5 の表)。ライブラリの `extern "C"` を読む試験と、一覧の全部が stub にあることの試験を足したので、stub にあるかは D3 の試験が確かめる。11.0 にあるかは、D3 で Open SDK のヘッダを読んで確かめた (195 のどれも 10.12 以下。§5.5)。**
 - **代案 (§5.2):** D (利用者の `SDKROOT`) は動く。E (オブジェクトまで) は `--emit=obj` が既にある。C (自分で作る stub) は **作っていない**: Open SDK が使えないと分かったときの作業として残る (D4 の結果を見て)。
 
 ## 6. Linux: glibc
@@ -606,7 +606,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 2. zig の `libSystem.tbd` の由来とライセンス (使わない)。
 3. Open SDK が「Apple のものを含まない」こと (作者の言明)、stub と SOURCES.md の一致、SOURCES.md の後半、`LICENSES.md` の所在 (D4 が配布物を開いて確かめる)。 **`LICENSES.md` は配布物の `usr/share/licenses/open-sdk/` にある (D3 の CI のログ。§5.6)。**
 4. APSL 2.0 で私たちに課される義務の範囲 (§5.6。原文を読み直す。必要なら法務)。
-5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。 **stub が持つかは、D3 の試験 (`the_listed_symbols_are_in_the_open_sdk_stubs`) が CI で確かめる。**
+5. ランタイムの記号の 11.0 での存在のうち、`getentropy` の availability と、stub が `_Unwind_*` を持つか (§5.5)。 **答え (D3、§5.5): `getentropy` は `sys/random.h` で 10.12 から。`_Unwind_*` は Open SDK の stub にある (D3 の試験 `the_listed_symbols_are_in_the_open_sdk_stubs` も CI で確かめる)。**
 6. **mingw-w64 の入れる部品のライセンス:** Cephes の一部 (FIXME)・Wine 由来の LGPL 2.1 以降の部分が、入れる `.a` のメンバーにあるか。import ライブラリの元の `.def` (§4.5。D2 がファイルごとに調べる)。
 
 (解消したもの: 以前の 1〜3。Visual Studio のビルドツールの条文は査読者が読み、Windows の既定を mingw-w64 にしたので、配布には使わない。Microsoft のファイルを使わないので、`cirka.exe` の再配布の不明もなくなった。)
