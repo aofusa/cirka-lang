@@ -13,6 +13,11 @@
 #   tool-builder  cargo-zigbuild (zig as the linker, with the macOS SDK the
 #                 image ships), the Rust toolchain of rust-toolchain.toml
 #                 with both Apple targets
+#   open-sdk      when asked (MACOS_SDK=open), the Open SDK 11.3 of
+#                 dist/pins.toml, fetched, checked and unpacked
+#   sdk           which macOS SDK the build reads (ARG MACOS_SDK): `bundled`
+#                 (the default) leaves the base image's; `open` takes that
+#                 SDK out of the image and puts the Open SDK in its place
 #   cacher        builds a stub crate once, which fills zig's cache with the
 #                 C runtime pieces zig builds per target (compiler-rt, libc
 #                 stubs). The layer depends on this file and
@@ -39,7 +44,9 @@
 # Licenses: the base image ships a macOS SDK (MacOSX11.3.sdk, under Apple's
 # terms) which the linker reads for the system libraries' stubs. The SDK
 # stays in the build cache; it is not in the artifact. The owner's
-# veil-proxy uses the same image. SDL3 (zlib license) and MoltenVK
+# veil-proxy uses the same image. With `--build-arg MACOS_SDK=open` (scripts/
+# build-cross.sh macos --sdk open, FEAT-0354, docs/design/23-distribution.md
+# 5.8) the build reads the Open SDK instead and cannot read the base image's. SDL3 (zlib license) and MoltenVK
 # (Apache-2.0) are third-party binaries: they exist only in the artifact,
 # fetched at build time, and never in the repository.
 
@@ -71,13 +78,136 @@ ENV ZIG_GLOBAL_CACHE_DIR=/zig-cache \
     CARGO_INCREMENTAL=0
 
 # ==========================================
+# 1b. The Open SDK (when asked)
+# ==========================================
+# FEAT-0354. The macOS SDK of the base image came from a third party's
+# GitHub place and its origin is not documented. `--build-arg MACOS_SDK=open`
+# builds with the Open SDK 11.3 of dist/pins.toml instead (osxcross-open-sdk:
+# stubs and headers with a documented origin; 23-distribution.md 5).
+#
+# The URL, the size and the SHA-256 are NOT written here: scripts/build-cross.sh
+# reads them from [open-sdk.macos-universal] in dist/pins.toml and passes them
+# (tests/cross_build.rs checks that it does), so that the pin is in one place.
+# Without them, `open` stops. The size and the SHA-256 are checked right
+# after the download, before anything is unpacked.
+#
+# /open-sdk/tree            the SDK (the directory that holds usr/lib/libSystem.B.tbd)
+# /open-sdk/tree.sha256     the SHA-256 of every regular file of the tree, which the
+#                           stages below check again before they build
+# With `bundled` the stage fetches nothing and /open-sdk is empty.
+FROM ubuntu:24.04 AS open-sdk
+
+ARG MACOS_SDK=bundled
+ARG OPEN_SDK_URL=
+ARG OPEN_SDK_SIZE=
+ARG OPEN_SDK_SHA256=
+
+RUN mkdir /open-sdk \
+    && if [ "${MACOS_SDK}" = open ]; then \
+        set -eu; \
+        test -n "${OPEN_SDK_URL}" && test -n "${OPEN_SDK_SIZE}" && test -n "${OPEN_SDK_SHA256}" \
+            || { echo "MACOS_SDK=open needs the build arguments OPEN_SDK_URL, OPEN_SDK_SIZE and OPEN_SDK_SHA256: the values of [open-sdk.macos-universal] in dist/pins.toml (scripts/build-cross.sh macos --sdk open passes them)" >&2; exit 1; }; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends ca-certificates curl xz-utils; \
+        rm -rf /var/lib/apt/lists/*; \
+        tarball=/tmp/open-sdk.tar.xz; \
+        curl --proto '=https' --tlsv1.2 -fsSL -o "$tarball" "${OPEN_SDK_URL}"; \
+        size="$(stat -c %s "$tarball")"; \
+        test "$size" = "${OPEN_SDK_SIZE}" \
+            || { echo "the Open SDK is $size bytes, the pin says ${OPEN_SDK_SIZE}" >&2; exit 1; }; \
+        echo "${OPEN_SDK_SHA256}  $tarball" | sha256sum -c - \
+            || { echo "SHA-256 of the Open SDK does not match the pin (dist/pins.toml)" >&2; exit 1; }; \
+        mkdir /tmp/x; \
+        tar -xJf "$tarball" --no-same-owner -C /tmp/x; \
+        stub="$(find /tmp/x -path '*/usr/lib/libSystem.B.tbd' | head -n 1)"; \
+        test -n "$stub" \
+            || { echo "no usr/lib/libSystem.B.tbd in the Open SDK archive" >&2; exit 1; }; \
+        root="$(dirname "$(dirname "$(dirname "$stub")")")"; \
+        mv "$root" /open-sdk/tree; \
+        chmod -R a+rX /open-sdk/tree; \
+        (cd /open-sdk/tree && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > /open-sdk/tree.sha256; \
+        echo "Open SDK: $(wc -l < /open-sdk/tree.sha256) regular files, SHA-256 of each recorded"; \
+        ls /open-sdk/tree; \
+        rm -rf /tmp/x "$tarball"; \
+    fi
+
+# ==========================================
+# 1c. Which macOS SDK the build reads
+# ==========================================
+# `bundled` (the default): nothing changes. The step only prints what the
+# base image has (its SDKROOT, every `MacOSX*.sdk` and libSystem.B.tbd on the
+# disk, the variables that name an SDK, the versions of cargo-zigbuild and
+# zig), so that the build log of the first run shows how the base image
+# reaches its SDK.
+#
+# `open`: the base image's SDK is taken out and the Open SDK is put in its
+# place, at the same path. cargo-zigbuild, zig and the layout check (below)
+# find the SDK through the base image's own SDKROOT, which stays as it is, so
+# no step has to be told about a new path. Then the stage FAILS unless
+#   - SDKROOT is set and names a directory (if the base image reached its SDK
+#     another way, nothing is guessed),
+#   - no other `MacOSX*.sdk` and no other usr/lib/libSystem.B.tbd is left on
+#     the disk (the base image's SDK is gone, not just hidden),
+#   - every file of the tree at SDKROOT is the file of the verified archive.
+# A step that wanted the base image's SDK would then find none and stop, and
+# one that reads SDKROOT reads the Open SDK. The base image's layer still
+# holds the old files; no build step can open them. The check is repeated in
+# the stage `builder`, which asserts the same before it compiles.
+FROM tool-builder AS sdk
+
+ARG MACOS_SDK=bundled
+COPY --from=open-sdk /open-sdk /open-sdk-in
+
+RUN set -eu; \
+    echo "MACOS_SDK=${MACOS_SDK}"; \
+    echo "SDKROOT=${SDKROOT:-<unset>}"; \
+    env | sort | grep -i -E 'sdk|zig|apple|darwin|rustflags|cflags|^cc_|^cxx_' || true; \
+    echo "macOS SDKs and libSystem stubs on the disk:"; \
+    find / -xdev \( -name 'MacOSX*.sdk' -o -path '*/usr/lib/libSystem.B.tbd' \) -print 2>/dev/null | sort || true; \
+    { cargo zigbuild --version; zig version; } 2>&1 || true; \
+    case "${MACOS_SDK}" in \
+        bundled) echo "macOS SDK: the base image's, as it is" ;; \
+        open) \
+            test -n "${SDKROOT:-}" && test -d "${SDKROOT}" \
+                || { echo "MACOS_SDK=open: SDKROOT is '${SDKROOT:-unset}' in the base image, not a directory; it reaches its SDK another way and this Dockerfile does not know how (FEAT-0354)" >&2; exit 1; }; \
+            test -f /open-sdk-in/tree/usr/lib/libSystem.B.tbd \
+                || { echo "MACOS_SDK=open: the stage open-sdk made no SDK" >&2; exit 1; }; \
+            base="$(realpath "${SDKROOT}")"; \
+            echo "taking the base image's SDK out: SDKROOT=${SDKROOT} ($base)"; \
+            find / -xdev -name 'MacOSX*.sdk' -not -path '/open-sdk-in/*' -prune -exec rm -rf {} + 2>/dev/null || true; \
+            rm -rf "${SDKROOT}" "$base"; \
+            mkdir -p "$(dirname "${SDKROOT}")"; \
+            mv /open-sdk-in/tree "${SDKROOT}"; \
+            cp /open-sdk-in/tree.sha256 /etc/cirka-open-sdk.sha256; \
+            rm -rf /open-sdk-in; \
+            left="$(find / -xdev -path '*/usr/lib/libSystem.B.tbd' -not -path "${SDKROOT}/*" -print 2>/dev/null || true)"; \
+            test -z "$left" \
+                || { echo "MACOS_SDK=open: another macOS SDK is still on the disk: $left" >&2; exit 1; }; \
+            left="$(find / -xdev -name 'MacOSX*.sdk' -not -path "${SDKROOT}" -not -path "${SDKROOT}/*" -print 2>/dev/null || true)"; \
+            test -z "$left" \
+                || { echo "MACOS_SDK=open: another MacOSX*.sdk is still on the disk: $left" >&2; exit 1; }; \
+            (cd "${SDKROOT}" && sha256sum --quiet -c /etc/cirka-open-sdk.sha256) \
+                || { echo "MACOS_SDK=open: the tree at SDKROOT is not the verified Open SDK" >&2; exit 1; }; \
+            echo "macOS SDK: the Open SDK at ${SDKROOT} (the base image's is gone)" ;; \
+        *) echo "MACOS_SDK must be bundled or open, not '${MACOS_SDK}'" >&2; exit 1 ;; \
+    esac
+
+# ==========================================
 # 2. Zig's cache
 # ==========================================
-FROM tool-builder AS cacher
+FROM sdk AS cacher
 
+# zig is asked to print its link lines (ZIG_VERBOSE_LINK, ZIG_VERBOSE_CC: they
+# change no output and no cache key), and the lines that name an SDK, a
+# libSystem stub or a sysroot are shown, so that the build log says which SDK
+# files the link of this stage reads (FEAT-0354; the same in both modes).
 WORKDIR /stub
 RUN cargo init --name stub --vcs none . \
-    && cargo zigbuild --release --target universal2-apple-darwin \
+    && { ZIG_VERBOSE_LINK=1 ZIG_VERBOSE_CC=1 cargo zigbuild --release --target universal2-apple-darwin > /tmp/zig-verbose.log 2>&1 \
+         || { tail -n 80 /tmp/zig-verbose.log >&2; exit 1; }; } \
+    && echo "what zig passes about the macOS SDK:" \
+    && { grep -E 'sysroot|\.sdk|libSystem|\.tbd|-F|-L' /tmp/zig-verbose.log | cut -c1-600 | head -n 40 || true; } \
+    && rm -f /tmp/zig-verbose.log \
     && mkdir -p /zig-cache
 
 # ==========================================
@@ -227,7 +357,7 @@ RUN mkdir /moltenvk \
 # ==========================================
 # 5. The toolchain
 # ==========================================
-FROM tool-builder AS builder
+FROM sdk AS builder
 
 # The runtime library `libcirka_rt.a` (the staticlib of crates/cirka-runtime,
 # ported to macOS in FEAT-0053 round 2), built when asked:
@@ -240,6 +370,20 @@ FROM tool-builder AS builder
 # $CIRKA_RUNTIME_DIR/libcirka_rt.a and .../debug/libcirka_rt.a, with
 # CIRKA_RUNTIME_DIR=rt/<triple> (07-backend.md §4.2, ADR-286).
 ARG BUILD_RUNTIME=0
+ARG MACOS_SDK=bundled
+
+# With the Open SDK, the tree at SDKROOT must still be the verified one (the
+# stage `sdk` checked it; this is the same check right before the builds
+# that read it), or the build stops.
+RUN if [ "${MACOS_SDK}" = open ]; then \
+        test -n "${SDKROOT:-}" && test -d "${SDKROOT}" \
+            || { echo "MACOS_SDK=open: SDKROOT is '${SDKROOT:-unset}', not a directory" >&2; exit 1; }; \
+        (cd "${SDKROOT}" && sha256sum --quiet -c /etc/cirka-open-sdk.sha256) \
+            || { echo "MACOS_SDK=open: the tree at SDKROOT is not the verified Open SDK" >&2; exit 1; }; \
+        echo "macOS SDK for the builds: the Open SDK at ${SDKROOT}"; \
+    else \
+        echo "macOS SDK for the builds: the base image's (SDKROOT=${SDKROOT:-unset})"; \
+    fi
 
 COPY --from=cacher /zig-cache /zig-cache
 COPY --from=sdl3 /sdl3 /sdl3-in
@@ -284,7 +428,8 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
 # (-fsyntax-only: its `_Static_assert`s check the layout and the numbers
 # the library uses; nothing is linked). `#include <SDL3/SDL.h>` resolves
 # through a directory `SDL3` that points at the framework's Headers/, and
-# the macOS SDK of the base image (SDKROOT) gives libc's headers; the base
+# the macOS SDK of the build (SDKROOT: the base image's, or with
+# MACOS_SDK=open the Open SDK that replaced it) gives libc's headers; the base
 # image's clang is used, or one from apt when it has none.
 RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
         set -eux; \
@@ -295,6 +440,10 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
         test -d "$sdk/usr/include" \
             || { echo "no macOS SDK (SDKROOT=${SDKROOT:-unset})" >&2; exit 1; }; \
         echo "macOS SDK: $sdk"; \
+        if [ "${MACOS_SDK}" = open ]; then \
+            test "$sdk" = "${SDKROOT:-}" && (cd "$sdk" && sha256sum --quiet -c /etc/cirka-open-sdk.sha256) \
+                || { echo "MACOS_SDK=open: layout_check.c would read $sdk, which is not the Open SDK at SDKROOT" >&2; exit 1; }; \
+        fi; \
         if ! command -v clang >/dev/null 2>&1; then \
             apt-get update; \
             apt-get install -y --no-install-recommends clang; \

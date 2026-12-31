@@ -26,6 +26,15 @@
 #             official release tar, checked and unpacked in Docker; the
 #             samples link it directly, so that a Mac with no Vulkan SDK
 #             runs them)
+#   --sdk <bundled|open>
+#             macos only (FEAT-0354, docs/design/23-distribution.md 5.8):
+#             which macOS SDK the build reads. `bundled` (the default) is the
+#             one the base image ships. `open` is the Open SDK 11.3 of
+#             dist/pins.toml ([open-sdk.macos-universal]: this script reads
+#             the URL, the size and the SHA-256 there and passes them as
+#             OPEN_SDK_URL, OPEN_SDK_SIZE and OPEN_SDK_SHA256; the image
+#             checks them before unpacking). With `open` the image takes the
+#             base image's SDK out and the build stops if it would read it
 #   --tests   windows only, implies --runtime: also the Windows test binaries
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
 #             in Docker with the Linux cirka, clang and lld-link of the dev
@@ -53,6 +62,8 @@ os=""
 out=""
 runtime=0
 tests=0
+sdk=""
+sdk_given=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         windows | macos)
@@ -66,6 +77,16 @@ while [ "$#" -gt 0 ]; do
             ;;
         --out=*) out="${1#--out=}" ;;
         --runtime) runtime=1 ;;
+        --sdk)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            sdk="$2"
+            sdk_given=1
+            shift
+            ;;
+        --sdk=*)
+            sdk="${1#--sdk=}"
+            sdk_given=1
+            ;;
         --tests)
             tests=1
             runtime=1
@@ -116,6 +137,62 @@ if [ "$os" = windows ]; then
     esac
     echo "build-cross: LLVM $llvm for the Windows test binaries"
     extra=(--build-arg "BUILD_TESTS=$tests" --build-arg "LLVM_VERSION=$llvm")
+fi
+
+# The macOS SDK of the build (FEAT-0354). `open` takes the Open SDK of the
+# pin in dist/pins.toml: the fetch is checked in the image against these three
+# values, which are written there and nowhere else.
+if [ -n "$sdk" ] || [ "$sdk_given" = 1 ]; then
+    if [ "$os" != macos ]; then
+        echo "build-cross: --sdk is for macos only" >&2
+        echo "usage: scripts/build-cross.sh macos --sdk <bundled|open> [--out DIR] [--runtime]" >&2
+        exit 2
+    fi
+    case "$sdk" in
+        bundled | open) ;;
+        *)
+            echo "build-cross: --sdk is bundled or open, not '$sdk'" >&2
+            echo "usage: scripts/build-cross.sh macos --sdk <bundled|open> [--out DIR] [--runtime]" >&2
+            exit 2
+            ;;
+    esac
+fi
+if [ "$os" = macos ]; then
+    [ -n "$sdk" ] || sdk=bundled
+    extra=(--build-arg "MACOS_SDK=$sdk")
+    if [ "$sdk" = open ]; then
+        # The value of `key` in the table [open-sdk.macos-universal] of
+        # dist/pins.toml (a string in double quotes, or a number).
+        pin() {
+            awk -v key="$1" '
+                /^\[/ { in_table = ($0 == "[open-sdk.macos-universal]"); next }
+                in_table && $1 == key && $2 == "=" {
+                    v = $0
+                    sub(/^[^=]*=[ \t]*/, "", v)
+                    gsub(/^"|"[ \t]*$/, "", v)
+                    print v
+                    exit
+                }' dist/pins.toml
+        }
+        sdk_url="$(pin url)"
+        sdk_size="$(pin size)"
+        sdk_sha256="$(pin sha256)"
+        case "$sdk_url" in
+            https://*) ;;
+            *) echo "build-cross: no https url in [open-sdk.macos-universal] of dist/pins.toml" >&2; exit 1 ;;
+        esac
+        case "$sdk_size" in
+            "" | *[!0-9]*) echo "build-cross: no size in [open-sdk.macos-universal] of dist/pins.toml" >&2; exit 1 ;;
+        esac
+        case "$sdk_sha256" in
+            *[!0-9a-f]* | "") echo "build-cross: no sha256 in [open-sdk.macos-universal] of dist/pins.toml" >&2; exit 1 ;;
+        esac
+        [ "${#sdk_sha256}" = 64 ] || { echo "build-cross: the sha256 in dist/pins.toml is not 64 hex digits" >&2; exit 1; }
+        echo "build-cross: macOS SDK: the Open SDK of dist/pins.toml ($sdk_size bytes, sha256 $sdk_sha256)"
+        extra+=(--build-arg "OPEN_SDK_URL=$sdk_url" --build-arg "OPEN_SDK_SIZE=$sdk_size" --build-arg "OPEN_SDK_SHA256=$sdk_sha256")
+    else
+        echo "build-cross: macOS SDK: the base image's"
+    fi
 fi
 
 export DOCKER_BUILDKIT=1
