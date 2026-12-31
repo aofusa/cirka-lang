@@ -12,6 +12,10 @@
 # Needs (the stage sets it):
 #   CIRKA_PREFIX  the installation tree: bin/cirka, libexec/llvm/, lib/cirka/
 #                 (sysroot, rt) and lib/cirkalang/
+#   RUNTIME_TESTS the directory of the unit tests of cirka-runtime, built for
+#                 x86_64-pc-windows-gnullvm (the stage `compilers` of
+#                 docker/Dockerfile.windows-mingw, FEAT-0351 unit 3b): the
+#                 *.exe files that `cargo test --no-run` made
 #
 # The script unsets CIRKA_CLANG, CIRKA_RUNTIME_DIR and CIRKA_WINDOWS_SDK_DIR
 # (and CIRKA_LIB_DIR), so that every part the link takes is the tree's: a
@@ -30,22 +34,39 @@
 #                           file: <name>.windows.stdout if it exists, else
 #                           <name>.stdout)
 #   stdin/<name>.stdin      the standard input, for the programs with one
-#   manifest.tsv            one line per executable, tab separated: name,
-#                           executable, expected stdout file, expected exit
-#                           code, stdin file, arguments; `-` for none. The
-#                           names are those of build-win-tests.sh's, so that
-#                           the two forms can be compared by name
+#   bin/<game>_cui.exe      the CUI app of each apps/games-core/*/cui project
+#                           (release runtime) and <game>_cui-debug.exe (debug
+#                           runtime), built as the programs are, and the
+#                           manifest lines of their cases, written by
+#                           scripts/win-cui-manifest.sh as build-win-tests.sh
+#                           does (names <game>_cui-<case> and
+#                           <game>_cui-debug-<case>), with the files they name
+#   bin/runtime-<stem>.exe  each unit test executable of cirka-runtime in
+#                           $RUNTIME_TESTS (<stem> is the file name without
+#                           .exe and without the last -<hash>; `runtime-cirka_rt`
+#                           as in the msvc set), with the argument
+#                           --test-threads=1. These are the same crate's tests
+#                           built for gnullvm, on mingw-w64's CRT, libmingwex
+#                           and UCRT: the msvc set's is linked by cargo with
+#                           Microsoft's CRT, which this form does not have
+#   manifest.tsv            one line per executable (per case for a CUI app),
+#                           tab separated: name, executable, expected stdout
+#                           file, expected exit code, stdin file, arguments;
+#                           `-` for none. The names are those of
+#                           build-win-tests.sh's, so that the two forms can be
+#                           compared by name
 #
-# Not here (unit 5, FEAT-0351): the CUI apps, the GUI and SDL3 programs and
-# the runtime's unit tests. The programs get no arguments, as in the run
-# harness; the runner sets CIRKA_LEAK_CHECK=1 and CIRKA_STATS=1. A program
-# that fails to link is reported, the others are still linked, and the script
-# then fails.
+# Not here (unit 5, FEAT-0351): the GUI and SDL3 programs (they need SDL3.dll
+# and Vulkan files that the mingw form does not ship). The programs get no
+# arguments, as in the run harness; the runner sets CIRKA_LEAK_CHECK=1 and
+# CIRKA_STATS=1. A program that fails to link is reported, the others are
+# still linked, and the script then fails.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 out=${1:?usage: scripts/build-win-tests-mingw.sh OUT}
 : "${CIRKA_PREFIX:?set CIRKA_PREFIX}"
+: "${RUNTIME_TESTS:?set RUNTIME_TESTS}"
 triple=x86_64-pc-windows-msvc
 list=tests/cirkalang/windows-smoke.txt
 cirka=$CIRKA_PREFIX/bin/cirka
@@ -144,9 +165,66 @@ while IFS= read -r line || [ -n "$line" ]; do
         fi
     done
 done <"$list"
+
+# The CUI app of each game (FEAT-0338, 22-games-2d.md section 10, item 1), as
+# build-win-tests.sh builds them: every project apps/games-core/*/cui, twice,
+# with the same arguments as the programs above (the tree's cirka, no
+# CIRKA_WINDOWS_SDK_DIR: the mingw form). The games are found, not listed.
+# The project depends on its game's directory (`path = ".."`) and the
+# standard library comes from the tree. After both builds the manifest is
+# counted as a whole.
+cui=0
+for game_dir in apps/games-core/*/cui; do
+    [ -f "$game_dir/cirka.toml" ] || continue
+    game=$(basename "$(dirname "$game_dir")")_cui
+    cui=$((cui + 1))
+    built=1
+    for runtime in release debug; do
+        exe=$game
+        [ "$runtime" = release ] || exe="$game-debug"
+        args=(build "--target=$triple" "--runtime=$runtime" "--build-dir=$work/$exe"
+            -o "$out/bin/$exe.exe")
+        echo "==> $exe: $cirka ${args[*]} $game_dir"
+        if "$cirka" "${args[@]}" "$game_dir"; then
+            bash scripts/win-cui-manifest.sh "$exe" "$game_dir/tests/cases" "$out" || failed+=("$exe cases")
+        else
+            failed+=("$exe")
+            built=0
+        fi
+    done
+    if [ "$built" = 1 ]; then
+        bash scripts/win-cui-manifest.sh --check "$game" "$game_dir/tests/cases" "$out" || failed+=("$game manifest")
+    fi
+done
+if [ "$cui" = 0 ]; then
+    echo "build-win-tests-mingw: no apps/games-core/*/cui project" >&2
+    failed+=("cui apps")
+fi
 rm -rf "$work"
 
-echo "==> $out: $programs executables of $entries programs"
+# The unit tests of the runtime, built for gnullvm by the stage `compilers`
+# (the msvc set links them with cargo and Microsoft's CRT; see the header).
+# Each is run with `--test-threads=1` (the tests that use descriptors take a
+# lock, and the console is shared), as the msvc set runs it.
+units=0
+if [ -d "$RUNTIME_TESTS" ]; then
+    for exe in "$RUNTIME_TESTS"/*.exe; do
+        [ -f "$exe" ] || continue
+        stem=$(basename "$exe" .exe)
+        stem=${stem%-*}
+        name="runtime-$stem"
+        [ ! -e "$out/bin/$name.exe" ] || name="$name-$units"
+        cp "$exe" "$out/bin/$name.exe"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "bin/$name.exe" - 0 - --test-threads=1 >>"$manifest"
+        units=$((units + 1))
+    done
+fi
+
+echo "==> $out: $programs executables of $entries programs, $cui CUI apps, $units runtime test executables"
+if [ "$units" = 0 ]; then
+    echo "build-win-tests-mingw: no test executable of cirka-runtime in $RUNTIME_TESTS" >&2
+    failed+=("cirka-runtime tests")
+fi
 if [ "$entries" = 0 ]; then
     echo "build-win-tests-mingw: $list names no program" >&2
     failed+=("empty list")

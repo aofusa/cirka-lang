@@ -32,18 +32,23 @@
 #   layout      scripts/build-mingw-layout.sh: the installation tree /layout
 #               (bin/cirka, libexec/llvm/, lib/cirka/{sysroot,rt}, lib/cirkalang/)
 #               from the pinned llvm-mingw and the files of `rust`
-#   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
-#               sources of the compiler or the libraries: only the tree and
-#               what scripts/build-win-tests-mingw.sh reads (the program list
-#               and the programs of tests/cirkalang/run). It installs what the
-#               tools of the tree need from the system (libstdc++6, zlib1g,
-#               libzstd1: 23 §6.1, D1a) and links the programs with the real
-#               driver
 #   compilers   cirka.exe and achc.exe, built with Rust's
 #               x86_64-pc-windows-gnullvm (23 section 4.4, FEAT-0351 unit 3):
 #               llvm-mingw's clang is the linker, and `+crt-static` links
-#               libunwind in statically. It starts from `tool` and does not
-#               depend on `rust`, so BuildKit builds the two at once
+#               libunwind in statically. It also builds the unit tests of
+#               cirka-runtime for the same target (unit 3b) into /rt-tests,
+#               which is not /out. It starts from `tool` and does not depend
+#               on `rust`, so BuildKit builds it while the Linux cirka and the
+#               layout are built
+#   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
+#               sources of the compiler or the libraries: only the tree and
+#               what scripts/build-win-tests-mingw.sh reads (the program list
+#               and the programs of tests/cirkalang/run, the CUI apps of
+#               apps/games-core and scripts/win-cui-manifest.sh, and the
+#               runtime's unit tests from `compilers`). It installs what the
+#               tools of the tree need from the system (libstdc++6, zlib1g,
+#               libzstd1: 23 §6.1, D1a) and links the programs with the real
+#               driver
 #   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe
 
 # ==========================================
@@ -138,28 +143,7 @@ RUN LLVM_MINGW=/opt/llvm-mingw \
         bash scripts/build-mingw-layout.sh /layout
 
 # ==========================================
-# 5. The links
-# ==========================================
-# Nothing of the stages above but the tree: no LLVM on PATH, no
-# /app/lib/cirkalang, no xwin. What the tools of the tree need from the
-# system is D1a's list (FEAT-0350, 23 §6.1).
-FROM ubuntu:24.04 AS link
-
-ENV DEBIAN_FRONTEND=noninteractive \
-    LANG=C.UTF-8
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libstdc++6 zlib1g libzstd1 \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=layout /layout /opt/cirka
-WORKDIR /app
-COPY scripts/build-win-tests-mingw.sh scripts/build-win-tests-mingw.sh
-COPY tests/cirkalang/windows-smoke.txt tests/cirkalang/windows-smoke.txt
-COPY tests/cirkalang/run tests/cirkalang/run
-RUN CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win
-
-# ==========================================
-# 6. The compilers (23 section 4.4)
+# 5. The compilers (23 section 4.4) and the runtime's unit tests
 # ==========================================
 # cirka.exe and achc.exe, built as docker/Dockerfile.windows builds them
 # (`-p cirka -p achc`, release, --locked, the same sources at /app, no feature
@@ -181,6 +165,15 @@ RUN CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win
 #   against 7.6 MB of the msvc build, whose debug information goes to a
 #   separate PDB). The checker refuses any .debug* section.
 #
+# The unit tests of cirka-runtime (FEAT-0351 unit 3b) are built here too, for
+# the same target with the same linker and flags, and from the same source:
+# the msvc set's `runtime-cirka_rt` is linked by cargo with Microsoft's CRT
+# (Rust's x86_64-pc-windows-msvc std needs it), which this form does not have,
+# so the mingw set's one is the same crate's tests on mingw-w64's CRT,
+# libmingwex and UCRT. cirka-runtime has no target_env code and no build.rs.
+# The executables are copied to /rt-tests (not /out, which holds only the two
+# compilers), and the stage `link` takes them with COPY --from.
+#
 # The stage has no cache mount, as no other stage of this file has one.
 FROM tool AS compilers
 
@@ -197,6 +190,41 @@ RUN set -eux; \
     mkdir -p /out; \
     cp target/x86_64-pc-windows-gnullvm/release/cirka.exe target/x86_64-pc-windows-gnullvm/release/achc.exe /out/; \
     ls -l /out
+RUN set -eux; \
+    cargo test --no-run --release --locked -p cirka-runtime --target x86_64-pc-windows-gnullvm \
+        --message-format=json >/tmp/rt-tests.json; \
+    grep '"reason":"compiler-artifact"' /tmp/rt-tests.json | grep '"test":true' \
+        | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' >/tmp/rt-tests.txt; \
+    test -s /tmp/rt-tests.txt; \
+    mkdir -p /rt-tests; \
+    xargs -I{} cp {} /rt-tests/ </tmp/rt-tests.txt; \
+    ls -l /rt-tests
+
+# ==========================================
+# 6. The links
+# ==========================================
+# Nothing of the stages above but the tree and the runtime's unit tests: no
+# LLVM on PATH, no /app/lib/cirkalang, no xwin. The CUI apps are the sources
+# of apps/games-core (each cui project depends on its game's directory), built
+# with the standard library of the tree. What the tools of the tree need from the
+# system is D1a's list (FEAT-0350, 23 §6.1).
+FROM ubuntu:24.04 AS link
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libstdc++6 zlib1g libzstd1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=layout /layout /opt/cirka
+COPY --from=compilers /rt-tests /rt-tests
+WORKDIR /app
+COPY scripts/build-win-tests-mingw.sh scripts/build-win-tests-mingw.sh
+COPY scripts/win-cui-manifest.sh scripts/win-cui-manifest.sh
+COPY tests/cirkalang/windows-smoke.txt tests/cirkalang/windows-smoke.txt
+COPY tests/cirkalang/run tests/cirkalang/run
+COPY apps/games-core apps/games-core
+RUN CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win
 
 # ==========================================
 # 7. The files
