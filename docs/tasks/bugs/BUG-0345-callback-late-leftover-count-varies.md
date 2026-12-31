@@ -1,6 +1,6 @@
 # BUG-0345: `callback_struct_args_late` のリリースのランタイムで、残るオブジェクトが時々 1 つ多い
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: major
 - 発見箇所: BUG-0344 の全体の実行 52801091331 (881959d3) の `test (cirkalang-run)`。`tests/cirkalang/run/v010/callback_struct_args_late.cirka`
 - 関連: BUG-0342, BUG-0344
@@ -80,3 +80,4 @@
   - `callback_struct_args_late_noyield`: `bug0345n_scrubbed` が C の中で `scrubbed` が 1 になるまで回る。`waitScrubbed` の最初の確認で 1 が見えて、`t` は `yield` しない。
   - どちらも sleep は使わず、C の握手だけで順序が決まる。
 - 2026-12-31: 原因はテストの比べ方 (評価される CAF の数が時機で変わる)。提案 (3) が 02:32 UTC の査読で承認され、各実行の中で `allocs − frees == caf_held` を確かめる形に直した (ADR-423)。落ちる割合の計数は調整役が CI で行う。
+- 2026-12-31: 単位 2 の独立のレビュー: pass-with-minors (歩き方のメモリの安全性に誤りなし。debug の `mark` と同じ辺をたどる。ハーネスはどの種類のテストでも弱くならない)。minor のうち、表の初めの大きさの上限を 2^20 に下げ、C のスレッドのコールバックの確保が合計に入らない制限を 10-testing.md に書いた。ThreadSanitizer の実行で新しい報告が出ないことは CI で確かめる。
