@@ -360,7 +360,7 @@ fn libsystem_imports(src: &str) -> Result<Vec<String>, String> {
             .ok_or_else(|| format!("an `{HEAD}` without a block"))?;
         // Between the head and the block: `link "<library>"` pairs only.
         let parts: Vec<&str> = rest[..open].split('"').collect();
-        if parts.len() % 2 == 0
+        if parts.len().is_multiple_of(2)
             || !parts
                 .iter()
                 .step_by(2)
