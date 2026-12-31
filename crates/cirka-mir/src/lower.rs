@@ -805,17 +805,32 @@ impl<'p> Lowerer<'p> {
         //   value bound lazily, a field of a call taken apart by
         //   `case_multi` (`LetMulti`) whose result fact is true, or a
         //   parameter of a join block that every jump passes evaluated
-        //   (`join_case`: the lowering's own judgment alone). The analysis
-        //   adds a field of an unboxed tuple to its evaluated variables
-        //   only where `case_multi` binds one from the same result facts:
-        //   a `case` of a saturated call of a top-level function returning
-        //   an unboxed tuple, behind the `let`s Core Lint allows
-        //   (`ww::taken_results`, counting parameters and arguments with
-        //   `value_params` and `value_spine`, as `lam_chain` and `spine`
-        //   do); the branches `join_case` joins give it no such field. So
-        //   a parameter fact that is true is one the analysis proved from
-        //   the facts the lowering's judgment uses too, and the lowering
-        //   judges the argument evaluated at every call it lowers.
+        //   (`join_case`: each jump judged by `lazy_judged` itself, no fact
+        //   of the analyses; BUG-0344). The analysis adds a field of an
+        //   unboxed tuple to its evaluated variables where `case_multi`
+        //   binds one from the same result facts: a `case` of a saturated
+        //   call of a top-level function returning an unboxed tuple,
+        //   behind the `let`s Core Lint allows (`ww::taken_results`,
+        //   counting parameters and arguments with `value_params` and
+        //   `value_spine`, as `lam_chain` and `spine` do). The joint
+        //   analysis adds a field of the branches `join_case` joins too
+        //   (`ww::join_fields`, BUG-0344 and FEAT-1055), when every tail
+        //   passes it as a variable the analysis counts evaluated or as a
+        //   value (`Values::value`), the judgment of a call argument,
+        //   which implies `lazy_judged`'s at that jump; a tail that is a
+        //   call gives it only the unboxed fields, as `join_into` does.
+        //   Its other rules add only variables that the lowering forces
+        //   or builds as values before the uses they cover: the variable
+        //   a `case` scrutinizes (`whnf` of the scrutinee, before the
+        //   alternatives), the variable or the strict fields' variables a
+        //   `let!` evaluates (`whnf` of its right side) and a lambda bound
+        //   by a `let` (its closure); never a letrec binder, which is a
+        //   known function here (`Bound::Known`), so that `let y = go`
+        //   binds no variable the analysis counts and this lowering does
+        //   not. So a parameter fact that is true is one the analysis
+        //   proved from the facts the lowering's judgment uses too, and
+        //   the lowering judges the argument evaluated at every call it
+        //   lowers.
         // - A result fact of `f` is trusted only where a caller takes a
         //   call of `f` apart (`case_multi`: the field is bound without
         //   `force`). Every return of `f` is a `retmulti` in `tail`, whose
@@ -824,7 +839,8 @@ impl<'p> Lowerer<'p> {
         //   facts must cover `f`'s (`check_tail_results`). The analysis
         //   (`results_from`) judges each returned field with the parameter
         //   facts of `f` and the result facts of the calls `f` takes
-        //   apart: those `f`'s body is lowered with.
+        //   apart: those `f`'s body is lowered with, and with the same
+        //   rules as at calls (the fields of joins, the variables forced).
         // By induction over the steps of a run, every fact holds where it
         // is trusted: each one is used only after a call or a return that
         // was checked, with facts that held before it. Wherever the
@@ -2596,8 +2612,15 @@ impl<'p> Lowerer<'p> {
         self.join_into(fb, env, scrut, j);
         let undone = env.restore(mark);
         self.count(undone);
-        // The lowering's own judgment of every jump (`join_into`), no fact
-        // of the analyses: nothing for the guard to check (BUG-0339).
+        // The lowering's own judgment of every jump, no fact of the
+        // analyses: nothing for the guard to check here (BUG-0339).
+        // `join_into` judges each boxed field it jumps with by
+        // `lazy_judged`, the judgment `check_param_fact` and
+        // `check_result_fact` trust at calls and returns (BUG-0344): a
+        // parameter bound whnf here is one that every jump passes
+        // evaluated by that judgment (a static object, a closure, a value
+        // built at the jump or a variable in WHNF), so a call or a return
+        // that passes it on is judged as if it passed what the jumps did.
         let evaluated = self.joins.remove(&j.0).unwrap_or_default();
         if !fb.reached(j) {
             return false;
@@ -2638,11 +2661,17 @@ impl<'p> Lowerer<'p> {
                 let mut ops = Vec::with_capacity(args.len());
                 for (i, (a, p)) in args.iter().zip(params).enumerate() {
                     let o = if fb.f.ty(p) == Ty::Ptr {
-                        let evaluated = self.evaluated(env, a);
+                        // The judgment of a call argument (BUG-0344): a
+                        // static object, a closure, a value built here or
+                        // a variable in WHNF, as `check_param_fact` and
+                        // `check_result_fact` trust it.
+                        let Some((o, evaluated)) = self.lazy_judged(fb, env, a) else {
+                            return;
+                        };
                         if let Some(w) = self.joins.get_mut(&j.0) {
                             w[i] &= evaluated;
                         }
-                        self.lazy(fb, env, a)
+                        Some(o)
                     } else {
                         self.whnf(fb, env, a)
                     };
@@ -2686,15 +2715,6 @@ impl<'p> Lowerer<'p> {
                     vars.into_iter().map(Operand::Var).collect(),
                 ));
             }
-        }
-    }
-
-    /// Whether atom `a` is known to be a value (not a thunk).
-    fn evaluated(&self, env: &Env, a: &Expr) -> bool {
-        match a {
-            Expr::Var(v) => matches!(env.get(&v.id), Some(Bound::Val { whnf: true, .. })),
-            Expr::Lit(_) => true,
-            _ => false,
         }
     }
 

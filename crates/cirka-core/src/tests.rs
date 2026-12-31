@@ -3316,26 +3316,32 @@ fn opt_floats_single_alternative_cases_out_of_strict_lets() {
 /// [`cpr_loop`], `loop` passes itself the array `step` returned, and
 /// `step` returns the array `loop` passed it. Each fact needs the other,
 /// so the two analyses alone prove neither; together they prove both. A
-/// thunk that may fail in the result proves neither.
+/// thunk that may fail in the result proves neither. The box `P` here
+/// holds the array in a lazy field: with [`cpr_loop`]'s strict field,
+/// `let! b = P v k` evaluates `v` before `loop` passes it on, and the
+/// joint analysis proves the parameters from that alone (R3, BUG-0344),
+/// with the thunk that may fail too, but still not the result.
 #[test]
 fn whnf_params_and_results_prove_each_other() {
-    let p = parse_program(FileId(0), &cpr_loop("(con UTup2 (Bytes Int#) u 0)")).unwrap();
+    let lazy = |ret: &str| cpr_loop(ret).replace("(P (! Bytes) Int#)", "(P Bytes Int#)");
+    let p = parse_program(FileId(0), &lazy("(con UTup2 (Bytes Int#) u 0)")).unwrap();
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     assert!(!crate::ww::whnf_params(&p)["loop"][0]);
     assert_eq!(crate::ww::whnf_results(&p)["step"], vec![false, true]);
     let (params, results) = crate::ww::whnf_params_and_results(&p);
     assert!(params["loop"][0] && params["step"][0], "{params:?}");
     assert_eq!(results["step"], vec![true, true]);
-    let p = parse_program(
-        FileId(0),
-        &cpr_loop(
-            "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
-               (con UTup2 (Bytes Int#) t 0))",
-        ),
-    )
-    .unwrap();
+    let failing =
+        "(let ((t Bytes (case (extern arg) (e Int#) Bytes (0 (panic \"bad\" Bytes)) (_ u))))
+               (con UTup2 (Bytes Int#) t 0))";
+    let p = parse_program(FileId(0), &lazy(failing)).unwrap();
     let (params, results) = crate::ww::whnf_params_and_results(&p);
     assert!(!params["loop"][0] && !params["step"][0], "{params:?}");
+    assert_eq!(results["step"], vec![false, true]);
+    // The strict field (R3): the parameters, not the result.
+    let p = parse_program(FileId(0), &cpr_loop(failing)).unwrap();
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert!(params["loop"][0] && params["step"][0], "{params:?}");
     assert_eq!(results["step"], vec![false, true]);
 }
 
@@ -5686,4 +5692,694 @@ fn lifted_names_are_never_in_the_form_of_a_worker() {
     ] {
         assert!(!ww::is_split_form(n), "{n}");
     }
+}
+
+// ---- BUG-0344, FEAT-1055: the rules of the joint analysis ----
+
+/// Parses and lints `src`.
+fn linted(src: &str) -> Program {
+    let p = parse_program(FileId(0), src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    p
+}
+
+/// R2 (BUG-0344): `g` passes `f` the variable its `case` scrutinizes,
+/// evaluated in the alternatives (Core → MIR forces it before them), and
+/// `main` passes `g` a call. The joint analysis keeps `f`'s fact; the
+/// facts of worker/wrapper and of speculation and CPR stay without it.
+#[test]
+fn scrutinee_variable_passed_keeps_the_fact() {
+    let p = linted(
+        "(data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def f (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def g (-> Box Int#) (lam ((x Box)) (case x (b Box) Int# ((B a) (f x)))))
+         (def main Int# (g (mk 4)))",
+    );
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f"], vec![true], "{params:?}");
+    assert_eq!(params["g"], vec![false], "{params:?}");
+    assert_eq!(crate::ww::whnf_params(&p)["f"], vec![false]);
+    assert_eq!(crate::ww::evaluated_params(&p)["f"], vec![false]);
+}
+
+/// R1 (BUG-0344, FEAT-1055): `f` gets the fields of `g`'s product join,
+/// whose tails pass a `let!` variable, a constructor that is a value and
+/// a lazily bound value; `f2` those of `g2`'s, where one tail passes a
+/// lazily bound call (a thunk) and the other is a call returning the
+/// tuple, whose boxed results the join does not count (as Core → MIR's
+/// `join_into`), though `h`'s facts give them evaluated.
+#[test]
+fn product_join_fields_are_evaluated() {
+    let p = linted(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def h (-> Int# (UTup2 Box Box))
+           (lam ((i Int#)) (con UTup2 (Box Box) (con B () i) (con B () i))))
+         (def f (-> Box Box Int#)
+           (lam ((a Box) (c Box))
+             (case a (s Box) Int# ((B v) (case c (t Box) Int# ((B w) (prim add v w)))))))
+         (def f2 (-> Box Box Int#)
+           (lam ((a Box) (c Box))
+             (case a (s Box) Int# ((B v) (case c (t Box) Int# ((B w) (prim add v w)))))))
+         (def g (-> Int# Int#)
+           (lam ((n Int#))
+             (case (case n (k Int#) (UTup2 Box Box)
+                     (0 (let! (y Box (mk 1)) (con UTup2 (Box Box) y (con B () 2))))
+                     (_ (let! (z Box (mk n))
+                          (let ((w Box (con B () n))) (con UTup2 (Box Box) w z)))))
+                   (r (UTup2 Box Box)) Int#
+               ((UTup2 p q) (f p q)))))
+         (def g2 (-> Int# Int#)
+           (lam ((n Int#))
+             (case (case n (k Int#) (UTup2 Box Box)
+                     (0 (let ((t Box (mk 1))) (con UTup2 (Box Box) t (con B () 2))))
+                     (_ (h n)))
+                   (r (UTup2 Box Box)) Int#
+               ((UTup2 p q) (f2 p q)))))
+         (def main Int# (let! (x Int# (g 3)) (let! (y Int# (g2 3)) (prim add x y))))",
+    );
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f"], vec![true, true], "{params:?}");
+    assert_eq!(params["f2"], vec![false, false], "{params:?}");
+    assert_eq!(results["h"], vec![true, true], "{results:?}");
+    assert_eq!(crate::ww::whnf_params(&p)["f"], vec![false, false]);
+}
+
+/// R2's limits (BUG-0344): `ga` scrutinizes its parameter under a cast,
+/// which R2 does not count (weaker than Core → MIR: safe); `gd` with a
+/// default alternative alone, which it does.
+#[test]
+fn scrutinee_rule_skips_casts_and_handles_default_only() {
+    let p = linted(
+        "(data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def fa (-> Any Int#) (lam ((a Any)) (case (cast a Box) (s Box) Int# ((B v) v))))
+         (def ga (-> Any Int#)
+           (lam ((x Any)) (case (cast x Box) (b Box) Int# ((B w) (fa x)))))
+         (def fd (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def gd (-> Box Int#) (lam ((x Box)) (case x (b Box) Int# (_ (fd x)))))
+         (def main Int#
+           (let! (y Int# (ga (cast (mk 4) Any)))
+             (let! (z Int# (gd (mk 5)))
+               (prim add y z))))",
+    );
+    let (params, _) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["fa"], vec![false], "{params:?}");
+    assert_eq!(params["fd"], vec![true], "{params:?}");
+}
+
+/// The rules R1-R4 are the joint analysis's only (BUG-0344's flag): in
+/// `g`, `x` is evaluated only by R2 (`case x`) and `p` only by R3 (`let! w
+/// = W p`, a strict field); in `ret`, `y` only by R2. Worker/wrapper's
+/// `evaluated_params`, speculation's and CPR's `whnf_params` and
+/// `whnf_results` keep their facts as before (FEAT-1056 extends them);
+/// the joint analysis, which float-in and Core → MIR take, counts them.
+#[test]
+fn other_consumers_unchanged_under_the_flag() {
+    let p = linted(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (data Box () (B Int#))
+         (data W () (W (! Box)))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def f2 (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def f3 (-> Box Int#) (lam ((a Box)) (case a (s Box) Int# ((B v) v))))
+         (def g (-> Box Box Int#)
+           (lam ((x Box) (p Box))
+             (case x (b Box) Int#
+               ((B i)
+                 (let! (w W (con W () p))
+                   (let! (r Int# (f2 x)) (let! (s Int# (f3 p)) (prim add r s))))))))
+         (def ret (-> Box (UTup2 Box Int#))
+           (lam ((y Box)) (case y (c Box) (UTup2 Box Int#) (_ (con UTup2 (Box Int#) y 0)))))
+         (def main Int#
+           (let! (u Int# (g (mk 1) (mk 2)))
+             (case (ret (mk 3)) (r (UTup2 Box Int#)) Int#
+               ((UTup2 z k) (case z (s Box) Int# ((B v) (prim add u v)))))))",
+    );
+    let ev = crate::ww::evaluated_params(&p);
+    assert_eq!(
+        (&ev["f2"], &ev["f3"]),
+        (&vec![false], &vec![false]),
+        "{ev:?}"
+    );
+    let ev = crate::ww::whnf_params(&p);
+    assert_eq!(
+        (&ev["f2"], &ev["f3"]),
+        (&vec![false], &vec![false]),
+        "{ev:?}"
+    );
+    assert_eq!(crate::ww::whnf_results(&p)["ret"], vec![false, true]);
+    let (params, results) = crate::ww::whnf_params_and_results(&p);
+    assert_eq!(params["f2"], vec![true], "{params:?}");
+    assert_eq!(params["f3"], vec![true], "{params:?}");
+    assert_eq!(results["ret"], vec![true, true], "{results:?}");
+}
+
+// ---- BUG-0344: the simplifier's seeds ----
+
+/// The positions of the value parameters of the function `e` that a
+/// `let!` in its body binds again (`let! u = x`, `x` a parameter).
+fn own_params_bound(e: &Expr) -> Vec<usize> {
+    let (xs, body) = crate::ww::value_params(e);
+    let mut bound = Vec::new();
+    opt::walk(body, &mut |s| {
+        if let Expr::LetStrict(_, r, _) = s
+            && let Expr::Var(v) = &**r
+            && let Some(i) = xs.iter().position(|x| x.id.id == v.id)
+        {
+            bound.push(i);
+        }
+    });
+    bound
+}
+
+/// Whether a `let!` in the body of the function `e` binds one of its own
+/// value parameters again: BUG-0344's sign, a parameter the simplifier did
+/// not know to be evaluated.
+fn binds_own_param(e: &Expr) -> bool {
+    !own_params_bound(e).is_empty()
+}
+
+/// Whether the function `e` evaluates one of its value parameters: a
+/// `let!` or a `case` of it.
+fn forces_own_param(e: &Expr) -> bool {
+    let (xs, body) = crate::ww::value_params(e);
+    let mut found = false;
+    opt::walk(body, &mut |s| {
+        let v = match s {
+            Expr::LetStrict(_, r, _) => &**r,
+            Expr::Case(sc, ..) => &**sc,
+            _ => return,
+        };
+        if let Expr::Var(v) = v {
+            found |= xs.iter().any(|x| x.id.id == v.id);
+        }
+    });
+    found
+}
+
+/// `src`, linted and made unique as the pipeline does, after the first
+/// call of the simplifier alone (`opt::simplify_rounds`), with what it
+/// recorded: the seeds it took from the program it was given.
+fn first_simplify(src: &str) -> (Program, opt::Stats) {
+    let mut p = linted(src);
+    let mut next = p.max_id() + 1;
+    for b in &mut p.binds {
+        b.expr = opt::freshen(&b.expr, &mut next);
+    }
+    let mut st = opt::Stats::default();
+    let mut copied = opt::CaseCopies::default();
+    opt::simplify_rounds(&mut p, &mut st, &mut next, &mut copied).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    (p, st)
+}
+
+/// `src` after the optimizations (Lint before and after), with their
+/// statistics.
+fn optimized_with_stats(src: &str) -> (Program, opt::Stats) {
+    let mut p = linted(src);
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    (p, st)
+}
+
+/// The shape of `nth` in tests/cirkalang/run/v003/lazy_stream.cirka: a
+/// stream with a strict head and a strict `Lazy` tail, taken apart by
+/// `headS` and `tailS` (`force` of the tail), and built by `from`.
+const LAZY_STREAM_NTH: &str = "(data Int () (I# (! Int#)))
+     (data Unit () (MkUnit))
+     (data Lazy (a) (Lazy# a))
+     (data Stream (a) (Cons (! a) (! (Lazy (Stream a)))))
+     (extern arg () Int#)
+     (def delay (forall (a) (-> (-> Unit a) (Lazy a)))
+       (tlam (a) (lam ((f (-> Unit a)))
+         (let ((t a (f (con MkUnit ())))) (con Lazy# (a) t)))))
+     (def force (forall (a) (-> (Lazy a) a))
+       (tlam (a) (lam ((l (Lazy a)))
+         (case l (s (Lazy a)) a ((Lazy# x) (let! (y a x) y))))))
+     (def headS (forall (a) (-> (Stream a) a))
+       (tlam (a) (lam ((x0 (Stream a)))
+         (case x0 (s (Stream a)) a ((Cons c0 c1) c0)))))
+     (def tailS (forall (a) (-> (Stream a) (Stream a)))
+       (tlam (a) (lam ((x0 (Stream a)))
+         (case x0 (s (Stream a)) (Stream a) ((Cons c0 t) ((@ force (Stream a)) t))))))
+     (def from (-> Int (Stream Int))
+       (lam ((n Int))
+         (let! (t (Lazy (Stream Int))
+                 ((@ delay (Stream Int))
+                   (lam ((u Unit))
+                     (case n (s Int) (Stream Int)
+                       ((I# k) (from (con I# () (prim add k 1))))))))
+           (con Cons (Int) n t))))
+     (def nth (forall (a) (-> Int (Stream a) a))
+       (tlam (a) (lam ((k Int) (s (Stream a)))
+         (case k (kb Int) a
+           ((I# kk) (case (prim le kk 0) (b Int#) a
+             (0 (let! (t (Stream a) ((@ tailS a) s))
+                  ((@ nth a) (con I# () (prim sub kk 1)) t)))
+             (_ ((@ headS a) s))))))))
+     (def main Int#
+       (let! (x Int# (extern arg))
+         (case ((@ nth Int) (con I# () x) (from (con I# () 0))) (r Int) Int#
+           ((I# v) v))))";
+
+/// BUG-0344 (lazy_stream): the first worker of `nth` takes the fields of
+/// the stream, and reboxes them for its body; every call passes them
+/// evaluated (fields of a strict constructor), so the seeds make the rebox
+/// a known constructor and `case` of it binds no field again by `let!`.
+/// The later split then unboxes the `Lazy` tail, as before BUG-0340's
+/// rework: `nth$w$w` takes the stream inside it. Its `let!` of that last
+/// parameter is the `force` of the lazy field, which may be a thunk; no
+/// worker binds any other parameter again.
+#[test]
+fn worker_rebox_of_evaluated_fields_is_known() {
+    let (p, _) = optimized_with_stats(LAZY_STREAM_NTH);
+    let all = print_program(&p);
+    let w = p.bind("nth$w$w").unwrap_or_else(|| panic!("{all}"));
+    let (xs, _) = crate::ww::value_params(&w.expr);
+    let last = xs.last().unwrap_or_else(|| panic!("{all}"));
+    assert!(last.ty.to_string().starts_with("(Stream "), "{all}");
+    for b in p.binds.iter().filter(|b| b.name.contains("$w")) {
+        let bound = own_params_bound(&b.expr);
+        let lazy_tail = b.name == "nth$w$w" && bound.iter().all(|i| *i + 1 == xs.len());
+        assert!(
+            bound.is_empty() || lazy_tail,
+            "{}: {bound:?}\n{all}",
+            b.name
+        );
+    }
+}
+
+/// A seed needs every call (BUG-0344): `g` is called with a value and with
+/// a lazily bound thunk that may fail, so its parameter has no fact and
+/// `g` keeps the force of `x` that `case w` (a strict field) makes. `g` is
+/// recursive, and lazy in `x` (`n` = 0), so it is neither inlined nor is
+/// the thunk evaluated before the call.
+#[test]
+fn seeded_parameter_keeps_force_when_one_call_passes_a_thunk() {
+    let (p, st) = optimized_with_stats(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (extern arg () Int#)
+         (def g (-> Box Int# Int#)
+           (lam ((x Box) (n Int#))
+             (case n (c Int#) Int#
+               (0 0)
+               (1 (let ((w W (con W () x))) (case w (s W) Int# (_ 3))))
+               (_ (g x (prim sub n 1))))))
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let ((t Box (case n (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+               (prim add (g (con B () 1) n) (g t n)))))",
+    );
+    let all = print_program(&p);
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("panic"), "{all}");
+    let g = p.bind("g").unwrap_or_else(|| panic!("{all}"));
+    assert!(forces_own_param(&g.expr), "{all}");
+    assert!(
+        !st.seeded.iter().any(|(f, i, _)| f == "g" && *i == 0),
+        "{st:?}"
+    );
+}
+
+/// Seeds pair by binder ids (BUG-0344): `f` has one value parameter when
+/// the facts are first computed, and its body returns the lambda `g`,
+/// which the simplifier moves into the chain (`f = λx y. …`). The new
+/// parameter `y` is not seeded from `x`'s fact, nor from the later
+/// facts: `main` passes it a lazily bound thunk that may fail.
+#[test]
+fn seeds_pair_by_binder_ids_after_arity_growth() {
+    let (p, st) = optimized_with_stats(
+        "(data Box () (B Int#) (E))
+         (data K () (K Box))
+         (extern arg () Int#)
+         (def f (-> Box Box K)
+           (lam ((x Box))
+             (let ((g (-> Box K)
+                     (lam ((y Box))
+                       (case x (sx Box) K
+                         ((B n) (case n (c Int#) K
+                           (0 (case y (sy Box) K (_ (con K () y))))
+                           (_ (f (con B () (prim sub n 1)) y))))
+                         ((E) (con K () y))))))
+               g)))
+         (def main Int#
+           (let! (m Int# (extern arg))
+             (let ((t Box (case m (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+               (case (f (con B () m) t) (r K) Int# ((K z) 1)))))",
+    );
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("panic"), "{}", print_program(&p));
+    assert!(
+        !st.seeded.iter().any(|(f, i, _)| f == "f" && *i == 1),
+        "{st:?}"
+    );
+}
+
+/// `h`'s only call that passes a lazily bound thunk is in `dead`, which
+/// the roots do not reach, and `dead`'s own parameter has a vacuous fact
+/// (nothing calls it).
+const DEAD_CALLER: &str = "(data Box () (B Int#) (E))
+     (extern arg () Int#)
+     (def h (-> Box Int# Int#)
+       (lam ((y Box) (n Int#))
+         (case n (c Int#) Int#
+           (0 (case y (s Box) Int# ((B v) v) ((E) 0)))
+           (_ (h y (prim sub n 1))))))
+     (def mkb (-> Int# Box)
+       (lam ((m Int#))
+         (case m (c Int#) Box (0 (con B () 0)) (_ (mkb (prim sub m 1))))))
+     (def dead (-> Box Int#)
+       (lam ((x Box))
+         (let! (u Box x)
+           (let ((t Box (case (extern arg) (k Int#) Box
+                          (0 (panic \"dead\" Box)) (_ (con B () 1)))))
+             (h t (extern arg))))))
+     (def main Int#
+       (let! (a Box (mkb (extern arg)))
+         (h a (extern arg))))";
+
+/// Dead bindings give no seed and take none (BUG-0344): in the first call
+/// of the simplifier, `dead` (which the pipeline's first `dce` would have
+/// removed) is not simplified and its vacuous fact seeds nothing, and its
+/// call does not count against `h`'s, which the live calls give. The
+/// optimizations remove `dead`, and `main` keeps its `let!` of the call.
+#[test]
+fn dead_callers_give_no_seed() {
+    let before = {
+        let mut p = linted(DEAD_CALLER);
+        let mut next = p.max_id() + 1;
+        for b in &mut p.binds {
+            b.expr = opt::freshen(&b.expr, &mut next);
+        }
+        print::print_expr(&p.bind("dead").unwrap().expr)
+    };
+    let (p, st) = first_simplify(DEAD_CALLER);
+    assert_eq!(print::print_expr(&p.bind("dead").unwrap().expr), before);
+    assert!(!st.seeded.iter().any(|(f, _, _)| f == "dead"), "{st:?}");
+    assert!(st.seeded.contains(&("h".to_string(), 0, 2)), "{st:?}");
+    let (p, _) = optimized_with_stats(DEAD_CALLER);
+    let all = print_program(&p);
+    assert!(p.bind("dead").is_none(), "{all}");
+    let m = print::print_expr(&p.bind("main").unwrap().expr);
+    assert!(m.contains("(let! (a"), "{all}");
+}
+
+/// A callback handler gets no seed (BUG-0344): C calls it with what it
+/// has, maybe a thunk, and no Core call shows it, so its facts are false
+/// and the force of `e` that `case w` (a strict field) makes stays, in the
+/// handler or in a worker it calls.
+#[test]
+fn callback_handler_parameters_are_not_seeded() {
+    let (p, st) = optimized_with_stats(
+        "(data Env () (Env Int#))
+         (data W () (W (! Env)))
+         (extern env_fn (Env) Int# (c (i64) i64) :callback env_h)
+         (def env_h (-> Env Int# Int#)
+           (lam ((e Env) (i Int#))
+             (let ((w W (con W () e))) (case w (s W) Int# (_ 0)))))
+         (def main Int# 0)",
+    );
+    let all = print_program(&p);
+    let hs: Vec<_> = p
+        .binds
+        .iter()
+        .filter(|b| b.name.starts_with("env_h"))
+        .collect();
+    assert!(
+        hs.iter().any(|b| b.name == "env_h") && hs.iter().any(|b| forces_own_param(&b.expr)),
+        "{all}"
+    );
+    assert!(
+        !st.seeded.iter().any(|(f, _, _)| f.starts_with("env_h")),
+        "{st:?}"
+    );
+}
+
+/// The shape of net_http's request (BUG-0344): a record of four strict
+/// fields, passed by `outer` to `inner`, a loop that only uses the first
+/// two and passes the record to itself. Worker/wrapper unboxes the record
+/// in both; with the seeds, the reboxes are known constructors, so the
+/// workers do not bind the fields again by `let!`, and fields 3 and 4 are
+/// only passed to the self-calls: the next splits (after CPR, which `go`
+/// gives work, and the last) leave them out, from `inner` first, then
+/// from `outer`, which then passes them to nothing. (A third function
+/// between them, as net_http's specialized copy, would take one more
+/// split than the pipeline has.)
+#[test]
+fn net_http_shaped_workers_drop_reforced_fields() {
+    let (p, _) = optimized_with_stats(&format!(
+        "{PRELUDE}(data Box () (B Int#) (E))
+         (data H () (H1 Int#) (H2))
+         (data Bd () (Bd1 Int#) (Bd2))
+         (data Rq () (MkRq (! Box) (! Box) (! H) (! Bd)))
+         (extern arg () Int#)
+         (def inner (-> Rq Int# Int#)
+           (lam ((r Rq) (n Int#))
+             (case r (sr Rq) Int#
+               ((MkRq a b c d)
+                 (case n (k Int#) Int#
+                   (0 (case a (sa Box) Int#
+                        ((B x) (case b (sb Box) Int# ((B y) (prim add x y)) ((E) x)))
+                        ((E) 0)))
+                   (_ (inner r (prim sub n 1))))))))
+         (def outer (-> Rq Int# Int# Int#)
+           (lam ((r Rq) (m Int#) (n Int#))
+             (case r (sr Rq) Int#
+               ((MkRq a b c d)
+                 (case m (k Int#) Int#
+                   (0 (inner (con MkRq () a b c d) n))
+                   (_ (outer r (prim sub m 1) n)))))))
+         (def go (-> Int# Int# Int# (Pair Int Int))
+           (lam ((i Int#) (a Int#) (b Int#))
+             (case (prim ge i 10) (c Int#) (Pair Int Int)
+               (0 (go (prim add i 1) (prim add a i) (prim mul b 2)))
+               (_ (con P (Int Int) (con I# () a) (con I# () b))))))
+         (def main Int#
+           (let! (x Int# (extern arg))
+             (let! (s Int# (outer (con MkRq () (con B () 1) (con B () 2) (con H1 () 3) (con Bd1 () 4))
+                                  x x))
+               (case (go x 0 1) (r (Pair Int Int)) Int#
+                 ((P u v) (case u (su Int) Int# ((I# i) (prim add s i))))))))"
+    ));
+    let all = print_program(&p);
+    let fs: Vec<_> = p
+        .binds
+        .iter()
+        .filter(|b| b.name.starts_with("inner") || b.name.starts_with("outer"))
+        .collect();
+    assert!(
+        fs.iter().any(|b| b.name.starts_with("inner"))
+            && fs.iter().any(|b| b.name.starts_with("outer")),
+        "{all}"
+    );
+    for b in &fs {
+        let (xs, _) = crate::ww::value_params(&b.expr);
+        for x in &xs {
+            assert!(
+                !matches!(&x.ty, Type::Con(t, _) if t == "H" || t == "Bd" || t == "Rq"),
+                "{}: {}\n{all}",
+                b.name,
+                x.ty
+            );
+        }
+        assert!(!binds_own_param(&b.expr), "{}\n{all}", b.name);
+    }
+}
+
+/// `g` takes `con N () a` apart, where `N` is a newtype and `a` the thunk
+/// of `panic` that `main` binds lazily, and passes ARG to `f`: the case
+/// binder `b`, or the field `w` under the constructor again. `f` forces
+/// its parameter (`let! u = v`) and otherwise only passes it to itself.
+fn newtype_case_program(arg: &str) -> String {
+    format!(
+        "(data W () (W Int#))
+         (data N () :newtype (N W))
+         (def f (-> N Int# Int#)
+           (lam ((v N) (n Int#))
+             (case n (k Int#) Int#
+               (0 (let! (u N v) 3))
+               (_ (f v (prim sub n 1))))))
+         (def g (-> W Int# Int#)
+           (lam ((a W) (m Int#))
+             (case m (j Int#) Int#
+               (0 (case (con N () a) (b N) Int# ((N w) (f {arg} 1))))
+               (_ (g a (prim sub m 1))))))
+         (def main Int# (let ((t W (panic \"bad\" W))) (g t 1)))"
+    )
+}
+
+/// A newtype `case` gives no seed through what it binds (BUG-0344, review
+/// of e682e428): Core → MIR forces `con N () a`, but the simplifier makes
+/// the constructor a cast and the `case` of it `e[b := cast a N,
+/// w := cast a W]`, which forces nothing (`ww::unforced_newtype_case`). A
+/// seed of `f`'s parameter would drop `f`'s `let!` of it, then the
+/// parameter as unused, and the panic with it. Neither `b` nor `w` seeds
+/// it, and the program keeps the panic.
+#[test]
+fn newtype_case_gives_no_seed() {
+    for arg in ["b", "(con N () w)"] {
+        let src = newtype_case_program(arg);
+        let (p, st) = first_simplify(&src);
+        assert!(
+            !st.seeded.iter().any(|(f, i, _)| f == "f" && *i == 0),
+            "{arg}: {st:?}\n{}",
+            print_program(&p)
+        );
+        let (p, _) = optimized_with_stats(&src);
+        let all = print_program(&p);
+        assert!(all.contains("panic"), "{arg}: {all}");
+    }
+}
+
+// ---- BUG-0344: lost seeds ----
+
+/// A program where `g` binds `x = W y` lazily (`y` may be a thunk: `main`
+/// passes `g` one), mentions it in a call of `h` and then passes it, after
+/// a `seq`-like force (BODY), to `f`, whose parameter every call passes
+/// evaluated at first: `main` a `let!`-bound `W`, `f` itself, and `g`
+/// what the force made evaluated (R2, a `let!`). `f` keeps its parameter
+/// (in a lazy field of `L`, a sum), so worker/wrapper neither unboxes nor
+/// drops it, and its counter is no literal, so nothing unrolls it.
+fn opened_lazy_constructor(body: &str) -> String {
+    format!(
+        "(data Box () (B Int#) (E))
+         (data W () (W (! Box)))
+         (data T () (MkT W))
+         (data R () (L W) (N))
+         (extern arg () Int#)
+         (def f (-> W Int# R)
+           (lam ((p W) (n Int#))
+             (case n (c Int#) R (0 (con L () p)) (_ (f p (prim sub n 1))))))
+         (def h (-> W Int#)
+           (lam ((q W))
+             (case q (s W) Int#
+               ((W b) (case b (sb Box) Int#
+                 ((B k) (case (prim gt k 100) (c Int#) Int#
+                   (0 k)
+                   (_ (h (con W () (con B () (prim sub k 1)))))))
+                 ((E) 0))))))
+         (def g (-> Box Int# R) (lam ((y Box) (n Int#)) {body}))
+         (def main Int#
+           (let! (n Int# (extern arg))
+             (let ((t Box (case n (k Int#) Box (0 (panic \"bad\" Box)) (_ (con B () 1)))))
+               (let! (wv W (con W () (con B () 2)))
+                 (case (f wv n) (r1 R) Int#
+                   ((L a) (case (g t n) (r2 R) Int# ((L b) 1) ((N) 2)))
+                   ((N) 3))))))"
+    )
+}
+
+/// The bodies of `g` in [`opened_lazy_constructor`]: the three ways
+/// `force_fields` opens a lazily bound constructor (a `case`, a `let!` of
+/// the variable, a `let!` of a cast of it), and an alias of it out of
+/// case-of-known-constructor.
+const OPENED_LAZY_CONSTRUCTORS: [(&str, &str); 4] = [
+    (
+        "case",
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (case x (s W) R (_ (f x n))))))",
+    ),
+    (
+        "let!",
+        "(let ((x W (con W () y)))
+           (case (h x) (r Int#) R (_ (let! (b W x) (f b n)))))",
+    ),
+    (
+        "cast",
+        "(let ((w Any (cast (con W () y) Any)))
+           (case (h (cast w W)) (r Int#) R (_ (let! (b W (cast w W)) (f b n)))))",
+    ),
+    (
+        "alias",
+        "(let ((x W (con W () y)))
+           (let ((t T (con MkT () x)))
+             (case (h x) (r Int#) R
+               (_ (case t (s T) R ((MkT a) (case a (sa W) R (_ (f a n)))))))))",
+    ),
+];
+
+/// Seeds can be lost, and that is counted, never fatal (BUG-0344, the
+/// widened invariant (I)): `force_fields` binds `y` by `let!` and makes
+/// `x` known, but `x` stays bound to its thunk above, as `h x` mentions it
+/// (float-in cannot sink it), so the call passes `f` that thunk and `f`'s
+/// fact is false at the end. The first call of the simplifier seeds `f`
+/// and loses the seed (checked on its output alone: later passes may give
+/// it back, e.g. by evaluating `t` early). The whole pipeline goes
+/// through, still has `f` (or CPR's `f$c`, a copy `lost_seeds` does not
+/// check) with its two parameters and loses no other
+/// seed, and `main` still evaluates the thunk that may fail.
+#[test]
+fn opened_lazy_constructors_lose_seeds_counted_not_fatal() {
+    let seed = ("f".to_string(), 0, 2);
+    let lost = ("f".to_string(), 0);
+    for (shape, body) in OPENED_LAZY_CONSTRUCTORS {
+        let src = opened_lazy_constructor(body);
+        let (p, st) = first_simplify(&src);
+        assert!(st.seeded.contains(&seed), "{shape}: {st:?}");
+        let gone = opt::lost_seeds(&p, &st.seeded);
+        assert!(
+            gone.contains(&lost),
+            "{shape}: {gone:?}\n{}",
+            print_program(&p)
+        );
+        // Another number of parameters is another function.
+        let other = std::collections::BTreeSet::from([("f".to_string(), 0, 3)]);
+        assert!(opt::lost_seeds(&p, &other).is_empty(), "{shape}");
+        let (p, st) = optimized_with_stats(&src);
+        let all = print_program(&p);
+        assert!(st.seeded.contains(&seed), "{shape}: {st:?}");
+        // CPR makes `f`, which returns a sum, `f$c`.
+        let f = p
+            .bind("f")
+            .or_else(|| p.bind("f$c"))
+            .unwrap_or_else(|| panic!("{shape}:\n{all}"));
+        assert_eq!(
+            crate::ww::value_params(&f.expr).0.len(),
+            2,
+            "{shape}:\n{all}"
+        );
+        assert!(
+            st.seeds_lost.iter().all(|s| *s == lost),
+            "{shape}: {:?}\n{all}",
+            st.seeds_lost
+        );
+        let m = print::print_expr(&p.bind("main").unwrap().expr);
+        assert!(m.contains("panic"), "{shape}:\n{all}");
+    }
+}
+
+/// The program of `static_global_join_tail_keeps_the_fact` (cirka-mir's
+/// guard tests): a product join whose tails pass the static global `nil`.
+/// `N` has a field so that `nil` is a static constant
+/// ([`crate::value::static_globals`] takes only constructors with fields).
+const STATIC_GLOBAL_JOIN_TAIL: &str = "(data UTup2 (t0 t1) (UTup2 t0 t1))
+     (data L () (N Int#) (C Int# (! L)))
+     (def nil L (con N () 0))
+     (def len (-> L Int# Int#)
+       (lam ((l L) (a Int#))
+         (case l (s L) Int# ((N z) a) ((C x r) (len r (prim add a 1))))))
+     (def cnt (-> L L Int#)
+       (lam ((a L) (b L))
+         (let! (x Int# (len a 0)) (let! (y Int# (len b 0)) (prim add x y)))))
+     (def g (-> Int# Int#)
+       (lam ((n Int#))
+         (case (case n (k Int#) (UTup2 L L)
+                 (0 (con UTup2 (L L) nil nil))
+                 (_ (let! (w L (con C () n nil)) (con UTup2 (L L) w nil))))
+               (r (UTup2 L L)) Int#
+           ((UTup2 z1 z2) (let ((t L (con C () n z1))) (cnt t z2))))))
+     (def main Int# (let! (x Int# (g 0)) (let! (y Int# (g 1)) (prim add x y))))";
+
+/// A static global in a join's tail keeps its seed (BUG-0344, part A):
+/// the joint analysis and Core → MIR both count it evaluated, so `cnt`
+/// is seeded and no seed is lost at the end.
+#[test]
+fn static_global_tail_keeps_its_seed() {
+    let (_, st) = optimized_with_stats(STATIC_GLOBAL_JOIN_TAIL);
+    assert!(st.seeded.contains(&("cnt".to_string(), 0, 2)), "{st:?}");
+    assert!(st.seeds_lost.is_empty(), "{st:?}");
 }
