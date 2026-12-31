@@ -423,6 +423,11 @@ struct Run {
 /// arguments, answers `create` with an id and makes the files `cp` copies.
 /// `fail_build` makes `docker build` fail.
 fn build_cross(name: &str, args: &[&str], fail_build: bool) -> Run {
+    build_cross_env(name, args, fail_build, &[])
+}
+
+/// `build_cross` with more variables in the script's environment.
+fn build_cross_env(name: &str, args: &[&str], fail_build: bool, env: &[(&str, &str)]) -> Run {
     let dir = fresh(name);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -456,6 +461,9 @@ esac
         .args(args)
         .env("PATH", path)
         .env("FAKE_DOCKER_LOG", &log);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     if fail_build {
         cmd.env("FAKE_DOCKER_FAIL", "1");
     }
@@ -2646,8 +2654,18 @@ fn fat64(fat32: &[u8]) -> Vec<u8> {
     v
 }
 
-/// The checker's exit status and output for the files in `dir`.
+/// The checker's exit status and output for the files in `dir`, without its
+/// check of `commit.txt` (BUG-0351): the files of these tests are made by
+/// hand and name no commit. `check_with_commit` is the whole check.
 fn check(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
+    let mut args = vec!["--no-commit-check"];
+    args.extend_from_slice(extra);
+    check_with_commit(os, dir, &args)
+}
+
+/// The checker's exit status and output for the files in `dir`, with every
+/// check it makes.
+fn check_with_commit(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
     let r = Command::new("python3")
         .arg("-I")
         .arg(root().join("scripts/check-cross-artifacts.py"))
@@ -11522,4 +11540,377 @@ fn the_mingw_checker_fails_a_set_that_lacks_a_cui_app_or_the_runtime_test() {
         .find(|l| l.starts_with("FAIL") && l.contains(&format!("{release}.exe")))
         .unwrap_or_else(|| panic!("no FAIL line for the CUI app: {out}"));
     assert!(fail.contains("ntdll.dll"), "{fail}");
+}
+
+// ---- BUG-0351: `achc --version` in the Docker builds ----
+
+/// The build script takes the commit from `CIRKA_COMMIT` before it runs git,
+/// treats an empty value as unset, and tells cargo to run it again when the
+/// variable changes. D2's rules stay: `build.rs` is always watched, git's
+/// paths only from `git rev-parse --git-path`, and nothing missing.
+#[test]
+fn achc_build_script_reads_the_commit_from_the_environment_before_git() {
+    let script = read("crates/achc/build.rs");
+    assert!(script.contains("cargo:rerun-if-env-changed=CIRKA_COMMIT"));
+    let env_at = script.find("\"CIRKA_COMMIT\"").expect("reads CIRKA_COMMIT");
+    let git_at = script
+        .find("git(&[\"rev-parse\", \"--short\", \"HEAD\"])")
+        .expect("falls back to git");
+    let unknown_at = script
+        .find("cargo:rustc-env=ACHC_COMMIT=unknown")
+        .expect("and then to unknown");
+    assert!(
+        env_at < git_at && git_at < unknown_at,
+        "the order is the variable, git, unknown"
+    );
+    assert!(
+        script.contains(".filter(|s| !s.is_empty())"),
+        "an empty CIRKA_COMMIT is not a commit"
+    );
+    // D2's rules are kept (the test above this section checks them too).
+    assert!(script.contains("cargo:rerun-if-changed=build.rs"));
+    assert!(script.contains("\"--git-path\""));
+    assert!(!script.contains(".git/"));
+    // `.env.sample` documents the variable: normally unset.
+    let sample = read(".env.sample");
+    assert!(
+        sample.contains("CIRKA_COMMIT="),
+        ".env.sample lacks CIRKA_COMMIT"
+    );
+}
+
+/// `achc --version` names the crate's version and the commit, as
+/// `cirka --version` names its version.
+#[test]
+fn achc_version_line_has_the_crate_version_and_the_commit() {
+    let main = read("crates/achc/src/main.rs");
+    assert!(
+        main.contains(
+            "println!(\"aCHC v{} ({})\", env!(\"CARGO_PKG_VERSION\"), env!(\"ACHC_COMMIT\"));"
+        ),
+        "crates/achc/src/main.rs: the version line"
+    );
+    // The test that runs it.
+    let ws = read("tests/workspace.rs");
+    assert!(
+        ws.contains("aCHC v{} ("),
+        "tests/workspace.rs reads the new form"
+    );
+}
+
+/// The text of each stage of a Dockerfile (comments out), by stage name.
+fn stage_codes(file: &str) -> Vec<(String, String)> {
+    let code = dockerfile_code(&read(file));
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in code.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if let ["FROM", _, "AS", name] = w.as_slice() {
+            out.push((name.to_string(), String::new()));
+        }
+        if let Some((_, text)) = out.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    out
+}
+
+/// Every stage that builds achc declares `ARG CIRKA_COMMIT=` right before the
+/// RUN of that cargo build (an ARG is in the environment of the RUNs after
+/// it, so cargo and the build script see it), and no other stage has it: a
+/// changed value makes every later RUN of its stage miss the cache.
+#[test]
+fn every_dockerfile_that_builds_achc_passes_the_commit_to_that_build() {
+    let mut builds = 0;
+    for file in [
+        "docker/Dockerfile.windows",
+        "docker/Dockerfile.windows-mingw",
+        "docker/Dockerfile.macos",
+    ] {
+        for (name, code) in stage_codes(file) {
+            let builds_achc = code.contains("-p achc") || code.contains("in cirka achc");
+            let arg_at = code.find("ARG CIRKA_COMMIT=\n");
+            if !builds_achc {
+                assert!(
+                    arg_at.is_none(),
+                    "{file}: the stage {name} does not build achc and must not see CIRKA_COMMIT"
+                );
+                continue;
+            }
+            builds += 1;
+            let arg_at = arg_at
+                .unwrap_or_else(|| panic!("{file}: the stage {name} lacks `ARG CIRKA_COMMIT=`"));
+            assert_eq!(
+                code.matches("ARG CIRKA_COMMIT").count(),
+                1,
+                "{file}: {name}"
+            );
+            // The first RUN that names achc, and the instruction right after
+            // the ARG: the same one.
+            let mark = code
+                .find("-p achc")
+                .or_else(|| code.find("in cirka achc"))
+                .unwrap();
+            let run_at = code[..mark].rfind("RUN ").unwrap();
+            assert!(
+                arg_at < run_at,
+                "{file}: {name}: the ARG is after the build"
+            );
+            assert!(
+                !code[arg_at..run_at].contains("RUN "),
+                "{file}: {name}: another RUN between the ARG and the build of achc"
+            );
+            // Nothing in the build hides the variable from cargo.
+            let run = &code[run_at..];
+            assert!(
+                !run.contains("env -i") && !run.contains("unset CIRKA_COMMIT"),
+                "{file}: {name}"
+            );
+        }
+    }
+    // windows, mingw `compilers`, mingw `maps` and macos.
+    assert_eq!(builds, 4);
+}
+
+/// The base image and its digest of the macOS Dockerfile are shared with
+/// another project: the fix did not touch them.
+#[test]
+fn the_commit_argument_leaves_the_macos_base_image_alone() {
+    let text = read("docker/Dockerfile.macos");
+    assert!(text.contains("FROM messense/cargo-zigbuild:latest@sha256:eb5578cfc06e070a09deb7b5852474bd128a4e561f9f123261b5ed2405e478b1 AS tool-builder"));
+}
+
+/// `build-cross.sh` passes the commit as a build argument for every system,
+/// even empty when git fails (the build goes on), and writes it to
+/// `commit.txt` beside the files.
+#[test]
+fn build_cross_passes_the_commit_and_writes_commit_txt() {
+    let script = read("scripts/build-cross.sh");
+    assert!(script.contains("git rev-parse --short HEAD"));
+    assert!(script.contains("--build-arg \"CIRKA_COMMIT=$commit\""));
+    assert!(script.contains("> \"$out/commit.txt\""));
+    let want = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(root())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    for os in ["windows", "macos", "windows-mingw", "windows-mingw-trial"] {
+        let tmp = fresh(&format!("commit-{os}"));
+        let out = tmp.join("out");
+        let run = build_cross(
+            &format!("script-commit-{os}"),
+            &[os, "--out", out.to_str().unwrap()],
+            false,
+        );
+        assert_eq!(run.code, 0, "{os}: {}", run.stderr);
+        let build = &run.calls[0];
+        let passed = build
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("CIRKA_COMMIT="))
+            .unwrap_or_else(|| panic!("{os}: no CIRKA_COMMIT in {build}"));
+        assert_eq!(passed, want, "{os}: {build}");
+        assert!(
+            build.contains(&format!("--build-arg CIRKA_COMMIT={want}")),
+            "{os}: {build}"
+        );
+        let file = std::fs::read_to_string(out.join("commit.txt")).unwrap();
+        assert_eq!(file.trim_end(), want, "{os}");
+    }
+}
+
+/// When git fails the build is not stopped: the argument is empty, a note
+/// says so, and `commit.txt` is empty (the checker then fails on it).
+#[test]
+fn build_cross_goes_on_without_a_commit_when_git_fails() {
+    let tmp = fresh("commit-nogit");
+    let out = tmp.join("out");
+    let nowhere = tmp.join("no-repository");
+    let run = build_cross_env(
+        "script-commit-nogit",
+        &["macos", "--out", out.to_str().unwrap()],
+        false,
+        &[("GIT_DIR", nowhere.to_str().unwrap())],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.contains("no commit from git"), "{}", run.stderr);
+    let build = &run.calls[0];
+    assert!(
+        build.split_whitespace().any(|w| w == "CIRKA_COMMIT="),
+        "{build}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("commit.txt"))
+            .unwrap()
+            .trim(),
+        ""
+    );
+    // A commit.txt of an older run is replaced, not kept.
+    std::fs::write(out.join("commit.txt"), "deadbee\n").unwrap();
+    let run = build_cross_env(
+        "script-commit-nogit-2",
+        &["macos", "--out", out.to_str().unwrap()],
+        false,
+        &[("GIT_DIR", nowhere.to_str().unwrap())],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        std::fs::read_to_string(out.join("commit.txt"))
+            .unwrap()
+            .trim(),
+        ""
+    );
+}
+
+/// The checker looks for the bytes of `commit.txt` in achc: windows, windows
+/// (mingw) and both forms of macOS. A binary without them, a missing
+/// `commit.txt` and an empty one fail; the ok line names the commit. CI does
+/// not skip the check, and its upload takes the whole directory.
+#[test]
+fn the_checker_finds_the_commit_in_achc() {
+    let commit = "a1f231c";
+    let with = |mut v: Vec<u8>| {
+        v.extend_from_slice(format!("\0aCHC v0.1.1-dev ({commit})\0").as_bytes());
+        v
+    };
+    let line = format!("achc holds the commit {commit}");
+    // (os, arguments, the binary of achc, its file name, the other compiler)
+    let pe_exe = pe(0x8664, 3, &["KERNEL32.dll"]);
+    let both = [CPU_X86_64, CPU_ARM64];
+    let cases: Vec<(&str, Vec<&str>, Vec<u8>, &str, &str, Vec<u8>)> = vec![
+        (
+            "windows",
+            vec![],
+            pe_exe.clone(),
+            "achc.exe",
+            "cirka.exe",
+            pe_exe.clone(),
+        ),
+        (
+            "macos",
+            vec![],
+            macho_of("achc", &both, true, 2, true),
+            "achc",
+            "cirka",
+            macho_of("cirka", &both, true, 2, true),
+        ),
+        (
+            "macos",
+            vec!["--arch", "aarch64"],
+            macho_of("achc", &[CPU_ARM64], false, 2, true),
+            "achc",
+            "cirka",
+            macho_of("cirka", &[CPU_ARM64], false, 2, true),
+        ),
+    ];
+    for (os, args, achc, achc_name, cirka_name, cirka) in cases {
+        let label = format!("{os} {args:?}");
+        let d = fresh("commit-check");
+        write_all(
+            &d,
+            &[
+                (achc_name, with(achc.clone())),
+                (cirka_name, cirka.clone()),
+                ("commit.txt", format!("{commit}\n").into_bytes()),
+            ],
+        );
+        let (code, out) = check_with_commit(os, &d, &args);
+        assert_eq!(code, 0, "{label}: {out}");
+        let ok = out
+            .lines()
+            .find(|l| l.starts_with("ok") && l.contains("commit.txt"))
+            .unwrap_or_else(|| panic!("{label}: no ok line for commit.txt: {out}"));
+        assert!(
+            ok.contains(&line.replace("achc", achc_name)),
+            "{label}: {ok}"
+        );
+        // A binary without the commit (it says `unknown`, as in the bug).
+        write_all(&d, &[(achc_name, achc.clone())]);
+        let (code, out) = check_with_commit(os, &d, &args);
+        assert_eq!(code, 1, "{label}: {out}");
+        assert!(
+            out.contains(&format!(
+                "FAIL {}: {achc_name} does not hold the commit {commit}",
+                d.join("commit.txt").display()
+            )),
+            "{label}: {out}"
+        );
+        // An empty commit.txt, then none.
+        write_all(
+            &d,
+            &[
+                (achc_name, with(achc.clone())),
+                ("commit.txt", b"\n".to_vec()),
+            ],
+        );
+        let (code, out) = check_with_commit(os, &d, &args);
+        assert_eq!(code, 1, "{label}: {out}");
+        assert!(out.contains("commit.txt: is empty"), "{label}: {out}");
+        std::fs::remove_file(d.join("commit.txt")).unwrap();
+        let (code, out) = check_with_commit(os, &d, &args);
+        assert_eq!(code, 1, "{label}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("commit.txt: cannot read"),
+            "{label}: {out}"
+        );
+        // The other checks do not depend on it: --no-commit-check is theirs.
+        let (code, out) = check(os, &d, &args);
+        assert_eq!(code, 0, "{label}: {out}");
+        assert!(!out.contains("commit.txt"), "{label}: {out}");
+    }
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        !ci.contains("--no-commit-check"),
+        "CI must not skip the check of commit.txt"
+    );
+    assert!(ci.contains("${{ runner.temp }}/cross/${{ matrix.os }}"));
+}
+
+/// The mingw form: `commit.txt` against `achc.exe`, on a whole tree.
+#[test]
+fn the_mingw_checker_finds_the_commit_in_achc() {
+    let commit = "0badf00d";
+    let (d, list) = mingw_dir("mingw-commit");
+    let mut achc = mingw_compiler_good();
+    achc.extend_from_slice(format!("\0aCHC v0.1.1-dev ({commit})\0").as_bytes());
+    write_all(
+        &d,
+        &[
+            ("achc.exe", achc),
+            ("commit.txt", format!("{commit}\n").into_bytes()),
+        ],
+    );
+    let (code, out) = check_with_commit("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!("commit.txt: achc.exe holds the commit {commit}")),
+        "{out}"
+    );
+    std::fs::remove_file(d.join("commit.txt")).unwrap();
+    let (code, out) = check_with_commit("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("commit.txt: cannot read"), "{out}");
+    write_all(&d, &[("commit.txt", b"1234567\n".to_vec())]);
+    let (code, out) = check_with_commit("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("achc.exe does not hold the commit 1234567"),
+        "{out}"
+    );
+}
+
+/// The checker's own self-test covers the same cases.
+#[test]
+fn the_checker_self_test_covers_the_commit_check() {
+    let script = read("scripts/check-cross-artifacts.py");
+    for want in [
+        "the commit is in achc",
+        "the commit is not in achc",
+        "no commit.txt",
+        "an empty commit.txt",
+    ] {
+        assert!(script.contains(want), "{want}");
+    }
 }
