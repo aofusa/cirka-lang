@@ -8,6 +8,22 @@ section 3.3). CI does not run it.
 .DESCRIPTION
     pwsh -NoProfile -File scripts/win-run-tests.ps1 -Dir <tests-win>
         [-TimeoutSec 60] [-UnitTimeoutSec 600] [-Filter <substring>]
+        [-BinDir <name>] [-Manifest <file>]
+
+-BinDir and -Manifest are for the mingw-w64 trial (FEAT-0351, D2;
+scripts/build-mingw-trial.sh), whose directory holds the same programs
+linked in two forms, bin-i/ and bin-ii/, with one manifest per form
+(manifest-i.tsv and manifest-ii.tsv list only what linked in that form):
+    -BinDir bin-i  -Manifest manifest-i.tsv
+    -BinDir bin-ii -Manifest manifest-ii.tsv
+    -BinDir bin-i  -Manifest manifest-units-i.tsv
+With -BinDir bin-i an executable `bin/<file>` of the manifest is taken from
+`bin-i/<file>` (a single directory name inside <tests-win>; default bin,
+which changes nothing). -Manifest names another manifest file in
+<tests-win> (default manifest.tsv), such as manifest-units-i.tsv. When
+either is given, results/, runs/ and tmp/ get the suffix
+`-<BinDir>[-<manifest name without .tsv>]` (results-bin-i/ ...), so that
+the runs of the two forms do not overwrite each other.
 
 For each line of <tests-win>/manifest.tsv (name, executable, expected
 stdout file, expected exit code, stdin file, arguments; `-` for none) it
@@ -59,7 +75,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Dir,
     [int]$TimeoutSec = 60,
     [int]$UnitTimeoutSec = 600,
-    [string]$Filter = ''
+    [string]$Filter = '',
+    [string]$BinDir = 'bin',
+    [string]$Manifest = 'manifest.tsv'
 )
 
 Set-StrictMode -Version 3
@@ -67,6 +85,23 @@ $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\', '/')
 $sep = [System.IO.Path]::DirectorySeparatorChar
+
+# The trial's options (FEAT-0351): plain names inside the directory.
+if ($BinDir -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*$') {
+    Write-Host "win-run-tests: -BinDir must be a directory name inside $root, got: $BinDir"
+    exit 2
+}
+if ($Manifest -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*\.tsv$') {
+    Write-Host "win-run-tests: -Manifest must be a .tsv file name inside $root, got: $Manifest"
+    exit 2
+}
+$suffix = ''
+if ($BinDir -ne 'bin' -or $Manifest -ne 'manifest.tsv') {
+    $suffix = "-$BinDir"
+    if ($Manifest -ne 'manifest.tsv') {
+        $suffix += '-' + [System.IO.Path]::GetFileNameWithoutExtension($Manifest)
+    }
+}
 
 # A path of the manifest, resolved inside the directory (never outside).
 function Inside([string]$rel) {
@@ -92,14 +127,14 @@ function SameBytes([string]$a, [string]$b) {
     return [System.Linq.Enumerable]::SequenceEqual([byte[]]$x, [byte[]]$y)
 }
 
-$manifest = Join-Path $root 'manifest.tsv'
+$manifest = Join-Path $root $Manifest
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-    Write-Host "win-run-tests: no manifest.tsv in $root"
+    Write-Host "win-run-tests: no $Manifest in $root"
     exit 2
 }
-$results = Fresh (Join-Path $root 'results')
-$runs = Fresh (Join-Path $root 'runs')
-$tmp = Fresh (Join-Path $root 'tmp')
+$results = Fresh (Join-Path $root "results$suffix")
+$runs = Fresh (Join-Path $root "runs$suffix")
+$tmp = Fresh (Join-Path $root "tmp$suffix")
 $empty = Join-Path $tmp 'empty.stdin'
 [System.IO.File]::WriteAllBytes($empty, [byte[]]@())
 
@@ -126,6 +161,9 @@ try {
         if ($name -notmatch '^[A-Za-z0-9_.-]+$') { throw "bad test name: $name" }
         if ($Filter -ne '' -and -not $name.Contains($Filter)) { continue }
         $unit = $name.StartsWith('runtime-')
+        if ($BinDir -ne 'bin' -and $exeRel.StartsWith('bin/')) {
+            $exeRel = "$BinDir/" + $exeRel.Substring(4)
+        }
         $exe = Inside $exeRel
         $stdin = if ($stdinRel -eq '-') { $empty } else { Inside $stdinRel }
         $out = Join-Path $results "$name.stdout"

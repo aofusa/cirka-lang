@@ -3,12 +3,38 @@
 # it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
 # §3.2). Run on the host (Docker is needed; not inside the dev container).
 #
-#   scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests]
+#   scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw> [--out DIR] [--runtime] [--tests]
 #
 #   windows   docker/Dockerfile.windows (cargo-xwin):
 #             cirka.exe achc.exe
 #   macos     docker/Dockerfile.macos (cargo-zigbuild, universal2):
 #             cirka achc
+#   windows-mingw-trial
+#             docker/Dockerfile.windows-mingw-trial (FEAT-0351, D2): the
+#             trial of the two mingw-w64 link forms, with the pinned
+#             llvm-mingw release and no Microsoft file: mingw-trial/
+#             (bin-i/, bin-ii/, expected/, stdin/, manifest-i.tsv,
+#             manifest-ii.tsv, manifest-units-i.tsv, facts/, gnullvm/cirka.exe
+#             for its import table only; scripts/build-mingw-trial.sh).
+#             Takes neither --runtime nor --tests
+#   windows-mingw
+#             docker/Dockerfile.windows-mingw (FEAT-0351, D2, unit 2): real
+#             Windows programs linked in the mingw form by the real driver,
+#             from an installation tree made of the pinned llvm-mingw
+#             (scripts/build-mingw-layout.sh) and with no Microsoft file:
+#             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv, the
+#             layout of `windows --tests`; scripts/build-win-tests-mingw.sh)
+#             and, since unit 3, the compilers cirka.exe achc.exe, built
+#             with Rust's x86_64-pc-windows-gnullvm (23 section 4.4), and,
+#             since unit 4b, maps/cirka.map and maps/achc.map: lld's link maps
+#             of the two compilers (the checker looks in them for the Cephes
+#             members of libmingwex.a that the sysroot of users' programs
+#             lacks; the maps are not part of what is shipped), with
+#             maps/cirka.cargo.json and maps/achc.cargo.json, cargo's messages
+#             of that re-link (the checker requires that only the binary
+#             itself was built again).
+#             Takes neither --runtime nor --tests (the tests are what it
+#             builds); check it with check-cross-artifacts.py windows-mingw
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
 #   --runtime also build the runtime library: for windows
@@ -57,7 +83,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
 }
 
 os=""
@@ -68,7 +94,7 @@ sdk=""
 sdk_given=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        windows | macos)
+        windows | macos | windows-mingw-trial | windows-mingw)
             [ -z "$os" ] || { usage; exit 2; }
             os="$1"
             ;;
@@ -106,6 +132,16 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -n "$os" ] || { usage; exit 2; }
+if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
+    echo "build-cross: windows-mingw-trial takes neither --runtime nor --tests" >&2
+    usage
+    exit 2
+fi
+if [ "$os" = windows-mingw ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
+    echo "build-cross: windows-mingw takes neither --runtime nor --tests" >&2
+    usage
+    exit 2
+fi
 if [ "$tests" = 1 ] && [ "$os" != windows ]; then
     echo "build-cross: --tests is for windows only" >&2
     usage
@@ -114,8 +150,9 @@ fi
 [ -n "$out" ] || out="$root/docs/artifacts/cross/$os"
 
 case "$os" in
-    windows) files=(cirka.exe achc.exe) ;;
+    windows | windows-mingw) files=(cirka.exe achc.exe) ;;
     macos) files=(cirka achc) ;;
+    windows-mingw-trial) files=() ;;
 esac
 
 # The Rust version is written once, in rust-toolchain.toml; the Dockerfiles
@@ -124,9 +161,12 @@ channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 [ -n "$channel" ] || { echo "build-cross: no channel in rust-toolchain.toml" >&2; exit 1; }
 
 # The LLVM of the Windows test binaries is the dev image's: its version is
-# CIRKA_LLVM_VERSION when set, else `ARG LLVM_VERSION=` of ./Dockerfile.
+# CIRKA_LLVM_VERSION when set, else `ARG LLVM_VERSION=` of ./Dockerfile. The
+# mingw form takes no LLVM of the dev image (its clang is llvm-mingw's), but
+# its image checks that the pinned release has this major version, which the
+# driver compares.
 extra=()
-if [ "$os" = windows ]; then
+if [ "$os" = windows ] || [ "$os" = windows-mingw ]; then
     # CIRKA_LLVM_VERSION (as compose.yaml and the CI scripts read it) when
     # set and not empty; else the default of the Dockerfile.
     llvm="${CIRKA_LLVM_VERSION:-}"
@@ -137,8 +177,13 @@ if [ "$os" = windows ]; then
     case "$llvm" in
         *[!0-9]*) echo "build-cross: CIRKA_LLVM_VERSION must be a number, got '$llvm'" >&2; exit 1 ;;
     esac
-    echo "build-cross: LLVM $llvm for the Windows test binaries"
-    extra=(--build-arg "BUILD_TESTS=$tests" --build-arg "LLVM_VERSION=$llvm")
+    if [ "$os" = windows ]; then
+        echo "build-cross: LLVM $llvm for the Windows test binaries"
+        extra=(--build-arg "BUILD_TESTS=$tests" --build-arg "LLVM_VERSION=$llvm")
+    else
+        echo "build-cross: LLVM $llvm: the major version the pinned llvm-mingw must have"
+        extra=(--build-arg "LLVM_VERSION=$llvm")
+    fi
 fi
 
 # The macOS SDK of the build (FEAT-0354). `open` takes the Open SDK of the
@@ -222,7 +267,7 @@ docker build \
 # the files this script is about to write are removed (`rt/` only with
 # --runtime): DIR may be a directory of the user's.
 mkdir -p "$out"
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
     rm -f "${out:?}/$f"
 done
 if [ "$runtime" = 1 ]; then
@@ -243,13 +288,27 @@ if [ "$os" = macos ]; then
 fi
 if [ "$tests" = 1 ]; then
     rm -rf "${out:?}/tests-win"
-elif [ -e "$out/tests-win" ]; then
+elif [ "$os" != windows-mingw ] && [ -e "$out/tests-win" ]; then
     echo "note: $out/tests-win is from an earlier run with --tests and was left as it is" >&2
 fi
+if [ "$os" = windows-mingw-trial ]; then
+    rm -rf "${out:?}/mingw-trial"
+fi
+if [ "$os" = windows-mingw ]; then
+    rm -rf "${out:?}/tests-win" "${out:?}/maps"
+fi
 cid="$(docker create "$tag")"
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
     docker cp "$cid:/$f" "$out/$f"
 done
+if [ "$os" = windows-mingw-trial ]; then
+    docker cp "$cid:/mingw-trial" "$out/mingw-trial"
+fi
+if [ "$os" = windows-mingw ]; then
+    docker cp "$cid:/tests-win" "$out/tests-win"
+    # The link maps of cirka.exe and achc.exe (unit 4b): the checker reads them.
+    docker cp "$cid:/maps" "$out/maps"
+fi
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
     if [ "$os" = macos ]; then

@@ -466,12 +466,12 @@ const BUG0345_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(12
 /// reason).
 ///
 /// Time: a run of these programs is a few thread starts and the handshakes
-/// of the C helper (no sleeps), a few milliseconds with the debug and
-/// release runtimes, a few hundred at most under ThreadSanitizer (the
-/// start of its runtime dominates: 3 programs × 2 configurations × 300
-/// runs are 1800 starts). That is about 2 to 9 minutes on a CI runner in
-/// all, plus 12 builds of the executables (a second or two each) and, on a
-/// cold cache, the build of the runtimes; `CIRKA_BUG0345_RUNS` lowers N.
+/// of the C helper (no sleeps); under ThreadSanitizer the start of its
+/// runtime dominates (3 programs × 2 configurations × 300 runs are 1800
+/// starts). Measured on a CI runner (BUG-0345, CI 53010507392): the whole
+/// test took 1890 s, about 32 minutes, the 12 builds of the executables
+/// included; on a cold cache the build of the runtimes comes on top.
+/// `CIRKA_BUG0345_RUNS` lowers N.
 ///
 /// Ignored: it runs only with the control lines of 10-testing.md §6.2
 /// (the way of `ir_hashes`), in the `misc` job:

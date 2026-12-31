@@ -1,0 +1,32 @@
+# Members of llvm-mingw's libmingwex.a (20261215, UCRT, x86_64) that the
+# Windows archive does not ship (FEAT-0351, D2, unit 4b;
+# docs/design/23-distribution.md section 4.5). One member name per line;
+# blank lines and lines that start with # are ignored.
+#
+# Why: these ten are the Cephes math library (Stephen L. Moshier). Their head
+# comments say "no copyright, Public Domain", but the code is Cephes, and
+# mingw-w64's own COPYING.MinGW-w64-runtime.txt says that the Cephes terms
+# are unclear. They are removed with `llvm-ar d`; no other member changes.
+# None of them is linked into a program of cirka (the link maps of the 6
+# trial links have none), and nothing of the runtime, of the generated code
+# or of lib/cirkalang references the symbols they define. `lgamma` and
+# `lgammaf` are also in libucrt.a. Seven members that stay (cabsl, ccosl,
+# clogl, clog10l, csinl, csqrtl, ctanl) reference hypotl, coshl and sinhl;
+# see EXPECTED_REFERRERS in scripts/build-mingw-layout.sh.
+#
+# Readers of this file: scripts/build-mingw-layout.sh (removes them and
+# checks that exactly these were removed), the link-map check of the
+# Windows executables, and tests/cross_build.rs.
+#
+# A name is added here for a reason of licence, in section 4.5, and never
+# just because a check failed. Anything else that fails is a finding.
+lib64_libmingwex_a-cbrtl.o
+lib64_libmingwex_a-coshl.o
+lib64_libmingwex_a-erfl.o
+lib64_libmingwex_a-hypotl.o
+lib64_libmingwex_a-lgamma.o
+lib64_libmingwex_a-lgammaf.o
+lib64_libmingwex_a-lgammal.o
+lib64_libmingwex_a-sinhl.o
+lib64_libmingwex_a-tanhl.o
+lib64_libmingwex_a-tgammal.o
