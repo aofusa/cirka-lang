@@ -21,6 +21,11 @@
 #                 read from the release's SHA256SUMS. The URL is GitHub's scheme for the
 #                 release asset (tag = the short commit). The CI image (`Dockerfile`)
 #                 checks both after fetching; it is the first fetch.
+#                 `dist/open-sdk.files.sha256` and `dist/open-sdk.symlinks` (D4, FEAT-0353)
+#                 list the tree of this archive (2254 regular files as `sha256sum` prints
+#                 them in `MacOSX11.3.sdk/`, 111 symbolic links as `./path -> target`, both
+#                 sorted by bytes). They hold no comments: how they are made is in
+#                 23-distribution.md 5.3. Change them together with this pin.
 #
 # Rule: change a pin only together with the ticket that explains why, and re-run the
 # static checks of FEAT-0350 (tool list, shared-library closure, glibc floor).
