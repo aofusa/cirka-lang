@@ -121,6 +121,19 @@ the check would see nothing) and that none is on the list. The list is read
 from the repository by a path relative to its root, as the macOS check reads
 its list.
 
+windows-mingw also checks DIR/maps/cirka.cargo.json and DIR/maps/achc.cargo.json,
+the messages that the same `cargo rustc` calls wrote (--message-format=json-
+render-diagnostics, one JSON object per line). `cargo rustc -p cirka` resolves
+features for that package alone, while the stage `compilers` built both
+compilers together: a dependency built again would make the map not that of
+the shipped link. Each file must exist, be not empty, have only JSON objects
+and at least one message of reason compiler-artifact (cargo writes one per
+unit, with fresh true or false). Every such message with fresh false must be
+the binary itself (target.name is the name and "bin" is in target.kind); the
+first few other units are named by target.name and package_id. The binary's
+message must be there and not fresh, or nothing was linked again. The line
+says that cargo rebuilt only the binary and how many other units were fresh.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -158,6 +171,7 @@ for each problem.
 """
 
 import argparse
+import json
 import os
 import re
 import struct
@@ -1697,6 +1711,87 @@ def check_mingw_maps(root, removed=None):
     return results
 
 
+def check_mingw_cargo_json(path, name):
+    """One DIR/maps/<name>.cargo.json of `build-cross.sh windows-mingw`: the
+    messages `cargo rustc --message-format=json-render-diagnostics` of the
+    stage `maps` wrote, one JSON object per line. The note, or Bad.
+
+    Cargo writes one `compiler-artifact` message per unit it handled, with
+    `fresh` true when it did not run rustc again. The link map describes the
+    shipped link only when the one unit that is not fresh is the binary
+    itself (`cargo rustc -p <name>` resolves features for that package alone,
+    and the stage `compilers` builds both compilers together: a dependency
+    built again here may differ from the one that was shipped)."""
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise Bad(f"cannot read the cargo messages (the stage `maps` makes it): {e.strerror or e}")
+    artifacts = []
+    seen = 0
+    with f:
+        for number, raw in enumerate(f, 1):
+            try:
+                text = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                raise Bad(f"line {number} is not UTF-8 text")
+            if not text:
+                continue
+            seen += 1
+            try:
+                message = json.loads(text)
+            except ValueError:
+                raise Bad(f"line {number} is not JSON: {text[:60]!r}")
+            if not isinstance(message, dict):
+                raise Bad(f"line {number} is not a JSON object: {text[:60]!r}")
+            if message.get("reason") == "compiler-artifact":
+                artifacts.append(message)
+    if seen == 0:
+        raise Bad("is empty")
+    if not artifacts:
+        raise Bad(f"has {plural(seen, 'message')} and no compiler-artifact message: cargo built nothing")
+
+    def target(message):
+        t = message.get("target")
+        return t if isinstance(t, dict) else {}
+
+    def is_binary(message):
+        t = target(message)
+        kind = t.get("kind")
+        return t.get("name") == name and isinstance(kind, list) and "bin" in kind
+
+    def unit(message):
+        return f"{target(message).get('name')} ({message.get('package_id')})"
+
+    rebuilt = [m for m in artifacts if m.get("fresh") is not True and not is_binary(m)]
+    if rebuilt:
+        shown = ", ".join(unit(m) for m in rebuilt[:5])
+        more = f" and {len(rebuilt) - 5} more" if len(rebuilt) > 5 else ""
+        raise Bad(
+            f"cargo built {plural(len(rebuilt), 'unit')} other than the binary {name} again, "
+            f"so the link map is not that of the shipped link: {shown}{more}"
+        )
+    binaries = [m for m in artifacts if is_binary(m)]
+    if not binaries:
+        raise Bad(f"has no compiler-artifact message of the binary {name}: nothing was linked")
+    if any(m.get("fresh") is True for m in binaries):
+        raise Bad(f"says the binary {name} is fresh: nothing was linked again, so the map is not from this run")
+    fresh = sum(1 for m in artifacts if m.get("fresh") is True)
+    return f"cargo rebuilt only the binary {name}, {plural(fresh, 'other unit')} fresh"
+
+
+def check_mingw_cargo_jsons(root):
+    """DIR/maps/{cirka,achc}.cargo.json of `build-cross.sh windows-mingw`:
+    (path, error or None, note)."""
+    results = []
+    for name in MAP_NAMES:
+        path = os.path.join(root, "maps", f"{name}.cargo.json")
+        try:
+            results.append((path, None, check_mingw_cargo_json(path, name)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    return results
+
+
 def list_entries(path):
     """The programs of a list such as tests/cirkalang/windows-smoke.txt: the
     lines that have something besides a comment (`#` to the end of a line),
@@ -2602,6 +2697,88 @@ def self_test():
         all(n.startswith(MINGWEX_PREFIX) and n.endswith(".o") for n in listed),
         True,
     )
+    # The cargo messages of the stage `maps` (unit 4b): the one unit that is
+    # not fresh is the binary itself.
+    def cargo_unit(name, fresh, kind=("lib",), pkg=None):
+        return json.dumps(
+            {
+                "reason": "compiler-artifact",
+                "package_id": pkg or f"registry+https://example.invalid/index#{name}@1.0.0",
+                "target": {"name": name, "kind": list(kind)},
+                "fresh": fresh,
+            }
+        )
+
+    other = {"reason": "build-script-executed", "package_id": "x", "fresh": False}
+    good_cargo = [
+        cargo_unit("serde", True),
+        json.dumps(other),
+        cargo_unit("cirka", True, kind=("lib",)),
+        cargo_unit("cirka", False, kind=("bin",)),
+        json.dumps({"reason": "build-finished", "success": True}),
+    ]
+
+    def cargo_dir(files):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "maps"))
+            for name, lines in files.items():
+                with open(os.path.join(d, "maps", name), "wb") as f:
+                    f.write(("\n".join(lines) + "\n").encode("utf-8"))
+            return "\n".join(
+                (f"FAIL {os.path.relpath(p, d)}: {e}" if e else f"ok   {os.path.relpath(p, d)}: {n}")
+                for p, e, n in check_mingw_cargo_jsons(d)
+            )
+
+    good_achc = [cargo_unit("serde", True), cargo_unit("achc", False, kind=("bin",))]
+    got = cargo_dir({"cirka.cargo.json": good_cargo, "achc.cargo.json": good_achc})
+    expect(
+        "good cargo messages",
+        "ok   maps/cirka.cargo.json: cargo rebuilt only the binary cirka, 2 other units fresh" in got
+        and "ok   maps/achc.cargo.json: cargo rebuilt only the binary achc, 1 other unit fresh" in got
+        and "FAIL" not in got,
+        True,
+    )
+    pkg = "path+file:///work/crates/dep#0.1.0"
+    got = cargo_dir(
+        {
+            "cirka.cargo.json": good_cargo[:1] + [cargo_unit("dep", False, pkg=pkg)] + good_cargo[1:],
+            "achc.cargo.json": good_achc,
+        }
+    )
+    expect(
+        "a rebuilt dependency",
+        "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka again" in got
+        and f"dep ({pkg})" in got
+        and "ok   maps/achc.cargo.json" in got,
+        True,
+    )
+    many = [cargo_unit(f"dep{i}", False) for i in range(7)]
+    got = cargo_dir({"cirka.cargo.json": many + good_cargo, "achc.cargo.json": good_achc})
+    expect(
+        "many rebuilt dependencies are cut",
+        "cargo built 7 units other than" in got and "dep4 (" in got and "dep5 (" not in got and "and 2 more" in got,
+        True,
+    )
+    # The binary of the other compiler, or a library of the same name, is
+    # not the binary.
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("achc", False, kind=("bin",))], "achc.cargo.json": good_achc})
+    expect("another binary is rebuilt", "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", False, kind=("lib",))], "achc.cargo.json": good_achc})
+    expect("a library of the name is rebuilt", "FAIL maps/cirka.cargo.json: cargo built 1 unit other than the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", True, kind=("lib",))], "achc.cargo.json": good_achc})
+    expect("the binary is missing", "FAIL maps/cirka.cargo.json: has no compiler-artifact message of the binary cirka" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", True, kind=("bin",))], "achc.cargo.json": good_achc})
+    expect("the binary is fresh", "FAIL maps/cirka.cargo.json: says the binary cirka is fresh" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [json.dumps(other)], "achc.cargo.json": good_achc})
+    expect("no compiler-artifact message", "FAIL maps/cirka.cargo.json: has 1 message and no compiler-artifact message" in got, True)
+    got = cargo_dir({"cirka.cargo.json": [], "achc.cargo.json": good_achc})
+    expect("an empty cargo file", "FAIL maps/cirka.cargo.json: is empty" in got, True)
+    got = cargo_dir({"cirka.cargo.json": good_cargo + ["not json"], "achc.cargo.json": good_achc})
+    expect("a line that is not JSON", "FAIL maps/cirka.cargo.json: line 6 is not JSON" in got, True)
+    got = cargo_dir({"cirka.cargo.json": good_cargo + ["[1, 2]"], "achc.cargo.json": good_achc})
+    expect("a line that is not an object", "FAIL maps/cirka.cargo.json: line 6 is not a JSON object" in got, True)
+    got = cargo_dir({"achc.cargo.json": good_achc})
+    expect("a missing cargo file", "FAIL maps/cirka.cargo.json: cannot read the cargo messages" in got and "ok   maps/achc.cargo.json" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -2639,7 +2816,7 @@ def main(argv):
         if args.tests or args.runtime:
             ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
         bad = 0
-        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_maps(args.dir) + check_mingw_tests(args.dir, args.list):
+        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")

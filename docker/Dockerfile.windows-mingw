@@ -44,7 +44,9 @@
 #               (unit 4b, 23 section 4.4/4.5). The executables of this stage
 #               are not shipped; only /maps/{cirka,achc}.map are, and the
 #               checker looks in them for the Cephes members that the sysroot
-#               of users' programs lacks
+#               of users' programs lacks. /maps/{cirka,achc}.cargo.json are
+#               cargo's messages of the same calls: the checker fails unless
+#               cargo rebuilt only the binary
 #   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
 #               sources of the compiler or the libraries: only the tree and
 #               what scripts/build-win-tests-mingw.sh reads (the program list
@@ -217,16 +219,25 @@ RUN set -eux; \
 # inputs plus `--Map` (the flag of the trial's maps: lld's MinGW driver turns
 # it into the COFF map). The executables this relinks stay in this stage's
 # target directory: the artifact's cirka.exe and achc.exe come from
-# `compilers` (/out), unchanged. check-cross-artifacts.py windows-mingw reads
-# /maps/{cirka,achc}.map.
+# `compilers` (/out), unchanged. `cargo rustc -p cirka` resolves features for
+# that package alone, while `compilers` built both compilers together, so a
+# dependency could be built again here (with other features) and the map would
+# no longer describe the shipped link. Each call therefore also keeps cargo's
+# own account of what it did: the JSON messages (stdout; the diagnostics stay
+# on stderr) go to /maps/{cirka,achc}.cargo.json, by a plain redirection and
+# not a pipe (this shell has no pipefail, and `set -e` must stop on a failing
+# cargo). check-cross-artifacts.py windows-mingw reads /maps/{cirka,achc}.map
+# and fails unless the only unit cargo did not find fresh is the binary.
 FROM compilers AS maps
 
 RUN set -eux; \
     mkdir -p /maps; \
-    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka -- -C link-arg=-Wl,--Map=/maps/cirka.map; \
-    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc -- -C link-arg=-Wl,--Map=/maps/achc.map; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/cirka.map >/maps/cirka.cargo.json; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/achc.map >/maps/achc.cargo.json; \
     test -s /maps/cirka.map; \
     test -s /maps/achc.map; \
+    test -s /maps/cirka.cargo.json; \
+    test -s /maps/achc.cargo.json; \
     ls -l /maps
 
 # ==========================================

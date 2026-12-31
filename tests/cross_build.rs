@@ -9827,7 +9827,54 @@ fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
     for map in ["cirka.map", "achc.map"] {
         std::fs::write(dir.join("maps").join(map), mingw_map(&[])).unwrap();
     }
+    // And the messages cargo wrote while it linked them (unit 4b).
+    for name in ["cirka", "achc"] {
+        std::fs::write(
+            dir.join("maps").join(format!("{name}.cargo.json")),
+            mingw_cargo_json(name, &[]),
+        )
+        .unwrap();
+    }
     path
+}
+
+/// One `compiler-artifact` message of cargo, as a line.
+fn cargo_unit(name: &str, package: &str, kind: &str, fresh: bool) -> String {
+    format!(
+        "{{\"reason\":\"compiler-artifact\",\"package_id\":\"{package}\",\"target\":{{\"kind\":[\"{kind}\"],\"name\":\"{name}\"}},\"fresh\":{fresh}}}\n"
+    )
+}
+
+/// The JSON messages of the stage `maps` for the binary `name`: fresh
+/// dependencies (a build script's message, a library of the same name), the
+/// binary that is not fresh, and the other messages cargo writes. `extra`
+/// are further lines after the dependencies.
+fn mingw_cargo_json(name: &str, extra: &[String]) -> String {
+    let mut text = String::new();
+    text.push_str(&cargo_unit(
+        "serde",
+        "registry+https://example.invalid/index#serde@1.0.0",
+        "lib",
+        true,
+    ));
+    text.push_str("{\"reason\":\"build-script-executed\",\"package_id\":\"x\",\"fresh\":false}\n");
+    text.push_str(&cargo_unit(
+        name,
+        &format!("path+file:///work/crates/{name}#0.0.1"),
+        "lib",
+        true,
+    ));
+    for line in extra {
+        text.push_str(line);
+    }
+    text.push_str(&cargo_unit(
+        name,
+        &format!("path+file:///work/crates/{name}#0.0.1"),
+        "bin",
+        false,
+    ));
+    text.push_str("{\"reason\":\"build-finished\",\"success\":true}\n");
+    text
 }
 
 /// An lld COFF link map of a MinGW link, as the trial's maps are (the `In`
@@ -10556,11 +10603,13 @@ fn the_mingw_maps_stage_relinks_the_compilers_with_a_map() {
     assert!(from < to && to < artifact_at);
     let stage = &code[from..to];
     for want in [
-        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka -- -C link-arg=-Wl,--Map=/maps/cirka.map;",
-        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc -- -C link-arg=-Wl,--Map=/maps/achc.map;",
+        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/cirka.map >/maps/cirka.cargo.json;",
+        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/achc.map >/maps/achc.cargo.json;",
         "mkdir -p /maps;",
         "test -s /maps/cirka.map;",
         "test -s /maps/achc.map;",
+        "test -s /maps/cirka.cargo.json;",
+        "test -s /maps/achc.cargo.json;",
     ] {
         assert!(
             stage.contains(want),
@@ -10591,6 +10640,18 @@ fn the_mingw_maps_stage_relinks_the_compilers_with_a_map() {
         );
     }
     assert_eq!(stage.matches("link-arg=").count(), 2, "{stage}");
+    // The messages are written by a plain redirection, never a pipe: the
+    // shell has no pipefail, and `set -e` must stop on a failing cargo.
+    assert_eq!(
+        stage
+            .matches("--message-format=json-render-diagnostics")
+            .count(),
+        2,
+        "{stage}"
+    );
+    assert_eq!(stage.matches(".cargo.json;").count(), 4, "{stage}");
+    assert!(!stage.contains('|'), "the maps stage has a pipe: {stage}");
+    assert!(stage.contains("set -eux;"), "{stage}");
     // The artifact takes the maps from this stage and the compilers from
     // `compilers`; nothing of this stage's relinked executables.
     let artifact = &code[artifact_at..];
@@ -10772,6 +10833,151 @@ fn the_mingw_checker_names_what_is_wrong_with_a_link_map() {
     assert_eq!(
         out.lines()
             .filter(|l| l.starts_with("FAIL") && l.contains("cannot read the link map"))
+            .count(),
+        2,
+        "{out}"
+    );
+}
+
+/// The messages of cargo are what shows that the map is of the shipped link:
+/// the checker's line says that cargo rebuilt only the binary and how many
+/// other units were fresh, for each of the two compilers.
+#[test]
+fn the_mingw_checker_reads_the_cargo_messages_of_the_maps_stage() {
+    let (d, list) = mingw_dir("mingw-cargo-ok");
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    for name in ["cirka", "achc"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("ok") && l.contains(&format!("maps/{name}.cargo.json")))
+            .unwrap_or_else(|| panic!("no ok line for {name}: {out}"));
+        assert!(
+            line.contains(&format!(
+                "cargo rebuilt only the binary {name}, 2 other units fresh"
+            )),
+            "{line}"
+        );
+    }
+}
+
+/// A unit other than the binary that cargo did not find fresh fails the
+/// check and is named by target and package; only that compiler fails. The
+/// binary that is missing or fresh (nothing was linked again), a missing or
+/// empty file, and a line that is not a JSON object fail by name too.
+#[test]
+fn the_mingw_checker_names_what_is_wrong_with_the_cargo_messages() {
+    let dep = cargo_unit("dep", "path+file:///work/crates/dep#0.1.0", "lib", false);
+    let other_bin = cargo_unit("achc", "path+file:///work/crates/achc#0.0.1", "bin", false);
+    let same_lib = cargo_unit(
+        "cirka",
+        "path+file:///work/crates/cirka#0.0.1",
+        "lib",
+        false,
+    );
+    let fresh_bin = format!(
+        "{}{}",
+        cargo_unit(
+            "serde",
+            "registry+https://example.invalid/index#serde@1.0.0",
+            "lib",
+            true
+        ),
+        cargo_unit("cirka", "path+file:///work/crates/cirka#0.0.1", "bin", true)
+    );
+    let only_lib = cargo_unit("cirka", "path+file:///work/crates/cirka#0.0.1", "lib", true);
+    let cases: Vec<(&str, Option<String>, &str)> = vec![
+        (
+            "a rebuilt dependency",
+            Some(mingw_cargo_json("cirka", &[dep])),
+            "cargo built 1 unit other than the binary cirka again: dep (path+file:///work/crates/dep#0.1.0)",
+        ),
+        (
+            "the other compiler's binary rebuilt",
+            Some(mingw_cargo_json("cirka", &[other_bin])),
+            "cargo built 1 unit other than the binary cirka again: achc (path+file",
+        ),
+        (
+            "the library of the same name rebuilt",
+            Some(mingw_cargo_json("cirka", &[same_lib])),
+            "cargo built 1 unit other than the binary cirka again: cirka (path+file",
+        ),
+        (
+            "the binary is not in the messages",
+            Some(only_lib),
+            "has no compiler-artifact message of the binary cirka",
+        ),
+        (
+            "the binary is fresh",
+            Some(fresh_bin),
+            "says the binary cirka is fresh: nothing was linked again",
+        ),
+        (
+            "no compiler-artifact message",
+            Some("{\"reason\":\"build-finished\",\"success\":true}\n".to_string()),
+            "has 1 message and no compiler-artifact message",
+        ),
+        ("empty", Some(String::new()), "is empty"),
+        ("missing", None, "cannot read the cargo messages"),
+        (
+            "a line that is not JSON",
+            Some(format!(
+                "{}warning: unused\n",
+                mingw_cargo_json("cirka", &[])
+            )),
+            "line 6 is not JSON",
+        ),
+        (
+            "a line that is not an object",
+            Some(format!("{}[1,2]\n", mingw_cargo_json("cirka", &[]))),
+            "line 6 is not a JSON object",
+        ),
+    ];
+    for name in ["cirka", "achc"] {
+        for (what, text, want) in &cases {
+            // The cases are written for `cirka`; for achc swap the names of
+            // the binaries (the other compiler's binary becomes cirka).
+            let swap = |t: &str| {
+                if name == "cirka" {
+                    t.to_string()
+                } else {
+                    t.replace("cirka", "TMP")
+                        .replace("achc", "cirka")
+                        .replace("TMP", "achc")
+                }
+            };
+            let (d, list) = mingw_dir("mingw-cargo-bad");
+            let path = d.join("maps").join(format!("{name}.cargo.json"));
+            match text {
+                Some(t) => std::fs::write(&path, swap(t)).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+            assert_eq!(code, 1, "{name}, {what}: {out}");
+            let want = swap(want);
+            assert!(
+                out.lines().any(|l| l.starts_with("FAIL")
+                    && l.contains(&format!("maps/{name}.cargo.json"))
+                    && l.contains(&want)),
+                "{name}, {what}: {out}"
+            );
+            // Exactly one failure: the other file, the maps and the rest pass.
+            assert_eq!(
+                out.lines().filter(|l| l.starts_with("FAIL")).count(),
+                1,
+                "{name}, {what}: {out}"
+            );
+        }
+    }
+    // No maps/ at all: both messages files fail as well.
+    let (d, list) = mingw_dir("mingw-cargo-none");
+    std::fs::remove_dir_all(d.join("maps")).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        out.lines()
+            .filter(|l| l.starts_with("FAIL") && l.contains("cannot read the cargo messages"))
             .count(),
         2,
         "{out}"
