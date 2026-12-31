@@ -81,6 +81,22 @@ all equal, and not 0; every file the manifest names exists, and an .exe it
 does not name fails. A line of a file says whether it has a TLS directory (a
 note, not a failure).
 
+windows-mingw also checks DIR/cirka.exe and DIR/achc.exe (unit 3; 23 section
+4.4), the compilers built with Rust's x86_64-pc-windows-gnullvm. Both must
+exist and be console PE32+ files for x86-64. Their imported DLLs (any case)
+must be among the compilers' list, which is not the list above
+(MINGW_COMPILER_ALLOWED_DLLS and MINGW_COMPILER_ALLOWED_PREFIXES: KERNEL32.dll,
+ntdll.dll, bcrypt.dll, bcryptprimitives.dll,
+api-ms-win-core-synch-l1-2-0.dll, ucrtbase.dll and api-ms-win-crt-*); any
+other DLL fails and is named (libunwind.dll, libc++.dll, libwinpthread-1.dll,
+vcruntime*, msvcp*, msvcrt.dll, ucrtbased.dll, USER32.dll, ...). Each must
+import KERNEL32.dll and at least one api-ms-win-crt-* DLL (the msvc build,
+with its static CRT, imports none). No section may be named `.debug*` or have
+a long name (`/` and a number, which is how lld writes `.debug_info`: the
+line gives the name from the string table when the file has it): the build
+strips debug information. No *.dll is directly in DIR. The line of a compiler
+gives its size and its number of DLLs.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -1374,11 +1390,8 @@ def pe_has_tls(data):
     return u32(data, entry) != 0 and u32(data, entry + 4) != 0
 
 
-def check_mingw_pe(path):
-    """A program of the mingw form: a console PE for x86-64 whose imports
-    follow [`mingw_import_problem`]; the line says whether it has a TLS
-    directory."""
-    data = read(path)
+def console_pe_dlls(data):
+    """The imported DLLs of `data`, which must be a console PE32+ for x86-64."""
     machine, magic, subsystem, dlls = pe_info(data)
     if machine != PE_MACHINE_X86_64:
         raise Bad(f"machine {machine:#06x}, expected {PE_MACHINE_X86_64:#06x} (x86-64)")
@@ -1386,11 +1399,159 @@ def check_mingw_pe(path):
         raise Bad(f"optional header magic {magic:#x}, expected 0x20b (PE32+)")
     if subsystem != PE_SUBSYSTEM_CONSOLE:
         raise Bad(f"subsystem {subsystem}, expected {PE_SUBSYSTEM_CONSOLE} (console)")
+    return dlls
+
+
+def check_mingw_pe(path):
+    """A program of the mingw form: a console PE for x86-64 whose imports
+    follow [`mingw_import_problem`]; the line says whether it has a TLS
+    directory."""
+    data = read(path)
+    dlls = console_pe_dlls(data)
     problem = mingw_import_problem(dlls, pe_function_imports(data))
     if problem:
         raise Bad(problem)
     tls = "has a TLS directory" if pe_has_tls(data) else "no TLS directory"
     return f"PE x86-64 console, {len(dlls)} DLLs ({', '.join(dlls)}), {tls}"
+
+
+# The compilers of the mingw form (FEAT-0351, D2, unit 3; 23 section 4.4):
+# cirka.exe and achc.exe, built with Rust's x86_64-pc-windows-gnullvm, with
+# libunwind linked in statically. They use Rust's std, so their list is not
+# the list for a user's program: it is what the trial measured for
+# cirka.exe, less libunwind.dll, with the UCRT names of section 4.2. A test
+# checks that each name appears in section 4.4. achc.exe was never measured
+# before this check: another DLL in its table is for the maintainers to
+# decide, and no name is added in advance.
+MINGW_COMPILER_ALLOWED_DLLS = (
+    "kernel32.dll",
+    "ntdll.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "ucrtbase.dll",
+)
+MINGW_COMPILER_ALLOWED_PREFIXES = ("api-ms-win-crt-",)
+# The hints of a user's program's list, but for the two entries that the
+# compilers' list allows (ntdll.dll) or words differently (the other
+# api-ms-win-core-* forwarders).
+MINGW_COMPILER_REFUSED_HINTS = tuple(
+    (prefix, hint)
+    for prefix, hint in MINGW_REFUSED_HINTS
+    if prefix not in ("api-ms-win-core-", "ntdll.dll")
+)
+COMPILER_NAMES = ("cirka.exe", "achc.exe")
+
+
+def mingw_compiler_dll_problem(name):
+    """Why a compiler of the mingw form may not import the DLL `name` (any
+    case), or None when it may."""
+    low = name.lower()
+    if low in MINGW_COMPILER_ALLOWED_DLLS or low.startswith(MINGW_COMPILER_ALLOWED_PREFIXES):
+        return None
+    for prefix, hint in MINGW_COMPILER_REFUSED_HINTS:
+        if low.startswith(prefix):
+            return f"{name}: {hint}"
+    return f"{name}: not on the compilers' list of 23-distribution.md section 4.4"
+
+
+def mingw_compiler_import_problem(dlls):
+    """A message when the imported DLLs of a compiler break the rules of
+    its list, else None."""
+    bad = [p for p in map(mingw_compiler_dll_problem, dlls) if p]
+    if bad:
+        return "imports DLLs that 23 section 4.4 does not allow: " + "; ".join(bad)
+    low = [d.lower() for d in dlls]
+    if REQUIRED_DLL not in low:
+        return "does not import KERNEL32.dll (an empty or unexpected import table)"
+    if not any(d.startswith(MINGW_CRT_PREFIX) for d in low):
+        return "imports no api-ms-win-crt-* DLL (the msvc form, or an empty import table)"
+    return None
+
+
+def pe_section_names(data):
+    """[(name in the header, name from the COFF string table or None)] for
+    each section of a PE file. A name longer than 8 bytes is written `/` and
+    a decimal offset into the string table (lld does so for `.debug_info`
+    and the like); the second name is that string, when the file has the
+    table."""
+    if data[:2] != b"MZ":
+        raise Bad("not a PE file (no MZ)")
+    pe = u32(data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        raise Bad("not a PE file (no PE signature)")
+    nsec = u16(data, pe + 6)
+    symbols = u32(data, pe + 12)
+    count = u32(data, pe + 16)
+    optsize = u16(data, pe + 20)
+    table = symbols + 18 * count if symbols else 0
+    names = []
+    for i in range(nsec):
+        s = pe + 24 + optsize + 40 * i
+        if s + 40 > len(data):
+            raise Bad("truncated section table")
+        name = data[s : s + 8].split(b"\0", 1)[0].decode("ascii", "replace")
+        full = None
+        if name.startswith("/") and name[1:].isdigit() and table:
+            at = table + int(name[1:])
+            end = data.find(b"\0", at)
+            if at < len(data) and end > at:
+                full = data[at:end].decode("ascii", "replace")
+        names.append((name, full))
+    return names
+
+
+def section_name_problem(name, full):
+    """Why a section called `name` (and `full`, from the string table) must
+    not be in a compiler of the mingw form, or None. The release profile has
+    `debug = 1` and a MinGW-style PE keeps DWARF inside the file, so the
+    build strips it (`-C strip=debuginfo`); a section `.debug*` shows that
+    it did not. A long name is how lld writes `.debug_info` and the other
+    DWARF sections, and any of them fails and is named (the string, when the
+    file has its table), so that a long name of another kind is seen."""
+    if name.startswith(".debug"):
+        return f"section {name} (DWARF: the build must strip debug information)"
+    if name.startswith("/"):
+        shown = f"{name} = {full}" if full else name
+        return f"a long section name {shown} (DWARF such as .debug_info, or another long name to decide)"
+    return None
+
+
+def check_mingw_compiler(path):
+    """cirka.exe or achc.exe of the mingw form: a console PE for x86-64
+    whose imports follow [`mingw_compiler_import_problem`] and which has no
+    DWARF section; the line gives the size and the number of DLLs."""
+    data = read(path)
+    dlls = console_pe_dlls(data)
+    problem = mingw_compiler_import_problem(dlls)
+    if problem:
+        raise Bad(problem)
+    bad = [p for p in (section_name_problem(n, f) for n, f in pe_section_names(data)) if p]
+    if bad:
+        raise Bad("has " + "; ".join(bad))
+    return f"PE x86-64 console, {len(data)} bytes, {len(dlls)} DLLs ({', '.join(dlls)}), no DWARF"
+
+
+def check_mingw_compilers(root):
+    """DIR/cirka.exe and DIR/achc.exe of `build-cross.sh windows-mingw`, and
+    the .dll files that must not be directly in DIR (tests-win/ has its own
+    check): (path, error or None, note)."""
+    results = []
+    for name in COMPILER_NAMES:
+        path = os.path.join(root, name)
+        try:
+            results.append((path, None, check_mingw_compiler(path)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    try:
+        beside = sorted(f for f in os.listdir(root) if f.lower().endswith(".dll"))
+    except OSError:
+        beside = []
+    for f in beside:
+        results.append((os.path.join(root, f), "a .dll in DIR (the compilers ship no DLL)", None))
+    if not beside:
+        results.append((root, None, "no .dll beside the compilers"))
+    return results
 
 
 def list_entries(path):
@@ -1590,6 +1751,77 @@ def self_test():
     expect("mingw: __chkstk imported", "__chkstk" in (mingw_import_problem(usual, {"kernel32.dll": ["__chkstk"]}) or ""), True)
     expect("mingw: ___chkstk_ms imported", "___chkstk_ms" in (mingw_import_problem(usual, {other: ["___chkstk_ms"]}) or ""), True)
     expect("mingw: other functions are not looked at", mingw_import_problem(usual, {other: ["memcpy", "malloc"]}), None)
+
+    for name in (
+        "KERNEL32.dll",
+        "kernel32.DLL",
+        "ntdll.dll",
+        "NTDLL.DLL",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "ucrtbase.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "API-MS-WIN-CRT-PRIVATE-L1-1-0.dll",
+    ):
+        expect(f"compiler allows {name}", mingw_compiler_dll_problem(name), None)
+    for name, hint in (
+        ("libunwind.dll", "unwinder"),
+        ("libc++.dll", "C++ library"),
+        ("libwinpthread-1.dll", "thread library"),
+        ("libgcc_s_seh-1.dll", "GCC"),
+        ("VCRUNTIME140.dll", "Visual C++"),
+        ("msvcp140.dll", "Visual C++"),
+        ("msvcrt.dll", "old C runtime"),
+        ("ucrtbased.dll", "debug UCRT"),
+        ("USER32.dll", "compilers' list"),
+        ("api-ms-win-core-file-l1-1-0.dll", "compilers' list"),
+        ("ws2_32.dll", "compilers' list"),
+    ):
+        got = mingw_compiler_dll_problem(name)
+        expect(f"compiler refuses {name}", got is not None and name in got and hint in got, True)
+    cusual = [
+        "KERNEL32.dll",
+        "ntdll.dll",
+        "bcrypt.dll",
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+    ]
+    expect("compiler: usual imports", mingw_compiler_import_problem(cusual), None)
+    expect("compiler: an empty import list", mingw_compiler_import_problem([]) is not None, True)
+    expect(
+        "compiler: no api-ms-win-crt-* (the msvc form)",
+        "no api-ms-win-crt-*" in (mingw_compiler_import_problem(["KERNEL32.dll", "ntdll.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: no KERNEL32",
+        "KERNEL32" in (mingw_compiler_import_problem(["api-ms-win-crt-runtime-l1-1-0.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: libunwind named",
+        "libunwind.dll" in (mingw_compiler_import_problem(cusual + ["libunwind.dll"]) or ""),
+        True,
+    )
+    expect(
+        "compiler: USER32 named",
+        "USER32.dll" in (mingw_compiler_import_problem(cusual + ["USER32.dll"]) or ""),
+        True,
+    )
+    for name in (".text", ".rdata", ".pdata", ".xdata", ".idata", ".reloc", ".CRT", ".tls", ".eh_fram"):
+        expect(f"section {name} is fine", section_name_problem(name, None), None)
+    for name, full, want in (
+        (".debug_info", None, ".debug_info"),
+        (".debug", None, ".debug"),
+        ("/4", None, "/4"),
+        ("/4", ".debug_info", "/4 = .debug_info"),
+        ("/19", ".gnu_debuglink", "/19 = .gnu_debuglink"),
+    ):
+        got = section_name_problem(name, full)
+        expect(f"section {name} {full} fails", got is not None and want in got, True)
 
     def ar(members):
         out = b"!<arch>\n"
@@ -1974,7 +2206,7 @@ def main(argv):
         if args.tests or args.runtime:
             ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
         bad = 0
-        for path, err, ok in check_mingw_tests(args.dir, args.list):
+        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_tests(args.dir, args.list):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")

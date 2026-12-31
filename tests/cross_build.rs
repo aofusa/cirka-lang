@@ -9056,7 +9056,7 @@ fn ci_cross_windows_mingw_is_a_build_of_its_own() {
     assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["1"]);
     assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0"]);
     assert!(
-        p["cross_matrix"].contains("\"timeout\":90"),
+        p["cross_matrix"].contains("\"timeout\":120"),
         "{}",
         p["cross_matrix"]
     );
@@ -9096,7 +9096,7 @@ fn build_cross_builds_the_mingw_form() {
     let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
     assert_eq!(
         words,
-        ["build", "create", "cp", "rm", "rmi"],
+        ["build", "create", "cp", "cp", "cp", "rm", "rmi"],
         "{:?}",
         run.calls
     );
@@ -9116,14 +9116,24 @@ fn build_cross_builds_the_mingw_form() {
         "{build}"
     );
     assert!(!build.contains("BUILD_TESTS"), "{build}");
-    assert!(
-        run.calls[2].starts_with("cp fakecid:/tests-win "),
-        "{:?}",
-        run.calls
-    );
+    // The two compilers (unit 3), then the programs.
+    for (i, what) in [
+        "cp fakecid:/cirka.exe ",
+        "cp fakecid:/achc.exe ",
+        "cp fakecid:/tests-win ",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(run.calls[2 + i].starts_with(what), "{:?}", run.calls);
+    }
     assert!(out.join("tests-win").is_dir());
-    // An older tests-win is replaced, and no note says it was left.
+    for exe in ["cirka.exe", "achc.exe"] {
+        assert!(out.join(exe).is_file(), "{exe}");
+    }
+    // Older files are replaced, and no note says they were left.
     std::fs::write(out.join("tests-win/old"), "x").unwrap();
+    std::fs::write(out.join("cirka.exe"), "old compiler").unwrap();
     let run = build_cross(
         "script-mingw-again",
         &["windows-mingw", "--out", out.to_str().unwrap()],
@@ -9131,6 +9141,7 @@ fn build_cross_builds_the_mingw_form() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!out.join("tests-win/old").exists());
+    assert_eq!(std::fs::read_to_string(out.join("cirka.exe")).unwrap(), "x");
     assert!(!run.stderr.contains("left as it is"), "{}", run.stderr);
     for flag in ["--runtime", "--tests"] {
         let run = build_cross(
@@ -9161,7 +9172,15 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
     let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["tool", "llvm-mingw", "rust", "layout", "link", "artifact"],
+        [
+            "tool",
+            "llvm-mingw",
+            "rust",
+            "layout",
+            "link",
+            "compilers",
+            "artifact"
+        ],
         "{file}"
     );
     for (i, (image, name)) in st.iter().enumerate() {
@@ -9185,10 +9204,17 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
         "/sdk/lib",
         "lib/um/",
         "cargo-xwin",
-        "gnullvm",
     ] {
         assert!(!lower.contains(refused), "{file} names {refused:?}");
     }
+    // gnullvm is the compilers' target (unit 3) and nobody else's.
+    let compilers_at = code.find("FROM tool AS compilers").unwrap();
+    let artifact_at = code.find("FROM scratch AS artifact").unwrap();
+    assert!(
+        !code[..compilers_at].to_lowercase().contains("gnullvm")
+            && !code[artifact_at..].to_lowercase().contains("gnullvm"),
+        "{file}: gnullvm outside the compilers stage"
+    );
     for want in [
         "COPY dist/pins.toml /pins/pins.toml",
         "p[\"llvm-mingw\"]",
@@ -9206,14 +9232,14 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
         "CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win",
         "FROM scratch AS artifact",
         "COPY --from=link /out/ /",
+        "COPY --from=compilers /out/ /",
         "ENTRYPOINT [\"/tests-win/none\"]",
     ] {
         assert!(code.contains(want), "{file} lacks {want:?}");
     }
     // What the tools of the tree need from the system (D1a), and nothing of
     // the compiler's sources or the libraries beside the tree.
-    let link = &code[code.find("FROM ubuntu:24.04 AS link").unwrap()
-        ..code.find("FROM scratch AS artifact").unwrap()];
+    let link = &code[code.find("FROM ubuntu:24.04 AS link").unwrap()..compilers_at];
     assert!(link.contains("libstdc++6 zlib1g libzstd1"), "{link}");
     for refused in [
         "llvm",
@@ -9496,7 +9522,8 @@ fn with_tls(mut pe: Vec<u8>) -> Vec<u8> {
 
 /// A `tests-win/` of the mingw form in `dir` for `programs`, each with the
 /// release and the debug executable `exe`, a manifest of the msvc form's
-/// layout, and the list `dir/list.txt` (with comments). Returns the list.
+/// layout, the list `dir/list.txt` (with comments) and good compilers
+/// `dir/cirka.exe` and `dir/achc.exe`. Returns the list.
 fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
     let t = dir.join("tests-win");
     for sub in ["bin", "expected", "stdin"] {
@@ -9519,6 +9546,10 @@ fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
     }
     let path = dir.join("list.txt");
     std::fs::write(&path, list).unwrap();
+    // The compilers of unit 3, beside tests-win/.
+    for exe in ["cirka.exe", "achc.exe"] {
+        std::fs::write(dir.join(exe), mingw_compiler_good()).unwrap();
+    }
     path
 }
 
@@ -9793,4 +9824,400 @@ fn the_mingw_checker_takes_the_list_and_has_a_self_test() {
         .output()
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+}
+
+// ---- the mingw form's compilers (FEAT-0351, D2, unit 3) ----
+
+/// The text of section 4.4 of the distribution design, up to section 4.5.
+fn section_4_4() -> String {
+    let doc = read("docs/design/23-distribution.md");
+    let start = doc.find("### 4.4 ").expect("section 4.4");
+    let end = start + doc[start..].find("\n### 4.5 ").expect("section 4.5");
+    doc[start..end].to_string()
+}
+
+/// The stage `compilers` of the mingw image builds cirka.exe and achc.exe
+/// for Rust's gnullvm target with llvm-mingw's clang as the linker, with
+/// `+crt-static` (libunwind static) and `strip=debuginfo`; it starts from
+/// `tool` (not from `rust`), has no `-gnu` fallback and no xwin or MSVC
+/// file, and the artifact holds the two files beside `/tests-win`.
+#[test]
+fn the_mingw_compilers_stage_builds_cirka_and_achc_with_gnullvm() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let text = read(file);
+    let st = stages(&text);
+    assert!(
+        st.contains(&("tool".to_string(), "compilers".to_string())),
+        "the stage compilers starts from tool: {st:?}"
+    );
+    let code = dockerfile_code(&text);
+    let from = code.find("FROM tool AS compilers").unwrap();
+    let to = code.find("FROM scratch AS artifact").unwrap();
+    let stage = &code[from..to];
+    for want in [
+        "COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw",
+        "rustup target add x86_64-pc-windows-gnullvm",
+        "PATH=/opt/llvm-mingw/bin:$PATH",
+        "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang",
+        "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS=\"-C target-feature=+crt-static -C strip=debuginfo\"",
+        "cargo build --release --locked --target x86_64-pc-windows-gnullvm -p cirka -p achc",
+        "target/x86_64-pc-windows-gnullvm/release/cirka.exe",
+        "target/x86_64-pc-windows-gnullvm/release/achc.exe",
+        "/out/",
+    ] {
+        assert!(
+            stage.contains(want),
+            "{file}: the compilers stage lacks {want:?}"
+        );
+    }
+    // No fallback to the -gnu target, no Microsoft file, no cache mount (no
+    // other stage has one), and no dependence on the stage that builds the
+    // runtime.
+    // Every `windows-gnu` of the file is the start of `windows-gnullvm`.
+    let lower = code.to_lowercase();
+    for (at, _) in lower.match_indices("windows-gnu") {
+        assert!(
+            lower[at..].starts_with("windows-gnullvm"),
+            "{file}: a -gnu target near {:?}",
+            &lower[at.saturating_sub(20)..(at + 20).min(lower.len())]
+        );
+    }
+    for refused in [
+        "xwin",
+        "msvc",
+        "sdk",
+        "--mount",
+        "from rust",
+        "from layout",
+        "--from=rust",
+    ] {
+        assert!(
+            !stage.to_lowercase().contains(refused),
+            "{file}: the compilers stage names {refused:?}"
+        );
+    }
+    assert!(!code.contains("--mount=type=cache"), "{file}");
+    // The linker is not set for the msvc target or any other.
+    assert_eq!(code.matches("_LINKER=").count(), 1, "{file}");
+    // The files are in the artifact beside /tests-win (the link stage's).
+    let artifact = &code[to..];
+    assert!(artifact.contains("COPY --from=link /out/ /"), "{artifact}");
+    assert!(
+        artifact.contains("COPY --from=compilers /out/ /"),
+        "{artifact}"
+    );
+}
+
+/// The compilers' list of the checker (unit 3) and section 4.4 name the same
+/// DLLs: each name of the checker's list appears in section 4.4, and the
+/// list is the one measured for cirka.exe less libunwind.dll, with UCRT's.
+#[test]
+fn the_mingw_compilers_dll_list_is_that_of_section_4_4() {
+    let section = section_4_4().to_lowercase();
+    let script = read("scripts/check-cross-artifacts.py");
+    let quoted = |text: &str| -> Vec<String> {
+        text.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    // The text of a tuple: its line, or the lines up to the closing `)`.
+    let block = |start: &str| {
+        let at = script.find(start).unwrap_or_else(|| panic!("no {start}"));
+        let line = script[at..].lines().next().unwrap();
+        if line.ends_with('(') {
+            let len = script[at..].find("\n)\n").unwrap();
+            script[at..at + len].to_string()
+        } else {
+            line.to_string()
+        }
+    };
+    let allowed = quoted(&block("MINGW_COMPILER_ALLOWED_DLLS = ("));
+    assert_eq!(
+        allowed,
+        [
+            "kernel32.dll",
+            "ntdll.dll",
+            "bcrypt.dll",
+            "bcryptprimitives.dll",
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "ucrtbase.dll"
+        ]
+    );
+    let prefixes = quoted(&block("MINGW_COMPILER_ALLOWED_PREFIXES = ("));
+    assert_eq!(prefixes, ["api-ms-win-crt-"]);
+    for name in allowed.iter().chain(prefixes.iter()) {
+        assert!(
+            section.contains(name),
+            "23-distribution.md section 4.4 does not name {name}"
+        );
+    }
+    // What section 4.4 says is refused is not on the list.
+    for refused in [
+        "libunwind.dll",
+        "libc++.dll",
+        "libwinpthread-1.dll",
+        "user32.dll",
+    ] {
+        assert!(section.contains(refused), "section 4.4 names {refused}");
+        assert!(
+            !allowed.iter().any(|a| a == refused),
+            "{refused} is allowed"
+        );
+    }
+    // The self-test of the checker covers the classifier.
+    for want in [
+        "compiler allows",
+        "compiler refuses",
+        "compiler: no api-ms-win-crt-* (the msvc form)",
+        "compiler: USER32 named",
+        "compiler: libunwind named",
+    ] {
+        assert!(script.contains(want), "the self-test lacks {want:?}");
+    }
+    // The reasons of the two flags are written there.
+    for want in [
+        "+crt-static",
+        "strip=debuginfo",
+        "x86_64-pc-windows-gnullvm",
+    ] {
+        assert!(section.contains(want), "section 4.4 lacks {want}");
+    }
+}
+
+/// A fake compiler of the mingw form: the imports of `mingw_pe`, the
+/// sections that `extra` names (each a header entry only), and an optional
+/// string table for a long name (`(offset, name)`).
+fn mingw_compiler(
+    dlls: Vec<(&str, Vec<&str>)>,
+    extra: &[&str],
+    strings: &[(u32, &str)],
+) -> Vec<u8> {
+    let mut pe = mingw_pe(dlls);
+    let pe_off = 0x40;
+    let sec = pe_off + 24 + (112 + 16 * 8);
+    // Section 0 is `.idata`; each extra section is another 40-byte header
+    // (the first 0x200 bytes are the headers and there is room for them).
+    for (i, name) in extra.iter().enumerate() {
+        let at = sec + 40 * (i + 1);
+        assert!(at + 40 <= 0x200);
+        let n = name.len().min(8);
+        pe[at..at + n].copy_from_slice(&name.as_bytes()[..n]);
+    }
+    put16(&mut pe, pe_off + 6, 1 + extra.len() as u16);
+    if !strings.is_empty() {
+        // A string table at the end of the file, after no symbols.
+        let at = pe.len() as u32;
+        put32(&mut pe, pe_off + 12, at);
+        put32(&mut pe, pe_off + 16, 0);
+        let mut table = vec![0u8; 4];
+        for (offset, name) in strings {
+            while table.len() < *offset as usize {
+                table.push(0);
+            }
+            table.extend_from_slice(name.as_bytes());
+            table.push(0);
+        }
+        pe.extend(table);
+    }
+    pe
+}
+
+/// What a compiler of the mingw form imports: KERNEL32, ntdll, bcrypt, the
+/// two other system DLLs of the trial's measure, and UCRT's forwarders.
+fn mingw_compiler_good() -> Vec<u8> {
+    mingw_compiler(
+        vec![
+            ("KERNEL32.dll", vec!["ExitProcess", "GetStdHandle"]),
+            ("ntdll.dll", vec!["NtWriteFile"]),
+            ("bcrypt.dll", vec!["BCryptGenRandom"]),
+            ("bcryptprimitives.dll", vec!["ProcessPrng"]),
+            (
+                "api-ms-win-core-synch-l1-2-0.dll",
+                vec!["WakeByAddressSingle"],
+            ),
+            ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+            (
+                "api-ms-win-crt-stdio-l1-1-0.dll",
+                vec!["__stdio_common_vfprintf"],
+            ),
+        ],
+        &[],
+        &[],
+    )
+}
+
+/// A `DIR` of the mingw form: the two compilers and the `tests-win/` of two
+/// programs, and the list. Returns the list.
+fn mingw_dir(name: &str) -> (Tmp, String) {
+    let d = fresh(name);
+    let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    (d, list.to_str().unwrap().to_string())
+}
+
+/// Good compilers pass, and the line gives the size and the number of DLLs.
+#[test]
+fn the_mingw_checker_accepts_good_compilers() {
+    let (d, list) = mingw_dir("mingw-compilers-ok");
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    let size = mingw_compiler_good().len();
+    for exe in ["cirka.exe", "achc.exe"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("ok") && l.contains(exe))
+            .unwrap_or_else(|| panic!("no ok line for {exe}: {out}"));
+        assert!(line.contains(&format!("{size} bytes, 7 DLLs")), "{line}");
+        assert!(line.contains("no DWARF"), "{line}");
+    }
+    assert!(out.contains("no .dll beside the compilers"), "{out}");
+}
+
+/// Each bad compiler fails with its own line, which names what is wrong, and
+/// the other compiler and `tests-win/` are still checked.
+#[test]
+fn the_mingw_checker_names_what_is_wrong_with_a_compiler() {
+    let all = |extra: Vec<(&'static str, Vec<&'static str>)>| {
+        let mut dlls = vec![
+            ("KERNEL32.dll", vec!["ExitProcess"]),
+            ("ntdll.dll", vec!["NtWriteFile"]),
+            ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+        ];
+        dlls.extend(extra);
+        dlls
+    };
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "libunwind.dll",
+            mingw_compiler(
+                all(vec![("libunwind.dll", vec!["_Unwind_RaiseException"])]),
+                &[],
+                &[],
+            ),
+            "libunwind.dll",
+        ),
+        (
+            "the msvc form (no UCRT forwarder)",
+            mingw_compiler(
+                vec![
+                    ("KERNEL32.dll", vec!["ExitProcess"]),
+                    ("ntdll.dll", vec!["NtWriteFile"]),
+                ],
+                &[],
+                &[],
+            ),
+            "no api-ms-win-crt-* DLL",
+        ),
+        (
+            "USER32.dll",
+            mingw_compiler(all(vec![("USER32.dll", vec!["MessageBoxA"])]), &[], &[]),
+            "USER32.dll",
+        ),
+        (
+            "vcruntime140.dll",
+            mingw_compiler(all(vec![("vcruntime140.dll", vec!["memcpy"])]), &[], &[]),
+            "vcruntime140.dll",
+        ),
+        (
+            "a long section name",
+            mingw_compiler(all(vec![]), &["/4"], &[]),
+            "a long section name /4",
+        ),
+        (
+            "a long section name that the string table resolves",
+            mingw_compiler(all(vec![]), &["/4"], &[(4, ".debug_info")]),
+            "/4 = .debug_info",
+        ),
+        (
+            "a .debug_info section",
+            mingw_compiler(all(vec![]), &[".text", ".debug_info"], &[]),
+            // The header holds 8 bytes of a name.
+            "section .debug_i ",
+        ),
+        (
+            "a .debug_line section",
+            mingw_compiler(all(vec![]), &[".debug_line"], &[]),
+            "section .debug_l ",
+        ),
+        ("not a PE file", b"not a PE file".to_vec(), "not a PE file"),
+    ];
+    for exe in ["cirka.exe", "achc.exe"] {
+        let other = if exe == "cirka.exe" {
+            "achc.exe"
+        } else {
+            "cirka.exe"
+        };
+        for (why, bad, want) in &cases {
+            let (d, list) = mingw_dir("mingw-compilers-bad");
+            std::fs::write(d.join(exe), bad).unwrap();
+            let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+            assert_eq!(code, 1, "{exe}: {why}: {out}");
+            let fail = out
+                .lines()
+                .find(|l| l.starts_with("FAIL") && l.contains(exe))
+                .unwrap_or_else(|| panic!("{exe}: {why}: no FAIL line: {out}"));
+            assert!(fail.contains(want), "{exe}: {why}: {fail}");
+            assert_eq!(
+                out.lines().filter(|l| l.starts_with("FAIL")).count(),
+                1,
+                "{exe}: {why}: {out}"
+            );
+            assert!(
+                out.lines()
+                    .any(|l| l.starts_with("ok") && l.contains(other)),
+                "{exe}: {why}: the other compiler is still checked: {out}"
+            );
+            assert!(
+                out.lines()
+                    .any(|l| l.starts_with("ok") && l.contains("v001_fib.exe")),
+                "{exe}: {why}: tests-win is still checked: {out}"
+            );
+        }
+    }
+}
+
+/// A missing compiler fails and is named; a `.dll` directly in DIR fails
+/// (one in `tests-win/` is the other check's); the section `.text` and the
+/// like pass.
+#[test]
+fn the_mingw_checker_wants_both_compilers_and_no_dll_beside_them() {
+    for exe in ["cirka.exe", "achc.exe"] {
+        let (d, list) = mingw_dir("mingw-compilers-missing");
+        std::fs::remove_file(d.join(exe)).unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+        assert_eq!(code, 1, "{exe}: {out}");
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("FAIL") && l.contains(exe) && l.contains("cannot read")),
+            "{exe}: {out}"
+        );
+    }
+    for dll in ["libunwind.dll", "SDL3.DLL"] {
+        let (d, list) = mingw_dir("mingw-compilers-dll");
+        std::fs::write(d.join(dll), b"MZ").unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+        assert_eq!(code, 1, "{dll}: {out}");
+        assert!(
+            out.lines().any(|l| l.starts_with("FAIL")
+                && l.contains(dll)
+                && l.contains("the compilers ship no DLL")),
+            "{dll}: {out}"
+        );
+        assert!(!out.contains("no .dll beside the compilers"), "{out}");
+    }
+    // Usual section names pass.
+    let (d, list) = mingw_dir("mingw-compilers-sections");
+    let usual = mingw_compiler(
+        vec![
+            ("KERNEL32.dll", vec!["ExitProcess"]),
+            ("api-ms-win-crt-runtime-l1-1-0.dll", vec!["abort"]),
+        ],
+        &[".text", ".rdata", ".pdata"],
+        &[],
+    );
+    std::fs::write(d.join("cirka.exe"), &usual).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
 }
