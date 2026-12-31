@@ -47,7 +47,7 @@
 - [x] 使われない正格な束縛で、右辺が評価の止まらない値のものを消す (または CPR で元の束縛を残さない)
 - [x] 試験: Core の形 (使われない `let!` の箱が消える。`crates/cirka-core/src/tests.rs` の `opt_removes_dead_strict_box_of_a_suspended_field`、
   正格なフィールド・線形の変数・unboxed の型のフィールドでは残る `opt_keeps_dead_strict_box_of_a_strict_field`・`opt_keeps_dead_strict_box_of_a_suspended_linear_variable`・`opt_keeps_dead_strict_box_of_an_unboxed_field`)
-- [ ] 試験: `bench/lazy-nth` の割り当ての数
+- [x] 試験: `bench/lazy-nth` の割り当ての数 (`tests/cirkalang/run/v010/lazy_nth_allocs.cirka`。bench の 2 つのループを 1000 要素で、`-- max-allocs: 10000`)
 - [ ] 全体の実行・IR の門・速さの比較
 
 ## メモ
@@ -62,3 +62,4 @@
   `uses_linear` などのガードはそのまま。正格フィールドの ANF (`let_lazy`) は先にサンクを作らないよう元の規則 (`Simp::cheap`)。
   規則と健全性は 06-ir.md §1.3 の不要束縛の除去に書いた。
 - 2026-12-31: 独立のレビュー: 規則は健全 (反例なし)、試験の確かめ方が誤り (印字は `data` と `extern` の宣言を常に含むので、`Lazy#` と `extern mk` の文字列では消えたかどうかが分からない)。構築子 `con Lazy#` と呼び出し `(extern mk x` で確かめるように直し、unboxed の型のフィールドの試験を足した。insta のスナップショットはない。`tests/core` と `tests/mir` は標準出力と割り当ての上限 (`opt-max-allocs`) を比べるので、割り当てが減っても変わらない。
+- 2026-12-31: 割り当ての数 (実行時の `cirka-stats:` の `allocs`。上限 0 の `-- max-allocs:` で落とし、試験の誤りの文に出た数を読んだ。どちらもデバッグのランタイムの行 `[debug] allocs = Some(N)`): `lazy_nth_allocs` は直しの前 (00114621 の上、CI 52932995477) が 15015、直しの後 (54e15bb9 の上、CI 52934624007) が 9009。差の 6006 は、worker の呼び出し 3003 回 (1 つめのループの `from` 1001 回、2 つめのループの `from` と `mapS` 1001 回ずつ) に 2 つずつ (箱とサンク)。上限 10000 は、9009 と、`mapS` だけが箱を残したときの 11011 のほぼ中間。測った 2 つのコミットは診断用の枝にだけあり、main には入れない。
