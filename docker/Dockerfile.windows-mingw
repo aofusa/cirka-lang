@@ -2,10 +2,11 @@
 # Real Windows programs linked in the mingw form (FEAT-0351, D2, unit 2;
 # docs/design/23-distribution.md §4.2, §4.3, §8.1). Built by
 # scripts/build-cross.sh windows-mingw (CI: `ci-cross: windows-mingw`),
-# never run. The last stage `artifact` holds only /tests-win/, which the
-# script copies out with `docker create` and `docker cp`;
-# scripts/check-cross-artifacts.py windows-mingw checks it and
-# scripts/win-run-tests.ps1 runs it on the Windows host.
+# never run. The last stage `artifact` holds /tests-win/ (unit 2) and
+# /cirka.exe and /achc.exe (unit 3), which the script copies out with
+# `docker create` and `docker cp`; scripts/check-cross-artifacts.py
+# windows-mingw checks them and scripts/win-run-tests.ps1 runs /tests-win on
+# the Windows host.
 #
 # No Microsoft file: every stage starts from ubuntu:24.04, not from the
 # cargo-xwin image of docker/Dockerfile.windows, and none inherits, copies or
@@ -38,7 +39,12 @@
 #               tools of the tree need from the system (libstdc++6, zlib1g,
 #               libzstd1: 23 §6.1, D1a) and links the programs with the real
 #               driver
-#   artifact    FROM scratch: /tests-win/
+#   compilers   cirka.exe and achc.exe, built with Rust's
+#               x86_64-pc-windows-gnullvm (23 section 4.4, FEAT-0351 unit 3):
+#               llvm-mingw's clang is the linker, and `+crt-static` links
+#               libunwind in statically. It starts from `tool` and does not
+#               depend on `rust`, so BuildKit builds the two at once
+#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe
 
 # ==========================================
 # 1. Tools
@@ -153,10 +159,51 @@ COPY tests/cirkalang/run tests/cirkalang/run
 RUN CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win
 
 # ==========================================
-# 6. The files
+# 6. The compilers (23 section 4.4)
+# ==========================================
+# cirka.exe and achc.exe, built as docker/Dockerfile.windows builds them
+# (`-p cirka -p achc`, release, --locked, the same sources at /app, no feature
+# and no build argument) but for Rust's x86_64-pc-windows-gnullvm, with no
+# Microsoft file. rustup must have a std for the target: there is no
+# fallback to x86_64-pc-windows-gnu, and a missing std fails this step.
+#
+# - the linker is llvm-mingw's x86_64-w64-mingw32-clang (its bin directory on
+#   PATH, as in the trial);
+# - `+crt-static`, as the msvc build has it. For this target the unwind
+#   library of the standard library (library/unwind/src/lib.rs) is linked
+#   `static` and not bundled under `cfg(target_feature = "crt-static")`, and
+#   with no kind otherwise: the trial's cirka.exe, built without the flag,
+#   imported libunwind.dll. rustc also passes -static to the linker for a
+#   crt-static executable. The flag does not change the other imports (UCRT
+#   and the system DLLs);
+# - `strip=debuginfo`: the release profile has `debug = 1`, and a MinGW-style
+#   PE keeps its DWARF inside the file (the trial's cirka.exe was 96 MB,
+#   against 7.6 MB of the msvc build, whose debug information goes to a
+#   separate PDB). The checker refuses any .debug* section.
+#
+# The stage has no cache mount, as no other stage of this file has one.
+FROM tool AS compilers
+
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+RUN rustup target add x86_64-pc-windows-gnullvm
+ENV PATH=/opt/llvm-mingw/bin:$PATH \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C target-feature=+crt-static -C strip=debuginfo"
+
+WORKDIR /app
+COPY . /app
+RUN set -eux; \
+    cargo build --release --locked --target x86_64-pc-windows-gnullvm -p cirka -p achc; \
+    mkdir -p /out; \
+    cp target/x86_64-pc-windows-gnullvm/release/cirka.exe target/x86_64-pc-windows-gnullvm/release/achc.exe /out/; \
+    ls -l /out
+
+# ==========================================
+# 7. The files
 # ==========================================
 # `docker create` needs an ENTRYPOINT on a scratch image (the container is
 # never started).
 FROM scratch AS artifact
 COPY --from=link /out/ /
+COPY --from=compilers /out/ /
 ENTRYPOINT ["/tests-win/none"]

@@ -23,7 +23,9 @@
 #             from an installation tree made of the pinned llvm-mingw
 #             (scripts/build-mingw-layout.sh) and with no Microsoft file:
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv, the
-#             layout of `windows --tests`; scripts/build-win-tests-mingw.sh).
+#             layout of `windows --tests`; scripts/build-win-tests-mingw.sh)
+#             and, since unit 3, the compilers cirka.exe achc.exe, built
+#             with Rust's x86_64-pc-windows-gnullvm (23 section 4.4).
 #             Takes neither --runtime nor --tests (the tests are what it
 #             builds); check it with check-cross-artifacts.py windows-mingw
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
@@ -139,9 +141,9 @@ fi
 [ -n "$out" ] || out="$root/docs/artifacts/cross/$os"
 
 case "$os" in
-    windows) files=(cirka.exe achc.exe) ;;
+    windows | windows-mingw) files=(cirka.exe achc.exe) ;;
     macos) files=(cirka achc) ;;
-    windows-mingw-trial | windows-mingw) files=() ;;
+    windows-mingw-trial) files=() ;;
 esac
 
 # The Rust version is written once, in rust-toolchain.toml; the Dockerfiles

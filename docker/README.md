@@ -54,5 +54,6 @@ mingw の形 ((ii)) で、本物のドライバが Windows のプログラムを
 - 試しの `tool`・`llvm-mingw`・`rust` のステージに、インストール後の配置を作る `layout` (`scripts/build-mingw-layout.sh`) と、LLVM のない素の
   `ubuntu:24.04` でリンクする `link` (`scripts/build-win-tests-mingw.sh`) を足す。どのステージも cargo-xwin のイメージも xwin のキャッシュも
   使わない。`link` のステージは `libstdc++6`・`zlib1g`・`libzstd1` と配置だけを持ち、`CIRKA_CLANG`・`CIRKA_RUNTIME_DIR`・`CIRKA_WINDOWS_SDK_DIR` を外してリンクする。
-- 成果物は `tests-win/` だけ (`manifest.tsv`・`bin/`・`expected/`・`stdin/`。`build-win-tests.sh` と同じ形と名前なので、`scripts/win-run-tests.ps1` がそのまま動かせる)。
+- 単位 3 でステージ `compilers` を足した。`tool` から始まり (`rust` に依存しない)、`rustup target add x86_64-pc-windows-gnullvm` (`x86_64-pc-windows-gnu` への代わりの道はない) と llvm-mingw の clang (リンカ) で `cirka.exe`・`achc.exe` を作る。`+crt-static` (`libunwind` を静的に入れる) と `strip=debuginfo` (DWARF を捨てる) を付ける ([23-distribution.md](../docs/design/23-distribution.md) §4.4)。
+- 成果物は `tests-win/` と `cirka.exe`・`achc.exe` (`tests-win/` は `manifest.tsv`・`bin/`・`expected/`・`stdin/`。`build-win-tests.sh` と同じ形と名前なので、`scripts/win-run-tests.ps1` がそのまま動かせる)。
 - `scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt` が検査する。
