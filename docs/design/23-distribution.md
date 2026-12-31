@@ -243,7 +243,7 @@ D2 の単位 4 の結果 (2026-12-31)。**何も実行していない**: 固定�
 
 ### 4.7 Windows のアーカイブ
 
-Windows のアーカイブは Windows 向けのビルドだけを約束する (§8.3)。mingw-w64 のライブラリ・`ld.lld` (windows-gnu のリンクは clang が `ld.lld` を MinGW モードで呼ぶ。`lld-link`・`ld64.lld` は要らない)・`clang` を持つ。Windows ホストで Visual Studio の開発用のプロンプトを使う利用者は、今までどおり `x86_64-pc-windows-msvc` で自分の SDK (`LIB`) を使える。
+Windows のアーカイブは Windows 向けのビルドだけを約束する (§8.3)。mingw-w64 のライブラリ・`ld.lld` (windows-gnu のリンクは clang が `ld.lld` を MinGW モードで呼ぶ。`lld-link`・`ld64.lld` は要らない)・`clang` を持つ。Windows ホストでも既定は mingw の形で、Visual Studio は要らない (§4.2)。Microsoft の CRT と Windows SDK でリンクしたい利用者は、`CIRKA_WINDOWS_SDK_DIR` に xwin の配置 (`crt/lib/<arch>`・`sdk/lib/um/<arch>`・`sdk/lib/ucrt/<arch>`) を置くと msvc の形になる (07-backend.md §4.2)。開発用のプロンプトの `LIB` は読まず、Visual Studio を探す代わりの道 (フォールバック) もない (ADR-426)。
 
 ## 5. macOS: Open SDK で Linux からリンクする (ADR-404)
 
