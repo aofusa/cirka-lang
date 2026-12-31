@@ -463,7 +463,7 @@ fn split_nested(sigs: &Sigs, m: &Module, f: &mut Function, forest: &Forest) {
         }
     });
     // From the last drop of each block, so the indices stay valid.
-    splits.sort_unstable_by(|a, b| (b.0, b.2).cmp(&(a.0, a.2)));
+    splits.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.2)));
     for (bi, start, i, chosen) in splits {
         let instrs = &mut f.blocks[bi].instrs;
         let Instr::Drop(y) = instrs[i] else { continue };
