@@ -81,3 +81,4 @@
   - どちらも sleep は使わず、C の握手だけで順序が決まる。
 - 2026-12-31: 原因はテストの比べ方 (評価される CAF の数が時機で変わる)。提案 (3) が 02:32 UTC の査読で承認され、各実行の中で `allocs − frees == caf_held` を確かめる形に直した (ADR-423)。落ちる割合の計数は調整役が CI で行う。
 - 2026-12-31: 単位 2 の独立のレビュー: pass-with-minors (歩き方のメモリの安全性に誤りなし。debug の `mark` と同じ辺をたどる。ハーネスはどの種類のテストでも弱くならない)。minor のうち、表の初めの大きさの上限を 2^20 に下げ、C のスレッドのコールバックの確保が合計に入らない制限を 10-testing.md に書いた。ThreadSanitizer の実行で新しい報告が出ないことは CI で確かめる。
+- 2026-12-31: 単位 3: `caf_held mismatch` の行でも落ちるハーネス: tests/bench.rs (bullet-hell)、tests/selfhost.rs (3 か所)、tests/apps.rs の `leak_report`、tests/achc_compat.rs の `classify_run` (Leak)、tests/cirkalang.rs のドメイン実行、scripts/win-run-tests.ps1、scripts/mac-run-tests.sh、scripts/mac-gui-smoke.sh (判定外の報告)。tests/cross_build.rs の規則の期待を更新し、各 1 例を足した。個数を表示するだけの箇所 (tests/mir.rs、tests/core.rs、インタプリタの `r.leaked`) はそのまま。
