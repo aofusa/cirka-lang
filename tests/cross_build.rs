@@ -80,6 +80,8 @@ fn dockerfiles_have_the_stages_and_pins() {
             "messense/cargo-zigbuild",
             &[
                 "tool-builder",
+                "open-sdk",
+                "sdk",
                 "cacher",
                 "sdl3",
                 "moltenvk",
@@ -3213,6 +3215,303 @@ fn the_checker_checks_the_moltenvk_directory_of_the_mac() {
     assert_eq!(code, 2);
 }
 
+// ---- the macOS SDK of the build image (FEAT-0354, D5) ----
+
+/// The value of `key` in the table `[open-sdk.macos-universal]` of
+/// `dist/pins.toml`, as the text after `key = ` with the quotes taken off.
+fn open_sdk_pin(key: &str) -> String {
+    let pins = read("dist/pins.toml");
+    let section = pins
+        .split("\n[")
+        .find(|t| t.starts_with("open-sdk.macos-universal]"))
+        .expect("dist/pins.toml has [open-sdk.macos-universal]");
+    section
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+        .unwrap_or_else(|| panic!("`{key}` is missing in [open-sdk.macos-universal]"))
+        .trim()
+        .trim_matches('"')
+        .to_string()
+}
+
+/// `ARG MACOS_SDK` chooses the macOS SDK: `bundled` (the default, which
+/// leaves the base image's SDK as it is) or `open` (the Open SDK of the pin,
+/// which takes the base image's SDK out and stops the build if another is
+/// left). The pin is not written in the Dockerfile, and the base image is
+/// the one it always was (another project of the owner uses the same pin).
+#[test]
+fn the_macos_image_chooses_its_sdk_by_an_argument_and_has_two_modes() {
+    let text = read("docker/Dockerfile.macos");
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    let at = |want: &str| {
+        text.find(want)
+            .unwrap_or_else(|| panic!("Dockerfile.macos lacks {want:?}"))
+    };
+    // The base image is the one of veil-proxy, unchanged.
+    assert_eq!(
+        st[0].0,
+        "messense/cargo-zigbuild:latest@sha256:eb5578cfc06e070a09deb7b5852474bd128a4e561f9f123261b5ed2405e478b1"
+    );
+    // The SDK is chosen once, in the stage `sdk`; the cache stage and the
+    // builds start from it, so that none of them reads the other SDK.
+    assert_eq!(
+        &names[..4],
+        ["tool-builder", "open-sdk", "sdk", "cacher"],
+        "{names:?}"
+    );
+    assert_eq!(st[1].0, "ubuntu:24.04");
+    assert_eq!(st[2].0, "tool-builder");
+    assert_eq!(st[3].0, "sdk");
+    assert_eq!(
+        st[names.iter().position(|n| *n == "builder").unwrap()].0,
+        "sdk"
+    );
+    // The default keeps today's builds; the three stages that use the
+    // argument declare it.
+    assert_eq!(
+        text.matches("ARG MACOS_SDK=bundled\n").count(),
+        3,
+        "open-sdk, sdk, builder"
+    );
+    assert!(!text.contains("ARG MACOS_SDK=open"));
+    // The pin's values are passed in, not written here: the arguments are
+    // empty, and neither the URL nor the digest of the pin is in the file.
+    for arg in ["OPEN_SDK_URL", "OPEN_SDK_SIZE", "OPEN_SDK_SHA256"] {
+        assert!(
+            text.contains(&format!("ARG {arg}=\n")),
+            "{arg} has a default"
+        );
+    }
+    assert!(!text.contains(&open_sdk_pin("sha256")));
+    assert!(!text.contains(&open_sdk_pin("url")));
+    assert!(!text.contains(&open_sdk_pin("size")));
+    // `open` without the pin stops.
+    assert!(text.contains(
+        "test -n \"${OPEN_SDK_URL}\" && test -n \"${OPEN_SDK_SIZE}\" && test -n \"${OPEN_SDK_SHA256}\""
+    ));
+    // The fetch: the size and the SHA-256 are checked before anything is
+    // unpacked, and a mismatch stops the build.
+    let stage = &text[at("FROM ubuntu:24.04 AS open-sdk")..at("FROM tool-builder AS sdk")];
+    assert!(
+        stage.contains("if [ \"${MACOS_SDK}\" = open ]; then"),
+        "fetches only for open"
+    );
+    let fetch = stage
+        .find("curl --proto '=https' --tlsv1.2 -fsSL -o \"$tarball\" \"${OPEN_SDK_URL}\"")
+        .unwrap();
+    let size = stage.find("test \"$size\" = \"${OPEN_SDK_SIZE}\"").unwrap();
+    let sum = stage
+        .find("echo \"${OPEN_SDK_SHA256}  $tarball\" | sha256sum -c -")
+        .unwrap();
+    let unpack = stage.find("tar -xJf \"$tarball\"").unwrap();
+    let manifest = stage.find("> /open-sdk/tree.sha256").unwrap();
+    assert!(fetch < size && size < sum && sum < unpack && unpack < manifest);
+    assert!(stage.contains("does not match the pin"));
+    // The stage `sdk`: three modes of the argument.
+    let sdk = &text[at("FROM tool-builder AS sdk")..at("FROM sdk AS cacher")];
+    for want in [
+        "bundled) echo \"macOS SDK: the base image's, as it is\" ;;",
+        "open) \\",
+        "*) echo \"MACOS_SDK must be bundled or open, not '${MACOS_SDK}'\" >&2; exit 1 ;;",
+    ] {
+        assert!(sdk.contains(want), "stage sdk lacks {want:?}");
+    }
+    let bundled = sdk.find("bundled) echo").unwrap();
+    let open = sdk.find("open) \\").unwrap();
+    // `bundled` changes nothing: no `rm` before the `open` arm.
+    assert!(
+        !sdk[..open].contains("rm -rf"),
+        "the bundled mode removes nothing"
+    );
+    assert!(bundled < open);
+    // `open`: it needs SDKROOT, takes every MacOSX*.sdk out, puts the Open SDK
+    // in the base image's place (so that SDKROOT, which cargo-zigbuild reads,
+    // stays right), and fails if another SDK or a different tree is left.
+    let arm = &sdk[open..];
+    let steps = [
+        "test -n \"${SDKROOT:-}\" && test -d \"${SDKROOT}\"",
+        "find / -xdev -name 'MacOSX*.sdk' -not -path '/open-sdk-in/*' -prune -exec rm -rf {} +",
+        "rm -rf \"${SDKROOT}\" \"$base\"",
+        "mv /open-sdk-in/tree \"${SDKROOT}\"",
+        "another macOS SDK is still on the disk",
+        "another MacOSX*.sdk is still on the disk",
+        "sha256sum --quiet -c /etc/cirka-open-sdk.sha256",
+    ];
+    let mut last = 0;
+    for step in steps {
+        let i = arm
+            .find(step)
+            .unwrap_or_else(|| panic!("the open arm lacks {step:?}"));
+        assert!(i >= last, "{step:?} is out of order");
+        last = i;
+    }
+    assert!(
+        arm.contains("find / -xdev -path '*/usr/lib/libSystem.B.tbd' -not -path \"${SDKROOT}/*\"")
+    );
+    // No ENV sets another SDK path: nothing could still point at the base's.
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.trim_start().starts_with("ENV SDKROOT"))
+    );
+    // The builds check the tree again before they read it: the builder, and
+    // the layout check of SDL3's headers (which reads libc's headers).
+    assert_eq!(
+        text.matches("sha256sum --quiet -c /etc/cirka-open-sdk.sha256")
+            .count(),
+        3
+    );
+    let builder = &text[at("FROM sdk AS builder")..];
+    assert!(builder.contains("ARG MACOS_SDK=bundled"));
+    assert!(builder.contains("MACOS_SDK=open: layout_check.c would read $sdk"));
+    // The builds read SDKROOT, as before.
+    assert!(builder.contains("sdk=\"${SDKROOT:-}\""));
+    // The cache stage and the builder run from the stage `sdk`, so there
+    // is no other `FROM tool-builder`.
+    assert_eq!(text.matches("FROM tool-builder AS").count(), 1);
+}
+
+/// `build-cross.sh macos --sdk open` reads the pin in `dist/pins.toml` and
+/// passes it, with `MACOS_SDK=open`; without `--sdk` (or `--sdk bundled`) the
+/// build is the one of today, with `MACOS_SDK=bundled` and no pin; the other
+/// systems and values are refused before docker is called.
+#[test]
+fn build_cross_passes_the_sdk_argument_and_the_pin() {
+    let url = open_sdk_pin("url");
+    let size = open_sdk_pin("size");
+    let sha = open_sdk_pin("sha256");
+    assert!(url.starts_with("https://") && size.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(sha.len(), 64);
+    for args in [
+        &["macos", "--sdk", "open"][..],
+        &["macos", "--sdk=open", "--runtime"],
+        &["--sdk", "open", "macos"],
+    ] {
+        let tmp = fresh("sdk-open");
+        let out = tmp.join("out");
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--out", out.to_str().unwrap()]);
+        let run = build_cross("script-sdk-open", &a, false);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        let build = &run.calls[0];
+        for want in [
+            "--build-arg MACOS_SDK=open".to_string(),
+            format!("--build-arg OPEN_SDK_URL={url}"),
+            format!("--build-arg OPEN_SDK_SIZE={size}"),
+            format!("--build-arg OPEN_SDK_SHA256={sha}"),
+            "-f docker/Dockerfile.macos".to_string(),
+            "--target artifact".to_string(),
+        ] {
+            assert!(build.contains(&want), "{args:?}: {build}");
+        }
+        assert!(out.join("cirka").is_file() && out.join("achc").is_file());
+    }
+    // Default and `bundled`: today's build, with the argument spelled out.
+    for args in [
+        &["macos"][..],
+        &["macos", "--sdk", "bundled"],
+        &["macos", "--runtime"],
+    ] {
+        let tmp = fresh("sdk-bundled");
+        let out = tmp.join("out");
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--out", out.to_str().unwrap()]);
+        let run = build_cross("script-sdk-bundled", &a, false);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        let build = &run.calls[0];
+        assert!(build.contains("--build-arg MACOS_SDK=bundled"), "{build}");
+        assert!(!build.contains("OPEN_SDK"), "{build}");
+    }
+    // Windows has no `--sdk`; a wrong value is an error; docker is not called.
+    for (args, why) in [
+        (&["windows", "--sdk", "open"][..], "--sdk is for macos only"),
+        (&["windows", "--sdk=bundled"], "--sdk is for macos only"),
+        (&["macos", "--sdk", "apple"], "--sdk is bundled or open"),
+        (&["macos", "--sdk="], "--sdk is bundled or open"),
+        (&["macos", "--sdk"], "usage"),
+    ] {
+        let run = build_cross("script-sdk-bad", args, false);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{args:?}: {:?}", run.calls);
+        assert!(run.stderr.contains(why), "{args:?}: {}", run.stderr);
+    }
+    // The script reads the pin's table by its name.
+    let script = read("scripts/build-cross.sh");
+    assert!(script.contains("[open-sdk.macos-universal]"));
+    assert!(script.contains("dist/pins.toml"));
+}
+
+/// `ci-cross: macos-open-sdk` is the macOS build with the runtime and the Open
+/// SDK, beside `macos-runtime` (not instead of it), with an artifact name of
+/// its own; `all` does not include it, and the check step is the same as the
+/// one of `macos-runtime`.
+#[test]
+fn ci_cross_macos_open_sdk_builds_with_the_open_sdk_beside_macos_runtime() {
+    let p = plan("ci-cross: macos-open-sdk\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "macos-open-sdk");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["open"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    // Both builds of the commit: two entries, one with the Open SDK. Neither
+    // replaces the other (`macos-runtime` and `macos` replace `macos`).
+    let p = plan(
+        "ci-cross: macos-runtime, macos-open-sdk\nci-shards: none",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["cross"], "macos-runtime,macos-open-sdk");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1", "1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "open"]);
+    let p = plan("ci-cross: macos, macos-open-sdk\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0", "1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", "open"]);
+    // `all` and the other values leave the SDK alone.
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows,macos");
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), ["", ""]);
+    let p = plan("ci-cross: macos-runtime", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), [""]);
+    // A repeated name is one build; the unknown-value message lists it.
+    let p = plan(
+        "ci-cross: macos-open-sdk, macos-open-sdk\nci-shards: none",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["cross"], "macos-open-sdk");
+    let e = plan("ci-cross: macos-open", "ci/run").unwrap_err();
+    assert!(e.contains("macos-open-sdk"), "{e}");
+    // The workflow passes the choice to the build, names the artifacts apart
+    // and runs the very checks of `macos-runtime` on the files.
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("CROSS_SDK: ${{ matrix.sdk }}"));
+    assert!(ci.contains("if [ \"$CROSS_SDK\" = open ]; then flags+=(--sdk open); fi"));
+    assert!(ci.contains(
+        "name: cross-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}\n"
+    ));
+    assert!(ci.contains(
+        "name: cross-logs-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}\n"
+    ));
+    let check = {
+        let from = ci.find("- name: Check the files").unwrap();
+        &ci[from..from + ci[from..].find("- name: Summary").unwrap()]
+    };
+    assert!(
+        !check.contains("SDK"),
+        "the checks do not depend on the SDK:\n{check}"
+    );
+    assert!(check.contains("CROSS_RUNTIME"));
+    assert!(ci.contains("macos-open-sdk"));
+}
+
 /// The Mac image fetches MoltenVK's release tar with its size and SHA-256
 /// pinned, stops at a mismatch before it unpacks, takes out only the library
 /// and the license by their real paths, has the layout checked, and the
@@ -3259,7 +3558,7 @@ fn the_macos_image_checks_and_unpacks_the_moltenvk_tar() {
     assert!(!text.contains("MoltenVK_icd.json /moltenvk"));
     // The stage only works when the runtime is asked for, and it comes
     // before the toolchain stage that copies it.
-    let stage = &text[at("FROM ubuntu:24.04 AS moltenvk")..at("FROM tool-builder AS builder")];
+    let stage = &text[at("FROM ubuntu:24.04 AS moltenvk")..at("FROM sdk AS builder")];
     assert!(stage.contains("if [ \"${BUILD_RUNTIME}\" = 1 ]; then"));
     for want in [
         "COPY --from=moltenvk /moltenvk /moltenvk-in",
