@@ -642,6 +642,7 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
     (`MoltenVK-macos.tar`、v1.4.2。大きさと SHA-256 を `docker/Dockerfile.macos` に固定。2 つの経路で値が一致した) を Ubuntu 24.04 の段 `moltenvk` で取得して確かめ、
     実パスの 2 つだけを取り出す: `moltenvk/libMoltenVK.dylib` (x86_64 と arm64 の fat の動的ライブラリ。install name `@rpath/libMoltenVK.dylib`、macOS 12.0 以上) と
     `moltenvk/LICENSE` (Apache-2.0)。リンクも他のファイル (`MoltenVK_icd.json` など) も持たない。
+    **MoltenVK を使う (Mac で Vulkan を使う) プログラムの下限は macOS 12.0** で、GPU を使わないプログラムの下限 11.0 より高い ([23-distribution.md](23-distribution.md) §5.4、BUG-0350)。検査は各スライスの `minos` を 12.0 と比べる。
     `check-cross-artifacts.py moltenvk` がビルドの中と `macos --runtime` で、両方のスライスの種類と install name・`LICENSE` の `Apache License`・リンクと余計なファイルのないことを確かめる。
     ローダは使わない: MoltenVK は Vulkan の API を自分で輸出するので、見本は直接リンクする。
   - `layout_check.c` は builder のステージが、aarch64 と x86_64 の macOS 向けに `-fsyntax-only` でコンパイルする (ベースのイメージの macOS SDK と

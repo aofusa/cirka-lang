@@ -519,6 +519,7 @@ data GuiError { NoWindowSystem IOError String; DeviceLost String; SurfaceLost St
       この値は 2 つの経路 (主のセッションのダウンロードと、GitHub の API がリリースの資産に付ける `digest`) で一致した。`ARG MOLTENVK_VERSION`・`MOLTENVK_TAR_BYTES`・`MOLTENVK_TAR_SHA256` に固定し、合わなければビルドを止める (SDL3 と同じ)。
       取得は `BUILD_RUNTIME=1` のときだけ、Ubuntu 24.04 の段 `moltenvk` (`sdl3` の隣) で行う。ソースからのビルドはしない。
     - **取り出すもの**: tar の中の実パス `MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib` (10,925,552 バイト。x86_64 と arm64 のスライスを持つ fat の動的ライブラリ、install name `@rpath/libMoltenVK.dylib`、macOS 12.0 以上) と `MoltenVK/LICENSE` (Apache-2.0) だけ。
+      **Vulkan を使う (MoltenVK を読み込む) プログラムの下限は macOS 12.0** で、GPU を使わないプログラムの下限 11.0 より高い (23 §5.4、BUG-0350)。`check-cross-artifacts.py` が MoltenVK の `minos` を 12.0 と、SDL3 のを 11.0 と比べる。
       tar にはリンク `MoltenVK/MoltenVK/dylib -> dynamic/dylib` もあるが、たどらない。`MoltenVK_icd.json` は要らない (ローダがないので読む者がいない)。
     - **成果物の形**: `moltenvk/libMoltenVK.dylib` と `moltenvk/LICENSE` の実ファイルだけ (リンクも他のファイルもない)。
       検査 (`check-cross-artifacts.py moltenvk DIR`。Docker のビルドが取り出した直後に、`macos --runtime` が成果物に動かす): 両方のスライスが動的ライブラリで install name が上のとおりであること、`LICENSE` が `Apache License` を含むこと、リンクと他のファイルがないこと。違うライブラリに変えるとビルドが失敗する。
