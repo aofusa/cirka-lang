@@ -32,9 +32,40 @@ zig が自分の既定でリンクしている。`cacher` の段の zig のリ�
 
 ## 修正
 
-- [ ] 回帰テスト: `check-cross-artifacts.py` に、`cirka`・`achc` の各スライスとランタイムのオブジェクトの `minos` が 11.0 以下であることの検査を足す (自己試験つき)
-- [ ] 修正。案: (A) ビルドで `MACOSX_DEPLOYMENT_TARGET=11.0` を設定し、cargo-zigbuild が zig に配備目標を渡すか、zig 0.16 が 11.0 を対象にできるかを確かめる。(B) `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (D3 の形、`-mmacos-version-min=11.0`。D5 で Open SDK がイメージに入る)
+- [x] 回帰テスト: `check-cross-artifacts.py` に、`cirka`・`achc` の各スライスとランタイムのオブジェクトの `minos` が 11.0 以下であることの検査を足す (自己試験つき)
+- [ ] 修正 (案 A は書いた。CI が決める)。案: (A) ビルドで `MACOSX_DEPLOYMENT_TARGET=11.0` を設定し、cargo-zigbuild が zig に配備目標を渡すか、zig 0.16 が 11.0 を対象にできるかを確かめる。(B) `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (D3 の形、`-mmacos-version-min=11.0`。D5 で Open SDK がイメージに入る)
 - [ ] 使う libSystem の記号が 11.0 にあることを、D3 の一覧 (`tests/macos/libsystem-symbols.txt`) と同じ考え方で確かめる
 - [ ] CI の `ci-cross: macos-runtime` で、`cirka`・`achc` の 2 つのスライスが minos 11.0 以下になる
 
 ## メモ
+
+### 回帰の検査 (着手時に書いた)
+
+`scripts/check-cross-artifacts.py` は、macOS の `cirka`・`achc` の各スライスと、`--runtime` のときの `rt/**/libcirka_rt.a` の各 Mach-O オブジェクトについて、最低の macOS (`LC_BUILD_VERSION` の `minos`、なければ `LC_VERSION_MIN_MACOSX` の version) を読む。11.0 (定数 `MACOS_FLOOR`、23 §5.4 とドライバの `--target=…-apple-macosx11.0.0` に合わせる。`tests/cross_build.rs` が一致を確かめる) より高いか、どちらの命令もなければ `FAIL` で、ファイル・スライスまたはメンバー・版を示す。`ok` の行は `minos 11.0` などを示す。`sdl3/`・`moltenvk/` (第三者の固定されたバイナリ) は `minos` を `ok` の行に出すだけで、失敗させない。自己試験 (`--self-test`) と `tests/cross_build.rs` に、11.0 (通る)・13.0 (失敗)・`LC_VERSION_MIN_MACOSX` 10.12 (通る)・命令なし (失敗) の場合を足した。
+
+CI 52957202831 の成果物 (実行せず、読むだけ) に当てた結果:
+
+```sh
+python3 -I scripts/check-cross-artifacts.py macos <artifact directory> --runtime
+```
+
+```
+FAIL <artifact directory>/cirka: the x86_64 slice asks for macOS 13.0, above the floor 11.0
+FAIL <artifact directory>/achc: the x86_64 slice asks for macOS 13.0, above the floor 11.0
+ok   <artifact directory>/rt/aarch64-apple-darwin/libcirka_rt.a: archive, ..., 379 Mach-O objects for arm64, minos 11.0
+ok   <artifact directory>/rt/x86_64-apple-darwin/libcirka_rt.a: archive, ..., 284 Mach-O objects for x86_64, minos 10.12
+ok   <artifact directory>/sdl3/...: ..., minos arm64 11.0, x86_64 10.13
+ok   <artifact directory>/moltenvk/libMoltenVK.dylib: ..., minos 12.0
+```
+
+(`sdl3/` の x86_64 は 10.13、`moltenvk/` は 12.0 で、どちらも 11.0 以下か、第三者のバイナリで検査の対象外。MoltenVK の 12.0 は、`libMoltenVK.dylib` を使う macOS 11 の利用者には注意が要る: 別の項目として扱う。)
+
+### 修正 A (書いた。CI が決める)
+
+`docker/Dockerfile.macos` の段 `sdk` に `ENV MACOSX_DEPLOYMENT_TARGET=11.0` を足した (`cacher` と `builder` が同じ値で始まる)。わかったこと (イメージの recipe と、リポジトリの記録だけから。zig・cargo-zigbuild の資料はダウンロードしていない。**確信は中くらい**): zig は `MACOSX_DEPLOYMENT_TARGET` と `-mmacosx-version-min` を読む。ただし zig 0.16 の対象にできる最低の macOS は 13 かもしれず (既定の範囲が 13.0.0〜26.4 であることと合う)、その場合 11.0 は無視されるか、リンクが失敗する。cargo-zigbuild が環境変数を zig の `-target` に渡すかも確かめていない。
+
+CI (`ci-cross: macos-runtime,macos-open-sdk`) で見ること: `check-macos.log` の `ok` の行が、`cirka`・`achc` の 2 つのスライスで `minos 11.0` (またはそれ以下)、ランタイムが `minos 11.0` と `10.12`、`FAIL` がないこと。`cacher` のログの `-platform_version macos` の行が `11.0.0` になること。
+
+### 次の手 (A が通らないとき): 修正 B
+
+`cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (`--target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -isysroot <Open SDK>`、23 §5.9 の D3 の形)。cargo-zigbuild は各スライスの `.o`・`.a` を作るところまでにし (リンクしない)、リンクを `Dockerfile.macos` の段 `builder` の clang と lld に替え、2 つのスライスを `lipo` で 1 つにして署名する。使う libSystem の記号が 11.0 にあることは、`tests/macos/libsystem-symbols.txt` の一覧で確かめる。
