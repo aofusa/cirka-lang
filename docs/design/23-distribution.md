@@ -177,7 +177,7 @@ Windows のアーカイブは Windows 向けのビルドだけを約束する (�
 **11.3 (full) を選ぶ。**
 - 最低の配備目標が 10.9 で、私たちの対象 (`macosx11.0.0`、arm64 は 11.0 以上) を覆う。26.0・26.5 も最低が 11.0 で覆うが、**新しい SDK ほど、古い macOS にない関数が stub に載り、起動のときに「symbol not found」で止まりうる** (§5.5)。11.3 なら、載る関数は macOS 11.3 までに存在したものに限られ、最低の 11.0 との差が小さい。
 - 今の `docker/Dockerfile.macos` のベースイメージが持つ `MacOSX11.3.sdk` と **同じ版** なので、ビルド用のイメージでも置き換えられる (§5.8)。
-- **公開する macOS の `cirka`・`achc`・ランタイムの配備目標 (最低の macOS) も 11.0 とする** (BUG-0349)。`Dockerfile.macos` の `MACOSX_DEPLOYMENT_TARGET=11.0` で指定し、`scripts/check-cross-artifacts.py` が各スライス・各オブジェクトの `minos` (または `LC_VERSION_MIN_MACOSX`) を読み、11.0 より高いか宣言がなければ失敗する。zig の既定のままでは 13.0 になっていた。
+- **公開する macOS の `cirka`・`achc`・ランタイムの配備目標 (最低の macOS) も 11.0 とする** (BUG-0349)。`Dockerfile.macos` の `MACOSX_DEPLOYMENT_TARGET=11.0` で指定し、`scripts/check-cross-artifacts.py` が各スライス・各オブジェクトの `minos` (または `LC_VERSION_MIN_MACOSX`) を読み、11.0 より高いか宣言がなければ失敗する。zig の既定のままでは 13.0 になっていた。同梱する第三者の dylib は検査の対象外で、`minos` を表示するだけ: CI 52957202831 の成果物で、SDL3 は arm64 11.0・x86_64 10.13、**MoltenVK 1.4.2 は 12.0**。Vulkan を使うプログラムには、MoltenVK が宣言する 12.0 が下限になる (macOS 11 で読み込めるかは確かめていない)。
 - x86_64 と arm64 の両方がある (配布物の一覧)。full は約 2.4 MB で、core (約 1.4 MB) にはフレームワークのリンク用 stub がない。
 - CoreFoundation のヘッダは 2018 年のもので、新しい関数は手で宣言が要る (README)。Foundation・AppKit のヘッダはない。これらを使う GUI は対象外 (§9.5)。
 
