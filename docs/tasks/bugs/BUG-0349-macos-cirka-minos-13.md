@@ -34,7 +34,7 @@ zig が自分の既定でリンクしている。`cacher` の段の zig のリ�
 
 - [x] 回帰テスト: `check-cross-artifacts.py` に、`cirka`・`achc` の各スライスとランタイムのオブジェクトの `minos` が 11.0 以下であることの検査を足す (自己試験つき)
 - [x] 修正: 案 A (`ENV MACOSX_DEPLOYMENT_TARGET=11.0`) が効いた (CI 52966809694)。案: (A) ビルドで `MACOSX_DEPLOYMENT_TARGET=11.0` を設定し、cargo-zigbuild が zig に配備目標を渡すか、zig 0.16 が 11.0 を対象にできるかを確かめる。(B) `cirka`・`achc` を、利用者のプログラムと同じく clang と lld で Open SDK に対してリンクする (D3 の形、`-mmacos-version-min=11.0`。D5 で Open SDK がイメージに入る)
-- [ ] 使う libSystem の記号が 11.0 にあることを、D3 の一覧 (`tests/macos/libsystem-symbols.txt`) と同じ考え方で確かめる
+- [x] 使う libSystem の記号が 11.0 にあることを、D3 の一覧 (`tests/macos/libsystem-symbols.txt`) と同じ考え方で確かめる
 - [x] CI の `ci-cross: macos-runtime` で、`cirka`・`achc` の 2 つのスライスが minos 11.0 以下になる (CI 52966809694。Open SDK でも同じ)
 
 ## メモ
@@ -85,3 +85,25 @@ CI (`ci-cross: macos-runtime,macos-open-sdk`) で見ること: `check-macos.log`
 - x86_64 のランタイムのオブジェクトは、前は 284 個すべて 10.12 で、いまは 10.12 から 11.0 まで。ランタイムのクレート自身のオブジェクトが 11.0 になり、前もってビルドされた標準ライブラリのオブジェクトが 10.12 のままと読める (推測。版ごとの個数は数えていない)。
 - clippy は失敗した: `error: function `macho` is never used` (`tests/cross_build.rs:2189`)。試験を書き換えたとき、補助関数 `macho` の最後の呼び手がなくなっていた。47af04f8 で消した。clippy が落ちたので試験 (misc) は流れていない (skipped)。次の CI で確かめる。
 - 同梱の MoltenVK 1.4.2 の minos 12.0 は、BUG-0350 として起票した。
+
+### 使う libSystem の記号 (2026-12-31)
+
+`cirka`・`achc` が libSystem から使う記号の一覧 `tests/macos/compiler-libsystem-symbols.txt` (211 の名前) を作り、`scripts/check-cross-artifacts.py` が成果物の各スライスで、(1) 読み込む dylib が `/usr/lib/libSystem.B.dylib` だけであること、(2) 未定義の外部記号がすべて一覧にあること、(3) `LC_SYMTAB`・`LC_DYSYMTAB` があること、を確かめる (どれも満たさなければ `FAIL`)。`ok` の行は `199 and 202 imports from libSystem` のように数を示す。`tests/macos_link.rs` が一覧の形と、名前が Open SDK 11.3 の stub にあることを確かめる (D3 の一覧と同じ条件)。設計は 23 §5.5。
+
+数え方 (CI 52966809694 の macOS の `cirka`・`achc` (fat32、x86_64 と arm64) と、固定した Open SDK 11.3 の配布物を、Python で読んだだけ。実行していない):
+
+- 各スライスの dylib: すべて `/usr/lib/libSystem.B.dylib` だけ。
+- 未定義の外部記号: `LC_DYSYMTAB` の `iundefsym` から `nundefsym` 個を `LC_SYMTAB` の表から読んだ。`cirka` 199 (x86_64)・202 (arm64)、`achc` 199・202。4 つの和集合が **211 の名前**。D3 の一覧 (195 の名前) にも載るのは 109。
+- bind: 束縛は dyld info (`LC_DYLD_INFO_ONLY`。chained fixups ではない)。bind と lazy bind の opcode が名指す記号は、`cirka` が各スライス 137、`achc` が各スライス 135、4 つのスライスで 146 (weak はない)。**211 のうち 65 はどのスライスにも bind されず**、dyld が起動のときに探さない (デッドストリップされたコードの名前の残りと読める。推測)。`__availability_version_check`・`_preadv`・`_pwritev`・ソケットの呼び出しが含まれる。
+- stub: `usr/lib/libSystem.B.tbd` の記号の語を数えて、211 すべてが載る (stub の記号は 3988)。
+- ヘッダ: `usr/include` の `.h` を、コメントと `#` の行を除き `;`・`}` で文に分け、名前 (`$…` の接尾辞を除く) の後に `(`・`[`・`;`・`=`・`,` が続く文を宣言とみなした。availability は `API_AVAILABLE`・`__OSX_AVAILABLE*`・`__DARWIN_ALIAS_STARTING` などの記述から読んだ。211 のうち 208 が宣言され、74 に availability があり (72 が 10.12 以下、2 つが 10.16)、134 は注記なし、3 つ (`__bzero`・`__availability_version_check`・`dyld_stub_binder`) はどのヘッダにもない。11.0 より新しい availability と「使えない」の注記はない。10.16 の 2 つは `preadv`・`pwritev` (`sys/uio.h` の `macos(10.16), ios(14.0)`。macOS 11.0 と同じ版) で、どちらも bind されない。
+- D3 の一覧にない 102 の名前: 101 が宣言され、46 に availability がある。そのうち bind されるのは 61 で、34 は 10.12 以下の注記つき、27 は注記なしの古い POSIX・crt・unwind の名前 (`__NSGetArgc`・`__NSGetArgv`、`__Unwind_Backtrace` など 5 つ、`_chmod`・`_chroot`・`_close$NOCANCEL`・`_confstr`・`_execvp`・`_ioctl`・`_lseek`・`_nanosleep`・`_pause`・`_readv`・`_realpath$DARWIN_EXTSN`・`_setgid`・`_setgroups`・`_setpgid`・`_setsid`・`_setuid`・`_sigaddset`・`_sigemptyset`・`_strerror_r`・`_writev`)。
+
+実際の成果物に当てた結果:
+
+```
+ok   cirka: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, 199 and 202 imports from libSystem
+ok   achc: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, 199 and 202 imports from libSystem
+```
+
+確定していないこと: macOS 11.0 そのものにすべての名前があること (ヘッダと stub は Open SDK 11.3 のもので、availability は「ヘッダの言い分」)。実機の D4 (FEAT-0353) が確かめる。一覧の名前 `dyld_stub_binder` だけは先頭の `_` がない (D3 の一覧と同じ。リンカが書く名前)。
