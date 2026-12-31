@@ -56,8 +56,7 @@
 #                           build-win-tests.sh's, so that the two forms can be
 #                           compared by name
 #
-# Not here (unit 5, FEAT-0351): the GUI and SDL3 programs (they need SDL3.dll
-# and Vulkan files that the mingw form does not ship). The programs get no
+# Not here (unit 5, FEAT-0351): the GUI and SDL3 programs. The programs get no
 # arguments, as in the run harness; the runner sets CIRKA_LEAK_CHECK=1 and
 # CIRKA_STATS=1. A program that fails to link is reported, the others are
 # still linked, and the script then fails.
