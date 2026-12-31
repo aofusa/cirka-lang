@@ -102,3 +102,7 @@ path = "apps.rs"
 [[test]]
 name = "selfhost"
 path = "selfhost.rs"
+
+[[test]]
+name = "macos_link"
+path = "macos_link.rs"

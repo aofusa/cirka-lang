@@ -158,6 +158,8 @@ SHARDS = {
             "test bindgen",
             "test cross_build",
             "test targets",
+            # Linking macOS programs on Linux with the Open SDK (FEAT-0352).
+            "test macos_link",
             "test remote_script",
             # The bidirectional FFI examples (FEAT-1041).
             "test ffi_examples",

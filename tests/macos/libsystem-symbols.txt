@@ -1,0 +1,225 @@
+# The libSystem symbols that a macOS program of CirkaLang, and the runtime
+# (libcirka_rt.a), may leave undefined: the allow-list of tests/macos_link.rs
+# (docs/design/23-distribution.md §5.5, FEAT-0352).
+#
+# One name per line, as `llvm-nm` prints it for Mach-O (with the leading
+# underscore). Blank lines and lines starting with `#` are ignored.
+#
+# A name is added here only after checking that macOS 11.0 has it (the
+# deployment target, ADR-274): its availability in the SDK's headers or the
+# libSystem stub (`usr/lib/libSystem.B.tbd` of the Open SDK 11.3), never just
+# because the test failed. A symbol that is newer than 11.0 makes a program
+# fail to start on macOS 11.0 ("symbol not found"). What is not confirmed is
+# marked `unconfirmed`: FEAT-0353 (D4, a real Mac) settles it.
+#
+# The list is the union of what the runtime's `extern "C"` declarations for
+# macOS name (crates/cirka-runtime/src/sys/{posix,macos}.rs, os.rs, io.rs,
+# evloop.rs, bytes.rs, dense/abi.rs, exception.rs), what clang and LLVM call
+# for generated code (the C library and libm), and what lld adds.
+
+# ---- memory and the C string functions (LLVM's libcalls, compiler-builtins)
+_malloc
+_calloc
+_realloc
+_free
+_mmap
+_munmap
+_madvise
+_mprotect
+_memcpy
+_memmove
+_memset
+_memchr
+_memcmp
+_bcmp
+_strlen
+
+# ---- files and directories (macOS 10.x). x86_64 has the 64-bit inode
+# variants under their own names; arm64 has only the plain ones.
+_open
+_close
+_read
+_write
+_unlink
+_rename
+_mkdir
+_rmdir
+_chdir
+_getcwd
+_dup
+_dup2
+_pipe
+_fcntl
+_isatty
+_fstat
+_stat
+_lstat
+_opendir
+_readdir
+_closedir
+_fstat$INODE64
+_stat$INODE64
+_lstat$INODE64
+_opendir$INODE64
+_readdir$INODE64
+
+# ---- time and randomness
+# clock_gettime is macOS 10.12 and later; getentropy 10.12 and later
+# (unconfirmed: the header's availability was not read).
+_clock_gettime
+_getentropy
+
+# ---- threads
+_pthread_create
+_pthread_join
+_pthread_self
+_pthread_kill
+_pthread_sigmask
+_pthread_attr_init
+_pthread_attr_destroy
+_pthread_attr_setdetachstate
+_pthread_attr_setguardsize
+_pthread_attr_setstacksize
+_pthread_attr_getstack
+_pthread_mutex_init
+_pthread_mutex_destroy
+_pthread_mutex_lock
+_pthread_mutex_trylock
+_pthread_mutex_unlock
+_pthread_cond_init
+_pthread_cond_destroy
+_pthread_cond_signal
+_pthread_cond_broadcast
+_pthread_cond_wait
+_sched_yield
+# Thread-local variables of Mach-O: the descriptors name dyld's bootstrap.
+__tlv_bootstrap
+
+# ---- signals and processes
+_sigaction
+_sigaltstack
+_sigpending
+_sigwait
+_raise
+_kill
+_alarm
+_waitpid
+_fork
+_abort
+__exit
+_posix_spawnp
+_posix_spawn_file_actions_init
+_posix_spawn_file_actions_destroy
+_posix_spawn_file_actions_adddup2
+_posix_spawn_file_actions_addopen
+# macOS 10.7 and later (xnu's spawn.h).
+_posix_spawn_file_actions_addinherit_np
+_posix_spawnattr_init
+_posix_spawnattr_destroy
+_posix_spawnattr_setflags
+_posix_spawnattr_setsigdefault
+_posix_spawnattr_setsigmask
+
+# ---- sockets and events
+_socket
+_bind
+_listen
+_accept
+_connect
+_shutdown
+_getsockname
+_getsockopt
+_setsockopt
+_send
+_sendto
+_recvfrom
+_socketpair
+_getaddrinfo
+_freeaddrinfo
+_gethostname
+_inet_ntop
+_inet_pton
+_kqueue
+_kevent
+_poll
+
+# ---- the environment and limits
+_getenv
+_sysconf
+_getrlimit
+_setrlimit
+___error
+__NSGetEnviron
+
+# ---- libm: the runtime's dense kernels (single precision) and the math
+# functions that LLVM's intrinsics lower to
+_sinf
+_cosf
+_powf
+_sqrtf
+_expf
+_logf
+_fabsf
+_floorf
+_ceilf
+_roundf
+_truncf
+_fmaf
+_fminf
+_fmaxf
+_sin
+_cos
+_tan
+_asin
+_acos
+_atan
+_atan2
+_sinh
+_cosh
+_tanh
+_exp
+_exp2
+_expm1
+_log
+_log2
+_log10
+_log1p
+_pow
+_sqrt
+_cbrt
+_hypot
+_floor
+_ceil
+_round
+_trunc
+_rint
+_nearbyint
+_fabs
+_fmod
+_fma
+_fmin
+_fmax
+_copysign
+_ldexp
+_frexp
+_scalbn
+_remainder
+
+# ---- unwinding: the personality routine reads the unwinder's records.
+# libSystem re-exports libunwind; whether the Open SDK's stub lists them is
+# unconfirmed (23 §5.5): D4.
+__Unwind_GetLanguageSpecificData
+__Unwind_GetIPInfo
+__Unwind_GetRegionStart
+__Unwind_SetGR
+__Unwind_SetIP
+__Unwind_Resume
+__Unwind_RaiseException
+__Unwind_DeleteException
+
+# ---- what the compiler and the linker add
+# clang's probe of large stack frames; macOS 10.15 and later in the SDK's
+# headers (unconfirmed for the stub).
+___chkstk_darwin
+# lld's stubs of x86_64 call dyld's lazy binder (no leading underscore).
+dyld_stub_binder
