@@ -2142,24 +2142,74 @@ fn pe(machine: u16, subsystem: u16, dlls: &[&str]) -> Vec<u8> {
 const CPU_X86_64: u32 = 0x0100_0007;
 const CPU_ARM64: u32 = 0x0100_000C;
 
+/// How a Mach-O file or object declares the minimum macOS it runs on
+/// (BUG-0349): `minos` of `LC_BUILD_VERSION` (0x32, 24 bytes), `version` of
+/// `LC_VERSION_MIN_MACOSX` (0x24, 16 bytes), or nothing. The numbers are
+/// the packed `xxxx.yy.zz`.
+#[derive(Clone, Copy)]
+enum MinOs {
+    Build(u32),
+    VersionMin(u32),
+    Missing,
+}
+
+/// 11.0.0 and 13.0.0 packed as Mach-O does (major << 16).
+const OS_11: u32 = 11 << 16;
+const OS_13: u32 = 13 << 16;
+
+impl MinOs {
+    /// The load command (empty for `Missing`).
+    fn command(self) -> Vec<u8> {
+        let words: Vec<u32> = match self {
+            MinOs::Build(v) => vec![0x32, 24, 1, v, (26 << 16) | (4 << 8), 0],
+            MinOs::VersionMin(v) => vec![0x24, 16, v, (26 << 16) | (4 << 8)],
+            MinOs::Missing => vec![],
+        };
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+}
+
+/// Writes `min` as the first load command of the 64-bit Mach-O header at
+/// `at` (which must have room: 24 bytes after the 32-byte header, and no
+/// other command yet), counting it in the header.
+fn put_min_os(v: &mut [u8], at: usize, min: MinOs) {
+    let cmd = min.command();
+    if cmd.is_empty() {
+        return;
+    }
+    v[at + 32..at + 32 + cmd.len()].copy_from_slice(&cmd);
+    put32(v, at + 16, 1);
+    put32(v, at + 20, cmd.len() as u32);
+}
+
 /// A 64-bit Mach-O header of `ftype` (2: executable) for each cpu, in a
-/// fat file when `fat`. An arm64 slice has an `LC_CODE_SIGNATURE` load
-/// command when `signed` (the other slices never do: x86_64 needs none).
+/// fat file when `fat`, declaring macOS 11.0 as its minimum. An arm64 slice
+/// has an `LC_CODE_SIGNATURE` load command when `signed` (the other slices
+/// never do: x86_64 needs none).
 fn macho(cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
+    macho_min(cpus, fat, ftype, signed, MinOs::Build(OS_11))
+}
+
+/// [`macho`] declaring `min` as the minimum macOS of every slice.
+fn macho_min(cpus: &[u32], fat: bool, ftype: u32, signed: bool, min: MinOs) -> Vec<u8> {
     let thin = |v: &mut [u8], at: usize, cpu: u32| {
         put32(v, at, 0xFEED_FACF);
         put32(v, at + 4, cpu);
         put32(v, at + 12, ftype);
+        put_min_os(v, at, min);
         if signed && cpu == CPU_ARM64 {
-            // One load command of 16 bytes after the 32-byte header.
-            put32(v, at + 16, 1);
-            put32(v, at + 20, 16);
-            put32(v, at + 32, 0x1D);
-            put32(v, at + 36, 16);
+            // A load command of 16 bytes after the minimum-macOS one.
+            let n = u32::from_le_bytes(v[at + 16..at + 20].try_into().unwrap());
+            let size = u32::from_le_bytes(v[at + 20..at + 24].try_into().unwrap());
+            let cmd = at + 32 + size as usize;
+            put32(v, at + 16, n + 1);
+            put32(v, at + 20, size + 16);
+            put32(v, cmd, 0x1D);
+            put32(v, cmd + 4, 16);
         }
     };
     if !fat {
-        let mut v = vec![0u8; 48];
+        let mut v = vec![0u8; 80];
         thin(&mut v, 0, cpus[0]);
         return v;
     }
@@ -2170,7 +2220,7 @@ fn macho(cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
         let e = 8 + 20 * i;
         put32_be(&mut v, e, *cpu);
         put32_be(&mut v, e + 8, 0x1000 * (i as u32 + 1));
-        put32_be(&mut v, e + 12, 32);
+        put32_be(&mut v, e + 12, 80);
         thin(&mut v, 0x1000 * (i + 1), *cpu);
     }
     v
@@ -2186,20 +2236,32 @@ fn usage_of(name: &str) -> &'static [u8] {
     }
 }
 
-/// Like `macho`, with `text` planted in every slice (64 bytes after its
+/// Like `macho`, with `text` planted in every slice (128 bytes after its
 /// start). A fat entry's length covers its whole 0x1000-byte area; a thin
 /// file is lengthened to hold the text.
 fn macho_text(text: &[u8], cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
-    let mut v = macho(cpus, fat, ftype, signed);
+    macho_text_min(text, cpus, fat, ftype, signed, MinOs::Build(OS_11))
+}
+
+/// [`macho_text`] declaring `min` as the minimum macOS.
+fn macho_text_min(
+    text: &[u8],
+    cpus: &[u32],
+    fat: bool,
+    ftype: u32,
+    signed: bool,
+    min: MinOs,
+) -> Vec<u8> {
+    let mut v = macho_min(cpus, fat, ftype, signed, min);
     if fat {
         for (i, _) in cpus.iter().enumerate() {
-            let at = 0x1000 * (i + 1) + 64;
+            let at = 0x1000 * (i + 1) + 128;
             v[at..at + text.len()].copy_from_slice(text);
             put32_be(&mut v, 8 + 20 * i + 12, 0x1000);
         }
     } else {
-        v.resize(64 + text.len(), 0);
-        v[64..].copy_from_slice(text);
+        v.resize(128 + text.len(), 0);
+        v[128..].copy_from_slice(text);
     }
     v
 }
@@ -2208,6 +2270,22 @@ fn macho_text(text: &[u8], cpus: &[u32], fat: bool, ftype: u32, signed: bool) ->
 /// slice.
 fn macho_of(name: &str, cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     macho_text(usage_of(name), cpus, fat, ftype, signed)
+}
+
+/// [`macho_of`] declaring `min` as the minimum macOS.
+fn macho_of_min(name: &str, cpus: &[u32], min: MinOs) -> Vec<u8> {
+    macho_text_min(usage_of(name), cpus, true, 2, true, min)
+}
+
+/// A 64-bit Mach-O object of `cpu` (a runtime archive's member) declaring
+/// `min`: the 32-byte header, then room for one load command.
+fn macho_object(cpu: u32, min: MinOs) -> Vec<u8> {
+    let mut object = vec![0u8; 64];
+    put32(&mut object, 0, 0xFEED_FACF);
+    put32(&mut object, 4, cpu);
+    put32(&mut object, 12, 1);
+    put_min_os(&mut object, 0, min);
+    object
 }
 
 /// A fat32 file (from `macho`) rewritten as a fat64 one: the same slices,
@@ -2682,10 +2760,7 @@ fn darwin_archive_listing(cpu: u32, member: &[u8], names: &[&str]) -> Vec<u8> {
         raw.extend_from_slice(payload);
         ar_member(&header, &raw)
     };
-    let mut object = vec![0u8; 64];
-    put32(&mut object, 0, 0xFEED_FACF);
-    put32(&mut object, 4, cpu);
-    put32(&mut object, 12, 1);
+    let object = macho_object(cpu, MinOs::Build(OS_11));
     let mut lib = b"!<arch>\n".to_vec();
     lib.extend(bsd("__.SYMDEF SORTED", &table));
     lib.extend(bsd("cirka_rt-0123456789abcdef.rcgu.o", &object));
@@ -2707,9 +2782,7 @@ fn the_checker_reads_the_macos_runtime_archives() {
             ("achc", macho_of("achc", &both, true, 2, true)),
         ],
     );
-    let mut object = vec![0u8; 64];
-    put32(&mut object, 0, 0xFEED_FACF);
-    put32(&mut object, 12, 1);
+    let object = macho_object(0, MinOs::Build(OS_11));
     let arm = {
         let mut o = object.clone();
         put32(&mut o, 4, CPU_ARM64);
@@ -2891,6 +2964,150 @@ fn write_sdl3(sdl3: &Path) {
     std::fs::write(a.join("Resources/Info.plist"), "<plist/>\n").unwrap();
 }
 
+/// The floor of the macOS binaries (BUG-0349): the checker's constant is the
+/// version the driver links users' programs for (`--target=<arch>-apple-
+/// macosx<floor>`, in every place `native.rs` names one).
+#[test]
+fn the_checkers_macos_floor_is_the_drivers_target() {
+    let script = std::fs::read_to_string(root().join("scripts/check-cross-artifacts.py")).unwrap();
+    let floor = script
+        .lines()
+        .find_map(|l| l.strip_prefix("MACOS_FLOOR = \""))
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("MACOS_FLOOR in the checker");
+    let driver = std::fs::read_to_string(root().join("crates/cirka-driver/src/native.rs")).unwrap();
+    let versions: Vec<&str> = driver
+        .match_indices("-apple-macosx")
+        .map(|(at, m)| {
+            let rest = &driver[at + m.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    assert!(
+        versions.len() >= 2,
+        "the driver names its macOS target: {versions:?}"
+    );
+    for v in versions {
+        assert_eq!(
+            v, floor,
+            "the driver's macOS target and the checker's floor"
+        );
+    }
+}
+
+/// The minimum macOS (BUG-0349): `cirka`, `achc` (each slice) and the
+/// runtime's objects may ask for 11.0 or less (`LC_BUILD_VERSION` or
+/// `LC_VERSION_MIN_MACOSX`); more, or no declaration, fails and names the
+/// file, the slice or the member and the version.
+#[test]
+fn the_checker_reads_the_minimum_macos_of_the_programs_and_the_runtime() {
+    let both = [CPU_X86_64, CPU_ARM64];
+    let d = fresh("min-os");
+    write_all(
+        &d,
+        &[
+            ("cirka", macho_of("cirka", &both, true, 2, true)),
+            (
+                "achc",
+                macho_of_min("achc", &both, MinOs::VersionMin((10 << 16) | (12 << 8))),
+            ),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("cirka: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0"),
+        "{out}"
+    );
+    assert!(
+        out.contains("achc: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 10.12"),
+        "{out}"
+    );
+    for (min, why) in [
+        (
+            MinOs::Build(OS_13),
+            "slice asks for macOS 13.0, above the floor 11.0",
+        ),
+        (
+            MinOs::Build(OS_11 | 1),
+            "slice asks for macOS 11.0.1, above the floor 11.0",
+        ),
+        (
+            MinOs::Missing,
+            "slice has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX",
+        ),
+    ] {
+        write_all(&d, &[("cirka", macho_of_min("cirka", &both, min))]);
+        let (code, out) = check("macos", &d, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("cirka: the x86_64 ") && out.contains(why),
+            "{why}: {out}"
+        );
+        assert!(!out.contains("achc: the"), "{out}");
+        assert!(!out.contains("Traceback"), "{out}");
+    }
+    // The runtime's objects.
+    write_all(&d, &[("cirka", macho_of("cirka", &both, true, 2, true))]);
+    std::fs::create_dir_all(d.join("rt/aarch64-apple-darwin")).unwrap();
+    let lib = d.join("rt/aarch64-apple-darwin/libcirka_rt.a");
+    std::fs::write(
+        &lib,
+        darwin_archive(CPU_ARM64, &macho_object(CPU_ARM64, MinOs::Build(OS_11))),
+    )
+    .unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("2 Mach-O objects for arm64, minos 11.0"),
+        "{out}"
+    );
+    std::fs::write(
+        &lib,
+        darwin_archive(
+            CPU_ARM64,
+            &macho_object(CPU_ARM64, MinOs::VersionMin((10 << 16) | (12 << 8))),
+        ),
+    )
+    .unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("minos 10.12 to 11.0"), "{out}");
+    for (min, why) in [
+        (
+            MinOs::Build(OS_13),
+            "second.o' asks for macOS 13.0, above the floor 11.0",
+        ),
+        (
+            MinOs::Missing,
+            "second.o' has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX",
+        ),
+    ] {
+        std::fs::write(
+            &lib,
+            darwin_archive(CPU_ARM64, &macho_object(CPU_ARM64, min)),
+        )
+        .unwrap();
+        let (code, out) = check("macos", &d, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(
+            out.contains("FAIL") && out.contains("libcirka_rt.a: member '") && out.contains(why),
+            "{why}: {out}"
+        );
+    }
+    // The checker's own self-test covers the same cases.
+    let r = Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/check-cross-artifacts.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+}
+
 /// `sdl3/` of the Mac (FEAT-0335): the install name of both slices, the
 /// signature of the arm64 one, `libSDL3.dylib` a copy, the headers, and no
 /// symbolic link; `macos --runtime` asks for it.
@@ -3036,10 +3253,7 @@ fn the_macos_runtime_check_includes_sdl3() {
         ("x86_64-apple-darwin", CPU_X86_64),
     ] {
         std::fs::create_dir_all(d.join(format!("rt/{triple}/debug"))).unwrap();
-        let mut object = vec![0u8; 64];
-        put32(&mut object, 0, 0xFEED_FACF);
-        put32(&mut object, 4, cpu);
-        put32(&mut object, 12, 1);
+        let object = macho_object(cpu, MinOs::Build(OS_11));
         for sub in ["", "debug/"] {
             std::fs::write(
                 d.join(format!("rt/{triple}/{sub}libcirka_rt.a")),
