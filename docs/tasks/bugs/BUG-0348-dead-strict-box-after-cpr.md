@@ -1,6 +1,6 @@
 # BUG-0348: CPR の worker に、使わない正格な束縛 (`Lazy#` の箱とサンク) が残る
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor (性能。main にもある。`bench/lazy-nth` の `mapS` で、1 要素ごとに割り当て 2 つと解放 2 つが無駄になる)
 - 発見箇所: BUG-0347 の調査。callgrind の関数ごとの数 52864992728 (base は main + BUG-0346 の e40a422b)、最適化後の Core 52839650145 (main)、MIR 52868881866 (BUG-0344 の木)
 - 関連: BUG-0347, BUG-0344
@@ -48,7 +48,7 @@
 - [x] 試験: Core の形 (使われない `let!` の箱が消える。`crates/cirka-core/src/tests.rs` の `opt_removes_dead_strict_box_of_a_suspended_field`、
   正格なフィールド・線形の変数・unboxed の型のフィールドでは残る `opt_keeps_dead_strict_box_of_a_strict_field`・`opt_keeps_dead_strict_box_of_a_suspended_linear_variable`・`opt_keeps_dead_strict_box_of_an_unboxed_field`)
 - [x] 試験: `bench/lazy-nth` の割り当ての数 (`tests/cirkalang/run/v010/lazy_nth_allocs.cirka`。bench の 2 つのループを 1000 要素で、`-- max-allocs: 10000`)
-- [ ] 全体の実行・IR の門・速さの比較
+- [x] 全体の実行・IR の門・速さの比較 (全体の実行 52978687467、IR の門 52989605734 を main の 52999171401 と比べた、速さの比較 52991310521。下のメモ)
 
 ## メモ
 
@@ -63,3 +63,15 @@
   規則と健全性は 06-ir.md §1.3 の不要束縛の除去に書いた。
 - 2026-12-31: 独立のレビュー: 規則は健全 (反例なし)、試験の確かめ方が誤り (印字は `data` と `extern` の宣言を常に含むので、`Lazy#` と `extern mk` の文字列では消えたかどうかが分からない)。構築子 `con Lazy#` と呼び出し `(extern mk x` で確かめるように直し、unboxed の型のフィールドの試験を足した。insta のスナップショットはない。`tests/core` と `tests/mir` は標準出力と割り当ての上限 (`opt-max-allocs`) を比べるので、割り当てが減っても変わらない。
 - 2026-12-31: 割り当ての数 (実行時の `cirka-stats:` の `allocs`。上限 0 の `-- max-allocs:` で落とし、試験の誤りの文に出た数を読んだ。どちらもデバッグのランタイムの行 `[debug] allocs = Some(N)`): `lazy_nth_allocs` は直しの前 (00114621 の上、CI 52932995477) が 15015、直しの後 (54e15bb9 の上、CI 52934624007) が 9009。差の 6006 は、worker の呼び出し 3003 回 (1 つめのループの `from` 1001 回、2 つめのループの `from` と `mapS` 1001 回ずつ) に 2 つずつ (箱とサンク)。上限 10000 は、9009 と、`mapS` だけが箱を残したときの 11011 のほぼ中間。測った 2 つのコミットは診断用の枝にだけあり、main には入れない。
+- 2026-12-31: CI と統合。3c070f9e (main 08ce5b51 の直系) で、次のとおり。
+  - **全体の実行 52978687467 は緑。** 試した木 a7e5333d は 3c070f9e の木と同じ。数の違いは 2 つだけ: 新しい試験 `lazy_nth_allocs` が実行・書式の 2 つ・targets の 4 か所で数えられたことと、`cirka_core` の単体の 4 つ。
+  - **IR の門 52989605734 を、main 08ce5b51 の IR の門 52999171401 と比べた。** 共通の 1033 のうち、変わったのは 5 つ:
+    - `bench/lazy-nth`: 127107 → 110494 B、サンク 4 → 2
+    - `lazy_stream`: 221559 → 176301 B、サンク 10 → 5 (`#debug` は 139313 → 119627 B、10 → 5)
+    - `drop_spec_nested_fields`: 120760 → 114939 B、サンク 2 → 1 (`#debug` は 88666 → 86698 B、2 → 1)
+    - 大きさとサンクがともに増えたものは 0。新しいのは `lazy_nth_allocs` の 2 つ。
+  - **速さの比較 52991310521 (base 08ce5b51) は印が 0。**
+    - 実時間の幾何平均は 0.977、命令数の幾何平均は 0.9795。
+    - `lazy-nth` は 1,317 → 686 ms (0.521)、命令数は 0.602。
+  - **macos-open-sdk 52994357981 は緑。**
+  - レビューの条件 (変わるのは前と同じ 3 つのプログラムだけで、大きさとサンクが増えた版が 0、速さの印が 0、macos-open-sdk が緑) をすべて満たしたので、2026-12-31 16:59 UTC に main を 3c070f9e へ早送りした。
