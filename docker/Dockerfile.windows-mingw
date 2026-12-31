@@ -1,0 +1,162 @@
+# syntax=docker/dockerfile:1
+# Real Windows programs linked in the mingw form (FEAT-0351, D2, unit 2;
+# docs/design/23-distribution.md §4.2, §4.3, §8.1). Built by
+# scripts/build-cross.sh windows-mingw (CI: `ci-cross: windows-mingw`),
+# never run. The last stage `artifact` holds only /tests-win/, which the
+# script copies out with `docker create` and `docker cp`;
+# scripts/check-cross-artifacts.py windows-mingw checks it and
+# scripts/win-run-tests.ps1 runs it on the Windows host.
+#
+# No Microsoft file: every stage starts from ubuntu:24.04, not from the
+# cargo-xwin image of docker/Dockerfile.windows, and none inherits, copies or
+# mounts xwin's cache or any MSVC CRT or Windows SDK file. The C side of the
+# link is the pinned llvm-mingw release alone ([llvm-mingw] of
+# dist/pins.toml: the URL, the size and the SHA-256 are checked right after
+# the download, and a mismatch stops the build); the Windows files of Rust
+# are rustup's rust-std of x86_64-pc-windows-msvc, which builds the runtime.
+#
+# Stages (the first three are those of Dockerfile.windows-mingw-trial, without
+# its gnullvm and trial stages):
+#   tool        Ubuntu 24.04, gcc (the Linux linker of rustc), python3, the
+#               Rust toolchain of rust-toolchain.toml (pinned and asserted,
+#               as in Dockerfile.windows) with x86_64-pc-windows-msvc
+#   llvm-mingw  the pinned release, unpacked in /opt/llvm-mingw; its LLVM
+#               major version is checked against the LLVM_VERSION that
+#               scripts/build-cross.sh passes (the dev image's, the major the
+#               driver's clang check compares)
+#   rust        the Linux cirka, and the runtime (release and debug) for
+#               x86_64-pc-windows-msvc (cirka_rt.lib). The runtime is a
+#               no_std staticlib: rustc runs no linker for it and the archive
+#               names no C runtime (23 §1.3), so it builds here without an SDK
+#   layout      scripts/build-mingw-layout.sh: the installation tree /layout
+#               (bin/cirka, libexec/llvm/, lib/cirka/{sysroot,rt}, lib/cirkalang/)
+#               from the pinned llvm-mingw and the files of `rust`
+#   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
+#               sources of the compiler or the libraries: only the tree and
+#               what scripts/build-win-tests-mingw.sh reads (the program list
+#               and the programs of tests/cirkalang/run). It installs what the
+#               tools of the tree need from the system (libstdc++6, zlib1g,
+#               libzstd1: 23 §6.1, D1a) and links the programs with the real
+#               driver
+#   artifact    FROM scratch: /tests-win/
+
+# ==========================================
+# 1. Tools
+# ==========================================
+FROM ubuntu:24.04 AS tool
+
+ARG RUST_CHANNEL=
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH \
+    CARGO_INCREMENTAL=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev python3 xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain of the repository (the channel of rust-toolchain.toml, which
+# scripts/build-cross.sh passes). RUSTUP_TOOLCHAIN pins it, so that the
+# toolchain file does not make rustup fetch its components in /app.
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}" \
+    && rustup target add --toolchain "${RUST_CHANNEL}" x86_64-pc-windows-msvc
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+# ==========================================
+# 2. llvm-mingw (dist/pins.toml)
+# ==========================================
+FROM tool AS llvm-mingw
+
+ARG LLVM_VERSION=
+COPY dist/pins.toml /pins/pins.toml
+RUN set -eu; \
+    test -n "${LLVM_VERSION}" \
+        || { echo "pass --build-arg LLVM_VERSION=<major of the dev image> (scripts/build-cross.sh does)" >&2; exit 1; }; \
+    python3 -I -c 'import shlex, sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb")); g = p["llvm-mingw"]; a = g["linux-x86_64"]; print("\n".join(k + "=" + shlex.quote(str(v)) for k, v in (("release", g["release"]), ("llvm", g["llvm_version"]), ("crt", g["crt"]), ("file", a["file"]), ("url", a["url"]), ("size", a["size"]), ("sha", a["sha256"]))))' \
+        /pins/pins.toml > /pins/llvm-mingw.env; \
+    . /pins/llvm-mingw.env; \
+    test "$crt" = ucrt || { echo "dist/pins.toml: [llvm-mingw] is not the UCRT release ($crt)" >&2; exit 1; }; \
+    test "${llvm%%.*}" = "${LLVM_VERSION}" \
+        || { echo "dist/pins.toml: llvm-mingw has LLVM $llvm, the dev image's LLVM_VERSION is ${LLVM_VERSION}" >&2; exit 1; }; \
+    curl -fsSL --retry 3 -o "/tmp/$file" "$url"; \
+    got="$(wc -c < "/tmp/$file")"; \
+    test "$got" = "$size" || { echo "$file is $got bytes, dist/pins.toml says $size" >&2; exit 1; }; \
+    echo "$sha  /tmp/$file" | sha256sum -c - \
+        || { echo "SHA-256 of $file does not match dist/pins.toml" >&2; exit 1; }; \
+    mkdir -p /opt/llvm-mingw; \
+    tar -xJf "/tmp/$file" -C /opt/llvm-mingw --strip-components=1; \
+    rm -f "/tmp/$file"; \
+    ls -l /opt/llvm-mingw/bin/clang /opt/llvm-mingw/bin/ld.lld \
+        /opt/llvm-mingw/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o /opt/llvm-mingw/x86_64-w64-mingw32/lib/libucrt.a \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/libmingwex.a
+
+# ==========================================
+# 3. The Linux cirka and the runtime
+# ==========================================
+FROM tool AS rust
+
+WORKDIR /app
+COPY . /app
+
+# The msvc runtime with today's flags (Dockerfile.windows: +crt-static, for
+# `cfg(target_feature = "crt-static")`; the runtime's sources have no such
+# cfg), release and debug.
+RUN set -eux; \
+    cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
+    m=x86_64-pc-windows-msvc; \
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --target-dir "target/rt-$m"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --features debug-rt --target-dir "target/rt-debug-$m"; \
+    mkdir -p /rt/msvc/debug; \
+    cp "target/rt-$m/$m/release/cirka_rt.lib" /rt/msvc/cirka_rt.lib; \
+    cp "target/rt-debug-$m/$m/release/cirka_rt.lib" /rt/msvc/debug/cirka_rt.lib; \
+    ls -l /rt/msvc /rt/msvc/debug
+
+# ==========================================
+# 4. The installation tree
+# ==========================================
+FROM rust AS layout
+
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+RUN LLVM_MINGW=/opt/llvm-mingw \
+        CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+        RT_MSVC=/rt/msvc \
+        bash scripts/build-mingw-layout.sh /layout
+
+# ==========================================
+# 5. The links
+# ==========================================
+# Nothing of the stages above but the tree: no LLVM on PATH, no
+# /app/lib/cirkalang, no xwin. What the tools of the tree need from the
+# system is D1a's list (FEAT-0350, 23 §6.1).
+FROM ubuntu:24.04 AS link
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libstdc++6 zlib1g libzstd1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=layout /layout /opt/cirka
+WORKDIR /app
+COPY scripts/build-win-tests-mingw.sh scripts/build-win-tests-mingw.sh
+COPY tests/cirkalang/windows-smoke.txt tests/cirkalang/windows-smoke.txt
+COPY tests/cirkalang/run tests/cirkalang/run
+RUN CIRKA_PREFIX=/opt/cirka bash scripts/build-win-tests-mingw.sh /out/tests-win
+
+# ==========================================
+# 6. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=link /out/ /
+ENTRYPOINT ["/tests-win/none"]
