@@ -453,10 +453,12 @@ const BUG0345_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(12
 ///
 /// One line per program and configuration shows whether the timing really
 /// varies (the failure of BUG-0345 held 2 objects on one run, 3 on
-/// another):
+/// another): how many runs held how many objects (`caf_held`), and how
+/// many runs left how many unfreed (`allocs − frees`, `leftover`); on a run
+/// that passes the two are equal.
 ///
 /// ```text
-/// bug0345-repeat <program> <runtime>: runs N, failures F, caf_held {v1: n1, v2: n2}
+/// bug0345-repeat <program> <runtime>: runs N, failures F, caf_held {v1: n1, v2: n2}, leftover {v1: n1, v2: n2}
 /// ```
 ///
 /// The distribution is not asserted on; the test fails when any run fails
@@ -466,9 +468,10 @@ const BUG0345_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(12
 /// Time: a run of these programs is a few thread starts and the handshakes
 /// of the C helper (no sleeps), a few milliseconds with the debug and
 /// release runtimes, a few hundred at most under ThreadSanitizer (the
-/// start of its runtime dominates). With 300 runs that is about 2 to 5
-/// minutes on a CI runner in all, plus 12 builds of the executables (a
-/// second or two each) and, on a cold cache, the build of the runtimes.
+/// start of its runtime dominates: 3 programs × 2 configurations × 300
+/// runs are 1800 starts). That is about 2 to 9 minutes on a CI runner in
+/// all, plus 12 builds of the executables (a second or two each) and, on a
+/// cold cache, the build of the runtimes; `CIRKA_BUG0345_RUNS` lowers N.
 ///
 /// Ignored: it runs only with the control lines of 10-testing.md §6.2
 /// (the way of `ir_hashes`), in the `misc` job:
@@ -545,7 +548,12 @@ fn bug0345_callback_late_repeat() {
         };
         let configs = cirka_integration::native_runs(&cfg, &c).unwrap_or_else(|e| panic!("{e}"));
         if !configs.iter().any(|(_, n, _)| *n == "tsan") {
-            println!("bug0345-repeat {prog}: ThreadSanitizer is not usable here, no tsan runs");
+            // `skipped` with `tsan` on one line: CI's forbidden-skip rule
+            // (scripts/test-counts.py --forbid-skip) fails the run, as CI
+            // requires ThreadSanitizer.
+            println!(
+                "bug0345-repeat {prog}: skipped tsan runs: ThreadSanitizer is not usable here"
+            );
         }
         for (rt, name, alloc) in configs {
             let (exe, ir) = match cirka_integration::build_native(
@@ -561,6 +569,9 @@ fn bug0345_callback_late_repeat() {
             // How many runs held how many objects at exit (`None`: no
             // `caf_held` in the statistics line).
             let mut held: BTreeMap<Option<u64>, usize> = BTreeMap::new();
+            // How many runs left how many objects unfreed (`allocs − frees`;
+            // `None`: no statistics line, or more frees than allocations).
+            let mut left: BTreeMap<Option<u64>, usize> = BTreeMap::new();
             for i in 1..=runs_each {
                 let cmd = cirka_integration::native_command(&exe, &c, rt, alloc, false);
                 let out = match cirka_testkit::run_with_stdin_timeout(
@@ -578,6 +589,12 @@ fn bug0345_callback_late_repeat() {
                 *held
                     .entry(cirka_integration::stat(&out.stderr, "caf_held"))
                     .or_default() += 1;
+                *left
+                    .entry(
+                        cirka_integration::parse_stats(&out.stderr)
+                            .and_then(|(a, f)| a.checked_sub(f)),
+                    )
+                    .or_default() += 1;
                 if let Err(e) = cirka_integration::check_native_output(
                     &c,
                     SUITE,
@@ -593,16 +610,19 @@ fn bug0345_callback_late_repeat() {
                     failures.push(format!("{prog} {name} run {i}: {e}"));
                 }
             }
-            let dist: Vec<String> = held
-                .iter()
-                .map(|(v, n)| match v {
-                    Some(v) => format!("{v}: {n}"),
-                    None => format!("none: {n}"),
-                })
-                .collect();
+            let dist = |m: &BTreeMap<Option<u64>, usize>| {
+                m.iter()
+                    .map(|(v, n)| match v {
+                        Some(v) => format!("{v}: {n}"),
+                        None => format!("none: {n}"),
+                    })
+                    .collect::<Vec<String>>()
+                    .join(", ")
+            };
             println!(
-                "bug0345-repeat {prog} {name}: runs {runs_each}, failures {failed}, caf_held {{{}}}",
-                dist.join(", ")
+                "bug0345-repeat {prog} {name}: runs {runs_each}, failures {failed}, caf_held {{{}}}, leftover {{{}}}",
+                dist(&held),
+                dist(&left)
             );
         }
     }
