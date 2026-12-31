@@ -201,13 +201,25 @@ FROM sdk AS cacher
 # change no output and no cache key), and the lines that name an SDK, a
 # libSystem stub or a sysroot are shown, so that the build log says which SDK
 # files the link of this stage reads (FEAT-0354; the same in both modes).
+# zig runs as rustc's linker, and rustc shows what its linker prints only
+# through two lints: `linker_messages` (warn by default in the toolchain of
+# rust-toolchain.toml) and `linker_info` (allow by default: the lines that it
+# knows to be only informational). The stub crate sets both to warn, so that
+# no line of zig's is held back. The log gives the count of the linker's
+# messages that rustc showed, and a WARNING when no line names an SDK (the
+# log then does not tell which SDK the link reads).
 WORKDIR /stub
 RUN cargo init --name stub --vcs none . \
+    && { echo '#![warn(linker_messages, linker_info)]'; cat src/main.rs; } > src/main.rs.new \
+    && mv src/main.rs.new src/main.rs \
     && { ZIG_VERBOSE_LINK=1 ZIG_VERBOSE_CC=1 cargo zigbuild --release --target universal2-apple-darwin > /tmp/zig-verbose.log 2>&1 \
          || { tail -n 80 /tmp/zig-verbose.log >&2; exit 1; }; } \
+    && echo "messages of the linker that rustc showed: $(grep -c -E 'linker (stderr|stdout):' /tmp/zig-verbose.log || true)" \
     && echo "what zig passes about the macOS SDK:" \
-    && { grep -E 'sysroot|\.sdk|libSystem|\.tbd|-F|-L' /tmp/zig-verbose.log | cut -c1-600 | head -n 40 || true; } \
-    && rm -f /tmp/zig-verbose.log \
+    && { grep -E 'sysroot|syslibroot|\.sdk|libSystem|\.tbd|-F|-L' /tmp/zig-verbose.log > /tmp/zig-sdk.log || true; } \
+    && if [ -s /tmp/zig-sdk.log ]; then cut -c1-600 /tmp/zig-sdk.log | head -n 40; \
+       else echo "WARNING: no line of the link's output names an SDK, a libSystem stub or a sysroot: this log does not tell which SDK zig reads (FEAT-0354)"; fi \
+    && rm -f /tmp/zig-verbose.log /tmp/zig-sdk.log \
     && mkdir -p /zig-cache
 
 # ==========================================
