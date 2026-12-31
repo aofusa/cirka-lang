@@ -34,9 +34,11 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              form (FEAT-0351, D2, unit 2:
                              docker/Dockerfile.windows-mingw, the real
                              driver in an installation tree, no Microsoft
-                             file) and checks the files; uploaded as
-                             `cross-windows-mingw-tests`; not in `all`, and
-                             it may run beside `windows-tests`
+                             file), builds cirka.exe and achc.exe with
+                             gnullvm (unit 3) and checks the files; uploaded
+                             as `cross-windows-mingw-tests` (tests-win/) and
+                             `cross-windows-mingw` (the two compilers); not
+                             in `all`, and it may run beside `windows-tests`
     ci-bench: <sha>          compare the native speed of this commit with the
                              commit <sha> (a full 40-hex SHA) in the job
                              `bench` (scripts/bench-compare.sh, FEAT-1046,
@@ -267,9 +269,13 @@ CROSS_TRIAL = {"windows-mingw-trial": 120}
 # The mingw form's own build (FEAT-0351, D2, unit 2; docker/Dockerfile.windows-
 # mingw, build-cross.sh windows-mingw): name -> timeout. It makes `tests-win/`
 # (so `tests` is "1" for the artifact `cross-windows-mingw-tests`) without
-# `--tests`: the workflow does not pass that flag to it. The time limit is a
+# `--tests`: the workflow does not pass that flag to it. Since unit 3 it also
+# builds cirka.exe and achc.exe with gnullvm (a second release build of the
+# two compilers, in a stage that BuildKit runs beside the Linux cirka and the
+# runtimes, on the same cores): 120 minutes, the limit of the trial, which did
+# comparable work, and not the 90 of unit 2's guess. The limit is still a
 # guess, to be checked on the first run. `all` leaves it out.
-CROSS_MINGW = {"windows-mingw": 90}
+CROSS_MINGW = {"windows-mingw": 120}
 
 
 def control(message, key):

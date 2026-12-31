@@ -90,7 +90,11 @@
 #                            checked with check-cross-artifacts.py
 #                            windows-mingw --list and uploaded as
 #                            cross-windows-mingw-tests (the layout of
-#                            cross-windows-tests, for scripts/win-run-tests.ps1)
+#                            cross-windows-tests, for scripts/win-run-tests.ps1);
+#                            it also builds cirka.exe and achc.exe with
+#                            gnullvm (unit 3, libunwind linked in
+#                            statically), checked by the same call and
+#                            uploaded in cross-windows-mingw
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on
