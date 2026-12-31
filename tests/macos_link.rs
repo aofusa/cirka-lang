@@ -1072,6 +1072,261 @@ fn the_listed_symbols_are_in_the_open_sdk_stub() {
     }
 }
 
+/// The lists of the pinned Open SDK's tree (23 §5.3): one line per regular
+/// file, and one per symbolic link.
+const SDK_FILES_LIST: &str = "dist/open-sdk.files.sha256";
+const SDK_LINKS_LIST: &str = "dist/open-sdk.symlinks";
+/// How many entries 23 §5.3 states for the pinned archive.
+const SDK_FILE_COUNT: usize = 2254;
+const SDK_LINK_COUNT: usize = 111;
+
+/// What to do when the pin of the SDK changes: the lists belong to one archive.
+const SDK_LISTS_HINT: &str = "If the pin of the Open SDK changed (dist/pins.toml), make the two \
+    lists again from the new archive and state the new counts: the commands are in \
+    docs/design/23-distribution.md section 5.3 (and SDK_FILE_COUNT, SDK_LINK_COUNT here).";
+
+fn read_list(rel: &str) -> Vec<u8> {
+    std::fs::read(repo_root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// The files of the list: `(path, hex digest)`, as the bytes of each line.
+fn files_list() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let data = read_list(SDK_FILES_LIST);
+    let body = data.strip_suffix(b"\n").unwrap_or(&data);
+    body.split(|&b| b == b'\n')
+        .map(|l| {
+            assert!(
+                l.len() > 66 && l[64] == b' ' && l[65] == b' ',
+                "{SDK_FILES_LIST}: a line is not `<hex>  <path>`: {}",
+                String::from_utf8_lossy(l)
+            );
+            (l[66..].to_vec(), l[..64].to_vec())
+        })
+        .collect()
+}
+
+/// The links of the list: `(path, target)`.
+fn links_list() -> Vec<(Vec<u8>, Vec<u8>)> {
+    let data = read_list(SDK_LINKS_LIST);
+    let body = data.strip_suffix(b"\n").unwrap_or(&data);
+    body.split(|&b| b == b'\n')
+        .map(|l| {
+            let sep = b" -> ";
+            let at: Vec<usize> = (0..l.len().saturating_sub(sep.len() - 1))
+                .filter(|&i| l[i..].starts_with(sep))
+                .collect();
+            assert!(
+                at.len() == 1,
+                "{SDK_LINKS_LIST}: a line must hold ` -> ` once: {}",
+                String::from_utf8_lossy(l)
+            );
+            (l[..at[0]].to_vec(), l[at[0] + sep.len()..].to_vec())
+        })
+        .collect()
+}
+
+/// The two lists are well formed and have the counts of 23 §5.3. No SDK.
+#[test]
+fn the_open_sdk_lists_are_well_formed() {
+    for rel in [SDK_FILES_LIST, SDK_LINKS_LIST] {
+        let data = read_list(rel);
+        assert!(data.ends_with(b"\n"), "{rel} does not end with LF");
+        assert!(!data.contains(&b'\r'), "{rel} has a CR");
+        assert!(
+            !data.windows(2).any(|w| w == b"\n\n"),
+            "{rel} has an empty line"
+        );
+        assert!(!data.starts_with(b"\n"), "{rel} starts with an empty line");
+    }
+    let files = files_list();
+    for (path, digest) in &files {
+        let shown = String::from_utf8_lossy(path);
+        assert!(
+            path.starts_with(b"./") && path.len() > 2,
+            "{shown}: no `./` prefix"
+        );
+        assert!(
+            !path.contains(&b'\\') && !path.contains(&b'\n'),
+            "{shown}: sha256sum would escape this name"
+        );
+        assert!(
+            digest
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{shown}: the digest is not 64 lowercase hex digits"
+        );
+    }
+    let links = links_list();
+    for (path, target) in &links {
+        let shown = String::from_utf8_lossy(path);
+        assert!(
+            path.starts_with(b"./") && path.len() > 2,
+            "{shown}: no `./` prefix"
+        );
+        assert!(!target.is_empty(), "{shown}: an empty target");
+    }
+    // Byte order of `./<path>` (LC_ALL=C sort -z), no path twice.
+    for (rel, paths) in [
+        (
+            SDK_FILES_LIST,
+            files.iter().map(|f| &f.0).collect::<Vec<_>>(),
+        ),
+        (
+            SDK_LINKS_LIST,
+            links.iter().map(|l| &l.0).collect::<Vec<_>>(),
+        ),
+    ] {
+        for w in paths.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "{rel}: `{}` is not before `{}` (sorted by the bytes of the path, no path twice)",
+                String::from_utf8_lossy(w[0]),
+                String::from_utf8_lossy(w[1])
+            );
+        }
+    }
+    assert_eq!(
+        files.len(),
+        SDK_FILE_COUNT,
+        "files in {SDK_FILES_LIST}. {SDK_LISTS_HINT}"
+    );
+    assert_eq!(
+        links.len(),
+        SDK_LINK_COUNT,
+        "links in {SDK_LINKS_LIST}. {SDK_LISTS_HINT}"
+    );
+}
+
+/// The tree that `tar` unpacked in the image (`CIRKA_OPEN_SDK_DIR`) is the
+/// tree of the two lists, which were made from the archive with Python's
+/// `tarfile` (23 §5.3): the same files with the same SHA-256, the same
+/// symbolic links with the same targets, nothing else. So two unpackings by
+/// two programs give one tree.
+#[test]
+fn the_open_sdk_tree_is_the_tree_of_the_lists() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Some(sdk) = open_sdk() else {
+        return;
+    };
+    let list = repo_root().join(SDK_FILES_LIST);
+    let out = Command::new("sha256sum")
+        .args(["--quiet", "-c"])
+        .arg(&list)
+        .current_dir(&sdk)
+        .output()
+        .expect("run sha256sum");
+    assert!(
+        out.status.success(),
+        "sha256sum -c {} in {} failed ({}).\nstdout:\n{}\nstderr:\n{}\n{SDK_LISTS_HINT}",
+        list.display(),
+        sdk.display(),
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Walk without following a link.
+    fn walk(
+        dir: &Path,
+        rel: &[u8],
+        files: &mut BTreeSet<Vec<u8>>,
+        links: &mut Vec<(Vec<u8>, Vec<u8>)>,
+        other: &mut Vec<Vec<u8>>,
+    ) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        entries.sort();
+        for name in entries {
+            let path = dir.join(&name);
+            let mut r = rel.to_vec();
+            r.push(b'/');
+            r.extend_from_slice(name.as_bytes());
+            let ft = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if ft.is_symlink() {
+                let target = std::fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_vec();
+                links.push((r, target));
+            } else if ft.is_dir() {
+                walk(&path, &r, files, links, other);
+            } else if ft.is_file() {
+                files.insert(r);
+            } else {
+                other.push(r);
+            }
+        }
+    }
+    let (mut files, mut links, mut other) = (BTreeSet::new(), Vec::new(), Vec::new());
+    walk(&sdk, b".", &mut files, &mut links, &mut other);
+    let show = |v: &[Vec<u8>]| {
+        v.iter()
+            .take(20)
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    };
+    assert!(
+        other.is_empty(),
+        "not files, links or directories:\n  {}",
+        show(&other)
+    );
+
+    let listed: BTreeSet<Vec<u8>> = files_list().into_iter().map(|f| f.0).collect();
+    let extra: Vec<Vec<u8>> = files.difference(&listed).cloned().collect();
+    let missing: Vec<Vec<u8>> = listed.difference(&files).cloned().collect();
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "the files of {} differ from {SDK_FILES_LIST}.\nextra ({}):\n  {}\nmissing ({}):\n  {}\n{SDK_LISTS_HINT}",
+        sdk.display(),
+        extra.len(),
+        show(&extra),
+        missing.len(),
+        show(&missing)
+    );
+
+    links.sort();
+    let listed_links = links_list();
+    let line = |l: &(Vec<u8>, Vec<u8>)| {
+        format!(
+            "{} -> {}",
+            String::from_utf8_lossy(&l.0),
+            String::from_utf8_lossy(&l.1)
+        )
+    };
+    let extra: Vec<String> = links
+        .iter()
+        .filter(|l| !listed_links.contains(l))
+        .map(line)
+        .collect();
+    let missing: Vec<String> = listed_links
+        .iter()
+        .filter(|l| !links.contains(l))
+        .map(line)
+        .collect();
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "the links of {} differ from {SDK_LINKS_LIST}.\nextra ({}):\n  {}\nmissing ({}):\n  {}\n{SDK_LISTS_HINT}",
+        sdk.display(),
+        extra.len(),
+        extra
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n  "),
+        missing.len(),
+        missing
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    );
+}
+
 /// A clang that only records what it was asked: `--version` answers as clang
 /// 23, any other call writes its arguments, one per line, to the file named
 /// by `CIRKA_FAKE_CLANG_LOG` and creates the output of `-o`.
