@@ -29,9 +29,20 @@ csqrtl and ctanl, all of the long double complex functions) reference
 hypotl, coshl and sinhl, which the removed members define. A C library that
 a program links through its own `link` clause (FFI) and that uses those
 seven functions, or any of the removed long double functions, cannot be
-linked with this libmingwex.a. No double or float function references a
-removed symbol. lgamma and lgammaf are also in libucrt.a (shipped), so a
-program that uses them links against the UCRT's.
+linked with this libmingwex.a. No remaining double or float function
+references a removed symbol.
+
+lgamma and lgammaf are lost for ordinary calls as well. The shipped
+libucrt.a has them only as DATA imports (__imp_lgamma and __imp_lgammaf,
+without a call thunk), because mingw-w64 prefers its own versions (the
+UCRT's do not set signgam). A call without __declspec(dllimport) can then
+only be resolved by the linker's automatic import, as a 32-bit runtime
+pseudo-relocation: lld warns that this can fail depending on the memory
+layout, and the start-up code of mingw-w64 stops the program when the value
+does not fit in 32 bits (a DLL more than 2 GB away). A declaration with
+__declspec(dllimport) uses __imp_lgamma or __imp_lgammaf directly and does
+not take this path. (This is read from the sources of lld and mingw-w64; it
+has not been tried.)
 
 The list of the removed members is dist/mingw-w64-removed-members.txt of the
 source tree of the CirkaLang project, and scripts/build-mingw-layout.sh
