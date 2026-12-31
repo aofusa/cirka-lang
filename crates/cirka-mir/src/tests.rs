@@ -4069,6 +4069,490 @@ c2:
     assert_eq!((r.exit_code, r.leaked), (0, 0));
 }
 
+// ---- BUG-0347: where the nested drop must not be split, or splits otherwise ----
+
+/// The cases of `NESTED_MAIN`, with the shared cell last and dropped just
+/// before `ret`, so that `main` itself has no drop of a known constructor
+/// followed by an allocation: every reuse counted is one of `thunk`.
+const NESTED_MAIN_LAST_SHARED: &str = r#"
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let l1 = alloc L.L(i2)
+  let s1 = alloc S.Cons(i1, l1)
+  let r1 = call thunk(s1)
+  drop r1
+  let i5 = alloc I.I(5)
+  let i6 = alloc I.I(6)
+  let i7 = alloc I.I(7)
+  let l3 = alloc L.L(i7)
+  dup l3
+  let s3 = alloc S.Cons(i5, l3)
+  let s4 = alloc S.Cons(i6, l3)
+  let r3 = call thunk(s3)
+  drop r3
+  let r4 = call thunk(s4)
+  drop r4
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let l2 = alloc L.L(i4)
+  let s2 = alloc S.Cons(i3, l2)
+  dup s2
+  let r2 = call thunk(s2)
+  drop r2
+  drop s2
+  ret 0
+}
+"#;
+
+/// The token of `let tok = drop_reuse x` in `f`.
+fn reuse_token_of(m: &Module, f: &str, x: &str) -> Option<String> {
+    let want = format!("drop_reuse {x}");
+    crate::print::print_function(m, m.func(f).unwrap())
+        .lines()
+        .find_map(|l| {
+            let (lhs, rhs) = l.trim().split_once(" = ")?;
+            (rhs == want).then(|| lhs.trim_start_matches("let ").to_string())
+        })
+}
+
+/// The token that the allocation of `v` in `f` reuses.
+fn reused_by(m: &Module, f: &str, v: &str) -> Option<String> {
+    let head = format!("let {v} = alloc ");
+    crate::print::print_function(m, m.func(f).unwrap())
+        .lines()
+        .find_map(|l| {
+            let l = l.trim();
+            l.strip_prefix(&head)?
+                .rsplit_once(" reuse ")
+                .map(|(_, t)| t.to_string())
+        })
+}
+
+fn optimized_and_verified(src: &str) -> Module {
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::reuse::optimize(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    m
+}
+
+/// (a) The box is dup'd (kept in the result), so it is owned elsewhere and
+/// its count is not the cell's alone: no split. Only the cell is reused.
+#[test]
+fn nested_drop_is_not_split_when_the_box_is_dupped() {
+    let src = format!(
+        "{NESTED_TYPES}
+fn thunk(s: ptr @owned) -> ptr {{
+entry:
+  switch s {{ S.Cons => c1 }}
+c1:
+  let h = proj s S.Cons.h
+  dup h
+  let b = proj s S.Cons.t
+  dup b
+  switch b {{ L.L => c2 }}
+c2:
+  let t = proj b L.L.v
+  dup t
+  drop s
+  let (r, r1) = call step(h, t)
+  let b2 = alloc L.L(r1)
+  let c = alloc S.Cons(r, b2)
+  let p = alloc S.Cons(c, b)
+  ret p
+}}
+{NESTED_MAIN_LAST_SHARED}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(lines.iter().any(|l| l == "drop_reuse s"), "{lines:#?}");
+    // `other[b]` (the dup, and the allocation of `p`): `b` keeps its one
+    // `dup b` and is never dropped here.
+    assert_eq!(lines.iter().filter(|l| *l == "dup b").count(), 1);
+    assert!(
+        !lines.iter().any(|l| l == "drop b" || l == "drop_reuse b"),
+        "{lines:#?}"
+    );
+    // The cell takes the first allocation of its size (`c`); `b2` and `p`
+    // allocate.
+    assert_eq!(
+        reused_by(&m, "thunk", "c"),
+        reuse_token_of(&m, "thunk", "s")
+    );
+    assert_eq!(reusing_allocs(&m, "thunk"), 1, "{lines:#?}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    // The cell is unique in the first three calls, shared in the last.
+    assert_eq!(r.stats.reuses, 3, "{:?}", r.stats);
+}
+
+/// (b) A `set` writes a field of the cell before the drop: the box read
+/// from it may no longer be the one `drop y` reaches, so no split
+/// (`written`). The cell itself is still reused. Not run: the `set` drops
+/// nothing, so the old head would leak; only the shape is checked.
+#[test]
+fn nested_drop_is_not_split_after_a_set_on_the_cell() {
+    let src = format!(
+        "{NESTED_TYPES}
+fn thunk(s: ptr @owned) -> ptr {{
+entry:
+  switch s {{ S.Cons => c1 }}
+c1:
+  let n = alloc I.I(9)
+  set s S.Cons.h = n
+  let h = proj s S.Cons.h
+  let b = proj s S.Cons.t
+  let t = proj b L.L.v
+  dup h
+  dup t
+  drop s
+  let (r, r1) = call step(h, t)
+  let b2 = alloc L.L(r1)
+  let c = alloc S.Cons(r, b2)
+  ret c
+}}
+{NESTED_MAIN}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(&lines, &["dup h", "dup t", "drop_reuse s"]),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l == "dup b" || l == "drop b" || l == "drop_reuse b"),
+        "{lines:#?}"
+    );
+    assert_eq!(reused_by(&m, "thunk", "b2"), None);
+    assert_eq!(reusing_allocs(&m, "thunk"), 1, "{lines:#?}");
+}
+
+/// (c) The only allocation of the box's size (`b2`) is taken by an earlier
+/// drop of the same size in the block (`drop q`), as the pairing takes
+/// them in order: no split, `q` and the cell are reused.
+#[test]
+fn nested_drop_is_not_split_when_an_earlier_drop_takes_the_allocation() {
+    let src = format!(
+        "{NESTED_TYPES}
+fn thunk(s: ptr @owned, q: ptr @owned) -> ptr {{
+entry:
+  switch s {{ S.Cons => c1 }}
+c1:
+  let h = proj s S.Cons.h
+  let b = proj s S.Cons.t
+  let t = proj b L.L.v
+  let qv = proj q L.L.v
+  drop q
+  dup h
+  dup t
+  drop s
+  let (r, r1) = call step(h, t)
+  let b2 = alloc L.L(r1)
+  let c = alloc S.Cons(r, b2)
+  ret c
+}}
+fn main() -> i64 {{
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let l1 = alloc L.L(i2)
+  let s1 = alloc S.Cons(i1, l1)
+  let i3 = alloc I.I(3)
+  let q1 = alloc L.L(i3)
+  let r1 = call thunk(s1, q1)
+  drop r1
+  ret 0
+}}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(&lines, &["dup h", "dup t", "drop_reuse s"]),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l == "dup b" || l == "drop b" || l == "drop_reuse b"),
+        "{lines:#?}"
+    );
+    let tq = reuse_token_of(&m, "thunk", "q");
+    assert!(tq.is_some(), "{lines:#?}");
+    assert_eq!(reused_by(&m, "thunk", "b2"), tq);
+    assert_eq!(
+        reused_by(&m, "thunk", "c"),
+        reuse_token_of(&m, "thunk", "s")
+    );
+    assert_eq!(reusing_allocs(&m, "thunk"), 2, "{lines:#?}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    assert_eq!(r.stats.reuses, 2, "{:?}", r.stats);
+}
+
+/// (d) The cell and the box have the same size (`L` in `L`), with two
+/// allocations of that size: the cell's drop comes first and takes the
+/// first one (`a1`), the box's the second (`a2`), in the split's
+/// simulation and in the pairing alike.
+#[test]
+fn nested_drop_of_the_same_size_gives_the_first_allocation_to_the_cell() {
+    let src = format!(
+        "{NESTED_TYPES}
+fn thunk(y: ptr @owned) -> ptr {{
+entry:
+  switch y {{ L.L => c1 }}
+c1:
+  let b = proj y L.L.v
+  let c = proj b L.L.v
+  dup c
+  drop y
+  let a1 = alloc L.L(c)
+  let a2 = alloc L.L(a1)
+  ret a2
+}}
+fn main() -> i64 {{
+entry:
+  let i1 = alloc I.I(1)
+  let b1 = alloc L.L(i1)
+  let y1 = alloc L.L(b1)
+  let r1 = call thunk(y1)
+  drop r1
+  let i3 = alloc I.I(3)
+  let b3 = alloc L.L(i3)
+  dup b3
+  let y3 = alloc L.L(b3)
+  let y4 = alloc L.L(b3)
+  let r3 = call thunk(y3)
+  drop r3
+  let r4 = call thunk(y4)
+  drop r4
+  let i2 = alloc I.I(2)
+  let b2 = alloc L.L(i2)
+  let y2 = alloc L.L(b2)
+  dup y2
+  let r2 = call thunk(y2)
+  drop r2
+  drop y2
+  ret 0
+}}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(&lines, &["dup b", "drop_reuse y", "dup c", "drop_reuse b"]),
+        "{lines:#?}"
+    );
+    let ty = reuse_token_of(&m, "thunk", "y");
+    let tb = reuse_token_of(&m, "thunk", "b");
+    assert!(ty.is_some() && tb.is_some() && ty != tb, "{lines:#?}");
+    assert_eq!(reused_by(&m, "thunk", "a1"), ty);
+    assert_eq!(reused_by(&m, "thunk", "a2"), tb);
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    // Both unique: 2; the box shared by two cells: 1, then 2; the cell
+    // shared: 0.
+    assert_eq!(r.stats.reuses, 5, "{:?}", r.stats);
+}
+
+const TWO_BOXES_TYPES: &str = "type P { P = 0 { a: ptr, b: ptr } }";
+
+/// A cell with two boxes, both unique in the first call; in the second
+/// the second box is shared (kept by `main`).
+const TWO_BOXES_MAIN: &str = r#"
+fn main() -> i64 {
+entry:
+  let i1 = alloc I.I(1)
+  let i2 = alloc I.I(2)
+  let l1 = alloc L.L(i1)
+  let l2 = alloc L.L(i2)
+  let y1 = alloc P.P(l1, l2)
+  let r1 = call thunk(y1)
+  drop r1
+  let i3 = alloc I.I(3)
+  let i4 = alloc I.I(4)
+  let l3 = alloc L.L(i3)
+  let l4 = alloc L.L(i4)
+  dup l4
+  let y2 = alloc P.P(l3, l4)
+  let r2 = call thunk(y2)
+  drop r2
+  drop l4
+  ret 0
+}
+"#;
+
+/// (e) Two boxes, each with its field dup'd, and an allocation for each:
+/// both are split off, in the order of their dups, and each takes the
+/// allocations in that order (cell `p`, `b1` `n1`, `b2` `n2`).
+#[test]
+fn nested_drop_with_two_boxes_splits_both() {
+    let src = format!(
+        "{NESTED_TYPES}{TWO_BOXES_TYPES}
+fn thunk(y: ptr @owned) -> ptr {{
+entry:
+  switch y {{ P.P => c1 }}
+c1:
+  let b1 = proj y P.P.a
+  let b2 = proj y P.P.b
+  let x1 = proj b1 L.L.v
+  let x2 = proj b2 L.L.v
+  dup x1
+  dup x2
+  drop y
+  let n1 = alloc L.L(x1)
+  let n2 = alloc L.L(x2)
+  let p = alloc P.P(n1, n2)
+  ret p
+}}
+{TWO_BOXES_MAIN}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(
+            &lines,
+            &[
+                "dup b1",
+                "dup b2",
+                "drop_reuse y",
+                "dup x1",
+                "drop_reuse b1",
+                "dup x2",
+                "drop_reuse b2",
+            ]
+        ),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        reused_by(&m, "thunk", "p"),
+        reuse_token_of(&m, "thunk", "y")
+    );
+    assert_eq!(
+        reused_by(&m, "thunk", "n1"),
+        reuse_token_of(&m, "thunk", "b1")
+    );
+    assert_eq!(
+        reused_by(&m, "thunk", "n2"),
+        reuse_token_of(&m, "thunk", "b2")
+    );
+    assert_eq!(reusing_allocs(&m, "thunk"), 3, "{lines:#?}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    // 3 in the first call; 2 in the second (`b2` is shared).
+    assert_eq!(r.stats.reuses, 5, "{:?}", r.stats);
+}
+
+/// (e) Two boxes but one allocation of their size: the first box in the
+/// order of the dups takes it, whatever field it is built from; the
+/// second keeps the nested form (`dup x2` before the cell's drop).
+#[test]
+fn nested_drop_with_two_boxes_and_one_allocation_splits_the_first() {
+    let src = format!(
+        "{NESTED_TYPES}{TWO_BOXES_TYPES}
+fn thunk(y: ptr @owned) -> ptr {{
+entry:
+  switch y {{ P.P => c1 }}
+c1:
+  let b1 = proj y P.P.a
+  let b2 = proj y P.P.b
+  let x1 = proj b1 L.L.v
+  let x2 = proj b2 L.L.v
+  dup x1
+  dup x2
+  drop y
+  let n = alloc L.L(x2)
+  let p = alloc P.P(x1, n)
+  ret p
+}}
+{TWO_BOXES_MAIN}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(
+            &lines,
+            &[
+                "dup x2",
+                "dup b1",
+                "drop_reuse y",
+                "dup x1",
+                "drop_reuse b1",
+            ]
+        ),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l == "dup b2" || l == "drop b2" || l == "drop_reuse b2"),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        reused_by(&m, "thunk", "p"),
+        reuse_token_of(&m, "thunk", "y")
+    );
+    assert_eq!(
+        reused_by(&m, "thunk", "n"),
+        reuse_token_of(&m, "thunk", "b1")
+    );
+    assert_eq!(reusing_allocs(&m, "thunk"), 2, "{lines:#?}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    assert_eq!(r.stats.reuses, 4, "{:?}", r.stats);
+}
+
+/// (f) The box's field dup'd twice (the backend's drop specialization
+/// falls back to the generic drop): both dups move after the cell's drop,
+/// so the field still gains two, and the result is balanced: it passes
+/// the verifier and runs without a leak in the four cases, from the
+/// split and from scratch (Perceus again, then the reuse analysis).
+#[test]
+fn nested_drop_with_a_field_dupped_twice_stays_balanced() {
+    let src = format!(
+        "{NESTED_TYPES}
+fn thunk(s: ptr @owned) -> ptr {{
+entry:
+  switch s {{ S.Cons => c1 }}
+c1:
+  let b = proj s S.Cons.t
+  let t = proj b L.L.v
+  dup t
+  dup t
+  drop s
+  let (r, r1) = call step(t, t)
+  let b2 = alloc L.L(r1)
+  let c = alloc S.Cons(r, b2)
+  ret c
+}}
+{NESTED_MAIN_LAST_SHARED}"
+    );
+    let m = optimized_and_verified(&src);
+    let lines = rc_lines(&m, "thunk");
+    assert!(
+        has_run(
+            &lines,
+            &["dup b", "drop_reuse s", "dup t", "dup t", "drop_reuse b"]
+        ),
+        "{lines:#?}"
+    );
+    assert_eq!(lines.iter().filter(|l| *l == "dup t").count(), 2);
+    assert_eq!(reusing_allocs(&m, "thunk"), 2, "{lines:#?}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    // 2 + 1 + 2 + 0, as in `nested_drop_is_split_when_the_box_can_be_reused`.
+    assert_eq!(r.stats.reuses, 5, "{:?}", r.stats);
+    let mut m2 = m.clone();
+    crate::perceus::strip_rc(&mut m2);
+    crate::perceus::run(&mut m2);
+    let errs = crate::verify::verify_module(&m2);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m2, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+}
+
 // ---- FEAT-0092: strict arrays ----
 
 /// Lowers a program that stores computed elements in a boxed array and reads
