@@ -17,7 +17,7 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - (i) `windows-gnu`: triple `x86_64-pc-windows-gnu` を足し、UCRT 版の mingw-w64 のライブラリにリンクする。
   - (ii) msvc の IR・オブジェクト・ABI のまま、リンクするライブラリと起動のコードだけを mingw-w64 のものに替える。
   - 見ること: TLS (`_tls_index`、エミュレーションになるか)、`__chkstk` と `___chkstk_ms`、例外の巻き戻しの personality、`memcpy` などの出どころ、BUG-0028 の順序 (`-lmingwex -lucrt` をランタイムの前に)、FFI の C の補助のファイルのヘッダ。
-- [ ] **試しの結果をメモに書き、(i) か (ii) かを査読者と決めてから、本体に進む**
+- [x] **試しの結果をメモに書き、(i) か (ii) かを査読者と決めてから、本体に進む** (2026-12-31 に (ii) に決まった。ADR-426)
 - [ ] 選んだ形のリンク (ドライバ) と、ランタイムのビルド。windows-gnu のリンクは `native.rs` の `MINGW_CONFIG_ARGS` (mingw の設定が与えていた引数)・sysroot・`-fuse-ld=lld` を明示して渡し、`check_target_parts` を呼ぶ。部品の確認 (`pipeline::link` の呼び出し) は、`find_runtime` が見つけるものを「ある」と数えるよう直す (今は休眠)。`CIRKA_WINDOWS_SDK_DIR` があれば、今の msvc の形を使う
 - [x] `cirka.exe` を Rust の `x86_64-pc-windows-gnullvm` で作る (gnullvm の `std` が入るか、ビルドが通るか) (試しのステージ `gnullvm` でビルドできた。import 表は下のメモ)
 - [ ] import 表: 利用者のプログラムは 23 §4.2 の許す一覧。`cirka.exe` 自身の許す一覧は、gnullvm で作ったものの import 表を測って別に決める。`libunwind` は静的に入れるのを第一の案とし、できないときは `libunwind.dll` とそのライセンスの文を同梱する
@@ -26,7 +26,7 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
 
 ## 受け入れ条件
 
-- [ ] 最初の試しの結果と、査読者と決めた形 ((i) か (ii)) と、その理由がメモにある
+- [x] 最初の試しの結果と、査読者と決めた形 ((i) か (ii)) と、その理由がメモにある (下のメモと ADR-426)
 - [ ] Linux の上で、Microsoft のファイルなしに、Windows 向けの hello と例題がリンクでき、Windows の上で動く (CI の Windows の試験、または遠隔の手順)
 - [x] **同梱の `ld.lld` の MinGW モードでリンクした Windows のプログラムが、Windows の上で動く** (D1a は静的な確認だけだったので、ここで動かして確かめる。Windows のアーカイブには `ld64.lld` も `lld-link.exe` もなく、リンカは `ld.lld.exe` だけ。23 §8.1・ADR-422。CI の Windows の試験、または遠隔の手順) (試しの (i)・(ii) の 60 件ずつを遠隔の Windows で流し、すべて通った)
 - [ ] 出力の import 表が 23 §4.2 の許す一覧に収まり、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll` などがない (試験)
@@ -65,3 +65,4 @@ Windows 向けの既定のリンクを、Microsoft の CRT と SDK を使わな�
   - **cirka.exe (gnullvm):** ビルドできた (96,305,664 B)。import は `api-ms-win-core-synch-l1-2-0`・`api-ms-win-crt-*`・`bcrypt`・`bcryptprimitives`・`KERNEL32`・`ntdll`・`libunwind.dll`。`libunwind.dll` は動的に入る (23 §4.2 の第一の案は静的)。
   - **残る問いの答え:** (a) `libunwind.dll` は利用者のプログラムには出ず、Rust の `std` を使うもの (cirka.exe・ランタイムの単体試験) だけに出る。(b) msvc のオブジェクトの `.drectve` は空。(c) mingw の `crt2.o` と msvc のオブジェクトの組み合わせは、上の 60 件で動いた。(d) FFI の C のヘッダは、試しの範囲外のまま。
   - **形の提案 (レビューで決める):** 23 §4.2 の決まり「(ii) が動けば (ii)」に当たるので、(ii) を提案する。根拠: 60 件すべてが Windows で msvc と同じ結果、IR と `cirka_rt.lib` が変わらない (IR の門と今の試験がそのまま使える)、import 表が一覧に収まる。(ii) の本体で要るもの: shim (自前の 2 つの記号) を同梱する、`__CxxFrameHandler3` を UCRT から取ることが起こる条件を確かめる、`cirka.exe` の `libunwind` を静的にする。
+- 2026-12-31 (本体の単位 1: ドライバのリンク。ここでも何もビルドも実行もしていない。試験は CI が流す): 査読が (ii) を選んだ (ADR-426。23 §4.2)。**ドライバ:** `CIRKA_WINDOWS_SDK_DIR` がなければ mingw の形、あれば今の msvc の形 (コマンド行は変えない)。mingw の形は同梱の clang の 3 回の呼び出し (`native::mingw_link_commands`): (1) `<opt> --no-default-config --target=x86_64-pc-windows-msvc -Wno-override-module -c out.ll -o out.obj`、(2) shim (`MINGW_SHIM`。弱い `__chkstk` が `___chkstk_ms` へ飛ぶ・弱い `_fltused`) を `shim.s` に書いて `--no-default-config --target=x86_64-w64-mingw32 -c`、(3) `--no-default-config --target=x86_64-w64-mingw32` `MINGW_CONFIG_ARGS` `--sysroot=<prefix>/lib/cirka/sysroot/x86_64-w64-mingw32` `out.obj -lmingwex -lucrt <cirka_rt.lib> -lkernel32 -lbcrypt <FFI> shim.o -Wl,--gc-sections -Wl,--subsystem,console -o <exe>`。shim は定数でリンクのたびに組み立て、`cirka_rt.lib` には入れない (msvc の形がその弱い `__chkstk` を取ってしまうため)。sysroot は配置だけ (`Config::mingw_sysroot`。環境変数なし)。ない部品は誤り (欠けた部品と、`CIRKA_WINDOWS_SDK_DIR` が msvc の形を選ぶこと) で、3 回のどれかの失敗は何回目かを言う。部品の確認 (`layout::check_target_parts`): `x86_64-pc-windows-msvc` は変数なしでランタイム・sysroot・`ld.lld`、変数ありでランタイムだけ。`x86_64-pc-windows-gnu` の場所取りは消した。`pipeline::link` の確認は、`find_runtime_in` が見つけるランタイム (`CIRKA_RUNTIME_DIR` か配置) を「ある」と数える (休眠をやめた)。`pipeline::linkable` は sysroot があれば Windows をリンクできるとする。**試験 (CI が流す):** `native.rs` に 3 本のコマンド行 (順序を含む)・shim・sysroot の誤り、`layout.rs` に部品の確認 (変数あり・なし、誤りの文)、`pipeline.rs` に `CIRKA_RUNTIME_DIR` のランタイムの数え方。msvc の形の既存の試験は変えていない。**残る (後の単位):** 本物の Windows のプログラムをこの形でリンクする CI のジョブと `check-cross-artifacts.py` の検査 (単位 2)、`cirka.exe` の `libunwind` の静的化 (単位 3)、部品のライセンス (単位 4)、Windows の試験の全部の比較と IR の門 (単位 5)、`__CxxFrameHandler3` が出る条件の確認。**clang のリソースディレクトリ (23 §8.1):** (ii) も `___chkstk_ms` を `libclang_rt.builtins-x86_64.a` から取るが、D1 の配置の閉包は道具と共有ライブラリだけで `libexec/llvm/lib/clang/23/lib/windows/` を持たない。リリースのワークフロー (FEAT-0347) の未決の項目として 23 に書いた。**気づいたこと:** Windows のホストで `CIRKA_WINDOWS_SDK_DIR` なしに msvc の triple でビルドしていた (Visual Studio の clang の探し方) 利用者は、今は mingw の形になり、sysroot がなければ誤りになる (誤りが `CIRKA_WINDOWS_SDK_DIR` を案内する)。

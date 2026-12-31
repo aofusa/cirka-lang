@@ -186,12 +186,20 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   `staticlib` はこれらの記号を持たない (ADR-289)。
 - 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
 
-### 4.2 Windows へのリンク (FEAT-0054、ADR-283)
+### 4.2 Windows へのリンク (FEAT-0054、ADR-283、ADR-426)
+
+**リンクの形は 2 つある (ADR-426)。** ターゲットはどちらも `x86_64-pc-windows-msvc` で、IR もオブジェクトも変わらない。
+`CIRKA_WINDOWS_SDK_DIR` があれば、下の **msvc の形** (利用者が自分の SDK を持つとき。コマンド行は今までどおり)。
+なければ **mingw の形**: 同梱の clang の 3 回の呼び出しで、msvc の IR から作ったオブジェクトを mingw-w64 (UCRT) の
+ライブラリと起動のコードでリンクする (Microsoft のファイルは要らない。コマンド行・shim・sysroot は
+[23-distribution.md](23-distribution.md) §4.2・§4.3、実装は `native::mingw_link_commands`)。mingw の形の sysroot は配置の
+`lib/cirka/sysroot/x86_64-w64-mingw32` で、ない部品は §7 の誤りで名指す。`pipeline::linkable` は、変数か sysroot のどちらかが
+あればこのターゲットをリンクできるとする。以下は msvc の形。
 
 `x86_64-pc-windows-msvc` の実行ファイルは、Linux の上で clang と lld-link でリンクする (Windows のホストには MSVC も LLVM もない)。
 `CIRKA_WINDOWS_SDK_DIR` が MSVC の CRT と Windows SDK のライブラリ (xwin の配置: `crt/lib/x86_64`・`sdk/lib/um/x86_64`・`sdk/lib/ucrt/x86_64`。
-`x86_64` がなく `x64` だけあればそれ) を指すときだけ、このターゲットはリンクできる (`pipeline::linkable`)。空なら、これまでどおり
-ターゲットを名指す誤りで、誤りは変数の名前を言う。ライブラリ (`staticlib`・`cdylib`) は Linux だけのまま (`check_emit`)。
+`x86_64` がなく `x64` だけあればそれ) を指すときは、この msvc の形でリンクする (変数が空で、配置に mingw の sysroot もなければ、
+これまでどおりターゲットを名指す誤りで、誤りは変数の名前と sysroot を言う)。ライブラリ (`staticlib`・`cdylib`) は Linux だけのまま (`check_emit`)。
 
 ```
 $CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msvc -Wno-override-module -fuse-ld=lld out.ll \

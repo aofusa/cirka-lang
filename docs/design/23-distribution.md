@@ -110,11 +110,23 @@
 - **`memcpy` などの出どころ:** UCRT・mingw の `libmingwex`・compiler-builtins のどれから来るか。
 - **BUG-0028 の順序:** ランタイムのアーカイブの弱い数学関数が、C ライブラリのものより前に取られない順序 (UCRT・`-lmingwex` を、ランタイムの前に置く)。
 - **FFI の C の補助のファイルのヘッダ:** FFI で使う C ヘッダの扱い (`cirka bindgen` が読む `long`・`long double` など)。mingw のヘッダは入れない (§4.5) ので、どう扱うかを決める。
-- **ターゲットの名前:** (i) なら `x86_64-pc-windows-gnu`。(ii) なら今の `x86_64-pc-windows-msvc` のままで、`CIRKA_WINDOWS_SDK_DIR` がなければ同梱の mingw-w64 を使い、あれば今の msvc の形で自分の SDK を使う。イメージの使い方 (§9.3) の `--target` は、D2 が選んだ名前になる。
+- **ターゲットの名前 (決まった: (ii)。下):** (i) なら `x86_64-pc-windows-gnu`。(ii) なら今の `x86_64-pc-windows-msvc` のままで、`CIRKA_WINDOWS_SDK_DIR` がなければ同梱の mingw-w64 を使い、あれば今の msvc の形で自分の SDK を使う。イメージの使い方 (§9.3) の `--target` は、D2 が選んだ名前になる。
 - import 表 (**利用者のプログラム**、つまり cirka が作る `.exe` のもの): `api-ms-win-crt-*`・`ucrtbase.dll`・`kernel32`・`bcrypt` は許し、`VCRUNTIME*`・`MSVCP*`・`msvcrt.dll`・`libgcc_s_*`・`libwinpthread-*`・`libstdc++-*` を拒む (今の「`api-ms-win-crt-*` がない」を、この形に改める)。UCRT は Windows 10 以降に標準である。
 - **`cirka.exe` 自身の import 表は、別に決める。** `cirka.exe` は Rust の `std` を使うので、上の一覧のほかの Windows の DLL (`ntdll`・`ws2_32` など。どれが要るかは測る) も要る。D2 が、gnullvm で作った `cirka.exe` の import 表を測り、`cirka.exe` 用の許す一覧を決める。`libunwind` は **静的に入れるのを第一の案** とし、できないときは `libunwind.dll` とそのライセンスの文 (Apache-2.0 と LLVM の例外) を同梱する。
 
-### 4.3 リンク行 (案。(i) のとき)
+**選んだ形: (ii) (2026-12-31 の査読。ADR-426)。** 最初の試し (FEAT-0351 のメモ。CI 52939103214 と遠隔の Windows) の結果が、上の決まり「(ii) が動けば (ii)」に当たった。
+- (ii) の 60 件 (30 のプログラム × release・debug のランタイム) が、Windows の上で msvc の形と同じ結果になった。IR と `cirka_rt.lib` は変わらないので、IR の門と今の試験がそのまま使える。
+- import 表は、どちらの形も `api-ms-win-crt-*` と `KERNEL32.dll` だけで、上の一覧に収まった。`libunwind.dll` は利用者のプログラムには出ない。
+- `__chkstk` と `_fltused` は msvc のコードが参照し、Microsoft の CRT だけが定義する。小さな shim (弱い 2 つの記号。`__chkstk` は mingw の `___chkstk_ms` へ飛ぶ) で足りる。
+- TLS は `libmingw32.a` の `tlssup.o` が `_tls_index`・`_tls_used` を持ち、エミュレーションにならない。`memcpy` などと数学関数は UCRT から来て、BUG-0028 の順序が効く。
+
+(ii) の本体 (D2 の単位 1) の決まり:
+- **ターゲットの名前は `x86_64-pc-windows-msvc` のまま。** `CIRKA_WINDOWS_SDK_DIR` があれば今の msvc の形 (07-backend.md §4.2。コマンド行は変えない)、なければ mingw の形 (§4.3)。mingw の sysroot は配置の `lib/cirka/sysroot/x86_64-w64-mingw32` だけで、環境変数は足さない (`Config::mingw_sysroot`)。部品の確認 (§7) は、mingw の形ではランタイムと sysroot と `ld.lld`、msvc の形ではランタイムだけを求める。`x86_64-pc-windows-gnu` は作らない。
+- **shim は `cirka` に同梱する** のではなく、ドライバの定数 (`native::MINGW_SHIM`) として持ち、リンクのたびに組み立てる。別のファイルを同梱も探しもしない。`cirka_rt.lib` には **入れない**: msvc の形は `cirka_rt.lib` を Microsoft の CRT より前に置くので、その弱い `__chkstk` が取られ、`___chkstk_ms` がない msvc の形で壊れる。
+- 残る単位: 単位 2 = CI のジョブ (この形で本物のプログラムをリンクする) と `check-cross-artifacts.py` の mingw の検査、単位 3 = `cirka.exe` (gnullvm、`libunwind` を静的に)、単位 4 = 入れる部品のファイルごとのライセンス (§4.5)、単位 5 = 今 Windows で流している試験の全部を msvc の形と比べる。
+- 条件として残るもの: `v002_std_env` だけが `__CxxFrameHandler3` を UCRT (`api-ms-win-crt-private`) から import する。msvc の Rust の `core` の後始末から来る見込みだが、確かめていない。出る条件を単位 2 で確かめる。
+
+### 4.3 リンク行
 
 ```
 clang -O3 --target=x86_64-w64-mingw32 -fuse-ld=lld --sysroot=<sysroot>/x86_64-w64-mingw32 \
@@ -122,7 +134,24 @@ clang -O3 --target=x86_64-w64-mingw32 -fuse-ld=lld --sysroot=<sysroot>/x86_64-w6
     -Wl,--gc-sections -Wl,--subsystem,console -o a.exe
 ```
 
-(ii) のときは、msvc の行 (07-backend.md §4.2) の `-llibucrt -llibvcruntime -llibcmt` と `/libpath:` を、mingw-w64 のライブラリと起動のコードに替えたものになる。どちらでも、`-lmingwex -lucrt` (数学関数の順序) を `libcirka_rt` より前に置く。
+上の行は (i) のもの (採らなかった形)。**(ii) の mingw の形 (ADR-426。`native::mingw_link_commands`) は、同梱の clang の 3 回の呼び出し**で、どれも `--no-default-config` から始まる。作業のディレクトリ (`<work>`) に `out.obj`・`shim.s`・`shim.o` を置く。
+
+```
+# 1. オブジェクト: msvc の形と同じコード生成 (msvc の triple のまま)
+clang -O3 -mllvm -force-ordered-reductions --no-default-config --target=x86_64-pc-windows-msvc \
+    -Wno-override-module -c out.ll -o <work>/out.obj
+# 2. shim: MINGW_SHIM を shim.s に書き、リンクのたびに組み立てる
+clang --no-default-config --target=x86_64-w64-mingw32 -c <work>/shim.s -o <work>/shim.o
+# 3. リンク
+clang --no-default-config --target=x86_64-w64-mingw32 -rtlib=compiler-rt -unwindlib=libunwind \
+    -stdlib=libc++ -fuse-ld=lld --sysroot=<prefix>/lib/cirka/sysroot/x86_64-w64-mingw32 \
+    <work>/out.obj -lmingwex -lucrt <rt>/x86_64-pc-windows-msvc/cirka_rt.lib -lkernel32 -lbcrypt \
+    <FFI の引数> <work>/shim.o -Wl,--gc-sections -Wl,--subsystem,console -o a.exe
+```
+
+- `-lmingwex -lucrt` は `cirka_rt.lib` より前 (BUG-0028)。shim は、弱い記号なので、システムのライブラリのあとでよい。
+- msvc の形の `/libpath:`・`/nodefaultlib:`・`-llibcmt` などは出ない。FFI の引数は msvc の形と同じ規則 (`windows_ffi_args`) で、Linux の `-lm`・`-lpthread`・`-ldl`・`-lc` を落とす。
+- sysroot がなければ、誤りは欠けた部品と、`CIRKA_WINDOWS_SDK_DIR` が msvc の形を選ぶことを言う (パニックしない)。3 回のどれかが失敗したら、誤りは何回目かを言う。
 ランタイムの `cfg(target_feature = "crt-static")` の使われ方は、D2 が洗い出す。
 
 ### 4.4 公開する `cirka.exe` とランタイム
@@ -308,7 +337,7 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 - clang がない (PATH にも同梱にもない): 誤りで止め、`CIRKA_CLANG` と配置を案内する。
 - clang の版が `CIRKA_LLVM_VERSION` と違う: **古い clang は IR を読めない** ので、リンクの前に `clang --version` の主版を確かめ、違えば誤りにする (D1)。今は読めずに clang の診断が出る。
 - **ターゲットの部品がない** (軽いイメージで windows・macos 向けを求めた。または、Windows・macOS のアーカイブで、自分の OS 以外を求めた): リンクの失敗にせず、リンクの前に誤りにする。D1 が、ターゲットごとに要る部品 (ランタイム・sysroot・リンカ) の有無を確かめ、ない部品を名指す。文言は、イメージにもアーカイブにも合う形にする:
-  `error: target `x86_64-pc-windows-gnu` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-gnu, lib/cirka/sysroot/x86_64-w64-mingw32. This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
+  `error: target `x86_64-pc-windows-msvc` needs parts that this installation does not contain: lib/cirka/rt/x86_64-pc-windows-msvc, lib/cirka/sysroot/x86_64-w64-mingw32 (or CIRKA_WINDOWS_SDK_DIR, the MSVC CRT and Windows SDK libraries, which selects the msvc form instead). This is the light image or an archive for another OS; use the cross image (cirka:cross) or the Linux archive to build for this target.`
   (部品の名前は実際に欠けているものを並べる。「cross image」と「Linux archive」の案内は、約束する 2 つの配布物 (§8.3) を指す。)
 - z3 がない: 今のとおり、検証を使うプログラムは誤り (または検証を飛ばす設定) になる。誤りは z3 と `CIRKA_Z3` を名指す。z3 なしで出す Windows のアーカイブ (§3・§8.3。ビルドが失敗したとき) も同じ誤りになる。
 - libclang がない: `bindgen` だけが誤りになる。
@@ -340,6 +369,7 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 - **llvm-mingw の設定ファイル (`*.cfg`) と compiler-rt は mingw 用である。** Linux と macOS のリンクに混ざらないことを確かめる (D1):
   - clang は `--no-default-config` を付けて呼び、llvm-mingw の `<triple>-clang.cfg` が暗黙に読まれないようにする。
   - **builtins が要るか:** Linux は、今のとおりシステムの `libgcc` (GCC の導入先) がコンパイラ補助関数 (`__udivti3` など) を与える。macOS は libSystem (libcompiler_rt を再輸出) が与える。ランタイムは Rust の compiler-builtins を持つ。よって、**Linux・macOS 向けには compiler-rt の builtins は同梱しない** (見込み)。Windows 向けは、`___chkstk_ms` などが要る形 ((i)) のときだけ、mingw 用の builtins を sysroot に含める。リンクの試験 (全例題のリンクで未解決の記号がないこと) で確かめる。
+  - **(ii) に決まったあと (D2 の単位 1。2026-12-31):** (ii) も、shim の `__chkstk` が飛ぶ `___chkstk_ms` (compiler-rt の builtins。`libclang_rt.builtins-x86_64.a` が定義する) を要る。mingw の形のリンクは `-rtlib=compiler-rt` を渡すので、clang は **自分のリソースディレクトリ** (`<clang>/../lib/clang/23`) の `lib/windows/libclang_rt.builtins-x86_64.a` を探す。**FEAT-0350 (D1) の配置はこれを持たない:** 上の閉包は道具と共有ライブラリだけ (Linux 7・macOS 7・Windows 10 ファイル。D1a の数字) で、§8.2 の木に `libexec/llvm/lib/clang/` はなく、ドライバにもリソースディレクトリを扱う部分はない (配置の探し方は `libexec/llvm/bin/` の道具・ランタイム・sysroot だけ)。よって、**配布物の `libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a` (256,660 B。D1a が llvm-mingw の配布物の中で確かめたもの) を入れることは、リリースのワークフロー (FEAT-0347) の未決の項目**とし、アーカイブとクロスイメージの試験 (展開した木で Windows の hello をリンクする) で確かめる。試しは llvm-mingw の木が丸ごとあったので、これに当たらなかった。同じ理由で、`-unwindlib=libunwind` の `-lunwind` が取る `libunwind.a` (sysroot の `lib/`) も §4.5 の部品に入れるか、FEAT-0347 で決める。
 
 A が使えないと分かったら C。サイズは **測って記録する (要確認)**。道具が見つからないときの動きは §7。**道具なしのアーカイブ (slim) は今回は作らない**。
 
@@ -444,7 +474,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version> run hello.cirka
 docker run --rm ghcr.io/<owner>/cirka run /opt/cirka/share/examples/hello.cirka
 # クロスイメージ: linux・windows・macos 向けにビルドする
 docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --target aarch64-apple-darwin hello.cirka
-docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --target x86_64-pc-windows-gnu hello.cirka
+docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --target x86_64-pc-windows-msvc hello.cirka
 ```
 
 - **タグを指定しない人は、軽いイメージ (`latest`) を得る。** クロスは `:cross` か `:<版>-cross` を明示する。
@@ -638,7 +668,7 @@ Phase 7 ([11-roadmap.md](11-roadmap.md) §5.4、FEAT-0349) は Rust のコード
 要確認 (作業で確かめる):
 7. lld の arm64 のアドホック署名の動作と、OSXCross 本体を使わず `--target`・`-isysroot`・`-fuse-ld=lld` だけで足りること (D3 の試験と実機)。 **D3 の試験を書いた (§5.10。CI の結果で確定)。実機は D4。** **CI 52942542496 で、`--target`・`-isysroot`・`-fuse-ld=lld` だけのリンクが通り、arm64 の出力に署名があった。**
 8. (答え済み: D1a、FEAT-0350 のメモ。§8.1) llvm-mingw の道具の閉包 (共有ライブラリを含む) と大きさ、`lld-link`・`ld64.lld` の代わりが得られるか、macOS の universal の道具。残りは、18 と 19 (実行しての確認)。
-9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
+9. D2 で、(i) windows-gnu と (ii) msvc の IR のままの形のどちらを取るか (**2026-12-31 に (ii) に決まった**。§4.2・ADR-426) (TLS・`__chkstk`・personality・`memcpy`・数学関数の順序)。`cirka.exe` の gnullvm でのビルド。
 10. 各配布物の実際の大きさ (FEAT-0347・FEAT-0348 が測る)。
 11. 出力が動く glibc の下限 (見込みは 2.34)、配布した道具の下限の確認 (道具は最大 `GLIBC_2.34`、`GLIBCXX_3.4.30`。§6.1 で答えた。`cirka`・ランタイムが 2.34 に収まるかは FEAT-0347 が測る)。
 12. `skopeo` が runner にあるか、`docker buildx bake` の `target:` が CI の Docker で使えるか (FEAT-0348 の最初の確認)。
