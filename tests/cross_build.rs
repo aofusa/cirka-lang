@@ -9599,11 +9599,15 @@ fn the_added_licence_texts_exist_with_their_content_and_hashes() {
     // The texts are not added to the layout (FEAT-0347's).
     let layout = read("scripts/build-mingw-layout.sh");
     assert!(!layout.contains("dist/licenses"));
-    // The review's decisions replace the questions, and the coordinator's
-    // placeholder for the maps is there until CI has run.
+    // The review's decisions replace the questions.
     assert!(sec.contains("**レビューの決定"));
     assert!(!sec.contains("**レビューへの問い"));
-    assert!(sec.contains("cirka.exe・achc.exe の地図 (条件 ア): 部分 2 と CI の結果を待つ"));
+    // Condition ア is filled in from the compilers' link maps (no Cephes
+    // member, libunwind static), and the placeholder is gone.
+    assert!(sec.contains("**`cirka.exe`・`achc.exe` の地図 (条件 ア。"));
+    assert!(sec.contains("(1) **Cephes: 0。**"));
+    assert!(sec.contains("(4) **`libunwind.a` は静的に入る。**"));
+    assert!(!sec.contains("部分 2 と CI の結果を待つ"));
     // Condition イ is filled in: no reached header carries LGPL text.
     assert!(sec.contains("**ヘッダの LGPL の調べ (条件 イ。"));
     assert!(sec.contains(
