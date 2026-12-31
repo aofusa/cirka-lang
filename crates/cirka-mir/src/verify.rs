@@ -312,9 +312,12 @@ pub fn render_errors(errs: &[Diagnostic]) -> String {
 struct State {
     /// Defined variables and their owned counts.
     vars: VarMap,
-    /// Variables known to hold a given constructor. Every edge clears it,
-    /// so it stays as small as a block.
-    known: BTreeMap<Var, CtorRef>,
+    /// Variables known to hold a given constructor, keyed as `vars`; the
+    /// value is an index into `FnVerifier::ctors`. An edge into a block
+    /// entered from its source alone keeps it (`FnVerifier::carries`,
+    /// ADR-424); every other edge clears it. Persistent like `vars`, so a
+    /// long chain of such blocks copies nothing.
+    known: VarMap,
     /// Variables dropped from `vars` at a join because one path into it
     /// does not define them: the join block and that predecessor (block
     /// indices), for the diagnostic of a later use (BUG-0147). Empty
@@ -357,6 +360,9 @@ struct FnVerifier<'a> {
     unwinding: bool,
     /// The number of distinct predecessors of each block.
     npreds: Vec<usize>,
+    /// The constructors of `State::known`, by index, and their indices.
+    ctors: Vec<CtorRef>,
+    ctor_ids: HashMap<CtorRef, u32>,
     /// The rank of each block in a reverse post-order (`reverse_post_order`).
     block_rank: Vec<usize>,
     /// The key of each variable in `State::vars`: its rank in the order of
@@ -450,6 +456,8 @@ impl<'a> FnVerifier<'a> {
             held: HashMap::new(),
             unwinding: false,
             npreds,
+            ctors: Vec::new(),
+            ctor_ids: HashMap::new(),
             block_rank,
             key,
             var_of,
@@ -491,6 +499,32 @@ impl<'a> FnVerifier<'a> {
 
     fn name(&self, v: Var) -> &str {
         self.f.var_name(v)
+    }
+
+    /// Records that `v` holds the constructor `c`.
+    fn learn(&mut self, st: &mut State, v: Var, c: CtorRef) {
+        let next = self.ctors.len() as u32;
+        let id = *self.ctor_ids.entry(c).or_insert(next);
+        if id == next {
+            self.ctors.push(c);
+        }
+        st.known.insert(self.key(v), id);
+    }
+
+    /// The constructor `v` is known to hold.
+    fn known(&self, st: &State, v: Var) -> Option<CtorRef> {
+        st.known.get(self.key(v)).map(|i| self.ctors[i as usize])
+    }
+
+    /// Whether the constructors known at the end of the current block stay
+    /// known on its edge to `b` (ADR-424, 06-ir.md §2.3): `b` is entered
+    /// from the current block alone, and is neither that block nor the
+    /// entry. A variable is defined once and `b` is entered only from
+    /// here, so what holds at the end of this block holds at the start of
+    /// `b`; a join (a loop header among them) starts with nothing known.
+    fn carries(&self, b: BlockId) -> bool {
+        let b = b.0 as usize;
+        b != self.cur_block && b != 0 && self.npreds.get(b) == Some(&1)
     }
 
     fn error(&mut self, msg: impl Into<String>) {
@@ -565,7 +599,7 @@ impl<'a> FnVerifier<'a> {
 
         let mut entry = State {
             vars: VarMap::default(),
-            known: BTreeMap::new(),
+            known: VarMap::default(),
             partial: BTreeMap::new(),
         };
         for p in &f.params {
@@ -675,10 +709,18 @@ impl<'a> FnVerifier<'a> {
                 prev.partial.insert(self.var_of[k as usize], (to, from));
             }
         }
-        let before = prev.known.len();
-        prev.known
-            .retain(|v, c| out.known.get(v).is_some_and(|o| *o == *c));
-        changed |= prev.known.len() != before;
+        // Keeps the constructors `out` knows too. Only a block entered from
+        // one block has any, and it gets the same ones each time.
+        let mut gone = Vec::new();
+        prev.known.for_each(|k, c| {
+            if out.known.get(k) != Some(c) {
+                gone.push(k);
+            }
+        });
+        changed |= !gone.is_empty();
+        for k in gone {
+            prev.known.remove(k);
+        }
         if self.track_partial {
             for (v, w) in &out.partial {
                 if !prev.vars.contains(self.key(*v)) {
@@ -980,10 +1022,10 @@ impl<'a> FnVerifier<'a> {
                 if let Some(v) = var {
                     self.define(st, *v);
                     if let Rhs::Proj { obj, ctor, .. } = rhs {
-                        st.known.insert(*obj, *ctor);
+                        self.learn(st, *obj, *ctor);
                     }
                     if let Rhs::Alloc { ctor, .. } = rhs {
-                        st.known.insert(*v, *ctor);
+                        self.learn(st, *v, *ctor);
                     }
                 }
             }
@@ -1060,10 +1102,10 @@ impl<'a> FnVerifier<'a> {
             }
             Rhs::Proj { obj, ctor, field } => {
                 self.operand(st, &Operand::Var(*obj), Some(Ty::Ptr), false);
-                if let Some(k) = st.known.get(obj)
-                    && k != ctor
+                if let Some(k) = self.known(st, *obj)
+                    && k != *ctor
                 {
-                    let (a, b) = (m.ctor_name(*k), m.ctor_name(*ctor));
+                    let (a, b) = (m.ctor_name(k), m.ctor_name(*ctor));
                     self.error(format!(
                         "`proj` of `{}` as `{b}`, but it is known to be `{a}`",
                         self.name(*obj)
@@ -1165,7 +1207,7 @@ impl<'a> FnVerifier<'a> {
                 Some(Ty::Ptr)
             }
             Rhs::DropReuse(v) => {
-                let size = st.known.get(v).map(|c| m.ctor(*c).size()).unwrap_or(0);
+                let size = self.known(st, *v).map(|c| m.ctor(c).size()).unwrap_or(0);
                 self.operand(st, &Operand::Var(*v), Some(Ty::Ptr), true);
                 if let Some(t) = var {
                     self.token_size.insert(t, size);
@@ -1323,7 +1365,11 @@ impl<'a> FnVerifier<'a> {
                 }
                 let mut out = State {
                     vars: st.vars.clone(),
-                    known: BTreeMap::new(),
+                    known: if self.carries(*b) {
+                        st.known.clone()
+                    } else {
+                        VarMap::default()
+                    },
                     partial: st.partial.clone(),
                 };
                 for p in &target.params {
@@ -1343,10 +1389,15 @@ impl<'a> FnVerifier<'a> {
                 for b in arms.iter().map(|a| &a.1).chain(default) {
                     *targets.entry(*b).or_insert(0) += 1;
                 }
-                // Every edge clears `known`.
-                let edge = |st: &State| State {
+                // An edge keeps `known` only into a block entered from here
+                // alone (ADR-424).
+                let edge = |st: &State, carry: bool| State {
                     vars: st.vars.clone(),
-                    known: BTreeMap::new(),
+                    known: if carry {
+                        st.known.clone()
+                    } else {
+                        VarMap::default()
+                    },
                     partial: st.partial.clone(),
                 };
                 for (case, b) in arms {
@@ -1359,11 +1410,11 @@ impl<'a> FnVerifier<'a> {
                         }
                         _ => {}
                     }
-                    let mut out = edge(&*st);
+                    let mut out = edge(&*st, self.carries(*b));
                     let single =
                         targets.get(b) == Some(&1) && self.npreds.get(b.0 as usize) == Some(&1);
                     if let (Case::Ctor(c), true) = (case, single) {
-                        out.known.insert(*scrut, *c);
+                        self.learn(&mut out, *scrut, *c);
                     }
                     if !f
                         .blocks
@@ -1383,7 +1434,7 @@ impl<'a> FnVerifier<'a> {
                     {
                         self.error("switch targets must not have block parameters");
                     }
-                    outs.push((*d, edge(&*st)));
+                    outs.push((*d, edge(&*st, self.carries(*d))));
                 }
                 if arms.is_empty() && default.is_none() {
                     self.error("switch without arms");

@@ -1,7 +1,9 @@
 //! The ownership verifier as it was before BUG-0281, which costs the
 //! number of blocks times the number of variables of a function. Kept
 //! unchanged for the tests only: `verify::tests` requires the current
-//! verifier to give the same diagnostics and `owned_at` results.
+//! verifier to give the same diagnostics and `owned_at` results. Changed
+//! since only where the rules changed (ADR-424: known constructors carry
+//! into a block entered from one block alone).
 //!
 //! MIR verifier (06-ir.md §2.3): types, scopes and ownership.
 //!
@@ -268,7 +270,8 @@ pub fn render_errors(errs: &[Diagnostic]) -> String {
 struct State {
     /// Defined variables and their owned counts.
     vars: BTreeMap<Var, u32>,
-    /// Variables known to hold a given constructor.
+    /// Variables known to hold a given constructor. Kept on an edge into a
+    /// block entered from its source alone (`carries`, ADR-424).
     known: BTreeMap<Var, CtorRef>,
     /// Variables dropped from `vars` at a join because one path into it
     /// does not define them: the join block and that predecessor (block
@@ -300,6 +303,8 @@ struct FnVerifier<'a> {
     token_size: HashMap<Var, usize>,
     errs: Vec<Diagnostic>,
     cur_block: usize,
+    /// The predecessors of each block (for `carries`).
+    preds: Vec<Vec<BlockId>>,
     /// The raising positions whose ownership state to record (FEAT-0040,
     /// `unwind::cleanups`), by block and instruction; empty when only
     /// verifying.
@@ -367,6 +372,7 @@ impl<'a> FnVerifier<'a> {
             token_size: HashMap::new(),
             errs: Vec::new(),
             cur_block: 0,
+            preds: f.predecessors(),
             points: &[],
             cur_instr: 0,
             held: HashMap::new(),
@@ -1078,6 +1084,19 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    /// Whether the constructors known at the end of the current block stay
+    /// known on its edge to `b` (ADR-424): `b` is entered from the current
+    /// block alone, and is neither that block nor the entry.
+    fn carries(&self, b: BlockId) -> bool {
+        let bi = b.0 as usize;
+        bi != self.cur_block
+            && bi != 0
+            && self
+                .preds
+                .get(bi)
+                .is_some_and(|p| p.as_slice() == [BlockId(self.cur_block as u32)])
+    }
+
     fn term(&mut self, st: &mut State, t: &Terminator) -> Vec<(BlockId, State)> {
         let f = self.f;
         match t {
@@ -1187,7 +1206,9 @@ impl<'a> FnVerifier<'a> {
                 for p in &target.params {
                     self.define(&mut out, *p);
                 }
-                out.known.clear();
+                if !self.carries(*b) {
+                    out.known.clear();
+                }
                 vec![(*b, out)]
             }
             Terminator::Switch {
@@ -1212,7 +1233,9 @@ impl<'a> FnVerifier<'a> {
                         _ => {}
                     }
                     let mut out = st.clone();
-                    out.known.clear();
+                    if !self.carries(*b) {
+                        out.known.clear();
+                    }
                     let single = targets.iter().filter(|t| *t == b).count() == 1
                         && preds.get(b.0 as usize).is_some_and(|p| p.len() == 1);
                     if let (Case::Ctor(c), true) = (case, single) {
@@ -1237,7 +1260,9 @@ impl<'a> FnVerifier<'a> {
                         self.error("switch targets must not have block parameters");
                     }
                     let mut out = st.clone();
-                    out.known.clear();
+                    if !self.carries(*d) {
+                        out.known.clear();
+                    }
                     outs.push((*d, out));
                 }
                 if arms.is_empty() && default.is_none() {

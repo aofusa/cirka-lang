@@ -848,3 +848,134 @@ fn leaks_are_listed_in_the_order_of_the_variables() {
         "{out}"
     );
 }
+
+// ---- ADR-424: known constructors carry into a block entered from one block ----
+
+/// `z` is entered from `two` alone (by a `switch` arm, and `w` by a `jump`),
+/// so `x`, matched as `T.Two` on the way into `two`, is still known there:
+/// its reuse token has a size. Both verifiers agree (`verify_module`).
+#[test]
+fn reuse_token_in_a_block_with_one_predecessor() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @owned, k: i64) -> ptr {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  let a = proj x T.Two.a
+  switch k { 0 => z, default => nz }
+z:
+  let tok = drop_reuse x
+  let r = alloc T.Two(a, 1) reuse tok
+  ret r
+nz:
+  jump w
+w:
+  let tok2 = drop_reuse x
+  let r2 = alloc T.Two(2, a) reuse tok2
+  ret r2
+one:
+  ret x
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(out.is_empty(), "{out}");
+    assert!(compare(&m));
+}
+
+/// The same token in a join: `j` is entered from `l` and `r`, so it starts
+/// with nothing known, although both know `x`.
+#[test]
+fn reuse_token_in_a_join_has_no_size() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @owned, k: i64) -> ptr {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  let a = proj x T.Two.a
+  switch k { 0 => l, default => r }
+l:
+  jump j
+r:
+  jump j
+j:
+  let tok = drop_reuse x
+  let q = alloc T.Two(1, 2) reuse tok
+  ret q
+one:
+  ret x
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("size of reuse token `tok` is unknown"),
+        "{out}"
+    );
+}
+
+/// In a loop, what the body learns does not reach the header (entered from
+/// the entry and from the body), nor the exit below the header.
+#[test]
+fn known_constructors_do_not_flow_back_into_a_loop_header() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @owned, n: i64) -> ptr {
+entry:
+  jump head(n)
+head(i: i64):
+  let c = prim le(i, 0)
+  switch c { 0 => body, default => done }
+body:
+  let a = proj x T.Two.a
+  let i2 = prim sub(i, a)
+  jump head(i2)
+done:
+  let tok = drop_reuse x
+  let q = alloc T.Two(1, 2) reuse tok
+  ret q
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("size of reuse token `tok` is unknown"),
+        "{out}"
+    );
+    // Matched before the loop instead, in a block that enters the header
+    // alone: the header is still a join, so nothing is known there either.
+    let src2 = src.replace(
+        "entry:\n  jump head(n)",
+        "entry:\n  switch x { T.Two => pre, T.One => pre1 }\npre1:\n  jump head(n)\npre:\n  jump head(n)",
+    );
+    let m = crate::parse(FileId(0), &src2).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("size of reuse token `tok` is unknown"),
+        "{out}"
+    );
+}
+
+/// A `proj` that contradicts a constructor learned in the single
+/// predecessor is reported, as in one block.
+#[test]
+fn known_constructor_from_the_predecessor_checks_a_proj() {
+    let src = "type T { One = 0 { a: i64 }, Two = 1 { a: i64, b: i64 } }
+fn f(x: ptr @borrowed) -> i64 {
+entry:
+  switch x { T.Two => two, T.One => one }
+two:
+  jump next
+next:
+  let a = proj x T.One.a
+  ret a
+one:
+  ret 0
+}
+";
+    let m = crate::parse(FileId(0), src).expect("parse");
+    let out = render_errors(&verify_module(&m));
+    assert!(
+        out.contains("`proj` of `x` as `T.One`, but it is known to be `T.Two`"),
+        "{out}"
+    );
+}

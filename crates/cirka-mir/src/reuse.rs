@@ -7,6 +7,9 @@
 //!   `reuse t`. When `x` is unique at run time its memory is recycled. The
 //!   token also goes to the arms of a `switch` that ends the block
 //!   (FEAT-0079) and on to the block where the arms join (FEAT-1034).
+//!   The constructor of `x` is known as the verifier knows it: from a
+//!   `proj` or `alloc`, or a `switch` arm into the block, in the block or
+//!   in the blocks above it that each enter the next alone (ADR-424).
 //! - **Fusion**: `dup x` followed by `drop x` in the same block cancel out
 //!   when nothing in between consumes `x` (for projections only when they
 //!   are adjacent, since a projection relies on its source while borrowed).
@@ -34,39 +37,157 @@ pub fn optimize(m: &mut Module) {
     }
 }
 
-/// Constructor known for variables at the start of each block (from a
-/// `switch` arm that is the block's only predecessor edge), mirroring the
-/// verifier's rules.
-fn entry_known(f: &Function) -> Vec<Option<(Var, CtorRef)>> {
-    let preds = f.predecessors();
-    let mut known = vec![None; f.blocks.len()];
-    for b in &f.blocks {
-        if let Terminator::Switch {
-            scrut,
-            arms,
-            default,
-        } = &b.term
-        {
-            let mut targets: Vec<BlockId> = arms.iter().map(|a| a.1).collect();
-            targets.extend(default.iter().copied());
-            for (c, t) in arms {
-                let ti = t.0 as usize;
-                if let Case::Ctor(c) = c
-                    && targets.iter().filter(|x| *x == t).count() == 1
-                    && preds[ti].len() == 1
-                {
-                    known[ti] = Some((*scrut, *c));
+/// The constructors known for variables, with an undo log, so that the
+/// blocks below a block in the tree of single predecessors ([`Forest`])
+/// start from what it knows at its end without copying it.
+#[derive(Default)]
+struct Known {
+    map: HashMap<Var, CtorRef>,
+    log: Vec<(Var, Option<CtorRef>)>,
+}
+
+impl Known {
+    fn get(&self, v: &Var) -> Option<CtorRef> {
+        self.map.get(v).copied()
+    }
+
+    fn insert(&mut self, v: Var, c: CtorRef) {
+        let old = self.map.insert(v, c);
+        self.log.push((v, old));
+    }
+
+    /// What `ins` tells, as the verifier reads it: a `proj` of `obj` as
+    /// `K` means `obj` is a `K`; an `alloc` of `K` is a `K`.
+    fn learn(&mut self, ins: &Instr) {
+        match ins {
+            Instr::Let {
+                var: Some(_),
+                rhs: Rhs::Proj { obj, ctor, .. },
+            } => self.insert(*obj, *ctor),
+            Instr::Let {
+                var: Some(v),
+                rhs: Rhs::Alloc { ctor, .. },
+            } => self.insert(*v, *ctor),
+            _ => {}
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    fn undo(&mut self, mark: usize) {
+        while self.log.len() > mark {
+            let (v, old) = self.log.pop().unwrap();
+            match old {
+                Some(c) => self.map.insert(v, c),
+                None => self.map.remove(&v),
+            };
+        }
+    }
+}
+
+/// The tree of single predecessors, mirroring the verifier's rule for
+/// known constructors (06-ir.md §2.3, ADR-424): a block other than the
+/// entry whose only predecessor is another block `P` starts with what is
+/// known at the end of `P`, plus the constructor of the `switch` arm that
+/// enters it (when it is the only edge into it). Every other block (the
+/// entry, a join, a loop header) starts with the arm's constructor only,
+/// which a join never has.
+struct Forest {
+    parent: Vec<Option<usize>>,
+    children: Vec<Vec<usize>>,
+    arm: Vec<Option<(Var, CtorRef)>>,
+}
+
+impl Forest {
+    fn new(f: &Function, preds: &[Vec<BlockId>]) -> Forest {
+        let n = f.blocks.len();
+        let mut arm = vec![None; n];
+        for b in &f.blocks {
+            if let Terminator::Switch {
+                scrut,
+                arms,
+                default,
+            } = &b.term
+            {
+                let mut targets: Vec<BlockId> = arms.iter().map(|a| a.1).collect();
+                targets.extend(default.iter().copied());
+                for (c, t) in arms {
+                    let ti = t.0 as usize;
+                    if let Case::Ctor(c) = c
+                        && ti != 0
+                        && ti < n
+                        && targets.iter().filter(|x| *x == t).count() == 1
+                        && preds[ti].len() == 1
+                    {
+                        arm[ti] = Some((*scrut, *c));
+                    }
+                }
+            }
+        }
+        let mut parent = vec![None; n];
+        let mut children = vec![Vec::new(); n];
+        for (b, ps) in preds.iter().enumerate().skip(1) {
+            if let [p] = ps[..] {
+                let p = p.0 as usize;
+                if p != b && p < n {
+                    parent[b] = Some(p);
+                    children[p].push(b);
+                }
+            }
+        }
+        Forest {
+            parent,
+            children,
+            arm,
+        }
+    }
+
+    /// Calls `visit` on every block with the constructors known at its
+    /// start; `visit` learns what the block tells (`Known::learn`), and its
+    /// children see that. Depth first, without recursion; the blocks no
+    /// root reaches (a cycle of unreachable blocks) start with their arm's
+    /// constructor only.
+    fn walk(&self, mut visit: impl FnMut(usize, &mut Known)) {
+        enum Step {
+            Enter(usize),
+            Leave(usize),
+        }
+        let n = self.parent.len();
+        let mut seen = vec![false; n];
+        let mut known = Known::default();
+        let roots = (0..n).filter(|b| self.parent[*b].is_none()).chain(0..n);
+        for root in roots {
+            if seen[root] {
+                continue;
+            }
+            let mut stack = vec![Step::Enter(root)];
+            while let Some(step) = stack.pop() {
+                match step {
+                    Step::Leave(mark) => known.undo(mark),
+                    Step::Enter(b) => {
+                        if seen[b] {
+                            continue;
+                        }
+                        seen[b] = true;
+                        let mark = known.mark();
+                        if let Some((v, c)) = self.arm[b] {
+                            known.insert(v, c);
+                        }
+                        visit(b, &mut known);
+                        stack.push(Step::Leave(mark));
+                        stack.extend(self.children[b].iter().rev().map(|c| Step::Enter(*c)));
+                    }
                 }
             }
         }
     }
-    known
 }
 
 fn reuse(m: &Module, f: &mut Function) {
-    let entry = entry_known(f);
     let preds = f.predecessors();
-    let nb = f.blocks.len();
+    let forest = Forest::new(f, &preds);
     let mut claimed: Vec<Vec<bool>> = f
         .blocks
         .iter()
@@ -77,45 +198,30 @@ fn reuse(m: &Module, f: &mut Function) {
     // Drops of known constructors left without an allocation in their block:
     // (block, drop index, size).
     let mut open: Vec<(usize, usize, usize)> = Vec::new();
-    for bi in 0..nb {
-        let mut known: HashMap<Var, CtorRef> = HashMap::new();
-        if let Some((v, c)) = entry[bi] {
-            known.insert(v, c);
-        }
+    forest.walk(|bi, known| {
         let instrs = &f.blocks[bi].instrs;
         for (i, ins) in instrs.iter().enumerate() {
-            match ins {
-                Instr::Let {
-                    var: Some(_),
-                    rhs: Rhs::Proj { obj, ctor, .. },
-                } => {
-                    known.insert(*obj, *ctor);
+            known.learn(ins);
+            let Instr::Drop(x) = ins else { continue };
+            let Some(c) = known.get(x) else { continue };
+            let def = m.ctor(c);
+            if def.fields.is_empty() {
+                continue;
+            }
+            let size = def.size();
+            match find_alloc(m, instrs, i + 1, size, &claimed[bi]) {
+                Some(j) => {
+                    claimed[bi][j] = true;
+                    pairs.push((bi, i, j));
                 }
-                Instr::Let {
-                    var: Some(v),
-                    rhs: Rhs::Alloc { ctor, .. },
-                } => {
-                    known.insert(*v, *ctor);
-                }
-                Instr::Drop(x) => {
-                    let Some(c) = known.get(x) else { continue };
-                    let def = m.ctor(*c);
-                    if def.fields.is_empty() {
-                        continue;
-                    }
-                    let size = def.size();
-                    match find_alloc(m, instrs, i + 1, size, &claimed[bi]) {
-                        Some(j) => {
-                            claimed[bi][j] = true;
-                            pairs.push((bi, i, j));
-                        }
-                        None => open.push((bi, i, size)),
-                    }
-                }
-                _ => {}
+                None => open.push((bi, i, size)),
             }
         }
-    }
+    });
+    // In the order of the blocks, whatever order the walk took (the
+    // tokens are named in this order too).
+    pairs.sort_unstable();
+    open.sort_unstable();
     // A drop before a `switch` whose arms each allocate: the arms that
     // allocate a constructor of the same size reuse the token, the others
     // free it (`drop` of a token). Only arms entered from this block alone.

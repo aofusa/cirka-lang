@@ -180,8 +180,8 @@ fn insert(t: &Rc<Node>, key: u32, count: u32) -> Rc<Node> {
     }
 }
 
-/// (The verifier never removes a variable; the tests do.)
-#[cfg(test)]
+/// (The verifier never removes a variable; the tests do, and the
+/// verifier's map of known constructors, which shares this map, does.)
 fn remove(t: &Rc<Node>, key: u32) -> Option<Rc<Node>> {
     match &**t {
         Node::Leaf { key: k, .. } => {
@@ -396,7 +396,6 @@ impl VarMap {
         self.0 = Some(t);
     }
 
-    #[cfg(test)]
     pub(super) fn remove(&mut self, k: u32) {
         let t = match &self.0 {
             None => return,
