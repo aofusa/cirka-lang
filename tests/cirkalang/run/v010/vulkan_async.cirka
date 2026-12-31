@@ -14,7 +14,7 @@
 -- again afterwards.
 -- The interpreter does not run it: how many times `pollEnd` polls depends
 -- on the device, so the allocation counts vary from run to run (the native
--- runs compare the objects left, as the thread tests do).
+-- runs check the objects left against caf_held, as the thread tests do).
 import Foreign;
 import Data.Borrow (Region);
 import Vulkan as Vk;

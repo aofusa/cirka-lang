@@ -91,8 +91,8 @@ pub fn parse_stats(stderr: &str) -> Option<(u64, u64)> {
     Some((stat(stderr, "allocs")?, stat(stderr, "frees")?))
 }
 
-/// One counter (`allocs`, `frees`, `max_live`, `forced`, `array_copies`) of the
-/// `cirka-stats:` line. The line may follow the program's own output to
+/// One counter (`allocs`, `frees`, `max_live`, `forced`, `array_copies`,
+/// `caf_held`) of the `cirka-stats:` line. The line may follow the program's own output to
 /// stderr when that does not end with a newline.
 pub fn stat(stderr: &str, key: &str) -> Option<u64> {
     let line = stderr
@@ -226,8 +226,8 @@ pub fn check_max_rc_ops(c: &Case, r: &cirka_mir::interp::RunResult) -> Result<()
 /// Builds `m` natively with the debug and release runtimes, runs it and
 /// compares stdout, exit code and allocation counts with the interpreter's
 /// `reference` result (when `interp_ok`; otherwise the stdout and exit code
-/// of `reference`, and as many objects left unfreed as on the debug runtime,
-/// whose leak check passed), checking for leaks.
+/// of `reference`, and in each run as many objects left unfreed as the CAFs
+/// hold at exit, `caf_held`), checking for leaks.
 pub fn check_native(
     cfg: &cirka_driver::Config,
     c: &Case,
@@ -531,7 +531,6 @@ pub fn check_native_linked(
         runs.push((RuntimeKind::Tsan, "tsan", None));
         runs.push((RuntimeKind::Tsan, "tsan-system", Some("system")));
     }
-    let mut native_held: Option<u64> = None;
     for (rt, name, alloc) in runs {
         let exe = work.join(format!("prog-{name}"));
         let opts = cirka_driver::native::NativeOptions {
@@ -607,30 +606,35 @@ pub fn check_native_linked(
         if out.stderr.contains("objects leaked")
             || out.stderr.contains("debug runtime")
             || out.stderr.contains("leak check skipped")
+            || out.stderr.contains("caf_held mismatch")
         {
             return Outcome::Fail(format!("[{name}] runtime report:\n{}", out.stderr));
         }
-        match (parse_stats(&out.stderr), native_held) {
-            // Without the interpreter, the first run (the debug runtime,
-            // whose leak check passed) is the reference: what it did not
-            // free is held by CAFs. The other runs must leave as many
-            // objects (threads may make the counts themselves vary).
-            (Some((a, f)), None) if !interp_ok && rt == RuntimeKind::Debug && a >= f => {
-                native_held = Some(a - f);
+        let s = parse_stats(&out.stderr);
+        if interp_ok {
+            if s != Some((reference.stats.allocs, reference.stats.frees)) {
+                return Outcome::Fail(format!(
+                    "[{name}] allocs/frees {s:?}: expected the interpreter's ({}, {})",
+                    reference.stats.allocs, reference.stats.frees
+                ));
             }
-            (Some((a, f)), Some(held)) if !interp_ok && a >= f && a - f == held => {}
-            (Some((a, f)), _)
-                if interp_ok && (a, f) == (reference.stats.allocs, reference.stats.frees) => {}
-            (s, held) => {
-                let want = match held {
-                    Some(h) => format!("{h} objects left, as on the debug runtime"),
-                    None => format!(
-                        "the interpreter's ({}, {})",
-                        reference.stats.allocs, reference.stats.frees
-                    ),
-                };
-                return Outcome::Fail(format!("[{name}] allocs/frees {s:?}: expected {want}"));
-            }
+            continue;
+        }
+        // Without the interpreter, each run checks its own counts: what it
+        // did not free is what the CAFs hold at exit (`caf_held`,
+        // 05-runtime.md §8). The CAFs a run evaluates may depend on the
+        // timing of its threads, so runs are not compared with each other
+        // (BUG-0345, 10-testing.md §2).
+        let Some(held) = stat(&out.stderr, "caf_held") else {
+            return Outcome::Fail(format!(
+                "[{name}] allocs/frees {s:?}: no caf_held\n{}",
+                out.stderr
+            ));
+        };
+        if !matches!(s, Some((a, f)) if a >= f && a - f == held) {
+            return Outcome::Fail(format!(
+                "[{name}] allocs/frees {s:?}: expected allocs − frees == caf_held ({held})"
+            ));
         }
     }
     Outcome::Pass
