@@ -155,7 +155,7 @@ clang --no-default-config --target=x86_64-w64-mingw32 -rtlib=compiler-rt -unwind
 - sysroot がなければ、誤りは欠けた部品と、`CIRKA_WINDOWS_SDK_DIR` が msvc の形を選ぶことを言う (パニックしない)。3 回のどれかが失敗したら、誤りは何回目かを言う。
 ランタイムの `cfg(target_feature = "crt-static")` の使われ方は、D2 が洗い出す。
 
-### 4.4 公開する `cirka.exe` とランタイム
+### 4.4 公開する `cirka.exe`・`achc.exe` とランタイム
 
 - **ランタイム** は、Microsoft の CRT を含まない: `no_std` で CRT の `/DEFAULTLIB` を書かず (§1.3)、(i)・(ii) のどちらでも Microsoft のライブラリのオブジェクトを取り込まない。公開の前の検査 (§10.5) が、`.lib`・`.a` のメンバーに Microsoft の CRT のオブジェクトがないことを見る。
 - **`cirka.exe` と `achc.exe`** は、Rust の `x86_64-pc-windows-gnullvm` (llvm-mingw の clang をリンカにする) で作り、UCRT の DLL にリンクする。今の xwin による msvc のもの (静的な CRT を含む) は公開しない。gnullvm の `std` が rustup で入ることと、ビルドが通ることは、最初の試しで確かめた (`cirka.exe` がビルドでき、96,305,664 バイト)。作り方 (D2 の単位 3。`docker/Dockerfile.windows-mingw` のステージ `compilers`):
