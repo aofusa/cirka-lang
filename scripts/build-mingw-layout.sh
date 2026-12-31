@@ -106,6 +106,14 @@ install -m 644 "$lm/$builtins" "$llvm/$builtins"
 
 # The sysroot, whole. A link in it must stay inside it.
 cp -a "$lm/$sysroot_name" "$prefix/lib/cirka/sysroot/$sysroot_name"
+# But llvm-mingw's include/ is a link to the headers that all its targets
+# share (../generic-w64-mingw32/include), outside the copy. The mingw form
+# compiles no C (the object, the shim and the link read no header) and the
+# archive ships no headers (23 §4.5), so the link goes; any other link
+# must still resolve inside the tree.
+if [ -L "$prefix/lib/cirka/sysroot/$sysroot_name/include" ]; then
+    rm "$prefix/lib/cirka/sysroot/$sysroot_name/include"
+fi
 broken=$(find "$prefix/lib/cirka/sysroot/$sysroot_name" -xtype l -print -quit)
 [ -z "$broken" ] || die "a symbolic link of the sysroot does not resolve inside the tree: $broken"
 
