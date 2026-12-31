@@ -629,5 +629,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0349](bugs/BUG-0349-macos-cirka-minos-13.md) | macOS の `cirka`・`achc` が macOS 13.0 を要求する (対象は 11.0) | done | major | FEAT-0354 |
 | [BUG-0350](bugs/BUG-0350-moltenvk-minos-12.md) | 同梱の MoltenVK 1.4.2 が macOS 12.0 を要求する (配布の下限は 11.0) | done | minor | BUG-0349 |
 | [BUG-0351](bugs/BUG-0351-achc-version-unknown-in-docker.md) | Docker の中で作った `achc` の `--version` が `aCHC unknown` を出す | todo | minor | FEAT-0351 |
+| [BUG-0352](bugs/BUG-0352-mingw-link-warnings-hidden.md) | mingw の形のリンクで lld の警告が利用者に見えない | todo | major | FEAT-0351, FEAT-0347 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
