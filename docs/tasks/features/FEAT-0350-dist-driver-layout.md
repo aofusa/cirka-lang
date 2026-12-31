@@ -1,6 +1,6 @@
 # FEAT-0350: 配布 D1: インストール後の配置の探し方と LLVM の道具
 
-- 状態: todo
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -30,7 +30,7 @@
 - [x] Linux・macOS 向けのリンクの行に、mingw の設定 (`*.cfg`) が入らない (試験)
 - [x] 部品がないときの誤りが、欠けた部品を名指しし、軽いイメージとアーカイブの両方で通じる文面である (試験)
 - [x] 最初の確認の結果 (道具と共有ライブラリの閉包、`lld-link`・`ld64.lld` の代わり、z3 の macOS の入れ方) がメモにある
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -49,3 +49,4 @@
 - 2026-12-30 (D1a のあと、コーディネータの決定): `ld64.lld` を `lld` への記号リンクとして足す (Windows のアーカイブには要らない。確認は FEAT-0351・FEAT-0352 の受け入れ条件)。Linux のアーカイブの要件は glibc 2.34 以降・`GLIBCXX_3.4.30`・`libz`・`libzstd` (RHEL 9 は含まない)。Windows の z3 は公式の配布物を使わず llvm-mingw でビルドし、失敗したら z3 なし。z3 は 4.8.16 で、macOS は `llvm-lipo` の universal。Windows の `clang.exe` は呼び出し役で、`clang-23.exe` と両方を同梱する。ADR-422 と 23 §3・§6.1・§8.1・§8.3・§10.5・§14、FEAT-0347 に反映した。
 - 2026-12-30 (D1b、コードのみ。ビルドも試験の実行もしていない。CI が確かめる): 探し方は新しい `crates/cirka-driver/src/layout.rs` (`Layout::at(<bin>)`・`Config::from_lookup_in`・`check_target_parts`・`use_installed_solver`)、ランタイムは `native.rs` の `find_runtime_in`・`find_pic_runtime_in`、z3 は `cirka-smt` の `set_default_program` と `cache.rs`、主版は `native.rs` の `check_llvm_version` と定数 `cirka_codegen_llvm::CIRKA_LLVM_VERSION`、`--no-default-config` は `clang_target_args` と `unix_link_args`、部品の誤りは `pipeline::link`。試験: `layout.rs` の `finds_the_installed_layout`・`an_empty_layout_changes_nothing`・`names_the_missing_parts_of_a_target`・`other_targets_are_not_checked`、`native.rs` の `a_clang_of_another_major_version_is_an_error`・`reads_the_major_version_of_clang`・`no_command_line_reads_a_default_configuration`、`config.rs` の `llvm_version_matches_env_sample`。新しい環境変数はない。windows-gnu のリンクの行はまだコンパイラにない (FEAT-0351) ので、mingw の設定が与えていた引数は定数 `MINGW_CONFIG_ARGS` に名前だけ置いた。Apple の clang は主版の確認の対象外 (版の数字が Apple 独自)。
 - 2026-12-30 (D1b のレビュー後): (1) Linux 向けでは、部品の確認が `libexec/llvm/bin/ld.lld` を求めるが、`unix_link_args` は `-fuse-ld=lld` を付けないので、リンクは今までどおり clang が選ぶシステムの `ld` を使う。確認とリンクが食い違うので、binutils のない機械ではレイアウトのアーカイブでリンクが通らない。判断は D2 (Linux のアーカイブ) に回す: レイアウトの clang のときだけ `-fuse-ld=lld` を付ける (環境変数があるときの動作は変えない) か、Linux の `ld.lld` の確認を外す。(2) `cirka-bindgen` の `resource_dir` は `--no-default-config` を付けたが、レイアウトの clang を探さず (`CIRKA_CLANG` か PATH の `clang-23`)、libclang の作業と一緒に直す。(3) `check_clang_version` は環境変数で指した clang にも効く。`CIRKA_CLANG` を使う CI・遠隔ホストの clang はすべて 23 でなければならない (Apple の clang は対象外)。
+- 2026-12-31 (完了): D1a + D1b は main 51a40378 に入った (レビューの判定のあと早送り)。全体の実行 52919347029 (51a40378、Windows・macOS の cross を含む) は 20 ジョブが緑で、bench は飛ばした。数 (各シャードの `*.counts.tsv` の行の和) は、統合の木の全体の実行 52890013653 と同じで、違うのは `cirka_driver` の単体 59 → 67 (D1b の 8 件) だけ。1 回目の全体の実行 52903810762 は、cirkalang-run の `callback_struct_args_late` だけが赤だった (BUG-0345 の揺れ。期待値は変えていない)。上のレビューの (1) と (2) は、展開したアーカイブの試験で確かめるので、FEAT-0347 の作業内容に移した。

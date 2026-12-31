@@ -24,6 +24,8 @@
 - [ ] ライセンス文の収集 (`share/licenses/`)、README (下限の glibc・隔離の属性・SmartScreen を含む)、例題
 - [ ] 版の確認 (タグ・`Cargo.toml`・`CHANGELOG.md`・`cirka --version`) と、`latest` を動かすかの判定 (既存の Release の最高の版か)
 - [ ] 公開の前の検査 (23 §10.5 の 6b) に、Linux のアーカイブの `readelf` で読む `GLIBC_` と `GLIBCXX_` の最大が、23 §6.1 の値 (`GLIBC_2.34` 以下、`GLIBCXX_3.4.30` 以下) を超えないことを足す。`cirka`・ランタイムが `GLIBC_2.35` を要るときは、測った記号と理由を書いて上限を緩めるか、2.34 に収まるようにビルドを直す (23 §6.1。緩めたら下限の表明も書き直す)
+- [ ] Linux 向けのリンクと部品の確認を合わせる (FEAT-0350 のレビューの (1)): 部品の確認は `libexec/llvm/bin/ld.lld` を求めるが、`unix_link_args` は `-fuse-ld=lld` を付けず、clang が選ぶシステムの `ld` でリンクする。レイアウトの clang を使うときだけ `-fuse-ld=lld` を付ける (環境変数で道具を指したときの動作は変えない) か、Linux の `ld.lld` の確認を外す。binutils のない機械 (受け入れ条件の、展開した Linux のアーカイブの試験) で、linux 向けのリンクが通ることで確かめる
+- [ ] `cirka-bindgen` の clang の探し方をレイアウトに合わせる (FEAT-0350 のレビューの (2)): `resource_dir` は `CIRKA_CLANG` か PATH の `clang-23` だけを見て、レイアウトの `libexec/llvm/bin/` の clang を探さない。アーカイブに libclang を入れるかどうかと一緒に決める
 - [ ] 試験 (`misc`): `plan` の入出力、アーカイブの配置、スキャンの失敗の例、ワークフローの権限と固定の検査
 
 ## 受け入れ条件

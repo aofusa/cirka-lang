@@ -1,6 +1,6 @@
 # FEAT-0352: 配布 D3: Linux から macOS へのリンク (Open SDK)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
