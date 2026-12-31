@@ -261,7 +261,10 @@ fn versions() {
     let v = run_bin("cirka", &["--version"]);
     assert!(v.starts_with("CirkaLang v0.1."), "{v}");
     let v = run_bin("achc", &["--version"]);
-    assert!(v.starts_with("aCHC "), "{v}");
+    // The crate's version, then the commit in parentheses (BUG-0351); the
+    // commit varies (git's, CIRKA_COMMIT's, or `unknown`).
+    let want = format!("aCHC v{} (", env!("CARGO_PKG_VERSION"));
+    assert!(v.starts_with(&want) && v.trim_end().ends_with(')'), "{v}");
 }
 
 /// The CirkaLang version under development has a language specification

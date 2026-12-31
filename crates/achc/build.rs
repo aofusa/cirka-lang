@@ -11,8 +11,24 @@ fn git(args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The commit the build is told about (`CIRKA_COMMIT`), when not empty.
+fn commit_from_env() -> Option<String> {
+    std::env::var("CIRKA_COMMIT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // The Docker builds have no `.git` (`.dockerignore` excludes it), so
+    // scripts/build-cross.sh passes the commit in (BUG-0351). It comes first;
+    // git is the fallback, and `unknown` the last resort.
+    println!("cargo:rerun-if-env-changed=CIRKA_COMMIT");
+    if let Some(commit) = commit_from_env() {
+        println!("cargo:rustc-env=ACHC_COMMIT={commit}");
+        return;
+    }
     let Some(hash) = git(&["rev-parse", "--short", "HEAD"]) else {
         // No repository (a tree without `.git`, as in the Docker builds):
         // nothing to watch. Cargo runs a build script again on every build
