@@ -359,6 +359,73 @@ fn opt_removes_dead_constructor_bindings_float_in_made_lazy() {
     assert!(!all.contains("con SP"), "{st:?}\n{all}");
 }
 
+/// The box of a suspended computation (`Lazy#`, a lazy field of a pointer
+/// type) bound strictly and used nowhere, as CPR leaves it when it copies
+/// the box's field into the unboxed tuple it returns (BUG-0348). `FIELD`
+/// is the field's declaration; the field gets a `case` of an external call.
+fn dead_strict_box(field: &str) -> String {
+    format!(
+        "{PRELUDE}(data Lazy (a) (Lazy# {field}))
+         (extern arg () Int#)
+         (extern mk (Int#) Int)
+         (def main Int#
+           (let! (x Int# (extern arg))
+             (let! (b (Lazy Int) (con Lazy# (Int)
+                 (case (extern mk x) (s Int) Int ((I# v) (con I# () (prim add v 1))))))
+               x)))"
+    )
+}
+
+#[test]
+fn opt_removes_dead_strict_box_of_a_suspended_field() {
+    // Building `Lazy#` only suspends its field (a thunk in MIR): the
+    // unused `let!` is total and goes, and the call with it.
+    let mut p = parse_program(FileId(0), &dead_strict_box("a")).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(
+        !all.contains("Lazy#") && !all.contains("extern mk"),
+        "{st:?}\n{all}"
+    );
+    assert!(st.dead >= 1, "{st:?}");
+}
+
+#[test]
+fn opt_keeps_dead_strict_box_of_a_strict_field() {
+    // A strict field is computed when the box is built: the call may
+    // diverge, so the unused `let!` (or the evaluation of its field) stays.
+    let mut p = parse_program(FileId(0), &dead_strict_box("(! a)")).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(all.contains("extern mk"), "{all}");
+}
+
+#[test]
+fn opt_keeps_dead_strict_box_of_a_suspended_linear_variable() {
+    // The suspended field takes the linear `q` apart: `Lazy Int` holds no
+    // closure, so the `let!` uses `q` once (Core Lint), and it is `q`'s
+    // only use. Removed, `q` would be used never.
+    let src = format!(
+        "{PRELUDE}(data Lazy (a) (Lazy# a))
+         (data Box () (B Int#))
+         (def g (-> 1 Box Int#)
+           (lam ((q 1 Box))
+             (let! (b (Lazy Int) (con Lazy# (Int) (case q (s Box) Int ((B n) (con I# () n)))))
+               7)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    let errs = lint::lint_program(&p);
+    assert!(errs.is_empty(), "{errs:?}");
+    opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(all.contains("Lazy#"), "{all}");
+}
+
 #[test]
 fn opt_worker_wrapper_unboxes_parameters_passed_evaluated() {
     // `loop` returns `acc` without using `step` when `n` is 0, so it is not

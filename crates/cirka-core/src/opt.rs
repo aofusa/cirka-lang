@@ -2477,7 +2477,7 @@ impl Simp<'_> {
         }
         if let Expr::Con(c, ts, args) = &r
             && args.iter().any(|a| !a.is_atom())
-            && args.iter().all(|a| a.is_atom() || self.total(a))
+            && args.iter().all(|a| a.is_atom() || self.cheap(a))
             && let Some(fts) = self.strict_field_types(c, ts)
         {
             // let b = K e (e total)  ⇒  let! u = e in let b = K u: no thunk
@@ -3315,26 +3315,74 @@ impl Simp<'_> {
     }
 
     /// Evaluating `e` terminates without effects (so an unused `let!` of it
-    /// can be removed).
+    /// can be removed). A field that building a constructor leaves
+    /// suspended may hold any expression ([`Self::suspended_fields`],
+    /// BUG-0348): building the constructor evaluates nothing of it.
     fn total(&self, e: &Expr) -> bool {
+        self.total_in(e, true)
+    }
+
+    /// [`Self::total`] without suspended fields: evaluating `e` builds no
+    /// thunk either, so it is cheap enough to do where nothing demanded it
+    /// (`let_lazy`, which builds the strict fields of a constructor right
+    /// away instead of one thunk for the whole).
+    fn cheap(&self, e: &Expr) -> bool {
+        self.total_in(e, false)
+    }
+
+    /// [`Self::total`] (`suspend`) or [`Self::cheap`].
+    fn total_in(&self, e: &Expr, suspend: bool) -> bool {
         match e {
             Expr::Lit(_) | Expr::Lam(..) => true,
-            Expr::TyLam(_, _, x) | Expr::Cast(x, _) => self.total(x),
+            Expr::TyLam(_, _, x) | Expr::Cast(x, _) => self.total_in(x, suspend),
             // A variable already in WHNF (`let!`, a lambda) needs no work.
             Expr::Var(v) => self.is_unboxed_var(e) || self.evaluated.contains(&v.id),
-            Expr::Prim(op, _, a) => !op.effectful() && a.iter().all(|x| self.total(x)),
-            Expr::Con(c, _, a) => {
+            Expr::Prim(op, _, a) => !op.effectful() && a.iter().all(|x| self.total_in(x, suspend)),
+            Expr::Con(c, ts, a) => {
                 let strict = self
                     .p
                     .ctor(c)
                     .map(|(d, i)| d.ctors[i].strict.clone())
                     .unwrap_or_default();
+                let suspended = if suspend && a.iter().any(|x| !x.is_atom()) {
+                    self.suspended_fields(c, ts)
+                } else {
+                    Vec::new()
+                };
                 a.iter().enumerate().all(|(i, x)| {
-                    self.total(x) || (!strict.get(i).copied().unwrap_or(true) && x.is_atom())
+                    self.total_in(x, suspend)
+                        || (!strict.get(i).copied().unwrap_or(true) && x.is_atom())
+                        || suspended.get(i).copied().unwrap_or(false)
                 })
             }
             _ => false,
         }
+    }
+
+    /// Which fields of constructor `c` at type arguments `ts` building it
+    /// leaves suspended (BUG-0348, 06-ir.md §2.2): a lazy field of a
+    /// pointer type. Core → MIR builds what such a field gets as a thunk
+    /// when it is not a value (`lazy`), and a value evaluates nothing, so
+    /// building the constructor computes nothing of the field. Not the
+    /// field of a newtype (the newtype is its field, evaluated with it),
+    /// nor of an unboxed tuple (the results of a worker), nor one of an
+    /// unboxed type (always computed, BUG-0046), nor one of a linear type
+    /// (`field_types`). Empty when nothing is known of `c`.
+    fn suspended_fields(&self, c: &str, ts: &[Type]) -> Vec<bool> {
+        let Some((d, i)) = self.p.ctor(c) else {
+            return Vec::new();
+        };
+        if d.newtype || crate::cpr::is_utup(c) {
+            return Vec::new();
+        }
+        let Some(fts) = self.field_types(c, ts) else {
+            return Vec::new();
+        };
+        let k = &d.ctors[i];
+        fts.iter()
+            .enumerate()
+            .map(|(j, t)| !k.computes(j) && crate::value::boxed(self.p, t))
+            .collect()
     }
 
     fn case(&mut self, s: Expr, b: Binder, res: Type, alts: Vec<Alt>) -> Expr {
