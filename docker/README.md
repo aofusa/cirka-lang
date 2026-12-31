@@ -31,3 +31,13 @@ Dockerfile (FEAT-0053、FEAT-0054、ADR-252)。開発用コンテナ (`compose.y
 - Docker のあるホストで動かす (開発用コンテナの中ではない)。出力は `docs/artifacts/cross/<os>/` (git 管理外)。
 - CI では `ci-cross:` の制御行があるときだけ動く ([10-testing.md](../docs/design/10-testing.md) §6.3)。
 - 詳細とライセンス (Microsoft の CRT・SDK、Apple の SDK) は [15-gpu-and-remote.md](../docs/design/15-gpu-and-remote.md) §3.2。
+
+## Dockerfile.windows-mingw-trial
+
+mingw-w64 (UCRT) でのリンクの 2 つの形を比べる、FEAT-0351 の最初の試し ([23-distribution.md](../docs/design/23-distribution.md) §4.2)。
+`scripts/build-cross.sh windows-mingw-trial` (CI は `ci-cross: windows-mingw-trial`) が使う。
+
+- どのステージも `ubuntu:24.04` から始め、cargo-xwin のイメージも xwin のキャッシュも使わない。C の側は `dist/pins.toml` の `[llvm-mingw]`
+  (URL・大きさ・SHA-256 を取得の直後に確かめる) だけ。
+- 成果物は `mingw-trial/` (`bin-i/`・`bin-ii/`・`expected/`・`stdin/`・`manifest.tsv`・`manifest-units-i.tsv`・`facts/`)。中身は
+  `scripts/build-mingw-trial.sh` の先頭に書いてある。

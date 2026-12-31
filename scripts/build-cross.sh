@@ -3,12 +3,19 @@
 # it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
 # §3.2). Run on the host (Docker is needed; not inside the dev container).
 #
-#   scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests]
+#   scripts/build-cross.sh <windows|macos|windows-mingw-trial> [--out DIR] [--runtime] [--tests]
 #
 #   windows   docker/Dockerfile.windows (cargo-xwin):
 #             cirka.exe achc.exe
 #   macos     docker/Dockerfile.macos (cargo-zigbuild, universal2):
 #             cirka achc
+#   windows-mingw-trial
+#             docker/Dockerfile.windows-mingw-trial (FEAT-0351, D2): the
+#             trial of the two mingw-w64 link forms, with the pinned
+#             llvm-mingw release and no Microsoft file: mingw-trial/
+#             (bin-i/, bin-ii/, expected/, stdin/, manifest.tsv,
+#             manifest-units-i.tsv, facts/; scripts/build-mingw-trial.sh).
+#             Takes neither --runtime nor --tests
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
 #   --runtime also build the runtime library: for windows
@@ -55,7 +62,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests] [--sdk bundled|open]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial> [--out DIR] [--runtime] [--tests] [--sdk bundled|open]" >&2
 }
 
 os=""
@@ -66,7 +73,7 @@ sdk=""
 sdk_given=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        windows | macos)
+        windows | macos | windows-mingw-trial)
             [ -z "$os" ] || { usage; exit 2; }
             os="$1"
             ;;
@@ -109,11 +116,17 @@ if [ "$tests" = 1 ] && [ "$os" != windows ]; then
     usage
     exit 2
 fi
+if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
+    echo "build-cross: windows-mingw-trial takes neither --runtime nor --tests" >&2
+    usage
+    exit 2
+fi
 [ -n "$out" ] || out="$root/docs/artifacts/cross/$os"
 
 case "$os" in
     windows) files=(cirka.exe achc.exe) ;;
     macos) files=(cirka achc) ;;
+    windows-mingw-trial) files=() ;;
 esac
 
 # The Rust version is written once, in rust-toolchain.toml; the Dockerfiles
@@ -220,7 +233,7 @@ docker build \
 # the files this script is about to write are removed (`rt/` only with
 # --runtime): DIR may be a directory of the user's.
 mkdir -p "$out"
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
     rm -f "${out:?}/$f"
 done
 if [ "$runtime" = 1 ]; then
@@ -244,10 +257,16 @@ if [ "$tests" = 1 ]; then
 elif [ -e "$out/tests-win" ]; then
     echo "note: $out/tests-win is from an earlier run with --tests and was left as it is" >&2
 fi
+if [ "$os" = windows-mingw-trial ]; then
+    rm -rf "${out:?}/mingw-trial"
+fi
 cid="$(docker create "$tag")"
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
     docker cp "$cid:/$f" "$out/$f"
 done
+if [ "$os" = windows-mingw-trial ]; then
+    docker cp "$cid:/mingw-trial" "$out/mingw-trial"
+fi
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
     if [ "$os" = macos ]; then

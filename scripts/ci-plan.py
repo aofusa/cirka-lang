@@ -23,7 +23,12 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              the runtime (build-cross.sh macos --runtime,
                              ADR-286): rt/<triple>/libcirka_rt.a, release
                              and debug, in the artifact `cross-macos`, for
-                             scripts/mac-run-tests.sh; not in `all` either
+                             scripts/mac-run-tests.sh; not in `all` either.
+                             `windows-mingw-trial` is the trial of the two
+                             mingw-w64 link forms (FEAT-0351, D2:
+                             docker/Dockerfile.windows-mingw-trial, with no
+                             Microsoft file), a build of its own, uploaded
+                             as `cross-windows-mingw-trial`; not in `all`
     ci-bench: <sha>          compare the native speed of this commit with the
                              commit <sha> (a full 40-hex SHA) in the job
                              `bench` (scripts/bench-compare.sh, FEAT-1046,
@@ -70,8 +75,8 @@ and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-open-sdk, and
-`sdk`, "open" for macos-open-sdk and "" otherwise) and `cross_parallel` to $GITHUB_OUTPUT.
-Standard library only.
+`sdk`, "open" for macos-open-sdk and "" otherwise; `os` is `windows-mingw-trial` for the
+trial) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
 The cross job and the bench job count toward the 6 jobs at a time of the
 repository: each runs one at a time, and while they run the test matrix gets
@@ -245,6 +250,11 @@ CROSS_MORE = {
     "macos-runtime": ("macos", 120, "0", "1"),
     "macos-open-sdk": ("macos", 120, "0", "1"),
 }
+# Values of `ci-cross` that are a build of their own (docker/Dockerfile.<name>,
+# build-cross.sh <name>) and that `all` leaves out: name -> timeout. The
+# mingw-w64 trial (FEAT-0351) builds the runtimes, cirka.exe for gnullvm and
+# the smoke programs twice.
+CROSS_TRIAL = {"windows-mingw-trial": 120}
 
 
 def control(message, key):
@@ -297,8 +307,8 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS and n not in CROSS_MORE:
-            known = ", ".join(list(CROSS) + list(CROSS_MORE))
+        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL:
+            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL))
             fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
@@ -314,6 +324,8 @@ def cross_entry(name):
     if name in CROSS_MORE:
         system, timeout, tests, runtime = CROSS_MORE[name]
         return {"os": system, "timeout": timeout, "tests": tests, "runtime": runtime}
+    if name in CROSS_TRIAL:
+        return {"os": name, "timeout": CROSS_TRIAL[name], "tests": "0", "runtime": "0"}
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 

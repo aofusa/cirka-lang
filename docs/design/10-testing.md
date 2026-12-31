@@ -502,7 +502,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 Windows と macOS 向けのツールチェーン (`cirka`・`achc`) を Docker でクロスビルドし、成果物を検査する。**先頭コミットのメッセージに制御行があるときだけ動く。通常の実行にはこのジョブはなく、ジョブの数も変わらない。**
 
 ```
-ci-cross: windows,macos      # または windows / macos / all / windows-tests / macos-runtime / macos-open-sdk
+ci-cross: windows,macos      # または windows / macos / all / windows-tests / macos-runtime / macos-open-sdk / windows-mingw-trial
 ci-shards: misc              # テストを減らして、全体を小さく保つ (任意)
 ```
 
@@ -524,6 +524,12 @@ ci-shards: misc              # テストを減らして、全体を小さく保�
   `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` を作り、`check-cross-artifacts.py macos --runtime` が検査し、成果物 `cross-macos` に保存する。
   上限は 120 分。CI はこれを動かさない (Mac で `scripts/mac-run-tests.sh`、[15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2.5)。`macos` と並べたときは、`macos-runtime` の 1 つだけを作る。
 - `ci-cross: macos-open-sdk` (`all` には入らない、FEAT-0354、ADR-425): `macos-runtime` と同じビルドと同じ検査を、ベースのイメージの macOS の SDK ではなく **Open SDK** (`dist/pins.toml`) で行う (`build-cross.sh macos --runtime --sdk open`、[23-distribution.md](23-distribution.md) §5.8)。成果物は `cross-macos-open-sdk`、ログは `cross-logs-macos-open-sdk` で、`macos-runtime` と並べても **置き換えない** (1 つのコミットで両方を動かし、2 つの成果物を比べるため)。行列の項目は `sdk` が `open` で、ジョブの名前は `cross (macos, open SDK)`。上限は 120 分。
+- `ci-cross: windows-mingw-trial` (`all` には入らない、FEAT-0351 の最初の試し、23-distribution.md §4.2): 別の Dockerfile
+  (`docker/Dockerfile.windows-mingw-trial`。Ubuntu から始め、xwin のキャッシュも Microsoft のファイルも見ない) で、`dist/pins.toml` の
+  llvm-mingw (UCRT) だけを使い、`tests/cirkalang/windows-smoke.txt` のプログラムを 2 つの形 ((i) `bin-i/`・(ii) `bin-ii/`) でリンクする
+  (`scripts/build-mingw-trial.sh`)。検査の代わりに `facts/summary*.txt` (import 表・リンクの地図から読んだ記号の出どころ) をジョブの要約に書き、
+  成果物 `cross-windows-mingw-trial` に保存する。判断は人が行う。上限は 120 分。Windows のホストでは `scripts/win-run-tests.ps1 -BinDir bin-i`
+  (と `bin-ii`) で動かす。
 - **枠**: リポジトリ全体で同時に 6 ジョブまで、レーンのブランチは 3 つ (§6.1)。クロスのジョブは 1 度に 1 つだけ動き、`ci-cross` があるとき `plan` はテストの行列の並列を 1 つ減らす (`ci-parallel` を書けばその値のまま)。`ci-shards: none` は、テストと lint とイメージを省き、クロスのジョブだけを動かす (`ci-cross` が必須。`none` だけでは何も動かないので `plan` が失敗にする)。クロスのジョブはテストのイメージもキャッシュも使わない。
 - **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
 - **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Mac の一覧 (`tests/cirkalang/macos-smoke.txt`) の中身と、ランナー `scripts/mac-run-tests.sh` (偽の `cirka`・`clang` で、ビルド・実行・比較・飛ばし・数え方・ディレクトリの外に書かないこと) も確かめる。Docker のビルドそのものは、このジョブが確かめる。

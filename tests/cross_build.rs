@@ -308,6 +308,99 @@ fn the_toolchain_is_pinned_and_asserted_from_the_toolchain_file() {
     }
 }
 
+/// The mingw-w64 trial (FEAT-0351, D2; 23-distribution.md §4.2) sees no
+/// Microsoft file: its stages start from Ubuntu or from each other, never
+/// from the cargo-xwin image, and nothing names xwin's cache. The C side of
+/// the link is the llvm-mingw release of dist/pins.toml, checked by size
+/// and SHA-256; the Rust version comes from rust-toolchain.toml as in the
+/// other cross images. The link lines run clang without its configuration
+/// file, with the driver's MINGW_CONFIG_ARGS, and put `-lmingwex -lucrt`
+/// before both runtimes (BUG-0028).
+#[test]
+fn the_mingw_trial_image_uses_no_microsoft_file_and_the_pinned_llvm_mingw() {
+    let file = "docker/Dockerfile.windows-mingw-trial";
+    let text = read(file);
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["tool", "llvm-mingw", "rust", "gnullvm", "trial", "artifact"],
+        "{file}"
+    );
+    for (i, (image, name)) in st.iter().enumerate() {
+        let earlier = names[..i].contains(&image.as_str());
+        assert!(
+            image == "ubuntu:24.04" || earlier || (image == "scratch" && name == "artifact"),
+            "{file}: stage {name} starts from {image}"
+        );
+    }
+    let code: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let lower = code.to_lowercase();
+    for refused in ["xwin", "msvc-crt", "windows sdk", "/sdk/lib", "lib/um/"] {
+        assert!(!lower.contains(refused), "{file} names {refused:?}");
+    }
+    for want in [
+        "COPY dist/pins.toml /pins/pins.toml",
+        "p[\"llvm-mingw\"]",
+        "a = g[\"linux-x86_64\"]",
+        "test \"$crt\" = ucrt",
+        "test \"$got\" = \"$size\"",
+        "sha256sum -c -",
+        "ARG RUST_CHANNEL=",
+        "ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}",
+        r#"RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;;"#,
+        "x86_64-pc-windows-gnullvm",
+        "--target x86_64-unknown-linux-gnu -p cirka",
+        "-p cirka-runtime --features debug-rt",
+        "bash scripts/build-mingw-trial.sh /out/mingw-trial",
+        "FROM scratch AS artifact",
+        "ENTRYPOINT",
+    ] {
+        assert!(code.contains(want), "{file} lacks {want:?}");
+    }
+    let toolchain = read("rust-toolchain.toml");
+    let channel = toolchain
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel"))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("a channel in rust-toolchain.toml");
+    assert!(!code.contains(channel), "{file} repeats the Rust version");
+    // The pin it reads is the UCRT release, with a SHA-256 for Linux.
+    let pins = read("dist/pins.toml");
+    assert!(pins.contains("[llvm-mingw.linux-x86_64]"));
+    assert!(pins.contains("crt = \"ucrt\""));
+    // The link lines of the trial script.
+    let script = read("scripts/build-mingw-trial.sh");
+    let native = read("crates/cirka-driver/src/native.rs");
+    let at = native
+        .find("pub const MINGW_CONFIG_ARGS")
+        .expect("MINGW_CONFIG_ARGS in native.rs");
+    let block = &native[at..at + native[at..].find("];").unwrap()];
+    let config: Vec<&str> = block.split('"').skip(1).step_by(2).collect();
+    assert_eq!(config.len(), 4, "{block}");
+    for arg in config {
+        assert!(script.contains(arg), "the trial lacks {arg}");
+    }
+    for want in [
+        "--no-default-config",
+        "\"--sysroot=$sysroot\"",
+        "-lmingwex -lucrt \"$RT_GNU/${sub}libcirka_rt.a\"",
+        "-lmingwex -lucrt \"$RT_MSVC/${sub}cirka_rt.lib\"",
+        "--emit=obj",
+        "-Wl,--subsystem,console",
+        "--coff-imports",
+        "-Wl,--Map=",
+        "unset CIRKA_WINDOWS_SDK_DIR CIRKA_RUNTIME_DIR",
+        r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'",
+    ] {
+        assert!(script.contains(want), "build-mingw-trial.sh lacks {want:?}");
+    }
+}
+
 #[test]
 fn the_build_context_leaves_out_build_output_and_secrets() {
     let ignore = read(".dockerignore");
@@ -342,7 +435,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -647,6 +740,49 @@ fn build_cross_refuses_bad_arguments_without_calling_docker() {
     }
 }
 
+/// `build-cross.sh windows-mingw-trial` builds the trial's Dockerfile with
+/// no LLVM of the dev image and copies `mingw-trial/` out; it takes neither
+/// `--runtime` nor `--tests`.
+#[test]
+fn build_cross_builds_the_mingw_trial() {
+    let tmp = fresh("trial-out");
+    let out = tmp.join("out");
+    let run = build_cross(
+        "script-trial",
+        &["windows-mingw-trial", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "rm", "rmi"],
+        "{:?}",
+        run.calls
+    );
+    let build = &run.calls[0];
+    assert!(
+        build.contains("-f docker/Dockerfile.windows-mingw-trial"),
+        "{build}"
+    );
+    assert!(!build.contains("LLVM_VERSION"), "{build}");
+    assert!(
+        run.calls[2].starts_with("cp fakecid:/mingw-trial "),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("mingw-trial").is_dir());
+    for flag in ["--runtime", "--tests"] {
+        let run = build_cross(
+            "script-trial-bad",
+            &["windows-mingw-trial", flag, "--out", out.to_str().unwrap()],
+            false,
+        );
+        assert_eq!(run.code, 2, "{flag}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{flag}: {:?}", run.calls);
+    }
+}
+
 // ---- scripts/ci-plan.py ----
 
 /// The outputs of the plan for a head commit message on a branch, or the
@@ -806,6 +942,36 @@ fn ci_cross_macos_runtime_asks_for_the_runtime_archives() {
     assert!(ci.contains("CROSS_RUNTIME: ${{ matrix.runtime }}"));
     assert!(ci.contains("flags+=(--runtime)"));
     assert!(ci.contains("macos-runtime"));
+}
+
+/// `ci-cross: windows-mingw-trial` (FEAT-0351) is a build of its own: its
+/// own entry beside `windows-tests`, never in `all`, and the workflow
+/// prints its summaries instead of checking it.
+#[test]
+fn ci_cross_windows_mingw_trial_is_a_build_of_its_own() {
+    let p = plan("ci-cross: windows-mingw-trial\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows-mingw-trial");
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["windows-mingw-trial"]
+    );
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    let p = plan("ci-cross: windows-tests, windows-mingw-trial", "ci/run").unwrap();
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["windows", "windows-mingw-trial"]
+    );
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows", "macos"]);
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("if [ \"$TARGET_OS\" = windows-mingw-trial ]; then"));
+    assert!(ci.contains("windows-mingw-trial` (not in `all`)"));
 }
 
 #[test]

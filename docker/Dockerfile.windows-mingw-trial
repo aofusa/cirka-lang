@@ -1,0 +1,193 @@
+# syntax=docker/dockerfile:1
+# The small trial of the two mingw-w64 (UCRT) link forms for Windows
+# (FEAT-0351, D2; docs/design/23-distribution.md §4.2). Built by
+# scripts/build-cross.sh windows-mingw-trial (CI: `ci-cross:
+# windows-mingw-trial`), never run. The last stage `artifact` holds only
+# /mingw-trial/, which the script copies out with `docker create` and
+# `docker cp`; scripts/win-run-tests.ps1 runs its programs on the Windows
+# host (-BinDir bin-i and -BinDir bin-ii).
+#
+# No Microsoft file: every stage starts from ubuntu:24.04, not from the
+# cargo-xwin image of docker/Dockerfile.windows, and none inherits, copies or
+# mounts xwin's cache or any MSVC CRT or Windows SDK file. The C side of
+# the link is the pinned llvm-mingw release alone ([llvm-mingw] of
+# dist/pins.toml: the URL, the size and the SHA-256 are checked right after
+# the download, and a mismatch stops the build). Rust's own target files
+# (rustup's rust-std of each triple) are the only other Windows files.
+#
+# Stages:
+#   tool        Ubuntu 24.04, gcc (the Linux linker of rustc), python3, the
+#               Rust toolchain of rust-toolchain.toml (pinned and asserted,
+#               as in Dockerfile.windows) with x86_64-pc-windows-msvc and
+#               x86_64-pc-windows-gnullvm (x86_64-pc-windows-gnu when rustup
+#               has no gnullvm std; /etc/cirka-trial-gnu-target names the
+#               one taken)
+#   llvm-mingw  the pinned release, unpacked in /opt/llvm-mingw
+#   rust        the Linux cirka, and the runtime (release and debug) for
+#               x86_64-pc-windows-msvc (cirka_rt.lib, as today) and for the
+#               gnu target (libcirka_rt.a). The runtime is a no_std
+#               staticlib: rustc runs no linker for it and the archive
+#               names no C runtime (23 §1.3), so the msvc runtime builds
+#               here without the SDK
+#   gnullvm     optional (23 §4.4): cirka.exe and the runtime's unit tests
+#               for the gnu target, linked with llvm-mingw's clang. A
+#               failure is written to /gnullvm/status.txt and does not stop
+#               the build
+#   trial       scripts/build-mingw-trial.sh: the programs of
+#               tests/cirkalang/windows-smoke.txt in both forms, and the
+#               facts (import tables, link maps)
+#   artifact    FROM scratch: /mingw-trial/
+
+# ==========================================
+# 1. Tools
+# ==========================================
+FROM ubuntu:24.04 AS tool
+
+ARG RUST_CHANNEL=
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH \
+    CARGO_INCREMENTAL=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev python3 xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain of the repository (the channel of rust-toolchain.toml, which
+# scripts/build-cross.sh passes). RUSTUP_TOOLCHAIN pins it, so that the
+# toolchain file does not make rustup fetch its components in /app.
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}" \
+    && rustup target add --toolchain "${RUST_CHANNEL}" x86_64-pc-windows-msvc
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+# The gnu target of the runtime: gnullvm first (the target of 23 §4.4,
+# whose default linker is llvm-mingw's x86_64-w64-mingw32-clang); -gnu only
+# when rustup cannot install gnullvm's std.
+RUN if rustup target add x86_64-pc-windows-gnullvm >&2; then \
+        echo x86_64-pc-windows-gnullvm; \
+    else \
+        echo "rustup has no x86_64-pc-windows-gnullvm std: using x86_64-pc-windows-gnu" >&2; \
+        rustup target add x86_64-pc-windows-gnu >&2 && echo x86_64-pc-windows-gnu; \
+    fi > /etc/cirka-trial-gnu-target \
+    && cat /etc/cirka-trial-gnu-target
+
+# ==========================================
+# 2. llvm-mingw (dist/pins.toml)
+# ==========================================
+FROM tool AS llvm-mingw
+
+COPY dist/pins.toml /pins/pins.toml
+RUN set -eu; \
+    python3 -I -c 'import shlex, sys, tomllib; p = tomllib.load(open(sys.argv[1], "rb")); g = p["llvm-mingw"]; a = g["linux-x86_64"]; print("\n".join(k + "=" + shlex.quote(str(v)) for k, v in (("release", g["release"]), ("llvm", g["llvm_version"]), ("crt", g["crt"]), ("file", a["file"]), ("url", a["url"]), ("size", a["size"]), ("sha", a["sha256"]))))' \
+        /pins/pins.toml > /pins/llvm-mingw.env; \
+    . /pins/llvm-mingw.env; \
+    test "$crt" = ucrt || { echo "dist/pins.toml: [llvm-mingw] is not the UCRT release ($crt)" >&2; exit 1; }; \
+    curl -fsSL --retry 3 -o "/tmp/$file" "$url"; \
+    got="$(wc -c < "/tmp/$file")"; \
+    test "$got" = "$size" || { echo "$file is $got bytes, dist/pins.toml says $size" >&2; exit 1; }; \
+    echo "$sha  /tmp/$file" | sha256sum -c - \
+        || { echo "SHA-256 of $file does not match dist/pins.toml" >&2; exit 1; }; \
+    mkdir -p /opt/llvm-mingw; \
+    tar -xJf "/tmp/$file" -C /opt/llvm-mingw --strip-components=1; \
+    rm -f "/tmp/$file"; \
+    printf '%s\n' "release=$release" "llvm_version=$llvm" "file=$file" "sha256=$sha" > /opt/llvm-mingw/PINNED; \
+    /opt/llvm-mingw/bin/clang --version; \
+    ls /opt/llvm-mingw/bin; \
+    ls -l /opt/llvm-mingw/bin/llvm-nm /opt/llvm-mingw/bin/ld.lld \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o /opt/llvm-mingw/x86_64-w64-mingw32/lib/libucrt.a \
+        /opt/llvm-mingw/x86_64-w64-mingw32/lib/libmingwex.a
+
+# ==========================================
+# 3. The Linux cirka and the runtimes
+# ==========================================
+FROM tool AS rust
+
+WORKDIR /app
+COPY . /app
+
+# The msvc runtime with today's flags (Dockerfile.windows: +crt-static, for
+# `cfg(target_feature = "crt-static")`; the runtime's sources have no such
+# cfg); the gnu runtime with its target's defaults.
+RUN set -eux; \
+    cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
+    m=x86_64-pc-windows-msvc; \
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --target-dir "target/rt-$m"; \
+    cargo build --release --locked --target "$m" -p cirka-runtime --features debug-rt --target-dir "target/rt-debug-$m"; \
+    g="$(cat /etc/cirka-trial-gnu-target)"; \
+    cargo build --release --locked --target "$g" -p cirka-runtime --target-dir "target/rt-$g"; \
+    cargo build --release --locked --target "$g" -p cirka-runtime --features debug-rt --target-dir "target/rt-debug-$g"; \
+    mkdir -p /rt/msvc/debug /rt/gnu/debug; \
+    cp "target/rt-$m/$m/release/cirka_rt.lib" /rt/msvc/cirka_rt.lib; \
+    cp "target/rt-debug-$m/$m/release/cirka_rt.lib" /rt/msvc/debug/cirka_rt.lib; \
+    cp "target/rt-$g/$g/release/libcirka_rt.a" /rt/gnu/libcirka_rt.a; \
+    cp "target/rt-debug-$g/$g/release/libcirka_rt.a" /rt/gnu/debug/libcirka_rt.a; \
+    ls -l /rt/msvc /rt/msvc/debug /rt/gnu /rt/gnu/debug
+
+# ==========================================
+# 4. cirka.exe and the runtime's unit tests for the gnu target (optional)
+# ==========================================
+FROM tool AS gnullvm
+
+WORKDIR /app
+COPY . /app
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+
+# The linker is llvm-mingw's x86_64-w64-mingw32-clang (gnullvm's default;
+# named for -gnu too, whose default is gcc). Each step writes its result to
+# status.txt and its log beside it; a failure does not stop the build.
+RUN set -u; \
+    g="$(cat /etc/cirka-trial-gnu-target)"; \
+    up="$(echo "$g" | tr 'a-z-' 'A-Z_')"; \
+    export PATH="/opt/llvm-mingw/bin:$PATH" "CARGO_TARGET_${up}_LINKER=x86_64-w64-mingw32-clang"; \
+    mkdir -p /gnullvm/units; \
+    echo "target: $g" > /gnullvm/status.txt; \
+    rustup target list --installed >> /gnullvm/status.txt 2>&1; \
+    if cargo build --release --locked --target "$g" -p cirka > /gnullvm/cirka-build.log 2>&1 \
+        && cp "target/$g/release/cirka.exe" /gnullvm/cirka.exe; then \
+        echo "cirka.exe: built ($(wc -c < /gnullvm/cirka.exe) bytes)" >> /gnullvm/status.txt; \
+    else \
+        echo "cirka.exe: FAILED (cirka-build.log)" >> /gnullvm/status.txt; \
+    fi; \
+    if cargo test --no-run --release --locked -p cirka-runtime --target "$g" --message-format=json \
+        > /gnullvm/rt-tests.json 2> /gnullvm/rt-tests.log; then \
+        grep '"reason":"compiler-artifact"' /gnullvm/rt-tests.json | grep '"test":true' \
+            | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' > /gnullvm/rt-tests.txt; \
+        while IFS= read -r exe; do cp "$exe" /gnullvm/units/; done < /gnullvm/rt-tests.txt; \
+        echo "runtime unit tests: built ($(ls /gnullvm/units | wc -l) executables)" >> /gnullvm/status.txt; \
+    else \
+        echo "runtime unit tests: FAILED (rt-tests.log)" >> /gnullvm/status.txt; \
+    fi; \
+    rm -f /gnullvm/rt-tests.json; \
+    cat /gnullvm/status.txt
+
+# ==========================================
+# 5. The trial
+# ==========================================
+FROM rust AS trial
+
+COPY --from=llvm-mingw /opt/llvm-mingw /opt/llvm-mingw
+COPY --from=gnullvm /gnullvm /gnullvm
+RUN LLVM_MINGW=/opt/llvm-mingw \
+        CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+        RT_MSVC=/rt/msvc \
+        RT_GNU=/rt/gnu \
+        RT_GNU_TRIPLE="$(cat /etc/cirka-trial-gnu-target)" \
+        GNULLVM_DIR=/gnullvm \
+        bash scripts/build-mingw-trial.sh /out/mingw-trial
+
+# ==========================================
+# 6. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=trial /out/ /
+ENTRYPOINT ["/mingw-trial/none"]

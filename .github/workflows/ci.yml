@@ -70,6 +70,14 @@
 #                            cross-macos-open-sdk (logs: cross-logs-macos-
 #                            open-sdk), so that one commit with both values
 #                            gives two artifacts to compare
+#                            `windows-mingw-trial` (not in `all`) is the
+#                            trial of the two mingw-w64 link forms
+#                            (FEAT-0351, D2; build-cross.sh
+#                            windows-mingw-trial, no Microsoft file): its
+#                            facts/summary*.txt are printed (people judge
+#                            them, this job does not) and mingw-trial/ is
+#                            uploaded in cross-windows-mingw-trial, for
+#                            scripts/win-run-tests.ps1 -BinDir bin-i|bin-ii
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on
@@ -759,6 +767,14 @@ jobs:
         run: |
           set -o pipefail
           python3 -I scripts/check-cross-artifacts.py --self-test
+          if [ "$TARGET_OS" = windows-mingw-trial ]; then
+            # The trial (FEAT-0351): its summaries, and the files the Windows run needs.
+            trial="$RUNNER_TEMP/cross/$TARGET_OS/mingw-trial"
+            cat "$trial/facts/summary.txt" "$trial/facts/summary-i.txt" "$trial/facts/summary-ii.txt" 2>&1 \
+              | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+            test -s "$trial/manifest.tsv" && test -d "$trial/bin-i" && test -d "$trial/bin-ii"
+            exit
+          fi
           flags=()
           if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
           if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
