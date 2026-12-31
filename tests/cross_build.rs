@@ -435,7 +435,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial | *:/maps) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -9096,7 +9096,7 @@ fn build_cross_builds_the_mingw_form() {
     let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
     assert_eq!(
         words,
-        ["build", "create", "cp", "cp", "cp", "rm", "rmi"],
+        ["build", "create", "cp", "cp", "cp", "cp", "rm", "rmi"],
         "{:?}",
         run.calls
     );
@@ -9116,11 +9116,13 @@ fn build_cross_builds_the_mingw_form() {
         "{build}"
     );
     assert!(!build.contains("BUILD_TESTS"), "{build}");
-    // The two compilers (unit 3), then the programs.
+    // The two compilers (unit 3), then the programs, then the link maps of
+    // the compilers (unit 4b).
     for (i, what) in [
         "cp fakecid:/cirka.exe ",
         "cp fakecid:/achc.exe ",
         "cp fakecid:/tests-win ",
+        "cp fakecid:/maps ",
     ]
     .iter()
     .enumerate()
@@ -9128,11 +9130,13 @@ fn build_cross_builds_the_mingw_form() {
         assert!(run.calls[2 + i].starts_with(what), "{:?}", run.calls);
     }
     assert!(out.join("tests-win").is_dir());
+    assert!(out.join("maps").is_dir());
     for exe in ["cirka.exe", "achc.exe"] {
         assert!(out.join(exe).is_file(), "{exe}");
     }
     // Older files are replaced, and no note says they were left.
     std::fs::write(out.join("tests-win/old"), "x").unwrap();
+    std::fs::write(out.join("maps/old.map"), "x").unwrap();
     std::fs::write(out.join("cirka.exe"), "old compiler").unwrap();
     let run = build_cross(
         "script-mingw-again",
@@ -9141,6 +9145,7 @@ fn build_cross_builds_the_mingw_form() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!out.join("tests-win/old").exists());
+    assert!(!out.join("maps/old.map").exists());
     assert_eq!(std::fs::read_to_string(out.join("cirka.exe")).unwrap(), "x");
     assert!(!run.stderr.contains("left as it is"), "{}", run.stderr);
     for flag in ["--runtime", "--tests"] {
@@ -9178,6 +9183,7 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
             "rust",
             "layout",
             "compilers",
+            "maps",
             "link",
             "artifact"
         ],
@@ -9236,6 +9242,7 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
         "FROM scratch AS artifact",
         "COPY --from=link /out/ /",
         "COPY --from=compilers /out/ /",
+        "COPY --from=maps /maps/ /maps/",
         "ENTRYPOINT [\"/tests-win/none\"]",
     ] {
         assert!(code.contains(want), "{file} lacks {want:?}");
@@ -9810,7 +9817,33 @@ fn mingw_tree(dir: &Path, programs: &[&str], exe: &[u8]) -> PathBuf {
     for exe in ["cirka.exe", "achc.exe"] {
         std::fs::write(dir.join(exe), mingw_compiler_good()).unwrap();
     }
+    // Their link maps (unit 4b).
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    for map in ["cirka.map", "achc.map"] {
+        std::fs::write(dir.join("maps").join(map), mingw_map(&[])).unwrap();
+    }
     path
+}
+
+/// An lld COFF link map of a MinGW link, as the trial's maps are (the `In`
+/// column is column 32 of the header, a symbol is in column 40), with the
+/// `extra` inputs after the usual ones. An archive member is its name alone,
+/// a plain object its path.
+fn mingw_map(extra: &[&str]) -> String {
+    let mut text = String::from("Address  Size     Align Out     In      Symbol\n");
+    text.push_str("00001000 0001b726  4096 .text\n");
+    let usual = [
+        "/opt/llvm-mingw/x86_64-w64-mingw32/lib/crt2.o:(.text)",
+        "/work/cirka.cirka.abc-cgu.0.rcgu.o:(.text)",
+        "lib64_libmingwex_a-mingw_cfguard_support.o:(.text)",
+        "lib64_libmingwex_a-CRT_fp10.o:(.text)",
+        "libunwind.a(Unwind-seh.cpp.obj):(.text)",
+    ];
+    for entry in usual.iter().chain(extra) {
+        text.push_str(&format!("00005430 00000010    16         {entry}\n"));
+        text.push_str("00005430 00000000     0                 some_symbol\n");
+    }
+    text
 }
 
 /// A good tree passes, with the counts and the TLS note; each bad file
@@ -10124,7 +10157,7 @@ fn the_mingw_compilers_stage_builds_cirka_and_achc_with_gnullvm() {
     );
     let code = dockerfile_code(&text);
     let from = code.find("FROM tool AS compilers").unwrap();
-    let to = code.find("FROM ubuntu:24.04 AS link").unwrap();
+    let to = code.find("FROM compilers AS maps").unwrap();
     let artifact_at = code.find("FROM scratch AS artifact").unwrap();
     let stage = &code[from..to];
     for want in [
@@ -10495,6 +10528,251 @@ fn the_mingw_checker_wants_both_compilers_and_no_dll_beside_them() {
     assert_eq!(code, 0, "{out}");
 }
 
+// ---- the link maps of the compilers (FEAT-0351, D2, unit 4b) ----
+
+/// The stage `maps` starts from `compilers` (so its dependencies, `ENV` and
+/// target directory are the compilers'), re-links the two binaries with
+/// `cargo rustc` and `-Map`, with no other linker or flags, and writes
+/// `/maps/{cirka,achc}.map`; the artifact takes the maps from it and the
+/// compilers from `compilers`, unchanged.
+#[test]
+fn the_mingw_maps_stage_relinks_the_compilers_with_a_map() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let text = read(file);
+    let st = stages(&text);
+    assert!(
+        st.contains(&("compilers".to_string(), "maps".to_string())),
+        "the stage maps starts from compilers: {st:?}"
+    );
+    let code = dockerfile_code(&text);
+    let from = code.find("FROM compilers AS maps").unwrap();
+    let to = code.find("FROM ubuntu:24.04 AS link").unwrap();
+    let artifact_at = code.find("FROM scratch AS artifact").unwrap();
+    assert!(from < to && to < artifact_at);
+    let stage = &code[from..to];
+    for want in [
+        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka -- -C link-arg=-Wl,--Map=/maps/cirka.map;",
+        "cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc -- -C link-arg=-Wl,--Map=/maps/achc.map;",
+        "mkdir -p /maps;",
+        "test -s /maps/cirka.map;",
+        "test -s /maps/achc.map;",
+    ] {
+        assert!(
+            stage.contains(want),
+            "the maps stage lacks {want:?}: {stage}"
+        );
+    }
+    // Two links and nothing else: no other linker, flags, target directory,
+    // build or copy of the compilers, and no output of this stage in /out.
+    assert_eq!(stage.matches("cargo ").count(), 2, "{stage}");
+    for refused in [
+        "RUSTFLAGS",
+        "_LINKER=",
+        "ENV ",
+        "--target-dir",
+        "--features",
+        "--mount",
+        "cargo build",
+        "cargo test",
+        "/out",
+        "COPY",
+        "xwin",
+        "msvc",
+        "sdk",
+    ] {
+        assert!(
+            !stage.contains(refused),
+            "the maps stage has {refused:?}: {stage}"
+        );
+    }
+    assert_eq!(stage.matches("link-arg=").count(), 2, "{stage}");
+    // The artifact takes the maps from this stage and the compilers from
+    // `compilers`; nothing of this stage's relinked executables.
+    let artifact = &code[artifact_at..];
+    assert!(
+        artifact.contains("COPY --from=maps /maps/ /maps/"),
+        "{artifact}"
+    );
+    assert!(
+        artifact.contains("COPY --from=compilers /out/ /"),
+        "{artifact}"
+    );
+    assert_eq!(artifact.matches("--from=maps").count(), 1, "{artifact}");
+    assert!(!code.contains("--from=maps /app"), "{code}");
+}
+
+/// The maps are part of what `build-cross.sh windows-mingw` copies out, and
+/// the workflow's upload of `cross-windows-mingw` is the whole output
+/// directory (less `tests-win/`, which has its own artifact), so the maps go
+/// with the compilers; the checker's call is the one that reads them.
+#[test]
+fn the_mingw_maps_reach_the_output_directory_and_the_upload() {
+    let sh = read("scripts/build-cross.sh");
+    assert!(
+        sh.contains("docker cp \"$cid:/maps\" \"$out/maps\""),
+        "build-cross.sh does not copy /maps"
+    );
+    assert!(
+        sh.contains("rm -rf \"${out:?}/tests-win\" \"${out:?}/maps\""),
+        "build-cross.sh does not replace an older maps/"
+    );
+    let ci = read(".github/workflows/ci.yml");
+    let at = ci
+        .find("name: cross-${{ matrix.os }}${{ matrix.sdk == 'open' && '-open-sdk' || '' }}")
+        .expect("the upload of the cross artifact");
+    let upload = &ci[at..at + 600];
+    assert!(
+        upload.contains("${{ runner.temp }}/cross/${{ matrix.os }}\n"),
+        "{upload}"
+    );
+    assert!(
+        upload.contains("format('!{0}/cross/{1}/tests-win', runner.temp, matrix.os)"),
+        "{upload}"
+    );
+    assert!(
+        !upload.contains("maps"),
+        "the maps are excluded from the upload: {upload}"
+    );
+    assert!(
+        ci.contains(
+            "scripts/check-cross-artifacts.py windows-mingw \"$RUNNER_TEMP/cross/$TARGET_OS\""
+        ),
+        "the check of the mingw set"
+    );
+}
+
+/// The checker's list of removed members is the file the layout script reads
+/// (by a path relative to the repository), and the checker's note names the
+/// number of members of `libmingwex.a` in the map and says that none is on
+/// the list. A good tree passes with the maps; a removed member, a missing or
+/// empty map, a map that is not lld's or has no crt2.o each fail by name.
+#[test]
+fn the_mingw_checker_reads_the_link_maps_of_the_compilers() {
+    let py = read("scripts/check-cross-artifacts.py");
+    assert!(
+        py.contains("REMOVED_MEMBERS_REL = \"dist/mingw-w64-removed-members.txt\""),
+        "the list is not read from dist/"
+    );
+    let (d, list) = mingw_dir("mingw-maps-ok");
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
+    for map in ["cirka.map", "achc.map"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("ok") && l.contains(&format!("maps/{map}")))
+            .unwrap_or_else(|| panic!("no ok line for {map}: {out}"));
+        assert!(
+            line.contains("lld map of a MinGW link, 5 inputs, 2 distinct lib64_libmingwex_a-*.o members, none is one of the 10 removed members"),
+            "{line}"
+        );
+    }
+    let removed: Vec<String> = read("dist/mingw-w64-removed-members.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(removed.len(), 10);
+    // Each of the 10 fails when the map takes it, and only that map.
+    for name in &removed {
+        let (d, list) = mingw_dir("mingw-maps-removed");
+        let entry = format!("{name}:(.text)");
+        std::fs::write(d.join("maps/achc.map"), mingw_map(&[entry.as_str()])).unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(
+            out.lines().any(|l| l.starts_with("FAIL")
+                && l.contains("maps/achc.map")
+                && l.contains("takes 1 removed member")
+                && l.contains(name.as_str())),
+            "{name}: {out}"
+        );
+        assert!(
+            out.contains("ok") && out.contains("maps/cirka.map: lld map"),
+            "{out}"
+        );
+    }
+    // A removed name that is a plain object's path, not a member, is not one.
+    let (d, list) = mingw_dir("mingw-maps-path");
+    let entry = format!("/x/{}:(.text)", removed[0]);
+    std::fs::write(d.join("maps/cirka.map"), mingw_map(&[entry.as_str()])).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 0, "{out}");
+}
+
+/// What is wrong with a map is named, and the other map and the rest of the
+/// tree are still checked.
+#[test]
+fn the_mingw_checker_names_what_is_wrong_with_a_link_map() {
+    let no_crt2: String = mingw_map(&[]).replace("crt2.o", "crt3.o");
+    let elf = mingw_map(&[]).replacen(
+        "Address  Size     Align Out     In      Symbol",
+        "VMA      LMA      Size Align Out     In      Symbol",
+        1,
+    );
+    let no_member: String = mingw_map(&[])
+        .lines()
+        .filter(|l| !l.contains("lib64_libmingwex_a-"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let cases: Vec<(&str, Option<String>, &str)> = vec![
+        ("missing", None, "cannot read the link map"),
+        ("empty", Some(String::new()), "is empty"),
+        (
+            "no crt2.o",
+            Some(no_crt2),
+            "is not the map of a MinGW link: no input is .../crt2.o",
+        ),
+        ("not lld's COFF map", Some(elf), "is not an lld map"),
+        (
+            "no libmingwex member",
+            Some(no_member),
+            "has no lib64_libmingwex_a-*.o member",
+        ),
+        (
+            "a text that is not a map",
+            Some("not a map\n".to_string()),
+            "is not an lld map",
+        ),
+    ];
+    for map in ["cirka.map", "achc.map"] {
+        for (what, text, want) in &cases {
+            let (d, list) = mingw_dir("mingw-maps-bad");
+            let path = d.join("maps").join(map);
+            match text {
+                Some(t) => std::fs::write(&path, t).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+            assert_eq!(code, 1, "{map}, {what}: {out}");
+            assert!(
+                out.lines().any(|l| l.starts_with("FAIL")
+                    && l.contains(&format!("maps/{map}"))
+                    && l.contains(want)),
+                "{map}, {what}: {out}"
+            );
+            // Exactly one failure: the other map and the compilers pass.
+            assert_eq!(
+                out.lines().filter(|l| l.starts_with("FAIL")).count(),
+                1,
+                "{map}, {what}: {out}"
+            );
+        }
+    }
+    // No maps/ at all: both fail.
+    let (d, list) = mingw_dir("mingw-maps-none");
+    std::fs::remove_dir_all(d.join("maps")).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list.as_str()]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        out.lines()
+            .filter(|l| l.starts_with("FAIL") && l.contains("cannot read the link map"))
+            .count(),
+        2,
+        "{out}"
+    );
+}
+
 // ---- the mingw set holds every Windows test (FEAT-0351, D2, unit 3b) ----
 
 /// The stage `compilers` also builds the unit tests of `cirka-runtime` for
@@ -10509,10 +10787,11 @@ fn the_mingw_image_builds_the_runtime_unit_tests_for_gnullvm_and_delivers_them_t
     let file = "docker/Dockerfile.windows-mingw";
     let code = dockerfile_code(&read(file));
     let from = code.find("FROM tool AS compilers").unwrap();
+    let maps_at = code.find("FROM compilers AS maps").unwrap();
     let link_at = code.find("FROM ubuntu:24.04 AS link").unwrap();
     let artifact_at = code.find("FROM scratch AS artifact").unwrap();
-    assert!(from < link_at && link_at < artifact_at);
-    let stage = &code[from..link_at];
+    assert!(from < maps_at && maps_at < link_at && link_at < artifact_at);
+    let stage = &code[from..maps_at];
     let env_at = stage
         .find("CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS=\"-C target-feature=+crt-static -C strip=debuginfo\"")
         .unwrap();
