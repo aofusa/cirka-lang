@@ -1762,6 +1762,11 @@ def check_mingw_cargo_json(path, name):
     def unit(message):
         return f"{target(message).get('name')} ({message.get('package_id')})"
 
+    # cargo writes `fresh` on every compiler-artifact message; without it the
+    # file is not what this check reads, rather than a rebuilt unit.
+    unflagged = [m for m in artifacts if not isinstance(m.get("fresh"), bool)]
+    if unflagged:
+        raise Bad(f"has a compiler-artifact message without a true or false `fresh`: {unit(unflagged[0])}")
     rebuilt = [m for m in artifacts if m.get("fresh") is not True and not is_binary(m)]
     if rebuilt:
         shown = ", ".join(unit(m) for m in rebuilt[:5])
@@ -2769,6 +2774,15 @@ def self_test():
     expect("the binary is missing", "FAIL maps/cirka.cargo.json: has no compiler-artifact message of the binary cirka" in got, True)
     got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), cargo_unit("cirka", True, kind=("bin",))], "achc.cargo.json": good_achc})
     expect("the binary is fresh", "FAIL maps/cirka.cargo.json: says the binary cirka is fresh" in got, True)
+    unflagged = json.dumps(
+        {"reason": "compiler-artifact", "package_id": "path+file:///work/crates/cirka#0.1.1", "target": {"name": "cirka", "kind": ["bin"]}}
+    )
+    got = cargo_dir({"cirka.cargo.json": [cargo_unit("serde", True), unflagged], "achc.cargo.json": good_achc})
+    expect(
+        "a message without fresh",
+        "FAIL maps/cirka.cargo.json: has a compiler-artifact message without a true or false `fresh`: cirka (" in got,
+        True,
+    )
     got = cargo_dir({"cirka.cargo.json": [json.dumps(other)], "achc.cargo.json": good_achc})
     expect("no compiler-artifact message", "FAIL maps/cirka.cargo.json: has 1 message and no compiler-artifact message" in got, True)
     got = cargo_dir({"cirka.cargo.json": [], "achc.cargo.json": good_achc})

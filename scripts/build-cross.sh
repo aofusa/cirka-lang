@@ -29,7 +29,10 @@
 #             since unit 4b, maps/cirka.map and maps/achc.map: lld's link maps
 #             of the two compilers (the checker looks in them for the Cephes
 #             members of libmingwex.a that the sysroot of users' programs
-#             lacks; the maps are not part of what is shipped).
+#             lacks; the maps are not part of what is shipped), with
+#             maps/cirka.cargo.json and maps/achc.cargo.json, cargo's messages
+#             of that re-link (the checker requires that only the binary
+#             itself was built again).
 #             Takes neither --runtime nor --tests (the tests are what it
 #             builds); check it with check-cross-artifacts.py windows-mingw
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
