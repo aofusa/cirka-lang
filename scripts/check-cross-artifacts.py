@@ -198,6 +198,12 @@ PE_SUBSYSTEM_CONSOLE = 3
 # two agree). `cirka`, `achc` and the runtime's objects must not ask for more
 # (BUG-0349: zig linked them for macOS 13).
 MACOS_FLOOR = "11.0.0"
+# The lowest macOS the bundled MoltenVK (moltenvk/libMoltenVK.dylib) may ask
+# for. MoltenVK 1.4.2 is built for macOS 12.0, so programs that use Vulkan
+# through it need 12.0; programs that do not use the GPU keep
+# [`MACOS_FLOOR`] (BUG-0350, docs/design/23-distribution.md 5.4). The check
+# stops a newer MoltenVK from raising the floor further without a decision.
+MOLTENVK_FLOOR = "12.0.0"
 # The libSystem names that `cirka` and `achc` may leave undefined, and the
 # only dylib they may load (BUG-0349). The list is relative to the repository
 # root, the parent of this script's directory.
@@ -558,20 +564,21 @@ def macho_min_os(data, off):
     return None
 
 
-def min_os_problem(found):
+def min_os_problem(found, floor=MACOS_FLOOR):
     """Why the minimum macOS `found` (from [`macho_min_os`]) is not
-    acceptable (above [`MACOS_FLOOR`], or none), else None."""
+    acceptable (above `floor`, [`MACOS_FLOOR`] by default, or none), else
+    None."""
     if found is None:
         return "has no LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX (the minimum macOS is not declared)"
-    if found > version_number(MACOS_FLOOR):
-        return f"asks for macOS {version_text(found)}, above the floor {version_text(version_number(MACOS_FLOOR))}"
+    if found > version_number(floor):
+        return f"asks for macOS {version_text(found)}, above the floor {version_text(version_number(floor))}"
     return None
 
 
 def min_os_notes(data):
     """", minos ..." for the ok line of a Mach-O file: the minimum macOS of
-    each slice, as one number when they agree. For files whose minimum is
-    not checked (third-party libraries)."""
+    each slice, as one number when they agree. The files that are checked
+    against a floor add the note to their ok line too."""
     found = {}
     for cpu, off in macho_offsets(data):
         v = macho_min_os(data, off)
@@ -976,7 +983,8 @@ def check_macho_archive(data, cpu, versions=None):
 def check_sdl3_dylib(path):
     """SDL3's binary: a Mach-O dynamic library with an x86_64 and an arm64
     slice, the arm64 one signed, each with the install name
-    [`SDL3_INSTALL_NAME`]."""
+    [`SDL3_INSTALL_NAME`] and a minimum macOS not above [`MACOS_FLOOR`]
+    (the GUI programs load SDL3; BUG-0350)."""
     data = read(path)
     cpus = set()
     for cpu, off in macho_offsets(data):
@@ -994,6 +1002,9 @@ def check_sdl3_dylib(path):
             )
         if cpu == CPU_ARM64 and not signed:
             raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not load unsigned code")
+        problem = min_os_problem(macho_min_os(data, off))
+        if problem:
+            raise Bad(f"the {name} slice {problem} (the GUI programs that load SDL3 keep the floor of the distribution)")
         cpus.add(cpu)
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
@@ -1041,7 +1052,8 @@ def check_sdl3(sdl3):
 
 def check_moltenvk_dylib(path):
     """MoltenVK's library: a Mach-O dynamic library with an x86_64 and an
-    arm64 slice, each with the install name [`MOLTENVK_INSTALL_NAME`]."""
+    arm64 slice, each with the install name [`MOLTENVK_INSTALL_NAME`] and a
+    minimum macOS not above [`MOLTENVK_FLOOR`] (BUG-0350)."""
     data = read(path)
     cpus = set()
     for cpu, off in macho_offsets(data):
@@ -1057,6 +1069,9 @@ def check_moltenvk_dylib(path):
                 f"the {name} slice's install name is {ident!r}, expected {MOLTENVK_INSTALL_NAME!r}"
                 " (the rpath of the samples depends on it: another library?)"
             )
+        problem = min_os_problem(macho_min_os(data, off), MOLTENVK_FLOOR)
+        if problem:
+            raise Bad(f"the {name} slice {problem} (programs that use Vulkan through MoltenVK need that macOS)")
         cpus.add(cpu)
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
@@ -1611,15 +1626,19 @@ def self_test():
     got = macos_archive([("#1/99", b"short")])
     expect("a name longer than the member", "longer than its member" in got, True)
 
-    def dylib(cpu, ident, signed=True, ftype=MH_DYLIB):
+    def dylib(cpu, ident, signed=True, ftype=MH_DYLIB, minos=("build", "11.0")):
         # A 64-bit Mach-O dynamic library: LC_ID_DYLIB (24 bytes and the
-        # name, padded to 8) and, when `signed`, LC_CODE_SIGNATURE.
+        # name, padded to 8), the minimum macOS `minos` (see
+        # `min_os_command`) and, when `signed`, LC_CODE_SIGNATURE.
         name = ident.encode() + b"\0"
         name += b"\0" * (-len(name) % 8)
         cmds = struct.pack("<IIIIII", LC_ID_DYLIB, 24 + len(name), 24, 0, 0, 0) + name
+        cmds += min_os_command(minos)
+        ncmds = 1 + (1 if minos else 0)
         if signed:
             cmds += struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
-        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, ftype, 2 if signed else 1, len(cmds), 0, 0)
+            ncmds += 1
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, ftype, ncmds, len(cmds), 0, 0)
         return head + cmds
 
     def dylib_file(data):
@@ -1643,6 +1662,13 @@ def self_test():
     expect("unsigned arm64 library", "no code signature" in got, True)
     got = dylib_file(good)
     expect("one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
+    sdl_pair = lambda arm, x86: fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False, MH_DYLIB, x86)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, MH_DYLIB, arm))], False)
+    got = dylib_file(sdl_pair(("build", "11.0"), ("min", "10.13")))
+    expect("SDL3 minos 11.0 and 10.13", got.endswith(", minos arm64 11.0, x86_64 10.13"), True)
+    got = dylib_file(sdl_pair(("build", "11.0"), ("build", "12.0")))
+    expect("SDL3 minos 12.0 (above 11.0)", got.startswith("Bad: the x86_64 slice asks for macOS 12.0, above the floor 11.0"), True)
+    got = dylib_file(sdl_pair(None, ("build", "11.0")))
+    expect("SDL3 no minos", got.startswith("Bad: the arm64 slice has no LC_BUILD_VERSION"), True)
     got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, 2))], False))
     expect("not a dynamic library", "expected 6 (dynamic library)" in got, True)
 
@@ -1664,6 +1690,15 @@ def self_test():
     license_text = b"Apache License\nVersion 2.0\n"
     got = moltenvk_dir({"libMoltenVK.dylib": mvk_good, "LICENSE": license_text})
     expect("good MoltenVK", "FAIL" not in got and "install name @rpath/libMoltenVK.dylib" in got, True)
+    mvk_pair = lambda arm, x86: fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False, MH_DYLIB, x86)), (CPU_ARM64, dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME, True, MH_DYLIB, arm))], False)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "12.0"), ("build", "12.0")), "LICENSE": license_text})
+    expect("MoltenVK minos 12.0", "FAIL" not in got and "install name @rpath/libMoltenVK.dylib, minos 12.0" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "13.0"), ("build", "12.0")), "LICENSE": license_text})
+    expect("MoltenVK minos 13.0 (above 12.0)", "FAIL libMoltenVK.dylib: the arm64 slice asks for macOS 13.0, above the floor 12.0" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "12.0"), ("build", "12.0.1")), "LICENSE": license_text})
+    expect("MoltenVK minos 12.0.1", "the x86_64 slice asks for macOS 12.0.1, above the floor 12.0" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "12.0"), None), "LICENSE": license_text})
+    expect("MoltenVK no minos", "FAIL libMoltenVK.dylib: the x86_64 slice has no LC_BUILD_VERSION" in got, True)
     got = moltenvk_dir({"libMoltenVK.dylib": dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME), "LICENSE": license_text})
     expect("MoltenVK, one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
     got = moltenvk_dir({"libMoltenVK.dylib": fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, "@rpath/Other"))], False), "LICENSE": license_text})
