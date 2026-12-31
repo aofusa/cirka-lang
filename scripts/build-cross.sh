@@ -26,15 +26,17 @@
 #             official release tar, checked and unpacked in Docker; the
 #             samples link it directly, so that a Mac with no Vulkan SDK
 #             runs them)
-#   --sdk <bundled|open>
+#   --sdk <open|bundled>
 #             macos only (FEAT-0354, docs/design/23-distribution.md 5.8):
-#             which macOS SDK the build reads. `bundled` (the default) is the
-#             one the base image ships. `open` is the Open SDK 11.3 of
-#             dist/pins.toml ([open-sdk.macos-universal]: this script reads
-#             the URL, the size and the SHA-256 there and passes them as
-#             OPEN_SDK_URL, OPEN_SDK_SIZE and OPEN_SDK_SHA256; the image
-#             checks them before unpacking). With `open` the image takes the
-#             base image's SDK out and the build stops if it would read it
+#             which macOS SDK the build reads. `open` (the default) is the
+#             Open SDK 11.3 of dist/pins.toml ([open-sdk.macos-universal]:
+#             this script reads the URL, the size and the SHA-256 there and
+#             passes them as OPEN_SDK_URL, OPEN_SDK_SIZE and OPEN_SDK_SHA256;
+#             the image checks them before unpacking). With `open` the image
+#             takes the base image's SDK out and the build stops if it would
+#             read it. `bundled` is the one the base image ships, kept to
+#             compare against (ci-cross: macos-bundled-sdk). The image's own
+#             ARG MACOS_SDK stays `bundled`: this script always passes it
 #   --tests   windows only, implies --runtime: also the Windows test binaries
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
 #             in Docker with the Linux cirka, clang and lld-link of the dev
@@ -55,7 +57,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests] [--sdk bundled|open]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
 }
 
 os=""
@@ -145,20 +147,20 @@ fi
 if [ -n "$sdk" ] || [ "$sdk_given" = 1 ]; then
     if [ "$os" != macos ]; then
         echo "build-cross: --sdk is for macos only" >&2
-        echo "usage: scripts/build-cross.sh macos --sdk <bundled|open> [--out DIR] [--runtime]" >&2
+        echo "usage: scripts/build-cross.sh macos --sdk <open|bundled> [--out DIR] [--runtime]" >&2
         exit 2
     fi
     case "$sdk" in
         bundled | open) ;;
         *)
-            echo "build-cross: --sdk is bundled or open, not '$sdk'" >&2
-            echo "usage: scripts/build-cross.sh macos --sdk <bundled|open> [--out DIR] [--runtime]" >&2
+            echo "build-cross: --sdk is open or bundled, not '$sdk'" >&2
+            echo "usage: scripts/build-cross.sh macos --sdk <open|bundled> [--out DIR] [--runtime]" >&2
             exit 2
             ;;
     esac
 fi
 if [ "$os" = macos ]; then
-    [ -n "$sdk" ] || sdk=bundled
+    [ -n "$sdk" ] || sdk=open
     extra=(--build-arg "MACOS_SDK=$sdk")
     if [ "$sdk" = open ]; then
         # The value of `key` in the table [open-sdk.macos-universal] of
