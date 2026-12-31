@@ -2872,9 +2872,9 @@ def self_test():
             rel = os.path.relpath(path, d)
             return f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}"
 
-    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC v\x00a1f231c3\x00..")
+    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC \x00a1f231c3\x00..")
     expect("the commit is in achc", got, "ok   commit.txt: achc.exe holds the commit a1f231c3")
-    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC v\x00unknown\x00..")
+    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC \x00unknown\x00..")
     expect("the commit is not in achc", "FAIL commit.txt: achc.exe does not hold the commit a1f231c3" in got, True)
     got = commit_dir(None, b"MZ..a1f231c3")
     expect("no commit.txt", "FAIL commit.txt: cannot read: " in got and "is not checked" in got, True)

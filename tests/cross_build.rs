@@ -11579,22 +11579,18 @@ fn achc_build_script_reads_the_commit_from_the_environment_before_git() {
     );
 }
 
-/// `achc --version` names the crate's version and the commit, as
-/// `cirka --version` names its version.
+/// `achc --version` names the commit, which the Docker builds now pass in
+/// (BUG-0351), and no version: aCHC has none (ADR-024).
 #[test]
-fn achc_version_line_has_the_crate_version_and_the_commit() {
+fn achc_version_line_names_the_commit_and_no_version() {
     let main = read("crates/achc/src/main.rs");
     assert!(
-        main.contains(
-            "println!(\"aCHC v{} ({})\", env!(\"CARGO_PKG_VERSION\"), env!(\"ACHC_COMMIT\"));"
-        ),
+        main.contains("println!(\"aCHC {}\", env!(\"ACHC_COMMIT\"));"),
         "crates/achc/src/main.rs: the version line"
     );
-    // The test that runs it.
-    let ws = read("tests/workspace.rs");
     assert!(
-        ws.contains("aCHC v{} ("),
-        "tests/workspace.rs reads the new form"
+        !main.contains("CARGO_PKG_VERSION"),
+        "crates/achc/src/main.rs: aCHC has no version (ADR-024)"
     );
 }
 
@@ -11772,7 +11768,7 @@ fn build_cross_goes_on_without_a_commit_when_git_fails() {
 fn the_checker_finds_the_commit_in_achc() {
     let commit = "a1f231c";
     let with = |mut v: Vec<u8>| {
-        v.extend_from_slice(format!("\0aCHC v0.1.1-dev ({commit})\0").as_bytes());
+        v.extend_from_slice(format!("\0aCHC \0{commit}\0").as_bytes());
         v
     };
     let line = format!("achc holds the commit {commit}");
@@ -11874,7 +11870,7 @@ fn the_mingw_checker_finds_the_commit_in_achc() {
     let commit = "0badf00d";
     let (d, list) = mingw_dir("mingw-commit");
     let mut achc = mingw_compiler_good();
-    achc.extend_from_slice(format!("\0aCHC v0.1.1-dev ({commit})\0").as_bytes());
+    achc.extend_from_slice(format!("\0aCHC \0{commit}\0").as_bytes());
     write_all(
         &d,
         &[
