@@ -24,10 +24,12 @@ fn take(x: ptr @owned) -> ptr {
 entry:
   switch x { C.C => c }
 c:
-  let h = proj x C.C.h
   let b = proj x C.C.t
   switch b { B.B => inner }
 inner:
+  // `h` is taken here, so that the pair is known to be `C.C` in this block:
+  // the size of a reuse token comes from a match in the same block.
+  let h = proj x C.C.h
   let p = proj b B.B.p
   dup p
   dup h
