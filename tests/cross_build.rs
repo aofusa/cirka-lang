@@ -2400,11 +2400,11 @@ fn the_checker_finds_a_slice_of_the_other_compiler() {
     );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
-    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 + 64)
+    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 + 128)
     // holds the other compiler's usage text; the x86_64 slice is right.
     let swapped = |name: &str, other: &str| {
         let mut v = macho_of(name, &both, true, 2, true);
-        let at = 0x2000 + 64;
+        let at = 0x2000 + 128;
         v[at..at + 32].fill(0);
         let text = usage_of(other);
         v[at..at + text.len()].copy_from_slice(text);
@@ -2966,7 +2966,9 @@ fn write_sdl3(sdl3: &Path) {
 
 /// The floor of the macOS binaries (BUG-0349): the checker's constant is the
 /// version the driver links users' programs for (`--target=<arch>-apple-
-/// macosx<floor>`, in every place `native.rs` names one).
+/// macosx<floor>`, in every place `native.rs` names one), and the deployment
+/// target that the macOS image builds `cirka`, `achc` and the runtime for
+/// (`ENV MACOSX_DEPLOYMENT_TARGET` in `docker/Dockerfile.macos`, major.minor).
 #[test]
 fn the_checkers_macos_floor_is_the_drivers_target() {
     let script = std::fs::read_to_string(root().join("scripts/check-cross-artifacts.py")).unwrap();
@@ -2996,6 +2998,16 @@ fn the_checkers_macos_floor_is_the_drivers_target() {
             "the driver's macOS target and the checker's floor"
         );
     }
+    let image = std::fs::read_to_string(root().join("docker/Dockerfile.macos")).unwrap();
+    let target = image
+        .lines()
+        .find_map(|l| l.strip_prefix("ENV MACOSX_DEPLOYMENT_TARGET="))
+        .expect("ENV MACOSX_DEPLOYMENT_TARGET in docker/Dockerfile.macos");
+    assert_eq!(
+        Some(target),
+        floor.strip_suffix(".0"),
+        "docker/Dockerfile.macos's MACOSX_DEPLOYMENT_TARGET and the checker's floor"
+    );
 }
 
 /// The minimum macOS (BUG-0349): `cirka`, `achc` (each slice) and the

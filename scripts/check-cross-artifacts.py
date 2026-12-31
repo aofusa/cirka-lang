@@ -514,15 +514,18 @@ def macho_min_os(data, off):
     """The lowest macOS the 64-bit Mach-O slice or object at `off` asks for,
     packed (see [`version_number`]): `minos` of LC_BUILD_VERSION (for the
     macOS platform) or `version` of LC_VERSION_MIN_MACOSX, whichever comes
-    first; None when it has neither. Cut commands end the walk."""
+    first; None when it has neither. Cut commands end the walk, and so does
+    the end of the command area (`sizeofcmds`): an object of an archive is
+    not read past its own commands."""
     ncmds = u32(data, off + 16)
+    end = min(len(data), off + 32 + u32(data, off + 20))
     pos = off + 32
     for _ in range(min(ncmds, MAX_LOAD_COMMANDS)):
-        if pos + 8 > len(data):
+        if pos + 8 > end:
             return None
         cmd = u32(data, pos)
         size = u32(data, pos + 4)
-        if size < 8 or pos + size > len(data):
+        if size < 8 or pos + size > end:
             return None
         if cmd == LC_BUILD_VERSION and size >= 24 and u32(data, pos + 8) == PLATFORM_MACOS:
             return u32(data, pos + 12)
