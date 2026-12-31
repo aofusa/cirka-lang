@@ -2182,29 +2182,176 @@ fn put_min_os(v: &mut [u8], at: usize, min: MinOs) {
     put32(v, at + 20, cmd.len() as u32);
 }
 
+/// What the slices of a Mach-O fixture import (BUG-0349): the dylibs they
+/// load (`LC_LOAD_DYLIB`, in order), and the undefined external symbols of
+/// their symbol table (`LC_SYMTAB` with `LC_DYSYMTAB`), or neither table.
+#[derive(Clone)]
+struct Imports {
+    dylibs: Vec<String>,
+    symbols: Vec<String>,
+    tables: bool,
+}
+
+/// libSystem, the only dylib that `cirka` and `achc` may load.
+const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
+
+/// Names that are on `tests/macos/compiler-libsystem-symbols.txt`.
+const LISTED_IMPORTS: [&str; 3] = ["_malloc", "_free", "_write"];
+
+impl Imports {
+    /// libSystem and the three [`LISTED_IMPORTS`].
+    fn listed() -> Imports {
+        Imports::of(&LISTED_IMPORTS)
+    }
+
+    /// libSystem and the undefined symbols `symbols`.
+    fn of(symbols: &[&str]) -> Imports {
+        Imports {
+            dylibs: vec![LIBSYSTEM.to_string()],
+            symbols: symbols.iter().map(|s| s.to_string()).collect(),
+            tables: true,
+        }
+    }
+
+    /// The listed imports and one more dylib.
+    fn with_dylib(dylib: &str) -> Imports {
+        let mut i = Imports::listed();
+        i.dylibs.push(dylib.to_string());
+        i
+    }
+
+    /// No `LC_SYMTAB` and no `LC_DYSYMTAB`.
+    fn without_tables() -> Imports {
+        Imports {
+            tables: false,
+            ..Imports::listed()
+        }
+    }
+
+    /// The load commands, in order: one `LC_LOAD_DYLIB` for each dylib (the
+    /// 24 bytes of the command, the name padded to 8), then `LC_SYMTAB` and
+    /// `LC_DYSYMTAB`; the tables lie at [`SYMTAB_AT`] and [`STRTAB_AT`] of
+    /// the slice. Returns the bytes and the number of commands.
+    fn commands(&self) -> (Vec<u8>, u32) {
+        let mut out = Vec::new();
+        let mut n = 0;
+        for d in &self.dylibs {
+            let mut name = d.clone().into_bytes();
+            name.push(0);
+            name.resize(name.len().next_multiple_of(8), 0);
+            let words = [0xC, 24 + name.len() as u32, 24, 0, 0, 0];
+            out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            out.extend(name);
+            n += 1;
+        }
+        if self.tables {
+            let strings = self.strings();
+            // LC_SYMTAB: symoff, nsyms, stroff, strsize.
+            let words = [
+                0x2,
+                24,
+                SYMTAB_AT as u32,
+                self.symbols.len() as u32,
+                STRTAB_AT as u32,
+                strings.len() as u32,
+            ];
+            out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            // LC_DYSYMTAB: 18 words, of which iundefsym (0) and nundefsym.
+            let mut words = [0u32; 20];
+            words[0] = 0xB;
+            words[1] = 80;
+            words[7] = self.symbols.len() as u32;
+            out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+            n += 2;
+        }
+        (out, n)
+    }
+
+    /// The string table: a space and a NUL (as ld writes), then the names.
+    fn strings(&self) -> Vec<u8> {
+        let mut out = b" \0".to_vec();
+        for s in &self.symbols {
+            out.extend(s.as_bytes());
+            out.push(0);
+        }
+        out
+    }
+
+    /// Writes the symbol table and the string table into the slice at `at`.
+    fn put_tables(&self, v: &mut [u8], at: usize) {
+        if !self.tables {
+            return;
+        }
+        let strings = self.strings();
+        assert!(
+            STRTAB_AT + strings.len() <= 0x1000,
+            "the strings fit the area"
+        );
+        assert!(
+            SYMTAB_AT + 16 * self.symbols.len() <= STRTAB_AT,
+            "the symbols fit"
+        );
+        v[at + STRTAB_AT..at + STRTAB_AT + strings.len()].copy_from_slice(&strings);
+        let mut strx = 2u32;
+        for (i, s) in self.symbols.iter().enumerate() {
+            let e = at + SYMTAB_AT + 16 * i;
+            put32(v, e, strx);
+            // N_UNDF | N_EXT, no section, a library ordinal of 1 (libSystem).
+            v[e + 4] = 0x01;
+            put16(v, e + 6, 0x0100);
+            strx += s.len() as u32 + 1;
+        }
+    }
+}
+
+/// Where each slice of a Mach-O fixture keeps the usage text, its symbol
+/// table and its string table. The load commands (the minimum macOS, the
+/// signature, the dylibs, the two tables: up to 300 bytes) come first, so
+/// the text starts at a fixed offset past them (BUG-0349); each slice's
+/// area is 0x1000 bytes.
+const USAGE_AT: usize = 0x200;
+const SYMTAB_AT: usize = 0x400;
+const STRTAB_AT: usize = 0x800;
+
 /// A 64-bit Mach-O header of `ftype` (2: executable) for each cpu, in a
-/// fat file when `fat`, declaring `min` as the minimum macOS of every slice.
-/// An arm64 slice has an `LC_CODE_SIGNATURE` load command when `signed` (the
-/// other slices never do: x86_64 needs none).
-fn macho_min(cpus: &[u32], fat: bool, ftype: u32, signed: bool, min: MinOs) -> Vec<u8> {
+/// fat file when `fat`, declaring `min` as the minimum macOS of every slice
+/// and importing `imports`. The load commands are the minimum macOS, the
+/// signature, the dylibs, the symbol tables, in that order. An arm64 slice
+/// has an `LC_CODE_SIGNATURE` load command when `signed` (the other slices
+/// never do: x86_64 needs none).
+fn macho_imports(
+    cpus: &[u32],
+    fat: bool,
+    ftype: u32,
+    signed: bool,
+    min: MinOs,
+    imports: &Imports,
+) -> Vec<u8> {
     let thin = |v: &mut [u8], at: usize, cpu: u32| {
         put32(v, at, 0xFEED_FACF);
         put32(v, at + 4, cpu);
         put32(v, at + 12, ftype);
-        put_min_os(v, at, min);
+        let mut cmds = min.command();
+        let mut n = u32::from(!cmds.is_empty());
         if signed && cpu == CPU_ARM64 {
             // A load command of 16 bytes after the minimum-macOS one.
-            let n = u32::from_le_bytes(v[at + 16..at + 20].try_into().unwrap());
-            let size = u32::from_le_bytes(v[at + 20..at + 24].try_into().unwrap());
-            let cmd = at + 32 + size as usize;
-            put32(v, at + 16, n + 1);
-            put32(v, at + 20, size + 16);
-            put32(v, cmd, 0x1D);
-            put32(v, cmd + 4, 16);
+            cmds.extend([0x1D, 0, 0, 0, 16, 0, 0, 0]);
+            cmds.extend([0u8; 8]);
+            n += 1;
         }
+        let (more, count) = imports.commands();
+        cmds.extend(more);
+        assert!(
+            32 + cmds.len() <= USAGE_AT,
+            "the commands end before the text"
+        );
+        put32(v, at + 16, n + count);
+        put32(v, at + 20, cmds.len() as u32);
+        v[at + 32..at + 32 + cmds.len()].copy_from_slice(&cmds);
+        imports.put_tables(v, at);
     };
     if !fat {
-        let mut v = vec![0u8; 80];
+        let mut v = vec![0u8; 0x1000];
         thin(&mut v, 0, cpus[0]);
         return v;
     }
@@ -2215,7 +2362,7 @@ fn macho_min(cpus: &[u32], fat: bool, ftype: u32, signed: bool, min: MinOs) -> V
         let e = 8 + 20 * i;
         put32_be(&mut v, e, *cpu);
         put32_be(&mut v, e + 8, 0x1000 * (i as u32 + 1));
-        put32_be(&mut v, e + 12, 80);
+        put32_be(&mut v, e + 12, 0x1000);
         thin(&mut v, 0x1000 * (i + 1), *cpu);
     }
     v
@@ -2231,9 +2378,9 @@ fn usage_of(name: &str) -> &'static [u8] {
     }
 }
 
-/// Like [`macho_min`] declaring macOS 11.0, with `text` planted in every
-/// slice (128 bytes after its start). A fat entry's length covers its whole 0x1000-byte area; a thin
-/// file is lengthened to hold the text.
+/// Like [`macho_imports`] declaring macOS 11.0, with `text` planted in every
+/// slice (at [`USAGE_AT`] bytes after its start). A fat entry's length covers
+/// its whole 0x1000-byte area, as does a thin file.
 fn macho_text(text: &[u8], cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     macho_text_min(text, cpus, fat, ftype, signed, MinOs::Build(OS_11))
 }
@@ -2247,16 +2394,27 @@ fn macho_text_min(
     signed: bool,
     min: MinOs,
 ) -> Vec<u8> {
-    let mut v = macho_min(cpus, fat, ftype, signed, min);
+    macho_text_imports(text, cpus, fat, ftype, signed, min, &Imports::listed())
+}
+
+/// [`macho_text_min`] importing `imports`.
+fn macho_text_imports(
+    text: &[u8],
+    cpus: &[u32],
+    fat: bool,
+    ftype: u32,
+    signed: bool,
+    min: MinOs,
+    imports: &Imports,
+) -> Vec<u8> {
+    let mut v = macho_imports(cpus, fat, ftype, signed, min, imports);
     if fat {
         for (i, _) in cpus.iter().enumerate() {
-            let at = 0x1000 * (i + 1) + 128;
+            let at = 0x1000 * (i + 1) + USAGE_AT;
             v[at..at + text.len()].copy_from_slice(text);
-            put32_be(&mut v, 8 + 20 * i + 12, 0x1000);
         }
     } else {
-        v.resize(128 + text.len(), 0);
-        v[128..].copy_from_slice(text);
+        v[USAGE_AT..USAGE_AT + text.len()].copy_from_slice(text);
     }
     v
 }
@@ -2265,6 +2423,21 @@ fn macho_text_min(
 /// slice.
 fn macho_of(name: &str, cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     macho_text(usage_of(name), cpus, fat, ftype, signed)
+}
+
+/// A good fat file of the compiler `name` (both CPUs, signed) importing
+/// `imports`.
+fn macho_of_imports(name: &str, imports: &Imports) -> Vec<u8> {
+    let both = [CPU_X86_64, CPU_ARM64];
+    macho_text_imports(
+        usage_of(name),
+        &both,
+        true,
+        2,
+        true,
+        MinOs::Build(OS_11),
+        imports,
+    )
 }
 
 /// [`macho_of`] declaring `min` as the minimum macOS.
@@ -2283,7 +2456,7 @@ fn macho_object(cpu: u32, min: MinOs) -> Vec<u8> {
     object
 }
 
-/// A fat32 file (from [`macho_min`]) rewritten as a fat64 one: the same slices,
+/// A fat32 file (from [`macho_imports`]) rewritten as a fat64 one: the same slices,
 /// 32-byte entries (cpu, subtype, 64-bit offset, 64-bit size, align,
 /// reserved), the slices moved to keep their 0x1000 areas.
 fn fat64(fat32: &[u8]) -> Vec<u8> {
@@ -2395,11 +2568,12 @@ fn the_checker_finds_a_slice_of_the_other_compiler() {
     );
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
-    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 + 128)
-    // holds the other compiler's usage text; the x86_64 slice is right.
+    // As in BUG-0203: the arm64 slice (the second, its text at 0x2000 +
+    // USAGE_AT) holds the other compiler's usage text; the x86_64 slice is
+    // right.
     let swapped = |name: &str, other: &str| {
         let mut v = macho_of(name, &both, true, 2, true);
-        let at = 0x2000 + 128;
+        let at = 0x2000 + USAGE_AT;
         v[at..at + 32].fill(0);
         let text = usage_of(other);
         v[at..at + text.len()].copy_from_slice(text);
@@ -2627,6 +2801,106 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
         assert_eq!(code, 1, "{why}: {out}");
         assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
     }
+}
+
+/// The imports of `cirka` and `achc` (BUG-0349): every slice loads only
+/// libSystem and leaves only the names of
+/// `tests/macos/compiler-libsystem-symbols.txt` undefined; an unlisted name,
+/// a second dylib and a slice without a symbol table each fail and are
+/// named, and the line of a good file counts the imports.
+#[test]
+fn the_checker_reads_the_imports_of_the_programs() {
+    let list =
+        std::fs::read_to_string(root().join("tests/macos/compiler-libsystem-symbols.txt")).unwrap();
+    let listed: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    for name in LISTED_IMPORTS
+        .iter()
+        .chain(&["_preadv", "dyld_stub_binder"])
+    {
+        assert!(listed.contains(name), "{name} is on the list");
+    }
+    assert!(!listed.contains(&"_not_in_libsystem_a"));
+    let d = fresh("macho-imports");
+    let achc = macho_of("achc", &[CPU_X86_64, CPU_ARM64], true, 2, true);
+    let with = |imports: &Imports| {
+        write_all(
+            &d,
+            &[
+                ("cirka", macho_of_imports("cirka", imports)),
+                ("achc", achc.clone()),
+            ],
+        );
+        check("macos", &d, &[])
+    };
+    // Listed imports pass, and the line counts them.
+    let (code, out) = with(&Imports::listed());
+    assert_eq!(code, 0, "{out}");
+    let line = "cirka: Mach-O fat executable: arm64, x86_64, arm64 signed, minos 11.0, \
+                3 imports from libSystem";
+    assert!(out.contains(line), "{out}");
+    let (code, out) = with(&Imports::of(&["_preadv", "dyld_stub_binder"]));
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("minos 11.0, 2 imports from libSystem"),
+        "{out}"
+    );
+    assert!(!out.contains("FAIL"), "{out}");
+    // An unlisted name fails, with the file, the slice, the count and the names.
+    let (code, out) = with(&Imports::of(&[
+        "_malloc",
+        "_not_in_libsystem_a",
+        "_not_in_libsystem_b",
+    ]));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("FAIL ")
+            && out.contains(
+                "cirka: the x86_64 slice leaves 2 symbols undefined that \
+                 tests/macos/compiler-libsystem-symbols.txt does not list: \
+                 _not_in_libsystem_a _not_in_libsystem_b"
+            ),
+        "{out}"
+    );
+    assert!(
+        out.contains("ok   ") && out.contains("achc: Mach-O fat"),
+        "{out}"
+    );
+    assert!(!out.contains("Traceback"), "{out}");
+    // Only the first names are shown.
+    let many: Vec<String> = (0..9).map(|i| format!("_unlisted_{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (code, out) = with(&Imports::of(&many));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("leaves 9 symbols undefined") && out.contains("_unlisted_4 ..."),
+        "{out}"
+    );
+    assert!(!out.contains("_unlisted_5"), "{out}");
+    // A second dylib fails, and is named.
+    let (code, out) = with(&Imports::with_dylib("/usr/lib/libc++.1.dylib"));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "cirka: the x86_64 slice loads /usr/lib/libc++.1.dylib, not only \
+             /usr/lib/libSystem.B.dylib"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("Traceback"), "{out}");
+    // A slice with no symbol table is not read as having no imports.
+    let (code, out) = with(&Imports::without_tables());
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "cirka: the x86_64 slice has no LC_SYMTAB or LC_DYSYMTAB (its imports cannot be read)"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("Traceback"), "{out}");
 }
 
 /// One member of an `ar` archive: the 60-byte header, the payload, and

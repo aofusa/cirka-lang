@@ -20,7 +20,16 @@ macos: DIR/cirka and DIR/achc are Mach-O executables: a fat file with an
 x86_64 and an arm64 slice (universal2, the default), or one 64-bit slice of
 the architecture given. Every arm64 slice must carry a code signature (an
 LC_CODE_SIGNATURE load command; the linker signs ad hoc): arm64 macOS kills
-unsigned code when it starts. The x86_64 slices need none.
+unsigned code when it starts. The x86_64 slices need none. Every slice also
+loads only /usr/lib/libSystem.B.dylib (its dylib load commands:
+LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB,
+LC_LAZY_LOAD_DYLIB), and every undefined external symbol of its symbol table
+(LC_SYMTAB with LC_DYSYMTAB, entries iundefsym to iundefsym + nundefsym) is on
+the list tests/macos/compiler-libsystem-symbols.txt: names that the Open SDK's
+headers give no availability above macOS 11.0 and that its libSystem stub
+exports (BUG-0349). A slice without LC_SYMTAB or LC_DYSYMTAB fails, so that
+the check cannot pass on nothing. The line of a good file says how many
+imports each slice has.
 
 windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
 manifest.tsv whose lines name files that exist, and every .exe under
@@ -189,6 +198,20 @@ PE_SUBSYSTEM_CONSOLE = 3
 # two agree). `cirka`, `achc` and the runtime's objects must not ask for more
 # (BUG-0349: zig linked them for macOS 13).
 MACOS_FLOOR = "11.0.0"
+# The libSystem names that `cirka` and `achc` may leave undefined, and the
+# only dylib they may load (BUG-0349). The list is relative to the repository
+# root, the parent of this script's directory.
+COMPILER_SYMBOLS_REL = "tests/macos/compiler-libsystem-symbols.txt"
+COMPILER_SYMBOLS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), *COMPILER_SYMBOLS_REL.split("/")
+)
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+LC_SYMTAB = 0x2
+LC_DYSYMTAB = 0xB
+# LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB,
+# LC_LAZY_LOAD_DYLIB: the commands that name a dylib to load.
+DYLIB_LOAD_COMMANDS = {0xC, 0x80000018, 0x8000001F, 0x80000023, 0x20}
+NLIST_SIZE = 16  # nlist_64
 LC_BUILD_VERSION = 0x32  # platform, minos, sdk, tools
 LC_VERSION_MIN_MACOSX = 0x24  # version, sdk
 PLATFORM_MACOS = 1
@@ -577,6 +600,105 @@ def macho_dylib_id(data, off):
     return None
 
 
+def compiler_symbol_list():
+    """The names of [`COMPILER_SYMBOLS`]: blank lines and lines starting with
+    `#` are ignored, as the Rust tests read the list."""
+    try:
+        with open(COMPILER_SYMBOLS, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Bad(f"cannot read the list of the allowed libSystem names, {COMPILER_SYMBOLS}: {e}")
+    lines = (line.strip() for line in text.splitlines())
+    return {line for line in lines if line and not line.startswith("#")}
+
+
+def macho_imports(data, off):
+    """(dylib names, undefined external symbol names) of the 64-bit Mach-O
+    slice at `off`: the dylibs of every load command that names one, and the
+    entries iundefsym to iundefsym + nundefsym of the symbol table. Every
+    read stays inside the command area (`sizeofcmds`) and the file; a table
+    or a string past the end is a [`Bad`], whose text continues "the <cpu>
+    slice ...". A slice with no LC_SYMTAB or no LC_DYSYMTAB is a Bad too."""
+    ncmds = u32(data, off + 16)
+    end = off + 32 + u32(data, off + 20)
+    if end > len(data):
+        raise Bad("has load commands that end after the file")
+    pos = off + 32
+    dylibs = []
+    symtab = dysymtab = None
+    for _ in range(min(ncmds, MAX_LOAD_COMMANDS)):
+        if pos + 8 > end:
+            raise Bad("has load commands that are cut short")
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8 or pos + size > end:
+            raise Bad(f"has a load command of size {size} at {pos:#x}")
+        if cmd in DYLIB_LOAD_COMMANDS:
+            name = u32(data, pos + 8) if size >= 12 else 0
+            if name < 24 or name >= size:
+                raise Bad(f"has a dylib load command at {pos:#x} with its name at {name}, in a command of {size} bytes")
+            dylibs.append(data[pos + name : pos + size].split(b"\0", 1)[0].decode("utf-8", "replace"))
+        elif cmd == LC_SYMTAB:
+            if size < 24:
+                raise Bad(f"has an LC_SYMTAB of {size} bytes")
+            symtab = struct.unpack_from("<IIII", data, pos + 8)
+        elif cmd == LC_DYSYMTAB:
+            if size < 80:
+                raise Bad(f"has an LC_DYSYMTAB of {size} bytes")
+            dysymtab = struct.unpack_from("<6I", data, pos + 8)
+        pos += size
+    if symtab is None or dysymtab is None:
+        lack = [n for n, v in (("LC_SYMTAB", symtab), ("LC_DYSYMTAB", dysymtab)) if v is None]
+        raise Bad(f"has no {' or '.join(lack)} (its imports cannot be read)")
+    symoff, nsyms, stroff, strsize = symtab
+    iundef, nundef = dysymtab[4], dysymtab[5]
+    if iundef + nundef > nsyms:
+        raise Bad(f"has undefined symbols {iundef}..{iundef + nundef} but a symbol table of {nsyms}")
+    if off + symoff + NLIST_SIZE * (iundef + nundef) > len(data):
+        raise Bad("has a symbol table that ends after the file")
+    if off + stroff + strsize > len(data):
+        raise Bad("has a string table that ends after the file")
+    names = []
+    for i in range(iundef, iundef + nundef):
+        strx = u32(data, off + symoff + NLIST_SIZE * i)
+        if strx >= strsize:
+            raise Bad(f"has a symbol name at {strx} in a string table of {strsize} bytes")
+        raw = data[off + stroff + strx : off + stroff + strsize]
+        if b"\0" not in raw:
+            raise Bad(f"has a symbol name at {strx} that the string table does not end")
+        names.append(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
+    return dylibs, names
+
+
+def imports_problem(cpu, data, off, allowed):
+    """(None, count) when the slice at `off` loads only libSystem and leaves
+    only listed names undefined, with the number of undefined names; else
+    (the reason, 0), "the <cpu> slice ..."."""
+    where = f"the {CPU_NAMES.get(cpu, hex(cpu))} slice"
+    try:
+        dylibs, names = macho_imports(data, off)
+    except Bad as e:
+        return f"{where} {e}", 0
+    others = sorted({d for d in dylibs if d != LIBSYSTEM})
+    if others:
+        return f"{where} loads {', '.join(others)}, not only {LIBSYSTEM}", 0
+    unlisted = sorted(set(names) - allowed)
+    if unlisted:
+        shown = " ".join(unlisted[:5]) + (" ..." if len(unlisted) > 5 else "")
+        return (
+            f"{where} leaves {len(unlisted)} symbols undefined that {COMPILER_SYMBOLS_REL}"
+            f" does not list: {shown}",
+            0,
+        )
+    return None, len(names)
+
+
+def imports_notes(counts):
+    """", N imports from libSystem" for the ok line: the number of undefined
+    names of each slice, as one number when they agree."""
+    return f", {' and '.join(str(c) for c in dict.fromkeys(counts))} imports from libSystem"
+
+
 def program_problem(name, cpu, piece):
     """Why the slice `piece` (for `cpu`) of the compiler `name` is not that
     compiler: it holds the other compiler's usage text, or neither text. A
@@ -593,7 +715,9 @@ def program_problem(name, cpu, piece):
     return None
 
 
-def check_macho(path, arch):
+def check_macho(path, arch, allowed=None):
+    """`allowed`: the names a slice may leave undefined (default: the list
+    [`COMPILER_SYMBOLS`])."""
     data = read(path)
     if len(data) < 8:
         raise Bad("too short for a Mach-O file")
@@ -651,6 +775,14 @@ def check_macho(path, arch):
         problem = min_os_problem(macho_min_os(data, off))
         if problem:
             raise Bad(f"the {CPU_NAMES.get(cpu, hex(cpu))} slice {problem}")
+    if allowed is None:
+        allowed = compiler_symbol_list()
+    counts = []
+    for (cpu, off) in macho_offsets(data):
+        problem, count = imports_problem(cpu, data, off, allowed)
+        if problem:
+            raise Bad(problem)
+        counts.append(count)
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
     return (
@@ -658,6 +790,7 @@ def check_macho(path, arch):
         + ", ".join(sorted(CPU_NAMES[c] for c in cpus))
         + sig
         + min_os_notes(data)
+        + imports_notes(counts)
     )
 
 
@@ -1242,14 +1375,45 @@ def self_test():
     expect("no usage text", got, "the arm64 slice of achc holds no usage text of achc (it is not achc)")
     expect("another file", program_problem("other", CPU_ARM64, b"usage: cirka <"), None)
 
-    def exe(cpu, text, minos=("build", "11.0")):
-        # A 64-bit Mach-O executable with the minimum-macOS command (see
-        # `min_os_command`), one LC_CODE_SIGNATURE command (16 bytes) and
-        # `text` after the header.
-        cmd = min_os_command(minos) + struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
+    SELF_IMPORTS = ("_malloc", "_free", "_write")
+
+    def dylib_command(name, cmd=0xC):
+        # LC_LOAD_DYLIB (or another command that names a dylib): the fixed
+        # 24 bytes, then the name padded to 8.
+        raw = name.encode() + b"\0"
+        raw += b"\0" * (-len(raw) % 8)
+        return struct.pack("<IIIIII", cmd, 24 + len(raw), 24, 0, 0, 0) + raw
+
+    def exe(cpu, text, minos=("build", "11.0"), imports=SELF_IMPORTS, dylibs=((LIBSYSTEM, 0xC),), tables="both"):
+        # A 64-bit Mach-O executable: the minimum-macOS command (see
+        # `min_os_command`), one LC_CODE_SIGNATURE command (16 bytes), the
+        # dylib load commands `dylibs` ((name, command) pairs), LC_SYMTAB and
+        # LC_DYSYMTAB (`tables`: "both", "symtab" or "none") with `imports`
+        # as the undefined symbols, then `text`, the nlist entries and the
+        # strings (the offsets are from the start of the slice).
+        cmds = min_os_command(minos) + struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
         ncmds = 2 if minos else 1
-        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, ncmds, len(cmd), 0, 0)
-        return head + cmd + text
+        for name, cmd in dylibs:
+            cmds += dylib_command(name, cmd)
+            ncmds += 1
+        sizes = {"both": 24 + 80, "symtab": 24, "none": 0}[tables]
+        text_at = 32 + len(cmds) + sizes
+        symoff = (text_at + len(text) + 7) // 8 * 8
+        strings = b" \0"
+        nlists = b""
+        for name in imports:
+            nlists += struct.pack("<IBBHQ", len(strings), 0x01, 0, 0x0100, 0)
+            strings += name.encode() + b"\0"
+        stroff = symoff + len(nlists)
+        if tables != "none":
+            cmds += struct.pack("<IIIIII", LC_SYMTAB, 24, symoff, len(imports), stroff, len(strings))
+            ncmds += 1
+        if tables == "both":
+            cmds += struct.pack("<II18I", LC_DYSYMTAB, 80, 0, 0, 0, 0, 0, len(imports), *[0] * 12)
+            ncmds += 1
+        head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, ncmds, len(cmds), 0, 0)
+        body = text + b"\0" * (symoff - text_at - len(text)) + nlists + strings
+        return head + cmds + body
 
     def fat(entries, wide, cut=0):
         # `entries`: (cpu, slice) pairs. `cut` bytes are dropped from the end.
@@ -1316,12 +1480,73 @@ def self_test():
     got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, ("min", "10.12"))), (CPU_ARM64, exe(CPU_ARM64, cirka_text, ("build", "13.0")))], False))
     expect("fat program, one slice at 13.0", got.startswith("Bad: the arm64 slice asks for macOS 13.0"), True)
     got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, ("min", "10.12"))), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
-    expect("fat program, minos per slice", got.endswith(", minos arm64 11.0, x86_64 10.12"), True)
+    expect("fat program, minos per slice", ", minos arm64 11.0, x86_64 10.12, 3 imports from libSystem" in got, True)
     # Another platform's LC_BUILD_VERSION (iOS: 2) is no macOS minimum.
     ios = bytearray(exe(CPU_ARM64, cirka_text))
     ios[32 + 8 : 32 + 12] = struct.pack("<I", 2)
     got = macho_file("cirka", bytes(ios))
     expect("program, another platform", got.startswith("Bad: the arm64 slice has no LC_BUILD_VERSION"), True)
+
+    # The imports (BUG-0349): only libSystem, only listed names, and the
+    # tables that say so.
+    listed = compiler_symbol_list()
+    expect("the list is read", len(listed) > 200 and {"_malloc", "dyld_stub_binder"} <= listed, True)
+    expect("listed names", set(SELF_IMPORTS) <= listed, True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text))
+    expect("listed imports pass", got, "Mach-O thin executable: arm64, arm64 signed, minos 11.0, 3 imports from libSystem")
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, imports=SELF_IMPORTS[:2])), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
+    expect("imports per slice", got.endswith(", 2 and 3 imports from libSystem"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=()))
+    expect("no imports", got.endswith(", 0 imports from libSystem"), True)
+    names = SELF_IMPORTS + ("_not_in_libsystem_" + "a", "_not_in_libsystem_b")
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=names))
+    expect(
+        "an unlisted import",
+        got,
+        "Bad: the arm64 slice leaves 2 symbols undefined that tests/macos/compiler-libsystem-symbols.txt does not list: _not_in_libsystem_a _not_in_libsystem_b",
+    )
+    many = SELF_IMPORTS + tuple(f"_unlisted_{i}" for i in range(7))
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=many))
+    expect("many unlisted imports", "leaves 7 symbols undefined" in got and got.endswith("_unlisted_0 _unlisted_1 _unlisted_2 _unlisted_3 _unlisted_4 ..."), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text, imports=names))], False))
+    expect("an unlisted import in the second slice", got.startswith("Bad: the arm64 slice leaves 2 symbols"), True)
+    for load, label in ((0xC, "LC_LOAD_DYLIB"), (0x80000018, "LC_LOAD_WEAK_DYLIB"), (0x8000001F, "LC_REEXPORT_DYLIB"), (0x80000023, "LC_LOAD_UPWARD_DYLIB"), (0x20, "LC_LAZY_LOAD_DYLIB")):
+        got = macho_file("cirka", exe(CPU_ARM64, cirka_text, dylibs=((LIBSYSTEM, 0xC), ("/usr/lib/libc++.1.dylib", load))))
+        expect(f"a second dylib, {label}", got, f"Bad: the arm64 slice loads /usr/lib/libc++.1.dylib, not only {LIBSYSTEM}")
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, dylibs=(("/opt/libSystem.B.dylib", 0xC),)))
+    expect("another dylib in place of libSystem", got.startswith("Bad: the arm64 slice loads /opt/libSystem.B.dylib"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, dylibs=((LIBSYSTEM, 0xC), (LIBSYSTEM, 0x80000018))))
+    expect("libSystem twice", got.endswith("3 imports from libSystem"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="none"))
+    expect("no symbol table", got, "Bad: the arm64 slice has no LC_SYMTAB or LC_DYSYMTAB (its imports cannot be read)")
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="symtab"))
+    expect("no dynamic symbol table", got, "Bad: the arm64 slice has no LC_DYSYMTAB (its imports cannot be read)")
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text, tables="none"))], False))
+    expect("no symbol table in the second slice", got.startswith("Bad: the arm64 slice has no LC_SYMTAB"), True)
+    whole = exe(CPU_ARM64, cirka_text)
+    got = macho_file("cirka", whole[:-3])
+    expect("a string table past the end", got, "Bad: the arm64 slice has a string table that ends after the file")
+    got = macho_file("cirka", whole[: whole.index(b"_malloc") - 8])
+    expect("a symbol table past the end", got, "Bad: the arm64 slice has a symbol table that ends after the file")
+    # A last name that the string table does not end, and a name past the table.
+    bad = bytearray(whole[:-1])
+    at = bad.index(struct.pack("<II", LC_SYMTAB, 24))
+    struct.pack_into("<I", bad, at + 8 + 12, struct.unpack_from("<I", bad, at + 8 + 12)[0] - 1)
+    got = macho_file("cirka", bytes(bad))
+    expect("an unterminated name", "has a symbol name at" in got and "that the string table does not end" in got, True)
+    bad = bytearray(whole)
+    struct.pack_into("<I", bad, bad.index(struct.pack("<IBBHQ", 2, 1, 0, 0x100, 0)), 0x7FFF_FFF0)
+    got = macho_file("cirka", bytes(bad))
+    expect("a name past the string table", "has a symbol name at 2147483632 in a string table of" in got, True)
+    # A dylib command whose name lies outside it, and an undefined range past the table.
+    bad = bytearray(exe(CPU_ARM64, cirka_text))
+    at = bad.index(struct.pack("<II", 0xC, 56))
+    struct.pack_into("<I", bad, at + 8, 400)
+    expect("a dylib name outside its command", "has a dylib load command" in macho_file("cirka", bytes(bad)), True)
+    bad = bytearray(exe(CPU_ARM64, cirka_text))
+    at = bad.index(struct.pack("<II", LC_DYSYMTAB, 80))
+    struct.pack_into("<I", bad, at + 8 + 20, 9)
+    expect("undefined symbols past the table", "has undefined symbols 0..9 but a symbol table of 3" in macho_file("cirka", bytes(bad)), True)
 
     arm = macho_object(CPU_ARM64)
     for label, minos, want in (
