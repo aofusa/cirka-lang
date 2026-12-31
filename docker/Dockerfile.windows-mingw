@@ -4,7 +4,7 @@
 # scripts/build-cross.sh windows-mingw (CI: `ci-cross: windows-mingw`),
 # never run. The last stage `artifact` holds /tests-win/ (unit 2) and
 # /cirka.exe and /achc.exe (unit 3), which the script copies out with
-# `docker create` and `docker cp`; scripts/check-cross-artifacts.py
+# `docker create` and `docker cp` (and /maps, unit 4b); scripts/check-cross-artifacts.py
 # windows-mingw checks them and scripts/win-run-tests.ps1 runs /tests-win on
 # the Windows host.
 #
@@ -40,6 +40,11 @@
 #               which is not /out. It starts from `tool` and does not depend
 #               on `rust`, so BuildKit builds it while the Linux cirka and the
 #               layout are built
+#   maps        FROM compilers: re-links cirka and achc with lld's link map
+#               (unit 4b, 23 section 4.4/4.5). The executables of this stage
+#               are not shipped; only /maps/{cirka,achc}.map are, and the
+#               checker looks in them for the Cephes members that the sysroot
+#               of users' programs lacks
 #   link        a bare Ubuntu 24.04 with no LLVM on PATH and none of the
 #               sources of the compiler or the libraries: only the tree and
 #               what scripts/build-win-tests-mingw.sh reads (the program list
@@ -49,7 +54,7 @@
 #               tools of the tree need from the system (libstdc++6, zlib1g,
 #               libzstd1: 23 §6.1, D1a) and links the programs with the real
 #               driver
-#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe
+#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/
 
 # ==========================================
 # 1. Tools
@@ -201,7 +206,31 @@ RUN set -eux; \
     ls -l /rt-tests
 
 # ==========================================
-# 6. The links
+# 6. The link maps of the compilers (unit 4b)
+# ==========================================
+# cirka.exe and achc.exe link llvm-mingw's own libmingwex.a, which still holds
+# the 10 Cephes members that the archive shipped for users' programs lacks
+# (23 section 4.5). This stage shows, with lld's link maps, that the two
+# compilers take none of them. `cargo rustc` gives the extra argument to the
+# final crate only, so the dependencies built by `compilers` are reused (the
+# same RUSTFLAGS, the same target directory), and the link reads the same
+# inputs plus `--Map` (the flag of the trial's maps: lld's MinGW driver turns
+# it into the COFF map). The executables this relinks stay in this stage's
+# target directory: the artifact's cirka.exe and achc.exe come from
+# `compilers` (/out), unchanged. check-cross-artifacts.py windows-mingw reads
+# /maps/{cirka,achc}.map.
+FROM compilers AS maps
+
+RUN set -eux; \
+    mkdir -p /maps; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka -- -C link-arg=-Wl,--Map=/maps/cirka.map; \
+    cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p achc --bin achc -- -C link-arg=-Wl,--Map=/maps/achc.map; \
+    test -s /maps/cirka.map; \
+    test -s /maps/achc.map; \
+    ls -l /maps
+
+# ==========================================
+# 7. The links
 # ==========================================
 # Nothing of the stages above but the tree and the runtime's unit tests: no
 # LLVM on PATH, no /app/lib/cirkalang, no xwin. The CUI apps are the sources
@@ -227,11 +256,12 @@ COPY apps/games-core apps/games-core
 RUN CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win
 
 # ==========================================
-# 7. The files
+# 8. The files
 # ==========================================
 # `docker create` needs an ENTRYPOINT on a scratch image (the container is
 # never started).
 FROM scratch AS artifact
 COPY --from=link /out/ /
 COPY --from=compilers /out/ /
+COPY --from=maps /maps/ /maps/
 ENTRYPOINT ["/tests-win/none"]

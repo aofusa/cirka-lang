@@ -25,7 +25,11 @@
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv, the
 #             layout of `windows --tests`; scripts/build-win-tests-mingw.sh)
 #             and, since unit 3, the compilers cirka.exe achc.exe, built
-#             with Rust's x86_64-pc-windows-gnullvm (23 section 4.4).
+#             with Rust's x86_64-pc-windows-gnullvm (23 section 4.4), and,
+#             since unit 4b, maps/cirka.map and maps/achc.map: lld's link maps
+#             of the two compilers (the checker looks in them for the Cephes
+#             members of libmingwex.a that the sysroot of users' programs
+#             lacks; the maps are not part of what is shipped).
 #             Takes neither --runtime nor --tests (the tests are what it
 #             builds); check it with check-cross-artifacts.py windows-mingw
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
@@ -286,7 +290,7 @@ if [ "$os" = windows-mingw-trial ]; then
     rm -rf "${out:?}/mingw-trial"
 fi
 if [ "$os" = windows-mingw ]; then
-    rm -rf "${out:?}/tests-win"
+    rm -rf "${out:?}/tests-win" "${out:?}/maps"
 fi
 cid="$(docker create "$tag")"
 for f in ${files[@]+"${files[@]}"}; do
@@ -297,6 +301,8 @@ if [ "$os" = windows-mingw-trial ]; then
 fi
 if [ "$os" = windows-mingw ]; then
     docker cp "$cid:/tests-win" "$out/tests-win"
+    # The link maps of cirka.exe and achc.exe (unit 4b): the checker reads them.
+    docker cp "$cid:/maps" "$out/maps"
 fi
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
