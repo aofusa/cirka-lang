@@ -3360,7 +3360,7 @@ impl Simp<'_> {
     }
 
     /// Which fields of constructor `c` at type arguments `ts` building it
-    /// leaves suspended (BUG-0348, 06-ir.md §2.2): a lazy field of a
+    /// leaves suspended (BUG-0348, 06-ir.md §1.3): a lazy field of a
     /// pointer type. Core → MIR builds what such a field gets as a thunk
     /// when it is not a value (`lazy`), and a value evaluates nothing, so
     /// building the constructor computes nothing of the field. Not the
