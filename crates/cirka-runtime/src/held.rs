@@ -19,8 +19,9 @@ use crate::sys;
 use core::ffi::c_void;
 
 /// The hint is capped so that a wrong count (a "negative", wrapped one)
-/// does not ask for a huge table at once; the set grows past it anyway.
-const MAX_HINT: u64 = 1 << 26;
+/// or a very large heap does not ask for a huge table at once (2^20
+/// addresses: a first table of 16 MiB); the set grows past it anyway.
+const MAX_HINT: u64 = 1 << 20;
 
 /// A set of object addresses: open addressing with linear probing, in a
 /// zeroed table of a power of two of slots (0 is the empty slot; objects
