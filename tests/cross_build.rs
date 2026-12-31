@@ -5767,6 +5767,30 @@ fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
     assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
 }
 
+/// The runner's options for the mingw-w64 trial (FEAT-0351): another
+/// directory of executables for the manifest's `bin/` names, another
+/// manifest, and result directories of their own; by default nothing
+/// changes.
+#[test]
+fn the_windows_runner_takes_the_trials_directories() {
+    let ps = read("scripts/win-run-tests.ps1");
+    for want in [
+        "[string]$BinDir = 'bin'",
+        "[string]$Manifest = 'manifest.tsv'",
+        "$BinDir -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*$'",
+        "if ($BinDir -ne 'bin' -and $exeRel.StartsWith('bin/')) {",
+        "$results = Fresh (Join-Path $root \"results$suffix\")",
+        "$runs = Fresh (Join-Path $root \"runs$suffix\")",
+        "$tmp = Fresh (Join-Path $root \"tmp$suffix\")",
+        "$manifest = Join-Path $root $Manifest",
+    ] {
+        assert!(ps.contains(want), "win-run-tests.ps1 lacks {want:?}");
+    }
+    // The suffix is empty for the defaults.
+    let at = ps.find("$suffix = ''").expect("an empty suffix by default");
+    assert!(ps[at..].contains("if ($BinDir -ne 'bin' -or $Manifest -ne 'manifest.tsv') {"));
+}
+
 /// The leak rule of the apps harness (a `objects leaked` line on standard
 /// error fails a case) is in the runner for the games' CUI cases only: the
 /// runtime's test executables and the smoke programs keep the results they
