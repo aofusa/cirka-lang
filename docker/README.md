@@ -45,3 +45,14 @@ mingw-w64 (UCRT) でのリンクの 2 つの形を比べる、FEAT-0351 の最�
   どのマニフェストにも載せない。
 - 実行ファイルが import する llvm-mingw の DLL (`libunwind.dll` など) は、その実行ファイルの隣に写す (Windows での実行が 0xC0000135 で止まらない
   ように)。import は事実として `facts/` に残り、写した DLL と理由は `facts/shipped-dlls.tsv` にある。
+
+## Dockerfile.windows-mingw
+
+mingw の形 ((ii)) で、本物のドライバが Windows のプログラムをリンクする、FEAT-0351 の単位 2 ([23-distribution.md](../docs/design/23-distribution.md) §4.2・§8.1)。
+`scripts/build-cross.sh windows-mingw` (CI は `ci-cross: windows-mingw`) が使う。`--runtime`・`--tests` は付けない。
+
+- 試しの `tool`・`llvm-mingw`・`rust` のステージに、インストール後の配置を作る `layout` (`scripts/build-mingw-layout.sh`) と、LLVM のない素の
+  `ubuntu:24.04` でリンクする `link` (`scripts/build-win-tests-mingw.sh`) を足す。どのステージも cargo-xwin のイメージも xwin のキャッシュも
+  使わない。`link` のステージは `libstdc++6`・`zlib1g`・`libzstd1` と配置だけを持ち、`CIRKA_CLANG`・`CIRKA_RUNTIME_DIR`・`CIRKA_WINDOWS_SDK_DIR` を外してリンクする。
+- 成果物は `tests-win/` だけ (`manifest.tsv`・`bin/`・`expected/`・`stdin/`。`build-win-tests.sh` と同じ形と名前なので、`scripts/win-run-tests.ps1` がそのまま動かせる)。
+- `scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt` が検査する。
