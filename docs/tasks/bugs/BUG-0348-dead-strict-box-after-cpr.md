@@ -43,11 +43,21 @@
 
 ## 修正
 
-- [ ] 原因を確かめる (どのパスが `let!` を作り、どのパスが残すか。Core の診断のスナップショットで追う)
-- [ ] 使われない正格な束縛で、右辺が評価の止まらない値のものを消す (または CPR で元の束縛を残さない)
-- [ ] 試験: Core の形 (使われない `let!` の箱が消える)、`bench/lazy-nth` の割り当ての数
+- [x] 原因を確かめる (どのパスが `let!` を作り、どのパスが残すか。Core の診断のスナップショットで追う)
+- [x] 使われない正格な束縛で、右辺が評価の止まらない値のものを消す (または CPR で元の束縛を残さない)
+- [x] 試験: Core の形 (使われない `let!` の箱が消える。`crates/cirka-core/src/tests.rs` の `opt_removes_dead_strict_box_of_a_suspended_field`、
+  正格なフィールドと線形の変数では残る `opt_keeps_dead_strict_box_of_a_strict_field`・`opt_keeps_dead_strict_box_of_a_suspended_linear_variable`)
+- [ ] 試験: `bench/lazy-nth` の割り当ての数
 - [ ] 全体の実行・IR の門・速さの比較
 
 ## メモ
 
 - 2026-12-31: 起票。回数は、callgrind の出力 (`--dump-instr=no --dump-line=no`) の `calls=` の行を、呼び元と呼び先の組ごとに足したもの。
+- 2026-12-31: 原因。CirkaLang の正格な引数 (`let! t~4029 = mapLazy (mapS f) t`) が、インライン化で `let! t~4029 = Lazy# (…)` になる
+  (snap-02 の worker/wrapper の回)。CPR の回 (snap-03) で `cpr.rs` の `Tr::expr` がこの構築子を覚え、返却の `Cons h t~4029` を
+  箱なしの組にするとき `leaves_of` が `t~4029` を写しに置き換えて `Lazy#` の中身を葉にするので、`let! t~4029` は使われずに残る。
+  `Simp::total` は遅延のフィールドにアトムしか認めず (中身は `case`)、simplify が消さなかった。`from` の worker も同じ形。
+- 2026-12-31: 修正。`Simp::total` が、構築が止めておくフィールド (正格でなく、unboxed でなく、箱の型。newtype・`UTup<n>`・線形の型の
+  構築子を除く、`Simp::suspended_fields`) の任意の式を認める。Core → MIR はそのフィールドを値かサンクにするので、構築は何も評価しない。
+  `uses_linear` などのガードはそのまま。正格フィールドの ANF (`let_lazy`) は先にサンクを作らないよう元の規則 (`Simp::cheap`)。
+  規則と健全性は 06-ir.md §1.3 の不要束縛の除去に書いた。
