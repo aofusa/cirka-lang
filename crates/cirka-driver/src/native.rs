@@ -584,19 +584,28 @@ pub fn windows_link_args(
     args
 }
 
+/// Whether a macOS link adds `-fuse-ld=lld` (ADR-262, 23-distribution.md
+/// §5.7): always off a Mac, where only lld (`ld64.lld`) links Mach-O; on a
+/// Mac only for the clang of the installed layout
+/// ([`Config::clang_in_layout`]), next to which the archive ships
+/// `ld64.lld`. A clang of a Mac from `CIRKA_CLANG` or `PATH` (Xcode's,
+/// Homebrew's) keeps the system linker: it may have no lld beside it.
+pub fn macos_uses_lld(host_is_mac: bool, clang_in_layout: bool) -> bool {
+    !host_is_mac || clang_in_layout
+}
+
 /// The arguments that make `clang` link a macOS program against the SDK
 /// `sdk` (23-distribution.md §5.9, ADR-262): `-isysroot <sdk>` (the Open SDK
-/// of the layout or the user's `SDKROOT`, [`Config::macos_sdk`]) and, unless
-/// the compiler is Apple's, `-fuse-ld=lld`, which finds `ld64.lld` next to
-/// clang or in `PATH`. Apple's clang keeps its own linker: it is the one
-/// that links on a Mac with Xcode. Nothing without an SDK: the link of a Mac
+/// of the layout or the user's `SDKROOT`, [`Config::macos_sdk`]) and, when
+/// `use_lld` ([`macos_uses_lld`]), `-fuse-ld=lld`, which finds `ld64.lld`
+/// next to clang or in `PATH`. Nothing without an SDK: the link of a Mac
 /// without `SDKROOT` is what it always was.
-pub fn macos_sdk_args(apple_clang: bool, sdk: Option<&Path>) -> Vec<std::ffi::OsString> {
+pub fn macos_sdk_args(use_lld: bool, sdk: Option<&Path>) -> Vec<std::ffi::OsString> {
     let Some(sdk) = sdk else {
         return Vec::new();
     };
     let mut args: Vec<std::ffi::OsString> = Vec::new();
-    if !apple_clang {
+    if use_lld {
         args.push("-fuse-ld=lld".into());
     }
     args.push("-isysroot".into());
@@ -650,8 +659,10 @@ pub fn unix_link_args(
 /// [`unix_link_args`] for the target of `cfg`, with the SDK of a macOS
 /// target ([`macos_sdk_args`], `cfg.macos_sdk`) before the IR file. The rule
 /// (ADR-262, 23-distribution.md §5.7): a macOS target names the SDK when
-/// there is one, on any host, and the compiler of a Mac without `SDKROOT`
-/// and without a bundled SDK links as before; other targets never do.
+/// there is one, on any host, with `-fuse-ld=lld` off a Mac and, on a Mac,
+/// only for the layout's clang ([`macos_uses_lld`]); the compiler of a Mac
+/// without `SDKROOT` and without a bundled SDK links as before; other
+/// targets never name one.
 pub fn cfg_link_args(
     cfg: &Config,
     ll: &Path,
@@ -667,7 +678,10 @@ pub fn cfg_link_args(
             .iter()
             .position(|a| a.as_os_str() == ll.as_os_str())
             .unwrap_or(args.len());
-        let sdk_args = macos_sdk_args(is_apple_clang(&cfg.clang), Some(sdk));
+        let host_is_mac = cirka_codegen_llvm::target::host_target()
+            .is_some_and(|h| h.os == cirka_codegen_llvm::target::Os::MacOs);
+        let use_lld = macos_uses_lld(host_is_mac, cfg.clang_in_layout);
+        let sdk_args = macos_sdk_args(use_lld, Some(sdk));
         for (i, a) in sdk_args.into_iter().enumerate() {
             args.insert(at + i, a);
         }
@@ -2033,37 +2047,44 @@ mod tests {
         );
     }
 
-    /// A macOS link names its SDK (23 §5.9, ADR-262): `-fuse-ld=lld` and
-    /// `-isysroot <sdk>` before the IR file, on any host, with a clang that
-    /// is not Apple's; Apple's keeps its linker. Without an SDK the line is
-    /// the old one, and other targets never name one.
+    /// A macOS link names its SDK (23 §5.9, ADR-262): `-isysroot <sdk>`
+    /// before the IR file, on any host, and `-fuse-ld=lld` off a Mac or, on
+    /// a Mac, for the layout's clang only; a clang of a Mac from
+    /// `CIRKA_CLANG` or `PATH` keeps the system linker. Without an SDK the
+    /// line is the old one, and other targets never name one.
     #[test]
     fn macos_links_name_the_sdk() {
-        use super::{cfg_link_args, macos_sdk_args};
+        use super::{cfg_link_args, macos_sdk_args, macos_uses_lld};
         let strs = |v: Vec<std::ffi::OsString>| -> Vec<String> {
             v.iter().map(|a| a.to_str().unwrap().to_string()).collect()
         };
+        // (host is a Mac, clang of the layout) -> lld.
+        assert!(macos_uses_lld(false, false));
+        assert!(macos_uses_lld(false, true));
+        assert!(macos_uses_lld(true, true));
+        assert!(!macos_uses_lld(true, false));
         let sdk = Path::new("/sdk/MacOSX11.3.sdk");
         assert!(macos_sdk_args(false, None).is_empty());
         assert!(macos_sdk_args(true, None).is_empty());
         assert_eq!(
-            strs(macos_sdk_args(false, Some(sdk))),
+            strs(macos_sdk_args(true, Some(sdk))),
             ["-fuse-ld=lld", "-isysroot", "/sdk/MacOSX11.3.sdk"]
         );
         assert_eq!(
-            strs(macos_sdk_args(true, Some(sdk))),
+            strs(macos_sdk_args(false, Some(sdk))),
             ["-isysroot", "/sdk/MacOSX11.3.sdk"]
         );
-        // The whole line. The clang does not run, so it is not Apple's.
+        // The whole line, with the layout's clang: lld on every host.
         let opts = NativeOptions {
             link_args: vec!["-lz".to_string()],
             ..NativeOptions::default()
         };
-        let line = |target: &str, sdk: Option<&Path>| {
+        let line_with = |target: &str, sdk: Option<&Path>, clang_in_layout: bool| {
             let cfg = crate::Config {
                 clang: "/nonexistent/cirka-test-clang".to_string(),
                 target: target.to_string(),
                 macos_sdk: sdk.map(Path::to_path_buf),
+                clang_in_layout,
                 ..crate::Config::default()
             };
             strs(cfg_link_args(
@@ -2074,6 +2095,9 @@ mod tests {
                 Path::new("a.out"),
             ))
         };
+        let line = |target: &str, sdk: Option<&Path>| line_with(target, sdk, true);
+        let host_is_mac = cirka_codegen_llvm::target::host_target()
+            .is_some_and(|h| h.os == cirka_codegen_llvm::target::Os::MacOs);
         for (t, llvm) in [
             ("aarch64-apple-darwin", "arm64-apple-macosx11.0.0"),
             ("x86_64-apple-darwin", "x86_64-apple-macosx11.0.0"),
@@ -2103,6 +2127,14 @@ mod tests {
                 ],
                 "{t}"
             );
+            // A clang from `CIRKA_CLANG` or `PATH`: lld off a Mac only.
+            let other = line_with(t, Some(sdk), false);
+            assert_eq!(
+                other.iter().any(|a| a == "-fuse-ld=lld"),
+                !host_is_mac,
+                "{t}: {other:?}"
+            );
+            assert!(other.iter().any(|a| a == "-isysroot"), "{t}: {other:?}");
             // No SDK: the line of a Mac with Xcode, as before.
             let old = line(t, None);
             assert!(!old.iter().any(|a| a == "-isysroot" || a == "-fuse-ld=lld"));

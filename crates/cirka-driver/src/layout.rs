@@ -309,6 +309,9 @@ mod tests {
         ] {
             assert_eq!(Path::new(got), llvm.join(exe(name)), "{name}");
         }
+        // The clang of the layout is recorded as such (ADR-262: the only
+        // one that links macOS programs with lld on a Mac).
+        assert!(cfg.clang_in_layout);
         assert_eq!(
             cfg.z3.as_deref().map(Path::new),
             Some(root.bin().join("../libexec").join(exe("z3")).as_path())
@@ -342,6 +345,7 @@ mod tests {
             &layout,
         );
         assert_eq!((cfg.clang.as_str(), cfg.ar.as_str()), ("my-clang", "my-ar"));
+        assert!(!cfg.clang_in_layout);
         // What the variables leave unset still comes from the layout.
         assert_eq!(Path::new(&cfg.nm), llvm.join(exe("llvm-nm")));
         assert_eq!(cfg.z3.as_deref(), Some("my-z3"));
@@ -370,6 +374,7 @@ mod tests {
         let cfg = Config::from_lookup_in(|_| None, Some(&layout));
         assert_eq!(cfg, Config::from_lookup(|_| None));
         assert_eq!(cfg.clang, "clang");
+        assert!(!cfg.clang_in_layout);
         assert_eq!(cfg.z3, None);
     }
 

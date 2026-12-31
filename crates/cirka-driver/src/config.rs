@@ -11,6 +11,12 @@ use std::path::PathBuf;
 pub struct Config {
     /// `CIRKA_CLANG`: compiles generated LLVM IR and links.
     pub clang: String,
+    /// Whether `clang` is the installed layout's (`libexec/llvm/bin/clang`,
+    /// taken because `CIRKA_CLANG` was unset), next to which the archive
+    /// ships `ld64.lld`; false for a clang from `CIRKA_CLANG` or `PATH`. On
+    /// a Mac, only this clang links macOS programs with lld
+    /// ([`crate::native::macos_uses_lld`], ADR-262).
+    pub clang_in_layout: bool,
     /// `CIRKA_OPT`: LLVM `opt` (IR verification in tests).
     pub opt: String,
     /// `CIRKA_LLC`: LLVM `llc`.
@@ -55,6 +61,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             clang: "clang".into(),
+            clang_in_layout: false,
             opt: "opt".into(),
             llc: "llc".into(),
             ar: "llvm-ar".into(),
@@ -96,6 +103,7 @@ impl Config {
         };
         let unset = |k: &str| get(k).is_none_or(|v| v.is_empty());
         let found = |name: &str| l.tool(name).map(|p| p.to_string_lossy().into_owned());
+        let clang_in_layout = unset("CIRKA_CLANG") && found("clang").is_some();
         let tools: [(&str, &mut String, &str); 6] = [
             ("CIRKA_CLANG", &mut c.clang, "clang"),
             ("CIRKA_OPT", &mut c.opt, "opt"),
@@ -111,6 +119,7 @@ impl Config {
                 *field = p;
             }
         }
+        c.clang_in_layout = clang_in_layout;
         // `SDKROOT` (the user's own SDK) comes before the bundled Open SDK.
         if c.macos_sdk.is_none() {
             c.macos_sdk = l.macos_sdk();
@@ -128,6 +137,7 @@ impl Config {
         let s = |k: &str, dflt: String| get(k).filter(|v| !v.is_empty()).unwrap_or(dflt);
         Config {
             clang: s("CIRKA_CLANG", d.clang),
+            clang_in_layout: false,
             opt: s("CIRKA_OPT", d.opt),
             llc: s("CIRKA_LLC", d.llc),
             ar: s("CIRKA_AR", d.ar),
