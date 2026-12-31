@@ -1149,12 +1149,16 @@ fn run_limited(cmd: Command, stdin: Option<&[u8]>, secs: u64) -> Result<Ended, S
 
 /// The leak report of the debug runtime on standard error: the line
 /// `cirka: N objects leaked`, or `cirka: leak check skipped: N threads
-/// still running` (no check was made, so nothing is known). Whatever
+/// still running` (no check was made, so nothing is known), or `cirka:
+/// caf_held mismatch: walk N, live objects M` (the runtime's own count of
+/// the live blocks disagrees with the walk from the roots). Whatever
 /// `.stderr` says, either fails the case.
 fn leak_report(stderr: &str) -> Option<&str> {
-    stderr
-        .lines()
-        .find(|l| l.contains("objects leaked") || l.contains("leak check skipped"))
+    stderr.lines().find(|l| {
+        l.contains("objects leaked")
+            || l.contains("leak check skipped")
+            || l.contains("caf_held mismatch")
+    })
 }
 
 /// The messages with which the runtime ends a program that cannot go on
@@ -2361,6 +2365,10 @@ fn apps_harness_units() {
     assert_eq!(
         leak_report("cirka: leaked object #4 kind=1 tag=1 size=16\n"),
         None
+    );
+    assert_eq!(
+        leak_report("hello\ncirka: caf_held mismatch: walk 3, live objects 5\n"),
+        Some("cirka: caf_held mismatch: walk 3, live objects 5")
     );
     assert_eq!(leak_report(""), None);
     assert_eq!(

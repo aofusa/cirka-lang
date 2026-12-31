@@ -1401,6 +1401,7 @@ fn dense_run_native(
     if out.stderr.contains("objects leaked")
         || out.stderr.contains("debug runtime")
         || out.stderr.contains("leak check skipped")
+        || out.stderr.contains("caf_held mismatch")
     {
         return Err(format!("runtime report:\n{}", out.stderr));
     }

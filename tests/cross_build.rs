@@ -4965,7 +4965,7 @@ fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
 #[test]
 fn the_windows_runner_applies_the_leak_rule_to_the_cui_cases_only() {
     let ps = read("scripts/win-run-tests.ps1");
-    let rule = "if ($name -match '_cui-' -and $stderrText -match '(?m)objects leaked|leak check skipped') {";
+    let rule = "if ($name -match '_cui-' -and $stderrText -match '(?m)objects leaked|leak check skipped|caf_held mismatch') {";
     assert_eq!(ps.matches(rule).count(), 1);
     let at = |want: &str| {
         ps.find(want)
@@ -5113,7 +5113,7 @@ fn the_macos_runner_is_posix_sh_and_stays_in_its_directory() {
         "cmp -s",
         "CIRKA_LEAK_CHECK=1 CIRKA_STATS=1",
         "a limit of the code generator",
-        "objects leaked|cirka debug runtime|leak check skipped",
+        "objects leaked|cirka debug runtime|leak check skipped|caf_held mismatch",
         "is not supported on macOS yet",
         "\"$root\"/_remote/?*",
         "mac-run-tests: $total run: $passed passed, $failed failed, $skipped skipped",
@@ -5184,6 +5184,7 @@ base=${src%.cirka}
     echo 'echo "env $CIRKA_LEAK_CHECK $CIRKA_STATS" >&2'
     case $src in
         *leaky* | *panics*) if [ "$rt" = debug ]; then echo 'echo "cirka: 3 objects leaked" >&2'; fi ;;
+        *cafmis*) if [ "$rt" = debug ]; then echo 'echo "cirka: caf_held mismatch: walk 3, live objects 5" >&2'; fi ;;
         *hang*) echo '(sleep 3; : > "$TMPDIR/late") & exec sleep 30' ;;
     esac
     echo 'cat'
@@ -5245,6 +5246,10 @@ fn mac_checkout(name: &str) -> Tmp {
             "leaky",
             &[("cirka", "x\n"), ("prog", "x\n"), ("stdout", "x\n")],
         ),
+        (
+            "cafmis",
+            &[("cirka", "x\n"), ("prog", "x\n"), ("stdout", "x\n")],
+        ),
         // Ends with 1 (as `panic` does) and reports objects alive: not a
         // leak, as in the harness.
         (
@@ -5263,7 +5268,7 @@ fn mac_checkout(name: &str) -> Tmp {
         &co,
         "tests/list.txt",
         "# a comment\nv1/ok\nv1/differ # trailing\nv1/code\nv1/code2\nv1/osdep\nv1/stdin\n\
-         v1/refused\nv1/broken\nv1/leaky\nv1/panics\nv1/needs\nv1/hang\nv1/missing\nv1/bad name\n\
+         v1/refused\nv1/broken\nv1/leaky\nv1/cafmis\nv1/panics\nv1/needs\nv1/hang\nv1/missing\nv1/bad name\n\
          ../x\nv1/q'uote\n",
     );
     for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
@@ -5314,6 +5319,8 @@ fn the_macos_runner_builds_runs_compares_and_counts() {
         "fail  v1_broken (build): build failed with exit code 1: error[E0001]: bad program\n",
         "pass  v1_leaky (0)\n",
         "fail  v1_leaky-debug (0): runtime report: cirka: 3 objects leaked\n",
+        "pass  v1_cafmis (0)\n",
+        "fail  v1_cafmis-debug (0): runtime report: cirka: caf_held mismatch: walk 3, live objects 5\n",
         "pass  v1_panics (1)\n",
         "pass  v1_panics-debug (1)\n",
         "fail  v1_needs (none): the program has a -- requires:",
@@ -5322,7 +5329,7 @@ fn the_macos_runner_builds_runs_compares_and_counts() {
         "fail  v1/bad name (none): bad entry in the list",
         "fail  ../x (none): bad entry in the list",
         "fail  v1/q'uote (none): bad entry in the list",
-        "mac-run-tests: 29 run: 11 passed, 16 failed, 2 skipped (results in ",
+        "mac-run-tests: 31 run: 12 passed, 17 failed, 2 skipped (results in ",
     ] {
         assert!(out.contains(want), "no {want:?} in\n{out}\n{err}");
     }
@@ -5342,7 +5349,7 @@ fn the_macos_runner_builds_runs_compares_and_counts() {
     let work = co.join("_remote/t");
     let summary = std::fs::read_to_string(work.join("results/summary.tsv")).unwrap();
     assert!(summary.starts_with("name\texit\tresult\treason\n"));
-    assert_eq!(summary.lines().count(), 30, "{summary}");
+    assert_eq!(summary.lines().count(), 32, "{summary}");
     assert!(work.join("results/v1_ok.stdout").is_file());
     assert_eq!(
         std::fs::read_to_string(work.join("results/v1_stdin.stdout")).unwrap(),

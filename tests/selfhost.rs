@@ -486,7 +486,7 @@ fn run_stage0(src: &Path, exp: &mut Expected) -> Result<(), String> {
         .args(&exp.args);
     let r = cirka_testkit::run_with_stdin_timeout(cmd, Some(&exp.stdin), COMMAND_LIMIT)
         .map_err(|e| format!("cannot run cirka: {e}"))?;
-    if r.stderr.contains("objects leaked") {
+    if r.stderr.contains("objects leaked") || r.stderr.contains("caf_held mismatch") {
         return Err(format!("Stage 0 leaks:\n{}", r.stderr));
     }
     if cirka_testkit::bless() {
@@ -755,7 +755,7 @@ fn cirkas_run(
         .args(&exp.args);
     let r = cirka_testkit::run_group_with_timeout(cmd, Some(&exp.stdin), limit)
         .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
-    if r.stderr.contains("objects leaked") {
+    if r.stderr.contains("objects leaked") || r.stderr.contains("caf_held mismatch") {
         return Err(format!("the program leaks:\n{}", r.stderr));
     }
     Ok(r)
@@ -786,7 +786,7 @@ fn cirka_run(
         .args(&exp.args);
     let r = cirka_testkit::run_group_with_timeout(cmd, Some(&exp.stdin), limit)
         .map_err(|e| format!("cannot run cirka: {e}"))?;
-    if r.stderr.contains("objects leaked") {
+    if r.stderr.contains("objects leaked") || r.stderr.contains("caf_held mismatch") {
         return Err(format!("Stage 0's program leaks:\n{}", r.stderr));
     }
     Ok(r)

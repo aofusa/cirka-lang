@@ -2138,7 +2138,11 @@ fn run_bullet_hell_cell(
             cirka_testkit::line_diff(expect, &out.stdout)
         ));
     }
-    if out.stderr.lines().any(|l| l.contains("objects leaked")) {
+    if out
+        .stderr
+        .lines()
+        .any(|l| l.contains("objects leaked") || l.contains("caf_held mismatch"))
+    {
         problems.push("the debug runtime reports a leak".to_string());
     }
     let mut validation = cirka_testkit::validation_errors(out.stdout.as_bytes());

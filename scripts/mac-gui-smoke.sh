@@ -705,8 +705,8 @@ run_sample() {
             fi
             ;;
     esac
-    if grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr"; then
-        rs_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped' "$rs_res.stderr" | cut -c1-120)
+    if grep -E -q 'objects leaked|cirka debug runtime|leak check skipped|caf_held mismatch' "$rs_res.stderr"; then
+        rs_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped|caf_held mismatch' "$rs_res.stderr" | cut -c1-120)
         rs_reason="${rs_reason:+$rs_reason; }runtime report (not judged): $rs_leak"
     fi
     if [ "$rs_result" = pass ]; then

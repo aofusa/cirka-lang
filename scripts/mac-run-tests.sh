@@ -37,7 +37,7 @@
 #   (else `<name>.stdout`; none: empty) and its exit code is that of
 #   `<name>.macos.exitcode` (else `<name>.exitcode`, else 0), and, when that
 #   code is 0, its standard error has no leak report ("objects leaked",
-#   "cirka debug runtime", "leak check skipped"). That is the run harness's
+#   "cirka debug runtime", "leak check skipped", "caf_held mismatch"). That is the run harness's
 #   rule without the interpreter: `panic` and `exit` end the process
 #   without unwinding, so what is alive then is not a leak (05-runtime.md
 #   §6.1), though the runtime still reports it.
@@ -353,9 +353,9 @@ run_program() {
     # harness's rule; v001/panic, v001/exit and v002/array_bounds end
     # otherwise, by design).
     if [ "$rp_want_code" = 0 ] &&
-        grep -E -q 'objects leaked|cirka debug runtime|leak check skipped' "$rp_res.stderr"; then
+        grep -E -q 'objects leaked|cirka debug runtime|leak check skipped|caf_held mismatch' "$rp_res.stderr"; then
         rp_result=fail
-        rp_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped' "$rp_res.stderr" | cut -c1-120)
+        rp_leak=$(grep -E -m 1 'objects leaked|cirka debug runtime|leak check skipped|caf_held mismatch' "$rp_res.stderr" | cut -c1-120)
         rp_reason="${rp_reason:+$rp_reason; }runtime report: $rp_leak"
     fi
     if grep -q 'is not supported on macOS yet' "$rp_res.stderr"; then

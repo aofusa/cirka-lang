@@ -127,7 +127,7 @@ fn classify_run(
     if out != want_out {
         return Category::Output;
     }
-    if stderr.contains("objects leaked") {
+    if stderr.contains("objects leaked") || stderr.contains("caf_held mismatch") {
         return Category::Leak;
     }
     Category::Pass
@@ -159,6 +159,16 @@ fn compat_classification() {
     assert_eq!(classify_run("a\n", 0, "", None, ""), Category::Timeout);
     assert_eq!(
         classify_run("a\n", 0, "a\n", Some(0), "cirka: 3 objects leaked\n"),
+        Category::Leak
+    );
+    assert_eq!(
+        classify_run(
+            "a\n",
+            0,
+            "a\n",
+            Some(0),
+            "cirka: caf_held mismatch: walk 3, live objects 5\n"
+        ),
         Category::Leak
     );
 }
