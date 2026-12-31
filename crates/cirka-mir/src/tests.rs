@@ -3876,7 +3876,9 @@ fn reusing_allocs(m: &Module, f: &str) -> usize {
 /// and the drop is split (`dup b; drop s; dup t; drop b`) because a box of
 /// the same size is allocated after it: both cells are reused. The dup of
 /// `h` then sinks to the cell's drop (BUG-0346). The counts are right in
-/// the three cases of `NESTED_MAIN` (2 + 0 + 1 + 2 reuses, no leak).
+/// the three cases of `NESTED_MAIN`: 2 + 0 + 1 + 2 reuses in `thunk`, and one
+/// in `main`, whose `drop s2` (known from its `alloc`) gives the cell, unique
+/// again by then, to `s3` (6 in all, no leak).
 #[test]
 fn nested_drop_is_split_when_the_box_can_be_reused() {
     let src = format!(
@@ -3922,7 +3924,7 @@ c2:
     assert_eq!(reusing_allocs(&m, "thunk"), 2, "{lines:#?}");
     let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
     assert_eq!((r.exit_code, r.leaked), (0, 0));
-    assert_eq!(r.stats.reuses, 5, "{:?}", r.stats);
+    assert_eq!(r.stats.reuses, 6, "{:?}", r.stats);
     // From scratch: Perceus places the dups and drops itself, and the
     // program still runs without a leak.
     let mut m2 = m.clone();
@@ -3972,7 +3974,8 @@ c1:
     assert_eq!(reusing_allocs(&m, "thunk"), 2, "{lines:#?}");
     let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
     assert_eq!((r.exit_code, r.leaked), (0, 0));
-    assert_eq!(r.stats.reuses, 5, "{:?}", r.stats);
+    // As above: 2 + 0 + 1 + 2 in `thunk`, and `main` reuses the cell of `s2`.
+    assert_eq!(r.stats.reuses, 6, "{:?}", r.stats);
 }
 
 /// Without an allocation of the box's size after the drop, the nested form
