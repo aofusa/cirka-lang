@@ -9600,11 +9600,16 @@ fn the_added_licence_texts_exist_with_their_content_and_hashes() {
     let layout = read("scripts/build-mingw-layout.sh");
     assert!(!layout.contains("dist/licenses"));
     // The review's decisions replace the questions, and the coordinator's
-    // two placeholders are there.
+    // placeholder for the maps is there until CI has run.
     assert!(sec.contains("**レビューの決定"));
     assert!(!sec.contains("**レビューへの問い"));
     assert!(sec.contains("cirka.exe・achc.exe の地図 (条件 ア): 部分 2 と CI の結果を待つ"));
-    assert!(sec.contains("ヘッダの LGPL の調べ (条件 イ): 調べの結果を待つ"));
+    // Condition イ is filled in: no reached header carries LGPL text.
+    assert!(sec.contains("**ヘッダの LGPL の調べ (条件 イ。"));
+    assert!(sec.contains(
+        "LGPL の文 (`Lesser General Public`・`Library General Public`・`LGPL`) を持つものは 0"
+    ));
+    assert!(!sec.contains("調べの結果を待つ"));
     // FEAT-0347 carries the SPDX check as an item.
     let release = read("docs/tasks/features/FEAT-0347-release-workflow.md");
     assert!(release.contains("SPDX"));
