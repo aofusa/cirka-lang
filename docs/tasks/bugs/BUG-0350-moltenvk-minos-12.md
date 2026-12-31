@@ -9,7 +9,7 @@
 
 macOS の成果物に同梱する `moltenvk/libMoltenVK.dylib` (MoltenVK 1.4.2。`docker/Dockerfile.macos` の `MOLTENVK_VERSION`) は、x86_64・arm64 の 2 つのスライスとも minos 12.0 である。配布の下限 (23 §5.4) は macOS 11.0 で、`cirka`・`achc`・ランタイムは BUG-0349 で 11.0 になった。Vulkan を使うプログラム (MoltenVK を読み込む) が macOS 11 で動くかは確かめていない (少なくとも、同梱の部品が宣言する下限が、配布の下限と食い違う)。
 
-数え方: `check-cross-artifacts.py` は第三者の dylib の `minos` を `ok` の行に表示するだけで、失敗させない (`ok   …/moltenvk/libMoltenVK.dylib: Mach-O dynamic library, x86_64 + arm64, install name @rpath/libMoltenVK.dylib, minos 12.0`)。CI の成果物を読んだだけで、実行はしていない。SDL3 は arm64 11.0・x86_64 10.13 で、下限の内側。
+数え方 (修正前): `check-cross-artifacts.py` は第三者の dylib の `minos` を `ok` の行に表示するだけで、失敗させない (`ok   …/moltenvk/libMoltenVK.dylib: Mach-O dynamic library, x86_64 + arm64, install name @rpath/libMoltenVK.dylib, minos 12.0`)。CI の成果物を読んだだけで、実行はしていない。SDL3 は arm64 11.0・x86_64 10.13 で、下限の内側。
 
 ## 再現手順
 
