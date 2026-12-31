@@ -12,6 +12,13 @@
 # fail to start on macOS 11.0 ("symbol not found"). What is not confirmed is
 # marked `unconfirmed`: FEAT-0353 (D4, a real Mac) settles it.
 #
+# All the names were checked on 2026-12-31 against the Open SDK 11.3 (the
+# pinned archive, its SHA-256 checked; FEAT-0352): its stub exports every
+# one; 190 are declared in its usr/include, 35 of them with a macOS
+# availability, from 10.4 to 10.12, and 155 with none; the other 5
+# (___bzero, ___stack_chk_fail, ___stack_chk_guard, ___chkstk_darwin,
+# dyld_stub_binder) are in no header. None is newer than macOS 11.0.
+#
 # The list is the union of what the runtime's `extern "C"` declarations for
 # macOS name (crates/cirka-runtime/src/sys/{posix,macos}.rs, os.rs, io.rs,
 # evloop.rs, bytes.rs, dense/abi.rs, exception.rs), what the libraries of
@@ -80,8 +87,8 @@ _opendir$INODE64
 _readdir$INODE64
 
 # ---- time and randomness
-# clock_gettime is macOS 10.12 and later; getentropy 10.12 and later
-# (unconfirmed: the header's availability was not read).
+# clock_gettime and getentropy are macOS 10.12 and later (time.h's
+# __CLOCK_AVAILABILITY and sys/random.h's __OSX_AVAILABLE(10.12)).
 _clock_gettime
 _getentropy
 
@@ -136,10 +143,9 @@ _posix_spawnattr_setflags
 _posix_spawnattr_setsigdefault
 _posix_spawnattr_setsigmask
 # The ids of the process and of its user, which Std.Process and Std.Os
-# import: BSD calls of <unistd.h>, old (10.x) like the rest of this section
-# (general knowledge, not read in the headers one by one: 23 §5.5, D4). The
-# first CI run linked std_fs for both CPUs with `_getpid` resolved in the
-# Open SDK's stub (FEAT-0352).
+# import: <unistd.h> declares them without an availability. The first CI
+# run linked std_fs for both CPUs with `_getpid` resolved in the Open SDK's
+# stub (FEAT-0352).
 _getpid
 _getppid
 _getuid
@@ -230,16 +236,18 @@ _ldexp
 _frexp
 _scalbn
 _remainder
-# The inverse hyperbolic functions, which Std.Math imports from libm (C99;
-# old like the rest).
+# The inverse hyperbolic functions, which Std.Math imports from libm:
+# architecture/{i386,arm}/math.h declare them without an availability.
 _asinh
 _acosh
 _atanh
 
 # ---- the C library's stdio, which the Vulkan library uses for the files of
-# SPIR-V and of images (Vulkan.cirka, Vulkan/Image.cirka). On 64-bit macOS
-# the plain names are the conforming ones (the `$UNIX2003` names are 32-bit
-# x86 only); old (10.x).
+# SPIR-V and of images (Vulkan.cirka, Vulkan/Image.cirka). stdio.h declares
+# them without an availability (fopen and fwrite with aliases, which keep
+# the plain names on 64-bit macOS; the `$UNIX2003` names are 32-bit x86
+# only, and fopen's `$DARWIN_EXTSN` is what C code gets with
+# _DARWIN_C_SOURCE, while CirkaLang calls the plain one).
 _fopen
 _fread
 _fwrite
@@ -250,12 +258,14 @@ _fclose
 # Rust's compiler-builtins, so libcirka_rt.a leaves their libSystem names
 # undefined even when no program links them in.
 # int_util.o (both CPUs): __compilerrt_abort_impl calls __assert_rtn, which
-# reports a failed assert() of Darwin's <assert.h>; old (10.x).
+# reports a failed assert(); <assert.h> declares it without an availability.
 ___assert_rtn
 # aarch64.o (arm64): the detection of the CPU's features
 # (__init_cpu_features_resolver, __aarch64_have_lse_atomics) asks
 # sysctlbyname, and its stack protector reads __stack_chk_guard and calls
-# __stack_chk_fail. All three are old (10.x).
+# __stack_chk_fail. sys/sysctl.h declares sysctlbyname without an
+# availability; the stack protector's two names are in no header (libSystem
+# has had them since 10.x).
 ___stack_chk_fail
 ___stack_chk_guard
 _sysctlbyname
@@ -281,8 +291,8 @@ _sysctlbyname
 #   other than x86_64 and aarch64 (an instruction there).
 
 # ---- unwinding: the personality routine reads the unwinder's records.
-# libSystem re-exports libunwind; whether the Open SDK's stub lists them is
-# unconfirmed (23 §5.5): D4.
+# libSystem re-exports libunwind: the Open SDK's stub exports them all, and
+# its unwind.h declares them without an availability.
 __Unwind_GetLanguageSpecificData
 __Unwind_GetIPInfo
 __Unwind_GetRegionStart
@@ -293,8 +303,8 @@ __Unwind_RaiseException
 __Unwind_DeleteException
 
 # ---- what the compiler and the linker add
-# clang's probe of large stack frames; macOS 10.15 and later in the SDK's
-# headers (unconfirmed for the stub).
+# clang's probe of large stack frames (libSystem has had it since 10.15).
+# No header of the Open SDK declares it; its stub exports it.
 ___chkstk_darwin
 # lld's stubs of x86_64 call dyld's lazy binder (no leading underscore).
 dyld_stub_binder
