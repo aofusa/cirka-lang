@@ -10303,7 +10303,8 @@ fn the_mingw_image_builds_the_runtime_unit_tests_for_gnullvm_and_delivers_them_t
     assert_eq!(stage.matches("_RUSTFLAGS=").count(), 1);
     let run = &stage[stage[..test_at].rfind("RUN ").unwrap()..];
     for want in [
-        "--message-format=json",
+        // Rendered diagnostics go to the log; only the JSON goes to the file.
+        "--message-format=json-render-diagnostics >/tmp/rt-tests.json",
         "\"reason\":\"compiler-artifact\"",
         "\"test\":true",
         "\"executable\":",

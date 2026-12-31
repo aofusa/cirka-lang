@@ -192,7 +192,7 @@ RUN set -eux; \
     ls -l /out
 RUN set -eux; \
     cargo test --no-run --release --locked -p cirka-runtime --target x86_64-pc-windows-gnullvm \
-        --message-format=json >/tmp/rt-tests.json; \
+        --message-format=json-render-diagnostics >/tmp/rt-tests.json; \
     grep '"reason":"compiler-artifact"' /tmp/rt-tests.json | grep '"test":true' \
         | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' >/tmp/rt-tests.txt; \
     test -s /tmp/rt-tests.txt; \
