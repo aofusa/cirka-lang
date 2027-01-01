@@ -11523,3 +11523,100 @@ fn the_mingw_checker_fails_a_set_that_lacks_a_cui_app_or_the_runtime_test() {
         .unwrap_or_else(|| panic!("no FAIL line for the CUI app: {out}"));
     assert!(fail.contains("ntdll.dll"), "{fail}");
 }
+
+/// The mingw form refuses a pseudo relocation (BUG-0352, ADR-429): the stage
+/// `link` of the image runs `scripts/check-mingw-pseudo-reloc.sh`, which
+/// builds a program with a C file that calls `lgamma` without
+/// `__declspec(dllimport)`, first with no extra argument (it must fail with
+/// lld's text and the driver's help line) and then with
+/// `-Wl,--enable-runtime-pseudo-reloc` (it must build, with lld's warning
+/// reported as the driver's). Only the files and the script's conditions are
+/// checked here; the image runs in CI.
+#[test]
+fn the_mingw_image_tests_that_a_pseudo_relocation_is_refused() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let code = dockerfile_code(&read(file));
+    let link_at = code.find("FROM ubuntu:24.04 AS link").unwrap();
+    let artifact_at = code.find("FROM scratch AS artifact").unwrap();
+    let link = &code[link_at..artifact_at];
+    for want in [
+        "COPY scripts/check-mingw-pseudo-reloc.sh scripts/check-mingw-pseudo-reloc.sh",
+        "COPY tests/cirkalang/windows-link tests/cirkalang/windows-link",
+        "RUN CIRKA_PREFIX=/opt/cirka bash scripts/check-mingw-pseudo-reloc.sh",
+    ] {
+        assert!(link.contains(want), "{file} lacks {want:?}");
+    }
+    // After the links of the test programs, so that a failure of one of them
+    // is seen first.
+    assert!(
+        link.find("bash scripts/build-win-tests-mingw.sh").unwrap()
+            < link
+                .find("bash scripts/check-mingw-pseudo-reloc.sh")
+                .unwrap(),
+        "{link}"
+    );
+    // The inputs: a C file that calls `lgamma` with a plain declaration (no
+    // header, no dllimport), and a program that calls it through FFI.
+    let c = read("tests/cirkalang/windows-link/lgamma_call.c");
+    assert!(c.contains("double lgamma(double);"), "{c}");
+    assert!(c.contains("return lgamma(x);"), "{c}");
+    let code_c: String = c
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('*') && !l.trim_start().starts_with("/*"))
+        .collect();
+    assert!(!code_c.contains("dllimport"), "{code_c}");
+    assert!(!code_c.contains("#include"), "{code_c}");
+    let prog = read("tests/cirkalang/windows-link/pseudo_reloc.cirka");
+    assert!(
+        prog.contains("fn cirka_test_lgamma(Float) -> Float;"),
+        "{prog}"
+    );
+    assert!(c.contains("cirka_test_lgamma"), "{c}");
+    // The script: the tree's tools only, the two builds, and what each must
+    // show.
+    let sh = read("scripts/check-mingw-pseudo-reloc.sh");
+    for want in [
+        "unset CIRKA_CLANG CIRKA_RUNTIME_DIR CIRKA_WINDOWS_SDK_DIR",
+        "$CIRKA_PREFIX/bin/cirka",
+        "$CIRKA_PREFIX/libexec/llvm/bin/clang",
+        "--target=x86_64-w64-mingw32 -O1 -c",
+        "\"--target=$triple\"",
+        // Case 1: refused, with lld's text and the help line.
+        "|| code=$?",
+        "[ \"$code\" != 0 ]",
+        "\"requires pseudo relocations\"",
+        "declare it with `__declspec(dllimport)`",
+        // Case 2: allowed, lld's warning is the driver's.
+        "-Wl,--enable-runtime-pseudo-reloc",
+        "\"is too narrow\"",
+        "warning: the Windows link (mingw form, run 3 of 3, linking) said: ",
+    ] {
+        assert!(
+            sh.contains(want),
+            "check-mingw-pseudo-reloc.sh lacks {want:?}"
+        );
+    }
+    assert!(sh.contains("set -euo pipefail"));
+    // The two cases run in this order: the refused one, then the allowed one.
+    assert!(
+        sh.find("# 1. The link is refused.").unwrap() < sh.find("# 2. The user allows it").unwrap()
+    );
+    // The help line the script looks for is the driver's.
+    let native = read("crates/cirka-driver/src/native.rs");
+    assert!(
+        native.contains("declare it with `__declspec(dllimport)`"),
+        "the driver's help line"
+    );
+    assert!(native.contains("\"requires pseudo relocations\""));
+    // The script is executable in the tree (the image runs it with bash, but
+    // the mode is what the other scripts have).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(root().join("scripts/check-mingw-pseudo-reloc.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "{mode:o}");
+    }
+}

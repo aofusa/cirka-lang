@@ -148,10 +148,11 @@ clang --no-default-config --target=x86_64-w64-mingw32 -c <work>/shim.s -o <work>
 clang --no-default-config --target=x86_64-w64-mingw32 -rtlib=compiler-rt -unwindlib=libunwind \
     -stdlib=libc++ -fuse-ld=lld --sysroot=<prefix>/lib/cirka/sysroot/x86_64-w64-mingw32 \
     <work>/out.obj -lmingwex -lucrt <rt>/x86_64-pc-windows-msvc/cirka_rt.lib -lkernel32 -lbcrypt \
-    <FFI の引数> <work>/shim.o -Wl,--gc-sections -Wl,--subsystem,console -o a.exe
+    -Wl,--disable-runtime-pseudo-reloc <FFI の引数> <work>/shim.o -Wl,--gc-sections -Wl,--subsystem,console -o a.exe
 ```
 
 - `-lmingwex -lucrt` は `cirka_rt.lib` より前 (BUG-0028)。shim は、弱い記号なので、システムのライブラリのあとでよい。
+- **`-Wl,--disable-runtime-pseudo-reloc` (BUG-0352、ADR-429):** 自動 import が要る疑似再配置は、リンクの誤りになる (`automatic dllimport of Y in X requires pseudo relocations`。`llvmorg-23.1.8` の `lld/COFF/Writer.cpp` の 2434〜2441 行。オプションは `lld/MinGW/Options.td` の 69 行)。**FFI の引数より前** に置くので、利用者が FFI の引数に書いた `-Wl,--enable-runtime-pseudo-reloc` が後に来て勝つ (lld の MinGW のドライバは、この対を `args.hasFlag(OPT_enable_runtime_pseudo_reloc, OPT_disable_runtime_pseudo_reloc, true)` で読み (`lld/MinGW/Driver.cpp` の 420〜424 行)、`ArgList::hasFlag` は「両方あれば最後のものが勝つ」(`llvm/include/llvm/Option/ArgList.h` の `hasFlag` のコメント))。この旗は、安全な 64 ビットの疑似再配置も断るので、参照が安全だと分かっている利用者のための抜け道である。誤りの文に "requires pseudo relocations" があるとき、ドライバは助けの 1 行を足す (`native::pseudo_reloc_help`: UCRT が DATA でしか出さない関数 (`lgamma`・`lgammaf`) や `__declspec(dllimport)` のない DLL のデータの参照で、`__declspec(dllimport)` を付けるか定義をリンクする。安全と分かっている参照は `-Wl,--enable-runtime-pseudo-reloc`)。
 - msvc の形の `/libpath:`・`/nodefaultlib:`・`-llibcmt` などは出ない。FFI の引数は msvc の形と同じ規則 (`windows_ffi_args`) で、Linux の `-lm`・`-lpthread`・`-ldl`・`-lc` を落とす。
 - sysroot がなければ、誤りは欠けた部品と、`CIRKA_WINDOWS_SDK_DIR` が msvc の形を選ぶことを言う (パニックしない)。3 回のどれかが失敗したら、誤りは何回目かを言う。
 ランタイムの `cfg(target_feature = "crt-static")` の使われ方は、D2 が洗い出す。

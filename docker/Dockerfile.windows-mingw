@@ -55,7 +55,9 @@
 #               runtime's unit tests from `compilers`). It installs what the
 #               tools of the tree need from the system (libstdc++6, zlib1g,
 #               libzstd1: 23 §6.1, D1a) and links the programs with the real
-#               driver
+#               driver; then scripts/check-mingw-pseudo-reloc.sh (BUG-0352)
+#               builds a program whose C file needs a pseudo relocation: it
+#               must fail, and link with `-Wl,--enable-runtime-pseudo-reloc`
 #   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/
 
 # ==========================================
@@ -265,6 +267,16 @@ COPY tests/cirkalang/windows-smoke.txt tests/cirkalang/windows-smoke.txt
 COPY tests/cirkalang/run tests/cirkalang/run
 COPY apps/games-core apps/games-core
 RUN CIRKA_PREFIX=/opt/cirka RUNTIME_TESTS=/rt-tests bash scripts/build-win-tests-mingw.sh /out/tests-win
+
+# The test of the pseudo relocations (BUG-0352, 23 section 4.5, ADR-429): a C
+# file that calls `lgamma` without `__declspec(dllimport)` must fail to link
+# with lld's "requires pseudo relocations" and the driver's help line, and
+# link with `-Wl,--enable-runtime-pseudo-reloc`, where lld's "is too narrow"
+# is a warning of the driver. Its executables are built in a temporary
+# directory and are not part of /out.
+COPY scripts/check-mingw-pseudo-reloc.sh scripts/check-mingw-pseudo-reloc.sh
+COPY tests/cirkalang/windows-link tests/cirkalang/windows-link
+RUN CIRKA_PREFIX=/opt/cirka bash scripts/check-mingw-pseudo-reloc.sh
 
 # ==========================================
 # 8. The files

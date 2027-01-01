@@ -1,0 +1,15 @@
+-- The program of the pseudo relocation test of the mingw form of the Windows
+-- link (BUG-0352): it calls a function of a C file (lgamma_call.c) that
+-- calls `lgamma` without `__declspec(dllimport)`. The link must fail with
+-- "requires pseudo relocations" unless the user allows them with
+-- `-Wl,--enable-runtime-pseudo-reloc`. Built by
+-- scripts/check-mingw-pseudo-reloc.sh; never run.
+import Foreign;
+
+extern "C" {
+  fn cirka_test_lgamma(Float) -> Float;
+}
+
+fn main() -> IO () do {
+  printFloat (cirka_test_lgamma 5.0)
+}
