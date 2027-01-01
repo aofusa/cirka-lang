@@ -126,8 +126,10 @@ if there is any (2 for a usage error):
                       `pattern` ... are refused until a unit adds them:
                       release.yml builds its own products, so a download from
                       another run must not pass
-  u-no-stand-ins      no key or value holds `stand-in` or `stand-ins` (any case,
-                      `-`, `_`, a space or nothing between the words) or the
+  u-no-stand-ins      no key or value holds the word `stand-in` or `stand-ins`
+                      (any case, `-`, `_`, a space or nothing between the parts;
+                      not inside a longer word: `outstanding` and `long-standing`
+                      are fine) or the
                       name DIST_SCAN_PY_FOR_TESTS. scripts/dist-scan-archives.sh
                       scans with stand-in lists made from the archives only
                       when it is given `--allow-stand-ins` (ci.yml, until R7's
@@ -158,7 +160,8 @@ WITH_KEYS = {
     "actions/upload-artifact": ("name", "path", "if-no-files-found"),
 }
 ENV_FILE_RE = re.compile(r"GITHUB_(?:ENV|PATH)", re.I)
-STAND_IN_RE = re.compile(r"stand[-_ ]?ins?|DIST_SCAN_PY_FOR_TESTS", re.I | re.A)
+# `stand-in` as a word: `outstanding` and `long-standing` are not one.
+STAND_IN_RE = re.compile(r"(?<![a-z0-9])stand[-_ ]?ins?(?![a-z0-9])|DIST_SCAN_PY_FOR_TESTS", re.I | re.A)
 ACTIONS = ("actions/checkout", "actions/upload-artifact", "actions/download-artifact")
 FLOW_KEYS = ("needs", "tags")
 KEY_RE = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +(.*))?")
@@ -890,7 +893,8 @@ def check(doc, ci_path):
     for s in strings(doc):
         m = STAND_IN_RE.search(s)
         if m:
-            fail("u-no-stand-ins", f"{m.group(0)!r} in {s[:60]!r}: a release never scans with stand-ins or another scan")
+            line = s[s.rfind("\n", 0, m.start()) + 1 :].split("\n", 1)[0].strip()
+            fail("u-no-stand-ins", f"{m.group(0)!r} in the line {line[:100]!r}: a release never scans with stand-ins or another scan")
 
     return fails
 

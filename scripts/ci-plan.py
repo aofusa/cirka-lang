@@ -56,8 +56,9 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              products (the plan names the missing ones)
     ci-dist: archives from <run-id>
                              the same, with the products of the earlier run
-                             <run-id> (1 to 16 digits, no leading zero and nothing
-                             else: download-artifact reads it as a number): the
+                             <run-id> (1 to 16 digits, no leading zero, at most
+                             9007199254740991 and nothing else: download-artifact
+                             reads it as a number): the
                              job downloads its `cross-linux`,
                              `cross-windows-mingw` and `cross-macos`
                              artifacts (kept 7 days) after checking that the
@@ -342,9 +343,10 @@ CROSS_LINUX = {"linux": 60}
 # `macos-runtime` is `macos`).
 DIST_PRODUCTS = ("linux", "windows-mingw", "macos-runtime")
 # `ci-dist: archives [from <run-id>]`: the run id is 1 to 16 digits with no
-# leading zero, ASCII only, and nothing else (it reaches `gh api` and a
-# download, as data; download-artifact reads `run-id` as a JavaScript number,
-# which rounds above 2^53: a real id has 11 digits today).
+# leading zero, at most 9007199254740991 (2^53 - 1), ASCII only, and nothing else
+# (it reaches `gh api` and a download, as data; download-artifact reads `run-id`
+# as a JavaScript number, which rounds above 2^53: a real id has 11 digits today).
+DIST_RUN_MAX = 9007199254740991
 DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([1-9][0-9]{0,15}))?", re.I | re.A)
 
 
@@ -434,9 +436,14 @@ def dist_request(value, cross):
     if not m:
         fail(
             f"ci-dist: {value.strip()!r} (archives, or archives from <run-id>:"
-            " 1 to 16 digits, no leading zero)"
+            f" 1 to 16 digits, no leading zero, at most {DIST_RUN_MAX})"
         )
     run = m.group(1) or ""
+    if run and int(run) > DIST_RUN_MAX:
+        fail(
+            f"ci-dist: the run id {run} is above {DIST_RUN_MAX} (2^53 - 1):"
+            " download-artifact would round it"
+        )
     if not run:
         missing = [p for p in DIST_PRODUCTS if p not in cross]
         if missing:

@@ -151,8 +151,9 @@
 #                            `actions:`
 #   ci-dist: archives from <run-id>
 #                            the same with the products of the earlier run
-#                            <run-id> (1 to 16 digits, no leading zero, nothing
-#                            else: download-artifact reads it as a number; D6), so that
+#                            <run-id> (1 to 16 digits, no leading zero, at most
+#                            9007199254740991, nothing else: download-artifact reads
+#                            it as a number; D6), so that
 #                            a unit iterates on the archives without rebuilding
 #                            (a full run takes hours; its artifacts are kept 7
 #                            days). No condition on `ci-cross`. Before any
@@ -967,10 +968,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 1 to 16 digits, no leading zero: download-artifact reads `run-id` as a
-          # JavaScript number, which rounds above 2^53.
-          if ! [[ "$DIST_RUN" =~ ^[1-9][0-9]{0,15}$ ]]; then
-            echo "::error::the run id is not 1 to 16 digits with no leading zero"
+          # 1 to 16 digits, no leading zero, at most 9007199254740991 (2^53 - 1):
+          # download-artifact reads `run-id` as a JavaScript number, which rounds above it.
+          if ! [[ "$DIST_RUN" =~ ^[1-9][0-9]{0,15}$ ]] || [ "$DIST_RUN" -gt 9007199254740991 ]; then
+            echo "::error::the run id is not 1 to 16 digits with no leading zero, at most 9007199254740991"
             exit 1
           fi
           info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DIST_RUN" \
@@ -1082,9 +1083,11 @@ jobs:
       - name: Cache the pinned downloads
         # Also when the build failed: dist-archive.py moves a downloaded file into the
         # cache only after it checked its size and SHA-256 (and checks it again on every
-        # use), so what is in the cache is what the pins name. No continue-on-error: this
+        # use), so what is in the cache is what the pins name. Only when the restore
+        # ran (an empty `cache-hit` after an earlier failure must not save an empty
+        # cache under the immutable key). No continue-on-error: this
         # job follows the rules of release.yml (23 section 10.2).
-        if: ${{ !cancelled() && steps.pins.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.pins.outcome == 'success' && steps.pins.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache

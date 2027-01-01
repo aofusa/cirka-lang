@@ -12986,6 +12986,29 @@ fn ci_dist_from_a_run_gives_the_run_id_and_asks_nothing_of_ci_cross() {
     );
 }
 
+/// The run id is read as a JavaScript number by download-artifact: 2^53 - 1 is the
+/// largest that is exact, and 16 digits is not the limit.
+#[test]
+fn ci_dist_accepts_a_run_id_up_to_2_pow_53_minus_1_and_refuses_above() {
+    let p = plan(
+        "ci-dist: archives from 9007199254740991\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["dist_run"], "9007199254740991");
+    for bad in ["9007199254740992", "9999999999999999"] {
+        let e = plan(
+            &format!("ci-dist: archives from {bad}\nci-shards: misc"),
+            "ci/run",
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("ci-dist:") && e.contains("9007199254740991"),
+            "{bad}: {e}"
+        );
+    }
+}
+
 #[test]
 fn ci_dist_refuses_a_line_that_is_not_archives_or_archives_from_digits() {
     for bad in [
@@ -13280,6 +13303,9 @@ fn the_dist_job_checks_the_run_before_it_downloads_anything() {
     assert!(step.contains("workflow $workflow (this run: $this_workflow), event $event"));
     // The run id: 1 to 16 digits, no leading zero.
     assert!(step.contains("^[1-9][0-9]{0,15}$"));
+    // ... and at most 2^53 - 1, compared after the pattern.
+    assert!(step.contains("[ \"$DIST_RUN\" -gt 9007199254740991 ]"));
+    assert!(step.find("^[1-9][0-9]{0,15}$").unwrap() < step.find("-gt 9007199254740991").unwrap());
     assert!(!step.contains("20 digits"));
     assert!(step.contains("\"$repo\" != \"$GITHUB_REPOSITORY\""));
     assert!(step.contains("\"$status\" != completed"));
@@ -13482,7 +13508,9 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     // The cache is saved even when the build failed, and a failed save is a failure.
     let save = dist[at("actions/cache/save@") - 2..at("name: dist-archives") - 1].join("\n");
     assert!(
-        save.contains("if: ${{ !cancelled() && steps.pins.outputs.cache-hit != 'true' }}"),
+        save.contains(
+            "if: ${{ !cancelled() && steps.pins.outcome == 'success' && steps.pins.outputs.cache-hit != 'true' }}"
+        ),
         "{save}"
     );
     assert!(!save.contains("continue-on-error"));

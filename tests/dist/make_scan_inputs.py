@@ -3,6 +3,11 @@
 
     make_scan_inputs.py archives DIR VERSION    the three archives, each with one file
     make_scan_inputs.py fake DIR                a fake scripts/dist-scan.py
+    make_scan_inputs.py odd DIR VERSION KIND WHAT
+                                                replace the archive of KIND by an odd one:
+                                                `extra` (a second top-level member) or
+                                                `toplink` (a tar whose top directory is a
+                                                link to `.`)
 
 The fake scan takes the verdict of each kind from FAKE_SCAN (for example
 `linux:pass,windows:fail,macos:crash`), appends the name of the kind and its
@@ -71,9 +76,42 @@ def archives(out, version):
                 t.addfile(info, io.BytesIO(body))
 
 
+def odd(out, version, kind, what):
+    suffix, ext = TOPS[kind]
+    top = f"cirka-{version}-{suffix}"
+    path = os.path.join(out, f"{top}.{ext}")
+    body = f"content of the {kind} archive\n".encode()
+    if what == "extra" and ext == "zip":
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr(f"{top}/bin/tool.txt", body)
+            z.writestr("extra.txt", body)
+    elif what == "extra":
+        with tarfile.open(path, "w:xz") as t:
+            for name in (f"{top}/bin/tool.txt", "extra.txt"):
+                info = tarfile.TarInfo(name)
+                info.size = len(body)
+                info.mtime = int(time.time())
+                t.addfile(info, io.BytesIO(body))
+    elif what == "toplink" and ext == "tar.xz":
+        with tarfile.open(path, "w:xz") as t:
+            link = tarfile.TarInfo(top)
+            link.type = tarfile.SYMTYPE
+            link.linkname = "."
+            link.mtime = int(time.time())
+            t.addfile(link)
+            info = tarfile.TarInfo(f"{top}/bin/tool.txt")
+            info.size = len(body)
+            info.mtime = int(time.time())
+            t.addfile(info, io.BytesIO(body))
+    else:
+        raise SystemExit(__doc__)
+
+
 def main(argv):
     if argv[:1] == ["archives"] and len(argv) == 3:
         archives(argv[1], argv[2])
+    elif argv[:1] == ["odd"] and len(argv) == 5:
+        odd(argv[1], argv[2], argv[3], argv[4])
     elif argv[:1] == ["fake"] and len(argv) == 2:
         with open(os.path.join(argv[1], "fake-dist-scan.py"), "w") as f:
             f.write(FAKE)

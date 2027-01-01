@@ -5102,6 +5102,12 @@ impl ScanCase {
     /// The script under the shell of a workflow step; `plan` is what the fake
     /// scan does by kind (`linux:pass,windows:fail,macos:crash`).
     fn run(&self, plan: &str, options: &[&str]) -> Out {
+        self.run_env(plan, options, &[])
+    }
+
+    /// The same with more environment variables (the workflow's GITHUB_REF and the
+    /// like; the two the script looks at are removed unless given).
+    fn run_env(&self, plan: &str, options: &[&str], envs: &[(&str, &str)]) -> Out {
         let d = &self.dir;
         let mut call = format!(
             "'{}'",
@@ -5123,6 +5129,9 @@ impl ScanCase {
             .arg(d.join("step.sh"))
             .current_dir(d.as_os_str())
             .env("TMPDIR", d.join("tmp"))
+            .env_remove("GITHUB_REF")
+            .env_remove("GITHUB_WORKFLOW_REF")
+            .envs(envs.iter().copied())
             .env("DIST_SCAN_PY_FOR_TESTS", d.join("fake-dist-scan.py"))
             .env("FAKE_SCAN_CALLS", d.join("calls"))
             .env("FAKE_SCAN", plan)
@@ -5415,6 +5424,8 @@ fn scan_archives_refuses_bad_arguments_and_is_an_executable_script() {
             Command::new("bash")
                 .arg(&script)
                 .args(args)
+                .env("TMPDIR", c.dir.join("tmp"))
+                .env_remove("DIST_SCAN_PY_FOR_TESTS")
                 .output()
                 .unwrap(),
         )
@@ -5451,6 +5462,129 @@ fn scan_archives_refuses_bad_arguments_and_is_an_executable_script() {
     );
 }
 
+/// Replace the archive of `kind` by an odd one (tests/dist/make_scan_inputs.py `odd`).
+fn odd_archive(c: &ScanCase, kind: &str, what: &str) {
+    let r = python(
+        SCAN_HELPER,
+        &root(),
+        &[
+            "odd",
+            c.dir.join("arch").to_str().unwrap(),
+            SCAN_VERSION,
+            kind,
+            what,
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+}
+
+#[test]
+fn scan_archives_refuses_a_member_outside_the_top_directory() {
+    for (kind, what, say) in [
+        ("linux", "extra", "entries other than"),
+        ("windows", "extra", "entries other than"),
+        ("macos", "toplink", "is a link"),
+    ] {
+        let c = ScanCase::new("scan-odd-archive", &R7_LISTS);
+        odd_archive(&c, kind, what);
+        let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+        assert_eq!(o.code, 2, "{kind} {what}: {}{}", o.stdout, o.stderr);
+        // The odd kind is an error and is not scanned; the others still are.
+        let want: Vec<String> = SCAN_KINDS
+            .iter()
+            .map(|k| format!("{k} {}", if *k == kind { "error" } else { "pass" }))
+            .collect();
+        assert_eq!(c.verdicts(), want, "{kind} {what}");
+        let expect_calls: Vec<&str> = SCAN_KINDS.iter().copied().filter(|k| *k != kind).collect();
+        assert_eq!(c.calls(), expect_calls, "{kind} {what}");
+        let log = c.log_file(&format!("scan-{kind}.log")).unwrap();
+        assert!(log.contains(say), "{kind} {what}: {log}");
+        assert_eq!(c.verdict_line(), "scan error: the job fails");
+    }
+    // The same in stand-in mode: an error is still a failure.
+    let c = ScanCase::new("scan-odd-archive-standin", &[]);
+    odd_archive(&c, "linux", "extra");
+    let o = c.run("linux:pass,windows:pass,macos:pass", &["--allow-stand-ins"]);
+    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn scan_archives_refuses_stand_ins_on_a_tag_or_in_release_yml() {
+    for (what, envs) in [
+        ("a tag", vec![("GITHUB_REF", "refs/tags/cirkalang-v0.1.1")]),
+        (
+            "release.yml",
+            vec![(
+                "GITHUB_WORKFLOW_REF",
+                "owner/repo/.github/workflows/release.yml@refs/heads/main",
+            )],
+        ),
+        (
+            "both",
+            vec![
+                ("GITHUB_REF", "refs/tags/x"),
+                (
+                    "GITHUB_WORKFLOW_REF",
+                    "o/r/.github/workflows/release.yml@refs/tags/x",
+                ),
+            ],
+        ),
+    ] {
+        let c = ScanCase::new("scan-guard", &[]);
+        let o = c.run_env(
+            "linux:pass,windows:pass,macos:pass",
+            &["--allow-stand-ins"],
+            &envs,
+        );
+        assert_eq!(o.code, 2, "{what}: {}{}", o.stdout, o.stderr);
+        assert!(
+            o.stderr.contains("--allow-stand-ins is refused"),
+            "{what}: {}",
+            o.stderr
+        );
+        assert!(c.calls().is_empty(), "{what}: a scan ran");
+        assert!(c.scan_logs().is_empty(), "{what}: a scan log");
+    }
+    // Without the option, a tag is fine: strict mode with the three lists.
+    let c = ScanCase::new("scan-guard-strict", &R7_LISTS);
+    let o = c.run_env(
+        "linux:pass,windows:pass,macos:pass",
+        &[],
+        &[("GITHUB_REF", "refs/tags/cirkalang-v0.1.1")],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    // The form of ci.yml (a branch, the workflow ci.yml) still works.
+    let c = ScanCase::new("scan-guard-ci", &[]);
+    let o = c.run_env(
+        "linux:pass,windows:pass,macos:pass",
+        &["--allow-stand-ins"],
+        &[
+            ("GITHUB_REF", "refs/heads/main"),
+            (
+                "GITHUB_WORKFLOW_REF",
+                "owner/repo/.github/workflows/ci.yml@refs/heads/main",
+            ),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
+}
+
+#[test]
+fn scan_archives_logs_the_scanner_path_when_it_is_not_dist_scan_py() {
+    let c = ScanCase::new("scan-path-log", &R7_LISTS);
+    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let fake = c.dir.join("fake-dist-scan.py");
+    let lists = c.log_file("scan-lists.log").unwrap();
+    assert!(
+        lists.contains(fake.to_str().unwrap()) && lists.contains("DIST_SCAN_PY_FOR_TESTS"),
+        "{lists}"
+    );
+    assert!(lists.contains("strict mode"), "{lists}");
+    assert!(o.stdout.contains(fake.to_str().unwrap()), "{}", o.stdout);
+}
+
 /// The release workflow never scans with stand-ins, or with another scan than
 /// dist-scan.py (rule u-no-stand-ins).
 #[test]
@@ -5470,6 +5604,28 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
             "u-no-stand-ins",
         );
     }
+    // `stand-in` is a word: these are not one, and the four spellings above still are.
+    for (what, text) in [
+        ("outstanding", "echo outstanding"),
+        ("long-standing", "echo long-standing"),
+        ("a longer word", "standings instandin"),
+    ] {
+        let o = check_text(&mutate(
+            "scan: not built yet (FEAT-0347 unit R2 and R7)",
+            &format!("scan: not built yet {text}"),
+        ));
+        assert_eq!(o.code, 0, "{what}: {}{}", o.stdout, o.stderr);
+    }
+    // The failure says which line matched.
+    let o = check_text(&mutate(
+        "scan: not built yet (FEAT-0347 unit R2 and R7)",
+        "scan: not built yet --allow-stand-ins",
+    ));
+    assert!(
+        o.stdout.contains("in the line") && o.stdout.contains("not built yet --allow-stand-ins"),
+        "{}",
+        o.stdout
+    );
     // The real workflow has neither, and ci.yml (which has the option) is not
     // what the checker reads for it.
     let o = check_text(&read(RELEASE));

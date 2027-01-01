@@ -37,7 +37,15 @@
 #                              text gets a line that fails check 6, on purpose)
 #   one or two present         an error before any scan
 # --allow-stand-ins is for ci.yml only, until R7's lists are in the tree: release.yml
-# must never use stand-ins (scripts/check-release-workflow.py refuses the option).
+# must never use stand-ins (scripts/check-release-workflow.py refuses the option in its
+# text). The script also refuses the option itself (exit 2) when GITHUB_REF starts with
+# refs/tags/ or GITHUB_WORKFLOW_REF names .github/workflows/release.yml, so a wrapper
+# script that passes it on cannot scan a Release with stand-ins. R8's release.yml calls
+# this script directly, with no wrapper and no option.
+#
+# Each archive must unpack to exactly one entry, the top directory cirka-VERSION-SUFFIX,
+# which is not a link: another top-level member, or a top directory that is a link, is
+# an `error` of that kind.
 #
 # Exit status (decided after all three kinds are scanned):
 #   strict mode     0 when all three pass, 1 when any is FAIL and none is error,
@@ -46,9 +54,12 @@
 #   a usage error, or lists that are not all or none: 2
 #
 # For tests only: DIST_SCAN_PY_FOR_TESTS names another script to run in place of
-# scripts/dist-scan.py (tests/dist.rs uses a fake that prints what it is told to).
+# scripts/dist-scan.py (tests/dist.rs uses a fake that prints what it is told to); the
+# path is then printed and written to scan-lists.log.
 # Needs `bash`, python3 (3.12: the archives are unpacked with its tarfile `data` filter
 # and zipfile) and `readelf` for the scan of the ELF files.
+# No -e, even when a caller runs `bash -e this-script` (a scan that exits 1 must not stop the rest).
+set +e
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -66,6 +77,18 @@ while [ "$#" -gt 0 ]; do
     *) pos+=("$1"); shift ;;
   esac
 done
+if [ "$allow_stand_ins" = 1 ]; then
+  case "${GITHUB_REF:-}" in
+    refs/tags/*)
+      echo "dist-scan-archives: --allow-stand-ins is refused on a tag (GITHUB_REF is ${GITHUB_REF}): a Release is scanned strictly" >&2
+      exit 2 ;;
+  esac
+  case "${GITHUB_WORKFLOW_REF:-}" in
+    *.github/workflows/release.yml*)
+      echo "dist-scan-archives: --allow-stand-ins is refused in release.yml (GITHUB_WORKFLOW_REF is ${GITHUB_WORKFLOW_REF}): a Release is scanned strictly" >&2
+      exit 2 ;;
+  esac
+fi
 if [ "${#pos[@]}" != 3 ]; then
   echo "usage: dist-scan-archives.sh [--allow-stand-ins] [--lists DIR] ARCHIVES LOGS VERSION" >&2
   exit 2
@@ -83,6 +106,9 @@ scan_py="${DIST_SCAN_PY_FOR_TESTS:-$here/dist-scan.py}"
 
 kinds=(linux windows macos)
 rm -f "$logs/verdicts" "$logs/scan-summary.txt" "$logs/scan-lists.log" "$logs/scan-linux.log" "$logs/scan-windows.log" "$logs/scan-macos.log"
+if [ -n "${DIST_SCAN_PY_FOR_TESTS:-}" ]; then
+  echo "the scan is $scan_py (DIST_SCAN_PY_FOR_TESTS, for tests), not scripts/dist-scan.py" | tee "$logs/scan-lists.log"
+fi
 
 # The summary when no scan runs: an error before any of them.
 refuse() {
@@ -99,13 +125,13 @@ for f in manifest.txt external.files.sha256 licences.txt; do
 done
 if [ "${#present[@]}" = 3 ]; then
   mode=strict
-  echo "the lists of R7 are in the tree (${present[*]}): strict mode" | tee "$logs/scan-lists.log"
+  echo "the lists of R7 are in the tree (${present[*]}): strict mode" | tee -a "$logs/scan-lists.log"
 elif [ "${#present[@]}" = 0 ]; then
   if [ "$allow_stand_ins" != 1 ]; then
     refuse "none of the lists (${missing[*]}) is in $lists_dir, and --allow-stand-ins is not given"
   fi
   mode=standin
-  echo "none of the lists of R7 (${missing[*]}) is in the tree: stand-in lists made from each unpacked tree" | tee "$logs/scan-lists.log"
+  echo "none of the lists of R7 (${missing[*]}) is in the tree: stand-in lists made from each unpacked tree" | tee -a "$logs/scan-lists.log"
 else
   refuse "only some of the lists are in $lists_dir (present: ${present[*]}; missing: ${missing[*]}): all three or none"
 fi
@@ -164,8 +190,20 @@ for kind in "${kinds[@]}"; do
   echo "== scan $kind ($top.$ext) =="
   mkdir -p "$work/$kind"
   tree="$work/$kind/$top"
-  if ! unpack "$archives/$top.$ext" "$work/$kind" > "$log" 2>&1 || [ ! -d "$tree" ]; then
-    [ -d "$tree" ] || echo "the archive has no directory $top" >> "$log"
+  ok=1
+  if ! unpack "$archives/$top.$ext" "$work/$kind" > "$log" 2>&1; then
+    ok=0
+  fi
+  # The kind's directory holds exactly the top directory, which is not a link.
+  entries="$(find "$work/$kind" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
+  if [ -L "$tree" ]; then
+    echo "$top is a link, not a directory" >> "$log"; ok=0
+  elif [ ! -d "$tree" ]; then
+    echo "the archive has no directory $top" >> "$log"; ok=0
+  elif [ "$entries" != "$top" ]; then
+    echo "the archive holds entries other than $top: $(printf '%s' "$entries" | tr '\n' ' ')" >> "$log"; ok=0
+  fi
+  if [ "$ok" != 1 ]; then
     cat "$log"
     echo "$kind error" >> "$logs/verdicts"
     continue
