@@ -14,6 +14,16 @@
 # CIRKA_TEST_CASE_TIMEOUT and CIRKA_TEST_FILTER on when set (not empty),
 # and mounts $CI_CARGO_REGISTRY (default ~/.cache/cirka-ci/registry) as the
 # cargo registry.
+#
+# `ci-z3` (FEAT-0347, R6b; 10-testing.md §6): when CIRKA_Z3_DIR is set (not
+# empty), `run` mounts that directory read-only at /opt/cirka-z3 and passes
+# CIRKA_Z3=/opt/cirka-z3/z3, so that the tests use the z3 that
+# scripts/ci-z3.py put there. The directory must be an absolute path without a
+# `:`, a `,` or white space (it goes into a `-v` option), and hold an
+# executable `z3`, or `run` stops with status 2. Without
+# CIRKA_Z3_DIR neither the mount nor CIRKA_Z3 is given, and the image's z3 is
+# used. A variable of CI only (the workflow sets it for the test jobs), like
+# CIRKA_TEST_FILTER: it is not in .env.sample.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -48,6 +58,27 @@ case "${1:-}" in
                 env_args+=(-e "$v=${!v}")
             fi
         done
+        # The pinned z3 of `ci-z3`: mounted read-only, and named to the tests.
+        z3_args=()
+        if [ -n "${CIRKA_Z3_DIR:-}" ]; then
+            case "$CIRKA_Z3_DIR" in
+                /*:* | /*,* | /*[[:space:]]*)
+                    echo "ci-docker: CIRKA_Z3_DIR must not hold ':', ',' or a space" >&2
+                    exit 2
+                    ;;
+                /*) ;;
+                *)
+                    echo "ci-docker: CIRKA_Z3_DIR must be an absolute path" >&2
+                    exit 2
+                    ;;
+            esac
+            if [ ! -x "$CIRKA_Z3_DIR/z3" ] || [ -d "$CIRKA_Z3_DIR/z3" ]; then
+                echo "ci-docker: CIRKA_Z3_DIR has no executable z3" >&2
+                exit 2
+            fi
+            z3_args=(-v "$CIRKA_Z3_DIR:/opt/cirka-z3:ro")
+            env_args+=(-e CIRKA_Z3=/opt/cirka-z3/z3)
+        fi
         # The memory cap (BUG-0214): a runaway test then fails inside the
         # container (the kernel stops its biggest process) instead of taking
         # the machine and the CI runner down with it. `auto` is the
@@ -84,6 +115,7 @@ case "${1:-}" in
             --ulimit stack=-1:-1 \
             --ulimit nofile=1024:524288 \
             "${mem_args[@]}" \
+            "${z3_args[@]}" \
             -v "$PWD:/work" \
             -v "$registry:/usr/local/cargo/registry" \
             -w /work \
