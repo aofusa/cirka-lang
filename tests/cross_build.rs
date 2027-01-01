@@ -17813,6 +17813,24 @@ fn the_z3_windows_job_fails_the_run_unless_z3_for_windows_was_built() {
     all.sort();
     all.dedup();
     assert_eq!(all.len(), 1, "{all:?}");
+    // The docs: the job and the line in 10-testing section 6, the contract
+    // of the release for R8 in 23 section 7.
+    let testing = read("docs/design/10-testing.md");
+    for want in [
+        "**制御行 `ci-z3-windows: build|skip`**",
+        "**ジョブ `z3-windows`** (「z3 for Windows」",
+        "4 つの成果物 `linux`・`windows-mingw`・`windows-z3`・`macos-runtime`",
+    ] {
+        assert!(testing.contains(want), "10-testing.md lacks {want}");
+    }
+    let dist = read("docs/design/23-distribution.md");
+    for want in [
+        "公開のジョブは z3 の門 (上の `z3-windows` にあたるもの) に依存しない",
+        "そのことをリリースノートに書き、`CIRKA_Z3`",
+        "| `z3/PATCHES.txt` |",
+    ] {
+        assert!(dist.contains(want), "23-distribution.md lacks {want}");
+    }
 }
 
 /// The checker's windows-z3 (R6a): its self-test cases (pinned here and run),
