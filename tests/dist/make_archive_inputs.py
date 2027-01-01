@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Inputs of the tests of scripts/dist-archive.sh (FEAT-0347, unit R5a), and a
+reader of its outputs. Standard library only; run as `python3 -I -B`. Nothing
+here is real: every file holds its own path, and the three "llvm-mingw
+releases" hold the files that dist/llvm-tools.txt names with dummy content
+(llvm-ar and llvm-nm of the Linux one are small Python scripts that read a text
+"archive" instead of a real one).
+
+    products OUT ROOTS          OUT/<os>/ (linux, windows, macos) as
+                                scripts/dist-products.sh writes them, with a
+                                SHA256SUMS; ROOTS is the comma-separated
+                                names of lib_roots()
+    sums DIR                    (re)writes DIR/SHA256SUMS
+    llvm-mingw OUT LIST REMOVED [KIND]
+                                OUT/cache/<the three archives> and
+                                OUT/pins.toml with their sizes and hashes;
+                                LIST is dist/llvm-tools.txt, REMOVED is
+                                dist/mingw-w64-removed-members.txt; KIND adds
+                                one unsafe member (see BAD_TAR and BAD_ZIP)
+    list ARCHIVE                one line per member: TYPE MODE UID GID MTIME
+                                NAME TARGET-OR-SHA256 (TYPE d, f or l)
+    cat ARCHIVE MEMBER          the content of one member
+"""
+
+import calendar
+import hashlib
+import io
+import os
+import stat
+import sys
+import tarfile
+import zipfile
+
+OS_NAMES = ["linux", "windows", "macos"]
+
+RT = {
+    "linux": {
+        "x86_64-unknown-linux-gnu": ["libcirka_rt.a", "debug/libcirka_rt.a", "pic/libcirka_rt.a", "pic-debug/libcirka_rt.a"]
+    },
+    "windows": {"x86_64-pc-windows-msvc": ["cirka_rt.lib", "debug/cirka_rt.lib"]},
+    "macos": {
+        "aarch64-apple-darwin": ["libcirka_rt.a", "debug/libcirka_rt.a"],
+        "x86_64-apple-darwin": ["libcirka_rt.a", "debug/libcirka_rt.a"],
+    },
+}
+
+# The 13 files of the sysroot's lib/ of 23 section 4.5 (the script that makes
+# it fails when this differs from its own list).
+SYSROOT_FILES = [
+    "crt2.o",
+    "crtbegin.o",
+    "crtend.o",
+    "libmingw32.a",
+    "libmingwex.a",
+    "libucrt.a",
+    "libmoldname.a",
+    "libkernel32.a",
+    "libbcrypt.a",
+    "libadvapi32.a",
+    "libshell32.a",
+    "libuser32.a",
+    "libunwind.a",
+]
+EXTRA_SYSROOT_FILES = ["libc++.a", "libunwind.dll.a", "libwinpthread.a"]
+REFERRERS = ["cabsl", "ccosl", "clogl", "clog10l", "csinl", "csqrtl", "ctanl"]
+
+TOPS = {
+    "linux-x86_64": "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64",
+    "windows-x86_64": "llvm-mingw-20261215-ucrt-x86_64",
+    "macos-universal": "llvm-mingw-20261215-ucrt-macos-universal",
+}
+FILES = {
+    "linux-x86_64": TOPS["linux-x86_64"] + ".tar.xz",
+    "windows-x86_64": TOPS["windows-x86_64"] + ".zip",
+    "macos-universal": TOPS["macos-universal"] + ".tar.xz",
+}
+
+# Unsafe members added to the macOS tar.xz (the kinds of the tar ones) and to
+# the Windows zip (the `zip-` ones).
+BAD_TAR = ["abs-name", "dotdot", "link-out", "link-abs", "hardlink", "device", "fifo", "duplicate", "below-link"]
+BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-device"]
+
+
+def sha256_bytes(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def write(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    os.chmod(path, mode)
+
+
+def write_sums(base):
+    lines = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for f in sorted(filenames):
+            rel = os.path.relpath(os.path.join(dirpath, f), base).replace(os.sep, "/")
+            if rel != "SHA256SUMS":
+                lines.append(rel)
+    lines.sort()
+    with open(os.path.join(base, "SHA256SUMS"), "w") as out:
+        for rel in lines:
+            with open(os.path.join(base, rel), "rb") as f:
+                out.write(f"{sha256_bytes(f.read())}  {rel}\n")
+
+
+def cmd_products(out, roots):
+    for name in OS_NAMES:
+        base = os.path.join(out, name)
+        files = {"bin/cirka.exe" if name == "windows" else "bin/cirka": 0o755}
+        for triple, flavours in RT[name].items():
+            for f in flavours:
+                files[f"lib/cirka/rt/{triple}/{f}"] = 0o644
+        for r in roots.split(","):
+            files[f"lib/cirkalang/{r}/Main.cirka"] = 0o644
+            files[f"lib/cirkalang/{r}/sub/More.cirka"] = 0o644
+        files["lib/cirka/include/cirka_lib.h"] = 0o644
+        for rel, mode in files.items():
+            write(os.path.join(base, rel), f"{name}:{rel}\n".encode(), mode)
+        write_sums(base)
+
+
+# ---------------------------------------------------------------- the releases
+
+
+def read_list(path):
+    parts = {}
+    cur = None
+    for line in open(path).read().split("\n"):
+        w = line.split()
+        if not w or w[0].startswith("#"):
+            continue
+        if w[0].startswith("["):
+            cur = parts.setdefault(w[0][1:-1], {"tool": [], "lib": [], "link": [], "made-link": [], "builtins": []})
+        elif w[0] in ("link", "made-link"):
+            cur[w[0]].append((w[1], w[2]))
+        else:
+            cur[w[0]].append(w[1])
+    return parts
+
+
+FAKE_AR = """#!/usr/bin/env python3
+import sys
+def load(p):
+    lines = open(p).read().split("\\n")
+    assert lines[0] == "!<fakear>", p
+    return [l for l in lines[1:] if l]
+def name(l):
+    return l.split("\\t")[0]
+cmd = sys.argv[1]
+if cmd == "t":
+    for l in load(sys.argv[2]):
+        print(name(l))
+elif cmd == "d":
+    drop = set(sys.argv[3:])
+    keep = [l for l in load(sys.argv[2]) if name(l) not in drop]
+    open(sys.argv[2], "w").write("\\n".join(["!<fakear>"] + keep) + "\\n")
+elif cmd == "x":
+    for l in load(sys.argv[2]):
+        open(name(l), "w").write(l + "\\n")
+else:
+    sys.exit("fake llvm-ar: " + cmd)
+"""
+
+FAKE_NM = """#!/usr/bin/env python3
+import sys
+args = sys.argv[1:]
+assert args[:2] == ["-A", "-g"], args
+mode, path = args[2], args[3]
+lines = [l for l in open(path).read().split("\\n")[1:] if l]
+for l in lines:
+    member, d, u = l.split("\\t")
+    if mode == "--defined-only":
+        for s in [x for x in d[2:].split(",") if x]:
+            print(f"{path}:{member}: 0000000000000000 T {s}")
+    elif mode == "-u":
+        for s in [x for x in u[2:].split(",") if x]:
+            print(f"{path}:{member}:                  U {s}")
+    else:
+        sys.exit("fake llvm-nm: " + mode)
+"""
+
+
+def fake_mingwex(removed):
+    """A text "archive": the removed members define a symbol each (their name
+    without the prefix); seven that stay reference the symbols of hypotl,
+    coshl and sinhl."""
+    rows = []
+    for m in removed:
+        sym = m[len("lib64_libmingwex_a-") : -2]
+        rows.append(f"{m}\tD:{sym}\tU:")
+    for r in REFERRERS:
+        rows.append(f"lib64_libmingwex_a-{r}.o\tD:{r}\tU:hypotl,coshl,sinhl")
+    for n in ["fabs", "sqrt", "floor"]:
+        rows.append(f"lib64_libmingwex_a-{n}.o\tD:{n}\tU:")
+    return ("!<fakear>\n" + "\n".join(rows) + "\n").encode()
+
+
+def release_files(host, lst, removed):
+    """{path: (content, mode)} and {path: target} of one fake release."""
+    part = lst[host]
+    files = {}
+    links = {}
+    for p in part["tool"] + part["lib"] + part["builtins"]:
+        files[p] = (f"{host}:{p}\n".encode(), 0o755 if p in part["tool"] or p in part["lib"] else 0o644)
+    for p, t in part["link"]:
+        links[p] = t
+    if host == "linux-x86_64":
+        files["bin/llvm-ar"] = (FAKE_AR.encode(), 0o755)
+        files["bin/llvm-nm"] = (FAKE_NM.encode(), 0o755)
+        links["bin/lld-link"] = "lld"
+        files["lib/clang/23/lib/linux/libclang_rt.builtins-x86_64.a"] = (b"not wanted\n", 0o644)
+        for f in SYSROOT_FILES + EXTRA_SYSROOT_FILES:
+            data = fake_mingwex(removed) if f == "libmingwex.a" else f"{host}:sysroot:{f}\n".encode()
+            files[f"x86_64-w64-mingw32/lib/{f}"] = (data, 0o644)
+        files["generic-w64-mingw32/include/stdio.h"] = (b"not wanted\n", 0o644)
+        links["x86_64-w64-mingw32/include"] = "../generic-w64-mingw32/include"
+    elif host == "windows-x86_64":
+        # A different sysroot: the archives take the Linux release's.
+        files["x86_64-w64-mingw32/lib/crt2.o"] = (b"windows host crt2\n", 0o644)
+        files["bin/lld-link.exe"] = (b"not wanted\n", 0o755)
+    else:
+        links["bin/lld-link"] = "lld"
+        files["lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a"] = (b"not wanted on macos\n", 0o644)
+    return files, links
+
+
+def tar_file(tf, name, data, mode):
+    ti = tarfile.TarInfo(name)
+    ti.size = len(data)
+    ti.mode = mode
+    ti.mtime = 1000000000
+    tf.addfile(ti, io.BytesIO(data))
+
+
+def tar_link(tf, name, target):
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.SYMTYPE
+    ti.linkname = target
+    ti.mode = 0o777
+    ti.mtime = 1000000000
+    tf.addfile(ti)
+
+
+def tar_dir(tf, name):
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.DIRTYPE
+    ti.mode = 0o755
+    ti.mtime = 1000000000
+    tf.addfile(ti)
+
+
+def add_bad_tar(tf, top, kind):
+    if kind == "abs-name":
+        tar_file(tf, "/tmp-evil/x", b"x", 0o644)
+    elif kind == "dotdot":
+        tar_file(tf, f"{top}/../evil", b"x", 0o644)
+    elif kind == "link-out":
+        tar_link(tf, f"{top}/lib/evil", "../../outside")
+    elif kind == "link-abs":
+        tar_link(tf, f"{top}/lib/evil", "/etc/passwd")
+    elif kind == "hardlink":
+        ti = tarfile.TarInfo(f"{top}/bin/hard")
+        ti.type = tarfile.LNKTYPE
+        ti.linkname = f"{top}/bin/lld"
+        tf.addfile(ti)
+    elif kind == "device":
+        ti = tarfile.TarInfo(f"{top}/dev/null")
+        ti.type = tarfile.CHRTYPE
+        ti.devmajor, ti.devminor = 1, 3
+        tf.addfile(ti)
+    elif kind == "fifo":
+        ti = tarfile.TarInfo(f"{top}/dev/pipe")
+        ti.type = tarfile.FIFOTYPE
+        tf.addfile(ti)
+    elif kind == "duplicate":
+        tar_file(tf, f"{top}/bin/lld", b"again", 0o755)
+    elif kind == "below-link":
+        tar_link(tf, f"{top}/bin2", "bin")
+        tar_file(tf, f"{top}/bin2/evil", b"x", 0o644)
+    else:
+        raise SystemExit(f"unknown kind {kind}")
+
+
+def build_tar(path, top, files, links, bad):
+    dirs = set()
+    for p in list(files) + list(links):
+        parts = p.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            dirs.add("/".join(parts[:i]))
+    with tarfile.open(path, "w:xz") as tf:
+        tar_dir(tf, top)
+        for d in sorted(dirs):
+            tar_dir(tf, f"{top}/{d}")
+        for p in sorted(files):
+            tar_file(tf, f"{top}/{p}", files[p][0], files[p][1])
+        for p in sorted(links):
+            tar_link(tf, f"{top}/{p}", links[p])
+        if bad:
+            add_bad_tar(tf, top, bad)
+
+
+def zip_add(zf, name, data, mode, fmt=stat.S_IFREG):
+    zi = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
+    zi.create_system = 3
+    zi.external_attr = (fmt | mode) << 16
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zf.writestr(zi, data)
+
+
+def build_zip(path, top, files, links, bad):
+    with zipfile.ZipFile(path, "w") as zf:
+        for p in sorted(files):
+            zip_add(zf, f"{top}/{p}", files[p][0], files[p][1])
+        for p in sorted(links):
+            zip_add(zf, f"{top}/{p}", links[p].encode(), 0o777, stat.S_IFLNK)
+        if bad == "zip-abs-name":
+            zip_add(zf, "/tmp-evil/x", b"x", 0o644)
+        elif bad == "zip-dotdot":
+            zip_add(zf, f"{top}/../evil", b"x", 0o644)
+        elif bad == "zip-link-out":
+            zip_add(zf, f"{top}/lib/evil", b"../../outside", 0o777, stat.S_IFLNK)
+        elif bad == "zip-duplicate":
+            zip_add(zf, f"{top}/bin/ld.lld.exe", b"again", 0o755)
+        elif bad == "zip-device":
+            zip_add(zf, f"{top}/dev/null", b"", 0o644, stat.S_IFCHR)
+        elif bad:
+            raise SystemExit(f"unknown kind {bad}")
+
+
+def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
+    lst = read_list(list_path)
+    removed = [
+        l.strip() for l in open(removed_path).read().split("\n") if l.strip() and not l.strip().startswith("#")
+    ]
+    cache = os.path.join(out, "cache")
+    os.makedirs(cache, exist_ok=True)
+    pins = ["[llvm-mingw]", 'release = "fake"', ""]
+    for host in ("linux-x86_64", "windows-x86_64", "macos-universal"):
+        files, links = release_files(host, lst, removed)
+        path = os.path.join(cache, FILES[host])
+        if host == "windows-x86_64":
+            build_zip(path, TOPS[host], files, links, bad if bad in BAD_ZIP else None)
+        else:
+            tar_bad = bad if (host == "macos-universal" and bad in BAD_TAR) else None
+            build_tar(path, TOPS[host], files, links, tar_bad)
+        data = open(path, "rb").read()
+        pins += [
+            f"[llvm-mingw.{host}]",
+            f'file = "{FILES[host]}"',
+            f'url = "https://example.invalid/{FILES[host]}"',
+            f"size = {len(data)}",
+            f'sha256 = "{sha256_bytes(data)}"',
+            "",
+        ]
+    with open(os.path.join(out, "pins.toml"), "w") as f:
+        f.write("\n".join(pins))
+
+
+# -------------------------------------------------------------------- readers
+
+
+def members(path):
+    """(type, mode, uid, gid, mtime, name, data-or-target) per member."""
+    if path.endswith(".zip"):
+        with zipfile.ZipFile(path) as zf:
+            for info in zf.infolist():
+                mode = (info.external_attr >> 16) & 0o7777
+                mtime = calendar.timegm(info.date_time + (0, 0, 0))
+                fmt = stat.S_IFMT(info.external_attr >> 16)
+                name = info.filename.rstrip("/")
+                if info.is_dir():
+                    yield "d", mode, 0, 0, mtime, name, ""
+                elif fmt == stat.S_IFLNK:
+                    yield "l", mode, 0, 0, mtime, name, zf.read(info).decode()
+                else:
+                    yield "f", mode, 0, 0, mtime, name, zf.read(info)
+    else:
+        with tarfile.open(path, "r:xz") as tf:
+            for m in tf:
+                name = m.name.rstrip("/")
+                if m.isdir():
+                    yield "d", m.mode, m.uid, m.gid, m.mtime, name, ""
+                elif m.issym():
+                    yield "l", m.mode, m.uid, m.gid, m.mtime, name, m.linkname
+                else:
+                    yield "f", m.mode, m.uid, m.gid, m.mtime, name, tf.extractfile(m).read()
+
+
+def cmd_list(path):
+    for kind, mode, uid, gid, mtime, name, data in members(path):
+        last = sha256_bytes(data) if kind == "f" else (data or "-")
+        print(f"{kind} {mode:04o} {uid} {gid} {mtime} {name} {last}")
+
+
+def cmd_cat(path, member):
+    for kind, _, _, _, _, name, data in members(path):
+        if name == member and kind == "f":
+            sys.stdout.buffer.write(data)
+            return
+    raise SystemExit(f"no member {member}")
+
+
+def main(argv):
+    cmd = argv[0]
+    if cmd == "products":
+        cmd_products(argv[1], argv[2])
+    elif cmd == "sums":
+        write_sums(argv[1])
+    elif cmd == "llvm-mingw":
+        cmd_llvm_mingw(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else None)
+    elif cmd == "list":
+        cmd_list(argv[1])
+    elif cmd == "cat":
+        cmd_cat(argv[1], argv[2])
+    else:
+        raise SystemExit(f"unknown command {cmd}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
