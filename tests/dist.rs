@@ -8594,15 +8594,33 @@ fn the_offer_refuses_a_table_that_is_not_in_its_form() {
                  commit = \"cb36ef911c3fd569c1926338b35c8a14ac0d9106\"\n\
                  repository = \"https://github.com/apple-oss-distributions/architecture\"\n\n";
     assert!(table.contains(block), "the first entry");
+    // The table without the whole [[git]] block of `name`. Renaming a named
+    // entry would not do: the renamed entry is refused first, as an entry
+    // outside apple-oss-distributions that is not one of the three named.
+    let without = |name: &str| -> String {
+        let start = table
+            .find(&format!("[[git]]\nname = \"{name}\"\n"))
+            .unwrap_or_else(|| panic!("the entry {name}"));
+        let end = start + table[start..].find("\n\n").unwrap() + 2;
+        format!("{}{}", &table[..start], &table[end..])
+    };
     for (what, broken, says) in [
         (
             "twice",
             table.replacen(block, &format!("{block}{block}"), 1),
             "listed twice",
         ),
+        // The first entry renamed, with its repository, so that only the
+        // order is wrong.
         (
             "unsorted",
-            table.replacen("name = \"architecture\"", "name = \"zzz\"", 1),
+            table
+                .replacen("name = \"architecture\"", "name = \"zzz\"", 1)
+                .replacen(
+                    "apple-oss-distributions/architecture\"",
+                    "apple-oss-distributions/zzz\"",
+                    1,
+                ),
             "not sorted",
         ),
         (
@@ -8642,15 +8660,12 @@ fn the_offer_refuses_a_table_that_is_not_in_its_form() {
             ),
             "`repository`",
         ),
+        ("no xz", without("xz"), "named xz"),
+        ("no llvm", without("llvm-project"), "named llvm-project"),
         (
-            "no xz",
-            table.replacen("name = \"xz\"", "name = \"xzz\"", 1),
-            "named xz",
-        ),
-        (
-            "no llvm",
-            table.replacen("name = \"llvm-project\"", "name = \"llvm-projects\"", 1),
-            "named llvm-project",
+            "no swift",
+            without("swift-corelibs-foundation"),
+            "named swift-corelibs-foundation",
         ),
         (
             "sqlite hash",
