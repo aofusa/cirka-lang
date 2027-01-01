@@ -1278,8 +1278,10 @@ jobs:
   # cross job passes a failed or skipped build (the dist job needs its success
   # and makes the Windows archive without z3); this job, after both, fails on
   # it, and also when the artifact is missing. It downloads one small artifact
-  # and reads one line: a few seconds. release.yml's publish job does not depend
-  # on such a gate (23 section 7).
+  # and reads one line: a few seconds. A missing artifact fails the download
+  # step itself (no step of this workflow is continue-on-error); the check
+  # still runs after it (!cancelled()) and names the cause. release.yml's
+  # publish job does not depend on such a gate (23 section 7).
   z3-windows:
     name: z3 for Windows
     needs: [plan, cross, dist]
@@ -1288,12 +1290,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - id: get
-        continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: cross-windows-z3
           path: ${{ runner.temp }}/z3-windows
       - name: Check that z3 for Windows was built
+        if: ${{ !cancelled() }}
         run: |
           f="$RUNNER_TEMP/z3-windows/z3-build.txt"
           if [ ! -f "$f" ]; then

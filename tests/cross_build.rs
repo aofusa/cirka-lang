@@ -17802,15 +17802,18 @@ fn the_z3_windows_job_fails_the_run_unless_z3_for_windows_was_built() {
     ] {
         assert!(job.iter().any(|l| l == want), "{want}: {text}");
     }
-    // The download may fail (a missing artifact): the next step says so and fails.
+    // A missing artifact fails the download step itself: no step of the
+    // workflow is continue-on-error (the_test_job_fetches_the_pinned_z3_...).
     let get = position_of(job, "actions/download-artifact@");
-    assert_eq!(job[get - 2].trim(), "- id: get");
-    assert_eq!(job[get - 1].trim(), "continue-on-error: true");
+    assert_eq!(job[get - 1].trim(), "- id: get");
+    assert!(!text.contains("continue-on-error"), "{text}");
     assert_eq!(job[get + 1].trim(), "with:");
     assert_eq!(job[get + 2].trim(), "name: cross-windows-z3");
     assert_eq!(job[get + 3].trim(), "path: ${{ runner.temp }}/z3-windows");
     let check = position_of(job, "- name: Check that z3 for Windows was built");
     assert!(get < check);
+    // It runs after a failed download too (not after a cancel), to name the cause.
+    assert_eq!(job[check + 1].trim(), "if: ${{ !cancelled() }}");
     let step = job[check..].join("\n");
     let want = [
         "f=\"$RUNNER_TEMP/z3-windows/z3-build.txt\"",
