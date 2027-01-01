@@ -39,6 +39,13 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              as `cross-windows-mingw-tests` (tests-win/) and
                              `cross-windows-mingw` (the two compilers); not
                              in `all`, and it may run beside `windows-tests`
+                             `linux` builds the Linux cirka and the runtime
+                             for x86_64-unknown-linux-gnu (release, debug,
+                             pic, pic-debug) on ubuntu:22.04 (FEAT-0347, R4:
+                             docker/Dockerfile.linux, build-cross.sh linux),
+                             measures the glibc it needs
+                             (check-cross-artifacts.py linux) and uploads
+                             `cross-linux`; 60 minutes; not in `all`
     ci-bench: <sha>          compare the native speed of this commit with the
                              commit <sha> (a full 40-hex SHA) in the job
                              `bench` (scripts/bench-compare.sh, FEAT-1046,
@@ -87,7 +94,8 @@ comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 `tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-bundled-sdk, and
 `sdk`, "bundled" for macos-bundled-sdk and "" otherwise: build-cross.sh then uses its
 default, the Open SDK; `os` is `windows-mingw-trial` for the trial and `windows-mingw` for
-the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`) and
+the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`;
+`linux` is the Linux image of FEAT-0347) and
 `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
 The cross job and the bench job count toward the 6 jobs at a time of the
@@ -282,6 +290,11 @@ CROSS_TRIAL = {"windows-mingw-trial": 120}
 # comparable work, and not the 90 of unit 2's guess. The limit is still a
 # guess, to be checked on the first run. `all` leaves it out.
 CROSS_MINGW = {"windows-mingw": 120}
+# The Linux image (FEAT-0347, R4; docker/Dockerfile.linux, build-cross.sh
+# linux): name -> timeout. It builds `cirka` and the four flavours of the
+# runtime on ubuntu:22.04, with no achc and no LLVM: about half an hour, and
+# the limit is 60 minutes. The first run measures it. `all` leaves it out.
+CROSS_LINUX = {"linux": 60}
 
 
 def control(message, key):
@@ -334,8 +347,8 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL and n not in CROSS_MINGW:
-            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL) + list(CROSS_MINGW))
+        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL and n not in CROSS_MINGW and n not in CROSS_LINUX:
+            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL) + list(CROSS_MINGW) + list(CROSS_LINUX))
             fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
@@ -355,6 +368,8 @@ def cross_entry(name):
         return {"os": name, "timeout": CROSS_TRIAL[name], "tests": "0", "runtime": "0"}
     if name in CROSS_MINGW:
         return {"os": name, "timeout": CROSS_MINGW[name], "tests": "1", "runtime": "0"}
+    if name in CROSS_LINUX:
+        return {"os": name, "timeout": CROSS_LINUX[name], "tests": "0", "runtime": "0"}
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 

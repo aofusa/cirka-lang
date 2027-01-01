@@ -12378,3 +12378,47 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
 }
+
+/// `ci-cross: linux` (FEAT-0347, R4) is a build of its own: its entry has no
+/// tests and no runtime flag and a timeout of 60 minutes, `all` does not
+/// include it, and it runs beside the other systems. The workflow checks it
+/// with the linux checker and uploads `cross-linux`.
+#[test]
+fn ci_cross_linux_is_a_build_of_its_own_and_not_in_all() {
+    let p = plan("ci-cross: linux\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "linux");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["linux"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), [""]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":60"),
+        "{}",
+        p["cross_matrix"]
+    );
+    // The run of the three systems of the products, in the order given.
+    let p = plan(
+        "ci-cross: linux,windows-mingw,macos-runtime\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["linux", "windows-mingw", "macos"]
+    );
+    // `all` is the two systems of always.
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows,macos");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows", "macos"]);
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("if [ \"$TARGET_OS\" = linux ]; then"));
+    assert!(ci.contains("check-cross-artifacts.py linux \"$RUNNER_TEMP/cross/$TARGET_OS\""));
+    assert!(ci.contains("`linux` (not in `all`, 60 minutes)"));
+    assert!(ci.contains("name: cross-${{ matrix.os }}"));
+    // The usage text of the control line names it, and the script says it is
+    // not in `all`.
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("`linux` builds the Linux cirka"));
+    assert!(planner.contains("CROSS_LINUX = {\"linux\": 60}"));
+    assert!(planner.contains("`all` leaves it out."));
+}
