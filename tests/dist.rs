@@ -9093,6 +9093,58 @@ fn local_wide(text: &str) -> Vec<u8> {
     [vec![0u8, 0], utf16le(text), vec![0u8, 0]].concat()
 }
 
+/// `inner` between two zero bytes.
+fn local_nul(inner: &[u8]) -> Vec<u8> {
+    [&[0u8][..], inner, &[0u8][..]].concat()
+}
+
+/// The UTF-16LE bytes of code units (lone surrogates included), between two
+/// zero code units.
+fn local_wide_units(units: &[u16]) -> Vec<u8> {
+    let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    [vec![0u8, 0], bytes, vec![0u8, 0]].concat()
+}
+
+/// The fake value `qzxw` as UTF-16 code units, with `before` and `after` around it.
+fn local_units_around(before: &[u16], after: &[u16]) -> Vec<u16> {
+    let mut units = before.to_vec();
+    units.extend("qzxw".encode_utf16());
+    units.extend_from_slice(after);
+    units
+}
+
+/// The check on one binary of the fake tree that holds `tail` after its
+/// header (`kind` is "elf" or "pe"): a tolerant binary when `pinned` (its hash
+/// is in a `--pinned` list), else one of ours.
+fn local_binary_run(name: &str, kind: &str, tail: &[u8], pinned: bool) -> Out {
+    let c = LocalCase::new(name);
+    let data = c.binary(kind, tail);
+    c.put("lib/file.bin", &data);
+    let list = c.pinned("lib/file.bin", &data);
+    if pinned {
+        c.run(&["--pinned", list.to_str().unwrap()])
+    } else {
+        c.run(&[])
+    }
+}
+
+/// Each tail in a tolerant binary and in one of ours: `inside` says whether
+/// the match is inside a string. Inside, it counts in both; outside, it counts
+/// in ours only and is binary data in the tolerant one.
+fn assert_local_strings(kind: &str, cases: &[(&str, Vec<u8>, bool)]) {
+    for (i, (what, tail, inside)) in cases.iter().enumerate() {
+        eprintln!("{kind} case {i}: {what}");
+        let tolerant = local_binary_run(&format!("local-{kind}-tol-{i}"), kind, tail, true);
+        if *inside {
+            assert_local_counts(&tolerant, [1, 0, 0], 0);
+        } else {
+            assert_local_counts(&tolerant, [0, 0, 0], 1);
+        }
+        let ours = local_binary_run(&format!("local-{kind}-our-{i}"), kind, tail, false);
+        assert_local_counts(&ours, [1, 0, 0], 0);
+    }
+}
+
 #[test]
 fn local_check_counts_every_match_in_text_files_names_and_link_targets() {
     // In a text file: on a line with other words, and alone on its line.
@@ -9201,6 +9253,102 @@ fn local_check_tolerates_a_match_outside_strings_in_pinned_files_and_z3_only() {
     let c = LocalCase::new("local-z3-text");
     c.put("libexec/z3", b"\0qzxw\0");
     assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+}
+
+#[test]
+fn local_check_counts_the_characters_of_a_utf8_string_not_its_bytes() {
+    // A run of 8 characters, the match included, is a string. Only well-formed
+    // UTF-8 makes characters: a non-ASCII character counts once, and what is
+    // not well-formed text ends the run, as do C1 controls and noncharacters.
+    let cjk2 = "\u{4e2d}\u{6587}qzxw\u{65e5}\u{672c}"; // two characters on each side
+    let astral2 = "\u{1F600}\u{1F600}qzxw\u{1F600}\u{1F600}"; // 4-byte characters
+    let astral1 = "\u{1F600}qzxw\u{1F600}"; // one on each side: too few characters
+    let c1 = "\u{85}\u{85}\u{85}\u{85}qzxw\u{85}\u{85}\u{85}\u{85}";
+    let nonchars = "\u{fdd0}\u{fdd1}\u{fdd2}\u{fdd3}qzxw\u{ffff}\u{fffe}\u{1fffe}\u{1ffff}";
+    let overlong = [&[0xc0u8, 0xaf][..]; 4].concat();
+    let surrogates = [&[0xedu8, 0xa0, 0x80][..]; 4].concat();
+    let cases = [
+        (
+            "high bytes that are not well-formed, with a C0 byte further out",
+            local_nul(b"\xc0\x8b\xc3H/qzxw/\x8b\xc3H\xc0"),
+            false,
+        ),
+        (
+            "two well-formed CJK characters on each side",
+            local_nul(cjk2.as_bytes()),
+            true,
+        ),
+        ("printable ASCII text", local_nul(b"ssh to qzxw now"), true),
+        (
+            "two well-formed 4-byte characters on each side",
+            local_nul(astral2.as_bytes()),
+            true,
+        ),
+        (
+            "one 4-byte character on each side",
+            local_nul(astral1.as_bytes()),
+            false,
+        ),
+        ("C1 controls around it", local_nul(c1.as_bytes()), false),
+        (
+            "noncharacters around it",
+            local_nul(nonchars.as_bytes()),
+            false,
+        ),
+        (
+            "overlong forms around it",
+            local_nul(&[overlong.as_slice(), &b"qzxw"[..], overlong.as_slice()].concat()),
+            false,
+        ),
+        (
+            "encoded surrogates around it",
+            local_nul(&[surrogates.as_slice(), &b"qzxw"[..], surrogates.as_slice()].concat()),
+            false,
+        ),
+    ];
+    assert_local_strings("elf", &cases);
+}
+
+#[test]
+fn local_check_counts_the_characters_of_a_utf16le_string_not_its_code_units() {
+    // The same in UTF-16LE: a lone surrogate ends the run, and a valid
+    // surrogate pair is one character.
+    let lone_low = [0xdc00u16; 4];
+    let lone_high = [0xd800u16; 4];
+    let cjk2_before = [0x4e2du16, 0x6587];
+    let cjk2_after = [0x65e5u16, 0x672c];
+    let pair = [0xd83du16, 0xde00];
+    let pairs2 = [0xd83du16, 0xde00, 0xd83d, 0xde00];
+    let ascii_before: Vec<u16> = "ssh to ".encode_utf16().collect();
+    let ascii_after: Vec<u16> = " now".encode_utf16().collect();
+    let cases = [
+        (
+            "lone surrogates around it",
+            local_wide_units(&local_units_around(&lone_low, &lone_high)),
+            false,
+        ),
+        (
+            "two valid CJK code units on each side",
+            local_wide_units(&local_units_around(&cjk2_before, &cjk2_after)),
+            true,
+        ),
+        (
+            "a surrogate pair on each side: a pair is one character, too few",
+            local_wide_units(&local_units_around(&pair, &pair)),
+            false,
+        ),
+        (
+            "two surrogate pairs on each side",
+            local_wide_units(&local_units_around(&pairs2, &pairs2)),
+            true,
+        ),
+        (
+            "printable ASCII text",
+            local_wide_units(&local_units_around(&ascii_before, &ascii_after)),
+            true,
+        ),
+    ];
+    assert_local_strings("pe", &cases);
 }
 
 /// Writes `<dir>/<top>` as a .tar.xz and as a .zip (links as links), with
@@ -9422,76 +9570,219 @@ fn local_check_reads_spaced_and_exported_lines_and_refuses_unreadable_ones() {
     }
 }
 
-/// Writes a tar.gz or a zip with the fake value (argv[3]) in the metadata that
-/// `argv[1]` names, and nowhere else: each of the three members is `x`.
+#[test]
+fn local_check_reads_a_bom_bare_cr_line_ends_and_comment_lines() {
+    let c = LocalCase::new("local-bom-cr");
+    c.put("share/a.txt", b"avalue1x\n");
+    c.put("share/b.txt", b"bvalue2x\n");
+    c.put("share/c.txt", b"cvalue3x\n");
+    // A BOM before the first key line; lines that end in a bare CR, in CR LF
+    // and in LF; a comment line, with leading white space, that holds the
+    // prefix and is ignored.
+    c.set_env(
+        "\u{feff}CIRKA_REMOTE_A_HOST=avalue1x\rCIRKA_REMOTE_B_HOST=bvalue2x\r\n\
+         \x20 # CIRKA_REMOTE_Z_HOST=zvalue9x\rCIRKA_REMOTE_C_HOST=cvalue3x\n",
+    );
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: 1 files\n\
+         CIRKA_REMOTE_B_HOST: 1 files\n\
+         CIRKA_REMOTE_C_HOST: 1 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 3 files, 5 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+#[test]
+fn local_check_refuses_a_line_that_holds_the_prefix_but_is_not_a_key_line() {
+    let c = LocalCase::new("local-prefix-lines");
+    // Each is a usage error that names the line number and nothing of the line.
+    for (text, line) in [
+        ("\u{200b}CIRKA_REMOTE_X=v\n", 1),
+        ("OTHER=1\n\"CIRKA_REMOTE_X=v\"\n", 2),
+        ("readonly CIRKA_REMOTE_X=v\n", 1),
+        ("# a comment\nexportCIRKA_REMOTE_X=v\n", 2),
+        ("OTHER=$CIRKA_REMOTE_X\n", 1),
+        ("CIRKA_REMOTE_A_HOST=avalue1x\nOTHER=x CIRKA_REMOTE_X\n", 2),
+    ] {
+        c.set_env(text);
+        let out = c.run(&[]);
+        assert_eq!(out.code, 2, "{line}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{}", out.stdout);
+        assert_eq!(
+            out.stderr,
+            format!("dist-local-check: --env: line {line} cannot be read as KEY=VALUE\n")
+        );
+        assert!(!out.stderr.contains("CIRKA_REMOTE_X"), "{}", out.stderr);
+    }
+}
+
+#[test]
+fn local_check_refuses_an_env_file_with_no_remote_key() {
+    let c = LocalCase::new("local-no-key");
+    for text in [
+        "",
+        "# CIRKA_REMOTE_X=v\nOTHER=1\n\n",
+        "CIRKA_UID=1000\nexport OTHER_HOST=zzkq\n",
+    ] {
+        c.set_env(text);
+        let out = c.run(&[]);
+        assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{}", out.stdout);
+        assert_eq!(
+            out.stderr,
+            "dist-local-check: --env: no CIRKA_REMOTE_ key\n"
+        );
+    }
+}
+
+#[test]
+fn local_check_does_not_search_a_cut_that_leaves_an_open_quote() {
+    let c = LocalCase::new("local-open-quote");
+    // `KEY="  #abc"` and `KEY=" #"` are cut at the `#`, which leaves a lone
+    // quote: that lone-quote form is not searched, the uncut value is.
+    c.set_env("CIRKA_REMOTE_A_HOST=\"  #abc\"\nCIRKA_REMOTE_B_HOST=\" #\"\n");
+    c.put("share/q.txt", b"\"\n");
+    c.put("share/a.txt", b"(\"  #abc\")\n");
+    c.put("share/b.txt", b"( #)\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: 1 files\n\
+         CIRKA_REMOTE_B_HOST: 1 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 3 files, 5 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+/// Writes a tar.gz, a tar.xz (by the extension of argv[2]) or a zip with the
+/// fake value (argv[3]) in the metadata that `argv[1]` names, and nowhere
+/// else: each of the three members is `x`.
 ///   tar: `tar-uname`, `tar-gname`, `tar-pax` (a PAX `comment` of one member),
 ///        `tar-global` (a global PAX header), `tar-all` (each of the first
 ///        three in another member), `tar-clean`, `tar-gzname` (the gzip
-///        header's file name), `tar-end` (after the end marker);
+///        header's file name), `tar-gzmembers` (two gzip members, the value in
+///        the file name of the second only), `tar-gzpad` (clean, with zero
+///        bytes after the last gzip member), `tar-gzjunk` (clean, with other
+///        bytes after it), `tar-end` (after the end marker), `tar-tail` (right
+///        after the last member's data, with no end marker), `tar-block` (in
+///        a block of text after the last member's data, which is not a header);
 ///   zip: `zip-comment` (the archive comment), `zip-entry` (an entry's comment),
 ///        `zip-extra` (an entry's central extra field), `zip-local` (one
-///        entry's local-header extra field only), `zip-all`, `zip-clean`.
+///        entry's local-header extra field only), `zip-all`, `zip-clean`,
+///        `zip-prefix` (before the first local header), `zip-gap` (between two
+///        entries), `zip-after` (after the end record), `zip-overlap` (two
+///        entries at one offset, clean), and `zip-stored`, `zip-deflated` and
+///        `zip-stream` (made by `zipfile`, clean; the last is written to an
+///        unseekable stream, so its entries have data descriptors).
 const LOCAL_META: &str = r#"
-import gzip, io, struct, sys, tarfile, zipfile, zlib
+import gzip, io, lzma, struct, sys, tarfile, zipfile, zlib
 mode, out, value = sys.argv[1:4]
 note = "see " + value + " here"
 names = ["top/a", "top/b", "top/c"]
+
+
+def compress(data):
+    with (lzma.open(out, "wb") if out.endswith(".xz") else gzip.open(out, "wb")) as f:
+        f.write(data)
+
+
+def members(t, kinds):
+    for i, name in enumerate(names):
+        ti = tarfile.TarInfo(name)
+        ti.size = 2
+        kind = kinds[i] if i < len(kinds) else None
+        if kind == "uname":
+            ti.uname = note
+        if kind == "gname":
+            ti.gname = note
+        if kind == "pax":
+            ti.pax_headers = {"comment": note}
+        t.addfile(ti, io.BytesIO(b"x\n"))
+
+
+def plain_tar():
+    """The tar without its end marker: it stops where the last member's data ends."""
+    bio = io.BytesIO()
+    with tarfile.open(fileobj=bio, mode="w", format=tarfile.PAX_FORMAT) as t:
+        members(t, [])
+    raw = bio.getvalue()
+    return raw[: (len(raw.rstrip(bytes(1))) + 511) // 512 * 512]
+
+
 if mode.startswith("tar"):
     kinds = {
         "tar-uname": ["uname"], "tar-gname": ["gname"], "tar-pax": ["pax"],
-        "tar-all": ["uname", "gname", "pax"], "tar-global": [], "tar-clean": [],
-        "tar-gzname": [], "tar-end": [],
-    }[mode]
+        "tar-all": ["uname", "gname", "pax"],
+    }.get(mode, [])
     glob = {"comment": note} if mode == "tar-global" else None
-
-    def members(t):
-        for i, name in enumerate(names):
-            ti = tarfile.TarInfo(name)
-            ti.size = 2
-            kind = kinds[i] if i < len(kinds) else None
-            if kind == "uname":
-                ti.uname = note
-            if kind == "gname":
-                ti.gname = note
-            if kind == "pax":
-                ti.pax_headers = {"comment": note}
-            t.addfile(ti, io.BytesIO(b"x\n"))
-
     if mode == "tar-gzname":
         with open(out, "wb") as f, gzip.GzipFile(filename=note, fileobj=f, mode="wb") as g:
             with tarfile.open(fileobj=g, mode="w", format=tarfile.PAX_FORMAT) as t:
-                members(t)
+                members(t, [])
+    elif mode in ("tar-gzmembers", "tar-gzpad", "tar-gzjunk"):
+        raw = plain_tar() + bytes(1024)
+        with open(out, "wb") as f:
+            for part, fname in ((raw[:1024], "first"), (raw[1024:], note if mode == "tar-gzmembers" else "second")):
+                with gzip.GzipFile(filename=fname, fileobj=f, mode="wb") as g:
+                    g.write(part)
+            f.write({"tar-gzpad": bytes(5), "tar-gzjunk": b"junk"}.get(mode, b""))
     elif mode == "tar-end":
-        bio = io.BytesIO()
-        with tarfile.open(fileobj=bio, mode="w", format=tarfile.PAX_FORMAT) as t:
-            members(t)
-        raw = bio.getvalue()
-        used = (len(raw.rstrip(bytes(1))) + 511) // 512 * 512
-        with gzip.open(out, "wb") as g:
-            g.write(raw[:used] + bytes(1024) + note.encode())
+        compress(plain_tar() + bytes(1024) + note.encode())
+    elif mode == "tar-tail":
+        compress(plain_tar() + note.encode())
+    elif mode == "tar-block":
+        compress(plain_tar() + (note + "\n").encode().ljust(512, b" "))
     else:
         with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=glob) as t:
-            members(t)
-elif mode == "zip-local":
-    # A zip written by hand: the value is in the local header's extra field of
-    # the second entry only (zipfile would write it to the central one too).
+            members(t, kinds)
+elif mode in ("zip-local", "zip-prefix", "zip-gap", "zip-after", "zip-overlap"):
+    # A zip written by hand, with the value in one place only: the local
+    # header's extra field of the second entry (zipfile would write it to the
+    # central one too), the bytes before the first entry, between two entries
+    # or after the end record.
     body = io.BytesIO()
     central = []
     for i, name in enumerate(names):
         nb, data = name.encode(), b"x\n"
-        extra = b"\x99\x99" + struct.pack("<H", len(note)) + note.encode() if i == 1 else b""
+        extra = b"\x99\x99" + struct.pack("<H", len(note)) + note.encode() if mode == "zip-local" and i == 1 else b""
         crc = zlib.crc32(data)
+        if mode == "zip-gap" and i == 1:
+            body.write(note.encode())
         offset = body.tell()
         body.write(struct.pack("<4sHHHHHIIIHH", b"PK\3\4", 20, 0, 0, 0, 33, crc, 2, 2, len(nb), len(extra)))
         body.write(nb + extra + data)
+        if mode == "zip-overlap" and i == 2:
+            offset = 0  # the third entry is the first one's local header again
         central.append(struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\1\2", 20, 20, 0, 0, 0, 33, crc, 2, 2, len(nb), 0, 0, 0, 0, 0, offset) + nb)
     start = body.tell()
     for record in central:
         body.write(record)
     body.write(struct.pack("<4sHHHHIIH", b"PK\5\6", 0, 0, 3, 3, body.tell() - start, start, 0))
-    open(out, "wb").write(body.getvalue())
+    with open(out, "wb") as f:
+        f.write((note.encode() if mode == "zip-prefix" else b"") + body.getvalue() + (note.encode() if mode == "zip-after" else b""))
+elif mode == "zip-stream":
+    class Unseekable:
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, data):
+            return self.f.write(data)
+
+        def flush(self):
+            pass
+
+    with open(out, "wb") as f, zipfile.ZipFile(Unseekable(f), "w") as z:
+        for name in names:
+            z.writestr(name, b"x\n")
 else:
-    with zipfile.ZipFile(out, "w") as z:
+    kind = zipfile.ZIP_DEFLATED if mode == "zip-deflated" else zipfile.ZIP_STORED
+    with zipfile.ZipFile(out, "w", kind) as z:
         if mode in ("zip-comment", "zip-all"):
             z.comment = note.encode()
         for i, name in enumerate(names):
@@ -9519,6 +9810,17 @@ fn local_check_searches_the_metadata_of_archives() {
         // count one file for the archive.
         ("tar-gzname", "m.tar.gz", 1),
         ("tar-end", "m.tar.gz", 1),
+        // The header of every gzip member: the second one's file name counts;
+        // zero bytes after the last member are allowed.
+        ("tar-gzmembers", "m.tar.gz", 1),
+        ("tar-gzpad", "m.tar.gz", 0),
+        // Right after the last member's data, with no end marker and not
+        // filling a block, and in a block of text that is not a header: in
+        // both kinds of compressed tar.
+        ("tar-tail", "m.tar.gz", 1),
+        ("tar-tail", "m.tar.xz", 1),
+        ("tar-block", "m.tar.gz", 1),
+        ("tar-block", "m.tar.xz", 1),
         ("zip-comment", "m.zip", 1),
         ("zip-entry", "m.zip", 1),
         ("zip-extra", "m.zip", 1),
@@ -9526,6 +9828,16 @@ fn local_check_searches_the_metadata_of_archives() {
         ("zip-local", "m.zip", 1),
         ("zip-all", "m.zip", 3),
         ("zip-clean", "m.zip", 0),
+        // Bytes that no part of the zip's structure covers count one file for
+        // the archive: before the first entry, between two, after the end record.
+        ("zip-prefix", "m.zip", 1),
+        ("zip-gap", "m.zip", 1),
+        ("zip-after", "m.zip", 1),
+        // Zips of Python's zipfile (the last one with data descriptors) are
+        // covered by their structure: nothing is left over, nothing counts.
+        ("zip-stored", "m.zip", 0),
+        ("zip-deflated", "m.zip", 0),
+        ("zip-stream", "m.zip", 0),
     ] {
         let archive = c.dir.join(file);
         let r = py_check(LOCAL_META, &[mode, archive.to_str().unwrap(), "qzxw"]);
@@ -9538,6 +9850,27 @@ fn local_check_searches_the_metadata_of_archives() {
                 .ends_with("checked: 3 files, 3 entries in 1 arguments"),
             "{mode}: {}",
             out.stdout
+        );
+        std::fs::remove_file(&archive).unwrap();
+    }
+}
+
+#[test]
+fn local_check_refuses_a_gzip_with_stray_bytes_and_a_zip_that_overlaps_itself() {
+    let c = LocalCase::new("local-meta-refused");
+    let env = c.dir.join("fake.env");
+    // Bytes after the last gzip member that are not zero bytes, and two zip
+    // entries at one offset: exit 2, as an archive that cannot be read.
+    for (mode, file) in [("tar-gzjunk", "m.tar.gz"), ("zip-overlap", "m.zip")] {
+        let archive = c.dir.join(file);
+        let r = py_check(LOCAL_META, &[mode, archive.to_str().unwrap(), "qzxw"]);
+        assert_eq!(r.code, 0, "{mode}: {}", r.stderr);
+        let out = local_check(&["--env", env.to_str().unwrap(), archive.to_str().unwrap()]);
+        assert_eq!(out.code, 2, "{mode}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{mode}: {}", out.stdout);
+        assert_eq!(
+            out.stderr, "dist-local-check: argument 1: the archive cannot be read\n",
+            "{mode}"
         );
         std::fs::remove_file(&archive).unwrap();
     }
