@@ -1,0 +1,170 @@
+SOURCE OFFER: the Open SDK in this archive
+
+This archive holds a macOS SDK, the Open SDK 11.3 of osxcross-open-sdk, in
+lib/cirka/sysroot/macos/MacOSX11.3.sdk/. cirka links programs for macOS with it.
+It holds headers and stub libraries (.tbd) made from open source only, and
+no SDK made by Apple. Its files keep the licences of the projects they come
+from, most of them the Apple Public Source License 2.0 (APSL 2.0). The licence
+texts are in this directory: start with README.LICENSE.txt and LICENSES.md,
+and read ADDED.txt for the texts that this archive adds to the SDK's own.
+
+1. The Open SDK and its generator
+
+The SDK is the release c5f472a of osxcross-open-sdk (the generator
+make-open-sdk.sh, GPL-2.0-only, is not in this archive; its licence is
+LICENSE in this directory):
+  generator: https://github.com/tpoechtrager/osxcross-open-sdk/tree/c5f472a028b79d4e581631e7e65318e825786183
+  release:   https://github.com/tpoechtrager/osxcross-open-sdk/releases/tag/c5f472a
+  archive:   https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/c5f472a/MacOSX11.3-open-sdk-c5f472a.tar.xz
+             (2466832 bytes, SHA-256 a9b04233059a7b96444553fd5c96095a20fc40a651eebd4351da6d4e4b71e038)
+
+2. The sources of the files in the SDK
+
+Apple's open source releases. The list is the SDK's own record of them
+(OpenSDK.json in the SDK, under 0BSD); each commit is the one that the tag
+points to in the project's repository:
+  architecture          architecture-279  (commit cb36ef911c3fd569c1926338b35c8a14ac0d9106)
+    https://github.com/apple-oss-distributions/architecture/tree/architecture-279
+  AvailabilityVersions  AvailabilityVersions-138.7  (commit e106352b737e65fe0c9f73b958716183aeac2dfe)
+    https://github.com/apple-oss-distributions/AvailabilityVersions/tree/AvailabilityVersions-138.7
+  bootstrap_cmds        bootstrap_cmds-121.100.1  (commit fb2f0712a779c1ae3dd471c9841639f796d1016d)
+    https://github.com/apple-oss-distributions/bootstrap_cmds/tree/bootstrap_cmds-121.100.1
+  bzip2                 bzip2-44  (commit d42bcb38c77b936afd5d9bdc7301da490709b48a)
+    https://github.com/apple-oss-distributions/bzip2/tree/bzip2-44
+  CarbonHeaders         CarbonHeaders-18.1  (commit 214a9ae7ab3c0c78ddb50328ca226e6313c4c782)
+    https://github.com/apple-oss-distributions/CarbonHeaders/tree/CarbonHeaders-18.1
+  cctools               cctools-1024.3  (commit 483f452caad0ebe3fbe198d3f8c2b1bea848df6c)
+    https://github.com/apple-oss-distributions/cctools/tree/cctools-1024.3
+  CF                    CF-1153.18  (commit dc54c6bb1c1e5e0b9486c1d26dd5bef110b20bf3)
+    https://github.com/apple-oss-distributions/CF/tree/CF-1153.18
+  CommonCrypto          CommonCrypto-60178.100.1  (commit 4a1a4ff48af3f1738420ff16c4806b4e8929187b)
+    https://github.com/apple-oss-distributions/CommonCrypto/tree/CommonCrypto-60178.100.1
+  configd               configd-1109.101.1  (commit ded9f1b1b3839c3278475de360917fe2961b3f05)
+    https://github.com/apple-oss-distributions/configd/tree/configd-1109.101.1
+  copyfile              copyfile-173.40.2  (commit bc4a9c801a5b4d032d8132b83a0759a0101cf468)
+    https://github.com/apple-oss-distributions/copyfile/tree/copyfile-173.40.2
+  curl                  curl-121.100.3  (commit 55194dc17ba047d2d83f89e1f401d0193f111b17)
+    https://github.com/apple-oss-distributions/curl/tree/curl-121.100.3
+  DiskArbitration       DiskArbitration-342.100.1  (commit c54eddfb07fcc4c36ccbc8eaac06952898d389b5)
+    https://github.com/apple-oss-distributions/DiskArbitration/tree/DiskArbitration-342.100.1
+  dyld                  dyld-851.27  (commit b9372ee53a6bfbd9da79c8c5176f90cb2a03cba6)
+    https://github.com/apple-oss-distributions/dyld/tree/dyld-851.27
+  expat                 expat-26  (commit 37469d253ca9764e7d0b901429c566a3d7d7c2e6)
+    https://github.com/apple-oss-distributions/expat/tree/expat-26
+  IOBDStorageFamily     IOBDStorageFamily-20.100.1  (commit 1f7755793005d139bdac1ae1dc8e0dbda5c3149e)
+    https://github.com/apple-oss-distributions/IOBDStorageFamily/tree/IOBDStorageFamily-20.100.1
+  IOCDStorageFamily     IOCDStorageFamily-59  (commit aa8bb6c8bd35ded4b04547034bb0325632c5212a)
+    https://github.com/apple-oss-distributions/IOCDStorageFamily/tree/IOCDStorageFamily-59
+  IODVDStorageFamily    IODVDStorageFamily-43  (commit 6581764be7a2965e7e301fb39db60499bfff1908)
+    https://github.com/apple-oss-distributions/IODVDStorageFamily/tree/IODVDStorageFamily-43
+  IOGraphics            IOGraphics-585.1  (commit f1d8cdb7e21218fa7b7f61dd3d75d062744f7fa3)
+    https://github.com/apple-oss-distributions/IOGraphics/tree/IOGraphics-585.1
+  IOHIDFamily           IOHIDFamily-1633.100.36  (commit b01d6b4100b0107aa96ed111b84b401a5da0fbcc)
+    https://github.com/apple-oss-distributions/IOHIDFamily/tree/IOHIDFamily-1633.100.36
+  IOKitUser             IOKitUser-1845.100.19  (commit 0f11f09c5ce93a00319eec9f51307e49e8d17629)
+    https://github.com/apple-oss-distributions/IOKitUser/tree/IOKitUser-1845.100.19
+  IOSerialFamily        IOSerialFamily-93.200.2  (commit 94490b5d7710a383a086b512bab597ce3b257bcc)
+    https://github.com/apple-oss-distributions/IOSerialFamily/tree/IOSerialFamily-93.200.2
+  IOStorageFamily       IOStorageFamily-260.100.1  (commit 5c6c20cfb2404345b0e078b10422de992a622b7c)
+    https://github.com/apple-oss-distributions/IOStorageFamily/tree/IOStorageFamily-260.100.1
+  IOUSBFamily           IOUSBFamily-560.4.2  (commit aa1bde6708ab287ab8d5098287a957f5d34df372)
+    https://github.com/apple-oss-distributions/IOUSBFamily/tree/IOUSBFamily-560.4.2
+  launchd               launchd-842.92.1  (commit 49a9c79b2949192dfca697b1054245cdfb645788)
+    https://github.com/apple-oss-distributions/launchd/tree/launchd-842.92.1
+  libarchive            libarchive-83.100.2  (commit f51242d62f86f0c6833f1511b3f63378a4d8545a)
+    https://github.com/apple-oss-distributions/libarchive/tree/libarchive-83.100.2
+  Libc                  Libc-1439.100.3  (commit e671b19eb8af192598d7d6ca6396040365c60e92)
+    https://github.com/apple-oss-distributions/Libc/tree/Libc-1439.100.3
+  libclosure            libclosure-79  (commit 7ba2e29dc4ddb0d92b7694350102e03dd5b82ead)
+    https://github.com/apple-oss-distributions/libclosure/tree/libclosure-79
+  libdispatch           libdispatch-1271.100.5  (commit 2642f7b0f8377c110f24ab53216ffd5d80bd2fd0)
+    https://github.com/apple-oss-distributions/libdispatch/tree/libdispatch-1271.100.5
+  libedit               libedit-55  (commit 487ddf227bc2d5c6ddfaa7b88683611e3f923e53)
+    https://github.com/apple-oss-distributions/libedit/tree/libedit-55
+  libffi                libffi-27  (commit 491d23ac598f0304b5f258f35743cfcabd6558e6)
+    https://github.com/apple-oss-distributions/libffi/tree/libffi-27
+  libiconv              libiconv-59  (commit 3660cb135006dda8edc12a94fcfae33f8565eedc)
+    https://github.com/apple-oss-distributions/libiconv/tree/libiconv-59
+  Libinfo               Libinfo-542.40.3  (commit 266295b80361952510d09799a58af6565baf5732)
+    https://github.com/apple-oss-distributions/Libinfo/tree/Libinfo-542.40.3
+  Libm                  Libm-2026  (commit 17a5f9daa3f5679f7536b26f133b40cc078753c3)
+    https://github.com/apple-oss-distributions/Libm/tree/Libm-2026
+  libmalloc             libmalloc-317.100.9  (commit e3cfee11732b0cce1f9272f67f742c4181645ed1)
+    https://github.com/apple-oss-distributions/libmalloc/tree/libmalloc-317.100.9
+  Libnotify             Libnotify-279.40.4  (commit bb9dc077610c559103a2720036e184e3897b46b4)
+    https://github.com/apple-oss-distributions/Libnotify/tree/Libnotify-279.40.4
+  libpcap               libpcap-131  (commit 6787a10c95d7272b08a6f32b5bd7f6a6c8dd14a0)
+    https://github.com/apple-oss-distributions/libpcap/tree/libpcap-131
+  libplatform           libplatform-254.80.2  (commit c8b140a4b2cf36665497f4f9df3797d2ed10e857)
+    https://github.com/apple-oss-distributions/libplatform/tree/libplatform-254.80.2
+  libpthread            libpthread-454.100.8  (commit ee63b1ae34d35b3f6ded1e9b2dd10985dd1f9ae4)
+    https://github.com/apple-oss-distributions/libpthread/tree/libpthread-454.100.8
+  libresolv             libresolv-68  (commit 690279d62d9e89a9ad1687c36f3cbd33e8c4f1ca)
+    https://github.com/apple-oss-distributions/libresolv/tree/libresolv-68
+  Libsystem             Libsystem-1292.100.5  (commit 61dc38979e8014df45d8b2b4f0ba834f742e3d9b)
+    https://github.com/apple-oss-distributions/Libsystem/tree/Libsystem-1292.100.5
+  libunwind             libunwind-201  (commit f709eccad023ec32db53d40146d07805cf3e4ee0)
+    https://github.com/apple-oss-distributions/libunwind/tree/libunwind-201
+  libutil               libutil-58.40.2  (commit 82b4f3ed687a5226c3404dc290c84f1897874c08)
+    https://github.com/apple-oss-distributions/libutil/tree/libutil-58.40.2
+  libxml2               libxml2-34.9  (commit 5809e9164980d9e3bd6bb206ca8d00acb65514aa)
+    https://github.com/apple-oss-distributions/libxml2/tree/libxml2-34.9
+  libxslt               libxslt-17.4  (commit 5a161e0e17b773eeec412140e73715d71e7d7679)
+    https://github.com/apple-oss-distributions/libxslt/tree/libxslt-17.4
+  mDNSResponder         mDNSResponder-1310.100.10  (commit a5bf3262cb5a2fb66d7e17276b170154726d50fc)
+    https://github.com/apple-oss-distributions/mDNSResponder/tree/mDNSResponder-1310.100.10
+  ncurses               ncurses-57  (commit 179d5ea7b69ba798d17f8af41d5435ed47a4da22)
+    https://github.com/apple-oss-distributions/ncurses/tree/ncurses-57
+  objc4                 objc4-906.2  (commit 3d8cb4e59e5ddbb663b9e45866e2e3d4d022f70c)
+    https://github.com/apple-oss-distributions/objc4/tree/objc4-906.2
+  OpenPAM               OpenPAM-28.40.1  (commit 166760ac4287096482cfbf17410977fd4a7f81a8)
+    https://github.com/apple-oss-distributions/OpenPAM/tree/OpenPAM-28.40.1
+  removefile            removefile-49.101.1  (commit b603b906799d60768e225aa9558617aa4543f3b5)
+    https://github.com/apple-oss-distributions/removefile/tree/removefile-49.101.1
+  Security              Security-59754.100.106  (commit c0ec4ac767db157046099a6aba5312100a6d4e78)
+    https://github.com/apple-oss-distributions/Security/tree/Security-59754.100.106
+  syslog                syslog-385  (commit 19b7828778996ac0d6d8c6c13d01c816677c5f03)
+    https://github.com/apple-oss-distributions/syslog/tree/syslog-385
+  xnu                   xnu-7195.101.1  (commit ca32a94769198f2189fa4d06a9e25c0696aa1a29)
+    https://github.com/apple-oss-distributions/xnu/tree/xnu-7195.101.1
+  zlib                  zlib-76  (commit 805f40328df88e7dfa8793521d24165b8aec581b)
+    https://github.com/apple-oss-distributions/zlib/tree/zlib-76
+
+LLVM, the tag llvmorg-16.0.6 (the libc++ headers, and the libc++ and libc++abi
+symbol lists), commit 7cbf1a2591520c2491aa35339f227775f4d3adf6:
+  https://github.com/llvm/llvm-project/tree/llvmorg-16.0.6
+
+swift-corelibs-foundation, the tag swift-6.4.3-RELEASE (the CoreFoundation
+declarations of the full SDK), commit 8ddfb630bbb581f71fba5960a821dbbd9215a70e:
+  https://github.com/swiftlang/swift-corelibs-foundation/tree/swift-6.4.3-RELEASE
+
+The OpenGL Registry (Khronos, Apache-2.0), the file xml/gl.xml: row 65 of
+LICENSES.md in this directory names it as the source of OpenGL.framework's
+gl.h, gl3.h, glext.h, gl3ext.h and gltypes.h, and of the names in
+OpenGL.tbd. The SDK records no tag and no commit of it:
+  https://github.com/KhronosGroup/OpenGL-Registry
+
+xz (liblzma), the tag v5.0.8, commit 265e5ffb70d9c175b424621576294d28807efd9b:
+  https://github.com/tukaani-project/xz/tree/v5.0.8
+
+sqlite, the version 3.43.2 (the amalgamation):
+  https://www.sqlite.org/2023/sqlite-amalgamation-3430200.zip
+  (SHA-256 a17ac8792f57266847d57651c5259001d1e4e4b46be96ec0d985c953925b2a1c)
+
+3. Availability
+
+For as long as this archive is distributed, and for at least 12 months after
+its last distribution, these sources can be obtained from the places named
+above. If a place stops serving one of them, ask through the issue tracker at
+  https://github.com/aofusa/cirka-lang/issues
+and the source will be provided.
+
+4. The SDK in this archive is unmodified
+
+The tree lib/cirka/sysroot/macos/MacOSX11.3.sdk/ is the tree of the archive named
+in 1., unmodified: when this archive is made, every file and symbolic link of
+the SDK is compared with the SHA-256 and the link targets of the pinned
+archive's tree. The texts that this archive adds are in this directory only.
+
+This file states where the sources are. It is a statement of facts, not legal
+advice.

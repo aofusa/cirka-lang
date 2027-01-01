@@ -1,0 +1,31 @@
+-- requires: z3
+-- Proofs that z3 checks when the program is built: the precondition of
+-- `clamp` (`requires`) where it is applied, under a condition; its result
+-- (`ensures`); and the termination of `sumTo` (`decreasing`). The z3 of the
+-- archive (libexec/) is found without a setting; a proof that does not hold
+-- stops the build with an error.
+--   bin/cirka run share/examples/proof.cirka
+module Main;
+
+-- The result is in range only because `lo <= hi`.
+total fn clamp(lo : Int, hi : Int, x : Int) -> Int
+  requires (lo <= hi)
+  ensures (r => lo <= r && r <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn useOk(a : Int, b : Int) -> Int {
+  if (a <= b) { clamp a b 3 } else { 0 }
+}
+
+-- A measure, with the proof among the arguments of the recursive call,
+-- proved under the condition.
+total fn sumTo(n : Int, acc : Int) -> Int requires (n >= 0) decreasing (n) {
+  if (n <= 0) { acc } else { sumTo (n - 1) (acc + n) }
+}
+
+fn main() -> IO () do {
+  printInt (useOk 1 5);
+  printInt (useOk 5 1);
+  printInt (sumTo 4 0)
+}

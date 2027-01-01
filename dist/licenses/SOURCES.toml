@@ -1,0 +1,188 @@
+# dist/licenses/SOURCES.toml: where every file under dist/licenses/ (but this one) comes from
+# (FEAT-0347 R7a, 23-distribution.md 8.4).
+#
+# The texts are vendored, not pinned: each is in the repository byte for byte as its source has
+# it, so the archives need no network for them. One [[file]] per file, sorted by `file`:
+#   file             the path in the repository
+#   size, sha256     of that file (tests/dist.rs checks both)
+#   source           the pinned upstream URL (a tag or a commit), or where the file came from
+#   upstream_sha256  for an extract: the SHA-256 of the whole upstream file
+#   lines            for an extract: the lines of the upstream file it holds (the first comment
+#                    block of a source file, its closing line and line end included)
+#   archive_sha256   for a file that is a member of a release tarball: the SHA-256 of that
+#                    tarball (`source` is its URL; `archive_size` is its size)
+#   member           for such a file: the path of the member in the tarball (the whole
+#                    member, byte for byte)
+#   zig_version      for the texts that go with zig's compiler_rt in the macOS cirka: the
+#                    zig release of the tarball, the one the base image has (`zig version`
+#                    in the build log of the `sdk` stage of docker/Dockerfile.macos)
+#   image_digest     for the same texts: the digest of the base image of the `tool-builder`
+#                    stage of docker/Dockerfile.macos that zig_version was read from. A test
+#                    compares it with that stage's FROM line, so renewing the base image means
+#                    reading zig's version and texts again.
+# The SHA-256 of the fetched files were computed on the downloads and compared with GitHub's
+# blob hashes (R7a). The two mingw-w64 extracts' upstream_sha256 were computed in R7a on the
+# files that D2 read from the pinned tree (their first 52 and 33 lines are these files). The
+# tarball of zig has the size and SHA-256 of the official download index
+# (ziglang.org/download/index.json).
+# Change a file only together with its entry; a new file under dist/licenses/ needs one.
+
+[[file]]
+file = "dist/licenses/llvm-project/clang/LICENSE.TXT"
+size = 15140
+sha256 = "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/clang/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/compiler-rt/LICENSE.TXT"
+size = 16708
+sha256 = "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/compiler-rt/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/libcxx/LICENSE.TXT"
+size = 16703
+sha256 = "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/libcxx/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/libcxxabi/LICENSE.TXT"
+size = 16706
+sha256 = "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/libcxxabi/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/libunwind/LICENSE.TXT"
+size = 16706
+sha256 = "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/libunwind/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/lld/LICENSE.TXT"
+size = 15138
+sha256 = "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/lld/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/llvm-project/llvm/LICENSE.TXT"
+size = 15141
+sha256 = "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+source = "https://github.com/llvm/llvm-project/blob/llvmorg-23.1.8/llvm/LICENSE.TXT"
+
+[[file]]
+file = "dist/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt"
+size = 3090
+sha256 = "69ce854f8031447254f65ea69d581bf05edc47af157abe55f84965ea0953b0d8"
+source = "written for this repository by FEAT-0351 (D2, unit 4b): the change notice of libmingwex.a, 23-distribution.md 4.5, decision 1"
+
+[[file]]
+file = "dist/licenses/mingw-w64/COPYING.MinGW-w64-runtime.txt"
+size = 12155
+sha256 = "1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f"
+source = "mingw-w64 at commit 6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875 (the MINGW_W64_VERSION of llvm-mingw 20261215's build-mingw-w64.sh), COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt; copied by FEAT-0351 (D2), 23-distribution.md 4.5"
+
+[[file]]
+file = "dist/licenses/mingw-w64/DISCLAIMER"
+size = 2245
+sha256 = "039ed6b4f31bb7fb97e733170b58cc435335352e4745734fcfd113877fdaf340"
+source = "mingw-w64 at commit 6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875 (the MINGW_W64_VERSION of llvm-mingw 20261215's build-mingw-w64.sh), DISCLAIMER; copied by FEAT-0351 (D2), 23-distribution.md 4.5"
+
+[[file]]
+file = "dist/licenses/mingw-w64/DISCLAIMER.PD"
+size = 454
+sha256 = "87f33608570312a0f2a9745edcb2527275df813b13982e8c3b3f893d88a4141a"
+source = "mingw-w64 at commit 6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875 (the MINGW_W64_VERSION of llvm-mingw 20261215's build-mingw-w64.sh), DISCLAIMER.PD; copied by FEAT-0351 (D2), 23-distribution.md 4.5"
+
+[[file]]
+file = "dist/licenses/mingw-w64/head-of-stdio-mingw_pformat.c.txt"
+size = 2535
+sha256 = "7afbf27def09bcf57f2bb40fd732ea0548b08275e9fc85c052c9ec88ef2d53da"
+source = "mingw-w64 at commit 6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875 (the MINGW_W64_VERSION of llvm-mingw 20261215's build-mingw-w64.sh), mingw-w64-crt/stdio/mingw_pformat.c; copied by FEAT-0351 (D2), 23-distribution.md 4.5"
+upstream_sha256 = "70288f154dbbfca13fb808255e6a6e046b56cca72b7d56c7000e2557a4277498"
+lines = "1-52"
+
+[[file]]
+file = "dist/licenses/mingw-w64/head-of-stdio-strtok_r.c.txt"
+size = 1773
+sha256 = "72c31867dfc53636f697c777403c007418be7c9a61ae6364ab79f2a65e1a5dbc"
+source = "mingw-w64 at commit 6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875 (the MINGW_W64_VERSION of llvm-mingw 20261215's build-mingw-w64.sh), mingw-w64-crt/stdio/strtok_r.c; copied by FEAT-0351 (D2), 23-distribution.md 4.5"
+upstream_sha256 = "8cba2efe5435062247b59309ff6a4e6997b71900f9beab255dea76c7e24aafe7"
+lines = "1-33"
+
+[[file]]
+file = "dist/licenses/open-sdk/ADDED.txt"
+size = 1619
+sha256 = "0dc03f1d42ff09e6159e1c648895e7ea2036ea6ca53b8f6cd3af00359aa9da0b"
+source = "written for this repository by FEAT-0347 (R7a): what share/licenses/open-sdk/ adds to the Open SDK's own licence texts, 23-distribution.md 5.6"
+
+[[file]]
+file = "dist/licenses/open-sdk/LICENSE"
+size = 18079
+sha256 = "2ac8213fd5d9926209b297dd8da99f9d782c9eced8611a360fe9a7b2b0b316ce"
+source = "https://github.com/tpoechtrager/osxcross-open-sdk/blob/c5f472a028b79d4e581631e7e65318e825786183/LICENSE"
+
+[[file]]
+file = "dist/licenses/open-sdk/SOURCE-OFFER.txt"
+size = 12391
+sha256 = "d43875971121692e8d076b519b0d2763dad61c64530af94c70cb9e103685a140"
+source = "generated by scripts/dist-source-offer.py from dist/pins.toml, dist/open-sdk.projects.toml and Cargo.toml (a test compares the two), 23-distribution.md 5.6"
+
+[[file]]
+file = "dist/licenses/open-sdk/libiconv/COPYING.LIB"
+size = 25291
+sha256 = "56bdea73b6145ef6ac5259b3da390b981d840c24cb03b8e1cbc678de7ecfa18d"
+source = "https://github.com/apple-oss-distributions/libiconv/blob/3660cb135006dda8edc12a94fcfae33f8565eedc/libiconv/COPYING.LIB"
+
+[[file]]
+file = "dist/licenses/open-sdk/libiconv/head-of-iconv.h.txt"
+size = 927
+sha256 = "320b012362ab5c9208cc264a688b68f6a5e34636fa8f63d9f4d1845eda906b22"
+source = "https://github.com/apple-oss-distributions/libiconv/blob/3660cb135006dda8edc12a94fcfae33f8565eedc/libiconv/include/iconv.h"
+upstream_sha256 = "87c78d8134ddc4bb09e696f4442e5b18738934b65bb4cd46a421fbc27b538399"
+lines = "1-17"
+
+[[file]]
+file = "dist/licenses/open-sdk/libiconv/head-of-libcharset.h.txt"
+size = 908
+sha256 = "2beaa9f8873dcd7cf990c363a36836b0208d11191b707895ac729e92776aa514"
+source = "https://github.com/apple-oss-distributions/libiconv/blob/3660cb135006dda8edc12a94fcfae33f8565eedc/libiconv/libcharset/include/libcharset.h"
+upstream_sha256 = "889e8ac483db18d1ad0900b7b2d853f1eb605ec9f1fdd8dd82c49505543b2e22"
+lines = "1-17"
+
+[[file]]
+file = "dist/licenses/open-sdk/libiconv/head-of-localcharset.h.txt"
+size = 913
+sha256 = "472185b0f3abcd783340d90056d9d993a1352ae6c39efddf1266a15ff225cbb2"
+source = "https://github.com/apple-oss-distributions/libiconv/blob/3660cb135006dda8edc12a94fcfae33f8565eedc/libiconv/libcharset/include/localcharset.h"
+upstream_sha256 = "3660a491fd052dd03592d77e7586dee21f434f38a1b2ef3d1a901fdeef79eb45"
+lines = "1-18"
+
+[[file]]
+file = "dist/licenses/open-sdk/ncurses/head-of-curses.h.in.txt"
+size = 2107
+sha256 = "b21ec09676e13aed1d5a63d3e58edf58a52040112f1704007c100853db9ca94f"
+source = "https://github.com/apple-oss-distributions/ncurses/blob/179d5ea7b69ba798d17f8af41d5435ed47a4da22/ncurses/include/curses.h.in"
+upstream_sha256 = "730423ee53463632a42e2451073f6bb2ddad615d4963f8575be252abace5a2c3"
+lines = "1-27"
+
+[[file]]
+file = "dist/licenses/zig/LICENSE"
+size = 1080
+sha256 = "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177"
+source = "https://ziglang.org/download/0.16.0/zig-0.16.0.tar.xz"
+archive_sha256 = "43186959edc87d5c7a1be7b7d2a25efffd22ce5807c7af99067f86f99641bfdf"
+archive_size = 22503260
+member = "zig-0.16.0/LICENSE"
+zig_version = "0.16.0"
+image_digest = "sha256:eb5578cfc06e070a09deb7b5852474bd128a4e561f9f123261b5ed2405e478b1"
+
+[[file]]
+file = "dist/licenses/zig/musl-COPYRIGHT"
+size = 6204
+sha256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+source = "https://ziglang.org/download/0.16.0/zig-0.16.0.tar.xz"
+archive_sha256 = "43186959edc87d5c7a1be7b7d2a25efffd22ce5807c7af99067f86f99641bfdf"
+archive_size = 22503260
+member = "zig-0.16.0/lib/libc/musl/COPYRIGHT"
+zig_version = "0.16.0"
+image_digest = "sha256:eb5578cfc06e070a09deb7b5852474bd128a4e561f9f123261b5ed2405e478b1"

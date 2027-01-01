@@ -2148,8 +2148,80 @@ fn manifest_text(patterns: &[&str]) -> String {
     text
 }
 
+/// The kinds of the archives, whose check 6 wants texts besides `--licences`.
+const SCAN_KINDS: [&str; 3] = ["linux", "windows", "macos"];
+
+/// The texts (paths below the tree) that check 6 of the scan requires of an
+/// archive of `kind`, besides the licence list (R7a; 23 sections 5.6, 8.2, 8.4),
+/// and the one that needs z3 (`share/licenses/z3/LICENSE.txt`) not among them.
+/// Written out here, not read from the script.
+fn required_texts(kind: &str) -> Vec<String> {
+    let llvm: &[&str] = match kind {
+        "linux" => &["llvm", "clang", "lld", "compiler-rt", "libunwind"],
+        "windows" => &[
+            "llvm",
+            "clang",
+            "lld",
+            "compiler-rt",
+            "libunwind",
+            "libcxx",
+            "libcxxabi",
+        ],
+        _ => &["llvm", "clang", "lld"],
+    };
+    let mut v: Vec<String> = [
+        "README.txt",
+        "share/licenses/cirka/LICENSE-MIT",
+        "share/licenses/cirka/LICENSE-APACHE",
+        "share/licenses/rust/COPYRIGHT-library.html",
+        "share/licenses/rust/licenses/MIT.txt",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    v.extend(
+        llvm.iter()
+            .map(|p| format!("share/licenses/llvm-project/{p}/LICENSE.TXT")),
+    );
+    if kind != "macos" {
+        for t in [
+            "CHANGE-NOTICE-libmingwex.a.txt",
+            "COPYING.MinGW-w64-runtime.txt",
+            "DISCLAIMER",
+            "DISCLAIMER.PD",
+            "head-of-stdio-mingw_pformat.c.txt",
+            "head-of-stdio-strtok_r.c.txt",
+        ] {
+            v.push(format!("share/licenses/mingw-w64/{t}"));
+        }
+    }
+    if kind == "macos" {
+        // bin/cirka is linked by zig and holds its compiler_rt (23 section 8.4).
+        for t in ["LICENSE", "musl-COPYRIGHT"] {
+            v.push(format!("share/licenses/zig/{t}"));
+        }
+    }
+    if kind != "windows" {
+        for t in [
+            "SOURCE-OFFER.txt",
+            "README.LICENSE.txt",
+            "LICENSE",
+            "LICENSES.md",
+            "libiconv/COPYING.LIB",
+            "libiconv/head-of-iconv.h.txt",
+            "libiconv/head-of-libcharset.h.txt",
+            "libiconv/head-of-localcharset.h.txt",
+            "ncurses/head-of-curses.h.in.txt",
+        ] {
+            v.push(format!("share/licenses/open-sdk/{t}"));
+        }
+    }
+    v
+}
+
 /// A dummy tree, its lists and the kind, for one run of the scan. `new` is a
-/// correct tree of the kind `linux`.
+/// correct tree of the kind `linux` (and it holds the texts of the other two
+/// archive kinds as well).
 struct Case {
     tree: Tmp,
     lists: Tmp,
@@ -2181,7 +2253,25 @@ impl Case {
             "share/licenses/cirka/LICENSE",
             b"the licence text of the dummy\n",
         );
+        // Check 6 of the archive kinds also wants the texts of 23 section 8.4
+        // (R7a): the tree holds those of all three kinds, so that a test may
+        // change its kind; `light` takes the cross ones out again.
+        for kind in SCAN_KINDS {
+            for rel in required_texts(kind) {
+                if rel != "README.txt" {
+                    c.put(&rel, format!("the text {rel}\n").as_bytes());
+                }
+            }
+        }
         c
+    }
+
+    /// The kind light: no cross part, so no mingw-w64 or Open SDK texts.
+    fn light(&mut self) {
+        self.kind = "light";
+        for d in ["share/licenses/mingw-w64", "share/licenses/open-sdk"] {
+            std::fs::remove_dir_all(self.path(d)).unwrap();
+        }
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -2380,6 +2470,416 @@ fn scan_passes_a_correct_tree() {
         );
     }
     assert!(out.stdout.contains("skip 6a"), "{}", out.stdout);
+}
+
+/// The failures of check 6 (`FAIL 6 ...`), and nothing else: the check has
+/// its own lines.
+fn six_lines(out: &Out) -> Vec<&str> {
+    fail_lines(out)
+        .into_iter()
+        .filter(|l| l.starts_with("FAIL 6 "))
+        .collect()
+}
+
+#[test]
+fn scan_passes_the_complete_tree_of_each_archive_kind() {
+    for kind in SCAN_KINDS {
+        let mut c = Case::new();
+        c.kind = kind;
+        // z3 with its licence, as the linux and macos archives hold them (the
+        // windows one may have a z3.exe too).
+        let z3 = if kind == "windows" {
+            "libexec/z3.exe"
+        } else {
+            "libexec/z3"
+        };
+        c.put(z3, b"a dummy z3\n");
+        c.put("share/licenses/z3/LICENSE.txt", b"the licence of z3\n");
+        let out = c.run();
+        assert_scan_passes(&out);
+        assert!(
+            out.stdout.lines().any(|l| l == "ok 6"),
+            "{kind}: no `ok 6`:\n{}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn scan_names_each_text_that_an_archive_kind_lacks() {
+    for kind in SCAN_KINDS {
+        let mut c = Case::new();
+        c.kind = kind;
+        for rel in required_texts(kind) {
+            let path = c.path(&rel);
+            let keep = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let out = c.run();
+            assert_eq!(out.code, 1, "{kind}: {rel}: {}{}", out.stdout, out.stderr);
+            let want = if rel == "share/licenses/rust/licenses/MIT.txt" {
+                // The only file of the directory: the directory is named.
+                "FAIL 6 share/licenses/rust/licenses: holds no licence text (".to_string()
+            } else {
+                format!("FAIL 6 {rel}: missing (")
+            };
+            let lines = six_lines(&out);
+            assert_eq!(lines.len(), 1, "{kind}: {rel}: {}", out.stdout);
+            assert!(lines[0].starts_with(&want), "{kind}: {rel}: {}", lines[0]);
+            assert_eq!(fail_lines(&out).len(), 1, "{kind}: {rel}: {}", out.stdout);
+            assert!(
+                out.stdout.trim_end().ends_with(" 1 failures"),
+                "{kind}: {rel}: {}",
+                out.stdout
+            );
+            assert_never_printed(&out);
+            std::fs::write(&path, keep).unwrap();
+        }
+        assert_scan_passes(&c.run());
+    }
+}
+
+#[test]
+fn scan_refuses_the_named_texts_of_r7a_each_with_its_own_path() {
+    // The cases of the brief, one tree each, with the exact failing lines.
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "linux",
+            "share/licenses/open-sdk/SOURCE-OFFER.txt",
+            "the source offer",
+        ),
+        (
+            "macos",
+            "share/licenses/open-sdk/libiconv/COPYING.LIB",
+            "the libiconv text",
+        ),
+        (
+            "linux",
+            "share/licenses/rust/COPYRIGHT-library.html",
+            "the Rust copyright file",
+        ),
+        (
+            "windows",
+            "share/licenses/llvm-project/libcxx/LICENSE.TXT",
+            "the libc++ text",
+        ),
+    ];
+    for (kind, rel, what) in cases {
+        let mut c = Case::new();
+        c.kind = kind;
+        std::fs::remove_file(c.path(rel)).unwrap();
+        let out = c.run();
+        assert_scan_fails(&out, "6", rel);
+        assert_eq!(six_lines(&out).len(), 1, "{what}: {}", out.stdout);
+    }
+    // z3 is there (libexec/z3 or z3.exe), its licence is not.
+    for (kind, z3) in [
+        ("linux", "libexec/z3"),
+        ("macos", "libexec/z3"),
+        ("windows", "libexec/z3.exe"),
+    ] {
+        let mut c = Case::new();
+        c.kind = kind;
+        assert_scan_passes(&c.run());
+        c.put(z3, b"a dummy z3\n");
+        let out = c.run();
+        assert_scan_fails(&out, "6", "share/licenses/z3/LICENSE.txt");
+        assert_eq!(six_lines(&out).len(), 1, "{kind}: {}", out.stdout);
+        assert!(
+            six_lines(&out)[0].contains("libexec/ holds z3"),
+            "{}",
+            out.stdout
+        );
+    }
+    // Every file of libexec/llvm is not z3 (the name must start with z3).
+    let c = Case::new();
+    c.put("libexec/llvm/bin/z3-like-name-below", b"x");
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_refuses_a_text_that_is_empty_a_link_or_a_directory() {
+    let rel = "share/licenses/cirka/LICENSE-MIT";
+    let c = Case::new();
+    std::fs::write(c.path(rel), b"").unwrap();
+    let out = c.run();
+    assert_scan_fails(&out, "6", rel);
+    assert!(six_lines(&out)[0].ends_with(": empty"), "{}", out.stdout);
+    // A link to a good file is not a regular file.
+    std::fs::remove_file(c.path(rel)).unwrap();
+    c.symlink(rel, "LICENSE-APACHE");
+    let out = c.run();
+    assert_scan_fails(&out, "6", rel);
+    assert!(
+        six_lines(&out)[0].ends_with(": not a regular file"),
+        "{}",
+        out.stdout
+    );
+    // A directory where the file goes.
+    std::fs::remove_file(c.path(rel)).unwrap();
+    std::fs::create_dir(c.path(rel)).unwrap();
+    std::fs::write(c.path(&format!("{rel}/inside")), b"x").unwrap();
+    assert_scan_fails(&c.run(), "6", rel);
+    // A file where a directory of the path goes: missing, not a crash.
+    let c = Case::new();
+    std::fs::remove_dir_all(c.path("share/licenses/open-sdk/libiconv")).unwrap();
+    c.put("share/licenses/open-sdk/libiconv", b"a file\n");
+    let out = c.run();
+    assert_scan_fails(&out, "6", "share/licenses/open-sdk/libiconv/COPYING.LIB");
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    // A licence file of the Rust directory that is empty does not count.
+    let c = Case::new();
+    std::fs::write(c.path("share/licenses/rust/licenses/MIT.txt"), b"").unwrap();
+    assert_scan_fails(&c.run(), "6", "share/licenses/rust/licenses");
+    // A file in a subdirectory of it does not count either.
+    std::fs::remove_file(c.path("share/licenses/rust/licenses/MIT.txt")).unwrap();
+    c.put("share/licenses/rust/licenses/sub/MIT.txt", b"x\n");
+    assert_scan_fails(&c.run(), "6", "share/licenses/rust/licenses");
+}
+
+/// A name of zig's compiler_rt as the symbols of the macOS cirka have it.
+const ZIG_RT_NAME: &[u8] = b"code compiler_rt.floor_ceil.floor code\n";
+const ZIG_TEXTS: [&str; 2] = [
+    "share/licenses/zig/LICENSE",
+    "share/licenses/zig/musl-COPYRIGHT",
+];
+
+#[test]
+fn scan_asks_for_zigs_texts_of_the_macos_kind_and_of_any_tree_with_a_compiler_rt_name() {
+    // The macos kind needs both, a name of compiler_rt there or not.
+    let mut c = Case::new();
+    c.kind = "macos";
+    assert_scan_passes(&c.run());
+    for rel in ZIG_TEXTS {
+        let path = c.path(rel);
+        let keep = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let out = c.run();
+        assert_scan_fails(&out, "6", rel);
+        assert_eq!(six_lines(&out).len(), 1, "{rel}: {}", out.stdout);
+        std::fs::write(&path, b"").unwrap();
+        let out = c.run();
+        assert_scan_fails(&out, "6", rel);
+        assert!(six_lines(&out)[0].ends_with(": empty"), "{}", out.stdout);
+        std::fs::remove_file(&path).unwrap();
+        c.symlink(
+            rel,
+            if rel.ends_with("LICENSE") {
+                "musl-COPYRIGHT"
+            } else {
+                "LICENSE"
+            },
+        );
+        let out = c.run();
+        assert_scan_fails(&out, "6", rel);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, keep).unwrap();
+    }
+    assert_scan_passes(&c.run());
+
+    // A linux tree (whose tree here has the texts of all kinds) without the
+    // texts: it needs none until a file of bin/ or libexec/ has the name.
+    let c = Case::new();
+    std::fs::remove_dir_all(c.path("share/licenses/zig")).unwrap();
+    assert_scan_passes(&c.run());
+    c.put("bin/cirka", b"code compiler_rt.cos.cos code\n");
+    let out = c.run();
+    for rel in ZIG_TEXTS {
+        assert_scan_fails(&out, "6", rel);
+    }
+    assert_eq!(six_lines(&out).len(), 2, "{}", out.stdout);
+    assert!(
+        six_lines(&out)[0].contains("zig's compiler_rt"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(fail_lines(&out).len(), 2, "{}", out.stdout);
+    // What it matched is never printed, nor the path of the file.
+    assert!(!out.stdout.contains("compiler_rt."), "{}", out.stdout);
+    assert!(!out.stdout.contains("bin/cirka"), "{}", out.stdout);
+    // The texts are there again: it passes. The same for the windows kind, and
+    // for a file of libexec/ instead of bin/.
+    for kind in ["linux", "windows"] {
+        for holder in ["bin/cirka", "libexec/llvm/bin/tool"] {
+            let mut c = Case::new();
+            c.kind = kind;
+            c.put(holder, ZIG_RT_NAME);
+            assert_scan_passes(&c.run());
+            std::fs::remove_dir_all(c.path("share/licenses/zig")).unwrap();
+            let out = c.run();
+            assert_eq!(six_lines(&out).len(), 2, "{kind} {holder}: {}", out.stdout);
+            for rel in ZIG_TEXTS {
+                assert_scan_fails(&out, "6", rel);
+            }
+        }
+    }
+    // Names that are not zig's compiler_rt, a file outside bin/ and libexec/,
+    // and the light kind: no text is asked for.
+    let cases: [(&str, &str, &[u8]); 9] = [
+        (
+            "a driver string",
+            "bin/cirka",
+            b"libclang compiler_rt.a x\n",
+        ),
+        ("no function", "bin/cirka", b"compiler_rt.cos\n"),
+        ("a digit first", "bin/cirka", b"compiler_rt.cos.1\n"),
+        (
+            "an upper-case module",
+            "bin/cirka",
+            b"compiler_rt.Cos.cos\n",
+        ),
+        ("another case", "bin/cirka", b"Compiler_rt.cos.cos\n"),
+        ("an empty module", "bin/cirka", b"compiler_rt..cos\n"),
+        ("below lib/", "lib/cirkalang/core/x.bin", ZIG_RT_NAME),
+        ("below share/", "share/examples/x.bin", ZIG_RT_NAME),
+        ("below a bin/ of a library", "lib/bin/x", ZIG_RT_NAME),
+    ];
+    for (what, holder, data) in cases {
+        let c = Case::new();
+        std::fs::remove_dir_all(c.path("share/licenses/zig")).unwrap();
+        c.put(holder, data);
+        let out = c.run();
+        assert!(six_lines(&out).is_empty(), "{what}: {}", out.stdout);
+    }
+    let mut c = Case::new();
+    c.light();
+    std::fs::remove_dir_all(c.path("share/licenses/zig")).unwrap();
+    c.put("bin/cirka", ZIG_RT_NAME);
+    assert!(six_lines(&c.run()).is_empty());
+}
+
+#[test]
+fn scan_requires_the_open_sdks_licence_tree_again_under_share_licenses_byte_for_byte() {
+    let c = macos_case_with_the_sdk();
+    let out = c.run();
+    assert_scan_passes(&out);
+    // Without the SDK in the tree the rule is not asked (the tree of a plain
+    // macos case holds the seven texts only).
+    let plain = {
+        let mut p = Case::new();
+        p.kind = "macos";
+        p
+    };
+    assert_scan_passes(&plain.run());
+    let tree = c.path(&format!("{SDK_DIR}/{SDK_LICENCE_TREE}"));
+    let files = tree_files(&tree);
+    assert_eq!(files.len(), 71);
+    // Each file: removed, it is named (one failure); one byte changed, it is named.
+    // A file that the scan names already (LICENSES.md is one of the seven) is
+    // named once.
+    let some: Vec<&(String, PathBuf)> = files
+        .iter()
+        .filter(|(rel, _)| {
+            [
+                "LICENSES.md",
+                "AvailabilityVersions/NOTICE-from-Availability.h.txt",
+                "LLVM-libc++/LICENSE.TXT",
+            ]
+            .contains(&rel.as_str())
+                || files.iter().position(|(r, _)| r == rel) == Some(0)
+        })
+        .collect();
+    assert!(some.len() >= 3);
+    for (rel, src) in some {
+        let copy = format!("share/licenses/open-sdk/{rel}");
+        let keep = std::fs::read(c.path(&copy)).unwrap();
+        assert_eq!(keep, std::fs::read(src).unwrap(), "{rel}");
+        std::fs::remove_file(c.path(&copy)).unwrap();
+        let out = c.run();
+        assert_scan_fails(&out, "6", &copy);
+        assert_eq!(six_lines(&out).len(), 1, "{rel}: {}", out.stdout);
+        assert!(six_lines(&out)[0].contains("missing"), "{}", out.stdout);
+        let mut changed = keep.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        std::fs::write(c.path(&copy), &changed).unwrap();
+        let out = c.run();
+        assert_scan_fails(&out, "6", &copy);
+        assert_eq!(six_lines(&out).len(), 1, "{rel}: {}", out.stdout);
+        assert!(
+            six_lines(&out)[0].ends_with("differs from the Open SDK's own copy"),
+            "{}",
+            out.stdout
+        );
+        // A longer copy and a link to the right bytes differ too.
+        let mut longer = keep.clone();
+        longer.push(b'\n');
+        std::fs::write(c.path(&copy), &longer).unwrap();
+        assert_scan_fails(&c.run(), "6", &copy);
+        std::fs::remove_file(c.path(&copy)).unwrap();
+        c.symlink(&copy, "elsewhere");
+        let out = c.run();
+        assert_scan_fails(&out, "6", &copy);
+        std::fs::remove_file(c.path(&copy)).unwrap();
+        std::fs::write(c.path(&copy), &keep).unwrap();
+        assert_scan_passes(&c.run());
+    }
+    // Every one of the 71 files is asked for, each once: with all the copies
+    // gone there are 71 failures, one for each path.
+    let mut kept = Vec::new();
+    for (rel, _) in &files {
+        let copy = format!("share/licenses/open-sdk/{rel}");
+        kept.push((copy.clone(), std::fs::read(c.path(&copy)).unwrap()));
+        std::fs::remove_file(c.path(&copy)).unwrap();
+    }
+    let out = c.run();
+    assert_eq!(six_lines(&out).len(), 71, "{}", out.stdout);
+    for (copy, _) in &kept {
+        assert_scan_fails(&out, "6", copy);
+    }
+    for (copy, data) in kept {
+        std::fs::write(c.path(&copy), data).unwrap();
+    }
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_asks_the_other_kinds_for_only_what_they_hold() {
+    // The windows archive has no Open SDK texts, and the macos archive no
+    // mingw-w64 ones (the tree of each holds them only with the sysroot).
+    let mut c = Case::new();
+    c.kind = "windows";
+    std::fs::remove_dir_all(c.path("share/licenses/open-sdk")).unwrap();
+    assert_scan_passes(&c.run());
+    let mut c = Case::new();
+    c.kind = "macos";
+    std::fs::remove_dir_all(c.path("share/licenses/mingw-w64")).unwrap();
+    assert_scan_passes(&c.run());
+    // ... but a macos tree that holds the mingw sysroot needs its texts, and
+    // a windows tree that holds the Open SDK needs its texts.
+    c.put(
+        "lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingwex.a",
+        b"archive",
+    );
+    assert_scan_fails(
+        &c.run(),
+        "6",
+        "share/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt",
+    );
+    let mut c = Case::new();
+    c.kind = "windows";
+    std::fs::remove_dir_all(c.path("share/licenses/open-sdk")).unwrap();
+    c.put(&format!("{SDK_DIR}/SDKSettings.json"), b"{}");
+    assert_scan_fails(&c.run(), "6", "share/licenses/open-sdk/SOURCE-OFFER.txt");
+    // The light and full kinds (the images) have only --licences.
+    for kind in ["light", "full"] {
+        let mut c = Case::new();
+        c.light();
+        c.kind = kind;
+        for d in [
+            "share/licenses/llvm-project",
+            "share/licenses/rust",
+            "share/licenses/cirka/LICENSE-MIT",
+        ] {
+            let p = c.path(d);
+            if p.is_dir() {
+                std::fs::remove_dir_all(p).unwrap();
+            } else {
+                std::fs::remove_file(p).unwrap();
+            }
+        }
+        let out = c.run();
+        assert!(six_lines(&out).is_empty(), "{kind}: {}", out.stdout);
+        assert!(out.stdout.lines().any(|l| l == "ok 6"), "{}", out.stdout);
+    }
 }
 
 /// What each forbidden case of the acceptance list changes in the correct
@@ -2986,8 +3486,14 @@ fn scan_fails_when_the_version_needs_are_not_recognised() {
     assert_scan_passes(&c.run_with(&[], &["--readelf", &readelf]));
 }
 
-#[test]
-fn scan_passes_the_open_sdk_tree_and_checks_it_against_the_lists() {
+/// The Open SDK's own licence tree, as an archive of the kind macos holds it.
+const SDK_LICENCE_TREE: &str = "usr/share/licenses/open-sdk";
+
+/// A correct tree of the kind macos with the whole Open SDK below
+/// `lib/cirka/sysroot/macos/` (dummy contents under the real names of the
+/// lists, the real list of symlinks), and the SDK's licence tree copied
+/// byte for byte to `share/licenses/open-sdk/` as the archive has it.
+fn macos_case_with_the_sdk() -> Case {
     let mut c = Case::new();
     c.kind = "macos";
     let files = root().join("dist/open-sdk.files.sha256");
@@ -3017,6 +3523,22 @@ fn scan_passes_the_open_sdk_tree_and_checks_it_against_the_lists() {
         c.open_sdk.contains(" (APSL 2.0, from xnu)"),
         "names with spaces"
     );
+    let base = c.path(&format!("{SDK_DIR}/{SDK_LICENCE_TREE}"));
+    let mut n = 0;
+    for (rel, src) in tree_files(&base) {
+        c.put(
+            &format!("share/licenses/open-sdk/{rel}"),
+            &std::fs::read(src).unwrap(),
+        );
+        n += 1;
+    }
+    assert_eq!(n, 71, "the SDK's licence tree");
+    c
+}
+
+#[test]
+fn scan_passes_the_open_sdk_tree_and_checks_it_against_the_lists() {
+    let mut c = macos_case_with_the_sdk();
     assert_scan_passes(&c.run());
 
     // An Apple SDK list that has the hash of a listed file does not fail the
@@ -3188,7 +3710,7 @@ fn scan_keeps_the_cross_parts_out_of_the_light_kind_only() {
     }
     // A light tree: the Linux runtime and ld.lld.
     let mut c = Case::new();
-    c.kind = "light";
+    c.light();
     c.put("lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a", b"x");
     c.put("libexec/llvm/bin/ld.lld", b"x");
     let out = c.run();
@@ -4093,8 +4615,13 @@ impl ArchiveCase {
     /// The script with the case's inputs, and the case's fake lipo when
     /// `lipo` is true.
     fn base(&self, out: &str, lipo: bool) -> Command {
+        self.base_of(&root(), out, lipo)
+    }
+
+    /// The same with the script of another checkout (`repo_copy`).
+    fn base_of(&self, repo: &Path, out: &str, lipo: bool) -> Command {
         let mut cmd = Command::new("bash");
-        cmd.arg(root().join("scripts/dist-archive.sh"))
+        cmd.arg(repo.join("scripts/dist-archive.sh"))
             .arg("--products")
             .arg(self.products())
             .arg("--version")
@@ -4130,6 +4657,60 @@ impl ArchiveCase {
 
     fn run(&self, out: &str, extra: &[&str]) -> Out {
         self.command(out, true, true, extra)
+    }
+
+    /// A copy of what the script reads of this checkout (scripts/, dist/ and the
+    /// two licence files), to change a text of it: the script reads its own
+    /// checkout.
+    fn repo_copy(&self) -> PathBuf {
+        let repo = self.dir.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for d in ["scripts", "dist", "LICENSE-MIT", "LICENSE-APACHE"] {
+            let r = Command::new("cp")
+                .arg("-r")
+                .arg(root().join(d))
+                .arg(&repo)
+                .output()
+                .unwrap();
+            assert!(r.status.success(), "cp {d}");
+        }
+        // The copy never holds a cache of the interpreter.
+        let _ = Command::new("find")
+            .arg(&repo)
+            .args([
+                "-name",
+                "__pycache__",
+                "-prune",
+                "-exec",
+                "rm",
+                "-r",
+                "{}",
+                "+",
+            ])
+            .output();
+        repo
+    }
+
+    /// Runs the script of `repo` for the Linux archive and returns the
+    /// stderr of a run that must fail with exit 1 and leave no output.
+    fn fails_in(&self, repo: &Path) -> String {
+        self.fails_in_os(repo, "linux")
+    }
+
+    /// The same for the archive of `os`.
+    fn fails_in_os(&self, repo: &Path, os: &str) -> String {
+        let mut cmd = self.base_of(repo, "out", true);
+        cmd.arg("--offline")
+            .arg("--epoch")
+            .arg(ARCHIVE_EPOCH.to_string())
+            .args(["--os", os]);
+        let r = out_of(cmd.current_dir(&*self.dir).output().unwrap());
+        assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+        assert!(
+            !self.dir.join("out").exists(),
+            "a failed run left its output"
+        );
+        r.stderr
     }
 
     fn run_ok(&self, out: &str, extra: &[&str]) -> PathBuf {
@@ -4237,6 +4818,43 @@ fn read_archive(out: &Path, suffix: &str, ext: &str) -> Listing {
     l
 }
 
+/// The regular files below `dir`, as (path below it, path on disk), sorted.
+fn tree_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                go(base, &p, out);
+            } else {
+                assert!(p.is_file(), "{p:?}");
+                let rel = p.strip_prefix(base).unwrap().to_str().unwrap().to_string();
+                out.push((rel, p));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// The parts of LLVM whose LICENSE.TXT the archive of `os` holds (23 §8.4).
+fn llvm_licence_parts(os: &str) -> &'static [&'static str] {
+    match os {
+        "linux" => &["llvm", "clang", "lld", "compiler-rt", "libunwind"],
+        "windows" => &[
+            "llvm",
+            "clang",
+            "lld",
+            "compiler-rt",
+            "libunwind",
+            "libcxx",
+            "libcxxabi",
+        ],
+        _ => &["llvm", "clang", "lld"],
+    }
+}
+
 /// What the archive of `os` must hold (23 §8.2, §8.3): every file with its mode
 /// and, for a file taken from a product or the repository, the file it
 /// is a copy of; the links.
@@ -4303,6 +4921,20 @@ fn expected_tree(case: &ArchiveCase, os: &str) -> Expect {
         for (rel, target) in sdk_links {
             links.insert(format!("{SDK_BASE}/{rel}"), target);
         }
+        // share/licenses/open-sdk/ (R7a): the SDK's own licence tree and its
+        // README.LICENSE.txt as they are, and the files of dist/licenses/open-sdk/.
+        for rel in sdk_files.keys() {
+            if let Some(r) = rel.strip_prefix("usr/share/licenses/open-sdk/") {
+                files.insert(format!("share/licenses/open-sdk/{r}"), (0o644, None));
+            }
+        }
+        files.insert(
+            "share/licenses/open-sdk/README.LICENSE.txt".to_string(),
+            (0o644, None),
+        );
+        for (rel, src) in tree_files(&root().join("dist/licenses/open-sdk")) {
+            files.insert(format!("share/licenses/open-sdk/{rel}"), (0o644, Some(src)));
+        }
     }
     if os != "macos" {
         for f in SYSROOT_FILES {
@@ -4320,6 +4952,37 @@ fn expected_tree(case: &ArchiveCase, os: &str) -> Expect {
             n += 1;
         }
         assert!(n >= 6, "dist/licenses/mingw-w64 holds {n} files");
+    }
+    // README.txt (its content is another test's), the examples, and the
+    // licence texts of cirka and of LLVM (R7a).
+    files.insert("README.txt".to_string(), (0o644, None));
+    for (rel, src) in tree_files(&root().join("dist/examples")) {
+        files.insert(format!("share/examples/{rel}"), (0o644, Some(src)));
+    }
+    for f in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        files.insert(
+            format!("share/licenses/cirka/{f}"),
+            (0o644, Some(root().join(f))),
+        );
+    }
+    // zig's texts: the macOS archive only (its bin/cirka is linked by zig).
+    if os == "macos" {
+        for f in ["LICENSE", "musl-COPYRIGHT"] {
+            files.insert(
+                format!("share/licenses/zig/{f}"),
+                (0o644, Some(root().join("dist/licenses/zig").join(f))),
+            );
+        }
+    }
+    for part in llvm_licence_parts(os) {
+        let rel = format!("{part}/LICENSE.TXT");
+        files.insert(
+            format!("share/licenses/llvm-project/{rel}"),
+            (
+                0o644,
+                Some(root().join("dist/licenses/llvm-project").join(&rel)),
+            ),
+        );
     }
     Expect { files, links }
 }
@@ -4418,16 +5081,21 @@ fn archives_have_the_names_and_the_tree_of_section_8_2() {
                 );
             }
         }
-        // Not here: the README and the examples (R7); in the Windows archive,
-        // z3 (the products have no z3.exe) and the Open SDK.
+        // Not here: in the Windows archive, z3 (the products have no z3.exe)
+        // and the Open SDK with its texts.
         for rel in l.files.keys().chain(l.links.keys()) {
-            for no in ["README", "share/examples", "share/licenses/open-sdk"] {
-                assert!(!rel.starts_with(no), "{os}: {rel}");
-            }
             if os == "windows" {
-                for no in ["libexec/z3", "lib/cirka/sysroot/macos", "share/licenses/z3"] {
+                for no in [
+                    "libexec/z3",
+                    "lib/cirka/sysroot/macos",
+                    "share/licenses/z3",
+                    "share/licenses/open-sdk",
+                ] {
                     assert!(!rel.starts_with(no), "{os}: {rel}");
                 }
+            }
+            if os != "macos" {
+                assert!(!rel.starts_with("share/licenses/zig"), "{os}: {rel}");
             }
             assert!(!rel.contains("tsan"), "{os}: {rel}");
         }
@@ -4601,10 +5269,11 @@ fn archives_hold_the_mingw_sysroot_of_the_layout_script_and_its_licences() {
             .collect();
         if os == "macos" {
             assert!(sys.is_empty(), "{sys:?}");
+            // No mingw-w64 texts either: the macOS archive has no mingw sysroot.
             assert!(
                 !l.files
                     .keys()
-                    .any(|f| f.starts_with("share/") && !f.starts_with("share/licenses/z3/"))
+                    .any(|f| f.starts_with("share/licenses/mingw-w64"))
             );
             continue;
         }
@@ -4631,6 +5300,282 @@ fn archives_hold_the_mingw_sysroot_of_the_layout_script_and_its_licences() {
         let notice = "share/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt";
         assert!(l.files.contains_key(notice), "{os}");
     }
+}
+
+#[test]
+fn archives_hold_the_readme_the_examples_and_the_licence_texts_of_section_8_2() {
+    let case = ArchiveCase::new("arch-texts");
+    let out = case.run_ok("out", &[]);
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        // README.txt is the template with the version, and nothing else changed.
+        let template = read(&format!("dist/README.{os}.txt"));
+        let readme = archive_text(&out, suffix, ext, "README.txt");
+        assert_eq!(
+            readme,
+            template.replace("@VERSION@", ARCHIVE_VERSION),
+            "{os}"
+        );
+        assert!(
+            readme.contains(ARCHIVE_VERSION) && !readme.contains('@'),
+            "{os}"
+        );
+        assert!(
+            readme.contains(&format!("cirka-{ARCHIVE_VERSION}-{suffix}")),
+            "{os}: the README names its directory"
+        );
+        // share/examples/ holds the files of dist/examples/ and only those.
+        let examples: Vec<String> = l
+            .files
+            .keys()
+            .filter_map(|f| f.strip_prefix("share/examples/"))
+            .map(String::from)
+            .collect();
+        let want: Vec<String> = tree_files(&root().join("dist/examples"))
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
+        assert_eq!(examples, want, "{os}: the examples");
+        assert_eq!(examples.len(), 6, "{os}");
+        // The directories below share/licenses/.
+        let dirs: BTreeSet<&str> = l
+            .files
+            .keys()
+            .filter_map(|f| f.strip_prefix("share/licenses/"))
+            .map(|f| f.split('/').next().unwrap())
+            .collect();
+        let want_dirs: &[&str] = match os {
+            "linux" => &[
+                "cirka",
+                "llvm-project",
+                "mingw-w64",
+                "open-sdk",
+                "rust",
+                "z3",
+            ],
+            "windows" => &["cirka", "llvm-project", "mingw-w64", "rust"],
+            _ => &["cirka", "llvm-project", "open-sdk", "rust", "z3", "zig"],
+        };
+        assert_eq!(
+            dirs.iter().copied().collect::<Vec<_>>(),
+            want_dirs,
+            "{os}: share/licenses/"
+        );
+        // The Rust texts are the products' (the scan wants them in every kind).
+        for rel in [
+            "share/licenses/rust/COPYRIGHT-library.html",
+            "share/licenses/rust/licenses/Apache-2.0.txt",
+            "share/licenses/rust/licenses/MIT.txt",
+        ] {
+            assert!(l.files.contains_key(rel), "{os}: {rel}");
+        }
+        if os == "windows" {
+            continue;
+        }
+        // The SDK's own licence tree and README.LICENSE.txt are copied as they
+        // are, and the SDK below lib/cirka/sysroot/macos/ keeps its own.
+        for (copy, own) in [
+            (
+                "share/licenses/open-sdk/LICENSES.md",
+                "usr/share/licenses/open-sdk/LICENSES.md",
+            ),
+            (
+                "share/licenses/open-sdk/A licence.txt",
+                "usr/share/licenses/open-sdk/A licence.txt",
+            ),
+            (
+                "share/licenses/open-sdk/README.LICENSE.txt",
+                "README.LICENSE.txt",
+            ),
+        ] {
+            let inside = format!("{SDK_BASE}/{own}");
+            assert_eq!(l.files[copy].1, l.files[&inside].1, "{os}: {copy}");
+        }
+        // The one of the repository's own texts that names the archive's
+        // files: the source offer (its content is the script's, tested apart).
+        let offer = archive_text(
+            &out,
+            suffix,
+            ext,
+            "share/licenses/open-sdk/SOURCE-OFFER.txt",
+        );
+        assert_eq!(
+            offer,
+            read("dist/licenses/open-sdk/SOURCE-OFFER.txt"),
+            "{os}"
+        );
+    }
+}
+
+#[test]
+fn archive_refuses_a_readme_template_without_the_version_or_with_another_placeholder() {
+    let case = ArchiveCase::new("arch-readme");
+    let repo = case.repo_copy();
+    let template = std::fs::read_to_string(repo.join("dist/README.linux.txt")).unwrap();
+    assert!(template.contains("@VERSION@"));
+    // No @VERSION@ at all.
+    std::fs::write(
+        repo.join("dist/README.linux.txt"),
+        template.replace("@VERSION@", "a version"),
+    )
+    .unwrap();
+    let err = case.fails_in(&repo);
+    assert!(
+        err.contains("dist/README.linux.txt has no @VERSION@"),
+        "{err}"
+    );
+    // A placeholder that is not the version is left after the replacement.
+    std::fs::write(
+        repo.join("dist/README.linux.txt"),
+        format!("{template}\nbuilt on @BUILD_HOST@\n"),
+    )
+    .unwrap();
+    let err = case.fails_in(&repo);
+    assert!(
+        err.contains(
+            "dist/README.linux.txt keeps a placeholder '@BUILD_HOST@' (only @VERSION@ is replaced)"
+        ),
+        "{err}"
+    );
+    // A template that is not UTF-8.
+    std::fs::write(repo.join("dist/README.linux.txt"), b"@VERSION@ \xff\n").unwrap();
+    let err = case.fails_in(&repo);
+    assert!(err.contains("dist/README.linux.txt is not UTF-8"), "{err}");
+    // A missing template, and an empty one.
+    std::fs::remove_file(repo.join("dist/README.linux.txt")).unwrap();
+    let err = case.fails_in(&repo);
+    assert!(err.contains("dist/README.linux.txt is missing"), "{err}");
+    std::fs::write(repo.join("dist/README.linux.txt"), b"").unwrap();
+    let err = case.fails_in(&repo);
+    assert!(err.contains("dist/README.linux.txt is empty"), "{err}");
+    // The copy with the good template passes (the refusals were the template's).
+    std::fs::write(repo.join("dist/README.linux.txt"), &template).unwrap();
+    let mut cmd = case.base_of(&repo, "out", true);
+    cmd.arg("--offline")
+        .arg("--epoch")
+        .arg(ARCHIVE_EPOCH.to_string())
+        .args(["--os", "linux"]);
+    let r = out_of(cmd.current_dir(&*case.dir).output().unwrap());
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+}
+
+#[test]
+fn archive_refuses_an_added_text_that_clashes_with_the_open_sdks_and_a_missing_text() {
+    // (the file added to dist/licenses/open-sdk/, the SDK's file it would replace)
+    let clashes: [(&str, &str); 4] = [
+        ("LICENSES.md", "usr/share/licenses/open-sdk/LICENSES.md"),
+        ("licenses.MD", "usr/share/licenses/open-sdk/LICENSES.md"),
+        ("a licence.TXT", "usr/share/licenses/open-sdk/A licence.txt"),
+        ("README.LICENSE.txt", "README.LICENSE.txt"),
+    ];
+    for (i, (added, sdk)) in clashes.iter().enumerate() {
+        let case = ArchiveCase::new(&format!("arch-clash{i}"));
+        let repo = case.repo_copy();
+        std::fs::write(
+            repo.join("dist/licenses/open-sdk").join(added),
+            b"a text that would replace the SDK's\n",
+        )
+        .unwrap();
+        let err = case.fails_in(&repo);
+        let want = format!(
+            "dist/licenses/open-sdk/{added} would replace the Open SDK's {sdk} in share/licenses/open-sdk/"
+        );
+        assert!(err.contains(&want), "{added}: {err}");
+        assert!(!err.contains("Traceback"), "{err}");
+    }
+    // A text that the archives must add is missing.
+    for (i, rel) in [
+        "dist/licenses/open-sdk/SOURCE-OFFER.txt",
+        "dist/licenses/open-sdk/libiconv/COPYING.LIB",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let case = ArchiveCase::new(&format!("arch-lost{i}"));
+        let repo = case.repo_copy();
+        std::fs::remove_file(repo.join(rel)).unwrap();
+        let err = case.fails_in(&repo);
+        assert!(
+            err.contains(&format!("{rel} is missing (23 5.6)")),
+            "{rel}: {err}"
+        );
+    }
+    // A licence text of LLVM, and one of cirka's, are missing or empty.
+    let case = ArchiveCase::new("arch-lost-llvm");
+    let repo = case.repo_copy();
+    std::fs::remove_file(repo.join("dist/licenses/llvm-project/lld/LICENSE.TXT")).unwrap();
+    let err = case.fails_in(&repo);
+    assert!(
+        err.contains("dist/licenses/llvm-project/lld/LICENSE.TXT is missing"),
+        "{err}"
+    );
+    let case = ArchiveCase::new("arch-empty-mit");
+    let repo = case.repo_copy();
+    std::fs::write(repo.join("LICENSE-MIT"), b"").unwrap();
+    let err = case.fails_in(&repo);
+    assert!(err.contains("LICENSE-MIT is empty"), "{err}");
+    // zig's texts (the macOS archive, whose bin/cirka is linked by zig): missing
+    // or empty, named; the Linux archive has no use for them.
+    for (i, f) in ["LICENSE", "musl-COPYRIGHT"].iter().enumerate() {
+        let case = ArchiveCase::new(&format!("arch-zig{i}"));
+        let repo = case.repo_copy();
+        let rel = format!("dist/licenses/zig/{f}");
+        std::fs::write(repo.join(&rel), b"").unwrap();
+        let err = case.fails_in_os(&repo, "macos");
+        assert!(err.contains(&format!("{rel} is empty")), "{f}: {err}");
+        std::fs::remove_file(repo.join(&rel)).unwrap();
+        let err = case.fails_in_os(&repo, "macos");
+        assert!(err.contains(&format!("{rel} is missing")), "{f}: {err}");
+        assert!(!err.contains("Traceback"), "{err}");
+    }
+}
+
+#[test]
+fn archive_refuses_a_product_without_the_rust_texts() {
+    for (name, remove, want) in [
+        (
+            "arch-no-copyright",
+            &["share/licenses/rust/COPYRIGHT-library.html"][..],
+            "products/linux: there is no share/licenses/rust/COPYRIGHT-library.html",
+        ),
+        (
+            "arch-no-rust-licences",
+            &[
+                "share/licenses/rust/licenses/Apache-2.0.txt",
+                "share/licenses/rust/licenses/MIT.txt",
+            ][..],
+            "products/linux: there is no file below share/licenses/rust/licenses/",
+        ),
+    ] {
+        let case = ArchiveCase::new(name);
+        for rel in remove {
+            std::fs::remove_file(case.products().join("linux").join(rel)).unwrap();
+        }
+        archive_input(&["sums", case.products().join("linux").to_str().unwrap()]);
+        let err = case.fails(1, &["--os", "linux"]);
+        assert!(err.contains(want), "{name}: {err}");
+    }
+    // An empty text is not a text.
+    let case = ArchiveCase::new("arch-empty-rust");
+    let empty = "share/licenses/rust/licenses/MIT.txt";
+    std::fs::write(case.products().join("macos").join(empty), b"").unwrap();
+    archive_input(&["sums", case.products().join("macos").to_str().unwrap()]);
+    let err = case.fails(1, &["--os", "macos"]);
+    assert!(
+        err.contains(&format!("products/macos: {empty} is empty")),
+        "{err}"
+    );
+    // Each product needs its own: the Windows archive refuses a Windows
+    // product without them, whatever the others hold.
+    let case = ArchiveCase::new("arch-no-rust-win");
+    std::fs::remove_file(
+        case.products()
+            .join("windows/share/licenses/rust/COPYRIGHT-library.html"),
+    )
+    .unwrap();
+    archive_input(&["sums", case.products().join("windows").to_str().unwrap()]);
+    let err = case.fails(1, &["--os", "windows"]);
+    assert!(err.contains("products/windows: there is no"), "{err}");
 }
 
 #[test]
@@ -5639,7 +6584,7 @@ fn archives_hold_z3_and_the_open_sdk_as_section_8_3_says() {
     );
     for want in [
         "windows: no z3.exe in the products",
-        format!("{SDK_PIN_FILE}: 6 files and 4 links, the tree of").as_str(),
+        format!("{SDK_PIN_FILE}: 8 files and 4 links, the tree of").as_str(),
         format!("{Z3_LINUX_ZIP}: size and sha256 are the pin's").as_str(),
         format!("{SDK_PIN_FILE}: size and sha256 are the pin's").as_str(),
     ] {
@@ -6061,7 +7006,6 @@ fn an_open_sdk_refusal_gives_the_counts_and_the_first_10_differences() {
 
 const SCAN_HELPER: &str = "tests/dist/make_scan_inputs.py";
 const SCAN_VERSION: &str = "0.0.9";
-const SCAN_KINDS: [&str; 3] = ["linux", "windows", "macos"];
 const R7_LISTS: [&str; 3] = ["manifest.txt", "external.files.sha256", "licences.txt"];
 
 struct ScanCase {
@@ -7216,4 +8160,699 @@ fn ci_z3_follows_a_redirect_only_to_https() {
         assert_eq!(r.code, 0, "{url}: {}", r.stderr);
         assert_eq!(r.stdout.trim_end(), want, "{url}");
     }
+}
+
+// ---- FEAT-0347 R7a: the vendored licence texts and their record ----
+
+/// Runs the Python `code` (`python3 -I -B -c`) with `args`, in the checkout.
+fn py_check(code: &str, args: &[&str]) -> Out {
+    let r = Command::new("python3")
+        .args(["-I", "-B", "-c", code])
+        .args(args)
+        .current_dir(root())
+        .output()
+        .unwrap();
+    out_of(r)
+}
+
+/// Checks `dist/licenses/SOURCES.toml` against the files (argv[1] is the
+/// checkout): one entry per file under dist/licenses/ (but the record), no
+/// entry for a missing file, the sizes and SHA-256, the entries sorted by
+/// `file`, the fields, the extracts, and the zig entries (the member of the
+/// release tarball, and the digest of the base image of `tool-builder` in
+/// docker/Dockerfile.macos).
+const SOURCES_CHECK: &str = r#"
+import hashlib, os, re, sys, tomllib
+root = sys.argv[1]
+def whole(rx, text):
+    return re.search(r"\A(?:" + rx + r")\Z", text)
+# The base image of the `tool-builder` stage, which brings zig (the linker of the macOS cirka).
+with open(os.path.join(root, "docker/Dockerfile.macos"), encoding="utf-8") as f:
+    froms = [l for l in f.read().split("\n") if whole(r"FROM .* AS tool-builder", l)]
+assert len(froms) == 1, f"{len(froms)} FROM lines of the stage tool-builder"
+m = whole(r"FROM \S+@(sha256:[0-9a-f]{64}) AS tool-builder", froms[0])
+assert m, "the base image of tool-builder is not pinned by a digest"
+image_digest = m.group(1)
+with open(os.path.join(root, "dist/licenses/SOURCES.toml"), "rb") as f:
+    entries = tomllib.load(f)["file"]
+names = [e["file"] for e in entries]
+assert names == sorted(names, key=lambda n: n.encode()), "the entries are not sorted by `file`"
+dups = sorted({n for n in names if names.count(n) > 1})
+assert not dups, f"files with more than one entry: {dups}"
+on_disk = []
+for d, _, files in os.walk(os.path.join(root, "dist/licenses")):
+    for f in files:
+        rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
+        if rel != "dist/licenses/SOURCES.toml":
+            on_disk.append(rel)
+missing = sorted(set(on_disk) - set(names))
+assert not missing, f"files with no entry: {missing}"
+extra = sorted(set(names) - set(on_disk))
+assert not extra, f"entries that name no file: {extra}"
+plain = {"file", "size", "sha256", "source"}
+extract = plain | {"upstream_sha256", "lines"}
+zig = plain | {"archive_sha256", "archive_size", "member", "zig_version", "image_digest"}
+n_extracts = 0
+n_zig = 0
+for e in entries:
+    name = e["file"]
+    assert set(e) in (plain, extract, zig), f"{name}: the fields are {sorted(e)}"
+    assert (set(e) == zig) == name.startswith("dist/licenses/zig/"), f"{name}: the zig fields go with the zig texts"
+    data = open(os.path.join(root, name), "rb").read()
+    assert e["size"] == len(data), f"{name}: size {e['size']}, the file has {len(data)}"
+    assert whole("[0-9a-f]{64}", e["sha256"]), f"{name}: sha256 is not 64 lower-case hex digits"
+    assert e["sha256"] == hashlib.sha256(data).hexdigest(), f"{name}: the sha256 differs"
+    assert isinstance(e["source"], str) and e["source"].strip(), f"{name}: no source"
+    if e["source"].startswith("https://github.com/"):
+        assert "/blob/" in e["source"], f"{name}: the source is not pinned"
+    if set(e) == zig:
+        n_zig += 1
+        v = e["zig_version"]
+        assert whole(r"[0-9]+\.[0-9]+\.[0-9]+", v), f"{name}: zig_version"
+        assert e["source"] == f"https://ziglang.org/download/{v}/zig-{v}.tar.xz", f"{name}: the source is not the tarball of zig {v}"
+        assert whole("[0-9a-f]{64}", e["archive_sha256"]), f"{name}: archive_sha256"
+        assert isinstance(e["archive_size"], int) and e["archive_size"] > 0, f"{name}: archive_size"
+        assert e["member"].startswith(f"zig-{v}/") and ".." not in e["member"].split("/"), f"{name}: member"
+        assert e["image_digest"] == image_digest, (
+            f"{name}: image_digest {e['image_digest']} is not the digest of the tool-builder base image "
+            f"of docker/Dockerfile.macos ({image_digest}): read zig's version and texts again"
+        )
+    if set(e) == extract:
+        n_extracts += 1
+        assert whole("[0-9a-f]{64}", e["upstream_sha256"]), f"{name}: upstream_sha256"
+        m = whole("1-([0-9]+)", e["lines"])
+        assert m, f"{name}: lines is not 1-N"
+        assert data.endswith(b"\n") and data.count(b"\n") == int(m.group(1)), f"{name}: not lines {e['lines']}"
+        # R7a's extracts (the Open SDK's): no address and no URL. The two of D2
+        # (mingw-w64) keep the authors' addresses of their notices, byte for byte.
+        if name.startswith("dist/licenses/open-sdk/"):
+            assert b"@" not in data and b"http" not in data.lower(), f"{name}: an address or a URL"
+print(len(entries), n_extracts, n_zig)
+"#;
+
+/// The record of the vendored texts (FEAT-0347 R7a, 23-distribution.md §8.4):
+/// every file under `dist/licenses/` has exactly one entry; no entry names a
+/// missing file; each size and SHA-256 is the file's; the entries are sorted;
+/// an extract names the lines it holds and the SHA-256 of the whole upstream
+/// file, and R7a's extracts hold no `@` and no `http`; the two zig texts name
+/// the tarball member and record the digest of the macOS image's base image.
+#[test]
+fn the_licence_record_lists_every_vendored_text_with_its_hash() {
+    let r = py_check(SOURCES_CHECK, &[root().to_str().unwrap()]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let counts: Vec<usize> = r
+        .stdout
+        .split_whitespace()
+        .map(|w| w.parse().unwrap())
+        .collect();
+    assert!(counts[0] >= 20 && counts[1] >= 6, "{}", r.stdout);
+    assert_eq!(counts[2], 2, "the two zig texts: {}", r.stdout);
+    // The texts that 23 §4.5 and §8.4 name, with the hashes they record.
+    let text = read("dist/licenses/SOURCES.toml");
+    for (file, sha) in [
+        (
+            "dist/licenses/llvm-project/libunwind/LICENSE.TXT",
+            "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+        ),
+        (
+            "dist/licenses/llvm-project/compiler-rt/LICENSE.TXT",
+            "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+        ),
+        (
+            "dist/licenses/open-sdk/LICENSE",
+            "2ac8213fd5d9926209b297dd8da99f9d782c9eced8611a360fe9a7b2b0b316ce",
+        ),
+        (
+            "dist/licenses/open-sdk/libiconv/COPYING.LIB",
+            "56bdea73b6145ef6ac5259b3da390b981d840c24cb03b8e1cbc678de7ecfa18d",
+        ),
+        (
+            "dist/licenses/zig/LICENSE",
+            "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177",
+        ),
+        (
+            "dist/licenses/zig/musl-COPYRIGHT",
+            "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+        ),
+    ] {
+        let entry = format!("file = \"{file}\"\n");
+        let at = text
+            .find(&entry)
+            .unwrap_or_else(|| panic!("no entry {file}"));
+        let rest = &text[at..];
+        let end = rest[1..].find("[[file]]").map_or(rest.len(), |i| i + 1);
+        assert!(
+            rest[..end].contains(&format!("sha256 = \"{sha}\"")),
+            "{file}"
+        );
+    }
+    // The repository does not carry the Open SDK generator's manifest (GPL-2.0-only):
+    // the source offer reads our own table of facts, and nothing else of the
+    // Open SDK is in dist/ besides its two lists and the table.
+    let mut open_sdk: Vec<String> = std::fs::read_dir(root().join("dist"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("open-sdk."))
+        .collect();
+    open_sdk.sort();
+    assert_eq!(
+        open_sdk,
+        [
+            "open-sdk.files.sha256",
+            "open-sdk.projects.toml",
+            "open-sdk.symlinks"
+        ]
+    );
+    // A broken copy of the record fails: a changed byte, a missing entry, a
+    // base image of another digest than the record's.
+    let tmp = fresh("sources-broken");
+    for (what, edit) in [
+        ("hash", "sha256 = \"b5efebca"),
+        ("missing", "file = \"dist/licenses/open-sdk/LICENSE\""),
+        ("image", "@sha256:eb5578cf"),
+    ] {
+        let copy = tmp.join(what);
+        std::fs::create_dir_all(&copy).unwrap();
+        for rel in ["dist/licenses", "docker/Dockerfile.macos"] {
+            let r = Command::new("cp")
+                .args(["-R", "--parents", rel])
+                .arg(&copy)
+                .current_dir(root())
+                .status()
+                .unwrap();
+            assert!(r.success(), "{what}: cp {rel}");
+        }
+        let (path, text, broken) = if what == "image" {
+            // The record is the real one; the Dockerfile's base image is renewed.
+            let path = copy.join("docker/Dockerfile.macos");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let broken = text.replacen(edit, "@sha256:fb5578cf", 1);
+            (path, text, broken)
+        } else {
+            let path = copy.join("dist/licenses/SOURCES.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let broken = if what == "hash" {
+                text.replacen(edit, "sha256 = \"c5efebca", 1)
+            } else {
+                text.replacen(edit, "file = \"dist/licenses/open-sdk/LICENSE-gone\"", 1)
+            };
+            (path, text, broken)
+        };
+        assert_ne!(broken, text, "{what}");
+        std::fs::write(&path, broken).unwrap();
+        let r = py_check(SOURCES_CHECK, &[copy.to_str().unwrap()]);
+        assert_ne!(r.code, 0, "{what}: {}", r.stdout);
+        if what == "image" {
+            // It is the tie that fails, not something else.
+            assert!(
+                r.stderr
+                    .contains("is not the digest of the tool-builder base image"),
+                "{}",
+                r.stderr
+            );
+        }
+    }
+    // The same tie, read here in Rust from the real files: the digest on the
+    // FROM line of `tool-builder` is the one both zig entries record.
+    let dockerfile = read("docker/Dockerfile.macos");
+    let from: Vec<&str> = dockerfile
+        .lines()
+        .filter(|l| l.starts_with("FROM ") && l.ends_with(" AS tool-builder"))
+        .collect();
+    assert_eq!(from.len(), 1, "{from:?}");
+    let digest = from[0]
+        .split('@')
+        .nth(1)
+        .and_then(|d| d.split(' ').next())
+        .unwrap();
+    assert!(
+        digest.starts_with("sha256:") && digest.len() == 71,
+        "{digest}"
+    );
+    let record = read("dist/licenses/SOURCES.toml");
+    assert_eq!(
+        record
+            .matches(&format!("image_digest = \"{digest}\""))
+            .count(),
+        2,
+        "both zig entries record the digest of the tool-builder base image"
+    );
+    assert_eq!(record.matches("zig_version = \"0.16.0\"").count(), 2);
+}
+
+// ---- FEAT-0347 R7a: SOURCE-OFFER.txt, the README templates and the examples ----
+
+#[test]
+fn the_source_offer_is_the_output_of_its_script() {
+    let out = python("scripts/dist-source-offer.py", &root(), &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let committed =
+        std::fs::read_to_string(root().join("dist/licenses/open-sdk/SOURCE-OFFER.txt")).unwrap();
+    assert!(
+        out.stdout == committed,
+        "dist/licenses/open-sdk/SOURCE-OFFER.txt is not the output of scripts/dist-source-offer.py: \
+         run it with --out on that file and update the file's entry in dist/licenses/SOURCES.toml"
+    );
+    // What the offer must say (23 section 5.6).
+    for want in [
+        "https://github.com/apple-oss-distributions/",
+        "https://github.com/tpoechtrager/osxcross-open-sdk/tree/",
+        "https://github.com/llvm/llvm-project/tree/llvmorg-16.0.6",
+        "swift-corelibs-foundation/tree/swift-6.4.3-RELEASE",
+        "at least 12 months after",
+        "/issues",
+        "unmodified",
+        "not legal",
+        // The commits of LLVM and swift-corelibs-foundation (OpenSDK.json of the SDK).
+        "commit 7cbf1a2591520c2491aa35339f227775f4d3adf6:",
+        "commit 8ddfb630bbb581f71fba5960a821dbbd9215a70e:",
+        // The list is the SDK's own record, and each commit is what its tag points to.
+        "(OpenSDK.json in the SDK, under 0BSD); each commit is the one that the tag\npoints to in the project's repository:",
+        // The OpenGL Registry: row 65 of the SDK's LICENSES.md, no tag or commit recorded.
+        "The OpenGL Registry (Khronos, Apache-2.0), the file xml/gl.xml: row 65 of\nLICENSES.md",
+        "gl.h, gl3.h, glext.h, gl3ext.h and gltypes.h, and of the names in\nOpenGL.tbd",
+        "records no tag and no commit of it:\n  https://github.com/KhronosGroup/OpenGL-Registry\n",
+        // xz and sqlite, from the table.
+        "xz (liblzma), the tag v5.0.8, commit 265e5ffb70d9c175b424621576294d28807efd9b:\n  https://github.com/tukaani-project/xz/tree/v5.0.8\n",
+        "sqlite, the version 3.43.2 (the amalgamation):\n  https://www.sqlite.org/2023/sqlite-amalgamation-3430200.zip\n  (SHA-256 a17ac8792f57266847d57651c5259001d1e4e4b46be96ec0d985c953925b2a1c)\n",
+    ] {
+        assert!(
+            committed.contains(want),
+            "SOURCE-OFFER.txt does not say {want:?}"
+        );
+    }
+    // The issue tracker's line is wrapped like the others (no long line of
+    // two URLs), and the offer does not name the generator's manifest (it is not
+    // in the repository).
+    assert!(
+        committed.contains("at\n  https://github.com/aofusa/cirka-lang/issues\nand the source"),
+        "the issue tracker line"
+    );
+    assert!(!committed.contains("), and the source will be provided"));
+    assert!(!committed.to_lowercase().contains("manifest"));
+    // 53 projects of Apple's (the table's `[[git]]` entries in
+    // apple-oss-distributions), each with its tree URL; the two projects that
+    // the SDK's own record does not name as the source of a file are not there.
+    assert_eq!(
+        committed
+            .matches("\n    https://github.com/apple-oss-distributions/")
+            .count(),
+        53
+    );
+    for gone in ["developer_cmds", "Librpcsvc"] {
+        assert!(!committed.contains(gone), "{gone}");
+    }
+}
+
+/// Copies the inputs of the offer script (`dist/pins.toml`,
+/// `dist/open-sdk.projects.toml`, `Cargo.toml`) into a fresh checkout-like
+/// directory and returns it.
+fn offer_root(name: &str) -> Tmp {
+    let tmp = fresh(name);
+    std::fs::create_dir_all(tmp.join("dist")).unwrap();
+    for rel in [
+        "dist/pins.toml",
+        "dist/open-sdk.projects.toml",
+        "Cargo.toml",
+    ] {
+        std::fs::copy(root().join(rel), tmp.join(rel)).unwrap();
+    }
+    tmp
+}
+
+fn offer_in(tmp: &Path) -> Out {
+    python(
+        "scripts/dist-source-offer.py",
+        &root(),
+        &["--root", tmp.to_str().unwrap()],
+    )
+}
+
+/// The generator's repository comes from `dist/pins.toml`, and the table's
+/// `sdk_release` is checked against the pins: a table of another release is
+/// refused, naming the table; another SDK version in the pins is the
+/// directory's name in the offer. None of it is a traceback.
+#[test]
+fn the_source_offer_takes_the_generator_from_the_pins_and_checks_the_table() {
+    let tmp = offer_root("offer-pins");
+    let same = offer_in(&tmp);
+    assert_eq!(same.code, 0, "{}", same.stderr);
+    assert_eq!(
+        same.stdout,
+        read("dist/licenses/open-sdk/SOURCE-OFFER.txt"),
+        "the copy of the inputs gives the committed offer"
+    );
+    let pins = std::fs::read_to_string(tmp.join("dist/pins.toml")).unwrap();
+    let table = std::fs::read_to_string(tmp.join("dist/open-sdk.projects.toml")).unwrap();
+    // Another repository in the pins (both URLs): the offer follows.
+    let moved = pins.replace(
+        "github.com/tpoechtrager/osxcross-open-sdk/",
+        "github.com/example-org/other-sdk/",
+    );
+    assert_ne!(moved, pins);
+    std::fs::write(tmp.join("dist/pins.toml"), &moved).unwrap();
+    let o = offer_in(&tmp);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(
+        o.stdout.contains(
+            "https://github.com/example-org/other-sdk/tree/c5f472a028b79d4e581631e7e65318e825786183"
+        ),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains("tpoechtrager"), "{}", o.stdout);
+    // The release URL and the archive URL in different repositories: refused.
+    let split = pins.replacen(
+        "github.com/tpoechtrager/osxcross-open-sdk/releases/download",
+        "github.com/example-org/other-sdk/releases/download",
+        1,
+    );
+    assert_ne!(split, pins);
+    std::fs::write(tmp.join("dist/pins.toml"), &split).unwrap();
+    let o = offer_in(&tmp);
+    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains("dist-source-offer: ") && o.stderr.contains("pins.toml"),
+        "{}",
+        o.stderr
+    );
+    std::fs::write(tmp.join("dist/pins.toml"), &pins).unwrap();
+    // A table of another release than the pins' `release`: exit 2, the table
+    // and `sdk_release` named.
+    assert!(table.contains("\nsdk_release = \"c5f472a\"\n"));
+    let other = table.replace("sdk_release = \"c5f472a\"", "sdk_release = \"c5f472b\"");
+    assert_ne!(other, table);
+    std::fs::write(tmp.join("dist/open-sdk.projects.toml"), &other).unwrap();
+    let o = offer_in(&tmp);
+    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.starts_with("dist-source-offer: ")
+            && o.stderr.contains("open-sdk.projects.toml")
+            && o.stderr.contains("sdk_release")
+            && o.stderr.contains("dist/pins.toml"),
+        "{}",
+        o.stderr
+    );
+    assert!(!o.stderr.contains("Traceback"), "{}", o.stderr);
+    // Another SDK version in the pins is the SDK directory of the offer; the
+    // table does not name it.
+    std::fs::write(tmp.join("dist/open-sdk.projects.toml"), &table).unwrap();
+    let newer = pins.replace("sdk_version = \"11.3\"", "sdk_version = \"14.3\"");
+    assert_ne!(newer, pins);
+    std::fs::write(tmp.join("dist/pins.toml"), newer).unwrap();
+    let o = offer_in(&tmp);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(o.stdout.contains("MacOSX14.3.sdk"), "{}", o.stdout);
+    assert!(!o.stdout.contains("MacOSX11.3.sdk"), "{}", o.stdout);
+}
+
+/// A table that is not in its form is refused by name, never with a
+/// traceback: a name listed twice, a list that is not sorted, a short or an
+/// uppercase commit, a missing or an extra key, a repository that is not on
+/// github.com, a bad SHA-256, a missing [[git]] entry that the offer needs, and
+/// a missing table.
+#[test]
+fn the_offer_refuses_a_table_that_is_not_in_its_form() {
+    let tmp = offer_root("offer-table");
+    let table = std::fs::read_to_string(tmp.join("dist/open-sdk.projects.toml")).unwrap();
+    // The table is sorted by name, ignoring the case (`architecture` comes
+    // before `AvailabilityVersions`).
+    let names: Vec<&str> = table
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \""))
+        .map(|l| l.trim_end_matches('"'))
+        .collect();
+    assert_eq!(names.len(), 56);
+    assert!(
+        names
+            .windows(2)
+            .all(|w| w[0].to_lowercase() < w[1].to_lowercase()),
+        "the table is sorted, ignoring the case"
+    );
+    let block = "[[git]]\nname = \"architecture\"\ntag = \"architecture-279\"\n\
+                 commit = \"cb36ef911c3fd569c1926338b35c8a14ac0d9106\"\n\
+                 repository = \"https://github.com/apple-oss-distributions/architecture\"\n\n";
+    assert!(table.contains(block), "the first entry");
+    for (what, broken, says) in [
+        (
+            "twice",
+            table.replacen(block, &format!("{block}{block}"), 1),
+            "listed twice",
+        ),
+        (
+            "unsorted",
+            table.replacen("name = \"architecture\"", "name = \"zzz\"", 1),
+            "not sorted",
+        ),
+        (
+            "short commit",
+            table.replacen("cb36ef911c3fd569c1926338b35c8a14ac0d9106", "cb36ef9", 1),
+            "`commit`",
+        ),
+        (
+            "uppercase commit",
+            table.replacen(
+                "cb36ef911c3fd569c1926338b35c8a14ac0d9106",
+                "CB36EF911C3FD569C1926338B35C8A14AC0D9106",
+                1,
+            ),
+            "`commit`",
+        ),
+        (
+            "missing tag",
+            table.replacen("tag = \"architecture-279\"\n", "", 1),
+            "exactly name, tag, commit and repository",
+        ),
+        (
+            "another key",
+            table.replacen(
+                "tag = \"architecture-279\"\n",
+                "tag = \"architecture-279\"\norigin = \"x\"\n",
+                1,
+            ),
+            "exactly name, tag, commit and repository",
+        ),
+        (
+            "repository",
+            table.replacen(
+                "https://github.com/apple-oss-distributions/architecture",
+                "https://example.org/architecture",
+                1,
+            ),
+            "`repository`",
+        ),
+        (
+            "no xz",
+            table.replacen("name = \"xz\"", "name = \"xzz\"", 1),
+            "named xz",
+        ),
+        (
+            "no llvm",
+            table.replacen("name = \"llvm-project\"", "name = \"llvm-projects\"", 1),
+            "named llvm-project",
+        ),
+        (
+            "sqlite hash",
+            table.replacen("sha256 = \"a17ac879", "sha256 = \"A17ac879", 1),
+            "`sha256`",
+        ),
+        (
+            "sqlite version",
+            table.replacen("version = \"3.43.2\"\n", "", 1),
+            "[sqlite]",
+        ),
+        (
+            "no opengl",
+            table.replacen("\n[opengl-registry]\n", "\n[opengl]\n", 1),
+            "[opengl-registry]",
+        ),
+        ("no git", table.replace("[[git]]", "[[gitt]]"), "[[git]]"),
+    ] {
+        assert_ne!(broken, table, "{what}");
+        std::fs::write(tmp.join("dist/open-sdk.projects.toml"), &broken).unwrap();
+        let o = offer_in(&tmp);
+        assert_eq!(o.code, 2, "{what}: {}{}", o.stdout, o.stderr);
+        assert!(
+            o.stderr.starts_with("dist-source-offer: ")
+                && o.stderr.contains("open-sdk.projects.toml")
+                && o.stderr.contains(says),
+            "{what}: {}",
+            o.stderr
+        );
+        assert!(!o.stderr.contains("Traceback"), "{what}: {}", o.stderr);
+    }
+}
+
+#[test]
+fn the_readme_templates_say_what_section_8_2_asks() {
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "linux",
+            &[
+                "bin/cirka --version",
+                "share/examples/hello.cirka",
+                "share/licenses/",
+                "SOURCE-OFFER.txt",
+                "glibc 2.34",
+                "GLIBCXX_3.4.30",
+                "libz.so.1",
+                "libzstd.so.1",
+            ],
+        ),
+        (
+            "windows",
+            &[
+                "bin\\cirka.exe --version",
+                "share\\examples\\hello.cirka",
+                "share\\licenses\\",
+                "SmartScreen",
+            ],
+        ),
+        (
+            "macos",
+            &[
+                "bin/cirka --version",
+                "share/examples/hello.cirka",
+                "share/licenses/",
+                "SOURCE-OFFER.txt",
+                "zig/ (the compiler runtime of zig",
+                "xattr -dr com.apple.quarantine",
+            ],
+        ),
+    ];
+    for (os, wants) in cases {
+        let rel = format!("dist/README.{os}.txt");
+        let text = std::fs::read_to_string(root().join(&rel)).unwrap();
+        assert!(text.contains("@VERSION@"), "{rel} has no @VERSION@");
+        // The archive replaces @VERSION@ only, and refuses any other @...@.
+        assert!(
+            !text.replace("@VERSION@", "").contains('@'),
+            "{rel} has an @ that is not @VERSION@"
+        );
+        for w in wants {
+            assert!(text.contains(w), "{rel} does not say {w:?}");
+        }
+    }
+}
+
+#[test]
+fn the_examples_have_their_outputs() {
+    let dir = root().join("dist/examples");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "hello.cirka",
+            "hello.stdout",
+            "proof.cirka",
+            "proof.stdout",
+            "words.cirka",
+            "words.stdout",
+        ]
+    );
+    let proof = std::fs::read_to_string(dir.join("proof.cirka")).unwrap();
+    assert!(proof.starts_with("-- requires: z3\n"), "{proof}");
+    for want in ["requires (", "ensures (", "decreasing ("] {
+        assert!(proof.contains(want), "proof.cirka has no {want:?}");
+    }
+    let words = std::fs::read_to_string(dir.join("words.cirka")).unwrap();
+    assert!(words.contains("import Data.String"), "{words}");
+}
+
+/// The programs of `dist/examples/` run as the run tests of
+/// `tests/cirkalang/run/` do (`cirkalang_run` of tests/cirkalang.rs): Core,
+/// MIR and Perceus at -O0 and -O2, the interpreter and the VM print the
+/// `.stdout` of the program without a leak, and native code with the debug and
+/// the release runtime agrees. `proof.cirka` says `-- requires: z3`, which the
+/// harness ([`cirka_integration::missing_requirement`]) skips without a z3, as
+/// for every test that proves something. The README of each archive runs these
+/// three programs, so what is printed here is what a user sees.
+#[test]
+fn the_examples_run_as_the_run_tests_do_and_print_their_outputs() {
+    use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let cases = discover(&repo_root().join("dist/examples"), &["cirka"]);
+    let names: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["hello", "proof", "words"]);
+    assert_eq!(
+        cases[1].header.get("requires"),
+        Some("z3"),
+        "proof.cirka needs z3"
+    );
+    run_suite("dist-examples", &cases, |c| {
+        if let Some(why) = cirka_integration::missing_requirement(c) {
+            return Outcome::Skip(why);
+        }
+        let (core, warnings) = match cirka_integration::compile_cirka_with(
+            &c.path,
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[],
+        ) {
+            Ok(x) => x,
+            Err(e) => return Outcome::Fail(e),
+        };
+        if !warnings.is_empty() {
+            return Outcome::Fail(format!("unexpected warnings:\n{warnings}"));
+        }
+        let stdin: Vec<u8> = Vec::new();
+        let mut reference = None;
+        for level in [0u8, 2] {
+            let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+            opts.opt_level = level;
+            opts.build_dir = cirka_testkit::work_dir("dist-examples", &c.name);
+            let out =
+                match cirka_driver::pipeline::compile_core(core.clone(), &c.name, &opts, false) {
+                    Ok(o) => o,
+                    Err(ds) => {
+                        return Outcome::Fail(
+                            ds.iter()
+                                .map(|d| d.message.clone())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        );
+                    }
+                };
+            let r =
+                match cirka_integration::run_watching_validation(c, &format!("-O{level}"), || {
+                    cirka_mir::interp::run_linked(&out.mir, &[], &stdin, u64::MAX)
+                }) {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => return Outcome::Fail(format!("-O{level}: {e}")),
+                    Err(e) => return Outcome::Fail(e),
+                };
+            if let Err(e) = check_expect(&c.expect_file("stdout"), &r.stdout) {
+                return Outcome::Fail(format!("-O{level}: {e}"));
+            }
+            if r.exit_code != 0 {
+                return Outcome::Fail(format!("-O{level}: exit code {}", r.exit_code));
+            }
+            if r.leaked != 0 {
+                return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
+            }
+            // `cirka run --interp`: the VM does the same.
+            match cirka_integration::check_vm_agrees(&out.mir, &[], &stdin, &r) {
+                Ok(()) => {}
+                Err(e) => return Outcome::Fail(format!("-O{level}: {e}")),
+            }
+            reference = Some((out.mir, r));
+        }
+        let (m, r) = reference.unwrap();
+        cirka_integration::check_native_linked(
+            &cfg,
+            c,
+            "dist-examples-native",
+            &m,
+            &stdin,
+            &r,
+            true,
+            true,
+            &[],
+        )
+    });
 }

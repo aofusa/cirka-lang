@@ -1,0 +1,29 @@
+What this archive adds to the Open SDK's licence texts
+
+share/licenses/open-sdk/ holds the Open SDK's own licence directory (the SDK's
+usr/share/licenses/open-sdk/, as it is) and the SDK's README.LICENSE.txt. This
+archive adds the following files, which are not in the SDK:
+
+  LICENSE           the licence of the osxcross-open-sdk repository (its
+                    generator, GPL-2.0-only), at the commit of the release
+  SOURCE-OFFER.txt  where the sources of the SDK's files can be obtained
+  ADDED.txt         this note
+  libiconv/COPYING.LIB, libiconv/head-of-iconv.h.txt,
+  libiconv/head-of-libcharset.h.txt, libiconv/head-of-localcharset.h.txt
+                    from libiconv-59 of apple-oss-distributions
+  ncurses/head-of-curses.h.in.txt
+                    from ncurses-57 of apple-oss-distributions
+
+libiconv: the row of LICENSES.md for libiconv (libiconv-59) says "BSD (file
+notices; citrus)" and "no license text found". The SDK's iconv.h, libcharset.h
+and localcharset.h carry the notice of the GNU Library General Public License,
+version 2 or later, instead. So the text of that licence (COPYING.LIB) and the
+notice at the head of each of the three headers (the first comment block of
+each file, as libiconv-59 has it) were added from libiconv-59.
+
+ncurses: the row of LICENSES.md for ncurses (ncurses-57) says "no license text
+found". ncurses-57 has no COPYING file: its licence is the X11-style notice at
+the head of its source files. That notice (the first comment block of
+ncurses/include/curses.h.in at ncurses-57) was added.
+
+None of this changes the SDK's tree under lib/cirka/sysroot/macos/.

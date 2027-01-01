@@ -14094,6 +14094,7 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
         "- name: Check the earlier run",
         "actions/download-artifact@",
         "- name: Version and commit time",
+        "- name: Install the pinned Rust toolchain",
         "- name: Arrange the products",
         "- name: Build the tools image",
         "actions/cache/restore@",
@@ -14194,6 +14195,69 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     assert!(!scan.contains("for kind"), "the loop is in the script");
     assert!(!scan.contains("dist-scan.py"));
     assert!(scan.contains("VERSION: ${{ steps.ver.outputs.version }}"));
+}
+
+/// dist-products.sh runs `rustc` and `cargo` of the toolchain that
+/// rust-toolchain.toml pins (the Rust texts, the registry guard; 23 section
+/// 8.4): the job installs it before the step that arranges the products, by
+/// the channel that it reads from the file, and a failure of the install stops
+/// the job.
+#[test]
+fn the_dist_job_installs_the_pinned_rust_toolchain_before_it_arranges_the_products() {
+    let dist = dist_job_lines();
+    let install = position_of(&dist, "- name: Install the pinned Rust toolchain");
+    let arrange = position_of(&dist, "- name: Arrange the products");
+    assert!(install < arrange, "the install comes after the products");
+    let step = dist[install..arrange].join("\n");
+    // The channel is read from the file with tomllib, not written out.
+    for want in [
+        "import tomllib",
+        "open(\"rust-toolchain.toml\", \"rb\")",
+        "tomllib.load(f)[\"toolchain\"][\"channel\"]",
+        "set -euo pipefail",
+        "rustup toolchain install \"$channel\" --profile minimal",
+    ] {
+        assert!(step.contains(want), "the step lacks {want:?}:\n{step}");
+    }
+    let run = |needle: &str| step.find(needle).unwrap_or_else(|| panic!("no {needle:?}"));
+    assert!(run("tomllib.load") < run("rustup toolchain install"));
+    assert!(run("rustup toolchain install") < run("rustc --version"));
+    assert!(
+        !step.contains(&pinned_channel()),
+        "the channel is typed in the step"
+    );
+    // Nothing in the step is a version number (N.N.N).
+    for w in step.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+        assert!(w.split('.').filter(|p| !p.is_empty()).count() < 2, "{w}");
+    }
+    // The step always runs and is never allowed to fail (the file, not the
+    // trimmed lines of the job, is looked at: the comments are there too).
+    assert!(!step.contains("if:") && !step.contains("continue-on-error"));
+    let ci = read(".github/workflows/ci.yml");
+    let from = ci
+        .find("- name: Install the pinned Rust toolchain")
+        .expect("the step");
+    let to = from
+        + ci[from..]
+            .find("- name: Arrange the products")
+            .expect("the next step");
+    assert!(!ci[from..to].contains("continue-on-error"));
+    assert!(!ci[from..to].contains("|| true"));
+    // The products script reads the channel with the same tomllib line, not
+    // with sed (which reads `'1.99.1'` and a comment after the value wrongly).
+    let script = read("scripts/dist-products.sh");
+    assert!(script.contains("tomllib.load(f)[\"toolchain\"][\"channel\"]"));
+    assert!(script.contains("open(\"rust-toolchain.toml\", \"rb\")"));
+    assert!(!script.contains("sed -n 's/^channel"));
+    // The release workflow does not call the products script yet (its
+    // `products` job is a stub that R8 wires): when it does, it needs the
+    // same step.
+    let release = read(".github/workflows/release.yml");
+    let has = |needle: &str| release.lines().any(|l| l.contains(needle));
+    assert!(
+        !has("dist-products.sh") || has("rustup toolchain install \"$channel\" --profile minimal"),
+        "release.yml runs dist-products.sh without installing the pinned toolchain"
+    );
 }
 
 /// The script that the step calls reads the lists of the repository, names the three
@@ -14401,9 +14465,20 @@ fn product_files(os: &str) -> Vec<String> {
         _ => unreachable!(),
     };
     v.extend(library_product_files());
+    v.extend(RUST_TEXTS.iter().map(|t| format!("{RUST_TEXT_DIR}{t}")));
     v.sort();
     v
 }
+
+/// Where each product holds the Rust texts (23 section 8.4), and their names
+/// below the toolchain's `share/doc/rust/`: the script copies them from the
+/// toolchain, not from the outputs of `build-cross.sh`.
+const RUST_TEXT_DIR: &str = "share/licenses/rust/";
+const RUST_TEXTS: [&str; 3] = [
+    "COPYRIGHT-library.html",
+    "licenses/Apache-2.0.txt",
+    "licenses/MIT.txt",
+];
 
 /// The path, relative to the output directory of `build-cross.sh`, of the
 /// file that becomes the product file `f` (relative to `products/<os>/`) of
@@ -14435,7 +14510,10 @@ fn fake_cross_outputs(root: &Path, commit: &str) {
     let mut files: Vec<String> = Vec::new();
     for (sys, os) in CROSS_SYSTEMS {
         for f in product_files(os) {
-            if f.starts_with("lib/cirkalang/") || f.starts_with("lib/cirka/include/") {
+            if f.starts_with("lib/cirkalang/")
+                || f.starts_with("lib/cirka/include/")
+                || f.starts_with(RUST_TEXT_DIR)
+            {
                 continue;
             }
             files.push(cross_source(sys, &f));
@@ -14547,7 +14625,96 @@ fn products_repo(name: &str) -> Tmp {
     git_in(&dir, &["init", "-q", "-b", "main"]);
     git_in(&dir, &["add", "-A"]);
     git_in(&dir, &["commit", "-q", "-m", "products"]);
+    write_fake_rust(&dir);
     dir
+}
+
+/// Where the fake Rust toolchain of the products repository `repo` is: inside
+/// its `.git`, so that it is no file of the checkout.
+fn fake_rust(repo: &Path) -> PathBuf {
+    repo.join(".git/fake-rust")
+}
+
+/// The channel of `rust-toolchain.toml`, read from the file of the checkout.
+fn pinned_channel() -> String {
+    read("rust-toolchain.toml")
+        .lines()
+        .find(|l| l.trim_start().starts_with("channel"))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("a channel in rust-toolchain.toml")
+        .to_string()
+}
+
+/// The text of a fake Rust file: `name` is its path below `share/doc/rust/`.
+fn fake_rust_text(name: &str) -> String {
+    format!("the Rust text {name}\n")
+}
+
+/// A fake `rustc` and `cargo` for `dist-products.sh`, which runs them in its
+/// checkout: `rustc --version` and `rustc --print sysroot`, and `cargo metadata
+/// --locked --offline --format-version 1 --manifest-path FILE`. Everything they
+/// say is in files beside them, which a test changes:
+///
+///   version.txt   what `rustc --version` prints (the pinned channel)
+///   sysroot/      the toolchain: share/doc/rust/COPYRIGHT-library.html and
+///                 share/doc/rust/licenses/{Apache-2.0.txt,MIT.txt}
+///   metadata.json what `cargo metadata` prints (every package a path package)
+fn write_fake_rust(repo: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = fake_rust(repo);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let tool = |name: &str, text: &str| {
+        let p = d.join("bin").join(name);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool(
+        "rustc",
+        r#"#!/bin/sh
+d="$(cd "$(dirname "$0")/.." && pwd)"
+case "$*" in
+    "--version") cat "$d/version.txt" ;;
+    "--print sysroot") echo "$d/sysroot" ;;
+    *) echo "fake rustc: unexpected arguments: $*" >&2; exit 9 ;;
+esac
+"#,
+    );
+    tool(
+        "cargo",
+        r#"#!/bin/sh
+d="$(cd "$(dirname "$0")/.." && pwd)"
+case "$*" in
+    "metadata --locked --offline --format-version 1 --manifest-path "*) cat "$d/metadata.json" ;;
+    *) echo "fake cargo: unexpected arguments: $*" >&2; exit 9 ;;
+esac
+"#,
+    );
+    std::fs::write(
+        d.join("version.txt"),
+        format!("rustc {} (0123456789 2026-01-01)\n", pinned_channel()),
+    )
+    .unwrap();
+    for name in RUST_TEXTS {
+        let p = d.join("sysroot/share/doc/rust").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, fake_rust_text(name)).unwrap();
+    }
+    std::fs::write(
+        d.join("metadata.json"),
+        r#"{"packages":[{"name":"cirka","version":"0.0.0","id":"path+file:///x#cirka@0.0.0","source":null},{"name":"cirka-runtime","version":"0.0.0","id":"path+file:///y#cirka-runtime@0.0.0","source":null}],"workspace_members":[]}"#,
+    )
+    .unwrap();
+}
+
+/// `PATH` with the fake toolchain of `repo` in front of `rest` (the fakes
+/// come first, then `bin` of a test when it has one, then the real PATH).
+fn path_with_fake_rust(repo: &Path, bin: Option<&Path>) -> String {
+    let mut parts = vec![fake_rust(repo).join("bin").display().to_string()];
+    if let Some(bin) = bin {
+        parts.push(bin.display().to_string());
+    }
+    parts.push(std::env::var("PATH").unwrap_or_default());
+    parts.join(":")
 }
 
 /// Runs `scripts/dist-products.sh` of the repository `repo` with `args` (and
@@ -14574,16 +14741,8 @@ fn dist_products_env(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    if let Some(bin) = bin {
-        cmd.env(
-            "PATH",
-            format!(
-                "{}:{}",
-                bin.display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        );
-    }
+    // The Rust texts and the registry guard run rustc and cargo: the fakes.
+    cmd.env("PATH", path_with_fake_rust(repo, bin));
     let r = cmd.output().unwrap();
     (
         r.status.code().unwrap_or(-1),
@@ -14713,6 +14872,15 @@ fn dist_products_arranges_the_layout_and_writes_the_sums() {
         // and debug runtimes, or swapped macOS triples, are caught.
         let sys = CROSS_SYSTEMS.iter().find(|(_, o)| *o == os).unwrap().0;
         for f in product_files(os) {
+            if let Some(name) = f.strip_prefix(RUST_TEXT_DIR) {
+                // The Rust texts are the toolchain's, not the build's.
+                assert_eq!(
+                    std::fs::read_to_string(dir.join(&f)).unwrap(),
+                    fake_rust_text(name),
+                    "{os}: {f}"
+                );
+                continue;
+            }
             if f.starts_with("lib/cirkalang/") || f.starts_with("lib/cirka/include/") {
                 continue;
             }
@@ -15353,6 +15521,256 @@ fn dist_products_refuses_a_library_that_differs_from_head() {
     }
 }
 
+/// The Rust texts are the pinned toolchain's (23 section 8.4): with the fake
+/// toolchain the script copies them into each product, prints what it took,
+/// and a toolchain that is not the channel of rust-toolchain.toml, or has not
+/// the texts, or a crate from a registry or git, stops it with a message,
+/// before anything is arranged.
+#[test]
+fn dist_products_takes_the_rust_texts_from_the_pinned_toolchain_and_refuses_a_registry_crate() {
+    let tmp = fresh("products-rust");
+    let repo = products_repo("products-rust-repo");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross, &short_head(&repo));
+    let args = [
+        "--os",
+        "all",
+        "--from",
+        cross.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let channel = pinned_channel();
+    let fake = fake_rust(&repo);
+    // The good toolchain: the three texts of each product are the fake's, the
+    // script says what it took.
+    let (code, stdout, stderr) = dist_products(&repo, &args);
+    assert_eq!(code, 0, "{stderr}");
+    for want in [
+        format!("the Rust texts of rustc {channel} "),
+        "COPYRIGHT-library.html and 2 licence texts; no registry crate".to_string(),
+    ] {
+        assert!(stdout.contains(&want), "{want}: {stdout}");
+    }
+    for os in ["linux", "windows", "macos"] {
+        for name in RUST_TEXTS {
+            assert_eq!(
+                std::fs::read_to_string(out.join(os).join(RUST_TEXT_DIR).join(name)).unwrap(),
+                fake_rust_text(name),
+                "{os}: {name}"
+            );
+        }
+        check_sums(&out.join(os));
+    }
+    std::fs::remove_dir_all(&out).unwrap();
+
+    // What stops the script, and the message of each. The output directory is
+    // never made. `good` puts the toolchain back after a case.
+    let version = std::fs::read_to_string(fake.join("version.txt")).unwrap();
+    let copyright = fake.join("sysroot/share/doc/rust/COPYRIGHT-library.html");
+    let licences = fake.join("sysroot/share/doc/rust/licenses");
+    let metadata = fake.join("metadata.json");
+    let good_metadata = std::fs::read_to_string(&metadata).unwrap();
+    let not_found = "has no share/doc/rust/COPYRIGHT-library.html or no licence text in share/doc/rust/licenses/";
+    let refuse = |what: &str, want: &str| {
+        let (code, stdout, stderr) = dist_products(&repo, &args);
+        assert_eq!(code, 1, "{what}: {stdout}{stderr}");
+        assert!(stderr.contains(want), "{what}: {want}: {stderr}");
+        assert!(stderr.contains("dist-products: "), "{what}: {stderr}");
+        assert!(!out.exists(), "{what}: the output directory was made");
+    };
+    // A wrong channel, also one that only starts like the pinned one.
+    for (what, v) in [
+        (
+            "another channel",
+            "rustc 1.0.0 (0123456789 2020-01-01)\n".to_string(),
+        ),
+        (
+            "a longer version",
+            format!("rustc {channel}0 (0123456789 2026-01-01)\n"),
+        ),
+        (
+            "not rustc",
+            format!("cargo {channel} (0123456789 2026-01-01)\n"),
+        ),
+    ] {
+        std::fs::write(fake.join("version.txt"), &v).unwrap();
+        refuse(
+            what,
+            &format!(
+                "rustc is not the channel {channel} of rust-toolchain.toml ({})",
+                v.trim_end()
+            ),
+        );
+    }
+    std::fs::write(fake.join("version.txt"), &version).unwrap();
+    // The channel is read as TOML, as ci.yml reads it: single quotes, a comment
+    // after the value and another order of keys are all the same channel; a
+    // file with no channel, or one that is not TOML, is refused.
+    let toolchain = repo.join("rust-toolchain.toml");
+    let original = std::fs::read_to_string(&toolchain).unwrap();
+    for text in [
+        format!("[toolchain]\nchannel = '{channel}'\n"),
+        format!("[toolchain]\nchannel = \"{channel}\"  # pinned\n"),
+        format!("[toolchain]\ncomponents = []\nchannel=\"{channel}\"\n"),
+    ] {
+        std::fs::write(&toolchain, &text).unwrap();
+        let (code, _, stderr) = dist_products(&repo, &args);
+        assert_eq!(code, 0, "{text}: {stderr}");
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+    for text in ["[toolchain]\ncomponents = []\n", "this is not TOML =\n"] {
+        std::fs::write(&toolchain, text).unwrap();
+        refuse(
+            "no channel",
+            "dist-products: no channel in rust-toolchain.toml",
+        );
+    }
+    std::fs::write(&toolchain, &original).unwrap();
+    // The copyright file: missing, empty, or a link.
+    std::fs::remove_file(&copyright).unwrap();
+    refuse("no copyright file", not_found);
+    std::fs::write(&copyright, b"").unwrap();
+    refuse("an empty copyright file", not_found);
+    std::fs::remove_file(&copyright).unwrap();
+    std::os::unix::fs::symlink("licenses/MIT.txt", &copyright).unwrap();
+    refuse("a copyright file that is a link", not_found);
+    std::fs::remove_file(&copyright).unwrap();
+    std::fs::write(&copyright, fake_rust_text("COPYRIGHT-library.html")).unwrap();
+    // The licence texts: none, or only empty ones.
+    let keep: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(&licences)
+        .unwrap()
+        .map(|e| {
+            let p = e.unwrap().path();
+            let b = std::fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect();
+    assert_eq!(keep.len(), 2);
+    for (p, _) in &keep {
+        std::fs::write(p, b"").unwrap();
+    }
+    refuse("empty licence texts", not_found);
+    for (p, _) in &keep {
+        std::fs::remove_file(p).unwrap();
+    }
+    refuse("no licence text", not_found);
+    std::fs::remove_dir(&licences).unwrap();
+    refuse("no licence directory", not_found);
+    std::fs::create_dir(&licences).unwrap();
+    for (p, b) in &keep {
+        std::fs::write(p, b).unwrap();
+    }
+    // An entry of licenses/ that is not a non-empty regular file is named, also
+    // when good texts remain: an empty file, a link, a directory.
+    let empty = licences.join("Empty.txt");
+    let link = licences.join("Link.txt");
+    let dir = licences.join("sub");
+    std::fs::write(&empty, b"").unwrap();
+    refuse(
+        "an empty text beside good ones",
+        "has entries that are not non-empty regular files: Empty.txt (23 section 8.4)",
+    );
+    std::fs::remove_file(&empty).unwrap();
+    std::os::unix::fs::symlink("MIT.txt", &link).unwrap();
+    refuse(
+        "a link beside good texts",
+        "has entries that are not non-empty regular files: Link.txt (23 section 8.4)",
+    );
+    std::fs::remove_file(&link).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    refuse(
+        "a directory beside good texts",
+        "has entries that are not non-empty regular files: sub (23 section 8.4)",
+    );
+    std::fs::write(&empty, b"").unwrap();
+    std::os::unix::fs::symlink("MIT.txt", &link).unwrap();
+    refuse(
+        "all three",
+        "has entries that are not non-empty regular files: Empty.txt Link.txt sub (23 section 8.4)",
+    );
+    std::fs::remove_file(&empty).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    // A name that is not plain never goes into a path of the product.
+    for name in [".hidden", "a b.txt", "x;y.txt"] {
+        let odd = licences.join(name);
+        std::fs::write(&odd, b"a text\n").unwrap();
+        refuse(
+            name,
+            "share/doc/rust/licenses/ of the toolchain has a file name that is not plain",
+        );
+        std::fs::remove_file(&odd).unwrap();
+    }
+    // A package that is not a path package: named, with its version and source.
+    std::fs::write(
+        &metadata,
+        r#"{"packages":[{"name":"cirka","version":"0.0.0","source":null},{"name":"anyhow","version":"1.2.3","source":"registry+https://example.invalid/index"},{"name":"tool","version":"0.4.0","source":"git+https://example.invalid/tool.git#0123456789"}]}"#,
+    )
+    .unwrap();
+    refuse(
+        "a crate from a registry and one from git",
+        "packages that are not path packages: anyhow 1.2.3 (registry+https://example.invalid/index); \
+         tool 0.4.0 (git+https://example.invalid/tool.git#0123456789). Their licence texts are not collected",
+    );
+    std::fs::write(&metadata, "this is not JSON").unwrap();
+    refuse(
+        "metadata that is not JSON",
+        "the output of cargo metadata cannot be read",
+    );
+    std::fs::write(&metadata, r#"{"workspace":[]}"#).unwrap();
+    refuse(
+        "metadata without packages",
+        "the output of cargo metadata cannot be read",
+    );
+    std::fs::remove_file(&metadata).unwrap();
+    refuse(
+        "cargo that fails",
+        "cargo metadata --locked --offline failed",
+    );
+    std::fs::write(&metadata, &good_metadata).unwrap();
+    // Back to the good toolchain: the run passes again.
+    let (code, _, stderr) = dist_products(&repo, &args);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+/// The Rust texts and the check of the toolchain come before any build: with
+/// a wrong channel and no `--from`, a fake `docker` is never called.
+#[test]
+fn dist_products_checks_the_toolchain_before_it_builds_anything() {
+    let tmp = fresh("products-rust-first");
+    let repo = products_repo("products-rust-first-repo");
+    let bin = fake_docker_for_products(&tmp);
+    let log = tmp.join("docker.log");
+    let out = tmp.join("products");
+    std::fs::write(
+        fake_rust(&repo).join("version.txt"),
+        "rustc 1.0.0 (0123456789 2020-01-01)\n",
+    )
+    .unwrap();
+    let (code, _, stderr) = dist_products_env(
+        &repo,
+        Some(&bin),
+        &["--os", "all", "--out", out.to_str().unwrap()],
+        &[("FAKE_DOCKER_LOG", log.as_path())],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("rustc is not the channel"), "{stderr}");
+    assert!(!log.exists(), "docker was called");
+    assert!(!out.exists());
+    // The script reads the channel from the file, and runs the two tools.
+    let script = read("scripts/dist-products.sh");
+    for want in [
+        "rust-toolchain.toml",
+        "rustc --version",
+        "rustc --print sysroot",
+        "cargo metadata --locked --offline --format-version 1",
+    ] {
+        assert!(script.contains(want), "dist-products.sh lacks {want:?}");
+    }
+}
+
 /// A `docker` on PATH that logs its arguments and makes what the three
 /// images' `docker cp` would copy out, windows-mingw's `/rt` included.
 fn fake_docker_for_products(dir: &Path) -> PathBuf {
@@ -15436,14 +15854,7 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
             .env_remove("GIT_WORK_TREE")
             .env("GIT_CEILING_DIRECTORIES", repo.parent().unwrap())
             .env("FAKE_DOCKER_LOG", &log)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
+            .env("PATH", path_with_fake_rust(&repo, Some(&bin)));
         let r = cmd.output().unwrap();
         let calls: Vec<String> = std::fs::read_to_string(&log)
             .unwrap_or_default()

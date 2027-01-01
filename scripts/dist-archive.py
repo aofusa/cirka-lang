@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The three archives of a Release (FEAT-0347, units R5a and R5b1; docs/design/
-23-distribution.md sections 8.1 to 8.3). Standard library only. It is run by
+"""The three archives of a Release (FEAT-0347, units R5a, R5b1 and R7a; docs/design/
+23-distribution.md sections 8.1 to 8.4). Standard library only. It is run by
 scripts/dist-archive.sh, which takes the same arguments:
 
     scripts/dist-archive.sh --products DIR --version VER --out DIR
@@ -14,8 +14,8 @@ and the pinned archives of dist/pins.toml: the llvm-mingw releases
 macos-arm64; ADR-422) and the Open SDK ([open-sdk.macos-universal]). Output:
 cirka-VER-linux-x86_64.tar.xz, cirka-VER-windows-x86_64.zip and
 cirka-VER-macos-universal.tar.xz in --out, each with a NAME.sha256 and one
-SHA256SUMS over the archives. The licence texts other than mingw-w64's and
-z3's are not here (R7).
+SHA256SUMS over the archives, each with its licence texts, README.txt and
+the examples (step 8).
 
 What it does, in this order:
 
@@ -86,7 +86,30 @@ What it does, in this order:
      difference fails with the counts and the first 10 differences. An
      empty directory of the SDK is not kept (an archive holds the
      directories above its files and links only).
-  8. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
+  8. The licence texts, README.txt and the examples (R7a; 23 sections 5.6,
+     8.2 and 8.4). Each product must hold the Rust texts that
+     scripts/dist-products.sh copies from the pinned toolchain,
+     share/licenses/rust/COPYRIGHT-library.html and at least one file below
+     share/licenses/rust/licenses/ (`check_product_licences`); they go into
+     the archive with the rest of the product. Every archive gets
+     share/licenses/cirka/ (LICENSE-MIT and LICENSE-APACHE of the repository
+     root), share/licenses/llvm-project/<sub>/LICENSE.TXT for the parts of
+     LLVM that it ships (`llvm_licences` of ARCHIVES, from
+     dist/licenses/llvm-project/), README.txt (dist/README.<os>.txt with
+     @VERSION@ replaced: a template without @VERSION@, or one that keeps
+     another @...@, is refused) and share/examples/ (every file of
+     dist/examples/). The macOS archive also gets share/licenses/zig/ (LICENSE
+     and musl-COPYRIGHT of dist/licenses/zig/): its bin/cirka is linked by zig
+     and holds zig's compiler_rt (23 section 8.4). The archives with the Open SDK get
+     share/licenses/open-sdk/ (`add_open_sdk_licences`): the SDK's
+     usr/share/licenses/open-sdk/ as it is (names with spaces kept), the
+     SDK's README.LICENSE.txt, and the files of dist/licenses/open-sdk/ (the
+     repository's LICENSE, the libiconv and ncurses texts, SOURCE-OFFER.txt,
+     ADDED.txt); an added file that would replace one of the SDK's (also one
+     that differs only in case or Unicode normalisation) is refused, and the
+     SDK's tree below lib/cirka/sysroot/macos/ is not touched. A missing
+     text is refused, named.
+  9. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
 
 Exit codes: 0 done; 1 a check failed (the message names the file and, where
 there are two, both values); 2 a wrong argument or an unreadable input.
@@ -161,6 +184,9 @@ ARCHIVES = {
         "exe": "bin/cirka",
         "z3": "linux-x86_64",
         "open_sdk": True,
+        # The LLVM tools, the compiler-rt builtins and libunwind.a of the sysroot.
+        "llvm_licences": ["llvm", "clang", "lld", "compiler-rt", "libunwind"],
+        "zig_licences": False,
     },
     "windows": {
         "suffix": "windows-x86_64",
@@ -172,6 +198,9 @@ ARCHIVES = {
         "exe": "bin/cirka.exe",
         "z3": None,
         "open_sdk": False,
+        # Also libc++.dll (with libc++abi) and libunwind.dll beside the tools.
+        "llvm_licences": ["llvm", "clang", "lld", "compiler-rt", "libunwind", "libcxx", "libcxxabi"],
+        "zig_licences": False,
     },
     "macos": {
         "suffix": "macos-universal",
@@ -183,6 +212,10 @@ ARCHIVES = {
         "exe": "bin/cirka",
         "z3": "universal",
         "open_sdk": True,
+        # The tools only: no builtins and no sysroot (they use the system's libc++).
+        "llvm_licences": ["llvm", "clang", "lld"],
+        # bin/cirka is linked by zig and holds zig's compiler_rt (23 section 8.4).
+        "zig_licences": True,
     },
 }
 ORDER = ["linux", "windows", "macos"]
@@ -211,6 +244,38 @@ SDK_DIR = "lib/cirka/sysroot/macos"
 SDK_FILES = "dist/open-sdk.files.sha256"
 SDK_LINKS = "dist/open-sdk.symlinks"
 MAX_DIFFS = 10
+
+# The licence texts, the README and the examples (R7a; 23 sections 5.6, 8.2, 8.4).
+CIRKA_LICENCES = ["LICENSE-MIT", "LICENSE-APACHE"]
+CIRKA_LICENCE_DST = "share/licenses/cirka"
+RUST_COPYRIGHT = "share/licenses/rust/COPYRIGHT-library.html"
+RUST_LICENCES = "share/licenses/rust/licenses/"
+LLVM_LICENCE_SRC = "dist/licenses/llvm-project"
+LLVM_LICENCE_DST = "share/licenses/llvm-project"
+ZIG_LICENCE_SRC = "dist/licenses/zig"
+ZIG_LICENCE_DST = "share/licenses/zig"
+ZIG_LICENCES = ["LICENSE", "musl-COPYRIGHT"]
+SDK_LICENCE_SRC = "dist/licenses/open-sdk"
+SDK_LICENCE_DST = "share/licenses/open-sdk"
+SDK_LICENCE_TREE = "usr/share/licenses/open-sdk"
+SDK_README_LICENCE = "README.LICENSE.txt"
+SDK_LICENSES_MD = "LICENSES.md"
+# The files of dist/licenses/open-sdk/ that the archives must add (ADDED.txt names them).
+SDK_ADDED = [
+    "ADDED.txt",
+    "LICENSE",
+    "SOURCE-OFFER.txt",
+    "libiconv/COPYING.LIB",
+    "libiconv/head-of-iconv.h.txt",
+    "libiconv/head-of-libcharset.h.txt",
+    "libiconv/head-of-localcharset.h.txt",
+    "ncurses/head-of-curses.h.in.txt",
+]
+README_SRC = "dist/README.{}.txt"
+README_DST = "README.txt"
+VERSION_MARK = "@VERSION@"
+EXAMPLES_SRC = "dist/examples"
+EXAMPLES_DST = "share/examples"
 
 
 class Refuse(Exception):
@@ -420,6 +485,116 @@ def check_product_runtime(name, rels):
     exe = ARCHIVES[name]["exe"]
     if exe not in rels:
         raise Refuse(f"products/{name}: there is no {exe}")
+
+
+def check_product_licences(name, prod_dir, rels):
+    """The Rust texts that scripts/dist-products.sh copies from the pinned
+    toolchain (23 section 8.4): the standard library is linked into cirka and
+    the runtimes. Each must be a non-empty file."""
+    texts = [r for r in rels if r == RUST_COPYRIGHT or r.startswith(RUST_LICENCES)]
+    if RUST_COPYRIGHT not in texts:
+        raise Refuse(f"products/{name}: there is no {RUST_COPYRIGHT} (scripts/dist-products.sh copies it, 23 8.4)")
+    if len(texts) < 2:
+        raise Refuse(f"products/{name}: there is no file below {RUST_LICENCES} (scripts/dist-products.sh copies them)")
+    for r in texts:
+        if os.path.getsize(os.path.join(prod_dir, r)) == 0:
+            raise Refuse(f"products/{name}: {r} is empty")
+
+
+# ------------------------------------------------------------ licences, README
+
+
+def repo_text(rel):
+    """A file of this checkout that an archive ships: it must be a non-empty
+    regular file (not a link)."""
+    path = os.path.join(ROOT, *rel.split("/"))
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise Refuse(f"{rel} is missing (23 8.4)")
+    if os.path.getsize(path) == 0:
+        raise Refuse(f"{rel} is empty")
+    return path
+
+
+def repo_files(rel_dir):
+    """The regular files below a directory of this checkout, as (path below it,
+    path on disk), sorted; a link or another kind of entry is refused."""
+    base = os.path.join(ROOT, *rel_dir.split("/"))
+    if not os.path.isdir(base) or os.path.islink(base):
+        raise Refuse(f"{rel_dir} is missing")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames.sort()
+        for d in dirnames:
+            if os.path.islink(os.path.join(dirpath, d)):
+                raise Refuse(f"{rel_dir}: {ascii(os.path.relpath(os.path.join(dirpath, d), base))} is a symbolic link")
+        for f in sorted(filenames):
+            full = os.path.join(dirpath, f)
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            if not stat.S_ISREG(os.lstat(full).st_mode):
+                raise Refuse(f"{rel_dir}: {ascii(rel)} is not a regular file")
+            out.append((rel, repo_text(f"{rel_dir}/{rel}")))
+    if not out:
+        raise Refuse(f"{rel_dir} has no file")
+    return sorted(out)
+
+
+def make_readme(name, version, work):
+    """README.txt of one archive: dist/README.<os>.txt with @VERSION@ replaced
+    (23 section 8.2). A template without @VERSION@, or one that keeps another
+    @...@ after the replacement, is refused."""
+    rel = README_SRC.format(name)
+    try:
+        text = open(repo_text(rel), "rb").read().decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise Refuse(f"{rel} is not UTF-8: {e}")
+    if VERSION_MARK not in text:
+        raise Refuse(f"{rel} has no {VERSION_MARK}")
+    text = text.replace(VERSION_MARK, version)
+    left = re.search(r"@[^@\s]*@", text)
+    if left:
+        raise Refuse(f"{rel} keeps a placeholder {ascii(left.group(0))} (only {VERSION_MARK} is replaced)")
+    path = os.path.join(work, f"README.{name}.txt")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return path
+
+
+def add_open_sdk_licences(tree, sdk):
+    """share/licenses/open-sdk/ (23 section 5.6): the SDK's
+    usr/share/licenses/open-sdk/ as it is, the SDK's README.LICENSE.txt, and
+    the files of dist/licenses/open-sdk/. An added file never replaces one of
+    the SDK's: the SDK's texts stay as the SDK has them."""
+    prefix = SDK_LICENCE_TREE + "/"
+    own = {rel[len(prefix) :]: path for rel, path in sdk.files.items() if rel.startswith(prefix)}
+    links = sorted(rel for rel in sdk.links if rel.startswith(prefix))
+    if links:
+        raise Refuse(f"the Open SDK's {SDK_LICENCE_TREE}/ holds a symbolic link, {ascii(links[0])}: it is copied as files only")
+    if SDK_LICENSES_MD not in own:
+        raise Refuse(f"the Open SDK has no {SDK_LICENCE_TREE}/{SDK_LICENSES_MD}")
+    readme = sdk.files.get(SDK_README_LICENCE)
+    if readme is None:
+        raise Refuse(f"the Open SDK has no {SDK_README_LICENCE} in its top directory")
+    if SDK_README_LICENCE in own:
+        raise Refuse(f"the Open SDK's {SDK_LICENCE_TREE}/{SDK_README_LICENCE} and its top {SDK_README_LICENCE} would be one file")
+    added = repo_files(SDK_LICENCE_SRC)
+    names = [rel for rel, _ in added]
+    for rel in SDK_ADDED:
+        if rel not in names:
+            raise Refuse(f"{SDK_LICENCE_SRC}/{rel} is missing (23 5.6)")
+    theirs = {fold(r): f"{SDK_LICENCE_TREE}/{r}" for r in own}
+    theirs[fold(SDK_README_LICENCE)] = SDK_README_LICENCE
+    for rel in names:
+        clash = theirs.get(fold(rel))
+        if clash is not None:
+            raise Refuse(
+                f"{SDK_LICENCE_SRC}/{rel} would replace the Open SDK's {clash} in {SDK_LICENCE_DST}/: "
+                "the SDK's texts are kept as they are"
+            )
+    for rel in sorted(own):
+        tree.add_file(f"{SDK_LICENCE_DST}/{rel}", own[rel], 0o644)
+    tree.add_file(f"{SDK_LICENCE_DST}/{SDK_README_LICENCE}", readme, 0o644)
+    for rel, path in added:
+        tree.add_file(f"{SDK_LICENCE_DST}/{rel}", path, 0o644)
 
 
 # --------------------------------------------------------------------- pins
@@ -1393,6 +1568,19 @@ def assemble(name, ctx):
             tree.add_file(f"{base}/{rel}", sdk.files[rel], file_mode(sdk.files[rel]))
         for rel in sorted(sdk.links):
             tree.add_link(f"{base}/{rel}", sdk.links[rel])
+        add_open_sdk_licences(tree, sdk)
+    # 8. The licence texts of cirka and of LLVM, README.txt and the examples.
+    for f in CIRKA_LICENCES:
+        tree.add_file(f"{CIRKA_LICENCE_DST}/{f}", repo_text(f), 0o644)
+    for sub in spec["llvm_licences"]:
+        rel = f"{sub}/LICENSE.TXT"
+        tree.add_file(f"{LLVM_LICENCE_DST}/{rel}", repo_text(f"{LLVM_LICENCE_SRC}/{rel}"), 0o644)
+    if spec["zig_licences"]:
+        for f in ZIG_LICENCES:
+            tree.add_file(f"{ZIG_LICENCE_DST}/{f}", repo_text(f"{ZIG_LICENCE_SRC}/{f}"), 0o644)
+    tree.add_file(README_DST, ctx["readme"][name], 0o644)
+    for rel, path in ctx["examples"]:
+        tree.add_file(f"{EXAMPLES_DST}/{rel}", path, 0o644)
     return tree
 
 
@@ -1416,6 +1604,7 @@ def run(args):
     for n in prod_names:
         rels[n] = check_products(os.path.join(args.products, n), n)
         check_product_runtime(n, rels[n])
+        check_product_licences(n, os.path.join(args.products, n), rels[n])
         note(f"products/{n}: {len(rels[n])} files, SHA256SUMS ok")
 
     # The shared list and the pins.
@@ -1552,6 +1741,11 @@ def run(args):
                 f"the tree of {lists_name}"
             )
 
+        # 8. The README of each archive and the examples (the licence texts are
+        # added by `assemble`).
+        readme = {s: make_readme(s, args.version, work) for s in systems}
+        examples = repo_files(EXAMPLES_SRC)
+
         ctx = {
             "products": args.products,
             "rels": rels,
@@ -1560,10 +1754,12 @@ def run(args):
             "sysroot": sysroot,
             "z3": z3,
             "sdk": sdk,
+            "readme": readme,
+            "examples": examples,
         }
         trees = {s: assemble(s, ctx) for s in systems}
 
-        # 8. Write.
+        # 9. Write.
         if not os.path.isdir(args.out):
             os.mkdir(args.out)
         sums = []

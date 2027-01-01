@@ -1100,6 +1100,24 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
           echo "archives of version $version, time $epoch (HEAD's commit time)"
+      # scripts/dist-products.sh takes the Rust texts from the toolchain that
+      # rust-toolchain.toml pins, and reads `cargo metadata`: it needs that
+      # toolchain on the runner (FEAT-0347 R7a; 23 section 8.4). Its channel is
+      # read from the file here, not written out, and the install is asked for
+      # by name: nothing relies on rustup installing it by itself. A failure
+      # stops the job.
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          channel="$(python3 -I -B - <<'PY'
+          import tomllib
+
+          with open("rust-toolchain.toml", "rb") as f:
+              print(tomllib.load(f)["toolchain"]["channel"])
+          PY
+          )"
+          rustup toolchain install "$channel" --profile minimal
+          rustc --version
       - name: Arrange the products
         run: |
           set -euo pipefail

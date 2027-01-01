@@ -1,0 +1,8 @@
+-- The first program. From the top directory of the archive:
+--   bin/cirka run share/examples/hello.cirka
+module Main;
+
+fn main() -> IO () do {
+  putStrLn "Hello, world!";
+  putStrLn ("1 + 2 = " ++ showInt (1 + 2))
+}
