@@ -20,11 +20,12 @@ check, then one line `FAIL <check> -: <n> more not listed`), then one line
 `note <check> [<path>]: <text>` per note (a rule that applied, such as the
 rule for binaries, which is always noted, or an allowance with its count;
 never a failure), then one line `ok <check>` per check that passed and
-`skip <check>` per check that did not apply, then one summary line. The checks are named 1, 2, 3, 4a, 4b, 4c, 4d, 5,
-6, 6a, 6b and links. **The scan never prints what it matched**: a failure says
-the check, the path (control and non-ASCII characters are escaped), the kind of
-match and the byte offset. The output goes to public CI logs, and a printed
-match would publish the very path or secret it found.
+`skip <check>` per check that did not apply, then one summary line. The
+checks are named 1, 2, 3, 4a, 4b, 4c, 4d, 5, 6, 6a, 6b and links. **The scan
+never prints what it matched**: a failure says the check, the path (control and
+non-ASCII characters are escaped), the kind of match and the byte offset. The
+output goes to public CI logs, and a printed match would publish the very path
+or secret it found.
 
 Exit codes: 0 when every check passed; 1 on any failure; 2 on a usage or input
 error (a missing or malformed list or manifest, a tree that is not a
@@ -66,7 +67,8 @@ The checks (the numbers are those of section 10.5):
          that is not itself a binary (`is_binary_member`: ELF, Mach-O, COFF
          object, short import object, LLVM bitcode, the symbol and long-name
          tables) also gets all three cases on its own bytes (`archive member
-         N`). A text file (and a symlink's target text) gets all three cases. Only the ssh form is exempt under share/licenses/ and
+         N`). A text file (and a symlink's target text) gets all three
+         cases. Only the ssh form is exempt under share/licenses/ and
          share/examples/. In the archive kinds, three allowances for the z3
          binaries (each match judged alone; every other match of the form
          still fails; the report notes the count, never the text): in
@@ -80,14 +82,15 @@ The checks (the numbers are those of section 10.5):
          z3 build links), then one file name ([A-Za-z0-9_.-]+, not `.`, no
          `..`), then the end of the string (a zero byte, or the end of the
          file); the byte before the match is a zero byte, or the match is at
-         the start of the file (C strings, as measured in the real file). A file that
-         starts with the magic of gzip, zip, xz, bzip2, zstd, 7z, lz4, rar,
-         compress or lzip, and an ELF file with a SHF_COMPRESSED section or a
-         section named .zdebug*, fail 3: their content cannot be checked. A
-         file listed in the --kind section of --external is checked by hash
-         only: a mismatch is `FAIL 3`; a listed path that is missing from
-         the tree, or is not a regular file (a link, a directory), fails 3
-         (the list has one section per archive kind, so it is exact).
+         the start of the file (C strings, as measured in the real file). A
+         file that starts with the magic of gzip, zip, xz, bzip2, zstd, 7z,
+         lz4, rar, compress or lzip, and an ELF file with a SHF_COMPRESSED
+         section or a section named .zdebug*, fail 3: their content cannot
+         be checked. A file listed in the --kind section of --external is
+         checked by hash only: a mismatch is `FAIL 3`; a listed path that is
+         missing from the tree, or is not a regular file (a link, a
+         directory), fails 3 (the list has one section per archive kind, so
+         it is exact).
   4a     no Microsoft or Apple name: libcmt*.lib, libucrt*.lib,
          libvcruntime*.lib, kernel32.lib, msvcrt*.lib, vcruntime*.dll,
          msvcp*.dll, *.sdk, MacOSX*, *.tbd (any case, and without trailing
@@ -1285,7 +1288,11 @@ def is_binary(data):
 # The machines of a COFF object (x86-64, x86, ARM64, ARM64EC, ARM).
 COFF_MACHINES = (0x8664, 0x014C, 0xAA64, 0xA641, 0x01C4)
 # The `ar` members that are tables, not files: the symbol tables (GNU, COFF,
-# BSD) and the long-name table.
+# BSD) and the long-name table. The two ARM64EC and ARM64X tables of
+# SPECIAL_MEMBERS (`/<ECSYMBOLS>/`, `/<HYBRIDMAP>/`) are left out of this
+# list on purpose: a member with one of those names is scanned as text, the
+# stricter choice. The classes of members go by name and first bytes; see
+# section 10.5 of docs/design/23-distribution.md for what that does not cover.
 TABLE_MEMBERS = (
     "/",
     "//",

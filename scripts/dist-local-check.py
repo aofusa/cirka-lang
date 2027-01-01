@@ -10,13 +10,19 @@ to publish, before they are published (R8's runbook calls it). CI never runs it
 with real values: the tests give it a fake env file.
 
 The values. From the env file, only the keys that start with CIRKA_REMOTE_, in
-the order of their first line: `KEY=VALUE` lines (an `export ` in front is
-dropped), with one pair of surrounding quotes stripped from the value;
-comments, blank lines and other keys are ignored. A key may be given on several
+the order of their first line: `KEY=VALUE` lines (white space around the `=`
+is allowed, and an `export ` in front is dropped), with one pair of
+surrounding quotes stripped from the value; comments, blank lines and other
+keys are ignored. A line that starts with CIRKA_REMOTE_ (after an optional
+`export `) and cannot be read as `KEY=VALUE` is a usage error (exit 2) that
+names only its line number, never its content. A key may be given on several
 lines: every distinct non-empty value of every line is searched, not only the
-last. A value with a trailing inline comment (white space, then `#`) is also
-searched with the comment cut off. This is what the script does; it does not
-claim to read the file as scripts/env.sh does.
+last. The inline comment of a line is cut from the raw text after the `=`, at
+the first `#` that is at the start or follows white space, and only then is the
+rest stripped and unquoted: `KEY=   # set me` is an empty value. A value with
+such a comment is searched both with the comment cut off and as given. This is
+what the script does; it does not claim to read the file as scripts/env.sh
+does.
 
 What is searched: every regular file of each argument, and every entry's path.
 An argument is an archive (.tar.xz, .tar.gz, .zip), read in memory, or an
@@ -24,17 +30,20 @@ unpacked directory, walked without following links. A link's target text is
 searched as text. The metadata of an archive is searched as text too: of a tar
 member its user and group names and every key and value of its PAX headers (the
 global ones count once for the archive); of a zip the archive comment and each
-entry's comment and extra field. A match in a member's metadata counts that
-member as a file; a match in the zip's archive comment or in the tar's global
-PAX headers counts one file for the archive. An unpacked directory has none.
+entry's comment, central extra field and local-header extra field; of a
+.tar.gz the gzip header's file name, comment and extra field; of a tar the
+bytes after its end (from the first zero block to the end of the decompressed
+stream). A match in a member's metadata counts that member as a file; a match
+in the zip's archive comment, the tar's global PAX headers, the gzip header or
+the bytes after the tar's end counts one file for the archive. An unpacked
+directory has none.
 
 A match: the value, case-insensitively, as a whole token (the character before
 and the character after, where there is one, is not an ASCII letter or digit);
 in a file's bytes as UTF-8 and as UTF-16LE, and in an entry's path; for a value
-with backslashes, also with each backslash turned into a slash, and with each
-backslash doubled (escaped strings); for a value with slashes, also with each
-slash turned into a backslash, and with each slash doubled into two backslashes.
-One rule for every value, whatever it is.
+with a separator (`\\` or `/`, mixed or not), also in three forms that turn
+every separator into one form: all `/`, all `\\`, and all doubled backslashes
+(escaped strings). One rule for every value, whatever it is.
 
 Three kinds of file. A binary is recognised by its first bytes, with the test
 of scripts/dist-scan.py (`is_binary`: ELF, Mach-O, PE, ar).
@@ -130,40 +139,51 @@ def unquote(value):
     return value
 
 
-def cut_comment(value):
-    """`value` with a trailing inline comment removed: cut at the first white
-    space that is followed by `#`, then stripped."""
-    m = re.search(r"\s#", value)
-    return value if m is None else value[: m.start()].strip()
+def cut_comment(raw):
+    """The raw text after the `=` with its inline comment removed: cut at the
+    first `#` that is at the start or follows white space (the cut is before
+    that white space). Nothing is stripped or unquoted here."""
+    m = re.search(r"(?:^|\s)#", raw)
+    return raw if m is None else raw[: m.start()]
 
 
 def read_env(path):
     """[(key, [value, ...])] of the CIRKA_REMOTE_ keys, in the order of their
     first line. The values of a key are every distinct non-empty value that a
-    line gives it, as given and (when that differs) with its trailing inline
-    comment cut off; the list is empty when every line for the key is empty."""
+    line gives it: the raw text after the `=` with its inline comment cut off
+    (then stripped and unquoted), and, when the line has a comment and a value
+    before it, the value as given; the list is empty when every line for the
+    key is empty. A CIRKA_REMOTE_ line that is not `KEY=VALUE` is a usage
+    error that names its line number only."""
     try:
         with open(path, "rb") as f:
             text = f.read().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         raise Usage("--env: the file cannot be read as UTF-8 text")
     values = {}
-    for raw in text.split("\n"):
+    for number, raw in enumerate(text.split("\n"), 1):
         # Leading white space and `export ` dropped, the key up to the first
-        # `=`, the value after it.
+        # `=` (white space around it allowed), the value after it.
         line = raw.lstrip()
         if line == "" or line.startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :]
+        m = re.match(r"export\s+", line)
+        if m is not None:
+            line = line[m.end() :]
         key, sep, value = line.partition("=")
-        if not sep or whole(r"[A-Za-z0-9_]+", key) is None or not key.startswith(KEY_PREFIX):
+        key = key.strip()
+        if not sep or whole(r"[A-Za-z0-9_]+", key) is None:
+            if line.startswith(KEY_PREFIX):
+                raise Usage(f"--env: line {number} cannot be read as KEY=VALUE")
+            continue
+        if not key.startswith(KEY_PREFIX):
             continue
         given = values.setdefault(key, {})
-        value = value.strip()
-        for v in (unquote(value), unquote(cut_comment(value))):
-            if v != "":
-                given[v] = None
+        cut = unquote(cut_comment(value).strip())
+        if cut == "":
+            continue  # the whole value is a comment (or empty)
+        for v in (cut, unquote(value.strip())):
+            given[v] = None
     return [(key, list(given)) for key, given in values.items()]
 
 
@@ -252,18 +272,61 @@ def tar_meta(m, global_headers):
     return out
 
 
+def gzip_header_texts(f):
+    """The texts of the first member's gzip header: its extra field, file name
+    and comment (RFC 1952: FLG bits FEXTRA, FNAME, FCOMMENT). Raises ValueError
+    when the header is not a gzip header."""
+    head = f.read(10)
+    if len(head) != 10 or head[:2] != b"\x1f\x8b":
+        raise ValueError("not a gzip header")
+    flags = head[3]
+    out = []
+    if flags & 0x04:  # FEXTRA: a 2-byte little-endian length, then that many bytes
+        length = f.read(2)
+        if len(length) != 2:
+            raise ValueError("short gzip header")
+        out.append(f.read(length[0] | (length[1] << 8)))
+    for bit in (0x08, 0x10):  # FNAME, FCOMMENT: zero-terminated
+        if flags & bit:
+            text = bytearray()
+            while True:
+                b = f.read(1)
+                if b == b"":
+                    raise ValueError("short gzip header")
+                if b == b"\x00":
+                    break
+                text += b
+            out.append(bytes(text))
+    return out
+
+
+def zip_local_extra(raw, info):
+    """The extra field of a zip entry's local header: 30 bytes, then the name,
+    then the extra field (whose length is the header's own, not the central
+    directory's)."""
+    raw.seek(info.header_offset)
+    head = raw.read(30)
+    if len(head) != 30 or head[:4] != b"PK\x03\x04":
+        raise ValueError("bad local header")
+    name_len = head[26] | (head[27] << 8)
+    extra_len = head[28] | (head[29] << 8)
+    raw.seek(info.header_offset + 30 + name_len)
+    return raw.read(extra_len)
+
+
 def archive_entries(path, n, archive_meta):
     """The entries of an archive, read in memory. The metadata of the archive
-    itself (a zip's comment, a tar's global PAX headers) is appended to
-    `archive_meta`, complete once the entries have been read."""
+    itself (a zip's comment, a tar's global PAX headers, a .tar.gz's gzip
+    header, the bytes after a tar's end) is appended to `archive_meta`,
+    complete once the entries have been read."""
     low = path.lower()
     try:
         if low.endswith(".zip"):
-            with zipfile.ZipFile(path) as z:
+            with zipfile.ZipFile(path) as z, open(path, "rb") as raw:
                 archive_meta.append(z.comment)
                 for info in z.infolist():
                     name = info.filename.rstrip("/")
-                    meta = (info.comment, info.extra)
+                    meta = (info.comment, info.extra, zip_local_extra(raw, info))
                     if info.is_dir():
                         yield Entry(name, "dir", b"", meta)
                     elif stat.S_ISLNK(info.external_attr >> 16):
@@ -271,6 +334,9 @@ def archive_entries(path, n, archive_meta):
                     else:
                         yield Entry(name, "file", z.read(info), meta)
             return
+        if not low.endswith(".tar.xz"):
+            with open(path, "rb") as raw:
+                archive_meta.extend(gzip_header_texts(raw))
         mode = "r:xz" if low.endswith(".tar.xz") else "r:gz"
         with tarfile.open(path, mode) as t:
             for m in t:
@@ -287,6 +353,10 @@ def archive_entries(path, n, archive_meta):
                     yield Entry(name, "other", b"", meta)
             for key, value in t.pax_headers.items():
                 archive_meta.extend((text_bytes(str(key)), text_bytes(str(value))))
+            # After the last member the stream sits just past the first zero
+            # block (the end marker): what follows it, to the end of the
+            # decompressed stream, is metadata too.
+            archive_meta.append(t.fileobj.read())
     except Exception:  # a corrupt or unreadable archive: never a traceback
         raise Usage(f"argument {n}: the archive cannot be read")
 
@@ -339,10 +409,11 @@ class Value:
         forms = []
         for text in texts:
             forms.append(text)
-            if "\\" in text:
-                forms += [text.replace("\\", "/"), text.replace("\\", "\\\\")]
-            if "/" in text:
-                forms += [text.replace("/", "\\"), text.replace("/", "\\\\")]
+            if re.search(r"[\\/]", text):
+                # Every separator, `\` or `/`, into one form: all `/`, all
+                # `\`, all doubled backslashes (mixed values included).
+                for sep in ("/", "\\", "\\\\"):
+                    forms.append("".join(sep if c in "\\/" else c for c in text))
         self.narrow = []
         self.wide = []
         for f in dict.fromkeys(forms):

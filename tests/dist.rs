@@ -4832,6 +4832,37 @@ fn scan_gives_each_text_member_of_an_ar_the_full_ssh_form() {
         ]),
     );
     assert_scan_passes(&c.run());
+    // The other symbol tables are binary members too: the GNU `/SYM64/`, and
+    // the BSD `__.SYMDEF SORTED`, `__.SYMDEF_64` and `__.SYMDEF_64 SORTED`
+    // (each alone, with its name padded with zero bytes to a multiple of 4).
+    let bsd_tables: Vec<(String, Vec<u8>)> =
+        ["__.SYMDEF SORTED", "__.SYMDEF_64", "__.SYMDEF_64 SORTED"]
+            .iter()
+            .map(|name| {
+                let width = name.len().div_ceil(4) * 4;
+                let mut payload = name.as_bytes().to_vec();
+                payload.resize(width, 0);
+                payload.extend_from_slice(&shapes);
+                (format!("#1/{width}"), payload)
+            })
+            .collect();
+    let mut tables: Vec<(&str, &[u8])> = vec![("/SYM64/", shapes.as_slice())];
+    tables.extend(bsd_tables.iter().map(|(n, p)| (n.as_str(), p.as_slice())));
+    for table in &tables {
+        let c = Case::new();
+        c.put(
+            "lib/libx.a",
+            &ar_raw(&[*table, ("x.o", binaries[0].as_slice())]),
+        );
+        assert_scan_passes(&c.run());
+    }
+    // A name that is none of the tables is a text member.
+    let c = Case::new();
+    c.put(
+        "lib/libx.a",
+        &ar_raw(&[("__.SYMDEF_32", shapes.as_slice())]),
+    );
+    assert_scan_fails(&c.run(), "3", "lib/libx.a");
     // Any other member is text: the same bytes fail once, naming the member by
     // its number and never printing the text.
     let text = [b"a text member\n".to_vec(), shapes.clone()].concat();
@@ -5290,6 +5321,16 @@ fn scan_allows_file_names_in_llvm_mingws_build_directory_in_libexec_z3_exe_only(
     ] {
         let out = z3_exe_case(&tail).run();
         assert_scan_fails(&out, "3", "libexec/z3.exe");
+    }
+    // A name that ends at the end of the file passes, for each of the two
+    // directories.
+    for tail in [
+        format!("\0{src}cxa_demangle.cpp").into_bytes(),
+        format!("\0{demangle}Utility.h").into_bytes(),
+    ] {
+        let out = z3_exe_case(&tail).run();
+        assert_scan_passes(&out);
+        assert_never_printed(&out);
     }
     // Both directories, with one name each, pass in the same file.
     let both = c_strings(&src, &["cxa_demangle.cpp", "demangle/Utility.h"]);
@@ -9288,15 +9329,110 @@ fn local_check_finds_a_value_with_slashes_written_with_backslashes() {
     assert_eq!(out.code, 1);
 }
 
+#[test]
+fn local_check_finds_a_value_with_mixed_separators_in_every_one_form() {
+    let c = LocalCase::new("local-mixed");
+    c.set_env("CIRKA_REMOTE_A_HOST=C:\\aa/bb\n");
+    // A file that holds the value as given, with every separator a slash, with
+    // every separator a backslash, and with every separator two backslashes.
+    c.put("share/m1.txt", b"cd C:\\aa/bb\n");
+    c.put("share/m2.txt", b"cd C:/aa/bb\n");
+    c.put("share/m3.txt", b"cd C:\\aa\\bb\n");
+    c.put("share/m4.txt", b"p = \"C:\\\\aa\\\\bb\"");
+    // The other mix (a slash, then a backslash) is none of the forms.
+    c.put("share/m5.txt", b"cd C:/aa\\bb\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: 4 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 5 files, 7 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+#[test]
+fn local_check_cuts_the_comment_from_the_raw_value() {
+    let c = LocalCase::new("local-comment");
+    c.put("share/a.txt", b"# set me\n");
+    c.put("share/b.txt", b"notevalx\n");
+    // A line whose value is only a comment is empty: nothing is searched, not
+    // even the comment's text.
+    c.set_env("CIRKA_REMOTE_A_HOST=   # set me\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: empty, not searched\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 2 files, 4 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 0);
+    // A value with a comment after it is still found.
+    c.set_env("CIRKA_REMOTE_A_HOST=   # set me\nCIRKA_REMOTE_B_HOST=notevalx # a note\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: empty, not searched\n\
+         CIRKA_REMOTE_B_HOST: 1 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 2 files, 4 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+}
+
+#[test]
+fn local_check_reads_spaced_and_exported_lines_and_refuses_unreadable_ones() {
+    let c = LocalCase::new("local-lines");
+    c.put("share/x.txt", b"xvalue9\n");
+    c.put("share/y.txt", b"yvalue8\n");
+    // White space around the `=`, and an `export ` in front.
+    c.set_env("CIRKA_REMOTE_X_HOST = xvalue9\nexport CIRKA_REMOTE_Y_HOST=yvalue8\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_X_HOST: 1 files\n\
+         CIRKA_REMOTE_Y_HOST: 1 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 2 files, 4 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+    // A CIRKA_REMOTE_ line that is not `KEY=VALUE` is a usage error that names
+    // its line number only: neither the line nor its value is printed.
+    for text in [
+        "OTHER=1\nCIRKA_REMOTE_X v\n",
+        "OTHER=1\nexport CIRKA_REMOTE_X v\n",
+    ] {
+        c.set_env(text);
+        let out = c.run(&[]);
+        assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{}", out.stdout);
+        assert_eq!(
+            out.stderr,
+            "dist-local-check: --env: line 2 cannot be read as KEY=VALUE\n"
+        );
+        assert!(!out.stderr.contains("CIRKA_REMOTE_X v"), "{}", out.stderr);
+        assert!(
+            out.stderr
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .all(|word| word != "v"),
+            "{}",
+            out.stderr
+        );
+    }
+}
+
 /// Writes a tar.gz or a zip with the fake value (argv[3]) in the metadata that
 /// `argv[1]` names, and nowhere else: each of the three members is `x`.
 ///   tar: `tar-uname`, `tar-gname`, `tar-pax` (a PAX `comment` of one member),
 ///        `tar-global` (a global PAX header), `tar-all` (each of the first
-///        three in another member), `tar-clean`;
+///        three in another member), `tar-clean`, `tar-gzname` (the gzip
+///        header's file name), `tar-end` (after the end marker);
 ///   zip: `zip-comment` (the archive comment), `zip-entry` (an entry's comment),
-///        `zip-extra` (an entry's extra field), `zip-all`, `zip-clean`.
+///        `zip-extra` (an entry's central extra field), `zip-local` (one
+///        entry's local-header extra field only), `zip-all`, `zip-clean`.
 const LOCAL_META: &str = r#"
-import io, struct, sys, tarfile, zipfile
+import gzip, io, struct, sys, tarfile, zipfile, zlib
 mode, out, value = sys.argv[1:4]
 note = "see " + value + " here"
 names = ["top/a", "top/b", "top/c"]
@@ -9304,9 +9440,11 @@ if mode.startswith("tar"):
     kinds = {
         "tar-uname": ["uname"], "tar-gname": ["gname"], "tar-pax": ["pax"],
         "tar-all": ["uname", "gname", "pax"], "tar-global": [], "tar-clean": [],
+        "tar-gzname": [], "tar-end": [],
     }[mode]
     glob = {"comment": note} if mode == "tar-global" else None
-    with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=glob) as t:
+
+    def members(t):
         for i, name in enumerate(names):
             ti = tarfile.TarInfo(name)
             ti.size = 2
@@ -9318,6 +9456,40 @@ if mode.startswith("tar"):
             if kind == "pax":
                 ti.pax_headers = {"comment": note}
             t.addfile(ti, io.BytesIO(b"x\n"))
+
+    if mode == "tar-gzname":
+        with open(out, "wb") as f, gzip.GzipFile(filename=note, fileobj=f, mode="wb") as g:
+            with tarfile.open(fileobj=g, mode="w", format=tarfile.PAX_FORMAT) as t:
+                members(t)
+    elif mode == "tar-end":
+        bio = io.BytesIO()
+        with tarfile.open(fileobj=bio, mode="w", format=tarfile.PAX_FORMAT) as t:
+            members(t)
+        raw = bio.getvalue()
+        used = (len(raw.rstrip(bytes(1))) + 511) // 512 * 512
+        with gzip.open(out, "wb") as g:
+            g.write(raw[:used] + bytes(1024) + note.encode())
+    else:
+        with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=glob) as t:
+            members(t)
+elif mode == "zip-local":
+    # A zip written by hand: the value is in the local header's extra field of
+    # the second entry only (zipfile would write it to the central one too).
+    body = io.BytesIO()
+    central = []
+    for i, name in enumerate(names):
+        nb, data = name.encode(), b"x\n"
+        extra = b"\x99\x99" + struct.pack("<H", len(note)) + note.encode() if i == 1 else b""
+        crc = zlib.crc32(data)
+        offset = body.tell()
+        body.write(struct.pack("<4sHHHHHIIIHH", b"PK\3\4", 20, 0, 0, 0, 33, crc, 2, 2, len(nb), len(extra)))
+        body.write(nb + extra + data)
+        central.append(struct.pack("<4sHHHHHHIIIHHHHHII", b"PK\1\2", 20, 20, 0, 0, 0, 33, crc, 2, 2, len(nb), 0, 0, 0, 0, 0, offset) + nb)
+    start = body.tell()
+    for record in central:
+        body.write(record)
+    body.write(struct.pack("<4sHHHHIIH", b"PK\5\6", 0, 0, 3, 3, body.tell() - start, start, 0))
+    open(out, "wb").write(body.getvalue())
 else:
     with zipfile.ZipFile(out, "w") as z:
         if mode in ("zip-comment", "zip-all"):
@@ -9343,9 +9515,15 @@ fn local_check_searches_the_metadata_of_archives() {
         // A global PAX header counts one file for the archive, not one per member.
         ("tar-global", "m.tar.gz", 1),
         ("tar-clean", "m.tar.gz", 0),
+        // The gzip header's file name, and what follows the tar's end marker,
+        // count one file for the archive.
+        ("tar-gzname", "m.tar.gz", 1),
+        ("tar-end", "m.tar.gz", 1),
         ("zip-comment", "m.zip", 1),
         ("zip-entry", "m.zip", 1),
         ("zip-extra", "m.zip", 1),
+        // The local header's extra field of one entry counts that entry.
+        ("zip-local", "m.zip", 1),
         ("zip-all", "m.zip", 3),
         ("zip-clean", "m.zip", 0),
     ] {
