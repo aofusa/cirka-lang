@@ -7,7 +7,8 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
 "archive" instead of a real one).
 
     products OUT ROOTS          OUT/<os>/ (linux, windows, macos) as
-                                scripts/dist-products.sh writes them, with a
+                                scripts/dist-products.sh writes them (the Rust
+                                texts under share/licenses/rust/ too), with a
                                 SHA256SUMS; ROOTS is the comma-separated
                                 names of lib_roots()
     sums DIR                    (re)writes DIR/SHA256SUMS
@@ -288,6 +289,9 @@ SDK_FILES = {
     f"{SDK_FRAMEWORK}/Versions/A/Foo.tbd": b"--- fake tbd of Foo\n",
     f"{SDK_FRAMEWORK}/Versions/A/Headers/Foo.h": b"/* fake Foo.h */\n",
     "usr/share/licenses/open-sdk/A licence.txt": b"a licence with a space in its name\n",
+    # The two texts that the archives copy into share/licenses/open-sdk/ (R7a).
+    "usr/share/licenses/open-sdk/LICENSES.md": b"| fake | LICENSES.md of the Open SDK |\n",
+    "README.LICENSE.txt": b"the fake README.LICENSE.txt of the Open SDK\n",
 }
 SDK_LINKS = {
     f"{SDK_FRAMEWORK}/Versions/Current": "A",
@@ -418,8 +422,17 @@ def cmd_products(out, roots):
             files[f"lib/cirkalang/{r}/Main.cirka"] = 0o644
             files[f"lib/cirkalang/{r}/sub/More.cirka"] = 0o644
         files["lib/cirka/include/cirka_lib.h"] = 0o644
+        # The Rust texts that dist-products.sh copies from the toolchain (R7a).
+        for rel in ("COPYRIGHT-library.html", "licenses/Apache-2.0.txt", "licenses/MIT.txt"):
+            files[f"share/licenses/rust/{rel}"] = 0o644
         for rel, mode in files.items():
-            write(os.path.join(base, rel), f"{name}:{rel}\n".encode(), mode)
+            text = f"{name}:{rel}\n"
+            if name == "macos" and rel == "bin/cirka":
+                # The real macOS cirka is linked by zig and holds names of zig's
+                # compiler_rt (`compiler_rt.<module>.<function>`); the scan asks
+                # for zig's texts because of them (R7a, 23 section 8.4).
+                text += "compiler_rt.cos.cos\n"
+            write(os.path.join(base, rel), text.encode(), mode)
         write_sums(base)
 
 

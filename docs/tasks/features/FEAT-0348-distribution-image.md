@@ -68,3 +68,4 @@
 - 取得する SDK を層に入れない理由は 23 §3・§9 を見る。macOS の SDK は、今の `docker/Dockerfile.macos` のベースイメージが第三者の置き場から取っていて、公開するイメージは真似ず、Open SDK を使う (23 §5)。ビルド用イメージの置き換えは D5、CI の Windows の mingw-w64 への切り替えは D6 (どちらも公開の条件ではない)。
 - llvm-mingw の共有ライブラリは全ターゲットを含むので、軽いイメージが小さくならないかもしれない。そのときは X86 だけの LLVM (23 §8.1 の C) などを比べる。
 - bake の named context が CI の Docker で使えるかは、最初に確かめる (23 §14 の 12)。入口の `setpriv` が rootless の Docker・Docker Desktop で想定どおり動くかも確かめる (23 §14 の 17)。
+- 公開前の検査の 6 (`scripts/dist-scan.py`) は、zig のライセンス文 (`share/licenses/zig/LICENSE` と `musl-COPYRIGHT`) を `light` と `full` の木には `--licences` でしか求めない (求めるのは、macos の種類と、compiler_rt の名前のあるバイナリを持つアーカイブの種類だけ。23 §10.5)。だから、zig でリンクしたバイナリ (macOS 向けの `cirka` など) を持つイメージは、この 2 つの文を `--licences` の一覧に入れて求めなければならない。

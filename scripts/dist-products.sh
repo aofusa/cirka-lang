@@ -64,6 +64,24 @@
 #                              here: the names are read from that function)
 #   lib/cirka/include/cirka_lib.h
 #                              crates/cirka-runtime/include/cirka_lib.h
+#   share/licenses/rust/COPYRIGHT-library.html, share/licenses/rust/licenses/*
+#                              the Rust texts (FEAT-0347 R7a, 23 section 8.4):
+#                              the standard library is linked into cirka and
+#                              the runtimes, so each product carries the
+#                              copyright file and the licence texts of the
+#                              pinned toolchain, $(rustc --print sysroot)/
+#                              share/doc/rust/ (rustc is run in this checkout,
+#                              so rustup picks the channel of
+#                              rust-toolchain.toml, the one the images install;
+#                              `rustc --version` must say it). A toolchain
+#                              without them stops the run before any build:
+#                              nothing is fetched and nothing is taken from the
+#                              repository instead. Every package of Cargo.lock
+#                              is a path package, so these are all the Rust
+#                              texts: a package whose `source` is not null in
+#                              `cargo metadata --locked --offline` (a crate from
+#                              a registry or git, which would need its own
+#                              texts) stops the run too, named.
 # so that the archives (dist-archive.sh, R5) and the image (FEAT-0348) take
 # everything from this directory and nothing from the tree again. OUT/<os>/
 # SHA256SUMS lists every file but itself as `sha256sum` lines, the paths
@@ -323,6 +341,16 @@ EOF
     mkdir -p "$out/$name/lib/cirka/include"
     cp "$header" "$out/$name/lib/cirka/include/cirka_lib.h"
     chmod 644 "$out/$name/lib/cirka/include/cirka_lib.h"
+    # The Rust texts of the pinned toolchain (23 section 8.4).
+    mkdir -p "$out/$name/share/licenses/rust/licenses"
+    cp "$rust_doc/COPYRIGHT-library.html" "$out/$name/share/licenses/rust/COPYRIGHT-library.html"
+    chmod 644 "$out/$name/share/licenses/rust/COPYRIGHT-library.html"
+    while IFS= read -r src; do
+        cp "$rust_doc/licenses/$src" "$out/$name/share/licenses/rust/licenses/$src"
+        chmod 644 "$out/$name/share/licenses/rust/licenses/$src"
+    done <<EOF
+$rust_texts
+EOF
     write_sums "$out/$name"
     echo "==> $out/$name"
     cat "$out/$name/SHA256SUMS"
@@ -401,6 +429,72 @@ if ! git diff --quiet HEAD -- lib/cirkalang crates/cirka-runtime/include; then
     git diff --stat HEAD -- lib/cirkalang crates/cirka-runtime/include >&2 || true
     exit 1
 fi
+
+# The Rust texts and the guard against registry crates (23 section 8.4), before
+# any build.
+# The channel is read as TOML, as the CI job that installs the toolchain reads it.
+channel="$(python3 -I -B - <<'PY'
+import tomllib
+
+with open("rust-toolchain.toml", "rb") as f:
+    print(tomllib.load(f)["toolchain"]["channel"])
+PY
+)" || { echo "dist-products: no channel in rust-toolchain.toml" >&2; exit 1; }
+[ -n "$channel" ] || { echo "dist-products: no channel in rust-toolchain.toml" >&2; exit 1; }
+rust_version="$(rustc --version)" \
+    || { echo "dist-products: rustc --version failed: the Rust texts come from the pinned toolchain (23 section 8.4)" >&2; exit 1; }
+case "$rust_version" in
+    "rustc $channel "*) ;;
+    *)
+        echo "dist-products: rustc is not the channel $channel of rust-toolchain.toml ($rust_version): the Rust texts must be the pinned toolchain's (23 section 8.4)" >&2
+        exit 1
+        ;;
+esac
+rust_sysroot="$(rustc --print sysroot)" \
+    || { echo "dist-products: rustc --print sysroot failed" >&2; exit 1; }
+rust_doc="$rust_sysroot/share/doc/rust"
+rust_texts="$(find "$rust_doc/licenses" -maxdepth 1 -type f -size +0c -printf '%f\n' 2>/dev/null | LC_ALL=C sort || true)"
+if [ ! -f "$rust_doc/COPYRIGHT-library.html" ] || [ -L "$rust_doc/COPYRIGHT-library.html" ] \
+    || [ ! -s "$rust_doc/COPYRIGHT-library.html" ] || [ -z "$rust_texts" ]; then
+    echo "dist-products: the toolchain $channel has no share/doc/rust/COPYRIGHT-library.html or no licence text in share/doc/rust/licenses/ (23 section 8.4); nothing is fetched instead" >&2
+    exit 1
+fi
+# Every entry of the directory is a non-empty regular file (a link, a directory
+# and an empty file are named, not dropped).
+odd="$(find "$rust_doc/licenses" -mindepth 1 -maxdepth 1 ! \( -type f -size +0c \) -printf '%f\n' 2>/dev/null | LC_ALL=C sort | LC_ALL=C tr -c 'A-Za-z0-9._+\n-' '?' | tr '\n' ' ' || true)"
+if [ -n "$odd" ]; then
+    echo "dist-products: share/doc/rust/licenses/ of the toolchain has entries that are not non-empty regular files: $odd(23 section 8.4)" >&2
+    exit 1
+fi
+while IFS= read -r f; do
+    case "$f" in
+        *[!A-Za-z0-9._+-]* | .*)
+            echo "dist-products: share/doc/rust/licenses/ of the toolchain has a file name that is not plain" >&2
+            exit 1
+            ;;
+    esac
+done <<EOF
+$rust_texts
+EOF
+registry_py='
+import json, sys
+try:
+    packages = json.load(sys.stdin)["packages"]
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)
+for p in packages:
+    if p.get("source") is not None:
+        print("%s %s (%s)" % (p.get("name"), p.get("version"), p.get("source")))
+'
+meta="$(cargo metadata --locked --offline --format-version 1 --manifest-path "$root/Cargo.toml")" \
+    || { echo "dist-products: cargo metadata --locked --offline failed" >&2; exit 1; }
+crates="$(printf '%s' "$meta" | python3 -I -B -c "$registry_py")" \
+    || { echo "dist-products: the output of cargo metadata cannot be read" >&2; exit 1; }
+if [ -n "$crates" ]; then
+    echo "dist-products: packages that are not path packages: $(printf '%s' "$crates" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). Their licence texts are not collected: a crate from a registry or git needs its own texts in share/licenses/ first (23 section 8.4)" >&2
+    exit 1
+fi
+echo "==> dist-products: the Rust texts of $rust_version: COPYRIGHT-library.html and $(printf '%s\n' "$rust_texts" | wc -l) licence texts; no registry crate"
 
 if [ -n "$from" ]; then
     commits_ok || exit 1

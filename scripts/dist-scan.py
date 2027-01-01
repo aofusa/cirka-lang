@@ -87,7 +87,33 @@ The checks (the numbers are those of section 10.5):
          private key headers, GitHub tokens (ghp_ and its kin, github_pat_),
          cloud access key ids (AWS, Google API), Slack tokens.
   6      every path of --licences is a non-empty regular file of
-         share/licenses/.
+         share/licenses/. For the archive kinds (linux, windows, macos) it
+         also requires, whatever --licences says (FEAT-0347 R7a; 23
+         sections 5.6, 8.2, 8.4), each of these as a non-empty regular file:
+         README.txt; share/licenses/cirka/LICENSE-MIT and LICENSE-APACHE;
+         share/licenses/rust/COPYRIGHT-library.html and at least one file
+         in share/licenses/rust/licenses/; share/licenses/llvm-project/
+         <part>/LICENSE.TXT for llvm, clang and lld (and compiler-rt and
+         libunwind for linux and windows, and libcxx and libcxxabi for
+         windows); the six texts of share/licenses/mingw-w64/ for linux and
+         windows (and whenever lib/cirka/sysroot/x86_64-w64-mingw32 is
+         there); share/licenses/z3/LICENSE.txt whenever libexec/ holds an
+         entry whose name starts with z3; and, for linux and macos (and
+         whenever lib/cirka/sysroot/macos is there), the Open SDK's
+         share/licenses/open-sdk/SOURCE-OFFER.txt, README.LICENSE.txt,
+         LICENSE, LICENSES.md, libiconv/COPYING.LIB, the three
+         libiconv/head-of-*.h.txt and ncurses/head-of-curses.h.in.txt. Also
+         (FEAT-0347 R7a fix 1): share/licenses/zig/LICENSE and
+         share/licenses/zig/musl-COPYRIGHT for macos, and for any archive kind
+         whose tree has a regular file below bin/ or libexec/ with a name of
+         zig's compiler_rt in it (the bytes `compiler_rt.<module>.<function>`:
+         lower-case letters, digits and `_` in the module, then `.` and a
+         letter or `_`; the path of that file is never printed); and, when
+         lib/cirka/sysroot/macos/MacOSX11.3.sdk/usr/share/licenses/open-sdk/
+         is in the tree, share/licenses/open-sdk/<rel> for each of its regular
+         files, a regular file with the same bytes. Each
+         missing path is one failure, named. The light and full kinds (the
+         images, FEAT-0348) have only --licences.
   6a     --kind light only: no cross part (anything under lib/cirka/sysroot/,
          a windows or macos runtime of lib/cirka/rt/, a windows or darwin
          directory of the clang resource directory, any name with mingw, the
@@ -368,6 +394,45 @@ SDK_NAME_RULES = ("*.sdk", "macosx*", "*.tbd")
 CRED_FILES = (".netrc", ".git-credentials", ".npmrc", ".pypirc")
 CRED_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 CROSS_LINKERS = ("ld64.lld", "lld-link", "lld-link.exe")
+
+# Check 6 of the archive kinds (FEAT-0347 R7a): the texts that every archive of
+# the kind holds, whatever --licences lists (23 sections 5.6, 8.2 and 8.4).
+ARCHIVE_KINDS = ("linux", "windows", "macos")
+LLVM_PARTS = {
+    "linux": ("llvm", "clang", "lld", "compiler-rt", "libunwind"),
+    "windows": ("llvm", "clang", "lld", "compiler-rt", "libunwind", "libcxx", "libcxxabi"),
+    "macos": ("llvm", "clang", "lld"),
+}
+MINGW_TEXTS = (
+    "CHANGE-NOTICE-libmingwex.a.txt",
+    "COPYING.MinGW-w64-runtime.txt",
+    "DISCLAIMER",
+    "DISCLAIMER.PD",
+    "head-of-stdio-mingw_pformat.c.txt",
+    "head-of-stdio-strtok_r.c.txt",
+)
+OPEN_SDK_TEXTS = (
+    "SOURCE-OFFER.txt",
+    "README.LICENSE.txt",
+    "LICENSE",
+    "LICENSES.md",
+    "libiconv/COPYING.LIB",
+    "libiconv/head-of-iconv.h.txt",
+    "libiconv/head-of-libcharset.h.txt",
+    "libiconv/head-of-localcharset.h.txt",
+    "ncurses/head-of-curses.h.in.txt",
+)
+RUST_TEXT_DIR = "share/licenses/rust/licenses"
+# zig's texts (FEAT-0347 R7a fix 1; 23 section 8.4): the macOS cirka is linked
+# by zig and holds modules of zig's compiler_rt (each named
+# `compiler_rt.<module>.<function>` in the symbols). The macos kind needs the
+# texts; so does any archive kind with such a name in a file of bin/ or libexec/.
+ZIG_TEXTS = ("LICENSE", "musl-COPYRIGHT")
+ZIG_RT_NAME = re.compile(rb"compiler_rt\.[a-z0-9_]+\.[A-Za-z_]")
+ZIG_RT_DIRS = ("bin/", "libexec/")
+# The Open SDK's own licence tree, and where an archive copies it.
+SDK_LICENCE_TREE = MAC_SYSROOT + "/" + SDK_NAME + "/usr/share/licenses/open-sdk/"
+SDK_LICENCE_COPY = "share/licenses/open-sdk/"
 
 
 # ------------------------------------------------------------ reading lists
@@ -1278,6 +1343,79 @@ def sdk_status(rel, kind, digest, target, open_sdk, open_links):
 # ------------------------------------------------------------------ the scan
 
 
+def archive_texts(kind, entries, zig_rt=False):
+    """Check 6 of an archive kind: the paths it must hold, each with the
+    reason that a failure gives; the directory that must hold a text.
+    `zig_rt`: a file of bin/ or libexec/ holds a name of zig's compiler_rt."""
+    if kind not in ARCHIVE_KINDS:
+        return [], None
+    rels = {e.rel for e in entries}
+    lic = "a licence text of every archive of this kind, 23 section 8.4"
+    out = [("README.txt", "every archive has README.txt, 23 section 8.2")]
+    out += [(f"share/licenses/cirka/{f}", lic) for f in ("LICENSE-MIT", "LICENSE-APACHE")]
+    out.append(("share/licenses/rust/COPYRIGHT-library.html", lic))
+    out += [(f"share/licenses/llvm-project/{p}/LICENSE.TXT", lic) for p in LLVM_PARTS[kind]]
+    if kind in ("linux", "windows") or "lib/cirka/sysroot/x86_64-w64-mingw32" in rels:
+        out += [(f"share/licenses/mingw-w64/{t}", "a text of the mingw-w64 files, 23 section 4.5") for t in MINGW_TEXTS]
+    if kind in ("linux", "macos") or MAC_SYSROOT in rels:
+        out += [
+            (f"share/licenses/open-sdk/{t}", "a text or the source offer of the Open SDK, 23 section 5.6")
+            for t in OPEN_SDK_TEXTS
+        ]
+    if kind == "macos" or zig_rt:
+        out += [
+            (f"share/licenses/zig/{t}", "zig's compiler_rt is in the archive (the macos kind, or a file of bin/ or libexec/ has its names), 23 section 8.4")
+            for t in ZIG_TEXTS
+        ]
+    z3 = [r for r in rels if r.startswith("libexec/") and "/" not in r[8:] and r[8:].lower().startswith("z3")]
+    if z3:
+        out.append(("share/licenses/z3/LICENSE.txt", "libexec/ holds z3, 23 section 8.4"))
+    return out, (RUST_TEXT_DIR, lic)
+
+
+def check_text_file(tree, rel, reason, rep):
+    """Check 6 of one path: a non-empty regular file (a link is not one)."""
+    try:
+        st = os.lstat(os.path.join(tree, *rel.split("/")))
+    except FileNotFoundError:
+        rep.fail("6", rel, f"missing ({reason})" if reason else "missing")
+        return
+    except NotADirectoryError:
+        rep.fail("6", rel, f"missing ({reason})" if reason else "missing")
+        return
+    except OSError as ex:
+        raise Usage(f"cannot look at a licence text: {ex.strerror}")
+    if not stat.S_ISREG(st.st_mode):
+        rep.fail("6", rel, "not a regular file")
+    elif st.st_size == 0:
+        rep.fail("6", rel, "empty")
+
+
+def check_sdk_licence_copies(tree, entries, seen, rep):
+    """Check 6, the Open SDK's licence tree: when the tree holds
+    lib/cirka/sysroot/macos/<sdk>/usr/share/licenses/open-sdk/, every regular
+    file of it is also a regular file of share/licenses/open-sdk/ with the same
+    bytes (23 sections 8.2 and 8.4). A path that the scan has already asked for
+    (`seen`) and found missing is not named twice."""
+    for e in entries:
+        if e.kind != "file" or not e.rel.startswith(SDK_LICENCE_TREE):
+            continue
+        rel = SDK_LICENCE_COPY + e.rel[len(SDK_LICENCE_TREE) :]
+        try:
+            st = os.lstat(os.path.join(tree, *rel.split("/")))
+        except (FileNotFoundError, NotADirectoryError):
+            if rel not in seen:
+                rep.fail("6", rel, "missing (the Open SDK's licence tree is copied whole, 23 section 8.4)")
+            continue
+        except OSError as ex:
+            raise Usage(f"cannot look at a licence text: {ex.strerror}")
+        if not stat.S_ISREG(st.st_mode):
+            if rel not in seen:
+                rep.fail("6", rel, "not a regular file")
+        elif read_bytes(os.path.join(tree, *rel.split("/"))) != read_bytes(e.path):
+            rep.fail("6", rel, "differs from the Open SDK's own copy")
+
+
 def scan(args):
     tree = os.path.abspath(args.tree)
     if not os.path.isdir(tree):
@@ -1287,6 +1425,7 @@ def scan(args):
     open_sdk = read_hashes(args.open_sdk, "--open-sdk", dot_slash=True)
     open_links = read_symlinks(args.open_sdk_symlinks, "--open-sdk-symlinks")
     licences = read_licences(args.licences, "--licences")
+    zig_rt = False
     apple = None
     if args.apple_sdk:
         apple = set(read_hashes(args.apple_sdk, "--apple-sdk", check_paths=False).values())
@@ -1375,20 +1514,31 @@ def scan(args):
             check_4d(rel, data, rep)
         if data[:4] == b"\x7fELF":
             check_6b(rel, e.path, data, readelf, rep)
+        if not zig_rt and rel.startswith(ZIG_RT_DIRS) and ZIG_RT_NAME.search(data):
+            zig_rt = True
 
+    wanted, text_dir = archive_texts(args.kind, entries, zig_rt)
+    seen = set()
     for lic in licences:
         rel = "share/licenses/" + lic
-        try:
-            st = os.lstat(os.path.join(tree, *rel.split("/")))
-        except FileNotFoundError:
-            rep.fail("6", rel, "missing")
-            continue
-        except OSError as ex:
-            raise Usage(f"cannot look at a licence text: {ex.strerror}")
-        if not stat.S_ISREG(st.st_mode):
-            rep.fail("6", rel, "not a regular file")
-        elif st.st_size == 0:
-            rep.fail("6", rel, "empty")
+        seen.add(rel)
+        check_text_file(tree, rel, None, rep)
+    for rel, reason in wanted:
+        if rel not in seen:
+            seen.add(rel)
+            check_text_file(tree, rel, reason, rep)
+    if args.kind in ARCHIVE_KINDS:
+        check_sdk_licence_copies(tree, entries, seen, rep)
+    if text_dir:
+        d, reason = text_dir
+        found = [
+            e
+            for e in entries
+            if e.kind == "file" and e.rel.startswith(d + "/") and "/" not in e.rel[len(d) + 1 :]
+            and os.lstat(e.path).st_size > 0
+        ]
+        if not found:
+            rep.fail("6", d, f"holds no licence text ({reason})")
 
     for line in rep.lines(args.kind, len(entries)):
         print(line)

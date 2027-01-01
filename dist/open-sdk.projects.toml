@@ -1,0 +1,363 @@
+# dist/open-sdk.projects.toml: where the files of the Open SDK come from, for its source
+# offer (FEAT-0347 R7a, 23-distribution.md 5.6 and 8.4).
+#
+# Our own table of facts. The projects are the ones that the SDK's own record names
+# (OpenSDK.json in the SDK, under 0BSD), at the release that dist/pins.toml pins for
+# [open-sdk] (`sdk_release`, checked against the pin). For every [[git]] entry, the
+# commit is what the tag points to in `repository` (`git ls-remote`, the tag peeled),
+# read on 2027-01-01; each equals the commit that OpenSDK.json records.
+# 43 of the 56 tags are also those of Apple's release.json for macOS 11.3
+# (distribution-macOS, tag macos-113). That file names AvailabilityVersions-80.1, but the
+# SDK's files come from AvailabilityVersions-138.7. The other 12 projects are not in it.
+# The SHA-256 of [sqlite] was checked on the archive downloaded from sqlite.org.
+# [opengl-registry] is the source of OpenGL.framework's headers that the SDK's LICENSES.md
+# names; the SDK records no tag or commit for it.
+# scripts/dist-source-offer.py reads this table. Change it only together with the pin
+# of [open-sdk], and make the source offer again (a test compares it with the output).
+
+sdk_release = "c5f472a"
+
+[[git]]
+name = "architecture"
+tag = "architecture-279"
+commit = "cb36ef911c3fd569c1926338b35c8a14ac0d9106"
+repository = "https://github.com/apple-oss-distributions/architecture"
+
+[[git]]
+name = "AvailabilityVersions"
+tag = "AvailabilityVersions-138.7"
+commit = "e106352b737e65fe0c9f73b958716183aeac2dfe"
+repository = "https://github.com/apple-oss-distributions/AvailabilityVersions"
+
+[[git]]
+name = "bootstrap_cmds"
+tag = "bootstrap_cmds-121.100.1"
+commit = "fb2f0712a779c1ae3dd471c9841639f796d1016d"
+repository = "https://github.com/apple-oss-distributions/bootstrap_cmds"
+
+[[git]]
+name = "bzip2"
+tag = "bzip2-44"
+commit = "d42bcb38c77b936afd5d9bdc7301da490709b48a"
+repository = "https://github.com/apple-oss-distributions/bzip2"
+
+[[git]]
+name = "CarbonHeaders"
+tag = "CarbonHeaders-18.1"
+commit = "214a9ae7ab3c0c78ddb50328ca226e6313c4c782"
+repository = "https://github.com/apple-oss-distributions/CarbonHeaders"
+
+[[git]]
+name = "cctools"
+tag = "cctools-1024.3"
+commit = "483f452caad0ebe3fbe198d3f8c2b1bea848df6c"
+repository = "https://github.com/apple-oss-distributions/cctools"
+
+[[git]]
+name = "CF"
+tag = "CF-1153.18"
+commit = "dc54c6bb1c1e5e0b9486c1d26dd5bef110b20bf3"
+repository = "https://github.com/apple-oss-distributions/CF"
+
+[[git]]
+name = "CommonCrypto"
+tag = "CommonCrypto-60178.100.1"
+commit = "4a1a4ff48af3f1738420ff16c4806b4e8929187b"
+repository = "https://github.com/apple-oss-distributions/CommonCrypto"
+
+[[git]]
+name = "configd"
+tag = "configd-1109.101.1"
+commit = "ded9f1b1b3839c3278475de360917fe2961b3f05"
+repository = "https://github.com/apple-oss-distributions/configd"
+
+[[git]]
+name = "copyfile"
+tag = "copyfile-173.40.2"
+commit = "bc4a9c801a5b4d032d8132b83a0759a0101cf468"
+repository = "https://github.com/apple-oss-distributions/copyfile"
+
+[[git]]
+name = "curl"
+tag = "curl-121.100.3"
+commit = "55194dc17ba047d2d83f89e1f401d0193f111b17"
+repository = "https://github.com/apple-oss-distributions/curl"
+
+[[git]]
+name = "DiskArbitration"
+tag = "DiskArbitration-342.100.1"
+commit = "c54eddfb07fcc4c36ccbc8eaac06952898d389b5"
+repository = "https://github.com/apple-oss-distributions/DiskArbitration"
+
+[[git]]
+name = "dyld"
+tag = "dyld-851.27"
+commit = "b9372ee53a6bfbd9da79c8c5176f90cb2a03cba6"
+repository = "https://github.com/apple-oss-distributions/dyld"
+
+[[git]]
+name = "expat"
+tag = "expat-26"
+commit = "37469d253ca9764e7d0b901429c566a3d7d7c2e6"
+repository = "https://github.com/apple-oss-distributions/expat"
+
+[[git]]
+name = "IOBDStorageFamily"
+tag = "IOBDStorageFamily-20.100.1"
+commit = "1f7755793005d139bdac1ae1dc8e0dbda5c3149e"
+repository = "https://github.com/apple-oss-distributions/IOBDStorageFamily"
+
+[[git]]
+name = "IOCDStorageFamily"
+tag = "IOCDStorageFamily-59"
+commit = "aa8bb6c8bd35ded4b04547034bb0325632c5212a"
+repository = "https://github.com/apple-oss-distributions/IOCDStorageFamily"
+
+[[git]]
+name = "IODVDStorageFamily"
+tag = "IODVDStorageFamily-43"
+commit = "6581764be7a2965e7e301fb39db60499bfff1908"
+repository = "https://github.com/apple-oss-distributions/IODVDStorageFamily"
+
+[[git]]
+name = "IOGraphics"
+tag = "IOGraphics-585.1"
+commit = "f1d8cdb7e21218fa7b7f61dd3d75d062744f7fa3"
+repository = "https://github.com/apple-oss-distributions/IOGraphics"
+
+[[git]]
+name = "IOHIDFamily"
+tag = "IOHIDFamily-1633.100.36"
+commit = "b01d6b4100b0107aa96ed111b84b401a5da0fbcc"
+repository = "https://github.com/apple-oss-distributions/IOHIDFamily"
+
+[[git]]
+name = "IOKitUser"
+tag = "IOKitUser-1845.100.19"
+commit = "0f11f09c5ce93a00319eec9f51307e49e8d17629"
+repository = "https://github.com/apple-oss-distributions/IOKitUser"
+
+[[git]]
+name = "IOSerialFamily"
+tag = "IOSerialFamily-93.200.2"
+commit = "94490b5d7710a383a086b512bab597ce3b257bcc"
+repository = "https://github.com/apple-oss-distributions/IOSerialFamily"
+
+[[git]]
+name = "IOStorageFamily"
+tag = "IOStorageFamily-260.100.1"
+commit = "5c6c20cfb2404345b0e078b10422de992a622b7c"
+repository = "https://github.com/apple-oss-distributions/IOStorageFamily"
+
+[[git]]
+name = "IOUSBFamily"
+tag = "IOUSBFamily-560.4.2"
+commit = "aa1bde6708ab287ab8d5098287a957f5d34df372"
+repository = "https://github.com/apple-oss-distributions/IOUSBFamily"
+
+[[git]]
+name = "launchd"
+tag = "launchd-842.92.1"
+commit = "49a9c79b2949192dfca697b1054245cdfb645788"
+repository = "https://github.com/apple-oss-distributions/launchd"
+
+[[git]]
+name = "libarchive"
+tag = "libarchive-83.100.2"
+commit = "f51242d62f86f0c6833f1511b3f63378a4d8545a"
+repository = "https://github.com/apple-oss-distributions/libarchive"
+
+[[git]]
+name = "Libc"
+tag = "Libc-1439.100.3"
+commit = "e671b19eb8af192598d7d6ca6396040365c60e92"
+repository = "https://github.com/apple-oss-distributions/Libc"
+
+[[git]]
+name = "libclosure"
+tag = "libclosure-79"
+commit = "7ba2e29dc4ddb0d92b7694350102e03dd5b82ead"
+repository = "https://github.com/apple-oss-distributions/libclosure"
+
+[[git]]
+name = "libdispatch"
+tag = "libdispatch-1271.100.5"
+commit = "2642f7b0f8377c110f24ab53216ffd5d80bd2fd0"
+repository = "https://github.com/apple-oss-distributions/libdispatch"
+
+[[git]]
+name = "libedit"
+tag = "libedit-55"
+commit = "487ddf227bc2d5c6ddfaa7b88683611e3f923e53"
+repository = "https://github.com/apple-oss-distributions/libedit"
+
+[[git]]
+name = "libffi"
+tag = "libffi-27"
+commit = "491d23ac598f0304b5f258f35743cfcabd6558e6"
+repository = "https://github.com/apple-oss-distributions/libffi"
+
+[[git]]
+name = "libiconv"
+tag = "libiconv-59"
+commit = "3660cb135006dda8edc12a94fcfae33f8565eedc"
+repository = "https://github.com/apple-oss-distributions/libiconv"
+
+[[git]]
+name = "Libinfo"
+tag = "Libinfo-542.40.3"
+commit = "266295b80361952510d09799a58af6565baf5732"
+repository = "https://github.com/apple-oss-distributions/Libinfo"
+
+[[git]]
+name = "Libm"
+tag = "Libm-2026"
+commit = "17a5f9daa3f5679f7536b26f133b40cc078753c3"
+repository = "https://github.com/apple-oss-distributions/Libm"
+
+[[git]]
+name = "libmalloc"
+tag = "libmalloc-317.100.9"
+commit = "e3cfee11732b0cce1f9272f67f742c4181645ed1"
+repository = "https://github.com/apple-oss-distributions/libmalloc"
+
+[[git]]
+name = "Libnotify"
+tag = "Libnotify-279.40.4"
+commit = "bb9dc077610c559103a2720036e184e3897b46b4"
+repository = "https://github.com/apple-oss-distributions/Libnotify"
+
+[[git]]
+name = "libpcap"
+tag = "libpcap-131"
+commit = "6787a10c95d7272b08a6f32b5bd7f6a6c8dd14a0"
+repository = "https://github.com/apple-oss-distributions/libpcap"
+
+[[git]]
+name = "libplatform"
+tag = "libplatform-254.80.2"
+commit = "c8b140a4b2cf36665497f4f9df3797d2ed10e857"
+repository = "https://github.com/apple-oss-distributions/libplatform"
+
+[[git]]
+name = "libpthread"
+tag = "libpthread-454.100.8"
+commit = "ee63b1ae34d35b3f6ded1e9b2dd10985dd1f9ae4"
+repository = "https://github.com/apple-oss-distributions/libpthread"
+
+[[git]]
+name = "libresolv"
+tag = "libresolv-68"
+commit = "690279d62d9e89a9ad1687c36f3cbd33e8c4f1ca"
+repository = "https://github.com/apple-oss-distributions/libresolv"
+
+[[git]]
+name = "Libsystem"
+tag = "Libsystem-1292.100.5"
+commit = "61dc38979e8014df45d8b2b4f0ba834f742e3d9b"
+repository = "https://github.com/apple-oss-distributions/Libsystem"
+
+[[git]]
+name = "libunwind"
+tag = "libunwind-201"
+commit = "f709eccad023ec32db53d40146d07805cf3e4ee0"
+repository = "https://github.com/apple-oss-distributions/libunwind"
+
+[[git]]
+name = "libutil"
+tag = "libutil-58.40.2"
+commit = "82b4f3ed687a5226c3404dc290c84f1897874c08"
+repository = "https://github.com/apple-oss-distributions/libutil"
+
+[[git]]
+name = "libxml2"
+tag = "libxml2-34.9"
+commit = "5809e9164980d9e3bd6bb206ca8d00acb65514aa"
+repository = "https://github.com/apple-oss-distributions/libxml2"
+
+[[git]]
+name = "libxslt"
+tag = "libxslt-17.4"
+commit = "5a161e0e17b773eeec412140e73715d71e7d7679"
+repository = "https://github.com/apple-oss-distributions/libxslt"
+
+[[git]]
+name = "llvm-project"
+tag = "llvmorg-16.0.6"
+commit = "7cbf1a2591520c2491aa35339f227775f4d3adf6"
+repository = "https://github.com/llvm/llvm-project"
+
+[[git]]
+name = "mDNSResponder"
+tag = "mDNSResponder-1310.100.10"
+commit = "a5bf3262cb5a2fb66d7e17276b170154726d50fc"
+repository = "https://github.com/apple-oss-distributions/mDNSResponder"
+
+[[git]]
+name = "ncurses"
+tag = "ncurses-57"
+commit = "179d5ea7b69ba798d17f8af41d5435ed47a4da22"
+repository = "https://github.com/apple-oss-distributions/ncurses"
+
+[[git]]
+name = "objc4"
+tag = "objc4-906.2"
+commit = "3d8cb4e59e5ddbb663b9e45866e2e3d4d022f70c"
+repository = "https://github.com/apple-oss-distributions/objc4"
+
+[[git]]
+name = "OpenPAM"
+tag = "OpenPAM-28.40.1"
+commit = "166760ac4287096482cfbf17410977fd4a7f81a8"
+repository = "https://github.com/apple-oss-distributions/OpenPAM"
+
+[[git]]
+name = "removefile"
+tag = "removefile-49.101.1"
+commit = "b603b906799d60768e225aa9558617aa4543f3b5"
+repository = "https://github.com/apple-oss-distributions/removefile"
+
+[[git]]
+name = "Security"
+tag = "Security-59754.100.106"
+commit = "c0ec4ac767db157046099a6aba5312100a6d4e78"
+repository = "https://github.com/apple-oss-distributions/Security"
+
+[[git]]
+name = "swift-corelibs-foundation"
+tag = "swift-6.4.3-RELEASE"
+commit = "8ddfb630bbb581f71fba5960a821dbbd9215a70e"
+repository = "https://github.com/swiftlang/swift-corelibs-foundation"
+
+[[git]]
+name = "syslog"
+tag = "syslog-385"
+commit = "19b7828778996ac0d6d8c6c13d01c816677c5f03"
+repository = "https://github.com/apple-oss-distributions/syslog"
+
+[[git]]
+name = "xnu"
+tag = "xnu-7195.101.1"
+commit = "ca32a94769198f2189fa4d06a9e25c0696aa1a29"
+repository = "https://github.com/apple-oss-distributions/xnu"
+
+[[git]]
+name = "xz"
+tag = "v5.0.8"
+commit = "265e5ffb70d9c175b424621576294d28807efd9b"
+repository = "https://github.com/tukaani-project/xz"
+
+[[git]]
+name = "zlib"
+tag = "zlib-76"
+commit = "805f40328df88e7dfa8793521d24165b8aec581b"
+repository = "https://github.com/apple-oss-distributions/zlib"
+
+[sqlite]
+version = "3.43.2"
+url = "https://www.sqlite.org/2023/sqlite-amalgamation-3430200.zip"
+sha256 = "a17ac8792f57266847d57651c5259001d1e4e4b46be96ec0d985c953925b2a1c"
+
+[opengl-registry]
+repository = "https://github.com/KhronosGroup/OpenGL-Registry"
+file = "xml/gl.xml"

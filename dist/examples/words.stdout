@@ -1,0 +1,7 @@
+["  hello, world  ", "second line", "third"]
+["hello,", "world", "second", "line", "third"]
+["hello", "world  \nsecond line\r\nthird"]
+Just (-123)
+ABCXYZ1
+a, b, c
+ababab

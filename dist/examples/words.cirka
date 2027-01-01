@@ -1,0 +1,16 @@
+-- A program that uses the standard library: the module Data.String, its
+-- `Str` views of a text (lines, words, splitting, trimming) and parsing.
+--   bin/cirka run share/examples/words.cirka
+import Data.String as S;
+import Data.String (Str, toStr, fromStr);
+
+fn main() -> IO () do {
+  let t = toStr "  hello, world  \nsecond line\r\nthird\n";
+  putStrLn (show (S.lines t));
+  putStrLn (show (S.words t));
+  putStrLn (show (S.splitOn ", " (S.trim t)));
+  putStrLn (show (S.toInt (toStr "-123")));
+  putStrLn (S.toUpper (toStr "abcXyz1"));
+  putStrLn (S.intercalate ", " ("a" :: "b" :: "c" :: Nil));
+  putStrLn (S.replicate 3 "ab")
+}

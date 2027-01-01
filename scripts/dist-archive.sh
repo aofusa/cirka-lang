@@ -13,8 +13,8 @@
 #                           [--open-sdk-symlinks FILE]
 #
 # The work is in scripts/dist-archive.py (its docstring is the description of every
-# check): this file runs it without writing bytecode and in isolated mode. Not in the
-# archives yet: the licence texts but mingw-w64's and z3's (R7).
+# check): this file runs it without writing bytecode and in isolated mode. The archives
+# hold their licence texts, README.txt and the examples (R7a; item 8 of that docstring).
 # Needs `sha256sum`, `bash` and python3 (3.11 or later: tomllib) on the host that runs
 # it, and it runs the llvm-ar and llvm-nm of the Linux llvm-mingw release that it
 # unpacks (scripts/build-mingw-layout.sh --sysroot-only). The macOS archive also needs
