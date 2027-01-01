@@ -10,8 +10,13 @@
 //! make dummy trees and lists in a temporary directory and run the scan on them
 //! (`tests/dist/make_inputs.py` writes the small ELF, PE, `ar` and Open SDK
 //! inputs).
+//!
+//! Unit R5a adds `scripts/dist-archive.sh` (23-distribution.md §8.2, §8.3) and
+//! the shared list `dist/llvm-tools.txt`: the tests make fake products and
+//! fake llvm-mingw archives (`tests/dist/make_archive_inputs.py`), run the
+//! script offline and read the archives back.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3899,8 +3904,12 @@ fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
     let win = [":", "Users", ""].join("\\");
     for rel in [
         "scripts/dist-scan.py",
+        "scripts/dist-archive.py",
+        "scripts/dist-archive.sh",
+        "dist/llvm-tools.txt",
         "tests/dist.rs",
         "tests/dist/make_inputs.py",
+        "tests/dist/make_archive_inputs.py",
     ] {
         let text = read(rel);
         for (at, _) in text.match_indices(&home) {
@@ -3925,4 +3934,1501 @@ fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
             }
         }
     }
+}
+
+// ---- scripts/dist-archive.sh (FEAT-0347, unit R5a) ----
+
+const ARCHIVE_HELPER: &str = "tests/dist/make_archive_inputs.py";
+const ARCHIVE_EPOCH: u64 = 1_700_000_000;
+const ARCHIVE_VERSION: &str = "0.0.9";
+const LINUX_PIN_FILE: &str = "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz";
+const WINDOWS_PIN_FILE: &str = "llvm-mingw-20261215-ucrt-x86_64.zip";
+const MACOS_PIN_FILE: &str = "llvm-mingw-20261215-ucrt-macos-universal.tar.xz";
+const SYSROOT_LIB: &str = "lib/cirka/sysroot/x86_64-w64-mingw32/lib";
+const LLVM_BUILTINS: &str = "libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a";
+
+/// The 13 files of the sysroot's `lib/` (23 §4.5), typed here on purpose: the
+/// layout script checks its own list, and the test compares the archives.
+const SYSROOT_FILES: [&str; 13] = [
+    "crt2.o",
+    "crtbegin.o",
+    "crtend.o",
+    "libmingw32.a",
+    "libmingwex.a",
+    "libucrt.a",
+    "libmoldname.a",
+    "libkernel32.a",
+    "libbcrypt.a",
+    "libadvapi32.a",
+    "libshell32.a",
+    "libuser32.a",
+    "libunwind.a",
+];
+
+/// (OS, the end of the archive's name, its extension), 23 §8.3.
+const ARCHIVES: [(&str, &str, &str); 3] = [
+    ("linux", "linux-x86_64", "tar.xz"),
+    ("windows", "windows-x86_64", "zip"),
+    ("macos", "macos-universal", "tar.xz"),
+];
+
+/// The names of the directories that `lib_roots()` of the driver returns.
+fn lib_root_names() -> Vec<String> {
+    let mut v: Vec<String> = cirka::lib_roots()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+/// One part of `dist/llvm-tools.txt`.
+#[derive(Default)]
+struct ToolPart {
+    tools: Vec<String>,
+    libs: Vec<String>,
+    links: Vec<(String, String)>,
+    made_links: Vec<(String, String)>,
+    builtins: Vec<String>,
+}
+
+/// `dist/llvm-tools.txt`, read by the rule of its header: one part per
+/// `[host]`, one entry per line, comments and blank lines skipped.
+fn tool_list() -> HashMap<String, ToolPart> {
+    let mut parts: HashMap<String, ToolPart> = HashMap::new();
+    let mut cur: Option<String> = None;
+    for line in read("dist/llvm-tools.txt").lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.is_empty() || w[0].starts_with('#') {
+            continue;
+        }
+        if w[0].starts_with('[') {
+            let name = w[0]
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string();
+            parts.insert(name.clone(), ToolPart::default());
+            cur = Some(name);
+            continue;
+        }
+        let part = parts.get_mut(cur.as_ref().expect("a part")).unwrap();
+        match w[0] {
+            "tool" => part.tools.push(w[1].to_string()),
+            "lib" => part.libs.push(w[1].to_string()),
+            "builtins" => part.builtins.push(w[1].to_string()),
+            "link" => part.links.push((w[1].to_string(), w[2].to_string())),
+            "made-link" => part.made_links.push((w[1].to_string(), w[2].to_string())),
+            other => panic!("dist/llvm-tools.txt: unknown kind {other}"),
+        }
+    }
+    parts
+}
+
+/// The strings of a list, as `&str` (a function, not a closure: the result
+/// borrows from the argument).
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+fn out_of(r: std::process::Output) -> Out {
+    Out {
+        code: r.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&r.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&r.stderr).into_owned(),
+    }
+}
+
+fn archive_input(args: &[&str]) {
+    let r = python(ARCHIVE_HELPER, &root(), args);
+    assert_eq!(r.code, 0, "make_archive_inputs.py {args:?}: {}", r.stderr);
+}
+
+/// Fake products of the three OSes, three fake llvm-mingw archives in
+/// `cache/` and the pins that describe them, in one temporary directory.
+struct ArchiveCase {
+    dir: Tmp,
+}
+
+impl ArchiveCase {
+    fn new(name: &str) -> ArchiveCase {
+        ArchiveCase::with_bad(name, None)
+    }
+
+    /// `bad` adds one unsafe member to the macOS archive (a tar kind) or to
+    /// the Windows one (a `zip-` kind).
+    fn with_bad(name: &str, bad: Option<&str>) -> ArchiveCase {
+        let dir = fresh(name);
+        let roots = lib_root_names().join(",");
+        let products = dir.join("products");
+        archive_input(&["products", products.to_str().unwrap(), &roots]);
+        let list = root().join("dist/llvm-tools.txt");
+        let removed = root().join("dist/mingw-w64-removed-members.txt");
+        let mut args = vec![
+            "llvm-mingw",
+            dir.to_str().unwrap(),
+            list.to_str().unwrap(),
+            removed.to_str().unwrap(),
+        ];
+        if let Some(kind) = bad {
+            args.push(kind);
+        }
+        archive_input(&args);
+        ArchiveCase { dir }
+    }
+
+    fn products(&self) -> PathBuf {
+        self.dir.join("products")
+    }
+
+    fn pin_path(&self, file: &str) -> PathBuf {
+        self.dir.join("cache").join(file)
+    }
+
+    /// Runs the script with the case's inputs; `extra` comes last, so that
+    /// it overrides an option (the script takes the last one).
+    fn command(&self, out: &str, offline: bool, epoch: bool, extra: &[&str]) -> Out {
+        let mut cmd = Command::new("bash");
+        cmd.arg(root().join("scripts/dist-archive.sh"))
+            .arg("--products")
+            .arg(self.products())
+            .arg("--version")
+            .arg(ARCHIVE_VERSION)
+            .arg("--out")
+            .arg(self.dir.join(out))
+            .arg("--pins")
+            .arg(self.dir.join("pins.toml"))
+            .arg("--cache")
+            .arg(self.dir.join("cache"));
+        if offline {
+            cmd.arg("--offline");
+        }
+        if epoch {
+            cmd.arg("--epoch").arg(ARCHIVE_EPOCH.to_string());
+        }
+        out_of(cmd.args(extra).current_dir(&*self.dir).output().unwrap())
+    }
+
+    fn run(&self, out: &str, extra: &[&str]) -> Out {
+        self.command(out, true, true, extra)
+    }
+
+    fn run_ok(&self, out: &str, extra: &[&str]) -> PathBuf {
+        let r = self.run(out, extra);
+        assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+        self.dir.join(out)
+    }
+
+    fn pins_text(&self) -> String {
+        std::fs::read_to_string(self.dir.join("pins.toml")).unwrap()
+    }
+
+    /// The stderr of a run that must fail with `code`, and the output
+    /// directory that such a run does not leave.
+    fn fails(&self, code: i32, extra: &[&str]) -> String {
+        let r = self.run("out", extra);
+        assert_eq!(code, r.code, "{extra:?}: {}{}", r.stdout, r.stderr);
+        assert!(
+            !self.dir.join("out").exists(),
+            "{extra:?}: a failed run left its output directory"
+        );
+        r.stderr
+    }
+}
+
+/// The relative paths that a product's `SHA256SUMS` lists.
+fn product_rels(case: &ArchiveCase, os: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(case.products().join(os).join("SHA256SUMS")).unwrap();
+    text.lines()
+        .map(|l| l.split_once("  ").unwrap().1.to_string())
+        .collect()
+}
+
+/// What an archive holds, by path below its top directory.
+struct Listing {
+    files: BTreeMap<String, (u32, String)>,
+    links: BTreeMap<String, String>,
+    dirs: BTreeSet<String>,
+}
+
+/// Reads an archive with the helper and checks what holds for every entry:
+/// one top directory, entries sorted by name, owner and group 0, the epoch as
+/// time, 0755 for directories and links, and every directory is the parent
+/// of something.
+fn read_archive(out: &Path, suffix: &str, ext: &str) -> Listing {
+    let top = format!("cirka-{ARCHIVE_VERSION}-{suffix}");
+    let path = out.join(format!("{top}.{ext}"));
+    let r = python(ARCHIVE_HELPER, &root(), &["list", path.to_str().unwrap()]);
+    assert_eq!(r.code, 0, "list {top}: {}", r.stderr);
+    let prefix = format!("{top}/");
+    let mut names: Vec<String> = Vec::new();
+    let mut l = Listing {
+        files: BTreeMap::new(),
+        links: BTreeMap::new(),
+        dirs: BTreeSet::new(),
+    };
+    for line in r.stdout.lines() {
+        let w: Vec<&str> = line.split(' ').collect();
+        assert_eq!(w.len(), 7, "{line}");
+        let mode = u32::from_str_radix(w[1], 8).unwrap();
+        let (uid, gid, mtime): (u32, u32, u64) = (
+            w[2].parse().unwrap(),
+            w[3].parse().unwrap(),
+            w[4].parse().unwrap(),
+        );
+        assert_eq!((uid, gid, mtime), (0, 0, ARCHIVE_EPOCH), "{line}");
+        names.push(w[5].to_string());
+        let rel = if w[5] == top {
+            ""
+        } else {
+            w[5].strip_prefix(prefix.as_str())
+                .unwrap_or_else(|| panic!("{} is not below {top}", w[5]))
+        };
+        match w[0] {
+            "d" => {
+                assert_eq!(mode, 0o755, "{line}");
+                l.dirs.insert(rel.to_string());
+            }
+            "l" => {
+                assert_eq!(mode, 0o755, "{line}");
+                l.links.insert(rel.to_string(), w[6].to_string());
+            }
+            "f" => {
+                l.files.insert(rel.to_string(), (mode, w[6].to_string()));
+            }
+            k => panic!("unknown kind {k}"),
+        }
+    }
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "{top}: the entries are sorted by name");
+    let mut want_dirs: BTreeSet<String> = BTreeSet::new();
+    want_dirs.insert(String::new());
+    for rel in l.files.keys().chain(l.links.keys()) {
+        let parts: Vec<&str> = rel.split('/').collect();
+        for i in 1..parts.len() {
+            want_dirs.insert(parts[..i].join("/"));
+        }
+    }
+    assert_eq!(l.dirs, want_dirs, "{top}: the directories");
+    l
+}
+
+/// What the archive of `os` must hold (23 §8.2, §8.3): every file with its mode
+/// and, for a file taken from a product or the repository, the file it
+/// is a copy of; the links.
+struct Expect {
+    files: BTreeMap<String, (u32, Option<PathBuf>)>,
+    links: BTreeMap<String, String>,
+}
+
+fn expected_tree(case: &ArchiveCase, os: &str) -> Expect {
+    let parts = tool_list();
+    let mut files: BTreeMap<String, (u32, Option<PathBuf>)> = BTreeMap::new();
+    let mut links: BTreeMap<String, String> = BTreeMap::new();
+    let exe = if os == "windows" {
+        "bin/cirka.exe"
+    } else {
+        "bin/cirka"
+    };
+    for rel in product_rels(case, os) {
+        let mode = if rel == exe { 0o755 } else { 0o644 };
+        let src = case.products().join(os).join(&rel);
+        files.insert(rel, (mode, Some(src)));
+    }
+    // The runtimes of the other OSes that the Linux archive holds.
+    let foreign: &[(&str, &str)] = if os == "linux" {
+        &[
+            ("windows", "lib/cirka/rt/x86_64-pc-windows-msvc/"),
+            ("macos", "lib/cirka/rt/"),
+        ]
+    } else {
+        &[]
+    };
+    for &(other, prefix) in foreign {
+        for rel in product_rels(case, other) {
+            if rel.starts_with(prefix) {
+                let src = case.products().join(other).join(&rel);
+                files.insert(rel, (0o644, Some(src)));
+            }
+        }
+    }
+    let host = match os {
+        "linux" => "linux-x86_64",
+        "windows" => "windows-x86_64",
+        _ => "macos-universal",
+    };
+    let part = &parts[host];
+    for p in part.tools.iter().chain(part.libs.iter()) {
+        files.insert(format!("libexec/llvm/{p}"), (0o755, None));
+    }
+    for p in &part.builtins {
+        files.insert(format!("libexec/llvm/{p}"), (0o644, None));
+    }
+    for (p, t) in part.links.iter().chain(part.made_links.iter()) {
+        links.insert(format!("libexec/llvm/{p}"), t.clone());
+    }
+    if os != "macos" {
+        for f in SYSROOT_FILES {
+            files.insert(format!("{SYSROOT_LIB}/{f}"), (0o644, None));
+        }
+        let mut n = 0;
+        for e in std::fs::read_dir(root().join("dist/licenses/mingw-w64")).unwrap() {
+            let e = e.unwrap();
+            assert!(e.path().is_file(), "{:?}", e.path());
+            let name = e.file_name().to_str().unwrap().to_string();
+            files.insert(
+                format!("share/licenses/mingw-w64/{name}"),
+                (0o644, Some(e.path())),
+            );
+            n += 1;
+        }
+        assert!(n >= 6, "dist/licenses/mingw-w64 holds {n} files");
+    }
+    Expect { files, links }
+}
+
+fn archive_text(out: &Path, suffix: &str, ext: &str, member: &str) -> String {
+    let path = out.join(format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}"));
+    let top = format!("cirka-{ARCHIVE_VERSION}-{suffix}");
+    let m = format!("{top}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["cat", path.to_str().unwrap(), &m],
+    );
+    assert_eq!(r.code, 0, "cat {m}: {}", r.stderr);
+    r.stdout
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_str().unwrap().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+fn runtime_files(triples: &[&str]) -> BTreeSet<String> {
+    let mut v = BTreeSet::new();
+    for t in triples {
+        let flavours: &[&str] = match *t {
+            "x86_64-unknown-linux-gnu" => &[
+                "libcirka_rt.a",
+                "debug/libcirka_rt.a",
+                "pic/libcirka_rt.a",
+                "pic-debug/libcirka_rt.a",
+            ],
+            "x86_64-pc-windows-msvc" => &["cirka_rt.lib", "debug/cirka_rt.lib"],
+            _ => &["libcirka_rt.a", "debug/libcirka_rt.a"],
+        };
+        for f in flavours {
+            v.insert(format!("lib/cirka/rt/{t}/{f}"));
+        }
+    }
+    v
+}
+
+#[test]
+fn archives_have_the_names_and_the_tree_of_section_8_2() {
+    let case = ArchiveCase::new("arch-tree");
+    let out = case.run_ok("out", &[]);
+    let mut want = vec!["SHA256SUMS".to_string()];
+    for (_, suffix, ext) in ARCHIVES {
+        let name = format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}");
+        want.push(format!("{name}.sha256"));
+        want.push(name);
+    }
+    want.sort();
+    assert_eq!(dir_names(&out), want);
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        let e = expected_tree(&case, os);
+        let got: Vec<&String> = l.files.keys().collect();
+        let exp: Vec<&String> = e.files.keys().collect();
+        assert_eq!(got, exp, "{os}: the files");
+        assert_eq!(l.links, e.links, "{os}: the links");
+        for (rel, (mode, src)) in &e.files {
+            let (got_mode, got_sha) = &l.files[rel];
+            assert_eq!(got_mode, mode, "{os}: the mode of {rel}");
+            if let Some(src) = src {
+                assert_eq!(
+                    *got_sha,
+                    sha256(&std::fs::read(src).unwrap()),
+                    "{os}: {rel} is not a copy of {src:?}"
+                );
+            }
+        }
+        // Not here: z3, the Open SDK (R5b), the README and the examples (R7).
+        for rel in l.files.keys().chain(l.links.keys()) {
+            for no in [
+                "libexec/z3",
+                "lib/cirka/sysroot/macos",
+                "README",
+                "share/examples",
+                "share/licenses/open-sdk",
+            ] {
+                assert!(!rel.starts_with(no), "{os}: {rel}");
+            }
+            assert!(!rel.contains("tsan"), "{os}: {rel}");
+        }
+    }
+    // The content of one file of the Linux release, and that the files of
+    // the macOS release were not mixed with the Linux ones.
+    let text = archive_text(&out, "linux-x86_64", "tar.xz", "libexec/llvm/bin/clang-23");
+    assert_eq!(text, "linux-x86_64:bin/clang-23\n");
+    let text = archive_text(
+        &out,
+        "macos-universal",
+        "tar.xz",
+        "libexec/llvm/bin/clang-23",
+    );
+    assert_eq!(text, "macos-universal:bin/clang-23\n");
+}
+
+#[test]
+fn archives_hold_the_library_roots_and_exactly_the_runtimes_of_section_8_3() {
+    let case = ArchiveCase::new("arch-rt");
+    let out = case.run_ok("out", &[]);
+    let roots: BTreeSet<String> = lib_root_names().into_iter().collect();
+    assert!(roots.len() >= 6, "{roots:?}");
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        let got: BTreeSet<String> = l
+            .files
+            .keys()
+            .filter_map(|f| f.strip_prefix("lib/cirkalang/"))
+            .map(|r| r.split('/').next().unwrap().to_string())
+            .collect();
+        assert_eq!(got, roots, "{os}: the directories of lib/cirkalang");
+        let rt: BTreeSet<String> = l
+            .files
+            .keys()
+            .filter(|f| f.starts_with("lib/cirka/rt/"))
+            .cloned()
+            .collect();
+        let triples: &[&str] = match os {
+            "linux" => &[
+                "x86_64-unknown-linux-gnu",
+                "x86_64-pc-windows-msvc",
+                "aarch64-apple-darwin",
+                "x86_64-apple-darwin",
+            ],
+            "windows" => &["x86_64-pc-windows-msvc"],
+            _ => &["aarch64-apple-darwin", "x86_64-apple-darwin"],
+        };
+        assert_eq!(rt, runtime_files(triples), "{os}: the runtimes");
+        assert!(
+            l.files.contains_key("lib/cirka/include/cirka_lib.h"),
+            "{os}"
+        );
+    }
+}
+
+#[test]
+fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_windows() {
+    let case = ArchiveCase::new("arch-links");
+    let out = case.run_ok("out", &[]);
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        if os == "windows" {
+            assert!(l.links.is_empty(), "a zip has no links: {:?}", l.links);
+            assert!(!l.files.keys().any(|f| f.contains("ld64")));
+            let bin: BTreeSet<String> = l
+                .files
+                .keys()
+                .filter_map(|f| f.strip_prefix("libexec/llvm/bin/"))
+                .map(String::from)
+                .collect();
+            let want: BTreeSet<String> = [
+                "clang.exe",
+                "clang-23.exe",
+                "ld.lld.exe",
+                "llvm-ar.exe",
+                "llvm-nm.exe",
+                "llvm-objcopy.exe",
+                "libLLVM-23.dll",
+                "libclang-cpp.dll",
+                "libc++.dll",
+                "libunwind.dll",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            assert_eq!(bin, want, "the 10 files of D1a");
+        } else {
+            let want: BTreeMap<String, String> = [
+                ("libexec/llvm/bin/clang", "clang-23"),
+                ("libexec/llvm/bin/ld.lld", "lld"),
+                ("libexec/llvm/bin/ld64.lld", "lld"),
+            ]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+            assert_eq!(l.links, want, "{os}");
+            assert!(l.files.contains_key("libexec/llvm/bin/lld"), "{os}");
+            // lld-link is in the releases, and is not ours.
+            assert!(!l.links.contains_key("libexec/llvm/bin/lld-link"), "{os}");
+        }
+        if os == "macos" {
+            assert!(!l.files.contains_key(LLVM_BUILTINS), "no builtins on macOS");
+        } else {
+            assert!(l.files.contains_key(LLVM_BUILTINS), "{os}: the builtins");
+            // Both archives hold the Linux release's builtins, as they hold its
+            // sysroot (the bytes that the mingw form was tested with).
+            let text = archive_text(&out, suffix, ext, LLVM_BUILTINS);
+            let want = format!("linux-x86_64:{}\n", &LLVM_BUILTINS["libexec/llvm/".len()..]);
+            assert_eq!(text, want, "{os}: the builtins are the Linux release's");
+        }
+    }
+}
+
+#[test]
+fn the_windows_archive_says_whether_its_zips_builtins_are_those_of_the_linux_release() {
+    let case = ArchiveCase::new("arch-builtins-differ");
+    let r = case.run("out", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Linux release copy: differs"),
+        "{}",
+        r.stdout
+    );
+    let case = ArchiveCase::with_bad("arch-builtins-same", Some("same-builtins"));
+    let r = case.run("out", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Linux release copy: identical"),
+        "{}",
+        r.stdout
+    );
+    // Information only: the archive holds the Linux release's copy either way.
+    let out = case.dir.join("out");
+    let text = archive_text(&out, "windows-x86_64", "zip", LLVM_BUILTINS);
+    assert!(text.starts_with("linux-x86_64:"), "{text}");
+    // The macOS archive has no builtins, and says nothing of them.
+    let r = case.run("out-mac", &["--os", "macos"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("builtins"), "{}", r.stdout);
+}
+
+#[test]
+fn archives_hold_the_mingw_sysroot_of_the_layout_script_and_its_licences() {
+    let case = ArchiveCase::new("arch-sysroot");
+    let out = case.run_ok("out", &[]);
+    let removed: Vec<String> = read("dist/mingw-w64-removed-members.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    assert_eq!(removed.len(), 10);
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        let sys: BTreeSet<String> = l
+            .files
+            .keys()
+            .filter_map(|f| f.strip_prefix("lib/cirka/sysroot/"))
+            .map(String::from)
+            .collect();
+        if os == "macos" {
+            assert!(sys.is_empty(), "{sys:?}");
+            assert!(!l.files.keys().any(|f| f.starts_with("share/")));
+            continue;
+        }
+        let want: BTreeSet<String> = SYSROOT_FILES
+            .iter()
+            .map(|f| format!("x86_64-w64-mingw32/lib/{f}"))
+            .collect();
+        assert_eq!(sys, want, "{os}: the 13 files and nothing else");
+        // libmingwex.a was made by build-mingw-layout.sh: the 10 Cephes
+        // members are gone and the others are there.
+        let mex = archive_text(&out, suffix, ext, &format!("{SYSROOT_LIB}/libmingwex.a"));
+        for m in &removed {
+            assert!(!mex.contains(m.as_str()), "{os}: {m} is in libmingwex.a");
+        }
+        for m in ["cabsl", "ctanl", "fabs", "floor"] {
+            assert!(
+                mex.contains(&format!("lib64_libmingwex_a-{m}.o")),
+                "{os}: {m}"
+            );
+        }
+        // Both archives take the sysroot from the Linux release.
+        let crt2 = archive_text(&out, suffix, ext, &format!("{SYSROOT_LIB}/crt2.o"));
+        assert_eq!(crt2, "linux-x86_64:sysroot:crt2.o\n", "{os}");
+        let notice = "share/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt";
+        assert!(l.files.contains_key(notice), "{os}");
+    }
+}
+
+#[test]
+fn archives_come_with_checked_sha256_files_and_a_sums_file() {
+    let case = ArchiveCase::new("arch-sums");
+    let out = case.run_ok("out", &[]);
+    let mut sums = String::new();
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for (_, suffix, ext) in ARCHIVES {
+        let name = format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}");
+        let sha = sha256(&std::fs::read(out.join(&name)).unwrap());
+        let one = std::fs::read_to_string(out.join(format!("{name}.sha256"))).unwrap();
+        assert_eq!(one, format!("{sha}  {name}\n"));
+        let one_name = format!("{name}.sha256");
+        let r = Command::new("sha256sum")
+            .args(["-c", one_name.as_str()])
+            .current_dir(&out)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        lines.push((name, sha));
+    }
+    lines.sort();
+    for (name, sha) in &lines {
+        sums.push_str(&format!("{sha}  {name}\n"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(out.join("SHA256SUMS")).unwrap(),
+        sums
+    );
+    let r = Command::new("sha256sum")
+        .args(["-c", "SHA256SUMS"])
+        .current_dir(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+#[test]
+fn archives_are_the_same_bytes_for_the_same_inputs_and_epoch() {
+    let case = ArchiveCase::new("arch-det");
+    let a = case.run_ok("out1", &[]);
+    // A later time on a product and another run: the bytes do not change.
+    let f = case.products().join("linux/bin/cirka");
+    let later = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_100_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(f)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let b = case.run_ok("out2", &[]);
+    assert_eq!(dir_names(&a), dir_names(&b));
+    for name in dir_names(&a) {
+        assert_eq!(
+            std::fs::read(a.join(&name)).unwrap(),
+            std::fs::read(b.join(&name)).unwrap(),
+            "{name} differs between two runs"
+        );
+    }
+    // Another epoch is another time in the archives.
+    let c = case.run_ok("out3", &["--epoch", "1700000002"]);
+    for (_, suffix, ext) in ARCHIVES {
+        let name = format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}");
+        assert_ne!(
+            std::fs::read(a.join(&name)).unwrap(),
+            std::fs::read(c.join(&name)).unwrap(),
+            "{name}: the epoch is in the archive"
+        );
+    }
+}
+
+#[test]
+fn an_archive_of_one_os_needs_only_its_own_products() {
+    let case = ArchiveCase::new("arch-one-mac");
+    std::fs::remove_dir_all(case.products().join("linux")).unwrap();
+    std::fs::remove_dir_all(case.products().join("windows")).unwrap();
+    let out = case.run_ok("out", &["--os", "macos"]);
+    let name = format!("cirka-{ARCHIVE_VERSION}-macos-universal.tar.xz");
+    assert_eq!(
+        dir_names(&out),
+        vec![
+            "SHA256SUMS".to_string(),
+            name.clone(),
+            format!("{name}.sha256")
+        ]
+    );
+    let sums = std::fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+    assert_eq!(sums.lines().count(), 1);
+    assert!(sums.trim_end().ends_with(&name), "{sums}");
+    // The Windows archive needs its own products, and the Linux llvm-mingw
+    // for the sysroot.
+    let case = ArchiveCase::new("arch-one-win");
+    std::fs::remove_dir_all(case.products().join("linux")).unwrap();
+    std::fs::remove_dir_all(case.products().join("macos")).unwrap();
+    let out = case.run_ok("out", &["--os", "windows"]);
+    let l = read_archive(&out, "windows-x86_64", "zip");
+    assert!(l.files.contains_key("bin/cirka.exe"));
+    // The Linux archive takes runtimes of the other two: all three are needed.
+    let case = ArchiveCase::new("arch-one-lin");
+    std::fs::remove_dir_all(case.products().join("macos")).unwrap();
+    let err = case.fails(1, &["--os", "linux"]);
+    assert!(err.contains("products/macos"), "{err}");
+}
+
+#[test]
+fn the_default_epoch_is_the_commit_time_of_head() {
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root())
+        .output();
+    if !head.is_ok_and(|o| o.status.success()) {
+        return; // not a git checkout: --epoch is then required (and refused without it)
+    }
+    let time = git(&root(), &["log", "-1", "--format=%ct", "HEAD"]);
+    let case = ArchiveCase::new("arch-epoch");
+    let r = case.command("out", true, false, &["--os", "macos"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let path = case
+        .dir
+        .join("out")
+        .join(format!("cirka-{ARCHIVE_VERSION}-macos-universal.tar.xz"));
+    let list = python(ARCHIVE_HELPER, &root(), &["list", path.to_str().unwrap()]);
+    assert_eq!(list.code, 0, "{}", list.stderr);
+    for line in list.stdout.lines() {
+        assert_eq!(line.split(' ').nth(4), Some(time.as_str()), "{line}");
+    }
+}
+
+#[test]
+fn archive_refuses_a_pinned_file_of_another_hash_or_size_or_one_that_is_missing() {
+    let case = ArchiveCase::new("arch-pins");
+    let pins = case.pins_text();
+    // The first sha256 and size of the pins file are the Linux archive's.
+    let sha_line = pins.lines().find(|l| l.starts_with("sha256 = ")).unwrap();
+    let good = sha_line
+        .trim_start_matches("sha256 = \"")
+        .trim_end_matches('"')
+        .to_string();
+    let wrong = "0".repeat(64);
+    let bad = case.dir.join("pins-sha.toml");
+    std::fs::write(&bad, pins.replacen(&good, &wrong, 1)).unwrap();
+    let err = case.fails(1, &["--pins", bad.to_str().unwrap()]);
+    for want in [LINUX_PIN_FILE, good.as_str(), wrong.as_str(), "sha256 is"] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    let size_line = pins.lines().find(|l| l.starts_with("size = ")).unwrap();
+    let size: u64 = size_line.trim_start_matches("size = ").parse().unwrap();
+    let bad = case.dir.join("pins-size.toml");
+    std::fs::write(
+        &bad,
+        pins.replacen(size_line, &format!("size = {}", size + 1), 1),
+    )
+    .unwrap();
+    let err = case.fails(1, &["--pins", bad.to_str().unwrap()]);
+    for want in [
+        LINUX_PIN_FILE,
+        format!("size is {size}").as_str(),
+        format!("the pin says {}", size + 1).as_str(),
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    // A file of the pins that is not in the cache, with --offline.
+    std::fs::remove_file(case.pin_path(MACOS_PIN_FILE)).unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains(MACOS_PIN_FILE) && err.contains("--offline"),
+        "{err}"
+    );
+    // Not offline, and not https: nothing is fetched.
+    let http = case.dir.join("pins-http.toml");
+    std::fs::write(&http, pins.replace("https://", "http://")).unwrap();
+    let r = case.command("out", false, true, &["--pins", http.to_str().unwrap()]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains(MACOS_PIN_FILE) && r.stderr.contains("not https"),
+        "{}",
+        r.stderr
+    );
+    assert!(!case.dir.join("out").exists());
+    // The three files are used only after the check: a wrong Windows file
+    // is named, and not the others.
+    let case = ArchiveCase::new("arch-pins2");
+    let mut data = std::fs::read(case.pin_path(WINDOWS_PIN_FILE)).unwrap();
+    let last = data.len() - 1;
+    data[last] ^= 1;
+    std::fs::write(case.pin_path(WINDOWS_PIN_FILE), data).unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains(WINDOWS_PIN_FILE) && err.contains("sha256 is"),
+        "{err}"
+    );
+    assert!(!err.contains(LINUX_PIN_FILE), "{err}");
+}
+
+#[test]
+fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
+    // A file that differs from its line of SHA256SUMS.
+    let case = ArchiveCase::new("arch-sums-bad");
+    let f = case.products().join("macos/bin/cirka");
+    let mut text = std::fs::read(&f).unwrap();
+    text.push(b'x');
+    std::fs::write(f, text).unwrap();
+    let err = case.fails(1, &[]);
+    for want in ["products/macos", "sha256sum -c failed", "bin/cirka"] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    // A file that SHA256SUMS lists and the directory lacks.
+    let case = ArchiveCase::new("arch-sums-missing");
+    std::fs::remove_file(
+        case.products()
+            .join("windows/lib/cirka/include/cirka_lib.h"),
+    )
+    .unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains("products/windows") && err.contains("cirka_lib.h"),
+        "{err}"
+    );
+    // A file that the directory has and SHA256SUMS does not list.
+    let case = ArchiveCase::new("arch-unlisted");
+    std::fs::write(case.products().join("linux/bin/extra"), "x").unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains("products/linux") && err.contains("bin/extra") && err.contains("not listed"),
+        "{err}"
+    );
+    // No SHA256SUMS at all.
+    let case = ArchiveCase::new("arch-nosums");
+    std::fs::remove_file(case.products().join("linux/SHA256SUMS")).unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains("products/linux") && err.contains("SHA256SUMS"),
+        "{err}"
+    );
+    // A symbolic link is not a file of the products.
+    let case = ArchiveCase::new("arch-symlink");
+    std::os::unix::fs::symlink("cirka", case.products().join("macos/bin/alias")).unwrap();
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains("bin/alias") && err.contains("not a regular file"),
+        "{err}"
+    );
+    // A runtime that 8.3 does not list (tsan), with a SHA256SUMS that lists it.
+    let case = ArchiveCase::new("arch-tsan");
+    let tsan = case
+        .products()
+        .join("linux/lib/cirka/rt/x86_64-unknown-linux-gnu/tsan");
+    std::fs::create_dir_all(&tsan).unwrap();
+    std::fs::write(tsan.join("libcirka_rt.a"), "tsan").unwrap();
+    archive_input(&["sums", case.products().join("linux").to_str().unwrap()]);
+    let err = case.fails(1, &[]);
+    assert!(
+        err.contains("products/linux") && err.contains("tsan"),
+        "{err}"
+    );
+    assert!(err.contains("23 8.3"), "{err}");
+}
+
+/// (kind of the helper, the archive that holds the member, a piece of the
+/// member's name, the reason the script gives).
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
+    (
+        "abs-name",
+        MACOS_PIN_FILE,
+        "/tmp-evil/x",
+        "is an absolute name",
+    ),
+    ("dotdot", MACOS_PIN_FILE, "/../evil", "has a .. component"),
+    ("link-out", MACOS_PIN_FILE, "lib/evil", "leaves the tree"),
+    ("link-abs", MACOS_PIN_FILE, "lib/evil", "empty or absolute"),
+    ("hardlink", MACOS_PIN_FILE, "bin/hard", "is a hard link"),
+    ("device", MACOS_PIN_FILE, "dev/null", "special member"),
+    ("fifo", MACOS_PIN_FILE, "dev/pipe", "special member"),
+    (
+        "duplicate",
+        MACOS_PIN_FILE,
+        "bin/lld",
+        "is a duplicate name",
+    ),
+    (
+        "below-link",
+        MACOS_PIN_FILE,
+        "bin2/evil",
+        "which is not a directory",
+    ),
+    (
+        "zip-abs-name",
+        WINDOWS_PIN_FILE,
+        "/tmp-evil/x",
+        "is an absolute name",
+    ),
+    (
+        "zip-dotdot",
+        WINDOWS_PIN_FILE,
+        "/../evil",
+        "has a .. component",
+    ),
+    (
+        "zip-link-out",
+        WINDOWS_PIN_FILE,
+        "lib/evil",
+        "leaves the tree",
+    ),
+    (
+        "zip-duplicate",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "is a duplicate name",
+    ),
+    ("zip-device", WINDOWS_PIN_FILE, "dev/null", "special member"),
+    // Names that differ only in case or Unicode normalisation (NFC, case-folded).
+    (
+        "case-dup",
+        MACOS_PIN_FILE,
+        "Bin/lld",
+        "only in case or Unicode normalisation",
+    ),
+    (
+        "nfc-dup",
+        MACOS_PIN_FILE,
+        "cafe\\u0301",
+        "only in case or Unicode normalisation",
+    ),
+    (
+        "zip-case-dup",
+        WINDOWS_PIN_FILE,
+        "BIN/ld.lld.exe",
+        "only in case or Unicode normalisation",
+    ),
+    // Chains of links, followed through the members (23 section 8.3): a link
+    // that goes through another and leaves the tree, a loop, a link through a
+    // file, a wanted link whose target is not in the archive, a chain of 41
+    // links (the kernel follows 40), and a zip member whose data is corrupt.
+    (
+        "chain-out",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "above the root of the tree",
+    ),
+    (
+        "chain-loop",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "in a loop",
+    ),
+    (
+        "chain-file",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "through the file 'bin/lld'",
+    ),
+    (
+        "chain-missing",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "whose target is not in the archive",
+    ),
+    (
+        "zip-chain-out",
+        WINDOWS_PIN_FILE,
+        "bin/llvm-nm.exe",
+        "above the root of the tree",
+    ),
+    (
+        "chain-41",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "follows more than 40 links",
+    ),
+    (
+        "zip-corrupt",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "the archive is corrupt",
+    ),
+    // A `..` after a component that is not a directory of the archive (the
+    // kernel gives ENOTDIR or ENOENT), and the members of a zip that Python
+    // cannot read: an LZMA link that is corrupt, a method it does not know
+    // and an encrypted member (named, no traceback).
+    (
+        "chain-dotfile",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "goes through .. after 'x86_64-w64-mingw32/lib/out', which is not a directory",
+    ),
+    (
+        "chain-dotmissing",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "goes through .. after 'x86_64-w64-mingw32/lib/nothing', which is not a directory",
+    ),
+    (
+        "zip-lzma-link",
+        WINDOWS_PIN_FILE,
+        "lib/lzlink",
+        "cannot be read",
+    ),
+    (
+        "zip-method",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "unsupported compression method",
+    ),
+    (
+        "zip-encrypted",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "encrypted",
+    ),
+];
+
+#[test]
+fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
+    for (kind, file, member, reason) in UNSAFE_MEMBERS {
+        let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
+        let os = match file {
+            WINDOWS_PIN_FILE => "windows",
+            LINUX_PIN_FILE => "linux",
+            _ => "macos",
+        };
+        let err = case.fails(1, &["--os", os]);
+        for want in [file, member, reason] {
+            assert!(err.contains(want), "{kind}: {want}: {err}");
+        }
+        assert!(!err.contains("Traceback"), "{kind}: {err}");
+    }
+    // Links that stay inside the tree are kept: the good archives have them
+    // (ld.lld, clang), and the run passes.
+    let case = ArchiveCase::new("arch-inside-links");
+    case.run_ok("out", &["--os", "macos"]);
+}
+
+#[test]
+fn archive_writes_the_links_that_a_wanted_link_goes_through_and_the_file_behind() {
+    // The release's crt2.o is a link to `alias/crt2.real`, alias is a link to
+    // `store`: all inside the tree. The archive holds the bytes behind them
+    // (the layout script follows the links), and the unpacking wrote the two
+    // links and the file, and not the release's other sysroot files.
+    let case = ArchiveCase::with_bad("arch-chain-ok", Some("chain-ok"));
+    let out = case.run_ok("out", &["--os", "linux"]);
+    let crt2 = archive_text(
+        &out,
+        "linux-x86_64",
+        "tar.xz",
+        &format!("{SYSROOT_LIB}/crt2.o"),
+    );
+    assert_eq!(crt2, "behind two links\n");
+    let r = case.run("out2", &["--os", "linux"]);
+    assert!(
+        r.stdout.contains("unpacked 21 files and 4 links"),
+        "{}",
+        r.stdout
+    );
+    // Only the named sysroot files are written (the 13 of them, one of which
+    // is the link, and the file behind it): the release also has libc++.a,
+    // libunwind.dll.a and libwinpthread.a in the same directory.
+    let l = read_archive(&out, "linux-x86_64", "tar.xz");
+    assert!(!l.files.keys().any(|f| f.contains("libc++")));
+    assert!(
+        !l.files
+            .keys()
+            .any(|f| f.contains("alias") || f.contains("store"))
+    );
+}
+
+#[test]
+fn archive_follows_a_chain_of_40_links_and_the_dotdot_after_a_directory_link() {
+    // (kind, the text that crt2.o must have in the archive).
+    // chain-40: crt2.o and 39 more links, the most that the kernel follows.
+    // chain-dotdot, chain-subdir: `d -> store/sub`, `crt2.o -> d/../crt.real`
+    // is store/crt.real, not the lib/crt.real that the text of the target
+    // names; store/sub holds a file that is not written (dotdot) or nothing
+    // (subdir), so the unpacking creates the directory, and the strict check
+    // after writing finds the file through `d` on the disk.
+    for (kind, want) in [
+        ("chain-40", "behind a long chain\n"),
+        ("chain-dotdot", "the right one\n"),
+        ("chain-subdir", "the right one\n"),
+    ] {
+        let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
+        let out = case.run_ok("out", &["--os", "linux"]);
+        let crt2 = archive_text(
+            &out,
+            "linux-x86_64",
+            "tar.xz",
+            &format!("{SYSROOT_LIB}/crt2.o"),
+        );
+        assert_eq!(crt2, want, "{kind}");
+    }
+}
+
+#[test]
+fn archive_refuses_a_farm_of_directory_links_by_counting_the_links_followed() {
+    // d0 -> ., d_n -> d_(n-1)/d_(n-1), n = 20, and crt2.o -> d20/crt2.real:
+    // a lookup that counts only the nesting needs 2^20 steps (about 8 s on
+    // the machine that wrote this, and then fails later with a message from
+    // the layout script). Counting the links followed, it is refused at the
+    // 41st. (No time bound is asserted: the text is what tells the two apart.)
+    let case = ArchiveCase::with_bad("arch-chain-farm", Some("chain-farm"));
+    let err = case.fails(1, &["--os", "linux"]);
+    for want in [
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "follows more than 40 links",
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
+#[test]
+fn a_good_chain_in_a_zip_is_unpacked_through_its_links() {
+    // No wanted member of the Windows zip is a link, so the script itself
+    // cannot be made to resolve one: the helper calls `unpack` on a zip.
+    let dir = fresh("zip-chain");
+    let script = root().join("scripts/dist-archive.py");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["zip-chain", script.to_str().unwrap(), dir.to_str().unwrap()],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        "files: lib/store/w.real\nlinks: bin/alias,bin/w.exe\ntext: behind two links in a zip\n"
+    );
+}
+
+#[test]
+fn archive_refuses_names_that_differ_only_in_case_or_normalisation_in_a_tree() {
+    for (os, _, _) in ARCHIVES {
+        for (a, b) in [("Bin/x", "bin/x"), ("lib/caf\u{e9}", "lib/cafe\u{301}")] {
+            let case = ArchiveCase::new(&format!("arch-tree-fold-{os}"));
+            let dir = case.products().join(os);
+            for f in [a, b] {
+                let path = dir.join(f);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, f).unwrap();
+            }
+            archive_input(&["sums", dir.to_str().unwrap()]);
+            let err = case.fails(1, &["--os", os]);
+            assert!(
+                err.contains("differ only in case or Unicode normalisation"),
+                "{os}: {a}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_member_that_cannot_be_written_is_refused_naming_the_archive_and_the_member() {
+    // A wanted name of 300 characters: no file system takes it.
+    let dir = fresh("long-name");
+    let script = root().join("scripts/dist-archive.py");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["long-name", script.to_str().unwrap(), dir.to_str().unwrap()],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let long = "a".repeat(300);
+    assert!(
+        r.stdout
+            .starts_with(&format!("refused: long.tar.xz: member 'top/bin/{long}'")),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("cannot be written"), "{}", r.stdout);
+}
+
+#[test]
+fn a_download_is_followed_only_to_https() {
+    let script = root().join("scripts/dist-archive.py");
+    let script = script.to_str().unwrap();
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["redirect", script, "https://example.invalid/x"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, "followed: https://example.invalid/x\n");
+    for url in [
+        "http://example.invalid/x",
+        "HTTP://example.invalid/x",
+        "ftp://example.invalid/x",
+        "file:///etc/passwd",
+    ] {
+        let r = python(ARCHIVE_HELPER, &root(), &["redirect", script, url]);
+        assert_eq!(r.code, 0, "{url}: {}", r.stderr);
+        assert!(
+            r.stdout.starts_with("refused: the-pinned-file.tar.xz: "),
+            "{url}: {}",
+            r.stdout
+        );
+        assert!(
+            r.stdout.contains("which is not https"),
+            "{url}: {}",
+            r.stdout
+        );
+    }
+}
+
+#[test]
+fn the_layout_script_copies_only_what_resolves_inside_the_release() {
+    let list = root().join("dist/llvm-tools.txt");
+    let removed = root().join("dist/mingw-w64-removed-members.txt");
+    // (kind of the release, the text that crt2.o must have, or the piece of
+    // the refusal).
+    for (kind, ok, want) in [
+        ("plain", true, "linux-x86_64:sysroot:crt2.o\n"),
+        ("inside", true, "inside the release\n"),
+        ("escape", false, "crt2.o"),
+        ("escape-ar", false, "llvm-ar"),
+    ] {
+        let dir = fresh(&format!("layout-{kind}"));
+        archive_input(&[
+            "release-tree",
+            dir.to_str().unwrap(),
+            list.to_str().unwrap(),
+            removed.to_str().unwrap(),
+            kind,
+        ]);
+        let prefix = dir.join("prefix");
+        let r = out_of(
+            Command::new("bash")
+                .arg(root().join("scripts/build-mingw-layout.sh"))
+                .arg("--sysroot-only")
+                .arg(&prefix)
+                .env("LLVM_MINGW", dir.join("release"))
+                .current_dir(root())
+                .output()
+                .unwrap(),
+        );
+        if ok {
+            assert_eq!(r.code, 0, "{kind}: {}{}", r.stdout, r.stderr);
+            let crt2 = prefix.join(SYSROOT_LIB).join("crt2.o");
+            // A copy of the bytes, not a link.
+            assert!(!crt2.is_symlink(), "{kind}");
+            assert_eq!(std::fs::read_to_string(crt2).unwrap(), want, "{kind}");
+        } else {
+            assert_eq!(r.code, 1, "{kind}: {}{}", r.stdout, r.stderr);
+            assert!(
+                r.stderr.contains("which is outside"),
+                "{kind}: {}",
+                r.stderr
+            );
+            assert!(r.stderr.contains(want), "{kind}: {}", r.stderr);
+            assert!(!prefix.exists(), "{kind}: the refusal came after writing");
+        }
+    }
+}
+
+#[test]
+fn archive_refuses_a_bad_version_a_busy_out_and_other_bad_arguments() {
+    let case = ArchiveCase::new("arch-args");
+    let four = ["1", "2", "3", "4"].join(".");
+    for v in [
+        "1.2",
+        "v1.2.3",
+        "1.2.3-rc",
+        "",
+        "1.2.3 ",
+        "1.2.3-dev-x",
+        "-1.2.3",
+        four.as_str(),
+    ] {
+        let err = case.fails(2, &["--version", v]);
+        assert!(err.contains("--version"), "{v:?}: {err}");
+    }
+    for v in ["0.0.9", "10.20.30", "0.0.9-dev"] {
+        let out = case.run_ok("out-ver", &["--version", v, "--os", "macos"]);
+        assert!(
+            out.join(format!("cirka-{v}-macos-universal.tar.xz"))
+                .is_file()
+        );
+        std::fs::remove_dir_all(out).unwrap();
+    }
+    // --out: not empty, a file, inside or around the products, the root.
+    let busy = case.dir.join("busy");
+    std::fs::create_dir(&busy).unwrap();
+    std::fs::write(busy.join("f"), "x").unwrap();
+    let r = case.run("busy", &[]);
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("is not empty"), "{}", r.stderr);
+    assert!(busy.join("f").is_file());
+    std::fs::write(case.dir.join("afile"), "x").unwrap();
+    let r = case.run("afile", &[]);
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    let inside = case.products().join("x");
+    let err = case.fails(2, &["--out", inside.to_str().unwrap()]);
+    assert!(err.contains("inside the other"), "{err}");
+    let around = case.dir.to_str().unwrap().to_string();
+    let err = case.fails(2, &["--out", around.as_str()]);
+    assert!(err.contains("inside the other"), "{err}");
+    let err = case.fails(2, &["--out", "/"]);
+    assert!(err.contains("root directory"), "{err}");
+    let err = case.fails(2, &["--out", ""]);
+    assert!(err.contains("--out"), "{err}");
+    // Only the last component of --out is created: a missing parent is refused.
+    let deep = case.dir.join("no/such/out");
+    let err = case.fails(2, &["--out", deep.to_str().unwrap()]);
+    assert!(err.contains("its parent"), "{err}");
+    assert!(!case.dir.join("no").exists());
+    let one = case.dir.join("one");
+    case.run_ok("one", &["--os", "macos"]);
+    assert!(one.join("SHA256SUMS").is_file());
+    // An empty existing --out is fine.
+    let empty = case.dir.join("empty");
+    std::fs::create_dir(empty).unwrap();
+    case.run_ok("empty", &["--os", "macos"]);
+    // The others.
+    let err = case.fails(2, &["--os", "plan9"]);
+    assert!(err.contains("--os"), "{err}");
+    let err = case.fails(2, &["--epoch", "soon"]);
+    assert!(err.contains("--epoch"), "{err}");
+    let err = case.fails(2, &["--epoch", "0", "--os", "windows"]);
+    assert!(err.contains("--epoch"), "{err}");
+    let err = case.fails(2, &["--bogus"]);
+    assert!(err.contains("--bogus"), "{err}");
+    let gone = case.dir.join("no-such-products");
+    let err = case.fails(2, &["--products", gone.to_str().unwrap()]);
+    assert!(err.contains("--products"), "{err}");
+    // The required options.
+    let r = out_of(
+        Command::new("bash")
+            .arg(root().join("scripts/dist-archive.sh"))
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(r.code, 2, "{}", r.stderr);
+}
+
+#[test]
+fn the_shared_tool_list_holds_the_closures_of_d1a() {
+    let parts = tool_list();
+    let mut names: Vec<&String> = parts.keys().collect();
+    names.sort();
+    assert_eq!(names, ["linux-x86_64", "macos-universal", "windows-x86_64"]);
+    for host in ["linux-x86_64", "macos-universal"] {
+        let p = &parts[host];
+        assert_eq!(
+            strs(&p.tools),
+            [
+                "bin/clang-23",
+                "bin/lld",
+                "bin/llvm-ar",
+                "bin/llvm-nm",
+                "bin/llvm-objcopy"
+            ],
+            "{host}"
+        );
+        assert_eq!(
+            p.links,
+            [
+                ("bin/clang".to_string(), "clang-23".to_string()),
+                ("bin/ld.lld".to_string(), "lld".to_string())
+            ],
+            "{host}"
+        );
+        assert_eq!(
+            p.made_links,
+            [("bin/ld64.lld".to_string(), "lld".to_string())],
+            "{host}"
+        );
+        assert_eq!(p.libs.len(), 2, "{host}");
+    }
+    let linux = &parts["linux-x86_64"];
+    assert_eq!(
+        strs(&linux.libs),
+        ["lib/libLLVM.so.23.1", "lib/libclang-cpp.so.23.1"]
+    );
+    assert_eq!(
+        strs(&linux.builtins),
+        [&LLVM_BUILTINS["libexec/llvm/".len()..]]
+    );
+    let mac = &parts["macos-universal"];
+    assert_eq!(
+        strs(&mac.libs),
+        ["lib/libLLVM.23.1.dylib", "lib/libclang-cpp.23.1.dylib"]
+    );
+    assert!(mac.builtins.is_empty(), "macOS links no Windows program");
+    let win = &parts["windows-x86_64"];
+    assert_eq!(win.tools.len() + win.libs.len(), 10, "the 10 files of D1a");
+    assert!(
+        win.links.is_empty() && win.made_links.is_empty(),
+        "a zip has no links"
+    );
+    assert!(
+        win.tools
+            .iter()
+            .chain(&win.libs)
+            .all(|p| p.starts_with("bin/"))
+    );
+    assert_eq!(strs(&win.builtins), strs(&linux.builtins));
+}
+
+#[test]
+fn the_layout_script_reads_the_linux_part_of_the_shared_list() {
+    let sh = read("scripts/build-mingw-layout.sh");
+    assert!(sh.contains("tool_list=dist/llvm-tools.txt"));
+    for own in ["tools=(clang", "libs=(libLLVM", "links=(clang:"] {
+        assert!(!sh.contains(own), "the script has its own list: {own}");
+    }
+    let r = Command::new("bash")
+        .args(["scripts/build-mingw-layout.sh", "--print-lists"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    let r = out_of(r);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let parts = tool_list();
+    let p = &parts["linux-x86_64"];
+    let names = |v: &[String], dir: &str| {
+        v.iter()
+            .map(|x| x.strip_prefix(dir).unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // `made-link` is not the layout script's: its output does not change.
+    let links: Vec<String> = p
+        .links
+        .iter()
+        .map(|(a, b)| format!("{}:{b}", a.strip_prefix("bin/").unwrap()))
+        .collect();
+    // The sysroot's files are the script's own list (typed here in
+    // SYSROOT_FILES), as paths below the release's top directory.
+    let sysroot: Vec<String> = SYSROOT_FILES
+        .iter()
+        .map(|f| format!("x86_64-w64-mingw32/lib/{f}"))
+        .collect();
+    let want = format!(
+        "tools={}\nlibs={}\nlinks={}\nbuiltins={}\nsysroot={}\n",
+        names(&p.tools, "bin/"),
+        names(&p.libs, "lib/"),
+        links.join(" "),
+        p.builtins.join(" "),
+        sysroot.join(" ")
+    );
+    assert_eq!(r.stdout, want);
+    assert!(!r.stdout.contains("ld64"));
+    // The archive script does not have a list of its own either.
+    let py = read("scripts/dist-archive.py");
+    assert!(py.contains("LIST_FILE = \"dist/llvm-tools.txt\""));
+    assert!(!py.contains("clang-23"));
+    assert!(!py.contains("libLLVM"));
+    // Nor has it a list of the sysroot's files: it reads `--print-lists`.
+    assert!(py.contains("--print-lists"));
+    assert!(!py.contains("crt2.o"));
+    assert!(!py.contains("libmingwex"));
+}
+
+#[test]
+fn the_archive_scripts_are_executable_and_parse() {
+    use std::os::unix::fs::PermissionsExt;
+    for rel in ["scripts/dist-archive.sh", "scripts/build-mingw-layout.sh"] {
+        let mode = std::fs::metadata(root().join(rel))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "{rel} is not executable");
+        let r = Command::new("bash")
+            .arg("-n")
+            .arg(root().join(rel))
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{rel}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    let r = python("scripts/dist-archive.py", &root(), &["--bogus"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
 }

@@ -9621,10 +9621,7 @@ fn the_llvm_majors_of_the_dev_image_the_pin_and_the_driver_are_equal() {
 fn the_mingw_layout_names_d1as_files_and_the_builtins() {
     let sh = read("scripts/build-mingw-layout.sh");
     for want in [
-        "tools=(clang-23 lld llvm-ar llvm-nm llvm-objcopy)",
-        "libs=(libLLVM.so.23.1 libclang-cpp.so.23.1)",
-        "links=(clang:clang-23 ld.lld:lld)",
-        "builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+        "tool_list=dist/llvm-tools.txt",
         "install -m 755 \"$CIRKA_BIN\" \"$prefix/bin/cirka\"",
         "cp -P \"$lm/bin/${l%%:*}\" \"$llvm/bin/${l%%:*}\"",
         "install -m 644 \"$lm/$sysroot_name/lib/$f\" \"$sys_lib/$f\"",
@@ -9638,6 +9635,69 @@ fn the_mingw_layout_names_d1as_files_and_the_builtins() {
         assert!(sh.contains(want), "build-mingw-layout.sh lacks {want:?}");
     }
     assert!(!sh.contains("ln -s"), "bin/cirka is a copy");
+    // D1a's closure is in the shared list that the script reads since R5a
+    // (`dist/llvm-tools.txt`, which `scripts/dist-archive.sh` reads too).
+    let shared = list_file("dist/llvm-tools.txt");
+    for want in [
+        "tool bin/clang-23",
+        "tool bin/lld",
+        "tool bin/llvm-ar",
+        "tool bin/llvm-nm",
+        "tool bin/llvm-objcopy",
+        "lib lib/libLLVM.so.23.1",
+        "lib lib/libclang-cpp.so.23.1",
+        "link bin/clang clang-23",
+        "link bin/ld.lld lld",
+        "builtins lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+    ] {
+        assert!(
+            shared.iter().any(|l| l == want),
+            "dist/llvm-tools.txt lacks {want:?}"
+        );
+    }
+    // What the script read from that list, exactly as it prints it (the
+    // format that scripts/dist-archive.sh parses): D1a's closure, and the
+    // sysroot's 13 files as paths below the release's top directory.
+    let printed = Command::new("bash")
+        .arg(root().join("scripts/build-mingw-layout.sh"))
+        .arg("--print-lists")
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        printed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    let sysroot: Vec<String> = [
+        "crt2.o",
+        "crtbegin.o",
+        "crtend.o",
+        "libmingw32.a",
+        "libmingwex.a",
+        "libucrt.a",
+        "libmoldname.a",
+        "libkernel32.a",
+        "libbcrypt.a",
+        "libadvapi32.a",
+        "libshell32.a",
+        "libuser32.a",
+        "libunwind.a",
+    ]
+    .iter()
+    .map(|f| format!("x86_64-w64-mingw32/lib/{f}"))
+    .collect();
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout),
+        format!(
+            "tools=clang-23 lld llvm-ar llvm-nm llvm-objcopy\n\
+             libs=libLLVM.so.23.1 libclang-cpp.so.23.1\n\
+             links=clang:clang-23 ld.lld:lld\n\
+             builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a\n\
+             sysroot={}\n",
+            sysroot.join(" ")
+        )
+    );
     // D1a's closure is the one in 23 section 8.1 and in FEAT-0350's memo.
     let design = read("docs/design/23-distribution.md");
     for f in [
