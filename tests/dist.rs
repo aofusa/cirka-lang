@@ -8569,8 +8569,9 @@ fn the_source_offer_takes_the_generator_from_the_pins_and_checks_the_table() {
 /// A table that is not in its form is refused by name, never with a
 /// traceback: a name listed twice, a list that is not sorted, a short or an
 /// uppercase commit, a missing or an extra key, a repository that is not on
-/// github.com, a bad SHA-256, a missing [[git]] entry that the offer needs, and
-/// a missing table.
+/// github.com, a bad SHA-256, a missing [[git]] entry that the offer needs, an
+/// entry that the offer would drop or a repository or file with a `..`
+/// component, and a missing table.
 #[test]
 fn the_offer_refuses_a_table_that_is_not_in_its_form() {
     let tmp = offer_root("offer-table");
@@ -8667,6 +8668,51 @@ fn the_offer_refuses_a_table_that_is_not_in_its_form() {
             "[opengl-registry]",
         ),
         ("no git", table.replace("[[git]]", "[[gitt]]"), "[[git]]"),
+        // Every entry is rendered or refused, never dropped: one that is not
+        // Apple's and is not one of the three named is refused.
+        (
+            "unknown entry outside apple-oss-distributions",
+            table.replacen(
+                "\n[sqlite]\n",
+                "\n[[git]]\nname = \"zzz\"\ntag = \"zzz-1\"\n\
+                 commit = \"cb36ef911c3fd569c1926338b35c8a14ac0d9106\"\n\
+                 repository = \"https://github.com/example-org/zzz\"\n\n[sqlite]\n",
+                1,
+            ),
+            "only llvm-project, swift-corelibs-foundation, xz may be outside",
+        ),
+        (
+            "apple entry whose repository is not its name",
+            table.replacen(
+                "https://github.com/apple-oss-distributions/architecture",
+                "https://github.com/apple-oss-distributions/architecturf",
+                1,
+            ),
+            "is not https://github.com/apple-oss-distributions/architecture",
+        ),
+        (
+            "dot dot as a repository component",
+            table.replacen(
+                "https://github.com/apple-oss-distributions/architecture",
+                "https://github.com/apple-oss-distributions/..",
+                1,
+            ),
+            "`repository`",
+        ),
+        (
+            "llvm-project under apple-oss-distributions",
+            table.replacen(
+                "https://github.com/llvm/llvm-project",
+                "https://github.com/apple-oss-distributions/llvm-project",
+                1,
+            ),
+            "is not one of Apple's",
+        ),
+        (
+            "opengl file outside the repository",
+            table.replacen("file = \"xml/gl.xml\"", "file = \"../x\"", 1),
+            "`file`",
+        ),
     ] {
         assert_ne!(broken, table, "{what}");
         std::fs::write(tmp.join("dist/open-sdk.projects.toml"), &broken).unwrap();
@@ -8681,6 +8727,50 @@ fn the_offer_refuses_a_table_that_is_not_in_its_form() {
         );
         assert!(!o.stderr.contains("Traceback"), "{what}: {}", o.stderr);
     }
+}
+
+/// An error writing `--out` is a named refusal with exit 2, not a traceback;
+/// the file of a good run is the offer.
+#[test]
+fn the_offer_refuses_an_out_file_that_cannot_be_written() {
+    let tmp = offer_root("offer-out");
+    let missing = tmp.join("no-such-directory").join("offer.txt");
+    let o = python(
+        "scripts/dist-source-offer.py",
+        &root(),
+        &[
+            "--root",
+            tmp.to_str().unwrap(),
+            "--out",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.starts_with("dist-source-offer: ")
+            && o.stderr.contains("offer.txt")
+            && o.stderr.contains("cannot be written"),
+        "{}",
+        o.stderr
+    );
+    assert!(!o.stderr.contains("Traceback"), "{}", o.stderr);
+    assert!(o.stdout.is_empty(), "{}", o.stdout);
+    let good = tmp.join("offer.txt");
+    let o = python(
+        "scripts/dist-source-offer.py",
+        &root(),
+        &[
+            "--root",
+            tmp.to_str().unwrap(),
+            "--out",
+            good.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&good).unwrap(),
+        read("dist/licenses/open-sdk/SOURCE-OFFER.txt")
+    );
 }
 
 #[test]

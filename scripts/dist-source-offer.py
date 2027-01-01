@@ -21,6 +21,10 @@ It reads, from the checkout (--root, default the one this script is in):
                             release of [open-sdk] in the pins), the `[[git]]`
                             entries (name, tag, commit, repository; sorted by name,
                             case-insensitively), [sqlite] and [opengl-registry].
+                            Every [[git]] entry is rendered or refused: one in
+                            apple-oss-distributions has exactly that repository
+                            with its name, and only llvm-project,
+                            swift-corelibs-foundation and xz are outside it
                             The SDK's own record, OpenSDK.json, names the same
                             projects; the table's header says how it was made
   Cargo.toml                the workspace's `repository` (the issue tracker is
@@ -30,7 +34,8 @@ swift-corelibs-foundation entries, xz, sqlite and the OpenGL Registry all come
 from the table.
 
 Exit codes: 0 done; 2 an input that cannot be read or is not in its form
-(the message names the file and what is wrong).
+(the message names the file and what is wrong), which includes an --out file that
+cannot be written.
 """
 
 import argparse
@@ -43,12 +48,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TAG = "dist-source-offer: "
 
 TREE_URL = "{repository}/tree/{tag}"
-APPLE_REPOSITORY = "https://github.com/apple-oss-distributions/"
+APPLE_OWNER = "apple-oss-distributions"
+APPLE_REPOSITORY = f"https://github.com/{APPLE_OWNER}/"
 GITHUB_REPOSITORY = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
+COMPONENT = re.compile(r"[A-Za-z0-9._-]+")
+# The projects that are not in apple-oss-distributions: the offer names each of them.
+NAMED = ("llvm-project", "swift-corelibs-foundation", "xz")
 
 
 def whole(rx, text, flags=0):
@@ -69,6 +78,21 @@ def load_toml(path):
             return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise Usage(f"{path}: cannot be read: {e}")
+
+
+def component(text):
+    """True for one path component: of [A-Za-z0-9._-], and not . or .."""
+    return bool(whole(COMPONENT, text)) and text not in (".", "..")
+
+
+def github_parts(url):
+    """(owner, repository) of https://github.com/<owner>/<repository>, each one
+    component; None when the URL is not of that form."""
+    m = whole(GITHUB_REPOSITORY, url)
+    if not m:
+        return None
+    owner, repo = url[len("https://github.com/"):].split("/")
+    return (owner, repo) if component(owner) and component(repo) else None
 
 
 def text_field(table, key, where, rx=None):
@@ -135,6 +159,17 @@ def read_projects(path, pins):
         tag = text_field(row, "tag", where, PROJECT)
         commit = text_field(row, "commit", where, HEX40)
         repository = text_field(row, "repository", where, GITHUB_REPOSITORY)
+        parts = github_parts(repository)
+        if parts is None:
+            raise Usage(f"{where}: `repository` is missing or not in its form: https://github.com/<owner>/<name>")
+        if name in NAMED:
+            if parts[0].lower() == APPLE_OWNER:
+                raise Usage(f"{where}: `repository` is in {APPLE_OWNER}, but {name} is not one of Apple's")
+        elif repository != APPLE_REPOSITORY + name:
+            raise Usage(
+                f"{where}: `repository` is not {APPLE_REPOSITORY}{name}: "
+                f"only {', '.join(NAMED)} may be outside {APPLE_OWNER}, and the offer would not name this entry"
+            )
         if name in git:
             raise Usage(f"{where}: the name is listed twice")
         if previous is not None and previous.lower() > name.lower():
@@ -154,9 +189,13 @@ def read_projects(path, pins):
         raise Usage(f"{path}: [opengl-registry] is not exactly repository and file")
     gl = (
         text_field(g, "repository", f"{path} [opengl-registry]", GITHUB_REPOSITORY),
-        text_field(g, "file", f"{path} [opengl-registry]", r"[A-Za-z0-9_./-]+"),
+        text_field(g, "file", f"{path} [opengl-registry]", r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*"),
     )
-    for need in ("llvm-project", "swift-corelibs-foundation", "xz"):
+    if github_parts(gl[0]) is None:
+        raise Usage(f"{path} [opengl-registry]: `repository` is missing or not in its form: https://github.com/<owner>/<name>")
+    if not all(component(c) for c in gl[1].split("/")):
+        raise Usage(f"{path} [opengl-registry]: `file` is missing or not in its form: a relative path with no . or .. component")
+    for need in NAMED:
         if need not in git:
             raise Usage(f"{path}: there is no [[git]] entry named {need}")
     return git, sqlite, gl
@@ -266,8 +305,12 @@ def main(argv):
         return 2
     text = render(pins, git, sqlite, gl, repo)
     if args.out:
-        with open(args.out, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        try:
+            with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except OSError as e:
+            print(f"{TAG}{args.out}: cannot be written: {e}", file=sys.stderr)
+            return 2
     else:
         sys.stdout.write(text)
     return 0
