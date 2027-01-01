@@ -217,3 +217,134 @@ fn valgrind_probe(case: &str, src: &str) -> Option<std::path::PathBuf> {
     }
     Some(exe)
 }
+
+/// BUG-0355: a script that a test writes with `cirka_integration::
+/// write_executable` starts at once, even while other threads of the test
+/// process fork children without a pause. With `std::fs::write` the same
+/// loop fails with ETXTBSY (errno 26) in a few percent of the starts: a
+/// child forked while the script is open for writing keeps a copy of the
+/// descriptor until it execs.
+#[cfg(target_os = "linux")]
+#[test]
+fn write_executable_is_never_text_file_busy() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = cirka_testkit::work_dir("harness-selftest", "write-executable");
+    let stop = Arc::new(AtomicBool::new(false));
+    // A panic in the loop below also stops the forking threads.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let _guard = StopOnDrop(Arc::clone(&stop));
+    let forkers: Vec<_> = (0..6)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/bin/true").status();
+                }
+            })
+        })
+        .collect();
+    let mut busy = 0;
+    let mut wrong = Vec::new();
+    for i in 0..300 {
+        let script = dir.join(format!("script-{}.sh", i % 4));
+        let want = format!("run {i}");
+        cirka_integration::write_executable(&script, format!("#!/bin/sh\necho '{want}'\n"), 0o755);
+        match std::process::Command::new(&script).output() {
+            Ok(o) => {
+                let got = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
+                if !o.status.success() || got != want {
+                    wrong.push(format!("{i}: {:?} printed {got:?}", o.status));
+                }
+            }
+            Err(e) if e.raw_os_error() == Some(26) => busy += 1,
+            Err(e) => wrong.push(format!("{i}: {e}")),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for t in forkers {
+        t.join().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(busy, 0, "starts refused with ETXTBSY");
+    assert!(wrong.is_empty(), "wrong runs: {wrong:?}");
+}
+
+/// The mode that the caller gives is the mode of the file, and no
+/// temporary file is left next to it.
+#[cfg(unix)]
+#[test]
+fn write_executable_sets_the_mode_and_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = cirka_testkit::work_dir("harness-selftest", "write-executable-mode");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("only me.sh");
+    cirka_integration::write_executable(&p, "#!/bin/sh\nexit 0\n", 0o700);
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // A second write replaces the first.
+    cirka_integration::write_executable(&p, "#!/bin/sh\nexit 3\n", 0o755);
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "#!/bin/sh\nexit 3\n");
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["only me.sh"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The text of the panic that `call` raises.
+#[cfg(unix)]
+fn panic_message(call: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let payload = std::panic::catch_unwind(call).expect_err("the call must panic");
+    match payload.downcast::<String>() {
+        Ok(s) => *s,
+        Err(p) => p
+            .downcast::<&str>()
+            .map(|s| s.to_string())
+            .expect("the panic payload is a string"),
+    }
+}
+
+/// A write that fails panics, and the helper's own message, not only the
+/// standard error of the child, names the path.
+#[cfg(unix)]
+#[test]
+fn write_executable_panics_with_the_path() {
+    let p = cirka_testkit::work_dir("harness-selftest", "write-executable-fail")
+        .join("no-such-dir-for-write-executable/script.sh");
+    let q = p.clone();
+    let msg = panic_message(move || cirka_integration::write_executable(&q, "#!/bin/sh\n", 0o755));
+    let prefix = format!("write_executable {}: sh failed", p.display());
+    assert!(msg.starts_with(&prefix), "message: {msg}");
+}
+
+/// A target that is a directory is refused, with the path in the message.
+#[cfg(unix)]
+#[test]
+fn write_executable_refuses_a_directory() {
+    let dir = cirka_testkit::work_dir("harness-selftest", "write-executable-dir");
+    let _ = std::fs::remove_dir_all(&dir);
+    let target = dir.join("a-directory");
+    std::fs::create_dir_all(&target).unwrap();
+    let t = target.clone();
+    let msg = panic_message(move || cirka_integration::write_executable(&t, "#!/bin/sh\n", 0o755));
+    let prefix = format!("write_executable {}: sh failed", target.display());
+    assert!(msg.starts_with(&prefix), "message: {msg}");
+    assert!(msg.contains("is a directory"), "message: {msg}");
+    // Nothing was moved into the directory.
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

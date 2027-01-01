@@ -632,6 +632,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0352](bugs/BUG-0352-mingw-link-warnings-hidden.md) | mingw の形のリンクで lld の警告が利用者に見えない | done | major | FEAT-0351, FEAT-0347 |
 | [BUG-0353](bugs/BUG-0353-unix-link-warnings-hidden.md) | Linux・macOS のリンクで、成功したときのリンカの警告が利用者に見えない | todo | minor | BUG-0352, FEAT-0351 |
 | [BUG-0354](bugs/BUG-0354-stand-in-clang-etxtbsy.md) | 偽の clang を書いた直後に起動する試験が、まれに「Text file busy」で落ちる | done | minor | BUG-0352, FEAT-0347 |
-| [BUG-0355](bugs/BUG-0355-other-fresh-scripts-etxtbsy.md) | 偽の道具を書いた直後に起動するほかの試験も、「Text file busy」で落ちうる | todo | minor | BUG-0354 |
+| [BUG-0355](bugs/BUG-0355-other-fresh-scripts-etxtbsy.md) | 偽の道具を書いた直後に起動するほかの試験も、「Text file busy」で落ちうる | done | minor | BUG-0354 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

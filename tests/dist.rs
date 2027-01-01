@@ -3251,10 +3251,12 @@ fn scan_refuses_an_elf_above_the_glibc_and_libstdcxx_floors() {
 /// A `readelf` that prints `text` whatever it is asked: check 6b's reading of
 /// the version needs, with the text of a real `readelf -V --wide`.
 fn fake_readelf(c: &Case, text: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let path = c.lists.join("fake-readelf");
-    std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{text}EOF\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cirka_integration::write_executable(
+        &path,
+        format!("#!/bin/sh\ncat <<'EOF'\n{text}EOF\n"),
+        0o755,
+    );
     path.to_str().unwrap().to_string()
 }
 
@@ -6661,7 +6663,13 @@ fn the_default_lipo_is_llvm_lipo_23_when_it_is_on_path() {
     let case = ArchiveCase::new("arch-lipo-default");
     let bin = case.dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    std::fs::copy(case.dir.join("lipo"), bin.join("llvm-lipo-23")).unwrap();
+    // A copy made here would be open for writing in this process for a
+    // moment, and the script runs it (BUG-0355).
+    cirka_integration::write_executable(
+        &bin.join("llvm-lipo-23"),
+        std::fs::read(case.dir.join("lipo")).unwrap(),
+        0o755,
+    );
     let path = format!(
         "{}:{}",
         bin.display(),

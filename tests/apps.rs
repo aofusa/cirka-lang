@@ -2684,7 +2684,6 @@ fn apps_harness_selftest() {
 #[cfg(unix)]
 #[test]
 fn apps_harness_machinery() {
-    use std::os::unix::fs::PermissionsExt;
     cirka_testkit::init();
     if !on_linux("apps_harness_machinery") {
         return;
@@ -2703,8 +2702,7 @@ fn apps_harness_machinery() {
     };
     let script = |name: &str, body: &str| -> PathBuf {
         let p = root.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cirka_integration::write_executable(&p, format!("#!/bin/sh\n{body}"), 0o755);
         p
     };
     let project = Project {

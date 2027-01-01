@@ -1334,9 +1334,8 @@ fn the_open_sdk_tree_is_the_tree_of_the_lists() {
 /// 23, any other call writes its arguments, one per line, to the file named
 /// by `CIRKA_FAKE_CLANG_LOG` and creates the output of `-o`.
 fn stand_in_clang(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-clang");
-    std::fs::write(
+    cirka_integration::write_executable(
         &p,
         "#!/bin/sh\n\
          case \"$1\" in --version) echo 'clang version 23.1.8 (stand-in)'; exit 0;; esac\n\
@@ -1346,9 +1345,8 @@ fn stand_in_clang(dir: &Path) -> PathBuf {
          \x20 shift\n\
          done\n\
          exit 0\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     p
 }
 

@@ -276,17 +276,69 @@ mod tests {
         }
     }
 
-    /// A shell script at `p` that prints `resource` as its resource directory.
-    fn fake_clang(p: &Path, resource: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, format!("#!/bin/sh\necho {resource}\n")).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    /// Writes `text` to `path` as an executable file with the permission
+    /// bits `mode`, without this process ever opening `path` (BUG-0355): a
+    /// child `sh` writes it to a temporary name next to `path`, sets the
+    /// mode and renames it onto `path`. A script that this process wrote
+    /// itself can fail to start with ETXTBSY (errno 26) when a child that
+    /// another thread forks keeps a copy of the open descriptor. This is a
+    /// copy of `write_executable` of `tests/lib.rs`, which a crate's own
+    /// tests cannot use. It panics, with the path and the standard error of
+    /// the child, if the child fails. `path` is a regular file or does not
+    /// exist: a symbolic link at `path` is replaced, not written through, and
+    /// a directory at `path` is refused.
+    fn write_executable(path: &std::path::Path, text: &str, mode: u32) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        const SCRIPT: &str = r#"set -e
+if [ -d "$1" ]; then echo "$1 is a directory" >&2; exit 1; fi
+t="$1.tmp.$$"
+trap 'rm -f -- "$t"' EXIT
+cat > "$t"
+chmod -- "$2" "$t"
+mv -f -- "$t" "$1""#;
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(SCRIPT)
+            .arg("sh")
+            .arg(path)
+            .arg(format!("{mode:o}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| {
+                panic!("write_executable {}: cannot start sh: {e}", path.display())
+            });
+        let mut stdin = child.stdin.take().expect("piped standard input");
+        let wrote = stdin.write_all(text.as_bytes());
+        drop(stdin);
+        let out = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("write_executable {}: waiting for sh: {e}", path.display()));
+        if !out.status.success() {
+            panic!(
+                "write_executable {}: sh failed ({}): {}",
+                path.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim_end()
+            );
+        }
+        if let Err(e) = wrote {
+            panic!("write_executable {}: writing the text: {e}", path.display());
+        }
     }
 
-    /// The resource directory that `env`'s clang prints. A program that was
-    /// just written can still be open for writing in another thread
-    /// (ETXTBSY): ask again a few times.
+    /// A shell script at `p` that prints `resource` as its resource directory.
+    fn fake_clang(p: &Path, resource: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        write_executable(p, &format!("#!/bin/sh\necho {resource}\n"), 0o755);
+    }
+
+    /// The resource directory that `env`'s clang prints. The fake clangs are
+    /// written by `write_executable`, which leaves no descriptor open, so
+    /// the first start should succeed; asking again a few times is a safety
+    /// margin against a start that fails for a transient reason.
     fn resource_of(env: &Env) -> Option<String> {
         for _ in 0..5 {
             if let Some(dir) = env.resource_dir() {
