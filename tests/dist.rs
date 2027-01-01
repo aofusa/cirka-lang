@@ -5568,6 +5568,38 @@ fn scan_archives_refuses_stand_ins_on_a_tag_or_in_release_yml() {
     );
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     assert_eq!(c.calls(), ["linux", "windows", "macos"]);
+    // The form of prerelease.yml (a branch, another workflow) is not release.yml.
+    let c = ScanCase::new("scan-guard-prerelease", &[]);
+    let o = c.run_env(
+        "linux:pass,windows:pass,macos:pass",
+        &["--allow-stand-ins"],
+        &[(
+            "GITHUB_WORKFLOW_REF",
+            "o/r/.github/workflows/prerelease.yml@refs/heads/x",
+        )],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert!(!o.stderr.contains("is refused"), "{}", o.stderr);
+    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
+}
+
+#[test]
+fn scan_archives_accepts_a_top_directory_entry_or_none() {
+    // The helper's default zip has no entry of its own for the top directory.
+    let c = ScanCase::new("scan-top-none", &R7_LISTS);
+    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+    assert_eq!(o.code, 0, "no top entry: {}{}", o.stdout, o.stderr);
+    // A tar.xz whose first member is the top directory itself.
+    let c = ScanCase::new("scan-top-first", &R7_LISTS);
+    odd_archive(&c, "linux", "topdir");
+    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+    assert_eq!(o.code, 0, "top first: {}{}", o.stdout, o.stderr);
+    assert!(
+        c.verdicts().iter().all(|v| !v.contains("error")),
+        "{:?}",
+        c.verdicts()
+    );
+    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
 }
 
 #[test]
@@ -5594,6 +5626,7 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
         ("a spelling of it", "--allow-Stand_Ins"),
         ("a stand in", "stand in"),
         ("the variable", "DIST_SCAN_PY_FOR_TESTS"),
+        ("the option in a value, last", "ARGS=--allow-stand-ins"),
     ] {
         assert_fails(
             what,
