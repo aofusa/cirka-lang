@@ -3538,6 +3538,22 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         "macos signature: an identifier with no NUL",
         "macos signature: a team identifier that overlaps the slots",
         "macos signature: a non-zero linkage",
+        "macos signature: an identifier of 1025 bytes",
+        "macos signature: an identifier of 1000000 bytes",
+        "macos signature: a long identifier in both directories",
+        "macos signature: a team identifier of 65 bytes",
+        "macos signature: a team identifier of 1000000 bytes",
+        "macos signature: 8 special slots",
+        "macos signature: 40000 special slots",
+        "macos signature: 8 special slots in an alternate directory",
+        "macos signature: special slots 1 and 3 hold hashes of files, no blob",
+        "macos signature: a hash in special slot",
+        "macos signature: a hash in special slot 4 of an alternate directory",
+        "macos signature: a SuperBlob shorter than its last blob, last bytes zero",
+        "macos signature: a SuperBlob shorter than its last blob, last byte non-zero",
+        "macos signature: junk after the slots of an alternate directory",
+        "macos signature: an unsorted index with zero gaps passes",
+        "macos signature: an identifier that overlaps the slots",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }

@@ -436,6 +436,15 @@ CS_HASH_TYPES = {
     4: ("SHA-384", 48, "sha384"),
 }
 MAX_SIGNATURE_BLOBS = 64
+# Bounds of a CodeDirectory (fix round 6; the real products: identifiers of
+# at most 52 bytes, no team identifier, 0 to 3 special slots): the identifier
+# and the team identifier, each with its NUL, and the special slots.
+CS_MAX_IDENT = 1024
+CS_MAX_TEAM = 64
+CS_MAX_SPECIAL = 7
+# The special slots that may hold a hash with no blob in the SuperBlob: the
+# hashes of files outside the Mach-O (1 Info.plist, 3 CodeResources).
+CS_EXTERNAL_SPECIAL = (1, 3)
 # The size of a CodeDirectory's header by version (cs_blobs.h): scatterOffset
 # from 0x20100, teamOffset from 0x20200, spare3 and codeLimit64 from 0x20300,
 # the execSeg fields from 0x20400, runtime and preEncryptOffset from 0x20500,
@@ -862,6 +871,8 @@ def code_directory_note(piece, cd, dataoff, blobs, what, at):
     pages = -(-limit // page)
     if ncode != pages:
         raise Bad(f"{what} has {ncode} code slots for {limit:#x} bytes in {page}-byte pages ({pages})")
+    if nspecial > CS_MAX_SPECIAL:
+        raise Bad(f"{what} has {plural(nspecial, 'special slot')} in its CodeDirectory at {at:#x} (at most {CS_MAX_SPECIAL})")
     if hash_off < nspecial * hash_size or hash_off - nspecial * hash_size < head or hash_off + ncode * hash_size > length:
         raise Bad(
             f"{what} has hash slots ({nspecial} special, {ncode} code, {hash_size} bytes each, at {hash_off})"
@@ -885,6 +896,11 @@ def code_directory_note(piece, cd, dataoff, blobs, what, at):
             raise Bad(
                 f"{what} has {label} ({off} to {nul + 1}) that overlaps its hash slots"
                 f" ({slots[0]} to {slots[1]}) in its CodeDirectory at {at:#x}"
+            )
+        bound = CS_MAX_IDENT if label == "an identifier" else CS_MAX_TEAM
+        if nul + 1 - off > bound:
+            raise Bad(
+                f"{what} has {label} of {nul + 1 - off} bytes with its NUL in its CodeDirectory at {at:#x} (at most {bound})"
             )
         spans.append((off, nul + 1))
     if version >= 0x20600:
@@ -916,6 +932,13 @@ def code_directory_note(piece, cd, dataoff, blobs, what, at):
             )
         if digest(blobs[slot]) != cd[hash_off - slot * size : hash_off - (slot - 1) * size]:
             raise Bad(f"{what} has a {name} slot that does not match its {name} blob ({kind})")
+    for slot in range(1, nspecial + 1):
+        held = cd[hash_off - slot * size : hash_off - (slot - 1) * size]
+        if any(held) and slot not in CS_EXTERNAL_SPECIAL and not (slot in CS_SPECIAL_BLOBS and slot in blobs):
+            raise Bad(
+                f"{what} has a hash in special slot -{slot} of its CodeDirectory at {at:#x} with no blob or file it could be the hash of"
+                f" (only -1 and -3, files outside the Mach-O, and the blobs the SuperBlob holds may hold one)"
+            )
     nonzero, first = stray_bytes(cd, 0, length, spans)
     if nonzero:
         raise Bad(
@@ -3349,7 +3372,7 @@ def self_test():
             out += struct.pack("<16s16s" + ("QQ8I" if wide else "9I"), sect.encode(), name.encode(), *[0] * (10 if wide else 9))
         return out
 
-    def adhoc_sign(piece, hashes=(2,), page_shift=12, requirements=False, pad=0, version=0x20400, at=None, linkedit=True, extra=(), gap=0, ident_pad=0, cd_tail=0, team=None):
+    def adhoc_sign(piece, hashes=(2,), page_shift=12, requirements=False, pad=0, version=0x20400, at=None, linkedit=True, extra=(), gap=0, ident_pad=0, cd_tail=0, team=None, ident_size=None, nspecial_min=0, special_junk=()):
         # An ad hoc code signature over the Mach-O slice `piece`, as ld64
         # writes one (FEAT-0347, R5b2): its LC_CODE_SIGNATURE gets dataoff
         # (the slice padded to 16, or the old signature's place, which is
@@ -3367,7 +3390,10 @@ def self_test():
         # blob in the SuperBlob; in each CodeDirectory, `team` (a team
         # identifier with its NUL, from version 0x20200) after the
         # identifier, then `ident_pad` zeros before the special slots, and
-        # `cd_tail` zeros after the code slots.
+        # `cd_tail` zeros after the code slots. Fix round 6: `ident_size`,
+        # the identifier is that many bytes with its NUL; `nspecial_min`,
+        # at least that many special slots; `special_junk`, the special
+        # slots (numbers) that hold a non-zero hash of nothing.
         ncmds = struct.unpack_from("<I", piece, 16)[0]
         pos = 32
         sig_cmd = linkedit_cmd = None
@@ -3388,11 +3414,11 @@ def self_test():
             body = bytearray(piece[:old] if old else piece + b"\0" * (-len(piece) % 16))
         limit = len(body)
         head_len = next((n for v, n in CS_HEADER_SIZES if version >= v), 44)
-        ident = b"cirka\0"
+        ident = b"cirka\0" if ident_size is None else b"i" * (ident_size - 1) + b"\0"
         team = team or b""
         others = ([(2, struct.pack(">III", 0xFADE0C01, 12, 0))] if requirements else []) + list(extra)
         specials = {t: b for t, b in others if t in CS_SPECIAL_BLOBS}
-        nspecial = max(specials, default=0)
+        nspecial = max(*specials, *special_junk, nspecial_min, 0)
         strings = ident + team + b"\0" * ident_pad
         shapes = []
         for t in hashes:
@@ -3420,7 +3446,7 @@ def self_test():
             # The special slots run backwards from hashOffset: slot -n holds
             # the hash of the blob of type n, or zeros (slot -1, Info.plist:
             # none).
-            special = b"".join(hashlib.new(algo, specials[n]).digest()[:size] if n in specials else b"\0" * size for n in range(nspecial, 0, -1))
+            special = b"".join(hashlib.new(algo, specials[n]).digest()[:size] if n in specials else b"\x11" * size if n in special_junk else b"\0" * size for n in range(nspecial, 0, -1))
             page = 1 << page_shift
             slots = b"".join(hashlib.new(algo, bytes(body[k * page : min((k + 1) * page, limit)])).digest()[:size] for k in range(ncode))
             place += gap
@@ -3787,8 +3813,8 @@ def self_test():
     expect("macos signature: a scatter vector", "has a scatter vector" in got, True)
     got = sig_problem(patched(thin, cd + 16, ">I", 0x7FFF_0000))
     expect("macos signature: hash slots outside the directory", "has hash slots (0 special, 1 code, 32 bytes each, at 2147418112) outside its CodeDirectory" in got, True)
-    got = sig_problem(patched(thin, cd + 24, ">I", 90))
-    expect("macos signature: special slots over the header", "has hash slots (90 special" in got, True)
+    got = sig_problem(patched(thin, cd + 24, ">I", 7))
+    expect("macos signature: special slots over the header", "has hash slots (7 special" in got, True)
     got = sig_problem(patched(thin, cd, ">I", 0xFADE0C01))
     expect("macos signature: a CodeDirectory with another magic", "has a CodeDirectory with magic 0xfade0c01" in got, True)
     # The SuperBlob.
@@ -4083,6 +4109,96 @@ def self_test():
             sig_problem(patched(v6, cd_at + CS_LINKAGE_AT, ">II", *values)),
             f"{sig} has linkage data ({values[1]} bytes at {values[0]}) in its CodeDirectory at {cd_at:#x}: not checked",
         )
+
+    # Fix round 6: bounds of a CodeDirectory, each checked in the primary and
+    # in an alternate one. The identifier and the team identifier (each with
+    # its NUL) are at most 1024 and 64 bytes, nSpecialSlots at most 7, and a
+    # special slot holds a hash only for a blob of the SuperBlob (2, 5, 7) or
+    # a file outside the Mach-O (1 Info.plist, 3 CodeResources).
+    def cd_of(piece, slot=CSSLOT_CODEDIRECTORY):
+        return signature_blob(piece, slot)
+
+    for size in (1, 1024):
+        expect(f"macos signature: an identifier of {size} bytes passes", macho_file("cirka", exe(CPU_ARM64, cirka_text, ident_size=size)).endswith(one_page), True)
+    long_ident = exe(CPU_ARM64, cirka_text, ident_size=1025)
+    expect(
+        "macos signature: an identifier of 1025 bytes",
+        sig_problem(long_ident),
+        f"{sig} has an identifier of 1025 bytes with its NUL in its CodeDirectory at {cd_of(long_ident):#x} (at most 1024)",
+    )
+    huge_ident = exe(CPU_ARM64, cirka_text, ident_size=1000000)
+    expect("macos signature: an identifier of 1000000 bytes", sig_problem(huge_ident).endswith("(at most 1024)"), True)
+    long_ident2 = exe(CPU_ARM64, cirka_text, sign=(1, 2), ident_size=1025)
+    expect("macos signature: a long identifier in both directories", sig_problem(long_ident2).startswith(f"{sig} has an identifier of 1025 bytes"), True)
+    for size in (1, 64):
+        expect(f"macos signature: a team identifier of {size} bytes passes", macho_file("cirka", exe(CPU_ARM64, cirka_text, team=b"T" * (size - 1) + b"\0")).endswith(one_page), True)
+    long_team = exe(CPU_ARM64, cirka_text, team=b"T" * 64 + b"\0")
+    expect(
+        "macos signature: a team identifier of 65 bytes",
+        sig_problem(long_team),
+        f"{sig} has a team identifier of 65 bytes with its NUL in its CodeDirectory at {cd_of(long_team):#x} (at most 64)",
+    )
+    expect("macos signature: a team identifier of 1000000 bytes", sig_problem(exe(CPU_ARM64, cirka_text, team=b"T" * 999999 + b"\0")).endswith("(at most 64)"), True)
+    for n in (0, 1, 7):
+        expect(f"macos signature: {n} special slots pass", macho_file("cirka", exe(CPU_ARM64, cirka_text, nspecial_min=n)).endswith(one_page), True)
+    many = exe(CPU_ARM64, cirka_text, nspecial_min=8)
+    expect(
+        "macos signature: 8 special slots",
+        sig_problem(many),
+        f"{sig} has 8 special slots in its CodeDirectory at {cd_of(many):#x} (at most 7)",
+    )
+    expect("macos signature: 40000 special slots", sig_problem(patched(thin, cd_of(thin) + 24, ">I", 40000)).endswith("(at most 7)"), True)
+    expect("macos signature: 8 special slots in an alternate directory", sig_problem(exe(CPU_ARM64, cirka_text, sign=(1, 2), nspecial_min=8)).endswith("(at most 7)"), True)
+    expect("macos signature: special slots 1 and 3 hold hashes of files, no blob", macho_file("cirka", exe(CPU_ARM64, cirka_text, special_junk=(1, 3))).endswith(one_page), True)
+    for n in (2, 4, 5, 6, 7):
+        junk = exe(CPU_ARM64, cirka_text, special_junk=(n,))
+        expect(
+            f"macos signature: a hash in special slot {n}, with no blob",
+            sig_problem(junk),
+            f"{sig} has a hash in special slot -{n} of its CodeDirectory at {cd_of(junk):#x} with no blob or file it could be the hash of"
+            " (only -1 and -3, files outside the Mach-O, and the blobs the SuperBlob holds may hold one)",
+        )
+    expect("macos signature: a matching entitlements slot passes", macho_file("cirka", exe(CPU_ARM64, cirka_text, extra=(ents,), special_junk=(1, 3))).endswith(one_page), True)
+    dual4 = exe(CPU_ARM64, cirka_text, sign=(1, 2), nspecial_min=4)
+    alt4 = cd_of(dual4, 0x1000)
+    alt4_slot = alt4 + struct.unpack_from(">I", dual4, alt4 + 16)[0] - 4 * 32
+    expect("macos signature: a hash in special slot 4 of an alternate directory", sig_problem(patched(dual4, alt4_slot, "B", 1)).endswith("may hold one)"), True)
+    expect("macos signature: zero special slots 1 to 4 in both directories pass", sig_problem(dual4).endswith("1 page matches"), True)
+
+    # Fix round 6: a SuperBlob shorter than its last blob, an alternate
+    # directory with junk after its slots, an unsorted index with zero gaps,
+    # and an identifier in the hash slots.
+    shortened = exe(CPU_ARM64, cirka_text, requirements=True)
+    sb_at, sb_len = superblob(shortened)
+    cut = sb_len - 2
+    got = sig_problem(patched(shortened, sb_at + 4, ">I", cut))
+    expect("macos signature: a SuperBlob shorter than its last blob, last bytes zero", got.startswith(f"{sig} has a blob of type 0x2 of 12 bytes at ") and got.endswith(f"past its SuperBlob of {cut} bytes"), True)
+    tail_blob = exe(CPU_ARM64, cirka_text, extra=(ents,))
+    sb_at, sb_len = superblob(tail_blob)
+    got = sig_problem(patched(tail_blob, sb_at + 4, ">I", sb_len - 1))
+    expect("macos signature: a SuperBlob shorter than its last blob, last byte non-zero", got.startswith(f"{sig} has 1 non-zero byte after its SuperBlob, from "), True)
+    alt_tail = exe(CPU_ARM64, cirka_text, sign=(1, 2), cd_tail=8)
+    expect("macos signature: zeros after the slots of both directories pass", macho_file("cirka", alt_tail).endswith("1 page matches"), True)
+    alt_cd = cd_of(alt_tail, 0x1000)
+    alt_len = struct.unpack_from(">I", alt_tail, alt_cd + 4)[0]
+    expect(
+        "macos signature: junk after the slots of an alternate directory",
+        sig_problem(patched(alt_tail, alt_cd + alt_len - 2, "B", 0x41)),
+        f"{sig} has 1 non-zero byte in its CodeDirectory at {alt_cd:#x} outside its header, identifier, team identifier and hash slots, the first at {alt_cd + alt_len - 2:#x} (nothing signs them)",
+    )
+    unsorted = exe(CPU_ARM64, cirka_text, requirements=True, gap=8, extra=(ents,))
+    sb_at, _ = superblob(unsorted)
+    first, second = unsorted[sb_at + 12 + 8 : sb_at + 12 + 16], unsorted[sb_at + 12 + 16 : sb_at + 12 + 24]
+    swapped = unsorted[: sb_at + 12 + 8] + second + first + unsorted[sb_at + 12 + 24 :]
+    expect("macos signature: an unsorted index with zero gaps passes", macho_file("cirka", swapped).endswith(one_page), True)
+    inside = exe(CPU_ARM64, cirka_text, requirements=True)
+    cd_at = signature_blob(inside)
+    hash_off = struct.unpack_from(">I", inside, cd_at + 16)[0]
+    expect(
+        "macos signature: an identifier that overlaps the slots",
+        sig_problem(patched(inside, cd_at + 20, ">I", hash_off - 32)),
+        f"{sig} has an identifier ({hash_off - 32} to {hash_off - 31}) that overlaps its hash slots ({hash_off - 64} to {hash_off + 32}) in its CodeDirectory at {cd_at:#x}",
+    )
 
     arm = macho_object(CPU_ARM64)
     for label, minos, want in (
