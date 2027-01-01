@@ -160,7 +160,11 @@
 #                            kinds are scanned every time; one log and one verdict
 #                            per kind). Uploads dist-archives (the archives, their
 #                            .sha256 and SHA256SUMS) and dist-logs, and a step
-#                            summary of the sizes and the verdicts. While none of
+#                            summary of the sizes and the verdicts. It also uploads
+#                            dist-external, the external list of the scan that
+#                            dist-archive.sh --external-out writes from the bytes
+#                            of the pinned llvm-mingw files in the archives (R7b1;
+#                            R7b2 commits it as dist/external.files.sha256). While none of
 #                            R7's dist/manifest.txt, dist/external.files.sha256 and
 #                            dist/licences.txt is in the tree, the scan runs with
 #                            `--allow-stand-ins` (lists made from each archive,
@@ -1067,7 +1071,7 @@ jobs:
       - name: Free disk space
         run: |
           scripts/ci-host.sh free-disk
-          mkdir -p "$RUNNER_TEMP/dist-logs" "$RUNNER_TEMP/cross" "$RUNNER_TEMP/dist-cache" "$RUNNER_TEMP/dist-tmp" "$RUNNER_TEMP/archives"
+          mkdir -p "$RUNNER_TEMP/dist-logs" "$RUNNER_TEMP/cross" "$RUNNER_TEMP/dist-cache" "$RUNNER_TEMP/dist-tmp" "$RUNNER_TEMP/archives" "$RUNNER_TEMP/dist-external"
       # Before any download: the run is of this repository, of this workflow, was
       # started by a push, and it passed.
       - name: Check the earlier run
@@ -1212,11 +1216,15 @@ jobs:
         run: |
           set -o pipefail
           # The checkout is read only; the user is the runner's, so the files are its own.
+          # --external-out writes the external list of the scan (R7b1) into
+          # $RUNNER_TEMP/dist-external, mounted at /dist-external.
           docker run --rm --user "$(id -u):$(id -g)" -e TMPDIR=/dist-tmp \
             -v "$PWD:/work:ro" -v "$RUNNER_TEMP/products:/products:ro" \
             -v "$RUNNER_TEMP/archives:/out" -v "$RUNNER_TEMP/dist-cache:/cache" -v "$RUNNER_TEMP/dist-tmp:/dist-tmp" \
+            -v "$RUNNER_TEMP/dist-external:/dist-external" \
             -w /work cirka-dist-tools \
-            scripts/dist-archive.sh --products /products --version "$VERSION" --out /out --cache /cache --epoch "$EPOCH" 2>&1 \
+            scripts/dist-archive.sh --products /products --version "$VERSION" --out /out --cache /cache --epoch "$EPOCH" \
+              --external-out /dist-external/external.files.sha256 2>&1 \
             | tee "$RUNNER_TEMP/dist-logs/archive.log"
       - name: Cache the pinned downloads
         # Also when the build failed: dist-archive.py moves a downloaded file into the
@@ -1235,6 +1243,14 @@ jobs:
         with:
           name: dist-archives
           path: ${{ runner.temp }}/archives
+          retention-days: 7
+          if-no-files-found: error
+      # The external list that the archive step wrote (R7b1): R7b2 commits it as
+      # dist/external.files.sha256. It holds only hashes and archive paths.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: dist-external
+          path: ${{ runner.temp }}/dist-external
           retention-days: 7
           if-no-files-found: error
       # The scan of release.yml's `scan` job, on the three archives unpacked. The script

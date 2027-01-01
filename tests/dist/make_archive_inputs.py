@@ -31,6 +31,9 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
     sha256 ARCHIVE MEMBER       the SHA-256 of one member
     fat-sha256 ARCHIVE MEMBER   one line `ARCH SHA-256` per slice of a member
                                 that is a fat file of the fake lipo
+    unpack ARCHIVE DEST         every member of an archive of dist-archive.py
+                                below DEST (directories, files with their
+                                modes, symbolic links), for the scan
     release-tree OUT LIST REMOVED KIND
                                 OUT/release/: the unpacked Linux fake release
                                 (KIND plain, inside, escape or escape-ar: see
@@ -1075,6 +1078,23 @@ def cmd_sha256(path, member):
     print(sha256_bytes(member_data(path, member)))
 
 
+def cmd_unpack(path, dest):
+    for kind, mode, _, _, _, name, data in members(path):
+        if name.startswith("/") or ".." in name.split("/"):
+            raise SystemExit(f"a member outside DEST: {name}")
+        out = os.path.join(dest, *name.split("/"))
+        if kind == "d":
+            os.makedirs(out, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        if kind == "l":
+            os.symlink(data, out)
+        else:
+            with open(out, "wb") as f:
+                f.write(data)
+            os.chmod(out, mode & 0o777)
+
+
 def cmd_fat_sha256(path, member):
     data = member_data(path, member)
     magic = b"!<fakefat>\n"
@@ -1112,6 +1132,8 @@ def main(argv):
         cmd_sha256(argv[1], argv[2])
     elif cmd == "fat-sha256":
         cmd_fat_sha256(argv[1], argv[2])
+    elif cmd == "unpack":
+        cmd_unpack(argv[1], argv[2])
     else:
         raise SystemExit(f"unknown command {cmd}")
 

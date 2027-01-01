@@ -6,7 +6,7 @@ scripts/dist-archive.sh, which takes the same arguments:
     scripts/dist-archive.sh --products DIR --version VER --out DIR
         [--os linux|windows|macos|all] [--pins FILE] [--cache DIR]
         [--offline] [--epoch SECONDS] [--lipo PATH]
-        [--open-sdk-files FILE] [--open-sdk-symlinks FILE]
+        [--open-sdk-files FILE] [--open-sdk-symlinks FILE] [--external-out FILE]
 
 Input: products/<os>/ of scripts/dist-products.sh (each with its SHA256SUMS)
 and the pinned archives of dist/pins.toml: the llvm-mingw releases
@@ -116,6 +116,23 @@ What it does, in this order:
      SDK's tree below lib/cirka/sysroot/macos/ is not touched. A missing
      text is refused, named.
   9. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
+ 10. With --external-out FILE (R7b1; 23 section 10.5, check 3): writes the
+     external list of scripts/dist-scan.py, the future
+     dist/external.files.sha256, with one section per archive made, in the
+     order linux, windows, macos. A section lists, sorted by path (bytes), the
+     SHA-256 and the archive path of every regular file that the archive takes
+     from a pinned llvm-mingw release: the `tool`, `lib` and `builtins` files of
+     dist/llvm-tools.txt for its host (the Windows builtins are the Linux
+     release's) and the 13 files of the mingw sysroot (its mingwex library
+     without the 10 Cephes members, removed by llvm-mingw's own llvm-ar). The hash is of
+     the bytes written into the archive, computed while they are written (the
+     finished archive is not read back). Never listed: the products, the
+     licence texts, README.txt, the examples, z3, the Open SDK (check 4b and
+     dist/open-sdk.files.sha256 cover it) and links. A listed path that the
+     products would also write, or that is not a regular file of the finished
+     tree, is refused, named. The file starts with `#` lines that hold nothing
+     that changes from run to run: two runs give the same bytes. FILE must not
+     exist, its parent must, and it must not be inside --out or --products.
 
 Exit codes: 0 done; 1 a check failed (the message names the file and, where
 there are two, both values); 2 a wrong argument or an unreadable input.
@@ -318,6 +335,7 @@ def parse_args(argv):
     p.add_argument("--lipo", default=None)
     p.add_argument("--open-sdk-files", default=os.path.join(ROOT, *SDK_FILES.split("/")))
     p.add_argument("--open-sdk-symlinks", default=os.path.join(ROOT, *SDK_LINKS.split("/")))
+    p.add_argument("--external-out", default=None)
     return p.parse_args(argv)
 
 
@@ -333,7 +351,7 @@ def check_args(args):
         raise Usage(f"--version {args.version!r} is not [0-9]+.[0-9]+.[0-9]+ or the same with -dev")
     if args.os not in ("linux", "windows", "macos", "all"):
         raise Usage(f"--os is linux, windows, macos or all, not {args.os!r}")
-    for name in ("products", "out", "pins", "cache", "lipo", "open_sdk_files", "open_sdk_symlinks"):
+    for name in ("products", "out", "pins", "cache", "lipo", "open_sdk_files", "open_sdk_symlinks", "external_out"):
         if getattr(args, name) == "":
             raise Usage(f"--{name.replace('_', '-')} needs a path, and is empty")
     args.products = os.path.realpath(args.products)
@@ -362,6 +380,21 @@ def check_args(args):
             raise Usage(f"--out {args.out} is not empty")
     if os.path.lexists(args.cache) and not os.path.isdir(args.cache):
         raise Usage(f"--cache {args.cache} exists and is not a directory")
+    if args.external_out is not None:
+        args.external_out = os.path.join(
+            os.path.realpath(os.path.dirname(os.path.abspath(args.external_out))),
+            os.path.basename(args.external_out),
+        )
+        ext = args.external_out
+        if os.path.basename(ext) in ("", ".", ".."):
+            raise Usage(f"--external-out {ext} does not name a file")
+        if not os.path.isdir(os.path.dirname(ext)):
+            raise Usage(f"--external-out {ext}: its parent {os.path.dirname(ext)} is not a directory")
+        if os.path.lexists(ext):
+            raise Usage(f"--external-out {ext} exists (the list is written to a new file)")
+        for name in ("out", "products"):
+            if inside(ext, getattr(args, name)):
+                raise Usage(f"--external-out {ext} is inside --{name} {getattr(args, name)}")
     args.systems = ORDER if args.os == "all" else [args.os]
     if args.epoch is None:
         args.epoch = head_epoch()
@@ -1111,6 +1144,9 @@ class Tree:
     def __init__(self):
         self.nodes = {}
         self.spelled = {}
+        # The paths of the files taken from a pinned llvm-mingw release: the
+        # external list (--external-out).
+        self.pinned = set()
 
     def _spell(self, path):
         """One spelling for every name that `fold` makes the same."""
@@ -1136,8 +1172,10 @@ class Tree:
         self._spell(rel)
         self.nodes[rel] = node
 
-    def add_file(self, rel, src, mode):
+    def add_file(self, rel, src, mode, pinned=False):
         self._add(rel, ("file", src, mode))
+        if pinned:
+            self.pinned.add(rel)
 
     def add_link(self, rel, target):
         self._add(rel, ("link", target))
@@ -1163,13 +1201,29 @@ def walk_files(base):
 # ---------------------------------------------------------------- the writing
 
 
+class HashingReader:
+    """A file read through `read`, with the SHA-256 of what was read: the
+    hash of the bytes that go into the archive, taken as they go in."""
+
+    def __init__(self, f):
+        self.f = f
+        self.h = hashlib.sha256()
+
+    def read(self, n=-1):
+        b = self.f.read(n)
+        self.h.update(b)
+        return b
+
+
 def write_tar_xz(tree, top, path, epoch):
     """Entries sorted by name, time `epoch`, owner and group 0 with no names,
     modes 0755 (directories, executables, links) and 0644; PAX format; xz at
     preset 6 with CRC64, single-threaded: the same input gives the same
-    bytes."""
+    bytes. Returns {path below the top: the SHA-256 of the bytes written} of
+    the regular files."""
     entries = [(top, ("dir",))] + [(f"{top}/{r}", n) for r, n in tree.nodes.items()]
     entries.sort(key=lambda e: e[0])
+    hashes = {}
     with lzma.LZMAFile(path, "wb", format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6) as xz:
         with tarfile.open(fileobj=xz, mode="w", format=tarfile.PAX_FORMAT) as tf:
             for name, node in entries:
@@ -1191,15 +1245,21 @@ def write_tar_xz(tree, top, path, epoch):
                     ti.mode = node[2]
                     ti.size = os.path.getsize(node[1])
                     with open(node[1], "rb") as f:
-                        tf.addfile(ti, f)
+                        reader = HashingReader(f)
+                        tf.addfile(ti, reader)
+                    hashes[name[len(top) + 1 :]] = reader.h.hexdigest()
+    return hashes
 
 
 def write_zip(tree, top, path, epoch):
     """Entries sorted by name, time `epoch` (UTC), Unix modes in the external
-    attributes (0755 and 0644), deflate at level 9. A zip has no links."""
+    attributes (0755 and 0644), deflate at level 9. A zip has no links.
+    Returns {path below the top: the SHA-256 of the bytes written} of the
+    regular files."""
     entries = [(top, ("dir",))] + [(f"{top}/{r}", n) for r, n in tree.nodes.items()]
     entries.sort(key=lambda e: e[0])
     when = time.gmtime(epoch)[:6]
+    hashes = {}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for name, node in entries:
             if node[0] == "link":
@@ -1216,7 +1276,10 @@ def write_zip(tree, top, path, epoch):
                 zi.external_attr = (stat.S_IFREG | node[2]) << 16
                 zi.compress_type = zipfile.ZIP_DEFLATED
                 with open(node[1], "rb") as f:
-                    zf.writestr(zi, f.read(), zipfile.ZIP_DEFLATED, 9)
+                    data = f.read()
+                zf.writestr(zi, data, zipfile.ZIP_DEFLATED, 9)
+                hashes[name[len(top) + 1 :]] = hashlib.sha256(data).hexdigest()
+    return hashes
 
 
 # ------------------------------------------------------------- the assembling
@@ -1249,10 +1312,10 @@ def add_llvm(tree, ex, section, builtins_from=None):
     links that are made here. The builtins come from `builtins_from` (the
     Linux release, for the Windows archive) when it is given."""
     for p in section["tool"] + section["lib"]:
-        tree.add_file(f"{LLVM_DIR}/{p}", ex.files[p], 0o755)
+        tree.add_file(f"{LLVM_DIR}/{p}", ex.files[p], 0o755, pinned=True)
     for p in section["builtins"]:
         src = (builtins_from or ex).files[p]
-        tree.add_file(f"{LLVM_DIR}/{p}", src, 0o644)
+        tree.add_file(f"{LLVM_DIR}/{p}", src, 0o644, pinned=True)
     for p, target in section["link"] + section["made-link"]:
         d = posixpath.dirname(p)
         dest = posixpath.join(d, target) if d else target
@@ -1551,12 +1614,25 @@ def assemble(name, ctx):
     # The Windows archive takes the builtins from the Linux release, as it
     # takes the sysroot (the bytes that the mingw form was tested with, 23 8.3).
     linux = ctx["unpacked"]["linux-x86_64"] if spec["host"] != "linux-x86_64" and spec["sysroot"] else None
-    add_llvm(tree, host, ctx["lists"][spec["host"]], linux)
+    section = ctx["lists"][spec["host"]]
+    from_release = [f"{LLVM_DIR}/{p}" for p in section["tool"] + section["lib"] + section["builtins"]]
+    base = None
     if spec["sysroot"]:
         base = os.path.join(ctx["sysroot"], "lib", "cirka", "sysroot")
+        from_release += [f"lib/cirka/sysroot/{rel}" for rel in walk_files(base)]
+    # The products are in the tree already: a path of the pinned release that
+    # they hold too would make the external list unclear.
+    for rel in from_release:
+        if rel in tree.nodes:
+            raise Refuse(
+                f"{name}: {rel} comes from the pinned llvm-mingw release and from the products: "
+                "the external list (--external-out) cannot tell which"
+            )
+    add_llvm(tree, host, section, linux)
+    if spec["sysroot"]:
         for rel in walk_files(base):
             src = os.path.join(base, rel)
-            tree.add_file(f"lib/cirka/sysroot/{rel}", src, file_mode(src))
+            tree.add_file(f"lib/cirka/sysroot/{rel}", src, file_mode(src), pinned=True)
     if spec["licences"]:
         src_dir = os.path.join(ROOT, *LICENCE_SRC.split("/"))
         files = walk_files(src_dir) if os.path.isdir(src_dir) else []
@@ -1589,6 +1665,52 @@ def assemble(name, ctx):
     for rel, path in ctx["examples"]:
         tree.add_file(f"{EXAMPLES_DST}/{rel}", path, 0o644)
     return tree
+
+
+# ------------------------------------------------------------ external list
+
+EXTERNAL_HEADER = """\
+# dist/external.files.sha256: the files that the archives of a Release take
+# unchanged from the pinned llvm-mingw releases (dist/pins.toml [llvm-mingw]), one
+# section per archive, as `sha256sum` prints them (the SHA-256, two spaces, the path
+# below the archive's top directory). scripts/dist-scan.py checks each listed file
+# by its hash only, and fails a listed path that the tree lacks (check 3;
+# docs/design/23-distribution.md section 10.5).
+#
+# Made by `scripts/dist-archive.py --external-out FILE` from the bytes that it wrote
+# into the archives: the tool, lib and builtins files of dist/llvm-tools.txt, and the
+# 13 files of the mingw sysroot (scripts/build-mingw-layout.sh --sysroot-only;
+# the mingwex library without its 10 Cephes members). It never lists the products, the
+# licence texts, README.txt, the examples, z3, the Open SDK or links.
+#
+# Do not edit it by hand. FEAT-0347 R7b2 commits it from the `dist-external`
+# artifact of the `dist` job of a CI run (ci.yml), made from the real pinned files.
+"""
+
+
+def external_section(name, tree, hashes):
+    """The lines of one archive's section of the external list: its pinned
+    files, sorted by path (bytes), each with the hash of the bytes written.
+    A pinned path that is not a regular file of the finished tree, or that
+    was not written, is refused."""
+    lines = []
+    for rel in sorted(tree.pinned, key=lambda r: r.encode("utf-8", "surrogateescape")):
+        node = tree.nodes.get(rel)
+        if node is None or node[0] != "file" or rel not in hashes:
+            raise Refuse(f"{name}: {rel} is in the external list, but not a regular file written into the archive")
+        lines.append(f"{hashes[rel]}  {rel}")
+    return lines
+
+
+def external_text(systems, external):
+    """The external list: the header, then one section per archive made, in
+    the order of ORDER."""
+    out = [EXTERNAL_HEADER]
+    for s in ORDER:
+        if s in systems:
+            out.append(f"\n[{s}]\n")
+            out.extend(line + "\n" for line in external[s])
+    return "".join(out)
 
 
 # ----------------------------------------------------------------------- main
@@ -1775,6 +1897,7 @@ def run(args):
         if not os.path.isdir(args.out):
             os.mkdir(args.out)
         sums = []
+        external = {}
         for s in systems:
             spec = ARCHIVES[s]
             top = f"cirka-{args.version}-{spec['suffix']}"
@@ -1782,9 +1905,10 @@ def run(args):
             path = os.path.join(args.out, fname)
             written.append(path)
             if spec["ext"] == "zip":
-                write_zip(trees[s], top, path, args.epoch)
+                hashes = write_zip(trees[s], top, path, args.epoch)
             else:
-                write_tar_xz(trees[s], top, path, args.epoch)
+                hashes = write_tar_xz(trees[s], top, path, args.epoch)
+            external[s] = external_section(s, trees[s], hashes)
             sha, size = sha256_file(path)
             with open(path + ".sha256", "w", encoding="utf-8") as f:
                 f.write(f"{sha}  {fname}\n")
@@ -1797,6 +1921,14 @@ def run(args):
         with open(sums_path, "w", encoding="utf-8") as f:
             for fname, sha in sums:
                 f.write(f"{sha}  {fname}\n")
+        if args.external_out is not None:
+            written.append(args.external_out)
+            with open(args.external_out, "x", encoding="utf-8") as f:
+                f.write(external_text(systems, external))
+            note(
+                f"the external list: {sum(len(v) for v in external.values())} files in "
+                f"{len(external)} section{'' if len(external) == 1 else 's'} ({', '.join(systems)})"
+            )
     except BaseException:
         for p in written:
             if os.path.lexists(p):

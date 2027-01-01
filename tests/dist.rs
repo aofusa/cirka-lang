@@ -7158,6 +7158,175 @@ fn the_archive_scripts_are_executable_and_parse() {
     assert_eq!(r.code, 2, "{}", r.stderr);
 }
 
+// ---- FEAT-0347 R7b1: the external list of the archives (--external-out) ----
+
+/// The sections of an external list in their order: the name and its files
+/// (path -> SHA-256). Comment and empty lines are skipped.
+fn external_sections(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
+    let mut v: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            v.push((name.to_string(), BTreeMap::new()));
+            continue;
+        }
+        let (hash, rel) = line.split_once("  ").expect("a line of sha256sum");
+        let (_, files) = v.last_mut().expect("a line inside a section");
+        assert!(
+            files.insert(rel.to_string(), hash.to_string()).is_none(),
+            "{rel} twice in one section"
+        );
+    }
+    v
+}
+
+/// Whether `rel` of an archive comes from the pinned llvm-mingw release: the
+/// LLVM files (dist/llvm-tools.txt) and the mingw sysroot.
+fn from_llvm_mingw(rel: &str) -> bool {
+    rel.starts_with("libexec/llvm/") || rel.starts_with("lib/cirka/sysroot/x86_64-w64-mingw32/")
+}
+
+/// Unpacks the archive of `os` of `out` below `dir` and returns its tree.
+fn unpack_archive(out: &Path, dir: &Path, suffix: &str, ext: &str) -> PathBuf {
+    let top = format!("cirka-{ARCHIVE_VERSION}-{suffix}");
+    let archive = out.join(format!("{top}.{ext}"));
+    archive_input(&["unpack", archive.to_str().unwrap(), dir.to_str().unwrap()]);
+    dir.join(top)
+}
+
+/// The real scan of an unpacked archive with the external list `external`,
+/// a manifest that takes every file, the one licence text the fake products
+/// carry, and the case's Open SDK lists.
+fn scan_unpacked(case: &ArchiveCase, tree: &Path, os: &str, external: &Path) -> Out {
+    let manifest = case.dir.join(format!("manifest-{os}"));
+    std::fs::write(
+        &manifest,
+        format!("[{os}]\nREADME.txt\nbin/**\nlib/**\nlibexec/**\nshare/**\n"),
+    )
+    .unwrap();
+    let licences = case.dir.join(format!("licences-{os}"));
+    std::fs::write(&licences, format!("[{os}]\ncirka/LICENSE-MIT\n")).unwrap();
+    let sdk = case.dir.join("open-sdk.files.sha256");
+    let links = case.dir.join("open-sdk.symlinks");
+    python(
+        "scripts/dist-scan.py",
+        &root(),
+        &[
+            "--tree",
+            tree.to_str().unwrap(),
+            "--kind",
+            os,
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--external",
+            external.to_str().unwrap(),
+            "--open-sdk",
+            sdk.to_str().unwrap(),
+            "--open-sdk-symlinks",
+            links.to_str().unwrap(),
+            "--licences",
+            licences.to_str().unwrap(),
+            "--z3-version",
+            Z3_VERSION,
+        ],
+    )
+}
+
+#[test]
+fn archives_write_the_external_list_of_the_files_of_the_pinned_llvm_mingw() {
+    let case = ArchiveCase::new("arch-external");
+    let list = case.dir.join("external.files.sha256");
+    let out = case.run_ok("out", &["--external-out", list.to_str().unwrap()]);
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.starts_with("# "), "{text}");
+    let sections = external_sections(&text);
+    let names: Vec<&str> = sections.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["linux", "windows", "macos"]);
+    for ((name, files), (os, suffix, ext)) in sections.iter().zip(ARCHIVES) {
+        assert_eq!(name.as_str(), os);
+        // Exactly the files of llvm-mingw in the archive, with the hashes of
+        // the members.
+        let l = read_archive(&out, suffix, ext);
+        let want: BTreeMap<String, String> = l
+            .files
+            .iter()
+            .filter(|(rel, _)| from_llvm_mingw(rel))
+            .map(|(rel, (_, sha))| (rel.clone(), sha.clone()))
+            .collect();
+        assert!(!want.is_empty(), "{os}");
+        assert_eq!(files, &want, "{os}: the pinned files and their hashes");
+        // Nothing of the products, the texts, z3 or the Open SDK; no link.
+        for rel in files.keys() {
+            for no in [
+                "bin/",
+                "share/",
+                "README.txt",
+                "libexec/z3",
+                "lib/cirka/sysroot/macos",
+                "lib/cirkalang/",
+            ] {
+                assert!(!rel.starts_with(no), "{os}: {rel}");
+            }
+            assert!(!l.links.contains_key(rel), "{os}: {rel}");
+        }
+    }
+    // Two runs write the same bytes.
+    let again = case.dir.join("external-again.files.sha256");
+    case.run_ok("out2", &["--external-out", again.to_str().unwrap()]);
+    assert_eq!(
+        std::fs::read(&again).unwrap(),
+        std::fs::read(&list).unwrap()
+    );
+    // The scan of each unpacked archive passes with the list (check 3 reads the
+    // pinned files by their hash) ...
+    let mut trees = Vec::new();
+    for (os, suffix, ext) in ARCHIVES {
+        let dir = case.dir.join(format!("unpacked-{os}"));
+        let tree = unpack_archive(&out, &dir, suffix, ext);
+        assert_scan_passes(&scan_unpacked(&case, &tree, os, &list));
+        trees.push((os, tree));
+    }
+    // ... and one byte changed in a listed file is a hash mismatch.
+    let (os, tree) = &trees[0];
+    let rel = "libexec/llvm/bin/llvm-nm";
+    let mut bytes = std::fs::read(tree.join(rel)).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(tree.join(rel), bytes).unwrap();
+    let scan = scan_unpacked(&case, tree, os, &list);
+    assert_scan_fails(&scan, "3", rel);
+    assert!(
+        scan.stdout.lines().any(
+            |l| l == "FAIL 3 libexec/llvm/bin/llvm-nm: the hash differs from the external list"
+        ),
+        "{}",
+        scan.stdout
+    );
+}
+
+#[test]
+fn archives_write_the_external_list_to_a_new_file_outside_the_output() {
+    let case = ArchiveCase::new("arch-external-where");
+    let taken = case.dir.join("taken.sha256");
+    std::fs::write(&taken, "").unwrap();
+    let inside = case.products().join("external.files.sha256");
+    let nowhere = case.dir.join("no-such-dir").join("external.files.sha256");
+    for (path, why) in [
+        (&taken, "exists (the list is written to a new file)"),
+        (&inside, "is inside --products "),
+        (&nowhere, "is not a directory"),
+    ] {
+        let err = case.fails(2, &["--external-out", path.to_str().unwrap()]);
+        assert!(err.contains("--external-out "), "{err}");
+        assert!(err.contains(why), "{why}: {err}");
+    }
+    assert!(
+        std::fs::read(&taken).unwrap().is_empty(),
+        "the file was written"
+    );
+}
+
 // ---- z3 and the Open SDK in the archives (FEAT-0347, unit R5b1) ----
 
 /// The SHA-256 of `member` (below the top directory) of one of the case's

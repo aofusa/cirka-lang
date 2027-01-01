@@ -14178,6 +14178,7 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
         "- name: Build the archives",
         "actions/cache/save@",
         "name: dist-archives",
+        "name: dist-external",
         "- name: Scan the archives",
         "- name: Summary",
         "name: dist-logs",
@@ -14199,6 +14200,23 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     // The archive step.
     assert!(text.contains("scripts/dist-archive.sh --products /products --version \"$VERSION\" --out /out --cache /cache --epoch \"$EPOCH\""));
     assert!(text.contains("-v \"$PWD:/work:ro\" -v \"$RUNNER_TEMP/products:/products:ro\""));
+    // The external list of the scan (FEAT-0347 R7b1): written by the archive step
+    // into $RUNNER_TEMP/dist-external (mounted at /dist-external) and uploaded as
+    // dist-external, with the same pinned upload-artifact as the other steps.
+    assert!(text.contains("--external-out /dist-external/external.files.sha256"));
+    assert!(text.contains("-v \"$RUNNER_TEMP/dist-external:/dist-external\""));
+    assert!(text.contains("\"$RUNNER_TEMP/archives\" \"$RUNNER_TEMP/dist-external\""));
+    let external = dist[at("name: dist-external") - 2..at("- name: Scan the archives")].join("\n");
+    assert!(
+        external.contains("uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"),
+        "{external}"
+    );
+    assert!(
+        external.contains("path: ${{ runner.temp }}/dist-external"),
+        "{external}"
+    );
+    assert!(external.contains("retention-days: 7"), "{external}");
+    assert!(external.contains("if-no-files-found: error"), "{external}");
     assert!(text.contains("VERSION: ${{ steps.ver.outputs.version }}"));
     assert!(text.contains("EPOCH: ${{ steps.ver.outputs.epoch }}"));
     // The cache of the pinned downloads, keyed by the pins file. v2: the early run
@@ -16079,9 +16097,10 @@ fn dist_products_checks_the_toolchain_before_it_builds_anything() {
     }
 }
 
-/// A `docker` on PATH that logs its arguments and makes what the three
-/// images' `docker cp` would copy out, windows-mingw's `/rt` included, and
-/// windows-z3's z3-build.txt with `$FAKE_Z3_STATUS` (default `built`).
+/// A `docker` on PATH that logs its arguments and makes what the `docker cp`
+/// of the four builds (linux, windows-mingw, macos-runtime and windows-z3)
+/// would copy out, windows-mingw's `/rt` included, and windows-z3's
+/// z3-build.txt with `$FAKE_Z3_STATUS` (default `built`).
 fn fake_docker_for_products(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
