@@ -6,6 +6,8 @@
     make_scan_inputs.py odd DIR VERSION KIND WHAT
                                                 replace the archive of KIND by an odd one:
                                                 `extra` (a second top-level member) or
+                                                `topdir` (a tar whose first member is the top
+                                                directory itself) or
                                                 `toplink` (a tar whose top directory is a
                                                 link to `.`)
 
@@ -92,6 +94,17 @@ def odd(out, version, kind, what):
                 info.size = len(body)
                 info.mtime = int(time.time())
                 t.addfile(info, io.BytesIO(body))
+    elif what == "topdir" and ext == "tar.xz":
+        with tarfile.open(path, "w:xz") as t:
+            d = tarfile.TarInfo(top)
+            d.type = tarfile.DIRTYPE
+            d.mode = 0o755
+            d.mtime = int(time.time())
+            t.addfile(d)
+            info = tarfile.TarInfo(f"{top}/bin/tool.txt")
+            info.size = len(body)
+            info.mtime = int(time.time())
+            t.addfile(info, io.BytesIO(body))
     elif what == "toplink" and ext == "tar.xz":
         with tarfile.open(path, "w:xz") as t:
             link = tarfile.TarInfo(top)
