@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -150,8 +149,7 @@ impl Sandbox {
         sb.git(&["add", "-A"]);
 
         let fake_cmd = sb.fake.join("bin/fake");
-        fs::write(&fake_cmd, FAKE).unwrap();
-        fs::set_permissions(&fake_cmd, fs::Permissions::from_mode(0o755)).unwrap();
+        cirka_integration::write_executable(&fake_cmd, FAKE, 0o755);
         for n in ["ssh", "rsync", "scp"] {
             std::os::unix::fs::symlink("fake", sb.fake.join("bin").join(n)).unwrap();
         }

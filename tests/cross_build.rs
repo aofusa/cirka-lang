@@ -451,7 +451,7 @@ fn build_cross_env(name: &str, args: &[&str], fail_build: bool, env: &[(&str, &s
     std::fs::create_dir_all(&bin).unwrap();
     let log = dir.join("docker.log");
     let fake = bin.join("docker");
-    std::fs::write(
+    cirka_integration::write_executable(
         &fake,
         r#"#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
@@ -463,12 +463,8 @@ case "$1" in
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
 "#,
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+        0o755,
+    );
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -1872,7 +1868,6 @@ fn check_outputs(
     head: &str,
     wall_max: &str,
 ) -> Outputs {
-    use std::os::unix::fs::PermissionsExt;
     let t = fresh(tag);
     let bench = t.join("bench/prog");
     let mut all = vec![
@@ -1883,8 +1878,7 @@ fn check_outputs(
     write_texts(&bench, &all);
     for (name, body) in [("base", base), ("head", head)] {
         let exe = t.join(name);
-        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cirka_integration::write_executable(&exe, format!("#!/bin/sh\n{body}\n"), 0o755);
     }
     let res = t.join("res/prog.cirka");
     let out = Command::new("bash")
@@ -6915,9 +6909,12 @@ fn put(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-fn make_executable(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// `put` for a script that a test starts: the test process never opens the
+/// file (BUG-0355).
+fn put_executable(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    cirka_integration::write_executable(&p, text, 0o755);
 }
 
 /// A `cirka` that builds a shell script in place of a program: it prints
@@ -7039,10 +7036,8 @@ fn mac_checkout(name: &str) -> Tmp {
         put(&co, &format!("art/rt/{t}/libcirka_rt.a"), "!<arch>\n");
         put(&co, &format!("art/rt/{t}/debug/libcirka_rt.a"), "!<arch>\n");
     }
-    put(&co, "art/cirka", FAKE_CIRKA);
-    make_executable(&co.join("art/cirka"));
-    put(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
-    make_executable(&co.join("bin/clang"));
+    put_executable(&co, "art/cirka", FAKE_CIRKA);
+    put_executable(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
     co
 }
 
@@ -8268,14 +8263,12 @@ fn gui_smoke_checkout(name: &str) -> Tmp {
     for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
         put(&co, &format!("art/rt/{t}/libcirka_rt.a"), "!<arch>\n");
     }
-    put(&co, "art/cirka", FAKE_GUI_CIRKA);
-    make_executable(&co.join("art/cirka"));
+    put_executable(&co, "art/cirka", FAKE_GUI_CIRKA);
     put(&co, "art/sdl3/libSDL3.dylib", "x");
     put(&co, "art/sdl3/SDL3.framework/Versions/A/SDL3", "x");
     put(&co, "vk/lib/libvulkan.1.dylib", "x");
     put(&co, "vk/share/vulkan/icd.d/MoltenVK_icd.json", "{}");
-    put(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
-    make_executable(&co.join("bin/clang"));
+    put_executable(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
     co
 }
 
@@ -14518,7 +14511,6 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 /// `crates/cirka/src/lib.rs`, the real files of each `lib/cirkalang/<root>`
 /// and the real header; everything is committed.
 fn products_repo(name: &str) -> Tmp {
-    use std::os::unix::fs::PermissionsExt;
     let dir = fresh(name);
     let copy = |rel: &str| {
         let to = dir.join(rel);
@@ -14526,8 +14518,6 @@ fn products_repo(name: &str) -> Tmp {
         std::fs::copy(root().join(rel), &to).unwrap_or_else(|e| panic!("{rel}: {e}"));
     };
     for rel in [
-        "scripts/dist-products.sh",
-        "scripts/build-cross.sh",
         "rust-toolchain.toml",
         "Dockerfile",
         "dist/pins.toml",
@@ -14536,8 +14526,14 @@ fn products_repo(name: &str) -> Tmp {
     ] {
         copy(rel);
     }
+    // The scripts are started by the tests (`dist-products.sh` starts
+    // `build-cross.sh`): this process never opens them (BUG-0355).
     for rel in ["scripts/dist-products.sh", "scripts/build-cross.sh"] {
-        std::fs::set_permissions(dir.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+        put_executable(
+            &dir,
+            rel,
+            &std::fs::read_to_string(root().join(rel)).unwrap(),
+        );
     }
     for name in lib_root_names() {
         for f in files_under(&root().join("lib/cirkalang").join(&name)) {
@@ -15356,11 +15352,10 @@ fn dist_products_refuses_a_library_that_differs_from_head() {
 /// A `docker` on PATH that logs its arguments and makes what the three
 /// images' `docker cp` would copy out, windows-mingw's `/rt` included.
 fn fake_docker_for_products(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let fake = bin.join("docker");
-    std::fs::write(
+    cirka_integration::write_executable(
         &fake,
         r#"#!/bin/sh
 echo "$*" >> "$FAKE_DOCKER_LOG"
@@ -15388,9 +15383,8 @@ case "$1" in
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     bin
 }
 

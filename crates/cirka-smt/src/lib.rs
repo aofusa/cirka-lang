@@ -878,6 +878,57 @@ mod tests {
         Some(list.split([',', '-']).next()?.to_string())
     }
 
+    #[cfg(unix)]
+    /// Writes `text` to `path` as an executable file with the permission
+    /// bits `mode`, without this process ever opening `path` (BUG-0355): a
+    /// child `sh` writes it to a temporary name next to `path`, sets the
+    /// mode and renames it onto `path`. A script that this process wrote
+    /// itself can fail to start with ETXTBSY (errno 26) when a child that
+    /// another thread forks keeps a copy of the open descriptor. This is a
+    /// copy of `write_executable` of `tests/lib.rs`, which a crate's own
+    /// tests cannot use. It panics, with the path and the standard error of
+    /// the child, if the child fails.
+    fn write_executable(path: &std::path::Path, text: &str, mode: u32) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        const SCRIPT: &str = r#"set -e
+t="$1.tmp.$$"
+trap 'rm -f -- "$t"' EXIT
+cat > "$t"
+chmod -- "$2" "$t"
+mv -f -- "$t" "$1""#;
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(SCRIPT)
+            .arg("sh")
+            .arg(path)
+            .arg(format!("{mode:o}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| {
+                panic!("write_executable {}: cannot start sh: {e}", path.display())
+            });
+        let mut stdin = child.stdin.take().expect("piped standard input");
+        let wrote = stdin.write_all(text.as_bytes());
+        drop(stdin);
+        let out = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("write_executable {}: waiting for sh: {e}", path.display()));
+        if !out.status.success() {
+            panic!(
+                "write_executable {}: sh failed ({}): {}",
+                path.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim_end()
+            );
+        }
+        if let Err(e) = wrote {
+            panic!("write_executable {}: writing the text: {e}", path.display());
+        }
+    }
+
     /// BUG-0040: the answer to a query does not depend on the load of the
     /// machine. Z3's default strategy for this query switched to another
     /// solver when its first one had not answered after 2 seconds, and
@@ -932,16 +983,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cirka-smt-slow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wrapper = dir.join("z3");
-        std::fs::write(
+        write_executable(
             &wrapper,
-            format!(
+            &format!(
                 "#!/bin/sh\nexec taskset -c {cpu} nice -n 19 '{}' \"$@\"\n",
                 s.program
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         // The resource limit stays; the wall-clock limit (a safety net)
         // must not end the slowed-down run.
         let slow = Solver {
