@@ -45,7 +45,7 @@ What it does, in this order:
      scripts/build-mingw-layout.sh reads too). The mingw sysroot's file names
      come from `build-mingw-layout.sh --print-lists` (the only list of them),
      and the sysroot itself from `build-mingw-layout.sh --sysroot-only` run
-     on the Linux llvm-mingw, so the code that makes libmingwex.a is not
+     on the Linux llvm-mingw, so the code that makes the libmingwex archive is not
      copied here. The Windows archive's builtins are the Linux release's,
      like its sysroot; the Windows zip's copy is compared with them and the
      result (identical or differs) is printed, for information.
