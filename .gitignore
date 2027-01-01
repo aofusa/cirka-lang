@@ -20,3 +20,7 @@ docs/artifacts/
 .vscode/
 *.swp
 .DS_Store
+
+# Python bytecode (the dist and cross scripts load helpers by path)
+__pycache__/
+*.pyc
