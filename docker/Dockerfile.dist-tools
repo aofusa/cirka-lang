@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+# The tools that scripts/dist-archive.sh runs with (FEAT-0347, R5c;
+# docs/design/23-distribution.md section 10.2). The `dist` job of
+# .github/workflows/ci.yml builds it with `docker build` and runs the archive
+# step in it (nothing is pushed to a registry); `release.yml` takes the same
+# file when its `archives` job is built (R8). It holds no source of ours: the
+# job mounts the checkout, the products, the cache and the output.
+#
+#   docker build -f docker/Dockerfile.dist-tools -t cirka-dist-tools docker
+#
+# - python3 (3.11 or later: tomllib) and bash, coreutils (sha256sum), tar, awk
+#   and sed of the base image: dist-archive.sh, and build-mingw-layout.sh
+#   --sysroot-only which it runs
+# - xz-utils, ca-certificates: the pinned archives of dist/pins.toml are
+#   tar.xz files fetched over https
+# - llvm-23 (apt.llvm.org, installed as the main Dockerfile installs it: the
+#   same key handling and source line): `llvm-lipo`, which R5b1 makes the
+#   macOS universal z3 with. Only the `llvm-23` package: no clang, no lld
+# Nothing else. The image is no user's and no test's: the scan runs on the
+# runner (it needs binutils' readelf), as release.yml's scan job will.
+#
+# The base image is the reference of the main Dockerfile, character for
+# character (a test compares the two lines: if that one gets a digest, this
+# one gets the same).
+FROM ubuntu:24.04
+
+ARG LLVM_VERSION=23
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl python3 xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/apt.llvm.org.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_VERSION} main" \
+        > /etc/apt/sources.list.d/apt.llvm.org.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        llvm-${LLVM_VERSION} \
+    && apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+ENV PATH=/usr/lib/llvm-${LLVM_VERSION}/bin:$PATH
+
+# The versions, in the build log.
+RUN python3 --version && llvm-lipo --version
