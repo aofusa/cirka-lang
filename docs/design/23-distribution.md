@@ -680,12 +680,13 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - (d) write のあるジョブは `scan`・`test` を `needs` し、環境 `release` を持ち、`if` が `github.event_name == 'push'`・`startsWith(github.ref, 'refs/tags/cirkalang-v')`・`needs.plan.outputs.publish == 'true'` を、最上位の `&&` の項として要求する (`||`・`!`・`inputs.`・`workflow_dispatch` は拒む)。
 - (e) トリガーは `push` の `tags: [cirkalang-v*]` (`branches` なし) と `workflow_dispatch` だけ。
 - (f) `cancel-in-progress` は false。
-- (g) `secrets` という語がどこにもない (`secrets.X`・`secrets['X']`・`toJSON(secrets)`・キー。`\bsecrets\b`)。`github.token` と `github['token']` (空白や大文字小文字の違いも) は write のあるジョブと `plan` だけ。
+- (g) `secrets` という語がどこにもない (`secrets.X`・`secrets['X']`・`toJSON(secrets)`・キー。`\bsecrets\b`)。write のあるジョブと `plan` の外では、`github` コンテキストは `github.<名前>` (`<名前>` は `token` でない。大文字小文字を問わず、ドットのまわりの空白は可) の形だけ。添字 `github[…]` (`github[format('{0}', 'token')]` など)・`github.*`・裸の `github` (`toJSON(github)`・`${{ github }}`) はトークンの使用とみなして拒む。`${{ }}` の中すべてと、すべての `if` の値全体 (`${{ }}` がなくても式) を調べる。`GITHUB_SHA` や `${{ }}` の外の `github.com` は式でないので対象外。
 - (h) write のあるジョブとその `steps`、それが (間接に) `needs` するジョブの `if` に `always()`・`failure()`・`cancelled()` がない (落ちた、または取り消された `scan`・`test` を通してしまうため)。
 - (i) `continue-on-error` がどこにもない (落ちた `scan`・`test` を緑にするため)。
 - (j) `run`・`shell`・`working-directory` の値に `${{` がない (注入)。ステップ・ジョブの `defaults.run`・ワークフローの `defaults.run` のどこでも。値は `env:` で渡す。
 - (k) ジョブと各ステップの `if` に `${{` があるなら、前後の空白を除いて、ちょうど 1 つの `${{ … }}` で、中に `${{` も `}}` もない。`${{ }}` のまわりに文字があると、GitHub はそれを式でなく **文字列** と見て、空でない文字列は真になる (例: `… && ${{ needs.plan.outputs.publish == 'true' }}`、`${{ success() }} || true`)。
 - (l) ジョブの鎖: `scan` は `archives` を、`test` は `scan` を `needs` し、どちらも `if` を持たない (R8 が頼る)。
+- (m) `m-key-case`: 構造のキーは小文字。対象は最上位と `on` の下のすべて、ジョブ id と各ジョブの写像、`permissions`・`defaults` (と `defaults.run`)・`concurrency`・`environment`・`strategy`、各ステップの写像。`env`・`with`・`outputs` の中のキーはワークフローが選ぶ名前なので対象外。**この規則は GitHub がキーの大文字小文字をどう扱うかに依らない**: 小文字でないキーは (GitHub が同じに読むかどうかに関わらず) 拒み、`Continue-On-Error` や `Permissions` のような綴りで他の規則をすり抜けさせない。
 
 試験 `tests/dist.rs` (`misc`) は、本物の `release.yml` が通ることと、規則ごとに壊した写し (置き換えが 1 回で当たらなければ試験が落ちる) が落ちることを確かめる。`products`・`archives`・`scan`・`test` が stub で `exit 1` することの試験もある (R8 が外す)。
 
