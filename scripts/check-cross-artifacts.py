@@ -6,6 +6,7 @@ library only; nothing is executed.
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
+    python3 -I scripts/check-cross-artifacts.py linux DIR [--readelf PATH]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
@@ -141,6 +142,22 @@ first few other units are named by target.name and package_id. The binary's
 message must be there and not fresh, or nothing was linked again. The line
 says that cargo rebuilt only the binary and how many other units were fresh.
 
+linux: DIR of `build-cross.sh linux` (FEAT-0347, R4; docs/design/23-distribution.md
+section 6.1 and 8.2), the layout of the archive: bin/cirka and
+lib/cirka/rt/x86_64-unknown-linux-gnu/{libcirka_rt.a, debug/, pic/, pic-debug/}.
+bin/cirka is an x86-64 ELF executable (64-bit little-endian, e_machine 0x3E,
+ET_EXEC, or ET_DYN for a position-independent one) whose section header table
+lies inside the file. Each of the four runtimes is an `ar` archive whose
+members (but the symbol and long-name tables) are ELF relocatable objects
+(ET_REL) for x86-64, and there is at least one. The largest GLIBC_2.x and
+GLIBCXX_3.4.x that every ELF executable needs (its `Version needs` section) is
+read by scripts/dist-scan.py's own reader (`Readelf.needs` and
+`elf_shape_problem`, loaded by path, not copied) and printed; the check fails
+above GLIBC_2.34 and GLIBCXX_3.4.30 (the floor of 23 section 6.1), naming the
+version and, for GLIBC, the symbols that need it, and it fails when `readelf`
+is missing (`--readelf PATH` names it). There is no achc and no commit.txt
+check: the Linux image builds neither into the archive.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -178,10 +195,13 @@ for each problem.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -2046,6 +2066,169 @@ def check_mingw_tests(root, list_path):
     return results
 
 
+
+# ---------------------------------------------------------------- linux
+
+LINUX_TRIPLE = "x86_64-unknown-linux-gnu"
+# The flavours of the runtime of docker/Dockerfile.linux, as directories of
+# lib/cirka/rt/<triple>/ (23 section 8.2; find_runtime and find_pic_runtime
+# read them): release is the triple's own directory.
+LINUX_FLAVOURS = ("", "debug", "pic", "pic-debug")
+ELF_MACHINE_X86_64 = 62
+ET_REL, ET_EXEC, ET_DYN = 1, 2, 3
+# Tables of a GNU `ar` archive that are not objects.
+AR_TABLES = ("/", "//", "/SYM64/")
+
+_dist_scan = []
+
+
+def dist_scan():
+    """scripts/dist-scan.py, loaded by path (under `python3 -I` the directory
+    of this script is not on sys.path): its ELF reader is not copied."""
+    if not _dist_scan:
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            "dist_scan", os.path.join(here, "dist-scan.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _dist_scan.append(module)
+    return _dist_scan[0]
+
+
+def elf_machine_problem(data, types):
+    """Why `data` is not a 64-bit little-endian ELF of one of `types` for
+    x86-64 (None when it is)."""
+    if data[:4] != b"\x7fELF":
+        return "not an ELF file"
+    if len(data) < 64:
+        return "the ELF header is cut short"
+    if data[4] != 2 or data[5] != 1:
+        return "not a 64-bit little-endian ELF"
+    etype, machine = struct.unpack_from("<HH", data, 16)
+    if machine != ELF_MACHINE_X86_64:
+        return f"ELF for machine {machine:#06x}, expected x86-64 ({ELF_MACHINE_X86_64:#06x})"
+    if etype not in types:
+        return f"ELF of type {etype}, expected {' or '.join(str(t) for t in types)}"
+    return None
+
+
+def version_names(glibc, glibcxx):
+    """The largest versions as the text of a note."""
+    ds = dist_scan()
+    parts = []
+    if glibc is not None:
+        parts.append(f"GLIBC_{ds.dotted(glibc)}")
+    if glibcxx is not None:
+        parts.append(f"GLIBCXX_{ds.dotted(glibcxx)}")
+    return ", ".join(parts) if parts else "no GLIBC or GLIBCXX version"
+
+
+def glibc_symbols(readelf, path, version, limit=12):
+    """The names of the dynamic symbols that `readelf --dyn-syms` says are of
+    GLIBC_<version> (up to `limit`): for the decision that 23 section 6.1 asks
+    FEAT-0347 to write down. Empty when they cannot be read."""
+    ds = dist_scan()
+    env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
+    try:
+        r = subprocess.run(
+            [readelf.resolve(), "--dyn-syms", "--wide", path],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=env,
+            timeout=ds.READELF_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired, ds.Usage):
+        return []
+    names = []
+    tag = "@GLIBC_" + ds.dotted(version)
+    for line in r.stdout.decode("ascii", "replace").split("\n"):
+        for word in line.split():
+            if word.endswith(tag):
+                name = word.split("@", 1)[0]
+                if name and name not in names:
+                    names.append(name)
+    return names[:limit]
+
+
+def check_linux_exe(path, readelf):
+    """DIR/bin/cirka: an x86-64 ELF executable, whose section header table is
+    sound, with the largest GLIBC and GLIBCXX versions it needs (which must
+    not pass the floor of 23 section 6.1). Raises Bad; returns the note."""
+    ds = dist_scan()
+    data = read(path)
+    problem = elf_machine_problem(data, (ET_EXEC, ET_DYN))
+    if problem:
+        raise Bad(problem)
+    problem = ds.elf_shape_problem(data)
+    if problem:
+        raise Bad(problem)
+    try:
+        glibc, glibcxx, err = readelf.needs(path)
+    except ds.Usage as e:
+        raise Bad(f"cannot read the versions it needs: {e}")
+    if err:
+        raise Bad(f"cannot read the versions it needs: {err}")
+    measured = version_names(glibc, glibcxx)
+    problems = []
+    if glibc is not None and glibc > ds.GLIBC_MAX:
+        symbols = glibc_symbols(readelf, path, glibc)
+        more = f"; symbols: {', '.join(symbols)}" if symbols else ""
+        problems.append(f"needs GLIBC_{ds.dotted(glibc)} (the floor is {ds.dotted(ds.GLIBC_MAX)}){more}")
+    if glibcxx is not None and glibcxx > ds.GLIBCXX_MAX:
+        problems.append(f"needs GLIBCXX_{ds.dotted(glibcxx)} (the floor is {ds.dotted(ds.GLIBCXX_MAX)})")
+    if problems:
+        raise Bad("; ".join(problems) + f" [measured: {measured}]")
+    return (
+        f"ELF x86-64 executable, {len(data)} bytes, needs at most {measured} "
+        f"(limits GLIBC_{ds.dotted(ds.GLIBC_MAX)}, GLIBCXX_{ds.dotted(ds.GLIBCXX_MAX)})"
+    )
+
+
+def check_elf_archive(path):
+    """A runtime archive of the Linux image: an `ar` archive whose members,
+    the tables aside, are ELF relocatable objects for x86-64. Raises Bad;
+    returns the note."""
+    data = read(path)
+    if not data.startswith(b"!<arch>\n"):
+        raise Bad("not an archive (no `!<arch>` header)")
+    objects = 0
+    for name, payload in archive_members(data):
+        if name in AR_TABLES:
+            continue
+        problem = elf_machine_problem(payload, (ET_REL,))
+        if problem:
+            raise Bad(f"member {name!r}: {problem}")
+        objects += 1
+    if not objects:
+        raise Bad("no object member")
+    return f"archive, {len(data)} bytes, {objects} ELF objects for x86-64"
+
+
+def check_linux(root, readelf_path=None):
+    """DIR of `build-cross.sh linux`: (path, error or None, note) for
+    bin/cirka and each of the four runtimes."""
+    readelf = dist_scan().Readelf(readelf_path)
+    results = []
+    exe = os.path.join(root, "bin", "cirka")
+    try:
+        results.append((exe, None, check_linux_exe(exe, readelf)))
+    except Bad as e:
+        results.append((exe, str(e), None))
+    base = os.path.join(root, "lib", "cirka", "rt", LINUX_TRIPLE)
+    for flavour in LINUX_FLAVOURS:
+        path = os.path.join(base, flavour, "libcirka_rt.a")
+        label = flavour or "release"
+        if not os.path.isfile(path):
+            results.append((path, f"missing (the {label} runtime)", None))
+            continue
+        try:
+            results.append((path, None, f"{label}: {check_elf_archive(path)}"))
+        except Bad as e:
+            results.append((path, f"{label}: {e}", None))
+    return results
+
+
 def self_test():
     """The classifier on known names; returns the number of failures."""
     failed = 0
@@ -2884,6 +3067,85 @@ def self_test():
     expect("commit.txt is no hash", "FAIL commit.txt: is not a short commit hash" in got, True)
     got = commit_dir(b"a1f231c3\n", None)
     expect("no achc", "FAIL commit.txt: cannot look for the commit in achc.exe" in got, True)
+
+    # linux (FEAT-0347, R4): bin/cirka and the four runtimes. The ELF files
+    # are those of tests/dist/make_inputs.py (R2's helper for dist-scan.py).
+    linux_readelf = shutil.which("readelf")
+    if linux_readelf is None:
+        failed += 1
+        print("FAIL self-test linux: readelf is not found (the check needs it, as the self-test does)")
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        mi_spec = importlib.util.spec_from_file_location(
+            "make_inputs", os.path.join(here, "..", "tests", "dist", "make_inputs.py")
+        )
+        make_inputs = importlib.util.module_from_spec(mi_spec)
+        mi_spec.loader.exec_module(make_inputs)
+
+        def elf_bytes(names=(), etype=None, machine=None):
+            data = bytearray(make_inputs.make_elf(list(names)))
+            if etype is not None:
+                struct.pack_into("<H", data, 16, etype)
+            if machine is not None:
+                struct.pack_into("<H", data, 18, machine)
+            return bytes(data)
+
+        def elf_ar(objects):
+            return ar([("/", b"\0\0\0\0")] + [(f"o{i}.o/", o) for i, o in enumerate(objects)])
+
+        good_obj = elf_bytes(etype=ET_REL)
+        good_ar = elf_ar([good_obj, good_obj])
+
+        def linux_dir(exe, archives=None, skip=(), readelf=None):
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "bin"))
+                with open(os.path.join(d, "bin", "cirka"), "wb") as f:
+                    f.write(exe)
+                for flavour in LINUX_FLAVOURS:
+                    if flavour in skip:
+                        continue
+                    sub = os.path.join(d, "lib", "cirka", "rt", LINUX_TRIPLE, flavour)
+                    os.makedirs(sub)
+                    with open(os.path.join(sub, "libcirka_rt.a"), "wb") as f:
+                        f.write((archives or {}).get(flavour, good_ar))
+                lines = []
+                for path, err, ok in check_linux(d, readelf):
+                    rel = os.path.relpath(path, d)
+                    lines.append(f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}")
+                return "\n".join(lines)
+
+        at_floor = elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30"])
+        got = linux_dir(at_floor)
+        expect("linux good tree", "FAIL" not in got and got.count("ok   ") == 5, True)
+        expect("linux prints the measured maximum", "needs at most GLIBC_2.34, GLIBCXX_3.4.30" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.4", "GLIBC_2.17"]))
+        expect("linux compares versions by number", "FAIL" not in got and "needs at most GLIBC_2.17" in got, True)
+        got = linux_dir(at_floor, skip=("pic-debug",))
+        expect("linux missing flavour", "FAIL lib/cirka/rt/x86_64-unknown-linux-gnu/pic-debug/libcirka_rt.a: missing" in got and got.count("FAIL") == 1, True)
+        got = linux_dir(at_floor, skip=("",))
+        expect("linux missing release runtime", "FAIL lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a: missing (the release runtime)" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34"], machine=183))
+        expect("linux exe for another machine", "FAIL bin/cirka: ELF for machine 0x00b7, expected x86-64" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34"], etype=ET_REL))
+        expect("linux exe is an object", "FAIL bin/cirka: ELF of type 1, expected 2 or 3" in got, True)
+        got = linux_dir(b"MZ not an elf")
+        expect("linux exe is no ELF", "FAIL bin/cirka: not an ELF file" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.35"]))
+        expect("linux exe needing GLIBC_2.35", "FAIL bin/cirka: needs GLIBC_2.35 (the floor is 2.34)" in got and "[measured: GLIBC_2.35]" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.31"]))
+        expect("linux exe needing GLIBCXX_3.4.31", "FAIL bin/cirka: needs GLIBCXX_3.4.31 (the floor is 3.4.30)" in got, True)
+        got = linux_dir(at_floor, readelf="/nonexistent/readelf")
+        expect("linux with no readelf", "FAIL bin/cirka: cannot read the versions it needs" in got, True)
+        got = linux_dir(at_floor, archives={"pic": elf_ar([elf_bytes(etype=ET_REL, machine=183)])})
+        expect("linux runtime of another machine", "pic: member 'o0.o/': ELF for machine 0x00b7" in got, True)
+        got = linux_dir(at_floor, archives={"debug": elf_ar([elf_bytes()])})
+        expect("linux runtime of a shared object", "debug: member 'o0.o/': ELF of type 3, expected 1" in got, True)
+        got = linux_dir(at_floor, archives={"": b"not an archive"})
+        expect("linux runtime is no archive", "release: not an archive" in got, True)
+        got = linux_dir(at_floor, archives={"pic-debug": ar([("/", b"\0\0\0\0")])})
+        expect("linux runtime with no object", "pic-debug: no object member" in got, True)
+        got = linux_dir(at_floor, archives={"": ar([("/", b"\0\0\0\0"), ("x.txt/", b"hello world!")])})
+        expect("linux runtime with a member that is no ELF", "release: member 'x.txt/': not an ELF file" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -2895,7 +3157,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "os",
-        choices=["windows", "windows-mingw", "macos", "sdl3", "moltenvk"],
+        choices=["windows", "windows-mingw", "macos", "linux", "sdl3", "moltenvk"],
         help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
     )
     ap.add_argument("dir")
@@ -2907,6 +3169,10 @@ def main(argv):
     )
     ap.add_argument(
         "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
+    )
+    ap.add_argument(
+        "--readelf",
+        help="linux: the readelf to run (default: the first on PATH); the check fails when there is none",
     )
     ap.add_argument(
         "--no-commit-check",
@@ -2921,6 +3187,19 @@ def main(argv):
         ap.error("--runtime is for macos only")
     if args.list and args.os != "windows-mingw":
         ap.error("--list is for windows-mingw only")
+    if args.readelf and args.os != "linux":
+        ap.error("--readelf is for linux only")
+    if args.os == "linux":
+        if args.tests or args.runtime:
+            ap.error("linux takes no --tests or --runtime (its runtimes are always checked)")
+        bad = 0
+        for path, err, ok in check_linux(args.dir, args.readelf):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os == "windows-mingw":
         if not args.list:
             ap.error("windows-mingw needs --list <the list of programs>")

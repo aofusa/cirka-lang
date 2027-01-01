@@ -12205,3 +12205,176 @@ fn build_cross_builds_the_linux_image_and_copies_the_layout() {
         assert!(run.stderr.contains("usage"), "{args:?}: {}", run.stderr);
     }
 }
+
+// ---- check-cross-artifacts.py linux (FEAT-0347, R4) ----
+
+/// An x86-64 ELF shared object that needs each of `names` (`GLIBC_2.34`, ...),
+/// made by the helper of the scan's tests (tests/dist/make_inputs.py).
+fn elf_needing(dir: &Path, names: &[&str]) -> Vec<u8> {
+    let out = dir.join("elf.bin");
+    let mut cmd = Command::new("python3");
+    cmd.args(["-I", "-B"])
+        .arg(root().join("tests/dist/make_inputs.py"))
+        .args(["elf"])
+        .arg(&out)
+        .args(names);
+    let r = cmd.output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    std::fs::read(out).unwrap()
+}
+
+/// A Linux runtime archive of `objects` relocatable ELF files (`e_type`
+/// `ET_REL`, machine `machine`), with the symbol table member `/`.
+fn elf_archive(objects: usize, machine: u16) -> Vec<u8> {
+    let tmp = fresh("linux-obj");
+    let mut obj = elf_needing(&tmp, &[]);
+    obj[16..18].copy_from_slice(&1u16.to_le_bytes());
+    obj[18..20].copy_from_slice(&machine.to_le_bytes());
+    let mut lib = b"!<arch>\n".to_vec();
+    lib.extend(ar_member("/", &[0u8; 4]));
+    for i in 0..objects {
+        lib.extend(ar_member(&format!("o{i}.o/"), &obj));
+    }
+    lib
+}
+
+/// The tree of `build-cross.sh linux`: `bin/cirka` (an ELF needing `names`)
+/// and the four runtimes, except the flavours in `skip`.
+fn linux_tree(name: &str, names: &[&str], machine: u16, skip: &[&str]) -> Tmp {
+    let d = fresh(name);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let mut exe = elf_needing(&d, names);
+    exe[18..20].copy_from_slice(&machine.to_le_bytes());
+    std::fs::write(d.join("bin/cirka"), exe).unwrap();
+    std::fs::remove_file(d.join("elf.bin")).unwrap();
+    for flavour in ["", "debug", "pic", "pic-debug"] {
+        if skip.contains(&flavour) {
+            continue;
+        }
+        let sub = d
+            .join("lib/cirka/rt/x86_64-unknown-linux-gnu")
+            .join(flavour);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("libcirka_rt.a"), elf_archive(2, 62)).unwrap();
+    }
+    d
+}
+
+/// A good tree passes and prints the measured maximum; a missing flavour, a
+/// `cirka` of another machine, a GLIBC or GLIBCXX above the floor of 23
+/// section 6.1 and a missing `readelf` fail, each with its own line.
+#[test]
+fn the_linux_checker_reads_the_layout_and_the_glibc_maximum() {
+    let d = linux_tree(
+        "linux-ok",
+        &["GLIBC_2.4", "GLIBC_2.34", "GLIBCXX_3.4.30"],
+        62,
+        &[],
+    );
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 5, "{out}");
+    assert!(
+        out.contains("needs at most GLIBC_2.34, GLIBCXX_3.4.30"),
+        "{out}"
+    );
+    for flavour in ["release", "debug", "pic", "pic-debug"] {
+        assert!(out.contains(&format!("{flavour}: archive")), "{out}");
+    }
+    // A flavour that is missing.
+    let d = linux_tree("linux-skip", &["GLIBC_2.34"], 62, &["pic-debug"]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("pic-debug/libcirka_rt.a: missing (the pic-debug runtime)"),
+        "{out}"
+    );
+    // `cirka` for another machine (AArch64).
+    let d = linux_tree("linux-arm", &["GLIBC_2.34"], 183, &[]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("bin/cirka: ELF for machine 0x00b7"), "{out}");
+    // Above the floor: GLIBC_2.35 (glibc of 22.04), GLIBCXX_3.4.31.
+    let d = linux_tree("linux-235", &["GLIBC_2.34", "GLIBC_2.35"], 62, &[]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("needs GLIBC_2.35 (the floor is 2.34)")
+            && out.contains("[measured: GLIBC_2.35]"),
+        "{out}"
+    );
+    let d = linux_tree("linux-cxx", &["GLIBCXX_3.4.31"], 62, &[]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("needs GLIBCXX_3.4.31 (the floor is 3.4.30)"),
+        "{out}"
+    );
+    // No readelf: the check fails, it does not pass on nothing.
+    let d = linux_tree("linux-noreadelf", &["GLIBC_2.34"], 62, &[]);
+    let (code, out) = check("linux", &d, &["--readelf", "/nonexistent/readelf"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("cannot read the versions it needs"), "{out}");
+    // A runtime that is not an archive of x86-64 ELF objects.
+    let d = linux_tree("linux-badrt", &["GLIBC_2.34"], 62, &[]);
+    std::fs::write(
+        d.join("lib/cirka/rt/x86_64-unknown-linux-gnu/pic/libcirka_rt.a"),
+        elf_archive(1, 183),
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("lib/cirka/rt/x86_64-unknown-linux-gnu/debug/libcirka_rt.a"),
+        b"not an archive",
+    )
+    .unwrap();
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("pic: member 'o0.o/': ELF for machine 0x00b7"),
+        "{out}"
+    );
+    assert!(out.contains("debug: not an archive"), "{out}");
+}
+
+/// `linux` takes no `--tests` or `--runtime`, `--readelf` is for it alone,
+/// and the self-test has the cases for it (and passes).
+#[test]
+fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
+    let d = fresh("linux-usage");
+    let (code, _) = check("linux", &d, &["--tests"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("linux", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+    let (code, _) = check("windows", &d, &["--readelf", "x"]);
+    assert_eq!(code, 2);
+    let script = read("scripts/check-cross-artifacts.py");
+    for want in [
+        "linux good tree",
+        "linux prints the measured maximum",
+        "linux compares versions by number",
+        "linux missing flavour",
+        "linux missing release runtime",
+        "linux exe for another machine",
+        "linux exe is an object",
+        "linux exe is no ELF",
+        "linux exe needing GLIBC_2.35",
+        "linux exe needing GLIBCXX_3.4.31",
+        "linux with no readelf",
+        "linux runtime of another machine",
+        "linux runtime is no archive",
+    ] {
+        assert!(script.contains(want), "the self-test lacks {want:?}");
+    }
+    // The ELF reader is the scan's, loaded by path and not copied.
+    assert!(script.contains("dist-scan.py"));
+    assert!(script.contains("readelf.needs(path)"));
+    assert!(script.contains("ds.elf_shape_problem(data)"));
+    assert!(!script.contains("Version needs section"));
+    let r = Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/check-cross-artifacts.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+}
