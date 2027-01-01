@@ -91,10 +91,11 @@ and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `ci-bench`, or empty), `bootstrap_measure` and `dense_bench` ("1" or "0"; the job `bench`
 runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
-`tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime and macos-bundled-sdk, and
+`tests`, "1" for windows-tests, `runtime`, "1" for macos-runtime, macos-bundled-sdk and windows-mingw, and
 `sdk`, "bundled" for macos-bundled-sdk and "" otherwise: build-cross.sh then uses its
 default, the Open SDK; `os` is `windows-mingw-trial` for the trial and `windows-mingw` for
-the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`;
+the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`
+(its `runtime` is "1": `--runtime` copies out the msvc-triple runtime, rt/);
 `linux` is the Linux image of FEAT-0347) and
 `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
@@ -283,7 +284,11 @@ CROSS_TRIAL = {"windows-mingw-trial": 120}
 # The mingw form's own build (FEAT-0351, D2, unit 2; docker/Dockerfile.windows-
 # mingw, build-cross.sh windows-mingw): name -> timeout. It makes `tests-win/`
 # (so `tests` is "1" for the artifact `cross-windows-mingw-tests`) without
-# `--tests`: the workflow does not pass that flag to it. Since unit 3 it also
+# `--tests`: the workflow does not pass that flag to it. Its `runtime` is "1"
+# (FEAT-0347, R4 fix 2): the workflow passes `--runtime`, which copies the
+# runtime for the msvc triple out as `rt/`, so that the one full run of the three
+# systems can feed `dist-products.sh --from` (R5); the checker then checks `rt/`.
+# Since unit 3 it also
 # builds cirka.exe and achc.exe with gnullvm (a second release build of the
 # two compilers, in a stage that BuildKit runs beside the Linux cirka and the
 # runtimes, on the same cores): 120 minutes, the limit of the trial, which did
@@ -367,7 +372,7 @@ def cross_entry(name):
     if name in CROSS_TRIAL:
         return {"os": name, "timeout": CROSS_TRIAL[name], "tests": "0", "runtime": "0"}
     if name in CROSS_MINGW:
-        return {"os": name, "timeout": CROSS_MINGW[name], "tests": "1", "runtime": "0"}
+        return {"os": name, "timeout": CROSS_MINGW[name], "tests": "1", "runtime": "1"}
     if name in CROSS_LINUX:
         return {"os": name, "timeout": CROSS_LINUX[name], "tests": "0", "runtime": "0"}
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}

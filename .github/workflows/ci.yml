@@ -88,8 +88,11 @@
 #                            driver, from an
 #                            installation tree of the pinned llvm-mingw
 #                            (FEAT-0351, D2, unit 2; build-cross.sh
-#                            windows-mingw, no Microsoft file, and no --tests:
-#                            the matrix says tests=1 only for the artifact):
+#                            windows-mingw --runtime, no Microsoft file, and no
+#                            --tests: the matrix says tests=1 only for the
+#                            artifact; --runtime also outputs rt/, the msvc
+#                            runtime, which the checker checks and
+#                            scripts/dist-products.sh --from reads):
 #                            checked with check-cross-artifacts.py
 #                            windows-mingw --list and uploaded as
 #                            cross-windows-mingw-tests (the layout of
@@ -781,7 +784,7 @@ jobs:
       TARGET_OS: ${{ matrix.os }}
       # "1": also the runtime and the Windows test binaries (windows-tests).
       CROSS_TESTS: ${{ matrix.tests }}
-      # "1": the runtime alone (macos-runtime).
+      # "1": the runtime alone (macos-runtime); also windows-mingw (rt/, the msvc runtime).
       CROSS_RUNTIME: ${{ matrix.runtime }}
       # "bundled": the base image's SDK instead of the Open SDK, the default of
       # build-cross.sh (macos-bundled-sdk); empty: the script's default.

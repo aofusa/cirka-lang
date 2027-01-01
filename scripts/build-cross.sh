@@ -91,8 +91,10 @@
 # Every run also writes DIR/commit.txt: the short commit of this tree
 # (`git rev-parse --short HEAD`), which it passes to the build as
 # CIRKA_COMMIT so that `achc --version` names it (BUG-0351; the images have no
-# .git). check-cross-artifacts.py looks for these bytes in achc's binary. The
-# file is empty when git failed.
+# .git). check-cross-artifacts.py looks for these bytes in achc's binary (the
+# systems with an achc), and dist-products.sh --from compares the file with
+# the HEAD of the checkout it runs in (all three systems; linux has no achc
+# and takes no CIRKA_COMMIT). The file is empty when git failed.
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
@@ -271,10 +273,13 @@ if [ "$os" = macos ]; then
 fi
 
 # The commit that `achc --version` prints (BUG-0351). The images have no .git
-# (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system. It
-# is empty when git fails (not a repository, no git): the build goes on and
-# achc says `unknown`; check-cross-artifacts.py then fails on the empty
-# commit.txt, so the gap is seen.
+# (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system that
+# builds an achc (not linux: its image builds none and takes no CIRKA_COMMIT;
+# it only gets commit.txt below). It is empty when git fails (not a repository,
+# no git): the build goes on and achc says `unknown`; check-cross-artifacts.py
+# then fails on the empty commit.txt of the systems with an achc, and
+# dist-products.sh --from refuses an empty commit.txt of any system, so the
+# gap is seen.
 commit="$(git rev-parse --short HEAD 2>/dev/null || true)"
 if [ -n "$commit" ]; then
     echo "build-cross: commit $commit (CIRKA_COMMIT)"

@@ -6,6 +6,7 @@
 # FEAT-0348's `image-build`.
 #
 #   scripts/dist-products.sh --os linux|windows|macos|all [--from DIR] [--out DIR]
+#                            [--allow-commit-mismatch]
 #
 # Without --from it builds, through scripts/build-cross.sh (Docker is needed; run
 # it on the host, not in the dev container), into docs/artifacts/cross/<system>/:
@@ -21,7 +22,24 @@
 # With --from DIR it builds nothing: DIR holds the outputs of build-cross.sh,
 # one directory per system (linux/, windows-mingw/, macos/), and the files are
 # only arranged. The windows runtime is then DIR/windows-mingw/rt/
-# x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib}.
+# x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib} (the windows-mingw
+# job of CI outputs it: `build-cross.sh windows-mingw --runtime`).
+#
+# The commit of --from: each system's commit.txt (written by build-cross.sh: the
+# short commit it built) is printed next to `git rev-parse HEAD` of this
+# checkout, and the run is refused when one is empty, missing or not the HEAD
+# (its HEAD starts with it), unless --allow-commit-mismatch is given (the trials
+# of earlier runs' products in ci.yml; release.yml never passes it). Without
+# --from the builds come from this checkout's HEAD already.
+#
+# In both modes it refuses to run when a tracked file under lib/cirkalang/ or
+# crates/cirka-runtime/include/ differs from HEAD (`git diff --quiet HEAD`), since
+# those files are copied from the tree.
+#
+# --from and --out must not be empty, and must not be the same directory or one
+# inside the other (resolved paths; the build outputs are never --out's to
+# replace), which is exit 2. Every requested system's inputs are checked before
+# any OUT/<os> is replaced.
 #
 # The standard library and the C header are not built: with and without --from
 # they always come from the checkout this script runs in, so the caller builds
@@ -49,8 +67,9 @@
 # so that the archives (dist-archive.sh, R5) and the image (FEAT-0348) take
 # everything from this directory and nothing from the tree again. OUT/<os>/
 # SHA256SUMS lists every file but itself as `sha256sum` lines, the paths
-# relative to OUT/<os>/ and sorted bytewise (LC_ALL=C). Only OUT/<os>/ of the
-# requested systems is replaced.
+# relative to OUT/<os>/ and sorted bytewise (LC_ALL=C); only the top-level
+# ./SHA256SUMS is left out of it. Only OUT/<os>/ of the requested systems is
+# replaced.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -66,12 +85,15 @@ absolute() {
 }
 
 usage() {
-    echo "usage: scripts/dist-products.sh --os linux|windows|macos|all [--from DIR] [--out DIR]" >&2
+    echo "usage: scripts/dist-products.sh --os linux|windows|macos|all [--from DIR] [--out DIR] [--allow-commit-mismatch]" >&2
 }
 
 os=""
 from=""
 out=""
+from_given=0
+out_given=0
+allow_mismatch=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --os)
@@ -83,15 +105,24 @@ while [ "$#" -gt 0 ]; do
         --from)
             [ "$#" -ge 2 ] || { usage; exit 2; }
             from="$2"
+            from_given=1
             shift
             ;;
-        --from=*) from="${1#--from=}" ;;
+        --from=*)
+            from="${1#--from=}"
+            from_given=1
+            ;;
         --out)
             [ "$#" -ge 2 ] || { usage; exit 2; }
             out="$2"
+            out_given=1
             shift
             ;;
-        --out=*) out="${1#--out=}" ;;
+        --out=*)
+            out="${1#--out=}"
+            out_given=1
+            ;;
+        --allow-commit-mismatch) allow_mismatch=1 ;;
         -h | --help)
             usage
             exit 0
@@ -113,6 +144,16 @@ case "$os" in
         exit 2
         ;;
 esac
+if [ "$from_given" = 1 ] && [ -z "$from" ]; then
+    echo "dist-products: --from needs a directory, and is empty" >&2
+    usage
+    exit 2
+fi
+if [ "$out_given" = 1 ] && [ -z "$out" ]; then
+    echo "dist-products: --out needs a directory, and is empty" >&2
+    usage
+    exit 2
+fi
 if [ -n "$from" ]; then
     from="$(absolute "$from")"
     if [ ! -d "$from" ]; then
@@ -124,6 +165,17 @@ if [ -n "$out" ]; then out="$(absolute "$out")"; else out="$root/docs/artifacts/
 
 # The outputs of build-cross.sh: FROM/<system>/.
 cross="${from:-$root/docs/artifacts/cross}"
+
+# --out is where OUT/<os> is removed and written: never the build outputs, nor a
+# directory that holds them, nor one inside them (resolved paths, so that a
+# symlink or `..` does not hide it).
+resolved_out="$(realpath -m -- "$out")"
+resolved_cross="$(realpath -m -- "$cross")"
+inside() { case "$1/" in "$2"/*) return 0 ;; *) return 1 ;; esac; }
+if inside "$resolved_out" "$resolved_cross" || inside "$resolved_cross" "$resolved_out"; then
+    echo "dist-products: --out $out and the build outputs $cross are the same directory or one is inside the other" >&2
+    exit 2
+fi
 
 rt_msvc=x86_64-pc-windows-msvc
 rt_linux=x86_64-unknown-linux-gnu
@@ -214,24 +266,30 @@ write_sums() {
     local dir="$1"
     (
         cd "$dir"
-        find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort \
+        find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort \
             | while IFS= read -r f; do sha256sum -- "$f"; done > SHA256SUMS
     )
 }
 
-arrange() {
-    local name="$1" list mode src dest missing=0
+# Every file of a system must be there before anything is written: prints the
+# missing ones and returns 1.
+inputs_ok() {
+    local name="$1" list mode src dest ok=0
     list="$(files_of "$name")"
-    # Every file must be there before anything is written.
     while read -r mode src dest; do
         if [ ! -f "$cross/$src" ]; then
             echo "dist-products: $name: missing $cross/$src" >&2
-            missing=1
+            ok=1
         fi
     done <<EOF
 $list
 EOF
-    [ "$missing" = 0 ] || exit 1
+    return "$ok"
+}
+
+arrange() {
+    local name="$1" list mode src dest
+    list="$(files_of "$name")"
     rm -rf "${out:?}/$name"
     mkdir -p "$out/$name"
     while read -r mode src dest; do
@@ -257,17 +315,83 @@ EOF
     cat "$out/$name/SHA256SUMS"
 }
 
+# The build output directory of a system (build-cross.sh's --out).
+cross_dir() {
+    case "$1" in
+        linux) echo linux ;;
+        windows) echo windows-mingw ;;
+        macos) echo macos ;;
+    esac
+}
+
+# With --from: the commit each build says it is of, next to this checkout's
+# HEAD. An empty or missing commit.txt, or one that is not a prefix of HEAD, is
+# refused unless --allow-commit-mismatch (printed in any case).
+commits_ok() {
+    local head name dir text bad=0
+    head="$(git rev-parse HEAD 2>/dev/null || true)"
+    echo "==> dist-products: HEAD of this checkout: ${head:-unknown}"
+    for name in $systems; do
+        dir="$(cross_dir "$name")"
+        if [ -f "$cross/$dir/commit.txt" ]; then
+            text="$(tr -d '[:space:]' < "$cross/$dir/commit.txt")"
+        else
+            text=""
+        fi
+        echo "==> dist-products: $dir/commit.txt: ${text:-(missing or empty)}"
+        if [ -z "$text" ]; then
+            echo "dist-products: $name: $cross/$dir/commit.txt is missing or empty, so the commit of the build is unknown" >&2
+            bad=1
+        elif [ -z "$head" ]; then
+            echo "dist-products: $name: this checkout has no HEAD to compare $dir/commit.txt with" >&2
+            bad=1
+        else
+            case "$head" in
+                "$text"*) ;;
+                *)
+                    echo "dist-products: $name: $dir/commit.txt is $text, but this checkout is at $head" >&2
+                    bad=1
+                    ;;
+            esac
+        fi
+    done
+    if [ "$bad" = 1 ] && [ "$allow_mismatch" = 1 ]; then
+        echo "dist-products: --allow-commit-mismatch: going on" >&2
+        return 0
+    fi
+    return "$bad"
+}
+
 # Before any build: a checkout whose library cannot be shipped stops here.
 lib_list="$(library_files)"
 [ -f "$header" ] || { echo "dist-products: $header is missing" >&2; exit 1; }
+# The library and the header are copied from the tree: their tracked files must
+# be those of HEAD (the builds are of HEAD).
+if ! git diff --quiet HEAD -- lib/cirkalang crates/cirka-runtime/include; then
+    echo "dist-products: tracked files under lib/cirkalang/ or crates/cirka-runtime/include/ differ from HEAD; commit or restore them" >&2
+    git diff --stat HEAD -- lib/cirkalang crates/cirka-runtime/include >&2 || true
+    exit 1
+fi
 
-for name in $systems; do
-    if [ -z "$from" ]; then
+if [ -n "$from" ]; then
+    commits_ok || exit 1
+else
+    for name in $systems; do
         case "$name" in
             linux) build linux --out "$cross/linux" ;;
             windows) build windows-mingw --runtime --out "$cross/windows-mingw" ;;
             macos) build macos --runtime --sdk open --out "$cross/macos" ;;
         esac
-    fi
+    done
+fi
+
+# Every requested system is checked before any OUT/<os> is replaced.
+bad=0
+for name in $systems; do
+    inputs_ok "$name" || bad=1
+done
+[ "$bad" = 0 ] || exit 1
+
+for name in $systems; do
     arrange "$name"
 done
