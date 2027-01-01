@@ -30,23 +30,40 @@ The checks (the numbers are those of section 10.5):
   2      no forbidden name: .env and .env.* (.env.sample too), .git, the
          directories docs/artifacts, target and _build, *.pem, id_*, and the
          credential files .netrc, .git-credentials, .npmrc, .pypirc, .ssh,
-         .aws, .docker/config.json, *.key, *.p12, *.pfx.
+         .aws, .docker/config.json, *.key, *.p12, *.pfx. Each path component
+         is compared in lower case and without trailing dots and spaces (as
+         Windows unpacks it): `.ENV`, `Id_rsa`, `.env ` and `k.PEM.` fail.
   3      the content of every file that is neither in --external nor passed by
          4b (binaries are read as bytes), and the target text of every
          symlink, has none of the forms of item 3: a home directory path, the
          macOS and Windows user directory forms, an IPv4 address (four parts,
-         each 0 to 255, not inside a longer run of digits and dots), an ssh
-         user@host form (an address user@host.tld, ssh [options] user@host,
-         user@host:path). Files under share/licenses/ and any directory
-         named examples are exempt from the user@host form only. A file
-         listed in --external is checked by hash only: a mismatch is
+         each 1 to 3 digits with leading zeros allowed, value 0 to 255, not
+         inside a longer run of digits and dots), an ssh login@host form:
+         (a) login@host followed by `:` and a character that is not white
+         space, `@` or `:`; (b) login@host later on the same line (at most
+         200 bytes) than the word ssh, scp, sftp or rsync (ssh:// and
+         sftp:// included); (c) a standalone lower-case login@host whose host
+         has no dot (neighbours: the start, white space, a quote, ( = , on
+         the left; the end, white space, a quote, ) , ; on the right). An
+         email with a dotted domain outside (a) and (b) passes. In the home
+         and user directory forms each separator is one or more of `\\` and
+         `/` (escaped literals, JSON's `\\/`). In a PE file the UTF-16LE
+         strings (runs of at least 4 printable ASCII characters, each
+         followed by a NUL byte, at any offset) are checked too, by checks 3
+         and 5; the offset is the byte offset in the file. Only the ssh form
+         is exempt under share/licenses/ and share/examples/. A file that
+         starts with the magic of gzip, zip, xz, bzip2, zstd, 7z, lz4, rar,
+         compress or lzip, and an ELF file with a SHF_COMPRESSED section or a
+         section named .zdebug*, fail 3: their content cannot be checked. A
+         file listed in --external is checked by hash only: a mismatch is
          `FAIL 3`; a listed path that is absent is no failure (one list
          covers several archives); a listed path that is not a regular file
          fails.
   4a     no Microsoft or Apple name: libcmt*.lib, libucrt*.lib,
          libvcruntime*.lib, kernel32.lib, msvcrt*.lib, vcruntime*.dll,
-         msvcp*.dll, *.sdk, MacOSX*, *.tbd (any case). The last three are
-         allowed for the entries that 4b passes.
+         msvcp*.dll, *.sdk, MacOSX*, *.tbd (any case, and without trailing
+         dots and spaces). The last three are allowed for the entries that
+         4b passes.
   4b     every entry under lib/cirka/sysroot/macos/ is MacOSX11.3.sdk itself,
          a directory below it, a regular file listed in --open-sdk with the
          same hash, or a symlink listed in --open-sdk-symlinks with the same
@@ -54,13 +71,18 @@ The checks (the numbers are those of section 10.5):
          and links.
   4c     a regular file (not empty) that 4b does not pass, and whose hash is
          in --apple-sdk, fails. Without --apple-sdk the check is skipped.
-  4d     every *.lib, *.a and PE file (external ones included) has no archive
-         member whose name is a Microsoft CRT object (an .obj member whose
-         name holds vctools, crts, libcmt, libvcruntime, libucrt, vcruntime
-         or msvcrt), no Microsoft copyright string (ASCII or UTF-16LE) in a
-         member or a PE, and no PE import of VCRUNTIME*, MSVCP* or
-         msvcrt.dll. The member rule is narrow on purpose: mingw-w64's own
-         import libraries (.a with .o members) do not fail by name.
+  4d     every *.lib, *.a and PE file, and every file that starts with
+         `!<arch>\n` (external ones included), has no archive member whose
+         name is a Microsoft CRT object (an .obj member whose name holds
+         vctools, crts, libcmt, libvcruntime, libucrt, vcruntime or msvcrt),
+         no Microsoft copyright string ("copyright", "(c)" or the sign, then
+         the name; ASCII, UTF-8 or UTF-16LE, any case) in a member or a PE,
+         and no PE import of VCRUNTIME*, MSVCP* or msvcrt.dll. A GNU `/N`
+         member name with no `//` table, or with an offset past it, fails
+         (unreadable member name); a long name ends at the first NUL or at
+         `/` and a newline. A thin archive (`!<thin>\n`) fails. The member
+         rule is narrow on purpose: mingw-w64's own import libraries (.a
+         with .o members) do not fail by name.
   5      the forms of secrets in the files that check 3 string-checks:
          private key headers, GitHub tokens (ghp_ and its kin, github_pat_),
          cloud access key ids (AWS, Google API), Slack tokens.
@@ -73,10 +95,18 @@ The checks (the numbers are those of section 10.5):
   6b     every ELF file (by its magic), external ones included: `readelf -V
          --wide` gives a largest GLIBC_2.x of at most 2.34 and a largest
          GLIBCXX_3.4.x of at most 3.4.30 among the versions it needs
-         (compared numerically). A missing readelf is exit 2, never a skip.
-  links  no device, FIFO or socket; no symlink that is absolute, empty, or
-         whose target, resolved lexically from its directory, leaves the
-         tree.
+         (compared numerically). It also fails when readelf writes anything
+         to stderr or exits non-zero, and (checked in Python first) when an
+         executable or shared object has no section headers or a section
+         header table that goes past the end of the file. A missing readelf
+         is exit 2, never a skip.
+  links  no device, FIFO or socket; no symlink that is empty or absolute, or
+         whose target leaves the tree. The target is resolved component by
+         component against the tree on disk (lstat of each component; a
+         symlink component is replaced by the components of its own target,
+         relative to its directory; the OS never follows a link). It fails
+         after 40 hops (a loop), when `..` leaves the root, when a link on
+         the way is absolute, and when a component does not exist.
 
 The manifest (--manifest): sections [linux], [windows], [macos], [light] and
 [full]; one pattern per line; a line that starts with `#` and a blank line are
@@ -99,6 +129,7 @@ none of them (our own pre-push scan reads the lines we add).
 """
 
 import argparse
+import bisect
 import fnmatch
 import hashlib
 import importlib.util
@@ -136,12 +167,22 @@ class Usage(Exception):
 #
 # The strings of the checks are built from pieces (see the header).
 
-_HOME = "/" + "home" + "/"
 _USERS = "Users"
-_OCT = rb"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
-_USER = rb"[A-Za-z_][A-Za-z0-9._-]{0,31}"
+_SEP = rb"[\\/]+"  # one or more separators: escaped literals (doubled backslashes) and JSON's \/
+_OCT = rb"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])"  # 1 to 3 digits, leading zeros allowed
+_LOGIN = rb"[A-Za-z_][A-Za-z0-9._-]{0,31}"
 _HOST_LABEL = rb"[A-Za-z0-9][A-Za-z0-9-]*"
-_HOST_DOT = _HOST_LABEL + rb"(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z0-9-]*"
+_HOST_ANY = _HOST_LABEL + rb"(?:\.[A-Za-z0-9-]+)*"
+_LEFT = rb"(?<![A-Za-z0-9._@-])"
+# The ssh form (three cases, see the header): (a) login@host followed by : and
+# a character that is not white space, @ or :; (b) login@host later on the same
+# line (at most 200 bytes) than the word ssh, scp, sftp or rsync (ssh:// and
+# sftp:// included); (c) a standalone lower-case login@host without a dot.
+_SSH = (
+    _LEFT + _LOGIN + rb"@" + _HOST_ANY + rb":[^\s@:]"
+    + rb"|\b(?:ssh|scp|sftp|rsync)\b[^\n]{0,200}" + _LEFT + _LOGIN + rb"@" + _HOST_LABEL
+    + rb"|(?<![^\s\"'(=,])[a-z_][a-z0-9_-]*@[a-z0-9][a-z0-9-]*(?![^\s\"'),;])"
+)
 
 
 class Form:
@@ -196,22 +237,24 @@ SSH_LABEL = "ssh user@host form"
 FORMS = (
     Form(
         "home directory path",
-        re.escape(_HOME.encode()) + rb"[A-Za-z0-9_]",
-        anchors=(_HOME.encode(),),
-        after=len(_HOME) + 1,
+        _SEP + b"home" + _SEP + rb"[A-Za-z0-9_]",
+        anchors=(b"home",),
+        before=64,
+        after=64,
     ),
     Form(
         "macOS user directory",
-        re.escape(("/" + _USERS + "/").encode()),
-        anchors=(("/" + _USERS + "/").encode(),),
-        after=len(_USERS) + 2,
+        _SEP + _USERS.encode() + _SEP,
+        anchors=(_USERS.encode(),),
+        before=64,
+        after=64,
     ),
     Form(
         "Windows user directory",
-        rb"[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/]",
+        rb"[A-Za-z]:" + _SEP + rb"[Uu][Ss][Ee][Rr][Ss]" + _SEP,
         anchors=(b":" + b"\\", b":/"),
         before=1,
-        after=len(_USERS) + 3,
+        after=64,
     ),
     Form(
         "IPv4 address",
@@ -223,10 +266,7 @@ FORMS = (
     ),
     Form(
         SSH_LABEL,
-        rb"(?<![A-Za-z0-9._@-])" + _USER + rb"@" + _HOST_DOT + rb"(?![A-Za-z0-9@-])"
-        + rb"|\bssh[ \t]+(?:[^\s@]+[ \t]+){0,6}" + _USER + rb"@" + _HOST_LABEL
-        + rb"|\bssh://" + _USER + rb"@" + _HOST_LABEL
-        + rb"|(?<![A-Za-z0-9._@-])" + _USER + rb"@" + _HOST_LABEL + rb"(?:\.[A-Za-z0-9-]+)*:[/~.]",
+        _SSH,
         cand=rb"[A-Za-z0-9_.-]@[A-Za-z0-9]",
         before=260,
         after=300,
@@ -263,15 +303,16 @@ SECRETS = (
     ),
 )
 
-# The copyright string of check 4d: the word "copyright" or the sign, then up
-# to 40 characters, then the company name; as ASCII or UTF-8, or as UTF-16LE.
+# The copyright string of check 4d: the word "copyright", "(c)" or the sign
+# (UTF-8 or Latin-1: its last byte is enough), then up to 40 characters, then
+# the company name; as ASCII or UTF-8, or as UTF-16LE. Any case.
 _MS = b"micro" + b"soft"
 _MS_WIDE = b"\x00".join(bytes([c]) for c in _MS) + b"\x00"
 COPYRIGHT = re.compile(
-    rb"(?:copyright|\xa9)[^\n\x00]{0,40}" + _MS
+    rb"(?:copyright|\(c\)|\xa9)[^\n\x00]{0,40}" + _MS
     + rb"|(?:"
     + b"".join(c.encode() + rb"\x00" for c in "copyright")
-    + rb"|\xa9\x00)(?:[^\n\x00]\x00){0,40}"
+    + rb"|\(\x00c\x00\)\x00|\xa9\x00)(?:[^\n\x00]\x00){0,40}"
     + b"".join(bytes([c]) + rb"\x00" for c in _MS),
     re.I,
 )
@@ -543,30 +584,38 @@ class Report:
 # ------------------------------------------------------------ the checks
 
 
+def norm(component):
+    """A path component as Windows unpacks it: case-insensitive, without
+    trailing dots and spaces (so `.ENV`, `Id_rsa`, `.env ` and `k.PEM.` are
+    the names they look like)."""
+    return component.lower().rstrip(" .")
+
+
 def forbidden_name(rel, name, kind):
-    """Check 2: the reason, or None."""
-    low = name.lower()
-    if name == ".env" or name.startswith(".env."):
+    """Check 2: the reason, or None. Each component is compared as norm()."""
+    parts = [norm(c) for c in rel.split("/")]
+    low = parts[-1]
+    if low == ".env" or low.startswith(".env."):
         return "an .env file"
-    if name == ".git":
+    if low == ".git":
         return "a .git entry"
-    if kind == "dir" and name in ("target", "_build"):
+    if kind == "dir" and low in ("target", "_build"):
         return "a build directory"
-    if kind == "dir" and (rel == "docs/artifacts" or rel.endswith("/docs/artifacts")):
+    if kind == "dir" and parts[-2:] == ["docs", "artifacts"]:
         return "docs/artifacts"
-    if name in (".ssh", ".aws"):
+    if low in (".ssh", ".aws"):
         return "a credential directory"
-    if rel == ".docker/config.json" or rel.endswith("/.docker/config.json"):
+    if parts[-2:] == [".docker", "config.json"]:
         return "a credential file"
-    if name in CRED_FILES:
+    if low in CRED_FILES:
         return "a credential file"
-    if low.endswith(CRED_SUFFIXES) or name.startswith("id_"):
+    if low.endswith(CRED_SUFFIXES) or low.startswith("id_"):
         return "a key or certificate file"
     return None
 
 
 def name_rule(name):
-    low = name.lower()
+    low = norm(name)
     for rule in NAME_RULES:
         if fnmatch.fnmatchcase(low, rule):
             return rule
@@ -593,22 +642,52 @@ def cross_part(rel, name):
     return None
 
 
-def lexical_escape(rel, target):
-    """Check links: why a symlink target is not allowed (None when it is)."""
+MAX_HOPS = 40
+
+
+def link_problem(tree, rel, target):
+    """Check links: why a symlink target is not allowed (None when it is).
+    The target is resolved component by component against the tree on disk
+    (`lstat` of each component); a symlink component is replaced by the
+    components of its own target, relative to its directory. The OS never
+    follows a link: only real directories go into the path being built."""
     if target == "":
         return "an empty target"
     if target.startswith("/"):
         return "an absolute target"
-    parts = rel.split("/")[:-1]
-    for comp in target.split("/"):
+    path = rel.split("/")[:-1]  # real directories: the walk does not enter links
+    todo = target.split("/")
+    hops = 0
+    while todo:
+        comp = todo.pop(0)
         if comp in ("", "."):
             continue
         if comp == "..":
-            if not parts:
+            if not path:
                 return "a target that leaves the tree"
-            parts.pop()
-        else:
-            parts.append(comp)
+            path.pop()
+            continue
+        try:
+            mode = os.lstat(os.path.join(tree, *path, comp)).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return "a target with a component that does not exist"
+        except (OSError, ValueError):
+            return "a target that cannot be resolved"
+        if stat.S_ISLNK(mode):
+            hops += 1
+            if hops > MAX_HOPS:
+                return "a loop of symlinks"
+            try:
+                inner = os.fsdecode(os.readlink(os.path.join(tree, *path, comp)))
+            except OSError:
+                return "a target that cannot be resolved"
+            if inner.startswith("/"):
+                return "a target through an absolute symlink"
+            todo = inner.split("/") + todo
+        elif stat.S_ISDIR(mode):
+            path.append(comp)
+        elif todo:
+            return "a target through something that is not a directory"
     return None
 
 
@@ -633,9 +712,157 @@ def secret_forms(data):
     return found
 
 
+WIDE_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
+
+
+def wide_strings(data):
+    """The UTF-16LE strings of `data`: runs of at least 4 printable ASCII
+    characters, each followed by a NUL byte, at any offset, taken as ASCII.
+    Returns (text, starts): the runs joined by newlines, and for each run
+    (its offset in text, its offset in the file)."""
+    parts = []
+    starts = []
+    size = 0
+    for m in WIDE_RUN.finditer(data):
+        run = m.group()[::2]
+        starts.append((size, m.start()))
+        parts.append(run)
+        size += len(run) + 1
+    return b"\n".join(parts), starts
+
+
+def wide_offset(starts, at):
+    """The file offset of offset `at` of the joined text of wide_strings."""
+    i = bisect.bisect_right(starts, (at, float("inf"))) - 1
+    joined, start = starts[i]
+    return start + 2 * (at - joined)
+
+
+def wide_forms(data, ssh_exempt, forms=None):
+    """string_forms (or, with forms=SECRETS, secret_forms) on the UTF-16LE
+    strings of a PE; the offset is the byte offset in the file."""
+    text, starts = wide_strings(data)
+    if not starts:
+        return []
+    if forms is None:
+        found = string_forms(text, ssh_exempt)
+    else:
+        found = secret_forms(text)
+    return [(label + " (UTF-16LE)", wide_offset(starts, at)) for label, at in found]
+
+
 def ssh_exempt_path(rel):
-    parts = rel.split("/")
-    return rel.startswith("share/licenses/") or "examples" in parts[:-1]
+    return rel.startswith(("share/licenses/", "share/examples/"))
+
+
+COMPRESSED_MAGICS = (
+    b"\x1f\x8b",  # gzip
+    b"PK\x03\x04",  # zip
+    b"PK\x05\x06",
+    b"PK\x07\x08",
+    b"\xfd7zXZ\x00",  # xz
+    b"\x28\xb5\x2f\xfd",  # zstd
+    b"7z\xbc\xaf\x27\x1c",  # 7z
+    b"\x04\x22\x4d\x18",  # lz4
+    b"\x02\x21\x4c\x18",  # lz4 (legacy)
+    b"Rar!\x1a\x07",  # rar
+    b"\x1f\x9d",  # compress
+    b"LZIP",  # lzip
+)
+BZIP2 = re.compile(rb"BZh[0-9]")
+SHF_COMPRESSED = 0x800
+
+
+def elf_header(data):
+    """(class, byte order, e_type, e_shoff, e_shentsize, e_shnum,
+    e_shstrndx) of an ELF file, or None when the header is cut short or has
+    an unknown class or byte order."""
+    if len(data) < 0x34 or data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+        return None
+    cls = data[4]
+    e = "<" if data[5] == 1 else ">"
+    try:
+        (etype,) = struct.unpack_from(e + "H", data, 16)
+        if cls == 2:
+            (shoff,) = struct.unpack_from(e + "Q", data, 0x28)
+            shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", data, 0x3A)
+        else:
+            (shoff,) = struct.unpack_from(e + "I", data, 0x20)
+            shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", data, 0x2E)
+    except struct.error:
+        return None
+    return cls, e, etype, shoff, shentsize, shnum, shstrndx
+
+
+def elf_shape_problem(data):
+    """Check 6b, before readelf: why an ELF file cannot be judged (None when
+    it can). An executable or shared object must have a section header table
+    that lies inside the file."""
+    h = elf_header(data)
+    if h is None:
+        return "the ELF header is cut short or invalid"
+    cls, _e, etype, shoff, shentsize, shnum, _strndx = h
+    if etype not in (2, 3):  # ET_EXEC, ET_DYN
+        return None
+    if shnum == 0:
+        return "an executable or shared object with no section headers"
+    if shentsize < (64 if cls == 2 else 40):
+        return "section header entries that are too small"
+    if shoff + shnum * shentsize > len(data):
+        return "a section header table that goes past the end of the file"
+    return None
+
+
+def elf_sections(data):
+    """[(name, flags)] of an ELF file, or [] when its section headers cannot
+    be read (6b reports the shapes that matter)."""
+    h = elf_header(data)
+    if h is None:
+        return []
+    cls, e, _etype, shoff, shentsize, shnum, shstrndx = h
+    fields = "IIQQQQ" if cls == 2 else "IIIIII"  # name, type, flags, addr, offset, size
+    fmt = e + fields
+    need = struct.calcsize(fmt)
+    if shoff == 0 or shentsize < need or shoff + shentsize > len(data):
+        return []
+
+    def header(i):
+        return struct.unpack_from(fmt, data, shoff + i * shentsize)
+
+    if shnum == 0:  # the count is in the size of section 0
+        shnum = header(0)[5]
+    if shoff + shnum * shentsize > len(data):
+        return []
+    if shstrndx == 0xFFFF:  # the index is in the link of section 0
+        link_at = 40 if cls == 2 else 24
+        (shstrndx,) = struct.unpack_from(e + "I", data, shoff + link_at)
+    strtab = b""
+    if 0 < shstrndx < shnum:
+        _n, _t, _f, _a, off, size = header(shstrndx)
+        strtab = data[off : off + size]
+    out = []
+    for i in range(shnum):
+        name, _typ, flags, _addr, _off, _size = header(i)
+        end = strtab.find(b"\0", name)
+        text = strtab[name : end if end >= 0 else len(strtab)]
+        out.append((text, flags))
+    return out
+
+
+def compressed_problem(data):
+    """Check 3: why a file's content cannot be checked because it is
+    compressed (None when it is not)."""
+    if data.startswith(COMPRESSED_MAGICS) or BZIP2.match(data):
+        return "compressed; its content cannot be checked"
+    if data[:4] == b"\x7fELF":
+        try:
+            sections = elf_sections(data)
+        except (struct.error, ValueError, OverflowError):
+            return None
+        for name, flags in sections:
+            if flags & SHF_COMPRESSED or name.startswith(b".zdebug"):
+                return "an ELF section is compressed; its content cannot be checked"
+    return None
 
 
 def is_pe(data):
@@ -662,24 +889,28 @@ def checker():
     return _checker[0]
 
 
+class NameBad(Exception):
+    """A member name that cannot be read."""
+
+
 def archive_members(ck, data):
-    """[(name, payload)] of an `ar` archive, the names resolved: a GNU long
-    name (`/<offset>` into the `//` member), a BSD long name (`#1/<n>`) or a
-    name ending in `/`. Raises ck.Bad."""
+    """[(name, payload)] of an `ar` archive, the names resolved: a GNU or COFF
+    long name (`/<offset>` into the `//` member; it ends at the first NUL, or
+    at `/` and a newline), a BSD long name (`#1/<n>`) or a name ending in `/`.
+    Raises ck.Bad, or NameBad for a long name that cannot be read."""
     raw = ck.archive_members(data)
     table = next((p for n, p in raw if n == "//"), None)
     out = []
     for name, payload in raw:
         if name.startswith("#1/"):
             name, payload = ck.bsd_member(name, payload)
-        elif table is not None and whole(r"/[0-9]+", name):
+        elif whole(r"/[0-9]+", name):
             start = int(name[1:])
-            end = table.find(b"\n", start)
-            if start > len(table) or end < 0:
-                raise ck.Bad("a long name outside the name table")
+            if table is None or start >= len(table):
+                raise NameBad
+            stops = [i for i in (table.find(b"\0", start), table.find(b"/\n", start)) if i >= 0]
+            end = min(stops) if stops else len(table)
             name = table[start:end].decode("latin-1")
-            if name.endswith("/"):
-                name = name[:-1]
         elif name.endswith("/") and name not in ("/", "//"):
             name = name[:-1]
         out.append((name, payload))
@@ -690,11 +921,14 @@ def check_4d(rel, data, rep):
     ck = checker()
     low = rel.lower()
     archive = data[:8] == b"!<arch>\n"
-    if low.endswith((".lib", ".a")) and data[:7] == b"!<thin>":
-        rep.fail("4d", rel, "a thin archive cannot be read")
+    if data[:8] == b"!<thin>\n":
+        rep.fail("4d", rel, "thin archive: its members are not in the file")
     if archive:
         try:
             members = archive_members(ck, data)
+        except NameBad:
+            rep.fail("4d", rel, "unreadable member name")
+            members = []
         except (ck.Bad, ValueError, struct.error):
             rep.fail("4d", rel, "the archive cannot be read")
             members = []
@@ -766,6 +1000,8 @@ class Readelf:
             raise Usage(f"cannot run readelf: {e.strerror}")
         if r.returncode != 0:
             return None, None, f"readelf failed (exit {r.returncode})"
+        if r.stderr:
+            return None, None, "readelf reported a problem with the file"
         glibc = glibcxx = None
         in_needs = False
         for line in r.stdout.decode("ascii", "replace").split("\n"):
@@ -790,7 +1026,11 @@ def dotted(v):
     return ".".join(str(x) for x in v)
 
 
-def check_6b(rel, path, readelf, rep):
+def check_6b(rel, path, data, readelf, rep):
+    problem = elf_shape_problem(data)
+    if problem:
+        rep.fail("6b", rel, problem)
+        return
     glibc, glibcxx, err = readelf.needs(path)
     if err:
         rep.fail("6b", rel, err)
@@ -881,7 +1121,7 @@ def scan(args):
         if e.kind == "other":
             rep.fail("links", rel, "a device, FIFO or socket")
         if e.kind == "link":
-            why = lexical_escape(rel, target)
+            why = link_problem(tree, rel, target)
             if why:
                 rep.fail("links", rel, why)
 
@@ -912,17 +1152,26 @@ def scan(args):
         if pinned is not None and pinned != digest:
             rep.fail("3", rel, "the hash differs from the external list")
         if pinned is None and not passes_4b:
-            for label, off in string_forms(data, ssh_exempt_path(rel)):
+            exempt = ssh_exempt_path(rel)
+            why = compressed_problem(data)
+            if why:
+                rep.fail("3", rel, why)
+            for label, off in string_forms(data, exempt):
                 rep.fail("3", rel, f"{label} at offset {off}")
             for label, off in secret_forms(data):
                 rep.fail("5", rel, f"{label} at offset {off}")
+            if is_pe(data):
+                for label, off in wide_forms(data, exempt):
+                    rep.fail("3", rel, f"{label} at offset {off}")
+                for label, off in wide_forms(data, exempt, SECRETS):
+                    rep.fail("5", rel, f"{label} at offset {off}")
         if apple is not None and not passes_4b and data and digest in apple:
             rep.fail("4c", rel, "the same bytes as a file of an Apple SDK")
         low = name.lower()
-        if low.endswith((".lib", ".a")) or is_pe(data):
+        if low.endswith((".lib", ".a")) or is_pe(data) or data[:8] in (b"!<arch>\n", b"!<thin>\n"):
             check_4d(rel, data, rep)
         if data[:4] == b"\x7fELF":
-            check_6b(rel, e.path, readelf, rep)
+            check_6b(rel, e.path, data, readelf, rep)
 
     for lic in licences:
         rel = "share/licenses/" + lic
