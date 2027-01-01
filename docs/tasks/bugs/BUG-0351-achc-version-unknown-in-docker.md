@@ -1,6 +1,6 @@
 # BUG-0351: Docker の中で作った `achc` の `--version` が `aCHC unknown` を出す
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0351 (D2) の単位 5。Windows 11 での `achc.exe --version` (CI 53013135637 の `cross-windows-mingw`)
 - 関連: FEAT-0347, FEAT-0348, FEAT-0351
@@ -45,3 +45,4 @@ Docker の中で作った `achc` も、作ったコミットを示す (`unknown`
   - 設計書: `docs/design/23-distribution.md` §4.4、`docs/design/10-testing.md` §6.3。
   - **確かめていないこと:** Docker の中で `achc.exe --version` が実際にコミットを出すこと。`ci-cross: windows,macos,windows-mingw` の実行の `check-*.log` の `commit.txt` の `ok` の行と、Windows 11 での `achc.exe --version` で確かめる。msvc の形 (`docker/Dockerfile.windows`) も同じ修正で直るはずだが、Docker の中では動かしていない。
 - **レビュー (2026-12-31): FAIL、3 件を直した。** (1) `--version` の行の試験は、rustfmt が `println!` を複数の行に分けるので通らなかった。版を戻したので、試験は 1 行の `println!("aCHC {}", env!("ACHC_COMMIT"));` と、`CARGO_PKG_VERSION` を使わないことを見る。(2) `docs/design/01-architecture.md` の「`aCHC <コミットハッシュ>` を表示する (aCHC には版を付けない: ADR-024)」は正しかった。ADR-024 は利用者の指定なので、実装のほうを戻した。(3) 23 の最後の文 (配布の版の確認が `achc --version` を見る) は誤りだった: `achc` はアーカイブに入らない (23 §8.3)。版の確認は `cirka --version` だけと書き直した。
+- **閉じる (2027-01-01):** 全体の実行 53057731885 (クロスの 4 つを含む) がすべて緑 (bench は skip)。検査の記録 (`check-windows.log`・`check-windows-mingw.log` と、macOS の 2 つの形の `check-macos.log`) のそれぞれに `commit.txt: … holds the commit 5816102` の `ok` の行がある (5816102 は CI が作ったコミット)。`tests/cross_build.rs` の試験は 147 件から 156 件 (足した 9 件)。遠隔の Windows で、この実行の `cross-windows-mingw` と `cross-windows` の `achc.exe --version` がどちらも `aCHC 5816102` を出した (`scripts/remote.sh win put`・`run`)。2 回目のレビューは PASS。main へのマージ 1426a4ae。
