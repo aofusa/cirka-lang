@@ -440,7 +440,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial | *:/maps) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial | *:/maps | *:/lib/cirka/rt) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -736,7 +736,7 @@ fn build_cross_cleans_up_after_a_failed_build() {
 fn build_cross_refuses_bad_arguments_without_calling_docker() {
     for args in [
         &[][..],
-        &["linux"],
+        &["freebsd"],
         &["windows", "macos"],
         &["windows", "--bogus"],
         &["windows", "--out"],
@@ -12005,5 +12005,203 @@ fn the_mingw_image_tests_that_a_pseudo_relocation_is_refused() {
             .permissions()
             .mode();
         assert!(mode & 0o111 != 0, "{mode:o}");
+    }
+}
+
+// ---- the Linux image and `build-cross.sh linux` (FEAT-0347, R4) ----
+
+/// The image of the Linux `cirka` (23 section 6.1, 9.1): Ubuntu 22.04 pinned
+/// by the digest of its index, Rust from rust-toolchain.toml (pinned and
+/// asserted), no LLVM, `cirka` and the four flavours of the runtime with the
+/// flags of the driver, and an `artifact` stage with the files of 23 section
+/// 8.2. The Docker context keeps `.env` out.
+#[test]
+fn the_linux_image_is_a_pinned_ubuntu_22_04_with_the_four_runtimes() {
+    let file = "docker/Dockerfile.linux";
+    let text = read(file);
+    let st = stages(&text);
+    let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(names, ["tool", "build", "artifact"], "{file}");
+    // The base image: ubuntu:22.04, by the digest of its index (64 hex).
+    let (image, _) = &st[0];
+    let (name, digest) = image
+        .split_once("@sha256:")
+        .unwrap_or_else(|| panic!("{image}"));
+    assert_eq!(name, "ubuntu:22.04", "{file}");
+    assert!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{file}: {digest}"
+    );
+    assert!(
+        text.contains("2027-01-01"),
+        "{file} does not date the digest"
+    );
+    // The other stages start from the first, and the files from scratch.
+    assert_eq!(st[1], ("tool".to_string(), "build".to_string()));
+    assert_eq!(st[2], ("scratch".to_string(), "artifact".to_string()));
+    let code = dockerfile_code(&text);
+    // Rust: the channel of rust-toolchain.toml, installed, pinned, asserted.
+    for want in [
+        "ARG RUST_CHANNEL=",
+        "--default-toolchain \"${RUST_CHANNEL}\"",
+        "ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}",
+        r#"RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;;"#,
+        "exit 1 ;; esac",
+        "CARGO_HOME=/usr/local/cargo",
+        "WORKDIR /work",
+        "COPY . /work",
+        "cargo build --release --locked -p cirka;",
+    ] {
+        assert!(code.contains(want), "{file} lacks {want:?}");
+    }
+    let toolchain = read("rust-toolchain.toml");
+    let channel = toolchain
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel"))
+        .and_then(|l| l.split('"').nth(1))
+        .expect("a channel in rust-toolchain.toml");
+    assert!(!code.contains(channel), "{file} repeats the Rust version");
+    // The apt packages of a Rust build only: no LLVM, no clang.
+    let apt = code
+        .lines()
+        .find(|l| l.contains("apt-get install"))
+        .expect("an apt-get install line");
+    for want in ["ca-certificates", "curl", "gcc", "libc6-dev"] {
+        assert!(apt.contains(want), "{apt}");
+    }
+    let lower = code.to_lowercase();
+    for refused in ["llvm", "clang", "lld", "xwin", "cargo-zigbuild"] {
+        assert!(!lower.contains(refused), "{file} names {refused:?}");
+    }
+    // The four flavours, with the flags of the driver and of build-runtime.sh.
+    let native = read("crates/cirka-driver/src/native.rs");
+    let flag = |name: &str| -> String {
+        let at = native.find(&format!("const {name}: &str = ")).unwrap();
+        native[at..].split('"').nth(1).unwrap().to_string()
+    };
+    assert_eq!(flag("RUNTIME_RUSTFLAGS"), "-C relocation-model=pie");
+    assert_eq!(
+        flag("PIC_RUSTFLAGS"),
+        "-C relocation-model=pic --cfg cirka_lib"
+    );
+    for want in [
+        r#"pie="-C relocation-model=pie""#,
+        r#"pic="-C relocation-model=pic --cfg cirka_lib""#,
+        r#"RUSTFLAGS="$pie" cargo build --release --locked -p cirka-runtime --target-dir target/rt;"#,
+        r#"RUSTFLAGS="$pie" cargo build --release --locked -p cirka-runtime --features debug-rt --target-dir target/rt-debug;"#,
+        r#"RUSTFLAGS="$pic" cargo build --release --locked -p cirka-runtime --target-dir target/rt-pic;"#,
+        r#"RUSTFLAGS="$pic" cargo build --release --locked -p cirka-runtime --features debug-rt --target-dir target/rt-pic-debug;"#,
+    ] {
+        assert!(code.contains(want), "{file} lacks {want:?}");
+    }
+    assert!(!code.contains("tsan"), "{file} builds the tsan flavour");
+    // The files, in the layout of 23 section 8.2 (what find_runtime reads).
+    for want in [
+        "cp target/release/cirka /out/bin/cirka;",
+        "rt=/out/lib/cirka/rt/x86_64-unknown-linux-gnu;",
+        r#"cp target/rt/release/libcirka_rt.a "$rt/libcirka_rt.a";"#,
+        r#"cp target/rt-debug/release/libcirka_rt.a "$rt/debug/libcirka_rt.a";"#,
+        r#"cp target/rt-pic/release/libcirka_rt.a "$rt/pic/libcirka_rt.a";"#,
+        r#"cp target/rt-pic-debug/release/libcirka_rt.a "$rt/pic-debug/libcirka_rt.a";"#,
+        "COPY --from=build /out/ /",
+        "ENTRYPOINT",
+    ] {
+        assert!(code.contains(want), "{file} lacks {want:?}");
+    }
+    // No `.env` reaches the image: no COPY names it, and the context leaves it out.
+    for line in code
+        .lines()
+        .filter(|l| l.trim_start().starts_with("COPY") || l.trim_start().starts_with("ADD"))
+    {
+        assert!(!line.contains(".env"), "{file}: {line}");
+    }
+    let ignore = read(".dockerignore");
+    let lines: Vec<&str> = ignore.lines().map(str::trim).collect();
+    for want in [".env", "docs/artifacts/", "target/"] {
+        assert!(lines.contains(&want), "{want} is not in .dockerignore");
+    }
+}
+
+/// `build-cross.sh linux` builds the Linux image with the Rust channel alone
+/// (no runtime flag, no commit: there is no achc), copies `bin/cirka` and
+/// `lib/cirka/rt/`, and replaces what an earlier run left. It takes none of
+/// `--runtime`, `--tests` and `--sdk`.
+#[test]
+fn build_cross_builds_the_linux_image_and_copies_the_layout() {
+    let tmp = fresh("linux-out");
+    let out = tmp.join("out");
+    let run = build_cross(
+        "script-linux",
+        &["linux", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "cp", "rm", "rmi"],
+        "{:?}",
+        run.calls
+    );
+    let build = &run.calls[0];
+    assert!(build.contains("-f docker/Dockerfile.linux "), "{build}");
+    assert!(build.contains("--target artifact"), "{build}");
+    assert!(build.contains("--build-arg RUST_CHANNEL="), "{build}");
+    for refused in ["BUILD_RUNTIME", "CIRKA_COMMIT", "LLVM_VERSION", "MACOS_SDK"] {
+        assert!(!build.contains(refused), "{build}");
+    }
+    let tag = build
+        .split_whitespace()
+        .skip_while(|w| *w != "-t")
+        .nth(1)
+        .unwrap();
+    assert!(tag.starts_with("cirka-cross-linux:"), "{tag}");
+    assert!(
+        run.calls[2].starts_with("cp fakecid:/bin/cirka "),
+        "{:?}",
+        run.calls
+    );
+    assert!(
+        run.calls[3].starts_with("cp fakecid:/lib/cirka/rt "),
+        "{:?}",
+        run.calls
+    );
+    assert_eq!(run.calls[4], "rm fakecid");
+    assert_eq!(run.calls[5], format!("rmi {tag}"));
+    assert!(out.join("bin/cirka").is_file());
+    assert!(out.join("lib/cirka/rt").is_dir());
+    assert!(out.join("commit.txt").is_file());
+    // Older files are replaced; nothing else in DIR is touched.
+    std::fs::write(out.join("bin/cirka"), "old").unwrap();
+    std::fs::create_dir_all(out.join("lib/cirka/rt/old-triple")).unwrap();
+    std::fs::write(out.join("lib/cirka/keep"), "mine").unwrap();
+    let run = build_cross(
+        "script-linux-again",
+        &["linux", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(std::fs::read_to_string(out.join("bin/cirka")).unwrap(), "x");
+    assert!(!out.join("lib/cirka/rt/old-triple").exists());
+    assert_eq!(
+        std::fs::read_to_string(out.join("lib/cirka/keep")).unwrap(),
+        "mine"
+    );
+    // The flags it refuses, before docker is called.
+    for args in [
+        &["--runtime"][..],
+        &["--tests"],
+        &["--sdk", "open"],
+        &["--sdk=bundled"],
+    ] {
+        let mut all = vec!["linux", "--out", out.to_str().unwrap()];
+        all.extend_from_slice(args);
+        let run = build_cross("script-linux-bad", &all, false);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{args:?}: {:?}", run.calls);
+        assert!(run.stderr.contains("usage"), "{args:?}: {}", run.stderr);
     }
 }

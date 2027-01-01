@@ -1,0 +1,117 @@
+# syntax=docker/dockerfile:1
+# The Linux cirka and its runtime, built on Ubuntu 22.04 (FEAT-0347, R4;
+# docs/design/23-distribution.md §6.1, §8.2, §9.1). Built by
+# scripts/build-cross.sh linux (CI: `ci-cross: linux`), never run. The last
+# stage `artifact` holds only the files, which the script copies out with
+# `docker create` and `docker cp`; scripts/check-cross-artifacts.py linux
+# checks them, and scripts/dist-products.sh arranges them as products/linux.
+#
+# Why 22.04 and not the 24.04 of the dev image: the tools that the Linux
+# archive ships (clang and lld of llvm-mingw, built on 22.04) need glibc 2.34
+# and GLIBCXX_3.4.30 at most, so the archive's floor is glibc 2.34 (§6.1). A
+# `cirka` built on 24.04 (glibc 2.39) would not start on the oldest systems
+# of that floor. 22.04 has glibc 2.35, one above the floor: the largest
+# GLIBC_2.x that `cirka` needs is measured by the checker in CI
+# (check-cross-artifacts.py linux, through scripts/dist-scan.py's reader) and
+# decided under FEAT-0347.
+#
+# The base image is pinned by the digest of its index (the manifest list that
+# Docker Hub served for `ubuntu:22.04` on 2027-01-01; its amd64 image is of
+# 2026-12-14). Rust is the channel of rust-toolchain.toml, which
+# scripts/build-cross.sh passes (ARG RUST_CHANNEL) and the image installs,
+# pins and asserts, as docker/Dockerfile.windows-mingw does.
+#
+# No LLVM: building `cirka` needs none (it runs clang only when it compiles a
+# user's program). The only C tool is the compiler driver `cc` that rustc
+# runs as the linker, with libc's headers and libraries.
+#
+# Stages:
+#   tool      Ubuntu 22.04, gcc (the linker driver `cc`), libc6-dev, curl, and
+#             the Rust toolchain (pinned and asserted)
+#   build     the sources in /work, with CARGO_HOME=/usr/local/cargo, so that
+#             the only build paths in the binary are /work/ and
+#             /usr/local/cargo/ (the scan of 23 §10.5, check 3, does not reject them):
+#             `cirka` (release, --locked), and the runtime for
+#             x86_64-unknown-linux-gnu in four flavours (release, debug, pic,
+#             pic-debug; no tsan, which is for development) with the flags of
+#             the driver's own build (RUNTIME_RUSTFLAGS and PIC_RUSTFLAGS of
+#             crates/cirka-driver/src/native.rs, scripts/build-runtime.sh)
+#   artifact  FROM scratch, the files in the layout of 23 §8.2:
+#             /bin/cirka
+#             /lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a
+#                                                    debug/ pic/ pic-debug/
+
+# ==========================================
+# 1. Tools
+# ==========================================
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS tool
+
+ARG RUST_CHANNEL=
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH \
+    CARGO_INCREMENTAL=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# The toolchain of the repository (the channel of rust-toolchain.toml, which
+# scripts/build-cross.sh passes). RUSTUP_TOOLCHAIN pins it, so that the
+# toolchain file does not make rustup fetch its components in /work.
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_CHANNEL}"
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+# ==========================================
+# 2. The build
+# ==========================================
+FROM tool AS build
+
+WORKDIR /work
+COPY . /work
+
+# `cirka`, as the other cross images build the compilers (release, --locked,
+# no feature). The release profile has `debug = 1`; the debug information is
+# stripped from the shipped file (the symbol table stays), as the mingw
+# compilers are (-C strip=debuginfo). The variable is for this command alone.
+#
+# The runtime: the flags of scripts/build-runtime.sh and of the driver (a
+# native build on Linux), each flavour in its own target directory:
+#   release    -C relocation-model=pie
+#   debug      the same, with --features debug-rt
+#   pic        -C relocation-model=pic --cfg cirka_lib (ADR-236)
+#   pic-debug  the same, with --features debug-rt
+# Every one is `libcirka_rt.a`, in the subdirectory that `find_runtime` and
+# `find_pic_runtime` read under lib/cirka/rt/<triple>/ (23 §8.2).
+RUN set -eux; \
+    CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p cirka; \
+    pie="-C relocation-model=pie"; \
+    pic="-C relocation-model=pic --cfg cirka_lib"; \
+    RUSTFLAGS="$pie" cargo build --release --locked -p cirka-runtime --target-dir target/rt; \
+    RUSTFLAGS="$pie" cargo build --release --locked -p cirka-runtime --features debug-rt --target-dir target/rt-debug; \
+    RUSTFLAGS="$pic" cargo build --release --locked -p cirka-runtime --target-dir target/rt-pic; \
+    RUSTFLAGS="$pic" cargo build --release --locked -p cirka-runtime --features debug-rt --target-dir target/rt-pic-debug; \
+    rt=/out/lib/cirka/rt/x86_64-unknown-linux-gnu; \
+    mkdir -p /out/bin "$rt/debug" "$rt/pic" "$rt/pic-debug"; \
+    cp target/release/cirka /out/bin/cirka; \
+    cp target/rt/release/libcirka_rt.a "$rt/libcirka_rt.a"; \
+    cp target/rt-debug/release/libcirka_rt.a "$rt/debug/libcirka_rt.a"; \
+    cp target/rt-pic/release/libcirka_rt.a "$rt/pic/libcirka_rt.a"; \
+    cp target/rt-pic-debug/release/libcirka_rt.a "$rt/pic-debug/libcirka_rt.a"; \
+    ls -l /out/bin "$rt" "$rt/debug" "$rt/pic" "$rt/pic-debug"
+
+# ==========================================
+# 3. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=build /out/ /
+ENTRYPOINT ["/bin/cirka"]
