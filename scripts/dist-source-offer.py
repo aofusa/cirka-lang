@@ -24,7 +24,8 @@ It reads, from the checkout (--root, default the one this script is in):
                             Every [[git]] entry is rendered or refused: one in
                             apple-oss-distributions has exactly that repository
                             with its name, and only llvm-project,
-                            swift-corelibs-foundation and xz are outside it
+                            swift-corelibs-foundation and xz are outside it,
+                            each in a repository named after it.
                             The SDK's own record, OpenSDK.json, names the same
                             projects; the table's header says how it was made
   Cargo.toml                the workspace's `repository` (the issue tracker is
@@ -165,6 +166,10 @@ def read_projects(path, pins):
         if name in NAMED:
             if parts[0].lower() == APPLE_OWNER:
                 raise Usage(f"{where}: `repository` is in {APPLE_OWNER}, but {name} is not one of Apple's")
+            if parts[1] != name:
+                raise Usage(
+                    f"{where}: `repository` is not https://github.com/<owner>/{name}: its last component must be the name"
+                )
         elif repository != APPLE_REPOSITORY + name:
             raise Usage(
                 f"{where}: `repository` is not {APPLE_REPOSITORY}{name}: "

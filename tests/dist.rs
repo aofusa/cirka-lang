@@ -8709,6 +8709,15 @@ fn the_offer_refuses_a_table_that_is_not_in_its_form() {
             "is not one of Apple's",
         ),
         (
+            "named entry whose repository is not its name",
+            table.replacen(
+                "https://github.com/tukaani-project/xz\"",
+                "https://github.com/tukaani-project/xz-fork\"",
+                1,
+            ),
+            "its last component must be the name",
+        ),
+        (
             "opengl file outside the repository",
             table.replacen("file = \"xml/gl.xml\"", "file = \"../x\"", 1),
             "`file`",
