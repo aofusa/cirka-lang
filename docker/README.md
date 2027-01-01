@@ -57,3 +57,12 @@ mingw の形 ((ii)) で、本物のドライバが Windows のプログラムを
 - 単位 3 でステージ `compilers` を足した。`tool` から始まり (`rust` に依存しない)、`rustup target add x86_64-pc-windows-gnullvm` (`x86_64-pc-windows-gnu` への代わりの道はない) と llvm-mingw の clang (リンカ) で `cirka.exe`・`achc.exe` を作る。`+crt-static` (`libunwind` を静的に入れる) と `strip=debuginfo` (DWARF を捨てる) を付ける ([23-distribution.md](../docs/design/23-distribution.md) §4.4)。
 - 成果物は `tests-win/` と `cirka.exe`・`achc.exe` (`tests-win/` は `manifest.tsv`・`bin/`・`expected/`・`stdin/`。`build-win-tests.sh` と同じ形と名前なので、`scripts/win-run-tests.ps1` がそのまま動かせる)。
 - `scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt` が検査する。
+
+## Dockerfile.dist-tools
+
+`scripts/dist-archive.sh` を動かす道具のイメージ (FEAT-0347 R5c、[23-distribution.md](../docs/design/23-distribution.md) §10.2)。`ci.yml` のジョブ `dist`
+(`ci-dist: archives`) が `docker build -f docker/Dockerfile.dist-tools -t cirka-dist-tools docker` で作り、アーカイブの組み立てをその中で行う。レジストリには置かない。
+
+- メインの `Dockerfile` と同じ基底 (`ubuntu:24.04`) に、python3・xz-utils・ca-certificates と、apt.llvm.org の `llvm-23` (`llvm-lipo` のため) だけを入れる。
+  鍵の扱いとソースの行はメインの `Dockerfile` と同じで、試験 (`tests/cross_build.rs`) が 2 つの一致を見る。
+- ソースは入れない。ジョブがチェックアウト・products・キャッシュ・出力をマウントする。

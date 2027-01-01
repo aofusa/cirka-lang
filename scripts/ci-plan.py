@@ -46,6 +46,29 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              measures the glibc it needs
                              (check-cross-artifacts.py linux) and uploads
                              `cross-linux`; 60 minutes; not in `all`
+    ci-dist: archives        also build the three archives of a Release from
+                             the products of this run in the job `dist`
+                             (FEAT-0347, R5c; scripts/dist-products.sh,
+                             scripts/dist-archive.sh and scripts/dist-scan.py
+                             in docker/Dockerfile.dist-tools, 23 section
+                             10.2). Needs `ci-cross` to hold `linux`,
+                             `windows-mingw` and `macos-runtime`, the three
+                             products (the plan names the missing ones)
+    ci-dist: archives from <run-id>
+                             the same, with the products of the earlier run
+                             <run-id> (1 to 16 digits, no leading zero, at most
+                             9007199254740991 and nothing else: download-artifact
+                             reads it as a number): the
+                             job downloads its `cross-linux`,
+                             `cross-windows-mingw` and `cross-macos`
+                             artifacts (kept 7 days) after checking that the
+                             run is of this repository, completed and
+                             successful, is of the same workflow as this run
+                             and was started by a push, and passes
+                             `--allow-commit-mismatch` to dist-products.sh;
+                             no condition on `ci-cross` (D6). Refused with
+                             `ci-mode: bless`, `ci-bench`,
+                             `ci-bootstrap-measure` and `ci-dense-bench`
     ci-bench: <sha>          compare the native speed of this commit with the
                              commit <sha> (a full 40-hex SHA) in the job
                              `bench` (scripts/bench-compare.sh, FEAT-1046,
@@ -97,11 +120,15 @@ default, the Open SDK; `os` is `windows-mingw-trial` for the trial and `windows-
 the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`
 (its `runtime` is "1": `--runtime` copies out the msvc-triple runtime, rt/);
 `linux` is the Linux image of FEAT-0347) and
-`cross_parallel` to $GITHUB_OUTPUT. Standard library only.
+`cross_parallel`, `dist` ("archives" or empty) and `dist_run` (the digits of
+`ci-dist: archives from <run-id>`, or empty) to $GITHUB_OUTPUT. Standard
+library only.
 
-The cross job and the bench job count toward the 6 jobs at a time of the
-repository: each runs one at a time, and while they run the test matrix gets
-one job less for each (unless `ci-parallel` says otherwise). `ci-shards: misc`
+The cross job, the bench job and the dist job count toward the 6 jobs at a
+time of the repository: each runs one at a time, and while they run the test
+matrix gets one job less for each (unless `ci-parallel` says otherwise). The
+dist job of a run with `ci-cross` starts after the cross jobs, so the two
+share one job. `ci-shards: misc`
 or `ci-shards: none` with `ci-cross` or `ci-bench` keeps the total small.
 `ci-bench` and `ci-cross` are refused together: both jobs run beside the
 lint and the build, which would make four jobs at a time on a lane.
@@ -140,6 +167,16 @@ import json
 import os
 import re
 import sys
+
+
+def whole(rx, text, flags=0):
+    """rx over all of text: the result of a search for rx anchored at both
+    ends (None when the whole text does not fit it). `$` alone would let a
+    trailing newline through."""
+    if isinstance(rx, str):
+        rx = re.compile(rx, flags)
+    return re.compile(r"\A(?:" + rx.pattern + r")\Z", rx.flags).search(text)
+
 
 # name -> (timeout in minutes, commands). A command is the arguments of
 # scripts/ci.sh. The integration shards start with the checks that the test
@@ -300,6 +337,17 @@ CROSS_MINGW = {"windows-mingw": 120}
 # runtime on ubuntu:22.04, with no achc and no LLVM: about half an hour, and
 # the limit is 60 minutes. The first run measures it. `all` leaves it out.
 CROSS_LINUX = {"linux": 60}
+# The three products of the `dist` job (FEAT-0347, R5c): what `ci-dist:
+# archives` without a run needs `ci-cross` to hold. The artifacts they upload
+# are cross-linux, cross-windows-mingw and cross-macos (the name of
+# `macos-runtime` is `macos`).
+DIST_PRODUCTS = ("linux", "windows-mingw", "macos-runtime")
+# `ci-dist: archives [from <run-id>]`: the run id is 1 to 16 digits with no
+# leading zero, at most 9007199254740991 (2^53 - 1), ASCII only, and nothing else
+# (it reaches `gh api` and a download, as data; download-artifact reads `run-id`
+# as a JavaScript number, which rounds above 2^53: a real id has 11 digits today).
+DIST_RUN_MAX = 9007199254740991
+DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([1-9][0-9]{0,15}))?", re.I | re.A)
 
 
 def control(message, key):
@@ -378,6 +426,37 @@ def cross_entry(name):
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 
+def dist_request(value, cross):
+    """The `ci-dist` line: (`archives` or empty, the run id or empty). With no
+    run id the products of this run are used, so `ci-cross` must hold all of
+    DIST_PRODUCTS."""
+    if value is None or value.strip().lower() in ("", "none"):
+        return "", ""
+    m = whole(DIST_LINE, value.strip())
+    if not m:
+        fail(
+            f"ci-dist: {value.strip()!r} (archives, or archives from <run-id>:"
+            f" 1 to 16 digits, no leading zero, at most {DIST_RUN_MAX})"
+        )
+    run = m.group(1) or ""
+    if run and int(run) > DIST_RUN_MAX:
+        fail(
+            f"ci-dist: the run id {run} is above {DIST_RUN_MAX} (2^53 - 1):"
+            " download-artifact would round it"
+        )
+    if not run:
+        missing = [p for p in DIST_PRODUCTS if p not in cross]
+        if missing:
+            fail(
+                "ci-dist: archives needs ci-cross to hold "
+                + ", ".join(DIST_PRODUCTS)
+                + "; missing: "
+                + ", ".join(missing)
+                + " (or name an earlier run: ci-dist: archives from <run-id>)"
+            )
+    return "archives", run
+
+
 def fail(msg):
     print(f"ci-plan: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -422,6 +501,7 @@ def main():
     bench = bench_base(control(message, "ci-bench"))
     measure = one_flag("ci-bootstrap-measure", control(message, "ci-bootstrap-measure"))
     dense = one_flag("ci-dense-bench", control(message, "ci-dense-bench"))
+    dist, dist_run = dist_request(control(message, "ci-dist"), cross)
     # The job `bench` runs for any of the three (FEAT-0318, FEAT-0330).
     bench_job = bool(bench or measure or dense)
     flt = control(message, "ci-filter") or ""
@@ -440,6 +520,15 @@ def main():
         fail("ci-bootstrap-measure measures speed: it has no bless mode")
     if dense and mode == "bless":
         fail("ci-dense-bench measures speed: it has no bless mode")
+    if dist:
+        for why, on in (
+            ("ci-mode: bless (it builds archives, it has no bless mode)", mode == "bless"),
+            ("ci-bench", bool(bench)),
+            ("ci-bootstrap-measure", measure),
+            ("ci-dense-bench", dense),
+        ):
+            if on:
+                fail(f"ci-dist cannot be combined with {why}")
     if memcheck:
         for why, on in (
             ("ci-mode: bless (a bless run has no memcheck)", mode == "bless"),
@@ -469,12 +558,12 @@ def main():
             f"{JOBS_PER_LANE} jobs at a time on a lane: ask for them in separate runs"
         )
     # What else the run does besides the tests: `ci-shards: none` is for it.
-    extra = bool(cross or bench_job)
+    extra = bool(cross or bench_job or dist)
     if shards and shards.lower() == "none":
         if not extra:
             fail(
                 "ci-shards: none runs nothing without ci-cross or ci-bench"
-                " (or ci-bootstrap-measure or ci-dense-bench)"
+                " (or ci-bootstrap-measure, ci-dense-bench or ci-dist)"
             )
         names = []
     elif bench_job and not shards:
@@ -537,9 +626,10 @@ def main():
         ]
     # The cross job and the bench job take one of the jobs at a time each:
     # the tests give them up, unless the commit says how many test jobs to
-    # run.
+    # run. So does the dist job, except that with `ci-cross` it needs the
+    # cross jobs and starts only after them: they share the one job.
     if tests and not par:
-        parallel = max(1, parallel - bool(cross) - bench_job)
+        parallel = max(1, parallel - bool(cross) - bench_job - (1 if dist and not cross else 0))
     cross_include = [
         dict(cross_entry(n), sdk="bundled" if n in CROSS_BUNDLED_SDK else "") for n in cross
     ] or [
@@ -567,6 +657,8 @@ def main():
         "cross": ",".join(cross),
         "cross_matrix": json.dumps({"include": cross_include}, separators=(",", ":")),
         "cross_parallel": str(cross_parallel),
+        "dist": dist,
+        "dist_run": dist_run,
     }
     print(
         f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
@@ -574,6 +666,8 @@ def main():
         f" memcheck={int(memcheck)} cases={cases!r}"
         f" bench={bench or '-'} bootstrap-measure={int(measure)}"
         f" dense-bench={int(dense)}"
+        f" dist={dist or '-'}"
+        + (f" dist-run={dist_run}" if dist_run else "")
     )
     for i in include if tests else []:
         print(f"ci-plan: shard {i['name']}: " + "; ".join(i["cmds"].split("\n")))
