@@ -55,3 +55,4 @@ BUG-0354 と同じ。
 - 2027-01-01: 補助と各場所を実装した。ビルド・試験は CI で確かめる (この作業では cargo を走らせていない)。
 - 2027-01-01: レビュー 1 は PASS_WITH_MINORS (指摘 4 件: panic の試験がパスを子の標準エラーからも拾う、ストレス試験の panic 時にスレッドが止まらない、通常のファイルでない対象の扱い、`resource_of` の古いコメント)。CI の実行 53134327374 は緑。修正 1 で 4 件とも直した (ビルド・試験は CI で確かめる)。
 - 2027-01-01: レビュー 2 は PASS_WITH_MINORS (残りは状態とチェックの記録だけ)。main 25d23e90 を取り込んだ (91404a58) 後、R6b の `ci_docker_run` の偽の `docker` も補助に替えた (ffd202c8)。CI 53141620099 (lint・unit・misc・apps) は全部 success: unit 1430/0/1、misc 498/0/10 (R6b の最後の実行の 494 に、この修正の試験 4 つ)、apps 13/0/0。ETXTBSY の行はない。
+- 2027-01-01: 定期確認 8 の統合 (main に R6a・R7a・BUG-0355) で、R7a の `tests/cross_build.rs` の `write_fake_rust` の偽の `rustc`・`cargo` (`dist-products.sh` がすぐ起動する。BUG-0355 の枝には無かった) も補助に替えた。統合した木に残る 0o7xx の権限の設定は、起動しないもの (R6b の偽の `z3`・ディレクトリの権限) と BUG-0354 の `stand_in_clang` だけである。

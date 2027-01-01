@@ -14681,13 +14681,11 @@ fn fake_rust_text(name: &str) -> String {
 ///                 share/doc/rust/licenses/{Apache-2.0.txt,MIT.txt}
 ///   metadata.json what `cargo metadata` prints (every package a path package)
 fn write_fake_rust(repo: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let d = fake_rust(repo);
     std::fs::create_dir_all(d.join("bin")).unwrap();
+    // Through the helper: dist-products.sh starts them at once (BUG-0355).
     let tool = |name: &str, text: &str| {
-        let p = d.join("bin").join(name);
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cirka_integration::write_executable(&d.join("bin").join(name), text, 0o755);
     };
     tool(
         "rustc",
