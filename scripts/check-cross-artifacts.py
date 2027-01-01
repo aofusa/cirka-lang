@@ -29,7 +29,11 @@ macos: DIR/cirka and DIR/achc are Mach-O executables: a fat file with an
 x86_64 and an arm64 slice (universal2, the default), or one 64-bit slice of
 the architecture given. Every arm64 slice must carry a code signature (an
 LC_CODE_SIGNATURE load command; the linker signs ad hoc): arm64 macOS kills
-unsigned code when it starts. The x86_64 slices need none. Every slice also
+unsigned code when it starts. The x86_64 slices need none. DIR/cirka (not achc)
+must also carry no debug information in any slice: no __DWARF segment, no
+section named __debug_* or __zdebug_, no symbol table entry with a bit of
+N_STAB (the debug map that ld64 writes), with the measurement of each slice
+on the ok line and on the FAIL line (FEAT-0347, R5b2). Every slice also
 loads only /usr/lib/libSystem.B.dylib (its dylib load commands:
 LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB,
 LC_LAZY_LOAD_DYLIB), and every undefined external symbol of its symbol table
@@ -363,6 +367,17 @@ CPU_ARM64 = 0x0100000C
 MH_EXECUTE = 2
 LC_CODE_SIGNATURE = 0x1D
 MAX_LOAD_COMMANDS = 4096
+# Debug information in a Mach-O slice (FEAT-0347, R5b2): the segment commands
+# (LC_SEGMENT and LC_SEGMENT_64: the size of the command without its sections,
+# the size of a section), the segment that holds DWARF, the prefixes of the
+# names of the debug sections, and the bits of nlist's n_type that mark the
+# debug map (N_STAB).
+LC_SEGMENT = 0x1
+LC_SEGMENT_64 = 0x19
+SEGMENT_SHAPES = {LC_SEGMENT: (56, 68), LC_SEGMENT_64: (72, 80)}
+DWARF_SEGMENT = b"__DWARF"
+DEBUG_SECTION_PREFIXES = (b"__debug_", b"__zdebug_")
+N_STAB = 0xE0
 MH_OBJECT = 1
 CPU_NAMES = {CPU_X86_64: "x86_64", CPU_ARM64: "arm64"}
 # The runtime archives of macOS: the directory rt/<triple> -> the CPU of
@@ -629,9 +644,9 @@ def macho_slice(data, off):
     return u32(data, off + 4), u32(data, off + 12), signed
 
 
-def macho_offsets(data):
-    """(cputype, offset) of each slice of a fat or thin 64-bit Mach-O file;
-    a fat entry of length 0 or past the end of the file is refused."""
+def macho_entries(data):
+    """(cputype, offset, length) of each slice of a fat or thin 64-bit Mach-O
+    file; a fat entry of length 0 or past the end of the file is refused."""
     magic_be = u32(data, 0, ">")
     if magic_be in (FAT_MAGIC, FAT_MAGIC_64):
         wide = magic_be == FAT_MAGIC_64
@@ -652,11 +667,17 @@ def macho_offsets(data):
                     f"fat entry for cpu {CPU_NAMES.get(cpu, hex(cpu))}: offset {off:#x}, length {length:#x}"
                     f" do not fit in the file of {len(data)} bytes"
                 )
-            entries.append((cpu, off))
+            entries.append((cpu, off, length))
         return entries
     if u32(data, 0) == MACH_MAGIC_64:
-        return [(u32(data, 4), 0)]
+        return [(u32(data, 4), 0, len(data))]
     raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
+
+
+def macho_offsets(data):
+    """(cputype, offset) of each slice of a fat or thin 64-bit Mach-O file
+    ([`macho_entries`] without the lengths)."""
+    return [(cpu, off) for cpu, off, _ in macho_entries(data)]
 
 
 def version_number(text):
@@ -855,6 +876,96 @@ def imports_notes(counts):
     return ", imports from libSystem: " + ", ".join(f"{n} {c}" for n, c in sorted(counts))
 
 
+def macho_debug_info(data):
+    """(debug-map symbols, sections of the __DWARF segments or None, names
+    of the __debug_ and __zdebug_ sections outside them) of the 64-bit Mach-O
+    slice `data` (the slice's own bytes, as for [`macho_imports`]): the
+    debug information that a Mach-O file can hold. The debug map is every
+    entry of the whole symbol table with a bit of N_STAB set in its n_type
+    (ld64 writes N_OSO, N_FUN, N_SO, ... when the objects carry DWARF); a
+    segment named __DWARF is DWARF whatever it holds, and a section so named
+    is too, in any segment. A command, a section list or a symbol table that
+    does not fit is a [`Bad`] whose text continues "the <cpu> slice ...",
+    and so is a slice with no LC_SYMTAB (the check must not pass on nothing)."""
+    if u32(data, 0) != MACH_MAGIC_64:
+        raise Bad("is not a 64-bit Mach-O")
+    ncmds = u32(data, 16)
+    end = 32 + u32(data, 20)
+    if ncmds > MAX_LOAD_COMMANDS:
+        raise Bad(f"has {ncmds} load commands")
+    if end > len(data):
+        raise Bad("has load commands that end after the slice")
+    pos = 32
+    dwarf = None
+    others = []
+    symtab = None
+    for _ in range(ncmds):
+        if pos + 8 > end:
+            raise Bad("has load commands that are cut short")
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8 or pos + size > end:
+            raise Bad(f"has a load command of size {size} at {pos:#x}")
+        if cmd in SEGMENT_SHAPES:
+            head, width = SEGMENT_SHAPES[cmd]
+            if size < head:
+                raise Bad(f"has a segment command of {size} bytes at {pos:#x}")
+            nsects = u32(data, pos + head - 8)
+            if nsects > (size - head) // width:
+                raise Bad(f"has a segment at {pos:#x} with {nsects} sections in a command of {size} bytes")
+            if data[pos + 8 : pos + 24].split(b"\0", 1)[0] == DWARF_SEGMENT:
+                dwarf = (dwarf or 0) + nsects
+            else:
+                for i in range(nsects):
+                    at = pos + head + width * i
+                    name = data[at : at + 16].split(b"\0", 1)[0]
+                    if name.startswith(DEBUG_SECTION_PREFIXES):
+                        others.append(name.decode("ascii", "replace"))
+        elif cmd == LC_SYMTAB:
+            if size < 24:
+                raise Bad(f"has an LC_SYMTAB of {size} bytes")
+            symtab = struct.unpack_from("<II", data, pos + 8)
+        pos += size
+    if symtab is None:
+        raise Bad("has no LC_SYMTAB (its debug map cannot be read)")
+    symoff, nsyms = symtab
+    if symoff + NLIST_SIZE * nsyms > len(data):
+        raise Bad("has a symbol table that ends after the slice")
+    # n_type is the byte at offset 4 of each nlist_64.
+    types = data[symoff + 4 : symoff + NLIST_SIZE * nsyms : NLIST_SIZE]
+    return sum(1 for t in types if t & N_STAB), dwarf, others
+
+
+def macho_debug_text(stabs, dwarf, others):
+    """What [`macho_debug_info`] found, as words: "no debug info", or the
+    parts (the debug map, the __DWARF segments, the other debug sections),
+    joined by commas."""
+    parts = []
+    if stabs:
+        parts.append(plural(stabs, "debug-map symbol"))
+    if dwarf is not None:
+        parts.append(f"__DWARF with {plural(dwarf, 'section')}")
+    if others:
+        shown = ", ".join(others[:3]) + (", ..." if len(others) > 3 else "")
+        parts.append(f"{plural(len(others), 'debug section')} outside __DWARF ({shown})")
+    return ", ".join(parts) if parts else "no debug info"
+
+
+def macho_debug_report(data):
+    """(cpu name, measurement text, whether it is debug info) of each slice
+    of the Mach-O file `data`, in the file's order. A slice that cannot be
+    read is a [`Bad`] "the <cpu> slice ..."."""
+    report = []
+    for cpu, off, length in macho_entries(data):
+        name = CPU_NAMES.get(cpu, hex(cpu))
+        try:
+            found = macho_debug_info(data[off : off + length])
+        except Bad as e:
+            raise Bad(f"the {name} slice {e}")
+        report.append((name, macho_debug_text(*found), found != (0, None, [])))
+    return report
+
+
 def program_problem(name, cpu, piece):
     """Why the slice `piece` (for `cpu`) of the compiler `name` is not that
     compiler: it holds the other compiler's usage text, or neither text. A
@@ -871,9 +982,45 @@ def program_problem(name, cpu, piece):
     return None
 
 
-def check_macho(path, arch, allowed=None):
+def check_macho(path, arch, allowed=None, debug=False):
     """`allowed`: the names a slice may leave undefined (default: the list
-    [`COMPILER_SYMBOLS`])."""
+    [`COMPILER_SYMBOLS`]). `debug`: the file is the shipped `cirka`, which
+    must carry no debug information in any slice (FEAT-0347, R5b2: the
+    release profile has `debug = 1`, and the build has no `strip=debuginfo`
+    for macOS). Then every problem is reported, with the measurement of each
+    slice, which is printed whatever else failed, as R4's Linux check prints
+    its GLIBC maxima."""
+    if not debug:
+        return check_macho_shape(path, arch, allowed)
+    problems = []
+    note = None
+    try:
+        note = check_macho_shape(path, arch, allowed)
+    except Bad as e:
+        problems.append(str(e))
+    report = None
+    try:
+        report = macho_debug_report(read(path))
+    except Bad as e:
+        if str(e) not in problems:
+            problems.append(str(e))
+    measured = "; ".join(f"{name}: {text}" for name, text, _ in report) if report else None
+    for name, text, dirty in report or ():
+        if dirty:
+            problems.append(
+                f"the {name} slice has debug information ({text}): the shipped cirka "
+                "carries none (23 section 9.1)"
+            )
+    if problems:
+        tail = f" [measured: {measured}]" if measured else ""
+        raise Bad("; ".join(problems) + tail)
+    return f"{note}; debug info: {measured}"
+
+
+def check_macho_shape(path, arch, allowed=None):
+    """The architectures, the file type, the signature, the programs' own
+    usage text, the minimum macOS and the imports of a Mach-O file; the note
+    of the first problem is a [`Bad`]."""
     data = read(path)
     if len(data) < 8:
         raise Bad("too short for a Mach-O file")
@@ -2765,7 +2912,17 @@ def self_test():
         raw += b"\0" * (-len(raw) % 8)
         return struct.pack("<IIIIII", cmd, 24 + len(raw), 24, 0, 0, 0) + raw
 
-    def exe(cpu, text, minos=("build", "11.0"), imports=SELF_IMPORTS, dylibs=((LIBSYSTEM, 0xC),), tables="both"):
+    def segment_command(name, sections, cmd=LC_SEGMENT_64):
+        # A segment command with empty sections: LC_SEGMENT_64 (72 bytes and
+        # 80 a section) or LC_SEGMENT (56 and 68).
+        wide = cmd == LC_SEGMENT_64
+        head, width = SEGMENT_SHAPES[cmd]
+        out = struct.pack("<II16s" + ("4Q4I" if wide else "8I"), cmd, head + width * len(sections), name.encode(), 0, 0, 0, 0, 0, 0, len(sections), 0)
+        for sect in sections:
+            out += struct.pack("<16s16s" + ("QQ8I" if wide else "9I"), sect.encode(), name.encode(), *[0] * (10 if wide else 9))
+        return out
+
+    def exe(cpu, text, minos=("build", "11.0"), imports=SELF_IMPORTS, dylibs=((LIBSYSTEM, 0xC),), tables="both", stabs=0, segments=()):
         # A 64-bit Mach-O executable: the minimum-macOS command (see
         # `min_os_command`), one LC_CODE_SIGNATURE command (16 bytes), the
         # dylib load commands `dylibs` ((name, command) pairs), LC_SYMTAB and
@@ -2774,6 +2931,11 @@ def self_test():
         # strings (the offsets are from the start of the slice).
         cmds = min_os_command(minos) + struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
         ncmds = 2 if minos else 1
+        # `segments`: (name, section names[, command]) tuples; `stabs` debug-map
+        # entries (N_FUN) follow the undefined symbols.
+        for seg in segments:
+            cmds += segment_command(*seg)
+            ncmds += 1
         for name, cmd in dylibs:
             cmds += dylib_command(name, cmd)
             ncmds += 1
@@ -2785,9 +2947,10 @@ def self_test():
         for name in imports:
             nlists += struct.pack("<IBBHQ", len(strings), 0x01, 0, 0x0100, 0)
             strings += name.encode() + b"\0"
+        nlists += struct.pack("<IBBHQ", 0, 0x24, 1, 0, 0) * stabs
         stroff = symoff + len(nlists)
         if tables != "none":
-            cmds += struct.pack("<IIIIII", LC_SYMTAB, 24, symoff, len(imports), stroff, len(strings))
+            cmds += struct.pack("<IIIIII", LC_SYMTAB, 24, symoff, len(imports) + stabs, stroff, len(strings))
             ncmds += 1
         if tables == "both":
             cmds += struct.pack("<II18I", LC_DYSYMTAB, 80, 0, 0, 0, 0, 0, len(imports), *[0] * 12)
@@ -2813,13 +2976,13 @@ def self_test():
             body += piece
         return (out + body)[: len(out + body) - cut]
 
-    def macho_file(name, data):
+    def macho_file(name, data, debug=False):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, name)
             with open(path, "wb") as f:
                 f.write(data)
             try:
-                return check_macho(path, "universal2" if data[:2] in (b"\xca\xfe", b"\xbe\xba") else "aarch64")
+                return check_macho(path, "universal2" if data[:2] in (b"\xca\xfe", b"\xbe\xba") else "aarch64", debug=debug)
             except Bad as e:
                 return "Bad: " + str(e)
 
@@ -2935,6 +3098,49 @@ def self_test():
     at = bad.index(struct.pack("<II", LC_DYSYMTAB, 80))
     struct.pack_into("<I", bad, at + 8 + 20, 9)
     expect("undefined symbols past the table", "has undefined symbols 0..9 but a symbol table of 3" in macho_file("cirka", bytes(bad)), True)
+
+    # Debug information in the shipped cirka (FEAT-0347, R5b2): a debug map
+    # (N_STAB symbols), a __DWARF segment, or a __debug_ section anywhere
+    # fails, whichever slice has it, and every slice's measurement is printed.
+    text_segment = ("__TEXT", ["__text", "__stubs"])
+    clean = fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, segments=(text_segment,))), (CPU_ARM64, exe(CPU_ARM64, cirka_text, segments=(text_segment,)))], False)
+    got = macho_file("cirka", clean, debug=True)
+    expect("macos debug: a clean universal binary passes", got.startswith("Mach-O fat executable: arm64, x86_64, arm64 signed"), True)
+    expect("macos debug: the clean measurement is printed", got.endswith("; debug info: x86_64: no debug info; arm64: no debug info"), True)
+    expect("macos debug: achc is not held to it", macho_file("achc", exe(CPU_ARM64, achc_text, stabs=5)).startswith("Mach-O thin"), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, stabs=812)), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False), debug=True)
+    expect("macos debug: a slice with N_STAB entries fails", got.startswith("Bad: the x86_64 slice has debug information (812 debug-map symbols)"), True)
+    expect("macos debug: the measurement is printed on the failure", got.endswith("[measured: x86_64: 812 debug-map symbols; arm64: no debug info]"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, stabs=1), debug=True)
+    expect("macos debug: one debug-map symbol", "(1 debug-map symbol)" in got, True)
+    dwarf = ("__DWARF", ["__debug_info", "__debug_abbrev", "__debug_line", "__debug_str", "__debug_aranges", "__debug_ranges", "__debug_loc", "__debug_pubnames", "__debug_pubtypes"])
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, segments=(text_segment, dwarf)), debug=True)
+    expect("macos debug: a __DWARF segment fails", got.startswith("Bad: the arm64 slice has debug information (__DWARF with 9 sections)"), True)
+    expect("macos debug: the __DWARF measurement", got.endswith("[measured: arm64: __DWARF with 9 sections]"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, segments=(("__DWARF", []),)), debug=True)
+    expect("macos debug: an empty __DWARF segment fails", "(__DWARF with 0 sections)" in got, True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, segments=(("__DWARF", ["__debug_info"], LC_SEGMENT),)), debug=True)
+    expect("macos debug: a 32-bit segment command __DWARF fails", "(__DWARF with 1 section)" in got, True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, segments=(("__TEXT", ["__text", "__debug_info", "__zdebug_line"]),)), debug=True)
+    expect("macos debug: a __debug_info section in __TEXT fails", "(2 debug sections outside __DWARF (__debug_info, __zdebug_line))" in got, True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text, stabs=3, segments=(dwarf,)))], False), debug=True)
+    expect("macos debug: only the second slice dirty, named", got.startswith("Bad: the arm64 slice has debug information (3 debug-map symbols, __DWARF with 9 sections)") and "the x86_64 slice has" not in got, True)
+    expect("macos debug: the first slice's measurement is printed too", "x86_64: no debug info; arm64: 3 debug-map symbols" in got, True)
+    truncated = bytearray(exe(CPU_ARM64, cirka_text))
+    at = truncated.index(struct.pack("<II", LC_SYMTAB, 24))
+    struct.pack_into("<I", truncated, at + 12, 1000)
+    got = macho_file("cirka", bytes(truncated), debug=True)
+    expect("macos debug: a truncated symbol table fails as malformed", got, "Bad: the arm64 slice has a symbol table that ends after the slice")
+    cut = exe(CPU_ARM64, cirka_text, segments=(("__TEXT", ["__text"]),))
+    cut = bytearray(cut)
+    at = cut.index(struct.pack("<II", LC_SEGMENT_64, 72 + 80))
+    struct.pack_into("<I", cut, at + 64, 9)
+    got = macho_file("cirka", bytes(cut), debug=True)
+    expect("macos debug: a segment with too many sections fails as malformed", "has a segment at" in got and "with 9 sections in a command of 152 bytes" in got, True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="none"), debug=True)
+    expect("macos debug: no symbol table fails, with no measurement", got.count("LC_SYMTAB") >= 1 and "[measured" not in got, True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, minos=None, stabs=2), debug=True)
+    expect("macos debug: every problem is reported", "no LC_BUILD_VERSION" in got and "has debug information (2 debug-map symbols)" in got, True)
 
     arm = macho_object(CPU_ARM64)
     for label, minos, want in (
@@ -3630,7 +3836,8 @@ def main(argv):
     if args.os == "windows":
         files = [("cirka.exe", check_pe), ("achc.exe", check_pe)]
     else:
-        files = [(n, lambda p: check_macho(p, args.arch)) for n in ("cirka", "achc")]
+        # Only the shipped `cirka` is held to carry no debug information.
+        files = [(n, lambda p, n=n: check_macho(p, args.arch, debug=n == "cirka")) for n in ("cirka", "achc")]
     failed = 0
     for name, check in files:
         path = os.path.join(args.dir, name)

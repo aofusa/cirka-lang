@@ -2990,6 +2990,105 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
     }
 }
 
+/// The shipped `cirka` carries no debug information in any slice
+/// (FEAT-0347, R5b2): the macOS build has no `strip=debuginfo`, and a
+/// debug map (nlist entries with an N_STAB bit in `n_type`), a `__DWARF`
+/// segment or a `__debug_` section would ship with it. The measurement of
+/// every slice is printed, on the `ok` line and on the `FAIL` line; `achc` is
+/// not held to it (the self-test builds the other two shapes).
+#[test]
+fn the_checker_refuses_debug_info_in_the_macos_cirka() {
+    let d = fresh("macho-debug");
+    let both = [CPU_X86_64, CPU_ARM64];
+    let achc = macho_of("achc", &both, true, 2, true);
+    // The debug map of a slice of the fat fixture (the slices start at
+    // 0x1000 and 0x2000): the first `n` symbols become N_FUN (0x24).
+    let with_debug_map = |mut v: Vec<u8>, slice_at: usize, n: usize| {
+        for k in 0..n {
+            v[slice_at + SYMTAB_AT + 16 * k + 4] = 0x24;
+        }
+        v
+    };
+    // A clean one passes, and says so for each slice.
+    let clean = macho_of("cirka", &both, true, 2, true);
+    write_all(&d, &[("cirka", clean.clone()), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("; debug info: x86_64: no debug info; arm64: no debug info"),
+        "{out}"
+    );
+    // A debug map in the second slice only fails, naming that slice, and the
+    // measurement of both slices is printed.
+    let dirty = with_debug_map(clean.clone(), 0x2000, 3);
+    write_all(&d, &[("cirka", dirty), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("FAIL")
+            && out.contains("cirka: the arm64 slice has debug information (3 debug-map symbols)"),
+        "{out}"
+    );
+    assert!(!out.contains("the x86_64 slice has debug"), "{out}");
+    assert!(
+        out.contains("[measured: x86_64: no debug info; arm64: 3 debug-map symbols]"),
+        "{out}"
+    );
+    // Both slices dirty: both are named, in one message.
+    let dirty = with_debug_map(with_debug_map(clean.clone(), 0x1000, 1), 0x2000, 2);
+    write_all(&d, &[("cirka", dirty), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the x86_64 slice has debug information (1 debug-map symbol)")
+            && out.contains("the arm64 slice has debug information (2 debug-map symbols)"),
+        "{out}"
+    );
+    // `achc` with the debug map passes: only `cirka` is held to it.
+    write_all(
+        &d,
+        &[("cirka", clean), ("achc", with_debug_map(achc, 0x2000, 3))],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    let line = out.lines().find(|l| l.contains("achc:")).unwrap();
+    assert!(!line.contains("debug info"), "{out}");
+    // A thin file is measured too.
+    let thin = macho_of("cirka", &[CPU_ARM64], false, 2, true);
+    write_all(
+        &d,
+        &[
+            ("cirka", thin.clone()),
+            ("achc", macho_of("achc", &[CPU_ARM64], false, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("; debug info: arm64: no debug info"), "{out}");
+    write_all(&d, &[("cirka", with_debug_map(thin.clone(), 0, 3))]);
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the arm64 slice has debug information (3 debug-map symbols)"),
+        "{out}"
+    );
+    // A symbol table that runs past its slice fails as malformed, not
+    // silently: LC_SYMTAB (command 2, 24 bytes) says 10000 symbols.
+    let mut cut = thin;
+    let at = cut
+        .windows(8)
+        .position(|w| w == [2, 0, 0, 0, 24, 0, 0, 0])
+        .unwrap();
+    cut[at + 12..at + 16].copy_from_slice(&10000u32.to_le_bytes());
+    write_all(&d, &[("cirka", cut)]);
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("cirka: the arm64 slice has a symbol table that ends after the slice"),
+        "{out}"
+    );
+}
+
 /// The imports of `cirka` and `achc` (BUG-0349): every slice loads only
 /// libSystem and leaves only the names of
 /// `tests/macos/compiler-libsystem-symbols.txt` undefined; an unlisted name,
@@ -12791,6 +12890,12 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         "linux exe with a loaded .debug_gdb_scripts passes",
         "linux exe with an unloaded .debug_info",
         "linux exe with an unloaded .zdebug_info",
+        "macos debug: a clean universal binary passes",
+        "macos debug: a slice with N_STAB entries fails",
+        "macos debug: a __DWARF segment fails",
+        "macos debug: a __debug_info section in __TEXT fails",
+        "macos debug: only the second slice dirty, named",
+        "macos debug: a truncated symbol table fails as malformed",
         "linux one archive under all four names",
         "linux exe at the CXXABI_1.3.13 ceiling",
         "linux CXXABI versions compare by number",
