@@ -4024,6 +4024,12 @@ fn tool_list() -> HashMap<String, ToolPart> {
     parts
 }
 
+/// The strings of a list, as `&str` (a function, not a closure: the result
+/// borrows from the argument).
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
 fn out_of(r: std::process::Output) -> Out {
     Out {
         code: r.status.code().unwrap_or(-1),
@@ -4468,8 +4474,41 @@ fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_wind
             assert!(!l.files.contains_key(LLVM_BUILTINS), "no builtins on macOS");
         } else {
             assert!(l.files.contains_key(LLVM_BUILTINS), "{os}: the builtins");
+            // Both archives hold the Linux release's builtins, as they hold its
+            // sysroot (the bytes that the mingw form was tested with).
+            let text = archive_text(&out, suffix, ext, LLVM_BUILTINS);
+            let want = format!("linux-x86_64:{}\n", &LLVM_BUILTINS["libexec/llvm/".len()..]);
+            assert_eq!(text, want, "{os}: the builtins are the Linux release's");
         }
     }
+}
+
+#[test]
+fn the_windows_archive_says_whether_its_zips_builtins_are_those_of_the_linux_release() {
+    let case = ArchiveCase::new("arch-builtins-differ");
+    let r = case.run("out", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Linux release copy: differs"),
+        "{}",
+        r.stdout
+    );
+    let case = ArchiveCase::with_bad("arch-builtins-same", Some("same-builtins"));
+    let r = case.run("out", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("Linux release copy: identical"),
+        "{}",
+        r.stdout
+    );
+    // Information only: the archive holds the Linux release's copy either way.
+    let out = case.dir.join("out");
+    let text = archive_text(&out, "windows-x86_64", "zip", LLVM_BUILTINS);
+    assert!(text.starts_with("linux-x86_64:"), "{text}");
+    // The macOS archive has no builtins, and says nothing of them.
+    let r = case.run("out-mac", &["--os", "macos"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("builtins"), "{}", r.stdout);
 }
 
 #[test]
@@ -4780,7 +4819,7 @@ fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
 
 /// (kind of the helper, the archive that holds the member, a piece of the
 /// member's name, the reason the script gives).
-const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 14] = [
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 22] = [
     (
         "abs-name",
         MACOS_PIN_FILE,
@@ -4830,16 +4869,68 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 14] = [
         "is a duplicate name",
     ),
     ("zip-device", WINDOWS_PIN_FILE, "dev/null", "special member"),
+    // Names that differ only in case or Unicode normalisation (NFC, case-folded).
+    (
+        "case-dup",
+        MACOS_PIN_FILE,
+        "Bin/lld",
+        "only in case or Unicode normalisation",
+    ),
+    (
+        "nfc-dup",
+        MACOS_PIN_FILE,
+        "cafe\\u0301",
+        "only in case or Unicode normalisation",
+    ),
+    (
+        "zip-case-dup",
+        WINDOWS_PIN_FILE,
+        "BIN/ld.lld.exe",
+        "only in case or Unicode normalisation",
+    ),
+    // Chains of links, followed through the members (23 section 8.3): a link
+    // that goes through another and leaves the tree, a loop, a link through a
+    // file, and a wanted link whose target is not in the archive.
+    (
+        "chain-out",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "above the root of the tree",
+    ),
+    (
+        "chain-loop",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "in a loop",
+    ),
+    (
+        "chain-file",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "through the file 'bin/lld'",
+    ),
+    (
+        "chain-missing",
+        LINUX_PIN_FILE,
+        "bin/llvm-objcopy",
+        "whose target is not in the archive",
+    ),
+    (
+        "zip-chain-out",
+        WINDOWS_PIN_FILE,
+        "bin/llvm-nm.exe",
+        "above the root of the tree",
+    ),
 ];
 
 #[test]
 fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
     for (kind, file, member, reason) in UNSAFE_MEMBERS {
         let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
-        let os = if file == WINDOWS_PIN_FILE {
-            "windows"
-        } else {
-            "macos"
+        let os = match file {
+            WINDOWS_PIN_FILE => "windows",
+            LINUX_PIN_FILE => "linux",
+            _ => "macos",
         };
         let err = case.fails(1, &["--os", os]);
         for want in [file, member, reason] {
@@ -4850,6 +4941,163 @@ fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
     // (ld.lld, clang), and the run passes.
     let case = ArchiveCase::new("arch-inside-links");
     case.run_ok("out", &["--os", "macos"]);
+}
+
+#[test]
+fn archive_writes_the_links_that_a_wanted_link_goes_through_and_the_file_behind() {
+    // The release's crt2.o is a link to `alias/crt2.real`, alias is a link to
+    // `store`: all inside the tree. The archive holds the bytes behind them
+    // (the layout script follows the links), and the unpacking wrote the two
+    // links and the file, and not the release's other sysroot files.
+    let case = ArchiveCase::with_bad("arch-chain-ok", Some("chain-ok"));
+    let out = case.run_ok("out", &["--os", "linux"]);
+    let crt2 = archive_text(
+        &out,
+        "linux-x86_64",
+        "tar.xz",
+        &format!("{SYSROOT_LIB}/crt2.o"),
+    );
+    assert_eq!(crt2, "behind two links\n");
+    let r = case.run("out2", &["--os", "linux"]);
+    assert!(
+        r.stdout.contains("unpacked 21 files and 4 links"),
+        "{}",
+        r.stdout
+    );
+    // Only the named sysroot files are written (the 13 of them, one of which
+    // is the link, and the file behind it): the release also has libc++.a,
+    // libunwind.dll.a and libwinpthread.a in the same directory.
+    let l = read_archive(&out, "linux-x86_64", "tar.xz");
+    assert!(!l.files.keys().any(|f| f.contains("libc++")));
+    assert!(
+        !l.files
+            .keys()
+            .any(|f| f.contains("alias") || f.contains("store"))
+    );
+}
+
+#[test]
+fn archive_refuses_names_that_differ_only_in_case_or_normalisation_in_a_tree() {
+    for (os, _, _) in ARCHIVES {
+        for (a, b) in [("Bin/x", "bin/x"), ("lib/caf\u{e9}", "lib/cafe\u{301}")] {
+            let case = ArchiveCase::new(&format!("arch-tree-fold-{os}"));
+            let dir = case.products().join(os);
+            for f in [a, b] {
+                let path = dir.join(f);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, f).unwrap();
+            }
+            archive_input(&["sums", dir.to_str().unwrap()]);
+            let err = case.fails(1, &["--os", os]);
+            assert!(
+                err.contains("differ only in case or Unicode normalisation"),
+                "{os}: {a}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_member_that_cannot_be_written_is_refused_naming_the_archive_and_the_member() {
+    // A wanted name of 300 characters: no file system takes it.
+    let dir = fresh("long-name");
+    let script = root().join("scripts/dist-archive.py");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["long-name", script.to_str().unwrap(), dir.to_str().unwrap()],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let long = "a".repeat(300);
+    assert!(
+        r.stdout
+            .starts_with(&format!("refused: long.tar.xz: member 'top/bin/{long}'")),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("cannot be written"), "{}", r.stdout);
+}
+
+#[test]
+fn a_download_is_followed_only_to_https() {
+    let script = root().join("scripts/dist-archive.py");
+    let script = script.to_str().unwrap();
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["redirect", script, "https://example.invalid/x"],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, "followed: https://example.invalid/x\n");
+    for url in [
+        "http://example.invalid/x",
+        "HTTP://example.invalid/x",
+        "ftp://example.invalid/x",
+        "file:///etc/passwd",
+    ] {
+        let r = python(ARCHIVE_HELPER, &root(), &["redirect", script, url]);
+        assert_eq!(r.code, 0, "{url}: {}", r.stderr);
+        assert!(
+            r.stdout.starts_with("refused: the-pinned-file.tar.xz: "),
+            "{url}: {}",
+            r.stdout
+        );
+        assert!(
+            r.stdout.contains("which is not https"),
+            "{url}: {}",
+            r.stdout
+        );
+    }
+}
+
+#[test]
+fn the_layout_script_copies_only_what_resolves_inside_the_release() {
+    let list = root().join("dist/llvm-tools.txt");
+    let removed = root().join("dist/mingw-w64-removed-members.txt");
+    // (kind of the release, the text that crt2.o must have, or the piece of
+    // the refusal).
+    for (kind, ok, want) in [
+        ("plain", true, "linux-x86_64:sysroot:crt2.o\n"),
+        ("inside", true, "inside the release\n"),
+        ("escape", false, "crt2.o"),
+        ("escape-ar", false, "llvm-ar"),
+    ] {
+        let dir = fresh(&format!("layout-{kind}"));
+        archive_input(&[
+            "release-tree",
+            dir.to_str().unwrap(),
+            list.to_str().unwrap(),
+            removed.to_str().unwrap(),
+            kind,
+        ]);
+        let prefix = dir.join("prefix");
+        let r = out_of(
+            Command::new("bash")
+                .arg(root().join("scripts/build-mingw-layout.sh"))
+                .arg("--sysroot-only")
+                .arg(&prefix)
+                .env("LLVM_MINGW", dir.join("release"))
+                .current_dir(root())
+                .output()
+                .unwrap(),
+        );
+        if ok {
+            assert_eq!(r.code, 0, "{kind}: {}{}", r.stdout, r.stderr);
+            let crt2 = prefix.join(SYSROOT_LIB).join("crt2.o");
+            // A copy of the bytes, not a link.
+            assert!(!crt2.is_symlink(), "{kind}");
+            assert_eq!(std::fs::read_to_string(crt2).unwrap(), want, "{kind}");
+        } else {
+            assert_eq!(r.code, 1, "{kind}: {}{}", r.stdout, r.stderr);
+            assert!(
+                r.stderr.contains("which is outside"),
+                "{kind}: {}",
+                r.stderr
+            );
+            assert!(r.stderr.contains(want), "{kind}: {}", r.stderr);
+            assert!(!prefix.exists(), "{kind}: the refusal came after writing");
+        }
+    }
 }
 
 #[test]
@@ -4898,6 +5146,14 @@ fn archive_refuses_a_bad_version_a_busy_out_and_other_bad_arguments() {
     assert!(err.contains("root directory"), "{err}");
     let err = case.fails(2, &["--out", ""]);
     assert!(err.contains("--out"), "{err}");
+    // Only the last component of --out is created: a missing parent is refused.
+    let deep = case.dir.join("no/such/out");
+    let err = case.fails(2, &["--out", deep.to_str().unwrap()]);
+    assert!(err.contains("its parent"), "{err}");
+    assert!(!case.dir.join("no").exists());
+    let one = case.dir.join("one");
+    case.run_ok("one", &["--os", "macos"]);
+    assert!(one.join("SHA256SUMS").is_file());
     // An empty existing --out is fine.
     let empty = case.dir.join("empty");
     std::fs::create_dir(empty).unwrap();
@@ -4930,7 +5186,6 @@ fn the_shared_tool_list_holds_the_closures_of_d1a() {
     let mut names: Vec<&String> = parts.keys().collect();
     names.sort();
     assert_eq!(names, ["linux-x86_64", "macos-universal", "windows-x86_64"]);
-    let strs = |v: &[String]| v.iter().map(String::as_str).collect::<Vec<_>>();
     for host in ["linux-x86_64", "macos-universal"] {
         let p = &parts[host];
         assert_eq!(
@@ -5017,12 +5272,19 @@ fn the_layout_script_reads_the_linux_part_of_the_shared_list() {
         .iter()
         .map(|(a, b)| format!("{}:{b}", a.strip_prefix("bin/").unwrap()))
         .collect();
+    // The sysroot's files are the script's own list (typed here in
+    // SYSROOT_FILES), as paths below the release's top directory.
+    let sysroot: Vec<String> = SYSROOT_FILES
+        .iter()
+        .map(|f| format!("x86_64-w64-mingw32/lib/{f}"))
+        .collect();
     let want = format!(
-        "tools={}\nlibs={}\nlinks={}\nbuiltins={}\n",
+        "tools={}\nlibs={}\nlinks={}\nbuiltins={}\nsysroot={}\n",
         names(&p.tools, "bin/"),
         names(&p.libs, "lib/"),
         links.join(" "),
-        p.builtins.join(" ")
+        p.builtins.join(" "),
+        sysroot.join(" ")
     );
     assert_eq!(r.stdout, want);
     assert!(!r.stdout.contains("ld64"));
@@ -5031,6 +5293,10 @@ fn the_layout_script_reads_the_linux_part_of_the_shared_list() {
     assert!(py.contains("LIST_FILE = \"dist/llvm-tools.txt\""));
     assert!(!py.contains("clang-23"));
     assert!(!py.contains("libLLVM"));
+    // Nor has it a list of the sysroot's files: it reads `--print-lists`.
+    assert!(py.contains("--print-lists"));
+    assert!(!py.contains("crt2.o"));
+    assert!(!py.contains("libmingwex"));
 }
 
 #[test]

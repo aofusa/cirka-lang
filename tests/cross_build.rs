@@ -9655,6 +9655,49 @@ fn the_mingw_layout_names_d1as_files_and_the_builtins() {
             "dist/llvm-tools.txt lacks {want:?}"
         );
     }
+    // What the script read from that list, exactly as it prints it (the
+    // format that scripts/dist-archive.sh parses): D1a's closure, and the
+    // sysroot's 13 files as paths below the release's top directory.
+    let printed = Command::new("bash")
+        .arg(root().join("scripts/build-mingw-layout.sh"))
+        .arg("--print-lists")
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        printed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    let sysroot: Vec<String> = [
+        "crt2.o",
+        "crtbegin.o",
+        "crtend.o",
+        "libmingw32.a",
+        "libmingwex.a",
+        "libucrt.a",
+        "libmoldname.a",
+        "libkernel32.a",
+        "libbcrypt.a",
+        "libadvapi32.a",
+        "libshell32.a",
+        "libuser32.a",
+        "libunwind.a",
+    ]
+    .iter()
+    .map(|f| format!("x86_64-w64-mingw32/lib/{f}"))
+    .collect();
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout),
+        format!(
+            "tools=clang-23 lld llvm-ar llvm-nm llvm-objcopy\n\
+             libs=libLLVM.so.23.1 libclang-cpp.so.23.1\n\
+             links=clang:clang-23 ld.lld:lld\n\
+             builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a\n\
+             sysroot={}\n",
+            sysroot.join(" ")
+        )
+    );
     // D1a's closure is the one in 23 section 8.1 and in FEAT-0350's memo.
     let design = read("docs/design/23-distribution.md");
     for f in [

@@ -18,7 +18,8 @@ What it does, in this order:
 
   1. Checks the arguments. --version must fully match
      [0-9]+.[0-9]+.[0-9]+(-dev)?; --out must be absent or empty, must not be
-     the root directory and must not contain --products or be inside it.
+     the root directory and must not contain --products or be inside it, and
+     its parent must exist (only the last component is created).
   2. Checks each products/<os>/ it needs: `sha256sum -c --strict` of its
      SHA256SUMS, and every file below it (but the top SHA256SUMS) is listed
      there; a symbolic link or a special file is refused.
@@ -26,16 +27,28 @@ What it does, in this order:
      into the cache by its `url` only when absent and --offline is not
      given) and checks its size and SHA-256 before any use. Nothing is
      copied from the pins file but the four fields it holds.
-  4. Unpacks them safely (see `unpack`): a member that is an absolute name,
-     has a .. component, is a hard link, a device, a fifo or another special
-     member, is a symbolic link to a place outside the tree, or has a name
-     that an earlier member has, is refused with the archive and the member
-     named. Symbolic links that stay inside the tree are kept. Only the files
-     that are needed are written to the disk.
+  4. Unpacks them safely (see `unpack`), in two passes. The first reads the
+     list of members: a member that is an absolute name, has a .. component,
+     is a hard link, a device, a fifo or another special member, is a
+     symbolic link whose target is absolute or leaves the tree by its text,
+     or has a name that an earlier member has (also one that differs only in
+     case or Unicode normalisation), is refused with the archive and the
+     member named. Then every symbolic link that will be written is resolved
+     through the members themselves, before anything is written, component by
+     component (`resolve_link`): a chain that goes above the root of the
+     tree, a loop (depth 40), a link through a file and a wanted link whose
+     target is not in the archive are refused. The second pass writes only
+     the files that are needed, the links that they resolve through and the
+     file behind them. After writing, each link is checked on the disk
+     (`os.path.realpath` inside the tree).
   5. Takes the files of dist/llvm-tools.txt (the list that
-     scripts/build-mingw-layout.sh reads too), and the mingw sysroot from
-     `build-mingw-layout.sh --sysroot-only` run on the Linux llvm-mingw, so
-     the code that makes libmingwex.a is not copied here.
+     scripts/build-mingw-layout.sh reads too). The mingw sysroot's file names
+     come from `build-mingw-layout.sh --print-lists` (the only list of them),
+     and the sysroot itself from `build-mingw-layout.sh --sysroot-only` run
+     on the Linux llvm-mingw, so the code that makes libmingwex.a is not
+     copied here. The Windows archive's builtins are the Linux release's,
+     like its sysroot; the Windows zip's copy is compared with them and the
+     result (identical or differs) is printed, for information.
   6. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
 
 Exit codes: 0 done; 1 a check failed (the message names the file and, where
@@ -44,6 +57,7 @@ there are two, both values); 2 a wrong argument or an unreadable input.
 
 import argparse
 import hashlib
+import http.client
 import lzma
 import os
 import posixpath
@@ -56,7 +70,9 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -126,7 +142,7 @@ ARCHIVES = {
 }
 ORDER = ["linux", "windows", "macos"]
 
-SYSROOT_PREFIX = "x86_64-w64-mingw32/lib/"
+MAX_LINK_DEPTH = 40
 LLVM_DIR = "libexec/llvm"
 LICENCE_SRC = "dist/licenses/mingw-w64"
 LICENCE_DST = "share/licenses/mingw-w64"
@@ -195,6 +211,11 @@ def check_args(args):
         )
     if inside(args.out, args.cache) or inside(args.cache, args.out):
         raise Usage(f"--out {args.out} and --cache {args.cache} are the same directory or one is inside the other")
+    if not os.path.isdir(os.path.dirname(args.out)):
+        raise Usage(
+            f"--out {args.out}: its parent {os.path.dirname(args.out)} is not a directory "
+            "(only the last component is created)"
+        )
     if os.path.lexists(args.out):
         if not os.path.isdir(args.out):
             raise Usage(f"--out {args.out} exists and is not a directory")
@@ -370,6 +391,19 @@ def verify_pinned(path, pin):
         raise Refuse(f"{pin['file']}: " + "; ".join(problems))
 
 
+class HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is followed only to an https URL: the first URL is https,
+    and a server must not send the download to http or ftp."""
+
+    def __init__(self, file):
+        self.file = file
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise Refuse(f"{self.file}: the download is redirected to {ascii(newurl)}, which is not https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def download(pin, dest):
     url = pin["url"]
     if not url.startswith("https://"):
@@ -378,9 +412,10 @@ def download(pin, dest):
     part = dest + ".part"
     note(f"downloading {pin['file']}")
     req = urllib.request.Request(url, headers={"User-Agent": "dist-archive"})
+    opener = urllib.request.build_opener(HttpsOnlyRedirects(pin["file"]))
     total = 0
     try:
-        with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as out:
+        with opener.open(req, timeout=120) as r, open(part, "wb") as out:
             while True:
                 b = r.read(1 << 20)
                 if not b:
@@ -391,7 +426,7 @@ def download(pin, dest):
                 out.write(b)
         verify_pinned(part, pin)
         os.replace(part, dest)
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError) as e:
         raise Refuse(f"{pin['file']}: the download failed: {e}")
     finally:
         if os.path.lexists(part):
@@ -522,21 +557,78 @@ def zip_members(path, label):
         raise Refuse(f"{label}: cannot be read as a zip archive: {e}")
 
 
+def fold(name):
+    """The key by which two names are the same on a file system that folds
+    case or normalises Unicode (macOS, Windows): NFC, then case-folded."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def resolve_link(rel, links, kinds, below, what):
+    """Follows the symbolic link member `rel` through the members of the
+    archive (no file system is read). Component by component: `.` is skipped,
+    `..` goes up (above the root of the tree is refused), a name that is a
+    link member is followed in turn (to a depth of MAX_LINK_DEPTH: a loop is
+    refused), and a file followed by more components is refused. Returns the
+    path that it ends at (a tuple of components: a file, a directory or
+    nothing at all) and the link members that it went through."""
+    via = set()
+
+    def walk(start, parts, depth):
+        cur = list(start)
+        for i, p in enumerate(parts):
+            if p in ("", "."):
+                continue
+            if p == "..":
+                if not cur:
+                    raise Refuse(f"{what}: a symbolic link that goes through .. above the root of the tree")
+                cur.pop()
+                continue
+            cur.append(p)
+            key = "/".join(cur)
+            if key in links:
+                if depth >= MAX_LINK_DEPTH:
+                    raise Refuse(f"{what}: a symbolic link in a loop, or through more than {MAX_LINK_DEPTH} links")
+                via.add(key)
+                cur.pop()
+                cur = list(walk(cur, links[key].split("/"), depth + 1))
+                continue
+            rest = parts[i + 1 :]
+            if rest:
+                kind = kinds.get(key)
+                if kind == "file":
+                    raise Refuse(f"{what}: a symbolic link through the file {ascii(key)}, which is followed by {ascii('/'.join(rest))}")
+                if kind is None and key not in below:
+                    raise Refuse(f"{what}: a symbolic link through {ascii(key)}, which is not in the archive")
+        return tuple(cur)
+
+    final = walk(rel.split("/")[:-1], links[rel].split("/"), 1)
+    return final, via
+
+
 def unpack(archive, label, dest, wanted):
     """Unpacks the members of `archive` (a tar.xz or a zip) for which
     `wanted(relative path)` is true, below `dest`, after the top directory
     that all members share. Refuses, naming `label` and the member: an
     absolute name or one with a .. component, a hard link, a device, a fifo or
-    another special member, a symbolic link whose target leaves the tree (or is
-    absolute), a name that an earlier member has, a member that is below a
-    symbolic link or a file, and a second top directory. Symbolic links that
-    stay in the tree are kept (only the wanted ones are made)."""
-    members = zip_members(archive, label) if archive.endswith(".zip") else tar_members(archive, label)
-    ex = Extracted(dest, label)
+    another special member, a symbolic link whose target is absolute or leaves
+    the tree by its text, a name that an earlier member has (also one that
+    differs only in case or Unicode normalisation: `fold`), a member that is
+    below a symbolic link or a file, and a second top directory.
+
+    Two passes. The first reads the list of members and checks them all. Then
+    every symbolic link that will be written is resolved through the members
+    (`resolve_link`), before anything is written: a chain that leaves the tree
+    is refused, and so is a loop, a link through a file and a link whose
+    target is not in the archive. The links it goes through, and the file it
+    ends at, are written with it. The second pass writes exactly that set.
+    After writing, every link is checked once more on the disk."""
+    members = zip_members if archive.endswith(".zip") else tar_members
     top = None
     kinds = {}
+    links = {}
     below = set()
-    for raw, kind, mode, target, opener in members:
+    spelled = {}
+    for raw, kind, mode, target, opener in members(archive, label):
         what = f"{label}: member {ascii(raw)}"
         if kind == "hardlink":
             raise Refuse(f"{what}: is a hard link")
@@ -566,6 +658,13 @@ def unpack(archive, label, dest, wanted):
             below.add(a)
         if rel in below and kind != "dir":
             raise Refuse(f"{what}: is a {kind}, but an earlier member is below it")
+        for i in range(1, len(rel_parts) + 1):
+            a = "/".join(rel_parts[:i])
+            first = spelled.setdefault(fold(a), a)
+            if first != a:
+                raise Refuse(
+                    f"{what}: has a name that differs from {ascii(first)} only in case or Unicode normalisation"
+                )
         kinds[rel] = kind
         if kind == "link":
             if target == "" or "\0" in target or "\\" in target or target.startswith("/"):
@@ -573,20 +672,58 @@ def unpack(archive, label, dest, wanted):
             res = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
             if res == ".." or res.startswith("../"):
                 raise Refuse(f"{what}: is a symbolic link to {ascii(target)}, which leaves the tree")
-        if kind not in ("file", "link") or not wanted(rel):
-            continue
-        out = os.path.join(dest, *rel_parts)
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        if kind == "link":
-            os.symlink(target, out)
-            ex.links[rel] = target
-        else:
-            with opener() as src, open(out, "wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-            os.chmod(out, 0o755 if mode & 0o111 else 0o644)
-            ex.files[rel] = out
+            links[rel] = target
     if top is None:
         raise Refuse(f"{label}: the archive is empty")
+
+    # What is written: the wanted files and links, the links that a wanted
+    # link goes through, and the file that it ends at.
+    need = {rel for rel, kind in kinds.items() if kind in ("file", "link") and wanted(rel)}
+    for rel in sorted(need):
+        if kinds[rel] != "link":
+            continue
+        what = f"{label}: member {ascii(rel)}"
+        final, via = resolve_link(rel, links, kinds, below, what)
+        end = "/".join(final)
+        end_kind = "dir" if end == "" or end in below else kinds.get(end)
+        if end_kind is None:
+            raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, whose target is not in the archive")
+        if end_kind == "dir":
+            raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, which is a directory")
+        need |= via
+        need.add(end)
+
+    ex = Extracted(dest, label)
+    os.makedirs(dest, exist_ok=True)
+    for raw, kind, mode, target, opener in members(archive, label):
+        parts, _ = norm_parts(raw)
+        if not parts or len(parts) < 2:
+            continue
+        rel = "/".join(parts[1:])
+        if rel not in need or kinds.get(rel) != kind:
+            continue
+        out = os.path.join(dest, *parts[1:])
+        try:
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            if kind == "link":
+                os.symlink(target, out)
+            else:
+                with opener() as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                os.chmod(out, 0o755 if mode & 0o111 else 0o644)
+        except OSError as e:
+            raise Refuse(f"{label}: member {ascii(raw)}: cannot be written: {e}")
+        if kind == "link":
+            ex.links[rel] = target
+        else:
+            ex.files[rel] = out
+
+    # Defence in depth: on the disk, every link ends inside the tree.
+    real_dest = os.path.realpath(dest)
+    for rel in ex.links:
+        real = os.path.realpath(os.path.join(dest, rel))
+        if os.path.commonpath([real, real_dest]) != real_dest:
+            raise Refuse(f"{label}: member {ascii(rel)}: the link written resolves to {ascii(real)}, outside the tree")
     return ex
 
 
@@ -598,11 +735,21 @@ class Tree:
 
     def __init__(self):
         self.nodes = {}
+        self.spelled = {}
+
+    def _spell(self, path):
+        """One spelling for every name that `fold` makes the same."""
+        first = self.spelled.setdefault(fold(path), path)
+        if first != path:
+            raise Refuse(
+                f"the archive would hold {ascii(path)} and {ascii(first)}, which differ only in case or Unicode normalisation"
+            )
 
     def _parents(self, rel):
         parts = rel.split("/")[:-1]
         for i in range(1, len(parts) + 1):
             d = "/".join(parts[:i])
+            self._spell(d)
             if d in self.nodes and self.nodes[d][0] != "dir":
                 raise Refuse(f"the archive would hold {d} as a file and as a directory")
             self.nodes.setdefault(d, ("dir",))
@@ -611,6 +758,7 @@ class Tree:
         if rel in self.nodes:
             raise Refuse(f"two sources for {rel} in one archive")
         self._parents(rel)
+        self._spell(rel)
         self.nodes[rel] = node
 
     def add_file(self, rel, src, mode):
@@ -721,19 +869,49 @@ def wanted_paths(section):
     return want
 
 
-def add_llvm(tree, ex, section):
+def add_llvm(tree, ex, section, builtins_from=None):
     """libexec/llvm/...: the files as copies, the links of the release and the
-    links that are made here."""
+    links that are made here. The builtins come from `builtins_from` (the
+    Linux release, for the Windows archive) when it is given."""
     for p in section["tool"] + section["lib"]:
         tree.add_file(f"{LLVM_DIR}/{p}", ex.files[p], 0o755)
     for p in section["builtins"]:
-        tree.add_file(f"{LLVM_DIR}/{p}", ex.files[p], 0o644)
+        src = (builtins_from or ex).files[p]
+        tree.add_file(f"{LLVM_DIR}/{p}", src, 0o644)
     for p, target in section["link"] + section["made-link"]:
         d = posixpath.dirname(p)
         dest = posixpath.join(d, target) if d else target
         if dest not in section["tool"] and dest not in ex.files:
             raise Refuse(f"{LIST_FILE}: the link {p} points to {target}, which is not a listed file")
         tree.add_link(f"{LLVM_DIR}/{p}", target)
+
+
+def layout_sysroot_list():
+    """The files of the mingw sysroot, as paths below the release's top
+    directory, from `build-mingw-layout.sh --print-lists` (the one place that
+    has the list)."""
+    try:
+        r = subprocess.run(
+            ["bash", os.path.join(ROOT, "scripts", "build-mingw-layout.sh"), "--print-lists"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refuse(f"build-mingw-layout.sh --print-lists cannot be run: {e}")
+    if r.returncode != 0:
+        raise Refuse("build-mingw-layout.sh --print-lists failed: " + " ".join(r.stderr.split())[-300:])
+    files = None
+    for line in r.stdout.split("\n"):
+        if line.startswith("sysroot="):
+            files = line[len("sysroot=") :].split()
+    if not files:
+        raise Refuse("build-mingw-layout.sh --print-lists has no sysroot= line")
+    for f in files:
+        if f.startswith("/") or any(c in ("", ".", "..") for c in f.split("/")):
+            raise Refuse(f"build-mingw-layout.sh --print-lists: {ascii(f)} is not a plain relative path")
+    return set(files)
 
 
 def make_sysroot(ex, work):
@@ -778,7 +956,10 @@ def assemble(name, ctx):
     if got != rt_expected(spec["triples"]):
         raise Refuse(f"{name}: the runtimes of the archive are not the set of 23 8.3")
     host = ctx["unpacked"][spec["host"]]
-    add_llvm(tree, host, ctx["lists"][spec["host"]])
+    # The Windows archive takes the builtins from the Linux release, as it
+    # takes the sysroot (the bytes that the mingw form was tested with, 23 8.3).
+    linux = ctx["unpacked"]["linux-x86_64"] if spec["host"] != "linux-x86_64" and spec["sysroot"] else None
+    add_llvm(tree, host, ctx["lists"][spec["host"]], linux)
     if spec["sysroot"]:
         base = os.path.join(ctx["sysroot"], "lib", "cirka", "sysroot")
         for rel in walk_files(base):
@@ -840,6 +1021,15 @@ def run(args):
     for h in hosts:
         note(f"{pin_of[h]['file']}: size and sha256 are the pin's")
 
+    need_sysroot = any(ARCHIVES[s]["sysroot"] for s in systems)
+    sysroot_files = layout_sysroot_list() if need_sysroot else set()
+    for s in systems:
+        spec = ARCHIVES[s]
+        if spec["sysroot"] and spec["host"] != "linux-x86_64":
+            mine = lists[spec["host"]]["builtins"]
+            if mine != lists["linux-x86_64"]["builtins"]:
+                raise Usage(f"{LIST_FILE}: the builtins of [{spec['host']}] and of [linux-x86_64] are not the same path")
+
     work = tempfile.mkdtemp(prefix="cirka-dist-archive-")
     created_out = not os.path.lexists(args.out)
     written = []
@@ -848,20 +1038,32 @@ def run(args):
         unpacked = {}
         for h in hosts:
             want = wanted_paths(lists[h])
-            if h == "linux-x86_64" and any(ARCHIVES[s]["sysroot"] for s in systems):
-                def wanted(rel, want=want):
-                    return rel in want or rel.startswith(SYSROOT_PREFIX)
-            else:
-                def wanted(rel, want=want):
-                    return rel in want
+            if h == "linux-x86_64":
+                want = want | sysroot_files
+
+            def wanted(rel, want=want):
+                return rel in want
+
             ex = unpack(paths[h], pin_of[h]["file"], os.path.join(work, "llvm-mingw-" + h), wanted)
             verify_section(ex, lists[h], pin_of[h]["file"])
             unpacked[h] = ex
             note(f"{pin_of[h]['file']}: unpacked {len(ex.files)} files and {len(ex.links)} links")
 
+        # The Windows zip's copy of the builtins is not used: the archive holds
+        # the Linux release's. Say whether they are the same bytes.
+        if "windows" in systems:
+            for p in lists["windows-x86_64"]["builtins"]:
+                mine = sha256_file(unpacked["windows-x86_64"].files[p])[0]
+                theirs = sha256_file(unpacked["linux-x86_64"].files[p])[0]
+                state = "identical" if mine == theirs else "differs"
+                note(
+                    f"{p}: Windows zip copy against Linux release copy: {state} "
+                    "(information only; the Windows archive holds the Linux release's)"
+                )
+
         # 5. The sysroot, made by build-mingw-layout.sh.
         sysroot = None
-        if any(ARCHIVES[s]["sysroot"] for s in systems):
+        if need_sysroot:
             sysroot = make_sysroot(unpacked["linux-x86_64"], work)
 
         ctx = {
@@ -874,7 +1076,8 @@ def run(args):
         trees = {s: assemble(s, ctx) for s in systems}
 
         # 6. Write.
-        os.makedirs(args.out, exist_ok=True)
+        if not os.path.isdir(args.out):
+            os.mkdir(args.out)
         sums = []
         for s in systems:
             spec = ARCHIVES[s]
@@ -919,6 +1122,9 @@ def main(argv):
         return 2
     except Refuse as e:
         print(f"{TAG}{e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"{TAG}an input or output error: {e}", file=sys.stderr)
         return 1
     return 0
 

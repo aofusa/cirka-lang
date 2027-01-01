@@ -116,11 +116,24 @@ read_tool_list() {
 }
 read_tool_list
 
+sysroot_name=x86_64-w64-mingw32
+# The 13 files of the sysroot's lib/ (23 §4.5's table; the builtins are the
+# 14th and live in clang's resource directory). Nothing else goes in: the
+# headers, the other import libraries, libc++, libwinpthread, bin/ and
+# libunwind.dll.a are not shipped. Without libunwind.dll.a, `-lunwind` finds
+# the static libunwind.a (§4.5).
+sysroot_files=(crt2.o crtbegin.o crtend.o libmingw32.a libmingwex.a libucrt.a
+    libmoldname.a libkernel32.a libbcrypt.a libadvapi32.a libshell32.a
+    libuser32.a libunwind.a)
+
 if [ "${1:-}" = --print-lists ]; then
     echo "tools=${tools[*]}"
     echo "libs=${libs[*]}"
     echo "links=${links[*]}"
     echo "builtins=$builtins"
+    # The sysroot's files, as paths below the release's top directory: the
+    # one list that dist-archive.sh reads to know which files it unpacks.
+    echo "sysroot=${sysroot_files[*]/#/$sysroot_name/lib/}"
     exit 0
 fi
 sysroot_only=0
@@ -137,16 +150,19 @@ if [ "$sysroot_only" = 0 ]; then
 fi
 lm=$LLVM_MINGW
 msvc=x86_64-pc-windows-msvc
-sysroot_name=x86_64-w64-mingw32
 
-# The 13 files of the sysroot's lib/ (23 §4.5's table; the builtins are the
-# 14th and live in clang's resource directory). Nothing else goes in: the
-# headers, the other import libraries, libc++, libwinpthread, bin/ and
-# libunwind.dll.a are not shipped. Without libunwind.dll.a, `-lunwind` finds
-# the static libunwind.a (§4.5).
-sysroot_files=(crt2.o crtbegin.o crtend.o libmingw32.a libmingwex.a libucrt.a
-    libmoldname.a libkernel32.a libbcrypt.a libadvapi32.a libshell32.a
-    libuser32.a libunwind.a)
+# A release may have links inside its tree, and `install` follows them; but
+# nothing is copied or run unless it resolves, through every link, to a place
+# below LLVM_MINGW (a link that leaves the tree would copy another file).
+lm_real=$(realpath -e -- "$lm") || die "no $lm"
+inside_lm() {
+    local r
+    r=$(realpath -e -- "$1" 2>/dev/null) || die "$1 cannot be resolved"
+    case $r in
+        "$lm_real"/*) ;;
+        *) die "$1 resolves to $r, which is outside $lm_real" ;;
+    esac
+}
 
 # The members of libmingwex.a that are not shipped (Cephes, §4.5): one list
 # that this script, the link-map check and the tests read.
@@ -181,9 +197,20 @@ for f in "${sysroot_files[@]}"; do
     case $f in *.dll.a) die "$f is an import library of a DLL (§4.5 ships none)" ;; esac
     [ -f "$lm/$sysroot_name/lib/$f" ] || die "no $lm/$sysroot_name/lib/$f"
 done
+lm_sources=()
+if [ "$sysroot_only" = 1 ]; then
+    lm_sources+=("$lm/bin/llvm-ar" "$lm/bin/llvm-nm")
+else
+    lm_sources+=("${tools[@]/#/$lm/bin/}" "${libs[@]/#/$lm/lib/}" "$lm/$builtins")
+fi
+lm_sources+=("${sysroot_files[@]/#/$lm/$sysroot_name/lib/}")
+for f in "${lm_sources[@]}"; do
+    inside_lm "$f"
+done
 if [ "$sysroot_only" = 0 ]; then
     for l in "${links[@]}"; do
         [ -L "$lm/bin/${l%%:*}" ] || die "$lm/bin/${l%%:*} is not a symbolic link"
+        inside_lm "$lm/bin/${l%%:*}"
         [ "$(readlink "$lm/bin/${l%%:*}")" = "${l#*:}" ] \
             || die "$lm/bin/${l%%:*} points to $(readlink "$lm/bin/${l%%:*}"), not ${l#*:}"
     done

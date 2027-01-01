@@ -20,15 +20,25 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
     list ARCHIVE                one line per member: TYPE MODE UID GID MTIME
                                 NAME TARGET-OR-SHA256 (TYPE d, f or l)
     cat ARCHIVE MEMBER          the content of one member
+    release-tree OUT LIST REMOVED KIND
+                                OUT/release/: the unpacked Linux fake release
+                                (KIND plain, inside, escape or escape-ar: see
+                                cmd_release_tree) and OUT/secret.txt
+    redirect SCRIPT URL         what the redirect handler of dist-archive.py
+                                does with a redirect to URL
+    long-name SCRIPT OUT        `unpack` of dist-archive.py on a member whose
+                                name is 300 characters long
 """
 
 import calendar
 import hashlib
+import importlib.util
 import io
 import os
 import stat
 import sys
 import tarfile
+import urllib.request
 import zipfile
 
 OS_NAMES = ["linux", "windows", "macos"]
@@ -77,8 +87,29 @@ FILES = {
 
 # Unsafe members added to the macOS tar.xz (the kinds of the tar ones) and to
 # the Windows zip (the `zip-` ones).
-BAD_TAR = ["abs-name", "dotdot", "link-out", "link-abs", "hardlink", "device", "fifo", "duplicate", "below-link"]
-BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-device"]
+BAD_TAR = [
+    "abs-name",
+    "dotdot",
+    "link-out",
+    "link-abs",
+    "hardlink",
+    "device",
+    "fifo",
+    "duplicate",
+    "below-link",
+    "case-dup",
+    "nfc-dup",
+]
+BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-device", "zip-case-dup"]
+# Changes to the members of one release (applied to the lists of files and
+# links before the archive is written): chains of links that the unpacking
+# must follow through the members (23 section 8.3). The Linux release's
+# wanted sysroot file crt2.o, or one of its tools, or the Windows zip's
+# llvm-nm.exe, is replaced by a link.
+CHAIN_LINUX = ["chain-out", "chain-loop", "chain-file", "chain-missing", "chain-ok"]
+CHAIN_ZIP = ["zip-chain-out"]
+# The Windows zip holds the same builtins as the Linux release.
+OTHER = ["same-builtins"]
 
 
 def sha256_bytes(b):
@@ -228,6 +259,41 @@ def release_files(host, lst, removed):
     return files, links
 
 
+def mutate(host, files, links, kind, linux_files):
+    """Applies one of CHAIN_LINUX, CHAIN_ZIP or OTHER to the release of `host`."""
+    lib = "x86_64-w64-mingw32/lib"
+    if host == "linux-x86_64" and kind == "chain-out":
+        # d is the root of the tree, so d/.. leaves it; the text of the target
+        # stays inside the tree.
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/d"] = "../.."
+        links[f"{lib}/crt2.o"] = "d/../../../secret.txt"
+    elif host == "linux-x86_64" and kind == "chain-loop":
+        del files["bin/llvm-objcopy"]
+        links["bin/llvm-objcopy"] = "loop-b"
+        links["bin/loop-b"] = "llvm-objcopy"
+    elif host == "linux-x86_64" and kind == "chain-file":
+        del files["bin/llvm-objcopy"]
+        links["bin/llvm-objcopy"] = "lld/x"
+    elif host == "linux-x86_64" and kind == "chain-missing":
+        del files["bin/llvm-objcopy"]
+        links["bin/llvm-objcopy"] = "nowhere"
+    elif host == "linux-x86_64" and kind == "chain-ok":
+        # Inside the tree: a link to a directory link, and the file behind.
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/alias"] = "store"
+        links[f"{lib}/crt2.o"] = "alias/crt2.real"
+        files[f"{lib}/store/crt2.real"] = (b"behind two links\n", 0o644)
+    elif host == "windows-x86_64" and kind == "zip-chain-out":
+        del files["bin/llvm-nm.exe"]
+        links["lib/x/d"] = "../.."
+        links["bin/llvm-nm.exe"] = "../lib/x/d/../../../secret.txt"
+    elif host == "windows-x86_64" and kind == "same-builtins":
+        for p, (data, mode) in list(files.items()):
+            if p in linux_files and p.endswith("libclang_rt.builtins-x86_64.a"):
+                files[p] = (linux_files[p][0], mode)
+
+
 def tar_file(tf, name, data, mode):
     ti = tarfile.TarInfo(name)
     ti.size = len(data)
@@ -281,6 +347,11 @@ def add_bad_tar(tf, top, kind):
     elif kind == "below-link":
         tar_link(tf, f"{top}/bin2", "bin")
         tar_file(tf, f"{top}/bin2/evil", b"x", 0o644)
+    elif kind == "case-dup":
+        tar_file(tf, f"{top}/Bin/lld", b"x", 0o755)
+    elif kind == "nfc-dup":
+        tar_file(tf, f"{top}/lib/caf\u00e9", b"x", 0o644)
+        tar_file(tf, f"{top}/lib/cafe\u0301", b"x", 0o644)
     else:
         raise SystemExit(f"unknown kind {kind}")
 
@@ -327,6 +398,8 @@ def build_zip(path, top, files, links, bad):
             zip_add(zf, f"{top}/bin/ld.lld.exe", b"again", 0o755)
         elif bad == "zip-device":
             zip_add(zf, f"{top}/dev/null", b"", 0o644, stat.S_IFCHR)
+        elif bad == "zip-case-dup":
+            zip_add(zf, f"{top}/BIN/ld.lld.exe", b"x", 0o755)
         elif bad:
             raise SystemExit(f"unknown kind {bad}")
 
@@ -336,11 +409,17 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
     removed = [
         l.strip() for l in open(removed_path).read().split("\n") if l.strip() and not l.strip().startswith("#")
     ]
+    if bad is not None and bad not in BAD_TAR + BAD_ZIP + CHAIN_LINUX + CHAIN_ZIP + OTHER:
+        raise SystemExit(f"unknown kind {bad}")
     cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
     pins = ["[llvm-mingw]", 'release = "fake"', ""]
-    for host in ("linux-x86_64", "windows-x86_64", "macos-universal"):
-        files, links = release_files(host, lst, removed)
+    hosts = ("linux-x86_64", "windows-x86_64", "macos-universal")
+    releases = {host: release_files(host, lst, removed) for host in hosts}
+    for host in hosts:
+        files, links = releases[host]
+        if bad in CHAIN_LINUX + CHAIN_ZIP + OTHER:
+            mutate(host, files, links, bad, releases["linux-x86_64"][0])
         path = os.path.join(cache, FILES[host])
         if host == "windows-x86_64":
             build_zip(path, TOPS[host], files, links, bad if bad in BAD_ZIP else None)
@@ -358,6 +437,75 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
         ]
     with open(os.path.join(out, "pins.toml"), "w") as f:
         f.write("\n".join(pins))
+
+
+def cmd_release_tree(out, list_path, removed_path, kind):
+    """OUT/release/ is the Linux fake release as a directory. KIND:
+    plain     as it is;
+    inside    the sysroot's crt2.o is a link to a file inside the release;
+    escape    crt2.o is a link to OUT/secret.txt, outside the release;
+    escape-ar bin/llvm-ar is a link to a file outside the release."""
+    lst = read_list(list_path)
+    removed = [
+        l.strip() for l in open(removed_path).read().split("\n") if l.strip() and not l.strip().startswith("#")
+    ]
+    files, links = release_files("linux-x86_64", lst, removed)
+    lib = "x86_64-w64-mingw32/lib"
+    if kind == "inside":
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/crt2.o"] = "../../real-crt2.o"
+        files["real-crt2.o"] = (b"inside the release\n", 0o644)
+    elif kind == "escape":
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/crt2.o"] = "../../../secret.txt"
+    elif kind == "escape-ar":
+        ar = files.pop("bin/llvm-ar")
+        write(os.path.join(out, "secret-ar"), ar[0], 0o755)
+        links["bin/llvm-ar"] = "../../secret-ar"
+    elif kind != "plain":
+        raise SystemExit(f"unknown kind {kind}")
+    write(os.path.join(out, "secret.txt"), b"outside the release\n")
+    base = os.path.join(out, "release")
+    for p, (data, mode) in files.items():
+        write(os.path.join(base, p), data, mode)
+    for p, target in links.items():
+        os.makedirs(os.path.dirname(os.path.join(base, p)), exist_ok=True)
+        os.symlink(target, os.path.join(base, p))
+
+
+def load_script(path):
+    spec = importlib.util.spec_from_file_location("dist_archive", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_redirect(script, url):
+    mod = load_script(script)
+    handler = mod.HttpsOnlyRedirects("the-pinned-file.tar.xz")
+    req = urllib.request.Request("https://example.invalid/a")
+    try:
+        new = handler.redirect_request(req, None, 302, "Found", {}, url)
+    except mod.Refuse as e:
+        print(f"refused: {e}")
+        return
+    print(f"followed: {new.full_url}")
+
+
+def cmd_long_name(script, out):
+    mod = load_script(script)
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "long.tar.xz")
+    with tarfile.open(path, "w:xz") as tf:
+        tar_dir(tf, "top")
+        tar_dir(tf, "top/bin")
+        tar_file(tf, "top/bin/" + "a" * 300, b"x", 0o644)
+    try:
+        mod.unpack(path, "long.tar.xz", os.path.join(out, "dest"), lambda rel: True)
+    except mod.Refuse as e:
+        print(f"refused: {e}")
+        return
+    print("not refused")
 
 
 # -------------------------------------------------------------------- readers
@@ -412,6 +560,12 @@ def main(argv):
         write_sums(argv[1])
     elif cmd == "llvm-mingw":
         cmd_llvm_mingw(argv[1], argv[2], argv[3], argv[4] if len(argv) > 4 else None)
+    elif cmd == "release-tree":
+        cmd_release_tree(argv[1], argv[2], argv[3], argv[4])
+    elif cmd == "redirect":
+        cmd_redirect(argv[1], argv[2])
+    elif cmd == "long-name":
+        cmd_long_name(argv[1], argv[2])
     elif cmd == "list":
         cmd_list(argv[1])
     elif cmd == "cat":
