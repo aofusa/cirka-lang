@@ -51,26 +51,41 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              the stages z3 and z3-artifact of
                              docker/Dockerfile.windows-mingw, build-cross.sh
                              windows-z3), checks it with
-                             check-cross-artifacts.py windows-z3 without
-                             --allow-missing (a build that failed fails the
-                             job, with the end of its log) and uploads
-                             `cross-windows-z3`; 120 minutes; not in `all`
+                             check-cross-artifacts.py windows-z3
+                             --allow-missing (R6c: a build that failed or was
+                             skipped is an `::error` annotation and a line of
+                             the step summary, and the job succeeds, so that
+                             the dist job makes the Windows archive without
+                             z3; the job `z3-windows`, "z3 for Windows", then
+                             fails the run) and uploads `cross-windows-z3`;
+                             120 minutes; not in `all`
+    ci-z3-windows: build|skip
+                             what the `windows-z3` entry of ci-cross does
+                             (R6c): `build` (the default) builds z3 for
+                             Windows, `skip` passes `--z3-windows skip` to
+                             build-cross.sh (nothing is fetched or built;
+                             the way a failed z3 goes through dist, end to
+                             end). Refused without `windows-z3` in ci-cross
     ci-dist: archives        also build the three archives of a Release from
                              the products of this run in the job `dist`
                              (FEAT-0347, R5c; scripts/dist-products.sh,
                              scripts/dist-archive.sh and scripts/dist-scan.py
                              in docker/Dockerfile.dist-tools, 23 section
                              10.2). Needs `ci-cross` to hold `linux`,
-                             `windows-mingw` and `macos-runtime`, the three
-                             products (the plan names the missing ones)
+                             `windows-mingw`, `windows-z3` and
+                             `macos-runtime`, the outputs of the three
+                             products (the plan names the missing ones; R6c:
+                             the windows product needs the status of z3 for
+                             Windows, which `ci-z3-windows: skip` decides
+                             without a build)
     ci-dist: archives from <run-id>
                              the same, with the products of the earlier run
                              <run-id> (1 to 16 digits, no leading zero, at most
                              9007199254740991 and nothing else: download-artifact
                              reads it as a number): the
                              job downloads its `cross-linux`,
-                             `cross-windows-mingw` and `cross-macos`
-                             artifacts (kept 7 days) after checking that the
+                             `cross-windows-mingw`, `cross-windows-z3` and
+                             `cross-macos` artifacts (kept 7 days) after checking that the
                              run is of this repository, completed and
                              successful, is of the same workflow as this run
                              and was started by a push, and passes
@@ -161,9 +176,9 @@ default, the Open SDK; `os` is `windows-mingw-trial` for the trial and `windows-
 the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`
 (its `runtime` is "1": `--runtime` copies out the msvc-triple runtime, rt/);
 `linux` is the Linux image of FEAT-0347 and `windows-z3` z3 for Windows, R6a) and
-`cross_parallel`, `dist` ("archives" or empty) and `dist_run` (the digits of
-`ci-dist: archives from <run-id>`, or empty) to $GITHUB_OUTPUT. Standard
-library only.
+`cross_parallel`, `dist` ("archives" or empty), `dist_run` (the digits of
+`ci-dist: archives from <run-id>`, or empty) and `z3_windows` (`build` or
+`skip`, from `ci-z3-windows`) to $GITHUB_OUTPUT. Standard library only.
 
 The cross job, the bench job and the dist job count toward the 6 jobs at a
 time of the repository: each runs one at a time, and while they run the test
@@ -384,14 +399,18 @@ CROSS_LINUX = {"linux": 60}
 # It builds the image's tool and llvm-mingw stages and then z3 with CMake and
 # ninja (about a thousand C++ files, Release) on the runner's cores: 120
 # minutes, a guess that the first run measures. No tests, no runtime: the
-# workflow checks it with check-cross-artifacts.py windows-z3 and uploads
-# `cross-windows-z3`. `all` leaves it out, and the dist job does not read it.
+# workflow checks it with check-cross-artifacts.py windows-z3 --allow-missing
+# and uploads `cross-windows-z3`, which the dist job reads (R6c). `all` leaves
+# it out.
 CROSS_Z3 = {"windows-z3": 120}
-# The three products of the `dist` job (FEAT-0347, R5c): what `ci-dist:
-# archives` without a run needs `ci-cross` to hold. The artifacts they upload
-# are cross-linux, cross-windows-mingw and cross-macos (the name of
-# `macos-runtime` is `macos`).
-DIST_PRODUCTS = ("linux", "windows-mingw", "macos-runtime")
+# `ci-z3-windows: build|skip` (R6c): passed as build-cross.sh --z3-windows.
+Z3_WINDOWS_VALUES = ("build", "skip")
+# The outputs of the three products of the `dist` job (FEAT-0347, R5c; R6c
+# adds windows-z3, the status of z3 for Windows that the windows product
+# needs): what `ci-dist: archives` without a run needs `ci-cross` to hold. The
+# artifacts they upload are cross-linux, cross-windows-mingw, cross-windows-z3
+# and cross-macos (the name of `macos-runtime` is `macos`).
+DIST_PRODUCTS = ("linux", "windows-mingw", "windows-z3", "macos-runtime")
 # `ci-dist: archives [from <run-id>]`: the run id is 1 to 16 digits with no
 # leading zero, at most 9007199254740991 (2^53 - 1), ASCII only, and nothing else
 # (it reaches `gh api` and a download, as data; download-artifact reads `run-id`
@@ -550,6 +569,19 @@ def dist_request(value, cross):
     return "archives", run
 
 
+def z3_windows_request(value, cross):
+    """The `ci-z3-windows` line (R6c): `build` (also without the line) or
+    `skip`, and only beside `windows-z3` in ci-cross."""
+    if value is None or value.strip() == "":
+        return "build"
+    v = value.strip().lower()
+    if v not in Z3_WINDOWS_VALUES:
+        fail(f"ci-z3-windows: {value.strip()!r} (build or skip)")
+    if "windows-z3" not in cross:
+        fail("ci-z3-windows needs windows-z3 in ci-cross (it is passed to build-cross.sh windows-z3)")
+    return v
+
+
 def fail(msg):
     print(f"ci-plan: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -595,6 +627,7 @@ def main():
     measure = one_flag("ci-bootstrap-measure", control(message, "ci-bootstrap-measure"))
     dense = one_flag("ci-dense-bench", control(message, "ci-dense-bench"))
     dist, dist_run = dist_request(control(message, "ci-dist"), cross)
+    z3_windows = z3_windows_request(control(message, "ci-z3-windows"), cross)
     z3 = z3_version(control(message, "ci-z3"))
     # The job `bench` runs for any of the three (FEAT-0318, FEAT-0330).
     bench_job = bool(bench or measure or dense)
@@ -761,6 +794,7 @@ def main():
         "cross_parallel": str(cross_parallel),
         "dist": dist,
         "dist_run": dist_run,
+        "z3_windows": z3_windows,
     }
     print(
         f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
@@ -770,6 +804,7 @@ def main():
         f" dense-bench={int(dense)}"
         f" dist={dist or '-'}"
         f" z3={z3 or '-'}"
+        f" z3-windows={z3_windows}"
         + (f" dist-run={dist_run}" if dist_run else "")
     )
     for i in include if tests else []:

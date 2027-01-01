@@ -171,6 +171,70 @@ fn check_and_dump() {
     assert!(u.stderr.contains("unknown command"));
 }
 
+/// An installation without z3 (FEAT-0347 R6c; 23-distribution.md sections 3
+/// and 7): `cirka check` (which verifies and builds nothing) on a program
+/// whose proofs need Z3, with `CIRKA_Z3` unset, no `libexec/z3` in the layout
+/// of the binary ([`cirka_driver::layout::Layout::current`] is `<bin>/..`) and
+/// a `PATH` of an empty directory of the test's own, fails with E0501 and names
+/// Z3 and `CIRKA_Z3`; so does a `CIRKA_Z3` that names a file that does not
+/// exist.
+#[test]
+fn check_without_z3_is_an_error_that_names_z3_and_cirka_z3() {
+    cirka_testkit::init();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let layout = cirka_driver::layout::Layout::at(cirka.parent().unwrap());
+    assert_eq!(
+        layout.z3(),
+        None,
+        "the layout of {} has a z3: the test would use it",
+        cirka.display()
+    );
+    let work = cirka_testkit::work_dir("driver-misc", "no-z3");
+    let empty = work.join("empty-path");
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty).unwrap();
+    // A proof of the verify tests that evaluation does not decide (`n + 1 >
+    // 0` under `n >= 0`): only Z3 proves it.
+    let src = repo_root().join("tests/cirkalang/verify/pass/data_argument_results_v2.cirka");
+    let missing = work.join("no-such-directory/z3");
+    assert!(!missing.exists());
+    for (what, z3) in [
+        ("unset", None),
+        ("a file that does not exist", Some(&missing)),
+    ] {
+        let bd = work.join(if z3.is_some() {
+            "build-missing"
+        } else {
+            "build-unset"
+        });
+        let _ = std::fs::remove_dir_all(&bd);
+        let mut cmd = Command::new(cirka);
+        cmd.args([
+            "check",
+            &format!("--build-dir={}", bd.display()),
+            src.to_str().unwrap(),
+        ])
+        .current_dir(&work)
+        .env("PATH", &empty)
+        .env_remove("CIRKA_Z3");
+        if let Some(p) = z3 {
+            cmd.env("CIRKA_Z3", p);
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{what}: {stderr}");
+        assert!(stderr.contains("error[E0501]: "), "{what}: {stderr}");
+        assert!(
+            stderr.contains("Z3") && stderr.contains("`CIRKA_Z3`"),
+            "{what}: {stderr}"
+        );
+        assert!(
+            stderr.contains("it needs Z3, which was not found (set `CIRKA_Z3`)"),
+            "{what}: {stderr}"
+        );
+    }
+}
+
 /// The report of `cirka test` on the package `new-lib` of the v2 syntax.
 const NEW_LIB_REPORT: &str = "running 2 tests
 test NewLib \"sumSquares adds the squares\" ... ok

@@ -124,16 +124,31 @@
 #                            docker/Dockerfile.windows-mingw, build-cross.sh
 #                            windows-z3, with no --runtime, --tests or --sdk):
 #                            checked with check-cross-artifacts.py windows-z3
-#                            without --allow-missing, so a build that failed or
-#                            was skipped fails the check (its FAIL line holds the
-#                            end of the build log), and uploaded in
-#                            cross-windows-z3 (z3-build.txt, and z3.exe and
-#                            LICENSE.txt when built); the dist job does not read it
+#                            --allow-missing (R6c): a build that failed or was
+#                            skipped is an `::error` annotation "z3 for Windows"
+#                            and a line of the step summary, and the job
+#                            succeeds, so that the dist job still runs and
+#                            makes the Windows archive without z3; the job
+#                            `z3-windows` ("z3 for Windows") then fails, and
+#                            the run ends red naming z3. Uploaded in
+#                            cross-windows-z3 (z3-build.txt, and z3.exe,
+#                            LICENSE.txt and z3-patches.txt when built), which
+#                            the dist job reads
+#   ci-z3-windows: build|skip
+#                            what the windows-z3 entry does (R6c): `build`
+#                            (the default), or `skip`, passed to build-cross.sh
+#                            as --z3-windows skip: no z3 is fetched or built,
+#                            and the run goes the way of a failed z3 (the
+#                            Windows archive without z3, the job `z3-windows`
+#                            red). Refused without windows-z3 in ci-cross
 #   ci-dist: archives        also build the three archives of a Release in the job
 #                            `dist` (FEAT-0347, R5c; 23-distribution.md section
 #                            10.2), from the products of this run's cross jobs:
-#                            `ci-cross` must hold `linux`, `windows-mingw` and
-#                            `macos-runtime` (the plan names what is missing).
+#                            `ci-cross` must hold `linux`, `windows-mingw`,
+#                            `windows-z3` and `macos-runtime` (the plan names
+#                            what is missing; windows-z3 is the status of z3
+#                            for Windows, R6c, which `ci-z3-windows: skip`
+#                            decides without a build).
 #                            The job runs after them (`needs: [plan, cross]`,
 #                            when the cross job succeeded): scripts/dist-products.sh
 #                            --from, scripts/dist-archive.sh in the image of
@@ -362,6 +377,7 @@ jobs:
       dist: ${{ steps.plan.outputs.dist }}
       dist_run: ${{ steps.plan.outputs.dist_run }}
       z3: ${{ steps.plan.outputs.z3 }}
+      z3_windows: ${{ steps.plan.outputs.z3_windows }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -909,6 +925,8 @@ jobs:
       # "bundled": the base image's SDK instead of the Open SDK, the default of
       # build-cross.sh (macos-bundled-sdk); empty: the script's default.
       CROSS_SDK: ${{ matrix.sdk }}
+      # build or skip (ci-z3-windows, R6c): --z3-windows of the windows-z3 entry.
+      Z3_WINDOWS: ${{ needs.plan.outputs.z3_windows }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Free disk space
@@ -923,6 +941,7 @@ jobs:
           if [ "$CROSS_TESTS" = 1 ] && [ "$TARGET_OS" != windows-mingw ]; then flags+=(--tests); fi
           if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
           if [ -n "$CROSS_SDK" ]; then flags+=(--sdk "$CROSS_SDK"); fi
+          if [ "$TARGET_OS" = windows-z3 ]; then flags+=(--z3-windows "$Z3_WINDOWS"); fi
           scripts/build-cross.sh "$TARGET_OS" ${flags[@]+"${flags[@]}"} --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
             | tee "$RUNNER_TEMP/cross-logs/build-$TARGET_OS.log"
       - name: Check the files
@@ -950,10 +969,21 @@ jobs:
             exit
           fi
           if [ "$TARGET_OS" = windows-z3 ]; then
-            # z3 for Windows (FEAT-0347, R6a): without --allow-missing, so that a build
-            # that failed fails here, with the end of its log.
-            python3 -I scripts/check-cross-artifacts.py windows-z3 "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
+            # z3 for Windows (FEAT-0347, R6a; R6c): with --allow-missing, so that a
+            # build that failed or was skipped does not fail this job (the dist job
+            # needs its success and makes the Windows archive without z3); the
+            # checker still fails on anything else. Such a build is an error
+            # annotation and a line of the summary here, and the job z3-windows
+            # makes the run red.
+            python3 -I scripts/check-cross-artifacts.py windows-z3 "$RUNNER_TEMP/cross/$TARGET_OS" --allow-missing 2>&1 \
               | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+            # The checker passed: the first line is built, failed or skipped.
+            z3_status="$(sed -n 1p "$RUNNER_TEMP/cross/$TARGET_OS/z3-build.txt")"
+            if [ "$z3_status" != built ]; then
+              z3_line="z3 for Windows was not built ($z3_status); the Windows archive has no z3"
+              echo "::error title=z3 for Windows::$z3_line"
+              echo "$z3_line" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit
           fi
           flags=()
@@ -1084,6 +1114,14 @@ jobs:
         with:
           name: cross-windows-mingw
           path: ${{ runner.temp }}/cross/windows-mingw
+          run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}
+          github-token: ${{ github.token }}
+      # z3 for Windows (R6c): its status decides whether the windows product has
+      # z3 (dist-products.sh refuses a missing windows-z3/).
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cross-windows-z3
+          path: ${{ runner.temp }}/cross/windows-z3
           run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -1227,6 +1265,42 @@ jobs:
           path: ${{ runner.temp }}/dist-logs
           retention-days: 7
           if-no-files-found: ignore
+
+  # z3 for Windows (FEAT-0347 R6c; 23-distribution.md section 7): a run whose
+  # ci-cross holds windows-z3 ends red unless z3 for Windows was built. The
+  # cross job passes a failed or skipped build (the dist job needs its success
+  # and makes the Windows archive without z3); this job, after both, fails on
+  # it, and also when the artifact is missing. It downloads one small artifact
+  # and reads one line: a few seconds. release.yml's publish job does not depend
+  # on such a gate (23 section 7).
+  z3-windows:
+    name: z3 for Windows
+    needs: [plan, cross, dist]
+    if: ${{ always() && contains(format(',{0},', needs.plan.outputs.cross), ',windows-z3,') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - id: get
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cross-windows-z3
+          path: ${{ runner.temp }}/z3-windows
+      - name: Check that z3 for Windows was built
+        run: |
+          f="$RUNNER_TEMP/z3-windows/z3-build.txt"
+          if [ ! -f "$f" ]; then
+            echo "::error title=z3 for Windows::the artifact cross-windows-z3 (or its z3-build.txt) is missing: z3 for Windows was not built"
+            exit 1
+          fi
+          # The first line as data: only characters that cannot make a workflow command.
+          z3_status="$(sed -n 1p "$f")"
+          z3_status="$(printf '%s' "$z3_status" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-40)"
+          if [ "$z3_status" != built ]; then
+            echo "::error title=z3 for Windows::z3 for Windows was not built ($z3_status); the Windows archive has no z3"
+            exit 1
+          fi
+          echo "z3 for Windows was built"
 
   report:
     needs: [plan, build, test]

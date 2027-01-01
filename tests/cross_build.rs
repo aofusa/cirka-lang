@@ -13561,25 +13561,27 @@ fn ci_cross_linux_is_a_build_of_its_own_and_not_in_all() {
 
 // ---- ci-dist: the `dist` job of ci.yml (FEAT-0347, R5c) ----
 
-/// The three products that `ci-dist: archives` needs `ci-cross` to hold.
-const THREE_SYSTEMS: &str = "linux,windows-mingw,macos-runtime";
+/// The outputs of the three products that `ci-dist: archives` needs
+/// `ci-cross` to hold (windows-z3, the status of z3 for Windows, since R6c).
+const DIST_SYSTEMS: &str = "linux,windows-mingw,windows-z3,macos-runtime";
 
 #[test]
 fn ci_dist_archives_with_the_three_systems_gives_the_outputs() {
-    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist: archives\nci-shards: misc");
+    let msg = format!("ci-cross: {DIST_SYSTEMS}\nci-dist: archives\nci-shards: misc");
     let p = plan(&msg, "ci/lane-x").unwrap();
     assert_eq!(p["dist"], "archives");
     assert_eq!(p["dist_run"], "");
-    assert_eq!(p["cross"], THREE_SYSTEMS);
+    assert_eq!(p["cross"], DIST_SYSTEMS);
     assert_eq!(
         matrix_names(&p["cross_matrix"], "os"),
-        ["linux", "windows-mingw", "macos"]
+        ["linux", "windows-mingw", "windows-z3", "macos"]
     );
+    assert_eq!(p["z3_windows"], "build");
     // The dist job starts after the cross jobs: one job at a time for both.
     assert_eq!(p["parallel"], "2");
     // The word is not case sensitive and the line's white space is ignored;
     // with `ci-shards: none` the run is the cross jobs and the dist job.
-    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist:   Archives  \nci-shards: none");
+    let msg = format!("ci-cross: {DIST_SYSTEMS}\nci-dist:   Archives  \nci-shards: none");
     let p = plan(&msg, "ci/run").unwrap();
     assert_eq!(
         (p["dist"].as_str(), p["dist_run"].as_str()),
@@ -13588,7 +13590,7 @@ fn ci_dist_archives_with_the_three_systems_gives_the_outputs() {
     assert_eq!(p["tests"], "0");
     // Without the line there is no dist job, and both outputs are empty.
     for msg in [
-        format!("ci-cross: {THREE_SYSTEMS}\nci-shards: misc"),
+        format!("ci-cross: {DIST_SYSTEMS}\nci-shards: misc"),
         "ci-dist: none\nci-shards: misc".to_string(),
         "ci-dist:\nci-shards: misc".to_string(),
         "ci-shards: misc".to_string(),
@@ -13605,13 +13607,20 @@ fn ci_dist_archives_with_the_three_systems_gives_the_outputs() {
 #[test]
 fn ci_dist_archives_without_a_product_names_the_missing_ones() {
     for (cross, missing) in [
-        ("windows-mingw,macos-runtime", "linux"),
-        ("linux,macos-runtime", "windows-mingw"),
-        ("linux,windows-mingw", "macos-runtime"),
+        ("windows-mingw,windows-z3,macos-runtime", "linux"),
+        ("linux,windows-z3,macos-runtime", "windows-mingw"),
+        ("linux,windows-mingw,windows-z3", "macos-runtime"),
         // `macos` has no runtime, and `windows` is not the mingw form.
-        ("linux,windows-mingw,macos", "macos-runtime"),
-        ("linux,windows,macos-runtime", "windows-mingw"),
-        ("windows,macos", "linux, windows-mingw, macos-runtime"),
+        ("linux,windows-mingw,windows-z3,macos", "macos-runtime"),
+        ("linux,windows,windows-z3,macos-runtime", "windows-mingw"),
+        // The windows product needs the status of z3 for Windows (R6c): the
+        // three systems of R5c alone are refused.
+        ("linux,windows-mingw,macos-runtime", "windows-z3"),
+        ("windows-z3", "linux, windows-mingw, macos-runtime"),
+        (
+            "windows,macos",
+            "linux, windows-mingw, windows-z3, macos-runtime",
+        ),
     ] {
         let msg = format!("ci-cross: {cross}\nci-dist: archives\nci-shards: misc");
         let e = plan(&msg, "ci/run").unwrap_err();
@@ -13622,7 +13631,11 @@ fn ci_dist_archives_without_a_product_names_the_missing_ones() {
     }
     let e = plan("ci-dist: archives\nci-shards: misc", "ci/run").unwrap_err();
     assert!(
-        e.contains("missing: linux, windows-mingw, macos-runtime"),
+        e.contains("missing: linux, windows-mingw, windows-z3, macos-runtime"),
+        "{e}"
+    );
+    assert!(
+        e.contains("ci-dist: archives needs ci-cross to hold linux, windows-mingw, windows-z3, macos-runtime;"),
         "{e}"
     );
     // `all` is windows and macos: neither is a product.
@@ -13761,7 +13774,7 @@ fn ci_dist_counts_toward_the_job_budget() {
     .unwrap();
     assert_eq!(p["parallel"], "3");
     // Beside the cross jobs: the cross job's one job, not two.
-    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist: archives\nci-shards: misc");
+    let msg = format!("ci-cross: {DIST_SYSTEMS}\nci-dist: archives\nci-shards: misc");
     assert_eq!(plan(&msg, "ci/run").unwrap()["parallel"], "5");
     // The dist job alone is a reason to run: `ci-shards: none` keeps the
     // total small, and the run has no test job.
@@ -13988,10 +14001,17 @@ fn the_dist_job_checks_the_run_before_it_downloads_anything() {
             "{l}"
         );
     }
-    // The three artifacts, each with the run id and the token.
+    // The four artifacts (cross-windows-z3 since R6c, into cross/windows-z3,
+    // where dist-products.sh --from looks), each with the run id and the
+    // token.
     let text = dist.join("\n");
-    assert_eq!(text.matches("actions/download-artifact@").count(), 3);
-    for name in ["cross-linux", "cross-windows-mingw", "cross-macos"] {
+    assert_eq!(text.matches("actions/download-artifact@").count(), 4);
+    for name in [
+        "cross-linux",
+        "cross-windows-mingw",
+        "cross-windows-z3",
+        "cross-macos",
+    ] {
         let at = position_of(&dist, &format!("name: {name}"));
         assert_eq!(dist[at - 1].trim(), "with:", "{name}");
         let tail = dist[at..at + 4].join("\n");
@@ -14334,8 +14354,10 @@ fn the_ci_dist_line_is_described_in_the_plan_and_the_workflow() {
     let planner = read("scripts/ci-plan.py");
     assert!(planner.contains("    ci-dist: archives        also build the three archives"));
     assert!(planner.contains("    ci-dist: archives from <run-id>"));
-    assert!(planner.contains("`dist` (\"archives\" or empty) and `dist_run`"));
-    assert!(planner.contains("DIST_PRODUCTS = (\"linux\", \"windows-mingw\", \"macos-runtime\")"));
+    assert!(planner.contains("`dist` (\"archives\" or empty), `dist_run`"));
+    assert!(planner.contains(
+        "DIST_PRODUCTS = (\"linux\", \"windows-mingw\", \"windows-z3\", \"macos-runtime\")"
+    ));
     let ci = read(".github/workflows/ci.yml");
     assert!(ci.contains("#   ci-dist: archives from <run-id>"));
     let testing = read("docs/design/10-testing.md");
@@ -17559,10 +17581,11 @@ fn build_cross_fails_on_a_missing_or_malformed_z3_pin() {
 
 /// `ci-cross: windows-z3` (R6a) is a build of its own: no tests, no runtime,
 /// 120 minutes, not in `all`. The workflow checks it with the windows-z3
-/// checker and no --allow-missing (a build that failed fails the job) and
-/// uploads `cross-windows-z3`; the dist job does not read it.
+/// checker with --allow-missing (R6c: a failed or skipped build is an error
+/// annotation and a line of the summary, and the job succeeds so that the
+/// dist job runs) and uploads `cross-windows-z3`, which the dist job reads.
 #[test]
-fn ci_cross_windows_z3_is_a_build_of_its_own_checked_without_allow_missing() {
+fn ci_cross_windows_z3_is_a_build_of_its_own_checked_with_allow_missing() {
     let p = plan("ci-cross: windows-z3\nci-shards: none", "ci/run").unwrap();
     assert_eq!(p["cross"], "windows-z3");
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows-z3"]);
@@ -17588,15 +17611,13 @@ fn ci_cross_windows_z3_is_a_build_of_its_own_checked_without_allow_missing() {
     let planner = read("scripts/ci-plan.py");
     assert!(planner.contains("CROSS_Z3 = {\"windows-z3\": 120}"));
     assert!(planner.contains("`windows-z3` builds z3 for Windows"));
-    assert!(planner.contains("DIST_PRODUCTS = (\"linux\", \"windows-mingw\", \"macos-runtime\")"));
     let ci = read(".github/workflows/ci.yml");
     assert!(ci.contains("if [ \"$TARGET_OS\" = windows-z3 ]; then"));
-    assert!(ci.contains(
-        "python3 -I scripts/check-cross-artifacts.py windows-z3 \"$RUNNER_TEMP/cross/$TARGET_OS\" 2>&1"
-    ));
     assert!(ci.contains("`windows-z3` (not in `all`, 120 minutes)"));
     assert!(ci.contains("name: cross-${{ matrix.os }}"));
-    // The check step passes no --allow-missing (its comments may name it).
+    // The check step: the checker with --allow-missing, then the status; a
+    // build that is not `built` is an error annotation and a line of the
+    // step summary, and the step does not fail on it.
     let step_at = ci
         .find("      - name: Check the files\n")
         .expect("the check step");
@@ -17609,15 +17630,189 @@ fn ci_cross_windows_z3_is_a_build_of_its_own_checked_without_allow_missing() {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect();
     let step = step.join("\n");
-    assert!(step.contains("windows-z3"), "{step}");
-    assert!(!step.contains("--allow-missing"), "{step}");
-    // The dist job is as it was: it reads no windows-z3.
-    let dist_at = ci.find("\n  dist:\n").expect("the dist job");
-    let dist_end = dist_at
-        + ci[dist_at..]
-            .find("\n  report:\n")
-            .expect("the job after it");
-    assert!(!ci[dist_at..dist_end].contains("windows-z3"));
+    let z3_at = step
+        .find("if [ \"$TARGET_OS\" = windows-z3 ]; then")
+        .unwrap();
+    let z3 = &step[z3_at..z3_at + step[z3_at..].find("\n          fi\n").unwrap()];
+    let want = [
+        "python3 -I scripts/check-cross-artifacts.py windows-z3 \"$RUNNER_TEMP/cross/$TARGET_OS\" --allow-missing 2>&1 \\",
+        "| tee \"$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log\"",
+        "z3_status=\"$(sed -n 1p \"$RUNNER_TEMP/cross/$TARGET_OS/z3-build.txt\")\"",
+        "if [ \"$z3_status\" != built ]; then",
+        "z3_line=\"z3 for Windows was not built ($z3_status); the Windows archive has no z3\"",
+        "echo \"::error title=z3 for Windows::$z3_line\"",
+        "echo \"$z3_line\" >> \"$GITHUB_STEP_SUMMARY\"",
+        "exit",
+    ];
+    let at: Vec<usize> = want
+        .iter()
+        .map(|w| z3.find(w).unwrap_or_else(|| panic!("{w}: {z3}")))
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "{z3}");
+    assert_eq!(z3.matches("--allow-missing").count(), 1, "{z3}");
+    assert!(!z3.contains("exit 1"), "{z3}");
+    // The step runs with pipefail: a checker that fails still fails it.
+    assert!(step.contains("set -o pipefail"), "{step}");
+    // The build step passes --z3-windows from the plan to the windows-z3 entry.
+    assert!(ci.contains("      z3_windows: ${{ steps.plan.outputs.z3_windows }}\n"));
+    assert!(ci.contains("      Z3_WINDOWS: ${{ needs.plan.outputs.z3_windows }}\n"));
+    assert!(ci.contains(
+        "          if [ \"$TARGET_OS\" = windows-z3 ]; then flags+=(--z3-windows \"$Z3_WINDOWS\"); fi\n"
+    ));
+    // The dist job reads cross-windows-z3 into cross/windows-z3.
+    let dist = dist_job_lines().join("\n");
+    assert!(
+        dist.contains(
+            "name: cross-windows-z3\n          path: ${{ runner.temp }}/cross/windows-z3\n"
+        ),
+        "{dist}"
+    );
+}
+
+/// `ci-z3-windows: build|skip` (R6c): the output `z3_windows`, `build`
+/// without the line; a bad value, and the line without `windows-z3` in
+/// ci-cross, are refused. `skip` with `ci-dist: archives` is the skip path
+/// end to end.
+#[test]
+fn ci_z3_windows_is_build_or_skip_and_only_beside_windows_z3() {
+    for (msg, want) in [
+        ("ci-cross: windows-z3\nci-shards: none", "build"),
+        (
+            "ci-cross: windows-z3\nci-z3-windows: build\nci-shards: none",
+            "build",
+        ),
+        (
+            "ci-cross: windows-z3\nci-z3-windows: skip\nci-shards: none",
+            "skip",
+        ),
+        (
+            "ci-cross: windows-z3\nci-z3-windows:   Skip  \nci-shards: none",
+            "skip",
+        ),
+        (
+            "ci-cross: windows-z3\nci-z3-windows:\nci-shards: none",
+            "build",
+        ),
+        // Without windows-z3 and without the line: the default, unused.
+        ("ci-shards: misc", "build"),
+        ("ci-cross: linux\nci-shards: none", "build"),
+    ] {
+        let p = plan(msg, "ci/run").unwrap();
+        assert_eq!(p["z3_windows"], want, "{msg}");
+    }
+    for bad in ["maybe", "builds", "skip build", "none", "0"] {
+        let msg = format!("ci-cross: windows-z3\nci-z3-windows: {bad}\nci-shards: none");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains(&format!("ci-z3-windows: '{bad}' (build or skip)")),
+            "{bad}: {e}"
+        );
+    }
+    for msg in [
+        "ci-z3-windows: skip\nci-shards: misc",
+        "ci-z3-windows: build\nci-shards: misc",
+        "ci-cross: windows-mingw\nci-z3-windows: skip\nci-shards: none",
+        "ci-cross: all\nci-z3-windows: skip",
+        "ci-dist: archives from 123\nci-z3-windows: skip\nci-shards: misc",
+    ] {
+        let e = plan(msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains("ci-z3-windows needs windows-z3 in ci-cross"),
+            "{msg}: {e}"
+        );
+    }
+    // The skip path, end to end: the four systems, the archives, skip.
+    let msg = format!(
+        "ci-cross: {DIST_SYSTEMS}\nci-dist: archives\nci-z3-windows: skip\nci-shards: none"
+    );
+    let p = plan(&msg, "ci/run").unwrap();
+    assert_eq!(
+        (p["dist"].as_str(), p["z3_windows"].as_str()),
+        ("archives", "skip")
+    );
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("    ci-z3-windows: build|skip"));
+    assert!(planner.contains("Z3_WINDOWS_VALUES = (\"build\", \"skip\")"));
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("#   ci-z3-windows: build|skip"));
+}
+
+/// The job `z3-windows` ("z3 for Windows", R6c) makes a run whose ci-cross
+/// holds windows-z3 end red unless z3 for Windows was built: after the plan,
+/// the cross job and the dist job, always, it downloads `cross-windows-z3`
+/// and fails when the artifact is missing or its z3-build.txt does not say
+/// `built`; a few minutes at most.
+#[test]
+fn the_z3_windows_job_fails_the_run_unless_z3_for_windows_was_built() {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = ci_jobs(&ci);
+    let names: Vec<&str> = jobs.iter().map(|(n, _)| n.as_str()).collect();
+    let at = names
+        .iter()
+        .position(|n| *n == "z3-windows")
+        .expect("the job z3-windows");
+    assert!(names.iter().position(|n| *n == "dist").unwrap() < at);
+    let job = &jobs[at].1;
+    let text = job.join("\n");
+    for want in [
+        "    name: z3 for Windows",
+        "    needs: [plan, cross, dist]",
+        "    if: ${{ always() && contains(format(',{0},', needs.plan.outputs.cross), ',windows-z3,') }}",
+        "    runs-on: ubuntu-24.04",
+        "    timeout-minutes: 5",
+    ] {
+        assert!(job.iter().any(|l| l == want), "{want}: {text}");
+    }
+    // The download may fail (a missing artifact): the next step says so and fails.
+    let get = position_of(job, "actions/download-artifact@");
+    assert_eq!(job[get - 2].trim(), "- id: get");
+    assert_eq!(job[get - 1].trim(), "continue-on-error: true");
+    assert_eq!(job[get + 1].trim(), "with:");
+    assert_eq!(job[get + 2].trim(), "name: cross-windows-z3");
+    assert_eq!(job[get + 3].trim(), "path: ${{ runner.temp }}/z3-windows");
+    let check = position_of(job, "- name: Check that z3 for Windows was built");
+    assert!(get < check);
+    let step = job[check..].join("\n");
+    let want = [
+        "f=\"$RUNNER_TEMP/z3-windows/z3-build.txt\"",
+        "if [ ! -f \"$f\" ]; then",
+        "echo \"::error title=z3 for Windows::the artifact cross-windows-z3 (or its z3-build.txt) is missing: z3 for Windows was not built\"",
+        "exit 1",
+        "z3_status=\"$(sed -n 1p \"$f\")\"",
+        "z3_status=\"$(printf '%s' \"$z3_status\" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-40)\"",
+        "if [ \"$z3_status\" != built ]; then",
+        "echo \"::error title=z3 for Windows::z3 for Windows was not built ($z3_status); the Windows archive has no z3\"",
+        "exit 1",
+        "echo \"z3 for Windows was built\"",
+    ];
+    let mut from = 0;
+    for w in want {
+        let i = step[from..]
+            .find(w)
+            .unwrap_or_else(|| panic!("{w}: {step}"));
+        from += i + w.len();
+    }
+    // Nothing else: no checkout, no cache, no Docker, no permissions.
+    for refused in [
+        "actions/checkout@",
+        "actions/cache",
+        "docker ",
+        "permissions",
+    ] {
+        assert!(!text.contains(refused), "{refused}: {text}");
+    }
+    assert_eq!(text.matches("uses: ").count(), 1, "{text}");
+    // The same SHA of download-artifact as the other jobs (one per action).
+    let sha = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter_map(|l| l.split("actions/download-artifact@").nth(1))
+            .map(|r| r.split_whitespace().next().unwrap().to_string())
+            .collect()
+    };
+    let mut all = sha(&ci);
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 1, "{all:?}");
 }
 
 /// The checker's windows-z3 (R6a): its self-test cases (pinned here and run),
