@@ -328,6 +328,7 @@ jobs:
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
       dist: ${{ steps.plan.outputs.dist }}
       dist_run: ${{ steps.plan.outputs.dist_run }}
+      z3: ${{ steps.plan.outputs.z3 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -704,15 +705,37 @@ jobs:
           fail-on-cache-miss: true
       - name: Restore the file times
         run: python3 -I scripts/ci-mtime.py
+      # `ci-z3: <version>` (FEAT-0347, R6b; 10-testing.md §6): the tests of
+      # every shard of the run use the pinned Linux z3 of that version, which
+      # scripts/ci-docker.sh mounts read-only (CIRKA_Z3_DIR) and names to the
+      # tests (CIRKA_Z3). Before the first `ci-docker.sh run`, so that the
+      # check below also has it set: nothing may be recompiled for it.
+      - name: Fetch the pinned z3 (ci-z3)
+        if: needs.plan.outputs.z3 != ''
+        env:
+          Z3: ${{ needs.plan.outputs.z3 }}
+        run: |
+          python3 -I scripts/ci-z3.py "$Z3" "$RUNNER_TEMP/cirka-z3"
+          echo "CIRKA_Z3_DIR=$RUNNER_TEMP/cirka-z3" >> "$GITHUB_ENV"
       - name: Check that nothing is recompiled
         if: matrix.name != 'lint'
         run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh fresh 2>&1 | tee "$RUNNER_TEMP/ci-logs/fresh.log"
       - name: Run ${{ matrix.name }}
         env:
           CMDS: ${{ matrix.cmds }}
+          Z3: ${{ needs.plan.outputs.z3 }}
         run: |
           set -o pipefail
           status=0
+          # Which z3 the tests use, from inside the container: the pinned one
+          # with `ci-z3` (CIRKA_Z3), else the image's. With `ci-z3` a z3 that
+          # does not run stops the job here.
+          if ! scripts/ci-docker.sh run bash -c 'echo "ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset, the image z3 is $(command -v z3 || echo missing)}"; "${CIRKA_Z3:-z3}" --version' 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log"; then
+            if [ -n "$Z3" ]; then
+              echo "::error::the z3 of ci-z3 does not run"
+              exit 1
+            fi
+          fi
           while IFS= read -r cmd; do
             read -ra args <<<"$cmd"
             echo "::group::scripts/ci.sh $cmd"

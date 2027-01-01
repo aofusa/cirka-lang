@@ -15529,3 +15529,428 @@ fn dist_products_runs_no_docker_command() {
         );
     }
 }
+
+// ---- `ci-z3` (FEAT-0347, unit R6b) ----
+//
+// The control line `ci-z3: <version>` makes the test jobs use the pinned Linux
+// z3 (scripts/ci-z3.py, tests in tests/dist.rs) for the proof tests of the
+// `cirkalang-rest` shard (`tests/achc/verify` does not exist yet).
+
+#[test]
+fn ci_z3_is_the_version_and_empty_without_the_line() {
+    for shards in [
+        "ci-shards: lint,misc,unit,cirkalang-rest",
+        "ci-shards: cirkalang-rest",
+        "ci-shards: all",
+        "",
+    ] {
+        let msg = format!("x\nci-z3: 4.8.16\n{shards}");
+        let p = plan(&msg, "ci/lane-x").unwrap_or_else(|e| panic!("{shards}: {e}"));
+        assert_eq!(p["z3"], "4.8.16", "{shards}");
+        assert_eq!(p["tests"], "1", "{shards}");
+    }
+    // Spaces around the value do not matter; `none` and an empty value are no
+    // request.
+    assert_eq!(plan("ci-z3:   4.8.16  ", "ci/run").unwrap()["z3"], "4.8.16");
+    for none in ["ci-z3: none", "ci-z3:", "ci-z3: NONE"] {
+        assert_eq!(plan(none, "ci/run").unwrap()["z3"], "", "{none}");
+    }
+    // Without the line the output is there and empty; nothing else changes.
+    let p = plan("test commit", "ci/lane-x").unwrap();
+    assert_eq!(p["z3"], "");
+    assert_eq!(p["parallel"], "3");
+    let with = plan("ci-z3: 4.8.16", "ci/lane-x").unwrap();
+    for k in [
+        "matrix", "parallel", "early", "tests", "full", "cross", "dist",
+    ] {
+        assert_eq!(with[k], p[k], "{k}");
+    }
+    // The line is in the run's filter-free plan too: `full` stays true.
+    assert_eq!(with["full"], "true");
+}
+
+#[test]
+fn ci_z3_refuses_a_version_that_is_malformed() {
+    // Four numbers are one too many (built here, so that no line of the file
+    // holds a dotted quad).
+    let four = ["4", "8", "16", "1"].join(".");
+    for v in [
+        four.as_str(),
+        "4.8",
+        "4",
+        "v4.8.16",
+        "4.8.x",
+        "04.8.16",
+        "4,8,16",
+        "latest",
+        "4.8.16-1",
+        "4.8.16 4.8.15",
+        "4..16",
+    ] {
+        let msg = format!("ci-z3: {v}\nci-shards: cirkalang-rest");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains("ci-z3") && e.contains("not a version"),
+            "{v}: {e}"
+        );
+    }
+}
+
+#[test]
+fn ci_z3_refuses_a_version_without_a_linux_archive_in_the_pins() {
+    let pins = read("dist/pins.toml");
+    assert!(pins.contains("[z3-4.8.16.linux-x86_64]"));
+    // 4.8.12 is the image's, in the group [z3]; 4.8.17 is [z3-complete]: the
+    // tables of the form [z3-<version>.linux-x86_64] are the ones that count.
+    for v in ["4.8.99", "4.8.15", "4.8.12", "4.8.17", "5.0.0", "0.0.0"] {
+        let msg = format!("ci-z3: {v}\nci-shards: cirkalang-rest");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains(&format!("[z3-{v}.linux-x86_64]")) && e.contains("dist/pins.toml"),
+            "{v}: {e}"
+        );
+    }
+}
+
+#[test]
+fn ci_z3_is_refused_with_bless_and_without_the_shard_that_runs_the_proofs() {
+    let e = plan(
+        "ci-z3: 4.8.16\nci-mode: bless\nci-shards: cirkalang-rest",
+        "ci/run",
+    )
+    .unwrap_err();
+    assert!(e.contains("ci-z3") && e.contains("bless"), "{e}");
+    // `all` in bless mode has the shard too: the mode is what is refused.
+    let e = plan("ci-z3: 4.8.16\nci-mode: bless", "ci/run").unwrap_err();
+    assert!(e.contains("ci-z3") && e.contains("bless"), "{e}");
+    // A run whose test shards leave cirkalang-rest out.
+    let bench_alone = format!("ci-z3: 4.8.16\nci-bench: {BENCH_SHA}");
+    for msg in [
+        "ci-z3: 4.8.16\nci-shards: unit",
+        "ci-z3: 4.8.16\nci-shards: lint,misc,unit",
+        "ci-z3: 4.8.16\nci-shards: cirkalang-run",
+        "ci-z3: 4.8.16\nci-shards: lint",
+        "ci-z3: 4.8.16\nci-shards: none\nci-cross: linux",
+        // The speed comparison alone has the lint and nothing else.
+        bench_alone.as_str(),
+    ] {
+        let e = plan(msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains("ci-z3") && e.contains("cirkalang-rest"),
+            "{msg}: {e}"
+        );
+    }
+    // With the shard beside the speed comparison it is accepted.
+    let p = plan(
+        &format!("ci-z3: 4.8.16\nci-bench: {BENCH_SHA}\nci-shards: cirkalang-rest"),
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["z3"], "4.8.16");
+}
+
+/// Every `.rs` file under `dir` (no link is followed; `target` is skipped).
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let Ok(t) = e.file_type() else { continue };
+        let p = e.path();
+        if t.is_dir() && e.file_name() != "target" && e.file_name() != "node_modules" {
+            rust_files(&p, out);
+        } else if t.is_file() && p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The text of the step of the workflow that starts at `head` (its `- name:`
+/// line): up to the next step of the same job.
+fn step_of<'a>(ci: &'a str, head: &str) -> &'a str {
+    let at = ci.find(head).unwrap_or_else(|| panic!("no step {head}"));
+    let rest = &ci[at + head.len()..];
+    let end = rest.find("\n      - ").map_or(rest.len(), |i| i + 1);
+    &rest[..end]
+}
+
+#[test]
+fn the_test_job_fetches_the_pinned_z3_before_it_runs_anything_in_the_container() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("z3: ${{ steps.plan.outputs.z3 }}"));
+    let head = "      - name: Fetch the pinned z3 (ci-z3)\n";
+    assert_eq!(ci.matches(head).count(), 1);
+    let step = step_of(&ci, head);
+    assert!(step.contains("if: needs.plan.outputs.z3 != ''"), "{step}");
+    assert!(step.contains("Z3: ${{ needs.plan.outputs.z3 }}"), "{step}");
+    assert!(
+        step.contains("python3 -I scripts/ci-z3.py \"$Z3\" \"$RUNNER_TEMP/cirka-z3\""),
+        "{step}"
+    );
+    assert!(
+        step.contains("echo \"CIRKA_Z3_DIR=$RUNNER_TEMP/cirka-z3\" >> \"$GITHUB_ENV\""),
+        "{step}"
+    );
+    assert!(!step.contains("continue-on-error"), "{step}");
+    // It is a step of the test job, before the first `ci-docker.sh run` and
+    // before the steps that check and run.
+    let start = ci.find("\n  test:\n").expect("the test job");
+    let end = ci[start..].find("\n  cross:\n").expect("the cross job") + start;
+    let job = &ci[start..end];
+    let at = job.find(head).expect("in the test job");
+    let first_run = job.find("scripts/ci-docker.sh run").unwrap();
+    assert!(
+        at < first_run,
+        "the step comes after a run in the container"
+    );
+    for later in [
+        "      - name: Check that nothing is recompiled\n",
+        "      - name: Run ${{ matrix.name }}\n",
+    ] {
+        assert!(at < job.find(later).unwrap(), "{later}");
+    }
+    // No other step sets CIRKA_Z3_DIR or CIRKA_Z3.
+    assert_eq!(ci.matches("CIRKA_Z3_DIR=").count(), 1);
+    assert!(!ci.contains("CIRKA_Z3: "), "a job-wide CIRKA_Z3");
+    // The step is not continue-on-error, and no step is.
+    for line in ci.lines() {
+        assert!(
+            !line.trim_start().starts_with("continue-on-error"),
+            "{line}"
+        );
+    }
+    // The nothing-is-recompiled check runs in the container with CIRKA_Z3
+    // set: no Rust source names the variable in `env!`, `option_env!` or
+    // `rerun-if-env-changed`, so cargo's fingerprints do not depend on it.
+    let mut files = vec![];
+    for top in ["crates", "tests", "lib", "examples", "apps", "selfhost"] {
+        rust_files(&root().join(top), &mut files);
+    }
+    assert!(files.len() > 100, "{} files", files.len());
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("CIRKA_Z3") && !line.trim_start().starts_with("//") {
+                assert!(
+                    !line.contains("env!(") && !line.contains("rerun-if-env-changed"),
+                    "{}:{}: {line}",
+                    f.display(),
+                    n + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_test_step_prints_the_z3_the_tests_use_before_the_commands_of_the_shard() {
+    let ci = read(".github/workflows/ci.yml");
+    let step = step_of(&ci, "      - name: Run ${{ matrix.name }}\n");
+    let print = step
+        .find("\"${CIRKA_Z3:-z3}\" --version")
+        .expect("the version print");
+    assert!(
+        step.contains("echo \"ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset,"),
+        "{step}"
+    );
+    // Inside the container, into the shard's log, before the while loop.
+    assert!(
+        step.contains("scripts/ci-docker.sh run bash -c '"),
+        "{step}"
+    );
+    assert!(
+        step.contains("tee -a \"$RUNNER_TEMP/ci-logs/$SHARD.log\""),
+        "{step}"
+    );
+    assert!(
+        print < step.find("while IFS= read -r cmd").unwrap(),
+        "{step}"
+    );
+    // With the line, a z3 that does not run fails the step; without it, the
+    // print is only information.
+    assert!(step.contains("Z3: ${{ needs.plan.outputs.z3 }}"), "{step}");
+    assert!(step.contains("if [ -n \"$Z3\" ]; then"), "{step}");
+    assert!(step.contains("exit 1"), "{step}");
+    // The line the counts step forbids in a skip line is not one: it has no
+    // word `skipped`.
+    assert!(!step.contains("skipped"), "{step}");
+}
+
+/// Runs `scripts/ci-docker.sh run <cmd>` with a `docker` that logs each
+/// argument on a line; `env` is set, `unset` removed. Returns the status,
+/// stderr and the arguments of the one call of docker (empty when none).
+fn ci_docker_run(name: &str, env: &[(&str, &str)], unset: &[&str]) -> (i32, String, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fresh(name);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("docker.log");
+    let fake = bin.join("docker");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_DOCKER_LOG\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut cmd = Command::new("bash");
+    cmd.arg(root().join("scripts/ci-docker.sh"))
+        .args(["run", "true"])
+        .env("PATH", path)
+        .env("FAKE_DOCKER_LOG", &log)
+        .env("CI_CARGO_REGISTRY", dir.join("registry"))
+        .env_remove("CIRKA_DOCKER_MEMORY")
+        .env_remove("CIRKA_Z3")
+        .env_remove("CIRKA_Z3_DIR");
+    for k in unset {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let args = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        args,
+    )
+}
+
+#[test]
+fn ci_docker_mounts_the_z3_read_only_and_names_it_only_with_ci_z3_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fresh("z3dir");
+    let good = dir.join("cirka-z3");
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::write(good.join("z3"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(good.join("z3"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mount = format!("{}:/opt/cirka-z3:ro", good.display());
+    let (code, stderr, args) =
+        ci_docker_run("z3a", &[("CIRKA_Z3_DIR", good.to_str().unwrap())], &[]);
+    assert_eq!(code, 0, "{stderr}");
+    let at = args
+        .iter()
+        .position(|a| *a == mount)
+        .unwrap_or_else(|| panic!("{args:?}"));
+    assert_eq!(args[at - 1], "-v", "{args:?}");
+    let e = args
+        .iter()
+        .position(|a| a == "CIRKA_Z3=/opt/cirka-z3/z3")
+        .expect("the variable");
+    assert_eq!(args[e - 1], "-e", "{args:?}");
+    // The checkout is still mounted, and the command still runs.
+    assert!(args.iter().any(|a| a.ends_with(":/work")), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("true"), "{args:?}");
+    // Without the variable, and with an empty one: neither the mount nor the
+    // name; a CIRKA_Z3 of the host is not passed on either.
+    for (what, env) in [
+        ("unset", vec![("CIRKA_Z3", "/host/z3")]),
+        (
+            "empty",
+            vec![("CIRKA_Z3_DIR", ""), ("CIRKA_Z3", "/host/z3")],
+        ),
+    ] {
+        let (code, stderr, args) = ci_docker_run("z3b", &env, &[]);
+        assert_eq!(code, 0, "{what}: {stderr}");
+        assert!(!args.is_empty(), "{what}: docker was not called");
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("/opt/cirka-z3") || a.contains("CIRKA_Z3")),
+            "{what}: {args:?}"
+        );
+    }
+    // A directory that cannot be mounted as it is, or has no z3: status 2,
+    // and docker is not called.
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let not_exec = dir.join("not-exec");
+    std::fs::create_dir_all(&not_exec).unwrap();
+    std::fs::write(not_exec.join("z3"), "x").unwrap();
+    std::fs::set_permissions(not_exec.join("z3"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let z3_dir_named_z3 = dir.join("dirz3");
+    std::fs::create_dir_all(z3_dir_named_z3.join("z3")).unwrap();
+    for (what, value, want) in [
+        ("relative", "cirka-z3".to_string(), "absolute"),
+        ("colon", format!("{}:/etc", good.display()), "':'"),
+        ("comma", format!("{},readonly", good.display()), "','"),
+        ("space", format!("{} x", good.display()), "a space"),
+        ("no z3", empty.display().to_string(), "no executable z3"),
+        (
+            "not executable",
+            not_exec.display().to_string(),
+            "no executable z3",
+        ),
+        (
+            "a directory named z3",
+            z3_dir_named_z3.display().to_string(),
+            "no executable z3",
+        ),
+        (
+            "absent",
+            dir.join("absent").display().to_string(),
+            "no executable z3",
+        ),
+    ] {
+        let (code, stderr, args) = ci_docker_run("z3c", &[("CIRKA_Z3_DIR", value.as_str())], &[]);
+        assert_eq!(code, 2, "{what}: {stderr}");
+        assert!(stderr.contains(want), "{what}: {stderr}");
+        assert!(args.is_empty(), "{what}: {args:?}");
+    }
+}
+
+#[test]
+fn ci_docker_sets_ci_z3_only_inside_the_block_of_ci_z3_dir() {
+    let docker = read("scripts/ci-docker.sh");
+    // The loop of plain variables does not name it.
+    let for_line = docker
+        .lines()
+        .find(|l| l.trim_start().starts_with("for v in CIRKA_TEST_NOCAPTURE"))
+        .expect("the loop");
+    assert!(!for_line.contains("CIRKA_Z3"), "{for_line}");
+    // Each line that names the solver or the mount is inside
+    // `if [ -n "${CIRKA_Z3_DIR:-}" ]; then ... fi`.
+    let open = docker
+        .find("if [ -n \"${CIRKA_Z3_DIR:-}\" ]; then")
+        .expect("the block");
+    let close = docker[open..].find("\n        fi\n").expect("its end") + open;
+    let block = &docker[open..close];
+    assert!(
+        block.contains("-v \"$CIRKA_Z3_DIR:/opt/cirka-z3:ro\""),
+        "{block}"
+    );
+    assert!(block.contains("-e CIRKA_Z3=/opt/cirka-z3/z3"), "{block}");
+    assert_eq!(docker.matches("-v \"$CIRKA_Z3_DIR").count(), 1);
+    let outside = format!("{}{}", &docker[..open], &docker[close..]);
+    for line in outside.lines() {
+        assert!(
+            line.trim_start().starts_with('#') || !line.contains("CIRKA_Z3"),
+            "{line}"
+        );
+    }
+    // It is a variable of CI only, like CIRKA_TEST_FILTER: not in the sample.
+    assert!(!read(".env.sample").contains("CIRKA_Z3_DIR"));
+    // The header says what it does.
+    assert!(docker.contains("CIRKA_Z3_DIR"));
+    assert!(docker.contains("read-only at /opt/cirka-z3"));
+}
+
+#[test]
+fn the_docs_name_the_ci_z3_line_and_the_missing_achc_verify() {
+    let testing = read("docs/design/10-testing.md");
+    assert!(testing.contains("ci-z3: 4.8.16"));
+    assert!(testing.contains("tests/achc/verify"));
+    let dist = read("docs/design/23-distribution.md");
+    assert!(dist.contains("ci-z3: 4.8.16"));
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("ci-z3: <version>"));
+}

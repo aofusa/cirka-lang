@@ -6041,3 +6041,384 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     assert!(read(".github/workflows/ci.yml").contains("--allow-stand-ins"));
 }
+
+// ---- scripts/ci-z3.py (FEAT-0347, unit R6b) ----
+//
+// The pinned Linux z3 of the control line `ci-z3`, with fake pins and fake
+// zips (tests/dist/make_z3_inputs.py). Nothing is downloaded: `--zip` gives a
+// local file that goes through the same checks.
+
+const Z3_SCRIPT: &str = "scripts/ci-z3.py";
+const Z3_HELPER: &str = "tests/dist/make_z3_inputs.py";
+
+struct Z3Case {
+    dir: Tmp,
+}
+
+impl Z3Case {
+    fn new(name: &str) -> Z3Case {
+        let dir = fresh(name);
+        let r = python(Z3_HELPER, &root(), &[dir.join("in").to_str().unwrap()]);
+        assert_eq!(r.code, 0, "make_z3_inputs.py: {}", r.stderr);
+        Z3Case { dir }
+    }
+
+    fn input(&self, name: &str) -> PathBuf {
+        self.dir.join("in").join(name)
+    }
+
+    fn dest(&self) -> PathBuf {
+        self.dir.join("dest")
+    }
+
+    /// `ci-z3.py 4.8.16 DEST --pins <zip>.<why>pins.toml --zip <zip>.zip`.
+    fn run(&self, zip: &str, why: &str) -> Out {
+        let pins = if why.is_empty() {
+            format!("{zip}.pins.toml")
+        } else {
+            format!("{zip}.{why}.pins.toml")
+        };
+        self.run_with(
+            "4.8.16",
+            &self.input(&pins),
+            &self.input(&format!("{zip}.zip")),
+        )
+    }
+
+    fn run_with(&self, version: &str, pins: &Path, zip: &Path) -> Out {
+        python(
+            Z3_SCRIPT,
+            &self.dir,
+            &[
+                version,
+                self.dest().to_str().unwrap(),
+                "--pins",
+                pins.to_str().unwrap(),
+                "--zip",
+                zip.to_str().unwrap(),
+            ],
+        )
+    }
+
+    /// The names in the destination directory.
+    fn left(&self) -> Vec<String> {
+        let mut v: Vec<String> = match std::fs::read_dir(self.dest()) {
+            Ok(d) => d
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => vec![],
+        };
+        v.sort();
+        v
+    }
+}
+
+#[test]
+fn ci_z3_writes_only_the_solver_with_mode_0755_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Z3Case::new("z3-good");
+    let zip = std::fs::read(c.input("good.zip")).unwrap();
+    // A stale z3 of an earlier run is replaced; the directory is made with
+    // its parents.
+    let dest = c.dir.join("a/b/dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("z3"), b"old").unwrap();
+    std::fs::set_permissions(dest.join("z3"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let r = python(
+        Z3_SCRIPT,
+        &c.dir,
+        &[
+            "4.8.16",
+            dest.to_str().unwrap(),
+            "--pins",
+            c.input("good.pins.toml").to_str().unwrap(),
+            "--zip",
+            c.input("good.zip").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "ci-z3: z3 4.8.16 ({} bytes, sha256 {}) at {}/z3\n",
+            zip.len(),
+            sha256(&zip),
+            dest.display()
+        ),
+        "{}",
+        r.stdout
+    );
+    let z3 = dest.join("z3");
+    assert_eq!(
+        std::fs::read(&z3).unwrap(),
+        std::fs::read(c.input("solver.bin")).unwrap()
+    );
+    let meta = std::fs::symlink_metadata(&z3).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o755);
+    // Nothing else: not the library, the licence or a temporary file.
+    let names: Vec<String> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["z3"], "{names:?}");
+}
+
+#[test]
+fn ci_z3_refuses_a_wrong_size_or_sha256_before_it_opens_the_zip() {
+    // The bytes that are no zip have the right size and sha256 in "garbage":
+    // the refusals below come from the pin, so they are not "not a zip".
+    for zip in ["good", "garbage"] {
+        let c = Z3Case::new("z3-size");
+        let r = c.run(zip, "size");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains("bytes, the pin says") && !r.stderr.contains("zip:"),
+            "{zip}: {}",
+            r.stderr
+        );
+        assert!(r.stdout.is_empty(), "{}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+        let r = c.run(zip, "sha");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains("sha256")
+                && r.stderr.contains("the pin says")
+                && !r.stderr.contains("zip:"),
+            "{zip}: {}",
+            r.stderr
+        );
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+    // With the right size and sha256, the zip is opened and is not one.
+    let c = Z3Case::new("z3-garbage");
+    let r = c.run("garbage", "");
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("not a readable zip"), "{}", r.stderr);
+    assert!(c.left().is_empty(), "{:?}", c.left());
+    // The size is checked first: a file that is wrong in both says the size.
+    let r = c.run_with(
+        "4.8.16",
+        &c.input("good.size.pins.toml"),
+        &c.input("garbage.zip"),
+    );
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("bytes, the pin says"), "{}", r.stderr);
+    // A file that is not there.
+    let r = c.run_with("4.8.16", &c.input("good.pins.toml"), &c.input("absent.zip"));
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("not a file"), "{}", r.stderr);
+}
+
+#[test]
+fn ci_z3_refuses_a_zip_without_exactly_one_regular_bin_z3_under_one_top() {
+    for (zip, want) in [
+        ("two-tops", "2 members named bin/z3"),
+        ("twice", "2 members named bin/z3"),
+        ("link", "not a regular file"),
+        ("none", "no member TOP/bin/z3"),
+        ("deep", "not of the form TOP/bin/z3"),
+        ("no-top", "not of the form TOP/bin/z3"),
+        ("dir", "no member TOP/bin/z3"),
+        ("empty-member", "0 bytes"),
+    ] {
+        let c = Z3Case::new("z3-members");
+        // A z3 of an earlier run does not survive a refusal.
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run(zip, "");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains(want), "{zip}: {}", r.stderr);
+        assert!(r.stdout.is_empty(), "{zip}: {}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+}
+
+#[test]
+fn ci_z3_refuses_a_pin_that_is_not_https_or_is_malformed_with_exit_2() {
+    let c = Z3Case::new("z3-pins");
+    let table = "[z3-4.8.16.linux-x86_64]";
+    let r = c.run("good", "http");
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains(table) && r.stderr.contains("https"),
+        "{}",
+        r.stderr
+    );
+    assert!(c.left().is_empty(), "{:?}", c.left());
+    let good = std::fs::read_to_string(c.input("good.pins.toml")).unwrap();
+    let sha = sha256(&std::fs::read(c.input("good.zip")).unwrap());
+    let size = std::fs::metadata(c.input("good.zip")).unwrap().len();
+    for (what, text) in [
+        (
+            "size as a string",
+            good.replace(&format!("size = {size}"), &format!("size = \"{size}\"")),
+        ),
+        (
+            "size zero",
+            good.replace(&format!("size = {size}"), "size = 0"),
+        ),
+        (
+            "size negative",
+            good.replace(&format!("size = {size}"), "size = -5"),
+        ),
+        (
+            "size a float",
+            good.replace(&format!("size = {size}"), &format!("size = {size}.0")),
+        ),
+        ("no size", good.replace(&format!("size = {size}\n"), "")),
+        (
+            "sha256 in capitals",
+            good.replace(&sha, &sha.to_uppercase()),
+        ),
+        ("sha256 short", good.replace(&sha, &sha[..63])),
+        (
+            "no sha256",
+            good.replace(&format!("sha256 = \"{sha}\"\n"), ""),
+        ),
+        (
+            "no url",
+            good.replace("url = \"https://example.invalid/z3-4.8.16.zip\"\n", ""),
+        ),
+        (
+            "url with a space",
+            good.replace("z3-4.8.16.zip", "z3 4.8.16.zip"),
+        ),
+        (
+            "another version",
+            good.replace("version = \"4.8.16\"", "version = \"4.8.15\""),
+        ),
+        (
+            "no linux archive",
+            good.replace("linux-x86_64", "windows-x86_64"),
+        ),
+        ("not toml", "[z3-4.8.16\nsize=".to_string()),
+    ] {
+        assert_ne!(text, good, "{what}: the replacement did nothing");
+        let p = c.dir.join("bad.pins.toml");
+        std::fs::write(&p, text).unwrap();
+        let r = c.run_with("4.8.16", &p, &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{what}: {}{}", r.stdout, r.stderr);
+        // The message names the pins file and, but for a file that is not
+        // TOML, the table.
+        assert!(r.stderr.contains("bad.pins.toml"), "{what}: {}", r.stderr);
+        assert!(
+            what == "not toml" || r.stderr.contains("z3-4.8.16"),
+            "{what}: {}",
+            r.stderr
+        );
+        assert!(c.left().is_empty(), "{what}: {:?}", c.left());
+    }
+    // A pins file that is not there.
+    let r = c.run_with("4.8.16", &c.input("absent.toml"), &c.input("good.zip"));
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    // A version that the pins do not have, or that only another table has.
+    for v in ["4.8.99", "4.8.15", "5.0.0"] {
+        let r = c.run_with(v, &c.input("good.pins.toml"), &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{v}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains(&format!("[z3-{v}.linux-x86_64]")),
+            "{v}: {}",
+            r.stderr
+        );
+    }
+}
+
+#[test]
+fn ci_z3_takes_only_three_dot_separated_numbers_as_a_version() {
+    let c = Z3Case::new("z3-version");
+    // Four numbers are one too many (built here, so that no line of the file
+    // holds a dotted quad).
+    let four = ["4", "8", "16", "1"].join(".");
+    for v in [
+        four.as_str(),
+        "4.8",
+        "4",
+        "v4.8.16",
+        "4.8.x",
+        "04.8.16",
+        "4.08.16",
+        "4,8,16",
+        "4.8.16 ",
+        " 4.8.16",
+        "4.8.16\n",
+        "4.8.16-1",
+        "latest",
+        "",
+        "..",
+    ] {
+        let r = c.run_with(v, &c.input("good.pins.toml"), &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{v:?}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("is not a version"), "{v:?}: {}", r.stderr);
+        assert!(c.left().is_empty(), "{v:?}: {:?}", c.left());
+    }
+    // A missing argument is a usage error too.
+    let r = python(Z3_SCRIPT, &c.dir, &["4.8.16"]);
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+}
+
+#[test]
+fn ci_z3_reads_the_real_pins_of_the_repository() {
+    // The default pins file is dist/pins.toml: a zip that is not the pinned
+    // one is refused by the pin's size, after the table was found.
+    let c = Z3Case::new("z3-real");
+    let r = python(
+        Z3_SCRIPT,
+        &c.dir,
+        &[
+            "4.8.16",
+            c.dest().to_str().unwrap(),
+            "--zip",
+            c.input("good.zip").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("bytes, the pin says"), "{}", r.stderr);
+    let pins = read("dist/pins.toml");
+    let at = pins.find("[z3-4.8.16.linux-x86_64]").expect("the pin");
+    let size_line = pins[at..]
+        .lines()
+        .find(|l| l.starts_with("size = "))
+        .unwrap();
+    let size = size_line.trim_start_matches("size = ").trim();
+    assert!(
+        r.stderr.contains(&format!("the pin says {size}")),
+        "{size}: {}",
+        r.stderr
+    );
+    assert!(c.left().is_empty(), "{:?}", c.left());
+}
+
+#[test]
+fn ci_z3_follows_a_redirect_only_to_https() {
+    for (url, want) in [
+        (
+            "http://example.invalid/z3.zip",
+            "refused: the download is redirected to 'http://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "ftp://example.invalid/z3.zip",
+            "refused: the download is redirected to 'ftp://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "HTTP://example.invalid/z3.zip",
+            "refused: the download is redirected to 'HTTP://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "file:///etc/passwd",
+            "refused: the download is redirected to 'file:///etc/passwd', which is not https",
+        ),
+        (
+            "https://example.invalid/z3.zip",
+            "followed: https://example.invalid/z3.zip",
+        ),
+    ] {
+        let r = python(
+            Z3_HELPER,
+            &root(),
+            &["redirect", root().join(Z3_SCRIPT).to_str().unwrap(), url],
+        );
+        assert_eq!(r.code, 0, "{url}: {}", r.stderr);
+        assert_eq!(r.stdout.trim_end(), want, "{url}");
+    }
+}

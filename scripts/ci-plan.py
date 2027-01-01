@@ -100,6 +100,29 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              x10 (at most 360 minutes). Refused with
                              `ci-mode: bless`, `ci-bench`,
                              `ci-bootstrap-measure` and `ci-dense-bench`
+    ci-z3: <version>         run every test job with the pinned Linux z3 of
+                             that version (FEAT-0347, R6b; scripts/ci-z3.py,
+                             10-testing.md §6): the test job fetches the zip
+                             `[z3-<version>.linux-x86_64]` of dist/pins.toml
+                             (the archives' z3, 4.8.16, ADR-422), checks its
+                             size and SHA-256 and sets CIRKA_Z3 to it inside
+                             the container (scripts/ci-docker.sh,
+                             CIRKA_Z3_DIR); CIRKA_VERIFY_RLIMIT keeps its
+                             development value. It is to compare the
+                             `cirkalang-rest` results with those of the
+                             image's z3 (23-distribution.md §14, item 18):
+                             the proof tests `cirkalang_verify` and
+                             `cirkalang_verify_libraries` are there
+                             (tests/achc/verify does not exist yet). The
+                             version must be three dot-separated numbers and
+                             have a linux-x86_64 archive in dist/pins.toml,
+                             read here; refused with `ci-mode: bless`
+                             (expected outputs must not be blessed with
+                             another z3) and when the run's test shards do
+                             not include `cirkalang-rest` (the line would do
+                             nothing). Without the line the image's z3 (the
+                             development one) is used; `ci-z3: 4.8.12` is
+                             refused (its group [z3] is not of this form)
     ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards, the
                              apps shards too (their entries go through the
                              same filter, FEAT-1054): the
@@ -110,7 +133,7 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              `ci-shards: cirkalang-run`
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
-`matrix` (the JSON of `strategy.matrix`), `memcheck` ("1" or "0"), `cases`, `bench` (the base commit of
+`matrix` (the JSON of `strategy.matrix`), `memcheck` ("1" or "0"), `cases`, `z3` (the version of `ci-z3`, or empty), `bench` (the base commit of
 `ci-bench`, or empty), `bootstrap_measure` and `dense_bench` ("1" or "0"; the job `bench`
 runs when `bench` is not empty or one of these is "1"), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
@@ -167,6 +190,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 
 
 def whole(rx, text, flags=0):
@@ -350,6 +374,18 @@ DIST_RUN_MAX = 9007199254740991
 DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([1-9][0-9]{0,15}))?", re.I | re.A)
 
 
+# `ci-z3: <version>` (FEAT-0347, R6b): three dot-separated numbers, and the
+# Linux archive of that version in dist/pins.toml, whose table
+# `[z3-<version>.linux-x86_64]` TOML reads as the keys z3-<major>, <minor>,
+# <patch> and linux-x86_64, one in the next (scripts/ci-z3.py reads it the same
+# way; `python3 -I` cannot import it).
+Z3_VERSION = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})", re.A)
+PINS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dist", "pins.toml")
+# The shard that runs the proof tests (`cirkalang_verify` and
+# `cirkalang_verify_libraries`).
+Z3_SHARD = "cirkalang-rest"
+
+
 def control(message, key):
     m = re.search(rf"^[ \t]*{key}:[ \t]*(.*?)[ \t]*$", message, re.I | re.M)
     return m.group(1) if m else None
@@ -362,6 +398,30 @@ def bench_base(value):
     v = value.strip()
     if not BENCH_SHA.match(v):
         fail(f"ci-bench: {v!r} is not a full 40-hex commit SHA (lower case)")
+    return v
+
+
+def z3_version(value):
+    """The version of a `ci-z3` line, or empty (none). It must have the
+    linux-x86_64 archive of [z3-<version>] in dist/pins.toml."""
+    if value is None or value.strip().lower() in ("", "none"):
+        return ""
+    v = value.strip()
+    m = whole(Z3_VERSION, v)
+    if not m:
+        fail(f"ci-z3: {v!r} is not a version (three dot-separated numbers)")
+    try:
+        with open(PINS_FILE, "rb") as f:
+            pins = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        fail(f"ci-z3: dist/pins.toml cannot be read: {e}")
+    node = pins
+    for key in (f"z3-{m.group(1)}", m.group(2), m.group(3), "linux-x86_64"):
+        if not isinstance(node, dict) or not isinstance(node.get(key), dict):
+            fail(f"ci-z3: dist/pins.toml has no table [z3-{v}.linux-x86_64]")
+        node = node[key]
+    if not all(k in node for k in ("url", "size", "sha256")):
+        fail(f"ci-z3: the table [z3-{v}.linux-x86_64] of dist/pins.toml has no url, size and sha256")
     return v
 
 
@@ -502,6 +562,7 @@ def main():
     measure = one_flag("ci-bootstrap-measure", control(message, "ci-bootstrap-measure"))
     dense = one_flag("ci-dense-bench", control(message, "ci-dense-bench"))
     dist, dist_run = dist_request(control(message, "ci-dist"), cross)
+    z3 = z3_version(control(message, "ci-z3"))
     # The job `bench` runs for any of the three (FEAT-0318, FEAT-0330).
     bench_job = bool(bench or measure or dense)
     flt = control(message, "ci-filter") or ""
@@ -520,6 +581,8 @@ def main():
         fail("ci-bootstrap-measure measures speed: it has no bless mode")
     if dense and mode == "bless":
         fail("ci-dense-bench measures speed: it has no bless mode")
+    if z3 and mode == "bless":
+        fail("ci-z3 cannot be combined with ci-mode: bless (expected outputs must not be blessed with another z3)")
     if dist:
         for why, on in (
             ("ci-mode: bless (it builds archives, it has no bless mode)", mode == "bless"),
@@ -581,6 +644,11 @@ def main():
         shards = None
     if not names and not (extra and shards and shards.lower() == "none"):
         fail("no shard selected")
+    if z3 and Z3_SHARD not in names:
+        fail(
+            f"ci-z3: {z3} does nothing without the shard {Z3_SHARD} (the proof tests"
+            " are there): add it to ci-shards, or drop the line"
+        )
     early = mode == "test" and "lint" in names
     if early:
         names = [n for n in names if n != "lint"]
@@ -651,6 +719,7 @@ def main():
         "tests": "1" if tests else "0",
         "matrix": json.dumps({"include": include}, separators=(",", ":")),
         "parallel": str(parallel),
+        "z3": z3,
         "bench": bench,
         "bootstrap_measure": "1" if measure else "0",
         "dense_bench": "1" if dense else "0",
@@ -667,6 +736,7 @@ def main():
         f" bench={bench or '-'} bootstrap-measure={int(measure)}"
         f" dense-bench={int(dense)}"
         f" dist={dist or '-'}"
+        f" z3={z3 or '-'}"
         + (f" dist-run={dist_run}" if dist_run else "")
     )
     for i in include if tests else []:
