@@ -1,6 +1,6 @@
 # BUG-0352: mingw の形のリンクで lld の警告が利用者に見えない (疑似再配置の範囲の警告を見落とし、起動時に止まりうる)
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0351 (D2) の単位 4b のレビュー (2026-12-31 の定期確認 3)
 - 関連: FEAT-0351, FEAT-0347
@@ -32,7 +32,7 @@ mingw の形 (ADR-426) で Windows 向けにリンクするとき、ドライバ
   - (B) 疑似再配置を要る自動 import をリンクの誤りにする (`llvmorg-23.1.8` の lld の MinGW のドライバの `--disable-runtime-pseudo-reloc`。`lld/MinGW/Options.td` の 69 行)。先に、今の CI のプログラム (windows-mingw のジョブの 379 件) が疑似再配置を使わないことを確かめる。
   - (C) 両方。
   - 推し: (C)。(B) でこの筋道を確実に止め、(A) でほかの警告も失わない。(B) が既存のプログラムを壊すなら (A) だけにし、理由を書く。
-- [x] 回帰テスト (書いた。CI の結果はまだ): `lgamma` を dllimport なしで呼ぶ C のオブジェクトを FFI でリンクし、(A) なら警告が出る、(B) なら誤りになる (CI の windows-mingw のジョブ)。
+- [x] 回帰テスト (CI で通った: 53070394747 と 53081445477): `lgamma` を dllimport なしで呼ぶ C のオブジェクトを FFI でリンクし、(A) なら警告が出る、(B) なら誤りになる (CI の windows-mingw のジョブ)。
 - [x] `dist/mingw-w64-removed-members.txt` の「`lgamma` and `lgammaf` are also in libucrt.a」を、「libucrt.a には DATA の import (`__imp_` だけ) としてしかない」に直す (レビューの指摘)。
 - [x] 23 §4.5 の決定 1 と同梱の変更の通知の「lld が警告する」を、直した後の動作に合わせる。
 
@@ -45,3 +45,10 @@ mingw の形 (ADR-426) で Windows 向けにリンクするとき、ドライバ
   - **CI の試験:** `docker/Dockerfile.windows-mingw` の `link` のステージが `scripts/check-mingw-pseudo-reloc.sh` を流す (`tests/cirkalang/windows-link/` の `lgamma_call.c` と `pseudo_reloc.cirka`)。1 回目は追加の引数なしで `cirka build` が非 0 で終わり、標準エラーに `requires pseudo relocations` と助けの行があること。2 回目は `-Wl,--enable-runtime-pseudo-reloc` 付きで成功し、標準エラーに lld の `is too narrow` が警告としてあること。**(B) を外すなら:** 1 回目を 2 回目の期待 (旗なしで成功し、警告がある) に替える。
   - **見つけたもの (実装のときに読んだ入力):** ランタイムの `sys/windows.rs` の UCRT の宣言 (`extern "C"` の 20 個足らず) はすべて関数で、DLL のデータ (`_environ`・`_fmode` など) の宣言も `static` の外部もない。shim は自分で定義する 2 つの弱い記号だけ。コード生成の `ExternKind::Addr` の `@sym = external global i8` は利用者の FFI が関数のアドレスを取るときだけで、標準ライブラリに `lgamma`・`lgammaf` の `extern` はない。Windows 向けの `compiler_builtins` は `lgamma` を定義しない (`lgamma_r`・`lgammaf_r` だけ。nightly の `library/compiler-builtins/compiler-builtins/src/math/mod.rs` の `partial_availability`)。よって `cirka_rt.lib` は `lgamma` を満たさず、試験の C のファイルの `lgamma` は DATA の import (`__imp_lgamma`) にしか行かない。**mingw-w64 の起動のコード (`crt2.o`・`libmingw32.a`) と `libmingwex.a` の残りが疑似再配置を要するかは、ここでは読めない。CI の `windows-mingw` の 379 件が (B) でリンクできるかで決まる。失敗したら、記号とファイルを報告して (B) のコミットを外す。**
 - 2027-01-01 (レビューの 1 回目の直し): `pipeline::link` の戻り値の型が `Result<(), _>` のままでコンパイルできなかったので `Result<Vec<Diagnostic>, Vec<Diagnostic>>` に直した (A のコミット)。`mingw_link_commands` のドキュメントコメントの折り返しを元に戻し、(B) の旗を一覧に足した (B のコミット)。`link_ir`・`link_library`・`build_mir`・`pipeline::link` の呼び出し元を全部読み直した。
+- 2027-01-01 (CI の結果と閉じる):
+  - 統合の全体の実行 53070394747 (main + BUG-0352 + FEAT-0347 R1 の 2d90bb3e) の windows-mingw のジョブ:
+    - **(B) は 379 件のどれも壊さなかった** (チェッカーの ok 85 行、`manifest.tsv: 379 entries, 75 executables`)。
+    - `check-mingw-pseudo-reloc.sh` は、1 回目に lld の「automatic dllimport of lgamma … requires pseudo relocations」と助けの行で拒んだ。2 回目は `-Wl,--enable-runtime-pseudo-reloc` 付きで通り、lld の警告 (A) が見えた。
+    - 単体の `a_user_can_allow_pseudo_relocations`・`the_pseudo_relocation_error_has_a_help_line`、misc の `the_mingw_image_tests_that_a_pseudo_relocation_is_refused` は通った。
+  - レビューの定期確認 5 が PASS。53081445477 がすべて緑 (bench は skip) で、木が同じ c263323d が main に入った。
+  - Linux と macOS のリンクが、成功したリンクの標準エラーを捨てる件は、BUG-0353 に起票した。

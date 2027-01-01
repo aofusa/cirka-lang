@@ -430,7 +430,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0344](features/FEAT-0344-mahjong-gui.md) | 麻雀の GUI (Phase 5A U7) | done | P1 | 0338, 0341, 0323 |
 | [FEAT-0345](features/FEAT-0345-phase5a-integration.md) | Phase 5A の統合・最終の検証・報告 (Phase 5A U8) | done | P1 | 0338, 0339, 0340, 0341, 0342, 0343, 0344 |
 | [FEAT-0346](features/FEAT-0346-distribution-design.md) | 配布 (Release のアーカイブと Docker イメージ) の設計書 (`23-distribution.md`) とロードマップ・Phase 7 の範囲 | done | P1 | 0337 |
-| [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | todo | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
+| [FEAT-0347](features/FEAT-0347-release-workflow.md) | Release のワークフロー (OS ごとの `cirka` のアーカイブと SHA-256) | in-progress | P1 | 0346, 0345, 0350, 0351, 0352, 0353, 0354 |
 | [FEAT-0348](features/FEAT-0348-distribution-image.md) | 配布のイメージ (linux・windows・macos 向けにクロスビルドできる 1 つの Docker イメージ) | todo | P1 | 0346, 0347, 0350, 0351, 0352, 0353 |
 | [FEAT-0349](features/FEAT-0349-phase7-selfhost-complete.md) | Phase 7A (Stage I): Rust のコードをすべて CirkaLang に移す (LLVM・Clang・Z3 は使ってよい) (親チケット) | todo | P1 | 0346, 0348 |
 | [FEAT-0350](features/FEAT-0350-dist-driver-layout.md) | 配布 D1: インストール後の配置の探し方と LLVM の道具 | done | P1 | 0346, 0345 |
@@ -629,6 +629,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0349](bugs/BUG-0349-macos-cirka-minos-13.md) | macOS の `cirka`・`achc` が macOS 13.0 を要求する (対象は 11.0) | done | major | FEAT-0354 |
 | [BUG-0350](bugs/BUG-0350-moltenvk-minos-12.md) | 同梱の MoltenVK 1.4.2 が macOS 12.0 を要求する (配布の下限は 11.0) | done | minor | BUG-0349 |
 | [BUG-0351](bugs/BUG-0351-achc-version-unknown-in-docker.md) | Docker の中で作った `achc` の `--version` が `aCHC unknown` を出す | done | minor | FEAT-0351 |
-| [BUG-0352](bugs/BUG-0352-mingw-link-warnings-hidden.md) | mingw の形のリンクで lld の警告が利用者に見えない | todo | major | FEAT-0351, FEAT-0347 |
+| [BUG-0352](bugs/BUG-0352-mingw-link-warnings-hidden.md) | mingw の形のリンクで lld の警告が利用者に見えない | done | major | FEAT-0351, FEAT-0347 |
+| [BUG-0353](bugs/BUG-0353-unix-link-warnings-hidden.md) | Linux・macOS のリンクで、成功したときのリンカの警告が利用者に見えない | todo | minor | BUG-0352, FEAT-0351 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
