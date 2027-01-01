@@ -131,10 +131,12 @@ if there is any (2 for a usage error):
                       not inside a longer word: `outstanding` and `long-standing`
                       are fine) or the
                       name DIST_SCAN_PY_FOR_TESTS. scripts/dist-scan-archives.sh
-                      scans with stand-in lists made from the archives only
-                      when it is given `--allow-stand-ins` (ci.yml, until R7's
-                      lists are in the tree), and it runs another scan than
-                      scripts/dist-scan.py when that variable is set (its tests).
+                      runs another scan than scripts/dist-scan.py when that
+                      variable is set (its tests). Its stand-in mode (lists made
+                      from the archives, `--allow-stand-ins`) no longer exists
+                      (FEAT-0347 R7b2: the scan is always strict, with R7's
+                      lists); the rule stays as a guard, so that no such mode
+                      or option comes back into release.yml.
                       A release must use neither: the text is looked for in every
                       key and value, `run` text included. Like s-env-files it
                       guards against accidents, not against a `run` that builds

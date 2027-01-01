@@ -164,18 +164,20 @@
 #                            dist-external, the external list of the scan that
 #                            dist-archive.sh --external-out writes from the bytes
 #                            of the pinned llvm-mingw files in the archives (R7b1;
-#                            R7b2 commits it as dist/external.files.sha256). While none of
-#                            R7's dist/manifest.txt, dist/external.files.sha256 and
-#                            dist/licences.txt is in the tree, the scan runs with
-#                            `--allow-stand-ins` (lists made from each archive,
-#                            which release.yml never uses): a `FAIL` of a kind is
-#                            then printed and is not a failure of the job, an
-#                            `error` (a crash of the scan, an exit of 2, an archive
-#                            that cannot be unpacked) is. With the three lists in
-#                            the tree the scan is strict: a `FAIL` fails the job
-#                            (after all three are scanned); one or two of the three
-#                            lists is an error. R7 removes the option. No secret, no
-#                            write permission: the
+#                            R7b2 committed it as dist/external.files.sha256). A step
+#                            compares that list with dist/external.files.sha256
+#                            byte for byte and fails the job on a difference
+#                            (it prints the diff: paths and hashes of pinned
+#                            public files). The scan is strict (FEAT-0347
+#                            R7b2), with R7's dist/manifest.txt,
+#                            dist/external.files.sha256 and dist/licences.txt:
+#                            a `FAIL` of any kind fails the job, after all three
+#                            are scanned, and so does an `error` (a crash of the
+#                            scan, an exit of 2, an archive that cannot be
+#                            unpacked, a missing list). The scan runs whenever
+#                            the archives were built, whatever the comparison
+#                            said, so that both results are in the logs. No
+#                            secret, no write permission: the
 #                            job has `contents: read` and `actions: read` (to read
 #                            another run's artifacts), and no other job has
 #                            `actions:`
@@ -1049,7 +1051,9 @@ jobs:
   # scripts/dist-products.sh --from, scripts/dist-archive.sh (in the image of
   # docker/Dockerfile.dist-tools, built here and pushed nowhere) and
   # scripts/dist-scan-archives.sh, which runs scripts/dist-scan.py on the three archives
-  # unpacked (on the runner: it needs binutils' readelf). It has no
+  # unpacked (on the runner: it needs binutils' readelf), strictly: a finding
+  # fails the job. It also compares the external list that the archive step
+  # generates with dist/external.files.sha256. It has no
   # secret and no write permission: `actions: read` is for reading another
   # run's artifacts and is on this job only.
   dist:
@@ -1210,6 +1214,7 @@ jobs:
           path: ${{ runner.temp }}/dist-cache
           key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - name: Build the archives
+        id: archives
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           EPOCH: ${{ steps.ver.outputs.epoch }}
@@ -1245,25 +1250,45 @@ jobs:
           path: ${{ runner.temp }}/archives
           retention-days: 7
           if-no-files-found: error
-      # The external list that the archive step wrote (R7b1): R7b2 commits it as
-      # dist/external.files.sha256. It holds only hashes and archive paths.
+      # The external list that the archive step wrote (R7b1), as the comparison below
+      # reads it: the artifact to copy into dist/ when the two differ. It holds only
+      # hashes and archive paths. It is uploaded whatever the comparison says.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() }}
         with:
           name: dist-external
           path: ${{ runner.temp }}/dist-external
           retention-days: 7
           if-no-files-found: error
-      # The scan of release.yml's `scan` job, on the three archives unpacked. The script
-      # scans all three kinds, writes a log and a verdict for each and decides the status
-      # after the last one. The lists dist/manifest.txt, dist/external.files.sha256 and
-      # dist/licences.txt are R7's: while none is in the tree, --allow-stand-ins makes the
-      # lists from each archive and a `FAIL` is printed and is not a failure of the job
-      # (an `error` is); with the three the scan is strict. R7 removes the option.
+      # FEAT-0347 R7b2: the external list that the archive step generated from the bytes
+      # of the pinned llvm-mingw files is dist/external.files.sha256, byte for byte. On
+      # a difference the step prints `diff -u` of the two (paths and hashes of pinned
+      # public files only) and fails; the fix is to check the artifact dist-external of
+      # the run and copy it into dist/. R8's release.yml gets the same comparison.
+      - name: Compare the external list
+        run: |
+          set -euo pipefail
+          generated="$RUNNER_TEMP/dist-external/external.files.sha256"
+          if cmp -s dist/external.files.sha256 "$generated"; then
+            echo "external list: the same as dist/external.files.sha256" | tee "$RUNNER_TEMP/dist-logs/external-compare.txt"
+            exit 0
+          fi
+          diff -u dist/external.files.sha256 "$generated" | tee "$RUNNER_TEMP/dist-logs/external.diff" || true
+          echo "external list: differs from dist/external.files.sha256" > "$RUNNER_TEMP/dist-logs/external-compare.txt"
+          echo "::error title=external list::the external list that the archive step generated differs from dist/external.files.sha256: check the artifact dist-external of this run, then copy its external.files.sha256 into dist/"
+          exit 1
+      # The scan of release.yml's `scan` job, on the three archives unpacked, with the
+      # lists dist/manifest.txt, dist/external.files.sha256 and dist/licences.txt (R7b2).
+      # The script scans all three kinds, writes a log and a verdict for each and decides
+      # the status after the last one: a `FAIL` of any kind fails the job, and so does
+      # an `error`. It runs whenever the archives were built, also after a failed
+      # comparison above, so that the logs have both results.
       - name: Scan the archives
+        if: ${{ !cancelled() && steps.archives.outcome == 'success' }}
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          scripts/dist-scan-archives.sh --allow-stand-ins "$RUNNER_TEMP/archives" "$RUNNER_TEMP/dist-logs" "$VERSION"
+          scripts/dist-scan-archives.sh "$RUNNER_TEMP/archives" "$RUNNER_TEMP/dist-logs" "$VERSION"
       # Also when an earlier step failed: what was made, and what the scan said.
       - name: Summary
         if: always()
@@ -1279,6 +1304,7 @@ jobs:
             echo
             echo '```'
             cat "$RUNNER_TEMP/dist-logs/scan-summary.txt" 2>/dev/null || echo "the scan did not run"
+            cat "$RUNNER_TEMP/dist-logs/external-compare.txt" 2>/dev/null || echo "the external list was not compared"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -14179,6 +14179,7 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
         "actions/cache/save@",
         "name: dist-archives",
         "name: dist-external",
+        "- name: Compare the external list",
         "- name: Scan the archives",
         "- name: Summary",
         "name: dist-logs",
@@ -14206,7 +14207,9 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     assert!(text.contains("--external-out /dist-external/external.files.sha256"));
     assert!(text.contains("-v \"$RUNNER_TEMP/dist-external:/dist-external\""));
     assert!(text.contains("\"$RUNNER_TEMP/archives\" \"$RUNNER_TEMP/dist-external\""));
-    let external = dist[at("name: dist-external") - 2..at("- name: Scan the archives")].join("\n");
+    // The upload has an `if:` (R7b2) between its `uses:` and its `with:`.
+    let external =
+        dist[at("name: dist-external") - 3..at("- name: Compare the external list")].join("\n");
     assert!(
         external.contains("uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"),
         "{external}"
@@ -14284,12 +14287,83 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     // The scan: one call of the script, which scans the three archives (its own tests
     // are in tests/dist.rs); the step has no loop and no exit status of its own.
     let scan = dist[at("- name: Scan the archives")..at("- name: Summary")].join("\n");
+    // Strict (FEAT-0347 R7b2): no option, so a finding fails the job.
     assert!(scan.contains(
-        "scripts/dist-scan-archives.sh --allow-stand-ins \"$RUNNER_TEMP/archives\" \"$RUNNER_TEMP/dist-logs\" \"$VERSION\""
+        "run: |\n          scripts/dist-scan-archives.sh \"$RUNNER_TEMP/archives\" \"$RUNNER_TEMP/dist-logs\" \"$VERSION\""
     ));
+    assert!(!scan.contains("--allow"), "{scan}");
     assert!(!scan.contains("for kind"), "the loop is in the script");
     assert!(!scan.contains("dist-scan.py"));
     assert!(scan.contains("VERSION: ${{ steps.ver.outputs.version }}"));
+}
+
+/// FEAT-0347 R7b2: after the archives step (and after the upload of the list
+/// that it generated), a step compares dist/external.files.sha256 with that
+/// list byte for byte; on a difference it prints the diff and an error that
+/// says what to do, and fails. The scan still runs whenever the archives step
+/// succeeded, whatever the comparison gave, and the generated list is uploaded
+/// whatever the comparison gave.
+#[test]
+fn the_dist_job_compares_the_generated_external_list_and_scans_after_either_result() {
+    let dist = dist_job_lines();
+    let at = |needle: &str| position_of(&dist, needle);
+    let archives = at("- name: Build the archives");
+    let upload = at("name: dist-external") - 3;
+    let compare = at("- name: Compare the external list");
+    let scan = at("- name: Scan the archives");
+    let summary = at("- name: Summary");
+    assert!(
+        archives < upload,
+        "the upload comes before the archives step"
+    );
+    assert!(upload < compare, "the comparison comes before the upload");
+    assert!(compare < scan, "the scan comes before the comparison");
+    assert!(scan < summary);
+    // The archives step has the id that the scan's condition reads.
+    assert_eq!(dist[archives + 1].trim(), "id: archives");
+    assert_eq!(
+        dist.iter().filter(|l| l.trim() == "id: archives").count(),
+        1
+    );
+    // The comparison: the committed list and the generated one, byte for byte;
+    // the diff, then the error, then the failure.
+    let step = dist[compare..scan].join("\n");
+    for want in [
+        "set -euo pipefail",
+        "generated=\"$RUNNER_TEMP/dist-external/external.files.sha256\"",
+        "if cmp -s dist/external.files.sha256 \"$generated\"; then",
+        "diff -u dist/external.files.sha256 \"$generated\"",
+        "echo \"::error title=external list::",
+        "check the artifact dist-external of this run, then copy its external.files.sha256 into dist/",
+        "exit 1",
+    ] {
+        assert!(step.contains(want), "the step lacks {want:?}:\n{step}");
+    }
+    let pos = |needle: &str| step.find(needle).unwrap_or_else(|| panic!("no {needle:?}"));
+    assert!(pos("if cmp -s") < pos("diff -u"));
+    assert!(pos("diff -u") < pos("::error"));
+    assert!(pos("::error") < pos("exit 1"));
+    // It runs when the steps before it succeeded, and it may not fail quietly.
+    assert!(!step.contains("if: "), "{step}");
+    assert!(!step.contains("continue-on-error"), "{step}");
+    // The scan: whenever the archives step succeeded, whatever the comparison gave.
+    let scan_step = dist[scan..summary].join("\n");
+    assert!(
+        scan_step
+            .contains("        if: ${{ !cancelled() && steps.archives.outcome == 'success' }}\n"),
+        "{scan_step}"
+    );
+    // The upload of the generated list: whatever the comparison gave.
+    let up = dist[upload..compare].join("\n");
+    assert!(
+        up.starts_with("      - uses: actions/upload-artifact@"),
+        "{up}"
+    );
+    assert!(up.contains("        if: ${{ !cancelled() }}\n"), "{up}");
+    assert!(up.contains("if-no-files-found: error"), "{up}");
+    // The summary says what the comparison gave.
+    let sum = dist[summary..].join("\n");
+    assert!(sum.contains("dist-logs/external-compare.txt"), "{sum}");
 }
 
 /// dist-products.sh runs `rustc` and `cargo` of the toolchain that

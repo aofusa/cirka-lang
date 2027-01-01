@@ -8243,7 +8243,8 @@ impl ScanCase {
     }
 
     /// The same with more environment variables (the workflow's GITHUB_REF and the
-    /// like; the two the script looks at are removed unless given).
+    /// like; GITHUB_REF and GITHUB_WORKFLOW_REF are removed unless given: the
+    /// script no longer reads them, and the tests show that it does not).
     fn run_env(&self, plan: &str, options: &[&str], envs: &[(&str, &str)]) -> Out {
         let d = &self.dir;
         let mut call = format!(
@@ -8338,9 +8339,22 @@ fn scan_archives_in_strict_mode_passes_when_all_three_pass() {
         calls.contains(&format!("cirka-{SCAN_VERSION}-windows-x86_64 ")),
         "{calls}"
     );
+    for (opt, list) in [
+        ("--external", "external.files.sha256"),
+        ("--licences", "licences.txt"),
+        ("--open-sdk", "open-sdk.files.sha256"),
+        ("--open-sdk-symlinks", "open-sdk.symlinks"),
+    ] {
+        let given = format!("{opt} {}", c.dir.join("lists").join(list).display());
+        assert_eq!(calls.matches(&format!("{given} ")).count(), 3, "{calls}");
+    }
     let lists = c.log_file("scan-lists.log").unwrap();
-    assert!(lists.contains("strict mode"), "{lists}");
-    assert!(o.stdout.contains("strict mode"), "{}", o.stdout);
+    assert!(lists.contains("strict scan with the lists of "), "{lists}");
+    assert!(
+        o.stdout.contains("strict scan with the lists of "),
+        "{}",
+        o.stdout
+    );
 }
 
 #[test]
@@ -8414,75 +8428,11 @@ fn scan_archives_reports_a_traceback_and_an_exit_of_2_as_errors() {
 }
 
 #[test]
-fn scan_archives_in_stand_in_mode_does_not_fail_the_job_on_a_finding() {
-    let c = ScanCase::new("scan-standin-fail", &[]);
-    let o = c.run("linux:pass,windows:fail,macos:fail", &["--allow-stand-ins"]);
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
-    assert_eq!(c.scan_logs(), ["linux", "windows", "macos"]);
-    assert_eq!(c.verdicts(), ["linux pass", "windows FAIL", "macos FAIL"]);
-    assert_eq!(
-        c.verdict_line(),
-        "scan FAIL: not a job failure (stand-ins: R7's lists are missing)"
-    );
-    // The lists are stand-ins made per kind from the unpacked tree, and the log says so.
-    let calls = c.call_lines();
-    for k in SCAN_KINDS {
-        assert!(calls.contains(&format!("/manifest-{k}.txt")), "{calls}");
-        assert!(calls.contains(&format!("/licences-{k}.txt")), "{calls}");
-    }
-    let lists = c.log_file("scan-lists.log").unwrap();
-    assert!(lists.contains("stand-in lists"), "{lists}");
-    assert!(o.stdout.contains("stand-in lists"), "{}", o.stdout);
-    // All pass: a pass that says it used stand-ins.
-    let o = c.run("linux:pass,windows:pass,macos:pass", &["--allow-stand-ins"]);
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert_eq!(
-        c.verdict_line(),
-        "scan pass (stand-ins: R7's lists are missing)"
-    );
-}
-
-#[test]
-fn scan_archives_in_stand_in_mode_fails_the_job_on_an_error() {
-    for plan in [
-        "linux:crash,windows:pass,macos:pass",
-        "linux:pass,windows:pass,macos:two",
-        "linux:fail,windows:nosummary,macos:fail",
-    ] {
-        let c = ScanCase::new("scan-standin-error", &[]);
-        let o = c.run(plan, &["--allow-stand-ins"]);
-        assert_eq!(o.code, 2, "{plan}: {}{}", o.stdout, o.stderr);
-        assert_eq!(c.calls(), ["linux", "windows", "macos"], "{plan}");
-        assert_eq!(c.verdict_line(), "scan error: the job fails", "{plan}");
-    }
-}
-
-#[test]
-fn scan_archives_takes_stand_ins_only_when_none_of_the_three_lists_is_present() {
-    // With the option and all three lists: strict mode, real lists.
-    let c = ScanCase::new("scan-option-strict", &R7_LISTS);
-    let o = c.run("linux:fail,windows:pass,macos:pass", &["--allow-stand-ins"]);
-    assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
-    assert!(c.call_lines().contains("/lists/manifest.txt"));
-    assert_eq!(c.verdict_line(), "scan FAIL: the job fails");
-    // Without the option and with none of the lists: an error, and no scan runs.
-    let c = ScanCase::new("scan-no-option", &[]);
-    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
-    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
-    assert!(
-        o.stderr.contains("--allow-stand-ins is not given"),
-        "{}",
-        o.stderr
-    );
-    assert!(c.calls().is_empty());
-    assert!(c.scan_logs().is_empty());
-    assert!(c.verdict_line().starts_with("scan error:"));
-}
-
-#[test]
-fn scan_archives_refuses_one_or_two_of_the_three_lists_before_any_scan() {
-    let sets: [&[&str]; 6] = [
+fn scan_archives_refuses_any_missing_list_before_any_scan_and_names_each() {
+    // None of R7's three lists, each one alone, and each two: exit 2 before any
+    // scan, naming every missing list and no present one.
+    let sets: [&[&str]; 7] = [
+        &[],
         &["manifest.txt"],
         &["external.files.sha256"],
         &["licences.txt"],
@@ -8491,33 +8441,148 @@ fn scan_archives_refuses_one_or_two_of_the_three_lists_before_any_scan() {
         &["external.files.sha256", "licences.txt"],
     ];
     for present in sets {
-        for options in [&[][..], &["--allow-stand-ins"][..]] {
-            let c = ScanCase::new("scan-some-lists", present);
-            let o = c.run("linux:pass,windows:pass,macos:pass", options);
+        let c = ScanCase::new("scan-some-lists", present);
+        let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+        assert_eq!(o.code, 2, "{present:?}: {}{}", o.stdout, o.stderr);
+        let (_, named) = o
+            .stderr
+            .split_once("dist-scan-archives: missing from ")
+            .unwrap_or_else(|| panic!("{present:?}: {}", o.stderr));
+        for f in R7_LISTS {
             assert_eq!(
-                o.code, 2,
-                "{present:?} {options:?}: {}{}",
-                o.stdout, o.stderr
+                named.contains(f),
+                !present.contains(&f),
+                "{present:?}: {f} in {named}"
             );
+        }
+        assert!(c.calls().is_empty(), "{present:?}: a scan ran");
+        assert!(c.scan_logs().is_empty(), "{present:?}: a scan log");
+        assert!(
+            c.verdict_line().starts_with("scan error: missing from "),
+            "{present:?}"
+        );
+    }
+    // A missing list of the Open SDK is an error too, and is named.
+    for gone in ["open-sdk.files.sha256", "open-sdk.symlinks"] {
+        let c = ScanCase::new("scan-no-sdk-list", &R7_LISTS);
+        std::fs::remove_file(c.dir.join("lists").join(gone)).unwrap();
+        let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+        assert_eq!(o.code, 2, "{gone}: {}{}", o.stdout, o.stderr);
+        assert!(o.stderr.contains(gone), "{gone}: {}", o.stderr);
+        assert!(c.calls().is_empty(), "{gone}");
+    }
+}
+
+/// With all three lists, a `FAIL` of any archive kind fails the job (exit 1,
+/// after all three are scanned), and an error of any sort in any kind is
+/// exit 2 (FEAT-0347 R7b2: there is no mode in which a finding passes).
+#[test]
+fn scan_archives_fails_on_a_finding_in_any_kind_and_errs_on_any_error_in_any_kind() {
+    let plan_with = |kind: &str, what: &str| {
+        SCAN_KINDS
+            .iter()
+            .map(|k| format!("{k}:{}", if *k == kind { what } else { "pass" }))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for kind in SCAN_KINDS {
+        let c = ScanCase::new("scan-any-fail", &R7_LISTS);
+        let plan = plan_with(kind, "fail");
+        let o = c.run(&plan, &[]);
+        assert_eq!(o.code, 1, "{plan}: {}{}", o.stdout, o.stderr);
+        assert_eq!(c.calls(), ["linux", "windows", "macos"], "{plan}");
+        assert_eq!(c.verdict_line(), "scan FAIL: the job fails", "{plan}");
+        assert!(
+            c.verdicts().contains(&format!("{kind} FAIL")),
+            "{plan}: {:?}",
+            c.verdicts()
+        );
+        for what in ["crash", "two", "nosummary", "badsummary"] {
+            let c = ScanCase::new("scan-any-error", &R7_LISTS);
+            let plan = plan_with(kind, what);
+            let o = c.run(&plan, &[]);
+            assert_eq!(o.code, 2, "{plan}: {}{}", o.stdout, o.stderr);
+            assert_eq!(c.calls(), ["linux", "windows", "macos"], "{plan}");
+            assert_eq!(c.verdict_line(), "scan error: the job fails", "{plan}");
             assert!(
-                o.stderr.contains("all three or none"),
-                "{present:?}: {}",
-                o.stderr
-            );
-            assert!(c.calls().is_empty(), "{present:?}: a scan ran");
-            assert!(c.scan_logs().is_empty(), "{present:?}: a scan log");
-            assert!(
-                c.verdict_line()
-                    .starts_with("scan error: only some of the lists")
+                c.verdicts().contains(&format!("{kind} error")),
+                "{plan}: {:?}",
+                c.verdicts()
             );
         }
     }
-    // A missing list of the Open SDK is an error too.
-    let c = ScanCase::new("scan-no-sdk-list", &R7_LISTS);
-    std::fs::remove_file(c.dir.join("lists/open-sdk.symlinks")).unwrap();
-    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+    // A finding beside an error of another kind: the error decides.
+    let c = ScanCase::new("scan-fail-and-error", &R7_LISTS);
+    let o = c.run("linux:fail,windows:nosummary,macos:fail", &[]);
     assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
-    assert!(c.calls().is_empty());
+    assert_eq!(c.verdict_line(), "scan error: the job fails");
+}
+
+/// `--allow-stand-ins` (the stand-in mode that R7b2 removed) is now an unknown
+/// option: exit 2 with the usage line, before any scan, wherever it runs. The
+/// script no longer looks at GITHUB_REF or GITHUB_WORKFLOW_REF: a tag and
+/// release.yml get the same strict scan as a branch.
+#[test]
+fn scan_archives_refuses_the_removed_stand_in_option_as_an_unknown_one() {
+    let usage = "usage: dist-scan-archives.sh [--lists DIR] [--pins FILE] ARCHIVES LOGS VERSION";
+    let places: [(&str, Vec<(&str, &str)>); 4] = [
+        ("a branch", vec![]),
+        ("a tag", vec![("GITHUB_REF", "refs/tags/cirkalang-v0.1.1")]),
+        (
+            "release.yml",
+            vec![(
+                "GITHUB_WORKFLOW_REF",
+                "owner/repo/.github/workflows/release.yml@refs/heads/main",
+            )],
+        ),
+        (
+            "ci.yml",
+            vec![
+                ("GITHUB_REF", "refs/heads/main"),
+                (
+                    "GITHUB_WORKFLOW_REF",
+                    "owner/repo/.github/workflows/ci.yml@refs/heads/main",
+                ),
+            ],
+        ),
+    ];
+    for (what, envs) in &places {
+        for lists in [&[][..], &R7_LISTS[..]] {
+            let c = ScanCase::new("scan-no-stand-ins", lists);
+            let o = c.run_env(
+                "linux:pass,windows:pass,macos:pass",
+                &["--allow-stand-ins"],
+                envs,
+            );
+            assert_eq!(o.code, 2, "{what}: {}{}", o.stdout, o.stderr);
+            assert!(
+                o.stderr
+                    .contains("dist-scan-archives: unknown option --allow-stand-ins\n"),
+                "{what}: {}",
+                o.stderr
+            );
+            assert!(o.stderr.lines().any(|l| l == usage), "{what}: {}", o.stderr);
+            assert!(c.calls().is_empty(), "{what}: a scan ran");
+            assert!(c.scan_logs().is_empty(), "{what}: a scan log");
+            assert!(c.log_file("scan-summary.txt").is_none(), "{what}");
+        }
+        // Without the option, the same place gets the strict scan with the lists.
+        let c = ScanCase::new("scan-strict-anywhere", &R7_LISTS);
+        let o = c.run_env("linux:pass,windows:fail,macos:pass", &[], envs);
+        assert_eq!(o.code, 1, "{what}: {}{}", o.stdout, o.stderr);
+        assert_eq!(c.calls(), ["linux", "windows", "macos"], "{what}");
+        assert_eq!(c.verdict_line(), "scan FAIL: the job fails", "{what}");
+    }
+    // The script has no trace of the mode.
+    let sh = read("scripts/dist-scan-archives.sh");
+    for gone in [
+        "allow_stand_ins",
+        "--allow-stand-ins)",
+        "standin",
+        "GITHUB_REF",
+    ] {
+        assert!(!sh.contains(gone), "scripts/dist-scan-archives.sh: {gone}");
+    }
 }
 
 #[test]
@@ -8638,86 +8703,6 @@ fn scan_archives_refuses_a_member_outside_the_top_directory() {
         assert!(log.contains(say), "{kind} {what}: {log}");
         assert_eq!(c.verdict_line(), "scan error: the job fails");
     }
-    // The same in stand-in mode: an error is still a failure.
-    let c = ScanCase::new("scan-odd-archive-standin", &[]);
-    odd_archive(&c, "linux", "extra");
-    let o = c.run("linux:pass,windows:pass,macos:pass", &["--allow-stand-ins"]);
-    assert_eq!(o.code, 2, "{}{}", o.stdout, o.stderr);
-}
-
-#[test]
-fn scan_archives_refuses_stand_ins_on_a_tag_or_in_release_yml() {
-    for (what, envs) in [
-        ("a tag", vec![("GITHUB_REF", "refs/tags/cirkalang-v0.1.1")]),
-        (
-            "release.yml",
-            vec![(
-                "GITHUB_WORKFLOW_REF",
-                "owner/repo/.github/workflows/release.yml@refs/heads/main",
-            )],
-        ),
-        (
-            "both",
-            vec![
-                ("GITHUB_REF", "refs/tags/x"),
-                (
-                    "GITHUB_WORKFLOW_REF",
-                    "o/r/.github/workflows/release.yml@refs/tags/x",
-                ),
-            ],
-        ),
-    ] {
-        let c = ScanCase::new("scan-guard", &[]);
-        let o = c.run_env(
-            "linux:pass,windows:pass,macos:pass",
-            &["--allow-stand-ins"],
-            &envs,
-        );
-        assert_eq!(o.code, 2, "{what}: {}{}", o.stdout, o.stderr);
-        assert!(
-            o.stderr.contains("--allow-stand-ins is refused"),
-            "{what}: {}",
-            o.stderr
-        );
-        assert!(c.calls().is_empty(), "{what}: a scan ran");
-        assert!(c.scan_logs().is_empty(), "{what}: a scan log");
-    }
-    // Without the option, a tag is fine: strict mode with the three lists.
-    let c = ScanCase::new("scan-guard-strict", &R7_LISTS);
-    let o = c.run_env(
-        "linux:pass,windows:pass,macos:pass",
-        &[],
-        &[("GITHUB_REF", "refs/tags/cirkalang-v0.1.1")],
-    );
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    // The form of ci.yml (a branch, the workflow ci.yml) still works.
-    let c = ScanCase::new("scan-guard-ci", &[]);
-    let o = c.run_env(
-        "linux:pass,windows:pass,macos:pass",
-        &["--allow-stand-ins"],
-        &[
-            ("GITHUB_REF", "refs/heads/main"),
-            (
-                "GITHUB_WORKFLOW_REF",
-                "owner/repo/.github/workflows/ci.yml@refs/heads/main",
-            ),
-        ],
-    );
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
-    // The form of prerelease.yml (a branch, another workflow) is not release.yml.
-    let c = ScanCase::new("scan-guard-prerelease", &[]);
-    let o = c.run_env(
-        "linux:pass,windows:pass,macos:pass",
-        &["--allow-stand-ins"],
-        &[(
-            "GITHUB_WORKFLOW_REF",
-            "o/r/.github/workflows/prerelease.yml@refs/heads/x",
-        )],
-    );
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert!(!o.stderr.contains("is refused"), "{}", o.stderr);
-    assert_eq!(c.calls(), ["linux", "windows", "macos"]);
 }
 
 #[test]
@@ -8750,7 +8735,7 @@ fn scan_archives_logs_the_scanner_path_when_it_is_not_dist_scan_py() {
         lists.contains(fake.to_str().unwrap()) && lists.contains("DIST_SCAN_PY_FOR_TESTS"),
         "{lists}"
     );
-    assert!(lists.contains("strict mode"), "{lists}");
+    assert!(lists.contains("strict scan"), "{lists}");
     assert!(o.stdout.contains(fake.to_str().unwrap()), "{}", o.stdout);
 }
 
@@ -8796,14 +8781,14 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
         "{}",
         o.stdout
     );
-    // The real workflow has neither, and ci.yml (which has the option) is not
-    // what the checker reads for it.
+    // The real workflow has neither. The option no longer exists (FEAT-0347
+    // R7b2): ci.yml does not pass it either, and the rule stays as a guard.
     let o = check_text(&read(RELEASE));
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert!(read(".github/workflows/ci.yml").contains("--allow-stand-ins"));
+    assert!(!read(".github/workflows/ci.yml").contains("--allow-stand-ins"));
 }
 
-// ---- FEAT-0347 R7b1: the pinned z3 version and the sections of the stand-in lists ----
+// ---- FEAT-0347 R7b1: the pinned z3 version of the scan ----
 
 /// dist/pins.toml with the `version` of [z3-4.8.16-source] set to `version`.
 fn pins_with_source_version(version: &str) -> String {
@@ -8870,30 +8855,6 @@ fn scan_archives_gives_each_scan_the_pinned_z3_version() {
             o.stderr
         );
     }
-}
-
-#[test]
-fn scan_archives_makes_stand_in_lists_with_the_one_section_of_the_kind() {
-    let c = ScanCase::new("scan-standin-sections", &[]);
-    let seen = c.dir.join("lists-seen");
-    let o = c.run_env(
-        "linux:pass,windows:pass,macos:pass",
-        &["--allow-stand-ins"],
-        &[("FAKE_SCAN_LISTS", seen.to_str().unwrap())],
-    );
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    // One line per list and kind: `KIND OPTION` and the lines joined by `|`. The
-    // fake archives hold no licence text, so that list has the line that fails
-    // check 6 on purpose.
-    let mut want = String::new();
-    for k in SCAN_KINDS {
-        want.push_str(&format!("{k} --manifest [{k}]|bin/tool.txt\n"));
-        want.push_str(&format!("{k} --external [{k}]\n"));
-        want.push_str(&format!(
-            "{k} --licences [{k}]|no-licence-texts-in-the-tree\n"
-        ));
-    }
-    assert_eq!(std::fs::read_to_string(&seen).unwrap(), want);
 }
 
 #[test]
