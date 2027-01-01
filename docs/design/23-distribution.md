@@ -17,6 +17,7 @@
   - `bindgen` は共有ライブラリの libclang を読み込む (`CIRKA_LIBCLANG`)。
 - 生成した IR は **clang と同じ LLVM の版でなければ読めない** (ADR-110、`CIRKA_LLVM_VERSION`。今は 23)。利用者の PATH の古い clang は使えない。配布が clang を含める最大の理由である。
 - Linux (`x86_64-unknown-linux-gnu`): `clang -O3 out.ll -lm libcirka_rt.a -lm -lpthread -Wl,--gc-sections`。システムの glibc と、clang が GCC の導入先から見つける `crtbeginS.o`・`libgcc` を使う。
+  - **配置の clang のときだけ `-fuse-ld=lld` を足す** (FEAT-0347 R3)。配置は `libexec/llvm/bin/ld.lld` を持ち (§8.1、`check_target_parts` が求める)、clang が選ぶシステムの `ld` (binutils) に頼らずにリンクできる。`CIRKA_CLANG` で指した clang や PATH の clang には足さない (今までの引数のまま)。macOS の規則 (`macos_uses_lld`、§5.7) と Windows の形は変わらない。システムの glibc・`crtbeginS.o`・`libgcc` は、どちらの場合も使う。
 - macOS: `clang --target=<arm64|x86_64>-apple-macosx11.0.0 … -Wl,-dead_strip`。Mac の上では、`SDKROOT` も同梱の SDK もなければ今までどおり clang の既定の SDK とリンカでリンクし、あれば `-isysroot` を足す。`-fuse-ld=lld` は、Mac では配置の clang のときだけ足す (§5.7)。**Linux からは、macOS の SDK (`SDKROOT`、または配置の Open SDK) があればリンクでき (`-isysroot`・`-fuse-ld=lld`。D3 = FEAT-0352、§5.9)、なければ誤り** (`pipeline::check_linkable`、ADR-262)。
 - Windows (`x86_64-pc-windows-msvc`): Linux の上で `clang -fuse-ld=lld` (lld-link) が、静的な CRT (`libcmt`・`libvcruntime`・`libucrt`) と kernel32・bcrypt の import ライブラリにリンクする。`CIRKA_WINDOWS_SDK_DIR` (xwin の配置) がなければ誤り (ADR-283、07-backend.md §4.2)。
 
@@ -45,6 +46,7 @@
 | 標準ライブラリ | `CIRKA_LIB_DIR` → `<cirka のある場所>/../lib/cirkalang` (`core/Prelude.cirka` があれば) → ソースの木 → チェックアウト (`crates/cirka/src/lib.rs` の `lib_dir`) | **そのまま使える** (インストール後の配置が既にある) |
 | ランタイム | `CIRKA_RUNTIME_DIR` (`libcirka_rt.a`、`debug/`、`pic/`、`pic-debug/`、`tsan/`。Windows は `<triple>/cirka_rt.lib`) → 実行ファイルの祖先の `target/rt/release/libcirka_rt.a` → ソースの木 | **インストール後の配置の探し方がない。D1 で足す** |
 | clang など | `CIRKA_CLANG` など (既定は PATH の `clang`・`llvm-ar`…) | **配置の探し方がない。D1 で足す** |
+| bindgen の clang (リソースディレクトリ) | `CIRKA_CLANG` → PATH の `clang-<CIRKA_LLVM_VERSION>` | **`CIRKA_CLANG` → 配置の `<bin>/../libexec/llvm/bin/clang` → PATH** (FEAT-0347 R3)。libclang はアーカイブに入れないので (§8.3)、配置に従うのはリソースディレクトリの clang だけ。ドライバの `Layout` と同じ規則を `cirka-bindgen` の `Env::from_lookup_in` に繰り返す (ドライバに依存するとコード生成器も付いてくる) |
 | z3 | `CIRKA_Z3` (なければ検証しない) | D1 で足す |
 | Windows のライブラリ | `CIRKA_WINDOWS_SDK_DIR` (msvc の形。利用者が自分の SDK を持つとき) | これは **残す**。D2 が、同梱の mingw-w64 のライブラリ (`lib/cirka/sysroot/x86_64-w64-mingw32/`) の探し方を足す (§4) |
 
@@ -441,6 +443,8 @@ clang -O3 --target=<arm64|x86_64>-apple-macosx11.0.0 -fuse-ld=lld -Wno-override-
 ### 8.1 clang と lld
 
 必要な道具: `clang`・`ld.lld` (ELF と、Windows 向けの MinGW モード)・(macOS 向けに) `ld64.lld`・`llvm-ar`・`llvm-nm`・`llvm-objcopy`。ドライバは ELF と MinGW に `ld.lld`、Mach-O に `ld64.lld` を呼ぶ。`lld-link` は今の msvc の形 (`CIRKA_WINDOWS_SDK_DIR`) のためにだけ残る。
+
+- **Linux のリンクと bindgen (FEAT-0347 R3、FEAT-0350 のレビューの (1)(2)):** 配置の部品の確認は `libexec/llvm/bin/ld.lld` を求めるので、ドライバは **clang が配置のものであるときだけ** Linux のリンクに `-fuse-ld=lld` を足す (`Config::clang_in_layout`、`unix_link_args`)。binutils のない機械でも、配置の `ld.lld` でリンクできる。`CIRKA_CLANG` の clang と PATH の clang は、今までのリンクの引数のまま。`cirka bindgen` がリソースディレクトリを尋ねる clang は、`CIRKA_CLANG`、配置の `libexec/llvm/bin/clang`、PATH の `clang-<版>` の順に探す。libclang はアーカイブに入れない (§8.3) ので、配置に従うのはこの clang だけである。binutils のない機械でのリンクの確認 (展開した Linux のアーカイブ) は R8 の試験で行う。
 
 | 案 | 内容 | 長所 | 短所 |
 |----|------|------|------|
