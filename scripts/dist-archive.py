@@ -36,11 +36,15 @@ What it does, in this order:
      member named. Then every symbolic link that will be written is resolved
      through the members themselves, before anything is written, component by
      component (`resolve_link`): a chain that goes above the root of the
-     tree, a loop (depth 40), a link through a file and a wanted link whose
-     target is not in the archive are refused. The second pass writes only
-     the files that are needed, the links that they resolve through and the
-     file behind them. After writing, each link is checked on the disk
-     (`os.path.realpath` inside the tree).
+     tree, a lookup that follows more than 40 links (one counter for the
+     whole lookup, as the kernel counts; a loop and a farm of directory links
+     end there), a link through a file and a wanted link whose target is not
+     in the archive are refused. The second pass writes only the files that
+     are needed, the links that they resolve through, the file behind them,
+     and creates the directories that the resolution walked through. After
+     writing, each link is checked on the disk (`os.path.realpath`, strict:
+     it must exist, and be inside the tree). A member whose data is corrupt
+     is refused, named.
   5. Takes the files of dist/llvm-tools.txt (the list that
      scripts/build-mingw-layout.sh reads too). The mingw sysroot's file names
      come from `build-mingw-layout.sh --print-lists` (the only list of them),
@@ -75,6 +79,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 
 def whole(rx, text, flags=0):
@@ -553,7 +558,7 @@ def zip_members(path, label):
                 else:
                     kind = "special"
                 yield info.filename, kind, mode, target, (lambda info=info: zf.open(info))
-    except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError) as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError) as e:
         raise Refuse(f"{label}: cannot be read as a zip archive: {e}")
 
 
@@ -567,13 +572,20 @@ def resolve_link(rel, links, kinds, below, what):
     """Follows the symbolic link member `rel` through the members of the
     archive (no file system is read). Component by component: `.` is skipped,
     `..` goes up (above the root of the tree is refused), a name that is a
-    link member is followed in turn (to a depth of MAX_LINK_DEPTH: a loop is
-    refused), and a file followed by more components is refused. Returns the
-    path that it ends at (a tuple of components: a file, a directory or
-    nothing at all) and the link members that it went through."""
+    link member is followed in turn, and a file followed by more components
+    is refused. The links followed are counted as the kernel counts them, one
+    counter for the whole lookup of `rel` (`rel` itself is the first link),
+    and the lookup is refused at more than MAX_LINK_DEPTH: a loop ends there,
+    and so does a farm of directory links that would need 2^n steps. Returns
+    the path that it ends at (a tuple of components: a file, a directory or
+    nothing at all), the link members that it went through, and the
+    directories that the walk stood in (the unpacking creates them, so that
+    the tree on the disk resolves as the archive does)."""
     via = set()
+    dirs = set()
+    followed = [1]  # `rel` itself
 
-    def walk(start, parts, depth):
+    def walk(start, parts):
         cur = list(start)
         for i, p in enumerate(parts):
             if p in ("", "."):
@@ -586,23 +598,28 @@ def resolve_link(rel, links, kinds, below, what):
             cur.append(p)
             key = "/".join(cur)
             if key in links:
-                if depth >= MAX_LINK_DEPTH:
-                    raise Refuse(f"{what}: a symbolic link in a loop, or through more than {MAX_LINK_DEPTH} links")
+                followed[0] += 1
+                if followed[0] > MAX_LINK_DEPTH:
+                    raise Refuse(
+                        f"{what}: a symbolic link in a loop, or one that follows more than {MAX_LINK_DEPTH} links"
+                    )
                 via.add(key)
                 cur.pop()
-                cur = list(walk(cur, links[key].split("/"), depth + 1))
+                cur = list(walk(cur, links[key].split("/")))
                 continue
             rest = parts[i + 1 :]
+            kind = kinds.get(key)
             if rest:
-                kind = kinds.get(key)
                 if kind == "file":
                     raise Refuse(f"{what}: a symbolic link through the file {ascii(key)}, which is followed by {ascii('/'.join(rest))}")
                 if kind is None and key not in below:
                     raise Refuse(f"{what}: a symbolic link through {ascii(key)}, which is not in the archive")
+            if kind == "dir" or key in below:
+                dirs.add(key)
         return tuple(cur)
 
-    final = walk(rel.split("/")[:-1], links[rel].split("/"), 1)
-    return final, via
+    final = walk(rel.split("/")[:-1], links[rel].split("/"))
+    return final, via, dirs
 
 
 def unpack(archive, label, dest, wanted):
@@ -619,9 +636,11 @@ def unpack(archive, label, dest, wanted):
     every symbolic link that will be written is resolved through the members
     (`resolve_link`), before anything is written: a chain that leaves the tree
     is refused, and so is a loop, a link through a file and a link whose
-    target is not in the archive. The links it goes through, and the file it
-    ends at, are written with it. The second pass writes exactly that set.
-    After writing, every link is checked once more on the disk."""
+    target is not in the archive. The links it goes through, the file it
+    ends at and the directories it walks through are written (created) with
+    it. The second pass writes exactly that set. After writing, every link is
+    checked once more on the disk (strict: it must exist, and be inside the
+    tree). A corrupt member is refused naming the member."""
     members = zip_members if archive.endswith(".zip") else tar_members
     top = None
     kinds = {}
@@ -679,11 +698,12 @@ def unpack(archive, label, dest, wanted):
     # What is written: the wanted files and links, the links that a wanted
     # link goes through, and the file that it ends at.
     need = {rel for rel, kind in kinds.items() if kind in ("file", "link") and wanted(rel)}
+    need_dirs = set()
     for rel in sorted(need):
         if kinds[rel] != "link":
             continue
         what = f"{label}: member {ascii(rel)}"
-        final, via = resolve_link(rel, links, kinds, below, what)
+        final, via, dirs = resolve_link(rel, links, kinds, below, what)
         end = "/".join(final)
         end_kind = "dir" if end == "" or end in below else kinds.get(end)
         if end_kind is None:
@@ -692,9 +712,18 @@ def unpack(archive, label, dest, wanted):
             raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, which is a directory")
         need |= via
         need.add(end)
+        need_dirs |= dirs
 
     ex = Extracted(dest, label)
     os.makedirs(dest, exist_ok=True)
+    # The directories that the resolution walks through, so that the tree on
+    # the disk resolves as the archive does (a link to a directory member
+    # that holds nothing that is written, and a `..` after it).
+    for d in sorted(need_dirs):
+        try:
+            os.makedirs(os.path.join(dest, *d.split("/")), exist_ok=True)
+        except OSError as e:
+            raise Refuse(f"{label}: directory {ascii(d)}: cannot be created: {e}")
     for raw, kind, mode, target, opener in members(archive, label):
         parts, _ = norm_parts(raw)
         if not parts or len(parts) < 2:
@@ -713,15 +742,22 @@ def unpack(archive, label, dest, wanted):
                 os.chmod(out, 0o755 if mode & 0o111 else 0o644)
         except OSError as e:
             raise Refuse(f"{label}: member {ascii(raw)}: cannot be written: {e}")
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, tarfile.TarError) as e:
+            raise Refuse(f"{label}: member {ascii(raw)}: cannot be read (the archive is corrupt): {e}")
         if kind == "link":
             ex.links[rel] = target
         else:
             ex.files[rel] = out
 
-    # Defence in depth: on the disk, every link ends inside the tree.
+    # Defence in depth: on the disk, every link ends inside the tree, and
+    # what it ends at exists (strict: a link that dangles is refused here,
+    # naming the member, not later by a script that reads it).
     real_dest = os.path.realpath(dest)
     for rel in ex.links:
-        real = os.path.realpath(os.path.join(dest, rel))
+        try:
+            real = os.path.realpath(os.path.join(dest, rel), strict=True)
+        except OSError as e:
+            raise Refuse(f"{label}: member {ascii(rel)}: the link written does not resolve on the disk: {e}")
         if os.path.commonpath([real, real_dest]) != real_dest:
             raise Refuse(f"{label}: member {ascii(rel)}: the link written resolves to {ascii(real)}, outside the tree")
     return ex

@@ -106,8 +106,33 @@ BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-d
 # must follow through the members (23 section 8.3). The Linux release's
 # wanted sysroot file crt2.o, or one of its tools, or the Windows zip's
 # llvm-nm.exe, is replaced by a link.
-CHAIN_LINUX = ["chain-out", "chain-loop", "chain-file", "chain-missing", "chain-ok"]
+#   chain-40 / chain-41: a linear chain of 40 (accepted) or 41 (refused) links,
+#     the wanted crt2.o being the first;
+#   chain-farm: directory links d0 -> ., d_n -> d_(n-1)/d_(n-1), n = 20: 2^n
+#     steps for a lookup that does not count the links followed;
+#   chain-dotdot: `..` after a directory link whose target is two components
+#     (d -> store/sub, crt2.o -> d/../crt.real: store/crt.real, not the
+#     lib/crt.real that the text of the target names), store/sub holding a
+#     file that is not written;
+#   chain-subdir: the same, store/sub being an empty directory member;
+#   zip-corrupt: a wanted zip member whose data does not match its CRC.
+# (A good chain in a zip is the command `zip-chain`: no wanted member of the
+# Windows zip is a link, so the script cannot be made to resolve one.)
+CHAIN_LINUX = [
+    "chain-out",
+    "chain-loop",
+    "chain-file",
+    "chain-missing",
+    "chain-ok",
+    "chain-40",
+    "chain-41",
+    "chain-farm",
+    "chain-dotdot",
+    "chain-subdir",
+]
 CHAIN_ZIP = ["zip-chain-out"]
+CORRUPT_ZIP = ["zip-corrupt"]
+CORRUPT_MEMBER = "bin/ld.lld.exe"
 # The Windows zip holds the same builtins as the Linux release.
 OTHER = ["same-builtins"]
 
@@ -260,8 +285,10 @@ def release_files(host, lst, removed):
 
 
 def mutate(host, files, links, kind, linux_files):
-    """Applies one of CHAIN_LINUX, CHAIN_ZIP or OTHER to the release of `host`."""
+    """Applies one of CHAIN_LINUX, CHAIN_ZIP or OTHER to the release of `host`.
+    Returns the directory members (empty ones) to add."""
     lib = "x86_64-w64-mingw32/lib"
+    empty_dirs = []
     if host == "linux-x86_64" and kind == "chain-out":
         # d is the root of the tree, so d/.. leaves it; the text of the target
         # stays inside the tree.
@@ -284,6 +311,31 @@ def mutate(host, files, links, kind, linux_files):
         links[f"{lib}/alias"] = "store"
         links[f"{lib}/crt2.o"] = "alias/crt2.real"
         files[f"{lib}/store/crt2.real"] = (b"behind two links\n", 0o644)
+    elif host == "linux-x86_64" and kind in ("chain-40", "chain-41"):
+        # crt2.o -> l1 -> ... -> the file: 40 or 41 links in all.
+        total = 40 if kind == "chain-40" else 41
+        del files[f"{lib}/crt2.o"]
+        names = ["crt2.o"] + [f"l{i}" for i in range(1, total)]
+        for a, b in zip(names, names[1:] + ["crt2.real"]):
+            links[f"{lib}/{a}"] = b
+        files[f"{lib}/crt2.real"] = (b"behind a long chain\n", 0o644)
+    elif host == "linux-x86_64" and kind == "chain-farm":
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/d0"] = "."
+        for n in range(1, 21):
+            links[f"{lib}/d{n}"] = f"d{n - 1}/d{n - 1}"
+        links[f"{lib}/crt2.o"] = "d20/crt2.real"
+        files[f"{lib}/crt2.real"] = (b"behind a farm\n", 0o644)
+    elif host == "linux-x86_64" and kind in ("chain-dotdot", "chain-subdir"):
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/d"] = "store/sub"
+        links[f"{lib}/crt2.o"] = "d/../crt.real"
+        files[f"{lib}/store/crt.real"] = (b"the right one\n", 0o644)
+        files[f"{lib}/crt.real"] = (b"the one that the text names\n", 0o644)
+        if kind == "chain-dotdot":
+            files[f"{lib}/store/sub/unused"] = (b"not written\n", 0o644)
+        else:
+            empty_dirs.append(f"{lib}/store/sub")
     elif host == "windows-x86_64" and kind == "zip-chain-out":
         del files["bin/llvm-nm.exe"]
         links["lib/x/d"] = "../.."
@@ -292,6 +344,7 @@ def mutate(host, files, links, kind, linux_files):
         for p, (data, mode) in list(files.items()):
             if p in linux_files and p.endswith("libclang_rt.builtins-x86_64.a"):
                 files[p] = (linux_files[p][0], mode)
+    return empty_dirs
 
 
 def tar_file(tf, name, data, mode):
@@ -356,8 +409,12 @@ def add_bad_tar(tf, top, kind):
         raise SystemExit(f"unknown kind {kind}")
 
 
-def build_tar(path, top, files, links, bad):
-    dirs = set()
+def build_tar(path, top, files, links, bad, empty_dirs=()):
+    dirs = set(empty_dirs)
+    for d in empty_dirs:
+        parts = d.split("/")
+        for i in range(1, len(parts)):
+            dirs.add("/".join(parts[:i]))
     for p in list(files) + list(links):
         parts = p.split("/")[:-1]
         for i in range(1, len(parts) + 1):
@@ -374,18 +431,23 @@ def build_tar(path, top, files, links, bad):
             add_bad_tar(tf, top, bad)
 
 
-def zip_add(zf, name, data, mode, fmt=stat.S_IFREG):
+def zip_add(zf, name, data, mode, fmt=stat.S_IFREG, compress=zipfile.ZIP_DEFLATED):
     zi = zipfile.ZipInfo(name, (2020, 1, 2, 3, 4, 6))
     zi.create_system = 3
     zi.external_attr = (fmt | mode) << 16
-    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.compress_type = compress
     zf.writestr(zi, data)
 
 
-def build_zip(path, top, files, links, bad):
+def build_zip(path, top, files, links, bad, empty_dirs=()):
     with zipfile.ZipFile(path, "w") as zf:
         for p in sorted(files):
-            zip_add(zf, f"{top}/{p}", files[p][0], files[p][1])
+            # zip-corrupt: one wanted member is stored, so that its bytes can
+            # be changed in the file (below) without changing its CRC.
+            stored = zipfile.ZIP_STORED if bad == "zip-corrupt" and p == CORRUPT_MEMBER else zipfile.ZIP_DEFLATED
+            zip_add(zf, f"{top}/{p}", files[p][0], files[p][1], compress=stored)
+        for d in sorted(empty_dirs):
+            zf.writestr(f"{top}/{d}/", b"")
         for p in sorted(links):
             zip_add(zf, f"{top}/{p}", links[p].encode(), 0o777, stat.S_IFLNK)
         if bad == "zip-abs-name":
@@ -400,8 +462,18 @@ def build_zip(path, top, files, links, bad):
             zip_add(zf, f"{top}/dev/null", b"", 0o644, stat.S_IFCHR)
         elif bad == "zip-case-dup":
             zip_add(zf, f"{top}/BIN/ld.lld.exe", b"x", 0o755)
-        elif bad:
+        elif bad and bad != "zip-corrupt":
             raise SystemExit(f"unknown kind {bad}")
+
+
+def corrupt_zip(path, data):
+    """Changes one byte of the stored member whose bytes are `data`."""
+    raw = open(path, "rb").read()
+    at = raw.find(data)
+    if at < 0 or raw.find(data, at + 1) >= 0:
+        raise SystemExit("zip-corrupt: the stored member is not found once")
+    raw = raw[:at] + bytes([raw[at] ^ 0x01]) + raw[at + 1 :]
+    open(path, "wb").write(raw)
 
 
 def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
@@ -409,7 +481,7 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
     removed = [
         l.strip() for l in open(removed_path).read().split("\n") if l.strip() and not l.strip().startswith("#")
     ]
-    if bad is not None and bad not in BAD_TAR + BAD_ZIP + CHAIN_LINUX + CHAIN_ZIP + OTHER:
+    if bad is not None and bad not in BAD_TAR + BAD_ZIP + CHAIN_LINUX + CHAIN_ZIP + CORRUPT_ZIP + OTHER:
         raise SystemExit(f"unknown kind {bad}")
     cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
@@ -418,14 +490,17 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
     releases = {host: release_files(host, lst, removed) for host in hosts}
     for host in hosts:
         files, links = releases[host]
+        empty_dirs = []
         if bad in CHAIN_LINUX + CHAIN_ZIP + OTHER:
-            mutate(host, files, links, bad, releases["linux-x86_64"][0])
+            empty_dirs = mutate(host, files, links, bad, releases["linux-x86_64"][0])
         path = os.path.join(cache, FILES[host])
         if host == "windows-x86_64":
-            build_zip(path, TOPS[host], files, links, bad if bad in BAD_ZIP else None)
+            build_zip(path, TOPS[host], files, links, bad if bad in BAD_ZIP + CORRUPT_ZIP else None, empty_dirs)
+            if bad == "zip-corrupt":
+                corrupt_zip(path, files[CORRUPT_MEMBER][0])
         else:
             tar_bad = bad if (host == "macos-universal" and bad in BAD_TAR) else None
-            build_tar(path, TOPS[host], files, links, tar_bad)
+            build_tar(path, TOPS[host], files, links, tar_bad, empty_dirs)
         data = open(path, "rb").read()
         pins += [
             f"[llvm-mingw.{host}]",
@@ -508,6 +583,29 @@ def cmd_long_name(script, out):
     print("not refused")
 
 
+def cmd_zip_chain(script, out):
+    """A good chain in a zip, unpacked by the script's `unpack` (every member
+    wanted): w.exe -> alias/w.real, alias -> ../lib/store (a link to a
+    directory), lib/store/w.real the file. Prints the links and files that
+    were written, and the text of w.exe read through the links."""
+    mod = load_script(script)
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "chain.zip")
+    with zipfile.ZipFile(path, "w") as zf:
+        zip_add(zf, "top/lib/store/w.real", b"behind two links in a zip\n", 0o755)
+        zip_add(zf, "top/bin/alias", b"../lib/store", 0o777, stat.S_IFLNK)
+        zip_add(zf, "top/bin/w.exe", b"alias/w.real", 0o777, stat.S_IFLNK)
+    dest = os.path.join(out, "dest")
+    try:
+        ex = mod.unpack(path, "chain.zip", dest, lambda rel: rel == "bin/w.exe")
+    except mod.Refuse as e:
+        print(f"refused: {e}")
+        return
+    print("files:", ",".join(sorted(ex.files)))
+    print("links:", ",".join(sorted(ex.links)))
+    print("text:", open(os.path.join(dest, "bin/w.exe")).read().strip())
+
+
 # -------------------------------------------------------------------- readers
 
 
@@ -566,6 +664,8 @@ def main(argv):
         cmd_redirect(argv[1], argv[2])
     elif cmd == "long-name":
         cmd_long_name(argv[1], argv[2])
+    elif cmd == "zip-chain":
+        cmd_zip_chain(argv[1], argv[2])
     elif cmd == "list":
         cmd_list(argv[1])
     elif cmd == "cat":

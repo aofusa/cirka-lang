@@ -4819,7 +4819,7 @@ fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
 
 /// (kind of the helper, the archive that holds the member, a piece of the
 /// member's name, the reason the script gives).
-const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 22] = [
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 24] = [
     (
         "abs-name",
         MACOS_PIN_FILE,
@@ -4890,7 +4890,8 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 22] = [
     ),
     // Chains of links, followed through the members (23 section 8.3): a link
     // that goes through another and leaves the tree, a loop, a link through a
-    // file, and a wanted link whose target is not in the archive.
+    // file, a wanted link whose target is not in the archive, a chain of 41
+    // links (the kernel follows 40), and a zip member whose data is corrupt.
     (
         "chain-out",
         LINUX_PIN_FILE,
@@ -4921,6 +4922,18 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 22] = [
         "bin/llvm-nm.exe",
         "above the root of the tree",
     ),
+    (
+        "chain-41",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "follows more than 40 links",
+    ),
+    (
+        "zip-corrupt",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "the archive is corrupt",
+    ),
 ];
 
 #[test]
@@ -4936,6 +4949,7 @@ fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
         for want in [file, member, reason] {
             assert!(err.contains(want), "{kind}: {want}: {err}");
         }
+        assert!(!err.contains("Traceback"), "{kind}: {err}");
     }
     // Links that stay inside the tree are kept: the good archives have them
     // (ld.lld, clang), and the run passes.
@@ -4973,6 +4987,71 @@ fn archive_writes_the_links_that_a_wanted_link_goes_through_and_the_file_behind(
         !l.files
             .keys()
             .any(|f| f.contains("alias") || f.contains("store"))
+    );
+}
+
+#[test]
+fn archive_follows_a_chain_of_40_links_and_the_dotdot_after_a_directory_link() {
+    // (kind, the text that crt2.o must have in the archive).
+    // chain-40: crt2.o and 39 more links, the most that the kernel follows.
+    // chain-dotdot, chain-subdir: `d -> store/sub`, `crt2.o -> d/../crt.real`
+    // is store/crt.real, not the lib/crt.real that the text of the target
+    // names; store/sub holds a file that is not written (dotdot) or nothing
+    // (subdir), so the unpacking creates the directory, and the strict check
+    // after writing finds the file through `d` on the disk.
+    for (kind, want) in [
+        ("chain-40", "behind a long chain\n"),
+        ("chain-dotdot", "the right one\n"),
+        ("chain-subdir", "the right one\n"),
+    ] {
+        let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
+        let out = case.run_ok("out", &["--os", "linux"]);
+        let crt2 = archive_text(
+            &out,
+            "linux-x86_64",
+            "tar.xz",
+            &format!("{SYSROOT_LIB}/crt2.o"),
+        );
+        assert_eq!(crt2, want, "{kind}");
+    }
+}
+
+#[test]
+fn archive_refuses_a_farm_of_directory_links_by_counting_the_links_followed() {
+    // d0 -> ., d_n -> d_(n-1)/d_(n-1), n = 20, and crt2.o -> d20/crt2.real:
+    // a lookup that counts only the nesting needs 2^20 steps (about 8 s on
+    // the machine that wrote this, and then fails later with a message from
+    // the layout script). Counting the links followed, it is refused at the
+    // 41st (about 1 s for the whole run). The bound is loose.
+    let case = ArchiveCase::with_bad("arch-chain-farm", Some("chain-farm"));
+    let start = std::time::Instant::now();
+    let err = case.fails(1, &["--os", "linux"]);
+    let took = start.elapsed();
+    for want in [
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "follows more than 40 links",
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    assert!(took.as_secs() < 6, "took {took:?}");
+}
+
+#[test]
+fn a_good_chain_in_a_zip_is_unpacked_through_its_links() {
+    // No wanted member of the Windows zip is a link, so the script itself
+    // cannot be made to resolve one: the helper calls `unpack` on a zip.
+    let dir = fresh("zip-chain");
+    let script = root().join("scripts/dist-archive.py");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["zip-chain", script.to_str().unwrap(), dir.to_str().unwrap()],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        "files: lib/store/w.real\nlinks: bin/alias,bin/w.exe\ntext: behind two links in a zip\n"
     );
 }
 
